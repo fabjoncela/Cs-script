@@ -801,6 +801,13 @@ $script:PendingSync=@{}
 $script:ProfileRefreshStatus=@{}
 $script:ProfileRefreshCalls=New-Object System.Collections.ArrayList
 foreach($name in @($script:GamingProfiles.Keys)){$script:PendingSync[$name]=$false}
+$script:FaceitCredentialRepositoryUrl='file://unused-faceit-test-repository'
+$script:FaceitCredentialRoot=Join-Path $env:TEMP ('CafeLauncher-faceit-dashboard-CI-'+[Guid]::NewGuid().ToString('N'))
+$script:FaceitCredentialCachePath=Join-Path $script:FaceitCredentialRoot 'cache'
+$script:FaceitCredentialRepoPath=Join-Path $script:FaceitCredentialRoot 'repository'
+$script:FaceitDeviceSettingsPath=Join-Path $script:FaceitCredentialRoot 'DeviceSettings.json'
+$script:FaceitRuntimeVersion='2.0.31'
+$script:FaceitDeviceSettings=[ordered]@{Environment='InternetCafe';HomeFeatures=[ordered]@{FaceitAutomation=[ordered]@{Enabled=$false;WebsiteAutoLogin=$false;AntiCheatAutoLogin=$false}}}
 function Start-CafeTimingOperation { param([string]$Type,[string]$Name,[string]$Uri,[string]$Group) return 1L }
 function Complete-CafeTimingOperation { param([long]$Id,[string]$Outcome,[int]$HttpStatus) }
 function Refresh-ProfileFromGitHub {
@@ -826,6 +833,10 @@ $script:CloudReadSourceLabel=$null
 $paletteMatch=[regex]::Match($psSource,'(?ms)^\$script:DashboardPalette\s*=\s*@\{.*?^\}')
 if(-not $paletteMatch.Success){throw 'Production dashboard palette missing.'}
 Invoke-Expression $paletteMatch.Value
+foreach($faceitDashboardHelper in @('Get-FaceitAutomationSettings','Get-FaceitPortableRuntimePath','Get-FaceitCredentialCacheFile','Get-FaceitCredentialDeleteMarker','Update-FaceitCredentialStatus','Update-FaceitSettingsPanel')){
+    if(-not $definitions.ContainsKey($faceitDashboardHelper)){throw ('FACEIT Settings helper is missing: '+$faceitDashboardHelper)}
+    Invoke-Expression $definitions[$faceitDashboardHelper]
+}
 foreach($dashboardHelper in @('New-CafeRoundedPath','Update-CafeDashboardRoundedRegion')){
     if(-not $definitions.ContainsKey($dashboardHelper)){throw ('Production dashboard helper missing: '+$dashboardHelper)}
     if($dashboardHelper -eq 'Update-CafeDashboardRoundedRegion'){
@@ -860,8 +871,8 @@ try {
             throw 'Rounded dashboard geometry must produce a nonempty GraphicsPath.'
         }
     }finally{$roundingPath.Dispose()}
-    if($tabs.TabPages.Count -ne 2 -or $profilesGrid.Controls.Count -ne 7){
-        throw 'Dashboard must construct two tabs and exactly six profile cards.'
+    if($tabs.TabPages.Count -ne 3 -or $profilesGrid.Controls.Count -ne 7){
+        throw 'Dashboard must construct three tabs and exactly six profile cards.'
     }
     $pageOneProfiles=@(for($row=1;$row -le 5;$row++){
         $card=$profilesGrid.GetControlFromPosition(0,$row)

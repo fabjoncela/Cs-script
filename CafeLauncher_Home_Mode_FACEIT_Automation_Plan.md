@@ -1,13 +1,13 @@
 # CafeLauncher — Home PC & FACEIT Auto-Login Implementation Plan
 
-**Status:** Planning only — no code changes  
-**Purpose:** Introduce optional Home PC features using Windows Credential Manager and AutoHotkey v2, while preserving all existing internet café behavior.
+**Status:** Implementation complete on `codex/faceit-home-mode-automation-20261113`; live GitHub and FACEIT validation remain outstanding.
+**Purpose:** Introduce optional Home PC features using an encrypted private-repository credential store and AutoHotkey v2, while preserving all existing internet café behavior. Windows Credential Manager is a later migration option.
 
 ## 1. Objective and design principles
 
 Add a **Settings** tab with **Internet Café** (default) and **Home PC** environments. Internally, Home PC is an **optional feature layer**, not a separate launcher or duplicated application logic.
 
-The initial Home PC feature is experimental FACEIT login automation for both **faceit.com** and the **FACEIT Anti-Cheat app**. For testing, use **Windows Credential Manager** for local credentials and **AutoHotkey v2** for desktop/browser interactions. Browser confirmation, CAPTCHA, Google challenges, and 2FA are deferred; automation must not bypass them.
+The initial Home PC feature is experimental FACEIT login automation for both **faceit.com** and the **FACEIT Anti-Cheat app**. For prototype testing, CafeLauncher encrypts each profile's credentials and saves the encrypted data in the user-designated private repository `https://github.com/fabjoncela/faceitstuff.git`. CafeLauncher decrypts the selected profile's credentials locally at runtime and keeps plaintext only in memory for the login flow. Never put plaintext credentials in `cafe.bat` or any repository. Persistent Windows Credential Manager storage is deferred until the user explicitly requests that later phase. Browser confirmation, CAPTCHA, Google challenges, and 2FA are deferred; automation must not bypass them.
 
 **Non-negotiable compatibility rule:** Missing, unreadable, or invalid device settings must result in the existing Internet Café behavior. No login automation or AutoHotkey dependency handling runs in Internet Café mode.
 
@@ -22,7 +22,8 @@ flowchart TD
     E --> F{FACEIT automation enabled?}
     F -->|No| G[Normal FACEIT launch]
     F -->|Yes| H[FACEIT automation module]
-    H --> I[Windows Credential Manager]
+    H --> I[Private GitHub repo: encrypted records]
+    I --> M[CafeLauncher decrypts locally with DPAPI]
     H --> J[Portable AutoHotkey v2 helper]
     J --> K[FACEIT website login]
     J --> L[FACEIT Anti-Cheat official login flow]
@@ -38,7 +39,7 @@ Add a **Settings** tab containing:
 - **Home PC → FACEIT Automation:** master enable switch.
 - **Website auto-login:** independent checkbox.
 - **Anti-Cheat auto-login:** independent checkbox.
-- **Credentials:** Save, Update, Delete, and credential status (never display the stored password).
+- **Credentials:** Choose a CafeLauncher profile and Save, Update, or Delete that profile's credentials in the private credential repository. CafeLauncher encrypts before saving and decrypts locally when needed; never display stored passwords. Support separate entries for each profile (for example, FabMode and BrileMode).
 - **AutoHotkey v2 deployment:** Portable (preferred), with optional local installation only if necessary.
 - **Status and troubleshooting:** show whether credentials, runtime, website session, and Anti-Cheat login are ready, without logging secrets.
 
@@ -60,7 +61,15 @@ Example **default**:
       "Enabled": false,
       "WebsiteAutoLogin": false,
       "AntiCheatAutoLogin": false,
-      "CredentialTarget": "CafeLauncher/Faceit/Home",
+      "CredentialStoreRepository": "https://github.com/fabjoncela/faceitstuff.git",
+      "CredentialTargetsByProfile": {
+        "FabMode": "CafeLauncher/Faceit/Profile/FabMode",
+        "ArliMode": "CafeLauncher/Faceit/Profile/ArliMode",
+        "BrileMode": "CafeLauncher/Faceit/Profile/BrileMode",
+        "ArmlMode": "CafeLauncher/Faceit/Profile/ArmlMode",
+        "OliMode": "CafeLauncher/Faceit/Profile/OliMode",
+        "Provmode": "CafeLauncher/Faceit/Profile/Provmode"
+      },
       "AutoHotkeyDeployment": "Portable"
     }
   }
@@ -69,22 +78,40 @@ Example **default**:
 
 Keep this separate from `Profiles.json`, profile CFG files, graphics configuration, and GitHub-synced data. The configuration contains preferences and credential *references*, never passwords. Validate values and fail closed to Internet Café behavior if configuration cannot be trusted.
 
-## 5. Windows Credential Manager
+## 5. Credential protection and storage
 
-Use Windows Credential Manager under the current Windows user account. Suggested credential target:
+### Prototype credential storage — private repository with CafeLauncher encryption
 
-`CafeLauncher/Faceit/Home`
+Use the user-designated private repository `https://github.com/fabjoncela/faceitstuff.git` as the encrypted per-profile credential store. CafeLauncher itself performs encryption before writing credentials and decryption after reading them; do not delegate plaintext handling to a separate script or helper.
 
 Requirements:
 
-1. Save, update, retrieve, and delete FACEIT credentials using Windows credential APIs.
-2. Never persist passwords in JSON, CFG, GitHub, logs, PowerShell scripts, environment files, or plaintext temporary files.
-3. Never pass passwords in process command-line arguments.
-4. Design a secure handoff to the automation helper; do not write credentials to disk for AutoHotkey to consume. Investigate a short-lived, access-controlled IPC mechanism or use PowerShell for the sensitive step if a safe AutoHotkey handoff is impractical.
-5. Minimize how long plaintext credentials remain in memory; do not claim perfect memory erasure in managed runtimes.
-6. Do not use this credential store on shared internet café machines.
+1. Encrypt each profile's credential record locally in CafeLauncher before it enters the repository working tree, Git history, or a GitHub request. Encrypt the account identifier and password together.
+2. Use Windows DPAPI with `CurrentUser` scope so the encrypted records can be decrypted only by CafeLauncher running as the same Windows user on this PC. Do not store or sync a decryption key.
+3. Decrypt only when the selected profile's login flow needs credentials; keep plaintext in memory for the shortest practical time, then release references. Do not claim perfect memory erasure in managed runtimes.
+4. Save distinct records under the stable CafeLauncher profile identifiers. Never fall back to another profile's record.
+5. Use the user's existing GitHub authentication setup for the private repo. Never embed a GitHub token in `cafe.bat`, DeviceSettings, or repository files; never log tokens or credential payloads.
+6. Before implementation, verify the supplied remote is accessible to the user and is private. If repo access is unavailable, stop the sync action and keep the encrypted local record without exposing credentials.
+7. Keep this store separate from CafeLauncher profile settings, CFG files, and other synced data. Do not use it on shared internet café machines.
 
-Website and Anti-Cheat workflows may use the same FACEIT account where their official interfaces permit it. An already-authenticated browser session should be reused instead of typing credentials unnecessarily.
+The `CredentialTargetsByProfile` mapping in DeviceSettings identifies each profile's record in this repository. Saving should encrypt locally before any write or sync; website and Anti-Cheat workflows may decrypt the selected profile's same record when their official interfaces permit it.
+
+### Later persistent-storage option — Windows Credential Manager
+
+If the user later requests a migration, replace or supplement the repository store with Windows Credential Manager under the current Windows user account, using a distinct target for each CafeLauncher profile (for example, `CafeLauncher/Faceit/Profile/FabMode`).
+
+Requirements:
+
+1. Save, update, retrieve, and delete FACEIT credentials per CafeLauncher profile using distinct Windows Credential Manager targets.
+2. Never put plaintext passwords in JSON, CFG, GitHub, logs, PowerShell scripts, environment files, or temporary files.
+3. Never pass passwords in process command-line arguments.
+4. Keep decryption and secure handoff inside CafeLauncher where practical; do not write credentials to disk for AutoHotkey to consume. Use a short-lived, access-controlled IPC mechanism only if a separate helper is unavoidable.
+5. Minimize how long plaintext credentials remain in memory; do not claim perfect memory erasure in managed runtimes.
+6. Do not use credential storage or automation on shared internet café machines.
+
+The currently selected CafeLauncher profile determines which target is retrieved when the user invokes a FACEIT website or Anti-Cheat launch action. Missing credentials for that profile must produce setup guidance; never fall back to another profile's credentials. Website and Anti-Cheat workflows for the selected profile may use the same FACEIT account where their official interfaces permit it. An already-authenticated browser session should be reused instead of typing credentials unnecessarily.
+
+Profile selection chooses which credentials to offer; it does not create simultaneous FACEIT sessions. If the browser or Anti-Cheat is already authenticated as a different account, detect that mismatch where possible and stop for the official sign-out/account-switch flow or manual confirmation. Do not claim a profile switch succeeded solely because credentials were submitted.
 
 ## 6. AutoHotkey v2 — portable-first
 
@@ -121,7 +148,7 @@ Suggested local runtime location:
 1. Open `https://www.faceit.com/` in Chrome using the existing launcher approach where applicable.
 2. Check whether the user is already signed in.
 3. If not signed in, locate the login interface.
-4. Retrieve credentials securely from Windows Credential Manager.
+4. Retrieve the selected profile's encrypted credential record and decrypt it inside CafeLauncher immediately before authentication.
 5. Use AutoHotkey v2 to interact with the supported login UI for testing, without exposing secrets through logs, arguments, or temporary files.
 6. Submit the login and verify success or report a meaningful failure; avoid assuming fixed delays prove success.
 7. If Google confirmation, CAPTCHA, 2FA, or another challenge appears, stop/wait for manual completion. Handling these challenges is out of scope for the first phase.
@@ -146,8 +173,8 @@ Consider that UI coordinates, page layouts, localization, and browser focus can 
 | Apply profile (FabMode, etc.) | Unchanged | Unchanged |
 | Apply Graphics | Unchanged | Unchanged |
 | DPI application | Unchanged | Unchanged |
-| Launch Profile Apps | Existing flow | Existing flow plus optional FACEIT automation |
-| Launch FACEIT Anti-Cheat | Existing flow | Existing launch plus official authentication helper |
+| Launch Profile Apps | Existing flow | Existing flow plus optional FACEIT automation using the selected profile's credential target |
+| Launch FACEIT Anti-Cheat | Existing flow | Existing launch plus official authentication helper using the selected profile's credential target |
 | Edit Profile | Unchanged | Unchanged |
 | Settings | Environment selection | Additional Home PC controls |
 
@@ -158,60 +185,84 @@ Do not trigger FACEIT login just by clicking **Apply Profile**. Keep login autom
 - Default to Internet Café behavior for missing/corrupt settings.
 - Require explicit Home PC and feature opt-in before accessing credentials or invoking AutoHotkey.
 - If credentials are absent, show setup guidance; never attempt empty-password submission loops.
+- Resolve credentials only from the currently selected profile's target; never silently reuse another profile's credentials.
+- When the current authenticated FACEIT session belongs to a different profile/account, require the official account-switch flow or manual confirmation before proceeding.
 - If the portable runtime is missing, offer setup rather than crashing or changing café behavior.
 - Detect already-authenticated sessions to avoid duplicate login attempts.
 - Use bounded retries, timeouts, and user-visible failure states.
 - Avoid plaintext credentials in process arguments, logs, crash reports, clipboard history, and temporary files. If simulated typing is used, recognize that desktop automation has security and reliability limitations.
 - Do not bypass CAPTCHA, 2FA, Google verification, or FACEIT protections.
-- Never sync credentials to GitHub.
+- Never sync plaintext credentials to GitHub; the credential repository may contain only DPAPI-encrypted records.
 
 ## 11. Implementation phases
 
-### Phase 1 — Settings and isolation
-- [ ] Add Settings tab and environment selector.
-- [ ] Create validated device-local settings file.
-- [ ] Add optional feature flags and ensure default café behavior.
-- [ ] Regression-test existing launch/profile/graphics/DPI actions.
+### Current implementation status (2026-11-15)
 
-### Phase 2 — Secure credentials
-- [ ] Implement Credential Manager Save / Update / Delete / Read.
-- [ ] Add credential status and secure failure handling.
-- [ ] Confirm no secrets persist in configs or logs.
+Implemented on branch `codex/faceit-home-mode-automation-20261113`: device-local Home PC / Internet Café settings (defaulting to Internet Café with automation disabled), isolated per-profile credential records encrypted/decrypted by CafeLauncher with DPAPI `CurrentUser`, encrypted-record synchronization through the configured private Git repository, a portable pinned AutoHotkey v2 runtime, a website login helper that pauses for user review and manual challenges, and optional FACEIT website / Anti-Cheat launch controls. Automated checks cover parsing, profile isolation, encrypted local-repository sync, settings fail-closed behavior, and the portable helper's syntax/EOF path.
+
+The private repository's visibility and authenticated push/pull have not been verified from this workstation. A real FACEIT login, CAPTCHA/2FA completion, account identity, and the Anti-Cheat sign-in sequence have not been tested. Website login automation submits only after the user confirms the browser's login form is ready; it does not prove authentication succeeded. Treat these as outstanding live validation items. The account mismatch detection and official sign-out flow remain a later phase.
+
+### Phase 1 — Settings and isolation
+- [x] Add Settings tab and environment selector.
+- [x] Create validated device-local settings file.
+- [x] Add optional feature flags and ensure default café behavior.
+- [x] Run launcher parser and UI-construction regression checks; full live visual review remains outstanding.
+
+### Phase 2 — Encrypted per-profile credential repository
+- [ ] Verify authenticated access and private visibility of `https://github.com/fabjoncela/faceitstuff.git`; current network checks did not establish either.
+- [x] Implement CafeLauncher-side encryption/decryption with Windows DPAPI `CurrentUser` scope.
+- [x] Add profile-specific Save / Update / Read / Delete and sync behavior for encrypted records; validate against a local bare Git remote.
+- [x] Automated checks confirm test plaintext is absent from repository files and Git command arguments; live GitHub synchronization still needs user account access.
 
 ### Phase 3 — Portable AutoHotkey v2
-- [ ] Detect compatible runtime only when required.
-- [ ] Add verified official portable download and local cache.
-- [ ] Implement helper launch and secure credential handoff.
-- [ ] Add installation fallback only for Home PC if truly necessary.
+- [x] Detect/download the pinned official runtime only when the Home PC feature is enabled.
+- [x] Add verified official portable download and local cache.
+- [x] Implement helper launch and stdin credential handoff without writing credentials into a helper file or command line.
+- [x] Keep conventional installation out of scope; the portable runtime is sufficient.
 
 ### Phase 4 — FACEIT website automation
-- [ ] Verify the current browser login flow.
-- [ ] Detect existing login state.
-- [ ] Automate supported login interactions with AHK v2.
-- [ ] Pause for manual verification challenges.
-- [ ] Report success/failure without breaking launcher actions.
+- [ ] Live-verify the current browser login flow and signed-in state; not performed to avoid interacting with an authenticated personal browser or entering credentials.
+- [x] Add user-confirmed AHK typing/submission for the visible official login form.
+- [x] Leave CAPTCHA/2FA/Google verification to the user and report that sign-in still needs manual confirmation.
+- [ ] Verify actual success/failure reporting with the user's FACEIT account.
 
 ### Phase 5 — FACEIT Anti-Cheat automation
-- [ ] Verify the current official Anti-Cheat sign-in sequence.
-- [ ] Reuse existing Anti-Cheat launch logic.
-- [ ] Add AHK v2 interactions where appropriate.
-- [ ] Detect authentication status and handle manual challenges.
+- [ ] Verify the current official Anti-Cheat sign-in sequence; live UI was not tested.
+- [x] Reuse the existing Anti-Cheat launch logic and expose opt-in website assistance when the client requests sign-in.
+- [ ] Add and validate any Anti-Cheat-specific UI automation only after its official flow is confirmed.
+- [ ] Verify authentication status and manual challenge behavior with the user.
 
 ### Phase 6 — Validation and rollout
-- [ ] Test on a fresh install: Internet Café default.
-- [ ] Test an existing café installation without migration surprises.
-- [ ] Test Home PC settings persistence and credential lifecycle.
-- [ ] Test portable AHK without installation or admin access.
-- [ ] Test already-logged-in website and Anti-Cheat sessions.
-- [ ] Test missing credentials, unavailable runtime, and failed login.
-- [ ] Test switching Home PC → Internet Café → Home PC.
-- [ ] Test on Deep Freeze café PCs with no credential automation.
-- [ ] Verify no secrets enter source control, configs, or logs.
+- [x] Automated default-settings, selected-profile isolation, encrypted record lifecycle, local Git sync/import/delete, plaintext exclusion, and fail-closed checks.
+- [x] Download and verify the pinned portable AHK runtime; validate helper syntax and EOF behavior without credentials.
+- [ ] Test on a fresh install and on an existing café installation.
+- [ ] Visually review Home PC settings persistence and controls in the live launcher.
+- [ ] Test two real profile credentials, account-session mismatch handling, and official sign-out (the mismatch/sign-out feature itself is later scope).
+- [ ] Confirm real GitHub sync on the same Windows user and separately verify that another Windows user cannot decrypt.
+- [ ] Test already-logged-in website and Anti-Cheat sessions, missing credentials, unavailable runtime, failed login, and challenges with the user present.
+- [ ] Test switching Home PC → Internet Café → Home PC and verify a Deep Freeze café PC remains unaffected.
+- [x] Source and automated checks confirm no embedded credentials or plaintext in repository artifacts; real credentials have not been entered.
 
 ## 12. Future expansion
 
 Keep Home PC conveniences as independently enabled modules. Possible later features: Windows startup integration, personal app shortcuts, automatic Steam startup, local session preferences, and device-specific automation. Do not duplicate CafeLauncher core logic.
 
+### Later phase — Windows Credential Manager migration (only after explicit user request)
+
+- Migrate each profile's record from the encrypted private-repository store to a distinct Windows Credential Manager target.
+- Keep CafeLauncher responsible for decryption and secure handoff; never display stored passwords.
+- Add a verified migration path that avoids logging or writing plaintext and preserves the encrypted repository copy until the user confirms migration.
+- Do not begin this phase until the user explicitly asks to move from the repository store to Windows Credential Manager.
+
+### Later phase — FACEIT account mismatch and sign-out
+
+- Associate each profile's FACEIT credential target with its expected public account name, stored locally as non-secret metadata.
+- Before website auto-login, identify the currently signed-in FACEIT account through the visible official UI and compare it with the selected profile's expected account.
+- If a different account is signed in, offer to use FACEIT's official website Logout control, then verify the browser is signed out before attempting the selected profile's login. FACEIT documents this sign-out flow in its [navigation guide](https://support.faceit.com/hc/en-us/articles/14996885023516-Navigating-FACEIT).
+- If the current account cannot be identified confidently, stop and ask the user to confirm or sign out manually; do not submit credentials into an uncertain session.
+- Treat Anti-Cheat sign-out separately. First confirm that its current official authentication flow supports sign-out or account switching; automate only that supported flow and verify the resulting account state. Do not assume website logout switches the Anti-Cheat session.
+- Make account switching explicit and visible because website logout signs out the active browser session. Do not clear cookies, edit browser storage, or manipulate authentication tokens to switch accounts.
+
 ## 13. Definition of done
 
-The implementation is complete when the existing internet café workflow remains unchanged by default; Home PC users can explicitly enable isolated FACEIT website and Anti-Cheat login assistance; credentials remain local in Windows Credential Manager; AutoHotkey v2 runs portably where possible and is never required for café users; failures do not interrupt unrelated launch actions; and security challenges remain handled through official/manual verification.
+The implementation code is in place on the feature branch. Completion of live rollout validation still requires confirming private-repository access and testing FACEIT website / Anti-Cheat behavior in the user's session. The existing café workflow defaults remain unchanged; Home PC automation is opt-in; credential records are DPAPI-encrypted before repository storage; AutoHotkey v2 is portable and optional; and CAPTCHA/2FA remains manual. No successful FACEIT authentication is claimed by the automated checks.

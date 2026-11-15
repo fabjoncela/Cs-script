@@ -11,7 +11,7 @@ del /q "%CAFE_RESTART_SIGNAL%" >nul 2>&1
 exit /b
 
 # POWERSHELL_GUI
-# CAFE_RELEASE=2026.11.13.7
+# CAFE_RELEASE=2026.11.15.1
 
 Add-Type -AssemblyName System.Windows.Forms
 Add-Type -AssemblyName System.Drawing
@@ -4236,6 +4236,37 @@ function Launch-ProfileApps {
     Open-MousePointerOptions
 }
 
+function Start-FaceitWebsiteForSelectedProfile {
+    $profileName=[string]$script:SelectedProfile
+    if(-not $script:GamingProfiles.Contains($profileName)){
+        [void][System.Windows.Forms.MessageBox]::Show('Select a CafeLauncher profile before starting FACEIT.','CafeLauncher FACEIT','OK','Information')
+        return
+    }
+    $settings=Get-FaceitAutomationSettings
+    if(Test-FaceitAutomationEnabled -and [bool]$settings.WebsiteAutoLogin){
+        [void](Invoke-FaceitProfileLogin -ProfileName $profileName -Purpose website)
+    }else{Open-FaceitMatchmaking}
+}
+
+function Start-FaceitAntiCheatForSelectedProfile {
+    $profileName=[string]$script:SelectedProfile
+    if(-not $script:GamingProfiles.Contains($profileName)){
+        [void][System.Windows.Forms.MessageBox]::Show('Select a CafeLauncher profile before starting FACEIT Anti-Cheat.','CafeLauncher FACEIT','OK','Information')
+        return
+    }
+    $faceitPath=Find-App -Paths @(
+        "$env:ProgramFiles\FACEIT AC\faceitclient.exe",
+        "${env:ProgramFiles(x86)}\FACEIT AC\faceitclient.exe"
+    )
+    if(-not $faceitPath){Launch-App -Name 'FACEIT Anti-Cheat' -Paths @();return}
+    try{Start-Process -FilePath $faceitPath}
+    catch{Write-Log 'Could not start FACEIT Anti-Cheat.' 'ERROR';[void][System.Windows.Forms.MessageBox]::Show('Could not start FACEIT Anti-Cheat.','CafeLauncher FACEIT','OK','Warning');return}
+    $settings=Get-FaceitAutomationSettings
+    if(-not(Test-FaceitAutomationEnabled) -or -not [bool]$settings.AntiCheatAutoLogin){return}
+    $choice=[System.Windows.Forms.MessageBox]::Show('If Anti-Cheat is already authenticated as the selected profile, choose No. If its official sign-in flow needs credentials, choose Yes to open FACEIT sign-in assistance. CAPTCHA and 2FA remain manual.','CafeLauncher FACEIT','YesNo','Question')
+    if($choice -eq [System.Windows.Forms.DialogResult]::Yes){[void](Invoke-FaceitProfileLogin -ProfileName $profileName -Purpose anticheat)}
+}
+
 # ==============================================================
 # PROFILE DEFAULTS - Edit in GUI, save locally or sync via backend
 # Cloud profile settings: profiles/<ProfileName>.json (public read).
@@ -6851,6 +6882,497 @@ function Load-ProfileSettings {
         Write-Log "Profile settings JSON could not be read; using defaults: $($_.Exception.Message)" 'WARN'
     }
 }
+
+$script:FaceitCredentialRepositoryUrl = 'https://github.com/fabjoncela/faceitstuff.git'
+$script:FaceitCredentialRoot = Join-Path $env:LOCALAPPDATA 'CafeLauncher\FaceitCredentialStore'
+$script:FaceitCredentialCachePath = Join-Path $script:FaceitCredentialRoot 'cache'
+$script:FaceitCredentialRepoPath = Join-Path $script:FaceitCredentialRoot 'repository'
+$script:FaceitDeviceSettingsPath = Join-Path $env:LOCALAPPDATA 'CafeLauncher\DeviceSettings.json'
+$script:FaceitDeviceSettings = [ordered]@{
+    Environment='InternetCafe'
+    HomeFeatures=[ordered]@{
+        FaceitAutomation=[ordered]@{Enabled=$false;WebsiteAutoLogin=$false;AntiCheatAutoLogin=$false}
+    }
+}
+$script:FaceitRuntimeVersion = '2.0.31'
+$script:FaceitRuntimeBaseUrl = 'https://www.autohotkey.com/download/2.0'
+
+function Get-FaceitAutomationSettings {
+    $features=$script:FaceitDeviceSettings.HomeFeatures
+    if($null -eq $features -or $null -eq $features.FaceitAutomation){
+        return [pscustomobject]@{Enabled=$false;WebsiteAutoLogin=$false;AntiCheatAutoLogin=$false}
+    }
+    return $features.FaceitAutomation
+}
+
+function Load-FaceitDeviceSettings {
+    if(-not(Test-Path -LiteralPath $script:FaceitDeviceSettingsPath -PathType Leaf)){return}
+    try{
+        $raw=[IO.File]::ReadAllText($script:FaceitDeviceSettingsPath)
+        if($raw.Length -gt 65536){throw 'Device settings are too large.'}
+        $parsed=$raw | ConvertFrom-Json -ErrorAction Stop
+        if([string]$parsed.Environment -notin @('InternetCafe','HomePC')){throw 'Invalid device environment.'}
+        $automation=$parsed.HomeFeatures.FaceitAutomation
+        foreach($name in @('Enabled','WebsiteAutoLogin','AntiCheatAutoLogin')){
+            $property=$automation.PSObject.Properties[$name]
+            if(-not $property -or $property.Value -isnot [bool]){throw ('Invalid FACEIT setting: '+$name)}
+        }
+        $script:FaceitDeviceSettings=[ordered]@{
+            Environment=[string]$parsed.Environment
+            HomeFeatures=[ordered]@{FaceitAutomation=[ordered]@{
+                Enabled=[bool]$automation.Enabled
+                WebsiteAutoLogin=[bool]$automation.WebsiteAutoLogin
+                AntiCheatAutoLogin=[bool]$automation.AntiCheatAutoLogin
+            }}
+        }
+        Write-Log 'Loaded device-local Home PC settings.'
+    }catch{
+        $script:FaceitDeviceSettings=[ordered]@{
+            Environment='InternetCafe'
+            HomeFeatures=[ordered]@{FaceitAutomation=[ordered]@{Enabled=$false;WebsiteAutoLogin=$false;AntiCheatAutoLogin=$false}}
+        }
+        Write-Log ('Device settings could not be validated; Home PC features remain disabled: '+$_.Exception.Message) 'WARN'
+    }
+}
+
+function Save-FaceitDeviceSettings {
+    $dir=Split-Path -Parent $script:FaceitDeviceSettingsPath
+    if(-not(Test-Path -LiteralPath $dir -PathType Container)){New-Item -ItemType Directory -Path $dir -Force -ErrorAction Stop | Out-Null}
+    $tmp=$script:FaceitDeviceSettingsPath+'.'+[guid]::NewGuid().ToString('N')+'.tmp'
+    try{
+        [IO.File]::WriteAllText($tmp,($script:FaceitDeviceSettings | ConvertTo-Json -Depth 6),(New-Object Text.UTF8Encoding($false)))
+        Move-Item -LiteralPath $tmp -Destination $script:FaceitDeviceSettingsPath -Force -ErrorAction Stop
+    }finally{if(Test-Path -LiteralPath $tmp){Remove-Item -LiteralPath $tmp -Force -ErrorAction SilentlyContinue}}
+}
+
+function Test-FaceitAutomationEnabled {
+    $settings=Get-FaceitAutomationSettings
+    return ($script:FaceitDeviceSettings.Environment -ceq 'HomePC' -and [bool]$settings.Enabled)
+}
+
+function Get-FaceitCredentialCacheFile {
+    param([Parameter(Mandatory=$true)][string]$ProfileName)
+    if(-not $script:GamingProfiles.Contains($ProfileName)){throw 'Unknown CafeLauncher profile.'}
+    return (Join-Path $script:FaceitCredentialCachePath ($ProfileName+'.json'))
+}
+
+function Get-FaceitCredentialDeleteMarker {
+    param([Parameter(Mandatory=$true)][string]$ProfileName)
+    if(-not $script:GamingProfiles.Contains($ProfileName)){throw 'Unknown CafeLauncher profile.'}
+    return (Join-Path $script:FaceitCredentialCachePath ($ProfileName+'.delete'))
+}
+
+function Protect-FaceitCredentialRecord {
+    param([Parameter(Mandatory=$true)][string]$ProfileName,[Parameter(Mandatory=$true)][string]$Login,[Parameter(Mandatory=$true)][string]$Password)
+    if(-not $script:GamingProfiles.Contains($ProfileName)){throw 'Unknown CafeLauncher profile.'}
+    if([string]::IsNullOrWhiteSpace($Login) -or $Login.Length -gt 320 -or $Login -match '[\r\n\x00]'){throw 'Enter a valid FACEIT login identifier.'}
+    if([string]::IsNullOrEmpty($Password) -or $Password.Length -gt 2048 -or $Password -match '[\r\n\x00]'){throw 'Enter a valid FACEIT password.'}
+    Add-Type -AssemblyName System.Security -ErrorAction Stop
+    $plainText=ConvertTo-Json -InputObject ([ordered]@{SchemaVersion=1;ProfileName=$ProfileName;Login=$Login;Password=$Password}) -Compress -Depth 3
+    [byte[]]$plainBytes=[Text.Encoding]::UTF8.GetBytes($plainText)
+    [byte[]]$entropy=[Text.Encoding]::UTF8.GetBytes(('CafeLauncher.FaceitCredentialStore.v1|'+$ProfileName))
+    try{
+        [byte[]]$protected=[Security.Cryptography.ProtectedData]::Protect($plainBytes,$entropy,[Security.Cryptography.DataProtectionScope]::CurrentUser)
+        return [ordered]@{SchemaVersion=1;ProfileName=$ProfileName;ProtectedData=[Convert]::ToBase64String($protected)}
+    }finally{
+        if($plainBytes){[Array]::Clear($plainBytes,0,$plainBytes.Length)}
+        if($entropy){[Array]::Clear($entropy,0,$entropy.Length)}
+        $plainText=''
+        $Login=''
+        $Password=''
+    }
+}
+
+function Unprotect-FaceitCredentialRecord {
+    param([Parameter(Mandatory=$true)][string]$ProfileName,[Parameter(Mandatory=$true)]$Record)
+    if(-not $script:GamingProfiles.Contains($ProfileName)){throw 'Unknown CafeLauncher profile.'}
+    if($null -eq $Record -or [int]$Record.SchemaVersion -ne 1 -or [string]$Record.ProfileName -cne $ProfileName){throw 'Credential record does not match the selected profile.'}
+    $encoded=[string]$Record.ProtectedData
+    if($encoded.Length -gt 32768){throw 'Encrypted credential record is invalid or too large.'}
+    Add-Type -AssemblyName System.Security -ErrorAction Stop
+    [byte[]]$protectedBytes=[Convert]::FromBase64String($encoded)
+    [byte[]]$entropy=[Text.Encoding]::UTF8.GetBytes(('CafeLauncher.FaceitCredentialStore.v1|'+$ProfileName))
+    [byte[]]$plainBytes=$null
+    $plainText=''
+    try{
+        $plainBytes=[Security.Cryptography.ProtectedData]::Unprotect($protectedBytes,$entropy,[Security.Cryptography.DataProtectionScope]::CurrentUser)
+        $plainText=[Text.Encoding]::UTF8.GetString($plainBytes)
+        $credential=$plainText | ConvertFrom-Json -ErrorAction Stop
+        if([int]$credential.SchemaVersion -ne 1 -or [string]$credential.ProfileName -cne $ProfileName -or
+           [string]::IsNullOrWhiteSpace([string]$credential.Login) -or [string]::IsNullOrEmpty([string]$credential.Password)){
+            throw 'Decrypted credential record is invalid.'
+        }
+        $decrypted=[pscustomobject]@{ProfileName=$ProfileName;Login=[string]$credential.Login;Password=[string]$credential.Password}
+        $credential.Login=''
+        $credential.Password=''
+        return $decrypted
+    }finally{
+        if($protectedBytes){[Array]::Clear($protectedBytes,0,$protectedBytes.Length)}
+        if($plainBytes){[Array]::Clear($plainBytes,0,$plainBytes.Length)}
+        if($entropy){[Array]::Clear($entropy,0,$entropy.Length)}
+        $plainText=''
+    }
+}
+
+function Save-FaceitCredentialRecord {
+    param([Parameter(Mandatory=$true)][string]$ProfileName,[Parameter(Mandatory=$true)][string]$Login,[Parameter(Mandatory=$true)][string]$Password)
+    $record=Protect-FaceitCredentialRecord -ProfileName $ProfileName -Login $Login -Password $Password
+    $dir=$script:FaceitCredentialCachePath
+    if(-not(Test-Path -LiteralPath $dir -PathType Container)){New-Item -ItemType Directory -Path $dir -Force -ErrorAction Stop | Out-Null}
+    $path=Get-FaceitCredentialCacheFile -ProfileName $ProfileName
+    $tmp=$path+'.'+[guid]::NewGuid().ToString('N')+'.tmp'
+    try{
+        [IO.File]::WriteAllText($tmp,($record | ConvertTo-Json -Compress -Depth 3),(New-Object Text.UTF8Encoding($false)))
+        Move-Item -LiteralPath $tmp -Destination $path -Force -ErrorAction Stop
+        $marker=Get-FaceitCredentialDeleteMarker -ProfileName $ProfileName
+        if(Test-Path -LiteralPath $marker){Remove-Item -LiteralPath $marker -Force -ErrorAction SilentlyContinue}
+    }finally{if(Test-Path -LiteralPath $tmp){Remove-Item -LiteralPath $tmp -Force -ErrorAction SilentlyContinue}}
+}
+
+function Get-FaceitCredentialRecord {
+    param([Parameter(Mandatory=$true)][string]$ProfileName)
+    $path=Get-FaceitCredentialCacheFile -ProfileName $ProfileName
+    $marker=Get-FaceitCredentialDeleteMarker -ProfileName $ProfileName
+    if(Test-Path -LiteralPath $marker){return $null}
+    if(-not(Test-Path -LiteralPath $path -PathType Leaf)){
+        $repoFile=Join-Path (Join-Path $script:FaceitCredentialRepoPath 'credentials') ($ProfileName+'.json')
+        if(-not(Test-Path -LiteralPath $repoFile -PathType Leaf)){return $null}
+        $dir=$script:FaceitCredentialCachePath
+        if(-not(Test-Path -LiteralPath $dir -PathType Container)){New-Item -ItemType Directory -Path $dir -Force -ErrorAction Stop | Out-Null}
+        Copy-Item -LiteralPath $repoFile -Destination $path -ErrorAction Stop
+    }
+    $raw=[IO.File]::ReadAllText($path)
+    if($raw.Length -gt 65536){throw 'Encrypted credential file is too large.'}
+    $record=$raw | ConvertFrom-Json -ErrorAction Stop
+    return (Unprotect-FaceitCredentialRecord -ProfileName $ProfileName -Record $record)
+}
+
+function Remove-FaceitCredentialRecord {
+    param([Parameter(Mandatory=$true)][string]$ProfileName)
+    $path=Get-FaceitCredentialCacheFile -ProfileName $ProfileName
+    $marker=Get-FaceitCredentialDeleteMarker -ProfileName $ProfileName
+    $dir=$script:FaceitCredentialCachePath
+    if(-not(Test-Path -LiteralPath $dir -PathType Container)){New-Item -ItemType Directory -Path $dir -Force -ErrorAction Stop | Out-Null}
+    if(Test-Path -LiteralPath $path){Remove-Item -LiteralPath $path -Force -ErrorAction Stop}
+    [IO.File]::WriteAllText($marker,'delete',(New-Object Text.UTF8Encoding($false)))
+}
+
+function ConvertTo-FaceitGitArgument {
+    param([Parameter(Mandatory=$true)][string]$Value)
+    $builder=New-Object Text.StringBuilder
+    [void]$builder.Append('"')
+    $slashes=0
+    foreach($character in $Value.ToCharArray()){
+        if($character -eq '\'){$slashes++;continue}
+        if($character -eq '"'){
+            if($slashes -gt 0){[void]$builder.Append(('\' * (2*$slashes)))}
+            [void]$builder.Append('\"')
+            $slashes=0
+            continue
+        }
+        if($slashes -gt 0){[void]$builder.Append(('\' * $slashes));$slashes=0}
+        [void]$builder.Append($character)
+    }
+    if($slashes -gt 0){[void]$builder.Append(('\' * (2*$slashes)))}
+    [void]$builder.Append('"')
+    return $builder.ToString()
+}
+
+function Invoke-FaceitGit {
+    param([Parameter(Mandatory=$true)][string]$WorkingDirectory,[Parameter(Mandatory=$true)][string[]]$Arguments)
+    $git=Get-Command git.exe -ErrorAction Stop
+    if(-not(Test-Path -LiteralPath $WorkingDirectory -PathType Container)){throw 'The local credential repository directory is unavailable.'}
+    $start=New-Object Diagnostics.ProcessStartInfo
+    $start.FileName=$git.Source
+    $start.WorkingDirectory=$WorkingDirectory
+    $start.Arguments=[string]::Join(' ',[string[]]@($Arguments | ForEach-Object {ConvertTo-FaceitGitArgument -Value ([string]$_)}))
+    $start.UseShellExecute=$false
+    $start.CreateNoWindow=$true
+    $start.RedirectStandardOutput=$true
+    $start.RedirectStandardError=$true
+    $start.EnvironmentVariables['GIT_TERMINAL_PROMPT']='0'
+    $start.EnvironmentVariables['GCM_INTERACTIVE']='never'
+    $process=New-Object Diagnostics.Process
+    $process.StartInfo=$start
+    try{
+        if(-not $process.Start()){throw 'Git could not be started.'}
+        $stdoutTask=$process.StandardOutput.ReadToEndAsync()
+        $stderrTask=$process.StandardError.ReadToEndAsync()
+        if(-not $process.WaitForExit(45000)){
+            try{$process.Kill()}catch{}
+            throw 'Git repository operation timed out.'
+        }
+        return [pscustomobject]@{ExitCode=[int]$process.ExitCode;Output=[string]$stdoutTask.Result;Error=[string]$stderrTask.Result}
+    }finally{$process.Dispose()}
+}
+
+function Sync-FaceitCredentialRepository {
+    param([switch]$ImportRemote)
+    $root=$script:FaceitCredentialRoot
+    $repo=$script:FaceitCredentialRepoPath
+    if(-not(Test-Path -LiteralPath $root -PathType Container)){New-Item -ItemType Directory -Path $root -Force -ErrorAction Stop | Out-Null}
+    if(-not(Test-Path -LiteralPath (Join-Path $repo '.git') -PathType Container)){
+        if(Test-Path -LiteralPath $repo){throw 'The local FACEIT credential repository path exists but is not a Git clone.'}
+        $clone=Invoke-FaceitGit -WorkingDirectory $root -Arguments @('clone',$script:FaceitCredentialRepositoryUrl,$repo)
+        if($clone.ExitCode -ne 0){throw 'Could not access the private FACEIT credential repository. Configure GitHub authentication and retry.'}
+    }
+    $configuredRemote=Invoke-FaceitGit -WorkingDirectory $repo -Arguments @('remote','get-url','origin')
+    if($configuredRemote.ExitCode -ne 0 -or [string]$configuredRemote.Output.Trim() -cne [string]$script:FaceitCredentialRepositoryUrl){throw 'The local credential clone points to an unexpected repository. No credentials were synced.'}
+    $remote=Invoke-FaceitGit -WorkingDirectory $repo -Arguments @('ls-remote','--heads','origin')
+    if($remote.ExitCode -ne 0){throw 'Could not read the FACEIT credential repository. Check GitHub access and retry.'}
+    $remoteBranches=@($remote.Output -split "`r?`n" | ForEach-Object {if($_ -match '^[0-9a-f]{40}\s+refs/heads/([A-Za-z0-9._/-]+)$'){$matches[1]}})
+    $branch='main'
+    if($remoteBranches.Count -gt 0){
+        $head=Invoke-FaceitGit -WorkingDirectory $repo -Arguments @('symbolic-ref','--quiet','--short','refs/remotes/origin/HEAD')
+        if($head.ExitCode -eq 0 -and $head.Output -match '^origin/(.+)$'){$branch=$matches[1]}
+        elseif($remoteBranches -contains 'main'){$branch='main'}
+        else{$branch=[string]$remoteBranches[0]}
+        $fetch=Invoke-FaceitGit -WorkingDirectory $repo -Arguments @('fetch','origin','--prune')
+        if($fetch.ExitCode -ne 0){throw 'Could not fetch encrypted FACEIT credentials from GitHub.'}
+        $hasLocalCommit=Invoke-FaceitGit -WorkingDirectory $repo -Arguments @('rev-parse','--verify','HEAD')
+        if($hasLocalCommit.ExitCode -ne 0){
+            $checkout=Invoke-FaceitGit -WorkingDirectory $repo -Arguments @('checkout','--track','-b',$branch,('origin/'+$branch))
+        }else{
+            $checkout=Invoke-FaceitGit -WorkingDirectory $repo -Arguments @('checkout',$branch)
+            if($checkout.ExitCode -ne 0){throw 'Could not select the remote credential branch.'}
+            $pull=Invoke-FaceitGit -WorkingDirectory $repo -Arguments @('pull','--ff-only','origin',$branch)
+            if($pull.ExitCode -ne 0){throw 'The credential repository has diverged. No credentials were overwritten; resolve the repository state and retry.'}
+        }
+        if($checkout.ExitCode -ne 0){throw 'Could not check out the remote credential branch.'}
+    }else{
+        $hasLocalCommit=Invoke-FaceitGit -WorkingDirectory $repo -Arguments @('rev-parse','--verify','HEAD')
+        if($hasLocalCommit.ExitCode -ne 0){
+            $branchName=Invoke-FaceitGit -WorkingDirectory $repo -Arguments @('branch','--show-current')
+            if($branchName.Output -cne 'main'){
+                $checkout=Invoke-FaceitGit -WorkingDirectory $repo -Arguments @('checkout','-B','main')
+                if($checkout.ExitCode -ne 0){throw 'Could not initialize the empty credential repository.'}
+            }
+        }else{
+            $branchName=Invoke-FaceitGit -WorkingDirectory $repo -Arguments @('branch','--show-current')
+            if($branchName.ExitCode -ne 0 -or [string]::IsNullOrWhiteSpace($branchName.Output)){throw 'Could not determine the local credential branch.'}
+            $branch=[string]$branchName.Output.Trim()
+        }
+    }
+    $credentialsDir=Join-Path $repo 'credentials'
+    if(-not(Test-Path -LiteralPath $credentialsDir -PathType Container)){New-Item -ItemType Directory -Path $credentialsDir -Force -ErrorAction Stop | Out-Null}
+    if($ImportRemote){
+        foreach($profileName in @($script:GamingProfiles.Keys)){
+            $cache=Get-FaceitCredentialCacheFile -ProfileName ([string]$profileName)
+            $marker=Get-FaceitCredentialDeleteMarker -ProfileName ([string]$profileName)
+            $remoteFile=Join-Path $credentialsDir ($profileName+'.json')
+            if(-not(Test-Path -LiteralPath $cache) -and -not(Test-Path -LiteralPath $marker) -and (Test-Path -LiteralPath $remoteFile -PathType Leaf)){
+                $raw=[IO.File]::ReadAllText($remoteFile)
+                if($raw.Length -gt 65536){throw 'An encrypted credential file in the repository is too large.'}
+                $record=$raw | ConvertFrom-Json -ErrorAction Stop
+                if([int]$record.SchemaVersion -ne 1 -or [string]$record.ProfileName -cne [string]$profileName){throw 'An encrypted credential file has an invalid profile identifier.'}
+                $null=Unprotect-FaceitCredentialRecord -ProfileName ([string]$profileName) -Record $record
+                Copy-Item -LiteralPath $remoteFile -Destination $cache -ErrorAction Stop
+            }
+        }
+    }
+    foreach($profileName in @($script:GamingProfiles.Keys)){
+        $profileName=[string]$profileName
+        $cache=Get-FaceitCredentialCacheFile -ProfileName $profileName
+        $marker=Get-FaceitCredentialDeleteMarker -ProfileName $profileName
+        $remoteFile=Join-Path $credentialsDir ($profileName+'.json')
+        if(Test-Path -LiteralPath $marker){
+            $relativeCredentialPath=('credentials/'+$profileName+'.json')
+            $rmArguments=@('rm','--ignore-unmatch','--',$relativeCredentialPath)
+            $rm=Invoke-FaceitGit -WorkingDirectory $repo -Arguments $rmArguments
+            if($rm.ExitCode -ne 0){throw 'Could not stage an encrypted credential deletion.'}
+        }elseif(Test-Path -LiteralPath $cache -PathType Leaf){
+            $cacheRaw=[IO.File]::ReadAllText($cache)
+            if($cacheRaw.Length -gt 65536){throw 'Local encrypted credential file is too large.'}
+            $cacheRecord=$cacheRaw | ConvertFrom-Json -ErrorAction Stop
+            if([int]$cacheRecord.SchemaVersion -ne 1 -or [string]$cacheRecord.ProfileName -cne $profileName){throw 'Local encrypted credential file has an invalid profile identifier.'}
+            $null=Unprotect-FaceitCredentialRecord -ProfileName $profileName -Record $cacheRecord
+            Copy-Item -LiteralPath $cache -Destination $remoteFile -Force -ErrorAction Stop
+            $relativeCredentialPath=('credentials/'+$profileName+'.json')
+            $addFile=Invoke-FaceitGit -WorkingDirectory $repo -Arguments @('add','--',$relativeCredentialPath)
+            if($addFile.ExitCode -ne 0){throw 'Could not stage encrypted credential records.'}
+        }
+    }
+    $status=Invoke-FaceitGit -WorkingDirectory $repo -Arguments @('status','--porcelain','--','credentials')
+    if($status.ExitCode -ne 0){throw 'Could not inspect the encrypted credential changes.'}
+    if(-not [string]::IsNullOrWhiteSpace($status.Output)){
+        $staged=Invoke-FaceitGit -WorkingDirectory $repo -Arguments @('diff','--cached','--quiet')
+        if($staged.ExitCode -eq 1){
+            $name=Invoke-FaceitGit -WorkingDirectory $repo -Arguments @('config','user.name')
+            if($name.ExitCode -ne 0 -or [string]::IsNullOrWhiteSpace($name.Output)){$null=Invoke-FaceitGit -WorkingDirectory $repo -Arguments @('config','user.name','CafeLauncher Credential Sync')}
+            $email=Invoke-FaceitGit -WorkingDirectory $repo -Arguments @('config','user.email')
+            if($email.ExitCode -ne 0 -or [string]::IsNullOrWhiteSpace($email.Output)){$null=Invoke-FaceitGit -WorkingDirectory $repo -Arguments @('config','user.email','cafelauncher@localhost')}
+            $commit=Invoke-FaceitGit -WorkingDirectory $repo -Arguments @('commit','-m','Update encrypted FACEIT credentials')
+            if($commit.ExitCode -ne 0){throw 'Could not create a commit for encrypted credentials.'}
+        }elseif($staged.ExitCode -ne 0){throw 'Could not inspect staged encrypted credentials.'}
+    }
+    $head=Invoke-FaceitGit -WorkingDirectory $repo -Arguments @('rev-parse','--verify','HEAD')
+    if($head.ExitCode -eq 0){
+        $push=Invoke-FaceitGit -WorkingDirectory $repo -Arguments @('push','--set-upstream','origin',$branch)
+        if($push.ExitCode -ne 0){throw 'Could not sync encrypted credentials. The local encrypted copy is retained for retry.'}
+        foreach($profileName in @($script:GamingProfiles.Keys)){
+            $marker=Get-FaceitCredentialDeleteMarker -ProfileName ([string]$profileName)
+            $repoFile=Join-Path $credentialsDir ([string]$profileName+'.json')
+            if((Test-Path -LiteralPath $marker) -and -not(Test-Path -LiteralPath $repoFile)){Remove-Item -LiteralPath $marker -Force -ErrorAction SilentlyContinue}
+        }
+    }
+    return [pscustomobject]@{Success=$true;Branch=$branch;Message='Encrypted credential repository is synchronized.'}
+}
+
+function Get-FaceitPortableRuntimePath {
+    return (Join-Path (Join-Path $env:LOCALAPPDATA 'CafeLauncher\Tools\AutoHotkeyV2') ('v'+$script:FaceitRuntimeVersion+'\AutoHotkey64.exe'))
+}
+
+function Install-FaceitPortableRuntime {
+    $runtimePath=Get-FaceitPortableRuntimePath
+    if(Test-Path -LiteralPath $runtimePath -PathType Leaf){
+        $existing=[Diagnostics.FileVersionInfo]::GetVersionInfo($runtimePath)
+        if($existing.ProductVersion -match ('^'+[regex]::Escape($script:FaceitRuntimeVersion)+'(?:\.|$)')){return $runtimePath}
+        throw 'The cached AutoHotkey runtime failed its version check. Remove that version folder and retry.'
+    }
+    $base=Join-Path $env:LOCALAPPDATA 'CafeLauncher\Tools\AutoHotkeyV2'
+    $temp=Join-Path $base ('download-'+[guid]::NewGuid().ToString('N'))
+    $extract=Join-Path $temp 'extract'
+    if(-not(Test-Path -LiteralPath $temp -PathType Container)){New-Item -ItemType Directory -Path $temp -Force -ErrorAction Stop | Out-Null}
+    try{
+        [Net.ServicePointManager]::SecurityProtocol=[Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
+        $zipName='AutoHotkey_'+$script:FaceitRuntimeVersion+'.zip'
+        $zipPath=Join-Path $temp $zipName
+        $hashPath=Join-Path $temp ($zipName+'.sha256')
+        $client=New-Object Net.WebClient
+        try{
+            $client.DownloadFile(($script:FaceitRuntimeBaseUrl+'/'+$zipName),$zipPath)
+            $client.DownloadFile(($script:FaceitRuntimeBaseUrl+'/'+$zipName+'.sha256'),$hashPath)
+        }finally{$client.Dispose()}
+        $expected=[IO.File]::ReadAllText($hashPath).Trim().Split(@(' ',"`t"),[StringSplitOptions]::RemoveEmptyEntries)[0].ToLowerInvariant()
+        if($expected -notmatch '^[a-f0-9]{64}$'){throw 'AutoHotkey checksum metadata from the official source was invalid.'}
+        $sha=[Security.Cryptography.SHA256]::Create()
+        try{$actual=([BitConverter]::ToString($sha.ComputeHash([IO.File]::ReadAllBytes($zipPath))).Replace('-','')).ToLowerInvariant()}finally{$sha.Dispose()}
+        if($actual -cne $expected){throw 'AutoHotkey portable archive checksum did not match the official checksum.'}
+        Expand-Archive -LiteralPath $zipPath -DestinationPath $extract -Force -ErrorAction Stop
+        $exe=Get-ChildItem -LiteralPath $extract -Filter 'AutoHotkey64.exe' -File -Recurse -ErrorAction Stop | Select-Object -First 1
+        if(-not $exe){throw 'The verified AutoHotkey archive did not contain AutoHotkey64.exe.'}
+        $fileVersion=[Diagnostics.FileVersionInfo]::GetVersionInfo($exe.FullName)
+        if($fileVersion.ProductVersion -notmatch ('^'+[regex]::Escape($script:FaceitRuntimeVersion)+'(?:\.|$)')){throw 'The portable AutoHotkey executable version did not match the requested version.'}
+        $targetDir=Split-Path -Parent $runtimePath
+        if(-not(Test-Path -LiteralPath $targetDir -PathType Container)){New-Item -ItemType Directory -Path $targetDir -Force -ErrorAction Stop | Out-Null}
+        Copy-Item -LiteralPath $exe.FullName -Destination $runtimePath -Force -ErrorAction Stop
+        $installed=[Diagnostics.FileVersionInfo]::GetVersionInfo($runtimePath)
+        if($installed.ProductVersion -notmatch ('^'+[regex]::Escape($script:FaceitRuntimeVersion)+'(?:\.|$)')){throw 'The installed portable AutoHotkey runtime failed its version check.'}
+        return $runtimePath
+    }finally{if(Test-Path -LiteralPath $temp){Remove-Item -LiteralPath $temp -Recurse -Force -ErrorAction SilentlyContinue}}
+}
+
+function Get-FaceitLoginHelperPath {
+    $dir=Join-Path $env:LOCALAPPDATA 'CafeLauncher\FaceitAutomation'
+    if(-not(Test-Path -LiteralPath $dir -PathType Container)){New-Item -ItemType Directory -Path $dir -Force -ErrorAction Stop | Out-Null}
+    $path=Join-Path $dir 'FaceitLogin.ahk'
+    $source=@'
+#Requires AutoHotkey v2.0
+#SingleInstance Force
+#Warn
+try {
+    input := FileOpen("*", "r", "UTF-8")
+    if !IsObject(input)
+        ExitApp(10)
+    login := input.ReadLine()
+    password := input.ReadLine()
+    input.Close()
+    if (login = "" || password = "")
+        ExitApp(11)
+    if !WinWaitActive("ahk_exe chrome.exe",, 20)
+        ExitApp(12)
+    title := WinGetTitle("A")
+    if !InStr(title, "FACEIT", false)
+        ExitApp(13)
+    Sleep(300)
+    SendText(login)
+    Send("{Tab}")
+    Sleep(120)
+    SendText(password)
+    Sleep(120)
+    Send("{Enter}")
+    login := ""
+    password := ""
+    ExitApp(0)
+} catch {
+    ExitApp(14)
+}
+'@
+    [IO.File]::WriteAllText($path,$source,(New-Object Text.UTF8Encoding($false)))
+    return $path
+}
+
+function Invoke-FaceitCredentialTyping {
+    param([Parameter(Mandatory=$true)]$Credential,[string]$Purpose='website')
+    $runtime=Get-FaceitPortableRuntimePath
+    if(-not(Test-Path -LiteralPath $runtime -PathType Leaf)){
+        $choice=[System.Windows.Forms.MessageBox]::Show('The verified portable AutoHotkey v2 runtime is not prepared. Download and verify it from the official source now?','CafeLauncher FACEIT','YesNo','Question')
+        if($choice -ne [System.Windows.Forms.DialogResult]::Yes){return $false}
+        $runtime=Install-FaceitPortableRuntime
+    }
+    $loginUri='https://www.faceit.com/en/login'
+    $chrome=Get-ChromePath
+    if($chrome){Start-Process -FilePath $chrome -ArgumentList $loginUri}
+    else{Start-Process $loginUri}
+    $verb=if($Purpose -eq 'anticheat'){'Anti-Cheat sign-in'}else{'website sign-in'}
+    $message="FACEIT $verb opened. If the page is already signed in, cancel this step. Otherwise, focus the email or username field in the FACEIT login form, then choose OK. CafeLauncher will type the selected profile's saved login, move to the password field, and submit the official form. CAPTCHA, 2FA, and other checks remain manual."
+    $choice=[System.Windows.Forms.MessageBox]::Show($message,'CafeLauncher FACEIT','OKCancel','Information')
+    if($choice -ne [System.Windows.Forms.DialogResult]::OK){return $false}
+    $helper=Get-FaceitLoginHelperPath
+    $start=New-Object Diagnostics.ProcessStartInfo
+    $start.FileName=$runtime
+    $start.Arguments='"'+$helper+'"'
+    $start.UseShellExecute=$false
+    $start.CreateNoWindow=$true
+    $start.RedirectStandardInput=$true
+    $start.RedirectStandardOutput=$true
+    $start.RedirectStandardError=$true
+    $start.StandardInputEncoding=New-Object Text.UTF8Encoding($false)
+    $process=New-Object Diagnostics.Process
+    $process.StartInfo=$start
+    try{
+        if(-not $process.Start()){throw 'AutoHotkey helper did not start.'}
+        $process.StandardInput.WriteLine([string]$Credential.Login)
+        $process.StandardInput.WriteLine([string]$Credential.Password)
+        $process.StandardInput.Close()
+        if(-not $process.WaitForExit(25000)){$process.Kill();throw 'FACEIT login helper timed out.'}
+        if($process.ExitCode -ne 0){throw 'The login form was not confirmed in the active Chrome window. No credentials were submitted.'}
+        [void][System.Windows.Forms.MessageBox]::Show('FACEIT sign-in was submitted. Check the browser result and complete any verification manually. CafeLauncher cannot claim authentication until you confirm the signed-in account.','CafeLauncher FACEIT','OK','Information')
+        return $true
+    }finally{
+        if($process){$process.Dispose()}
+        $Credential.Login=''
+        $Credential.Password=''
+    }
+}
+
+function Invoke-FaceitProfileLogin {
+    param([Parameter(Mandatory=$true)][string]$ProfileName,[ValidateSet('website','anticheat')][string]$Purpose='website')
+    if(-not(Test-FaceitAutomationEnabled)){return $false}
+    $settings=Get-FaceitAutomationSettings
+    if(($Purpose -eq 'website' -and -not [bool]$settings.WebsiteAutoLogin) -or ($Purpose -eq 'anticheat' -and -not [bool]$settings.AntiCheatAutoLogin)){return $false}
+    $credential=$null
+    try{
+        $credential=Get-FaceitCredentialRecord -ProfileName $ProfileName
+        if($null -eq $credential){
+            [void][System.Windows.Forms.MessageBox]::Show(('No FACEIT credentials are saved for '+$ProfileName+'. Add them in Settings.'),'CafeLauncher FACEIT','OK','Warning')
+            return $false
+        }
+        return (Invoke-FaceitCredentialTyping -Credential $credential -Purpose $Purpose)
+    }catch{
+        Write-Log ('FACEIT '+$Purpose+' assistance failed for '+$ProfileName+'; secret details were omitted.') 'WARN'
+        [void][System.Windows.Forms.MessageBox]::Show('FACEIT login assistance could not continue. Check Settings, repository access, and the saved profile credentials. No secret values were written to the log.','CafeLauncher FACEIT','OK','Warning')
+        return $false
+    }finally{
+        if($credential){$credential.Login='';$credential.Password=''}
+    }
+}
+
+function Load-FaceitDeviceSettingsAtStartup {
+    Load-FaceitDeviceSettings
+}
+
+Load-FaceitDeviceSettingsAtStartup
 
 function Export-ProfileValues {
     param([string]$ProfileName)
@@ -11262,6 +11784,64 @@ if($script:GitHubRateLimitSnapshot){
         -Limit ([string]$script:GitHubRateLimitSnapshot.Limit)
 }
 
+function Save-FaceitSettingsFromUi {
+    $automation=$script:FaceitDeviceSettings.HomeFeatures.FaceitAutomation
+    $environment=if([string]$script:FaceitEnvironmentCombo.SelectedItem -eq 'Home PC'){'HomePC'}else{'InternetCafe'}
+    $script:FaceitDeviceSettings.Environment=$environment
+    $automation.Enabled=[bool]$script:FaceitAutomationEnabledCheck.Checked
+    $automation.WebsiteAutoLogin=[bool]$script:FaceitWebsiteAutoLoginCheck.Checked
+    $automation.AntiCheatAutoLogin=[bool]$script:FaceitAntiCheatAutoLoginCheck.Checked
+    Save-FaceitDeviceSettings
+    Update-FaceitSettingsPanel
+}
+
+function Update-FaceitCredentialStatus {
+    if(-not $script:FaceitCredentialProfileCombo -or -not $script:FaceitCredentialStatusLabel){return}
+    $profileName=[string]$script:FaceitCredentialProfileCombo.SelectedItem
+    if(-not $profileName){$script:FaceitCredentialStatusLabel.Text='Select a profile.';return}
+    $cache=Get-FaceitCredentialCacheFile -ProfileName $profileName
+    $marker=Get-FaceitCredentialDeleteMarker -ProfileName $profileName
+    $repoFile=Join-Path (Join-Path $script:FaceitCredentialRepoPath 'credentials') ($profileName+'.json')
+    if(Test-Path -LiteralPath $marker){$script:FaceitCredentialStatusLabel.Text='Credential deletion pending repository sync.'}
+    elseif(Test-Path -LiteralPath $cache -PathType Leaf){$script:FaceitCredentialStatusLabel.Text='Encrypted credential saved locally; repository sync may be pending.'}
+    elseif(Test-Path -LiteralPath $repoFile -PathType Leaf){$script:FaceitCredentialStatusLabel.Text='Encrypted credential available in the local repository clone.'}
+    else{$script:FaceitCredentialStatusLabel.Text='No saved FACEIT credential for this profile.'}
+}
+
+function Update-FaceitSettingsPanel {
+    if(-not $script:FaceitEnvironmentCombo){return}
+    $isHomeEnvironment=[string]$script:FaceitEnvironmentCombo.SelectedItem -eq 'Home PC'
+    $script:FaceitAutomationEnabledCheck.Enabled=$isHomeEnvironment
+    $active=$isHomeEnvironment -and [bool]$script:FaceitAutomationEnabledCheck.Checked
+    $script:FaceitWebsiteAutoLoginCheck.Enabled=$active
+    $script:FaceitAntiCheatAutoLoginCheck.Enabled=$active
+    $script:FaceitCredentialProfileCombo.Enabled=$isHomeEnvironment
+    $script:FaceitLoginInput.Enabled=$isHomeEnvironment
+    $script:FaceitPasswordInput.Enabled=$isHomeEnvironment
+    $script:FaceitSaveCredentialButton.Enabled=$isHomeEnvironment
+    $script:FaceitDeleteCredentialButton.Enabled=$isHomeEnvironment
+    $script:FaceitSyncCredentialButton.Enabled=$isHomeEnvironment
+    $script:FaceitRuntimeButton.Enabled=$active
+    $runtimePath=Get-FaceitPortableRuntimePath
+    $script:FaceitRuntimeStatusLabel.Text=if(Test-Path -LiteralPath $runtimePath -PathType Leaf){'Portable AutoHotkey v'+$script:FaceitRuntimeVersion+' verified'}else{'Portable AutoHotkey v'+$script:FaceitRuntimeVersion+' not prepared'}
+    Update-FaceitCredentialStatus
+}
+
+function Invoke-FaceitSettingsCredentialSync {
+    param([switch]$ImportRemote)
+    $script:FaceitCredentialStatusLabel.Text='Syncing encrypted credential records…'
+    $script:FaceitSettingsTab.Refresh()
+    try{
+        $result=Sync-FaceitCredentialRepository -ImportRemote:$ImportRemote
+        $script:FaceitCredentialStatusLabel.Text=$result.Message
+        return $true
+    }catch{
+        $script:FaceitCredentialStatusLabel.Text='Encrypted local copy retained; repository sync failed. Check private-repo access and retry.'
+        [void][System.Windows.Forms.MessageBox]::Show('CafeLauncher kept the encrypted local record, but could not sync the private repository. Check GitHub access and try Sync again. No credential values were written to logs.','CafeLauncher FACEIT','OK','Warning')
+        return $false
+    }
+}
+
 $tabs=New-Object System.Windows.Forms.TabControl
 $tabs.Dock='Fill'
 $tabs.BackColor=$script:DashboardPalette.Background
@@ -11299,8 +11879,156 @@ $dashboard.BackColor=$script:DashboardPalette.Background
 $utilities=New-Object System.Windows.Forms.TabPage
 $utilities.Text='Tools & Apps'
 $utilities.BackColor=$script:DashboardPalette.Background
+$script:FaceitSettingsTab=New-Object System.Windows.Forms.TabPage
+$script:FaceitSettingsTab.Text='Settings'
+$script:FaceitSettingsTab.BackColor=$script:DashboardPalette.Background
 [void]$tabs.TabPages.Add($dashboard)
 [void]$tabs.TabPages.Add($utilities)
+[void]$tabs.TabPages.Add($script:FaceitSettingsTab)
+$settingsLayout=New-Object System.Windows.Forms.TableLayoutPanel
+$settingsLayout.Dock='Fill'
+$settingsLayout.ColumnCount=1
+$settingsLayout.RowCount=2
+$settingsLayout.Padding=New-Object System.Windows.Forms.Padding(18)
+[void]$settingsLayout.RowStyles.Add((New-Object System.Windows.Forms.RowStyle('Absolute',48)))
+[void]$settingsLayout.RowStyles.Add((New-Object System.Windows.Forms.RowStyle('Percent',100)))
+$script:FaceitSettingsTab.Controls.Add($settingsLayout)
+$settingsHeading=New-CafeLabel -Text 'DEVICE SETTINGS   |   Home PC features are opt-in and stay local to this Windows account' -FontSize 12 -Strong
+$settingsLayout.Controls.Add($settingsHeading,0,0)
+$settingsScroll=New-Object System.Windows.Forms.FlowLayoutPanel
+$settingsScroll.Dock='Fill'
+$settingsScroll.FlowDirection='TopDown'
+$settingsScroll.WrapContents=$false
+$settingsScroll.AutoScroll=$true
+$settingsScroll.BackColor=$script:DashboardPalette.Background
+$settingsLayout.Controls.Add($settingsScroll,0,1)
+$environmentRow=New-Object System.Windows.Forms.FlowLayoutPanel
+$environmentRow.Width=790;$environmentRow.Height=48;$environmentRow.WrapContents=$false
+$environmentLabel=New-CafeLabel -Text 'Device environment' -FontSize 10 -Strong
+$environmentLabel.Width=170;$environmentLabel.Height=34
+$script:FaceitEnvironmentCombo=New-Object System.Windows.Forms.ComboBox
+$script:FaceitEnvironmentCombo.DropDownStyle='DropDownList'
+$script:FaceitEnvironmentCombo.Width=220
+[void]$script:FaceitEnvironmentCombo.Items.Add('Internet Café')
+[void]$script:FaceitEnvironmentCombo.Items.Add('Home PC')
+$script:FaceitEnvironmentCombo.SelectedItem=if($script:FaceitDeviceSettings.Environment -ceq 'HomePC'){'Home PC'}else{'Internet Café'}
+$environmentRow.Controls.Add($environmentLabel);$environmentRow.Controls.Add($script:FaceitEnvironmentCombo)
+$settingsScroll.Controls.Add($environmentRow)
+$faceitOptions=New-Object System.Windows.Forms.GroupBox
+$faceitOptions.Text='Home PC → FACEIT automation'
+$faceitOptions.Width=790;$faceitOptions.Height=126
+$faceitOptions.ForeColor=$script:DashboardPalette.Text
+$faceitOptions.BackColor=$script:DashboardPalette.Surface
+$script:FaceitAutomationEnabledCheck=New-Object System.Windows.Forms.CheckBox
+$script:FaceitAutomationEnabledCheck.Text='Enable FACEIT login assistance'
+$script:FaceitAutomationEnabledCheck.Location=New-Object System.Drawing.Point(16,26)
+$script:FaceitAutomationEnabledCheck.Size=New-Object System.Drawing.Size(320,24)
+$script:FaceitWebsiteAutoLoginCheck=New-Object System.Windows.Forms.CheckBox
+$script:FaceitWebsiteAutoLoginCheck.Text='Website login assistance'
+$script:FaceitWebsiteAutoLoginCheck.Location=New-Object System.Drawing.Point(36,58)
+$script:FaceitWebsiteAutoLoginCheck.Size=New-Object System.Drawing.Size(290,24)
+$script:FaceitAntiCheatAutoLoginCheck=New-Object System.Windows.Forms.CheckBox
+$script:FaceitAntiCheatAutoLoginCheck.Text='Anti-Cheat login assistance'
+$script:FaceitAntiCheatAutoLoginCheck.Location=New-Object System.Drawing.Point(36,88)
+$script:FaceitAntiCheatAutoLoginCheck.Size=New-Object System.Drawing.Size(290,24)
+$settingsAutomation=Get-FaceitAutomationSettings
+$script:FaceitAutomationEnabledCheck.Checked=[bool]$settingsAutomation.Enabled
+$script:FaceitWebsiteAutoLoginCheck.Checked=[bool]$settingsAutomation.WebsiteAutoLogin
+$script:FaceitAntiCheatAutoLoginCheck.Checked=[bool]$settingsAutomation.AntiCheatAutoLogin
+$faceitOptions.Controls.Add($script:FaceitAutomationEnabledCheck)
+$faceitOptions.Controls.Add($script:FaceitWebsiteAutoLoginCheck)
+$faceitOptions.Controls.Add($script:FaceitAntiCheatAutoLoginCheck)
+$settingsScroll.Controls.Add($faceitOptions)
+$credentialGroup=New-Object System.Windows.Forms.GroupBox
+$credentialGroup.Text='Per-profile FACEIT credentials'
+$credentialGroup.Width=790;$credentialGroup.Height=224
+$credentialGroup.ForeColor=$script:DashboardPalette.Text
+$credentialGroup.BackColor=$script:DashboardPalette.Surface
+$profileLabel=New-CafeLabel -Text 'CafeLauncher profile' -FontSize 9
+$profileLabel.Location=New-Object System.Drawing.Point(16,28);$profileLabel.Size=New-Object System.Drawing.Size(150,22)
+$script:FaceitCredentialProfileCombo=New-Object System.Windows.Forms.ComboBox
+$script:FaceitCredentialProfileCombo.DropDownStyle='DropDownList'
+$script:FaceitCredentialProfileCombo.Location=New-Object System.Drawing.Point(174,25);$script:FaceitCredentialProfileCombo.Size=New-Object System.Drawing.Size(260,25)
+foreach($profileName in @($script:GamingProfiles.Keys)){[void]$script:FaceitCredentialProfileCombo.Items.Add([string]$profileName)}
+$defaultCredentialProfile=if($script:SelectedProfile -and $script:GamingProfiles.Contains([string]$script:SelectedProfile)){[string]$script:SelectedProfile}else{[string]@($script:GamingProfiles.Keys)[0]}
+$script:FaceitCredentialProfileCombo.SelectedItem=$defaultCredentialProfile
+$loginLabel=New-CafeLabel -Text 'FACEIT login' -FontSize 9
+$loginLabel.Location=New-Object System.Drawing.Point(16,66);$loginLabel.Size=New-Object System.Drawing.Size(150,22)
+$script:FaceitLoginInput=New-Object System.Windows.Forms.TextBox
+$script:FaceitLoginInput.Location=New-Object System.Drawing.Point(174,62);$script:FaceitLoginInput.Size=New-Object System.Drawing.Size(350,25)
+$passwordLabel=New-CafeLabel -Text 'Password' -FontSize 9
+$passwordLabel.Location=New-Object System.Drawing.Point(16,103);$passwordLabel.Size=New-Object System.Drawing.Size(150,22)
+$script:FaceitPasswordInput=New-Object System.Windows.Forms.TextBox
+$script:FaceitPasswordInput.Location=New-Object System.Drawing.Point(174,99);$script:FaceitPasswordInput.Size=New-Object System.Drawing.Size(350,25)
+$script:FaceitPasswordInput.UseSystemPasswordChar=$true
+$script:FaceitCredentialStatusLabel=New-CafeLabel -Text '' -FontSize 8
+$script:FaceitCredentialStatusLabel.Location=New-Object System.Drawing.Point(16,133);$script:FaceitCredentialStatusLabel.Size=New-Object System.Drawing.Size(740,22)
+$script:FaceitSaveCredentialButton=New-Object System.Windows.Forms.Button
+$script:FaceitSaveCredentialButton.Text='Save + Sync Encrypted'
+$script:FaceitSaveCredentialButton.Location=New-Object System.Drawing.Point(16,166);$script:FaceitSaveCredentialButton.Size=New-Object System.Drawing.Size(185,34)
+Style-CafeDashboardButton -Button $script:FaceitSaveCredentialButton -Primary
+$script:FaceitDeleteCredentialButton=New-Object System.Windows.Forms.Button
+$script:FaceitDeleteCredentialButton.Text='Delete Credential'
+$script:FaceitDeleteCredentialButton.Location=New-Object System.Drawing.Point(210,166);$script:FaceitDeleteCredentialButton.Size=New-Object System.Drawing.Size(150,34)
+Style-CafeDashboardButton -Button $script:FaceitDeleteCredentialButton
+$script:FaceitSyncCredentialButton=New-Object System.Windows.Forms.Button
+$script:FaceitSyncCredentialButton.Text='Sync Repository'
+$script:FaceitSyncCredentialButton.Location=New-Object System.Drawing.Point(370,166);$script:FaceitSyncCredentialButton.Size=New-Object System.Drawing.Size(150,34)
+Style-CafeDashboardButton -Button $script:FaceitSyncCredentialButton
+$credentialGroup.Controls.Add($profileLabel);$credentialGroup.Controls.Add($script:FaceitCredentialProfileCombo)
+$credentialGroup.Controls.Add($loginLabel);$credentialGroup.Controls.Add($script:FaceitLoginInput)
+$credentialGroup.Controls.Add($passwordLabel);$credentialGroup.Controls.Add($script:FaceitPasswordInput)
+$credentialGroup.Controls.Add($script:FaceitCredentialStatusLabel);$credentialGroup.Controls.Add($script:FaceitSaveCredentialButton)
+$credentialGroup.Controls.Add($script:FaceitDeleteCredentialButton);$credentialGroup.Controls.Add($script:FaceitSyncCredentialButton)
+$settingsScroll.Controls.Add($credentialGroup)
+$runtimeGroup=New-Object System.Windows.Forms.GroupBox
+$runtimeGroup.Text='Portable AutoHotkey v2'
+$runtimeGroup.Width=790;$runtimeGroup.Height=84
+$runtimeGroup.ForeColor=$script:DashboardPalette.Text
+$runtimeGroup.BackColor=$script:DashboardPalette.Surface
+$script:FaceitRuntimeStatusLabel=New-CafeLabel -Text '' -FontSize 9
+$script:FaceitRuntimeStatusLabel.Location=New-Object System.Drawing.Point(16,28);$script:FaceitRuntimeStatusLabel.Size=New-Object System.Drawing.Size(420,22)
+$script:FaceitRuntimeButton=New-Object System.Windows.Forms.Button
+$script:FaceitRuntimeButton.Text='Download + Verify Portable Runtime'
+$script:FaceitRuntimeButton.Location=New-Object System.Drawing.Point(470,22);$script:FaceitRuntimeButton.Size=New-Object System.Drawing.Size(270,34)
+Style-CafeDashboardButton -Button $script:FaceitRuntimeButton
+$runtimeGroup.Controls.Add($script:FaceitRuntimeStatusLabel);$runtimeGroup.Controls.Add($script:FaceitRuntimeButton)
+$settingsScroll.Controls.Add($runtimeGroup)
+$settingsNote=New-CafeLabel -Text 'Credentials are encrypted by CafeLauncher using Windows DPAPI for this Windows user. Only encrypted records are synced to the private repository. GitHub authentication must already be configured for Git.' -FontSize 8
+$settingsNote.Width=770;$settingsNote.Height=46;$settingsNote.ForeColor=$script:DashboardPalette.Muted
+$settingsScroll.Controls.Add($settingsNote)
+$script:FaceitEnvironmentCombo.Add_SelectedIndexChanged({Save-FaceitSettingsFromUi})
+$script:FaceitAutomationEnabledCheck.Add_CheckedChanged({Save-FaceitSettingsFromUi})
+$script:FaceitWebsiteAutoLoginCheck.Add_CheckedChanged({Save-FaceitSettingsFromUi})
+$script:FaceitAntiCheatAutoLoginCheck.Add_CheckedChanged({Save-FaceitSettingsFromUi})
+$script:FaceitCredentialProfileCombo.Add_SelectedIndexChanged({Update-FaceitCredentialStatus})
+$script:FaceitSaveCredentialButton.Add_Click({
+    $profileName=[string]$script:FaceitCredentialProfileCombo.SelectedItem
+    $password=[string]$script:FaceitPasswordInput.Text
+    try{
+        Save-FaceitCredentialRecord -ProfileName $profileName -Login ([string]$script:FaceitLoginInput.Text) -Password $password
+        $password='';$script:FaceitPasswordInput.Clear();$script:FaceitLoginInput.Clear()
+        if(Invoke-FaceitSettingsCredentialSync){$script:FaceitCredentialStatusLabel.Text=('Encrypted FACEIT credential synced for '+$profileName+'.')}
+        else{$script:FaceitCredentialStatusLabel.Text=('Encrypted FACEIT credential saved locally for '+$profileName+'; sync pending.')}
+    }catch{
+        $password='';$script:FaceitPasswordInput.Clear()
+        [void][System.Windows.Forms.MessageBox]::Show('CafeLauncher could not encrypt and save the credential. Check the selected profile and try again. Secret values were not logged.','CafeLauncher FACEIT','OK','Warning')
+    }
+})
+$script:FaceitDeleteCredentialButton.Add_Click({
+    $profileName=[string]$script:FaceitCredentialProfileCombo.SelectedItem
+    if([System.Windows.Forms.MessageBox]::Show(('Remove the current FACEIT credential for '+$profileName+' and queue deletion from the private repository? Older encrypted versions may remain in Git history.'),'CafeLauncher FACEIT','YesNo','Warning') -ne [System.Windows.Forms.DialogResult]::Yes){return}
+    try{Remove-FaceitCredentialRecord -ProfileName $profileName;[void](Invoke-FaceitSettingsCredentialSync);Update-FaceitCredentialStatus}
+    catch{[void][System.Windows.Forms.MessageBox]::Show('The local encrypted credential could not be removed.','CafeLauncher FACEIT','OK','Warning')}
+})
+$script:FaceitSyncCredentialButton.Add_Click({[void](Invoke-FaceitSettingsCredentialSync -ImportRemote);Update-FaceitCredentialStatus})
+$script:FaceitRuntimeButton.Add_Click({
+    $script:FaceitRuntimeStatusLabel.Text='Downloading official portable runtime and verifying SHA-256…'
+    $script:FaceitSettingsTab.Refresh()
+    try{$null=Install-FaceitPortableRuntime;$script:FaceitRuntimeStatusLabel.Text='Portable AutoHotkey v'+$script:FaceitRuntimeVersion+' verified'}
+    catch{$script:FaceitRuntimeStatusLabel.Text='Runtime setup failed; no unverified executable was used.';[void][System.Windows.Forms.MessageBox]::Show('Portable AutoHotkey setup failed. Check the network and official checksum source, then retry.','CafeLauncher FACEIT','OK','Warning')}
+})
+Update-FaceitSettingsPanel
 $dashGrid=New-Object System.Windows.Forms.TableLayoutPanel
 $dashGrid.Dock='Fill'
 $dashGrid.BackColor=$script:DashboardPalette.Background
@@ -11599,12 +12327,9 @@ New-Tile "LAUNCH ALL" 0 { Launch-ProfileApps } -Primary
 New-Tile "Steam" 1 { Start-DetectedSteam }
 New-Tile "Workshop Cleanup" 18 { Show-CafeWorkshopCleanupDialog }
 New-Tile "FACEIT Anti-Cheat" 2 {
-    Launch-App -Name "FACEIT Anti-Cheat" -Paths @(
-        "$env:ProgramFiles\FACEIT AC\faceitclient.exe",
-        "${env:ProgramFiles(x86)}\FACEIT AC\faceitclient.exe"
-    )
+    Start-FaceitAntiCheatForSelectedProfile
 }
-New-Tile "FACEIT Matchmaking" 3 { Open-FaceitMatchmaking }
+New-Tile "FACEIT Matchmaking" 3 { Start-FaceitWebsiteForSelectedProfile }
 New-Tile "Spotify" 4 { Open-Spotify }
 New-Tile "Logitech G HUB" 5 { Open-GHub }
 Complete-CafeTimingOperation -Id $script:DashboardActionTilesTimingId -Outcome 'Success'

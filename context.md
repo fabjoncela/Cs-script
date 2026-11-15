@@ -3,7 +3,7 @@
 This file gives Codex and maintainers the operational context needed to work safely in this repository. **Always follow the checked-out source tree.** The generated state block below reports the launcher release marker, not whether that code has shipped to `main`.
 
 <!-- BEGIN GENERATED LAUNCHER STATE -->
-- Launcher release: `2026.11.13.7`
+- Launcher release: `2026.11.15.1`
 - Generated from the unique `# CAFE_RELEASE` marker in `cafe.bat` by `tools/Update-Context.ps1`.
 <!-- END GENERATED LAUNCHER STATE -->
 
@@ -87,6 +87,7 @@ Main project files:
 | Steam/CS2 discovery and Play + Exec | `cafe.bat`: `Get-SteamLibraryRoots`, `Get-CS2SteamLaunchArguments`, `Start-CS2WithProfileCfg` | `Test-SteamPathDiscovery.ps1`, `Test-SteamLaunchOptions.ps1` |
 | Web profile actions and result mapping | `cafe.bat`: `Invoke-CafeWebApplyProfile`, `Invoke-CafeWebApplyGraphics`, `Invoke-CafeWebPlayExec`; `graphics/ApplyGraphics.ps1`; `web-runner/CafeLauncherWebRunner.cs` | `Test-CafeLauncher.ps1`, `Test-WebPlayExec.ps1`, `Test-WebProfileActions.ps1`, `Test-WebRunnerCompatibility.ps1`; backend action tests in `cafelauncher-backend/test_backend.py` |
 | Workshop cleanup | `cafe.bat`: `Get-CafeWorkshopCleanupSnapshot`, `Remove-CafeWorkshopItems`, `Show-CafeWorkshopCleanupDialog` | `Test-WorkshopCleanup.ps1` |
+| Home PC FACEIT login assistance (feature branch) | `cafe.bat`: `Get/Save-FaceitDeviceSettings`, `Protect/Unprotect-FaceitCredentialRecord`, `Sync-FaceitCredentialRepository`, `Install-FaceitPortableRuntime`, `Invoke-FaceitProfileLogin`; UI is in the Settings tab | `Test-CafeLauncher.ps1`, `Test-FaceitAutomation.ps1` |
 | Logitech live DPI | `cafe.bat`: `Set-LogitechLiveDPI`, `Invoke-LogitechDPISetAndReadback` | `Test-LogitechDPI.ps1`, `Test-SuperlightDevice.ps1` |
 | Action result reporting, PC diagnostics, and fallback GitHub quota display | `cafe.bat`: `Set-StepResult`, `Write-Log`, `Add-LiveLogLine`, `Get-PCDiagnostics`, `Set-CafeGitHubRateLimitDisplay` | `Test-StepResults.ps1`, `Test-GitHubRateLimit.ps1` |
 
@@ -340,6 +341,16 @@ The checks cover:
 - Graphics fixtures, legacy DVC range mapping without hardware writes, read-only NVIDIA capability inventory, mocked Steam launch arguments, and status reporting.
 
 A real CS2/Steam account and monitor smoke test remains separate.
+
+## Home PC FACEIT login assistance (feature branch)
+
+This feature exists on `codex/faceit-home-mode-automation-20261113`; it is not part of `main` unless merged. New and invalid device settings fail closed to Internet Café mode with FACEIT automation disabled. The Settings tab supports a separate Home PC mode, master opt-in, website and Anti-Cheat toggles, selected-profile credentials, encrypted repository sync, deletion, and optional portable AutoHotkey v2 setup. Existing Apply Profile and Apply Graphics actions do not initiate FACEIT login.
+
+CafeLauncher protects the account identifier and password together with Windows DPAPI `CurrentUser` scope before writing the per-profile record to `%LOCALAPPDATA%\CafeLauncher\FaceitCredentialStore` or the configured Git working tree. The encrypted record is profile-bound. The repository source is fixed to `https://github.com/fabjoncela/faceitstuff.git`; Git runs without a shell, command prompts are disabled, and the implementation relies on the user's existing Git credential helper. Only encrypted records may enter Git. DPAPI `CurrentUser` data is tied to this Windows user and machine; copying repository ciphertext to another PC does not migrate the secret. Deleting a record removes it from the current repository tree but cannot erase prior Git history.
+
+The portable AutoHotkey v2 package is downloaded from the official AutoHotkey site, SHA-256 checked against its sidecar, version checked, and cached under `%LOCALAPPDATA%\CafeLauncher\Tools\AutoHotkeyV2`. Login secrets are handed to the short-lived helper over standard input; the helper script and process command line contain no credentials. Website typing requires the user to confirm the visible login form is ready, and CAPTCHA/2FA/Google challenges remain manual. The UI does not verify the resulting FACEIT identity or successful sign-in. Anti-Cheat authentication status is not introspected; its existing launch is retained and website assistance is offered when the user reports that sign-in is needed. Account mismatch detection and official sign-out are later work.
+
+Automated coverage in `tools/Test-FaceitAutomation.ps1` uses DPAPI and an isolated local bare Git repository; its optional runtime check downloads/verifies AutoHotkey and validates the helper's syntax/EOF path without credentials or browser interaction. The target private repository's visibility and authenticated GitHub synchronization, live GUI review, FACEIT login, challenges, and Anti-Cheat sequence still require user-present validation. See `CafeLauncher_Home_Mode_FACEIT_Automation_Plan.md` for the complete plan and remaining checks.
 
 ## Per-profile optional website (2026.10.30.3)
 
