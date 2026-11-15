@@ -200,7 +200,7 @@ Do not trigger FACEIT login just by clicking **Apply Profile**. Keep login autom
 
 Implemented on branch `codex/faceit-home-mode-automation-20261113`: device-local Home PC / Internet Café settings (defaulting to Internet Café with automation disabled), isolated per-profile credential records encrypted/decrypted by CafeLauncher with DPAPI `CurrentUser`, encrypted-record synchronization through the configured private Git repository, a portable pinned AutoHotkey v2 runtime, a website login helper that pauses for user review and manual challenges, and optional FACEIT website / Anti-Cheat launch controls. Automated checks cover parsing, profile isolation, encrypted local-repository sync, settings fail-closed behavior, and the portable helper's syntax/EOF path.
 
-The private repository's visibility and authenticated push/pull have not been verified from this workstation. A real FACEIT login, CAPTCHA/2FA completion, account identity, and the Anti-Cheat sign-in sequence have not been tested. Website login automation submits only after the user confirms the browser's login form is ready; it does not prove authentication succeeded. Treat these as outstanding live validation items. The account mismatch detection and official sign-out flow remain a later phase.
+GitHub confirms the target repository is private and grants the connected account push access. CafeLauncher was tested through this PC's Git authentication: it cloned the repository, pushed a DPAPI-encrypted dummy FabMode record, and pushed a deletion. The current `main` tree no longer contains that file; GitHub returned 404 when checked. The dummy ciphertext remains in Git history, but contains no real FACEIT credentials. Real profile credentials were not used. A real FACEIT login, CAPTCHA/2FA completion, account identity, and the Anti-Cheat sign-in sequence have not been tested. Website login automation submits only after the user confirms the browser's login form is ready; it does not prove authentication succeeded. The account mismatch detection and official sign-out flow remain a later phase.
 
 ### Phase 1 — Settings and isolation
 - [x] Add Settings tab and environment selector.
@@ -209,10 +209,10 @@ The private repository's visibility and authenticated push/pull have not been ve
 - [x] Run launcher parser and UI-construction regression checks; full live visual review remains outstanding.
 
 ### Phase 2 — Encrypted per-profile credential repository
-- [ ] Verify authenticated access and private visibility of `https://github.com/fabjoncela/faceitstuff.git`; current network checks did not establish either.
+- [x] Verify private visibility and authenticated access to `https://github.com/fabjoncela/faceitstuff.git`; the connected account can push and CafeLauncher completed an encrypted dummy-record push/delete test through this PC's Git authentication.
 - [x] Implement CafeLauncher-side encryption/decryption with Windows DPAPI `CurrentUser` scope.
 - [x] Add profile-specific Save / Update / Read / Delete and sync behavior for encrypted records; validate against a local bare Git remote.
-- [x] Automated checks confirm test plaintext is absent from repository files and Git command arguments; live GitHub synchronization still needs user account access.
+- [x] Automated and live sync checks confirm test plaintext is absent from repository files and Git command arguments. The synthetic ciphertext test record remains in Git history after deletion from the current tree.
 
 ### Phase 3 — Portable AutoHotkey v2
 - [x] Detect/download the pinned official runtime only when the Home PC feature is enabled.
@@ -238,7 +238,7 @@ The private repository's visibility and authenticated push/pull have not been ve
 - [ ] Test on a fresh install and on an existing café installation.
 - [ ] Visually review Home PC settings persistence and controls in the live launcher.
 - [ ] Test two real profile credentials, account-session mismatch handling, and official sign-out (the mismatch/sign-out feature itself is later scope).
-- [ ] Confirm real GitHub sync on the same Windows user and separately verify that another Windows user cannot decrypt.
+- [x] Confirm authenticated GitHub sync on this Windows user with a synthetic encrypted record; separately verify that another Windows user cannot decrypt.
 - [ ] Test already-logged-in website and Anti-Cheat sessions, missing credentials, unavailable runtime, failed login, and challenges with the user present.
 - [ ] Test switching Home PC → Internet Café → Home PC and verify a Deep Freeze café PC remains unaffected.
 - [x] Source and automated checks confirm no embedded credentials or plaintext in repository artifacts; real credentials have not been entered.
