@@ -7369,27 +7369,6 @@ try {
     title := WinGetTitle("A")
     if !InStr(title, "FACEIT", false)
         ExitApp(13)
-    stage := "verify_official_host"
-    savedClipboard := ClipboardAll()
-    pageUrl := ""
-    urlVerified := false
-    try {
-        A_Clipboard := ""
-        Send("^l")
-        Sleep(100)
-        Send("^c")
-        if ClipWait(2) {
-            pageUrl := A_Clipboard
-            urlVerified := RegExMatch(pageUrl, "i)^https://accounts\.faceit\.com(?:[/:]|$)") > 0
-        }
-        Send("{Esc}")
-    } finally {
-        A_Clipboard := savedClipboard
-        savedClipboard := ""
-    }
-    pageUrl := ""
-    if !urlVerified
-        ExitApp(15)
     Sleep(300)
     stage := "type_login"
     Send("^a")
@@ -7441,9 +7420,9 @@ function Invoke-FaceitCredentialTyping {
         $chrome=Get-ChromePath
         if($chrome){Start-Process -FilePath $chrome -ArgumentList $loginUri}
         else{Start-Process $loginUri}
-        $message="FACEIT homepage opened. Click its Log in button and wait for the official accounts.faceit.com sign-in page. If the page is already signed in, shows the wrong account, or looks unexpected, cancel. Otherwise, focus the email or username field, then choose OK. Before typing, CafeLauncher checks that the browser is on the exact official accounts.faceit.com host. It then types the selected profile's saved login and submits. CAPTCHA, 2FA, and other checks remain manual."
+        $message="FACEIT homepage opened. Click its Log in button and wait for the official accounts.faceit.com sign-in page. If the page is already signed in, shows the wrong account, or looks unexpected, cancel. Otherwise, verify the address bar shows exactly accounts.faceit.com, focus the email or username field, then choose OK. CafeLauncher will type the selected profile's saved login and submit. CAPTCHA, 2FA, and other checks remain manual."
     }else{
-        $message="Use the sign-in page opened by FACEIT Anti-Cheat; CafeLauncher will not open or replace that OAuth page. If the page is already signed in, shows the wrong account, or looks unexpected, cancel. Otherwise, focus its email or username field, then choose OK. Before typing, CafeLauncher checks that the browser is on the exact official accounts.faceit.com host. It then types the selected profile's saved login and submits. CAPTCHA, 2FA, and other checks remain manual."
+        $message="Use the sign-in page opened by FACEIT Anti-Cheat; CafeLauncher will not open or replace that OAuth page. If the page is already signed in, shows the wrong account, or looks unexpected, cancel. Otherwise, verify the address bar shows exactly accounts.faceit.com, focus its email or username field, then choose OK. CafeLauncher will type the selected profile's saved login and submit. CAPTCHA, 2FA, and other checks remain manual."
     }
     $Stage.Value='await_user_ready'
     $choice=[System.Windows.Forms.MessageBox]::Show($message,'CafeLauncher FACEIT','OKCancel','Information')
@@ -7479,7 +7458,6 @@ function Invoke-FaceitCredentialTyping {
                 12 {'faceit_tab_not_active'}
                 13 {'faceit_window_title_unexpected'}
                 14 {'helper_internal_error'}
-                15 {'faceit_domain_unverified'}
                 default {'helper_failed'}
             }
             if([int]$process.ExitCode -eq 14 -and $helperErrorStage -match '^(read_input|wait_for_faceit_window|verify_official_host|type_login|submit_login)$'){$stageCode='helper_internal_error_'+$helperErrorStage}
@@ -7526,11 +7504,9 @@ function Invoke-FaceitProfileLogin {
             'helper_timeout' {'Activate the intended FACEIT sign-in tab and retry.'}
             'faceit_tab_not_active' {'Bring the FACEIT sign-in tab to the front and retry.'}
             'faceit_window_title_unexpected' {'Open the official FACEIT sign-in page in a browser tab whose title includes FACEIT, then retry.'}
-            'faceit_domain_unverified' {'Return to FACEIT, open its official sign-in page, and retry. The helper did not type credentials.'}
             'helper_stdin_unavailable' {'Restart CafeLauncher and retry; the helper could not read its private input channel.'}
             'helper_credentials_empty' {'Resave this profile credential in Settings and retry.'}
             'helper_internal_error' {'The helper stopped unexpectedly. Retry once; if it repeats, report the stage and error type.'}
-            'helper_internal_error_verify_official_host' {'Return to the official FACEIT sign-in page and retry. The helper did not type credentials.'}
             'helper_internal_error_type_login' {'Check that the official login form is still open and its email or username field was focused before choosing OK.'}
             'helper_internal_error_submit_login' {'Check the browser for a FACEIT response or challenge. Sign-in success still needs your confirmation.'}
             'helper_internal_error_*' {'The AutoHotkey helper stopped at this step. Retry once and report the stage and error type if it repeats.'}
