@@ -4274,7 +4274,7 @@ function Start-FaceitAntiCheatForSelectedProfile {
     catch{Write-Log 'Could not start FACEIT Anti-Cheat.' 'ERROR';[void][System.Windows.Forms.MessageBox]::Show('Could not start FACEIT Anti-Cheat.','CafeLauncher FACEIT','OK','Warning');return}
     $settings=Get-FaceitAutomationSettings
     if(-not(Test-FaceitAutomationEnabled) -or -not [bool]$settings.AntiCheatAutoLogin){return}
-    $choice=[System.Windows.Forms.MessageBox]::Show('If Anti-Cheat is already authenticated as the selected profile, choose No. If its official sign-in flow needs credentials, choose Yes to open FACEIT sign-in assistance. CAPTCHA and 2FA remain manual.','CafeLauncher FACEIT','YesNo','Question')
+    $choice=[System.Windows.Forms.MessageBox]::Show('If Anti-Cheat needs sign-in, click its official Login button and wait for the FACEIT browser page to open. Then choose Yes here to use the selected profile credentials. Choose No if Anti-Cheat is already signed in as that profile. If the browser shows the wrong account or you are unsure, cancel. CAPTCHA and 2FA remain manual.','CafeLauncher FACEIT','YesNo','Question')
     if($choice -eq [System.Windows.Forms.DialogResult]::Yes){[void](Invoke-FaceitProfileLogin -ProfileName $profileName -Purpose anticheat)}
 }
 
@@ -7362,7 +7362,7 @@ try {
     input.Close()
     if (login = "" || password = "")
         ExitApp(11)
-    if !WinWaitActive("ahk_exe chrome.exe",, 20)
+    if !WinWaitActive("FACEIT",, 20)
         ExitApp(12)
     title := WinGetTitle("A")
     if !InStr(title, "FACEIT", false)
@@ -7385,6 +7385,12 @@ try {
     return $path
 }
 
+function Get-FaceitLoginStartUri {
+    param([ValidateSet('website','anticheat')][string]$Purpose='website')
+    if($Purpose -eq 'website'){return 'https://www.faceit.com/en/login'}
+    return $null
+}
+
 function Invoke-FaceitCredentialTyping {
     param([Parameter(Mandatory=$true)]$Credential,[string]$Purpose='website')
     $runtime=Get-FaceitPortableRuntimePath
@@ -7393,12 +7399,15 @@ function Invoke-FaceitCredentialTyping {
         if($choice -ne [System.Windows.Forms.DialogResult]::Yes){return $false}
         $runtime=Install-FaceitPortableRuntime
     }
-    $loginUri='https://www.faceit.com/en/login'
-    $chrome=Get-ChromePath
-    if($chrome){Start-Process -FilePath $chrome -ArgumentList $loginUri}
-    else{Start-Process $loginUri}
-    $verb=if($Purpose -eq 'anticheat'){'Anti-Cheat sign-in'}else{'website sign-in'}
-    $message="FACEIT $verb opened. If the page is already signed in, cancel this step. Otherwise, focus the email or username field in the FACEIT login form, then choose OK. CafeLauncher will type the selected profile's saved login, move to the password field, and submit the official form. CAPTCHA, 2FA, and other checks remain manual."
+    $loginUri=Get-FaceitLoginStartUri -Purpose $Purpose
+    if($loginUri){
+        $chrome=Get-ChromePath
+        if($chrome){Start-Process -FilePath $chrome -ArgumentList $loginUri}
+        else{Start-Process $loginUri}
+        $message="FACEIT website sign-in opened. If the page is already signed in, shows the wrong account, or looks unexpected, cancel. Otherwise, verify the address bar shows faceit.com, focus the email or username field, then choose OK. CafeLauncher will type the selected profile's saved login and submit the official form. CAPTCHA, 2FA, and other checks remain manual."
+    }else{
+        $message="Use the sign-in page opened by FACEIT Anti-Cheat; CafeLauncher will not open or replace that OAuth page. Verify the address bar shows accounts.faceit.com. If the page is already signed in, shows the wrong account, or looks unexpected, cancel. Otherwise, focus its email or username field, then choose OK. CafeLauncher will type the selected profile's saved login and submit. CAPTCHA, 2FA, and other checks remain manual."
+    }
     $choice=[System.Windows.Forms.MessageBox]::Show($message,'CafeLauncher FACEIT','OKCancel','Information')
     if($choice -ne [System.Windows.Forms.DialogResult]::OK){return $false}
     $helper=Get-FaceitLoginHelperPath
@@ -7419,8 +7428,8 @@ function Invoke-FaceitCredentialTyping {
         $process.StandardInput.WriteLine([string]$Credential.Password)
         $process.StandardInput.Close()
         if(-not $process.WaitForExit(25000)){$process.Kill();throw 'FACEIT login helper timed out.'}
-        if($process.ExitCode -ne 0){throw 'The login form was not confirmed in the active Chrome window. No credentials were submitted.'}
-        [void][System.Windows.Forms.MessageBox]::Show('FACEIT sign-in was submitted. Check the browser result and complete any verification manually. CafeLauncher cannot claim authentication until you confirm the signed-in account.','CafeLauncher FACEIT','OK','Information')
+        if($process.ExitCode -ne 0){throw 'The login form was not confirmed in the active FACEIT browser tab. No credentials were submitted.'}
+        [void][System.Windows.Forms.MessageBox]::Show('FACEIT sign-in was submitted. Check the browser and confirm the visible account name yourself. Complete any CAPTCHA or 2FA manually. CafeLauncher cannot confirm that FACEIT or Anti-Cheat accepted the sign-in.','CafeLauncher FACEIT','OK','Information')
         return $true
     }finally{
         if($process){$process.Dispose()}
@@ -7444,7 +7453,8 @@ function Invoke-FaceitProfileLogin {
         return (Invoke-FaceitCredentialTyping -Credential $credential -Purpose $Purpose)
     }catch{
         Write-Log ('FACEIT '+$Purpose+' assistance failed for '+$ProfileName+'; secret details were omitted.') 'WARN'
-        [void][System.Windows.Forms.MessageBox]::Show('FACEIT login assistance could not continue. Check Settings, repository access, and the saved profile credentials. No secret values were written to the log.','CafeLauncher FACEIT','OK','Warning')
+        $nextStep=if($Purpose -eq 'anticheat'){'Check that FACEIT Anti-Cheat opened its official accounts.faceit.com page, then retry from that page.'}else{'Check the website login page, private-repository access, and the saved profile credentials.'}
+        [void][System.Windows.Forms.MessageBox]::Show(('FACEIT login assistance could not continue. '+$nextStep+' No secret values were written to the log.'),'CafeLauncher FACEIT','OK','Warning')
         return $false
     }finally{
         if($credential){$credential.Login='';$credential.Password=''}

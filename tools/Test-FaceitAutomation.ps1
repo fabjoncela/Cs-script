@@ -15,9 +15,18 @@ $ast=[Management.Automation.Language.Parser]::ParseInput($psSource,[ref]$tokens,
 if(@($parseErrors).Count -gt 0){throw ('CafeLauncher PowerShell has syntax errors: '+$parseErrors[0].Message)}
 $functionMap=@{}
 foreach($definition in @($ast.FindAll({param($node)$node -is [Management.Automation.Language.FunctionDefinitionAst]},$true))){$functionMap[$definition.Name]=$definition.Extent.Text}
-$required=@('Protect-FaceitCredentialRecord','Unprotect-FaceitCredentialRecord','Get-FaceitCredentialCacheFile','Get-FaceitCredentialDeleteMarker','Get-FaceitCredentialFileFingerprint','Load-FaceitCredentialSyncState','Save-FaceitCredentialSyncState','Save-FaceitCredentialRecord','Get-FaceitCredentialRecord','Remove-FaceitCredentialRecord','ConvertTo-FaceitGitArgument','Invoke-FaceitGit','Sync-FaceitCredentialRepository','Load-FaceitDeviceSettings','Save-FaceitDeviceSettings','Get-FaceitPortableRuntimePath','Install-FaceitPortableRuntime','Get-FaceitLoginHelperPath')
+$required=@('Protect-FaceitCredentialRecord','Unprotect-FaceitCredentialRecord','Get-FaceitCredentialCacheFile','Get-FaceitCredentialDeleteMarker','Get-FaceitCredentialFileFingerprint','Load-FaceitCredentialSyncState','Save-FaceitCredentialSyncState','Save-FaceitCredentialRecord','Get-FaceitCredentialRecord','Remove-FaceitCredentialRecord','ConvertTo-FaceitGitArgument','Invoke-FaceitGit','Sync-FaceitCredentialRepository','Load-FaceitDeviceSettings','Save-FaceitDeviceSettings','Get-FaceitPortableRuntimePath','Install-FaceitPortableRuntime','Get-FaceitLoginHelperPath','Get-FaceitLoginStartUri')
 foreach($name in $required){if(-not $functionMap.ContainsKey($name)){throw ('Missing FACEIT credential function: '+$name)};Invoke-Expression $functionMap[$name]}
 function Write-Log {param([string]$Message,[string]$Level='INFO')}
+
+if((Get-FaceitLoginStartUri -Purpose website) -cne 'https://www.faceit.com/en/login' -or
+   $null -ne (Get-FaceitLoginStartUri -Purpose anticheat)){
+    throw 'Anti-Cheat assistance must preserve its own OAuth page; only website assistance may open the fixed website login URL.'
+}
+if($functionMap['Get-FaceitLoginHelperPath'] -match 'ahk_exe chrome\.exe' -or
+   $functionMap['Get-FaceitLoginHelperPath'] -notmatch 'WinWaitActive\("FACEIT"'){
+    throw 'The FACEIT login helper must support the official FACEIT tab in the system browser, not only Chrome.'
+}
 
 $testRoot=Join-Path $env:TEMP ('CafeLauncher Faceit Test-'+[guid]::NewGuid().ToString('N'))
 $remotePath=Join-Path $testRoot 'remote.git'
