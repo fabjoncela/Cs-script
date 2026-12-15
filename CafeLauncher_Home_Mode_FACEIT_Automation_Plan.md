@@ -222,8 +222,8 @@ GitHub confirms the target repository is private and grants the connected accoun
 
 ### Phase 4 — FACEIT website automation
 - [ ] Live-verify the current browser login flow and signed-in state; not performed to avoid interacting with an authenticated personal browser or entering credentials.
-- The user reports that the direct `https://www.faceit.com/en/login` path returns “Target lost”; clicking Log in from the FACEIT landing page opens `accounts.faceit.com/login` with OAuth parameters generated for that attempt. Website assistance opens the landing page and uses AutoHotkey to invoke its visible Log in button. If the control cannot be identified, click it manually. Verify the official account host and focus the login field before confirming credential typing. FACEIT generates the OAuth parameters for each attempt.
-- [x] Add user-confirmed AHK typing/submission for the visible official login form.
+- The user reports that the direct `https://www.faceit.com/en/login` path returns “Target lost”; clicking Log in from the FACEIT landing page opens `accounts.faceit.com/login` with OAuth parameters generated for that attempt. Website assistance opens the landing page and uses AutoHotkey to invoke its visible Log in button. If the control cannot be identified, click it manually. For Matchmaking, AutoHotkey verifies the official account host and the new Chrome form, fills the named fields, and invokes the visible Log in button. If it cannot verify or submit the form, continue manually in Chrome. FACEIT generates the OAuth parameters for each attempt.
+- [x] Add AutoHotkey field targeting and submission for the verified Chrome matchmaking form.
 - [x] Leave CAPTCHA/2FA/Google verification to the user and report that sign-in still needs manual confirmation.
 - [ ] Verify actual success/failure reporting with the user's FACEIT account.
 
