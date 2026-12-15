@@ -228,6 +228,7 @@ GitHub confirms the target repository is private and grants the connected accoun
 
 ### Phase 5 — FACEIT Anti-Cheat automation
 - [ ] Verify the current official Anti-Cheat sign-in sequence; live UI was not tested.
+- Public-doc research found that FACEIT's Anti-Cheat **Login button** relies on Windows having a default browser configured ([FACEIT support: Login button does not work](https://support.faceit.com/hc/en-us/articles/15014031963036-Login-button-does-not-work)). This does not document the complete authentication sequence or expose a reliable account-identity check. Keep sign-in inside FACEIT's official UI and browser flow; do not add Anti-Cheat-specific selectors or claim sign-in success until the live flow is manually confirmed.
 - [x] Reuse the existing Anti-Cheat launch logic and expose opt-in website assistance when the client requests sign-in.
 - [ ] Add and validate any Anti-Cheat-specific UI automation only after its official flow is confirmed.
 - [ ] Verify authentication status and manual challenge behavior with the user.
