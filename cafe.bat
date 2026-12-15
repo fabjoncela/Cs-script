@@ -7353,6 +7353,7 @@ function Get-FaceitLoginHelperPath {
 #Requires AutoHotkey v2.0
 #SingleInstance Force
 #Warn
+stage := "read_input"
 try {
     input := FileOpen("*", "r", "UTF-8")
     if !IsObject(input)
@@ -7362,22 +7363,55 @@ try {
     input.Close()
     if (login = "" || password = "")
         ExitApp(11)
+    stage := "wait_for_faceit_window"
     if !WinWaitActive("FACEIT",, 20)
         ExitApp(12)
     title := WinGetTitle("A")
     if !InStr(title, "FACEIT", false)
         ExitApp(13)
+    stage := "verify_official_host"
+    savedClipboard := ClipboardAll()
+    pageUrl := ""
+    urlVerified := false
+    try {
+        A_Clipboard := ""
+        Send("^l")
+        Sleep(100)
+        Send("^c")
+        if ClipWait(2) {
+            pageUrl := A_Clipboard
+            urlVerified := RegExMatch(pageUrl, "i)^https://accounts\.faceit\.com(?:[/:]|$)") > 0
+        }
+        Send("{Esc}")
+    } finally {
+        A_Clipboard := savedClipboard
+        savedClipboard := ""
+    }
+    pageUrl := ""
+    if !urlVerified
+        ExitApp(15)
     Sleep(300)
+    stage := "type_login"
+    Send("^a")
     SendText(login)
     Send("{Tab}")
     Sleep(120)
+    Send("^a")
     SendText(password)
     Sleep(120)
+    stage := "submit_login"
     Send("{Enter}")
     login := ""
     password := ""
     ExitApp(0)
 } catch {
+    try {
+        status := FileOpen("*", "w", "UTF-8")
+        if IsObject(status) {
+            status.Write(stage)
+            status.Close()
+        }
+    }
     ExitApp(14)
 }
 '@
@@ -7392,24 +7426,29 @@ function Get-FaceitLoginStartUri {
 }
 
 function Invoke-FaceitCredentialTyping {
-    param([Parameter(Mandatory=$true)]$Credential,[string]$Purpose='website')
+    param([Parameter(Mandatory=$true)]$Credential,[string]$Purpose='website',[Parameter(Mandatory=$true)][ref]$Stage)
+    $Stage.Value='runtime_check'
     $runtime=Get-FaceitPortableRuntimePath
     if(-not(Test-Path -LiteralPath $runtime -PathType Leaf)){
         $choice=[System.Windows.Forms.MessageBox]::Show('The verified portable AutoHotkey v2 runtime is not prepared. Download and verify it from the official source now?','CafeLauncher FACEIT','YesNo','Question')
         if($choice -ne [System.Windows.Forms.DialogResult]::Yes){return $false}
+        $Stage.Value='runtime_install'
         $runtime=Install-FaceitPortableRuntime
     }
     $loginUri=Get-FaceitLoginStartUri -Purpose $Purpose
     if($loginUri){
+        $Stage.Value='start_official_page'
         $chrome=Get-ChromePath
         if($chrome){Start-Process -FilePath $chrome -ArgumentList $loginUri}
         else{Start-Process $loginUri}
-        $message="FACEIT homepage opened. Click its Log in button and wait for the official accounts.faceit.com sign-in page. If the page is already signed in, shows the wrong account, or looks unexpected, cancel. Otherwise, verify the address bar shows accounts.faceit.com, focus the email or username field, then choose OK. CafeLauncher will type the selected profile's saved login and submit the official form. CAPTCHA, 2FA, and other checks remain manual."
+        $message="FACEIT homepage opened. Click its Log in button and wait for the official accounts.faceit.com sign-in page. If the page is already signed in, shows the wrong account, or looks unexpected, cancel. Otherwise, focus the email or username field, then choose OK. Before typing, CafeLauncher checks that the browser is on the exact official accounts.faceit.com host. It then types the selected profile's saved login and submits. CAPTCHA, 2FA, and other checks remain manual."
     }else{
-        $message="Use the sign-in page opened by FACEIT Anti-Cheat; CafeLauncher will not open or replace that OAuth page. Verify the address bar shows accounts.faceit.com. If the page is already signed in, shows the wrong account, or looks unexpected, cancel. Otherwise, focus its email or username field, then choose OK. CafeLauncher will type the selected profile's saved login and submit. CAPTCHA, 2FA, and other checks remain manual."
+        $message="Use the sign-in page opened by FACEIT Anti-Cheat; CafeLauncher will not open or replace that OAuth page. If the page is already signed in, shows the wrong account, or looks unexpected, cancel. Otherwise, focus its email or username field, then choose OK. Before typing, CafeLauncher checks that the browser is on the exact official accounts.faceit.com host. It then types the selected profile's saved login and submits. CAPTCHA, 2FA, and other checks remain manual."
     }
+    $Stage.Value='await_user_ready'
     $choice=[System.Windows.Forms.MessageBox]::Show($message,'CafeLauncher FACEIT','OKCancel','Information')
     if($choice -ne [System.Windows.Forms.DialogResult]::OK){return $false}
+    $Stage.Value='prepare_helper'
     $helper=Get-FaceitLoginHelperPath
     $start=New-Object Diagnostics.ProcessStartInfo
     $start.FileName=$runtime
@@ -7423,12 +7462,31 @@ function Invoke-FaceitCredentialTyping {
     $process=New-Object Diagnostics.Process
     $process.StartInfo=$start
     try{
+        $Stage.Value='start_helper'
         if(-not $process.Start()){throw 'AutoHotkey helper did not start.'}
+        $stdoutTask=$process.StandardOutput.ReadToEndAsync()
+        $stderrTask=$process.StandardError.ReadToEndAsync()
         $process.StandardInput.WriteLine([string]$Credential.Login)
         $process.StandardInput.WriteLine([string]$Credential.Password)
         $process.StandardInput.Close()
-        if(-not $process.WaitForExit(25000)){$process.Kill();throw 'FACEIT login helper timed out.'}
-        if($process.ExitCode -ne 0){throw 'The login form was not confirmed in the active FACEIT browser tab. No credentials were submitted.'}
+        $Stage.Value='wait_helper'
+        if(-not $process.WaitForExit(25000)){$process.Kill();$Stage.Value='helper_timeout';throw 'FACEIT login helper timed out.'}
+        if($process.ExitCode -ne 0){
+            $helperErrorStage=[string]$stdoutTask.Result
+            $stageCode=switch([int]$process.ExitCode){
+                10 {'helper_stdin_unavailable'}
+                11 {'helper_credentials_empty'}
+                12 {'faceit_tab_not_active'}
+                13 {'faceit_window_title_unexpected'}
+                14 {'helper_internal_error'}
+                15 {'faceit_domain_unverified'}
+                default {'helper_failed'}
+            }
+            if([int]$process.ExitCode -eq 14 -and $helperErrorStage -match '^(read_input|wait_for_faceit_window|verify_official_host|type_login|submit_login)$'){$stageCode='helper_internal_error_'+$helperErrorStage}
+            $Stage.Value=$stageCode
+            throw 'The FACEIT page did not pass the helper safety checks.'
+        }
+        $Stage.Value='submitted'
         [void][System.Windows.Forms.MessageBox]::Show('FACEIT sign-in was submitted. Check the browser and confirm the visible account name yourself. Complete any CAPTCHA or 2FA manually. CafeLauncher cannot confirm that FACEIT or Anti-Cheat accepted the sign-in.','CafeLauncher FACEIT','OK','Information')
         return $true
     }finally{
@@ -7444,17 +7502,41 @@ function Invoke-FaceitProfileLogin {
     $settings=Get-FaceitAutomationSettings
     if(($Purpose -eq 'website' -and -not [bool]$settings.WebsiteAutoLogin) -or ($Purpose -eq 'anticheat' -and -not [bool]$settings.AntiCheatAutoLogin)){return $false}
     $credential=$null
+    $stage='load_credential'
     try{
         $credential=Get-FaceitCredentialRecord -ProfileName $ProfileName
         if($null -eq $credential){
+            $stage='credential_missing'
             [void][System.Windows.Forms.MessageBox]::Show(('No FACEIT credentials are saved for '+$ProfileName+'. Add them in Settings.'),'CafeLauncher FACEIT','OK','Warning')
             return $false
         }
-        return (Invoke-FaceitCredentialTyping -Credential $credential -Purpose $Purpose)
+        return (Invoke-FaceitCredentialTyping -Credential $credential -Purpose $Purpose -Stage ([ref]$stage))
     }catch{
-        Write-Log ('FACEIT '+$Purpose+' assistance failed for '+$ProfileName+'; secret details were omitted.') 'WARN'
-        $nextStep=if($Purpose -eq 'anticheat'){'Check that FACEIT Anti-Cheat opened its official accounts.faceit.com page, then retry from that page.'}else{'Check the website login page, private-repository access, and the saved profile credentials.'}
-        [void][System.Windows.Forms.MessageBox]::Show(('FACEIT login assistance could not continue. '+$nextStep+' No secret values were written to the log.'),'CafeLauncher FACEIT','OK','Warning')
+        $errorType=$_.Exception.GetType().Name
+        Write-Log ('FACEIT '+$Purpose+' assistance failed for '+$ProfileName+' at stage '+$stage+' ('+$errorType+'); secret values were omitted.') 'WARN'
+        $nextStep=switch -Wildcard ($stage){
+            'load_credential' {'Check that this profile credential decrypts under the current Windows user.'}
+            'runtime_check' {'Open Device Settings and use Download + Verify Portable Runtime, then retry.'}
+            'runtime_install' {'Check the network and official AutoHotkey checksum source, then retry runtime setup.'}
+            'start_official_page' {'Check that Chrome or the default browser can open the FACEIT homepage.'}
+            'await_user_ready' {'Return to the FACEIT sign-in page and choose OK only after its login form is ready.'}
+            'prepare_helper' {'Retry after closing and reopening CafeLauncher.'}
+            'start_helper' {'Retry the login assistance; if it repeats, include this stage and error type when reporting it.'}
+            'wait_helper' {'Keep the FACEIT login tab open, active, and focused while the helper waits.'}
+            'helper_timeout' {'Activate the intended FACEIT sign-in tab and retry.'}
+            'faceit_tab_not_active' {'Bring the FACEIT sign-in tab to the front and retry.'}
+            'faceit_window_title_unexpected' {'Open the official FACEIT sign-in page in a browser tab whose title includes FACEIT, then retry.'}
+            'faceit_domain_unverified' {'Return to FACEIT, open its official sign-in page, and retry. The helper did not type credentials.'}
+            'helper_stdin_unavailable' {'Restart CafeLauncher and retry; the helper could not read its private input channel.'}
+            'helper_credentials_empty' {'Resave this profile credential in Settings and retry.'}
+            'helper_internal_error' {'The helper stopped unexpectedly. Retry once; if it repeats, report the stage and error type.'}
+            'helper_internal_error_verify_official_host' {'Return to the official FACEIT sign-in page and retry. The helper did not type credentials.'}
+            'helper_internal_error_type_login' {'Check that the official login form is still open and its email or username field was focused before choosing OK.'}
+            'helper_internal_error_submit_login' {'Check the browser for a FACEIT response or challenge. Sign-in success still needs your confirmation.'}
+            'helper_internal_error_*' {'The AutoHotkey helper stopped at this step. Retry once and report the stage and error type if it repeats.'}
+            default {'Retry once and report this stage and error type if it repeats.'}
+        }
+        [void][System.Windows.Forms.MessageBox]::Show(('FACEIT '+$Purpose+' assistance stopped at stage: '+$stage+'. '+$nextStep+' Secret values were not written to the log.'),'CafeLauncher FACEIT','OK','Warning')
         return $false
     }finally{
         if($credential){$credential.Login='';$credential.Password=''}
