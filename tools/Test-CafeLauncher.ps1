@@ -860,6 +860,7 @@ foreach($dashboardHelper in @('New-CafeRoundedPath','Update-CafeDashboardRounded
 }
 $form=$null
 try {
+    $script:CafeLauncherTestMode=$false
     Invoke-Expression $psSource.Substring($dashboardStart,$dashboardEnd-$dashboardStart)
     $drawHandlerStart=$psSource.IndexOf('$tabs.Add_DrawItem({',[StringComparison]::Ordinal)
     $drawHandlerEnd=$psSource.IndexOf('}.GetNewClosure())',$drawHandlerStart,[StringComparison]::Ordinal)
