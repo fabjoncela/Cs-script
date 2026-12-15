@@ -15,7 +15,7 @@ $ast=[Management.Automation.Language.Parser]::ParseInput($psSource,[ref]$tokens,
 if(@($parseErrors).Count -gt 0){throw ('CafeLauncher PowerShell has syntax errors: '+$parseErrors[0].Message)}
 $functionMap=@{}
 foreach($definition in @($ast.FindAll({param($node)$node -is [Management.Automation.Language.FunctionDefinitionAst]},$true))){$functionMap[$definition.Name]=$definition.Extent.Text}
-$required=@('Protect-FaceitCredentialRecord','Unprotect-FaceitCredentialRecord','Get-FaceitCredentialCacheFile','Get-FaceitCredentialDeleteMarker','Save-FaceitCredentialRecord','Get-FaceitCredentialRecord','Remove-FaceitCredentialRecord','ConvertTo-FaceitGitArgument','Invoke-FaceitGit','Sync-FaceitCredentialRepository','Load-FaceitDeviceSettings','Save-FaceitDeviceSettings','Get-FaceitPortableRuntimePath','Install-FaceitPortableRuntime','Get-FaceitLoginHelperPath')
+$required=@('Protect-FaceitCredentialRecord','Unprotect-FaceitCredentialRecord','Get-FaceitCredentialCacheFile','Get-FaceitCredentialDeleteMarker','Get-FaceitCredentialFileFingerprint','Load-FaceitCredentialSyncState','Save-FaceitCredentialSyncState','Save-FaceitCredentialRecord','Get-FaceitCredentialRecord','Remove-FaceitCredentialRecord','ConvertTo-FaceitGitArgument','Invoke-FaceitGit','Sync-FaceitCredentialRepository','Load-FaceitDeviceSettings','Save-FaceitDeviceSettings','Get-FaceitPortableRuntimePath','Install-FaceitPortableRuntime','Get-FaceitLoginHelperPath')
 foreach($name in $required){if(-not $functionMap.ContainsKey($name)){throw ('Missing FACEIT credential function: '+$name)};Invoke-Expression $functionMap[$name]}
 function Write-Log {param([string]$Message,[string]$Level='INFO')}
 
@@ -30,6 +30,9 @@ try{
     $script:FaceitCredentialRoot=Join-Path $testRoot 'local-store'
     $script:FaceitCredentialCachePath=Join-Path $script:FaceitCredentialRoot 'cache'
     $script:FaceitCredentialRepoPath=Join-Path $script:FaceitCredentialRoot 'repository'
+    $script:FaceitCredentialSyncStatePath=Join-Path $script:FaceitCredentialRoot 'sync-status.json'
+    $script:FaceitCredentialSyncState=@{}
+    Load-FaceitCredentialSyncState
     $script:FaceitDeviceSettingsPath=Join-Path $script:FaceitCredentialRoot 'DeviceSettings.json'
     $script:FaceitRuntimeVersion='2.0.31'
     $script:FaceitRuntimeBaseUrl='https://www.autohotkey.com/download/2.0'
@@ -47,6 +50,12 @@ try{
 
     $sync=Sync-FaceitCredentialRepository
     if(-not $sync.Success){throw 'Encrypted credentials did not sync to the local bare Git repository.'}
+    $syncedState=$script:FaceitCredentialSyncState['FabMode']
+    $expectedFingerprint=Get-FaceitCredentialFileFingerprint -Path (Get-FaceitCredentialCacheFile -ProfileName 'FabMode')
+    if(-not $syncedState -or $syncedState.Status -cne 'Synced' -or $syncedState.Fingerprint -cne $expectedFingerprint){throw 'Successful sync did not record the FabMode encrypted-record status.'}
+    $script:FaceitCredentialSyncState=@{}
+    Load-FaceitCredentialSyncState
+    if(-not $script:FaceitCredentialSyncState['FabMode'] -or $script:FaceitCredentialSyncState['FabMode'].Fingerprint -cne $expectedFingerprint){throw 'Per-profile sync status did not persist across reload.'}
     $remoteContent=& git.exe --git-dir=$remotePath show 'main:credentials/FabMode.json' 2>&1
     if($LASTEXITCODE -ne 0){throw 'The encrypted profile file was not pushed to the test repository.'}
     $remoteText=[string]::Join([Environment]::NewLine,[string[]]@($remoteContent | ForEach-Object {[string]$_}))
@@ -62,6 +71,7 @@ try{
     Remove-FaceitCredentialRecord -ProfileName 'FabMode'
     $deleteSync=Sync-FaceitCredentialRepository
     if(-not $deleteSync.Success){throw 'Encrypted credential deletion did not sync.'}
+    if(-not $script:FaceitCredentialSyncState['FabMode'] -or $script:FaceitCredentialSyncState['FabMode'].Status -cne 'Deleted'){throw 'Successful deletion sync did not record the FabMode status.'}
     $previousErrorActionPreference=$ErrorActionPreference
     try{$ErrorActionPreference='Continue';& git.exe --git-dir=$remotePath cat-file -e 'refs/heads/main:credentials/FabMode.json' 2>$null;$remoteCredentialExists=($LASTEXITCODE -eq 0)}finally{$ErrorActionPreference=$previousErrorActionPreference}
     if($remoteCredentialExists){throw 'Deleted encrypted credential file remains in the latest remote tree.'}

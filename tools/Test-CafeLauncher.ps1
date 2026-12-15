@@ -805,6 +805,8 @@ $script:FaceitCredentialRepositoryUrl='file://unused-faceit-test-repository'
 $script:FaceitCredentialRoot=Join-Path $env:TEMP ('CafeLauncher-faceit-dashboard-CI-'+[Guid]::NewGuid().ToString('N'))
 $script:FaceitCredentialCachePath=Join-Path $script:FaceitCredentialRoot 'cache'
 $script:FaceitCredentialRepoPath=Join-Path $script:FaceitCredentialRoot 'repository'
+    $script:FaceitCredentialSyncStatePath=Join-Path $script:FaceitCredentialRoot 'sync-status.json'
+    $script:FaceitCredentialSyncState=@{}
 $script:FaceitDeviceSettingsPath=Join-Path $script:FaceitCredentialRoot 'DeviceSettings.json'
 $script:FaceitRuntimeVersion='2.0.31'
 $script:FaceitDeviceSettings=[ordered]@{Environment='InternetCafe';HomeFeatures=[ordered]@{FaceitAutomation=[ordered]@{Enabled=$false;WebsiteAutoLogin=$false;AntiCheatAutoLogin=$false}}}
@@ -833,7 +835,7 @@ $script:CloudReadSourceLabel=$null
 $paletteMatch=[regex]::Match($psSource,'(?ms)^\$script:DashboardPalette\s*=\s*@\{.*?^\}')
 if(-not $paletteMatch.Success){throw 'Production dashboard palette missing.'}
 Invoke-Expression $paletteMatch.Value
-foreach($faceitDashboardHelper in @('Get-FaceitAutomationSettings','Test-FaceitAutomationEnabled','Save-FaceitDeviceSettings','Save-FaceitSettingsFromUi','Get-FaceitPortableRuntimePath','Get-FaceitCredentialCacheFile','Get-FaceitCredentialDeleteMarker','Update-FaceitCredentialStatus','Update-FaceitSettingsPanel')){
+foreach($faceitDashboardHelper in @('Get-FaceitAutomationSettings','Test-FaceitAutomationEnabled','Save-FaceitDeviceSettings','Save-FaceitSettingsFromUi','Get-FaceitPortableRuntimePath','Get-FaceitCredentialCacheFile','Get-FaceitCredentialDeleteMarker','Get-FaceitCredentialFileFingerprint','Update-FaceitCredentialStatus','Update-FaceitRuntimeStatus','Update-FaceitSettingsPanel')){
     if(-not $definitions.ContainsKey($faceitDashboardHelper)){throw ('FACEIT Settings helper is missing: '+$faceitDashboardHelper)}
     Invoke-Expression $definitions[$faceitDashboardHelper]
 }
@@ -849,6 +851,7 @@ foreach($dashboardHelper in @('New-CafeRoundedPath','Update-CafeDashboardRounded
 }
 $form=$null
 try {
+    $script:CafeLauncherTestMode=$false
     Invoke-Expression $psSource.Substring($dashboardStart,$dashboardEnd-$dashboardStart)
     $drawHandlerStart=$psSource.IndexOf('$tabs.Add_DrawItem({',[StringComparison]::Ordinal)
     $drawHandlerEnd=$psSource.IndexOf('}.GetNewClosure())',$drawHandlerStart,[StringComparison]::Ordinal)
@@ -874,6 +877,27 @@ try {
     if($tabs.TabPages.Count -ne 3 -or $profilesGrid.Controls.Count -ne 7){
         throw 'Dashboard must construct three tabs and exactly six profile cards.'
     }
+    if(-not $script:FaceitCredentialStatusLabel.Text.StartsWith('NOT SAVED') -or
+       (-not $script:FaceitRuntimeStatusLabel.Text.StartsWith('READY') -and -not $script:FaceitRuntimeStatusLabel.Text.StartsWith('NOT READY')) -or
+       $script:FaceitRuntimeStatusLabel.Text -notlike '*profile*'){
+        throw ('Settings status text mismatch: credential="'+$script:FaceitCredentialStatusLabel.Text+'"; runtime="'+$script:FaceitRuntimeStatusLabel.Text+'".')
+    }
+    $fixtureCache=Get-FaceitCredentialCacheFile -ProfileName 'FabMode'
+    $fixtureRepoFile=Join-Path (Join-Path $script:FaceitCredentialRepoPath 'credentials') 'FabMode.json'
+    foreach($fixturePath in @((Split-Path -Parent $fixtureCache),(Split-Path -Parent $fixtureRepoFile))){if(-not(Test-Path -LiteralPath $fixturePath -PathType Container)){New-Item -ItemType Directory -Path $fixturePath -Force | Out-Null}}
+    [IO.File]::WriteAllText($fixtureCache,'synthetic-encrypted-record-fixture')
+    [IO.File]::WriteAllText($fixtureRepoFile,'synthetic-encrypted-record-fixture')
+    $fixtureFingerprint=Get-FaceitCredentialFileFingerprint -Path $fixtureCache
+    $script:FaceitCredentialSyncState['FabMode']=[ordered]@{Status='Synced';Fingerprint=$fixtureFingerprint;SyncedAtUtc=[DateTime]::UtcNow.ToString('o')}
+    Update-FaceitCredentialStatus
+    if(-not $script:FaceitCredentialStatusLabel.Text.StartsWith('SYNCED') -or $script:FaceitCredentialStatusLabel.Text -notlike '*FabMode*'){
+        throw ('Settings did not clearly identify a synced FabMode credential: '+$script:FaceitCredentialStatusLabel.Text)
+    }
+    $script:FaceitCredentialProfileCombo.SelectedItem='BrileMode'
+    if(-not $script:FaceitCredentialStatusLabel.Text.StartsWith('NOT SAVED') -or $script:FaceitCredentialStatusLabel.Text -notlike '*BrileMode*'){
+        throw ('Settings did not show credential status for the newly selected profile: '+$script:FaceitCredentialStatusLabel.Text)
+    }
+    $script:FaceitCredentialProfileCombo.SelectedItem='FabMode'
     if($tabs.TabPages[2].Text -cne 'Settings' -or
        $script:FaceitEnvironmentCombo.Items.Count -ne 2 -or
        [string]$script:FaceitEnvironmentCombo.Items[0] -notlike 'Internet Caf*' -or
@@ -881,6 +905,10 @@ try {
        $script:FaceitPasswordInput.UseSystemPasswordChar -ne $true -or
        $script:FaceitSaveCredentialButton.Text -cne 'Save + Sync Encrypted'){
         throw ('FACEIT Settings control contract mismatch: tab='+[string]$tabs.TabPages[2].Text+'; itemCount='+[string]$script:FaceitEnvironmentCombo.Items.Count+'; env0='+([string]$script:FaceitEnvironmentCombo.Items[0] -ceq 'Internet Café')+'; env1='+([string]$script:FaceitEnvironmentCombo.Items[1] -ceq 'Home PC')+'; masked='+([bool]$script:FaceitPasswordInput.UseSystemPasswordChar)+'; saveExact='+($script:FaceitSaveCredentialButton.Text -ceq 'Save + Sync Encrypted')+'; saveLen='+[string]$script:FaceitSaveCredentialButton.Text.Length)
+    }
+    $positionedSettingsLabels=@($profileLabel,$loginLabel,$passwordLabel,$script:FaceitCredentialStatusLabel,$script:FaceitRuntimeStatusLabel)
+    if(@($positionedSettingsLabels|Where-Object {$_.Dock -ne [System.Windows.Forms.DockStyle]::None}).Count -gt 0){
+        throw 'Positioned FACEIT Settings labels must not dock over their input fields or action buttons.'
     }
     $script:FaceitEnvironmentCombo.SelectedItem=$script:FaceitEnvironmentCombo.Items[1]
     $script:FaceitAutomationEnabledCheck.Checked=$true

@@ -6898,6 +6898,8 @@ $script:FaceitCredentialRepositoryUrl = 'https://github.com/fabjoncela/faceitstu
 $script:FaceitCredentialRoot = Join-Path $env:LOCALAPPDATA 'CafeLauncher\FaceitCredentialStore'
 $script:FaceitCredentialCachePath = Join-Path $script:FaceitCredentialRoot 'cache'
 $script:FaceitCredentialRepoPath = Join-Path $script:FaceitCredentialRoot 'repository'
+$script:FaceitCredentialSyncStatePath = Join-Path $script:FaceitCredentialRoot 'sync-status.json'
+$script:FaceitCredentialSyncState = @{}
 $script:FaceitDeviceSettingsPath = Join-Path $env:LOCALAPPDATA 'CafeLauncher\DeviceSettings.json'
 $script:FaceitDeviceSettings = [ordered]@{
     Environment='InternetCafe'
@@ -6972,6 +6974,64 @@ function Get-FaceitCredentialDeleteMarker {
     if(-not $script:GamingProfiles.Contains($ProfileName)){throw 'Unknown CafeLauncher profile.'}
     return (Join-Path $script:FaceitCredentialCachePath ($ProfileName+'.delete'))
 }
+
+function Get-FaceitCredentialFileFingerprint {
+    param([Parameter(Mandatory=$true)][string]$Path)
+    if(-not(Test-Path -LiteralPath $Path -PathType Leaf)){return ''}
+    $bytes=$null
+    $sha=[Security.Cryptography.SHA256]::Create()
+    try{
+        $bytes=[IO.File]::ReadAllBytes($Path)
+        return ([BitConverter]::ToString($sha.ComputeHash($bytes))).Replace('-','').ToLowerInvariant()
+    }finally{
+        $sha.Dispose()
+        if($bytes){[Array]::Clear($bytes,0,$bytes.Length)}
+    }
+}
+
+function Load-FaceitCredentialSyncState {
+    $script:FaceitCredentialSyncState=@{}
+    if(-not(Test-Path -LiteralPath $script:FaceitCredentialSyncStatePath -PathType Leaf)){return}
+    try{
+        $raw=[IO.File]::ReadAllText($script:FaceitCredentialSyncStatePath)
+        if($raw.Length -gt 65536){throw 'Credential sync status is too large.'}
+        $state=$raw | ConvertFrom-Json -ErrorAction Stop
+        if([int]$state.SchemaVersion -ne 1 -or $null -eq $state.Profiles){throw 'Credential sync status has an unsupported format.'}
+        foreach($property in $state.Profiles.PSObject.Properties){
+            $profileName=[string]$property.Name
+            if(-not $script:GamingProfiles.Contains($profileName)){continue}
+            $entry=$property.Value
+            $status=[string]$entry.Status
+            $fingerprint=[string]$entry.Fingerprint
+            $syncedAt=[string]$entry.SyncedAtUtc
+            if($status -eq 'Synced' -and $fingerprint -match '^[a-f0-9]{64}$' -and $syncedAt){
+                $script:FaceitCredentialSyncState[$profileName]=[ordered]@{Status='Synced';Fingerprint=$fingerprint;SyncedAtUtc=$syncedAt}
+            }elseif($status -eq 'Deleted' -and $syncedAt){
+                $script:FaceitCredentialSyncState[$profileName]=[ordered]@{Status='Deleted';Fingerprint='';SyncedAtUtc=$syncedAt}
+            }
+        }
+    }catch{
+        $script:FaceitCredentialSyncState=@{}
+        Write-Log ('Credential sync status could not be read; saved credentials remain available: '+$_.Exception.Message) 'WARN'
+    }
+}
+
+function Save-FaceitCredentialSyncState {
+    $dir=Split-Path -Parent $script:FaceitCredentialSyncStatePath
+    if(-not(Test-Path -LiteralPath $dir -PathType Container)){New-Item -ItemType Directory -Path $dir -Force -ErrorAction Stop | Out-Null}
+    $state=[ordered]@{SchemaVersion=1;Profiles=[ordered]@{}}
+    foreach($profileName in @($script:GamingProfiles.Keys)){
+        $profileName=[string]$profileName
+        if($script:FaceitCredentialSyncState.ContainsKey($profileName)){$state.Profiles[$profileName]=$script:FaceitCredentialSyncState[$profileName]}
+    }
+    $tmp=$script:FaceitCredentialSyncStatePath+'.'+[guid]::NewGuid().ToString('N')+'.tmp'
+    try{
+        [IO.File]::WriteAllText($tmp,($state|ConvertTo-Json -Depth 5),(New-Object Text.UTF8Encoding($false)))
+        Move-Item -LiteralPath $tmp -Destination $script:FaceitCredentialSyncStatePath -Force -ErrorAction Stop
+    }finally{if(Test-Path -LiteralPath $tmp){Remove-Item -LiteralPath $tmp -Force -ErrorAction SilentlyContinue}}
+}
+
+Load-FaceitCredentialSyncState
 
 function Protect-FaceitCredentialRecord {
     param([Parameter(Mandatory=$true)][string]$ProfileName,[Parameter(Mandatory=$true)][string]$Login,[Parameter(Mandatory=$true)][string]$Password)
@@ -7221,10 +7281,22 @@ function Sync-FaceitCredentialRepository {
         $push=Invoke-FaceitGit -WorkingDirectory $repo -Arguments @('push','--set-upstream','origin',$branch)
         if($push.ExitCode -ne 0){throw 'Could not sync encrypted credentials. The local encrypted copy is retained for retry.'}
         foreach($profileName in @($script:GamingProfiles.Keys)){
-            $marker=Get-FaceitCredentialDeleteMarker -ProfileName ([string]$profileName)
-            $repoFile=Join-Path $credentialsDir ([string]$profileName+'.json')
-            if((Test-Path -LiteralPath $marker) -and -not(Test-Path -LiteralPath $repoFile)){Remove-Item -LiteralPath $marker -Force -ErrorAction SilentlyContinue}
+            $profileName=[string]$profileName
+            $marker=Get-FaceitCredentialDeleteMarker -ProfileName $profileName
+            $cache=Get-FaceitCredentialCacheFile -ProfileName $profileName
+            $repoFile=Join-Path $credentialsDir ($profileName+'.json')
+            if((Test-Path -LiteralPath $marker) -and -not(Test-Path -LiteralPath $repoFile)){
+                Remove-Item -LiteralPath $marker -Force -ErrorAction SilentlyContinue
+                $script:FaceitCredentialSyncState[$profileName]=[ordered]@{Status='Deleted';Fingerprint='';SyncedAtUtc=[DateTime]::UtcNow.ToString('o')}
+            }elseif((Test-Path -LiteralPath $cache -PathType Leaf) -and (Test-Path -LiteralPath $repoFile -PathType Leaf)){
+                $cacheFingerprint=Get-FaceitCredentialFileFingerprint -Path $cache
+                $repoFingerprint=Get-FaceitCredentialFileFingerprint -Path $repoFile
+                if($cacheFingerprint -and $cacheFingerprint -ceq $repoFingerprint){
+                    $script:FaceitCredentialSyncState[$profileName]=[ordered]@{Status='Synced';Fingerprint=$cacheFingerprint;SyncedAtUtc=[DateTime]::UtcNow.ToString('o')}
+                }
+            }
         }
+        try{Save-FaceitCredentialSyncState}catch{Write-Log ('Encrypted credential sync succeeded, but its local status could not be saved: '+$_.Exception.Message) 'WARN'}
     }
     return [pscustomobject]@{Success=$true;Branch=$branch;Message='Encrypted credential repository is synchronized.'}
 }
@@ -11809,14 +11881,54 @@ function Save-FaceitSettingsFromUi {
 function Update-FaceitCredentialStatus {
     if(-not $script:FaceitCredentialProfileCombo -or -not $script:FaceitCredentialStatusLabel){return}
     $profileName=[string]$script:FaceitCredentialProfileCombo.SelectedItem
-    if(-not $profileName){$script:FaceitCredentialStatusLabel.Text='Select a profile.';return}
+    $script:FaceitCredentialStatusLabel.ForeColor=$script:DashboardPalette.Muted
+    if(-not $profileName){$script:FaceitCredentialStatusLabel.Text='Choose a CafeLauncher profile.';return}
     $cache=Get-FaceitCredentialCacheFile -ProfileName $profileName
     $marker=Get-FaceitCredentialDeleteMarker -ProfileName $profileName
     $repoFile=Join-Path (Join-Path $script:FaceitCredentialRepoPath 'credentials') ($profileName+'.json')
-    if(Test-Path -LiteralPath $marker){$script:FaceitCredentialStatusLabel.Text='Credential deletion pending repository sync.'}
-    elseif(Test-Path -LiteralPath $cache -PathType Leaf){$script:FaceitCredentialStatusLabel.Text='Encrypted credential saved locally; repository sync may be pending.'}
-    elseif(Test-Path -LiteralPath $repoFile -PathType Leaf){$script:FaceitCredentialStatusLabel.Text='Encrypted credential available in the local repository clone.'}
-    else{$script:FaceitCredentialStatusLabel.Text='No saved FACEIT credential for this profile.'}
+    if(Test-Path -LiteralPath $marker){
+        $script:FaceitCredentialStatusLabel.Text=('DELETE PENDING — '+$profileName+': click Sync Repository to finish removing the encrypted record.')
+        $script:FaceitCredentialStatusLabel.ForeColor=[System.Drawing.Color]::FromArgb(240,190,90)
+        return
+    }
+    if(Test-Path -LiteralPath $cache -PathType Leaf){
+        $fingerprint=Get-FaceitCredentialFileFingerprint -Path $cache
+        $syncState=$null
+        if($script:FaceitCredentialSyncState -and $script:FaceitCredentialSyncState.ContainsKey($profileName)){$syncState=$script:FaceitCredentialSyncState[$profileName]}
+        $repoMatches=(Test-Path -LiteralPath $repoFile -PathType Leaf) -and $fingerprint -and ((Get-FaceitCredentialFileFingerprint -Path $repoFile) -ceq $fingerprint)
+        if($syncState -and $syncState.Status -ceq 'Synced' -and $syncState.Fingerprint -ceq $fingerprint -and $repoMatches){
+            $script:FaceitCredentialStatusLabel.Text=('SYNCED — '+$profileName+': encrypted credential is saved and synced to the private repo.')
+            $script:FaceitCredentialStatusLabel.ForeColor=[System.Drawing.Color]::FromArgb(120,210,145)
+        }else{
+            $script:FaceitCredentialStatusLabel.Text=('LOCAL ONLY — '+$profileName+': encrypted here; click Sync Repository to sync it.')
+            $script:FaceitCredentialStatusLabel.ForeColor=[System.Drawing.Color]::FromArgb(240,190,90)
+        }
+        return
+    }
+    if(Test-Path -LiteralPath $repoFile -PathType Leaf){
+        $script:FaceitCredentialStatusLabel.Text=('IN REPOSITORY — '+$profileName+': click Sync Repository to import its encrypted record on this PC.')
+        $script:FaceitCredentialStatusLabel.ForeColor=[System.Drawing.Color]::FromArgb(115,190,235)
+        return
+    }
+    $syncState=$null
+    if($script:FaceitCredentialSyncState -and $script:FaceitCredentialSyncState.ContainsKey($profileName)){$syncState=$script:FaceitCredentialSyncState[$profileName]}
+    if($syncState -and $syncState.Status -ceq 'Deleted'){
+        $script:FaceitCredentialStatusLabel.Text=('DELETED — '+$profileName+': no saved credential; repository deletion is synced.')
+    }else{
+        $script:FaceitCredentialStatusLabel.Text=('NOT SAVED — '+$profileName+': enter login + password, then click Save + Sync Encrypted.')
+    }
+}
+
+function Update-FaceitRuntimeStatus {
+    if(-not $script:FaceitRuntimeStatusLabel){return}
+    $runtimePath=Get-FaceitPortableRuntimePath
+    if(Test-Path -LiteralPath $runtimePath -PathType Leaf){
+        $script:FaceitRuntimeStatusLabel.Text='READY — On the main screen, choose a profile, then click FACEIT Matchmaking or FACEIT Anti-Cheat.'
+        $script:FaceitRuntimeStatusLabel.ForeColor=[System.Drawing.Color]::FromArgb(120,210,145)
+    }else{
+        $script:FaceitRuntimeStatusLabel.Text='NOT READY — Click Download + Verify. When verified, choose a profile on the main screen and start FACEIT.'
+        $script:FaceitRuntimeStatusLabel.ForeColor=$script:DashboardPalette.Muted
+    }
 }
 
 function Update-FaceitSettingsPanel {
@@ -11833,8 +11945,7 @@ function Update-FaceitSettingsPanel {
     $script:FaceitDeleteCredentialButton.Enabled=$isHomeEnvironment
     $script:FaceitSyncCredentialButton.Enabled=$isHomeEnvironment
     $script:FaceitRuntimeButton.Enabled=$active
-    $runtimePath=Get-FaceitPortableRuntimePath
-    $script:FaceitRuntimeStatusLabel.Text=if(Test-Path -LiteralPath $runtimePath -PathType Leaf){'Portable AutoHotkey v'+$script:FaceitRuntimeVersion+' verified'}else{'Portable AutoHotkey v'+$script:FaceitRuntimeVersion+' not prepared'}
+    Update-FaceitRuntimeStatus
     Update-FaceitCredentialStatus
 }
 
@@ -11998,12 +12109,12 @@ $credentialGroup.Controls.Add($script:FaceitDeleteCredentialButton);$credentialG
 $settingsScroll.Controls.Add($credentialGroup)
 $runtimeGroup=New-Object System.Windows.Forms.GroupBox
 $runtimeGroup.Text='Portable AutoHotkey v2'
-$runtimeGroup.Width=790;$runtimeGroup.Height=84
+$runtimeGroup.Width=790;$runtimeGroup.Height=126
 $runtimeGroup.ForeColor=$script:DashboardPalette.Text
 $runtimeGroup.BackColor=$script:DashboardPalette.Surface
 $script:FaceitRuntimeStatusLabel=New-CafeLabel -Text '' -FontSize 9
 $script:FaceitRuntimeStatusLabel.Dock='None'
-$script:FaceitRuntimeStatusLabel.Location=New-Object System.Drawing.Point(16,28);$script:FaceitRuntimeStatusLabel.Size=New-Object System.Drawing.Size(420,22)
+$script:FaceitRuntimeStatusLabel.Location=New-Object System.Drawing.Point(16,66);$script:FaceitRuntimeStatusLabel.Size=New-Object System.Drawing.Size(740,42)
 $script:FaceitRuntimeButton=New-Object System.Windows.Forms.Button
 $script:FaceitRuntimeButton.Text='Download + Verify Portable Runtime'
 $script:FaceitRuntimeButton.Location=New-Object System.Drawing.Point(470,22);$script:FaceitRuntimeButton.Size=New-Object System.Drawing.Size(270,34)
@@ -12024,8 +12135,11 @@ $script:FaceitSaveCredentialButton.Add_Click({
     try{
         Save-FaceitCredentialRecord -ProfileName $profileName -Login ([string]$script:FaceitLoginInput.Text) -Password $password
         $password='';$script:FaceitPasswordInput.Clear();$script:FaceitLoginInput.Clear()
-        if(Invoke-FaceitSettingsCredentialSync){$script:FaceitCredentialStatusLabel.Text=('Encrypted FACEIT credential synced for '+$profileName+'.')}
-        else{$script:FaceitCredentialStatusLabel.Text=('Encrypted FACEIT credential saved locally for '+$profileName+'; sync pending.')}
+        if(Invoke-FaceitSettingsCredentialSync){Update-FaceitCredentialStatus}
+        else{
+            $script:FaceitCredentialStatusLabel.Text=('SYNC FAILED — '+$profileName+': encrypted copy is saved on this PC; retry Sync Repository.')
+            $script:FaceitCredentialStatusLabel.ForeColor=[System.Drawing.Color]::FromArgb(240,190,90)
+        }
     }catch{
         $password='';$script:FaceitPasswordInput.Clear()
         [void][System.Windows.Forms.MessageBox]::Show('CafeLauncher could not encrypt and save the credential. Check the selected profile and try again. Secret values were not logged.','CafeLauncher FACEIT','OK','Warning')
@@ -12034,15 +12148,26 @@ $script:FaceitSaveCredentialButton.Add_Click({
 $script:FaceitDeleteCredentialButton.Add_Click({
     $profileName=[string]$script:FaceitCredentialProfileCombo.SelectedItem
     if([System.Windows.Forms.MessageBox]::Show(('Remove the current FACEIT credential for '+$profileName+' and queue deletion from the private repository? Older encrypted versions may remain in Git history.'),'CafeLauncher FACEIT','YesNo','Warning') -ne [System.Windows.Forms.DialogResult]::Yes){return}
-    try{Remove-FaceitCredentialRecord -ProfileName $profileName;[void](Invoke-FaceitSettingsCredentialSync);Update-FaceitCredentialStatus}
+    try{
+        Remove-FaceitCredentialRecord -ProfileName $profileName
+        if(Invoke-FaceitSettingsCredentialSync){Update-FaceitCredentialStatus}
+        else{$script:FaceitCredentialStatusLabel.Text=('DELETE PENDING — '+$profileName+': click Sync Repository to finish removing it.')}
+    }
     catch{[void][System.Windows.Forms.MessageBox]::Show('The local encrypted credential could not be removed.','CafeLauncher FACEIT','OK','Warning')}
 })
-$script:FaceitSyncCredentialButton.Add_Click({[void](Invoke-FaceitSettingsCredentialSync -ImportRemote);Update-FaceitCredentialStatus})
+$script:FaceitSyncCredentialButton.Add_Click({if(Invoke-FaceitSettingsCredentialSync -ImportRemote){Update-FaceitCredentialStatus}})
 $script:FaceitRuntimeButton.Add_Click({
     $script:FaceitRuntimeStatusLabel.Text='Downloading official portable runtime and verifying SHA-256…'
     $script:FaceitSettingsTab.Refresh()
-    try{$null=Install-FaceitPortableRuntime;$script:FaceitRuntimeStatusLabel.Text='Portable AutoHotkey v'+$script:FaceitRuntimeVersion+' verified'}
-    catch{$script:FaceitRuntimeStatusLabel.Text='Runtime setup failed; no unverified executable was used.';[void][System.Windows.Forms.MessageBox]::Show('Portable AutoHotkey setup failed. Check the network and official checksum source, then retry.','CafeLauncher FACEIT','OK','Warning')}
+    try{
+        $null=Install-FaceitPortableRuntime
+        Update-FaceitRuntimeStatus
+        [void][System.Windows.Forms.MessageBox]::Show("Portable AutoHotkey v$script:FaceitRuntimeVersion is verified and ready.`n`nNext: choose FabMode or another profile on the main screen, then click FACEIT Matchmaking or FACEIT Anti-Cheat. Follow FACEIT's official login prompts. CAPTCHA and 2FA must be completed manually.",'FACEIT Runtime Ready','OK','Information')
+    }catch{
+        $script:FaceitRuntimeStatusLabel.Text='NOT READY — Runtime verification failed. No unverified helper will be used.'
+        $script:FaceitRuntimeStatusLabel.ForeColor=[System.Drawing.Color]::FromArgb(235,120,120)
+        [void][System.Windows.Forms.MessageBox]::Show('Portable AutoHotkey setup failed. Check the network and official checksum source, then retry.','CafeLauncher FACEIT','OK','Warning')
+    }
 })
 Update-FaceitSettingsPanel
 $dashGrid=New-Object System.Windows.Forms.TableLayoutPanel
