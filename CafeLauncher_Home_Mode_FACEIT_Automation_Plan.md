@@ -222,17 +222,17 @@ GitHub confirms the target repository is private and grants the connected accoun
 
 ### Phase 4 — FACEIT website automation
 - [ ] Live-verify the current browser login flow and signed-in state; not performed to avoid interacting with an authenticated personal browser or entering credentials.
-- The user reports that the direct `https://www.faceit.com/en/login` path returns “Target lost”; clicking Log in from the FACEIT landing page opens `accounts.faceit.com/login` with OAuth parameters generated for that attempt. Website assistance opens the landing page and asks the user to click Log in, verify the exact official host, and focus the login field. It does not copy the generated OAuth URL to the clipboard. The first manual Log in click remains necessary because the OAuth URL is dynamically generated. Do not construct, cache, or replace its OAuth parameters.
+- The user reports that the direct `https://www.faceit.com/en/login` path returns “Target lost”; clicking Log in from the FACEIT landing page opens `accounts.faceit.com/login` with OAuth parameters generated for that attempt. Website assistance opens the landing page and uses AutoHotkey to invoke its visible Log in button. If the control cannot be identified, click it manually. Verify the official account host and focus the login field before confirming credential typing. FACEIT generates the OAuth parameters for each attempt.
 - [x] Add user-confirmed AHK typing/submission for the visible official login form.
 - [x] Leave CAPTCHA/2FA/Google verification to the user and report that sign-in still needs manual confirmation.
 - [ ] Verify actual success/failure reporting with the user's FACEIT account.
 
 ### Phase 5 — FACEIT Anti-Cheat automation
 - [ ] Verify the current official Anti-Cheat sign-in sequence; live UI was not tested.
-- Public-doc research found that FACEIT's Anti-Cheat **Login button** relies on Windows having a default browser configured ([FACEIT support: Login button does not work](https://support.faceit.com/hc/en-us/articles/15014031963036-Login-button-does-not-work)). This does not document the complete authentication sequence or expose a reliable account-identity check. Keep sign-in inside FACEIT's official UI and browser flow; do not add Anti-Cheat-specific selectors or claim sign-in success until the live flow is manually confirmed.
+- Public-doc research found that FACEIT's Anti-Cheat **Login button** relies on Windows having a default browser configured ([FACEIT support: Login button does not work](https://support.faceit.com/hc/en-us/articles/15014031963036-Login-button-does-not-work)). This does not document the complete authentication sequence or expose a reliable account-identity check. Keep sign-in inside FACEIT's official UI and browser flow. The installed client exposes a Login with Faceit button through Windows UI Automation.
 - The user manually observed the Anti-Cheat Login button opening `accounts.faceit.com/login` with client-generated OAuth parameters. Anti-Cheat assistance must use that already-open page and preserve its redirect flow; CafeLauncher must not replace it with the generic `faceit.com/en/login` page, copy its query parameters, or claim that sign-in succeeded. The user verifies the exact official host before typing. CAPTCHA and 2FA remain manual.
 - [x] Reuse the existing Anti-Cheat launch logic and expose opt-in website assistance when the client requests sign-in.
-- [ ] Add and validate any Anti-Cheat-specific UI automation only after its official flow is confirmed.
+- [x] Add AutoHotkey support for the official Login with Faceit control and verify control discovery on the installed client. Full sign-in still requires live validation.
 - [ ] Verify authentication status and manual challenge behavior with the user.
 
 ### Phase 6 — Validation and rollout

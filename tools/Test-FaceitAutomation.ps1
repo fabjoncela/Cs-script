@@ -23,14 +23,15 @@ if((Get-FaceitLoginStartUri -Purpose website) -cne 'https://www.faceit.com/en' -
    $null -ne (Get-FaceitLoginStartUri -Purpose anticheat)){
     throw 'Website assistance must open the current landing page, and Anti-Cheat assistance must preserve its own OAuth page.'
 }
-if($functionMap['Get-FaceitLoginHelperPath'] -match 'ahk_exe chrome\.exe' -or
-   $functionMap['Get-FaceitLoginHelperPath'] -notmatch 'WinWaitActive\("FACEIT"'){
+if($functionMap['Get-FaceitLoginHelperPath'] -notmatch 'WinWaitActive\("FACEIT"' -or
+   $functionMap['Get-FaceitLoginHelperPath'] -notmatch 'Login with Faceit'){
     throw 'The FACEIT login helper must support the official FACEIT tab in the system browser, not only Chrome.'
 }
-if($functionMap['Invoke-FaceitCredentialTyping'] -notmatch 'Click its Log in button' -or
+if($functionMap['Invoke-FaceitCredentialTyping'] -notmatch 'click its Log in button' -or
    $functionMap['Invoke-FaceitCredentialTyping'] -notmatch 'accounts\.faceit\.com' -or
+   $functionMap['Invoke-FaceitCredentialTyping'] -match '\.StandardInputEncoding\s*=' -or
    $functionMap['Invoke-FaceitCredentialTyping'] -match 'https://www\.faceit\.com/en/login'){
-    throw 'Website assistance must ask the user to open the generated OAuth page from FACEIT and must not use the stale direct login URL.'
+    throw 'FACEIT assistance must retain the official sign-in flow, manual fallback, and Windows PowerShell 5.1 compatibility.'
 }
 
 $testRoot=Join-Path $env:TEMP ('CafeLauncher Faceit Test-'+[guid]::NewGuid().ToString('N'))

@@ -4274,8 +4274,7 @@ function Start-FaceitAntiCheatForSelectedProfile {
     catch{Write-Log 'Could not start FACEIT Anti-Cheat.' 'ERROR';[void][System.Windows.Forms.MessageBox]::Show('Could not start FACEIT Anti-Cheat.','CafeLauncher FACEIT','OK','Warning');return}
     $settings=Get-FaceitAutomationSettings
     if(-not(Test-FaceitAutomationEnabled) -or -not [bool]$settings.AntiCheatAutoLogin){return}
-    $choice=[System.Windows.Forms.MessageBox]::Show('If Anti-Cheat needs sign-in, click its official Login button and wait for the FACEIT browser page to open. Then choose Yes here to use the selected profile credentials. Choose No if Anti-Cheat is already signed in as that profile. If the browser shows the wrong account or you are unsure, cancel. CAPTCHA and 2FA remain manual.','CafeLauncher FACEIT','YesNo','Question')
-    if($choice -eq [System.Windows.Forms.DialogResult]::Yes){[void](Invoke-FaceitProfileLogin -ProfileName $profileName -Purpose anticheat)}
+    [void](Invoke-FaceitProfileLogin -ProfileName $profileName -Purpose anticheat -AntiCheatPath $faceitPath)
 }
 
 # ==============================================================
@@ -7353,13 +7352,106 @@ function Get-FaceitLoginHelperPath {
 #Requires AutoHotkey v2.0
 #SingleInstance Force
 #Warn
+FindVisibleControl(root, automation, label, controlType) {
+    ; UI Automation NameProperty (30005), with a VT_BSTR condition.
+    variant := Buffer(24, 0)
+    name := DllCall("OleAut32\SysAllocString", "wstr", label, "ptr")
+    NumPut("ushort", 8, variant)
+    NumPut("ptr", name, variant, 8)
+    try ComCall(23, automation, "int", 30005, "ptr", variant, "ptr*", &condition := 0)
+    finally DllCall("OleAut32\SysFreeString", "ptr", name)
+    filter := ComValue(13, condition, 1)
+    ComCall(6, root, "int", 4, "ptr", filter, "ptr*", &results := 0) ; FindAll descendants
+    elements := ComValue(13, results, 1)
+    ComCall(3, elements, "int*", &count := 0)
+    match := 0
+    Loop count {
+        ComCall(4, elements, "int", A_Index - 1, "ptr*", &item := 0)
+        element := ComValue(13, item, 1)
+        ComCall(21, element, "int*", &kind := 0)
+        ComCall(28, element, "int*", &enabled := 0)
+        ComCall(38, element, "int*", &offscreen := 0)
+        if kind = controlType && enabled && !offscreen {
+            if match
+                return 0
+            match := element
+        }
+    }
+    return match
+}
+
+ReadAddress(root, automation) {
+    address := FindVisibleControl(root, automation, "Address and search bar", 50004)
+    if !address
+        return ""
+    ComCall(16, address, "int", 10002, "ptr*", &valuePattern := 0)
+    if !valuePattern
+        return ""
+    pattern := ComValue(13, valuePattern, 1)
+    ComCall(4, pattern, "ptr*", &value := 0)
+    if !value
+        return ""
+    try return StrGet(value, "UTF-16")
+    finally DllCall("OleAut32\SysFreeString", "ptr", value)
+}
+
+OpenOfficialSignIn(purpose, targetPath, probe := false) {
+    automation := ComObject("{FF48DBA4-60EF-4201-AA87-54103EEF594E}", "{30CBE57D-D9D0-452A-AB13-7AC5AC4825EE}")
+    deadline := A_TickCount + 7000
+    selector := purpose = "website" ? "ahk_exe chrome.exe" : "FACEIT Anti-cheat ahk_exe faceitclient.exe"
+    label := purpose = "website" ? "Log in" : "Login with Faceit"
+    while A_TickCount < deadline {
+        for hwnd in WinGetList(selector) {
+            try {
+                if StrLower(WinGetProcessPath(hwnd)) != StrLower(targetPath)
+                    continue
+                ComCall(6, automation, "ptr", hwnd, "ptr*", &rootPtr := 0)
+                root := ComValue(13, rootPtr, 1)
+                if purpose = "website" && !RegExMatch(ReadAddress(root, automation), "i)^(?:https://)?(?:www\.)?faceit\.com/en/?$")
+                    continue
+                button := FindVisibleControl(root, automation, label, 50000)
+                if !button && purpose = "website"
+                    button := FindVisibleControl(root, automation, "LOG IN", 50000)
+                if !button
+                    continue
+                ComCall(16, button, "int", 10000, "ptr*", &invoke := 0)
+                if invoke {
+                    if !probe
+                        ComCall(3, ComValue(13, invoke, 1))
+                    else
+                        ObjRelease(invoke)
+                    return true
+                }
+                ComCall(16, button, "int", 10018, "ptr*", &legacy := 0)
+                if legacy {
+                    if !probe
+                        ComCall(4, ComValue(13, legacy, 1))
+                    else
+                        ObjRelease(legacy)
+                    return true
+                }
+            } catch {
+                ; The window can close or rerender while the control is loading.
+            }
+        }
+        Sleep(250)
+    }
+    return false
+}
+
+if A_Args.Length >= 3 && (A_Args[1] = "open" || A_Args[1] = "probe") {
+    try ExitApp(OpenOfficialSignIn(A_Args[2], A_Args[3], A_Args[1] = "probe") ? 0 : 16)
+    catch
+        ExitApp(17)
+}
+
 stage := "read_input"
 try {
     input := FileOpen("*", "r", "UTF-8")
     if !IsObject(input)
         ExitApp(10)
-    login := input.ReadLine()
-    password := input.ReadLine()
+    login := RTrim(input.ReadLine(), "`r`n")
+    password := RTrim(input.ReadLine(), "`r`n")
     input.Close()
     if (login = "" || password = "")
         ExitApp(11)
@@ -7405,7 +7497,7 @@ function Get-FaceitLoginStartUri {
 }
 
 function Invoke-FaceitCredentialTyping {
-    param([Parameter(Mandatory=$true)]$Credential,[string]$Purpose='website',[Parameter(Mandatory=$true)][ref]$Stage)
+    param([Parameter(Mandatory=$true)]$Credential,[string]$Purpose='website',[Parameter(Mandatory=$true)][ref]$Stage,[string]$AntiCheatPath)
     $Stage.Value='runtime_check'
     $runtime=Get-FaceitPortableRuntimePath
     if(-not(Test-Path -LiteralPath $runtime -PathType Leaf)){
@@ -7414,21 +7506,49 @@ function Invoke-FaceitCredentialTyping {
         $Stage.Value='runtime_install'
         $runtime=Install-FaceitPortableRuntime
     }
+    $Stage.Value='prepare_helper'
+    $helper=Get-FaceitLoginHelperPath
     $loginUri=Get-FaceitLoginStartUri -Purpose $Purpose
+    $targetPath=$AntiCheatPath
     if($loginUri){
         $Stage.Value='start_official_page'
         $chrome=Get-ChromePath
+        $targetPath=$chrome
         if($chrome){Start-Process -FilePath $chrome -ArgumentList $loginUri}
         else{Start-Process $loginUri}
-        $message="FACEIT homepage opened. Click its Log in button and wait for the official accounts.faceit.com sign-in page. If the page is already signed in, shows the wrong account, or looks unexpected, cancel. Otherwise, verify the address bar shows exactly accounts.faceit.com, focus the email or username field, then choose OK. CafeLauncher will type the selected profile's saved login and submit. CAPTCHA, 2FA, and other checks remain manual."
+        $manualInstruction='In the FACEIT homepage, click its Log in button.'
     }else{
-        $message="Use the sign-in page opened by FACEIT Anti-Cheat; CafeLauncher will not open or replace that OAuth page. If the page is already signed in, shows the wrong account, or looks unexpected, cancel. Otherwise, verify the address bar shows exactly accounts.faceit.com, focus its email or username field, then choose OK. CafeLauncher will type the selected profile's saved login and submit. CAPTCHA, 2FA, and other checks remain manual."
+        $manualInstruction='If Anti-Cheat is signed out, click Login with FACEIT in the app.'
     }
+    $opened=$false
+    if($targetPath){
+        $Stage.Value='open_official_sign_in'
+        $arguments='"'+$helper+'" open '+$Purpose+' "'+$targetPath+'"'
+        $opening=Start-Process -FilePath $runtime -ArgumentList $arguments -WindowStyle Hidden -PassThru -ErrorAction Stop
+        try{
+            if($opening.WaitForExit(10000)){
+                $opened=$opening.ExitCode -eq 0
+                $result=switch($opening.ExitCode){
+                    0 {'invoked the official button'}
+                    16 {'could not find one visible, usable button'}
+                    17 {'could not initialize Windows UI Automation'}
+                    default {'stopped unexpectedly'}
+                }
+                Write-Log ("FACEIT {0}: {1} (button helper exit {2})." -f $Purpose,$result,$opening.ExitCode)
+            }else{
+                $opening.Kill()
+                Write-Log ("FACEIT {0} login button helper timed out." -f $Purpose) 'WARN'
+            }
+        }finally{$opening.Dispose()}
+    }else{
+        Write-Log ("FACEIT {0} login button helper has no supported target." -f $Purpose)
+    }
+    $instruction=if($opened){'CafeLauncher clicked the official Log in button.'}else{$manualInstruction}
+    $message="$instruction Wait for the official accounts.faceit.com sign-in page. If already signed in, the wrong account is shown, or a challenge is open, cancel and continue in FACEIT. Otherwise, verify the address bar shows exactly accounts.faceit.com, focus the email or username field, then choose OK. CafeLauncher will type the selected profile's saved login and submit. CAPTCHA and 2FA remain manual."
     $Stage.Value='await_user_ready'
     $choice=[System.Windows.Forms.MessageBox]::Show($message,'CafeLauncher FACEIT','OKCancel','Information')
     if($choice -ne [System.Windows.Forms.DialogResult]::OK){return $false}
     $Stage.Value='prepare_helper'
-    $helper=Get-FaceitLoginHelperPath
     $start=New-Object Diagnostics.ProcessStartInfo
     $start.FileName=$runtime
     $start.Arguments='"'+$helper+'"'
@@ -7437,7 +7557,6 @@ function Invoke-FaceitCredentialTyping {
     $start.RedirectStandardInput=$true
     $start.RedirectStandardOutput=$true
     $start.RedirectStandardError=$true
-    $start.StandardInputEncoding=New-Object Text.UTF8Encoding($false)
     $process=New-Object Diagnostics.Process
     $process.StartInfo=$start
     try{
@@ -7445,9 +7564,13 @@ function Invoke-FaceitCredentialTyping {
         if(-not $process.Start()){throw 'AutoHotkey helper did not start.'}
         $stdoutTask=$process.StandardOutput.ReadToEndAsync()
         $stderrTask=$process.StandardError.ReadToEndAsync()
-        $process.StandardInput.WriteLine([string]$Credential.Login)
-        $process.StandardInput.WriteLine([string]$Credential.Password)
-        $process.StandardInput.Close()
+        $inputStream=$process.StandardInput.BaseStream
+        foreach($secret in @($Credential.Login,$Credential.Password)){
+            $bytes=[Text.Encoding]::UTF8.GetBytes([string]$secret + "`n")
+            try{$inputStream.Write($bytes,0,$bytes.Length)}
+            finally{[Array]::Clear($bytes,0,$bytes.Length)}
+        }
+        $inputStream.Close()
         $Stage.Value='wait_helper'
         if(-not $process.WaitForExit(25000)){$process.Kill();$Stage.Value='helper_timeout';throw 'FACEIT login helper timed out.'}
         if($process.ExitCode -ne 0){
@@ -7460,7 +7583,7 @@ function Invoke-FaceitCredentialTyping {
                 14 {'helper_internal_error'}
                 default {'helper_failed'}
             }
-            if([int]$process.ExitCode -eq 14 -and $helperErrorStage -match '^(read_input|wait_for_faceit_window|verify_official_host|type_login|submit_login)$'){$stageCode='helper_internal_error_'+$helperErrorStage}
+            if([int]$process.ExitCode -eq 14 -and $helperErrorStage -match '^(read_input|wait_for_faceit_window|type_login|submit_login)$'){$stageCode='helper_internal_error_'+$helperErrorStage}
             $Stage.Value=$stageCode
             throw 'The FACEIT page did not pass the helper safety checks.'
         }
@@ -7475,7 +7598,7 @@ function Invoke-FaceitCredentialTyping {
 }
 
 function Invoke-FaceitProfileLogin {
-    param([Parameter(Mandatory=$true)][string]$ProfileName,[ValidateSet('website','anticheat')][string]$Purpose='website')
+    param([Parameter(Mandatory=$true)][string]$ProfileName,[ValidateSet('website','anticheat')][string]$Purpose='website',[string]$AntiCheatPath)
     if(-not(Test-FaceitAutomationEnabled)){return $false}
     $settings=Get-FaceitAutomationSettings
     if(($Purpose -eq 'website' -and -not [bool]$settings.WebsiteAutoLogin) -or ($Purpose -eq 'anticheat' -and -not [bool]$settings.AntiCheatAutoLogin)){return $false}
@@ -7488,7 +7611,7 @@ function Invoke-FaceitProfileLogin {
             [void][System.Windows.Forms.MessageBox]::Show(('No FACEIT credentials are saved for '+$ProfileName+'. Add them in Settings.'),'CafeLauncher FACEIT','OK','Warning')
             return $false
         }
-        return (Invoke-FaceitCredentialTyping -Credential $credential -Purpose $Purpose -Stage ([ref]$stage))
+        return (Invoke-FaceitCredentialTyping -Credential $credential -Purpose $Purpose -Stage ([ref]$stage) -AntiCheatPath $AntiCheatPath)
     }catch{
         $errorType=$_.Exception.GetType().Name
         Write-Log ('FACEIT '+$Purpose+' assistance failed for '+$ProfileName+' at stage '+$stage+' ('+$errorType+'); secret values were omitted.') 'WARN'
@@ -7497,6 +7620,7 @@ function Invoke-FaceitProfileLogin {
             'runtime_check' {'Open Device Settings and use Download + Verify Portable Runtime, then retry.'}
             'runtime_install' {'Check the network and official AutoHotkey checksum source, then retry runtime setup.'}
             'start_official_page' {'Check that Chrome or the default browser can open the FACEIT homepage.'}
+            'open_official_sign_in' {'Click the official Log in button in FACEIT to continue manually.'}
             'await_user_ready' {'Return to the FACEIT sign-in page and choose OK only after its login form is ready.'}
             'prepare_helper' {'Retry after closing and reopening CafeLauncher.'}
             'start_helper' {'Retry the login assistance; if it repeats, include this stage and error type when reporting it.'}
