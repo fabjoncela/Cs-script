@@ -11613,6 +11613,13 @@ function Get-CafeCS2ResolutionLabel {
     }
     return 'Unavailable'
 }
+function Get-CafeBackendRevisionLabel {
+    param([bool]$HasRevision,[int]$Revision,[bool]$PendingSync)
+    if(-not $HasRevision){return 'Backend version: Not loaded'}
+    $label='Backend version: '+[string]$Revision
+    if($PendingSync){$label+=' (local edits pending sync)'}
+    return $label
+}
 function Update-SelectedProfileCard {
     param([string]$Name)
     if(-not $script:GamingProfiles.Contains($Name)){return}
@@ -11622,10 +11629,14 @@ function Update-SelectedProfileCard {
     if($script:GraphicsPresets.Contains($Name)){$cs2Preset=$script:GraphicsPresets[$Name]}
     if($script:SelectedProfileTitle){$script:SelectedProfileTitle.Text=$Name}
     if($script:SelectedProfileDetails){
+        $hasBackendRevision=$script:BackendRevisions.ContainsKey($Name)
+        $backendRevision=if($hasBackendRevision){[int]$script:BackendRevisions[$Name]}else{0}
+        $backendRevisionLabel=Get-CafeBackendRevisionLabel -HasRevision $hasBackendRevision -Revision $backendRevision -PendingSync ([bool]$script:PendingSync[$Name])
         $script:SelectedProfileDetails.Text=('DPI: '+[string]$p.LogitechDPI+'     Pointer: '+(Get-CafePointerSpeedLevelLabel -Value ([int]$p.PointerSpeed))+
             [Environment]::NewLine+'CFG: '+[string]$p.ConfigFile+
             [Environment]::NewLine+'Display: '+[string]$p.Width+'x'+[string]$p.Height+' @'+[string]$p.RefreshHz+' Hz'+
-            [Environment]::NewLine+'CS2: '+(Get-CafeCS2ResolutionLabel -Preset $cs2Preset))
+            [Environment]::NewLine+'CS2: '+(Get-CafeCS2ResolutionLabel -Preset $cs2Preset)+
+            [Environment]::NewLine+$backendRevisionLabel)
     }
     if($script:SelectedProfileHint){
         $refreshStatus=[string]$script:ProfileRefreshStatus[$Name]
@@ -11799,7 +11810,7 @@ $rightGrid.BackColor=$script:DashboardPalette.Background
 $rightGrid.ColumnCount=1
 $rightGrid.RowCount=5
 $rightGrid.Padding=New-Object System.Windows.Forms.Padding(10)
-foreach($size in @(38,48,110,55)){
+foreach($size in @(38,48,130,55)){
     [void]$rightGrid.RowStyles.Add((New-Object System.Windows.Forms.RowStyle('Absolute',$size)))
 }
 [void]$rightGrid.RowStyles.Add((New-Object System.Windows.Forms.RowStyle('Percent',100)))
@@ -11874,7 +11885,7 @@ function New-Tile {
         $play.Dock='Fill'
         $play.Add_Click({
             Update-SelectedProfileCard -Name $selectedProfile
-            try { Start-CS2WithProfileCfg -ProfileName $selectedProfile }
+            try { Start-CS2WithProfileCfg -ProfileName $selectedProfile; Update-SelectedProfileCard -Name $selectedProfile }
             catch{Write-Log ('Play + Exec failed for '+$selectedProfile+': '+$_.Exception.Message) 'ERROR'}
         }.GetNewClosure())
         $card.Controls.Add($play,2,0)

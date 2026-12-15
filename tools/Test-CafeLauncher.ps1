@@ -303,6 +303,22 @@ if($cs2Label -cne '1280x960 @360 Hz' -or
    (Get-CafeCS2ResolutionLabel -Preset $null) -cne 'Unavailable'){
     throw 'CS2 resolution display must format a valid preset and safely handle unavailable settings.'
 }
+$backendRevisionHelper=@($psAst.FindAll({
+    param($node) $node -is [Management.Automation.Language.FunctionDefinitionAst] -and
+        $node.Name -eq 'Get-CafeBackendRevisionLabel'
+},$true))
+if($backendRevisionHelper.Count -ne 1 -or
+   $psSource -notmatch 'Backend version: Not loaded' -or
+   $psSource -notmatch 'local edits pending sync' -or
+   $psSource -notmatch '\$backendRevisionLabel'){
+    throw 'The selected-profile card must show the saved backend revision and identify unloaded or pending local state.'
+}
+Invoke-Expression $backendRevisionHelper[0].Extent.Text
+if((Get-CafeBackendRevisionLabel -HasRevision $true -Revision 12 -PendingSync $false) -cne 'Backend version: 12' -or
+   (Get-CafeBackendRevisionLabel -HasRevision $true -Revision 12 -PendingSync $true) -cne 'Backend version: 12 (local edits pending sync)' -or
+   (Get-CafeBackendRevisionLabel -HasRevision $false -Revision 0 -PendingSync $false) -cne 'Backend version: Not loaded'){
+    throw 'Backend revision display must distinguish verified, pending, and not-yet-loaded profile versions.'
+}
 $cacheBustFunctions=@($psAst.FindAll({
     param($node) $node -is [System.Management.Automation.Language.FunctionDefinitionAst] -and
         $node.Name -eq 'Add-CafeCacheBust'
@@ -803,9 +819,10 @@ foreach($name in @('FabMode','ArliMode','BrileMode','ArmlMode','OliMode','Provmo
     $script:GraphicsPresets[$name]=[pscustomobject]@{Settings=[pscustomobject]@{Width=1280;Height=960;RefreshHz=360}}
 }
 $script:PendingSync=@{}
+$script:BackendRevisions=@{}
 $script:ProfileRefreshStatus=@{}
 $script:ProfileRefreshCalls=New-Object System.Collections.ArrayList
-foreach($name in @($script:GamingProfiles.Keys)){$script:PendingSync[$name]=$false}
+foreach($name in @($script:GamingProfiles.Keys)){$script:PendingSync[$name]=$false;$script:BackendRevisions[$name]=12}
 function Start-CafeTimingOperation { param([string]$Type,[string]$Name,[string]$Uri,[string]$Group) return 1L }
 function Complete-CafeTimingOperation { param([long]$Id,[string]$Outcome,[int]$HttpStatus) }
 function Refresh-ProfileFromGitHub {
