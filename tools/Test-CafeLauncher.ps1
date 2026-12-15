@@ -833,7 +833,7 @@ $script:CloudReadSourceLabel=$null
 $paletteMatch=[regex]::Match($psSource,'(?ms)^\$script:DashboardPalette\s*=\s*@\{.*?^\}')
 if(-not $paletteMatch.Success){throw 'Production dashboard palette missing.'}
 Invoke-Expression $paletteMatch.Value
-foreach($faceitDashboardHelper in @('Get-FaceitAutomationSettings','Get-FaceitPortableRuntimePath','Get-FaceitCredentialCacheFile','Get-FaceitCredentialDeleteMarker','Update-FaceitCredentialStatus','Update-FaceitSettingsPanel')){
+foreach($faceitDashboardHelper in @('Get-FaceitAutomationSettings','Test-FaceitAutomationEnabled','Save-FaceitDeviceSettings','Save-FaceitSettingsFromUi','Get-FaceitPortableRuntimePath','Get-FaceitCredentialCacheFile','Get-FaceitCredentialDeleteMarker','Update-FaceitCredentialStatus','Update-FaceitSettingsPanel')){
     if(-not $definitions.ContainsKey($faceitDashboardHelper)){throw ('FACEIT Settings helper is missing: '+$faceitDashboardHelper)}
     Invoke-Expression $definitions[$faceitDashboardHelper]
 }
@@ -874,6 +874,42 @@ try {
     if($tabs.TabPages.Count -ne 3 -or $profilesGrid.Controls.Count -ne 7){
         throw 'Dashboard must construct three tabs and exactly six profile cards.'
     }
+    if($tabs.TabPages[2].Text -cne 'Settings' -or
+       $script:FaceitEnvironmentCombo.Items.Count -ne 2 -or
+       [string]$script:FaceitEnvironmentCombo.Items[0] -notlike 'Internet Caf*' -or
+       [string]$script:FaceitEnvironmentCombo.Items[1] -cne 'Home PC' -or
+       $script:FaceitPasswordInput.UseSystemPasswordChar -ne $true -or
+       $script:FaceitSaveCredentialButton.Text -cne 'Save + Sync Encrypted'){
+        throw ('FACEIT Settings control contract mismatch: tab='+[string]$tabs.TabPages[2].Text+'; itemCount='+[string]$script:FaceitEnvironmentCombo.Items.Count+'; env0='+([string]$script:FaceitEnvironmentCombo.Items[0] -ceq 'Internet Café')+'; env1='+([string]$script:FaceitEnvironmentCombo.Items[1] -ceq 'Home PC')+'; masked='+([bool]$script:FaceitPasswordInput.UseSystemPasswordChar)+'; saveExact='+($script:FaceitSaveCredentialButton.Text -ceq 'Save + Sync Encrypted')+'; saveLen='+[string]$script:FaceitSaveCredentialButton.Text.Length)
+    }
+    $script:FaceitEnvironmentCombo.SelectedItem=$script:FaceitEnvironmentCombo.Items[1]
+    $script:FaceitAutomationEnabledCheck.Checked=$true
+    $script:FaceitWebsiteAutoLoginCheck.Checked=$true
+    $script:FaceitAntiCheatAutoLoginCheck.Checked=$true
+    $settingsPath=$script:FaceitDeviceSettingsPath
+    if(-not(Test-Path -LiteralPath $settingsPath -PathType Leaf) -or -not(Test-FaceitAutomationEnabled)){
+        throw 'FACEIT Home PC Settings controls did not persist enabled automation.'
+    }
+    $savedSettings=Get-Content -LiteralPath $settingsPath -Raw | ConvertFrom-Json
+    if($savedSettings.Environment -cne 'HomePC' -or
+       -not [bool]$savedSettings.HomeFeatures.FaceitAutomation.Enabled -or
+       -not [bool]$savedSettings.HomeFeatures.FaceitAutomation.WebsiteAutoLogin -or
+       -not [bool]$savedSettings.HomeFeatures.FaceitAutomation.AntiCheatAutoLogin){
+        throw 'FACEIT Settings controls did not persist the Home PC selections.'
+    }
+    $script:FaceitEnvironmentCombo.SelectedItem=$script:FaceitEnvironmentCombo.Items[0]
+    if(Test-FaceitAutomationEnabled){throw 'FACEIT automation must be inactive in Internet Café mode.'}
+    $savedSettings=Get-Content -LiteralPath $settingsPath -Raw | ConvertFrom-Json
+    if($savedSettings.Environment -cne 'InternetCafe' -or -not [bool]$savedSettings.HomeFeatures.FaceitAutomation.Enabled){
+        throw 'Switching to Internet Café did not persist the environment while preserving the explicit Home PC feature choice.'
+    }
+    $script:FaceitEnvironmentCombo.SelectedItem=$script:FaceitEnvironmentCombo.Items[1]
+    if(-not(Test-FaceitAutomationEnabled)){throw 'Returning to Home PC did not restore the explicitly enabled feature state.'}
+    $script:FaceitAutomationEnabledCheck.Checked=$false
+    $script:FaceitWebsiteAutoLoginCheck.Checked=$false
+    $script:FaceitAntiCheatAutoLoginCheck.Checked=$false
+    $script:FaceitEnvironmentCombo.SelectedItem=$script:FaceitEnvironmentCombo.Items[0]
+    if(Test-FaceitAutomationEnabled){throw 'FACEIT automation remained active after resetting the test controls.'}
     $pageOneProfiles=@(for($row=1;$row -le 5;$row++){
         $card=$profilesGrid.GetControlFromPosition(0,$row)
         if($card -and $card.Tag){[string]$card.Tag}
@@ -950,6 +986,15 @@ try {
 } finally {
     if($form){$form.Dispose()}
     Remove-Item -LiteralPath $script:LogPath -Force -ErrorAction SilentlyContinue
+    if($script:FaceitCredentialRoot -and (Test-Path -LiteralPath $script:FaceitCredentialRoot -PathType Container)){
+        $faceitTestRoot=[IO.Path]::GetFullPath($script:FaceitCredentialRoot)
+        $tempPrefix=[IO.Path]::GetFullPath($env:TEMP).TrimEnd([char[]]@('\','/'))+[IO.Path]::DirectorySeparatorChar
+        if(-not $faceitTestRoot.StartsWith($tempPrefix,[StringComparison]::OrdinalIgnoreCase) -or
+           [IO.Path]::GetFileName($faceitTestRoot) -notlike 'CafeLauncher-faceit-dashboard-CI-*'){
+            throw 'FACEIT dashboard test cleanup path is outside its generated temporary directory.'
+        }
+        Remove-Item -LiteralPath $faceitTestRoot -Recurse -Force -ErrorAction SilentlyContinue
+    }
 }
 
 # Sanity check: this test must reject the precise interpolation bug that broke
