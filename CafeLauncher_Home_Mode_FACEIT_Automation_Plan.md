@@ -222,6 +222,7 @@ GitHub confirms the target repository is private and grants the connected accoun
 
 ### Phase 4 — FACEIT website automation
 - [ ] Live-verify the current browser login flow and signed-in state; not performed to avoid interacting with an authenticated personal browser or entering credentials.
+- The user reports that the direct `https://www.faceit.com/en/login` path returns “Target lost”; clicking Log in from the FACEIT landing page opens `accounts.faceit.com/login` with OAuth parameters generated for that attempt. Website assistance now opens the landing page and asks the user to click Log in, then uses the already-open official page. Do not construct, cache, or replace its OAuth parameters.
 - [x] Add user-confirmed AHK typing/submission for the visible official login form.
 - [x] Leave CAPTCHA/2FA/Google verification to the user and report that sign-in still needs manual confirmation.
 - [ ] Verify actual success/failure reporting with the user's FACEIT account.

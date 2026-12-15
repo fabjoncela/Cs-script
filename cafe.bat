@@ -7387,7 +7387,7 @@ try {
 
 function Get-FaceitLoginStartUri {
     param([ValidateSet('website','anticheat')][string]$Purpose='website')
-    if($Purpose -eq 'website'){return 'https://www.faceit.com/en/login'}
+    if($Purpose -eq 'website'){return 'https://www.faceit.com/en'}
     return $null
 }
 
@@ -7404,7 +7404,7 @@ function Invoke-FaceitCredentialTyping {
         $chrome=Get-ChromePath
         if($chrome){Start-Process -FilePath $chrome -ArgumentList $loginUri}
         else{Start-Process $loginUri}
-        $message="FACEIT website sign-in opened. If the page is already signed in, shows the wrong account, or looks unexpected, cancel. Otherwise, verify the address bar shows faceit.com, focus the email or username field, then choose OK. CafeLauncher will type the selected profile's saved login and submit the official form. CAPTCHA, 2FA, and other checks remain manual."
+        $message="FACEIT homepage opened. Click its Log in button and wait for the official accounts.faceit.com sign-in page. If the page is already signed in, shows the wrong account, or looks unexpected, cancel. Otherwise, verify the address bar shows accounts.faceit.com, focus the email or username field, then choose OK. CafeLauncher will type the selected profile's saved login and submit the official form. CAPTCHA, 2FA, and other checks remain manual."
     }else{
         $message="Use the sign-in page opened by FACEIT Anti-Cheat; CafeLauncher will not open or replace that OAuth page. Verify the address bar shows accounts.faceit.com. If the page is already signed in, shows the wrong account, or looks unexpected, cancel. Otherwise, focus its email or username field, then choose OK. CafeLauncher will type the selected profile's saved login and submit. CAPTCHA, 2FA, and other checks remain manual."
     }

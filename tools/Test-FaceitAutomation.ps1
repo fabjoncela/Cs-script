@@ -19,13 +19,18 @@ $required=@('Protect-FaceitCredentialRecord','Unprotect-FaceitCredentialRecord',
 foreach($name in $required){if(-not $functionMap.ContainsKey($name)){throw ('Missing FACEIT credential function: '+$name)};Invoke-Expression $functionMap[$name]}
 function Write-Log {param([string]$Message,[string]$Level='INFO')}
 
-if((Get-FaceitLoginStartUri -Purpose website) -cne 'https://www.faceit.com/en/login' -or
+if((Get-FaceitLoginStartUri -Purpose website) -cne 'https://www.faceit.com/en' -or
    $null -ne (Get-FaceitLoginStartUri -Purpose anticheat)){
-    throw 'Anti-Cheat assistance must preserve its own OAuth page; only website assistance may open the fixed website login URL.'
+    throw 'Website assistance must open the current landing page, and Anti-Cheat assistance must preserve its own OAuth page.'
 }
 if($functionMap['Get-FaceitLoginHelperPath'] -match 'ahk_exe chrome\.exe' -or
    $functionMap['Get-FaceitLoginHelperPath'] -notmatch 'WinWaitActive\("FACEIT"'){
     throw 'The FACEIT login helper must support the official FACEIT tab in the system browser, not only Chrome.'
+}
+if($functionMap['Invoke-FaceitCredentialTyping'] -notmatch 'Click its Log in button' -or
+   $functionMap['Invoke-FaceitCredentialTyping'] -notmatch 'accounts\.faceit\.com' -or
+   $functionMap['Invoke-FaceitCredentialTyping'] -match 'https://www\.faceit\.com/en/login'){
+    throw 'Website assistance must ask the user to open the generated OAuth page from FACEIT and must not use the stale direct login URL.'
 }
 
 $testRoot=Join-Path $env:TEMP ('CafeLauncher Faceit Test-'+[guid]::NewGuid().ToString('N'))
