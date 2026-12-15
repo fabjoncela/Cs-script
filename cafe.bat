@@ -15,6 +15,7 @@ exit /b
 
 Add-Type -AssemblyName System.Windows.Forms
 Add-Type -AssemblyName System.Drawing
+$script:CafeLauncherTestMode=([string]$env:CAFE_LAUNCHER_TEST_MODE -ceq '1')
 Add-Type -Language CSharp -TypeDefinition @'
 using System;
 using System.Collections.Concurrent;
@@ -3997,6 +3998,11 @@ function Restart-CafeLauncherAfterUpdate {
 
 function Check-CafeLauncherUpdates {
     param([switch]$Manual,[object]$RemoteMetadata)
+    if($script:CafeLauncherTestMode){
+        Write-Log 'Launcher update checks are disabled in TEST BUILD mode.' 'INFO'
+        if($Manual){[System.Windows.Forms.MessageBox]::Show('Update checks are disabled for this development test build.','TEST BUILD','OK','Information') | Out-Null}
+        return
+    }
     $source=$env:CAFE_SCRIPT
     if ([string]::IsNullOrWhiteSpace($source)) {
         if ($Manual) { Write-Log 'Current BAT path not available for updater.' 'WARN' }
@@ -4157,6 +4163,11 @@ function Check-CafeLauncherUpdates {
 }
 
 function Start-CafeLauncherUpdateCheckAsync {
+    if($script:CafeLauncherTestMode){
+        Write-Log 'Automatic launcher update check skipped in TEST BUILD mode.' 'INFO'
+        [CafeTimingTrace]::MarkStartupComplete()
+        return
+    }
     if ([string]::IsNullOrWhiteSpace([string]$env:CAFE_SCRIPT)) {
         [CafeTimingTrace]::MarkStartupComplete()
         return
@@ -11580,7 +11591,7 @@ $script:DashboardPalette=@{
 $script:DashboardConstructionTimingId=Start-CafeTimingOperation -Type 'Local' -Name 'Dashboard construction' -Group Startup
 $script:DashboardLayoutTimingId=Start-CafeTimingOperation -Type 'Local' -Name 'Dashboard layout' -Group Startup
 $form=New-Object System.Windows.Forms.Form
-$form.Text='CafeLauncher | CS2 Setup Center'
+$form.Text=if($script:CafeLauncherTestMode){'TEST BUILD | CafeLauncher | CS2 Setup Center'}else{'CafeLauncher | CS2 Setup Center'}
 $form.ClientSize=New-Object System.Drawing.Size(1080,825)
 $form.MinimumSize=New-Object System.Drawing.Size(960,780)
 $form.StartPosition='CenterScreen'
@@ -11945,6 +11956,7 @@ $credentialGroup.Width=790;$credentialGroup.Height=224
 $credentialGroup.ForeColor=$script:DashboardPalette.Text
 $credentialGroup.BackColor=$script:DashboardPalette.Surface
 $profileLabel=New-CafeLabel -Text 'CafeLauncher profile' -FontSize 9
+$profileLabel.Dock='None'
 $profileLabel.Location=New-Object System.Drawing.Point(16,28);$profileLabel.Size=New-Object System.Drawing.Size(150,22)
 $script:FaceitCredentialProfileCombo=New-Object System.Windows.Forms.ComboBox
 $script:FaceitCredentialProfileCombo.DropDownStyle='DropDownList'
@@ -11953,15 +11965,18 @@ foreach($profileName in @($script:GamingProfiles.Keys)){[void]$script:FaceitCred
 $defaultCredentialProfile=if($script:SelectedProfile -and $script:GamingProfiles.Contains([string]$script:SelectedProfile)){[string]$script:SelectedProfile}else{[string]@($script:GamingProfiles.Keys)[0]}
 $script:FaceitCredentialProfileCombo.SelectedItem=$defaultCredentialProfile
 $loginLabel=New-CafeLabel -Text 'FACEIT login' -FontSize 9
+$loginLabel.Dock='None'
 $loginLabel.Location=New-Object System.Drawing.Point(16,66);$loginLabel.Size=New-Object System.Drawing.Size(150,22)
 $script:FaceitLoginInput=New-Object System.Windows.Forms.TextBox
 $script:FaceitLoginInput.Location=New-Object System.Drawing.Point(174,62);$script:FaceitLoginInput.Size=New-Object System.Drawing.Size(350,25)
 $passwordLabel=New-CafeLabel -Text 'Password' -FontSize 9
+$passwordLabel.Dock='None'
 $passwordLabel.Location=New-Object System.Drawing.Point(16,103);$passwordLabel.Size=New-Object System.Drawing.Size(150,22)
 $script:FaceitPasswordInput=New-Object System.Windows.Forms.TextBox
 $script:FaceitPasswordInput.Location=New-Object System.Drawing.Point(174,99);$script:FaceitPasswordInput.Size=New-Object System.Drawing.Size(350,25)
 $script:FaceitPasswordInput.UseSystemPasswordChar=$true
 $script:FaceitCredentialStatusLabel=New-CafeLabel -Text '' -FontSize 8
+$script:FaceitCredentialStatusLabel.Dock='None'
 $script:FaceitCredentialStatusLabel.Location=New-Object System.Drawing.Point(16,133);$script:FaceitCredentialStatusLabel.Size=New-Object System.Drawing.Size(740,22)
 $script:FaceitSaveCredentialButton=New-Object System.Windows.Forms.Button
 $script:FaceitSaveCredentialButton.Text='Save + Sync Encrypted'
@@ -11987,6 +12002,7 @@ $runtimeGroup.Width=790;$runtimeGroup.Height=84
 $runtimeGroup.ForeColor=$script:DashboardPalette.Text
 $runtimeGroup.BackColor=$script:DashboardPalette.Surface
 $script:FaceitRuntimeStatusLabel=New-CafeLabel -Text '' -FontSize 9
+$script:FaceitRuntimeStatusLabel.Dock='None'
 $script:FaceitRuntimeStatusLabel.Location=New-Object System.Drawing.Point(16,28);$script:FaceitRuntimeStatusLabel.Size=New-Object System.Drawing.Size(420,22)
 $script:FaceitRuntimeButton=New-Object System.Windows.Forms.Button
 $script:FaceitRuntimeButton.Text='Download + Verify Portable Runtime'
