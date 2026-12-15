@@ -15,6 +15,7 @@ exit /b
 
 Add-Type -AssemblyName System.Windows.Forms
 Add-Type -AssemblyName System.Drawing
+$script:CafeLauncherTestMode=([string]$env:CAFE_LAUNCHER_TEST_MODE -ceq '1')
 Add-Type -Language CSharp -TypeDefinition @'
 using System;
 using System.Collections.Concurrent;
@@ -4200,6 +4201,11 @@ function Restart-CafeLauncherAfterUpdate {
 
 function Check-CafeLauncherUpdates {
     param([switch]$Manual,[object]$RemoteMetadata)
+    if($script:CafeLauncherTestMode){
+        Write-Log 'Launcher update checks are disabled in TEST BUILD mode.' 'INFO'
+        if($Manual){[System.Windows.Forms.MessageBox]::Show('Update checks are disabled for this development test build.','TEST BUILD','OK','Information') | Out-Null}
+        return
+    }
     $source=$env:CAFE_SCRIPT
     if ([string]::IsNullOrWhiteSpace($source)) {
         if ($Manual) { Write-Log 'Current BAT path not available for updater.' 'WARN' }
@@ -4360,6 +4366,11 @@ function Check-CafeLauncherUpdates {
 }
 
 function Start-CafeLauncherUpdateCheckAsync {
+    if($script:CafeLauncherTestMode){
+        Write-Log 'Automatic launcher update check skipped in TEST BUILD mode.' 'INFO'
+        [CafeTimingTrace]::MarkStartupComplete()
+        return
+    }
     if ([string]::IsNullOrWhiteSpace([string]$env:CAFE_SCRIPT)) {
         [CafeTimingTrace]::MarkStartupComplete()
         return
@@ -11492,7 +11503,7 @@ $script:DashboardPalette=@{
 $script:DashboardConstructionTimingId=Start-CafeTimingOperation -Type 'Local' -Name 'Dashboard construction' -Group Startup
 $script:DashboardLayoutTimingId=Start-CafeTimingOperation -Type 'Local' -Name 'Dashboard layout' -Group Startup
 $form=New-Object System.Windows.Forms.Form
-$form.Text='CafeLauncher | CS2 Setup Center'
+$form.Text=if($script:CafeLauncherTestMode){'TEST BUILD | CafeLauncher | CS2 Setup Center'}else{'CafeLauncher | CS2 Setup Center'}
 $form.ClientSize=New-Object System.Drawing.Size(1080,825)
 $form.MinimumSize=New-Object System.Drawing.Size(960,780)
 $form.StartPosition='CenterScreen'
