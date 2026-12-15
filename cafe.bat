@@ -10634,6 +10634,18 @@ function Start-CafePlayExecInSteam {
     return $launchArgs
 }
 
+function Wait-CafeWebCS2Start {
+    param([ValidateRange(1,110)][int]$TimeoutSeconds=60,[ValidateRange(50,5000)][int]$PollMilliseconds=500)
+    $deadline=[DateTime]::UtcNow.AddSeconds($TimeoutSeconds)
+    do{
+        $process=Get-Process -Name 'cs2' -ErrorAction SilentlyContinue | Select-Object -First 1
+        if($process){return $process}
+        if([DateTime]::UtcNow -ge $deadline){break}
+        Start-Sleep -Milliseconds $PollMilliseconds
+    }while([DateTime]::UtcNow -lt $deadline)
+    return $null
+}
+
 function Start-CS2WithProfileCfg {
     param([Parameter(Mandatory=$true)][string]$ProfileName)
     if (-not $script:GamingProfiles.Contains($ProfileName)) { throw "Unknown CS2 profile: $ProfileName" }
@@ -11133,7 +11145,7 @@ function Complete-CafeWebProgressStage {
 }
 
 function Invoke-CafeWebPlayExec {
-    param([Parameter(Mandatory=$true)][string]$ProfileName)
+    param([Parameter(Mandatory=$true)][string]$ProfileName,[ValidateRange(1,110)][int]$Cs2StartTimeoutSeconds=60)
     $steps=New-Object 'System.Collections.Generic.List[object]'
     $cfgName=''
     $cs2Running=$false
@@ -11266,9 +11278,16 @@ function Invoke-CafeWebPlayExec {
         $steamLaunchAttempted=$true
         $launchArgs=@(Start-CafePlayExecInSteam -SteamPath $steamPath -CfgName $cfgName)
         $steamLaunchRequested=$true
-        Complete-CafeWebProgressStage -Name 'Start CS2 through Steam' -Status 'SUCCESS' -Detail 'Steam accepted the CS2 launch request.'
-        [void]$steps.Add([ordered]@{name='Steam launch';status='SUCCESS';detail='Steam was asked to start CS2 with the reset baseline followed by the selected profile CFG. Persistent Steam launch options were unchanged.'})
-        return (New-CafeWebPlayExecEnvelope -State 'COMPLETED' -Summary 'The verified profile CFGs were installed and Steam was asked to start CS2.' -Steps $steps.ToArray() -CfgName $cfgName -Cs2AlreadyRunning $false -SteamLaunchRequested $steamLaunchRequested)
+        Write-CafeWebProgress -Name 'Steam launch' -Status 'RUNNING' -Detail 'Steam accepted the request; waiting for the CS2 process to start.'
+        $cs2Process=Wait-CafeWebCS2Start -TimeoutSeconds $Cs2StartTimeoutSeconds
+        if(-not $cs2Process){
+            Complete-CafeWebProgressStage -Name 'Start CS2 through Steam' -Status 'PARTIAL' -Detail ('Steam accepted the request, but CS2 did not appear within '+$Cs2StartTimeoutSeconds+' seconds.')
+            [void]$steps.Add([ordered]@{name='Steam launch';status='PARTIAL';detail=('Steam accepted the launch request, but CafeLauncher did not detect CS2 within '+$Cs2StartTimeoutSeconds+' seconds. The CFG files were installed; check Steam and CS2 before retrying.')})
+            return (New-CafeWebPlayExecEnvelope -State 'INTERRUPTED' -Summary 'The CFG files were installed, but CS2 startup could not be confirmed. Check this PC before retrying.' -Steps $steps.ToArray() -CfgName $cfgName -Cs2AlreadyRunning $false -SteamLaunchRequested $steamLaunchRequested -ExecutionOutcomeKnown $false)
+        }
+        Complete-CafeWebProgressStage -Name 'Start CS2 through Steam' -Status 'SUCCESS' -Detail 'CS2 started after Steam accepted the request. The profile CFG was supplied at startup; individual in-game values are not read back.'
+        [void]$steps.Add([ordered]@{name='Steam launch';status='SUCCESS';detail='CS2 started after Steam accepted the request. CafeLauncher supplied the reset baseline and selected profile CFG at startup; this confirms launch, not each in-game setting. Persistent Steam launch options were unchanged.'})
+        return (New-CafeWebPlayExecEnvelope -State 'COMPLETED' -Summary 'The verified profile CFGs were installed and CS2 started through Steam. Check the in-game values if a setting still looks wrong.' -Steps $steps.ToArray() -CfgName $cfgName -Cs2AlreadyRunning $false -SteamLaunchRequested $steamLaunchRequested)
     }catch{
         $activeProgressStage=Get-Variable -Name CafeWebCurrentProgressStage -Scope Script -ValueOnly -ErrorAction SilentlyContinue
         if($activeProgressStage){Complete-CafeWebProgressStage -Name ([string]$activeProgressStage) -Status $(if($gameCfgWriteStarted -or $steamLaunchAttempted){'PARTIAL'}else{'FAILED'}) -Detail 'This stage stopped before a complete result was confirmed.'}

@@ -66,6 +66,8 @@ The backend integration ships as part of the launcher through its established Go
 
 The read-only profile viewer in the sibling `CafeLauncherBackend` repository loads its profile list, sections, field labels/groups, and enum labels from `/v1/viewer-schema`; ordinary profile and graphics values are rendered from the API response. When changing launcher profile fields, the profile roster, graphics schema, or profile/graphics/CFG API contract, run the cross-repository profile schema parity check. Backend CI checks against current `Cs-script` main, and this repository's `.github/workflows/profile-schema-parity.yml` checks launcher changes against backend main. New launcher fields/profiles must be added to backend validation and viewer metadata first; the backend can safely expose additions before the corresponding launcher change merges. Do not deploy the backend unless deployment was requested.
 
+Web Play + Exec installs and SHA-verifies the selected profile CFG and reset baseline in the detected, pinned CS2 `game\csgo\cfg` folder. After asking Steam to launch CS2, it waits up to 60 seconds for the CS2 process; Steam accepting the request alone is not treated as a successful launch. A detected process confirms startup and the CFG launch request, but does not read back each in-game setting. Apply Graphics separately writes and reads back the selected Steam account's video config and reports unsupported settings.
+
 Main project files:
 
 - `AGENTS.md` — entry-point instructions Codex automatically reads; directs it to this context file.

@@ -17,7 +17,7 @@ $parseErrors = $null
 $ast = [System.Management.Automation.Language.Parser]::ParseInput($launcher.Substring($markerIndex+$marker.Length),[ref]$tokens,[ref]$parseErrors)
 if(@($parseErrors).Count){throw ('Launcher PowerShell failed to parse: '+$parseErrors[0].Message)}
 
-foreach($name in @('Test-CafeWebPinnedActionTarget','Install-CafePlayExecCfg','Start-CafePlayExecInSteam','New-CafeWebPlayExecEnvelope','Reset-CafeWebPendingEditsAfterRunnerUpdate','Write-CafeWebProgress','Start-CafeWebProgressStage','Complete-CafeWebProgressStage','Invoke-CafeWebPlayExec')){
+foreach($name in @('Test-CafeWebPinnedActionTarget','Install-CafePlayExecCfg','Start-CafePlayExecInSteam','Wait-CafeWebCS2Start','New-CafeWebPlayExecEnvelope','Reset-CafeWebPendingEditsAfterRunnerUpdate','Write-CafeWebProgress','Start-CafeWebProgressStage','Complete-CafeWebProgressStage','Invoke-CafeWebPlayExec')){
     $definitions=@($ast.FindAll({param($node) $node -is [System.Management.Automation.Language.FunctionDefinitionAst]},$true) |
         Where-Object {$_.Name -eq $name})
     if($definitions.Count -ne 1){throw ('Expected exactly one function definition: '+$name)}
@@ -44,6 +44,7 @@ function Reset-WebPlayTestState {
     $script:TestProfileInstallResult=$true
     $script:TestBaselineInstallResult=$true
     $script:TestLaunchThrows=$false
+    $script:TestCs2StartsAfterLaunch=$true
     $script:TestPathChanges=$false
     $script:TestDiagnosticsCalls=0
     $script:TestSteamUserCalls=0
@@ -130,6 +131,11 @@ function Get-Process {
     if($Name -eq 'cs2' -and $script:TestCs2Running){return @([pscustomobject]@{ProcessName='cs2';Id=42})}
     return @()
 }
+function Start-Sleep {
+    [CmdletBinding()]
+    param([int]$Milliseconds)
+    if($script:TestCs2StartsAfterLaunch){$script:TestCs2Running=$true}
+}
 function Install-CS2ProfileBaselineCfg {
     param([string]$CfgDirectory='')
     $script:TestInstallTargets.Add($CfgDirectory)
@@ -163,6 +169,16 @@ if(-not $success.result.data.steamLaunchRequested -or $script:TestLaunchArgument
 if($script:TestHistoryRevision -ne 7 -or $script:TestInstallTargets.Count -ne 2 -or
    $script:TestInstallTargets[0] -cne $script:TestCfgPath -or $script:TestInstallTargets[1] -cne $script:TestCfgPath){
     throw 'Play + Exec did not use the single current revision and one pinned CFG target.'
+}
+if(@($success.result.steps | Where-Object {$_.name -eq 'Steam launch' -and $_.status -eq 'SUCCESS'}).Count -ne 1){throw 'Play + Exec reported success without confirming the CS2 process started.'}
+
+Reset-WebPlayTestState
+$script:TestCs2StartsAfterLaunch=$false
+$notStarted=Invoke-CafeWebPlayExec -ProfileName 'FabMode' -Cs2StartTimeoutSeconds 1
+Assert-WebPlayResult $notStarted 'INTERRUPTED' $false
+if(-not $notStarted.result.data.steamLaunchRequested -or
+   @($notStarted.result.steps | Where-Object {$_.name -eq 'Steam launch' -and $_.status -eq 'PARTIAL'}).Count -ne 1){
+    throw 'Play + Exec reported completion when Steam accepted the request but CS2 did not start.'
 }
 
 Reset-WebPlayTestState
