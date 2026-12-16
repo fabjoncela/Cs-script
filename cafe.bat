@@ -7747,7 +7747,7 @@ function Get-FaceitLoginStartUri {
 }
 
 function Invoke-FaceitCredentialTyping {
-    param($Credential,[string]$Purpose='website',[Parameter(Mandatory=$true)][ref]$Stage,[string]$AntiCheatPath,[string]$ExpectedAccount,[string]$LogfcChrome,[string]$LogfcExcluded)
+    param($Credential,[string]$Purpose='website',[Parameter(Mandatory=$true)][ref]$Stage,[string]$AntiCheatPath,[string]$ExpectedAccount,[string]$LogfcChrome,[string]$LogfcExcluded,[string]$ExpectedWebsiteAccount)
     $Stage.Value='runtime_check'
     $runtime=Get-FaceitPortableRuntimePath
     if(-not(Test-Path -LiteralPath $runtime -PathType Leaf)){
@@ -7783,6 +7783,18 @@ function Invoke-FaceitCredentialTyping {
     }
     $opened=$false
     $automaticWebsite=$Purpose -eq 'website' -and [bool]$targetPath
+    if($automaticWebsite -and $ExpectedWebsiteAccount){
+        $Stage.Value='check_website_session'
+        $sessionResult=Get-FaceitWebsiteSessionResult -Runtime $runtime -Helper $helper -Chrome $targetPath -Excluded $existingChromeWindows -Expected $ExpectedWebsiteAccount -WaitMs 3500
+        if($sessionResult -eq 0){
+            Write-Log 'FACEIT website: already signed in as the expected profile account.'
+            return $true
+        }
+        if($sessionResult -eq 21){
+            $Stage.Value='website_account_mismatch'
+            throw 'FACEIT is signed in as a different account.'
+        }
+    }
     $accountChrome=if($ExpectedAccount){Get-ChromePath}
     $continueAccount=$ExpectedAccount -and $accountChrome -and $targetPath
     if($targetPath -and -not $automaticWebsite){
@@ -7857,6 +7869,17 @@ function Invoke-FaceitCredentialTyping {
         $Stage.Value='wait_helper'
         if(-not $process.WaitForExit(25000)){$process.Kill();$Stage.Value='helper_timeout';throw 'FACEIT login helper timed out.'}
         if($process.ExitCode -ne 0){
+            if($process.ExitCode -eq 16 -and $automaticWebsite -and $ExpectedWebsiteAccount){
+                $sessionResult=Get-FaceitWebsiteSessionResult -Runtime $runtime -Helper $helper -Chrome $targetPath -Excluded $existingChromeWindows -Expected $ExpectedWebsiteAccount -WaitMs 2500
+                if($sessionResult -eq 0){
+                    Write-Log 'FACEIT website: already signed in as the expected profile account.'
+                    return $true
+                }
+                if($sessionResult -eq 21){
+                    $Stage.Value='website_account_mismatch'
+                    throw 'FACEIT is signed in as a different account.'
+                }
+            }
             $helperErrorStage=[string]$stdoutTask.Result
             $stageCode=switch([int]$process.ExitCode){
                 10 {'helper_stdin_unavailable'}
@@ -7907,7 +7930,8 @@ function Invoke-FaceitProfileLogin {
             [void][System.Windows.Forms.MessageBox]::Show(('No FACEIT credentials are saved for '+$ProfileName+'. Add them in Settings.'),'CafeLauncher FACEIT','OK','Warning')
             return $false
         }
-        return (Invoke-FaceitCredentialTyping -Credential $credential -Purpose $Purpose -Stage ([ref]$stage) -AntiCheatPath $AntiCheatPath)
+        $expectedWebsite=Get-FaceitExpectedAccount -ProfileName $ProfileName
+        return (Invoke-FaceitCredentialTyping -Credential $credential -Purpose $Purpose -Stage ([ref]$stage) -AntiCheatPath $AntiCheatPath -ExpectedWebsiteAccount $expectedWebsite)
     }catch{
         $errorType=$_.Exception.GetType().Name
         Write-Log ('FACEIT '+$Purpose+' assistance failed for '+$ProfileName+' at stage '+$stage+' ('+$errorType+'); secret values were omitted.') 'WARN'
@@ -7930,6 +7954,7 @@ function Invoke-FaceitProfileLogin {
             'helper_internal_error' {'The helper stopped unexpectedly. Retry once; if it repeats, report the stage and error type.'}
             'website_form_unverified' {'Open the official FACEIT sign-in form and continue in Chrome.'}
             'website_login_button_unavailable' {'Click Log in on the FACEIT homepage and continue in Chrome.'}
+            'website_account_mismatch' {"The FACEIT sidebar shows a different account. $ProfileName expects $expectedWebsite. Check your account in Chrome."}
             'website_submit_unavailable' {'Check the form in Chrome. Click Log in if it is available, or complete the verification FACEIT shows.'}
             'helper_internal_error_type_login' {'Check that the official login form is still open and its email or username field was focused before choosing OK.'}
             'helper_internal_error_submit_login' {'Check the browser for a FACEIT response or challenge. Sign-in success still needs your confirmation.'}
@@ -7946,7 +7971,7 @@ function Invoke-FaceitProfileLogin {
 
 $script:FaceitLogfcRunning=$false
 
-function Get-FaceitLogfcWebsiteResult {
+function Get-FaceitWebsiteSessionResult {
     param([string]$Runtime,[string]$Helper,[string]$Chrome,[string]$Excluded,[string]$Expected,[int]$WaitMs)
     $arguments='/ErrorStdOut "'+$Helper+'" verify_website "'+$Chrome+'" "'+$Excluded+'" "'+$Expected+'" '+$WaitMs
     $worker=Start-Process -FilePath $Runtime -ArgumentList $arguments -WindowStyle Hidden -PassThru -ErrorAction Stop
@@ -7985,7 +8010,7 @@ function Start-FaceitLogfc {
         $stage='open_website'
         Start-Process -FilePath $chrome -ArgumentList ('--new-window '+(Get-FaceitLoginStartUri -Purpose website)) -ErrorAction Stop
         $stage='check_website'
-        $check=Get-FaceitLogfcWebsiteResult -Runtime $runtime -Helper $helper -Chrome $chrome -Excluded $excluded -Expected $expected -WaitMs 4500
+        $check=Get-FaceitWebsiteSessionResult -Runtime $runtime -Helper $helper -Chrome $chrome -Excluded $excluded -Expected $expected -WaitMs 4500
         if($check -eq 20){
             $credential=Get-FaceitCredentialRecord -ProfileName $ProfileName
             if($credential){
@@ -8001,7 +8026,7 @@ function Start-FaceitLogfc {
             $Button.Refresh()
             Write-Log ("logfc {0}: waiting for the sidebar account. Complete any verification in Chrome." -f $ProfileName)
             $stage='verify_website'
-            $check=Get-FaceitLogfcWebsiteResult -Runtime $runtime -Helper $helper -Chrome $chrome -Excluded $excluded -Expected $expected -WaitMs 90000
+            $check=Get-FaceitWebsiteSessionResult -Runtime $runtime -Helper $helper -Chrome $chrome -Excluded $excluded -Expected $expected -WaitMs 90000
         }
         if($check -eq 21){
             $result='Account mismatch'
