@@ -11352,7 +11352,17 @@ function Invoke-CafeWebDoAll {
             $known=$true
             if($result.result -and $result.result.data -and $null -ne $result.result.data.executionOutcomeKnown){$known=[bool]$result.result.data.executionOutcomeKnown}
             $stepStatus=switch($resultState){'COMPLETED'{'SUCCESS'}'PARTIAL'{'PARTIAL'}'SKIPPED'{'SKIPPED'}'FAILED'{'FAILED'}'INTERRUPTED'{'PARTIAL'}default{'FAILED'}}
-            [void]$steps.Add([ordered]@{name=$action.Name;status=$stepStatus;detail=[string]$result.result.summary})
+            $actionDetail=[string]$result.result.summary
+            if($stepStatus -eq 'PARTIAL'){
+                $reviewNames=@($result.result.steps|
+                    Where-Object{$_.status -in @('PARTIAL','SKIPPED','FAILED','PENDING')}|
+                    ForEach-Object{[string]$_.name}|
+                    Where-Object{$_}|
+                    Select-Object -Unique -First 8)
+                if($reviewNames.Count){$actionDetail+=' Review needed: '+($reviewNames -join ', ')+'.'}
+                else{$actionDetail+=' One or more substeps need review.'}
+            }
+            [void]$steps.Add([ordered]@{name=$action.Name;status=$stepStatus;detail=$actionDetail})
             if($stepStatus -eq 'PARTIAL'){$hadPartial=$true}
             if($resultState -notin @('COMPLETED','PARTIAL') -or -not $known){
                 $stopState=if($resultState -eq 'INTERRUPTED' -or -not $known){'INTERRUPTED'}elseif($startedActions -gt 0){'PARTIAL'}else{$resultState}
@@ -11361,7 +11371,7 @@ function Invoke-CafeWebDoAll {
             }
         }
         $finalState=if($hadPartial){'PARTIAL'}else{'COMPLETED'}
-        $summary=if($hadPartial){'Do All finished with one or more partial results. Review the steps before playing.'}else{'Do All completed in order: Apply Profile, Game Graphics, then Play + Settings.'}
+        $summary=if($hadPartial){'All three Do All actions ran in order. One or more reported partial results; review the marked steps.'}else{'Do All completed in order: Apply Profile, Game Graphics, then Play + Settings.'}
         return (New-CafeWebProfileActionEnvelope -State $finalState -Summary $summary -Steps $steps.ToArray())
     }catch{
         $activeProgressStage=Get-Variable -Name CafeWebCurrentProgressStage -Scope Script -ValueOnly -ErrorAction SilentlyContinue

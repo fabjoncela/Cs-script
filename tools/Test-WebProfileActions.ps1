@@ -211,7 +211,14 @@ function Reset-DoAllTest {
 function Wait-CafeFaceitAcLogin { param([int]$TimeoutSeconds=0); $script:DoAllWaitCalls++;if($TimeoutSeconds -ne 600){throw 'Do All did not use the bounded FACEIT login wait.'};return $script:DoAllWaitResult }
 function Get-CafeFaceitAcLoginStatus { return [pscustomobject]@{State=$script:DoAllFaceitState;Detail='mock'} }
 function Get-CafeWebActiveSteamUserId { return [long]$script:DoAllSteamUserId }
-function New-DoAllMockResult { param([string]$Name);return [pscustomobject]@{state=$script:DoAllStates[$Name];result=[ordered]@{summary=($Name+' mock result');steps=@();data=[ordered]@{executionOutcomeKnown=$true}}} }
+function New-DoAllMockResult {
+    param([string]$Name)
+    $steps=@()
+    if($Name -eq 'Apply Profile' -and $script:DoAllStates[$Name] -eq 'PARTIAL'){
+        $steps=@([ordered]@{name='NVIDIA PhysX';status='PARTIAL';detail='Selection requires manual verification.'})
+    }
+    return [pscustomobject]@{state=$script:DoAllStates[$Name];result=[ordered]@{summary=($Name+' mock result');steps=$steps;data=[ordered]@{executionOutcomeKnown=$true}}}
+}
 function Invoke-CafeWebApplyProfile { param([string]$ProfileName);$script:DoAllOrder.Add('Apply Profile');return (New-DoAllMockResult 'Apply Profile') }
 function Invoke-CafeWebApplyGraphics { param([string]$ProfileName);$script:DoAllOrder.Add('Game Graphics');return (New-DoAllMockResult 'Game Graphics') }
 function Invoke-CafeWebPlayExec { param([string]$ProfileName);$script:DoAllOrder.Add('Play + Settings');return (New-DoAllMockResult 'Play + Settings') }
@@ -238,6 +245,16 @@ $result=Invoke-CafeWebDoAll -ProfileName FabMode
 if($result.state -cne 'PARTIAL' -or (($script:DoAllOrder -join '|') -cne 'Apply Profile|Game Graphics') -or
    $result.result.steps[-1].name -cne 'Game Graphics'){
     throw 'Do All did not stop before Play + Settings after Game Graphics failed.'
+}
+
+Reset-DoAllTest
+$script:DoAllStates['Apply Profile']='PARTIAL'
+$result=Invoke-CafeWebDoAll -ProfileName FabMode
+if($result.state -cne 'PARTIAL' -or
+   (($script:DoAllOrder -join '|') -cne 'Apply Profile|Game Graphics|Play + Settings') -or
+   $result.result.steps[-3].detail -notmatch 'NVIDIA PhysX' -or
+   $result.result.summary -match 'before playing'){
+    throw 'Do All must finish later actions after a known partial result, identify the partial substep, and avoid saying to review before play after Play + Settings has run.'
 }
 
 Reset-DoAllTest
