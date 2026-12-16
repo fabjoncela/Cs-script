@@ -4248,6 +4248,7 @@ function Launch-ProfileApps {
 }
 
 function Start-FaceitWebsiteForSelectedProfile {
+    if($script:FaceitLogfcRunning){return}
     $profileName=[string]$script:SelectedProfile
     if(-not $script:GamingProfiles.Contains($profileName)){
         [void][System.Windows.Forms.MessageBox]::Show('Select a CafeLauncher profile before starting FACEIT.','CafeLauncher FACEIT','OK','Information')
@@ -4260,7 +4261,8 @@ function Start-FaceitWebsiteForSelectedProfile {
 }
 
 function Start-FaceitAntiCheatForSelectedProfile {
-    $profileName=[string]$script:SelectedProfile
+    param([string]$ProfileName=[string]$script:SelectedProfile,[switch]$FromLogfc)
+    if($script:FaceitLogfcRunning -and -not $FromLogfc){return}
     if(-not $script:GamingProfiles.Contains($profileName)){
         [void][System.Windows.Forms.MessageBox]::Show('Select a CafeLauncher profile before starting FACEIT Anti-Cheat.','CafeLauncher FACEIT','OK','Information')
         return
@@ -4269,12 +4271,22 @@ function Start-FaceitAntiCheatForSelectedProfile {
         "$env:ProgramFiles\FACEIT AC\faceitclient.exe",
         "${env:ProgramFiles(x86)}\FACEIT AC\faceitclient.exe"
     )
-    if(-not $faceitPath){Launch-App -Name 'FACEIT Anti-Cheat' -Paths @();return}
+    if(-not $faceitPath){
+        if($FromLogfc){throw 'FACEIT Anti-Cheat is not installed.'}
+        Launch-App -Name 'FACEIT Anti-Cheat' -Paths @()
+        return
+    }
     try{Start-Process -FilePath $faceitPath}
-    catch{Write-Log 'Could not start FACEIT Anti-Cheat.' 'ERROR';[void][System.Windows.Forms.MessageBox]::Show('Could not start FACEIT Anti-Cheat.','CafeLauncher FACEIT','OK','Warning');return}
+    catch{
+        if($FromLogfc){throw 'Could not start FACEIT Anti-Cheat.'}
+        Write-Log 'Could not start FACEIT Anti-Cheat.' 'ERROR'
+        [void][System.Windows.Forms.MessageBox]::Show('Could not start FACEIT Anti-Cheat.','CafeLauncher FACEIT','OK','Warning')
+        return
+    }
     $settings=Get-FaceitAutomationSettings
     if(-not(Test-FaceitAutomationEnabled) -or -not [bool]$settings.AntiCheatAutoLogin){return}
-    [void](Invoke-FaceitProfileLogin -ProfileName $profileName -Purpose anticheat -AntiCheatPath $faceitPath)
+    $continued=Invoke-FaceitProfileLogin -ProfileName $profileName -Purpose anticheat -AntiCheatPath $faceitPath
+    if($FromLogfc){return [bool]$continued}
 }
 
 # ==============================================================
@@ -7371,17 +7383,25 @@ function Get-FaceitLoginHelperPath {
 #Requires AutoHotkey v2.0
 #SingleInstance Force
 #Warn
-FindVisibleControl(root, automation, label, controlType, requireEnabled := true, prefix := false) {
+FindVisibleControl(root, automation, label, controlType, requireEnabled := true, substring := false, accept := 0) {
     ; UI Automation NameProperty (30005), with a VT_BSTR condition.
     variant := Buffer(24, 0)
-    name := DllCall("OleAut32\SysAllocString", "wstr", label, "ptr")
-    NumPut("ushort", 8, variant)
-    NumPut("ptr", name, variant, 8)
+    name := 0
+    propertyId := 30005
+    if label = "" {
+        propertyId := 30003 ; ControlTypeProperty, VT_I4
+        NumPut("ushort", 3, variant)
+        NumPut("int", controlType, variant, 8)
+    } else {
+        name := DllCall("OleAut32\SysAllocString", "wstr", label, "ptr")
+        NumPut("ushort", 8, variant)
+        NumPut("ptr", name, variant, 8)
+    }
     try {
-        if prefix
+        if substring
             ComCall(24, automation, "int", 30005, "ptr", variant, "int", 2, "ptr*", &condition := 0)
         else
-            ComCall(23, automation, "int", 30005, "ptr", variant, "ptr*", &condition := 0)
+            ComCall(23, automation, "int", propertyId, "ptr", variant, "ptr*", &condition := 0)
     }
     finally DllCall("OleAut32\SysFreeString", "ptr", name)
     filter := ComValue(13, condition, 1)
@@ -7396,12 +7416,74 @@ FindVisibleControl(root, automation, label, controlType, requireEnabled := true,
         ComCall(28, element, "int*", &enabled := 0)
         ComCall(38, element, "int*", &offscreen := 0)
         if kind = controlType && (enabled || !requireEnabled) && !offscreen {
+            if accept && !accept.Call(element)
+                continue
             if match
                 return 0
             match := element
         }
     }
     return match
+}
+
+ReadSidebarAccount(root, automation) {
+    documentRect := Buffer(16, 0)
+    ComCall(43, root, "ptr", documentRect)
+    left := NumGet(documentRect, 0, "int")
+    bottom := NumGet(documentRect, 12, "int")
+    for presenceText in ["Online", "Offline", "Away", "Do not disturb", "Invisible"] {
+        control := FindVisibleControl(root, automation, "", 50000, true, false,
+            IsSidebarAccountControl.Bind(left, bottom, presenceText))
+        if !control
+            continue
+        ComCall(23, control, "ptr*", &namePtr := 0)
+        if !namePtr
+            continue
+        try label := StrGet(namePtr, "UTF-16")
+        finally DllCall("OleAut32\SysFreeString", "ptr", namePtr)
+        if RegExMatch(label, "^([A-Za-z0-9_-]{1,32}) " presenceText "$", &account)
+            return account[1]
+    }
+    return ""
+}
+
+IsSidebarAccountControl(left, bottom, presence, element) {
+    rect := Buffer(16, 0)
+    ComCall(43, element, "ptr", rect)
+    x := NumGet(rect, 0, "int")
+    y := NumGet(rect, 12, "int")
+    if x < left || x > left + 240 || y < bottom - 120 || y > bottom
+        return false
+    ComCall(23, element, "ptr*", &namePtr := 0)
+    if !namePtr
+        return false
+    try return RegExMatch(StrGet(namePtr, "UTF-16"), "^[A-Za-z0-9_-]{1,32} " presence "$") > 0
+    finally DllCall("OleAut32\SysFreeString", "ptr", namePtr)
+}
+
+WaitForWebsiteAccount(chromePath, excluded, username, waitMs) {
+    automation := ComObject("{FF48DBA4-60EF-4201-AA87-54103EEF594E}", "{30CBE57D-D9D0-452A-AB13-7AC5AC4825EE}")
+    deadline := A_TickCount + waitMs
+    while A_TickCount < deadline {
+        for windowId in WinGetList("ahk_exe chrome.exe") {
+            if InStr("," excluded ",", "," windowId ",") || StrLower(WinGetProcessPath(windowId)) != StrLower(chromePath)
+                continue
+            try {
+                ComCall(6, automation, "ptr", windowId, "ptr*", &rootPtr := 0)
+                root := ComValue(13, rootPtr, 1)
+                address := ReadAddress(root, automation)
+                if !RegExMatch(address, "i)^(?:https://)?(?:www\.)?faceit\.com(?:/|$)")
+                    continue
+                account := ReadSidebarAccount(root, automation)
+                if account != "" && ReadAddress(root, automation) == address
+                    return account == username ? 0 : 21
+            } catch {
+                ; The browser may be replacing its accessibility tree.
+            }
+        }
+        Sleep(250)
+    }
+    return 20
 }
 
 ReadAddress(root, automation) {
@@ -7586,6 +7668,12 @@ ContinueAntiCheat(clientPath, chromePath, username) {
     return 20
 }
 
+if A_Args.Length = 5 && A_Args[1] = "verify_website" {
+    try ExitApp(WaitForWebsiteAccount(A_Args[2], A_Args[3], A_Args[4], Integer(A_Args[5])))
+    catch
+        ExitApp(17)
+}
+
 if A_Args.Length = 4 && A_Args[1] = "continue_anticheat" {
     try ExitApp(ContinueAntiCheat(A_Args[2], A_Args[3], A_Args[4]))
     catch
@@ -7659,7 +7747,7 @@ function Get-FaceitLoginStartUri {
 }
 
 function Invoke-FaceitCredentialTyping {
-    param($Credential,[string]$Purpose='website',[Parameter(Mandatory=$true)][ref]$Stage,[string]$AntiCheatPath,[string]$ExpectedAccount)
+    param($Credential,[string]$Purpose='website',[Parameter(Mandatory=$true)][ref]$Stage,[string]$AntiCheatPath,[string]$ExpectedAccount,[string]$LogfcChrome,[string]$LogfcExcluded)
     $Stage.Value='runtime_check'
     $runtime=Get-FaceitPortableRuntimePath
     if(-not(Test-Path -LiteralPath $runtime -PathType Leaf)){
@@ -7677,7 +7765,10 @@ function Invoke-FaceitCredentialTyping {
     $loginUri=Get-FaceitLoginStartUri -Purpose $Purpose
     $targetPath=$AntiCheatPath
     $existingChromeWindows='existing'
-    if($loginUri){
+    if($LogfcChrome){
+        $targetPath=$LogfcChrome
+        $existingChromeWindows=$LogfcExcluded
+    }elseif($loginUri){
         $Stage.Value='start_official_page'
         $chrome=Get-ChromePath
         $targetPath=$chrome
@@ -7850,6 +7941,89 @@ function Invoke-FaceitProfileLogin {
         return $false
     }finally{
         if($credential){$credential.Login='';$credential.Password=''}
+    }
+}
+
+$script:FaceitLogfcRunning=$false
+
+function Get-FaceitLogfcWebsiteResult {
+    param([string]$Runtime,[string]$Helper,[string]$Chrome,[string]$Excluded,[string]$Expected,[int]$WaitMs)
+    $arguments='/ErrorStdOut "'+$Helper+'" verify_website "'+$Chrome+'" "'+$Excluded+'" "'+$Expected+'" '+$WaitMs
+    $worker=Start-Process -FilePath $Runtime -ArgumentList $arguments -WindowStyle Hidden -PassThru -ErrorAction Stop
+    try{
+        if(-not $worker.WaitForExit($WaitMs+5000)){
+            $worker.Kill()
+            return 20
+        }
+        return $worker.ExitCode
+    }finally{$worker.Dispose()}
+}
+
+function Start-FaceitLogfc {
+    param([string]$ProfileName,[System.Windows.Forms.Button]$Button)
+    if($script:FaceitLogfcRunning){return}
+    $script:FaceitLogfcRunning=$true
+    $credential=$null
+    $result='Stopped'
+    $stage='setup'
+    try{
+        $settings=Get-FaceitAutomationSettings
+        if(-not(Test-FaceitAutomationEnabled) -or -not $settings.WebsiteAutoLogin -or -not $settings.AntiCheatAutoLogin){
+            $result='Enable in Settings'
+            return
+        }
+        $expected=Get-FaceitExpectedAccount -ProfileName $ProfileName
+        if(-not $expected){$result='Set FACEIT name';return}
+        $chrome=Get-ChromePath
+        $runtime=Get-FaceitPortableRuntimePath
+        if(-not $chrome){$result='Chrome required';return}
+        if(-not(Test-Path -LiteralPath $runtime -PathType Leaf)){$result='Set up AutoHotkey';return}
+        $helper=Get-FaceitLoginHelperPath
+        $excluded=(@('existing')+@(Get-Process chrome -ErrorAction SilentlyContinue | ForEach-Object {$_.MainWindowHandle.ToInt64()} | Where-Object {$_})) -join ','
+        $Button.Text='Opening FACEIT'
+        $Button.Refresh()
+        $stage='open_website'
+        Start-Process -FilePath $chrome -ArgumentList ('--new-window '+(Get-FaceitLoginStartUri -Purpose website)) -ErrorAction Stop
+        $stage='check_website'
+        $check=Get-FaceitLogfcWebsiteResult -Runtime $runtime -Helper $helper -Chrome $chrome -Excluded $excluded -Expected $expected -WaitMs 4500
+        if($check -eq 20){
+            $credential=Get-FaceitCredentialRecord -ProfileName $ProfileName
+            if($credential){
+                $Button.Text='Signing in'
+                $Button.Refresh()
+                try{
+                    [void](Invoke-FaceitCredentialTyping -Credential $credential -Purpose website -Stage ([ref]$stage) -LogfcChrome $chrome -LogfcExcluded $excluded)
+                }catch{
+                    Write-Log ("logfc {0}: browser login helper stopped at {1}. Waiting for account verification." -f $ProfileName,$stage)
+                }
+            }
+            $Button.Text='Check Chrome'
+            $Button.Refresh()
+            Write-Log ("logfc {0}: waiting for the sidebar account. Complete any verification in Chrome." -f $ProfileName)
+            $stage='verify_website'
+            $check=Get-FaceitLogfcWebsiteResult -Runtime $runtime -Helper $helper -Chrome $chrome -Excluded $excluded -Expected $expected -WaitMs 90000
+        }
+        if($check -eq 21){
+            $result='Account mismatch'
+            [void][System.Windows.Forms.MessageBox]::Show("FACEIT is signed in as a different account. $ProfileName expects $expected. Anti-Cheat was not opened.",'FACEIT account mismatch','OK','Warning')
+            return
+        }
+        if($check -ne 0){$result='Account unverified';return}
+        Write-Log ("logfc {0}: verified the expected account in the FACEIT sidebar." -f $ProfileName)
+        $Button.Text='Opening Anti-Cheat'
+        $Button.Refresh()
+        $stage='anticheat'
+        $continued=Start-FaceitAntiCheatForSelectedProfile -ProfileName $ProfileName -FromLogfc
+        $result=if($continued){'Anti-Cheat continued'}else{'Check Anti-Cheat'}
+    }catch{
+        Write-Log ("logfc {0}: stopped at {1} ({2})." -f $ProfileName,$stage,$_.Exception.GetType().Name) 'WARN'
+    }finally{
+        if($credential){$credential.Login='';$credential.Password=''}
+        $Button.Text='logfc'
+        $Button.AccessibleDescription=$result
+        $script:SelectedProfileHint.Text="$ProfileName logfc: $result"
+        Write-Log ("logfc {0}: {1}." -f $ProfileName,$result)
+        $script:FaceitLogfcRunning=$false
     }
 }
 
@@ -12715,7 +12889,7 @@ function New-Tile {
         $selectedProfile=$EditProfile
         $card=New-Object System.Windows.Forms.TableLayoutPanel
         $card.Dock='Fill'
-        $card.ColumnCount=6
+        $card.ColumnCount=7
         $card.RowCount=1
         $profileColor=$script:DashboardPalette.RowBorder
         $card.BackColor=$profileColor
@@ -12727,6 +12901,7 @@ function New-Tile {
         foreach($pct in @(24,20,20)){[void]$card.ColumnStyles.Add((New-Object System.Windows.Forms.ColumnStyle('Percent',$pct)))}
         [void]$card.ColumnStyles.Add((New-Object System.Windows.Forms.ColumnStyle('Absolute',12)))
         foreach($pct in @(14,22)){[void]$card.ColumnStyles.Add((New-Object System.Windows.Forms.ColumnStyle('Percent',$pct)))}
+        [void]$card.ColumnStyles.Add((New-Object System.Windows.Forms.ColumnStyle('Absolute',106)))
         $button.Dock='Fill'
         Style-CafeDashboardButton -Button $button -Primary
         $button.Add_Click({
@@ -12779,6 +12954,13 @@ function New-Tile {
             }catch{Write-Log ('Capture shortcut failed for '+$selectedProfile+': '+$_.Exception.Message) 'ERROR'}
         }.GetNewClosure())
         $card.Controls.Add($capture,5,0)
+        $logfc=New-Object System.Windows.Forms.Button
+        $logfc.Text='logfc'
+        $logfc.Tag=$selectedProfile
+        Style-CafeDashboardButton -Button $logfc
+        $logfc.Dock='Fill'
+        $logfc.Add_Click({param($sender,$eventArgs) Start-FaceitLogfc -ProfileName ([string]$sender.Tag) -Button $sender})
+        $card.Controls.Add($logfc,6,0)
         # Track pointer position over the entire row, including its child buttons.
         # Avoid a white hover border against the dark dashboard.
         $rowHover=New-Object System.Windows.Forms.Timer

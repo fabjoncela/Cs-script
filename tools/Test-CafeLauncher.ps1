@@ -877,6 +877,12 @@ try {
     if($tabs.TabPages.Count -ne 3 -or $profilesGrid.Controls.Count -ne 7){
         throw 'Dashboard must construct three tabs and exactly six profile cards.'
     }
+    foreach($profileKey in $script:ProfileDashboardCards.Keys){
+        $logfcButton=$script:ProfileDashboardCards[$profileKey].GetControlFromPosition(6,0)
+        if($logfcButton -isnot [System.Windows.Forms.Button] -or $logfcButton.Text -cne 'logfc' -or $logfcButton.Tag -cne $profileKey){
+            throw "The logfc button must be at the end of the $profileKey row and target that profile."
+        }
+    }
     if(-not $script:FaceitCredentialStatusLabel.Text.StartsWith('NOT SAVED') -or
        (-not $script:FaceitRuntimeStatusLabel.Text.StartsWith('READY') -and -not $script:FaceitRuntimeStatusLabel.Text.StartsWith('NOT READY')) -or
        $script:FaceitRuntimeStatusLabel.Text -notlike '*profile*'){
