@@ -7606,7 +7606,28 @@ OpenOfficialSignIn(purpose, targetPath, probe := false, existingWindows := "") {
     return false
 }
 
+ReadAntiCheatSession(clientPath, username) {
+    automation := ComObject("{FF48DBA4-60EF-4201-AA87-54103EEF594E}", "{30CBE57D-D9D0-452A-AB13-7AC5AC4825EE}")
+    for clientWindow in WinGetList("FACEIT Anti-cheat ahk_exe faceitclient.exe") {
+        try {
+            if StrLower(WinGetProcessPath(clientWindow)) != StrLower(clientPath)
+                continue
+            ComCall(6, automation, "ptr", clientWindow, "ptr*", &rootPtr := 0)
+            root := ComValue(13, rootPtr, 1)
+            if FindVisibleControl(root, automation, "Logout", 50000) {
+                return FindVisibleControl(root, automation, username, 50020, false) ? 22 : 23
+            }
+        } catch {
+            ; The app may be opening or rebuilding its controls.
+        }
+    }
+    return 16
+}
+
 ContinueAntiCheat(clientPath, chromePath, username) {
+    session := ReadAntiCheatSession(clientPath, username)
+    if session != 16
+        return session
     automation := ComObject("{FF48DBA4-60EF-4201-AA87-54103EEF594E}", "{30CBE57D-D9D0-452A-AB13-7AC5AC4825EE}")
     oldPages := Map()
     for windowId in WinGetList("ahk_exe chrome.exe") {
@@ -7616,7 +7637,7 @@ ContinueAntiCheat(clientPath, chromePath, username) {
         oldPages[windowId] := ReadAddress(ComValue(13, rootPtr, 1), automation)
     }
     if !OpenOfficialSignIn("anticheat", clientPath)
-        return 16
+        return ReadAntiCheatSession(clientPath, username)
     deadline := A_TickCount + 8500
     while A_TickCount < deadline {
         matches := []
@@ -7666,6 +7687,12 @@ ContinueAntiCheat(clientPath, chromePath, username) {
         Sleep(250)
     }
     return 20
+}
+
+if A_Args.Length = 3 && A_Args[1] = "verify_anticheat" {
+    try ExitApp(ReadAntiCheatSession(A_Args[2], A_Args[3]))
+    catch
+        ExitApp(17)
 }
 
 if A_Args.Length = 5 && A_Args[1] = "verify_website" {
@@ -7806,18 +7833,23 @@ function Invoke-FaceitCredentialTyping {
         $opening=Start-Process -FilePath $runtime -ArgumentList $arguments -WindowStyle Hidden -PassThru -ErrorAction Stop
         try{
             if($opening.WaitForExit($(if($continueAccount){18000}else{10000}))){
-                $opened=$opening.ExitCode -eq 0
+                $opened=$opening.ExitCode -eq 0 -or ($continueAccount -and $opening.ExitCode -eq 22)
                 $result=switch($opening.ExitCode){
                     0 {if($continueAccount){'clicked Continue as '+$ExpectedAccount}else{'invoked the official button'}}
                     16 {'could not find one visible, usable button'}
                     17 {'could not initialize Windows UI Automation'}
                     20 {'could not verify a fresh account chooser with the expected account'}
                     21 {'stopped because FACEIT offered a different account'}
+                    22 {'already signed in as the expected profile account'}
+                    23 {'already signed in, but could not verify the expected profile account'}
                     default {'stopped unexpectedly'}
                 }
                 Write-Log ("FACEIT {0}: {1} (button helper exit {2})." -f $Purpose,$result,$opening.ExitCode)
                 if($continueAccount -and $opening.ExitCode -eq 21){
                     [void][System.Windows.Forms.MessageBox]::Show("FACEIT is offering a different account. The selected profile expects $ExpectedAccount. Anti-Cheat sign-in stopped.",'FACEIT account mismatch','OK','Warning')
+                }
+                if($continueAccount -and $opening.ExitCode -eq 23){
+                    [void][System.Windows.Forms.MessageBox]::Show("FACEIT Anti-Cheat is already signed in, but CafeLauncher could not verify $ExpectedAccount. Check the account in Anti-Cheat.",'FACEIT account unverified','OK','Warning')
                 }
             }else{
                 $opening.Kill()
@@ -8039,7 +8071,7 @@ function Start-FaceitLogfc {
         $Button.Refresh()
         $stage='anticheat'
         $continued=Start-FaceitAntiCheatForSelectedProfile -ProfileName $ProfileName -FromLogfc
-        $result=if($continued){'Anti-Cheat continued'}else{'Check Anti-Cheat'}
+        $result=if($continued){'Anti-Cheat ready or sign-in continued'}else{'Check Anti-Cheat'}
     }catch{
         Write-Log ("logfc {0}: stopped at {1} ({2})." -f $ProfileName,$stage,$_.Exception.GetType().Name) 'WARN'
     }finally{
