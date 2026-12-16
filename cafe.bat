@@ -7614,8 +7614,10 @@ ReadAntiCheatSession(clientPath, username) {
                 continue
             ComCall(6, automation, "ptr", clientWindow, "ptr*", &rootPtr := 0)
             root := ComValue(13, rootPtr, 1)
-            if FindVisibleControl(root, automation, "Logout", 50000) {
-                return FindVisibleControl(root, automation, username, 50020, false) ? 22 : 23
+            if FindVisibleControl(root, automation, "Logout", 50000, false) {
+                if !FindVisibleControl(root, automation, username, 50020, false)
+                    return 23
+                return FindVisibleControl(root, automation, "Connected", 50020, false) ? 22 : 24
             }
         } catch {
             ; The app may be opening or rebuilding its controls.
@@ -7624,8 +7626,21 @@ ReadAntiCheatSession(clientPath, username) {
     return 16
 }
 
+WaitForAntiCheatConnection(clientPath, username) {
+    deadline := A_TickCount + 15000
+    while A_TickCount < deadline {
+        state := ReadAntiCheatSession(clientPath, username)
+        if state = 22 || state = 23
+            return state
+        Sleep(350)
+    }
+    return 24
+}
+
 ContinueAntiCheat(clientPath, chromePath, username) {
     session := ReadAntiCheatSession(clientPath, username)
+    if session = 24
+        return WaitForAntiCheatConnection(clientPath, username)
     if session != 16
         return session
     automation := ComObject("{FF48DBA4-60EF-4201-AA87-54103EEF594E}", "{30CBE57D-D9D0-452A-AB13-7AC5AC4825EE}")
@@ -7636,8 +7651,10 @@ ContinueAntiCheat(clientPath, chromePath, username) {
         ComCall(6, automation, "ptr", windowId, "ptr*", &rootPtr := 0)
         oldPages[windowId] := ReadAddress(ComValue(13, rootPtr, 1), automation)
     }
-    if !OpenOfficialSignIn("anticheat", clientPath)
-        return ReadAntiCheatSession(clientPath, username)
+    if !OpenOfficialSignIn("anticheat", clientPath) {
+        session := ReadAntiCheatSession(clientPath, username)
+        return session = 24 ? WaitForAntiCheatConnection(clientPath, username) : session
+    }
     deadline := A_TickCount + 8500
     while A_TickCount < deadline {
         matches := []
@@ -7668,7 +7685,7 @@ ContinueAntiCheat(clientPath, chromePath, username) {
                     if !invoke
                         return 20
                     ComCall(3, ComValue(13, invoke, 1))
-                    return 0
+                    return WaitForAntiCheatConnection(clientPath, username)
                 }
                 ; UIA's substring condition narrows the search. Check the prefix
                 ; explicitly before reporting a different account.
@@ -7832,16 +7849,17 @@ function Invoke-FaceitCredentialTyping {
         }
         $opening=Start-Process -FilePath $runtime -ArgumentList $arguments -WindowStyle Hidden -PassThru -ErrorAction Stop
         try{
-            if($opening.WaitForExit($(if($continueAccount){18000}else{10000}))){
-                $opened=$opening.ExitCode -eq 0 -or ($continueAccount -and $opening.ExitCode -eq 22)
+            if($opening.WaitForExit($(if($continueAccount){35000}else{10000}))){
+                $opened=if($continueAccount){$opening.ExitCode -eq 22}else{$opening.ExitCode -eq 0}
                 $result=switch($opening.ExitCode){
                     0 {if($continueAccount){'clicked Continue as '+$ExpectedAccount}else{'invoked the official button'}}
                     16 {'could not find one visible, usable button'}
                     17 {'could not initialize Windows UI Automation'}
                     20 {'could not verify a fresh account chooser with the expected account'}
                     21 {'stopped because FACEIT offered a different account'}
-                    22 {'already signed in as the expected profile account'}
+                    22 {'verified the expected profile account, Logout, and Connected'}
                     23 {'already signed in, but could not verify the expected profile account'}
+                    24 {'could not confirm Connected for the expected profile account'}
                     default {'stopped unexpectedly'}
                 }
                 Write-Log ("FACEIT {0}: {1} (button helper exit {2})." -f $Purpose,$result,$opening.ExitCode)
@@ -8071,7 +8089,7 @@ function Start-FaceitLogfc {
         $Button.Refresh()
         $stage='anticheat'
         $continued=Start-FaceitAntiCheatForSelectedProfile -ProfileName $ProfileName -FromLogfc
-        $result=if($continued){'Anti-Cheat ready or sign-in continued'}else{'Check Anti-Cheat'}
+        $result=if($continued){'Anti-Cheat connected'}else{'Check Anti-Cheat'}
     }catch{
         Write-Log ("logfc {0}: stopped at {1} ({2})." -f $ProfileName,$stage,$_.Exception.GetType().Name) 'WARN'
     }finally{
