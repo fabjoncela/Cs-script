@@ -280,5 +280,49 @@ if(-not $waitResult -or $script:FaceitWaitRead -ne 2 -or $script:FaceitLaunchCal
     throw 'Do All must bring up the FACEIT client once when signed out, then continue polling until Connected.'
 }
 
-'Web profile action checks passed: Steam preflight, FACEIT activation and login wait, ordered Do All sequencing, signed-out Steam Apply Profile, fail-closed stop behavior, and timed progress.'
+Add-Type -AssemblyName System.Windows.Forms
+$logfcDefinition=$ast.FindAll({param($node) $node -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -eq 'Start-FaceitLogfc'},$true)
+Invoke-Expression $logfcDefinition[0].Extent.Text
+$script:FaceitLogfcRunning=$false
+$script:LogfcBrowserResults=@()
+$script:LogfcCalls=New-Object 'System.Collections.Generic.List[string]'
+function Get-FaceitAutomationSettings { @{WebsiteAutoLogin=$true;AntiCheatAutoLogin=$true} }
+function Test-FaceitAutomationEnabled { $true }
+function Get-FaceitExpectedAccount { param($ProfileName); if($ProfileName -ne 'BrileMode'){throw 'Wrong profile'}; 'FixtureBrile' }
+function Get-ChromePath { 'fixture-chrome.exe' }
+$script:FixtureLogfcRuntime=$PSCommandPath
+function Get-FaceitPortableRuntimePath { $script:FixtureLogfcRuntime }
+function Get-FaceitLoginHelperPath { 'fixture-helper.ahk' }
+function Get-FaceitLoginStartUri { param($Purpose); 'https://www.faceit.com/en' }
+function Start-Process { param($FilePath,$ArgumentList); $script:LogfcCalls.Add('Chrome') }
+function Get-FaceitWebsiteSessionResult {
+    param($Runtime,$Helper,$Chrome,$Excluded,$Expected,$WaitMs)
+    if($Expected -ne 'FixtureBrile'){throw 'Wrong expected name'}
+    $script:LogfcCalls.Add("Check:$WaitMs")
+    $result=$script:LogfcBrowserResults[0]
+    $script:LogfcBrowserResults=@($script:LogfcBrowserResults | Select-Object -Skip 1)
+    return $result
+}
+function Get-FaceitCredentialRecord { param($ProfileName); $script:LogfcCalls.Add("Credentials:$ProfileName"); [pscustomobject]@{Login='fake';Password='fake'} }
+function Invoke-FaceitCredentialTyping { param($Credential,$Purpose,$Stage,$LogfcChrome,$LogfcExcluded,[switch]$WebAction); if(-not $WebAction){throw 'Expected no dialogs'}; $script:LogfcCalls.Add('Submit'); $true }
+function Start-FaceitAntiCheatForSelectedProfile {
+    param($ProfileName,[switch]$FromLogfc,[switch]$WebAction,[ref]$LogfcDetail)
+    if(-not $FromLogfc -or -not $WebAction){throw 'Expected web logFc mode'}
+    $script:LogfcCalls.Add("AntiCheat:$ProfileName")
+    return $true
+}
+foreach($fixture in @(
+    @{Checks=@(0); State='COMPLETED'; Calls='Chrome,Check:4500,AntiCheat:BrileMode'},
+    @{Checks=@(20,0); State='COMPLETED'; Calls='Chrome,Check:4500,Credentials:BrileMode,Submit,Check:90000,AntiCheat:BrileMode'},
+    @{Checks=@(21); State='FAILED'; Calls='Chrome,Check:4500'},
+    @{Checks=@(20,20); State='FAILED'; Calls='Chrome,Check:4500,Credentials:BrileMode,Submit,Check:90000'}
+)){
+    $script:LogfcBrowserResults=$fixture.Checks
+    $script:LogfcCalls.Clear()
+    $outcome=Start-FaceitLogfc -ProfileName 'BrileMode' -WebAction
+    if($outcome.state -cne $fixture.State -or ($script:LogfcCalls -join ',') -cne $fixture.Calls){
+        throw ('Unexpected web logFc result: '+$outcome.state+' '+($script:LogfcCalls -join ','))
+    }
+}
+'Web profile action checks passed: Do All, profile actions, and shared logFc account verification, ordered sign-in, and mismatch/timeout stops.'
 Remove-Item -LiteralPath $script:TargetRoot -Recurse -Force

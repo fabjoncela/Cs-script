@@ -4082,7 +4082,7 @@ if($env:CAFE_WEB_ACTION -ceq 'detect-pc'){
         exit 1
     }
 }
-if($env:CAFE_WEB_ACTION -and $env:CAFE_WEB_ACTION -notin @('play-exec','apply-profile','apply-graphics','do-all')){exit 1}
+if($env:CAFE_WEB_ACTION -and $env:CAFE_WEB_ACTION -notin @('play-exec','apply-profile','apply-graphics','do-all','logfc')){exit 1}
 
 function Show-PCDiagnostics {
     Write-Log 'PC detection started.'
@@ -4464,9 +4464,10 @@ function Start-FaceitWebsiteForSelectedProfile {
 }
 
 function Start-FaceitAntiCheatForSelectedProfile {
-    param([string]$ProfileName=[string]$script:SelectedProfile,[switch]$FromLogfc)
+    param([string]$ProfileName=[string]$script:SelectedProfile,[switch]$FromLogfc,[switch]$WebAction,[ref]$LogfcDetail)
     if($script:FaceitLogfcRunning -and -not $FromLogfc){return}
     if(-not $script:GamingProfiles.Contains($profileName)){
+        if($FromLogfc){throw 'Unknown CafeLauncher profile.'}
         [void][System.Windows.Forms.MessageBox]::Show('Select a CafeLauncher profile before starting FACEIT Anti-Cheat.','CafeLauncher FACEIT','OK','Information')
         return
     }
@@ -4488,7 +4489,7 @@ function Start-FaceitAntiCheatForSelectedProfile {
     }
     $settings=Get-FaceitAutomationSettings
     if(-not(Test-FaceitAutomationEnabled) -or -not [bool]$settings.AntiCheatAutoLogin){return}
-    $continued=Invoke-FaceitProfileLogin -ProfileName $profileName -Purpose anticheat -AntiCheatPath $faceitPath
+    $continued=Invoke-FaceitProfileLogin -ProfileName $profileName -Purpose anticheat -AntiCheatPath $faceitPath -WebAction:$WebAction -LogfcDetail $LogfcDetail
     if($FromLogfc){return [bool]$continued}
 }
 
@@ -7912,6 +7913,28 @@ ContinueAntiCheat(clientPath, chromePath, username) {
     return 20
 }
 
+WatchWebLogfcHost() {
+    parentPid := EnvGet("CAFE_LOGFC_HOST_PID")
+    if !RegExMatch(parentPid, "^[1-9][0-9]*$")
+        return
+    handle := DllCall("OpenProcess", "uint", 0x100000, "int", false, "uint", Integer(parentPid), "ptr")
+    if !handle
+        ExitApp(25)
+    SetTimer(() => CheckWebLogfcHost(handle), 200)
+    OnExit((*) => CloseWebLogfcHostHandle(handle))
+}
+
+CheckWebLogfcHost(handle) {
+    if DllCall("WaitForSingleObject", "ptr", handle, "uint", 0, "uint") != 258
+        ExitApp(25)
+}
+
+CloseWebLogfcHostHandle(handle) {
+    DllCall("CloseHandle", "ptr", handle)
+}
+
+WatchWebLogfcHost()
+
 if A_Args.Length = 3 && A_Args[1] = "verify_anticheat" {
     try ExitApp(ReadAntiCheatSession(A_Args[2], A_Args[3]))
     catch
@@ -7997,11 +8020,11 @@ function Get-FaceitLoginStartUri {
 }
 
 function Invoke-FaceitCredentialTyping {
-    param($Credential,[string]$Purpose='website',[Parameter(Mandatory=$true)][ref]$Stage,[string]$AntiCheatPath,[string]$ExpectedAccount,[string]$LogfcChrome,[string]$LogfcExcluded,[string]$ExpectedWebsiteAccount)
+    param($Credential,[string]$Purpose='website',[Parameter(Mandatory=$true)][ref]$Stage,[string]$AntiCheatPath,[string]$ExpectedAccount,[string]$LogfcChrome,[string]$LogfcExcluded,[string]$ExpectedWebsiteAccount,[switch]$WebAction,[ref]$LogfcDetail)
     $Stage.Value='runtime_check'
     $runtime=Get-FaceitPortableRuntimePath
     if(-not(Test-Path -LiteralPath $runtime -PathType Leaf)){
-        if($ExpectedAccount){
+        if($ExpectedAccount -or $WebAction){
             Write-Log 'FACEIT anticheat: portable AutoHotkey is unavailable. Use Download + Verify Portable Runtime in Settings.' 'WARN'
             return $false
         }
@@ -8069,10 +8092,13 @@ function Invoke-FaceitCredentialTyping {
                     default {'stopped unexpectedly'}
                 }
                 Write-Log ("FACEIT {0}: {1} (button helper exit {2})." -f $Purpose,$result,$opening.ExitCode)
-                if($continueAccount -and $opening.ExitCode -eq 21){
+                if($LogfcDetail -and $continueAccount){
+                    $LogfcDetail.Value="FACEIT Anti-Cheat: $result."
+                }
+                if(-not $WebAction -and $continueAccount -and $opening.ExitCode -eq 21){
                     [void][System.Windows.Forms.MessageBox]::Show("FACEIT is offering a different account. The selected profile expects $ExpectedAccount. Anti-Cheat sign-in stopped.",'FACEIT account mismatch','OK','Warning')
                 }
-                if($continueAccount -and $opening.ExitCode -eq 23){
+                if(-not $WebAction -and $continueAccount -and $opening.ExitCode -eq 23){
                     [void][System.Windows.Forms.MessageBox]::Show("FACEIT Anti-Cheat is already signed in, but CafeLauncher could not verify $ExpectedAccount. Check the account in Anti-Cheat.",'FACEIT account unverified','OK','Warning')
                 }
             }else{
@@ -8088,6 +8114,7 @@ function Invoke-FaceitCredentialTyping {
         return [bool]($continueAccount -and $opened)
     }
     if($Purpose -eq 'website' -and -not $automaticWebsite){
+        if($WebAction){return $false}
         [void][System.Windows.Forms.MessageBox]::Show("$manualInstruction Continue sign-in in Chrome.",'CafeLauncher FACEIT','OK','Information')
         return $false
     }
@@ -8165,7 +8192,7 @@ function Invoke-FaceitCredentialTyping {
 }
 
 function Invoke-FaceitProfileLogin {
-    param([Parameter(Mandatory=$true)][string]$ProfileName,[ValidateSet('website','anticheat')][string]$Purpose='website',[string]$AntiCheatPath)
+    param([Parameter(Mandatory=$true)][string]$ProfileName,[ValidateSet('website','anticheat')][string]$Purpose='website',[string]$AntiCheatPath,[switch]$WebAction,[ref]$LogfcDetail)
     if(-not(Test-FaceitAutomationEnabled)){return $false}
     $settings=Get-FaceitAutomationSettings
     if(($Purpose -eq 'website' -and -not [bool]$settings.WebsiteAutoLogin) -or ($Purpose -eq 'anticheat' -and -not [bool]$settings.AntiCheatAutoLogin)){return $false}
@@ -8178,7 +8205,7 @@ function Invoke-FaceitProfileLogin {
                 Write-Log ("FACEIT anticheat: set the expected FACEIT name for {0} in Settings to enable automatic sign-in." -f $ProfileName)
                 return $false
             }
-            return (Invoke-FaceitCredentialTyping -Purpose $Purpose -Stage ([ref]$stage) -AntiCheatPath $AntiCheatPath -ExpectedAccount $expected)
+            return (Invoke-FaceitCredentialTyping -Purpose $Purpose -Stage ([ref]$stage) -AntiCheatPath $AntiCheatPath -ExpectedAccount $expected -WebAction:$WebAction -LogfcDetail $LogfcDetail)
         }
         $credential=Get-FaceitCredentialRecord -ProfileName $ProfileName
         if($null -eq $credential){
@@ -8241,28 +8268,40 @@ function Get-FaceitWebsiteSessionResult {
 }
 
 function Start-FaceitLogfc {
-    param([string]$ProfileName,[System.Windows.Forms.Button]$Button)
-    if($script:FaceitLogfcRunning){return}
+    param([string]$ProfileName,[System.Windows.Forms.Button]$Button,[switch]$WebAction)
+    $status='FAILED'
+    $result='Another logFc run is active.'
+    if($script:FaceitLogfcRunning){
+        if($WebAction){return (New-CafeWebProfileActionEnvelope -State 'SKIPPED' -Summary $result -Steps @())}
+        return
+    }
+    $lock=[Threading.Mutex]::new($false,'Local\CafeLauncher.FaceitLogfc')
+    try{$locked=$lock.WaitOne(0)}catch [Threading.AbandonedMutexException]{$locked=$true}
+    if(-not $locked){
+        $lock.Dispose()
+        if($WebAction){return (New-CafeWebProfileActionEnvelope -State 'SKIPPED' -Summary $result -Steps @())}
+        return
+    }
     $script:FaceitLogfcRunning=$true
     $credential=$null
     $result='Stopped'
     $stage='setup'
+    $steps=New-Object 'System.Collections.Generic.List[object]'
     try{
         $settings=Get-FaceitAutomationSettings
         if(-not(Test-FaceitAutomationEnabled) -or -not $settings.WebsiteAutoLogin -or -not $settings.AntiCheatAutoLogin){
-            $result='Enable in Settings'
-            return
+            throw 'Enable both FACEIT login options in CafeLauncher Home PC Settings.'
         }
         $expected=Get-FaceitExpectedAccount -ProfileName $ProfileName
-        if(-not $expected){$result='Set FACEIT name';return}
+        if(-not $expected){throw 'Save the expected FACEIT name for this profile in CafeLauncher Settings.'}
         $chrome=Get-ChromePath
         $runtime=Get-FaceitPortableRuntimePath
-        if(-not $chrome){$result='Chrome required';return}
-        if(-not(Test-Path -LiteralPath $runtime -PathType Leaf)){$result='Set up AutoHotkey';return}
+        if(-not $chrome){throw 'Chrome is required for logFc.'}
+        if(-not(Test-Path -LiteralPath $runtime -PathType Leaf)){throw 'Download and verify Portable AutoHotkey in CafeLauncher Settings.'}
         $helper=Get-FaceitLoginHelperPath
         $excluded=(@('existing')+@(Get-Process chrome -ErrorAction SilentlyContinue | ForEach-Object {$_.MainWindowHandle.ToInt64()} | Where-Object {$_})) -join ','
-        $Button.Text='Opening FACEIT'
-        $Button.Refresh()
+        if($Button){$Button.Text='Opening FACEIT';$Button.Refresh()}
+        if($WebAction){Start-CafeWebProgressStage -Name 'FACEIT website' -Detail 'Opening Chrome and checking the selected profile account.'}
         $stage='open_website'
         Start-Process -FilePath $chrome -ArgumentList ('--new-window '+(Get-FaceitLoginStartUri -Purpose website)) -ErrorAction Stop
         $stage='check_website'
@@ -8270,41 +8309,60 @@ function Start-FaceitLogfc {
         if($check -eq 20){
             $credential=Get-FaceitCredentialRecord -ProfileName $ProfileName
             if($credential){
-                $Button.Text='Signing in'
-                $Button.Refresh()
+                if($Button){$Button.Text='Signing in';$Button.Refresh()}
                 try{
-                    [void](Invoke-FaceitCredentialTyping -Credential $credential -Purpose website -Stage ([ref]$stage) -LogfcChrome $chrome -LogfcExcluded $excluded)
+                    [void](Invoke-FaceitCredentialTyping -Credential $credential -Purpose website -Stage ([ref]$stage) -LogfcChrome $chrome -LogfcExcluded $excluded -WebAction:$WebAction)
                 }catch{
                     Write-Log ("logfc {0}: browser login helper stopped at {1}. Waiting for account verification." -f $ProfileName,$stage)
                 }
             }
-            $Button.Text='Check Chrome'
-            $Button.Refresh()
+            if($Button){$Button.Text='Check Chrome';$Button.Refresh()}
+            if($WebAction){Write-CafeWebProgress -Name 'FACEIT website' -Status 'RUNNING' -Detail 'Waiting for the expected account. Complete any FACEIT challenge or sign-in prompt in Chrome.'}
             Write-Log ("logfc {0}: waiting for the sidebar account. Complete any verification in Chrome." -f $ProfileName)
             $stage='verify_website'
             $check=Get-FaceitWebsiteSessionResult -Runtime $runtime -Helper $helper -Chrome $chrome -Excluded $excluded -Expected $expected -WaitMs 90000
         }
         if($check -eq 21){
-            $result='Account mismatch'
-            [void][System.Windows.Forms.MessageBox]::Show("FACEIT is signed in as a different account. $ProfileName expects $expected. Anti-Cheat was not opened.",'FACEIT account mismatch','OK','Warning')
-            return
+            $result='FACEIT is signed in as a different account. Anti-Cheat was not opened.'
+            if(-not $WebAction){[void][System.Windows.Forms.MessageBox]::Show("FACEIT is signed in as a different account. $ProfileName expects $expected. Anti-Cheat was not opened.",'FACEIT account mismatch','OK','Warning')}
+        }elseif($check -ne 0){
+            $result='Could not verify the expected account in Chrome. Anti-Cheat was not opened.'
+        }else{
+            $detail='Verified the expected account in the bottom-left FACEIT sidebar.'
+            [void]$steps.Add(@{name='FACEIT website';status='SUCCESS';detail=$detail})
+            if($WebAction){Complete-CafeWebProgressStage -Name 'FACEIT website' -Status 'SUCCESS' -Detail $detail}
+            Write-Log ("logfc {0}: verified the expected account in the FACEIT sidebar." -f $ProfileName)
+            if($Button){$Button.Text='Opening Anti-Cheat';$Button.Refresh()}
+            $stage='anticheat'
+            if($WebAction){Start-CafeWebProgressStage -Name 'FACEIT Anti-Cheat' -Detail 'Checking the selected profile account and connection.'}
+            $result='Could not verify the account and connection in FACEIT Anti-Cheat.'
+            $continued=Start-FaceitAntiCheatForSelectedProfile -ProfileName $ProfileName -FromLogfc -WebAction:$WebAction -LogfcDetail ([ref]$result)
+            if($continued){
+                $status='COMPLETED'
+                $result='Anti-Cheat connected as the expected profile account.'
+            }
         }
-        if($check -ne 0){$result='Account unverified';return}
-        Write-Log ("logfc {0}: verified the expected account in the FACEIT sidebar." -f $ProfileName)
-        $Button.Text='Opening Anti-Cheat'
-        $Button.Refresh()
-        $stage='anticheat'
-        $continued=Start-FaceitAntiCheatForSelectedProfile -ProfileName $ProfileName -FromLogfc
-        $result=if($continued){'Anti-Cheat connected'}else{'Check Anti-Cheat'}
     }catch{
+        $result=if($stage -eq 'setup'){$_.Exception.Message}else{'logFc stopped. Check Chrome or FACEIT Anti-Cheat on this PC.'}
         Write-Log ("logfc {0}: stopped at {1} ({2})." -f $ProfileName,$stage,$_.Exception.GetType().Name) 'WARN'
     }finally{
         if($credential){$credential.Login='';$credential.Password=''}
-        $Button.Text='logfc'
-        $Button.AccessibleDescription=$result
-        $script:SelectedProfileHint.Text="$ProfileName logfc: $result"
+        if($Button){
+            $Button.Text='logfc'
+            $Button.AccessibleDescription=$result
+            $script:SelectedProfileHint.Text="$ProfileName logfc: $result"
+        }
         Write-Log ("logfc {0}: {1}." -f $ProfileName,$result)
         $script:FaceitLogfcRunning=$false
+        $lock.ReleaseMutex()
+        $lock.Dispose()
+    }
+    if($WebAction){
+        $stepName=switch($stage){'setup' {'Check local FACEIT settings'} 'anticheat' {'FACEIT Anti-Cheat'} default {'FACEIT website'}}
+        $stepStatus=if($status -eq 'COMPLETED'){'SUCCESS'}else{'FAILED'}
+        [void]$steps.Add(@{name=$stepName;status=$stepStatus;detail=$result})
+        Complete-CafeWebProgressStage -Name $stepName -Status $stepStatus -Detail $result
+        return (New-CafeWebProfileActionEnvelope -State $status -Summary $result -Steps $steps.ToArray())
     }
 }
 
@@ -12652,7 +12710,8 @@ if($env:CAFE_WEB_ACTION -ceq 'play-exec'){
     }
 }
 
-if($env:CAFE_WEB_ACTION -in @('apply-profile','apply-graphics','do-all')){
+$webLogfcRequested=$env:CAFE_WEB_ACTION -ceq 'logfc'
+if($env:CAFE_WEB_ACTION -in @('apply-profile','apply-graphics','do-all') -or $webLogfcRequested){
     $webProfile=[string]$env:CAFE_WEB_PROFILE
     try{
         if($env:CAFE_WEB_REQUEST_ID -notmatch '^[A-Za-z0-9_-]{43}$' -or $webProfile -notmatch '^(FabMode|ArliMode|BrileMode|ArmlMode|OliMode|Provmode)$' -or $env:CAFE_WEB_PROFILE_REVISION -notmatch '^[1-9][0-9]{0,8}$'){
@@ -12668,6 +12727,10 @@ if($env:CAFE_WEB_ACTION -in @('apply-profile','apply-graphics','do-all')){
             'apply-profile'{Invoke-CafeWebApplyProfile -ProfileName $webProfile}
             'apply-graphics'{Invoke-CafeWebApplyGraphics -ProfileName $webProfile}
             'do-all'{Invoke-CafeWebDoAll -ProfileName $webProfile}
+            'logfc'{
+                $env:CAFE_LOGFC_HOST_PID=[string]$PID
+                Start-FaceitLogfc -ProfileName $webProfile -WebAction
+            }
         }
         Write-CafeWebProgress -Name 'Build final action result' -Status 'SUCCESS' -Detail 'The action routine returned its structured result.'
         Write-CafeWebProgress -Name 'Serialize final action result' -Status 'RUNNING' -Detail 'Converting the structured result to JSON for the local runner.'

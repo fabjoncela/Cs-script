@@ -20,13 +20,13 @@ using Microsoft.Win32;
 [assembly: AssemblyDescription("Per-user Windows companion for CafeLauncher web actions.")]
 [assembly: AssemblyCompany("CafeLauncher")]
 [assembly: AssemblyProduct("CafeLauncher Web Runner")]
-[assembly: AssemblyVersion("0.7.11.0")]
-[assembly: AssemblyFileVersion("0.7.11.0")]
+[assembly: AssemblyVersion("0.7.12.0")]
+[assembly: AssemblyFileVersion("0.7.12.0")]
 
 internal static class CafeLauncherWebRunner
 {
     private const string BackendOrigin = "https://fabjon-hp.tail681ec9.ts.net:10000";
-    private const string RunnerVersion = "0.7.11";
+    private const string RunnerVersion = "0.7.12";
     private const string RunnerUninstallKey = @"Software\Microsoft\Windows\CurrentVersion\Uninstall\CafeLauncherWebRunner";
     private const int MaxLauncherBytes = 1000000;
     private const int MaxRunnerBytes = 8 * 1024 * 1024;
@@ -1049,13 +1049,15 @@ internal static class CafeLauncherWebRunner
         string source = Encoding.UTF8.GetString(bytes);
         string branch = @"(?m)^\s*if\s*\(\$env:CAFE_WEB_ACTION\s+-ceq\s+'" + Regex.Escape(action) + @"'\)\s*\{";
         if (Regex.IsMatch(source, branch, RegexOptions.CultureInvariant)) return true;
+        if (action == "logfc")
+            return Regex.IsMatch(source, @"(?m)^\s*'logfc'\s*\{\s*\$env:CAFE_LOGFC_HOST_PID\s*=\s*\[string\]\$PID\s+Start-FaceitLogfc -ProfileName \$webProfile -WebAction\s*\}", RegexOptions.CultureInvariant);
         return (action == "apply-profile" || action == "apply-graphics" || action == "do-all") &&
             Regex.IsMatch(source, @"\$env:CAFE_WEB_ACTION\s+-in\s+@\('apply-profile','apply-graphics','do-all'\)", RegexOptions.CultureInvariant);
     }
 
     private static bool IsSupportedAction(string action)
     {
-        return action == "detect-pc" || action == "play-exec" || action == "apply-profile" || action == "apply-graphics" || action == "do-all";
+        return action == "detect-pc" || action == "play-exec" || action == "apply-profile" || action == "apply-graphics" || action == "do-all" || action == "logfc";
     }
 
     internal static string GitBlobSha(byte[] bytes)
@@ -1108,7 +1110,7 @@ internal static class CafeLauncherWebRunner
             {
                 if (process == null) throw new InvalidOperationException("Windows PowerShell could not be started.");
                 WriteRunnerLog("Started the local PowerShell action host.");
-                int timeoutMilliseconds = action == "do-all" ? 780000 : 120000;
+                int timeoutMilliseconds = LocalActionTimeoutSeconds(action) * 1000;
                 DateTime deadline = DateTime.UtcNow.AddMilliseconds(timeoutMilliseconds);
                 DateTime nextControlCheck = DateTime.MinValue;
                 DateTime resultFirstObserved = DateTime.MinValue;
@@ -1202,6 +1204,13 @@ internal static class CafeLauncherWebRunner
         catch { return false; }
     }
 
+    private static int LocalActionTimeoutSeconds(string action)
+    {
+        if (action == "do-all") return 780;
+        if (action == "logfc") return 180;
+        return 120;
+    }
+
     internal static string BuildLocalActionTimeoutDiagnostic(string resultPath, string progressDirectory, string action = null)
     {
         string resultStatus = "not present";
@@ -1240,7 +1249,7 @@ internal static class CafeLauncherWebRunner
         }
         catch { }
 
-        int timeoutSeconds = action == "do-all" ? 780 : 120;
+        int timeoutSeconds = LocalActionTimeoutSeconds(action);
         return "The local CafeLauncher action exceeded " + timeoutSeconds.ToString(CultureInfo.InvariantCulture) + " seconds and was stopped. Final result file: " + resultStatus + "; last local progress stage: " + lastProgress + ".";
     }
 
@@ -1389,12 +1398,12 @@ internal static class CafeLauncherWebRunner
                 { "data", new Dictionary<string, object> { { "steamLaunchRequested", false }, { "cs2AlreadyRunning", false }, { "executionOutcomeKnown", true }, { "cfgName", ProfileCfg(profile) }, { "consoleCommands", new object[0] } } }
             };
         }
-        if (action == "apply-profile" || action == "apply-graphics" || action == "do-all")
+        if (action == "apply-profile" || action == "apply-graphics" || action == "do-all" || action == "logfc")
         {
             return new Dictionary<string, object>
             {
                 { "summary", summary },
-                { "steps", new object[] { Step(action == "apply-profile" ? "Apply profile" : action == "apply-graphics" ? "Apply game graphics" : "Do All", "FAILED", "The runner did not receive a local result. Check this PC before retrying.") } },
+                { "steps", new object[] { Step(action == "apply-profile" ? "Apply profile" : action == "apply-graphics" ? "Apply game graphics" : action == "logfc" ? "logFc" : "Do All", "FAILED", "The runner did not receive a local result. Check this PC before retrying.") } },
                 { "data", new Dictionary<string, object> { { "executionOutcomeKnown", true } } }
             };
         }

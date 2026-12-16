@@ -76,6 +76,11 @@ internal static class CompatibilityTests
             !CafeLauncherWebRunner.LauncherSupportsAction(validated, "apply-graphics") ||
             !CafeLauncherWebRunner.LauncherSupportsAction(validated, "do-all"))
             throw new Exception("Web action capability detection failed.");
+        byte[] logfcLauncher = Encoding.UTF8.GetBytes(source +
+            "'logfc'{\r\n    $env:CAFE_LOGFC_HOST_PID=[string]$PID\r\n    Start-FaceitLogfc -ProfileName $webProfile -WebAction\r\n}\r\n");
+        if (CafeLauncherWebRunner.LauncherSupportsAction(validated, "logfc") ||
+            !CafeLauncherWebRunner.LauncherSupportsAction(logfcLauncher, "logfc"))
+            throw new Exception("logFc capability detection did not distinguish older launchers.");
         Dictionary<string, object> release = new Dictionary<string, object> {
             { "version", "0.7.0" }, { "sha256", new string('a', 64) }, { "size", 50000 }
         };
