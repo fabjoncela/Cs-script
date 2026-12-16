@@ -6937,6 +6937,17 @@ function Load-FaceitDeviceSettings {
                 AntiCheatAutoLogin=[bool]$automation.AntiCheatAutoLogin
             }}
         }
+        $names=@{}
+        $storedNames=$parsed.PSObject.Properties['FaceitAccountNames']
+        if($storedNames -and $storedNames.Value -is [pscustomobject]){
+            foreach($entry in $storedNames.Value.PSObject.Properties){
+                if($entry.Name -cmatch '^[A-Za-z0-9_-]{1,64}$' -and
+                    $entry.Value -is [string] -and $entry.Value -cmatch '^[A-Za-z0-9_-]{0,32}$'){
+                    $names[$entry.Name]=$entry.Value
+                }
+            }
+        }
+        $script:FaceitDeviceSettings['FaceitAccountNames']=$names
         Write-Log 'Loaded device-local Home PC settings.'
     }catch{
         $script:FaceitDeviceSettings=[ordered]@{
@@ -6945,6 +6956,14 @@ function Load-FaceitDeviceSettings {
         }
         Write-Log ('Device settings could not be validated; Home PC features remain disabled: '+$_.Exception.Message) 'WARN'
     }
+}
+
+function Get-FaceitExpectedAccount {
+    param([string]$ProfileName)
+    $names=$script:FaceitDeviceSettings['FaceitAccountNames']
+    if($names -and $names.ContainsKey($ProfileName)){return [string]$names[$ProfileName]}
+    if($ProfileName -eq 'FabMode'){return 'Unn4m3d'}
+    return ''
 }
 
 function Save-FaceitDeviceSettings {
@@ -7352,13 +7371,18 @@ function Get-FaceitLoginHelperPath {
 #Requires AutoHotkey v2.0
 #SingleInstance Force
 #Warn
-FindVisibleControl(root, automation, label, controlType, requireEnabled := true) {
+FindVisibleControl(root, automation, label, controlType, requireEnabled := true, prefix := false) {
     ; UI Automation NameProperty (30005), with a VT_BSTR condition.
     variant := Buffer(24, 0)
     name := DllCall("OleAut32\SysAllocString", "wstr", label, "ptr")
     NumPut("ushort", 8, variant)
     NumPut("ptr", name, variant, 8)
-    try ComCall(23, automation, "int", 30005, "ptr", variant, "ptr*", &condition := 0)
+    try {
+        if prefix
+            ComCall(24, automation, "int", 30005, "ptr", variant, "int", 2, "ptr*", &condition := 0)
+        else
+            ComCall(23, automation, "int", 30005, "ptr", variant, "ptr*", &condition := 0)
+    }
     finally DllCall("OleAut32\SysFreeString", "ptr", name)
     filter := ComValue(13, condition, 1)
     ComCall(6, root, "int", 4, "ptr", filter, "ptr*", &results := 0) ; FindAll descendants
@@ -7527,22 +7551,35 @@ ContinueAntiCheat(clientPath, chromePath, username) {
                 continue
             if oldPages.Has(windowId) && oldPages[windowId] == address
                 continue
-            form := FindVisibleControl(root, automation, "FACEIT Connect", 50030)
-            if form {
-                button := FindVisibleControl(form, automation, "Continue as " username, 50000)
-                if button
-                    matches.Push({root: root, button: button, address: address})
-            }
+            matches.Push({root: root, address: address})
         }
         if matches.Length = 1 {
             match := matches[1]
             if !(ReadAddress(match.root, automation) == match.address)
                 return 20
-            ComCall(16, match.button, "int", 10000, "ptr*", &invoke := 0)
-            if !invoke
-                return 20
-            ComCall(3, ComValue(13, invoke, 1))
-            return 0
+            form := FindVisibleControl(match.root, automation, "FACEIT Connect", 50030)
+            if form {
+                button := FindVisibleControl(form, automation, "Continue as " username, 50000)
+                if button {
+                    ComCall(16, button, "int", 10000, "ptr*", &invoke := 0)
+                    if !invoke
+                        return 20
+                    ComCall(3, ComValue(13, invoke, 1))
+                    return 0
+                }
+                ; UIA's substring condition narrows the search. Check the prefix
+                ; explicitly before reporting a different account.
+                choice := FindVisibleControl(form, automation, "Continue as ", 50000, true, true)
+                if choice {
+                    ComCall(23, choice, "ptr*", &namePtr := 0)
+                    if namePtr {
+                        try label := StrGet(namePtr, "UTF-16")
+                        finally DllCall("OleAut32\SysFreeString", "ptr", namePtr)
+                        if RegExMatch(label, "^Continue as .+$") && !(label == "Continue as " username)
+                            return 21
+                    }
+                }
+            }
         }
         Sleep(250)
     }
@@ -7626,6 +7663,10 @@ function Invoke-FaceitCredentialTyping {
     $Stage.Value='runtime_check'
     $runtime=Get-FaceitPortableRuntimePath
     if(-not(Test-Path -LiteralPath $runtime -PathType Leaf)){
+        if($ExpectedAccount){
+            Write-Log 'FACEIT anticheat: portable AutoHotkey is unavailable. Use Download + Verify Portable Runtime in Settings.' 'WARN'
+            return $false
+        }
         $choice=[System.Windows.Forms.MessageBox]::Show('The verified portable AutoHotkey v2 runtime is not prepared. Download and verify it from the official source now?','CafeLauncher FACEIT','YesNo','Question')
         if($choice -ne [System.Windows.Forms.DialogResult]::Yes){return $false}
         $Stage.Value='runtime_install'
@@ -7668,9 +7709,13 @@ function Invoke-FaceitCredentialTyping {
                     16 {'could not find one visible, usable button'}
                     17 {'could not initialize Windows UI Automation'}
                     20 {'could not verify a fresh account chooser with the expected account'}
+                    21 {'stopped because FACEIT offered a different account'}
                     default {'stopped unexpectedly'}
                 }
                 Write-Log ("FACEIT {0}: {1} (button helper exit {2})." -f $Purpose,$result,$opening.ExitCode)
+                if($continueAccount -and $opening.ExitCode -eq 21){
+                    [void][System.Windows.Forms.MessageBox]::Show("FACEIT is offering a different account. The selected profile expects $ExpectedAccount. Anti-Cheat sign-in stopped.",'FACEIT account mismatch','OK','Warning')
+                }
             }else{
                 $opening.Kill()
                 Write-Log ("FACEIT {0} login button helper timed out." -f $Purpose) 'WARN'
@@ -7680,9 +7725,8 @@ function Invoke-FaceitCredentialTyping {
         Write-Log ("FACEIT {0} login button helper has no supported target." -f $Purpose)
     }
     if($ExpectedAccount){
-        if($continueAccount -and $opened){return $true}
-        [void][System.Windows.Forms.MessageBox]::Show("Continue in FACEIT Anti-Cheat or its browser window. Choose Continue as $ExpectedAccount only if that is the account you want.",'CafeLauncher FACEIT','OK','Information')
-        return $false
+        if(-not $continueAccount){Write-Log 'FACEIT anticheat: automatic account selection requires Chrome.' 'WARN'}
+        return [bool]($continueAccount -and $opened)
     }
     if($Purpose -eq 'website' -and -not $automaticWebsite){
         [void][System.Windows.Forms.MessageBox]::Show("$manualInstruction Continue sign-in in Chrome.",'CafeLauncher FACEIT','OK','Information')
@@ -7758,8 +7802,13 @@ function Invoke-FaceitProfileLogin {
     $credential=$null
     $stage='load_credential'
     try{
-        if($Purpose -eq 'anticheat' -and $ProfileName -eq 'FabMode'){
-            return (Invoke-FaceitCredentialTyping -Purpose $Purpose -Stage ([ref]$stage) -AntiCheatPath $AntiCheatPath -ExpectedAccount 'Unn4m3d')
+        if($Purpose -eq 'anticheat'){
+            $expected=Get-FaceitExpectedAccount -ProfileName $ProfileName
+            if(-not $expected){
+                Write-Log ("FACEIT anticheat: set the expected FACEIT name for {0} in Settings to enable automatic sign-in." -f $ProfileName)
+                return $false
+            }
+            return (Invoke-FaceitCredentialTyping -Purpose $Purpose -Stage ([ref]$stage) -AntiCheatPath $AntiCheatPath -ExpectedAccount $expected)
         }
         $credential=Get-FaceitCredentialRecord -ProfileName $ProfileName
         if($null -eq $credential){
@@ -7771,6 +7820,7 @@ function Invoke-FaceitProfileLogin {
     }catch{
         $errorType=$_.Exception.GetType().Name
         Write-Log ('FACEIT '+$Purpose+' assistance failed for '+$ProfileName+' at stage '+$stage+' ('+$errorType+'); secret values were omitted.') 'WARN'
+        if($Purpose -eq 'anticheat'){return $false}
         $nextStep=switch -Wildcard ($stage){
             'load_credential' {'Check that this profile credential decrypts under the current Windows user.'}
             'runtime_check' {'Open Device Settings and use Download + Verify Portable Runtime, then retry.'}
@@ -12293,6 +12343,8 @@ function Update-FaceitSettingsPanel {
     $script:FaceitCredentialProfileCombo.Enabled=$isHomeEnvironment
     $script:FaceitLoginInput.Enabled=$isHomeEnvironment
     $script:FaceitPasswordInput.Enabled=$isHomeEnvironment
+    $script:FaceitExpectedNameInput.Enabled=$isHomeEnvironment
+    $script:FaceitSaveExpectedNameButton.Enabled=$isHomeEnvironment
     $script:FaceitSaveCredentialButton.Enabled=$isHomeEnvironment
     $script:FaceitDeleteCredentialButton.Enabled=$isHomeEnvironment
     $script:FaceitSyncCredentialButton.Enabled=$isHomeEnvironment
@@ -12438,6 +12490,20 @@ $passwordLabel.Location=New-Object System.Drawing.Point(16,103);$passwordLabel.S
 $script:FaceitPasswordInput=New-Object System.Windows.Forms.TextBox
 $script:FaceitPasswordInput.Location=New-Object System.Drawing.Point(174,99);$script:FaceitPasswordInput.Size=New-Object System.Drawing.Size(350,25)
 $script:FaceitPasswordInput.UseSystemPasswordChar=$true
+$expectedNameLabel=New-CafeLabel -Text 'Expected FACEIT name (Anti-Cheat)' -FontSize 8
+$expectedNameLabel.Dock='None'
+$expectedNameLabel.Location=New-Object System.Drawing.Point(545,29);$expectedNameLabel.Size=New-Object System.Drawing.Size(230,22)
+$script:FaceitExpectedNameInput=New-Object System.Windows.Forms.TextBox
+$script:FaceitExpectedNameInput.Location=New-Object System.Drawing.Point(545,56);$script:FaceitExpectedNameInput.Size=New-Object System.Drawing.Size(210,25)
+$script:FaceitExpectedNameInput.MaxLength=32
+$script:FaceitExpectedNameInput.Text=Get-FaceitExpectedAccount -ProfileName $defaultCredentialProfile
+$script:FaceitSaveExpectedNameButton=New-Object System.Windows.Forms.Button
+$script:FaceitSaveExpectedNameButton.Text='Save FACEIT name'
+$script:FaceitSaveExpectedNameButton.Location=New-Object System.Drawing.Point(545,91);$script:FaceitSaveExpectedNameButton.Size=New-Object System.Drawing.Size(210,32)
+Style-CafeDashboardButton -Button $script:FaceitSaveExpectedNameButton
+$credentialGroup.Controls.Add($expectedNameLabel)
+$credentialGroup.Controls.Add($script:FaceitExpectedNameInput)
+$credentialGroup.Controls.Add($script:FaceitSaveExpectedNameButton)
 $script:FaceitCredentialStatusLabel=New-CafeLabel -Text '' -FontSize 8
 $script:FaceitCredentialStatusLabel.Dock='None'
 $script:FaceitCredentialStatusLabel.Location=New-Object System.Drawing.Point(16,133);$script:FaceitCredentialStatusLabel.Size=New-Object System.Drawing.Size(740,22)
@@ -12480,7 +12546,32 @@ $script:FaceitEnvironmentCombo.Add_SelectedIndexChanged({Save-FaceitSettingsFrom
 $script:FaceitAutomationEnabledCheck.Add_CheckedChanged({Save-FaceitSettingsFromUi})
 $script:FaceitWebsiteAutoLoginCheck.Add_CheckedChanged({Save-FaceitSettingsFromUi})
 $script:FaceitAntiCheatAutoLoginCheck.Add_CheckedChanged({Save-FaceitSettingsFromUi})
-$script:FaceitCredentialProfileCombo.Add_SelectedIndexChanged({Update-FaceitCredentialStatus})
+$script:FaceitCredentialProfileCombo.Add_SelectedIndexChanged({
+    $script:FaceitExpectedNameInput.Text=Get-FaceitExpectedAccount -ProfileName ([string]$script:FaceitCredentialProfileCombo.SelectedItem)
+    Update-FaceitCredentialStatus
+})
+$script:FaceitSaveExpectedNameButton.Add_Click({
+    $profile=[string]$script:FaceitCredentialProfileCombo.SelectedItem
+    if(-not $script:GamingProfiles.Contains($profile)){return}
+    $name=$script:FaceitExpectedNameInput.Text.Trim()
+    if($name -cnotmatch '^[A-Za-z0-9_-]{0,32}$'){
+        $script:FaceitCredentialStatusLabel.Text='Use letters, numbers, underscores, or hyphens in the FACEIT name.'
+        return
+    }
+    if(-not $script:FaceitDeviceSettings['FaceitAccountNames']){$script:FaceitDeviceSettings['FaceitAccountNames']=@{}}
+    $names=$script:FaceitDeviceSettings['FaceitAccountNames']
+    $hadName=$names.ContainsKey($profile)
+    $previousName=$names[$profile]
+    try{
+        $names[$profile]=$name
+        Save-FaceitDeviceSettings
+        $script:FaceitExpectedNameInput.Text=$name
+        $script:FaceitCredentialStatusLabel.Text=if($name){"Saved FACEIT name for ${profile}: $name"}else{"Automatic Anti-Cheat account selection is off for $profile."}
+    }catch{
+        if($hadName){$names[$profile]=$previousName}else{$names.Remove($profile)}
+        $script:FaceitCredentialStatusLabel.Text='Could not save the FACEIT name. Try again.'
+    }
+})
 $script:FaceitSaveCredentialButton.Add_Click({
     $profileName=[string]$script:FaceitCredentialProfileCombo.SelectedItem
     $password=[string]$script:FaceitPasswordInput.Text

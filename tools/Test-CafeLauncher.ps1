@@ -835,7 +835,7 @@ $script:CloudReadSourceLabel=$null
 $paletteMatch=[regex]::Match($psSource,'(?ms)^\$script:DashboardPalette\s*=\s*@\{.*?^\}')
 if(-not $paletteMatch.Success){throw 'Production dashboard palette missing.'}
 Invoke-Expression $paletteMatch.Value
-foreach($faceitDashboardHelper in @('Get-FaceitAutomationSettings','Test-FaceitAutomationEnabled','Save-FaceitDeviceSettings','Save-FaceitSettingsFromUi','Get-FaceitPortableRuntimePath','Get-FaceitCredentialCacheFile','Get-FaceitCredentialDeleteMarker','Get-FaceitCredentialFileFingerprint','Update-FaceitCredentialStatus','Update-FaceitRuntimeStatus','Update-FaceitSettingsPanel')){
+foreach($faceitDashboardHelper in @('Get-FaceitAutomationSettings','Get-FaceitExpectedAccount','Test-FaceitAutomationEnabled','Save-FaceitDeviceSettings','Save-FaceitSettingsFromUi','Get-FaceitPortableRuntimePath','Get-FaceitCredentialCacheFile','Get-FaceitCredentialDeleteMarker','Get-FaceitCredentialFileFingerprint','Update-FaceitCredentialStatus','Update-FaceitRuntimeStatus','Update-FaceitSettingsPanel')){
     if(-not $definitions.ContainsKey($faceitDashboardHelper)){throw ('FACEIT Settings helper is missing: '+$faceitDashboardHelper)}
     Invoke-Expression $definitions[$faceitDashboardHelper]
 }
@@ -911,6 +911,17 @@ try {
         throw 'Positioned FACEIT Settings labels must not dock over their input fields or action buttons.'
     }
     $script:FaceitEnvironmentCombo.SelectedItem=$script:FaceitEnvironmentCombo.Items[1]
+    if($script:FaceitExpectedNameInput.Text -cne 'Unn4m3d'){throw 'FabMode FACEIT name default is missing.'}
+    $script:FaceitCredentialProfileCombo.SelectedItem='BrileMode'
+    if($script:FaceitExpectedNameInput.Text){throw 'BrileMode inherited another profile FACEIT name.'}
+    $script:FaceitExpectedNameInput.Text='FixtureBrile'
+    # This fixture constructs the dashboard without showing its window.
+    $onClick=$script:FaceitSaveExpectedNameButton.GetType().GetMethod('OnClick',[Reflection.BindingFlags]'Instance, NonPublic')
+    [void]$onClick.Invoke($script:FaceitSaveExpectedNameButton,@([EventArgs]::Empty))
+    $storedFaceitNames=(Get-Content -LiteralPath $script:FaceitDeviceSettingsPath -Raw | ConvertFrom-Json).FaceitAccountNames
+    if($storedFaceitNames.BrileMode -cne 'FixtureBrile'){throw 'BrileMode FACEIT name was not saved locally.'}
+    $script:FaceitCredentialProfileCombo.SelectedItem='FabMode'
+    if($script:FaceitExpectedNameInput.Text -cne 'Unn4m3d'){throw 'Saving BrileMode changed the FabMode FACEIT name.'}
     $script:FaceitAutomationEnabledCheck.Checked=$true
     $script:FaceitWebsiteAutoLoginCheck.Checked=$true
     $script:FaceitAntiCheatAutoLoginCheck.Checked=$true
