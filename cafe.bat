@@ -7500,6 +7500,61 @@ OpenOfficialSignIn(purpose, targetPath, probe := false, existingWindows := "") {
     return false
 }
 
+ContinueAntiCheat(clientPath, chromePath, username) {
+    automation := ComObject("{FF48DBA4-60EF-4201-AA87-54103EEF594E}", "{30CBE57D-D9D0-452A-AB13-7AC5AC4825EE}")
+    oldPages := Map()
+    for windowId in WinGetList("ahk_exe chrome.exe") {
+        if StrLower(WinGetProcessPath(windowId)) != StrLower(chromePath)
+            continue
+        ComCall(6, automation, "ptr", windowId, "ptr*", &rootPtr := 0)
+        oldPages[windowId] := ReadAddress(ComValue(13, rootPtr, 1), automation)
+    }
+    if !OpenOfficialSignIn("anticheat", clientPath)
+        return 16
+    deadline := A_TickCount + 8500
+    while A_TickCount < deadline {
+        matches := []
+        for windowId in WinGetList("FACEIT Connect ahk_exe chrome.exe") {
+            if StrLower(WinGetProcessPath(windowId)) != StrLower(chromePath)
+                continue
+            ComCall(6, automation, "ptr", windowId, "ptr*", &rootPtr := 0)
+            root := ComValue(13, rootPtr, 1)
+            address := ReadAddress(root, automation)
+            if !RegExMatch(address, "iD)^(?:https://)?accounts\.faceit\.com/(?:accounts|login)\?[^#]+$")
+                continue
+            ; Accept only the official Anti-Cheat OAuth client and a fresh page.
+            if !RegExMatch(address, "i)[?&]client_id=9f08f5e5-1b73-45d5-87ef-b1749ce0ee4f(?:&|$)")
+                continue
+            if oldPages.Has(windowId) && oldPages[windowId] == address
+                continue
+            form := FindVisibleControl(root, automation, "FACEIT Connect", 50030)
+            if form {
+                button := FindVisibleControl(form, automation, "Continue as " username, 50000)
+                if button
+                    matches.Push({root: root, button: button, address: address})
+            }
+        }
+        if matches.Length = 1 {
+            match := matches[1]
+            if !(ReadAddress(match.root, automation) == match.address)
+                return 20
+            ComCall(16, match.button, "int", 10000, "ptr*", &invoke := 0)
+            if !invoke
+                return 20
+            ComCall(3, ComValue(13, invoke, 1))
+            return 0
+        }
+        Sleep(250)
+    }
+    return 20
+}
+
+if A_Args.Length = 4 && A_Args[1] = "continue_anticheat" {
+    try ExitApp(ContinueAntiCheat(A_Args[2], A_Args[3], A_Args[4]))
+    catch
+        ExitApp(17)
+}
+
 if A_Args.Length >= 3 && (A_Args[1] = "open" || A_Args[1] = "probe") {
     try ExitApp(OpenOfficialSignIn(A_Args[2], A_Args[3], A_Args[1] = "probe") ? 0 : 16)
     catch
@@ -7567,7 +7622,7 @@ function Get-FaceitLoginStartUri {
 }
 
 function Invoke-FaceitCredentialTyping {
-    param([Parameter(Mandatory=$true)]$Credential,[string]$Purpose='website',[Parameter(Mandatory=$true)][ref]$Stage,[string]$AntiCheatPath)
+    param($Credential,[string]$Purpose='website',[Parameter(Mandatory=$true)][ref]$Stage,[string]$AntiCheatPath,[string]$ExpectedAccount)
     $Stage.Value='runtime_check'
     $runtime=Get-FaceitPortableRuntimePath
     if(-not(Test-Path -LiteralPath $runtime -PathType Leaf)){
@@ -7596,17 +7651,23 @@ function Invoke-FaceitCredentialTyping {
     }
     $opened=$false
     $automaticWebsite=$Purpose -eq 'website' -and [bool]$targetPath
+    $accountChrome=if($ExpectedAccount){Get-ChromePath}
+    $continueAccount=$ExpectedAccount -and $accountChrome -and $targetPath
     if($targetPath -and -not $automaticWebsite){
         $Stage.Value='open_official_sign_in'
-        $arguments='"'+$helper+'" open '+$Purpose+' "'+$targetPath+'"'
+        $arguments='/ErrorStdOut "'+$helper+'" open '+$Purpose+' "'+$targetPath+'"'
+        if($continueAccount){
+            $arguments='/ErrorStdOut "'+$helper+'" continue_anticheat "'+$targetPath+'" "'+$accountChrome+'" "'+$ExpectedAccount+'"'
+        }
         $opening=Start-Process -FilePath $runtime -ArgumentList $arguments -WindowStyle Hidden -PassThru -ErrorAction Stop
         try{
-            if($opening.WaitForExit(10000)){
+            if($opening.WaitForExit($(if($continueAccount){18000}else{10000}))){
                 $opened=$opening.ExitCode -eq 0
                 $result=switch($opening.ExitCode){
-                    0 {'invoked the official button'}
+                    0 {if($continueAccount){'clicked Continue as '+$ExpectedAccount}else{'invoked the official button'}}
                     16 {'could not find one visible, usable button'}
                     17 {'could not initialize Windows UI Automation'}
+                    20 {'could not verify a fresh account chooser with the expected account'}
                     default {'stopped unexpectedly'}
                 }
                 Write-Log ("FACEIT {0}: {1} (button helper exit {2})." -f $Purpose,$result,$opening.ExitCode)
@@ -7617,6 +7678,11 @@ function Invoke-FaceitCredentialTyping {
         }finally{$opening.Dispose()}
     }elseif(-not $automaticWebsite){
         Write-Log ("FACEIT {0} login button helper has no supported target." -f $Purpose)
+    }
+    if($ExpectedAccount){
+        if($continueAccount -and $opened){return $true}
+        [void][System.Windows.Forms.MessageBox]::Show("Continue in FACEIT Anti-Cheat or its browser window. Choose Continue as $ExpectedAccount only if that is the account you want.",'CafeLauncher FACEIT','OK','Information')
+        return $false
     }
     if($Purpose -eq 'website' -and -not $automaticWebsite){
         [void][System.Windows.Forms.MessageBox]::Show("$manualInstruction Continue sign-in in Chrome.",'CafeLauncher FACEIT','OK','Information')
@@ -7692,6 +7758,9 @@ function Invoke-FaceitProfileLogin {
     $credential=$null
     $stage='load_credential'
     try{
+        if($Purpose -eq 'anticheat' -and $ProfileName -eq 'FabMode'){
+            return (Invoke-FaceitCredentialTyping -Purpose $Purpose -Stage ([ref]$stage) -AntiCheatPath $AntiCheatPath -ExpectedAccount 'Unn4m3d')
+        }
         $credential=Get-FaceitCredentialRecord -ProfileName $ProfileName
         if($null -eq $credential){
             $stage='credential_missing'
