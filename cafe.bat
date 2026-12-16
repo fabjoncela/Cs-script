@@ -11,7 +11,7 @@ del /q "%CAFE_RESTART_SIGNAL%" >nul 2>&1
 exit /b
 
 # POWERSHELL_GUI
-# CAFE_RELEASE=2026.12.15.1
+# CAFE_RELEASE=2026.12.16.1
 
 Add-Type -AssemblyName System.Windows.Forms
 Add-Type -AssemblyName System.Drawing
@@ -1461,6 +1461,160 @@ public static class FabDisplayNative {
     }
 } catch {
     Write-Log "Display-mode helper could not compile/load: $($_.Exception.Message)" "ERROR"
+}
+
+try {
+    if (-not ("FabDisplayColorNative" -as [type])) {
+        Add-Type -ErrorAction Stop @"
+using System;
+using System.Globalization;
+using System.Runtime.InteropServices;
+using System.Text;
+using System.Text.RegularExpressions;
+
+public static class FabDisplayColorNative {
+    [UnmanagedFunctionPointer(CallingConvention.Winapi, CharSet = CharSet.Ansi)]
+    private delegate uint DtcfgEx([In, Out, MarshalAs(UnmanagedType.LPStr)] StringBuilder command);
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    private static extern IntPtr LoadLibrary(string fileName);
+    [DllImport("kernel32.dll", CharSet = CharSet.Ansi, SetLastError = true)]
+    private static extern IntPtr GetProcAddress(IntPtr module, string procedureName);
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern bool FreeLibrary(IntPtr module);
+    [DllImport("gdi32.dll", EntryPoint = "CreateDCW", CharSet = CharSet.Unicode, SetLastError = true)]
+    private static extern IntPtr CreateDC(string driver, string device, string output, IntPtr initData);
+    [DllImport("gdi32.dll", SetLastError = true)]
+    private static extern bool DeleteDC(IntPtr hdc);
+    [DllImport("gdi32.dll", SetLastError = true)]
+    private static extern bool SetDeviceGammaRamp(IntPtr hdc, [In] ushort[] ramp);
+    [DllImport("gdi32.dll", SetLastError = true)]
+    private static extern bool GetDeviceGammaRamp(IntPtr hdc, [Out] ushort[] ramp);
+
+    private static bool TryReadDtcfgValue(DtcfgEx dtcfg, string command, out double value, out string actual) {
+        StringBuilder buffer = new StringBuilder(command, 256);
+        uint status = dtcfg(buffer);
+        string result = buffer.ToString().Trim();
+        value = 0.0;
+        actual = result;
+        if (status != 0) {
+            actual = result + " (dtcfgex status " + status.ToString(CultureInfo.InvariantCulture) + ")";
+            return false;
+        }
+        if (String.Equals(result, command, StringComparison.OrdinalIgnoreCase)) return false;
+        MatchCollection matches = Regex.Matches(result, @"[-+]?(?:\d+(?:\.\d*)?|\.\d+)");
+        if (matches.Count == 0) return false;
+        if (!Double.TryParse(matches[matches.Count - 1].Value, NumberStyles.Float, CultureInfo.InvariantCulture, out value)) return false;
+        actual = value.ToString("0.###", CultureInfo.InvariantCulture);
+        return true;
+    }
+
+    private static bool TryDtcfgSet(DtcfgEx dtcfg, string command, out string detail) {
+        StringBuilder buffer = new StringBuilder(command, 256);
+        uint status = dtcfg(buffer);
+        if (status == 0) {
+            detail = command;
+            return true;
+        }
+        detail = command + " (dtcfgex status " + status.ToString(CultureInfo.InvariantCulture) + ")";
+        return false;
+    }
+
+    private static bool TrySetNvidiaControlPanelNeutralValues(out string report) {
+        IntPtr module = IntPtr.Zero;
+        try {
+            module = LoadLibrary("nvcpl.dll");
+            if (module == IntPtr.Zero) throw new InvalidOperationException("NVIDIA Control Panel API library nvcpl.dll is unavailable.");
+            IntPtr entry = GetProcAddress(module, "dtcfgex");
+            if (entry == IntPtr.Zero) throw new InvalidOperationException("This NVIDIA driver does not export the legacy dtcfgex Control Panel API.");
+            DtcfgEx dtcfg = (DtcfgEx)Marshal.GetDelegateForFunctionPointer(entry, typeof(DtcfgEx));
+
+            // NVIDIA's legacy dtcfg API uses Windows display index 0 for the current primary display.
+            // Read all existing values first: if this legacy driver cannot report them, don't risk
+            // changing values that cannot be restored. The getter spellings follow NVIDIA's API manual.
+            double oldBrightness, oldContrast, oldGamma;
+            string brightness, contrast, gamma;
+            bool brightnessReadable = TryReadDtcfgValue(dtcfg, "get_normalize_brightnessvalue 0 all", out oldBrightness, out brightness);
+            bool contrastReadable = TryReadDtcfgValue(dtcfg, "get_normalize_contrastvalue 0 all", out oldContrast, out contrast);
+            bool gammaReadable = TryReadDtcfgValue(dtcfg, "getgammavalue 0 all", out oldGamma, out gamma);
+            if (!brightnessReadable || !contrastReadable || !gammaReadable)
+                throw new InvalidOperationException("Legacy NVIDIA dtcfgex could not read the current slider values (brightness=" + brightness + ", contrast=" + contrast + ", gamma=" + gamma + "); no slider changes were attempted.");
+
+            string setDetail;
+            bool setOk = TryDtcfgSet(dtcfg, "set_normalize_brightness 0 all 0.5", out setDetail)
+                && TryDtcfgSet(dtcfg, "set_normalize_contrast 0 all 0.5", out setDetail)
+                && TryDtcfgSet(dtcfg, "setgamma 0 all 1.0", out setDetail);
+            if (!setOk) {
+                string ignored;
+                TryDtcfgSet(dtcfg, "set_normalize_brightness 0 all " + oldBrightness.ToString("0.###", CultureInfo.InvariantCulture), out ignored);
+                TryDtcfgSet(dtcfg, "set_normalize_contrast 0 all " + oldContrast.ToString("0.###", CultureInfo.InvariantCulture), out ignored);
+                TryDtcfgSet(dtcfg, "setgamma 0 all " + oldGamma.ToString("0.###", CultureInfo.InvariantCulture), out ignored);
+                throw new InvalidOperationException("Legacy NVIDIA dtcfgex rejected a neutral slider command (" + setDetail + "); previous values were restored where supported.");
+            }
+
+            double actualBrightness, actualContrast, actualGamma;
+            bool brightnessOk = TryReadDtcfgValue(dtcfg, "get_normalize_brightnessvalue 0 all", out actualBrightness, out brightness) && Math.Abs(actualBrightness - 0.5) <= 0.01;
+            bool contrastOk = TryReadDtcfgValue(dtcfg, "get_normalize_contrastvalue 0 all", out actualContrast, out contrast) && Math.Abs(actualContrast - 0.5) <= 0.01;
+            bool gammaOk = TryReadDtcfgValue(dtcfg, "getgammavalue 0 all", out actualGamma, out gamma) && Math.Abs(actualGamma - 1.0) <= 0.01;
+            if (!brightnessOk || !contrastOk || !gammaOk) {
+                string ignored;
+                TryDtcfgSet(dtcfg, "set_normalize_brightness 0 all " + oldBrightness.ToString("0.###", CultureInfo.InvariantCulture), out ignored);
+                TryDtcfgSet(dtcfg, "set_normalize_contrast 0 all " + oldContrast.ToString("0.###", CultureInfo.InvariantCulture), out ignored);
+                TryDtcfgSet(dtcfg, "setgamma 0 all " + oldGamma.ToString("0.###", CultureInfo.InvariantCulture), out ignored);
+                throw new InvalidOperationException("NVIDIA Control Panel read-back did not match brightness 50%, contrast 50%, gamma 1.00 (read: brightness=" + brightness + ", contrast=" + contrast + ", gamma=" + gamma + "); previous values were restored where supported.");
+            }
+            report = "NVIDIA Control Panel API set and verified brightness 50%, contrast 50%, and gamma 1.00 on the primary display.";
+            return true;
+        } catch (Exception ex) {
+            report = ex.Message;
+            return false;
+        } finally {
+            if (module != IntPtr.Zero) FreeLibrary(module);
+        }
+    }
+
+    public static bool TrySetDisplay1NeutralColorSettings(out string report) {
+        string nvidiaReport;
+        if (TrySetNvidiaControlPanelNeutralValues(out nvidiaReport)) {
+            report = nvidiaReport;
+            return true;
+        }
+        IntPtr hdc = IntPtr.Zero;
+        try {
+            hdc = CreateDC("DISPLAY", "\\\\.\\DISPLAY1", null, IntPtr.Zero);
+            if (hdc == IntPtr.Zero)
+                throw new InvalidOperationException("Could not open DISPLAY1 (Win32 error " + Marshal.GetLastWin32Error() + ").");
+            ushort[] ramp = new ushort[768];
+            for (int i = 0; i < 256; i++) {
+                ushort value = (ushort)(i * 257);
+                ramp[i] = value;
+                ramp[256 + i] = value;
+                ramp[512 + i] = value;
+            }
+            if (!SetDeviceGammaRamp(hdc, ramp))
+                throw new InvalidOperationException("The display driver rejected the neutral gamma ramp (Win32 error " + Marshal.GetLastWin32Error() + ").");
+            ushort[] verify = new ushort[768];
+            if (!GetDeviceGammaRamp(hdc, verify))
+                throw new InvalidOperationException("The display driver accepted the gamma ramp but read-back failed (Win32 error " + Marshal.GetLastWin32Error() + ").");
+            for (int i = 0; i < ramp.Length; i++) {
+                if (verify[i] != ramp[i]) {
+                    throw new InvalidOperationException("Gamma-ramp read-back did not match the neutral desktop color ramp.");
+                }
+            }
+            report = "NVIDIA Control Panel API unavailable or did not verify (" + nvidiaReport + "). DISPLAY1 linear Windows gamma ramp set and read back successfully as the neutral equivalent of brightness 50%, contrast 50%, and gamma 1.00; Control Panel slider values are not verified.";
+            return true;
+        } catch (Exception ex) {
+            report = ex.Message;
+            return false;
+        } finally {
+            if (hdc != IntPtr.Zero) DeleteDC(hdc);
+        }
+    }
+}
+"@
+        Write-Log "Windows display color helper loaded."
+    }
+} catch {
+    Write-Log "Windows display color helper could not compile/load: $($_.Exception.Message)" "ERROR"
 }
 
 try {
@@ -2987,6 +3141,54 @@ public static class CafePhysxNvApi {
     }
 }
 
+function Apply-NvidiaDesktopColorSettings {
+    $runName=if($script:StepScope){$script:StepScope.Run}elseif($script:ActiveRunName){$script:ActiveRunName}else{'Manual desktop color'}
+    if ("FabDisplayColorNative" -as [type]) {
+        try {
+            $colorReport = ""
+            $colorOk = [FabDisplayColorNative]::TrySetDisplay1NeutralColorSettings([ref]$colorReport)
+            if ($colorOk) {
+                foreach($colorSetting in @(
+                    @{Name='Desktop brightness';Requested='50% (neutral equivalent)'},
+                    @{Name='Desktop contrast';Requested='50% (neutral equivalent)'},
+                    @{Name='Desktop gamma';Requested='1.00 (neutral equivalent)'}
+                )){
+                    Set-RunOutcome -Run $runName -Setting $colorSetting.Name -Requested $colorSetting.Requested -Target 'NVIDIA primary display / Windows gamma-ramp fallback' -Status APPLIED -Actual 'Neutral value read-back verified' -Detail $colorReport
+                }
+                Write-Log $colorReport
+            } else {
+                foreach($colorSetting in @(
+                    @{Name='Desktop brightness';Requested='50% (neutral equivalent)'},
+                    @{Name='Desktop contrast';Requested='50% (neutral equivalent)'},
+                    @{Name='Desktop gamma';Requested='1.00 (neutral equivalent)'}
+                )){
+                    Set-RunOutcome -Run $runName -Setting $colorSetting.Name -Requested $colorSetting.Requested -Target 'NVIDIA primary display / Windows gamma-ramp fallback' -Status FAILED -Detail $colorReport
+                }
+                Write-Log ("Neutral desktop color ramp was not applied: "+$colorReport) "WARN"
+            }
+        } catch {
+            foreach($colorSetting in @(
+                @{Name='Desktop brightness';Requested='50% (neutral equivalent)'},
+                @{Name='Desktop contrast';Requested='50% (neutral equivalent)'},
+                @{Name='Desktop gamma';Requested='1.00 (neutral equivalent)'}
+            )){
+                Set-RunOutcome -Run $runName -Setting $colorSetting.Name -Requested $colorSetting.Requested -Target 'NVIDIA primary display / Windows gamma-ramp fallback' -Status FAILED -Detail $_.Exception.Message
+            }
+            Write-Log "Neutral desktop color ramp apply was not verified: $($_.Exception.Message)" "WARN"
+        }
+    } else {
+        foreach($colorSetting in @(
+            @{Name='Desktop brightness';Requested='50% (neutral equivalent)'},
+            @{Name='Desktop contrast';Requested='50% (neutral equivalent)'},
+            @{Name='Desktop gamma';Requested='1.00 (neutral equivalent)'}
+        )){
+            Set-RunOutcome -Run $runName -Setting $colorSetting.Name -Requested $colorSetting.Requested -Target 'NVIDIA primary display / Windows gamma-ramp fallback' -Status SKIPPED -Detail 'Windows display color helper is unavailable.'
+        }
+        Write-Log "Neutral desktop color ramp skipped because the Windows display color helper is unavailable." "WARN"
+    }
+
+}
+
 function Apply-NvidiaGamingSettings {
     param(
         [ValidateRange(640,7680)][int]$Width = 1920,
@@ -2998,7 +3200,7 @@ function Apply-NvidiaGamingSettings {
     )
     $runName=if($script:StepScope){$script:StepScope.Run}elseif($script:ActiveRunName){$script:ActiveRunName}else{'Manual NVIDIA'}
     $hueDescription=if($Hue -lt 0){'driver default'}else{"${Hue} degrees"}
-    Write-Log "NVIDIA gaming-settings apply started (profile resolution: ${Width}x${Height}; highest advertised refresh; configured refresh ${RefreshHz}Hz; vibrance ${Vibrance}%; hue $hueDescription; brightness unchanged, default is 50%)."
+    Write-Log "NVIDIA gaming-settings apply started (profile resolution: ${Width}x${Height}; highest advertised refresh; configured refresh ${RefreshHz}Hz; vibrance ${Vibrance}%; hue $hueDescription; applying neutral desktop color settings)."
     $compat=$null
     try{$compat=Write-NvidiaCompatibilityScan -Width $Width -Height $Height -RefreshHz $RefreshHz}
     catch{Write-Log ("NVIDIA preflight unavailable: "+$_.Exception.Message) "WARN"}
@@ -3034,6 +3236,7 @@ function Apply-NvidiaGamingSettings {
     }else{
         Set-RunOutcome -Run $runName -Setting 'Windows display mode' -Requested "${Width}x${Height} @ highest advertised Hz" -Target 'DISPLAY1' -Status SKIPPED -Detail 'Display-mode helper is unavailable.'
     }
+
 
     $gSyncFeatureVerified=$false
     if($null -eq $compat -or -not $compat.NVAPI -or -not ("FabNvApi" -as [type])){
@@ -3879,7 +4082,7 @@ if($env:CAFE_WEB_ACTION -ceq 'detect-pc'){
         exit 1
     }
 }
-if($env:CAFE_WEB_ACTION -and $env:CAFE_WEB_ACTION -notin @('play-exec','apply-profile','apply-graphics')){exit 1}
+if($env:CAFE_WEB_ACTION -and $env:CAFE_WEB_ACTION -notin @('play-exec','apply-profile','apply-graphics','do-all')){exit 1}
 
 function Show-PCDiagnostics {
     Write-Log 'PC detection started.'
@@ -6411,7 +6614,10 @@ function Get-CafeMirrorGraphicsHistoryJson {
     if($actual -cne $expectedHash.ToLowerInvariant()){throw 'Mirror graphics history hash mismatch.'}
     $json=(New-Object Text.UTF8Encoding($false,$true)).GetString($bytes)
     $parsed=ConvertFrom-Json -InputObject $json -ErrorAction Stop
-    if(@($parsed.revisions).Count -lt 1 -or [int]$parsed.revisions[0].revision -ne [int]$entry.revision){
+    $graphicsRevision=0
+    if(-not [int]::TryParse([string]$entry.graphicsRevision,[ref]$graphicsRevision) -or
+       $graphicsRevision -lt 1 -or $graphicsRevision -gt [int]$entry.revision -or
+       @($parsed.revisions).Count -lt 1 -or [int]$parsed.revisions[0].revision -ne $graphicsRevision){
         throw 'Mirror graphics history revision is inconsistent with the manifest.'
     }
     return $json
@@ -8324,7 +8530,7 @@ function Confirm-CafeBackendRevisionRollback {
         $approvedRevision=[int]$script:BackendRevisionRollbackApprovals[$ProfileName]
     }
     if($approvedRevision -gt 0 -and $revision -ge $approvedRevision){return $true}
-    if($env:CAFE_WEB_ACTION -ceq 'play-exec' -and $env:CAFE_WEB_REQUEST_ID -match '^[A-Za-z0-9_-]{43}$'){
+    if($env:CAFE_WEB_ACTION -in @('play-exec','do-all') -and $env:CAFE_WEB_REQUEST_ID -match '^[A-Za-z0-9_-]{43}$'){
         Write-Log ($ProfileName+' web action blocked because backend revision rollback requires review in the Windows dashboard.') 'WARN'
         return $false
     }
@@ -10188,7 +10394,7 @@ function Show-ProfileEditor {
     $vibrance=New-EditorTabNumber -Grid $displayGrid -Title 'NVIDIA Digital Vibrance (%)' -Column 1 -Row 1 -Min 0 -Max 100 -Value ([int]$p.Vibrance)
     $hue=New-EditorTabNumber -Grid $displayGrid -Title 'NVIDIA Hue (degrees)' -Column 0 -Row 2 -Min 0 -Max 359 -Value ([int]$p.Hue)
     $brightnessHint=New-Object System.Windows.Forms.Label
-    $brightnessHint.Text='Brightness is not changed by the profile; NVIDIA Control Panel default is 50%.'
+    $brightnessHint.Text='Apply XProfile tries NVIDIA Control Panel brightness 50%, contrast 50%, gamma 1.00 with read-back; if unsupported, it applies the neutral Windows gamma ramp, which may not update NVIDIA slider values.'
     $brightnessHint.ForeColor=$MUTED
     Add-EditorTabWide -Grid $displayGrid -Control $brightnessHint -Row 3
     $nv=New-Object System.Windows.Forms.CheckBox
@@ -11494,6 +11700,7 @@ function Invoke-GamingProfile {
             Apply-ProfileMouse -ProfileName $ProfileName -PointerSpeed ([int]$profile.PointerSpeed) -DisableAcceleration ([bool]$profile.DisableAcceleration) -SkipPointerOptions -WebAction:$WebAction
         } }
     )
+    $steps += @{ Name = 'Desktop color settings'; Action = { Apply-NvidiaDesktopColorSettings } }
     if ($profile.ApplyNvidia) {
         $steps += @{ Name = 'NVIDIA settings'; Action = { Apply-NvidiaGamingSettings -Width ([int]$profile.Width) -Height ([int]$profile.Height) -RefreshHz ([int]$profile.RefreshHz) -Vibrance ([int]$profile.Vibrance) -Hue ([int]$profile.Hue) -ScalingMode ([int]$profile.ScalingMode) } }
     }
@@ -11683,6 +11890,18 @@ function Start-CafePlayExecInSteam {
     return $launchArgs
 }
 
+function Wait-CafeWebCS2Start {
+    param([ValidateRange(1,110)][int]$TimeoutSeconds=60,[ValidateRange(50,5000)][int]$PollMilliseconds=500)
+    $deadline=[DateTime]::UtcNow.AddSeconds($TimeoutSeconds)
+    do{
+        $process=Get-Process -Name 'cs2' -ErrorAction SilentlyContinue | Select-Object -First 1
+        if($process){return $process}
+        if([DateTime]::UtcNow -ge $deadline){break}
+        Start-Sleep -Milliseconds $PollMilliseconds
+    }while([DateTime]::UtcNow -lt $deadline)
+    return $null
+}
+
 function Start-CS2WithProfileCfg {
     param([Parameter(Mandatory=$true)][string]$ProfileName)
     if (-not $script:GamingProfiles.Contains($ProfileName)) { throw "Unknown CS2 profile: $ProfileName" }
@@ -11783,12 +12002,14 @@ function Get-CafeWebPendingReason {
 }
 
 function Get-CafeWebActionSnapshot {
-    param([Parameter(Mandatory=$true)][string]$ProfileName,[switch]$NoCache)
+    param([Parameter(Mandatory=$true)][string]$ProfileName,[int]$Revision=0,[switch]$NoCache)
     if(-not $script:GamingProfiles.Contains($ProfileName)){throw 'Unknown CafeLauncher profile.'}
-    $latest=Get-CafeHttpBytes -Uri ($script:BackendBaseUrl+'/v1/profiles/'+[Uri]::EscapeDataString($ProfileName)) -MaxBytes 2097152
-    $revision=0
-    if(-not [int]::TryParse([string]$latest.Headers['X-Profile-Revision'],[ref]$revision) -or $revision -lt 1){throw 'The primary backend did not provide a valid current profile revision.'}
-    $snapshot=Get-CafeBackendProfileHistoryRevision -ProfileName $ProfileName -Revision $revision
+    $revisionToRead=$Revision
+    if($revisionToRead -lt 1){
+        $latest=Get-CafeHttpBytes -Uri ($script:BackendBaseUrl+'/v1/profiles/'+[Uri]::EscapeDataString($ProfileName)) -MaxBytes 2097152
+        if(-not [int]::TryParse([string]$latest.Headers['X-Profile-Revision'],[ref]$revisionToRead) -or $revisionToRead -lt 1){throw 'The primary backend did not provide a valid current profile revision.'}
+    }
+    $snapshot=Get-CafeBackendProfileHistoryRevision -ProfileName $ProfileName -Revision $revisionToRead
     if([string]$snapshot.Source -cne 'Backend'){throw 'The web action requires a verified primary-backend snapshot.'}
     if($script:BackendRevisions.ContainsKey($ProfileName) -and [int]$snapshot.Revision -lt [int]$script:BackendRevisions[$ProfileName]){
         throw 'The backend profile revision is older than this PC has verified. Review the restore in the Windows dashboard before applying it.'
@@ -11813,7 +12034,7 @@ function Set-CafeWebActionSnapshot {
 }
 
 function Reset-CafeWebPendingEditsAfterRunnerUpdate {
-    param([Parameter(Mandatory=$true)][string]$ProfileName)
+    param([Parameter(Mandatory=$true)][string]$ProfileName,[int]$PinnedRevision=0)
     if($env:CAFE_WEB_RUNNER_UPDATED -cne '1'){return $null}
     $pendingProfiles=New-Object 'System.Collections.Generic.List[string]'
     foreach($name in @($script:GamingProfiles.Keys)){
@@ -11824,7 +12045,10 @@ function Reset-CafeWebPendingEditsAfterRunnerUpdate {
     # validated as one revision for every pending profile. If any read fails,
     # keep the local draft and stop the action.
     $snapshots=@{}
-    foreach($name in $pendingProfiles){$snapshots[$name]=Get-CafeWebActionSnapshot -ProfileName $name -NoCache}
+    foreach($name in $pendingProfiles){
+        $revision=if($name -ceq $ProfileName){$PinnedRevision}else{0}
+        $snapshots[$name]=Get-CafeWebActionSnapshot -ProfileName $name -Revision $revision -NoCache
+    }
     foreach($name in $pendingProfiles){Set-CafeWebActionSnapshot -ProfileName $name -Snapshot $snapshots[$name] -NoSave}
     foreach($name in $pendingProfiles){
         $script:PendingSync[$name]=$false
@@ -11855,23 +12079,24 @@ function Invoke-CafeWebApplyProfile {
     $run=$ProfileName
     try{
         Start-CafeWebProgressStage -Name 'Check profile state and refresh verified snapshot' -Detail 'Checking pending edits and reading the selected profile from the backend.'
-        $snapshot=Reset-CafeWebPendingEditsAfterRunnerUpdate -ProfileName $ProfileName
+        $pinnedRevision=0
+        if(-not [int]::TryParse([string]$env:CAFE_WEB_PROFILE_REVISION,[ref]$pinnedRevision) -or $pinnedRevision -lt 1){throw 'The runner did not provide a valid backend-pinned profile revision.'}
+        $snapshot=Reset-CafeWebPendingEditsAfterRunnerUpdate -ProfileName $ProfileName -PinnedRevision $pinnedRevision
         $pending=Get-CafeWebPendingReason -ProfileName $ProfileName
         if($pending){Complete-CafeWebProgressStage -Name 'Check profile state and refresh verified snapshot' -Status 'SKIPPED' -Detail $pending;return (New-CafeWebProfileActionEnvelope -State 'SKIPPED' -Summary $pending -Steps @([ordered]@{name='Profile state';status='SKIPPED';detail=$pending}))}
-        if(-not $snapshot){$snapshot=Get-CafeWebActionSnapshot -ProfileName $ProfileName}
+        if(-not $snapshot){$snapshot=Get-CafeWebActionSnapshot -ProfileName $ProfileName -Revision $pinnedRevision}
         Complete-CafeWebProgressStage -Name 'Check profile state and refresh verified snapshot' -Status 'SUCCESS' -Detail 'The profile, graphics, and CFG snapshot is ready.'
-        Start-CafeWebProgressStage -Name 'Verify Steam and CS2 target' -Detail 'Checking the active Steam session and unique CS2 config folder.'
+        Start-CafeWebProgressStage -Name 'Verify Steam and CS2 target' -Detail 'Checking the Steam installation and unique CS2 config folder. Steam sign-in is optional.'
         $inventory=Get-PCDiagnostics -AsObject
         $steamUser=Get-CafeWebActiveSteamUserId
         $steamPath=[string]$inventory.Steam.Executable
         $cfgPath=[string]$inventory.CS2.ConfigPath
-        if(-not $inventory.Steam.ActiveSessionPresent -or $steamUser -le 0 -or -not $steamPath -or
-           $inventory.CS2.Status -cne 'DETECTED' -or -not $cfgPath){
-            $detail='Sign in to Steam and ensure one CS2 install is detected before applying this profile. No profile settings were changed.'
+        if(-not $steamPath -or $inventory.CS2.Status -cne 'DETECTED' -or -not $cfgPath){
+            $detail='Steam or a unique CS2 installation/config folder could not be detected. Ensure Steam and CS2 are installed, then retry. Steam sign-in is not required. No profile settings were changed.'
             Complete-CafeWebProgressStage -Name 'Verify Steam and CS2 target' -Status 'SKIPPED' -Detail $detail
             return (New-CafeWebProfileActionEnvelope -State 'SKIPPED' -Summary $detail -Steps @([ordered]@{name='Steam/CS2 preflight';status='SKIPPED';detail=$detail}))
         }
-        Complete-CafeWebProgressStage -Name 'Verify Steam and CS2 target' -Status 'SUCCESS' -Detail 'The active Steam session and CS2 config target were verified.'
+        Complete-CafeWebProgressStage -Name 'Verify Steam and CS2 target' -Status 'SUCCESS' -Detail 'The Steam installation and unique CS2 config target were verified; Steam sign-in is not required.'
         Invoke-GamingProfile -ProfileName $ProfileName -WebAction -WebSnapshot $snapshot -WebSteamUserId $steamUser -WebCfgDirectory $cfgPath -WebSteamPath $steamPath
         $items=@($script:StepResults|Where-Object{$_.Run -eq $run})
         $steps=@($items|Select-Object -First 24|ForEach-Object{[ordered]@{name=[string]$_.Step;status=[string]$_.Status;detail=[string]$_.Detail}})
@@ -11898,7 +12123,7 @@ function Invoke-CafeWebApplyProfile {
 
 function Get-CafeVerifiedGraphicsModulePath {
     param()
-    $expected='2c1839f936ec408ac7cd83246cf5511a472cddd6'
+    $expected='4119dd3ef19f5964925a7085c4f819ffc105251d'
     $cache=Join-Path $env:LOCALAPPDATA 'CafeLauncher\graphics-module.ps1'
     $parent=Split-Path -Parent $cache
     if(-not (Test-Path -LiteralPath $parent)){[void](New-Item -Path $parent -ItemType Directory -Force)}
@@ -11946,10 +12171,12 @@ function Invoke-CafeWebApplyGraphics {
     $mayHaveChanged=$false
     try{
         Start-CafeWebProgressStage -Name 'Check graphics profile state and refresh snapshot' -Detail 'Checking pending edits and reading the selected graphics preset from the backend.'
-        $snapshot=Reset-CafeWebPendingEditsAfterRunnerUpdate -ProfileName $ProfileName
+        $pinnedRevision=0
+        if(-not [int]::TryParse([string]$env:CAFE_WEB_PROFILE_REVISION,[ref]$pinnedRevision) -or $pinnedRevision -lt 1){throw 'The runner did not provide a valid backend-pinned profile revision.'}
+        $snapshot=Reset-CafeWebPendingEditsAfterRunnerUpdate -ProfileName $ProfileName -PinnedRevision $pinnedRevision
         $pending=Get-CafeWebPendingReason -ProfileName $ProfileName
         if($pending){Complete-CafeWebProgressStage -Name 'Check graphics profile state and refresh snapshot' -Status 'SKIPPED' -Detail $pending;return (New-CafeWebProfileActionEnvelope -State 'SKIPPED' -Summary $pending -Steps @([ordered]@{name='Profile state';status='SKIPPED';detail=$pending}))}
-        if(-not $snapshot){$snapshot=Get-CafeWebActionSnapshot -ProfileName $ProfileName}
+        if(-not $snapshot){$snapshot=Get-CafeWebActionSnapshot -ProfileName $ProfileName -Revision $pinnedRevision}
         Complete-CafeWebProgressStage -Name 'Check graphics profile state and refresh snapshot' -Status 'SUCCESS' -Detail 'The selected graphics preset was read from a verified snapshot.'
         Start-CafeWebProgressStage -Name 'Load and verify graphics helper' -Detail 'Checking the cached helper or downloading the pinned helper if needed.'
         $cache=Get-CafeVerifiedGraphicsModulePath
@@ -11973,7 +12200,7 @@ function Invoke-CafeWebApplyGraphics {
 function Test-CafeWebPinnedActionTarget {
     param([long]$SteamUserId,[string]$SteamPath,[string]$CfgDirectory)
     $activeUser=Get-CafeWebActiveSteamUserId
-    if($activeUser -le 0 -or $activeUser -ne $SteamUserId){return $false}
+    if($activeUser -ne $SteamUserId){return $false}
     if([string]::IsNullOrWhiteSpace($SteamPath) -or -not (Test-Path -LiteralPath $SteamPath -PathType Leaf)){return $false}
     if([string]::IsNullOrWhiteSpace($CfgDirectory) -or $CfgDirectory -notmatch '(?i)\\game\\csgo\\cfg$' -or
        -not (Test-Path -LiteralPath $CfgDirectory -PathType Container)){return $false}
@@ -11989,6 +12216,144 @@ function Get-CafeWebActiveSteamUserId {
         }
     }catch{}
     return $activeUser
+}
+
+function Get-CafeFaceitAcLoginStatus {
+    try{
+        Add-Type -AssemblyName System.Drawing -ErrorAction Stop
+        Add-Type -AssemblyName System.Runtime.WindowsRuntime -ErrorAction Stop
+        Add-Type -AssemblyName UIAutomationClient -ErrorAction Stop
+        if(-not ('CafeLauncherFaceitWindowCapture' -as [type])){
+            $drawingAssembly=[System.Drawing.Bitmap].Assembly.Location
+            Add-Type -TypeDefinition @'
+using System;
+using System.Drawing;
+using System.Drawing.Imaging;
+using System.IO;
+using System.Runtime.InteropServices;
+using System.Text;
+public static class CafeLauncherFaceitWindowCapture {
+    [DllImport("user32.dll")] private static extern IntPtr GetForegroundWindow();
+    [DllImport("user32.dll")] private static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint processId);
+    public static int ForegroundProcessId() {
+        uint processId; GetWindowThreadProcessId(GetForegroundWindow(),out processId); return (int)processId;
+    }
+    public static byte[] CaptureScreenPng(int x,int y,int width,int height) {
+        if(width<160 || height<100 || width>2000 || height>1200) throw new InvalidOperationException("FACEIT Anti-Cheat window is minimized or outside the screen.");
+        using(Bitmap bitmap=new Bitmap(width,height)) using(Graphics graphics=Graphics.FromImage(bitmap)) {
+            graphics.CopyFromScreen(x,y,0,0,new Size(width,height),CopyPixelOperation.SourceCopy);
+            using(MemoryStream stream=new MemoryStream()) { bitmap.Save(stream,ImageFormat.Png); return stream.ToArray(); }
+        }
+    }
+}
+'@ -ReferencedAssemblies $drawingAssembly -ErrorAction Stop
+        }
+        function Wait-CafeWinRtOperation($Operation,[Type]$ResultType){
+            $method=[System.WindowsRuntimeSystemExtensions].GetMethods()|Where-Object{$_.Name -eq 'AsTask' -and $_.IsGenericMethod -and $_.GetParameters().Count -eq 1}|Select-Object -First 1
+            if(-not $method){throw 'Windows OCR async support is unavailable.'}
+            $task=$method.MakeGenericMethod($ResultType).Invoke($null,@($Operation))
+            return $task.GetAwaiter().GetResult()
+        }
+        $faceitProcess=Get-Process -Name 'faceitclient' -ErrorAction SilentlyContinue|Select-Object -First 1
+        if(-not $faceitProcess){return [pscustomobject]@{State='UNKNOWN';Reason='NO_WINDOW';Detail='Open the FACEIT Anti-Cheat window so CafeLauncher can read its login state.'}}
+        $condition=New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::NameProperty,'FACEIT Anti-cheat')
+        $windowElements=[System.Windows.Automation.AutomationElement]::RootElement.FindAll([System.Windows.Automation.TreeScope]::Children,$condition)
+        $faceitElement=@($windowElements|Where-Object{$_.Current.ProcessId -eq $faceitProcess.Id}|Select-Object -First 1)
+        if(-not $faceitElement.Count){return [pscustomobject]@{State='UNKNOWN';Reason='NO_WINDOW';Detail='Open the FACEIT Anti-Cheat window so CafeLauncher can read its login state.'}}
+        $childElements=$faceitElement[0].FindAll([System.Windows.Automation.TreeScope]::Descendants,[System.Windows.Automation.Condition]::TrueCondition)
+        $uiNames=@($childElements|ForEach-Object{[string]$_.Current.Name}|Where-Object{$_})
+        $normalizedUi=[regex]::Replace((($faceitElement[0].Current.Name+' '+($uiNames -join ' ')).ToUpperInvariant()),'[^A-Z0-9]+',' ').Trim()
+        if($normalizedUi -match '\bLOGIN WITH FACEIT\b'){
+            return [pscustomobject]@{State='LOGGED_OUT';Reason='LOGIN_BUTTON';Detail='FACEIT Anti-Cheat is signed out. Sign in there; CafeLauncher is waiting for the account and Connected status.'}
+        }
+        if($normalizedUi -match '\bLOGOUT\b' -and $normalizedUi -match '\bCONNECTED\b' -and $normalizedUi -match '\bWAITING FOR GAME TO LAUNCH\b'){
+            return [pscustomobject]@{State='LOGGED_IN';Reason='ACCOUNT_AND_CONNECTED';Detail='FACEIT Anti-Cheat shows a signed-in account and Connected status.'}
+        }
+        if([CafeLauncherFaceitWindowCapture]::ForegroundProcessId() -ne $faceitProcess.Id){
+            return [pscustomobject]@{State='UNKNOWN';Reason='NEED_FOREGROUND';Detail='Bring the FACEIT Anti-Cheat window to the front so CafeLauncher can verify Connected.'}
+        }
+        $faceitBounds=$faceitElement[0].Current.BoundingRectangle
+        $screenX=[int][Math]::Floor($faceitBounds.Left);$screenY=[int][Math]::Floor($faceitBounds.Top)
+        $screenWidth=[int][Math]::Ceiling($faceitBounds.Width);$screenHeight=[int][Math]::Ceiling($faceitBounds.Height)
+        $pngBytes=[CafeLauncherFaceitWindowCapture]::CaptureScreenPng($screenX,$screenY,$screenWidth,$screenHeight)
+        $streamType=[Windows.Storage.Streams.InMemoryRandomAccessStream,Windows.Storage,ContentType=WindowsRuntime]
+        $writerType=[Windows.Storage.Streams.DataWriter,Windows.Storage,ContentType=WindowsRuntime]
+        $stream=$null;$writer=$null;$bitmap=$null
+        try{
+            $stream=$streamType::new()
+            $writer=$writerType::new($stream)
+            $writer.WriteBytes($pngBytes)
+            $null=Wait-CafeWinRtOperation ($writer.StoreAsync()) ([uint32])
+            $null=Wait-CafeWinRtOperation ($writer.FlushAsync()) ([bool])
+            $writer.DetachStream()|Out-Null
+            $stream.Seek(0)
+            $decoderType=[Windows.Graphics.Imaging.BitmapDecoder,Windows.Graphics.Imaging,ContentType=WindowsRuntime]
+            $decoder=Wait-CafeWinRtOperation ($decoderType::CreateAsync($stream)) $decoderType
+            $bitmapType=[Windows.Graphics.Imaging.SoftwareBitmap,Windows.Graphics.Imaging,ContentType=WindowsRuntime]
+            $bitmap=Wait-CafeWinRtOperation ($decoder.GetSoftwareBitmapAsync()) $bitmapType
+            $engineType=[Windows.Media.Ocr.OcrEngine,Windows.Foundation,ContentType=WindowsRuntime]
+            $engine=$engineType::TryCreateFromUserProfileLanguages()
+            if(-not $engine){return [pscustomobject]@{State='UNKNOWN';Reason='OCR_UNAVAILABLE';Detail='Windows OCR is unavailable for the installed language settings.'}}
+            $resultType=[Windows.Media.Ocr.OcrResult,Windows.Foundation,ContentType=WindowsRuntime]
+            $ocr=Wait-CafeWinRtOperation ($engine.RecognizeAsync($bitmap)) $resultType
+            $normalized=[regex]::Replace(([string]$ocr.Text).ToUpperInvariant(),'[^A-Z0-9]+',' ').Trim()
+            if($normalized -match '\bLOGIN WITH FACEIT\b'){
+                return [pscustomobject]@{State='LOGGED_OUT';Reason='LOGIN_BUTTON';Detail='FACEIT Anti-Cheat is signed out. Sign in there; CafeLauncher is waiting for the account and Connected status.'}
+            }
+            if($normalized -match '\bLOGOUT\b' -and $normalized -match '\bCONNECTED\b' -and $normalized -match '\bWAITING FOR GAME TO LAUNCH\b'){
+                return [pscustomobject]@{State='LOGGED_IN';Reason='ACCOUNT_AND_CONNECTED';Detail='FACEIT Anti-Cheat shows a signed-in account and Connected status.'}
+            }
+            $reason='STATUS_UNRECOGNIZED; login='+[bool]($normalized -match '\bLOGIN WITH FACEIT\b')+' logout='+[bool]($normalized -match '\bLOGOUT\b')+' connected='+[bool]($normalized -match '\bCONNECTED\b')+' waiting='+[bool]($normalized -match '\bWAITING FOR GAME TO LAUNCH\b')
+            return [pscustomobject]@{State='UNKNOWN';Reason=$reason;Detail='CafeLauncher could not verify the FACEIT account and Connected status. Keep the FACEIT Anti-Cheat window open in English.'}
+        }finally{
+            if($bitmap){try{$bitmap.Dispose()}catch{}}
+            if($writer){try{$writer.Dispose()}catch{}}
+            if($stream){try{$stream.Dispose()}catch{}}
+        }
+    }catch{
+        $reason=[regex]::Replace([string]$_.Exception.Message,'[\r\n\t]+',' ')
+        if($reason.Length -gt 240){$reason=$reason.Substring(0,240)}
+        return [pscustomobject]@{State='UNKNOWN';Reason=('READ_ERROR_'+$reason);Detail='CafeLauncher could not read the FACEIT Anti-Cheat window. Keep it open and visible, then retry.'}
+    }
+}
+
+function Open-CafeFaceitAcClient {
+    $faceitPath=Find-App -Paths @(
+        "$env:ProgramFiles\FACEIT AC\faceitclient.exe",
+        "${env:ProgramFiles(x86)}\FACEIT AC\faceitclient.exe"
+    )
+    if(-not $faceitPath){return $false}
+    Launch-App -Name 'FACEIT Anti-Cheat' -Paths @($faceitPath)
+    return $true
+}
+
+function Wait-CafeFaceitAcLogin {
+    param([int]$TimeoutSeconds=600)
+    Start-CafeWebProgressStage -Name 'Wait for FACEIT Anti-Cheat login' -Detail 'Waiting for the FACEIT AC window to show a signed-in account and Connected status. Sign in manually if needed.'
+    $deadline=[DateTime]::UtcNow.AddSeconds([Math]::Max(1,$TimeoutSeconds))
+    $lastState=''
+    $lastDetail=''
+    $faceitActivationAttempted=$false
+    while([DateTime]::UtcNow -lt $deadline){
+        $status=Get-CafeFaceitAcLoginStatus
+        if($status.State -ceq 'LOGGED_IN'){
+            Complete-CafeWebProgressStage -Name 'Wait for FACEIT Anti-Cheat login' -Status 'SUCCESS' -Detail 'The FACEIT Anti-Cheat window shows a signed-in account and Connected status.'
+            return $true
+        }
+        if(-not $faceitActivationAttempted -and
+           ($status.State -ceq 'LOGGED_OUT' -or ($status.State -ceq 'UNKNOWN' -and $status.Reason -in @('NO_WINDOW','NEED_FOREGROUND')))){
+            $faceitActivationAttempted=$true
+            $null=Open-CafeFaceitAcClient
+        }
+        if($status.State -cne $lastState -or $status.Detail -cne $lastDetail){
+            Write-CafeWebProgress -Name 'Wait for FACEIT Anti-Cheat login' -Status 'RUNNING' -Detail ([string]$status.Detail)
+            $lastState=[string]$status.State
+            $lastDetail=[string]$status.Detail
+        }
+        Start-Sleep -Seconds 2
+    }
+    Complete-CafeWebProgressStage -Name 'Wait for FACEIT Anti-Cheat login' -Status 'SKIPPED' -Detail 'No profile settings or game files were changed because FACEIT did not show a confirmed signed-in and Connected state within 10 minutes.'
+    return $false
 }
 
 $script:CafeWebProgressSequence=0
@@ -12036,7 +12401,7 @@ function Complete-CafeWebProgressStage {
 }
 
 function Invoke-CafeWebPlayExec {
-    param([Parameter(Mandatory=$true)][string]$ProfileName)
+    param([Parameter(Mandatory=$true)][string]$ProfileName,[ValidateRange(1,110)][int]$Cs2StartTimeoutSeconds=60)
     $steps=New-Object 'System.Collections.Generic.List[object]'
     $cfgName=''
     $cs2Running=$false
@@ -12050,7 +12415,9 @@ function Invoke-CafeWebPlayExec {
         if($cfgName -notmatch '^[A-Za-z0-9_-]+\.cfg$'){throw 'The selected profile CFG name is invalid.'}
 
         Start-CafeWebProgressStage -Name 'Check pending profile changes and Steam/CS2 session' -Detail 'Checking local profile edits, Steam login, and a unique CS2 config target.'
-        $updatedSnapshot=Reset-CafeWebPendingEditsAfterRunnerUpdate -ProfileName $ProfileName
+        $pinnedRevision=0
+        if(-not [int]::TryParse([string]$env:CAFE_WEB_PROFILE_REVISION,[ref]$pinnedRevision) -or $pinnedRevision -lt 1){throw 'The runner did not provide a valid backend-pinned profile revision.'}
+        $updatedSnapshot=Reset-CafeWebPendingEditsAfterRunnerUpdate -ProfileName $ProfileName -PinnedRevision $pinnedRevision
         $queuePath=Get-CafeBackendQueuePath -ProfileName $ProfileName
         if($script:PendingSync[$ProfileName] -or $script:PendingTarget[$ProfileName] -eq 'GitHubLegacy' -or
            (Test-Path -LiteralPath $queuePath -PathType Leaf) -or
@@ -12089,11 +12456,7 @@ function Invoke-CafeWebPlayExec {
             $snapshot=$updatedSnapshot
             $revision=[int]$snapshot.Revision
         }else{
-            $latestResponse=Get-CafeHttpBytes -Uri ($script:BackendBaseUrl+'/v1/profiles/'+[Uri]::EscapeDataString($ProfileName)) -MaxBytes 2097152
-            $revision=0
-            if(-not [int]::TryParse([string]$latestResponse.Headers['X-Profile-Revision'],[ref]$revision) -or $revision -lt 1){
-                throw 'The primary backend did not provide a valid current profile revision.'
-            }
+            $revision=$pinnedRevision
             $snapshot=Get-CafeBackendProfileHistoryRevision -ProfileName $ProfileName -Revision $revision
         }
         if($script:BackendRevisions.ContainsKey($ProfileName) -and [int]$snapshot.Revision -lt [int]$script:BackendRevisions[$ProfileName]){
@@ -12171,9 +12534,16 @@ function Invoke-CafeWebPlayExec {
         $steamLaunchAttempted=$true
         $launchArgs=@(Start-CafePlayExecInSteam -SteamPath $steamPath -CfgName $cfgName)
         $steamLaunchRequested=$true
-        Complete-CafeWebProgressStage -Name 'Start CS2 through Steam' -Status 'SUCCESS' -Detail 'Steam accepted the CS2 launch request.'
-        [void]$steps.Add([ordered]@{name='Steam launch';status='SUCCESS';detail='Steam was asked to start CS2 with the reset baseline followed by the selected profile CFG. Persistent Steam launch options were unchanged.'})
-        return (New-CafeWebPlayExecEnvelope -State 'COMPLETED' -Summary 'The verified profile CFGs were installed and Steam was asked to start CS2.' -Steps $steps.ToArray() -CfgName $cfgName -Cs2AlreadyRunning $false -SteamLaunchRequested $steamLaunchRequested)
+        Write-CafeWebProgress -Name 'Steam launch' -Status 'RUNNING' -Detail 'Steam accepted the request; waiting for the CS2 process to start.'
+        $cs2Process=Wait-CafeWebCS2Start -TimeoutSeconds $Cs2StartTimeoutSeconds
+        if(-not $cs2Process){
+            Complete-CafeWebProgressStage -Name 'Start CS2 through Steam' -Status 'PARTIAL' -Detail ('Steam accepted the request, but CS2 did not appear within '+$Cs2StartTimeoutSeconds+' seconds.')
+            [void]$steps.Add([ordered]@{name='Steam launch';status='PARTIAL';detail=('Steam accepted the launch request, but CafeLauncher did not detect CS2 within '+$Cs2StartTimeoutSeconds+' seconds. The CFG files were installed; check Steam and CS2 before retrying.')})
+            return (New-CafeWebPlayExecEnvelope -State 'INTERRUPTED' -Summary 'The CFG files were installed, but CS2 startup could not be confirmed. Check this PC before retrying.' -Steps $steps.ToArray() -CfgName $cfgName -Cs2AlreadyRunning $false -SteamLaunchRequested $steamLaunchRequested -ExecutionOutcomeKnown $false)
+        }
+        Complete-CafeWebProgressStage -Name 'Start CS2 through Steam' -Status 'SUCCESS' -Detail 'CS2 started after Steam accepted the request. The profile CFG was supplied at startup; individual in-game values are not read back.'
+        [void]$steps.Add([ordered]@{name='Steam launch';status='SUCCESS';detail='CS2 started after Steam accepted the request. CafeLauncher supplied the reset baseline and selected profile CFG at startup; this confirms launch, not each in-game setting. Persistent Steam launch options were unchanged.'})
+        return (New-CafeWebPlayExecEnvelope -State 'COMPLETED' -Summary 'The verified profile CFGs were installed and CS2 started through Steam. Check the in-game values if a setting still looks wrong.' -Steps $steps.ToArray() -CfgName $cfgName -Cs2AlreadyRunning $false -SteamLaunchRequested $steamLaunchRequested)
     }catch{
         $activeProgressStage=Get-Variable -Name CafeWebCurrentProgressStage -Scope Script -ValueOnly -ErrorAction SilentlyContinue
         if($activeProgressStage){Complete-CafeWebProgressStage -Name ([string]$activeProgressStage) -Status $(if($gameCfgWriteStarted -or $steamLaunchAttempted){'PARTIAL'}else{'FAILED'}) -Detail 'This stage stopped before a complete result was confirmed.'}
@@ -12186,9 +12556,79 @@ function Invoke-CafeWebPlayExec {
     }
 }
 
+function Invoke-CafeWebDoAll {
+    param([Parameter(Mandatory=$true)][string]$ProfileName)
+    $steps=New-Object 'System.Collections.Generic.List[object]'
+    $startedActions=0
+    $hadPartial=$false
+    try{
+        Start-CafeWebProgressStage -Name 'Check Steam session' -Detail 'Checking for an active signed-in Steam account before changing profile settings.'
+        if((Get-CafeWebActiveSteamUserId) -le 0){
+            $detail='Sign in to Steam in this Windows session before pressing Do All. No profile settings or CFG files were changed.'
+            Complete-CafeWebProgressStage -Name 'Check Steam session' -Status 'SKIPPED' -Detail $detail
+            [void]$steps.Add([ordered]@{name='Steam session';status='SKIPPED';detail=$detail})
+            return (New-CafeWebProfileActionEnvelope -State 'SKIPPED' -Summary 'Do All did not start because no active signed-in Steam account was found. Sign in to Steam and retry.' -Steps $steps.ToArray())
+        }
+        Complete-CafeWebProgressStage -Name 'Check Steam session' -Status 'SUCCESS' -Detail 'An active signed-in Steam account was found.'
+        [void]$steps.Add([ordered]@{name='Steam session';status='SUCCESS';detail='An active signed-in Steam account was found.'})
+        if(-not (Wait-CafeFaceitAcLogin -TimeoutSeconds 600)){
+            [void]$steps.Add([ordered]@{name='FACEIT Anti-Cheat login';status='SKIPPED';detail='Sign in to FACEIT AC and wait until it shows Connected, then press Do All again.'})
+            return (New-CafeWebProfileActionEnvelope -State 'SKIPPED' -Summary 'No CafeLauncher actions ran because FACEIT Anti-Cheat login was not verified.' -Steps $steps.ToArray())
+        }
+        [void]$steps.Add([ordered]@{name='FACEIT Anti-Cheat login';status='SUCCESS';detail='A signed-in account and Connected state were read from the FACEIT AC window.'})
+        foreach($action in @(
+            [pscustomobject]@{Name='Apply Profile';Call={Invoke-CafeWebApplyProfile -ProfileName $ProfileName}},
+            [pscustomobject]@{Name='Game Graphics';Call={Invoke-CafeWebApplyGraphics -ProfileName $ProfileName}},
+            [pscustomobject]@{Name='Play + Settings';Call={Invoke-CafeWebPlayExec -ProfileName $ProfileName}}
+        )){
+            if($action.Name -ceq 'Play + Settings'){
+                $faceit=Get-CafeFaceitAcLoginStatus
+                if($faceit.State -cne 'LOGGED_IN'){
+                    $status=if($startedActions){'PARTIAL'}else{'SKIPPED'}
+                    [void]$steps.Add([ordered]@{name=$action.Name;status='SKIPPED';detail='FACEIT AC no longer shows the signed-in Connected state; CS2 was not launched.'})
+                    $hadPartial=$true
+                    $state=if($startedActions){'PARTIAL'}else{'SKIPPED'}
+                    return (New-CafeWebProfileActionEnvelope -State $state -Summary 'The chain stopped because FACEIT Anti-Cheat was no longer connected. CS2 was not launched.' -Steps $steps.ToArray())
+                }
+            }
+            $startedActions++
+            $result=& $action.Call
+            $resultState=[string]$result.state
+            $known=$true
+            if($result.result -and $result.result.data -and $null -ne $result.result.data.executionOutcomeKnown){$known=[bool]$result.result.data.executionOutcomeKnown}
+            $stepStatus=switch($resultState){'COMPLETED'{'SUCCESS'}'PARTIAL'{'PARTIAL'}'SKIPPED'{'SKIPPED'}'FAILED'{'FAILED'}'INTERRUPTED'{'PARTIAL'}default{'FAILED'}}
+            $actionDetail=[string]$result.result.summary
+            if($stepStatus -eq 'PARTIAL'){
+                $reviewNames=@($result.result.steps|
+                    Where-Object{$_.status -in @('PARTIAL','SKIPPED','FAILED','PENDING')}|
+                    ForEach-Object{[string]$_.name}|
+                    Where-Object{$_}|
+                    Select-Object -Unique -First 8)
+                if($reviewNames.Count){$actionDetail+=' Review needed: '+($reviewNames -join ', ')+'.'}
+                else{$actionDetail+=' One or more substeps need review.'}
+            }
+            [void]$steps.Add([ordered]@{name=$action.Name;status=$stepStatus;detail=$actionDetail})
+            if($stepStatus -eq 'PARTIAL'){$hadPartial=$true}
+            if($resultState -notin @('COMPLETED','PARTIAL') -or -not $known){
+                $stopState=if($resultState -eq 'INTERRUPTED' -or -not $known){'INTERRUPTED'}elseif($startedActions -gt 0){'PARTIAL'}else{$resultState}
+                if($stopState -eq 'FAILED' -and $startedActions -gt 0){$stopState='PARTIAL'}
+                return (New-CafeWebProfileActionEnvelope -State $stopState -Summary ('Do All stopped at '+$action.Name+'. Later steps were not run.') -Steps $steps.ToArray() -ExecutionOutcomeKnown $known)
+            }
+        }
+        $finalState=if($hadPartial){'PARTIAL'}else{'COMPLETED'}
+        $summary=if($hadPartial){'All three Do All actions ran in order. One or more reported partial results; review the marked steps.'}else{'Do All completed in order: Apply Profile, Game Graphics, then Play + Settings.'}
+        return (New-CafeWebProfileActionEnvelope -State $finalState -Summary $summary -Steps $steps.ToArray())
+    }catch{
+        $activeProgressStage=Get-Variable -Name CafeWebCurrentProgressStage -Scope Script -ValueOnly -ErrorAction SilentlyContinue
+        if($activeProgressStage){Complete-CafeWebProgressStage -Name ([string]$activeProgressStage) -Status 'FAILED' -Detail 'Do All stopped before the full sequence completed.'}
+        [void]$steps.Add([ordered]@{name='Do All';status=$(if($startedActions){'PARTIAL'}else{'FAILED'});detail='The sequence stopped before CafeLauncher could confirm the next step.'})
+        return (New-CafeWebProfileActionEnvelope -State $(if($startedActions){'INTERRUPTED'}else{'FAILED'}) -Summary 'Do All did not complete. Check this PC before retrying.' -Steps $steps.ToArray() -ExecutionOutcomeKnown:(-not $startedActions))
+    }
+}
+
 if($env:CAFE_WEB_ACTION -ceq 'play-exec'){
     try{
-        if($env:CAFE_WEB_REQUEST_ID -notmatch '^[A-Za-z0-9_-]{43}$' -or $env:CAFE_WEB_PROFILE -notmatch '^(FabMode|ArliMode|BrileMode|ArmlMode|OliMode|Provmode)$'){
+        if($env:CAFE_WEB_REQUEST_ID -notmatch '^[A-Za-z0-9_-]{43}$' -or $env:CAFE_WEB_PROFILE -notmatch '^(FabMode|ArliMode|BrileMode|ArmlMode|OliMode|Provmode)$' -or $env:CAFE_WEB_PROFILE_REVISION -notmatch '^[1-9][0-9]{0,8}$'){
             throw 'Invalid CafeLauncher web action context.'
         }
         $resultPath=[IO.Path]::GetFullPath([string]$env:CAFE_WEB_RESULT_FILE)
@@ -12212,10 +12652,10 @@ if($env:CAFE_WEB_ACTION -ceq 'play-exec'){
     }
 }
 
-if($env:CAFE_WEB_ACTION -in @('apply-profile','apply-graphics')){
+if($env:CAFE_WEB_ACTION -in @('apply-profile','apply-graphics','do-all')){
     $webProfile=[string]$env:CAFE_WEB_PROFILE
     try{
-        if($env:CAFE_WEB_REQUEST_ID -notmatch '^[A-Za-z0-9_-]{43}$' -or $webProfile -notmatch '^(FabMode|ArliMode|BrileMode|ArmlMode|OliMode|Provmode)$'){
+        if($env:CAFE_WEB_REQUEST_ID -notmatch '^[A-Za-z0-9_-]{43}$' -or $webProfile -notmatch '^(FabMode|ArliMode|BrileMode|ArmlMode|OliMode|Provmode)$' -or $env:CAFE_WEB_PROFILE_REVISION -notmatch '^[1-9][0-9]{0,8}$'){
             throw 'Invalid CafeLauncher web action context.'
         }
         $resultPath=[IO.Path]::GetFullPath([string]$env:CAFE_WEB_RESULT_FILE)
@@ -12224,7 +12664,11 @@ if($env:CAFE_WEB_ACTION -in @('apply-profile','apply-graphics')){
             throw 'CafeLauncher web result path is invalid.'
         }
         Write-CafeWebProgress -Name 'Build final action result' -Status 'RUNNING' -Detail 'The local action finished its settings work; building the structured result.'
-        $webOutput=if($env:CAFE_WEB_ACTION -ceq 'apply-profile'){Invoke-CafeWebApplyProfile -ProfileName $webProfile}else{Invoke-CafeWebApplyGraphics -ProfileName $webProfile}
+        $webOutput=switch($env:CAFE_WEB_ACTION){
+            'apply-profile'{Invoke-CafeWebApplyProfile -ProfileName $webProfile}
+            'apply-graphics'{Invoke-CafeWebApplyGraphics -ProfileName $webProfile}
+            'do-all'{Invoke-CafeWebDoAll -ProfileName $webProfile}
+        }
         Write-CafeWebProgress -Name 'Build final action result' -Status 'SUCCESS' -Detail 'The action routine returned its structured result.'
         Write-CafeWebProgress -Name 'Serialize final action result' -Status 'RUNNING' -Detail 'Converting the structured result to JSON for the local runner.'
         $json=ConvertTo-Json -InputObject $webOutput -Depth 12 -Compress
@@ -12419,11 +12863,28 @@ function Get-CafeCS2ResolutionLabel {
     if($null -eq $settings -or
        -not [int]::TryParse([string]$settings.Width,[ref]$width) -or
        -not [int]::TryParse([string]$settings.Height,[ref]$height) -or
-       -not [int]::TryParse([string]$settings.RefreshHz,[ref]$refreshHz) -or
-       $width -lt 1 -or $height -lt 1 -or $refreshHz -lt 1){
+       $width -lt 1 -or $height -lt 1){
         return 'Unavailable'
     }
-    return ([string]$width+'x'+[string]$height+' @'+[string]$refreshHz+' Hz')
+    $refreshPolicyProperty=$Preset.PSObject.Properties['RefreshPolicy']
+    $refreshPolicy=if($null -ne $refreshPolicyProperty){[string]$refreshPolicyProperty.Value}else{''}
+    if($refreshPolicy -ceq 'Highest'){
+        return ([string]$width+'x'+[string]$height+' @ highest refresh')
+    }
+    $refreshHzProperty=$settings.PSObject.Properties['RefreshHz']
+    if($refreshPolicy -ceq 'Exact' -and $null -ne $refreshHzProperty -and
+       [int]::TryParse([string]$refreshHzProperty.Value,[ref]$refreshHz) -and
+       $refreshHz -gt 0){
+        return ([string]$width+'x'+[string]$height+' @'+[string]$refreshHz+' Hz')
+    }
+    return 'Unavailable'
+}
+function Get-CafeBackendRevisionLabel {
+    param([bool]$HasRevision,[int]$Revision,[bool]$PendingSync)
+    if(-not $HasRevision){return 'Backend version: Not loaded'}
+    $label='Backend version: '+[string]$Revision
+    if($PendingSync){$label+=' (local edits pending sync)'}
+    return $label
 }
 function Update-SelectedProfileCard {
     param([string]$Name)
@@ -12434,10 +12895,14 @@ function Update-SelectedProfileCard {
     if($script:GraphicsPresets.Contains($Name)){$cs2Preset=$script:GraphicsPresets[$Name]}
     if($script:SelectedProfileTitle){$script:SelectedProfileTitle.Text=$Name}
     if($script:SelectedProfileDetails){
+        $hasBackendRevision=$script:BackendRevisions.ContainsKey($Name)
+        $backendRevision=if($hasBackendRevision){[int]$script:BackendRevisions[$Name]}else{0}
+        $backendRevisionLabel=Get-CafeBackendRevisionLabel -HasRevision $hasBackendRevision -Revision $backendRevision -PendingSync ([bool]$script:PendingSync[$Name])
         $script:SelectedProfileDetails.Text=('DPI: '+[string]$p.LogitechDPI+'     Pointer: '+(Get-CafePointerSpeedLevelLabel -Value ([int]$p.PointerSpeed))+
             [Environment]::NewLine+'CFG: '+[string]$p.ConfigFile+
             [Environment]::NewLine+'Display: '+[string]$p.Width+'x'+[string]$p.Height+' @'+[string]$p.RefreshHz+' Hz'+
-            [Environment]::NewLine+'CS2: '+(Get-CafeCS2ResolutionLabel -Preset $cs2Preset))
+            [Environment]::NewLine+'CS2: '+(Get-CafeCS2ResolutionLabel -Preset $cs2Preset)+
+            [Environment]::NewLine+$backendRevisionLabel)
     }
     if($script:SelectedProfileHint){
         $refreshStatus=[string]$script:ProfileRefreshStatus[$Name]
@@ -12916,7 +13381,7 @@ $rightGrid.BackColor=$script:DashboardPalette.Background
 $rightGrid.ColumnCount=1
 $rightGrid.RowCount=5
 $rightGrid.Padding=New-Object System.Windows.Forms.Padding(10)
-foreach($size in @(38,48,110,55)){
+foreach($size in @(38,48,130,55)){
     [void]$rightGrid.RowStyles.Add((New-Object System.Windows.Forms.RowStyle('Absolute',$size)))
 }
 [void]$rightGrid.RowStyles.Add((New-Object System.Windows.Forms.RowStyle('Percent',100)))
@@ -12992,7 +13457,7 @@ function New-Tile {
         $play.Dock='Fill'
         $play.Add_Click({
             Update-SelectedProfileCard -Name $selectedProfile
-            try { Start-CS2WithProfileCfg -ProfileName $selectedProfile }
+            try { Start-CS2WithProfileCfg -ProfileName $selectedProfile; Update-SelectedProfileCard -Name $selectedProfile }
             catch{Write-Log ('Play + Exec failed for '+$selectedProfile+': '+$_.Exception.Message) 'ERROR'}
         }.GetNewClosure())
         $card.Controls.Add($play,2,0)

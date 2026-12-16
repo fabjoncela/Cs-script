@@ -294,10 +294,30 @@ if($cs2ResolutionHelper.Count -ne 1 -or
     throw 'The selected-profile card must show the CS2 resolution from its already-loaded graphics preset.'
 }
 Invoke-Expression $cs2ResolutionHelper[0].Extent.Text
-$cs2Label=Get-CafeCS2ResolutionLabel -Preset ([pscustomobject]@{Settings=[pscustomobject]@{Width=1280;Height=960;RefreshHz=360}})
+$cs2Label=Get-CafeCS2ResolutionLabel -Preset ([pscustomobject]@{RefreshPolicy='Exact';Settings=[pscustomobject]@{Width=1280;Height=960;RefreshHz=360}})
+$cs2HighestLabel=Get-CafeCS2ResolutionLabel -Preset ([pscustomobject]@{RefreshPolicy='Highest';Settings=[pscustomobject]@{Width=1280;Height=960;RefreshHz=360}})
+$cs2UnknownPolicyLabel=Get-CafeCS2ResolutionLabel -Preset ([pscustomobject]@{Settings=[pscustomobject]@{Width=1280;Height=960;RefreshHz=360}})
 if($cs2Label -cne '1280x960 @360 Hz' -or
+   $cs2HighestLabel -cne '1280x960 @ highest refresh' -or
+   $cs2UnknownPolicyLabel -cne 'Unavailable' -or
    (Get-CafeCS2ResolutionLabel -Preset $null) -cne 'Unavailable'){
     throw 'CS2 resolution display must format a valid preset and safely handle unavailable settings.'
+}
+$backendRevisionHelper=@($psAst.FindAll({
+    param($node) $node -is [Management.Automation.Language.FunctionDefinitionAst] -and
+        $node.Name -eq 'Get-CafeBackendRevisionLabel'
+},$true))
+if($backendRevisionHelper.Count -ne 1 -or
+   $psSource -notmatch 'Backend version: Not loaded' -or
+   $psSource -notmatch 'local edits pending sync' -or
+   $psSource -notmatch '\$backendRevisionLabel'){
+    throw 'The selected-profile card must show the saved backend revision and identify unloaded or pending local state.'
+}
+Invoke-Expression $backendRevisionHelper[0].Extent.Text
+if((Get-CafeBackendRevisionLabel -HasRevision $true -Revision 12 -PendingSync $false) -cne 'Backend version: 12' -or
+   (Get-CafeBackendRevisionLabel -HasRevision $true -Revision 12 -PendingSync $true) -cne 'Backend version: 12 (local edits pending sync)' -or
+   (Get-CafeBackendRevisionLabel -HasRevision $false -Revision 0 -PendingSync $false) -cne 'Backend version: Not loaded'){
+    throw 'Backend revision display must distinguish verified, pending, and not-yet-loaded profile versions.'
 }
 $cacheBustFunctions=@($psAst.FindAll({
     param($node) $node -is [System.Management.Automation.Language.FunctionDefinitionAst] -and
@@ -343,7 +363,7 @@ $graphicsLoader=@($psAst.FindAll({
 if($graphicsLoader.Count -ne 1 -or $graphicsLoader[0].Extent.Text -notmatch 'Add-CafeCacheBust' -or $graphicsLoader[0].Extent.Text -notmatch 'Get-GitBlobSha'){
     throw 'The shared graphics loader must cache-bust remote fetches and enforce the pinned Git blob hash.'
 }
-$webGraphicsDispatchAt=$psSource.IndexOf("if(`$env:CAFE_WEB_ACTION -in @('apply-profile','apply-graphics')){",[StringComparison]::Ordinal)
+$webGraphicsDispatchAt=$psSource.IndexOf("if(`$env:CAFE_WEB_ACTION -in @('apply-profile','apply-graphics','do-all')){",[StringComparison]::Ordinal)
 if($webGraphicsDispatchAt -lt 0 -or $graphicsLoader[0].Extent.StartOffset -ge $webGraphicsDispatchAt){
     throw 'The verified graphics helper must be defined before the top-level web action dispatch can invoke it.'
 }
@@ -358,6 +378,7 @@ if($webGraphics.Count -ne 1 -or $graphicsCore.Count -ne 1 -or $standardGraphics.
 $webPlayDispatchAt=$psSource.IndexOf("if(`$env:CAFE_WEB_ACTION -ceq 'play-exec'){",[StringComparison]::Ordinal)
 Assert-CafeActionCallsDefinedBeforeDispatch -Ast $psAst -Action 'Apply profile' -EntryPoint 'Invoke-CafeWebApplyProfile' -DispatchOffset $webGraphicsDispatchAt
 Assert-CafeActionCallsDefinedBeforeDispatch -Ast $psAst -Action 'Apply game graphics' -EntryPoint 'Invoke-CafeWebApplyGraphics' -DispatchOffset $webGraphicsDispatchAt
+Assert-CafeActionCallsDefinedBeforeDispatch -Ast $psAst -Action 'Do All' -EntryPoint 'Invoke-CafeWebDoAll' -DispatchOffset $webGraphicsDispatchAt
 Assert-CafeActionCallsDefinedBeforeDispatch -Ast $psAst -Action 'Play + Exec' -EntryPoint 'Invoke-CafeWebPlayExec' -DispatchOffset $webPlayDispatchAt
 $profileApiFunction=@($psAst.FindAll({
     param($node) $node -is [System.Management.Automation.Language.FunctionDefinitionAst] -and
@@ -798,9 +819,10 @@ foreach($name in @('FabMode','ArliMode','BrileMode','ArmlMode','OliMode','Provmo
     $script:GraphicsPresets[$name]=[pscustomobject]@{Settings=[pscustomobject]@{Width=1280;Height=960;RefreshHz=360}}
 }
 $script:PendingSync=@{}
+$script:BackendRevisions=@{}
 $script:ProfileRefreshStatus=@{}
 $script:ProfileRefreshCalls=New-Object System.Collections.ArrayList
-foreach($name in @($script:GamingProfiles.Keys)){$script:PendingSync[$name]=$false}
+foreach($name in @($script:GamingProfiles.Keys)){$script:PendingSync[$name]=$false;$script:BackendRevisions[$name]=12}
 $script:FaceitCredentialRepositoryUrl='file://unused-faceit-test-repository'
 $script:FaceitCredentialRoot=Join-Path $env:TEMP ('CafeLauncher-faceit-dashboard-CI-'+[Guid]::NewGuid().ToString('N'))
 $script:FaceitCredentialCachePath=Join-Path $script:FaceitCredentialRoot 'cache'

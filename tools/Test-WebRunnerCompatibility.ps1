@@ -4,6 +4,27 @@ if (-not (Test-Path -LiteralPath $compiler -PathType Leaf)) { throw 'The .NET Fr
 $repoRoot = Split-Path -Parent $PSScriptRoot
 $runnerCode = [IO.File]::ReadAllText((Join-Path $repoRoot 'web-runner\CafeLauncherWebRunner.cs'))
 $launcherCode = [IO.File]::ReadAllText((Join-Path $repoRoot 'cafe.bat'))
+$manifestPath = Join-Path $repoRoot 'web-runner\CafeLauncherWebRunner.manifest'
+$buildScript = [IO.File]::ReadAllText((Join-Path $repoRoot 'web-runner\Build-WebRunner.ps1'))
+if (-not (Test-Path -LiteralPath $manifestPath -PathType Leaf)) { throw 'The runner Windows manifest is missing.' }
+$manifest = [IO.File]::ReadAllText($manifestPath)
+if ($manifest -notmatch '<requestedExecutionLevel\s+level="asInvoker"\s+uiAccess="false"\s*/>' -or
+    $manifest -notmatch '8e0f7a12-bfb3-4fe8-b9a5-48fd50a15a9a' -or
+    $buildScript -notmatch '/win32manifest:\$manifest') {
+    throw 'The runner build must embed the explicit asInvoker Windows manifest to avoid installer-detection heuristics.'
+}
+$requiredRevisionForwarding = 'start.EnvironmentVariables["CAFE_WEB_PROFILE_REVISION"] = profileRevision.ToString(CultureInfo.InvariantCulture);'
+if ($runnerCode -notmatch [regex]::Escape($requiredRevisionForwarding) -or
+    $runnerCode -notmatch 'The backend did not pin a valid profile revision to this action') {
+    throw 'The runner must forward the claimed revision and fail safely when an in-flight ticket has no revision.'
+}
+$graphicsLoader = [regex]::Match($launcherCode, '(?s)function Get-CafeVerifiedGraphicsModulePath\s*\{(.*?)\r?\n\}\s*\r?\nfunction Invoke-CafeGraphicsPresetCore')
+if (-not $graphicsLoader.Success -or
+    $graphicsLoader.Groups[1].Value -notmatch "\`$expected='[0-9a-f]{40}'" -or
+    $graphicsLoader.Groups[1].Value -notmatch 'https://raw\.githubusercontent\.com/fabjoncela/Cs-script/main/graphics/ApplyGraphics\.ps1' -or
+    $runnerCode -notmatch 'The downloaded graphics helper did not match the launcher-pinned Git blob SHA') {
+    throw 'The page-open warm-up must find the launcher pin and verify the downloaded graphics helper before caching it.'
+}
 $helperUrl = [regex]::Match($runnerCode, 'LogitechHelperUrl = "([^"]+)"')
 $helperHash = [regex]::Match($runnerCode, 'LogitechHelperSha256 = "([0-9a-f]{64})"')
 if (-not $helperUrl.Success -or -not $helperHash.Success -or
@@ -39,8 +60,12 @@ internal static class CompatibilityTests
         string source = "@echo off\r\n# CAFE_RELEASE=2026.11.12.1\r\n# POWERSHELL_GUI\r\n" +
             "if($env:CAFE_WEB_ACTION -ceq 'detect-pc'){ exit 0 }\r\n" +
             "if($env:CAFE_WEB_ACTION -ceq 'play-exec'){ exit 0 }\r\n" +
-            "if($env:CAFE_WEB_ACTION -in @('apply-profile','apply-graphics')){ exit 0 }\r\n# " + new string('x', 12000) + "\r\n";
+            "if($env:CAFE_WEB_ACTION -in @('apply-profile','apply-graphics','do-all')){ exit 0 }\r\n# " + new string('x', 12000) + "\r\n";
         byte[] bytes = Encoding.UTF8.GetBytes(source);
+        if (!CafeLauncherWebRunner.IsWarmupUri("cafelauncher://v1/warmup") ||
+            CafeLauncherWebRunner.IsWarmupUri("cafelauncher://v1/warmup?run=anything") ||
+            CafeLauncherWebRunner.IsWarmupUri("https://v1/warmup"))
+            throw new Exception("Background warm-up protocol URI validation accepted an invalid link or rejected the valid one.");
         Dictionary<string, object> metadata = Payload(bytes);
         byte[] validated = CafeLauncherWebRunner.ValidateGithubLauncherPayload(metadata);
         if (validated.Length != bytes.Length || CafeLauncherWebRunner.GitBlobSha(validated) != CafeLauncherWebRunner.GitBlobSha(bytes))
@@ -48,13 +73,14 @@ internal static class CompatibilityTests
         if (!CafeLauncherWebRunner.LauncherSupportsAction(validated, "detect-pc") ||
             !CafeLauncherWebRunner.LauncherSupportsAction(validated, "play-exec") ||
             !CafeLauncherWebRunner.LauncherSupportsAction(validated, "apply-profile") ||
-            !CafeLauncherWebRunner.LauncherSupportsAction(validated, "apply-graphics"))
+            !CafeLauncherWebRunner.LauncherSupportsAction(validated, "apply-graphics") ||
+            !CafeLauncherWebRunner.LauncherSupportsAction(validated, "do-all"))
             throw new Exception("Web action capability detection failed.");
         Dictionary<string, object> release = new Dictionary<string, object> {
             { "version", "0.7.0" }, { "sha256", new string('a', 64) }, { "size", 50000 }
         };
         Dictionary<string, object> checkedRelease = CafeLauncherWebRunner.ValidateRunnerReleaseMetadata(release);
-        if ((int)checkedRelease["size"] != 50000 || !CafeLauncherWebRunner.IsRunnerVersionNewer("0.7.5", "0.7.4") ||
+        if ((int)checkedRelease["size"] != 50000 || !CafeLauncherWebRunner.IsRunnerVersionNewer("0.7.7", "0.7.6") ||
             !CafeLauncherWebRunner.IsRunnerVersionNewer("0.7.0", "0.6.0") || CafeLauncherWebRunner.IsRunnerVersionNewer("0.6.0", "0.7.0"))
             throw new Exception("Runner release metadata validation or update ordering failed.");
         if (!CafeLauncherWebRunner.IsLauncherReleaseVersionNewer("2026.11.13.4", "2026.11.13.3") ||
@@ -67,7 +93,7 @@ internal static class CompatibilityTests
         Dictionary<string, object> githubLauncher = new Dictionary<string, object> { { "version", "2026.11.13.4" }, { "bytes", newerLauncher }, { "source", "github" } };
         if (!Object.ReferenceEquals(CafeLauncherWebRunner.SelectNewestLauncherSource(backendLauncher, githubLauncher, "apply-graphics"), githubLauncher))
             throw new Exception("A newer action-compatible GitHub launcher was not selected over the older backend package.");
-        byte[] incompatibleNewLauncher = Encoding.UTF8.GetBytes(Encoding.UTF8.GetString(newerLauncher).Replace("$env:CAFE_WEB_ACTION -in @('apply-profile','apply-graphics')", "$env:CAFE_WEB_ACTION -ceq 'apply-profile'"));
+        byte[] incompatibleNewLauncher = Encoding.UTF8.GetBytes(Encoding.UTF8.GetString(newerLauncher).Replace("$env:CAFE_WEB_ACTION -in @('apply-profile','apply-graphics','do-all')", "$env:CAFE_WEB_ACTION -ceq 'apply-profile'"));
         Dictionary<string, object> incompatibleGithubLauncher = new Dictionary<string, object> { { "version", "2026.11.13.4" }, { "bytes", incompatibleNewLauncher }, { "source", "github" } };
         if (!Object.ReferenceEquals(CafeLauncherWebRunner.SelectNewestLauncherSource(backendLauncher, incompatibleGithubLauncher, "apply-graphics"), backendLauncher))
             throw new Exception("An incompatible newer GitHub launcher replaced a compatible backend package.");

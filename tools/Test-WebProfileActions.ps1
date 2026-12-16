@@ -1,4 +1,5 @@
 # Focused web profile-action checks with PC, backend, and Windows side effects stubbed.
+param([switch]$ProbeFaceitUi)
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
@@ -13,15 +14,34 @@ if($source -notmatch 'if\s*\(\s*\$profile\.LaunchApps\s*\)' -or
    $source -match 'Web Apply profile intentionally skipped Launch All'){
     throw 'Web and Windows Apply Profile must both honor LaunchApps and use the shared app-launch routine.'
 }
+$playStart=$source.IndexOf('function Invoke-CafeWebPlayExec {',[StringComparison]::Ordinal)
+$playEnd=$source.IndexOf('if($env:CAFE_WEB_ACTION -ceq ''play-exec'')',$playStart,[StringComparison]::Ordinal)
+if($playStart -lt 0 -or $playEnd -le $playStart){throw 'Could not isolate the Play + Exec web-action flow.'}
+$playSource=$source.Substring($playStart,$playEnd-$playStart)
+if($playSource -notmatch 'CAFE_WEB_PROFILE_REVISION' -or
+   $playSource -notmatch 'Get-CafeBackendProfileHistoryRevision -ProfileName \$ProfileName -Revision \$revision' -or
+   $playSource -match '\$latestResponse=Get-CafeHttpBytes'){
+    throw 'Play + Exec must fetch the exact ticket-pinned profile bundle without a separate latest-revision request.'
+}
 $resultStages=@('Build final action result','Serialize final action result','Write final action result')
 $stageOffsets=@($resultStages|ForEach-Object{$source.IndexOf("-Name '$_'",[StringComparison]::Ordinal)})
 if(@($stageOffsets|Where-Object{$_ -lt 0}).Count -or $stageOffsets[0] -ge $stageOffsets[1] -or $stageOffsets[1] -ge $stageOffsets[2]){
     throw 'Web profile actions must report result construction, serialization, and result-file writing in order.'
 }
-foreach($name in @('Test-CafeWebPinnedActionTarget','New-CafeWebProfileActionEnvelope','Get-CafeWebPendingReason','Reset-CafeWebPendingEditsAfterRunnerUpdate','Complete-CafeWebRunnerProfileReset','Request-LogitechLiveDPI','Write-CafeWebProgress','Start-CafeWebProgressStage','Complete-CafeWebProgressStage','Invoke-CafeWebApplyProfile','Invoke-CafeWebApplyGraphics')){
+foreach($name in @('Test-CafeWebPinnedActionTarget','New-CafeWebProfileActionEnvelope','Get-CafeWebPendingReason','Reset-CafeWebPendingEditsAfterRunnerUpdate','Complete-CafeWebRunnerProfileReset','Request-LogitechLiveDPI','Write-CafeWebProgress','Start-CafeWebProgressStage','Complete-CafeWebProgressStage','Get-CafeFaceitAcLoginStatus','Open-CafeFaceitAcClient','Wait-CafeFaceitAcLogin','Invoke-CafeWebApplyProfile','Invoke-CafeWebApplyGraphics','Invoke-CafeWebDoAll')){
     $definition=@($ast.FindAll({param($node) $node -is [System.Management.Automation.Language.FunctionDefinitionAst]},$true)|Where-Object{$_.Name -eq $name})
     if($definition.Count -ne 1){throw ('Expected one definition for '+$name)}
     Invoke-Expression $definition[0].Extent.Text
+}
+$script:OriginalCafeFaceitWait=(Get-Command Wait-CafeFaceitAcLogin).ScriptBlock
+if($ProbeFaceitUi){
+    $liveFaceitStatus=Get-CafeFaceitAcLoginStatus
+    if($liveFaceitStatus.State -notin @('LOGGED_IN','LOGGED_OUT','UNKNOWN')){throw 'The FACEIT login detector returned an unsupported status.'}
+    Write-Output ('Live FACEIT AC detector: '+$liveFaceitStatus.State+' ('+$liveFaceitStatus.Reason+')')
+    Add-Type -AssemblyName UIAutomationClient
+    $condition=New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::NameProperty,'FACEIT Anti-cheat')
+    $elements=[System.Windows.Automation.AutomationElement]::RootElement.FindAll([System.Windows.Automation.TreeScope]::Children,$condition)
+    foreach($element in $elements){$rect=$element.Current.BoundingRectangle;Write-Output ('UIA window='+$element.Current.NativeWindowHandle+' rect='+$rect.ToString()+' process='+$element.Current.ProcessId)}
 }
 
 $script:TargetRoot=Join-Path $env:TEMP ('CafeLauncher-WebProfileTarget-'+[guid]::NewGuid().ToString('N'))
@@ -36,12 +56,13 @@ function Reset-ProfileActionTest {
     $script:CapturedCS2Convars=@{};$script:CapturedCS2Binds=@{}
     $script:StepResults=New-Object 'System.Collections.Generic.List[object]'
     $script:RunOutcomes=New-Object 'System.Collections.Generic.List[object]'
-    $script:SnapshotCalls=0;$script:ApplyCalls=0;$script:SteamUser=76561198000000000L
+    $script:SnapshotCalls=0;$script:SnapshotRequestedRevisions=New-Object 'System.Collections.Generic.List[int]';$script:ApplyCalls=0;$script:SteamUser=76561198000000000L
     $script:SteamAvailable=$true;$script:Cs2Available=$true;$script:ThrowSnapshot=$false
     $script:SteamPath=Join-Path $script:TargetRoot 'steam.exe';$script:CfgPath=Join-Path $script:TargetRoot 'game\csgo\cfg'
     $script:QueueClearCalls=0;$script:SaveSettingsCalls=0;$script:ResetMarkerCompleteCalls=0;$script:SnapshotImportCalls=0
     $script:CafeWebProgressSequence=0;$script:CafeWebProgressTimers=@{};$script:CafeWebCurrentProgressStage=$null
     $env:CAFE_WEB_RUNNER_UPDATED=''
+    $env:CAFE_WEB_PROFILE_REVISION='3'
 }
 function Get-CafeBackendQueuePath { return (Join-Path $env:TEMP 'CafeLauncher-profile-action-test-absent.json') }
 function Clear-CafeBackendQueue { param([string]$ProfileName);$script:QueueClearCalls++ }
@@ -51,10 +72,17 @@ function Assert-LogitechDPI { param([int]$DPI) }
 function Ensure-LogihubWebExecutable { $script:LogihubEnsureCalls++;return 'verified-helper.exe' }
 function Set-LogitechLiveDPI { param([int]$DPI,[switch]$WebAction);$script:LiveDpiCalls++;$script:WebLiveDpiSwitch=[bool]$WebAction }
 function Get-CafeWebActionSnapshot {
-    param([string]$ProfileName,[switch]$NoCache)
+    param([string]$ProfileName,[int]$Revision=0,[switch]$NoCache)
     $script:SnapshotCalls++
+    $script:SnapshotRequestedRevisions.Add($Revision)
     if($script:ThrowSnapshot -and $script:SnapshotCalls -ge 2){throw 'Simulated backend failure.'}
-    return [pscustomobject]@{Source='Backend';Revision=3;Graphics=[pscustomobject]@{ScalingMode=2}}
+    return [pscustomobject]@{Source='Backend';Revision=$(if($Revision){$Revision}else{3});Graphics=[pscustomobject]@{ScalingMode=2}}
+}
+function Get-CafeVerifiedGraphicsModulePath { return 'verified-graphics.ps1' }
+function Invoke-CafeGraphicsPresetCore {
+    param([string]$ModeName,$Preset,[switch]$WebAction,[string]$ModulePath='')
+    $script:GraphicsPresetRevision=$script:SnapshotRequestedRevisions[$script:SnapshotRequestedRevisions.Count-1]
+    return [pscustomobject]@{state='COMPLETED';summary='Graphics settings verified.';steps=@([ordered]@{name='Video settings';status='SUCCESS';detail='Verified.'});data=[pscustomobject]@{executionOutcomeKnown=$true}}
 }
 function Set-CafeWebActionSnapshot { param([string]$ProfileName,$Snapshot,[switch]$NoSave);$script:SnapshotImportCalls++ }
 function Get-PCDiagnostics {
@@ -77,6 +105,10 @@ function Write-Log { param($Message,$Level) }
 Reset-ProfileActionTest
 if(-not (Test-CafeWebPinnedActionTarget -SteamUserId $script:SteamUser -SteamPath $script:SteamPath -CfgDirectory $script:CfgPath)){throw 'The focused Steam/CS2 target check rejected its pinned fixture.'}
 if(Test-CafeWebPinnedActionTarget -SteamUserId ($script:SteamUser+1) -SteamPath $script:SteamPath -CfgDirectory $script:CfgPath){throw 'The focused target check accepted a different Steam account.'}
+$script:SteamUser=0
+if(-not (Test-CafeWebPinnedActionTarget -SteamUserId 0 -SteamPath $script:SteamPath -CfgDirectory $script:CfgPath)){throw 'The focused target check rejected a signed-out Steam session.'}
+$script:SteamUser=76561198000000000L
+if(Test-CafeWebPinnedActionTarget -SteamUserId 0 -SteamPath $script:SteamPath -CfgDirectory $script:CfgPath){throw 'The signed-out target check accepted a changed Steam session.'}
 if(Test-CafeWebPinnedActionTarget -SteamUserId $script:SteamUser -SteamPath $script:SteamPath -CfgDirectory ($script:CfgPath+'\missing')){throw 'The focused target check accepted a missing config path.'}
 
 Reset-ProfileActionTest
@@ -88,8 +120,16 @@ if($script:LogihubEnsureCalls -ne 1 -or $script:LiveDpiCalls -ne 1 -or -not $scr
 
 Reset-ProfileActionTest
 $result=Invoke-CafeWebApplyProfile -ProfileName FabMode
-if($result.state -cne 'COMPLETED' -or -not $result.result.data.executionOutcomeKnown -or $script:ApplyCalls -ne 1){throw 'Normal web profile apply did not report its verified steps.'}
+if($result.state -cne 'COMPLETED' -or -not $result.result.data.executionOutcomeKnown -or $script:ApplyCalls -ne 1 -or
+   $script:SnapshotRequestedRevisions.Count -ne 1 -or $script:SnapshotRequestedRevisions[0] -ne 3){throw 'Normal web profile apply did not use the backend-pinned immutable revision.'}
 if(@($result.result.steps|Where-Object{$_.name -eq 'Logitech live DPI' -and $_.status -eq 'SUCCESS'}).Count -ne 1){throw 'Verified synchronous Logitech live DPI was not reported as applied.'}
+
+Reset-ProfileActionTest
+$result=Invoke-CafeWebApplyGraphics -ProfileName FabMode
+if($result.state -cne 'COMPLETED' -or $script:SnapshotRequestedRevisions.Count -ne 1 -or
+   $script:SnapshotRequestedRevisions[0] -ne 3 -or $script:GraphicsPresetRevision -ne 3){
+    throw 'Web graphics apply did not use the exact backend-pinned profile and graphics revision.'
+}
 
 Reset-ProfileActionTest
 $script:PendingSync['FabMode']=$true
@@ -115,8 +155,14 @@ if($result.state -cne 'COMPLETED' -or $script:SnapshotCalls -ne 1 -or $script:Re
 
 Reset-ProfileActionTest
 $script:SteamAvailable=$false
+$script:SteamUser=0
 $result=Invoke-CafeWebApplyProfile -ProfileName FabMode
-if($result.state -cne 'SKIPPED' -or $script:ApplyCalls -ne 0){throw 'Missing Steam session did not stop web profile apply before changes.'}
+if($result.state -cne 'COMPLETED' -or $script:ApplyCalls -ne 1){throw 'Web Apply Profile did not continue when Steam was signed out.'}
+
+Reset-ProfileActionTest
+$script:SteamPath=$null
+$result=Invoke-CafeWebApplyProfile -ProfileName FabMode
+if($result.state -cne 'SKIPPED' -or $script:ApplyCalls -ne 0){throw 'Missing Steam installation did not stop web profile apply safely.'}
 
 Reset-ProfileActionTest
 $script:ThrowSnapshot=$true
@@ -154,5 +200,85 @@ try{
     if(Test-Path -LiteralPath $progressTestDirectory){Remove-Item -LiteralPath $progressTestDirectory -Recurse -Force}
 }
 
-'Web profile action checks passed: result mapping, timed progress, pending-edit and Steam gates, pinned-target recheck, and graphics block.'
+function Reset-DoAllTest {
+    $script:DoAllWaitResult=$true
+    $script:DoAllWaitCalls=0
+    $script:DoAllFaceitState='LOGGED_IN'
+    $script:DoAllSteamUserId=123456
+    $script:DoAllOrder=New-Object 'System.Collections.Generic.List[string]'
+    $script:DoAllStates=@{'Apply Profile'='COMPLETED';'Game Graphics'='COMPLETED';'Play + Settings'='COMPLETED'}
+}
+function Wait-CafeFaceitAcLogin { param([int]$TimeoutSeconds=0); $script:DoAllWaitCalls++;if($TimeoutSeconds -ne 600){throw 'Do All did not use the bounded FACEIT login wait.'};return $script:DoAllWaitResult }
+function Get-CafeFaceitAcLoginStatus { return [pscustomobject]@{State=$script:DoAllFaceitState;Detail='mock'} }
+function Get-CafeWebActiveSteamUserId { return [long]$script:DoAllSteamUserId }
+function New-DoAllMockResult {
+    param([string]$Name)
+    $steps=@()
+    if($Name -eq 'Apply Profile' -and $script:DoAllStates[$Name] -eq 'PARTIAL'){
+        $steps=@([ordered]@{name='NVIDIA PhysX';status='PARTIAL';detail='Selection requires manual verification.'})
+    }
+    return [pscustomobject]@{state=$script:DoAllStates[$Name];result=[ordered]@{summary=($Name+' mock result');steps=$steps;data=[ordered]@{executionOutcomeKnown=$true}}}
+}
+function Invoke-CafeWebApplyProfile { param([string]$ProfileName);$script:DoAllOrder.Add('Apply Profile');return (New-DoAllMockResult 'Apply Profile') }
+function Invoke-CafeWebApplyGraphics { param([string]$ProfileName);$script:DoAllOrder.Add('Game Graphics');return (New-DoAllMockResult 'Game Graphics') }
+function Invoke-CafeWebPlayExec { param([string]$ProfileName);$script:DoAllOrder.Add('Play + Settings');return (New-DoAllMockResult 'Play + Settings') }
+
+Reset-DoAllTest
+$result=Invoke-CafeWebDoAll -ProfileName FabMode
+if($result.state -cne 'COMPLETED' -or (($script:DoAllOrder -join '|') -cne 'Apply Profile|Game Graphics|Play + Settings') -or
+   (($result.result.steps.name -join '|') -cne 'Steam session|FACEIT Anti-Cheat login|Apply Profile|Game Graphics|Play + Settings')){
+    throw 'Do All did not verify Steam and FACEIT before running the three profile actions in order.'
+}
+
+Reset-DoAllTest
+$script:DoAllSteamUserId=0
+$result=Invoke-CafeWebDoAll -ProfileName FabMode
+if($result.state -cne 'SKIPPED' -or $script:DoAllOrder.Count -ne 0 -or
+   $result.result.steps.Count -ne 1 -or $result.result.steps[0].name -cne 'Steam session' -or
+   $result.result.steps[0].status -cne 'SKIPPED' -or $script:DoAllWaitCalls -ne 0){
+    throw 'Do All must stop before profile changes when Steam has no active signed-in account.'
+}
+
+Reset-DoAllTest
+$script:DoAllStates['Game Graphics']='FAILED'
+$result=Invoke-CafeWebDoAll -ProfileName FabMode
+if($result.state -cne 'PARTIAL' -or (($script:DoAllOrder -join '|') -cne 'Apply Profile|Game Graphics') -or
+   $result.result.steps[-1].name -cne 'Game Graphics'){
+    throw 'Do All did not stop before Play + Settings after Game Graphics failed.'
+}
+
+Reset-DoAllTest
+$script:DoAllStates['Apply Profile']='PARTIAL'
+$result=Invoke-CafeWebDoAll -ProfileName FabMode
+if($result.state -cne 'PARTIAL' -or
+   (($script:DoAllOrder -join '|') -cne 'Apply Profile|Game Graphics|Play + Settings') -or
+   $result.result.steps[-3].detail -notmatch 'NVIDIA PhysX' -or
+   $result.result.summary -match 'before playing'){
+    throw 'Do All must finish later actions after a known partial result, identify the partial substep, and avoid saying to review before play after Play + Settings has run.'
+}
+
+Reset-DoAllTest
+$script:DoAllWaitResult=$false
+$result=Invoke-CafeWebDoAll -ProfileName FabMode
+if($result.state -cne 'SKIPPED' -or $script:DoAllOrder.Count -ne 0){throw 'Do All changed settings before FACEIT login was confirmed.'}
+
+$script:FaceitWaitRead=0
+$script:FaceitLaunchCalls=0
+$script:FaceitSleepSeconds=0
+$script:FaceitStatuses=@(
+    [pscustomobject]@{State='LOGGED_OUT';Reason='LOGIN_BUTTON';Detail='Sign in to FACEIT.'},
+    [pscustomobject]@{State='LOGGED_IN';Reason='ACCOUNT_AND_CONNECTED';Detail='FACEIT is connected.'}
+)
+function Find-App { param([string[]]$Paths);$script:FaceitCandidatePaths=$Paths;return 'C:\Mock\faceitclient.exe' }
+function Launch-App { param([string[]]$Paths,[string]$Name);$script:FaceitLaunchCalls++;$script:FaceitLaunchedPath=$Paths[0];$script:FaceitLaunchedName=$Name }
+function Get-CafeFaceitAcLoginStatus { $status=$script:FaceitStatuses[$script:FaceitWaitRead];$script:FaceitWaitRead++;return $status }
+function Start-Sleep { param([int]$Seconds);$script:FaceitSleepSeconds+=$Seconds }
+$waitResult=& $script:OriginalCafeFaceitWait -TimeoutSeconds 600
+if(-not $waitResult -or $script:FaceitWaitRead -ne 2 -or $script:FaceitLaunchCalls -ne 1 -or
+   $script:FaceitLaunchedName -cne 'FACEIT Anti-Cheat' -or $script:FaceitLaunchedPath -cne 'C:\Mock\faceitclient.exe' -or
+   $script:FaceitSleepSeconds -ne 2){
+    throw 'Do All must bring up the FACEIT client once when signed out, then continue polling until Connected.'
+}
+
+'Web profile action checks passed: Steam preflight, FACEIT activation and login wait, ordered Do All sequencing, signed-out Steam Apply Profile, fail-closed stop behavior, and timed progress.'
 Remove-Item -LiteralPath $script:TargetRoot -Recurse -Force
