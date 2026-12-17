@@ -3,7 +3,7 @@
 This file gives Codex and maintainers the operational context needed to work safely in this repository. **Always follow the checked-out source tree.** The generated state block below reports the launcher release marker, not whether that code has shipped to `main`.
 
 <!-- BEGIN GENERATED LAUNCHER STATE -->
-- Launcher release: `2026.12.17.7`
+- Launcher release: `2026.12.17.8`
 - Generated from the unique `# CAFE_RELEASE` marker in `cafe.bat` by `tools/Update-Context.ps1`.
 <!-- END GENERATED LAUNCHER STATE -->
 
@@ -385,3 +385,7 @@ Run the focused tests with `python3 -B -m unittest discover -s scripts -p 'test_
 ## CS2 editor layout
 
 In CS2 / Apps, Extras occupies row 28 and optional website controls occupy rows 29–30, preventing overlap with the reviewed CS2 capture controls. The update-watch workflow and scripts are part of the launcher repository.
+
+## Home PC Remote Control pilot
+
+The existing Settings page exposes Home PC Remote Control only in Home PC mode. The base launcher includes a small install entry point and allowlisted local action dispatch; it never fetches the separate agent in Internet Café mode. The opt-in Windows agent lives in `home-remote/HomeRemote.ps1`; Café checks the file against a launcher-pinned SHA-256 digest. The separately run ProDesk dashboard uses Tailscale Serve owner identity, one-use device enrollment, scoped polling, expiring claims, and local wired Wake-on-LAN. It does not reuse the café web runner's URI or backend. The agent checks Home PC mode and local action permissions before running anything. Existing FACEIT behavior is unchanged. See [pilot and validation instructions](home-remote/README.md).

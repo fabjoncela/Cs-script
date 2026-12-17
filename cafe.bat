@@ -11,7 +11,8 @@ del /q "%CAFE_RESTART_SIGNAL%" >nul 2>&1
 exit /b
 
 # POWERSHELL_GUI
-# CAFE_RELEASE=2026.12.17.7
+# CAFE_RELEASE=2026.12.17.8
+# CAFE_HOME_REMOTE_V1
 
 Add-Type -AssemblyName System.Windows.Forms
 Add-Type -AssemblyName System.Drawing
@@ -1166,6 +1167,7 @@ function Apply-FabMode {
 }
 
 function Open-NvidiaControlPanel {
+    param([switch]$ReturnStatus)
     Write-Log "Opening NVIDIA Control Panel (open-only; it does not itself apply requested options)."
     # Traditional desktop installation
     $paths = @(
@@ -1178,6 +1180,7 @@ function Open-NvidiaControlPanel {
         if (Test-Path -LiteralPath $path) {
             try {
                 Start-Process -FilePath $path -ErrorAction Stop
+                if($ReturnStatus){return $true}
                 return
             } catch {}
         }
@@ -1193,9 +1196,12 @@ function Open-NvidiaControlPanel {
             Start-Process -FilePath "explorer.exe" `
                 -ArgumentList "shell:AppsFolder\$($app.AppID)" `
                 -ErrorAction Stop
+            if($ReturnStatus){return $true}
             return
         }
     } catch {}
+
+    if($ReturnStatus){return $false}
 
     # Last fallback
     Write-Log "NVIDIA Control Panel executable/app not found; opening Store listing." "WARN"
@@ -4049,6 +4055,33 @@ function Get-PCDiagnostics {
         $lines.Add('NVIDIA Control Panel: ' + $(if ($nvPanel) { $nvPanel } else { 'not detected' }))
     } catch { $lines.Add('NVIDIA Control Panel: not detected') }
     return ($lines -join [Environment]::NewLine)
+}
+
+# Local Home Remote worker; separate from the existing cafe web protocol.
+if($env:CAFE_HOME_ACTION){
+    if($env:CAFE_WEB_ACTION){exit 24}
+    try{
+        $deviceFile=Join-Path $env:LOCALAPPDATA 'CafeLauncher\DeviceSettings.json'
+        $remoteFile=Join-Path $env:LOCALAPPDATA 'CafeLauncher\HomeRemote\Device.json'
+        if(-not (Test-Path -LiteralPath $remoteFile -PathType Leaf)){exit 25}
+        $deviceState=Get-Content -LiteralPath $deviceFile -Raw -ErrorAction Stop | ConvertFrom-Json -ErrorAction Stop
+        if($deviceState.Environment -cne 'HomePC'){exit 25}
+        switch -CaseSensitive ($env:CAFE_HOME_ACTION){
+            'open-steam' {
+                $steamPath=Get-SteamExecutable
+                if(-not $steamPath){exit 21}
+                Start-Process -FilePath $steamPath -ErrorAction Stop
+                exit 20
+            }
+            'open-nvidia' {if(Open-NvidiaControlPanel -ReturnStatus){exit 20};exit 21}
+            'detect-pc' {
+                $pc=Get-PCDiagnostics -AsObject
+                if($pc.Steam.Status -ceq 'DETECTED'){exit 22}
+                exit 23
+            }
+            default {exit 24}
+        }
+    }catch{exit 24}
 }
 
 # The portable web runner sets these values only for a verified, claimed
@@ -13397,14 +13430,74 @@ if($script:GitHubRateLimitSnapshot){
         -Limit ([string]$script:GitHubRateLimitSnapshot.Limit)
 }
 
+# Internet Cafe startup never loads, inspects, or downloads the Home Remote package.
+function Get-CafeHomeRemotePackageHash {
+    return '7bb6c021490ce65911edf25913c31e0a7298bb192e7ac857eb84f3426b791b66'
+}
+
+function Open-CafeHomeRemoteSettings {
+    param([switch]$Disable)
+    $folder=Join-Path $env:LOCALAPPDATA 'CafeLauncher\HomeRemote'
+    $scriptFile=Join-Path $folder 'HomeRemote.ps1'
+    $digest=Get-CafeHomeRemotePackageHash
+    $isValid=(Test-Path -LiteralPath $scriptFile -PathType Leaf) -and
+        ((Get-FileHash -LiteralPath $scriptFile -Algorithm SHA256 -ErrorAction Stop).Hash -ieq $digest)
+    if($Disable -and -not $isValid){
+        $hadRemoteConfig=Test-Path -LiteralPath (Join-Path $folder 'Device.json') -PathType Leaf
+        Remove-ItemProperty -LiteralPath 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run' -Name 'CafeLauncherHomeRemote' -ErrorAction SilentlyContinue
+        Unregister-ScheduledTask -TaskName 'CafeLauncherHomeRemote' -Confirm:$false -ErrorAction SilentlyContinue
+        Remove-Item -LiteralPath (Join-Path $folder 'Device.json') -ErrorAction SilentlyContinue
+        if($hadRemoteConfig){[void][Windows.Forms.MessageBox]::Show('Remote control stopped locally. Unpair the PC on the dashboard to revoke Power On.','Café Home Remote')}
+        return
+    }
+    if(-not $Disable){
+        if($script:FaceitDeviceSettings.Environment -cne 'HomePC'){return}
+        if(-not $isValid){
+            $choice=[Windows.Forms.MessageBox]::Show('Install the optional Home Remote add-on? It starts at Windows sign-in only after you pair it.','Café Home Remote','YesNo','Question')
+            if($choice -ne [Windows.Forms.DialogResult]::Yes){return}
+            New-Item -ItemType Directory -Path $folder -Force -ErrorAction Stop | Out-Null
+            $temp=Join-Path $folder ([guid]::NewGuid().ToString('N')+'.download')
+            try{
+                $nearby=Join-Path (Split-Path -Parent $env:CAFE_SCRIPT) 'home-remote\HomeRemote.ps1'
+                if($script:CafeLauncherTestMode -and (Test-Path -LiteralPath $nearby -PathType Leaf)){
+                    Copy-Item -LiteralPath $nearby -Destination $temp -ErrorAction Stop
+                }else{
+                    $uri='https://raw.githubusercontent.com/fabjoncela/Cs-script/main/home-remote/HomeRemote.ps1'
+                    Invoke-WebRequest -UseBasicParsing -Uri $uri -MaximumRedirection 0 -TimeoutSec 15 -OutFile $temp -ErrorAction Stop
+                }
+                if((Get-FileHash -LiteralPath $temp -Algorithm SHA256 -ErrorAction Stop).Hash -ine $digest){throw 'Home Remote package verification failed.'}
+                Move-Item -LiteralPath $temp -Destination $scriptFile -Force -ErrorAction Stop
+            }finally{Remove-Item -LiteralPath $temp -ErrorAction SilentlyContinue}
+        }
+    }
+    $exe=Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
+    $mode=if($Disable){'Disable'}else{'Configure'}
+    $bootstrap=@'
+$ErrorActionPreference='Stop'
+$path=Join-Path $env:LOCALAPPDATA 'CafeLauncher\HomeRemote\HomeRemote.ps1'
+$bytes=[IO.File]::ReadAllBytes($path)
+$sha=[Security.Cryptography.SHA256]::Create()
+try{$actual=[BitConverter]::ToString($sha.ComputeHash($bytes)).Replace('-','').ToLowerInvariant()}finally{$sha.Dispose()}
+if($actual -cne 'PACKAGE_DIGEST'){exit 1}
+& ([ScriptBlock]::Create([Text.Encoding]::UTF8.GetString($bytes))) -Mode 'PACKAGE_MODE' -PackageHash 'PACKAGE_DIGEST' -LauncherPath $env:CAFE_SCRIPT
+'@
+    $bootstrap=$bootstrap.Replace('PACKAGE_DIGEST',$digest).Replace('PACKAGE_MODE',$mode)
+    $argsHome='-NoProfile -STA -EncodedCommand '+[Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($bootstrap))
+    Start-Process -FilePath $exe -ArgumentList $argsHome -WindowStyle Hidden -ErrorAction Stop
+}
+
 function Save-FaceitSettingsFromUi {
     $automation=$script:FaceitDeviceSettings.HomeFeatures.FaceitAutomation
     $environment=if([string]$script:FaceitEnvironmentCombo.SelectedItem -eq 'Home PC'){'HomePC'}else{'InternetCafe'}
+    $previousEnvironment=$script:FaceitDeviceSettings.Environment
     $script:FaceitDeviceSettings.Environment=$environment
     $automation.Enabled=[bool]$script:FaceitAutomationEnabledCheck.Checked
     $automation.WebsiteAutoLogin=[bool]$script:FaceitWebsiteAutoLoginCheck.Checked
     $automation.AntiCheatAutoLogin=[bool]$script:FaceitAntiCheatAutoLoginCheck.Checked
     Save-FaceitDeviceSettings
+    if($previousEnvironment -ceq 'HomePC' -and $environment -ceq 'InternetCafe'){
+        try{Open-CafeHomeRemoteSettings -Disable}catch{Write-Log 'Home Remote cleanup could not be confirmed. Unpair it at the dashboard.' 'WARN'}
+    }
     Update-FaceitSettingsPanel
 }
 
@@ -13464,6 +13557,7 @@ function Update-FaceitRuntimeStatus {
 function Update-FaceitSettingsPanel {
     if(-not $script:FaceitEnvironmentCombo){return}
     $isHomeEnvironment=[string]$script:FaceitEnvironmentCombo.SelectedItem -eq 'Home PC'
+    if($script:CafeHomeRemoteButton){$script:CafeHomeRemoteButton.Enabled=$isHomeEnvironment}
     $script:FaceitAutomationEnabledCheck.Enabled=$isHomeEnvironment
     $active=$isHomeEnvironment -and [bool]$script:FaceitAutomationEnabledCheck.Checked
     $script:FaceitWebsiteAutoLoginCheck.Enabled=$active
@@ -13568,6 +13662,17 @@ $script:FaceitEnvironmentCombo.Width=220
 $script:FaceitEnvironmentCombo.SelectedItem=if($script:FaceitDeviceSettings.Environment -ceq 'HomePC'){'Home PC'}else{'Internet Café'}
 $environmentRow.Controls.Add($environmentLabel);$environmentRow.Controls.Add($script:FaceitEnvironmentCombo)
 $settingsScroll.Controls.Add($environmentRow)
+$script:CafeHomeRemoteButton=New-Object System.Windows.Forms.Button
+$script:CafeHomeRemoteButton.Text='Home PC Remote Control'
+$script:CafeHomeRemoteButton.Size=New-Object System.Drawing.Size(240,34)
+$script:CafeHomeRemoteButton.Enabled=($script:FaceitDeviceSettings.Environment -ceq 'HomePC')
+Style-CafeDashboardButton -Button $script:CafeHomeRemoteButton
+$script:CafeHomeRemoteButton.Add_Click({
+    try{Open-CafeHomeRemoteSettings}
+    catch{[void][Windows.Forms.MessageBox]::Show($_.Exception.Message,'Café Home Remote')}
+})
+$settingsScroll.Controls.Add($script:CafeHomeRemoteButton)
+
 $faceitOptions=New-Object System.Windows.Forms.GroupBox
 $faceitOptions.Text='Home PC → FACEIT automation'
 $faceitOptions.Width=790;$faceitOptions.Height=126
