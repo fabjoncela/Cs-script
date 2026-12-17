@@ -3,7 +3,7 @@
 This file gives Codex and maintainers the operational context needed to work safely in this repository. **Always follow the checked-out source tree.** The generated state block below reports the launcher release marker, not whether that code has shipped to `main`.
 
 <!-- BEGIN GENERATED LAUNCHER STATE -->
-- Launcher release: `2026.12.16.3`
+- Launcher release: `2026.12.17.2`
 - Generated from the unique `# CAFE_RELEASE` marker in `cafe.bat` by `tools/Update-Context.ps1`.
 <!-- END GENERATED LAUNCHER STATE -->
 
@@ -349,7 +349,7 @@ A real CS2/Steam account and monitor smoke test remains separate.
 
 ## Home PC FACEIT login assistance
 
-On the Repeek test branch, if Chrome cannot find the installed extension, rdyrepeek opens the official Repeek Store listing in the same Chrome profile and attempts the initial Add to Chrome click. The user handles Chrome's Add extension confirmation. A second rdyrepeek run configures the two switches after installation.
+If Chrome cannot find the installed extension, rdyrepeek opens the official Repeek Store listing in the same Chrome profile and attempts the initial Add to Chrome click. The user handles Chrome's Add extension confirmation. A second rdyrepeek run configures the two switches after installation.
 
 The web **rdyrepeek** action requires runner 0.7.13, Home PC FACEIT assistance, Portable AutoHotkey, and Chrome. It prefers a unique active FACEIT window or uses the sole Chrome window. FACEIT sign-in is not required. It tries the Repeek toolbar popup or Extensions menu first, then the bottom-right launcher in FACEIT. The helper verifies the official extension document, section and switch state before turning on General and Match Ready. It rechecks both switches and shares the FACEIT setup lock with logFc. If neither popup entry works, the runner opens the exact Repeek extension details in the same Chrome window and turns on Chrome's ordinary enable switch if it is off. It verifies the switch before opening the verified Repeek popup document in a tab. This same settings tab is also used if the extension is already enabled but the popup and FACEIT entry point cannot be opened. The extension Options help page does not count as settings. Chrome approval stays manual. If the helper cannot find the extension, the runner opens the official Chrome Web Store listing.
 
