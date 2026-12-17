@@ -77,3 +77,4 @@ function Start-Process { param($FilePath); if($FilePath -cne 'fake steam'){throw
     Remove-Item -LiteralPath $tmp -Recurse -Force -ErrorAction SilentlyContinue
 }
 Write-Host 'Home Remote PowerShell checks passed.'
+exit 0
