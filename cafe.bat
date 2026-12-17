@@ -8081,12 +8081,12 @@ OpenRepeekInstallPrompt(target, automation) {
             if listing {
                 addButton := FindVisibleControl(listing, automation, "Add to Chrome", 50000)
                 if addButton && ReadAddress(target.root, automation) == address && InvokeRepeekControl(addButton) {
-                    Sleep(300)
-                    Send("{Left}")
-                    Sleep(100)
-                    Send("{Enter}")
-                    return 37
-                }
+    Sleep(1000)
+    WinActivate("ahk_exe chrome.exe")   ; or the dialog's title
+    Sleep(200)
+    Send("{Enter}")
+    return 37
+}
             }
         }
         Sleep(200)
