@@ -3,7 +3,7 @@
 This file gives Codex and maintainers the operational context needed to work safely in this repository. **Always follow the checked-out source tree.** The generated state block below reports the launcher release marker, not whether that code has shipped to `main`.
 
 <!-- BEGIN GENERATED LAUNCHER STATE -->
-- Launcher release: `2026.12.17.8`
+- Launcher release: `2026.12.17.9`
 - Generated from the unique `# CAFE_RELEASE` marker in `cafe.bat` by `tools/Update-Context.ps1`.
 <!-- END GENERATED LAUNCHER STATE -->
 
@@ -385,3 +385,15 @@ Run the focused tests with `python3 -B -m unittest discover -s scripts -p 'test_
 ## CS2 editor layout
 
 In CS2 / Apps, Extras occupies row 28 and optional website controls occupy rows 29–30, preventing overlap with the reviewed CS2 capture controls. The update-watch workflow and scripts are part of the launcher repository.
+
+## Home PC Remote Control pilot
+
+The existing Settings page exposes Home PC Remote Control only in Home PC mode. The base launcher includes a small install entry point and allowlisted local action dispatch; it never fetches the separate agent in Internet Café mode. The opt-in Windows agent lives in `home-remote/HomeRemote.ps1`; Café checks the file against a launcher-pinned SHA-256 digest. The separately run [ProDesk dashboard](https://github.com/fabjoncela/cafelauncher-backend/tree/main/home-remote) uses Tailscale Serve owner identity, one-use device enrollment, scoped polling, expiring claims, and local wired Wake-on-LAN. It does not reuse the café web runner's URI or backend. The agent checks Home PC mode and local action permissions before running anything. Existing FACEIT behavior is unchanged. See [pilot and validation instructions](home-remote/README.md).
+
+### ProDesk dashboard deployment plan
+
+**Planned, not deployed.** Keep the Windows Home agent, its opt-in install entry, and the named Windows actions in `Cs-script`. Move the Linux dashboard and Wake-on-LAN relay from this pilot to [`cafelauncher-backend`](https://github.com/fabjoncela/cafelauncher-backend/blob/dot/home-remote-deployment-plan/context.md). Internet Café mode must not fetch or start the Home agent; the existing café web runner and public routes stay unchanged.
+
+A one-time authorized ProDesk setup will install the dashboard as its own systemd service on an unused loopback port. Publish it through a separate **private Tailscale Serve** endpoint with owner-only access. Never route Home Remote through public Funnel or the existing public API. Keep server configuration and pairing state outside Git and leave the existing tunnels, router settings, and Docker services unchanged.
+
+Once that setup passes its checks, extend the existing backend deployment pipeline to update the dashboard with a dedicated health check and rollback. If the dashboard update fails, restore its previous healthy revision without affecting the public API or mirror.
