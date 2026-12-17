@@ -135,6 +135,29 @@ try{
         $n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -ceq 'Start-HomeAction'
     },$true)
     . ([scriptblock]::Create($agentActionFn.Extent.Text))
+    foreach($functionName in @('Test-HomeRemoteLauncherName','Test-HomeRemoteLauncherPath')){
+        $matcher=$agentAst.Find({param($n)
+            $n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -ceq $functionName
+        },$true)
+        if(-not $matcher){throw "Missing launcher path validator: $functionName"}
+        . ([scriptblock]::Create($matcher.Extent.Text))
+    }
+    if(-not (Test-HomeRemoteLauncherName 'C:\Users\Example\Desktop\cafev16.bat') -or
+       (Test-HomeRemoteLauncherName '\\server\apps\cafe.bat') -or
+       (Test-HomeRemoteLauncherName 'C:\Apps\untrusted&command.bat') -or
+       (Test-HomeRemoteLauncherName 'C:\Apps\other.exe')){
+        throw 'Renamed launchers must still use a safe local batch path.'
+    }
+    if([IO.Path]::DirectorySeparatorChar -eq '\'){
+        $renamed=Join-Path $tmp 'cafev16.bat'
+        $unrelated=Join-Path $tmp 'unrelated.bat'
+        Copy-Item -LiteralPath $launcher -Destination $renamed
+        [IO.File]::WriteAllText($unrelated,'@echo off')
+        if(-not (Test-HomeRemoteLauncherPath $renamed) -or (Test-HomeRemoteLauncherPath $unrelated)){
+            throw 'Accept a renamed Café launcher, but reject unrelated local batch files.'
+        }
+    }
+    function Test-HomeRemoteLauncherPath([string]$Path) { return (Test-Path -LiteralPath $Path -PathType Leaf) }
     function Test-HomeAgentCS2Session {$true}
     # Deliberately point the agent to the old paired launcher path. The agent guard
     # must return before booting that worker, which might not have a CS2 check.

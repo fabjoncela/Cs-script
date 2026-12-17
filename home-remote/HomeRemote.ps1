@@ -34,8 +34,9 @@ function Call-Home([string]$Origin,[string]$Token,[string]$Route,$Body) {
 
 function Read-HomeConfig {
     $cfg=Get-Content -LiteralPath $configPath -Raw | ConvertFrom-Json
-    if(-not (Test-Origin $cfg.origin) -or [IO.Path]::GetFileName([string]$cfg.launcher) -ine 'cafe.bat' -or
-       [string]$cfg.launcher -notmatch '^[A-Za-z]:\\'){throw 'Invalid Home Remote configuration.'}
+    if(-not (Test-Origin $cfg.origin) -or -not (Test-HomeRemoteLauncherName ([string]$cfg.launcher))){
+        throw 'Invalid Home Remote configuration.'
+    }
     $credential=New-Object Management.Automation.PSCredential('CafeHome', (ConvertTo-SecureString -String $cfg.secret))
     $allowed=@($cfg.allowed | Where-Object { $_ -cin $actionsHome } | Select-Object -Unique)
     return @{Origin=[string]$cfg.origin;Launcher=[string]$cfg.launcher;Token=$credential.GetNetworkCredential().Password;Allowed=$allowed}
@@ -91,9 +92,22 @@ function Write-HomeRemoteLog([string]$Action,[string]$Result,[long]$ElapsedMs=0)
 }
 
 
+function Test-HomeRemoteLauncherName([string]$Path) {
+    # A locally chosen drive-qualified .bat may keep its original download name.
+    # Never accept shares, alternate streams, or shell metacharacters.
+    return $Path -match '^[A-Za-z]:\\[^:\r\n<>"|%!?*^&]+\.bat$'
+}
+
 function Test-HomeRemoteLauncherPath([string]$Path) {
-    return ($Path -match '^[A-Za-z]:\\' -and [IO.Path]::GetFileName($Path) -ieq 'cafe.bat' -and
-            (Test-Path -LiteralPath $Path -PathType Leaf))
+    if(-not (Test-HomeRemoteLauncherName $Path)){return $false}
+    try{
+        $file=Get-Item -LiteralPath $Path -Force -ErrorAction Stop
+        if($file.PSIsContainer -or $file.Length -lt 1 -or $file.Length -gt 4MB){return $false}
+        $header=@(Get-Content -LiteralPath $file.FullName -TotalCount 32 -ErrorAction Stop)
+        return ($header -ccontains '@echo off' -and $header -ccontains '# POWERSHELL_GUI' -and
+                $header -ccontains '# CAFE_HOME_REMOTE_V1' -and
+                [bool]($header -cmatch '^# CAFE_RELEASE=\d{4}\.\d+\.\d+\.\d+$'))
+    }catch{return $false}
 }
 
 function Get-HomeRemoteConfiguredLauncher {
@@ -115,7 +129,7 @@ function Test-HomeAgentCS2Session {
 function Start-HomeAction([string]$Action,[string]$Launcher) {
     if(-not (Test-HomeMode) -or -not (Test-Path -LiteralPath $configPath -PathType Leaf)){return 'not_ready'}
     if($Action -cnotin @('open-cafe','open-steam','open-nvidia','detect-pc')){return 'failed'}
-    if(-not (Test-Path -LiteralPath $Launcher -PathType Leaf)){return 'not_ready'}
+    if(-not (Test-HomeRemoteLauncherPath $Launcher)){return 'not_ready'}
     # Also protect paired PCs whose saved launcher still points at a pre-guard build.
     if($Action -cin @('open-steam','open-nvidia') -and (Test-HomeAgentCS2Session)){return 'blocked_cs2'}
     if($Action -ceq 'open-cafe'){
@@ -394,7 +408,7 @@ function Show-HomeAgentTray {
         $worker=[PowerShell]::Create()
         $worker.Runspace=$runspace
         # Transfer only the agent's fixed local helpers; the token stays within the worker's request flow.
-        $functions=@('Test-HomeMode','Test-Origin','Call-Home','Read-HomeConfig','Disable-HomeRemote',
+        $functions=@('Test-HomeMode','Test-Origin','Call-Home','Test-HomeRemoteLauncherName','Test-HomeRemoteLauncherPath','Read-HomeConfig','Disable-HomeRemote',
                      'Write-HomeRemoteLog','Test-HomeAgentCS2Session','Start-HomeAction','Test-HomeAgentDispatchAllowed',
                      'Send-HomeAgentResult','Invoke-HomeAgentWork')
         $definitions=foreach($name in $functions){
@@ -533,7 +547,7 @@ function Show-HomeRemoteSettings {
         }
 
 if(-not (Test-HomeMode)){throw 'Select Home PC in CafeLauncher first.'}
-if(-not (Test-HomeRemoteLauncherPath $LauncherPath)){throw 'A local cafe.bat is required.'}
+if(-not (Test-HomeRemoteLauncherPath $LauncherPath)){throw 'A local Café launcher .bat that supports Home Remote is required.'}
 
 $form=New-Object Windows.Forms.Form
 $form.Text='Café Home Remote'
