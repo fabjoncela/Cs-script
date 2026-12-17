@@ -352,6 +352,22 @@ function Invoke-HomeAgentWork($State,$Wake) {
     }
 }
 
+function Update-HomeRemoteTrayStatus($View,$State,[long]$Started,$Tick) {
+    $now=[DateTime]::UtcNow.Ticks
+    $record=@{version=1;pid=$PID;started=$Started;updated=$now;lastPoll=[long]$State.LastPoll
+              paused=[bool]$State.Paused;connection=[string]$State.Connection;ready=[bool]$State.Ready}
+    $text=Get-HomeAgentSummary $record $true $now
+    $View.Status.Text=$text
+    $View.Pause.Text=if($State.Paused){'Resume'}else{'Pause'}
+    # NotifyIcon tooltips on .NET Framework are limited to 63 characters.
+    $View.Icon.Text=$text.Substring(0,[Math]::Min(63,$text.Length))
+    if($text -ne $Tick.LastText -or ($now-$Tick.LastWrite) -ge [TimeSpan]::FromSeconds(3).Ticks){
+        Write-HomeAgentSnapshot $record
+        $Tick.LastWrite=$now
+        $Tick.LastText=$text
+    }
+}
+
 function Show-HomeAgentTray {
     if(-not [Environment]::UserInteractive -or [Diagnostics.Process]::GetCurrentProcess().SessionId -eq 0){return}
     if(-not (Test-HomeMode) -or -not (Test-Path -LiteralPath $configPath -PathType Leaf)){return}
@@ -404,8 +420,8 @@ foreach($key in $locals.Keys){Set-Variable -Name $key -Value $locals[$key]}
         $tray.Icon=[Drawing.SystemIcons]::Application
         $tray.Text='Café Home Remote'
         $tray.ContextMenuStrip=$menu
-        $label=$menu.Items.Add('Agent starting')
-        $label.Enabled=$false
+        $trayStatusItem=$menu.Items.Add('Agent starting')
+        $trayStatusItem.Enabled=$false
         $pause=$menu.Items.Add('Pause')
         $settingsItem=$menu.Items.Add('Settings...')
         $openDashboard=$menu.Items.Add('Open dashboard')
@@ -417,21 +433,10 @@ foreach($key in $locals.Keys){Set-Variable -Name $key -Value $locals[$key]}
             LastWrite=[long]0
             LastText=''
         }
-        $refresh={
-            $now=[DateTime]::UtcNow.Ticks
-            $record=@{version=1;pid=$PID;started=$started;updated=$now;lastPoll=[long]$state.LastPoll
-                      paused=[bool]$state.Paused;connection=[string]$state.Connection;ready=[bool]$state.Ready}
-            $text=Get-HomeAgentSummary $record $true $now
-            $label.Text=$text
-            $pause.Text=if($state.Paused){'Resume'}else{'Pause'}
-            # NotifyIcon tooltips on .NET Framework are limited to 63 characters.
-            $tray.Text=$text.Substring(0,[Math]::Min(63,$text.Length))
-            if($text -ne $tick.LastText -or ($now-$tick.LastWrite) -ge [TimeSpan]::FromSeconds(3).Ticks){
-                Write-HomeAgentSnapshot $record
-                $tick.LastWrite=$now
-                $tick.LastText=$text
-            }
-        }
+        # Modal Settings pumps tray timers, so retain exact controls instead of
+        # resolving generic names such as $label through the nested callback's scope.
+        $trayView=@{Status=$trayStatusItem;Pause=$pause;Icon=$tray}
+        $refresh={ Update-HomeRemoteTrayStatus $trayView $state $started $tick }
         $pause.Add_Click({
             $state.Paused=-not $state.Paused
             $state.Ready=$false
@@ -556,7 +561,7 @@ $allowedList.Location=New-Object Drawing.Point(15,135)
 $allowedList.Size=New-Object Drawing.Size(505,85)
 $allowedList.CheckOnClick=$true
 $allowedList.AccessibleName='Desktop actions allowed from the phone'
-foreach($label in @('Open Steam','Open NVIDIA Control Panel','Open Cafe','Detect PC')){[void]$allowedList.Items.Add($label,$true)}
+foreach($actionLabel in @('Open Steam','Open NVIDIA Control Panel','Open Cafe','Detect PC')){[void]$allowedList.Items.Add($actionLabel,$true)}
 $form.Controls.Add($allowedList)
 $localStatus=New-Object Windows.Forms.Label
 $localStatus.Location=New-Object Drawing.Point(15,232)

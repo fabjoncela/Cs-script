@@ -96,6 +96,22 @@ try{
     }
     $now=[DateTime]::UtcNow.Ticks
     $status=@{updated=$now;lastPoll=$now;paused=$true;connection='online';ready=$false}
+    # A tray timer may tick inside the modal Settings scope, whose labels are unrelated.
+    $refreshFn=$agentAst.Find({param($n)
+        $n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -ceq 'Update-HomeRemoteTrayStatus'
+    },$true)
+    if(-not $refreshFn){throw 'Missing explicit tray status refresh.'}
+    . ([scriptblock]::Create($refreshFn.Extent.Text))
+    $label='Unrelated Settings label'
+    $view=@{Status=[pscustomobject]@{Text=''};Pause=[pscustomobject]@{Text=''};Icon=[pscustomobject]@{Text=''}}
+    $current=[DateTime]::UtcNow.Ticks
+    $tick=@{LastText='';LastWrite=[long]0}
+    Update-HomeRemoteTrayStatus $view @{LastPoll=$current;Paused=$true;Connection='online';Ready=$false} $current $tick
+    if($view.Status.Text -cne 'Agent paused; dashboard connected' -or $view.Pause.Text -cne 'Resume' -or
+        $view.Icon.Text -cne $view.Status.Text -or $label -cne 'Unrelated Settings label'){
+        throw 'Tray status must update only the supplied tray controls.'
+    }
+
     if((Get-HomeAgentSummary $status $true $now) -cne 'Agent paused; dashboard connected' -or
        (Get-HomeAgentSummary $status $false $now) -cne 'Agent not running'){
         throw 'Live paused and stopped statuses must remain distinct.'
