@@ -7,6 +7,7 @@ $ErrorActionPreference='Stop'
 if(-not $PackageHash){throw 'Start the verified add-on from CafeLauncher.'}
 $root=Join-Path $env:LOCALAPPDATA 'CafeLauncher\HomeRemote'
 $configPath=Join-Path $root 'Device.json'
+$agentStatusPath=Join-Path $root 'AgentStatus.json'
 $settingsPath=Join-Path $env:LOCALAPPDATA 'CafeLauncher\DeviceSettings.json'
 $runKey='HKCU:\Software\Microsoft\Windows\CurrentVersion\Run'
 $runName='CafeLauncherHomeRemote'
@@ -76,6 +77,7 @@ function Write-HomeRemoteLog([string]$Action,[string]$Result,[long]$ElapsedMs=0)
         'detected_steam' {'Steam detected'}
         'detected_no_steam' {'Steam not detected'}
         'not_ready' {'PC or action not ready'}
+        'blocked_cs2' {'blocked while CS2 is running'}
         'failed' {'failed'}
         default {return}
     }
@@ -130,48 +132,348 @@ try{
             22 {'detected_steam'}
             23 {'detected_no_steam'}
             25 {'not_ready'}
+            26 {'blocked_cs2'}
             default {'failed'}
         }
     }catch{return 'failed'}finally{if($process){$process.Dispose()}}
 }
 
-if($Mode -ceq 'Agent'){
+function Get-HomeAgentArguments([string]$Digest,[switch]$Legacy) {
+    # Fixed command. No authorization token, URL, or device details in the task or arguments.
+    $startupCode=@'
+$ErrorActionPreference='Stop'
+$path=Join-Path $env:LOCALAPPDATA 'CafeLauncher\HomeRemote\HomeRemote.ps1'
+if(-not (Test-Path -LiteralPath $path -PathType Leaf)){exit 1}
+$bytes=[IO.File]::ReadAllBytes($path)
+$sha=[Security.Cryptography.SHA256]::Create()
+try{$actual=[BitConverter]::ToString($sha.ComputeHash($bytes)).Replace('-','').ToLowerInvariant()}finally{$sha.Dispose()}
+if($actual -cne 'PACKAGE_DIGEST'){exit 1}
+& ([ScriptBlock]::Create([Text.Encoding]::UTF8.GetString($bytes))) -Mode Agent -PackageHash 'PACKAGE_DIGEST'
+'@
+    $startupCode=$startupCode.Replace('PACKAGE_DIGEST',$Digest)
+    $prefix=if($Legacy){'-NoProfile -WindowStyle Hidden -EncodedCommand '}else{'-NoProfile -STA -WindowStyle Hidden -EncodedCommand '}
+    return $prefix+[Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($startupCode))
+}
+
+function Get-HomeAgentSummary($Record,[bool]$ProcessMatches,[long]$Now) {
+    if(-not $ProcessMatches){return 'Agent not running'}
+    $age=$Now-[long]$Record.updated
+    if($age -lt 0 -or $age -gt [TimeSpan]::FromSeconds(8).Ticks){return 'Agent running; local status is stale'}
+    $pollAge=$Now-[long]$Record.lastPoll
+    $recent=([long]$Record.lastPoll -gt 0 -and $pollAge -ge 0 -and $pollAge -le [TimeSpan]::FromSeconds(12).Ticks)
+    if($Record.connection -ceq 'rejected'){return 'Agent running; dashboard rejected pairing'}
+    if($Record.connection -ceq 'unreachable'){
+        if($Record.paused -eq $true){return 'Agent paused; dashboard unreachable'}
+        return 'Agent running; dashboard unreachable'
+    }
+    if(-not $recent){
+        if($Record.paused -eq $true){return 'Agent paused; no recent dashboard check-in'}
+        return 'Agent running; no recent dashboard check-in'
+    }
+    if($Record.paused -eq $true){return 'Agent paused; dashboard connected'}
+    if($Record.ready -eq $true){return 'Agent running; dashboard connected'}
+    return 'Agent running; dashboard connected, PC not ready'
+}
+
+function Read-HomeAgentSnapshot {
+    try{
+        if((Get-Item -LiteralPath $agentStatusPath -ErrorAction Stop).Length -gt 4096){return}
+        $snapshot=Get-Content -LiteralPath $agentStatusPath -Raw | ConvertFrom-Json
+        if(($snapshot.version -ne 1) -or ($snapshot.pid -le 0)){return}
+        $p=[Diagnostics.Process]::GetProcessById([int]$snapshot.pid)
+        try{
+            if($p.HasExited -or $p.ProcessName -ine 'powershell' -or
+               $p.SessionId -ne [Diagnostics.Process]::GetCurrentProcess().SessionId -or
+               $p.StartTime.ToUniversalTime().Ticks -ne [long]$snapshot.started){return}
+            return $snapshot
+        }finally{$p.Dispose()}
+    }catch{}
+}
+
+function Write-HomeAgentSnapshot($Record) {
+    $tmp=$agentStatusPath+'.'+[guid]::NewGuid().ToString('N')
+    try{
+        [IO.File]::WriteAllText($tmp,(ConvertTo-Json -InputObject $Record -Compress),[Text.UTF8Encoding]::new($false))
+        if([IO.File]::Exists($agentStatusPath)){[IO.File]::Replace($tmp,$agentStatusPath,$null)}
+        else{[IO.File]::Move($tmp,$agentStatusPath)}
+    }catch{}
+    finally{Remove-Item -LiteralPath $tmp -Force -ErrorAction SilentlyContinue}
+}
+
+function Get-HomeAgentTaskDigest([string]$Arguments) {
+    # Recognize only this script's fixed, digest-pinned startup template.
+    if($Arguments -cnotmatch '^-NoProfile (?:-STA )?-WindowStyle Hidden -EncodedCommand ([A-Za-z0-9+/=]+)$'){return}
+    try{
+        $decoded=[Text.Encoding]::Unicode.GetString([Convert]::FromBase64String($Matches[1]))
+        $hashes=[regex]::Matches($decoded,"'([a-f0-9]{64})'")
+        if($hashes.Count -ne 2 -or $hashes[0].Groups[1].Value -cne $hashes[1].Groups[1].Value){return}
+        $digest=$hashes[0].Groups[1].Value
+        if($Arguments -ceq (Get-HomeAgentArguments $digest) -or
+           $Arguments -ceq (Get-HomeAgentArguments $digest -Legacy)){return $digest}
+    }catch{}
+}
+
+function Start-HomeAgent {
+    param([switch]$EnableSignIn)
+    if(-not (Test-HomeMode) -or -not (Test-Path -LiteralPath $configPath -PathType Leaf)){throw 'Home PC has not been paired.'}
+    if(Read-HomeAgentSnapshot){return}
+    $package=Join-Path $root 'HomeRemote.ps1'
+    if((Get-FileHash -LiteralPath $package -Algorithm SHA256).Hash -ine $PackageHash){throw 'Home Remote package verification failed.'}
+    $argsRemote=Get-HomeAgentArguments $PackageHash
+    $account=[Security.Principal.WindowsIdentity]::GetCurrent()
+    $existing=Get-ScheduledTask -TaskName $runName -TaskPath '\' -ErrorAction SilentlyContinue
+    $legacyProcesses=@()
+    if($existing){
+        $action=$existing.Actions
+        $taskUser=[string]$existing.Principal.UserId
+        $taskIsOurs=($taskUser -in @($account.Name,$account.User.Value))
+        if(-not $taskIsOurs){
+            try{$taskIsOurs=([Security.Principal.NTAccount]::new($taskUser).Translate([Security.Principal.SecurityIdentifier]).Value -ceq $account.User.Value)}
+            catch{}
+        }
+        if($action.Count -ne 1 -or $action[0].Execute -ine $psExe -or
+           -not $taskIsOurs -or
+           -not (Get-HomeAgentTaskDigest $action[0].Arguments)){
+            throw 'The existing Home Remote startup task was not recognized. It was left unchanged.'
+        }
+        $legacyArgs=[string]$action[0].Arguments
+        if($legacyArgs -cne $argsRemote){
+            $session=[Diagnostics.Process]::GetCurrentProcess().SessionId
+            $legacyCommandPattern='(?i)-EncodedCommand\s+'+[regex]::Escape(($legacyArgs -split ' ')[-1])+'(?:\s|$)'
+            foreach($candidate in Get-CimInstance -ClassName Win32_Process -Filter "Name='powershell.exe' AND SessionId=$session"){
+                if($candidate.ExecutablePath -ieq $psExe -and $candidate.CommandLine -match $legacyCommandPattern){
+                    $ownerSid=Invoke-CimMethod -InputObject $candidate -MethodName GetOwnerSid
+                    if($ownerSid.ReturnValue -eq 0 -and $ownerSid.Sid -ceq $account.User.Value){$legacyProcesses+=@($candidate)}
+                }
+            }
+        }
+    }
+    if($existing -and $legacyArgs -cne $argsRemote){
+        $taskAction=New-ScheduledTaskAction -Execute $psExe -Argument $argsRemote
+        # Change only the pinned program; retain the user's existing sign-in settings.
+        Set-ScheduledTask -TaskName $runName -TaskPath '\' -Action $taskAction | Out-Null
+    }elseif(-not $existing -and $EnableSignIn){
+        $taskAction=New-ScheduledTaskAction -Execute $psExe -Argument $argsRemote
+        $trigger=New-ScheduledTaskTrigger -AtLogOn -User $account.Name
+        $principal=New-ScheduledTaskPrincipal -UserId $account.Name -LogonType Interactive -RunLevel Limited
+        $settings=New-ScheduledTaskSettingsSet -ExecutionTimeLimit ([TimeSpan]::Zero) -MultipleInstances IgnoreNew -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries
+        Register-ScheduledTask -TaskName $runName -TaskPath '\' -Action $taskAction -Trigger $trigger -Principal $principal -Settings $settings -Force | Out-Null
+    }
+    foreach($candidate in $legacyProcesses){
+        # Re-resolve the CIM instance before stopping it so a recycled PID is never selected.
+        $current=Get-CimInstance -ClassName Win32_Process -Filter ("ProcessId="+[int]$candidate.ProcessId) -ErrorAction SilentlyContinue
+        if($current -and $current.CreationDate -eq $candidate.CreationDate -and $current.CommandLine -eq $candidate.CommandLine){
+            $legacy=Get-Process -Id $candidate.ProcessId -ErrorAction SilentlyContinue
+            if($legacy){
+                Stop-Process -InputObject $legacy -ErrorAction Stop
+                [void]$legacy.WaitForExit(2000)
+            }
+        }
+    }
+    Start-Process -FilePath $psExe -ArgumentList $argsRemote -WindowStyle Hidden -ErrorAction Stop
+}
+
+function Test-HomeAgentDispatchAllowed($State,[bool]$Ready,[string]$Action,$Allowed) {
+    return ($Ready -and -not $State.Paused -and -not $State.Quitting -and $Action -cin $Allowed)
+}
+
+function Send-HomeAgentResult($Config,[string]$Id,[string]$Result) {
+    try {
+        $null=Call-Home $Config.Origin $Config.Token '/device/result' @{id=$Id;result=$Result}
+    }catch{
+        if($Result -cne 'blocked_cs2' -or -not $_.Exception.Response -or [int]$_.Exception.Response.StatusCode -ne 400){throw}
+        # Older dashboards reject the new result without completing the job.
+        $null=Call-Home $Config.Origin $Config.Token '/device/result' @{id=$Id;result='not_ready'}
+    }
+}
+
+function Invoke-HomeAgentWork($State,$Wake) {
+    while(-not $State.Quitting -and (Test-Path -LiteralPath $configPath -PathType Leaf)){
+        if(-not (Test-HomeMode)){[void](Disable-HomeRemote);return}
+        $waitMs=3000
+        try{
+            $cfg=Read-HomeConfig
+            $isReady=(-not $State.Paused -and -not $State.Quitting -and (Test-Path -LiteralPath $cfg.Launcher -PathType Leaf))
+            $answer=Call-Home $cfg.Origin $cfg.Token '/device/poll' @{ready=[bool]$isReady;allowed=@($cfg.Allowed)}
+            $State.LastPoll=[DateTime]::UtcNow.Ticks
+            $State.Connection='online'
+            $State.Ready=[bool]($isReady -and -not $State.Paused -and -not $State.Quitting)
+            $waitMs=if($isReady){1000}else{3000}
+            if($null -ne $answer.job){
+                $id=[string]$answer.job.id
+                if($id -cmatch '^[A-Za-z0-9_-]{24,64}$'){
+                    $action=[string]$answer.job.action
+                    $elapsed=[Diagnostics.Stopwatch]::StartNew()
+                    $result='not_ready'
+                    if(Test-HomeAgentDispatchAllowed $State $isReady $action $cfg.Allowed){
+                        $result=Start-HomeAction $action $cfg.Launcher
+                    }
+                    Write-HomeRemoteLog $action $result $elapsed.ElapsedMilliseconds
+                    Send-HomeAgentResult $cfg $id $result
+                    $waitMs=0
+                }
+            }
+        }catch{
+            $State.Ready=$false
+            if($_.Exception.Response -and [int]$_.Exception.Response.StatusCode -eq 401){$State.Connection='rejected';$waitMs=6000}
+            else{$State.Connection='unreachable';$waitMs=3000}
+        }
+        if($waitMs -gt 0 -and -not $State.Quitting){[void]$Wake.WaitOne($waitMs)}
+    }
+    # Best-effort disconnected status on intentional quit; never revoke or erase pairing here.
+    if($State.Quitting -and (Test-HomeMode) -and (Test-Path -LiteralPath $configPath -PathType Leaf)){
+        try{
+            $cfg=Read-HomeConfig
+            $null=Call-Home $cfg.Origin $cfg.Token '/device/poll' @{ready=$false;allowed=@($cfg.Allowed)}
+        }catch{}
+    }
+}
+
+function Show-HomeAgentTray {
+    if(-not [Environment]::UserInteractive -or [Diagnostics.Process]::GetCurrentProcess().SessionId -eq 0){return}
+    if(-not (Test-HomeMode) -or -not (Test-Path -LiteralPath $configPath -PathType Leaf)){return}
     $sid=[Security.Principal.WindowsIdentity]::GetCurrent().User.Value
     $mutex=New-Object Threading.Mutex($false,('Local\CafeHomeRemote-'+$sid))
     $held=$false
+    $wake=$null
+    $worker=$null
+    $pending=$null
+    $runspace=$null
+    $tray=$null
+    $menu=$null
+    $timer=$null
+    $context=$null
+    $state=[hashtable]::Synchronized(@{Paused=$false;Quitting=$false;Ready=$false;LastPoll=[long]0;Connection='starting'})
     try{
         try{$held=$mutex.WaitOne(0)}catch [Threading.AbandonedMutexException]{$held=$true}
         if(-not $held){return}
-        while(Test-Path -LiteralPath $configPath -PathType Leaf){
-            if(-not (Test-HomeMode)){[void](Disable-HomeRemote);return}
-            $waitMs=3000
-            try{
-                # Reload each poll so replacing the pairing cannot use stale local settings.
-                $cfg=Read-HomeConfig
-                $isReady=([Environment]::UserInteractive -and [Diagnostics.Process]::GetCurrentProcess().SessionId -ne 0 -and (Test-Path -LiteralPath $cfg.Launcher -PathType Leaf))
-                $answer=Call-Home $cfg.Origin $cfg.Token '/device/poll' @{ready=[bool]$isReady;allowed=@($cfg.Allowed)}
-                $waitMs=if($isReady){1000}else{3000}
-                if($null -ne $answer.job){
-                    $id=[string]$answer.job.id
-                    if($id -cmatch '^[A-Za-z0-9_-]{24,64}$'){
-                        $action=[string]$answer.job.action
-                        $elapsed=[Diagnostics.Stopwatch]::StartNew()
-                        $result='not_ready'
-                        if($isReady -and $action -cin $cfg.Allowed){
-                            $result=Start-HomeAction $action $cfg.Launcher
-                        }
-                        Write-HomeRemoteLog $action $result $elapsed.ElapsedMilliseconds
-                        $null=Call-Home $cfg.Origin $cfg.Token '/device/result' @{id=$id;result=$result}
-                        $waitMs=0 # Check for the next queued job as soon as this result is sent.
-                    }
-                }
-            }catch{
-                if($_.Exception.Response -and [int]$_.Exception.Response.StatusCode -eq 401){return}
-                $waitMs=3000
-            }
-            if($waitMs -gt 0){Start-Sleep -Milliseconds $waitMs}
+        Add-Type -AssemblyName System.Windows.Forms
+        Add-Type -AssemblyName System.Drawing
+        $wake=[Threading.AutoResetEvent]::new($false)
+        $runspace=[RunspaceFactory]::CreateRunspace()
+        $runspace.Open()
+        $worker=[PowerShell]::Create()
+        $worker.Runspace=$runspace
+        # Transfer only the agent's fixed local helpers; the token stays within the worker's request flow.
+        $functions=@('Test-HomeMode','Test-Origin','Call-Home','Read-HomeConfig','Disable-HomeRemote',
+                     'Write-HomeRemoteLog','Start-HomeAction','Test-HomeAgentDispatchAllowed','Send-HomeAgentResult','Invoke-HomeAgentWork')
+        $definitions=foreach($name in $functions){
+            "function $name {"+[Environment]::NewLine+(Get-Command -Name $name -CommandType Function).Definition+[Environment]::NewLine+'}'
         }
-    }finally{if($held){$mutex.ReleaseMutex()};$mutex.Dispose()}
+        $entry=@'
+param($shared,$signal,$locals)
+$ErrorActionPreference='Stop'
+[Net.ServicePointManager]::SecurityProtocol=[Net.SecurityProtocolType]::Tls12
+foreach($key in $locals.Keys){Set-Variable -Name $key -Value $locals[$key]}
+'@
+        $entry=$entry+[Environment]::NewLine+($definitions -join [Environment]::NewLine)+[Environment]::NewLine+
+            'Invoke-HomeAgentWork $shared $signal'
+        [void]$worker.AddScript($entry).AddArgument($state).AddArgument($wake).AddArgument(@{
+            configPath=$configPath; settingsPath=$settingsPath; runKey=$runKey; runName=$runName
+            actionsHome=$actionsHome; revokePending=$revokePending; psExe=$psExe
+        })
+        $pending=$worker.BeginInvoke()
+
+        $context=[Windows.Forms.ApplicationContext]::new()
+        $menu=[Windows.Forms.ContextMenuStrip]::new()
+        $tray=[Windows.Forms.NotifyIcon]::new()
+        $tray.Icon=[Drawing.SystemIcons]::Application
+        $tray.Text='Café Home Remote'
+        $tray.ContextMenuStrip=$menu
+        $label=$menu.Items.Add('Agent starting')
+        $label.Enabled=$false
+        $pause=$menu.Items.Add('Pause')
+        $openDashboard=$menu.Items.Add('Open dashboard')
+        $openLogs=$menu.Items.Add('Open logs')
+        $quit=$menu.Items.Add('Quit until sign-in or Start agent')
+        $proc=[Diagnostics.Process]::GetCurrentProcess()
+        try{$started=$proc.StartTime.ToUniversalTime().Ticks}finally{$proc.Dispose()}
+        $tick=@{
+            LastWrite=[long]0
+            LastText=''
+        }
+        $refresh={
+            $now=[DateTime]::UtcNow.Ticks
+            $record=@{version=1;pid=$PID;started=$started;updated=$now;lastPoll=[long]$state.LastPoll
+                      paused=[bool]$state.Paused;connection=[string]$state.Connection;ready=[bool]$state.Ready}
+            $text=Get-HomeAgentSummary $record $true $now
+            $label.Text=$text
+            $pause.Text=if($state.Paused){'Resume'}else{'Pause'}
+            # NotifyIcon tooltips on .NET Framework are limited to 63 characters.
+            $tray.Text=$text.Substring(0,[Math]::Min(63,$text.Length))
+            if($text -ne $tick.LastText -or ($now-$tick.LastWrite) -ge [TimeSpan]::FromSeconds(3).Ticks){
+                Write-HomeAgentSnapshot $record
+                $tick.LastWrite=$now
+                $tick.LastText=$text
+            }
+        }
+        $pause.Add_Click({
+            $state.Paused=-not $state.Paused
+            $state.Ready=$false
+            [void]$wake.Set()
+            & $refresh
+        })
+        $openDashboard.Add_Click({
+            try{
+                $origin=[string](Get-Content -LiteralPath $configPath -Raw | ConvertFrom-Json).origin
+                if(Test-Origin $origin){Start-Process -FilePath $origin -ErrorAction Stop}
+            }catch{[void][Windows.Forms.MessageBox]::Show('The private dashboard address could not be opened.','Café Home Remote')}
+        })
+        $openLogs.Add_Click({
+            try{
+                $log=Join-Path ([IO.Path]::GetTempPath()) 'CafeLauncher.log'
+                if(Test-Path -LiteralPath $log -PathType Leaf){
+                    $notepad=Join-Path $env:SystemRoot 'System32\notepad.exe'
+                    Start-Process -FilePath $notepad -ArgumentList ('"'+$log+'"') -ErrorAction Stop
+                }else{[void][Windows.Forms.MessageBox]::Show('The Café log has not been created yet.','Café Home Remote')}
+            }catch{[void][Windows.Forms.MessageBox]::Show('The Café log could not be opened.','Café Home Remote')}
+        })
+        $quit.Add_Click({
+            $state.Quitting=$true
+            $state.Ready=$false
+            [void]$wake.Set()
+            $tray.Visible=$false
+            $context.ExitThread()
+        })
+        $timer=[Windows.Forms.Timer]::new()
+        $timer.Interval=1000
+        $timer.Add_Tick({
+            if($pending.IsCompleted){$context.ExitThread();return}
+            & $refresh
+        })
+        & $refresh
+        $timer.Start()
+        $tray.Visible=$true
+        [Windows.Forms.Application]::Run($context)
+    }finally{
+        if($held){
+            if($timer){$timer.Stop();$timer.Dispose()}
+            if($tray){$tray.Visible=$false;$tray.Dispose()}
+            if($menu){$menu.Dispose()}
+            if($context){$context.Dispose()}
+            if($wake){
+                $state.Quitting=$true
+                [void]$wake.Set()
+            }
+            Remove-Item -LiteralPath $agentStatusPath -Force -ErrorAction SilentlyContinue
+            if($worker -and $pending){
+                # Let in-flight work report its result. Quit does not interrupt an app already launched.
+                try{
+                    if(-not $pending.AsyncWaitHandle.WaitOne(42000)){$worker.Stop()}
+                    [void]$worker.EndInvoke($pending)
+                }catch{}
+            }
+            if($worker){$worker.Dispose()}
+            if($runspace){$runspace.Dispose()}
+            if($wake){$wake.Dispose()}
+            $mutex.ReleaseMutex()
+        }
+        $mutex.Dispose()
+    }
+}
+
+if($Mode -ceq 'Agent'){
+    Show-HomeAgentTray
     return
 }
 
@@ -190,7 +492,7 @@ if([IO.Path]::GetFileName($LauncherPath) -ine 'cafe.bat' -or $LauncherPath -notm
 $form=New-Object Windows.Forms.Form
 $form.Text='Café Home Remote'
 $form.StartPosition='CenterScreen'
-$form.ClientSize=New-Object Drawing.Size(540,311)
+$form.ClientSize=New-Object Drawing.Size(540,384)
 $info=New-Object Windows.Forms.Label
 $info.Location=New-Object Drawing.Point(15,12)
 $info.Size=New-Object Drawing.Size(505,42)
@@ -215,19 +517,63 @@ $allowedList.CheckOnClick=$true
 $allowedList.AccessibleName='Desktop actions allowed from the phone'
 foreach($label in @('Open Steam','Open NVIDIA Control Panel','Open Cafe','Detect PC')){[void]$allowedList.Items.Add($label,$true)}
 $form.Controls.Add($allowedList)
+$localStatus=New-Object Windows.Forms.Label
+$localStatus.Location=New-Object Drawing.Point(15,232)
+$localStatus.Size=New-Object Drawing.Size(510,38)
+$localStatus.AccessibleName='Local agent and dashboard status'
+$form.Controls.Add($localStatus)
+$startAgent=New-Object Windows.Forms.Button
+$startAgent.Text='Start agent'
+$startAgent.Location=New-Object Drawing.Point(15,278)
+$startAgent.Size=New-Object Drawing.Size(145,32)
+$startAgent.Tag=[long]0
+$form.Controls.Add($startAgent)
+$refreshHomeStatus={
+    $paired=Test-Path -LiteralPath $configPath -PathType Leaf
+    $record=Read-HomeAgentSnapshot
+    $now=[DateTime]::UtcNow.Ticks
+    $starting=([long]$startAgent.Tag -gt $now)
+    $startAgent.Enabled=($paired -and -not $record -and -not $starting)
+    if(-not $paired){$localStatus.Text='Not paired. The agent is not running.';return}
+    if($record){
+        $startAgent.Tag=[long]0
+        $summary=Get-HomeAgentSummary $record $true $now
+        $seconds=[Math]::Floor(($now-[long]$record.lastPoll)/[TimeSpan]::TicksPerSecond)
+        $last=if([long]$record.lastPoll -le 0 -or $seconds -lt 0){'No successful dashboard check-in yet.'}
+              elseif($seconds -gt 120){'Last successful dashboard check-in: over 2 minutes ago.'}
+              else{"Last successful dashboard check-in: $seconds s ago."}
+        $localStatus.Text=$summary+[Environment]::NewLine+$last
+    }elseif($starting){$localStatus.Text='Starting the paired agent; waiting for its local tray status...'}
+    elseif([long]$startAgent.Tag -gt 0){$localStatus.Text='The agent did not start. Try Start agent again; pairing is retained.'}
+    else{$localStatus.Text='Paired, but the tray agent is not running. Use Start agent to reconnect.'}
+}
+$startAgent.Add_Click({
+    try{
+        Start-HomeAgent -EnableSignIn
+        $startAgent.Tag=[DateTime]::UtcNow.AddSeconds(10).Ticks
+    }catch{
+        $startAgent.Tag=[DateTime]::UtcNow.Ticks
+        $info.Text='Could not start Home Remote. Check the installed add-on and startup task; pairing was not changed.'
+    }
+    & $refreshHomeStatus
+})
+$homeStatusTimer=[Windows.Forms.Timer]::new()
+$homeStatusTimer.Interval=1000
+$homeStatusTimer.Add_Tick({& $refreshHomeStatus})
+
 $install=New-Object Windows.Forms.Button
 $install.Text='Pair and enable'
-$install.Location=New-Object Drawing.Point(15,240)
+$install.Location=New-Object Drawing.Point(15,326)
 $install.Size=New-Object Drawing.Size(145,36)
 $form.Controls.Add($install)
 $disable=New-Object Windows.Forms.Button
 $disable.Text='Disable remote control'
-$disable.Location=New-Object Drawing.Point(180,240)
+$disable.Location=New-Object Drawing.Point(180,326)
 $disable.Size=New-Object Drawing.Size(185,36)
 $form.Controls.Add($disable)
 $remove=New-Object Windows.Forms.Button
 $remove.Text='Remove add-on'
-$remove.Location=New-Object Drawing.Point(379,240)
+$remove.Location=New-Object Drawing.Point(379,326)
 $remove.Size=New-Object Drawing.Size(141,36)
 $form.Controls.Add($remove)
 $remove.Add_Click({
@@ -263,26 +609,9 @@ $install.Add_Click({
             if([IO.File]::Exists($configPath)){[IO.File]::Replace($temp,$configPath,$null)}
             else{[IO.File]::Move($temp,$configPath)}
         }finally{Remove-Item -LiteralPath $temp -ErrorAction SilentlyContinue}
-        # Fixed command, with no passwords or agent key in the registry/arguments.
-        $startupCode=@'
-$ErrorActionPreference='Stop'
-$path=Join-Path $env:LOCALAPPDATA 'CafeLauncher\HomeRemote\HomeRemote.ps1'
-if(-not (Test-Path -LiteralPath $path -PathType Leaf)){exit 1}
-$bytes=[IO.File]::ReadAllBytes($path)
-$sha=[Security.Cryptography.SHA256]::Create()
-try{$actual=[BitConverter]::ToString($sha.ComputeHash($bytes)).Replace('-','').ToLowerInvariant()}finally{$sha.Dispose()}
-if($actual -cne 'PACKAGE_DIGEST'){exit 1}
-& ([ScriptBlock]::Create([Text.Encoding]::UTF8.GetString($bytes))) -Mode Agent -PackageHash 'PACKAGE_DIGEST'
-'@
-        $startupCode=$startupCode.Replace('PACKAGE_DIGEST',$PackageHash)
-        $argsRemote='-NoProfile -WindowStyle Hidden -EncodedCommand '+[Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($startupCode))
-        $account=[Security.Principal.WindowsIdentity]::GetCurrent().Name
-        $taskAction=New-ScheduledTaskAction -Execute $psExe -Argument $argsRemote
-        $trigger=New-ScheduledTaskTrigger -AtLogOn -User $account
-        $principal=New-ScheduledTaskPrincipal -UserId $account -LogonType Interactive -RunLevel Limited
-        $settings=New-ScheduledTaskSettingsSet -ExecutionTimeLimit ([TimeSpan]::Zero) -MultipleInstances IgnoreNew -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries
-        Register-ScheduledTask -TaskName $runName -Action $taskAction -Trigger $trigger -Principal $principal -Settings $settings -Force | Out-Null
-        Start-Process -FilePath $psExe -ArgumentList $argsRemote -WindowStyle Hidden
+        Start-HomeAgent
+        $startAgent.Tag=[DateTime]::UtcNow.AddSeconds(10).Ticks
+        & $refreshHomeStatus
         Remove-Item -LiteralPath $revokePending -ErrorAction SilentlyContinue
         $info.Text='Paired. Refresh the dashboard to confirm Café ready.'
     }catch{
@@ -295,5 +624,7 @@ if($actual -cne 'PACKAGE_DIGEST'){exit 1}
         $info.Text='Pairing failed. Verify the private address and request a fresh secret.'
     }finally{$tokenBox.Clear()}
 })
-[void]$form.ShowDialog()
-$form.Dispose()
+& $refreshHomeStatus
+$homeStatusTimer.Start()
+try{[void]$form.ShowDialog()}
+finally{$homeStatusTimer.Stop();$homeStatusTimer.Dispose();$form.Dispose()}

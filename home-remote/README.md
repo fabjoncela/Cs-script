@@ -23,3 +23,16 @@ The Windows tests simulate action logging and worker dispatch without pairing, l
 Completed desktop actions appear in **Show Logs** and in `%TEMP%\CafeLauncher.log` with the `[remote]` tag, the action outcome, and the Windows execution time in milliseconds. It records only fixed action names and outcome labels, never the pairing secret, tokens, or request identifiers. A launch request means Windows accepted the start, not that the app finished opening.
 
 A ready Home PC checks for jobs about once a second and checks again immediately after reporting a result. It backs off to three seconds when not ready or the connection fails. Internet Cafe mode does not run the agent. The ProDesk dashboard refreshes more quickly only while an action is pending; starting Steam or another app may still take longer.
+
+
+### Windows tray controls
+
+After pairing, Windows shows a **Café Home Remote** icon in the notification area (it may be under the hidden-icons arrow). Right-click it to **Pause** or **Resume** new desktop launches, **Open dashboard**, **Open logs**, or **Quit until sign-in or Start agent**.
+
+- **Pause** prevents new remote desktop actions and keeps the dashboard connection alive. The dashboard reports **Agent not ready** rather than offline. Actions already started are not canceled. Closing Café itself does not pause the agent.
+- **Quit** stops the agent without unpairing the PC or removing its existing sign-in task. To bring it back right away, open **Café → Settings → Home PC Remote Control → Start agent**. This uses the verified add-on's own non-elevated startup command; it does not ask for a new pairing secret.
+- The dialog shows whether the local tray agent is running and how recent its last successful dashboard check-in was. A locally running agent can still be unreachable or be rejected by the dashboard. When updating the previous trayless build, the first **Start agent** replaces its recognized program while preserving the existing task's sign-in settings and pairing.
+- While CS2 runs in the same signed-in Windows session, remote **Open Steam** and **Open NVIDIA Control Panel** are blocked rather than queued, so they cannot unexpectedly take focus after the game. Café logs the specific reason. Status, **Detect PC**, other permitted remote actions, and local Café buttons continue to work.
+- **Disable remote control** and **Remove add-on** are distinct from Pause or Quit: they remove local pairing/startup configuration and attempt to revoke access on the dashboard.
+
+Windows acceptance checks: start from a paired PC, confirm the icon and connected status, pause and verify the dashboard reports not ready, resume and verify an authorized action works, Quit and confirm the agent stops while the pairing is retained, then use **Start agent**. Verify the icon and connection return without opening enrollment. Confirm duplicate starts produce only one tray icon. A test run without Windows validates the status, job dispatch and startup command logic, not the native notification area.
