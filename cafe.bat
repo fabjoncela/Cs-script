@@ -8057,6 +8057,38 @@ EnableRepeekInChrome(target, automation) {
     return changed ? 36 : 31
 }
 
+OpenRepeekInstallPrompt(target, automation) {
+    storePath := "chromewebstore.google.com/detail/repeek-formerly-faceit-en/mokknliiomknodkdmpcellamkopbdmao"
+    details := "chrome://extensions/?id=mokknliiomknodkdmpcellamkopbdmao"
+    if !WinActive(target.id)
+        return 31
+    current := ReadAddress(target.root, automation)
+    ; Chrome can redirect a missing extension ID back to the extensions list.
+    if !(current == details || current == "chrome://extensions" || current == "chrome://extensions/")
+        return 31
+    Send("^l")
+    if !WinActive(target.id)
+        return 31
+    SendText("https://" storePath)
+    Send("{Enter}")
+    deadline := A_TickCount + 8000
+    while A_TickCount < deadline {
+        if !WinActive(target.id)
+            return 38
+        address := ReadAddress(target.root, automation)
+        if address == storePath || address == "https://" storePath {
+            listing := FindVisibleControl(target.root, automation, "", 50030, false)
+            if listing {
+                addButton := FindVisibleControl(listing, automation, "Add to Chrome", 50000)
+                if addButton && ReadAddress(target.root, automation) == address && InvokeRepeekControl(addButton)
+                    return 37
+            }
+        }
+        Sleep(200)
+    }
+    return 38
+}
+
 ConfigureRepeek(chromePath, probe := false, allowEnable := true) {
     automation := ComObject("{FF48DBA4-60EF-4201-AA87-54103EEF594E}", "{30CBE57D-D9D0-452A-AB13-7AC5AC4825EE}")
     deadline := A_TickCount + 9500
@@ -8111,6 +8143,8 @@ ConfigureRepeek(chromePath, probe := false, allowEnable := true) {
             if probe || !allowEnable
                 return probe ? 31 : 36
             enabled := EnableRepeekInChrome(target, automation)
+            if enabled = 31
+                return OpenRepeekInstallPrompt(target, automation)
             if enabled != 0
                 return enabled
             if WinActive(target.id) && RegExMatch(ReadAddress(root, automation), "i)^(?:https://)?(?:www\.)?faceit\.com(?:/|$)")
@@ -12946,6 +12980,8 @@ function Invoke-CafeWebRdyRepeek {
                             33 {$detail='Could not verify Match Ready → Enabled. Check that switch in Repeek.'}
                             35 {$detail='Could not identify one active FACEIT tab. Open FACEIT in the Chrome profile you use for Repeek and retry.'}
                             36 {$detail='Could not finish enabling Repeek. Review the extension details or any Chrome prompt, then retry.'}
+                            37 {$detail='Clicked Add to Chrome for Repeek. Review the Chrome prompt and choose Add extension. Then return to FACEIT and press rdyrepeek again.'}
+                            38 {$detail='Opened the official Repeek listing. Click Add to Chrome if available, then review the Chrome prompt.'}
                             default {$detail='Could not read the Repeek controls. Check Repeek in Chrome and retry.'}
                         }
                     }
