@@ -8015,7 +8015,49 @@ EnsureRepeekSection(root, automation, section, description, probe) {
     return false
 }
 
-ConfigureRepeek(chromePath, probe := false) {
+IsRepeekEnableSwitch(element) {
+    ComCall(29, element, "ptr*", &propertyText := 0) ; CurrentAutomationId
+    if !propertyText
+        return false
+    try return StrGet(propertyText, "UTF-16") == "enableToggle"
+    finally DllCall("OleAut32\SysFreeString", "ptr", propertyText)
+}
+
+EnableRepeekInChrome(target, automation) {
+    detailUrl := "chrome://extensions/?id=mokknliiomknodkdmpcellamkopbdmao"
+    WinActivate(target.id)
+    if !WinWaitActive(target.id,, 2)
+        return 36
+    ; Open the exact extension details in the same Chrome profile.
+    Send("^t")
+    if !WinActive(target.id)
+        return 36
+    SendText(detailUrl)
+    Send("{Enter}")
+    changed := false
+    Loop 26 {
+        if WinActive(target.id) && ReadAddress(target.root, automation) == detailUrl {
+            if FindVisibleControl(target.root, automation, "Repeek (formerly FACEIT Enhancer)", 50020, false) {
+                control := FindVisibleControl(target.root, automation, "", 50000, true, false, IsRepeekEnableSwitch)
+                state := ReadRepeekToggle(control)
+                if state = 1 {
+                    Send("^w")
+                    return 0
+                }
+                if state = 0 && !changed {
+                    if !TurnOnRepeekToggle(control)
+                        return 36
+                    changed := true
+                }
+            }
+        }
+        Sleep(200)
+    }
+    ; After a toggle, leave Chrome's own approval or error visible.
+    return changed ? 36 : 31
+}
+
+ConfigureRepeek(chromePath, probe := false, allowEnable := true) {
     automation := ComObject("{FF48DBA4-60EF-4201-AA87-54103EEF594E}", "{30CBE57D-D9D0-452A-AB13-7AC5AC4825EE}")
     deadline := A_TickCount + 9500
     openedFaceit := false
@@ -8063,11 +8105,19 @@ ConfigureRepeek(chromePath, probe := false) {
         ; bottom-right of the FACEIT document. Require a unique match.
         pageRect := Buffer(16, 0)
         ComCall(43, root, "ptr", pageRect)
-        if !InvokeRepeekControl(FindVisibleControl(root, automation, "", 50000, true, false, IsRepeekFaceitLauncher.Bind(pageRect)))
-            return 31
-        Sleep(700)
-        if !FindVisibleControl(root, automation, popupName, 50030, false, false, IsRepeekDocument)
-            return 31
+        if InvokeRepeekControl(FindVisibleControl(root, automation, "", 50000, true, false, IsRepeekFaceitLauncher.Bind(pageRect)))
+            Sleep(700)
+        if !FindVisibleControl(root, automation, popupName, 50030, false, false, IsRepeekDocument) {
+            if probe || !allowEnable
+                return probe ? 31 : 36
+            enabled := EnableRepeekInChrome(target, automation)
+            if enabled != 0
+                return enabled
+            if WinActive(target.id) && RegExMatch(ReadAddress(root, automation), "i)^(?:https://)?(?:www\.)?faceit\.com(?:/|$)")
+                Send("^r")
+            Sleep(700)
+            return ConfigureRepeek(chromePath, false, false)
+        }
     }
     for setting in [["General", "Enable or disable the extension."], ["Match Ready", "Automatically accept match ready dialogs."],
                     ["General", "Enable or disable the extension."], ["Match Ready", "Automatically accept match ready dialogs."]] {
@@ -12895,6 +12945,7 @@ function Invoke-CafeWebRdyRepeek {
                             32 {$detail='Could not verify General → Enabled. Check that switch in Repeek.'}
                             33 {$detail='Could not verify Match Ready → Enabled. Check that switch in Repeek.'}
                             35 {$detail='Could not identify one active FACEIT tab. Open FACEIT in the Chrome profile you use for Repeek and retry.'}
+                            36 {$detail='Could not finish enabling Repeek. Review the extension details or any Chrome prompt, then retry.'}
                             default {$detail='Could not read the Repeek controls. Check Repeek in Chrome and retry.'}
                         }
                     }
