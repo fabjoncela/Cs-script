@@ -62,6 +62,20 @@ try{
     $env:CAFE_HOME_FIXTURE_NVIDIA=$null
     # Tray tests run the actual worker with local stubs: no Windows desktop,
     # credentials, network, scheduled task, or real process is used.
+    # File.Replace needs a true null backup path under Windows PowerShell.
+    $snapshotFn=$agentAst.Find({param($n)
+        $n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -ceq 'Write-HomeAgentSnapshot'
+    },$true)
+    if(-not $snapshotFn){throw 'Missing tray status writer.'}
+    . ([scriptblock]::Create($snapshotFn.Extent.Text))
+    $agentStatusPath=Join-Path $remote 'AgentStatus.test.json'
+    Write-HomeAgentSnapshot @{connection='starting';lastPoll=0}
+    Write-HomeAgentSnapshot @{connection='connected';lastPoll=123}
+    $snapshot=Get-Content -LiteralPath $agentStatusPath -Raw | ConvertFrom-Json
+    if($snapshot.connection -cne 'connected' -or $snapshot.lastPoll -ne 123){
+        throw 'The tray status snapshot must update after its first write.'
+    }
+
     $needed=@('Get-HomeAgentArguments','Get-HomeAgentTaskDigest','Get-HomeAgentSummary',
               'Test-HomeAgentDispatchAllowed','Send-HomeAgentResult','Invoke-HomeAgentWork')
     foreach($name in $needed){

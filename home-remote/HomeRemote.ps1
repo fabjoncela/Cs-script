@@ -217,7 +217,7 @@ function Write-HomeAgentSnapshot($Record) {
     $tmp=$agentStatusPath+'.'+[guid]::NewGuid().ToString('N')
     try{
         [IO.File]::WriteAllText($tmp,(ConvertTo-Json -InputObject $Record -Compress),[Text.UTF8Encoding]::new($false))
-        if([IO.File]::Exists($agentStatusPath)){[IO.File]::Replace($tmp,$agentStatusPath,$null)}
+        if([IO.File]::Exists($agentStatusPath)){[IO.File]::Replace($tmp,$agentStatusPath,[NullString]::Value)}
         else{[IO.File]::Move($tmp,$agentStatusPath)}
     }catch{}
     finally{Remove-Item -LiteralPath $tmp -Force -ErrorAction SilentlyContinue}
@@ -652,7 +652,7 @@ $install.Add_Click({
         $temp=$configPath+'.'+[guid]::NewGuid().ToString('N')
         try{
             [IO.File]::WriteAllText($temp,(ConvertTo-Json -InputObject @{origin=$origin;secret=$encrypted;launcher=$LauncherPath;allowed=$selected} -Compress))
-            if([IO.File]::Exists($configPath)){[IO.File]::Replace($temp,$configPath,$null)}
+            if([IO.File]::Exists($configPath)){[IO.File]::Replace($temp,$configPath,[NullString]::Value)}
             else{[IO.File]::Move($temp,$configPath)}
         }finally{Remove-Item -LiteralPath $temp -ErrorAction SilentlyContinue}
         Start-HomeAgent
