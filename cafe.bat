@@ -8080,8 +8080,13 @@ OpenRepeekInstallPrompt(target, automation) {
             listing := FindVisibleControl(target.root, automation, "", 50030, false)
             if listing {
                 addButton := FindVisibleControl(listing, automation, "Add to Chrome", 50000)
-                if addButton && ReadAddress(target.root, automation) == address && InvokeRepeekControl(addButton)
+                if addButton && ReadAddress(target.root, automation) == address && InvokeRepeekControl(addButton) {
+                    Sleep(300)
+                    Send("{Left}")
+                    Sleep(100)
+                    Send("{Enter}")
                     return 37
+                }
             }
         }
         Sleep(200)
