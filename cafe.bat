@@ -4082,7 +4082,7 @@ if($env:CAFE_WEB_ACTION -ceq 'detect-pc'){
         exit 1
     }
 }
-if($env:CAFE_WEB_ACTION -and $env:CAFE_WEB_ACTION -notin @('play-exec','apply-profile','apply-graphics','do-all','logfc')){exit 1}
+if($env:CAFE_WEB_ACTION -and $env:CAFE_WEB_ACTION -notin @('play-exec','apply-profile','apply-graphics','do-all','logfc','rdyrepeek')){exit 1}
 
 function Show-PCDiagnostics {
     Write-Log 'PC detection started.'
@@ -7933,7 +7933,157 @@ CloseWebLogfcHostHandle(handle) {
     DllCall("CloseHandle", "ptr", handle)
 }
 
+InvokeRepeekControl(control) {
+    if !control
+        return false
+    ComCall(16, control, "int", 10000, "ptr*", &pattern := 0)
+    if !pattern
+        return false
+    ComCall(3, ComValue(13, pattern, 1))
+    return true
+}
+
+RepeekDocumentUrl(element) {
+    ComCall(16, element, "int", 10002, "ptr*", &pattern := 0)
+    if !pattern
+        return ""
+    ComCall(4, ComValue(13, pattern, 1), "ptr*", &url := 0)
+    if !url
+        return ""
+    try return StrGet(url, "UTF-16")
+    finally DllCall("OleAut32\SysFreeString", "ptr", url)
+}
+
+IsRepeekDocument(element) {
+    return RegExMatch(RepeekDocumentUrl(element), "^chrome-extension://mokknliiomknodkdmpcellamkopbdmao/(?:popup|options)/index\.html(?:[?#].*)?$") > 0
+}
+
+IsRepeekFaceitLauncher(pageRect, element) {
+    bounds := Buffer(16, 0)
+    ComCall(43, element, "ptr", bounds)
+    rightGap := NumGet(pageRect, 8, "int") - NumGet(bounds, 8, "int")
+    bottomGap := NumGet(pageRect, 12, "int") - NumGet(bounds, 12, "int")
+    width := NumGet(bounds, 8, "int") - NumGet(bounds, 0, "int")
+    height := NumGet(bounds, 12, "int") - NumGet(bounds, 4, "int")
+    ComCall(23, element, "ptr*", &label := 0)
+    try name := label ? StrGet(label, "UTF-16") : ""
+    finally DllCall("OleAut32\SysFreeString", "ptr", label)
+    return name = "" && width >= 35 && width <= 70 && Abs(width - height) <= 2
+        && rightGap >= 0 && rightGap <= 24 && bottomGap >= 0 && bottomGap <= 24
+}
+
+ReadRepeekToggle(control) {
+    if !control
+        return -1
+    ComCall(16, control, "int", 10015, "ptr*", &pattern := 0)
+    if !pattern
+        return -1
+    ComCall(4, ComValue(13, pattern, 1), "int*", &toggleState := 0)
+    return toggleState
+}
+
+TurnOnRepeekToggle(control) {
+    if ReadRepeekToggle(control) != 0
+        return false
+    ComCall(16, control, "int", 10015, "ptr*", &pattern := 0)
+    if !pattern
+        return false
+    ComCall(3, ComValue(13, pattern, 1))
+    return true
+}
+
+EnsureRepeekSection(root, automation, section, description, probe) {
+    popup := FindVisibleControl(root, automation, "Repeek (formerly FACEIT Enhancer)", 50030, false, false, IsRepeekDocument)
+    if !popup || !InvokeRepeekControl(FindVisibleControl(popup, automation, section, 50000))
+        return false
+    changed := false
+    Loop 18 {
+        popup := FindVisibleControl(root, automation, "Repeek (formerly FACEIT Enhancer)", 50030, false, false, IsRepeekDocument)
+        if popup && FindVisibleControl(popup, automation, description, 50020, false) {
+            control := FindVisibleControl(popup, automation, "Enabled", 50000)
+            state := ReadRepeekToggle(control)
+            if state = 1 || (probe && state = 0)
+                return true
+            if state = 0 && !changed {
+                if !TurnOnRepeekToggle(control)
+                    return false
+                changed := true
+            }
+        }
+        Sleep(180)
+    }
+    return false
+}
+
+ConfigureRepeek(chromePath, probe := false) {
+    automation := ComObject("{FF48DBA4-60EF-4201-AA87-54103EEF594E}", "{30CBE57D-D9D0-452A-AB13-7AC5AC4825EE}")
+    deadline := A_TickCount + 9500
+    openedFaceit := false
+    while A_TickCount < deadline {
+        candidates := []
+        for windowId in WinGetList("ahk_exe chrome.exe") {
+            if StrLower(WinGetProcessPath(windowId)) != StrLower(chromePath)
+                continue
+            ComCall(6, automation, "ptr", windowId, "ptr*", &rootPtr := 0)
+            root := ComValue(13, rootPtr, 1)
+            if RegExMatch(ReadAddress(root, automation), "i)^(?:https://)?(?:www\.)?faceit\.com(?:/|$)")
+                candidates.Push({id: windowId, root: root})
+        }
+        if candidates.Length > 1
+            return 35
+        if candidates.Length = 1
+            break
+        if !openedFaceit && !probe {
+            Run('"' chromePath '" "https://www.faceit.com/en/matchmaking"')
+            openedFaceit := true
+        }
+        Sleep(250)
+    }
+    if candidates.Length != 1
+        return 35
+    target := candidates[1]
+    WinActivate(target.id)
+    root := target.root
+    popupName := "Repeek (formerly FACEIT Enhancer)"
+    verifiedPopup := FindVisibleControl(root, automation, popupName, 50030, false, false, IsRepeekDocument)
+    if !verifiedPopup {
+        launcher := FindVisibleControl(root, automation, popupName, 50000, true, true)
+        if !launcher && InvokeRepeekControl(FindVisibleControl(root, automation, "Extensions", 50000)) {
+            Sleep(350)
+            launcher := FindVisibleControl(root, automation, popupName, 50000, true, true)
+        }
+        InvokeRepeekControl(launcher)
+        Sleep(700)
+        verifiedPopup := FindVisibleControl(root, automation, popupName, 50030, false, false, IsRepeekDocument)
+    }
+    if !verifiedPopup {
+        if !RegExMatch(ReadAddress(root, automation), "i)^(?:https://)?(?:www\.)?faceit\.com(?:/|$)")
+            return 35
+        ; The current in-page launcher is an unlabeled square button at the
+        ; bottom-right of the FACEIT document. Require a unique match.
+        pageRect := Buffer(16, 0)
+        ComCall(43, root, "ptr", pageRect)
+        if !InvokeRepeekControl(FindVisibleControl(root, automation, "", 50000, true, false, IsRepeekFaceitLauncher.Bind(pageRect)))
+            return 31
+        Sleep(700)
+        if !FindVisibleControl(root, automation, popupName, 50030, false, false, IsRepeekDocument)
+            return 31
+    }
+    for setting in [["General", "Enable or disable the extension."], ["Match Ready", "Automatically accept match ready dialogs."],
+                    ["General", "Enable or disable the extension."], ["Match Ready", "Automatically accept match ready dialogs."]] {
+        if !EnsureRepeekSection(root, automation, setting[1], setting[2], probe)
+            return setting[1] = "General" ? 32 : 33
+    }
+    return 0
+}
+
 WatchWebLogfcHost()
+
+if A_Args.Length >= 2 && A_Args[1] = "rdyrepeek" {
+    try ExitApp(ConfigureRepeek(A_Args[2], A_Args.Length = 3 && A_Args[3] = "probe"))
+    catch
+        ExitApp(34)
+}
 
 if A_Args.Length = 3 && A_Args[1] = "verify_anticheat" {
     try ExitApp(ReadAntiCheatSession(A_Args[2], A_Args[3]))
@@ -12710,11 +12860,67 @@ if($env:CAFE_WEB_ACTION -ceq 'play-exec'){
     }
 }
 
+function Invoke-CafeWebRdyRepeek {
+    $step='Set up Repeek'
+    $state='SKIPPED'
+    $detail='Enable Home PC FACEIT assistance in CafeLauncher Settings first.'
+    $lock=[Threading.Mutex]::new($false,'Local\CafeLauncher.FaceitLogfc')
+    $locked=$false
+    try{
+        try{$locked=$lock.WaitOne(0)}catch [Threading.AbandonedMutexException]{$locked=$true}
+        if(-not $locked){
+            $detail='Another FACEIT setup action is running on this Windows session.'
+        }elseif(Test-FaceitAutomationEnabled){
+            $chrome=Get-ChromePath
+            $runtime=Get-FaceitPortableRuntimePath
+            if(-not $chrome){$detail='Chrome is required for rdyrepeek.'}
+            elseif(-not(Test-Path -LiteralPath $runtime -PathType Leaf)){
+                $detail='Download and verify Portable AutoHotkey in CafeLauncher Settings first.'
+            }else{
+                Start-CafeWebProgressStage -Name $step -Detail 'Checking the Repeek toolbar popup and the FACEIT settings button.'
+                $helper=Get-FaceitLoginHelperPath
+                $argsForHelper='/ErrorStdOut "'+$helper+'" rdyrepeek "'+$chrome+'"'
+                $worker=Start-Process -FilePath $runtime -ArgumentList $argsForHelper -WindowStyle Hidden -PassThru -ErrorAction Stop
+                try{
+                    if(-not $worker.WaitForExit(45000)){
+                        $worker.Kill()
+                        $detail='The Repeek settings check timed out. Check the settings in Chrome before retrying.'
+                    }else{
+                        switch($worker.ExitCode){
+                            0 {$state='COMPLETED';$detail='Repeek ready. General and Match Ready are both enabled.'}
+                            31 {
+                                Start-Process -FilePath $chrome -ArgumentList 'https://chromewebstore.google.com/detail/repeek-formerly-faceit-en/mokknliiomknodkdmpcellamkopbdmao' -ErrorAction Stop
+                                $detail='Opened Repeek in the Chrome Web Store. Approve Add extension if needed, or enable Repeek under Manage extensions in Chrome. Return to FACEIT and press rdyrepeek again.'
+                            }
+                            32 {$detail='Could not verify General → Enabled. Check that switch in Repeek.'}
+                            33 {$detail='Could not verify Match Ready → Enabled. Check that switch in Repeek.'}
+                            35 {$detail='Could not identify one active FACEIT tab. Open FACEIT in the Chrome profile you use for Repeek and retry.'}
+                            default {$detail='Could not read the Repeek controls. Check Repeek in Chrome and retry.'}
+                        }
+                    }
+                }finally{$worker.Dispose()}
+            }
+        }
+    }catch{
+        $state='FAILED'
+        $detail='Could not finish Repeek setup. Check the settings in Chrome before retrying.'
+    }finally{
+        if($locked){$lock.ReleaseMutex()}
+        $lock.Dispose()
+    }
+    $status=if($state -eq 'COMPLETED'){'SUCCESS'}elseif($state -eq 'FAILED'){'FAILED'}else{'SKIPPED'}
+    Complete-CafeWebProgressStage -Name $step -Status $status -Detail $detail
+    return (New-CafeWebProfileActionEnvelope -State $state -Summary $detail -Steps @(@{name=$step;status=$status;detail=$detail}))
+}
+
 $webLogfcRequested=$env:CAFE_WEB_ACTION -ceq 'logfc'
-if($env:CAFE_WEB_ACTION -in @('apply-profile','apply-graphics','do-all') -or $webLogfcRequested){
+if($env:CAFE_WEB_ACTION -in @('apply-profile','apply-graphics','do-all') -or $webLogfcRequested -or $env:CAFE_WEB_ACTION -ceq 'rdyrepeek'){
     $webProfile=[string]$env:CAFE_WEB_PROFILE
     try{
-        if($env:CAFE_WEB_REQUEST_ID -notmatch '^[A-Za-z0-9_-]{43}$' -or $webProfile -notmatch '^(FabMode|ArliMode|BrileMode|ArmlMode|OliMode|Provmode)$' -or $env:CAFE_WEB_PROFILE_REVISION -notmatch '^[1-9][0-9]{0,8}$'){
+        $validProfileContext=if($env:CAFE_WEB_ACTION -ceq 'rdyrepeek'){ -not $webProfile -and -not $env:CAFE_WEB_PROFILE_REVISION }else{
+            $webProfile -match '^(FabMode|ArliMode|BrileMode|ArmlMode|OliMode|Provmode)$' -and $env:CAFE_WEB_PROFILE_REVISION -match '^[1-9][0-9]{0,8}$'
+        }
+        if($env:CAFE_WEB_REQUEST_ID -notmatch '^[A-Za-z0-9_-]{43}$' -or -not $validProfileContext){
             throw 'Invalid CafeLauncher web action context.'
         }
         $resultPath=[IO.Path]::GetFullPath([string]$env:CAFE_WEB_RESULT_FILE)
@@ -12730,6 +12936,10 @@ if($env:CAFE_WEB_ACTION -in @('apply-profile','apply-graphics','do-all') -or $we
             'logfc'{
                 $env:CAFE_LOGFC_HOST_PID=[string]$PID
                 Start-FaceitLogfc -ProfileName $webProfile -WebAction
+            }
+            'rdyrepeek'{
+                $env:CAFE_LOGFC_HOST_PID=[string]$PID
+                Invoke-CafeWebRdyRepeek
             }
         }
         Write-CafeWebProgress -Name 'Build final action result' -Status 'SUCCESS' -Detail 'The action routine returned its structured result.'

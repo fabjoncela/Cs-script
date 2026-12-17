@@ -20,13 +20,13 @@ using Microsoft.Win32;
 [assembly: AssemblyDescription("Per-user Windows companion for CafeLauncher web actions.")]
 [assembly: AssemblyCompany("CafeLauncher")]
 [assembly: AssemblyProduct("CafeLauncher Web Runner")]
-[assembly: AssemblyVersion("0.7.12.0")]
-[assembly: AssemblyFileVersion("0.7.12.0")]
+[assembly: AssemblyVersion("0.7.13.0")]
+[assembly: AssemblyFileVersion("0.7.13.0")]
 
 internal static class CafeLauncherWebRunner
 {
     private const string BackendOrigin = "https://fabjon-hp.tail681ec9.ts.net:10000";
-    private const string RunnerVersion = "0.7.12";
+    private const string RunnerVersion = "0.7.13";
     private const string RunnerUninstallKey = @"Software\Microsoft\Windows\CurrentVersion\Uninstall\CafeLauncherWebRunner";
     private const int MaxLauncherBytes = 1000000;
     private const int MaxRunnerBytes = 8 * 1024 * 1024;
@@ -91,11 +91,11 @@ internal static class CafeLauncherWebRunner
                 throw new InvalidOperationException("CafeLauncher returned a different action request.");
             if (!IsSupportedAction(action))
                 throw new InvalidOperationException("This CafeLauncher action is not supported by the installed runner.");
-            if (action == "detect-pc" && profile != null)
-                throw new InvalidOperationException("Detect PC must not include a profile.");
-            if (action != "detect-pc") ProfileCfg(profile);
+            if (!ActionUsesProfile(action) && profile != null)
+                throw new InvalidOperationException("This action must not include a profile.");
+            if (ActionUsesProfile(action)) ProfileCfg(profile);
             int profileRevision = 0;
-            if (action != "detect-pc")
+            if (ActionUsesProfile(action))
             {
                 if (!ticket.ContainsKey("profileRevision") || ticket["profileRevision"] == null ||
                     !Int32.TryParse(Convert.ToString(ticket["profileRevision"], CultureInfo.InvariantCulture), NumberStyles.None, CultureInfo.InvariantCulture, out profileRevision) ||
@@ -641,7 +641,7 @@ internal static class CafeLauncherWebRunner
             SendEvent(requestId, capability, "FAILED", null, null, null, FailureResult(action, profile, "This action is not supported by the installed runner."));
             return 1;
         }
-        if (action != "detect-pc") ProfileCfg(profile);
+        if (ActionUsesProfile(action)) ProfileCfg(profile);
 
         bool actionMayHaveRun = false;
         bool localPlayOutcomeKnown = false;
@@ -1049,15 +1049,22 @@ internal static class CafeLauncherWebRunner
         string source = Encoding.UTF8.GetString(bytes);
         string branch = @"(?m)^\s*if\s*\(\$env:CAFE_WEB_ACTION\s+-ceq\s+'" + Regex.Escape(action) + @"'\)\s*\{";
         if (Regex.IsMatch(source, branch, RegexOptions.CultureInvariant)) return true;
+        if (action == "rdyrepeek")
+            return Regex.IsMatch(source, @"(?m)^\s*'rdyrepeek'\s*\{\s*\$env:CAFE_LOGFC_HOST_PID\s*=\s*\[string\]\$PID\s+Invoke-CafeWebRdyRepeek\s*\}", RegexOptions.CultureInvariant);
         if (action == "logfc")
             return Regex.IsMatch(source, @"(?m)^\s*'logfc'\s*\{\s*\$env:CAFE_LOGFC_HOST_PID\s*=\s*\[string\]\$PID\s+Start-FaceitLogfc -ProfileName \$webProfile -WebAction\s*\}", RegexOptions.CultureInvariant);
         return (action == "apply-profile" || action == "apply-graphics" || action == "do-all") &&
             Regex.IsMatch(source, @"\$env:CAFE_WEB_ACTION\s+-in\s+@\('apply-profile','apply-graphics','do-all'\)", RegexOptions.CultureInvariant);
     }
 
+    private static bool ActionUsesProfile(string action)
+    {
+        return action != "detect-pc" && action != "rdyrepeek";
+    }
+
     private static bool IsSupportedAction(string action)
     {
-        return action == "detect-pc" || action == "play-exec" || action == "apply-profile" || action == "apply-graphics" || action == "do-all" || action == "logfc";
+        return action == "detect-pc" || action == "play-exec" || action == "apply-profile" || action == "apply-graphics" || action == "do-all" || action == "logfc" || action == "rdyrepeek";
     }
 
     internal static string GitBlobSha(byte[] bytes)
@@ -1103,7 +1110,7 @@ internal static class CafeLauncherWebRunner
             start.EnvironmentVariables["CAFE_WEB_REQUEST_ID"] = requestId;
             start.EnvironmentVariables["CAFE_WEB_RESULT_FILE"] = resultPath;
             start.EnvironmentVariables["CAFE_WEB_PROGRESS_DIR"] = progressDirectory;
-            if (action != "detect-pc") start.EnvironmentVariables["CAFE_WEB_PROFILE_REVISION"] = profileRevision.ToString(CultureInfo.InvariantCulture);
+            if (ActionUsesProfile(action)) start.EnvironmentVariables["CAFE_WEB_PROFILE_REVISION"] = profileRevision.ToString(CultureInfo.InvariantCulture);
             if (runnerUpdated) start.EnvironmentVariables["CAFE_WEB_RUNNER_UPDATED"] = "1";
             if (profile != null) start.EnvironmentVariables["CAFE_WEB_PROFILE"] = profile;
             using (Process process = Process.Start(start))
@@ -1398,12 +1405,12 @@ internal static class CafeLauncherWebRunner
                 { "data", new Dictionary<string, object> { { "steamLaunchRequested", false }, { "cs2AlreadyRunning", false }, { "executionOutcomeKnown", true }, { "cfgName", ProfileCfg(profile) }, { "consoleCommands", new object[0] } } }
             };
         }
-        if (action == "apply-profile" || action == "apply-graphics" || action == "do-all" || action == "logfc")
+        if (action == "apply-profile" || action == "apply-graphics" || action == "do-all" || action == "logfc" || action == "rdyrepeek")
         {
             return new Dictionary<string, object>
             {
                 { "summary", summary },
-                { "steps", new object[] { Step(action == "apply-profile" ? "Apply profile" : action == "apply-graphics" ? "Apply game graphics" : action == "logfc" ? "logFc" : "Do All", "FAILED", "The runner did not receive a local result. Check this PC before retrying.") } },
+                { "steps", new object[] { Step(action == "apply-profile" ? "Apply profile" : action == "apply-graphics" ? "Apply game graphics" : action == "logfc" ? "logFc" : action == "rdyrepeek" ? "rdyrepeek" : "Do All", "FAILED", "The runner did not receive a local result. Check this PC before retrying.") } },
                 { "data", new Dictionary<string, object> { { "executionOutcomeKnown", true } } }
             };
         }

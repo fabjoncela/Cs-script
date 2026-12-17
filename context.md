@@ -349,6 +349,8 @@ A real CS2/Steam account and monitor smoke test remains separate.
 
 ## Home PC FACEIT login assistance
 
+The web **rdyrepeek** action requires runner 0.7.13, Home PC FACEIT assistance, Portable AutoHotkey, and one active FACEIT tab in Chrome. This action applies to that Chrome profile. It tries the Repeek toolbar popup or Extensions menu first, then the bottom-right launcher in FACEIT. The helper verifies the official extension document, section and switch state before turning on General and Match Ready. It rechecks both switches and shares the FACEIT setup lock with logFc. If the popup cannot be found, the runner opens the official Chrome Web Store listing for user approval or re-enabling the extension.
+
 The web page offers **logFc** below **Do All**. The runner sends the ticket's selected profile to the same local sign-in routine used by the desktop row. Windows Home PC settings, saved credentials, and the expected account name remain local. The web action reports progress and failures on the page, including account mismatches, without launcher confirmation dialogs. It requires runner 0.7.12 or newer and a launcher that supports the `logfc` action. Browser verification remains manual when FACEIT requests a challenge. One logFc run per Windows session can hold the shared lock at a time.
 
 New and invalid device settings fail closed to Internet Café mode with FACEIT automation disabled. The Settings tab supports a separate Home PC mode, master opt-in, website and Anti-Cheat toggles, selected-profile credentials, encrypted repository sync, deletion, and optional portable AutoHotkey v2 setup. Existing Apply Profile and Apply Graphics actions do not initiate FACEIT login.
