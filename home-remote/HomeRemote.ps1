@@ -192,6 +192,29 @@ if($actual -cne 'PACKAGE_DIGEST'){exit 1}
     return $prefix+[Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($startupCode))
 }
 
+function ConvertTo-HomeWakeSummary($Payload,[long]$NowUnix) {
+    # Store only the two version-tolerant, non-identifying fields.
+    if($null -eq $Payload -or $Payload.status -isnot [string] -or
+       $Payload.status -cnotin @('checking','reachable','unconfirmed','not_configured')){return}
+    if($Payload.at -isnot [int] -and $Payload.at -isnot [long]){return}
+    $at=[long]$Payload.at
+    if($at -lt 946684800 -or $at -gt ($NowUnix+300)){return}
+    return [pscustomobject]@{at=$at;status=[string]$Payload.status}
+}
+
+function Format-HomeWakeSummary($Payload,[long]$NowUnix) {
+    $summary=ConvertTo-HomeWakeSummary $Payload $NowUnix
+    if(-not $summary){return 'Last power-on check: not reported by the agent yet.'}
+    $when=[DateTimeOffset]::FromUnixTimeSeconds($summary.at).ToLocalTime().ToString('g')
+    $detail=switch -CaseSensitive ($summary.status) {
+        'reachable' {'Tailscale reachability confirmed (not Windows sign-in)'}
+        'unconfirmed' {'PC reachability was not confirmed'}
+        'checking' {'Tailscale reachability check in progress'}
+        'not_configured' {'Tailscale reachability check not configured'}
+    }
+    return ('Last power-on check: {0} - {1}.' -f $when,$detail)
+}
+
 function Get-HomeAgentSummary($Record,[bool]$ProcessMatches,[long]$Now) {
     if(-not $ProcessMatches){return 'Agent not running'}
     $age=$Now-[long]$Record.updated
@@ -332,6 +355,7 @@ function Invoke-HomeAgentWork($State,$Wake) {
             $cfg=Read-HomeConfig
             $isReady=(-not $State.Paused -and -not $State.Quitting -and (Test-Path -LiteralPath $cfg.Launcher -PathType Leaf))
             $answer=Call-Home $cfg.Origin $cfg.Token '/device/poll' @{ready=[bool]$isReady;allowed=@($cfg.Allowed)}
+            $State.LastWake=ConvertTo-HomeWakeSummary $answer.last_wake ([DateTimeOffset]::UtcNow.ToUnixTimeSeconds())
             $State.LastPoll=[DateTime]::UtcNow.Ticks
             $State.Connection='online'
             $State.Ready=[bool]($isReady -and -not $State.Paused -and -not $State.Quitting)
@@ -352,7 +376,7 @@ function Invoke-HomeAgentWork($State,$Wake) {
             }
         }catch{
             $State.Ready=$false
-            if($_.Exception.Response -and [int]$_.Exception.Response.StatusCode -eq 401){$State.Connection='rejected';$waitMs=6000}
+            if($_.Exception.Response -and [int]$_.Exception.Response.StatusCode -eq 401){$State.Connection='rejected';$State.LastWake=$null;$waitMs=6000}
             else{$State.Connection='unreachable';$waitMs=3000}
         }
         if($waitMs -gt 0 -and -not $State.Quitting){[void]$Wake.WaitOne($waitMs)}
@@ -370,15 +394,18 @@ function Update-HomeRemoteTrayStatus($View,$State,[long]$Started,$Tick) {
     $now=[DateTime]::UtcNow.Ticks
     $record=@{version=1;pid=$PID;started=$Started;updated=$now;lastPoll=[long]$State.LastPoll
               paused=[bool]$State.Paused;connection=[string]$State.Connection;ready=[bool]$State.Ready}
+    $record.lastWake=ConvertTo-HomeWakeSummary $State.LastWake ([DateTimeOffset]::UtcNow.ToUnixTimeSeconds())
+    $wakeKey=if($record.lastWake){'{0}:{1}' -f $record.lastWake.at,$record.lastWake.status}else{''}
     $text=Get-HomeAgentSummary $record $true $now
     $View.Status.Text=$text
     $View.Pause.Text=if($State.Paused){'Resume'}else{'Pause'}
     # NotifyIcon tooltips on .NET Framework are limited to 63 characters.
     $View.Icon.Text=$text.Substring(0,[Math]::Min(63,$text.Length))
-    if($text -ne $Tick.LastText -or ($now-$Tick.LastWrite) -ge [TimeSpan]::FromSeconds(3).Ticks){
+    if($text -ne $Tick.LastText -or $wakeKey -ne $Tick.LastWakeKey -or ($now-$Tick.LastWrite) -ge [TimeSpan]::FromSeconds(3).Ticks){
         Write-HomeAgentSnapshot $record
         $Tick.LastWrite=$now
         $Tick.LastText=$text
+        $Tick.LastWakeKey=$wakeKey
     }
 }
 
@@ -396,7 +423,7 @@ function Show-HomeAgentTray {
     $menu=$null
     $timer=$null
     $context=$null
-    $state=[hashtable]::Synchronized(@{Paused=$false;Quitting=$false;Ready=$false;LastPoll=[long]0;Connection='starting'})
+    $state=[hashtable]::Synchronized(@{Paused=$false;Quitting=$false;Ready=$false;LastPoll=[long]0;Connection='starting';LastWake=$null})
     try{
         try{$held=$mutex.WaitOne(0)}catch [Threading.AbandonedMutexException]{$held=$true}
         if(-not $held){return}
@@ -410,7 +437,7 @@ function Show-HomeAgentTray {
         # Transfer only the agent's fixed local helpers; the token stays within the worker's request flow.
         $functions=@('Test-HomeMode','Test-Origin','Call-Home','Test-HomeRemoteLauncherName','Test-HomeRemoteLauncherPath','Read-HomeConfig','Disable-HomeRemote',
                      'Write-HomeRemoteLog','Test-HomeAgentCS2Session','Start-HomeAction','Test-HomeAgentDispatchAllowed',
-                     'Send-HomeAgentResult','Invoke-HomeAgentWork')
+                     'Send-HomeAgentResult','ConvertTo-HomeWakeSummary','Invoke-HomeAgentWork')
         $definitions=foreach($name in $functions){
             "function $name {"+[Environment]::NewLine+(Get-Command -Name $name -CommandType Function).Definition+[Environment]::NewLine+'}'
         }
@@ -446,6 +473,7 @@ foreach($key in $locals.Keys){Set-Variable -Name $key -Value $locals[$key]}
         $tick=@{
             LastWrite=[long]0
             LastText=''
+            LastWakeKey=''
         }
         # Modal Settings pumps tray timers, so retain exact controls instead of
         # resolving generic names such as $label through the nested callback's scope.
@@ -552,7 +580,7 @@ if(-not (Test-HomeRemoteLauncherPath $LauncherPath)){throw 'A local Café launch
 $form=New-Object Windows.Forms.Form
 $form.Text='Café Home Remote'
 $form.StartPosition='CenterScreen'
-$form.ClientSize=New-Object Drawing.Size(540,384)
+$form.ClientSize=New-Object Drawing.Size(540,428)
 $info=New-Object Windows.Forms.Label
 $info.Location=New-Object Drawing.Point(15,12)
 $info.Size=New-Object Drawing.Size(505,42)
@@ -582,9 +610,14 @@ $localStatus.Location=New-Object Drawing.Point(15,232)
 $localStatus.Size=New-Object Drawing.Size(510,38)
 $localStatus.AccessibleName='Local agent and dashboard status'
 $form.Controls.Add($localStatus)
+$powerHistory=New-Object Windows.Forms.Label
+$powerHistory.Location=New-Object Drawing.Point(15,273)
+$powerHistory.Size=New-Object Drawing.Size(510,38)
+$powerHistory.AccessibleName='Last power-on check history'
+$form.Controls.Add($powerHistory)
 $startAgent=New-Object Windows.Forms.Button
 $startAgent.Text='Start agent'
-$startAgent.Location=New-Object Drawing.Point(15,278)
+$startAgent.Location=New-Object Drawing.Point(15,322)
 $startAgent.Size=New-Object Drawing.Size(145,32)
 $startAgent.Tag=[long]0
 $form.Controls.Add($startAgent)
@@ -594,6 +627,8 @@ $refreshHomeStatus={
     $now=[DateTime]::UtcNow.Ticks
     $starting=([long]$startAgent.Tag -gt $now)
     $startAgent.Enabled=($paired -and -not $record -and -not $starting)
+    $history=if($paired -and $record){$record.lastWake}else{$null}
+    $powerHistory.Text=Format-HomeWakeSummary $history ([DateTimeOffset]::UtcNow.ToUnixTimeSeconds())
     if(-not $paired){$localStatus.Text='Not paired. The agent is not running.';return}
     if($record){
         $startAgent.Tag=[long]0
@@ -623,18 +658,18 @@ $homeStatusTimer.Add_Tick({& $refreshHomeStatus})
 
 $install=New-Object Windows.Forms.Button
 $install.Text='Pair and enable'
-$install.Location=New-Object Drawing.Point(15,326)
+$install.Location=New-Object Drawing.Point(15,370)
 $install.Size=New-Object Drawing.Size(145,36)
 $form.Controls.Add($install)
 $disable=New-Object Windows.Forms.Button
 $disable.Text='Unpair PC'
 $disable.AccessibleName='Unpair this PC from the dashboard'
-$disable.Location=New-Object Drawing.Point(180,326)
+$disable.Location=New-Object Drawing.Point(180,370)
 $disable.Size=New-Object Drawing.Size(185,36)
 $form.Controls.Add($disable)
 $remove=New-Object Windows.Forms.Button
 $remove.Text='Remove add-on'
-$remove.Location=New-Object Drawing.Point(379,326)
+$remove.Location=New-Object Drawing.Point(379,370)
 $remove.Size=New-Object Drawing.Size(141,36)
 $form.Controls.Add($remove)
 $remove.Add_Click({
