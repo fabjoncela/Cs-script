@@ -8105,7 +8105,7 @@ OpenRepeekSettingsTab(target, automation, newTab := false) {
             return false
         popup := FindVisibleControl(target.root, automation, "Repeek (formerly FACEIT Enhancer)", 50030, false, false, IsRepeekDocument)
         if popup && FindVisibleControl(popup, automation, "General", 50000)
-            return true
+            return popup
         Sleep(200)
     }
     return false
@@ -8149,6 +8149,7 @@ ConfigureRepeek(chromePath, probe := false) {
     WinActivate(target.id)
     root := target.root
     popupName := "Repeek (formerly FACEIT Enhancer)"
+    openedSettings := 0
     verifiedPopup := FindVisibleControl(root, automation, popupName, 50030, false, false, IsRepeekDocument)
     if !verifiedPopup {
         launcher := FindVisibleControl(root, automation, popupName, 50000, true, true)
@@ -8171,13 +8172,15 @@ ConfigureRepeek(chromePath, probe := false) {
         if !FindVisibleControl(root, automation, popupName, 50030, false, false, IsRepeekDocument) {
             if probe
                 return 31
-            if !OpenRepeekSettingsTab(target, automation, true) {
+            openedSettings := OpenRepeekSettingsTab(target, automation, true)
+            if !openedSettings {
                 enabled := EnableRepeekInChrome(target, automation)
                 if enabled = 31
                     return OpenRepeekInstallPrompt(target, automation)
                 if enabled != 0
                     return enabled
-                if !OpenRepeekSettingsTab(target, automation)
+                openedSettings := OpenRepeekSettingsTab(target, automation)
+                if !openedSettings
                     return 39
             }
         }
@@ -8186,6 +8189,20 @@ ConfigureRepeek(chromePath, probe := false) {
                     ["General", "Enable or disable the extension."], ["Match Ready", "Automatically accept match ready dialogs."]] {
         if !EnsureRepeekSection(root, automation, setting[1], setting[2], probe)
             return setting[1] = "General" ? 32 : 33
+    }
+    try {
+        ; Close only the settings document opened by this run.
+        settingsUrl := "chrome-extension://mokknliiomknodkdmpcellamkopbdmao/popup/index.html"
+        if openedSettings && WinActive(target.id) && ReadAddress(root, automation) == settingsUrl {
+            currentSettings := FindVisibleControl(root, automation, popupName, 50030, false, false, IsRepeekDocument)
+            if currentSettings {
+                ComCall(3, automation, "ptr", openedSettings, "ptr", currentSettings, "int*", &sameDocument := 0)
+                if sameDocument && WinActive(target.id) && ReadAddress(root, automation) == settingsUrl
+                    Send("^w")
+            }
+        }
+    } catch {
+        ; Both switches were verified. A stale tab must not change the result.
     }
     return 0
 }
