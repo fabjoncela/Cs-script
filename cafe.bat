@@ -11,7 +11,7 @@ del /q "%CAFE_RESTART_SIGNAL%" >nul 2>&1
 exit /b
 
 # POWERSHELL_GUI
-# CAFE_RELEASE=2026.12.17.7
+# CAFE_RELEASE=2026.12.17.8
 
 Add-Type -AssemblyName System.Windows.Forms
 Add-Type -AssemblyName System.Drawing
@@ -7992,27 +7992,131 @@ TurnOnRepeekToggle(control) {
     return true
 }
 
-EnsureRepeekSection(root, automation, section, description, probe) {
-    popup := FindVisibleControl(root, automation, "Repeek (formerly FACEIT Enhancer)", 50030, false, false, IsRepeekDocument)
-    if !popup || !InvokeRepeekControl(FindVisibleControl(popup, automation, section, 50000))
+GetRepeekPopup(target, automation) {
+    return FindVisibleControl(target.root, automation, "Repeek (formerly FACEIT Enhancer)", 50030, false, false, IsRepeekDocument)
+}
+
+WaitForRepeekPopup(target, automation, budget, requireGeneral := false) {
+    deadline := A_TickCount + budget
+    loop {
+        if !WinActive(target.id)
+            return 0
+        try {
+            popup := GetRepeekPopup(target, automation)
+            if popup && (!requireGeneral || FindVisibleControl(popup, automation, "General", 50000))
+                return popup
+        }
+        if A_TickCount >= deadline
+            return 0
+        Sleep(90)
+    }
+}
+
+SameRepeekElement(automation, first, second) {
+    if !first || !second
         return false
+    try {
+        ComCall(3, automation, "ptr", first, "ptr", second, "int*", &same := 0)
+        return !!same
+    } catch {
+        return false
+    }
+}
+
+IsSelectedRepeekBrowserTab(rootTop, element) {
+    bounds := Buffer(16, 0)
+    ComCall(43, element, "ptr", bounds)
+    if NumGet(bounds, 4, "int") < rootTop || NumGet(bounds, 4, "int") - rootTop > 85
+        return false
+    ComCall(16, element, "int", 10010, "ptr*", &selection := 0)
+    if !selection
+        return false
+    ComCall(6, ComValue(13, selection, 1), "int*", &selected := 0)
+    return !!selected
+}
+
+SelectedRepeekBrowserTab(target, automation) {
+    if !WinActive(target.id)
+        return 0
+    try {
+        bounds := Buffer(16, 0)
+        ComCall(43, target.root, "ptr", bounds)
+        return FindVisibleControl(target.root, automation, "", 50019, false, false,
+            IsSelectedRepeekBrowserTab.Bind(NumGet(bounds, 4, "int")))
+    } catch {
+        return 0
+    }
+}
+
+OwnsSelectedRepeekTab(target, automation, tab) {
+    return SameRepeekElement(automation, tab, SelectedRepeekBrowserTab(target, automation))
+}
+
+OpenRepeekWorkTab(target, automation) {
+    oldTab := SelectedRepeekBrowserTab(target, automation)
+    if !oldTab
+        return 0
+    Send("^t")
+    deadline := A_TickCount + 850
+    while A_TickCount < deadline {
+        if !WinActive(target.id)
+            return 0
+        tab := SelectedRepeekBrowserTab(target, automation)
+        if tab && !SameRepeekElement(automation, oldTab, tab) {
+            address := ReadAddress(target.root, automation)
+            if address = "" || address == "chrome://newtab" || address == "chrome://newtab/"
+                return tab
+            return 0
+        }
+        Sleep(70)
+    }
+    return 0
+}
+
+NavigateRepeekWorkTab(target, automation, tab, url) {
+    if !OwnsSelectedRepeekTab(target, automation, tab)
+        return false
+    Send("^l")
+    if !OwnsSelectedRepeekTab(target, automation, tab)
+        return false
+    SendText(url)
+    Send("{Enter}")
+    return true
+}
+
+EnsureRepeekSection(target, automation, section, description, readOnly) {
+    popup := GetRepeekPopup(target, automation)
+    if !popup || !WinActive(target.id)
+        return 0
+    if !FindVisibleControl(popup, automation, description, 50020, false) {
+        if !InvokeRepeekControl(FindVisibleControl(popup, automation, section, 50000))
+            return 0
+    }
     changed := false
-    Loop 18 {
-        popup := FindVisibleControl(root, automation, "Repeek (formerly FACEIT Enhancer)", 50030, false, false, IsRepeekDocument)
-        if popup && FindVisibleControl(popup, automation, description, 50020, false) {
-            control := FindVisibleControl(popup, automation, "Enabled", 50000)
-            state := ReadRepeekToggle(control)
-            if state = 1 || (probe && state = 0)
-                return true
-            if state = 0 && !changed {
-                if !TurnOnRepeekToggle(control)
-                    return false
-                changed := true
+    deadline := A_TickCount + 2200
+    loop {
+        if !WinActive(target.id)
+            return 0
+        try {
+            popup := GetRepeekPopup(target, automation)
+            if popup && FindVisibleControl(popup, automation, description, 50020, false) {
+                control := FindVisibleControl(popup, automation, "Enabled", 50000)
+                state := ReadRepeekToggle(control)
+                if state = 1
+                    return changed ? 2 : 1
+                if state = 0 && readOnly
+                    return 3
+                if state = 0 && !changed {
+                    if !TurnOnRepeekToggle(control)
+                        return 0
+                    changed := true
+                }
             }
         }
-        Sleep(180)
+        if A_TickCount >= deadline
+            return 0
+        Sleep(90)
     }
-    return false
 }
 
 IsRepeekEnableSwitch(element) {
@@ -8023,27 +8127,27 @@ IsRepeekEnableSwitch(element) {
     finally DllCall("OleAut32\SysFreeString", "ptr", propertyText)
 }
 
-EnableRepeekInChrome(target, automation) {
+EnableRepeekInChrome(target, automation, tab) {
     detailUrl := "chrome://extensions/?id=mokknliiomknodkdmpcellamkopbdmao"
-    WinActivate(target.id)
-    if !WinWaitActive(target.id,, 2)
+    if !NavigateRepeekWorkTab(target, automation, tab, detailUrl)
         return 36
-    ; Open the exact extension details in the same Chrome profile.
-    Send("^t")
-    if !WinActive(target.id)
-        return 36
-    SendText(detailUrl)
-    Send("{Enter}")
     changed := false
-    Loop 26 {
-        if WinActive(target.id) && ReadAddress(target.root, automation) == detailUrl {
-            if FindVisibleControl(target.root, automation, "Repeek (formerly FACEIT Enhancer)", 50020, false) {
+    deadline := A_TickCount + 3600
+    loop {
+        if !OwnsSelectedRepeekTab(target, automation, tab)
+            return 36
+        try {
+            address := ReadAddress(target.root, automation)
+            if address == "chrome://extensions" || address == "chrome://extensions/" {
+                ; The exact details URL redirects here when the extension is absent.
+                if !changed && FindVisibleControl(target.root, automation, "Extensions", 50020, false)
+                    return 31
+            }
+            if address == detailUrl && FindVisibleControl(target.root, automation, "Repeek (formerly FACEIT Enhancer)", 50020, false) {
                 control := FindVisibleControl(target.root, automation, "", 50000, true, false, IsRepeekEnableSwitch)
                 state := ReadRepeekToggle(control)
-                if state = 1 {
-                    ; Keep the verified details tab active for the options fallback.
+                if state = 1
                     return 0
-                }
                 if state = 0 && !changed {
                     if !TurnOnRepeekToggle(control)
                         return 36
@@ -8051,74 +8155,100 @@ EnableRepeekInChrome(target, automation) {
                 }
             }
         }
-        Sleep(200)
+        if A_TickCount >= deadline
+            return changed ? 36 : 31
+        Sleep(110)
     }
-    ; After a toggle, leave Chrome's own approval or error visible.
-    return changed ? 36 : 31
 }
 
-OpenRepeekInstallPrompt(target, automation) {
+WaitForRepeekInstallation(target, automation, tab, stageFile) {
     storePath := "chromewebstore.google.com/detail/repeek-formerly-faceit-en/mokknliiomknodkdmpcellamkopbdmao"
-    details := "chrome://extensions/?id=mokknliiomknodkdmpcellamkopbdmao"
-    if !WinActive(target.id)
-        return 31
-    current := ReadAddress(target.root, automation)
-    ; Chrome can redirect a missing extension ID back to the extensions list.
-    if !(current == details || current == "chrome://extensions" || current == "chrome://extensions/")
-        return 31
-    Send("^l")
-    if !WinActive(target.id)
-        return 31
-    SendText("https://" storePath)
-    Send("{Enter}")
-    deadline := A_TickCount + 8000
+    if !NavigateRepeekWorkTab(target, automation, tab, "https://" storePath)
+        return 38
+    if stageFile != ""
+        try FileAppend("waiting_for_chrome_approval", stageFile, "UTF-8-RAW")
+    ; Installation approval is manual. No simulated clicks or keystrokes at the
+    ; browser permission prompt, and no settings changes merely because it vanished.
+    deadline := A_TickCount + 55000
+    clicked := false
+    listingSeen := false
     while A_TickCount < deadline {
-        if !WinActive(target.id)
-            return 38
-        address := ReadAddress(target.root, automation)
-        if address == storePath || address == "https://" storePath {
-            listing := FindVisibleControl(target.root, automation, "", 50030, false)
-            if listing {
-                addButton := FindVisibleControl(listing, automation, "Add to Chrome", 50000)
-                if addButton && ReadAddress(target.root, automation) == address && InvokeRepeekControl(addButton) {
-    Sleep(1000)
-    WinActivate("ahk_exe chrome.exe")
-    Sleep(200)
-    Send("{Right}")
-    Sleep(150)
-    Send("{Enter}")
-    return 37
-}
+        try {
+            if OwnsSelectedRepeekTab(target, automation, tab) {
+                address := ReadAddress(target.root, automation)
+                if address == storePath || address == "https://" storePath {
+                    listingSeen := true
+                    if FindVisibleControl(target.root, automation, "Remove from Chrome", 50000, false)
+                        return 0
+                    if !clicked {
+                        add := FindVisibleControl(target.root, automation, "Add to Chrome", 50000)
+                        if add && ReadAddress(target.root, automation) == address && OwnsSelectedRepeekTab(target, automation, tab)
+                            clicked := InvokeRepeekControl(add)
+                    }
+                }
             }
+        } catch {
+            ; Chrome can briefly replace its accessibility tree during installation.
         }
-        Sleep(200)
+        Sleep(220)
     }
-    return 38
+    return listingSeen ? 37 : 38
 }
 
-OpenRepeekSettingsTab(target, automation, newTab := false) {
+OpenRepeekSettingsTab(target, automation, tab, budget := 2400) {
     settingsUrl := "chrome-extension://mokknliiomknodkdmpcellamkopbdmao/popup/index.html"
-    WinActivate(target.id)
-    if !WinWaitActive(target.id,, 2)
-        return false
-    Send(newTab ? "^t" : "^l")
-    if !WinActive(target.id)
-        return false
-    SendText(settingsUrl)
-    Send("{Enter}")
-    deadline := A_TickCount + 7000
-    while A_TickCount < deadline {
-        if !WinActive(target.id)
-            return false
-        popup := FindVisibleControl(target.root, automation, "Repeek (formerly FACEIT Enhancer)", 50030, false, false, IsRepeekDocument)
-        if popup && FindVisibleControl(popup, automation, "General", 50000)
-            return popup
-        Sleep(200)
+    if !NavigateRepeekWorkTab(target, automation, tab, settingsUrl)
+        return 0
+    popup := WaitForRepeekPopup(target, automation, budget, true)
+    return popup && OwnsSelectedRepeekTab(target, automation, tab)
+        && ReadAddress(target.root, automation) == settingsUrl ? popup : 0
+}
+
+RepeekTabStillPresent(target, automation, tab) {
+    ; After Ctrl+W, verify that the original tab item is gone, not just unselected.
+    ; Use all tab items, including those scrolled off the tab strip.
+    conditionValue := Buffer(24, 0)
+    NumPut("ushort", 3, conditionValue)
+    NumPut("int", 50019, conditionValue, 8)
+    ComCall(23, automation, "int", 30003, "ptr", conditionValue, "ptr*", &condition := 0)
+    ComCall(6, target.root, "int", 4, "ptr", ComValue(13, condition, 1), "ptr*", &matches := 0)
+    elements := ComValue(13, matches, 1)
+    ComCall(3, elements, "int*", &count := 0)
+    if count = 0
+        return true
+    Loop count {
+        ComCall(4, elements, "int", A_Index - 1, "ptr*", &candidate := 0)
+        if SameRepeekElement(automation, tab, ComValue(13, candidate, 1))
+            return true
     }
     return false
 }
 
-ConfigureRepeek(chromePath, probe := false) {
+CloseVerifiedRepeekSettingsTab(target, automation, tab, document) {
+    url := "chrome-extension://mokknliiomknodkdmpcellamkopbdmao/popup/index.html"
+    try {
+        if !OwnsSelectedRepeekTab(target, automation, tab) || ReadAddress(target.root, automation) != url
+            return false
+        if !SameRepeekElement(automation, document, GetRepeekPopup(target, automation))
+            return false
+        if !OwnsSelectedRepeekTab(target, automation, tab) || ReadAddress(target.root, automation) != url
+            return false
+        Send("^w")
+        deadline := A_TickCount + 950
+        while A_TickCount < deadline {
+            if !WinActive(target.id)
+                return false
+            selected := SelectedRepeekBrowserTab(target, automation)
+            if selected && !SameRepeekElement(automation, tab, selected) && ReadAddress(target.root, automation) != url
+                && !RepeekTabStillPresent(target, automation, tab)
+                return true
+            Sleep(90)
+        }
+    }
+    return false
+}
+
+ConfigureRepeek(chromePath, probe := false, stageFile := "") {
     automation := ComObject("{FF48DBA4-60EF-4201-AA87-54103EEF594E}", "{30CBE57D-D9D0-452A-AB13-7AC5AC4825EE}")
     deadline := A_TickCount + 9500
     openedFaceit := false
@@ -8154,70 +8284,75 @@ ConfigureRepeek(chromePath, probe := false) {
         return 35
     target := candidates[1]
     WinActivate(target.id)
+    if !WinWaitActive(target.id,, 2)
+        return 35
     root := target.root
     popupName := "Repeek (formerly FACEIT Enhancer)"
     openedSettings := 0
-    verifiedPopup := FindVisibleControl(root, automation, popupName, 50030, false, false, IsRepeekDocument)
+    workTab := 0
+    verifiedPopup := GetRepeekPopup(target, automation)
     if !verifiedPopup {
         launcher := FindVisibleControl(root, automation, popupName, 50000, true, true)
         if !launcher && InvokeRepeekControl(FindVisibleControl(root, automation, "Extensions", 50000)) {
-            Sleep(350)
-            launcher := FindVisibleControl(root, automation, popupName, 50000, true, true)
+            menuDeadline := A_TickCount + 420
+            while !launcher && WinActive(target.id) && A_TickCount < menuDeadline {
+                launcher := FindVisibleControl(root, automation, popupName, 50000, true, true)
+                if !launcher
+                    Sleep(75)
+            }
         }
-        InvokeRepeekControl(launcher)
-        Sleep(700)
-        verifiedPopup := FindVisibleControl(root, automation, popupName, 50030, false, false, IsRepeekDocument)
+        if launcher && InvokeRepeekControl(launcher)
+            verifiedPopup := WaitForRepeekPopup(target, automation, 1050)
+    }
+    if !verifiedPopup && RegExMatch(ReadAddress(root, automation), "i)^(?:https://)?(?:www\.)?faceit\.com(?:/|$)") {
+        pageRect := Buffer(16, 0)
+        ComCall(43, root, "ptr", pageRect)
+        if InvokeRepeekControl(FindVisibleControl(root, automation, "", 50000, true, false, IsRepeekFaceitLauncher.Bind(pageRect)))
+            verifiedPopup := WaitForRepeekPopup(target, automation, 1050)
     }
     if !verifiedPopup {
-        if RegExMatch(ReadAddress(root, automation), "i)^(?:https://)?(?:www\.)?faceit\.com(?:/|$)") {
-            ; The current in-page launcher is an unlabeled square button.
-            pageRect := Buffer(16, 0)
-            ComCall(43, root, "ptr", pageRect)
-            if InvokeRepeekControl(FindVisibleControl(root, automation, "", 50000, true, false, IsRepeekFaceitLauncher.Bind(pageRect)))
-                Sleep(700)
-        }
-        if !FindVisibleControl(root, automation, popupName, 50030, false, false, IsRepeekDocument) {
-            if probe
-                return 31
-            openedSettings := OpenRepeekSettingsTab(target, automation, true)
-            if !openedSettings {
-                enabled := EnableRepeekInChrome(target, automation)
-                if enabled = 31
-                    return OpenRepeekInstallPrompt(target, automation)
-                if enabled != 0
-                    return enabled
-                openedSettings := OpenRepeekSettingsTab(target, automation)
-                if !openedSettings
-                    return 39
+        if probe
+            return 31
+        workTab := OpenRepeekWorkTab(target, automation)
+        if !workTab
+            return 36
+        openedSettings := OpenRepeekSettingsTab(target, automation, workTab)
+        if !openedSettings {
+            enabled := EnableRepeekInChrome(target, automation, workTab)
+            if enabled = 31 {
+                installed := WaitForRepeekInstallation(target, automation, workTab, stageFile)
+                if installed != 0
+                    return installed
+            } else if enabled != 0 {
+                return enabled
             }
+            openedSettings := OpenRepeekSettingsTab(target, automation, workTab, 5000)
+            if !openedSettings
+                return 39
         }
     }
-    for setting in [["General", "Enable or disable the extension."], ["Match Ready", "Automatically accept match ready dialogs."],
-                    ["General", "Enable or disable the extension."], ["Match Ready", "Automatically accept match ready dialogs."]] {
-        if !EnsureRepeekSection(root, automation, setting[1], setting[2], probe)
-            return setting[1] = "General" ? 32 : 33
+    general := EnsureRepeekSection(target, automation, "General", "Enable or disable the extension.", probe)
+    if !general
+        return 32
+    matchReady := EnsureRepeekSection(target, automation, "Match Ready", "Automatically accept match ready dialogs.", probe)
+    if !matchReady
+        return 33
+    if !probe && (general = 2 || matchReady = 2) {
+        ; If a write occurred, read both back without toggling anything again.
+        if EnsureRepeekSection(target, automation, "General", "Enable or disable the extension.", true) != 1
+            return 32
+        if EnsureRepeekSection(target, automation, "Match Ready", "Automatically accept match ready dialogs.", true) != 1
+            return 33
     }
-    try {
-        ; Close only the settings document opened by this run.
-        settingsUrl := "chrome-extension://mokknliiomknodkdmpcellamkopbdmao/popup/index.html"
-        if openedSettings && WinActive(target.id) && ReadAddress(root, automation) == settingsUrl {
-            currentSettings := FindVisibleControl(root, automation, popupName, 50030, false, false, IsRepeekDocument)
-            if currentSettings {
-                ComCall(3, automation, "ptr", openedSettings, "ptr", currentSettings, "int*", &sameDocument := 0)
-                if sameDocument && WinActive(target.id) && ReadAddress(root, automation) == settingsUrl
-                    Send("^w")
-            }
-        }
-    } catch {
-        ; Both switches were verified. A stale tab must not change the result.
-    }
+    if openedSettings
+        return CloseVerifiedRepeekSettingsTab(target, automation, workTab, openedSettings) ? 41 : 40
     return 0
 }
 
 WatchWebLogfcHost()
 
 if A_Args.Length >= 2 && A_Args[1] = "rdyrepeek" {
-    try ExitApp(ConfigureRepeek(A_Args[2], A_Args.Length = 3 && A_Args[3] = "probe"))
+    try ExitApp(ConfigureRepeek(A_Args[2], A_Args.Length = 3 && A_Args[3] = "probe", A_Args.Length = 3 && A_Args[3] != "probe" ? A_Args[3] : ""))
     catch
         ExitApp(34)
 }
@@ -13016,30 +13151,42 @@ function Invoke-CafeWebRdyRepeek {
             }else{
                 Start-CafeWebProgressStage -Name $step -Detail 'Checking the Repeek toolbar popup and the FACEIT settings button.'
                 $helper=Get-FaceitLoginHelperPath
-                $argsForHelper='/ErrorStdOut "'+$helper+'" rdyrepeek "'+$chrome+'"'
-                $worker=Start-Process -FilePath $runtime -ArgumentList $argsForHelper -WindowStyle Hidden -PassThru -ErrorAction Stop
+                $stageFile=Join-Path ([IO.Path]::GetTempPath()) ('CafeRepeek-'+[guid]::NewGuid().ToString('N')+'.stage')
+                $argsForHelper='/ErrorStdOut "'+$helper+'" rdyrepeek "'+$chrome+'" "'+$stageFile+'"'
+                $worker=$null
                 try{
-                    if(-not $worker.WaitForExit(45000)){
+                    $worker=Start-Process -FilePath $runtime -ArgumentList $argsForHelper -WindowStyle Hidden -PassThru -ErrorAction Stop
+                    $timer=[Diagnostics.Stopwatch]::StartNew()
+                    $waitingReported=$false
+                    while(-not $worker.WaitForExit(200) -and $timer.ElapsedMilliseconds -lt 105000){
+                        if(-not $waitingReported -and (Test-Path -LiteralPath $stageFile -PathType Leaf)){
+                            $waitingReported=$true
+                            Write-CafeWebProgress -Name $step -Status 'RUNNING' -Detail 'If installing Repeek, approve Add extension in Chrome and leave the store tab selected. This run continues once Chrome confirms installation.'
+                        }
+                    }
+                    if(-not $worker.HasExited){
                         $worker.Kill()
-                        $detail='The Repeek settings check timed out. Check the settings in Chrome before retrying.'
+                        $detail='Repeek setup timed out. Check the extension in Chrome before retrying.'
                     }else{
                         switch($worker.ExitCode){
-                            0 {$state='COMPLETED';$detail='Repeek ready. General and Match Ready are both enabled.'}
-                            31 {
-                                Start-Process -FilePath $chrome -ArgumentList 'https://chromewebstore.google.com/detail/repeek-formerly-faceit-en/mokknliiomknodkdmpcellamkopbdmao' -ErrorAction Stop
-                                $detail='Opened Repeek in the Chrome Web Store. Approve Add extension if needed, or enable Repeek under Manage extensions in Chrome. Return to FACEIT and press rdyrepeek again.'
-                            }
+                            0 {$state='COMPLETED';$detail='Repeek ready. General and Match Ready are both enabled. No separate settings tab was opened.'}
+                            31 {$detail='Could not locate Repeek in this Chrome window. Check the extension and retry.'}
                             32 {$detail='Could not verify General → Enabled. Check that switch in Repeek.'}
                             33 {$detail='Could not verify Match Ready → Enabled. Check that switch in Repeek.'}
                             35 {$detail='Could not identify the Chrome profile to configure. Leave one Chrome window open and retry.'}
-                            36 {$detail='Could not finish enabling Repeek. Review the extension details or any Chrome prompt, then retry.'}
-                            37 {$detail='Clicked Add to Chrome for Repeek. Review the Chrome prompt and choose Add extension. Then return to FACEIT and press rdyrepeek again.'}
-                            38 {$detail='Opened the official Repeek listing. Click Add to Chrome if available, then review the Chrome prompt.'}
-                            39 {$detail='Chrome verified Repeek is enabled, but its settings could not be opened. Open Repeek from the Chrome toolbar to finish setup.'}
+                            36 {$detail='Could not safely open or verify the Repeek settings tab. Keep the selected Chrome window active and retry.'}
+                            37 {$detail='Chrome did not confirm installation before the wait expired. Finish approving Add extension, leave the store tab selected, and retry.'}
+                            38 {$detail='The official Repeek listing could not be verified in the active tab. Check Chrome before retrying.'}
+                            39 {$detail='Chrome detected Repeek, but its settings could not be opened. Open Repeek from the Chrome toolbar to finish setup.'}
+                            40 {$state='COMPLETED';$detail='Repeek ready. Both switches are enabled. Settings tab closure could not be verified; check Chrome.'}
+                            41 {$state='COMPLETED';$detail='Repeek ready. Both switches are enabled, and the settings tab opened by rdyrepeek was closed.'}
                             default {$detail='Could not read the Repeek controls. Check Repeek in Chrome and retry.'}
                         }
                     }
-                }finally{$worker.Dispose()}
+                }finally{
+                    if($worker){$worker.Dispose()}
+                    Remove-Item -LiteralPath $stageFile -Force -ErrorAction SilentlyContinue
+                }
             }
         }
     }catch{
