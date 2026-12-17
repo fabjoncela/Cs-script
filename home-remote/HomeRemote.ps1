@@ -567,7 +567,8 @@ $install.Location=New-Object Drawing.Point(15,326)
 $install.Size=New-Object Drawing.Size(145,36)
 $form.Controls.Add($install)
 $disable=New-Object Windows.Forms.Button
-$disable.Text='Disable remote control'
+$disable.Text='Unpair PC'
+$disable.AccessibleName='Unpair this PC from the dashboard'
 $disable.Location=New-Object Drawing.Point(180,326)
 $disable.Size=New-Object Drawing.Size(185,36)
 $form.Controls.Add($disable)
@@ -586,7 +587,11 @@ $remove.Add_Click({
     $form.Close()
 })
 $disable.Add_Click({
-    if(Disable-HomeRemote){$info.Text='Remote control is disabled.'}
+    $confirmed=[Windows.Forms.MessageBox]::Show(
+        $form,'Unpair this PC from the dashboard? This stops the agent, removes its sign-in task, and requires a new pairing secret to reconnect. For a temporary stop, use Pause or Quit in the tray.',
+        'Unpair PC','YesNo','Warning','Button2')
+    if($confirmed -ne [Windows.Forms.DialogResult]::Yes){return}
+    if(Disable-HomeRemote){$info.Text='Unpaired. Use Pair PC on the dashboard to reconnect.'}
     else{$info.Text='Stopped locally. Unpair the PC on the dashboard to revoke access there.'}
     $tokenBox.Clear()
 })
