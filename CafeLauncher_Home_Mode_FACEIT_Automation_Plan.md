@@ -1,6 +1,7 @@
 # CafeLauncher — Home PC & FACEIT Auto-Login Implementation Plan
 
-**Status:** Implementation complete on `codex/faceit-home-mode-automation-20261113`; live GitHub and FACEIT validation remain outstanding.
+**FACEIT status:** Implementation complete on `codex/faceit-home-mode-automation-20261113`; live GitHub and FACEIT validation remain outstanding.
+**Remote control status:** [Plan only; see section 14](#14-home-pc-remote-control-and-cold-boot).
 **Purpose:** Introduce optional Home PC features using an encrypted private-repository credential store and AutoHotkey v2, while preserving all existing internet café behavior. Windows Credential Manager is a later migration option.
 
 ## 1. Objective and design principles
@@ -248,7 +249,7 @@ GitHub confirms the target repository is private and grants the connected accoun
 
 ## 12. Future expansion
 
-Keep Home PC conveniences as independently enabled modules. Possible later features: Windows startup integration, personal app shortcuts, automatic Steam startup, local session preferences, and device-specific automation. Do not duplicate CafeLauncher core logic.
+Keep Home PC conveniences as independently enabled modules. The phone dashboard, startup integration, and remote app shortcuts are planned in [section 14](#14-home-pc-remote-control-and-cold-boot). Do not duplicate CafeLauncher core logic.
 
 ### Later phase — Windows Credential Manager migration (only after explicit user request)
 
@@ -266,6 +267,51 @@ Keep Home PC conveniences as independently enabled modules. Possible later featu
 - Treat Anti-Cheat sign-out separately. First confirm that its current official authentication flow supports sign-out or account switching; automate only that supported flow and verify the resulting account state. Do not assume website logout switches the Anti-Cheat session.
 - Make account switching explicit and visible because website logout signs out the active browser session. Do not clear cookies, edit browser storage, or manipulate authentication tokens to switch accounts.
 
-## 13. Definition of done
+## 13. FACEIT definition of done
 
 The implementation code is in place on the feature branch. Completion of live rollout validation still requires confirming private-repository access and testing FACEIT website / Anti-Cheat behavior in the user's session. The existing café workflow defaults remain unchanged; Home PC automation is opt-in; credential records are DPAPI-encrypted before repository storage; AutoHotkey v2 is portable and optional; and CAPTCHA/2FA remains manual. No successful FACEIT authentication is claimed by the automated checks.
+
+## 14. Home PC remote control and cold boot
+
+**Status: planning only.** This extends the existing `cafe.bat` Home PC mode alongside FACEIT Automation. It does not replace the café web app, change the existing FACEIT sign-in flow, or deploy anything.
+
+### 14.1. Which component does what
+
+- **`cafe.bat`:** Keep the normal launcher and shared actions in the base package. Under **Settings → Home PC → Remote Control**, add setup, pairing, action permissions, and a disable/remove control. Reuse the same action functions for desktop buttons and remote requests; do not click the launcher UI or depend on screen resolution or window position.
+- **Home add-on on Windows:** A non-admin agent starts at sign-in for the paired user and checks the ProDesk for work over an authenticated connection. It can invoke supported Café actions even when the launcher window is closed. Reuse the existing runner's named-action, claim, and result conventions where practical, but do not require a browser or the `cafelauncher://` handler on the gaming PC. Do not change the café web runner or its deployment.
+- **Dashboard on the always-on Ubuntu ProDesk:** A separate service owns phone access, pairing, command status, and the local Wake-on-LAN relay. Use [Tailscale Serve](https://tailscale.com/docs/features/tailscale-serve) with owner-only access as the default. Use a separate [Cloudflare Tunnel hostname protected by Cloudflare Access](https://developers.cloudflare.com/cloudflare-one/access-controls/applications/http-apps/self-hosted-public-app/) if browser-only access without the Tailscale app is preferred. Do not use public Funnel for this control surface. Leave existing tunnels and router settings alone.
+
+### 14.2. Keep Internet Café mode lean
+
+A fresh Internet Café installation, including a normal launcher update, must not contain or download Home-only executable logic, contact the Home dashboard, or start or register a Home background task. The base ships only a small settings/bootstrap entry and shared Café functions. Moving the existing Home-only FACEIT helpers into the add-on is part of this packaging change, not a rewrite of FACEIT behavior.
+
+When a user explicitly enables Home PC, explain and install a separate versioned add-on from the official release source. Verify it using a trusted signing key and check launcher compatibility before activation. Download optional dependencies such as AutoHotkey only when the feature needing them is enabled. Failed installs leave normal Café behavior available. Upgrade Home files only while Home Mode is enabled. Preserve existing per-user FACEIT configuration and encrypted records; never transfer them to the dashboard.
+
+Disabling Remote Control stops its agent and cancels its queued requests. Switching back to Internet Café disables all Home services, unregisters Home startup, revokes remote pairing, and removes the PC's Wake control. An inactive verified package may be kept for re-enable; offer separate removal. If the ProDesk is unreachable during disablement, stop the agent locally immediately and show that server-side unpairing still needs confirmation.
+
+### 14.3. Make full shutdown the power-on test
+
+The flow is **iPhone on cellular → private dashboard → ProDesk → local magic packet → wired Windows PC**. Only the ProDesk needs to be online before the button is pressed. The gaming PC must start from a true **S5 full shutdown**, still connected to AC with the PSU switched on. A successful wake from sleep does not count.
+
+Test Ethernet wake from the ProDesk locally before building the dashboard. Check the motherboard's wake and standby-power settings, and distinguish Fast Startup/hybrid shutdown from S5. [Microsoft notes that S5 wake depends on firmware support](https://learn.microsoft.com/en-us/windows/win32/power/system-power-states). Repeat from cellular once local wake is reliable. If S5 Wake-on-LAN is unreliable, keep the same dashboard action but use a private physical power-button controller rather than cutting power. Neither method can boot a PC with no AC power.
+
+### 14.4. Keep Windows sign-in separate
+
+The phone's sign-in or passkey authenticates access to the dashboard. Device pairing authenticates the agent. Neither unlocks Windows. Do not collect, store, forward, or type a Windows PIN from Café or from the server.
+
+Start with manual remote sign-in over the private tailnet using [Windows Remote Desktop](https://learn.microsoft.com/windows-server/remote/remote-desktop-services/remotepc/remote-desktop-allow-access) where the Windows edition and account support it. Verify the target apps behave correctly in that session; use a private remote console if the physical desktop session is required. If the prompt is a [BitLocker startup PIN](https://learn.microsoft.com/en-us/windows/security/operating-system-security/data-protection/bitlocker/) before Windows starts, use a private remote console; software running inside Windows cannot handle that prompt. [Sysinternals Autologon](https://learn.microsoft.com/sysinternals/downloads/autologon) is excluded from v1 because it opens a session at boot and stores an account password that local administrators can recover.
+
+The dashboard can show **Offline → Power-on request sent → Café ready**. Show **Windows reachable, waiting for sign-in** only when a separate reliable boot signal confirms Windows is reachable; otherwise show **Waiting for PC check-in**. A sent magic packet is not proof the machine booted, and a network response is not proof the desktop session is ready.
+
+### 14.5. Buttons and safeguards
+
+- **v1:** Power On and status; then Open Steam, Open NVIDIA Control Panel, Open Café, and read-only Detect PC. Only a confirmed interactive session can receive desktop actions. Report when an app launch was requested separately from when success can actually be verified.
+- **Later:** Add specific Café buttons individually. State-changing actions should display the exact action and profile and keep the current local confirmations, privilege checks, and app-state requirements. Do not remotely automate FACEIT credentials, CAPTCHA, 2FA, Windows sign-in, or UAC.
+- Use owner-only dashboard access, per-device pairing and revocation, a fixed action allowlist checked on both sides, short request expiry, one-time claims, duplicate-tap protection, and bounded result logs. No remote shell, arbitrary scripts, paths, or clicks. Desktop commands pressed while offline or signed out should not silently queue for later execution.
+
+### 14.6. Rollout and acceptance
+
+1. **Cold boot:** Prove full-shutdown power-on locally, then from an iPhone on cellular through the private dashboard, on repeated attempts. Record failures rather than falling back to sleep.
+2. **Pair and launch:** Pair one Home PC. Verify status while off, booting, signed out, and ready. Test the four v1 desktop buttons, duplicate taps, request expiry, lost check-ins, and revocation.
+3. **Verify the café boundary:** On a clean café installation, run and update the base launcher. Confirm normal café workflows still work with zero Home-only code/dependency downloads, zero Home-dashboard traffic, and zero Home background tasks. Test opt-in, failed install, disable, switch back to Internet Café, and removal.
+4. **Expand carefully:** Only after the above passes, add selected higher-impact Café actions and verify their existing safeguards. No changes to the café web deployment are required.
