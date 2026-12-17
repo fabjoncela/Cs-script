@@ -13625,10 +13625,16 @@ $path=Join-Path $env:LOCALAPPDATA 'CafeLauncher\HomeRemote\HomeRemote.ps1'
 $bytes=[IO.File]::ReadAllBytes($path)
 $sha=[Security.Cryptography.SHA256]::Create()
 try{$actual=[BitConverter]::ToString($sha.ComputeHash($bytes)).Replace('-','').ToLowerInvariant()}finally{$sha.Dispose()}
-if($actual -cne 'PACKAGE_DIGEST'){exit 1}
+if($actual -cne 'PACKAGE_DIGEST'){throw 'Home Remote package verification failed.'}
 & ([ScriptBlock]::Create([Text.Encoding]::UTF8.GetString($bytes))) -Mode 'PACKAGE_MODE' -PackageHash 'PACKAGE_DIGEST' -LauncherPath $env:CAFE_SCRIPT
 '@
     $bootstrap=$bootstrap.Replace('PACKAGE_DIGEST',$digest).Replace('PACKAGE_MODE',$mode)
+    if(-not $Disable){
+        # The launcher already runs in STA. Show the pairing dialog on its UI thread,
+        # not in a hidden PowerShell process whose first window is suppressed.
+        & ([ScriptBlock]::Create($bootstrap))
+        return
+    }
     $argsHome='-NoProfile -STA -EncodedCommand '+[Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($bootstrap))
     Start-Process -FilePath $exe -ArgumentList $argsHome -WindowStyle Hidden -ErrorAction Stop
 }
