@@ -1,3 +1,6 @@
 # Keep BAT files as Windows CRLF in GitHub for direct download and execution.
 # Git should not normalize their line endings to LF.
 *.bat -text
+
+# The launcher verifies the optional Home Remote file byte for byte.
+home-remote/HomeRemote.ps1 text eol=lf
