@@ -101,6 +101,29 @@ try{
     New-Item -ItemType File -Path $configPath | Out-Null
     function Test-HomeMode {$true}
     function Read-HomeConfig {@{Launcher=$configPath;Origin='test-only';Token='never-used';Allowed=@('open-steam')}}
+    $agentActionFn=$agentAst.Find({param($n)
+        $n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -ceq 'Start-HomeAction'
+    },$true)
+    . ([scriptblock]::Create($agentActionFn.Extent.Text))
+    function Test-HomeAgentCS2Session {$true}
+    # Deliberately point the agent to the old paired launcher path. The agent guard
+    # must return before booting that worker, which might not have a CS2 check.
+    if((Start-HomeAction 'open-steam' $launcher) -cne 'blocked_cs2' -or
+       (Start-HomeAction 'open-nvidia' $launcher) -cne 'blocked_cs2'){
+        throw 'The agent did not guard a paired legacy launcher during CS2.'
+    }
+    $trayUi=$agentAst.Find({param($n)
+        $n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -ceq 'Show-HomeAgentTray'
+    },$true)
+    $settingsUi=$agentAst.FindAll({param($n)
+        $n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -ceq 'Show-HomeRemoteSettings'
+    },$true)
+    if($settingsUi.Count -ne 1 -or
+       -not $trayUi.Extent.Text.Contains('Show-HomeRemoteSettings $launcher') -or
+       -not $trayUi.Extent.Text.Contains('Get-HomeRemoteConfiguredLauncher') -or
+       -not $settingsUi[0].Extent.Text.Contains('Unpair PC')){
+        throw 'The tray must open the same Settings dialog with its existing Unpair action.'
+    }
     function Write-HomeRemoteLog {}
     function Start-HomeAction {
         $script:trayLaunches++

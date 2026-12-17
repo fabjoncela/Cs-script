@@ -27,7 +27,7 @@ A ready Home PC checks for jobs about once a second and checks again immediately
 
 ### Windows tray controls
 
-After pairing, Windows shows a **Café Home Remote** icon in the notification area (it may be under the hidden-icons arrow). Right-click it to **Pause** or **Resume** new desktop launches, **Open dashboard**, **Open logs**, or **Quit until sign-in or Start agent**.
+After pairing, Windows shows a **Café Home Remote** icon in the notification area (it may be under the hidden-icons arrow). Right-click it to **Pause** or **Resume** new desktop launches, **Settings** (the same Home PC Remote Control dialog as in Café), **Open dashboard**, **Open logs**, or **Quit until sign-in or Start agent**.
 
 - **Pause** prevents new remote desktop actions and keeps the dashboard connection alive. The dashboard reports **Agent not ready** rather than offline. Actions already started are not canceled. Closing Café itself does not pause the agent.
 - **Quit** stops the agent without unpairing the PC or removing its existing sign-in task. To bring it back right away, open **Café → Settings → Home PC Remote Control → Start agent**. This uses the verified add-on's own non-elevated startup command; it does not ask for a new pairing secret.

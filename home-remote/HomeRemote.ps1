@@ -91,10 +91,33 @@ function Write-HomeRemoteLog([string]$Action,[string]$Result,[long]$ElapsedMs=0)
 }
 
 
+function Test-HomeRemoteLauncherPath([string]$Path) {
+    return ($Path -match '^[A-Za-z]:\\' -and [IO.Path]::GetFileName($Path) -ieq 'cafe.bat' -and
+            (Test-Path -LiteralPath $Path -PathType Leaf))
+}
+
+function Get-HomeRemoteConfiguredLauncher {
+    try {
+        $launcher=[string](Get-Content -LiteralPath $configPath -Raw | ConvertFrom-Json).launcher
+        if(Test-HomeRemoteLauncherPath $launcher){return $launcher}
+    }catch{}
+}
+
+function Test-HomeAgentCS2Session {
+    $self=[Diagnostics.Process]::GetCurrentProcess()
+    try{$session=$self.SessionId}finally{$self.Dispose()}
+    foreach($process in @(Get-Process -Name cs2 -ErrorAction SilentlyContinue)){
+        try{if(-not $process.HasExited -and $process.SessionId -eq $session){return $true}}catch{}
+    }
+    return $false
+}
+
 function Start-HomeAction([string]$Action,[string]$Launcher) {
     if(-not (Test-HomeMode) -or -not (Test-Path -LiteralPath $configPath -PathType Leaf)){return 'not_ready'}
     if($Action -cnotin @('open-cafe','open-steam','open-nvidia','detect-pc')){return 'failed'}
     if(-not (Test-Path -LiteralPath $Launcher -PathType Leaf)){return 'not_ready'}
+    # Also protect paired PCs whose saved launcher still points at a pre-guard build.
+    if($Action -cin @('open-steam','open-nvidia') -and (Test-HomeAgentCS2Session)){return 'blocked_cs2'}
     if($Action -ceq 'open-cafe'){
         try{Start-Process -FilePath $Launcher;return 'launch_requested'}catch{return 'failed'}
     }
@@ -356,7 +379,8 @@ function Show-HomeAgentTray {
         $worker.Runspace=$runspace
         # Transfer only the agent's fixed local helpers; the token stays within the worker's request flow.
         $functions=@('Test-HomeMode','Test-Origin','Call-Home','Read-HomeConfig','Disable-HomeRemote',
-                     'Write-HomeRemoteLog','Start-HomeAction','Test-HomeAgentDispatchAllowed','Send-HomeAgentResult','Invoke-HomeAgentWork')
+                     'Write-HomeRemoteLog','Test-HomeAgentCS2Session','Start-HomeAction','Test-HomeAgentDispatchAllowed',
+                     'Send-HomeAgentResult','Invoke-HomeAgentWork')
         $definitions=foreach($name in $functions){
             "function $name {"+[Environment]::NewLine+(Get-Command -Name $name -CommandType Function).Definition+[Environment]::NewLine+'}'
         }
@@ -383,6 +407,7 @@ foreach($key in $locals.Keys){Set-Variable -Name $key -Value $locals[$key]}
         $label=$menu.Items.Add('Agent starting')
         $label.Enabled=$false
         $pause=$menu.Items.Add('Pause')
+        $settingsItem=$menu.Items.Add('Settings...')
         $openDashboard=$menu.Items.Add('Open dashboard')
         $openLogs=$menu.Items.Add('Open logs')
         $quit=$menu.Items.Add('Quit until sign-in or Start agent')
@@ -413,6 +438,20 @@ foreach($key in $locals.Keys){Set-Variable -Name $key -Value $locals[$key]}
             [void]$wake.Set()
             & $refresh
         })
+        $settingsItem.Add_Click({
+            $settingsItem.Enabled=$false
+            $quit.Enabled=$false
+            try{
+                $launcher=Get-HomeRemoteConfiguredLauncher
+                if(-not $launcher){throw 'Open CafeLauncher to restore the local launcher path.'}
+                Show-HomeRemoteSettings $launcher
+            }catch{
+                [void][Windows.Forms.MessageBox]::Show('Home Remote settings could not open from the tray. Open CafeLauncher and choose Home PC Remote Control.','Café Home Remote')
+            }finally{
+                $settingsItem.Enabled=$true
+                $quit.Enabled=$true
+            }
+        })
         $openDashboard.Add_Click({
             try{
                 $origin=[string](Get-Content -LiteralPath $configPath -Raw | ConvertFrom-Json).origin
@@ -438,7 +477,11 @@ foreach($key in $locals.Keys){Set-Variable -Name $key -Value $locals[$key]}
         $timer=[Windows.Forms.Timer]::new()
         $timer.Interval=1000
         $timer.Add_Tick({
-            if($pending.IsCompleted){$context.ExitThread();return}
+            if($pending.IsCompleted){
+                $tray.Visible=$false
+                if($settingsItem.Enabled){$context.ExitThread()}
+                return
+            }
             & $refresh
         })
         & $refresh
@@ -472,22 +515,20 @@ foreach($key in $locals.Keys){Set-Variable -Name $key -Value $locals[$key]}
     }
 }
 
-if($Mode -ceq 'Agent'){
-    Show-HomeAgentTray
-    return
-}
+function Show-HomeRemoteSettings {
+    param([string]$LauncherPath)
+    $sid=[Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+    $dialogLock=[Threading.Mutex]::new($false,('Local\CafeHomeRemoteSettings-'+$sid))
+    $dialogHeld=$false
+    try{
+        try{$dialogHeld=$dialogLock.WaitOne(0)}catch [Threading.AbandonedMutexException]{$dialogHeld=$true}
+        if(-not $dialogHeld){
+            [void][Windows.Forms.MessageBox]::Show('Home Remote settings is already open.','Café Home Remote')
+            return
+        }
 
-Add-Type -AssemblyName System.Windows.Forms
-Add-Type -AssemblyName System.Drawing
-if($Mode -ceq 'Disable'){
-    if(-not (Disable-HomeRemote)){
-        [void][Windows.Forms.MessageBox]::Show('Stopped locally. Unpair the PC on the dashboard to disable its Power On button.','Café Home Remote')
-    }
-    return
-}
 if(-not (Test-HomeMode)){throw 'Select Home PC in CafeLauncher first.'}
-if([IO.Path]::GetFileName($LauncherPath) -ine 'cafe.bat' -or $LauncherPath -notmatch '^[A-Za-z]:\\' -or
-   -not (Test-Path -LiteralPath $LauncherPath -PathType Leaf)){throw 'A local cafe.bat is required.'}
+if(-not (Test-HomeRemoteLauncherPath $LauncherPath)){throw 'A local cafe.bat is required.'}
 
 $form=New-Object Windows.Forms.Form
 $form.Text='Café Home Remote'
@@ -633,3 +674,23 @@ $install.Add_Click({
 $homeStatusTimer.Start()
 try{[void]$form.ShowDialog()}
 finally{$homeStatusTimer.Stop();$homeStatusTimer.Dispose();$form.Dispose()}
+    }finally{
+        if($dialogHeld){$dialogLock.ReleaseMutex()}
+        $dialogLock.Dispose()
+    }
+}
+
+if($Mode -ceq 'Agent'){
+    Show-HomeAgentTray
+    return
+}
+
+Add-Type -AssemblyName System.Windows.Forms
+Add-Type -AssemblyName System.Drawing
+if($Mode -ceq 'Disable'){
+    if(-not (Disable-HomeRemote)){
+        [void][Windows.Forms.MessageBox]::Show('Stopped locally. Unpair the PC on the dashboard to disable its Power On button.','Café Home Remote')
+    }
+    return
+}
+Show-HomeRemoteSettings $LauncherPath
