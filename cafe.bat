@@ -7955,7 +7955,7 @@ RepeekDocumentUrl(element) {
 }
 
 IsRepeekDocument(element) {
-    return RegExMatch(RepeekDocumentUrl(element), "^chrome-extension://mokknliiomknodkdmpcellamkopbdmao/(?:popup|options)/index\.html(?:[?#].*)?$") > 0
+    return RegExMatch(RepeekDocumentUrl(element), "^chrome-extension://mokknliiomknodkdmpcellamkopbdmao/popup/index\.html(?:[?#].*)?$") > 0
 }
 
 IsRepeekFaceitLauncher(pageRect, element) {
@@ -8041,7 +8041,7 @@ EnableRepeekInChrome(target, automation) {
                 control := FindVisibleControl(target.root, automation, "", 50000, true, false, IsRepeekEnableSwitch)
                 state := ReadRepeekToggle(control)
                 if state = 1 {
-                    Send("^w")
+                    ; Keep the verified details tab active for the options fallback.
                     return 0
                 }
                 if state = 0 && !changed {
@@ -8089,17 +8089,41 @@ OpenRepeekInstallPrompt(target, automation) {
     return 38
 }
 
-ConfigureRepeek(chromePath, probe := false, allowEnable := true) {
+OpenRepeekSettingsTab(target, automation, newTab := false) {
+    settingsUrl := "chrome-extension://mokknliiomknodkdmpcellamkopbdmao/popup/index.html"
+    WinActivate(target.id)
+    if !WinWaitActive(target.id,, 2)
+        return false
+    Send(newTab ? "^t" : "^l")
+    if !WinActive(target.id)
+        return false
+    SendText(settingsUrl)
+    Send("{Enter}")
+    deadline := A_TickCount + 7000
+    while A_TickCount < deadline {
+        if !WinActive(target.id)
+            return false
+        popup := FindVisibleControl(target.root, automation, "Repeek (formerly FACEIT Enhancer)", 50030, false, false, IsRepeekDocument)
+        if popup && FindVisibleControl(popup, automation, "General", 50000)
+            return true
+        Sleep(200)
+    }
+    return false
+}
+
+ConfigureRepeek(chromePath, probe := false) {
     automation := ComObject("{FF48DBA4-60EF-4201-AA87-54103EEF594E}", "{30CBE57D-D9D0-452A-AB13-7AC5AC4825EE}")
     deadline := A_TickCount + 9500
     openedFaceit := false
     while A_TickCount < deadline {
         candidates := []
+        chromeWindows := []
         for windowId in WinGetList("ahk_exe chrome.exe") {
             if StrLower(WinGetProcessPath(windowId)) != StrLower(chromePath)
                 continue
             ComCall(6, automation, "ptr", windowId, "ptr*", &rootPtr := 0)
             root := ComValue(13, rootPtr, 1)
+            chromeWindows.Push({id: windowId, root: root})
             if RegExMatch(ReadAddress(root, automation), "i)^(?:https://)?(?:www\.)?faceit\.com(?:/|$)")
                 candidates.Push({id: windowId, root: root})
         }
@@ -8107,6 +8131,12 @@ ConfigureRepeek(chromePath, probe := false, allowEnable := true) {
             return 35
         if candidates.Length = 1
             break
+        if chromeWindows.Length = 1 && !probe {
+            candidates := chromeWindows
+            break
+        }
+        if chromeWindows.Length > 1
+            return 35
         if !openedFaceit && !probe {
             Run('"' chromePath '" "https://www.faceit.com/en/matchmaking"')
             openedFaceit := true
@@ -8131,26 +8161,25 @@ ConfigureRepeek(chromePath, probe := false, allowEnable := true) {
         verifiedPopup := FindVisibleControl(root, automation, popupName, 50030, false, false, IsRepeekDocument)
     }
     if !verifiedPopup {
-        if !RegExMatch(ReadAddress(root, automation), "i)^(?:https://)?(?:www\.)?faceit\.com(?:/|$)")
-            return 35
-        ; The current in-page launcher is an unlabeled square button at the
-        ; bottom-right of the FACEIT document. Require a unique match.
-        pageRect := Buffer(16, 0)
-        ComCall(43, root, "ptr", pageRect)
-        if InvokeRepeekControl(FindVisibleControl(root, automation, "", 50000, true, false, IsRepeekFaceitLauncher.Bind(pageRect)))
-            Sleep(700)
+        if RegExMatch(ReadAddress(root, automation), "i)^(?:https://)?(?:www\.)?faceit\.com(?:/|$)") {
+            ; The current in-page launcher is an unlabeled square button.
+            pageRect := Buffer(16, 0)
+            ComCall(43, root, "ptr", pageRect)
+            if InvokeRepeekControl(FindVisibleControl(root, automation, "", 50000, true, false, IsRepeekFaceitLauncher.Bind(pageRect)))
+                Sleep(700)
+        }
         if !FindVisibleControl(root, automation, popupName, 50030, false, false, IsRepeekDocument) {
-            if probe || !allowEnable
-                return probe ? 31 : 36
-            enabled := EnableRepeekInChrome(target, automation)
-            if enabled = 31
-                return OpenRepeekInstallPrompt(target, automation)
-            if enabled != 0
-                return enabled
-            if WinActive(target.id) && RegExMatch(ReadAddress(root, automation), "i)^(?:https://)?(?:www\.)?faceit\.com(?:/|$)")
-                Send("^r")
-            Sleep(700)
-            return ConfigureRepeek(chromePath, false, false)
+            if probe
+                return 31
+            if !OpenRepeekSettingsTab(target, automation, true) {
+                enabled := EnableRepeekInChrome(target, automation)
+                if enabled = 31
+                    return OpenRepeekInstallPrompt(target, automation)
+                if enabled != 0
+                    return enabled
+                if !OpenRepeekSettingsTab(target, automation)
+                    return 39
+            }
         }
     }
     for setting in [["General", "Enable or disable the extension."], ["Match Ready", "Automatically accept match ready dialogs."],
@@ -12978,10 +13007,11 @@ function Invoke-CafeWebRdyRepeek {
                             }
                             32 {$detail='Could not verify General → Enabled. Check that switch in Repeek.'}
                             33 {$detail='Could not verify Match Ready → Enabled. Check that switch in Repeek.'}
-                            35 {$detail='Could not identify one active FACEIT tab. Open FACEIT in the Chrome profile you use for Repeek and retry.'}
+                            35 {$detail='Could not identify the Chrome profile to configure. Leave one Chrome window open and retry.'}
                             36 {$detail='Could not finish enabling Repeek. Review the extension details or any Chrome prompt, then retry.'}
                             37 {$detail='Clicked Add to Chrome for Repeek. Review the Chrome prompt and choose Add extension. Then return to FACEIT and press rdyrepeek again.'}
                             38 {$detail='Opened the official Repeek listing. Click Add to Chrome if available, then review the Chrome prompt.'}
+                            39 {$detail='Chrome verified Repeek is enabled, but its settings could not be opened. Open Repeek from the Chrome toolbar to finish setup.'}
                             default {$detail='Could not read the Repeek controls. Check Repeek in Chrome and retry.'}
                         }
                     }
