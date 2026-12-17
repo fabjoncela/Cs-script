@@ -34,3 +34,9 @@ pwsh -NoProfile -File home-remote/Test-HomeRemote.ps1
 ```
 
 The tests simulate the HTTP browser→agent handshake, LAN packet, and PowerShell worker without signing into Windows, registering a real task, or waking a physical machine. The pilot leaves the existing FACEIT code, stored credentials, and café web runner unchanged. Moving the older FACEIT-only payload out of the base launcher is separate from the tested new-agent packaging.
+
+### Action logs and responsiveness
+
+Completed desktop actions appear in **Show Logs** and in `%TEMP%\CafeLauncher.log` with the `[remote]` tag, the action outcome, and the Windows execution time in milliseconds. It records only fixed action names and outcome labels, never the pairing secret, tokens, or request identifiers. A launch request means Windows accepted the start, not that the app finished opening.
+
+A ready Home PC checks for jobs about once a second and checks again immediately after reporting a result. It backs off to three seconds when not ready or the connection fails. Internet Cafe mode does not run the agent. The ProDesk dashboard refreshes more quickly only while an action is pending; starting Steam or another app may still take longer.

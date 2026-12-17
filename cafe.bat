@@ -350,6 +350,7 @@ $script:LiveLogHydrated = $false
 $script:LiveLogHydrating = $false
 $script:LiveLogSequence = 0
 $script:LiveLogHydrationCutoff = 0
+$script:LiveRemoteLogOffset = [long]0
 $script:LiveLogPendingEntries = New-Object 'System.Collections.Generic.List[object]'
 $script:LiveLogHydrationEntries = [string[]]@()
 $script:LiveLogHydrationIndex = 0
@@ -365,8 +366,10 @@ try {
     # Keep recent entries from the previous launch so failed automatic restarts
     # remain visible after the user opens CafeLauncher manually.
     $previousLog=@()
-    if(Test-Path -LiteralPath $script:LogPath -PathType Leaf){$previousLog=@(Get-Content -LiteralPath $script:LogPath -Tail 2000 -ErrorAction Stop)}
-    Set-Content -LiteralPath $script:LogPath -Value $previousLog -Encoding UTF8
+    if(-not $env:CAFE_HOME_ACTION){
+        if(Test-Path -LiteralPath $script:LogPath -PathType Leaf){$previousLog=@(Get-Content -LiteralPath $script:LogPath -Tail 2000 -ErrorAction Stop)}
+        Set-Content -LiteralPath $script:LogPath -Value $previousLog -Encoding UTF8
+    }
 } catch {}
 
 function Add-LiveLogLine {
@@ -464,6 +467,7 @@ function Initialize-LiveLogHistory {
             $script:LiveLogHydrationCutoff=$script:LiveLogSequence
             $script:LiveLogPendingEntries.Clear()
             $snapshotLength=if(Test-Path -LiteralPath $script:LogPath -PathType Leaf){[int64](Get-Item -LiteralPath $script:LogPath -ErrorAction Stop).Length}else{[int64]0}
+            $script:LiveRemoteLogOffset=$snapshotLength
         }finally{[System.Threading.Monitor]::Exit($script:LogFileSyncRoot)}
         $script:LogBox.Clear()
         if($script:StatusLine -and -not $script:StatusLine.IsDisposed){$script:StatusLine.Text='Loading recent logs...'}
@@ -4075,8 +4079,8 @@ if($env:CAFE_HOME_ACTION){
             }
             'open-nvidia' {if(Open-NvidiaControlPanel -ReturnStatus){exit 20};exit 21}
             'detect-pc' {
-                $pc=Get-PCDiagnostics -AsObject
-                if($pc.Steam.Status -ceq 'DETECTED'){exit 22}
+                # Home Remote returns only Steam presence, not the full web inventory.
+                if(Get-SteamExecutable){exit 22}
                 exit 23
             }
             default {exit 24}
@@ -13579,7 +13583,7 @@ if($script:GitHubRateLimitSnapshot){
 
 # Internet Cafe startup never loads, inspects, or downloads the Home Remote package.
 function Get-CafeHomeRemotePackageHash {
-    return '7bb6c021490ce65911edf25913c31e0a7298bb192e7ac857eb84f3426b791b66'
+    return '27d0bc784a30c7bb0d06cef754cf1863293bf041f8415c023dce8f76d4131772'
 }
 
 function Open-CafeHomeRemoteSettings {
@@ -14521,18 +14525,49 @@ $logPane.Controls.Add($script:LogBox,0,1)
 $logPane.SetColumnSpan($script:LogBox,4)
 $script:LogBox.Visible=$false
 $script:LogsExpanded=$false
+# Home Remote writes from a separate process; show its new entries while Logs is open.
+$script:LiveRemoteLogTimer=New-Object Windows.Forms.Timer
+$script:LiveRemoteLogTimer.Interval=1000
+$script:LiveRemoteLogTimer.Add_Tick({
+    if(-not $script:LiveLogHydrated -or $script:FaceitDeviceSettings.Environment -cne 'HomePC' -or
+       -not $script:LogBox -or $script:LogBox.IsDisposed -or -not $script:LogBox.Visible){return}
+    $stream=$null
+    try{
+        $share=[IO.FileShare]::ReadWrite -bor [IO.FileShare]::Delete
+        $stream=[IO.File]::Open($script:LogPath,[IO.FileMode]::Open,[IO.FileAccess]::Read,$share)
+        if($stream.Length -lt $script:LiveRemoteLogOffset){$script:LiveRemoteLogOffset=0}
+        if($stream.Length -eq $script:LiveRemoteLogOffset){return}
+        $stream.Position=$script:LiveRemoteLogOffset
+        $bytes=New-Object byte[] ([int][Math]::Min(32768,($stream.Length-$stream.Position)))
+        if($bytes.Length -eq 0){return}
+        $read=$stream.Read($bytes,0,$bytes.Length)
+        if($read -eq 0){return}
+        $last=[Array]::LastIndexOf($bytes,[byte]10,($read-1),$read)
+        if($last -lt 0){
+            if($read -eq 32768){$script:LiveRemoteLogOffset+=$read}
+            return
+        }
+        $script:LiveRemoteLogOffset+=$last+1
+        foreach($line in ([Text.Encoding]::UTF8.GetString($bytes,0,($last+1)) -split '\r?\n')){
+            if($line -cmatch '^\d{2}:\d{2}:\d{2} \[remote\] '){Add-LiveLogLine -Line $line}
+        }
+    }catch [IO.IOException]{}catch [UnauthorizedAccessException]{}
+    finally{if($stream){$stream.Dispose()}}
+})
+
 $logToggle.Add_Click({
     $script:LogsExpanded= -not $script:LogsExpanded
     $root.RowStyles[2].Height=if($script:LogsExpanded){185}else{44}
     $script:LogBox.Visible=$script:LogsExpanded
     $logToggle.Text=if($script:LogsExpanded){'Hide Logs'}else{'Show Logs'}
-    if($script:LogsExpanded){Initialize-LiveLogHistory}
+    if($script:LogsExpanded){Initialize-LiveLogHistory;$script:LiveRemoteLogTimer.Start()}else{$script:LiveRemoteLogTimer.Stop()}
 })
 $clearLogs.Add_Click({
     if($script:LogBox){$script:LogBox.Clear()}
     [System.Threading.Monitor]::Enter($script:LogFileSyncRoot)
     try{try{Set-Content -LiteralPath $script:LogPath -Value '' -Encoding UTF8}catch{}}
     finally{[System.Threading.Monitor]::Exit($script:LogFileSyncRoot)}
+    $script:LiveRemoteLogOffset=0
     Write-Log 'Logs cleared.'
 })
 $sendLogs.Add_Click({

@@ -31,6 +31,25 @@ try{
     New-Item -ItemType Directory -Path $tmp | Out-Null
     $remote=Join-Path $tmp 'CafeLauncher/HomeRemote'
     New-Item -ItemType Directory -Path $remote -Force | Out-Null
+    $agentAst=[Management.Automation.Language.Parser]::ParseFile($agent,[ref]$tokens,[ref]$errors)
+    $logFn=$agentAst.Find({param($n)
+        $n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -ceq 'Write-HomeRemoteLog'
+    },$true)
+    if(-not $logFn){throw 'Missing Home Remote action logger.'}
+    . ([ScriptBlock]::Create($logFn.Extent.Text))
+    $savedTemp=@{TEMP=$env:TEMP;TMP=$env:TMP;TMPDIR=$env:TMPDIR}
+    $env:TEMP=$tmp; $env:TMP=$tmp; $env:TMPDIR=$tmp
+    try{
+        Write-HomeRemoteLog 'open-steam' 'launch_requested' 42
+        Write-HomeRemoteLog 'detect-pc' 'detected_steam' 123
+        Write-HomeRemoteLog "unexpected`nunsafe" 'failed' 0
+        Write-HomeRemoteLog 'open-nvidia' 'unexpected-response' 0
+        $logged=@(Get-Content -LiteralPath (Join-Path $tmp 'CafeLauncher.log'))
+        if($logged.Count -ne 2 -or $logged[0] -cnotmatch '\[remote\] Open Steam: launch requested \(42 ms\)$' -or
+           $logged[1] -cnotmatch '\[remote\] Detect PC: Steam detected \(123 ms\)$'){throw 'Unexpected local Home Remote log.'}
+    }finally{
+        foreach($key in $savedTemp.Keys){[Environment]::SetEnvironmentVariable($key,$savedTemp[$key])}
+    }
     $env:LOCALAPPDATA=$tmp
     $env:CAFE_WEB_ACTION=$null
     $fixture=@'

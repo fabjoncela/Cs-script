@@ -61,6 +61,34 @@ function Disable-HomeRemote {
     return $ok
 }
 
+function Write-HomeRemoteLog([string]$Action,[string]$Result,[long]$ElapsedMs=0) {
+    # These are fixed local labels and outcome codes, not request values or errors.
+    $label=switch -CaseSensitive ($Action) {
+        'open-steam' {'Open Steam'}
+        'open-nvidia' {'Open NVIDIA Control Panel'}
+        'open-cafe' {'Open Cafe'}
+        'detect-pc' {'Detect PC'}
+        default {return}
+    }
+    $outcome=switch -CaseSensitive ($Result) {
+        'launch_requested' {'launch requested'}
+        'not_found' {'app not found'}
+        'detected_steam' {'Steam detected'}
+        'detected_no_steam' {'Steam not detected'}
+        'not_ready' {'PC or action not ready'}
+        'failed' {'failed'}
+        default {return}
+    }
+    $line='{0} [remote] {1}: {2} ({3} ms){4}' -f (Get-Date -Format 'HH:mm:ss'),$label,$outcome,$ElapsedMs,[Environment]::NewLine
+    $path=Join-Path ([IO.Path]::GetTempPath()) 'CafeLauncher.log'
+    for($attempt=0;$attempt -lt 3;$attempt++){
+        try{[IO.File]::AppendAllText($path,$line,[Text.UTF8Encoding]::new($false));return}
+        catch [IO.IOException] {if($attempt -lt 2){Start-Sleep -Milliseconds 25}}
+        catch {return}
+    }
+}
+
+
 function Start-HomeAction([string]$Action,[string]$Launcher) {
     if(-not (Test-HomeMode) -or -not (Test-Path -LiteralPath $configPath -PathType Leaf)){return 'not_ready'}
     if($Action -cnotin @('open-cafe','open-steam','open-nvidia','detect-pc')){return 'failed'}
@@ -116,24 +144,32 @@ if($Mode -ceq 'Agent'){
         if(-not $held){return}
         while(Test-Path -LiteralPath $configPath -PathType Leaf){
             if(-not (Test-HomeMode)){[void](Disable-HomeRemote);return}
+            $waitMs=3000
             try{
                 # Reload each poll so replacing the pairing cannot use stale local settings.
                 $cfg=Read-HomeConfig
                 $isReady=([Environment]::UserInteractive -and [Diagnostics.Process]::GetCurrentProcess().SessionId -ne 0 -and (Test-Path -LiteralPath $cfg.Launcher -PathType Leaf))
                 $answer=Call-Home $cfg.Origin $cfg.Token '/device/poll' @{ready=[bool]$isReady;allowed=@($cfg.Allowed)}
+                $waitMs=if($isReady){1000}else{3000}
                 if($null -ne $answer.job){
                     $id=[string]$answer.job.id
-                    if($id -cnotmatch '^[A-Za-z0-9_-]{24,64}$'){continue}
-                    $result='not_ready'
-                    if([string]$answer.job.action -cin $cfg.Allowed){
-                        $result=Start-HomeAction ([string]$answer.job.action) $cfg.Launcher
+                    if($id -cmatch '^[A-Za-z0-9_-]{24,64}$'){
+                        $action=[string]$answer.job.action
+                        $elapsed=[Diagnostics.Stopwatch]::StartNew()
+                        $result='not_ready'
+                        if($isReady -and $action -cin $cfg.Allowed){
+                            $result=Start-HomeAction $action $cfg.Launcher
+                        }
+                        Write-HomeRemoteLog $action $result $elapsed.ElapsedMilliseconds
+                        $null=Call-Home $cfg.Origin $cfg.Token '/device/result' @{id=$id;result=$result}
+                        $waitMs=0 # Check for the next queued job as soon as this result is sent.
                     }
-                    $null=Call-Home $cfg.Origin $cfg.Token '/device/result' @{id=$id;result=$result}
                 }
             }catch{
                 if($_.Exception.Response -and [int]$_.Exception.Response.StatusCode -eq 401){return}
+                $waitMs=3000
             }
-            Start-Sleep -Seconds 3
+            if($waitMs -gt 0){Start-Sleep -Milliseconds $waitMs}
         }
     }finally{if($held){$mutex.ReleaseMutex()};$mutex.Dispose()}
     return
