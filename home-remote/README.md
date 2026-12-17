@@ -1,5 +1,7 @@
 # Café Home Remote pilot
 
+The Windows tray app is named **Café Home Agent**. It embeds the Café dashboard favicon, so its icon does not require another download.
+
 The desktop setup lives in `cafe.bat` under **Settings → Home PC → Home PC Remote Control**. It is unrelated to the café website user flow. Internet Café mode does not fetch or start the new agent. This pilot targets a single Windows PC and one Tailscale owner. It has no remote shell, no passwords for Windows sign-in, and no exposed LAN service.
 
 ## Run a controlled pilot

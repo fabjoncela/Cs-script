@@ -136,7 +136,7 @@ try{
         throw 'The local snapshot must contain only the validated wake history.'
     }
     if($view.Status.Text -cne 'Agent paused; dashboard connected' -or $view.Pause.Text -cne 'Resume' -or
-        $view.Icon.Text -cne $view.Status.Text -or $label -cne 'Unrelated Settings label'){
+        $view.Icon.Text -cne ("Caf$([char]0x00e9) Home Agent: "+$view.Status.Text) -or $label -cne 'Unrelated Settings label'){
         throw 'Tray status must update only the supplied tray controls.'
     }
 
