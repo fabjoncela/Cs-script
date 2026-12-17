@@ -77,12 +77,35 @@ try{
     }
 
     $needed=@('Get-HomeAgentArguments','Get-HomeAgentTaskDigest','Get-HomeAgentSummary',
-              'Test-HomeAgentDispatchAllowed','Send-HomeAgentResult','Invoke-HomeAgentWork')
+              'Test-HomeAgentDispatchAllowed','Send-HomeAgentResult','Invoke-HomeAgentWork',
+              'ConvertTo-HomeWakeSummary','Format-HomeWakeSummary')
     foreach($name in $needed){
         $fn=$agentAst.Find({param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -ceq $name},$true)
         if(-not $fn){throw "Missing tray function $name."}
         . ([scriptblock]::Create($fn.Extent.Text))
     }
+    $wakeUnix=[DateTimeOffset]::UtcNow.ToUnixTimeSeconds()
+    $wireWake=@{at=($wakeUnix-5);status='reachable';peer='private-fixture';secret='never-copy-fixture'}
+    $summary=ConvertTo-HomeWakeSummary $wireWake $wakeUnix
+    if((-not $summary) -or ($summary.status -cne 'reachable') -or
+       (($summary.PSObject.Properties.Name | Sort-Object) -join ',') -cne 'at,status'){
+        throw 'Only the fixed wake history fields can be copied from a poll.'
+    }
+    foreach($bad in @(
+        @{at=($wakeUnix+301);status='reachable'},
+        @{at=1000;status='reachable'},
+        @{at=([string]$wakeUnix);status='reachable'},
+        @{at=$wakeUnix;status='Windows signed in'},
+        @{at=$wakeUnix;status=@('reachable','unknown')}
+    )){
+        if(ConvertTo-HomeWakeSummary $bad $wakeUnix){throw 'Invalid wake summary accepted.'}
+    }
+    $wakeText=Format-HomeWakeSummary $wireWake $wakeUnix
+    if($wakeText -cnotlike 'Last power-on check: *Tailscale reachability confirmed (not Windows sign-in).' -or
+       (Format-HomeWakeSummary $null $wakeUnix) -cne 'Last power-on check: not reported by the agent yet.'){
+        throw 'Wake history must stay separate from live Windows sign-in status.'
+    }
+
     $hashValue='a'*64
     $startupArgs=Get-HomeAgentArguments $hashValue
     $legacyArgs=Get-HomeAgentArguments $hashValue -Legacy
@@ -105,8 +128,13 @@ try{
     $label='Unrelated Settings label'
     $view=@{Status=[pscustomobject]@{Text=''};Pause=[pscustomobject]@{Text=''};Icon=[pscustomobject]@{Text=''}}
     $current=[DateTime]::UtcNow.Ticks
-    $tick=@{LastText='';LastWrite=[long]0}
-    Update-HomeRemoteTrayStatus $view @{LastPoll=$current;Paused=$true;Connection='online';Ready=$false} $current $tick
+    $tick=@{LastText='';LastWrite=[long]0;LastWakeKey=''}
+    Update-HomeRemoteTrayStatus $view @{LastPoll=$current;Paused=$true;Connection='online';Ready=$false;LastWake=$wireWake} $current $tick
+    $written=Get-Content -LiteralPath $agentStatusPath -Raw | ConvertFrom-Json
+    if(($written.lastWake.status -cne 'reachable') -or
+       (($written.lastWake.PSObject.Properties.Name | Sort-Object) -join ',') -cne 'at,status'){
+        throw 'The local snapshot must contain only the validated wake history.'
+    }
     if($view.Status.Text -cne 'Agent paused; dashboard connected' -or $view.Pause.Text -cne 'Resume' -or
         $view.Icon.Text -cne $view.Status.Text -or $label -cne 'Unrelated Settings label'){
         throw 'Tray status must update only the supplied tray controls.'
@@ -188,7 +216,9 @@ try{
             if($script:trayPollCount -eq 1){
                 $script:trayReady=$Body.ready
                 if($script:trayPauseInFlight){$script:trayState.Paused=$true}
-                return @{job=@{id=('x'*32);action='open-steam'}}
+                $reply=@{job=@{id=('x'*32);action='open-steam'}}
+                if($script:trayWakeFromDashboard){$reply.last_wake=$script:trayWakeFromDashboard}
+                return $reply
             }
             $script:trayQuitReady=$Body.ready
         }elseif($Route -ceq '/device/result'){
@@ -229,7 +259,14 @@ try{
             $script:trayReady=$null
             $script:trayQuitReady=$null
             $script:trayResult=$null
+            $script:trayWakeFromDashboard=if($case -ceq 'resumed'){$wireWake}else{$null}
             Invoke-HomeAgentWork $script:trayState $signal
+            if($case -ceq 'resumed'){
+                if($script:trayState.LastWake.status -cne 'reachable' -or
+                   (($script:trayState.LastWake.PSObject.Properties.Name | Sort-Object) -join ',') -cne 'at,status'){
+                    throw 'The agent did not carry only the safe poll history into its state.'
+                }
+            }elseif($null -ne $script:trayState.LastWake){throw 'An old server must not invent wake history.'}
             if($script:trayPollCount -ne 2 -or $script:trayQuitReady -ne $false){throw "Quit status failed ($case)."}
             if($case -ceq 'resumed'){
                 if($script:trayLaunches -ne 1 -or $script:trayResult -cne 'launch_requested' -or $script:trayReady -ne $true){
