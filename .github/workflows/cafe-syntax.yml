@@ -8,6 +8,7 @@ on:
       - 'profiles/*.json'
       - 'tools/Test-CafeLauncher.ps1'
       - 'tools/Test-RdyRepeek.ps1'
+      - 'home-remote/**'
       - 'tools/Test-StartupApiTimings.ps1'
       - 'tools/Test-GitHubRateLimit.ps1'
       - 'tools/Test-ProfileSave.ps1'
@@ -53,6 +54,7 @@ on:
       - 'profiles/*.json'
       - 'tools/Test-CafeLauncher.ps1'
       - 'tools/Test-RdyRepeek.ps1'
+      - 'home-remote/**'
       - 'tools/Test-StartupApiTimings.ps1'
       - 'tools/Test-GitHubRateLimit.ps1'
       - 'tools/Test-ProfileSave.ps1'
@@ -112,6 +114,10 @@ jobs:
         run: |
           & "$env:GITHUB_WORKSPACE\tools\Test-CafeLauncher.ps1"
           & "$env:GITHUB_WORKSPACE\tools\Test-RdyRepeek.ps1"
+      - name: Validate the optional Home Remote Windows worker
+        shell: powershell
+        run: |
+          & "$env:GITHUB_WORKSPACE\home-remote\Test-HomeRemote.ps1"
       - name: Test startup and API timing trace without network requests
         shell: powershell
         run: |

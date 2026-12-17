@@ -388,7 +388,7 @@ In CS2 / Apps, Extras occupies row 28 and optional website controls occupy rows 
 
 ## Home PC Remote Control pilot
 
-The existing Settings page exposes Home PC Remote Control only in Home PC mode. The base launcher includes a small install entry point and allowlisted local action dispatch; it never fetches the separate agent in Internet Café mode. The opt-in Windows agent lives in `home-remote/HomeRemote.ps1`; Café checks the file against a launcher-pinned SHA-256 digest. The separately run ProDesk dashboard uses Tailscale Serve owner identity, one-use device enrollment, scoped polling, expiring claims, and local wired Wake-on-LAN. It does not reuse the café web runner's URI or backend. The agent checks Home PC mode and local action permissions before running anything. Existing FACEIT behavior is unchanged. See [pilot and validation instructions](home-remote/README.md).
+The existing Settings page exposes Home PC Remote Control only in Home PC mode. The base launcher includes a small install entry point and allowlisted local action dispatch; it never fetches the separate agent in Internet Café mode. The opt-in Windows agent lives in `home-remote/HomeRemote.ps1`; Café checks the file against a launcher-pinned SHA-256 digest. The separately run [ProDesk dashboard](https://github.com/fabjoncela/cafelauncher-backend/tree/main/home-remote) uses Tailscale Serve owner identity, one-use device enrollment, scoped polling, expiring claims, and local wired Wake-on-LAN. It does not reuse the café web runner's URI or backend. The agent checks Home PC mode and local action permissions before running anything. Existing FACEIT behavior is unchanged. See [pilot and validation instructions](home-remote/README.md).
 
 ### ProDesk dashboard deployment plan
 
