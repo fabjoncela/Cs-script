@@ -1170,8 +1170,16 @@ function Apply-FabMode {
     Apply-ProfileMouse -ProfileName 'FabMode' -PointerSpeed 10 -DisableAcceleration $true -SkipPointerOptions:$SkipPointerOptions
 }
 
+function Test-CafeHomeCS2Session {
+    $session=[Diagnostics.Process]::GetCurrentProcess().SessionId
+    foreach($process in @(Get-Process -Name cs2 -ErrorAction SilentlyContinue)){
+        try{if(-not $process.HasExited -and $process.SessionId -eq $session){return $true}}catch{}
+    }
+    return $false
+}
+
 function Open-NvidiaControlPanel {
-    param([switch]$ReturnStatus)
+    param([switch]$ReturnStatus,[switch]$HomeRemoteGamingGuard)
     Write-Log "Opening NVIDIA Control Panel (open-only; it does not itself apply requested options)."
     # Traditional desktop installation
     $paths = @(
@@ -1183,6 +1191,7 @@ function Open-NvidiaControlPanel {
     foreach ($path in $paths) {
         if (Test-Path -LiteralPath $path) {
             try {
+                if($HomeRemoteGamingGuard -and (Test-CafeHomeCS2Session)){return 'blocked_cs2'}
                 Start-Process -FilePath $path -ErrorAction Stop
                 if($ReturnStatus){return $true}
                 return
@@ -1197,6 +1206,7 @@ function Open-NvidiaControlPanel {
             Select-Object -First 1
 
         if ($app -and $app.AppID) {
+            if($HomeRemoteGamingGuard -and (Test-CafeHomeCS2Session)){return 'blocked_cs2'}
             Start-Process -FilePath "explorer.exe" `
                 -ArgumentList "shell:AppsFolder\$($app.AppID)" `
                 -ErrorAction Stop
@@ -4072,12 +4082,20 @@ if($env:CAFE_HOME_ACTION){
         if($deviceState.Environment -cne 'HomePC'){exit 25}
         switch -CaseSensitive ($env:CAFE_HOME_ACTION){
             'open-steam' {
+                if(Test-CafeHomeCS2Session){exit 26}
                 $steamPath=Get-SteamExecutable
                 if(-not $steamPath){exit 21}
+                if(Test-CafeHomeCS2Session){exit 26}
                 Start-Process -FilePath $steamPath -ErrorAction Stop
                 exit 20
             }
-            'open-nvidia' {if(Open-NvidiaControlPanel -ReturnStatus){exit 20};exit 21}
+            'open-nvidia' {
+                if(Test-CafeHomeCS2Session){exit 26}
+                $nvidia=Open-NvidiaControlPanel -ReturnStatus -HomeRemoteGamingGuard
+                if($nvidia -is [string] -and $nvidia -ceq 'blocked_cs2'){exit 26}
+                if($nvidia){exit 20}
+                exit 21
+            }
             'detect-pc' {
                 # Home Remote returns only Steam presence, not the full web inventory.
                 if(Get-SteamExecutable){exit 22}
@@ -13583,7 +13601,7 @@ if($script:GitHubRateLimitSnapshot){
 
 # Internet Cafe startup never loads, inspects, or downloads the Home Remote package.
 function Get-CafeHomeRemotePackageHash {
-    return '27d0bc784a30c7bb0d06cef754cf1863293bf041f8415c023dce8f76d4131772'
+    return '837464ae6013f1683922fdd499bcedc99ee82b9359509a03f27b69791b90d424'
 }
 
 function Open-CafeHomeRemoteSettings {
