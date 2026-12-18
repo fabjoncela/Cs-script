@@ -437,7 +437,7 @@ function Invoke-CafeWebApplyProfile($ProfileName) {
     [pscustomobject]@{schemaVersion=1;state='COMPLETED';result=@{data=@{executionOutcomeKnown=$true}}}
 }
 '@
-    foreach($name in @('Invoke-CafeWebDoAll','New-CafeWebProfileActionEnvelope')){
+    foreach($name in @('Invoke-CafeWebDoAll','New-CafeWebProfileActionEnvelope','Get-CafeDoAllFaceitBlockerText')){
         $definition=$ast.Find({param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -ceq $name},$true)
         . ([scriptblock]::Create($definition.Extent.Text))
     }
@@ -459,15 +459,16 @@ function Invoke-CafeWebApplyProfile($ProfileName) {
         param([switch]$AsObject)
         @{Steam=@{ActiveSessionPresent=$true;Executable='fixture steam'};CS2=@{Status='DETECTED';ConfigPath='fixture cfg'}}
     }
-    function Start-FaceitLogfc {
-        param($ProfileName,[switch]$WebAction)
-        if($ProfileName -cne 'FabMode' -or -not $WebAction){throw 'Invalid logFc dispatch context.'}
-        $script:doAllTrace.Add('logfc')
-        New-CafeWebProfileActionEnvelope -State $(if($script:scenario -ceq 'wrong-account'){'FAILED'}else{'COMPLETED'}) -Summary '' -Steps @()
+    function Confirm-CafeDoAllFaceit {
+        param($ProfileName,$SteamUserId)
+        if($ProfileName -cne 'FabMode' -or $SteamUserId -ne 1){throw 'Invalid Do All verification context.'}
+        $script:doAllTrace.Add('faceit')
+        @{Status=$(if($script:scenario -ceq 'wrong-account'){'faceit_wrong_account'}else{'ready'});Context=@{};Reused=$true}
     }
-    function Get-CafeFaceitAcLoginStatus {
+    function Get-CafeDoAllAntiCheatState {
+        param($Context)
         $script:doAllTrace.Add('ac')
-        @{State=$(if($script:scenario -ceq 'disconnected'){'UNKNOWN'}else{'LOGGED_IN'})}
+        if($script:scenario -ceq 'disconnected'){'faceit_ac_not_connected'}else{'ready'}
     }
     function Invoke-CafeWebApplyProfile($ProfileName) {
         $script:doAllTrace.Add('profile')
@@ -491,11 +492,11 @@ function Invoke-CafeWebApplyProfile($ProfileName) {
             $report=Invoke-CafeWebDoAll -ProfileName 'FabMode'
             $expected=switch($scenario){
                 'no-steam' {'steam'}
-                'wrong-account' {'steam,logfc'}
-                'steam-changed' {'steam,logfc'}
-                'profile-failed' {'steam,logfc,profile'}
-                'disconnected' {'steam,logfc,profile,graphics,ac'}
-                'ok' {'steam,logfc,profile,graphics,ac,play'}
+                'wrong-account' {'steam,faceit'}
+                'steam-changed' {'steam,faceit'}
+                'profile-failed' {'steam,faceit,profile'}
+                'disconnected' {'steam,faceit,profile,graphics,ac'}
+                'ok' {'steam,faceit,profile,graphics,ac,play'}
             }
             if(($script:doAllTrace -join ',') -cne $expected -or ($report.state -ceq 'COMPLETED') -ne ($scenario -ceq 'ok')){
                 throw "Do All did not stop or order actions correctly: $scenario."
@@ -527,7 +528,7 @@ function Invoke-CafeWebApplyProfile($ProfileName) {
     }
     # Run the private entry and actual ordered chain against disposable mocks.
     $doAllFunctions=@($ast.FindAll({param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst]},$true) |
-        Where-Object {$_.Name -cin @('Invoke-CafeWebDoAll','New-CafeWebProfileActionEnvelope')} |
+        Where-Object {$_.Name -cin @('Invoke-CafeWebDoAll','New-CafeWebProfileActionEnvelope','Get-CafeDoAllFaceitBlockerText')} |
         ForEach-Object {$_.Extent.Text})
     $doAllStub=@'
 function Start-CafeWebProgressStage {}
@@ -535,15 +536,19 @@ function Complete-CafeWebProgressStage {}
 function Get-CafeWebActiveSteamUserId { return 1 }
 function Wait-CafeDoAllSteamSession { @{Status='ready';UserId=1} }
 function Get-PCDiagnostics { param([switch]$AsObject) @{Steam=@{ActiveSessionPresent=$true;Executable='fixture steam'};CS2=@{Status='DETECTED';ConfigPath='fixture cfg'}} }
-function Start-FaceitLogfc {
-    param($ProfileName,[switch]$WebAction)
-    if($ProfileName -cne 'FabMode' -or -not $WebAction){throw 'Unexpected logFc action'}
+function Confirm-CafeDoAllFaceit {
+    param($ProfileName,$SteamUserId)
+    if($ProfileName -cne 'FabMode' -or $SteamUserId -ne 1){throw 'Unexpected Do All session'}
     if($env:CAFE_HOME_FIXTURE_CS2 -ceq 'stop-after-logfc'){
+        $script:CafeHomeDoAllChangesMayExist=$true
         [IO.File]::WriteAllText($env:CAFE_HOME_DO_ALL_STAGE+'.stop','stop')
     }
-    New-CafeWebProfileActionEnvelope -State $(if($env:CAFE_HOME_FIXTURE_CS2 -ceq 'wrong-account'){'FAILED'}else{'COMPLETED'}) -Summary '' -Steps @()
+    @{Status=$(if($env:CAFE_HOME_FIXTURE_CS2 -ceq 'wrong-account'){'faceit_wrong_account'}else{'ready'});Context=@{};Reused=$false}
 }
-function Get-CafeFaceitAcLoginStatus { @{State='LOGGED_IN'} }
+function Get-CafeDoAllAntiCheatState {
+    param($Context)
+    if($env:CAFE_HOME_FIXTURE_CS2 -ceq 'disconnected'){'faceit_ac_not_connected'}else{'ready'}
+}
 function Invoke-CafeWebApplyGraphics($ProfileName) { New-CafeWebProfileActionEnvelope -State 'COMPLETED' -Summary '' -Steps @() }
 function Invoke-CafeWebPlayExec($ProfileName) { New-CafeWebProfileActionEnvelope -State 'COMPLETED' -Summary '' -Steps @() }
 '@
@@ -552,16 +557,16 @@ function Invoke-CafeWebPlayExec($ProfileName) { New-CafeWebProfileActionEnvelope
     $env:CAFE_WEB_ACTION=$null
     $env:CAFE_HOME_PLAY_V2_ACTION='do-all'
     $env:CAFE_HOME_FIXTURE_NVIDIA='unlocked'
-    foreach($case in @('missing-permission','wrong-account','stop-after-logfc','completed')){
+    foreach($case in @('missing-permission','wrong-account','stop-after-logfc','disconnected','completed')){
         $allowed=@('do-all','apply-profile','apply-graphics','play-exec')
         if($case -cne 'missing-permission'){$allowed+=@('logfc')}
         [IO.File]::WriteAllText($pairedFixture,(ConvertTo-Json -InputObject @{launcher=$launcher;allowed=$allowed}))
         $env:CAFE_HOME_DO_ALL_STAGE=Join-Path $remote ('do-all-'+[guid]::NewGuid().ToString('N')+'.stage')
         $env:CAFE_HOME_FIXTURE_CS2=$case
         & $windowsPs -NoProfile -File $doEntry
-        $expected=switch($case){'missing-permission'{34};'wrong-account'{32};'stop-after-logfc'{35};'completed'{30}}
+        $expected=switch($case){'missing-permission'{34};'wrong-account'{42};'stop-after-logfc'{35};'disconnected'{54};'completed'{30}}
         $stage=if(Test-Path -LiteralPath $env:CAFE_HOME_DO_ALL_STAGE){[IO.File]::ReadAllText($env:CAFE_HOME_DO_ALL_STAGE)}else{''}
-        $expectedStage=switch($case){'missing-permission'{''};'completed'{'4'};default{'1'}}
+        $expectedStage=switch($case){'missing-permission'{''};'completed'{'4'};'disconnected'{'3'};default{'1'}}
         if($LASTEXITCODE -ne $expected -or $stage -cne $expectedStage){
             throw "Do All advanced worker fixture failed for $case (exit $LASTEXITCODE, stage $stage)."
         }

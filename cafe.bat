@@ -7794,9 +7794,10 @@ function Install-FaceitPortableRuntime {
 }
 
 function Get-FaceitLoginHelperPath {
+    param([switch]$ReadOnlyProbe)
     $dir=Join-Path $env:LOCALAPPDATA 'CafeLauncher\FaceitAutomation'
     if(-not(Test-Path -LiteralPath $dir -PathType Container)){New-Item -ItemType Directory -Path $dir -Force -ErrorAction Stop | Out-Null}
-    $path=Join-Path $dir 'FaceitLogin.ahk'
+    $path=Join-Path $dir $(if($ReadOnlyProbe){'FaceitSessionProbe.ahk'}else{'FaceitLogin.ahk'})
     $source=@'
 #Requires AutoHotkey v2.0
 #SingleInstance Force
@@ -7879,10 +7880,11 @@ IsSidebarAccountControl(left, bottom, presence, element) {
     finally DllCall("OleAut32\SysFreeString", "ptr", namePtr)
 }
 
-WaitForWebsiteAccount(chromePath, excluded, username, waitMs) {
+WaitForWebsiteAccount(chromePath, excluded, username, waitMs, existing := false) {
     automation := ComObject("{FF48DBA4-60EF-4201-AA87-54103EEF594E}", "{30CBE57D-D9D0-452A-AB13-7AC5AC4825EE}")
     deadline := A_TickCount + waitMs
     while A_TickCount < deadline {
+        matched := false
         for windowId in WinGetList("ahk_exe chrome.exe") {
             if InStr("," excluded ",", "," windowId ",") || StrLower(WinGetProcessPath(windowId)) != StrLower(chromePath)
                 continue
@@ -7893,12 +7895,17 @@ WaitForWebsiteAccount(chromePath, excluded, username, waitMs) {
                 if !RegExMatch(address, "i)^(?:https://)?(?:www\.)?faceit\.com(?:/|$)")
                     continue
                 account := ReadSidebarAccount(root, automation)
-                if account != "" && ReadAddress(root, automation) == address
-                    return account == username ? 0 : 21
+                if account != "" && ReadAddress(root, automation) == address {
+                    if !existing || account != username
+                        return account == username ? 0 : 21
+                    matched := true
+                }
             } catch {
                 ; The browser may be replacing its accessibility tree.
             }
         }
+        if matched
+            return 0
         Sleep(250)
     }
     return 20
@@ -8574,8 +8581,8 @@ if A_Args.Length = 3 && A_Args[1] = "verify_anticheat" {
         ExitApp(17)
 }
 
-if A_Args.Length = 5 && A_Args[1] = "verify_website" {
-    try ExitApp(WaitForWebsiteAccount(A_Args[2], A_Args[3], A_Args[4], Integer(A_Args[5])))
+if A_Args.Length = 5 && (A_Args[1] = "verify_website" || A_Args[1] = "verify_existing_website") {
+    try ExitApp(WaitForWebsiteAccount(A_Args[2], A_Args[3], A_Args[4], Integer(A_Args[5]), A_Args[1] = "verify_existing_website"))
     catch
         ExitApp(17)
 }
@@ -8642,6 +8649,10 @@ try {
     ExitApp(14)
 }
 '@
+    if($ReadOnlyProbe){
+        # Probing must not terminate a separately running interactive logFc.
+        $source=$source.Replace('#SingleInstance Force','#SingleInstance Off')
+    }
     [IO.File]::WriteAllText($path,$source,(New-Object Text.UTF8Encoding($false)))
     return $path
 }
@@ -8888,8 +8899,9 @@ function Invoke-FaceitProfileLogin {
 $script:FaceitLogfcRunning=$false
 
 function Get-FaceitWebsiteSessionResult {
-    param([string]$Runtime,[string]$Helper,[string]$Chrome,[string]$Excluded,[string]$Expected,[int]$WaitMs)
-    $arguments='/ErrorStdOut "'+$Helper+'" verify_website "'+$Chrome+'" "'+$Excluded+'" "'+$Expected+'" '+$WaitMs
+    param([string]$Runtime,[string]$Helper,[string]$Chrome,[string]$Excluded,[string]$Expected,[int]$WaitMs,[switch]$ExistingOnly)
+    $mode=if($ExistingOnly){'verify_existing_website'}else{'verify_website'}
+    $arguments='/ErrorStdOut "'+$Helper+'" '+$mode+' "'+$Chrome+'" "'+$Excluded+'" "'+$Expected+'" '+$WaitMs
     $worker=Start-Process -FilePath $Runtime -ArgumentList $arguments -WindowStyle Hidden -PassThru -ErrorAction Stop
     try{
         if(-not $worker.WaitForExit($WaitMs+5000)){
@@ -8901,7 +8913,8 @@ function Get-FaceitWebsiteSessionResult {
 }
 
 function Start-FaceitLogfc {
-    param([string]$ProfileName,[System.Windows.Forms.Button]$Button,[switch]$WebAction)
+    param([string]$ProfileName,[System.Windows.Forms.Button]$Button,[switch]$WebAction,[ref]$DoAllReason)
+    if($DoAllReason){$DoAllReason.Value='faceit_setup'}
     $status='FAILED'
     $result='Another logFc run is active.'
     if($script:FaceitLogfcRunning){
@@ -8936,6 +8949,7 @@ function Start-FaceitLogfc {
         if($Button){$Button.Text='Opening FACEIT';$Button.Refresh()}
         if($WebAction){Start-CafeWebProgressStage -Name 'FACEIT website' -Detail 'Opening Chrome and checking the selected profile account.'}
         $stage='open_website'
+        if($DoAllReason){$DoAllReason.Value='faceit_website_unverified'}
         if($script:CafeHomePlayV2){Confirm-CafeHomePlayLocalGate}
         Start-Process -FilePath $chrome -ArgumentList ('--new-window '+(Get-FaceitLoginStartUri -Purpose website)) -ErrorAction Stop
         $stage='check_website'
@@ -8958,6 +8972,7 @@ function Start-FaceitLogfc {
             $check=Get-FaceitWebsiteSessionResult -Runtime $runtime -Helper $helper -Chrome $chrome -Excluded $excluded -Expected $expected -WaitMs 90000
         }
         if($check -eq 21){
+            if($DoAllReason){$DoAllReason.Value='faceit_wrong_account'}
             $result='FACEIT is signed in as a different account. Anti-Cheat was not opened.'
             if(-not $WebAction){[void][System.Windows.Forms.MessageBox]::Show("FACEIT is signed in as a different account. $ProfileName expects $expected. Anti-Cheat was not opened.",'FACEIT account mismatch','OK','Warning')}
         }elseif($check -ne 0){
@@ -8969,6 +8984,7 @@ function Start-FaceitLogfc {
             Write-Log ("logfc {0}: verified the expected account in the FACEIT sidebar." -f $ProfileName)
             if($Button){$Button.Text='Opening Anti-Cheat';$Button.Refresh()}
             $stage='anticheat'
+            if($DoAllReason){$DoAllReason.Value='faceit_ac_unverified'}
             if($WebAction){Start-CafeWebProgressStage -Name 'FACEIT Anti-Cheat' -Detail 'Checking the selected profile account and connection.'}
             $result='Could not verify the account and connection in FACEIT Anti-Cheat.'
             if($script:CafeHomePlayV2){Confirm-CafeHomePlayLocalGate -ChangesMayExist}
@@ -13336,11 +13352,99 @@ function Wait-CafeDoAllSteamSession {
     }
 }
 
+function Get-CafeDoAllFaceitBlockerText([string]$Reason) {
+    switch -CaseSensitive ($Reason){
+        'faceit_setup' {'Check the selected profile FACEIT name, Chrome, Anti-Cheat and the verified helper in Cafe Settings.'}
+        'faceit_website_unverified' {'Cafe could not verify the selected account on the FACEIT website. Open FACEIT in Chrome and check the account.'}
+        'faceit_wrong_account' {'FACEIT showed a different account. Switch to the account for this Cafe profile before retrying.'}
+        'faceit_ac_unverified' {'Cafe could not verify the selected account in FACEIT Anti-Cheat. Open its window and check the account.'}
+        'faceit_ac_not_connected' {'The selected account in FACEIT Anti-Cheat was not Connected. Check the client before retrying.'}
+        'faceit_manual_timeout' {'The manual verification window ended. Finish signing in to FACEIT and Anti-Cheat on the PC, then retry.'}
+        default {'Cafe stopped before confirming FACEIT readiness. Check the PC before retrying.'}
+    }
+}
+
+function Get-CafeDoAllAntiCheatState($Context) {
+    $worker=$null
+    try{
+        # Read-only helper: never opens a window or submits credentials.
+        $arguments='/ErrorStdOut "'+$Context.Helper+'" verify_anticheat "'+$Context.Client+'" "'+$Context.Expected+'"'
+        $worker=Start-Process -FilePath $Context.Runtime -ArgumentList $arguments -WindowStyle Hidden -PassThru -ErrorAction Stop
+        if(-not $worker.WaitForExit(3500)){
+            try{$worker.Kill()}catch{}
+            return 'faceit_ac_unverified'
+        }
+        switch($worker.ExitCode){
+            22 {return 'ready'}
+            24 {return 'faceit_ac_not_connected'}
+            default {return 'faceit_ac_unverified'}
+        }
+    }catch{return 'faceit_ac_unverified'}
+    finally{if($worker){$worker.Dispose()}}
+}
+
+function Get-CafeDoAllFaceitSession($Context) {
+    $ac=Get-CafeDoAllAntiCheatState $Context
+    if($ac -cne 'ready'){return $ac}
+    # Checking existing Chrome windows is intentional; no new browser is needed.
+    try{
+        $website=Get-FaceitWebsiteSessionResult -Runtime $Context.Runtime -Helper $Context.Helper -Chrome $Context.Chrome -Excluded 'existing' -Expected $Context.Expected -WaitMs 1200 -ExistingOnly
+        if($website -eq 0){return 'ready'}
+        if($website -eq 21){return 'faceit_wrong_account'}
+    }catch{}
+    return 'faceit_website_unverified'
+}
+
+function Confirm-CafeDoAllFaceit([string]$ProfileName,[long]$SteamUserId) {
+    $ctx=$null
+    try{
+        $expected=Get-FaceitExpectedAccount -ProfileName $ProfileName
+        $chrome=Get-ChromePath
+        $runtime=Get-FaceitPortableRuntimePath
+        $client=Find-App -Paths @("$env:ProgramFiles\FACEIT ACaceitclient.exe","${env:ProgramFiles(x86)}\FACEIT ACaceitclient.exe")
+        if($expected -cnotmatch '^[A-Za-z0-9_-]{1,32}$' -or -not $chrome -or -not $client -or -not (Test-Path -LiteralPath $runtime -PathType Leaf)){
+            return @{Status='faceit_setup'}
+        }
+        $ctx=@{Expected=$expected;Chrome=$chrome;Client=$client;Runtime=$runtime;Helper=(Get-FaceitLoginHelperPath -ReadOnlyProbe)}
+    }catch{return @{Status='faceit_setup'}}
+    $reason=Get-CafeDoAllFaceitSession $ctx
+    if($reason -ceq 'ready'){return @{Status='ready';Context=$ctx;Reused=$true}}
+    if($reason -ceq 'faceit_wrong_account'){return @{Status=$reason}}
+    if((Get-CafeWebActiveSteamUserId) -ne $SteamUserId -or (Test-CafeHomeCS2Session)){return @{Status='desktop-changed'}}
+    $loginReason=''
+    if($script:CafeHomePlayV2){
+        Confirm-CafeHomePlayLocalGate
+        $script:CafeHomeDoAllChangesMayExist=$true
+    }
+    $env:CAFE_LOGFC_HOST_PID=[string]$PID
+    $login=Start-FaceitLogfc -ProfileName $ProfileName -WebAction -DoAllReason ([ref]$loginReason)
+    if(-not $login -or -not $login.result -or -not $login.result.data -or $login.result.data.executionOutcomeKnown -ne $true){
+        return @{Status='unknown'}
+    }
+    if($login.state -ceq 'COMPLETED'){return @{Status='ready';Context=$ctx;Reused=$false}}
+    if($loginReason -ceq 'faceit_wrong_account'){return @{Status=$loginReason}}
+    if($loginReason -ceq 'faceit_setup'){return @{Status=$loginReason}}
+    Start-CafeWebProgressStage -Name 'Finish FACEIT sign-in' -Detail 'Complete any prompts in Chrome and open FACEIT Anti-Cheat on the PC. Cafe will recheck for 30 seconds.'
+    $clock=[Diagnostics.Stopwatch]::StartNew()
+    do{
+        if($script:CafeHomePlayV2){Confirm-CafeHomePlayLocalGate}
+        if((Get-CafeWebActiveSteamUserId) -ne $SteamUserId -or (Test-CafeHomeCS2Session)){return @{Status='desktop-changed'}}
+        $reason=Get-CafeDoAllFaceitSession $ctx
+        if($reason -ceq 'ready'){return @{Status='ready';Context=$ctx;Reused=$false}}
+        if($reason -ceq 'faceit_wrong_account'){return @{Status=$reason}}
+        if($clock.Elapsed.TotalSeconds -ge 30){break}
+        Start-Sleep -Milliseconds 850
+    }while($true)
+    return @{Status=$reason}
+}
+
 function Invoke-CafeWebDoAll {
     param([Parameter(Mandatory=$true)][string]$ProfileName)
     $steps=New-Object 'System.Collections.Generic.List[object]'
     $startedActions=0
     $hadPartial=$false
+    $script:CafeDoAllBlocker=''
+    $faceitAttempted=$false
     try{
         Start-CafeWebProgressStage -Name 'Check Steam session' -Detail 'Checking for an active signed-in Steam account before changing profile settings.'
         $steamSession=Wait-CafeDoAllSteamSession
@@ -13382,19 +13486,26 @@ function Invoke-CafeWebDoAll {
         if($script:CafeHomePlayV2){
             Confirm-CafeHomePlayLocalGate
             [IO.File]::WriteAllText($script:CafeHomeDoAllStage,'1')
-            $script:CafeHomeDoAllChangesMayExist=$true
         }
-        $env:CAFE_LOGFC_HOST_PID=[string]$PID
-        $login=Start-FaceitLogfc -ProfileName $ProfileName -WebAction
-        $loginKnown=($login -and $login.result -and $login.result.data -and
-            $login.result.data.executionOutcomeKnown -eq $true)
-        if(-not $loginKnown -or $login.state -cne 'COMPLETED'){
-            $detail='Finish any sign-in prompt on the PC and confirm the selected profile account in FACEIT and Anti-Cheat. No profile or graphics settings were applied and CS2 was not started.'
-            [void]$steps.Add([ordered]@{name='logFc';status='FAILED';detail=$detail})
-            $loginState=if($loginKnown){'SKIPPED'}else{'INTERRUPTED'}
-            return (New-CafeWebProfileActionEnvelope -State $loginState -Summary $detail -Steps $steps.ToArray() -ExecutionOutcomeKnown:$loginKnown)
+        Start-CafeWebProgressStage -Name 'Verify FACEIT session' -Detail 'Checking for the selected account before using logFc.'
+        $faceitAttempted=$true
+        $faceit=Confirm-CafeDoAllFaceit -ProfileName $ProfileName -SteamUserId $initialSteamUser
+        if($faceit.Status -cne 'ready'){
+            $script:CafeDoAllBlocker=[string]$faceit.Status
+            $known=$faceit.Status -cne 'unknown'
+            $detail=if($faceit.Status -ceq 'desktop-changed'){'The Steam account changed or CS2 started during FACEIT verification.'}
+                    else{Get-CafeDoAllFaceitBlockerText $faceit.Status}
+            $detail+=' No profile or graphics settings were applied and CS2 was not started.'
+            $progressStage=if($script:CafeWebCurrentProgressStage){$script:CafeWebCurrentProgressStage}else{'Verify FACEIT session'}
+            Complete-CafeWebProgressStage -Name $progressStage -Status 'FAILED' -Detail $detail
+            [void]$steps.Add([ordered]@{name='FACEIT verification';status='FAILED';detail=$detail})
+            $state=if($known){'FAILED'}else{'INTERRUPTED'}
+            return (New-CafeWebProfileActionEnvelope -State $state -Summary $detail -Steps $steps.ToArray() -ExecutionOutcomeKnown:$known)
         }
-        [void]$steps.Add([ordered]@{name='logFc';status='SUCCESS';detail='The expected profile account was verified in FACEIT and Anti-Cheat, and Anti-Cheat was connected.'})
+        $progressStage=if($script:CafeWebCurrentProgressStage){$script:CafeWebCurrentProgressStage}else{'Verify FACEIT session'}
+        $faceitDetail=if($faceit.Reused){'Reused the verified FACEIT website and connected Anti-Cheat session.'}else{'Verified the selected account on the website and in connected Anti-Cheat.'}
+        Complete-CafeWebProgressStage -Name $progressStage -Status 'SUCCESS' -Detail $faceitDetail
+        [void]$steps.Add([ordered]@{name='FACEIT verification';status='SUCCESS';detail=$faceitDetail})
         foreach($action in @(
             [pscustomobject]@{Name='Apply Profile';Call={Invoke-CafeWebApplyProfile -ProfileName $ProfileName}},
             [pscustomobject]@{Name='Game Graphics';Call={Invoke-CafeWebApplyGraphics -ProfileName $ProfileName}},
@@ -13406,22 +13517,27 @@ function Invoke-CafeWebDoAll {
                 $stopState=if($startedActions){'PARTIAL'}else{'SKIPPED'}
                 return (New-CafeWebProfileActionEnvelope -State $stopState -Summary $detail -Steps $steps.ToArray())
             }
+            if($script:CafeHomePlayV2){Confirm-CafeHomePlayLocalGate -ChangesMayExist:($startedActions -gt 0)}
+            if($action.Name -ceq 'Play + Settings'){
+                $ac=Get-CafeDoAllAntiCheatState $faceit.Context
+                if($ac -cne 'ready'){
+                    $script:CafeDoAllBlocker=$ac
+                    $detail=(Get-CafeDoAllFaceitBlockerText $ac)+' CS2 was not launched.'
+                    [void]$steps.Add([ordered]@{name=$action.Name;status='SKIPPED';detail=$detail})
+                    return (New-CafeWebProfileActionEnvelope -State 'PARTIAL' -Summary $detail -Steps $steps.ToArray())
+                }
+                if((Get-CafeWebActiveSteamUserId) -ne $initialSteamUser -or (Test-CafeHomeCS2Session)){
+                    $detail='The Steam account changed or CS2 started during the final Anti-Cheat check. Cafe did not launch CS2.'
+                    [void]$steps.Add([ordered]@{name=$action.Name;status='SKIPPED';detail=$detail})
+                    return (New-CafeWebProfileActionEnvelope -State 'PARTIAL' -Summary $detail -Steps $steps.ToArray())
+                }
+            }
             if($script:CafeHomePlayV2){
                 Confirm-CafeHomePlayLocalGate -ChangesMayExist:($startedActions -gt 0)
                 [IO.File]::WriteAllText($script:CafeHomeDoAllStage,[string]($startedActions+2))
-            }
-            if($action.Name -ceq 'Play + Settings'){
-                $faceit=Get-CafeFaceitAcLoginStatus
-                if($faceit.State -cne 'LOGGED_IN'){
-                    $status=if($startedActions){'PARTIAL'}else{'SKIPPED'}
-                    [void]$steps.Add([ordered]@{name=$action.Name;status='SKIPPED';detail='FACEIT AC no longer shows the signed-in Connected state; CS2 was not launched.'})
-                    $hadPartial=$true
-                    $state=if($startedActions){'PARTIAL'}else{'SKIPPED'}
-                    return (New-CafeWebProfileActionEnvelope -State $state -Summary 'The chain stopped because FACEIT Anti-Cheat was no longer connected. CS2 was not launched.' -Steps $steps.ToArray())
-                }
+                $script:CafeHomeDoAllChangesMayExist=$true
             }
             $startedActions++
-            if($script:CafeHomePlayV2){$script:CafeHomeDoAllChangesMayExist=$true}
             $result=& $action.Call
             $resultState=[string]$result.state
             $known=$true
@@ -13452,7 +13568,8 @@ function Invoke-CafeWebDoAll {
         $activeProgressStage=Get-Variable -Name CafeWebCurrentProgressStage -Scope Script -ValueOnly -ErrorAction SilentlyContinue
         if($activeProgressStage){Complete-CafeWebProgressStage -Name ([string]$activeProgressStage) -Status 'FAILED' -Detail 'Do All stopped before the full sequence completed.'}
         [void]$steps.Add([ordered]@{name='Do All';status=$(if($startedActions){'PARTIAL'}else{'FAILED'});detail='The sequence stopped before CafeLauncher could confirm the next step.'})
-        return (New-CafeWebProfileActionEnvelope -State $(if($startedActions){'INTERRUPTED'}else{'FAILED'}) -Summary 'Do All did not complete. Check this PC before retrying.' -Steps $steps.ToArray() -ExecutionOutcomeKnown:(-not $startedActions))
+        $known=-not ($startedActions -or $faceitAttempted)
+        return (New-CafeWebProfileActionEnvelope -State $(if($known){'FAILED'}else{'INTERRUPTED'}) -Summary 'Do All did not complete. Check this PC before retrying.' -Steps $steps.ToArray() -ExecutionOutcomeKnown:$known)
     }
 }
 
@@ -13588,6 +13705,20 @@ if($script:CafeHomePlayV2){
                 Invoke-CafeWebRdyRepeek
             }
             default {exit 36}
+        }
+        if($env:CAFE_HOME_PLAY_V2_ACTION -ceq 'do-all' -and $outcome.result.data.executionOutcomeKnown -eq $true){
+            $blockerCode=switch -CaseSensitive ($script:CafeDoAllBlocker){
+                'faceit_setup' {40}
+                'faceit_website_unverified' {41}
+                'faceit_wrong_account' {42}
+                'faceit_ac_unverified' {43}
+                'faceit_ac_not_connected' {44}
+                'faceit_manual_timeout' {45}
+            }
+            if($blockerCode){
+                if($outcome.state -ceq 'PARTIAL'){exit ($blockerCode+10)}
+                exit $blockerCode
+            }
         }
         exit (Get-CafeHomePlayExitCode $outcome)
     }catch{exit 35}
@@ -13938,7 +14069,7 @@ if($script:GitHubRateLimitSnapshot){
 
 # Internet Cafe startup never loads, inspects, or downloads the Home Remote package.
 function Get-CafeHomeRemotePackageHash {
-    return 'f27913fd24563bb646b7368adc1d1ae42e430728ffb439fce2c1b6c229d0e0a7'
+    return '4f73b361f303d7e608d7aec93d113b2ee7c82ea8a1f88f084fd3ad2587f69815'
 }
 
 function Open-CafeHomeRemoteSettings {

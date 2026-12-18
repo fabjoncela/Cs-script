@@ -28,7 +28,7 @@ $stageOffsets=@($resultStages|ForEach-Object{$source.IndexOf("-Name '$_'",[Strin
 if(@($stageOffsets|Where-Object{$_ -lt 0}).Count -or $stageOffsets[0] -ge $stageOffsets[1] -or $stageOffsets[1] -ge $stageOffsets[2]){
     throw 'Web profile actions must report result construction, serialization, and result-file writing in order.'
 }
-foreach($name in @('Test-CafeWebPinnedActionTarget','New-CafeWebProfileActionEnvelope','Get-CafeWebPendingReason','Reset-CafeWebPendingEditsAfterRunnerUpdate','Complete-CafeWebRunnerProfileReset','Request-LogitechLiveDPI','Write-CafeWebProgress','Start-CafeWebProgressStage','Complete-CafeWebProgressStage','Get-CafeFaceitAcLoginStatus','Open-CafeFaceitAcClient','Wait-CafeFaceitAcLogin','Invoke-CafeWebApplyProfile','Invoke-CafeWebApplyGraphics','Invoke-CafeWebDoAll')){
+foreach($name in @('Test-CafeWebPinnedActionTarget','New-CafeWebProfileActionEnvelope','Get-CafeWebPendingReason','Reset-CafeWebPendingEditsAfterRunnerUpdate','Complete-CafeWebRunnerProfileReset','Request-LogitechLiveDPI','Write-CafeWebProgress','Start-CafeWebProgressStage','Complete-CafeWebProgressStage','Get-CafeFaceitAcLoginStatus','Open-CafeFaceitAcClient','Wait-CafeFaceitAcLogin','Invoke-CafeWebApplyProfile','Invoke-CafeWebApplyGraphics','Get-CafeDoAllFaceitBlockerText','Get-CafeDoAllFaceitSession','Confirm-CafeDoAllFaceit','Invoke-CafeWebDoAll')){
     $definition=@($ast.FindAll({param($node) $node -is [System.Management.Automation.Language.FunctionDefinitionAst]},$true)|Where-Object{$_.Name -eq $name})
     if($definition.Count -ne 1){throw ('Expected one definition for '+$name)}
     Invoke-Expression $definition[0].Extent.Text
@@ -220,16 +220,42 @@ try{
 }
 
 function Reset-DoAllTest {
-    $script:DoAllWaitResult=$true
-    $script:DoAllWaitCalls=0
-    $script:DoAllFaceitState='LOGGED_IN'
     $script:DoAllSteamUserId=123456
+    $script:DoAllAC=@('ready','ready')
+    $script:DoAllWebsite=@(0)
+    $script:LogfcInvocations=0
+    $script:DoAllLoginState='FAILED'
+    $script:DoAllLoginReason='faceit_ac_unverified'
     $script:DoAllOrder=New-Object 'System.Collections.Generic.List[string]'
     $script:DoAllStates=@{'Apply Profile'='COMPLETED';'Game Graphics'='COMPLETED';'Play + Settings'='COMPLETED'}
+    $script:CafeWebCurrentProgressStage=$null
 }
-function Wait-CafeFaceitAcLogin { param([int]$TimeoutSeconds=0); $script:DoAllWaitCalls++;if($TimeoutSeconds -ne 600){throw 'Do All did not use the bounded FACEIT login wait.'};return $script:DoAllWaitResult }
-function Get-CafeFaceitAcLoginStatus { return [pscustomobject]@{State=$script:DoAllFaceitState;Detail='mock'} }
+function Test-CafeHomeCS2Session { return $false }
 function Get-CafeWebActiveSteamUserId { return [long]$script:DoAllSteamUserId }
+function Wait-CafeDoAllSteamSession {
+    @{Status=$(if($script:DoAllSteamUserId){'ready'}else{'waiting-for-sign-in'});UserId=$script:DoAllSteamUserId}
+}
+function Get-CafeDoAllAntiCheatState {
+    param($Context)
+    if($Context.Expected -cne 'FixtureFab'){throw 'Different profile passed to AC verifier.'}
+    $value=$script:DoAllAC[0];$script:DoAllAC=@($script:DoAllAC | Select-Object -Skip 1);return $value
+}
+function Get-FaceitExpectedAccount { param($ProfileName); if($ProfileName -cne 'FabMode'){throw 'Unexpected profile'}; 'FixtureFab' }
+function Get-ChromePath { 'fixture-chrome.exe' }
+function Get-FaceitPortableRuntimePath { $PSCommandPath }
+function Get-FaceitLoginHelperPath { 'fixture-helper.ahk' }
+function Find-App { 'fixture-client.exe' }
+function Get-FaceitWebsiteSessionResult {
+    param($Runtime,$Helper,$Chrome,$Excluded,$Expected,$WaitMs,[switch]$ExistingOnly)
+    if(-not $ExistingOnly -or $Expected -cne 'FixtureFab'){throw 'Wrong website verification scope.'}
+    $value=$script:DoAllWebsite[0];$script:DoAllWebsite=@($script:DoAllWebsite | Select-Object -Skip 1);return $value
+}
+function Start-FaceitLogfc {
+    param($ProfileName,[switch]$WebAction,[ref]$DoAllReason)
+    $script:LogfcInvocations++
+    $DoAllReason.Value=$script:DoAllLoginReason
+    New-CafeWebProfileActionEnvelope -State $script:DoAllLoginState -Summary 'fixture' -Steps @()
+}
 function New-DoAllMockResult {
     param([string]$Name)
     $steps=@()
@@ -245,7 +271,7 @@ function Invoke-CafeWebPlayExec { param([string]$ProfileName);$script:DoAllOrder
 Reset-DoAllTest
 $result=Invoke-CafeWebDoAll -ProfileName FabMode
 if($result.state -cne 'COMPLETED' -or (($script:DoAllOrder -join '|') -cne 'Apply Profile|Game Graphics|Play + Settings') -or
-   (($result.result.steps.name -join '|') -cne 'Steam session|FACEIT Anti-Cheat login|Apply Profile|Game Graphics|Play + Settings')){
+   (($result.result.steps.name -join '|') -cne 'Steam session|FACEIT verification|Apply Profile|Game Graphics|Play + Settings' -or $script:LogfcInvocations -ne 0)){
     throw 'Do All did not verify Steam and FACEIT before running the three profile actions in order.'
 }
 
@@ -254,7 +280,7 @@ $script:DoAllSteamUserId=0
 $result=Invoke-CafeWebDoAll -ProfileName FabMode
 if($result.state -cne 'SKIPPED' -or $script:DoAllOrder.Count -ne 0 -or
    $result.result.steps.Count -ne 1 -or $result.result.steps[0].name -cne 'Steam session' -or
-   $result.result.steps[0].status -cne 'SKIPPED' -or $script:DoAllWaitCalls -ne 0){
+   $result.result.steps[0].status -cne 'SKIPPED' -or $script:LogfcInvocations -ne 0){
     throw 'Do All must stop before profile changes when Steam has no active signed-in account.'
 }
 
@@ -277,9 +303,37 @@ if($result.state -cne 'PARTIAL' -or
 }
 
 Reset-DoAllTest
-$script:DoAllWaitResult=$false
+$script:DoAllWebsite=@(21)
 $result=Invoke-CafeWebDoAll -ProfileName FabMode
-if($result.state -cne 'SKIPPED' -or $script:DoAllOrder.Count -ne 0){throw 'Do All changed settings before FACEIT login was confirmed.'}
+if($result.state -cne 'FAILED' -or $script:DoAllOrder.Count -ne 0 -or $script:LogfcInvocations -ne 0 -or
+   $script:CafeDoAllBlocker -cne 'faceit_wrong_account' -or $result.result.summary -notmatch 'different account'){
+    throw 'Mismatched existing account must stop without writing settings or attempting sign-in.'
+}
+
+Reset-DoAllTest
+$script:DoAllAC=@('faceit_ac_unverified','ready')
+$script:DoAllLoginState='COMPLETED'
+$result=Invoke-CafeWebDoAll -ProfileName FabMode
+if($result.state -cne 'COMPLETED' -or $script:LogfcInvocations -ne 1){throw 'Expected a single logFc fallback.'}
+
+Reset-DoAllTest
+$script:DoAllAC=@('faceit_ac_unverified','ready','ready')
+$result=Invoke-CafeWebDoAll -ProfileName FabMode
+if($result.state -cne 'COMPLETED' -or $script:LogfcInvocations -ne 1){throw 'A manually verified session should permit the sequence without another logFc.'}
+
+Reset-DoAllTest
+$script:DoAllAC=@('faceit_ac_unverified','ready')
+$script:DoAllWebsite=@(21)
+$result=Invoke-CafeWebDoAll -ProfileName FabMode
+if($result.state -cne 'FAILED' -or $script:LogfcInvocations -ne 1 -or $script:DoAllOrder.Count -ne 0){throw 'Wrong account during manual recovery must stop.'}
+
+Reset-DoAllTest
+$script:DoAllAC=@('ready','faceit_ac_not_connected')
+$result=Invoke-CafeWebDoAll -ProfileName FabMode
+if($result.state -cne 'PARTIAL' -or $script:CafeDoAllBlocker -cne 'faceit_ac_not_connected' -or
+   ($script:DoAllOrder -join '|') -cne 'Apply Profile|Game Graphics' -or $result.result.summary -notmatch 'CS2 was not launched'){
+    throw 'AC must still be connected as the expected account before Play + Exec.'
+}
 
 $script:FaceitWaitRead=0
 $script:FaceitLaunchCalls=0
@@ -296,7 +350,7 @@ $waitResult=& $script:OriginalCafeFaceitWait -TimeoutSeconds 600
 if(-not $waitResult -or $script:FaceitWaitRead -ne 2 -or $script:FaceitLaunchCalls -ne 1 -or
    $script:FaceitLaunchedName -cne 'FACEIT Anti-Cheat' -or $script:FaceitLaunchedPath -cne 'C:\Mock\faceitclient.exe' -or
    $script:FaceitSleepSeconds -ne 2){
-    throw 'Do All must bring up the FACEIT client once when signed out, then continue polling until Connected.'
+    throw 'The legacy FACEIT status helper must open the client once and wait for Connected.'
 }
 
 Add-Type -AssemblyName System.Windows.Forms
