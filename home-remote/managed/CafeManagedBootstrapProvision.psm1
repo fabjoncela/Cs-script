@@ -1,0 +1,276 @@
+#Requires -Version 5.1
+# Standalone offline packaging, verification and fixed-store provisioning.
+Set-StrictMode -Version Latest
+$ErrorActionPreference='Stop'
+$script:Utf8=[Text.UTF8Encoding]::new($false,$true)
+$script:Base=@('CafeManagedCore.psm1','CafeManagedDesktop.psm1','CafeManagedGitHub.psm1','CafeManagedMigration.psm1',
+    'CafeManagedSetup.psm1','CafeManagedSupervisor.psm1','CafeManagedWindowsLifecycle.psm1','Start-CafeManagedDesktop.ps1')
+$script:Bridge=@('CafeManagedOpenCafeHandoff.psm1','Start-CafeManagedOpenCafeHandoff.ps1')
+$script:Meta='cafe-bootstrap.manifest.json'
+$script:Sig='cafe-bootstrap.manifest.sig'
+
+function Resolve-Artifact([string]$Path,[bool]$Directory,[bool]$AllowMissing=$false) {
+    $resolved=$ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($Path)
+    if($resolved -cnotmatch '\A[A-Za-z]:\\[^:\r\n<>|*?"]+\z'){throw 'Expected fixed local path.'}
+    $full=[IO.Path]::GetFullPath($resolved).TrimEnd('\')
+    $drive=[IO.Path]::GetPathRoot($full)
+    if(-not $drive -or $full -ieq $drive.TrimEnd('\') -or [IO.DriveInfo]::new($drive).DriveType -ne [IO.DriveType]::Fixed){throw 'Expected fixed local drive.'}
+    for($cursor=$full;$cursor;$cursor=[IO.Path]::GetDirectoryName($cursor)){
+        try{$attrs=[IO.File]::GetAttributes($cursor)}
+        catch [IO.FileNotFoundException]{if($AllowMissing -and $cursor -ieq $full){continue};throw}
+        catch [IO.DirectoryNotFoundException]{if($AllowMissing -and $cursor -ieq $full){continue};throw}
+        if(($attrs -band [IO.FileAttributes]::ReparsePoint) -or
+           [bool]($attrs -band [IO.FileAttributes]::Directory) -ne ($Directory -or $cursor -ine $full)){throw 'Links and unexpected file types are forbidden.'}
+    }
+    return $full
+}
+
+function Test-ArtifactExists([string]$Path) {
+    try{$null=[IO.File]::GetAttributes($Path);return $true}
+    catch [IO.FileNotFoundException]{return $false}
+    catch [IO.DirectoryNotFoundException]{return $false}
+}
+
+function Read-Artifact([string]$Path,[int]$Limit) {
+    if(-not ('CafeBootstrapIdentity' -as [type])){
+        Add-Type -TypeDefinition '
+using System.Runtime.InteropServices;
+using Microsoft.Win32.SafeHandles;
+public static class CafeBootstrapIdentity {
+    [StructLayout(LayoutKind.Sequential)]
+    private struct Info {
+        public uint Attributes, CreatedLow, CreatedHigh, AccessedLow, AccessedHigh,
+            WrittenLow, WrittenHigh, Volume, SizeHigh, SizeLow, Links, IdHigh, IdLow;
+    }
+    [DllImport("kernel32.dll", SetLastError=true)]
+    private static extern bool GetFileInformationByHandle(SafeFileHandle h, out Info i);
+    public static bool SingleRegular(SafeFileHandle h) {
+        Info i; return GetFileInformationByHandle(h,out i) && (i.Attributes & 0x410) == 0 && i.Links == 1;
+    }
+}' -ErrorAction Stop
+    }
+    $file=[IO.FileStream]::new((Resolve-Artifact $Path $false),[IO.FileMode]::Open,[IO.FileAccess]::Read,[IO.FileShare]::Read)
+    try{
+        if(-not [CafeBootstrapIdentity]::SingleRegular($file.SafeFileHandle)){throw 'Expected a regular single-link file.'}
+        if($file.Length -lt 1 -or $file.Length -gt $Limit){throw 'Artifact size exceeds its limit.'}
+        $bytes=[byte[]]::new([int]$file.Length)
+        for($offset=0;$offset -lt $bytes.Length;){
+            $read=$file.Read($bytes,$offset,$bytes.Length-$offset)
+            if($read -le 0){throw 'Unexpected end of file.'}
+            $offset+=$read
+        }
+        if($file.ReadByte() -ne -1){throw 'Artifact size changed.'}
+        return ,$bytes
+    }finally{$file.Dispose()}
+}
+
+function Get-ArtifactHash([byte[]]$Bytes) {
+    $sha=[Security.Cryptography.SHA256]::Create()
+    try{return [BitConverter]::ToString($sha.ComputeHash($Bytes)).Replace('-','').ToLowerInvariant()}
+    finally{$sha.Dispose()}
+}
+function ConvertTo-Canonical([byte[]]$Bytes) {
+    $lf=[string][char]10
+    $cr=[string][char]13
+    $text=$script:Utf8.GetString($Bytes).TrimStart([char]0xfeff).Replace(($cr+$lf),$lf).Replace($cr,$lf)
+    return ,$script:Utf8.GetBytes($text)
+}
+
+function Read-PublisherKey([byte[]]$Bytes,[bool]$Private) {
+    # Authorize the strict ordinary .NET RSAKeyValue shape before letting .NET parse it.
+    # This grammar disallows private fields for verification, declarations, DTD or attributes.
+    $xml=$script:Utf8.GetString($Bytes).TrimStart([char]0xfeff).Trim()
+    $fields=@('Modulus','Exponent')
+    if($Private){$fields+=@('P','Q','DP','DQ','InverseQ','D')}
+    $shape='\A<RSAKeyValue>\s*'+ (($fields | ForEach-Object {'<'+$_+'>[A-Za-z0-9+/=]+</'+$_+'>\s*'}) -join '') + '</RSAKeyValue>\z'
+    if($xml -cnotmatch $shape){throw 'Invalid publisher key type or format.'}
+    $key=[Security.Cryptography.RSA]::Create()
+    try{
+        $key.FromXmlString($xml)
+        if($key.KeySize -notin @(2048,3072,4096) -or [Convert]::ToBase64String($key.ExportParameters($false).Exponent) -cne 'AQAB'){
+            throw 'Unsupported publisher key parameters.'
+        }
+        return $key
+    }catch{$key.Dispose();throw 'Invalid publisher key or unsupported parameters.'}
+}
+function Get-BootstrapNames([string]$Profile) {
+    if($Profile -ceq 'base'){return $script:Base}
+    if($Profile -ceq 'open-cafe'){return @($script:Base+$script:Bridge)}
+    throw 'Unknown bootstrap profile.'
+}
+function Assert-SourcePins([byte[]]$Bat,[byte[]]$Agent,[hashtable]$Hashes,[string]$Profile) {
+    $batText=$script:Utf8.GetString((ConvertTo-Canonical $Bat))
+    $agentText=$script:Utf8.GetString((ConvertTo-Canonical $Agent))
+    if($batText -cnotmatch '(?m)^# CAFE_MANAGED_LAUNCH_V1$' -or $agentText -cnotmatch '(?m)^# CAFE_MANAGED_AGENT_V1$'){throw 'Incompatible managed runtime source.'}
+    $pinned=@{}
+    foreach($source in @($batText,$agentText)){
+        $group=[regex]::Matches($source,'(?ms)^[ \t]*# BEGIN SHARED MANAGED BOOTSTRAP PINS[^\n]*\n(.+?)^[ \t]*# END SHARED MANAGED BOOTSTRAP PINS[ \t]*$')
+        if($group.Count -ne 1){throw 'Missing shared bootstrap pins.'}
+        foreach($name in @('CafeManagedCore.psm1','CafeManagedMigration.psm1')){
+            $pin=[regex]::Matches($group[0].Groups[1].Value,("(?m)^[ \t]*'"+[regex]::Escape($name)+"'[ \t]*=[ \t]*'([a-f0-9]{64})'[ \t]*;?[ \t]*$"))
+            if($pin.Count -ne 1 -or $pin[0].Groups[1].Value -cne $Hashes[$name]){throw 'Shared runtime bootstrap pin mismatch.'}
+        }
+        foreach($pin in [regex]::Matches($source,"(?m)^[ \t]*'(CafeManaged[A-Za-z]+\.psm1|Start-CafeManaged[A-Za-z]+\.ps1)'[ \t]*=[ \t]*'([a-f0-9]{64})'[ \t]*;?[ \t]*$")){
+            $name=$pin.Groups[1].Value
+            if($name -cnotin @($Hashes.Keys) -or $pin.Groups[2].Value -cne $Hashes[$name]){throw 'A runtime bootstrap pin is missing or does not match.'}
+            $pinned[$name]=$true
+        }
+    }
+    if($Profile -ceq 'open-cafe'){
+        foreach($leaf in $script:Bridge){if(-not $pinned[$leaf]){throw 'The Open Cafe bridge requires both runtime pins.'}}
+    }
+}
+function Assert-BootstrapFields($Object,[string[]]$Names) {
+    if($Object -isnot [pscustomobject] -or @($Object.PSObject.Properties.Name).Count -ne $Names.Count){throw 'Manifest fields do not match schema.'}
+    foreach($name in $Names){if($name -cnotin $Object.PSObject.Properties.Name){throw 'Manifest fields do not match schema.'}}
+}
+
+function Read-BootstrapBundle([string]$Directory,[byte[]]$Public,[string]$Fingerprint) {
+    if($Fingerprint -cnotmatch '\A[a-f0-9]{64}\z' -or (Get-ArtifactHash $Public) -cne $Fingerprint){throw 'Independent publisher fingerprint mismatch.'}
+    $directory=Resolve-Artifact $Directory $true
+    $manifest=Read-Artifact (Join-Path $directory $script:Meta) 8192
+    $signature=Read-Artifact (Join-Path $directory $script:Sig) 512
+    $key=Read-PublisherKey $Public $false
+    try{
+        if($signature.Length -ne $key.KeySize/8 -or -not $key.VerifyData($manifest,$signature,
+            [Security.Cryptography.HashAlgorithmName]::SHA256,[Security.Cryptography.RSASignaturePadding]::Pkcs1)){
+            throw 'Bootstrap signature rejected.'
+        }
+    }finally{$key.Dispose()}
+    $raw=$script:Utf8.GetString($manifest)
+    $counts=@{}
+    foreach($field in [regex]::Matches($raw,'"(?:[^"\\]|\\.)*"\s*:')){
+        $name=$field.Value.Substring(1,$field.Value.LastIndexOf('"')-1)
+        if($name -cnotin @('schema','profile','publisherKeySha256','files','name','sha256','bytes')){throw 'Unexpected manifest field.'}
+        $counts[$name]=[int]$counts[$name]+1
+    }
+    $meta=$raw | ConvertFrom-Json
+    Assert-BootstrapFields $meta @('schema','profile','publisherKeySha256','files')
+    if(($meta.schema -isnot [int] -and $meta.schema -isnot [long]) -or $meta.schema -ne 1 -or
+       $meta.profile -isnot [string] -or $meta.publisherKeySha256 -isnot [string] -or
+       $meta.publisherKeySha256 -cne $Fingerprint -or $meta.files -isnot [array]){throw 'Invalid bootstrap manifest.'}
+    $names=@(Get-BootstrapNames $meta.profile)
+    if($meta.files.Count -ne $names.Count){throw 'Unexpected bootstrap file count.'}
+    foreach($name in @('schema','profile','publisherKeySha256','files')){if($counts[$name] -ne 1){throw 'Unexpected manifest field count.'}}
+    foreach($name in @('name','sha256','bytes')){if($counts[$name] -ne $names.Count){throw 'Unexpected manifest field count.'}}
+    $all=@($names+@($script:Meta,$script:Sig))
+    $items=@([IO.Directory]::EnumerateFileSystemEntries($directory) | Select-Object -First ($all.Count+1) | ForEach-Object {[IO.Path]::GetFileName($_)})
+    if($items.Count -ne $all.Count){throw 'Unexpected bootstrap directory entries.'}
+    foreach($name in $all){if($name -cnotin $items){throw 'Unexpected bootstrap directory entry.'}}
+    $payload=@{}
+    foreach($item in $meta.files){
+        Assert-BootstrapFields $item @('name','sha256','bytes')
+        if($item.name -isnot [string] -or $item.name -cnotin $names -or $payload.ContainsKey($item.name) -or
+           $item.sha256 -isnot [string] -or $item.sha256 -cnotmatch '\A[0-9a-f]{64}\z' -or
+           ($item.bytes -isnot [int] -and $item.bytes -isnot [long]) -or $item.bytes -lt 1 -or $item.bytes -gt 256KB){
+            throw 'Invalid bootstrap file declaration.'
+        }
+        $bytes=Read-Artifact (Join-Path $directory $item.name) 256KB
+        if($bytes.Length -ne $item.bytes -or (Get-ArtifactHash $bytes) -cne $item.sha256 -or
+           (Get-ArtifactHash (ConvertTo-Canonical $bytes)) -cne $item.sha256){throw 'Bootstrap payload integrity check failed.'}
+        $payload.Add($item.name,$bytes)
+    }
+    return [pscustomobject]@{Metadata=$meta;Payload=$payload;Manifest=$manifest;Signature=$signature;Digest=(Get-ArtifactHash $manifest)}
+}
+
+function Write-Artifact([string]$Path,[byte[]]$Bytes) {
+    $file=[IO.FileStream]::new($Path,[IO.FileMode]::CreateNew,[IO.FileAccess]::Write,[IO.FileShare]::None)
+    try{$file.Write($Bytes,0,$Bytes.Length);$file.Flush($true)}
+    finally{$file.Dispose()}
+}
+function Publish-BootstrapDirectory([string]$Destination,$Bundle,[byte[]]$Public,[string]$Pin) {
+    $scratch=Join-Path ([IO.Path]::GetDirectoryName($Destination)) ('.cafe-bootstrap-stage-'+[guid]::NewGuid().ToString('N'))
+    [void][IO.Directory]::CreateDirectory($scratch)
+    $moved=$false
+    try{
+        foreach($name in $Bundle.Payload.Keys){Write-Artifact (Join-Path $scratch $name) $Bundle.Payload[$name]}
+        Write-Artifact (Join-Path $scratch $script:Meta) $Bundle.Manifest
+        Write-Artifact (Join-Path $scratch $script:Sig) $Bundle.Signature
+        $verified=Read-BootstrapBundle $scratch $Public $Pin
+        if($verified.Digest -cne (Get-ArtifactHash $Bundle.Manifest)){throw 'Bootstrap staging changed.'}
+        [IO.Directory]::Move($scratch,$Destination)
+        $moved=$true
+        return $verified.Metadata
+    }finally{
+        if(-not $moved){
+            foreach($name in @($Bundle.Payload.Keys)+@($script:Meta,$script:Sig)){[IO.File]::Delete((Join-Path $scratch $name))}
+            [IO.Directory]::Delete($scratch)
+        }
+    }
+}
+
+function New-CafeManagedBootstrapBundle {
+    [CmdletBinding()]
+    param([Parameter(Mandatory)][string]$SourceDirectory,[Parameter(Mandatory)][string]$OutputDirectory,
+          [Parameter(Mandatory)][string]$SigningKeyPath,[Parameter(Mandatory)][string]$PublicKeyPath)
+    $source=Resolve-Artifact $SourceDirectory $true
+    $managed=Resolve-Artifact (Join-Path $source 'home-remote\managed') $true
+    $output=Resolve-Artifact $OutputDirectory $true $true
+    if(Test-ArtifactExists $output){throw 'Choose a new bootstrap output directory.'}
+    $null=Resolve-Artifact ([IO.Path]::GetDirectoryName($output)) $true
+    $bridge=@($script:Bridge | Where-Object {Test-ArtifactExists (Join-Path $managed $_)})
+    if($bridge.Count -ne 0 -and $bridge.Count -ne $script:Bridge.Count){throw 'Open Cafe leaves must be included together.'}
+    $profile=if($bridge.Count -gt 0){'open-cafe'}else{'base'}
+    $payload=@{}
+    $hashes=@{}
+    $files=@(foreach($name in (Get-BootstrapNames $profile)){
+        $bytes=ConvertTo-Canonical (Read-Artifact (Join-Path $managed $name) 256KB)
+        $hash=Get-ArtifactHash $bytes
+        $payload.Add($name,$bytes)
+        $hashes.Add($name,$hash)
+        [ordered]@{name=$name;sha256=$hash;bytes=$bytes.Length}
+    })
+    Assert-SourcePins (Read-Artifact (Join-Path $source 'cafe.bat') 4MB) (Read-Artifact (Join-Path $source 'home-remote\HomeRemote.ps1') 2MB) $hashes $profile
+    $public=Read-Artifact $PublicKeyPath 8192
+    $pin=Get-ArtifactHash $public
+    $private=Read-Artifact $SigningKeyPath 8192
+    $pub=$null
+    $key=$null
+    try{
+        $pub=Read-PublisherKey $public $false
+        $key=Read-PublisherKey $private $true
+        if($key.ToXmlString($false) -cne $pub.ToXmlString($false)){throw 'Signing key does not match publisher.'}
+        $json=ConvertTo-Json -InputObject ([ordered]@{schema=1;profile=$profile;publisherKeySha256=$pin;files=$files}) -Depth 5 -Compress
+        $manifest=$script:Utf8.GetBytes($json+[char]10)
+        $signature=$key.SignData($manifest,[Security.Cryptography.HashAlgorithmName]::SHA256,[Security.Cryptography.RSASignaturePadding]::Pkcs1)
+        return (Publish-BootstrapDirectory $output @{Payload=$payload;Manifest=$manifest;Signature=$signature} $public $pin)
+    }finally{
+        if($null -ne $key){$key.Dispose()}
+        if($null -ne $pub){$pub.Dispose()}
+        [Array]::Clear($private,0,$private.Length)
+    }
+}
+function Test-CafeManagedBootstrapBundle {
+    [CmdletBinding()]
+    param([Parameter(Mandatory)][string]$BundleDirectory,[Parameter(Mandatory)][string]$PublicKeyPath,
+          [Parameter(Mandatory)][ValidatePattern('\A[a-f0-9]{64}\z')][string]$PublisherKeySha256)
+    return (Read-BootstrapBundle $BundleDirectory (Read-Artifact $PublicKeyPath 8192) $PublisherKeySha256).Metadata
+}
+function Install-CafeBootstrapAtRoot([string]$Root,[string]$BundleDirectory,[string]$PublisherKeySha256) {
+    # Private fixture boundary; the only exported installer uses the fixed per-user store.
+    $Root=Resolve-Artifact $Root $true
+    $key=Read-Artifact (Join-Path $Root 'publisher-key.xml') 8192
+    $bundle=Read-BootstrapBundle $BundleDirectory $key $PublisherKeySha256
+    $destination=Resolve-Artifact (Join-Path $Root 'bootstrap') $true $true
+    if(Test-ArtifactExists $destination){
+        $installed=Read-BootstrapBundle $destination $key $PublisherKeySha256
+        if($installed.Digest -cne $bundle.Digest){throw 'Existing bootstrap cannot be replaced in place.'}
+        return [pscustomobject]@{Status='AlreadyProvisioned';Profile=$bundle.Metadata.profile}
+    }
+    $null=Publish-BootstrapDirectory $destination $bundle $key $PublisherKeySha256
+    return [pscustomobject]@{Status='Provisioned';Profile=$bundle.Metadata.profile}
+}
+function Install-CafeManagedBootstrap {
+    [CmdletBinding(SupportsShouldProcess,ConfirmImpact='High')]
+    param([Parameter(Mandatory)][string]$BundleDirectory,
+          [Parameter(Mandatory)][ValidatePattern('\A[a-f0-9]{64}\z')][string]$PublisherKeySha256)
+    if($env:CAFE_LAUNCHER_TEST_MODE -ceq '1'){throw 'Test mode cannot provision a bootstrap.'}
+    $local=[Environment]::GetFolderPath([Environment+SpecialFolder]::LocalApplicationData)
+    if(-not $local){throw 'Local application data is unavailable.'}
+    $root=Join-Path $local 'CafeLauncher\Managed'
+    $null=Test-CafeManagedBootstrapBundle -BundleDirectory $BundleDirectory -PublicKeyPath (Join-Path $root 'publisher-key.xml') -PublisherKeySha256 $PublisherKeySha256
+    if($PSCmdlet.ShouldProcess('Fixed per-user Cafe store','Provision verified bootstrap only if absent')){
+        Install-CafeBootstrapAtRoot $root $BundleDirectory $PublisherKeySha256
+    }
+}
+Export-ModuleMember -Function New-CafeManagedBootstrapBundle,Test-CafeManagedBootstrapBundle,Install-CafeManagedBootstrap
