@@ -122,6 +122,7 @@ jobs:
         shell: powershell
         run: |
           & "$env:GITHUB_WORKSPACE\home-remote\Test-HomeRemote.ps1"
+          & "$env:GITHUB_WORKSPACE\home-remote\Test-HomeDoAllRunspace.ps1"
           & "$env:GITHUB_WORKSPACE\home-remote\Test-HomeErrorReport.ps1"
           & "$env:GITHUB_WORKSPACE\tools\Test-DoAllSteamPreflight.ps1"
       - name: Validate managed Cafe update packages with disposable keys

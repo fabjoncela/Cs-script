@@ -402,6 +402,10 @@ The agent advertises usable permissions through /device/v2/poll, checks them aga
 
 **Steam action fast path (this checkout):** Check Steam and Open Steam reuse the primary launcher lookup inside the already-running Home Agent for a normal fixed-drive installation. They still observe pairing, action permissions and the same-session CS2 guard before Open Steam. Misses or unusual paths go to the old timeout-bounded worker, but a failed launch is never attempted again. Polling, Activity refresh, job claiming and idempotency are unchanged. The launcher and pinned Home Agent resolver definitions must match; the fixture checks for drift.
 
+### Private Do All worker startup
+
+The private Do All worker derives its progress and stop file location from the local configuration path passed into its isolated runspace. A setup failure before the local worker starts is published as a failed outcome instead of leaving the claim pending; an acknowledged stop before launch publishes skipped. The fixed action scope, cancellation handshake, and one-job limit remain unchanged. The Windows runspace fixture checks both cases without launching any desktop process.
+
 ### Managed Home launcher and silent updates (planned)
 
 **Status: offline foundation only on its review branch.** The [managed runtime tooling](home-remote/managed/README.md) verifies and stages signed packages and tests switch/rollback in disposable folders. No scheduled updater, managed launcher selection, published package, or migration is active. Start with a one-PC Home Mode pilot; Internet Cafe and Web Runner keep their current distribution.

@@ -341,33 +341,41 @@ try{
     exit 35
 }catch{exit 35}
 '@
-    $start=[Diagnostics.ProcessStartInfo]::new()
-    $start.FileName=$psExe
-    $start.Arguments='-NoProfile -STA -EncodedCommand '+[Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($loader))
-    $start.UseShellExecute=$false
-    $start.CreateNoWindow=$true
-    foreach($key in @($start.EnvironmentVariables.Keys)){
-        if($key -like 'CAFE_WEB_*' -or $key -like 'CAFE_HOME_*' -or
-           $key -in @('CAFE_RESTART_SIGNAL','CAFE_LOGFC_HOST_PID','CAFE_LAUNCHER_TEST_MODE')){
-            $start.EnvironmentVariables.Remove($key)
-        }
-    }
-    $start.EnvironmentVariables['CAFE_SCRIPT']=$Launcher
-    $start.EnvironmentVariables['CAFE_HOME_PLAY_V2_ACTION']=$Job.action
-    $start.EnvironmentVariables['CAFE_HOME_PLAY_V2_ID']=$Job.id
-    if($Job.action -cne 'rdyrepeek'){
-        $start.EnvironmentVariables['CAFE_HOME_PLAY_V2_PROFILE']=$Job.profile
-        $start.EnvironmentVariables['CAFE_HOME_PLAY_V2_REVISION']=$Job.revision.ToString([Globalization.CultureInfo]::InvariantCulture)
-    }
-    $limitMs=if($Job.action -ceq 'do-all'){330000}elseif($Job.action -ceq 'logfc'){180000}else{120000}
-    $progressPath=$null
-    if($Job.action -ceq 'do-all'){
-        if(-not $Config){return 'not_ready'}
-        $progressPath=Join-Path $root ('do-all-'+[guid]::NewGuid().ToString('N')+'.stage')
-        $start.EnvironmentVariables['CAFE_HOME_DO_ALL_STAGE']=$progressPath
-    }
     $process=$null
+    $progressPath=$null
     try{
+        # Setup failures are definitive because no desktop child is running
+        # yet. Return a bounded result so the server can release the claim.
+        $start=[Diagnostics.ProcessStartInfo]::new()
+        $start.FileName=$psExe
+        $start.Arguments='-NoProfile -STA -EncodedCommand '+[Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($loader))
+        $start.UseShellExecute=$false
+        $start.CreateNoWindow=$true
+        foreach($key in @($start.EnvironmentVariables.Keys)){
+            if($key -like 'CAFE_WEB_*' -or $key -like 'CAFE_HOME_*' -or
+               $key -in @('CAFE_RESTART_SIGNAL','CAFE_LOGFC_HOST_PID','CAFE_LAUNCHER_TEST_MODE')){
+                $start.EnvironmentVariables.Remove($key)
+            }
+        }
+        $start.EnvironmentVariables['CAFE_SCRIPT']=$Launcher
+        $start.EnvironmentVariables['CAFE_HOME_PLAY_V2_ACTION']=$Job.action
+        $start.EnvironmentVariables['CAFE_HOME_PLAY_V2_ID']=$Job.id
+        if($Job.action -cne 'rdyrepeek'){
+            $start.EnvironmentVariables['CAFE_HOME_PLAY_V2_PROFILE']=$Job.profile
+            $start.EnvironmentVariables['CAFE_HOME_PLAY_V2_REVISION']=$Job.revision.ToString([Globalization.CultureInfo]::InvariantCulture)
+        }
+        $limitMs=if($Job.action -ceq 'do-all'){330000}elseif($Job.action -ceq 'logfc'){180000}else{120000}
+        if($Job.action -ceq 'do-all'){
+            if(-not $Config){return 'not_ready'}
+            # The tray runspace is isolated. Use its injected local config path
+            # rather than relying on a variable from the parent script scope.
+            $progressRoot=[IO.Path]::GetDirectoryName($configPath)
+            if(-not $progressRoot -or -not [IO.Path]::IsPathRooted($progressRoot)){
+                throw 'Home Remote configuration folder is unavailable.'
+            }
+            $progressPath=Join-Path $progressRoot ('do-all-'+[guid]::NewGuid().ToString('N')+'.stage')
+            $start.EnvironmentVariables['CAFE_HOME_DO_ALL_STAGE']=$progressPath
+        }
         if($progressPath){
             # An older/restarted server or a revoked pairing must not start
             # another desktop step. Stop is separate from releasing the claim.
