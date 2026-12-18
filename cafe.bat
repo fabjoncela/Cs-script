@@ -3947,13 +3947,40 @@ function Install-ProfileCfg {
 # ============================================================== 
 # Automatic PC inventory; safe to run without administrator rights.
 # ============================================================== 
-function Get-SteamExecutable {
+# BEGIN SHARED STEAM PRIMARY LOOKUP (keep identical in cafe.bat and HomeRemote.ps1)
+function Test-CafeSteamFastPath([string]$Path) {
+    # Only probe normal fixed-drive Steam executables in the long-running
+    # runspace. Leave unusual installs to the existing timeout-bounded worker.
+    if($Path -notmatch '^[A-Za-z]:[\\/].+[\\/]steam\.exe\z'){return $false}
+    try{
+        $full=[IO.Path]::GetFullPath($Path)
+        if(([IO.DriveInfo]::new([IO.Path]::GetPathRoot($full))).DriveType -ne [IO.DriveType]::Fixed){return $false}
+        # Check ancestors from the root before touching the target; a junction
+        # can lead to a slow or unavailable volume despite a fixed drive letter.
+        $root=[IO.Path]::GetPathRoot($full)
+        $parent=$root
+        $parts=@($full.Substring($root.Length).Split([char]92))
+        for($i=0;$i -lt $parts.Count-1;$i++){
+            $parent=[IO.Path]::Combine($parent,$parts[$i])
+            $item=Get-Item -LiteralPath $parent -Force -ErrorAction Stop
+            if(-not $item.PSIsContainer -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)){return $false}
+        }
+        $file=Get-Item -LiteralPath $full -Force -ErrorAction Stop
+        if($file.PSIsContainer -or ($file.Attributes -band [IO.FileAttributes]::ReparsePoint)){return $false}
+        return $true
+    }catch{return $false}
+}
+
+function Get-CafeSteamPrimaryCandidates {
+    param([switch]$LocalOnly)
     $candidates=New-Object 'System.Collections.Generic.List[string]'
     # Prefer the client whose ActiveProcess registry value supplied the user ID.
     # This avoids pairing an active account with another stale Steam install.
     try{
         foreach($process in @(Get-Process -Name 'steam' -ErrorAction Stop)){
-            if($process.Path -and (Test-Path -LiteralPath $process.Path -PathType Leaf)){$candidates.Add($process.Path)}
+            if($LocalOnly){
+                if(Test-CafeSteamFastPath $process.Path){return $process.Path}
+            }elseif($process.Path -and (Test-Path -LiteralPath $process.Path -PathType Leaf)){$candidates.Add($process.Path)}
         }
     }catch{}
     foreach($key in @('HKCU:\Software\Valve\Steam','HKLM:\SOFTWARE\WOW6432Node\Valve\Steam','HKLM:\SOFTWARE\Valve\Steam')){
@@ -3962,8 +3989,12 @@ function Get-SteamExecutable {
             foreach($name in @('SteamExe','SteamPath','InstallPath')){
                 $value=[string]$props.$name
                 if([string]::IsNullOrWhiteSpace($value)){continue}
-                if($name -eq 'SteamExe'){$candidate=$value}else{$candidate=Join-Path $value 'steam.exe'}
-                if(Test-Path -LiteralPath $candidate -PathType Leaf){$candidates.Add($candidate)}
+                if($name -eq 'SteamExe'){$candidate=$value}
+                elseif($LocalOnly){$candidate=[IO.Path]::Combine($value,'steam.exe')}
+                else{$candidate=Join-Path $value 'steam.exe'}
+                if($LocalOnly){
+                    if(Test-CafeSteamFastPath $candidate){return $candidate}
+                }elseif(Test-Path -LiteralPath $candidate -PathType Leaf){$candidates.Add($candidate)}
             }
         }catch{}
     }
@@ -3971,7 +4002,19 @@ function Get-SteamExecutable {
         "${env:ProgramFiles(x86)}\Steam\steam.exe",
         "$env:ProgramFiles\Steam\steam.exe",
         "$env:LOCALAPPDATA\Steam\steam.exe"
-    )){if($candidate){$candidates.Add($candidate)}}
+    )){
+        if($LocalOnly){
+            if(Test-CafeSteamFastPath $candidate){return $candidate}
+        }elseif($candidate){$candidates.Add($candidate)}
+    }
+    return $candidates.ToArray()
+}
+
+# END SHARED STEAM PRIMARY LOOKUP
+
+function Get-SteamExecutable {
+    $candidates=New-Object 'System.Collections.Generic.List[string]'
+    foreach($candidate in @(Get-CafeSteamPrimaryCandidates)){$candidates.Add($candidate)}
     foreach ($root in @(Get-SteamLibraryRoots)) { $candidates.Add((Join-Path $root 'steam.exe')) }
     return Find-App -Paths $candidates.ToArray()
 }
@@ -13746,7 +13789,7 @@ if($script:GitHubRateLimitSnapshot){
 
 # Internet Cafe startup never loads, inspects, or downloads the Home Remote package.
 function Get-CafeHomeRemotePackageHash {
-    return 'f7efe5e6a84965da70cb9653da9c5b95396cdd5c1bfef1ccaf145eb54132f961'
+    return 'e47b96746dd211431a105d873fcfe770720e9f6dc0478cc0bb088d15a5820216'
 }
 
 function Open-CafeHomeRemoteSettings {

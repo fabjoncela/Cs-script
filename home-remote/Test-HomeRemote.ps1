@@ -164,7 +164,7 @@ try{
         $n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -ceq 'Start-HomeAction'
     },$true)
     . ([scriptblock]::Create($agentActionFn.Extent.Text))
-    foreach($functionName in @('Test-HomeRemoteLauncherName','Test-HomeRemoteLauncherPath')){
+    foreach($functionName in @('Test-HomeRemoteLauncherName','Test-HomeRemoteLauncherPath','Invoke-HomeSteamFastPath')){
         $matcher=$agentAst.Find({param($n)
             $n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -ceq $functionName
         },$true)
@@ -194,6 +194,54 @@ try{
        (Start-HomeAction 'open-nvidia' $launcher) -cne 'blocked_cs2'){
         throw 'The agent did not guard a paired legacy launcher during CS2.'
     }
+    # Verify the bundled resolver is the launcher resolver, not an independently
+    # drifting implementation. There is no runtime import from the paired BAT.
+    foreach($name in @('Get-CafeSteamPrimaryCandidates','Test-CafeSteamFastPath')){
+        $left=$ast.Find({param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -ceq $name},$true)
+        $right=$agentAst.Find({param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -ceq $name},$true)
+        if(-not ($left -and $right) -or ($left.Extent.Text -replace '\r\n',"`n") -cne ($right.Extent.Text -replace '\r\n',"`n")){
+            throw "Bundled Steam lookup differs from launcher: $name."
+        }
+    }
+    $script:steamCalls=0
+    $script:guardCalls=0
+    $script:steamFixturePath=$launcher
+    $script:blockAt=2
+    $script:throwStart=$false
+    function Get-CafeSteamPrimaryCandidates([switch]$LocalOnly) {
+        if(-not $LocalOnly){throw 'Fast path must not run the full discovery.'}
+        return $script:steamFixturePath
+    }
+    function Test-HomeAgentCS2Session {
+        (++$script:guardCalls) -ge $script:blockAt
+    }
+    function Start-Process {
+        [CmdletBinding()]
+        param([string]$FilePath)
+        if($FilePath -cne $launcher){throw 'Fast path used a different executable.'}
+        $script:steamCalls++
+        if($script:throwStart){throw 'Simulated ambiguous launch failure.'}
+    }
+    if((Start-HomeAction 'detect-pc' $launcher) -cne 'detected_steam' -or $script:steamCalls -ne 0 -or $script:guardCalls -ne 0){
+        throw 'Check Steam must detect without launching or checking CS2.'
+    }
+    if((Start-HomeAction 'open-steam' $launcher) -cne 'blocked_cs2' -or $script:guardCalls -ne 2 -or $script:steamCalls -ne 0){
+        throw 'Fast launch must recheck CS2 after Steam lookup.'
+    }
+    $script:blockAt=99
+    if((Start-HomeAction 'open-steam' $launcher) -cne 'launch_requested' -or $script:steamCalls -ne 1){
+        throw 'Fast Steam launch did not make exactly one start request.'
+    }
+    $script:throwStart=$true
+    if((Start-HomeAction 'open-steam' $launcher) -cne 'failed' -or $script:steamCalls -ne 2){
+        throw 'A failed fast launch must not retry through the worker.'
+    }
+    $script:steamFixturePath=$null
+    if($null -ne (Invoke-HomeSteamFastPath 'detect-pc')){
+        throw 'A primary discovery miss must leave unusual installs to the legacy worker.'
+    }
+    Remove-Item Function:Start-Process
+    function Test-HomeAgentCS2Session {$true}
     $trayUi=$agentAst.Find({param($n)
         $n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -ceq 'Show-HomeAgentTray'
     },$true)

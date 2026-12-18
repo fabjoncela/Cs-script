@@ -189,12 +189,94 @@ function Test-HomeAdvancedJob($Job) {
             ($Job.revision -is [int] -or $Job.revision -is [long]) -and $Job.revision -ge 1 -and $Job.revision -le 999999999)
 }
 
+# BEGIN SHARED STEAM PRIMARY LOOKUP (keep identical in cafe.bat and HomeRemote.ps1)
+function Test-CafeSteamFastPath([string]$Path) {
+    # Only probe normal fixed-drive Steam executables in the long-running
+    # runspace. Leave unusual installs to the existing timeout-bounded worker.
+    if($Path -notmatch '^[A-Za-z]:[\\/].+[\\/]steam\.exe\z'){return $false}
+    try{
+        $full=[IO.Path]::GetFullPath($Path)
+        if(([IO.DriveInfo]::new([IO.Path]::GetPathRoot($full))).DriveType -ne [IO.DriveType]::Fixed){return $false}
+        # Check ancestors from the root before touching the target; a junction
+        # can lead to a slow or unavailable volume despite a fixed drive letter.
+        $root=[IO.Path]::GetPathRoot($full)
+        $parent=$root
+        $parts=@($full.Substring($root.Length).Split([char]92))
+        for($i=0;$i -lt $parts.Count-1;$i++){
+            $parent=[IO.Path]::Combine($parent,$parts[$i])
+            $item=Get-Item -LiteralPath $parent -Force -ErrorAction Stop
+            if(-not $item.PSIsContainer -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)){return $false}
+        }
+        $file=Get-Item -LiteralPath $full -Force -ErrorAction Stop
+        if($file.PSIsContainer -or ($file.Attributes -band [IO.FileAttributes]::ReparsePoint)){return $false}
+        return $true
+    }catch{return $false}
+}
+
+function Get-CafeSteamPrimaryCandidates {
+    param([switch]$LocalOnly)
+    $candidates=New-Object 'System.Collections.Generic.List[string]'
+    # Prefer the client whose ActiveProcess registry value supplied the user ID.
+    # This avoids pairing an active account with another stale Steam install.
+    try{
+        foreach($process in @(Get-Process -Name 'steam' -ErrorAction Stop)){
+            if($LocalOnly){
+                if(Test-CafeSteamFastPath $process.Path){return $process.Path}
+            }elseif($process.Path -and (Test-Path -LiteralPath $process.Path -PathType Leaf)){$candidates.Add($process.Path)}
+        }
+    }catch{}
+    foreach($key in @('HKCU:\Software\Valve\Steam','HKLM:\SOFTWARE\WOW6432Node\Valve\Steam','HKLM:\SOFTWARE\Valve\Steam')){
+        try{
+            $props=Get-ItemProperty -LiteralPath $key -ErrorAction Stop
+            foreach($name in @('SteamExe','SteamPath','InstallPath')){
+                $value=[string]$props.$name
+                if([string]::IsNullOrWhiteSpace($value)){continue}
+                if($name -eq 'SteamExe'){$candidate=$value}
+                elseif($LocalOnly){$candidate=[IO.Path]::Combine($value,'steam.exe')}
+                else{$candidate=Join-Path $value 'steam.exe'}
+                if($LocalOnly){
+                    if(Test-CafeSteamFastPath $candidate){return $candidate}
+                }elseif(Test-Path -LiteralPath $candidate -PathType Leaf){$candidates.Add($candidate)}
+            }
+        }catch{}
+    }
+    foreach($candidate in @(
+        "${env:ProgramFiles(x86)}\Steam\steam.exe",
+        "$env:ProgramFiles\Steam\steam.exe",
+        "$env:LOCALAPPDATA\Steam\steam.exe"
+    )){
+        if($LocalOnly){
+            if(Test-CafeSteamFastPath $candidate){return $candidate}
+        }elseif($candidate){$candidates.Add($candidate)}
+    }
+    return $candidates.ToArray()
+}
+
+# END SHARED STEAM PRIMARY LOOKUP
+
+function Invoke-HomeSteamFastPath([string]$Action) {
+    if($Action -cnotin @('open-steam','detect-pc')){return}
+    if($Action -ceq 'open-steam' -and (Test-HomeAgentCS2Session)){return 'blocked_cs2'}
+    $steam=Get-CafeSteamPrimaryCandidates -LocalOnly
+    if(-not $steam){return} # Existing bounded worker covers unusual discovery.
+    if($Action -ceq 'detect-pc'){return 'detected_steam'}
+    # CS2 may have started while Steam was being located.
+    if(-not (Test-HomeMode) -or -not (Test-Path -LiteralPath $configPath -PathType Leaf)){return 'not_ready'}
+    if(Test-HomeAgentCS2Session){return 'blocked_cs2'}
+    # Do not retry through the worker after an uncertain launch.
+    try{Start-Process -FilePath $steam -ErrorAction Stop;return 'launch_requested'}catch{return 'failed'}
+}
+
 function Start-HomeAction([string]$Action,[string]$Launcher) {
     if(-not (Test-HomeMode) -or -not (Test-Path -LiteralPath $configPath -PathType Leaf)){return 'not_ready'}
     if($Action -cnotin @('open-cafe','open-steam','open-nvidia','detect-pc')){return 'failed'}
     if(-not (Test-HomeRemoteLauncherPath $Launcher)){return 'not_ready'}
     # Also protect paired PCs whose saved launcher still points at a pre-guard build.
-    if($Action -cin @('open-steam','open-nvidia') -and (Test-HomeAgentCS2Session)){return 'blocked_cs2'}
+    if($Action -ceq 'open-nvidia' -and (Test-HomeAgentCS2Session)){return 'blocked_cs2'}
+    if($Action -cin @('open-steam','detect-pc')){
+        $fast=Invoke-HomeSteamFastPath $Action
+        if($fast){return $fast}
+    }
     if($Action -ceq 'open-cafe'){
         try{Start-Process -FilePath $Launcher;return 'launch_requested'}catch{return 'failed'}
     }
@@ -1022,6 +1104,7 @@ function Show-HomeAgentTray {
         # Transfer only the agent's fixed local helpers; the token stays within the worker's request flow.
         $functions=@('Test-HomeMode','Test-Origin','Call-Home','Test-HomeRemoteLauncherName','Test-HomeRemoteLauncherPath','Read-HomeConfig','Disable-HomeRemote',
                      'Write-HomeRemoteLog','Test-HomeAgentCS2Session','Start-HomeAction','Test-HomeAgentDispatchAllowed',
+                     'Test-CafeSteamFastPath','Get-CafeSteamPrimaryCandidates','Invoke-HomeSteamFastPath',
                      'Send-HomeAgentResult','ConvertTo-HomeWakeSummary','Invoke-HomeAgentWork','Test-HomeUnlockedDesktop',
                      'Test-HomeAdvancedJob','Test-HomeV2JobFields','Start-HomeAdvancedAction','Get-HomeAdvertisedActions','Invoke-HomeAgentPoll','Set-CafeHomeAgentError')
         $definitions=foreach($name in $functions){

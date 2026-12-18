@@ -38,6 +38,8 @@ Completed desktop actions appear in **Show Logs** and in `%TEMP%\CafeLauncher.lo
 A ready Home PC checks for jobs about once a second and checks again immediately after reporting a result. It backs off to three seconds when not ready or the connection fails. Internet Cafe mode does not run the agent. The ProDesk dashboard refreshes more quickly only while an action is pending; starting Steam or another app may still take longer.
 
 
+Check Steam and Open Steam use a matching standalone Home Agent lookup for regular local Steam installations. They use the original worker if the common lookup misses, and never retry an attempted launch. The agent poll rate and dashboard refresh are unchanged. For live acceptance, time one cold Open Steam and several warm runs on phone Wi-Fi and cellular; record Activity receipt separately from when Steam is usable. Only close Steam between runs if the user chooses to, and use the same Tailscale owner account.
+
 ### Windows tray controls
 
 After pairing, Windows shows a **Cafe Home Agent** icon in the notification area (it may be under the hidden-icons arrow). Right-click it to **Pause** or **Resume** new desktop launches, **Settings** (the same Home PC Remote Control dialog as in Cafe), **Open dashboard**, **Open logs**, or **Quit until sign-in or Start agent**.

@@ -11,7 +11,7 @@ $ast=[Management.Automation.Language.Parser]::ParseInput($source,[ref]$tokens,[r
 if(@($errors).Count){throw 'Launcher PowerShell failed to parse.'}
 $wanted=@('Find-App','Get-SteamLibraryCachePath','Read-SteamLibraryCache','Write-SteamLibraryCache',
     'Get-SteamLibraryRoots','Find-CS2ConfigInsideInstall','Get-CS2InstallFromManifest',
-    'Find-CS2ConfigFolder','Get-SteamExecutable')
+    'Find-CS2ConfigFolder','Get-SteamExecutable','Get-CafeSteamPrimaryCandidates','Test-CafeSteamFastPath')
 $definitions=@{}
 foreach($function in $ast.FindAll({param($node) $node -is [Management.Automation.Language.FunctionDefinitionAst]},$true)){
     if($function.Name -in $wanted){$definitions[$function.Name]=$function.Extent.Text}
