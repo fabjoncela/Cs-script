@@ -56,11 +56,12 @@ try{
         @{tag_name=$tag;immutable=$true;draft=$false;prerelease=$false;assets=$feedAssets}
     ) -Depth 5 -Compress))
     # Replace the network transport only inside the disposable test.
-    & $github {
-        param($releaseDir,$expectedTag,$json)
+    $setFixtureFeed={
+        param($releaseDir,$expectedTag,$json,$stem)
         $script:fixtureBundle=$releaseDir
         $script:fixtureTag=$expectedTag
         $script:fixtureFeed=$json
+        $script:fixtureStem=$stem
         $script:fixtureDownloadCount=0
         function script:Read-CafeManagedGitHubBytes([Uri]$Uri,[long]$Limit,[string[]]$Hosts){
             if($Uri.AbsoluteUri -ceq 'https://api.github.com/repos/fabjoncela/Cs-script/releases?per_page=100'){
@@ -69,13 +70,14 @@ try{
             $expect='https://github.com/fabjoncela/Cs-script/releases/download/'+$script:fixtureTag+'/'
             if(-not $Uri.AbsoluteUri.StartsWith($expect,[StringComparison]::Ordinal)){throw 'Unexpected fixture download URI.'}
             $asset=$Uri.Segments[-1]
-            if($asset -cnotin @('cafe-home-runtime.zip','cafe-home-runtime.manifest.json','cafe-home-runtime.manifest.sig')){
+            if($asset -cnotin @(($script:fixtureStem+'.zip'),($script:fixtureStem+'.manifest.json'),($script:fixtureStem+'.manifest.sig'))){
                 throw 'Unexpected fixture download asset.'
             }
             $script:fixtureDownloadCount++
             return ,([IO.File]::ReadAllBytes((Join-Path $script:fixtureBundle $asset)))
         }
-    } $out2 $tag $feed
+    }
+    & $github $setFixtureFeed $out2 $tag $feed $name
     $staged=Invoke-CafeManagedGitHubStage -Root $install
     Assert-Cafe ($staged.Status -eq 'Staged' -and $staged.Version -eq $manifest2.version) ('Downloader or stager rejected the release: '+$staged.Status)
     Assert-Cafe ((Get-CafeManagedCurrent -Root $install).Version -eq $manifest1.version) 'Download must not activate itself.'
@@ -91,6 +93,32 @@ try{
     $again=Invoke-CafeManagedGitHubStage -Root $install
     Assert-Cafe ($again.Status -eq 'NoEligibleRelease') 'Do not download the same rejected release again.'
     Assert-Cafe ((& $github { $script:fixtureDownloadCount }) -eq 3) 'Version threshold must be applied before downloads.'
+    $coreStore=Join-Path $fixture 'core-managed'
+    [void][IO.Directory]::CreateDirectory($coreStore)
+    $corePub=Join-Path $coreStore 'publisher-key.xml'
+    Copy-Item -LiteralPath $pub -Destination $corePub
+    $coreOut=Join-Path $fixture 'core-release'
+    $core=& $producer -CoreOnly -SourceDirectory $source2 -OutputDirectory $coreOut -SigningKeyPath $keyFile -PublicKeyPath $corePub
+    $coreStem='cafe-core-runtime'
+    $coreTag=$coreStem+'-v'+$core.version
+    $coreAssets=@(foreach($asset in @("$coreStem.manifest.json","$coreStem.manifest.sig","$coreStem.zip")){
+        @{name=$asset;state='uploaded';size=(Get-Item -LiteralPath (Join-Path $coreOut $asset)).Length}
+    })
+    $mixedFeed=([Text.UTF8Encoding]::new($false)).GetBytes((ConvertTo-Json -InputObject @(
+        @{tag_name=$tag;immutable=$true;draft=$false;prerelease=$false;assets=$feedAssets},
+        @{tag_name=$coreTag;immutable=$true;draft=$false;prerelease=$false;assets=$coreAssets}
+    ) -Depth 5 -Compress))
+    & $github $setFixtureFeed $coreOut $coreTag $mixedFeed $coreStem
+    $stagedCore=Invoke-CafeManagedGitHubStage -CoreOnly -Root $coreStore
+    Assert-Cafe ($stagedCore.Status -ceq 'Staged' -and $stagedCore.Version -ceq $core.version -and -not $stagedCore.AgentPath) 'Core feed did not stage just the verified launcher.'
+    Assert-Cafe ((& $github { $script:fixtureDownloadCount }) -eq 3) 'Internet Cafe fetched an unexpected release asset.'
+    Assert-Cafe ((Get-CafeManagedCurrent -CoreOnly -Root $coreStore).Status -ceq 'NoCurrent') 'Core download activated itself.'
+    Assert-Cafe ((Switch-CafeManagedRelease -CoreOnly -Root $coreStore -Version $core.version -IdleCheck {$true}).Status -ceq 'Activated') 'Core fixture could not activate the staged package.'
+    Assert-Cafe ((Confirm-CafeManagedRelease -CoreOnly -Root $coreStore -Version $core.version).Status -ceq 'Confirmed') 'Core fixture could not confirm initial health.'
+    & $github { function script:Read-CafeManagedGitHubBytes { throw 'Offline fixture.' } }
+    Assert-Cafe ((Invoke-CafeManagedGitHubStage -CoreOnly -Root $coreStore).Status -ceq 'ReleaseFeedUnavailable') 'Offline core feed lacked a clean result.'
+    $offline=Get-CafeManagedCurrent -CoreOnly -Root $coreStore
+    Assert-Cafe ($offline.Confirmed -and $offline.Version -ceq $core.version -and -not $offline.AgentPath) 'Offline check disturbed the confirmed launcher.'
     'Cafe managed lifecycle checks passed using disposable signed artifacts and a mocked GitHub feed.'
 }finally{
     $resolved=Get-Item -LiteralPath $fixture -ErrorAction SilentlyContinue

@@ -87,6 +87,7 @@ function Invoke-CafeGraphicsPresetCore {
 }
 function Set-CafeWebActionSnapshot { param([string]$ProfileName,$Snapshot,[switch]$NoSave);$script:SnapshotImportCalls++ }
 function Get-PCDiagnostics {
+    param([switch]$AsObject)
     [pscustomobject]@{
         Steam=[pscustomobject]@{ActiveSessionPresent=$script:SteamAvailable;Executable=$script:SteamPath}
         CS2=[pscustomobject]@{Status=$(if($script:Cs2Available){'DETECTED'}else{'NOT_UNIQUELY_DETECTED'});ConfigPath=$(if($script:Cs2Available){$script:CfgPath}else{$null})}
@@ -398,4 +399,7 @@ foreach($fixture in @(
     }
 }
 'Web profile action checks passed: Do All, profile actions, and shared logFc account verification, ordered sign-in, and mismatch/timeout stops.'
-Remove-Item -LiteralPath $script:TargetRoot -Recurse -Force
+$resolvedTarget=(Resolve-Path -LiteralPath $script:TargetRoot).Path
+$testTemp=(Resolve-Path -LiteralPath $env:TEMP).Path.TrimEnd('\')+'\'
+if(-not $resolvedTarget.StartsWith($testTemp,[StringComparison]::OrdinalIgnoreCase) -or $resolvedTarget -ieq $testTemp.TrimEnd('\')){throw 'Refusing non-fixture cleanup.'}
+Remove-Item -LiteralPath $resolvedTarget -Recurse -Force

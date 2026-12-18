@@ -2,7 +2,7 @@
 set "CAFE_SCRIPT=%~f0"
 set "CAFE_RESTART_SIGNAL=%TEMP%\CafeLauncher-restart-%RANDOM%-%RANDOM%.flag"
 :CAFE_LAUNCH
-"%SystemRoot%\System32\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -ExecutionPolicy Bypass -STA -WindowStyle Hidden -Command "try { $l=[IO.File]::ReadAllLines($env:CAFE_SCRIPT); $i=[Array]::IndexOf($l,'# POWERSHELL_GUI'); if($i -lt 0){throw 'PowerShell script marker not found'}; $code=($l[($i+1)..($l.Length-1)] -join [Environment]::NewLine); $t=$null; $er=$null; [void][System.Management.Automation.Language.Parser]::ParseInput($code,[ref]$t,[ref]$er); if($er.Count -gt 0){throw ('PowerShell syntax: '+$er[0].ToString())}; Invoke-Expression $code } catch { $msg=$_.ToString()+' '+$_.ScriptStackTrace; try { [IO.File]::WriteAllText((Join-Path $env:TEMP 'CafeLauncher-startup-error.log'),$msg) } catch {}; try { Add-Content -LiteralPath (Join-Path $env:TEMP 'CafeLauncher.log') -Value ((Get-Date -Format 'HH:mm:ss')+' [ERROR] Launcher startup failed: '+$msg) -Encoding UTF8 } catch {}; try { Add-Type -AssemblyName System.Windows.Forms; [void][System.Windows.Forms.MessageBox]::Show($msg,'CafeLauncher Startup Error') } catch {} }"
+"%SystemRoot%\System32\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -ExecutionPolicy Bypass -STA -WindowStyle Hidden -Command "$lease=$null; try { $env:CAFE_SHARED_VERIFIED_PAYLOAD=$null; $useShared=$false; if($env:CAFE_LAUNCHER_TEST_MODE -cne '1'){ $root=Join-Path $env:LOCALAPPDATA 'CafeLauncher\Managed'; try { $null=[IO.File]::GetAttributes((Join-Path $root 'shared-launch.json')); $useShared=$true } catch [IO.FileNotFoundException] {} catch [IO.DirectoryNotFoundException] {} }; if($useShared){ $pin='cdb9f32e896d84bc0ff4f645badb632852abcf04a7f987544a9fed07cdabbae0'; $bootstrap=Join-Path (Join-Path $root 'shared-bootstrap') ($pin+'.ps1'); for($p=$bootstrap;$p;$p=[IO.Path]::GetDirectoryName($p)){ if(([IO.File]::GetAttributes($p)) -band [IO.FileAttributes]::ReparsePoint){throw 'Managed Cafe bootstrap path is redirected.'} }; $f=[IO.FileStream]::new($bootstrap,'Open','Read','Read'); try { if($f.Length -lt 1 -or $f.Length -gt 65536){throw 'Managed Cafe bootstrap has an invalid length.'}; $reader=[IO.StreamReader]::new($f,[Text.UTF8Encoding]::new($false,$true),$false,4096,$true); try { $source=$reader.ReadToEnd() } finally { $reader.Dispose() } } finally { $f.Dispose() }; if($source[0] -eq [char]0xfeff -or $source -match '\r(?!\n)'){throw 'Managed Cafe bootstrap encoding is invalid.'}; $source=$source.Replace(([string][char]13+[string][char]10),[string][char]10); $sha=[Security.Cryptography.SHA256]::Create(); try { $digest=[BitConverter]::ToString($sha.ComputeHash([Text.Encoding]::UTF8.GetBytes($source))).Replace('-','').ToLowerInvariant() } finally { $sha.Dispose() }; if($digest -cne $pin){throw 'Managed Cafe could not be verified. Use the approved local repair; no other copy was opened.'}; $pick=& ([scriptblock]::Create($source)) -Root $root; if(-not $pick -or $pick.Session -isnot [IO.FileStream]){throw 'Managed Cafe did not return a verified session.'}; $lease=$pick.Session; $env:CAFE_SCRIPT=$pick.Path; $env:CAFE_SHARED_VERIFIED_PAYLOAD='1'; $l=[string[]]$pick.Lines } else { $l=[IO.File]::ReadAllLines($env:CAFE_SCRIPT) }; $i=[Array]::IndexOf($l,'# POWERSHELL_GUI'); if($i -lt 0){throw 'PowerShell script marker not found'}; $code=($l[($i+1)..($l.Length-1)] -join [Environment]::NewLine); $t=$null; $er=$null; [void][System.Management.Automation.Language.Parser]::ParseInput($code,[ref]$t,[ref]$er); if($er.Count -gt 0){throw ('PowerShell syntax: '+$er[0].ToString())}; Invoke-Expression $code } catch { $msg=$_.ToString()+' '+$_.ScriptStackTrace; try { [IO.File]::WriteAllText((Join-Path $env:TEMP 'CafeLauncher-startup-error.log'),$msg) } catch {}; try { Add-Content -LiteralPath (Join-Path $env:TEMP 'CafeLauncher.log') -Value ((Get-Date -Format 'HH:mm:ss')+' [ERROR] Launcher startup failed: '+$msg) -Encoding UTF8 } catch {}; try { Add-Type -AssemblyName System.Windows.Forms; [void][System.Windows.Forms.MessageBox]::Show($msg,'CafeLauncher Startup Error') } catch {} } finally { if($lease){$lease.Dispose()} }"
 if exist "%CAFE_RESTART_SIGNAL%" (
     del /q "%CAFE_RESTART_SIGNAL%" >nul 2>&1
     goto CAFE_LAUNCH
@@ -13,6 +13,8 @@ exit /b
 # POWERSHELL_GUI
 # CAFE_RELEASE=2026.12.18.9
 # CAFE_HOME_REMOTE_V1
+# CAFE_MANAGED_LAUNCH_V1
+# CAFE_SHARED_MANAGED_V1
 # CAFE_HOME_REMOTE_PLAY_V2
 # CAFE_HOME_REMOTE_DO_ALL_V1
 # CAFE_WEB_DO_ALL_LOGFC_V1
@@ -4130,6 +4132,131 @@ function Get-PCDiagnostics {
     return ($lines -join [Environment]::NewLine)
 }
 
+function Test-CafeHomeManagedSafeItem([string]$Path,[switch]$Directory) {
+    try{
+        for($cursor=$Path;$cursor;$cursor=[IO.Path]::GetDirectoryName($cursor)){
+            $attributes=[IO.File]::GetAttributes($cursor)
+            if(($attributes -band [IO.FileAttributes]::ReparsePoint) -or
+               [bool]($attributes -band [IO.FileAttributes]::Directory) -ne ($Directory.IsPresent -or $cursor -ine $Path)){
+                return $false
+            }
+        }
+        return $true
+    }catch{return $false}
+}
+
+function Read-CafeHomeManagedRecord([string]$Path) {
+    if(-not (Test-CafeHomeManagedSafeItem $Path)){return}
+    $stream=$null
+    try{
+        $stream=[IO.FileStream]::new($Path,[IO.FileMode]::Open,[IO.FileAccess]::Read,([IO.FileShare]::Read -bor [IO.FileShare]::Delete))
+        if($stream.Length -lt 1 -or $stream.Length -gt 4096){return}
+        $bytes=[byte[]]::new([int]$stream.Length)
+        for($offset=0;$offset -lt $bytes.Length;$offset+=$count){
+            $count=$stream.Read($bytes,$offset,$bytes.Length-$offset)
+            if($count -le 0){return}
+        }
+        if($stream.ReadByte() -ne -1){return}
+        $json=[Text.UTF8Encoding]::new($false,$true).GetString($bytes)
+        if(-not $json.TrimStart().StartsWith('{')){return}
+        return ConvertFrom-Json -InputObject $json
+    }catch{return}
+    finally{if($stream){$stream.Dispose()}}
+}
+
+function Get-CafeHomeManagedFileDigest([string]$Path,[switch]$CanonicalBootstrap) {
+    if(-not (Test-CafeHomeManagedSafeItem $Path)){return}
+    $stream=$null
+    $hasher=[Security.Cryptography.SHA256]::Create()
+    try{
+        $stream=[IO.FileStream]::new($Path,[IO.FileMode]::Open,[IO.FileAccess]::Read,[IO.FileShare]::Read)
+        if($stream.Length -lt 1 -or $stream.Length -gt 2MB){return}
+        if($CanonicalBootstrap){
+            # Repository module digests use strict UTF-8, no BOM, LF line endings.
+            $reader=[IO.StreamReader]::new($stream,[Text.UTF8Encoding]::new($false,$true),$false,4096,$true)
+            try{$text=$reader.ReadToEnd()}finally{$reader.Dispose()}
+            if($text.Length -gt 2MB -or $text[0] -eq [char]0xfeff -or $text -match '\r(?!\n)'){return}
+            $normalized=$text.Replace(([string][char]13+[string][char]10),[string][char]10)
+            $digest=$hasher.ComputeHash([Text.UTF8Encoding]::new($false).GetBytes($normalized))
+        }else{$digest=$hasher.ComputeHash($stream)}
+        return [BitConverter]::ToString($digest).Replace('-','').ToLowerInvariant()
+    }catch{return}
+    finally{if($stream){$stream.Dispose()};$hasher.Dispose()}
+}
+
+function Get-CafeHomeManagedBootstrap([string]$Root) {
+    # BEGIN SHARED MANAGED BOOTSTRAP PINS (also in cafe.bat)
+    $pins=[ordered]@{
+        'CafeManagedCore.psm1'='1b352d39ce899cd57285f90b6b9e5846a2aba78ab6ef17e81a8d5ab58c8e3b7d'
+        'CafeManagedMigration.psm1'='cd6010a451e1556b1e3807fb6a6a41f8491b4d9d3b19fe94f232f61a63ddd320'
+    }
+    # END SHARED MANAGED BOOTSTRAP PINS
+    $directory=Join-Path $Root 'bootstrap'
+    if(-not (Test-CafeHomeManagedSafeItem $directory -Directory)){return}
+    $modules=@()
+    foreach($name in $pins.Keys){
+        $path=Join-Path $directory $name
+        if((Get-CafeHomeManagedFileDigest $path -CanonicalBootstrap) -cne $pins[$name]){return}
+        $modules+=@($path)
+    }
+    return ,$modules
+}
+
+
+function Test-CafeHomeManagedWorkerLease([string]$Root) {
+    $path=Join-Path $Root 'activity.lock'
+    if(-not (Test-CafeHomeManagedSafeItem $path)){return $false}
+    $probe=$null
+    try{
+        $probe=[IO.FileStream]::new($path,[IO.FileMode]::Open,[IO.FileAccess]::ReadWrite,[IO.FileShare]::None)
+        return $false
+    }catch{
+        # A sharing violation is expected. Access denied or an absent path is not a held lease.
+        for($cause=$_.Exception;$cause;$cause=$cause.InnerException){
+            if($cause -is [IO.IOException] -and ($cause.HResult -band 65535) -eq 32){return $true}
+        }
+        return $false
+    }finally{if($probe){$probe.Dispose()}}
+}
+
+function Test-CafeHomeManagedWorkerBinding {
+    try{
+        $version=$env:CAFE_HOME_MANAGED_VERSION
+        $nonce=$env:CAFE_HOME_MANAGED_NONCE
+        $owner=0
+        if($version -cnotmatch '\A[0-9]{4}\.[0-9]{2}\.[0-9]{2}\.[1-9][0-9]{0,8}\z' -or
+           $nonce -cnotmatch '\A[a-f0-9]{64}\z' -or
+           $env:CAFE_HOME_MANAGED_AGENT_PID -cnotmatch '\A[1-9][0-9]{0,9}\z' -or
+           -not [int]::TryParse($env:CAFE_HOME_MANAGED_AGENT_PID,[ref]$owner)){return $false}
+        $managedRoot=[IO.Path]::GetFullPath((Join-Path $env:LOCALAPPDATA 'CafeLauncher\Managed'))
+        $selectedDir=Join-Path (Join-Path $managedRoot 'versions') $version
+        $selectedBat=Join-Path $selectedDir 'cafe.bat'
+        if($env:CAFE_SCRIPT -ine $selectedBat -or -not (Test-CafeHomeManagedWorkerLease $managedRoot)){return $false}
+        $launch=Read-CafeHomeManagedRecord (Join-Path (Join-Path $managedRoot 'runtime') 'agent-launch.json')
+        if(-not $launch -or $launch.schema -ne 1 -or $launch.nonce -cne $nonce -or $launch.buildVersion -cne $version -or
+           $launch.pid -ne $owner -or ($launch.processStartedUtcTicks -isnot [long] -and $launch.processStartedUtcTicks -isnot [int]) -or
+           $launch.agentSha256 -cnotmatch '\A[a-f0-9]{64}\z'){return $false}
+        $parent=[Diagnostics.Process]::GetProcessById($owner)
+        $self=[Diagnostics.Process]::GetCurrentProcess()
+        try{
+            if($parent.HasExited -or $parent.ProcessName -ine 'powershell' -or $self.SessionId -eq 0 -or
+               $parent.SessionId -ne $self.SessionId -or $parent.StartTime.ToUniversalTime().Ticks -ne $launch.processStartedUtcTicks){
+                return $false
+            }
+        }finally{$parent.Dispose();$self.Dispose()}
+        # Require this worker's actual creator, not just a known live PID somewhere on the PC.
+        $row=Get-CimInstance -ClassName Win32_Process -Filter ('ProcessId='+$PID) -OperationTimeoutSec 2 -ErrorAction Stop
+        if(-not $row -or $row.ParentProcessId -ne $owner){return $false}
+        $modules=Get-CafeHomeManagedBootstrap $managedRoot
+        if(-not $modules -or $modules.Count -ne 2){return $false}
+        foreach($module in $modules){Import-Module $module -Scope Local -DisableNameChecking -ErrorAction Stop}
+        if(-not (Test-CafeManagedMigrationEnabled -Root $managedRoot)){return $false}
+        $selected=Get-CafeManagedCurrent -Root $managedRoot
+        return [bool]($selected.Status -ceq 'Active' -and $selected.Confirmed -and $selected.Version -ceq $version -and
+            $selected.LauncherPath -ieq $selectedBat -and (Get-CafeHomeManagedFileDigest $selected.AgentPath) -ceq $launch.agentSha256)
+    }catch{return $false}
+}
+
 # Local Home Remote worker; separate from the existing cafe web protocol.
 if($env:CAFE_HOME_ACTION){
     if($env:CAFE_WEB_ACTION -or $env:CAFE_HOME_PLAY_V2_ACTION){exit 24}
@@ -4139,6 +4266,11 @@ if($env:CAFE_HOME_ACTION){
         if(-not (Test-Path -LiteralPath $remoteFile -PathType Leaf)){exit 25}
         $deviceState=Get-Content -LiteralPath $deviceFile -Raw -ErrorAction Stop | ConvertFrom-Json -ErrorAction Stop
         if($deviceState.Environment -cne 'HomePC'){exit 25}
+        if($env:CAFE_HOME_MANAGED_VERSION -or $env:CAFE_HOME_MANAGED_NONCE -or $env:CAFE_HOME_MANAGED_AGENT_PID){
+            if(-not (Test-CafeHomeManagedWorkerBinding)){exit 25}
+            $managedPairing=Get-Content -LiteralPath $remoteFile -Raw -ErrorAction Stop | ConvertFrom-Json -ErrorAction Stop
+            if($env:CAFE_HOME_ACTION -cnotin @($managedPairing.allowed)){exit 25}
+        }
         switch -CaseSensitive ($env:CAFE_HOME_ACTION){
             'open-steam' {
                 if(Test-CafeHomeCS2Session){exit 26}
@@ -4216,7 +4348,11 @@ function Test-CafeHomePlayConfiguration([string]$Action) {
         $pairing=Get-Content -LiteralPath $remoteFile -Raw -ErrorAction Stop | ConvertFrom-Json -ErrorAction Stop
         $allowed=@($pairing.allowed)
         if($Action -ceq 'do-all' -and ('apply-profile' -cnotin $allowed -or 'apply-graphics' -cnotin $allowed -or 'play-exec' -cnotin $allowed -or 'logfc' -cnotin $allowed)){return $false}
-        return ($pairing.launcher -ceq $env:CAFE_SCRIPT -and $Action -cin $allowed)
+        if($Action -cnotin $allowed){return $false}
+        if($env:CAFE_HOME_MANAGED_VERSION -or $env:CAFE_HOME_MANAGED_NONCE -or $env:CAFE_HOME_MANAGED_AGENT_PID){
+            return (Test-CafeHomeManagedWorkerBinding)
+        }
+        return ($pairing.launcher -ceq $env:CAFE_SCRIPT)
     }catch{return $false}
 }
 
@@ -4412,6 +4548,11 @@ function Restart-CafeLauncherAfterUpdate {
 
 function Check-CafeLauncherUpdates {
     param([switch]$Manual,[object]$RemoteMetadata)
+    if($env:CAFE_MANAGED_LAUNCH -ceq '1' -or $env:CAFE_SHARED_VERIFIED_PAYLOAD -ceq '1'){
+        Write-Log 'The approved managed installation handles Cafe updates.' 'INFO'
+        if($Manual){[void][System.Windows.Forms.MessageBox]::Show('This managed Cafe copy is maintained by the approved installation. The legacy updater is off.','Managed Cafe')}
+        return
+    }
     if($script:CafeLauncherTestMode){
         Write-Log 'Launcher update checks are disabled in TEST BUILD mode.' 'INFO'
         if($Manual){[System.Windows.Forms.MessageBox]::Show('Update checks are disabled for this development test build.','TEST BUILD','OK','Information') | Out-Null}
@@ -4577,6 +4718,10 @@ function Check-CafeLauncherUpdates {
 }
 
 function Start-CafeLauncherUpdateCheckAsync {
+    if($env:CAFE_MANAGED_LAUNCH -ceq '1' -or $env:CAFE_SHARED_VERIFIED_PAYLOAD -ceq '1'){
+        [CafeTimingTrace]::MarkStartupComplete()
+        return
+    }
     if($script:CafeLauncherTestMode){
         Write-Log 'Automatic launcher update check skipped in TEST BUILD mode.' 'INFO'
         [CafeTimingTrace]::MarkStartupComplete()
@@ -14069,7 +14214,7 @@ if($script:GitHubRateLimitSnapshot){
 
 # Internet Cafe startup never loads, inspects, or downloads the Home Remote package.
 function Get-CafeHomeRemotePackageHash {
-    return '50d504eadf03411776f3e6fd388c63c11fedcb12b5136e930168d98ad3cecb64'
+    return '4c30b184ad775dd92e03fe790a7ae4f4cd1f0626e59de4935e6dae9d24bd79c3'
 }
 
 function Open-CafeHomeRemoteSettings {
@@ -14133,6 +14278,13 @@ function Save-FaceitSettingsFromUi {
     $automation=$script:FaceitDeviceSettings.HomeFeatures.FaceitAutomation
     $environment=if([string]$script:FaceitEnvironmentCombo.SelectedItem -eq 'Home PC'){'HomePC'}else{'InternetCafe'}
     $previousEnvironment=$script:FaceitDeviceSettings.Environment
+    if(($env:CAFE_SHARED_VERIFIED_PAYLOAD -ceq '1' -or $env:CAFE_MANAGED_LAUNCH -ceq '1') -and $previousEnvironment -cne $environment){
+        [void][System.Windows.Forms.MessageBox]::Show(
+            'This managed Cafe installation needs the approved package for the other mode. No settings were changed.',
+            'Cafe Mode')
+        Update-FaceitSettingsPanel
+        return
+    }
     $script:FaceitDeviceSettings.Environment=$environment
     $automation.Enabled=[bool]$script:FaceitAutomationEnabledCheck.Checked
     $automation.WebsiteAutoLogin=[bool]$script:FaceitWebsiteAutoLoginCheck.Checked

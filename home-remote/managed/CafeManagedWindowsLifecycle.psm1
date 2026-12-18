@@ -1,0 +1,465 @@
+
+#Requires -Version 5.1
+# Process/status adapter only. The caller owns managed migration and the activity fence.
+Set-StrictMode -Version Latest
+$ErrorActionPreference='Stop'
+Import-Module (Join-Path $PSScriptRoot 'CafeManagedCore.psm1') -DisableNameChecking -ErrorAction Stop
+Import-Module (Join-Path $PSScriptRoot 'CafeManagedMigration.psm1') -ErrorAction Stop
+Import-Module (Join-Path $PSScriptRoot 'CafeManagedSupervisor.psm1') -ErrorAction Stop
+$script:Utf8=[Text.UTF8Encoding]::new($false,$true)
+
+function Get-CafeWindowsAdapterProperty($Object,[string]$Name) {
+    if($null -eq $Object){return}
+    if($Object -is [Collections.IDictionary]){return $Object[$Name]}
+    $field=$Object.PSObject.Properties[$Name]
+    if($field){return $field.Value}
+}
+function Test-CafeWindowsAdapterInteger($Value,[long]$Min,[long]$Max) {
+    return (($Value -is [int] -or $Value -is [long]) -and $Value -ge $Min -and $Value -le $Max)
+}
+function Test-CafeWindowsAdapterFields($Object,[string[]]$Keys) {
+    if($null -eq $Object -or $Object -isnot [pscustomobject]){return $false}
+    $names=@($Object.PSObject.Properties.Name)
+    if($names.Count -ne $Keys.Count){return $false}
+    foreach($name in $Keys){if($name -cnotin $names){return $false}}
+    return $true
+}
+function Test-CafeWindowsAdapterVersion($Value) {
+    if($Value -isnot [string] -or $Value -cnotmatch '\A[0-9]{4}\.[0-9]{2}\.[0-9]{2}\.[1-9][0-9]{0,8}\z'){return $false}
+    $date=[datetime]::MinValue
+    return [datetime]::TryParseExact($Value.Substring(0,10),'yyyy.MM.dd',[Globalization.CultureInfo]::InvariantCulture,
+        [Globalization.DateTimeStyles]::None,[ref]$date)
+}
+function Get-CafeWindowsAdapterRoot([string]$Path) {
+    if($Path -cnotmatch '\A[A-Za-z]:\\[^:\r\n<>|*?"]+\z'){throw 'Expected an absolute local managed path.'}
+    $full=[IO.Path]::GetFullPath($Path).TrimEnd('\')
+    $drive=[IO.Path]::GetPathRoot($full)
+    if($full -ieq $drive.TrimEnd('\') -or [IO.DriveInfo]::new($drive).DriveType -ne [IO.DriveType]::Fixed){throw 'Expected a local fixed drive.'}
+    $cursor=$drive
+    foreach($part in $full.Substring($drive.Length).Split([char]92)){
+        $cursor=[IO.Path]::Combine($cursor,$part)
+        $attributes=[IO.File]::GetAttributes($cursor)
+        if(($attributes -band [IO.FileAttributes]::ReparsePoint) -or -not ($attributes -band [IO.FileAttributes]::Directory)){
+            throw 'Expected a normal managed directory.'
+        }
+    }
+    return $full
+}
+function Test-CafeWindowsAdapterFile([string]$Path) {
+    try{$attr=[IO.File]::GetAttributes($Path)}
+    catch [IO.FileNotFoundException]{return $false}
+    catch [IO.DirectoryNotFoundException]{return $false}
+    if(($attr -band [IO.FileAttributes]::Directory) -or ($attr -band [IO.FileAttributes]::ReparsePoint)){throw 'Redirected managed file.'}
+    return $true
+}
+function Get-CafeWindowsAdapterRuntime($Context,[switch]$Create) {
+    $root=Get-CafeWindowsAdapterRoot $Context.Root
+    $path=Join-Path $root 'runtime'
+    if($Create){$null=[IO.Directory]::CreateDirectory($path)}
+    try{return (Get-CafeWindowsAdapterRoot $path)}
+    catch [IO.FileNotFoundException]{return}
+    catch [IO.DirectoryNotFoundException]{return}
+}
+function Read-CafeWindowsAdapterJson([string]$Path) {
+    if(-not (Test-CafeWindowsAdapterFile $Path)){return}
+    $stream=[IO.FileStream]::new($Path,[IO.FileMode]::Open,[IO.FileAccess]::Read,([IO.FileShare]::Read -bor [IO.FileShare]::Delete))
+    try{
+        if($stream.Length -lt 1 -or $stream.Length -gt 4096){throw 'Invalid managed status length.'}
+        $bytes=[byte[]]::new([int]$stream.Length)
+        for($offset=0;$offset -lt $bytes.Length;$offset+=$count){
+            $count=$stream.Read($bytes,$offset,$bytes.Length-$offset)
+            if($count -le 0){throw 'Truncated managed status.'}
+        }
+        if($stream.ReadByte() -ne -1){throw 'Invalid managed status length.'}
+    }finally{$stream.Dispose()}
+    $text=$script:Utf8.GetString($bytes)
+    if(-not $text.TrimStart().StartsWith('{')){throw 'Expected managed status object.'}
+    return ConvertFrom-Json -InputObject $text -ErrorAction Stop
+}
+function Write-CafeWindowsAdapterJson([string]$Path,$Value,[switch]$CreateOnly) {
+    $exists=Test-CafeWindowsAdapterFile $Path
+    if($exists -and $CreateOnly){return}
+    $temporary=$Path+'.'+[guid]::NewGuid().ToString('N')+'.tmp'
+    $data=$script:Utf8.GetBytes((ConvertTo-Json -InputObject $Value -Compress))
+    try{
+        $stream=[IO.FileStream]::new($temporary,[IO.FileMode]::CreateNew,[IO.FileAccess]::Write,[IO.FileShare]::None)
+        try{$stream.Write($data,0,$data.Length);$stream.Flush($true)}finally{$stream.Dispose()}
+        if($exists){[IO.File]::Replace($temporary,$Path,[NullString]::Value)}
+        else{[IO.File]::Move($temporary,$Path)}
+    }finally{if([IO.File]::Exists($temporary)){[IO.File]::Delete($temporary)}}
+}
+function Read-CafeWindowsAdapterLaunch($Context) {
+    $runtime=Get-CafeWindowsAdapterRuntime $Context
+    if(-not $runtime){return}
+    $record=Read-CafeWindowsAdapterJson (Join-Path $runtime 'agent-launch.json')
+    if(-not $record){return}
+    $fields=@('schema','nonce','buildVersion','agentSha256','pid','processStartedUtcTicks')
+    if(-not (Test-CafeWindowsAdapterFields $record $fields) -or
+       -not (Test-CafeWindowsAdapterInteger $record.schema 1 1) -or
+       $record.nonce -isnot [string] -or $record.nonce -cnotmatch '\A[a-f0-9]{64}\z' -or
+       -not (Test-CafeWindowsAdapterVersion $record.buildVersion) -or
+       $record.agentSha256 -isnot [string] -or $record.agentSha256 -cnotmatch '\A[a-f0-9]{64}\z' -or
+       -not (Test-CafeWindowsAdapterInteger $record.pid 1 ([int]::MaxValue)) -or
+       -not (Test-CafeWindowsAdapterInteger $record.processStartedUtcTicks 1 ([datetime]::UtcNow.Ticks))){
+        throw 'Unrecognized managed agent descriptor.'
+    }
+    return $record
+}
+function New-CafeWindowsAdapterNonce {
+    $random=[Security.Cryptography.RandomNumberGenerator]::Create()
+    try{
+        $bytes=[byte[]]::new(32)
+        $random.GetBytes($bytes)
+        return [BitConverter]::ToString($bytes).Replace('-','').ToLowerInvariant()
+    }finally{$random.Dispose()}
+}
+function Get-CafeWindowsAdapterBootstrap([string]$Root,[string]$Version,[string]$Digest,[string]$Nonce) {
+    # Payloads are independently verified before both parent and child read them.
+    # No pairing material or remote request field enters the encoded arguments.
+    $source=@'
+$ErrorActionPreference='Stop'
+try {
+    $claims=[Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('CAFE_BOOT_CLAIMS')) | ConvertFrom-Json
+    $agentPath=[IO.Path]::Combine($claims.Root,'versions',$claims.Version,'HomeRemote.ps1')
+    $descriptor=[IO.Path]::Combine($claims.Root,'runtime','agent-launch.json')
+    $self=[Diagnostics.Process]::GetCurrentProcess()
+    try{$started=$self.StartTime.ToUniversalTime().Ticks}finally{$self.Dispose()}
+    $wait=[Diagnostics.Stopwatch]::StartNew()
+    $approved=$false
+    while($wait.Elapsed.TotalSeconds -lt 8){
+        try {
+            $attrs=[IO.File]::GetAttributes($descriptor)
+            if(($attrs -band [IO.FileAttributes]::Directory) -or ($attrs -band [IO.FileAttributes]::ReparsePoint)){exit 83}
+            $record=[IO.FileStream]::new($descriptor,[IO.FileMode]::Open,[IO.FileAccess]::Read,([IO.FileShare]::Read -bor [IO.FileShare]::Delete))
+            try{
+                if($record.Length -lt 1 -or $record.Length -gt 4096){exit 83}
+                $data=[byte[]]::new([int]$record.Length)
+                for($offset=0;$offset -lt $data.Length;$offset+=$count){
+                    $count=$record.Read($data,$offset,$data.Length-$offset)
+                    if($count -le 0){exit 83}
+                }
+                if($record.ReadByte() -ne -1){exit 83}
+                $current=[Text.UTF8Encoding]::new($false,$true).GetString($data) | ConvertFrom-Json
+            }finally{$record.Dispose()}
+            if($current.schema -eq 1 -and $current.nonce -ceq $claims.Nonce -and $current.buildVersion -ceq $claims.Version -and
+               $current.agentSha256 -ceq $claims.Digest -and $current.pid -eq $PID -and $current.processStartedUtcTicks -eq $started){
+                $approved=$true
+                break
+            }
+        }catch{}
+        Start-Sleep -Milliseconds 100
+    }
+    if(-not $approved){exit 81}
+    $file=[IO.FileStream]::new($agentPath,[IO.FileMode]::Open,[IO.FileAccess]::Read,[IO.FileShare]::Read)
+    try{
+        if($file.Length -lt 1 -or $file.Length -gt 2MB){exit 82}
+        $buffer=[byte[]]::new([int]$file.Length)
+        for($offset=0;$offset -lt $buffer.Length;$offset+=$count){
+            $count=$file.Read($buffer,$offset,$buffer.Length-$offset)
+            if($count -le 0){exit 82}
+        }
+        if($file.ReadByte() -ne -1){exit 82}
+    }finally{$file.Dispose()}
+    $hash=[Security.Cryptography.SHA256]::Create()
+    try{$digest=[BitConverter]::ToString($hash.ComputeHash($buffer)).Replace('-','').ToLowerInvariant()}
+    finally{$hash.Dispose()}
+    if($digest -cne $claims.Digest){exit 82}
+    $text=[Text.UTF8Encoding]::new($false,$true).GetString($buffer)
+    if($text -cnotmatch '(?m)^# CAFE_MANAGED_AGENT_V1\r?$'){exit 82}
+    & ([ScriptBlock]::Create($text)) -Mode Agent -PackageHash $digest -ManagedRoot $claims.Root -ManagedVersion $claims.Version -ManagedNonce $claims.Nonce
+}catch{exit 82}
+'@
+    $payload=[ordered]@{Root=$Root;Version=$Version;Digest=$Digest;Nonce=$Nonce}
+    $data=[Convert]::ToBase64String($script:Utf8.GetBytes((ConvertTo-Json -InputObject $payload -Compress)))
+    $command=[Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($source.Replace('CAFE_BOOT_CLAIMS',$data)))
+    return '-NoLogo -NoProfile -NonInteractive -STA -WindowStyle Hidden -EncodedCommand '+$command
+}
+
+function Find-CafeWindowsAgentProcess([int]$ProcessId) {
+    # Return null only for a confirmed absent process. Lookup errors are not absence.
+    $p=$null
+    try{$p=[Diagnostics.Process]::GetProcessById($ProcessId)}
+    catch [ArgumentException]{return}
+    try{
+        if($p.HasExited){return}
+        $started=$p.StartTime.ToUniversalTime().Ticks
+        $row=Get-CimInstance -ClassName Win32_Process -Filter ('ProcessId='+$ProcessId) -OperationTimeoutSec 2 -ErrorAction Stop
+        if(-not $row){if($p.HasExited){return};throw 'Process metadata is unavailable.'}
+        $owner=Invoke-CimMethod -InputObject $row -MethodName GetOwnerSid -OperationTimeoutSec 2 -ErrorAction Stop
+        if($p.HasExited){return}
+        if($owner.ReturnValue -ne 0 -or -not $owner.Sid -or -not $row.CommandLine -or -not $row.ExecutablePath){
+            throw 'Process identity is unavailable.'
+        }
+        return [pscustomobject]@{ProcessId=$ProcessId;ProcessStartedUtcTicks=$started;SessionId=$p.SessionId;
+                                  OwnerSid=[string]$owner.Sid;Exe=[string]$row.ExecutablePath;CommandLine=[string]$row.CommandLine}
+    }finally{$p.Dispose()}
+}
+function Start-CafeWindowsAgentProcess($Plan) {
+    $start=[Diagnostics.ProcessStartInfo]::new()
+    $start.FileName=$Plan.Exe
+    $start.Arguments=$Plan.Arguments
+    $start.WorkingDirectory=$Plan.WorkingDirectory
+    $start.UseShellExecute=$false
+    $start.WindowStyle=[Diagnostics.ProcessWindowStyle]::Hidden
+    $start.CreateNoWindow=$true
+    foreach($key in @($start.EnvironmentVariables.Keys)){
+        if($key -like 'CAFE_*'){$start.EnvironmentVariables.Remove($key)}
+    }
+    $process=$null
+    try{
+        $process=[Diagnostics.Process]::Start($start)
+        if(-not $process -or $process.HasExited){return}
+        return [pscustomobject]@{ProcessId=$process.Id;ProcessStartedUtcTicks=$process.StartTime.ToUniversalTime().Ticks}
+    }finally{if($process){$process.Dispose()}}
+}
+function Find-CafeWindowsAdapterOwnedProcess($Context,$Descriptor) {
+    $process=& $Context.Host.Find ([int]$Descriptor.pid)
+    if(-not $process){return}
+    $processId=Get-CafeWindowsAdapterProperty $process 'ProcessId'
+    $startTicks=Get-CafeWindowsAdapterProperty $process 'ProcessStartedUtcTicks'
+    $session=Get-CafeWindowsAdapterProperty $process 'SessionId'
+    $owner=Get-CafeWindowsAdapterProperty $process 'OwnerSid'
+    $exe=Get-CafeWindowsAdapterProperty $process 'Exe'
+    $line=Get-CafeWindowsAdapterProperty $process 'CommandLine'
+    $expected=Get-CafeWindowsAdapterBootstrap $Context.Root $Descriptor.buildVersion $Descriptor.agentSha256 $Descriptor.nonce
+    $prefix=$Context.Exe
+    if($processId -ne $Descriptor.pid -or $startTicks -ne $Descriptor.processStartedUtcTicks -or
+       $session -ne $Context.SessionId -or $owner -cne $Context.OwnerSid -or $exe -ine $prefix -or
+       $line -isnot [string] -or -not ($line -ieq ($prefix+' '+$expected) -or $line -ieq ('"'+$prefix+'" '+$expected))){
+        throw 'Process did not match the managed launch descriptor.'
+    }
+    # PowerShell command names/executable are case-insensitive; Base64 is not.
+    if(-not $line.EndsWith($expected,[StringComparison]::Ordinal)){throw 'Process bootstrap command did not match.'}
+    return $process
+}
+
+function Read-CafeWindowsAdapterSnapshot($Context,$Launch) {
+    $runtime=Get-CafeWindowsAdapterRuntime $Context
+    if(-not $runtime){return}
+    $record=Read-CafeWindowsAdapterJson (Join-Path $runtime ('agent-health.'+$Launch.nonce+'.json'))
+    if(-not $record){return}
+    $fields=@('schema','nonce','buildVersion','agentSha256','pid','processStartedUtcTicks','updatedUtcTicks',
+              'lastSuccessfulPollUtcTicks','connected','ready','inFlight')
+    $now=[datetime]::UtcNow.Ticks
+    if(-not (Test-CafeWindowsAdapterFields $record $fields) -or
+       -not (Test-CafeWindowsAdapterInteger $record.schema 1 1) -or
+       $record.nonce -isnot [string] -or $record.nonce -cne $Launch.nonce -or
+       $record.buildVersion -isnot [string] -or $record.buildVersion -cne $Launch.buildVersion -or
+       $record.agentSha256 -isnot [string] -or $record.agentSha256 -cne $Launch.agentSha256 -or
+       -not (Test-CafeWindowsAdapterInteger $record.pid 1 ([int]::MaxValue)) -or $record.pid -ne $Launch.pid -or
+       -not (Test-CafeWindowsAdapterInteger $record.processStartedUtcTicks 1 $now) -or
+       $record.processStartedUtcTicks -ne $Launch.processStartedUtcTicks -or
+       -not (Test-CafeWindowsAdapterInteger $record.updatedUtcTicks $Launch.processStartedUtcTicks $now) -or
+       ($now-$record.updatedUtcTicks) -gt [TimeSpan]::FromSeconds(8).Ticks -or
+       -not (Test-CafeWindowsAdapterInteger $record.lastSuccessfulPollUtcTicks 0 $record.updatedUtcTicks) -or
+       ($record.lastSuccessfulPollUtcTicks -ne 0 -and $record.lastSuccessfulPollUtcTicks -lt $Launch.processStartedUtcTicks) -or
+       $record.connected -isnot [bool] -or $record.ready -isnot [bool] -or $record.inFlight -isnot [bool]){
+        return
+    }
+    return $record
+}
+function Get-CafeWindowsAdapterVerifiedCandidate($Context,$Requested) {
+    $current=Get-CafeManagedCurrent -Root $Context.Root
+    if($current.Status -cne 'Active' -or $current.Version -cne (Get-CafeWindowsAdapterProperty $Requested 'Version') -or
+       $current.AgentPath -ine (Get-CafeWindowsAdapterProperty $Requested 'AgentPath') -or
+       $current.LauncherPath -ine (Get-CafeWindowsAdapterProperty $Requested 'LauncherPath')){
+        throw 'Requested managed pair is not the verified selection.'
+    }
+    $expectedRoot=Join-Path (Join-Path $Context.Root 'versions') $current.Version
+    if($current.AgentPath -ine (Join-Path $expectedRoot 'HomeRemote.ps1') -or $current.LauncherPath -ine (Join-Path $expectedRoot 'cafe.bat')){
+        throw 'Unexpected verified pair path.'
+    }
+    if(-not (Test-CafeWindowsAdapterFile $current.AgentPath)){throw 'Managed agent not found.'}
+    $stream=[IO.FileStream]::new($current.AgentPath,[IO.FileMode]::Open,[IO.FileAccess]::Read,[IO.FileShare]::Read)
+    try{
+        if($stream.Length -lt 1 -or $stream.Length -gt 2MB){throw 'Invalid managed agent length.'}
+        $bytes=[byte[]]::new([int]$stream.Length)
+        for($offset=0;$offset -lt $bytes.Length;$offset+=$count){
+            $count=$stream.Read($bytes,$offset,$bytes.Length-$offset)
+            if($count -le 0){throw 'Truncated managed agent.'}
+        }
+    }finally{$stream.Dispose()}
+    if($script:Utf8.GetString($bytes) -cnotmatch '(?m)^# CAFE_MANAGED_AGENT_V1\r?$'){throw 'Agent does not support managed startup.'}
+    $hash=[Security.Cryptography.SHA256]::Create()
+    try{$digest=[BitConverter]::ToString($hash.ComputeHash($bytes)).Replace('-','').ToLowerInvariant()}
+    finally{$hash.Dispose()}
+    # The core signs/validates the bytes. Recheck the selection after reading the
+    # script and check its trusted BAT pin directly before approving the loader.
+    if(-not (Test-CafeWindowsAdapterFile $current.LauncherPath)){throw 'Missing managed BAT.'}
+    $launcherStream=[IO.FileStream]::new($current.LauncherPath,[IO.FileMode]::Open,[IO.FileAccess]::Read,[IO.FileShare]::Read)
+    try{
+        if($launcherStream.Length -lt 1 -or $launcherStream.Length -gt 4MB){throw 'Unexpected managed BAT length.'}
+        $reader=[IO.StreamReader]::new($launcherStream,$script:Utf8,$false,4096,$true)
+        try{$launcher=$reader.ReadToEnd()}finally{$reader.Dispose()}
+    }finally{$launcherStream.Dispose()}
+    $pin=[regex]::Matches($launcher,"(?m)^function Get-CafeHomeRemotePackageHash \{\r\n    return '([a-f0-9]{64})'\r\n\}\r$")
+    if($pin.Count -ne 1 -or $pin[0].Groups[1].Value -cne $digest){throw 'Managed agent hash pin changed.'}
+    $rechecked=Get-CafeManagedCurrent -Root $Context.Root
+    if($rechecked.Status -cne 'Active' -or $rechecked.Version -cne $current.Version){throw 'Managed selection changed.'}
+    return @{Version=$current.Version;AgentSha256=$digest}
+}
+function Test-CafeWindowsAdapterEnabled($Context,[string]$Root) {
+    if((Get-CafeWindowsAdapterRoot $Root) -ine $Context.Root){return $false}
+    try{$enabled=& $Context.Host.Enabled $Context.Root;return ($enabled -is [bool] -and $enabled)}
+    catch{return $false}
+}
+function Test-CafeWindowsAdapterIdle($Context,[string]$Root) {
+    try{
+        if(-not (Test-CafeWindowsAdapterEnabled $Context $Root)){return $false}
+        $idle=& $Context.Host.Idle $Root
+        if($idle -isnot [bool] -or -not $idle){return $false}
+        $launch=Read-CafeWindowsAdapterLaunch $Context
+        if(-not $launch){return $Context.AllowColdStart}
+        $process=Find-CafeWindowsAdapterOwnedProcess $Context $launch
+        if(-not $process){return $true}
+        $snapshot=Read-CafeWindowsAdapterSnapshot $Context $launch
+        return [bool]($snapshot -and -not $snapshot.inFlight)
+    }catch{return $false}
+}
+function Wait-CafeWindowsAgentExit($Tracked,[int]$Milliseconds) {
+    $process=$null
+    try{$process=[Diagnostics.Process]::GetProcessById([int]$Tracked.ProcessId)}
+    catch [ArgumentException]{return $true}
+    try{
+        if($process.HasExited){return $true}
+        if($process.StartTime.ToUniversalTime().Ticks -ne [long]$Tracked.ProcessStartedUtcTicks){return $true}
+        return $process.WaitForExit($Milliseconds)
+    }finally{$process.Dispose()}
+}
+function Stop-CafeWindowsAdapterGracefully($Context,$Launch,$Process) {
+    $live=Find-CafeWindowsAdapterOwnedProcess $Context $Launch
+    if(-not $live){return $true}
+    if((Get-CafeWindowsAdapterProperty $Process 'ProcessId') -ne $live.ProcessId -or
+       (Get-CafeWindowsAdapterProperty $Process 'ProcessStartedUtcTicks') -ne $live.ProcessStartedUtcTicks){
+        return $false
+    }
+    $check=Read-CafeWindowsAdapterSnapshot $Context $Launch
+    if(-not $check -or $check.inFlight){return $false}
+    $idle=& $Context.Host.Idle $Context.Root
+    if($idle -isnot [bool] -or -not $idle){return $false}
+    $stop=[ordered]@{schema=1;nonce=$Launch.nonce;buildVersion=$Launch.buildVersion;agentSha256=$Launch.agentSha256;
+                     pid=$Launch.pid;processStartedUtcTicks=$Launch.processStartedUtcTicks;requestedUtcTicks=[datetime]::UtcNow.Ticks}
+    $path=Join-Path (Get-CafeWindowsAdapterRuntime $Context) ('agent-stop.'+$Launch.nonce+'.json')
+    Write-CafeWindowsAdapterJson $path $stop
+    $finished=& $Context.Host.Wait $live 8000
+    if($finished -isnot [bool] -or -not $finished){return $false}
+    # Don't trust a provider's successful wait until the exact process is gone.
+    return (-not (Find-CafeWindowsAdapterOwnedProcess $Context $Launch))
+}
+function Restart-CafeWindowsAdapterExpected($Context,$Requested,[long]$RequestUtcTicks) {
+    try{
+        $now=[datetime]::UtcNow.Ticks
+        if($RequestUtcTicks -gt $now -or $RequestUtcTicks -lt ($now-[TimeSpan]::FromSeconds(30).Ticks)){return}
+        if(-not (Test-CafeWindowsAdapterIdle $Context $Context.Root)){return}
+        $target=Get-CafeWindowsAdapterVerifiedCandidate $Context $Requested
+        $runtime=Get-CafeWindowsAdapterRuntime $Context -Create
+        $prior=Read-CafeWindowsAdapterLaunch $Context
+        if($prior){
+            $process=Find-CafeWindowsAdapterOwnedProcess $Context $prior
+            if($process -and -not (Stop-CafeWindowsAdapterGracefully $Context $prior $process)){return}
+        }elseif(-not $Context.AllowColdStart){return}
+        $idle=& $Context.Host.Idle $Context.Root
+        if($idle -isnot [bool] -or -not $idle -or -not (Test-CafeWindowsAdapterEnabled $Context $Context.Root)){return}
+        $target=Get-CafeWindowsAdapterVerifiedCandidate $Context $Requested
+        $nonce=New-CafeWindowsAdapterNonce
+        $arguments=Get-CafeWindowsAdapterBootstrap $Context.Root $target.Version $target.AgentSha256 $nonce
+        # The holder of the trusted activity fence is the only lifecycle caller.
+        $plan=[pscustomobject]@{Exe=$Context.Exe;Arguments=$arguments;WorkingDirectory=$Context.Root;
+                               Nonce=$nonce;Version=$target.Version;AgentSha256=$target.AgentSha256}
+        $started=& $Context.Host.Start $plan
+        $processId=Get-CafeWindowsAdapterProperty $started 'ProcessId'
+        $startedTicks=Get-CafeWindowsAdapterProperty $started 'ProcessStartedUtcTicks'
+        if(-not (Test-CafeWindowsAdapterInteger $processId 1 ([int]::MaxValue)) -or
+           -not (Test-CafeWindowsAdapterInteger $startedTicks $RequestUtcTicks ([datetime]::UtcNow.Ticks))){return}
+        $launch=[pscustomobject][ordered]@{
+            schema=1;nonce=$nonce;buildVersion=$target.Version;agentSha256=$target.AgentSha256
+            pid=$processId;processStartedUtcTicks=$startedTicks
+        }
+        if(-not (Find-CafeWindowsAdapterOwnedProcess $Context $launch)){return}
+        Write-CafeWindowsAdapterJson (Join-Path $runtime 'agent-launch.json') $launch
+        return [pscustomobject]@{ProcessId=$processId;ProcessStartedUtcTicks=$startedTicks}
+    }catch{return}
+}
+function Read-CafeWindowsAdapterHealth($Context,$Release) {
+    try{
+        $target=Get-CafeWindowsAdapterVerifiedCandidate $Context $Release
+        $launch=Read-CafeWindowsAdapterLaunch $Context
+        if(-not $launch -or $launch.buildVersion -cne $Release.Version -or $launch.agentSha256 -cne $target.AgentSha256 -or
+           -not (Find-CafeWindowsAdapterOwnedProcess $Context $launch)){return}
+        $snapshot=Read-CafeWindowsAdapterSnapshot $Context $launch
+        if(-not $snapshot -or -not $snapshot.connected -or -not $snapshot.lastSuccessfulPollUtcTicks -or
+           ([datetime]::UtcNow.Ticks-$snapshot.lastSuccessfulPollUtcTicks) -gt [TimeSpan]::FromSeconds(30).Ticks){return}
+        $selected=Get-CafeManagedCurrent -Root $Context.Root
+        if($selected.Status -cne 'Active' -or $selected.Version -cne $target.Version -or
+           (-not $selected.Confirmed -and ($snapshot.ready -or $snapshot.inFlight))){return}
+        return [pscustomobject]@{BuildVersion=$snapshot.buildVersion;AgentSha256=$snapshot.agentSha256;
+            ProcessId=$snapshot.pid;ProcessStartedUtcTicks=$snapshot.processStartedUtcTicks;
+            LastSuccessfulPollUtcTicks=$snapshot.lastSuccessfulPollUtcTicks;Connected=$true}
+    }catch{return}
+}
+function New-CafeManagedWindowsLifecycle {
+    [CmdletBinding()]
+    param([Parameter(Mandatory)][string]$Root,[switch]$AllowColdStart,[scriptblock]$InteractiveIdleCheck,[hashtable]$FixtureHost)
+    $Root=Get-CafeWindowsAdapterRoot $Root
+    # A fixture never receives a default/native process provider inadvertently.
+    if($PSBoundParameters.ContainsKey('FixtureHost')){
+        foreach($name in @('Enabled','Idle','Find','Start','Wait')){
+            if($FixtureHost[$name] -isnot [scriptblock]){throw ('Missing fixture host adapter: '+$name)}
+        }
+        $hostAPI=$FixtureHost
+        $sessionId=91
+        $ownerSid='S-1-5-21-111-222-333-1001'
+    }else{
+        $expected=Join-Path $env:LOCALAPPDATA 'CafeLauncher\Managed'
+        if([IO.Path]::GetFullPath($expected) -ine $Root -or -not [Environment]::UserInteractive){throw 'Managed Cafe requires its per-user interactive store.'}
+        $self=[Diagnostics.Process]::GetCurrentProcess()
+        try{$sessionId=$self.SessionId}finally{$self.Dispose()}
+        if($sessionId -eq 0){throw 'Managed Cafe requires the signed-in desktop.'}
+        $identity=[Security.Principal.WindowsIdentity]::GetCurrent()
+        try{$ownerSid=$identity.User.Value}finally{$identity.Dispose()}
+        if(-not $InteractiveIdleCheck){throw 'Managed Cafe requires the local bootstrap interactive-idle policy.'}
+        $windowsModule=$ExecutionContext.SessionState.Module
+        $nativeIdle={
+            param($Store)
+            $eligible=& $InteractiveIdleCheck $Store
+            if($eligible -isnot [bool] -or -not $eligible){return $false}
+            return (& $windowsModule {Test-CafeManagedCS2Idle})
+        }.GetNewClosure()
+        $hostAPI=@{
+            Enabled={
+                param($Store)
+                if(-not (Test-CafeManagedMigrationEnabled -Root $Store)){return $false}
+                $settings=Join-Path $env:LOCALAPPDATA 'CafeLauncher\DeviceSettings.json'
+                $paired=Join-Path $env:LOCALAPPDATA 'CafeLauncher\HomeRemote\Device.json'
+                $record=Read-CafeWindowsAdapterJson $settings
+                return [bool]($record -and (Get-CafeWindowsAdapterProperty $record 'Environment') -ceq 'HomePC' -and (Test-CafeWindowsAdapterFile $paired))
+            }
+            Idle=$nativeIdle
+            Find={param($ProcessId) Find-CafeWindowsAgentProcess $ProcessId}
+            Start={param($Plan) Start-CafeWindowsAgentProcess $Plan}
+            Wait={param($Tracked,$Milliseconds) Wait-CafeWindowsAgentExit $Tracked $Milliseconds}
+        }
+    }
+    $exe=Join-Path ([Environment]::GetFolderPath([Environment+SpecialFolder]::System)) 'WindowsPowerShell\v1.0\powershell.exe'
+    $state=@{Root=$Root;Host=$hostAPI;SessionId=$sessionId;OwnerSid=$ownerSid;Exe=$exe;AllowColdStart=$AllowColdStart.IsPresent}
+    $module=$ExecutionContext.SessionState.Module
+    return @{
+        IsEnabled={
+            param($store)
+            & $module {param($context,$requested) Test-CafeWindowsAdapterEnabled $context $requested} $state $store
+        }.GetNewClosure()
+        IsIdle={
+            param($store)
+            & $module {param($context,$requested) Test-CafeWindowsAdapterIdle $context $requested} $state $store
+        }.GetNewClosure()
+        RestartExpected={
+            param($release,$requestTicks)
+            & $module {param($context,$candidate,$at) Restart-CafeWindowsAdapterExpected $context $candidate $at} $state $release $requestTicks
+        }.GetNewClosure()
+        ReadHealth={
+            param($release)
+            & $module {param($context,$candidate) Read-CafeWindowsAdapterHealth $context $candidate} $state $release
+        }.GetNewClosure()
+    }
+}
+Export-ModuleMember -Function New-CafeManagedWindowsLifecycle

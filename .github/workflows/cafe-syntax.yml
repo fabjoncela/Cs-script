@@ -9,6 +9,7 @@ on:
       - 'tools/Test-CafeLauncher.ps1'
       - 'tools/Test-RdyRepeek.ps1'
       - 'home-remote/**'
+      - 'launcher/managed/**'
       - 'tools/Test-StartupApiTimings.ps1'
       - 'tools/Test-GitHubRateLimit.ps1'
       - 'tools/Test-ProfileSave.ps1'
@@ -58,6 +59,7 @@ on:
       - 'tools/Test-CafeLauncher.ps1'
       - 'tools/Test-RdyRepeek.ps1'
       - 'home-remote/**'
+      - 'launcher/managed/**'
       - 'tools/Test-StartupApiTimings.ps1'
       - 'tools/Test-GitHubRateLimit.ps1'
       - 'tools/Test-ProfileSave.ps1'
@@ -120,6 +122,7 @@ jobs:
         run: |
           & "$env:GITHUB_WORKSPACE\tools\Test-CafeLauncher.ps1"
           & "$env:GITHUB_WORKSPACE\tools\Test-RdyRepeek.ps1"
+          & "$env:GITHUB_WORKSPACE\launcher\managed\Test-CafeSharedEntry.ps1"
       - name: Validate the optional Home Remote Windows worker
         shell: powershell
         run: |
@@ -136,6 +139,14 @@ jobs:
           & "$env:GITHUB_WORKSPACE\home-remote\managed\Test-CafeManagedCore.ps1"
           & "$env:GITHUB_WORKSPACE\home-remote\managed\Test-CafeManagedGitHub.ps1"
           & "$env:GITHUB_WORKSPACE\home-remote\managed\Test-CafeManagedLifecycle.ps1"
+          & "$env:GITHUB_WORKSPACE\home-remote\managed\Test-CafeManagedOpenCafeHandoff.ps1"
+          & "$env:GITHUB_WORKSPACE\home-remote\managed\Test-CafeManagedBootstrapProvision.ps1"
+          & "$env:GITHUB_WORKSPACE\home-remote\managed\Test-CafeManagedWindowsLifecycle.ps1"
+          & "$env:GITHUB_WORKSPACE\home-remote\managed\Test-CafeManagedSupervisor.ps1"
+          & "$env:GITHUB_WORKSPACE\home-remote\managed\Test-CafeManagedSetup.ps1"
+          & "$env:GITHUB_WORKSPACE\home-remote\managed\Test-CafeManagedMigration.ps1"
+          & "$env:GITHUB_WORKSPACE\home-remote\managed\Test-CafeManagedDesktop.ps1"
+          & "$env:GITHUB_WORKSPACE\home-remote\managed\Test-CafeManagedAgentHandshake.ps1"
       - name: Test startup and API timing trace without network requests
         shell: powershell
         run: |
