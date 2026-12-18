@@ -18,9 +18,9 @@ function Test-HomeRemoteLauncherPath([string]$Path,[switch]$Advanced,[switch]$Do
 function Test-HomeMode { return $true }
 function Test-HomeUnlockedDesktop { return $true }
 function Test-HomeAgentCS2Session { return $false }
-function Test-Path([string]$LiteralPath,[string]$PathType) { return $true }
+function Test-Path([string]$LiteralPath,[string]$PathType) { return ($LiteralPath -notlike '*.stage') }
 function Read-HomeConfig {
-    @{Origin='https://home.test.ts.net';Token='not-a-token';Launcher='C:\fixture\Cafe.bat';Allowed=@('do-all')}
+    @{Origin='https://home.test.ts.net';Token='not-a-token';Launcher=$fixture.Launcher;Allowed=@('do-all')}
 }
 function Invoke-HomeAgentPoll {
     if($state.Quitting){return @{Version=2;Answer=@{};Allowed=@()}}
@@ -44,12 +44,14 @@ function Call-Home($Origin,$Token,$Route,$Body) {
            [IO.Path]::GetFileName($stageFile) -cnotmatch '^do-all-[a-f0-9]{32}\.stage$'){
             throw 'Wrong progress path.'
         }
-        # Always stop before Process.Start; no local app or worker is launched.
-        return @{stop=$true}
+        if(-not $fixture.RunChild){return @{stop=$true}}
+        if($fixture.AdvertiseReason){return [pscustomobject]@{stop=$false;do_all_reason_v1=$true}}
+        return [pscustomobject]@{stop=$false}
     }
     if($Route -eq '/device/v2/result'){
         $fixture.ResultPosts++
         $fixture.Status=$Body.result
+        $fixture.Reason=$Body['reason']
         if($Body.id -cne ('Z'*43) -or $Body.result -isnot [string]){throw 'Wrong result ID or payload type.'}
         $state.Quitting=$true
         return @{ok=$true}
@@ -59,8 +61,22 @@ function Call-Home($Origin,$Token,$Route,$Body) {
 '@
 $newline=[Environment]::NewLine
 $wire=$entry+$newline+($definitions -join $newline)+$newline+'Invoke-HomeAgentWork $state $signal'
-foreach($case in @(@{Path='C:\fixture\Device.json';Result='skipped';Progress=1},
-                     @{Path='Device.json';Result='failed';Progress=0})){
+$testRoot=Join-Path ([IO.Path]::GetTempPath()) ('CafeDoAllTest-'+[guid]::NewGuid().ToString('N'))
+[void][IO.Directory]::CreateDirectory($testRoot)
+$dummyLauncher=Join-Path $testRoot 'CafeFixture.bat'
+$realPs=Join-Path $PSHOME $(if($PSVersionTable.PSEdition -eq 'Desktop'){'powershell.exe'}else{'pwsh.exe'})
+try{
+foreach($case in @(
+    @{Path='C:\fixture\Device.json';Result='skipped';MinProgress=1;Code=$null;Capability=$false;Reason=$null},
+    @{Path='Device.json';Result='failed';MinProgress=0;Code=$null;Capability=$false;Reason=$null},
+    @{Path=(Join-Path $testRoot 'Device.json');Result='failed';MinProgress=1;Code=42;Capability=$true;Reason='faceit_wrong_account'},
+    @{Path=(Join-Path $testRoot 'Device.json');Result='failed';MinProgress=1;Code=42;Capability=$false;Reason=$null},
+    @{Path=(Join-Path $testRoot 'Device.json');Result='partial';MinProgress=1;Code=54;Capability=$true;Reason='faceit_ac_not_connected'}
+)){
+    if($case.Code){
+        $lines=@('@echo off','# CAFE_HOME_REMOTE_PLAY_V2','# POWERSHELL_GUI',('exit '+$case.Code))
+        [IO.File]::WriteAllText($dummyLauncher,($lines -join [Environment]::NewLine))
+    }
     $runspace=[RunspaceFactory]::CreateRunspace()
     $runspace.Open()
     $worker=[PowerShell]::Create()
@@ -68,11 +84,13 @@ foreach($case in @(@{Path='C:\fixture\Device.json';Result='skipped';Progress=1},
     $signal=[Threading.AutoResetEvent]::new($false)
     try{
         $state=@{Paused=$false;Quitting=$false;Ready=$false;AdvancedBusy=$false}
-        $fixture=@{ProgressPosts=0;ResultPosts=0;PollCount=0;Status=$null;DiagnosticStep=$null}
-        $locals=@{actionsBasic=@();actionsAdvanced=@('do-all');configPath=$case.Path;psExe='not-a-real-executable.exe'}
+        $fixture=@{ProgressPosts=0;ResultPosts=0;PollCount=0;Status=$null;DiagnosticStep=$null;Reason=$null
+                   Launcher=$dummyLauncher;RunChild=[bool]$case.Code;AdvertiseReason=$case.Capability}
+        $exe=if($case.Code){$realPs}else{'not-a-real-executable.exe'}
+        $locals=@{actionsBasic=@();actionsAdvanced=@('do-all');configPath=$case.Path;psExe=$exe}
         $null=$worker.AddScript($wire).AddArgument($locals).AddArgument($state).AddArgument($signal).AddArgument($fixture).Invoke()
         if($worker.HadErrors -or $state.AdvancedBusy -or $fixture.ResultPosts -ne 1 -or
-           $fixture.ProgressPosts -ne $case.Progress -or $fixture.Status -cne $case.Result){
+           $fixture.ProgressPosts -lt $case.MinProgress -or $fixture.Status -cne $case.Result -or $fixture.Reason -cne $case.Reason){
             throw ('Invalid Do All terminal result in a fresh worker: '+(ConvertTo-Json -InputObject $fixture -Compress))
         }
     }finally{
@@ -81,4 +99,8 @@ foreach($case in @(@{Path='C:\fixture\Device.json';Result='skipped';Progress=1},
         $runspace.Dispose()
     }
 }
-'Fresh tray runspace sent terminal results for Do All Stop before launch and invalid preflight.'
+}finally{
+    [IO.File]::Delete($dummyLauncher)
+    [IO.Directory]::Delete($testRoot)
+}
+'Fresh tray runspace sent terminal results and used fixed Do All reasons only on compatible servers.'

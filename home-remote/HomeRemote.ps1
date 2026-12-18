@@ -322,7 +322,7 @@ try{
     }catch{return 'failed'}finally{if($process){$process.Dispose()}}
 }
 
-function Start-HomeAdvancedAction($Job,[string]$Launcher,$Config) {
+function Start-HomeAdvancedAction($Job,[string]$Launcher,$Config,[ref]$ResultReason) {
     if(-not (Test-HomeAdvancedJob $Job)){return 'failed'}
     if($Job.action -ceq 'do-all' -and -not (Test-HomeRemoteLauncherPath $Launcher -DoAll)){return 'not_ready'}
     if(-not (Test-HomeMode) -or -not (Test-HomeRemoteLauncherPath $Launcher -Advanced) -or
@@ -343,6 +343,7 @@ try{
 '@
     $process=$null
     $progressPath=$null
+    $supportsReason=$false
     try{
         # Setup failures are definitive because no desktop child is running
         # yet. Return a bounded result so the server can release the claim.
@@ -381,6 +382,8 @@ try{
             # another desktop step. Stop is separate from releasing the claim.
             $control=Call-Home $Config.Origin $Config.Token '/device/v2/do-all-progress' @{id=$Job.id;stage=0}
             if($control.stop -isnot [bool] -or $control.stop){return 'skipped'}
+            $capability=$control.PSObject.Properties['do_all_reason_v1']
+            $supportsReason=($capability -and $capability.Value -is [bool] -and $capability.Value)
         }
         $process=[Diagnostics.Process]::Start($start)
         if($progressPath){
@@ -406,6 +409,12 @@ try{
         if(-not $finished){
             try{$process.Kill()}catch{}
             return 'interrupted'
+        }
+        if($progressPath -and ($process.ExitCode -in (40..45) -or $process.ExitCode -in (50..55))){
+            $reasons=@('faceit_setup','faceit_website_unverified','faceit_wrong_account','faceit_ac_unverified','faceit_ac_not_connected','faceit_manual_timeout')
+            if($supportsReason -and $ResultReason){$ResultReason.Value=$reasons[$process.ExitCode % 10]}
+            if($process.ExitCode -ge 50){return 'partial'}
+            return 'failed'
         }
         switch($process.ExitCode){
             30 {'completed'}
@@ -821,6 +830,7 @@ function Invoke-HomeAgentWork($State,$Wake) {
                 $failureStep='preflight'
                 $actionClock=$elapsed
                 $result='not_ready'
+                $reason=''
                 # Read again after the poll so changed permissions or unpairing take effect before execution.
                 $fresh=$null
                 try{$fresh=Read-HomeConfig}catch{}
@@ -839,7 +849,7 @@ function Invoke-HomeAgentWork($State,$Wake) {
                     if($basic){$result=Start-HomeAction $action $fresh.Launcher}
                     elseif($advanced){
                         $State.AdvancedBusy=$true
-                        try{$result=Start-HomeAdvancedAction $job $fresh.Launcher $fresh}
+                        try{$result=Start-HomeAdvancedAction $job $fresh.Launcher $fresh ([ref]$reason)}
                         finally{$State.AdvancedBusy=$false}
                     }
                 }
@@ -850,7 +860,9 @@ function Invoke-HomeAgentWork($State,$Wake) {
                 $diagnosticStep='publish-result'
                 $diagnosticClock.Restart()
                 if($poll.Version -eq 2){
-                    $null=Call-Home $cfg.Origin $cfg.Token '/device/v2/result' @{id=$id;result=$result}
+                    $body=@{id=$id;result=$result}
+                    if($action -ceq 'do-all' -and $reason){$body.reason=$reason}
+                    $null=Call-Home $cfg.Origin $cfg.Token '/device/v2/result' $body
                 }else{Send-HomeAgentResult $cfg $id $result}
                 $waitMs=0
             }elseif($State.ReportableError -and $State.ReportableError.Step -cin @('configuration','poll')){$State.ErrorDedupKey=$null}
