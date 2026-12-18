@@ -104,7 +104,7 @@ function Get-HomeManagedOpenCafeBootstrap([string]$Root) {
     # Optional Desktop bridge and its complete import closure, canonical UTF-8/LF.
     $pins=[ordered]@{
         'CafeManagedSupervisor.psm1'='fcfba3acdb819ee275b27994c6bf85db485c71ef8bb724d0f494e48d149b0331'
-        'CafeManagedGitHub.psm1'='44f7dbe2e7f246a143062d58fd115b4c91a9ad8c822a963dd10769b432a30988'
+        'CafeManagedGitHub.psm1'='f9d83b01f10e35ff7f0b8057a1ac2e662ecfb4490d0a1939dc8cf6946c9db607'
         'CafeManagedDesktop.psm1'='a82f8b45f41ce165a1ce5133bc4a2bbeff7e15e214640a9025309122ca08d090'
         'CafeManagedOpenCafeHandoff.psm1'='7e205cd82cffe12f9118301af9c59da235f6379ea3070b89de87999f35419cca'
         'Start-CafeManagedOpenCafeHandoff.ps1'='ecb75607177f430500adc18f0ef9138c94f8052d41070b500a0149a7a76e0981'

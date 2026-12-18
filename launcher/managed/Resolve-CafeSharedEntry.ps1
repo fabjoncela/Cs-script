@@ -68,7 +68,7 @@ try{
         }
     }
     $corePin='1b352d39ce899cd57285f90b6b9e5846a2aba78ab6ef17e81a8d5ab58c8e3b7d'
-    $modulePath=Join-Path (Join-Path $Root 'bootstrap\shared') ($corePin+'.psm1')
+    $modulePath=Join-Path (Join-Path $Root 'shared-bootstrap') ($corePin+'.psm1')
     $module=$utf8.GetString((Read-LocalBytes $modulePath 131072))
     if($module[0] -eq [char]0xfeff -or $module -match '\r(?!\n)'){throw 'Invalid bootstrap encoding.'}
     $module=$module.Replace(([string][char]13+[string][char]10),[string][char]10)

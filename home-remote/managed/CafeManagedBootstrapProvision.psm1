@@ -6,6 +6,7 @@ $script:Utf8=[Text.UTF8Encoding]::new($false,$true)
 $script:Base=@('CafeManagedCore.psm1','CafeManagedDesktop.psm1','CafeManagedGitHub.psm1','CafeManagedMigration.psm1',
     'CafeManagedSetup.psm1','CafeManagedSupervisor.psm1','CafeManagedWindowsLifecycle.psm1','Start-CafeManagedDesktop.ps1')
 $script:Bridge=@('CafeManagedOpenCafeHandoff.psm1','Start-CafeManagedOpenCafeHandoff.ps1')
+$script:SharedEntry=@('CafeManagedCore.psm1','Resolve-CafeSharedEntry.ps1')
 $script:Meta='cafe-bootstrap.manifest.json'
 $script:Sig='cafe-bootstrap.manifest.sig'
 
@@ -94,6 +95,7 @@ function Read-PublisherKey([byte[]]$Bytes,[bool]$Private) {
     }catch{$key.Dispose();throw 'Invalid publisher key or unsupported parameters.'}
 }
 function Get-BootstrapNames([string]$Profile) {
+    if($Profile -ceq 'shared-entry'){return $script:SharedEntry}
     if($Profile -ceq 'base'){return $script:Base}
     if($Profile -ceq 'open-cafe'){return @($script:Base+$script:Bridge)}
     throw 'Unknown bootstrap profile.'
@@ -202,25 +204,42 @@ function Publish-BootstrapDirectory([string]$Destination,$Bundle,[byte[]]$Public
 function New-CafeManagedBootstrapBundle {
     [CmdletBinding()]
     param([Parameter(Mandatory)][string]$SourceDirectory,[Parameter(Mandatory)][string]$OutputDirectory,
-          [Parameter(Mandatory)][string]$SigningKeyPath,[Parameter(Mandatory)][string]$PublicKeyPath)
+          [Parameter(Mandatory)][string]$SigningKeyPath,[Parameter(Mandatory)][string]$PublicKeyPath,[switch]$SharedEntry)
     $source=Resolve-Artifact $SourceDirectory $true
     $managed=Resolve-Artifact (Join-Path $source 'home-remote\managed') $true
     $output=Resolve-Artifact $OutputDirectory $true $true
     if(Test-ArtifactExists $output){throw 'Choose a new bootstrap output directory.'}
     $null=Resolve-Artifact ([IO.Path]::GetDirectoryName($output)) $true
-    $bridge=@($script:Bridge | Where-Object {Test-ArtifactExists (Join-Path $managed $_)})
-    if($bridge.Count -ne 0 -and $bridge.Count -ne $script:Bridge.Count){throw 'Open Cafe leaves must be included together.'}
-    $profile=if($bridge.Count -gt 0){'open-cafe'}else{'base'}
+    if($SharedEntry){$profile='shared-entry'}
+    else{
+        $bridge=@($script:Bridge | Where-Object {Test-ArtifactExists (Join-Path $managed $_)})
+        if($bridge.Count -ne 0 -and $bridge.Count -ne $script:Bridge.Count){throw 'Open Cafe leaves must be included together.'}
+        $profile=if($bridge.Count -gt 0){'open-cafe'}else{'base'}
+    }
     $payload=@{}
     $hashes=@{}
     $files=@(foreach($name in (Get-BootstrapNames $profile)){
-        $bytes=ConvertTo-Canonical (Read-Artifact (Join-Path $managed $name) 256KB)
+        $sourceFile=if($SharedEntry -and $name -ceq 'Resolve-CafeSharedEntry.ps1'){
+            Join-Path $source 'launcher\managed\Resolve-CafeSharedEntry.ps1'
+        }else{Join-Path $managed $name}
+        $bytes=ConvertTo-Canonical (Read-Artifact $sourceFile 256KB)
         $hash=Get-ArtifactHash $bytes
         $payload.Add($name,$bytes)
         $hashes.Add($name,$hash)
         [ordered]@{name=$name;sha256=$hash;bytes=$bytes.Length}
     })
-    Assert-SourcePins (Read-Artifact (Join-Path $source 'cafe.bat') 4MB) (Read-Artifact (Join-Path $source 'home-remote\HomeRemote.ps1') 2MB) $hashes $profile
+    $launcher=Read-Artifact (Join-Path $source 'cafe.bat') 4MB
+    if($SharedEntry){
+        $batText=$script:Utf8.GetString((ConvertTo-Canonical $launcher))
+        $resolver=$script:Utf8.GetString($payload['Resolve-CafeSharedEntry.ps1'])
+        $callerPin=[regex]::Matches($batText,"\x24pin='([a-f0-9]{64})'; \x24bootstrap=")
+        $corePin=[regex]::Matches($resolver,"(?m)^    \x24corePin='([a-f0-9]{64})'$")
+        if($callerPin.Count -ne 1 -or $corePin.Count -ne 1 -or
+           $callerPin[0].Groups[1].Value -cne $hashes['Resolve-CafeSharedEntry.ps1'] -or
+           $corePin[0].Groups[1].Value -cne $hashes['CafeManagedCore.psm1']){
+            throw 'Shared bootstrap pins are missing or do not match the reviewed Cafe entry.'
+        }
+    }else{Assert-SourcePins $launcher (Read-Artifact (Join-Path $source 'home-remote\HomeRemote.ps1') 2MB) $hashes $profile}
     $public=Read-Artifact $PublicKeyPath 8192
     $pin=Get-ArtifactHash $public
     $private=Read-Artifact $SigningKeyPath 8192
@@ -251,6 +270,7 @@ function Install-CafeBootstrapAtRoot([string]$Root,[string]$BundleDirectory,[str
     $Root=Resolve-Artifact $Root $true
     $key=Read-Artifact (Join-Path $Root 'publisher-key.xml') 8192
     $bundle=Read-BootstrapBundle $BundleDirectory $key $PublisherKeySha256
+    if($bundle.Metadata.profile -ceq 'shared-entry'){throw 'Use the separate shared generation provisioner.'}
     $destination=Resolve-Artifact (Join-Path $Root 'bootstrap') $true $true
     if(Test-ArtifactExists $destination){
         $installed=Read-BootstrapBundle $destination $key $PublisherKeySha256
@@ -273,4 +293,51 @@ function Install-CafeManagedBootstrap {
         Install-CafeBootstrapAtRoot $root $BundleDirectory $PublisherKeySha256
     }
 }
-Export-ModuleMember -Function New-CafeManagedBootstrapBundle,Test-CafeManagedBootstrapBundle,Install-CafeManagedBootstrap
+function Install-CafeSharedEntryAtRoot([string]$Root,[string]$BundleDirectory,[string]$PublisherKeySha256) {
+    # Only a signed, two-file generation can write here. This is not enrollment,
+    # does not create the trust key or marker, and never changes current.json.
+    $Root=Resolve-Artifact $Root $true
+    $key=Read-Artifact (Join-Path $Root 'publisher-key.xml') 8192
+    $bundle=Read-BootstrapBundle $BundleDirectory $key $PublisherKeySha256
+    if($bundle.Metadata.profile -cne 'shared-entry'){throw 'Expected a signed shared entry bundle.'}
+    $payload=$bundle.Payload
+    $coreHash=Get-ArtifactHash $payload['CafeManagedCore.psm1']
+    $resolverHash=Get-ArtifactHash $payload['Resolve-CafeSharedEntry.ps1']
+    $resolver=$script:Utf8.GetString($payload['Resolve-CafeSharedEntry.ps1'])
+    $corePin=[regex]::Matches($resolver,"(?m)^    \x24corePin='([a-f0-9]{64})'$")
+    if($corePin.Count -ne 1 -or $corePin[0].Groups[1].Value -cne $coreHash){throw 'Generation core pin mismatch.'}
+    $directory=Resolve-Artifact (Join-Path $Root 'shared-bootstrap') $true $true
+    [void][IO.Directory]::CreateDirectory($directory)
+    $lock=[IO.FileStream]::new((Resolve-Artifact (Join-Path $directory 'provision.lock') $false $true),'OpenOrCreate','ReadWrite','None')
+    try{
+        $items=[ordered]@{}
+        $items.Add(($coreHash+'.psm1'),$payload['CafeManagedCore.psm1'])
+        $items.Add(($resolverHash+'.ps1'),$payload['Resolve-CafeSharedEntry.ps1'])
+        # Do not modify a generation in place. Move each identical content-addressed
+        # file atomically; publish the resolver only after its dependency exists.
+        foreach($child in $items.Keys){
+            $data=$items[$child]
+            $target=Resolve-Artifact (Join-Path $directory $child) $false $true
+            if(-not (Test-ArtifactExists $target)){
+                $stage=Join-Path $directory ('.stage-'+[guid]::NewGuid().ToString('N'))
+                try{Write-Artifact $stage $data;[IO.File]::Move($stage,$target)}
+                finally{[IO.File]::Delete($stage)}
+            }
+            if((Get-ArtifactHash (Read-Artifact $target 256KB)) -cne (Get-ArtifactHash $data)){throw 'Existing generation bytes do not match; repair locally.'}
+        }
+        return [pscustomobject]@{Status='GenerationReady';ResolverSha256=$resolverHash;CoreSha256=$coreHash}
+    }finally{$lock.Dispose()}
+}
+function Install-CafeSharedEntryGeneration {
+    [CmdletBinding(SupportsShouldProcess,ConfirmImpact='High')]
+    param([Parameter(Mandatory)][string]$BundleDirectory,
+          [Parameter(Mandatory)][ValidatePattern('\A[a-f0-9]{64}\z')][string]$PublisherKeySha256)
+    if($env:CAFE_LAUNCHER_TEST_MODE -ceq '1'){throw 'Test mode cannot provision a generation.'}
+    $local=[Environment]::GetFolderPath([Environment+SpecialFolder]::LocalApplicationData)
+    if(-not $local){throw 'Local application data is unavailable.'}
+    $root=Join-Path $local 'CafeLauncher\Managed'
+    if($PSCmdlet.ShouldProcess('Fixed per-user Cafe store','Install verified launcher generation without replacing prior generations')){
+        Install-CafeSharedEntryAtRoot $root $BundleDirectory $PublisherKeySha256
+    }
+}
+Export-ModuleMember -Function New-CafeManagedBootstrapBundle,Test-CafeManagedBootstrapBundle,Install-CafeManagedBootstrap,Install-CafeSharedEntryGeneration

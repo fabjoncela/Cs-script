@@ -9,7 +9,7 @@ $name='CafeSharedEntry-Fixture-'+[guid]::NewGuid().ToString('N')
 $root=Join-Path $temp $name
 $local=Join-Path $root 'profile'
 $store=Join-Path $local 'CafeLauncher\Managed'
-$bootstrap=Join-Path $store 'bootstrap\shared'
+$bootstrap=Join-Path $store 'shared-bootstrap'
 $trigger=Join-Path $root 'entry-result.txt'
 $policy=Join-Path $store 'shared-launch.json'
 $null=[IO.Directory]::CreateDirectory($bootstrap)
@@ -99,9 +99,23 @@ try{
         [IO.File]::WriteAllText($privateKey,$signer.ToXmlString($true),$utf8)
     }finally{$signer.Dispose()}
     $key=(Get-FileHash -Algorithm SHA256 -LiteralPath $keyPath).Hash.ToLowerInvariant()
+    $bootstrapModule=Import-Module (Join-Path $repo 'home-remote/managed/CafeManagedBootstrapProvision.psm1') -DisableNameChecking -Force -PassThru
+    $signedGeneration=Join-Path $root 'shared-generation'
+    $generation=& $bootstrapModule {param($r,$out,$priv,$pub)
+        New-CafeManagedBootstrapBundle -SharedEntry -SourceDirectory $r -OutputDirectory $out -SigningKeyPath $priv -PublicKeyPath $pub
+    } $repo $signedGeneration $privateKey $keyPath
+    Assert ($generation.profile -ceq 'shared-entry' -and $generation.files.Count -eq 2) 'Shared installer signed more than the two exact bootstrap files.'
+    $installed=& $bootstrapModule {param($loc,$bundle,$finger) Install-CafeSharedEntryAtRoot $loc $bundle $finger} $store $signedGeneration $key
+    Assert ($installed.Status -ceq 'GenerationReady' -and $installed.ResolverSha256 -ceq $gen1 -and $installed.CoreSha256 -ceq $core1) 'Signed installer did not verify the generation and existing publisher.'
+    Assert (-not (Test-Path -LiteralPath (Join-Path $store 'current.json'))) 'Generation provisioning must not activate a package.'
+    $resolverAsset=Join-Path $signedGeneration 'Resolve-CafeSharedEntry.ps1'
+    [IO.File]::AppendAllText($resolverAsset,'# changed between build and install')
+    $rejected=$false
+    try{$null=& $bootstrapModule {param($loc,$bundle,$finger) Install-CafeSharedEntryAtRoot $loc $bundle $finger} $store $signedGeneration $key}catch{$rejected=$true}
+    Assert $rejected 'Unsigned changes to a generation passed provisioning.'
     [IO.File]::WriteAllText($policy,('{"schema":1,"distribution":"InternetCafe","publisherKeySha256":"'+$key+'"}'),$utf8)
     $producer=Join-Path $repo 'home-remote/managed/Release-Package.ps1'
-    Import-Module (Join-Path $bootstrap 'CafeManagedCore.psm1') -DisableNameChecking -Force
+    Import-Module $coreSource -DisableNameChecking -Force
     $sourceDir=Join-Path $root 'source'
     $null=[IO.Directory]::CreateDirectory($sourceDir)
     $sourceBat=Join-Path $sourceDir 'cafe.bat'

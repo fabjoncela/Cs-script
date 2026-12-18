@@ -39,13 +39,14 @@ try{
     $settings=Join-Path $local 'CafeLauncher\DeviceSettings.json'
     $pairing=Join-Path $local 'CafeLauncher\HomeRemote\Device.json'
     $unpair=Join-Path $local 'CafeLauncher\HomeRemote\UnpairPending'
+    $validatePath=${function:Assert-InstalledBootstrapPath}
     $result=Invoke-CafeManagedDesktopLaunch -Root $root -IsEligible ({
         try{
             $process=[Diagnostics.Process]::GetCurrentProcess()
             try{if(-not [Environment]::UserInteractive -or $process.SessionId -eq 0){return $false}}
             finally{$process.Dispose()}
-            Assert-InstalledBootstrapPath $settings $false
-            Assert-InstalledBootstrapPath $pairing $false
+            & $validatePath $settings $false
+            & $validatePath $pairing $false
             if((Get-Item -LiteralPath $settings).Length -gt 1MB -or (Test-Path -LiteralPath $unpair)){return $false}
             $mode=Get-Content -LiteralPath $settings -Raw | ConvertFrom-Json
             return ($mode.Environment -is [string] -and $mode.Environment -ceq 'HomePC')
