@@ -3666,10 +3666,23 @@ function Assert-ConfigUrl {
     }
 }
 
+function Get-CafeCfgFileSha256 {
+    param([Parameter(Mandatory=$true)][string]$Path)
+    # Hidden Windows PowerShell workers do not always have Get-FileHash
+    # available. Use the same SHA-256 directly without module auto-loading.
+    $file=$ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($Path)
+    $stream=[IO.File]::OpenRead($file)
+    try{
+        $sha=[Security.Cryptography.SHA256]::Create()
+        try{return ([BitConverter]::ToString($sha.ComputeHash($stream))).Replace('-','')}
+        finally{$sha.Dispose()}
+    }finally{$stream.Dispose()}
+}
+
 function Confirm-LocalProfileCfgFallback {
     param([Parameter(Mandatory=$true)][string]$CfgName,[Parameter(Mandatory=$true)][string]$Path,
         [string]$Reason='Backend and GitHub mirror are unavailable.',[int]$Revision=0)
-    $hash=(Get-FileHash -LiteralPath $Path -Algorithm SHA256 -ErrorAction Stop).Hash.ToLowerInvariant()
+    $hash=(Get-CafeCfgFileSha256 -Path $Path).ToLowerInvariant()
     $revisionText=if($Revision -gt 0){[string]$Revision}else{'unknown'}
     $message=($Reason+"`r`n`r`nUse this local CFG for this action? It may be older than the cloud copy.`r`n`r`n"+
         'File: '+$Path+"`r`nLast verified revision: "+$revisionText+"`r`nSHA-256: "+$hash+"`r`n`r`n"+
@@ -3858,9 +3871,9 @@ function Install-ProfileCfg {
         Write-Log "$CfgName sensitivity verified: $cfgSensitivity."
 
         $dest = Join-Path $cfgDirectory $CfgName
-        $expected = (Get-FileHash -LiteralPath $sourcePath -Algorithm SHA256 -ErrorAction Stop).Hash
+        $expected = (Get-CafeCfgFileSha256 -Path $sourcePath)
         $previousHash = if (Test-Path -LiteralPath $dest -PathType Leaf) {
-            (Get-FileHash -LiteralPath $dest -Algorithm SHA256 -ErrorAction Stop).Hash
+            (Get-CafeCfgFileSha256 -Path $dest)
         } else { $null }
         if ($previousHash -eq $expected) {
             Write-Log "$CfgName already matches the latest source (no replacement/backup needed)."
@@ -3875,7 +3888,7 @@ function Install-ProfileCfg {
             }
             Copy-Item -LiteralPath $staged -Destination $dest -Force -ErrorAction Stop
         }
-        $actual = (Get-FileHash -LiteralPath $dest -Algorithm SHA256 -ErrorAction Stop).Hash
+        $actual = (Get-CafeCfgFileSha256 -Path $dest)
         if ($expected -ne $actual) { throw 'SHA-256 verification failed: installed file does not match the source.' }
 
         if ($cloudDownloaded -and $downloaded -and (Test-Path -LiteralPath $downloaded -PathType Leaf)) {
@@ -12466,18 +12479,18 @@ function Install-CS2ProfileBaselineCfg {
         $staged=Join-Path $cfgDirectory ($cfgName+'.cafe-'+[Guid]::NewGuid().ToString('N')+'.tmp')
         $encoding=New-Object System.Text.UTF8Encoding($false)
         [IO.File]::WriteAllBytes($staged,$encoding.GetBytes((Get-CS2ProfileBaselineCfgText)))
-        $expected=(Get-FileHash -LiteralPath $staged -Algorithm SHA256 -ErrorAction Stop).Hash
-        $previousHash=if(Test-Path -LiteralPath $destination -PathType Leaf){(Get-FileHash -LiteralPath $destination -Algorithm SHA256 -ErrorAction Stop).Hash}else{$null}
+        $expected=(Get-CafeCfgFileSha256 -Path $staged)
+        $previousHash=if(Test-Path -LiteralPath $destination -PathType Leaf){(Get-CafeCfgFileSha256 -Path $destination)}else{$null}
         if($previousHash -eq $expected){Write-Log "$cfgName already matches the captured reset baseline.";return $true}
         if($previousHash){
             $stamp=Get-Date -Format 'yyyyMMdd-HHmmss-fff'
             $backup=Join-Path $cfgDirectory ($cfgName+'.backup-'+$stamp)
             Copy-Item -LiteralPath $destination -Destination $backup -ErrorAction Stop
-            if((Get-FileHash -LiteralPath $backup -Algorithm SHA256 -ErrorAction Stop).Hash -ne $previousHash){throw 'Baseline CFG backup verification failed.'}
+            if((Get-CafeCfgFileSha256 -Path $backup) -ne $previousHash){throw 'Baseline CFG backup verification failed.'}
             Write-Log "Backed up previous $cfgName to $backup"
         }
         Copy-Item -LiteralPath $staged -Destination $destination -Force -ErrorAction Stop
-        if((Get-FileHash -LiteralPath $destination -Algorithm SHA256 -ErrorAction Stop).Hash -ne $expected){throw 'Baseline CFG SHA-256 verification failed.'}
+        if((Get-CafeCfgFileSha256 -Path $destination) -ne $expected){throw 'Baseline CFG SHA-256 verification failed.'}
         Write-Log "CS2 profile baseline installed and verified: $destination"
         return $true
     }catch{Write-Log ('CS2 profile baseline install failed: '+$_.Exception.Message) 'ERROR';return $false}

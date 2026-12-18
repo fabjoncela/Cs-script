@@ -701,7 +701,7 @@ if($cfgSourceFunction.Count -ne 1 -or
    $cfgSourceFunction[0].Extent.Text -notmatch 'Confirm-LocalProfileCfgFallback' -or
    $cfgSourceFunction[0].Extent.Text -notmatch '\$CloudSnapshot' -or
    $cfgFallbackFunction.Count -ne 1 -or
-   $cfgFallbackFunction[0].Extent.Text -notmatch 'Get-FileHash' -or
+   $cfgFallbackFunction[0].Extent.Text -notmatch 'Get-CafeCfgFileSha256' -or
    $cfgFallbackFunction[0].Extent.Text -notmatch 'Button2'){
     throw 'Apply CFG source must reuse its verified snapshot or require default-cancel confirmation with local path/hash.'
 }
