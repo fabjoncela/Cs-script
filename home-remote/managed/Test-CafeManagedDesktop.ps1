@@ -24,22 +24,26 @@ function Stage-Fixture([string]$Source,[string]$Name) {
     $null=& $producer -SourceDirectory $Source -OutputDirectory $out -SigningKeyPath $private -PublicKeyPath $public
     return (Stage-CafeManagedRelease -Root $root -ManifestPath (Join-Path $out 'cafe-home-runtime.manifest.json') -SignaturePath (Join-Path $out 'cafe-home-runtime.manifest.sig') -PackagePath (Join-Path $out 'cafe-home-runtime.zip'))
 }
+# These callbacks execute outside this script's command lookup scope when
+# a workflow calls the test with &. Capture the commands, not their names.
+$enterActivity=Get-Command Enter-CafeManagedActivityFence -CommandType Function -ErrorAction Stop
+$testDesktopIdle=Get-Command Test-CafeManagedDesktopSessionIdle -CommandType Function -ErrorAction Stop
 $start={
     param($selected)
-    $existing=Enter-CafeManagedActivityFence -Root $root
-    Assert-True ($null -eq $existing) 'Desktop must hold activity fence at process handoff.'
-    Assert-True (-not (Test-CafeManagedDesktopSessionIdle -Root $root)) 'Desktop holds the long-lived session lease.'
+    $existing=& $enterActivity -Root $root
+    if($null -ne $existing){$existing.Dispose();throw 'Desktop must hold activity fence at process handoff.'}
+    if(& $testDesktopIdle -Root $root){throw 'Desktop must hold the long-lived session lease.'}
     $launches.Starts++
     $launches.Path=$selected.LauncherPath
     return [IO.MemoryStream]::new()
 }.GetNewClosure()
 $wait={
     param($fake)
-    Assert-True ($fake -is [IO.MemoryStream]) 'Only fake processes are allowed.'
-    $existing=Enter-CafeManagedActivityFence -Root $root
-    Assert-True ($null -ne $existing) 'Desktop session must not block ready jobs merely because the window is open.'
+    if($fake -isnot [IO.MemoryStream]){throw 'Only fake processes are allowed.'}
+    $existing=& $enterActivity -Root $root
+    if($null -eq $existing){throw 'Desktop session must not block ready jobs merely because the window is open.'}
     $existing.Dispose()
-    Assert-True (-not (Test-CafeManagedDesktopSessionIdle -Root $root)) 'Supervisor still sees the desktop session as busy.'
+    if(& $testDesktopIdle -Root $root){throw 'Supervisor must see the desktop session as busy.'}
     $launches.Waits++
     return $true
 }.GetNewClosure()
@@ -102,7 +106,8 @@ try{
     $fake=[IO.FileStream]::new((Join-Path $root 'desktop-session.lock'),[IO.FileMode]::OpenOrCreate,[IO.FileAccess]::ReadWrite,[IO.FileShare]::None)
     try{Assert-True ((Invoke-CafeManagedDesktopLaunch @invoke).Status -ceq 'DesktopBusy') 'Duplicate desktops are blocked independently.'}
     finally{$fake.Dispose()}
-    Assert-True ((Invoke-CafeManagedDesktopLaunch @invoke).Status -ceq 'Closed') 'Compatible confirmed fixture can hand off the verified path.'
+    $result=Invoke-CafeManagedDesktopLaunch @invoke
+    Assert-True ($result.Status -ceq 'Closed') ('Compatible confirmed fixture can hand off the verified path: '+$result.Status)
     Assert-True ($launches.Starts -eq 1 -and $launches.Waits -eq 1 -and $launches.Path -ceq $paired.LauncherPath) 'Desktop and paired worker use the same exact file.'
     Assert-True (Test-CafeManagedDesktopSessionIdle -Root $root) 'Desktop releases session lease after closed process.'
     $saved=$env:CAFE_HOME_PLAY_V2_ACTION
