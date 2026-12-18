@@ -1,0 +1,26 @@
+# Managed Cafe Settings setup preflight
+
+This is a local validation and route-transaction helper, not an installed Settings action. It does not call COM, Task Scheduler, the dashboard, GitHub, or the launcher. No real Desktop or sign-in entry is written by this module. Its tests use disposable signed fixtures, a filesystem journal under a temporary root, and in-memory stand-ins for the two Windows routes.
+
+## Preflight
+
+`Test-CafeManagedSetupReadiness` accepts the known paired production launcher, the identical current launcher source, the local release directory, the independently supplied public-only publisher XML plus its SHA-256 fingerprint, an `IsEligible` callback, and `-ExplicitConsent`. The actual Settings host must check Home Mode, current owner/session, trusted caller and stable sign-in ownership before returning true. A test build, unpaired portable copy, or Internet Cafe mode must not enter setup.
+
+The preflight reuses migration/core to validate the publisher, signed exact pair, BAT/add-on pin and the non-downgrade rule in a disposable store. No activity lease can be obtained and preflight cannot create a candidate, launch a process or publish routes. The compatible signed pair declares both `# CAFE_MANAGED_LAUNCH_V1` and `# CAFE_MANAGED_AGENT_V1` in the first 32 lines. `ReadyToPrepare` is not installed or migration-ready by itself. The real migration must verify these inputs again under the trusted bootstrap, not trust an old preflight result.
+
+## Route transaction
+
+The trusted local migration host may use `Publish-CafeManagedSetupRoutes` as its `PrepareRoutes` callback, passing the candidate selected by core, explicit consent, and its actual pre-held `activity.lock` lease. Only the exact unconfirmed verified managed candidate qualifies. The advisory preflight does not authorize the mutation. The host must already have checked fresh candidate health with the migration coordinator.
+
+The route adapter is instantiated locally, never from a release, remote job, or browser. It handles two fixed identifiers only: `Desktop` (one recognized Cafe shortcut) and `SignIn` (the existing user's recognized Cafe task action). `ReadRoute(name)` returns a canonical Base64 byte snapshot or null for no entry; `PlanRoute(name,before)` returns the exact desired local transition-route bytes; `CompareAndSetRoute(name,expected,replacement)` compares and updates only that owned route and returns Boolean success. The existing task's user, trigger, run level, enabled/disabled status, settings and other actions must not be changed. An absent sign-in entry stays absent. The production writer must validate its resource identity and each allowable payload, even during recovery; the module does not deserialize generic commands into Windows.
+
+`setup-routes.json` records the exact before/after snapshots before either write. Keep the journal in the private per-user managed store; snapshots may contain local paths and should contain no token, secret, or password. A failed write restores only values still matching this transaction, in reverse order, by compare-and-set. If another program/user changed a route, do not overwrite it: keep the journal and return `RecoveryRequired`. Reopening with `Repair-CafeManagedSetupRoutes` and the same activity fence can recover from interruptions. Before the marker it restores old values; after a valid marker it only retires the journal if the prepared values still match. Never overwrite an unknown task/shortcut or recreate a missing pairing.
+
+## Blockers before attaching a real Settings control
+
+1. Install the bootstrap through an independently authenticated distribution that pins the expected modules and publisher fingerprint in the local Windows setup. The release ZIP contains only BAT/add-on and must not supply or replace its own bootstrap/trust anchor.
+2. Supply a trusted current-user Windows writer that can snapshot/compare/restore the exact owned `.lnk` and Task Scheduler action under the shared gate, leaving sign-in preferences untouched. Validate ownership before rewriting; unrelated routes aren't covered by this consent.
+3. Implement and test the **transitional** bootstrap route. A route prepared before `migration.json` must still use the recognized legacy installation; after commit both routes use the confirmed managed pair. `Start-CafeManagedDesktop.ps1` is managed-only and cannot serve as the precommit transition shim as-is. The candidate agent launch must use the fixed managed root, independently pinned Core/Migration modules, a fresh `runtime/agent-launch.json`, and exact signed version/hash/nonce/process health. No bootstrapping or agent process registration is provided here.
+4. Exercise real paired-PC migrations, without changing the original pairing or opted-in actions. Test every crash window, task/shortcut ownership conflict, Windows sign-in, active jobs and CS2, and old-path recovery on a failed migration before enabling scheduling or publishing a baseline.
+
+Run `powershell.exe -NoProfile -File ./home-remote/managed/Test-CafeManagedSetup.ps1`. Tests simulate fail-before-write, fail-after-write, interrupted setup, preexisting absent startup, drift, success, and review-only validation. Fixture keys are disposable; no owner's key or actual Windows route is used.
