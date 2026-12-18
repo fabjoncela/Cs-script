@@ -20,8 +20,8 @@ using Microsoft.Win32;
 [assembly: AssemblyDescription("Per-user Windows companion for CafeLauncher web actions.")]
 [assembly: AssemblyCompany("CafeLauncher")]
 [assembly: AssemblyProduct("CafeLauncher Web Runner")]
-[assembly: AssemblyVersion("0.7.14.0")]
-[assembly: AssemblyFileVersion("0.7.14.0")]
+[assembly: AssemblyVersion("0.7.15.0")]
+[assembly: AssemblyFileVersion("0.7.15.0")]
 
 internal static class CafeLauncherWebRunner
 {
