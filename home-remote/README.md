@@ -12,13 +12,24 @@ The desktop setup lives in `cafe.bat` under **Settings → Home PC → Home PC R
 4. Confirm **Cafe ready** from the phone and test the chosen buttons. Results distinguish launch requested, app not found, and Steam detected; they never include local paths or credentials. Then power off Windows with **full shutdown**, keep AC and wired Ethernet connected, and test **Power on** from an iPhone on cellular. If no check-in appears, first verify local S5 wake and the PC's network/firmware before changing the dashboard. Sleep does not count. A powered-on PC with no signed-in Windows agent will still be shown as awaiting check-in; the dashboard has no pre-login heartbeat. Use a separate supported sign-in method. A physical fallback power controller is not implemented in the pilot.
 5. To stop, unpair from the dashboard or choose **Unpair PC** in Cafe to stop the agent without uninstalling it. To uninstall, use **Remove add-on** in Cafe. If network revocation failed on Windows, the local agent still stops; use **Unpair PC** on the dashboard to revoke the device and stop offering Power On. Revocation cancels queued work but cannot undo a launch already in progress.
 
+## Optional Play and FACEIT controls (review build)
+
+The existing dashboard controls and pairing keep working while this feature is off. After a compatible ProDesk dashboard is deployed, first update the launcher at the Windows path already saved in the pairing. Quit the old tray agent without unpairing. Open **Home PC Remote Control** with the updated launcher, accept the pinned add-on update if prompted, and click **Start agent**. Do not install the review build over a paired production copy just to preview the dashboard.
+
+On Windows, check only the new actions you want and click **Save allowed actions**. Saving keeps the original device token, dashboard address and launcher path. The new actions start unchecked; the existing selections remain as they were. Older dashboards fall back to basic controls while a compatible dashboard is unavailable. Both the launcher and agent have to support the new private actions before the dashboard can offer them.
+
+- **Apply Profile**, **Apply Graphics** and **Play + Exec** use a pinned published profile revision. Pending local edits are not reset. Play + Exec also needs a signed-in Steam session.
+- **FACEIT login (logFc)** and **Set up Repeek** use the existing local Home PC settings, verified helpers and consent. Complete any Chrome or FACEIT challenge/installation prompt on the PC. Neither the dashboard nor the phone receives credentials, prompts, local paths, or screenshots.
+- The new controls require the unlocked interactive desktop. They do not start while CS2 is already active. If a PC state change or timeout leaves the result uncertain, the dashboard shows **Interrupted**; inspect the PC before trying again. A job may take up to 120 seconds, or 180 seconds for logFc. There is no remote cancellation or automatic retry. **Do All** stays off.
+- Test one action at a time, including denied permission, locked Windows, running CS2, pending local edits, a required local browser prompt, and a rollback to the old dashboard. Pause, Quit, Power On and basic actions should still work. Run the mock fixtures first; use a test or paired PC you explicitly intend to change for acceptance.
+
 ## Development checks
 
 ```sh
 pwsh -NoProfile -File home-remote/Test-HomeRemote.ps1
 ```
 
-The Windows tests simulate action logging and worker dispatch without pairing, launching apps, or waking a physical machine. The dashboard and its tests live in the backend repository. The pilot leaves the existing FACEIT code, stored credentials, and cafe web runner unchanged. Moving the older FACEIT-only payload out of the base launcher is separate from the tested new-agent packaging.
+The Windows tests simulate action logging and worker dispatch without pairing, launching apps, or waking a physical machine. The dashboard and its tests live in the backend repository. The private pilot reuses the existing local FACEIT handlers without changing stored credentials or requiring the cafe web runner. Moving the older FACEIT-only payload out of the base launcher is separate from the tested new-agent packaging.
 
 ### Action logs and responsiveness
 

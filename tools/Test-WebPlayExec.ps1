@@ -25,6 +25,7 @@ foreach($name in @('Test-CafeWebPinnedActionTarget','Install-CafePlayExecCfg','S
 }
 
 function Reset-WebPlayTestState {
+    $script:CafeHomePlayV2=$false
     $script:CafeWebProgressSequence=0
     $script:CafeWebProgressTimers=@{}
     $script:CafeWebCurrentProgressStage=$null
@@ -160,6 +161,21 @@ function Assert-WebPlayResult {
     if($Result.state -cne $State){throw "Expected web Play + Exec state $State; received $($Result.state)."}
     if([bool]$Result.result.data.executionOutcomeKnown -ne $Known){throw 'Web Play + Exec outcome certainty did not match the expected state.'}
 }
+
+function Confirm-CafeHomePlayLocalGate {
+    param([switch]$ChangesMayExist)
+    $script:HomePlayGateChecks+=@([bool]$ChangesMayExist)
+}
+Reset-WebPlayTestState
+$script:CafeHomePlayV2=$true
+$script:HomePlayGateChecks=@()
+$env:CAFE_HOME_PLAY_V2_REVISION='8'
+$homeResult=Invoke-CafeWebPlayExec -ProfileName 'FabMode'
+Assert-WebPlayResult $homeResult 'COMPLETED' $true
+if($script:TestHistoryRevision -ne 8 -or ($script:HomePlayGateChecks -join ',') -cne 'False,True,True'){
+    throw 'Private Play + Exec did not use its pinned revision and check desktop safety before CFG work and Steam launch.'
+}
+$env:CAFE_HOME_PLAY_V2_REVISION=$null
 
 Reset-WebPlayTestState
 $success=Invoke-CafeWebPlayExec -ProfileName 'FabMode'

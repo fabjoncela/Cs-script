@@ -49,6 +49,7 @@ $null=New-Item -ItemType Directory -Path (Join-Path $script:TargetRoot 'game\csg
 [IO.File]::WriteAllText((Join-Path $script:TargetRoot 'steam.exe'),'test fixture')
 
 function Reset-ProfileActionTest {
+    $script:CafeHomePlayV2=$false
     $script:GamingProfiles=[ordered]@{FabMode=@{};ArliMode=@{}}
     $script:PendingSync=@{FabMode=$false};$script:PendingTarget=@{FabMode='Backend'}
     $script:PendingSync['ArliMode']=$false;$script:PendingTarget['ArliMode']='Backend'
@@ -117,6 +118,24 @@ Request-LogitechLiveDPI -DPI 800 -WebAction
 if($script:LogihubEnsureCalls -ne 1 -or $script:LiveDpiCalls -ne 1 -or -not $script:WebLiveDpiSwitch){
     throw 'The web Logitech path did not synchronously ensure the pinned helper and invoke live DPI with web-mode verification.'
 }
+
+function Confirm-CafeHomePlayLocalGate { $script:HomePlayGateChecks++ }
+Reset-ProfileActionTest
+$script:CafeHomePlayV2=$true
+$script:HomePlayGateChecks=0
+$env:CAFE_HOME_PLAY_V2_REVISION='8'
+$env:CAFE_WEB_RUNNER_UPDATED='1' # Even a stale marker cannot reset drafts in private mode.
+$script:PendingSync['FabMode']=$true
+$privateResult=Invoke-CafeWebApplyProfile -ProfileName FabMode
+if($privateResult.state -cne 'SKIPPED' -or $script:SnapshotCalls -ne 0 -or $script:QueueClearCalls -ne 0){
+    throw 'Private Apply Profile let public runner state discard pending edits.'
+}
+$script:PendingSync['FabMode']=$false
+$privateResult=Invoke-CafeWebApplyGraphics -ProfileName FabMode
+if($privateResult.state -cne 'COMPLETED' -or $script:GraphicsPresetRevision -ne 8 -or $script:HomePlayGateChecks -ne 1){
+    throw 'Private Apply Graphics used the wrong revision or failed to recheck desktop safety.'
+}
+$env:CAFE_HOME_PLAY_V2_REVISION=$null
 
 Reset-ProfileActionTest
 $result=Invoke-CafeWebApplyProfile -ProfileName FabMode

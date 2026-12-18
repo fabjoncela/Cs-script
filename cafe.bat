@@ -13,6 +13,7 @@ exit /b
 # POWERSHELL_GUI
 # CAFE_RELEASE=2026.12.18.2
 # CAFE_HOME_REMOTE_V1
+# CAFE_HOME_REMOTE_PLAY_V2
 
 Add-Type -AssemblyName System.Windows.Forms
 Add-Type -AssemblyName System.Drawing
@@ -366,7 +367,7 @@ try {
     # Keep recent entries from the previous launch so failed automatic restarts
     # remain visible after the user opens CafeLauncher manually.
     $previousLog=@()
-    if(-not $env:CAFE_HOME_ACTION){
+    if(-not $env:CAFE_HOME_ACTION -and -not $env:CAFE_HOME_PLAY_V2_ACTION){
         if(Test-Path -LiteralPath $script:LogPath -PathType Leaf){$previousLog=@(Get-Content -LiteralPath $script:LogPath -Tail 2000 -ErrorAction Stop)}
         Set-Content -LiteralPath $script:LogPath -Value $previousLog -Encoding UTF8
     }
@@ -4073,7 +4074,7 @@ function Get-PCDiagnostics {
 
 # Local Home Remote worker; separate from the existing cafe web protocol.
 if($env:CAFE_HOME_ACTION){
-    if($env:CAFE_WEB_ACTION){exit 24}
+    if($env:CAFE_WEB_ACTION -or $env:CAFE_HOME_PLAY_V2_ACTION){exit 24}
     try{
         $deviceFile=Join-Path $env:LOCALAPPDATA 'CafeLauncher\DeviceSettings.json'
         $remoteFile=Join-Path $env:LOCALAPPDATA 'CafeLauncher\HomeRemote\Device.json'
@@ -4104,6 +4105,85 @@ if($env:CAFE_HOME_ACTION){
             default {exit 24}
         }
     }catch{exit 24}
+}
+
+function Test-CafeHomeUnlockedDesktop {
+    # WTS active alone includes locked sessions; require the current Default input desktop too.
+    if(-not [Environment]::UserInteractive){return $false}
+    try{
+        $proc=[Diagnostics.Process]::GetCurrentProcess()
+        try{$session=$proc.SessionId}finally{$proc.Dispose()}
+        if($session -eq 0){return $false}
+        if(-not ('CafeHomeDesktopGate' -as [type])){
+            Add-Type -TypeDefinition @'
+using System;
+using System.Runtime.InteropServices;
+using System.Text;
+public static class CafeHomeDesktopGate {
+    [DllImport("wtsapi32.dll", CharSet=CharSet.Unicode)]
+    private static extern bool WTSQuerySessionInformation(IntPtr server,int session,int info,out IntPtr data,out int size);
+    [DllImport("wtsapi32.dll")] private static extern void WTSFreeMemory(IntPtr data);
+    [DllImport("user32.dll")] private static extern IntPtr OpenInputDesktop(uint flags,bool inherit,uint access);
+    [DllImport("user32.dll")] private static extern bool CloseDesktop(IntPtr desktop);
+    [DllImport("user32.dll", CharSet=CharSet.Unicode)]
+    private static extern bool GetUserObjectInformation(IntPtr obj,int index,StringBuilder text,int length,out int needed);
+    public static bool IsActive(int session) {
+        IntPtr data;
+        int size;
+        if(!WTSQuerySessionInformation(IntPtr.Zero,session,8,out data,out size) || data==IntPtr.Zero) return false;
+        try { if(size<4 || Marshal.ReadInt32(data)!=0) return false; }
+        finally { WTSFreeMemory(data); }
+        IntPtr desktop=OpenInputDesktop(0,false,1);
+        if(desktop==IntPtr.Zero) return false;
+        try {
+            var text=new StringBuilder(128);
+            int needed;
+            return GetUserObjectInformation(desktop,2,text,text.Capacity*2,out needed) &&
+                String.Equals(text.ToString(),"Default",StringComparison.OrdinalIgnoreCase);
+        } finally { CloseDesktop(desktop); }
+    }
+}
+'@ -ErrorAction Stop
+        }
+        return [CafeHomeDesktopGate]::IsActive($session)
+    }catch{return $false}
+}
+
+function Test-CafeHomePlayConfiguration([string]$Action) {
+    try{
+        $deviceFile=Join-Path $env:LOCALAPPDATA 'CafeLauncher\DeviceSettings.json'
+        $remoteFile=Join-Path $env:LOCALAPPDATA 'CafeLauncher\HomeRemote\Device.json'
+        $deviceState=Get-Content -LiteralPath $deviceFile -Raw -ErrorAction Stop | ConvertFrom-Json -ErrorAction Stop
+        if($deviceState.Environment -cne 'HomePC'){return $false}
+        $pairing=Get-Content -LiteralPath $remoteFile -Raw -ErrorAction Stop | ConvertFrom-Json -ErrorAction Stop
+        return ($pairing.launcher -ceq $env:CAFE_SCRIPT -and $Action -cin @($pairing.allowed))
+    }catch{return $false}
+}
+
+function Confirm-CafeHomePlayLocalGate([switch]$ChangesMayExist) {
+    if(-not $script:CafeHomePlayV2){return}
+    if(-not (Test-CafeHomePlayConfiguration $env:CAFE_HOME_PLAY_V2_ACTION) -or -not (Test-CafeHomeUnlockedDesktop)){
+        if($ChangesMayExist){exit 35}
+        exit 34
+    }
+    if(Test-CafeHomeCS2Session){
+        if($ChangesMayExist){exit 35}
+        exit 33
+    }
+}
+
+$script:CafeHomePlayV2=$false
+if($env:CAFE_HOME_PLAY_V2_ACTION){
+    if($env:CAFE_HOME_ACTION -or $env:CAFE_WEB_ACTION -or $env:CAFE_WEB_REQUEST_ID -or
+       $env:CAFE_WEB_RUNNER_UPDATED -or $env:CAFE_WEB_PROFILE_REVISION -or $env:CAFE_WEB_PROGRESS_DIR){exit 36}
+    if($env:CAFE_HOME_PLAY_V2_ACTION -cnotin @('apply-profile','apply-graphics','play-exec','logfc','rdyrepeek') -or
+       $env:CAFE_HOME_PLAY_V2_ID -cnotmatch '^[A-Za-z0-9_-]{43}$'){exit 36}
+    if($env:CAFE_HOME_PLAY_V2_ACTION -ceq 'rdyrepeek'){
+        if($env:CAFE_HOME_PLAY_V2_PROFILE -or $env:CAFE_HOME_PLAY_V2_REVISION){exit 36}
+    }elseif($env:CAFE_HOME_PLAY_V2_PROFILE -cnotmatch '^(FabMode|ArliMode|BrileMode|ArmlMode|OliMode|Provmode)$' -or
+             $env:CAFE_HOME_PLAY_V2_REVISION -cnotmatch '^[1-9][0-9]{0,8}$'){exit 36}
+    $script:CafeHomePlayV2=$true
+    Confirm-CafeHomePlayLocalGate
 }
 
 # The portable web runner sets these values only for a verified, claimed
@@ -8780,10 +8860,12 @@ function Start-FaceitLogfc {
         if($Button){$Button.Text='Opening FACEIT';$Button.Refresh()}
         if($WebAction){Start-CafeWebProgressStage -Name 'FACEIT website' -Detail 'Opening Chrome and checking the selected profile account.'}
         $stage='open_website'
+        if($script:CafeHomePlayV2){Confirm-CafeHomePlayLocalGate}
         Start-Process -FilePath $chrome -ArgumentList ('--new-window '+(Get-FaceitLoginStartUri -Purpose website)) -ErrorAction Stop
         $stage='check_website'
         $check=Get-FaceitWebsiteSessionResult -Runtime $runtime -Helper $helper -Chrome $chrome -Excluded $excluded -Expected $expected -WaitMs 4500
         if($check -eq 20){
+            if($script:CafeHomePlayV2){Confirm-CafeHomePlayLocalGate -ChangesMayExist}
             $credential=Get-FaceitCredentialRecord -ProfileName $ProfileName
             if($credential){
                 if($Button){$Button.Text='Signing in';$Button.Refresh()}
@@ -8813,6 +8895,7 @@ function Start-FaceitLogfc {
             $stage='anticheat'
             if($WebAction){Start-CafeWebProgressStage -Name 'FACEIT Anti-Cheat' -Detail 'Checking the selected profile account and connection.'}
             $result='Could not verify the account and connection in FACEIT Anti-Cheat.'
+            if($script:CafeHomePlayV2){Confirm-CafeHomePlayLocalGate -ChangesMayExist}
             $continued=Start-FaceitAntiCheatForSelectedProfile -ProfileName $ProfileName -FromLogfc -WebAction:$WebAction -LogfcDetail ([ref]$result)
             if($continued){
                 $status='COMPLETED'
@@ -9065,7 +9148,7 @@ function Confirm-CafeBackendRevisionRollback {
         $approvedRevision=[int]$script:BackendRevisionRollbackApprovals[$ProfileName]
     }
     if($approvedRevision -gt 0 -and $revision -ge $approvedRevision){return $true}
-    if($env:CAFE_WEB_ACTION -in @('play-exec','do-all') -and $env:CAFE_WEB_REQUEST_ID -match '^[A-Za-z0-9_-]{43}$'){
+    if($script:CafeHomePlayV2 -or ($env:CAFE_WEB_ACTION -in @('play-exec','do-all') -and $env:CAFE_WEB_REQUEST_ID -match '^[A-Za-z0-9_-]{43}$')){
         Write-Log ($ProfileName+' web action blocked because backend revision rollback requires review in the Windows dashboard.') 'WARN'
         return $false
     }
@@ -12570,7 +12653,7 @@ function Set-CafeWebActionSnapshot {
 
 function Reset-CafeWebPendingEditsAfterRunnerUpdate {
     param([Parameter(Mandatory=$true)][string]$ProfileName,[int]$PinnedRevision=0)
-    if($env:CAFE_WEB_RUNNER_UPDATED -cne '1'){return $null}
+    if($script:CafeHomePlayV2 -or $env:CAFE_WEB_RUNNER_UPDATED -cne '1'){return $null}
     $pendingProfiles=New-Object 'System.Collections.Generic.List[string]'
     foreach($name in @($script:GamingProfiles.Keys)){
         if(Get-CafeWebPendingReason -ProfileName ([string]$name)){$pendingProfiles.Add([string]$name)}
@@ -12615,7 +12698,8 @@ function Invoke-CafeWebApplyProfile {
     try{
         Start-CafeWebProgressStage -Name 'Check profile state and refresh verified snapshot' -Detail 'Checking pending edits and reading the selected profile from the backend.'
         $pinnedRevision=0
-        if(-not [int]::TryParse([string]$env:CAFE_WEB_PROFILE_REVISION,[ref]$pinnedRevision) -or $pinnedRevision -lt 1){throw 'The runner did not provide a valid backend-pinned profile revision.'}
+        $revisionText=if($script:CafeHomePlayV2){$env:CAFE_HOME_PLAY_V2_REVISION}else{$env:CAFE_WEB_PROFILE_REVISION}
+        if(-not [int]::TryParse([string]$revisionText,[ref]$pinnedRevision) -or $pinnedRevision -lt 1){throw 'The runner did not provide a valid backend-pinned profile revision.'}
         $snapshot=Reset-CafeWebPendingEditsAfterRunnerUpdate -ProfileName $ProfileName -PinnedRevision $pinnedRevision
         $pending=Get-CafeWebPendingReason -ProfileName $ProfileName
         if($pending){Complete-CafeWebProgressStage -Name 'Check profile state and refresh verified snapshot' -Status 'SKIPPED' -Detail $pending;return (New-CafeWebProfileActionEnvelope -State 'SKIPPED' -Summary $pending -Steps @([ordered]@{name='Profile state';status='SKIPPED';detail=$pending}))}
@@ -12632,6 +12716,7 @@ function Invoke-CafeWebApplyProfile {
             return (New-CafeWebProfileActionEnvelope -State 'SKIPPED' -Summary $detail -Steps @([ordered]@{name='Steam/CS2 preflight';status='SKIPPED';detail=$detail}))
         }
         Complete-CafeWebProgressStage -Name 'Verify Steam and CS2 target' -Status 'SUCCESS' -Detail 'The Steam installation and unique CS2 config target were verified; Steam sign-in is not required.'
+        if($script:CafeHomePlayV2){Confirm-CafeHomePlayLocalGate}
         Invoke-GamingProfile -ProfileName $ProfileName -WebAction -WebSnapshot $snapshot -WebSteamUserId $steamUser -WebCfgDirectory $cfgPath -WebSteamPath $steamPath
         $items=@($script:StepResults|Where-Object{$_.Run -eq $run})
         $steps=@($items|Select-Object -First 24|ForEach-Object{[ordered]@{name=[string]$_.Step;status=[string]$_.Status;detail=[string]$_.Detail}})
@@ -12707,7 +12792,8 @@ function Invoke-CafeWebApplyGraphics {
     try{
         Start-CafeWebProgressStage -Name 'Check graphics profile state and refresh snapshot' -Detail 'Checking pending edits and reading the selected graphics preset from the backend.'
         $pinnedRevision=0
-        if(-not [int]::TryParse([string]$env:CAFE_WEB_PROFILE_REVISION,[ref]$pinnedRevision) -or $pinnedRevision -lt 1){throw 'The runner did not provide a valid backend-pinned profile revision.'}
+        $revisionText=if($script:CafeHomePlayV2){$env:CAFE_HOME_PLAY_V2_REVISION}else{$env:CAFE_WEB_PROFILE_REVISION}
+        if(-not [int]::TryParse([string]$revisionText,[ref]$pinnedRevision) -or $pinnedRevision -lt 1){throw 'The runner did not provide a valid backend-pinned profile revision.'}
         $snapshot=Reset-CafeWebPendingEditsAfterRunnerUpdate -ProfileName $ProfileName -PinnedRevision $pinnedRevision
         $pending=Get-CafeWebPendingReason -ProfileName $ProfileName
         if($pending){Complete-CafeWebProgressStage -Name 'Check graphics profile state and refresh snapshot' -Status 'SKIPPED' -Detail $pending;return (New-CafeWebProfileActionEnvelope -State 'SKIPPED' -Summary $pending -Steps @([ordered]@{name='Profile state';status='SKIPPED';detail=$pending}))}
@@ -12717,6 +12803,7 @@ function Invoke-CafeWebApplyGraphics {
         $cache=Get-CafeVerifiedGraphicsModulePath
         Complete-CafeWebProgressStage -Name 'Load and verify graphics helper' -Status 'SUCCESS' -Detail 'The graphics helper passed its pinned hash check and loaded.'
         Start-CafeWebProgressStage -Name 'Apply CS2 video and NVIDIA graphics settings' -Detail 'Applying and verifying the selected graphics preset on this PC.'
+        if($script:CafeHomePlayV2){Confirm-CafeHomePlayLocalGate}
         $mayHaveChanged=$true
         $graphics=Invoke-CafeGraphicsPresetCore -ModeName $ProfileName -Preset $snapshot.Graphics -WebAction -ModulePath $cache
         if(-not $graphics -or -not $graphics.state){throw 'Graphics helper did not return a structured result.'}
@@ -12951,7 +13038,8 @@ function Invoke-CafeWebPlayExec {
 
         Start-CafeWebProgressStage -Name 'Check pending profile changes and Steam/CS2 session' -Detail 'Checking local profile edits, Steam login, and a unique CS2 config target.'
         $pinnedRevision=0
-        if(-not [int]::TryParse([string]$env:CAFE_WEB_PROFILE_REVISION,[ref]$pinnedRevision) -or $pinnedRevision -lt 1){throw 'The runner did not provide a valid backend-pinned profile revision.'}
+        $revisionText=if($script:CafeHomePlayV2){$env:CAFE_HOME_PLAY_V2_REVISION}else{$env:CAFE_WEB_PROFILE_REVISION}
+        if(-not [int]::TryParse([string]$revisionText,[ref]$pinnedRevision) -or $pinnedRevision -lt 1){throw 'The runner did not provide a valid backend-pinned profile revision.'}
         $updatedSnapshot=Reset-CafeWebPendingEditsAfterRunnerUpdate -ProfileName $ProfileName -PinnedRevision $pinnedRevision
         $queuePath=Get-CafeBackendQueuePath -ProfileName $ProfileName
         if($script:PendingSync[$ProfileName] -or $script:PendingTarget[$ProfileName] -eq 'GitHubLegacy' -or
@@ -13027,6 +13115,7 @@ function Invoke-CafeWebPlayExec {
         [void]$steps.Add([ordered]@{name='PC session recheck';status='SUCCESS';detail='The active Steam session and CS2 config target still match the initial detection.'})
         Complete-CafeWebProgressStage -Name 'Recheck Steam session and CS2 config target' -Status 'SUCCESS' -Detail 'The Steam session and config target still match.'
         Start-CafeWebProgressStage -Name 'Install reset baseline CFG' -Detail 'Writing and verifying the known baseline CFG before the profile CFG.'
+        if($script:CafeHomePlayV2){Confirm-CafeHomePlayLocalGate}
         $gameCfgWriteStarted=$true
         if(-not (Install-CafePlayExecCfg -Kind Baseline -CfgDirectory $cfgDirectory -WebAction)){
             Complete-CafeWebProgressStage -Name 'Install reset baseline CFG' -Status 'FAILED' -Detail 'The baseline install was not verified; Steam will not be started.'
@@ -13039,6 +13128,7 @@ function Invoke-CafeWebPlayExec {
         $downloadUrl=[string]$profile.CfgDownloadUrl
         if($ProfileName -eq 'FabMode' -and [string]::IsNullOrWhiteSpace($downloadUrl)){$downloadUrl=$script:FabCfgCloudUrl}
         Start-CafeWebProgressStage -Name 'Install selected profile CFG' -Detail 'Writing the selected profile CFG from the verified backend bundle and checking the result.'
+        if($script:CafeHomePlayV2){Confirm-CafeHomePlayLocalGate -ChangesMayExist}
         $installed=Install-CafePlayExecCfg -Kind Profile -CfgName $cfgName -DownloadUrl $downloadUrl -CloudSnapshot $snapshot -CfgDirectory $cfgDirectory -WebAction
         if($installed -ne $true){
             Complete-CafeWebProgressStage -Name 'Install selected profile CFG' -Status 'FAILED' -Detail 'The selected CFG install was not verified; Steam will not be started.'
@@ -13066,6 +13156,7 @@ function Invoke-CafeWebPlayExec {
             return (New-CafeWebPlayExecEnvelope -State 'PARTIAL' -Summary 'CFG files were installed, but the active Steam session changed before launch. Steam was not started.' -Steps $steps.ToArray() -CfgName $cfgName -Cs2AlreadyRunning $false -SteamLaunchRequested $false)
         }
 
+        if($script:CafeHomePlayV2){Confirm-CafeHomePlayLocalGate -ChangesMayExist}
         $steamLaunchAttempted=$true
         $launchArgs=@(Start-CafePlayExecInSteam -SteamPath $steamPath -CfgName $cfgName)
         $steamLaunchRequested=$true
@@ -13210,10 +13301,15 @@ function Invoke-CafeWebRdyRepeek {
                 $argsForHelper='/ErrorStdOut "'+$helper+'" rdyrepeek "'+$chrome+'" "'+$stageFile+'"'
                 $worker=$null
                 try{
+                    if($script:CafeHomePlayV2){Confirm-CafeHomePlayLocalGate}
                     $worker=Start-Process -FilePath $runtime -ArgumentList $argsForHelper -WindowStyle Hidden -PassThru -ErrorAction Stop
                     $timer=[Diagnostics.Stopwatch]::StartNew()
                     $waitingReported=$false
                     while(-not $worker.WaitForExit(200) -and $timer.ElapsedMilliseconds -lt 105000){
+                        if($script:CafeHomePlayV2 -and (-not (Test-CafeHomeUnlockedDesktop) -or (Test-CafeHomeCS2Session))){
+                            if(-not $worker.HasExited){$worker.Kill()}
+                            return (New-CafeWebProfileActionEnvelope -State 'INTERRUPTED' -Summary 'Desktop state changed during Repeek setup.' -Steps @() -ExecutionOutcomeKnown $false)
+                        }
                         if(-not $waitingReported -and (Test-Path -LiteralPath $stageFile -PathType Leaf)){
                             $waitingReported=$true
                             Write-CafeWebProgress -Name $step -Status 'RUNNING' -Detail 'If installing Repeek, approve Add extension in Chrome and leave the store tab selected. This run continues once Chrome confirms installation.'
@@ -13222,7 +13318,9 @@ function Invoke-CafeWebRdyRepeek {
                     if(-not $worker.HasExited){
                         $worker.Kill()
                         $detail='Repeek setup timed out. Check the extension in Chrome before retrying.'
+                        if($script:CafeHomePlayV2){$state='INTERRUPTED'}
                     }else{
+                        if($script:CafeHomePlayV2 -and $worker.ExitCode -in @(32,33,36,37,39)){$state='INTERRUPTED'}
                         switch($worker.ExitCode){
                             0 {$state='COMPLETED';$detail='Repeek ready. General and Match Ready are both enabled. No separate settings tab was opened.'}
                             31 {$detail='Could not locate Repeek in this Chrome window. Check the extension and retry.'}
@@ -13253,7 +13351,41 @@ function Invoke-CafeWebRdyRepeek {
     }
     $status=if($state -eq 'COMPLETED'){'SUCCESS'}elseif($state -eq 'FAILED'){'FAILED'}else{'SKIPPED'}
     Complete-CafeWebProgressStage -Name $step -Status $status -Detail $detail
-    return (New-CafeWebProfileActionEnvelope -State $state -Summary $detail -Steps @(@{name=$step;status=$status;detail=$detail}))
+    return (New-CafeWebProfileActionEnvelope -State $state -Summary $detail -Steps @(@{name=$step;status=$status;detail=$detail}) -ExecutionOutcomeKnown:($state -cne 'INTERRUPTED'))
+}
+
+function Get-CafeHomePlayExitCode($Output) {
+    if($null -eq $Output -or $Output -is [array] -or $Output.schemaVersion -ne 1 -or
+       $Output.result.data.executionOutcomeKnown -isnot [bool] -or -not $Output.result.data.executionOutcomeKnown){return 35}
+    switch -CaseSensitive ($Output.state){
+        'COMPLETED' {return 30}
+        'PARTIAL' {return 31}
+        'SKIPPED' {return 32}
+        'FAILED' {return 36}
+        default {return 35}
+    }
+}
+
+if($script:CafeHomePlayV2){
+    try{
+        Confirm-CafeHomePlayLocalGate
+        $homeProfileName=[string]$env:CAFE_HOME_PLAY_V2_PROFILE
+        $outcome=switch -CaseSensitive ($env:CAFE_HOME_PLAY_V2_ACTION){
+            'apply-profile'{Invoke-CafeWebApplyProfile -ProfileName $homeProfileName}
+            'apply-graphics'{Invoke-CafeWebApplyGraphics -ProfileName $homeProfileName}
+            'play-exec'{Invoke-CafeWebPlayExec -ProfileName $homeProfileName}
+            'logfc'{
+                $env:CAFE_LOGFC_HOST_PID=[string]$PID
+                Start-FaceitLogfc -ProfileName $homeProfileName -WebAction
+            }
+            'rdyrepeek'{
+                $env:CAFE_LOGFC_HOST_PID=[string]$PID
+                Invoke-CafeWebRdyRepeek
+            }
+            default {exit 36}
+        }
+        exit (Get-CafeHomePlayExitCode $outcome)
+    }catch{exit 35}
 }
 
 $webLogfcRequested=$env:CAFE_WEB_ACTION -ceq 'logfc'
@@ -13601,7 +13733,7 @@ if($script:GitHubRateLimitSnapshot){
 
 # Internet Cafe startup never loads, inspects, or downloads the Home Remote package.
 function Get-CafeHomeRemotePackageHash {
-    return '2b2110b21e743034a73d732ec2a042ffeb74f547c336ade1a2ef42a06e24439a'
+    return '137d3637c87ffb8123066a5dd422b9159ac8278f81e8da885de44056008824a3'
 }
 
 function Open-CafeHomeRemoteSettings {
