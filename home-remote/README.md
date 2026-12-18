@@ -49,3 +49,9 @@ After pairing, Windows shows a **Cafe Home Agent** icon in the notification area
 - **Unpair PC** in Cafe asks for confirmation, stops the agent, removes the sign-in task, and revokes dashboard access. To reconnect after unpairing, generate a new pairing secret. **Remove add-on** also deletes the installed agent. Neither is needed for a temporary Pause or Quit.
 
 Windows acceptance checks: start from a paired PC, confirm the icon and connected status, pause and verify the dashboard reports not ready, resume and verify an authorized action works, Quit and confirm the agent stops while the pairing is retained, then use **Start agent**. Verify the icon and connection return without opening enrollment. Confirm duplicate starts produce only one tray icon. A test run without Windows validates the status, job dispatch and startup command logic, not the native notification area.
+
+### Report an error
+
+Right-click **Cafe Home Agent** and choose **Send error report...** after a failure. Review the component, build, action, step, outcome, elapsed time and report ID before sending. Nothing is uploaded on Cancel, from the regular poll, or from **Open logs**. The optional report uses the existing Sentry project but never attaches a log, local path, credentials, pairing material or PC information. Save the report ID if you need to follow up. Repeated clicks for the same failure don't re-send, including if the first send couldn't be confirmed.
+
+Before enabling on real PCs, verify the project's IP-address scrubber (Sentry necessarily receives the HTTPS transport connection). Confirm any email notifications separately. Test locally with `powershell -NoProfile -File home-remote/Test-HomeErrorReport.ps1`. The fixture verifies preview/consent, bounded envelope fields and redaction with a stubbed send, and can produce a labeled synthetic envelope. It does not contact Sentry or change Windows pairing.
