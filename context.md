@@ -402,7 +402,7 @@ The agent advertises usable permissions through /device/v2/poll, checks them aga
 
 ### Managed Home launcher and silent updates (planned)
 
-**Status: design only.** No updater, managed package, or migration is active. Start with a one-PC Home Mode pilot; Internet Cafe and Web Runner keep their current distribution.
+**Status: offline foundation only on its review branch.** The [managed runtime tooling](home-remote/managed/README.md) verifies and stages signed packages and tests switch/rollback in disposable folders. No scheduled updater, managed launcher selection, published package, or migration is active. Start with a one-PC Home Mode pilot; Internet Cafe and Web Runner keep their current distribution.
 
 - **One production copy:** Install one verified managed Cafe launcher and its matching Cafe Home Agent in a fixed per-user Windows location. The production desktop shortcut and Home Remote **Open Cafe** both open that copy. Moving, renaming, or deleting a standalone BAT in Desktop or Downloads does not affect the agent. Portable builds remain available, but neither they nor `cafe-test.bat` can silently take over or update production. **Open Cafe** never targets a test copy.
 - **Release source and trust:** Publish the matched launcher and agent as one versioned GitHub Release after Windows CI. Prefer immutable releases. A Windows updater verifies a signed release manifest against a trusted key and checks the package hash and compatibility before use. Never execute a raw script from `main` or an update URL sent by the dashboard. The ProDesk manages the dashboard and remote jobs; it does not decide what code Windows runs.

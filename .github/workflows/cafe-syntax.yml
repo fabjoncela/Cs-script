@@ -118,6 +118,13 @@ jobs:
         shell: powershell
         run: |
           & "$env:GITHUB_WORKSPACE\home-remote\Test-HomeRemote.ps1"
+      - name: Validate managed Cafe update packages with disposable keys
+        shell: powershell
+        run: |
+          & "$env:GITHUB_WORKSPACE\home-remote\managed\Test-ReleasePackage.ps1"
+          & "$env:GITHUB_WORKSPACE\home-remote\managed\Test-CafeManagedCore.ps1"
+          & "$env:GITHUB_WORKSPACE\home-remote\managed\Test-CafeManagedGitHub.ps1"
+          & "$env:GITHUB_WORKSPACE\home-remote\managed\Test-CafeManagedLifecycle.ps1"
       - name: Test startup and API timing trace without network requests
         shell: powershell
         run: |
