@@ -133,7 +133,7 @@ try{
         ProcessId=$PID;Started=$started;LaunchPath=(Join-Path $runtime 'agent-launch.json');
         HealthPath=(Join-Path $runtime ('agent-health.'+('a'*64)+'.json'));
         StopPath=(Join-Path $runtime ('agent-stop.'+('a'*64)+'.json'));
-        Launcher=$selection.LauncherPath;Agent=$selection.AgentPath}
+        Launcher=$selection.LauncherPath;LauncherSha256=$selection.LauncherSha256;Agent=$selection.AgentPath}
     $launch=@{schema=1;nonce=$managed.Nonce;buildVersion=$managed.Version;agentSha256=$managed.Digest;
               pid=$managed.ProcessId;processStartedUtcTicks=$managed.Started}
     [IO.File]::WriteAllText($managed.LaunchPath,(ConvertTo-Json -InputObject $launch -Compress),$utf8)
