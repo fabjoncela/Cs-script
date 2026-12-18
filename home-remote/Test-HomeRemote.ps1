@@ -78,7 +78,8 @@ try{
 
     $needed=@('Get-HomeAgentArguments','Get-HomeAgentTaskDigest','Get-HomeAgentSummary',
               'Test-HomeAgentDispatchAllowed','Send-HomeAgentResult','Invoke-HomeAgentWork',
-              'ConvertTo-HomeWakeSummary','Format-HomeWakeSummary')
+              'ConvertTo-HomeWakeSummary','Format-HomeWakeSummary','Get-HomeAdvertisedActions','Invoke-HomeAgentPoll',
+              'Test-HomeAdvancedJob','Test-HomeV2JobFields','Start-HomeAdvancedAction','Save-HomeRemoteAllowed')
     foreach($name in $needed){
         $fn=$agentAst.Find({param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -ceq $name},$true)
         if(-not $fn){throw "Missing tray function $name."}
@@ -210,7 +211,11 @@ try{
         $script:trayLaunches++
         return 'launch_requested'
     }
+    $actionsBasic=@('open-steam','open-nvidia','open-cafe','detect-pc')
+    $actionsAdvanced=@('apply-profile','apply-graphics','play-exec','logfc','rdyrepeek')
+    $actionsHome=$actionsBasic+$actionsAdvanced
     function Call-Home($Origin,$Token,$Route,$Body) {
+        if($Route -ceq '/device/v2/poll'){throw [HomeRemoteFixtureHttpError]::new(400)}
         if($Route -ceq '/device/poll'){
             $script:trayPollCount++
             if($script:trayPollCount -eq 1){
@@ -278,6 +283,139 @@ try{
             if($case -ceq 'paused' -and $script:trayReady -ne $false){throw 'Paused heartbeat must not advertise readiness.'}
         }
     }finally{$signal.Dispose()}
+
+    $advancedJob=@{id=('j'*43);action='play-exec';profile='FabMode';revision=12}
+    if(-not (Test-HomeV2JobFields $advancedJob) -or -not (Test-HomeAdvancedJob $advancedJob)){throw 'Valid advanced envelope rejected.'}
+    foreach($invalid in @(
+        @{id=('j'*42);action='play-exec';profile='FabMode';revision=12},
+        @{id=('j'*43);action='do-all';profile='FabMode';revision=12},
+        @{id=('j'*43);action='apply-profile';profile='../FabMode';revision=12},
+        @{id=('j'*43);action='apply-graphics';profile='ArliMode';revision='12'},
+        @{id=('j'*43);action='logfc';profile='FabMode';revision=0},
+        @{id=('j'*43);action='rdyrepeek';profile=$null;revision=12}
+    )){if(Test-HomeAdvancedJob $invalid){throw 'Invalid advanced envelope accepted.'}}
+    $repeekJob=@{id=('k'*43);action='rdyrepeek';profile=$null;revision=$null}
+    if(-not (Test-HomeAdvancedJob $repeekJob) -or -not (Test-HomeV2JobFields $repeekJob) -or
+       (Test-HomeV2JobFields @{id=$repeekJob.id;action=$repeekJob.action;profile=$null})){throw 'Repeek must send both explicit nulls.'}
+    function Test-HomeRemoteLauncherPath([string]$Path,[switch]$Advanced) {$true}
+    function Test-HomeUnlockedDesktop {$false}
+    if((Start-HomeAdvancedAction $advancedJob $launcher) -cne 'not_ready'){throw 'Locked desktop did not block Play + Exec.'}
+    function Test-HomeUnlockedDesktop {$true}
+    if((Start-HomeAdvancedAction $advancedJob $launcher) -cne 'blocked_cs2'){throw 'Active CS2 did not block Play + Exec.'}
+
+    [IO.File]::WriteAllText($configPath,'{"origin":"fixture","secret":"dpapi-stub","launcher":"saved.bat","allowed":["detect-pc"],"other":{"one":"two"}}')
+    Save-HomeRemoteAllowed @('detect-pc','play-exec','do-all','not-a-command')
+    $savedRecord=Get-Content -LiteralPath $configPath -Raw | ConvertFrom-Json
+    if(($savedRecord.allowed -join ',') -cne 'detect-pc,play-exec' -or $savedRecord.secret -cne 'dpapi-stub' -or
+       $savedRecord.origin -cne 'fixture' -or $savedRecord.launcher -cne 'saved.bat' -or $savedRecord.other.one -cne 'two'){
+        throw 'Saving permissions changed pairing fields or accepted a non-allowlisted action.'
+    }
+    function Read-HomeConfig {@{Launcher=$configPath;Origin='test-only';Token='never-used';Allowed=$script:chosen}}
+    function Test-HomeAgentCS2Session {$false}
+    function Test-HomeUnlockedDesktop {-not $script:locked}
+    function Start-HomeAdvancedAction($Job,$Launcher) {
+        $script:advancedLaunches++
+        if($Job.id -cne ('j'*43) -or $Job.action -cne 'play-exec' -or $Job.profile -cne 'FabMode' -or $Job.revision -ne 12){return 'failed'}
+        return 'partial'
+    }
+    function Call-Home($Origin,$Token,$Route,$Body) {
+        $script:routes+=@($Route)
+        if($script:routes.Count -gt 6){$script:trayState.Quitting=$true}
+        if($Route -ceq '/device/v2/poll'){
+            if((($Body.Keys|Sort-Object) -join ',') -cne 'allowed,ready'){throw 'Unexpected V2 poll fields.'}
+            if(-not $script:trayState.Quitting){
+                $script:advertised=@($Body.allowed)
+                if($script:revokedDuringPoll){$script:chosen=@('detect-pc')}
+                return @{job=$advancedJob}
+            }
+        }elseif($Route -ceq '/device/v2/result'){
+            $script:trayState.Quitting=$true
+            if((($Body.Keys|Sort-Object) -join ',') -cne 'id,result' -or $Body.id -cne ('j'*43)){throw 'Unexpected V2 result fields.'}
+            $script:v2Outcome=$Body.result
+            if($script:deniedResult){throw [HomeRemoteFixtureHttpError]::new(404)}
+        }else{throw 'Advanced work must not touch a V1 route.'}
+    }
+    $signal=[Threading.AutoResetEvent]::new($false)
+    try{
+        foreach($case in @('off','locked','revoked','allowed','result-failed')){
+            $script:trayState=@{Paused=$false;Quitting=$false;Ready=$false;LastPoll=[long]0;Connection='starting'}
+            $script:routes=@()
+            $script:advancedLaunches=0
+            $script:v2Outcome=$null
+            $script:chosen=if($case -ceq 'off'){@('detect-pc')}else{@('detect-pc','play-exec')}
+            $script:locked=$case -ceq 'locked'
+            $script:revokedDuringPoll=$case -ceq 'revoked'
+            $script:deniedResult=$case -ceq 'result-failed'
+            Invoke-HomeAgentWork $script:trayState $signal
+            $advertises=$case -cnotin @('off','locked')
+            $runs=$case -cin @('allowed','result-failed')
+            if(('play-exec' -cin $script:advertised) -ne $advertises -or $script:advancedLaunches -ne [int]$runs -or
+               $script:v2Outcome -cne $(if($runs){'partial'}else{'not_ready'}) -or
+               ($script:routes -join ',') -cne '/device/v2/poll,/device/v2/result,/device/v2/poll'){
+                throw "Advanced protocol not enforced for fixture case $case."
+            }
+        }
+    }finally{$signal.Dispose()}
+    $exitFn=$ast.Find({param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -ceq 'Get-CafeHomePlayExitCode'},$true)
+    . ([scriptblock]::Create($exitFn.Extent.Text))
+    foreach($case in @(@('COMPLETED',$true,30),@('PARTIAL',$true,31),@('FAILED',$true,36),@('COMPLETED',$false,35),@('UNKNOWN',$true,35))){
+        $output=[pscustomobject]@{schemaVersion=1;state=$case[0];result=@{summary='not exported';data=@{executionOutcomeKnown=$case[1]}}}
+        if((Get-CafeHomePlayExitCode $output) -ne $case[2]){throw 'Unsafe advanced result translation.'}
+    }
+    $advancedGuard=$ast.Find({param($n) $n -is [Management.Automation.Language.IfStatementAst] -and
+        $n.Clauses[0].Item1.Extent.Text -ceq '$env:CAFE_HOME_PLAY_V2_ACTION'},$false)
+    $advancedDispatch=$ast.Find({param($n) $n -is [Management.Automation.Language.IfStatementAst] -and
+        $n.Clauses[0].Item1.Extent.Text -ceq '$script:CafeHomePlayV2'},$false)
+    $desktopGate=$ast.Find({param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst] -and
+        $n.Name -ceq 'Test-CafeHomeUnlockedDesktop'},$true)
+    $nativeDefinition=[regex]::Match($desktopGate.Extent.Text,"(?s)@'\r?\n(.*?)\r?\n'@")
+    if(-not $advancedGuard -or -not $advancedDispatch -or -not $nativeDefinition.Success){throw 'Missing private BAT worker entry.'}
+    Add-Type -TypeDefinition $nativeDefinition.Groups[1].Value
+    foreach($name in @('Test-CafeHomePlayConfiguration','Confirm-CafeHomePlayLocalGate')){
+        $definition=$ast.Find({param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -ceq $name},$true)
+        if(-not $definition){throw "Missing private worker helper $name."}
+    }
+    $flags=@('CAFE_SCRIPT','CAFE_HOME_PLAY_V2_ACTION','CAFE_HOME_PLAY_V2_ID','CAFE_HOME_PLAY_V2_PROFILE',
+             'CAFE_HOME_PLAY_V2_REVISION','CAFE_HOME_ACTION','CAFE_WEB_ACTION')
+    foreach($name in $flags){if(-not $saved.ContainsKey($name)){$saved[$name]=[Environment]::GetEnvironmentVariable($name)}}
+    $early=@($ast.FindAll({param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst]},$true) |
+        Where-Object {$_.Name -cin @('Test-CafeHomePlayConfiguration','Confirm-CafeHomePlayLocalGate','Get-CafeHomePlayExitCode')} |
+        ForEach-Object {$_.Extent.Text})
+    $stubs=@'
+function Test-CafeHomeUnlockedDesktop { $env:CAFE_HOME_FIXTURE_NVIDIA -ceq 'unlocked' }
+function Test-CafeHomeCS2Session { $env:CAFE_HOME_FIXTURE_CS2 -ceq 'yes' }
+function Invoke-CafeWebApplyProfile($ProfileName) {
+    if($ProfileName -cne 'FabMode' -or $env:CAFE_HOME_PLAY_V2_REVISION -cne '17'){throw 'Unexpected profile context.'}
+    [pscustomobject]@{schemaVersion=1;state='COMPLETED';result=@{data=@{executionOutcomeKnown=$true}}}
+}
+'@
+    $entry=Join-Path $tmp 'AdvancedWorker.ps1'
+    [IO.File]::WriteAllText($entry,($early+@($stubs,$advancedGuard.Extent.Text,$advancedDispatch.Extent.Text,'exit 99') -join [Environment]::NewLine))
+    $windowsPs=Join-Path $PSHOME $(if($PSVersionTable.PSEdition -eq 'Desktop'){'powershell.exe'}elseif($env:OS -eq 'Windows_NT'){'pwsh.exe'}else{'pwsh'})
+    $pairedFixture=Join-Path $remote 'Device.json'
+    $deviceFixture=Join-Path $tmp 'CafeLauncher/DeviceSettings.json'
+    [IO.File]::WriteAllText($deviceFixture,'{"Environment":"HomePC"}')
+    [IO.File]::WriteAllText($pairedFixture,(ConvertTo-Json -InputObject @{launcher=$launcher;allowed=@('apply-profile')}))
+    $env:CAFE_SCRIPT=$launcher
+    $env:CAFE_HOME_ACTION=$null
+    $env:CAFE_HOME_PLAY_V2_ACTION='apply-profile'
+    $env:CAFE_HOME_PLAY_V2_ID='j'*43
+    $env:CAFE_HOME_PLAY_V2_PROFILE='FabMode'
+    $env:CAFE_HOME_PLAY_V2_REVISION='17'
+    $env:CAFE_HOME_FIXTURE_NVIDIA='unlocked'
+    foreach($case in @('opted-in','mixed envelope','locked','cs2','do all')){
+        $env:CAFE_WEB_ACTION=if($case -ceq 'mixed envelope'){'apply-profile'}else{$null}
+        $env:CAFE_HOME_FIXTURE_NVIDIA=if($case -ceq 'locked'){'locked'}else{'unlocked'}
+        $env:CAFE_HOME_FIXTURE_CS2=if($case -ceq 'cs2'){'yes'}else{$null}
+        $env:CAFE_HOME_PLAY_V2_ACTION=if($case -ceq 'do all'){'do-all'}else{'apply-profile'}
+        $expected=switch($case){'opted-in'{30}'locked'{34}'cs2'{33}default{36}}
+        & $windowsPs -NoProfile -File $entry
+        if($LASTEXITCODE -ne $expected){throw "Private BAT fixture returned $LASTEXITCODE for $case."}
+    }
+    [IO.File]::Delete($pairedFixture)
+    $env:CAFE_HOME_FIXTURE_NVIDIA=$null
+    $env:CAFE_HOME_FIXTURE_CS2=$null
+    foreach($name in $flags){[Environment]::SetEnvironmentVariable($name,$null)}
     $fixture=@'
 function Get-SteamExecutable { 'fake steam' }
 function Get-PCDiagnostics { param([switch]$AsObject); @{Steam=@{Status='DETECTED'}} }
