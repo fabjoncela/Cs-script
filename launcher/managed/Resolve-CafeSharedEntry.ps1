@@ -45,9 +45,19 @@ $activity=$null;$session=$null
 try{
     $activity=Enter-SharedLock 'activity.lock'
     $policy=$utf8.GetString((Read-LocalBytes (Join-Path $Root 'shared-launch.json') 256))
-    $match=[regex]::Match($policy,'\A\{"schema":1,"publisherKeySha256":"([a-f0-9]{64})"\}\z')
+    $match=[regex]::Match($policy,'\A\{"schema":1,"distribution":"HomePC","publisherKeySha256":"([a-f0-9]{64})"\}\z')
     if(-not $match.Success -or (Get-Digest (Read-LocalBytes (Join-Path $Root 'publisher-key.xml') 8192)) -cne $match.Groups[1].Value){
         throw 'Managed publisher approval is invalid.'
+    }
+    # The available signed Core bundle includes HomeRemote.ps1. It is not
+    # a core-only Internet Cafe package, even if no agent would run.
+    $settings=ConvertFrom-Json -InputObject ($utf8.GetString((Read-LocalBytes (Join-Path ([IO.Path]::GetDirectoryName($Root)) 'DeviceSettings.json') 1MB)))
+    if($settings.Environment -isnot [string] -or $settings.Environment -cne 'HomePC'){
+        throw 'Internet Cafe needs a signed core-only package; this route is not available.'
+    }
+    $homeMarker=$utf8.GetString((Read-LocalBytes (Join-Path $Root 'migration.json') 256))
+    if($homeMarker -cne ('{"schema":1,"publisherKeySha256":"'+$match.Groups[1].Value+'"}')){
+        throw 'The shared launch marker is not Home Remote migration approval.'
     }
     $modulePath=Join-Path $Root 'bootstrap\CafeManagedCore.psm1'
     $module=$utf8.GetString((Read-LocalBytes $modulePath 131072))

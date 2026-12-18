@@ -58,7 +58,19 @@ try{
     $keyPath=Join-Path $store 'publisher-key.xml'
     [IO.File]::WriteAllText($keyPath,'fixture only, not a signing key',$utf8)
     $key=(Get-FileHash -Algorithm SHA256 -LiteralPath $keyPath).Hash.ToLowerInvariant()
-    [IO.File]::WriteAllText($policy,('{"schema":1,"publisherKeySha256":"'+$key+'"}'),$utf8)
+    [IO.File]::WriteAllText($policy,('{"schema":1,"distribution":"HomePC","publisherKeySha256":"'+$key+'"}'),$utf8)
+    $settings=Join-Path ([IO.Path]::GetDirectoryName($store)) 'DeviceSettings.json'
+    [IO.File]::WriteAllText($settings,'{"Environment":"InternetCafe"}',$utf8)
+    Assert (-not (Run-Entry $regular $false)) 'Internet Cafe was routed to a Home bundle.'
+    $err=Get-Content -LiteralPath (Join-Path $root 'CafeLauncher-startup-error.log') -Raw
+    Assert ($err -like '*signed core-only package*') 'Internet Cafe lacked an explicit distribution blocker.'
+    [IO.File]::WriteAllText($settings,'{"Environment":"HomePC"}',$utf8)
+    $homeMarker=Join-Path $store 'migration.json'
+    [IO.File]::WriteAllText($homeMarker,('{"schema":1,"publisherKeySha256":"'+('0'*64)+'"}'),$utf8)
+    Assert (-not (Run-Entry $regular $false)) 'Launch marker also opted into Home migration.'
+    $err=Get-Content -LiteralPath (Join-Path $root 'CafeLauncher-startup-error.log') -Raw
+    Assert ($err -like '*not Home Remote migration approval*') 'Independent Home trust gate was not used.'
+    [IO.File]::WriteAllText($homeMarker,('{"schema":1,"publisherKeySha256":"'+$key+'"}'),$utf8)
     Assert (-not (Run-Entry $regular $false)) 'A missing verified current version fell back to portable.'
     $err=Get-Content -LiteralPath (Join-Path $root 'CafeLauncher-startup-error.log') -Raw
     Assert ($err -like '*No confirmed managed release*') 'Trusted resolver did not run via the original entry.'
