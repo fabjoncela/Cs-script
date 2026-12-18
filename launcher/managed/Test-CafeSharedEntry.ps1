@@ -54,10 +54,11 @@ try{
     $err=Get-Content -LiteralPath (Join-Path $root 'CafeLauncher-startup-error.log') -Raw
     Assert ($err -like '*could not be verified*' -and $err -notlike '*tampered module ran*') 'Unverified resolver was executed.'
 
-    Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'Resolve-CafeSharedEntry.ps1') -Destination $resolverPath -Force
+    $resolverSource=Join-Path $PSScriptRoot 'Resolve-CafeSharedEntry.ps1'
     $coreSource=Join-Path $repo 'home-remote/managed/CafeManagedCore.psm1'
     $coreCode=[IO.File]::ReadAllText($coreSource).Replace((([string][char]13)+[char]10),[string][char]10)
-    $resolverCode=[IO.File]::ReadAllText($resolverPath).Replace((([string][char]13)+[char]10),[string][char]10)
+    $resolverCode=[IO.File]::ReadAllText($resolverSource).Replace((([string][char]13)+[char]10),[string][char]10)
+    [IO.File]::WriteAllText($resolverPath,$resolverCode,$utf8)
     $core1=[regex]::Match($resolverCode,('\x24corePin=''([a-f0-9]{64})''')).Groups[1].Value
     Assert ($core1.Length -eq 64) 'Missing first Core generation pin.'
     [IO.File]::WriteAllText((Join-Path $bootstrap ($core1+'.psm1')),$coreCode,$utf8)
