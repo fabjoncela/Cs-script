@@ -20,13 +20,13 @@ using Microsoft.Win32;
 [assembly: AssemblyDescription("Per-user Windows companion for CafeLauncher web actions.")]
 [assembly: AssemblyCompany("CafeLauncher")]
 [assembly: AssemblyProduct("CafeLauncher Web Runner")]
-[assembly: AssemblyVersion("0.7.13.0")]
-[assembly: AssemblyFileVersion("0.7.13.0")]
+[assembly: AssemblyVersion("0.7.14.0")]
+[assembly: AssemblyFileVersion("0.7.14.0")]
 
 internal static class CafeLauncherWebRunner
 {
     private const string BackendOrigin = "https://fabjon-hp.tail681ec9.ts.net:10000";
-    private const string RunnerVersion = "0.7.13";
+    private const string RunnerVersion = "0.7.14";
     private const string RunnerUninstallKey = @"Software\Microsoft\Windows\CurrentVersion\Uninstall\CafeLauncherWebRunner";
     private const int MaxLauncherBytes = 1000000;
     private const int MaxRunnerBytes = 8 * 1024 * 1024;
@@ -41,6 +41,8 @@ internal static class CafeLauncherWebRunner
     [STAThread]
     private static int Main(string[] args)
     {
+        var startupTiming = Stopwatch.StartNew();
+        string failedStage = "entry-point";
         bool warmupRequested = args != null && args.Length > 0 && IsWarmupUri(args[0]);
         try
         {
@@ -55,11 +57,13 @@ internal static class CafeLauncherWebRunner
             ServicePointManager.SecurityProtocol |= SecurityProtocolType.Tls12;
             ServicePointManager.Expect100Continue = false;
             WriteRunnerLog("Accepted a CafeLauncher web action link.");
+            failedStage = "runner-registration";
             bool startedAfterUpdate = args.Length == 2;
             WriteUninstallRegistrationIfInstalled(Process.GetCurrentProcess().MainModule.FileName);
             bool profileResetPending = File.Exists(PendingProfileResetPath());
             if (!startedAfterUpdate)
             {
+                failedStage = "runner-update";
                 string updatedRunner = TryUpdateRunner();
                 if (updatedRunner != null)
                 {
@@ -74,6 +78,7 @@ internal static class CafeLauncherWebRunner
                 return 0;
             }
 
+            failedStage = "claim-ticket";
             string claimCapability = RandomToken();
             Dictionary<string, object> claimBody = new Dictionary<string, object>
             {
@@ -84,13 +89,15 @@ internal static class CafeLauncherWebRunner
             Dictionary<string, object> ticket = ClaimWithRetry(requestId, claimBody);
             string action = RequiredString(ticket, "action");
             string profile = OptionalString(ticket, "profile");
-            WriteRunnerLog("Claimed web action " + action + ".");
             if (RequiredString(ticket, "state") != "CLAIMED")
                 throw new InvalidOperationException("CafeLauncher returned a request that was not newly claimed.");
             if (!String.Equals(RequiredString(ticket, "requestId"), requestId, StringComparison.Ordinal))
                 throw new InvalidOperationException("CafeLauncher returned a different action request.");
             if (!IsSupportedAction(action))
                 throw new InvalidOperationException("This CafeLauncher action is not supported by the installed runner.");
+            failedStage = "validate-ticket";
+            WriteRunnerLog("Claimed web action " + action + " after " +
+                startupTiming.ElapsedMilliseconds.ToString(CultureInfo.InvariantCulture) + " ms.");
             if (!ActionUsesProfile(action) && profile != null)
                 throw new InvalidOperationException("This action must not include a profile.");
             if (ActionUsesProfile(action)) ProfileCfg(profile);
@@ -106,11 +113,13 @@ internal static class CafeLauncherWebRunner
                     return 1;
                 }
             }
+            failedStage = "execute-ticket";
             return ExecuteClaimedAction(requestId, action, profile, profileRevision, claimCapability, startedAfterUpdate || profileResetPending);
         }
         catch (Exception error)
         {
-            WriteRunnerLog("Runner stopped before completing the action handler (" + error.GetType().Name + ").");
+            WriteRunnerLog("Runner stopped at " + failedStage + " after " +
+                startupTiming.ElapsedMilliseconds.ToString(CultureInfo.InvariantCulture) + " ms (" + error.GetType().Name + ").");
             if (!warmupRequested) MessageBox.Show(SafeMessage(error), "CafeLauncher", MessageBoxButtons.OK, MessageBoxIcon.Warning);
             return 1;
         }

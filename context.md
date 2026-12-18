@@ -421,3 +421,7 @@ The ProDesk runs the dashboard as a dedicated non-root service on a separate loo
 **Acceptance test passed (December 18, 2026):** the phone dashboard woke the gaming PC from a full shutdown (S5) over a **4G cellular connection**. Tailscale reachability was recorded, and the dashboard returned to **Cafe ready** after Windows sign-in.
 
 **Optional follow-up:** [plan a Home PC-only pre-sign-in service for explicitly approved noninteractive tasks](https://github.com/fabjoncela/cafelauncher-backend/blob/main/context.md#wake-confirmation-and-later-startup-work). No such service is installed. The desktop controls still require Windows sign-in.
+
+### User-initiated error reporting
+
+The tray's **Send error report...** previews the latest structured diagnostic for the current Cafe Home Agent session. It does not read or attach the launcher log. Only after confirmation, it sends a single Sentry envelope to the same send-only project as the legacy Cafe launcher. The event contains a Home Agent tag, its verified package build digest, fixed action/stage/outcome labels, bounded stage timing, and the displayed report ID. It excludes pairing data, file paths, raw exceptions, and account or network details. A successful send only means Sentry accepted the report, not that it sent an email. An uncertain response is not retried automatically. The public dashboard reports its own and Web Runner failures separately. Public relay and Sentry project configuration are independent from Home Agent pairing and polling.

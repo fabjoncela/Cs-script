@@ -507,14 +507,160 @@ function Test-HomeV2JobFields($Job) {
     return $true
 }
 
+function New-CafeHomeErrorReport([string]$Build,$Diagnostic) {
+    # Do not pass through free-form strings, raw exceptions or logs.
+    if($Build -cnotmatch '^[0-9a-f]{64}\z' -or -not $Diagnostic){return}
+    $action=[string]$Diagnostic.Action
+    $step=[string]$Diagnostic.Step
+    $result=[string]$Diagnostic.Result
+    if($action -cnotin @('none','open-steam','open-nvidia','open-cafe','detect-pc','apply-profile','apply-graphics','play-exec','logfc','rdyrepeek') -or
+       $step -cnotin @('configuration','poll','validate-job','preflight','execute-action','publish-result') -or
+       $result -cnotin @('not_found','not_ready','failed','partial','interrupted','unreachable','rejected','endpoint_busy','endpoint_error','endpoint_denied')){
+        return
+    }
+    $elapsed=$null
+    if($Diagnostic.ElapsedMs -is [long] -and $Diagnostic.ElapsedMs -ge 0 -and $Diagnostic.ElapsedMs -le 900000){
+        $elapsed=$Diagnostic.ElapsedMs
+    }
+    return [ordered]@{reportId=[guid]::NewGuid().ToString('N');component='Home Agent';version=('cafe-home-agent@sha256:'+$Build);
+                     action=$action;step=$step;result=$result;elapsedMs=$elapsed}
+}
+
+function New-CafeHomeSentryEnvelope($Report,[switch]$LabeledTest) {
+    # Rebuild from the validated report instead of serializing an object blindly.
+    if($Report.reportId -isnot [string] -or $Report.reportId -cnotmatch '^[0-9a-f]{32}\z' -or
+       $Report.component -cne 'Home Agent' -or $Report.version -cnotmatch '^cafe-home-agent@sha256:[0-9a-f]{64}\z'){
+        throw 'Invalid report metadata.'
+    }
+    $safe=New-CafeHomeErrorReport $Report.version.Substring(23) @{
+        Action=$Report.action;Step=$Report.step;Result=$Report.result;ElapsedMs=$Report.elapsedMs
+    }
+    if(-not $safe){throw 'Invalid report diagnostics.'}
+    $timestamp=[DateTime]::UtcNow.ToString("yyyy-MM-ddTHH:mm:ss.fffZ",[Globalization.CultureInfo]::InvariantCulture)
+    $event=[ordered]@{
+        event_id=$Report.reportId;timestamp=$timestamp;platform='other';level='error'
+        logger='CafeLauncher';message='Cafe Home Agent user error report';release=$safe.version;environment='production'
+        tags=@{component=$safe.component;action=$safe.action;step=$safe.step;result=$safe.result}
+        extra=@{elapsed_ms=$safe.elapsedMs}
+        fingerprint=@('cafe-user-error-report',$Report.reportId)
+    }
+    # The tray calls without this switch; only a separate acceptance test uses it.
+    if($LabeledTest){$event.message='[TEST] '+$event.message;$event.environment='test'}
+    $head=ConvertTo-Json -InputObject @{event_id=$Report.reportId;sent_at=$timestamp} -Compress
+    $body=ConvertTo-Json -InputObject $event -Compress -Depth 5
+    $encoding=[Text.UTF8Encoding]::new($false)
+    $item=ConvertTo-Json -InputObject @{type='event';length=$encoding.GetByteCount($body);content_type='application/json'} -Compress
+    return ,($encoding.GetBytes(($head+[char]10+$item+[char]10+$body+[char]10)))
+}
+
+function Send-CafeHomeErrorReport($Report,[switch]$LabeledTest) {
+    # Same fixed send-only Sentry project as cafe.bat. This entry point is used
+    # only from the explicit tray confirmation; it is not part of polling.
+    $uri='https://o4512273562402816.ingest.de.sentry.io/api/4512273566007376/envelope/'
+    $auth='Sentry sentry_version=7, sentry_client=cafelauncher/1.0, sentry_key=0d97a16d9ecacc4ebced5dddd7b4aff1'
+    $body=New-CafeHomeSentryEnvelope $Report -LabeledTest:$LabeledTest
+    if($body.Length -gt 2048){throw 'Report exceeds its size limit.'}
+    $request=[Net.HttpWebRequest][Net.WebRequest]::Create($uri)
+    $request.Method='POST'
+    $request.ContentType='application/x-sentry-envelope'
+    $request.Headers['X-Sentry-Auth']=$auth
+    $request.UserAgent='Cafe-Error-Report'
+    $request.AllowAutoRedirect=$false
+    $request.UseDefaultCredentials=$false
+    $request.Credentials=$null
+    $request.Proxy=$null
+    $request.Timeout=6000
+    $request.ReadWriteTimeout=6000
+    $request.ContentLength=$body.Length
+    $stream=$null
+    $response=$null
+    try{
+        $stream=$request.GetRequestStream()
+        $stream.Write($body,0,$body.Length)
+        $stream.Dispose()
+        $stream=$null
+        $response=[Net.HttpWebResponse]$request.GetResponse()
+        return ([int]$response.StatusCode -ge 200 -and [int]$response.StatusCode -lt 300)
+    }catch [Net.WebException]{
+        if($_.Exception.Response){$_.Exception.Response.Dispose()}
+        return $false
+    }finally{
+        if($stream){$stream.Dispose()}
+        if($response){$response.Dispose()}
+    }
+}
+
+function Confirm-CafeHomeErrorReport([string]$Preview) {
+    $answer=[Windows.Forms.MessageBox]::Show($Preview,'Send error report','OKCancel','Information','Button2')
+    return ($answer -eq [Windows.Forms.DialogResult]::OK)
+}
+
+function Write-CafeHomeErrorReportStatus([string]$Message) {
+    [void][Windows.Forms.MessageBox]::Show($Message,'Send error report')
+}
+
+function Show-CafeHomeErrorReport([string]$Build,$Diagnostic,$MenuState) {
+    $report=New-CafeHomeErrorReport $Build $Diagnostic
+    if(-not $report){
+        Write-CafeHomeErrorReportStatus 'There is no reportable error from this Cafe Home Agent session.'
+        return
+    }
+    if([object]::ReferenceEquals($MenuState.LastSubmitted,$Diagnostic)){
+        Write-CafeHomeErrorReportStatus 'This error report was already submitted or its receipt could not be confirmed.'
+        return
+    }
+    $duration=if($null -eq $report.elapsedMs){'Unavailable'}else{[string]$report.elapsedMs+' ms'}
+    $preview=@(
+        'Send only these diagnostic fields to Sentry? No logs, paths, account details or credentials are included.'
+        ''
+        ('Component: '+$report.component)
+        ('Version: '+$report.version)
+        ('Action: '+$report.action)
+        ('Step: '+$report.step)
+        ('Result: '+$report.result)
+        ('Time spent in this stage: '+$duration)
+        ('Report ID: '+$report.reportId)
+    ) -join [Environment]::NewLine
+    if(-not (Confirm-CafeHomeErrorReport $preview)){return}
+    $MenuState.LastSubmitted=$Diagnostic
+    $accepted=$false
+    try{$accepted=Send-CafeHomeErrorReport $report}catch{}
+    $message=if($accepted){'Sentry accepted your report. Report ID: '+$report.reportId}
+             else{'Could not confirm the report. It was not retried. Report ID: '+$report.reportId}
+    Write-CafeHomeErrorReportStatus $message
+}
+
+function Set-CafeHomeAgentError($State,[string]$Action,[string]$Step,[string]$Result,[long]$ElapsedMs) {
+    # Ignore identical repeated failures during an outage; never log raw text.
+    if($Action -cnotin @('none','open-steam','open-nvidia','open-cafe','detect-pc','apply-profile','apply-graphics','play-exec','logfc','rdyrepeek')){$Action='none'}
+    if($Step -cnotin @('configuration','poll','validate-job','preflight','execute-action','publish-result') -or
+       $Result -cnotin @('not_found','not_ready','failed','partial','interrupted','unreachable','rejected','endpoint_busy','endpoint_error','endpoint_denied')){return}
+    $key=$Action+'|'+$Step+'|'+$Result
+    if($State.ErrorDedupKey -ceq $key){return}
+    $State.ErrorDedupKey=$key
+    $State.ReportableError=@{Action=$Action;Step=$Step;Result=$Result;ElapsedMs=$ElapsedMs}
+    if($Step -in @('validate-job','preflight','execute-action')){return} # Existing per-job log covers these.
+    $record='Home Agent diagnostic: {0} ({1}; {2}; {3} ms)' -f $Step,$Action,$Result,$ElapsedMs
+    try{
+        $path=Join-Path ([IO.Path]::GetTempPath()) 'CafeLauncher.log'
+        [IO.File]::AppendAllText($path,((Get-Date -Format 'HH:mm:ss')+' [remote] '+$record+[Environment]::NewLine),[Text.UTF8Encoding]::new($false))
+    }catch{}
+}
+
+
 function Invoke-HomeAgentWork($State,$Wake) {
     $retryV2After=[long]0
     while(-not $State.Quitting -and (Test-Path -LiteralPath $configPath -PathType Leaf)){
         if(-not (Test-HomeMode)){[void](Disable-HomeRemote);return}
         $waitMs=3000
+        $diagnosticStep='configuration'
+        $diagnosticAction='none'
+        $diagnosticClock=[Diagnostics.Stopwatch]::StartNew()
         try{
             $cfg=Read-HomeConfig
             $isReady=(-not $State.Paused -and -not $State.Quitting -and (Test-Path -LiteralPath $cfg.Launcher -PathType Leaf))
+            $diagnosticStep='poll'
+            $diagnosticClock.Restart()
             $poll=Invoke-HomeAgentPoll $cfg $isReady ([ref]$retryV2After)
             $answer=$poll.Answer
             $State.LastWake=ConvertTo-HomeWakeSummary $answer.last_wake ([DateTimeOffset]::UtcNow.ToUnixTimeSeconds())
@@ -526,11 +672,16 @@ function Invoke-HomeAgentWork($State,$Wake) {
                 $job=$answer.job
                 $id=$job.id
                 $action=$job.action
+                $diagnosticStep='validate-job'
+                $diagnosticClock.Restart()
+                $diagnosticAction=$action
                 $advanced=($action -is [string] -and $action -cin $actionsAdvanced)
                 $basic=($action -is [string] -and $action -cin $actionsBasic)
                 if($id -isnot [string] -or $id -cnotmatch '^[A-Za-z0-9_-]{24,64}$'){throw 'Invalid Home Remote job.'}
                 if($poll.Version -eq 1 -and -not $basic){throw 'Unsupported legacy Home Remote job.'}
                 $elapsed=[Diagnostics.Stopwatch]::StartNew()
+                $failureStep='preflight'
+                $actionClock=$elapsed
                 $result='not_ready'
                 # Read again after the poll so changed permissions or unpairing take effect before execution.
                 $fresh=$null
@@ -539,9 +690,14 @@ function Invoke-HomeAgentWork($State,$Wake) {
                    ($advanced -and -not (Test-HomeAdvancedJob $job)) -or
                    ($basic -and ($null -ne $job.profile -or $null -ne $job.revision)))){
                     $result='failed'
+                    $failureStep='validate-job'
                 }elseif($fresh -and $fresh.Token -ceq $cfg.Token -and $fresh.Origin -ceq $cfg.Origin -and
                     $fresh.Launcher -ceq $cfg.Launcher -and $action -cin $poll.Allowed -and
                     (Test-HomeAgentDispatchAllowed $State $isReady $action $fresh.Allowed)){
+                    $failureStep='execute-action'
+                    $diagnosticStep='execute-action'
+                    $actionClock=[Diagnostics.Stopwatch]::StartNew()
+                    $diagnosticClock.Restart()
                     if($basic){$result=Start-HomeAction $action $fresh.Launcher}
                     elseif($advanced){
                         $State.AdvancedBusy=$true
@@ -550,15 +706,32 @@ function Invoke-HomeAgentWork($State,$Wake) {
                     }
                 }
                 Write-HomeRemoteLog $action $result $elapsed.ElapsedMilliseconds
+                if($result -cin @('not_found','not_ready','failed','partial','interrupted')){
+                    Set-CafeHomeAgentError $State $action $failureStep $result $actionClock.ElapsedMilliseconds
+                }else{$State.ErrorDedupKey=$null}
+                $diagnosticStep='publish-result'
+                $diagnosticClock.Restart()
                 if($poll.Version -eq 2){
                     $null=Call-Home $cfg.Origin $cfg.Token '/device/v2/result' @{id=$id;result=$result}
                 }else{Send-HomeAgentResult $cfg $id $result}
                 $waitMs=0
-            }
+            }elseif($State.ReportableError -and $State.ReportableError.Step -cin @('configuration','poll')){$State.ErrorDedupKey=$null}
         }catch{
             $State.Ready=$false
-            if($_.Exception.Response -and [int]$_.Exception.Response.StatusCode -eq 401){$State.Connection='rejected';$State.LastWake=$null;$waitMs=6000}
+            $responseProp=$_.Exception.PSObject.Properties['Response']
+            $status=0
+            if($responseProp -and $responseProp.Value){
+                try{$status=[int]$responseProp.Value.StatusCode}catch{}
+            }
+            if($status -eq 401){$State.Connection='rejected';$State.LastWake=$null;$waitMs=6000}
             else{$State.Connection='unreachable';$waitMs=3000}
+            $result=if($diagnosticStep -in @('configuration','validate-job','execute-action')){'failed'}
+                    elseif($status -eq 401){'rejected'}
+                    elseif($status -eq 429 -or $status -eq 503){'endpoint_busy'}
+                    elseif($status -ge 500){'endpoint_error'}
+                    elseif($status -ge 400){'endpoint_denied'}
+                    else{'unreachable'}
+            Set-CafeHomeAgentError $State $diagnosticAction $diagnosticStep $result $diagnosticClock.ElapsedMilliseconds
         }
         if($waitMs -gt 0 -and -not $State.Quitting){[void]$Wake.WaitOne($waitMs)}
     }
@@ -835,7 +1008,7 @@ function Show-HomeAgentTray {
     $menu=$null
     $timer=$null
     $context=$null
-    $state=[hashtable]::Synchronized(@{Paused=$false;Quitting=$false;Ready=$false;LastPoll=[long]0;Connection='starting';LastWake=$null;AdvancedBusy=$false})
+    $state=[hashtable]::Synchronized(@{Paused=$false;Quitting=$false;Ready=$false;LastPoll=[long]0;Connection='starting';LastWake=$null;AdvancedBusy=$false;ReportableError=$null;ErrorDedupKey=$null})
     try{
         try{$held=$mutex.WaitOne(0)}catch [Threading.AbandonedMutexException]{$held=$true}
         if(-not $held){return}
@@ -850,7 +1023,7 @@ function Show-HomeAgentTray {
         $functions=@('Test-HomeMode','Test-Origin','Call-Home','Test-HomeRemoteLauncherName','Test-HomeRemoteLauncherPath','Read-HomeConfig','Disable-HomeRemote',
                      'Write-HomeRemoteLog','Test-HomeAgentCS2Session','Start-HomeAction','Test-HomeAgentDispatchAllowed',
                      'Send-HomeAgentResult','ConvertTo-HomeWakeSummary','Invoke-HomeAgentWork','Test-HomeUnlockedDesktop',
-                     'Test-HomeAdvancedJob','Test-HomeV2JobFields','Start-HomeAdvancedAction','Get-HomeAdvertisedActions','Invoke-HomeAgentPoll')
+                     'Test-HomeAdvancedJob','Test-HomeV2JobFields','Start-HomeAdvancedAction','Get-HomeAdvertisedActions','Invoke-HomeAgentPoll','Set-CafeHomeAgentError')
         $definitions=foreach($name in $functions){
             "function $name {"+[Environment]::NewLine+(Get-Command -Name $name -CommandType Function).Definition+[Environment]::NewLine+'}'
         }
@@ -881,6 +1054,13 @@ foreach($key in $locals.Keys){Set-Variable -Name $key -Value $locals[$key]}
         $settingsItem=$menu.Items.Add('Settings...')
         $openDashboard=$menu.Items.Add('Open dashboard')
         $openLogs=$menu.Items.Add('Open logs')
+        $sendErrorReport=$menu.Items.Add('Send error report...')
+        $reportMenuState=@{LastSubmitted=$null}
+        $sendErrorReport.Add_Click({
+            $sendErrorReport.Enabled=$false
+            try{Show-CafeHomeErrorReport $PackageHash $state.ReportableError $reportMenuState}
+            finally{$sendErrorReport.Enabled=$true}
+        })
         $quit=$menu.Items.Add('Quit until sign-in or Start agent')
         $proc=[Diagnostics.Process]::GetCurrentProcess()
         try{$started=$proc.StartTime.ToUniversalTime().Ticks}finally{$proc.Dispose()}

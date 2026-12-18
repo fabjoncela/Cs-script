@@ -79,7 +79,7 @@ try{
     $needed=@('Get-HomeAgentArguments','Get-HomeAgentTaskDigest','Get-HomeAgentSummary',
               'Test-HomeAgentDispatchAllowed','Send-HomeAgentResult','Invoke-HomeAgentWork',
               'ConvertTo-HomeWakeSummary','Format-HomeWakeSummary','Get-HomeAdvertisedActions','Invoke-HomeAgentPoll',
-              'Test-HomeAdvancedJob','Test-HomeV2JobFields','Start-HomeAdvancedAction','Save-HomeRemoteAllowed')
+              'Test-HomeAdvancedJob','Test-HomeV2JobFields','Start-HomeAdvancedAction','Save-HomeRemoteAllowed','Set-CafeHomeAgentError')
     foreach($name in $needed){
         $fn=$agentAst.Find({param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -ceq $name},$true)
         if(-not $fn){throw "Missing tray function $name."}
