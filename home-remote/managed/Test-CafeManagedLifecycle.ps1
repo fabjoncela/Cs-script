@@ -1,0 +1,101 @@
+$ErrorActionPreference='Stop'
+Set-StrictMode -Version Latest
+function Assert-Cafe($condition,[string]$message){if(-not $condition){throw $message}}
+$repo=(Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '../..')).Path
+Import-Module (Join-Path $PSScriptRoot 'CafeManagedCore.psm1') -ErrorAction Stop
+$github=Import-Module (Join-Path $PSScriptRoot 'CafeManagedGitHub.psm1') -PassThru -Force -ErrorAction Stop
+$producer=Join-Path $PSScriptRoot 'Release-Package.ps1'
+$tmp=[IO.Path]::GetFullPath([IO.Path]::GetTempPath()).TrimEnd('\','/')
+$ticket='CafeManagedLifecycle-'+[Guid]::NewGuid().ToString('N')
+$fixture=Join-Path $tmp $ticket
+[void][IO.Directory]::CreateDirectory($fixture)
+try{
+    $install=Join-Path $fixture 'managed'
+    [void][IO.Directory]::CreateDirectory($install)
+    $csp=New-Object Security.Cryptography.CspParameters(24)
+    $csp.Flags=[Security.Cryptography.CspProviderFlags]::CreateEphemeralKey
+    $rsa=New-Object Security.Cryptography.RSACryptoServiceProvider(2048,$csp)
+    $keyFile=Join-Path $fixture 'disposable-signing-key.xml'
+    $pub=Join-Path $install 'publisher-key.xml'
+    try{
+        [IO.File]::WriteAllText($keyFile,$rsa.ToXmlString($true))
+        [IO.File]::WriteAllText($pub,$rsa.ToXmlString($false))
+    }finally{$rsa.Dispose()}
+    $out1=Join-Path $fixture 'release-1'
+    $manifest1=& $producer -SourceDirectory $repo -OutputDirectory $out1 -SigningKeyPath $keyFile -PublicKeyPath $pub
+    $name='cafe-home-runtime'
+    $empty=Get-CafeManagedCurrent -Root $install
+    Assert-Cafe ($empty.Status -eq 'NoCurrent') 'Provisioning a public key must not select a release.'
+    $pair1=@{Root=$install;ManifestPath=(Join-Path $out1 "$name.manifest.json");SignaturePath=(Join-Path $out1 "$name.manifest.sig");PackagePath=(Join-Path $out1 "$name.zip")}
+    $stage1=Stage-CafeManagedRelease @pair1
+    Assert-Cafe ($stage1.Version -eq $manifest1.version) 'Producer output must be accepted by the independent staging core.'
+    Assert-Cafe ((Get-CafeManagedCurrent -Root $install).Status -eq 'NoCurrent') 'Staging must not select a release.'
+    $null=Switch-CafeManagedRelease -Root $install -Version $manifest1.version -IdleCheck {return $true}
+    $current=Get-CafeManagedCurrent -Root $install
+    Assert-Cafe ($current.Status -eq 'Active' -and $current.Version -eq $manifest1.version) 'Initial switch must select the verified pair.'
+    $null=Confirm-CafeManagedRelease -Root $install -Version $manifest1.version
+    Assert-Cafe ((Get-CafeManagedCurrent -Root $install).Confirmed) 'Health confirmation must be visible to the caller.'
+
+    $source2=Join-Path $fixture 'source-2'
+    [void][IO.Directory]::CreateDirectory((Join-Path $source2 'home-remote'))
+    Copy-Item -LiteralPath (Join-Path $repo 'home-remote/HomeRemote.ps1') -Destination (Join-Path $source2 'home-remote/HomeRemote.ps1')
+    $version=[Version]::Parse($manifest1.version)
+    $next='{0}.{1}.{2}.{3}' -f $version.Major,$version.Minor.ToString('00'),$version.Build.ToString('00'),($version.Revision+1)
+    $bat=[IO.File]::ReadAllText((Join-Path $repo 'cafe.bat'))
+    $oldLine='# CAFE_RELEASE='+$manifest1.version
+    Assert-Cafe ($bat.Contains($oldLine)) 'Fixture launcher needs the release marker.'
+    [IO.File]::WriteAllText((Join-Path $source2 'cafe.bat'),$bat.Replace($oldLine,'# CAFE_RELEASE='+$next),[Text.UTF8Encoding]::new($false))
+    $out2=Join-Path $fixture 'release-2'
+    $manifest2=& $producer -SourceDirectory $source2 -OutputDirectory $out2 -SigningKeyPath $keyFile -PublicKeyPath $pub
+    $tag='cafe-home-runtime-v'+$manifest2.version
+    $feedAssets=@(foreach($asset in @("$name.manifest.json","$name.manifest.sig","$name.zip")){
+        @{name=$asset;state='uploaded';size=(Get-Item -LiteralPath (Join-Path $out2 $asset)).Length;
+          browser_download_url='https://never-use-this-address.invalid/'}
+    })
+    $feed=([Text.UTF8Encoding]::new($false)).GetBytes((ConvertTo-Json -InputObject @(
+        @{tag_name=$tag;immutable=$true;draft=$false;prerelease=$false;assets=$feedAssets}
+    ) -Depth 5 -Compress))
+    # Replace the network transport only inside the disposable test.
+    & $github {
+        param($releaseDir,$expectedTag,$json)
+        $script:fixtureBundle=$releaseDir
+        $script:fixtureTag=$expectedTag
+        $script:fixtureFeed=$json
+        $script:fixtureDownloadCount=0
+        function script:Read-CafeManagedGitHubBytes([Uri]$Uri,[long]$Limit,[string[]]$Hosts){
+            if($Uri.AbsoluteUri -ceq 'https://api.github.com/repos/fabjoncela/Cs-script/releases?per_page=100'){
+                return ,$script:fixtureFeed
+            }
+            $expect='https://github.com/fabjoncela/Cs-script/releases/download/'+$script:fixtureTag+'/'
+            if(-not $Uri.AbsoluteUri.StartsWith($expect,[StringComparison]::Ordinal)){throw 'Unexpected fixture download URI.'}
+            $asset=$Uri.Segments[-1]
+            if($asset -cnotin @('cafe-home-runtime.zip','cafe-home-runtime.manifest.json','cafe-home-runtime.manifest.sig')){
+                throw 'Unexpected fixture download asset.'
+            }
+            $script:fixtureDownloadCount++
+            return ,([IO.File]::ReadAllBytes((Join-Path $script:fixtureBundle $asset)))
+        }
+    } $out2 $tag $feed
+    $staged=Invoke-CafeManagedGitHubStage -Root $install
+    Assert-Cafe ($staged.Status -eq 'Staged' -and $staged.Version -eq $manifest2.version) ('Downloader or stager rejected the release: '+$staged.Status)
+    Assert-Cafe ((Get-CafeManagedCurrent -Root $install).Version -eq $manifest1.version) 'Download must not activate itself.'
+    Assert-Cafe ((& $github { $script:fixtureDownloadCount }) -eq 3) 'Only the three fixed assets may be downloaded.'
+    $null=Switch-CafeManagedRelease -Root $install -Version $manifest2.version -IdleCheck {return $false}
+    Assert-Cafe ((Get-CafeManagedCurrent -Root $install).Version -eq $manifest1.version) 'Busy activation must leave the original pair selected.'
+    $null=Switch-CafeManagedRelease -Root $install -Version $manifest2.version -IdleCheck {return $true}
+    Assert-Cafe ((Get-CafeManagedCurrent -Root $install).Version -eq $manifest2.version) 'An idle switch must change the pair together.'
+    Assert-Cafe (-not ((Get-CafeManagedCurrent -Root $install).Confirmed)) 'New release cannot mark itself healthy.'
+    $null=Rollback-CafeManagedRelease -Root $install -IdleCheck {return $true}
+    $after=Get-CafeManagedCurrent -Root $install
+    Assert-Cafe ($after.Version -eq $manifest1.version -and $after.HighWaterVersion -eq $manifest2.version) 'Rollback should restore only the known-good pair and retain the rejected-version threshold.'
+    $again=Invoke-CafeManagedGitHubStage -Root $install
+    Assert-Cafe ($again.Status -eq 'NoEligibleRelease') 'Do not download the same rejected release again.'
+    Assert-Cafe ((& $github { $script:fixtureDownloadCount }) -eq 3) 'Version threshold must be applied before downloads.'
+    'Cafe managed lifecycle checks passed using disposable signed artifacts and a mocked GitHub feed.'
+}finally{
+    $resolved=Get-Item -LiteralPath $fixture -ErrorAction SilentlyContinue
+    if($resolved -and ($resolved.Attributes -band [IO.FileAttributes]::ReparsePoint) -eq 0 -and
+       $resolved.Name -ceq $ticket -and $resolved.Parent.FullName.TrimEnd('\','/') -ieq $tmp){
+        Remove-Item -LiteralPath $resolved.FullName -Recurse -Force -ErrorAction Stop
+    }
+}

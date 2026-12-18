@@ -126,7 +126,12 @@ function Invoke-CafeManagedGitHubStage {
         $enc=[Text.UTF8Encoding]::new($false,$true)
         $feed=[Uri]("https://api.github.com/repos/$script:ManagedRepository/releases?per_page=100")
         $metadata=Read-CafeManagedGitHubBytes $feed 16777216 @('api.github.com')
-        $releases=@(ConvertFrom-Json -InputObject ($enc.GetString($metadata)) -ErrorAction Stop)
+        $feedText=$enc.GetString($metadata)
+        if(-not $feedText.TrimStart().StartsWith('[')){throw 'Expected a release list.'}
+        # Windows PowerShell emits the entire JSON array as a single pipeline
+        # item. Assign first, then normalize the result to avoid a nested array.
+        $parsedReleases=ConvertFrom-Json -InputObject $feedText -ErrorAction Stop
+        $releases=@($parsedReleases)
         $pick=Select-CafeManagedGitHubRelease -Releases $releases -MinimumVersion $minimum
     }catch{
         return [pscustomobject]@{Status='ReleaseFeedUnavailable';Version=$null}
