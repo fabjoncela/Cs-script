@@ -2,7 +2,7 @@
 set "CAFE_SCRIPT=%~f0"
 set "CAFE_RESTART_SIGNAL=%TEMP%\CafeLauncher-restart-%RANDOM%-%RANDOM%.flag"
 :CAFE_LAUNCH
-"%SystemRoot%\System32\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -ExecutionPolicy Bypass -STA -WindowStyle Hidden -Command "try { $l=[IO.File]::ReadAllLines($env:CAFE_SCRIPT); $i=[Array]::IndexOf($l,'# POWERSHELL_GUI'); if($i -lt 0){throw 'PowerShell script marker not found'}; $code=($l[($i+1)..($l.Length-1)] -join [Environment]::NewLine); $t=$null; $er=$null; [void][System.Management.Automation.Language.Parser]::ParseInput($code,[ref]$t,[ref]$er); if($er.Count -gt 0){throw ('PowerShell syntax: '+$er[0].ToString())}; Invoke-Expression $code } catch { $msg=$_.ToString()+' '+$_.ScriptStackTrace; try { [IO.File]::WriteAllText((Join-Path $env:TEMP 'CafeLauncher-startup-error.log'),$msg) } catch {}; try { Add-Content -LiteralPath (Join-Path $env:TEMP 'CafeLauncher.log') -Value ((Get-Date -Format 'HH:mm:ss')+' [ERROR] Launcher startup failed: '+$msg) -Encoding UTF8 } catch {}; try { Add-Type -AssemblyName System.Windows.Forms; [void][System.Windows.Forms.MessageBox]::Show($msg,'CafeLauncher Startup Error') } catch {} }"
+"%SystemRoot%\System32\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -ExecutionPolicy Bypass -STA -WindowStyle Hidden -Command "$lease=$null; try { $env:CAFE_SHARED_VERIFIED_PAYLOAD=$null; $useShared=$false; if($env:CAFE_LAUNCHER_TEST_MODE -cne '1'){ $root=Join-Path $env:LOCALAPPDATA 'CafeLauncher\Managed'; try { $null=[IO.File]::GetAttributes((Join-Path $root 'shared-launch.json')); $useShared=$true } catch [IO.FileNotFoundException] {} catch [IO.DirectoryNotFoundException] {} }; if($useShared){ $bootstrap=Join-Path $root 'bootstrap\Resolve-CafeSharedEntry.ps1'; for($p=$bootstrap;$p;$p=[IO.Path]::GetDirectoryName($p)){ if(([IO.File]::GetAttributes($p)) -band [IO.FileAttributes]::ReparsePoint){throw 'Managed Cafe bootstrap path is redirected.'} }; $f=[IO.FileStream]::new($bootstrap,'Open','Read','Read'); try { if($f.Length -lt 1 -or $f.Length -gt 65536){throw 'Managed Cafe bootstrap has an invalid length.'}; $reader=[IO.StreamReader]::new($f,[Text.UTF8Encoding]::new($false,$true),$false,4096,$true); try { $source=$reader.ReadToEnd() } finally { $reader.Dispose() } } finally { $f.Dispose() }; if($source[0] -eq [char]0xfeff -or $source -match '\r(?!\n)'){throw 'Managed Cafe bootstrap encoding is invalid.'}; $source=$source.Replace(([string][char]13+[string][char]10),[string][char]10); $sha=[Security.Cryptography.SHA256]::Create(); try { $digest=[BitConverter]::ToString($sha.ComputeHash([Text.Encoding]::UTF8.GetBytes($source))).Replace('-','').ToLowerInvariant() } finally { $sha.Dispose() }; if($digest -cne 'e65362adcd88c66265a8ed17ca7156509f98f585a9f9e29f58c1732e8c79ab85'){throw 'Managed Cafe could not be verified. Use the approved local repair; no other copy was opened.'}; $pick=& ([scriptblock]::Create($source)) -Root $root; if(-not $pick -or $pick.Session -isnot [IO.FileStream]){throw 'Managed Cafe did not return a verified session.'}; $lease=$pick.Session; $env:CAFE_SCRIPT=$pick.Path; $env:CAFE_SHARED_VERIFIED_PAYLOAD='1'; $l=[string[]]$pick.Lines } else { $l=[IO.File]::ReadAllLines($env:CAFE_SCRIPT) }; $i=[Array]::IndexOf($l,'# POWERSHELL_GUI'); if($i -lt 0){throw 'PowerShell script marker not found'}; $code=($l[($i+1)..($l.Length-1)] -join [Environment]::NewLine); $t=$null; $er=$null; [void][System.Management.Automation.Language.Parser]::ParseInput($code,[ref]$t,[ref]$er); if($er.Count -gt 0){throw ('PowerShell syntax: '+$er[0].ToString())}; Invoke-Expression $code } catch { $msg=$_.ToString()+' '+$_.ScriptStackTrace; try { [IO.File]::WriteAllText((Join-Path $env:TEMP 'CafeLauncher-startup-error.log'),$msg) } catch {}; try { Add-Content -LiteralPath (Join-Path $env:TEMP 'CafeLauncher.log') -Value ((Get-Date -Format 'HH:mm:ss')+' [ERROR] Launcher startup failed: '+$msg) -Encoding UTF8 } catch {}; try { Add-Type -AssemblyName System.Windows.Forms; [void][System.Windows.Forms.MessageBox]::Show($msg,'CafeLauncher Startup Error') } catch {} } finally { if($lease){$lease.Dispose()} }"
 if exist "%CAFE_RESTART_SIGNAL%" (
     del /q "%CAFE_RESTART_SIGNAL%" >nul 2>&1
     goto CAFE_LAUNCH
@@ -13,6 +13,7 @@ exit /b
 # POWERSHELL_GUI
 # CAFE_RELEASE=2026.12.18.8
 # CAFE_HOME_REMOTE_V1
+# CAFE_SHARED_MANAGED_V1
 # CAFE_HOME_REMOTE_PLAY_V2
 # CAFE_HOME_REMOTE_DO_ALL_V1
 # CAFE_WEB_DO_ALL_LOGFC_V1
@@ -4412,6 +4413,10 @@ function Restart-CafeLauncherAfterUpdate {
 
 function Check-CafeLauncherUpdates {
     param([switch]$Manual,[object]$RemoteMetadata)
+    if($env:CAFE_SHARED_VERIFIED_PAYLOAD -ceq '1'){
+        if($Manual){[void][System.Windows.Forms.MessageBox]::Show('This shared verified Cafe copy is maintained by the approved installation. The legacy updater is off.','Managed Cafe')}
+        return
+    }
     if($script:CafeLauncherTestMode){
         Write-Log 'Launcher update checks are disabled in TEST BUILD mode.' 'INFO'
         if($Manual){[System.Windows.Forms.MessageBox]::Show('Update checks are disabled for this development test build.','TEST BUILD','OK','Information') | Out-Null}
@@ -4577,6 +4582,7 @@ function Check-CafeLauncherUpdates {
 }
 
 function Start-CafeLauncherUpdateCheckAsync {
+    if($env:CAFE_SHARED_VERIFIED_PAYLOAD -ceq '1'){[CafeTimingTrace]::MarkStartupComplete();return}
     if($script:CafeLauncherTestMode){
         Write-Log 'Automatic launcher update check skipped in TEST BUILD mode.' 'INFO'
         [CafeTimingTrace]::MarkStartupComplete()
