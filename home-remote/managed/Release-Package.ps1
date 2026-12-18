@@ -1,0 +1,260 @@
+#requires -Version 5.1
+[CmdletBinding(DefaultParameterSetName='Build')]
+param(
+    [Parameter(Mandatory,ParameterSetName='Build')]
+    [string]$SourceDirectory,
+    [Parameter(Mandatory,ParameterSetName='Build')]
+    [string]$OutputDirectory,
+    [Parameter(Mandatory,ParameterSetName='Build')]
+    [string]$SigningKeyPath,
+    [Parameter(Mandatory,ParameterSetName='Verify')]
+    [string]$ReleaseDirectory,
+    [Parameter(Mandatory)]
+    [string]$PublicKeyPath,
+    [Parameter(ParameterSetName='Verify')]
+    [string]$ExpectedTag
+)
+Set-StrictMode -Version Latest
+$ErrorActionPreference = 'Stop'
+Add-Type -AssemblyName System.IO.Compression
+$script:ReleaseEncoding = New-Object Text.UTF8Encoding($false, $true)
+$script:MaxFileBytes = 8388608
+$script:MaxZipBytes = 16777216
+$script:MaxManifestBytes = 8192
+$script:ReleaseNames = @('cafe.bat','HomeRemote.ps1')
+
+function Read-BoundedBytes {
+    param([string]$Path, [int]$Limit)
+    $stream = [IO.File]::Open($Path, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::Read)
+    try {
+        if ($stream.Length -lt 1 -or $stream.Length -gt $Limit) { throw 'File length is outside the permitted range.' }
+        [byte[]]$bytes = New-Object byte[] ([int]$stream.Length)
+        $offset = 0
+        while ($offset -lt $bytes.Length) {
+            $read = $stream.Read($bytes, $offset, $bytes.Length - $offset)
+            if ($read -eq 0) { throw 'The file was truncated while reading.' }
+            $offset += $read
+        }
+        if ($stream.ReadByte() -ne -1) { throw 'The file grew while reading.' }
+        return ,$bytes
+    } finally { $stream.Dispose() }
+}
+
+function Get-BytesHash {
+    param([byte[]]$Bytes)
+    $hash = [Security.Cryptography.SHA256]::Create()
+    try { return [BitConverter]::ToString($hash.ComputeHash($Bytes)).Replace('-','').ToLowerInvariant() }
+    finally { $hash.Dispose() }
+}
+
+function Open-ReleaseKey {
+    param([string]$Path, [bool]$Private)
+    # Parse structurally before passing to RSA, with DTD and external resolution disabled.
+    $settings = New-Object Xml.XmlReaderSettings
+    $settings.DtdProcessing = [Xml.DtdProcessing]::Prohibit
+    $settings.XmlResolver = $null
+    $bytes = Read-BoundedBytes ($ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($Path)) 16384
+    $memory = New-Object IO.MemoryStream(,$bytes)
+    $reader = [Xml.XmlReader]::Create($memory, $settings)
+    $rsa = $null
+    try {
+        $xml = New-Object Xml.XmlDocument
+        $xml.XmlResolver = $null
+        $xml.Load($reader)
+        $root = $xml.DocumentElement
+        if ($null -eq $root -or $root.Name -cne 'RSAKeyValue' -or $root.Attributes.Count -ne 0) { throw 'Invalid RSA XML key.' }
+        $names = @('Modulus','Exponent')
+        if ($Private) { $names += @('P','Q','DP','DQ','InverseQ','D') }
+        $fields = @($root.ChildNodes)
+        if ($fields.Count -ne $names.Count) { throw 'Unexpected RSA XML fields for key type.' }
+        $parameters = New-Object Security.Cryptography.RSAParameters
+        foreach ($name in $names) {
+            $matching = @($fields | Where-Object { $_.Name -ceq $name })
+            if ($matching.Count -ne 1 -or $matching[0].Attributes.Count -ne 0 -or
+                $matching[0].ChildNodes.Count -ne 1 -or $matching[0].FirstChild.NodeType -ne [Xml.XmlNodeType]::Text) {
+                throw 'Invalid RSA XML fields.'
+            }
+            $parameters.$name = [Convert]::FromBase64String($matching[0].InnerText)
+        }
+        $rsa = [Security.Cryptography.RSA]::Create()
+        $rsa.ImportParameters($parameters)
+        if ($rsa.KeySize -lt 2048 -or $rsa.KeySize -gt 4096) { throw 'Use a 2048 to 4096 bit RSA key.' }
+        return $rsa
+    } catch {
+        if ($null -ne $rsa) { $rsa.Dispose() }
+        throw 'Could not load the supplied RSA XML key. Check key type and size.'
+    } finally {
+        $reader.Dispose()
+        $memory.Dispose()
+        [Array]::Clear($bytes, 0, $bytes.Length)
+    }
+}
+
+function Read-LauncherIdentity {
+    param([byte[]]$Bat, [byte[]]$Addon)
+    $launcher = $script:ReleaseEncoding.GetString($Bat)
+    if ($launcher -match '(?<!\r)\n|\r(?!\n)') { throw 'The launcher must retain its Windows CRLF line endings.' }
+    $markers = [regex]::Matches($launcher, '(?m)^# CAFE_RELEASE=[^\r\n]*')
+    if ($markers.Count -ne 1 -or $markers[0].Value -cnotmatch '^# CAFE_RELEASE=([0-9]{4}\.[0-9]{2}\.[0-9]{2}\.(?:0|[1-9][0-9]{0,8}))$') {
+        throw 'Expected one Cafe launcher release marker in YYYY.MM.DD.N format.'
+    }
+    $version = $Matches[1]
+    $null = [DateTime]::ParseExact($version.Substring(0,10), 'yyyy.MM.dd', [Globalization.CultureInfo]::InvariantCulture)
+    $definitions = [regex]::Matches($launcher, '(?m)^function Get-CafeHomeRemotePackageHash\b')
+    $pins = [regex]::Matches($launcher, "(?m)^function Get-CafeHomeRemotePackageHash[ \t]*\{[ \t]*\r?\n[ \t]*return[ \t]+'([0-9a-f]{64})'[ \t]*\r?\n\}[ \t]*(?=\r?$)")
+    if ($definitions.Count -ne 1 -or $pins.Count -ne 1 -or (Get-BytesHash $Addon) -cne $pins[0].Groups[1].Value) {
+        throw 'HomeRemote.ps1 does not match the launcher pin.'
+    }
+    return $version
+}
+
+function Assert-JsonFields {
+    param($Object, [string[]]$Names)
+    if ($null -eq $Object -or $Object -isnot [pscustomobject]) { throw 'Expected a JSON object.' }
+    $properties = @($Object.PSObject.Properties.Name)
+    if ($properties.Count -ne $Names.Count) { throw 'Unexpected manifest fields.' }
+    foreach ($name in $Names) { if ($properties -cnotcontains $name) { throw 'Unexpected manifest fields.' } }
+}
+
+function Test-ReleaseInteger {
+    param($Value)
+    return ($Value -is [int] -or $Value -is [long])
+}
+
+function Verify-Release {
+    param([string]$Directory, [Security.Cryptography.RSA]$PublicKey, [string]$Tag)
+    $manifestBytes = Read-BoundedBytes (Join-Path $Directory 'cafe-home-runtime.manifest.json') $script:MaxManifestBytes
+    $signature = Read-BoundedBytes (Join-Path $Directory 'cafe-home-runtime.manifest.sig') 512
+    if ($signature.Length -ne ($PublicKey.KeySize / 8) -or -not $PublicKey.VerifyData($manifestBytes, $signature,
+        [Security.Cryptography.HashAlgorithmName]::SHA256, [Security.Cryptography.RSASignaturePadding]::Pkcs1)) {
+        throw 'Manifest signature rejected.'
+    }
+    $manifest = $script:ReleaseEncoding.GetString($manifestBytes) | ConvertFrom-Json
+    Assert-JsonFields $manifest @('schema','version','packageSha256','packageBytes','files')
+    if (-not (Test-ReleaseInteger $manifest.schema) -or $manifest.schema -ne 1 -or
+        $manifest.version -isnot [string] -or $manifest.version -cnotmatch '^[0-9]{4}\.[0-9]{2}\.[0-9]{2}\.(?:0|[1-9][0-9]{0,8})$' -or
+        $manifest.packageSha256 -isnot [string] -or $manifest.packageSha256 -cnotmatch '\A[0-9a-f]{64}\z' -or
+        -not (Test-ReleaseInteger $manifest.packageBytes) -or
+        $manifest.packageBytes -lt 1 -or $manifest.packageBytes -gt $script:MaxZipBytes -or
+        $manifest.files -isnot [array] -or $manifest.files.Count -ne $script:ReleaseNames.Count) {
+        throw 'Invalid manifest metadata.'
+    }
+    if ($Tag -and $Tag -cne ('cafe-home-runtime-v' + $manifest.version)) { throw 'Release tag does not match the signed launcher version.' }
+    $zip = Read-BoundedBytes (Join-Path $Directory 'cafe-home-runtime.zip') $script:MaxZipBytes
+    if ($zip.Length -ne $manifest.packageBytes -or (Get-BytesHash $zip) -cne $manifest.packageSha256) { throw 'Package integrity check failed.' }
+    $entries = @{}
+    foreach ($item in $manifest.files) {
+        Assert-JsonFields $item @('name','sha256','bytes')
+        if ($item.name -isnot [string] -or $script:ReleaseNames -cnotcontains $item.name -or
+            $entries.ContainsKey($item.name) -or
+            $item.sha256 -isnot [string] -or $item.sha256 -cnotmatch '\A[0-9a-f]{64}\z' -or
+            -not (Test-ReleaseInteger $item.bytes) -or $item.bytes -lt 1 -or $item.bytes -gt $script:MaxFileBytes) {
+            throw 'Invalid manifest payload file.'
+        }
+        $entries.Add($item.name, $item)
+    }
+
+    $payload = @{}
+    $memory = New-Object IO.MemoryStream(,$zip)
+    $archive = $null
+    try {
+        $archive = New-Object IO.Compression.ZipArchive($memory, [IO.Compression.ZipArchiveMode]::Read)
+        if ($archive.Entries.Count -ne $script:ReleaseNames.Count) { throw 'Unexpected archive entry count.' }
+        foreach ($entry in $archive.Entries) {
+            $name = $entry.FullName
+            if ($script:ReleaseNames -cnotcontains $name -or $payload.ContainsKey($name)) { throw 'Unexpected archive entry.' }
+            $item = $entries[$name]
+            if ($entry.Length -ne $item.bytes) { throw 'Archive file length does not match manifest.' }
+            # Verify bytes without extracting. This also rejects truncated/overstated compressed streams.
+            $stream = $entry.Open()
+            try {
+                [byte[]]$buffer = New-Object byte[] ([int]$item.bytes)
+                $offset = 0
+                while ($offset -lt $buffer.Length) {
+                    $read = $stream.Read($buffer, $offset, $buffer.Length - $offset)
+                    if ($read -eq 0) { throw 'Truncated archive entry.' }
+                    $offset += $read
+                }
+                if ($stream.ReadByte() -ne -1 -or (Get-BytesHash $buffer) -cne $item.sha256) { throw 'Archive file integrity check failed.' }
+                $payload.Add($name, $buffer)
+            } finally { $stream.Dispose() }
+        }
+    } finally {
+        if ($null -ne $archive) { $archive.Dispose() }
+        $memory.Dispose()
+    }
+    if ((Read-LauncherIdentity $payload['cafe.bat'] $payload['HomeRemote.ps1']) -cne $manifest.version) {
+        throw 'Launcher version does not match signed manifest.'
+    }
+    return $manifest
+}
+
+$publicKey = Open-ReleaseKey $PublicKeyPath $false
+try {
+    if ($PSCmdlet.ParameterSetName -eq 'Verify') {
+        Verify-Release ($ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($ReleaseDirectory)) $publicKey $ExpectedTag
+        return
+    }
+
+    $source = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($SourceDirectory)
+    $output = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($OutputDirectory).TrimEnd([char[]]@('\','/'))
+    $parent = [IO.Path]::GetDirectoryName($output)
+    if (-not $parent -or -not [IO.Directory]::Exists($parent) -or (Test-Path -LiteralPath $output)) {
+        throw 'Choose a new output directory with an existing parent.'
+    }
+    $payload = @{
+        'cafe.bat'       = Read-BoundedBytes (Join-Path $source 'cafe.bat') $script:MaxFileBytes
+        'HomeRemote.ps1' = Read-BoundedBytes (Join-Path $source 'home-remote\HomeRemote.ps1') $script:MaxFileBytes
+    }
+    $version = Read-LauncherIdentity $payload['cafe.bat'] $payload['HomeRemote.ps1']
+    $signingKey = Open-ReleaseKey $SigningKeyPath $true
+    $stage = Join-Path $parent ('.cafe-release-' + [Guid]::NewGuid().ToString('N'))
+    $created = $false
+    try {
+        if ($signingKey.ToXmlString($false) -cne $publicKey.ToXmlString($false)) { throw 'Signing key does not match the expected public key.' }
+        [void][IO.Directory]::CreateDirectory($stage)
+        $created = $true
+        $archivePath = Join-Path $stage 'cafe-home-runtime.zip'
+        $zipStream = [IO.File]::Open($archivePath, [IO.FileMode]::CreateNew)
+        $archive = $null
+        $files = @()
+        try {
+            $archive = New-Object IO.Compression.ZipArchive($zipStream, [IO.Compression.ZipArchiveMode]::Create)
+            foreach ($name in $script:ReleaseNames) {
+                $bytes = $payload[$name]
+                $entry = $archive.CreateEntry($name, [IO.Compression.CompressionLevel]::Optimal)
+                $entry.LastWriteTime = [DateTimeOffset]::Parse('1980-01-01T00:00:00+00:00')
+                $file = $entry.Open()
+                try { $file.Write($bytes, 0, $bytes.Length) } finally { $file.Dispose() }
+                $files += [ordered]@{ name = $name; sha256 = Get-BytesHash $bytes; bytes = $bytes.Length }
+            }
+        } finally {
+            if ($null -ne $archive) { $archive.Dispose() }
+            $zipStream.Dispose()
+        }
+        $zip = Read-BoundedBytes $archivePath $script:MaxZipBytes
+        $manifestBytes = $script:ReleaseEncoding.GetBytes(([ordered]@{
+            schema = 1
+            version = $version
+            packageSha256 = Get-BytesHash $zip
+            packageBytes = $zip.Length
+            files = $files
+        } | ConvertTo-Json -Depth 4 -Compress) + [char]10)
+        $signature = $signingKey.SignData($manifestBytes, [Security.Cryptography.HashAlgorithmName]::SHA256,
+            [Security.Cryptography.RSASignaturePadding]::Pkcs1)
+        [IO.File]::WriteAllBytes((Join-Path $stage 'cafe-home-runtime.manifest.json'), $manifestBytes)
+        [IO.File]::WriteAllBytes((Join-Path $stage 'cafe-home-runtime.manifest.sig'), $signature)
+        $verified = Verify-Release $stage $publicKey ('cafe-home-runtime-v' + $version)
+        [IO.Directory]::Move($stage, $output)
+        $created = $false
+        $verified
+    } finally {
+        $signingKey.Dispose()
+        if ($created) {
+            foreach ($name in @('cafe-home-runtime.manifest.json','cafe-home-runtime.manifest.sig','cafe-home-runtime.zip')) {
+                [IO.File]::Delete((Join-Path $stage $name))
+            }
+            [IO.Directory]::Delete($stage)
+        }
+    }
+} finally { $publicKey.Dispose() }
