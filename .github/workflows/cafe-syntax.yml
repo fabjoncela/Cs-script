@@ -19,6 +19,7 @@ on:
       - 'tools/Test-ProfileCfgSensitivity.ps1'
       - 'tools/Test-GitHubSyncAuth.ps1'
       - 'tools/Test-SteamLaunchOptions.ps1'
+      - 'tools/Test-DoAllSteamPreflight.ps1'
       - 'tools/Test-ProfileCfgInstall.ps1'
       - 'tools/Test-CS2GraphicsCapture.ps1'
       - 'tools/Test-CrosshairShareCode.ps1'
@@ -66,6 +67,7 @@ on:
       - 'tools/Test-ProfileCfgSensitivity.ps1'
       - 'tools/Test-GitHubSyncAuth.ps1'
       - 'tools/Test-SteamLaunchOptions.ps1'
+      - 'tools/Test-DoAllSteamPreflight.ps1'
       - 'tools/Test-ProfileCfgInstall.ps1'
       - 'tools/Test-CS2GraphicsCapture.ps1'
       - 'tools/Test-CrosshairShareCode.ps1'
@@ -121,6 +123,7 @@ jobs:
         run: |
           & "$env:GITHUB_WORKSPACE\home-remote\Test-HomeRemote.ps1"
           & "$env:GITHUB_WORKSPACE\home-remote\Test-HomeErrorReport.ps1"
+          & "$env:GITHUB_WORKSPACE\tools\Test-DoAllSteamPreflight.ps1"
       - name: Validate managed Cafe update packages with disposable keys
         shell: powershell
         run: |
