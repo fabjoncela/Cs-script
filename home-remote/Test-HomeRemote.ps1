@@ -260,7 +260,7 @@ try{
         return 'launch_requested'
     }
     $actionsBasic=@('open-steam','open-nvidia','open-cafe','detect-pc')
-    $actionsAdvanced=@('apply-profile','apply-graphics','play-exec','logfc','rdyrepeek')
+    $actionsAdvanced=@('apply-profile','apply-graphics','play-exec','logfc','rdyrepeek','do-all')
     $actionsHome=$actionsBasic+$actionsAdvanced
     function Call-Home($Origin,$Token,$Route,$Body) {
         if($Route -ceq '/device/v2/poll'){throw [HomeRemoteFixtureHttpError]::new(400)}
@@ -336,7 +336,7 @@ try{
     if(-not (Test-HomeV2JobFields $advancedJob) -or -not (Test-HomeAdvancedJob $advancedJob)){throw 'Valid advanced envelope rejected.'}
     foreach($invalid in @(
         @{id=('j'*42);action='play-exec';profile='FabMode';revision=12},
-        @{id=('j'*43);action='do-all';profile='FabMode';revision=12},
+        @{id=('j'*43);action='do-all';profile='FabMode';revision=0},
         @{id=('j'*43);action='apply-profile';profile='../FabMode';revision=12},
         @{id=('j'*43);action='apply-graphics';profile='ArliMode';revision='12'},
         @{id=('j'*43);action='logfc';profile='FabMode';revision=0},
@@ -354,7 +354,7 @@ try{
     [IO.File]::WriteAllText($configPath,'{"origin":"fixture","secret":"dpapi-stub","launcher":"saved.bat","allowed":["detect-pc"],"other":{"one":"two"}}')
     Save-HomeRemoteAllowed @('detect-pc','play-exec','do-all','not-a-command')
     $savedRecord=Get-Content -LiteralPath $configPath -Raw | ConvertFrom-Json
-    if(($savedRecord.allowed -join ',') -cne 'detect-pc,play-exec' -or $savedRecord.secret -cne 'dpapi-stub' -or
+    if(($savedRecord.allowed -join ',') -cne 'detect-pc,play-exec,do-all' -or $savedRecord.secret -cne 'dpapi-stub' -or
        $savedRecord.origin -cne 'fixture' -or $savedRecord.launcher -cne 'saved.bat' -or $savedRecord.other.one -cne 'two'){
         throw 'Saving permissions changed pairing fields or accepted a non-allowlisted action.'
     }
@@ -424,7 +424,7 @@ try{
         if(-not $definition){throw "Missing private worker helper $name."}
     }
     $flags=@('CAFE_SCRIPT','CAFE_HOME_PLAY_V2_ACTION','CAFE_HOME_PLAY_V2_ID','CAFE_HOME_PLAY_V2_PROFILE',
-             'CAFE_HOME_PLAY_V2_REVISION','CAFE_HOME_ACTION','CAFE_WEB_ACTION')
+             'CAFE_HOME_PLAY_V2_REVISION','CAFE_HOME_ACTION','CAFE_WEB_ACTION','CAFE_HOME_DO_ALL_STAGE')
     foreach($name in $flags){if(-not $saved.ContainsKey($name)){$saved[$name]=[Environment]::GetEnvironmentVariable($name)}}
     $early=@($ast.FindAll({param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst]},$true) |
         Where-Object {$_.Name -cin @('Test-CafeHomePlayConfiguration','Confirm-CafeHomePlayLocalGate','Get-CafeHomePlayExitCode')} |
@@ -437,6 +437,67 @@ function Invoke-CafeWebApplyProfile($ProfileName) {
     [pscustomobject]@{schemaVersion=1;state='COMPLETED';result=@{data=@{executionOutcomeKnown=$true}}}
 }
 '@
+    foreach($name in @('Invoke-CafeWebDoAll','New-CafeWebProfileActionEnvelope')){
+        $definition=$ast.Find({param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -ceq $name},$true)
+        . ([scriptblock]::Create($definition.Extent.Text))
+    }
+    function Start-CafeWebProgressStage {}
+    function Complete-CafeWebProgressStage {}
+    function Test-CafeHomeCS2Session { return $false }
+    function Get-CafeWebActiveSteamUserId {
+        $script:steamAccountReads++
+        if($script:steamAccountReads -eq 1){$script:doAllTrace.Add('steam')}
+        if($script:scenario -ceq 'no-steam'){return 0}
+        if($script:scenario -ceq 'steam-changed' -and $script:steamAccountReads -gt 1){return 2}
+        return 1
+    }
+    function Get-PCDiagnostics {
+        param([switch]$AsObject)
+        @{Steam=@{ActiveSessionPresent=$true;Executable='fixture steam'};CS2=@{Status='DETECTED';ConfigPath='fixture cfg'}}
+    }
+    function Start-FaceitLogfc {
+        param($ProfileName,[switch]$WebAction)
+        if($ProfileName -cne 'FabMode' -or -not $WebAction){throw 'Invalid logFc dispatch context.'}
+        $script:doAllTrace.Add('logfc')
+        New-CafeWebProfileActionEnvelope -State $(if($script:scenario -ceq 'wrong-account'){'FAILED'}else{'COMPLETED'}) -Summary '' -Steps @()
+    }
+    function Get-CafeFaceitAcLoginStatus {
+        $script:doAllTrace.Add('ac')
+        @{State=$(if($script:scenario -ceq 'disconnected'){'UNKNOWN'}else{'LOGGED_IN'})}
+    }
+    function Invoke-CafeWebApplyProfile($ProfileName) {
+        $script:doAllTrace.Add('profile')
+        New-CafeWebProfileActionEnvelope -State $(if($script:scenario -ceq 'profile-failed'){'FAILED'}else{'COMPLETED'}) -Summary '' -Steps @()
+    }
+    function Invoke-CafeWebApplyGraphics($ProfileName) {
+        $script:doAllTrace.Add('graphics')
+        New-CafeWebProfileActionEnvelope -State 'COMPLETED' -Summary '' -Steps @()
+    }
+    function Invoke-CafeWebPlayExec($ProfileName) {
+        $script:doAllTrace.Add('play')
+        New-CafeWebProfileActionEnvelope -State 'COMPLETED' -Summary '' -Steps @()
+    }
+    $savedHostPid=$env:CAFE_LOGFC_HOST_PID
+    try{
+        $script:CafeHomePlayV2=$false
+        foreach($scenario in @('no-steam','wrong-account','steam-changed','profile-failed','disconnected','ok')){
+            $script:scenario=$scenario
+            $script:steamAccountReads=0
+            $script:doAllTrace=[Collections.Generic.List[string]]::new()
+            $report=Invoke-CafeWebDoAll -ProfileName 'FabMode'
+            $expected=switch($scenario){
+                'no-steam' {'steam'}
+                'wrong-account' {'steam,logfc'}
+                'steam-changed' {'steam,logfc'}
+                'profile-failed' {'steam,logfc,profile'}
+                'disconnected' {'steam,logfc,profile,graphics,ac'}
+                'ok' {'steam,logfc,profile,graphics,ac,play'}
+            }
+            if(($script:doAllTrace -join ',') -cne $expected -or ($report.state -ceq 'COMPLETED') -ne ($scenario -ceq 'ok')){
+                throw "Do All did not stop or order actions correctly: $scenario."
+            }
+        }
+    }finally{$env:CAFE_LOGFC_HOST_PID=$savedHostPid}
     $entry=Join-Path $tmp 'AdvancedWorker.ps1'
     [IO.File]::WriteAllText($entry,($early+@($stubs,$advancedGuard.Extent.Text,$advancedDispatch.Extent.Text,'exit 99') -join [Environment]::NewLine))
     $windowsPs=Join-Path $PSHOME $(if($PSVersionTable.PSEdition -eq 'Desktop'){'powershell.exe'}elseif($env:OS -eq 'Windows_NT'){'pwsh.exe'}else{'pwsh'})
@@ -459,6 +520,46 @@ function Invoke-CafeWebApplyProfile($ProfileName) {
         $expected=switch($case){'opted-in'{30}'locked'{34}'cs2'{33}default{36}}
         & $windowsPs -NoProfile -File $entry
         if($LASTEXITCODE -ne $expected){throw "Private BAT fixture returned $LASTEXITCODE for $case."}
+    }
+    # Run the private entry and actual ordered chain against disposable mocks.
+    $doAllFunctions=@($ast.FindAll({param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst]},$true) |
+        Where-Object {$_.Name -cin @('Invoke-CafeWebDoAll','New-CafeWebProfileActionEnvelope')} |
+        ForEach-Object {$_.Extent.Text})
+    $doAllStub=@'
+function Start-CafeWebProgressStage {}
+function Complete-CafeWebProgressStage {}
+function Get-CafeWebActiveSteamUserId { return 1 }
+function Get-PCDiagnostics { param([switch]$AsObject) @{Steam=@{ActiveSessionPresent=$true;Executable='fixture steam'};CS2=@{Status='DETECTED';ConfigPath='fixture cfg'}} }
+function Start-FaceitLogfc {
+    param($ProfileName,[switch]$WebAction)
+    if($ProfileName -cne 'FabMode' -or -not $WebAction){throw 'Unexpected logFc action'}
+    if($env:CAFE_HOME_FIXTURE_CS2 -ceq 'stop-after-logfc'){
+        [IO.File]::WriteAllText($env:CAFE_HOME_DO_ALL_STAGE+'.stop','stop')
+    }
+    New-CafeWebProfileActionEnvelope -State $(if($env:CAFE_HOME_FIXTURE_CS2 -ceq 'wrong-account'){'FAILED'}else{'COMPLETED'}) -Summary '' -Steps @()
+}
+function Get-CafeFaceitAcLoginStatus { @{State='LOGGED_IN'} }
+function Invoke-CafeWebApplyGraphics($ProfileName) { New-CafeWebProfileActionEnvelope -State 'COMPLETED' -Summary '' -Steps @() }
+function Invoke-CafeWebPlayExec($ProfileName) { New-CafeWebProfileActionEnvelope -State 'COMPLETED' -Summary '' -Steps @() }
+'@
+    $doEntry=Join-Path $tmp 'DoAllWorker.ps1'
+    [IO.File]::WriteAllText($doEntry,($early+$doAllFunctions+@($stubs,$doAllStub,$advancedGuard.Extent.Text,$advancedDispatch.Extent.Text,'exit 99') -join [Environment]::NewLine))
+    $env:CAFE_WEB_ACTION=$null
+    $env:CAFE_HOME_PLAY_V2_ACTION='do-all'
+    $env:CAFE_HOME_FIXTURE_NVIDIA='unlocked'
+    foreach($case in @('missing-permission','wrong-account','stop-after-logfc','completed')){
+        $allowed=@('do-all','apply-profile','apply-graphics','play-exec')
+        if($case -cne 'missing-permission'){$allowed+=@('logfc')}
+        [IO.File]::WriteAllText($pairedFixture,(ConvertTo-Json -InputObject @{launcher=$launcher;allowed=$allowed}))
+        $env:CAFE_HOME_DO_ALL_STAGE=Join-Path $remote ('do-all-'+[guid]::NewGuid().ToString('N')+'.stage')
+        $env:CAFE_HOME_FIXTURE_CS2=$case
+        & $windowsPs -NoProfile -File $doEntry
+        $expected=switch($case){'missing-permission'{34};'wrong-account'{32};'stop-after-logfc'{35};'completed'{30}}
+        $stage=if(Test-Path -LiteralPath $env:CAFE_HOME_DO_ALL_STAGE){[IO.File]::ReadAllText($env:CAFE_HOME_DO_ALL_STAGE)}else{''}
+        $expectedStage=switch($case){'missing-permission'{''};'completed'{'4'};default{'1'}}
+        if($LASTEXITCODE -ne $expected -or $stage -cne $expectedStage){
+            throw "Do All advanced worker fixture failed for $case (exit $LASTEXITCODE, stage $stage)."
+        }
     }
     [IO.File]::Delete($pairedFixture)
     $env:CAFE_HOME_FIXTURE_NVIDIA=$null

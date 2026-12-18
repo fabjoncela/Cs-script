@@ -26,7 +26,7 @@ using Microsoft.Win32;
 internal static class CafeLauncherWebRunner
 {
     private const string BackendOrigin = "https://fabjon-hp.tail681ec9.ts.net:10000";
-    private const string RunnerVersion = "0.7.14";
+    private const string RunnerVersion = "0.7.15";
     private const string RunnerUninstallKey = @"Software\Microsoft\Windows\CurrentVersion\Uninstall\CafeLauncherWebRunner";
     private const int MaxLauncherBytes = 1000000;
     private const int MaxRunnerBytes = 8 * 1024 * 1024;
@@ -1057,6 +1057,8 @@ internal static class CafeLauncherWebRunner
         if (bytes == null || !IsSupportedAction(action)) return false;
         string source = Encoding.UTF8.GetString(bytes);
         string branch = @"(?m)^\s*if\s*\(\$env:CAFE_WEB_ACTION\s+-ceq\s+'" + Regex.Escape(action) + @"'\)\s*\{";
+        if (action == "do-all" && !Regex.IsMatch(source, @"(?m)^# CAFE_WEB_DO_ALL_LOGFC_V1?$", RegexOptions.CultureInvariant))
+            return false;
         if (Regex.IsMatch(source, branch, RegexOptions.CultureInvariant)) return true;
         if (action == "rdyrepeek")
             return Regex.IsMatch(source, @"(?m)^\s*'rdyrepeek'\s*\{\s*\$env:CAFE_LOGFC_HOST_PID\s*=\s*\[string\]\$PID\s+Invoke-CafeWebRdyRepeek\s*\}", RegexOptions.CultureInvariant);

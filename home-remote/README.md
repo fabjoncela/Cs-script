@@ -20,7 +20,7 @@ On Windows, check only the new actions you want and click **Save allowed actions
 
 - **Apply Profile**, **Apply Graphics** and **Play + Exec** use a pinned published profile revision. Pending local edits are not reset. Play + Exec also needs a signed-in Steam session.
 - **FACEIT login (logFc)** and **Set up Repeek** use the existing local Home PC settings, verified helpers and consent. Complete any Chrome or FACEIT challenge/installation prompt on the PC. Neither the dashboard nor the phone receives credentials, prompts, local paths, or screenshots.
-- The new controls require the unlocked interactive desktop. They do not start while CS2 is already active. If a PC state change or timeout leaves the result uncertain, the dashboard shows **Interrupted**; inspect the PC before trying again. A job may take up to 120 seconds, or 180 seconds for logFc. There is no remote cancellation or automatic retry. **Do All** stays off.
+- The new controls require the unlocked interactive desktop. They do not start while CS2 is already active. If a PC state change or timeout leaves the result uncertain, the dashboard shows **Interrupted**; inspect the PC before trying again. A job may take up to 120 seconds, or 180 seconds for logFc. There is no remote cancellation or automatic retry. **Do All** requires separate opt-in plus logFc, Apply Profile, Apply Graphics, and Play + Exec.
 - Test one action at a time, including denied permission, locked Windows, running CS2, pending local edits, a required local browser prompt, and a rollback to the old dashboard. Pause, Quit, Power On and basic actions should still work. Run the mock fixtures first; use a test or paired PC you explicitly intend to change for acceptance.
 
 ## Development checks

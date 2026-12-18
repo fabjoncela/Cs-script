@@ -14,6 +14,8 @@ exit /b
 # CAFE_RELEASE=2026.12.18.5
 # CAFE_HOME_REMOTE_V1
 # CAFE_HOME_REMOTE_PLAY_V2
+# CAFE_HOME_REMOTE_DO_ALL_V1
+# CAFE_WEB_DO_ALL_LOGFC_V1
 
 Add-Type -AssemblyName System.Windows.Forms
 Add-Type -AssemblyName System.Drawing
@@ -4212,12 +4214,21 @@ function Test-CafeHomePlayConfiguration([string]$Action) {
         $deviceState=Get-Content -LiteralPath $deviceFile -Raw -ErrorAction Stop | ConvertFrom-Json -ErrorAction Stop
         if($deviceState.Environment -cne 'HomePC'){return $false}
         $pairing=Get-Content -LiteralPath $remoteFile -Raw -ErrorAction Stop | ConvertFrom-Json -ErrorAction Stop
-        return ($pairing.launcher -ceq $env:CAFE_SCRIPT -and $Action -cin @($pairing.allowed))
+        $allowed=@($pairing.allowed)
+        if($Action -ceq 'do-all' -and ('apply-profile' -cnotin $allowed -or 'apply-graphics' -cnotin $allowed -or 'play-exec' -cnotin $allowed -or 'logfc' -cnotin $allowed)){return $false}
+        return ($pairing.launcher -ceq $env:CAFE_SCRIPT -and $Action -cin $allowed)
     }catch{return $false}
 }
 
 function Confirm-CafeHomePlayLocalGate([switch]$ChangesMayExist) {
     if(-not $script:CafeHomePlayV2){return}
+    if($env:CAFE_HOME_PLAY_V2_ACTION -ceq 'do-all'){
+        if($script:CafeHomeDoAllChangesMayExist){$ChangesMayExist=$true}
+        if($script:CafeHomeDoAllStage -and (Test-Path -LiteralPath ($script:CafeHomeDoAllStage+'.stop') -PathType Leaf)){
+            if($ChangesMayExist){exit 35}
+            exit 32
+        }
+    }
     if(-not (Test-CafeHomePlayConfiguration $env:CAFE_HOME_PLAY_V2_ACTION) -or -not (Test-CafeHomeUnlockedDesktop)){
         if($ChangesMayExist){exit 35}
         exit 34
@@ -4229,16 +4240,25 @@ function Confirm-CafeHomePlayLocalGate([switch]$ChangesMayExist) {
 }
 
 $script:CafeHomePlayV2=$false
+$script:CafeHomeDoAllChangesMayExist=$false
+$script:CafeHomeDoAllStage=$null
 if($env:CAFE_HOME_PLAY_V2_ACTION){
     if($env:CAFE_HOME_ACTION -or $env:CAFE_WEB_ACTION -or $env:CAFE_WEB_REQUEST_ID -or
        $env:CAFE_WEB_RUNNER_UPDATED -or $env:CAFE_WEB_PROFILE_REVISION -or $env:CAFE_WEB_PROGRESS_DIR){exit 36}
-    if($env:CAFE_HOME_PLAY_V2_ACTION -cnotin @('apply-profile','apply-graphics','play-exec','logfc','rdyrepeek') -or
+    if($env:CAFE_HOME_PLAY_V2_ACTION -cnotin @('apply-profile','apply-graphics','play-exec','logfc','rdyrepeek','do-all') -or
        $env:CAFE_HOME_PLAY_V2_ID -cnotmatch '^[A-Za-z0-9_-]{43}$'){exit 36}
     if($env:CAFE_HOME_PLAY_V2_ACTION -ceq 'rdyrepeek'){
         if($env:CAFE_HOME_PLAY_V2_PROFILE -or $env:CAFE_HOME_PLAY_V2_REVISION){exit 36}
     }elseif($env:CAFE_HOME_PLAY_V2_PROFILE -cnotmatch '^(FabMode|ArliMode|BrileMode|ArmlMode|OliMode|Provmode)$' -or
              $env:CAFE_HOME_PLAY_V2_REVISION -cnotmatch '^[1-9][0-9]{0,8}$'){exit 36}
     $script:CafeHomePlayV2=$true
+    if($env:CAFE_HOME_PLAY_V2_ACTION -ceq 'do-all'){
+        $parent=Join-Path $env:LOCALAPPDATA 'CafeLauncher\HomeRemote'
+        $stage=[string]$env:CAFE_HOME_DO_ALL_STAGE
+        if([string]::IsNullOrWhiteSpace($stage)){exit 36}
+        if([IO.Path]::GetDirectoryName($stage) -ine $parent -or [IO.Path]::GetFileName($stage) -cnotmatch '^do-all-[a-f0-9]{32}\.stage$'){exit 36}
+        $script:CafeHomeDoAllStage=$stage
+    }
     Confirm-CafeHomePlayLocalGate
 }
 
@@ -13245,24 +13265,59 @@ function Invoke-CafeWebDoAll {
     $hadPartial=$false
     try{
         Start-CafeWebProgressStage -Name 'Check Steam session' -Detail 'Checking for an active signed-in Steam account before changing profile settings.'
-        if((Get-CafeWebActiveSteamUserId) -le 0){
+        $initialSteamUser=Get-CafeWebActiveSteamUserId
+        if($initialSteamUser -le 0){
             $detail='Sign in to Steam in this Windows session before pressing Do All. No profile settings or CFG files were changed.'
             Complete-CafeWebProgressStage -Name 'Check Steam session' -Status 'SKIPPED' -Detail $detail
             [void]$steps.Add([ordered]@{name='Steam session';status='SKIPPED';detail=$detail})
             return (New-CafeWebProfileActionEnvelope -State 'SKIPPED' -Summary 'Do All did not start because no active signed-in Steam account was found. Sign in to Steam and retry.' -Steps $steps.ToArray())
         }
+        if(Test-CafeHomeCS2Session){
+            $detail='Close CS2 before running Do All. No changes were made.'
+            Complete-CafeWebProgressStage -Name 'Check Steam session' -Status 'SKIPPED' -Detail $detail
+            return (New-CafeWebProfileActionEnvelope -State 'SKIPPED' -Summary $detail -Steps $steps.ToArray())
+        }
+        $target=Get-PCDiagnostics -AsObject
+        if(-not $target.Steam.ActiveSessionPresent -or -not $target.Steam.Executable -or
+            $target.CS2.Status -cne 'DETECTED' -or -not $target.CS2.ConfigPath){
+            $detail='No signed-in Steam client and unique validated CS2 config target were found. No logFc or profile actions ran.'
+            Complete-CafeWebProgressStage -Name 'Check Steam session' -Status 'SKIPPED' -Detail $detail
+            [void]$steps.Add([ordered]@{name='Steam and CS2 target';status='SKIPPED';detail=$detail})
+            return (New-CafeWebProfileActionEnvelope -State 'SKIPPED' -Summary $detail -Steps $steps.ToArray())
+        }
         Complete-CafeWebProgressStage -Name 'Check Steam session' -Status 'SUCCESS' -Detail 'An active signed-in Steam account was found.'
         [void]$steps.Add([ordered]@{name='Steam session';status='SUCCESS';detail='An active signed-in Steam account was found.'})
-        if(-not (Wait-CafeFaceitAcLogin -TimeoutSeconds 600)){
-            [void]$steps.Add([ordered]@{name='FACEIT Anti-Cheat login';status='SKIPPED';detail='Sign in to FACEIT AC and wait until it shows Connected, then press Do All again.'})
-            return (New-CafeWebProfileActionEnvelope -State 'SKIPPED' -Summary 'No CafeLauncher actions ran because FACEIT Anti-Cheat login was not verified.' -Steps $steps.ToArray())
+        if($script:CafeHomePlayV2){
+            Confirm-CafeHomePlayLocalGate
+            [IO.File]::WriteAllText($script:CafeHomeDoAllStage,'1')
+            $script:CafeHomeDoAllChangesMayExist=$true
         }
-        [void]$steps.Add([ordered]@{name='FACEIT Anti-Cheat login';status='SUCCESS';detail='A signed-in account and Connected state were read from the FACEIT AC window.'})
+        $env:CAFE_LOGFC_HOST_PID=[string]$PID
+        $login=Start-FaceitLogfc -ProfileName $ProfileName -WebAction
+        $loginKnown=($login -and $login.result -and $login.result.data -and
+            $login.result.data.executionOutcomeKnown -eq $true)
+        if(-not $loginKnown -or $login.state -cne 'COMPLETED'){
+            $detail='Finish any sign-in prompt on the PC and confirm the selected profile account in FACEIT and Anti-Cheat. No profile or graphics settings were applied and CS2 was not started.'
+            [void]$steps.Add([ordered]@{name='logFc';status='FAILED';detail=$detail})
+            $loginState=if($loginKnown){'SKIPPED'}else{'INTERRUPTED'}
+            return (New-CafeWebProfileActionEnvelope -State $loginState -Summary $detail -Steps $steps.ToArray() -ExecutionOutcomeKnown:$loginKnown)
+        }
+        [void]$steps.Add([ordered]@{name='logFc';status='SUCCESS';detail='The expected profile account was verified in FACEIT and Anti-Cheat, and Anti-Cheat was connected.'})
         foreach($action in @(
             [pscustomobject]@{Name='Apply Profile';Call={Invoke-CafeWebApplyProfile -ProfileName $ProfileName}},
             [pscustomobject]@{Name='Game Graphics';Call={Invoke-CafeWebApplyGraphics -ProfileName $ProfileName}},
             [pscustomobject]@{Name='Play + Settings';Call={Invoke-CafeWebPlayExec -ProfileName $ProfileName}}
         )){
+            if((Get-CafeWebActiveSteamUserId) -ne $initialSteamUser -or (Test-CafeHomeCS2Session)){
+                $detail='The Steam account changed or CS2 started during Do All. No later steps were run.'
+                [void]$steps.Add([ordered]@{name=$action.Name;status='SKIPPED';detail=$detail})
+                $stopState=if($startedActions){'PARTIAL'}else{'SKIPPED'}
+                return (New-CafeWebProfileActionEnvelope -State $stopState -Summary $detail -Steps $steps.ToArray())
+            }
+            if($script:CafeHomePlayV2){
+                Confirm-CafeHomePlayLocalGate -ChangesMayExist:($startedActions -gt 0)
+                [IO.File]::WriteAllText($script:CafeHomeDoAllStage,[string]($startedActions+2))
+            }
             if($action.Name -ceq 'Play + Settings'){
                 $faceit=Get-CafeFaceitAcLoginStatus
                 if($faceit.State -cne 'LOGGED_IN'){
@@ -13274,6 +13329,7 @@ function Invoke-CafeWebDoAll {
                 }
             }
             $startedActions++
+            if($script:CafeHomePlayV2){$script:CafeHomeDoAllChangesMayExist=$true}
             $result=& $action.Call
             $resultState=[string]$result.state
             $known=$true
@@ -13430,6 +13486,7 @@ if($script:CafeHomePlayV2){
             'apply-profile'{Invoke-CafeWebApplyProfile -ProfileName $homeProfileName}
             'apply-graphics'{Invoke-CafeWebApplyGraphics -ProfileName $homeProfileName}
             'play-exec'{Invoke-CafeWebPlayExec -ProfileName $homeProfileName}
+        'do-all'{Invoke-CafeWebDoAll -ProfileName $homeProfileName}
             'logfc'{
                 $env:CAFE_LOGFC_HOST_PID=[string]$PID
                 Start-FaceitLogfc -ProfileName $homeProfileName -WebAction
@@ -13789,7 +13846,7 @@ if($script:GitHubRateLimitSnapshot){
 
 # Internet Cafe startup never loads, inspects, or downloads the Home Remote package.
 function Get-CafeHomeRemotePackageHash {
-    return 'e47b96746dd211431a105d873fcfe770720e9f6dc0478cc0bb088d15a5820216'
+    return '7a5ecbe4fd6a53dc775e24e031e0c215833720210f95e42b0c38f9a40d570373'
 }
 
 function Open-CafeHomeRemoteSettings {

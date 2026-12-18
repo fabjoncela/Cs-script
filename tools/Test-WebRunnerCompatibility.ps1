@@ -60,7 +60,8 @@ internal static class CompatibilityTests
         string source = "@echo off\r\n# CAFE_RELEASE=2026.11.12.1\r\n# POWERSHELL_GUI\r\n" +
             "if($env:CAFE_WEB_ACTION -ceq 'detect-pc'){ exit 0 }\r\n" +
             "if($env:CAFE_WEB_ACTION -ceq 'play-exec'){ exit 0 }\r\n" +
-            "if($env:CAFE_WEB_ACTION -in @('apply-profile','apply-graphics','do-all')){ exit 0 }\r\n# " + new string('x', 12000) + "\r\n";
+            "# CAFE_WEB_DO_ALL_LOGFC_V1\r\n" +
+        "if($env:CAFE_WEB_ACTION -in @('apply-profile','apply-graphics','do-all')){ exit 0 }\r\n# " + new string('x', 12000) + "\r\n";
         byte[] bytes = Encoding.UTF8.GetBytes(source);
         if (!CafeLauncherWebRunner.IsWarmupUri("cafelauncher://v1/warmup") ||
             CafeLauncherWebRunner.IsWarmupUri("cafelauncher://v1/warmup?run=anything") ||
@@ -78,7 +79,11 @@ internal static class CompatibilityTests
             throw new Exception("Web action capability detection failed.");
         byte[] logfcLauncher = Encoding.UTF8.GetBytes(source +
             "'logfc'{\r\n    $env:CAFE_LOGFC_HOST_PID=[string]$PID\r\n    Start-FaceitLogfc -ProfileName $webProfile -WebAction\r\n}\r\n");
-        if (CafeLauncherWebRunner.LauncherSupportsAction(validated, "logfc") ||
+        var oldDoAllLauncher = Encoding.UTF8.GetBytes(Encoding.UTF8.GetString(validated).Replace("# CAFE_WEB_DO_ALL_LOGFC_V1", "# older launcher"));
+    if (CafeLauncherWebRunner.LauncherSupportsAction(oldDoAllLauncher, "do-all") ||
+        !CafeLauncherWebRunner.LauncherSupportsAction(oldDoAllLauncher, "apply-profile"))
+        throw new Exception("Older cached launcher must not run the superseded Do All flow.");
+    if (CafeLauncherWebRunner.LauncherSupportsAction(validated, "logfc") ||
             !CafeLauncherWebRunner.LauncherSupportsAction(logfcLauncher, "logfc"))
             throw new Exception("logFc capability detection did not distinguish older launchers.");
         byte[] repeekLauncher = Encoding.UTF8.GetBytes(source +
