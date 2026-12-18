@@ -52,8 +52,9 @@ function Read-HomeConfig {@{Origin='test-only';Token='never-used';Launcher='C:\D
 function Test-HomeRemoteLauncherPath {throw 'This fixture should not probe advanced paths.'}
 function Write-HomeRemoteLog {}
 function Set-CafeHomeAgentError {if($Error.Count){$script:fixtureLastError=$Error[0].ToString()}}
-function Start-HomeAction($Action,$Launcher,$Managed) {
-    Assert-True ($Action -ceq 'open-steam' -and $Launcher -ieq $Managed.Launcher) 'Worker did not use the verified managed launcher.'
+function Start-HomeAction($Action,$Launcher,$Managed,$ActivityFence,[string]$ClaimId) {
+    Assert-True ($Action -ceq $script:fixtureJob -and $Launcher -ieq $Managed.Launcher) 'Worker did not use the verified managed launcher.'
+    Assert-True ($ActivityFence -is [IO.FileStream] -and $ActivityFence.CanWrite -and $ClaimId -ceq ('x'*32)) 'Worker did not give the bridge its held fence and original claim ID.'
     $racer=Enter-CafeManagedActivityFence -Root $Managed.Root
     if($racer){$racer.Dispose();throw 'Job did not retain the activation fence.'}
     Assert-True $script:fixtureState.ManagedInFlight 'Worker failed to advertise in-flight state.'
@@ -79,7 +80,7 @@ function Call-Home($Origin,$Token,$Route,$Body) {
     }
     throw ('Unexpected fixture route '+$Route)
 }
-function Run-FixtureWorker($Managed,[bool]$ExpectedReady,[int]$ExpectedStart) {
+function Run-FixtureWorker($Managed,[bool]$ExpectedReady,[int]$ExpectedStart,[string]$ExpectedAllowed='open-steam') {
     $script:fixtureState=@{Paused=$false;Quitting=$false;Ready=$false;LastPoll=[long]0;Connection='starting';LastWake=$null;
                           AdvancedBusy=$false;ManagedInFlight=$false;ReportableError=$null;ErrorDedupKey=$null}
     $script:fixtureCalls=@();$script:fixtureStarts=0;$script:fixtureResult=$null
@@ -91,7 +92,7 @@ function Run-FixtureWorker($Managed,[bool]$ExpectedReady,[int]$ExpectedStart) {
     Assert-True (($script:fixtureCalls -join ',') -ceq '/device/v2/poll,/device/v2/result') ('Managed worker request mismatch: '+($script:fixtureCalls -join ',')+' '+$script:fixtureLastError)
     Assert-True ($script:fixtureState.LastPoll -gt 0 -and $script:fixtureState.Connection -ceq 'online') 'Maintenance poll did not record authenticated communication.'
     Assert-True (-not $script:fixtureState.ManagedInFlight) 'Worker leaked in-flight state after result.'
-    if($ExpectedReady){Assert-True (($script:fixtureAllowed -join ',') -ceq 'open-steam') 'Unwired GUI action is advertised.'}
+    if($ExpectedReady){Assert-True (($script:fixtureAllowed -join ',') -ceq $ExpectedAllowed) 'Unwired GUI action is advertised.'}
     else{Assert-True ($script:fixtureAllowed.Count -eq 0) 'Maintenance poll sent allowed permissions.'}
 }
 $savedEnv=@{}
@@ -168,6 +169,10 @@ try{
     $script:fixtureJob='open-cafe'
     Run-FixtureWorker $managed $true 0
     Assert-True ($script:fixtureResult -ceq 'not_ready') 'Unwired GUI action was dispatched.'
+    $managed.OpenCafeEnabled=$true
+    Run-FixtureWorker $managed $true 1 'open-steam,open-cafe'
+    Assert-True ($script:fixtureResult -ceq 'launch_requested') 'Verified optional Open Cafe did not go through the job worker.'
+    $managed.OpenCafeEnabled=$false
 
     # BAT worker can use only a verified managed delegation; this unit fixture
     # stubs creator identity while exercising its original consent comparison.

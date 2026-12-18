@@ -98,6 +98,61 @@ function Get-HomeManagedBootstrap([string]$Root) {
     return ,$modules
 }
 
+
+function Get-HomeManagedOpenCafeBootstrap([string]$Root) {
+    if(-not (Get-HomeManagedBootstrap $Root)){return}
+    # Optional Desktop bridge and its complete import closure, canonical UTF-8/LF.
+    $pins=[ordered]@{
+        'CafeManagedSupervisor.psm1'='fcfba3acdb819ee275b27994c6bf85db485c71ef8bb724d0f494e48d149b0331'
+        'CafeManagedGitHub.psm1'='44f7dbe2e7f246a143062d58fd115b4c91a9ad8c822a963dd10769b432a30988'
+        'CafeManagedDesktop.psm1'='45f76379ace64e9509c4dd894e48e23a2379d8552a2ddb03ea2f30d2c48fd77e'
+        'CafeManagedOpenCafeHandoff.psm1'='215f4baa73ec251151faeee5898e30fd74caa0f445cb41ff276e37c41b47804d'
+        'Start-CafeManagedOpenCafeHandoff.ps1'='ecb75607177f430500adc18f0ef9138c94f8052d41070b500a0149a7a76e0981'
+    }
+    $directory=Join-Path $Root 'bootstrap'
+    foreach($name in $pins.Keys){
+        $path=Join-Path $directory $name
+        if((Get-HomeManagedFileDigest $path -CanonicalBootstrap) -cne $pins[$name]){return}
+    }
+    return @{Module=(Join-Path $directory 'CafeManagedOpenCafeHandoff.psm1');Shim=(Join-Path $directory 'Start-CafeManagedOpenCafeHandoff.ps1')}
+}
+
+function Start-HomeManagedOpenCafe($Managed,[IO.FileStream]$ActivityFence,[string]$JobId) {
+    if(-not $Managed['OpenCafeEnabled'] -or -not $ActivityFence -or -not (Test-HomeUnlockedDesktop)){return 'not_ready'}
+    if(Test-HomeAgentCS2Session){return 'blocked_cs2'}
+    $bridge=Get-HomeManagedOpenCafeBootstrap $Managed.Root
+    if(-not $bridge){return 'not_ready'}
+    try{
+        $path=$bridge.Shim
+        $launcher={
+            param($Nonce)
+            if($Nonce -cnotmatch '\A[a-f0-9]{64}\z'){return}
+            $start=[Diagnostics.ProcessStartInfo]::new()
+            $start.FileName=$psExe
+            $start.Arguments='-NoProfile -STA -NonInteractive -WindowStyle Hidden -File "'+$path+'" -Nonce '+$Nonce
+            $start.WorkingDirectory=[IO.Path]::GetDirectoryName($path)
+            $start.UseShellExecute=$false
+            $start.CreateNoWindow=$true
+            $start.WindowStyle=[Diagnostics.ProcessWindowStyle]::Hidden
+            foreach($key in @($start.EnvironmentVariables.Keys)){
+                if($key -like 'CAFE_*'){$start.EnvironmentVariables.Remove($key)}
+            }
+            $p=[Diagnostics.Process]::Start($start)
+            if(-not $p){return}
+            try{return [pscustomobject]@{Process=$p;ProcessId=$p.Id;ProcessStartedUtcTicks=$p.StartTime.ToUniversalTime().Ticks}}
+            catch{$p.Dispose();return}
+        }.GetNewClosure()
+        $outcome=Invoke-CafeManagedOpenCafe -Root $Managed.Root -ActivityFence $ActivityFence -JobId $JobId -AgentNonce $Managed.Nonce -StartShim $launcher
+        switch -CaseSensitive ($outcome){
+            'LaunchRequested' {return 'launch_requested'}
+            'NotReady' {return 'not_ready'}
+            'DuplicateOrUnavailable' {return 'not_ready'}
+            default {return 'failed'} # A missing acknowledgement must never replay.
+        }
+    }catch{return 'failed'}
+}
+
+
 function Test-HomeManagedRecordIdentity($Managed,$Record) {
     if(-not $Record -or $Record.schema -ne 1 -or $Record.nonce -isnot [string] -or
        $Record.nonce -cne $Managed.Nonce -or $Record.buildVersion -cne $Managed.Version -or
@@ -463,7 +518,7 @@ function Invoke-HomeSteamFastPath([string]$Action) {
     try{Start-Process -FilePath $steam -ErrorAction Stop;return 'launch_requested'}catch{return 'failed'}
 }
 
-function Start-HomeAction([string]$Action,[string]$Launcher,$Managed) {
+function Start-HomeAction([string]$Action,[string]$Launcher,$Managed,$ActivityFence,[string]$JobId) {
     if(-not (Test-HomeMode) -or -not (Test-Path -LiteralPath $configPath -PathType Leaf)){return 'not_ready'}
     if($Action -cnotin @('open-cafe','open-steam','open-nvidia','detect-pc')){return 'failed'}
     if(-not (Test-HomeRemoteLauncherPath $Launcher)){return 'not_ready'}
@@ -474,7 +529,7 @@ function Start-HomeAction([string]$Action,[string]$Launcher,$Managed) {
         if($fast){return $fast}
     }
     if($Action -ceq 'open-cafe'){
-        if($Managed){return 'not_ready'} # Needs the managed desktop-session bridge.
+        if($Managed){return (Start-HomeManagedOpenCafe $Managed $ActivityFence $JobId)}
         try{Start-Process -FilePath $Launcher;return 'launch_requested'}catch{return 'failed'}
     }
     # The launcher path is chosen locally at pairing, not supplied in a request.
@@ -1013,8 +1068,8 @@ function Invoke-HomeAgentWork($State,$Wake,$Managed) {
                 $isReady=[bool]($lease -and (Test-HomeManagedDispatch $Managed))
                 if($isReady){
                     $cfg.Launcher=$Managed.Launcher
-                    # Only the desktop bridge may launch a managed GUI session.
-                    $cfg.Allowed=@($cfg.Allowed|Where-Object {$_ -cne 'open-cafe'})
+                    # Only an installed and verified desktop bridge may advertise the GUI action.
+                    if(-not $Managed['OpenCafeEnabled']){$cfg.Allowed=@($cfg.Allowed|Where-Object {$_ -cne 'open-cafe'})}
                 }else{$cfg.Allowed=@()}
             }else{$isReady=($localReady -and (Test-Path -LiteralPath $cfg.Launcher -PathType Leaf))}
             $diagnosticStep='poll'
@@ -1060,7 +1115,7 @@ function Invoke-HomeAgentWork($State,$Wake,$Managed) {
                     $diagnosticStep='execute-action'
                     $actionClock=[Diagnostics.Stopwatch]::StartNew()
                     $diagnosticClock.Restart()
-                    if($basic){$result=Start-HomeAction $action $fresh.Launcher $Managed}
+                    if($basic){$result=Start-HomeAction $action $fresh.Launcher $Managed $lease $id}
                     elseif($advanced){
                         $State.AdvancedBusy=$true
                         try{$result=Start-HomeAdvancedAction $job $fresh.Launcher $fresh ([ref]$reason) $Managed}
@@ -1396,7 +1451,8 @@ function Show-HomeAgentTray($Managed) {
         if($Managed){
             $functions+=@('Test-HomeManagedSafeItem','Read-HomeManagedRecord','Get-HomeManagedFileDigest','Get-HomeManagedBootstrap',
                           'Test-HomeManagedRecordIdentity','Test-HomeManagedLaunch','Test-HomeManagedStop',
-                          'Enter-HomeManagedActivity','Test-HomeManagedDispatch','Set-HomeManagedWorkerEnvironment')
+                          'Enter-HomeManagedActivity','Test-HomeManagedDispatch','Set-HomeManagedWorkerEnvironment',
+                          'Get-HomeManagedOpenCafeBootstrap','Start-HomeManagedOpenCafe')
         }
         $definitions=foreach($name in $functions){
             "function $name {"+[Environment]::NewLine+(Get-Command -Name $name -CommandType Function).Definition+[Environment]::NewLine+'}'
@@ -1413,6 +1469,14 @@ if($managedWorker){
     $modules=Get-HomeManagedBootstrap $managedWorker.Root
     if(-not $modules -or $modules.Count -ne 2){throw 'Managed Cafe bootstrap module verification failed.'}
     foreach($module in $modules){Import-Module $module -DisableNameChecking -ErrorAction Stop}
+    $managedWorker.OpenCafeEnabled=$false
+    $bridge=Get-HomeManagedOpenCafeBootstrap $managedWorker.Root
+    if($bridge){
+        try{
+            Import-Module $bridge.Module -DisableNameChecking -ErrorAction Stop
+            $managedWorker.OpenCafeEnabled=$true
+        }catch{}
+    }
 }
 Invoke-HomeAgentWork $shared $signal $managedWorker
 '@

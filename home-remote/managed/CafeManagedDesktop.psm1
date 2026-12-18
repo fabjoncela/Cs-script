@@ -52,22 +52,34 @@ function Get-CafeManagedPairedLauncher {
     }catch{return (New-DesktopResult 'ManagedUnavailable' $null)}
 }
 
-function Enter-DesktopSession([string]$Root) {
+function Enter-CafeManagedDesktopSession {
+    [CmdletBinding()]
+    param([Parameter(Mandatory)][string]$Root)
     if(-not (Test-CafeManagedMigrationEnabled -Root $Root)){return}
     $path=Join-Path $Root 'desktop-session.lock'
     try{
         $attributes=[IO.File]::GetAttributes($path)
         if($attributes -band ([IO.FileAttributes]::Directory -bor [IO.FileAttributes]::ReparsePoint)){return}
     }catch [IO.FileNotFoundException] {}
-    try{return [IO.FileStream]::new($path,[IO.FileMode]::OpenOrCreate,[IO.FileAccess]::ReadWrite,[IO.FileShare]::None)}
-    catch{return}
+    $lease=$null
+    try{
+        $lease=[IO.FileStream]::new($path,[IO.FileMode]::OpenOrCreate,[IO.FileAccess]::ReadWrite,[IO.FileShare]::None)
+        # A crashed remote shim may have started CMD before acknowledging it.
+        # Unknown durable state blocks both launch paths and the updater's idle probe.
+        try{
+            $null=[IO.File]::GetAttributes((Join-Path $Root 'desktop-handoff-in-doubt.json'))
+            $lease.Dispose()
+            return
+        }catch [IO.FileNotFoundException]{}
+        return $lease
+    }catch{if($lease){$lease.Dispose()};return}
 }
 
 function Test-CafeManagedDesktopSessionIdle {
     [CmdletBinding()]
     param([Parameter(Mandatory)][string]$Root)
     $lease=$null
-    try{$lease=Enter-DesktopSession $Root;return ($null -ne $lease)}
+    try{$lease=Enter-CafeManagedDesktopSession -Root $Root;return ($null -ne $lease)}
     catch{return $false}
     finally{if($null -ne $lease){$lease.Dispose()}}
 }
@@ -95,7 +107,7 @@ function Invoke-CafeManagedDesktopLaunch {
         if($eligible -isnot [bool] -or -not $eligible){return (New-DesktopResult 'NotEligible' $null)}
         $selected=Get-CafeManagedPairedLauncher -Root $Root -ActivityFence $activity
         if($selected.Status -cne 'Ready'){return $selected}
-        $session=Enter-DesktopSession $Root
+        $session=Enter-CafeManagedDesktopSession -Root $Root
         if($null -eq $session){return (New-DesktopResult 'DesktopBusy' $null)}
         $started=& $StartVerified $selected
         if($started -isnot [IDisposable]){return (New-DesktopResult 'StartFailed' $null)}
@@ -132,4 +144,4 @@ function New-CafeManagedDesktopProcessInfo {
     return $info
 }
 
-Export-ModuleMember -Function Get-CafeManagedDesktopRoot,Get-CafeManagedPairedLauncher,Test-CafeManagedDesktopSessionIdle,Invoke-CafeManagedDesktopLaunch,New-CafeManagedDesktopProcessInfo
+Export-ModuleMember -Function Get-CafeManagedDesktopRoot,Get-CafeManagedPairedLauncher,Enter-CafeManagedDesktopSession,Test-CafeManagedDesktopSessionIdle,Invoke-CafeManagedDesktopLaunch,New-CafeManagedDesktopProcessInfo
