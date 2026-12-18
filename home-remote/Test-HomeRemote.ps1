@@ -444,6 +444,10 @@ function Invoke-CafeWebApplyProfile($ProfileName) {
     function Start-CafeWebProgressStage {}
     function Complete-CafeWebProgressStage {}
     function Test-CafeHomeCS2Session { return $false }
+    function Wait-CafeDoAllSteamSession {
+        $user=Get-CafeWebActiveSteamUserId
+        @{Status=$(if($user -gt 0){'ready'}else{'waiting-for-sign-in'});UserId=$user}
+    }
     function Get-CafeWebActiveSteamUserId {
         $script:steamAccountReads++
         if($script:steamAccountReads -eq 1){$script:doAllTrace.Add('steam')}
@@ -529,6 +533,7 @@ function Invoke-CafeWebApplyProfile($ProfileName) {
 function Start-CafeWebProgressStage {}
 function Complete-CafeWebProgressStage {}
 function Get-CafeWebActiveSteamUserId { return 1 }
+function Wait-CafeDoAllSteamSession { @{Status='ready';UserId=1} }
 function Get-PCDiagnostics { param([switch]$AsObject) @{Steam=@{ActiveSessionPresent=$true;Executable='fixture steam'};CS2=@{Status='DETECTED';ConfigPath='fixture cfg'}} }
 function Start-FaceitLogfc {
     param($ProfileName,[switch]$WebAction)

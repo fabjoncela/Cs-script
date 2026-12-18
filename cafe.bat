@@ -13258,6 +13258,84 @@ function Invoke-CafeWebPlayExec {
     }
 }
 
+function Get-CafeDoAllSteamClientState {
+    # ActiveUser can remain cached in the registry after Steam exits.
+    $self=[Diagnostics.Process]::GetCurrentProcess()
+    try{$session=$self.SessionId}finally{$self.Dispose()}
+    $clients=@(Get-Process -Name 'steam' -ErrorAction SilentlyContinue)
+    if(-not $clients.Count){return 'closed'}
+    foreach($client in $clients){
+        try{if(-not $client.HasExited -and $client.SessionId -eq $session){return 'running'}}catch{}
+    }
+    return 'other-session'
+}
+
+function Wait-CafeDoAllSteamSession {
+    param([ValidateRange(1,60)][int]$TimeoutSeconds=45)
+    $clock=[Diagnostics.Stopwatch]::StartNew()
+    $launchRequested=$false
+    $lock=$null
+    $held=$false
+    try{
+        if($script:CafeHomePlayV2){Confirm-CafeHomePlayLocalGate}
+        if(Test-CafeHomeCS2Session){return @{Status='cs2';UserId=0L}}
+        $state=Get-CafeDoAllSteamClientState
+        if($state -ceq 'running'){
+            $user=Get-CafeWebActiveSteamUserId
+            if($user -gt 0){return @{Status='ready';UserId=$user}}
+        }
+        if($state -ceq 'other-session'){return @{Status='other-session';UserId=0L}}
+        if($state -ceq 'closed'){
+            # A private Do All opt-in does not silently grant the separate
+            # permission to launch Steam when it is not already open.
+            if($script:CafeHomePlayV2 -and -not (Test-CafeHomePlayConfiguration 'open-steam')){
+                return @{Status='open-not-allowed';UserId=0L}
+            }
+            if(-not (Test-CafeHomeUnlockedDesktop)){return @{Status='desktop-not-ready';UserId=0L}}
+            $lock=[Threading.Mutex]::new($false,'Local\CafeLauncher.DoAllSteamStart')
+            try{$held=$lock.WaitOne(0)}catch [Threading.AbandonedMutexException]{$held=$true}
+            if($held -and (Get-CafeDoAllSteamClientState) -ceq 'closed'){
+                $steam=Get-SteamExecutable
+                if(-not $steam -or [IO.Path]::GetFileName($steam) -ine 'steam.exe' -or -not (Test-Path -LiteralPath $steam -PathType Leaf)){
+                    return @{Status='not-installed';UserId=0L}
+                }
+                if($script:CafeHomePlayV2){
+                    Confirm-CafeHomePlayLocalGate
+                    if(-not (Test-CafeHomePlayConfiguration 'open-steam')){return @{Status='open-not-allowed';UserId=0L}}
+                }
+                if(Test-CafeHomeCS2Session){return @{Status='cs2';UserId=0L}}
+                if((Get-CafeDoAllSteamClientState) -ceq 'closed'){
+                    Write-CafeWebProgress -Name 'Check Steam session' -Status 'RUNNING' -Detail 'Opening Steam once and waiting for its signed-in session.'
+                    try{
+                        Start-Process -FilePath $steam -ErrorAction Stop
+                        $launchRequested=$true
+                        if($script:CafeHomePlayV2){$script:CafeHomeDoAllChangesMayExist=$true}
+                    }catch{return @{Status='launch-unconfirmed';UserId=0L}}
+                }
+            }
+        }
+        Write-CafeWebProgress -Name 'Check Steam session' -Status 'RUNNING' -Detail 'Waiting for Steam to finish opening. Sign in on this PC only if Steam asks.'
+        do{
+            if($script:CafeHomePlayV2){Confirm-CafeHomePlayLocalGate}
+            if(Test-CafeHomeCS2Session){return @{Status='cs2';UserId=0L}}
+            $state=Get-CafeDoAllSteamClientState
+            if($state -ceq 'other-session'){return @{Status='other-session';UserId=0L}}
+            if($state -ceq 'running'){
+                $user=Get-CafeWebActiveSteamUserId
+                if($user -gt 0){return @{Status='ready';UserId=$user}}
+            }
+            if($clock.Elapsed.TotalSeconds -ge $TimeoutSeconds){break}
+            Start-Sleep -Milliseconds 750
+        }while($true)
+        if($state -ceq 'running'){return @{Status='waiting-for-sign-in';UserId=0L}}
+        if($launchRequested -or -not $held){return @{Status='not-ready-in-time';UserId=0L}}
+        return @{Status='closed';UserId=0L}
+    }finally{
+        if($held){$lock.ReleaseMutex()}
+        if($lock){$lock.Dispose()}
+    }
+}
+
 function Invoke-CafeWebDoAll {
     param([Parameter(Mandatory=$true)][string]$ProfileName)
     $steps=New-Object 'System.Collections.Generic.List[object]'
@@ -13265,12 +13343,26 @@ function Invoke-CafeWebDoAll {
     $hadPartial=$false
     try{
         Start-CafeWebProgressStage -Name 'Check Steam session' -Detail 'Checking for an active signed-in Steam account before changing profile settings.'
-        $initialSteamUser=Get-CafeWebActiveSteamUserId
-        if($initialSteamUser -le 0){
-            $detail='Sign in to Steam in this Windows session before pressing Do All. No profile settings or CFG files were changed.'
+        $steamSession=Wait-CafeDoAllSteamSession
+        $initialSteamUser=$steamSession.UserId
+        if($steamSession.Status -cne 'ready' -or $initialSteamUser -le 0){
+            $reason=switch($steamSession.Status){
+                'waiting-for-sign-in' {'Steam is open but did not expose a signed-in session. If Steam is showing a sign-in prompt, finish it on this PC.'}
+                'not-installed' {'Steam was closed and Cafe could not find its executable. Open Steam manually.'}
+                'open-not-allowed' {'Steam is closed. Open it yourself or enable Open Steam in the paired PC settings.'}
+                'other-session' {'Steam is running in another Windows session. Open it in this session.'}
+                'desktop-not-ready' {'Unlock Windows before asking Do All to open Steam.'}
+                'launch-unconfirmed' {'Cafe could not confirm the Steam launch. Check Steam before retrying.'}
+                'not-ready-in-time' {'Steam did not become ready in time. Check whether it is still starting, updating, or showing a prompt.'}
+                'cs2' {'Close CS2 before running Do All.'}
+                default {'Steam is closed. Open Steam and let it finish loading.'}
+            }
+            $detail=$reason+' No FACEIT or profile actions ran.'
             Complete-CafeWebProgressStage -Name 'Check Steam session' -Status 'SKIPPED' -Detail $detail
             [void]$steps.Add([ordered]@{name='Steam session';status='SKIPPED';detail=$detail})
-            return (New-CafeWebProfileActionEnvelope -State 'SKIPPED' -Summary 'Do All did not start because no active signed-in Steam account was found. Sign in to Steam and retry.' -Steps $steps.ToArray())
+            $certain=$steamSession.Status -cne 'launch-unconfirmed'
+            $state=if($certain){'SKIPPED'}else{'INTERRUPTED'}
+            return (New-CafeWebProfileActionEnvelope -State $state -Summary $detail -Steps $steps.ToArray() -ExecutionOutcomeKnown:$certain)
         }
         if(Test-CafeHomeCS2Session){
             $detail='Close CS2 before running Do All. No changes were made.'
@@ -13846,7 +13938,7 @@ if($script:GitHubRateLimitSnapshot){
 
 # Internet Cafe startup never loads, inspects, or downloads the Home Remote package.
 function Get-CafeHomeRemotePackageHash {
-    return '7a5ecbe4fd6a53dc775e24e031e0c215833720210f95e42b0c38f9a40d570373'
+    return 'f27913fd24563bb646b7368adc1d1ae42e430728ffb439fce2c1b6c229d0e0a7'
 }
 
 function Open-CafeHomeRemoteSettings {

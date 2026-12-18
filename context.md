@@ -402,6 +402,10 @@ The agent advertises usable permissions through /device/v2/poll, checks them aga
 
 **Steam action fast path (this checkout):** Check Steam and Open Steam reuse the primary launcher lookup inside the already-running Home Agent for a normal fixed-drive installation. They still observe pairing, action permissions and the same-session CS2 guard before Open Steam. Misses or unusual paths go to the old timeout-bounded worker, but a failed launch is never attempted again. Polling, Activity refresh, job claiming and idempotency are unchanged. The launcher and pinned Home Agent resolver definitions must match; the fixture checks for drift.
 
+### Private Do All worker startup
+
+The private Do All worker derives its progress and stop file location from the local configuration path passed into its isolated runspace. A setup failure before the local worker starts is published as a failed outcome instead of leaving the claim pending; an acknowledged stop before launch publishes skipped. The fixed action scope, cancellation handshake, and one-job limit remain unchanged. The Windows runspace fixture checks both cases without launching any desktop process.
+
 ### Managed Home launcher and silent updates (planned)
 
 **Status: offline foundation only on its review branch.** The [managed runtime tooling](home-remote/managed/README.md) verifies and stages signed packages and tests switch/rollback in disposable folders. No scheduled updater, managed launcher selection, published package, or migration is active. Start with a one-PC Home Mode pilot; Internet Cafe and Web Runner keep their current distribution.
@@ -431,3 +435,5 @@ The tray's **Send error report...** previews the latest structured diagnostic fo
 ### Do All: Steam, logFc, then play
 
 The public dashboard requires Web Runner 0.7.15+ and a verified launcher with the new Do All marker, so an older cached launcher cannot silently run the old chain. The private dashboard additionally requires an unlocked paired Windows PC and explicit local permission for Do All, logFc, Apply Profile, Apply Graphics, and Play + Exec. Both run Steam/CS2 preflight, logFc for the selected profile, Apply Profile, Apply Graphics, then Play + Exec at the pinned revision. A mismatched or unverified FACEIT account stops normal progression. Before CS2 launch, verify Anti-Cheat is still connected. Do not send passwords, challenge responses, local paths, or account data to a dashboard. Private Activity shows fixed stages and can request Stop without releasing the job claim until Windows returns or the lease expires. An interrupted job may have changed settings; do not replay automatically.
+
+Do All opens a closed local Steam client at most once and waits up to 45 seconds for its running signed-in session. In Home Remote, this also requires the existing Open Steam permission. It never enters Steam credentials; distinguish a closed client, another Windows session, startup timeout and a running client awaiting sign-in. No profile or FACEIT action follows an unavailable Steam session.
