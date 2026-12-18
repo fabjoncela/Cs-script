@@ -341,7 +341,7 @@ function Stop-CafeWindowsAdapterGracefully($Context,$Launch,$Process) {
                      pid=$Launch.pid;processStartedUtcTicks=$Launch.processStartedUtcTicks;requestedUtcTicks=[datetime]::UtcNow.Ticks}
     $path=Join-Path (Get-CafeWindowsAdapterRuntime $Context) ('agent-stop.'+$Launch.nonce+'.json')
     Write-CafeWindowsAdapterJson $path $stop
-    $finished=& $Context.Host.Wait $live 3500
+    $finished=& $Context.Host.Wait $live 8000
     if($finished -isnot [bool] -or -not $finished){return $false}
     # Don't trust a provider's successful wait until the exact process is gone.
     return (-not (Find-CafeWindowsAdapterOwnedProcess $Context $Launch))

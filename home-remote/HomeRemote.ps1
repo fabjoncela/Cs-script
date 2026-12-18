@@ -1,7 +1,11 @@
+# CAFE_MANAGED_AGENT_V1
 param(
     [ValidateSet('Configure','Agent','Disable')][string]$Mode = 'Configure',
     [string]$LauncherPath,
-    [ValidatePattern('^[a-f0-9]{64}$')][string]$PackageHash
+    [ValidatePattern('^[a-f0-9]{64}$')][string]$PackageHash,
+    [string]$ManagedRoot,
+    [string]$ManagedVersion,
+    [string]$ManagedNonce
 )
 $ErrorActionPreference='Stop'
 if(-not $PackageHash){throw 'Start the verified add-on from CafeLauncher.'}
@@ -22,6 +26,196 @@ function Test-HomeMode {
     try { return ((Get-Content -LiteralPath $settingsPath -Raw | ConvertFrom-Json).Environment -ceq 'HomePC') }
     catch { return $false }
 }
+
+
+function Test-HomeManagedSafeItem([string]$Path,[switch]$Directory) {
+    try{
+        for($cursor=$Path;$cursor;$cursor=[IO.Path]::GetDirectoryName($cursor)){
+            $attributes=[IO.File]::GetAttributes($cursor)
+            if(($attributes -band [IO.FileAttributes]::ReparsePoint) -or
+               [bool]($attributes -band [IO.FileAttributes]::Directory) -ne ($Directory.IsPresent -or $cursor -ine $Path)){
+                return $false
+            }
+        }
+        return $true
+    }catch{return $false}
+}
+
+function Read-HomeManagedRecord([string]$Path) {
+    if(-not (Test-HomeManagedSafeItem $Path)){return}
+    $stream=$null
+    try{
+        $stream=[IO.FileStream]::new($Path,[IO.FileMode]::Open,[IO.FileAccess]::Read,([IO.FileShare]::Read -bor [IO.FileShare]::Delete))
+        if($stream.Length -lt 1 -or $stream.Length -gt 4096){return}
+        $bytes=[byte[]]::new([int]$stream.Length)
+        for($offset=0;$offset -lt $bytes.Length;$offset+=$count){
+            $count=$stream.Read($bytes,$offset,$bytes.Length-$offset)
+            if($count -le 0){return}
+        }
+        if($stream.ReadByte() -ne -1){return}
+        $json=[Text.UTF8Encoding]::new($false,$true).GetString($bytes)
+        if(-not $json.TrimStart().StartsWith('{')){return}
+        return ConvertFrom-Json -InputObject $json
+    }catch{return}
+    finally{if($stream){$stream.Dispose()}}
+}
+
+function Get-HomeManagedFileDigest([string]$Path,[switch]$CanonicalBootstrap) {
+    if(-not (Test-HomeManagedSafeItem $Path)){return}
+    $stream=$null
+    $hasher=[Security.Cryptography.SHA256]::Create()
+    try{
+        $stream=[IO.FileStream]::new($Path,[IO.FileMode]::Open,[IO.FileAccess]::Read,[IO.FileShare]::Read)
+        if($stream.Length -lt 1 -or $stream.Length -gt 2MB){return}
+        if($CanonicalBootstrap){
+            # Repository module digests use strict UTF-8, no BOM, LF line endings.
+            $reader=[IO.StreamReader]::new($stream,[Text.UTF8Encoding]::new($false,$true),$false,4096,$true)
+            try{$text=$reader.ReadToEnd()}finally{$reader.Dispose()}
+            if($text.Length -gt 2MB -or $text[0] -eq [char]0xfeff -or $text -match '\r(?!\n)'){return}
+            $normalized=$text.Replace(([string][char]13+[string][char]10),[string][char]10)
+            $digest=$hasher.ComputeHash([Text.UTF8Encoding]::new($false).GetBytes($normalized))
+        }else{$digest=$hasher.ComputeHash($stream)}
+        return [BitConverter]::ToString($digest).Replace('-','').ToLowerInvariant()
+    }catch{return}
+    finally{if($stream){$stream.Dispose()};$hasher.Dispose()}
+}
+
+function Get-HomeManagedBootstrap([string]$Root) {
+    # BEGIN SHARED MANAGED BOOTSTRAP PINS (also in cafe.bat)
+    $pins=[ordered]@{
+        'CafeManagedCore.psm1'='82f97a50132f1eaf3c5f2e6e4bfc560b68ded4a8e65050cb024c1cf39e19fe0b'
+        'CafeManagedMigration.psm1'='4157fd12234eb13e8ab75006202539799cf256d6bbd62559f73e9fd5fb4426b5'
+    }
+    # END SHARED MANAGED BOOTSTRAP PINS
+    $directory=Join-Path $Root 'bootstrap'
+    if(-not (Test-HomeManagedSafeItem $directory -Directory)){return}
+    $modules=@()
+    foreach($name in $pins.Keys){
+        $path=Join-Path $directory $name
+        if((Get-HomeManagedFileDigest $path -CanonicalBootstrap) -cne $pins[$name]){return}
+        $modules+=@($path)
+    }
+    return ,$modules
+}
+
+function Test-HomeManagedRecordIdentity($Managed,$Record) {
+    if(-not $Record -or $Record.schema -ne 1 -or $Record.nonce -isnot [string] -or
+       $Record.nonce -cne $Managed.Nonce -or $Record.buildVersion -cne $Managed.Version -or
+       $Record.agentSha256 -cne $Managed.Digest -or ($Record.pid -isnot [int] -and $Record.pid -isnot [long]) -or
+       $Record.pid -ne $Managed.ProcessId -or ($Record.processStartedUtcTicks -isnot [int] -and $Record.processStartedUtcTicks -isnot [long]) -or
+       $Record.processStartedUtcTicks -ne $Managed.Started){return $false}
+    return $true
+}
+
+function Test-HomeManagedLaunch($Managed) {
+    if(-not $Managed){return $false}
+    return (Test-HomeManagedRecordIdentity $Managed (Read-HomeManagedRecord $Managed.LaunchPath))
+}
+
+function Test-HomeManagedStop($Managed,[long]$Now) {
+    if(-not $Managed){return $false}
+    $stop=Read-HomeManagedRecord $Managed.StopPath
+    if(-not (Test-HomeManagedRecordIdentity $Managed $stop) -or
+       ($stop.requestedUtcTicks -isnot [int] -and $stop.requestedUtcTicks -isnot [long])){return $false}
+    return ($stop.requestedUtcTicks -ge $Managed.Started -and $stop.requestedUtcTicks -le $Now -and
+            $stop.requestedUtcTicks -ge ($Now-[TimeSpan]::FromSeconds(30).Ticks))
+}
+
+function New-HomeManagedContext([string]$SelectedRoot,[string]$Version,[string]$Nonce,[string]$Digest) {
+    try{
+        $expected=[IO.Path]::GetFullPath((Join-Path $env:LOCALAPPDATA 'CafeLauncher\Managed'))
+        if(-not $SelectedRoot -or [IO.Path]::GetFullPath($SelectedRoot) -ine $expected -or
+           $Version -cnotmatch '\A[0-9]{4}\.[0-9]{2}\.[0-9]{2}\.[1-9][0-9]{0,8}\z' -or
+           $Nonce -cnotmatch '\A[a-f0-9]{64}\z' -or $Digest -cnotmatch '\A[a-f0-9]{64}\z' -or
+           -not [Environment]::UserInteractive -or -not (Test-HomeManagedSafeItem $expected -Directory)){return}
+        $process=[Diagnostics.Process]::GetCurrentProcess()
+        try{
+            if($process.SessionId -eq 0){return}
+            $started=$process.StartTime.ToUniversalTime().Ticks
+        }finally{$process.Dispose()}
+        $runtime=Join-Path $expected 'runtime'
+        if(-not (Test-HomeManagedSafeItem $runtime -Directory)){return}
+        $versionDir=Join-Path (Join-Path $expected 'versions') $Version
+        $managed=@{
+            Root=$expected;Version=$Version;Nonce=$Nonce;Digest=$Digest;ProcessId=$PID;Started=$started
+            LaunchPath=(Join-Path $runtime 'agent-launch.json')
+            StopPath=(Join-Path $runtime ('agent-stop.'+$Nonce+'.json'))
+            HealthPath=(Join-Path $runtime ('agent-health.'+$Nonce+'.json'))
+            Launcher=(Join-Path $versionDir 'cafe.bat')
+            Agent=(Join-Path $versionDir 'HomeRemote.ps1')
+        }
+        if(-not (Test-HomeManagedLaunch $managed)){return}
+        $modules=Get-HomeManagedBootstrap $expected
+        if(-not $modules -or $modules.Count -ne 2){return}
+        foreach($module in $modules){Import-Module $module -Scope Local -DisableNameChecking -ErrorAction Stop}
+        $selection=Get-CafeManagedCurrent -Root $expected
+        if($selection.Status -cne 'Active' -or $selection.Version -cne $Version -or $selection.AgentPath -ine $managed.Agent -or
+           $selection.LauncherPath -ine $managed.Launcher -or (Get-HomeManagedFileDigest $managed.Agent) -cne $Digest){return}
+        return $managed
+    }catch{return}
+}
+
+function Enter-HomeManagedActivity($Managed) {
+    if(-not $Managed -or -not (Test-HomeManagedSafeItem $Managed.Root -Directory)){return}
+    $path=Join-Path $Managed.Root 'activity.lock'
+    try{
+        # Identical file and sharing mode as the supervisor and desktop shim.
+        # Existing redirections are rejected before open; we don't create other paths.
+        try{
+            $attributes=[IO.File]::GetAttributes($path)
+            if(($attributes -band [IO.FileAttributes]::ReparsePoint) -or ($attributes -band [IO.FileAttributes]::Directory)){return}
+        }catch [IO.FileNotFoundException]{}
+        return [IO.FileStream]::new($path,[IO.FileMode]::OpenOrCreate,[IO.FileAccess]::ReadWrite,[IO.FileShare]::None)
+    }catch{return}
+}
+
+function Test-HomeManagedDispatch($Managed,[switch]$VerifyRelease) {
+    if(-not $Managed){return $false}
+    try{
+        if(-not (Test-HomeManagedLaunch $Managed) -or -not (Test-CafeManagedMigrationEnabled -Root $Managed.Root)){return $false}
+        $pointer=Read-HomeManagedRecord (Join-Path $Managed.Root 'current.json')
+        if(-not $pointer -or $pointer.schema -ne 1 -or $pointer.version -cne $Managed.Version -or
+           $pointer.confirmed -isnot [bool] -or -not $pointer.confirmed){return $false}
+        if($VerifyRelease){
+            if(-not (Get-HomeManagedBootstrap $Managed.Root)){return $false}
+            $release=Get-CafeManagedCurrent -Root $Managed.Root
+            return [bool]($release.Status -ceq 'Active' -and $release.Confirmed -and $release.Version -ceq $Managed.Version -and
+                $release.LauncherPath -ieq $Managed.Launcher -and $release.AgentPath -ieq $Managed.Agent -and
+                (Get-HomeManagedFileDigest $Managed.Agent) -ceq $Managed.Digest)
+        }
+        return $true
+    }catch{return $false}
+}
+
+function Write-HomeManagedHealth($Managed,$State,[long]$Now) {
+    if(-not (Test-HomeManagedLaunch $Managed)){return}
+    $path=$Managed.HealthPath
+    $tmp=$path+'.'+[guid]::NewGuid().ToString('N')+'.tmp'
+    $ready=[bool]($State.Ready -and -not $State.Paused -and -not $State.Quitting)
+    $record=[ordered]@{
+        schema=1;nonce=$Managed.Nonce;buildVersion=$Managed.Version;agentSha256=$Managed.Digest
+        pid=$Managed.ProcessId;processStartedUtcTicks=$Managed.Started;updatedUtcTicks=$Now
+        lastSuccessfulPollUtcTicks=[long]$State.LastPoll;connected=[bool]($State.Connection -ceq 'online' -and $State.LastPoll -gt 0)
+        ready=$ready;inFlight=[bool]$State.ManagedInFlight
+    }
+    try{
+        if([IO.File]::Exists($path) -and -not (Test-HomeManagedSafeItem $path)){return}
+        $json=[Text.UTF8Encoding]::new($false).GetBytes((ConvertTo-Json -InputObject $record -Compress))
+        $file=[IO.FileStream]::new($tmp,[IO.FileMode]::CreateNew,[IO.FileAccess]::Write,[IO.FileShare]::None)
+        try{$file.Write($json,0,$json.Length);$file.Flush($true)}finally{$file.Dispose()}
+        if([IO.File]::Exists($path)){[IO.File]::Replace($tmp,$path,[NullString]::Value)}
+        else{[IO.File]::Move($tmp,$path)}
+    }catch{}
+    finally{if([IO.File]::Exists($tmp)){try{[IO.File]::Delete($tmp)}catch{}}}
+}
+
+function Set-HomeManagedWorkerEnvironment($Start,$Managed) {
+    if(-not $Managed){return}
+    $Start.EnvironmentVariables['CAFE_HOME_MANAGED_VERSION']=$Managed.Version
+    $Start.EnvironmentVariables['CAFE_HOME_MANAGED_NONCE']=$Managed.Nonce
+    $Start.EnvironmentVariables['CAFE_HOME_MANAGED_AGENT_PID']=[string]$Managed.ProcessId
+}
+
 
 function Test-Origin([string]$Value) {
     if($Value -cnotmatch '^https://[a-z0-9][a-z0-9.-]*\.ts\.net(?::[1-9][0-9]{0,4})?$'){return $false}
@@ -269,7 +463,7 @@ function Invoke-HomeSteamFastPath([string]$Action) {
     try{Start-Process -FilePath $steam -ErrorAction Stop;return 'launch_requested'}catch{return 'failed'}
 }
 
-function Start-HomeAction([string]$Action,[string]$Launcher) {
+function Start-HomeAction([string]$Action,[string]$Launcher,$Managed) {
     if(-not (Test-HomeMode) -or -not (Test-Path -LiteralPath $configPath -PathType Leaf)){return 'not_ready'}
     if($Action -cnotin @('open-cafe','open-steam','open-nvidia','detect-pc')){return 'failed'}
     if(-not (Test-HomeRemoteLauncherPath $Launcher)){return 'not_ready'}
@@ -280,6 +474,7 @@ function Start-HomeAction([string]$Action,[string]$Launcher) {
         if($fast){return $fast}
     }
     if($Action -ceq 'open-cafe'){
+        if($Managed){return 'not_ready'} # Needs the managed desktop-session bridge.
         try{Start-Process -FilePath $Launcher;return 'launch_requested'}catch{return 'failed'}
     }
     # The launcher path is chosen locally at pairing, not supplied in a request.
@@ -306,6 +501,7 @@ try{
     }
     $start.EnvironmentVariables['CAFE_SCRIPT']=$Launcher
     $start.EnvironmentVariables['CAFE_HOME_ACTION']=$Action
+    if($Managed){Set-HomeManagedWorkerEnvironment $start $Managed}
     $process=$null
     try{
         $process=[Diagnostics.Process]::Start($start)
@@ -322,7 +518,7 @@ try{
     }catch{return 'failed'}finally{if($process){$process.Dispose()}}
 }
 
-function Start-HomeAdvancedAction($Job,[string]$Launcher,$Config,[ref]$ResultReason) {
+function Start-HomeAdvancedAction($Job,[string]$Launcher,$Config,[ref]$ResultReason,$Managed) {
     if(-not (Test-HomeAdvancedJob $Job)){return 'failed'}
     if($Job.action -ceq 'do-all' -and -not (Test-HomeRemoteLauncherPath $Launcher -DoAll)){return 'not_ready'}
     if(-not (Test-HomeMode) -or -not (Test-HomeRemoteLauncherPath $Launcher -Advanced) -or
@@ -360,6 +556,7 @@ try{
         }
         $start.EnvironmentVariables['CAFE_SCRIPT']=$Launcher
         $start.EnvironmentVariables['CAFE_HOME_PLAY_V2_ACTION']=$Job.action
+        if($Managed){Set-HomeManagedWorkerEnvironment $start $Managed}
         $start.EnvironmentVariables['CAFE_HOME_PLAY_V2_ID']=$Job.id
         if($Job.action -cne 'rdyrepeek'){
             $start.EnvironmentVariables['CAFE_HOME_PLAY_V2_PROFILE']=$Job.profile
@@ -795,17 +992,31 @@ function Set-CafeHomeAgentError($State,[string]$Action,[string]$Step,[string]$Re
 }
 
 
-function Invoke-HomeAgentWork($State,$Wake) {
+function Invoke-HomeAgentWork($State,$Wake,$Managed) {
     $retryV2After=[long]0
     while(-not $State.Quitting -and (Test-Path -LiteralPath $configPath -PathType Leaf)){
-        if(-not (Test-HomeMode)){[void](Disable-HomeRemote);return}
+        if($Managed){
+            if(-not (Test-HomeMode) -or -not (Test-HomeManagedLaunch $Managed) -or
+               (Test-HomeManagedStop $Managed ([DateTime]::UtcNow.Ticks))){$State.Ready=$false;return}
+        }elseif(-not (Test-HomeMode)){[void](Disable-HomeRemote);return}
+        $lease=$null
         $waitMs=3000
         $diagnosticStep='configuration'
         $diagnosticAction='none'
         $diagnosticClock=[Diagnostics.Stopwatch]::StartNew()
         try{
             $cfg=Read-HomeConfig
-            $isReady=(-not $State.Paused -and -not $State.Quitting -and (Test-Path -LiteralPath $cfg.Launcher -PathType Leaf))
+            $localReady=(-not $State.Paused -and -not $State.Quitting)
+            $pairedLauncher=$cfg.Launcher
+            if($Managed){
+                if($localReady){$lease=Enter-HomeManagedActivity $Managed}
+                $isReady=[bool]($lease -and (Test-HomeManagedDispatch $Managed))
+                if($isReady){
+                    $cfg.Launcher=$Managed.Launcher
+                    # Only the desktop bridge may launch a managed GUI session.
+                    $cfg.Allowed=@($cfg.Allowed|Where-Object {$_ -cne 'open-cafe'})
+                }else{$cfg.Allowed=@()}
+            }else{$isReady=($localReady -and (Test-Path -LiteralPath $cfg.Launcher -PathType Leaf))}
             $diagnosticStep='poll'
             $diagnosticClock.Restart()
             $poll=Invoke-HomeAgentPoll $cfg $isReady ([ref]$retryV2After)
@@ -816,6 +1027,7 @@ function Invoke-HomeAgentWork($State,$Wake) {
             $State.Ready=[bool]($isReady -and -not $State.Paused -and -not $State.Quitting)
             $waitMs=if($isReady){1000}else{3000}
             if($null -ne $answer.job){
+                if($Managed -and $isReady){$State.ManagedInFlight=$true}
                 $job=$answer.job
                 $id=$job.id
                 $action=$job.action
@@ -840,16 +1052,18 @@ function Invoke-HomeAgentWork($State,$Wake) {
                     $result='failed'
                     $failureStep='validate-job'
                 }elseif($fresh -and $fresh.Token -ceq $cfg.Token -and $fresh.Origin -ceq $cfg.Origin -and
-                    $fresh.Launcher -ceq $cfg.Launcher -and $action -cin $poll.Allowed -and
-                    (Test-HomeAgentDispatchAllowed $State $isReady $action $fresh.Allowed)){
+                    $fresh.Launcher -ceq $pairedLauncher -and $action -cin $poll.Allowed -and
+                    (Test-HomeAgentDispatchAllowed $State $isReady $action $fresh.Allowed) -and
+                    (-not $Managed -or ($lease -and (Test-HomeManagedDispatch $Managed -VerifyRelease)))){
+                    if($Managed){$fresh.Launcher=$Managed.Launcher}
                     $failureStep='execute-action'
                     $diagnosticStep='execute-action'
                     $actionClock=[Diagnostics.Stopwatch]::StartNew()
                     $diagnosticClock.Restart()
-                    if($basic){$result=Start-HomeAction $action $fresh.Launcher}
+                    if($basic){$result=Start-HomeAction $action $fresh.Launcher $Managed}
                     elseif($advanced){
                         $State.AdvancedBusy=$true
-                        try{$result=Start-HomeAdvancedAction $job $fresh.Launcher $fresh ([ref]$reason)}
+                        try{$result=Start-HomeAdvancedAction $job $fresh.Launcher $fresh ([ref]$reason) $Managed}
                         finally{$State.AdvancedBusy=$false}
                     }
                 }
@@ -882,11 +1096,14 @@ function Invoke-HomeAgentWork($State,$Wake) {
                     elseif($status -ge 400){'endpoint_denied'}
                     else{'unreachable'}
             Set-CafeHomeAgentError $State $diagnosticAction $diagnosticStep $result $diagnosticClock.ElapsedMilliseconds
+        }finally{
+            if($Managed){$State.ManagedInFlight=$false}
+            if($lease){$lease.Dispose()}
         }
         if($waitMs -gt 0 -and -not $State.Quitting){[void]$Wake.WaitOne($waitMs)}
     }
     # Best-effort disconnected status on intentional quit; never revoke or erase pairing here.
-    if($State.Quitting -and (Test-HomeMode) -and (Test-Path -LiteralPath $configPath -PathType Leaf)){
+    if(-not $Managed -and $State.Quitting -and (Test-HomeMode) -and (Test-Path -LiteralPath $configPath -PathType Leaf)){
         try{
             $cfg=Read-HomeConfig
             $null=Invoke-HomeAgentPoll $cfg $false ([ref]$retryV2After)
@@ -894,7 +1111,7 @@ function Invoke-HomeAgentWork($State,$Wake) {
     }
 }
 
-function Update-HomeRemoteTrayStatus($View,$State,[long]$Started,$Tick) {
+function Update-HomeRemoteTrayStatus($View,$State,[long]$Started,$Tick,$Managed) {
     $now=[DateTime]::UtcNow.Ticks
     $record=@{version=1;pid=$PID;started=$Started;updated=$now;lastPoll=[long]$State.LastPoll
               paused=[bool]$State.Paused;connection=[string]$State.Connection;ready=[bool]$State.Ready;advancedBusy=[bool]$State.AdvancedBusy}
@@ -908,6 +1125,7 @@ function Update-HomeRemoteTrayStatus($View,$State,[long]$Started,$Tick) {
     $View.Icon.Text=$tooltip.Substring(0,[Math]::Min(63,$tooltip.Length))
     if($text -ne $Tick.LastText -or $wakeKey -ne $Tick.LastWakeKey -or ($now-$Tick.LastWrite) -ge [TimeSpan]::FromSeconds(3).Ticks){
         Write-HomeAgentSnapshot $record
+        if($Managed){Write-HomeManagedHealth $Managed $State $now}
         $Tick.LastWrite=$now
         $Tick.LastText=$text
         $Tick.LastWakeKey=$wakeKey
@@ -1143,7 +1361,7 @@ rkJggg==
     }finally{$stream.Dispose()}
 }
 
-function Show-HomeAgentTray {
+function Show-HomeAgentTray($Managed) {
     if(-not [Environment]::UserInteractive -or [Diagnostics.Process]::GetCurrentProcess().SessionId -eq 0){return}
     if(-not (Test-HomeMode) -or -not (Test-Path -LiteralPath $configPath -PathType Leaf)){return}
     $sid=[Security.Principal.WindowsIdentity]::GetCurrent().User.Value
@@ -1158,7 +1376,7 @@ function Show-HomeAgentTray {
     $menu=$null
     $timer=$null
     $context=$null
-    $state=[hashtable]::Synchronized(@{Paused=$false;Quitting=$false;Ready=$false;LastPoll=[long]0;Connection='starting';LastWake=$null;AdvancedBusy=$false;ReportableError=$null;ErrorDedupKey=$null})
+    $state=[hashtable]::Synchronized(@{Paused=$false;Quitting=$false;Ready=$false;LastPoll=[long]0;Connection='starting';LastWake=$null;AdvancedBusy=$false;ManagedInFlight=$false;ReportableError=$null;ErrorDedupKey=$null})
     try{
         try{$held=$mutex.WaitOne(0)}catch [Threading.AbandonedMutexException]{$held=$true}
         if(-not $held){return}
@@ -1175,21 +1393,33 @@ function Show-HomeAgentTray {
                      'Test-CafeSteamFastPath','Get-CafeSteamPrimaryCandidates','Invoke-HomeSteamFastPath',
                      'Send-HomeAgentResult','ConvertTo-HomeWakeSummary','Invoke-HomeAgentWork','Test-HomeUnlockedDesktop',
                      'Test-HomeAdvancedJob','Test-HomeV2JobFields','Start-HomeAdvancedAction','Get-HomeAdvertisedActions','Invoke-HomeAgentPoll','Set-CafeHomeAgentError')
+        if($Managed){
+            $functions+=@('Test-HomeManagedSafeItem','Read-HomeManagedRecord','Get-HomeManagedFileDigest','Get-HomeManagedBootstrap',
+                          'Test-HomeManagedRecordIdentity','Test-HomeManagedLaunch','Test-HomeManagedStop',
+                          'Enter-HomeManagedActivity','Test-HomeManagedDispatch','Set-HomeManagedWorkerEnvironment')
+        }
         $definitions=foreach($name in $functions){
             "function $name {"+[Environment]::NewLine+(Get-Command -Name $name -CommandType Function).Definition+[Environment]::NewLine+'}'
         }
         $entry=@'
-param($shared,$signal,$locals)
+param($shared,$signal,$locals,$managedWorker)
 $ErrorActionPreference='Stop'
 [Net.ServicePointManager]::SecurityProtocol=[Net.SecurityProtocolType]::Tls12
 foreach($key in $locals.Keys){Set-Variable -Name $key -Value $locals[$key]}
 '@
         $entry=$entry+[Environment]::NewLine+($definitions -join [Environment]::NewLine)+[Environment]::NewLine+
-            'Invoke-HomeAgentWork $shared $signal'
+@'
+if($managedWorker){
+    $modules=Get-HomeManagedBootstrap $managedWorker.Root
+    if(-not $modules -or $modules.Count -ne 2){throw 'Managed Cafe bootstrap module verification failed.'}
+    foreach($module in $modules){Import-Module $module -DisableNameChecking -ErrorAction Stop}
+}
+Invoke-HomeAgentWork $shared $signal $managedWorker
+'@
         [void]$worker.AddScript($entry).AddArgument($state).AddArgument($wake).AddArgument(@{
             configPath=$configPath; settingsPath=$settingsPath; runKey=$runKey; runName=$runName
             actionsHome=$actionsHome; actionsBasic=$actionsBasic; actionsAdvanced=$actionsAdvanced; revokePending=$revokePending; psExe=$psExe
-        })
+        }).AddArgument($Managed)
         $pending=$worker.BeginInvoke()
 
         $context=[Windows.Forms.ApplicationContext]::new()
@@ -1223,7 +1453,7 @@ foreach($key in $locals.Keys){Set-Variable -Name $key -Value $locals[$key]}
         # Modal Settings pumps tray timers, so retain exact controls instead of
         # resolving generic names such as $label through the nested callback's scope.
         $trayView=@{Status=$trayStatusItem;Pause=$pause;Icon=$tray}
-        $refresh={ Update-HomeRemoteTrayStatus $trayView $state $started $tick }
+        $refresh={ Update-HomeRemoteTrayStatus $trayView $state $started $tick $Managed }
         $pause.Add_Click({
             $state.Paused=-not $state.Paused
             $state.Ready=$false
@@ -1269,6 +1499,11 @@ foreach($key in $locals.Keys){Set-Variable -Name $key -Value $locals[$key]}
         $timer=[Windows.Forms.Timer]::new()
         $timer.Interval=1000
         $timer.Add_Tick({
+            if($Managed -and -not $state.ManagedInFlight -and (Test-HomeManagedStop $Managed ([DateTime]::UtcNow.Ticks))){
+                $state.Quitting=$true
+                $state.Ready=$false
+                [void]$wake.Set()
+            }
             if($pending.IsCompleted){
                 $tray.Visible=$false
                 if($settingsItem.Enabled){$context.ExitThread()}
@@ -1295,7 +1530,8 @@ foreach($key in $locals.Keys){Set-Variable -Name $key -Value $locals[$key]}
             if($worker -and $pending){
                 # Let in-flight work report its result. Quit does not interrupt an app already launched.
                 try{
-                    if(-not $pending.AsyncWaitHandle.WaitOne(194000)){$worker.Stop()}
+                    $finishLimit=if($Managed){343000}else{194000}
+                    if(-not $pending.AsyncWaitHandle.WaitOne($finishLimit)){$worker.Stop()}
                     [void]$worker.EndInvoke($pending)
                 }catch{}
             }
@@ -1525,6 +1761,13 @@ finally{$homeStatusTimer.Stop();$homeStatusTimer.Dispose();$form.Dispose()}
     }
 }
 
+if($ManagedRoot -or $ManagedVersion -or $ManagedNonce){
+    if($Mode -cne 'Agent'){throw 'Managed Cafe arguments are only for the verified agent.'}
+    $managedContext=New-HomeManagedContext $ManagedRoot $ManagedVersion $ManagedNonce $PackageHash
+    if(-not $managedContext){throw 'Managed Cafe launch or bootstrap verification failed.'}
+    Show-HomeAgentTray $managedContext
+    return
+}
 if($Mode -ceq 'Agent'){
     Show-HomeAgentTray
     return

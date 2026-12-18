@@ -84,7 +84,7 @@ $fixtureHost=@{
         if(-not (Test-Path -LiteralPath $path -PathType Leaf)){throw 'Missing stop message.'}
         $claim=Get-Content -LiteralPath $path -Raw | ConvertFrom-Json
         if($claim.pid -ne $Tracked.ProcessId -or $claim.processStartedUtcTicks -ne $Tracked.ProcessStartedUtcTicks -or
-           $claim.nonce -cne $current.nonce -or $claim.agentSha256 -cne $current.agentSha256 -or $Milliseconds -ne 3500){throw 'Unbound graceful stop.'}
+           $claim.nonce -cne $current.nonce -or $claim.agentSha256 -cne $current.agentSha256 -or $Milliseconds -ne 8000){throw 'Unbound graceful stop.'}
         $script:stopClaims+=@($claim)
         if($script:waitResult){$script:stubProcesses.Remove([int]$Tracked.ProcessId)}
         return $script:waitResult

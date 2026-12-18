@@ -1,0 +1,208 @@
+
+# Windows PowerShell 5.1: real signed pair and cross-process file sharing,
+# with all polls, app launch, GUI and pairing operations stubbed.
+Set-StrictMode -Version Latest
+$ErrorActionPreference='Stop'
+$repo=Join-Path $PSScriptRoot '../..'
+$agent=Join-Path $repo 'home-remote/HomeRemote.ps1'
+$bat=[IO.File]::ReadAllText((Join-Path $repo 'cafe.bat'))
+$utf8=[Text.UTF8Encoding]::new($false)
+$previousLocal=$env:LOCALAPPDATA
+$base=[IO.Path]::GetFullPath([IO.Path]::GetTempPath()).TrimEnd('\','/')
+$name='Cafe-Managed-AgentHandshake-'+[guid]::NewGuid().ToString('N')
+$fixture=Join-Path $base $name
+$env:LOCALAPPDATA=$fixture
+$store=Join-Path $fixture 'CafeLauncher/Managed'
+$runtime=Join-Path $store 'runtime'
+$bootstrap=Join-Path $store 'bootstrap'
+$null=[IO.Directory]::CreateDirectory($runtime)
+$null=[IO.Directory]::CreateDirectory($bootstrap)
+$tokens=$null;$errors=$null
+$ast=[Management.Automation.Language.Parser]::ParseFile($agent,[ref]$tokens,[ref]$errors)
+if($errors.Count){throw ($errors -join [Environment]::NewLine)}
+$offset=$bat.IndexOf(('# POWERSHELL_GUI'+[char]13+[char]10))
+$batAst=[Management.Automation.Language.Parser]::ParseInput($bat.Substring($offset+17+2),[ref]$tokens,[ref]$errors)
+if($errors.Count){throw ($errors -join [Environment]::NewLine)}
+$needed=@('Test-HomeManagedSafeItem','Read-HomeManagedRecord','Get-HomeManagedFileDigest','Get-HomeManagedBootstrap',
+  'Test-HomeManagedRecordIdentity','Test-HomeManagedLaunch','Test-HomeManagedStop','New-HomeManagedContext',
+  'Enter-HomeManagedActivity','Test-HomeManagedDispatch','Write-HomeManagedHealth','Invoke-HomeAgentWork',
+  'Test-HomeAgentDispatchAllowed','Invoke-HomeAgentPoll','Get-HomeAdvertisedActions','ConvertTo-HomeWakeSummary',
+  'Send-HomeAgentResult','Test-HomeV2JobFields')
+foreach($fn in $needed){
+    $definition=$ast.Find({param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -ceq $fn},$true)
+    if(-not $definition){throw ('Missing agent function '+$fn)}
+    . ([scriptblock]::Create($definition.Extent.Text))
+}
+foreach($fn in @('Test-CafeHomeManagedSafeItem','Get-CafeHomeManagedFileDigest','Get-CafeHomeManagedBootstrap',
+                  'Test-CafeHomeManagedWorkerLease','Test-CafeHomePlayConfiguration')){
+    $definition=$batAst.Find({param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -ceq $fn},$true)
+    if(-not $definition){throw ('Missing BAT helper '+$fn)}
+    . ([scriptblock]::Create($definition.Extent.Text))
+}
+function Assert-True($Value,[string]$Message){if(-not $Value){throw $Message}}
+$script:fixtureState=$null
+$script:fixtureCalls=@()
+$script:fixtureResult=$null
+$script:fixtureV2Ready=$null
+$script:fixtureAllowed=@()
+$script:fixtureStarts=0
+$script:fixtureJob='open-steam'
+function Test-HomeMode {$true}
+function Read-HomeConfig {@{Origin='test-only';Token='never-used';Launcher='C:\DoesNotExist\renamed-old.bat';Allowed=@('open-steam','open-cafe')}}
+function Test-HomeRemoteLauncherPath {throw 'This fixture should not probe advanced paths.'}
+function Write-HomeRemoteLog {}
+function Set-CafeHomeAgentError {if($Error.Count){$script:fixtureLastError=$Error[0].ToString()}}
+function Start-HomeAction($Action,$Launcher,$Managed) {
+    Assert-True ($Action -ceq 'open-steam' -and $Launcher -ieq $Managed.Launcher) 'Worker did not use the verified managed launcher.'
+    $racer=Enter-CafeManagedActivityFence -Root $Managed.Root
+    if($racer){$racer.Dispose();throw 'Job did not retain the activation fence.'}
+    Assert-True $script:fixtureState.ManagedInFlight 'Worker failed to advertise in-flight state.'
+    $script:fixtureStarts++
+    return 'launch_requested'
+}
+function Call-Home($Origin,$Token,$Route,$Body) {
+    $script:fixtureCalls+=@($Route)
+    if($Route -ceq '/device/v2/poll'){
+        $script:fixtureV2Ready=$Body.ready
+        $script:fixtureAllowed=@($Body.allowed)
+        return @{last_wake=$null;job=@{id=('x'*32);action=$script:fixtureJob;profile=$null;revision=$null}}
+    }
+    if($Route -ceq '/device/v2/result'){
+        $script:fixtureState.Quitting=$true
+        if($script:fixtureV2Ready){
+            $race=Enter-CafeManagedActivityFence -Root $store
+            if($race){$race.Dispose();throw 'Worker released the activity fence before reporting the result.'}
+        }
+        $script:fixtureResult=$Body.result
+        $script:fixtureState.Quitting=$true
+        return @{}
+    }
+    throw ('Unexpected fixture route '+$Route)
+}
+function Run-FixtureWorker($Managed,[bool]$ExpectedReady,[int]$ExpectedStart) {
+    $script:fixtureState=@{Paused=$false;Quitting=$false;Ready=$false;LastPoll=[long]0;Connection='starting';LastWake=$null;
+                          AdvancedBusy=$false;ManagedInFlight=$false;ReportableError=$null;ErrorDedupKey=$null}
+    $script:fixtureCalls=@();$script:fixtureStarts=0;$script:fixtureResult=$null
+    $signal=[pscustomobject]@{}
+    $signal|Add-Member -MemberType ScriptMethod -Name WaitOne -Value {param($Millis) $script:fixtureState.Quitting=$true;return $true}
+    $script:fixtureLastError=''
+    Invoke-HomeAgentWork $script:fixtureState $signal $Managed
+    Assert-True ($script:fixtureStarts -eq $ExpectedStart -and $script:fixtureV2Ready -eq $ExpectedReady) ('Wrong managed readiness/dispatch. Expected ready='+$ExpectedReady+' starts='+$ExpectedStart+'; got ready='+$script:fixtureV2Ready+' starts='+$script:fixtureStarts+'; '+$script:fixtureLastError)
+    Assert-True (($script:fixtureCalls -join ',') -ceq '/device/v2/poll,/device/v2/result') ('Managed worker request mismatch: '+($script:fixtureCalls -join ',')+' '+$script:fixtureLastError)
+    Assert-True ($script:fixtureState.LastPoll -gt 0 -and $script:fixtureState.Connection -ceq 'online') 'Maintenance poll did not record authenticated communication.'
+    Assert-True (-not $script:fixtureState.ManagedInFlight) 'Worker leaked in-flight state after result.'
+    if($ExpectedReady){Assert-True (($script:fixtureAllowed -join ',') -ceq 'open-steam') 'Unwired GUI action is advertised.'}
+    else{Assert-True ($script:fixtureAllowed.Count -eq 0) 'Maintenance poll sent allowed permissions.'}
+}
+$savedEnv=@{}
+foreach($flag in @('CAFE_SCRIPT','CAFE_HOME_MANAGED_AGENT_PID','CAFE_HOME_MANAGED_NONCE','CAFE_HOME_MANAGED_VERSION')){
+    $savedEnv[$flag]=[Environment]::GetEnvironmentVariable($flag)
+}
+try{
+    $core=Join-Path $PSScriptRoot 'CafeManagedCore.psm1'
+    $migration=Join-Path $PSScriptRoot 'CafeManagedMigration.psm1'
+    $supervisor=Join-Path $PSScriptRoot 'CafeManagedSupervisor.psm1'
+    foreach($path in @($core,$migration,$supervisor)){Import-Module $path -DisableNameChecking}
+    Copy-Item -LiteralPath $core -Destination $bootstrap
+    Copy-Item -LiteralPath $migration -Destination $bootstrap
+    Assert-True ((Get-HomeManagedBootstrap $store).Count -eq 2 -and (Get-CafeHomeManagedBootstrap $store).Count -eq 2) 'Original source pins failed.'
+    $copiedCore=Join-Path $bootstrap 'CafeManagedCore.psm1'
+    $asLf=[IO.File]::ReadAllText($copiedCore).Replace(([string][char]13+[string][char]10),[string][char]10)
+    [IO.File]::WriteAllText($copiedCore,$asLf.Replace([string][char]10,([string][char]13+[string][char]10)),$utf8)
+    Assert-True ((Get-HomeManagedBootstrap $store).Count -eq 2) 'A verified CRLF bootstrap copy was rejected.'
+    [IO.File]::AppendAllText($copiedCore,'# substituted')
+    Assert-True (-not (Get-HomeManagedBootstrap $store) -and -not (Get-CafeHomeManagedBootstrap $store)) 'Substituted bootstrap code passed.'
+    [IO.File]::WriteAllText($copiedCore,$asLf,$utf8)
+
+    $public=Join-Path $store 'publisher-key.xml'
+    $private=Join-Path $fixture 'disposable-key.xml'
+    $rsa=[Security.Cryptography.RSACng]::new(2048)
+    try{[IO.File]::WriteAllText($public,$rsa.ToXmlString($false));[IO.File]::WriteAllText($private,$rsa.ToXmlString($true))}
+    finally{$rsa.Dispose()}
+    $package=Join-Path $fixture 'package'
+    $meta=& (Join-Path $PSScriptRoot 'Release-Package.ps1') -SourceDirectory $repo -OutputDirectory $package -SigningKeyPath $private -PublicKeyPath $public
+    $paths=@{Root=$store;ManifestPath=(Join-Path $package 'cafe-home-runtime.manifest.json');
+      SignaturePath=(Join-Path $package 'cafe-home-runtime.manifest.sig');PackagePath=(Join-Path $package 'cafe-home-runtime.zip')}
+    Assert-True ((Stage-CafeManagedRelease @paths).Status -ceq 'Staged') 'Fixture package must verify independently.'
+    $selection=Switch-CafeManagedRelease -Root $store -Version $meta.version -IdleCheck {$true}
+    Assert-True ($selection.Status -ceq 'Activated') 'Could not stage maintenance fixture.'
+    $proc=[Diagnostics.Process]::GetCurrentProcess()
+    try{$started=$proc.StartTime.ToUniversalTime().Ticks;$session=$proc.SessionId}finally{$proc.Dispose()}
+    $managed=@{Root=$store;Version=$meta.version;Nonce=('a'*64);Digest=(Get-HomeManagedFileDigest $selection.AgentPath);
+        ProcessId=$PID;Started=$started;LaunchPath=(Join-Path $runtime 'agent-launch.json');
+        HealthPath=(Join-Path $runtime ('agent-health.'+('a'*64)+'.json'));
+        StopPath=(Join-Path $runtime ('agent-stop.'+('a'*64)+'.json'));
+        Launcher=$selection.LauncherPath;Agent=$selection.AgentPath}
+    $launch=@{schema=1;nonce=$managed.Nonce;buildVersion=$managed.Version;agentSha256=$managed.Digest;
+              pid=$managed.ProcessId;processStartedUtcTicks=$managed.Started}
+    [IO.File]::WriteAllText($managed.LaunchPath,(ConvertTo-Json -InputObject $launch -Compress),$utf8)
+    if($session -ne 0 -and [Environment]::UserInteractive){
+        $matching=New-HomeManagedContext $store $managed.Version $managed.Nonce $managed.Digest
+        Assert-True ($matching -and $matching.ProcessId -eq $PID) 'Managed startup rejected its exact launch record.'
+        Assert-True (-not (New-HomeManagedContext $store $managed.Version ('b'*64) $managed.Digest)) 'Managed startup accepted wrong nonce.'
+    }
+    $configPath=Join-Path $fixture 'CafeLauncher/HomeRemote/Device.json'
+    $null=[IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($configPath))
+    [IO.File]::WriteAllText($configPath,'{"launcher":"C:\\old\\cafe.bat","allowed":["open-steam","apply-profile"]}',$utf8)
+    [IO.File]::WriteAllText((Join-Path $fixture 'CafeLauncher/DeviceSettings.json'),'{"Environment":"HomePC"}',$utf8)
+    $actionsBasic=@('open-steam','open-nvidia','open-cafe','detect-pc')
+    $actionsAdvanced=@('apply-profile','apply-graphics','play-exec','logfc','rdyrepeek','do-all')
+    $migrationMarker=Join-Path $store 'migration.json'
+    $keyHash=(Get-FileHash -LiteralPath $public -Algorithm SHA256).Hash.ToLowerInvariant()
+    Run-FixtureWorker $managed $false 0
+    $now=[DateTime]::UtcNow.Ticks
+    Write-HomeManagedHealth $managed $script:fixtureState $now
+    $health=Read-HomeManagedRecord $managed.HealthPath
+    Assert-True ($health.nonce -ceq $managed.Nonce -and $health.connected -and -not $health.ready -and -not $health.inFlight -and
+       $health.lastSuccessfulPollUtcTicks -gt 0 -and $health.PSObject.Properties.Name.Count -eq 11) 'Maintenance heartbeat does not bind and report correctly.'
+    [IO.File]::WriteAllText($migrationMarker,(ConvertTo-Json -InputObject ([ordered]@{schema=1;publisherKeySha256=$keyHash}) -Compress),$utf8)
+    Run-FixtureWorker $managed $false 0
+    Assert-True ((Confirm-CafeManagedRelease -Root $store -Version $managed.Version).Status -ceq 'Confirmed') 'Could not confirm fixture release.'
+    $occupied=Enter-CafeManagedActivityFence -Root $store
+    try{
+        Assert-True ($occupied -and (Test-CafeHomeManagedWorkerLease $store)) 'BAT rejected a real held sharing lease.'
+        Run-FixtureWorker $managed $false 0
+    }finally{$occupied.Dispose()}
+    Assert-True (-not (Test-CafeHomeManagedWorkerLease $store)) 'BAT accepted an idle lock file as a held lease.'
+    Run-FixtureWorker $managed $true 1
+    $script:fixtureJob='open-cafe'
+    Run-FixtureWorker $managed $true 0
+    Assert-True ($script:fixtureResult -ceq 'not_ready') 'Unwired GUI action was dispatched.'
+
+    # BAT worker can use only a verified managed delegation; this unit fixture
+    # stubs creator identity while exercising its original consent comparison.
+    function Test-CafeHomeManagedWorkerBinding {$true}
+    $env:CAFE_SCRIPT=$managed.Launcher
+    $env:CAFE_HOME_MANAGED_VERSION=$managed.Version
+    $env:CAFE_HOME_MANAGED_NONCE=$managed.Nonce
+    $env:CAFE_HOME_MANAGED_AGENT_PID=[string]$managed.ProcessId
+    Assert-True (Test-CafeHomePlayConfiguration 'apply-profile') 'Managed worker could not apply an opted-in profile without changing pairing.'
+    Assert-True (-not (Test-CafeHomePlayConfiguration 'apply-graphics')) 'Managed worker bypassed local permissions.'
+    function Test-CafeHomeManagedWorkerBinding {$false}
+    Assert-True (-not (Test-CafeHomePlayConfiguration 'apply-profile')) 'Managed worker fell back to an unverified path.'
+    foreach($flag in @('CAFE_HOME_MANAGED_VERSION','CAFE_HOME_MANAGED_NONCE','CAFE_HOME_MANAGED_AGENT_PID')){[Environment]::SetEnvironmentVariable($flag,$null)}
+
+    $stop=@{};foreach($k in $launch.Keys){$stop[$k]=$launch[$k]}
+    $stop.requestedUtcTicks=[DateTime]::UtcNow.AddMinutes(-2).Ticks
+    [IO.File]::WriteAllText($managed.StopPath,(ConvertTo-Json -InputObject $stop -Compress),$utf8)
+    Assert-True (-not (Test-HomeManagedStop $managed ([DateTime]::UtcNow.Ticks))) 'Stale stop record was accepted.'
+    $stop.requestedUtcTicks=[DateTime]::UtcNow.Ticks
+    $stop.nonce='b'*64
+    [IO.File]::WriteAllText($managed.StopPath,(ConvertTo-Json -InputObject $stop -Compress),$utf8)
+    Assert-True (-not (Test-HomeManagedStop $managed ([DateTime]::UtcNow.Ticks))) 'Foreign stop record was accepted.'
+    $stop.nonce=$managed.Nonce
+    [IO.File]::WriteAllText($managed.StopPath,(ConvertTo-Json -InputObject $stop -Compress),$utf8)
+    Assert-True (Test-HomeManagedStop $managed ([DateTime]::UtcNow.Ticks)) 'Matching stop record was rejected.'
+    $script:fixtureCalls=@()
+    $script:fixtureState.Quitting=$false
+    Invoke-HomeAgentWork $script:fixtureState $null $managed
+    Assert-True ($script:fixtureCalls.Count -eq 0) 'Maintenance stop sent an extra poll.'
+    Assert-True ((Get-Content -LiteralPath $configPath -Raw).StartsWith('{"launcher":"C:\\old\\cafe.bat"')) 'Managed work changed pairing.'
+    'PASS: managed heartbeat without dispatch, verified bootstrap pins, exclusive claim-to-result fence, signed confirmed path and fresh stop.'
+}finally{
+    $env:LOCALAPPDATA=$previousLocal
+    foreach($flag in $savedEnv.Keys){[Environment]::SetEnvironmentVariable($flag,$savedEnv[$flag])}
+    $path=Get-Item -LiteralPath $fixture -ErrorAction SilentlyContinue
+    if($path -and $path.Name -ceq $name -and $path.Parent.FullName.TrimEnd('\','/') -ieq $base -and
+       ($path.Attributes -band [IO.FileAttributes]::ReparsePoint) -eq 0){Remove-Item -LiteralPath $path.FullName -Recurse -Force}
+}
