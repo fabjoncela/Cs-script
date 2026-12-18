@@ -2,11 +2,13 @@
 # packages. It never changes the active pointer, starts a process, or schedules a task.
 Set-StrictMode -Version Latest
 $script:ManagedRepository = 'fabjoncela/Cs-script'
-$script:ReleasePrefix = 'cafe-home-runtime-v'
-$script:AssetLimits = [ordered]@{
-    'cafe-home-runtime.manifest.json'=8192
-    'cafe-home-runtime.manifest.sig'=1024
-    'cafe-home-runtime.zip'=16777216
+function Get-CafeManagedReleaseFamily([switch]$CoreOnly) {
+    $stem=if($CoreOnly){'cafe-core-runtime'}else{'cafe-home-runtime'}
+    $limits=[ordered]@{}
+    $limits["$stem.manifest.json"]=8192
+    $limits["$stem.manifest.sig"]=512
+    $limits["$stem.zip"]=16777216
+    return [pscustomobject]@{Stem=$stem;Prefix="$stem-v";Limits=$limits}
 }
 
 function Get-CafeReleaseProperty($Object,[string]$Name) {
@@ -26,7 +28,8 @@ function ConvertTo-CafeManagedVersion([string]$Text) {
 }
 
 function Select-CafeManagedGitHubRelease {
-    param([object[]]$Releases,[string]$MinimumVersion)
+    param([object[]]$Releases,[string]$MinimumVersion,[switch]$CoreOnly)
+    $family=Get-CafeManagedReleaseFamily -CoreOnly:$CoreOnly
     $min=$null
     if($MinimumVersion){
         $min=ConvertTo-CafeManagedVersion $MinimumVersion
@@ -36,26 +39,26 @@ function Select-CafeManagedGitHubRelease {
     $chosen=$null
     foreach($release in $Releases){
         $tag=Get-CafeReleaseProperty $release 'tag_name'
-        if($tag -isnot [string] -or -not $tag.StartsWith($script:ReleasePrefix,[StringComparison]::Ordinal)){continue}
+        if($tag -isnot [string] -or -not $tag.StartsWith($family.Prefix,[StringComparison]::Ordinal)){continue}
         if((Get-CafeReleaseProperty $release 'draft') -isnot [bool] -or (Get-CafeReleaseProperty $release 'draft') -or
            (Get-CafeReleaseProperty $release 'prerelease') -isnot [bool] -or (Get-CafeReleaseProperty $release 'prerelease') -or
            (Get-CafeReleaseProperty $release 'immutable') -isnot [bool] -or -not (Get-CafeReleaseProperty $release 'immutable')){continue}
-        $versionText=$tag.Substring($script:ReleasePrefix.Length)
+        $versionText=$tag.Substring($family.Prefix.Length)
         $version=ConvertTo-CafeManagedVersion $versionText
         if($null -eq $version -or ($min -and $version -le $min) -or ($best -and $version -le $best)){continue}
         $assets=@(Get-CafeReleaseProperty $release 'assets')
         $sizes=[ordered]@{}
-        foreach($name in $script:AssetLimits.Keys){
+        foreach($name in $family.Limits.Keys){
             $matches=@($assets | Where-Object { (Get-CafeReleaseProperty $_ 'name') -ceq $name })
             if($matches.Count -ne 1){break}
             $asset=$matches[0]
             $size=Get-CafeReleaseProperty $asset 'size'
             if((Get-CafeReleaseProperty $asset 'state') -cne 'uploaded' -or
                ($size -isnot [int] -and $size -isnot [long]) -or
-               $size -le 0 -or $size -gt $script:AssetLimits[$name]){break}
+               $size -le 0 -or $size -gt $family.Limits[$name]){break}
             $sizes[$name]=[long]$size
         }
-        if($sizes.Count -ne $script:AssetLimits.Count){continue}
+        if($sizes.Count -ne $family.Limits.Count){continue}
         $best=$version
         $chosen=[pscustomobject]@{Tag=$tag;Version=$versionText;Sizes=$sizes}
     }
@@ -108,14 +111,15 @@ function Read-CafeManagedGitHubBytes([Uri]$Uri,[long]$Limit,[string[]]$Hosts) {
 
 function Invoke-CafeManagedGitHubStage {
     [CmdletBinding()]
-    param([Parameter(Mandatory=$true)][string]$Root)
+    param([Parameter(Mandatory=$true)][string]$Root,[switch]$CoreOnly)
+    $family=Get-CafeManagedReleaseFamily -CoreOnly:$CoreOnly
     $home=[IO.Path]::GetFullPath($Root)
     $keyPath=Join-Path $home 'publisher-key.xml'
     if(-not (Test-Path -LiteralPath $keyPath -PathType Leaf)){
         return [pscustomobject]@{Status='PublisherKeyRequired';Version=$null}
     }
     Import-Module (Join-Path $PSScriptRoot 'CafeManagedCore.psm1') -ErrorAction Stop
-    $current=Get-CafeManagedCurrent -Root $home
+    $current=Get-CafeManagedCurrent -Root $home -CoreOnly:$CoreOnly
     if($current.Status -notin @('Active','NoCurrent')){
         return [pscustomobject]@{Status='CurrentNeedsReview';Version=$null}
     }
@@ -132,7 +136,7 @@ function Invoke-CafeManagedGitHubStage {
         # item. Assign first, then normalize the result to avoid a nested array.
         $parsedReleases=ConvertFrom-Json -InputObject $feedText -ErrorAction Stop
         $releases=@($parsedReleases)
-        $pick=Select-CafeManagedGitHubRelease -Releases $releases -MinimumVersion $minimum
+        $pick=Select-CafeManagedGitHubRelease -Releases $releases -MinimumVersion $minimum -CoreOnly:$CoreOnly
     }catch{
         return [pscustomobject]@{Status='ReleaseFeedUnavailable';Version=$null}
     }
@@ -143,10 +147,10 @@ function Invoke-CafeManagedGitHubStage {
     [void][IO.Directory]::CreateDirectory($scratch)
     try{
         try{
-            foreach($name in $script:AssetLimits.Keys){
+            foreach($name in $family.Limits.Keys){
                 # Do not use URLs returned in release metadata.
                 $uri=[Uri]("https://github.com/$script:ManagedRepository/releases/download/$($pick.Tag)/$name")
-                $bytes=Read-CafeManagedGitHubBytes $uri $script:AssetLimits[$name] @(
+                $bytes=Read-CafeManagedGitHubBytes $uri $family.Limits[$name] @(
                     'github.com','release-assets.githubusercontent.com','objects.githubusercontent.com'
                 )
                 if($bytes.LongLength -ne $pick.Sizes[$name]){throw 'Downloaded release asset has the wrong size.'}
@@ -155,19 +159,19 @@ function Invoke-CafeManagedGitHubStage {
         }catch{
             return [pscustomobject]@{Status='ReleaseDownloadUnavailable';Version=$pick.Version}
         }
-        $manifestPath=Join-Path $scratch 'cafe-home-runtime.manifest.json'
+        $manifestPath=Join-Path $scratch ($family.Stem+'.manifest.json')
         try{
             # This checks the tag only. The core verifies the exact signed
             # manifest bytes and ZIP before trusting or staging any payload.
             $candidate=ConvertFrom-Json -InputObject ([IO.File]::ReadAllText($manifestPath,$enc)) -ErrorAction Stop
             if((Get-CafeReleaseProperty $candidate 'version') -cne $pick.Version){throw 'Release tag does not match its manifest.'}
             return Stage-CafeManagedRelease -Root $home -ManifestPath $manifestPath -SignaturePath (
-                Join-Path $scratch 'cafe-home-runtime.manifest.sig') -PackagePath (Join-Path $scratch 'cafe-home-runtime.zip')
+                Join-Path $scratch ($family.Stem+'.manifest.sig')) -PackagePath (Join-Path $scratch ($family.Stem+'.zip')) -CoreOnly:$CoreOnly
         }catch{
             return [pscustomobject]@{Status='ReleaseVerificationFailed';Version=$pick.Version}
         }
     }finally{
-        foreach($name in $script:AssetLimits.Keys){
+        foreach($name in $family.Limits.Keys){
             try{[IO.File]::Delete((Join-Path $scratch $name))}catch{}
         }
         try{[IO.Directory]::Delete($scratch,$false)}catch{}

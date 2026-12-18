@@ -34,6 +34,15 @@ $selected=Select-CafeManagedGitHubRelease -Releases @($next,$old,$mutable,$draft
 Assert-Cafe ($selected.Version -ceq '2026.12.18.12') 'Choose only the highest complete immutable stable managed release.'
 Assert-Cafe ($selected.Sizes['cafe-home-runtime.zip'] -eq 1400000) 'Selected release must have bounded asset lengths.'
 Assert-Cafe ($null -eq (Select-CafeManagedGitHubRelease -Releases @($old,$next) -MinimumVersion '2026.12.18.12')) 'An equal or older release must not be offered.'
+$core=New-TestRelease 'cafe-core-runtime-v2026.12.18.21'
+foreach($asset in $core.assets){$asset.name=$asset.name.Replace('cafe-home-runtime','cafe-core-runtime')}
+$mutableCore=New-TestRelease 'cafe-core-runtime-v2026.12.18.22' $false
+foreach($asset in $mutableCore.assets){$asset.name=$asset.name.Replace('cafe-home-runtime','cafe-core-runtime')}
+$wrongAssets=New-TestRelease 'cafe-core-runtime-v2026.12.18.23'
+$mixed=@($core,$mutableCore,$wrongAssets,$next,$runner)
+Assert-Cafe ((Select-CafeManagedGitHubRelease -Releases $mixed).Tag -ceq $next.tag_name) 'Home discovery must ignore the even newer core-only build.'
+Assert-Cafe ((Select-CafeManagedGitHubRelease -CoreOnly -Releases $mixed).Tag -ceq $core.tag_name) 'Core discovery must ignore Home bundles, runner releases and wrong core assets.'
+Assert-Cafe ($null -eq (Select-CafeManagedGitHubRelease -CoreOnly -MinimumVersion $core.tag_name.Substring('cafe-core-runtime-v'.Length) -Releases $mixed)) 'Never replay the core high-water build.'
 $rejected=$false
 try{[void](Select-CafeManagedGitHubRelease -Releases @($next) -MinimumVersion 'broken')}catch{$rejected=$true}
 Assert-Cafe $rejected 'Invalid local version state must not become a fresh install.'
