@@ -476,19 +476,26 @@ function Format-HomeWakeSummary($Payload,[long]$NowUnix) {
     return ('Last power-on check: {0} - {1}.' -f $when,$detail)
 }
 
+function Get-HomeAgentConnectionFreshness($Record,[long]$Now) {
+    $age=$Now-[long]$Record.updated
+    $pollAge=$Now-[long]$Record.lastPoll
+    return @{
+        Local=($age -ge 0 -and $age -le [TimeSpan]::FromSeconds(8).Ticks)
+        Dashboard=([long]$Record.lastPoll -gt 0 -and $pollAge -ge 0 -and $pollAge -le [TimeSpan]::FromSeconds(12).Ticks)
+    }
+}
+
 function Get-HomeAgentSummary($Record,[bool]$ProcessMatches,[long]$Now) {
     if(-not $ProcessMatches){return 'Agent not running'}
-    $age=$Now-[long]$Record.updated
-    if($age -lt 0 -or $age -gt [TimeSpan]::FromSeconds(8).Ticks){return 'Agent running; local status is stale'}
+    $freshness=Get-HomeAgentConnectionFreshness $Record $Now
+    if(-not $freshness.Local){return 'Agent running; local status is stale'}
     if($Record.advancedBusy -eq $true){return 'Agent running a remote Play or FACEIT action'}
-    $pollAge=$Now-[long]$Record.lastPoll
-    $recent=([long]$Record.lastPoll -gt 0 -and $pollAge -ge 0 -and $pollAge -le [TimeSpan]::FromSeconds(12).Ticks)
     if($Record.connection -ceq 'rejected'){return 'Agent running; dashboard rejected pairing'}
     if($Record.connection -ceq 'unreachable'){
         if($Record.paused -eq $true){return 'Agent paused; dashboard unreachable'}
         return 'Agent running; dashboard unreachable'
     }
-    if(-not $recent){
+    if(-not $freshness.Dashboard){
         if($Record.paused -eq $true){return 'Agent paused; no recent dashboard check-in'}
         return 'Agent running; no recent dashboard check-in'
     }
@@ -1321,6 +1328,138 @@ function Save-HomeRemoteAllowed($Selected) {
     }finally{Remove-Item -LiteralPath $temp -Force -ErrorAction SilentlyContinue}
 }
 
+function Get-HomeReadinessProcessState([string]$Name) {
+    $self=[Diagnostics.Process]::GetCurrentProcess()
+    try{$session=$self.SessionId}finally{$self.Dispose()}
+    $other=$false
+    $unknown=$false
+    $running=$false
+    foreach($process in @(Get-Process -Name $Name -ErrorAction SilentlyContinue)){
+        try{
+            if(-not $process.HasExited){
+                if($process.SessionId -eq $session){$running=$true}else{$other=$true}
+            }
+        }catch{$unknown=$true}
+        finally{$process.Dispose()}
+    }
+    if($running){return 'running'}
+    if($unknown){return 'unknown'}
+    if($other){return 'other-session'}
+    return 'closed'
+}
+
+function Test-HomeReadinessSteamSession {
+    # Only check whether Steam reports a session, never use or return the ID.
+    try{
+        $flag=Get-ItemPropertyValue -LiteralPath 'HKCU:\Software\Valve\Steam\ActiveProcess' -Name 'ActiveUser' -ErrorAction Stop
+        return (($flag -is [int] -or $flag -is [long]) -and $flag -ne 0)
+    }catch{return $false}
+}
+
+function Test-HomeReadinessFaceitProfile([string]$Profile) {
+    # Return only a boolean; do not reveal the configured account name, load a
+    # helper, decrypt credentials, or invoke the actual Do All verifier.
+    try{
+        if((Get-Item -LiteralPath $settingsPath -ErrorAction Stop).Length -gt 1MB){return $false}
+        $settings=Get-Content -LiteralPath $settingsPath -Raw -ErrorAction Stop | ConvertFrom-Json -ErrorAction Stop
+        $names=$settings.FaceitAccountNames
+        if($names){
+            $entry=$names.PSObject.Properties[$Profile]
+            if($entry){return ($entry.Value -is [string] -and $entry.Value -cmatch '^[A-Za-z0-9_-]{1,32}\z')}
+        }
+        # Match the launcher's built-in profile default without copying its account name.
+        return $Profile -ceq 'FabMode'
+    }catch{return $false}
+}
+
+function Get-HomeReadinessReport([string]$Profile) {
+    if($Profile -cnotin @('FabMode','ArliMode','BrileMode','ArmlMode','OliMode','Provmode')){
+        return 'Choose the same Cafe profile you plan to use from the dashboard.'
+    }
+    try{
+        if((Get-Item -LiteralPath $configPath -ErrorAction Stop).Length -gt 16384){throw 'Invalid configuration.'}
+        $config=Get-Content -LiteralPath $configPath -Raw -ErrorAction Stop | ConvertFrom-Json -ErrorAction Stop
+        if(-not $config){throw 'Invalid configuration.'}
+    }catch{return 'Pair this PC first, or reopen Settings if pairing has just changed.'}
+    $needed=[ordered]@{'do-all'='Do All';'logfc'='FACEIT login (logFc)';'apply-profile'='Apply Profile';
+                       'apply-graphics'='Apply Graphics';'play-exec'='Play + Exec'}
+    foreach($action in $needed.Keys){
+        if($action -cnotin @($config.allowed)){return ('Enable '+$needed[$action]+' and press Save allowed actions.')}
+    }
+    if(-not (Test-HomeRemoteLauncherPath ([string]$config.launcher) -DoAll)){
+        return 'Update the paired Cafe launcher before using Do All.'
+    }
+    $record=Read-HomeAgentSnapshot
+    if(-not $record){return 'Start Cafe Home Agent and wait for a dashboard check-in.'}
+    if($record.paused -eq $true){return 'Resume Cafe Home Agent in the system tray.'}
+    if($record.advancedBusy -eq $true){return 'Wait for the active Play or FACEIT action to finish.'}
+    $freshness=Get-HomeAgentConnectionFreshness $record ([DateTime]::UtcNow.Ticks)
+    if(-not $freshness.Local -or -not $freshness.Dashboard -or
+       $record.connection -cin @('unreachable','rejected') -or $record.ready -ne $true){
+        return 'The agent is not ready. Check the connection status in Settings and keep this Windows session unlocked.'
+    }
+    $cs2=Get-HomeReadinessProcessState 'cs2'
+    if($cs2 -ceq 'running'){return 'Close CS2 in this Windows session first.'}
+    if($cs2 -ceq 'unknown'){return 'CS2 state could not be verified. Check that CS2 is closed.'}
+    switch -CaseSensitive (Get-HomeReadinessProcessState 'steam'){
+        'closed' {
+            # Do not search shares, unusual paths, or use the broader launch
+            # fallback from this passive check.
+            if(-not (Get-CafeSteamPrimaryCandidates -LocalOnly)){
+                return 'Steam is closed, and the check did not find it in the usual local locations. Open Steam on this PC or check its installation.'
+            }
+            if('open-steam' -cin @($config.allowed)){
+                return 'Steam is closed. Do All can try to open it; sign-in is not verified. Open Steam and verify sign-in first to avoid waiting.'
+            }
+            return 'Steam is closed. Open it on this PC; Do All cannot open it without the Open Steam permission.'
+        }
+        'other-session' {return 'Steam is open in a different Windows session. Open it in this session before using Do All.'}
+        'unknown' {return 'Steam state could not be verified. Open Steam in this Windows session and check sign-in.'}
+    }
+    if(-not (Test-HomeReadinessSteamSession)){
+        return 'Steam is open, but sign-in is not verified. Check the Steam window on this PC.'
+    }
+    if(-not (Test-HomeReadinessFaceitProfile $Profile)){
+        return 'Check the FACEIT account name configured for this profile in Cafe Settings.'
+    }
+    $ac=Get-HomeReadinessProcessState 'faceitclient'
+    if($ac -in @('closed','other-session')){
+        return 'FACEIT Anti-Cheat is not detected in this Windows session. Open it here and check that it shows Connected.'
+    }
+    return 'FACEIT readiness: Not verified. Check the selected account in Chrome and in FACEIT Anti-Cheat, and confirm Anti-Cheat says Connected.'
+}
+
+function Add-HomeReadinessControls($Form) {
+    $profile=New-Object Windows.Forms.ComboBox
+    $profile.Location=New-Object Drawing.Point(15,523)
+    $profile.Size=New-Object Drawing.Size(225,28)
+    $profile.DropDownStyle='DropDownList'
+    $profile.AccessibleName='Cafe profile for Do All readiness'
+    $profile.Items.AddRange([object[]]@('Choose profile for readiness','FabMode','ArliMode','BrileMode','ArmlMode','OliMode','Provmode'))
+    $profile.SelectedIndex=0
+    $Form.Controls.Add($profile)
+    $button=New-Object Windows.Forms.Button
+    $button.Text='Check Readiness'
+    $button.Location=New-Object Drawing.Point(250,519)
+    $button.Size=New-Object Drawing.Size(168,32)
+    $button.Tag=@{Profile=$profile;Form=$Form}
+    $button.Add_Click({
+        param($sender,$eventArgs)
+        $context=$sender.Tag
+        $name=[string]$context.Profile.SelectedItem
+        try{$message=Get-HomeReadinessReport $name}
+        catch{$message='Readiness could not be verified. Check the launcher and Cafe Home Agent locally.'}
+        $title=if($context.Profile.SelectedIndex -gt 0){'Do All readiness - '+$name}else{'Do All readiness'}
+        Show-HomeReadinessResult $context.Form $title $message
+    })
+    $Form.Controls.Add($button)
+}
+
+function Show-HomeReadinessResult($Form,[string]$Title,[string]$Message) {
+    [void][Windows.Forms.MessageBox]::Show($Form,$Message,$Title,'OK','Information')
+}
+
+
 function Show-HomeRemoteSettings {
     param([string]$LauncherPath)
     $sid=[Security.Principal.WindowsIdentity]::GetCurrent().User.Value
@@ -1339,7 +1478,7 @@ if(-not (Test-HomeRemoteLauncherPath $LauncherPath)){throw 'A local Cafe launche
 $form=New-Object Windows.Forms.Form
 $form.Text='Cafe Home Remote'
 $form.StartPosition='CenterScreen'
-$form.ClientSize=New-Object Drawing.Size(540,584)
+$form.ClientSize=New-Object Drawing.Size(540,633)
 $info=New-Object Windows.Forms.Label
 $info.Location=New-Object Drawing.Point(15,12)
 $info.Size=New-Object Drawing.Size(505,42)
@@ -1410,6 +1549,7 @@ $startAgent.Location=New-Object Drawing.Point(15,474)
 $startAgent.Size=New-Object Drawing.Size(145,32)
 $startAgent.Tag=[long]0
 $form.Controls.Add($startAgent)
+Add-HomeReadinessControls $form
 $refreshHomeStatus={
     $paired=Test-Path -LiteralPath $configPath -PathType Leaf
     $saveAllowed.Enabled=$paired
@@ -1449,18 +1589,18 @@ $homeStatusTimer.Add_Tick({& $refreshHomeStatus})
 
 $install=New-Object Windows.Forms.Button
 $install.Text='Pair and enable'
-$install.Location=New-Object Drawing.Point(15,522)
+$install.Location=New-Object Drawing.Point(15,571)
 $install.Size=New-Object Drawing.Size(145,36)
 $form.Controls.Add($install)
 $disable=New-Object Windows.Forms.Button
 $disable.Text='Unpair PC'
 $disable.AccessibleName='Unpair this PC from the dashboard'
-$disable.Location=New-Object Drawing.Point(180,522)
+$disable.Location=New-Object Drawing.Point(180,571)
 $disable.Size=New-Object Drawing.Size(185,36)
 $form.Controls.Add($disable)
 $remove=New-Object Windows.Forms.Button
 $remove.Text='Remove add-on'
-$remove.Location=New-Object Drawing.Point(379,522)
+$remove.Location=New-Object Drawing.Point(379,571)
 $remove.Size=New-Object Drawing.Size(141,36)
 $form.Controls.Add($remove)
 $remove.Add_Click({
