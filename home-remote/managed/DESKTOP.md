@@ -1,0 +1,20 @@
+# Managed Cafe Desktop entry point
+
+`Start-CafeManagedDesktop.ps1` is the trusted shim for a **future local setup**. It is not installed by this code. No shortcuts, launch task, pairing, permissions, or live agent have been changed.
+
+## Trust and launch contract
+
+- The eventual installer puts the shim and its reviewed bootstrap modules together in `%LOCALAPPDATA%\CafeLauncher\Managed\bootstrap`, separate from the versioned payload. The installed shim accepts no path, action, credentials, or shell-command arguments. It validates that directory and its imports (no junctions/symlinks), checks local paired Home PC mode without decrypting pairing, and uses only that user's fixed store. A Shortcut runs the Windows PowerShell 5.1 binary with `-NoProfile -STA -WindowStyle Hidden -File` and the exact installed shim path. The install must obey local PowerShell signing/execution policy.
+- The shim acquires `activity.lock` through `Enter-CafeManagedActivityFence`. Under that lease it verifies the migration marker and publisher pin, then validates the signed current pair and requires a confirmed pointer. It never falls back to a portable/test launcher or an unconfirmed candidate.
+- Only a signed BAT with `# CAFE_MANAGED_LAUNCH_V1` in its header can be started. A build may declare this marker only after it honors the managed contract and suppresses the legacy raw-main updater in managed mode. The shim uses fixed system CMD with AutoRun and delayed expansion disabled and no console, passes only the verified BAT path, and strips inherited `CAFE_*` variables. It sets `CAFE_MANAGED_LAUNCH=1` as an advisory legacy-updater suppression hint. That variable never grants remote permission.
+- The shim takes a second exclusive lease, `desktop-session.lock`, before starting CMD. It releases the shared activity fence after the process handoff, then retains the session lease until CMD/BAT exits. This lets the paired agent handle other jobs without letting the updater replace a running interactive Cafe. `Test-CafeManagedDesktopSessionIdle -Root` is a required supervisor idle check, not proof of process absence after the shim is killed. The production adapter must also validate whether the exact owned process is still running and fail closed if unknown.
+
+## Paired worker
+
+An already-paired Home Agent should keep its existing settings, allowed action checks, Windows desktop/CS2 checks, and paired token. For the managed path it acquires `activity.lock` before claiming as ready and keeps that handle through the job result, then calls `Get-CafeManagedPairedLauncher -Root <fixed root> -ActivityFence <actual returned FileStream>`. Neither the dashboard nor `Device.json.launcher` selects a managed path. Reuse the exact returned signed BAT path for the appropriate fixed local worker. The child BAT can validate its own actual path against the independently verified confirmed pointer without reacquiring the parent's activity fence; an environment flag alone is not acceptable. Leave legacy path equality untouched when operating the original portable path.
+
+For the eventual managed **Open Cafe** UI action, defer it until a trusted managed handoff starts the same Desktop shim and obtains the session guard. Do not call this `Invoke-CafeManagedDesktopLaunch` while still holding the agent's `activity.lock`; it will correctly return Busy. Do not launch the BAT using a second untracked process route. Use a bounded, acknowledged handoff with supervisor and agent coordination, and show failure rather than claiming the UI opened if the handoff cannot be confirmed.
+
+## Verification
+
+Run `powershell.exe -NoProfile -File ./home-remote/managed/Test-CafeManagedDesktop.ps1`. Disposable signed fixture packages test pre-migration, unconfirmed and incompatible builds, wrong/closed activity handles, duplicate Desktop, concurrent paired work, exact same target paths, protected session lifetime, fixed CMD construction, and damaged payloads. No real apps or console wrappers are started. A real install still needs the local migration adapter, shortcut and runtime installer, managed Home Agent/BAT integration, and paired Windows acceptance test.
