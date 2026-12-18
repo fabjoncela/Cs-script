@@ -76,7 +76,7 @@ try{
         throw 'The tray status snapshot must update after its first write.'
     }
 
-    $needed=@('Get-HomeAgentArguments','Get-HomeAgentTaskDigest','Get-HomeAgentSummary',
+    $needed=@('Get-HomeAgentArguments','Get-HomeAgentTaskDigest','Get-HomeAgentSummary','Get-HomeAgentConnectionFreshness',
               'Test-HomeAgentDispatchAllowed','Send-HomeAgentResult','Invoke-HomeAgentWork',
               'ConvertTo-HomeWakeSummary','Format-HomeWakeSummary','Get-HomeAdvertisedActions','Invoke-HomeAgentPoll',
               'Test-HomeAdvancedJob','Test-HomeV2JobFields','Start-HomeAdvancedAction','Save-HomeRemoteAllowed','Set-CafeHomeAgentError')

@@ -126,6 +126,7 @@ jobs:
           & "$env:GITHUB_WORKSPACE\home-remote\Test-HomeRemote.ps1"
           & "$env:GITHUB_WORKSPACE\home-remote\Test-HomeDoAllRunspace.ps1"
           & "$env:GITHUB_WORKSPACE\home-remote\Test-HomeErrorReport.ps1"
+          & "$env:GITHUB_WORKSPACE\home-remote\Test-HomeReadiness.ps1"
           & "$env:GITHUB_WORKSPACE\tools\Test-DoAllSteamPreflight.ps1"
           & "$env:GITHUB_WORKSPACE\tools\Test-WebProfileActions.ps1"
       - name: Validate managed Cafe update packages with disposable keys
