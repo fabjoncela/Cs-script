@@ -288,7 +288,7 @@ if($result.state -cne 'SKIPPED' -or $script:DoAllOrder.Count -ne 0 -or
 Reset-DoAllTest
 $script:DoAllStates['Game Graphics']='FAILED'
 $result=Invoke-CafeWebDoAll -ProfileName FabMode
-if($result.state -cne 'PARTIAL' -or (($script:DoAllOrder -join '|') -cne 'logFc|Apply Profile|Game Graphics') -or
+if($result.state -cne 'PARTIAL' -or (($script:DoAllOrder -join '|') -cne 'Apply Profile|Game Graphics') -or
    $result.result.steps[-1].name -cne 'Game Graphics'){
     throw 'Do All did not stop before Play + Settings after Game Graphics failed.'
 }
@@ -297,7 +297,7 @@ Reset-DoAllTest
 $script:DoAllStates['Apply Profile']='PARTIAL'
 $result=Invoke-CafeWebDoAll -ProfileName FabMode
 if($result.state -cne 'PARTIAL' -or
-   (($script:DoAllOrder -join '|') -cne 'logFc|Apply Profile|Game Graphics|Play + Settings') -or
+   (($script:DoAllOrder -join '|') -cne 'Apply Profile|Game Graphics|Play + Settings') -or
    $result.result.steps[-3].detail -notmatch 'NVIDIA PhysX' -or
    $result.result.summary -match 'before playing'){
     throw 'Do All must finish later actions after a known partial result, identify the partial substep, and avoid saying to review before play after Play + Settings has run.'
