@@ -14214,7 +14214,7 @@ if($script:GitHubRateLimitSnapshot){
 
 # Internet Cafe startup never loads, inspects, or downloads the Home Remote package.
 function Get-CafeHomeRemotePackageHash {
-    return 'ed6745150a3ddfcc2e3d65668a55c0940b27510a6b1ce565ba913d3da81e7128'
+    return '4c30b184ad775dd92e03fe790a7ae4f4cd1f0626e59de4935e6dae9d24bd79c3'
 }
 
 function Open-CafeHomeRemoteSettings {

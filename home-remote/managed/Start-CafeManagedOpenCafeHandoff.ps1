@@ -28,17 +28,19 @@ try{
     if($sessionId -eq 0){exit 4}
     Import-Module (Join-Path $bootstrap 'CafeManagedSupervisor.psm1') -DisableNameChecking -ErrorAction Stop
     Import-Module (Join-Path $bootstrap 'CafeManagedOpenCafeHandoff.psm1') -DisableNameChecking -ErrorAction Stop
+    $validateFile=${function:Assert-OpenCafeShimLocalFile}
+    $isCS2Idle=Get-Command -Name Test-CafeManagedCS2Idle -CommandType Function -ErrorAction Stop
     $result=Invoke-CafeManagedOpenCafeShim -Root $root -Nonce $Nonce -ShimPid $PID -ShimStartedUtcTicks $started -IsParent ({
         param($Offer)
         try{
             $settings=Join-Path ([IO.Path]::GetDirectoryName($root)) 'DeviceSettings.json'
             $pairing=Join-Path ([IO.Path]::GetDirectoryName($root)) 'HomeRemote\Device.json'
             $unpair=Join-Path ([IO.Path]::GetDirectoryName($root)) 'HomeRemote\UnpairPending'
-            Assert-OpenCafeShimLocalFile $settings
-            Assert-OpenCafeShimLocalFile $pairing
+            & $validateFile $settings
+            & $validateFile $pairing
             if((Get-Item -LiteralPath $settings).Length -gt 1MB -or (Test-Path -LiteralPath $unpair)){return $false}
             $mode=Get-Content -LiteralPath $settings -Raw | ConvertFrom-Json
-            if($mode.Environment -cne 'HomePC' -or -not (Test-CafeManagedCS2Idle)){return $false}
+            if($mode.Environment -cne 'HomePC' -or -not (& $isCS2Idle)){return $false}
             $row=Get-CimInstance -ClassName Win32_Process -Filter ('ProcessId='+$PID) -OperationTimeoutSec 2 -ErrorAction Stop
             if(-not $row -or $row.ParentProcessId -ne $Offer.agentPid){return $false}
             $parent=[Diagnostics.Process]::GetProcessById([int]$Offer.agentPid)
