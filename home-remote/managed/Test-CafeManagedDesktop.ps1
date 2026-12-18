@@ -58,7 +58,7 @@ try{
     $source=Join-Path $fixture 'source'
     [void][IO.Directory]::CreateDirectory((Join-Path $source 'home-remote'))
     [IO.File]::Copy((Join-Path $repo 'home-remote\HomeRemote.ps1'),(Join-Path $source 'home-remote\HomeRemote.ps1'))
-    $text=([IO.File]::ReadAllText($bat) -creplace '(?m)^# CAFE_MANAGED_LAUNCH_V1\r?\n','')
+    $text=([IO.File]::ReadAllText($bat) -creplace '(?m)^# CAFE_(?:MANAGED_LAUNCH|SHARED_MANAGED)_V1\r?\n','')
     $fixtureBat=Join-Path $source 'cafe.bat'
     [IO.File]::WriteAllText($fixtureBat,$text,$utf8)
     $old=Stage-Fixture $source 'old'
@@ -108,9 +108,9 @@ try{
     $saved=$env:CAFE_HOME_PLAY_V2_ACTION
     try{
         $env:CAFE_HOME_PLAY_V2_ACTION='apply-profile'
-        $info=New-CafeManagedDesktopProcessInfo -LauncherPath $paired.LauncherPath
+        $info=New-CafeManagedDesktopProcessInfo -LauncherPath $paired.LauncherPath -LauncherSha256 $paired.LauncherSha256
         Assert-True ($info.EnvironmentVariables['CAFE_MANAGED_LAUNCH'] -ceq '1' -and -not $info.EnvironmentVariables.ContainsKey('CAFE_HOME_PLAY_V2_ACTION')) 'Desktop scrubs action/self-update inputs and sets only managed launch hint.'
-        Assert-True ($info.FileName -ceq (Join-Path ([Environment]::SystemDirectory) 'cmd.exe') -and $info.CreateNoWindow -and -not $info.UseShellExecute) 'Fixed hidden CMD wrapper; no file association.'
+        Assert-True ($info.FileName -ceq (Join-Path ([Environment]::SystemDirectory) 'WindowsPowerShell\v1.0\powershell.exe') -and $info.CreateNoWindow -and -not $info.UseShellExecute) 'Fixed hidden PowerShell payload runner; no file association.'
     }finally{$env:CAFE_HOME_PLAY_V2_ACTION=$saved}
     [IO.File]::AppendAllText($paired.LauncherPath,'# broken fixture')
     Assert-True ((Invoke-CafeManagedDesktopLaunch @invoke).Status -ceq 'ManagedUnavailable') 'A changed BAT fails closed even with a correct selection marker.'

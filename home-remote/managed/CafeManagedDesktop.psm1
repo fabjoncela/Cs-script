@@ -17,6 +17,7 @@ function New-DesktopResult([string]$Status,$Selection) {
         Status=$Status
         Version=if($Selection){$Selection.Version}else{$null}
         LauncherPath=if($Selection){$Selection.LauncherPath}else{$null}
+        LauncherSha256=if($Selection){$Selection.LauncherSha256}else{$null}
     }
 }
 
@@ -128,11 +129,48 @@ function Invoke-CafeManagedDesktopLaunch {
 
 function New-CafeManagedDesktopProcessInfo {
     [CmdletBinding()]
-    param([Parameter(Mandatory)][string]$LauncherPath)
+    param([Parameter(Mandatory)][string]$LauncherPath,
+          [Parameter(Mandatory)][ValidatePattern('\A[a-f0-9]{64}\z')][string]$LauncherSha256)
     if(-not (Test-ManagedDesktopBAT $LauncherPath)){throw 'Unsupported managed launcher.'}
     $info=[Diagnostics.ProcessStartInfo]::new()
-    $info.FileName=Join-Path ([Environment]::SystemDirectory) 'cmd.exe'
-    $info.Arguments='/d /v:off /s /c ""'+$LauncherPath+'""'
+    # Parent owns the desktop session lease. Run only the signed BAT's PowerShell
+    # payload in the child; running CMD/BAT again would try to take the same lease.
+    # Even if the local pathname changes after selection, execute the bytes
+    # checked against the signed manifest, not a later reopen of that pathname.
+        $runner=@'
+$ErrorActionPreference='Stop'
+try{
+    $path='MANAGED_PATH'
+    $expected='MANAGED_SHA256'
+    for($p=$path;$p;$p=[IO.Path]::GetDirectoryName($p)){
+        if(([IO.File]::GetAttributes($p)) -band [IO.FileAttributes]::ReparsePoint){throw 'Invalid launcher path.'}
+    }
+    $f=[IO.FileStream]::new($path,'Open','Read','Read')
+    try{
+        if($f.Length -lt 1 -or $f.Length -gt 4MB){throw 'Invalid launcher size.'}
+        $bytes=[byte[]]::new([int]$f.Length)
+        for($offset=0;$offset -lt $bytes.Length;){
+            $n=$f.Read($bytes,$offset,$bytes.Length-$offset)
+            if($n -le 0){throw 'Truncated launcher.'}
+            $offset+=$n
+        }
+        if($f.ReadByte() -ne -1){throw 'Launcher size changed.'}
+    }finally{$f.Dispose()}
+    $sha=[Security.Cryptography.SHA256]::Create()
+    try{$actual=[BitConverter]::ToString($sha.ComputeHash($bytes)).Replace('-','').ToLowerInvariant()}
+    finally{$sha.Dispose()}
+    if($actual -cne $expected){throw 'Launcher digest changed.'}
+    $lines=[Text.UTF8Encoding]::new($false,$true).GetString($bytes) -split '\r\n'
+    $i=[Array]::IndexOf($lines,'# POWERSHELL_GUI')
+    if($i -lt 0 -or $i -ge 32 -or $i -ge $lines.Length-1){throw 'Invalid launcher payload.'}
+    $code=$lines[($i+1)..($lines.Length-1)] -join [Environment]::NewLine
+    $env:CAFE_SCRIPT=$path
+    Invoke-Expression $code
+}catch{exit 2}
+'@
+        $runner=$runner.Replace('MANAGED_SHA256',$LauncherSha256).Replace('MANAGED_PATH',$LauncherPath.Replace("'","''"))
+        $info.FileName=Join-Path ([Environment]::SystemDirectory) 'WindowsPowerShell\v1.0\powershell.exe'
+        $info.Arguments='-NoProfile -NonInteractive -STA -WindowStyle Hidden -EncodedCommand '+[Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($runner))
     $info.WorkingDirectory=[IO.Path]::GetDirectoryName($LauncherPath)
     $info.CreateNoWindow=$true
     $info.UseShellExecute=$false

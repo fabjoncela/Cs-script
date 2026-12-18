@@ -52,7 +52,7 @@ try{
         }catch{return $false}
     }.GetNewClosure()) -StartVerified {
         param($selected)
-        $info=New-CafeManagedDesktopProcessInfo -LauncherPath $selected.LauncherPath
+        $info=New-CafeManagedDesktopProcessInfo -LauncherPath $selected.LauncherPath -LauncherSha256 $selected.LauncherSha256
         return [Diagnostics.Process]::Start($info)
     } -WaitForExit {
         param($process)

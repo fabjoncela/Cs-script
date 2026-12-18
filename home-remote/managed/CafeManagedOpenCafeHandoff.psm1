@@ -197,7 +197,7 @@ function Invoke-CafeManagedOpenCafeShim {
         $chosen=Get-CafeManagedLaunchSelection -Root $Root -RequireManaged
         if($chosen.Status -cne 'Managed' -or $chosen.Version -cne $offer.version){return 'NotReady'}
         # Reuse the desktop route's exact header, command path, environment and quoting.
-        $command=New-CafeManagedDesktopProcessInfo -LauncherPath $chosen.LauncherPath
+        $command=New-CafeManagedDesktopProcessInfo -LauncherPath $chosen.LauncherPath -LauncherSha256 $chosen.LauncherSha256
         if(-not (Test-OpenCafeHandoffOffer $offer $Nonce ([datetime]::UtcNow.Ticks)) -or
            -not (Test-OpenCafeHandoffActivityHeld $Root)){return 'NotReady'}
         Publish-OpenCafeHandoffObject $guardPath @{schema=1;nonce=$Nonce;version=$offer.version;shimPid=$ShimPid;shimStarted=$ShimStartedUtcTicks}

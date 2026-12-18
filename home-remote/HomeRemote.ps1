@@ -83,8 +83,8 @@ function Get-HomeManagedFileDigest([string]$Path,[switch]$CanonicalBootstrap) {
 function Get-HomeManagedBootstrap([string]$Root) {
     # BEGIN SHARED MANAGED BOOTSTRAP PINS (also in cafe.bat)
     $pins=[ordered]@{
-        'CafeManagedCore.psm1'='82f97a50132f1eaf3c5f2e6e4bfc560b68ded4a8e65050cb024c1cf39e19fe0b'
-        'CafeManagedMigration.psm1'='4157fd12234eb13e8ab75006202539799cf256d6bbd62559f73e9fd5fb4426b5'
+        'CafeManagedCore.psm1'='1b352d39ce899cd57285f90b6b9e5846a2aba78ab6ef17e81a8d5ab58c8e3b7d'
+        'CafeManagedMigration.psm1'='cd6010a451e1556b1e3807fb6a6a41f8491b4d9d3b19fe94f232f61a63ddd320'
     }
     # END SHARED MANAGED BOOTSTRAP PINS
     $directory=Join-Path $Root 'bootstrap'
@@ -105,8 +105,8 @@ function Get-HomeManagedOpenCafeBootstrap([string]$Root) {
     $pins=[ordered]@{
         'CafeManagedSupervisor.psm1'='fcfba3acdb819ee275b27994c6bf85db485c71ef8bb724d0f494e48d149b0331'
         'CafeManagedGitHub.psm1'='44f7dbe2e7f246a143062d58fd115b4c91a9ad8c822a963dd10769b432a30988'
-        'CafeManagedDesktop.psm1'='45f76379ace64e9509c4dd894e48e23a2379d8552a2ddb03ea2f30d2c48fd77e'
-        'CafeManagedOpenCafeHandoff.psm1'='215f4baa73ec251151faeee5898e30fd74caa0f445cb41ff276e37c41b47804d'
+        'CafeManagedDesktop.psm1'='a82f8b45f41ce165a1ce5133bc4a2bbeff7e15e214640a9025309122ca08d090'
+        'CafeManagedOpenCafeHandoff.psm1'='7e205cd82cffe12f9118301af9c59da235f6379ea3070b89de87999f35419cca'
         'Start-CafeManagedOpenCafeHandoff.ps1'='ecb75607177f430500adc18f0ef9138c94f8052d41070b500a0149a7a76e0981'
     }
     $directory=Join-Path $Root 'bootstrap'

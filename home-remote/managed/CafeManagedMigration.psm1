@@ -118,7 +118,7 @@ function Get-CafeManagedLaunchSelection {
             if($current.Status -cne 'Active' -or -not $current.Confirmed){
                 return [pscustomobject]@{Status='ManagedUnavailable';LauncherPath=$null;Version=$null}
             }
-            return [pscustomobject]@{Status='Managed';LauncherPath=$current.LauncherPath;Version=$current.Version}
+            return [pscustomobject]@{Status='Managed';LauncherPath=$current.LauncherPath;LauncherSha256=$current.LauncherSha256;Version=$current.Version}
         }
         if($RequireManaged){return [pscustomobject]@{Status='ManagedUnavailable';LauncherPath=$null;Version=$null}}
         $version=Get-MigrationLegacyVersion $LegacyLauncherPath
