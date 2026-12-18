@@ -45,30 +45,38 @@ $activity=$null;$session=$null
 try{
     $activity=Enter-SharedLock 'activity.lock'
     $policy=$utf8.GetString((Read-LocalBytes (Join-Path $Root 'shared-launch.json') 256))
-    $match=[regex]::Match($policy,'\A\{"schema":1,"distribution":"HomePC","publisherKeySha256":"([a-f0-9]{64})"\}\z')
-    if(-not $match.Success -or (Get-Digest (Read-LocalBytes (Join-Path $Root 'publisher-key.xml') 8192)) -cne $match.Groups[1].Value){
+    $match=[regex]::Match($policy,'\A\{"schema":1,"distribution":"(HomePC|InternetCafe)","publisherKeySha256":"([a-f0-9]{64})"\}\z')
+    if(-not $match.Success -or (Get-Digest (Read-LocalBytes (Join-Path $Root 'publisher-key.xml') 8192)) -cne $match.Groups[2].Value){
         throw 'Managed publisher approval is invalid.'
     }
-    # The available signed Core bundle includes HomeRemote.ps1. It is not
-    # a core-only Internet Cafe package, even if no agent would run.
-    $settings=ConvertFrom-Json -InputObject ($utf8.GetString((Read-LocalBytes (Join-Path ([IO.Path]::GetDirectoryName($Root)) 'DeviceSettings.json') 1MB)))
-    if($settings.Environment -isnot [string] -or $settings.Environment -cne 'HomePC'){
-        throw 'Internet Cafe needs a signed core-only package; this route is not available.'
-    }
-    $homeMarker=$utf8.GetString((Read-LocalBytes (Join-Path $Root 'migration.json') 256))
-    if($homeMarker -cne ('{"schema":1,"publisherKeySha256":"'+$match.Groups[1].Value+'"}')){
-        throw 'The shared launch marker is not Home Remote migration approval.'
+    $distribution=$match.Groups[1].Value
+    $coreOnly=$distribution -ceq 'InternetCafe'
+    $settingsPath=Join-Path ([IO.Path]::GetDirectoryName($Root)) 'DeviceSettings.json'
+    $deviceMode='InternetCafe'
+    try{
+        $settings=ConvertFrom-Json -InputObject ($utf8.GetString((Read-LocalBytes $settingsPath 1MB)))
+        if($settings.Environment -isnot [string] -or $settings.Environment -cnotin @('InternetCafe','HomePC')){
+            throw 'Unrecognized Cafe device mode.'
+        }
+        $deviceMode=$settings.Environment
+    }catch [IO.FileNotFoundException]{}
+    if($deviceMode -cne $distribution){throw 'Cafe device mode does not match the approved distribution.'}
+    if(-not $coreOnly){
+        $homeMarker=$utf8.GetString((Read-LocalBytes (Join-Path $Root 'migration.json') 256))
+        if($homeMarker -cne ('{"schema":1,"publisherKeySha256":"'+$match.Groups[2].Value+'"}')){
+            throw 'The shared launch marker is not Home Remote migration approval.'
+        }
     }
     $modulePath=Join-Path $Root 'bootstrap\CafeManagedCore.psm1'
     $module=$utf8.GetString((Read-LocalBytes $modulePath 131072))
     if($module[0] -eq [char]0xfeff -or $module -match '\r(?!\n)'){throw 'Invalid bootstrap encoding.'}
     $module=$module.Replace(([string][char]13+[string][char]10),[string][char]10)
-    if((Get-Digest ($utf8.GetBytes($module))) -cne '82f97a50132f1eaf3c5f2e6e4bfc560b68ded4a8e65050cb024c1cf39e19fe0b'){throw 'Managed verifier did not match its launcher pin.'}
+    if((Get-Digest ($utf8.GetBytes($module))) -cne 'b8efca2a94c59ed210d815e58680b43968ed69a91ea281afa43e7a6b82b8f641'){throw 'Managed verifier did not match its launcher pin.'}
     # Use the verified bytes already read, not a second copy at the filename.
     $verifiedModule=New-Module -Name CafeSharedEntryCore -ScriptBlock ([scriptblock]::Create($module))
     $selection=& $verifiedModule {
-        param($path)
-        $active=Get-CafeManagedCurrent -Root $path
+        param($path,$isCoreOnly)
+        $active=Get-CafeManagedCurrent -Root $path -CoreOnly:$isCoreOnly
         if($active.Status -cne 'Active' -or -not $active.Confirmed){return $active}
         # Reuse the signed core's exact verifier; do not trust a manifest
         # read by a weaker parser just to recover the verified launcher hash.
@@ -77,12 +85,12 @@ try{
         try{
             $manifest=Read-CafeManagedBytes (Join-Path $releaseDir 'manifest.json') 8KB
             $signature=Read-CafeManagedBytes (Join-Path $releaseDir 'manifest.sig') 512
-            $record=Read-CafeManagedManifest $manifest $signature $key
+            $record=Read-CafeManagedManifest $manifest $signature $key -CoreOnly:$isCoreOnly
             if($record.Version -cne $active.Version){throw 'Manifest selection changed.'}
             return [pscustomobject]@{Status=$active.Status;Confirmed=$active.Confirmed;Version=$active.Version;
               LauncherPath=$active.LauncherPath;LauncherSha256=$record.Files['cafe.bat'].sha256}
         }finally{$key.Dispose()}
-    } $Root
+    } $Root $coreOnly
     if($selection.Status -cne 'Active' -or -not $selection.Confirmed){throw 'No confirmed managed release.'}
     $target=Join-Path (Join-Path (Join-Path $Root 'versions') $selection.Version) 'cafe.bat'
     if($selection.LauncherPath -ine $target){throw 'Unexpected managed launcher path.'}

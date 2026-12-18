@@ -12,7 +12,8 @@ param(
     [Parameter(Mandatory)]
     [string]$PublicKeyPath,
     [Parameter(ParameterSetName='Verify')]
-    [string]$ExpectedTag
+    [string]$ExpectedTag,
+    [switch]$CoreOnly
 )
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
@@ -21,7 +22,16 @@ $script:ReleaseEncoding = New-Object Text.UTF8Encoding($false, $true)
 $script:MaxFileBytes = 8388608
 $script:MaxZipBytes = 16777216
 $script:MaxManifestBytes = 8192
-$script:ReleaseNames = @('cafe.bat','HomeRemote.ps1')
+$script:ReleaseNames = @('cafe.bat')
+$script:ReleaseStem = 'cafe-core-runtime'
+$script:ReleaseSchema = 2
+$script:ManifestFields = @('schema','version','packageSha256','packageBytes','files','distribution')
+if (-not $CoreOnly) {
+    $script:ReleaseNames += 'HomeRemote.ps1'
+    $script:ReleaseStem = 'cafe-home-runtime'
+    $script:ReleaseSchema = 1
+    $script:ManifestFields = @('schema','version','packageSha256','packageBytes','files')
+}
 
 function Read-BoundedBytes {
     param([string]$Path, [int]$Limit)
@@ -100,6 +110,15 @@ function Read-LauncherIdentity {
     }
     $version = $Matches[1]
     $null = [DateTime]::ParseExact($version.Substring(0,10), 'yyyy.MM.dd', [Globalization.CultureInfo]::InvariantCulture)
+    if ($CoreOnly) {
+        $header = @(($launcher -split '\r\n') | Select-Object -First 32)
+        if ($Bat.Length -gt 4MB -or $header[0] -cne '@echo off' -or '# CAFE_SHARED_MANAGED_V1' -cnotin $header -or
+            '# POWERSHELL_GUI' -cnotin $header -or '# CAFE_HOME_REMOTE_V1' -cnotin $header -or
+            ('# CAFE_RELEASE=' + $version) -cnotin $header -or $version.EndsWith('.0')) {
+            throw 'Expected the versioned managed Cafe entry in Windows format.'
+        }
+        return $version
+    }
     $definitions = [regex]::Matches($launcher, '(?m)^function Get-CafeHomeRemotePackageHash\b')
     $pins = [regex]::Matches($launcher, "(?m)^function Get-CafeHomeRemotePackageHash[ \t]*\{[ \t]*\r?\n[ \t]*return[ \t]+'([0-9a-f]{64})'[ \t]*\r?\n\}[ \t]*(?=\r?$)")
     if ($definitions.Count -ne 1 -or $pins.Count -ne 1 -or (Get-BytesHash $Addon) -cne $pins[0].Groups[1].Value) {
@@ -123,15 +142,16 @@ function Test-ReleaseInteger {
 
 function Verify-Release {
     param([string]$Directory, [Security.Cryptography.RSA]$PublicKey, [string]$Tag)
-    $manifestBytes = Read-BoundedBytes (Join-Path $Directory 'cafe-home-runtime.manifest.json') $script:MaxManifestBytes
-    $signature = Read-BoundedBytes (Join-Path $Directory 'cafe-home-runtime.manifest.sig') 512
+    $manifestBytes = Read-BoundedBytes (Join-Path $Directory ($script:ReleaseStem + '.manifest.json')) $script:MaxManifestBytes
+    $signature = Read-BoundedBytes (Join-Path $Directory ($script:ReleaseStem + '.manifest.sig')) 512
     if ($signature.Length -ne ($PublicKey.KeySize / 8) -or -not $PublicKey.VerifyData($manifestBytes, $signature,
         [Security.Cryptography.HashAlgorithmName]::SHA256, [Security.Cryptography.RSASignaturePadding]::Pkcs1)) {
         throw 'Manifest signature rejected.'
     }
     $manifest = $script:ReleaseEncoding.GetString($manifestBytes) | ConvertFrom-Json
-    Assert-JsonFields $manifest @('schema','version','packageSha256','packageBytes','files')
-    if (-not (Test-ReleaseInteger $manifest.schema) -or $manifest.schema -ne 1 -or
+    Assert-JsonFields $manifest $script:ManifestFields
+    if (-not (Test-ReleaseInteger $manifest.schema) -or $manifest.schema -ne $script:ReleaseSchema -or
+        ($CoreOnly -and ($manifest.distribution -isnot [string] -or $manifest.distribution -cne 'InternetCafe')) -or
         $manifest.version -isnot [string] -or $manifest.version -cnotmatch '^[0-9]{4}\.[0-9]{2}\.[0-9]{2}\.(?:0|[1-9][0-9]{0,8})$' -or
         $manifest.packageSha256 -isnot [string] -or $manifest.packageSha256 -cnotmatch '\A[0-9a-f]{64}\z' -or
         -not (Test-ReleaseInteger $manifest.packageBytes) -or
@@ -139,8 +159,8 @@ function Verify-Release {
         $manifest.files -isnot [array] -or $manifest.files.Count -ne $script:ReleaseNames.Count) {
         throw 'Invalid manifest metadata.'
     }
-    if ($Tag -and $Tag -cne ('cafe-home-runtime-v' + $manifest.version)) { throw 'Release tag does not match the signed launcher version.' }
-    $zip = Read-BoundedBytes (Join-Path $Directory 'cafe-home-runtime.zip') $script:MaxZipBytes
+    if ($Tag -and $Tag -cne (($script:ReleaseStem + '-v') + $manifest.version)) { throw 'Release tag does not match the signed launcher version.' }
+    $zip = Read-BoundedBytes (Join-Path $Directory ($script:ReleaseStem + '.zip')) $script:MaxZipBytes
     if ($zip.Length -ne $manifest.packageBytes -or (Get-BytesHash $zip) -cne $manifest.packageSha256) { throw 'Package integrity check failed.' }
     $entries = @{}
     foreach ($item in $manifest.files) {
@@ -204,8 +224,8 @@ try {
     }
     $payload = @{
         'cafe.bat'       = Read-BoundedBytes (Join-Path $source 'cafe.bat') $script:MaxFileBytes
-        'HomeRemote.ps1' = Read-BoundedBytes (Join-Path $source 'home-remote\HomeRemote.ps1') $script:MaxFileBytes
     }
+    if (-not $CoreOnly) { $payload['HomeRemote.ps1'] = Read-BoundedBytes (Join-Path $source 'home-remote\HomeRemote.ps1') $script:MaxFileBytes }
     $version = Read-LauncherIdentity $payload['cafe.bat'] $payload['HomeRemote.ps1']
     $signingKey = Open-ReleaseKey $SigningKeyPath $true
     $stage = Join-Path $parent ('.cafe-release-' + [Guid]::NewGuid().ToString('N'))
@@ -214,7 +234,7 @@ try {
         if ($signingKey.ToXmlString($false) -cne $publicKey.ToXmlString($false)) { throw 'Signing key does not match the expected public key.' }
         [void][IO.Directory]::CreateDirectory($stage)
         $created = $true
-        $archivePath = Join-Path $stage 'cafe-home-runtime.zip'
+        $archivePath = Join-Path $stage ($script:ReleaseStem + '.zip')
         $zipStream = [IO.File]::Open($archivePath, [IO.FileMode]::CreateNew)
         $archive = $null
         $files = @()
@@ -233,25 +253,27 @@ try {
             $zipStream.Dispose()
         }
         $zip = Read-BoundedBytes $archivePath $script:MaxZipBytes
-        $manifestBytes = $script:ReleaseEncoding.GetBytes(([ordered]@{
-            schema = 1
+        $record = [ordered]@{
+            schema = $script:ReleaseSchema
             version = $version
             packageSha256 = Get-BytesHash $zip
             packageBytes = $zip.Length
             files = $files
-        } | ConvertTo-Json -Depth 4 -Compress) + [char]10)
+        }
+        if ($CoreOnly) { $record['distribution']='InternetCafe' }
+        $manifestBytes = $script:ReleaseEncoding.GetBytes(($record | ConvertTo-Json -Depth 4 -Compress) + [char]10)
         $signature = $signingKey.SignData($manifestBytes, [Security.Cryptography.HashAlgorithmName]::SHA256,
             [Security.Cryptography.RSASignaturePadding]::Pkcs1)
-        [IO.File]::WriteAllBytes((Join-Path $stage 'cafe-home-runtime.manifest.json'), $manifestBytes)
-        [IO.File]::WriteAllBytes((Join-Path $stage 'cafe-home-runtime.manifest.sig'), $signature)
-        $verified = Verify-Release $stage $publicKey ('cafe-home-runtime-v' + $version)
+        [IO.File]::WriteAllBytes((Join-Path $stage ($script:ReleaseStem + '.manifest.json')), $manifestBytes)
+        [IO.File]::WriteAllBytes((Join-Path $stage ($script:ReleaseStem + '.manifest.sig')), $signature)
+        $verified = Verify-Release $stage $publicKey (($script:ReleaseStem + '-v') + $version)
         [IO.Directory]::Move($stage, $output)
         $created = $false
         $verified
     } finally {
         $signingKey.Dispose()
         if ($created) {
-            foreach ($name in @('cafe-home-runtime.manifest.json','cafe-home-runtime.manifest.sig','cafe-home-runtime.zip')) {
+            foreach ($name in @(($script:ReleaseStem + '.manifest.json'),($script:ReleaseStem + '.manifest.sig'),($script:ReleaseStem + '.zip'))) {
                 [IO.File]::Delete((Join-Path $stage $name))
             }
             [IO.Directory]::Delete($stage)

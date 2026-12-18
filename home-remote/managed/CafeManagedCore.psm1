@@ -138,34 +138,40 @@ function Assert-CafeManagedJsonKeys([string]$Raw,[hashtable]$Counts) {
     }
 }
 
-function Read-CafeManagedManifest([byte[]]$Manifest,[byte[]]$Signature,$Key) {
+function Read-CafeManagedManifest([byte[]]$Manifest,[byte[]]$Signature,$Key,[switch]$CoreOnly) {
     if($Signature.Length -ne ($Key.KeySize / 8) -or -not $Key.VerifyData($Manifest,$Signature,[Security.Cryptography.HashAlgorithmName]::SHA256,[Security.Cryptography.RSASignaturePadding]::Pkcs1)){
         throw 'Managed manifest signature does not verify.'
     }
     $raw=$script:Utf8.GetString($Manifest)
-    Assert-CafeManagedJsonKeys $raw @{schema=1;version=1;packageSha256=1;packageBytes=1;files=1;name=2;sha256=2;bytes=2}
+    $names=@(if($CoreOnly){'cafe.bat'}else{'cafe.bat';'HomeRemote.ps1'})
+    $schema=if($CoreOnly){2}else{1}
+    $fields=@('schema','version','packageSha256','packageBytes','files')
+    $counts=@{schema=1;version=1;packageSha256=1;packageBytes=1;files=1;name=$names.Count;sha256=$names.Count;bytes=$names.Count}
+    if($CoreOnly){$fields+='distribution';$counts.distribution=1}
+    Assert-CafeManagedJsonKeys $raw $counts
     if(-not $raw.TrimStart().StartsWith('{')){throw 'Expected a managed manifest object.'}
     $metadata=ConvertFrom-Json -InputObject $raw -ErrorAction Stop
-    if(-not (Test-CafeManagedFields $metadata @('schema','version','packageSha256','packageBytes','files')) -or
-       -not (Test-CafeManagedInteger $metadata.schema 1 1) -or $metadata.version -isnot [string] -or
+    if(-not (Test-CafeManagedFields $metadata $fields) -or
+       -not (Test-CafeManagedInteger $metadata.schema $schema $schema) -or
+       ($CoreOnly -and ($metadata.distribution -isnot [string] -or $metadata.distribution -cne 'InternetCafe')) -or $metadata.version -isnot [string] -or
        $metadata.packageSha256 -isnot [string] -or $metadata.packageSha256 -cnotmatch '^[a-f0-9]{64}$' -or
        -not (Test-CafeManagedInteger $metadata.packageBytes 1 $script:PackageLimit) -or
-       $metadata.files -isnot [array] -or $metadata.files.Count -ne 2){throw 'Invalid managed manifest.'}
+       $metadata.files -isnot [array] -or $metadata.files.Count -ne $names.Count){throw 'Invalid managed manifest.'}
     $null=Get-CafeManagedVersion $metadata.version
     $files=@{}
     foreach($entry in $metadata.files){
         if(-not (Test-CafeManagedFields $entry @('name','sha256','bytes')) -or
-           $entry.name -isnot [string] -or $entry.name -cnotin $script:FileLimits.Keys -or
+           $entry.name -isnot [string] -or $entry.name -cnotin $names -or
            $files.ContainsKey($entry.name) -or $entry.sha256 -isnot [string] -or
            $entry.sha256 -cnotmatch '^[a-f0-9]{64}$' -or
            -not (Test-CafeManagedInteger $entry.bytes 1 $script:FileLimits[$entry.name])){throw 'Invalid managed file record.'}
         $files[$entry.name]=$entry
     }
-    return @{Version=$metadata.version;PackageBytes=$metadata.packageBytes;PackageSHA=$metadata.packageSha256;Files=$files}
+    return @{Version=$metadata.version;PackageBytes=$metadata.packageBytes;PackageSHA=$metadata.packageSha256;Files=$files;CoreOnly=[bool]$CoreOnly}
 }
 
 function Assert-CafeManagedPair($Metadata,$Files) {
-    foreach($name in $script:FileLimits.Keys){
+    foreach($name in $Metadata.Files.Keys){
         if($Files[$name] -isnot [byte[]] -or $Files[$name].Length -ne $Metadata.Files[$name].bytes -or
            (Get-CafeManagedSHA $Files[$name]) -cne $Metadata.Files[$name].sha256){throw 'Managed pair hash mismatch.'}
     }
@@ -178,8 +184,12 @@ function Assert-CafeManagedPair($Metadata,$Files) {
     $release=[regex]::Matches($launcher,'(?m)^# CAFE_RELEASE=([0-9.]+)\r$')
     $pin=[regex]::Matches($launcher,"(?m)^function Get-CafeHomeRemotePackageHash \{\r\n    return '([a-f0-9]{64})'\r\n\}\r$")
     if($release.Count -ne 1 -or ('# CAFE_RELEASE='+$Metadata.Version) -cnotin $header -or
-       $release[0].Groups[1].Value -cne $Metadata.Version -or $pin.Count -ne 1 -or
-       $pin[0].Groups[1].Value -cne $Metadata.Files['HomeRemote.ps1'].sha256){throw 'Managed launcher version or agent pin does not match.'}
+       $release[0].Groups[1].Value -cne $Metadata.Version){throw 'Managed launcher version does not match.'}
+    if($Metadata.CoreOnly){
+        if('# CAFE_SHARED_MANAGED_V1' -cnotin $header){throw 'Core launcher lacks the managed entry.'}
+    }elseif($pin.Count -ne 1 -or $pin[0].Groups[1].Value -cne $Metadata.Files['HomeRemote.ps1'].sha256){
+        throw 'Managed launcher agent pin does not match.'
+    }
 }
 
 function Read-CafeManagedPackage([byte[]]$Package,$Metadata) {
@@ -191,12 +201,12 @@ function Read-CafeManagedPackage([byte[]]$Package,$Metadata) {
     $archive=$null
     try{
         $archive=[IO.Compression.ZipArchive]::new($memory,[IO.Compression.ZipArchiveMode]::Read,$false)
-        if($archive.Entries.Count -ne 2){throw 'Managed ZIP must contain exactly two files.'}
+        if($archive.Entries.Count -ne $Metadata.Files.Count){throw 'Unexpected managed ZIP entry count.'}
         $files=@{}
         foreach($item in $archive.Entries){
             $name=$item.FullName
             $bits=$item.ExternalAttributes
-            if($name -cnotin $script:FileLimits.Keys -or $files.ContainsKey($name) -or
+            if($name -cnotin $Metadata.Files.Keys -or $files.ContainsKey($name) -or
                ($bits -band 0xf0000000) -notin @(0,(-2147483648)) -or ($bits -band 0x410) -ne 0 -or
                $item.Length -ne $Metadata.Files[$name].bytes){throw 'Unexpected managed ZIP entry.'}
             $stream=$item.Open()
@@ -211,18 +221,22 @@ function Read-CafeManagedPackage([byte[]]$Package,$Metadata) {
     }
 }
 
-function Get-CafeManagedVerifiedRelease([string]$Root,[string]$Version,$Key) {
+function Get-CafeManagedVerifiedRelease([string]$Root,[string]$Version,$Key,[switch]$CoreOnly) {
     $null=Get-CafeManagedVersion $Version
     $dir=Join-Path (Join-Path $Root 'versions') $Version
     Assert-CafeManagedPath $dir -Directory
     $manifest=Read-CafeManagedBytes (Join-Path $dir 'manifest.json') 8KB
     $signature=Read-CafeManagedBytes (Join-Path $dir 'manifest.sig') 512
-    $metadata=Read-CafeManagedManifest $manifest $signature $Key
+    $metadata=Read-CafeManagedManifest $manifest $signature $Key -CoreOnly:$CoreOnly
     if($metadata.Version -cne $Version){throw 'Stored version mismatch.'}
     $launcher=Join-Path $dir 'cafe.bat'
-    $agent=Join-Path $dir 'HomeRemote.ps1'
-    $pair=@{'cafe.bat'=(Read-CafeManagedBytes $launcher $script:FileLimits['cafe.bat']);
-            'HomeRemote.ps1'=(Read-CafeManagedBytes $agent $script:FileLimits['HomeRemote.ps1'])}
+    $agent=$null
+    $pair=@{}
+    foreach($name in $metadata.Files.Keys){$pair[$name]=Read-CafeManagedBytes (Join-Path $dir $name) $script:FileLimits[$name]}
+    $agentFile=Join-Path $dir 'HomeRemote.ps1'
+    if($CoreOnly){
+        if(Test-CafeManagedExists $agentFile){throw 'Core-only release contains a Home Agent.'}
+    }else{$agent=$agentFile}
     Assert-CafeManagedPair $metadata $pair
     return @{Version=$Version;LauncherPath=$launcher;AgentPath=$agent;PackageSHA=$metadata.PackageSHA}
 }
@@ -281,14 +295,14 @@ function Test-CafeManagedIdle([scriptblock]$IdleCheck) {
 function Stage-CafeManagedRelease {
     [CmdletBinding()]
     param([Parameter(Mandatory)][string]$Root,[Parameter(Mandatory)][string]$ManifestPath,
-          [Parameter(Mandatory)][string]$SignaturePath,[Parameter(Mandatory)][string]$PackagePath)
+          [Parameter(Mandatory)][string]$SignaturePath,[Parameter(Mandatory)][string]$PackagePath,[switch]$CoreOnly)
     try{$Root=Get-CafeManagedRoot $Root}catch{return (New-CafeManagedResult 'InvalidRoot')}
     try{$key=Get-CafeManagedPublicKey $Root}catch{return (New-CafeManagedResult 'UntrustedPublisher')}
     try{
         try{
             $manifest=Read-CafeManagedBytes (Get-CafeManagedLocalPath $ManifestPath) 8KB
             $signature=Read-CafeManagedBytes (Get-CafeManagedLocalPath $SignaturePath) 512
-            $metadata=Read-CafeManagedManifest $manifest $signature $key
+            $metadata=Read-CafeManagedManifest $manifest $signature $key -CoreOnly:$CoreOnly
             $package=Read-CafeManagedBytes (Get-CafeManagedLocalPath $PackagePath) $script:PackageLimit
             $files=Read-CafeManagedPackage $package $metadata
         }catch{return (New-CafeManagedResult 'InvalidRelease')}
@@ -301,7 +315,7 @@ function Stage-CafeManagedRelease {
             $null=[IO.Directory]::CreateDirectory($versions)
             $target=Join-Path $versions $metadata.Version
             if(Test-CafeManagedExists $target){
-                $existing=Get-CafeManagedVerifiedRelease $Root $metadata.Version $key
+                $existing=Get-CafeManagedVerifiedRelease $Root $metadata.Version $key -CoreOnly:$CoreOnly
                 if($existing.PackageSHA -cne $metadata.PackageSHA){
                     return (New-CafeManagedResult 'VersionConflict' $metadata.Version)
                 }
@@ -310,15 +324,15 @@ function Stage-CafeManagedRelease {
             $scratch=Join-Path $versions ('.stage-'+[guid]::NewGuid().ToString('N'))
             if(Test-CafeManagedExists $scratch){throw 'Managed staging path already exists.'}
             $null=[IO.Directory]::CreateDirectory($scratch)
-            foreach($file in $script:FileLimits.Keys){[IO.File]::WriteAllBytes((Join-Path $scratch $file),$files[$file])}
+            foreach($file in $metadata.Files.Keys){[IO.File]::WriteAllBytes((Join-Path $scratch $file),$files[$file])}
             [IO.File]::WriteAllBytes((Join-Path $scratch 'manifest.json'),$manifest)
             [IO.File]::WriteAllBytes((Join-Path $scratch 'manifest.sig'),$signature)
             $prepared=@{}
-            foreach($file in $script:FileLimits.Keys){$prepared[$file]=Read-CafeManagedBytes (Join-Path $scratch $file) $script:FileLimits[$file]}
+            foreach($file in $metadata.Files.Keys){$prepared[$file]=Read-CafeManagedBytes (Join-Path $scratch $file) $script:FileLimits[$file]}
             Assert-CafeManagedPair $metadata $prepared
             [IO.Directory]::Move($scratch,$target)
             $scratch=$null
-            $staged=Get-CafeManagedVerifiedRelease $Root $metadata.Version $key
+            $staged=Get-CafeManagedVerifiedRelease $Root $metadata.Version $key -CoreOnly:$CoreOnly
             return (New-CafeManagedResult 'Staged' $metadata.Version $staged)
         }catch{return (New-CafeManagedResult 'StageFailed' $metadata.Version)}
         finally{
@@ -340,7 +354,7 @@ function Stage-CafeManagedRelease {
 
 function Get-CafeManagedCurrent {
     [CmdletBinding()]
-    param([Parameter(Mandatory)][string]$Root)
+    param([Parameter(Mandatory)][string]$Root,[switch]$CoreOnly)
     $pointer=$null
     $key=$null
     try{
@@ -348,7 +362,7 @@ function Get-CafeManagedCurrent {
         $pointer=Read-CafeManagedPointer $Root
         if(-not $pointer){return (New-CafeManagedResult 'NoCurrent')}
         $key=Get-CafeManagedPublicKey $Root
-        $release=Get-CafeManagedVerifiedRelease $Root $pointer.version $key
+        $release=Get-CafeManagedVerifiedRelease $Root $pointer.version $key -CoreOnly:$CoreOnly
         return (New-CafeManagedResult 'Active' $pointer.version $release $pointer.confirmed $pointer.highWater)
     }catch{
         if($pointer){return (New-CafeManagedResult 'InvalidCurrent' $pointer.version $null $false $pointer.highWater)}
@@ -359,7 +373,7 @@ function Get-CafeManagedCurrent {
 function Switch-CafeManagedRelease {
     [CmdletBinding()]
     param([Parameter(Mandatory)][string]$Root,[Parameter(Mandatory)][string]$Version,
-          [Parameter(Mandatory)][scriptblock]$IdleCheck)
+          [Parameter(Mandatory)][scriptblock]$IdleCheck,[switch]$CoreOnly)
     try{$Root=Get-CafeManagedRoot $Root}catch{return (New-CafeManagedResult 'InvalidRoot')}
     try{$order=Get-CafeManagedVersion $Version}catch{return (New-CafeManagedResult 'InvalidRelease')}
     try{$lock=Enter-CafeManagedLock $Root}catch [IO.IOException] {return (New-CafeManagedResult 'Busy' $Version)}
@@ -369,13 +383,13 @@ function Switch-CafeManagedRelease {
         try{$pointer=Read-CafeManagedPointer $Root}catch{return (New-CafeManagedResult 'InvalidCurrent')}
         try{$key=Get-CafeManagedPublicKey $Root}catch{return (New-CafeManagedResult 'UntrustedPublisher' $Version)}
         if($pointer){
-            try{$current=Get-CafeManagedVerifiedRelease $Root $pointer.version $key}
+            try{$current=Get-CafeManagedVerifiedRelease $Root $pointer.version $key -CoreOnly:$CoreOnly}
             catch{return (New-CafeManagedResult 'InvalidCurrent' $pointer.version $null $false $pointer.highWater)}
             if($pointer.version -ceq $Version){return (New-CafeManagedResult 'AlreadyCurrent' $Version $current $pointer.confirmed $pointer.highWater)}
             if($order -le (Get-CafeManagedVersion $pointer.highWater)){return (New-CafeManagedResult 'DowngradeRejected' $Version $null $false $pointer.highWater)}
             if(-not $pointer.confirmed){return (New-CafeManagedResult 'PendingHealth' $pointer.version $null $false $pointer.highWater)}
         }
-        try{$release=Get-CafeManagedVerifiedRelease $Root $Version $key}
+        try{$release=Get-CafeManagedVerifiedRelease $Root $Version $key -CoreOnly:$CoreOnly}
         catch{return (New-CafeManagedResult 'InvalidRelease' $Version)}
         if(-not (Test-CafeManagedIdle $IdleCheck)){return (New-CafeManagedResult 'DeferredBusy' $Version)}
         $previous=if($pointer){$pointer.version}else{$null}
@@ -387,7 +401,7 @@ function Switch-CafeManagedRelease {
 
 function Confirm-CafeManagedRelease {
     [CmdletBinding()]
-    param([Parameter(Mandatory)][string]$Root,[Parameter(Mandatory)][string]$Version)
+    param([Parameter(Mandatory)][string]$Root,[Parameter(Mandatory)][string]$Version,[switch]$CoreOnly)
     try{$Root=Get-CafeManagedRoot $Root}catch{return (New-CafeManagedResult 'InvalidRoot')}
     try{$null=Get-CafeManagedVersion $Version}catch{return (New-CafeManagedResult 'InvalidRelease')}
     try{$lock=Enter-CafeManagedLock $Root}catch [IO.IOException] {return (New-CafeManagedResult 'Busy' $Version)}
@@ -399,7 +413,7 @@ function Confirm-CafeManagedRelease {
         if($pointer.version -cne $Version){return (New-CafeManagedResult 'UnexpectedCurrent' $pointer.version)}
         try{
             $key=Get-CafeManagedPublicKey $Root
-            $release=Get-CafeManagedVerifiedRelease $Root $Version $key
+            $release=Get-CafeManagedVerifiedRelease $Root $Version $key -CoreOnly:$CoreOnly
         }catch{return (New-CafeManagedResult 'InvalidCurrent' $Version $null $false $pointer.highWater)}
         if(-not $pointer.confirmed){
             Write-CafeManagedPointer $Root @{schema=1;version=$Version;previous=$pointer.previous;highWater=$pointer.highWater;confirmed=$true}
@@ -411,7 +425,7 @@ function Confirm-CafeManagedRelease {
 
 function Rollback-CafeManagedRelease {
     [CmdletBinding()]
-    param([Parameter(Mandatory)][string]$Root,[Parameter(Mandatory)][scriptblock]$IdleCheck,[string]$ExpectedCurrentVersion)
+    param([Parameter(Mandatory)][string]$Root,[Parameter(Mandatory)][scriptblock]$IdleCheck,[string]$ExpectedCurrentVersion,[switch]$CoreOnly)
     try{$Root=Get-CafeManagedRoot $Root}catch{return (New-CafeManagedResult 'InvalidRoot')}
     try{$lock=Enter-CafeManagedLock $Root}catch [IO.IOException] {return (New-CafeManagedResult 'Busy')}
     catch{return (New-CafeManagedResult 'RollbackFailed')}
@@ -425,7 +439,7 @@ function Rollback-CafeManagedRelease {
         if(-not $pointer.previous){return (New-CafeManagedResult 'NoRollback' $pointer.version $null $false $pointer.highWater)}
         try{
             $key=Get-CafeManagedPublicKey $Root
-            $fallback=Get-CafeManagedVerifiedRelease $Root $pointer.previous $key
+            $fallback=Get-CafeManagedVerifiedRelease $Root $pointer.previous $key -CoreOnly:$CoreOnly
         }catch{return (New-CafeManagedResult 'InvalidRollback' $pointer.version $null $false $pointer.highWater)}
         if(-not (Test-CafeManagedIdle $IdleCheck)){return (New-CafeManagedResult 'DeferredBusy' $pointer.version $null $false $pointer.highWater)}
         Write-CafeManagedPointer $Root @{schema=1;version=$fallback.Version;previous=$null;highWater=$pointer.highWater;confirmed=$true}
