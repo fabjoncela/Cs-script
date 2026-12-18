@@ -12,7 +12,7 @@ $settingsPath=Join-Path $env:LOCALAPPDATA 'CafeLauncher\DeviceSettings.json'
 $runKey='HKCU:\Software\Microsoft\Windows\CurrentVersion\Run'
 $runName='CafeLauncherHomeRemote'
 $actionsBasic=@('open-steam','open-nvidia','open-cafe','detect-pc')
-$actionsAdvanced=@('apply-profile','apply-graphics','play-exec','logfc','rdyrepeek')
+$actionsAdvanced=@('apply-profile','apply-graphics','play-exec','logfc','rdyrepeek','do-all')
 $actionsHome=$actionsBasic+$actionsAdvanced
 $revokePending=Join-Path $root 'UnpairPending'
 $psExe=Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
@@ -77,6 +77,7 @@ function Write-HomeRemoteLog([string]$Action,[string]$Result,[long]$ElapsedMs=0)
         'play-exec' {'Play + Exec'}
         'logfc' {'FACEIT login'}
         'rdyrepeek' {'Set up Repeek'}
+        'do-all' {'Do All'}
         default {return}
     }
     $outcome=switch -CaseSensitive ($Result) {
@@ -109,7 +110,7 @@ function Test-HomeRemoteLauncherName([string]$Path) {
     return $Path -match '^[A-Za-z]:\\[^:\r\n<>"|%!?*^&]+\.bat$'
 }
 
-function Test-HomeRemoteLauncherPath([string]$Path,[switch]$Advanced) {
+function Test-HomeRemoteLauncherPath([string]$Path,[switch]$Advanced,[switch]$DoAll) {
     if(-not (Test-HomeRemoteLauncherName $Path)){return $false}
     try{
         $file=Get-Item -LiteralPath $Path -Force -ErrorAction Stop
@@ -118,6 +119,7 @@ function Test-HomeRemoteLauncherPath([string]$Path,[switch]$Advanced) {
         return ($header -ccontains '@echo off' -and $header -ccontains '# POWERSHELL_GUI' -and
                 $header -ccontains '# CAFE_HOME_REMOTE_V1' -and
                 (-not $Advanced -or $header -ccontains '# CAFE_HOME_REMOTE_PLAY_V2') -and
+                (-not $DoAll -or $header -ccontains '# CAFE_HOME_REMOTE_DO_ALL_V1') -and
                 [bool]($header -cmatch '^# CAFE_RELEASE=\d{4}\.\d+\.\d+\.\d+$'))
     }catch{return $false}
 }
@@ -320,8 +322,9 @@ try{
     }catch{return 'failed'}finally{if($process){$process.Dispose()}}
 }
 
-function Start-HomeAdvancedAction($Job,[string]$Launcher) {
+function Start-HomeAdvancedAction($Job,[string]$Launcher,$Config) {
     if(-not (Test-HomeAdvancedJob $Job)){return 'failed'}
+    if($Job.action -ceq 'do-all' -and -not (Test-HomeRemoteLauncherPath $Launcher -DoAll)){return 'not_ready'}
     if(-not (Test-HomeMode) -or -not (Test-HomeRemoteLauncherPath $Launcher -Advanced) -or
        -not (Test-HomeUnlockedDesktop)){return 'not_ready'}
     if(Test-HomeAgentCS2Session){return 'blocked_cs2'}
@@ -356,11 +359,43 @@ try{
         $start.EnvironmentVariables['CAFE_HOME_PLAY_V2_PROFILE']=$Job.profile
         $start.EnvironmentVariables['CAFE_HOME_PLAY_V2_REVISION']=$Job.revision.ToString([Globalization.CultureInfo]::InvariantCulture)
     }
-    $limitMs=if($Job.action -ceq 'logfc'){180000}else{120000}
+    $limitMs=if($Job.action -ceq 'do-all'){330000}elseif($Job.action -ceq 'logfc'){180000}else{120000}
+    $progressPath=$null
+    if($Job.action -ceq 'do-all'){
+        if(-not $Config){return 'not_ready'}
+        $progressPath=Join-Path $root ('do-all-'+[guid]::NewGuid().ToString('N')+'.stage')
+        $start.EnvironmentVariables['CAFE_HOME_DO_ALL_STAGE']=$progressPath
+    }
     $process=$null
     try{
+        if($progressPath){
+            # An older/restarted server or a revoked pairing must not start
+            # another desktop step. Stop is separate from releasing the claim.
+            $control=Call-Home $Config.Origin $Config.Token '/device/v2/do-all-progress' @{id=$Job.id;stage=0}
+            if($control.stop -isnot [bool] -or $control.stop){return 'skipped'}
+        }
         $process=[Diagnostics.Process]::Start($start)
-        if(-not $process.WaitForExit($limitMs)){
+        if($progressPath){
+            $clock=[Diagnostics.Stopwatch]::StartNew()
+            $stopAt=$null
+            $stage=0
+            while(-not $process.WaitForExit(800) -and $clock.ElapsedMilliseconds -lt $limitMs){
+                if($null -eq $stopAt){
+                    try{
+                        if((Test-Path -LiteralPath $progressPath -PathType Leaf) -and
+                           (Get-Item -LiteralPath $progressPath -ErrorAction Stop).Length -eq 1){
+                            $value=[IO.File]::ReadAllText($progressPath)
+                            if($value -cmatch '^[0-4]$'){$stage=[Math]::Max($stage,[int]$value)}
+                        }
+                        $control=Call-Home $Config.Origin $Config.Token '/device/v2/do-all-progress' @{id=$Job.id;stage=$stage}
+                        if($control.stop -isnot [bool] -or $control.stop){$stopAt=$clock.ElapsedMilliseconds}
+                    }catch{$stopAt=$clock.ElapsedMilliseconds}
+                    if($null -ne $stopAt){[IO.File]::WriteAllText($progressPath+'.stop','stop')}
+                }elseif($clock.ElapsedMilliseconds - $stopAt -ge 5000){break}
+            }
+        }
+        $finished=if($progressPath){$process.HasExited}else{$process.WaitForExit($limitMs)}
+        if(-not $finished){
             try{$process.Kill()}catch{}
             return 'interrupted'
         }
@@ -374,7 +409,14 @@ try{
             default {'interrupted'}
         }
     }catch{if($process){return 'interrupted'};return 'failed'}
-    finally{if($process){$process.Dispose()}}
+    finally{
+        if($process){$process.Dispose()}
+        if($progressPath){
+            foreach($path in @($progressPath,($progressPath+'.stop'))){
+                Remove-Item -LiteralPath $path -Force -ErrorAction SilentlyContinue
+            }
+        }
+    }
 }
 
 function Get-HomeAgentArguments([string]$Digest,[switch]$Legacy) {
@@ -554,6 +596,12 @@ function Get-HomeAdvertisedActions($Config,[bool]$Ready) {
     $available=@($Config.Allowed | Where-Object {$_ -cin $actionsBasic})
     $advanced=@($Config.Allowed | Where-Object {$_ -cin $actionsAdvanced})
     if($Ready -and $advanced.Count -and (Test-HomeRemoteLauncherPath $Config.Launcher -Advanced) -and (Test-HomeUnlockedDesktop)){
+        if('do-all' -cin $advanced){
+            $hasAllPermissions=('apply-profile' -cin $advanced -and 'apply-graphics' -cin $advanced -and 'play-exec' -cin $advanced -and 'logfc' -cin $advanced)
+            if(-not $hasAllPermissions -or -not (Test-HomeRemoteLauncherPath $Config.Launcher -DoAll)){
+                $advanced=@($advanced | Where-Object {$_ -cne 'do-all'})
+            }
+        }
         $available+=$advanced
     }
     return $available
@@ -595,7 +643,7 @@ function New-CafeHomeErrorReport([string]$Build,$Diagnostic) {
     $action=[string]$Diagnostic.Action
     $step=[string]$Diagnostic.Step
     $result=[string]$Diagnostic.Result
-    if($action -cnotin @('none','open-steam','open-nvidia','open-cafe','detect-pc','apply-profile','apply-graphics','play-exec','logfc','rdyrepeek') -or
+    if($action -cnotin @('none','open-steam','open-nvidia','open-cafe','detect-pc','apply-profile','apply-graphics','play-exec','logfc','rdyrepeek','do-all') -or
        $step -cnotin @('configuration','poll','validate-job','preflight','execute-action','publish-result') -or
        $result -cnotin @('not_found','not_ready','failed','partial','interrupted','unreachable','rejected','endpoint_busy','endpoint_error','endpoint_denied')){
         return
@@ -714,7 +762,7 @@ function Show-CafeHomeErrorReport([string]$Build,$Diagnostic,$MenuState) {
 
 function Set-CafeHomeAgentError($State,[string]$Action,[string]$Step,[string]$Result,[long]$ElapsedMs) {
     # Ignore identical repeated failures during an outage; never log raw text.
-    if($Action -cnotin @('none','open-steam','open-nvidia','open-cafe','detect-pc','apply-profile','apply-graphics','play-exec','logfc','rdyrepeek')){$Action='none'}
+    if($Action -cnotin @('none','open-steam','open-nvidia','open-cafe','detect-pc','apply-profile','apply-graphics','play-exec','logfc','rdyrepeek','do-all')){$Action='none'}
     if($Step -cnotin @('configuration','poll','validate-job','preflight','execute-action','publish-result') -or
        $Result -cnotin @('not_found','not_ready','failed','partial','interrupted','unreachable','rejected','endpoint_busy','endpoint_error','endpoint_denied')){return}
     $key=$Action+'|'+$Step+'|'+$Result
@@ -783,7 +831,7 @@ function Invoke-HomeAgentWork($State,$Wake) {
                     if($basic){$result=Start-HomeAction $action $fresh.Launcher}
                     elseif($advanced){
                         $State.AdvancedBusy=$true
-                        try{$result=Start-HomeAdvancedAction $job $fresh.Launcher}
+                        try{$result=Start-HomeAdvancedAction $job $fresh.Launcher $fresh}
                         finally{$State.AdvancedBusy=$false}
                     }
                 }
@@ -1302,7 +1350,7 @@ if(Test-Path -LiteralPath $configPath -PathType Leaf){
     }catch{$pairedSelection=@()}
 }
 $labels=@('Open Steam','Open NVIDIA Control Panel','Open Cafe','Detect PC',
-          'Apply Profile','Apply Graphics','Play + Exec','FACEIT login (logFc)','Set up Repeek')
+          'Apply Profile','Apply Graphics','Play + Exec','FACEIT login (logFc)','Set up Repeek','Do All (requires logFc and all three Play permissions)')
 for($index=0;$index -lt $actionsHome.Count;$index++){
     $action=$actionsHome[$index]
     $checked=if($null -eq $pairedSelection){$action -cin $actionsBasic}else{$action -cin $pairedSelection}
