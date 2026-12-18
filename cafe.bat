@@ -13265,11 +13265,17 @@ function Invoke-CafeWebDoAll {
     $hadPartial=$false
     try{
         Start-CafeWebProgressStage -Name 'Check Steam session' -Detail 'Checking for an active signed-in Steam account before changing profile settings.'
-        if((Get-CafeWebActiveSteamUserId) -le 0){
+        $initialSteamUser=Get-CafeWebActiveSteamUserId
+        if($initialSteamUser -le 0){
             $detail='Sign in to Steam in this Windows session before pressing Do All. No profile settings or CFG files were changed.'
             Complete-CafeWebProgressStage -Name 'Check Steam session' -Status 'SKIPPED' -Detail $detail
             [void]$steps.Add([ordered]@{name='Steam session';status='SKIPPED';detail=$detail})
             return (New-CafeWebProfileActionEnvelope -State 'SKIPPED' -Summary 'Do All did not start because no active signed-in Steam account was found. Sign in to Steam and retry.' -Steps $steps.ToArray())
+        }
+        if(Test-CafeHomeCS2Session){
+            $detail='Close CS2 before running Do All. No changes were made.'
+            Complete-CafeWebProgressStage -Name 'Check Steam session' -Status 'SKIPPED' -Detail $detail
+            return (New-CafeWebProfileActionEnvelope -State 'SKIPPED' -Summary $detail -Steps $steps.ToArray())
         }
         $target=Get-PCDiagnostics -AsObject
         if(-not $target.Steam.ActiveSessionPresent -or -not $target.Steam.Executable -or
@@ -13302,6 +13308,12 @@ function Invoke-CafeWebDoAll {
             [pscustomobject]@{Name='Game Graphics';Call={Invoke-CafeWebApplyGraphics -ProfileName $ProfileName}},
             [pscustomobject]@{Name='Play + Settings';Call={Invoke-CafeWebPlayExec -ProfileName $ProfileName}}
         )){
+            if((Get-CafeWebActiveSteamUserId) -ne $initialSteamUser -or (Test-CafeHomeCS2Session)){
+                $detail='The Steam account changed or CS2 started during Do All. No later steps were run.'
+                [void]$steps.Add([ordered]@{name=$action.Name;status='SKIPPED';detail=$detail})
+                $stopState=if($startedActions){'PARTIAL'}else{'SKIPPED'}
+                return (New-CafeWebProfileActionEnvelope -State $stopState -Summary $detail -Steps $steps.ToArray())
+            }
             if($script:CafeHomePlayV2){
                 Confirm-CafeHomePlayLocalGate -ChangesMayExist:($startedActions -gt 0)
                 [IO.File]::WriteAllText($script:CafeHomeDoAllStage,[string]($startedActions+2))

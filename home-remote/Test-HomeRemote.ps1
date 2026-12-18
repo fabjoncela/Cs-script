@@ -443,7 +443,14 @@ function Invoke-CafeWebApplyProfile($ProfileName) {
     }
     function Start-CafeWebProgressStage {}
     function Complete-CafeWebProgressStage {}
-    function Get-CafeWebActiveSteamUserId { $script:doAllTrace.Add('steam'); if($script:scenario -ceq 'no-steam'){return 0}; return 1 }
+    function Test-CafeHomeCS2Session { return $false }
+    function Get-CafeWebActiveSteamUserId {
+        $script:steamAccountReads++
+        if($script:steamAccountReads -eq 1){$script:doAllTrace.Add('steam')}
+        if($script:scenario -ceq 'no-steam'){return 0}
+        if($script:scenario -ceq 'steam-changed' -and $script:steamAccountReads -gt 1){return 2}
+        return 1
+    }
     function Get-PCDiagnostics {
         param([switch]$AsObject)
         @{Steam=@{ActiveSessionPresent=$true;Executable='fixture steam'};CS2=@{Status='DETECTED';ConfigPath='fixture cfg'}}
@@ -473,13 +480,15 @@ function Invoke-CafeWebApplyProfile($ProfileName) {
     $savedHostPid=$env:CAFE_LOGFC_HOST_PID
     try{
         $script:CafeHomePlayV2=$false
-        foreach($scenario in @('no-steam','wrong-account','profile-failed','disconnected','ok')){
+        foreach($scenario in @('no-steam','wrong-account','steam-changed','profile-failed','disconnected','ok')){
             $script:scenario=$scenario
+            $script:steamAccountReads=0
             $script:doAllTrace=[Collections.Generic.List[string]]::new()
             $report=Invoke-CafeWebDoAll -ProfileName 'FabMode'
             $expected=switch($scenario){
                 'no-steam' {'steam'}
                 'wrong-account' {'steam,logfc'}
+                'steam-changed' {'steam,logfc'}
                 'profile-failed' {'steam,logfc,profile'}
                 'disconnected' {'steam,logfc,profile,graphics,ac'}
                 'ok' {'steam,logfc,profile,graphics,ac,play'}
