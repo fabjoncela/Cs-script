@@ -33,7 +33,7 @@ Do not persist a sync token or GitHub credential. During migration from the exis
 2. Add a single backend/mirror read adapter and test malformed responses, hash mismatches, partial snapshots, and outages.
 3. Add backend sync with persisted pending revision/bundle state, read-back verification, and safe retry after one-time authorization.
 4. Route editor, Apply, Play + Exec, graphics history, and dashboard status through the backend-first adapter. Remove GitHub write authorization from the new save flow.
-5. Run the existing Windows PowerShell 5.1 focused tests plus new transport, pending-write, conflict, and migration cases; perform a real Windows UI smoke test before releasing the updated launcher to a café PC.
+5. Run the existing Windows PowerShell 5.1 focused tests plus new transport, pending-write, conflict, and migration cases; perform a real Windows UI smoke test before releasing the updated launcher to a cafe PC.
 
 ## Follow-up: automate backend deployment
 

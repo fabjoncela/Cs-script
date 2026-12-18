@@ -400,7 +400,7 @@ function Update-HomeRemoteTrayStatus($View,$State,[long]$Started,$Tick) {
     $View.Status.Text=$text
     $View.Pause.Text=if($State.Paused){'Resume'}else{'Pause'}
     # NotifyIcon tooltips on .NET Framework are limited to 63 characters.
-    $tooltip="Caf$([char]0x00e9) Home Agent: "+$text
+    $tooltip="Cafe Home Agent: "+$text
     $View.Icon.Text=$tooltip.Substring(0,[Math]::Min(63,$tooltip.Length))
     if($text -ne $Tick.LastText -or $wakeKey -ne $Tick.LastWakeKey -or ($now-$Tick.LastWrite) -ge [TimeSpan]::FromSeconds(3).Ticks){
         Write-HomeAgentSnapshot $record
@@ -411,7 +411,7 @@ function Update-HomeRemoteTrayStatus($View,$State,[long]$Started,$Tick) {
 }
 
 function New-CafeHomeAgentIcon {
-    # Embedded ICO (16/20/24/32/48 px) from the Café dashboard favicon.
+    # Embedded ICO (16/20/24/32/48 px) from the Cafe dashboard favicon.
     # The verified one-file add-on never fetches artwork while running.
     $encoded=@"
 AAABAAUAEBAAAAEAIACIAwAAVgAAABQUAAABACAA2gQAAN4DAAAYGAAAAQAgAJgGAAC4CAAAICAA
@@ -691,7 +691,7 @@ foreach($key in $locals.Keys){Set-Variable -Name $key -Value $locals[$key]}
         $tray=[Windows.Forms.NotifyIcon]::new()
         try{$brandIcon=New-CafeHomeAgentIcon}catch{}
         $tray.Icon=if($brandIcon){$brandIcon}else{[Drawing.SystemIcons]::Application}
-        $tray.Text="Caf$([char]0x00e9) Home Agent"
+        $tray.Text="Cafe Home Agent"
         $tray.ContextMenuStrip=$menu
         $trayStatusItem=$menu.Items.Add('Agent starting')
         $trayStatusItem.Enabled=$false
@@ -725,7 +725,7 @@ foreach($key in $locals.Keys){Set-Variable -Name $key -Value $locals[$key]}
                 if(-not $launcher){throw 'Open CafeLauncher to restore the local launcher path.'}
                 Show-HomeRemoteSettings $launcher
             }catch{
-                [void][Windows.Forms.MessageBox]::Show('Home Remote settings could not open from the tray. Open CafeLauncher and choose Home PC Remote Control.','Café Home Remote')
+                [void][Windows.Forms.MessageBox]::Show('Home Remote settings could not open from the tray. Open CafeLauncher and choose Home PC Remote Control.','Cafe Home Remote')
             }finally{
                 $settingsItem.Enabled=$true
                 $quit.Enabled=$true
@@ -735,7 +735,7 @@ foreach($key in $locals.Keys){Set-Variable -Name $key -Value $locals[$key]}
             try{
                 $origin=[string](Get-Content -LiteralPath $configPath -Raw | ConvertFrom-Json).origin
                 if(Test-Origin $origin){Start-Process -FilePath $origin -ErrorAction Stop}
-            }catch{[void][Windows.Forms.MessageBox]::Show('The private dashboard address could not be opened.','Café Home Remote')}
+            }catch{[void][Windows.Forms.MessageBox]::Show('The private dashboard address could not be opened.','Cafe Home Remote')}
         })
         $openLogs.Add_Click({
             try{
@@ -743,8 +743,8 @@ foreach($key in $locals.Keys){Set-Variable -Name $key -Value $locals[$key]}
                 if(Test-Path -LiteralPath $log -PathType Leaf){
                     $notepad=Join-Path $env:SystemRoot 'System32\notepad.exe'
                     Start-Process -FilePath $notepad -ArgumentList ('"'+$log+'"') -ErrorAction Stop
-                }else{[void][Windows.Forms.MessageBox]::Show('The Café log has not been created yet.','Café Home Remote')}
-            }catch{[void][Windows.Forms.MessageBox]::Show('The Café log could not be opened.','Café Home Remote')}
+                }else{[void][Windows.Forms.MessageBox]::Show('The Cafe log has not been created yet.','Cafe Home Remote')}
+            }catch{[void][Windows.Forms.MessageBox]::Show('The Cafe log could not be opened.','Cafe Home Remote')}
         })
         $quit.Add_Click({
             $state.Quitting=$true
@@ -803,15 +803,15 @@ function Show-HomeRemoteSettings {
     try{
         try{$dialogHeld=$dialogLock.WaitOne(0)}catch [Threading.AbandonedMutexException]{$dialogHeld=$true}
         if(-not $dialogHeld){
-            [void][Windows.Forms.MessageBox]::Show('Home Remote settings is already open.','Café Home Remote')
+            [void][Windows.Forms.MessageBox]::Show('Home Remote settings is already open.','Cafe Home Remote')
             return
         }
 
 if(-not (Test-HomeMode)){throw 'Select Home PC in CafeLauncher first.'}
-if(-not (Test-HomeRemoteLauncherPath $LauncherPath)){throw 'A local Café launcher .bat that supports Home Remote is required.'}
+if(-not (Test-HomeRemoteLauncherPath $LauncherPath)){throw 'A local Cafe launcher .bat that supports Home Remote is required.'}
 
 $form=New-Object Windows.Forms.Form
-$form.Text='Café Home Remote'
+$form.Text='Cafe Home Remote'
 $form.StartPosition='CenterScreen'
 $form.ClientSize=New-Object Drawing.Size(540,428)
 $info=New-Object Windows.Forms.Label
@@ -906,10 +906,10 @@ $remove.Location=New-Object Drawing.Point(379,370)
 $remove.Size=New-Object Drawing.Size(141,36)
 $form.Controls.Add($remove)
 $remove.Add_Click({
-    $confirmed=[Windows.Forms.MessageBox]::Show('Disable remote control and remove the local add-on?','Café Home Remote','YesNo','Question')
+    $confirmed=[Windows.Forms.MessageBox]::Show('Disable remote control and remove the local add-on?','Cafe Home Remote','YesNo','Question')
     if($confirmed -ne [Windows.Forms.DialogResult]::Yes){return}
     if(-not (Disable-HomeRemote)){
-        [void][Windows.Forms.MessageBox]::Show('Stopped locally. Unpair the PC on the dashboard to revoke Power On.','Café Home Remote')
+        [void][Windows.Forms.MessageBox]::Show('Stopped locally. Unpair the PC on the dashboard to revoke Power On.','Cafe Home Remote')
     }
     Remove-Item -LiteralPath (Join-Path $root 'HomeRemote.ps1') -Force -ErrorAction SilentlyContinue
     $form.Close()
@@ -946,7 +946,7 @@ $install.Add_Click({
         $startAgent.Tag=[DateTime]::UtcNow.AddSeconds(10).Ticks
         & $refreshHomeStatus
         Remove-Item -LiteralPath $revokePending -ErrorAction SilentlyContinue
-        $info.Text='Paired. Refresh the dashboard to confirm Café ready.'
+        $info.Text='Paired. Refresh the dashboard to confirm Cafe ready.'
     }catch{
         if($setupStarted){
             Remove-ItemProperty -LiteralPath $runKey -Name $runName -ErrorAction SilentlyContinue
@@ -976,7 +976,7 @@ Add-Type -AssemblyName System.Windows.Forms
 Add-Type -AssemblyName System.Drawing
 if($Mode -ceq 'Disable'){
     if(-not (Disable-HomeRemote)){
-        [void][Windows.Forms.MessageBox]::Show('Stopped locally. Unpair the PC on the dashboard to disable its Power On button.','Café Home Remote')
+        [void][Windows.Forms.MessageBox]::Show('Stopped locally. Unpair the PC on the dashboard to disable its Power On button.','Cafe Home Remote')
     }
     return
 }

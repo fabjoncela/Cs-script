@@ -1,6 +1,6 @@
 # CafeLauncher
 
-CafeLauncher is a portable Windows setup launcher for CS2 internet cafés. It runs from a single hybrid `cafe.bat` file and provides a PowerShell/Windows Forms dashboard for player profiles, mouse and display settings, CS2 configuration, app shortcuts, and launcher updates. There is no installer or compiled build step.
+CafeLauncher is a portable Windows setup launcher for CS2 internet cafes. It runs from a single hybrid `cafe.bat` file and provides a PowerShell/Windows Forms dashboard for player profiles, mouse and display settings, CS2 configuration, app shortcuts, and launcher updates. There is no installer or compiled build step.
 
 [Technical architecture and maintenance notes](./context.md)
 
@@ -39,7 +39,7 @@ The dashboard keeps separate settings for six profiles:
 
 ### Save locally and sync
 
-**Save Locally** stores profile settings and the graphics editor snapshot in `%LOCALAPPDATA%\CafeLauncher\profiles.json`. The profile stays marked as pending sync; local app data may be cleared by café PC reset software such as Deep Freeze.
+**Save Locally** stores profile settings and the graphics editor snapshot in `%LOCALAPPDATA%\CafeLauncher\profiles.json`. The profile stays marked as pending sync; local app data may be cleared by cafe PC reset software such as Deep Freeze.
 
 **Save & Sync to Backend** asks for a backend sync token for the current session. The launcher sends the profile, graphics preset, and selected CFG changes as one revision-checked bundle, then reads the result back before clearing the pending state. If a write's result is uncertain, its exact payload stays in a local queue. Before another editor save, retry that request, discard it after fetching the backend version, or cancel; the editor won't overwrite the queue. The session token stays in memory and is not saved to disk. The public GitHub mirror is read-only; pending edits from an older GitHub-based launcher must be resolved before backend sync.
 

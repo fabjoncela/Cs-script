@@ -13,7 +13,7 @@ The four ideas covered here are:
 
 ## Implementation status
 
-- **Step 1:** The page now checks action status every 700 ms initially, increasing by 150 ms up to a 1-second maximum. It records the selected profile revision and shows that revision beside the profile summary and while starting an action. Collecting real cold/warm café-PC timing reports remains a rollout task.
+- **Step 1:** The page now checks action status every 700 ms initially, increasing by 150 ms up to a 1-second maximum. It records the selected profile revision and shows that revision beside the profile summary and while starting an action. Collecting real cold/warm cafe-PC timing reports remains a rollout task.
 - **Step 2:** Runner v0.7.6 adds a page-open warm-up, throttled to one attempt every four hours per browser profile. It checks for a runner update, warms the verified CafeLauncher cache, and prefetches the graphics and Logitech helpers after checking their pinned hashes. It does not apply settings or launch apps. Browsers can block automatic external-protocol starts or ask the player to allow them; setup and click-to-launch remain necessary fallbacks.
 - **Step 3:** Implemented end to end. The backend pins the current profile revision to each action ticket, rejects a stale page revision, and returns the pinned revision to the runner. The runner passes it to CafeLauncher, which reads that exact immutable bundle directly. The page refreshes and retries once when its profile display was stale.
 - **Step 4:** Existing action behavior already follows this guidance: Apply Profile may start the configured apps, but Play + Exec remains independent and rechecks Steam, CS2, and CFG targets. No prior result is treated as proof that the PC is still ready.
@@ -145,7 +145,7 @@ The browser does not contact the local runner until the player clicks an action.
 
 ## Recommended implementation order
 
-1. Collect cold/warm action timings from real café PCs, including whether browser policy allows the page-open warm-up. The local instrumentation and warm-up attempt are implemented, but the browser/Deep Freeze behavior needs a real café-PC check.
+1. Collect cold/warm action timings from real cafe PCs, including whether browser policy allows the page-open warm-up. The local instrumentation and warm-up attempt are implemented, but the browser/Deep Freeze behavior needs a real cafe-PC check.
 2. Server-pinned revisions are implemented and locally tested; deploy only after the backend and Cs-script changes are both ready and the runner release is published.
 3. Evaluate the warm-up timings and external-app prompt impact before changing its four-hour throttle or making it persistent at Windows login.
 4. Keep Apply Profile as optional app preparation; avoid making it a required extra click.

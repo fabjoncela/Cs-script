@@ -13601,7 +13601,7 @@ if($script:GitHubRateLimitSnapshot){
 
 # Internet Cafe startup never loads, inspects, or downloads the Home Remote package.
 function Get-CafeHomeRemotePackageHash {
-    return 'dc9361fb6000e62ccbf77c9d87e33b2ad478636a8667dadcfe7f24a05da55387'
+    return '2b2110b21e743034a73d732ec2a042ffeb74f547c336ade1a2ef42a06e24439a'
 }
 
 function Open-CafeHomeRemoteSettings {
@@ -13616,13 +13616,13 @@ function Open-CafeHomeRemoteSettings {
         Remove-ItemProperty -LiteralPath 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run' -Name 'CafeLauncherHomeRemote' -ErrorAction SilentlyContinue
         Unregister-ScheduledTask -TaskName 'CafeLauncherHomeRemote' -Confirm:$false -ErrorAction SilentlyContinue
         Remove-Item -LiteralPath (Join-Path $folder 'Device.json') -ErrorAction SilentlyContinue
-        if($hadRemoteConfig){[void][Windows.Forms.MessageBox]::Show('Remote control stopped locally. Unpair the PC on the dashboard to revoke Power On.','Café Home Remote')}
+        if($hadRemoteConfig){[void][Windows.Forms.MessageBox]::Show('Remote control stopped locally. Unpair the PC on the dashboard to revoke Power On.','Cafe Home Remote')}
         return
     }
     if(-not $Disable){
         if($script:FaceitDeviceSettings.Environment -cne 'HomePC'){return}
         if(-not $isValid){
-            $choice=[Windows.Forms.MessageBox]::Show('Install the optional Home Remote add-on? It starts at Windows sign-in only after you pair it.','Café Home Remote','YesNo','Question')
+            $choice=[Windows.Forms.MessageBox]::Show('Install the optional Home Remote add-on? It starts at Windows sign-in only after you pair it.','Cafe Home Remote','YesNo','Question')
             if($choice -ne [Windows.Forms.DialogResult]::Yes){return}
             New-Item -ItemType Directory -Path $folder -Force -ErrorAction Stop | Out-Null
             $temp=Join-Path $folder ([guid]::NewGuid().ToString('N')+'.download')
@@ -13832,9 +13832,9 @@ $environmentLabel.Width=170;$environmentLabel.Height=34
 $script:FaceitEnvironmentCombo=New-Object System.Windows.Forms.ComboBox
 $script:FaceitEnvironmentCombo.DropDownStyle='DropDownList'
 $script:FaceitEnvironmentCombo.Width=220
-[void]$script:FaceitEnvironmentCombo.Items.Add('Internet Café')
+[void]$script:FaceitEnvironmentCombo.Items.Add('Internet Cafe')
 [void]$script:FaceitEnvironmentCombo.Items.Add('Home PC')
-$script:FaceitEnvironmentCombo.SelectedItem=if($script:FaceitDeviceSettings.Environment -ceq 'HomePC'){'Home PC'}else{'Internet Café'}
+$script:FaceitEnvironmentCombo.SelectedItem=if($script:FaceitDeviceSettings.Environment -ceq 'HomePC'){'Home PC'}else{'Internet Cafe'}
 $environmentRow.Controls.Add($environmentLabel);$environmentRow.Controls.Add($script:FaceitEnvironmentCombo)
 $settingsScroll.Controls.Add($environmentRow)
 $script:CafeHomeRemoteButton=New-Object System.Windows.Forms.Button
@@ -13844,7 +13844,7 @@ $script:CafeHomeRemoteButton.Enabled=($script:FaceitDeviceSettings.Environment -
 Style-CafeDashboardButton -Button $script:CafeHomeRemoteButton
 $script:CafeHomeRemoteButton.Add_Click({
     try{Open-CafeHomeRemoteSettings}
-    catch{[void][Windows.Forms.MessageBox]::Show($_.Exception.Message,'Café Home Remote')}
+    catch{[void][Windows.Forms.MessageBox]::Show($_.Exception.Message,'Cafe Home Remote')}
 })
 $settingsScroll.Controls.Add($script:CafeHomeRemoteButton)
 

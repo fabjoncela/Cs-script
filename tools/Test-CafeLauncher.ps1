@@ -932,7 +932,7 @@ try {
        [string]$script:FaceitEnvironmentCombo.Items[1] -cne 'Home PC' -or
        $script:FaceitPasswordInput.UseSystemPasswordChar -ne $true -or
        $script:FaceitSaveCredentialButton.Text -cne 'Save + Sync Encrypted'){
-        throw ('FACEIT Settings control contract mismatch: tab='+[string]$tabs.TabPages[2].Text+'; itemCount='+[string]$script:FaceitEnvironmentCombo.Items.Count+'; env0='+([string]$script:FaceitEnvironmentCombo.Items[0] -ceq 'Internet Café')+'; env1='+([string]$script:FaceitEnvironmentCombo.Items[1] -ceq 'Home PC')+'; masked='+([bool]$script:FaceitPasswordInput.UseSystemPasswordChar)+'; saveExact='+($script:FaceitSaveCredentialButton.Text -ceq 'Save + Sync Encrypted')+'; saveLen='+[string]$script:FaceitSaveCredentialButton.Text.Length)
+        throw ('FACEIT Settings control contract mismatch: tab='+[string]$tabs.TabPages[2].Text+'; itemCount='+[string]$script:FaceitEnvironmentCombo.Items.Count+'; env0='+([string]$script:FaceitEnvironmentCombo.Items[0] -ceq 'Internet Cafe')+'; env1='+([string]$script:FaceitEnvironmentCombo.Items[1] -ceq 'Home PC')+'; masked='+([bool]$script:FaceitPasswordInput.UseSystemPasswordChar)+'; saveExact='+($script:FaceitSaveCredentialButton.Text -ceq 'Save + Sync Encrypted')+'; saveLen='+[string]$script:FaceitSaveCredentialButton.Text.Length)
     }
     $positionedSettingsLabels=@($profileLabel,$loginLabel,$passwordLabel,$script:FaceitCredentialStatusLabel,$script:FaceitRuntimeStatusLabel)
     if(@($positionedSettingsLabels|Where-Object {$_.Dock -ne [System.Windows.Forms.DockStyle]::None}).Count -gt 0){
@@ -965,10 +965,10 @@ try {
         throw 'FACEIT Settings controls did not persist the Home PC selections.'
     }
     $script:FaceitEnvironmentCombo.SelectedItem=$script:FaceitEnvironmentCombo.Items[0]
-    if(Test-FaceitAutomationEnabled){throw 'FACEIT automation must be inactive in Internet Café mode.'}
+    if(Test-FaceitAutomationEnabled){throw 'FACEIT automation must be inactive in Internet Cafe mode.'}
     $savedSettings=Get-Content -LiteralPath $settingsPath -Raw | ConvertFrom-Json
     if($savedSettings.Environment -cne 'InternetCafe' -or -not [bool]$savedSettings.HomeFeatures.FaceitAutomation.Enabled){
-        throw 'Switching to Internet Café did not persist the environment while preserving the explicit Home PC feature choice.'
+        throw 'Switching to Internet Cafe did not persist the environment while preserving the explicit Home PC feature choice.'
     }
     $script:FaceitEnvironmentCombo.SelectedItem=$script:FaceitEnvironmentCombo.Items[1]
     if(-not(Test-FaceitAutomationEnabled)){throw 'Returning to Home PC did not restore the explicitly enabled feature state.'}

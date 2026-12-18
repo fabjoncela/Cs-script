@@ -166,7 +166,7 @@ Fixed an issue where GPU scaling mode was not persisted.
             watch.run("live")
             send.assert_called_once()
             self.assertIn(CFG, send.call_args.args[1])
-            self.assertIn("Café PC testing checklist", send.call_args.args[1])
+            self.assertIn("Cafe PC testing checklist", send.call_args.args[1])
 
     def test_git_state_round_trip_uses_only_state_branch(self):
         with tempfile.TemporaryDirectory() as temporary:

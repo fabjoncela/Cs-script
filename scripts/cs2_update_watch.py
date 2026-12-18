@@ -454,7 +454,7 @@ def alert_body(update, findings):
         for _, impact, tests in rules:
             lines.append(f"- {impact}")
             checks.update(dict.fromkeys(tests))
-    checklist = "XProfile Mode testing checklist:" if update.source != "CS2" else "Café PC testing checklist:"
+    checklist = "XProfile Mode testing checklist:" if update.source != "CS2" else "Cafe PC testing checklist:"
     lines.extend(("", checklist, *(f"- {check}" for check in checks)))
     return "\n".join(lines)
 

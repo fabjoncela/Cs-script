@@ -89,7 +89,7 @@ Create a responsibility matrix with one row per user action/resource and columns
 
 - Trace sync and publish token entry, lifetime, in-memory storage, exception paths, async workers, retry, UI disposal, logs, crash traces, local queue, environment files, CI secrets, and server request logging. Test that tokens never enter profile JSON, queue files, query strings, logs, API errors, mirror commits, source, screenshots, or artifacts.
 - Verify sync and publish tokens are distinct, minimum length/entropy expectations are documented, constant-time comparison is used where applicable, and unauthorized/expired/missing tokens fail consistently without leaking which secret was wrong.
-- Test HTTPS and certificate validation from café-client conditions. Confirm redirects cannot forward bearer authorization to a different host; check host allowlists, URL construction/encoding, proxy behavior, and request size/body limits.
+- Test HTTPS and certificate validation from cafe-client conditions. Confirm redirects cannot forward bearer authorization to a different host; check host allowlists, URL construction/encoding, proxy behavior, and request size/body limits.
 - Review public exposure of profiles, CFGs, history, release artifacts, and viewer. Confirm the data is intentionally public and no private account data/secrets have entered imported or mirrored content.
 - Check the API's loopback-only bind, Funnel route, firewall/listener state, systemd hardening, file ownership/modes, separate environment files, SQLite permissions, backup location/access, runner credentials, and GitHub mirror token scope.
 - Review denial-of-service controls: bounded workers, socket/request timeouts, maximum body, JSON nesting, SQLite lock behavior, rate limiting or practical abuse controls, oversized history requests, and resource usage under repeated requests.
@@ -105,13 +105,13 @@ Create a responsibility matrix with one row per user action/resource and columns
 
 ## Phase 5 — Build the verification matrix
 
-Use existing tests as evidence, then add only focused missing cases after the audit has identified a gap. Do not treat unit tests as proof of WinForms, network, proxy, deployed-service, or actual café-PC behavior.
+Use existing tests as evidence, then add only focused missing cases after the audit has identified a gap. Do not treat unit tests as proof of WinForms, network, proxy, deployed-service, or actual cafe-PC behavior.
 
 1. **Static/source review:** request inventory; no unintended GitHub runtime calls; every endpoint and file path traced; schema and limits cross-checked; release/module pins and workflows mapped.
 2. **Backend unit/API tests:** validation boundaries; atomic writes; conflict and idempotency; exact response/error schemas; history; publishing; asset integrity; mirror persistence and retry; backup/import behavior.
 3. **Windows client fixture tests:** profile/graphics/CFG equivalence; queue durability; read-back; 409 handling; partial/offline/retry; mirror hash validation; profile editor state; updater/module hash checks. Prefer mocked endpoints and isolated temporary directories.
 4. **Cross-version contract tests:** send the pre-backend repository's valid data through the new API, read it back through the integrated launcher parsers, and compare semantic values and hashes. Include all six profiles and edge fixtures.
-5. **Local end-to-end staging:** isolated API/database and disposable mirror repository; anonymous reads, token writes, stale writer, lost-response retry, mirror-down/recovery, history, release upload/download, and client fallback. No live user profile or café machine writes.
+5. **Local end-to-end staging:** isolated API/database and disposable mirror repository; anonymous reads, token writes, stale writer, lost-response retry, mirror-down/recovery, history, release upload/download, and client fallback. No live user profile or cafe machine writes.
 6. **Deployed read-only smoke:** check live health, six profile/graphics/CFG bundles, revision/ETag consistency, mirror manifest/hash equality, HTTPS/certificates, history, release manifest/assets, and service/mirror status. Do not send a live sync or publish request during this step.
 7. **Authorized canary sync/publish:** only after staging passes and separately approved, use a test profile or designated canary, record before/after data/revisions, verify client read-back and mirror completion, then confirm no unrelated bundle changed.
 8. **Recovery drill:** restore a private backup into an isolated service and demonstrate profile/history/release/mirror consistency. Do not test by overwriting live production data.

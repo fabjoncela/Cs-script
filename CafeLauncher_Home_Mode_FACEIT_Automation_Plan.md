@@ -2,15 +2,15 @@
 
 **FACEIT status:** Implementation complete on `codex/faceit-home-mode-automation-20261113`; live GitHub and FACEIT validation remain outstanding.
 **Remote control status:** [Plan only; see section 14](#14-home-pc-remote-control-and-cold-boot).
-**Purpose:** Introduce optional Home PC features using an encrypted private-repository credential store and AutoHotkey v2, while preserving all existing internet café behavior. Windows Credential Manager is a later migration option.
+**Purpose:** Introduce optional Home PC features using an encrypted private-repository credential store and AutoHotkey v2, while preserving all existing internet cafe behavior. Windows Credential Manager is a later migration option.
 
 ## 1. Objective and design principles
 
-Add a **Settings** tab with **Internet Café** (default) and **Home PC** environments. Internally, Home PC is an **optional feature layer**, not a separate launcher or duplicated application logic.
+Add a **Settings** tab with **Internet Cafe** (default) and **Home PC** environments. Internally, Home PC is an **optional feature layer**, not a separate launcher or duplicated application logic.
 
 The initial Home PC feature is experimental FACEIT login automation for both **faceit.com** and the **FACEIT Anti-Cheat app**. For prototype testing, CafeLauncher encrypts each profile's credentials and saves the encrypted data in the user-designated private repository `https://github.com/fabjoncela/faceitstuff.git`. CafeLauncher decrypts the selected profile's credentials locally at runtime and keeps plaintext only in memory for the login flow. Never put plaintext credentials in `cafe.bat` or any repository. Persistent Windows Credential Manager storage is deferred until the user explicitly requests that later phase. Browser confirmation, CAPTCHA, Google challenges, and 2FA are deferred; automation must not bypass them.
 
-**Non-negotiable compatibility rule:** Missing, unreadable, or invalid device settings must result in the existing Internet Café behavior. No login automation or AutoHotkey dependency handling runs in Internet Café mode.
+**Non-negotiable compatibility rule:** Missing, unreadable, or invalid device settings must result in the existing Internet Cafe behavior. No login automation or AutoHotkey dependency handling runs in Internet Cafe mode.
 
 ## 2. High-level architecture
 
@@ -36,7 +36,7 @@ Use feature flags to isolate the optional module from profile application, graph
 
 Add a **Settings** tab containing:
 
-- **Device environment:** Internet Café (default) or Home PC.
+- **Device environment:** Internet Cafe (default) or Home PC.
 - **Home PC → FACEIT Automation:** master enable switch.
 - **Website auto-login:** independent checkbox.
 - **Anti-Cheat auto-login:** independent checkbox.
@@ -44,7 +44,7 @@ Add a **Settings** tab containing:
 - **AutoHotkey v2 deployment:** Portable (preferred), with optional local installation only if necessary.
 - **Status and troubleshooting:** show whether credentials, runtime, website session, and Anti-Cheat login are ready, without logging secrets.
 
-Switching to Home PC should expose options without automatically enabling automation or downloading anything. Switching back to Internet Café disables the optional automation but does not silently delete credentials; provide an explicit delete action.
+Switching to Home PC should expose options without automatically enabling automation or downloading anything. Switching back to Internet Cafe disables the optional automation but does not silently delete credentials; provide an explicit delete action.
 
 ## 4. Local configuration
 
@@ -77,7 +77,7 @@ Example **default**:
 }
 ```
 
-Keep this separate from `Profiles.json`, profile CFG files, graphics configuration, and GitHub-synced data. The configuration contains preferences and credential *references*, never passwords. Validate values and fail closed to Internet Café behavior if configuration cannot be trusted.
+Keep this separate from `Profiles.json`, profile CFG files, graphics configuration, and GitHub-synced data. The configuration contains preferences and credential *references*, never passwords. Validate values and fail closed to Internet Cafe behavior if configuration cannot be trusted.
 
 ## 5. Credential protection and storage
 
@@ -93,7 +93,7 @@ Requirements:
 4. Save distinct records under the stable CafeLauncher profile identifiers. Never fall back to another profile's record.
 5. Use the user's existing GitHub authentication setup for the private repo. Never embed a GitHub token in `cafe.bat`, DeviceSettings, or repository files; never log tokens or credential payloads.
 6. Before implementation, verify the supplied remote is accessible to the user and is private. If repo access is unavailable, stop the sync action and keep the encrypted local record without exposing credentials.
-7. Keep this store separate from CafeLauncher profile settings, CFG files, and other synced data. Do not use it on shared internet café machines.
+7. Keep this store separate from CafeLauncher profile settings, CFG files, and other synced data. Do not use it on shared internet cafe machines.
 
 The `CredentialTargetsByProfile` mapping in DeviceSettings identifies each profile's record in this repository. Saving should encrypt locally before any write or sync; website and Anti-Cheat workflows may decrypt the selected profile's same record when their official interfaces permit it.
 
@@ -108,7 +108,7 @@ Requirements:
 3. Never pass passwords in process command-line arguments.
 4. Keep decryption and secure handoff inside CafeLauncher where practical; do not write credentials to disk for AutoHotkey to consume. Use a short-lived, access-controlled IPC mechanism only if a separate helper is unavoidable.
 5. Minimize how long plaintext credentials remain in memory; do not claim perfect memory erasure in managed runtimes.
-6. Do not use credential storage or automation on shared internet café machines.
+6. Do not use credential storage or automation on shared internet cafe machines.
 
 The currently selected CafeLauncher profile determines which target is retrieved when the user invokes a FACEIT website or Anti-Cheat launch action. Missing credentials for that profile must produce setup guidance; never fall back to another profile's credentials. Website and Anti-Cheat workflows for the selected profile may use the same FACEIT account where their official interfaces permit it. An already-authenticated browser session should be reused instead of typing credentials unnecessarily.
 
@@ -136,7 +136,7 @@ Suggested local runtime location:
 
 **Dependency policy:**
 
-- Internet Café: do not detect, download, install, or invoke AutoHotkey for this feature.
+- Internet Cafe: do not detect, download, install, or invoke AutoHotkey for this feature.
 - Home PC with FACEIT automation disabled: no AutoHotkey dependency needed.
 - Home PC with automation enabled: look for a compatible v2 runtime, then offer the official portable runtime if missing.
 - Verify runtime source, version, and integrity before execution.
@@ -169,7 +169,7 @@ Consider that UI coordinates, page layouts, localization, and browser focus can 
 
 ## 9. Existing button behavior
 
-| Action | Internet Café | Home PC with automation enabled |
+| Action | Internet Cafe | Home PC with automation enabled |
 |---|---|---|
 | Apply profile (FabMode, etc.) | Unchanged | Unchanged |
 | Apply Graphics | Unchanged | Unchanged |
@@ -183,12 +183,12 @@ Do not trigger FACEIT login just by clicking **Apply Profile**. Keep login autom
 
 ## 10. Error handling and security
 
-- Default to Internet Café behavior for missing/corrupt settings.
+- Default to Internet Cafe behavior for missing/corrupt settings.
 - Require explicit Home PC and feature opt-in before accessing credentials or invoking AutoHotkey.
 - If credentials are absent, show setup guidance; never attempt empty-password submission loops.
 - Resolve credentials only from the currently selected profile's target; never silently reuse another profile's credentials.
 - When the current authenticated FACEIT session belongs to a different profile/account, require the official account-switch flow or manual confirmation before proceeding.
-- If the portable runtime is missing, offer setup rather than crashing or changing café behavior.
+- If the portable runtime is missing, offer setup rather than crashing or changing cafe behavior.
 - Detect already-authenticated sessions to avoid duplicate login attempts.
 - Use bounded retries, timeouts, and user-visible failure states.
 - Avoid plaintext credentials in process arguments, logs, crash reports, clipboard history, and temporary files. If simulated typing is used, recognize that desktop automation has security and reliability limitations.
@@ -199,14 +199,14 @@ Do not trigger FACEIT login just by clicking **Apply Profile**. Keep login autom
 
 ### Current implementation status (2026-12-15)
 
-Implemented on branch `codex/faceit-home-mode-automation-20261113`: device-local Home PC / Internet Café settings (defaulting to Internet Café with automation disabled), isolated per-profile credential records encrypted/decrypted by CafeLauncher with DPAPI `CurrentUser`, encrypted-record synchronization through the configured private Git repository, a portable pinned AutoHotkey v2 runtime, a website login helper that pauses for user review and manual challenges, and optional FACEIT website / Anti-Cheat launch controls. Automated checks cover parsing, Settings tab/control construction, simulated environment and toggle persistence in an isolated fixture, profile isolation, encrypted local-repository sync, settings fail-closed behavior, and the portable helper's syntax/EOF path. A live launch logged that the dashboard was ready, but the desktop UI tool did not expose its window for visual review; no credentials were entered.
+Implemented on branch `codex/faceit-home-mode-automation-20261113`: device-local Home PC / Internet Cafe settings (defaulting to Internet Cafe with automation disabled), isolated per-profile credential records encrypted/decrypted by CafeLauncher with DPAPI `CurrentUser`, encrypted-record synchronization through the configured private Git repository, a portable pinned AutoHotkey v2 runtime, a website login helper that pauses for user review and manual challenges, and optional FACEIT website / Anti-Cheat launch controls. Automated checks cover parsing, Settings tab/control construction, simulated environment and toggle persistence in an isolated fixture, profile isolation, encrypted local-repository sync, settings fail-closed behavior, and the portable helper's syntax/EOF path. A live launch logged that the dashboard was ready, but the desktop UI tool did not expose its window for visual review; no credentials were entered.
 
 GitHub confirms the target repository is private and grants the connected account push access. CafeLauncher was tested through this PC's Git authentication: it cloned the repository, pushed a DPAPI-encrypted dummy FabMode record, and pushed a deletion. The current `main` tree no longer contains that file; GitHub returned 404 when checked. The dummy ciphertext remains in Git history, but contains no real FACEIT credentials. Real profile credentials were not used. A real FACEIT login, CAPTCHA/2FA completion, account identity, and the Anti-Cheat sign-in sequence have not been tested. Recent user attempts failed, but the launcher log recorded only a generic warning. The launcher will now log a safe failure stage and error type on the next attempt. The user must verify the exact `accounts.faceit.com` host before choosing OK; the OAuth URL is not copied to the clipboard. Website assistance still asks the user to click FACEIT's Log in button because OAuth parameters are generated for each attempt. It does not prove authentication succeeded. The account mismatch detection and official sign-out flow remain a later phase.
 
 ### Phase 1 — Settings and isolation
 - [x] Add Settings tab and environment selector.
 - [x] Create validated device-local settings file.
-- [x] Add optional feature flags and ensure default café behavior.
+- [x] Add optional feature flags and ensure default cafe behavior.
 - [x] Run launcher parser and UI-construction regression checks; full live visual review remains outstanding.
 
 ### Phase 2 — Encrypted per-profile credential repository
@@ -239,12 +239,12 @@ GitHub confirms the target repository is private and grants the connected accoun
 ### Phase 6 — Validation and rollout
 - [x] Automated default-settings, selected-profile isolation, encrypted record lifecycle, local Git sync/import/delete, plaintext exclusion, and fail-closed checks.
 - [x] Download and verify the pinned portable AHK runtime; validate helper syntax and EOF behavior without credentials.
-- [ ] Test on a fresh install and on an existing café installation.
+- [ ] Test on a fresh install and on an existing cafe installation.
 - [ ] Visually review Home PC settings persistence and controls in the live launcher.
 - [ ] Test two real profile credentials, account-session mismatch handling, and official sign-out (the mismatch/sign-out feature itself is later scope).
 - [x] Confirm authenticated GitHub sync on this Windows user with a synthetic encrypted record; separately verify that another Windows user cannot decrypt.
 - [ ] Test already-logged-in website and Anti-Cheat sessions, missing credentials, unavailable runtime, failed login, and challenges with the user present.
-- [ ] Test switching Home PC → Internet Café → Home PC and verify a Deep Freeze café PC remains unaffected.
+- [ ] Test switching Home PC → Internet Cafe → Home PC and verify a Deep Freeze cafe PC remains unaffected.
 - [x] Source and automated checks confirm no embedded credentials or plaintext in repository artifacts; real credentials have not been entered.
 
 ## 12. Future expansion
@@ -269,25 +269,25 @@ Keep Home PC conveniences as independently enabled modules. The phone dashboard,
 
 ## 13. FACEIT definition of done
 
-The implementation code is in place on the feature branch. Completion of live rollout validation still requires confirming private-repository access and testing FACEIT website / Anti-Cheat behavior in the user's session. The existing café workflow defaults remain unchanged; Home PC automation is opt-in; credential records are DPAPI-encrypted before repository storage; AutoHotkey v2 is portable and optional; and CAPTCHA/2FA remains manual. No successful FACEIT authentication is claimed by the automated checks.
+The implementation code is in place on the feature branch. Completion of live rollout validation still requires confirming private-repository access and testing FACEIT website / Anti-Cheat behavior in the user's session. The existing cafe workflow defaults remain unchanged; Home PC automation is opt-in; credential records are DPAPI-encrypted before repository storage; AutoHotkey v2 is portable and optional; and CAPTCHA/2FA remains manual. No successful FACEIT authentication is claimed by the automated checks.
 
 ## 14. Home PC remote control and cold boot
 
-**Status: planning only.** This extends the existing `cafe.bat` Home PC mode alongside FACEIT Automation. It does not replace the café web app, change the existing FACEIT sign-in flow, or deploy anything.
+**Status: planning only.** This extends the existing `cafe.bat` Home PC mode alongside FACEIT Automation. It does not replace the cafe web app, change the existing FACEIT sign-in flow, or deploy anything.
 
 ### 14.1. Which component does what
 
 - **`cafe.bat`:** Keep the normal launcher and shared actions in the base package. Under **Settings → Home PC → Remote Control**, add setup, pairing, action permissions, and a disable/remove control. Reuse the same action functions for desktop buttons and remote requests; do not click the launcher UI or depend on screen resolution or window position.
-- **Home add-on on Windows:** A non-admin agent starts at sign-in for the paired user and checks the ProDesk for work over an authenticated connection. It can invoke supported Café actions even when the launcher window is closed. Reuse the existing runner's named-action, claim, and result conventions where practical, but do not require a browser or the `cafelauncher://` handler on the gaming PC. Do not change the café web runner or its deployment.
+- **Home add-on on Windows:** A non-admin agent starts at sign-in for the paired user and checks the ProDesk for work over an authenticated connection. It can invoke supported Cafe actions even when the launcher window is closed. Reuse the existing runner's named-action, claim, and result conventions where practical, but do not require a browser or the `cafelauncher://` handler on the gaming PC. Do not change the cafe web runner or its deployment.
 - **Dashboard on the always-on Ubuntu ProDesk:** A separate service owns phone access, pairing, command status, and the local Wake-on-LAN relay. Use [Tailscale Serve](https://tailscale.com/docs/features/tailscale-serve) with owner-only access as the default. Use a separate [Cloudflare Tunnel hostname protected by Cloudflare Access](https://developers.cloudflare.com/cloudflare-one/access-controls/applications/http-apps/self-hosted-public-app/) if browser-only access without the Tailscale app is preferred. Do not use public Funnel for this control surface. Leave existing tunnels and router settings alone.
 
-### 14.2. Keep Internet Café mode lean
+### 14.2. Keep Internet Cafe mode lean
 
-A fresh Internet Café installation, including a normal launcher update, must not contain or download Home-only executable logic, contact the Home dashboard, or start or register a Home background task. The base ships only a small settings/bootstrap entry and shared Café functions. Moving the existing Home-only FACEIT helpers into the add-on is part of this packaging change, not a rewrite of FACEIT behavior.
+A fresh Internet Cafe installation, including a normal launcher update, must not contain or download Home-only executable logic, contact the Home dashboard, or start or register a Home background task. The base ships only a small settings/bootstrap entry and shared Cafe functions. Moving the existing Home-only FACEIT helpers into the add-on is part of this packaging change, not a rewrite of FACEIT behavior.
 
-When a user explicitly enables Home PC, explain and install a separate versioned add-on from the official release source. Verify it using a trusted signing key and check launcher compatibility before activation. Download optional dependencies such as AutoHotkey only when the feature needing them is enabled. Failed installs leave normal Café behavior available. Upgrade Home files only while Home Mode is enabled. Preserve existing per-user FACEIT configuration and encrypted records; never transfer them to the dashboard.
+When a user explicitly enables Home PC, explain and install a separate versioned add-on from the official release source. Verify it using a trusted signing key and check launcher compatibility before activation. Download optional dependencies such as AutoHotkey only when the feature needing them is enabled. Failed installs leave normal Cafe behavior available. Upgrade Home files only while Home Mode is enabled. Preserve existing per-user FACEIT configuration and encrypted records; never transfer them to the dashboard.
 
-Disabling Remote Control stops its agent and cancels its queued requests. Switching back to Internet Café disables all Home services, unregisters Home startup, revokes remote pairing, and removes the PC's Wake control. An inactive verified package may be kept for re-enable; offer separate removal. If the ProDesk is unreachable during disablement, stop the agent locally immediately and show that server-side unpairing still needs confirmation.
+Disabling Remote Control stops its agent and cancels its queued requests. Switching back to Internet Cafe disables all Home services, unregisters Home startup, revokes remote pairing, and removes the PC's Wake control. An inactive verified package may be kept for re-enable; offer separate removal. If the ProDesk is unreachable during disablement, stop the agent locally immediately and show that server-side unpairing still needs confirmation.
 
 ### 14.3. Make full shutdown the power-on test
 
@@ -297,21 +297,21 @@ Test Ethernet wake from the ProDesk locally before building the dashboard. Check
 
 ### 14.4. Keep Windows sign-in separate
 
-The phone's sign-in or passkey authenticates access to the dashboard. Device pairing authenticates the agent. Neither unlocks Windows. Do not collect, store, forward, or type a Windows PIN from Café or from the server.
+The phone's sign-in or passkey authenticates access to the dashboard. Device pairing authenticates the agent. Neither unlocks Windows. Do not collect, store, forward, or type a Windows PIN from Cafe or from the server.
 
 Start with manual remote sign-in over the private tailnet using [Windows Remote Desktop](https://learn.microsoft.com/windows-server/remote/remote-desktop-services/remotepc/remote-desktop-allow-access) where the Windows edition and account support it. Verify the target apps behave correctly in that session; use a private remote console if the physical desktop session is required. If the prompt is a [BitLocker startup PIN](https://learn.microsoft.com/en-us/windows/security/operating-system-security/data-protection/bitlocker/) before Windows starts, use a private remote console; software running inside Windows cannot handle that prompt. [Sysinternals Autologon](https://learn.microsoft.com/sysinternals/downloads/autologon) is excluded from v1 because it opens a session at boot and stores an account password that local administrators can recover.
 
-The dashboard can show **Offline → Power-on request sent → Café ready**. Show **Windows reachable, waiting for sign-in** only when a separate reliable boot signal confirms Windows is reachable; otherwise show **Waiting for PC check-in**. A sent magic packet is not proof the machine booted, and a network response is not proof the desktop session is ready.
+The dashboard can show **Offline → Power-on request sent → Cafe ready**. Show **Windows reachable, waiting for sign-in** only when a separate reliable boot signal confirms Windows is reachable; otherwise show **Waiting for PC check-in**. A sent magic packet is not proof the machine booted, and a network response is not proof the desktop session is ready.
 
 ### 14.5. Buttons and safeguards
 
-- **v1:** Power On and status; then Open Steam, Open NVIDIA Control Panel, Open Café, and read-only Detect PC. Only a confirmed interactive session can receive desktop actions. Report when an app launch was requested separately from when success can actually be verified.
-- **Later:** Add specific Café buttons individually. State-changing actions should display the exact action and profile and keep the current local confirmations, privilege checks, and app-state requirements. Do not remotely automate FACEIT credentials, CAPTCHA, 2FA, Windows sign-in, or UAC.
+- **v1:** Power On and status; then Open Steam, Open NVIDIA Control Panel, Open Cafe, and read-only Detect PC. Only a confirmed interactive session can receive desktop actions. Report when an app launch was requested separately from when success can actually be verified.
+- **Later:** Add specific Cafe buttons individually. State-changing actions should display the exact action and profile and keep the current local confirmations, privilege checks, and app-state requirements. Do not remotely automate FACEIT credentials, CAPTCHA, 2FA, Windows sign-in, or UAC.
 - Use owner-only dashboard access, per-device pairing and revocation, a fixed action allowlist checked on both sides, short request expiry, one-time claims, duplicate-tap protection, and bounded result logs. No remote shell, arbitrary scripts, paths, or clicks. Desktop commands pressed while offline or signed out should not silently queue for later execution.
 
 ### 14.6. Rollout and acceptance
 
 1. **Cold boot:** Prove full-shutdown power-on locally, then from an iPhone on cellular through the private dashboard, on repeated attempts. Record failures rather than falling back to sleep.
 2. **Pair and launch:** Pair one Home PC. Verify status while off, booting, signed out, and ready. Test the four v1 desktop buttons, duplicate taps, request expiry, lost check-ins, and revocation.
-3. **Verify the café boundary:** On a clean café installation, run and update the base launcher. Confirm normal café workflows still work with zero Home-only code/dependency downloads, zero Home-dashboard traffic, and zero Home background tasks. Test opt-in, failed install, disable, switch back to Internet Café, and removal.
-4. **Expand carefully:** Only after the above passes, add selected higher-impact Café actions and verify their existing safeguards. No changes to the café web deployment are required.
+3. **Verify the cafe boundary:** On a clean cafe installation, run and update the base launcher. Confirm normal cafe workflows still work with zero Home-only code/dependency downloads, zero Home-dashboard traffic, and zero Home background tasks. Test opt-in, failed install, disable, switch back to Internet Cafe, and removal.
+4. **Expand carefully:** Only after the above passes, add selected higher-impact Cafe actions and verify their existing safeguards. No changes to the cafe web deployment are required.

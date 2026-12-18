@@ -136,7 +136,7 @@ try{
         throw 'The local snapshot must contain only the validated wake history.'
     }
     if($view.Status.Text -cne 'Agent paused; dashboard connected' -or $view.Pause.Text -cne 'Resume' -or
-        $view.Icon.Text -cne ("Caf$([char]0x00e9) Home Agent: "+$view.Status.Text) -or $label -cne 'Unrelated Settings label'){
+        $view.Icon.Text -cne ("Cafe Home Agent: "+$view.Status.Text) -or $label -cne 'Unrelated Settings label'){
         throw 'Tray status must update only the supplied tray controls.'
     }
 
@@ -182,7 +182,7 @@ try{
         Copy-Item -LiteralPath $launcher -Destination $renamed
         [IO.File]::WriteAllText($unrelated,'@echo off')
         if(-not (Test-HomeRemoteLauncherPath $renamed) -or (Test-HomeRemoteLauncherPath $unrelated)){
-            throw 'Accept a renamed Café launcher, but reject unrelated local batch files.'
+            throw 'Accept a renamed Cafe launcher, but reject unrelated local batch files.'
         }
     }
     function Test-HomeRemoteLauncherPath([string]$Path) { return (Test-Path -LiteralPath $Path -PathType Leaf) }

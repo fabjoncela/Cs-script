@@ -2,7 +2,7 @@
 
 ## Goal
 
-Add an optional web dashboard for players who want to choose a profile and run CafeLauncher actions from the café website. The web workflow should be:
+Add an optional web dashboard for players who want to choose a profile and run CafeLauncher actions from the cafe website. The web workflow should be:
 
 1. Open the website and choose a profile/action.
 2. The page asks Windows to activate the registered `cafelauncher://` handler.
@@ -27,7 +27,7 @@ These are source-backed findings from the repository review on 2026-11-12; verif
 
 0. **Repository ownership:** Keep the launcher action mode, portable Windows runner, and launcher-specific protocol/operations documentation in `Cs-script`. Keep the web page, ticket/session/result API, and HTTP route changes in `cafelauncher-backend`. Treat `cafelauncher-backend-mirror` as generated, public, and read-only. Do not create a fourth repository for this feature unless the runner later needs an independent release/security boundary.
 1. **Request and result transport:** Use short-lived, single-use action requests. The website creates an authorized request; the runner claims it once; the runner reports structured progress/result; the page polls or subscribes until completion. A custom URI only launches the handler and carries an opaque request identifier. It does not itself return a result to the page.
-2. **Request binding:** Bind each request to an anonymous same-origin browser session, selected profile, allowlisted action, expiry, and a unique idempotency value. The pilot assumes the browser is open on the café PC; the local handler runs under that Windows kiosk account and the runner checks the active Steam session. Add player login/pairing only if the café requires identity beyond that context.
+2. **Request binding:** Bind each request to an anonymous same-origin browser session, selected profile, allowlisted action, expiry, and a unique idempotency value. The pilot assumes the browser is open on the cafe PC; the local handler runs under that Windows kiosk account and the runner checks the active Steam session. Add player login/pairing only if the cafe requires identity beyond that context.
 3. **Runner trust:** The runner accepts no arbitrary command, script, URL, file path, or profile payload from URI arguments. It fetches the authorized request over HTTPS, validates its schema/expiry/action, claims it atomically, and verifies the release manifest and downloaded artifact SHA-256 before executing code. If the backend's latest artifact lacks the requested web-action entry point, it falls back only to the fixed Cs-script GitHub Contents API endpoint and validates the exact file size and Git blob SHA-1 before caching or executing it; it never opens an older normal dashboard as a web action.
 4. **Replay and concurrency:** Define one-claim semantics, expiry, duplicate clicks, concurrent actions, runner crashes, network loss, and result retries. The backend must not report a successful action before the runner has supplied a result.
 5. **Local installation:** The website offers a runner download. The player opens the downloaded executable once; it self-copies with byte verification to `%LOCALAPPDATA%\CafeLauncher\Runner\CafeLauncherWebRunner.exe` and registers the protocol for that Windows account without admin rights. Reopening it is idempotent and can replace an older unlocked copy. Browsers cannot silently run or install an executable. On a normal PC this is a one-time per-account setup. If Deep Freeze restores LocalAppData or HKCU at reboot, staff must install/register it in the saved image or reprovision during maintenance; a browser button cannot bypass the reset policy. The version cache under LocalAppData is disposable: each action must reverify the cached launcher artifact, and a missing cache must be downloaded again.
@@ -48,8 +48,8 @@ For Play + Exec, resolve the currently published profile revision first, then fe
 - [x] Confirm that no runner release is currently listed in the reviewed mirror manifest.
 - [x] Read-only live route check: `/` returned the CafeLauncher Backend Status page, `/viewer` returned the viewer, `/v1/health` returned healthy (`0.1.0`), and `/status` returned 404 on 2026-11-12.
 - [ ] Record the current deployed backend commit and Funnel mapping; the workstation's `tailscale funnel status` reported `No serve config`, which does not reveal the server-side configuration.
-- [x] Set the low-friction rollout assumption: open the page on the café PC, use its existing kiosk Windows account and active Steam session, and provision the portable runner plus per-user handler into the Deep Freeze baseline (or maintenance/login provisioning).
-- [ ] Verify the actual café account model and Deep Freeze restore behavior during the physical pilot.
+- [x] Set the low-friction rollout assumption: open the page on the cafe PC, use its existing kiosk Windows account and active Steam session, and provision the portable runner plus per-user handler into the Deep Freeze baseline (or maintenance/login provisioning).
+- [ ] Verify the actual cafe account model and Deep Freeze restore behavior during the physical pilot.
 
 **Exit:** deployment facts are tied to live evidence rather than repository documentation alone.
 
@@ -60,22 +60,22 @@ For Play + Exec, resolve the currently published profile revision first, then fe
 - [x] Define explicit in-page confirmation for state-changing pilot actions and privacy-bounded result reporting; retain existing OS/UAC/device prompts.
 - [x] Build the web action matrix for a selected profile. Keep Detect PC as runner/API diagnostics only; Capture CS2 and Edit Profile stay out of the web UI.
 - [x] Confirmation decision: require explicit in-page confirmation before ticket creation; keep existing Windows/UAC/device prompts only where required. A second generic native confirmation would add friction without identifying the website player.
-- [ ] Confirm during the physical pilot whether the café requires player identity beyond the local browser session and active Steam state. The current backend has no player-account authentication.
-- [ ] Review the protocol against the actual café browser and Deep Freeze model before enabling ticket endpoints in production.
+- [ ] Confirm during the physical pilot whether the cafe requires player identity beyond the local browser session and active Steam state. The current backend has no player-account authentication.
+- [ ] Review the protocol against the actual cafe browser and Deep Freeze model before enabling ticket endpoints in production.
 
 **Exit:** the page, backend, and runner can be implemented without guessing who authorized an action or how its result reaches the page.
 
-### Phase 2 — Prove the local protocol on one café PC
+### Phase 2 — Prove the local protocol on one cafe PC
 
-- [ ] Build/package and provision a runner that can register/handle `cafelauncher://` and start under the expected signed-in Windows user. The current Windows account has installed the runner and the screenshot from the player flow shows the protocol handler starting it; no café PC has been provisioned or reboot/Deep Freeze tested.
-- [x] Local development round trip: an isolated temporary backend served the exact current `cafe.bat` artifact; a temporary runner build using a loopback-only HTTP origin claimed a Detect PC ticket, executed the structured launcher action, and returned Steam/CS2 results. This did not test the production HTTPS origin, browser-triggered URI activation/registration, or café provisioning.
+- [ ] Build/package and provision a runner that can register/handle `cafelauncher://` and start under the expected signed-in Windows user. The current Windows account has installed the runner and the screenshot from the player flow shows the protocol handler starting it; no cafe PC has been provisioned or reboot/Deep Freeze tested.
+- [x] Local development round trip: an isolated temporary backend served the exact current `cafe.bat` artifact; a temporary runner build using a loopback-only HTTP origin claimed a Detect PC ticket, executed the structured launcher action, and returned Steam/CS2 results. This did not test the production HTTPS origin, browser-triggered URI activation/registration, or cafe provisioning.
 - [x] Runner terminal-result check: an isolated backend and fake immutable launcher made the C# runner claim a Play + Exec ticket, verify release size/hash/marker, dispatch a harmless PowerShell stub, validate the result schema, upload `COMPLETED`, and return it to the creating browser session. The temporary runner used a loopback HTTP-only source override; no real CFG/Steam action ran.
-- [x] Connect the Detect PC page button to the runner request/result channel. A local loopback runner/backend round trip returned structured Steam/CS2 discovery; browser-triggered Windows URI activation still needs the café pilot.
+- [x] Connect the Detect PC page button to the runner request/result channel. A local loopback runner/backend round trip returned structured Steam/CS2 discovery; browser-triggered Windows URI activation still needs the cafe pilot.
 - [ ] Verify the runner's verified release download, first launch, repeat launch, expiry, duplicate claim, cancellation, network failure, and result retry behavior.
 - [ ] Reboot the PC and test the actual Deep Freeze restore cycle. Confirm runner files and URI registration remain available, or document the required re-provisioning step.
 - [ ] Verify no elevation is requested for ordinary detection; document any required machine-wide registration privilege.
 
-**Exit:** the browser reliably receives the result of a single authorized local action before and after the café's reboot/restore cycle.
+**Exit:** the browser reliably receives the result of a single authorized local action before and after the cafe's reboot/restore cycle.
 
 ### Phase 3 — Add the web-action mode while preserving `cafe.bat`
 
@@ -88,7 +88,7 @@ For Play + Exec, resolve the currently published profile revision first, then fe
 - [x] Keep existing confirmation, permission, hardware, path, backup/rollback, and recovery gates. Mocked Play + Exec checks cover the key web-action branches; real-machine parity remains in Phase 6.
 - [x] Wire Apply Profile, Game Graphics, and Play + Settings as individual actions. Detect PC remains diagnostics-only; Capture CS2 and Edit Profile are deferred from the web UI. Profile actions use immutable backend snapshots and bounded result envelopes.
 - [x] Add Do All for the selected profile: wait up to ten minutes for a signed-in FACEIT Anti-Cheat window with `Connected`, then run Apply Profile → Game Graphics → Play + Settings in order; stop on a failed, skipped, or uncertain step and recheck FACEIT before launching CS2. Login remains manual. UI Automation is preferred, with foreground-window OCR fallback; when signed out or when the fallback needs focus, reuse the existing FACEIT launcher once to open/foreground the client. An unrecognized state fails closed.
-- [ ] Pilot Do All on the authenticated workstation and representative café PCs. Confirm real profile and graphics results, exact action order, cancellation, FACEIT logout during the wait, and the second Connected check before CS2 launch. Do not treat mocks as proof of full-chain behavior.
+- [ ] Pilot Do All on the authenticated workstation and representative cafe PCs. Confirm real profile and graphics results, exact action order, cancellation, FACEIT logout during the wait, and the second Connected check before CS2 launch. Do not treat mocks as proof of full-chain behavior.
 - [x] Make web Apply profile apply supported Logitech **live** DPI synchronously: download the pinned helper when needed, verify SHA-256, apply to the selected supported mouse, and wait for read-back. Do not write onboard mouse memory from this web action; unavailable/unsupported hardware must produce a visible failed or skipped step.
 - [ ] Add Capture CS2 or Edit Profile only after documenting their web-specific interaction requirements and safety boundaries.
 
@@ -103,7 +103,7 @@ For Play + Exec, resolve the currently published profile revision first, then fe
 - [ ] Publish immutable, versioned runner/launcher and required helper/module assets with a manifest containing sizes and SHA-256 hashes. The runner validates the manifest and hashes client-side before execution.
 - [ ] Ensure partial publication, retries, abandoned versions, and rollback are safe. Never overwrite a published version with different bytes.
 - [x] Build the website action flow: selected profile, in-page confirmation, protocol URI launch, bounded polling, and text-only structured result rendering. Detect PC is hidden from the player page.
-- [x] Complete initial structured result/error/recovery mapping: known results close normally; unknown local outcomes report `INTERRUPTED` and leave the page locked until the player checks the PC. Refine the page after a real café pilot.
+- [x] Complete initial structured result/error/recovery mapping: known results close normally; unknown local outcomes report `INTERRUPTED` and leave the page locked until the player checks the PC. Refine the page after a real cafe pilot.
 - [x] Avoid browser-held long-lived secrets; use an anonymous same-origin cookie session, CSRF token, exact-origin checks, strict action/profile allowlists, and bounded outstanding requests/events. No player login is in the pilot scope.
 - [ ] Keep the page and APIs on the intended HTTPS origin where possible; do not use a broad CORS policy to bridge the runner.
 
@@ -118,16 +118,16 @@ For Play + Exec, resolve the currently published profile revision first, then fe
 
 **Exit:** every existing route and the new page work through the actual public route; health checks and service restart/recovery remain valid.
 
-### Phase 6 — Café parity and rollout gate
+### Phase 6 — Cafe parity and rollout gate
 
-- [ ] On a real café PC, verify Play + Exec uses the intended Steam account and CFG, including when CS2 is already running.
+- [ ] On a real cafe PC, verify Play + Exec uses the intended Steam account and CFG, including when CS2 is already running.
 - [ ] Verify Apply Graphics changes only supported target settings and preserves unrelated settings.
 - [ ] Verify DPI, NVIDIA, display, and helper actions preserve existing hardware, privilege, and UAC boundaries.
-- [ ] Test rapid repeat clicks in the browser, expired requests, runner termination, stale profile revisions, API outage, mirror fallback, failed downloads, hash mismatch, and interrupted result upload. Backend tests now verify concurrent retries with one client request ID produce one ticket; browser/UI and café runtime behavior remain open.
+- [ ] Test rapid repeat clicks in the browser, expired requests, runner termination, stale profile revisions, API outage, mirror fallback, failed downloads, hash mismatch, and interrupted result upload. Backend tests now verify concurrent retries with one client request ID produce one ticket; browser/UI and cafe runtime behavior remain open.
 - [ ] Test both entry points after clean/reverted provisioning: website download + first-run setup, and double-click `cafe.bat` on a PC never configured for the web app.
 - [ ] Confirm no action appears successful when it was skipped, only partly applied, or still pending.
 
-**Rollout gate:** do not roll out broadly until one café PC passes the protocol, persistence, parity, recovery, and legacy-entry-point checks.
+**Rollout gate:** do not roll out broadly until one cafe PC passes the protocol, persistence, parity, recovery, and legacy-entry-point checks.
 
 ## Operational rules
 
@@ -142,9 +142,9 @@ For Play + Exec, resolve the currently published profile revision first, then fe
 ## Current implementation checkpoint
 
 - Plan created on 2026-11-12.
-- Phase 0 source review and a read-only public route check are complete; deployed commit/Funnel configuration and café Deep Freeze facts remain to be collected.
+- Phase 0 source review and a read-only public route check are complete; deployed commit/Funnel configuration and cafe Deep Freeze facts remain to be collected.
 - Phase 1 request/result protocol and action capability matrix are in [`cafelauncher-web-action-protocol.md`](cafelauncher-web-action-protocol.md). In-page confirmation is selected; player identity beyond the kiosk browser/active Steam session remains a pilot assumption.
-- The current Windows account has a self-installed runner and the web page has activated it; this does not prove café-PC provisioning, persistence, or real action parity. A local .NET Framework runner validates URIs, claims tickets, verifies release artifacts, self-updates, dispatches allowed actions, and uploads bounded results. Detect PC completed an isolated loopback end-to-end run. Play + Exec completed an isolated runner round trip with a harmless fake action result; the real CFG/Steam path has not been executed end to end. Do All's FACEIT detector recognizes the live authenticated client on this workstation; its real settings-and-launch sequence and café-PC variation remain unverified.
+- The current Windows account has a self-installed runner and the web page has activated it; this does not prove cafe-PC provisioning, persistence, or real action parity. A local .NET Framework runner validates URIs, claims tickets, verifies release artifacts, self-updates, dispatches allowed actions, and uploads bounded results. Detect PC completed an isolated loopback end-to-end run. Play + Exec completed an isolated runner round trip with a harmless fake action result; the real CFG/Steam path has not been executed end to end. Do All's FACEIT detector recognizes the live authenticated client on this workstation; its real settings-and-launch sequence and cafe-PC variation remain unverified.
 - No runner release is currently published in the reviewed mirror manifest.
 - The backend repository is at `C:\Users\Admin\Desktop\CafeLauncherBackend` on `main`; web-action source and focused API coverage are locally committed. Nothing has been deployed.
 - `Get-PCDiagnostics -AsObject` exposes a structured, versioned, local-only Steam/CS2 inventory without opening UI, scanning hardware/apps, or including the Steam account ID. The ordinary dashboard call still returns its existing text report. The local runner round trip returned Steam and CS2 discovery results.
@@ -153,9 +153,9 @@ For Play + Exec, resolve the currently published profile revision first, then fe
 - The web app loads the existing profile schema and offers the three individual profile actions plus Do All. Each asks for in-page confirmation, invokes `cafelauncher://`, polls only the current browser session's request, and displays bounded result data as text. Do All waits for the FACEIT AC client to show signed-in/Connected, then runs Apply Profile, Game Graphics, and Play + Settings in order; it stops on uncertain or failed earlier steps and checks FACEIT again before CS2. Login remains manual. Capture CS2 and Edit Profile are deliberately absent. A manual protocol link covers blocked protocol activation; uncertain request state keeps actions disabled until the player confirms they checked the PC. Each action uses the exact immutable primary-backend snapshot and refuses unresolved local edits or an unapproved revision rollback. Apply Graphics reuses the pinned module with dialogs suppressed and structured results. Apply profile reuses the Windows routine and now applies supported Logitech live DPI synchronously with pinned-helper verification and read-back. The first web action after a runner update can discard pending local profile edits only after current backend snapshots for all affected profiles are verified.
 - The browser retries an ambiguous ticket-create response using the same random request ID, relying on the API's idempotency so a lost HTTP response cannot create a second action ticket.
 - The backend standard-library suite now has 30 tests, including action session/ticket/claim/result round trips, new profile-action allowlists and bounded results, CSRF and origin rejection, concurrent ticket idempotency, browser-session result isolation, idempotent claims/results, interrupted-result consistency, and expired-upload/late-result rejection; all 30 passed locally.
-- An isolated local runner/backend Detect PC round trip completed with a `COMPLETED` result and structured Steam/CS2 discovery. A second isolated run exercised C# Play + Exec result validation/upload using a fake immutable release and harmless PowerShell stub. Both used a loopback-only HTTP source override and bypassed OS protocol registration; all temporary databases, fake releases, runner builds, and cache files were removed. Neither is a production HTTPS or café pilot.
+- An isolated local runner/backend Detect PC round trip completed with a `COMPLETED` result and structured Steam/CS2 discovery. A second isolated run exercised C# Play + Exec result validation/upload using a fake immutable release and harmless PowerShell stub. Both used a loopback-only HTTP source override and bypassed OS protocol registration; all temporary databases, fake releases, runner builds, and cache files were removed. Neither is a production HTTPS or cafe pilot.
 - `tools/Test-WebPlayExec.ps1` passed its mocked action-flow checks. It stubs CFG installation and Steam launch, so it verifies branching/result semantics without changing a real CS2 install or launching a game. `tools/Test-WebProfileActions.ps1` checks profile-action result mapping, pending-edit and Steam preflight blocks, backend outage handling, and graphics pending-edit blocking with side effects stubbed.
-- Deep Freeze deployment assumption: provision the portable runner and per-user protocol handler in the frozen base image, or reprovision during the maintenance/login cycle. Validate on a café PC before rollout.
+- Deep Freeze deployment assumption: provision the portable runner and per-user protocol handler in the frozen base image, or reprovision during the maintenance/login cycle. Validate on a cafe PC before rollout.
 - The .NET Framework runner source is version 0.7.7 and compiles locally with the installed Framework C# compiler; its release workflow has not run for these unpushed changes. `cafe.bat` is CRLF and its embedded PowerShell parser passes on Windows PowerShell 5.1. Runner install/compatibility checks, mocked web action tests, Logitech parsing/device tests, graphics tests, JavaScript syntax check, and backend API tests pass locally. The broad launcher test passes under Windows PowerShell 5.1; the default PowerShell 7 host failed its C# test-harness compile because of assembly references.
-- Physical Logitech DPI read-back, café/Deep Freeze persistence, production HTTPS web action/result round trip, and real Steam/CS2 parity remain unverified. This source is locally committed only after review; nothing is pushed or deployed.
-- Remaining rollout work: locally commit the current four-action implementation, then publish a compatible immutable runner release only after the user authorizes pushing; exercise browser confirmation/polling through deployed HTTPS, register and verify the handler on a café PC, test reboot/Deep Freeze restore, and run action parity checks before enabling broad rollout.
+- Physical Logitech DPI read-back, cafe/Deep Freeze persistence, production HTTPS web action/result round trip, and real Steam/CS2 parity remain unverified. This source is locally committed only after review; nothing is pushed or deployed.
+- Remaining rollout work: locally commit the current four-action implementation, then publish a compatible immutable runner release only after the user authorizes pushing; exercise browser confirmation/polling through deployed HTTPS, register and verify the handler on a cafe PC, test reboot/Deep Freeze restore, and run action parity checks before enabling broad rollout.

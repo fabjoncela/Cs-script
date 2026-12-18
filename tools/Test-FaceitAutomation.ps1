@@ -99,7 +99,7 @@ try{
     if($script:FaceitDeviceSettings.Environment -cne 'HomePC' -or -not [bool]$script:FaceitDeviceSettings.HomeFeatures.FaceitAutomation.WebsiteAutoLogin){throw 'Validated Home PC settings did not round-trip.'}
     [IO.File]::WriteAllText($script:FaceitDeviceSettingsPath,'{"Environment":"Unknown","HomeFeatures":{"FaceitAutomation":{"Enabled":true,"WebsiteAutoLogin":true,"AntiCheatAutoLogin":true}}}')
     Load-FaceitDeviceSettings
-    if($script:FaceitDeviceSettings.Environment -cne 'InternetCafe' -or [bool]$script:FaceitDeviceSettings.HomeFeatures.FaceitAutomation.Enabled){throw 'Invalid device settings did not fail closed to Internet Café mode.'}
+    if($script:FaceitDeviceSettings.Environment -cne 'InternetCafe' -or [bool]$script:FaceitDeviceSettings.HomeFeatures.FaceitAutomation.Enabled){throw 'Invalid device settings did not fail closed to Internet Cafe mode.'}
 
     if($DownloadPortableAutoHotkey){
         $originalLocalAppData=$env:LOCALAPPDATA
