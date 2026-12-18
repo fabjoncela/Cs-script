@@ -3666,10 +3666,23 @@ function Assert-ConfigUrl {
     }
 }
 
+function Get-CafeCfgFileSha256 {
+    param([Parameter(Mandatory=$true)][string]$Path)
+    # Hidden Windows PowerShell workers do not always have Get-FileHash
+    # available. Use the same SHA-256 directly without module auto-loading.
+    $file=$ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($Path)
+    $stream=[IO.File]::OpenRead($file)
+    try{
+        $sha=[Security.Cryptography.SHA256]::Create()
+        try{return ([BitConverter]::ToString($sha.ComputeHash($stream))).Replace('-','')}
+        finally{$sha.Dispose()}
+    }finally{$stream.Dispose()}
+}
+
 function Confirm-LocalProfileCfgFallback {
     param([Parameter(Mandatory=$true)][string]$CfgName,[Parameter(Mandatory=$true)][string]$Path,
         [string]$Reason='Backend and GitHub mirror are unavailable.',[int]$Revision=0)
-    $hash=(Get-FileHash -LiteralPath $Path -Algorithm SHA256 -ErrorAction Stop).Hash.ToLowerInvariant()
+    $hash=(Get-CafeCfgFileSha256 -Path $Path).ToLowerInvariant()
     $revisionText=if($Revision -gt 0){[string]$Revision}else{'unknown'}
     $message=($Reason+"`r`n`r`nUse this local CFG for this action? It may be older than the cloud copy.`r`n`r`n"+
         'File: '+$Path+"`r`nLast verified revision: "+$revisionText+"`r`nSHA-256: "+$hash+"`r`n`r`n"+
@@ -3858,9 +3871,9 @@ function Install-ProfileCfg {
         Write-Log "$CfgName sensitivity verified: $cfgSensitivity."
 
         $dest = Join-Path $cfgDirectory $CfgName
-        $expected = (Get-FileHash -LiteralPath $sourcePath -Algorithm SHA256 -ErrorAction Stop).Hash
+        $expected = (Get-CafeCfgFileSha256 -Path $sourcePath)
         $previousHash = if (Test-Path -LiteralPath $dest -PathType Leaf) {
-            (Get-FileHash -LiteralPath $dest -Algorithm SHA256 -ErrorAction Stop).Hash
+            (Get-CafeCfgFileSha256 -Path $dest)
         } else { $null }
         if ($previousHash -eq $expected) {
             Write-Log "$CfgName already matches the latest source (no replacement/backup needed)."
@@ -3875,7 +3888,7 @@ function Install-ProfileCfg {
             }
             Copy-Item -LiteralPath $staged -Destination $dest -Force -ErrorAction Stop
         }
-        $actual = (Get-FileHash -LiteralPath $dest -Algorithm SHA256 -ErrorAction Stop).Hash
+        $actual = (Get-CafeCfgFileSha256 -Path $dest)
         if ($expected -ne $actual) { throw 'SHA-256 verification failed: installed file does not match the source.' }
 
         if ($cloudDownloaded -and $downloaded -and (Test-Path -LiteralPath $downloaded -PathType Leaf)) {
@@ -3934,13 +3947,40 @@ function Install-ProfileCfg {
 # ============================================================== 
 # Automatic PC inventory; safe to run without administrator rights.
 # ============================================================== 
-function Get-SteamExecutable {
+# BEGIN SHARED STEAM PRIMARY LOOKUP (keep identical in cafe.bat and HomeRemote.ps1)
+function Test-CafeSteamFastPath([string]$Path) {
+    # Only probe normal fixed-drive Steam executables in the long-running
+    # runspace. Leave unusual installs to the existing timeout-bounded worker.
+    if($Path -notmatch '^[A-Za-z]:[\\/].+[\\/]steam\.exe\z'){return $false}
+    try{
+        $full=[IO.Path]::GetFullPath($Path)
+        if(([IO.DriveInfo]::new([IO.Path]::GetPathRoot($full))).DriveType -ne [IO.DriveType]::Fixed){return $false}
+        # Check ancestors from the root before touching the target; a junction
+        # can lead to a slow or unavailable volume despite a fixed drive letter.
+        $root=[IO.Path]::GetPathRoot($full)
+        $parent=$root
+        $parts=@($full.Substring($root.Length).Split([char]92))
+        for($i=0;$i -lt $parts.Count-1;$i++){
+            $parent=[IO.Path]::Combine($parent,$parts[$i])
+            $item=Get-Item -LiteralPath $parent -Force -ErrorAction Stop
+            if(-not $item.PSIsContainer -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)){return $false}
+        }
+        $file=Get-Item -LiteralPath $full -Force -ErrorAction Stop
+        if($file.PSIsContainer -or ($file.Attributes -band [IO.FileAttributes]::ReparsePoint)){return $false}
+        return $true
+    }catch{return $false}
+}
+
+function Get-CafeSteamPrimaryCandidates {
+    param([switch]$LocalOnly)
     $candidates=New-Object 'System.Collections.Generic.List[string]'
     # Prefer the client whose ActiveProcess registry value supplied the user ID.
     # This avoids pairing an active account with another stale Steam install.
     try{
         foreach($process in @(Get-Process -Name 'steam' -ErrorAction Stop)){
-            if($process.Path -and (Test-Path -LiteralPath $process.Path -PathType Leaf)){$candidates.Add($process.Path)}
+            if($LocalOnly){
+                if(Test-CafeSteamFastPath $process.Path){return $process.Path}
+            }elseif($process.Path -and (Test-Path -LiteralPath $process.Path -PathType Leaf)){$candidates.Add($process.Path)}
         }
     }catch{}
     foreach($key in @('HKCU:\Software\Valve\Steam','HKLM:\SOFTWARE\WOW6432Node\Valve\Steam','HKLM:\SOFTWARE\Valve\Steam')){
@@ -3949,8 +3989,12 @@ function Get-SteamExecutable {
             foreach($name in @('SteamExe','SteamPath','InstallPath')){
                 $value=[string]$props.$name
                 if([string]::IsNullOrWhiteSpace($value)){continue}
-                if($name -eq 'SteamExe'){$candidate=$value}else{$candidate=Join-Path $value 'steam.exe'}
-                if(Test-Path -LiteralPath $candidate -PathType Leaf){$candidates.Add($candidate)}
+                if($name -eq 'SteamExe'){$candidate=$value}
+                elseif($LocalOnly){$candidate=[IO.Path]::Combine($value,'steam.exe')}
+                else{$candidate=Join-Path $value 'steam.exe'}
+                if($LocalOnly){
+                    if(Test-CafeSteamFastPath $candidate){return $candidate}
+                }elseif(Test-Path -LiteralPath $candidate -PathType Leaf){$candidates.Add($candidate)}
             }
         }catch{}
     }
@@ -3958,7 +4002,19 @@ function Get-SteamExecutable {
         "${env:ProgramFiles(x86)}\Steam\steam.exe",
         "$env:ProgramFiles\Steam\steam.exe",
         "$env:LOCALAPPDATA\Steam\steam.exe"
-    )){if($candidate){$candidates.Add($candidate)}}
+    )){
+        if($LocalOnly){
+            if(Test-CafeSteamFastPath $candidate){return $candidate}
+        }elseif($candidate){$candidates.Add($candidate)}
+    }
+    return $candidates.ToArray()
+}
+
+# END SHARED STEAM PRIMARY LOOKUP
+
+function Get-SteamExecutable {
+    $candidates=New-Object 'System.Collections.Generic.List[string]'
+    foreach($candidate in @(Get-CafeSteamPrimaryCandidates)){$candidates.Add($candidate)}
     foreach ($root in @(Get-SteamLibraryRoots)) { $candidates.Add((Join-Path $root 'steam.exe')) }
     return Find-App -Paths $candidates.ToArray()
 }
@@ -12466,18 +12522,18 @@ function Install-CS2ProfileBaselineCfg {
         $staged=Join-Path $cfgDirectory ($cfgName+'.cafe-'+[Guid]::NewGuid().ToString('N')+'.tmp')
         $encoding=New-Object System.Text.UTF8Encoding($false)
         [IO.File]::WriteAllBytes($staged,$encoding.GetBytes((Get-CS2ProfileBaselineCfgText)))
-        $expected=(Get-FileHash -LiteralPath $staged -Algorithm SHA256 -ErrorAction Stop).Hash
-        $previousHash=if(Test-Path -LiteralPath $destination -PathType Leaf){(Get-FileHash -LiteralPath $destination -Algorithm SHA256 -ErrorAction Stop).Hash}else{$null}
+        $expected=(Get-CafeCfgFileSha256 -Path $staged)
+        $previousHash=if(Test-Path -LiteralPath $destination -PathType Leaf){(Get-CafeCfgFileSha256 -Path $destination)}else{$null}
         if($previousHash -eq $expected){Write-Log "$cfgName already matches the captured reset baseline.";return $true}
         if($previousHash){
             $stamp=Get-Date -Format 'yyyyMMdd-HHmmss-fff'
             $backup=Join-Path $cfgDirectory ($cfgName+'.backup-'+$stamp)
             Copy-Item -LiteralPath $destination -Destination $backup -ErrorAction Stop
-            if((Get-FileHash -LiteralPath $backup -Algorithm SHA256 -ErrorAction Stop).Hash -ne $previousHash){throw 'Baseline CFG backup verification failed.'}
+            if((Get-CafeCfgFileSha256 -Path $backup) -ne $previousHash){throw 'Baseline CFG backup verification failed.'}
             Write-Log "Backed up previous $cfgName to $backup"
         }
         Copy-Item -LiteralPath $staged -Destination $destination -Force -ErrorAction Stop
-        if((Get-FileHash -LiteralPath $destination -Algorithm SHA256 -ErrorAction Stop).Hash -ne $expected){throw 'Baseline CFG SHA-256 verification failed.'}
+        if((Get-CafeCfgFileSha256 -Path $destination) -ne $expected){throw 'Baseline CFG SHA-256 verification failed.'}
         Write-Log "CS2 profile baseline installed and verified: $destination"
         return $true
     }catch{Write-Log ('CS2 profile baseline install failed: '+$_.Exception.Message) 'ERROR';return $false}
@@ -13733,7 +13789,7 @@ if($script:GitHubRateLimitSnapshot){
 
 # Internet Cafe startup never loads, inspects, or downloads the Home Remote package.
 function Get-CafeHomeRemotePackageHash {
-    return 'f7efe5e6a84965da70cb9653da9c5b95396cdd5c1bfef1ccaf145eb54132f961'
+    return 'e47b96746dd211431a105d873fcfe770720e9f6dc0478cc0bb088d15a5820216'
 }
 
 function Open-CafeHomeRemoteSettings {

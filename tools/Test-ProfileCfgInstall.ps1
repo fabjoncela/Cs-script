@@ -9,7 +9,7 @@ $source=[string]::Join([Environment]::NewLine,[string[]]$lines[($marker+1)..($li
 $tokens=$null;$errors=$null
 $ast=[Management.Automation.Language.Parser]::ParseInput($source,[ref]$tokens,[ref]$errors)
 if(@($errors).Count){throw ('Launcher syntax failed: '+$errors[0].Message)}
-foreach($name in @('ConvertTo-CafeCS2Sensitivity','Get-CafeCS2CfgSensitivity','Install-ProfileCfg')){
+foreach($name in @('Get-CafeCfgFileSha256','ConvertTo-CafeCS2Sensitivity','Get-CafeCS2CfgSensitivity','Install-ProfileCfg')){
     $functions=@($ast.FindAll({param($node)$node -is [Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -eq $name},$true))
     if($functions.Count -ne 1){throw ('Missing or duplicate production function: '+$name)}
     Invoke-Expression $functions[0].Extent.Text
@@ -34,10 +34,11 @@ try{
     }
     function Find-CS2ConfigFolder {param([switch]$NoPrompt);return $script:TestCfgDirectory}
 
+    function Get-FileHash {throw 'Get-FileHash deliberately unavailable in the worker fixture.'}
     $installed=Install-ProfileCfg -Silent -CfgName 'arli.cfg' -CfgDirectory $cfgDirectory
     if($installed -ne $true){throw 'Production CFG installer did not report success.'}
-    $expectedHash=(Get-FileHash -LiteralPath (Join-Path $env:LOCALAPPDATA 'CafeLauncher\cfg-cache\arli.cfg') -Algorithm SHA256).Hash
-    $actualHash=(Get-FileHash -LiteralPath $destination -Algorithm SHA256).Hash
+    $expectedHash=(Microsoft.PowerShell.Utility\Get-FileHash -LiteralPath (Join-Path $env:LOCALAPPDATA 'CafeLauncher\cfg-cache\arli.cfg') -Algorithm SHA256).Hash
+    $actualHash=(Microsoft.PowerShell.Utility\Get-FileHash -LiteralPath $destination -Algorithm SHA256).Hash
     if($actualHash -cne $expectedHash){throw 'Installed CFG hash differs from the selected profile source.'}
     $backups=@(Get-ChildItem -LiteralPath $cfgDirectory -Filter 'arli.cfg.backup-*' -File)
     if($backups.Count -ne 1 -or [IO.File]::ReadAllText($backups[0].FullName) -cne $previousContent){

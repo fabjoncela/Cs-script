@@ -11,7 +11,7 @@ $source=[string]::Join([Environment]::NewLine,[string[]]$lines[($marker+1)..($li
 $tokens=$null; $errors=$null
 $ast=[System.Management.Automation.Language.Parser]::ParseInput($source,[ref]$tokens,[ref]$errors)
 if(@($errors).Count -gt 0){throw "Launcher has syntax errors: $($errors[0].Message)"}
-$names=@('Get-CS2ProfileBaselineCfgText','Install-CS2ProfileBaselineCfg','Get-CS2SteamLaunchArguments','Install-CafePlayExecCfg','Start-CafePlayExecInSteam','Start-CS2WithProfileCfg')
+$names=@('Get-CafeCfgFileSha256','Get-CS2ProfileBaselineCfgText','Install-CS2ProfileBaselineCfg','Get-CS2SteamLaunchArguments','Install-CafePlayExecCfg','Start-CafePlayExecInSteam','Start-CS2WithProfileCfg')
 foreach($name in $names){
     $found=@($ast.FindAll({param($node) $node -is [System.Management.Automation.Language.FunctionDefinitionAst]},$true) |
              Where-Object { $_.Name -eq $name })
@@ -69,7 +69,8 @@ function Find-CS2ConfigFolder {[CmdletBinding()] param([switch]$NoPrompt);return
 $script:BaselineFixture=Join-Path $env:TEMP ('CafeLauncher-BaselineTest-'+[Guid]::NewGuid().ToString('N'))
 New-Item -ItemType Directory -Path $script:BaselineFixture -ErrorAction Stop | Out-Null
 try{
-    if(-not (Install-CS2ProfileBaselineCfg)){throw 'Baseline CFG installation failed in the isolated fixture.'}
+    function Get-FileHash {throw 'Get-FileHash deliberately unavailable in the worker fixture.'}
+if(-not (Install-CS2ProfileBaselineCfg)){throw 'Baseline CFG installation failed in the isolated fixture.'}
     $baselinePath=Join-Path $script:BaselineFixture 'cafelauncher_profile_baseline.cfg'
     if(-not (Test-Path -LiteralPath $baselinePath -PathType Leaf)){throw 'Baseline CFG was not written to the selected CS2 folder.'}
     if((Get-Content -LiteralPath $baselinePath -Raw) -cne $baseline){throw 'Installed baseline CFG content differs from the captured reset snapshot.'}
