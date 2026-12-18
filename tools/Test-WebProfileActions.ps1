@@ -87,6 +87,7 @@ function Invoke-CafeGraphicsPresetCore {
 }
 function Set-CafeWebActionSnapshot { param([string]$ProfileName,$Snapshot,[switch]$NoSave);$script:SnapshotImportCalls++ }
 function Get-PCDiagnostics {
+    param([switch]$AsObject)
     [pscustomobject]@{
         Steam=[pscustomobject]@{ActiveSessionPresent=$script:SteamAvailable;Executable=$script:SteamPath}
         CS2=[pscustomobject]@{Status=$(if($script:Cs2Available){'DETECTED'}else{'NOT_UNIQUELY_DETECTED'});ConfigPath=$(if($script:Cs2Available){$script:CfgPath}else{$null})}
@@ -287,7 +288,7 @@ if($result.state -cne 'SKIPPED' -or $script:DoAllOrder.Count -ne 0 -or
 Reset-DoAllTest
 $script:DoAllStates['Game Graphics']='FAILED'
 $result=Invoke-CafeWebDoAll -ProfileName FabMode
-if($result.state -cne 'PARTIAL' -or (($script:DoAllOrder -join '|') -cne 'Apply Profile|Game Graphics') -or
+if($result.state -cne 'PARTIAL' -or (($script:DoAllOrder -join '|') -cne 'logFc|Apply Profile|Game Graphics') -or
    $result.result.steps[-1].name -cne 'Game Graphics'){
     throw 'Do All did not stop before Play + Settings after Game Graphics failed.'
 }
@@ -296,7 +297,7 @@ Reset-DoAllTest
 $script:DoAllStates['Apply Profile']='PARTIAL'
 $result=Invoke-CafeWebDoAll -ProfileName FabMode
 if($result.state -cne 'PARTIAL' -or
-   (($script:DoAllOrder -join '|') -cne 'Apply Profile|Game Graphics|Play + Settings') -or
+   (($script:DoAllOrder -join '|') -cne 'logFc|Apply Profile|Game Graphics|Play + Settings') -or
    $result.result.steps[-3].detail -notmatch 'NVIDIA PhysX' -or
    $result.result.summary -match 'before playing'){
     throw 'Do All must finish later actions after a known partial result, identify the partial substep, and avoid saying to review before play after Play + Settings has run.'
@@ -398,4 +399,7 @@ foreach($fixture in @(
     }
 }
 'Web profile action checks passed: Do All, profile actions, and shared logFc account verification, ordered sign-in, and mismatch/timeout stops.'
-Remove-Item -LiteralPath $script:TargetRoot -Recurse -Force
+$resolvedTarget=(Resolve-Path -LiteralPath $script:TargetRoot).Path
+$testTemp=(Resolve-Path -LiteralPath $env:TEMP).Path.TrimEnd('\')+'\'
+if(-not $resolvedTarget.StartsWith($testTemp,[StringComparison]::OrdinalIgnoreCase) -or $resolvedTarget -ieq $testTemp.TrimEnd('\')){throw 'Refusing non-fixture cleanup.'}
+Remove-Item -LiteralPath $resolvedTarget -Recurse -Force
