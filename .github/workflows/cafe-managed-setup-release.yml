@@ -1,5 +1,12 @@
 name: Cafe managed setup release candidate
-on: workflow_dispatch
+on:
+  workflow_dispatch:
+    inputs:
+      include_foreground_update:
+        description: Build the opt-in managed Cafe launch-time updater
+        required: false
+        type: boolean
+        default: false
 permissions:
   contents: read
 jobs:
@@ -20,10 +27,13 @@ jobs:
         shell: powershell
         env:
           PUBLISHER_PIN: ${{ vars.CAFE_CORE_PUBLISHER_SHA256 }}
+          INCLUDE_CAFE_FOREGROUND_UPDATE: ${{ inputs.include_foreground_update }}
         run: |
           $ErrorActionPreference='Stop'
           if($env:GITHUB_REF -cnotmatch '^refs/tags/cafe-managed-setup-v(\d{4}\.\d{2}\.\d{2}\.[1-9]\d{0,8})$'){throw 'Expected an exact Cafe setup version tag.'}
           $version=$Matches[1]
+          $includeForeground=$env:INCLUDE_CAFE_FOREGROUND_UPDATE -ceq 'true'
+          if($includeForeground -and [version]$version -lt [version]'2026.12.19.15'){throw 'Foreground setup requires a new release, not a previously published pilot.'}
           if($env:PUBLISHER_PIN -cnotmatch '^[a-f0-9]{64}$'){throw 'The release environment needs the separately approved runtime publisher pin.'}
           $stage=Join-Path $env:RUNNER_TEMP 'CafeSetupReleaseInputs'
           $runtime=Join-Path $stage 'runtime'
@@ -46,7 +56,11 @@ jobs:
           }
           & ./launcher/managed/Test-CafeManagedInstallerAttestation.ps1
           & ./launcher/managed/Test-CafeManagedFirstInstall.ps1
-          & ./launcher/managed/New-CafeManagedInstaller.ps1 -RuntimeDirectory $runtime -SharedEntryDirectory $resolver -PublisherPublicKeyPath (Join-Path $stage 'publisher-key.xml') -IndependentPublisherPin $env:PUBLISHER_PIN -ExpectedVersion $version -OutputDirectory (Join-Path $env:RUNNER_TEMP 'CafeSetupCandidate')
+          if($includeForeground){
+            & "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe" -NoLogo -NoProfile -File ./launcher/managed/Test-CafeManagedForegroundInstaller.ps1
+            if($LASTEXITCODE -ne 0){throw 'Foreground installer validation failed.'}
+          }
+          & ./launcher/managed/New-CafeManagedInstaller.ps1 -RuntimeDirectory $runtime -SharedEntryDirectory $resolver -PublisherPublicKeyPath (Join-Path $stage 'publisher-key.xml') -IndependentPublisherPin $env:PUBLISHER_PIN -ExpectedVersion $version -OutputDirectory (Join-Path $env:RUNNER_TEMP 'CafeSetupCandidate') -IncludeForegroundUpdate:$includeForeground
       - name: Attest the exact Windows installer
         id: proof
         uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
