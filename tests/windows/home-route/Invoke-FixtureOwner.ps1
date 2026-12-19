@@ -133,7 +133,19 @@ try{
             try{return ([Security.Principal.NTAccount]::new($value).Translate([Security.Principal.SecurityIdentifier]).Value -ceq $FixtureSid)}
             catch{return $false}
         }
+        $definition=$registered.Definition
+        $declared=[xml]$definition.XmlText
+        $registeredRoot=$doc.DocumentElement
+        $definitionRoot=$declared.DocumentElement
         $report.SignInShape=[ordered]@{
+            DefinitionSameCanonical=($registeredRoot.OuterXml -ceq $definitionRoot.OuterXml)
+            DefinitionRunLevelType=$definition.Principal.RunLevel.GetType().Name
+            DefinitionVersionEqual=($registeredRoot.GetAttribute('version') -ceq $definitionRoot.GetAttribute('version'))
+            DefinitionPrincipalEqual=($registeredRoot.Principals.OuterXml -ceq $definitionRoot.Principals.OuterXml)
+            DefinitionTriggersEqual=($registeredRoot.Triggers.OuterXml -ceq $definitionRoot.Triggers.OuterXml)
+            DefinitionSettingsEqual=($registeredRoot.Settings.OuterXml -ceq $definitionRoot.Settings.OuterXml)
+            DefinitionActionsEqual=($registeredRoot.Actions.OuterXml -ceq $definitionRoot.Actions.OuterXml)
+            DefinitionRegistrationEqual=($registeredRoot.RegistrationInfo.OuterXml -ceq $definitionRoot.RegistrationInfo.OuterXml)
             PrincipalOwner=(& $sameOwner $pUser);TriggerOwner=(& $sameOwner $tUser)
             InteractiveToken=($logon.Count -eq 1 -and $logon[0].InnerText -ceq 'InteractiveToken')
             LeastPrivilege=($level.Count -eq 1 -and $level[0].InnerText -ceq 'LeastPrivilege')
@@ -157,6 +169,11 @@ try{
             'Unknown Home sign-in task shape.','Unrecognized or differently owned Home sign-in route.',
             'Unexpected task value.','The action is not the exact approved legacy or managed entry.',
             'Unknown task security.','Synthetic task is not exact and disabled.',
+            'Could not bind native least privilege to the exact registered definition.',
+            'The registered task changed during native privilege verification.',
+            'The registered task privilege evidence changed during verification.',
+            'The sign-in task does not have verified least privilege.',
+            'Native privilege evidence does not match this exact task.',
             'The non-elevated account could not obtain its exact owned disabled task snapshot.')
         $report.SignInSetupReason=if($_.Exception.Message -cin $known){$_.Exception.Message}else{$_.Exception.GetType().Name}
         $signBefore=$null
