@@ -4588,11 +4588,11 @@ function Get-CafeManagedSetupOffer([string]$Version,[string]$BatText) {
             if($process.SessionId -eq 0 -or $identity.IsSystem -or
                ([Security.Principal.WindowsPrincipal]::new($identity)).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)){return}
         }finally{$process.Dispose();$identity.Dispose()}
-        $home=Join-Path $local 'CafeLauncher'
-        if((Test-Path -LiteralPath (Join-Path $home 'Managed')) -or
-           (Test-Path -LiteralPath (Join-Path $home 'HomeRemote\Device.json')) -or
+        $cafeProfileRoot=Join-Path $local 'CafeLauncher'
+        if((Test-Path -LiteralPath (Join-Path $cafeProfileRoot 'Managed')) -or
+           (Test-Path -LiteralPath (Join-Path $cafeProfileRoot 'HomeRemote\Device.json')) -or
            (Get-Process -Name cs2 -ErrorAction SilentlyContinue)){return}
-        $settings=Join-Path $home 'DeviceSettings.json'
+        $settings=Join-Path $cafeProfileRoot 'DeviceSettings.json'
         if(Test-Path -LiteralPath $settings){
             $safeSettings=Assert-CafeSetupAssetPath $settings $false
             $f=[IO.FileInfo]::new($safeSettings)
@@ -4600,7 +4600,7 @@ function Get-CafeManagedSetupOffer([string]$Version,[string]$BatText) {
             $m=[IO.File]::ReadAllText($safeSettings)|ConvertFrom-Json -ErrorAction Stop
             if($m.Environment -cne 'InternetCafe'){return}
         }
-        return @{Version=$Version;Home=$home;Pins=$pin}
+        return @{Version=$Version;Home=$cafeProfileRoot;Pins=$pin}
     }catch{}
 }
 function Assert-CafeSetupAssetPath([string]$Path,[bool]$Directory,[switch]$Missing) {
