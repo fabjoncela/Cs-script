@@ -72,7 +72,7 @@ try{
 
     $report.Stage='TaskPreflight'
     # No change to production code: this test's isolated module instance
-    # can only use its never-enabled exact generated fixture task name.
+    # can only use its exact generated fixture task name.
     & $sign {param($n) $script:TaskName=$n; $script:Path='\'+$n} $taskName
     $legacyArgs='-NoProfile -WindowStyle Hidden -EncodedCommand '+[Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes('exit 89'))
     $sha=[Security.Cryptography.SHA256]::Create()
@@ -89,14 +89,15 @@ try{
         $service.Connect()
         $folder=$service.GetFolder('\')
         $def=$service.NewTask(0)
-        $def.RegistrationInfo.Description='Disposable owned fixture. This disabled task is never run.'
+        $def.RegistrationInfo.Description='Disposable owned fixture. Inert interactive logon action.'
         $idName=$env:COMPUTERNAME+'\'+$FixtureUser
         $def.Principal.UserId=$idName
         $def.Principal.LogonType=3
         $def.Principal.RunLevel=0
         $def.Principal.Id='FixtureOwner'
         $def.Actions.Context='FixtureOwner'
-        $def.Settings.Enabled=$false
+        $def.Settings.Enabled=$true
+        $def.Settings.AllowDemandStart=$false
         $def.Settings.Hidden=$true
         $def.Settings.ExecutionTimeLimit='PT5M'
         $def.Settings.DisallowStartIfOnBatteries=$false
@@ -109,7 +110,7 @@ try{
         $action.Arguments=$legacyArgs
         $registered=$folder.RegisterTaskDefinition($taskName,$def,2,$idName,$null,3,$null)
         $report.SignInTaskCreated=$true
-        Assert ($registered.Path -ceq ('\'+$taskName) -and -not $registered.Enabled -and [int]$registered.State -eq 1) 'Synthetic task is not exact and disabled.'
+        Assert ($registered.Path -ceq ('\'+$taskName) -and $registered.Enabled -and [int]$registered.State -eq 3) 'Synthetic task is not exact and ready.'
         $oldNativeXml=[string]$registered.Xml
         $oldNativeSecurity=[string]$registered.GetSecurityDescriptor(7)
         $doc=[xml]$oldNativeXml
@@ -133,7 +134,34 @@ try{
             try{return ([Security.Principal.NTAccount]::new($value).Translate([Security.Principal.SecurityIdentifier]).Value -ceq $FixtureSid)}
             catch{return $false}
         }
+        $definition=$registered.Definition
+        $declared=[xml]$definition.XmlText
+        $registeredRoot=$doc.DocumentElement
+        $definitionRoot=$declared.DocumentElement
+        function Safe-FieldNames([Xml.XmlElement]$a,[Xml.XmlElement]$b){
+            $first=@{}
+            $second=@{}
+            foreach($n in $a.SelectNodes('*')){$first[$n.LocalName]=$n}
+            foreach($n in $b.SelectNodes('*')){$second[$n.LocalName]=$n}
+            return [ordered]@{
+                OmittedByRegistration=@($second.Keys | Where-Object {$_ -cnotin $first.Keys} | Sort-Object)
+                NotInDefinition=@($first.Keys | Where-Object {$_ -cnotin $second.Keys} | Sort-Object)
+                DifferentCommonValues=@($first.Keys | Where-Object {$_ -cin $second.Keys -and $first[$_].InnerText -cne $second[$_].InnerText} | Sort-Object)
+                DifferentElementAttributes=($a.Attributes.Count -ne $b.Attributes.Count)
+            }
+        }
         $report.SignInShape=[ordered]@{
+            DefinitionSameCanonical=($registeredRoot.OuterXml -ceq $definitionRoot.OuterXml)
+            DefinitionRunLevelType=$definition.Principal.RunLevel.GetType().Name
+            DefinitionVersionEqual=($registeredRoot.GetAttribute('version') -ceq $definitionRoot.GetAttribute('version'))
+            DefinitionPrincipalEqual=($registeredRoot.Principals.OuterXml -ceq $definitionRoot.Principals.OuterXml)
+            DefinitionTriggersEqual=($registeredRoot.Triggers.OuterXml -ceq $definitionRoot.Triggers.OuterXml)
+            DefinitionSettingsEqual=($registeredRoot.Settings.OuterXml -ceq $definitionRoot.Settings.OuterXml)
+            DefinitionActionsEqual=($registeredRoot.Actions.OuterXml -ceq $definitionRoot.Actions.OuterXml)
+            DefinitionRegistrationEqual=($registeredRoot.RegistrationInfo.OuterXml -ceq $definitionRoot.RegistrationInfo.OuterXml)
+            PrincipalFields=Safe-FieldNames $registeredRoot.Principals.Principal $definitionRoot.Principals.Principal
+            TriggerFields=Safe-FieldNames $registeredRoot.Triggers.LogonTrigger $definitionRoot.Triggers.LogonTrigger
+            SettingsFields=Safe-FieldNames $registeredRoot.Settings $definitionRoot.Settings
             PrincipalOwner=(& $sameOwner $pUser);TriggerOwner=(& $sameOwner $tUser)
             InteractiveToken=($logon.Count -eq 1 -and $logon[0].InnerText -ceq 'InteractiveToken')
             LeastPrivilege=($level.Count -eq 1 -and $level[0].InnerText -ceq 'LeastPrivilege')
@@ -147,7 +175,7 @@ try{
             TriggerHasForbiddenTiming=($t.SelectNodes('t:Repetition | t:StartBoundary | t:EndBoundary | t:Delay',$ns).Count -gt 0)
         }
         $signBefore=& $signin.ReadRoute 'SignIn'
-        Assert ([bool]$signBefore) 'The non-elevated account could not obtain its exact owned disabled task snapshot.'
+        Assert ([bool]$signBefore) 'The non-elevated account could not obtain its exact owned ready task snapshot.'
         $signAfter=& $signin.PlanRoute 'SignIn' $signBefore
         Assert ($signAfter -cne $signBefore) 'Could not plan the exact inert sign-in action.'
         $report.SignInTaskEligible=$true
@@ -156,8 +184,13 @@ try{
         $known=@('The sign-in task is not owned by the paired Windows account.',
             'Unknown Home sign-in task shape.','Unrecognized or differently owned Home sign-in route.',
             'Unexpected task value.','The action is not the exact approved legacy or managed entry.',
-            'Unknown task security.','Synthetic task is not exact and disabled.',
-            'The non-elevated account could not obtain its exact owned disabled task snapshot.')
+            'Unknown task security.','Synthetic task is not exact and ready.',
+            'Could not bind native least privilege to the exact registered definition.',
+            'The registered task changed during native privilege verification.',
+            'The registered task privilege evidence changed during verification.',
+            'The sign-in task does not have verified least privilege.',
+            'Native privilege evidence does not match this exact task.',
+            'The non-elevated account could not obtain its exact owned ready task snapshot.')
         $report.SignInSetupReason=if($_.Exception.Message -cin $known){$_.Exception.Message}else{$_.Exception.GetType().Name}
         $signBefore=$null
         $signAfter=$null
@@ -184,17 +217,15 @@ try{
             New-CafeManagedBootstrapBundle -SourceDirectory $s -OutputDirectory $p -SigningKeyPath $key -PublicKeyPath $pub
         } $source $bootstrap $signingScratch $public
     }finally{[IO.File]::Delete($signingScratch)}
-    $prefix=Join-Path $release 'cafe-home-runtime'
-    $staged=Stage-CafeManagedRelease -Root $managed -ManifestPath ($prefix+'.manifest.json') -SignaturePath ($prefix+'.manifest.sig') -PackagePath ($prefix+'.zip')
-    Assert ($staged.Status -ceq 'Staged') 'Ephemeral managed fixture release could not stage.'
-    $pending=Switch-CafeManagedRelease -Root $managed -Version $staged.Version -IdleCheck {$true}
-    Assert ($pending.Status -ceq 'Activated') 'Ephemeral managed fixture release could not select.'
+    Assert $report.SignInTaskEligible 'A native sign-in task is required for this recovery test.'
+    $legacy=Join-Path $source 'cafe.bat'
+    $agentPath=Join-Path $source 'home-remote\HomeRemote.ps1'
+    $manifest=Get-Content -LiteralPath (Join-Path $release 'cafe-home-runtime.manifest.json') -Raw | ConvertFrom-Json
     $publisher=Pin $public
-    $proof=& $boot {param($r,$b,$p) Install-CafeBootstrapAtRoot $r $b $p} $managed $bootstrap $publisher
-    Assert ($proof.Status -ceq 'Provisioned') 'Ephemeral profile bootstrap proof did not install.'
-    $intentData=[ordered]@{schema=1;scope='CafeHomePostCommitRoutes';ownerSid=$FixtureSid;version=$staged.Version
+    $tx=Import-Module (Join-Path $modules 'CafeManagedHomeSetupTransaction.psm1') -DisableNameChecking -PassThru
+    $intentData=[ordered]@{schema=1;scope='CafeHomePostCommitRoutes';ownerSid=$FixtureSid;version=$manifest.version
         publisherSha256=$publisher;controllerSha256=$controller;bootstrapManifestSha256=(Pin (Join-Path $bootstrap 'cafe-bootstrap.manifest.json'))
-        launcherSha256=(Pin $pending.LauncherPath);agentSha256=(Pin $pending.AgentPath)
+        launcherSha256=(Pin $legacy);agentSha256=(Pin $agentPath)
         routes=@([ordered]@{Name='Desktop';Before=$null;After=$deskAfter},[ordered]@{Name='SignIn';Before=$signBefore;After=$signAfter})}
     $intentBytes=$utf8.GetBytes(($intentData|ConvertTo-Json -Depth 4 -Compress))
     $signature=$rsa.SignData($intentBytes,[Security.Cryptography.CryptoConfig]::MapNameToOID('SHA256'))
@@ -210,10 +241,15 @@ try{
             return $null
         }.GetNewClosure()
         CompareAndSetRoute={param($name,$before,$after)
+            if(-not [IO.File]::Exists((Join-Path $managed 'migration.json'))){throw 'Native write before commit.'}
             ++$state.Writes
-            if($name -ceq 'Desktop'){return (& $desk.CompareAndSetRoute $name $before $after)}
+            if($name -ceq 'Desktop'){
+                if(-not (& $desk.CompareAndSetRoute $name $before $after)){return $false}
+                throw 'Injected loss of acknowledgement after native Desktop creation.'
+            }
             if(-not $report.SignInTaskEligible){throw 'Synthetic sign-in route unavailable.'}
-            return (& $signin.CompareAndSetRoute $name $before $after)
+            if(-not (& $signin.CompareAndSetRoute $name $before $after)){return $false}
+            throw 'Injected loss of acknowledgement after native task write.'
         }.GetNewClosure()
     }
     $witness=Join-Path $managed 'fixture-witness.json'
@@ -223,7 +259,7 @@ try{
         ProveExclusiveOwner={-not $state.Ambiguous}.GetNewClosure()
         ProveManagedSignInAuthority={$true}
     }
-    $policy=@{Root=$managed;OwnerSid=$FixtureSid;Pin=$publisher;Controller=$controller;Version=$staged.Version}
+    $policy=@{Root=$managed;OwnerSid=$FixtureSid;Pin=$publisher;Controller=$controller;Version=$manifest.version}
     function Attempt {
         # Use the actual verification/sequencing implementation without
         # production UI confirmation or any native ownership assertion.
@@ -232,9 +268,48 @@ try{
     $report.Stage='Precommit'
     Assert ((Attempt) -ceq 'NotCommitted' -and $state.Writes -eq 0 -and (& $routes.ReadRoute 'SignIn') -ceq $signBefore -and
         -not (Test-Path -LiteralPath $link)) 'Precommit changed an existing owned route.'
-    $confirm=Confirm-CafeManagedRelease -Root $managed -Version $staged.Version
-    Assert ($confirm.Status -ceq 'Confirmed') 'Ephemeral release did not confirm.'
-    Save-Exact (Join-Path $managed 'migration.json') ($utf8.GetBytes(('{"schema":1,"publisherKeySha256":"'+$publisher+'"}')))
+    # Native task and shortcut, real release and bootstrap, simulated process
+    # health and consent only. No network credentials or real pairing exist.
+    $report.Stage='Transaction'
+    $txRoutes=$routes.Clone()
+    $txRoutes.PlanRoute={
+        param($name,$before)
+        if($name -ceq 'Desktop'){return (& $desk.PlanRoute $name $before)}
+        return (& $signin.PlanRoute $name $before)
+    }.GetNewClosure()
+    $policy.Legacy=$legacy
+    $policy.LegacyPin=Pin $legacy
+    $policy.Key=$public
+    $policy.Release=$release
+    $policy.Bootstrap=$bootstrap
+    $policy.BootstrapManifestPin=$intentData.bootstrapManifestSha256
+    $policy.HealthTimeout=30
+    $policy.ApprovedIntent=$intentBytes
+    $policy.ApprovalSignature=$signature
+    $policy.Safety=$guards.Clone()
+    $policy.Safety.Remove('IsIdle')
+    $localAdapter=@{
+        IsEligible={$true};IsIdle={$true};CaptureLegacy={@{Running=$false}}
+        ParkLegacy={$true};RestoreLegacy={$true}
+    }
+    $factory={
+        @{
+            StartCandidate={'fixture-worker'}
+            ReadCandidateHealth={
+                param($candidate,$identity)
+                @{ProcessIdentity=$identity;Version=$candidate.Version;AgentSha256=$candidate.AgentSha256;
+                  Nonce=$candidate.Nonce;CheckedIn=$true}
+            }
+            StopCandidate={$true}
+        }
+    }
+    $result=& $tx {
+        param($p,$a,$r,$f) Invoke-CafeHomeSetupAtRoot $p $a $r $f $true
+    } $policy $localAdapter $txRoutes $factory
+    $report.Stage='Transaction-'+$result.Status
+    Assert ($result.Committed -and $result.Status -ceq 'MigratedNeedsRouteReview' -and
+        $state.Writes -eq 0 -and (& $routes.ReadRoute 'SignIn') -ceq $signBefore -and
+        -not (Test-Path -LiteralPath $link)) 'Missing independent witness should defer both native writes.'
     Save-Exact $witness ($utf8.GetBytes($intentHash))
 
     $report.Stage='AmbiguousOwner'
@@ -245,6 +320,10 @@ try{
     $state.Ambiguous=$false
 
     $report.Stage='NativeReadback'
+    Assert ((Attempt) -ceq 'NeedsReview' -and $state.Writes -eq 1 -and
+        (& $desk.ReadRoute 'Desktop') -ceq $deskAfter -and (& $signin.ReadRoute 'SignIn') -ceq $signBefore) 'Expected interruption after Desktop.'
+    Assert ((Attempt) -ceq 'NeedsReview' -and $state.Writes -eq 2 -and
+        (& $signin.ReadRoute 'SignIn') -ceq $signAfter) 'Expected interruption after sign-in.'
     $actual=Attempt
     $observedSignIn=& $routes.ReadRoute 'SignIn'
     $report.DesktopRebound=((& $desk.ReadRoute 'Desktop') -ceq $deskAfter) -and (Pin $oldLink) -ceq $oldLinkHash
@@ -252,28 +331,12 @@ try{
     $report.OptionsUnchanged=$report.SignInTaskEligible -and ($report.SignInRebound -or ($observedSignIn -ceq $signBefore))
     $report.PairingPlaceholderUnchanged=(Pin $pair) -ceq $pairHash
     Assert ($report.DesktopRebound -and $report.PairingPlaceholderUnchanged) 'Native fixture did not preserve the original link and pairing placeholder.'
-    if(-not $report.SignInTaskEligible){
-        if($report.SignInTaskCreated -and $oldNativeXml -and $oldNativeSecurity){
-            $recheck=$folder.GetTask($taskName)
-            $report.OriginalTaskExactWhenRejected=[string]$recheck.Xml -ceq $oldNativeXml -and
-                [string]$recheck.GetSecurityDescriptor(7) -ceq $oldNativeSecurity -and -not $recheck.Enabled
-            Assert $report.OriginalTaskExactWhenRejected 'The refused fixture task must remain byte-for-byte unchanged.'
-        }
-        Assert ($actual -ceq 'RoutesVerified' -and $state.Writes -eq 1) 'Desktop-only fixture must never attempt an unverified task route.'
-        $report.Idempotent=(Attempt) -ceq 'RoutesVerified' -and $state.Writes -eq 1
-        $report.Reason='Native Desktop verified; synthetic Windows account could not establish an eligible native disabled task. No task action attempted.'
-        exit 0
-    }
-    if($actual -cne 'RoutesVerified'){
-        Assert ($actual -ceq 'NeedsReview' -and $observedSignIn -ceq $signBefore) 'Unexpected or partially changed native task state.'
-        $report.Reason='Ordinary owner could read permitted disabled task but action update did not complete; exact original task remained.'
-        exit 0
-    }
+    Assert ($actual -ceq 'RoutesVerified') 'Retry must recognize both completed writes.'
     Assert ($report.SignInRebound -and $report.OptionsUnchanged -and $state.Writes -eq 2) 'Native signed finalizer did not rebind exactly the two allowed routes.'
     $report.Idempotent=(Attempt) -ceq 'RoutesVerified' -and $state.Writes -eq 2
     Assert $report.Idempotent 'Retry repeated a verified native route write.'
     $report.Stage='Complete'
-    $report.Reason='Native disabled action and reserved create-only link verified; no real sign-in or startup origin observed.'
+    $report.Reason='Enabled inert task and Desktop recovered after both lost acknowledgements. No fresh sign-in or real agent.'
     exit 0
 }catch{
     $report.HResult=$_.Exception.HResult

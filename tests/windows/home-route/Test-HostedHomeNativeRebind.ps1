@@ -4,7 +4,7 @@ Set-StrictMode -Version Latest
 $ErrorActionPreference='Stop'
 if($env:GITHUB_ACTIONS -cne 'true' -or $env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or
     $env:GITHUB_REPOSITORY -cne 'fabjoncela/Cs-script' -or $env:GITHUB_EVENT_NAME -cne 'push' -or
-    $env:GITHUB_REF -cne 'refs/heads/dot/home-native-route-hosted-fixture' -or $env:CAFE_NATIVE_ROUTE_FIXTURE -cne '1'){
+    $env:GITHUB_REF -cnotin @('refs/heads/dot/home-native-route-hosted-fixture','refs/heads/dot/home-native-runlevel-evidence') -or $env:CAFE_NATIVE_ROUTE_FIXTURE -cne '1'){
     throw 'The native route experiment runs only in its dedicated disposable hosted VM.'
 }
 function Assert([bool]$Okay,[string]$Message){if(-not $Okay){throw $Message}}
@@ -61,13 +61,14 @@ try{
     $observedExit=$proc.ExitCode
     Write-Host ('Disposable child exit status visible to parent: '+$(if($null -eq $observedExit){'unavailable'}else{[string]$observedExit}))
     Assert ($report.HResult -eq 0 -and ($null -eq $observedExit -or $observedExit -eq 0)) 'Disposable non-elevated fixture did not complete.'
+    Assert ($report.Stage -ceq 'Complete' -and $report.Idempotent -and $report.SignInRebound) 'Incomplete native recovery evidence.'
     if($report.SignInTaskCreated){
         $check=$folder.GetTask($taskName)
-        Assert ([string]$check.Path -ceq ('\'+$taskName) -and -not $check.Enabled -and [int]$check.State -eq 1) 'The fixture must never enable or run a task.'
+        Assert ([string]$check.Path -ceq ('\'+$taskName) -and $check.Enabled -and [int]$check.State -eq 3) 'Expected an enabled, idle synthetic task.'
     }
 
     # Independent negative native observation. This fixture-only rule is never
-    # used to select or write a route. Both samples are disabled and never run.
+    # used to select or write a route. The elevated negative control stays disabled.
     if($report.SignInTaskCreated -and $null -ne $report.SignInShape){
         $controlDef=$service.NewTask(0)
         $controlDef.Principal.UserId=$principal
@@ -98,7 +99,7 @@ try{
         Assert (-not (Test-ReviewLevel ([pscustomobject]@{Count=0;Text='';Native=1}))) 'Absent XML alone cannot permit elevation (model).'
         Assert (-not (Test-ReviewLevel ([pscustomobject]@{Count=2;Text='LeastPrivilege';Native=0}))) 'Duplicate XML cannot be allowed (model).'
         Assert (-not (Test-ReviewLevel ([pscustomobject]@{Count=1;Text='HighestAvailable';Native=0}))) 'Contradictory XML cannot be allowed (model).'
-        Write-Host ("Disabled native samples for design only: least XML count="+$least.Count+" COM="+$least.Native+
+        Write-Host ("Native definition samples: least XML count="+$least.Count+" COM="+$least.Native+
             "; elevated XML count="+$highest.Count+" COM="+$highest.Native+". No route policy changed.")
     }
 }finally{

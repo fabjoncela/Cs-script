@@ -2,10 +2,11 @@ name: Hosted native Home route experiment
 
 on:
   push:
-    branches: [dot/home-native-route-hosted-fixture]
+    branches: [dot/home-native-route-hosted-fixture, dot/home-native-runlevel-evidence]
     paths:
       - '.github/workflows/cafe-home-native-route-test.yml'
       - 'tests/windows/home-route/**'
+      - 'home-remote/managed/CafeManagedHomeSignInTaskRoute.psm1'
 
 permissions:
   contents: read
