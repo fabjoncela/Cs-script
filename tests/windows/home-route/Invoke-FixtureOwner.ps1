@@ -19,7 +19,7 @@ try{
     $processSession=$self.SessionId
 }finally{$self.Dispose();$id.Dispose()}
 $data=Join-Path $Root 'data'
-$report=[ordered]@{ Stage='Profile'; Reason=''; HResult=0; SignInSetupHResult=0; SignInSetupReason=''; SignInTaskCreated=$false; SignInTaskEligible=$false; DesktopRebound=$false; SignInRebound=$false
+$report=[ordered]@{ Stage='Profile'; Reason=''; HResult=0; SignInSetupHResult=0; SignInSetupReason=''; SignInShape=$null; SignInTaskCreated=$false; SignInTaskEligible=$false; DesktopRebound=$false; SignInRebound=$false
     NativeOwnerNonAdmin=$true; NonzeroSession=($processSession -ne 0); InteractiveWindowStation=[Environment]::UserInteractive
     OptionsUnchanged=$false; PairingPlaceholderUnchanged=$false; AmbiguousOwnerWritesNothing=$false; Idempotent=$false }
 $rsa=$null
@@ -92,6 +92,8 @@ try{
         $def.Principal.UserId=$idName
         $def.Principal.LogonType=3
         $def.Principal.RunLevel=0
+        $def.Principal.Id='FixtureOwner'
+        $def.Actions.Context='FixtureOwner'
         $def.Settings.Enabled=$false
         $def.Settings.Hidden=$true
         $def.Settings.ExecutionTimeLimit='PT5M'
@@ -106,6 +108,38 @@ try{
         $registered=$folder.RegisterTaskDefinition($taskName,$def,2,$idName,$null,3,$null)
         $report.SignInTaskCreated=$true
         Assert ($registered.Path -ceq ('\'+$taskName) -and -not $registered.Enabled -and [int]$registered.State -eq 1) 'Synthetic task is not exact and disabled.'
+        $doc=[xml]$registered.Xml
+        $ns=[Xml.XmlNamespaceManager]::new($doc.NameTable)
+        $ns.AddNamespace('t','http://schemas.microsoft.com/windows/2004/02/mit/task')
+        $p=$doc.SelectSingleNode('/t:Task/t:Principals/t:Principal',$ns)
+        $t=$doc.SelectSingleNode('/t:Task/t:Triggers/t:LogonTrigger',$ns)
+        $a=$doc.SelectSingleNode('/t:Task/t:Actions/t:Exec',$ns)
+        $pUser=$p.SelectNodes('t:UserId',$ns)
+        $tUser=$t.SelectNodes('t:UserId',$ns)
+        $logon=$p.SelectNodes('t:LogonType',$ns)
+        $level=$p.SelectNodes('t:RunLevel',$ns)
+        $cmd=$a.SelectNodes('t:Command',$ns)
+        $args=$a.SelectNodes('t:Arguments',$ns)
+        $cwd=$a.SelectNodes('t:WorkingDirectory',$ns)
+        $sameOwner={
+            param($nodes)
+            if($nodes.Count -ne 1){return $false}
+            $value=$nodes[0].InnerText
+            if($value -ceq $FixtureSid){return $true}
+            try{return ([Security.Principal.NTAccount]::new($value).Translate([Security.Principal.SecurityIdentifier]).Value -ceq $FixtureSid)}
+            catch{return $false}
+        }
+        $report.SignInShape=[ordered]@{
+            PrincipalOwner=(& $sameOwner $pUser);TriggerOwner=(& $sameOwner $tUser)
+            InteractiveToken=($logon.Count -eq 1 -and $logon[0].InnerText -ceq 'InteractiveToken')
+            LeastPrivilege=($level.Count -eq 1 -and $level[0].InnerText -ceq 'LeastPrivilege')
+            ExactCommands=($cmd.Count -eq 1 -and $args.Count -eq 1 -and $args[0].InnerText -ceq $legacyArgs)
+            ActionChildCount=$a.SelectNodes('*').Count; ActionAttributes=$a.Attributes.Count
+            WorkingDirectoryEmpty=($cwd.Count -eq 0 -or ($cwd.Count -eq 1 -and -not $cwd[0].InnerText))
+            PrincipalHasGroup=($p.SelectNodes('t:GroupId',$ns).Count -gt 0)
+            OwnerActionContext=((-not $a.ParentNode.GetAttribute('Context')) -or ($a.ParentNode.GetAttribute('Context') -ceq $p.GetAttribute('id')))
+            TriggerHasForbiddenTiming=($t.SelectNodes('t:Repetition | t:StartBoundary | t:EndBoundary | t:Delay',$ns).Count -gt 0)
+        }
         $signBefore=& $signin.ReadRoute 'SignIn'
         Assert ([bool]$signBefore) 'The non-elevated account could not obtain its exact owned disabled task snapshot.'
         $signAfter=& $signin.PlanRoute 'SignIn' $signBefore

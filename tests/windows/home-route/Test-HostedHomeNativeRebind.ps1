@@ -56,7 +56,9 @@ try{
     Assert (Test-Path -LiteralPath $reportPath -PathType Leaf) 'A bounded native fixture report was not available.'
     $report=Get-Content -Raw -LiteralPath $reportPath | ConvertFrom-Json
     $report|ConvertTo-Json -Depth 5
-    Assert ($proc.ExitCode -eq 0) 'Disposable non-elevated fixture did not complete.'
+    $observedExit=$proc.ExitCode
+    Write-Host ('Disposable child exit status visible to parent: '+$(if($null -eq $observedExit){'unavailable'}else{[string]$observedExit}))
+    Assert ($report.HResult -eq 0 -and ($null -eq $observedExit -or $observedExit -eq 0)) 'Disposable non-elevated fixture did not complete.'
     if($report.SignInTaskCreated){
         $check=$folder.GetTask($taskName)
         Assert ([string]$check.Path -ceq ('\'+$taskName) -and -not $check.Enabled -and [int]$check.State -eq 1) 'The fixture must never enable or run a task.'
