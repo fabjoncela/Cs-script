@@ -1,0 +1,94 @@
+#Requires -Version 5.1
+Set-StrictMode -Version Latest
+$ErrorActionPreference='Stop'
+$repo=(Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).ProviderPath
+$preflight=Import-Module (Join-Path $PSScriptRoot 'CafeManagedHomeInstallPreflight.psm1') -DisableNameChecking -PassThru
+$bootstrapTool=Import-Module (Join-Path $PSScriptRoot 'CafeManagedBootstrapProvision.psm1') -DisableNameChecking -PassThru
+$controllerTool=Import-Module (Join-Path $PSScriptRoot 'CafeHomeSetupControllerPackage.psm1') -DisableNameChecking -PassThru
+$root=[IO.Path]::GetFullPath([IO.Path]::GetTempPath()).TrimEnd('\','/')
+$name='CafeHomeInputPreflightFixture-'+[guid]::NewGuid().ToString('N')
+$temp=Join-Path $root $name
+[void][IO.Directory]::CreateDirectory($temp)
+$opts=New-Object Security.Cryptography.CspParameters(24)
+$opts.Flags=[Security.Cryptography.CspProviderFlags]::CreateEphemeralKey
+$key=New-Object Security.Cryptography.RSACryptoServiceProvider(3072,$opts)
+$utf=[Text.UTF8Encoding]::new($false)
+function Hash([string]$Path){return (Get-FileHash -LiteralPath $Path).Hash.ToLowerInvariant()}
+function SignFixture([string]$Manifest,[string]$Signature){
+    [IO.File]::WriteAllBytes($Signature,$key.SignData([IO.File]::ReadAllBytes($Manifest),[Security.Cryptography.CryptoConfig]::MapNameToOID('SHA256')))
+}
+function Assert([bool]$Yes,[string]$Reason){if(-not $Yes){throw $Reason}}
+function Deny([scriptblock]$Command,[string]$Pattern){
+    try{$null=& $Command}catch{if($_.Exception.Message -like $Pattern){return};throw}
+    throw ('Expected verifier refusal: '+$Pattern)
+}
+function Verify($plan){return (& $preflight {param($p) Test-HomeOfflineInputTuple $p} $plan)}
+try{
+    $public=Join-Path $temp 'fixture-public.xml'
+    [IO.File]::WriteAllText($public,$key.ToXmlString($false),$utf)
+    $native=& (Join-Path $PSScriptRoot 'native\Build-CafeManagedUpdateHost.ps1') -OutputDirectory (Join-Path $temp 'inert-native-build') -Fixture
+    $exe=Join-Path $temp 'CafeManagedUpdateHost.exe'
+    [IO.File]::Copy($native.Executable,$exe)
+    $controller=Join-Path $temp 'entry'
+    $controllerVersion='2000.01.01.2'
+    $null=& $controllerTool {
+        param($p,$k,$v,$d,$h) New-HomeSetupControllerPackageInternal -ControllerPath $p -PublisherPath $k -Version $v -OutputDirectory $d -RequiredPublisherFingerprint $h
+    } $exe $public $controllerVersion $controller (Hash $public)
+    $runtime=Join-Path $temp 'runtime'
+    $prep=& (Join-Path $PSScriptRoot 'Release-Package.ps1') -SourceDirectory $repo -OutputDirectory $runtime -PublicKeyPath $public -PrepareDetached
+    $bootstrap=Join-Path $temp 'bootstrap'
+    $null=New-CafeManagedBootstrapBundle -SourceDirectory $repo -OutputDirectory $bootstrap -PublicKeyPath $public -PrepareDetached
+    $controllerMeta=Join-Path $controller 'home-setup-controller.json'
+    $controllerSig=Join-Path $controller 'home-setup-controller.sig'
+    $runtimeMeta=Join-Path $runtime 'cafe-home-runtime.manifest.json'
+    $runtimeSig=Join-Path $runtime 'cafe-home-runtime.manifest.sig'
+    $bootstrapMeta=Join-Path $bootstrap 'cafe-bootstrap.manifest.json'
+    $bootstrapSig=Join-Path $bootstrap 'cafe-bootstrap.manifest.sig'
+    $plan=@{ControllerDirectory=$controller;RuntimeDirectory=$runtime;BootstrapDirectory=$bootstrap;PublicKey=$public;PublisherPin=(Hash $public)
+        ControllerVersion=$controllerVersion;RuntimeVersion=$prep.Version;ControllerManifestPin=(Hash $controllerMeta)
+        RuntimeManifestPin=(Hash $runtimeMeta);BootstrapManifestPin=(Hash $bootstrapMeta)}
+    Deny {Verify $plan} '*Unexpected signed Home artifact inventory*'
+    SignFixture $controllerMeta $controllerSig
+    SignFixture $runtimeMeta $runtimeSig
+    SignFixture $bootstrapMeta $bootstrapSig
+    $verified=Verify $plan
+    Assert ($verified.Status -ceq 'ArtifactsVerifiedNotInstalled' -and -not $verified.ActivationAuthorized -and
+        $verified.ControllerSha256 -ceq (Hash $exe) -and $verified.RuntimeVersion -ceq $prep.Version) 'Verified tuple lost exact component identity or asserted activation.'
+    $wrong=$plan.Clone();$wrong.RuntimeManifestPin='0'*64
+    Deny {Verify $wrong} '*independent Home runtime manifest*'
+    $wrong=$plan.Clone();$wrong.ControllerVersion='2000.01.01.3'
+    Deny {Verify $wrong} '*exact Home controller manifest*'
+    $signedExe=Join-Path $controller 'CafeManagedUpdateHost.exe'
+    [IO.File]::AppendAllText($signedExe,'tamper')
+    Deny {Verify $plan} '*Home controller bytes do not match*'
+    [IO.File]::Copy($exe,$signedExe,$true)
+    $runtimeZip=Join-Path $runtime 'cafe-home-runtime.zip'
+    $zip=[IO.File]::ReadAllBytes($runtimeZip)
+    [IO.File]::AppendAllText($runtimeZip,'tamper')
+    Deny {Verify $plan} '*Managed package hash mismatch*'
+    [IO.File]::WriteAllBytes($runtimeZip,$zip)
+    $wrong=$plan.Clone()
+    $shared=Join-Path $temp 'shared-bootstrap'
+    $null=New-CafeManagedBootstrapBundle -SourceDirectory $repo -OutputDirectory $shared -PublicKeyPath $public -SharedEntry -PrepareDetached
+    $sharedMeta=Join-Path $shared 'cafe-bootstrap.manifest.json'
+    SignFixture $sharedMeta (Join-Path $shared 'cafe-bootstrap.manifest.sig')
+    $wrong.BootstrapDirectory=$shared;$wrong.BootstrapManifestPin=Hash $sharedMeta
+    Deny {Verify $wrong} '*shared-entry are not accepted*'
+    $moduleFile=Join-Path $bootstrap 'CafeManagedCore.psm1'
+    [IO.File]::AppendAllText($moduleFile,'# signed different Core'+[char]10,$utf)
+    $value=Get-Content -LiteralPath $bootstrapMeta -Raw -Encoding UTF8|ConvertFrom-Json
+    $row=@($value.files|Where-Object {$_.name -ceq 'CafeManagedCore.psm1'})[0]
+    $row.sha256=Hash $moduleFile;$row.bytes=(Get-Item -LiteralPath $moduleFile).Length
+    [IO.File]::WriteAllText($bootstrapMeta,($value|ConvertTo-Json -Depth 5 -Compress),$utf)
+    SignFixture $bootstrapMeta $bootstrapSig
+    $wrong=$plan.Clone();$wrong.BootstrapManifestPin=Hash $bootstrapMeta
+    Deny {Verify $wrong} '*Shared runtime bootstrap pin mismatch*'
+    Deny {Test-CafeManagedHomeInstallInputs -ControllerDirectory $controller -RuntimeDirectory $runtime -BootstrapDirectory $bootstrap -IndependentlyVerifiedPublicXml $public -ControllerVersion $controllerVersion -RuntimeVersion $prep.Version -IndependentControllerManifestSha256 $plan.ControllerManifestPin -IndependentRuntimeManifestSha256 $plan.RuntimeManifestPin -IndependentBootstrapManifestSha256 $plan.BootstrapManifestPin} '*independent Home publisher did not match*'
+    'PASS: pinned controller/runtime/bootstrap tuple, scope and versions, unsigned/tampered rejection, mixed signed Home pair rejection. No executable, installer, user state or endpoint used.'
+}finally{
+    $key.Dispose()
+    if([IO.Path]::GetFullPath($temp) -ceq (Join-Path $root $name) -and [IO.Directory]::Exists($temp) -and
+        -not ([IO.File]::GetAttributes($temp) -band [IO.FileAttributes]::ReparsePoint)){
+        Remove-Item -LiteralPath $temp -Recurse -Force
+    }
+}
