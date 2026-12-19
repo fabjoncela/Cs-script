@@ -2151,7 +2151,7 @@ function Get-HomeStarterPinnedModuleSet {
     # Installer/packaging review must publish these exact module bytes.
     # Hashes are produced from UTF-8 LF-normalized source, not from the server.
     return @(
-        @{Name='Approval';Path='broker\CafeHomeStartBrokerApproval.psm1';Sha256='6c89270aa88412d46c0e3173fb242ca84e2c04e65b662d03d0a35bb908346381'}
+        @{Name='Approval';Path='broker\CafeHomeStartBrokerApproval.psm1';Sha256='e3f99338130640d1cc4b4362d32ee48fdaede7c55b795270f737901ca2692cc4'}
         @{Name='Lifecycle';Path='broker\CafeHomeStarterLifecycle.psm1';Sha256='9f5904edead6b70c2b456473426a05df3dfd82a76ac17cd32a3f391f89b8ce17'}
         @{Name='Native';Path='broker\CafeHomeStarterNative.psm1';Sha256='af61ded5abb7996b0288a07b1fb1980f77ad538c484b1002a5729bf0d2b1cced'}
         @{Name='Core';Path='managed\CafeManagedCore.psm1';Sha256='1b352d39ce899cd57285f90b6b9e5846a2aba78ab6ef17e81a8d5ab58c8e3b7d'}
@@ -2770,7 +2770,7 @@ function Get-HomeStarterSettingsClosurePins {
     return [ordered]@{
         'broker\CafeHomeStarterSettingsNative.psm1'='e56895230309636830dc439da0923fc4634baab5141ba3b1f42b40fc9341d686'
         'broker\CafeHomeStarterNative.psm1'='af61ded5abb7996b0288a07b1fb1980f77ad538c484b1002a5729bf0d2b1cced'
-        'broker\CafeHomeStartBrokerApproval.psm1'='6c89270aa88412d46c0e3173fb242ca84e2c04e65b662d03d0a35bb908346381'
+        'broker\CafeHomeStartBrokerApproval.psm1'='e3f99338130640d1cc4b4362d32ee48fdaede7c55b795270f737901ca2692cc4'
         'broker\CafeHomeStartBrokerIteration.psm1'='e0a67ec1afa45b92ee70adf6b7c024a615e2f47a452120e9c42b8a39d8856097'
         'broker\CafeHomeStartBrokerContract.psm1'='4009d232bf6fd1d6c047c18e0d88a8c8aaea651495ac55a2dd2e217e5b23e006'
         'broker\CafeHomeStartBrokerLocalConsent.psm1'='7d20560fd8aa6163524ba27f9f4ed0ba5d1ee0f91c4ebf32833d32cae52f4d39'

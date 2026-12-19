@@ -2,7 +2,7 @@ name: Disposable Windows Home Starter host fixture
 
 on:
   push:
-    branches: [dot/home-start-broker-native-review, dot/home-starter-lifecycle-review, dot/home-starter-agent-integration-review]
+    branches: [dot/home-start-broker-native-review, dot/home-starter-lifecycle-review, dot/home-starter-agent-integration-review, dot/home-starter-pilot-package-review]
     paths:
       - '.github/workflows/cafe-home-starter-native-test.yml'
       - 'home-remote/start-broker-review/**'
@@ -28,6 +28,6 @@ jobs:
         run: tests/windows/home-starter/Test-HostedNativeHomeStarter.ps1
 
       - name: Exercise actual Home worker and tray safety helpers with inert substitutes
-        if: github.ref_name == 'dot/home-starter-agent-integration-review'
+        if: github.ref_name == 'dot/home-starter-agent-integration-review' || github.ref_name == 'dot/home-starter-pilot-package-review'
         shell: powershell
         run: home-remote/Test-HomeStarterAgentLifecycleIntegration.ps1

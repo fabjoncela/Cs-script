@@ -12,7 +12,7 @@ $profile=[Environment]::GetFolderPath([Environment+SpecialFolder]::UserProfile)
 $local=[Environment]::GetFolderPath([Environment+SpecialFolder]::LocalApplicationData)
 if([IO.Path]::GetFileName($profile) -ine $User -or -not $local.StartsWith($profile+'\',[StringComparison]::OrdinalIgnoreCase)){throw 'Not the exact synthetic profile.'}
 $env:LOCALAPPDATA=$local
-$report=[ordered]@{Stage='Start';NativeFixtureExit=$null;RefusedArgs=$false;InertAgentStarted=$false;TamperBlocked=$false;NoNetworkOrTask=$true;LifecycleReceiver=$false;DifferentBootRefused=$false;ScopedOffRefused=$false}
+$report=[ordered]@{Stage='Start';NativeFixtureExit=$null;RefusedArgs=$false;InertAgentStarted=$false;TamperBlocked=$false;NoNetworkOrTask=$true;LifecycleReceiver=$false;DifferentBootRefused=$false;ScopedOffRefused=$false;PreparedExportedApproval=$false}
 function Assert([bool]$Okay,[string]$Message){if(-not $Okay){throw $Message}}
 function Read-Exit([Diagnostics.ProcessStartInfo]$Info){
     $p=[Diagnostics.Process]::Start($Info)
@@ -71,6 +71,22 @@ exit 0'
     $null=New-Item -ItemType Directory -Path $localStarter
     [IO.File]::WriteAllText((Join-Path (Split-Path -Parent $homeRoot) 'DeviceSettings.json'),'{"Environment":"HomePC"}',$utf8)
     [IO.File]::WriteAllText((Join-Path $homeRoot 'Device.json'),'{"fixture":"non-token-placeholder"}',$utf8)
+    $pilot=Join-Path $Root 'output\VerifiedPilot'
+    if(Test-Path -LiteralPath $pilot -PathType Container){
+        $report.Stage='PreparedExportedApproval'
+        $stamp=[IO.File]::ReadAllText((Join-Path $Root 'output\PilotPublicFingerprint.txt'))
+        Assert ($stamp -cmatch '\A[a-f0-9]{64}2000\.01\.01\.17\z') 'Unexpected disposable approval data.'
+        $pilotBroker=Join-Path $pilot 'StartBroker'
+        foreach($file in @('CafeHomeStartBroker.exe','starter-publisher.xml','starter-capability.json','starter-capability.sig')){
+            Copy-Item -LiteralPath (Join-Path $pilotBroker $file) -Destination $localStarter -ErrorAction Stop
+        }
+        Import-Module (Join-Path $source 'broker\CafeHomeStartBrokerApproval.psm1') -DisableNameChecking
+        $approved=Open-CafeHomeStartBroker -AuthorizedWindowsOwnerSid $Sid -IndependentPublisherPin $stamp.Substring(0,64) -ExpectedInstalledVersion $stamp.Substring(64) -ExplicitLocalOptIn
+        try{
+            Assert ($approved.Scope -ceq 'CafeHomeStartBroker' -and $approved.Action -ceq 'start-home-agent' -and $approved.Lease.CanRead) 'Exported approval did not bind the exact prepared native host.'
+            $report.PreparedExportedApproval=$true
+        }finally{$approved.Lease.Dispose()}
+    }
     $localPair=Get-CafeStarterPairTag $homeRoot
     $report.Stage='LifecycleBoot'
     $localPolicy=@{Home=$homeRoot;Root=$localStarter;Owner=$localIdentity.Owner;Logon=$localIdentity.Logon;Session=$localIdentity.Session
