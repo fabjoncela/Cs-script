@@ -3,7 +3,7 @@
 This file gives Codex and maintainers the operational context needed to work safely in this repository. **Always follow the checked-out source tree.** The generated state block below reports the launcher release marker, not whether that code has shipped to `main`.
 
 <!-- BEGIN GENERATED LAUNCHER STATE -->
-- Launcher release: `2026.12.19.4`
+- Launcher release: `2026.12.19.5`
 - Generated from the unique `# CAFE_RELEASE` marker in `cafe.bat` by `tools/Update-Context.ps1`.
 <!-- END GENERATED LAUNCHER STATE -->
 
@@ -504,4 +504,4 @@ Do All opens a closed local Steam client at most once and waits up to 45 seconds
 
 The signed staging core, migration, Desktop launcher, Settings preflight/recovery, supervisor, and agent maintenance adapters are in the source tree. Neither a merge nor the regular launcher release enables the managed updater. Their fixtures use disposable keys and never install a task or change pairing. The advanced agent rechecks the signed launcher under the activity fence. Desktop startup and upgrades still need a trusted installer with an independently pinned publisher key, the actual Windows Settings shortcut/task transaction, and an idle paired-PC pilot. The acknowledged Open Cafe handoff and signed bootstrap provisioning pass offline fixtures. They remain off on the paired PC until the owner key, trusted installer route, and signed pilot release are ready. No production auto-update has been turned on.
 
-The reviewed one-shot Home update host composes the signed installed bootstrap, Windows lifecycle, desktop-session fence, and supervisor. It accepts Startup or Scheduled only from the independently trusted installed controller, with an owner-approved publisher fingerprint and a local handoff/idle policy. It does not register a schedule, cold-start an untracked agent, publish a release, touch pairing, or enable the ordinary tray. The controller still needs an authenticated first install, task and shortcut transaction, and a signed paired pilot.
+The reviewed one-shot Home update host composes the signed installed bootstrap, Windows lifecycle, desktop-session fence, and supervisor. It accepts Startup or Scheduled only from the independently trusted installed controller, with an owner-approved publisher fingerprint and a local handoff/idle policy. It does not register a schedule, restart after normal Quit, cold-start an untracked agent, publish a release, touch pairing, or enable the ordinary tray. Maintenance requires a fresh challenge acknowledged by the exact compatible running agent before the same host invocation can restart it. A stale descriptor or a stop with no acknowledgment fails closed. The controller still needs an authenticated first install, task and shortcut transaction, and a signed paired pilot.
