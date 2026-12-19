@@ -82,6 +82,8 @@ $password=ConvertTo-SecureString ('Case7!'+[guid]::NewGuid().ToString('N')) -AsP
 try{
     $account=New-LocalUser -Name $userName -Password $password -AccountExpires (Get-Date).AddHours(1)
     $sid=$account.SID.Value
+    $members=@(Get-LocalGroupMember -SID 'S-1-5-32-545'|ForEach-Object {$_.SID.Value})
+    if($sid -cnotin $members){Add-LocalGroupMember -SID 'S-1-5-32-545' -Member $account}
     $user=$env:COMPUTERNAME+'\'+$userName
     $null=New-Item -ItemType Directory -Path $stage
     $null=New-Item -ItemType Directory -Path $data
@@ -99,11 +101,13 @@ try{
     $access.AddAccessRule([Security.AccessControl.FileSystemAccessRule]::new($account.SID,'Modify','ContainerInherit,ObjectInherit','None','Allow'))
     Set-Acl -LiteralPath $data -AclObject $access
     $base='-NoProfile -NonInteractive -File "'+$scriptPath+'" -ExpectedSid '+$sid+' -Role '
-    $principal=New-ScheduledTaskPrincipal -UserId $user -LogonType S4U -RunLevel Limited
+    # S4U registration for a different local user is refused on hosted Windows.
+    # Only the random, short-lived fixture account runs this triggerless task.
+    $credential=[pscredential]::new($user,$password)
     $action=New-ScheduledTaskAction -Execute $exe -Argument ($base+'Contender') -WorkingDirectory $stage
-    $null=Register-ScheduledTask -TaskName $taskName -Action $action -Principal $principal
+    $null=Register-ScheduledTask -TaskName $taskName -Action $action -User $user -Password $credential.GetNetworkCredential().Password -RunLevel Limited
     $registered=$true
-    $leader=Start-Process -FilePath $exe -ArgumentList ($base+'Leader') -WorkingDirectory $stage -Credential ([pscredential]::new($user,$password)) -LoadUserProfile -WindowStyle Hidden -PassThru
+    $leader=Start-Process -FilePath $exe -ArgumentList ($base+'Leader') -WorkingDirectory $stage -Credential $credential -LoadUserProfile -WindowStyle Hidden -PassThru
     $session=Wait-FixtureFile (Join-Path $data 'leader')
     Start-ScheduledTask -TaskName $taskName
     $result=Wait-FixtureFile (Join-Path $data 'contender')
