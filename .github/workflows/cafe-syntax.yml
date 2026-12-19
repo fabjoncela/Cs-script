@@ -154,6 +154,7 @@ jobs:
           & "$env:GITHUB_WORKSPACE\launcher\managed\Test-CafeManagedInstallerBuild.ps1"
           & "$env:GITHUB_WORKSPACE\launcher\managed\Test-CafeManagedInstallerAttestation.ps1"
           & "$env:GITHUB_WORKSPACE\launcher\managed\Test-CafeManagedSetupPilot.ps1"
+          & "$env:GITHUB_WORKSPACE\launcher\managed\Test-CafeManagedOperatorUpdate.ps1"
           & "$env:GITHUB_WORKSPACE\launcher\managed\Test-CafeManagedUpdateBridge.ps1"
           & "$env:GITHUB_WORKSPACE\tools\Test-CafeManagedGitHubBridgeWiring.ps1"
           & "$env:GITHUB_WORKSPACE\home-remote\managed\Test-CafeManagedMigration.ps1"
