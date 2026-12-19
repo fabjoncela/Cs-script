@@ -77,6 +77,17 @@ try{
     if($script:requests[$script:requests.Count-1].Headers.ContainsKey('X-Cafe-Agent-Readiness')){
         throw 'Pause data leaked outside polling.'
     }
+    $script:legacy=$false
+    $null=Call-Home $config.Origin $config.Token '/device/v2/poll' @{} $false 'desktop_locked'
+    if($script:requests[$script:requests.Count-1].Headers['X-Cafe-Play-Blocker'] -cne 'desktop_locked'){
+        throw 'Fixed Play blocker was not reported on the v2 poll.'
+    }
+    foreach($fixture in @(@('/device/v2/poll','raw C:/data'),@('/device/poll','desktop_locked'),@('/device/v2/result','desktop_locked'))){
+        $null=Call-Home $config.Origin $config.Token $fixture[0] @{} $false $fixture[1]
+        if($script:requests[$script:requests.Count-1].Headers.ContainsKey('X-Cafe-Play-Blocker')){
+            throw 'Play blocker metadata was uncontrolled or sent outside a v2 poll.'
+        }
+    }
     $agentPollIdentity=$updated
     $null=Invoke-HomeAgentPoll $config $true ([ref]$retry)
     $headers=$script:requests[$script:requests.Count-1].Headers
@@ -87,4 +98,24 @@ try{
     [IO.File]::Delete($bat)
     [IO.Directory]::Delete($root)
 }
-'Home Agent version headers are fixed, poll-only, and backward compatible.'
+$fn=$ast.Find({param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -ceq 'Get-HomeAdvertisedActions'},$true)
+. ([scriptblock]::Create($fn.Extent.Text))
+function Test-HomeRemoteLauncherPath([string]$Path,[switch]$Advanced,[switch]$DoAll) {
+    if($DoAll){return $case.DoAll}
+    return $case.Compatible
+}
+function Test-HomeUnlockedDesktop {return $case.Unlocked}
+$actionsAdvanced=@('apply-profile','apply-graphics','play-exec','logfc','do-all')
+foreach($case in @(
+    @{Compatible=$false;Unlocked=$true;DoAll=$false;Hint='launcher_incompatible';Count=1},
+    @{Compatible=$true;Unlocked=$false;DoAll=$true;Hint='desktop_locked';Count=1},
+    @{Compatible=$true;Unlocked=$true;DoAll=$false;Hint='do_all_incompatible';Count=5},
+    @{Compatible=$true;Unlocked=$true;DoAll=$true;Hint='permissions';Count=6}
+)){
+    $r=''
+    $available=@(Get-HomeAdvertisedActions @{Launcher='ignored.bat';Allowed=(@('open-steam')+$actionsAdvanced)} $true ([ref]$r))
+    if($r -cne $case.Hint -or $available.Count -ne $case.Count -or 'open-steam' -cnotin $available){
+        throw 'Play blocker classification changed command eligibility or described the wrong issue.'
+    }
+}
+'Home Agent version and blocker headers are fixed, poll-only, and backward compatible.'

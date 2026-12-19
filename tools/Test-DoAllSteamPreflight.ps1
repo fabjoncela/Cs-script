@@ -59,7 +59,24 @@ try{
         if(($script:DetailTrace -join ',') -cne $expectedDetail){throw ('Unexpected Steam detail: '+$row[0])}
 
     }
-    'Do All Steam preflight fixtures passed (no actual launch or credential entry).'
+    $fn=$ast.Find({param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -ceq 'Write-CafeHomeDoAllOutcome'},$true)
+    . ([scriptblock]::Create($fn.Extent.Text))
+    $script:CafeHomeDoAllStage=Join-Path $fixture 'fixture.stage'
+    $script:CafeHomeDoAllOutcomesV1=$false
+    $outcomeFile=$script:CafeHomeDoAllStage+'.outcome'
+    try{
+        Write-CafeHomeDoAllOutcome 1
+        if([IO.File]::Exists($outcomeFile)){throw 'An old backend received unnegotiated outcome evidence.'}
+        $script:CafeHomeDoAllOutcomesV1=$true
+        Write-CafeHomeDoAllOutcome 0
+        Write-CafeHomeDoAllOutcome 1
+        Write-CafeHomeDoAllOutcome 8
+        if([IO.File]::ReadAllText($outcomeFile) -cne '1'){throw 'Atomic outcome evidence replacement or bounds failed.'}
+    }finally{
+        if([IO.File]::Exists($outcomeFile)){[IO.File]::Delete($outcomeFile)}
+        if([IO.File]::Exists($outcomeFile+'.tmp')){[IO.File]::Delete($outcomeFile+'.tmp')}
+    }
+    'Do All Steam preflight and bounded outcome fixtures passed (no actual launch or credential entry).'
 }finally{
     Remove-Item -LiteralPath $script:SteamFixture -Force
     Remove-Item -LiteralPath $fixture -Force
