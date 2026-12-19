@@ -111,7 +111,12 @@ try{
     $registered=$true
     $leader=Start-Process -FilePath $exe -ArgumentList ($base+'Leader') -WorkingDirectory $stage -Credential $credential -LoadUserProfile -WindowStyle Hidden -PassThru
     $session=Wait-FixtureFile (Join-Path $data 'leader')
-    Start-ScheduledTask -TaskName $taskName
+    $service=New-Object -ComObject Schedule.Service
+    $service.Connect()
+    $native=$service.GetFolder('\').GetTask($taskName)
+    if(!$native.Enabled -or !$native.Definition.Settings.AllowDemandStart){throw 'Disposable task is not eligible for demand start.'}
+    $instance=$native.Run($null)
+    Write-Host ('Requested task instance state '+$instance.State)
     $check=Get-ScheduledTask -TaskName $taskName
     Write-Host ('Scheduled session logon type: '+$check.Principal.LogonType)
     Start-Sleep -Seconds 5
@@ -122,6 +127,16 @@ try{
     Write-Host "PASS: same disposable owner, session $session held the worker lock, session 0 could enter only after release."
 }finally{
     if($registered){
+        $events=@()
+        try{$events=Get-WinEvent -FilterHashtable @{LogName='Microsoft-Windows-TaskScheduler/Operational';StartTime=(Get-Date).AddMinutes(-3)} -ErrorAction SilentlyContinue}catch{}
+        foreach($event in $events){
+            $xml=[xml]$event.ToXml()
+            if($event.ToXml().Contains($taskName)){
+                $code=$xml.SelectSingleNode("//*[@Name='ResultCode' or @Name='ErrorCode']")
+                if($code){Write-Host ('Scheduler event {0}, code {1}' -f $event.Id,$code.InnerText)}
+                else{Write-Host ('Scheduler event '+$event.Id)}
+            }
+        }
         $detail=Get-ScheduledTaskInfo -TaskName $taskName
         Write-Host ('Final contender task result: 0x{0:X8}' -f $detail.LastTaskResult)
         Unregister-ScheduledTask -TaskName $taskName -Confirm:$false
