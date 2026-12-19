@@ -1,0 +1,25 @@
+name: Cafe Home Scheduler identity experiment
+
+on:
+  push:
+    branches: [dot/home-scheduler-identity-fixture]
+    paths:
+      - '.github/workflows/cafe-home-scheduler-identity.yml'
+      - 'tests/windows/**'
+
+permissions:
+  contents: read
+
+jobs:
+  hosted-scheduler:
+    runs-on: windows-2022
+    timeout-minutes: 7
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Probe a disposable task and synthetic account
+        shell: powershell
+        env:
+          CAFE_RUN_SCHEDULER_FIXTURE: '1'
+        run: tests/windows/Test-SchedulerTokenIdentity.ps1
