@@ -1,0 +1,26 @@
+name: Disposable Windows Home Starter host fixture
+
+on:
+  push:
+    branches: [dot/home-start-broker-native-review]
+    paths:
+      - '.github/workflows/cafe-home-starter-native-test.yml'
+      - 'home-remote/start-broker-review/**'
+      - 'tests/windows/home-starter/**'
+
+permissions:
+  contents: read
+
+jobs:
+  hosted-home-starter:
+    runs-on: windows-2022
+    timeout-minutes: 7
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Launch only inert fixture under disposable Windows owner
+        shell: powershell
+        env:
+          CAFE_NATIVE_STARTER_FIXTURE: '1'
+        run: tests/windows/home-starter/Test-HostedNativeHomeStarter.ps1
