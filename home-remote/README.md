@@ -23,10 +23,17 @@ On Windows, check only the new actions you want and click **Save allowed actions
 - The new controls require the unlocked interactive desktop. They do not start while CS2 is already active. If a PC state change or timeout leaves the result uncertain, the dashboard shows **Interrupted**; inspect the PC before trying again. A job may take up to 120 seconds, or 180 seconds for logFc. There is no remote cancellation or automatic retry. **Do All** requires separate opt-in plus logFc, Apply Profile, Apply Graphics, and Play + Exec.
 - Test one action at a time, including denied permission, locked Windows, running CS2, pending local edits, a required local browser prompt, and a rollback to the old dashboard. Pause, Quit, Power On and basic actions should still work. Run the mock fixtures first; use a test or paired PC you explicitly intend to change for acceptance.
 
+## Play session controls
+
+After testing the compatible private dashboard and updated Home Agent together, opt in to **Close CS2** on Windows under **Home PC Remote Control > Save allowed actions**. On the private dashboard, look under **Play > Session controls**. The game is asked to close normally; the inline status and Activity distinguish a confirmed exit from an unconfirmed one. If you also opted in to **End CS2 task**, the dashboard can offer a separate warning and confirmation for the same instance. It expires shortly and is invalid if CS2 was restarted or the agent lost the original process. Never test either action during a match. No new action joins Do All or the default shortcuts.
+
+FACEIT Anti-Cheat sign-out is **not** wired to the dashboard. On a test Windows session, with CS2 closed and the verified FACEIT Anti-Cheat client visible, run `powershell -NoProfile -File home-remote/Test-FaceitAcSignOutPrototype.ps1` for a read-only check. The prototype requires the already-installed, hash-verified AutoHotkey runtime and does not download it. For a separately approved local acceptance test, the script's `-SignOut` option asks for confirmation before invoking the real client control. Check the resulting signed-out screen yourself. A missing or ambiguous control, different window, or unconfirmed result is not success.
+
 ## Development checks
 
 ```sh
 pwsh -NoProfile -File home-remote/Test-HomeRemote.ps1
+pwsh -NoProfile -File home-remote/Test-HomeSessionControls.ps1
 pwsh -NoProfile -File home-remote/Test-HomeAgentUpdateHandoff.ps1
 ```
 

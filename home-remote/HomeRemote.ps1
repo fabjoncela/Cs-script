@@ -17,7 +17,8 @@ $runKey='HKCU:\Software\Microsoft\Windows\CurrentVersion\Run'
 $runName='CafeLauncherHomeRemote'
 $actionsBasic=@('open-steam','open-nvidia','open-cafe','detect-pc')
 $actionsAdvanced=@('apply-profile','apply-graphics','play-exec','logfc','rdyrepeek','do-all')
-$actionsHome=$actionsBasic+$actionsAdvanced
+$actionsSession=@('close-cs2','end-cs2')
+$actionsHome=$actionsBasic+$actionsAdvanced+$actionsSession
 $revokePending=Join-Path $root 'UnpairPending'
 $psExe=Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
 [Net.ServicePointManager]::SecurityProtocol=[Net.SecurityProtocolType]::Tls12
@@ -390,6 +391,8 @@ function Write-HomeRemoteLog([string]$Action,[string]$Result,[long]$ElapsedMs=0)
         'logfc' {'FACEIT login'}
         'rdyrepeek' {'Set up Repeek'}
         'do-all' {'Do All'}
+        'close-cs2' {'Close CS2'}
+        'end-cs2' {'End CS2 task'}
         default {return}
     }
     $outcome=switch -CaseSensitive ($Result) {
@@ -399,6 +402,13 @@ function Write-HomeRemoteLog([string]$Action,[string]$Result,[long]$ElapsedMs=0)
         'detected_no_steam' {'Steam not detected'}
         'not_ready' {'PC or action not ready'}
         'blocked_cs2' {'blocked while CS2 is running'}
+        'cs2_closed' {'CS2 closed'}
+        'cs2_already_closed' {'CS2 was already closed in this session'}
+        'cs2_close_unconfirmed' {'CS2 did not exit; no task was forced to end'}
+        'cs2_ended' {'CS2 task ended'}
+        'cs2_target_changed' {'prior CS2 instance not available; no task ended'}
+        'cs2_target_unverified' {'could not verify one Steam CS2 process'}
+        'cs2_access_denied' {'Windows denied access'}
         'completed' {'completed'}
         'partial' {'partially completed'}
         'skipped' {'skipped'}
@@ -567,6 +577,268 @@ function Get-CafeSteamPrimaryCandidates {
 }
 
 # END SHARED STEAM PRIMARY LOOKUP
+
+function Initialize-HomeCS2ProcessApi {
+    if('CafeHomeCS2Process' -as [type]){return}
+    Add-Type -TypeDefinition @'
+using System;
+using System.ComponentModel;
+using System.Diagnostics;
+using System.Runtime.InteropServices;
+using System.Text;
+using Microsoft.Win32.SafeHandles;
+
+public sealed class CafeHomeCS2Process : IDisposable {
+    const uint QueryAndWait = 0x00101000; // SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION
+    const uint WaitTimeout = 258;
+    const uint ErrorAccessDenied = 5;
+    readonly SafeProcessHandle process;
+    public uint Id { get; private set; }
+    public uint Session { get; private set; }
+    public string Image { get; private set; }
+
+    [DllImport("kernel32.dll", SetLastError=true)]
+    static extern SafeProcessHandle OpenProcess(uint access, bool inherit, uint pid);
+    [DllImport("kernel32.dll", SetLastError=true)]
+    static extern bool ProcessIdToSessionId(uint pid, out uint session);
+    [DllImport("kernel32.dll", CharSet=CharSet.Unicode, SetLastError=true, ExactSpelling=true)]
+    static extern bool QueryFullProcessImageNameW(SafeProcessHandle process, uint flags, StringBuilder image, ref uint size);
+    [DllImport("kernel32.dll", SetLastError=true)]
+    static extern uint WaitForSingleObject(SafeProcessHandle process, uint milliseconds);
+    [DllImport("kernel32.dll")]
+    static extern bool CompareObjectHandles(SafeProcessHandle first, SafeProcessHandle second);
+    [DllImport("kernel32.dll", SetLastError=true)]
+    static extern bool TerminateProcess(SafeProcessHandle process, uint exitCode);
+    [DllImport("user32.dll")]
+    static extern uint GetWindowThreadProcessId(IntPtr window, out uint processId);
+    [DllImport("user32.dll")]
+    static extern bool IsWindowEnabled(IntPtr window);
+    [DllImport("user32.dll", SetLastError=true, ExactSpelling=true)]
+    static extern bool PostMessageW(IntPtr window, uint message, IntPtr wParam, IntPtr lParam);
+
+    public CafeHomeCS2Process(uint pid) {
+        process = OpenProcess(QueryAndWait, false, pid);
+        try {
+            if (process.IsInvalid) throw new Win32Exception(Marshal.GetLastWin32Error());
+            // The open handle keeps this PID from being recycled, even if it exits.
+            uint session;
+            if (!ProcessIdToSessionId(pid, out session)) throw new Win32Exception(Marshal.GetLastWin32Error());
+            var image = new StringBuilder(32768);
+            uint size = (uint)image.Capacity;
+            if (!QueryFullProcessImageNameW(process, 0, image, ref size)) throw new Win32Exception(Marshal.GetLastWin32Error());
+            Id = pid;
+            Session = session;
+            Image = image.ToString();
+        } catch { process.Dispose(); throw; }
+    }
+
+    public bool WaitForExit(uint milliseconds) {
+        uint answer = WaitForSingleObject(process, milliseconds);
+        if (answer == 0) return true;
+        if (answer == WaitTimeout) return false;
+        throw new Win32Exception(Marshal.GetLastWin32Error());
+    }
+
+    public void RequestClose() {
+        if (WaitForExit(0)) return;
+        IntPtr window;
+        try {
+            using (var view = Process.GetProcessById((int)Id)) window = view.MainWindowHandle;
+        } catch (ArgumentException) {
+            if (WaitForExit(0)) return;
+            throw;
+        }
+        uint owner;
+        if (window == IntPtr.Zero || !IsWindowEnabled(window) ||
+            GetWindowThreadProcessId(window, out owner) == 0 || owner != Id || WaitForExit(0)) return;
+        if (!PostMessageW(window, 0x0010, IntPtr.Zero, IntPtr.Zero) &&
+            Marshal.GetLastWin32Error() == ErrorAccessDenied) throw new Win32Exception(5);
+    }
+
+    public bool EndSameProcess() {
+        if (WaitForExit(0)) return false;
+        using (var target = OpenProcess(1, false, Id)) { // PROCESS_TERMINATE only
+            if (target.IsInvalid) throw new Win32Exception(Marshal.GetLastWin32Error());
+            if (!CompareObjectHandles(process, target) || WaitForExit(0)) return false;
+            // The least-privilege handle is the already verified object, not a fresh name lookup.
+            if (!TerminateProcess(target, 1)) throw new Win32Exception(Marshal.GetLastWin32Error());
+            return true;
+        }
+    }
+
+    public void Dispose() { process.Dispose(); }
+}
+'@ -ErrorAction Stop
+}
+
+function Test-HomeCS2FixedFile([string]$Path) {
+    if($Path -notmatch '^[A-Za-z]:\\[^:\r\n<>"/|?*]+\z'){return $false}
+    try{
+        $full=[IO.Path]::GetFullPath($Path)
+        if($full -ine $Path){return $false}
+        $root=[IO.Path]::GetPathRoot($full)
+        if(([IO.DriveInfo]::new($root)).DriveType -ne [IO.DriveType]::Fixed){return $false}
+        $current=$root
+        $nodes=$full.Substring($root.Length).Split([char]92)
+        for($i=0;$i -lt $nodes.Length;$i++){
+            $current=[IO.Path]::Combine($current,$nodes[$i])
+            $isParent=$i -lt $nodes.Length-1
+            $attributes=[IO.File]::GetAttributes($current)
+            if(($attributes -band [IO.FileAttributes]::ReparsePoint) -or
+                ([bool]($attributes -band [IO.FileAttributes]::Directory) -ne $isParent)){return $false}
+        }
+        return $true
+    }catch{return $false}
+}
+
+function Read-HomeCS2SteamMetadata([string]$Path,[int]$Limit) {
+    if(-not (Test-HomeCS2FixedFile $Path)){return}
+    $stream=$null
+    try{
+        $stream=[IO.File]::OpenRead($Path)
+        if($stream.Length -lt 1 -or $stream.Length -gt $Limit){return}
+        $reader=[IO.StreamReader]::new($stream)
+        try{return $reader.ReadToEnd()}finally{$reader.Dispose()}
+    }catch{}
+    finally{if($stream){$stream.Dispose()}}
+}
+
+function Test-HomeCS2SteamImage([string]$Image) {
+    $capture=[regex]::Match($Image,'(?i)\A([A-Za-z]:(?:\\[^\\]+)*)\\steamapps\\common\\([A-Za-z0-9 _.-]{1,120})\\game\\bin\\win64\\cs2\.exe\z')
+    if(-not $capture.Success -or -not (Test-HomeCS2FixedFile $Image)){return $false}
+    # Take the exact library from the process image, not a first-match file search.
+    $library=$capture.Groups[1].Value
+    $folder=$capture.Groups[2].Value
+    if($folder -in @('.','..') -or $folder -ne $folder.TrimEnd([char[]]@(' ','.'))){return $false}
+    if($library -match '^[A-Za-z]:$'){$library+='\'}
+    $steam=Get-CafeSteamPrimaryCandidates -LocalOnly
+    if(-not $steam -or $steam -isnot [string]){return $false}
+    $primary=[IO.Path]::GetDirectoryName($steam)
+    if($primary.TrimEnd([char]92) -ine $library.TrimEnd([char]92)){
+        $vdf=Read-HomeCS2SteamMetadata ([IO.Path]::Combine($primary,'steamapps\libraryfolders.vdf')) 262144
+        if(-not $vdf){return $false}
+        $listed=$false
+        foreach($entry in [regex]::Matches($vdf,'(?im)^\s*"(?:path|\d+)"\s+"([^"\r\n]+)"')){
+            $candidate=$entry.Groups[1].Value.Replace('\\','\').Replace('/','\').TrimEnd([char]92)
+            if($candidate -ieq $library.TrimEnd([char]92)){$listed=$true;break}
+        }
+        if(-not $listed){return $false}
+    }
+    $manifest=Read-HomeCS2SteamMetadata ([IO.Path]::Combine($library,'steamapps\appmanifest_730.acf')) 262144
+    if(-not $manifest){return $false}
+    $ids=[regex]::Matches($manifest,'(?im)^\s*"appid"\s+"(\d+)"\s*$')
+    $installs=[regex]::Matches($manifest,'(?im)^\s*"installdir"\s+"([^"\r\n]+)"\s*$')
+    return ($ids.Count -eq 1 -and $ids[0].Groups[1].Value -ceq '730' -and
+            $installs.Count -eq 1 -and $installs[0].Groups[1].Value -ieq $folder)
+}
+
+function Get-HomeCS2SessionId {
+    $self=[Diagnostics.Process]::GetCurrentProcess()
+    try{return $self.SessionId}finally{$self.Dispose()}
+}
+
+function Get-HomeCS2SessionProcessIds([uint32]$Session) {
+    $candidates=[Diagnostics.Process]::GetProcessesByName('cs2')
+    try{
+        foreach($candidate in $candidates){
+            if(-not $candidate.HasExited -and $candidate.SessionId -eq $Session){[uint32]$candidate.Id}
+        }
+    }finally{foreach($candidate in $candidates){$candidate.Dispose()}}
+}
+
+function Open-HomeCS2SessionProcess([uint32]$Id) {
+    Initialize-HomeCS2ProcessApi
+    return [CafeHomeCS2Process]::new($Id)
+}
+
+function Clear-HomeCS2ForceTarget($Force) {
+    if($Force['Target']){$Force['Target'].Dispose()}
+    $Force.Clear()
+}
+
+function Test-HomeCS2SessionJob($Job) {
+    if($Job.id -isnot [string] -or $Job.id -cnotmatch '\A[A-Za-z0-9_-]{43}\z' -or
+       $null -ne $Job.profile -or $null -ne $Job.revision){return $false}
+    $names=if($Job -is [Collections.IDictionary]){$Job.Keys}else{$Job.PSObject.Properties.Name}
+    if(@($names | Where-Object {$_ -cnotin @('id','action','profile','revision','close_id')}).Count){return $false}
+    $closeId=if($Job -is [Collections.IDictionary]){
+        if($Job.Contains('close_id')){$Job['close_id']}
+    }else{
+        $prop=$Job.PSObject.Properties['close_id']
+        if($prop){$prop.Value}
+    }
+    if($Job.action -ceq 'end-cs2'){
+        return ($closeId -is [string] -and $closeId -cmatch '\A[A-Za-z0-9_-]{43}\z' -and $closeId -cne $Job.id)
+    }
+    return ($Job.action -ceq 'close-cs2' -and 'close_id' -cnotin $names)
+}
+
+function Start-HomeCS2SessionAction($Job,$Config,$State,$Force) {
+    $target=$null
+    $confirmationAge=$null
+    $forceAction=$Job.action -ceq 'end-cs2'
+    if(-not (Test-HomeCS2SessionJob $Job)){return 'failed'}
+    try{
+        # Force authorization is single-use, local, and never survives a restart.
+        if($forceAction){
+            if(-not $Force['Target'] -or $Force.Job -cne $Job.close_id -or $Force.Origin -cne $Config.Origin -or
+               $Force.Token -cne $Config.Token -or $Force.Age.ElapsedMilliseconds -ge 60000){return 'cs2_target_changed'}
+            $target=$Force['Target']
+            $confirmationAge=$Force.Age
+            $Force.Clear()
+        }else{Clear-HomeCS2ForceTarget $Force}
+
+        if($State.Paused -or $State.Quitting -or -not (Test-HomeMode) -or -not (Test-HomeUnlockedDesktop)){
+            return 'not_ready'
+        }
+        $session=Get-HomeCS2SessionId
+        $gameIds=@(Get-HomeCS2SessionProcessIds $session)
+        if($forceAction){
+            if($target.WaitForExit(0) -or $gameIds.Count -ne 1 -or $gameIds[0] -ne $target.Id){
+                return 'cs2_target_changed'
+            }
+        }else{
+            if(-not $gameIds.Count){return 'cs2_already_closed'}
+            if($gameIds.Count -ne 1){return 'cs2_target_unverified'}
+            $target=Open-HomeCS2SessionProcess $gameIds[0]
+        }
+        if($target.Session -ne $session -or -not (Test-HomeCS2SteamImage $target.Image)){
+            return 'cs2_target_unverified'
+        }
+        # Local permissions/desktop may have changed during metadata validation.
+        $fresh=Read-HomeConfig
+        if($State.Paused -or $State.Quitting -or -not (Test-HomeMode) -or -not (Test-HomeUnlockedDesktop) -or
+           $fresh.Token -cne $Config.Token -or $fresh.Origin -cne $Config.Origin -or
+           $Job.action -cnotin $fresh.Allowed -or ($forceAction -and 'close-cs2' -cnotin $fresh.Allowed)){
+            return 'not_ready'
+        }
+        if($forceAction){
+            if($confirmationAge.ElapsedMilliseconds -ge 60000 -or -not $target.EndSameProcess()){
+                return 'cs2_target_changed'
+            }
+            if($target.WaitForExit(6000)){return 'cs2_ended'}
+            return 'failed'
+        }
+        $target.RequestClose()
+        if($target.WaitForExit(6000)){return 'cs2_closed'}
+        $Force['Target']=$target
+        $Force.Job=$Job.id
+        $Force.Origin=$Config.Origin
+        $Force.Token=$Config.Token
+        $Force.Age=[Diagnostics.Stopwatch]::StartNew()
+        $target=$null
+        return 'cs2_close_unconfirmed'
+    }catch{
+        $errorDetail=$_.Exception
+        while($errorDetail){
+            if($errorDetail -is [ComponentModel.Win32Exception] -and $errorDetail.NativeErrorCode -eq 5){
+                return 'cs2_access_denied'
+            }
+            $errorDetail=$errorDetail.InnerException
+        }
+        return 'failed'
+    }finally{if($target){$target.Dispose()}}
+}
 
 function Invoke-HomeSteamFastPath([string]$Action) {
     if($Action -cnotin @('open-steam','detect-pc')){return}
@@ -1198,20 +1470,47 @@ function Get-HomeAdvertisedActions($Config,[bool]$Ready,[ref]$PlayBlocker) {
     return $available
 }
 
-function Invoke-HomeAgentPoll($Config,[bool]$Ready,[ref]$RetryV2After,[bool]$Paused=$false,[bool]$LauncherMissing=$false) {
+function Invoke-HomeAgentPoll($Config,[bool]$Ready,[ref]$RetryV2After,[bool]$Paused=$false,[bool]$LauncherMissing=$false,
+                              [ref]$SessionNegotiated) {
     $reportPause=$Paused -and -not $Ready
     $now=[DateTime]::UtcNow.Ticks
     if($now -ge $RetryV2After.Value){
         try{
             $playBlocker=if($LauncherMissing -and -not $reportPause){'launcher_missing'}else{''}
             $available=@(Get-HomeAdvertisedActions $Config $Ready ([ref]$playBlocker))
-            $answer=Call-Home $Config.Origin $Config.Token '/device/v2/poll' @{ready=$Ready;allowed=$available} $reportPause $playBlocker
-            return @{Version=2;Answer=$answer;Allowed=$available}
+            $sessionAllowed=@()
+            if($SessionNegotiated -and $SessionNegotiated.Value -and $Ready){
+                $sessionAllowed=@($Config.Allowed | Where-Object {$_ -cin $actionsSession})
+                if('close-cs2' -cnotin $sessionAllowed){$sessionAllowed=@($sessionAllowed | Where-Object {$_ -cne 'end-cs2'})}
+                if($sessionAllowed.Count -and -not (Test-HomeUnlockedDesktop)){
+                    $playBlocker='desktop_locked'
+                    $sessionAllowed=@()
+                }
+            }
+            try{
+                $answer=Call-Home $Config.Origin $Config.Token '/device/v2/poll' @{ready=$Ready;allowed=($available+$sessionAllowed)} $reportPause $playBlocker
+            }catch{
+                $response=$_.Exception.Response
+                if(-not $sessionAllowed.Count -or -not $response -or [int]$response.StatusCode -ne 400){throw}
+                # Rollback to an older v2 backend may reject these action names.
+                # Retry the negotiation once, without sending session permissions.
+                $SessionNegotiated.Value=$false
+                $sessionAllowed=@()
+                $answer=Call-Home $Config.Origin $Config.Token '/device/v2/poll' @{ready=$Ready;allowed=$available} $reportPause $playBlocker
+            }
+            if($SessionNegotiated){
+                $feature=if($answer -is [Collections.IDictionary]){$answer['session_controls_v1']}
+                         elseif($answer -and $answer.PSObject.Properties['session_controls_v1']){$answer.session_controls_v1}
+                $SessionNegotiated.Value=$feature -is [bool] -and $feature
+                if(-not $SessionNegotiated.Value){$sessionAllowed=@()}
+            }
+            return @{Version=2;Answer=$answer;Allowed=($available+$sessionAllowed)}
         }catch{
             # Legacy dashboards return 400 for unknown device paths. This fallback
             # sends only basic permissions. Never downgrade a rejected pairing.
             $response=$_.Exception.Response
             if(-not $response -or [int]$response.StatusCode -notin @(400,404,405,501)){throw}
+            if($SessionNegotiated){$SessionNegotiated.Value=$false}
             $RetryV2After.Value=$now+[TimeSpan]::FromSeconds(60).Ticks
         }
     }
@@ -1236,7 +1535,7 @@ function New-CafeHomeErrorReport([string]$Build,$Diagnostic) {
     $action=[string]$Diagnostic.Action
     $step=[string]$Diagnostic.Step
     $result=[string]$Diagnostic.Result
-    if($action -cnotin @('none','open-steam','open-nvidia','open-cafe','detect-pc','apply-profile','apply-graphics','play-exec','logfc','rdyrepeek','do-all') -or
+    if($action -cnotin @('none','open-steam','open-nvidia','open-cafe','detect-pc','apply-profile','apply-graphics','play-exec','logfc','rdyrepeek','do-all','close-cs2','end-cs2') -or
        $step -cnotin @('configuration','poll','validate-job','preflight','execute-action','publish-result') -or
        $result -cnotin @('not_found','not_ready','failed','partial','interrupted','unreachable','rejected','endpoint_busy','endpoint_error','endpoint_denied')){
         return
@@ -1355,7 +1654,7 @@ function Show-CafeHomeErrorReport([string]$Build,$Diagnostic,$MenuState) {
 
 function Set-CafeHomeAgentError($State,[string]$Action,[string]$Step,[string]$Result,[long]$ElapsedMs) {
     # Ignore identical repeated failures during an outage; never log raw text.
-    if($Action -cnotin @('none','open-steam','open-nvidia','open-cafe','detect-pc','apply-profile','apply-graphics','play-exec','logfc','rdyrepeek','do-all')){$Action='none'}
+    if($Action -cnotin @('none','open-steam','open-nvidia','open-cafe','detect-pc','apply-profile','apply-graphics','play-exec','logfc','rdyrepeek','do-all','close-cs2','end-cs2')){$Action='none'}
     if($Step -cnotin @('configuration','poll','validate-job','preflight','execute-action','publish-result') -or
        $Result -cnotin @('not_found','not_ready','failed','partial','interrupted','unreachable','rejected','endpoint_busy','endpoint_error','endpoint_denied')){return}
     $key=$Action+'|'+$Step+'|'+$Result
@@ -1373,6 +1672,11 @@ function Set-CafeHomeAgentError($State,[string]$Action,[string]$Step,[string]$Re
 
 function Invoke-HomeAgentWork($State,$Wake,$Managed) {
     $retryV2After=[long]0
+    $sessionNegotiated=$false
+    $sessionOrigin=$null
+    $sessionToken=$null
+    $force=@{}
+    try{
     while(-not $State.Quitting -and (Test-Path -LiteralPath $configPath -PathType Leaf)){
         if($Managed){
             if(-not (Test-HomeMode) -or -not (Test-HomeManagedLaunch $Managed) -or
@@ -1385,6 +1689,16 @@ function Invoke-HomeAgentWork($State,$Wake,$Managed) {
         $diagnosticClock=[Diagnostics.Stopwatch]::StartNew()
         try{
             $cfg=Read-HomeConfig
+            if($cfg.Origin -cne $sessionOrigin -or $cfg.Token -cne $sessionToken){
+                $sessionNegotiated=$false
+                $sessionOrigin=$cfg.Origin
+                $sessionToken=$cfg.Token
+            }
+            if($force['Target'] -and ($force.Origin -cne $cfg.Origin -or $force.Token -cne $cfg.Token -or
+                $force.Age.ElapsedMilliseconds -ge 60000 -or $State.Paused -or $State.Quitting -or
+                'close-cs2' -cnotin $cfg.Allowed -or 'end-cs2' -cnotin $cfg.Allowed)){
+                Clear-HomeCS2ForceTarget $force
+            }
             $localReady=(-not $State.Paused -and -not $State.Quitting)
             $pairedLauncher=$cfg.Launcher
             $launcherMissing=$false
@@ -1402,7 +1716,7 @@ function Invoke-HomeAgentWork($State,$Wake,$Managed) {
             }
             $diagnosticStep='poll'
             $diagnosticClock.Restart()
-            $poll=Invoke-HomeAgentPoll $cfg $isReady ([ref]$retryV2After) ($State.Paused -and -not $State.Quitting) $launcherMissing
+            $poll=Invoke-HomeAgentPoll $cfg $isReady ([ref]$retryV2After) ($State.Paused -and -not $State.Quitting) $launcherMissing ([ref]$sessionNegotiated)
             $answer=$poll.Answer
             $State.LastWake=ConvertTo-HomeWakeSummary $answer.last_wake ([DateTimeOffset]::UtcNow.ToUnixTimeSeconds())
             $State.LastPoll=[DateTime]::UtcNow.Ticks
@@ -1419,6 +1733,7 @@ function Invoke-HomeAgentWork($State,$Wake,$Managed) {
                 $diagnosticAction=$action
                 $advanced=($action -is [string] -and $action -cin $actionsAdvanced)
                 $basic=($action -is [string] -and $action -cin $actionsBasic)
+                $sessionAction=($action -is [string] -and $action -cin $actionsSession)
                 if($id -isnot [string] -or $id -cnotmatch '^[A-Za-z0-9_-]{24,64}$'){throw 'Invalid Home Remote job.'}
                 if($poll.Version -eq 1 -and -not $basic){throw 'Unsupported legacy Home Remote job.'}
                 $elapsed=[Diagnostics.Stopwatch]::StartNew()
@@ -1433,6 +1748,7 @@ function Invoke-HomeAgentWork($State,$Wake,$Managed) {
                 try{$fresh=Read-HomeConfig}catch{}
                 if($poll.Version -eq 2 -and (-not (Test-HomeV2JobFields $job) -or
                    ($advanced -and -not (Test-HomeAdvancedJob $job)) -or
+                   ($sessionAction -and -not (Test-HomeCS2SessionJob $job)) -or
                    ($basic -and ($null -ne $job.profile -or $null -ne $job.revision)))){
                     $result='failed'
                     $failureStep='validate-job'
@@ -1447,6 +1763,7 @@ function Invoke-HomeAgentWork($State,$Wake,$Managed) {
                     $preflightMs=$elapsed.ElapsedMilliseconds
                     $diagnosticClock.Restart()
                     if($basic){$result=Start-HomeAction $action $fresh.Launcher $Managed $lease $id}
+                    elseif($sessionAction){$result=Start-HomeCS2SessionAction $job $fresh $State $force}
                     elseif($advanced){
                         $State.AdvancedBusy=$true
                         try{$result=Start-HomeAdvancedAction $job $fresh.Launcher $fresh ([ref]$reason) $Managed ([ref]$steps)}
@@ -1498,6 +1815,7 @@ function Invoke-HomeAgentWork($State,$Wake,$Managed) {
         }
         if($waitMs -gt 0 -and -not $State.Quitting){[void]$Wake.WaitOne($waitMs)}
     }
+    }finally{if($force['Target']){Clear-HomeCS2ForceTarget $force}}
     # Best-effort disconnected status on intentional quit; never revoke or erase pairing here.
     if(-not $Managed -and $State.Quitting -and (Test-HomeMode) -and (Test-Path -LiteralPath $configPath -PathType Leaf)){
         try{
@@ -1803,6 +2121,9 @@ function Show-HomeAgentTray($Managed) {
                      'Test-CafeSteamFastPath','Get-CafeSteamPrimaryCandidates','Invoke-HomeSteamFastPath',
                      'Send-HomeAgentReceipt','Send-HomeAgentResult','ConvertTo-HomeWakeSummary','Invoke-HomeAgentWork','Test-HomeUnlockedDesktop',
                      'Test-HomeAdvancedJob','Test-HomeV2JobFields','Start-HomeAdvancedAction','Read-HomeDoAllDetail','Get-HomeAdvertisedActions','Invoke-HomeAgentPoll','Set-CafeHomeAgentError')
+        $functions+=@('Initialize-HomeCS2ProcessApi','Test-HomeCS2FixedFile','Read-HomeCS2SteamMetadata',
+                      'Test-HomeCS2SteamImage','Get-HomeCS2SessionId','Get-HomeCS2SessionProcessIds','Open-HomeCS2SessionProcess',
+                      'Clear-HomeCS2ForceTarget','Test-HomeCS2SessionJob','Start-HomeCS2SessionAction')
         if($Managed){
             $functions+=@('Test-HomeManagedSafeItem','Read-HomeManagedRecord','Get-HomeManagedFileDigest','Get-HomeManagedBootstrap',
                           'Test-HomeManagedRecordIdentity','Test-HomeManagedLaunch','Test-HomeManagedStop',
@@ -1838,7 +2159,7 @@ Invoke-HomeAgentWork $shared $signal $managedWorker
         [void]$worker.AddScript($entry).AddArgument($state).AddArgument($wake).AddArgument(@{
             configPath=$configPath; settingsPath=$settingsPath; runKey=$runKey; runName=$runName
             agentPollIdentity=$agentPollIdentity
-            actionsHome=$actionsHome; actionsBasic=$actionsBasic; actionsAdvanced=$actionsAdvanced; revokePending=$revokePending; psExe=$psExe
+            actionsHome=$actionsHome; actionsBasic=$actionsBasic; actionsAdvanced=$actionsAdvanced; actionsSession=$actionsSession; revokePending=$revokePending; psExe=$psExe
         }).AddArgument($Managed)
         $pending=$worker.BeginInvoke()
 
@@ -2158,7 +2479,8 @@ if(Test-Path -LiteralPath $configPath -PathType Leaf){
     }catch{$pairedSelection=@()}
 }
 $labels=@('Open Steam','Open NVIDIA Control Panel','Open Cafe','Detect PC',
-          'Apply Profile','Apply Graphics','Play + Exec','FACEIT login (logFc)','Set up Repeek','Do All (requires logFc and all three Play permissions)')
+          'Apply Profile','Apply Graphics','Play + Exec','FACEIT login (logFc)','Set up Repeek','Do All (requires logFc and all three Play permissions)',
+          'Close CS2','End CS2 task (requires separate confirmation)')
 for($index=0;$index -lt $actionsHome.Count;$index++){
     $action=$actionsHome[$index]
     $checked=if($null -eq $pairedSelection){$action -cin $actionsBasic}else{$action -cin $pairedSelection}
@@ -2168,7 +2490,7 @@ $form.Controls.Add($allowedList)
 $allowedHint=New-Object Windows.Forms.Label
 $allowedHint.Location=New-Object Drawing.Point(15,300)
 $allowedHint.Size=New-Object Drawing.Size(510,36)
-$allowedHint.Text='Play and FACEIT are off by default. They need an unlocked desktop and no running CS2. Complete any FACEIT or Chrome prompts on the PC.'
+$allowedHint.Text='Play, FACEIT and session controls are off by default and need an unlocked desktop. Close CS2 first before using Play or FACEIT.'
 $form.Controls.Add($allowedHint)
 $saveAllowed=New-Object Windows.Forms.Button
 $saveAllowed.Text='Save allowed actions'

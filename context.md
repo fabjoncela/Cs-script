@@ -457,6 +457,14 @@ If the result post fails transiently, the agent makes bounded retries of that sa
 
 **Before enabling the pilot:** test an update with CS2 running and a job in progress; bad signatures, interrupted downloads, offline GitHub, failed restarts, and recovery; moving a portable BAT and starting a test build; and migration with an already paired PC. Verify the shortcut and phone button open the same production copy and that no rollback resets consent or pairing.
 
+### Play session controls
+
+The paired Home Agent advertises **Close CS2** and **End CS2 task** only to a compatible private dashboard and only after local opt-in under **Home PC Remote Control > Save allowed actions**. End also requires Close permission and a separate phone confirmation tied to a recent unconfirmed close. The worker recognizes one local Steam app 730 installation in the active, unlocked Windows session, requests a normal close of its verified window, and waits briefly for exit. A single in-memory Windows process handle binds an optional force request to the same CS2 process for at most 60 seconds; it is not a fresh process-by-name kill and never escalates automatically. No Steam or FACEIT process is targeted. Results are fixed codes and only the same receipt may be retried. Public Web Runner, Do All, standard Internet Cafe mode, and the launch-time CS2 guard are unchanged.
+
+**Rollout:** Merging does not install an updated paired agent. Update Cafe and start the matching verified agent from Home PC Remote Control while idle. No new pairing is needed. Verify on a game menu or practice session, not a match.
+
+**FACEIT Anti-Cheat sign-out is local prototype only.** The private phone button stays disabled. The prototype looks for the installed, signed client's actual Logout and Login with Faceit controls via accessibility, never a guessed coordinate, and never stops the process, service, or driver. A real signed-in client and an authorized local test are still needed to verify the supported control and resulting state before remote wiring. See the [backend session controls plan](https://github.com/fabjoncela/cafelauncher-backend/blob/main/context.md#play-session-controls).
+
 ### ProDesk dashboard deployment plan
 
 **Deployed and verified.** `Cs-script` owns the Windows Home agent and the opt-in `cafe.bat` integration. The Linux dashboard, Wake-on-LAN relay, and updater live in [`cafelauncher-backend` on `main`](https://github.com/fabjoncela/cafelauncher-backend/blob/main/context.md#private-prodesk-home-remote-dashboard). Internet Cafe mode does not fetch or start the Home agent.

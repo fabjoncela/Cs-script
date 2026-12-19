@@ -125,7 +125,7 @@ foreach($case in @(
         $fixture=@{ProgressPosts=0;ResultPosts=0;PollCount=0;Status=$null;DiagnosticStep=$null;Reason=$null
                    TimingCapability=$case.TimingCapability;Timing=$null;Launcher=$dummyLauncher;RunChild=[bool]$case.Code;AdvertiseReason=$case.Capability;DetailCapability=$case.DetailCapability;Detail=$null;OutcomeCapability=$case.OutcomeCapability;Steps=$null}
         $exe=if($case.Code){$realPs}else{'not-a-real-executable.exe'}
-        $locals=@{actionsBasic=@();actionsAdvanced=@('do-all');configPath=$case.Path;psExe=$exe}
+        $locals=@{actionsBasic=@();actionsSession=@();actionsAdvanced=@('do-all');configPath=$case.Path;psExe=$exe}
         $null=$worker.AddScript($wire).AddArgument($locals).AddArgument($state).AddArgument($signal).AddArgument($fixture).Invoke()
         if($case.Timing){
             if($fixture.Timing.Count -ne 2 -or $fixture.Timing.preflight_ms -isnot [long] -or
