@@ -105,6 +105,14 @@ function Write-TransitionSeedTargetPin([string]$Seed,[string]$SeedVersion,[strin
         '            }'
     )
     $result=$Seed.Replace($insertBefore,($lines -join $script:CRLF)+$script:CRLF+$insertBefore)
+    $offerBefore='        $remoteRelease=[version]::Parse($remoteMatch.Groups[1].Value)'
+    if([regex]::Matches($result,[regex]::Escape($offerBefore)).Count -ne 1){throw 'Seed offer structure changed.'}
+    $offerCheck=@(
+        ('        if($remoteMatch.Groups[1].Value -cne ''{0}''){{return}}' -f $TargetVersion),
+        '        $exactOfferBytes=([Text.UTF8Encoding]::new($false)).GetBytes($remoteText.Replace("`r`n","`n").Replace("`r","`n").Replace("`n","`r`n"))',
+        ('        if((Get-CafeSetupSha $exactOfferBytes) -cne ''{0}''){{throw ''Managed Cafe update does not match the independently approved replacement.''}}' -f $TargetSha256)
+    )
+    $result=$result.Replace($offerBefore,($offerCheck -join $script:CRLF)+$script:CRLF+$offerBefore)
     $null=Get-TransitionBatAst $result $SeedVersion
     if($script:Utf8.GetByteCount($result) -gt 1000000){throw 'Pinned portable seed exceeds the updater limit.'}
     return $result
