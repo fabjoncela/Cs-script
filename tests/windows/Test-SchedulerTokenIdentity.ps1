@@ -12,13 +12,17 @@ function Assert([bool]$condition, [string]$message) { if (-not $condition) { thr
 function Wait-Observation([string]$path) {
     for ($i=0; $i -lt 60; $i++) {
         if (Test-Path -LiteralPath $path -PathType Leaf) { return (Get-Content -Raw -LiteralPath $path | ConvertFrom-Json) }
+        $errorPath = [IO.Path]::ChangeExtension($path, 'error')
+        if (Test-Path -LiteralPath $errorPath -PathType Leaf) {
+            throw ('Native fixture error: ' + (Get-Content -Raw -LiteralPath $errorPath))
+        }
         Start-Sleep -Milliseconds 250
     }
     throw ('No fixture observation: ' + [IO.Path]::GetFileName($path))
 }
 function Get-InstanceEvents([string]$path, [datetime]$start) {
     # Service-authored XML, not localized message text or a task-provided report.
-    $filter = @{ LogName = 'Microsoft-Windows-TaskScheduler/Operational'; Id = 129, 200; StartTime = $start }
+    $filter = @{ LogName = 'Microsoft-Windows-TaskScheduler/Operational'; Id = 100, 101, 102, 104, 110, 129, 200, 201, 202, 203; StartTime = $start }
     $queryErrors = @()
     $events = Get-WinEvent -FilterHashtable $filter -ErrorAction SilentlyContinue -ErrorVariable queryErrors
     foreach ($queryError in $queryErrors) {
@@ -89,7 +93,16 @@ try {
     $run = $record.Run($null)
     $guid = [guid]$run.InstanceGuid
     Assert ($guid -ne [guid]::Empty) 'Scheduler did not assign an instance.'
-    $scheduledFacts = Wait-Observation (Join-Path $data 'scheduled.json')
+    try { $scheduledFacts = Wait-Observation (Join-Path $data 'scheduled.json') }
+    catch {
+        $fresh = $folder.GetTask($taskName)
+        Write-Host ('Hosted fixture task observation missing: state=' + $fresh.State + '; last result=' + $fresh.LastTaskResult)
+        foreach ($event in @(Get-InstanceEvents $record.Path $start)) {
+            Write-Host ('Fixture event ' + $event.Id + '; ResultCode=' + [string]$event.Fields['ResultCode'] +
+                '; ErrorCode=' + [string]$event.Fields['ErrorCode'] + '; keys=' + (($event.Fields.Keys | Sort-Object) -join ','))
+        }
+        throw
+    }
     Assert ($directFacts.sid -ceq $sid -and $scheduledFacts.sid -ceq $sid) 'The owner SID should be shared by both fixture processes.'
     Assert ($directFacts.pid -eq $directProc.Id -and $directFacts.pid -ne $scheduledFacts.pid) 'Fixture process IDs are wrong.'
     Assert ($directFacts.luid -cne $scheduledFacts.luid -and $scheduledFacts.type -eq 4) 'Expected independent LSA logons including a Scheduler batch logon.'

@@ -43,10 +43,17 @@ internal static class SchedulerTokenProbe
         string root = Path.GetDirectoryName(typeof(SchedulerTokenProbe).Assembly.Location);
         if (!Path.GetFileName(root).StartsWith("CafeSchedulerFixture-", StringComparison.Ordinal)) return 64;
         string data = Path.Combine(root, "data");
-        File.WriteAllText(Path.Combine(data, role + ".tmp"), Observe());
+        try { File.WriteAllText(Path.Combine(data, role + ".tmp"), Observe()); }
+        catch (Exception error)
+        {
+            // Diagnostics only, no stack, paths or OS error text from the fixture account.
+            string message = error is InvalidOperationException ? error.Message : error.GetType().Name;
+            File.WriteAllText(Path.Combine(data, role + ".error"), message);
+            return 66;
+        }
         File.Move(Path.Combine(data, role + ".tmp"), Path.Combine(data, role + ".json"));
         string stop = Path.Combine(data, role + ".stop");
-        for (int i = 0; i < 300 && !File.Exists(stop); i++) Thread.Sleep(100);
+        for (int i = 0; i < 600 && !File.Exists(stop); i++) Thread.Sleep(100);
         return 0;
     }
 
