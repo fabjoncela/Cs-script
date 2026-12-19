@@ -9,6 +9,8 @@ if($env:GITHUB_ACTIONS -cne 'true' -or $env:RUNNER_ENVIRONMENT -cne 'github-host
    $env:RUNNER_OS -cne 'Windows' -or $env:TEST_INSTALL_AUTHORIZED -cne 'true'){
     throw 'This script must not run off an approved disposable GitHub-hosted Windows VM.'
 }
+$consent=$env:CAFE_TEST_CASE -ceq 'consent'
+if($env:CAFE_TEST_CASE -cnotin @('native','consent')){throw 'Unknown hosted acceptance case.'}
 $sourceSha='8e21195e472369855fbfda8f3fa45f054fb045f2'
 $tag='cafe-managed-setup-v2026.12.19.14'
 $installerSha=$env:TEST_INSTALLER_SHA256
@@ -67,6 +69,14 @@ if($LASTEXITCODE -or (Get-Item -LiteralPath $artifact).Length -ne $asset[0].size
 & $cli attestation verify $artifact --repo fabjoncela/Cs-script --signer-workflow fabjoncela/Cs-script/.github/workflows/cafe-managed-setup-release.yml --signer-digest $sourceSha --source-ref ('refs/tags/'+$tag) --source-digest $sourceSha --deny-self-hosted-runners --cert-oidc-issuer https://token.actions.githubusercontent.com --predicate-type https://slsa.dev/provenance/v1 --hostname github.com
 if($LASTEXITCODE){throw 'GitHub build proof failed; no installation attempted.'}
 
+if($consent){
+    $seedSource=Join-Path $env:GITHUB_WORKSPACE 'seed-source'
+    $transitionSource=Join-Path $env:GITHUB_WORKSPACE 'transition-source'
+    if((& git -C $seedSource rev-parse HEAD) -cne '7491b441577ac0395b30704578d91131e9194ace' -or $LASTEXITCODE){throw 'Seed source not exact.'}
+    if((& git -C $transitionSource rev-parse HEAD) -cne '4bdb5da15201e7e3a27bd43baaa8dbb148b0e2e2' -or $LASTEXITCODE){throw 'Transition generator not exact.'}
+    & (Join-Path $PSScriptRoot 'New-CafeHostedTransitionFixture.ps1') -SeedTemplate (Join-Path $seedSource 'cafe.bat') -TargetTemplate (Join-Path $ApprovedSource 'cafe.bat') -TransitionModule (Join-Path $transitionSource 'launcher\managed\CafeManagedTransitionRelease.psm1') -StageRoot $folder
+}
+
 $names=@('CafeLauncherHomeRemote','CafeLauncherHomeManagedUpdate')
 if(@(Get-ScheduledTask|Where-Object {$_.TaskName -cin $names}).Count){throw 'Preexisting Cafe task on clean hosted VM.'}
 $childName='CafeTest'+[Guid]::NewGuid().ToString('N').Substring(0,10)
@@ -87,11 +97,27 @@ try{
     }
     $acl.AddAccessRule([Security.AccessControl.FileSystemAccessRule]::new($child.SID,'ReadAndExecute','ContainerInherit,ObjectInherit','None','Allow'))
     Set-Acl -LiteralPath $folder -AclObject $acl
-    $runner=Join-Path $folder 'Invoke-CafeHostedInternetInstallerChild.ps1'
-    Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'Invoke-CafeHostedInternetInstallerChild.ps1') -Destination $runner
-    Copy-Item -LiteralPath (Join-Path $ApprovedSource 'home-remote\managed\CafeManagedCore.psm1') -Destination (Join-Path $folder 'CafeManagedCore.psm1')
-    $argline='-NoLogo -NoProfile -NonInteractive -File "'+$runner+'" -ExpectedUserSid '+$sid+
-             ' -InstallerSha '+$installerSha+' -PublisherSha '+$publisherSha
+    if($consent){
+        $runner=Join-Path $folder 'Test-CafeHostedTransitionDialog.ps1'
+        Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'Test-CafeHostedTransitionDialog.ps1') -Destination $runner
+        $seedBat=Join-Path $folder 'portable-copies\seed\cafe.bat'
+        $targetBat=Join-Path $folder 'portable-copies\target\cafe.bat'
+        $argline='-NoLogo -NoProfile -NonInteractive -Sta -File "'+$runner+'" -ExpectedUserSid '+$sid+' -Seed "'+$seedBat+'" -Target "'+$targetBat+'"'
+        $expected=@(
+           'PASS: exact GUI consent and No leaves portable seed/receipt unchanged.'
+           'PASS: exact GUI Yes verified the target, replaced the BAT, recorded one-use consent and requested restart.'
+           'PASS: exact startup handoff consumed the receipt and produced managed activation marker and Desktop shortcut.'
+        )
+        $timeout=300000
+    }else{
+        $runner=Join-Path $folder 'Invoke-CafeHostedInternetInstallerChild.ps1'
+        Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'Invoke-CafeHostedInternetInstallerChild.ps1') -Destination $runner
+        Copy-Item -LiteralPath (Join-Path $ApprovedSource 'home-remote\managed\CafeManagedCore.psm1') -Destination (Join-Path $folder 'CafeManagedCore.psm1')
+        $argline='-NoLogo -NoProfile -NonInteractive -File "'+$runner+'" -ExpectedUserSid '+$sid+
+                 ' -InstallerSha '+$installerSha+' -PublisherSha '+$publisherSha
+        $expected=@('PASS: native .14 installer, independently verified core store and per-user Cafe.lnk.')
+        $timeout=145000
+    }
     $ps=Join-Path ([Environment]::SystemDirectory) 'WindowsPowerShell\v1.0\powershell.exe'
     $start=[Diagnostics.ProcessStartInfo]::new($ps,$argline)
     $start.UserName=$childName
@@ -116,21 +142,25 @@ try{
         if($handle -eq [IntPtr]::Zero){throw 'No reliable worker process handle.'}
         $out=$p.StandardOutput.ReadToEndAsync()
         $err=$p.StandardError.ReadToEndAsync()
-        if(-not $p.WaitForExit(145000) -or -not $out.Wait(5000) -or -not $err.Wait(5000)){
+        if(-not $p.WaitForExit($timeout) -or -not $out.Wait(5000) -or -not $err.Wait(5000)){
             throw 'Acceptance worker timed out; disposable VM cleanup only, no retry.'
         }
         $exit=$p.ExitCode
         $summary=@($out.Result -split '\r?\n')
         if($exit -isnot [int] -or $exit -ne 0 -or
-           'PASS: native .14 installer, independently verified core store and per-user Cafe.lnk.' -cnotin $summary){
+           @($expected|Where-Object {$_ -cnotin $summary}).Count){
             $summary|Select-Object -Last 20
             $err.Result -split '\r?\n'|Select-Object -Last 20
             throw ('Acceptance worker did not prove the result; exit '+$exit)
         }
-        'PASS: native .14 installer, independently verified core store and per-user Cafe.lnk.'
+        $expected
     }finally{$p.Dispose()}
     if(@(Get-ScheduledTask|Where-Object {$_.TaskName -cin $names}).Count){throw 'Core-only installer unexpectedly created a Cafe task.'}
-    'PASS: exact immutable installer, fresh standard-user core and shortcut, no Home task. GUI Update -> Yes was not exercised.'
+    if($consent){
+        'PASS: isolated exact portable consent, startup handoff and no Home task. Full launcher supervisor was not exercised.'
+    }else{
+        'PASS: exact immutable installer, fresh standard-user core and shortcut, no Home task. GUI Update -> Yes was not exercised.'
+    }
 }finally{
     if($child){Remove-LocalUser -SID $child.SID}
     if($secret){$secret.Dispose()}
