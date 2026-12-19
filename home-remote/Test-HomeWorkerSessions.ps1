@@ -37,6 +37,7 @@ if($Role -ne 'Host'){
             if(@($fn).Count -ne 1){throw 'Missing unique worker helper.'}
             . ([scriptblock]::Create($fn[0].Extent.Text))
         }
+        [IO.File]::WriteAllText((Join-Path $data ($Role+'.session')),[string]$session)
         if($Role -ceq 'Leader'){
             if($session -eq 0 -or (Test-Path -LiteralPath $root)){throw 'Expected a fresh interactive session.'}
             $null=[IO.Directory]::CreateDirectory($root)
@@ -105,19 +106,29 @@ try{
     # Only the random, short-lived fixture account runs this triggerless task.
     $credential=[pscredential]::new($user,$password)
     $action=New-ScheduledTaskAction -Execute $exe -Argument ($base+'Contender') -WorkingDirectory $stage
-    $null=Register-ScheduledTask -TaskName $taskName -Action $action -User $user -Password $credential.GetNetworkCredential().Password -RunLevel Limited
+    $settings=New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit ([TimeSpan]::FromMinutes(2))
+    $null=Register-ScheduledTask -TaskName $taskName -Action $action -Settings $settings -User $user -Password $credential.GetNetworkCredential().Password -RunLevel Limited
     $registered=$true
     $leader=Start-Process -FilePath $exe -ArgumentList ($base+'Leader') -WorkingDirectory $stage -Credential $credential -LoadUserProfile -WindowStyle Hidden -PassThru
     $session=Wait-FixtureFile (Join-Path $data 'leader')
     Start-ScheduledTask -TaskName $taskName
+    $check=Get-ScheduledTask -TaskName $taskName
+    Write-Host ('Scheduled session logon type: '+$check.Principal.LogonType)
+    Start-Sleep -Seconds 5
+    $detail=Get-ScheduledTaskInfo -TaskName $taskName
+    Write-Host ('Contender task result: 0x{0:X8}' -f $detail.LastTaskResult)
     $result=Wait-FixtureFile (Join-Path $data 'contender')
     if($result -cne 'transferred' -or !$leader.WaitForExit(10000)){throw 'Incomplete transfer.'}
     Write-Host "PASS: same disposable owner, session $session held the worker lock, session 0 could enter only after release."
 }finally{
-    if($registered){Unregister-ScheduledTask -TaskName $taskName -Confirm:$false}
+    if($registered){
+        $detail=Get-ScheduledTaskInfo -TaskName $taskName
+        Write-Host ('Final contender task result: 0x{0:X8}' -f $detail.LastTaskResult)
+        Unregister-ScheduledTask -TaskName $taskName -Confirm:$false
+    }
     if($account){Remove-LocalUser -SID $account.SID}
     $password.Dispose()
     if(Test-Path -LiteralPath $data){
-        Get-ChildItem -LiteralPath $data -Filter '*.error' -File|ForEach-Object {Get-Content -LiteralPath $_.FullName}
+        Get-ChildItem -LiteralPath $data -Filter '*.error' -File|ForEach-Object {Write-Host ($_.Name+' '+(Get-Content -LiteralPath $_.FullName))}
     }
 }
