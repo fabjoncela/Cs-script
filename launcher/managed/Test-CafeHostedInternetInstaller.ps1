@@ -117,7 +117,11 @@ try{
         Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'Test-CafeHostedSupervisorFixture.ps1') -Destination $runner
         $template=Join-Path $folder 'approved-template.bat'
         Copy-Item -LiteralPath (Join-Path $ApprovedSource 'cafe.bat') -Destination $template
-        $argline='-NoLogo -NoProfile -NonInteractive -File "'+$runner+'" -ExpectedUserSid '+$sid+' -ApprovedTemplate "'+$template+'"'
+        $permit=Join-Path $folder 'supervisor-approval.json'
+        if($env:GITHUB_RUN_ID -cnotmatch '\A[1-9][0-9]*\z'){throw 'Unexpected hosted run identity.'}
+        $approval=@{schema=1;scope='DisposeAfterCafeCmdFixture';workflow=$env:GITHUB_WORKFLOW_REF;run=$env:GITHUB_RUN_ID;sid=$sid}
+        [IO.File]::WriteAllText($permit,($approval|ConvertTo-Json -Compress),[Text.UTF8Encoding]::new($false))
+        $argline='-NoLogo -NoProfile -NonInteractive -File "'+$runner+'" -ExpectedUserSid '+$sid+' -ApprovedTemplate "'+$template+'" -SupervisorPermit "'+$permit+'"'
         $expected=@('PASS: real CMD supervisor deleted its restart flag, ran the replacement once, and exited; inert receipt was consumed once.')
         $timeout=55000
     }else{

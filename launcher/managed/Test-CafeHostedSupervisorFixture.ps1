@@ -4,6 +4,7 @@
 param(
     [Parameter(Mandatory)][ValidatePattern('\AS-1-5-21-(?:[0-9]+-){3}[0-9]+\z')][string]$ExpectedUserSid,
     [string]$ApprovedTemplate,
+    [string]$SupervisorPermit,
     [switch]$Worker
 )
 Set-StrictMode -Version Latest
@@ -11,10 +12,7 @@ $ErrorActionPreference='Stop'
 $identity=[Security.Principal.WindowsIdentity]::GetCurrent()
 $self=[Diagnostics.Process]::GetCurrentProcess()
 try{
-    if($env:GITHUB_ACTIONS -cne 'true' -or $env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or
-       $env:GITHUB_REPOSITORY -cne 'fabjoncela/Cs-script' -or $env:GITHUB_EVENT_NAME -cne 'pull_request' -or
-       $env:GITHUB_HEAD_REF -cne 'dot/review-cafe-hosted-acceptance-14' -or $env:CAFE_TEST_CASE -cne 'supervisor' -or
-       -not [Environment]::UserInteractive -or $self.SessionId -eq 0 -or $identity.IsSystem -or
+    if(-not [Environment]::UserInteractive -or $self.SessionId -eq 0 -or $identity.IsSystem -or
        $identity.User.Value -cne $ExpectedUserSid -or $identity.Name -cnotmatch '\\CafeTest[a-f0-9]{10}\z' -or
        ([Security.Principal.WindowsPrincipal]::new($identity)).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)){
         throw 'This supervisor fixture may run only in the approved disposable standard-user CI profile.'
@@ -28,6 +26,41 @@ if(-not $profile -or -not $local -or $env:LOCALAPPDATA -ine $local -or
     throw 'Supervisor fixture requires a fresh Windows profile and never writes Cafe state.'
 }
 $codec=[Text.UTF8Encoding]::new($false,$true)
+if($Worker){$SupervisorPermit=$env:CAFE_SUPERVISOR_FIXTURE_PERMIT}
+if(-not $SupervisorPermit -or [IO.Path]::GetFileName($SupervisorPermit) -cne 'supervisor-approval.json'){
+    throw 'Missing disposable hosted supervisor approval.'
+}
+$stage=[IO.Path]::GetDirectoryName($SupervisorPermit)
+if($stage -ine [IO.Path]::GetFullPath($PSScriptRoot) -or
+   [IO.Path]::GetDirectoryName($stage) -ine [Environment]::GetFolderPath('CommonDocuments') -or
+   [IO.Path]::GetFileName($stage) -cnotmatch '\ACafeInstallerAcceptance-[a-f0-9]{32}\z'){
+    throw 'Unexpected disposable hosted supervisor approval path.'
+}
+for($parent=$SupervisorPermit;$parent;$parent=[IO.Path]::GetDirectoryName($parent)){
+    if([IO.File]::GetAttributes($parent) -band [IO.FileAttributes]::ReparsePoint){
+        throw 'Redirected disposable hosted supervisor approval path.'
+    }
+}
+$stageAcl=Get-Acl -LiteralPath $stage
+if(-not $stageAcl.AreAccessRulesProtected){throw 'Expected independently protected fixture staging ACL.'}
+$allowed=@('S-1-5-18','S-1-5-32-544',$ExpectedUserSid)
+$write=[Security.AccessControl.FileSystemRights]'Write, Delete, DeleteSubdirectoriesAndFiles, ChangePermissions, TakeOwnership'
+foreach($entry in $stageAcl.GetAccessRules($true,$true,[Security.Principal.SecurityIdentifier])){
+    if($entry.IdentityReference.Value -cnotin $allowed -or
+        ($entry.IdentityReference.Value -ceq $ExpectedUserSid -and
+         $entry.AccessControlType -eq [Security.AccessControl.AccessControlType]::Allow -and
+         ($entry.FileSystemRights -band $write))){
+        throw 'Disposable standard user must not be able to change staging approval.'
+    }
+}
+$fi=[IO.FileInfo]::new($SupervisorPermit)
+if($fi.Length -lt 1 -or $fi.Length -gt 4096){throw 'Disposable supervisor approval length is invalid.'}
+$approval=[IO.File]::ReadAllText($SupervisorPermit,$codec)|ConvertFrom-Json
+if($approval.schema -ne 1 -or $approval.scope -cne 'DisposeAfterCafeCmdFixture' -or $approval.sid -cne $ExpectedUserSid -or
+   $approval.run -cnotmatch '\A[1-9][0-9]*\z' -or
+   $approval.workflow -cnotmatch '\Afabjoncela/Cs-script/\.github/workflows/cafe-managed-setup-acceptance\.yml@refs/pull/[1-9][0-9]*/merge\z'){
+    throw 'Disposable hosted supervisor approval does not match expected scope and identity.'
+}
 function Get-BytesDigest([byte[]]$Bytes){
     $sha=[Security.Cryptography.SHA256]::Create()
     try{[BitConverter]::ToString($sha.ComputeHash($Bytes)).Replace('-','').ToLowerInvariant()}
@@ -125,6 +158,7 @@ $start.EnvironmentVariables['TMP']=$dir
 $start.EnvironmentVariables['CAFE_SUPERVISOR_FIXTURE_ROOT']=$dir
 $start.EnvironmentVariables['CAFE_SUPERVISOR_FIXTURE_WORKER']=$PSCommandPath
 $start.EnvironmentVariables['CAFE_SUPERVISOR_FIXTURE_SID']=$ExpectedUserSid
+$start.EnvironmentVariables['CAFE_SUPERVISOR_FIXTURE_PERMIT']=$SupervisorPermit
 $cmd=[Diagnostics.Process]::new()
 $cmd.StartInfo=$start
 try{
