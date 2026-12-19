@@ -68,12 +68,19 @@ internal static class SchedulerTokenProbe
             {
                 var session = (SessionData)Marshal.PtrToStructure(ptr, typeof(SessionData));
                 if (session.Size < Marshal.SizeOf(typeof(SessionData)) || session.LogonId.Low != authentication.Low ||
-                    session.LogonId.High != authentication.High || session.Session != process.SessionId ||
+                    session.LogonId.High != authentication.High ||
                     session.Sid == IntPtr.Zero || identity.User != new SecurityIdentifier(session.Sid) || session.LogonTime <= 0)
-                    throw new InvalidOperationException("Token, LSA and process observations disagree.");
+                    throw new InvalidOperationException("Invalid native LSA record: " +
+                        String.Format("size={0}, luid={1}, sid={2}, start={3}", session.Size >= Marshal.SizeOf(typeof(SessionData)),
+                            session.LogonId.Low == authentication.Low && session.LogonId.High == authentication.High,
+                            session.Sid != IntPtr.Zero && identity.User == new SecurityIdentifier(session.Sid), session.LogonTime > 0));
+                var tokenSession = new byte[4];
+                if (!GetTokenInformation(identity.Token, 12, tokenSession, tokenSession.Length, out required) ||
+                    required != tokenSession.Length || BitConverter.ToInt32(tokenSession, 0) != process.SessionId)
+                    throw new InvalidOperationException("Current token desktop session and current process disagree.");
                 return String.Format(System.Globalization.CultureInfo.InvariantCulture,
-                    "{{\"pid\":{0},\"session\":{1},\"sid\":\"{2}\",\"luid\":\"{3:x8}{4:x8}\",\"type\":{5},\"startedFileTime\":{6}}}",
-                    process.Id, process.SessionId, identity.User.Value, authentication.High, authentication.Low, session.LogonType, session.LogonTime);
+                    "{{\"pid\":{0},\"session\":{1},\"sid\":\"{2}\",\"luid\":\"{3:x8}{4:x8}\",\"type\":{5},\"startedFileTime\":{6},\"lsaSession\":{7}}}",
+                    process.Id, process.SessionId, identity.User.Value, authentication.High, authentication.Low, session.LogonType, session.LogonTime, session.Session);
             }
             finally { LsaFreeReturnBuffer(ptr); }
         }

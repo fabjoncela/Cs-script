@@ -27,7 +27,7 @@ function Get-InstanceEvents([string]$path, [datetime]$start) {
     foreach ($event in $events) {
         $map = @{}
         foreach ($item in ([xml]$event.ToXml()).Event.EventData.Data) { $map[[string]$item.Name] = [string]$item.'#text' }
-        if ($map['TaskName'] -ieq $path) { [pscustomobject]@{ Id = $event.Id; Fields = $map } }
+        if ($map['TaskName'] -ieq $path) { [pscustomobject]@{ Id = $event.Id; Fields = $map; Activity = $event.ActivityId; RelatedActivity = $event.RelatedActivityId } }
     }
 }
 $nonce = [guid]::NewGuid().ToString('N')
@@ -106,21 +106,21 @@ try {
         Start-Sleep -Milliseconds 250
     }
     $matched = @($events | Where-Object { $_.Fields['TaskInstanceId'] -ieq $guid.ToString('B') })
-    $pidEvents = @($matched | Where-Object Id -eq 129)
+    $pidEvents = @($events | Where-Object { $_.Id -eq 129 -and ($_.Fields['TaskInstanceId'] -ieq $guid.ToString('B') -or $_.Activity -eq $guid) })
     $actionEvents = @($matched | Where-Object Id -eq 200)
     $exact = @($pidEvents | Where-Object { $_.Fields['ProcessID'] -eq [string]$scheduledFacts.pid -and $_.Fields['Path'] -ieq $exe })
     $direct = @($pidEvents | Where-Object { $_.Fields['ProcessID'] -eq [string]$directFacts.pid })
     $actionMatch = @($actionEvents | Where-Object { $_.Fields['ActionName'] -ieq $exe })
     Assert ($direct.Count -eq 0) 'Same-owner direct process must not have an event for this task instance.'
     Write-Host ("Fixture evidence: same owner SID; different native LSA AuthenticationId; batch logon; exact COM task/path/instance/state. " +
-        "Event129=$($pidEvents.Count); event200=$($actionEvents.Count); exact action PID/path=$($exact.Count); exact action event=$($actionMatch.Count); COM EnginePID equals action PID=$([int]$instance.EnginePID -eq [int]$scheduledFacts.pid).")
+        "Event129=$($pidEvents.Count); event200=$($actionEvents.Count); exact action PID/path=$($exact.Count); exact action event=$($actionMatch.Count); COM EnginePID equals action PID=$([int]$instance.EnginePID -eq [int]$scheduledFacts.pid). Direct token vs LSA desktop session equal=$($directFacts.session -eq $directFacts.lsaSession); batch token vs LSA desktop session equal=$($scheduledFacts.session -eq $scheduledFacts.lsaSession).")
     if ($exact.Count -eq 1 -and $actionMatch.Count -eq 1) {
         Write-Host 'HOSTED_BATCH_PROOF: exact observer-visible Scheduler instance and action PID; direct lookalike rejected.'
     } else {
         Write-Host 'HOSTED_BATCH_LIMIT: exact action ownership not proven; no fallback to same SID, process name, instance count, or EnginePID.'
         foreach ($event in $events) {
             Write-Host ("Fixture-event schema: " + $event.Id + ' ' + (($event.Fields.Keys | Sort-Object) -join ', ') +
-                " same instance=$($event.Fields['TaskInstanceId'] -ieq $guid.ToString('B')); matches action PID=$($event.Fields['ProcessID'] -eq [string]$scheduledFacts.pid).")
+                " same payload instance=$($event.Fields['TaskInstanceId'] -ieq $guid.ToString('B')); same activity=$($event.Activity -eq $guid); same related activity=$($event.RelatedActivity -eq $guid); matches action PID=$($event.Fields['ProcessID'] -eq [string]$scheduledFacts.pid).")
         }
     }
     Write-Host 'NOT PROVEN: genuine new interactive sign-in, normal-user event-reader access, production task/legacy worker ownership, or migration.'
