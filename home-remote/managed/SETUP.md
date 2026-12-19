@@ -59,9 +59,9 @@ approved publisher and legacy launcher hashes. An absent or corrupt journal,
 corrupt marker, confirmed candidate without the marker, or inaccessible state
 requires recovery; it never opens an arbitrary fallback. A prepared journal
 can expose only the exact verified legacy BAT under both a read handle denying
-writes and the shared activity fence. A future trusted bridge must keep those
+writes and the shared activity fence. The trusted native bridge keeps those
 handles for the synchronous legacy launch, suppress self-update for that run,
-and release both on every outcome. After a valid commit, the selector returns
+and releases both on every outcome. After a valid commit, the selector returns
 ManagedReady only; release the selection fence and call the pinned managed
 Desktop shim, which independently takes its own leases and revalidates the
 confirmed runtime. The selector never runs apps or changes Windows routes.
@@ -71,3 +71,22 @@ entry points, and candidate health/migration on a disposable paired PC remain
 separate steps. The setup fixture verifies the journal state, held locks,
 pinned legacy bytes, interrupted migration and lost-marker cases without
 reading any paired PC data.
+
+### Native Desktop bridge
+
+The independently authenticated local Home controller can import the reviewed
+CafeManagedHomeDesktopTransition.psm1 dependency closure and call
+Invoke-CafeManagedHomeDesktopBridge with the expected owner SID, publisher
+fingerprint and exact legacy BAT digest. The entry is non-elevated, current-
+user Home-only, and refuses pending unpair. Pairing is checked only for
+existence. Precommit, keep both handles until a fixed hidden CMD executes the
+verified legacy BAT (with its self-updater suppressed). After commit, use
+the existing signed managed launcher and let it acquire and revalidate its
+own locks. No portable fallback after marker loss.
+
+Test-CafeManagedHomeDesktopTransition.ps1 exercises both native launch paths
+using harmless scripts and a disposable signed candidate. It never reads a
+paired config, creates a Desktop shortcut, registers a task, or runs real Cafe.
+The native shortcut and task writers and sign-in bridge still need the signed
+Home controller; they are not provided by this module. Core installer and
+ordinary Home routes are unchanged.
