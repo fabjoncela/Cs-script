@@ -60,3 +60,49 @@ if($prepared.Status -cne 'PreparedForReview' -or
    $prepared.PortableTargetSha256 -cne '8e32c8a4ad8b3b4294fb2b3cc3e79ab1267f6eaac1d507488806c1c0be683412'){
     throw 'Generated consent-test BATs do not match independently reproduced bytes.'
 }
+
+
+# Disposable positive control, not a release generator or signed runtime
+# change. Start from both exact review artifacts verified above. The only
+# source correction is the read-only $HOME collision inside GetOffer; the
+# seed's two pinned checks then bind the resulting disposable target bytes.
+$pristine=@{seed=$prepared.PortableSeedSha256;target=$prepared.PortableTargetSha256}
+$fixedPin=@{
+    seed='f2652bdd115f570a29770b84150c5b78e99b620d57747022942d685cefc7dc70'
+    target='eef102b63a504f7f7fa787aefde843d5d981d8fe4beb4af65a2107ef87cb265d'
+}
+$encoding=[Text.UTF8Encoding]::new($false,$true)
+$derived=Join-Path $StageRoot 'fixed-consent-test-only'
+if(Test-Path -LiteralPath $derived){throw 'Disposable derivation output must be new.'}
+foreach($role in @('target','seed')){
+    $existing=Join-Path (Join-Path $out $role) 'cafe.bat'
+    if((Get-FileHash -LiteralPath $existing -Algorithm SHA256).Hash.ToLowerInvariant() -cne $pristine[$role]){
+        throw 'Exact pristine input changed before disposable derivation.'
+    }
+    $from=$encoding.GetString([IO.File]::ReadAllBytes($existing))
+    $begin=$from.IndexOf('function Get-CafeManagedSetupOffer(',[StringComparison]::Ordinal)
+    if($begin -lt 0){throw 'Expected exact candidate function.'}
+    $end=$from.IndexOf('function Assert-CafeSetupAssetPath(',$begin,[StringComparison]::Ordinal)
+    if($end -le $begin){throw 'Expected exact candidate function boundary.'}
+    $block=$from.Substring($begin,$end-$begin)
+    if(([regex]::Matches($block,'\$home\b')).Count -ne 5 -or $block.Contains('$cafeProfileRoot')){
+        throw 'Unexpected readonly-variable fix count.'
+    }
+    $fixed=$from.Substring(0,$begin)+$block.Replace('$home','$cafeProfileRoot')+$from.Substring($end)
+    if($role -ceq 'seed'){
+        if(([regex]::Matches($fixed,$pristine.target)).Count -ne 2 -or $fixed.Contains($fixedPin.target)){
+            throw 'Unexpected original replacement digest count.'
+        }
+        $fixed=$fixed.Replace($pristine.target,$fixedPin.target)
+    }
+    $undo=$fixed.Replace('$cafeProfileRoot','$home')
+    if($role -ceq 'seed'){$undo=$undo.Replace($fixedPin.target,$pristine.target)}
+    if($undo -cne $from){throw 'Disposable candidate contains unintended edits.'}
+    $dir=Join-Path $derived $role
+    [void][IO.Directory]::CreateDirectory($dir)
+    $final=Join-Path $dir 'cafe.bat'
+    [IO.File]::WriteAllBytes($final,$encoding.GetBytes($fixed))
+    if((Get-FileHash -LiteralPath $final -Algorithm SHA256).Hash.ToLowerInvariant() -cne $fixedPin[$role]){
+        throw 'Disposable candidate differs from independently derived bytes.'
+    }
+}

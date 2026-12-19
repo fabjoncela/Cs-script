@@ -75,7 +75,7 @@ if($consent){
     if((& git -C $seedSource rev-parse HEAD) -cne '7491b441577ac0395b30704578d91131e9194ace' -or $LASTEXITCODE){throw 'Seed source not exact.'}
     if((& git -C $transitionSource rev-parse HEAD) -cne '4bdb5da15201e7e3a27bd43baaa8dbb148b0e2e2' -or $LASTEXITCODE){throw 'Transition generator not exact.'}
     & (Join-Path $PSScriptRoot 'New-CafeHostedTransitionFixture.ps1') -SeedTemplate (Join-Path $seedSource 'cafe.bat') -TargetTemplate (Join-Path $ApprovedSource 'cafe.bat') -TransitionModule (Join-Path $transitionSource 'launcher\managed\CafeManagedTransitionRelease.psm1') -StageRoot $folder
-    'Consent fixture: exact reviewed copies and setup proof verified.'
+    'Consent fixture: pristine inputs and setup proof verified, disposable fix pins verified.'
 }
 
 $names=@('CafeLauncherHomeRemote','CafeLauncherHomeManagedUpdate')
@@ -101,8 +101,8 @@ try{
     if($consent){
         $runner=Join-Path $folder 'Test-CafeHostedTransitionDialog.ps1'
         Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'Test-CafeHostedTransitionDialog.ps1') -Destination $runner
-        $seedBat=Join-Path $folder 'portable-copies\seed\cafe.bat'
-        $targetBat=Join-Path $folder 'portable-copies\target\cafe.bat'
+        $seedBat=Join-Path $folder 'fixed-consent-test-only\seed\cafe.bat'
+        $targetBat=Join-Path $folder 'fixed-consent-test-only\target\cafe.bat'
         $argline='-NoLogo -NoProfile -NonInteractive -Sta -File "'+$runner+'" -ExpectedUserSid '+$sid+' -Seed "'+$seedBat+'" -Target "'+$targetBat+'"'
         $expected=@(
            'PASS: exact GUI consent and No leaves portable seed/receipt unchanged.'

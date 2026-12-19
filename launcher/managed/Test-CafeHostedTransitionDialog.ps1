@@ -21,8 +21,8 @@ if(-not $profile -or -not $local -or $env:LOCALAPPDATA -ine $local -or
    (Test-Path -LiteralPath (Join-Path $local 'CafeLauncher'))){
     throw 'Not a fresh disposable Windows profile; no install or dialog.'
 }
-$seedHash='4c582abd596acb03f807e882c5a4c78fc53a039c16479ea1abda8bfab93217a4'
-$targetHash='8e32c8a4ad8b3b4294fb2b3cc3e79ab1267f6eaac1d507488806c1c0be683412'
+$seedHash='f2652bdd115f570a29770b84150c5b78e99b620d57747022942d685cefc7dc70'
+$targetHash='eef102b63a504f7f7fa787aefde843d5d981d8fe4beb4af65a2107ef87cb265d'
 function Read-Exact([string]$Path,[string]$Digest){
     $data=[IO.File]::ReadAllBytes((Resolve-Path -LiteralPath $Path).Path)
     $h=[Security.Cryptography.SHA256]::Create()
