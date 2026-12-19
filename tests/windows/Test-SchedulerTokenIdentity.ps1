@@ -45,6 +45,7 @@ $password = 'FxA!7-' + [guid]::NewGuid().ToString('N')
 $secure = ConvertTo-SecureString $password -AsPlainText -Force
 $principal = $env:COMPUTERNAME + '\' + $userName
 $createdUser = $false
+$grantedBatchRight = $false
 $registered = $false
 $changedLog = $false
 $directProc = $null
@@ -54,6 +55,13 @@ try {
     $fixtureUser = New-LocalUser -Name $userName -Password $secure -Description 'Disposable CI Scheduler fixture' -AccountExpires (Get-Date).AddHours(1)
     $createdUser = $true
     $sid = $fixtureUser.SID.Value
+    # Server 2022 refused batch logon for the new user (0x80070569). This right
+    # is scoped only to the throwaway SID; no group/default ACL changes.
+    Add-Type -Path (Join-Path $PSScriptRoot 'HostedBatchRight.cs')
+    $fixtureSidBytes = New-Object byte[] $fixtureUser.SID.BinaryLength
+    $fixtureUser.SID.GetBinaryForm($fixtureSidBytes, 0)
+    [HostedBatchRight]::Change($fixtureSidBytes, $true)
+    $grantedBatchRight = $true
     $icacls = Join-Path $env:SystemRoot 'System32\icacls.exe'
     & $icacls $root '/grant' ('*' + $sid + ':(OI)(CI)RX') | Out-Null
     Assert ($LASTEXITCODE -eq 0) 'Fixture root read ACL failed.'
@@ -150,6 +158,7 @@ finally {
     if ($registered) {
         try { try { $record.Stop(0) } finally { $folder.DeleteTask($taskName, 0) } } catch { $cleanupErrors += $_ }
     }
+    if ($grantedBatchRight) { try { [HostedBatchRight]::Change($fixtureSidBytes, $false) } catch { $cleanupErrors += $_ } }
     if ($createdUser) { try { Remove-LocalUser -SID $fixtureUser.SID } catch { $cleanupErrors += $_ } }
     if ($changedLog) { try { $collector.IsEnabled = $false; $collector.SaveChanges() } catch { $cleanupErrors += $_ } }
     $collector.Dispose()
