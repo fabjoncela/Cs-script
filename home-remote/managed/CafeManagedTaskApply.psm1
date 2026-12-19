@@ -7,22 +7,89 @@ $planModule=Import-Module (Join-Path $PSScriptRoot 'CafeManagedTaskPlan.psm1') -
 $coreModule=Import-Module (Join-Path $PSScriptRoot 'CafeManagedCore.psm1') -DisableNameChecking -PassThru
 $utf8=[Text.UTF8Encoding]::new($false,$true)
 
+function Get-CafeManagedTaskFolder {
+    $service=New-Object -ComObject 'Schedule.Service'
+    $service.Connect()
+    return $service.GetFolder('\')
+}
+
+function Get-CafeManagedTaskRecord($Folder,[string]$Name){
+    try{return $Folder.GetTask($Name)}
+    catch{
+        $code=$_.Exception.HResult
+        if($code -ne -2147024894 -and $_.Exception.InnerException){$code=$_.Exception.InnerException.HResult}
+        if($code -ne -2147024894){throw}
+        return $null
+    }
+}
+
+function Test-CafeManagedTaskSid([string]$Identity,[string]$Expected){
+    if($Identity -ieq $Expected){return $true}
+    if(-not $Identity){return $false}
+    try{return ([Security.Principal.NTAccount]::new($Identity).Translate([Security.Principal.SecurityIdentifier]).Value -ceq $Expected)}
+    catch{return $false}
+}
+function Test-CafeManagedTaskDuration([string]$Actual,[int]$Minutes){
+    try{return ([Xml.XmlConvert]::ToTimeSpan($Actual) -eq [TimeSpan]::FromMinutes($Minutes))}
+    catch{return $false}
+}
+
+function Test-CafeManagedTaskRecord($Entry,$Task) {
+    try {
+        $d=$Entry.Definition
+        $p=$d.Principal
+        $s=$d.Settings
+        if($Entry.Path -cne ('\'+$Task.Name) -or -not $Entry.Enabled -or -not $s.Enabled -or
+           -not (Test-CafeManagedTaskSid $p.UserId $Task.UserSid) -or $p.LogonType -ne 3 -or $p.RunLevel -ne 0 -or
+           $d.Triggers.Count -ne 1 -or $d.Actions.Count -ne 1 -or
+           $s.WakeToRun -or $s.StartWhenAvailable -or -not $s.DisallowStartIfOnBatteries -or
+           -not $s.StopIfGoingOnBatteries -or $s.MultipleInstances -ne 2 -or
+           -not (Test-CafeManagedTaskDuration $s.ExecutionTimeLimit $Task.ExecutionLimitMinutes)){
+            return $false
+        }
+        $t=$d.Triggers.Item(1)
+        $a=$d.Actions.Item(1)
+        return ($t.Type -eq 9 -and $t.Enabled -and (Test-CafeManagedTaskSid $t.UserId $Task.UserSid) -and
+                (Test-CafeManagedTaskDuration $t.Delay 1) -and (Test-CafeManagedTaskDuration $t.Repetition.Interval $Task.RepeatMinutes) -and
+                -not $t.Repetition.Duration -and -not $t.Repetition.StopAtDurationEnd -and
+                $a.Type -eq 0 -and $a.Path -ieq $Task.Executable -and $a.Arguments -ceq $Task.Arguments -and
+                $a.WorkingDirectory -ieq $Task.WorkingDirectory)
+    }catch{return $false}
+}
+
+function Confirm-CafeManagedTaskConsent {
+    Add-Type -AssemblyName System.Windows.Forms
+    $body='Enable automatic updates for Cafe Home Agent on this Windows account?'+[Environment]::NewLine+[Environment]::NewLine+
+          'Cafe verifies updates and waits until no remote job or CS2 is running. If an update fails its startup checks, Cafe keeps the previous working version. Your pairing and allowed actions stay the same. Future updates do not ask again.'
+    return ([Windows.Forms.MessageBox]::Show($body,'Cafe Home Agent automatic updates',
+        [Windows.Forms.MessageBoxButtons]::YesNo,[Windows.Forms.MessageBoxIcon]::Question,
+        [Windows.Forms.MessageBoxDefaultButton]::Button2) -eq [Windows.Forms.DialogResult]::Yes)
+}
+
+function Invoke-CafeManagedTaskEnrollment($Task,[scriptblock]$Approve,[scriptblock]$FinalCheck) {
+    $folder=Get-CafeManagedTaskFolder
+    $existing=Get-CafeManagedTaskRecord $folder $Task.Name
+    if($existing){
+        if(Test-CafeManagedTaskRecord $existing $Task){return 'AlreadyConfigured'}
+        return 'TaskNeedsReview'
+    }
+    $answer=& $Approve
+    if($answer -isnot [bool] -or -not $answer){return 'NotApproved'}
+    $allowed=& $FinalCheck
+    if($allowed -isnot [bool] -or -not $allowed){return 'TrustRequired'}
+    $registered=New-CafeManagedTaskNative $Task
+    if($registered -ceq 'Registered'){
+        $entry=Get-CafeManagedTaskRecord $folder $Task.Name
+        if(-not $entry -or -not (Test-CafeManagedTaskRecord $entry $Task)){return 'RegistrationUnverified'}
+    }
+    return $registered
+}
+
 function New-CafeManagedTaskNative($Task) {
     $service=New-Object -ComObject 'Schedule.Service'
     $service.Connect()
     $folder=$service.GetFolder('\')
-    try{
-        $existing=$folder.GetTask($Task.Name)
-        if($existing){return 'TaskNeedsReview'}
-    }catch{
-        # File not found is the only reason to create. Access denied or other
-        # Scheduler errors do not establish that the name is free.
-        $errorCode=$_.Exception.HResult
-        if($errorCode -ne -2147024894 -and $_.Exception.InnerException){
-            $errorCode=$_.Exception.InnerException.HResult
-        }
-        if($errorCode -ne -2147024894){throw}
-    }
+    if(Get-CafeManagedTaskRecord $folder $Task.Name){return 'TaskNeedsReview'}
     $definition=$service.NewTask(0)
     $definition.RegistrationInfo.Description='Cafe Home Agent verified update check'
     $definition.Principal.UserId=$Task.UserSid
@@ -80,9 +147,10 @@ function Install-CafeManagedHomeUpdateTask {
         [Parameter(Mandatory)][ValidatePattern('\AS-1-\d+(?:-\d+){1,15}\z')][string]$PairedUserSid,
         [Parameter(Mandatory)][ValidatePattern('\A[a-f0-9]{64}\z')][string]$IndependentPublisherPin,
         [Parameter(Mandatory)][ValidatePattern('\A[a-f0-9]{64}\z')][string]$AuthenticatedControllerSha256,
-        [switch]$HomeUpdateOptIn
+        [switch]$HomeUpdateOptIn,[switch]$RequestConsent
     )
-    if(-not $HomeUpdateOptIn -or -not [Environment]::UserInteractive){return 'Disabled'}
+    if($env:CAFE_LAUNCHER_TEST_MODE -ceq '1'){return 'Disabled'}
+    if((-not $HomeUpdateOptIn -and -not $RequestConsent) -or ($HomeUpdateOptIn -and $RequestConsent) -or -not [Environment]::UserInteractive){return 'Disabled'}
     $user=[Security.Principal.WindowsIdentity]::GetCurrent()
     $self=[Diagnostics.Process]::GetCurrentProcess()
     try{
@@ -112,8 +180,14 @@ function Install-CafeManagedHomeUpdateTask {
         finally{$sha.Dispose()}
         if($digest -cne $AuthenticatedControllerSha256){return 'TrustRequired'}
         if(-not $PSCmdlet.ShouldProcess($planned.Task.Name,'Create the per-user, non-elevated Home updater task')){return 'NotApproved'}
-        if((Get-CafeManagedTaskEvidence $root $IndependentPublisherPin) -cne 'ApprovedHome'){return 'TrustRequired'}
-        return (New-CafeManagedTaskNative $planned.Task)
+        $approve={
+            if($RequestConsent){return (Confirm-CafeManagedTaskConsent)}
+            # An independently trusted installer may already have captured the
+            # specific opt-in on this same Windows session.
+            return [bool]$HomeUpdateOptIn
+        }
+        $recheck={(Get-CafeManagedTaskEvidence $root $IndependentPublisherPin) -ceq 'ApprovedHome'}
+        return (Invoke-CafeManagedTaskEnrollment $planned.Task $approve $recheck)
     }catch{return 'TaskNeedsReview'}
     finally{if($held){$held.Dispose()}}
 }
