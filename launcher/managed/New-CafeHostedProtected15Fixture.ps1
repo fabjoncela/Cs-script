@@ -1,18 +1,35 @@
 #Requires -Version 5.1
 # Read-only acquisition and independently pinned reconstruction for disposable .15 CI.
-param([Parameter(Mandatory)][string]$StageRoot)
+param([Parameter(Mandatory)][string]$StageRoot,[switch]$PortableProofBuild)
 Set-StrictMode -Version Latest
 $ErrorActionPreference='Stop'
 if($env:GITHUB_ACTIONS -cne 'true' -or $env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or
-   $env:GITHUB_EVENT_NAME -cne 'pull_request' -or $env:GITHUB_REPOSITORY -cne 'fabjoncela/Cs-script' -or
-   $env:GITHUB_HEAD_REF -cne 'dot/review-cafe-hosted-acceptance-14' -or $env:CAFE_TEST_CASE -cnotin @('protected15','public15') -or
-   $env:TEST_INSTALL_AUTHORIZED -cne 'true' -or -not $env:GH_TOKEN){
+   $env:RUNNER_OS -cne 'Windows' -or -not $env:GH_TOKEN){
     throw 'Protected candidate acceptance is limited to the approved disposable workflow.'
 }
+if($PortableProofBuild){
+    Import-Module (Join-Path $PSScriptRoot 'CafePortableProofPlan.psm1') -Force
+    $review=@{Repository=$env:GITHUB_REPOSITORY;EventName=$env:GITHUB_EVENT_NAME;Ref=$env:GITHUB_REF;
+        WorkflowRef=$env:GITHUB_WORKFLOW_REF;Commit=$env:GITHUB_SHA;WorkflowCommit=$env:GITHUB_WORKFLOW_SHA;
+        ReviewedCommit=$env:PORTABLE_REVIEWED_COMMIT;ApprovedSeedSha256=$env:PORTABLE_APPROVED_SEED_SHA256;
+        ApprovedTargetSha256=$env:PORTABLE_APPROVED_TARGET_SHA256;Confirmation=$env:PORTABLE_PROOF_CONFIRMATION}
+    if(-not (Confirm-CafePortableProofGate @review)){throw 'Portable proof approval was not granted.'}
+    $checkout=(Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
+    if((& git -C $checkout rev-parse HEAD) -cne $env:GITHUB_SHA -or $LASTEXITCODE){throw 'Proof workflow checkout does not match the independently approved commit.'}
+    $expectedParent=(Resolve-Path -LiteralPath $env:RUNNER_TEMP).Path
+    $expectedName='\ACafePortableProof-[a-f0-9]{32}\z'
+}else{
+    if($env:GITHUB_EVENT_NAME -cne 'pull_request' -or $env:GITHUB_REPOSITORY -cne 'fabjoncela/Cs-script' -or
+       $env:GITHUB_HEAD_REF -cne 'dot/review-cafe-hosted-acceptance-14' -or $env:CAFE_TEST_CASE -cnotin @('protected15','public15') -or
+       $env:TEST_INSTALL_AUTHORIZED -cne 'true'){
+        throw 'Protected candidate acceptance is limited to the approved disposable workflow.'
+    }
+    $expectedParent=[Environment]::GetFolderPath('CommonDocuments')
+    $expectedName='\ACafeInstallerAcceptance-[a-f0-9]{32}\z'
+}
 $StageRoot=(Resolve-Path -LiteralPath $StageRoot).Path
-if([IO.Path]::GetDirectoryName($StageRoot) -ine [Environment]::GetFolderPath('CommonDocuments') -or
-   [IO.Path]::GetFileName($StageRoot) -cnotmatch '\ACafeInstallerAcceptance-[a-f0-9]{32}\z'){
-    throw 'Unexpected acceptance stage.'
+if([IO.Path]::GetDirectoryName($StageRoot) -ine $expectedParent -or [IO.Path]::GetFileName($StageRoot) -cnotmatch $expectedName){
+    throw 'Unexpected protected setup or portable proof stage.'
 }
 for($p=$StageRoot;$p;$p=[IO.Path]::GetDirectoryName($p)){
     if([IO.File]::GetAttributes($p) -band [IO.FileAttributes]::ReparsePoint){throw 'Redirected acceptance stage.'}
@@ -100,7 +117,7 @@ $specs=[ordered]@{
     Root=@('trusted-root.jsonl','5c2561eca7f9788cc64936d823f42674c793ffabd41a345ef78dfad111881940',39441)
     Proof=@('setup-proof.jsonl','6afa4caaafeaa17170d73811b4d38d34d461f62b33e99a714f0ec9f770b39c7b',11869)
 }
-if($env:CAFE_TEST_CASE -ceq 'public15'){
+if($PortableProofBuild -or $env:CAFE_TEST_CASE -ceq 'public15'){
     $tag15='cafe-managed-setup-v2026.12.19.15'
     $rel15=Invoke-RestMethod -Uri "$apiBase/releases/tags/$tag15" -Headers $authHeaders -TimeoutSec 20
     $latest=Invoke-RestMethod -Uri "$apiBase/releases/latest" -Headers $authHeaders -TimeoutSec 20
@@ -195,6 +212,19 @@ $policy15=Join-Path $setup 'setup-policy.json'
 [IO.File]::WriteAllText($policy15,$policy,$policyCodec)
 Assert-ExactFile $policy15 $pins.Signer $specs.Signer[2]
 'Protected EXE, stapled proof and approved .15 policy bytes verified.'
+if($PortableProofBuild){
+    # Verify the public bytes themselves as well as the protected original.
+    $publicSetup=Join-Path $StageRoot 'public-exact-setup15'
+    [void][IO.Directory]::CreateDirectory($publicSetup)
+    foreach($key in $specs.Keys){
+        $name,$sha,$size=$specs[$key]
+        $url='https://github.com/fabjoncela/Cs-script/releases/download/'+$tag15+'/'+$name
+        Receive-ExactResource $url (Join-Path $publicSetup $name) $size $sha
+    }
+    $setup=$publicSetup
+    'All eight publicly served .15 assets matched independently pinned bytes.'
+}
+
 $runtimePins=@{
     Manifest='a4082dff071bc3473a1ccb0e96c967397a71ca050a4a70b4892f1ae0efdbfb47';Signature='47a9c81c908ced5650308b4edec93b3e061da33977a74c07c94357fd2edd7bae';Package='aa76abac4a6d1488777b1738d5cca224ef13d33b9359a654b2fdef387142120b';Publisher='150d98cfd26b6e5e0f99f8bb0bfebfcaf5b652620e41f1c741cc07f67cbeccba'
     SharedManifest='b94228623388abdff527cf5bf0e5f0eb339245158f2e373abb28d3ddc8ebb2ca';SharedSignature='b270d55402415c62b12f4b32e3516c5825333d1944132b9029ddd8cd34527ba8';SharedCore='1b352d39ce899cd57285f90b6b9e5846a2aba78ab6ef17e81a8d5ab58c8e3b7d';SharedResolver='cdb9f32e896d84bc0ff4f645badb632852abcf04a7f987544a9fed07cdabbae0'
