@@ -151,6 +151,10 @@ try{
             'Success'{'Migrated'} 'AbsentSignIn'{'Migrated'} default{'CandidateUnhealthy'}
         }
         Assert-Fixture ($r.Status -ceq $expected) ("Expected $expected in $case, got $($r.Status); events: "+($context.Events -join ','))
+        if($r.Committed){
+            $boundMarker='{"schema":2,"publisherKeySha256":"'+$publisher+'","homeRouteIntentSha256":"'+$intentHash+'"}'
+            Assert-Fixture ([IO.File]::ReadAllText((Join-Path $root 'migration.json')) -ceq $boundMarker) 'Atomic Home commit did not bind the exact signed intent.'
+        }
         Assert-Fixture ((Get-Hash $legacy) -ceq $legacyPin -and (Get-Hash $pairing) -ceq $pairingPin) 'Original launcher or pairing changed.'
         if($expected -ceq 'MigratedNeedsRouteReview'){
             Assert-Fixture ($r.Committed -and $context.Events -cnotcontains 'restore') 'A committed migration restarted legacy.'

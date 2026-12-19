@@ -81,6 +81,10 @@ try{
     $argsBase.ExplicitConsent=$false
     Assert-True ((Invoke-CafeManagedMigration @argsBase -Root $bad).Status -ceq 'MigrationNotAllowed') 'Explicit consent is required.'
     $argsBase.ExplicitConsent=$true
+    foreach($invalidIntent in @('',('F'*64),('0'*63))){
+        $invalid=Invoke-CafeManagedMigration @argsBase -Root $bad -HomeRouteIntentSha256 $invalidIntent
+        Assert-True ($invalid.Status -ceq 'InvalidHomeIntent' -and -not [IO.Directory]::Exists($bad)) 'Invalid opt-in commit binding must fail before staging.'
+    }
     Assert-True ((Invoke-CafeManagedMigration @argsBase -Root $bad -TestBuild).Status -ceq 'MigrationNotAllowed') 'Test build must never migrate.'
     $save=$env:CAFE_LAUNCHER_TEST_MODE
     try{
@@ -108,7 +112,8 @@ try{
     Assert-True ((Get-CafeManagedCurrent -Root $busy).Status -ceq 'NoCurrent') 'Staged only when fence was denied.'
     $state.DenyFence=$false
     $state.ActiveJob=$true
-    Assert-True ((Invoke-CafeManagedMigration @argsBase -Root $busy).Status -ceq 'DeferredBusy') 'An active job or CS2 blocks the switch.'
+    $blocked=Invoke-CafeManagedMigration @argsBase -Root $busy
+    Assert-True ($blocked.Status -ceq 'DeferredBusy') ('An active job or CS2 must defer without switching; got '+$blocked.Status)
     $state.ActiveJob=$false
     Assert-True ((Get-CafeManagedLaunchSelection -Root $busy -LegacyLauncherPath $legacy -RequireManaged).Status -ceq 'ManagedUnavailable') 'Established managed bootstrap must not fall back without the marker.'
     Assert-True ($state.Started -eq 0 -and -not $state.Lease.CanWrite) 'Busy case must not start a candidate or leak the fence.'

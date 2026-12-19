@@ -94,6 +94,11 @@ try{
     Assert ((Run-Fixture $valid) -ne 'RoutesVerified' -and $state.Writes.Count -eq 0) 'Pending signed candidate is not confirmed.'
     $confirmed=Confirm-CafeManagedRelease -Root $root -Version $staged.Version
     Assert ($confirmed.Status -ceq 'Confirmed') 'Fixture confirmation failed.'
+    Assert ((Run-Fixture $valid) -ceq 'NotAuthorized' -and $state.Reads -eq 0 -and $state.Writes.Count -eq 0) 'A legacy publisher-only marker must never authorize recovery.'
+    $markerPrefix='{"schema":2,"publisherKeySha256":"'+$publisher+'","homeRouteIntentSha256":"'
+    [IO.File]::WriteAllText($marker,($markerPrefix+('0'*64)+'"}'),$utf8)
+    Assert ((Run-Fixture $valid) -ceq 'NotAuthorized' -and $state.Reads -eq 0 -and $state.Writes.Count -eq 0) 'A different committed intent must be rejected even if the other local proofs accept.'
+    [IO.File]::WriteAllText($marker,($markerPrefix+$state.ExpectedIntent+'"}'),$utf8)
     $state.Authentic=$false
     $result=Run-Fixture $valid
     Assert ($result -ceq 'NotAuthorized' -and $state.Writes.Count -eq 0) ("A marker and signed release are not proof of this exact committed intent: "+$result)
@@ -121,6 +126,9 @@ try{
     $approvalData.routes[1].Before=$null;$approvalData.routes[1].After=$null
     $noSignIn=Make-Approval $approvalData
     $state.ExpectedIntent=& $finish {param($b) & $script:Core {param($b) Get-CafeManagedSHA $b} $b} $noSignIn.Bytes
+    Assert ((Run-Fixture $noSignIn) -ceq 'NotAuthorized' -and $state.Writes.Count -eq 0) 'A second validly signed intent for the same owner and release must not borrow the first commit.'
+    # A second disposable commit fixture for the task-absent scenarios.
+    [IO.File]::WriteAllText($marker,($markerPrefix+$state.ExpectedIntent+'"}'),$utf8)
     Assert ((Run-Fixture $noSignIn) -ceq 'RoutesVerified' -and ($state.Writes -join ',') -ceq 'Desktop' -and $null -eq $state.SignIn) 'Absent sign-in consent must remain absent.'
     $state.Writes.Clear()
     $state.Desktop=$null

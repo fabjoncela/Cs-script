@@ -117,6 +117,16 @@ function Invoke-HomeFinalizationAtRoot($Policy,[byte[]]$IntentBytes,[byte[]]$Int
         $publisher=[IO.FileStream]::new($publisherPath,'Open','Read','Read')
         $intent=Read-HomeFinalizationIntent $IntentBytes $IntentSignature $Policy
         $intentHash=& $script:Core {param($bytes) Get-CafeManagedSHA $bytes} $IntentBytes
+        if($marker.Length -lt 1 -or $marker.Length -gt 256){return 'NotAuthorized'}
+        $recordBytes=[byte[]]::new([int]$marker.Length)
+        $offset=0
+        while($offset -lt $recordBytes.Length){
+            $count=$marker.Read($recordBytes,$offset,($recordBytes.Length-$offset))
+            if($count -le 0){return 'NotAuthorized'}
+            $offset+=$count
+        }
+        $commit=& $script:Migration {param($b) Read-MigrationCommit $b} $recordBytes
+        if($commit.Publisher -cne $Policy.Pin -or $commit.HomeIntent -cne $intentHash){return 'NotAuthorized'}
         $hasSignIn=$null -ne $intent.routes[1].Before
         $sameSnapshot=$intent.routes[1].Before -ceq $intent.routes[1].After
         foreach($item in $intent.routes){

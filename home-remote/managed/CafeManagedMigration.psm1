@@ -91,15 +91,23 @@ function Test-MigrationPublicXml([byte[]]$Bytes) {
     return ($modulus.Length -in @(256,384,512) -and $modulus[0] -ge 128 -and ($modulus[-1] -band 1) -eq 1)
 }
 
+function Read-MigrationCommit([byte[]]$Bytes){
+    if($null -eq $Bytes -or $Bytes.Length -lt 1 -or $Bytes.Length -gt 256){throw 'Invalid migration commit size.'}
+    $text=[Text.UTF8Encoding]::new($false,$true).GetString($Bytes)
+    $m=[regex]::Match($text,'\A\{"schema":1,"publisherKeySha256":"([a-f0-9]{64})"\}\z')
+    if($m.Success){return [pscustomobject]@{Publisher=$m.Groups[1].Value;HomeIntent=$null}}
+    $m=[regex]::Match($text,'\A\{"schema":2,"publisherKeySha256":"([a-f0-9]{64})","homeRouteIntentSha256":"([a-f0-9]{64})"\}\z')
+    if(!$m.Success){throw 'Unknown migration commit format.'}
+    return [pscustomobject]@{Publisher=$m.Groups[1].Value;HomeIntent=$m.Groups[2].Value}
+}
+
 function Test-CafeManagedMigrationEnabled {
     [CmdletBinding()]
     param([Parameter(Mandatory)][string]$Root)
     try{
         $Root=Get-MigrationPath $Root -Directory
-        $marker=[Text.UTF8Encoding]::new($false,$true).GetString((Read-MigrationFile (Join-Path $Root 'migration.json') 256))
-        $match=[regex]::Match($marker,'\A\{"schema":1,"publisherKeySha256":"([a-f0-9]{64})"\}\z')
-        if(-not $match.Success){return $false}
-        return ((Get-MigrationHash (Read-MigrationFile (Join-Path $Root 'publisher-key.xml') 8KB)) -ceq $match.Groups[1].Value)
+        $record=Read-MigrationCommit (Read-MigrationFile (Join-Path $Root 'migration.json') 256)
+        return ((Get-MigrationHash (Read-MigrationFile (Join-Path $Root 'publisher-key.xml') 8KB)) -ceq $record.Publisher)
     }catch{return $false}
 }
 
@@ -142,10 +150,14 @@ function Invoke-CafeManagedMigration {
         [Parameter(Mandatory)][hashtable]$HostAdapter,
         [Parameter(Mandatory)][switch]$ExplicitConsent,
         [ValidateRange(1,60)][int]$HealthTimeoutSeconds=20,
-        [switch]$TestBuild
+        [switch]$TestBuild,
+        [string]$HomeRouteIntentSha256
     )
     if(-not $ExplicitConsent -or $TestBuild -or $env:CAFE_LAUNCHER_TEST_MODE -ceq '1'){
         return (New-MigrationResult 'MigrationNotAllowed')
+    }
+    if($PSBoundParameters.ContainsKey('HomeRouteIntentSha256') -and $HomeRouteIntentSha256 -cnotmatch '\A[a-f0-9]{64}\z'){
+        return (New-MigrationResult 'InvalidHomeIntent')
     }
     $required=@('IsEligible','TryEnterFence','IsIdle','StartCandidate','ReadCandidateHealth','PrepareRoutes','RestoreLegacy')
     if($HostAdapter.Count -ne $required.Count){return (New-MigrationResult 'InvalidHostAdapter')}
@@ -254,7 +266,13 @@ function Invoke-CafeManagedMigration {
                 $confirmed=Confirm-CafeManagedRelease -Root $Root -Version $version
                 if($confirmed.Status -cne 'Confirmed'){break}
                 $status='CommitFailed'
-                $bytes=[Text.UTF8Encoding]::new($false,$true).GetBytes(('{"schema":1,"publisherKeySha256":"'+$pin+'"}'))
+                # The authenticated Home transaction supplies the digest of the
+                # exact signed intent it checks in PrepareRoutes. Publish it in
+                # the same atomic commit as the publisher, never afterward.
+                $record=if($HomeRouteIntentSha256){
+                    '{"schema":2,"publisherKeySha256":"'+$pin+'","homeRouteIntentSha256":"'+$HomeRouteIntentSha256+'"}'
+                }else{'{"schema":1,"publisherKeySha256":"'+$pin+'"}'}
+                $bytes=[Text.UTF8Encoding]::new($false,$true).GetBytes($record)
                 Write-MigrationNewFile $marker $bytes
                 $committed=$true
                 $status='Migrated'

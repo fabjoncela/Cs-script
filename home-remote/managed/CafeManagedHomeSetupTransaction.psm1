@@ -91,6 +91,7 @@ function Invoke-CafeHomeSetupAtRoot($Policy,[hashtable]$Local,[hashtable]$Routes
         $core=$script:Core
         $intentBytes=$Policy.ApprovedIntent.Clone()
         $signature=$Policy.ApprovalSignature.Clone()
+        $intentDigest=& $core {param($b) Get-CafeManagedSHA $b} $intentBytes
         $safety=$Policy.Safety.Clone()
         Assert-CafeHomeTransactionCallbacks $safety @('ConfirmCommittedIntent','ProveExclusiveOwner','ProveManagedSignInAuthority')
         $safety.IsIdle={
@@ -184,11 +185,12 @@ function Invoke-CafeHomeSetupAtRoot($Policy,[hashtable]$Local,[hashtable]$Routes
             }.GetNewClosure()
         }
         $result=& $script:Migration {
-            param($p,$a)
+            param($p,$a,$digest)
             $params=@{Root=$p.Root;LegacyLauncherPath=$p.Legacy;SourceLauncherPath=$p.Legacy;PublisherKeyPath=$p.Key
-                PublisherKeySha256=$p.Pin;ReleaseDirectory=$p.Release;HostAdapter=$a;ExplicitConsent=$true;HealthTimeoutSeconds=$p.HealthTimeout}
+                PublisherKeySha256=$p.Pin;ReleaseDirectory=$p.Release;HostAdapter=$a;ExplicitConsent=$true
+                HealthTimeoutSeconds=$p.HealthTimeout;HomeRouteIntentSha256=$digest}
             Invoke-CafeManagedMigration @params
-        } $Policy $hostAdapter
+        } $Policy $hostAdapter $intentDigest
         if($result.Status -cne 'Migrated'){
             if($state.Rejected -and $result.Status -cne 'RestoreRequired'){return (New-CafeHomeTransactionResult 'VerificationFailed' $result.Version)}
             return (New-CafeHomeTransactionResult $result.Status $result.Version)

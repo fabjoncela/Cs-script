@@ -128,8 +128,9 @@ function Get-CafeManagedTaskEvidence([string]$Root,[string]$PublisherPin) {
         if(Test-CafeManagedExists (Join-Path $homeRemoteDirectory 'UnpairPending')){return 'Disabled'}
         $key=Read-CafeManagedBytes (Join-Path $root 'publisher-key.xml') 8192
         if((Get-CafeManagedSHA $key) -cne $pin){return 'TrustRequired'}
-        $wanted='{"schema":1,"publisherKeySha256":"'+$pin+'"}'
-        if($encoding.GetString((Read-CafeManagedBytes (Join-Path $root 'migration.json') 256)) -cne $wanted){return 'TrustRequired'}
+        $marker=$encoding.GetString((Read-CafeManagedBytes (Join-Path $root 'migration.json') 256))
+        $pattern='\A(?:\{"schema":1,"publisherKeySha256":"'+$pin+'"\}|\{"schema":2,"publisherKeySha256":"'+$pin+'","homeRouteIntentSha256":"[a-f0-9]{64}"\})\z'
+        if($marker -cnotmatch $pattern){return 'TrustRequired'}
         $current=Get-CafeManagedCurrent -Root $root
         if($current.Status -cne 'Active' -or -not $current.Confirmed -or -not $current.AgentPath){return 'TrustRequired'}
         # Do not enable a scheduler for an agent that cannot distinguish an
