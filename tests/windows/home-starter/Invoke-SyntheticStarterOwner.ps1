@@ -37,12 +37,12 @@ try{
 
     $report.Stage='FixedVerifiedAgent'
     Import-Module (Join-Path $source 'broker\CafeHomeStarterNative.psm1') -DisableNameChecking
-    $home=Join-Path $local 'CafeLauncher\HomeRemote'
-    Assert (-not (Test-Path -LiteralPath $home)) 'Disposable fixture profile already had Home Remote files.'
-    $null=New-Item -ItemType Directory -Path $home
-    $marker=Join-Path $home 'fixture-agent-ran.txt'
+    $homeRoot=Join-Path $local 'CafeLauncher\HomeRemote'
+    Assert (-not (Test-Path -LiteralPath $homeRoot)) 'Disposable fixture profile already had Home Remote files.'
+    $null=New-Item -ItemType Directory -Path $homeRoot
+    $marker=Join-Path $homeRoot 'fixture-agent-ran.txt'
     $utf8=[Text.UTF8Encoding]::new($false)
-    $seed=Join-Path $home 'inert-source.ps1'
+    $seed=Join-Path $homeRoot 'inert-source.ps1'
     $text='param([string]$Mode,[string]$PackageHash)
 if($Mode -cne "Agent" -or $PackageHash -cnotmatch "\A[a-f0-9]{64}\z"){exit 88}
 $local=[Environment]::GetFolderPath([Environment+SpecialFolder]::LocalApplicationData)
@@ -50,7 +50,7 @@ $local=[Environment]::GetFolderPath([Environment+SpecialFolder]::LocalApplicatio
 exit 0'
     [IO.File]::WriteAllText($seed,$text,$utf8)
     $pin=(Get-FileHash -LiteralPath $seed).Hash.ToLowerInvariant()
-    $stage=Join-Path $home ('HomeRemote-'+$pin+'.ps1')
+    $stage=Join-Path $homeRoot ('HomeRemote-'+$pin+'.ps1')
     [IO.File]::Move($seed,$stage)
     $fixed=New-CafeStarterFixedLaunchInfo $pin
     $report.InertAgentStarted=(Read-Exit $fixed) -eq 0 -and (Test-Path -LiteralPath $marker -PathType Leaf) -and

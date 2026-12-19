@@ -16,8 +16,8 @@ try{
     $identity=Get-CafeStarterCurrentIdentity
     $local=[Environment]::GetFolderPath([Environment+SpecialFolder]::LocalApplicationData)
     if(-not $local -or $env:LOCALAPPDATA -ine $local){exit 65}
-    $home=Join-Path $local 'CafeLauncher\HomeRemote'
-    $root=Join-Path $home 'StartBroker'
+    $homeRoot=Join-Path $local 'CafeLauncher\HomeRemote'
+    $root=Join-Path $homeRoot 'StartBroker'
     $installed=Join-Path $root 'CafeHomeStartBroker.exe'
     $pin=[string]$env:CAFE_STARTER_PUBLISHER_PIN
     $version=[string]$env:CAFE_STARTER_VERSION
@@ -36,11 +36,11 @@ try{
     # Independently installed consent is CurrentUser protected and tied to
     # this verified starter build, the exact staged agent and current pairing.
     # This entry cannot write consent, enrollment or lifecycle records.
-    $policy=@{Home=$home;Root=$root;Owner=$identity.Owner;Logon=$identity.Logon;Session=$identity.Session;Version=$version}
+    $policy=@{Home=$homeRoot;Root=$root;Owner=$identity.Owner;Logon=$identity.Logon;Session=$identity.Session;Version=$version}
     if(-not (Test-CafeStarterLocalSwitch $policy)){exit 67}
     $consentRaw=Read-CafeStarterLocalEnvelope $root 'consent' $identity.Owner $version
     $consent=ConvertFrom-CafeStarterLocalRecord $consentRaw @('schema','scope','ownerSid','pairTag','origin','agentSha256','enabled')
-    $policy.PairTag=Get-CafeStarterPairTag $home
+    $policy.PairTag=Get-CafeStarterPairTag $homeRoot
     if($consent.schema -isnot [int] -or $consent.schema -ne 1 -or $consent.scope -cne 'CafeHomeStarterConsent' -or
        $consent.enabled -isnot [bool] -or -not $consent.enabled -or $consent.ownerSid -cne $identity.Owner -or
        $consent.pairTag -cne $policy.PairTag -or $consent.agentSha256 -cne $knownAgent -or $consent.origin -isnot [string]){exit 67}
@@ -52,7 +52,7 @@ try{
     $lockPath=Join-Path $root 'starter-loop.lock'
     $null=& $artifact {param($path) Resolve-Artifact $path $false $true} $lockPath
     $loopLease=[IO.FileStream]::new($lockPath,'OpenOrCreate','ReadWrite','None')
-    $policy.Path=Join-Path $home ('HomeRemote-'+$knownAgent+'.ps1')
+    $policy.Path=Join-Path $homeRoot ('HomeRemote-'+$knownAgent+'.ps1')
     $agentPath=& $artifact {param($path) Resolve-Artifact $path $false} $policy.Path
     $agentLease=[IO.FileStream]::new($agentPath,'Open','Read','Read')
     if(-not [CafeBootstrapIdentity]::SingleRegular($agentLease.SafeFileHandle) -or $agentLease.Length -lt 1 -or $agentLease.Length -gt 1MB){exit 67}
@@ -94,7 +94,7 @@ try{
     }.GetNewClosure()
     $state=@{}
     while(-not $parent.HasExited -and (Test-CafeStarterLocalSwitch $policy)){
-        if((Get-CafeStarterPairTag $home) -cne $policy.PairTag){break}
+        if((Get-CafeStarterPairTag $homeRoot) -cne $policy.PairTag){break}
         $params=@{ApprovedPrivateOrigin=$origin;ExpectedPairTag=$policy.PairTag;ScopedToken=$token;LocalState=$state
             Probe=$probe;Transport=$transport;Consume=$consume;StartFixedVerifiedAgent=$launch}
         $outcome=Invoke-CafeStarterIteration @params
