@@ -55,6 +55,12 @@ function Read-OperatorDependencies([string]$Source,[Collections.IDictionary]$Pin
     $data=[ordered]@{}
     foreach($relative in $Pinned.Keys){
         $bytes=Read-OperatorBytes (Join-Path $Source $relative) 128KB
+        # A Windows checkout may use CRLF. Verify and execute the canonical LF
+        # bytes, never the unchecked source representation.
+        $utf=[Text.UTF8Encoding]::new($false,$true)
+        $s=$utf.GetString($bytes)
+        if($s[0] -eq [char]0xfeff -or $s -match '\r(?!\n)'){throw 'Unexpected update dependency encoding.'}
+        $bytes=$utf.GetBytes($s.Replace(([string][char]13+[string][char]10),[string][char]10))
         if((Get-OperatorDigest $bytes) -cne $Pinned[$relative]){throw 'Reviewed update dependency did not match its pin.'}
         $data[$relative]=$bytes
     }
