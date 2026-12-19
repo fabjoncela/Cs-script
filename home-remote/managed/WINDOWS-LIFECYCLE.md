@@ -44,3 +44,29 @@ or stale descriptors, unacknowledged exits, and ambiguous process creation
 fail closed rather than overriding a normal Quit. A later scheduled run cannot
 reuse the old disk acknowledgment. Migrate an older signer-approved baseline
 through a separate local setup before enabling the updater.
+
+## Separate Home sign-in launch permit
+
+The independently authenticated local Home sign-in controller can invoke
+Start-CafeManagedHomeAgentAtSignIn only for an already committed, signed
+managed pairing, with the expected SID and independently approved publisher
+fingerprint. The per-user, non-elevated controller verifies its own closure
+before import and supplies the local desk/legacy-idle policy. The Windows
+adapter also checks Home mode, pairing presence, pending unpair and CS2.
+The entry derives its actual Windows logon SID from the current token and the OS boot timestamp from Windows, not
+caller-supplied or dashboard identifiers.
+
+The first successful call records the current logon baseline without starting
+or stopping the agent. A later distinct sign-in reserves that session before
+spawning the verified selected agent. It refuses an existing or unknown
+tracked process and never attempts a stop. Each boot/logon SID pair keeps its own
+receipt so a second task execution, a normal Quit, or an uncertain start
+cannot trigger a duplicate. Failures do not modify pairing or the task. A Windows logon SID that repeats after a reboot gets a separate receipt, and
+missing OS boot or token identity fails closed.
+LaunchRequested is a bound process/descriptor result, not a successful
+dashboard check-in.
+
+The existing maintenance host and Quit behavior are unchanged. This is not the
+native sign-in task writer or the migration's legacy transition bridge. The
+authenticated installer and a disposable Windows sign-out/sign-in pilot remain
+required before connecting this entry to the existing owned logon task.

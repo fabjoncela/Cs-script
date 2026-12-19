@@ -377,6 +377,32 @@ function Stop-CafeWindowsAdapterGracefully($Context,$Launch,$Process) {
     $Context.AcknowledgedExit=$Launch
     return $true
 }
+function Start-CafeWindowsAdapterCandidate($Context,$target,[string]$runtime,[long]$RequestUtcTicks) {
+    $nonce=New-CafeWindowsAdapterNonce
+    $arguments=Get-CafeWindowsAdapterBootstrap $Context.Root $target.Version $target.AgentSha256 $nonce
+    # The holder of the trusted activity fence is the only lifecycle caller.
+    $plan=[pscustomobject]@{Exe=$Context.Exe;Arguments=$arguments;WorkingDirectory=$Context.Root;
+                           Nonce=$nonce;Version=$target.Version;AgentSha256=$target.AgentSha256}
+    # Drop recovery authority before a potentially ambiguous process start.
+    # A normal no-ticket result is the native adapter's explicit no-process
+    # outcome; only that can restore the same-run stop acknowledgment.
+    $ownedStop=$Context.AcknowledgedExit
+    $Context.AcknowledgedExit=$null
+    $started=& $Context.Host.Start $plan
+    if($null -eq $started){$Context.AcknowledgedExit=$ownedStop;return}
+    $processId=Get-CafeWindowsAdapterProperty $started 'ProcessId'
+    $startedTicks=Get-CafeWindowsAdapterProperty $started 'ProcessStartedUtcTicks'
+    if(-not (Test-CafeWindowsAdapterInteger $processId 1 ([int]::MaxValue)) -or
+       -not (Test-CafeWindowsAdapterInteger $startedTicks $RequestUtcTicks ([datetime]::UtcNow.Ticks))){return}
+    $launch=[pscustomobject][ordered]@{
+        schema=1;nonce=$nonce;buildVersion=$target.Version;agentSha256=$target.AgentSha256
+        pid=$processId;processStartedUtcTicks=$startedTicks
+    }
+    if(-not (Find-CafeWindowsAdapterOwnedProcess $Context $launch)){return}
+    Write-CafeWindowsAdapterJson (Join-Path $runtime 'agent-launch.json') $launch
+    $Context.AcknowledgedExit=$null
+    return [pscustomobject]@{ProcessId=$processId;ProcessStartedUtcTicks=$startedTicks}
+}
 function Restart-CafeWindowsAdapterExpected($Context,$Requested,[long]$RequestUtcTicks) {
     try{
         $now=[datetime]::UtcNow.Ticks
@@ -394,30 +420,7 @@ function Restart-CafeWindowsAdapterExpected($Context,$Requested,[long]$RequestUt
         $idle=& $Context.Host.Idle $Context.Root
         if($idle -isnot [bool] -or -not $idle -or -not (Test-CafeWindowsAdapterEnabled $Context $Context.Root)){return}
         $target=Get-CafeWindowsAdapterVerifiedCandidate $Context $Requested
-        $nonce=New-CafeWindowsAdapterNonce
-        $arguments=Get-CafeWindowsAdapterBootstrap $Context.Root $target.Version $target.AgentSha256 $nonce
-        # The holder of the trusted activity fence is the only lifecycle caller.
-        $plan=[pscustomobject]@{Exe=$Context.Exe;Arguments=$arguments;WorkingDirectory=$Context.Root;
-                               Nonce=$nonce;Version=$target.Version;AgentSha256=$target.AgentSha256}
-        # Drop recovery authority before a potentially ambiguous process start.
-        # A normal no-ticket result is the native adapter's explicit no-process
-        # outcome; only that can restore the same-run stop acknowledgment.
-        $ownedStop=$Context.AcknowledgedExit
-        $Context.AcknowledgedExit=$null
-        $started=& $Context.Host.Start $plan
-        if($null -eq $started){$Context.AcknowledgedExit=$ownedStop;return}
-        $processId=Get-CafeWindowsAdapterProperty $started 'ProcessId'
-        $startedTicks=Get-CafeWindowsAdapterProperty $started 'ProcessStartedUtcTicks'
-        if(-not (Test-CafeWindowsAdapterInteger $processId 1 ([int]::MaxValue)) -or
-           -not (Test-CafeWindowsAdapterInteger $startedTicks $RequestUtcTicks ([datetime]::UtcNow.Ticks))){return}
-        $launch=[pscustomobject][ordered]@{
-            schema=1;nonce=$nonce;buildVersion=$target.Version;agentSha256=$target.AgentSha256
-            pid=$processId;processStartedUtcTicks=$startedTicks
-        }
-        if(-not (Find-CafeWindowsAdapterOwnedProcess $Context $launch)){return}
-        Write-CafeWindowsAdapterJson (Join-Path $runtime 'agent-launch.json') $launch
-        $Context.AcknowledgedExit=$null
-        return [pscustomobject]@{ProcessId=$processId;ProcessStartedUtcTicks=$startedTicks}
+        return (Start-CafeWindowsAdapterCandidate $Context $target $runtime $RequestUtcTicks)
     }catch{return}
 }
 function Read-CafeWindowsAdapterHealth($Context,$Release) {
@@ -437,7 +440,7 @@ function Read-CafeWindowsAdapterHealth($Context,$Release) {
             LastSuccessfulPollUtcTicks=$snapshot.lastSuccessfulPollUtcTicks;Connected=$true}
     }catch{return}
 }
-function New-CafeManagedWindowsLifecycle {
+function New-CafeWindowsLifecycleContext {
     [CmdletBinding()]
     param([Parameter(Mandatory)][string]$Root,[switch]$AllowColdStart,[scriptblock]$InteractiveIdleCheck,[hashtable]$FixtureHost)
     $Root=Get-CafeWindowsAdapterRoot $Root
@@ -481,7 +484,12 @@ function New-CafeManagedWindowsLifecycle {
         }
     }
     $exe=Join-Path ([Environment]::GetFolderPath([Environment+SpecialFolder]::System)) 'WindowsPowerShell\v1.0\powershell.exe'
-    $state=@{Root=$Root;Host=$hostAPI;SessionId=$sessionId;OwnerSid=$ownerSid;Exe=$exe;AllowColdStart=$AllowColdStart.IsPresent;AcknowledgedExit=$null}
+    return @{Root=$Root;Host=$hostAPI;SessionId=$sessionId;OwnerSid=$ownerSid;Exe=$exe;AllowColdStart=$AllowColdStart.IsPresent;AcknowledgedExit=$null}
+}
+function New-CafeManagedWindowsLifecycle {
+    [CmdletBinding()]
+    param([Parameter(Mandatory)][string]$Root,[switch]$AllowColdStart,[scriptblock]$InteractiveIdleCheck,[hashtable]$FixtureHost)
+    $state=New-CafeWindowsLifecycleContext @PSBoundParameters
     $module=$ExecutionContext.SessionState.Module
     return @{
         IsEnabled={
@@ -502,4 +510,100 @@ function New-CafeManagedWindowsLifecycle {
         }.GetNewClosure()
     }
 }
-Export-ModuleMember -Function New-CafeManagedWindowsLifecycle
+
+function Test-CafeSignInAuthority($Context,[string]$OwnerSid,[string]$PublisherPin) {
+    if($Context.OwnerSid -cne $OwnerSid -or -not (Test-CafeWindowsAdapterEnabled $Context $Context.Root)){return $false}
+    $key=Join-Path $Context.Root 'publisher-key.xml'
+    if(-not (Test-CafeWindowsAdapterFile $key) -or ([IO.FileInfo]::new($key)).Length -gt 8192){return $false}
+    return ((Get-FileHash -LiteralPath $key -Algorithm SHA256).Hash.ToLowerInvariant() -ceq $PublisherPin)
+}
+function Invoke-CafeSignInOnce($Context,[string]$OwnerSid,[string]$LogonSid,[long]$BootUtcTicks,[string]$PublisherPin) {
+    $lease=$null
+    try{
+        if($LogonSid -cnotmatch '\AS-1-5-5-[0-9]+-[0-9]+\z' -or
+           $BootUtcTicks -le 0 -or $BootUtcTicks -gt [DateTime]::UtcNow.Ticks -or
+           -not (Test-CafeSignInAuthority $Context $OwnerSid $PublisherPin)){return 'NotEligible'}
+        $lease=Enter-CafeManagedActivityFence -Root $Context.Root
+        if(-not $lease){return 'Busy'}
+        if(-not (Test-CafeSignInAuthority $Context $OwnerSid $PublisherPin)){return 'NotEligible'}
+        $idle=& $Context.Host.Idle $Context.Root
+        if($idle -isnot [bool] -or -not $idle){return 'DeferredBusy'}
+        $release=Get-CafeManagedCurrent -Root $Context.Root
+        if($release.Status -cne 'Active' -or -not $release.Confirmed){return 'RecoveryRequired'}
+        $target=Get-CafeWindowsAdapterVerifiedCandidate $Context $release
+        $runtime=Get-CafeWindowsAdapterRuntime $Context -Create
+        $origin=Join-Path $runtime 'sign-in-origin.json'
+        $receipt=Join-Path $runtime ('sign-in.'+$BootUtcTicks+'.'+$LogonSid+'.json')
+        $prior=Read-CafeWindowsAdapterLaunch $Context
+        if(-not (Test-CafeWindowsAdapterFile $origin)){
+            # Enrollment in the present login never starts or reopens the tray.
+            # Later startup needs a distinct Windows logon and explicit origin.
+            Write-CafeWindowsAdapterJson $origin ([ordered]@{schema=1;ownerSid=$OwnerSid;publisherPin=$PublisherPin;logonSid=$LogonSid;bootUtcTicks=$BootUtcTicks}) -CreateOnly
+            return 'BaselineRecorded'
+        }
+        $before=Read-CafeWindowsAdapterJson $origin
+        if(-not (Test-CafeWindowsAdapterFields $before @('schema','ownerSid','publisherPin','logonSid','bootUtcTicks')) -or
+           $before.schema -ne 1 -or $before.ownerSid -cne $OwnerSid -or $before.publisherPin -cne $PublisherPin -or
+           -not (Test-CafeWindowsAdapterInteger $before.bootUtcTicks 1 ([DateTime]::UtcNow.Ticks)) -or
+           $before.logonSid -cnotmatch '\AS-1-5-5-[0-9]+-[0-9]+\z'){return 'RecoveryRequired'}
+        if(($before.logonSid -ceq $LogonSid -and $before.bootUtcTicks -eq $BootUtcTicks) -or (Test-CafeWindowsAdapterFile $receipt)){return 'AlreadyHandled'}
+
+        # A missing/foreign descriptor alone does not authorize maintenance.
+        # This separate sign-in path has a distinct live token and a one-shot
+        # receipt. Before start, reject an existing or unreadable tracked PID.
+        if($prior -and (Find-CafeWindowsAdapterOwnedProcess $Context $prior)){
+            Write-CafeWindowsAdapterJson $receipt ([ordered]@{schema=1;logonSid=$LogonSid;bootUtcTicks=$BootUtcTicks}) -CreateOnly
+            return 'AlreadyRunning'
+        }
+        if(-not (Test-CafeSignInAuthority $Context $OwnerSid $PublisherPin)){return 'NotEligible'}
+        $again=& $Context.Host.Idle $Context.Root
+        if($again -isnot [bool] -or -not $again){return 'DeferredBusy'}
+        $target=Get-CafeWindowsAdapterVerifiedCandidate $Context $release
+        if($prior -and (Find-CafeWindowsAdapterOwnedProcess $Context $prior)){
+            Write-CafeWindowsAdapterJson $receipt ([ordered]@{schema=1;logonSid=$LogonSid;bootUtcTicks=$BootUtcTicks}) -CreateOnly
+            return 'AlreadyRunning'
+        }
+        # Consume before touching the process: even uncertain creation must not
+        # cause a second automatic start in this sign-in, including after Quit.
+        Write-CafeWindowsAdapterJson $receipt ([ordered]@{schema=1;logonSid=$LogonSid;bootUtcTicks=$BootUtcTicks}) -CreateOnly
+        $ticket=Start-CafeWindowsAdapterCandidate $Context $target $runtime ([DateTime]::UtcNow.Ticks)
+        if($ticket){return 'LaunchRequested'}
+        return 'LaunchUnconfirmed'
+    }catch{return 'RecoveryRequired'}
+    finally{if($lease){$lease.Dispose()}}
+}
+function Start-CafeManagedHomeAgentAtSignIn {
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)][ValidatePattern('\AS-1-5-21-(?:[0-9]+-){3}[0-9]+\z')][string]$OwnerSid,
+        [Parameter(Mandatory)][ValidatePattern('\A[a-f0-9]{64}\z')][string]$IndependentPublisherPin,
+        [Parameter(Mandatory)][scriptblock]$InteractiveIdleCheck
+    )
+    # Invoke only from the separately authenticated local sign-in controller,
+    # never from a maintenance schedule or the dashboard job worker.
+    try{
+        if($env:CAFE_LAUNCHER_TEST_MODE -ceq '1' -or -not [Environment]::UserInteractive){return 'NotEligible'}
+        $local=[Environment]::GetFolderPath([Environment+SpecialFolder]::LocalApplicationData)
+        if(-not $local -or $env:LOCALAPPDATA -ine $local){return 'NotEligible'}
+        $identity=[Security.Principal.WindowsIdentity]::GetCurrent()
+        try{
+            if($identity.User.Value -cne $OwnerSid -or [Security.Principal.WindowsPrincipal]::new($identity).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)){return 'NotEligible'}
+            $sessions=@($identity.Groups | ForEach-Object{$_.Value} | Where-Object {$_ -cmatch '\AS-1-5-5-[0-9]+-[0-9]+\z'})
+            if($sessions.Count -ne 1){return 'NotEligible'}
+        }finally{$identity.Dispose()}
+        $root=Join-Path $local 'CafeLauncher\Managed'
+        $policy=$InteractiveIdleCheck
+        $check={
+            param($store)
+            try{$null=[IO.File]::GetAttributes((Join-Path $local 'CafeLauncher\HomeRemote\UnpairPending'));return $false}
+            catch [IO.FileNotFoundException]{}
+            return (& $policy $store)
+        }.GetNewClosure()
+        $context=New-CafeWindowsLifecycleContext -Root $root -InteractiveIdleCheck $check
+        $os=Get-CimInstance -ClassName Win32_OperatingSystem -Property LastBootUpTime -OperationTimeoutSec 2 -ErrorAction Stop
+        if(-not $os -or $os.LastBootUpTime -isnot [DateTime]){return 'NotEligible'}
+        return (Invoke-CafeSignInOnce $context $OwnerSid $sessions[0] $os.LastBootUpTime.ToUniversalTime().Ticks $IndependentPublisherPin)
+    }catch{return 'RecoveryRequired'}
+}
+
+Export-ModuleMember -Function New-CafeManagedWindowsLifecycle,Start-CafeManagedHomeAgentAtSignIn

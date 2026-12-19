@@ -203,6 +203,44 @@ try{
     Set-FixtureHealth $last
     Assert-True (& $life.ReadHealth $newSelection) 'Replacement maintenance health was not ready for supervisor verification.'
     Assert-True (-not (& $life.ReadHealth $confirmed)) 'Old verified pair could borrow replacement health.'
+
+    $winner=Confirm-CafeManagedRelease -Root $script:fixtureStore -Version $three
+    Assert-True ($winner.Status -ceq 'Confirmed') 'Fixture sign-in baseline did not confirm.'
+    $sip=Import-Module (Join-Path $PSScriptRoot 'CafeManagedWindowsLifecycle.psm1') -DisableNameChecking -Force -PassThru
+    $owner='S-1-5-21-111-222-333-1001'
+    $pin=(Get-FileHash -LiteralPath $public -Algorithm SHA256).Hash.ToLowerInvariant()
+    $boot=[DateTime]::UtcNow.AddHours(-1).Ticks
+    function SignIn-Fixture([string]$Logon,[string]$ExpectedPin=$pin,[long]$Boot=$boot) {
+        & $sip {
+            param($store,$hostFixture,$account,$session,$publisher,$boot)
+            $local=New-CafeWindowsLifecycleContext -Root $store -FixtureHost $hostFixture
+            Invoke-CafeSignInOnce $local $account $session $boot $publisher
+        } $script:fixtureStore $fixtureHost $owner $Logon $ExpectedPin $Boot
+    }
+    $logon='S-1-5-5-91-2001'
+    Assert-True ((SignIn-Fixture $logon ('0'*64)) -ceq 'NotEligible') 'Wrong publisher could establish startup.'
+    Assert-True ((SignIn-Fixture $logon) -ceq 'BaselineRecorded') 'Initial live logon started or failed to record baseline.'
+    Assert-True ((SignIn-Fixture 'S-1-5-5-91-2999') -ceq 'AlreadyRunning') 'A live process was displaced by sign-in.'
+    $script:stubProcesses.Remove([int]$last.pid)
+    Assert-True ((SignIn-Fixture $logon) -ceq 'AlreadyHandled') 'Ordinary Quit reopened at baseline logon.'
+    $nextLogon='S-1-5-5-91-2002'
+    $activity=& $sip {param($r) Enter-CafeManagedActivityFence -Root $r} $script:fixtureStore
+    try{Assert-True ((SignIn-Fixture $nextLogon) -ceq 'Busy') 'Existing activity did not defer sign-in.'}
+    finally{$activity.Dispose()}
+    $script:fixtureIdle=$false
+    Assert-True ((SignIn-Fixture $nextLogon) -ceq 'DeferredBusy') 'An active CS2 or legacy route did not block sign-in.'
+    $script:fixtureIdle=$true
+    Assert-True ((SignIn-Fixture $nextLogon) -ceq 'LaunchRequested') 'New verified logon did not start the exact signed selection.'
+    $started=Read-FixtureLaunch
+    Assert-True ($started.buildVersion -ceq $three -and $started.nonce -cne $last.nonce -and $stubPlans.Count -eq 3) 'New launch descriptor was not bound.'
+    $script:stubProcesses.Remove([int]$started.pid)
+    Assert-True ((SignIn-Fixture $nextLogon) -ceq 'AlreadyHandled') 'Replayed sign-in revived ordinary Quit.'
+    $thirdLogon='S-1-5-5-91-2003'
+    $script:failOneStart=$true
+    Assert-True ((SignIn-Fixture $thirdLogon) -ceq 'LaunchUnconfirmed') 'Ambiguous sign-in failure was treated as success.'
+    Assert-True ((SignIn-Fixture $thirdLogon) -ceq 'AlreadyHandled') 'Ambiguous start was retried.'
+    Assert-True ((SignIn-Fixture $nextLogon $pin ($boot+10000)) -ceq 'LaunchRequested') 'A repeated Windows logon SID on a new boot was treated as replay.'
+    Assert-True ($stubPlans.Count -eq 4 -and $stopClaims.Count -eq 2) 'Sign-in issued a stop request or restarted twice.'
     'PASS: managed maintenance bootstrap, nonce-bound health and PID identity, no legacy takeover, bounded graceful stop, safe fallback.'
 }finally{
     $path=Get-Item -LiteralPath $fixture -ErrorAction SilentlyContinue
