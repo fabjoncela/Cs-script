@@ -94,6 +94,54 @@ function Test-HomeFinalizationGate($Callback,$Policy,[string]$IntentHash,[IO.Fil
     }catch{return $false}
 }
 
+function Get-HomeWitnessPayload($Policy,[string]$IntentDigest){
+    return $script:Utf8.GetBytes((ConvertTo-Json -Compress -InputObject ([ordered]@{
+        schema=1;scope='CafeHomePreparedRoutes';ownerSid=$Policy.OwnerSid;publisherSha256=$Policy.Pin
+        controllerSha256=$Policy.Controller;version=$Policy.Version;intentSha256=$IntentDigest
+    })))
+}
+function Get-HomeWitnessEntropy([string]$CanonicalRoot){
+    return $script:Utf8.GetBytes('Cafe.Home.PreparedRoutes.1|'+$CanonicalRoot.ToUpperInvariant())
+}
+function Get-HomeWitnessLocation($Policy,[IO.FileStream]$ActivityFence){
+    $root=& $script:Migration {param($r) Get-MigrationPath $r -Directory} $Policy.Root
+    $lock=& $script:Migration {param($r) Get-MigrationPath (Join-Path $r 'activity.lock')} $root
+    if(!$ActivityFence -or $ActivityFence.SafeFileHandle.IsClosed -or -not $ActivityFence.CanWrite -or $ActivityFence.Name -ine $lock){
+        throw 'Missing exact activity fence.'
+    }
+    # As in the migration candidate adapter: verify the held file excludes
+    # independent readers, not just that it is writable and has the right name.
+    try{
+        $open=[IO.FileStream]::new($lock,'Open','Read','ReadWrite')
+        $open.Dispose()
+        throw 'The activity fence was not exclusive.'
+    }catch [IO.IOException]{if(($_.Exception.HResult -band 65535) -ne 32){throw}}
+    $file=& $script:Migration {param($r) Get-MigrationPath (Join-Path $r 'home-prepared-routes.bin') -MayBeMissing} $root
+    return @{Path=$file;Root=$root}
+}
+function Write-HomePreparedRouteWitness($Policy,[string]$IntentDigest,[IO.FileStream]$ActivityFence){
+    # Called only by the confirmed, fenced migration after matching both
+    # native plans to the independently authenticated approval. A prepared
+    # witness alone confers no authority while the atomic commit is absent.
+    $loc=Get-HomeWitnessLocation $Policy $ActivityFence
+    if([IO.File]::Exists((Join-Path $loc.Root 'migration.json'))){throw 'Cannot create a witness after commit.'}
+    Add-Type -AssemblyName System.Security
+    $plain=Get-HomeWitnessPayload $Policy $IntentDigest
+    $entropy=Get-HomeWitnessEntropy $loc.Root
+    $encrypted=[Security.Cryptography.ProtectedData]::Protect($plain,$entropy,[Security.Cryptography.DataProtectionScope]::CurrentUser)
+    & $script:Migration {param($p,$b) Write-MigrationNewFile $p $b} $loc.Path $encrypted
+}
+function Test-HomePreparedRouteWitness($Policy,[string]$IntentDigest,[IO.FileStream]$ActivityFence){
+    try{
+        $loc=Get-HomeWitnessLocation $Policy $ActivityFence
+        $encrypted=& $script:Migration {param($p) Read-MigrationFile $p 4096} $loc.Path
+        Add-Type -AssemblyName System.Security
+        $plain=[Security.Cryptography.ProtectedData]::Unprotect($encrypted,(Get-HomeWitnessEntropy $loc.Root),
+            [Security.Cryptography.DataProtectionScope]::CurrentUser)
+        $expected=Get-HomeWitnessPayload $Policy $IntentDigest
+        return ([Convert]::ToBase64String($plain) -ceq [Convert]::ToBase64String($expected))
+    }catch{return $false}
+}
 function Invoke-HomeFinalizationAtRoot($Policy,[byte[]]$IntentBytes,[byte[]]$IntentSignature,[hashtable]$Routes,[hashtable]$Safety){
     $fence=$null
     $marker=$null
@@ -127,6 +175,7 @@ function Invoke-HomeFinalizationAtRoot($Policy,[byte[]]$IntentBytes,[byte[]]$Int
         }
         $commit=& $script:Migration {param($b) Read-MigrationCommit $b} $recordBytes
         if($commit.Publisher -cne $Policy.Pin -or $commit.HomeIntent -cne $intentHash){return 'NotAuthorized'}
+        if(-not (Test-HomePreparedRouteWitness $Policy $intentHash $fence)){return 'NotAuthorized'}
         $hasSignIn=$null -ne $intent.routes[1].Before
         $sameSnapshot=$intent.routes[1].Before -ceq $intent.routes[1].After
         foreach($item in $intent.routes){
