@@ -14494,6 +14494,24 @@ function Get-CafeHomeStarterPilotPackageHash {
     return '15da56539c9d655946ed15b59358b16017a1b7678c3ae91330e3122a84594a9f'
 }
 
+function Initialize-CafeHomeStarterPilotWindowsSecurity {
+    # The pinned Settings closure opens the existing DPAPI pairing through
+    # ConvertTo-SecureString. A fresh Windows UI host must not depend on
+    # module autoloading or a module found on the user's PSModulePath.
+    if($PSVersionTable.PSEdition -cne 'Desktop' -or $PSVersionTable.PSVersion.Major -ne 5 -or
+       $PSVersionTable.PSVersion.Minor -ne 1){return $false}
+    $systemPs=[IO.Path]::Combine([Environment]::SystemDirectory,'WindowsPowerShell\v1.0')
+    if($PSHOME -ine $systemPs){return $false}
+    $manifest=[IO.Path]::Combine($systemPs,'Modules\Microsoft.PowerShell.Security\Microsoft.PowerShell.Security.psd1')
+    try{
+        # Global within this Windows PowerShell host so the nested verified
+        # modules can see it after this small initialization function returns.
+        $null=Microsoft.PowerShell.Core\Import-Module -Name $manifest -Global -ErrorAction Stop
+        $command=Microsoft.PowerShell.Core\Get-Command -Name 'ConvertTo-SecureString' -ListImported -ErrorAction Stop
+        return ($command.CommandType -eq [Management.Automation.CommandTypes]::Cmdlet -and $command.Module.Path -ieq $manifest)
+    }catch{return $false}
+}
+
 function Open-CafeHomeStarterPilotControl($OwnerWindow) {
     if($script:CafeLauncherTestMode -or $env:CAFE_LAUNCHER_TEST_MODE -ceq '1' -or
        $env:CAFE_MANAGED_LAUNCH -ceq '1' -or $env:CAFE_SHARED_VERIFIED_PAYLOAD -ceq '1' -or
@@ -14531,6 +14549,7 @@ function Open-CafeHomeStarterPilotControl($OwnerWindow) {
             # Never run its Configure body, Start agent handler, or ordinary updater.
             . ([ScriptBlock]::Create($match[0].Extent.Text))
         }
+        if(-not (Initialize-CafeHomeStarterPilotWindowsSecurity)){return 'Unavailable'}
         switch -CaseSensitive (Get-HomeStarterSettingsOffer){
             'CanRequestOptIn' {return (Invoke-HomeStarterSettingsChoiceFromWindow 'Enable' $OwnerWindow)}
             'CanDisableLocally' {return (Invoke-HomeStarterSettingsChoiceFromWindow 'Disable' $OwnerWindow)}
