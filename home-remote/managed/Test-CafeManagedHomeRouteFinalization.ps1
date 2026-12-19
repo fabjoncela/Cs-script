@@ -4,6 +4,7 @@ $ErrorActionPreference='Stop'
 $finish=Import-Module (Join-Path $PSScriptRoot 'CafeManagedHomeRouteFinalization.psm1') -DisableNameChecking -PassThru
 $boot=Import-Module (Join-Path $PSScriptRoot 'CafeManagedBootstrapProvision.psm1') -DisableNameChecking -PassThru
 Import-Module (Join-Path $PSScriptRoot 'CafeManagedCore.psm1') -DisableNameChecking
+Import-Module (Join-Path $PSScriptRoot 'CafeManagedHomeOwnerExclusion.psm1') -DisableNameChecking
 $repo=(Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
 $temp=[IO.Path]::GetFullPath([IO.Path]::GetTempPath()).TrimEnd('\','/')
 $ticket='CafePostCommitFixture-'+[guid]::NewGuid().ToString('N')
@@ -123,6 +124,32 @@ try{
     Assert ((Run-Fixture $noSignIn) -ceq 'RoutesVerified' -and ($state.Writes -join ',') -ceq 'Desktop' -and $null -eq $state.SignIn) 'Absent sign-in consent must remain absent.'
     $state.Writes.Clear()
     $state.Desktop=$null
+    # Exercise the actual finalizer's gate callback contract; OS identities
+    # remain simulated and the authenticated intent is the fixture's signature.
+    $now=[DateTime]::UtcNow
+    $fakeLogon='S-1-5-5-110-220'
+    $fakeBoot=$now.AddMinutes(-2).Ticks
+    $old=[pscustomobject]@{ownerSid=$policy.OwnerSid;sessionId=3;logonSid=$fakeLogon;bootUtcTicks=$fakeBoot;pid=765;startUtcTicks=$now.AddSeconds(-90).Ticks}
+    $current=[pscustomobject]@{ownerSid=$policy.OwnerSid;sessionId=3;logonSid=$fakeLogon;bootUtcTicks=$fakeBoot;pid=876;startUtcTicks=$now.AddSeconds(-5).Ticks}
+    $exclusivePolicy=[pscustomobject]@{root=$root;ownerSid=$policy.OwnerSid;intentSha256=$state.ExpectedIntent
+        intentIssuedUtcTicks=$now.AddSeconds(-15).Ticks;intentExpiresUtcTicks=$now.AddMinutes(1).Ticks
+        sessionId=3;logonSid=$fakeLogon;bootUtcTicks=$fakeBoot;legacyWorker=$old;managedWorker=$current}
+    $mockCensus={
+        param($r,$s,$digest,$challenge)
+        $ownerLogons=@([pscustomobject]@{ownerSid=$s;sessionId=3;logonSid=$fakeLogon;bootUtcTicks=$fakeBoot})
+        if(-not $state.Exclusive){$ownerLogons+=@([pscustomobject]@{ownerSid=$s;sessionId=4;logonSid='S-1-5-5-11-22';bootUtcTicks=$fakeBoot})}
+        return [pscustomobject]@{schema=1;scope='CafeHomeOwnerExclusion';nonce=$challenge;intentSha256=$digest;ownerSid=$s
+            observedUtcTicks=[DateTime]::UtcNow.Ticks;sessionCensusComplete=$true;workerCensusComplete=$true
+            ownerLogons=$ownerLogons;managedWorkers=@($current);managedWorkerHoldsSessionGate=$true
+            legacyExit=[pscustomobject]@{worker=$old;exitObservedUtcTicks=$now.AddSeconds(-8).Ticks
+                graceful=$true;exactProcessHandleExited=$true;canReenterOtherSession=$false}}
+    }.GetNewClosure()
+    $guards.ProveExclusiveOwner=New-CafeManagedHomeOwnerExclusionGate -AuthenticatedPolicy $exclusivePolicy -ObserveNativeEvidence $mockCensus
+    $state.Exclusive=$false
+    Assert ((Run-Fixture $noSignIn) -ceq 'Deferred' -and $state.Writes.Count -eq 0) 'Live sequencer must not mutate for modeled competing owner sessions.'
+    $state.Exclusive=$true
+    Assert ((Run-Fixture $noSignIn) -ceq 'RoutesVerified' -and ($state.Writes -join ',') -ceq 'Desktop') 'Sequencer accepts an independently authorized single-owner fixture inside its own file fence.'
+    $state.Writes.Clear();$state.Desktop=$null
     $changedSignature=$noSignIn.Signature.Clone()
     $changedSignature[0]=$changedSignature[0] -bxor 1
     Assert ((Run-Fixture @{Bytes=$noSignIn.Bytes;Signature=$changedSignature}) -ne 'RoutesVerified' -and $state.Writes.Count -eq 0) 'Invalid detached approval cannot reach route writes.'
