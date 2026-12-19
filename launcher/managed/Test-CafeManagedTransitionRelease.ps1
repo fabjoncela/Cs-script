@@ -64,6 +64,11 @@ try{
         $t=[IO.File]::ReadAllText($outBat,$utf8)
         $function=& $mod {param($t,$v) (Get-TransitionBatAst $t $v).Catalog.Extent.Text} $t $version
         . ([scriptblock]::Create($function))
+        if($lane -ceq 'seed'){
+            Assert-True ($t.Contains('CAFE_TRANSITION_EXACT_TARGET_V1') -and $t.Contains($catalog.portableTargetSha256)) 'Seed does not bind the exact replacement.'
+        }else{
+            Assert-True (-not $t.Contains('CAFE_TRANSITION_EXACT_TARGET_V1') -and -not $t.Contains($catalog.portableTargetSha256)) 'Replacement must not carry its own digest.'
+        }
         $accept=Get-CafeManagedSetupPins $plan.To
         Assert-True ($accept.Count -eq 9 -and $accept.Scheme -ceq 'GitHubAttestation' -and $accept.Installer -ceq $pins.Installer) 'Wrong embedded setup policy.'
         Assert-True ($null -eq (Get-CafeManagedSetupPins '2026.12.19.11')) 'Catalog authorized an unknown version.'

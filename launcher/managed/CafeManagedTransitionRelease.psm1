@@ -88,6 +88,29 @@ function Write-TransitionPins([string]$Text,[string]$TemplateVersion,[string]$Ta
     if($script:Utf8.GetByteCount($result) -gt 1000000){throw 'Portable BAT exceeds the existing Contents API updater limit.'}
     return $result
 }
+# Bind the approved replacement bytes only in the independently delivered
+# seed. The replacement itself never attempts to embed its own digest.
+function Write-TransitionSeedTargetPin([string]$Seed,[string]$SeedVersion,[string]$TargetVersion,[string]$TargetSha256){
+    if($TargetSha256 -cnotmatch '\A[a-f0-9]{64}\z'){throw 'Missing exact target SHA-256.'}
+    Assert-TransitionVersion $TargetVersion
+    $insertBefore='            [IO.File]::WriteAllText($temp,$windowsText,(New-Object System.Text.UTF8Encoding($false)))'
+    if([regex]::Matches($Seed,[regex]::Escape($insertBefore)).Count -ne 1 -or $Seed.Contains('CAFE_TRANSITION_EXACT_TARGET_V1')){
+        throw 'Seed updater structure changed or already has a target pin.'
+    }
+    $lines=@(
+        '            # CAFE_TRANSITION_EXACT_TARGET_V1',
+        ('            if($remoteMatch.Groups[1].Value -ceq ''{0}''){{' -f $TargetVersion),
+        '                $exactTransitionSha=Get-CafeSetupSha (([Text.UTF8Encoding]::new($false)).GetBytes($windowsText))',
+        ('                if($exactTransitionSha -cne ''{0}''){{throw ''Managed Cafe update does not match the independently approved replacement.''}}' -f $TargetSha256),
+        '            }'
+    )
+    $result=$Seed.Replace($insertBefore,($lines -join $script:CRLF)+$script:CRLF+$insertBefore)
+    $null=Get-TransitionBatAst $result $SeedVersion
+    if($script:Utf8.GetByteCount($result) -gt 1000000){throw 'Pinned portable seed exceeds the updater limit.'}
+    return $result
+}
+
+
 function Get-TransitionPublicKey([string]$Text){
     # Enforce only a public key. Never accept or export a private key.
     $m=[regex]::Match($Text,'\A<RSAKeyValue>\s*<Modulus>([A-Za-z0-9+/=\s]+)</Modulus>\s*<Exponent>AQAB</Exponent>\s*</RSAKeyValue>\s*\z')
@@ -196,6 +219,8 @@ function Invoke-CafeTransitionBuild($Plan,[scriptblock]$Verify){
         $targetFile=Hold-TransitionInput $Plan.Target 1000000 $Plan.TargetPin $held
         $seed=Write-TransitionPins (Read-TransitionText $seedFile) $Plan.From $Plan.To $Plan.Pins
         $target=Write-TransitionPins (Read-TransitionText $targetFile) $Plan.To $Plan.To $Plan.Pins
+        $targetDigest=Get-TransitionDigest ($script:Utf8.GetBytes($target))
+        $seed=Write-TransitionSeedTargetPin $seed $Plan.From $Plan.To $targetDigest
         $verified=& $Verify $assets $files $Plan
         if($verified -isnot [bool] -or -not $verified){throw 'Exact GitHub setup provenance did not verify.'}
         $catalog=[ordered]@{
@@ -203,7 +228,7 @@ function Invoke-CafeTransitionBuild($Plan,[scriptblock]$Verify){
             setupTag=('cafe-managed-setup-v'+$Plan.To);workflowSourceCommit=$Plan.Source;workflowSignerCommit=$Plan.Signer
             seedTemplateSha256=$Plan.SeedPin;targetSignedRuntimeBatSha256=$Plan.TargetPin;setupPins=$Plan.Pins
             portableSeedSha256=(Get-TransitionDigest ($script:Utf8.GetBytes($seed)))
-            portableTargetSha256=(Get-TransitionDigest ($script:Utf8.GetBytes($target)))
+            portableTargetSha256=$targetDigest
         }
         Write-TransitionOutput $destination $seed $target $catalog
         [pscustomobject]@{Status='PreparedForReview';SeedVersion=$Plan.From;TargetVersion=$Plan.To;
