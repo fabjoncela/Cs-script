@@ -86,9 +86,10 @@ function Read-HomeFinalizationRoute($Routes,$Item){
     return 'Unknown'
 }
 
-function Test-HomeFinalizationGate($Callback,$Policy,[string]$IntentHash){
+function Test-HomeFinalizationGate($Callback,$Policy,[string]$IntentHash,[IO.FileStream]$Fence){
     try{
-        $yes=& $Callback $Policy.Root $Policy.OwnerSid $IntentHash
+        $yes=if($Fence){& $Callback $Policy.Root $Policy.OwnerSid $IntentHash $Fence}
+        else{& $Callback $Policy.Root $Policy.OwnerSid $IntentHash}
         return ($yes -is [bool] -and $yes)
     }catch{return $false}
 }
@@ -122,7 +123,7 @@ function Invoke-HomeFinalizationAtRoot($Policy,[byte[]]$IntentBytes,[byte[]]$Int
             if(-not (Test-HomeFinalizationVerifiedRelease $Policy $intent) -or
                -not (Test-HomeFinalizationGate $Safety.ConfirmCommittedIntent $Policy $intentHash)){return 'NotAuthorized'}
             if(-not (Test-HomeFinalizationGate $Safety.IsIdle $Policy $intentHash) -or
-               -not (Test-HomeFinalizationGate $Safety.ProveExclusiveOwner $Policy $intentHash)){return 'Deferred'}
+               -not (Test-HomeFinalizationGate $Safety.ProveExclusiveOwner $Policy $intentHash $fence)){return 'Deferred'}
             if($hasSignIn -and -not $sameSnapshot -and -not (Test-HomeFinalizationGate $Safety.ProveManagedSignInAuthority $Policy $intentHash)){
                 return 'SignInNotProven'
             }
@@ -134,6 +135,8 @@ function Invoke-HomeFinalizationAtRoot($Policy,[byte[]]$IntentBytes,[byte[]]$Int
             $observed=Read-HomeFinalizationRoute $Routes $item
             if($observed -ceq 'After'){continue}
             if($observed -cne 'Before'){return 'RouteConflict'}
+            if(-not (Test-HomeFinalizationGate $Safety.IsIdle $Policy $intentHash) -or
+               -not (Test-HomeFinalizationGate $Safety.ProveExclusiveOwner $Policy $intentHash $fence)){return 'Deferred'}
             try{$changed=& $Routes.CompareAndSetRoute $item.Name $item.Before $item.After}
             catch{return 'NeedsReview'}
             if($changed -isnot [bool] -or -not $changed -or (Read-HomeFinalizationRoute $Routes $item) -cne 'After'){
