@@ -36,6 +36,14 @@ try{
     $template=Join-Path $repo 'cafe.bat'
     $original=Get-Digest $template
     $baseText=[IO.File]::ReadAllText($template,$utf8)
+    # Published portable launchers already contain a policy. Build only the
+    # disposable templates from a blank catalog, using the same parser as
+    # the generator. The real source and generator remain read-only here.
+    $release=[regex]::Match($baseText,'(?m)^# CAFE_RELEASE=([0-9.]+)\r$').Groups[1].Value
+    $parsed=& $mod {param($text,$version) Get-TransitionBatAst $text $version} $baseText $release
+    $extent=$parsed.Catalog.Extent
+    $blank=@('function Get-CafeManagedSetupPins([string]$Version) {','    return $null','}') -join ([string][char]13+[char]10)
+    $baseText=$baseText.Remove($parsed.Offset+$extent.StartOffset,$extent.Text.Length).Insert($parsed.Offset+$extent.StartOffset,$blank)
     $seed=Join-Path $fixture 'seed-template.bat';$target=Join-Path $fixture 'target-template.bat'
     $pattern='(?m)^# CAFE_RELEASE=[0-9.]+(?=\r$)'
     [IO.File]::WriteAllText($seed,($baseText -replace $pattern,'# CAFE_RELEASE=2026.12.19.9'),$utf8)
@@ -71,6 +79,8 @@ try{
         }else{
             Assert-True (-not $t.Contains('CAFE_TRANSITION_EXACT_TARGET_V1') -and -not $t.Contains($catalog.portableTargetSha256)) 'Replacement must not carry its own digest.'
         }
+        # A generated policy must never be overwritten by a second build.
+        Expect-Failure {& $mod {param($text,$v,$to,$p) Write-TransitionPins $text $v $to $p} $t $version $plan.To $pins} 'already has a policy'
         $accept=Get-CafeManagedSetupPins $plan.To
         Assert-True ($accept.Count -eq 9 -and $accept.Scheme -ceq 'GitHubAttestation' -and $accept.Installer -ceq $pins.Installer) 'Wrong embedded setup policy.'
         Assert-True ($null -eq (Get-CafeManagedSetupPins '2026.12.19.11')) 'Catalog authorized an unknown version.'
