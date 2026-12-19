@@ -7,6 +7,11 @@ on:
         required: false
         type: boolean
         default: false
+      reuse_approved_runtime_14:
+        description: Build only foreground setup .15 with unchanged approved .14 runtime
+        required: false
+        type: boolean
+        default: false
 permissions:
   contents: read
 jobs:
@@ -28,12 +33,18 @@ jobs:
         env:
           PUBLISHER_PIN: ${{ vars.CAFE_CORE_PUBLISHER_SHA256 }}
           INCLUDE_CAFE_FOREGROUND_UPDATE: ${{ inputs.include_foreground_update }}
+          REUSE_APPROVED_CAFE_RUNTIME_14: ${{ inputs.reuse_approved_runtime_14 }}
         run: |
           $ErrorActionPreference='Stop'
           if($env:GITHUB_REF -cnotmatch '^refs/tags/cafe-managed-setup-v(\d{4}\.\d{2}\.\d{2}\.[1-9]\d{0,8})$'){throw 'Expected an exact Cafe setup version tag.'}
-          $version=$Matches[1]
+          $setupVersion=$Matches[1]
           $includeForeground=$env:INCLUDE_CAFE_FOREGROUND_UPDATE -ceq 'true'
-          if($includeForeground -and [version]$version -lt [version]'2026.12.19.15'){throw 'Foreground setup requires a new release, not a previously published pilot.'}
+          if($includeForeground -and [version]$setupVersion -lt [version]'2026.12.19.15'){throw 'Foreground setup requires a new release, not a previously published pilot.'}
+          $reuseApprovedRuntime=$env:REUSE_APPROVED_CAFE_RUNTIME_14 -ceq 'true'
+          if($reuseApprovedRuntime -and (-not $includeForeground -or $setupVersion -cne '2026.12.19.15')){
+            throw 'Reusing the approved .14 runtime is only supported for foreground setup .15.'
+          }
+          $runtimeVersion=if($reuseApprovedRuntime){'2026.12.19.14'}else{$setupVersion}
           if($env:PUBLISHER_PIN -cnotmatch '^[a-f0-9]{64}$'){throw 'The release environment needs the separately approved runtime publisher pin.'}
           $stage=Join-Path $env:RUNNER_TEMP 'CafeSetupReleaseInputs'
           $runtime=Join-Path $stage 'runtime'
@@ -47,12 +58,28 @@ jobs:
             if($LASTEXITCODE -ne 0 -or -not [IO.File]::Exists($path) -or ([IO.FileInfo]::new($path)).Length -gt $Max){throw 'An approved signed release input is unavailable.'}
           }
           foreach($name in @('cafe-core-runtime.manifest.json','cafe-core-runtime.manifest.sig')){
-            Get-Input ('cafe-core-runtime-v'+$version) $name $runtime 262144
+            Get-Input ('cafe-core-runtime-v'+$runtimeVersion) $name $runtime 262144
           }
-          Get-Input ('cafe-core-runtime-v'+$version) 'cafe-core-runtime.zip' $runtime 8388608
-          Get-Input ('cafe-core-runtime-v'+$version) 'publisher-key.xml' $stage 8192
+          Get-Input ('cafe-core-runtime-v'+$runtimeVersion) 'cafe-core-runtime.zip' $runtime 8388608
+          Get-Input ('cafe-core-runtime-v'+$runtimeVersion) 'publisher-key.xml' $stage 8192
           foreach($name in @('cafe-bootstrap.manifest.json','cafe-bootstrap.manifest.sig','CafeManagedCore.psm1','Resolve-CafeSharedEntry.ps1')){
-            Get-Input ('cafe-shared-entry-v'+$version) $name $resolver 262144
+            Get-Input ('cafe-shared-entry-v'+$runtimeVersion) $name $resolver 262144
+          }
+          if($reuseApprovedRuntime){
+            # Independently reviewed pins of the published immutable .14 inputs.
+            # The standard installer builder still validates the publisher and signatures.
+            $exact=[ordered]@{
+              'runtime/cafe-core-runtime.manifest.json'='a4082dff071bc3473a1ccb0e96c967397a71ca050a4a70b4892f1ae0efdbfb47'
+              'runtime/cafe-core-runtime.zip'='aa76abac4a6d1488777b1738d5cca224ef13d33b9359a654b2fdef387142120b'
+              'generation/cafe-bootstrap.manifest.json'='b94228623388abdff527cf5bf0e5f0eb339245158f2e373abb28d3ddc8ebb2ca'
+            }
+            foreach($asset in $exact.Keys){
+              $digest=(Get-FileHash -Algorithm SHA256 -LiteralPath (Join-Path $stage $asset)).Hash.ToLowerInvariant()
+              if($digest -cne $exact[$asset]){throw 'An approved immutable .14 release input did not match its pin.'}
+            }
+            # Attestation still binds this workflow run to the .15 setup tag.
+            # This build does not itself authorize a portable BAT transition.
+            Write-Host 'Building setup .15 with the unchanged, signed runtime .14.'
           }
           & ./launcher/managed/Test-CafeManagedInstallerAttestation.ps1
           & ./launcher/managed/Test-CafeManagedFirstInstall.ps1
@@ -60,7 +87,7 @@ jobs:
             & "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe" -NoLogo -NoProfile -File ./launcher/managed/Test-CafeManagedForegroundInstaller.ps1
             if($LASTEXITCODE -ne 0){throw 'Foreground installer validation failed.'}
           }
-          & ./launcher/managed/New-CafeManagedInstaller.ps1 -RuntimeDirectory $runtime -SharedEntryDirectory $resolver -PublisherPublicKeyPath (Join-Path $stage 'publisher-key.xml') -IndependentPublisherPin $env:PUBLISHER_PIN -ExpectedVersion $version -OutputDirectory (Join-Path $env:RUNNER_TEMP 'CafeSetupCandidate') -IncludeForegroundUpdate:$includeForeground
+          & ./launcher/managed/New-CafeManagedInstaller.ps1 -RuntimeDirectory $runtime -SharedEntryDirectory $resolver -PublisherPublicKeyPath (Join-Path $stage 'publisher-key.xml') -IndependentPublisherPin $env:PUBLISHER_PIN -ExpectedVersion $runtimeVersion -OutputDirectory (Join-Path $env:RUNNER_TEMP 'CafeSetupCandidate') -IncludeForegroundUpdate:$includeForeground
       - name: Attest the exact Windows installer
         id: proof
         uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
