@@ -32,3 +32,20 @@ The start loop is still **uninstalled**. One iteration accepts trusted local pro
 A received 43-character ID is hashed to a filename under the installer-provisioned fixed `StartBroker\UsedRequests` directory. A create-only, write-through receipt must succeed before the launch adapter may run. An existing receipt, including an empty file left by an interrupted write, stops replay. A missing/unavailable/overfull ledger is a blocker. Neither the ID nor an endpoint command is passed to the zero-argument launch adapter. No automatic retry or rollback of a consumed receipt follows ambiguous launch; the dashboard waits for separate full-agent readiness. Receipt retention/cleanup, scope re-enrollment, and session/worker guard must be settled before installing a broker.
 
 Windows PowerShell fixtures exercise synthetic DPAPI using a disposable credential file, exact JSON/parser and fixed HTTPS origin, synthetic readiness/transport/no-argument launch, real file consume and duplicate around interruption, stale-offer/quit barrier, local disable and final busy recheck. No actual endpoint, OS process launch, existing profile pairing file, task, or service is used. Actual executable installation, trust-chain wiring, local epoch/exclusivity and launch hook require separate verified work.
+
+## Prepare the unsigned start-only release sidecar
+
+Use this only after the native starter executable and its source build have been independently reviewed.
+New-CafeHomeStartBrokerPackage accepts the exact expected SHA-256 of that binary, the
+existing approved Home public publisher XML and the matching Home release version. It
+writes a new offline StartBroker directory containing only the reviewed executable,
+the matching public key, and the unsigned capability manifest. The manifest scope is
+CafeHomeStartBroker and its only action is start-home-agent.
+
+The trusted Home release authority can sign those exact manifest bytes with its existing
+publisher key. Do not copy the private key into this project or CI. Do not install an
+unsigned or mismatched sidecar; the signed installer must verify its detached capability
+before installing the opted-in starter. The Home launcher/agent update policy stays
+authoritative for the version and may not install a starter obtained from an untrusted
+URL or package-supplied key. This script does not sign, install, launch, create a task,
+or read the paired Home profile.
