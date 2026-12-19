@@ -50,3 +50,24 @@ task plan fixture. They do not register a real task. The trusted Windows
 controller, its certified first install and paired migration must still be
 released and tested together before this can be enabled. This consent is
 for the Home Agent only, not the Web Runner or Internet Cafe launcher.
+
+### Desktop transition selection
+
+The authenticated local controller can call
+Get-CafeManagedHomeDesktopTransition with its owner check and independently
+approved publisher and legacy launcher hashes. An absent or corrupt journal,
+corrupt marker, confirmed candidate without the marker, or inaccessible state
+requires recovery; it never opens an arbitrary fallback. A prepared journal
+can expose only the exact verified legacy BAT under both a read handle denying
+writes and the shared activity fence. A future trusted bridge must keep those
+handles for the synchronous legacy launch, suppress self-update for that run,
+and release both on every outcome. After a valid commit, the selector returns
+ManagedReady only; release the selection fence and call the pinned managed
+Desktop shim, which independently takes its own leases and revalidates the
+confirmed runtime. The selector never runs apps or changes Windows routes.
+
+The signed controller, native route writer, actual desktop/sign-in bridge
+entry points, and candidate health/migration on a disposable paired PC remain
+separate steps. The setup fixture verifies the journal state, held locks,
+pinned legacy bytes, interrupted migration and lost-marker cases without
+reading any paired PC data.
