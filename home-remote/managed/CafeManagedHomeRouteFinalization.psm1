@@ -1,5 +1,5 @@
 #Requires -Version 5.1
-# REVIEW ONLY: no caller is registered in Settings or the native controller.
+# Home transaction and recovery verifier. Only the authenticated controller supplies authority.
 # Trusted local callbacks must never be constructed from journal/network content.
 Set-StrictMode -Version Latest
 $ErrorActionPreference='Stop'
@@ -137,6 +137,11 @@ function Invoke-HomeFinalizationAtRoot($Policy,[byte[]]$IntentBytes,[byte[]]$Int
             if($observed -cne 'Before'){return 'RouteConflict'}
             if(-not (Test-HomeFinalizationGate $Safety.IsIdle $Policy $intentHash) -or
                -not (Test-HomeFinalizationGate $Safety.ProveExclusiveOwner $Policy $intentHash $fence)){return 'Deferred'}
+            if(-not (Test-HomeFinalizationVerifiedRelease $Policy $intent) -or
+               -not (Test-HomeFinalizationGate $Safety.ConfirmCommittedIntent $Policy $intentHash)){return 'NotAuthorized'}
+            if($hasSignIn -and -not $sameSnapshot -and -not (Test-HomeFinalizationGate $Safety.ProveManagedSignInAuthority $Policy $intentHash)){
+                return 'SignInNotProven'
+            }
             try{$changed=& $Routes.CompareAndSetRoute $item.Name $item.Before $item.After}
             catch{return 'NeedsReview'}
             if($changed -isnot [bool] -or -not $changed -or (Read-HomeFinalizationRoute $Routes $item) -cne 'After'){

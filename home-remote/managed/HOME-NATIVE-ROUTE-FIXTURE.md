@@ -2,7 +2,9 @@
 
 Draft #174 exercises native adapters using an unprivileged disposable Windows profile on a GitHub-hosted Windows Server 2022 VM. It prepares real ephemeral signed launcher/agent/bootstrap and signed route-intent artifacts with a simulated write-through commit witness. The controller is an inert executable and never launched. The simulated ownership/readiness gates are not production proof. The fixture changes only its temporary profile, nonce-named disabled task, and reserved test Desktop link.
 
-## Observations
+The follow-up uses the signed Home transaction from #182 in a fresh account. Its unique task starts enabled with demand start disabled, an inert logon action and no subsequent logon. It checks the commit marker before each write, suppresses the acknowledgement after each native write and retries from observed state. A successful run requires exact task and shortcut readback, a preserved original shortcut and both retries without duplicate writes. Process health, pairing and ownership evidence remain synthetic.
+
+## Earlier observations
 
 - [Run 50528334216](https://github.com/fabjoncela/Cs-script/actions/runs/50528334216) verified the native create-only Shell Link and the exact prior link placeholder unchanged. Ambiguous worker origin (modeled) caused zero writes. Pairing placeholder bytes stayed unchanged and retry did not rewrite the link.
 - The fixture user registered its own exact disabled task, matching the expected principal and trigger owner SID, InteractiveToken, action and arguments, action context, and trigger shape. Windows returned **no XML RunLevel element** while the registered task's live COM `Principal.RunLevel` was **0**, least privilege. The existing strict adapter refused the snapshot before an action write, preserving native XML, security descriptor and disabled state exactly. This is a bounded native recognition mismatch, not a task-writer permission result.
