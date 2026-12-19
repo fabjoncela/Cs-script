@@ -11,9 +11,11 @@ $entry = 'Invoke-CafeManagedHomeController.ps1'
 $managed = Split-Path -Parent $PSScriptRoot
 $source = if ($Fixture) { Join-Path $PSScriptRoot 'fixture' } else { $managed }
 $dependencyNames = if ($Fixture) { @('CafeHomeControllerFixture.psm1') } else {
-    @('CafeManagedCore.psm1', 'CafeManagedDesktop.psm1', 'CafeManagedGitHub.psm1',
+    @('CafeManagedBootstrapProvision.psm1', 'CafeManagedCore.psm1', 'CafeManagedDesktop.psm1', 'CafeManagedGitHub.psm1',
       'CafeManagedHomeDesktopShortcutRoute.psm1', 'CafeManagedHomeDesktopTransition.psm1',
-      'CafeManagedHomeSignInTaskRoute.psm1', 'CafeManagedMigration.psm1',
+      'CafeManagedHomeInstallPreflight.psm1', 'CafeManagedHomeNativeRouteEvidence.psm1',
+      'CafeManagedHomeOwnerExclusion.psm1', 'CafeManagedHomeRouteFinalization.psm1',
+      'CafeManagedHomeSetupTransaction.psm1', 'CafeManagedHomeSignInTaskRoute.psm1', 'CafeManagedMigration.psm1',
       'CafeManagedSetup.psm1', 'CafeManagedSupervisor.psm1', 'CafeManagedTaskApply.psm1',
       'CafeManagedTaskPlan.psm1', 'CafeManagedWindowsLifecycle.psm1')
 }
@@ -59,8 +61,31 @@ try {
         if ($size -lt 1 -or $size -gt 2MB -or $total -gt 8MB) { throw 'Controller source bundle exceeds the fixed input limits.' }
         $tokens = $null
         $parseErrors = $null
-        $null = [System.Management.Automation.Language.Parser]::ParseFile($snapshot, [ref]$tokens, [ref]$parseErrors)
+        $ast = [System.Management.Automation.Language.Parser]::ParseFile($snapshot, [ref]$tokens, [ref]$parseErrors)
         if ($parseErrors.Count -gt 0) { throw "Fixed source did not parse in Windows PowerShell: $name" }
+        # Each sibling import must be present in the reviewed private resources.
+        # Check the closed list against every build snapshot before compiling.
+        # Imports rooted in the separately verified bootstrap are not siblings.
+        $imports = $ast.FindAll({
+            param($node)
+            $node -is [Management.Automation.Language.CommandAst] -and
+            $node.GetCommandName() -in @('Import-Module', 'Microsoft.PowerShell.Core\Import-Module')
+        }, $true)
+        foreach ($import in $imports) {
+            foreach ($arg in $import.CommandElements) {
+                if ($arg -isnot [Management.Automation.Language.ParenExpressionAst]) { continue }
+                $elements = @($arg.Pipeline.PipelineElements)
+                if ($elements.Count -ne 1 -or $elements[0] -isnot [Management.Automation.Language.CommandAst] -or
+                    $elements[0].GetCommandName() -ne 'Join-Path') { continue }
+                $join = $elements[0].CommandElements
+                if ($join.Count -ne 3 -or $join[1] -isnot [Management.Automation.Language.VariableExpressionAst] -or
+                    $join[1].VariablePath.UserPath -ne 'PSScriptRoot') { continue }
+                if ($join[2] -isnot [Management.Automation.Language.StringConstantExpressionAst] -or
+                    $join[2].Value -cnotin $dependencyNames) {
+                    throw "Unbundled sibling module dependency in $name. Review the closed controller dependency list."
+                }
+            }
+        }
         $hash = (Get-FileHash -LiteralPath $snapshot -Algorithm SHA256).Hash.ToLowerInvariant()
         $null = $declarations.Add(('new string[] {{ "{0}", "{1}" }},' -f $name,$hash))
         $null = $resourceArgs.Add(('/resource:{0},CafeHomeController.{1},private' -f $snapshot,$name))

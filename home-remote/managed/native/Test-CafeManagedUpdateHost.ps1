@@ -34,6 +34,32 @@ try {
             throw 'An absent production entry did not fail closed.'
         }
     }
+    # Inject a transitive sibling import into a private copy of the inert
+    # fixture. The actual builder must reject it before producing any EXE.
+    $probeSource = Join-Path $root 'closure-probe'
+    $probeFixture = Join-Path $probeSource 'fixture'
+    $null = [IO.Directory]::CreateDirectory($probeFixture)
+    $probeBuilder = Join-Path $probeSource 'Build-CafeManagedUpdateHost.ps1'
+    $probeEntry = Join-Path $probeFixture 'Invoke-CafeManagedHomeController.ps1'
+    $probeModule = Join-Path $probeFixture 'CafeHomeControllerFixture.psm1'
+    $probeOutput = Join-Path $root 'must-not-build'
+    try {
+        [IO.File]::Copy($builder, $probeBuilder, $false)
+        [IO.File]::Copy((Join-Path $PSScriptRoot 'fixture\Invoke-CafeManagedHomeController.ps1'), $probeEntry, $false)
+        [IO.File]::WriteAllText($probeModule, 'Import-Module (Join-Path $PSScriptRoot ''CafeUnbundledFixture.psm1'')')
+        $failure = $null
+        try { & $probeBuilder -OutputDirectory $probeOutput -Fixture } catch { $failure = $_.Exception.Message }
+        if ($failure -notlike '*Unbundled sibling module dependency in CafeHomeControllerFixture.psm1*' -or
+            (Test-Path -LiteralPath $probeOutput)) {
+            throw 'The builder accepted a missing transitive sibling import or emitted an output.'
+        }
+    } finally {
+        [IO.File]::Delete($probeModule)
+        [IO.File]::Delete($probeEntry)
+        [IO.File]::Delete($probeBuilder)
+        [IO.Directory]::Delete($probeFixture, $false)
+        [IO.Directory]::Delete($probeSource, $false)
+    }
     $build = & $builder -OutputDirectory $fixture -Fixture
     if ($build.Status -cne 'InertFixture' -or [IO.Path]::GetFileName($build.Executable) -cne 'CafeManagedUpdateHost.Fixture.exe') {
         throw 'Fixture was not labelled inert and distinct from production.'
