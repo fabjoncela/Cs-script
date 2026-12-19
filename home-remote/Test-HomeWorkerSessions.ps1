@@ -1,5 +1,5 @@
 #Requires -Version 5.1
-param([ValidateSet('Host','Leader','Contender')][string]$Role='Host',[string]$ExpectedSid)
+param([ValidateSet('Host','Leader','Contender','Tray')][string]$Role='Host',[string]$ExpectedSid)
 $ErrorActionPreference='Stop'
 Set-StrictMode -Version Latest
 function Wait-FixtureFile([string]$File){
@@ -38,14 +38,63 @@ if($Role -ne 'Host'){
             . ([scriptblock]::Create($fn[0].Extent.Text))
         }
         [IO.File]::WriteAllText((Join-Path $data ($Role+'.session')),[string]$session)
+        $source=Join-Path $PSScriptRoot 'HomeRemote.ps1'
+        $pin='221b449470461d62c47598eced5c300705d566c825e9f61afe37899243de7074'
+        if((Get-FileHash -LiteralPath $source).Hash.ToLowerInvariant() -cne $pin){throw 'Unapproved source bytes.'}
+        if($Role -ceq 'Tray'){
+            if($session -eq 0 -or -not [Environment]::UserInteractive){throw 'Expected desktop.'}
+            # Only the fixture pumps a local exit signal. No changes to the agent or pairing.
+            Add-Type -AssemblyName System.Windows.Forms
+            $stopPath=Join-Path $data 'exit-tray'
+            $watch=[Windows.Forms.Timer]::new()
+            $watch.Interval=250
+            $clock=[Diagnostics.Stopwatch]::StartNew()
+            $watch.Add_Tick({
+                if([IO.File]::Exists($stopPath) -or $clock.Elapsed.TotalSeconds -gt 75){
+                    [Windows.Forms.Application]::ExitThread()
+                }
+            })
+            $watch.Start()
+            try{& $source -Mode Agent -PackageHash $pin}
+            finally{$watch.Stop();$watch.Dispose()}
+            return
+        }
         if($Role -ceq 'Leader'){
             if($session -eq 0 -or (Test-Path -LiteralPath $root)){throw 'Expected a fresh interactive session.'}
             $null=[IO.Directory]::CreateDirectory($root)
-            $lease=Enter-HomeWorkerLease
-            if(!$lease){throw 'Initial lease refused.'}
-            [IO.File]::WriteAllText((Join-Path $data 'leader'),[string]$session)
-            $null=Wait-FixtureFile (Join-Path $data 'blocked')
-            $lease.Dispose()
+            $config=Join-Path $root 'Device.json'
+            $settings=Join-Path $local 'CafeLauncher\DeviceSettings.json'
+            if(Test-Path -LiteralPath $settings){throw 'Settings already present.'}
+            [IO.File]::WriteAllText($settings,'{"Environment":"HomePC"}')
+            # The short synthetic credential cannot pass Call-Home validation.
+            # No backend, pairing request, credential or job is used.
+            $secret=ConvertFrom-SecureString (ConvertTo-SecureString 'offline-test' -AsPlainText -Force)
+            $record=@{origin='https://fixture.test.ts.net';launcher=(Join-Path $root 'cafe.bat');secret=$secret;allowed=@('detect-pc')}
+            [IO.File]::WriteAllText($config,($record|ConvertTo-Json -Compress))
+            $before=(Get-FileHash -LiteralPath $config).Hash
+            $settingsBefore=(Get-FileHash -LiteralPath $settings).Hash
+            $snapshot=Join-Path $root 'AgentStatus.json'
+            $agentExe=Join-Path ([Environment]::SystemDirectory) 'WindowsPowerShell\v1.0\powershell.exe'
+            $launch=@{FilePath=$agentExe;WindowStyle='Hidden';PassThru=$true;WorkingDirectory=$PSScriptRoot
+                ArgumentList=('-NoProfile -NonInteractive -STA -File "'+$PSCommandPath+'" -ExpectedSid '+$ExpectedSid+' -Role Tray')}
+            $first=Start-Process @launch
+            try{
+                $status=(Wait-FixtureFile $snapshot)|ConvertFrom-Json
+                if($first.HasExited -or $status.pid -ne $first.Id -or $status.started -ne $first.StartTime.ToUniversalTime().Ticks -or
+                   $status.packageBuild -cne $pin.Substring(0,12) -or $status.ready){throw 'Unexpected initial tray identity.'}
+                $duplicate=Start-Process @launch
+                if(!$duplicate.WaitForExit(12000) -or $duplicate.ExitCode -ne 0 -or $first.HasExited){throw 'Duplicate did not stand down.'}
+                if(((Wait-FixtureFile $snapshot)|ConvertFrom-Json).pid -ne $first.Id){throw 'Primary agent was replaced.'}
+                [IO.File]::WriteAllText((Join-Path $data 'leader'),[string]$session)
+                $null=Wait-FixtureFile (Join-Path $data 'blocked')
+                if($first.HasExited){throw 'Primary exited during contention.'}
+            }finally{
+                [IO.File]::WriteAllText((Join-Path $data 'exit-tray'),'yes')
+            }
+            if(!$first.WaitForExit(20000) -or $first.ExitCode -ne 0 -or (Test-Path -LiteralPath $snapshot)){throw 'Tray did not exit cleanly.'}
+            if((Get-FileHash -LiteralPath $config).Hash -cne $before -or (Get-FileHash -LiteralPath $settings).Hash -cne $settingsBefore){
+                throw 'Fixture pairing or permissions changed.'
+            }
             [IO.File]::WriteAllText((Join-Path $data 'released'),'yes')
         }else{
             if($session -ne 0){throw 'Scheduled contender did not enter session zero.'}
@@ -176,7 +225,7 @@ try{
     if($detail.LastTaskResult -eq 0x41303 -and !$instance){throw 'Scheduler did not issue a running instance.'}
     $result=Wait-FixtureFile (Join-Path $data 'contender')
     if($result -cne 'transferred' -or !$leader.WaitForExit(10000)){throw 'Incomplete transfer.'}
-    Write-Host "PASS: same disposable owner, session $session held the worker lock, session 0 could enter only after release."
+    Write-Host "PASS: same disposable owner, unmodified offline tray in session $session, duplicate stood down, session 0 entered only after process exit, fixture permissions intact."
 }finally{
     if($registered){
         $events=@()
