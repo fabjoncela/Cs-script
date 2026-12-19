@@ -68,7 +68,7 @@ function Assert-CafeHomeTransactionCandidate($Policy,$Candidate,[switch]$Provisi
 }
 function Invoke-CafeHomeSetupAtRoot($Policy,[hashtable]$Local,[hashtable]$Routes,[scriptblock]$CandidateFactory,[bool]$Consent){
     if(-not $Consent -or $env:CAFE_LAUNCHER_TEST_MODE -ceq '1'){return (New-CafeHomeTransactionResult 'NotApproved' $null)}
-    $state=@{Fence=$null;Snapshot=$null;ParkAttempted=$false;RouteAttempted=$false;Candidate=$null;Rejected=$false;Committed=$false;Version=$null}
+    $state=@{Fence=$null;Snapshot=$null;ParkAttempted=$false;RouteAttempted=$false;CandidateAttempted=$false;Candidate=$null;Rejected=$false;Committed=$false;Version=$null}
     $legacyFile=$null
     try{
         Assert-CafeHomeTransactionCallbacks $Local @('IsEligible','IsIdle','CaptureLegacy','ParkLegacy','RestoreLegacy')
@@ -120,8 +120,10 @@ function Invoke-CafeHomeSetupAtRoot($Policy,[hashtable]$Local,[hashtable]$Routes
                 if($null -eq $snapshot){return}
                 $state.Snapshot=$snapshot
                 $state.ParkAttempted=$true
-                $parked=& $Local.ParkLegacy $snapshot
+                try{$parked=& $Local.ParkLegacy $snapshot}
+                catch{return}
                 if($parked -isnot [bool] -or -not $parked){return}
+                $state.CandidateAttempted=$true
                 return (& $state.Candidate.StartCandidate $candidate)
             }.GetNewClosure()
             ReadCandidateHealth={
@@ -145,7 +147,7 @@ function Invoke-CafeHomeSetupAtRoot($Policy,[hashtable]$Local,[hashtable]$Routes
                 param($old,$candidate)
                 if($old -ine $Policy.Legacy){return $false}
                 $stopped=$true
-                if($null -ne $state.Candidate){
+                if($state.CandidateAttempted -and $null -ne $state.Candidate){
                     try{$answer=& $state.Candidate.StopCandidate;$stopped=$answer -is [bool] -and $answer}
                     catch{$stopped=$false}
                 }
