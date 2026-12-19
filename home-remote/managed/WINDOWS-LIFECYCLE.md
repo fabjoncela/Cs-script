@@ -70,3 +70,19 @@ The existing maintenance host and Quit behavior are unchanged. This is not the
 native sign-in task writer or the migration's legacy transition bridge. The
 authenticated installer and a disposable Windows sign-out/sign-in pilot remain
 required before connecting this entry to the existing owned logon task.
+
+## First managed baseline candidate
+
+The locally authenticated Home installer may call
+`New-CafeManagedWindowsMigrationCandidate` only after acquiring the verified
+activity lease and proving the old agent is idle and cannot claim a new job.
+The adapter starts only the signed unconfirmed selection. It binds a native
+nonce and actual process identity to the migration coordinator's separate
+challenge and accepts only a fresh authenticated check-in with no readiness or
+in-flight job. The candidate receives no dispatch until migration commits.
+
+On rollback the adapter requests an acknowledged stop of that exact candidate;
+it does not force a stop or relaunch the old agent. An uncertain process result
+requires local recovery. The controller still owns the legacy-route policy,
+route journal and pairing preservation; this adapter does not install a
+Windows task, write a shortcut, select a publisher, or run from Cafe Settings.
