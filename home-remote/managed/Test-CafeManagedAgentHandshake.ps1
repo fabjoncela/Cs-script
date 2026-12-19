@@ -24,7 +24,7 @@ $offset=$bat.IndexOf(('# POWERSHELL_GUI'+[char]13+[char]10))
 $batAst=[Management.Automation.Language.Parser]::ParseInput($bat.Substring($offset+17+2),[ref]$tokens,[ref]$errors)
 if($errors.Count){throw ($errors -join [Environment]::NewLine)}
 $needed=@('Test-HomeManagedSafeItem','Read-HomeManagedRecord','Get-HomeManagedFileDigest','Get-HomeManagedBootstrap',
-  'Test-HomeManagedRecordIdentity','Test-HomeManagedLaunch','Test-HomeManagedStop','New-HomeManagedContext',
+  'Test-HomeManagedRecordIdentity','Test-HomeManagedLaunch','Test-HomeManagedStop','Confirm-HomeManagedStop','New-HomeManagedContext',
   'Enter-HomeManagedActivity','Test-HomeManagedDispatch','Write-HomeManagedHealth','Invoke-HomeAgentWork',
   'Test-HomeAgentDispatchAllowed','Invoke-HomeAgentPoll','Get-HomeAdvertisedActions','ConvertTo-HomeWakeSummary',
   'Send-HomeAgentReceipt','Send-HomeAgentResult','Test-HomeV2JobFields')
@@ -189,6 +189,7 @@ try{
     foreach($flag in @('CAFE_HOME_MANAGED_VERSION','CAFE_HOME_MANAGED_NONCE','CAFE_HOME_MANAGED_AGENT_PID')){[Environment]::SetEnvironmentVariable($flag,$null)}
 
     $stop=@{};foreach($k in $launch.Keys){$stop[$k]=$launch[$k]}
+    $stop.requestId='1'*64
     $stop.requestedUtcTicks=[DateTime]::UtcNow.AddMinutes(-2).Ticks
     [IO.File]::WriteAllText($managed.StopPath,(ConvertTo-Json -InputObject $stop -Compress),$utf8)
     Assert-True (-not (Test-HomeManagedStop $managed ([DateTime]::UtcNow.Ticks))) 'Stale stop record was accepted.'
@@ -201,7 +202,13 @@ try{
     Assert-True (Test-HomeManagedStop $managed ([DateTime]::UtcNow.Ticks)) 'Matching stop record was rejected.'
     $script:fixtureCalls=@()
     $script:fixtureState.Quitting=$false
+    $script:fixtureState.Quitting=$true
+    Assert-True (-not (Confirm-HomeManagedStop $managed $script:fixtureState)) 'Manual Quit accepted an update stop acknowledgment.'
+    Assert-True (-not [IO.File]::Exists($managed.StopPath+'.ack')) 'Manual Quit wrote an acknowledgment.'
+    $script:fixtureState.Quitting=$false
     Invoke-HomeAgentWork $script:fixtureState $null $managed
+    $ack=Read-HomeManagedRecord ($managed.StopPath+'.ack')
+    Assert-True ($ack.requestId -ceq $stop.requestId -and $ack.pid -eq $managed.ProcessId) 'Maintenance stop did not acknowledge the exact request.'
     Assert-True ($script:fixtureCalls.Count -eq 0) 'Maintenance stop sent an extra poll.'
     Assert-True ((Get-Content -LiteralPath $configPath -Raw).StartsWith('{"launcher":"C:\\old\\cafe.bat"')) 'Managed work changed pairing.'
     'PASS: managed heartbeat without dispatch, verified bootstrap pins, exclusive claim-to-result fence, signed confirmed path and fresh stop.'

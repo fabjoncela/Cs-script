@@ -60,3 +60,35 @@ explicitly run the paired acceptance cases. The public Web Runner and ordinary
 Home Agent distribution are unchanged. Bootstrap provisioning fixtures test
 the verified host boundary without scheduling, network, running a real worker,
 or reading pairing contents.
+
+## Home Mode enrollment and scheduling (review only)
+
+Home activation should offer one update opt-in when the trusted installer has
+already completed verified Home migration. Then the authenticated installer
+can configure the scheduler itself. Turning on Home Mode alone must not
+install an unverified controller, trust a downloaded publisher key, enroll a
+machine-wide service or trigger updates on Internet Cafe PCs.
+
+`CafeManagedTaskPlan.psm1` is the offline, creation-only task plan for the
+installer. It binds one fixed controller and scheduled trigger to the paired
+non-elevated signed-in Windows user. It rejects unknown or modified existing
+entries and suppresses a duplicate exact entry. The review-only
+`Install-CafeManagedHomeUpdateTask` adapter in `CafeManagedTaskApply.psm1`
+additionally checks the real interactive owner, Home pairing and exact
+verified signed pair, independent publisher/controller hashes, and stop-ack
+capability before allowing creation. It uses create-only Task Scheduler COM
+registration with the interactive token and no stored password; existing
+entries require review, not replacement. It is not called from Home Mode
+today. The trusted, self-verifying controller executable and signed paired
+installer release are still prerequisites; no task is registered by loading
+the module.
+
+At request time the controller must require a fresh exact live managed agent,
+and the host must distinguish an authenticated maintenance stop from a
+user's Quit or Unpair. A stale process descriptor is not permission to
+restart the tray; a prior transaction marker alone cannot prove ownership of
+a stop. A known in-flight maintenance handoff may restore a verified prior
+build only when the user has not canceled it. Otherwise leave the tray
+stopped, preserve the verified fallback and report that local repair is
+needed. Complete the signed paired-PC update/rollback and power-loss recovery
+pilots before wiring this plan to Home Mode.
