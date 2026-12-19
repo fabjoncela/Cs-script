@@ -11,7 +11,8 @@ $entry = 'Invoke-CafeManagedHomeController.ps1'
 $managed = Split-Path -Parent $PSScriptRoot
 $source = if ($Fixture) { Join-Path $PSScriptRoot 'fixture' } else { $managed }
 $dependencyNames = if ($Fixture) { @('CafeHomeControllerFixture.psm1') } else {
-    @('CafeManagedCore.psm1', 'CafeManagedDesktop.psm1', 'CafeManagedGitHub.psm1',
+    @('CafeManagedBootstrapProvision.psm1', 'CafeManagedCore.psm1', 'CafeManagedDesktop.psm1', 'CafeManagedGitHub.psm1',
+      'CafeManagedHomeControllerApproval.psm1', 'CafeManagedHomeSetupTransaction.psm1',
       'CafeManagedHomeDesktopShortcutRoute.psm1', 'CafeManagedHomeDesktopTransition.psm1',
       'CafeManagedHomeSignInTaskRoute.psm1', 'CafeManagedMigration.psm1',
       'CafeManagedSetup.psm1', 'CafeManagedSupervisor.psm1', 'CafeManagedTaskApply.psm1',
