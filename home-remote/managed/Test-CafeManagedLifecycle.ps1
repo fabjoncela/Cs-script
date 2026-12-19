@@ -77,11 +77,20 @@ try{
             return ,([IO.File]::ReadAllBytes((Join-Path $script:fixtureBundle $asset)))
         }
     }
+    # Protect the automatic HOME in the module scope just as an inherited
+    # read-only host variable is protected. Exercise the real signed Stage
+    # entry, while mocking only GitHub's response transport.
+    $fixtureHome=Join-Path $fixture 'protected-home'
+    & $github {
+        param($protectedHome)
+        Set-Variable -Name HOME -Scope Script -Value $protectedHome -Option 'ReadOnly,AllScope' -Force
+    } $fixtureHome
     & $github $setFixtureFeed $out2 $tag $feed $name
     $staged=Invoke-CafeManagedGitHubStage -Root $install
     Assert-Cafe ($staged.Status -eq 'Staged' -and $staged.Version -eq $manifest2.version) ('Downloader or stager rejected the release: '+$staged.Status)
     Assert-Cafe ((Get-CafeManagedCurrent -Root $install).Version -eq $manifest1.version) 'Download must not activate itself.'
     Assert-Cafe ((& $github { $script:fixtureDownloadCount }) -eq 3) 'Only the three fixed assets may be downloaded.'
+    Assert-Cafe ((& $github { $HOME }) -ceq $fixtureHome) 'Managed staging must not overwrite the automatic HOME variable.'
     $null=Switch-CafeManagedRelease -Root $install -Version $manifest2.version -IdleCheck {return $false}
     Assert-Cafe ((Get-CafeManagedCurrent -Root $install).Version -eq $manifest1.version) 'Busy activation must leave the original pair selected.'
     $null=Switch-CafeManagedRelease -Root $install -Version $manifest2.version -IdleCheck {return $true}
