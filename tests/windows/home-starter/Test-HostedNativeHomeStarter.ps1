@@ -3,7 +3,7 @@ Set-StrictMode -Version Latest
 $ErrorActionPreference='Stop'
 if($env:GITHUB_ACTIONS -cne 'true' -or $env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or
    $env:GITHUB_REPOSITORY -cne 'fabjoncela/Cs-script' -or $env:GITHUB_EVENT_NAME -cne 'push' -or
-   $env:GITHUB_REF -cnotin @('refs/heads/dot/home-start-broker-native-review','refs/heads/dot/home-starter-lifecycle-review','refs/heads/dot/home-starter-agent-integration-review') -or $env:CAFE_NATIVE_STARTER_FIXTURE -cne '1'){
+   $env:GITHUB_REF -cnotin @('refs/heads/dot/home-start-broker-native-review','refs/heads/dot/home-starter-lifecycle-review','refs/heads/dot/home-starter-agent-integration-review','refs/heads/dot/home-starter-pilot-package-review') -or $env:CAFE_NATIVE_STARTER_FIXTURE -cne '1'){
     throw 'This test is for the disposable hosted Windows VM only.'
 }
 $nonce=[guid]::NewGuid().ToString('N')
@@ -28,6 +28,12 @@ try{
     & $icacls $output '/grant' ('*'+$sid+':(OI)(CI)M') | Out-Null
     if($LASTEXITCODE){throw 'Fixture output ACL could not be granted.'}
     $repo=(Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..\..')).Path
+    $pilot=$env:GITHUB_REF -ceq 'refs/heads/dot/home-starter-pilot-package-review'
+    if($pilot){
+        $test=Join-Path $repo 'home-remote\start-broker-review\Test-CafeHomeStarterPilotPackage.ps1'
+        & $test -SyntheticOwnerSid $sid -HostedVerifiedOutput (Join-Path $output 'VerifiedPilot')
+        Copy-Item -LiteralPath (Join-Path $repo 'home-remote\start-broker-review\CafeHomeStartBrokerApproval.psm1') -Destination $broker
+    }
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'Invoke-SyntheticStarterOwner.ps1') -Destination $source
     foreach($module in @('CafeHomeStarterNative.psm1','CafeHomeStarterLifecycle.psm1')){
         $path=Join-Path $repo ('home-remote\start-broker-review\'+$module)
@@ -46,7 +52,8 @@ try{
     $report|ConvertTo-Json
     if($report.Stage -cne 'Complete' -or $report.NativeFixtureExit -ne 23 -or -not $report.RefusedArgs -or
        -not $report.InertAgentStarted -or -not $report.TamperBlocked -or
-       -not $report.LifecycleReceiver -or -not $report.DifferentBootRefused -or -not $report.ScopedOffRefused){throw 'Hosted Starter fixture did not complete.'}
+       -not $report.LifecycleReceiver -or -not $report.DifferentBootRefused -or -not $report.ScopedOffRefused -or
+       ($pilot -and -not $report.PreparedExportedApproval)){throw 'Hosted Starter fixture did not complete.'}
 }finally{
     if($proc){$proc.Dispose()}
     if($owner){Remove-LocalUser -SID $owner.SID}

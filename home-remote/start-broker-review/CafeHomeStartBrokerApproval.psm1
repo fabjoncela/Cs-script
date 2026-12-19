@@ -96,15 +96,15 @@ function Open-CafeHomeStartBroker {
     }finally{$process.Dispose();$id.Dispose()}
     $local=[Environment]::GetFolderPath([Environment+SpecialFolder]::LocalApplicationData)
     if(-not $local -or $env:LOCALAPPDATA -ine $local){throw 'Could not verify the local Windows profile.'}
-    $profile=Join-Path $local 'CafeLauncher'
-    $homeRoot=Join-Path $profile 'HomeRemote'
+    $cafeProfile=Join-Path $local 'CafeLauncher'
+    $homeRoot=Join-Path $cafeProfile 'HomeRemote'
     & $script:Provision {
-        param($profile,$home,$utf8)
-        if(Test-ArtifactExists (Join-Path $home 'UnpairPending')){throw 'Home Remote is being unpaired.'}
-        $null=Resolve-Artifact (Join-Path $home 'Device.json') $false
-        $settings=$utf8.GetString((Read-Artifact (Join-Path $profile 'DeviceSettings.json') 1MB))|ConvertFrom-Json
+        param($cafeProfile,$homeDirectory,$utf8)
+        if(Test-ArtifactExists (Join-Path $homeDirectory 'UnpairPending')){throw 'Home Remote is being unpaired.'}
+        $null=Resolve-Artifact (Join-Path $homeDirectory 'Device.json') $false
+        $settings=$utf8.GetString((Read-Artifact (Join-Path $cafeProfile 'DeviceSettings.json') 1MB))|ConvertFrom-Json
         if($settings.Environment -cne 'HomePC'){throw 'Starter approval is only for Home PC mode.'}
-    } $profile $homeRoot $script:Utf8
+    } $cafeProfile $homeRoot $script:Utf8
     return (Open-CafeHomeStartBrokerApproval (Join-Path $homeRoot 'StartBroker') $IndependentPublisherPin $ExpectedInstalledVersion)
 }
 
