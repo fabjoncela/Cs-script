@@ -2465,6 +2465,12 @@ function Show-HomeReadinessResult($Form,[string]$Title,[string]$Message) {
 }
 
 
+function Get-HomeAgentStartWaitingText([bool]$WaitingForGame,[bool]$GameRunning) {
+    if(-not $WaitingForGame){return ''}
+    if($GameRunning){return 'Waiting for CS2 to close. Your agent has not been switched.'}
+    return 'CS2 is closed. Click Start agent to finish the update.'
+}
+
 function Show-HomeRemoteSettings {
     param([string]$LauncherPath)
     $sid=[Security.Principal.WindowsIdentity]::GetCurrent().User.Value
@@ -2560,6 +2566,7 @@ $updateStatus.Location=New-Object Drawing.Point(174,474)
 $updateStatus.Size=New-Object Drawing.Size(346,38)
 $updateStatus.AccessibleName='Home Agent update status'
 $form.Controls.Add($updateStatus)
+$startWait=[pscustomobject]@{WaitingForGame=$false}
 Add-HomeReadinessControls $form
 $refreshHomeStatus={
     $paired=Test-Path -LiteralPath $configPath -PathType Leaf
@@ -2568,6 +2575,7 @@ $refreshHomeStatus={
     $record=Read-HomeAgentSnapshot
     $now=[DateTime]::UtcNow.Ticks
     $starting=([long]$startAgent.Tag -gt $now)
+    $startAgent.Text='Start agent'
     $startAgent.Enabled=($paired -and -not $record -and -not $starting)
     $history=if($paired -and $record){$record.lastWake}else{$null}
     $powerHistory.Text=Format-HomeWakeSummary $history ([DateTimeOffset]::UtcNow.ToUnixTimeSeconds())
@@ -2584,16 +2592,31 @@ $refreshHomeStatus={
         if($record.packageBuild -cne $PackageHash.Substring(0,12)){
             $updateStatus.Text='Previous agent running. To apply the update, Quit it when idle, then click Start agent.'
         }
+    }elseif($startWait.WaitingForGame){
+        $cs2Active=Test-HomeAgentCS2Session
+        $updateStatus.Text=Get-HomeAgentStartWaitingText $true $cs2Active
+        if($cs2Active){
+            $localStatus.Text='Paired. Agent update paused to avoid interrupting your game.'
+            $startAgent.Enabled=$false
+            $startAgent.Text='Waiting for CS2'
+        }else{
+            $localStatus.Text='Paired. Ready to finish the agent update.'
+        }
     }elseif($starting){$localStatus.Text='Starting the paired agent; waiting for its local tray status...'}
     elseif([long]$startAgent.Tag -gt 0){$localStatus.Text='The agent did not start. Try Start agent again; pairing is retained.'}
     else{$localStatus.Text='Paired, but the tray agent is not running. Use Start agent to reconnect.'}
 }
 $startAgent.Add_Click({
+    $startWait.WaitingForGame=$false
     try{
         switch -CaseSensitive (Start-HomeAgent -EnableSignIn) {
-            'started' {$startAgent.Tag=[DateTime]::UtcNow.AddSeconds(10).Ticks}
+            'started' {$startAgent.Tag=[DateTime]::UtcNow.AddSeconds(10).Ticks;$info.Text='Starting Cafe Home Agent.'}
             'agent_running' {$info.Text='The existing agent is still running. When idle, Quit it in the tray, then click Start agent.'}
-            'cs2_running' {$info.Text='The add-on is staged. Close CS2 before switching the startup task, then click Start agent.'}
+            'cs2_running' {
+                $startAgent.Tag=[long]0
+                $startWait.WaitingForGame=$true
+                $info.Text='Cafe will not switch agents while CS2 is running.'
+            }
         }
     }catch{
         $startAgent.Tag=[DateTime]::UtcNow.Ticks

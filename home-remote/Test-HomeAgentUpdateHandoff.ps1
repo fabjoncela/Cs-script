@@ -7,7 +7,7 @@ $agentAst=[Management.Automation.Language.Parser]::ParseFile($agent,[ref]$tokens
 if($errors.Count){throw ($errors -join "`n")}
 foreach($name in @('Get-HomeAgentArguments','Get-HomeStagedAgentArguments','Get-HomeAgentTaskIdentity',
                    'Get-HomeAgentTaskDigest','Test-HomeAgentPackagePin','Save-HomeAgentStagedPackage',
-                   'Start-HomeAgent')){
+                   'Start-HomeAgent','Get-HomeAgentStartWaitingText')){
     $fn=$agentAst.Find({param($n)
         $n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -ceq $name
     },$true)
@@ -106,6 +106,30 @@ try{
     $script:legacyRunning=$false
     $script:gameRunning=$true
     Assert-Handoff (Start-HomeAgent -EnableSignIn) 'cs2_running' 'CS2 gate'
+    # Exercise the real status refresh without opening a dialog or starting a worker.
+    $ui=$agentAst.Find({param($n)
+        $n -is [Management.Automation.Language.AssignmentStatementAst] -and $n.Left.Extent.Text -ceq '$refreshHomeStatus'
+    },$true)
+    if(-not $ui){throw 'Missing Home status refresh.'}
+    $fixtureRefresh=& ([scriptblock]::Create($ui.Right.Extent.Text))
+    $startWait=[pscustomobject]@{WaitingForGame=$true}
+    $startAgent=[pscustomobject]@{Text='';Enabled=$true;Tag=[long]0}
+    $saveAllowed=[pscustomobject]@{Enabled=$false}
+    $install=[pscustomobject]@{Enabled=$false}
+    $powerHistory=[pscustomobject]@{Text=''}
+    $updateStatus=[pscustomobject]@{Text=''}
+    $localStatus=[pscustomobject]@{Text=''}
+    function Format-HomeWakeSummary {return 'not reported'}
+    & $fixtureRefresh
+    Assert-Handoff $startAgent.Text 'Waiting for CS2' 'visible block label'
+    Assert-Handoff $startAgent.Enabled $false 'no repeat click while playing'
+    Assert-Handoff $updateStatus.Text 'Waiting for CS2 to close. Your agent has not been switched.' 'reason stays beside button'
+    $script:gameRunning=$false
+    & $fixtureRefresh
+    Assert-Handoff $startAgent.Text 'Start agent' 'start restored after CS2'
+    Assert-Handoff $startAgent.Enabled $true 'retry enabled after exit'
+    Assert-Handoff $updateStatus.Text 'CS2 is closed. Click Start agent to finish the update.' 'retry instruction'
+
     $script:gameRunning=$false
     Assert-Handoff $script:setCalls 0 'no startup changes while busy'
     Assert-Handoff $script:launchCalls 0 'no duplicate launch while busy'
