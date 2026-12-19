@@ -1,0 +1,194 @@
+using System;
+using System.Collections.Generic;
+using System.Collections.Specialized;
+using System.Diagnostics;
+using System.IO;
+using System.Reflection;
+using System.Security.AccessControl;
+using System.Security.Cryptography;
+using System.Security.Principal;
+using System.Text.RegularExpressions;
+
+namespace CafeLauncher.HomeController {
+    internal static class Program {
+        private const string ResourcePrefix = "CafeHomeController.";
+        internal const string ScriptName = "Invoke-CafeManagedHomeController.ps1";
+
+        [STAThread]
+        private static int Main(string[] args) {
+            if (args.Length != 1) return 64;
+            string operation;
+            switch (args[0]) {
+                case "--home-migrate": operation = "HomeMigrate"; break;
+                case "--home-sign-in": operation = "HomeSignIn"; break;
+                case "--home-desktop": operation = "HomeDesktop"; break;
+                case "--scheduled": operation = "Scheduled"; break; // CafeManagedTaskPlan contract.
+                default: return 64;
+            }
+
+            WindowsIdentity identity;
+            string local;
+            try {
+                identity = WindowsIdentity.GetCurrent();
+                using (var self = Process.GetCurrentProcess()) {
+                    if (!Environment.UserInteractive || self.SessionId == 0 ||
+                        !identity.IsAuthenticated || identity.IsSystem || identity.User == null ||
+                        new WindowsPrincipal(identity).IsInRole(WindowsBuiltInRole.Administrator)) {
+                        identity.Dispose();
+                        return 65;
+                    }
+                }
+                local = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+                ValidateExistingPath(local, true);
+#if !CAFE_FIXTURE
+                string expected = Path.Combine(local, @"CafeLauncher\Managed\entry\CafeManagedUpdateHost.exe");
+                using (var self = Process.GetCurrentProcess()) {
+                    if (!String.Equals(self.MainModule.FileName, expected, StringComparison.OrdinalIgnoreCase)) {
+                        identity.Dispose();
+                        return 65;
+                    }
+                    ValidateExistingPath(expected, false);
+                }
+#endif
+            } catch { return 65; }
+
+            using (identity) {
+                Dictionary<string, byte[]> files;
+                try { files = ReadResources(); }
+                catch { return 66; }
+                return RunVerified(files, operation, local, identity.User);
+            }
+        }
+
+        private static void ValidateExistingPath(string path, bool isDirectory) {
+            if (String.IsNullOrEmpty(path) || !Regex.IsMatch(path, @"\A[A-Za-z]:\\[^:\r\n<>|*?""]+\z") ||
+                !String.Equals(Path.GetFullPath(path), path, StringComparison.OrdinalIgnoreCase) ||
+                new DriveInfo(Path.GetPathRoot(path)).DriveType != DriveType.Fixed)
+                throw new IOException("Expected a fixed local Windows path.");
+            for (string current = path; current != null; current = Path.GetDirectoryName(current)) {
+                FileAttributes a = File.GetAttributes(current);
+                if ((a & FileAttributes.ReparsePoint) != 0 ||
+                    ((a & FileAttributes.Directory) != 0) != (isDirectory || current != path))
+                    throw new IOException("Redirected or unexpected filesystem object.");
+            }
+        }
+
+        private static byte[] ReadLimited(Stream stream, int length) {
+            byte[] bytes = new byte[length];
+            for (int offset = 0; offset < bytes.Length;) {
+                int n = stream.Read(bytes, offset, bytes.Length - offset);
+                if (n == 0) throw new InvalidDataException("Resource truncated.");
+                offset += n;
+            }
+            if (stream.ReadByte() != -1) throw new InvalidDataException("Resource length changed.");
+            return bytes;
+        }
+
+        private static string Digest(byte[] bytes) {
+            using (var sha = SHA256.Create()) {
+                return BitConverter.ToString(sha.ComputeHash(bytes)).Replace("-", "").ToLowerInvariant();
+            }
+        }
+
+        private static Dictionary<string, byte[]> ReadResources() {
+            Assembly assembly = Assembly.GetExecutingAssembly();
+            string[][] specs = ControllerBundle.Files;
+            if (specs.Length < 2 || specs.Length > 24 || assembly.GetManifestResourceNames().Length != specs.Length)
+                throw new InvalidDataException("Unexpected resource set.");
+            var files = new Dictionary<string, byte[]>(StringComparer.OrdinalIgnoreCase);
+            int total = 0;
+            foreach (string[] spec in specs) {
+                string name = spec[0];
+                if (!String.Equals(name, ScriptName, StringComparison.Ordinal) &&
+                    !Regex.IsMatch(name, @"\ACafe[A-Za-z0-9]+\.psm1\z"))
+                    throw new InvalidDataException("Unexpected resource name.");
+                using (Stream resource = assembly.GetManifestResourceStream(ResourcePrefix + name)) {
+                    if (resource == null || resource.Length < 1 || resource.Length > 2 * 1024 * 1024)
+                        throw new InvalidDataException("Resource size rejected.");
+                    total += (int)resource.Length;
+                    if (total > 8 * 1024 * 1024) throw new InvalidDataException("Bundle is too large.");
+                    byte[] bytes = ReadLimited(resource, (int)resource.Length);
+                    if (!String.Equals(Digest(bytes), spec[1], StringComparison.Ordinal))
+                        throw new InvalidDataException("Resource fingerprint mismatch.");
+                    files.Add(name, bytes);
+                }
+            }
+            if (!files.ContainsKey(ScriptName)) throw new InvalidDataException("Controller entry missing.");
+            return files;
+        }
+
+        private static int RunVerified(Dictionary<string, byte[]> files, string operation, string local,
+                                       SecurityIdentifier owner) {
+            var handles = new List<FileStream>();
+            var ownedFiles = new List<string>();
+            string stage = null;
+            try {
+                string system = Environment.SystemDirectory;
+                string powerShell = Path.Combine(system, @"WindowsPowerShell\v1.0\powershell.exe");
+                ValidateExistingPath(powerShell, false);
+
+                string target = Path.Combine(local, ".cafe-home-controller-" + Guid.NewGuid().ToString("N"));
+                if (Directory.Exists(target) || File.Exists(target)) return 70;
+                var acl = new DirectorySecurity();
+                acl.SetAccessRuleProtection(true, false);
+                acl.AddAccessRule(new FileSystemAccessRule(owner, FileSystemRights.FullControl,
+                    InheritanceFlags.ContainerInherit | InheritanceFlags.ObjectInherit,
+                    PropagationFlags.None, AccessControlType.Allow));
+                Directory.CreateDirectory(target, acl);
+                stage = target;
+                ValidateExistingPath(stage, true);
+
+                foreach (KeyValuePair<string, byte[]> pair in files) {
+                    string file = Path.Combine(stage, pair.Key);
+                    using (var writer = new FileStream(file, FileMode.CreateNew, FileAccess.Write, FileShare.None)) {
+                        ownedFiles.Add(file);
+                        writer.Write(pair.Value, 0, pair.Value.Length);
+                    }
+                    ValidateExistingPath(file, false);
+                    // Keep read-only handles open until the child exits. They deny
+                    // writes, renames and replacement of the exact verified files.
+                    var pinned = new FileStream(file, FileMode.Open, FileAccess.Read, FileShare.Read);
+                    handles.Add(pinned);
+                    if (!String.Equals(Digest(ReadLimited(pinned, pair.Value.Length)), Digest(pair.Value),
+                                       StringComparison.Ordinal))
+                        return 66;
+                }
+
+                // Fixed system executable, fixed operation and internally generated
+                // path only. Do not override the current user's execution policy.
+                var start = new ProcessStartInfo(powerShell,
+                    "-NoLogo -NoProfile -NonInteractive -STA -File \"" + Path.Combine(stage, ScriptName) +
+                    "\" -Operation " + operation);
+                start.UseShellExecute = false;
+                start.CreateNoWindow = true;
+                start.WorkingDirectory = stage;
+                StringDictionary environment = start.EnvironmentVariables;
+                var remove = new List<string>();
+                foreach (string key in environment.Keys)
+                    if (key.StartsWith("CAFE_", StringComparison.OrdinalIgnoreCase)) remove.Add(key);
+                foreach (string key in remove) environment.Remove(key);
+                environment["LOCALAPPDATA"] = local;
+                environment["PSModulePath"] = Path.Combine(Path.GetDirectoryName(powerShell), "Modules");
+                environment["PATH"] = system + ";" + Path.GetDirectoryName(powerShell);
+                using (Process child = Process.Start(start)) {
+                    if (child == null) return 70;
+                    child.WaitForExit();
+                    return child.ExitCode;
+                }
+            } catch { return 70; }
+            finally {
+                foreach (FileStream handle in handles) handle.Dispose();
+                foreach (string file in ownedFiles) {
+                    try { File.Delete(file); }
+                    catch (IOException) { }
+                    catch (UnauthorizedAccessException) { }
+                }
+                if (stage != null) {
+                    try { Directory.Delete(stage, false); }
+                    catch (IOException) { }
+                    catch (UnauthorizedAccessException) { }
+                }
+            }
+        }
+    }
+}
