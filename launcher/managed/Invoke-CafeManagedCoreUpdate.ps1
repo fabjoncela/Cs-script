@@ -14,7 +14,7 @@ $entrySha='992b8d4a25c96c6737572a214537d6218ad549ff147dc5c2bf39a4a2db36831a'
 $dependencies=[ordered]@{
     'launcher\managed\CafeManagedCoreUpdate.psm1'='cdc7d9750fe861d722f84e48e4b67ed8eeda96848c57b7a5c7548035d137f119'
     'home-remote\managed\CafeManagedCore.psm1'='1b352d39ce899cd57285f90b6b9e5846a2aba78ab6ef17e81a8d5ab58c8e3b7d'
-    'home-remote\managed\CafeManagedGitHub.psm1'='f9d83b01f10e35ff7f0b8057a1ac2e662ecfb4490d0a1939dc8cf6946c9db607'
+    'home-remote\managed\CafeManagedGitHub.psm1'='176d2907485689c303376557c43ac87280ed08170e6ce3e87c604173a0d1a745'
 }
 $router="@echo off`r`n@if not exist ""%~dp0..\shared-launch.json"" exit /b 31`r`n@""%~dp0verified-cafe.bat""`r`n"
 

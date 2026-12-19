@@ -113,13 +113,13 @@ function Invoke-CafeManagedGitHubStage {
     [CmdletBinding()]
     param([Parameter(Mandatory=$true)][string]$Root,[switch]$CoreOnly)
     $family=Get-CafeManagedReleaseFamily -CoreOnly:$CoreOnly
-    $home=[IO.Path]::GetFullPath($Root)
-    $keyPath=Join-Path $home 'publisher-key.xml'
+    $managedRoot=[IO.Path]::GetFullPath($Root)
+    $keyPath=Join-Path $managedRoot 'publisher-key.xml'
     if(-not (Test-Path -LiteralPath $keyPath -PathType Leaf)){
         return [pscustomobject]@{Status='PublisherKeyRequired';Version=$null}
     }
     Import-Module (Join-Path $PSScriptRoot 'CafeManagedCore.psm1') -ErrorAction Stop
-    $current=Get-CafeManagedCurrent -Root $home -CoreOnly:$CoreOnly
+    $current=Get-CafeManagedCurrent -Root $managedRoot -CoreOnly:$CoreOnly
     if($current.Status -notin @('Active','NoCurrent')){
         return [pscustomobject]@{Status='CurrentNeedsReview';Version=$null}
     }
@@ -165,7 +165,7 @@ function Invoke-CafeManagedGitHubStage {
             # manifest bytes and ZIP before trusting or staging any payload.
             $candidate=ConvertFrom-Json -InputObject ([IO.File]::ReadAllText($manifestPath,$enc)) -ErrorAction Stop
             if((Get-CafeReleaseProperty $candidate 'version') -cne $pick.Version){throw 'Release tag does not match its manifest.'}
-            return Stage-CafeManagedRelease -Root $home -ManifestPath $manifestPath -SignaturePath (
+            return Stage-CafeManagedRelease -Root $managedRoot -ManifestPath $manifestPath -SignaturePath (
                 Join-Path $scratch ($family.Stem+'.manifest.sig')) -PackagePath (Join-Path $scratch ($family.Stem+'.zip')) -CoreOnly:$CoreOnly
         }catch{
             return [pscustomobject]@{Status='ReleaseVerificationFailed';Version=$pick.Version}
