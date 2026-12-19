@@ -1,0 +1,71 @@
+name: Disposable Home Starter review fixtures
+
+on:
+  pull_request:
+    paths:
+      - '.gitattributes'
+      - '.github/workflows/cafe-home-starter-native-test.yml'
+      - 'home-remote/start-broker-review/**'
+      - 'home-remote/Test-HomeStarterAgentLifecycleIntegration.ps1'
+      - 'tests/windows/home-starter/**'
+  push:
+    branches: [dot/home-starter-opt-in-main-review]
+    paths:
+      - '.gitattributes'
+      - '.github/workflows/cafe-home-starter-native-test.yml'
+      - 'home-remote/start-broker-review/**'
+      - 'home-remote/Test-HomeStarterAgentLifecycleIntegration.ps1'
+      - 'tests/windows/home-starter/**'
+
+permissions:
+  contents: read
+
+jobs:
+  offline-pilot:
+    runs-on: windows-2022
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Exercise only the pilot source with disposable keys, profiles, and transport
+        shell: powershell
+        run: |
+          $fixtureNames = @(
+            'Test-CafeHomeStartBrokerApproval.ps1'
+            'Test-CafeHomeStartBrokerContract.ps1'
+            'Test-CafeHomeStartBrokerEnrollment.ps1'
+            'Test-CafeHomeStartBrokerIteration.ps1'
+            'Test-CafeHomeStartBrokerLocalConsent.ps1'
+            'Test-CafeHomeStartBrokerPackage.ps1'
+            'Test-CafeHomeStarterLifecycle.ps1'
+            'Test-CafeHomeStarterSettingsSequence.ps1'
+            'Test-CafeHomeStarterSettingsNative.ps1'
+            'Test-CafeHomeStarterPilotPackage.ps1'
+            'Test-CafeHomeStarterPilotTransition.ps1'
+            'Test-CafeHomeStarterDormantReceiver.ps1'
+            'Test-CafeHomeStarterPilotSecurityHost.ps1'
+          )
+          $ps = Join-Path ([Environment]::SystemDirectory) 'WindowsPowerShell\v1.0\powershell.exe'
+          foreach($name in $fixtureNames){
+            & $ps -NoLogo -NoProfile -NonInteractive -File (Join-Path "$env:GITHUB_WORKSPACE\home-remote\start-broker-review" $name)
+            if($LASTEXITCODE){throw "Pilot fixture failed: $name"}
+          }
+          & $ps -NoLogo -NoProfile -NonInteractive -File "$env:GITHUB_WORKSPACE\home-remote\Test-HomeStarterAgentLifecycleIntegration.ps1"
+          if($LASTEXITCODE){throw 'Pilot agent lifecycle integration fixture failed.'}
+
+  hosted-native-pilot:
+    # This disposable Windows-owner fixture is deliberately restricted to
+    # the exact review branch. It is not a release or an install of Cafe.
+    if: github.event_name == 'push' && github.ref_name == 'dot/home-starter-opt-in-main-review'
+    runs-on: windows-2022
+    timeout-minutes: 7
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Launch only the inert native fixture under a disposable Windows owner
+        shell: powershell
+        env:
+          CAFE_NATIVE_STARTER_FIXTURE: '1'
+        run: tests/windows/home-starter/Test-HostedNativeHomeStarter.ps1
