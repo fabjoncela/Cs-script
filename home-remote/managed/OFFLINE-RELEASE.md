@@ -49,3 +49,27 @@ The GitHub immutability setting determines whether assets and tags lock after pu
 References: [Repository immutability REST settings](https://docs.github.com/en/rest/repos/repos#check-if-immutable-releases-are-enabled-for-a-repository), [REST releases and make_latest](https://docs.github.com/en/rest/releases/releases#update-a-release), [Git refs](https://docs.github.com/en/rest/git/refs#get-a-reference), [Git tag objects](https://docs.github.com/en/rest/git/tags#get-a-tag), [GitHub CLI release creation](https://cli.github.com/manual/gh_release_create), [What immutable releases lock](https://docs.github.com/en/code-security/concepts/supply-chain-security/immutable-releases).
 
 Local test: `powershell.exe -NoProfile -File ./home-remote/managed/Test-CafeManagedOfflineRelease.ps1`. It packages the actual local integrated source with an ephemeral key in scratch, then feeds the three gates simulated responses. It does not query/publish GitHub or modify the installed PC.
+
+## Separate encrypted signer
+
+Use detached preparation when the normal build PC should never hold the
+private key. Run Release-Package.ps1 with PrepareDetached, SourceDirectory,
+OutputDirectory and the independently pinned public XML. Add CoreOnly for
+the Internet Cafe runtime. Build the matching resolver/Home bootstrap with
+New-CafeManagedBootstrapBundle using PrepareDetached instead of
+SigningKeyPath; use SharedEntry only for the core generation.
+
+These folders are unsigned. Keep the archive and payload on the build PC.
+Transfer only the manifest bytes to the owner-approved signing machine, and
+compare their SHA-256 values against the independently reviewed list before
+unlocking the key. Sign the exact bytes with OpenSSL SHA-256 RSA PKCS#1 v1.5
+using the encrypted key, not a reserialized JSON document. Return only the
+detached .sig files; never move or decrypt the private key on the build PC.
+Place each signature beside its own manifest. Run the existing release and
+bootstrap verifiers against the exact version, independently approved key
+and expected inventory before considering artifact upload. A missing or wrong
+signature remains a refusal; the runtime trust policy is unchanged.
+
+Test-CafeDetachedRelease.ps1 exercises Home/core runtime and Home/shared
+bootstrap preparations, unsigned refusal, acceptance after signing and
+tamper refusal. It never installs or publishes anything.

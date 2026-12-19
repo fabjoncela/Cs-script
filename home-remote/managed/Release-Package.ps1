@@ -2,11 +2,15 @@
 [CmdletBinding(DefaultParameterSetName='Build')]
 param(
     [Parameter(Mandatory,ParameterSetName='Build')]
+    [Parameter(Mandatory,ParameterSetName='Prepare')]
     [string]$SourceDirectory,
     [Parameter(Mandatory,ParameterSetName='Build')]
+    [Parameter(Mandatory,ParameterSetName='Prepare')]
     [string]$OutputDirectory,
     [Parameter(Mandatory,ParameterSetName='Build')]
     [string]$SigningKeyPath,
+    [Parameter(Mandatory,ParameterSetName='Prepare')]
+    [switch]$PrepareDetached,
     [Parameter(Mandatory,ParameterSetName='Verify')]
     [string]$ReleaseDirectory,
     [Parameter(Mandatory)]
@@ -227,11 +231,15 @@ try {
     }
     if (-not $CoreOnly) { $payload['HomeRemote.ps1'] = Read-BoundedBytes (Join-Path $source 'home-remote\HomeRemote.ps1') $script:MaxFileBytes }
     $version = Read-LauncherIdentity $payload['cafe.bat'] $payload['HomeRemote.ps1']
-    $signingKey = Open-ReleaseKey $SigningKeyPath $true
+    if($PSCmdlet.ParameterSetName -eq 'Prepare' -and -not $PrepareDetached){throw 'Detached output requires explicit preparation.'}
+    $signingKey = $null
     $stage = Join-Path $parent ('.cafe-release-' + [Guid]::NewGuid().ToString('N'))
     $created = $false
     try {
-        if ($signingKey.ToXmlString($false) -cne $publicKey.ToXmlString($false)) { throw 'Signing key does not match the expected public key.' }
+        if(-not $PrepareDetached){
+            $signingKey = Open-ReleaseKey $SigningKeyPath $true
+            if($signingKey.ToXmlString($false) -cne $publicKey.ToXmlString($false)){throw 'Signing key does not match the expected public key.'}
+        }
         [void][IO.Directory]::CreateDirectory($stage)
         $created = $true
         $archivePath = Join-Path $stage ($script:ReleaseStem + '.zip')
@@ -262,16 +270,21 @@ try {
         }
         if ($CoreOnly) { $record['distribution']='InternetCafe' }
         $manifestBytes = $script:ReleaseEncoding.GetBytes(($record | ConvertTo-Json -Depth 4 -Compress) + [char]10)
+        [IO.File]::WriteAllBytes((Join-Path $stage ($script:ReleaseStem + '.manifest.json')), $manifestBytes)
+        if($PrepareDetached){
+            [IO.Directory]::Move($stage,$output)
+            $created=$false
+            return [pscustomobject]@{Status='UnsignedNeedsSignature';Version=$version;ManifestSha256=(Get-BytesHash $manifestBytes);Tag=($script:ReleaseStem+'-v'+$version)}
+        }
         $signature = $signingKey.SignData($manifestBytes, [Security.Cryptography.HashAlgorithmName]::SHA256,
             [Security.Cryptography.RSASignaturePadding]::Pkcs1)
-        [IO.File]::WriteAllBytes((Join-Path $stage ($script:ReleaseStem + '.manifest.json')), $manifestBytes)
         [IO.File]::WriteAllBytes((Join-Path $stage ($script:ReleaseStem + '.manifest.sig')), $signature)
         $verified = Verify-Release $stage $publicKey (($script:ReleaseStem + '-v') + $version)
         [IO.Directory]::Move($stage, $output)
         $created = $false
         $verified
     } finally {
-        $signingKey.Dispose()
+        if($null -ne $signingKey){$signingKey.Dispose()}
         if ($created) {
             foreach ($name in @(($script:ReleaseStem + '.manifest.json'),($script:ReleaseStem + '.manifest.sig'),($script:ReleaseStem + '.zip'))) {
                 [IO.File]::Delete((Join-Path $stage $name))
