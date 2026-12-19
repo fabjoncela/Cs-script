@@ -108,6 +108,24 @@ function Get-CafePlannedSignInRoute($Policy,[AllowNull()][string]$Before) {
     return ConvertTo-CafeRouteSnapshot $record.Document.DocumentElement.OuterXml $record.Security
 }
 
+function Get-CafeProvisionalLegacySignInCommand($Policy,[string]$Before,[string]$After,[string]$Current,[int]$TaskState) {
+    # This concerns the genuinely running existing task, never a new or edited
+    # task. Recovery cannot call the task's action writer while it is running.
+    if($TaskState -ne 4 -or -not $Before -or -not $After -or $Current -cne $After){return}
+    try{
+        $record=Read-CafeRouteSnapshot $Before $Policy
+        if($record.Mode -cne 'Legacy' -or (Get-CafePlannedSignInRoute $Policy $Before) -cne $After){return}
+        $ns=[Xml.XmlNamespaceManager]::new($record.Document.NameTable)
+        $ns.AddNamespace('t',$script:XmlNs)
+        foreach($path in @('t:Settings/t:Enabled','t:Triggers/t:LogonTrigger/t:Enabled')){
+            $enabled=$record.Document.DocumentElement.SelectNodes($path,$ns)
+            if($enabled.Count -gt 1 -or ($enabled.Count -eq 1 -and $enabled[0].InnerText -cnotin @('true','1'))){return}
+        }
+        # Use the independently resolved system path, not Command from XML.
+        return [pscustomobject]@{FileName=$Policy.PowerShellPath;Arguments=$record.Arguments.InnerText}
+    }catch{return}
+}
+
 function Invoke-CafeSignInRouteChange($Policy,[string]$Expected,[string]$Replacement,[scriptblock]$Read,[scriptblock]$Update) {
     # Neither direction can create or delete a task, change ACL/trigger/settings,
     # or journal an arbitrary action. Recompute managed from the exact legacy.

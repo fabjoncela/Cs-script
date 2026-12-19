@@ -349,4 +349,31 @@ function Get-CafeManagedHomeDesktopTransition {
     finally{if($legacy){$legacy.Dispose()};if($lease){$lease.Dispose()}}
 }
 
-Export-ModuleMember -Function Test-CafeManagedSetupReadiness,Publish-CafeManagedSetupRoutes,Repair-CafeManagedSetupRoutes,Get-CafeManagedHomeDesktopTransition
+function Get-CafeManagedProvisionalSignInSnapshots {
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)][string]$Root,
+        [Parameter(Mandatory)][ValidatePattern('\A[0-9]{4}\.[0-9]{2}\.[0-9]{2}\.[1-9][0-9]{0,8}\z')][string]$ExpectedVersion,
+        [Parameter(Mandatory)][ValidatePattern('\A[a-f0-9]{64}\z')][string]$PublisherKeySha256,
+        [Parameter(Mandatory)][IO.FileStream]$ActivityFence
+    )
+    # Read only. An exact existing activity fence and the signed current
+    # candidate are necessary but not enough to launch the legacy startup.
+    try{
+        $Root=Assert-SetupPath $Root $true
+        if(-not (Test-SetupActivityFence $Root $ActivityFence) -or
+           (Test-SetupItemPresent (Join-Path $Root 'migration.json'))){return}
+        $key=Assert-SetupPath (Join-Path $Root 'publisher-key.xml') $false
+        if(([IO.FileInfo]::new($key)).Length -gt 8192 -or
+           (Get-FileHash -LiteralPath $key -Algorithm SHA256).Hash.ToLowerInvariant() -cne $PublisherKeySha256){return}
+        $journal=Read-SetupJournal (Join-Path $Root 'setup-routes.json')
+        $current=Get-CafeManagedCurrent -Root $Root
+        if($current.Status -cne 'Active' -or $current.Version -cne $ExpectedVersion -or $journal.version -cne $ExpectedVersion -or
+           -not (Test-SetupBaseline $current.LauncherPath $current.AgentPath)){return}
+        $signIn=$journal.routes[1]
+        if(-not $signIn.Before -or -not $signIn.After -or $signIn.Before -ceq $signIn.After){return}
+        return [pscustomobject]@{Before=$signIn.Before;After=$signIn.After}
+    }catch{return}
+}
+
+Export-ModuleMember -Function Test-CafeManagedSetupReadiness,Publish-CafeManagedSetupRoutes,Repair-CafeManagedSetupRoutes,Get-CafeManagedHomeDesktopTransition,Get-CafeManagedProvisionalSignInSnapshots
