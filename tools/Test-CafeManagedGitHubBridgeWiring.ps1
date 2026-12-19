@@ -51,16 +51,18 @@ $script:assetBytes=@{
 function Save-CafeManagedUpdateBridgeReceipt {
   param([string]$LauncherPath,[string]$ExpectedVersion,[string]$InstalledLauncherSha256,
         [string]$AuthenticatedInstallerSha256,[string]$IndependentSignerSha256,[string]$IndependentPublisherSha256,
-        [switch]$ManagedSetupExplicitlyAccepted,[switch]$VerifiedUpdateReplaced)
+        [switch]$ManagedSetupExplicitlyAccepted,[switch]$VerifiedUpdateReplaced,[switch]$UseGitHubAttestation)
   if(-not $ManagedSetupExplicitlyAccepted -or -not $VerifiedUpdateReplaced -or -not $InstalledLauncherSha256){throw 'Consent gates missing.'}
-  [IO.File]::AppendAllText($env:CAFE_BRIDGE_HOOK_FIXTURE,"record`n")
+  $line=if($UseGitHubAttestation){'record-github'}else{'record'}
+  [IO.File]::AppendAllText($env:CAFE_BRIDGE_HOOK_FIXTURE,$line+"`n")
   return @{Status='Recorded'}
 }
 function Invoke-CafeManagedUpdateBridge {
   param([string]$LauncherPath,[string]$ExpectedVersion,[string]$InstalledLauncherSha256,[string]$InstallerPath,
-        [string]$AuthenticatedInstallerSha256,[string]$IndependentSignerSha256,[string]$PublisherPublicKeyPath,[string]$IndependentPublisherSha256)
+        [string]$AuthenticatedInstallerSha256,[string]$IndependentSignerSha256,[string]$PublisherPublicKeyPath,[string]$IndependentPublisherSha256,[switch]$UseGitHubAttestation)
   if(-not [IO.File]::Exists($InstallerPath) -or -not [IO.File]::Exists($PublisherPublicKeyPath)){throw 'Asset path missing.'}
-  [IO.File]::AppendAllText($env:CAFE_BRIDGE_HOOK_FIXTURE,"startup`n")
+  $line=if($UseGitHubAttestation){'startup-github'}else{'startup'}
+  [IO.File]::AppendAllText($env:CAFE_BRIDGE_HOOK_FIXTURE,$line+"`n")
   return @{Status='InstallerStarted'}
 }
 Export-ModuleMember -Function Save-CafeManagedUpdateBridgeReceipt,Invoke-CafeManagedUpdateBridge
@@ -104,7 +106,23 @@ try{
     if($script:downloads -ne 4 -or ([IO.File]::ReadAllLines($env:CAFE_BRIDGE_HOOK_FIXTURE)).Count -ne 2 -or $script:warnings -ne 2){
         throw 'Modified cached code was loaded or fetched again.'
     }
-    'PASS: actual BAT consent order, disabled production policy, verified replacement binding, pinned setup assets, and portable fallback.'
+    # Select independently pinned GitHub assets and require the same route
+    # on both sides of the ordinary replacement and restart.
+    $approved=@{'CafeManagedInstallerAttestation.psm1'='Verifier';'setup-policy.json'='Signer';'gh.exe'='Gh';'trusted-root.jsonl'='Root';'setup-proof.jsonl'='Proof'}
+    $newDigest=$null
+    foreach($name in $approved.Keys){
+        $script:assetBytes[$name]=[Text.Encoding]::ASCII.GetBytes($name)
+        $offer.Pins[$approved[$name]]=Get-CafeSetupSha $script:assetBytes[$name]
+    }
+    $offer.Pins.Scheme='GitHubAttestation'
+    $script:assetBytes['CafeManagedSetup.exe']=[byte[]](22,23,24)
+    $offer.Pins.Installer=Get-CafeSetupSha $script:assetBytes['CafeManagedSetup.exe']
+    Invoke-CafeManagedSetupHandoff $offer $launcher -VerifiedReplacementSha $sha -AfterVerifiedReplacement
+    Invoke-CafeManagedSetupHandoff $offer $launcher
+    if($script:downloads -ne 12 -or ([IO.File]::ReadAllLines($env:CAFE_BRIDGE_HOOK_FIXTURE) -join ',') -cne 'record,startup,record-github,startup-github'){
+        throw 'GitHub handoff did not carry the same proof mode and exact assets through update and restart.'
+    }
+    'PASS: actual BAT consent order, both trust routes, verified replacement binding, pinned assets, and portable fallback.'
 }finally{
     $env:CAFE_BRIDGE_HOOK_FIXTURE=$envBefore
     $own=Get-Item -LiteralPath $root -ErrorAction SilentlyContinue

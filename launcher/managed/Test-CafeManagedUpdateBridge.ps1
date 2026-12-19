@@ -83,6 +83,7 @@ try{
 
     Assert-Bridge (Save-CafeManagedUpdateBridgeReceipt @record) Recorded
     Assert-Bridge (Save-CafeManagedUpdateBridgeReceipt @record) ReceiptAlreadyPresent
+    Assert-Bridge (Invoke-CafeManagedUpdateBridge @invoke -UseGitHubAttestation) ReceiptMismatch
     $redirect=@{}+$invoke;$redirect.LauncherPath=$other
     Assert-Bridge (Invoke-CafeManagedUpdateBridge @redirect) ReceiptMismatch
     $redirect=@{}+$invoke;$redirect.IndependentSignerSha256='c'*64

@@ -1,0 +1,63 @@
+name: Cafe managed setup release candidate
+on: workflow_dispatch
+permissions:
+  contents: read
+jobs:
+  candidate:
+    if: github.repository == 'fabjoncela/Cs-script' && startsWith(github.ref, 'refs/tags/cafe-managed-setup-v')
+    runs-on: windows-2025
+    environment: cafe-managed-setup
+    timeout-minutes: 12
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Build exact setup from approved signed core release inputs
+        shell: powershell
+        env:
+          PUBLISHER_PIN: ${{ vars.CAFE_CORE_PUBLISHER_SHA256 }}
+        run: |
+          $ErrorActionPreference='Stop'
+          if($env:GITHUB_REF -cnotmatch '^refs/tags/cafe-managed-setup-v(\d{4}\.\d{2}\.\d{2}\.[1-9]\d{0,8})$'){throw 'Expected an exact Cafe setup version tag.'}
+          $version=$Matches[1]
+          if($env:PUBLISHER_PIN -cnotmatch '^[a-f0-9]{64}$'){throw 'The release environment needs the separately approved runtime publisher pin.'}
+          $stage=Join-Path $env:RUNNER_TEMP 'CafeSetupReleaseInputs'
+          $runtime=Join-Path $stage 'runtime'
+          $resolver=Join-Path $stage 'generation'
+          [void][IO.Directory]::CreateDirectory($runtime)
+          [void][IO.Directory]::CreateDirectory($resolver)
+          function Get-Input([string]$Tag,[string]$Name,[string]$Folder,[int]$Max) {
+            $url='https://github.com/fabjoncela/Cs-script/releases/download/'+$Tag+'/'+$Name
+            $path=Join-Path $Folder $Name
+            & curl.exe --fail --silent --show-error --location --max-redirs 3 --proto '=https' --proto-redir '=https' --max-time 30 --max-filesize $Max $url -o $path
+            if($LASTEXITCODE -ne 0 -or -not [IO.File]::Exists($path) -or ([IO.FileInfo]::new($path)).Length -gt $Max){throw 'An approved signed release input is unavailable.'}
+          }
+          foreach($name in @('cafe-core-runtime.manifest.json','cafe-core-runtime.manifest.sig')){
+            Get-Input ('cafe-core-runtime-v'+$version) $name $runtime 262144
+          }
+          Get-Input ('cafe-core-runtime-v'+$version) 'cafe-core-runtime.zip' $runtime 8388608
+          Get-Input ('cafe-core-runtime-v'+$version) 'publisher-key.xml' $stage 8192
+          foreach($name in @('cafe-bootstrap.manifest.json','cafe-bootstrap.manifest.sig','CafeManagedCore.psm1','Resolve-CafeSharedEntry.ps1')){
+            Get-Input ('cafe-shared-entry-v'+$version) $name $resolver 262144
+          }
+          & ./launcher/managed/Test-CafeManagedInstallerAttestation.ps1
+          & ./launcher/managed/Test-CafeManagedFirstInstall.ps1
+          & ./launcher/managed/New-CafeManagedInstaller.ps1 -RuntimeDirectory $runtime -SharedEntryDirectory $resolver -PublisherPublicKeyPath (Join-Path $stage 'publisher-key.xml') -IndependentPublisherPin $env:PUBLISHER_PIN -ExpectedVersion $version -OutputDirectory (Join-Path $env:RUNNER_TEMP 'CafeSetupCandidate')
+      - name: Attest the exact Windows installer
+        id: proof
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-path: ${{ runner.temp }}/CafeSetupCandidate/CafeManagedSetup.exe
+      - name: Retain installer and proof for independent approval
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: cafe-managed-setup-candidate
+          path: |
+            ${{ runner.temp }}/CafeSetupCandidate/CafeManagedSetup.exe
+            ${{ steps.proof.outputs.bundle-path }}
+          retention-days: 7
+          if-no-files-found: error
