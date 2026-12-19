@@ -217,6 +217,13 @@ try{
             Invoke-CafeSignInOnce $local $account $session $boot $publisher
         } $script:fixtureStore $fixtureHost $owner $Logon $ExpectedPin $Boot
     }
+    function SignIn-CheckInFixture([string]$Logon,[long]$Boot=$boot) {
+        & $sip {
+            param($store,$hostFixture,$account,$session,$publisher,$boot)
+            $local=New-CafeWindowsLifecycleContext -Root $store -FixtureHost $hostFixture
+            Read-CafeSignInCheckInAtRoot $local $account $session $boot $publisher
+        } $script:fixtureStore $fixtureHost $owner $Logon $pin $Boot
+    }
     $logon='S-1-5-5-91-2001'
     Assert-True ((SignIn-Fixture $logon ('0'*64)) -ceq 'NotEligible') 'Wrong publisher could establish startup.'
     Assert-True ((SignIn-Fixture $logon) -ceq 'BaselineRecorded') 'Initial live logon started or failed to record baseline.'
@@ -233,7 +240,24 @@ try{
     Assert-True ((SignIn-Fixture $nextLogon) -ceq 'LaunchRequested') 'New verified logon did not start the exact signed selection.'
     $started=Read-FixtureLaunch
     Assert-True ($started.buildVersion -ceq $three -and $started.nonce -cne $last.nonce -and $stubPlans.Count -eq 3) 'New launch descriptor was not bound.'
+    Assert-True ((SignIn-CheckInFixture $nextLogon) -ceq 'AwaitingCheckIn') 'Starting the process must not be treated as a fresh poll.'
+    Assert-True ((SignIn-CheckInFixture $logon) -ceq 'Unverified') 'Enrollment logon is not a fresh sign-in.'
+    Assert-True ((SignIn-CheckInFixture 'S-1-5-5-91-2999') -ceq 'Unverified') 'Already-running receipt borrowed a different sign-in.'
+    Set-FixtureHealth $started @{connected=$false}
+    Assert-True ((SignIn-CheckInFixture $nextLogon) -ceq 'AwaitingCheckIn') 'A disconnected agent was reported checked in.'
+    Set-FixtureHealth $started
+    Assert-True ((SignIn-CheckInFixture $nextLogon ($boot+10)) -ceq 'Unverified') 'Another boot borrowed this proof.'
+    $proc=$script:stubProcesses[[int]$started.pid]
+    $proc.SessionId=92
+    Assert-True ((SignIn-CheckInFixture $nextLogon) -ne 'ExactAgentCheckedIn') 'Process in another session counted as a fresh sign-in.'
+    $proc.SessionId=91
+    $proc.ProcessStartedUtcTicks++
+    Assert-True ((SignIn-CheckInFixture $nextLogon) -ne 'ExactAgentCheckedIn') 'Recycled PID counted as a fresh sign-in.'
+    $proc.ProcessStartedUtcTicks--
+    Assert-True ((SignIn-CheckInFixture $nextLogon) -ceq 'ExactAgentCheckedIn') 'Exact fresh poll after sign-in was not observed.'
+    Assert-True ($stubPlans.Count -eq 3) 'Read-only sign-in observation launched another agent.'
     $script:stubProcesses.Remove([int]$started.pid)
+    Assert-True ((SignIn-CheckInFixture $nextLogon) -ne 'ExactAgentCheckedIn') 'A ceased process remained confirmed.'
     Assert-True ((SignIn-Fixture $nextLogon) -ceq 'AlreadyHandled') 'Replayed sign-in revived ordinary Quit.'
     $thirdLogon='S-1-5-5-91-2003'
     $script:failOneStart=$true
@@ -241,6 +265,12 @@ try{
     Assert-True ((SignIn-Fixture $thirdLogon) -ceq 'AlreadyHandled') 'Ambiguous start was retried.'
     Assert-True ((SignIn-Fixture $nextLogon $pin ($boot+10000)) -ceq 'LaunchRequested') 'A repeated Windows logon SID on a new boot was treated as replay.'
     Assert-True ($stubPlans.Count -eq 4 -and $stopClaims.Count -eq 2) 'Sign-in issued a stop request or restarted twice.'
+    # The same older signed pair remains recognized by legacy fixtures, but
+    # after a bound Home commit it must not replace a worker with the new gate.
+    $bound=Join-Path $script:fixtureStore 'migration.json'
+    [IO.File]::WriteAllText($bound,('{"schema":2,"publisherKeySha256":"'+$pin+'","homeRouteIntentSha256":"'+('f'*64)+'"}'),$utf8)
+    Assert-True (-not (& $life.RestartExpected $winner ([DateTime]::UtcNow.Ticks))) 'Bound Home allowed a signed candidate without the worker gate.'
+    Assert-True ($stubPlans.Count -eq 4 -and $stopClaims.Count -eq 2) 'Gate compatibility was checked after stopping or launching.'
 
     # Model an independently approved first installation in a second disposable
     # store. The mock process provider never starts a real agent.

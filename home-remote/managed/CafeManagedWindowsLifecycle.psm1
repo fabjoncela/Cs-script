@@ -4,7 +4,7 @@
 Set-StrictMode -Version Latest
 $ErrorActionPreference='Stop'
 Import-Module (Join-Path $PSScriptRoot 'CafeManagedCore.psm1') -DisableNameChecking -ErrorAction Stop
-Import-Module (Join-Path $PSScriptRoot 'CafeManagedMigration.psm1') -ErrorAction Stop
+$script:MigrationModule=Import-Module (Join-Path $PSScriptRoot 'CafeManagedMigration.psm1') -ErrorAction Stop -PassThru
 Import-Module (Join-Path $PSScriptRoot 'CafeManagedSupervisor.psm1') -ErrorAction Stop
 $script:Utf8=[Text.UTF8Encoding]::new($false,$true)
 
@@ -282,6 +282,13 @@ function Get-CafeWindowsAdapterVerifiedCandidate($Context,$Requested) {
     }finally{$stream.Dispose()}
     if($script:Utf8.GetString($bytes) -cnotmatch '(?m)^# CAFE_MANAGED_AGENT_V1\r?$'){throw 'Agent does not support managed startup.'}
     if($script:Utf8.GetString($bytes) -cnotmatch '(?m)^# CAFE_MANAGED_STOP_ACK_V1\r?$'){throw 'Agent does not support acknowledged maintenance stop.'}
+    $commitPath=Join-Path $Context.Root 'migration.json'
+    if(Test-CafeWindowsAdapterFile $commitPath){
+        $commit=& $script:MigrationModule {param($p) Read-MigrationCommit (Read-MigrationFile $p 256)} $commitPath
+        if($commit.HomeIntent -and $script:Utf8.GetString($bytes) -cnotmatch '(?m)^# CAFE_HOME_OWNER_WORKER_GATE_V1\r?$'){
+            throw 'A migrated Home account cannot start a build without the owner-wide worker gate.'
+        }
+    }
     $hash=[Security.Cryptography.SHA256]::Create()
     try{$digest=[BitConverter]::ToString($hash.ComputeHash($bytes)).Replace('-','').ToLowerInvariant()}
     finally{$hash.Dispose()}
@@ -475,6 +482,8 @@ function New-CafeWindowsLifecycleContext {
                 if(-not (Test-CafeManagedMigrationEnabled -Root $Store)){return $false}
                 $settings=Join-Path $env:LOCALAPPDATA 'CafeLauncher\DeviceSettings.json'
                 $paired=Join-Path $env:LOCALAPPDATA 'CafeLauncher\HomeRemote\Device.json'
+                $revoked=Join-Path ([IO.Path]::GetDirectoryName($paired)) 'UnpairPending'
+                if(Test-CafeWindowsAdapterFile $revoked){return $false}
                 $record=Read-CafeWindowsAdapterJson $settings
                 return [bool]($record -and (Get-CafeWindowsAdapterProperty $record 'Environment') -ceq 'HomePC' -and (Test-CafeWindowsAdapterFile $paired))
             }
@@ -566,12 +575,66 @@ function Invoke-CafeSignInOnce($Context,[string]$OwnerSid,[string]$LogonSid,[lon
         }
         # Consume before touching the process: even uncertain creation must not
         # cause a second automatic start in this sign-in, including after Quit.
-        Write-CafeWindowsAdapterJson $receipt ([ordered]@{schema=1;logonSid=$LogonSid;bootUtcTicks=$BootUtcTicks}) -CreateOnly
-        $ticket=Start-CafeWindowsAdapterCandidate $Context $target $runtime ([DateTime]::UtcNow.Ticks)
+        $requestTicks=[DateTime]::UtcNow.Ticks
+        $nonce=New-CafeWindowsAdapterNonce
+        $request=[ordered]@{
+            schema=2;ownerSid=$OwnerSid;logonSid=$LogonSid;bootUtcTicks=$BootUtcTicks;sessionId=$Context.SessionId
+            nonce=$nonce;version=$target.Version;agentSha256=$target.AgentSha256;requestedUtcTicks=$requestTicks
+        }
+        Write-CafeWindowsAdapterJson $receipt $request -CreateOnly
+        $saved=Read-CafeWindowsAdapterJson $receipt
+        if(-not (Test-CafeWindowsAdapterFields $saved @($request.Keys))){return 'LaunchUnconfirmed'}
+        foreach($key in $request.Keys){if($saved.$key -cne $request[$key]){return 'LaunchUnconfirmed'}}
+        $ticket=Start-CafeWindowsAdapterCandidate $Context $target $runtime $requestTicks $nonce
         if($ticket){return 'LaunchRequested'}
         return 'LaunchUnconfirmed'
     }catch{return 'RecoveryRequired'}
     finally{if($lease){$lease.Dispose()}}
+}
+function Read-CafeSignInCheckInAtRoot($Context,[string]$OwnerSid,[string]$LogonSid,[long]$BootUtcTicks,[string]$PublisherPin) {
+    # A consumed start request is not a success receipt. Correlate the
+    # exact nonce with the signed current pair and a live fresh poll.
+    # Read-only: must never open, resume, stop, or retry an agent.
+    try{
+        $now=[DateTime]::UtcNow.Ticks
+        if($LogonSid -cnotmatch '\AS-1-5-5-[0-9]+-[0-9]+\z' -or $BootUtcTicks -le 0 -or $BootUtcTicks -gt $now -or
+           -not (Test-CafeSignInAuthority $Context $OwnerSid $PublisherPin)){return 'Unverified'}
+        $runtime=Get-CafeWindowsAdapterRuntime $Context
+        if(!$runtime){return 'Unverified'}
+        $origin=Read-CafeWindowsAdapterJson (Join-Path $runtime 'sign-in-origin.json')
+        if(-not (Test-CafeWindowsAdapterFields $origin @('schema','ownerSid','publisherPin','logonSid','bootUtcTicks')) -or
+           -not (Test-CafeWindowsAdapterInteger $origin.schema 1 1) -or $origin.ownerSid -cne $OwnerSid -or
+           $origin.publisherPin -cne $PublisherPin -or $origin.logonSid -cnotmatch '\AS-1-5-5-[0-9]+-[0-9]+\z' -or
+           -not (Test-CafeWindowsAdapterInteger $origin.bootUtcTicks 1 $BootUtcTicks) -or
+           ($origin.logonSid -ceq $LogonSid -and $origin.bootUtcTicks -eq $BootUtcTicks)){return 'Unverified'}
+        $request=Read-CafeWindowsAdapterJson (Join-Path $runtime ('sign-in.'+$BootUtcTicks+'.'+$LogonSid+'.json'))
+        if(-not (Test-CafeWindowsAdapterFields $request @('schema','ownerSid','logonSid','bootUtcTicks','sessionId','nonce','version','agentSha256','requestedUtcTicks')) -or
+           -not (Test-CafeWindowsAdapterInteger $request.schema 2 2) -or $request.ownerSid -cne $OwnerSid -or
+           $request.logonSid -cne $LogonSid -or -not (Test-CafeWindowsAdapterInteger $request.bootUtcTicks $BootUtcTicks $BootUtcTicks) -or
+           -not (Test-CafeWindowsAdapterInteger $request.sessionId $Context.SessionId $Context.SessionId) -or
+           $request.nonce -isnot [string] -or $request.nonce -cnotmatch '\A[a-f0-9]{64}\z' -or
+           -not (Test-CafeWindowsAdapterVersion $request.version) -or $request.agentSha256 -isnot [string] -or
+           $request.agentSha256 -cnotmatch '\A[a-f0-9]{64}\z' -or
+           -not (Test-CafeWindowsAdapterInteger $request.requestedUtcTicks $BootUtcTicks $now)){return 'Unverified'}
+        $release=Get-CafeManagedCurrent -Root $Context.Root
+        if($release.Status -cne 'Active' -or -not $release.Confirmed -or $release.Version -cne $request.version){return 'Unverified'}
+        $verified=Get-CafeWindowsAdapterVerifiedCandidate $Context $release
+        if($verified.AgentSha256 -cne $request.agentSha256){return 'Unverified'}
+        $launch=Read-CafeWindowsAdapterLaunch $Context
+        if(!$launch){return 'AwaitingCheckIn'}
+        if($launch.nonce -cne $request.nonce -or $launch.buildVersion -cne $request.version -or
+           $launch.agentSha256 -cne $request.agentSha256 -or $launch.processStartedUtcTicks -lt $request.requestedUtcTicks){return 'Unverified'}
+        $health=Read-CafeWindowsAdapterHealth $Context $release
+        if(!$health){return 'AwaitingCheckIn'}
+        if($health.ProcessId -ne $launch.pid -or $health.ProcessStartedUtcTicks -ne $launch.processStartedUtcTicks -or
+           $health.LastSuccessfulPollUtcTicks -lt $request.requestedUtcTicks -or $health.AgentSha256 -cne $request.agentSha256){return 'Unverified'}
+        $again=Read-CafeWindowsAdapterLaunch $Context
+        if(!$again -or $again.nonce -cne $launch.nonce -or $again.pid -ne $launch.pid -or
+           $again.processStartedUtcTicks -ne $launch.processStartedUtcTicks -or
+           $again.agentSha256 -cne $launch.agentSha256 -or $again.buildVersion -cne $launch.buildVersion -or
+           -not (Test-CafeSignInAuthority $Context $OwnerSid $PublisherPin)){return 'Unverified'}
+        return 'ExactAgentCheckedIn'
+    }catch{return 'Unverified'}
 }
 function Start-CafeManagedHomeAgentAtSignIn {
     [CmdletBinding()]
@@ -699,4 +762,30 @@ function New-CafeInitialCandidateCallbacks($Context,[IO.FileStream]$Fence,[strin
         StopCandidate={& $module {param($c,$s,$f,$p) Stop-CafeInitialCandidate $c $s $f $p} $Context $state $Fence $Pin}.GetNewClosure()
     }
 }
-Export-ModuleMember -Function New-CafeManagedWindowsLifecycle,Start-CafeManagedHomeAgentAtSignIn,New-CafeManagedWindowsMigrationCandidate
+function Get-CafeManagedHomeSignInCheckIn {
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)][ValidatePattern('\AS-1-5-21-(?:[0-9]+-){3}[0-9]+\z')][string]$OwnerSid,
+        [Parameter(Mandatory)][ValidatePattern('\A[a-f0-9]{64}\z')][string]$IndependentPublisherPin
+    )
+    # Do not accept process IDs, logon IDs, or paths from callers. This is
+    # live corroboration for an authenticated controller, not task or
+    # migration authority by itself.
+    try{
+        if($env:CAFE_LAUNCHER_TEST_MODE -ceq '1' -or -not [Environment]::UserInteractive){return 'Unverified'}
+        $local=[Environment]::GetFolderPath([Environment+SpecialFolder]::LocalApplicationData)
+        if(-not $local -or $env:LOCALAPPDATA -ine $local){return 'Unverified'}
+        $identity=[Security.Principal.WindowsIdentity]::GetCurrent()
+        try{
+            if($identity.IsSystem -or -not $identity.IsAuthenticated -or $identity.User.Value -cne $OwnerSid -or
+               ([Security.Principal.WindowsPrincipal]::new($identity)).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)){return 'Unverified'}
+            $logons=@($identity.Groups | ForEach-Object {$_.Value} | Where-Object {$_ -cmatch '\AS-1-5-5-[0-9]+-[0-9]+\z'})
+            if($logons.Count -ne 1){return 'Unverified'}
+        }finally{$identity.Dispose()}
+        $context=New-CafeWindowsLifecycleContext -Root (Join-Path $local 'CafeLauncher\Managed') -InteractiveIdleCheck {$false}
+        $os=Get-CimInstance -ClassName Win32_OperatingSystem -Property LastBootUpTime -OperationTimeoutSec 2 -ErrorAction Stop
+        if(!$os -or $os.LastBootUpTime -isnot [DateTime]){return 'Unverified'}
+        return (Read-CafeSignInCheckInAtRoot $context $OwnerSid $logons[0] $os.LastBootUpTime.ToUniversalTime().Ticks $IndependentPublisherPin)
+    }catch{return 'Unverified'}
+}
+Export-ModuleMember -Function New-CafeManagedWindowsLifecycle,Start-CafeManagedHomeAgentAtSignIn,Get-CafeManagedHomeSignInCheckIn,New-CafeManagedWindowsMigrationCandidate
