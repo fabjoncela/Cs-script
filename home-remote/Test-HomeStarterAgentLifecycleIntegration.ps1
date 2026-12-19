@@ -41,6 +41,7 @@ $revokePending=Join-Path $tmp 'NotRevoked'
 $actionsBasic=@('detect-pc')
 $actionsAdvanced=@()
 $actionsSession=@()
+$inertBoundary=New-Module -ScriptBlock { }
 function Test-HomeMode{return $true}
 function Read-HomeConfig{return [pscustomobject]@{Origin='synthetic';Token='not a token';Launcher=$configPath;Allowed=$actionsBasic}}
 function Test-HomeAgentCS2Session{return [bool]$script:run.CS2}
@@ -98,7 +99,10 @@ function Invoke-InertHomeWorker([string]$Mode,[bool]$ExpectArm) {
     $publish={
         param($b,$proof)
         ++$script:run.PublishCalls
-        $receipt=& $proof
+        # Invoke the same callback across a module boundary, as the real
+        # protected lifecycle producer does, not in the fixture's script scope.
+        $receipt=& $inertBoundary {param($reader) & $reader} $proof
+        Eq $receipt.currentPairing $true 'scope retains exact current pairing probe'
         Eq ($receipt.normalQuit -and $receipt.workerDrained -and $receipt.noActiveJob -and $receipt.sessionGateHeld) $true 'exact trusted local evidence'
         Eq $receipt.epoch $b.Ticket.Epoch 'same startup epoch'
         return 'QuitArmed'

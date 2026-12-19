@@ -2233,13 +2233,20 @@ function Publish-HomeStarterAfterDrain($State,$Binding,[bool]$WorkerCompleted,[b
        $State.StarterPollInFlight -or $State.StarterJobInFlight -or $State.StarterUncertain -or
        $State.AdvancedBusy -or $State.ManagedInFlight -or (Test-HomeAgentCS2Session)){return 'NotArmed'}
     $ticket=$Binding.Ticket
+    # The verified lifecycle module invokes the evidence across module scope.
+    # Capture the exact local functions rather than command names resolved in
+    # GetNewClosure's temporary module (not the staged script loader's scope).
+    $cs2Probe=$ExecutionContext.InvokeCommand.GetCommand('Test-HomeAgentCS2Session',[Management.Automation.CommandTypes]::Function)
+    $homeModeProbe=$ExecutionContext.InvokeCommand.GetCommand('Test-HomeMode',[Management.Automation.CommandTypes]::Function)
+    if(-not $cs2Probe -or -not $homeModeProbe){return 'NotArmed'}
+    $revokeMarker=$revokePending
     $evidence={
         [pscustomobject]@{ownerSid=$ticket.Owner;logonSid=$ticket.Logon;sessionId=$ticket.Session;processId=$ticket.ProcessId
             processStartUtcTicks=$ticket.ProcessStartUtcTicks;epoch=$ticket.Epoch;normalQuit=$State.StarterArmRequested
             workerDrained=($WorkerCompleted -and $State.StarterShutdownAck)
             noActiveJob=(-not $State.StarterJobInFlight -and -not $State.StarterUncertain -and -not $State.ManagedInFlight -and
-                -not $State.AdvancedBusy -and -not (Test-HomeAgentCS2Session))
-            sessionGateHeld=$MutexHeld;currentPairing=((-not (Test-Path -LiteralPath $revokePending)) -and (Test-HomeMode))}
+                -not $State.AdvancedBusy -and -not (& $cs2Probe))
+            sessionGateHeld=$MutexHeld;currentPairing=((-not (Test-Path -LiteralPath $revokeMarker)) -and (& $homeModeProbe))}
     }.GetNewClosure()
     try{return (& $Publish $Binding $evidence)}
     catch{return 'NotArmed'}
