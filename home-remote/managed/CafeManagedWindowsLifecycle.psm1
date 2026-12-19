@@ -377,8 +377,9 @@ function Stop-CafeWindowsAdapterGracefully($Context,$Launch,$Process) {
     $Context.AcknowledgedExit=$Launch
     return $true
 }
-function Start-CafeWindowsAdapterCandidate($Context,$target,[string]$runtime,[long]$RequestUtcTicks) {
-    $nonce=New-CafeWindowsAdapterNonce
+function Start-CafeWindowsAdapterCandidate($Context,$target,[string]$runtime,[long]$RequestUtcTicks,[string]$nonce) {
+    if(-not $nonce){$nonce=New-CafeWindowsAdapterNonce}
+    if($nonce -cnotmatch '\A[a-f0-9]{64}\z'){return}
     $arguments=Get-CafeWindowsAdapterBootstrap $Context.Root $target.Version $target.AgentSha256 $nonce
     # The holder of the trusted activity fence is the only lifecycle caller.
     $plan=[pscustomobject]@{Exe=$Context.Exe;Arguments=$arguments;WorkingDirectory=$Context.Root;
@@ -606,4 +607,96 @@ function Start-CafeManagedHomeAgentAtSignIn {
     }catch{return 'RecoveryRequired'}
 }
 
-Export-ModuleMember -Function New-CafeManagedWindowsLifecycle,Start-CafeManagedHomeAgentAtSignIn
+
+# This adapter is for an authenticated first-install controller only. Its local
+# eligibility callback must account for the existing agent, not just CS2.
+function Test-CafeInitialCandidateFence($Context,[IO.FileStream]$Fence) {
+    try{
+        $expected=Join-Path $Context.Root 'activity.lock'
+        if(-not $Fence -or $Fence.SafeFileHandle.IsClosed -or -not $Fence.CanWrite -or
+            $Fence.Name -ine $expected -or -not (Test-CafeWindowsAdapterFile $expected)){return $false}
+        # An exclusive lease must prevent another open; a shared handle cannot
+        # authorize a first activation.
+        try{$probe=[IO.FileStream]::new($expected,'Open','Read','ReadWrite');$probe.Dispose();return $false}
+        catch [IO.IOException]{return (($PSItem.Exception.HResult -band 65535) -eq 32)}
+    }catch{return $false}
+}
+function Test-CafeInitialCandidateAuthority($Context,[IO.FileStream]$Fence,[string]$PublisherPin) {
+    if(-not (Test-CafeInitialCandidateFence $Context $Fence)){return $false}
+    $marker=Join-Path $Context.Root 'migration.json'
+    try{$null=[IO.File]::GetAttributes($marker);return $false}
+    catch [IO.FileNotFoundException]{}
+    $key=Join-Path $Context.Root 'publisher-key.xml'
+    if(-not (Test-CafeWindowsAdapterFile $key) -or ([IO.FileInfo]::new($key)).Length -gt 8192 -or
+        (Get-FileHash -LiteralPath $key -Algorithm SHA256).Hash.ToLowerInvariant() -cne $PublisherPin){return $false}
+    $idle=& $Context.Host.Idle $Context.Root
+    return ($idle -is [bool] -and $idle)
+}
+function Start-CafeInitialCandidate($Context,$State,[IO.FileStream]$Fence,[string]$PublisherPin,$Candidate) {
+    try{
+        if($State.Attempted -or -not (Test-CafeInitialCandidateAuthority $Context $Fence $PublisherPin) -or
+            $Candidate.Nonce -cnotmatch '\A[a-f0-9]{32}\z'){return}
+        $current=Get-CafeManagedCurrent -Root $Context.Root
+        if($current.Status -cne 'Active' -or $current.Confirmed){return}
+        $target=Get-CafeWindowsAdapterVerifiedCandidate $Context $Candidate
+        if($target.AgentSha256 -cne $Candidate.AgentSha256){return}
+        $runtime=Get-CafeWindowsAdapterRuntime $Context -Create
+        try{$null=[IO.File]::GetAttributes((Join-Path $runtime 'agent-launch.json'));return}
+        catch [IO.FileNotFoundException]{}
+        if(-not (Test-CafeInitialCandidateAuthority $Context $Fence $PublisherPin)){return}
+        $State.Attempted=$true
+        $State.ControllerNonce=$Candidate.Nonce
+        $State.Nonce=New-CafeWindowsAdapterNonce
+        $ticket=Start-CafeWindowsAdapterCandidate $Context $target $runtime ([DateTime]::UtcNow.Ticks) $State.Nonce
+        if(-not $ticket){return}
+        $State.Identity=('{0}-{1}' -f $ticket.ProcessId,$ticket.ProcessStartedUtcTicks)
+        return $State.Identity
+    }catch{return}
+}
+function Read-CafeInitialCandidate($Context,$State,[IO.FileStream]$Fence,[string]$PublisherPin,$Candidate,[string]$Identity) {
+    try{
+        if(-not $State.Identity -or $Identity -cne $State.Identity -or $Candidate.Nonce -cne $State.ControllerNonce -or
+            -not (Test-CafeInitialCandidateAuthority $Context $Fence $PublisherPin)){return}
+        $target=Get-CafeWindowsAdapterVerifiedCandidate $Context $Candidate
+        $launch=Read-CafeWindowsAdapterLaunch $Context
+        if(-not $launch -or $launch.nonce -cne $State.Nonce -or
+            ('{0}-{1}' -f $launch.pid,$launch.processStartedUtcTicks) -cne $Identity -or
+            $launch.buildVersion -cne $target.Version -or $launch.agentSha256 -cne $target.AgentSha256 -or
+            -not (Find-CafeWindowsAdapterOwnedProcess $Context $launch)){return}
+        $snapshot=Read-CafeWindowsAdapterSnapshot $Context $launch
+        if(-not $snapshot -or -not $snapshot.connected -or $snapshot.ready -or $snapshot.inFlight -or
+            $snapshot.lastSuccessfulPollUtcTicks -eq 0 -or
+            ([DateTime]::UtcNow.Ticks-$snapshot.lastSuccessfulPollUtcTicks) -gt [TimeSpan]::FromSeconds(15).Ticks){return}
+        return @{ProcessIdentity=$Identity;Version=$target.Version;AgentSha256=$target.AgentSha256;Nonce=$State.ControllerNonce;CheckedIn=$true}
+    }catch{return}
+}
+function Stop-CafeInitialCandidate($Context,$State,[IO.FileStream]$Fence,[string]$PublisherPin) {
+    try{
+        if(-not $State.Attempted){return $true}
+        if(-not (Test-CafeInitialCandidateAuthority $Context $Fence $PublisherPin)){return $false}
+        $launch=Read-CafeWindowsAdapterLaunch $Context
+        if(-not $launch -or $launch.nonce -cne $State.Nonce){return $false}
+        $process=Find-CafeWindowsAdapterOwnedProcess $Context $launch
+        if(-not $process){return $true}
+        return (Stop-CafeWindowsAdapterGracefully $Context $launch $process)
+    }catch{return $false}
+}
+function New-CafeManagedWindowsMigrationCandidate {
+    [CmdletBinding()]
+    param([Parameter(Mandatory)][string]$Root,
+        [Parameter(Mandatory)][IO.FileStream]$ActivityFence,
+        [Parameter(Mandatory)][ValidatePattern('\A[a-f0-9]{64}\z')][string]$IndependentPublisherPin,
+        [Parameter(Mandatory)][scriptblock]$InteractiveIdleCheck)
+    $context=New-CafeWindowsLifecycleContext -Root $Root -InteractiveIdleCheck $InteractiveIdleCheck
+    return (New-CafeInitialCandidateCallbacks $context $ActivityFence $IndependentPublisherPin)
+}
+function New-CafeInitialCandidateCallbacks($Context,[IO.FileStream]$Fence,[string]$Pin){
+    $state=@{Attempted=$false;Nonce=$null;ControllerNonce=$null;Identity=$null}
+    $module=$ExecutionContext.SessionState.Module
+    return @{
+        StartCandidate={param($candidate) & $module {param($c,$s,$f,$p,$x) Start-CafeInitialCandidate $c $s $f $p $x} $Context $state $Fence $Pin $candidate}.GetNewClosure()
+        ReadCandidateHealth={param($candidate,$identity) & $module {param($c,$s,$f,$p,$x,$i) Read-CafeInitialCandidate $c $s $f $p $x $i} $Context $state $Fence $Pin $candidate $identity}.GetNewClosure()
+        StopCandidate={& $module {param($c,$s,$f,$p) Stop-CafeInitialCandidate $c $s $f $p} $Context $state $Fence $Pin}.GetNewClosure()
+    }
+}
+Export-ModuleMember -Function New-CafeManagedWindowsLifecycle,Start-CafeManagedHomeAgentAtSignIn,New-CafeManagedWindowsMigrationCandidate

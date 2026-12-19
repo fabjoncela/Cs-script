@@ -241,6 +241,48 @@ try{
     Assert-True ((SignIn-Fixture $thirdLogon) -ceq 'AlreadyHandled') 'Ambiguous start was retried.'
     Assert-True ((SignIn-Fixture $nextLogon $pin ($boot+10000)) -ceq 'LaunchRequested') 'A repeated Windows logon SID on a new boot was treated as replay.'
     Assert-True ($stubPlans.Count -eq 4 -and $stopClaims.Count -eq 2) 'Sign-in issued a stop request or restarted twice.'
+
+    # Model an independently approved first installation in a second disposable
+    # store. The mock process provider never starts a real agent.
+    $fresh=Join-Path $fixture 'first-install-store'
+    [void][IO.Directory]::CreateDirectory($fresh)
+    [IO.File]::Copy($public,(Join-Path $fresh 'publisher-key.xml'))
+    $script:fixtureStore=$fresh
+    $runtime=Join-Path $fresh 'runtime'
+    $launchFile=Join-Path $runtime 'agent-launch.json'
+    $baseline='2026.12.18.154'
+    New-FixtureRelease $baseline $true
+    $pair=Switch-CafeManagedRelease -Root $fresh -Version $baseline -IdleCheck {$true}
+    Assert-True ($pair.Status -ceq 'Activated') 'Initial baseline could not be selected.'
+    $digest=(Get-FileHash -LiteralPath $pair.AgentPath).Hash.ToLowerInvariant()
+    $candidate=[pscustomobject]@{Version=$baseline;LauncherPath=$pair.LauncherPath;AgentPath=$pair.AgentPath;AgentSha256=$digest;Nonce=('a'*64)}
+    $activity=& $sip {param($r) Enter-CafeManagedActivityFence -Root $r} $fresh
+    try{
+        $initial=& $sip {
+            param($r,$h,$guard,$pin)
+            $c=New-CafeWindowsLifecycleContext -Root $r -FixtureHost $h
+            New-CafeInitialCandidateCallbacks $c $guard $pin
+        } $fresh $fixtureHost $activity $pin
+        $candidate.Nonce='malformed'
+        Assert-True (-not (& $initial.StartCandidate $candidate)) 'A short migration nonce was accepted.'
+        $candidate.Nonce=('a'*32)
+        $identity=& $initial.StartCandidate $candidate
+        Assert-True ($identity -match '^\d+-\d+$') 'Fenced initial baseline did not start.'
+        Assert-True (-not (& $initial.StartCandidate $candidate)) 'Initial candidate was started twice.'
+        $launch=Read-FixtureLaunch
+        Assert-True ($launch.nonce -cmatch '\A[a-f0-9]{64}\z' -and $launch.nonce -cne $candidate.Nonce) 'Initial start did not bind a separate native nonce.'
+        Assert-True (-not (& $initial.ReadCandidateHealth $candidate $identity)) 'Missing health was accepted.'
+        Set-FixtureHealth $launch @{ready=$true}
+        Assert-True (-not (& $initial.ReadCandidateHealth $candidate $identity)) 'Unconfirmed initial candidate may not be ready for jobs.'
+        Set-FixtureHealth $launch
+        Assert-True (-not (& $initial.ReadCandidateHealth $candidate 'wrong-identity')) 'Other processes may not supply health.'
+        $health=& $initial.ReadCandidateHealth $candidate $identity
+        Assert-True ($health.CheckedIn -and $health.ProcessIdentity -ceq $identity -and $health.Nonce -ceq $candidate.Nonce) 'Real migration health format not supplied.'
+        Assert-True (& $initial.StopCandidate) 'Rollback could not stop the exact acknowledged test candidate.'
+        Assert-True (-not $script:stubProcesses.ContainsKey([int]$launch.pid)) 'Rollback left the candidate process alive.'
+        Assert-True (-not(Test-Path (Join-Path $fresh 'migration.json'))) 'Candidate adapter should not make the route live.'
+    }finally{$activity.Dispose()}
+
     'PASS: managed maintenance bootstrap, nonce-bound health and PID identity, no legacy takeover, bounded graceful stop, safe fallback.'
 }finally{
     $path=Get-Item -LiteralPath $fixture -ErrorAction SilentlyContinue
