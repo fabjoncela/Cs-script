@@ -12,6 +12,17 @@ $errors=$null
 $source=($lines[($marker+1)..($lines.Length-1)] -join "`n")
 $ast=[Management.Automation.Language.Parser]::ParseInput($source,[ref]$null,[ref]$errors)
 if($errors.Count){throw 'Launcher PowerShell did not parse.'}
+# PowerShell names are case-insensitive and HOME is read-only on Windows.
+# This check covers the offer path even on elevated CI runners where a
+# valid production offer correctly returns before using the profile.
+$offerAst=$ast.Find({param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -ceq 'Get-CafeManagedSetupOffer'},$true)
+if(-not $offerAst){throw 'Missing managed setup offer function.'}
+$homeWrites=@($offerAst.FindAll({param($n)
+    $n -is [Management.Automation.Language.AssignmentStatementAst] -and
+    $n.Left -is [Management.Automation.Language.VariableExpressionAst] -and
+    $n.Left.VariablePath.UserPath -match '(?i)(?:^|:)home$'
+},$true))
+if($homeWrites.Count){throw 'Managed setup cannot assign the read-only PowerShell HOME variable.'}
 function Find-Function([string]$Name){
     $f=$ast.Find({param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -ceq $Name},$true)
     if(-not $f){throw ('Missing launcher function: '+$Name)}
