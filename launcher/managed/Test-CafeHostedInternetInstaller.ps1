@@ -75,6 +75,44 @@ if($LASTEXITCODE){throw 'GitHub build proof failed; no installation attempted.'}
 
 if($protected15){
     & (Join-Path $PSScriptRoot 'New-CafeHostedProtected15Fixture.ps1') -StageRoot $folder
+    if($public15){
+        $transition='cafe-portable-transition-v2026.12.19.14-to-v2026.12.19.15'
+        $setup='cafe-managed-setup-v2026.12.19.15'
+        $pair=Invoke-RestMethod -Uri "$rootApi/releases/tags/$transition" -Headers $headers -TimeoutSec 25
+        $installer=Invoke-RestMethod -Uri "$rootApi/releases/tags/$setup" -Headers $headers -TimeoutSec 25
+        if(!$pair.immutable -or $pair.draft -or $pair.tag_name -cne $transition -or
+           !$installer.immutable -or $installer.draft -or $installer.tag_name -cne $setup -or
+           $installer.assets.Count -ne 8){throw 'Immutable public release set is incomplete.'}
+        $seedPin='e43981deae810c6eb9cffed3bcf15e6ed9cc3c0f15385a542a98024d3bea0d63'
+        $targetPin='9db65f10558a3f1a2f51ff620e67d663acc67efa5e37234bad21ed381a4fbbd5'
+        $seedAsset=@($pair.assets|Where-Object {$_.digest -ceq ('sha256:'+$seedPin) -and $_.state -ceq 'uploaded'})
+        if($seedAsset.Count -ne 1 -or $seedAsset[0].name -cnotmatch '\A[A-Za-z0-9.-]+\.bat\z' -or
+           @($pair.assets|Where-Object {$_.digest -ceq ('sha256:'+$targetPin) -and $_.state -ceq 'uploaded'}).Count -ne 1){
+            throw 'Public pair differs from the independent pins.'
+        }
+        $publicSeed=Join-Path $folder 'public-seed.bat'
+        $seedUrl='https://github.com/fabjoncela/Cs-script/releases/download/'+$transition+'/'+$seedAsset[0].name
+        & (Join-Path ([Environment]::SystemDirectory) 'curl.exe') --disable --fail --silent --show-error --location --max-redirs 3 --proto '=https' --proto-redir '=https' --max-time 45 --max-filesize 989166 --output $publicSeed $seedUrl
+        if($LASTEXITCODE -or (Get-FileHash -LiteralPath $publicSeed).Hash.ToLowerInvariant() -cne $seedPin){
+            throw 'Public enrollment seed failed independent verification.'
+        }
+        'PASS: immutable setup and portable transition tags, exact public seed and approved target.'
+        $latest=Invoke-RestMethod -Uri "$rootApi/releases/latest" -Headers $headers -TimeoutSec 25
+        Write-Host ('Latest tag: '+$latest.tag_name)
+        $homeCount=0
+        for($page=1;$page -le 10;$page++){
+            $releases=Invoke-RestMethod -Uri "$rootApi/releases?per_page=100&page=$page" -Headers $headers -TimeoutSec 25
+            foreach($item in $releases){
+                if($item.draft){continue}
+                if($item.tag_name -match '^cafe-home-' -or @($item.assets|Where-Object {$_.name -like 'cafe-home-runtime.*'}).Count){
+                    $homeCount++
+                    Write-Host ('Home candidate tag: '+$item.tag_name)
+                }
+            }
+            if($releases.Count -lt 100){break}
+        }
+        if($page -le 10){Write-Host ('Published Home candidate count: '+$homeCount)}
+    }
 }elseif($consent){
     $seedSource=Join-Path $env:GITHUB_WORKSPACE 'seed-source'
     $transitionSource=Join-Path $env:GITHUB_WORKSPACE 'transition-source'
@@ -105,10 +143,12 @@ try{
     $acl.AddAccessRule([Security.AccessControl.FileSystemAccessRule]::new($child.SID,'ReadAndExecute','ContainerInherit,ObjectInherit','None','Allow'))
     Set-Acl -LiteralPath $folder -AclObject $acl
     if($consent){
-        $runner=Join-Path $folder 'Test-CafeHostedTransitionDialog.ps1'
-        Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'Test-CafeHostedTransitionDialog.ps1') -Destination $runner
+        $scriptName=if($public15){'Test-CafePublicLauncher.ps1'}else{'Test-CafeHostedTransitionDialog.ps1'}
+        $runner=Join-Path $folder $scriptName
+        Copy-Item -LiteralPath (Join-Path $PSScriptRoot $scriptName) -Destination $runner
         $portables=if($protected15){Join-Path $folder 'approved-portables15'}else{Join-Path $folder 'fixed-consent-test-only'}
         $seedBat=Join-Path $portables 'seed\cafe.bat'
+        if($public15){$seedBat=$publicSeed}
         $targetBat=Join-Path $portables 'target\cafe.bat'
         $argline='-NoLogo -NoProfile -NonInteractive -Sta -File "'+$runner+'" -ExpectedUserSid '+$sid+' -Seed "'+$seedBat+'" -Target "'+$targetBat+'"'
         if($protected15){
@@ -123,7 +163,10 @@ try{
            'PASS: repeated startup did not start setup again.'
         )
         if($protected15){$expected+=@('PASS: protected .15 setup installed the independently pinned verified .14 core release and correct per-user shortcut.')}
-        if($public15){$expected+=@('PASS: real portable updater downloaded and verified all eight public .15 assets without test pre-cache.')}
+        if($public15){
+            $expected=@('PASS: public .14 seed to .15 via live GitHub, GUI Yes, backup, CMD restart and one verified setup start.',
+                        'PASS: protected .15 setup installed the independently pinned verified .14 core release and correct per-user shortcut.')
+        }
         $timeout=300000
     }elseif($supervisorCase){
         $runner=Join-Path $folder 'Test-CafeHostedSupervisorFixture.ps1'
@@ -196,7 +239,7 @@ try{
     }finally{$p.Dispose()}
     if(@(Get-ScheduledTask|Where-Object {$_.TaskName -cin $names}).Count){throw 'Core-only installer unexpectedly created a Cafe task.'}
     if($public15){
-        'PASS: actual public .15 asset downloads, exact .14 to .15 consent/handoff, signed .14 core and no Home task. Contents was injected and full app startup was not exercised.'
+        'PASS: real public launcher Update Yes, native restart, signed .14 runtime, Cafe.lnk and no Home task.'
     }elseif($protected15){
         'PASS: exact .14 to .15 portable consent and setup handoff with staged protected assets, embedded .14 signed core and no Home task.'
     }elseif($consent){
