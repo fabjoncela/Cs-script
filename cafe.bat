@@ -8378,21 +8378,26 @@ ReadAntiCheatSession(clientPath, username) {
     return 16
 }
 
-WaitForAntiCheatConnection(clientPath, username) {
+WaitForAntiCheatConnection(clientPath, username, initialState := 24) {
     deadline := A_TickCount + 15000
+    blocker := initialState
     while A_TickCount < deadline {
         state := ReadAntiCheatSession(clientPath, username)
-        if state = 22 || state = 23
-            return state
+        if state = 22
+            return 22
+        ; Logout can be visible before the exact account name has rendered.
+        ; Wait for the verified window to expose all three controls together.
+        if state = 23 || state = 24
+            blocker := state
         Sleep(350)
     }
-    return 24
+    return blocker
 }
 
 ContinueAntiCheat(clientPath, chromePath, username) {
     session := ReadAntiCheatSession(clientPath, username)
-    if session = 24
-        return WaitForAntiCheatConnection(clientPath, username)
+    if session = 23 || session = 24
+        return WaitForAntiCheatConnection(clientPath, username, session)
     if session != 16
         return session
     automation := ComObject("{FF48DBA4-60EF-4201-AA87-54103EEF594E}", "{30CBE57D-D9D0-452A-AB13-7AC5AC4825EE}")
@@ -8405,7 +8410,7 @@ ContinueAntiCheat(clientPath, chromePath, username) {
     }
     if !OpenOfficialSignIn("anticheat", clientPath) {
         session := ReadAntiCheatSession(clientPath, username)
-        return session = 24 ? WaitForAntiCheatConnection(clientPath, username) : session
+        return (session = 23 || session = 24) ? WaitForAntiCheatConnection(clientPath, username, session) : session
     }
     deadline := A_TickCount + 8500
     while A_TickCount < deadline {
