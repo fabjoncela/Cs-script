@@ -27,6 +27,10 @@ Only after both approvals exist, run verification with separately verified recei
 
 The installer-readiness stage validates a closed tree, verifies both signatures and exact receiving identity/bindings, rehashes the copied files under a fresh sibling stage, and publishes only that stage using a same-volume directory rename. An occupied ledger, extra files, invalid signature, wrong exact bytes, pre-existing output, or unknown verification result cannot produce the final stage. Status VerifiedStagedNotInstalled is not authorization to copy these files into a live profile, activate anything or launch a second worker. The future authenticated installer must still reverify into the receiving protected tree, check live local consent and exact live identity/pairing, preserve prior state and replay receipts, and separately prove the same-session listener and safe rollback in a paired pilot. Existing Starter state is not an upgrade target for this first-install verifier.
 
+See [the separate candidate launcher and legacy sign-in review](PILOT-TRANSITION-REVIEW.md)
+for the unchanged ordinary .15 pin, the explicit pilot-settings lane, and the
+read-only transition plan. No live installer is supplied by that review.
+
 Local disposable test:
 
     powershell.exe -NoProfile -NonInteractive -File home-remote/start-broker-review/Test-CafeHomeStarterPilotPackage.ps1

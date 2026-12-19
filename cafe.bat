@@ -14488,6 +14488,58 @@ function Get-CafeHomeRemotePackageHash {
     return 'ff7955a2e2564c3410a7734835abb4183b65dded5108cafd93675e7391012c24'
 }
 
+function Get-CafeHomeStarterPilotPackageHash {
+    # Private pilot Configure lane only. The production Home pin, updater,
+    # ordinary settings/start buttons and official release remain separate.
+    return '15da56539c9d655946ed15b59358b16017a1b7678c3ae91330e3122a84594a9f'
+}
+
+function Open-CafeHomeStarterPilotControl($OwnerWindow) {
+    if($script:CafeLauncherTestMode -or $env:CAFE_LAUNCHER_TEST_MODE -ceq '1' -or
+       $env:CAFE_MANAGED_LAUNCH -ceq '1' -or $env:CAFE_SHARED_VERIFIED_PAYLOAD -ceq '1' -or
+       $script:FaceitDeviceSettings.Environment -cne 'HomePC'){return 'NotEligible'}
+    $held=$null
+    try{
+        $local=[Environment]::GetFolderPath([Environment+SpecialFolder]::LocalApplicationData)
+        if(-not $local -or $local -ine $env:LOCALAPPDATA){return 'NotEligible'}
+        $root=Join-Path $local 'CafeLauncher\HomeRemote'
+        $PackageHash=Get-CafeHomeStarterPilotPackageHash
+        $path=Join-Path $root ('HomeRemote-'+$PackageHash+'.ps1')
+        if(([IO.DriveInfo]::new([IO.Path]::GetPathRoot($path))).DriveType -ne [IO.DriveType]::Fixed){return 'Unavailable'}
+        for($p=$path;$p;$p=[IO.Path]::GetDirectoryName($p)){
+            if([IO.File]::GetAttributes($p) -band [IO.FileAttributes]::ReparsePoint){return 'Unavailable'}
+        }
+        $held=[IO.FileStream]::new($path,'Open','Read','Read')
+        if($held.Length -lt 1 -or $held.Length -gt 1MB){return 'Unavailable'}
+        $sha=[Security.Cryptography.SHA256]::Create()
+        try{$actual=[BitConverter]::ToString($sha.ComputeHash($held)).Replace('-','').ToLowerInvariant()}
+        finally{$sha.Dispose()}
+        if($actual -cne $PackageHash){return 'Unavailable'}
+        $held.Position=0
+        $reader=[IO.StreamReader]::new($held,[Text.UTF8Encoding]::new($false,$true),$false,4096,$true)
+        try{$source=$reader.ReadToEnd()}finally{$reader.Dispose()}
+        $tokens=$null;$errors=$null
+        $ast=[Management.Automation.Language.Parser]::ParseInput($source,[ref]$tokens,[ref]$errors)
+        if($errors.Count){return 'Unavailable'}
+        $names=@('Test-HomeManagedSafeItem','Get-HomeManagedFileDigest','Get-HomeManagedSetupPublisherPin',
+                 'Get-HomeStarterSettingsClosurePins','Open-HomeStarterSettingsClosure','Get-HomeStarterSettingsOffer',
+                 'Invoke-HomeStarterSettingsChoiceFromWindow')
+        foreach($name in $names){
+            $match=@($ast.FindAll({param($node) $node -is [Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -ceq $name},$false))
+            if($match.Count -ne 1){return 'Unavailable'}
+            # Only fixed leaf definitions from the independently pinned agent.
+            # Never run its Configure body, Start agent handler, or ordinary updater.
+            . ([ScriptBlock]::Create($match[0].Extent.Text))
+        }
+        switch -CaseSensitive (Get-HomeStarterSettingsOffer){
+            'CanRequestOptIn' {return (Invoke-HomeStarterSettingsChoiceFromWindow 'Enable' $OwnerWindow)}
+            'CanDisableLocally' {return (Invoke-HomeStarterSettingsChoiceFromWindow 'Disable' $OwnerWindow)}
+            default {return 'Unavailable'}
+        }
+    }catch{return 'Unavailable'}
+    finally{if($held){$held.Dispose()}}
+}
+
 function Open-CafeHomeRemoteSettings {
     param([switch]$Disable)
     $folder=Join-Path $env:LOCALAPPDATA 'CafeLauncher\HomeRemote'
@@ -14751,6 +14803,25 @@ $script:CafeHomeRemoteButton.Add_Click({
     catch{[void][Windows.Forms.MessageBox]::Show($_.Exception.Message,'Cafe Home Remote')}
 })
 $settingsScroll.Controls.Add($script:CafeHomeRemoteButton)
+$starterPilotButton=New-Object System.Windows.Forms.Button
+$starterPilotButton.Text='Home Starter pilot'
+$starterPilotButton.Size=New-Object System.Drawing.Size(240,34)
+$starterPilotButton.Visible=($script:FaceitDeviceSettings.Environment -ceq 'HomePC' -and -not $script:CafeLauncherTestMode -and
+    $env:CAFE_MANAGED_LAUNCH -cne '1' -and $env:CAFE_SHARED_VERIFIED_PAYLOAD -cne '1')
+Style-CafeDashboardButton -Button $starterPilotButton
+$starterPilotButton.Add_Click({
+    $result=Open-CafeHomeStarterPilotControl $form
+    $message=switch -CaseSensitive ($result){
+        'NotApproved' {return}
+        'RecordsPreparedNotStarted' {'Phone-start consent was saved. The separate pilot installer has not switched or started the agent.'}
+        'LocalOffRevoked' {'Phone Start Agent is off locally and revoked on the dashboard.'}
+        'LocalOffRemoteUnconfirmed' {'Phone Start Agent is off locally; dashboard revocation was not confirmed.'}
+        default {'The approved Home Starter pilot is unavailable or needs review. Ordinary Cafe Home Remote was not switched.'}
+    }
+    [void][Windows.Forms.MessageBox]::Show($form,$message,'Cafe Home Starter pilot')
+})
+$settingsScroll.Controls.Add($starterPilotButton)
+
 
 $faceitOptions=New-Object System.Windows.Forms.GroupBox
 $faceitOptions.Text='Home PC → FACEIT automation'
