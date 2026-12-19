@@ -87,9 +87,40 @@ own locks. No portable fallback after marker loss.
 Test-CafeManagedHomeDesktopTransition.ps1 exercises both native launch paths
 using harmless scripts and a disposable signed candidate. It never reads a
 paired config, creates a Desktop shortcut, registers a task, or runs real Cafe.
-The native shortcut writer and sign-in bridge still need the signed Home
-controller; they are not provided by this module. Core installer and ordinary
-Home routes are unchanged.
+The native shortcut writer is separate (below). It and the sign-in bridge
+still need the signed Home controller. Core installer and ordinary Home routes
+are unchanged.
+
+### Home Desktop shortcut action adapter
+
+`New-CafeManagedHomeDesktopShortcutRoute` supplies the **Desktop** side of
+the route journal to the authenticated, non-elevated local Home installer.
+Compose its three callbacks with the **SignIn** callbacks by route name. The
+Desktop route is fixed to `Cafe.lnk` in the paired user's actual local
+Desktop directory. It points to the exact authenticated
+`Managed\entry\CafeManagedUpdateHost.exe --home-desktop`. The controller must
+launch the verified legacy route before commit and the confirmed managed route
+after commit; a plain BAT or a downloaded URL is not a substitute.
+
+Planning creates and verifies a native Unicode Shell Link in the managed
+store and records its exact bytes in `setup-desktop-link.bin`, protected for
+the current Windows account and bound to this target, desktop path, and
+controller digest. No final Desktop link is written by planning. Apply holds
+the verified controller file and uses a same-directory create-only move; a
+preexisting link is never replaced. Rollback requires both the matching
+journal snapshot and that locally protected proof. It compares the exact link
+bytes through a handle that blocks writes and replacements, then marks that
+same file for deletion (no delete by name) and refuses reparse points and
+hard links. If proof or route has changed, stop for recovery, don't recreate
+or remove it. If an existing `Cafe.lnk` blocks setup, leave it untouched and
+tell the owner why.
+
+Native Windows fixtures exercise reading a Unicode space-containing target
+through the Shell, create-only publication, exact rollback (including when
+the target changes), proof corruption, concurrent replacement, locks,
+redirected paths and a shared hard link. Fixtures use a disposable test
+directory, not the real Desktop or pairing. The managed sign-in controller,
+installer composition and disposable-account pilot are still separate.
 
 ### Existing sign-in task action adapter
 
