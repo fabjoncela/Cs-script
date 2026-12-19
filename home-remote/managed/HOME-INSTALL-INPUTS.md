@@ -13,7 +13,7 @@ Expected input directories:
 
 - Controller: exact four Settings files, including the detached manifest signature and exact signed x64 PE.
 - Runtime: exact signed Home manifest, signature and ZIP with the matching launcher and Home Agent. An Internet Cafe package is not a Home runtime.
-- Bootstrap: exact signed Home base or open-cafe profile with its own verified closed file set. The independent signed shared-entry profile is not a replacement. The verifier checks the signed runtime's actual module pins against this bootstrap and requires maintenance stop acknowledgment in the agent.
+- Bootstrap: exact signed Home base or open-cafe profile with its own verified closed file set. The independent signed shared-entry profile is not a replacement. The verifier checks the signed runtime's actual module pins against this bootstrap and requires maintenance stop acknowledgment and the owner-wide worker-lock capability in the agent. An older package without the lock is not eligible even if all its signatures are valid.
 
 **ArtifactsVerifiedNotInstalled** means only artifact integrity, exact independent review pins and mutual compatibility passed. It does not authenticate the receiving local consent, prove the EXE implements the reviewed production route, return runnable/post-verification file leases, or authorize activation. The trusted controller must reverify after provisioning and enforce the independent route approval, durable witness, exact previous-worker exit and fresh same-owner sign-in evidence from the Home transaction. Nothing here supplies those callbacks or substitutes a stale heartbeat. Do not install an inert controller from the fixture.
 

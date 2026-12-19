@@ -43,6 +43,8 @@ function Assert-CafeHomeTransactionCandidate($Policy,$Candidate,[switch]$Provisi
         $bat=Read-CafeManagedBytes $pending.LauncherPath 4MB
         $agent=Read-CafeManagedBytes $pending.AgentPath 2MB
         $digest=Get-CafeManagedSHA $agent
+        $agentCode=[Text.UTF8Encoding]::new($false,$true).GetString($agent)
+        if($agentCode -cnotmatch '(?m)^# CAFE_HOME_OWNER_WORKER_GATE_V1\r?$'){throw 'Signed Home candidate lacks the owner-wide worker gate.'}
         if((Get-CafeManagedSHA $bat) -cne $pending.LauncherSha256){throw 'Candidate launcher changed.'}
         return @{Launcher=$pending.LauncherPath;Agent=$pending.AgentPath;AgentHash=$digest;BatBytes=$bat;AgentBytes=$agent}
     } $Policy.Root $Policy.Version

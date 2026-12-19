@@ -1,5 +1,6 @@
 # CAFE_MANAGED_AGENT_V1
 # CAFE_MANAGED_STOP_ACK_V1
+# CAFE_HOME_OWNER_WORKER_GATE_V1
 param(
     [ValidateSet('Configure','Agent','Disable')][string]$Mode = 'Configure',
     [string]$LauncherPath,
@@ -1352,6 +1353,44 @@ function Test-HomeLegacyAgentInSession([string]$Arguments,$Account) {
     return $false
 }
 
+function Get-HomeOwnerAgentMutexName([string]$OwnerSid) {
+    if($OwnerSid -cnotmatch '\AS-1-5-21-(?:[0-9]+-){3}[0-9]+\z'){throw 'Unexpected Home owner SID.'}
+    return ('Global\CafeHomeRemoteAgentV1-'+$OwnerSid)
+}
+
+function Enter-HomeOwnerAgentMutex([string]$OwnerSid) {
+    # A controller is never allowed to seize this lock from a worker. A
+    # second session fails closed. Keep the old Local mutex separately until
+    # every approved worker can participate, including the rollback slot.
+    $mutex=$null
+    $held=$false
+    $returnHandle=$false
+    $identity=$null
+    try{
+        $name=Get-HomeOwnerAgentMutexName $OwnerSid
+        $identity=[Security.Principal.WindowsIdentity]::GetCurrent()
+        if(-not $identity.IsAuthenticated -or $identity.IsSystem -or $identity.User.Value -cne $OwnerSid){return}
+        $security=[Security.AccessControl.MutexSecurity]::new()
+        $security.SetOwner($identity.User)
+        $security.SetAccessRuleProtection($true,$false)
+        $security.AddAccessRule([Security.AccessControl.MutexAccessRule]::new(
+            $identity.User,[Security.AccessControl.MutexRights]::FullControl,[Security.AccessControl.AccessControlType]::Allow))
+        $created=$false
+        $mutex=[Threading.Mutex]::new($false,$name,[ref]$created,$security)
+        if($mutex.GetAccessControl().GetOwner([Security.Principal.SecurityIdentifier]).Value -cne $OwnerSid){return}
+        try{$held=$mutex.WaitOne(0)}catch [Threading.AbandonedMutexException]{$held=$true}
+        if(-not $held){return}
+        $returnHandle=$true
+        return $mutex
+    }catch{return}
+    finally{
+        if(-not $returnHandle -and $mutex){
+            try{if($held){$mutex.ReleaseMutex()}}finally{$mutex.Dispose()}
+        }
+        if($identity){$identity.Dispose()}
+    }
+}
+
 function Start-HomeAgent {
     param([switch]$EnableSignIn)
     if(-not (Test-HomeMode) -or -not (Test-Path -LiteralPath $configPath -PathType Leaf)){throw 'Home PC has not been paired.'}
@@ -1364,7 +1403,10 @@ function Start-HomeAgent {
     $taskChanged=$false
     $oldArgs=''
     $argsRemote=''
+    $ownerGate=$null
     try{
+        $ownerGate=Enter-HomeOwnerAgentMutex $account.Sid
+        if(-not $ownerGate){return 'agent_running'}
         try{$held=$gate.WaitOne(0)}catch [Threading.AbandonedMutexException]{$held=$true}
         if(-not $held){return 'agent_running'}
         $staged=Join-Path $root ('HomeRemote-'+$PackageHash+'.ps1')
@@ -1411,8 +1453,10 @@ function Start-HomeAgent {
             $taskChanged=$true
         }
     }finally{
-        if($held){$gate.ReleaseMutex()}
-        $gate.Dispose()
+        try{if($held){$gate.ReleaseMutex()}}finally{
+            $gate.Dispose()
+            if($ownerGate){try{$ownerGate.ReleaseMutex()}finally{$ownerGate.Dispose()}}
+        }
     }
     try{Start-Process -FilePath $psExe -ArgumentList $argsRemote -WindowStyle Hidden -ErrorAction Stop}
     catch{
@@ -2127,8 +2171,11 @@ function Show-HomeAgentTray($Managed) {
     $menu=$null
     $timer=$null
     $context=$null
+    $ownerGate=$null
     $state=[hashtable]::Synchronized(@{Paused=$false;Quitting=$false;Ready=$false;LastPoll=[long]0;Connection='starting';LastWake=$null;AdvancedBusy=$false;ManagedInFlight=$false;ReportableError=$null;ErrorDedupKey=$null})
     try{
+        $ownerGate=Enter-HomeOwnerAgentMutex $sid
+        if(-not $ownerGate){return}
         try{$held=$mutex.WaitOne(0)}catch [Threading.AbandonedMutexException]{$held=$true}
         if(-not $held){return}
         Add-Type -AssemblyName System.Windows.Forms
@@ -2314,9 +2361,12 @@ Invoke-HomeAgentWork $shared $signal $managedWorker
             if($worker){$worker.Dispose()}
             if($runspace){$runspace.Dispose()}
             if($wake){$wake.Dispose()}
-            $mutex.ReleaseMutex()
         }
+        # Runspace disposal above must finish before giving another session
+        # permission to advertise ready or run commands.
+        if($held){$mutex.ReleaseMutex()}
         $mutex.Dispose()
+        if($ownerGate){try{$ownerGate.ReleaseMutex()}finally{$ownerGate.Dispose()}}
     }
 }
 

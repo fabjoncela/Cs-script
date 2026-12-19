@@ -99,6 +99,7 @@ function Test-HomeOfflineInputTuple($Plan){
         } $bootstrap $public $Plan.PublisherPin $Plan.BootstrapManifestPin $pair
         $agent=$script:Utf8.GetString($pair.Payload['HomeRemote.ps1'])
         if($agent -cnotmatch '(?m)^# CAFE_MANAGED_STOP_ACK_V1\r?$'){throw 'Signed Home agent cannot acknowledge a verified maintenance stop.'}
+        if($agent -cnotmatch '(?m)^# CAFE_HOME_OWNER_WORKER_GATE_V1\r?$'){throw 'Signed Home agent does not support the per-owner worker lock.'}
         return [pscustomobject]@{
             Status='ArtifactsVerifiedNotInstalled';ActivationAuthorized=$false;PublisherSha256=$Plan.PublisherPin
             ControllerVersion=$Plan.ControllerVersion;ControllerSha256=$controllerHash;ControllerManifestSha256=$Plan.ControllerManifestPin

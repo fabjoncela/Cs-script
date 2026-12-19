@@ -54,6 +54,27 @@ try{
     $verified=Verify $plan
     Assert ($verified.Status -ceq 'ArtifactsVerifiedNotInstalled' -and -not $verified.ActivationAuthorized -and
         $verified.ControllerSha256 -ceq (Hash $exe) -and $verified.RuntimeVersion -ceq $prep.Version) 'Verified tuple lost exact component identity or asserted activation.'
+    # Produce an independently signed pair with the same version and bootstrap
+    # but without the new agent capability. Valid signatures are not sufficient.
+    $legacySource=Join-Path $temp 'without-owner-lock'
+    $null=[IO.Directory]::CreateDirectory((Join-Path $legacySource 'home-remote'))
+    $legacyAgent=Join-Path $legacySource 'home-remote\HomeRemote.ps1'
+    $plain=[IO.File]::ReadAllText((Join-Path $repo 'home-remote\HomeRemote.ps1'))
+    $plain=[regex]::Replace($plain,'(?m)^# CAFE_HOME_OWNER_WORKER_GATE_V1\r?\n','')
+    [IO.File]::WriteAllText($legacyAgent,$plain,$utf)
+    $launcher=[IO.File]::ReadAllText((Join-Path $repo 'cafe.bat'))
+    $newHash=Hash $legacyAgent
+    $realHash=Hash (Join-Path $repo 'home-remote\HomeRemote.ps1')
+    Assert ($launcher.Contains($realHash) -and $realHash -cne $newHash) 'Legacy signed fixture did not change the exact agent bytes.'
+    [IO.File]::WriteAllText((Join-Path $legacySource 'cafe.bat'),$launcher.Replace($realHash,$newHash),$utf)
+    $oldDir=Join-Path $temp 'older-runtime'
+    $null=& (Join-Path $PSScriptRoot 'Release-Package.ps1') -SourceDirectory $legacySource -OutputDirectory $oldDir -PublicKeyPath $public -PrepareDetached
+    $oldMeta=Join-Path $oldDir 'cafe-home-runtime.manifest.json'
+    SignFixture $oldMeta (Join-Path $oldDir 'cafe-home-runtime.manifest.sig')
+    $wrong=$plan.Clone()
+    $wrong.RuntimeDirectory=$oldDir
+    $wrong.RuntimeManifestPin=Hash $oldMeta
+    Deny {Verify $wrong} '*does not support the per-owner worker lock*'
     $wrong=$plan.Clone();$wrong.RuntimeManifestPin='0'*64
     Deny {Verify $wrong} '*independent Home runtime manifest*'
     $wrong=$plan.Clone();$wrong.ControllerVersion='2000.01.01.3'
