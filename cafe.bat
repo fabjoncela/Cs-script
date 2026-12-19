@@ -11,7 +11,7 @@ del /q "%CAFE_RESTART_SIGNAL%" >nul 2>&1
 exit /b
 
 # POWERSHELL_GUI
-# CAFE_RELEASE=2026.12.19.15
+# CAFE_RELEASE=2026.12.19.16
 # CAFE_HOME_REMOTE_V1
 # CAFE_MANAGED_LAUNCH_V1
 # CAFE_SHARED_MANAGED_V1
@@ -4554,18 +4554,11 @@ function Restart-CafeLauncherAfterUpdate {
 
 # BEGIN CAFE MANAGED GITHUB SETUP
 function Get-CafeManagedSetupPins([string]$Version) {
-    if($Version -cne '2026.12.19.15'){return}
-    return @{
-        Scheme='GitHubAttestation'
-        Installer='318ac02615cb84768575b193b709afce44bdedf99b42fb27f5eba9e00c5fdf2a'
-        Signer='d4de8a0a4d1bad1d6d0303a06cee6451a4cb437c5e77410d3bd915bf337726b5'
-        Publisher='150d98cfd26b6e5e0f99f8bb0bfebfcaf5b652620e41f1c741cc07f67cbeccba'
-        Bridge='c2b99bb5c31f397dc2af05533d7600a4893bd5b3dd24bf7438380bcbac66ffcd'
-        Verifier='95518958eed8b9d9503d7b1227b0dc137ed2ab17a8fa7789e4b1ec557c26ca73'
-        Gh='0f91a3524706cd8dd4842ba269d972952683e5380dbf73c86330195e7a6e8cab'
-        Root='5c2561eca7f9788cc64936d823f42674c793ffabd41a345ef78dfad111881940'
-        Proof='6afa4caaafeaa17170d73811b4d38d34d461f62b33e99a714f0ec9f770b39c7b'
-    }
+    # Only ship exact candidate pins in an independently authenticated
+    # transition build. The Signer pin is a Windows signer digest for the
+    # legacy route, or the approved setup-policy.json digest for GitHub.
+    # Do not enroll trust from this candidate's own download or metadata.
+    return $null
 }
 function Get-CafeManagedSetupOffer([string]$Version,[string]$BatText) {
     try {
@@ -14492,7 +14485,7 @@ if($script:GitHubRateLimitSnapshot){
 
 # Internet Cafe startup never loads, inspects, or downloads the Home Remote package.
 function Get-CafeHomeRemotePackageHash {
-    return 'ff7955a2e2564c3410a7734835abb4183b65dded5108cafd93675e7391012c24'
+    return '221b449470461d62c47598eced5c300705d566c825e9f61afe37899243de7074'
 }
 
 function Open-CafeHomeRemoteSettings {

@@ -1,0 +1,42 @@
+name: Verify Home runtime and bootstrap inputs
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - '.github/workflows/cafe-home-review-inputs.yml'
+      - 'home-remote/managed/New-CafeHomeReviewInputs.ps1'
+      - 'home-remote/Test-HomeWorkerSessions.ps1'
+      - 'home-remote/HomeRemote.ps1'
+permissions:
+  contents: read
+jobs:
+  sessions:
+    if: github.repository == 'fabjoncela/Cs-script' && github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'dot/cafe-managed-stage-coordinated-pins' && github.event.pull_request.number == 170
+    runs-on: windows-2025
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          ref: ${{ github.event.pull_request.head.sha }}
+      - name: Exercise the worker lease across two sessions of one disposable owner
+        shell: powershell
+        run: ./home-remote/Test-HomeWorkerSessions.ps1
+  prepare:
+    if: github.repository == 'fabjoncela/Cs-script' && github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'dot/cafe-managed-stage-coordinated-pins' && github.event.pull_request.number == 170
+    runs-on: windows-2025
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          ref: ${{ github.event.pull_request.head.sha }}
+      - name: Check exact runtime and dependency pins with the public key only
+        shell: powershell
+        run: ./home-remote/managed/New-CafeHomeReviewInputs.ps1
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: cafe-home-unsigned-review-2026.12.19.16
+          path: ${{ runner.temp }}/CafeHomeUnsignedReview/
+          retention-days: 7
+          if-no-files-found: error

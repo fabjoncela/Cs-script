@@ -106,7 +106,7 @@ function Get-HomeManagedOpenCafeBootstrap([string]$Root) {
     # Optional Desktop bridge and its complete import closure, canonical UTF-8/LF.
     $pins=[ordered]@{
         'CafeManagedSupervisor.psm1'='fcfba3acdb819ee275b27994c6bf85db485c71ef8bb724d0f494e48d149b0331'
-        'CafeManagedGitHub.psm1'='f9d83b01f10e35ff7f0b8057a1ac2e662ecfb4490d0a1939dc8cf6946c9db607'
+        'CafeManagedGitHub.psm1'='176d2907485689c303376557c43ac87280ed08170e6ce3e87c604173a0d1a745'
         'CafeManagedDesktop.psm1'='a82f8b45f41ce165a1ce5133bc4a2bbeff7e15e214640a9025309122ca08d090'
         'CafeManagedOpenCafeHandoff.psm1'='7e205cd82cffe12f9118301af9c59da235f6379ea3070b89de87999f35419cca'
         'Start-CafeManagedOpenCafeHandoff.ps1'='542e6a93dc03c3af53b6a8214b83aa960e9b983b9bf0a9038abc546f495242e3'
@@ -1352,6 +1352,25 @@ function Test-HomeLegacyAgentInSession([string]$Arguments,$Account) {
     return $false
 }
 
+# The legacy mutex is session-local. Hold this handle for the whole worker
+# lifetime, including graceful drain. A crashed process releases it in Windows.
+function Enter-HomeWorkerLease {
+    if(-not (Test-HomeManagedSafeItem $root -Directory)){throw 'Home worker directory is unavailable.'}
+    $path=Join-Path $root 'worker.lock'
+    $mode=[IO.FileMode]::CreateNew
+    if([IO.File]::Exists($path)){
+        if(-not (Test-HomeManagedSafeItem $path)){throw 'Unexpected Home worker lock path.'}
+        $mode=[IO.FileMode]::Open
+    }
+    try{
+        return [IO.FileStream]::new($path,$mode,[IO.FileAccess]::ReadWrite,[IO.FileShare]::None)
+    }catch [IO.IOException]{
+        # Sharing violation or competing create. Never delete or steal a lock.
+        if(($_.Exception.HResult -band 65535) -notin @(32,80,183)){throw}
+        return $null
+    }
+}
+
 function Start-HomeAgent {
     param([switch]$EnableSignIn)
     if(-not (Test-HomeMode) -or -not (Test-Path -LiteralPath $configPath -PathType Leaf)){throw 'Home PC has not been paired.'}
@@ -1361,12 +1380,15 @@ function Start-HomeAgent {
     # local status snapshot is missing/stale. Never kill one to upgrade.
     $gate=[Threading.Mutex]::new($false,('Local\CafeHomeRemote-'+$account.Sid))
     $held=$false
+    $workerLease=$null
     $taskChanged=$false
     $oldArgs=''
     $argsRemote=''
     try{
         try{$held=$gate.WaitOne(0)}catch [Threading.AbandonedMutexException]{$held=$true}
         if(-not $held){return 'agent_running'}
+        $workerLease=Enter-HomeWorkerLease
+        if(-not $workerLease){return 'agent_running'}
         $staged=Join-Path $root ('HomeRemote-'+$PackageHash+'.ps1')
         $flat=Join-Path $root 'HomeRemote.ps1'
         if(-not (Test-HomeAgentPackagePin $staged $PackageHash)){Save-HomeAgentStagedPackage $flat $PackageHash}
@@ -1411,6 +1433,7 @@ function Start-HomeAgent {
             $taskChanged=$true
         }
     }finally{
+        if($workerLease){$workerLease.Dispose()}
         if($held){$gate.ReleaseMutex()}
         $gate.Dispose()
     }
@@ -2118,6 +2141,7 @@ function Show-HomeAgentTray($Managed) {
     $sid=[Security.Principal.WindowsIdentity]::GetCurrent().User.Value
     $mutex=New-Object Threading.Mutex($false,('Local\CafeHomeRemote-'+$sid))
     $held=$false
+    $workerLease=$null
     $wake=$null
     $worker=$null
     $pending=$null
@@ -2131,6 +2155,8 @@ function Show-HomeAgentTray($Managed) {
     try{
         try{$held=$mutex.WaitOne(0)}catch [Threading.AbandonedMutexException]{$held=$true}
         if(-not $held){return}
+        $workerLease=Enter-HomeWorkerLease
+        if(-not $workerLease){return}
         Add-Type -AssemblyName System.Windows.Forms
         Add-Type -AssemblyName System.Drawing
         $candidate=''
@@ -2292,7 +2318,7 @@ Invoke-HomeAgentWork $shared $signal $managedWorker
         $tray.Visible=$true
         [Windows.Forms.Application]::Run($context)
     }finally{
-        if($held){
+        if($workerLease){
             if($timer){$timer.Stop();$timer.Dispose()}
             if($tray){$tray.Visible=$false;$tray.Dispose()}
             if($brandIcon){$brandIcon.Dispose()}
@@ -2314,8 +2340,9 @@ Invoke-HomeAgentWork $shared $signal $managedWorker
             if($worker){$worker.Dispose()}
             if($runspace){$runspace.Dispose()}
             if($wake){$wake.Dispose()}
-            $mutex.ReleaseMutex()
+            $workerLease.Dispose()
         }
+        if($held){$mutex.ReleaseMutex()}
         $mutex.Dispose()
     }
 }
