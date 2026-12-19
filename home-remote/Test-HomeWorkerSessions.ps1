@@ -79,6 +79,51 @@ $data=Join-Path $stage 'data'
 $exe=Join-Path ([Environment]::SystemDirectory) 'WindowsPowerShell\v1.0\powershell.exe'
 $account=$null
 $registered=$false
+$batchAssigned=$false
+# A batch logon is disabled for new standard accounts on this VM. Grant only
+# this logon type, only to the new SID, and drop it before removing the account.
+Add-Type -TypeDefinition @'
+using System;
+using System.Runtime.InteropServices;
+using System.Security.Principal;
+public static class CafeSessionFixture {
+    [StructLayout(LayoutKind.Sequential)]
+    struct Attributes {
+        public uint Length;
+        public IntPtr Root, Name;
+        public uint Flags;
+        public IntPtr Descriptor, Quality;
+    }
+    [StructLayout(LayoutKind.Sequential)]
+    struct Right {
+        public ushort Length, Capacity;
+        public IntPtr Name;
+    }
+    [DllImport("advapi32.dll")] static extern uint LsaOpenPolicy(IntPtr system, ref Attributes attrs, uint access, out IntPtr handle);
+    [DllImport("advapi32.dll")] static extern uint LsaAddAccountRights(IntPtr handle, byte[] sid, ref Right right, uint count);
+    [DllImport("advapi32.dll")] static extern uint LsaRemoveAccountRights(IntPtr handle, byte[] sid, byte all, ref Right right, uint count);
+    [DllImport("advapi32.dll")] static extern uint LsaClose(IntPtr handle);
+    [DllImport("advapi32.dll")] static extern int LsaNtStatusToWinError(uint status);
+    static void Check(uint status) {
+        if(status != 0) throw new System.ComponentModel.Win32Exception(LsaNtStatusToWinError(status));
+    }
+    public static void BatchLogon(SecurityIdentifier id, bool grant) {
+        const string name = "SeBatchLogonRight";
+        byte[] sid = new byte[id.BinaryLength];
+        id.GetBinaryForm(sid, 0);
+        Attributes attrs = new Attributes { Length = (uint)Marshal.SizeOf(typeof(Attributes)) };
+        IntPtr handle;
+        Check(LsaOpenPolicy(IntPtr.Zero, ref attrs, 0x800 | 0x10, out handle));
+        try {
+            Right right = new Right {Length=(ushort)(name.Length*2), Capacity=(ushort)(name.Length*2+2), Name=Marshal.StringToHGlobalUni(name)};
+            try {
+                Check(grant ? LsaAddAccountRights(handle, sid, ref right, 1)
+                            : LsaRemoveAccountRights(handle, sid, 0, ref right, 1));
+            } finally { Marshal.FreeHGlobal(right.Name); }
+        } finally { LsaClose(handle); }
+    }
+}
+'@
 $password=ConvertTo-SecureString ('Case7!'+[guid]::NewGuid().ToString('N')) -AsPlainText -Force
 try{
     # Record only result codes for this nonce task on the disposable VM.
@@ -87,6 +132,8 @@ try{
     if(!$wasEnabled){$channel.IsEnabled=$true;$channel.SaveChanges()}
     $account=New-LocalUser -Name $userName -Password $password -Description 'Temporary session lock CI account'
     $sid=$account.SID.Value
+    [CafeSessionFixture]::BatchLogon($account.SID,$true)
+    $batchAssigned=$true
     $members=@(Get-LocalGroupMember -SID 'S-1-5-32-545'|ForEach-Object {$_.SID.Value})
     if($sid -cnotin $members){Add-LocalGroupMember -SID 'S-1-5-32-545' -Member $account}
     $user=$env:COMPUTERNAME+'\'+$userName
@@ -148,7 +195,11 @@ try{
     }
     if($channel -and !$wasEnabled){$channel.IsEnabled=$false;$channel.SaveChanges()}
     if($channel){$channel.Dispose()}
-    if($account){Remove-LocalUser -SID $account.SID}
+    try{
+        if($batchAssigned){[CafeSessionFixture]::BatchLogon($account.SID,$false)}
+    }finally{
+        if($account){Remove-LocalUser -SID $account.SID}
+    }
     $password.Dispose()
     if(Test-Path -LiteralPath $data){
         Get-ChildItem -LiteralPath $data -Filter '*.error' -File|ForEach-Object {Write-Host ($_.Name+' '+(Get-Content -LiteralPath $_.FullName))}
