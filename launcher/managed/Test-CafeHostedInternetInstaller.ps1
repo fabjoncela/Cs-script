@@ -90,26 +90,44 @@ try{
     $runner=Join-Path $folder 'Invoke-CafeHostedInternetInstallerChild.ps1'
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'Invoke-CafeHostedInternetInstallerChild.ps1') -Destination $runner
     Copy-Item -LiteralPath (Join-Path $ApprovedSource 'home-remote\managed\CafeManagedCore.psm1') -Destination (Join-Path $folder 'CafeManagedCore.psm1')
-    $credential=[pscredential]::new(('.\'+$childName),$secret)
-    $stdout=Join-Path $env:RUNNER_TEMP ('CafeInstallOut-'+[Guid]::NewGuid().ToString('N'))
-    $stderr=Join-Path $env:RUNNER_TEMP ('CafeInstallErr-'+[Guid]::NewGuid().ToString('N'))
     $argline='-NoLogo -NoProfile -NonInteractive -File "'+$runner+'" -ExpectedUserSid '+$sid+
              ' -InstallerSha '+$installerSha+' -PublisherSha '+$publisherSha
     $ps=Join-Path ([Environment]::SystemDirectory) 'WindowsPowerShell\v1.0\powershell.exe'
-    $start=@{FilePath=$ps;Credential=$credential;LoadUserProfile=$true;WindowStyle='Hidden';PassThru=$true;
-             ArgumentList=$argline;WorkingDirectory=$folder;RedirectStandardOutput=$stdout;RedirectStandardError=$stderr}
+    $start=[Diagnostics.ProcessStartInfo]::new($ps,$argline)
+    $start.UserName=$childName
+    $start.Domain=$env:COMPUTERNAME
+    $start.Password=$secret
+    $start.LoadUserProfile=$true
+    $start.WorkingDirectory=$folder
+    $start.UseShellExecute=$false
+    $start.CreateNoWindow=$true
+    $start.WindowStyle=[Diagnostics.ProcessWindowStyle]::Hidden
+    $start.RedirectStandardOutput=$true
+    $start.RedirectStandardError=$true
     # No inherited GitHub token is necessary within the non-admin child.
     $env:GH_TOKEN=$null
     $env:GITHUB_TOKEN=$null
-    $p=Start-Process @start
+    $p=[Diagnostics.Process]::new()
+    $p.StartInfo=$start
     try{
-        if(-not $p.WaitForExit(145000)){throw 'Acceptance worker timed out; disposable VM cleanup only, no retry.'}
-        if($p.ExitCode -ne 0){
-            if(Test-Path -LiteralPath $stdout){Get-Content -LiteralPath $stdout -Tail 20}
-            if(Test-Path -LiteralPath $stderr){Get-Content -LiteralPath $stderr -Tail 20}
-            throw ('Acceptance worker did not prove the result; exit '+$p.ExitCode)
+        if(-not $p.Start()){throw 'Disposable installer worker did not start.'}
+        # Own the original process object/handle across the alternate logon.
+        $handle=$p.Handle
+        if($handle -eq [IntPtr]::Zero){throw 'No reliable worker process handle.'}
+        $out=$p.StandardOutput.ReadToEndAsync()
+        $err=$p.StandardError.ReadToEndAsync()
+        if(-not $p.WaitForExit(145000) -or -not $out.Wait(5000) -or -not $err.Wait(5000)){
+            throw 'Acceptance worker timed out; disposable VM cleanup only, no retry.'
         }
-        Get-Content -LiteralPath $stdout -Tail 20
+        $exit=$p.ExitCode
+        $summary=@($out.Result -split '\r?\n')
+        if($exit -isnot [int] -or $exit -ne 0 -or
+           'PASS: native .14 installer, independently verified core store and per-user Cafe.lnk.' -cnotin $summary){
+            $summary|Select-Object -Last 20
+            $err.Result -split '\r?\n'|Select-Object -Last 20
+            throw ('Acceptance worker did not prove the result; exit '+$exit)
+        }
+        'PASS: native .14 installer, independently verified core store and per-user Cafe.lnk.'
     }finally{$p.Dispose()}
     if(@(Get-ScheduledTask|Where-Object {$_.TaskName -cin $names}).Count){throw 'Core-only installer unexpectedly created a Cafe task.'}
     'PASS: exact immutable installer, fresh standard-user core and shortcut, no Home task. GUI Update -> Yes was not exercised.'
