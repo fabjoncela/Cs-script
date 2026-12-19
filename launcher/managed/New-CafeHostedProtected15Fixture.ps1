@@ -47,10 +47,18 @@ function Receive-ExactResource([uri]$Uri,[string]$Path,[long]$Size,[string]$Sha,
         $q.Method='GET';$q.AllowAutoRedirect=$false;$q.Timeout=25000;$q.ReadWriteTimeout=25000
         $q.UserAgent='CafeDisposableAcceptance';$q.UseDefaultCredentials=$false
         $q.Accept='application/octet-stream'
-        if($i -eq 0 -and $Authenticated){$q.Headers['Authorization']=$authHeaders.Authorization;$q.Headers['X-GitHub-Api-Version']='2022-11-28'}
+        if($i -eq 0 -and $Authenticated){
+            $q.Accept='application/vnd.github+json'
+            $q.Headers['Authorization']=$authHeaders.Authorization
+            $q.Headers['X-GitHub-Api-Version']='2022-11-28'
+        }
         $resp=$null;$read=$null;$writer=$null
         try{
-            $resp=$q.GetResponse()
+            try{$resp=$q.GetResponse()}catch [Net.WebException]{
+                $failed=$_.Exception.Response
+                if($failed){$status=[int]$failed.StatusCode;$failed.Dispose();throw ('Pinned resource network response HTTP '+$status+'.')}
+                throw 'Pinned resource network request did not complete.'
+            }
             $code=[int]$resp.StatusCode
             if($code -in @(301,302,303,307,308)){
                 $next=[uri]::new($cur,[string]$resp.Headers['Location'])
@@ -102,7 +110,9 @@ if($artifact.id -ne $artifactId -or $artifact.expired -or $artifact.name -cne 'c
     throw 'Wrong protected candidate provenance envelope.'
 }
 $zipPath=Join-Path $StageRoot 'protected-candidate.zip'
+'Verified protected candidate API metadata; acquiring exact ZIP.'
 Receive-ExactResource "$apiBase/actions/artifacts/$artifactId/zip" $zipPath $artifactSize $artifactSha -Authenticated
+'Exact protected ZIP digest verified.'
 $setup=Join-Path $StageRoot 'approved-setup15'
 [void][IO.Directory]::CreateDirectory($setup)
 Add-Type -AssemblyName System.IO.Compression.FileSystem
@@ -160,6 +170,7 @@ foreach($field in $policyFields){
 $policy15=Join-Path $setup 'setup-policy.json'
 [IO.File]::WriteAllText($policy15,$policy,$policyCodec)
 Assert-ExactFile $policy15 $pins.Signer $specs.Signer[2]
+'Protected EXE, stapled proof and approved .15 policy bytes verified.'
 $runtimePins=@{
     Manifest='a4082dff071bc3473a1ccb0e96c967397a71ca050a4a70b4892f1ae0efdbfb47';Signature='47a9c81c908ced5650308b4edec93b3e061da33977a74c07c94357fd2edd7bae';Package='aa76abac4a6d1488777b1738d5cca224ef13d33b9359a654b2fdef387142120b';Publisher='150d98cfd26b6e5e0f99f8bb0bfebfcaf5b652620e41f1c741cc07f67cbeccba'
     SharedManifest='b94228623388abdff527cf5bf0e5f0eb339245158f2e373abb28d3ddc8ebb2ca';SharedSignature='b270d55402415c62b12f4b32e3516c5825333d1944132b9029ddd8cd34527ba8';SharedCore='1b352d39ce899cd57285f90b6b9e5846a2aba78ab6ef17e81a8d5ab58c8e3b7d';SharedResolver='cdb9f32e896d84bc0ff4f645badb632852abcf04a7f987544a9fed07cdabbae0'
@@ -196,6 +207,7 @@ foreach($set in $sets){
     $evidence[$set.Name]=$fixture
     $assetDirectories[$set.Name]=$dir
 }
+'Immutable signed .14 supporting assets byte-verified.'
 $seedDigest='45e999d7129dd2920eae1a5f84f6e9ca023abd29f0734a8b1bd9b1622cf626b8'
 $targetTemplateDigest='5a773089fef3496b6f3a709d024225ab4d20950b967cdc6621a6ec904fdf71c1'
 $seed=Join-Path $seedSource 'cafe.bat'
