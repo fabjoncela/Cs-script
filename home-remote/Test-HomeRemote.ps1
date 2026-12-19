@@ -190,10 +190,22 @@ try{
     function Test-HomeAgentCS2Session {$true}
     # Deliberately point the agent to the old paired launcher path. The agent guard
     # must return before booting that worker, which might not have a CS2 check.
-    if((Start-HomeAction 'open-steam' $launcher) -cne 'blocked_cs2' -or
-       (Start-HomeAction 'open-nvidia' $launcher) -cne 'blocked_cs2'){
-        throw 'The agent did not guard a paired legacy launcher during CS2.'
+    $script:cafeLaunchRequests=0
+    function Start-Process {
+        param([string]$FilePath)
+        if($FilePath -cne $launcher){throw 'Open Cafe selected the wrong path.'}
+        $script:cafeLaunchRequests++
     }
+    if((Start-HomeAction 'open-steam' $launcher) -cne 'blocked_cs2' -or
+       (Start-HomeAction 'open-nvidia' $launcher) -cne 'blocked_cs2' -or
+       (Start-HomeAction 'open-cafe' $launcher) -cne 'blocked_cs2' -or $script:cafeLaunchRequests -ne 0){
+        throw 'The agent did not guard focus-stealing launches during CS2.'
+    }
+    function Test-HomeAgentCS2Session {$false}
+    if((Start-HomeAction 'open-cafe' $launcher) -cne 'launch_requested' -or $script:cafeLaunchRequests -ne 1){
+        throw 'A normal Open Cafe should request exactly one launch.'
+    }
+    Remove-Item Function:Start-Process
     # Verify the bundled resolver is the launcher resolver, not an independently
     # drifting implementation. There is no runtime import from the paired BAT.
     foreach($name in @('Get-CafeSteamPrimaryCandidates','Test-CafeSteamFastPath')){
