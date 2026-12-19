@@ -282,9 +282,64 @@ function Test-Origin([string]$Value) {
     return ([uri]::TryCreate($Value,[UriKind]::Absolute,[ref]$asUri) -and $asUri.Port -le 65535)
 }
 
+function Get-HomeAgentPollIdentity([string]$Digest,[string]$Launcher,[string]$VerifiedLauncherDigest) {
+    $identity=@{}
+    if($Digest -cnotmatch '\A[a-f0-9]{64}\z'){return $identity}
+    # The legacy and managed bootstraps verify the exact bytes before invoking
+    # this script block. Do not re-read an installed file that may have changed.
+    $identity.Build=$Digest.Substring(0,12)
+    if(-not (Test-HomeRemoteLauncherName $Launcher)){return $identity}
+    $file=$null
+    try{
+        $absolute=[IO.Path]::GetFullPath($Launcher)
+        $drive=[IO.DriveInfo]::new([IO.Path]::GetPathRoot($absolute))
+        if($drive.DriveType -ne [IO.DriveType]::Fixed){return $identity}
+        # Check parents from the drive root first; don't probe through a
+        # junction or mapped/network path just to learn an optional version.
+        $rootPath=$drive.RootDirectory.FullName
+        $nodes=$absolute.Substring($rootPath.Length).Split([char]'\')
+        $current=$rootPath
+        foreach($node in $nodes){
+            $current=[IO.Path]::Combine($current,$node)
+            if(([IO.File]::GetAttributes($current) -band [IO.FileAttributes]::ReparsePoint) -ne 0){return $identity}
+        }
+        $file=[IO.File]::OpenRead($absolute)
+        $length=$file.Length
+        if($length -lt 1 -or $length -gt 4MB){return $identity}
+        $bytes=[byte[]]::new([int]$length)
+        for($offset=0;$offset -lt $bytes.Length;){
+            $read=$file.Read($bytes,$offset,$bytes.Length-$offset)
+            if($read -le 0){return $identity}
+            $offset+=$read
+        }
+        if($file.ReadByte() -ne -1){return $identity}
+        if($VerifiedLauncherDigest){
+            $sha=[Security.Cryptography.SHA256]::Create()
+            try{$actual=[BitConverter]::ToString($sha.ComputeHash($bytes)).Replace('-','').ToLowerInvariant()}
+            finally{$sha.Dispose()}
+            if($actual -cne $VerifiedLauncherDigest){return $identity}
+        }
+        $text=[Text.UTF8Encoding]::new($false,$true).GetString($bytes)
+        $versions=[regex]::Matches($text,'(?m)^# CAFE_RELEASE=(\d{4}\.\d{1,2}\.\d{1,2}\.[1-9][0-9]{0,8})\r?$')
+        $pins=[regex]::Matches($text,"(?m)^function Get-CafeHomeRemotePackageHash \{\r?\n[ \t]*return '([a-f0-9]{64})'\r?\n\}\r?$")
+        if($versions.Count -eq 1 -and $pins.Count -eq 1 -and $pins[0].Groups[1].Value -ceq $Digest){
+            $identity.Release=$versions[0].Groups[1].Value
+        }
+    }catch{}
+    finally{if($file){$file.Dispose()}}
+    return $identity
+}
+
 function Call-Home([string]$Origin,[string]$Token,[string]$Route,$Body) {
     if(-not (Test-Origin $Origin) -or $Token -cnotmatch '^[A-Za-z0-9_-]{43}$'){throw 'Invalid Home Remote configuration.'}
-    Invoke-RestMethod -Method Post -Uri ($Origin+$Route) -Headers @{Authorization=('Bearer '+$Token)} -ContentType 'application/json' -Body (ConvertTo-Json -InputObject $Body -Compress) -UseBasicParsing -MaximumRedirection 0 -TimeoutSec 6
+    $headers=@{Authorization=('Bearer '+$Token)}
+    if($Route -cin @('/device/poll','/device/v2/poll') -and $agentPollIdentity.Build -cmatch '\A[a-f0-9]{12}\z'){
+        $headers['X-Cafe-Agent-Build']=$agentPollIdentity.Build
+        if($agentPollIdentity.Release -cmatch '\A[0-9]{4}\.[0-9]{1,2}\.[0-9]{1,2}\.[1-9][0-9]{0,8}\z'){
+            $headers['X-Cafe-Agent-Release']=$agentPollIdentity.Release
+        }
+    }
+    Invoke-RestMethod -Method Post -Uri ($Origin+$Route) -Headers $headers -ContentType 'application/json' -Body (ConvertTo-Json -InputObject $Body -Compress) -UseBasicParsing -MaximumRedirection 0 -TimeoutSec 6
 }
 
 function Read-HomeConfig {
@@ -1516,6 +1571,19 @@ function Show-HomeAgentTray($Managed) {
         if(-not $held){return}
         Add-Type -AssemblyName System.Windows.Forms
         Add-Type -AssemblyName System.Drawing
+        $candidate=''
+        $launcherSha=''
+        if($Managed){
+            $candidate=$Managed.Launcher
+            $launcherSha=$Managed.LauncherSha256
+        }else{
+            try{
+                if((Get-Item -LiteralPath $configPath -ErrorAction Stop).Length -le 16384){
+                    $candidate=[string](Get-Content -LiteralPath $configPath -Raw | ConvertFrom-Json).launcher
+                }
+            }catch{}
+        }
+        $agentPollIdentity=Get-HomeAgentPollIdentity $PackageHash $candidate $launcherSha
         $wake=[Threading.AutoResetEvent]::new($false)
         $runspace=[RunspaceFactory]::CreateRunspace()
         $runspace.Open()
@@ -1561,6 +1629,7 @@ Invoke-HomeAgentWork $shared $signal $managedWorker
 '@
         [void]$worker.AddScript($entry).AddArgument($state).AddArgument($wake).AddArgument(@{
             configPath=$configPath; settingsPath=$settingsPath; runKey=$runKey; runName=$runName
+            agentPollIdentity=$agentPollIdentity
             actionsHome=$actionsHome; actionsBasic=$actionsBasic; actionsAdvanced=$actionsAdvanced; revokePending=$revokePending; psExe=$psExe
         }).AddArgument($Managed)
         $pending=$worker.BeginInvoke()
