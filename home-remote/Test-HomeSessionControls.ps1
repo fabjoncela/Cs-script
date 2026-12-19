@@ -24,6 +24,20 @@ if($env:OS -eq 'Windows_NT'){
         Assert-Equal $true ([IO.Path]::GetFileName($self.Image) -in @('powershell.exe','pwsh.exe')) 'Native process image evidence'
         Assert-Equal $false $self.WaitForExit(0) 'Fixture process is alive'
     }finally{$self.Dispose()}
+    # Call the actual identity export with anonymous event handles only; do not
+    # call RequestClose or EndSameProcess, and do not target another process.
+    $compare=[CafeHomeCS2Process].GetMethod('CompareObjectHandles',[Reflection.BindingFlags]'NonPublic,Static')
+    if(-not $compare){throw 'Missing native object identity check'}
+    $left=[Threading.EventWaitHandle]::new($false,[Threading.EventResetMode]::ManualReset)
+    $right=[Threading.EventWaitHandle]::new($false,[Threading.EventResetMode]::ManualReset)
+    try{
+        $leftView=[Microsoft.Win32.SafeHandles.SafeProcessHandle]::new($left.SafeWaitHandle.DangerousGetHandle(),$false)
+        $rightView=[Microsoft.Win32.SafeHandles.SafeProcessHandle]::new($right.SafeWaitHandle.DangerousGetHandle(),$false)
+        try{
+            Assert-Equal $true ($compare.Invoke($null,[object[]]@($leftView,$leftView))) 'Native identity recognizes the same kernel object'
+            Assert-Equal $false ($compare.Invoke($null,[object[]]@($leftView,$rightView))) 'Native identity rejects a different kernel object'
+        }finally{$leftView.Dispose();$rightView.Dispose()}
+    }finally{$left.Dispose();$right.Dispose()}
 }
 class CafeFixtureHttpRejection : Exception {
     [object]$Response

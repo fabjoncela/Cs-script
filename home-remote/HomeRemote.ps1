@@ -639,7 +639,7 @@ public sealed class CafeHomeCS2Process : IDisposable {
     static extern bool QueryFullProcessImageNameW(SafeProcessHandle process, uint flags, StringBuilder image, ref uint size);
     [DllImport("kernel32.dll", SetLastError=true)]
     static extern uint WaitForSingleObject(SafeProcessHandle process, uint milliseconds);
-    [DllImport("kernel32.dll")]
+    [DllImport("KernelBase.dll", ExactSpelling=true)]
     static extern bool CompareObjectHandles(SafeProcessHandle first, SafeProcessHandle second);
     [DllImport("kernel32.dll", SetLastError=true)]
     static extern bool TerminateProcess(SafeProcessHandle process, uint exitCode);
