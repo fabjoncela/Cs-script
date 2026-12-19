@@ -491,9 +491,11 @@ The paired Home Agent advertises **Close CS2** and **End CS2 task** only to a co
 
 The ProDesk runs the dashboard as a dedicated non-root service on a separate loopback listener behind **private Tailscale Serve**, not Funnel. Its dashboard-only updater pulls `main`, waits for pending actions to finish, checks health, and rolls back a failed deployment. It does not restart the public API or mirror.
 
+**ProDesk updater status (December 19):** The owner verified installation of the restart-gate-aware deploy helper. The separate automatic helper update wrapper is merged in the backend, but its one-time service setup is not confirmed on the ProDesk. Dashboard updates and updates to the deploy helper are separate.
+
 **Acceptance test passed (December 18, 2026):** the phone dashboard woke the gaming PC from a full shutdown (S5) over a **4G cellular connection**. Tailscale reachability was recorded, and the dashboard returned to **Cafe ready** after Windows sign-in.
 
-**Optional follow-up:** [plan a Home PC-only pre-sign-in service for explicitly approved noninteractive tasks](https://github.com/fabjoncela/cafelauncher-backend/blob/main/context.md#wake-confirmation-and-later-startup-work). No such service is installed. The desktop controls still require Windows sign-in.
+**Optional follow-up:** [plan a Home PC-only pre-sign-in service for explicitly approved noninteractive tasks](https://github.com/fabjoncela/cafelauncher-backend/blob/main/context.md#wake-confirmation-and-later-startup-work). No such service is installed. The desktop controls still require Windows sign-in. Cafe does not configure Windows automatic sign-in, capture a Windows password, or send it to the dashboard. Any Windows sign-in behavior is configured and verified locally; a Tailscale reply or a sent wake packet does not establish desktop readiness.
 
 ### User-initiated error reporting
 
@@ -501,9 +503,11 @@ The tray's **Send error report...** previews the latest structured diagnostic fo
 
 ### Desktop FACEIT Anti-Cheat button
 
-When Home FACEIT assistance and both website and Anti-Cheat auto-login are enabled, the Tools & Apps tile uses the existing `logFc` browser-first flow. It can fill the official website sign-in form with the selected saved profile, verifies the expected browser account, then continues Anti-Cheat. Without both opt-ins, the tile keeps the existing Anti-Cheat-only behavior and does not enable website credential use. Account-mismatch checks, manual challenges, and unrelated launcher/remote actions are unchanged.
+When Home FACEIT assistance and both **Website login assistance** and **Anti-Cheat login assistance** are enabled, the Tools & Apps tile uses the existing `logFc` browser-first flow. It can fill the official website sign-in form with the selected saved profile, verifies the expected browser account, then continues Anti-Cheat. Without both opt-ins, the tile keeps the existing Anti-Cheat-only behavior and does not enable website credential use. Account-mismatch checks, manual challenges, and unrelated launcher/remote actions are unchanged.
 
 The standalone Tools & Apps button opens the installed client, then performs the existing optional sign-in assistance. It must omit the optional PowerShell `LogfcDetail` reference if the caller did not provide it; passing null broke the desktop button after launching the client. The `logFc` workflow still forwards its real reference and WebAction flag. Keep these routes distinct: the standalone tile uses browser-first `logFc` only for the selected Home profile with both login opt-ins; `logFc` fills the saved credentials only on the guarded official browser form, waits for user-completed 2FA or CAPTCHA, verifies the expected website account, then opens/continues Anti-Cheat. The older Anti-Cheat-only route cannot fill that website form: it looks for a fresh official account chooser and the expected **Continue as** account; an absent or ambiguous chooser must not be treated as successful or as proof of a wrong account. **Launch All**, website-only sign-in, remote allowlists, and manual-only settings retain their separate behavior. Do not start a second logFc while one is running, weaken the origin/account checks, or forward an unset typed reference through the button. Run `tools/Test-CafeFaceitTileRouting.ps1` and `tools/Test-CafeFaceitButtonBinding.ps1` together (mock app and sign-in only).
+
+**Post-login verification:** Success requires the installed Anti-Cheat window to expose the selected profile's exact visible account name, Logout, and Connected. Logout may render before the name or Connected. Allow that intermediate state to settle within the existing 15-second wait, both for an already open client and after Continue as. Keep unknown or nonmatching names unverified if the wait expires; do not infer the account from website sign-in or Connected alone. `tools/Test-CafeFaceitAntiCheatWait.ps1` tests the bounded wait using fake states and a separately verified AutoHotkey v2 runtime. A live test on 2026.12.19.8 confirmed that sign-in could succeed even while the earlier verifier showed an unverified warning.
 
 ### Do All: Steam, logFc, then play
 
