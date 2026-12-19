@@ -110,17 +110,53 @@ try{
     Assert ((Run-Launcher $portable) -ceq $v1) 'Renamed BAT did not choose the same signed version.'
     Assert (-not (Test-Path (Join-Path $root "versions\$v1\HomeRemote.ps1"))) 'Internet Cafe staged a Home Agent.'
     Assert ((Invoke-Setup $releases[$v1] $pin $v1 {$true}) -ceq 'AlreadyProvisioned') 'Reinstall replaced the store.'
-    $second=& $core {
-        param($root,$runtime)
-        Stage-CafeManagedRelease -Root $root -CoreOnly -ManifestPath (Join-Path $runtime 'cafe-core-runtime.manifest.json') `
-            -SignaturePath (Join-Path $runtime 'cafe-core-runtime.manifest.sig') -PackagePath (Join-Path $runtime 'cafe-core-runtime.zip')
-    } $root $releases[$v2]
-    Assert ($second.Status -ceq 'Staged') 'Second signed release did not stage.'
-    Assert ((& $core {param($r,$v) Switch-CafeManagedRelease -Root $r -CoreOnly -Version $v -IdleCheck {$true}} $root $v2).Status -ceq 'Activated') 'Second release did not activate.'
-    Assert ((& $core {param($r,$v) Confirm-CafeManagedRelease -Root $r -CoreOnly -Version $v} $root $v2).Status -ceq 'Confirmed') 'Second release did not confirm.'
+
+    $updater=Import-Module (Join-Path $PSScriptRoot 'CafeManagedCoreUpdate.psm1') -DisableNameChecking -PassThru
+    $stable=[regex]::Match($header,"\x24pin='([a-f0-9]{64})'; \x24bootstrap=").Groups[1].Value
+    Assert ($stable.Length -eq 64) 'Fixture could not find its stable resolver.'
+    $runtime=$releases[$v2]
+    $stage={
+        param($r)
+        & $core {
+            param($r,$runtime,$v1)
+            $current=Get-CafeManagedCurrent -Root $r -CoreOnly
+            if($current.Version -cne $v1 -or -not $current.Confirmed){throw 'Staging displaced the old slot.'}
+            Stage-CafeManagedRelease -Root $r -CoreOnly -ManifestPath (Join-Path $runtime 'cafe-core-runtime.manifest.json') -SignaturePath (Join-Path $runtime 'cafe-core-runtime.manifest.sig') -PackagePath (Join-Path $runtime 'cafe-core-runtime.zip')
+        } $r $runtime $v1
+    }.GetNewClosure()
+    function Invoke-Second($known,$idle,$mock){
+        & $updater {
+            param($r,$pin,$known,$idle,$mock)
+            Invoke-CoreUpdateAtRoot $r $pin $known $idle $mock
+        } $root $pin $known $idle $mock
+    }
+    $offline=Invoke-Second $stable {$true} {param($r) [pscustomobject]@{Status='ReleaseFeedUnavailable';Version=$null}}
+    Assert ($offline.Status -ceq 'ReleaseFeedUnavailable' -and $offline.Version -ceq $v1) 'Offline update displaced old slot.'
+    $manifestSig=Join-Path $runtime 'cafe-core-runtime.manifest.sig'
+    $savedSig=[IO.File]::ReadAllBytes($manifestSig)
+    $damaged=[byte[]]$savedSig.Clone()
+    $damaged[0]=$damaged[0] -bxor 1
+    [IO.File]::WriteAllBytes($manifestSig,$damaged)
+    try{
+        $bad=Invoke-Second $stable {$true} $stage
+        Assert ($bad.Status -ceq 'InvalidRelease' -and $bad.Version -ceq $v1) 'Invalid signature did not leave old slot.'
+    }finally{[IO.File]::WriteAllBytes($manifestSig,$savedSig)}
+    $busy=[IO.FileStream]::new((Join-Path $root 'desktop-session.lock'),'OpenOrCreate','ReadWrite','None')
+    try{
+        $held=Invoke-Second $stable {$true} $stage
+        Assert ($held.Status -ceq 'DeferredBusy' -and $held.Version -ceq $v1) 'An active desktop did not defer the update.'
+    }finally{$busy.Dispose()}
+    $bad=Invoke-Second ('0'*64) {$true} $stage
+    Assert ($bad.Status -ceq 'ProbeRejected' -and $bad.Version -ceq $v1) ('Missing resolver changed old slot: '+$bad.Status)
+    Assert ((Run-Launcher $entry) -ceq $v1) 'The installed launcher did not retain baseline after update rejection.'
+    $second=Invoke-Second $stable {$true} $stage
+    Assert ($second.Status -ceq 'Updated' -and $second.Version -ceq $v2) ('Second signed release did not atomically update: '+$second.Status)
+    Assert ((Run-Launcher $portable) -ceq $v2) 'Renamed launch did not resolve new confirmed version.'
+
     Assert ((Run-Launcher $entry) -ceq $v2) 'Unchanged shortcut target did not follow the updated version.'
     Assert ((& $core {param($r,$v) Rollback-CafeManagedRelease -Root $r -CoreOnly -ExpectedCurrentVersion $v -IdleCheck {$true}} $root $v2).Version -ceq $v1) 'Signed rollback did not restore the first version.'
     Assert ((Run-Launcher $entry) -ceq $v1) 'Unchanged shortcut target did not follow rollback.'
+    Assert ((Invoke-Second $stable {$true} $stage).Status -ceq 'DowngradeRejected') 'Rollback did not retain the anti-replay high water.'
     'PASS: signed first installation, wrong signer/version, tampering, Home exclusion, legacy fallback, genuine BAT entry, signed second-version selection and rollback.'
 }finally{
     $env:LOCALAPPDATA=$origin
