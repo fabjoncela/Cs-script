@@ -2471,6 +2471,115 @@ function Get-HomeAgentStartWaitingText([bool]$WaitingForGame,[bool]$GameRunning)
     return 'CS2 is closed. Click Start agent to finish the update.'
 }
 
+# Publisher approval is independent of the installer files. This is the
+# Cafe production package publisher fingerprint, not Windows Authenticode.
+function Get-HomeManagedSetupPublisherPin {
+    return '150d98cfd26b6e5e0f99f8bb0bfebfcaf5b652620e41f1c741cc07f67cbeccba'
+}
+
+function Open-HomeManagedSetupInput([string]$Path,[int]$Maximum,$Handles) {
+    if(-not (Test-HomeManagedSafeItem $Path)){throw 'Unsafe managed setup input.'}
+    $file=[IO.FileStream]::new($Path,'Open','Read','Read')
+    $Handles.Add($file)
+    if($file.Length -lt 1 -or $file.Length -gt $Maximum){throw 'Invalid managed setup input size.'}
+    return $file
+}
+
+function Read-HomeManagedSetupInput([IO.FileStream]$File) {
+    $buffer=[byte[]]::new([int]$File.Length)
+    for($offset=0;$offset -lt $buffer.Length;){
+        $n=$File.Read($buffer,$offset,$buffer.Length-$offset)
+        if($n -lt 1){throw 'Truncated managed setup input.'}
+        $offset+=$n
+    }
+    return ,$buffer
+}
+
+function Get-HomeManagedSetupDigest($BytesOrStream) {
+    $hasher=[Security.Cryptography.SHA256]::Create()
+    try{return [BitConverter]::ToString($hasher.ComputeHash($BytesOrStream)).Replace('-','').ToLowerInvariant()}
+    finally{$hasher.Dispose()}
+}
+
+function Get-HomeManagedSetupApproval([string]$Entry,[string]$PublisherPin,$Handles) {
+    $key=Join-Path $Entry 'home-setup-publisher.xml'
+    $manifest=Join-Path $Entry 'home-setup-controller.json'
+    $sig=Join-Path $Entry 'home-setup-controller.sig'
+    $exe=Join-Path $Entry 'CafeManagedUpdateHost.exe'
+    $utf=[Text.UTF8Encoding]::new($false,$true)
+    $publicBytes=Read-HomeManagedSetupInput (Open-HomeManagedSetupInput $key 8192 $Handles)
+    if((Get-HomeManagedSetupDigest $publicBytes) -cne $PublisherPin){throw 'Unexpected managed setup publisher.'}
+    $meta=Read-HomeManagedSetupInput (Open-HomeManagedSetupInput $manifest 4096 $Handles)
+    $signature=Read-HomeManagedSetupInput (Open-HomeManagedSetupInput $sig 512 $Handles)
+    $rsa=[Security.Cryptography.RSACng]::new()
+    try{
+        $rsa.FromXmlString($utf.GetString($publicBytes))
+        if($rsa.KeySize -lt 3072 -or -not $rsa.VerifyData($meta,$signature,[Security.Cryptography.HashAlgorithmName]::SHA256,
+            [Security.Cryptography.RSASignaturePadding]::Pkcs1)){throw 'Managed setup signature could not be verified.'}
+    }finally{$rsa.Dispose()}
+    $policy=ConvertFrom-Json -InputObject ($utf.GetString($meta)) -ErrorAction Stop
+    if($null -eq $policy -or $policy -isnot [pscustomobject] -or @($policy.PSObject.Properties).Count -ne 5 -or
+        'schema' -cnotin $policy.PSObject.Properties.Name -or 'scope' -cnotin $policy.PSObject.Properties.Name -or
+        'version' -cnotin $policy.PSObject.Properties.Name -or 'sha256' -cnotin $policy.PSObject.Properties.Name -or
+        'bytes' -cnotin $policy.PSObject.Properties.Name -or
+        $policy.schema -isnot [int] -or $policy.schema -ne 1 -or $policy.scope -cne 'CafeHomeMigrationController' -or
+        $policy.version -isnot [string] -or $policy.version -cnotmatch '\A\d{4}\.\d{2}\.\d{2}\.[1-9]\d{0,8}\z' -or
+        $policy.sha256 -isnot [string] -or $policy.sha256 -cnotmatch '\A[a-f0-9]{64}\z' -or
+        ($policy.bytes -isnot [int] -and $policy.bytes -isnot [long])){
+        throw 'Unexpected managed setup release policy.'
+    }
+    $binary=Open-HomeManagedSetupInput $exe 32MB $Handles
+    if($binary.Length -ne $policy.bytes -or (Get-HomeManagedSetupDigest $binary) -cne $policy.sha256){
+        throw 'Managed setup did not match the approved controller.'
+    }
+    return $exe
+}
+
+function Start-HomeManagedSetupFromSettings([string]$LauncherPath) {
+    $held=[Collections.Generic.List[IO.FileStream]]::new()
+    try{
+        if($env:CAFE_LAUNCHER_TEST_MODE -ceq '1' -or -not (Test-HomeMode) -or -not (Test-HomeUnlockedDesktop)){
+            return 'NotEligible'
+        }
+        $local=[Environment]::GetFolderPath([Environment+SpecialFolder]::LocalApplicationData)
+        if(-not $local -or $env:LOCALAPPDATA -ine $local -or
+            ([IO.DriveInfo]::new([IO.Path]::GetPathRoot($local))).DriveType -ne [IO.DriveType]::Fixed){return 'NotEligible'}
+        $id=[Security.Principal.WindowsIdentity]::GetCurrent()
+        try{
+            if($id.IsSystem -or ([Security.Principal.WindowsPrincipal]::new($id)).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)){
+                return 'NotEligible'
+            }
+        }finally{$id.Dispose()}
+        $paired=Get-HomeRemoteConfiguredLauncher
+        if(-not $paired -or $paired -ine $LauncherPath -or (Test-Path -LiteralPath $revokePending)){return 'UsePairedLauncher'}
+        $managed=Join-Path $local 'CafeLauncher\Managed'
+        $entry=Join-Path $managed 'entry'
+        if(Test-Path -LiteralPath (Join-Path $managed 'migration.json')){return 'AlreadyManagedOrNeedsReview'}
+        if(Test-HomeAgentCS2Session){return 'WaitingForCS2'}
+        if(-not (Test-Path -LiteralPath (Join-Path $entry 'CafeManagedUpdateHost.exe') -PathType Leaf)){return 'InstallerNotAvailable'}
+        try{$exe=Get-HomeManagedSetupApproval $entry (Get-HomeManagedSetupPublisherPin) $held}
+        catch{return 'InstallerNotVerified'}
+        # The controller owns explicit local consent, idle checks, sign-in
+        # ownership, runtime signatures, the candidate check-in and rollback.
+        # This entry point cannot supply any route, credentials, or command.
+        if(Test-HomeAgentCS2Session){return 'WaitingForCS2'}
+        if(-not (Test-HomeUnlockedDesktop) -or (Get-HomeRemoteConfiguredLauncher) -ine $LauncherPath -or
+            (Test-Path -LiteralPath $revokePending)){return 'NotEligible'}
+        $start=[Diagnostics.ProcessStartInfo]::new($exe,'--home-migrate')
+        $start.UseShellExecute=$false
+        $start.WorkingDirectory=$entry
+        foreach($key in @($start.EnvironmentVariables.Keys)){
+            if($key -like 'CAFE_*'){$start.EnvironmentVariables.Remove($key)}
+        }
+        $proc=[Diagnostics.Process]::Start($start)
+        if(-not $proc){return 'LaunchFailed'}
+        $proc.Dispose()
+        return 'InstallerOpened'
+    }catch{return 'LaunchFailed'}
+    finally{foreach($file in $held){$file.Dispose()}}
+}
+
+
 function Show-HomeRemoteSettings {
     param([string]$LauncherPath)
     $sid=[Security.Principal.WindowsIdentity]::GetCurrent().User.Value
@@ -2489,7 +2598,8 @@ if(-not (Test-HomeRemoteLauncherPath $LauncherPath)){throw 'A local Cafe launche
 $form=New-Object Windows.Forms.Form
 $form.Text='Cafe Home Remote'
 $form.StartPosition='CenterScreen'
-$form.ClientSize=New-Object Drawing.Size(540,633)
+$form.ClientSize=New-Object Drawing.Size(540,686)
+$form.AutoScroll=$true
 $info=New-Object Windows.Forms.Label
 $info.Location=New-Object Drawing.Point(15,12)
 $info.Size=New-Object Drawing.Size(505,42)
@@ -2624,6 +2734,30 @@ $startAgent.Add_Click({
     }
     & $refreshHomeStatus
 })
+$switchManaged=New-Object Windows.Forms.Button
+$switchManaged.Location=New-Object Drawing.Point(15,620)
+$switchManaged.Size=New-Object Drawing.Size(203,33)
+$switchManaged.Text='Switch to managed Cafe'
+$form.Controls.Add($switchManaged)
+$managedStatus=New-Object Windows.Forms.Label
+$managedStatus.Location=New-Object Drawing.Point(230,615)
+$managedStatus.Size=New-Object Drawing.Size(294,54)
+$managedStatus.AccessibleName='Managed Cafe setup status'
+$managedStatus.Text='Available when the verified Home installer is installed.'
+$form.Controls.Add($managedStatus)
+$switchManaged.Add_Click({
+    switch -CaseSensitive (Start-HomeManagedSetupFromSettings $LauncherPath) {
+        'InstallerOpened' {$managedStatus.Text='Installer opened. Review the switch in its window.'}
+        'InstallerNotAvailable' {$managedStatus.Text='The verified Home installer is not installed. Your current setup is unchanged.'}
+        'InstallerNotVerified' {$managedStatus.Text='Could not verify the Home installer. Nothing was switched.'}
+        'WaitingForCS2' {$managedStatus.Text='Waiting for CS2 to close. Then click Switch to managed Cafe again.'}
+        'UsePairedLauncher' {$managedStatus.Text='Open Home Remote settings from the Cafe copy paired to this PC.'}
+        'AlreadyManagedOrNeedsReview' {$managedStatus.Text='Managed setup already has a record. It was not changed.'}
+        'NotEligible' {$managedStatus.Text='Unlock Windows and use Cafe in Home PC mode without administrator rights.'}
+        default {$managedStatus.Text='Could not open the Home installer. Nothing was switched.'}
+    }
+})
+
 $homeStatusTimer=[Windows.Forms.Timer]::new()
 $homeStatusTimer.Interval=1000
 $homeStatusTimer.Add_Tick({& $refreshHomeStatus})
