@@ -9,3 +9,13 @@ The experiment prints either HOSTED_BATCH_PROOF or HOSTED_BATCH_LIMIT after the 
 Before native integration, a disposable paired interactive VM still needs to demonstrate a genuine different logon LUID of the same Windows owner and current boot, reliable exact instance/action binding without enabling additional logging or privileges, retained/rejected exact legacy worker under the existing mutex, and fail-closed behavior when proof is missing. Test real sign-out/sign-in (and RDP or lock/unlock as negative cases), interrupted setup on both sides of journal publication, and refusal if the verified task or worker is absent. Nothing in this test authorizes shipping or bypassing those checks.
 
 References: [Scheduler InstanceGuid](https://learn.microsoft.com/en-us/windows/win32/api/taskschd/nf-taskschd-irunningtask-get_instanceguid), [EnginePID semantics](https://learn.microsoft.com/en-us/windows/win32/api/taskschd/nf-taskschd-irunningtask-get_enginepid), [token statistics](https://learn.microsoft.com/en-us/windows/win32/api/winnt/ns-winnt-token_statistics), [LSA session data](https://learn.microsoft.com/en-us/windows/win32/api/ntsecapi/ns-ntsecapi-security_logon_session_data).
+
+## Observed result (Windows Server 2022)
+
+[Hosted run 50525171968](https://github.com/fabjoncela/Cs-script/actions/runs/50525171968) at 6e7ea87 completed successfully and returned **HOSTED_BATCH_LIMIT**, not an ownership proof.
+
+- The same synthetic account owned both independently observed processes, with different AuthenticationId values. The direct alternate-credential process's token desktop session and LSA session number differed; the batch process's matched. Do not conflate the two fields.
+- The running instance's COM path and GUID matched, as did Event 200's task instance and exact image. Event 129 identified the task's real action PID but carried no matching payload GUID, ActivityId or RelatedActivityId. EnginePID happened to equal that action's PID on this image; that observation does not turn the independently documented engine PID into a trustworthy action-owner contract.
+- A previous run correctly found the temporary account did not have batch logon permission (Scheduler Event 101, 0x80070569). The successful isolated run temporarily granted only SeBatchLogonRight to the new fixture SID, then revoked it. This is not a recommendation to change rights or enable Operational history on a gaming PC.
+
+The Scheduler-origin condition remains unproven. Never fall back to same SID, parent PID, matching action name, or observed EnginePID equality in a live migration. Keep the verified old Desktop and Scheduler registration intact before commit if exact independent continuation cannot be proven.
