@@ -112,16 +112,17 @@ function Invoke-CafeManagedHomeDesktopBridge {
         }finally{$identity.Dispose()}
         $local=[Environment]::GetFolderPath([Environment+SpecialFolder]::LocalApplicationData)
         if(-not $local -or $env:LOCALAPPDATA -ine $local){return (New-CafeHomeBridgeResult 'NotEligible' 'None')}
-        $home=Join-Path $local 'CafeLauncher'
-        $root=Join-Path $home 'Managed'
+        # HOME is a protected PowerShell automatic variable, not a profile scratch name.
+        $cafeProfile=Join-Path $local 'CafeLauncher'
+        $root=Join-Path $cafeProfile 'Managed'
         $verify=(Get-Item Function:Test-CafeHomeBridgePath).ScriptBlock
         $eligible={
             param($store)
             if($store -ine $root){return $false}
-            $settings=Join-Path $home 'DeviceSettings.json'
-            $paired=Join-Path $home 'HomeRemote\Device.json'
+            $settings=Join-Path $cafeProfile 'DeviceSettings.json'
+            $paired=Join-Path $cafeProfile 'HomeRemote\Device.json'
             if(-not (& $verify $settings) -or -not (& $verify $paired)){return $false}
-            try{$null=[IO.File]::GetAttributes((Join-Path $home 'HomeRemote\UnpairPending'));return $false}
+            try{$null=[IO.File]::GetAttributes((Join-Path $cafeProfile 'HomeRemote\UnpairPending'));return $false}
             catch [IO.FileNotFoundException]{}
             # Pairing is checked only for existence, never opened or rewritten.
             $file=[IO.FileStream]::new($settings,'Open','Read','Read')
