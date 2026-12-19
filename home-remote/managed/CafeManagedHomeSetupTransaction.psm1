@@ -68,7 +68,7 @@ function Assert-CafeHomeTransactionCandidate($Policy,$Candidate,[switch]$Provisi
 }
 function Invoke-CafeHomeSetupAtRoot($Policy,[hashtable]$Local,[hashtable]$Routes,[scriptblock]$CandidateFactory,[bool]$Consent){
     if(-not $Consent -or $env:CAFE_LAUNCHER_TEST_MODE -ceq '1'){return (New-CafeHomeTransactionResult 'NotApproved' $null)}
-    $state=@{Fence=$null;Snapshot=$null;ParkAttempted=$false;Candidate=$null;Rejected=$false;Committed=$false;Version=$null}
+    $state=@{Fence=$null;Snapshot=$null;ParkAttempted=$false;RouteAttempted=$false;Candidate=$null;Rejected=$false;Committed=$false;Version=$null}
     $legacyFile=$null
     try{
         Assert-CafeHomeTransactionCallbacks $Local @('IsEligible','IsIdle','CaptureLegacy','ParkLegacy','RestoreLegacy')
@@ -134,6 +134,7 @@ function Invoke-CafeHomeSetupAtRoot($Policy,[hashtable]$Local,[hashtable]$Routes
                 if($old -ine $Policy.Legacy){return $false}
                 try{& $module {param($p,$x) Assert-CafeHomeTransactionCandidate $p $x} $Policy $candidate}
                 catch{return $false}
+                $state.RouteAttempted=$true
                 $prepared=& $setup {
                     param($r,$f,$a,$c)
                     Publish-CafeManagedSetupRoutes -Root $r -Candidate $c -Adapter $a -ActivityFence $f -ExplicitConsent
@@ -150,9 +151,12 @@ function Invoke-CafeHomeSetupAtRoot($Policy,[hashtable]$Local,[hashtable]$Routes
                 }
                 # Restore startup even if worker shutdown cannot be confirmed.
                 # Never start a second worker in that case.
-                $repair=& $setup {
-                    param($r,$a,$f) Repair-CafeManagedSetupRoutes -Root $r -Adapter $a -ActivityFence $f
-                } $Policy.Root $Routes $state.Fence
+                $repair='NoJournal'
+                if($state.RouteAttempted){
+                    $repair=& $setup {
+                        param($r,$a,$f) Repair-CafeManagedSetupRoutes -Root $r -Adapter $a -ActivityFence $f
+                    } $Policy.Root $Routes $state.Fence
+                }
                 $agent=$true
                 if($state.ParkAttempted){
                     if(-not $stopped -or $repair -cnotin @('NoJournal','Restored')){$agent=$false}
