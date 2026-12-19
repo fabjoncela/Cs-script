@@ -66,7 +66,7 @@ function Call-Home($Origin,$Token,$Route,$Body) {
     if($Route -ceq '/device/v2/poll'){
         $script:fixtureV2Ready=$Body.ready
         $script:fixtureAllowed=@($Body.allowed)
-        return @{last_wake=$null;job=@{id=('x'*32);action=$script:fixtureJob;profile=$null;revision=$null}}
+        return @{last_wake=$null;timing_v1=$false;job=@{id=('x'*32);action=$script:fixtureJob;profile=$null;revision=$null}}
     }
     if($Route -ceq '/device/v2/result'){
         $script:fixtureState.Quitting=$true
