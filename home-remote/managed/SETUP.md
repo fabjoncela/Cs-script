@@ -24,3 +24,29 @@ The route adapter is instantiated locally, never from a release, remote job, or 
 4. Exercise real paired-PC migrations, without changing the original pairing or opted-in actions. Test every crash window, task/shortcut ownership conflict, Windows sign-in, active jobs and CS2, and old-path recovery on a failed migration before enabling scheduling or publishing a baseline.
 
 Run `powershell.exe -NoProfile -File ./home-remote/managed/Test-CafeManagedSetup.ps1`. Tests simulate fail-before-write, fail-after-write, interrupted setup, preexisting absent startup, drift, success, and review-only validation. Fixture keys are disposable; no owner's key or actual Windows route is used.
+
+## One-time consent for silent Home Agent updates
+
+Only a trusted installed Home controller may call the scheduling adapter in
+CafeManagedTaskApply.psm1. Call Install-CafeManagedHomeUpdateTask with
+RequestConsent from the explicit local Settings/setup action. The older
+HomeUpdateOptIn switch is for controllers that have already captured this
+specific approval in the current interactive Windows session. Do not use
+pairing, an ordinary update approval, or a dashboard action as consent.
+
+The adapter checks the current non-elevated paired user, signed managed
+pair and migrations, exact controller executable digest, and compatible
+agent before prompting. No is the default. A recognized existing enabled
+task returns AlreadyConfigured without asking or rewriting it. A conflicting
+or unreadable task needs review. The controller and enrollment evidence are
+rechecked before the create-only registration; registration is read back.
+There is no password, elevated service or changes to pairing. The task
+triggers at Windows sign-in in the paired account and checks periodically.
+The verified update host applies its own cadence, idle/CS2/claim fences,
+health checks, and rollback without a per-update prompt.
+
+Test with home-remote/managed/Test-CafeManagedTaskApply.ps1 and the offline
+task plan fixture. They do not register a real task. The trusted Windows
+controller, its certified first install and paired migration must still be
+released and tested together before this can be enabled. This consent is
+for the Home Agent only, not the Web Runner or Internet Cafe launcher.
