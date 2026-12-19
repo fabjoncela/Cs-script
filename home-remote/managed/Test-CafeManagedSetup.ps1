@@ -148,6 +148,49 @@ try{
             }
         }finally{$lease.Dispose()}
     }
+
+    # Exercise the transitional decision after the transaction has prepared
+    # real journal bytes. Retain the old file and activity lease, never launch it.
+    $root=Join-Path $fixture 'transition'
+    $pending=Initialize-PendingFixture $root
+    $values.Desktop=$desktop;$values.SignIn=$signIn
+    $control.FailSignIn=$false;$control.CommitThenThrow=$false;$control.Drift=$false
+    $routeParams=@{Root=$root;LegacyLauncherPath=$legacy;LegacyLauncherSha256=(Get-FileHash -LiteralPath $legacy).Hash.ToLowerInvariant();
+        PublisherKeySha256=$pin;IsEligible={param($store) $true}}
+    Assert-True ((Get-CafeManagedHomeDesktopTransition @routeParams).Status -ceq 'RecoveryRequired') 'Without a valid journal, no legacy fallback.'
+    $lease=Enter-CafeManagedActivityFence -Root $root
+    try{
+        Assert-True ((Publish-CafeManagedSetupRoutes -Root $root -Candidate $pending -Adapter $adapter -ActivityFence $lease -ExplicitConsent) -ceq 'Prepared') 'Transition journal not prepared.'
+        Assert-True ((Get-CafeManagedHomeDesktopTransition @routeParams).Status -ceq 'Busy') 'Transition can race the migration fence.'
+    }finally{$lease.Dispose()}
+    $route=Get-CafeManagedHomeDesktopTransition @routeParams
+    Assert-True ($route.Status -ceq 'LegacyReady') ('Prepared transition denied the old launcher: '+$route.Status)
+    try{
+        Assert-True ($route.LauncherPath -ieq $legacy -and $route.LauncherHandle.CanRead) 'Wrong legacy route.'
+        Assert-True ($null -eq (Enter-CafeManagedActivityFence -Root $root)) 'A verified legacy launch lost the activity fence.'
+        $writeDenied=$false
+        try{$write=[IO.FileStream]::new($legacy,'Open','Write','None');$write.Dispose()}
+        catch [IO.IOException]{$writeDenied=$true}
+        Assert-True $writeDenied 'Legacy bytes were writable after verification.'
+    }finally{$route.LauncherHandle.Dispose();$route.ActivityFence.Dispose()}
+    $oldDigest=$routeParams.LegacyLauncherSha256
+    $routeParams.LegacyLauncherSha256='0'*64
+    Assert-True ((Get-CafeManagedHomeDesktopTransition @routeParams).Status -ceq 'RecoveryRequired') 'Unapproved legacy bytes were selected.'
+    $routeParams.LegacyLauncherSha256=$oldDigest
+    $marker=Join-Path $root 'migration.json'
+    [IO.File]::WriteAllText($marker,'{"invalid":true}',$utf8)
+    Assert-True ((Get-CafeManagedHomeDesktopTransition @routeParams).Status -ceq 'RecoveryRequired') 'Corrupt commit marker fell back to legacy.'
+    [IO.File]::Delete($marker)
+    $null=Confirm-CafeManagedRelease -Root $root -Version $pending.Version
+    Assert-True ((Get-CafeManagedHomeDesktopTransition @routeParams).Status -ceq 'RecoveryRequired') 'Confirmed candidate without commit marker fell back to legacy.'
+    [IO.File]::WriteAllText($marker,('{"schema":1,"publisherKeySha256":"'+$pin+'"}'),$utf8)
+    Assert-True ((Get-CafeManagedHomeDesktopTransition @routeParams).Status -ceq 'ManagedReady') 'Committed route did not choose the managed shim.'
+    $lease=Enter-CafeManagedActivityFence -Root $root
+    try{
+        Assert-True ((Repair-CafeManagedSetupRoutes -Root $root -Adapter $adapter -ActivityFence $lease) -ceq 'Committed') 'Committed transition did not retire the journal.'
+    }finally{$lease.Dispose()}
+    [IO.File]::Delete($marker)
+    Assert-True ((Get-CafeManagedHomeDesktopTransition @routeParams).Status -ceq 'RecoveryRequired') 'Marker deletion after commit reopened the legacy BAT.'
     Assert-True ((Get-FileHash -LiteralPath $config).Hash -ceq $configHash) 'Pairing and action permissions fixture untouched.'
     Write-Output 'Managed Settings preflight and route recovery fixtures passed; no Windows task or shortcut changed.'
 }finally{

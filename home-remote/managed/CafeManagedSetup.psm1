@@ -283,4 +283,70 @@ function Repair-CafeManagedSetupRoutes {
     finally{if($null -ne $lock){$lock.Dispose()}}
 }
 
-Export-ModuleMember -Function Test-CafeManagedSetupReadiness,Publish-CafeManagedSetupRoutes,Repair-CafeManagedSetupRoutes
+
+# Resolve a prepared Desktop route without invoking CMD, COM, a task, or a
+# worker. The authenticated controller owns the passed local trust values.
+function Get-CafeManagedHomeDesktopTransition {
+    [CmdletBinding()]
+    param([Parameter(Mandatory)][string]$Root,
+          [Parameter(Mandatory)][string]$LegacyLauncherPath,
+          [Parameter(Mandatory)][ValidatePattern('\A[a-f0-9]{64}\z')][string]$LegacyLauncherSha256,
+          [Parameter(Mandatory)][ValidatePattern('\A[a-f0-9]{64}\z')][string]$PublisherKeySha256,
+          [Parameter(Mandatory)][scriptblock]$IsEligible)
+    $lease=$null
+    $legacy=$null
+    try{
+        if($env:CAFE_LAUNCHER_TEST_MODE -ceq '1'){return [pscustomobject]@{Status='NotEligible'}}
+        $Root=Assert-SetupPath $Root $true
+        $lease=Enter-CafeManagedActivityFence -Root $Root
+        if(-not $lease){return [pscustomobject]@{Status='Busy'}}
+        $authorized=& $IsEligible $Root
+        if($authorized -isnot [bool] -or -not $authorized){return [pscustomobject]@{Status='NotEligible'}}
+        $keyFile=Assert-SetupPath (Join-Path $Root 'publisher-key.xml') $false
+        if((Get-FileHash -LiteralPath $keyFile -Algorithm SHA256).Hash.ToLowerInvariant() -cne $PublisherKeySha256){
+            return [pscustomobject]@{Status='RecoveryRequired'}
+        }
+
+        $marker=Join-Path $Root 'migration.json'
+        if(Test-SetupItemPresent $marker){
+            if(-not (Test-CafeManagedMigrationEnabled -Root $Root)){return [pscustomobject]@{Status='RecoveryRequired'}}
+            $pick=Get-CafeManagedLaunchSelection -Root $Root -RequireManaged
+            if($pick.Status -cne 'Managed'){return [pscustomobject]@{Status='RecoveryRequired'}}
+            # Caller must run the already verified native shortcut shim next.
+            # It obtains the leases and rechecks exact signed current state.
+            # Calling it here would recurse into activity.lock.
+            return [pscustomobject]@{Status='ManagedReady';Version=$pick.Version}
+        }
+
+        $journalPath=Join-Path $Root 'setup-routes.json'
+        if(-not (Test-SetupItemPresent $journalPath)){return [pscustomobject]@{Status='RecoveryRequired'}}
+        $journal=Read-SetupJournal $journalPath
+        $staged=Get-CafeManagedCurrent -Root $Root
+        if($staged.Status -cne 'Active' -or $staged.Confirmed -or $staged.Version -cne $journal.version -or
+           (Test-SetupItemPresent (Join-Path $Root 'shared-launch.json'))){
+            return [pscustomobject]@{Status='RecoveryRequired'}
+        }
+        # Precommit only. A fallback to an arbitrary .bat after marker loss
+        # would undermine the managed route after it has been selected.
+        $path=Assert-SetupPath $LegacyLauncherPath $false
+        if($path -cnotmatch '\A[A-Za-z]:\\[^:\r\n<>"|%!?*^&]+\\[cC][aA][fF][eE][A-Za-z0-9 ._()-]*\.[bB][aA][tT]\z'){
+            return [pscustomobject]@{Status='RecoveryRequired'}
+        }
+        $legacy=[IO.FileStream]::new($path,'Open','Read','Read')
+        if($legacy.Length -lt 1 -or $legacy.Length -gt 4MB){return [pscustomobject]@{Status='RecoveryRequired'}}
+        $sha=[Security.Cryptography.SHA256]::Create()
+        try{$digest=[BitConverter]::ToString($sha.ComputeHash($legacy)).Replace('-','').ToLowerInvariant()}
+        finally{$sha.Dispose()}
+        if($digest -cne $LegacyLauncherSha256){return [pscustomobject]@{Status='RecoveryRequired'}}
+        $legacy.Position=0
+        # Transfer both handles; the trusted host must retain them for the
+        # synchronous legacy launch lifetime and dispose them on every outcome.
+        $result=[pscustomobject]@{Status='LegacyReady';LauncherPath=$path;ActivityFence=$lease;LauncherHandle=$legacy}
+        $lease=$null
+        $legacy=$null
+        return $result
+    }catch{return [pscustomobject]@{Status='RecoveryRequired'}}
+    finally{if($legacy){$legacy.Dispose()};if($lease){$lease.Dispose()}}
+}
+
+Export-ModuleMember -Function Test-CafeManagedSetupReadiness,Publish-CafeManagedSetupRoutes,Repair-CafeManagedSetupRoutes,Get-CafeManagedHomeDesktopTransition
