@@ -99,15 +99,18 @@ try{
         $factory={
             param($p,$f,$check)
             if(-not $f.CanWrite -or $f.Name -ine (Join-Path $p.Root 'activity.lock')){throw 'No held real lock.'}
+            # Rebind outer fixture values before creating the inner closures.
+            $stubState=$context
+            $stubCase=$case
             return @{
-                StartCandidate={param($x) $context.Events.Add('start');'fixture-candidate'}.GetNewClosure()
+                StartCandidate={param($x) $stubState.Events.Add('start');'fixture-candidate'}.GetNewClosure()
                 ReadCandidateHealth={
                     param($x,$i)
-                    $context.Events.Add('health')
+                    $stubState.Events.Add('health')
                     return @{ProcessIdentity=$i;Version=$x.Version;AgentSha256=$x.AgentSha256;Nonce=$x.Nonce;
-                        CheckedIn=$case -cnotin @('HealthFault','UnknownStop')}
+                        CheckedIn=$stubCase -cnotin @('HealthFault','UnknownStop')}
                 }.GetNewClosure()
-                StopCandidate={ $context.Events.Add('stop');return ($case -cne 'UnknownStop') }.GetNewClosure()
+                StopCandidate={ $stubState.Events.Add('stop');return ($stubCase -cne 'UnknownStop') }.GetNewClosure()
             }
         }.GetNewClosure()
         $r=& $mod {
