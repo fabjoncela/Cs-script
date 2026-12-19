@@ -194,6 +194,9 @@ function Test-CafeStarterLocalSwitch($Policy){
             param($p,$utf8)
             if(Test-ArtifactExists (Join-Path $p.Root 'StarterOff')){return $false}
             if(Test-ArtifactExists (Join-Path $p.Home 'UnpairPending')){return $false}
+            # This review supports only the legacy staged Home agent. A
+            # separate managed migration must never leave legacy Start armed.
+            if(Test-ArtifactExists (Join-Path (Split-Path -Parent $p.Home) 'Managed\migration.json')){return $false}
             $settings=$utf8.GetString((Read-Artifact (Join-Path (Split-Path -Parent $p.Home) 'DeviceSettings.json') 1MB))|ConvertFrom-Json
             return ($settings.Environment -ceq 'HomePC')
         } $Policy $script:Utf8)

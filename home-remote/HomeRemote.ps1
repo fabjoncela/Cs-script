@@ -1707,6 +1707,7 @@ function Set-CafeHomeAgentError($State,[string]$Action,[string]$Step,[string]$Re
 
 
 function Invoke-HomeAgentWork($State,$Wake,$Managed) {
+    $starterGuard=-not $Managed -and $State.ContainsKey('StarterLifecycleActive') -and $State.StarterLifecycleActive -eq $true
     $retryV2After=[long]0
     $sessionNegotiated=$false
     $sessionOrigin=$null
@@ -1752,8 +1753,24 @@ function Invoke-HomeAgentWork($State,$Wake,$Managed) {
             }
             $diagnosticStep='poll'
             $diagnosticClock.Restart()
+            if($starterGuard){
+                [Threading.Monitor]::Enter($State.SyncRoot)
+                try{
+                    # A local Quit and network admission share the guard.
+                    if($State.Quitting){$isReady=$false}
+                    $State.StarterPollInFlight=$true
+                }finally{[Threading.Monitor]::Exit($State.SyncRoot)}
+            }
             $poll=Invoke-HomeAgentPoll $cfg $isReady ([ref]$retryV2After) ($State.Paused -and -not $State.Quitting) $launcherMissing ([ref]$sessionNegotiated)
             $answer=$poll.Answer
+            if($starterGuard){
+                [Threading.Monitor]::Enter($State.SyncRoot)
+                try{
+                    if(-not $answer -or -not $answer.PSObject.Properties['job']){$State.StarterUncertain=$true}
+                    $State.StarterPollInFlight=$false
+                    $State.StarterJobInFlight=$null -ne $answer.job
+                }finally{[Threading.Monitor]::Exit($State.SyncRoot)}
+            }
             $State.LastWake=ConvertTo-HomeWakeSummary $answer.last_wake ([DateTimeOffset]::UtcNow.ToUnixTimeSeconds())
             $State.LastPoll=[DateTime]::UtcNow.Ticks
             $State.Connection='online'
@@ -1827,9 +1844,23 @@ function Invoke-HomeAgentWork($State,$Wake,$Managed) {
                     if($timing){$body.timing=$timing}
                     Send-HomeAgentReceipt $cfg 2 $body
                 }else{Send-HomeAgentResult $cfg $id $result}
+                if($starterGuard){
+                    [Threading.Monitor]::Enter($State.SyncRoot)
+                    try{$State.StarterJobInFlight=$false}finally{[Threading.Monitor]::Exit($State.SyncRoot)}
+                }
                 $waitMs=0
             }elseif($State.ReportableError -and $State.ReportableError.Step -cin @('configuration','poll')){$State.ErrorDedupKey=$null}
         }catch{
+            if($starterGuard){
+                [Threading.Monitor]::Enter($State.SyncRoot)
+                try{
+                    # A lost poll/receipt may leave a server claim. A later
+                    # empty heartbeat does not establish that it was cleared.
+                    if($State.StarterPollInFlight -or $State.StarterJobInFlight){$State.StarterUncertain=$true}
+                    $State.StarterPollInFlight=$false
+                    $State.StarterJobInFlight=$false
+                }finally{[Threading.Monitor]::Exit($State.SyncRoot)}
+            }
             $State.Ready=$false
             $responseProp=$_.Exception.PSObject.Properties['Response']
             $status=0
@@ -1856,7 +1887,11 @@ function Invoke-HomeAgentWork($State,$Wake,$Managed) {
     if(-not $Managed -and $State.Quitting -and (Test-HomeMode) -and (Test-Path -LiteralPath $configPath -PathType Leaf)){
         try{
             $cfg=Read-HomeConfig
-            $null=Invoke-HomeAgentPoll $cfg $false ([ref]$retryV2After)
+            $finalPoll=Invoke-HomeAgentPoll $cfg $false ([ref]$retryV2After)
+            if($starterGuard -and $State.StarterArmRequested -and $finalPoll.Answer -and
+               $finalPoll.Answer.PSObject.Properties['job'] -and $null -eq $finalPoll.Answer.job){
+                $State.StarterShutdownAck=$true
+            }
         }catch{}
     }
 }
@@ -2112,6 +2147,104 @@ rkJggg==
     }finally{$stream.Dispose()}
 }
 
+function Get-HomeStarterPinnedModuleSet {
+    # Installer/packaging review must publish these exact module bytes.
+    # Hashes are produced from UTF-8 LF-normalized source, not from the server.
+    return @(
+        @{Name='Approval';Path='broker\CafeHomeStartBrokerApproval.psm1';Sha256='6c89270aa88412d46c0e3173fb242ca84e2c04e65b662d03d0a35bb908346381'}
+        @{Name='Lifecycle';Path='broker\CafeHomeStarterLifecycle.psm1';Sha256='9f5904edead6b70c2b456473426a05df3dfd82a76ac17cd32a3f391f89b8ce17'}
+        @{Name='Native';Path='broker\CafeHomeStarterNative.psm1';Sha256='af61ded5abb7996b0288a07b1fb1980f77ad538c484b1002a5729bf0d2b1cced'}
+        @{Name='Core';Path='managed\CafeManagedCore.psm1';Sha256='1b352d39ce899cd57285f90b6b9e5846a2aba78ab6ef17e81a8d5ab58c8e3b7d'}
+        @{Name='Bootstrap';Path='managed\CafeManagedBootstrapProvision.psm1';Sha256='2a4f42fb683821657a4dbe30104290eefbb3ceaae5b36d416b1ce16671c05a47'}
+    )
+}
+
+function Open-HomeStarterLifecycleBinding {
+    $homeStarter=Join-Path $root 'StartBroker'
+    $receiptPath=Join-Path $homeStarter 'starter-lifecycle.bin'
+    $off=Join-Path $homeStarter 'StarterOff'
+    try{if([IO.File]::GetAttributes($off)){return @{Status='Absent'}}}catch [IO.FileNotFoundException]{}catch [IO.DirectoryNotFoundException]{}catch{return @{Status='Blocked'}}
+    $hadReceipt=$false
+    try{$hadReceipt=$null -ne [IO.File]::GetAttributes($receiptPath)}catch [IO.FileNotFoundException]{}catch [IO.DirectoryNotFoundException]{}catch{return @{Status='Blocked'}}
+    $leases=[Collections.Generic.List[IO.FileStream]]::new()
+    $approval=$null
+    $retained=$false
+    try{
+        $bundle=Join-Path $homeStarter 'AgentLifecycle'
+        $opened=@{}
+        $limits=Get-HomeStarterPinnedModuleSet
+        foreach($spec in $limits){
+            $path=Join-Path $bundle $spec.Path
+            if(-not (Test-HomeManagedSafeItem $path)){throw 'Verified Home Starter lifecycle module unavailable.'}
+            $pinLease=[IO.FileStream]::new($path,'Open','Read','Read')
+            $leases.Add($pinLease)
+            if($pinLease.Length -lt 1 -or $pinLease.Length -gt 2MB -or
+               (Get-HomeManagedFileDigest $path -CanonicalBootstrap) -cne $spec.Sha256){throw 'Home Starter lifecycle module did not match approved bytes.'}
+            $opened[$spec.Name]=$path
+        }
+        $manifest=Read-HomeManagedRecord (Join-Path $homeStarter 'starter-capability.json')
+        if(-not $manifest -or $manifest.version -isnot [string] -or $manifest.version -cnotmatch '\A[0-9]{4}\.[0-9]{2}\.[0-9]{2}\.[1-9][0-9]{0,8}\z'){throw 'Home Starter release is unavailable.'}
+        $actor=[Security.Principal.WindowsIdentity]::GetCurrent()
+        try{$ownerSid=$actor.User.Value}finally{$actor.Dispose()}
+        $approvalModule=Import-Module $opened.Approval -DisableNameChecking -PassThru -Force -ErrorAction Stop
+        $approval=& $approvalModule {
+            param($owner,$pin,$version)
+            Open-CafeHomeStartBroker -AuthorizedWindowsOwnerSid $owner -IndependentPublisherPin $pin -ExpectedInstalledVersion $version -ExplicitLocalOptIn
+        } $ownerSid (Get-HomeManagedSetupPublisherPin) $manifest.version
+        if($approval.Scope -cne 'CafeHomeStartBroker' -or $approval.Action -cne 'start-home-agent'){throw 'Unexpected Home Starter approval.'}
+        $lifecycle=Import-Module $opened.Lifecycle -DisableNameChecking -PassThru -Force -ErrorAction Stop
+        $ticket=& $lifecycle {
+            param($version,$pin)
+            Start-CafeHomeStarterLifecycle -StarterVersion $version -VerifiedAgentDigest $pin
+        } $approval.Version $PackageHash
+        if(-not $ticket){throw 'Home Starter could not invalidate the previous Quit state.'}
+        $retained=$true
+        return @{Status='Running';Module=$lifecycle;Version=$approval.Version;Ticket=$ticket;Approval=$approval;Leases=$leases}
+    }catch{
+        # No prior witness means the established local agent remains usable.
+        # An unresolved existing witness must not survive into another active
+        # run: either the trusted writer invalidates it or the user disables
+        # Home Starter locally before retrying.
+        if($hadReceipt){return @{Status='Blocked'}}
+        return @{Status='Absent'}
+    }finally{
+        if(-not $retained){
+            if($approval){$approval.Lease.Dispose()}
+            foreach($lease in $leases){$lease.Dispose()}
+        }
+    }
+}
+
+function Request-HomeStarterArmedQuit($State) {
+    [Threading.Monitor]::Enter($State.SyncRoot)
+    try{
+        if(-not $State.StarterLifecycleActive -or $State.Quitting -or $State.StarterPollInFlight -or $State.StarterJobInFlight -or
+           $State.StarterUncertain -or $State.AdvancedBusy -or $State.ManagedInFlight){return $false}
+        $State.StarterArmRequested=$true
+        $State.Quitting=$true
+        $State.Ready=$false
+        return $true
+    }finally{[Threading.Monitor]::Exit($State.SyncRoot)}
+}
+
+function Publish-HomeStarterAfterDrain($State,$Binding,[bool]$WorkerCompleted,[bool]$MutexHeld,[scriptblock]$Publish) {
+    if(-not $Binding -or $Binding.Status -cne 'Running' -or -not $WorkerCompleted -or -not $MutexHeld -or
+       -not $State.StarterArmRequested -or -not $State.Quitting -or -not $State.StarterShutdownAck -or
+       $State.StarterPollInFlight -or $State.StarterJobInFlight -or $State.StarterUncertain -or
+       $State.AdvancedBusy -or $State.ManagedInFlight -or (Test-HomeAgentCS2Session)){return 'NotArmed'}
+    $ticket=$Binding.Ticket
+    $evidence={
+        [pscustomobject]@{ownerSid=$ticket.Owner;logonSid=$ticket.Logon;sessionId=$ticket.Session;processId=$ticket.ProcessId
+            processStartUtcTicks=$ticket.ProcessStartUtcTicks;epoch=$ticket.Epoch;normalQuit=$State.StarterArmRequested
+            workerDrained=($WorkerCompleted -and $State.StarterShutdownAck)
+            noActiveJob=(-not $State.StarterJobInFlight -and -not $State.StarterUncertain -and -not $State.ManagedInFlight -and
+                -not $State.AdvancedBusy -and -not (Test-HomeAgentCS2Session))
+            sessionGateHeld=$MutexHeld;currentPairing=((-not (Test-Path -LiteralPath $revokePending)) -and (Test-HomeMode))}
+    }.GetNewClosure()
+    try{return (& $Publish $Binding $evidence)}
+    catch{return 'NotArmed'}
+}
+
 function Show-HomeAgentTray($Managed) {
     if(-not [Environment]::UserInteractive -or [Diagnostics.Process]::GetCurrentProcess().SessionId -eq 0){return}
     if(-not (Test-HomeMode) -or -not (Test-Path -LiteralPath $configPath -PathType Leaf)){return}
@@ -2127,12 +2260,25 @@ function Show-HomeAgentTray($Managed) {
     $menu=$null
     $timer=$null
     $context=$null
-    $state=[hashtable]::Synchronized(@{Paused=$false;Quitting=$false;Ready=$false;LastPoll=[long]0;Connection='starting';LastWake=$null;AdvancedBusy=$false;ManagedInFlight=$false;ReportableError=$null;ErrorDedupKey=$null})
+    $starterBinding=$null
+    $starterQuit=$null
+    $workerCompletedNormally=$false
+    $state=[hashtable]::Synchronized(@{Paused=$false;Quitting=$false;Ready=$false;LastPoll=[long]0;Connection='starting';LastWake=$null;AdvancedBusy=$false;ManagedInFlight=$false;ReportableError=$null;ErrorDedupKey=$null
+        StarterLifecycleActive=$false;StarterPollInFlight=$false;StarterJobInFlight=$false;StarterUncertain=$false
+        StarterArmRequested=$false;StarterShutdownAck=$false})
     try{
         try{$held=$mutex.WaitOne(0)}catch [Threading.AbandonedMutexException]{$held=$true}
         if(-not $held){return}
         Add-Type -AssemblyName System.Windows.Forms
         Add-Type -AssemblyName System.Drawing
+        if(-not $Managed){
+            $starterBinding=Open-HomeStarterLifecycleBinding
+            if($starterBinding.Status -ceq 'Blocked'){
+                [void][Windows.Forms.MessageBox]::Show('The previous remote-start permission could not be cleared safely. Disable remote Start Agent locally or repair the Starter before opening the agent. Your pairing was not changed.','Cafe Home Agent')
+                return
+            }
+            $state.StarterLifecycleActive=$starterBinding.Status -ceq 'Running'
+        }
         $candidate=''
         $launcherSha=''
         if($Managed){
@@ -2220,6 +2366,7 @@ Invoke-HomeAgentWork $shared $signal $managedWorker
             finally{$sendErrorReport.Enabled=$true}
         })
         $quit=$menu.Items.Add('Quit until sign-in or Start agent')
+        if($state.StarterLifecycleActive){$starterQuit=$menu.Items.Add('Quit and allow remote start')}
         $proc=[Diagnostics.Process]::GetCurrentProcess()
         try{$started=$proc.StartTime.ToUniversalTime().Ticks}finally{$proc.Dispose()}
         $tick=@{
@@ -2240,6 +2387,7 @@ Invoke-HomeAgentWork $shared $signal $managedWorker
         $settingsItem.Add_Click({
             $settingsItem.Enabled=$false
             $quit.Enabled=$false
+            if($starterQuit){$starterQuit.Enabled=$false}
             try{
                 $launcher=Get-HomeRemoteConfiguredLauncher
                 if(-not $launcher){throw 'Open CafeLauncher to restore the local launcher path.'}
@@ -2249,6 +2397,7 @@ Invoke-HomeAgentWork $shared $signal $managedWorker
             }finally{
                 $settingsItem.Enabled=$true
                 $quit.Enabled=$true
+                if($starterQuit){$starterQuit.Enabled=$true}
             }
         })
         $openDashboard.Add_Click({
@@ -2277,6 +2426,17 @@ Invoke-HomeAgentWork $shared $signal $managedWorker
             $tray.Visible=$false
             $context.ExitThread()
         })
+        if($starterQuit){
+            $starterQuit.Add_Click({
+                if((Test-HomeAgentCS2Session) -or -not (Request-HomeStarterArmedQuit $state)){
+                    [void][Windows.Forms.MessageBox]::Show('Wait until the current dashboard request finishes and CS2 is closed. If the last request could not be confirmed, use normal Quit.','Cafe Home Agent')
+                    return
+                }
+                [void]$wake.Set()
+                $tray.Visible=$false
+                $context.ExitThread()
+            })
+        }
         $timer=[Windows.Forms.Timer]::new()
         $timer.Interval=1000
         $timer.Add_Tick({
@@ -2307,13 +2467,31 @@ Invoke-HomeAgentWork $shared $signal $managedWorker
                 # Let in-flight work report its result. Quit does not interrupt an app already launched.
                 try{
                     $finishLimit=if($Managed){343000}else{194000}
-                    if(-not $pending.AsyncWaitHandle.WaitOne($finishLimit)){$worker.Stop()}
+                    $natural=$pending.AsyncWaitHandle.WaitOne($finishLimit)
+                    if(-not $natural){$worker.Stop()}
                     [void]$worker.EndInvoke($pending)
-                }catch{}
+                    $workerCompletedNormally=$natural -and -not $worker.HadErrors -and $worker.InvocationStateInfo.State -eq 'Completed'
+                }catch{$workerCompletedNormally=$false}
+            }
+            if($state.StarterArmRequested){
+                $armed=Publish-HomeStarterAfterDrain $state $starterBinding $workerCompletedNormally $held {
+                    param($binding,$evidence)
+                    return (& $binding.Module {
+                        param($version,$digest,$ticket,$evidence)
+                        Complete-CafeHomeStarterQuit -StarterVersion $version -VerifiedAgentDigest $digest -StartupTicket $ticket -ReadTrustedDrainage $evidence -ExplicitKeepRemoteStartArmed
+                    } $binding.Version $PackageHash $binding.Ticket $evidence)
+                }
+                if($armed -cne 'QuitArmed'){
+                    [void][Windows.Forms.MessageBox]::Show('The agent stopped, but a remote restart was not armed. Use Start agent on the PC to reconnect.','Cafe Home Agent')
+                }
             }
             if($worker){$worker.Dispose()}
             if($runspace){$runspace.Dispose()}
             if($wake){$wake.Dispose()}
+            if($starterBinding -and $starterBinding.Status -ceq 'Running'){
+                $starterBinding.Approval.Lease.Dispose()
+                foreach($lease in $starterBinding.Leases){$lease.Dispose()}
+            }
             $mutex.ReleaseMutex()
         }
         $mutex.Dispose()
