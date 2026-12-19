@@ -340,4 +340,80 @@ function Install-CafeSharedEntryGeneration {
         Install-CafeSharedEntryAtRoot $root $BundleDirectory $PublisherKeySha256
     }
 }
-Export-ModuleMember -Function New-CafeManagedBootstrapBundle,Test-CafeManagedBootstrapBundle,Install-CafeManagedBootstrap,Install-CafeSharedEntryGeneration
+
+# Review-only host entry. The caller is the independently trusted local bootstrap;
+# the ordinary tray and pairing flows do not import or invoke this entry.
+function Invoke-CafeManagedUpdateHostAtRoot([string]$Root,[string]$PublisherKeySha256,[string]$RunTrigger,
+        [scriptblock]$LocalRouteIdleCheck,[scriptblock]$Dispatch) {
+    $handles=[Collections.Generic.List[IO.FileStream]]::new()
+    try {
+        $Root=Resolve-Artifact $Root $true
+        $keyPath=Resolve-Artifact (Join-Path $Root 'publisher-key.xml') $false
+        $bootstrap=Resolve-Artifact (Join-Path $Root 'bootstrap') $true
+        $handles.Add([IO.FileStream]::new($keyPath,'Open','Read','Read'))
+        $public=Read-Artifact $keyPath 8192
+        $bundle=Read-BootstrapBundle $bootstrap $public $PublisherKeySha256
+        if($bundle.Metadata.profile -cnotin @('base','open-cafe')){throw 'This entry requires the signed Home bootstrap.'}
+        foreach($name in @($bundle.Payload.Keys)+@($script:Meta,$script:Sig)){
+            $path=Resolve-Artifact (Join-Path $bootstrap $name) $false
+            $handles.Add([IO.FileStream]::new($path,'Open','Read','Read'))
+        }
+        # Keep exact verified file contents unreplaceable until module imports and
+        # the bounded supervisor transaction return. Revalidate after acquiring handles.
+        $locked=Read-BootstrapBundle $bootstrap $public $PublisherKeySha256
+        if($locked.Digest -cne $bundle.Digest){throw 'Home bootstrap changed during verification.'}
+        return (& $Dispatch $Root $bootstrap $RunTrigger $LocalRouteIdleCheck)
+    } finally {
+        foreach($handle in $handles){$handle.Dispose()}
+    }
+}
+
+function Invoke-CafeManagedHomeUpdateHost {
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)][ValidatePattern('\A[a-f0-9]{64}\z')][string]$PublisherKeySha256,
+        [Parameter(Mandatory)][ValidateSet('Startup','Scheduled')][string]$RunTrigger,
+        [Parameter(Mandatory)][scriptblock]$LocalRouteIdleCheck
+    )
+    # Publisher pin and local eligibility callback come only from the trusted
+    # installed controller. Never load this module via the portable BAT or a timer
+    # in the ordinary tray. A controller must have established ownership first.
+    if($env:CAFE_LAUNCHER_TEST_MODE -ceq '1' -or -not [Environment]::UserInteractive){
+        return [pscustomobject]@{Status='Disabled'}
+    }
+    $session=[Diagnostics.Process]::GetCurrentProcess()
+    try {if($session.SessionId -eq 0){return [pscustomobject]@{Status='Disabled'}}}
+    finally {$session.Dispose()}
+    $local=[Environment]::GetFolderPath([Environment+SpecialFolder]::LocalApplicationData)
+    if(-not $local){return [pscustomobject]@{Status='Disabled'}}
+    $root=Join-Path $local 'CafeLauncher\Managed'
+    try {
+        Invoke-CafeManagedUpdateHostAtRoot $root $PublisherKeySha256 $RunTrigger $LocalRouteIdleCheck {
+            param($VerifiedRoot,$VerifiedBootstrap,$Trigger,$TrustedLocalIdle)
+            $desktop=Import-Module (Join-Path $VerifiedBootstrap 'CafeManagedDesktop.psm1') -PassThru -DisableNameChecking -ErrorAction Stop
+            $native=Import-Module (Join-Path $VerifiedBootstrap 'CafeManagedWindowsLifecycle.psm1') -PassThru -DisableNameChecking -ErrorAction Stop
+            $supervisor=Import-Module (Join-Path $VerifiedBootstrap 'CafeManagedSupervisor.psm1') -PassThru -DisableNameChecking -ErrorAction Stop
+            $composedIdle={
+                param($store)
+                # External policy accounts for legacy handoff and Windows desktop
+                # availability. Require a real boolean and fail closed on uncertainty.
+                $clear=& $TrustedLocalIdle $store
+                if($clear -isnot [bool] -or -not $clear){return $false}
+                $pendingUnpair=Join-Path ([IO.Path]::GetDirectoryName($store)) 'HomeRemote\UnpairPending'
+                try {$null=[IO.File]::GetAttributes($pendingUnpair);return $false}
+                catch [IO.FileNotFoundException] {}
+                return (& $desktop {param($p) Test-CafeManagedDesktopSessionIdle -Root $p} $store)
+            }.GetNewClosure()
+            $adapter=& $native {param($p,$idle) New-CafeManagedWindowsLifecycle -Root $p -InteractiveIdleCheck $idle} $VerifiedRoot $composedIdle
+            # No AllowColdStart, ad hoc restart, or custom stage/URL in the
+            # trusted host entry. The supervisor governs cadence, authenticated
+            # post-update health and rollback; it never runs a remote job itself.
+            & $supervisor {param($p,$l,$t) Invoke-CafeManagedSupervisor -Root $p -Lifecycle $l -RunTrigger $t} $VerifiedRoot $adapter $Trigger
+        }
+    }catch {
+        # Do not include paths/exception text in a future app-facing result.
+        return [pscustomobject]@{Status='ManagedHostUnavailable'}
+    }
+}
+
+Export-ModuleMember -Function New-CafeManagedBootstrapBundle,Test-CafeManagedBootstrapBundle,Install-CafeManagedBootstrap,Install-CafeSharedEntryGeneration,Invoke-CafeManagedHomeUpdateHost

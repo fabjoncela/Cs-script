@@ -52,6 +52,41 @@ try{
     Assert-Failure {Test-CafeManagedBootstrapBundle -BundleDirectory $bundle -PublicKeyPath $private -PublisherKeySha256 ((Get-FileHash $private).Hash.ToLowerInvariant())} 'Invalid publisher key type'
     Assert-True ((Install-Fixture $bundle $pin).Status -ceq 'Provisioned') 'Validated data atomically published only in disposable bootstrap root.'
     Assert-True ((Install-Fixture $bundle $pin).Status -ceq 'AlreadyProvisioned') 'Identical bootstrap checks idempotently without replacement.'
+
+    # Exercise the actual trusted host verifier and both trigger routes with a
+    # mocked dispatch. No native scheduler, process adapter, or feed can run.
+    $hostCalls=[Collections.Generic.List[string]]::new()
+    $localIdle={param($p) return ($p.EndsWith('\Managed'))}
+    $stub={
+        param($p,$boot,$trigger,$check)
+        $hostCalls.Add($trigger)
+        $writeDenied=$false
+        try {
+            $writer=[IO.FileStream]::new((Join-Path $boot 'CafeManagedCore.psm1'),'Open','Write','None')
+            $writer.Dispose()
+        } catch [IO.IOException] {$writeDenied=$true}
+        if(-not $writeDenied -or -not (& $check $p)){throw 'Trusted dispatch or input closure was not protected.'}
+        return [pscustomobject]@{Status='FixtureDispatch'}
+    }.GetNewClosure()
+    foreach($trigger in @('Startup','Scheduled')){
+        $out=& $module {param($p,$finger,$t,$i,$d) Invoke-CafeManagedUpdateHostAtRoot $p $finger $t $i $d} $root $pin $trigger $localIdle $stub
+        Assert-True ($out.Status -ceq 'FixtureDispatch') 'Verified host failed to reach its bounded dispatch.'
+    }
+    Assert-True (($hostCalls -join ',') -ceq 'Startup,Scheduled') 'Each eligible trigger dispatched once.'
+    Assert-Failure {& $module {param($p,$i,$d) Invoke-CafeManagedUpdateHostAtRoot $p ('0'*64) 'Startup' $i $d} $root $localIdle $stub} 'fingerprint mismatch'
+    $lockedCore=Join-Path $root 'bootstrap\CafeManagedCore.psm1'
+    $priorCore=[IO.File]::ReadAllBytes($lockedCore)
+    [IO.File]::AppendAllText($lockedCore,'# changed verified dependency',$utf8)
+    try{
+        Assert-Failure {& $module {param($p,$finger,$i,$d) Invoke-CafeManagedUpdateHostAtRoot $p $finger 'Scheduled' $i $d} $root $pin $localIdle $stub} 'payload integrity'
+    }finally{[IO.File]::WriteAllBytes($lockedCore,$priorCore)}
+    Assert-True ($hostCalls.Count -eq 2) 'Rejected trust paths reached the lifecycle adapter.'
+    $oldTest=$env:CAFE_LAUNCHER_TEST_MODE
+    try{
+        $env:CAFE_LAUNCHER_TEST_MODE='1'
+        Assert-True ((Invoke-CafeManagedHomeUpdateHost -PublisherKeySha256 $pin -RunTrigger Startup -LocalRouteIdleCheck {throw 'native policy reached'}).Status -ceq 'Disabled') 'Test mode entered native update host.'
+    }finally{$env:CAFE_LAUNCHER_TEST_MODE=$oldTest}
+
     $installedManifest=Join-Path $root ('bootstrap\'+$metaName)
     $before=(Get-FileHash -LiteralPath $installedManifest).Hash
     foreach($entry in $manifest.files){
