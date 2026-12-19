@@ -46,8 +46,16 @@ function Start-Process {
 function Invoke-FixtureBootstrap([string]$Arguments,[int]$Exit,[string]$Observed) {
     [IO.File]::WriteAllText($env:CAFE_HANDOFF_LOG,'')
     $executable=if($PSVersionTable.PSEdition -eq 'Desktop'){'powershell.exe'}elseif($env:OS -eq 'Windows_NT'){'pwsh.exe'}else{'pwsh'}
-    & (Join-Path $PSHOME $executable) -NoProfile -EncodedCommand ($Arguments -split ' ')[-1]
-    Assert-Handoff $LASTEXITCODE $Exit 'pinned bootstrap exit'
+    # An expected child failure must not become GitHub Actions' step exit code.
+    $previousNativeExit=Get-Variable LASTEXITCODE -Scope Global -ErrorAction SilentlyContinue
+    $previousNativeCode=if($previousNativeExit){$previousNativeExit.Value}
+    try{
+        & (Join-Path $PSHOME $executable) -NoProfile -EncodedCommand ($Arguments -split ' ')[-1]
+        Assert-Handoff $LASTEXITCODE $Exit 'pinned bootstrap exit'
+    }finally{
+        if($previousNativeExit){$global:LASTEXITCODE=$previousNativeCode}
+        else{Remove-Variable LASTEXITCODE -Scope Global -ErrorAction SilentlyContinue}
+    }
     Assert-Handoff ([IO.File]::ReadAllText($env:CAFE_HANDOFF_LOG)) $Observed 'pinned bootstrap execution'
 }
 $temp=Join-Path ([IO.Path]::GetTempPath()) ('cafe-home-handoff-'+[guid]::NewGuid().ToString('N'))
