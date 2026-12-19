@@ -64,6 +64,7 @@ exit 0'
     # The real receiver reads this synthetic profile. No live paired data,
     # actual worker, token, or task is supplied; drainage is a fixture fact.
     Import-Module (Join-Path $source 'broker\CafeHomeStarterLifecycle.psm1') -DisableNameChecking
+    $report.Stage='LifecycleIdentity'
     $localIdentity=Get-CafeStarterCurrentIdentity
     $starterVersion='2000.01.01.1'
     $localStarter=Join-Path $homeRoot 'StartBroker'
@@ -71,6 +72,7 @@ exit 0'
     [IO.File]::WriteAllText((Join-Path (Split-Path -Parent $homeRoot) 'DeviceSettings.json'),'{"Environment":"HomePC"}',$utf8)
     [IO.File]::WriteAllText((Join-Path $homeRoot 'Device.json'),'{"fixture":"non-token-placeholder"}',$utf8)
     $localPair=Get-CafeStarterPairTag $homeRoot
+    $report.Stage='LifecycleBoot'
     $localPolicy=@{Home=$homeRoot;Root=$localStarter;Owner=$localIdentity.Owner;Logon=$localIdentity.Logon;Session=$localIdentity.Session
         PairTag=$localPair;BootScope=(Get-CafeStarterBootScope $localIdentity);Version=$starterVersion}
     $consent=[ordered]@{schema=1;scope='CafeHomeStarterConsent';ownerSid=$localIdentity.Owner;pairTag=$localPair
@@ -79,6 +81,7 @@ exit 0'
     $protected=[Security.Cryptography.ProtectedData]::Protect($utf8.GetBytes(($consent|ConvertTo-Json -Compress)),$entropy,
         [Security.Cryptography.DataProtectionScope]::CurrentUser)
     [IO.File]::WriteAllBytes((Join-Path $localStarter 'starter-consent.bin'),$protected)
+    $report.Stage='LifecycleStart'
     $gate=[Threading.Mutex]::new($false,('Local\CafeHomeRemote-'+$localIdentity.Owner))
     $held=$false
     try{
@@ -86,6 +89,7 @@ exit 0'
         Assert $held 'Inert simulated worker could not hold its own fixture session mutex.'
         $run=Start-CafeHomeStarterLifecycle -StarterVersion $starterVersion -VerifiedAgentDigest $pin
         Assert ($null -ne $run -and (Get-CafeStarterLocalEligibility $localPolicy).workerState -ceq 'Unknown') 'Startup receipt must not arm the real receiver.'
+        $report.Stage='LifecycleQuit'
         $readDrainage={
             [pscustomobject]@{ownerSid=$run.Owner;logonSid=$run.Logon;sessionId=$run.Session;processId=$run.ProcessId
                 processStartUtcTicks=$run.ProcessStartUtcTicks;epoch=$run.Epoch;normalQuit=$true;workerDrained=$true
@@ -96,6 +100,7 @@ exit 0'
         Assert ((Complete-CafeHomeStarterQuit @common -ExplicitKeepRemoteStartArmed) -ceq 'QuitArmed') 'Explicit modeled drained Quit could not publish and read back.'
         Assert ((Get-CafeStarterLocalEligibility $localPolicy).workerState -ceq 'Unknown') 'Reader must not accept Quit until the actual session mutex releases.'
     }finally{if($held){$gate.ReleaseMutex()};$gate.Dispose()}
+    $report.Stage='LifecycleReceiver'
     $stopped=Get-CafeStarterLocalEligibility $localPolicy
     $report.LifecycleReceiver=($stopped.workerState -ceq 'StoppedVerified' -and $stopped.epoch -cne $run.Epoch)
     Assert $report.LifecycleReceiver 'Compatible epoch did not bind the actual native receiver under the synthetic owner.'
@@ -112,6 +117,7 @@ exit 0'
     exit 0
 }catch{
     $report.ErrorType=$_.Exception.GetType().Name
+    $report.Reason=$_.Exception.Message
     exit 1
 }finally{
     $report|ConvertTo-Json|Set-Content -LiteralPath (Join-Path $Root 'output\result.json') -Encoding UTF8
