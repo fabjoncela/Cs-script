@@ -25,7 +25,8 @@ $ApprovedSource=(Resolve-Path -LiteralPath $ApprovedSource).Path
 $actualSource=(& git -C $ApprovedSource rev-parse HEAD)
 if($LASTEXITCODE -or $actualSource -cne $sourceSha){throw 'Reviewed source checkout is not exact.'}
 $rootApi='https://api.github.com/repos/fabjoncela/Cs-script'
-$headers=@{Accept='application/vnd.github+json';'X-GitHub-Api-Version'='2022-11-28'}
+if(-not $env:GH_TOKEN){throw 'Hosted read-only metadata token is missing.'}
+$headers=@{Accept='application/vnd.github+json';'X-GitHub-Api-Version'='2022-11-28';Authorization=('Bearer '+$env:GH_TOKEN)}
 $r=Invoke-RestMethod -Uri "$rootApi/releases/tags/$tag" -Headers $headers -TimeoutSec 25
 if($r.tag_name -cne $tag -or $r.immutable -isnot [bool] -or -not $r.immutable -or $r.draft){
     throw 'The exact immutable published .14 release is not available.'

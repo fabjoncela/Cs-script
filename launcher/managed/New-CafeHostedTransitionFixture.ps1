@@ -20,7 +20,8 @@ $specs=[ordered]@{
     Proof=@('setup-proof.jsonl','0486d600e06bd92f7837fb3c9d0a3026c17e77db37d34566d1b5351b9bd864f7',4194304)
 }
 $tag='cafe-managed-setup-v2026.12.19.14'
-$release=Invoke-RestMethod -Uri ('https://api.github.com/repos/fabjoncela/Cs-script/releases/tags/'+$tag) -Headers @{'Accept'='application/vnd.github+json';'X-GitHub-Api-Version'='2022-11-28'} -TimeoutSec 25
+if(-not $env:GH_TOKEN){throw 'Hosted read-only metadata token is missing.'}
+$release=Invoke-RestMethod -Uri ('https://api.github.com/repos/fabjoncela/Cs-script/releases/tags/'+$tag) -Headers @{'Accept'='application/vnd.github+json';'X-GitHub-Api-Version'='2022-11-28';Authorization=('Bearer '+$env:GH_TOKEN)} -TimeoutSec 25
 if($release.tag_name -cne $tag -or $release.immutable -isnot [bool] -or -not $release.immutable -or $release.draft){
     throw 'The immutable .14 setup is not published.'
 }
