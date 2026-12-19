@@ -20,6 +20,15 @@ an arbitrary server-side queued job; the current no-worker reservation
 prevents a local job running. Any paired pilot still needs verified idle
 dashboard and Windows evidence.
 
+Windows may omit `RunLevel` from the stored task XML even though the native
+task principal reports integer `LeastPrivilege` (0). Only that exact default
+is accepted, and only when the native principal also agrees on interactive
+logon and the approved owner. The receiver adds the explicit default to a
+disposable validation view, then applies the existing strict route checks.
+It continues to pin the original XML/owner/DACL snapshot and rechecks it;
+no normalization is written and the explicit and omitted snapshots have
+different digests.
+
 The independently approved source passes
 `Confirm-CafeHomeStarterPilotPackage` in offline scratch first. The receiver
 holds and re-verifies the closed inventory, signed native capability and
@@ -67,5 +76,7 @@ state is necessary because it is not altered.
 The native Task Scheduler API has no conditional commit against another
 editor. This path intentionally takes the old action as a read-only
 invariant rather than offering fake atomic task replacement. Native fixture
-tests use disposable RSA approval and real filesystem only; the task/idle
-probe is synthetic. They neither read a live task/profile nor run an agent.
+tests use disposable RSA approval, real filesystem, and an unregistered
+Task Scheduler definition to corroborate the omitted default; the transaction
+task/idle probe is synthetic. They neither read a live task/profile nor run
+an agent.

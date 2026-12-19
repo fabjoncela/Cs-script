@@ -198,20 +198,76 @@ function Publish-CafeDormantPilotAtRoot([string]$Root,[string]$VerifiedOfflineSt
     }
 }
 
+function Read-CafeDormantLegacyTaskView([string]$RawSnapshot,$Policy,$NativePrincipal){
+    # Some Windows registrations omit the default RunLevel in IRegisteredTask.Xml
+    # even though ITaskDefinition.Principal reports LeastPrivilege (0). Validate
+    # an isolated view; the original task XML/DACL snapshot remains authoritative.
+    if($RawSnapshot.Length -lt 4 -or $RawSnapshot.Length -gt 175000){throw 'Invalid legacy task snapshot.'}
+    $decoded=$script:Utf8.GetString([Convert]::FromBase64String($RawSnapshot))
+    $sep=$decoded.IndexOf("`n",[StringComparison]::Ordinal)
+    if($sep -lt 1){throw 'Missing legacy task security.'}
+    $security=$decoded.Substring(0,$sep)
+    $xml=$decoded.Substring($sep+1)
+    $user=$NativePrincipal.UserId
+    $logon=$NativePrincipal.LogonType
+    $level=$NativePrincipal.RunLevel
+    $validated=& $script:Routes {
+        param($snapshot,$xml,$security,$policy,$nativeUser,$nativeLogon,$nativeLevel)
+        if($nativeUser -isnot [string] -or -not (Test-CafeRouteSid $nativeUser $policy.OwnerSid) -or
+           $nativeLogon -isnot [int] -or $nativeLogon -ne 3 -or $nativeLevel -isnot [int] -or $nativeLevel -ne 0){
+            throw 'Native legacy task principal is not the exact ordinary interactive owner.'
+        }
+        $doc=ConvertFrom-CafeRouteXml $xml
+        if((ConvertTo-CafeRouteSnapshot $doc.DocumentElement.OuterXml $security) -cne $snapshot){
+            throw 'Noncanonical legacy task snapshot.'
+        }
+        $ns=[Xml.XmlNamespaceManager]::new($doc.NameTable)
+        $ns.AddNamespace('t',$script:XmlNs)
+        $root=$doc.DocumentElement
+        $principals=$root.SelectNodes('t:Principals/*',$ns)
+        if($root.SelectNodes('t:Principals',$ns).Count -ne 1 -or $principals.Count -ne 1 -or
+           $principals[0].LocalName -cne 'Principal' -or $principals[0].NamespaceURI -cne $script:XmlNs){
+            throw 'Unknown legacy task principal shape.'
+        }
+        $principal=$principals[0]
+        $allLevels=$root.SelectNodes('.//*[translate(local-name(),"RUNLEVEL","runlevel")="runlevel"]')
+        if($allLevels.Count -eq 0){
+            $inserted=$doc.CreateElement('RunLevel',$script:XmlNs)
+            $inserted.InnerText='LeastPrivilege'
+            $null=$principal.AppendChild($inserted)
+            $snapshot=ConvertTo-CafeRouteSnapshot $doc.DocumentElement.OuterXml $security
+        }elseif($allLevels.Count -ne 1 -or $allLevels[0].LocalName -cne 'RunLevel' -or $allLevels[0].ParentNode -ne $principal -or
+                 $allLevels[0].NamespaceURI -cne $script:XmlNs -or $allLevels[0].InnerText -cne 'LeastPrivilege'){
+            throw 'Unexpected explicit legacy task RunLevel.'
+        }
+        $value=Read-CafeRouteSnapshot $snapshot $policy
+        if($value.Mode -cne 'Legacy'){throw 'Expected the exact legacy sign-in action.'}
+        return $value.Arguments.InnerText
+    } $RawSnapshot $xml $security $Policy $user $logon $level
+    return @{Snapshot=$RawSnapshot;Arguments=$validated}
+}
+
 function Get-CafeDormantNativeTaskDigest([string]$Root,$Plan){
     $service=New-Object -ComObject 'Schedule.Service'
     $service.Connect()
     $folder=$service.GetFolder('\')
-    $record=& $script:Routes {
-        param($folder,$owner,$args)
+    $read=& $script:Routes {
+        param($folder)
         $entry=Get-CafeNativeSignInTask $folder
         if(-not $entry -or [int]$entry.State -notin @(1,3)){throw 'Legacy sign-in task is missing, active or unknown.'}
-        $p=@{OwnerSid=$owner;LegacyArgumentsSha256=$args;ControllerPath=''
-            PowerShellPath=(Join-Path ([Environment]::SystemDirectory) 'WindowsPowerShell\v1.0\powershell.exe')}
-        $snapshot=Read-CafeNativeSignInTask $folder $p
-        if(-not $snapshot){throw 'Legacy sign-in route is unavailable.'}
-        return @{Snapshot=$snapshot;Arguments=(Read-CafeRouteSnapshot $snapshot $p).Arguments.InnerText}
-    } $folder $Plan.Owner $Plan.LegacyActionPin
+        $snapshot=ConvertTo-CafeRouteSnapshot ([string]$entry.Xml) ([string]$entry.GetSecurityDescriptor(7))
+        return @{Entry=$entry;Snapshot=$snapshot}
+    } $folder
+    $p=@{OwnerSid=$Plan.Owner;LegacyArgumentsSha256=$Plan.LegacyActionPin;ControllerPath=''
+        PowerShellPath=(Join-Path ([Environment]::SystemDirectory) 'WindowsPowerShell\v1.0\powershell.exe')}
+    $record=Read-CafeDormantLegacyTaskView $read.Snapshot $p $read.Entry.Definition.Principal
+    $stillExact=& $script:Routes {
+        param($folder,$expected)
+        $entry=Get-CafeNativeSignInTask $folder
+        return ($entry -and [int]$entry.State -in @(1,3) -and
+            (ConvertTo-CafeRouteSnapshot ([string]$entry.Xml) ([string]$entry.GetSecurityDescriptor(7))) -ceq $expected)
+    } $folder $record.Snapshot
+    if(-not $stillExact){throw 'Legacy sign-in task changed during verification.'}
     $legacy=Read-CafeDormantBytes (Join-Path $Root ('HomeRemote-'+$script:Legacy+'.ps1')) 1MB
     if((Get-CafeDormantSha $legacy) -cne $script:Legacy){throw 'Prior Home version is unavailable.'}
     $tokens=$null;$errors=$null

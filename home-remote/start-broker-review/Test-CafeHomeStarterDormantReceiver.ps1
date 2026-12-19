@@ -24,6 +24,63 @@ try{
         $owner='S-1-5-21-1-2-3-1001'
         $origin='https://fixture.tail-example.ts.net:9443'
         $version='2000.01.01.42'
+
+        # Native Windows defaults without reading or registering a task. Build
+        # an unregistered definition, remove only the exported level from the
+        # synthetic XML, then ask Windows to parse the omitted-level definition.
+        $service=New-Object -ComObject 'Schedule.Service'
+        $service.Connect()
+        $definition=$service.NewTask(0)
+        $definition.Principal.UserId=$owner
+        $definition.Principal.LogonType=3
+        $definition.RegistrationInfo.URI='\CafeLauncherHomeRemote'
+        $trigger=$definition.Triggers.Create(9)
+        $trigger.UserId=$owner
+        $action=$definition.Actions.Create(0)
+        $exe=Join-Path ([Environment]::SystemDirectory) 'WindowsPowerShell\v1.0\powershell.exe'
+        $argsText='-NoProfile -STA -WindowStyle Hidden -EncodedCommand ZgA='
+        $action.Path=$exe
+        $action.Arguments=$argsText
+        $policy=@{OwnerSid=$owner;LegacyArgumentsSha256=(Get-CafeDormantSha $script:Utf8.GetBytes($argsText));ControllerPath='';PowerShellPath=$exe}
+        $sddl="O:$($owner)G:$($owner)D:(A;;FA;;;SY)(A;;FA;;;$owner)"
+        $xmlExplicit=[string]$definition.XmlText
+        $xmlMissing=$xmlExplicit -creplace '<RunLevel>LeastPrivilege</RunLevel>',''
+        & $assert ($xmlMissing -cne $xmlExplicit -and $xmlMissing -cnotmatch 'RunLevel') 'Unregistered fixture must omit only RunLevel.'
+        $nativeDefault=$service.NewTask(0)
+        $nativeDefault.XmlText=$xmlMissing
+        & $assert ($nativeDefault.Principal.RunLevel -is [int] -and $nativeDefault.Principal.RunLevel -eq 0) 'Native Windows omission did not resolve to integer LeastPrivilege.'
+        $omitted=& $script:Routes {param($x,$s) ConvertTo-CafeRouteSnapshot $x $s} $xmlMissing $sddl
+        $explicit=& $script:Routes {param($x,$s) ConvertTo-CafeRouteSnapshot $x $s} $xmlExplicit $sddl
+        $accepted=Read-CafeDormantLegacyTaskView $omitted $policy $nativeDefault.Principal
+        $explicitView=Read-CafeDormantLegacyTaskView $explicit $policy $definition.Principal
+        & $assert ($accepted.Arguments -ceq $argsText -and $accepted.Snapshot -ceq $omitted -and $explicitView.Snapshot -ceq $explicit -and
+            (Get-CafeDormantSha $script:Utf8.GetBytes($accepted.Snapshot)) -cne (Get-CafeDormantSha $script:Utf8.GetBytes($explicitView.Snapshot))) 'Default verification must not change the raw task binding.'
+        $cases=@(
+            @{Xml=($xmlExplicit -creplace 'LeastPrivilege','HighestAvailable');Native=$nativeDefault.Principal}
+            @{Xml=($xmlExplicit -creplace 'LeastPrivilege','Unknown');Native=$nativeDefault.Principal}
+            @{Xml=($xmlExplicit -creplace '</RunLevel>','</RunLevel><RunLevel>LeastPrivilege</RunLevel>');Native=$nativeDefault.Principal}
+            @{Xml=($xmlExplicit -creplace '<RunLevel>','<RunLevel xmlns="urn:foreign">');Native=$nativeDefault.Principal}
+            @{Xml=($xmlExplicit -creplace 'RunLevel','runLevel');Native=$nativeDefault.Principal}
+            @{Xml=($xmlMissing -creplace '<Exec>','<Exec><RunLevel>LeastPrivilege</RunLevel>');Native=$nativeDefault.Principal}
+            @{Xml=($xmlMissing -creplace 'InteractiveToken','Password');Native=$nativeDefault.Principal}
+            @{Xml=($xmlMissing -creplace 'ZgA=','ZwA=');Native=$nativeDefault.Principal}
+            @{Xml=$xmlMissing;Native=@{UserId=$owner;RunLevel=1;LogonType=3}}
+            @{Xml=$xmlMissing;Native=@{UserId=$owner;RunLevel=$null;LogonType=3}}
+            @{Xml=$xmlMissing;Native=@{UserId=$owner;RunLevel='0';LogonType=3}}
+            @{Xml=$xmlMissing;Native=@{UserId=$owner;RunLevel=0;LogonType=1}}
+            @{Xml=$xmlMissing;Native=@{UserId='S-1-5-21-1-2-3-1002';RunLevel=0;LogonType=3}}
+        )
+        foreach($case in $cases){
+            $bad=& $script:Routes {param($x,$s) ConvertTo-CafeRouteSnapshot $x $s} $case.Xml $sddl
+            $refused=$false
+            try{$null=Read-CafeDormantLegacyTaskView $bad $policy $case.Native}catch{$refused=$true}
+            & $assert $refused 'Unknown, duplicate, privileged, foreign or disagreed legacy route was accepted.'
+        }
+        $foreign=& $script:Routes {param($x,$s) ConvertTo-CafeRouteSnapshot $x $s} $xmlMissing 'O:SYG:SYD:(A;;FA;;;SY)'
+        $refused=$false
+        try{$null=Read-CafeDormantLegacyTaskView $foreign $policy $nativeDefault.Principal}catch{$refused=$true}
+        & $assert $refused 'Missing default must not weaken the actual task owner/DACL check.'
+
         $legacyOriginal=$script:Legacy
         if($legacyFile){
             $p=& $script:Package {param($p) Get-PilotOfflinePath $p $false} $legacyFile
