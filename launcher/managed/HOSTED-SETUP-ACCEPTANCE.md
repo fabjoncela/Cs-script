@@ -1,6 +1,6 @@
 # Disposable Windows acceptance for Cafe Managed Setup .14
 
-Use this protected workflow only after the immutable .14 release exists and the release owner has independently approved both digests. The fixture rejects missing or mismatched release metadata, attestation, or hashes before starting the installer. It does not release, sign, or run on an attached user's PC.
+This test-only workflow admits only the named same-repository review branch against main and independently approved immutable .14 digests. It has no production environment or write permissions. The fixture rejects missing or mismatched release metadata, attestation, or hashes before starting the installer. It does not release, sign, or run on an attached user's PC.
 
 An interactive hosted Windows VM and a fresh, non-admin real Windows profile are required. A desktop, profile, or policy restriction is a test blocker, not permission to override it. The native installer exit code, confirmed core version, current-user Cafe shortcut, and absence of Home Agent files and tasks are checked. The VM is disposable.
 

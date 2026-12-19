@@ -1,20 +1,5 @@
 name: Cafe managed setup release candidate
-on:
-  workflow_dispatch:
-    inputs:
-      approved_installer_sha256:
-        description: Independently approved released installer SHA-256
-        required: false
-        type: string
-      approved_publisher_sha256:
-        description: Independently approved runtime publisher XML SHA-256
-        required: false
-        type: string
-      approve_disposable_install:
-        description: Approve install on this disposable runner only
-        required: false
-        default: false
-        type: boolean
+on: workflow_dispatch
 permissions:
   contents: read
 jobs:
@@ -76,31 +61,3 @@ jobs:
             ${{ steps.proof.outputs.bundle-path }}
           retention-days: 7
           if-no-files-found: error
-
-  first-install:
-    if: github.repository == 'fabjoncela/Cs-script' && github.ref == 'refs/heads/dot/review-cafe-hosted-acceptance-14' && inputs.approve_disposable_install
-    runs-on: windows-2025
-    timeout-minutes: 10
-    permissions:
-      contents: read
-      attestations: read
-    environment: cafe-managed-setup
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          path: acceptance
-          persist-credentials: false
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          ref: 8e21195e472369855fbfda8f3fa45f054fb045f2
-          path: approved-source
-          persist-credentials: false
-      - name: Verify immutable release and test native standard-user install
-        shell: powershell.exe -NoLogo -NoProfile -NonInteractive -File {0}
-        env:
-          TEST_INSTALL_AUTHORIZED: ${{ inputs.approve_disposable_install }}
-          TEST_INSTALLER_SHA256: ${{ inputs.approved_installer_sha256 }}
-          TEST_PUBLISHER_SHA256: ${{ inputs.approved_publisher_sha256 }}
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          & ./acceptance/launcher/managed/Test-CafeHostedInternetInstaller.ps1 -ApprovedSource ./approved-source

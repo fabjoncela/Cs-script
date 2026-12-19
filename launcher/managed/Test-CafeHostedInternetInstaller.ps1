@@ -3,7 +3,9 @@ param([Parameter(Mandatory)][string]$ApprovedSource)
 Set-StrictMode -Version Latest
 $ErrorActionPreference='Stop'
 if($env:GITHUB_ACTIONS -cne 'true' -or $env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or
-   $env:GITHUB_EVENT_NAME -cne 'workflow_dispatch' -or $env:GITHUB_REPOSITORY -cne 'fabjoncela/Cs-script' -or
+   $env:GITHUB_EVENT_NAME -cne 'pull_request' -or $env:GITHUB_REPOSITORY -cne 'fabjoncela/Cs-script' -or
+   $env:GITHUB_HEAD_REF -cne 'dot/review-cafe-hosted-acceptance-14' -or $env:GITHUB_BASE_REF -cne 'main' -or
+   $env:GITHUB_WORKFLOW_REF -cnotmatch '\Afabjoncela/Cs-script/\.github/workflows/cafe-managed-setup-acceptance\.yml@refs/pull/[1-9][0-9]*/merge\z' -or
    $env:RUNNER_OS -cne 'Windows' -or $env:TEST_INSTALL_AUTHORIZED -cne 'true'){
     throw 'This script must not run off an approved disposable GitHub-hosted Windows VM.'
 }
