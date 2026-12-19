@@ -1,0 +1,17 @@
+# Hosted native Home route fixture (review only)
+
+Draft #174 exercises native adapters using an unprivileged disposable Windows profile on a GitHub-hosted Windows Server 2022 VM. It prepares real ephemeral signed launcher/agent/bootstrap and signed route-intent artifacts with a simulated write-through commit witness. The controller is an inert executable and never launched. The simulated ownership/readiness gates are not production proof. The fixture changes only its temporary profile, nonce-named disabled task, and reserved test Desktop link.
+
+## Observations
+
+- [Run 50528334216](https://github.com/fabjoncela/Cs-script/actions/runs/50528334216) verified the native create-only Shell Link and the exact prior link placeholder unchanged. Ambiguous worker origin (modeled) caused zero writes. Pairing placeholder bytes stayed unchanged and retry did not rewrite the link.
+- The fixture user registered its own exact disabled task, matching the expected principal and trigger owner SID, InteractiveToken, action and arguments, action context, and trigger shape. Windows returned **no XML RunLevel element** while the registered task's live COM `Principal.RunLevel` was **0**, least privilege. The existing strict adapter refused the snapshot before an action write, preserving native XML, security descriptor and disabled state exactly. This is a bounded native recognition mismatch, not a task-writer permission result.
+- The first CI run tried to assign the new owner from a different admin token at registration and received `0xD000005A` (invalid owner). The current test instead registers the task as the disposable standard user; running the route updater elevated is not the proposed fix.
+
+## Narrow follow-up to review, not wired
+
+Microsoft's [Task Scheduler XSD](https://learn.microsoft.com/windows/win32/taskschd/task-scheduler-schema) allows zero RunLevel elements but does not put a default on the element. [Principal.RunLevel](https://learn.microsoft.com/windows/win32/taskschd/principal-runlevel) identifies native COM value 0 as least privilege and 1 as highest. Do not treat omitted XML alone as authorization.
+
+Only the verified native local reader could attest an omitted XML element, with live COM integer 0 from the same exact registered task as the XML, SDDL, owner principal, expected action, path, and idle state. Read and compare those fields again immediately before the action update, preserve the original XML representation and all non-action fields, then independently validate post-write COM, retained security and exact snapshot. A detach/recovery journal is not a source of trusted privilege level and may not substitute for the live record. Reject missing/unreadable or mismatched native evidence, any explicit elevated/unknown value, duplicate XML elements, confused owner/principal/trigger/SIDs, a changed snapshot or a Running task. Keep every other guard. Do not claim this can atomically prevent updates by arbitrary other Task Scheduler writers.
+
+The experiment includes an inert, disabled native elevated comparison task and separate negative model cases for missing XML with elevated COM, duplicate nodes, and contradictory evidence. It does not change the strict parser or the application path. An actual successful non-elevated sign-in action write, exact preservation of task options after that write, enabled idle task and genuine new interactive logon still need separate disposable tests. There is no production/pilot authorization implied.

@@ -1,0 +1,25 @@
+name: Hosted native Home route experiment
+
+on:
+  push:
+    branches: [dot/home-native-route-hosted-fixture]
+    paths:
+      - '.github/workflows/cafe-home-native-route-test.yml'
+      - 'tests/windows/home-route/**'
+
+permissions:
+  contents: read
+
+jobs:
+  hosted-native-home:
+    runs-on: windows-2022
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Verify inert native rebinding in a disposable profile
+        shell: powershell
+        env:
+          CAFE_NATIVE_ROUTE_FIXTURE: '1'
+        run: tests/windows/home-route/Test-HostedHomeNativeRebind.ps1
