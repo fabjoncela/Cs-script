@@ -899,6 +899,8 @@ function Start-HomeAction([string]$Action,[string]$Launcher,$Managed,$ActivityFe
     }
     if($Action -ceq 'open-cafe'){
         if($Managed){return (Start-HomeManagedOpenCafe $Managed $ActivityFence $JobId)}
+        # Unlike a status check, opening the local Cafe window can steal game focus.
+        if(Test-HomeAgentCS2Session){return 'blocked_cs2'}
         try{Start-Process -FilePath $Launcher;return 'launch_requested'}catch{return 'failed'}
     }
     # The launcher path is chosen locally at pairing, not supplied in a request.
