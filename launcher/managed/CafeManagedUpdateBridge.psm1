@@ -94,10 +94,10 @@ function Open-CafeBridgeLock([string]$State){
 }
 function Read-CafeBridgeReceipt([string]$Path){
     $receipt=$codec.GetString((Read-CafeBridgeBytes $Path 4096)) | ConvertFrom-Json
-    $members=@('schema','userSid','created','version','launcherPath','launcherSha','installerSha','signerSha','publisherSha')
+    $members=@('schema','userSid','created','version','launcherPath','launcherSha','installerSha','signerSha','publisherSha','trust')
     $actual=$receipt.PSObject.Properties.Name
     if(@($actual).Count -ne $members.Count -or @($members|Where-Object {$_ -cnotin $actual}).Count -or
-       $receipt.schema -isnot [int] -or $receipt.schema -ne 1){throw 'Malformed update receipt.'}
+       $receipt.schema -isnot [int] -or $receipt.schema -ne 2){throw 'Malformed update receipt.'}
     foreach($field in $members|Where-Object {$_ -cne 'schema'}){
         if($receipt.$field -isnot [string]){throw 'Malformed update receipt.'}
     }
@@ -108,7 +108,7 @@ function Save-CafeManagedUpdateBridgeReceipt {
     [CmdletBinding()]
     param([switch]$ManagedSetupExplicitlyAccepted,[switch]$VerifiedUpdateReplaced,
           [string]$LauncherPath,[string]$ExpectedVersion,[string]$InstalledLauncherSha256,
-          [string]$AuthenticatedInstallerSha256,[string]$IndependentSignerSha256,[string]$IndependentPublisherSha256)
+          [string]$AuthenticatedInstallerSha256,[string]$IndependentSignerSha256,[string]$IndependentPublisherSha256,[switch]$UseGitHubAttestation)
     if(-not $ManagedSetupExplicitlyAccepted -or -not $VerifiedUpdateReplaced){return (New-CafeBridgeResult 'NoEligibleConsent')}
     if(-not (Test-CafeBridgePolicy $ExpectedVersion @($InstalledLauncherSha256,$AuthenticatedInstallerSha256,$IndependentSignerSha256,$IndependentPublisherSha256))){
         return (New-CafeBridgeResult 'UntrustedPolicy')
@@ -136,7 +136,8 @@ function Save-CafeManagedUpdateBridgeReceipt {
             }
             [IO.File]::Delete($record)
         }
-        $data=[ordered]@{schema=1;userSid=$profile.Sid;created=[string](Get-CafeBridgeClock);version=$ExpectedVersion;
+        $trust=if($UseGitHubAttestation){'GitHubAttestation'}else{'Authenticode'}
+        $data=[ordered]@{schema=2;trust=$trust;userSid=$profile.Sid;created=[string](Get-CafeBridgeClock);version=$ExpectedVersion;
                         launcherPath=$LauncherPath;launcherSha=$InstalledLauncherSha256;installerSha=$AuthenticatedInstallerSha256;
                         signerSha=$IndependentSignerSha256;publisherSha=$IndependentPublisherSha256}
         $temp=Join-Path $state ('.receipt-'+[guid]::NewGuid().ToString('N')+'.tmp')
@@ -157,11 +158,18 @@ function Invoke-CafeBridgeTrustedInstaller([string]$Path,[string]$Hash,[string]$
         Invoke-CafeVerifiedInstaller -InstallerPath $file -AuthenticatedArtifactSha256 $digest -IndependentSignerSha256 $pin -Confirm:$false
     } $Path $Hash $Signer
 }
+function Invoke-CafeBridgeAttestedInstaller([string]$Path,[string]$Version,[string]$Hash,[string]$Policy,[string]$Publisher){
+    $trusted=Import-Module -Name (Assert-CafeBridgePath (Join-Path $PSScriptRoot 'CafeManagedInstallerAttestation.psm1') $false) -PassThru -Force -DisableNameChecking
+    & $trusted {
+        param($file,$release,$digest,$policyPin,$publisherPin)
+        Invoke-CafeAttestedInstaller -InstallerPath $file -ExpectedVersion $release -AuthenticatedArtifactSha256 $digest -IndependentPolicySha256 $policyPin -IndependentPublisherSha256 $publisherPin -Confirm:$false
+    } $Path $Version $Hash $Policy $Publisher
+}
 function Invoke-CafeManagedUpdateBridge {
     [CmdletBinding()]
     param([string]$LauncherPath,[string]$ExpectedVersion,[string]$InstalledLauncherSha256,
           [string]$InstallerPath,[string]$AuthenticatedInstallerSha256,[string]$IndependentSignerSha256,
-          [string]$PublisherPublicKeyPath,[string]$IndependentPublisherSha256)
+          [string]$PublisherPublicKeyPath,[string]$IndependentPublisherSha256,[switch]$UseGitHubAttestation)
     if(-not (Test-CafeBridgePolicy $ExpectedVersion @($InstalledLauncherSha256,$AuthenticatedInstallerSha256,$IndependentSignerSha256,$IndependentPublisherSha256))){
         return (New-CafeBridgeResult 'UntrustedPolicy')
     }
@@ -179,7 +187,8 @@ function Invoke-CafeManagedUpdateBridge {
         $receipt=Read-CafeBridgeReceipt $record
         $elapsed=(Get-CafeBridgeClock)-[long]$receipt.created
         if($elapsed -lt 0 -or $elapsed -ge $receiptLifetime){return (New-CafeBridgeResult 'ReceiptExpired')}
-        if($receipt.userSid -cne $profile.Sid -or $receipt.version -cne $ExpectedVersion -or
+        $trust=if($UseGitHubAttestation){'GitHubAttestation'}else{'Authenticode'}
+        if($receipt.trust -cne $trust -or $receipt.userSid -cne $profile.Sid -or $receipt.version -cne $ExpectedVersion -or
            $receipt.launcherPath -ine $LauncherPath -or $receipt.launcherSha -cne $InstalledLauncherSha256 -or
            $receipt.installerSha -cne $AuthenticatedInstallerSha256 -or $receipt.signerSha -cne $IndependentSignerSha256 -or
            $receipt.publisherSha -cne $IndependentPublisherSha256){return (New-CafeBridgeResult 'ReceiptMismatch')}
@@ -193,7 +202,13 @@ function Invoke-CafeManagedUpdateBridge {
         # bad signer, or start failure does not permit a silent retry.
         [IO.File]::Delete($record)
         $lock.Dispose();$lock=$null
-        $status=Invoke-CafeBridgeTrustedInstaller $InstallerPath $AuthenticatedInstallerSha256 $IndependentSignerSha256
+        $status=if($UseGitHubAttestation){
+            # In this branch the receipt's signer binding is the independent
+            # SHA-256 of the exact approved GitHub policy, not proof metadata.
+            Invoke-CafeBridgeAttestedInstaller $InstallerPath $ExpectedVersion $AuthenticatedInstallerSha256 $IndependentSignerSha256 $IndependentPublisherSha256
+        }else{
+            Invoke-CafeBridgeTrustedInstaller $InstallerPath $AuthenticatedInstallerSha256 $IndependentSignerSha256
+        }
         if($status -ceq 'InstallerStarted'){return (New-CafeBridgeResult 'InstallerStarted')}
         return (New-CafeBridgeResult 'InstallerNotStarted')
     }catch{return (New-CafeBridgeResult 'BridgeRefused')}

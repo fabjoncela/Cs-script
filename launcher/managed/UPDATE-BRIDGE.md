@@ -30,10 +30,59 @@ PowerShell policy; a blocked install does not disable that policy.
 Build output is **unsigned**, not suitable for the Update prompt. Sign the EXE
 through the approved publisher; calculate its approved SHA-256 after signing.
 Do not add the build output or disposable keys to the release pin catalog.
-The public updater's authentication requirement is unchanged. The GitHub
+The legacy updater trust route is unchanged. The GitHub
 attestation preview is not a Windows publisher signature on this EXE.
 
 `Test-CafeManagedInstallerBuild.ps1` compiles with Windows' .NET Framework toolchain,
 checks the closed resource list, exercises invalid argument handling, and rejects
 a mismatched package publisher pin. A signed executable run from the real update
 consent flow is a distinct release test.
+
+## GitHub-attested option
+
+An approved transition can use `Scheme='GitHubAttestation'` instead of the
+legacy Authenticode installer route. This replaces only the check on
+`CafeManagedSetup.exe`; the CLI verifier itself is the exact independently
+pinned **Windows-signed GitHub CLI**. This mode never falls back to running the
+installer without proof. It needs no GitHub account or Python on the PC.
+
+- Keep version-specific `Installer`, `Publisher`, `Bridge`, and `Verifier` pins;
+  in this mode `Verifier` is the SHA-256 of
+  `CafeManagedInstallerAttestation.psm1` and `Signer` binds the exact
+  `setup-policy.json`. Add `Gh`, `Root`, and `Proof` pins for the independently
+  approved `gh.exe`, `trusted-root.jsonl`, and `setup-proof.jsonl` bytes.
+  Receipt schema 2 binds the approval to the specific verification mode as
+  well as the existing Windows user, launcher bytes, version, and release pins.
+- The independently approved policy is a JSON object with string fields
+  `version`, `repository`, `workflow`, `sourceRef`, `sourceSha`, `signerSha`,
+  `installerSha`, `publisherSha`, `verifierSha`, `rootSha`, and `proofSha`.
+  The three latter digests must match the corresponding BAT pins. The
+  verifier requires `fabjoncela/Cs-script`,
+  `.github/workflows/cafe-managed-setup-release.yml`, the exact
+  `refs/tags/cafe-managed-setup-v<version>`, and approved signer and source
+  commits. It checks GitHub's OIDC issuer, SLSA provenance, and rejects
+  self-hosted runners. It uses local proof and trust root with no inherited
+  GitHub credentials. The held files cannot be modified or deleted between
+  verification and launch.
+- The tag-only release-candidate workflow uses the `cafe-managed-setup`
+  environment and independently approved `CAFE_CORE_PUBLISHER_SHA256`.
+  Configure that environment with release-owner approval and protected tags
+  before using it. Build from separately signed core and shared-entry assets
+  on the exact release tags; the runtime private key stays offline. The
+  workflow only retains a candidate and proof, never publishes or enrolls
+  them. It does not accept the preview identity or its disposable key.
+- Publish the reviewed candidate and checked sidecars only after independent
+  release approval. The transition and updated **portable** BATs must have
+  the same approved pins. The signed **managed** runtime stays free of those
+  installer pins; otherwise the installer would embed its own digest.
+  Do not infer approval from a legacy Yes, a candidate's own checksum, or an
+  unsigned transition BAT delivered solely by the legacy updater. Older
+  installations require an independently authenticated transition. Windows
+  policies still apply and the installer does not become Windows-signed.
+
+The public BAT ships without production policy pins. Before setting them,
+verify a real production-tag proof and run a full consenting transition on
+a disposable Windows account, including shortcut creation, offline fallback
+and a second verified update. No signing certificate purchase is needed for
+this route; trusted initial delivery and the separate runtime publisher key
+are still required.

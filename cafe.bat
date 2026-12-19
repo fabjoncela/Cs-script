@@ -4554,9 +4554,10 @@ function Restart-CafeLauncherAfterUpdate {
 
 # BEGIN CAFE MANAGED GITHUB SETUP
 function Get-CafeManagedSetupPins([string]$Version) {
-    # Populate only in a reviewed transition build after the installer, Windows
-    # signer and runtime publisher have been independently authenticated.
-    # Never read trust pins from GitHub metadata, the ProDesk, or a receipt.
+    # Only ship exact candidate pins in an independently authenticated
+    # transition build. The Signer pin is a Windows signer digest for the
+    # legacy route, or the approved setup-policy.json digest for GitHub.
+    # Do not enroll trust from this candidate's own download or metadata.
     return $null
 }
 function Get-CafeManagedSetupOffer([string]$Version,[string]$BatText) {
@@ -4568,8 +4569,15 @@ function Get-CafeManagedSetupOffer([string]$Version,[string]$BatText) {
             return
         }
         $pin=Get-CafeManagedSetupPins $Version
-        if($pin -isnot [hashtable] -or $pin.Count -ne 5){return}
-        foreach($field in @('Installer','Signer','Publisher','Bridge','Verifier')){
+        if($pin -isnot [hashtable]){return}
+        $fields=@('Installer','Signer','Publisher','Bridge','Verifier')
+        if($pin.ContainsKey('Scheme')){
+            if($pin.Scheme -cne 'GitHubAttestation'){return}
+            $fields+=@('Gh','Root','Proof')
+        }
+        $expectedCount=$fields.Count+[int]$pin.ContainsKey('Scheme')
+        if($pin.Count -ne $expectedCount){return}
+        foreach($field in $fields){
             if($pin[$field] -isnot [string] -or $pin[$field] -cnotmatch '\A[a-f0-9]{64}\z'){return}
         }
         $local=[Environment]::GetFolderPath([Environment+SpecialFolder]::LocalApplicationData)
@@ -4648,10 +4656,20 @@ function Invoke-CafeManagedSetupHandoff($Offer,[string]$Launcher,[string]$Verifi
         $null=Assert-CafeSetupAssetPath $root $true
         $inputs=@(
             @{Name='CafeManagedUpdateBridge.psm1';Pin='Bridge';Max=64KB},
-            @{Name='CafeManagedInstallerTrust.psm1';Pin='Verifier';Max=64KB},
             @{Name='publisher-key.xml';Pin='Publisher';Max=8192},
             @{Name='CafeManagedSetup.exe';Pin='Installer';Max=32MB}
         )
+        if($Offer.Pins.Scheme -ceq 'GitHubAttestation'){
+            $inputs+=@(
+                @{Name='CafeManagedInstallerAttestation.psm1';Pin='Verifier';Max=64KB},
+                @{Name='setup-policy.json';Pin='Signer';Max=8192},
+                @{Name='gh.exe';Pin='Gh';Max=128MB},
+                @{Name='trusted-root.jsonl';Pin='Root';Max=2MB},
+                @{Name='setup-proof.jsonl';Pin='Proof';Max=4MB}
+            )
+        }else{
+            $inputs+=@(@{Name='CafeManagedInstallerTrust.psm1';Pin='Verifier';Max=64KB})
+        }
         foreach($asset in $inputs){
             $p=Assert-CafeSetupAssetPath (Join-Path $root $asset.Name) $false -Missing
             if(-not [IO.File]::Exists($p) -and $AfterVerifiedReplacement){
@@ -4673,6 +4691,7 @@ function Invoke-CafeManagedSetupHandoff($Offer,[string]$Launcher,[string]$Verifi
         $module=Import-Module (Join-Path $root 'CafeManagedUpdateBridge.psm1') -PassThru -DisableNameChecking -Force -ErrorAction Stop
         $args=@{LauncherPath=$Launcher;ExpectedVersion=$Offer.Version;InstalledLauncherSha256=$installedSha;
                 AuthenticatedInstallerSha256=$Offer.Pins.Installer;IndependentSignerSha256=$Offer.Pins.Signer;IndependentPublisherSha256=$Offer.Pins.Publisher}
+        if($Offer.Pins.Scheme -ceq 'GitHubAttestation'){$args.UseGitHubAttestation=$true}
         if($AfterVerifiedReplacement){
             $r=& $module {param($p) Save-CafeManagedUpdateBridgeReceipt @p -ManagedSetupExplicitlyAccepted -VerifiedUpdateReplaced} $args
         }else{
