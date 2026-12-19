@@ -4,7 +4,7 @@ Set-StrictMode -Version Latest
 $ErrorActionPreference='Stop'
 if($env:GITHUB_ACTIONS -cne 'true' -or $env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or
     $env:GITHUB_REPOSITORY -cne 'fabjoncela/Cs-script' -or $env:GITHUB_EVENT_NAME -cne 'push' -or
-    $env:GITHUB_REF -cne 'refs/heads/dot/home-native-route-hosted-fixture' -or $env:CAFE_NATIVE_ROUTE_FIXTURE -cne '1'){
+    $env:GITHUB_REF -cnotin @('refs/heads/dot/home-native-route-hosted-fixture','refs/heads/dot/home-native-runlevel-evidence') -or $env:CAFE_NATIVE_ROUTE_FIXTURE -cne '1'){
     throw 'The native route experiment runs only in its dedicated disposable hosted VM.'
 }
 function Assert([bool]$Okay,[string]$Message){if(-not $Okay){throw $Message}}

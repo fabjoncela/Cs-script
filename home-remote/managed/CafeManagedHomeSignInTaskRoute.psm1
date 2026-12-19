@@ -44,7 +44,7 @@ function ConvertTo-CafeRouteSnapshot([string]$Xml,[string]$Security) {
     return $snapshot
 }
 
-function Read-CafeRouteSnapshot([string]$Snapshot,$Policy) {
+function Read-CafeRouteSnapshot([string]$Snapshot,$Policy,$NativeObservation) {
     if($Snapshot.Length -lt 4 -or $Snapshot.Length -gt 175000){throw 'Invalid sign-in route snapshot.'}
     $decoded=$script:Utf8.GetString([Convert]::FromBase64String($Snapshot))
     $sep=$decoded.IndexOf("`n",[StringComparison]::Ordinal)
@@ -77,18 +77,28 @@ function Read-CafeRouteSnapshot([string]$Snapshot,$Policy) {
     $logon=$p.SelectNodes('t:LogonType',$ns); $level=$p.SelectNodes('t:RunLevel',$ns)
     $command=$action.SelectNodes('t:Command',$ns); $args=$action.SelectNodes('t:Arguments',$ns); $cwd=$action.SelectNodes('t:WorkingDirectory',$ns)
     $context=$action.ParentNode.GetAttribute('Context')
-    if($pu.Count -ne 1 -or $tu.Count -ne 1 -or $logon.Count -ne 1 -or $level.Count -ne 1 -or
+    # Only the live native reader may bind an omitted RunLevel to this
+    # exact task snapshot. Journal/offline reads still require explicit XML.
+    $nativeLeast=($null -ne $NativeObservation -and $NativeObservation.Snapshot -ceq $Snapshot -and
+        $NativeObservation.RunLevel -is [int] -and $NativeObservation.RunLevel -eq 0)
+    if($null -ne $NativeObservation -and -not $nativeLeast){throw 'Native privilege evidence does not match this exact task.'}
+    if($level.Count -gt 1 -or ($level.Count -eq 0 -and -not $nativeLeast) -or
+       ($level.Count -eq 1 -and ($level[0].InnerText -cne 'LeastPrivilege' -or
+         $level[0].Attributes.Count -or $level[0].SelectNodes('*').Count))){
+        throw 'The sign-in task does not have verified least privilege.'
+    }
+    if($pu.Count -ne 1 -or $tu.Count -ne 1 -or $logon.Count -ne 1 -or
        $command.Count -ne 1 -or $args.Count -ne 1 -or $cwd.Count -gt 1 -or
        $action.SelectNodes('*').Count -ne (2+$cwd.Count) -or ($cwd.Count -and $cwd[0].InnerText) -or
        ($action.Attributes.Count -and ($action.Attributes.Count -ne 1 -or -not $action.HasAttribute('id'))) -or
-       $logon[0].InnerText -cne 'InteractiveToken' -or $level[0].InnerText -cne 'LeastPrivilege' -or
+       $logon[0].InnerText -cne 'InteractiveToken' -or
        $p.SelectNodes('t:GroupId',$ns).Count -or
        ($context -and $context -cne $p.GetAttribute('id')) -or
        $t.SelectNodes('t:Repetition | t:StartBoundary | t:EndBoundary | t:Delay',$ns).Count -or
        -not (Test-CafeRouteSid $pu[0].InnerText $Policy.OwnerSid) -or -not (Test-CafeRouteSid $tu[0].InnerText $Policy.OwnerSid)){
         throw 'Unrecognized or differently owned Home sign-in route.'
     }
-    foreach($element in @($command[0],$args[0],$pu[0],$tu[0],$logon[0],$level[0])){
+    foreach($element in @($command[0],$args[0],$pu[0],$tu[0],$logon[0])){
         if($element.Attributes.Count -or $element.SelectNodes('*').Count){throw 'Unexpected task value.'}
     }
     $mode=if($command[0].InnerText -ieq $Policy.PowerShellPath -and
@@ -99,9 +109,9 @@ function Read-CafeRouteSnapshot([string]$Snapshot,$Policy) {
     return @{Document=$doc;Security=$security;Command=$command[0];Arguments=$args[0];Mode=$mode}
 }
 
-function Get-CafePlannedSignInRoute($Policy,[AllowNull()][string]$Before) {
+function Get-CafePlannedSignInRoute($Policy,[AllowNull()][string]$Before,$NativeObservation) {
     if(-not $Before){throw 'An absent sign-in task cannot be planned.'}
-    $record=Read-CafeRouteSnapshot $Before $Policy
+    $record=Read-CafeRouteSnapshot $Before $Policy $NativeObservation
     if($record.Mode -cne 'Legacy'){throw 'The existing task is not the approved legacy route.'}
     $record.Command.InnerText=$Policy.ControllerPath
     $record.Arguments.InnerText='--home-sign-in'
@@ -137,12 +147,72 @@ function Get-CafeNativeSignInTask($Folder) {
     }
 }
 
-function Read-CafeNativeSignInTask($Folder,$Policy) {
+function Get-CafeNativeSignInObservation($Folder,$Policy) {
     $entry=Get-CafeNativeSignInTask $Folder
     if($null -eq $entry){return $null}
-    $snapshot=ConvertTo-CafeRouteSnapshot ([string]$entry.Xml) ([string]$entry.GetSecurityDescriptor(7))
-    $null=Read-CafeRouteSnapshot $snapshot $Policy
-    return $snapshot
+    $state=[int]$entry.State
+    $security=[string]$entry.GetSecurityDescriptor(7)
+    $snapshot=ConvertTo-CafeRouteSnapshot ([string]$entry.Xml) $security
+    # Principal and XmlText must come from the same native definition.
+    $definition=$entry.Definition
+    $level=$definition.Principal.RunLevel
+    if($level -isnot [int] -or $level -ne 0 -or
+       (ConvertTo-CafeRouteSnapshot ([string]$definition.XmlText) $security) -cne $snapshot){
+        throw 'Could not bind native least privilege to the exact registered definition.'
+    }
+    $again=Get-CafeNativeSignInTask $Folder
+    if($null -eq $again -or [int]$again.State -ne $state -or
+       (ConvertTo-CafeRouteSnapshot ([string]$again.Xml) ([string]$again.GetSecurityDescriptor(7))) -cne $snapshot){
+        throw 'The registered task changed during native privilege verification.'
+    }
+    $checkDefinition=$again.Definition
+    $checkLevel=$checkDefinition.Principal.RunLevel
+    if($checkLevel -isnot [int] -or $checkLevel -ne 0 -or
+       (ConvertTo-CafeRouteSnapshot ([string]$checkDefinition.XmlText) $security) -cne $snapshot){
+        throw 'The registered task privilege evidence changed during verification.'
+    }
+    $observed=[pscustomobject]@{Snapshot=$snapshot;RunLevel=$level;State=$state}
+    $null=Read-CafeRouteSnapshot $snapshot $Policy $observed
+    return $observed
+}
+
+function Read-CafeNativeSignInTask($Folder,$Policy) {
+    $observed=Get-CafeNativeSignInObservation $Folder $Policy
+    if($null -ne $observed){return $observed.Snapshot}
+}
+
+function New-CafeObservedSignInAction($Policy,$Observed,[string]$Replacement) {
+    $current=Read-CafeRouteSnapshot $Observed.Snapshot $Policy $Observed
+    if($current.Mode -ceq 'Legacy'){
+        $current.Command.InnerText=$Policy.ControllerPath
+        $current.Arguments.InnerText='--home-sign-in'
+    }else{
+        # Extract only the independently pinned original args and exact system
+        # program. Rebuild from the observed task; the supplied XML cannot
+        # authorize a different principal, SDDL, options, or command.
+        if($Replacement.Length -lt 4 -or $Replacement.Length -gt 175000){throw 'Invalid rollback snapshot.'}
+        $raw=$script:Utf8.GetString([Convert]::FromBase64String($Replacement))
+        $sep=$raw.IndexOf([char]10)
+        if($sep -lt 1){throw 'Invalid rollback descriptor.'}
+        $old=ConvertFrom-CafeRouteXml ($raw.Substring($sep+1))
+        $ns=[Xml.XmlNamespaceManager]::new($old.NameTable)
+        $ns.AddNamespace('t',$script:XmlNs)
+        $args=$old.SelectNodes('/t:Task/t:Actions/t:Exec/t:Arguments',$ns)
+        $command=$old.SelectNodes('/t:Task/t:Actions/t:Exec/t:Command',$ns)
+        if($command.Count -ne 1 -or $command[0].InnerText -ine $Policy.PowerShellPath -or
+           $args.Count -ne 1 -or $args[0].InnerText -cnotmatch '\A-NoProfile (?:-STA )?-WindowStyle Hidden -EncodedCommand [A-Za-z0-9+/]+={0,2}\z' -or
+           (Get-CafeRouteDigest ($script:Utf8.GetBytes($args[0].InnerText))) -cne $Policy.LegacyArgumentsSha256){
+            throw 'Rollback action does not match the independent original approval.'
+        }
+        $current.Command.InnerText=$command[0].InnerText
+        $current.Arguments.InnerText=$args[0].InnerText
+    }
+    if((ConvertTo-CafeRouteSnapshot $current.Document.DocumentElement.OuterXml $current.Security) -cne $Replacement){
+        throw 'The requested change is not the exact approved action-only change.'
+    }
+    $action=@{Execute=$current.Command.InnerText;Argument=$current.Arguments.InnerText}
+    if($current.Command.ParentNode.HasAttribute('id')){$action.Id=$current.Command.ParentNode.GetAttribute('id')}
+    return $action
 }
 
 function Set-CafeNativeSignInTaskAction([hashtable]$Action) {
@@ -153,15 +223,17 @@ function Set-CafeNativeSignInTaskAction([hashtable]$Action) {
 }
 
 function Update-CafeNativeSignInTask($Folder,$Policy,[string]$Xml,[string]$Security,[string]$Expected,[scriptblock]$SetAction) {
-    $value=Read-CafeRouteSnapshot (ConvertTo-CafeRouteSnapshot $Xml $Security) $Policy
-    $action=@{Execute=$value.Command.InnerText;Argument=$value.Arguments.InnerText}
-    if($value.Command.ParentNode.HasAttribute('id')){$action.Id=$value.Command.ParentNode.GetAttribute('id')}
-    $current=Get-CafeNativeSignInTask $Folder
-    if(-not $current -or [int]$current.State -notin @(1,3) -or
-       (ConvertTo-CafeRouteSnapshot ([string]$current.Xml) ([string]$current.GetSecurityDescriptor(7))) -cne $Expected){
+    $replacement=ConvertTo-CafeRouteSnapshot $Xml $Security
+    $current=Get-CafeNativeSignInObservation $Folder $Policy
+    if(-not $current -or $current.State -notin @(1,3) -or $current.Snapshot -cne $Expected){
         throw 'The sign-in task changed, is active, or is not readable.'
     }
+    $action=New-CafeObservedSignInAction $Policy $current $replacement
     $null=& $SetAction $action
+    $after=Get-CafeNativeSignInObservation $Folder $Policy
+    if(-not $after -or $after.State -ne $current.State -or $after.Snapshot -cne $replacement){
+        throw 'The sign-in task did not preserve the exact approved definition and native least privilege.'
+    }
 }
 
 function Invoke-CafeNativeSignInRoute($Policy,[string]$Mode,[string]$Expected,[string]$Replacement) {
@@ -177,10 +249,16 @@ function Invoke-CafeNativeSignInRoute($Policy,[string]$Mode,[string]$Expected,[s
     }finally{$self.Dispose();$identity.Dispose()}
     $held=$null
     try{
-        # A rollback to the exact pinned legacy action must still work if the
-        # new controller is missing or damaged. Forward writes always pin it.
-        $target=if($Mode -ceq 'Change'){Read-CafeRouteSnapshot $Replacement $Policy}
-        if($Mode -ceq 'Plan' -or ($target -and $target.Mode -ceq 'Managed')){
+        $service=New-Object -ComObject 'Schedule.Service'
+        $service.Connect()
+        $folder=$service.GetFolder('\')
+        if($Mode -ceq 'Read'){return Read-CafeNativeSignInTask $folder $Policy}
+        if($Mode -cnotin @('Plan','Change')){throw 'Unexpected native route operation.'}
+        $observed=Get-CafeNativeSignInObservation $folder $Policy
+        if(-not $observed -or $observed.Snapshot -cne $Expected){return $false}
+        $source=Read-CafeRouteSnapshot $Expected $Policy $observed
+        # An exact rollback must not depend on new controller files still existing.
+        if($Mode -ceq 'Plan' -or $source.Mode -ceq 'Legacy'){
             & $script:Core {param($f) Assert-CafeManagedPath (Get-CafeManagedLocalPath $f)} $Policy.ControllerPath
             $held=[IO.FileStream]::new($Policy.ControllerPath,'Open','Read','Read')
             if($held.Length -lt 1 -or $held.Length -gt 32MB){throw 'Invalid installed Home controller.'}
@@ -189,20 +267,21 @@ function Invoke-CafeNativeSignInRoute($Policy,[string]$Mode,[string]$Expected,[s
             finally{$sha.Dispose()}
             if($hash -cne $Policy.ControllerSha256){throw 'The installed Home controller is not independently authenticated.'}
         }
-        if($Mode -ceq 'Plan'){return Get-CafePlannedSignInRoute $Policy $Expected}
-        $service=New-Object -ComObject 'Schedule.Service'
-        $service.Connect()
-        $folder=$service.GetFolder('\')
-        if($Mode -ceq 'Read'){return Read-CafeNativeSignInTask $folder $Policy}
-        return Invoke-CafeSignInRouteChange $Policy $Expected $Replacement {
-            Read-CafeNativeSignInTask $folder $Policy
-        } {
-            param($xml,$sddl,$expectedState)
-            Update-CafeNativeSignInTask $folder $Policy $xml $sddl $expectedState {
+        if($Mode -ceq 'Plan'){return Get-CafePlannedSignInRoute $Policy $Expected $observed}
+        try{
+            if($Replacement -isnot [string] -or $Replacement.Length -lt 4 -or $Replacement.Length -gt 175000){return $false}
+            $desired=$script:Utf8.GetString([Convert]::FromBase64String($Replacement))
+            $sep=$desired.IndexOf([char]10)
+            if($sep -lt 1){return $false}
+            $xml=$desired.Substring($sep+1)
+            $sddl=$desired.Substring(0,$sep)
+            if((ConvertTo-CafeRouteSnapshot $xml $sddl) -cne $Replacement){return $false}
+            Update-CafeNativeSignInTask $folder $Policy $xml $sddl $Expected {
                 param($action)
                 Set-CafeNativeSignInTaskAction $action
             }
-        }
+            return $true
+        }catch{return $false}
     }finally{if($held){$held.Dispose()}}
 }
 
