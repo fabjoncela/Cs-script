@@ -21,6 +21,19 @@ function Get-CafeStarterCurrentIdentity {
     }finally{$self.Dispose();$id.Dispose()}
 }
 
+function Get-CafeStarterBootScope($Identity) {
+    # Windows can reuse session assignments on a later boot; don't let a
+    # protected previous-boot Quit record re-arm this signed-in session.
+    $records=@(Get-CimInstance -ClassName Win32_OperatingSystem -Property LastBootUpTime -OperationTimeoutSec 3 -ErrorAction Stop)
+    if($records.Count -ne 1 -or $records[0].LastBootUpTime -isnot [DateTime]){throw 'No exact native boot witness.'}
+    $boot=$records[0].LastBootUpTime.ToUniversalTime()
+    if($boot.Ticks -le 0 -or $boot -gt [DateTime]::UtcNow){throw 'Unusable native boot witness.'}
+    $ticks=$boot.Ticks.ToString([Globalization.CultureInfo]::InvariantCulture)
+    $bound=$script:Utf8.GetBytes('CafeHomeStarterBoot.1|'+$ticks+'|'+$Identity.Owner+'|'+$Identity.Logon+'|'+$Identity.Session)
+    $hash=& $script:Core {param($b) Get-CafeManagedSHA $b} $bound
+    return $hash.Substring(0,16)
+}
+
 function Test-CafeStarterDesktop([int]$Session) {
     try{
         if(-not ('CafeHomeStarterDesktop' -as [type])){
@@ -160,7 +173,9 @@ function Get-CafeStarterLocalEligibility($Policy){
     if($life.schema -isnot [int] -or $life.schema -ne 1 -or $life.scope -cne 'CafeHomeStarterLifecycle' -or
        $life.ownerSid -cne $Policy.Owner -or $life.pairTag -cne $Policy.PairTag -or $life.logonSid -cne $Policy.Logon -or
        $life.sessionId -isnot [int] -or $life.sessionId -ne $Policy.Session -or
-       $life.epoch -isnot [string] -or $life.epoch -cnotmatch '\A[a-f0-9]{32}\z'){
+       $life.epoch -isnot [string] -or $life.epoch -cnotmatch '\A[a-f0-9]{32}\z' -or
+       $Policy.BootScope -isnot [string] -or $Policy.BootScope -cnotmatch '\A[a-f0-9]{16}\z' -or
+       -not $life.epoch.StartsWith($Policy.BootScope,[StringComparison]::Ordinal)){
         throw 'No compatible exact agent lifecycle witness.'
     }
     $visible=Test-CafeStarterDesktop $Policy.Session
@@ -211,4 +226,4 @@ try{
     return $start
 }
 
-Export-ModuleMember -Function Get-CafeStarterCurrentIdentity,Test-CafeStarterDesktop,Get-CafeStarterWorkerState,Test-CafeStarterNoCS2,Read-CafeStarterLocalEnvelope,ConvertFrom-CafeStarterLocalRecord,Get-CafeStarterPairTag,Test-CafeStarterLocalSwitch,Get-CafeStarterLocalEligibility,New-CafeStarterFixedLaunchInfo
+Export-ModuleMember -Function Get-CafeStarterCurrentIdentity,Get-CafeStarterBootScope,Test-CafeStarterDesktop,Get-CafeStarterWorkerState,Test-CafeStarterNoCS2,Read-CafeStarterLocalEnvelope,ConvertFrom-CafeStarterLocalRecord,Get-CafeStarterPairTag,Test-CafeStarterLocalSwitch,Get-CafeStarterLocalEligibility,New-CafeStarterFixedLaunchInfo

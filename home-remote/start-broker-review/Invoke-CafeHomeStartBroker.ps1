@@ -36,7 +36,7 @@ try{
     # Independently installed consent is CurrentUser protected and tied to
     # this verified starter build, the exact staged agent and current pairing.
     # This entry cannot write consent, enrollment or lifecycle records.
-    $policy=@{Home=$homeRoot;Root=$root;Owner=$identity.Owner;Logon=$identity.Logon;Session=$identity.Session;Version=$version}
+    $policy=@{Home=$homeRoot;Root=$root;Owner=$identity.Owner;Logon=$identity.Logon;Session=$identity.Session;Version=$version;BootScope=(Get-CafeStarterBootScope $identity)}
     if(-not (Test-CafeStarterLocalSwitch $policy)){exit 67}
     $consentRaw=Read-CafeStarterLocalEnvelope $root 'consent' $identity.Owner $version
     $consent=ConvertFrom-CafeStarterLocalRecord $consentRaw @('schema','scope','ownerSid','pairTag','origin','agentSha256','enabled')
