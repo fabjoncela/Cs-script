@@ -122,9 +122,10 @@ function Get-CafeManagedTaskEvidence([string]$Root,[string]$PublisherPin) {
         $parent=[IO.Path]::GetDirectoryName($root)
         $settings=$encoding.GetString((Read-CafeManagedBytes (Join-Path $parent 'DeviceSettings.json') 1MB)) | ConvertFrom-Json
         if($settings.Environment -cne 'HomePC'){return 'CafeMode'}
-        $home=Join-Path $parent 'HomeRemote'
-        Assert-CafeManagedPath (Join-Path $home 'Device.json')
-        if(Test-CafeManagedExists (Join-Path $home 'UnpairPending')){return 'Disabled'}
+        # Do not shadow PowerShell's protected HOME variable.
+        $homeRemoteDirectory=Join-Path $parent 'HomeRemote'
+        Assert-CafeManagedPath (Join-Path $homeRemoteDirectory 'Device.json')
+        if(Test-CafeManagedExists (Join-Path $homeRemoteDirectory 'UnpairPending')){return 'Disabled'}
         $key=Read-CafeManagedBytes (Join-Path $root 'publisher-key.xml') 8192
         if((Get-CafeManagedSHA $key) -cne $pin){return 'TrustRequired'}
         $wanted='{"schema":1,"publisherKeySha256":"'+$pin+'"}'
