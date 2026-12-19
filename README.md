@@ -1,11 +1,11 @@
 # CafeLauncher
 
-CafeLauncher is a portable Windows setup launcher for CS2 internet cafes. It runs from a single hybrid `cafe.bat` file and provides a PowerShell/Windows Forms dashboard for player profiles, mouse and display settings, CS2 configuration, app shortcuts, and launcher updates. There is no installer or compiled build step.
+CafeLauncher is a portable Windows setup launcher for CS2 internet cafes. It runs from a single hybrid `cafe.bat` file and provides a PowerShell/Windows Forms dashboard for player profiles, mouse and display settings, CS2 configuration, app shortcuts, and launcher updates. No installation or compiled build is required to use the portable launcher.
 
 [Technical architecture and maintenance notes](./context.md)
 
 <!-- BEGIN GENERATED LAUNCHER RELEASE -->
-> Launcher release: **2026.12.19.14**. Features depend on the PC's hardware, installed programs and user permissions.
+> Launcher release: **2026.12.19.15**. Features depend on the PC's hardware, installed programs and user permissions.
 <!-- END GENERATED LAUNCHER RELEASE -->
 
 ## Download and start
@@ -16,6 +16,12 @@ CafeLauncher is a portable Windows setup launcher for CS2 internet cafes. It run
 4. Choose a player profile and use **Apply**, **Play + Exec**, **Apply Graphics**, or **Edit** for the action you want.
 
 The launcher does not require installation or administrator rights to open. Windows permissions, drivers, installed applications, and the connected hardware can limit individual operations.
+
+## Managed setup pilot for regular cafe PCs
+
+For an eligible standard Windows account, use the [independently verified enrollment release](https://github.com/fabjoncela/Cs-script/releases/tag/cafe-portable-transition-v2026.12.19.14-to-v2026.12.19.15). The enrollment seed is the .14 BAT in that release, not the .15 target. Verify the separate seed proof through your trusted deployment channel. Then launch the seed normally and choose **Update Cafe and set up the official copy and Desktop shortcut**. It verifies the specific first update and provisions a managed copy and Desktop shortcut without adding a Home Agent or scheduled task. The installed signed runtime is .14; the transition launcher and installer are .15.
+
+Existing portable copies without the verified seed stay portable, even after a normal Update. Home Mode is not part of this pilot. If verification fails, keep using the portable launcher, rather than bypassing Windows or installer checks. See the [enrollment proof notes](launcher/managed/PORTABLE-PAIR-PROOF-DRAFT.md).
 
 ## Player profiles
 
