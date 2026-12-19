@@ -484,6 +484,8 @@ The goal is no manual shortcut creation per PC. A supported older BAT still uses
 
 The review-only transition generator has a dedicated .15 setup/portable path which reuses the exact independently approved, signed .14 Internet Cafe runtime and shared-entry generation. It requires separate approval of the .15 portable template and installer provenance, verifies the compiled installer embeds those exact .14 assets without running it, and records both versions separately in its review catalog. The existing same-version generator and catalog stay unchanged. This code does not publish, activate or install anything.
 
+On the separate Home Starter pilot feature branch, a private explicit launcher Settings lane pins the frozen compatible Home add-on without changing the ordinary Home Settings pin or updater. Its offline transition review keeps the exact former sign-in action and fallback, validates the signed pilot bundle, and exercises a held-pairing commit in fixtures only. No live task writer, release, installed setup, or default Home change is authorized by that branch.
+
 #### Future plan: hands-off managed release publishing
 
 **Planned only.** A reviewed version bump merged into `main` should trigger GitHub Actions to build, test, attest, and publish a new immutable Managed Cafe release. Routine releases should require no ProDesk passphrase, server login, manual upload, or clicks in GitHub. Cafe users keep the existing one-time setup consent and receive verified updates without repeated release prompts. This is not a change to the current signed-payload flow or public Web Runner.
