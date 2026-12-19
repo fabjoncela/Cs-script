@@ -4378,6 +4378,8 @@ function Confirm-CafeHomePlayLocalGate([switch]$ChangesMayExist) {
 $script:CafeHomePlayV2=$false
 $script:CafeHomeDoAllChangesMayExist=$false
 $script:CafeHomeDoAllStage=$null
+$script:CafeHomeDoAllDetailV1=$false
+$script:CafeHomeDoAllLastDetail=''
 if($env:CAFE_HOME_PLAY_V2_ACTION){
     if($env:CAFE_HOME_ACTION -or $env:CAFE_WEB_ACTION -or $env:CAFE_WEB_REQUEST_ID -or
        $env:CAFE_WEB_RUNNER_UPDATED -or $env:CAFE_WEB_PROFILE_REVISION -or $env:CAFE_WEB_PROGRESS_DIR){exit 36}
@@ -4394,6 +4396,7 @@ if($env:CAFE_HOME_PLAY_V2_ACTION){
         if([string]::IsNullOrWhiteSpace($stage)){exit 36}
         if([IO.Path]::GetDirectoryName($stage) -ine $parent -or [IO.Path]::GetFileName($stage) -cnotmatch '^do-all-[a-f0-9]{32}\.stage$'){exit 36}
         $script:CafeHomeDoAllStage=$stage
+        $script:CafeHomeDoAllDetailV1=($env:CAFE_HOME_DO_ALL_DETAIL_V1 -ceq '1')
     }
     Confirm-CafeHomePlayLocalGate
 }
@@ -9114,6 +9117,7 @@ function Start-FaceitLogfc {
             if($WebAction){Write-CafeWebProgress -Name 'FACEIT website' -Status 'RUNNING' -Detail 'Waiting for the expected account. Complete any FACEIT challenge or sign-in prompt in Chrome.'}
             Write-Log ("logfc {0}: waiting for the sidebar account. Complete any verification in Chrome." -f $ProfileName)
             $stage='verify_website'
+            if($DoAllReason){Write-CafeHomeDoAllDetail 'waiting_faceit'}
             $check=Get-FaceitWebsiteSessionResult -Runtime $runtime -Helper $helper -Chrome $chrome -Excluded $excluded -Expected $expected -WaitMs 90000
         }
         if($check -eq 21){
@@ -9133,6 +9137,7 @@ function Start-FaceitLogfc {
             if($WebAction){Start-CafeWebProgressStage -Name 'FACEIT Anti-Cheat' -Detail 'Checking the selected profile account and connection.'}
             $result='Could not verify the account and connection in FACEIT Anti-Cheat.'
             if($script:CafeHomePlayV2){Confirm-CafeHomePlayLocalGate -ChangesMayExist}
+            if($DoAllReason){Write-CafeHomeDoAllDetail 'waiting_faceit_ac'}
             $continued=Start-FaceitAntiCheatForSelectedProfile -ProfileName $ProfileName -FromLogfc -WebAction:$WebAction -LogfcDetail ([ref]$result)
             if($continued){
                 $status='COMPLETED'
@@ -13431,6 +13436,18 @@ function Get-CafeDoAllSteamClientState {
     return 'other-session'
 }
 
+function Write-CafeHomeDoAllDetail([string]$Detail) {
+    if(-not $script:CafeHomeDoAllDetailV1 -or -not $script:CafeHomeDoAllStage -or
+       $Detail -ceq $script:CafeHomeDoAllLastDetail -or
+       $Detail -cnotin @('opening_steam','steam_started','steam_ready','steam_already_running','steam_ready_after_launch',
+                        'waiting_faceit','waiting_faceit_ac')){return}
+    # Telemetry failure must not block Steam, FACEIT, or any existing action.
+    try{
+        [IO.File]::WriteAllText($script:CafeHomeDoAllStage+'.detail',$Detail,[Text.Encoding]::ASCII)
+        $script:CafeHomeDoAllLastDetail=$Detail
+    }catch{}
+}
+
 function Wait-CafeDoAllSteamSession {
     param([ValidateRange(1,60)][int]$TimeoutSeconds=45)
     $clock=[Diagnostics.Stopwatch]::StartNew()
@@ -13443,7 +13460,10 @@ function Wait-CafeDoAllSteamSession {
         $state=Get-CafeDoAllSteamClientState
         if($state -ceq 'running'){
             $user=Get-CafeWebActiveSteamUserId
-            if($user -gt 0){return @{Status='ready';UserId=$user}}
+            if($user -gt 0){
+                Write-CafeHomeDoAllDetail 'steam_already_running'
+                return @{Status='ready';UserId=$user}
+            }
         }
         if($state -ceq 'other-session'){return @{Status='other-session';UserId=0L}}
         if($state -ceq 'closed'){
@@ -13468,8 +13488,10 @@ function Wait-CafeDoAllSteamSession {
                 if((Get-CafeDoAllSteamClientState) -ceq 'closed'){
                     Write-CafeWebProgress -Name 'Check Steam session' -Status 'RUNNING' -Detail 'Opening Steam once and waiting for its signed-in session.'
                     try{
+                        Write-CafeHomeDoAllDetail 'opening_steam'
                         Start-Process -FilePath $steam -ErrorAction Stop
                         $launchRequested=$true
+                        Write-CafeHomeDoAllDetail 'steam_started'
                         if($script:CafeHomePlayV2){$script:CafeHomeDoAllChangesMayExist=$true}
                     }catch{return @{Status='launch-unconfirmed';UserId=0L}}
                 }
@@ -13483,7 +13505,11 @@ function Wait-CafeDoAllSteamSession {
             if($state -ceq 'other-session'){return @{Status='other-session';UserId=0L}}
             if($state -ceq 'running'){
                 $user=Get-CafeWebActiveSteamUserId
-                if($user -gt 0){return @{Status='ready';UserId=$user}}
+                if($user -gt 0){
+                    if($launchRequested){Write-CafeHomeDoAllDetail 'steam_ready_after_launch'}
+                    else{Write-CafeHomeDoAllDetail 'steam_ready'}
+                    return @{Status='ready';UserId=$user}
+                }
             }
             if($clock.Elapsed.TotalSeconds -ge $TimeoutSeconds){break}
             Start-Sleep -Milliseconds 750
@@ -13569,6 +13595,7 @@ function Confirm-CafeDoAllFaceit([string]$ProfileName,[long]$SteamUserId) {
     if($login.state -ceq 'COMPLETED'){return @{Status='ready';Context=$ctx;Reused=$false}}
     if($loginReason -ceq 'faceit_wrong_account'){return @{Status=$loginReason}}
     if($loginReason -ceq 'faceit_setup'){return @{Status=$loginReason}}
+    Write-CafeHomeDoAllDetail 'waiting_faceit'
     Start-CafeWebProgressStage -Name 'Finish FACEIT sign-in' -Detail 'Complete any prompts in Chrome and open FACEIT Anti-Cheat on the PC. Cafe will recheck for 30 seconds.'
     $clock=[Diagnostics.Stopwatch]::StartNew()
     do{
@@ -13577,6 +13604,8 @@ function Confirm-CafeDoAllFaceit([string]$ProfileName,[long]$SteamUserId) {
         $reason=Get-CafeDoAllFaceitSession $ctx
         if($reason -ceq 'ready'){return @{Status='ready';Context=$ctx;Reused=$false}}
         if($reason -ceq 'faceit_wrong_account'){return @{Status=$reason}}
+        if($reason -cin @('faceit_ac_unverified','faceit_ac_not_connected')){Write-CafeHomeDoAllDetail 'waiting_faceit_ac'}
+        else{Write-CafeHomeDoAllDetail 'waiting_faceit'}
         if($clock.Elapsed.TotalSeconds -ge 30){break}
         Start-Sleep -Milliseconds 850
     }while($true)
@@ -14214,7 +14243,7 @@ if($script:GitHubRateLimitSnapshot){
 
 # Internet Cafe startup never loads, inspects, or downloads the Home Remote package.
 function Get-CafeHomeRemotePackageHash {
-    return '4c30b184ad775dd92e03fe790a7ae4f4cd1f0626e59de4935e6dae9d24bd79c3'
+    return '472629f1c307ee4c75620d4777f17bb34d3677f0d5ca5077e967fdf75cf4486e'
 }
 
 function Open-CafeHomeRemoteSettings {

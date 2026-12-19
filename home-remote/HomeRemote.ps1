@@ -598,6 +598,23 @@ try{
     }catch{return 'failed'}finally{if($process){$process.Dispose()}}
 }
 
+function Read-HomeDoAllDetail([string]$ProgressPath,[int]$Stage) {
+    if($Stage -notin @(0,1)){return}
+    $stream=$null
+    try{
+        $stream=[IO.File]::OpenRead($ProgressPath+'.detail')
+        $length=$stream.Length
+        if($length -lt 1 -or $length -gt 32){return}
+        $bytes=[byte[]]::new([int]$length)
+        if($stream.Read($bytes,0,$bytes.Length) -ne $bytes.Length -or $stream.ReadByte() -ne -1){return}
+        $detail=[Text.Encoding]::ASCII.GetString($bytes)
+        $allowed=if($Stage -eq 0){@('opening_steam','steam_started','steam_ready','steam_already_running','steam_ready_after_launch')}
+                 else{@('waiting_faceit','waiting_faceit_ac')}
+        if($detail -cin $allowed){return $detail}
+    }catch{}
+    finally{if($stream){$stream.Dispose()}}
+}
+
 function Start-HomeAdvancedAction($Job,[string]$Launcher,$Config,[ref]$ResultReason,$Managed) {
     if(-not (Test-HomeAdvancedJob $Job)){return 'failed'}
     if($Job.action -ceq 'do-all' -and -not (Test-HomeRemoteLauncherPath $Launcher -DoAll)){return 'not_ready'}
@@ -641,6 +658,7 @@ try{
     $process=$null
     $progressPath=$null
     $supportsReason=$false
+    $supportsDetail=$false
     try{
         # Setup failures are definitive because no desktop child is running
         # yet. Return a bounded result so the server can release the claim.
@@ -682,6 +700,9 @@ try{
             if($control.stop -isnot [bool] -or $control.stop){return 'skipped'}
             $capability=$control.PSObject.Properties['do_all_reason_v1']
             $supportsReason=($capability -and $capability.Value -is [bool] -and $capability.Value)
+            $detailCapability=$control.PSObject.Properties['do_all_detail_v1']
+            $supportsDetail=($detailCapability -and $detailCapability.Value -is [bool] -and $detailCapability.Value)
+            if($supportsDetail){$start.EnvironmentVariables['CAFE_HOME_DO_ALL_DETAIL_V1']='1'}
         }
         $process=[Diagnostics.Process]::Start($start)
         if($progressPath){
@@ -696,7 +717,12 @@ try{
                             $value=[IO.File]::ReadAllText($progressPath)
                             if($value -cmatch '^[0-4]$'){$stage=[Math]::Max($stage,[int]$value)}
                         }
-                        $control=Call-Home $Config.Origin $Config.Token '/device/v2/do-all-progress' @{id=$Job.id;stage=$stage}
+                        $body=@{id=$Job.id;stage=$stage}
+                        if($supportsDetail){
+                            $detail=Read-HomeDoAllDetail $progressPath $stage
+                            if($detail){$body.detail=$detail}
+                        }
+                        $control=Call-Home $Config.Origin $Config.Token '/device/v2/do-all-progress' $body
                         if($control.stop -isnot [bool] -or $control.stop){$stopAt=$clock.ElapsedMilliseconds}
                     }catch{$stopAt=$clock.ElapsedMilliseconds}
                     if($null -ne $stopAt){[IO.File]::WriteAllText($progressPath+'.stop','stop')}
@@ -727,7 +753,7 @@ try{
     finally{
         if($process){$process.Dispose()}
         if($progressPath){
-            foreach($path in @($progressPath,($progressPath+'.stop'))){
+            foreach($path in @($progressPath,($progressPath+'.stop'),($progressPath+'.detail'))){
                 Remove-Item -LiteralPath $path -Force -ErrorAction SilentlyContinue
             }
         }
@@ -1500,7 +1526,7 @@ function Show-HomeAgentTray($Managed) {
                      'Write-HomeRemoteLog','Test-HomeAgentCS2Session','Start-HomeAction','Test-HomeAgentDispatchAllowed',
                      'Test-CafeSteamFastPath','Get-CafeSteamPrimaryCandidates','Invoke-HomeSteamFastPath',
                      'Send-HomeAgentResult','ConvertTo-HomeWakeSummary','Invoke-HomeAgentWork','Test-HomeUnlockedDesktop',
-                     'Test-HomeAdvancedJob','Test-HomeV2JobFields','Start-HomeAdvancedAction','Get-HomeAdvertisedActions','Invoke-HomeAgentPoll','Set-CafeHomeAgentError')
+                     'Test-HomeAdvancedJob','Test-HomeV2JobFields','Start-HomeAdvancedAction','Read-HomeDoAllDetail','Get-HomeAdvertisedActions','Invoke-HomeAgentPoll','Set-CafeHomeAgentError')
         if($Managed){
             $functions+=@('Test-HomeManagedSafeItem','Read-HomeManagedRecord','Get-HomeManagedFileDigest','Get-HomeManagedBootstrap',
                           'Test-HomeManagedRecordIdentity','Test-HomeManagedLaunch','Test-HomeManagedStop',

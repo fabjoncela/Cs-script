@@ -20,6 +20,7 @@ function Get-CafeDoAllSteamClientState {$script:ClientState}
 function Get-CafeWebActiveSteamUserId {$script:ActiveUser}
 function Get-SteamExecutable {if($script:Scenario -cne 'missing'){$script:SteamFixture}}
 function Write-CafeWebProgress {}
+function Write-CafeHomeDoAllDetail([string]$Detail) {$script:DetailTrace+=@($Detail)}
 function Start-Process {
     [CmdletBinding()]
     param($FilePath)
@@ -42,12 +43,21 @@ try{
         @('launch-failure','closed',0L,$true,$false,'launch-unconfirmed',1)
     )){
         $script:Scenario=$row[0];$script:ClientState=$row[1];$script:ActiveUser=$row[2]
-        $script:LaunchAllowed=$row[3];$script:CafeHomePlayV2=$row[4];$script:Starts=0
+        $script:LaunchAllowed=$row[3];$script:CafeHomePlayV2=$row[4];$script:Starts=0;$script:DetailTrace=@()
         $result=Wait-CafeDoAllSteamSession -TimeoutSeconds 1
         if($result.Status -cne $row[5] -or $script:Starts -ne $row[6]){
             throw "Steam preflight failed $($row[0]): $($result.Status), $script:Starts starts."
         }
         if($row[5] -ceq 'ready' -and $result.UserId -ne 21L){throw 'Stale Steam user was accepted.'}
+        $expectedDetail=switch -CaseSensitive ($row[0]){
+            'already-running' {'steam_already_running'}
+            'cold-with-stale-id' {'opening_steam,steam_started,steam_ready_after_launch'}
+            'paired-cold' {'opening_steam,steam_started,steam_ready_after_launch'}
+            'launch-failure' {'opening_steam'}
+            default {''}
+        }
+        if(($script:DetailTrace -join ',') -cne $expectedDetail){throw ('Unexpected Steam detail: '+$row[0])}
+
     }
     'Do All Steam preflight fixtures passed (no actual launch or credential entry).'
 }finally{

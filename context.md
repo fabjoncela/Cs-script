@@ -406,6 +406,8 @@ The agent advertises usable permissions through /device/v2/poll, checks them aga
 
 The private Do All worker derives its progress and stop file location from the local configuration path passed into its isolated runspace. A setup failure before the local worker starts is published as a failed outcome instead of leaving the claim pending; an acknowledged stop before launch publishes skipped. The fixed action scope, cancellation handshake, and one-job limit remain unchanged. The Windows runspace fixture checks both cases without launching any desktop process.
 
+During a tracked Do All, a server may advertise the boolean do_all_detail_v1 capability on its first progress response. Compatible Windows workers can then attach only a stage-specific, fixed Steam or FACEIT status code on the existing progress call. Older servers and launchers keep stage-only progress. The worker never sends process output, a path, a profile account name, or credentials. A Steam launch request is not proof the app opened; Steam readiness uses the existing active-session check. Progress remains best effort, so a short-lived detail may not be visible between polls.
+
 ### One verified Cafe launcher in both Windows modes (planned)
 
 **Status:** The signed Home updater foundation is merged in [PR #108](https://github.com/fabjoncela/Cs-script/pull/108). The next launcher/migration components are review work, not activated on production PCs. No production managed runtime, signed first-install bootstrap, or paired migration has been verified. Keep the current distribution functional until the rollout gates below pass.
