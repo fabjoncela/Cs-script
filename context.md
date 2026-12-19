@@ -349,7 +349,7 @@ Changes to those test scripts trigger CI on pull requests and pushes to `main`.
 The `publish-drive` job runs after all five validation jobs for pushes to `main` and manual dispatches from `main`.
 
 - It skips pushes that did not change `cafe.bat`.
-- When configured, it posts the validated release to the Apps Script endpoint in `tools/google-drive-sync/Code.gs`. The script updates the existing `cafe.bat` in the configured Drive folder in place, preserving its Drive file ID and folder link.
+- When configured, it posts the validated release to the Apps Script endpoint in `tools/google-drive-sync/Code.gs`. The script updates the existing `cafe.bat` in the configured Drive folder in place, preserving its Drive file ID and folder link. Publication requires the endpoint to confirm full UTF-8 content equality (`unchanged: true`), repeating the same request once after a write. The job logs the matching source SHA-256.
 
 The checks cover:
 

@@ -18,7 +18,9 @@ if([string]::IsNullOrWhiteSpace($env:DRIVE_SYNC_URL) -or [string]::IsNullOrWhite
 }
 
 $batPath=Join-Path $repoRoot 'cafe.bat'
-$content=[IO.File]::ReadAllText($batPath,[Text.Encoding]::UTF8)
+$bytes=[IO.File]::ReadAllBytes($batPath)
+$content=[Text.UTF8Encoding]::new($false,$true).GetString($bytes)
+$digest=(Get-FileHash -LiteralPath $batPath -Algorithm SHA256).Hash.ToLowerInvariant()
 $versionMatch=[regex]::Match($content,'(?m)^# CAFE_RELEASE=(\d{4}\.\d{2}\.\d{2}\.\d+)\s*$')
 if(-not $versionMatch.Success){throw 'cafe.bat does not contain a valid CAFE_RELEASE marker.'}
 $release=$versionMatch.Groups[1].Value
@@ -42,6 +44,16 @@ if(-not [bool]$okProperty.Value){
 if([string]$releaseProperty.Value -ne $release){
     throw "Google Drive updater returned a different release than $release."
 }
-Write-Host "Google Drive cafe.bat updated in place to release $release."
+# Code.gs returns unchanged=true only after comparing the existing Drive
+# blob's entire UTF-8 text with this payload while holding the script lock.
+# If we just wrote the file, repeat the same idempotent request for readback.
+if($response.PSObject.Properties['unchanged'] -and $response.unchanged -is [bool] -and !$response.unchanged){
+    $response=Invoke-RestMethod -Uri $env:DRIVE_SYNC_URL -Method Post -ContentType 'application/json; charset=utf-8' -Body $payload -TimeoutSec 60
+}
+if($response.ok -isnot [bool] -or !$response.ok -or $response.release -cne $release -or
+   $response.unchanged -isnot [bool] -or !$response.unchanged){
+    throw "Drive did not confirm matching cafe.bat content for $release."
+}
+Write-Host "Drive confirmed matching UTF-8 cafe.bat for $release (source SHA-256 $digest)."
 # git diff --quiet returns 1 when cafe.bat changed; that is expected on publish.
 exit 0
