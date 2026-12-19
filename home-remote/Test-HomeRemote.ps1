@@ -76,8 +76,8 @@ try{
         throw 'The tray status snapshot must update after its first write.'
     }
 
-    $needed=@('Get-HomeAgentArguments','Get-HomeAgentTaskDigest','Get-HomeAgentSummary','Get-HomeAgentConnectionFreshness',
-              'Test-HomeAgentDispatchAllowed','Send-HomeAgentResult','Invoke-HomeAgentWork',
+    $needed=@('Get-HomeAgentArguments','Get-HomeStagedAgentArguments','Get-HomeAgentTaskIdentity','Get-HomeAgentTaskDigest','Get-HomeAgentSummary','Get-HomeAgentConnectionFreshness',
+              'Test-HomeAgentDispatchAllowed','Send-HomeAgentReceipt','Send-HomeAgentResult','Invoke-HomeAgentWork',
               'ConvertTo-HomeWakeSummary','Format-HomeWakeSummary','Get-HomeAdvertisedActions','Invoke-HomeAgentPoll',
               'Test-HomeAdvancedJob','Test-HomeV2JobFields','Start-HomeAdvancedAction','Save-HomeRemoteAllowed','Set-CafeHomeAgentError')
     foreach($name in $needed){
@@ -283,6 +283,7 @@ try{
                     throw [HomeRemoteFixtureHttpError]::new($script:fixtureFailure)
                 }
             }else{$script:trayState.Quitting=$true}
+            return @{ok=$true}
         }else{throw "Unexpected tray route: $Route"}
     }
     $script:fixtureProtocolTest=$true
@@ -368,7 +369,7 @@ try{
     }
     function Call-Home($Origin,$Token,$Route,$Body) {
         $script:routes+=@($Route)
-        if($script:routes.Count -gt 6){$script:trayState.Quitting=$true}
+        if($script:routes.Count -gt 9){$script:trayState.Quitting=$true}
         if($Route -ceq '/device/v2/poll'){
             if((($Body.Keys|Sort-Object) -join ',') -cne 'allowed,ready'){throw 'Unexpected V2 poll fields.'}
             if(-not $script:trayState.Quitting){
@@ -377,15 +378,28 @@ try{
                 return @{job=$advancedJob}
             }
         }elseif($Route -ceq '/device/v2/result'){
-            $script:trayState.Quitting=$true
             if((($Body.Keys|Sort-Object) -join ',') -cne 'id,result' -or $Body.id -cne ('j'*43)){throw 'Unexpected V2 result fields.'}
+            $script:resultAttempts++
             $script:v2Outcome=$Body.result
-            if($script:deniedResult){throw [HomeRemoteFixtureHttpError]::new(404)}
+            if($script:deniedResult){
+                $script:trayState.Quitting=$true
+                throw [HomeRemoteFixtureHttpError]::new(404)
+            }
+            if($script:resultAttempts -eq 1){
+                if($script:case -ceq 'before-save'){throw [HomeRemoteFixtureHttpError]::new(503)}
+                $script:resultSaves++
+                if($script:case -ceq 'after-save'){throw [Net.WebException]::new('Fixture lost reply')}
+            }elseif($script:case -ceq 'before-save'){$script:resultSaves++}
+            $script:trayState.Quitting=$true
+            return @{ok=$true}
         }else{throw 'Advanced work must not touch a V1 route.'}
     }
     $signal=[Threading.AutoResetEvent]::new($false)
     try{
-        foreach($case in @('off','locked','revoked','allowed','result-failed')){
+        foreach($case in @('off','locked','revoked','allowed','result-failed','before-save','after-save')){
+            $script:case=$case
+            $script:resultAttempts=0
+            $script:resultSaves=0
             $script:trayState=@{Paused=$false;Quitting=$false;Ready=$false;LastPoll=[long]0;Connection='starting'}
             $script:routes=@()
             $script:advancedLaunches=0
@@ -396,10 +410,14 @@ try{
             $script:deniedResult=$case -ceq 'result-failed'
             Invoke-HomeAgentWork $script:trayState $signal
             $advertises=$case -cnotin @('off','locked')
-            $runs=$case -cin @('allowed','result-failed')
+            $runs=$case -cin @('allowed','result-failed','before-save','after-save')
+            $retry=$case -cin @('before-save','after-save')
+            $expectedRoutes=if($retry){'/device/v2/poll,/device/v2/result,/device/v2/result,/device/v2/poll'}
+                            else{'/device/v2/poll,/device/v2/result,/device/v2/poll'}
             if(('play-exec' -cin $script:advertised) -ne $advertises -or $script:advancedLaunches -ne [int]$runs -or
                $script:v2Outcome -cne $(if($runs){'partial'}else{'not_ready'}) -or
-               ($script:routes -join ',') -cne '/device/v2/poll,/device/v2/result,/device/v2/poll'){
+               $script:resultSaves -ne [int](-not $script:deniedResult) -or
+               ($script:routes -join ',') -cne $expectedRoutes){
                 throw "Advanced protocol not enforced for fixture case $case."
             }
         }
@@ -437,7 +455,7 @@ function Invoke-CafeWebApplyProfile($ProfileName) {
     [pscustomobject]@{schemaVersion=1;state='COMPLETED';result=@{data=@{executionOutcomeKnown=$true}}}
 }
 '@
-    foreach($name in @('Invoke-CafeWebDoAll','New-CafeWebProfileActionEnvelope','Get-CafeDoAllFaceitBlockerText')){
+    foreach($name in @('Write-CafeHomeDoAllOutcome','Invoke-CafeWebDoAll','New-CafeWebProfileActionEnvelope','Get-CafeDoAllFaceitBlockerText')){
         $definition=$ast.Find({param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -ceq $name},$true)
         . ([scriptblock]::Create($definition.Extent.Text))
     }
@@ -528,7 +546,7 @@ function Invoke-CafeWebApplyProfile($ProfileName) {
     }
     # Run the private entry and actual ordered chain against disposable mocks.
     $doAllFunctions=@($ast.FindAll({param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst]},$true) |
-        Where-Object {$_.Name -cin @('Invoke-CafeWebDoAll','New-CafeWebProfileActionEnvelope','Get-CafeDoAllFaceitBlockerText')} |
+        Where-Object {$_.Name -cin @('Write-CafeHomeDoAllOutcome','Invoke-CafeWebDoAll','New-CafeWebProfileActionEnvelope','Get-CafeDoAllFaceitBlockerText')} |
         ForEach-Object {$_.Extent.Text})
     $doAllStub=@'
 function Start-CafeWebProgressStage {}

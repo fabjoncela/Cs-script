@@ -330,7 +330,7 @@ function Get-HomeAgentPollIdentity([string]$Digest,[string]$Launcher,[string]$Ve
     return $identity
 }
 
-function Call-Home([string]$Origin,[string]$Token,[string]$Route,$Body,[bool]$Paused=$false) {
+function Call-Home([string]$Origin,[string]$Token,[string]$Route,$Body,[bool]$Paused=$false,[string]$PlayBlocker='') {
     if(-not (Test-Origin $Origin) -or $Token -cnotmatch '^[A-Za-z0-9_-]{43}$'){throw 'Invalid Home Remote configuration.'}
     $headers=@{Authorization=('Bearer '+$Token)}
     if($Route -cin @('/device/poll','/device/v2/poll') -and $agentPollIdentity.Build -cmatch '\A[a-f0-9]{12}\z'){
@@ -340,6 +340,9 @@ function Call-Home([string]$Origin,[string]$Token,[string]$Route,$Body,[bool]$Pa
         }
     }
     if($Paused -and $Route -cin @('/device/poll','/device/v2/poll')){$headers['X-Cafe-Agent-Readiness']='paused'}
+    if($Route -ceq '/device/v2/poll' -and $PlayBlocker -cin @('permissions','desktop_locked','launcher_missing','launcher_incompatible','do_all_incompatible')){
+        $headers['X-Cafe-Play-Blocker']=$PlayBlocker
+    }
     Invoke-RestMethod -Method Post -Uri ($Origin+$Route) -Headers $headers -ContentType 'application/json' -Body (ConvertTo-Json -InputObject $Body -Compress) -UseBasicParsing -MaximumRedirection 0 -TimeoutSec 6
 }
 
@@ -671,7 +674,7 @@ function Read-HomeDoAllDetail([string]$ProgressPath,[int]$Stage) {
     finally{if($stream){$stream.Dispose()}}
 }
 
-function Start-HomeAdvancedAction($Job,[string]$Launcher,$Config,[ref]$ResultReason,$Managed) {
+function Start-HomeAdvancedAction($Job,[string]$Launcher,$Config,[ref]$ResultReason,$Managed,[ref]$ResultSteps) {
     if(-not (Test-HomeAdvancedJob $Job)){return 'failed'}
     if($Job.action -ceq 'do-all' -and -not (Test-HomeRemoteLauncherPath $Launcher -DoAll)){return 'not_ready'}
     if(-not (Test-HomeMode) -or -not (Test-HomeRemoteLauncherPath $Launcher -Advanced) -or
@@ -714,6 +717,7 @@ try{
     $process=$null
     $progressPath=$null
     $supportsReason=$false
+    $supportsOutcome=$false
     $supportsDetail=$false
     try{
         # Setup failures are definitive because no desktop child is running
@@ -759,6 +763,10 @@ try{
             $detailCapability=$control.PSObject.Properties['do_all_detail_v1']
             $supportsDetail=($detailCapability -and $detailCapability.Value -is [bool] -and $detailCapability.Value)
             if($supportsDetail){$start.EnvironmentVariables['CAFE_HOME_DO_ALL_DETAIL_V1']='1'}
+            $start.EnvironmentVariables.Remove('CAFE_HOME_DO_ALL_OUTCOMES_V1')
+            $outcomeCapability=$control.PSObject.Properties['do_all_outcomes_v1']
+            $supportsOutcome=($outcomeCapability -and $outcomeCapability.Value -is [bool] -and $outcomeCapability.Value)
+            if($supportsOutcome){$start.EnvironmentVariables['CAFE_HOME_DO_ALL_OUTCOMES_V1']='1'}
         }
         $process=[Diagnostics.Process]::Start($start)
         if($progressPath){
@@ -790,6 +798,16 @@ try{
             try{$process.Kill()}catch{}
             return 'interrupted'
         }
+        if($progressPath -and $supportsOutcome -and $process.ExitCode -in (60..69)){
+            $reasons=@('steam_sign_in','steam_not_found','steam_open_not_allowed','steam_other_session','steam_desktop_locked',
+                       'steam_launch_unconfirmed','steam_not_ready_in_time','steam_closed','steam_cs2_target_unverified','steam_cs2_running')
+            if($ResultReason){$ResultReason.Value=$reasons[$process.ExitCode-60]}
+            switch($process.ExitCode){
+                65 {return 'interrupted'}
+                69 {return 'blocked_cs2'}
+                default {return 'skipped'}
+            }
+        }
         if($progressPath -and ($process.ExitCode -in (40..45) -or $process.ExitCode -in (50..55))){
             $reasons=@('faceit_setup','faceit_website_unverified','faceit_wrong_account','faceit_ac_unverified','faceit_ac_not_connected','faceit_manual_timeout')
             if($supportsReason -and $ResultReason){$ResultReason.Value=$reasons[$process.ExitCode % 10]}
@@ -809,7 +827,20 @@ try{
     finally{
         if($process){$process.Dispose()}
         if($progressPath){
-            foreach($path in @($progressPath,($progressPath+'.stop'),($progressPath+'.detail'))){
+            if($supportsOutcome -and $ResultSteps){
+                # One bounded ASCII bit set. Neither local paths nor raw child output are sent.
+                $evidence=$null
+                try{
+                    $evidence=[IO.File]::OpenRead($progressPath+'.outcome')
+                    if($evidence.Length -eq 1){
+                        $bits=$evidence.ReadByte()
+                        if($bits -ge 48 -and $bits -le 55 -and $evidence.ReadByte() -eq -1){
+                            $ResultSteps.Value=[string][char]$bits
+                        }
+                    }
+                }catch{}finally{if($evidence){$evidence.Dispose()}}
+            }
+            foreach($path in @($progressPath,($progressPath+'.stop'),($progressPath+'.detail'),($progressPath+'.outcome'),($progressPath+'.outcome.tmp'))){
                 Remove-Item -LiteralPath $path -Force -ErrorAction SilentlyContinue
             }
         }
@@ -909,115 +940,272 @@ function Write-HomeAgentSnapshot($Record) {
     finally{Remove-Item -LiteralPath $tmp -Force -ErrorAction SilentlyContinue}
 }
 
-function Get-HomeAgentTaskDigest([string]$Arguments) {
-    # Recognize only this script's fixed, digest-pinned startup template.
+function Get-HomeStagedAgentArguments([string]$Digest,[string]$Previous) {
+    # A fixed two-slot bootstrap. Previous is taken only from a recognized task
+    # with verified bytes, never from the server, the config, or a mutable pointer.
+    if($Digest -cnotmatch '\A[a-f0-9]{64}\z' -or ($Previous -and $Previous -cnotmatch '\A[a-f0-9]{64}\z')){
+        throw 'Invalid Home Remote package pin.'
+    }
+    $startupCode=@'
+$ErrorActionPreference='Stop'
+$packages=@('CURRENT_DIGEST','PREVIOUS_DIGEST')
+$folder=Join-Path $env:LOCALAPPDATA 'CafeLauncher\HomeRemote'
+foreach($digest in $packages){
+    if(-not $digest){continue}
+    try{
+        $path=Join-Path $folder ('HomeRemote-'+$digest+'.ps1')
+        $file=Get-Item -LiteralPath $path -ErrorAction Stop
+        if($file.Length -lt 1 -or $file.Length -gt 1MB -or ($file.Attributes -band [IO.FileAttributes]::ReparsePoint)){continue}
+        $bytes=[IO.File]::ReadAllBytes($path)
+        $sha=[Security.Cryptography.SHA256]::Create()
+        try{$actual=[BitConverter]::ToString($sha.ComputeHash($bytes)).Replace('-','').ToLowerInvariant()}finally{$sha.Dispose()}
+        if($actual -cne $digest){continue}
+        & ([ScriptBlock]::Create([Text.Encoding]::UTF8.GetString($bytes))) -Mode Agent -PackageHash $digest
+        # A clean return covers both intentional Quit and an already-running
+        # agent. Neither is a reason to try to launch an older agent.
+        exit 0
+    }catch{}
+}
+exit 1
+'@
+    $startupCode=$startupCode.Replace('CURRENT_DIGEST',$Digest).Replace('PREVIOUS_DIGEST',$Previous)
+    return '-NoProfile -STA -WindowStyle Hidden -EncodedCommand '+[Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($startupCode))
+}
+
+function Get-HomeAgentTaskIdentity([string]$Arguments) {
     if($Arguments -cnotmatch '^-NoProfile (?:-STA )?-WindowStyle Hidden -EncodedCommand ([A-Za-z0-9+/=]+)$'){return}
     try{
         $decoded=[Text.Encoding]::Unicode.GetString([Convert]::FromBase64String($Matches[1]))
+        $pair=[regex]::Match($decoded,'(?m)^\$packages=@\(''([a-f0-9]{64})'',''([a-f0-9]{64}|)''\)\r?$')
+        if($pair.Success){
+            $digest=$pair.Groups[1].Value
+            $previous=$pair.Groups[2].Value
+            if($Arguments -ceq (Get-HomeStagedAgentArguments $digest $previous)){
+                return @{Digest=$digest;Previous=$previous;Staged=$true}
+            }
+            return
+        }
         $hashes=[regex]::Matches($decoded,"'([a-f0-9]{64})'")
         if($hashes.Count -ne 2 -or $hashes[0].Groups[1].Value -cne $hashes[1].Groups[1].Value){return}
         $digest=$hashes[0].Groups[1].Value
         if($Arguments -ceq (Get-HomeAgentArguments $digest) -or
-           $Arguments -ceq (Get-HomeAgentArguments $digest -Legacy)){return $digest}
+           $Arguments -ceq (Get-HomeAgentArguments $digest -Legacy)){return @{Digest=$digest;Previous='';Staged=$false}}
     }catch{}
+}
+
+function Get-HomeAgentTaskDigest([string]$Arguments) {
+    return (Get-HomeAgentTaskIdentity $Arguments).Digest
+}
+
+function Test-HomeAgentPackagePin([string]$Path,[string]$Digest) {
+    if($Digest -cnotmatch '\A[a-f0-9]{64}\z'){return $false}
+    try{
+        $file=Get-Item -LiteralPath $Path -ErrorAction Stop
+        return (-not $file.PSIsContainer -and $file.Length -gt 0 -and $file.Length -le 1MB -and
+            -not ($file.Attributes -band [IO.FileAttributes]::ReparsePoint) -and
+            (Get-FileHash -LiteralPath $Path -Algorithm SHA256 -ErrorAction Stop).Hash -ieq $Digest)
+    }catch{return $false}
+}
+
+function Save-HomeAgentStagedPackage([string]$Source,[string]$Digest) {
+    if(-not (Test-HomeAgentPackagePin $Source $Digest)){throw 'Home Remote package verification failed.'}
+    $target=Join-Path $root ('HomeRemote-'+$Digest+'.ps1')
+    if(Test-HomeAgentPackagePin $target $Digest){return}
+    $temp=Join-Path $root ([guid]::NewGuid().ToString('N')+'.stage')
+    try{
+        Copy-Item -LiteralPath $Source -Destination $temp -ErrorAction Stop
+        if(-not (Test-HomeAgentPackagePin $temp $Digest)){throw 'Home Remote package verification failed.'}
+        if([IO.File]::Exists($target)){[IO.File]::Replace($temp,$target,[NullString]::Value)}
+        else{[IO.File]::Move($temp,$target)}
+    }finally{Remove-Item -LiteralPath $temp -ErrorAction SilentlyContinue}
+}
+
+function Get-HomeStartupAccount {
+    $account=[Security.Principal.WindowsIdentity]::GetCurrent()
+    try{return @{Name=$account.Name;Sid=$account.User.Value}}finally{$account.Dispose()}
+}
+
+function Test-HomeStartupTaskOwner([string]$TaskUser,$Account) {
+    if($TaskUser -in @($Account.Name,$Account.Sid)){return $true}
+    try{return ([Security.Principal.NTAccount]::new($TaskUser).Translate([Security.Principal.SecurityIdentifier]).Value -ceq $Account.Sid)}
+    catch{return $false}
+}
+
+function Test-HomeLegacyAgentInSession([string]$Arguments,$Account) {
+    if(-not $Arguments){return $false}
+    $session=[Diagnostics.Process]::GetCurrentProcess().SessionId
+    $legacyCommandPattern='(?i)-EncodedCommand\s+'+[regex]::Escape(($Arguments -split ' ')[-1])+'(?:\s|$)'
+    foreach($candidate in Get-CimInstance -ClassName Win32_Process -Filter "Name='powershell.exe' AND SessionId=$session" -ErrorAction Stop){
+        if($candidate.ExecutablePath -ieq $psExe -and $candidate.CommandLine -match $legacyCommandPattern){
+            $ownerSid=Invoke-CimMethod -InputObject $candidate -MethodName GetOwnerSid -ErrorAction Stop
+            if($ownerSid.ReturnValue -eq 0 -and $ownerSid.Sid -ceq $Account.Sid){return $true}
+        }
+    }
+    return $false
 }
 
 function Start-HomeAgent {
     param([switch]$EnableSignIn)
     if(-not (Test-HomeMode) -or -not (Test-Path -LiteralPath $configPath -PathType Leaf)){throw 'Home PC has not been paired.'}
-    if(Read-HomeAgentSnapshot){return}
-    $package=Join-Path $root 'HomeRemote.ps1'
-    if((Get-FileHash -LiteralPath $package -Algorithm SHA256).Hash -ine $PackageHash){throw 'Home Remote package verification failed.'}
-    $argsRemote=Get-HomeAgentArguments $PackageHash
-    $account=[Security.Principal.WindowsIdentity]::GetCurrent()
-    $existing=Get-ScheduledTask -TaskName $runName -TaskPath '\' -ErrorAction SilentlyContinue
-    $legacyProcesses=@()
-    if($existing){
-        $action=$existing.Actions
-        $taskUser=[string]$existing.Principal.UserId
-        $taskIsOurs=($taskUser -in @($account.Name,$account.User.Value))
-        if(-not $taskIsOurs){
-            try{$taskIsOurs=([Security.Principal.NTAccount]::new($taskUser).Translate([Security.Principal.SecurityIdentifier]).Value -ceq $account.User.Value)}
-            catch{}
+    if(Read-HomeAgentSnapshot){return 'agent_running'}
+    $account=Get-HomeStartupAccount
+    # Existing agents own this mutex throughout dispatch, even while the
+    # local status snapshot is missing/stale. Never kill one to upgrade.
+    $gate=[Threading.Mutex]::new($false,('Local\CafeHomeRemote-'+$account.Sid))
+    $held=$false
+    $taskChanged=$false
+    $oldArgs=''
+    $argsRemote=''
+    try{
+        try{$held=$gate.WaitOne(0)}catch [Threading.AbandonedMutexException]{$held=$true}
+        if(-not $held){return 'agent_running'}
+        $staged=Join-Path $root ('HomeRemote-'+$PackageHash+'.ps1')
+        $flat=Join-Path $root 'HomeRemote.ps1'
+        if(-not (Test-HomeAgentPackagePin $staged $PackageHash)){Save-HomeAgentStagedPackage $flat $PackageHash}
+        $existing=Get-ScheduledTask -TaskName $runName -TaskPath '\' -ErrorAction SilentlyContinue
+        $previous=''
+        if($existing){
+            $action=$existing.Actions
+            if($action.Count -ne 1 -or $action[0].Execute -ine $psExe -or
+               -not (Test-HomeStartupTaskOwner ([string]$existing.Principal.UserId) $account)){
+                throw 'The existing Home Remote startup task was not recognized. It was left unchanged.'
+            }
+            $oldArgs=[string]$action[0].Arguments
+            $identity=Get-HomeAgentTaskIdentity $oldArgs
+            if(-not $identity){throw 'The existing Home Remote startup task was not recognized. It was left unchanged.'}
+            if(-not $identity.Staged -and (Test-HomeLegacyAgentInSession $oldArgs $account)){return 'agent_running'}
+            $oldPackage=if($identity.Staged){Join-Path $root ('HomeRemote-'+$identity.Digest+'.ps1')}else{$flat}
+            if($identity.Digest -cne $PackageHash -and (Test-HomeAgentPackagePin $oldPackage $identity.Digest)){
+                Save-HomeAgentStagedPackage $oldPackage $identity.Digest
+                $previous=$identity.Digest
+            }elseif($identity.Previous -and $identity.Previous -cne $PackageHash -and
+               (Test-HomeAgentPackagePin (Join-Path $root ('HomeRemote-'+$identity.Previous+'.ps1')) $identity.Previous)){
+                $previous=$identity.Previous
+            }
+            # Keep the current task and its choice of rollback slot untouched
+            # when it already names this verified package.
+            if($identity.Staged -and $identity.Digest -ceq $PackageHash){$argsRemote=$oldArgs}
         }
-        if($action.Count -ne 1 -or $action[0].Execute -ine $psExe -or
-           -not $taskIsOurs -or
-           -not (Get-HomeAgentTaskDigest $action[0].Arguments)){
-            throw 'The existing Home Remote startup task was not recognized. It was left unchanged.'
+        if(-not $argsRemote){$argsRemote=Get-HomeStagedAgentArguments $PackageHash $previous}
+        if($oldArgs -cne $argsRemote -and ($existing -or $EnableSignIn)){
+            if(Test-HomeAgentCS2Session){return 'cs2_running'}
+            $taskAction=New-ScheduledTaskAction -Execute $psExe -Argument $argsRemote
+            if($existing){
+                # Switch just the action after both verified slots exist. All
+                # prior triggers and the principal remain unchanged.
+                Set-ScheduledTask -TaskName $runName -TaskPath '\' -Action $taskAction -ErrorAction Stop | Out-Null
+            }else{
+                $trigger=New-ScheduledTaskTrigger -AtLogOn -User $account.Name
+                $principal=New-ScheduledTaskPrincipal -UserId $account.Name -LogonType Interactive -RunLevel Limited
+                $settings=New-ScheduledTaskSettingsSet -ExecutionTimeLimit ([TimeSpan]::Zero) -MultipleInstances IgnoreNew -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries
+                Register-ScheduledTask -TaskName $runName -TaskPath '\' -Action $taskAction -Trigger $trigger -Principal $principal -Settings $settings -ErrorAction Stop | Out-Null
+            }
+            $taskChanged=$true
         }
-        $legacyArgs=[string]$action[0].Arguments
-        if($legacyArgs -cne $argsRemote){
-            $session=[Diagnostics.Process]::GetCurrentProcess().SessionId
-            $legacyCommandPattern='(?i)-EncodedCommand\s+'+[regex]::Escape(($legacyArgs -split ' ')[-1])+'(?:\s|$)'
-            foreach($candidate in Get-CimInstance -ClassName Win32_Process -Filter "Name='powershell.exe' AND SessionId=$session"){
-                if($candidate.ExecutablePath -ieq $psExe -and $candidate.CommandLine -match $legacyCommandPattern){
-                    $ownerSid=Invoke-CimMethod -InputObject $candidate -MethodName GetOwnerSid
-                    if($ownerSid.ReturnValue -eq 0 -and $ownerSid.Sid -ceq $account.User.Value){$legacyProcesses+=@($candidate)}
-                }
+    }finally{
+        if($held){$gate.ReleaseMutex()}
+        $gate.Dispose()
+    }
+    try{Start-Process -FilePath $psExe -ArgumentList $argsRemote -WindowStyle Hidden -ErrorAction Stop}
+    catch{
+        # A synchronous launch failure restores the prior task, but never
+        # overwrites a task another operation has since changed.
+        if($taskChanged){
+            $current=Get-ScheduledTask -TaskName $runName -TaskPath '\' -ErrorAction SilentlyContinue
+            if($current -and (Test-HomeStartupTaskOwner ([string]$current.Principal.UserId) $account) -and
+               $current.Actions.Count -eq 1 -and $current.Actions[0].Execute -ieq $psExe -and
+               $current.Actions[0].Arguments -ceq $argsRemote){
+                if($oldArgs){
+                    $oldAction=New-ScheduledTaskAction -Execute $psExe -Argument $oldArgs
+                    Set-ScheduledTask -TaskName $runName -TaskPath '\' -Action $oldAction -ErrorAction Stop | Out-Null
+                }else{Unregister-ScheduledTask -TaskName $runName -TaskPath '\' -Confirm:$false -ErrorAction Stop}
             }
         }
+        throw
     }
-    if($existing -and $legacyArgs -cne $argsRemote){
-        $taskAction=New-ScheduledTaskAction -Execute $psExe -Argument $argsRemote
-        # Change only the pinned program; retain the user's existing sign-in settings.
-        Set-ScheduledTask -TaskName $runName -TaskPath '\' -Action $taskAction | Out-Null
-    }elseif(-not $existing -and $EnableSignIn){
-        $taskAction=New-ScheduledTaskAction -Execute $psExe -Argument $argsRemote
-        $trigger=New-ScheduledTaskTrigger -AtLogOn -User $account.Name
-        $principal=New-ScheduledTaskPrincipal -UserId $account.Name -LogonType Interactive -RunLevel Limited
-        $settings=New-ScheduledTaskSettingsSet -ExecutionTimeLimit ([TimeSpan]::Zero) -MultipleInstances IgnoreNew -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries
-        Register-ScheduledTask -TaskName $runName -TaskPath '\' -Action $taskAction -Trigger $trigger -Principal $principal -Settings $settings -Force | Out-Null
-    }
-    foreach($candidate in $legacyProcesses){
-        # Re-resolve the CIM instance before stopping it so a recycled PID is never selected.
-        $current=Get-CimInstance -ClassName Win32_Process -Filter ("ProcessId="+[int]$candidate.ProcessId) -ErrorAction SilentlyContinue
-        if($current -and $current.CreationDate -eq $candidate.CreationDate -and $current.CommandLine -eq $candidate.CommandLine){
-            $legacy=Get-Process -Id $candidate.ProcessId -ErrorAction SilentlyContinue
-            if($legacy){
-                Stop-Process -InputObject $legacy -ErrorAction Stop
-                [void]$legacy.WaitForExit(2000)
-            }
-        }
-    }
-    Start-Process -FilePath $psExe -ArgumentList $argsRemote -WindowStyle Hidden -ErrorAction Stop
+    return 'started'
 }
 
 function Test-HomeAgentDispatchAllowed($State,[bool]$Ready,[string]$Action,$Allowed) {
     return ($Ready -and -not $State.Paused -and -not $State.Quitting -and $Action -cin $Allowed)
 }
 
-function Send-HomeAgentResult($Config,[string]$Id,[string]$Result) {
-    try {
-        $null=Call-Home $Config.Origin $Config.Token '/device/result' @{id=$Id;result=$Result}
-    }catch{
-        if($Result -cne 'blocked_cs2' -or -not $_.Exception.Response -or [int]$_.Exception.Response.StatusCode -ne 400){throw}
-        # Older dashboards reject the new result without completing the job.
-        $null=Call-Home $Config.Origin $Config.Token '/device/result' @{id=$Id;result='not_ready'}
+function Send-HomeAgentReceipt($Config,[int]$Version,[hashtable]$Body) {
+    $route=if($Version -eq 2){'/device/v2/result'}else{'/device/result'}
+    # Retry only this receipt. No action body or dispatch code is reachable
+    # here, and the worker does not fetch another job while a receipt is pending.
+    $clock=[Diagnostics.Stopwatch]::StartNew()
+    for($attempt=0;$attempt -lt 3;$attempt++){
+        try{
+            $ack=Call-Home $Config.Origin $Config.Token $route $Body
+            if($ack.ok -is [bool] -and $ack.ok){return}
+            throw 'Home Remote result was not acknowledged.'
+        }catch{
+            $failure=$_
+            $status=0
+            $response=$failure.Exception.PSObject.Properties['Response']
+            if($response -and $response.Value){
+                try{$status=[int]$response.Value.StatusCode}catch{}
+            }
+            $legacyFallback=($attempt -eq 0 -and $Version -eq 1 -and
+                             $Body.result -ceq 'blocked_cs2' -and $status -eq 400)
+            if(-not $legacyFallback -and $status -ne 0 -and $status -notin @(408,429) -and
+               ($status -lt 500 -or $status -ge 600)){throw}
+            if($attempt -ge 2 -or $clock.ElapsedMilliseconds -ge 18000){throw}
+            if($legacyFallback){
+                # Match the old protocol only after an explicit rejection,
+                # never after losing an acknowledgment for blocked_cs2.
+                $Body=@{id=$Body.id;result='not_ready'}
+            }else{
+                Start-Sleep -Milliseconds $(if($attempt -eq 0){750}else{2250})
+            }
+            try{$current=Read-HomeConfig}catch{$current=$null}
+            if(-not $current -or $current.Origin -cne $Config.Origin -or
+               $current.Token -cne $Config.Token -or $clock.ElapsedMilliseconds -ge 18000){
+                throw $failure
+            }
+        }
     }
 }
 
-function Get-HomeAdvertisedActions($Config,[bool]$Ready) {
+function Send-HomeAgentResult($Config,[string]$Id,[string]$Result) {
+    Send-HomeAgentReceipt $Config 1 @{id=$Id;result=$Result}
+}
+
+function Get-HomeAdvertisedActions($Config,[bool]$Ready,[ref]$PlayBlocker) {
     $available=@($Config.Allowed | Where-Object {$_ -cin $actionsBasic})
     $advanced=@($Config.Allowed | Where-Object {$_ -cin $actionsAdvanced})
-    if($Ready -and $advanced.Count -and (Test-HomeRemoteLauncherPath $Config.Launcher -Advanced) -and (Test-HomeUnlockedDesktop)){
-        if('do-all' -cin $advanced){
-            $hasAllPermissions=('apply-profile' -cin $advanced -and 'apply-graphics' -cin $advanced -and 'play-exec' -cin $advanced -and 'logfc' -cin $advanced)
-            if(-not $hasAllPermissions -or -not (Test-HomeRemoteLauncherPath $Config.Launcher -DoAll)){
-                $advanced=@($advanced | Where-Object {$_ -cne 'do-all'})
+    if($Ready){
+        $blocker='permissions'
+        if($advanced.Count){
+            if(-not (Test-HomeRemoteLauncherPath $Config.Launcher -Advanced)){$blocker='launcher_incompatible'}
+            elseif(-not (Test-HomeUnlockedDesktop)){$blocker='desktop_locked'}
+            else{
+                if('do-all' -cin $advanced){
+                    $hasAllPermissions=('apply-profile' -cin $advanced -and 'apply-graphics' -cin $advanced -and 'play-exec' -cin $advanced -and 'logfc' -cin $advanced)
+                    if(-not $hasAllPermissions){
+                        $advanced=@($advanced | Where-Object {$_ -cne 'do-all'})
+                    }elseif(-not (Test-HomeRemoteLauncherPath $Config.Launcher -DoAll)){
+                        $blocker='do_all_incompatible'
+                        $advanced=@($advanced | Where-Object {$_ -cne 'do-all'})
+                    }
+                }
+                $available+=$advanced
             }
         }
-        $available+=$advanced
+        if($PlayBlocker){$PlayBlocker.Value=$blocker}
     }
     return $available
 }
 
-function Invoke-HomeAgentPoll($Config,[bool]$Ready,[ref]$RetryV2After,[bool]$Paused=$false) {
+function Invoke-HomeAgentPoll($Config,[bool]$Ready,[ref]$RetryV2After,[bool]$Paused=$false,[bool]$LauncherMissing=$false) {
     $reportPause=$Paused -and -not $Ready
     $now=[DateTime]::UtcNow.Ticks
     if($now -ge $RetryV2After.Value){
         try{
-            $available=@(Get-HomeAdvertisedActions $Config $Ready)
-            $answer=Call-Home $Config.Origin $Config.Token '/device/v2/poll' @{ready=$Ready;allowed=$available} $reportPause
+            $playBlocker=if($LauncherMissing -and -not $reportPause){'launcher_missing'}else{''}
+            $available=@(Get-HomeAdvertisedActions $Config $Ready ([ref]$playBlocker))
+            $answer=Call-Home $Config.Origin $Config.Token '/device/v2/poll' @{ready=$Ready;allowed=$available} $reportPause $playBlocker
             return @{Version=2;Answer=$answer;Allowed=$available}
         }catch{
             # Legacy dashboards return 400 for unknown device paths. This fallback
@@ -1199,6 +1387,7 @@ function Invoke-HomeAgentWork($State,$Wake,$Managed) {
             $cfg=Read-HomeConfig
             $localReady=(-not $State.Paused -and -not $State.Quitting)
             $pairedLauncher=$cfg.Launcher
+            $launcherMissing=$false
             if($Managed){
                 if($localReady){$lease=Enter-HomeManagedActivity $Managed}
                 $isReady=[bool]($lease -and (Test-HomeManagedDispatch $Managed))
@@ -1207,10 +1396,13 @@ function Invoke-HomeAgentWork($State,$Wake,$Managed) {
                     # Only an installed and verified desktop bridge may advertise the GUI action.
                     if(-not $Managed['OpenCafeEnabled']){$cfg.Allowed=@($cfg.Allowed|Where-Object {$_ -cne 'open-cafe'})}
                 }else{$cfg.Allowed=@()}
-            }else{$isReady=($localReady -and (Test-Path -LiteralPath $cfg.Launcher -PathType Leaf))}
+            }else{
+                $launcherMissing=$localReady -and -not (Test-Path -LiteralPath $cfg.Launcher -PathType Leaf)
+                $isReady=$localReady -and -not $launcherMissing
+            }
             $diagnosticStep='poll'
             $diagnosticClock.Restart()
-            $poll=Invoke-HomeAgentPoll $cfg $isReady ([ref]$retryV2After) ($State.Paused -and -not $State.Quitting)
+            $poll=Invoke-HomeAgentPoll $cfg $isReady ([ref]$retryV2After) ($State.Paused -and -not $State.Quitting) $launcherMissing
             $answer=$poll.Answer
             $State.LastWake=ConvertTo-HomeWakeSummary $answer.last_wake ([DateTimeOffset]::UtcNow.ToUnixTimeSeconds())
             $State.LastPoll=[DateTime]::UtcNow.Ticks
@@ -1234,6 +1426,8 @@ function Invoke-HomeAgentWork($State,$Wake,$Managed) {
                 $actionClock=$elapsed
                 $result='not_ready'
                 $reason=''
+                $timing=$null
+                $steps=''
                 # Read again after the poll so changed permissions or unpairing take effect before execution.
                 $fresh=$null
                 try{$fresh=Read-HomeConfig}catch{}
@@ -1250,12 +1444,19 @@ function Invoke-HomeAgentWork($State,$Wake,$Managed) {
                     $failureStep='execute-action'
                     $diagnosticStep='execute-action'
                     $actionClock=[Diagnostics.Stopwatch]::StartNew()
+                    $preflightMs=$elapsed.ElapsedMilliseconds
                     $diagnosticClock.Restart()
                     if($basic){$result=Start-HomeAction $action $fresh.Launcher $Managed $lease $id}
                     elseif($advanced){
                         $State.AdvancedBusy=$true
-                        try{$result=Start-HomeAdvancedAction $job $fresh.Launcher $fresh ([ref]$reason) $Managed}
+                        try{$result=Start-HomeAdvancedAction $job $fresh.Launcher $fresh ([ref]$reason) $Managed ([ref]$steps)}
                         finally{$State.AdvancedBusy=$false}
+                    }
+                    $actionClock.Stop()
+                    # Durations only; Windows and ProDesk clocks need not agree.
+                    if($answer.timing_v1 -is [bool] -and $answer.timing_v1 -and
+                       $preflightMs -le 600000 -and $actionClock.ElapsedMilliseconds -le 600000){
+                        $timing=@{preflight_ms=$preflightMs;worker_ms=$actionClock.ElapsedMilliseconds}
                     }
                 }
                 Write-HomeRemoteLog $action $result $elapsed.ElapsedMilliseconds
@@ -1266,8 +1467,12 @@ function Invoke-HomeAgentWork($State,$Wake,$Managed) {
                 $diagnosticClock.Restart()
                 if($poll.Version -eq 2){
                     $body=@{id=$id;result=$result}
-                    if($action -ceq 'do-all' -and $reason){$body.reason=$reason}
-                    $null=Call-Home $cfg.Origin $cfg.Token '/device/v2/result' $body
+                    if($action -ceq 'do-all'){
+                        if($reason){$body.reason=$reason}
+                        if($steps -cmatch '^[0-7]$'){$body.steps=$steps}
+                    }
+                    if($timing){$body.timing=$timing}
+                    Send-HomeAgentReceipt $cfg 2 $body
                 }else{Send-HomeAgentResult $cfg $id $result}
                 $waitMs=0
             }elseif($State.ReportableError -and $State.ReportableError.Step -cin @('configuration','poll')){$State.ErrorDedupKey=$null}
@@ -1306,6 +1511,7 @@ function Update-HomeRemoteTrayStatus($View,$State,[long]$Started,$Tick,$Managed)
     $now=[DateTime]::UtcNow.Ticks
     $record=@{version=1;pid=$PID;started=$Started;updated=$now;lastPoll=[long]$State.LastPoll
               paused=[bool]$State.Paused;connection=[string]$State.Connection;ready=[bool]$State.Ready;advancedBusy=[bool]$State.AdvancedBusy}
+    if($PackageHash -cmatch '\A[a-f0-9]{64}\z'){$record.packageBuild=$PackageHash.Substring(0,12)}
     $record.lastWake=ConvertTo-HomeWakeSummary $State.LastWake ([DateTimeOffset]::UtcNow.ToUnixTimeSeconds())
     $wakeKey=if($record.lastWake){'{0}:{1}' -f $record.lastWake.at,$record.lastWake.status}else{''}
     $text=Get-HomeAgentSummary $record $true $now
@@ -1595,7 +1801,7 @@ function Show-HomeAgentTray($Managed) {
         $functions=@('Test-HomeMode','Test-Origin','Call-Home','Test-HomeRemoteLauncherName','Test-HomeRemoteLauncherPath','Read-HomeConfig','Disable-HomeRemote',
                      'Write-HomeRemoteLog','Test-HomeAgentCS2Session','Start-HomeAction','Test-HomeAgentDispatchAllowed',
                      'Test-CafeSteamFastPath','Get-CafeSteamPrimaryCandidates','Invoke-HomeSteamFastPath',
-                     'Send-HomeAgentResult','ConvertTo-HomeWakeSummary','Invoke-HomeAgentWork','Test-HomeUnlockedDesktop',
+                     'Send-HomeAgentReceipt','Send-HomeAgentResult','ConvertTo-HomeWakeSummary','Invoke-HomeAgentWork','Test-HomeUnlockedDesktop',
                      'Test-HomeAdvancedJob','Test-HomeV2JobFields','Start-HomeAdvancedAction','Read-HomeDoAllDetail','Get-HomeAdvertisedActions','Invoke-HomeAgentPoll','Set-CafeHomeAgentError')
         if($Managed){
             $functions+=@('Test-HomeManagedSafeItem','Read-HomeManagedRecord','Get-HomeManagedFileDigest','Get-HomeManagedBootstrap',
@@ -1992,6 +2198,11 @@ $startAgent.Location=New-Object Drawing.Point(15,474)
 $startAgent.Size=New-Object Drawing.Size(145,32)
 $startAgent.Tag=[long]0
 $form.Controls.Add($startAgent)
+$updateStatus=New-Object Windows.Forms.Label
+$updateStatus.Location=New-Object Drawing.Point(174,474)
+$updateStatus.Size=New-Object Drawing.Size(346,38)
+$updateStatus.AccessibleName='Home Agent update status'
+$form.Controls.Add($updateStatus)
 Add-HomeReadinessControls $form
 $refreshHomeStatus={
     $paired=Test-Path -LiteralPath $configPath -PathType Leaf
@@ -2003,6 +2214,7 @@ $refreshHomeStatus={
     $startAgent.Enabled=($paired -and -not $record -and -not $starting)
     $history=if($paired -and $record){$record.lastWake}else{$null}
     $powerHistory.Text=Format-HomeWakeSummary $history ([DateTimeOffset]::UtcNow.ToUnixTimeSeconds())
+    $updateStatus.Text=''
     if(-not $paired){$localStatus.Text='Not paired. The agent is not running.';return}
     if($record){
         $startAgent.Tag=[long]0
@@ -2012,14 +2224,20 @@ $refreshHomeStatus={
               elseif($seconds -gt 120){'Last successful dashboard check-in: over 2 minutes ago.'}
               else{"Last successful dashboard check-in: $seconds s ago."}
         $localStatus.Text=$summary+[Environment]::NewLine+$last
+        if($record.packageBuild -cne $PackageHash.Substring(0,12)){
+            $updateStatus.Text='Previous agent running. To apply the update, Quit it when idle, then click Start agent.'
+        }
     }elseif($starting){$localStatus.Text='Starting the paired agent; waiting for its local tray status...'}
     elseif([long]$startAgent.Tag -gt 0){$localStatus.Text='The agent did not start. Try Start agent again; pairing is retained.'}
     else{$localStatus.Text='Paired, but the tray agent is not running. Use Start agent to reconnect.'}
 }
 $startAgent.Add_Click({
     try{
-        Start-HomeAgent -EnableSignIn
-        $startAgent.Tag=[DateTime]::UtcNow.AddSeconds(10).Ticks
+        switch -CaseSensitive (Start-HomeAgent -EnableSignIn) {
+            'started' {$startAgent.Tag=[DateTime]::UtcNow.AddSeconds(10).Ticks}
+            'agent_running' {$info.Text='The existing agent is still running. When idle, Quit it in the tray, then click Start agent.'}
+            'cs2_running' {$info.Text='The add-on is staged. Close CS2 before switching the startup task, then click Start agent.'}
+        }
     }catch{
         $startAgent.Tag=[DateTime]::UtcNow.Ticks
         $info.Text='Could not start Home Remote. Check the installed add-on and startup task; pairing was not changed.'
@@ -2053,6 +2271,12 @@ $remove.Add_Click({
         [void][Windows.Forms.MessageBox]::Show('Stopped locally. Unpair the PC on the dashboard to revoke Power On.','Cafe Home Remote')
     }
     Remove-Item -LiteralPath (Join-Path $root 'HomeRemote.ps1') -Force -ErrorAction SilentlyContinue
+    foreach($package in @(Get-ChildItem -LiteralPath $root -File -ErrorAction SilentlyContinue)){
+        if($package.Name -cmatch '\AHomeRemote-[a-f0-9]{64}\.ps1\z' -and
+           -not ($package.Attributes -band [IO.FileAttributes]::ReparsePoint)){
+            Remove-Item -LiteralPath $package.FullName -Force -ErrorAction SilentlyContinue
+        }
+    }
     $form.Close()
 })
 $disable.Add_Click({
@@ -2083,7 +2307,7 @@ $install.Add_Click({
             if([IO.File]::Exists($configPath)){[IO.File]::Replace($temp,$configPath,[NullString]::Value)}
             else{[IO.File]::Move($temp,$configPath)}
         }finally{Remove-Item -LiteralPath $temp -ErrorAction SilentlyContinue}
-        Start-HomeAgent
+        $null=Start-HomeAgent
         $startAgent.Tag=[DateTime]::UtcNow.AddSeconds(10).Ticks
         & $refreshHomeStatus
         Remove-Item -LiteralPath $revokePending -ErrorAction SilentlyContinue

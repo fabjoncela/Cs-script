@@ -27,7 +27,7 @@ $needed=@('Test-HomeManagedSafeItem','Read-HomeManagedRecord','Get-HomeManagedFi
   'Test-HomeManagedRecordIdentity','Test-HomeManagedLaunch','Test-HomeManagedStop','New-HomeManagedContext',
   'Enter-HomeManagedActivity','Test-HomeManagedDispatch','Write-HomeManagedHealth','Invoke-HomeAgentWork',
   'Test-HomeAgentDispatchAllowed','Invoke-HomeAgentPoll','Get-HomeAdvertisedActions','ConvertTo-HomeWakeSummary',
-  'Send-HomeAgentResult','Test-HomeV2JobFields')
+  'Send-HomeAgentReceipt','Send-HomeAgentResult','Test-HomeV2JobFields')
 foreach($fn in $needed){
     $definition=$ast.Find({param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -ceq $fn},$true)
     if(-not $definition){throw ('Missing agent function '+$fn)}
@@ -66,7 +66,7 @@ function Call-Home($Origin,$Token,$Route,$Body) {
     if($Route -ceq '/device/v2/poll'){
         $script:fixtureV2Ready=$Body.ready
         $script:fixtureAllowed=@($Body.allowed)
-        return @{last_wake=$null;job=@{id=('x'*32);action=$script:fixtureJob;profile=$null;revision=$null}}
+        return @{last_wake=$null;timing_v1=$false;job=@{id=('x'*32);action=$script:fixtureJob;profile=$null;revision=$null}}
     }
     if($Route -ceq '/device/v2/result'){
         $script:fixtureState.Quitting=$true
@@ -76,7 +76,7 @@ function Call-Home($Origin,$Token,$Route,$Body) {
         }
         $script:fixtureResult=$Body.result
         $script:fixtureState.Quitting=$true
-        return @{}
+        return @{ok=$true}
     }
     throw ('Unexpected fixture route '+$Route)
 }

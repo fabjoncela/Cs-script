@@ -1,6 +1,7 @@
 # Focused web profile-action checks with PC, backend, and Windows side effects stubbed.
 param([switch]$ProbeFaceitUi)
 Set-StrictMode -Version Latest
+$script:CafeHomeDoAllOutcomesV1=$false # Public Web Runner has no private agent negotiation.
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
 $source = [IO.File]::ReadAllText((Join-Path $root 'cafe.bat'))
@@ -28,7 +29,7 @@ $stageOffsets=@($resultStages|ForEach-Object{$source.IndexOf("-Name '$_'",[Strin
 if(@($stageOffsets|Where-Object{$_ -lt 0}).Count -or $stageOffsets[0] -ge $stageOffsets[1] -or $stageOffsets[1] -ge $stageOffsets[2]){
     throw 'Web profile actions must report result construction, serialization, and result-file writing in order.'
 }
-foreach($name in @('Test-CafeWebPinnedActionTarget','New-CafeWebProfileActionEnvelope','Get-CafeWebPendingReason','Reset-CafeWebPendingEditsAfterRunnerUpdate','Complete-CafeWebRunnerProfileReset','Request-LogitechLiveDPI','Write-CafeWebProgress','Start-CafeWebProgressStage','Complete-CafeWebProgressStage','Get-CafeFaceitAcLoginStatus','Open-CafeFaceitAcClient','Wait-CafeFaceitAcLogin','Invoke-CafeWebApplyProfile','Invoke-CafeWebApplyGraphics','Get-CafeDoAllFaceitBlockerText','Get-CafeDoAllFaceitSession','Confirm-CafeDoAllFaceit','Invoke-CafeWebDoAll')){
+foreach($name in @('Test-CafeWebPinnedActionTarget','New-CafeWebProfileActionEnvelope','Get-CafeWebPendingReason','Reset-CafeWebPendingEditsAfterRunnerUpdate','Complete-CafeWebRunnerProfileReset','Request-LogitechLiveDPI','Write-CafeWebProgress','Start-CafeWebProgressStage','Complete-CafeWebProgressStage','Get-CafeFaceitAcLoginStatus','Open-CafeFaceitAcClient','Wait-CafeFaceitAcLogin','Invoke-CafeWebApplyProfile','Invoke-CafeWebApplyGraphics','Get-CafeDoAllFaceitBlockerText','Get-CafeDoAllFaceitSession','Confirm-CafeDoAllFaceit','Write-CafeHomeDoAllOutcome','Invoke-CafeWebDoAll')){
     $definition=@($ast.FindAll({param($node) $node -is [System.Management.Automation.Language.FunctionDefinitionAst]},$true)|Where-Object{$_.Name -eq $name})
     if($definition.Count -ne 1){throw ('Expected one definition for '+$name)}
     Invoke-Expression $definition[0].Extent.Text

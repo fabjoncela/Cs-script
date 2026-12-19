@@ -4379,6 +4379,7 @@ $script:CafeHomePlayV2=$false
 $script:CafeHomeDoAllChangesMayExist=$false
 $script:CafeHomeDoAllStage=$null
 $script:CafeHomeDoAllDetailV1=$false
+$script:CafeHomeDoAllOutcomesV1=$false
 $script:CafeHomeDoAllLastDetail=''
 if($env:CAFE_HOME_PLAY_V2_ACTION){
     if($env:CAFE_HOME_ACTION -or $env:CAFE_WEB_ACTION -or $env:CAFE_WEB_REQUEST_ID -or
@@ -4397,6 +4398,7 @@ if($env:CAFE_HOME_PLAY_V2_ACTION){
         if([IO.Path]::GetDirectoryName($stage) -ine $parent -or [IO.Path]::GetFileName($stage) -cnotmatch '^do-all-[a-f0-9]{32}\.stage$'){exit 36}
         $script:CafeHomeDoAllStage=$stage
         $script:CafeHomeDoAllDetailV1=($env:CAFE_HOME_DO_ALL_DETAIL_V1 -ceq '1')
+        $script:CafeHomeDoAllOutcomesV1=($env:CAFE_HOME_DO_ALL_OUTCOMES_V1 -ceq '1')
     }
     Confirm-CafeHomePlayLocalGate
 }
@@ -13612,18 +13614,34 @@ function Confirm-CafeDoAllFaceit([string]$ProfileName,[long]$SteamUserId) {
     return @{Status=$reason}
 }
 
+function Write-CafeHomeDoAllOutcome([int]$Bits) {
+    if(-not $script:CafeHomeDoAllOutcomesV1 -or -not $script:CafeHomeDoAllStage -or $Bits -lt 0 -or $Bits -gt 7){return}
+    $destination=$script:CafeHomeDoAllStage+'.outcome'
+    $pending=$destination+'.tmp'
+    try{
+        [IO.File]::WriteAllText($pending,[string]$Bits,[Text.Encoding]::ASCII)
+        if([IO.File]::Exists($destination)){[IO.File]::Replace($pending,$destination,[NullString]::Value)}
+        else{[IO.File]::Move($pending,$destination)}
+    }catch{
+        # Preserve the prior evidence; reporting must not change an action.
+    }
+}
+
 function Invoke-CafeWebDoAll {
     param([Parameter(Mandatory=$true)][string]$ProfileName)
     $steps=New-Object 'System.Collections.Generic.List[object]'
     $startedActions=0
+    $confirmedSteps=0
     $hadPartial=$false
     $script:CafeDoAllBlocker=''
+    Write-CafeHomeDoAllOutcome 0
     $faceitAttempted=$false
     try{
         Start-CafeWebProgressStage -Name 'Check Steam session' -Detail 'Checking for an active signed-in Steam account before changing profile settings.'
         $steamSession=Wait-CafeDoAllSteamSession
         $initialSteamUser=$steamSession.UserId
         if($steamSession.Status -cne 'ready' -or $initialSteamUser -le 0){
+            $script:CafeDoAllBlocker='steam_'+[string]$steamSession.Status
             $reason=switch($steamSession.Status){
                 'waiting-for-sign-in' {'Steam is open but did not expose a signed-in session. If Steam is showing a sign-in prompt, finish it on this PC.'}
                 'not-installed' {'Steam was closed and Cafe could not find its executable. Open Steam manually.'}
@@ -13643,13 +13661,15 @@ function Invoke-CafeWebDoAll {
             return (New-CafeWebProfileActionEnvelope -State $state -Summary $detail -Steps $steps.ToArray() -ExecutionOutcomeKnown:$certain)
         }
         if(Test-CafeHomeCS2Session){
-            $detail='Close CS2 before running Do All. No changes were made.'
+            $script:CafeDoAllBlocker='steam_cs2'
+            $detail='Close CS2 before running Do All. No profile or FACEIT actions ran.'
             Complete-CafeWebProgressStage -Name 'Check Steam session' -Status 'SKIPPED' -Detail $detail
             return (New-CafeWebProfileActionEnvelope -State 'SKIPPED' -Summary $detail -Steps $steps.ToArray())
         }
         $target=Get-PCDiagnostics -AsObject
         if(-not $target.Steam.ActiveSessionPresent -or -not $target.Steam.Executable -or
             $target.CS2.Status -cne 'DETECTED' -or -not $target.CS2.ConfigPath){
+            $script:CafeDoAllBlocker='steam_target-unverified'
             $detail='No signed-in Steam client and unique validated CS2 config target were found. No logFc or profile actions ran.'
             Complete-CafeWebProgressStage -Name 'Check Steam session' -Status 'SKIPPED' -Detail $detail
             [void]$steps.Add([ordered]@{name='Steam and CS2 target';status='SKIPPED';detail=$detail})
@@ -13729,6 +13749,10 @@ function Invoke-CafeWebDoAll {
             }
             [void]$steps.Add([ordered]@{name=$action.Name;status=$stepStatus;detail=$actionDetail})
             if($stepStatus -eq 'PARTIAL'){$hadPartial=$true}
+            if($known -and $resultState -ceq 'COMPLETED' -and $script:CafeHomeDoAllOutcomesV1){
+                $confirmedSteps=$confirmedSteps -bor (1 -shl ($startedActions-1))
+                Write-CafeHomeDoAllOutcome $confirmedSteps
+            }
             if($resultState -notin @('COMPLETED','PARTIAL') -or -not $known){
                 $stopState=if($resultState -eq 'INTERRUPTED' -or -not $known){'INTERRUPTED'}elseif($startedActions -gt 0){'PARTIAL'}else{$resultState}
                 if($stopState -eq 'FAILED' -and $startedActions -gt 0){$stopState='PARTIAL'}
@@ -13879,6 +13903,21 @@ if($script:CafeHomePlayV2){
                 Invoke-CafeWebRdyRepeek
             }
             default {exit 36}
+        }
+        if($env:CAFE_HOME_PLAY_V2_ACTION -ceq 'do-all' -and $script:CafeHomeDoAllOutcomesV1){
+            $steamBlockerCode=switch -CaseSensitive ($script:CafeDoAllBlocker){
+                'steam_waiting-for-sign-in' {60}
+                'steam_not-installed' {61}
+                'steam_open-not-allowed' {62}
+                'steam_other-session' {63}
+                'steam_desktop-not-ready' {64}
+                'steam_launch-unconfirmed' {65}
+                'steam_not-ready-in-time' {66}
+                'steam_closed' {67}
+                'steam_target-unverified' {68}
+                'steam_cs2' {69}
+            }
+            if($steamBlockerCode){exit $steamBlockerCode}
         }
         if($env:CAFE_HOME_PLAY_V2_ACTION -ceq 'do-all' -and $outcome.result.data.executionOutcomeKnown -eq $true){
             $blockerCode=switch -CaseSensitive ($script:CafeDoAllBlocker){
@@ -14243,16 +14282,25 @@ if($script:GitHubRateLimitSnapshot){
 
 # Internet Cafe startup never loads, inspects, or downloads the Home Remote package.
 function Get-CafeHomeRemotePackageHash {
-    return '788cc43ed59d41519ad3f64608bbddc27c970b12a4197b2be436d2e29baf9d44'
+    return 'ec58e3bd693e1716cb9383e2947c72838f3e35ad74107d993194cc2c4f2d297a'
 }
 
 function Open-CafeHomeRemoteSettings {
     param([switch]$Disable)
     $folder=Join-Path $env:LOCALAPPDATA 'CafeLauncher\HomeRemote'
-    $scriptFile=Join-Path $folder 'HomeRemote.ps1'
     $digest=Get-CafeHomeRemotePackageHash
+    $staged=Join-Path $folder ('HomeRemote-'+$digest+'.ps1')
+    $scriptFile=$staged
     $isValid=(Test-Path -LiteralPath $scriptFile -PathType Leaf) -and
         ((Get-FileHash -LiteralPath $scriptFile -Algorithm SHA256 -ErrorAction Stop).Hash -ieq $digest)
+    if(-not $isValid){
+        $flat=Join-Path $folder 'HomeRemote.ps1'
+        if((Test-Path -LiteralPath $flat -PathType Leaf) -and
+           ((Get-FileHash -LiteralPath $flat -Algorithm SHA256 -ErrorAction Stop).Hash -ieq $digest)){
+            $scriptFile=$flat
+            $isValid=$true
+        }
+    }
     if($Disable -and -not $isValid){
         $hadRemoteConfig=Test-Path -LiteralPath (Join-Path $folder 'Device.json') -PathType Leaf
         Remove-ItemProperty -LiteralPath 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run' -Name 'CafeLauncherHomeRemote' -ErrorAction SilentlyContinue
@@ -14264,7 +14312,7 @@ function Open-CafeHomeRemoteSettings {
     if(-not $Disable){
         if($script:FaceitDeviceSettings.Environment -cne 'HomePC'){return}
         if(-not $isValid){
-            $choice=[Windows.Forms.MessageBox]::Show('Install the optional Home Remote add-on? It starts at Windows sign-in only after you pair it.','Cafe Home Remote','YesNo','Question')
+            $choice=[Windows.Forms.MessageBox]::Show('Install the optional Home Remote add-on? After pairing, choose Start agent to enable Windows sign-in startup.','Cafe Home Remote','YesNo','Question')
             if($choice -ne [Windows.Forms.DialogResult]::Yes){return}
             New-Item -ItemType Directory -Path $folder -Force -ErrorAction Stop | Out-Null
             $temp=Join-Path $folder ([guid]::NewGuid().ToString('N')+'.download')
@@ -14277,7 +14325,10 @@ function Open-CafeHomeRemoteSettings {
                     Invoke-WebRequest -UseBasicParsing -Uri $uri -MaximumRedirection 0 -TimeoutSec 15 -OutFile $temp -ErrorAction Stop
                 }
                 if((Get-FileHash -LiteralPath $temp -Algorithm SHA256 -ErrorAction Stop).Hash -ine $digest){throw 'Home Remote package verification failed.'}
-                Move-Item -LiteralPath $temp -Destination $scriptFile -Force -ErrorAction Stop
+                # Stage at the pinned version path. A sign-in task may still
+                # need the old flat file, or an earlier versioned package.
+                if([IO.File]::Exists($staged)){[IO.File]::Replace($temp,$staged,[NullString]::Value)}
+                else{[IO.File]::Move($temp,$staged)}
             }finally{Remove-Item -LiteralPath $temp -ErrorAction SilentlyContinue}
         }
     }
@@ -14285,14 +14336,15 @@ function Open-CafeHomeRemoteSettings {
     $mode=if($Disable){'Disable'}else{'Configure'}
     $bootstrap=@'
 $ErrorActionPreference='Stop'
-$path=Join-Path $env:LOCALAPPDATA 'CafeLauncher\HomeRemote\HomeRemote.ps1'
+$folder=Join-Path $env:LOCALAPPDATA 'CafeLauncher\HomeRemote'
+$path=Join-Path $folder 'PACKAGE_FILE'
 $bytes=[IO.File]::ReadAllBytes($path)
 $sha=[Security.Cryptography.SHA256]::Create()
 try{$actual=[BitConverter]::ToString($sha.ComputeHash($bytes)).Replace('-','').ToLowerInvariant()}finally{$sha.Dispose()}
 if($actual -cne 'PACKAGE_DIGEST'){throw 'Home Remote package verification failed.'}
 & ([ScriptBlock]::Create([Text.Encoding]::UTF8.GetString($bytes))) -Mode 'PACKAGE_MODE' -PackageHash 'PACKAGE_DIGEST' -LauncherPath $env:CAFE_SCRIPT
 '@
-    $bootstrap=$bootstrap.Replace('PACKAGE_DIGEST',$digest).Replace('PACKAGE_MODE',$mode)
+    $bootstrap=$bootstrap.Replace('PACKAGE_DIGEST',$digest).Replace('PACKAGE_MODE',$mode).Replace('PACKAGE_FILE',[IO.Path]::GetFileName($scriptFile))
     if(-not $Disable){
         # The launcher already runs in STA. Show the pairing dialog on its UI thread,
         # not in a hidden PowerShell process whose first window is suppressed.

@@ -3,7 +3,7 @@ $parseErrors=$null
 $agentPath=Join-Path $PSScriptRoot 'HomeRemote.ps1'
 $agent=[Management.Automation.Language.Parser]::ParseFile($agentPath,[ref]$null,[ref]$parseErrors)
 if($parseErrors){throw 'Home Agent did not parse.'}
-$definitions=foreach($name in @('Test-HomeAdvancedJob','Test-HomeV2JobFields','Test-HomeAgentDispatchAllowed','Start-HomeAdvancedAction','Read-HomeDoAllDetail','Invoke-HomeAgentWork')){
+$definitions=foreach($name in @('Test-HomeAdvancedJob','Test-HomeV2JobFields','Test-HomeAgentDispatchAllowed','Start-HomeAdvancedAction','Read-HomeDoAllDetail','Send-HomeAgentReceipt','Invoke-HomeAgentWork')){
     $fn=$agent.Find({param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -ceq $name},$true)
     if(-not $fn){throw ('Missing worker helper '+$name)}
     $definition=$fn.Extent.Text
@@ -32,7 +32,9 @@ function Invoke-HomeAgentPoll {
     if($fixture.PollCount -ge 1){$state.Quitting=$true;return @{Version=2;Answer=@{};Allowed=@()}}
     $fixture.PollCount++
     $job=@{id='Z'*43;action='do-all';profile='FabMode';revision=17}
-    return @{Version=2;Answer=@{job=$job};Allowed=@('do-all')}
+    $answer=@{job=$job}
+    if($null -ne $fixture.TimingCapability){$answer.timing_v1=$fixture.TimingCapability}
+    return @{Version=2;Answer=$answer;Allowed=@('do-all')}
 }
 function ConvertTo-HomeWakeSummary {}
 function Write-HomeRemoteLog {}
@@ -58,12 +60,15 @@ function Call-Home($Origin,$Token,$Route,$Body) {
         if(-not $fixture.RunChild){return @{stop=$true}}
         $response=[pscustomobject]@{stop=$false;do_all_reason_v1=[bool]$fixture.AdvertiseReason}
         if($fixture.DetailCapability){$response | Add-Member -NotePropertyName do_all_detail_v1 -NotePropertyValue $fixture.DetailCapability}
+        if($fixture.OutcomeCapability){$response | Add-Member -NotePropertyName do_all_outcomes_v1 -NotePropertyValue $fixture.OutcomeCapability}
         return $response
     }
     if($Route -eq '/device/v2/result'){
         $fixture.ResultPosts++
         $fixture.Status=$Body.result
         $fixture.Reason=$Body['reason']
+        $fixture.Timing=$Body['timing']
+        $fixture.Steps=$Body['steps']
         if($Body.id -cne ('Z'*43) -or $Body.result -isnot [string]){throw 'Wrong result ID or payload type.'}
         $state.Quitting=$true
         return @{ok=$true}
@@ -79,11 +84,18 @@ $dummyLauncher=Join-Path $testRoot 'CafeFixture.bat'
 $realPs=Join-Path $PSHOME $(if($PSVersionTable.PSEdition -eq 'Desktop'){'powershell.exe'}elseif($env:OS -eq 'Windows_NT'){'pwsh.exe'}else{'pwsh'})
 try{
 foreach($case in @(
-    @{Path=(Join-Path $testRoot 'Device.json');Result='skipped';MinProgress=1;Code=$null;Capability=$false;Reason=$null},
-    @{Path='Device.json';Result='failed';MinProgress=0;Code=$null;Capability=$false;Reason=$null},
+    @{Path=(Join-Path $testRoot 'Device.json');Result='skipped';MinProgress=1;Code=$null;Capability=$false;Reason=$null;TimingCapability=$true;Timing=$true},
+    @{Path=(Join-Path $testRoot 'Device.json');Result='skipped';MinProgress=1;Code=$null;Capability=$false;Reason=$null;TimingCapability='true'},
+    @{Path='Device.json';Result='failed';MinProgress=0;Code=$null;Capability=$false;Reason=$null;TimingCapability=$true;Timing=$true},
     @{Path=(Join-Path $testRoot 'Device.json');Result='failed';MinProgress=1;Code=42;Capability=$true;Reason='faceit_wrong_account'},
     @{Path=(Join-Path $testRoot 'Device.json');Result='failed';MinProgress=1;Code=42;Capability=$false;Reason=$null},
     @{Path=(Join-Path $testRoot 'Device.json');Result='partial';MinProgress=1;Code=54;Capability=$true;Reason='faceit_ac_not_connected'},
+    @{Path=(Join-Path $testRoot 'Device.json');Result='partial';MinProgress=1;Code=54;Capability=$true;Reason='faceit_ac_not_connected';OutcomeCapability=$true;ChildSteps='3';Steps='3'},
+    @{Path=(Join-Path $testRoot 'Device.json');Result='skipped';MinProgress=1;Code=60;OutcomeCapability=$true;Reason='steam_sign_in';ChildSteps='0';Steps='0'},
+    @{Path=(Join-Path $testRoot 'Device.json');Result='interrupted';MinProgress=1;Code=65;OutcomeCapability=$true;Reason='steam_launch_unconfirmed';ChildSteps='0';Steps='0'},
+    @{Path=(Join-Path $testRoot 'Device.json');Result='partial';MinProgress=1;Code=31;OutcomeCapability='true';ChildSteps='3'},
+    @{Path=(Join-Path $testRoot 'Device.json');Result='partial';MinProgress=1;Code=31;OutcomeCapability=$true;ChildSteps='30'},
+    @{Path=(Join-Path $testRoot 'Device.json');Result='partial';MinProgress=1;Code=31;OutcomeCapability=$true;ChildSteps='9'},
     @{Path=(Join-Path $testRoot 'Device.json');Result='failed';MinProgress=2;Code=42;DetailCapability=$true;ChildDetail='steam_ready_after_launch';Detail='steam_ready_after_launch'},
     @{Path=(Join-Path $testRoot 'Device.json');Result='failed';MinProgress=2;Code=42;ChildDetail='steam_ready_after_launch'},
     @{Path=(Join-Path $testRoot 'Device.json');Result='failed';MinProgress=2;Code=42;DetailCapability='true';ChildDetail='steam_ready_after_launch'},
@@ -97,6 +109,9 @@ foreach($case in @(
             if($case.ChildStage){$lines+=('[IO.File]::WriteAllText($env:CAFE_HOME_DO_ALL_STAGE,"'+$case.ChildStage+'")')}
             $lines+='Start-Sleep -Milliseconds 1800'
         }
+        if($case.ChildSteps){
+            $lines+=('if ($env:CAFE_HOME_DO_ALL_OUTCOMES_V1 -ceq "1") { [IO.File]::WriteAllText($env:CAFE_HOME_DO_ALL_STAGE+".outcome","'+$case.ChildSteps+'") }')
+        }
         $lines+=('exit '+$case.Code)
         [IO.File]::WriteAllText($dummyLauncher,($lines -join [Environment]::NewLine))
     }
@@ -108,12 +123,18 @@ foreach($case in @(
     try{
         $state=@{Paused=$false;Quitting=$false;Ready=$false;AdvancedBusy=$false}
         $fixture=@{ProgressPosts=0;ResultPosts=0;PollCount=0;Status=$null;DiagnosticStep=$null;Reason=$null
-                   Launcher=$dummyLauncher;RunChild=[bool]$case.Code;AdvertiseReason=$case.Capability;DetailCapability=$case.DetailCapability;Detail=$null}
+                   TimingCapability=$case.TimingCapability;Timing=$null;Launcher=$dummyLauncher;RunChild=[bool]$case.Code;AdvertiseReason=$case.Capability;DetailCapability=$case.DetailCapability;Detail=$null;OutcomeCapability=$case.OutcomeCapability;Steps=$null}
         $exe=if($case.Code){$realPs}else{'not-a-real-executable.exe'}
         $locals=@{actionsBasic=@();actionsAdvanced=@('do-all');configPath=$case.Path;psExe=$exe}
         $null=$worker.AddScript($wire).AddArgument($locals).AddArgument($state).AddArgument($signal).AddArgument($fixture).Invoke()
+        if($case.Timing){
+            if($fixture.Timing.Count -ne 2 -or $fixture.Timing.preflight_ms -isnot [long] -or
+               $fixture.Timing.worker_ms -isnot [long] -or $fixture.Timing.preflight_ms -lt 0 -or $fixture.Timing.worker_ms -lt 0){
+                throw 'Expected bounded monotonic Windows timing counters.'
+            }
+        }elseif($fixture.Timing){throw 'Sent timing to a dashboard which did not advertise it.'}
         if($worker.HadErrors -or $state.AdvancedBusy -or $fixture.ResultPosts -ne 1 -or
-           $fixture.ProgressPosts -lt $case.MinProgress -or $fixture.Status -cne $case.Result -or $fixture.Reason -cne $case.Reason -or $fixture.Detail -cne $case.Detail){
+           $fixture.ProgressPosts -lt $case.MinProgress -or $fixture.Status -cne $case.Result -or $fixture.Reason -cne $case.Reason -or $fixture.Detail -cne $case.Detail -or $fixture.Steps -cne $case.Steps){
             throw ('Invalid Do All terminal result in a fresh worker: '+(ConvertTo-Json -InputObject $fixture -Compress))
         }
     }finally{
