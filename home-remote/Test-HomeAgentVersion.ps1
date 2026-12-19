@@ -64,6 +64,19 @@ try{
         $null=Call-Home $config.Origin $config.Token $route @{}
         if($script:requests[$script:requests.Count-1].Headers.Count -ne 1){throw 'Build data leaked outside polling.'}
     }
+    $null=Invoke-HomeAgentPoll $config $false ([ref]$retry) $true
+    $paused=$script:requests[$script:requests.Count-1]
+    if($paused.Headers['X-Cafe-Agent-Readiness'] -cne 'paused' -or $paused.Body.ready){
+        throw 'Explicit pause was not described on the existing not-ready poll.'
+    }
+    $null=Invoke-HomeAgentPoll $config $true ([ref]$retry) $true
+    if($script:requests[$script:requests.Count-1].Headers.ContainsKey('X-Cafe-Agent-Readiness')){
+        throw 'A ready poll must not advertise pause.'
+    }
+    $null=Call-Home $config.Origin $config.Token '/device/result' @{} $true
+    if($script:requests[$script:requests.Count-1].Headers.ContainsKey('X-Cafe-Agent-Readiness')){
+        throw 'Pause data leaked outside polling.'
+    }
     $agentPollIdentity=$updated
     $null=Invoke-HomeAgentPoll $config $true ([ref]$retry)
     $headers=$script:requests[$script:requests.Count-1].Headers

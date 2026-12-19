@@ -330,7 +330,7 @@ function Get-HomeAgentPollIdentity([string]$Digest,[string]$Launcher,[string]$Ve
     return $identity
 }
 
-function Call-Home([string]$Origin,[string]$Token,[string]$Route,$Body) {
+function Call-Home([string]$Origin,[string]$Token,[string]$Route,$Body,[bool]$Paused=$false) {
     if(-not (Test-Origin $Origin) -or $Token -cnotmatch '^[A-Za-z0-9_-]{43}$'){throw 'Invalid Home Remote configuration.'}
     $headers=@{Authorization=('Bearer '+$Token)}
     if($Route -cin @('/device/poll','/device/v2/poll') -and $agentPollIdentity.Build -cmatch '\A[a-f0-9]{12}\z'){
@@ -339,6 +339,7 @@ function Call-Home([string]$Origin,[string]$Token,[string]$Route,$Body) {
             $headers['X-Cafe-Agent-Release']=$agentPollIdentity.Release
         }
     }
+    if($Paused -and $Route -cin @('/device/poll','/device/v2/poll')){$headers['X-Cafe-Agent-Readiness']='paused'}
     Invoke-RestMethod -Method Post -Uri ($Origin+$Route) -Headers $headers -ContentType 'application/json' -Body (ConvertTo-Json -InputObject $Body -Compress) -UseBasicParsing -MaximumRedirection 0 -TimeoutSec 6
 }
 
@@ -1010,12 +1011,13 @@ function Get-HomeAdvertisedActions($Config,[bool]$Ready) {
     return $available
 }
 
-function Invoke-HomeAgentPoll($Config,[bool]$Ready,[ref]$RetryV2After) {
+function Invoke-HomeAgentPoll($Config,[bool]$Ready,[ref]$RetryV2After,[bool]$Paused=$false) {
+    $reportPause=$Paused -and -not $Ready
     $now=[DateTime]::UtcNow.Ticks
     if($now -ge $RetryV2After.Value){
         try{
             $available=@(Get-HomeAdvertisedActions $Config $Ready)
-            $answer=Call-Home $Config.Origin $Config.Token '/device/v2/poll' @{ready=$Ready;allowed=$available}
+            $answer=Call-Home $Config.Origin $Config.Token '/device/v2/poll' @{ready=$Ready;allowed=$available} $reportPause
             return @{Version=2;Answer=$answer;Allowed=$available}
         }catch{
             # Legacy dashboards return 400 for unknown device paths. This fallback
@@ -1026,7 +1028,7 @@ function Invoke-HomeAgentPoll($Config,[bool]$Ready,[ref]$RetryV2After) {
         }
     }
     $basic=@($Config.Allowed | Where-Object {$_ -cin $actionsBasic})
-    $answer=Call-Home $Config.Origin $Config.Token '/device/poll' @{ready=$Ready;allowed=$basic}
+    $answer=Call-Home $Config.Origin $Config.Token '/device/poll' @{ready=$Ready;allowed=$basic} $reportPause
     return @{Version=1;Answer=$answer;Allowed=$basic}
 }
 
@@ -1208,7 +1210,7 @@ function Invoke-HomeAgentWork($State,$Wake,$Managed) {
             }else{$isReady=($localReady -and (Test-Path -LiteralPath $cfg.Launcher -PathType Leaf))}
             $diagnosticStep='poll'
             $diagnosticClock.Restart()
-            $poll=Invoke-HomeAgentPoll $cfg $isReady ([ref]$retryV2After)
+            $poll=Invoke-HomeAgentPoll $cfg $isReady ([ref]$retryV2After) ($State.Paused -and -not $State.Quitting)
             $answer=$poll.Answer
             $State.LastWake=ConvertTo-HomeWakeSummary $answer.last_wake ([DateTimeOffset]::UtcNow.ToUnixTimeSeconds())
             $State.LastPoll=[DateTime]::UtcNow.Ticks
