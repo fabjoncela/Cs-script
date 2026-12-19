@@ -7,6 +7,44 @@ $script:Core=Import-Module (Join-Path $PSScriptRoot '..\managed\CafeManagedCore.
 $script:Utf8=[Text.UTF8Encoding]::new($false,$true)
 Add-Type -AssemblyName System.Security
 
+function Get-CafeStarterNativeLogonSid([IntPtr]$Token) {
+    if(-not ('CafeHomeStarterLogon' -as [type])){
+        Add-Type -TypeDefinition @"
+using System;
+using System.ComponentModel;
+using System.Runtime.InteropServices;
+using System.Security.Principal;
+public static class CafeHomeStarterLogon {
+    [StructLayout(LayoutKind.Sequential)]
+    private struct Group { public IntPtr Sid; public uint Attributes; }
+    [StructLayout(LayoutKind.Sequential)]
+    private struct SingleGroup { public uint Count; public Group First; }
+    [DllImport("advapi32.dll", SetLastError=true)]
+    private static extern bool GetTokenInformation(IntPtr token, int kind, IntPtr data, int length, out int needed);
+    public static string Read(IntPtr token) {
+        const int TokenLogonSid = 28;
+        const uint LogonId = 0xC0000000;
+        int needed;
+        GetTokenInformation(token, TokenLogonSid, IntPtr.Zero, 0, out needed);
+        if (needed < Marshal.SizeOf(typeof(SingleGroup)) || needed > 8192) throw new InvalidOperationException("No native logon SID.");
+        IntPtr buffer = Marshal.AllocHGlobal(needed);
+        try {
+            if (!GetTokenInformation(token, TokenLogonSid, buffer, needed, out needed))
+                throw new Win32Exception(Marshal.GetLastWin32Error());
+            var result = (SingleGroup)Marshal.PtrToStructure(buffer, typeof(SingleGroup));
+            if (result.Count != 1 || result.First.Sid == IntPtr.Zero || (result.First.Attributes & LogonId) != LogonId)
+                throw new InvalidOperationException("Ambiguous native logon SID.");
+            return new SecurityIdentifier(result.First.Sid).Value;
+        } finally { Marshal.FreeHGlobal(buffer); }
+    }
+}
+"@ -ErrorAction Stop
+    }
+    $sid=[CafeHomeStarterLogon]::Read($Token)
+    if($sid -cnotmatch '\AS-1-5-5-[0-9]+-[0-9]+\z'){throw 'Unrecognized exact native Windows logon SID.'}
+    return $sid
+}
+
 function Get-CafeStarterCurrentIdentity {
     $id=[Security.Principal.WindowsIdentity]::GetCurrent()
     $self=[Diagnostics.Process]::GetCurrentProcess()
@@ -15,10 +53,22 @@ function Get-CafeStarterCurrentIdentity {
            ([Security.Principal.WindowsPrincipal]::new($id)).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)){
             throw 'Starter requires a non-elevated interactive Windows owner.'
         }
-        $sids=@($id.Groups|ForEach-Object Value|Where-Object {$_ -cmatch '\AS-1-5-5-[0-9]+-[0-9]+\z'})
-        if($sids.Count -ne 1){throw 'Could not verify exact current Windows logon.'}
-        return [pscustomobject]@{Owner=$id.User.Value;Logon=$sids[0];Session=[int]$self.SessionId;ProcessId=$self.Id}
+        $logon=Get-CafeStarterNativeLogonSid $id.Token
+        return [pscustomobject]@{Owner=$id.User.Value;Logon=$logon;Session=[int]$self.SessionId;ProcessId=$self.Id}
     }finally{$self.Dispose();$id.Dispose()}
+}
+
+function Get-CafeStarterBootScope($Identity) {
+    # Windows can reuse session assignments on a later boot; don't let a
+    # protected previous-boot Quit record re-arm this signed-in session.
+    $records=@(Get-CimInstance -ClassName Win32_OperatingSystem -Property LastBootUpTime -OperationTimeoutSec 3 -ErrorAction Stop)
+    if($records.Count -ne 1 -or $records[0].LastBootUpTime -isnot [DateTime]){throw 'No exact native boot witness.'}
+    $boot=$records[0].LastBootUpTime.ToUniversalTime()
+    if($boot.Ticks -le 0 -or $boot -gt [DateTime]::UtcNow){throw 'Unusable native boot witness.'}
+    $ticks=$boot.Ticks.ToString([Globalization.CultureInfo]::InvariantCulture)
+    $bound=$script:Utf8.GetBytes('CafeHomeStarterBoot.1|'+$ticks+'|'+$Identity.Owner+'|'+$Identity.Logon+'|'+$Identity.Session)
+    $hash=& $script:Core {param($b) Get-CafeManagedSHA $b} $bound
+    return $hash.Substring(0,16)
 }
 
 function Test-CafeStarterDesktop([int]$Session) {
@@ -160,7 +210,9 @@ function Get-CafeStarterLocalEligibility($Policy){
     if($life.schema -isnot [int] -or $life.schema -ne 1 -or $life.scope -cne 'CafeHomeStarterLifecycle' -or
        $life.ownerSid -cne $Policy.Owner -or $life.pairTag -cne $Policy.PairTag -or $life.logonSid -cne $Policy.Logon -or
        $life.sessionId -isnot [int] -or $life.sessionId -ne $Policy.Session -or
-       $life.epoch -isnot [string] -or $life.epoch -cnotmatch '\A[a-f0-9]{32}\z'){
+       $life.epoch -isnot [string] -or $life.epoch -cnotmatch '\A[a-f0-9]{32}\z' -or
+       $Policy.BootScope -isnot [string] -or $Policy.BootScope -cnotmatch '\A[a-f0-9]{16}\z' -or
+       -not $life.epoch.StartsWith($Policy.BootScope,[StringComparison]::Ordinal)){
         throw 'No compatible exact agent lifecycle witness.'
     }
     $visible=Test-CafeStarterDesktop $Policy.Session
@@ -211,4 +263,4 @@ try{
     return $start
 }
 
-Export-ModuleMember -Function Get-CafeStarterCurrentIdentity,Test-CafeStarterDesktop,Get-CafeStarterWorkerState,Test-CafeStarterNoCS2,Read-CafeStarterLocalEnvelope,ConvertFrom-CafeStarterLocalRecord,Get-CafeStarterPairTag,Test-CafeStarterLocalSwitch,Get-CafeStarterLocalEligibility,New-CafeStarterFixedLaunchInfo
+Export-ModuleMember -Function Get-CafeStarterCurrentIdentity,Get-CafeStarterBootScope,Test-CafeStarterDesktop,Get-CafeStarterWorkerState,Test-CafeStarterNoCS2,Read-CafeStarterLocalEnvelope,ConvertFrom-CafeStarterLocalRecord,Get-CafeStarterPairTag,Test-CafeStarterLocalSwitch,Get-CafeStarterLocalEligibility,New-CafeStarterFixedLaunchInfo

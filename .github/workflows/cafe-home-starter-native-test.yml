@@ -2,7 +2,7 @@ name: Disposable Windows Home Starter host fixture
 
 on:
   push:
-    branches: [dot/home-start-broker-native-review]
+    branches: [dot/home-start-broker-native-review, dot/home-starter-lifecycle-review]
     paths:
       - '.github/workflows/cafe-home-starter-native-test.yml'
       - 'home-remote/start-broker-review/**'
