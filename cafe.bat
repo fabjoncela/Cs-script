@@ -4850,7 +4850,10 @@ function Start-FaceitAntiCheatForSelectedProfile {
     }
     $settings=Get-FaceitAutomationSettings
     if(-not(Test-FaceitAutomationEnabled) -or -not [bool]$settings.AntiCheatAutoLogin){return}
-    $continued=Invoke-FaceitProfileLogin -ProfileName $profileName -Purpose anticheat -AntiCheatPath $faceitPath -WebAction:$WebAction -LogfcDetail $LogfcDetail
+    $loginParams=@{ProfileName=$profileName;Purpose="anticheat";AntiCheatPath=$faceitPath;WebAction=$WebAction}
+    # A direct tile click omits this optional reference. Passing $null binds as an error.
+    if($PSBoundParameters.ContainsKey("LogfcDetail")){$loginParams.LogfcDetail=$LogfcDetail}
+    $continued=Invoke-FaceitProfileLogin @loginParams
     if($FromLogfc){return [bool]$continued}
 }
 
@@ -8999,7 +9002,9 @@ function Invoke-FaceitProfileLogin {
                 Write-Log ("FACEIT anticheat: set the expected FACEIT name for {0} in Settings to enable automatic sign-in." -f $ProfileName)
                 return $false
             }
-            return (Invoke-FaceitCredentialTyping -Purpose $Purpose -Stage ([ref]$stage) -AntiCheatPath $AntiCheatPath -ExpectedAccount $expected -WebAction:$WebAction -LogfcDetail $LogfcDetail)
+            $typingParams=@{Purpose=$Purpose;Stage=([ref]$stage);AntiCheatPath=$AntiCheatPath;ExpectedAccount=$expected;WebAction=$WebAction}
+            if($PSBoundParameters.ContainsKey("LogfcDetail")){$typingParams.LogfcDetail=$LogfcDetail}
+            return (Invoke-FaceitCredentialTyping @typingParams)
         }
         $credential=Get-FaceitCredentialRecord -ProfileName $ProfileName
         if($null -eq $credential){
