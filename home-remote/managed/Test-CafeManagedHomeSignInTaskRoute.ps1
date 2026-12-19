@@ -81,7 +81,11 @@ $module=Import-Module (Join-Path $PSScriptRoot 'CafeManagedHomeSignInTaskRoute.p
     Assert-Rejected {Read-CafeRouteSnapshot (ConvertTo-CafeRouteSnapshot ($xml.Replace($script:Path,'\SomeOtherTask')) $sddl) $policy} 'Different registered path metadata denied.'
     Assert-Rejected {ConvertTo-CafeRouteSnapshot ('<!DOCTYPE foo><Task xmlns="'+$script:XmlNs+'" />') $sddl} 'DTD denied.'
 
-    $entry=[pscustomobject]@{Path=$script:Path;Xml=$xml;Security=$sddl;State=1}
+    $entry=[pscustomobject]@{Path=$script:Path;Xml=$xml;Security=$sddl;State=1;NativeLevel=0;NativeXml=$null}
+    $entry | Add-Member ScriptProperty Definition {
+        $native=if($null -eq $this.NativeXml){$this.Xml}else{$this.NativeXml}
+        return [pscustomobject]@{XmlText=$native;Principal=[pscustomobject]@{RunLevel=$this.NativeLevel}}
+    }
     $entry | Add-Member ScriptMethod GetSecurityDescriptor {
         param($parts)
         if($parts -ne 7){throw 'Retain owner, group and DACL.'}
@@ -111,6 +115,68 @@ $module=Import-Module (Join-Path $PSScriptRoot 'CafeManagedHomeSignInTaskRoute.p
     $entry.State=1
     Update-CafeNativeSignInTask $folder $policy $afterXml $sddl $before $setAction
     Assert-True ($folder.Calls -eq 1 -and (Read-CafeNativeSignInTask $folder $policy) -ceq $after) 'Only update the intended definition and read back exactly.'
+
+    # Windows can omit the default literal in its serialized XML. Only live
+    # registered COM evidence for the exact XML/SDDL allows that case.
+    $absentXml=$xml.Replace('<RunLevel>LeastPrivilege</RunLevel>','')
+    $absentBefore=ConvertTo-CafeRouteSnapshot $absentXml $sddl
+    $entry.Xml=$absentXml
+    Assert-Rejected {Read-CafeRouteSnapshot $absentBefore $policy} 'Offline/unsigned absence must not infer least privilege.'
+    $least=Get-CafeNativeSignInObservation $folder $policy
+    Assert-True (($least.RunLevel -eq 0) -and ($least.Snapshot -ceq $absentBefore)) 'Absent XML + exact live COM 0 should qualify.'
+    Assert-True ((Read-CafeNativeSignInTask $folder $policy) -ceq $absentBefore) 'Native read must preserve omitted XML byte representation.'
+    $absentAfter=Get-CafePlannedSignInRoute $policy $absentBefore $least
+    Assert-Rejected {Read-CafeRouteSnapshot $absentAfter $policy $least} 'Old evidence cannot authorize a different prospective snapshot.'
+    $entry.NativeLevel=1
+    Assert-Rejected {Read-CafeNativeSignInTask $folder $policy} 'Absent with elevated native COM must fail.'
+    $entry.NativeLevel=$null
+    Assert-Rejected {Read-CafeNativeSignInTask $folder $policy} 'Unavailable native level must fail before coercion.'
+    $entry.NativeLevel='0'
+    Assert-Rejected {Read-CafeNativeSignInTask $folder $policy} 'Noninteger native level must not be coerced.'
+    $entry.NativeLevel=0
+    $entry.NativeXml=$xml
+    Assert-Rejected {Read-CafeNativeSignInTask $folder $policy} 'Native definition XML disagrees without the trusted scheduler parser.'
+    $normalizeFixture={
+        param($raw)
+        if($raw -cne $absentXml){throw 'Different registered XML reached the normalizer.'}
+        return $xml
+    }
+    Assert-True ((Read-CafeNativeSignInTask $folder $policy $normalizeFixture) -ceq $absentBefore) 'Same representation from unregistered parser must not rewrite raw snapshot.'
+    Assert-Rejected {Read-CafeNativeSignInTask $folder $policy {param($raw) $raw}} 'Trusted parser disagreement must fail closed.'
+    $entry.NativeLevel=1
+    Assert-Rejected {Read-CafeNativeSignInTask $folder $policy $normalizeFixture} 'Matching normalized XML cannot authorize elevated COM.'
+    $entry.NativeLevel=0
+    $entry.NativeXml=$null
+    $entry.Xml=$xml.Replace('LeastPrivilege','HighestAvailable')
+    Assert-Rejected {Read-CafeNativeSignInTask $folder $policy} 'Explicit elevated XML cannot be overridden by native COM 0.'
+    $entry.Xml=$xml.Replace('</RunLevel>','</RunLevel><RunLevel>LeastPrivilege</RunLevel>')
+    Assert-Rejected {Read-CafeNativeSignInTask $folder $policy} 'Duplicate XML cannot borrow native COM 0.'
+    $entry.Xml=$xml
+    $entry.NativeLevel=1
+    Assert-Rejected {Read-CafeNativeSignInTask $folder $policy} 'Explicit LeastPrivilege still requires exact COM 0 on native paths.'
+    $entry.NativeLevel=0
+    $entry.Xml=$absentXml
+    $afterText=$script:Utf8.GetString([Convert]::FromBase64String($absentAfter))
+    $state.After=$afterText.Substring($afterText.IndexOf([char]10)+1)
+    $applyAbsent={
+        param($action)
+        if($action.Execute -cne $policy.ControllerPath -or $action.Argument -cne '--home-sign-in'){throw 'Unexpected absent-XML action.'}
+        ++$folder.Calls
+        $entry.Xml=$state.After
+    }
+    Update-CafeNativeSignInTask $folder $policy $state.After $sddl $absentBefore $applyAbsent
+    Assert-True ($folder.Calls -eq 2 -and (Read-CafeNativeSignInTask $folder $policy) -ceq $absentAfter) 'Forward action-only native readback with omitted XML.'
+    $restoreAbsent={
+        param($action)
+        if($action.Execute -cne $policy.PowerShellPath -or $action.Argument -cne $legacyArgs){throw 'Unexpected rollback action.'}
+        ++$folder.Calls
+        $entry.Xml=$absentXml
+    }
+    Update-CafeNativeSignInTask $folder $policy $absentXml $sddl $absentAfter $restoreAbsent
+    Assert-True ($folder.Calls -eq 3 -and (Read-CafeNativeSignInTask $folder $policy) -ceq $absentBefore) 'Rollback preserves original omission and exact action.'
+    $lossOfEvidenceAfterWrite={param($a) ++$folder.Calls; $entry.Xml=$state.After; $entry.NativeLevel=1}
+    Assert-Rejected {Update-CafeNativeSignInTask $folder $policy $state.After $sddl $absentBefore $lossOfEvidenceAfterWrite} 'A post-write level mismatch may not be reported as success.'
+    Assert-True ($folder.Calls -eq 4) 'An uncertain write must not trigger a second mutation.'
     Write-Output 'Home sign-in route fixture OK (preserve, apply/rollback, conflict and trust rejection). No task accessed.'
 }
 
