@@ -9,9 +9,10 @@ if($env:GITHUB_ACTIONS -cne 'true' -or $env:RUNNER_ENVIRONMENT -cne 'github-host
    $env:RUNNER_OS -cne 'Windows' -or $env:TEST_INSTALL_AUTHORIZED -cne 'true'){
     throw 'This script must not run off an approved disposable GitHub-hosted Windows VM.'
 }
-$consent=$env:CAFE_TEST_CASE -ceq 'consent'
+$protected15=$env:CAFE_TEST_CASE -ceq 'protected15'
+$consent=$env:CAFE_TEST_CASE -cin @('consent','protected15')
 $supervisorCase=$env:CAFE_TEST_CASE -ceq 'supervisor'
-if($env:CAFE_TEST_CASE -cnotin @('native','consent','supervisor')){throw 'Unknown hosted acceptance case.'}
+if($env:CAFE_TEST_CASE -cnotin @('native','consent','supervisor','protected15')){throw 'Unknown hosted acceptance case.'}
 $sourceSha='8e21195e472369855fbfda8f3fa45f054fb045f2'
 $tag='cafe-managed-setup-v2026.12.19.14'
 $installerSha=$env:TEST_INSTALLER_SHA256
@@ -70,7 +71,9 @@ if($LASTEXITCODE -or (Get-Item -LiteralPath $artifact).Length -ne $asset[0].size
 & $cli attestation verify $artifact --repo fabjoncela/Cs-script --signer-workflow fabjoncela/Cs-script/.github/workflows/cafe-managed-setup-release.yml --signer-digest $sourceSha --source-ref ('refs/tags/'+$tag) --source-digest $sourceSha --deny-self-hosted-runners --cert-oidc-issuer https://token.actions.githubusercontent.com --predicate-type https://slsa.dev/provenance/v1 --hostname github.com
 if($LASTEXITCODE){throw 'GitHub build proof failed; no installation attempted.'}
 
-if($consent){
+if($protected15){
+    & (Join-Path $PSScriptRoot 'New-CafeHostedProtected15Fixture.ps1') -StageRoot $folder
+}elseif($consent){
     $seedSource=Join-Path $env:GITHUB_WORKSPACE 'seed-source'
     $transitionSource=Join-Path $env:GITHUB_WORKSPACE 'transition-source'
     if((& git -C $seedSource rev-parse HEAD) -cne '7491b441577ac0395b30704578d91131e9194ace' -or $LASTEXITCODE){throw 'Seed source not exact.'}
@@ -102,15 +105,20 @@ try{
     if($consent){
         $runner=Join-Path $folder 'Test-CafeHostedTransitionDialog.ps1'
         Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'Test-CafeHostedTransitionDialog.ps1') -Destination $runner
-        $seedBat=Join-Path $folder 'fixed-consent-test-only\seed\cafe.bat'
-        $targetBat=Join-Path $folder 'fixed-consent-test-only\target\cafe.bat'
+        $portables=if($protected15){Join-Path $folder 'approved-portables15'}else{Join-Path $folder 'fixed-consent-test-only'}
+        $seedBat=Join-Path $portables 'seed\cafe.bat'
+        $targetBat=Join-Path $portables 'target\cafe.bat'
         $argline='-NoLogo -NoProfile -NonInteractive -Sta -File "'+$runner+'" -ExpectedUserSid '+$sid+' -Seed "'+$seedBat+'" -Target "'+$targetBat+'"'
+        if($protected15){
+            $argline+=' -Protected15 -ApprovedSetup "'+(Join-Path $folder 'approved-setup15')+'" -ApprovedCore "'+(Join-Path $folder 'immutable14-shared\CafeManagedCore.psm1')+'"'
+        }
         $expected=@(
            'PASS: exact GUI consent and No leaves portable seed/receipt unchanged.'
            'PASS: exact GUI Yes verified the target, replaced the BAT, recorded one-use consent and requested restart.'
            'PASS: exact startup handoff consumed the receipt and produced managed activation marker and Desktop shortcut.'
            'PASS: repeated startup did not start setup again.'
         )
+        if($protected15){$expected+=@('PASS: protected .15 setup installed the independently pinned verified .14 core release and correct per-user shortcut.')}
         $timeout=300000
     }elseif($supervisorCase){
         $runner=Join-Path $folder 'Test-CafeHostedSupervisorFixture.ps1'
@@ -182,7 +190,9 @@ try{
         $expected
     }finally{$p.Dispose()}
     if(@(Get-ScheduledTask|Where-Object {$_.TaskName -cin $names}).Count){throw 'Core-only installer unexpectedly created a Cafe task.'}
-    if($consent){
+    if($protected15){
+        'PASS: exact nonpublic .14 to .15 portable consent and setup handoff, embedded .14 signed core and no Home task.'
+    }elseif($consent){
         'PASS: isolated exact portable consent, startup handoff and no Home task. Full launcher supervisor was not exercised.'
     }elseif($supervisorCase){
         'PASS: isolated production CMD control flow with exactly one relaunch, no Home task or full app startup.'

@@ -1,4 +1,4 @@
-name: Disposable Cafe .14 installer acceptance
+name: Disposable Cafe managed installer acceptance
 on:
   pull_request:
     branches: [main]
@@ -9,10 +9,13 @@ on:
       - 'launcher/managed/New-CafeHostedTransitionFixture.ps1'
       - 'launcher/managed/Test-CafeHostedTransitionDialog.ps1'
       - 'launcher/managed/Test-CafeHostedSupervisorFixture.ps1'
+      - 'launcher/managed/New-CafeHostedProtected15Fixture.ps1'
+      - 'launcher/managed/hosted-release-evidence/**'
 
 permissions:
   contents: read
   attestations: read
+  actions: read
 
 jobs:
   acceptance:
@@ -22,7 +25,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        scenario: [native, consent, supervisor]
+        scenario: [native, consent, supervisor, protected15]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -44,6 +47,18 @@ jobs:
         with:
           ref: 4bdb5da15201e7e3a27bd43baaa8dbb148b0e2e2
           path: transition-source
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: matrix.scenario == 'protected15'
+        with:
+          ref: dc3ef21416c18254dc38d5bbb0f50765f026b6a5
+          path: protected15-seed
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: matrix.scenario == 'protected15'
+        with:
+          ref: dae233fb3bd0438bb3e8d1ee6ff1b59e4b9c97ef
+          path: protected15-generator
           persist-credentials: false
       - name: Exercise pinned setup in a fresh standard-user profile
         shell: powershell

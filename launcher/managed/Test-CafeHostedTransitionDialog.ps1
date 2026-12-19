@@ -2,7 +2,8 @@
 # Consent fixture only. For a fresh standard account on the disposable Windows host.
 param([Parameter(Mandatory)][string]$Seed,
       [Parameter(Mandatory)][string]$Target,
-      [Parameter(Mandatory)][ValidatePattern('\AS-1-5-21-(?:[0-9]+-){3}[0-9]+\z')][string]$ExpectedUserSid)
+      [Parameter(Mandatory)][ValidatePattern('\AS-1-5-21-(?:[0-9]+-){3}[0-9]+\z')][string]$ExpectedUserSid,
+      [switch]$Protected15,[string]$ApprovedSetup,[string]$ApprovedCore)
 Set-StrictMode -Version Latest
 $ErrorActionPreference='Stop'
 $identity=[Security.Principal.WindowsIdentity]::GetCurrent()
@@ -21,8 +22,21 @@ if(-not $profile -or -not $local -or $env:LOCALAPPDATA -ine $local -or
    (Test-Path -LiteralPath (Join-Path $local 'CafeLauncher'))){
     throw 'Not a fresh disposable Windows profile; no install or dialog.'
 }
-$seedHash='f2652bdd115f570a29770b84150c5b78e99b620d57747022942d685cefc7dc70'
-$targetHash='eef102b63a504f7f7fa787aefde843d5d981d8fe4beb4af65a2107ef87cb265d'
+if($Protected15){
+    if($env:GH_TOKEN -or $env:GITHUB_TOKEN -or -not $ApprovedSetup -or -not $ApprovedCore -or
+       [IO.Path]::GetFileName($PSScriptRoot) -cnotmatch '\ACafeInstallerAcceptance-[a-f0-9]{32}\z' -or
+       $ApprovedSetup -ine (Join-Path $PSScriptRoot 'approved-setup15') -or
+       $ApprovedCore -ine (Join-Path $PSScriptRoot 'immutable14-shared\CafeManagedCore.psm1')){
+        throw 'Protected fixture requires approved read-only stage and no GitHub credentials.'
+    }
+    $seedVersion='2026.12.19.14';$targetVersion='2026.12.19.15'
+    $seedHash='e43981deae810c6eb9cffed3bcf15e6ed9cc3c0f15385a542a98024d3bea0d63'
+    $targetHash='9db65f10558a3f1a2f51ff620e67d663acc67efa5e37234bad21ed381a4fbbd5'
+}else{
+    $seedVersion='2026.12.19.13';$targetVersion='2026.12.19.14'
+    $seedHash='f2652bdd115f570a29770b84150c5b78e99b620d57747022942d685cefc7dc70'
+    $targetHash='eef102b63a504f7f7fa787aefde843d5d981d8fe4beb4af65a2107ef87cb265d'
+}
 function Read-Exact([string]$Path,[string]$Digest){
     $data=[IO.File]::ReadAllBytes((Resolve-Path -LiteralPath $Path).Path)
     $h=[Security.Cryptography.SHA256]::Create()
@@ -39,7 +53,7 @@ $env:CAFE_RESTART_SIGNAL=Join-Path $dir 'restart.flag'
 [IO.File]::WriteAllBytes($env:CAFE_SCRIPT,$seedBytes)
 $utf=[Text.UTF8Encoding]::new($false,$true)
 $script:CafeLauncherTestMode=$false
-$script:LauncherRunningRelease='2026.12.19.13'
+$script:LauncherRunningRelease=$seedVersion
 Add-Type -AssemblyName System.Windows.Forms
 $script:ObservedSetupStarts=0
 function Write-Log([string]$Message,[string]$Level){
@@ -84,8 +98,8 @@ $metadata=[pscustomobject]@{path='cafe.bat';sha=(Get-GitBlobSha $targetBytes);si
 $root=Join-Path $local 'CafeLauncher'
 $pending=Join-Path $root 'UpdateBridge\pending.json'
 $targetText=$utf.GetString($targetBytes)
-$directPins=Get-CafeManagedSetupPins '2026.12.19.14'
-$directOffer=Get-CafeManagedSetupOffer '2026.12.19.14' $targetText
+$directPins=Get-CafeManagedSetupPins $targetVersion
+$directOffer=Get-CafeManagedSetupOffer $targetVersion $targetText
 $header=@(($targetText -split '\r?\n')|Select-Object -First 32) -ccontains '# CAFE_UPDATE_MANAGED_PROMPT_V1'
 [Console]::WriteLine(('PHASE: offer {0} pins {1} header {2} cs2 {3} existingRoot {4}.' -f
     [bool]$directOffer,[bool]$directPins,$header,[bool](Get-Process -Name cs2 -ErrorAction SilentlyContinue),(Test-Path -LiteralPath $root)))
@@ -230,6 +244,28 @@ if((Get-CafeSetupSha ([IO.File]::ReadAllBytes($env:CAFE_SCRIPT))) -cne $seedHash
     throw 'No altered the seed, created setup consent, or requested restart.'
 }
 'PASS: exact GUI consent and No leaves portable seed/receipt unchanged.'
+if($Protected15){
+    # A real user could not fetch the still-private .15 draft. The approved
+    # parent staged these independently verified bytes without sharing a token.
+    # Do not replace any production checks: the actual bridge rehashes all of
+    # these and validates the official .15 provenance again on target startup.
+    $assetRoot=Join-Path $root 'UpdateBridgeAssets\2026.12.19.15-318ac02615cb8476'
+    if(Test-Path -LiteralPath $root){throw 'No unexpectedly created local Cafe state.'}
+    [void][IO.Directory]::CreateDirectory($assetRoot)
+    $names=[ordered]@{'CafeManagedSetup.exe'='Installer';'setup-policy.json'='Signer';'publisher-key.xml'='Publisher';
+        'CafeManagedUpdateBridge.psm1'='Bridge';'CafeManagedInstallerAttestation.psm1'='Verifier';
+        'gh.exe'='Gh';'trusted-root.jsonl'='Root';'setup-proof.jsonl'='Proof'}
+    $approvedPins=Get-CafeManagedSetupPins $targetVersion
+    if($approvedPins.Scheme -cne 'GitHubAttestation' -or $approvedPins.Installer -cne '318ac02615cb84768575b193b709afce44bdedf99b42fb27f5eba9e00c5fdf2a'){
+        throw 'Protected pair does not contain independently approved .15 installer.'
+    }
+    foreach($name in $names.Keys){
+        $from=Assert-CafeSetupAssetPath (Join-Path $ApprovedSetup $name) $false
+        $bytes=Read-Exact $from $approvedPins[$names[$name]]
+        [IO.File]::WriteAllBytes((Join-Path $assetRoot $name),$bytes)
+    }
+    'PHASE: approved nonpublic assets staged after No.'
+}
 Invoke-FixtureChoice Yes
 if((Get-CafeSetupSha ([IO.File]::ReadAllBytes($env:CAFE_SCRIPT))) -cne $targetHash -or
    -not (Test-Path -LiteralPath $pending -PathType Leaf) -or
@@ -240,7 +276,7 @@ if((Get-CafeSetupSha ([IO.File]::ReadAllBytes($env:CAFE_SCRIPT))) -cne $targetHa
 # Import the exact target's startup functions. This proves the restart handoff,
 # not a new complete Cafe GUI process or a later signed version transition.
 foreach($definition in @(Get-FixtureUpdaterDefinitions $targetBytes)){. ([scriptblock]::Create($definition))}
-$script:LauncherRunningRelease='2026.12.19.14'
+$script:LauncherRunningRelease=$targetVersion
 'PHASE: enter actual target startup handoff.'
 Start-CafeManagedSetupAfterUpdate
 'PHASE: actual startup handoff returned.'
@@ -266,3 +302,24 @@ if((-not (Test-Path -LiteralPath $marker -PathType Leaf)) -or (-not (Test-Path -
 }
 if(Test-Path -LiteralPath (Join-Path $root 'HomeRemote')){throw 'Unexpected Home files after consent fixture.'}
 'PASS: exact startup handoff consumed the receipt and produced managed activation marker and Desktop shortcut.'
+
+if($Protected15){
+    $verifier=Assert-CafeSetupAssetPath $ApprovedCore $false
+    $null=Read-Exact $verifier '1b352d39ce899cd57285f90b6b9e5846a2aba78ab6ef17e81a8d5ab58c8e3b7d'
+    $m=Import-Module $verifier -DisableNameChecking -PassThru
+    $current=& $m {param($mroot) Get-CafeManagedCurrent -Root $mroot -CoreOnly} $managed
+    if($current.Status -cne 'Active' -or -not $current.Confirmed -or $current.Version -cne '2026.12.19.14'){
+        throw 'Protected setup did not activate the independently approved .14 core runtime.'
+    }
+    $shell=New-Object -ComObject WScript.Shell
+    try{
+        $shortcut=$shell.CreateShortcut($link)
+        try{
+            $entry=Join-Path $managed 'entry\cafe.bat'
+            if($shortcut.TargetPath -ine $entry -or $shortcut.Arguments -or -not (Test-Path -LiteralPath $entry -PathType Leaf)){
+                throw 'Protected setup created an unexpected Desktop shortcut.'
+            }
+        }finally{[void][Runtime.InteropServices.Marshal]::FinalReleaseComObject($shortcut)}
+    }finally{[void][Runtime.InteropServices.Marshal]::FinalReleaseComObject($shell)}
+    'PASS: protected .15 setup installed the independently pinned verified .14 core release and correct per-user shortcut.'
+}
