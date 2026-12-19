@@ -147,6 +147,7 @@ try{
     [IO.File]::WriteAllText($configPath,'{"launcher":"C:\\old\\cafe.bat","allowed":["open-steam","apply-profile"]}',$utf8)
     [IO.File]::WriteAllText((Join-Path $fixture 'CafeLauncher/DeviceSettings.json'),'{"Environment":"HomePC"}',$utf8)
     $actionsBasic=@('open-steam','open-nvidia','open-cafe','detect-pc')
+    $actionsSession=@()
     $actionsAdvanced=@('apply-profile','apply-graphics','play-exec','logfc','rdyrepeek','do-all')
     $migrationMarker=Join-Path $store 'migration.json'
     $keyHash=(Get-FileHash -LiteralPath $public -Algorithm SHA256).Hash.ToLowerInvariant()

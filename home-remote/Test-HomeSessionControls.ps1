@@ -1,0 +1,239 @@
+# Compiles the native boundary; all process/UI/network calls below are fixtures.
+Set-StrictMode -Version Latest
+$ErrorActionPreference='Stop'
+$errors=$null
+$agent=[Management.Automation.Language.Parser]::ParseFile((Join-Path $PSScriptRoot 'HomeRemote.ps1'),[ref]$null,[ref]$errors)
+if($errors.Count){throw ($errors -join [Environment]::NewLine)}
+foreach($name in @('Initialize-HomeCS2ProcessApi','Test-HomeCS2SteamImage','Test-HomeCS2SessionJob',
+                   'Clear-HomeCS2ForceTarget','Start-HomeCS2SessionAction','Invoke-HomeAgentPoll',
+                   'Test-HomeAgentDispatchAllowed','Test-HomeV2JobFields','Invoke-HomeAgentWork')){
+    $function=$agent.Find({param($node) $node -is [Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -ceq $name},$true)
+    if(-not $function){throw "Missing $name"}
+    . ([ScriptBlock]::Create($function.Extent.Text))
+}
+Initialize-HomeCS2ProcessApi
+function Assert-Equal($Expected,$Actual,[string]$Description) {
+    if($Expected -cne $Actual){throw "${Description}: expected $Expected, got $Actual"}
+}
+if($env:OS -eq 'Windows_NT'){
+    # Read-only smoke test of the actual SafeProcessHandle/Query/Wait ABI on this
+    # disposable PowerShell itself. Never invoke RequestClose/EndSameProcess.
+    $self=[CafeHomeCS2Process]::new([uint32]$PID)
+    try{
+        Assert-Equal $PID $self.Id 'Native handle retains the current fixture process'
+        Assert-Equal $true ([IO.Path]::GetFileName($self.Image) -in @('powershell.exe','pwsh.exe')) 'Native process image evidence'
+        Assert-Equal $false $self.WaitForExit(0) 'Fixture process is alive'
+    }finally{$self.Dispose()}
+}
+class CafeFixtureHttpRejection : Exception {
+    [object]$Response
+    CafeFixtureHttpRejection([int]$Status) : base('Fixture HTTP rejection') {
+        $this.Response=@{StatusCode=$Status}
+    }
+}
+class CafeFixtureCS2Target {
+    [uint32]$Id=100
+    [uint32]$Session=7
+    [string]$Image='D:\SteamLibrary\steamapps\common\Counter-Strike Global Offensive\game\bin\win64\cs2.exe'
+    [bool]$Exited
+    [bool]$RespondToClose
+    [bool]$AccessDenied
+    [int]$GracefulCalls
+    [int]$ForceCalls
+    [bool]$Disposed
+    [bool] WaitForExit([uint32]$Delay) {
+        if($this.Disposed){throw 'Disposed fixture target'}
+        return $this.Exited
+    }
+    [bool] EndSameProcess() {
+        if($this.Disposed){throw 'Disposed fixture target'}
+        $this.ForceCalls++
+        if($this.AccessDenied){throw [ComponentModel.Win32Exception]::new(5)}
+        $this.Exited=$true
+        return $true
+    }
+    [void] RequestClose() {
+        if($this.Disposed){throw 'Disposed fixture target'}
+        $this.GracefulCalls++
+        if($this.AccessDenied){throw [ComponentModel.Win32Exception]::new(5)}
+        if($this.RespondToClose){$this.Exited=$true}
+    }
+    [void] Dispose() {$this.Disposed=$true}
+}
+function Get-CafeSteamPrimaryCandidates([switch]$LocalOnly) { 'C:\Program Files (x86)\Steam\steam.exe' }
+function Test-HomeCS2FixedFile([string]$Path) { $Path -notlike '*Junction*' }
+function Read-HomeCS2SteamMetadata([string]$Path,[int]$Limit) {
+    if($Path -like '*libraryfolders.vdf'){return $script:fixtureLibraries}
+    if($Path -like '*appmanifest_730.acf'){return $script:fixtureManifest}
+    throw 'Unexpected metadata file'
+}
+function Test-HomeMode { $true }
+function Test-HomeUnlockedDesktop { $script:unlocked }
+function Read-HomeConfig { $script:latest }
+function Get-HomeCS2SessionId { [uint32]7 }
+function Get-HomeCS2SessionProcessIds([uint32]$Session) {$script:inventory}
+function Open-HomeCS2SessionProcess([uint32]$Id) {
+    if($script:target.Id -ne $Id){throw 'Unexpected process opened'}
+    return $script:target
+}
+function Get-HomeAdvertisedActions($Config,[bool]$Ready,[ref]$Blocker) {
+    $Config.Allowed | Where-Object {$_ -cin $actionsBasic}
+}
+function Call-Home([string]$Origin,[string]$Token,[string]$Route,$Body,[bool]$Paused,[string]$Blocker) {
+    $script:pollCalls.Add(@($Route,($Body.allowed -join ',')))
+    if($script:oldBackend -and 'close-cs2' -cin $Body.allowed){
+        throw [CafeFixtureHttpRejection]::new(400)
+    }
+    if(-not $script:oldBackend){return @{session_controls_v1=$true}}
+    return @{}
+}
+
+$fixtureManifest=@'
+"AppState"
+{
+    "appid" "730"
+    "installdir" "Counter-Strike Global Offensive"
+}
+'@
+$fixtureLibraries=@'
+"libraryfolders"
+{
+    "0"
+    {
+        "path" "C:\\Program Files (x86)\\Steam"
+    }
+    "1"
+    {
+        "path" "D:\\SteamLibrary"
+    }
+    "2"
+    {
+        "path" "E:\\"
+    }
+}
+'@
+$state=@{Paused=$false;Quitting=$false}
+$config=@{Origin='https://fixture.example.ts.net';Token='fixture';Allowed=@('open-steam','close-cs2','end-cs2')}
+$latest=$config
+$force=@{}
+$unlocked=$true
+$target=[CafeFixtureCS2Target]::new()
+$close=@{id=('a'*43);action='close-cs2';profile=$null;revision=$null}
+$end=@{id=('b'*43);action='end-cs2';profile=$null;revision=$null;close_id=$close.id}
+$inventory=@()
+Assert-Equal $true (Test-HomeCS2SteamImage $target.Image) 'Verify a registered secondary Steam library'
+Assert-Equal $true (Test-HomeCS2SteamImage ($target.Image.Replace('D:\SteamLibrary','E:'))) 'Verify a root Steam library'
+Assert-Equal $false (Test-HomeCS2SteamImage ($target.Image.Replace('D:\SteamLibrary','C:\Downloads'))) 'Reject an unregistered library'
+Assert-Equal $false (Test-HomeCS2SteamImage ($target.Image.Replace('D:\SteamLibrary','D:\Junction\SteamLibrary'))) 'Reject a reparse path'
+$tempManifest=$fixtureManifest
+$fixtureManifest=$fixtureManifest -replace '730','731'
+Assert-Equal $false (Test-HomeCS2SteamImage $target.Image) 'Reject a different Steam app manifest'
+$fixtureManifest=$tempManifest
+Assert-Equal 'cs2_already_closed' (Start-HomeCS2SessionAction $close $config $state $force) 'CS2 is not running'
+$inventory=@(100,101)
+Assert-Equal 'cs2_target_unverified' (Start-HomeCS2SessionAction $close $config $state $force) 'Reject ambiguity'
+$inventory=@(100)
+$unlocked=$false
+Assert-Equal 'not_ready' (Start-HomeCS2SessionAction $close $config $state $force) 'Do not act on locked desktop'
+Assert-Equal 0 $target.GracefulCalls 'No close request while locked'
+$unlocked=$true
+$bad=@{id=$end.id;action=$end.action;profile=$null;revision=$null}
+Assert-Equal $false (Test-HomeCS2SessionJob $bad) 'Force requires a nonce from the previous close'
+$bad=@{id=$close.id;action=$close.action;profile=$null;revision=$null;pid=100}
+Assert-Equal $false (Test-HomeCS2SessionJob $bad) 'Reject phone-supplied PID'
+Assert-Equal 'cs2_target_changed' (Start-HomeCS2SessionAction $end $config $state $force) 'No force after restarted worker'
+$target.RespondToClose=$true
+Assert-Equal 'cs2_closed' (Start-HomeCS2SessionAction $close $config $state $force) 'Graceful close verifies exit'
+Assert-Equal 1 $target.GracefulCalls 'Graceful close is sent once'
+Assert-Equal 0 $target.ForceCalls 'Never force from the normal close'
+Assert-Equal $true $target.Disposed 'Release exited process'
+$target=[CafeFixtureCS2Target]::new()
+$target.Image='C:\Temp\cs2.exe'
+Assert-Equal 'cs2_target_unverified' (Start-HomeCS2SessionAction $close $config $state $force) 'Do not close a decoy process'
+Assert-Equal 0 $target.GracefulCalls 'Decoy receives no close message'
+$target=[CafeFixtureCS2Target]::new()
+$target.AccessDenied=$true
+Assert-Equal 'cs2_access_denied' (Start-HomeCS2SessionAction $close $config $state $force) 'Report denied access'
+Assert-Equal 0 $target.ForceCalls 'No force fallback on access denied'
+$target=[CafeFixtureCS2Target]::new()
+Assert-Equal 'cs2_close_unconfirmed' (Start-HomeCS2SessionAction $close $config $state $force) 'Hung close offers a verified same-instance confirmation'
+Assert-Equal 0 $target.ForceCalls 'Still no automatic fallback'
+$stale=@{id=$end.id;action=$end.action;profile=$null;revision=$null;close_id=('z'*43)}
+Assert-Equal 'cs2_target_changed' (Start-HomeCS2SessionAction $stale $config $state $force) 'Stale request cannot use a newer close receipt'
+$target.Exited=$true
+Assert-Equal 'cs2_target_changed' (Start-HomeCS2SessionAction $end $config $state $force) 'Old handle remains tied to the exited game even if a matching PID is listed'
+Assert-Equal 0 $target.ForceCalls 'Do not end a restarted game'
+$target=[CafeFixtureCS2Target]::new()
+Assert-Equal 'cs2_close_unconfirmed' (Start-HomeCS2SessionAction $close $config $state $force) 'New confirmed target'
+$force.Age=@{ElapsedMilliseconds=60001}
+Assert-Equal 'cs2_target_changed' (Start-HomeCS2SessionAction $end $config $state $force) 'Expired confirmation does not run'
+Assert-Equal 0 $target.ForceCalls 'Expired callback never ends task'
+$target=[CafeFixtureCS2Target]::new()
+Assert-Equal 'cs2_close_unconfirmed' (Start-HomeCS2SessionAction $close $config $state $force) 'Target is reverified per attempt'
+$latest=@{Origin=$config.Origin;Token=$config.Token;Allowed=@('close-cs2')}
+Assert-Equal 'not_ready' (Start-HomeCS2SessionAction $end $config $state $force) 'Permission is rechecked after force confirmation'
+Assert-Equal 0 $target.ForceCalls 'Revoked permission prevented force'
+$latest=$config
+$target=[CafeFixtureCS2Target]::new()
+Assert-Equal 'cs2_close_unconfirmed' (Start-HomeCS2SessionAction $close $config $state $force) 'Safe force setup'
+Assert-Equal 'cs2_ended' (Start-HomeCS2SessionAction $end $config $state $force) 'The original verified task is ended and its exit observed'
+Assert-Equal 'cs2_target_changed' (Start-HomeCS2SessionAction $end $config $state $force) 'Duplicate force is not replayed'
+Assert-Equal 1 $target.ForceCalls 'Force once only'
+Assert-Equal $true $target.Disposed 'Release retained process on completion'
+
+$actionsBasic=@('open-steam')
+$actionsSession=@('close-cs2','end-cs2')
+$pollCalls=[Collections.Generic.List[object]]::new()
+$oldBackend=$false
+$retry=0L
+$enabled=$false
+$null=Invoke-HomeAgentPoll $config $true ([ref]$retry) -SessionNegotiated ([ref]$enabled)
+Assert-Equal 'open-steam' $pollCalls[0][1] 'Do not advertise new actions before negotiation'
+Assert-Equal $true $enabled 'New dashboard opt-in'
+$null=Invoke-HomeAgentPoll $config $true ([ref]$retry) -SessionNegotiated ([ref]$enabled)
+Assert-Equal 'open-steam,close-cs2,end-cs2' $pollCalls[1][1] 'Send both local opt-ins to a compatible backend'
+$oldBackend=$true
+$poll=Invoke-HomeAgentPoll $config $true ([ref]$retry) -SessionNegotiated ([ref]$enabled)
+Assert-Equal '/device/v2/poll' $pollCalls[3][0] 'Rollback retries v2 once before fallback'
+Assert-Equal 'open-steam' $pollCalls[3][1] 'Rollback retry omits new action names'
+Assert-Equal $false $enabled 'Clear negotiation when rolling back'
+Assert-Equal 2 $poll.Version 'Old v2 retains ordinary Play support'
+Assert-Equal 4 $pollCalls.Count 'No further requests after v2 retry succeeds'
+# Run the actual worker dispatch, including two sequential authenticated jobs
+# and the existing result receipt entry point, without touching a real PC app.
+function Test-Path([string]$LiteralPath,[string]$PathType) { return $true }
+function ConvertTo-HomeWakeSummary {}
+function Write-HomeRemoteLog {}
+function Set-CafeHomeAgentError { throw 'Unexpected worker diagnostic.' }
+function Send-HomeAgentReceipt($Config,[int]$Version,[hashtable]$Body) {
+    $script:receipts.Add([pscustomobject]$Body)
+}
+function Call-Home([string]$Origin,[string]$Token,[string]$Route,$Body,[bool]$Paused,[string]$Blocker) {
+    if($Route -cne '/device/v2/poll'){throw 'Unexpected legacy poll'}
+    $reply=@{session_controls_v1=$true;job=$null;timing_v1=$true;last_wake=$null}
+    switch(++$script:workerPoll){
+        1 {Assert-Equal 'open-steam' ($Body.allowed -join ',') 'Worker must negotiate before advertising'}
+        2 {$reply.job=[pscustomobject]$close}
+        3 {$reply.job=[pscustomobject]$end}
+        default {$script:state.Quitting=$true}
+    }
+    return $reply
+}
+$actionsAdvanced=@()
+$configPath='C:\fixture\Device.json'
+$config.Launcher='C:\fixture\cafe.bat'
+$state=@{Quitting=$false;Paused=$false;LastWake=$null;LastPoll=0L;Ready=$false;Connection='starting';
+         ReportableError=$null;ErrorDedupKey=$null;AdvancedBusy=$false;ManagedInFlight=$false}
+$target=[CafeFixtureCS2Target]::new()
+$receipts=[Collections.Generic.List[object]]::new()
+$workerPoll=0
+$signal=[pscustomobject]@{}
+$signal | Add-Member -MemberType ScriptMethod -Name WaitOne -Value {param([int]$WaitMs) return $true}
+Invoke-HomeAgentWork $state $signal $null
+Assert-Equal 2 $receipts.Count 'Worker publishes exactly two receipts'
+Assert-Equal 'cs2_close_unconfirmed' $receipts[0].result 'Worker remembers the graceful attempt'
+Assert-Equal $close.id $receipts[0].id 'Graceful result uses same job ID'
+Assert-Equal 'cs2_ended' $receipts[1].result 'Confirmed force result'
+Assert-Equal $end.id $receipts[1].id 'Force result uses its own job ID'
+Assert-Equal 1 $target.ForceCalls 'Only one force execution through agent dispatch'
+Write-Output 'Home session controls: native compile, worker dispatch and mocked safeguards passed.'
