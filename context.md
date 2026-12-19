@@ -402,6 +402,10 @@ The agent advertises usable permissions through /device/v2/poll, checks them aga
 
 **Steam action fast path (this checkout):** Check Steam and Open Steam reuse the primary launcher lookup inside the already-running Home Agent for a normal fixed-drive installation. They still observe pairing, action permissions and the same-session CS2 guard before Open Steam. Misses or unusual paths go to the old timeout-bounded worker, but a failed launch is never attempted again. Polling, Activity refresh, job claiming and idempotency are unchanged. The launcher and pinned Home Agent resolver definitions must match; the fixture checks for drift.
 
+### Agent build shown in Home Remote Settings
+
+The authenticated poll can report the first 12 lowercase hex characters of the running verified add-on's SHA-256 as X-Cafe-Agent-Build. The optional X-Cafe-Agent-Release is only sent when a locally paired or managed launcher had exactly one release marker and one add-on pin matching the running agent at startup; managed candidates must also match their signed launcher digest. The agent caches those two public identifiers for its process lifetime. This does not identify a PC or user. Legacy and v2 polls use the same body and cadence as before, and no action, result, enrollment, or revocation request carries these fields.
+
 ### Private Do All worker startup
 
 The private Do All worker derives its progress and stop file location from the local configuration path passed into its isolated runspace. A setup failure before the local worker starts is published as a failed outcome instead of leaving the claim pending; an acknowledged stop before launch publishes skipped. The fixed action scope, cancellation handshake, and one-job limit remain unchanged. The Windows runspace fixture checks both cases without launching any desktop process.
