@@ -19,7 +19,7 @@ $source=Join-Path $root 'source'
 $principal=$env:COMPUTERNAME+'\'+$userName
 $secure=ConvertTo-SecureString ('Fxt!7-'+[guid]::NewGuid().ToString('N')) -AsPlainText -Force
 $createdUser=$false
-$registered=$false
+$folder=$null
 $proc=$null
 try{
     $null=New-Item -ItemType Directory -Path $root,$data,$source
@@ -41,33 +41,12 @@ try{
         if($file.Extension -cin @('.psm1','.ps1')){Copy-Item -LiteralPath $file.FullName -Destination $managed}
     }
 
-    # Register a disabled, inert task only with its unique test name. Actual
-    # installer/rebinding below has no admin token and won't register a task.
+    # Administrator observes/cleans only the unique synthetic task. The
+    # standard fixture user creates it itself; no foreign owner assignment.
     $service=New-Object -ComObject 'Schedule.Service'
     $service.Connect()
     $folder=$service.GetFolder('\')
-    $def=$service.NewTask(0)
-    $def.RegistrationInfo.Description='Disposable fixture. This disabled task is never run.'
-    $def.Principal.UserId=$principal
-    $def.Principal.LogonType=3
-    $def.Principal.RunLevel=0
-    $def.Settings.Enabled=$false
-    $def.Settings.Hidden=$true
-    $def.Settings.ExecutionTimeLimit='PT5M'
-    $def.Settings.DisallowStartIfOnBatteries=$false
-    $def.Settings.StopIfGoingOnBatteries=$false
-    $def.Settings.MultipleInstances=2
-    $trigger=$def.Triggers.Create(9)
-    $trigger.UserId=$principal
-    $action=$def.Actions.Create(0)
     $exe=Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
-    $action.Path=$exe
-    $action.Arguments='-NoProfile -WindowStyle Hidden -EncodedCommand '+[Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes('exit 89'))
-    $descriptor='O:'+$sid+'G:SYD:P(A;;FA;;;SY)(A;;FA;;;BA)(A;;FA;;;'+$sid+')'
-    $registeredTask=$folder.RegisterTaskDefinition($taskName,$def,2,$principal,$null,3,$descriptor)
-    $registered=$true
-    Assert ([string]$registeredTask.Path -ceq ('\'+$taskName) -and -not $registeredTask.Enabled -and [int]$registeredTask.State -eq 1) 'Fixture task is not an exact disabled route.'
-
     $argsText='-NoProfile -NonInteractive -File "'+(Join-Path $source 'Invoke-FixtureOwner.ps1')+'" -Root "'+$root+'" -FixtureUser "'+$userName+'" -FixtureSid "'+$sid+'"'
     $runner=Get-Process -Id $PID
     try{Write-Host ("Hosted parent execution session is nonzero="+($runner.SessionId -ne 0))}finally{$runner.Dispose()}
@@ -78,11 +57,22 @@ try{
     $report=Get-Content -Raw -LiteralPath $reportPath | ConvertFrom-Json
     $report|ConvertTo-Json -Depth 5
     Assert ($proc.ExitCode -eq 0) 'Disposable non-elevated fixture did not complete.'
-    $check=$folder.GetTask($taskName)
-    Assert (-not $check.Enabled -and [int]$check.State -eq 1) 'The fixture must never enable or run a task.'
+    if($report.SignInTaskCreated){
+        $check=$folder.GetTask($taskName)
+        Assert ([string]$check.Path -ceq ('\'+$taskName) -and -not $check.Enabled -and [int]$check.State -eq 1) 'The fixture must never enable or run a task.'
+    }
 }finally{
     if($proc){$proc.Dispose()}
-    if($registered){$folder.DeleteTask($taskName,0)}
+    if($folder){
+        try{
+            $check=$folder.GetTask($taskName)
+            if($check.Path -ceq ('\'+$taskName)){$folder.DeleteTask($taskName,0)}
+        }catch{
+            $code=$_.Exception.HResult
+            if($code -ne -2147024894 -and $_.Exception.InnerException){$code=$_.Exception.InnerException.HResult}
+            if($code -ne -2147024894){Write-Warning 'Temporary task cleanup was not confirmed; the test VM will be discarded.'}
+        }
+    }
     if($createdUser){Remove-LocalUser -SID $fixtureUser.SID}
     if($root -ceq ($public+'\'+$taskName) -and (Test-Path -LiteralPath $root -PathType Container)){Remove-Item -LiteralPath $root -Recurse -Force}
 }
