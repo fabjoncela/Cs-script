@@ -137,6 +137,18 @@ try{
         $declared=[xml]$definition.XmlText
         $registeredRoot=$doc.DocumentElement
         $definitionRoot=$declared.DocumentElement
+        function Safe-FieldNames([Xml.XmlElement]$a,[Xml.XmlElement]$b){
+            $first=@{}
+            $second=@{}
+            foreach($n in $a.SelectNodes('*')){$first[$n.LocalName]=$n}
+            foreach($n in $b.SelectNodes('*')){$second[$n.LocalName]=$n}
+            return [ordered]@{
+                OmittedByRegistration=@($second.Keys | Where-Object {$_ -cnotin $first.Keys} | Sort-Object)
+                NotInDefinition=@($first.Keys | Where-Object {$_ -cnotin $second.Keys} | Sort-Object)
+                DifferentCommonValues=@($first.Keys | Where-Object {$_ -cin $second.Keys -and $first[$_].InnerText -cne $second[$_].InnerText} | Sort-Object)
+                DifferentElementAttributes=($a.Attributes.Count -ne $b.Attributes.Count)
+            }
+        }
         $report.SignInShape=[ordered]@{
             DefinitionSameCanonical=($registeredRoot.OuterXml -ceq $definitionRoot.OuterXml)
             DefinitionRunLevelType=$definition.Principal.RunLevel.GetType().Name
@@ -146,6 +158,9 @@ try{
             DefinitionSettingsEqual=($registeredRoot.Settings.OuterXml -ceq $definitionRoot.Settings.OuterXml)
             DefinitionActionsEqual=($registeredRoot.Actions.OuterXml -ceq $definitionRoot.Actions.OuterXml)
             DefinitionRegistrationEqual=($registeredRoot.RegistrationInfo.OuterXml -ceq $definitionRoot.RegistrationInfo.OuterXml)
+            PrincipalFields=Safe-FieldNames $registeredRoot.Principals.Principal $definitionRoot.Principals.Principal
+            TriggerFields=Safe-FieldNames $registeredRoot.Triggers.LogonTrigger $definitionRoot.Triggers.LogonTrigger
+            SettingsFields=Safe-FieldNames $registeredRoot.Settings $definitionRoot.Settings
             PrincipalOwner=(& $sameOwner $pUser);TriggerOwner=(& $sameOwner $tUser)
             InteractiveToken=($logon.Count -eq 1 -and $logon[0].InnerText -ceq 'InteractiveToken')
             LeastPrivilege=($level.Count -eq 1 -and $level[0].InnerText -ceq 'LeastPrivilege')
