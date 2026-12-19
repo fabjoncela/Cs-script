@@ -3,7 +3,7 @@ Set-StrictMode -Version Latest
 $ErrorActionPreference='Stop'
 if($env:GITHUB_ACTIONS -cne 'true' -or $env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or
    $env:GITHUB_REPOSITORY -cne 'fabjoncela/Cs-script' -or $env:GITHUB_EVENT_NAME -cne 'push' -or
-   $env:GITHUB_REF -cnotin @('refs/heads/dot/home-start-broker-native-review','refs/heads/dot/home-starter-lifecycle-review') -or $env:CAFE_NATIVE_STARTER_FIXTURE -cne '1'){
+   $env:GITHUB_REF -cnotin @('refs/heads/dot/home-start-broker-native-review','refs/heads/dot/home-starter-lifecycle-review','refs/heads/dot/home-starter-agent-integration-review') -or $env:CAFE_NATIVE_STARTER_FIXTURE -cne '1'){
     throw 'This test is for the disposable hosted Windows VM only.'
 }
 $nonce=[guid]::NewGuid().ToString('N')
