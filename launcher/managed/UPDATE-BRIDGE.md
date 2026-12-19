@@ -14,3 +14,26 @@ Obtain the real Windows publisher signing route and independent runtime publishe
 Run `launcher/managed/Test-CafeManagedUpdateBridge.ps1` in Windows PowerShell 5.1 for fixture checks. The positive launch is mocked; the native negative check exercises `Get-AuthenticodeSignature` on inert unsigned bytes. No trust is enrolled and no real installer is launched.
 
 `tools/Test-CafeManagedGitHubBridgeWiring.ps1` additionally checks the actual BAT call ordering, the inactive production policy, expected replacement bytes and pinned cache behavior. It uses inert fixture files and does not fetch or launch an installer.
+
+## Native installer build
+
+On Windows PowerShell 5.1, build the self-contained **Internet Cafe** setup with
+`New-CafeManagedInstaller.ps1`, passing the signed runtime and shared-entry
+directories, the independently approved package publisher pin and public key,
+the exact release version, and a new output directory. The builder reuses the
+closed-bundle checks and embeds only the verified files in an asInvoker
+`CafeManagedSetup.exe`. The installed EXE uses the existing per-user setup
+transaction and rejects caller-supplied arguments. It does not enroll a Home
+Agent, change pairing, start a task, or use the network. It respects Windows
+PowerShell policy; a blocked install does not disable that policy.
+
+Build output is **unsigned**, not suitable for the Update prompt. Sign the EXE
+through the approved publisher; calculate its approved SHA-256 after signing.
+Do not add the build output or disposable keys to the release pin catalog.
+The public updater's authentication requirement is unchanged. The GitHub
+attestation preview is not a Windows publisher signature on this EXE.
+
+`Test-CafeManagedInstallerBuild.ps1` compiles with Windows' .NET Framework toolchain,
+checks the closed resource list, exercises invalid argument handling, and rejects
+a mismatched package publisher pin. A signed executable run from the real update
+consent flow is a distinct release test.

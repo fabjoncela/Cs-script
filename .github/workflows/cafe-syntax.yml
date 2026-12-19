@@ -147,6 +147,7 @@ jobs:
           & "$env:GITHUB_WORKSPACE\home-remote\managed\Test-CafeManagedWindowsLifecycle.ps1"
           & "$env:GITHUB_WORKSPACE\home-remote\managed\Test-CafeManagedSupervisor.ps1"
           & "$env:GITHUB_WORKSPACE\home-remote\managed\Test-CafeManagedSetup.ps1"
+          & "$env:GITHUB_WORKSPACE\launcher\managed\Test-CafeManagedInstallerBuild.ps1"
           & "$env:GITHUB_WORKSPACE\home-remote\managed\Test-CafeManagedMigration.ps1"
           & "$env:GITHUB_WORKSPACE\home-remote\managed\Test-CafeManagedDesktop.ps1"
           & "$env:GITHUB_WORKSPACE\home-remote\managed\Test-CafeManagedAgentHandshake.ps1"
