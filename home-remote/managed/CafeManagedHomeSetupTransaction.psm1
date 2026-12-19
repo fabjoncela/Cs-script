@@ -5,7 +5,7 @@ Set-StrictMode -Version Latest
 $ErrorActionPreference='Stop'
 $script:Migration=Import-Module (Join-Path $PSScriptRoot 'CafeManagedMigration.psm1') -DisableNameChecking -PassThru
 $script:Provision=Import-Module (Join-Path $PSScriptRoot 'CafeManagedBootstrapProvision.psm1') -DisableNameChecking -PassThru
-$script:Setup=Import-Module (Join-Path $PSScriptRoot 'CafeManagedSetup.psm1') -DisableNameChecking -PassThru
+$script:Finalizer=Import-Module (Join-Path $PSScriptRoot 'CafeManagedHomeRouteFinalization.psm1') -DisableNameChecking -PassThru
 $script:Lifecycle=Import-Module (Join-Path $PSScriptRoot 'CafeManagedWindowsLifecycle.psm1') -DisableNameChecking -PassThru
 $script:Core=Import-Module (Join-Path $PSScriptRoot 'CafeManagedCore.psm1') -DisableNameChecking -PassThru
 $script:Supervisor=Import-Module (Join-Path $PSScriptRoot 'CafeManagedSupervisor.psm1') -DisableNameChecking -PassThru
@@ -68,7 +68,7 @@ function Assert-CafeHomeTransactionCandidate($Policy,$Candidate,[switch]$Provisi
 }
 function Invoke-CafeHomeSetupAtRoot($Policy,[hashtable]$Local,[hashtable]$Routes,[scriptblock]$CandidateFactory,[bool]$Consent){
     if(-not $Consent -or $env:CAFE_LAUNCHER_TEST_MODE -ceq '1'){return (New-CafeHomeTransactionResult 'NotApproved' $null)}
-    $state=@{Fence=$null;Snapshot=$null;ParkAttempted=$false;RouteAttempted=$false;CandidateAttempted=$false;Candidate=$null;Rejected=$false;Committed=$false;Version=$null}
+    $state=@{Fence=$null;Snapshot=$null;ParkAttempted=$false;CandidateAttempted=$false;Candidate=$null;Rejected=$false;Committed=$false;Version=$null}
     $legacyFile=$null
     try{
         Assert-CafeHomeTransactionCallbacks $Local @('IsEligible','IsIdle','CaptureLegacy','ParkLegacy','RestoreLegacy')
@@ -87,7 +87,17 @@ function Invoke-CafeHomeSetupAtRoot($Policy,[hashtable]$Local,[hashtable]$Routes
 
         $module=$ExecutionContext.SessionState.Module
         $supervisor=$script:Supervisor
-        $setup=$script:Setup
+        $finalizer=$script:Finalizer
+        $core=$script:Core
+        $intentBytes=$Policy.ApprovedIntent.Clone()
+        $signature=$Policy.ApprovalSignature.Clone()
+        $safety=$Policy.Safety.Clone()
+        Assert-CafeHomeTransactionCallbacks $safety @('ConfirmCommittedIntent','ProveExclusiveOwner','ProveManagedSignInAuthority')
+        $safety.IsIdle={
+            $eligible=& $Local.IsEligible $Policy.Root $Policy.Legacy
+            $quiet=& $Local.IsIdle $Policy.Root
+            return ($eligible -is [bool] -and $eligible -and $quiet -is [bool] -and $quiet)
+        }.GetNewClosure()
         $idle={
             $answer=& $Local.IsIdle $Policy.Root
             return ($answer -is [bool] -and $answer)
@@ -110,6 +120,15 @@ function Invoke-CafeHomeSetupAtRoot($Policy,[hashtable]$Local,[hashtable]$Routes
                 param($candidate)
                 try{
                     & $module {param($p,$x) Assert-CafeHomeTransactionCandidate $p $x -ProvisionBootstrap} $Policy $candidate
+                    # Reject a different account, task policy or release before parking.
+                    $intent=& $finalizer {
+                        param($bytes,$sig,$p) Read-HomeFinalizationIntent $bytes $sig $p
+                    } $intentBytes $signature $Policy
+                    $current=& $core {param($r) Get-CafeManagedCurrent -Root $r} $Policy.Root
+                    if($intent.agentSha256 -cne $candidate.AgentSha256 -or
+                       $intent.launcherSha256 -cne $current.LauncherSha256 -or
+                       $intent.bootstrapManifestSha256 -cne $Policy.BootstrapManifestPin){throw 'Home approval mismatched.'}
+                    $state.Intent=$intent
                 }catch{$state.Rejected=$true;return}
                 $factory=& $CandidateFactory $Policy $state.Fence $idle
                 & $module {param($f) Assert-CafeHomeTransactionCallbacks $f @('StartCandidate','ReadCandidateHealth','StopCandidate')} $factory
@@ -136,12 +155,17 @@ function Invoke-CafeHomeSetupAtRoot($Policy,[hashtable]$Local,[hashtable]$Routes
                 if($old -ine $Policy.Legacy){return $false}
                 try{& $module {param($p,$x) Assert-CafeHomeTransactionCandidate $p $x} $Policy $candidate}
                 catch{return $false}
-                $state.RouteAttempted=$true
-                $prepared=& $setup {
-                    param($r,$f,$a,$c)
-                    Publish-CafeManagedSetupRoutes -Root $r -Candidate $c -Adapter $a -ActivityFence $f -ExplicitConsent
-                } $Policy.Root $state.Fence $Routes $candidate
-                return ($prepared -ceq 'Prepared')
+                # No route writer is reachable during preparation. Plan from the
+                # observed routes and compare both with the signed snapshots.
+                if([IO.File]::Exists((Join-Path $Policy.Root 'setup-routes.json'))){return $false}
+                foreach($item in $state.Intent.routes){
+                    $before=& $Routes.ReadRoute $item.Name
+                    if(-not [object]::Equals($before,$item.Before)){return $false}
+                    if($item.Name -ceq 'SignIn' -and $null -eq $before){continue}
+                    $after=& $Routes.PlanRoute $item.Name $before
+                    if(-not [object]::Equals($after,$item.After)){return $false}
+                }
+                return $true
             }.GetNewClosure()
             RestoreLegacy={
                 param($old,$candidate)
@@ -151,23 +175,12 @@ function Invoke-CafeHomeSetupAtRoot($Policy,[hashtable]$Local,[hashtable]$Routes
                     try{$answer=& $state.Candidate.StopCandidate;$stopped=$answer -is [bool] -and $answer}
                     catch{$stopped=$false}
                 }
-                # Restore startup even if worker shutdown cannot be confirmed.
-                # Never start a second worker in that case.
-                $repair='NoJournal'
-                if($state.RouteAttempted){
-                    $repair=& $setup {
-                        param($r,$a,$f) Repair-CafeManagedSetupRoutes -Root $r -Adapter $a -ActivityFence $f
-                    } $Policy.Root $Routes $state.Fence
-                }
-                $agent=$true
-                if($state.ParkAttempted){
-                    if(-not $stopped -or $repair -cnotin @('NoJournal','Restored')){$agent=$false}
-                    else{
-                        try{$answer=& $Local.RestoreLegacy $state.Snapshot;$agent=$answer -is [bool] -and $answer}
-                        catch{$agent=$false}
-                    }
-                }
-                return ($stopped -and $agent -and $repair -cin @('NoJournal','Restored'))
+                # The original task and shortcut are still in place. Never
+                # resume a previous worker while candidate exit is uncertain.
+                if(-not $stopped){return $false}
+                if(-not $state.ParkAttempted){return $true}
+                $answer=& $Local.RestoreLegacy $state.Snapshot
+                return ($answer -is [bool] -and $answer)
             }.GetNewClosure()
         }
         $result=& $script:Migration {
@@ -182,17 +195,17 @@ function Invoke-CafeHomeSetupAtRoot($Policy,[hashtable]$Local,[hashtable]$Routes
         }
         $state.Committed=$true
         $state.Version=$result.Version
-        # Commit already happened; do not undo it if a new Desktop/session took
-        # the fence before the journal could be retired. Keep review evidence.
-        $lease=& $script:Supervisor {param($r) Enter-CafeManagedActivityFence -Root $r} $Policy.Root
-        if(-not $lease){return (New-CafeHomeTransactionResult 'MigratedNeedsRouteReview' $result.Version $true)}
-        try{
-            $repair=& $script:Setup {
-                param($r,$a,$f) Repair-CafeManagedSetupRoutes -Root $r -Adapter $a -ActivityFence $f
-            } $Policy.Root $Routes $lease
-            if($repair -cne 'Committed'){return (New-CafeHomeTransactionResult 'MigratedNeedsRouteReview' $result.Version $true)}
-            return (New-CafeHomeTransactionResult 'Migrated' $result.Version $true)
-        }finally{$lease.Dispose()}
+        # The marker alone conveys no authority to rebind. Reacquire the
+        # activity fence in the same verifier used for interrupted retries.
+        $writers=@{ReadRoute=$Routes.ReadRoute;CompareAndSetRoute=$Routes.CompareAndSetRoute}
+        $finish=& $finalizer {
+            param($p,$bytes,$sig,$routes,$checks)
+            Invoke-HomeFinalizationAtRoot $p $bytes $sig $routes $checks
+        } $Policy $intentBytes $signature $writers $safety
+        if($finish -cne 'RoutesVerified'){
+            return (New-CafeHomeTransactionResult 'MigratedNeedsRouteReview' $result.Version $true)
+        }
+        return (New-CafeHomeTransactionResult 'Migrated' $result.Version $true)
     }catch{
         if($state.Committed){return (New-CafeHomeTransactionResult 'MigratedNeedsRouteReview' $state.Version $true)}
         return (New-CafeHomeTransactionResult 'VerificationFailed' $null)
@@ -213,6 +226,10 @@ function Invoke-CafeManagedHomeSetupTransaction {
         [Parameter(Mandatory)][ValidatePattern('\A[a-f0-9]{64}\z')][string]$IndependentBootstrapManifestPin,
         [Parameter(Mandatory)][hashtable]$LegacyAdapter,
         [Parameter(Mandatory)][hashtable]$RouteAdapter,
+        [Parameter(Mandatory)][ValidatePattern('\A[a-f0-9]{64}\z')][string]$AuthenticatedControllerSha256,
+        [Parameter(Mandatory)][ValidateCount(1,710000)][byte[]]$ApprovedIntent,
+        [Parameter(Mandatory)][ValidateCount(384,512)][byte[]]$ApprovalSignature,
+        [Parameter(Mandatory)][hashtable]$RouteSafety,
         [Parameter(Mandatory)][switch]$ExplicitConsent
     )
     if(-not $ExplicitConsent -or $env:CAFE_LAUNCHER_TEST_MODE -ceq '1' -or
@@ -261,7 +278,9 @@ function Invoke-CafeManagedHomeSetupTransaction {
         if(-not $PSCmdlet.ShouldProcess('This paired Windows account','Verify and switch the existing Home launcher and agent, preserving pairing and startup preference')){
             return (New-CafeHomeTransactionResult 'NotApproved' $null)
         }
-        $policy=[pscustomobject]@{Root=$root;Legacy=$LegacyLauncherPath;LegacyPin=$LegacyLauncherSha256
+        $policy=[pscustomobject]@{OwnerSid=$OwnerSid;Controller=$AuthenticatedControllerSha256
+            ApprovedIntent=$ApprovedIntent;ApprovalSignature=$ApprovalSignature;Safety=$RouteSafety
+            Root=$root;Legacy=$LegacyLauncherPath;LegacyPin=$LegacyLauncherSha256
             Key=$PublisherKeyPath;Pin=$IndependentPublisherPin;Release=$ReleaseDirectory;Version=$ExpectedVersion
             Bootstrap=$HomeBootstrapDirectory;BootstrapManifestPin=$IndependentBootstrapManifestPin;HealthTimeout=60}
         $native=$script:Lifecycle
