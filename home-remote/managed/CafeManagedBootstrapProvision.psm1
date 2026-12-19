@@ -180,13 +180,18 @@ function Write-Artifact([string]$Path,[byte[]]$Bytes) {
     try{$file.Write($Bytes,0,$Bytes.Length);$file.Flush($true)}
     finally{$file.Dispose()}
 }
-function Publish-BootstrapDirectory([string]$Destination,$Bundle,[byte[]]$Public,[string]$Pin) {
+function Publish-BootstrapDirectory([string]$Destination,$Bundle,[byte[]]$Public,[string]$Pin,[switch]$PrepareDetached) {
     $scratch=Join-Path ([IO.Path]::GetDirectoryName($Destination)) ('.cafe-bootstrap-stage-'+[guid]::NewGuid().ToString('N'))
     [void][IO.Directory]::CreateDirectory($scratch)
     $moved=$false
     try{
         foreach($name in $Bundle.Payload.Keys){Write-Artifact (Join-Path $scratch $name) $Bundle.Payload[$name]}
         Write-Artifact (Join-Path $scratch $script:Meta) $Bundle.Manifest
+        if($PrepareDetached){
+            [IO.Directory]::Move($scratch,$Destination)
+            $moved=$true
+            return [pscustomobject]@{Status='UnsignedNeedsSignature';ManifestSha256=(Get-ArtifactHash $Bundle.Manifest);PublisherKeySha256=$Pin}
+        }
         Write-Artifact (Join-Path $scratch $script:Sig) $Bundle.Signature
         $verified=Read-BootstrapBundle $scratch $Public $Pin
         if($verified.Digest -cne (Get-ArtifactHash $Bundle.Manifest)){throw 'Bootstrap staging changed.'}
@@ -202,9 +207,11 @@ function Publish-BootstrapDirectory([string]$Destination,$Bundle,[byte[]]$Public
 }
 
 function New-CafeManagedBootstrapBundle {
-    [CmdletBinding()]
+    [CmdletBinding(DefaultParameterSetName='Build')]
     param([Parameter(Mandatory)][string]$SourceDirectory,[Parameter(Mandatory)][string]$OutputDirectory,
-          [Parameter(Mandatory)][string]$SigningKeyPath,[Parameter(Mandatory)][string]$PublicKeyPath,[switch]$SharedEntry)
+          [Parameter(Mandatory,ParameterSetName='Build')][string]$SigningKeyPath,
+          [Parameter(Mandatory,ParameterSetName='Prepare')][switch]$PrepareDetached,
+          [Parameter(Mandatory)][string]$PublicKeyPath,[switch]$SharedEntry)
     $source=Resolve-Artifact $SourceDirectory $true
     $managed=Resolve-Artifact (Join-Path $source 'home-remote\managed') $true
     $output=Resolve-Artifact $OutputDirectory $true $true
@@ -242,21 +249,26 @@ function New-CafeManagedBootstrapBundle {
     }else{Assert-SourcePins $launcher (Read-Artifact (Join-Path $source 'home-remote\HomeRemote.ps1') 2MB) $hashes $profile}
     $public=Read-Artifact $PublicKeyPath 8192
     $pin=Get-ArtifactHash $public
-    $private=Read-Artifact $SigningKeyPath 8192
+    if($PSCmdlet.ParameterSetName -eq 'Prepare' -and -not $PrepareDetached){throw 'Detached output requires explicit preparation.'}
+    $private=$null
     $pub=$null
     $key=$null
     try{
         $pub=Read-PublisherKey $public $false
-        $key=Read-PublisherKey $private $true
-        if($key.ToXmlString($false) -cne $pub.ToXmlString($false)){throw 'Signing key does not match publisher.'}
         $json=ConvertTo-Json -InputObject ([ordered]@{schema=1;profile=$profile;publisherKeySha256=$pin;files=$files}) -Depth 5 -Compress
         $manifest=$script:Utf8.GetBytes($json+[char]10)
+        if($PrepareDetached){
+            return (Publish-BootstrapDirectory $output @{Payload=$payload;Manifest=$manifest} $public $pin -PrepareDetached)
+        }
+        $private=Read-Artifact $SigningKeyPath 8192
+        $key=Read-PublisherKey $private $true
+        if($key.ToXmlString($false) -cne $pub.ToXmlString($false)){throw 'Signing key does not match publisher.'}
         $signature=$key.SignData($manifest,[Security.Cryptography.HashAlgorithmName]::SHA256,[Security.Cryptography.RSASignaturePadding]::Pkcs1)
         return (Publish-BootstrapDirectory $output @{Payload=$payload;Manifest=$manifest;Signature=$signature} $public $pin)
     }finally{
         if($null -ne $key){$key.Dispose()}
         if($null -ne $pub){$pub.Dispose()}
-        [Array]::Clear($private,0,$private.Length)
+        if($null -ne $private){[Array]::Clear($private,0,$private.Length)}
     }
 }
 function Test-CafeManagedBootstrapBundle {
