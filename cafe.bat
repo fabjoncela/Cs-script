@@ -15,6 +15,7 @@ exit /b
 # CAFE_HOME_REMOTE_V1
 # CAFE_MANAGED_LAUNCH_V1
 # CAFE_SHARED_MANAGED_V1
+# CAFE_UPDATE_MANAGED_PROMPT_V1
 # CAFE_HOME_REMOTE_PLAY_V2
 # CAFE_HOME_REMOTE_DO_ALL_V1
 # CAFE_WEB_DO_ALL_LOGFC_V1
@@ -4551,6 +4552,152 @@ function Restart-CafeLauncherAfterUpdate {
     }
 }
 
+# BEGIN CAFE MANAGED GITHUB SETUP
+function Get-CafeManagedSetupPins([string]$Version) {
+    # Populate only in a reviewed transition build after the installer, Windows
+    # signer and runtime publisher have been independently authenticated.
+    # Never read trust pins from GitHub metadata, the ProDesk, or a receipt.
+    return $null
+}
+function Get-CafeManagedSetupOffer([string]$Version,[string]$BatText) {
+    try {
+        if($script:CafeLauncherTestMode -or $env:CAFE_LAUNCHER_TEST_MODE -ceq '1' -or
+           $env:CAFE_MANAGED_LAUNCH -ceq '1' -or $env:CAFE_SHARED_VERIFIED_PAYLOAD -ceq '1'){return}
+        if($Version -cnotmatch '\A\d{4}\.\d{2}\.\d{2}\.[1-9]\d{0,8}\z' -or
+           -not $BatText -or (@(($BatText -split '\r?\n') | Select-Object -First 32) -cnotcontains '# CAFE_UPDATE_MANAGED_PROMPT_V1')){
+            return
+        }
+        $pin=Get-CafeManagedSetupPins $Version
+        if($pin -isnot [hashtable] -or $pin.Count -ne 5){return}
+        foreach($field in @('Installer','Signer','Publisher','Bridge','Verifier')){
+            if($pin[$field] -isnot [string] -or $pin[$field] -cnotmatch '\A[a-f0-9]{64}\z'){return}
+        }
+        $local=[Environment]::GetFolderPath([Environment+SpecialFolder]::LocalApplicationData)
+        if(-not $local -or $local -ine $env:LOCALAPPDATA -or -not [Environment]::UserInteractive){return}
+        $identity=[Security.Principal.WindowsIdentity]::GetCurrent()
+        $process=[Diagnostics.Process]::GetCurrentProcess()
+        try {
+            if($process.SessionId -eq 0 -or $identity.IsSystem -or
+               ([Security.Principal.WindowsPrincipal]::new($identity)).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)){return}
+        }finally{$process.Dispose();$identity.Dispose()}
+        $home=Join-Path $local 'CafeLauncher'
+        if((Test-Path -LiteralPath (Join-Path $home 'Managed')) -or
+           (Test-Path -LiteralPath (Join-Path $home 'HomeRemote\Device.json')) -or
+           (Get-Process -Name cs2 -ErrorAction SilentlyContinue)){return}
+        $settings=Join-Path $home 'DeviceSettings.json'
+        if(Test-Path -LiteralPath $settings){
+            $safeSettings=Assert-CafeSetupAssetPath $settings $false
+            $f=[IO.FileInfo]::new($safeSettings)
+            if($f.Length -lt 1 -or $f.Length -gt 1MB){return}
+            $m=[IO.File]::ReadAllText($safeSettings)|ConvertFrom-Json -ErrorAction Stop
+            if($m.Environment -cne 'InternetCafe'){return}
+        }
+        return @{Version=$Version;Home=$home;Pins=$pin}
+    }catch{}
+}
+function Assert-CafeSetupAssetPath([string]$Path,[bool]$Directory,[switch]$Missing) {
+    if($Path -notmatch '^[A-Za-z]:\\[^:\r\n<>|*?"]+$' -or [IO.Path]::GetFullPath($Path) -ine $Path -or
+       ([IO.DriveInfo]::new([IO.Path]::GetPathRoot($Path))).DriveType -ne [IO.DriveType]::Fixed){throw 'Invalid Cafe setup path.'}
+    for($p=$Path;$p;$p=[IO.Path]::GetDirectoryName($p)){
+        try{$a=[IO.File]::GetAttributes($p)}
+        catch [IO.FileNotFoundException]{if($Missing){continue};throw}
+        catch [IO.DirectoryNotFoundException]{if($Missing){continue};throw}
+        if(($a -band [IO.FileAttributes]::ReparsePoint) -or
+           [bool]($a -band [IO.FileAttributes]::Directory) -ne ($Directory -or $p -ine $Path)){throw 'Unsafe Cafe setup path.'}
+    }
+    return $Path
+}
+function Get-CafeSetupSha($InputObject) {
+    $s=[Security.Cryptography.SHA256]::Create()
+    try{return [BitConverter]::ToString($s.ComputeHash($InputObject)).Replace('-','').ToLowerInvariant()}
+    finally{$s.Dispose()}
+}
+function Receive-CafeSetupAsset([string]$Version,[string]$Name,[string]$Temp,[long]$Max) {
+    $u=[uri]('https://github.com/fabjoncela/Cs-script/releases/download/cafe-managed-setup-v'+$Version+'/'+$Name)
+    $q=[Net.HttpWebRequest]::Create($u)
+    $q.UserAgent='CafeLauncher-ManagedSetup';$q.Timeout=6000;$q.ReadWriteTimeout=6000
+    $q.MaximumAutomaticRedirections=3;$q.UseDefaultCredentials=$false
+    $r=$null;$s=$null;$out=$null
+    try{
+        $r=$q.GetResponse()
+        if($r.ResponseUri.Scheme -cne 'https' -or $r.ContentLength -gt $Max){throw 'Unexpected Cafe setup download.'}
+        $s=$r.GetResponseStream();$out=[IO.FileStream]::new($Temp,'CreateNew','Write','None')
+        $buf=[byte[]]::new(65536);$total=0
+        $clock=[Diagnostics.Stopwatch]::StartNew()
+        while(($n=$s.Read($buf,0,$buf.Length)) -gt 0){
+            $total+=$n
+            if($total -gt $Max -or $clock.Elapsed.TotalSeconds -gt 20){throw 'Setup download exceeded its limit.'}
+            $out.Write($buf,0,$n)
+        }
+    }finally{if($out){$out.Dispose()};if($s){$s.Dispose()};if($r){$r.Dispose()}}
+}
+function Invoke-CafeManagedSetupHandoff($Offer,[string]$Launcher,[string]$VerifiedReplacementSha,[switch]$AfterVerifiedReplacement) {
+    if(-not $Offer){return}
+    $open=[Collections.Generic.List[IO.FileStream]]::new()
+    try{
+        if(-not $AfterVerifiedReplacement -and
+           -not (Test-Path -LiteralPath (Join-Path $Offer.Home 'UpdateBridge\pending.json') -PathType Leaf)){return}
+        $safeBat=Assert-CafeSetupAssetPath $Launcher $false
+        if(([IO.FileInfo]::new($safeBat)).Length -gt 4MB){return}
+        $installedSha=(Get-FileHash -LiteralPath $safeBat -Algorithm SHA256).Hash.ToLowerInvariant()
+        if($AfterVerifiedReplacement -and ($VerifiedReplacementSha -cnotmatch '\A[a-f0-9]{64}\z' -or $installedSha -cne $VerifiedReplacementSha)){
+            throw 'Installed Cafe did not match the verified replacement.'
+        }
+        $root=Assert-CafeSetupAssetPath (Join-Path $Offer.Home ('UpdateBridgeAssets\'+$Offer.Version+'-'+$Offer.Pins.Installer.Substring(0,16))) $true -Missing
+        if($AfterVerifiedReplacement){[void][IO.Directory]::CreateDirectory($root)}
+        $null=Assert-CafeSetupAssetPath $root $true
+        $inputs=@(
+            @{Name='CafeManagedUpdateBridge.psm1';Pin='Bridge';Max=64KB},
+            @{Name='CafeManagedInstallerTrust.psm1';Pin='Verifier';Max=64KB},
+            @{Name='publisher-key.xml';Pin='Publisher';Max=8192},
+            @{Name='CafeManagedSetup.exe';Pin='Installer';Max=32MB}
+        )
+        foreach($asset in $inputs){
+            $p=Assert-CafeSetupAssetPath (Join-Path $root $asset.Name) $false -Missing
+            if(-not [IO.File]::Exists($p) -and $AfterVerifiedReplacement){
+                $tmp=Join-Path $root ('.download-'+[guid]::NewGuid().ToString('N'))
+                try{
+                    Receive-CafeSetupAsset $Offer.Version $asset.Name $tmp $asset.Max
+                    if((Get-FileHash -LiteralPath $tmp -Algorithm SHA256).Hash.ToLowerInvariant() -cne $Offer.Pins[$asset.Pin]){
+                        throw 'Cafe setup download did not match approved bytes.'
+                    }
+                    [IO.File]::Move($tmp,$p)
+                }finally{[IO.File]::Delete($tmp)}
+            }
+            $f=[IO.FileStream]::new((Assert-CafeSetupAssetPath $p $false),'Open','Read','Read')
+            $open.Add($f)
+            if($f.Length -lt 1 -or $f.Length -gt $asset.Max -or (Get-CafeSetupSha $f) -cne $Offer.Pins[$asset.Pin]){
+                throw 'Cafe setup asset did not match the approved pins.'
+            }
+        }
+        $module=Import-Module (Join-Path $root 'CafeManagedUpdateBridge.psm1') -PassThru -DisableNameChecking -Force -ErrorAction Stop
+        $args=@{LauncherPath=$Launcher;ExpectedVersion=$Offer.Version;InstalledLauncherSha256=$installedSha;
+                AuthenticatedInstallerSha256=$Offer.Pins.Installer;IndependentSignerSha256=$Offer.Pins.Signer;IndependentPublisherSha256=$Offer.Pins.Publisher}
+        if($AfterVerifiedReplacement){
+            $r=& $module {param($p) Save-CafeManagedUpdateBridgeReceipt @p -ManagedSetupExplicitlyAccepted -VerifiedUpdateReplaced} $args
+        }else{
+            $args.InstallerPath=Join-Path $root 'CafeManagedSetup.exe'
+            $args.PublisherPublicKeyPath=Join-Path $root 'publisher-key.xml'
+            $r=& $module {param($p) Invoke-CafeManagedUpdateBridge @p} $args
+        }
+        if($r.Status -ceq 'InstallerStarted'){Write-Log 'Verified managed Cafe setup started.' 'INFO'}
+        elseif($r.Status -cnotin @('Recorded','NoReceipt')){Write-Log 'Managed setup was not applied; the portable launcher remains available.' 'INFO'}
+    }catch{Write-Log 'Managed setup was not applied; the portable launcher remains available.' 'INFO'}
+    finally{foreach($file in $open){$file.Dispose()}}
+}
+function Start-CafeManagedSetupAfterUpdate {
+    try{
+        $v=Get-CafeLauncherRelease
+        if(-not (Get-CafeManagedSetupPins $v)){return}
+        if(-not $env:CAFE_SCRIPT){return}
+        $source=Assert-CafeSetupAssetPath ([string]$env:CAFE_SCRIPT) $false
+        if(([IO.FileInfo]::new($source)).Length -gt 4MB){return}
+        $offer=Get-CafeManagedSetupOffer $v ([IO.File]::ReadAllText($source))
+        if($offer){Invoke-CafeManagedSetupHandoff $offer $source}
+    }catch{}
+}
+# END CAFE MANAGED GITHUB SETUP
+
 function Check-CafeLauncherUpdates {
     param([switch]$Manual,[object]$RemoteMetadata)
     if($env:CAFE_MANAGED_LAUNCH -ceq '1' -or $env:CAFE_SHARED_VERIFIED_PAYLOAD -ceq '1'){
@@ -4622,8 +4769,14 @@ function Check-CafeLauncherUpdates {
             return
         }
         Write-Log 'A newer/different cafe.bat is available on GitHub main.' 'INFO'
+        $setupOffer=Get-CafeManagedSetupOffer $remoteMatch.Groups[1].Value $remoteText
+        $updatePrompt=if($setupOffer){
+            "Update Cafe and set up the official copy and Desktop shortcut?`n`nYes applies the update and starts verified setup. If setup cannot run, Cafe stays portable."
+        }else{
+            "GitHub has a different CafeLauncher build.`n`nDownload and replace your local BAT? If you choose Yes, CafeLauncher will restart automatically after the update is verified.`n`nNo GitHub login required."
+        }
         $reply=[System.Windows.Forms.MessageBox]::Show(
-            "GitHub has a different CafeLauncher build.`n`nDownload and replace your local BAT? If you choose Yes, CafeLauncher will restart automatically after the update is verified.`n`nNo GitHub login required.",
+            $updatePrompt,
             'CafeLauncher Update Available',
             [System.Windows.Forms.MessageBoxButtons]::YesNo,
             [System.Windows.Forms.MessageBoxIcon]::Question)
@@ -4689,6 +4842,10 @@ function Check-CafeLauncherUpdates {
                     Remove-Item -LiteralPath $staged -Force -ErrorAction SilentlyContinue
                 }
                 Write-Log "Update downloaded, syntax-checked, CRLF-normalized and installed at $source; backup: $backup"
+                if($setupOffer){
+                    $verifiedSetupSha=Get-CafeSetupSha (([Text.UTF8Encoding]::new($false)).GetBytes($windowsText))
+                    Invoke-CafeManagedSetupHandoff $setupOffer ([IO.Path]::GetFullPath($source)) -VerifiedReplacementSha $verifiedSetupSha -AfterVerifiedReplacement
+                }
                 Restart-CafeLauncherAfterUpdate -Path $source
             } catch {
                 $dest=Join-Path $env:USERPROFILE 'Downloads\CafeLauncher_latest.bat'
@@ -4737,6 +4894,7 @@ function Start-CafeLauncherUpdateCheckAsync {
         return
     }
     if ($script:CafeLauncherUpdateWorker -and $script:CafeLauncherUpdateWorker.IsBusy) { return }
+    Start-CafeManagedSetupAfterUpdate
     $dispatchTiming=Start-CafeTimingOperation -Type 'Local' -Name 'Automatic launcher update check dispatch' -Group Startup
     try {
         $uri=Add-CafeCacheBust -Uri 'https://api.github.com/repos/fabjoncela/Cs-script/contents/cafe.bat?ref=main'
