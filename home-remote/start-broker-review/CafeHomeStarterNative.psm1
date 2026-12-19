@@ -7,6 +7,44 @@ $script:Core=Import-Module (Join-Path $PSScriptRoot '..\managed\CafeManagedCore.
 $script:Utf8=[Text.UTF8Encoding]::new($false,$true)
 Add-Type -AssemblyName System.Security
 
+function Get-CafeStarterNativeLogonSid([IntPtr]$Token) {
+    if(-not ('CafeHomeStarterLogon' -as [type])){
+        Add-Type -TypeDefinition @"
+using System;
+using System.ComponentModel;
+using System.Runtime.InteropServices;
+using System.Security.Principal;
+public static class CafeHomeStarterLogon {
+    [StructLayout(LayoutKind.Sequential)]
+    private struct Group { public IntPtr Sid; public uint Attributes; }
+    [StructLayout(LayoutKind.Sequential)]
+    private struct SingleGroup { public uint Count; public Group First; }
+    [DllImport("advapi32.dll", SetLastError=true)]
+    private static extern bool GetTokenInformation(IntPtr token, int kind, IntPtr data, int length, out int needed);
+    public static string Read(IntPtr token) {
+        const int TokenLogonSid = 28;
+        const uint LogonId = 0xC0000000;
+        int needed;
+        GetTokenInformation(token, TokenLogonSid, IntPtr.Zero, 0, out needed);
+        if (needed < Marshal.SizeOf(typeof(SingleGroup)) || needed > 8192) throw new InvalidOperationException("No native logon SID.");
+        IntPtr buffer = Marshal.AllocHGlobal(needed);
+        try {
+            if (!GetTokenInformation(token, TokenLogonSid, buffer, needed, out needed))
+                throw new Win32Exception(Marshal.GetLastWin32Error());
+            var result = (SingleGroup)Marshal.PtrToStructure(buffer, typeof(SingleGroup));
+            if (result.Count != 1 || result.First.Sid == IntPtr.Zero || (result.First.Attributes & LogonId) != LogonId)
+                throw new InvalidOperationException("Ambiguous native logon SID.");
+            return new SecurityIdentifier(result.First.Sid).Value;
+        } finally { Marshal.FreeHGlobal(buffer); }
+    }
+}
+"@ -ErrorAction Stop
+    }
+    $sid=[CafeHomeStarterLogon]::Read($Token)
+    if($sid -cnotmatch '\AS-1-5-5-[0-9]+-[0-9]+\z'){throw 'Unrecognized exact native Windows logon SID.'}
+    return $sid
+}
+
 function Get-CafeStarterCurrentIdentity {
     $id=[Security.Principal.WindowsIdentity]::GetCurrent()
     $self=[Diagnostics.Process]::GetCurrentProcess()
@@ -15,9 +53,8 @@ function Get-CafeStarterCurrentIdentity {
            ([Security.Principal.WindowsPrincipal]::new($id)).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)){
             throw 'Starter requires a non-elevated interactive Windows owner.'
         }
-        $sids=@($id.Groups|ForEach-Object Value|Where-Object {$_ -cmatch '\AS-1-5-5-[0-9]+-[0-9]+\z'})
-        if($sids.Count -ne 1){throw 'Could not verify exact current Windows logon.'}
-        return [pscustomobject]@{Owner=$id.User.Value;Logon=$sids[0];Session=[int]$self.SessionId;ProcessId=$self.Id}
+        $logon=Get-CafeStarterNativeLogonSid $id.Token
+        return [pscustomobject]@{Owner=$id.User.Value;Logon=$logon;Session=[int]$self.SessionId;ProcessId=$self.Id}
     }finally{$self.Dispose();$id.Dispose()}
 }
 
