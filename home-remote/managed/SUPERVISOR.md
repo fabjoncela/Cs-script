@@ -35,3 +35,28 @@ Get-CafeManagedSupervisorState is read-only. It returns a fixed readable message
 Before enabling on a real PC: install/bootstrap the trusted local modules, complete one-time migration and initial healthy baseline confirmation, use a stable task/shortcut/phone launch adapter, wire the job and launch fence on both sides, implement bounded process restart and expected-build authenticated heartbeat identity, provision the trusted publisher key, and publish a signed eligible immutable release. Then run paired-PC acceptance cases for active jobs, active CS2, failed startup/health, and a Windows restart. The current production agent is not wired to this harness.
 
 Run Test-CafeManagedSupervisor.ps1 on Windows PowerShell 5.1. It uses actual signed disposable packages and fake authenticated heartbeat/process callbacks; no real program or GitHub release is touched.
+
+## Trusted one-shot host
+
+An independently authenticated, non-elevated local Home controller can call
+`Invoke-CafeManagedHomeUpdateHost` from the trusted
+`CafeManagedBootstrapProvision.psm1` module, with the owner-approved
+`PublisherKeySha256`, a `Startup` or `Scheduled` trigger, and a trusted
+`LocalRouteIdleCheck`. The callback must prove the owner desktop is available
+and that any legacy agent or local launcher handoff is idle; it must not depend
+on dashboard claims or blindly return true in production. The host verifies
+the closed signed Home bootstrap profile before loading any dependency and
+holds the verified local files throughout the bounded run. Desktop-session,
+uncertain handoff, pending unpair, CS2, exact process identity, authenticated
+health and the activity fence all still gate a switch. When enabled, the
+existing supervisor shares a persisted four-hour feed cadence across both
+triggers and can retry a staged local candidate without polling GitHub.
+
+This host is not a task registration, tray startup change, or activation of
+self-update. It never cold-starts a newly migrated or untracked agent. Before a
+real pilot, use the approved publisher key and signed baseline, finish the
+authenticated installation/controller and task/shortcut transition, and
+explicitly run the paired acceptance cases. The public Web Runner and ordinary
+Home Agent distribution are unchanged. Bootstrap provisioning fixtures test
+the verified host boundary without scheduling, network, running a real worker,
+or reading pairing contents.
