@@ -11,7 +11,7 @@ del /q "%CAFE_RESTART_SIGNAL%" >nul 2>&1
 exit /b
 
 # POWERSHELL_GUI
-# CAFE_RELEASE=2026.12.19.12
+# CAFE_RELEASE=2026.12.19.13
 # CAFE_HOME_REMOTE_V1
 # CAFE_MANAGED_LAUNCH_V1
 # CAFE_SHARED_MANAGED_V1
@@ -14485,7 +14485,7 @@ if($script:GitHubRateLimitSnapshot){
 
 # Internet Cafe startup never loads, inspects, or downloads the Home Remote package.
 function Get-CafeHomeRemotePackageHash {
-    return '514dfff6ba7c4ad639ec8f97f780f7b2cdacb22379498fac480267f8948c4717'
+    return 'ff7955a2e2564c3410a7734835abb4183b65dded5108cafd93675e7391012c24'
 }
 
 function Open-CafeHomeRemoteSettings {
