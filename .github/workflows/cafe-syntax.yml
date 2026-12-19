@@ -162,6 +162,11 @@ jobs:
           & "$env:GITHUB_WORKSPACE\launcher\managed\Test-CafeManagedTransitionRelease.ps1"
           & "$env:GITHUB_WORKSPACE\launcher\managed\Test-CafeManagedOperatorUpdate.ps1"
           & "$env:GITHUB_WORKSPACE\launcher\managed\Test-CafeManagedCoreLaunchUpdate.ps1"
+          # The default and opt-in installer fixtures compile the same assembly identity.
+          # Use a separate reflection-only context for the opt-in build.
+          $nativePowerShell = Join-Path ([Environment]::SystemDirectory) 'WindowsPowerShell\v1.0\powershell.exe'
+          & $nativePowerShell -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$env:GITHUB_WORKSPACE\launcher\managed\Test-CafeManagedForegroundInstaller.ps1"
+          if ($LASTEXITCODE -ne 0) { throw "Foreground installer fixture failed ($LASTEXITCODE)." }
           & "$env:GITHUB_WORKSPACE\launcher\managed\Test-CafeManagedUpdateBridge.ps1"
           & "$env:GITHUB_WORKSPACE\tools\Test-CafeManagedGitHubBridgeWiring.ps1"
           & "$env:GITHUB_WORKSPACE\home-remote\managed\Test-CafeManagedMigration.ps1"
