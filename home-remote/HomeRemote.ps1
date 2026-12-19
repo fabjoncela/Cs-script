@@ -1,4 +1,5 @@
 # CAFE_MANAGED_AGENT_V1
+# CAFE_MANAGED_STOP_ACK_V1
 param(
     [ValidateSet('Configure','Agent','Disable')][string]$Mode = 'Configure',
     [string]$LauncherPath,
@@ -172,9 +173,42 @@ function Test-HomeManagedStop($Managed,[long]$Now) {
     if(-not $Managed){return $false}
     $stop=Read-HomeManagedRecord $Managed.StopPath
     if(-not (Test-HomeManagedRecordIdentity $Managed $stop) -or
+       $stop.requestId -isnot [string] -or $stop.requestId -cnotmatch '\A[a-f0-9]{64}\z' -or
        ($stop.requestedUtcTicks -isnot [int] -and $stop.requestedUtcTicks -isnot [long])){return $false}
     return ($stop.requestedUtcTicks -ge $Managed.Started -and $stop.requestedUtcTicks -le $Now -and
             $stop.requestedUtcTicks -ge ($Now-[TimeSpan]::FromSeconds(30).Ticks))
+}
+
+function Confirm-HomeManagedStop($Managed,$State) {
+    # Synchronize with ordinary Quit. Only the winner may close the tray.
+    # Ack independent of its polling/health timestamp: it binds a fresh request.
+    [Threading.Monitor]::Enter($State.SyncRoot)
+    try{
+        if($State.Quitting -or $State.ManagedInFlight -or -not (Test-HomeManagedStop $Managed ([DateTime]::UtcNow.Ticks))){return $false}
+        $stop=Read-HomeManagedRecord $Managed.StopPath
+        if(-not (Test-HomeManagedRecordIdentity $Managed $stop) -or $stop.requestId -cnotmatch '\A[a-f0-9]{64}\z'){return $false}
+        $now=[DateTime]::UtcNow.Ticks
+        if(($stop.requestedUtcTicks -isnot [long] -and $stop.requestedUtcTicks -isnot [int]) -or
+           $stop.requestedUtcTicks -gt $now -or $stop.requestedUtcTicks -lt ($now-[TimeSpan]::FromSeconds(30).Ticks)){return $false}
+        $path=$Managed.StopPath+'.ack'
+        $tmp=$path+'.'+[guid]::NewGuid().ToString('N')+'.tmp'
+        try{
+            $record=[ordered]@{schema=1;nonce=$Managed.Nonce;buildVersion=$Managed.Version;agentSha256=$Managed.Digest;
+                pid=$Managed.ProcessId;processStartedUtcTicks=$Managed.Started;requestId=$stop.requestId;
+                requestedUtcTicks=$stop.requestedUtcTicks;acknowledgedUtcTicks=$now}
+            $data=[Text.UTF8Encoding]::new($false).GetBytes((ConvertTo-Json -InputObject $record -Compress))
+            $file=[IO.FileStream]::new($tmp,'CreateNew','Write','None')
+            try{$file.Write($data,0,$data.Length);$file.Flush($true)}finally{$file.Dispose()}
+            if([IO.File]::Exists($path)){
+                if(-not (Test-HomeManagedSafeItem $path)){return $false}
+                [IO.File]::Replace($tmp,$path,[NullString]::Value)
+            }else{[IO.File]::Move($tmp,$path)}
+        }catch{return $false}
+        finally{if([IO.File]::Exists($tmp)){try{[IO.File]::Delete($tmp)}catch{}}}
+        $State.Quitting=$true
+        $State.Ready=$false
+        return $true
+    }finally{[Threading.Monitor]::Exit($State.SyncRoot)}
 }
 
 function New-HomeManagedContext([string]$SelectedRoot,[string]$Version,[string]$Nonce,[string]$Digest) {
@@ -1680,7 +1714,7 @@ function Invoke-HomeAgentWork($State,$Wake,$Managed) {
     while(-not $State.Quitting -and (Test-Path -LiteralPath $configPath -PathType Leaf)){
         if($Managed){
             if(-not (Test-HomeMode) -or -not (Test-HomeManagedLaunch $Managed) -or
-               (Test-HomeManagedStop $Managed ([DateTime]::UtcNow.Ticks))){$State.Ready=$false;return}
+               (Confirm-HomeManagedStop $Managed $State)){$State.Ready=$false;return}
         }elseif(-not (Test-HomeMode)){[void](Disable-HomeRemote);return}
         $lease=$null
         $waitMs=3000
@@ -2126,7 +2160,7 @@ function Show-HomeAgentTray($Managed) {
                       'Clear-HomeCS2ForceTarget','Test-HomeCS2SessionJob','Start-HomeCS2SessionAction')
         if($Managed){
             $functions+=@('Test-HomeManagedSafeItem','Read-HomeManagedRecord','Get-HomeManagedFileDigest','Get-HomeManagedBootstrap',
-                          'Test-HomeManagedRecordIdentity','Test-HomeManagedLaunch','Test-HomeManagedStop',
+                          'Test-HomeManagedRecordIdentity','Test-HomeManagedLaunch','Test-HomeManagedStop','Confirm-HomeManagedStop',
                           'Enter-HomeManagedActivity','Test-HomeManagedDispatch','Set-HomeManagedWorkerEnvironment',
                           'Get-HomeManagedOpenCafeBootstrap','Start-HomeManagedOpenCafe')
         }
@@ -2231,8 +2265,12 @@ Invoke-HomeAgentWork $shared $signal $managedWorker
             }catch{[void][Windows.Forms.MessageBox]::Show('The Cafe log could not be opened.','Cafe Home Remote')}
         })
         $quit.Add_Click({
-            $state.Quitting=$true
-            $state.Ready=$false
+            [Threading.Monitor]::Enter($state.SyncRoot)
+            try{
+                if($state.Quitting){return}
+                $state.Quitting=$true
+                $state.Ready=$false
+            }finally{[Threading.Monitor]::Exit($state.SyncRoot)}
             [void]$wake.Set()
             $tray.Visible=$false
             $context.ExitThread()
@@ -2240,11 +2278,6 @@ Invoke-HomeAgentWork $shared $signal $managedWorker
         $timer=[Windows.Forms.Timer]::new()
         $timer.Interval=1000
         $timer.Add_Tick({
-            if($Managed -and -not $state.ManagedInFlight -and (Test-HomeManagedStop $Managed ([DateTime]::UtcNow.Ticks))){
-                $state.Quitting=$true
-                $state.Ready=$false
-                [void]$wake.Set()
-            }
             if($pending.IsCompleted){
                 $tray.Visible=$false
                 if($settingsItem.Enabled){$context.ExitThread()}

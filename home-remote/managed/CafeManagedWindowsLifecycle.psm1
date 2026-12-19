@@ -166,6 +166,7 @@ try {
     if($digest -cne $claims.Digest){exit 82}
     $text=[Text.UTF8Encoding]::new($false,$true).GetString($buffer)
     if($text -cnotmatch '(?m)^# CAFE_MANAGED_AGENT_V1\r?$'){exit 82}
+    if($text -cnotmatch '(?m)^# CAFE_MANAGED_STOP_ACK_V1\r?$'){exit 82}
     & ([ScriptBlock]::Create($text)) -Mode Agent -PackageHash $digest -ManagedRoot $claims.Root -ManagedVersion $claims.Version -ManagedNonce $claims.Nonce
 }catch{exit 82}
 '@
@@ -280,6 +281,7 @@ function Get-CafeWindowsAdapterVerifiedCandidate($Context,$Requested) {
         }
     }finally{$stream.Dispose()}
     if($script:Utf8.GetString($bytes) -cnotmatch '(?m)^# CAFE_MANAGED_AGENT_V1\r?$'){throw 'Agent does not support managed startup.'}
+    if($script:Utf8.GetString($bytes) -cnotmatch '(?m)^# CAFE_MANAGED_STOP_ACK_V1\r?$'){throw 'Agent does not support acknowledged maintenance stop.'}
     $hash=[Security.Cryptography.SHA256]::Create()
     try{$digest=[BitConverter]::ToString($hash.ComputeHash($bytes)).Replace('-','').ToLowerInvariant()}
     finally{$hash.Dispose()}
@@ -303,6 +305,26 @@ function Test-CafeWindowsAdapterEnabled($Context,[string]$Root) {
     try{$enabled=& $Context.Host.Enabled $Context.Root;return ($enabled -is [bool] -and $enabled)}
     catch{return $false}
 }
+function Test-CafeWindowsAdapterAcknowledgedExit($Context,$Launch) {
+    $known=$Context.AcknowledgedExit
+    return [bool]($known -and $known.nonce -ceq $Launch.nonce -and $known.pid -eq $Launch.pid -and
+                  $known.processStartedUtcTicks -eq $Launch.processStartedUtcTicks)
+}
+function Test-CafeWindowsAdapterStopCompatible($Context,$Launch) {
+    $agent=Join-Path $Context.Root ('versions\'+$Launch.buildVersion+'\HomeRemote.ps1')
+    if(-not (Test-CafeWindowsAdapterFile $agent)){return $false}
+    $f=[IO.FileStream]::new($agent,'Open','Read','Read')
+    try{
+        if($f.Length -lt 1 -or $f.Length -gt 2MB){return $false}
+        $sha=[Security.Cryptography.SHA256]::Create()
+        try{$digest=[BitConverter]::ToString($sha.ComputeHash($f)).Replace('-','').ToLowerInvariant()}
+        finally{$sha.Dispose()}
+        if($digest -cne $Launch.agentSha256){return $false}
+        $f.Position=0
+        $reader=[IO.StreamReader]::new($f,$script:Utf8,$false,4096,$true)
+        try{return ($reader.ReadToEnd() -cmatch '(?m)^# CAFE_MANAGED_STOP_ACK_V1\r?$')}finally{$reader.Dispose()}
+    }finally{$f.Dispose()}
+}
 function Test-CafeWindowsAdapterIdle($Context,[string]$Root) {
     try{
         if(-not (Test-CafeWindowsAdapterEnabled $Context $Root)){return $false}
@@ -311,7 +333,7 @@ function Test-CafeWindowsAdapterIdle($Context,[string]$Root) {
         $launch=Read-CafeWindowsAdapterLaunch $Context
         if(-not $launch){return $Context.AllowColdStart}
         $process=Find-CafeWindowsAdapterOwnedProcess $Context $launch
-        if(-not $process){return $true}
+        if(-not $process){return (Test-CafeWindowsAdapterAcknowledgedExit $Context $launch)}
         $snapshot=Read-CafeWindowsAdapterSnapshot $Context $launch
         return [bool]($snapshot -and -not $snapshot.inFlight)
     }catch{return $false}
@@ -328,7 +350,7 @@ function Wait-CafeWindowsAgentExit($Tracked,[int]$Milliseconds) {
 }
 function Stop-CafeWindowsAdapterGracefully($Context,$Launch,$Process) {
     $live=Find-CafeWindowsAdapterOwnedProcess $Context $Launch
-    if(-not $live){return $true}
+    if(-not $live -or -not (Test-CafeWindowsAdapterStopCompatible $Context $Launch)){return $false}
     if((Get-CafeWindowsAdapterProperty $Process 'ProcessId') -ne $live.ProcessId -or
        (Get-CafeWindowsAdapterProperty $Process 'ProcessStartedUtcTicks') -ne $live.ProcessStartedUtcTicks){
         return $false
@@ -338,13 +360,22 @@ function Stop-CafeWindowsAdapterGracefully($Context,$Launch,$Process) {
     $idle=& $Context.Host.Idle $Context.Root
     if($idle -isnot [bool] -or -not $idle){return $false}
     $stop=[ordered]@{schema=1;nonce=$Launch.nonce;buildVersion=$Launch.buildVersion;agentSha256=$Launch.agentSha256;
-                     pid=$Launch.pid;processStartedUtcTicks=$Launch.processStartedUtcTicks;requestedUtcTicks=[datetime]::UtcNow.Ticks}
+                     pid=$Launch.pid;processStartedUtcTicks=$Launch.processStartedUtcTicks;
+                     requestId=(New-CafeWindowsAdapterNonce);requestedUtcTicks=[datetime]::UtcNow.Ticks}
     $path=Join-Path (Get-CafeWindowsAdapterRuntime $Context) ('agent-stop.'+$Launch.nonce+'.json')
     Write-CafeWindowsAdapterJson $path $stop
-    $finished=& $Context.Host.Wait $live 8000
+    $finished=& $Context.Host.Wait $live 12000
     if($finished -isnot [bool] -or -not $finished){return $false}
     # Don't trust a provider's successful wait until the exact process is gone.
-    return (-not (Find-CafeWindowsAdapterOwnedProcess $Context $Launch))
+    if(Find-CafeWindowsAdapterOwnedProcess $Context $Launch){return $false}
+    $ack=Read-CafeWindowsAdapterJson ($path+'.ack')
+    if(-not (Test-CafeWindowsAdapterFields $ack @('schema','nonce','buildVersion','agentSha256','pid','processStartedUtcTicks','requestId','requestedUtcTicks','acknowledgedUtcTicks'))){return $false}
+    foreach($field in $stop.Keys){if($ack.$field -cne $stop[$field]){return $false}}
+    if(-not (Test-CafeWindowsAdapterInteger $ack.acknowledgedUtcTicks $stop.requestedUtcTicks ([datetime]::UtcNow.Ticks))){return $false}
+    # Only this lifecycle instance may reuse its own accepted stop during a
+    # verified rollback. A later scheduled process never infers ownership.
+    $Context.AcknowledgedExit=$Launch
+    return $true
 }
 function Restart-CafeWindowsAdapterExpected($Context,$Requested,[long]$RequestUtcTicks) {
     try{
@@ -356,7 +387,9 @@ function Restart-CafeWindowsAdapterExpected($Context,$Requested,[long]$RequestUt
         $prior=Read-CafeWindowsAdapterLaunch $Context
         if($prior){
             $process=Find-CafeWindowsAdapterOwnedProcess $Context $prior
-            if($process -and -not (Stop-CafeWindowsAdapterGracefully $Context $prior $process)){return}
+            if($process){
+                if(-not (Stop-CafeWindowsAdapterGracefully $Context $prior $process)){return}
+            }elseif(-not (Test-CafeWindowsAdapterAcknowledgedExit $Context $prior)){return}
         }elseif(-not $Context.AllowColdStart){return}
         $idle=& $Context.Host.Idle $Context.Root
         if($idle -isnot [bool] -or -not $idle -or -not (Test-CafeWindowsAdapterEnabled $Context $Context.Root)){return}
@@ -366,7 +399,13 @@ function Restart-CafeWindowsAdapterExpected($Context,$Requested,[long]$RequestUt
         # The holder of the trusted activity fence is the only lifecycle caller.
         $plan=[pscustomobject]@{Exe=$Context.Exe;Arguments=$arguments;WorkingDirectory=$Context.Root;
                                Nonce=$nonce;Version=$target.Version;AgentSha256=$target.AgentSha256}
+        # Drop recovery authority before a potentially ambiguous process start.
+        # A normal no-ticket result is the native adapter's explicit no-process
+        # outcome; only that can restore the same-run stop acknowledgment.
+        $ownedStop=$Context.AcknowledgedExit
+        $Context.AcknowledgedExit=$null
         $started=& $Context.Host.Start $plan
+        if($null -eq $started){$Context.AcknowledgedExit=$ownedStop;return}
         $processId=Get-CafeWindowsAdapterProperty $started 'ProcessId'
         $startedTicks=Get-CafeWindowsAdapterProperty $started 'ProcessStartedUtcTicks'
         if(-not (Test-CafeWindowsAdapterInteger $processId 1 ([int]::MaxValue)) -or
@@ -377,6 +416,7 @@ function Restart-CafeWindowsAdapterExpected($Context,$Requested,[long]$RequestUt
         }
         if(-not (Find-CafeWindowsAdapterOwnedProcess $Context $launch)){return}
         Write-CafeWindowsAdapterJson (Join-Path $runtime 'agent-launch.json') $launch
+        $Context.AcknowledgedExit=$null
         return [pscustomobject]@{ProcessId=$processId;ProcessStartedUtcTicks=$startedTicks}
     }catch{return}
 }
@@ -441,7 +481,7 @@ function New-CafeManagedWindowsLifecycle {
         }
     }
     $exe=Join-Path ([Environment]::GetFolderPath([Environment+SpecialFolder]::System)) 'WindowsPowerShell\v1.0\powershell.exe'
-    $state=@{Root=$Root;Host=$hostAPI;SessionId=$sessionId;OwnerSid=$ownerSid;Exe=$exe;AllowColdStart=$AllowColdStart.IsPresent}
+    $state=@{Root=$Root;Host=$hostAPI;SessionId=$sessionId;OwnerSid=$ownerSid;Exe=$exe;AllowColdStart=$AllowColdStart.IsPresent;AcknowledgedExit=$null}
     $module=$ExecutionContext.SessionState.Module
     return @{
         IsEnabled={

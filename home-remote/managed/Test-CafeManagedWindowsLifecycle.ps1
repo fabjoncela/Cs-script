@@ -29,13 +29,16 @@ $script:stopClaims=@()
 $script:waitResult=$true
 $script:fixtureIdle=$true
 $script:fixtureFindUnavailable=$false
+$script:findUntilQuit=-1
+$script:ackStop=$true
+$script:failOneStart=$false
 
 function New-FixtureRelease([string]$Version,[bool]$Compatible) {
     $src=Join-Path $fixture ('source-'+$Version)
     $out=Join-Path $fixture ('package-'+$Version)
     $null=[IO.Directory]::CreateDirectory((Join-Path $src 'home-remote'))
     $agentFile=Join-Path $src 'home-remote/HomeRemote.ps1'
-    $source=if($Compatible){"# CAFE_MANAGED_AGENT_V1"+[char]10+"throw 'fixture-only: never execute'"}else{"throw 'fixture-only: never execute'"}
+    $source=if($Compatible){"# CAFE_MANAGED_AGENT_V1"+[char]10+"# CAFE_MANAGED_STOP_ACK_V1"+[char]10+"throw 'fixture-only: never execute'"}else{"throw 'fixture-only: never execute'"}
     [IO.File]::WriteAllText($agentFile,$source,$utf8)
     $digest=(Get-FileHash -LiteralPath $agentFile -Algorithm SHA256).Hash.ToLowerInvariant()
     $text=[regex]::Replace($bat,'(?m)^# CAFE_RELEASE=[0-9.]+\r$','# CAFE_RELEASE='+$Version+[char]13)
@@ -65,10 +68,13 @@ $fixtureHost=@{
     Find={
         param([int]$ProcessId)
         if($script:fixtureFindUnavailable){throw 'Injected access denied, not process absence.'}
+        if($script:findUntilQuit -eq 0){$script:stubProcesses.Remove($ProcessId)}
+        if($script:findUntilQuit -gt 0){$script:findUntilQuit--}
         return $script:stubProcesses[$ProcessId]
     }
     Start={
         param($Plan)
+        if($script:failOneStart){$script:failOneStart=$false;return}
         $script:stubPid++
         $script:stubPlans+=@($Plan)
         $script:stubProcesses[$script:stubPid]=[pscustomobject]@{
@@ -84,9 +90,17 @@ $fixtureHost=@{
         if(-not (Test-Path -LiteralPath $path -PathType Leaf)){throw 'Missing stop message.'}
         $claim=Get-Content -LiteralPath $path -Raw | ConvertFrom-Json
         if($claim.pid -ne $Tracked.ProcessId -or $claim.processStartedUtcTicks -ne $Tracked.ProcessStartedUtcTicks -or
-           $claim.nonce -cne $current.nonce -or $claim.agentSha256 -cne $current.agentSha256 -or $Milliseconds -ne 8000){throw 'Unbound graceful stop.'}
+           $claim.nonce -cne $current.nonce -or $claim.agentSha256 -cne $current.agentSha256 -or $Milliseconds -ne 12000 -or $claim.requestId -cnotmatch '\A[a-f0-9]{64}\z'){throw 'Unbound graceful stop.'}
         $script:stopClaims+=@($claim)
-        if($script:waitResult){$script:stubProcesses.Remove([int]$Tracked.ProcessId)}
+        if($script:waitResult){
+            if($script:ackStop){
+                $ack=@{}
+                foreach($item in $claim.PSObject.Properties){$ack[$item.Name]=$item.Value}
+                $ack.acknowledgedUtcTicks=[datetime]::UtcNow.Ticks
+                [IO.File]::WriteAllText(($path+'.ack'),(ConvertTo-Json -InputObject $ack -Compress))
+            }
+            $script:stubProcesses.Remove([int]$Tracked.ProcessId)
+        }
         return $script:waitResult
     }
 }
@@ -158,11 +172,30 @@ try{
     Assert-True (-not (& $life.RestartExpected $newSelection ([datetime]::UtcNow.Ticks))) 'Wrong owner was given a stop request.'
     $previous.OwnerSid=$correctOwner
     Assert-True ($stopClaims.Count -eq 0 -and $stubPlans.Count -eq 1) 'Identity checks did not fail closed.'
+    $script:stubProcesses.Remove([int]$first.pid)
+    Assert-True (-not (& $strict.IsIdle $script:fixtureStore)) 'A fresh scheduler treated normal Quit as idle.'
+    Assert-True (-not (& $strict.RestartExpected $newSelection ([datetime]::UtcNow.Ticks))) 'Scheduler relaunched a stale descriptor.'
+    $script:stubProcesses[[int]$first.pid]=$previous
+    $script:findUntilQuit=1
+    Assert-True (-not (& $strict.RestartExpected $newSelection ([datetime]::UtcNow.Ticks))) 'Process disappearing before stop was restarted.'
+    Assert-True ($stopClaims.Count -eq 0 -and $stubPlans.Count -eq 1) 'Disappearing process obtained a stop or restart.'
+    $script:findUntilQuit=-1
+    $script:stubProcesses[[int]$first.pid]=$previous
+    $script:ackStop=$false
+    Assert-True (-not (& $strict.RestartExpected $newSelection ([datetime]::UtcNow.Ticks))) 'Exit without an acknowledgment was restarted.'
+    Assert-True ($stopClaims.Count -eq 1 -and $stubPlans.Count -eq 1) 'Unacknowledged exit did not fail closed.'
+    $script:stopClaims=@()
+    $script:ackStop=$true
+    $script:stubProcesses[[int]$first.pid]=$previous
     $script:waitResult=$false
     Assert-True (-not (& $life.RestartExpected $newSelection ([datetime]::UtcNow.Ticks))) 'A hung prior process allowed a duplicate start.'
     Assert-True ($stopClaims.Count -eq 1 -and $stubPlans.Count -eq 1 -and $script:stubProcesses.ContainsKey([int]$first.pid)) 'Timeout forced a process stop or launched a duplicate.'
     $script:waitResult=$true
     Set-FixtureHealth $first
+    $script:failOneStart=$true
+    Assert-True (-not (& $life.RestartExpected $newSelection ([datetime]::UtcNow.Ticks))) 'Injected start failure produced a ticket.'
+    Assert-True (& $life.IsIdle $script:fixtureStore) 'In-flight adapter lost its own acknowledged exit needed for rollback.'
+    Assert-True (-not (& $strict.IsIdle $script:fixtureStore)) 'Fresh adapter borrowed the previous acknowledgment.'
     $replacement=& $life.RestartExpected $newSelection ([datetime]::UtcNow.Ticks)
     Assert-True $replacement 'Recognized idle prior process could not be replaced.'
     $last=Read-FixtureLaunch

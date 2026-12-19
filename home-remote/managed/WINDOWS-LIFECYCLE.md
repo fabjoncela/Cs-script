@@ -19,16 +19,28 @@ The future agent must accept the explicit startup argument set: -Mode Agent -Pac
 | --- | --- |
 | runtime/agent-launch.json | schema, nonce, buildVersion, agentSha256, pid, processStartedUtcTicks |
 | runtime/agent-health.<nonce>.json | All launch identity fields, plus updatedUtcTicks, lastSuccessfulPollUtcTicks, connected, ready, inFlight |
-| runtime/agent-stop.<nonce>.json | All launch identity fields, plus requestedUtcTicks |
+| runtime/agent-stop.<nonce>.json | All launch identity fields, plus requestedUtcTicks, requestId |
+| runtime/agent-stop.<nonce>.json.ack | All stop fields plus acknowledgedUtcTicks |
 
 All tick fields are numeric UTC .NET ticks. Connected, ready and inFlight are actual JSON booleans. Agent status should be atomically refreshed by the normal local heartbeat writer. LastSuccessfulPollUtcTicks changes only on a successful authenticated dashboard poll. Health is unacceptable if the file is older than eight seconds or the last poll older than thirty seconds. To confirm a candidate the supervisor additionally checks the new process/ticket and the successful poll after the restart request. While selected but unconfirmed, the managed agent may make its ordinary authenticated poll with ready=false and no permissions, must not claim/execute jobs, and must report ready=false and inFlight=false; otherwise the adapter rejects its health.
 
-The parent validates the exact encoded bootstrap command, executable path, Windows SID, Windows session, PID, and process creation ticks for every recognized process. A missing process and an unreadable/mismatched live PID are different; only the former is absence. Matching one file, an executable name, or a PID is not enough to authorize a stop.
+The parent validates the exact encoded bootstrap command, executable path, Windows SID, Windows session, PID, and process creation ticks for every recognized process. A missing process and an unreadable/mismatched live PID are different; neither grants an ordinary scheduled run authority to restart it. Matching one file, an executable name, or a PID is not enough to authorize a stop.
 
 ## Graceful stop and remaining wiring
 
-A recognized process is asked to stop only when a fresh matching snapshot proves no in-flight work and the idle policy still succeeds. The candidate must be compatible before this request is written. The agent should accept its own bound stop record only while idle, freshly requested (for example within 30 seconds), and exit without unpairing. An agent ignores old or foreign stop messages. The parent waits at most eight seconds for exit plus bounded identity checks, allowing the existing six-second heartbeat request to finish, and does not kill a process, guess at stale identity, or start a second agent after timeout. A failed agent that is alive but never reveals a trustworthy idle snapshot requires local recovery rather than forced termination. Do not delete previous verified files or modify the existing task to recover that case.
+A recognized process is asked to stop only when a fresh matching snapshot proves no in-flight work and the idle policy still succeeds. The candidate must be compatible before this request is written. The agent should accept its own bound stop record only while idle, freshly requested (for example within 30 seconds), and exit without unpairing. An agent ignores old or foreign stop messages. The parent waits at most twelve seconds for exit plus bounded identity checks, allowing the existing six-second heartbeat request to finish, and does not kill a process, guess at stale identity, or start a second agent after timeout. A failed agent that is alive but never reveals a trustworthy idle snapshot requires local recovery rather than forced termination. Do not delete previous verified files or modify the existing task to recover that case.
 
 Remaining before production: a trusted bootstrap for startup, task and shortcut migration with coordinated legacy hand-off; the optional pinned desktop-session-backed Open Cafe bridge and production idle wiring; publisher key provisioning and signed eligible release; live paired Windows acceptance. Existing installed agent, UI, paths, task, dashboard, and pairing remain untouched by these offline tests.
 
 Run Test-CafeManagedWindowsLifecycle.ps1 and Test-CafeManagedAgentHandshake.ps1 in Windows PowerShell 5.1. It produces disposable correctly signed packages and simulates process records and graceful exit. The test verifies loader syntax, nonce binding, maintenance-only health, no takeover or stop of unknown/stale/busy processes, and safe timeout. It never launches the fixture agent or a native consumer application.
+
+A signed agent must support CAFE_MANAGED_STOP_ACK_V1 before maintenance. Its
+worker acknowledges the fresh random request only when it wins arbitration
+with manual Quit and has no active action. The exact identity, nonce, challenge
+and timestamps must match before the parent may replace the exited process.
+Only the same adapter invocation may carry that acknowledgment into immediate
+rollback if the native process start definitively returned no process. Missing
+or stale descriptors, unacknowledged exits, and ambiguous process creation
+fail closed rather than overriding a normal Quit. A later scheduled run cannot
+reuse the old disk acknowledgment. Migrate an older signer-approved baseline
+through a separate local setup before enabling the updater.
