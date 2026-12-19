@@ -1,0 +1,130 @@
+#Requires -Version 5.1
+# Read-only offline Home migration artifact gate. It never opens an installed store.
+Set-StrictMode -Version Latest
+$ErrorActionPreference='Stop'
+$script:Core=Import-Module (Join-Path $PSScriptRoot 'CafeManagedCore.psm1') -DisableNameChecking -PassThru
+$script:Provision=Import-Module (Join-Path $PSScriptRoot 'CafeManagedBootstrapProvision.psm1') -DisableNameChecking -PassThru
+$script:Publisher='150d98cfd26b6e5e0f99f8bb0bfebfcaf5b652620e41f1c741cc07f67cbeccba'
+$script:Utf8=[Text.UTF8Encoding]::new($false,$true)
+
+function Resolve-HomeOfflineInput([string]$Path,[bool]$IsDirectory){
+    $candidate=[IO.Path]::GetFullPath($ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($Path)).TrimEnd('\')
+    $local=[Environment]::GetFolderPath([Environment+SpecialFolder]::LocalApplicationData)
+    if(-not $local){throw 'Cannot establish the installed Cafe boundary.'}
+    # This verifier is deliberately not a receiving installer or production-controller code.
+    $live=[IO.Path]::GetFullPath((Join-Path $local 'CafeLauncher')).TrimEnd('\')
+    if($candidate -ieq $live -or $candidate.StartsWith(($live+'\'),[StringComparison]::OrdinalIgnoreCase)){
+        throw 'Use independently reviewed offline inputs, not an installed Cafe directory.'
+    }
+    return (& $script:Provision {param($p,$d) Resolve-Artifact $p $d} $candidate $IsDirectory)
+}
+function Assert-HomeOfflineFiles([string]$Directory,[string[]]$Exact){
+    $actual=@([IO.Directory]::EnumerateFileSystemEntries($Directory)|Select-Object -First ($Exact.Count+1)|ForEach-Object {[IO.Path]::GetFileName($_)})
+    if($actual.Count -ne $Exact.Count){throw 'Unexpected signed Home artifact inventory.'}
+    foreach($name in $Exact){if($name -cnotin $actual){throw 'Missing exact signed Home artifact.'}}
+}
+function Read-HomeOfflineFile([string]$Path,[int]$Limit){
+    return ,(& $script:Provision {param($p,$n) Read-Artifact $p $n} $Path $Limit)
+}
+function Get-HomeOfflineHash([byte[]]$Bytes){
+    return (& $script:Provision {param([byte[]]$b) Get-ArtifactHash $b} $Bytes)
+}
+
+function Read-HomeOfflineController([string]$Directory,[byte[]]$Public,$Key,$Plan){
+    Assert-HomeOfflineFiles $Directory @('CafeManagedUpdateHost.exe','home-setup-publisher.xml','home-setup-controller.json','home-setup-controller.sig')
+    $contained=Read-HomeOfflineFile (Join-Path $Directory 'home-setup-publisher.xml') 8192
+    if((Get-HomeOfflineHash $contained) -cne $Plan.PublisherPin -or (Get-HomeOfflineHash $contained) -cne (Get-HomeOfflineHash $Public)){
+        throw 'The controller does not use the independently pinned publisher.'
+    }
+    $manifest=Read-HomeOfflineFile (Join-Path $Directory 'home-setup-controller.json') 4096
+    $sig=Read-HomeOfflineFile (Join-Path $Directory 'home-setup-controller.sig') 512
+    $manifestPin=Get-HomeOfflineHash $manifest
+    if($manifestPin -cne $Plan.ControllerManifestPin -or
+       $sig.Length -ne ($Key.KeySize / 8) -or -not $Key.VerifyData($manifest,$sig,[Security.Cryptography.HashAlgorithmName]::SHA256,[Security.Cryptography.RSASignaturePadding]::Pkcs1)){
+        throw 'Controller manifest does not match independent approval and signature.'
+    }
+    $envelope=& $script:Core {
+        param($raw,$version)
+        $keys=@{schema=1;scope=1;version=1;sha256=1;bytes=1}
+        Assert-CafeManagedJsonKeys $raw $keys
+        $meta=ConvertFrom-Json -InputObject $raw -ErrorAction Stop
+        if(-not (Test-CafeManagedFields $meta @('schema','scope','version','sha256','bytes')) -or
+           -not (Test-CafeManagedInteger $meta.schema 1 1) -or $meta.scope -isnot [string] -or $meta.scope -cne 'CafeHomeMigrationController' -or
+           $meta.version -isnot [string] -or $meta.version -cne $version -or
+           $meta.sha256 -isnot [string] -or $meta.sha256 -cnotmatch '\A[a-f0-9]{64}\z' -or
+           -not (Test-CafeManagedInteger $meta.bytes 128 32MB)){throw 'Invalid exact Home controller manifest.'}
+        $null=Get-CafeManagedVersion $meta.version
+        return $meta
+    } ($script:Utf8.GetString($manifest)) $Plan.ControllerVersion
+    $exe=Read-HomeOfflineFile (Join-Path $Directory 'CafeManagedUpdateHost.exe') 32MB
+    if($exe.Length -ne $envelope.bytes -or (Get-HomeOfflineHash $exe) -cne $envelope.sha256 -or
+       $exe[0] -ne 0x4d -or $exe[1] -ne 0x5a){throw 'Approved Home controller bytes do not match.'}
+    $pe=[BitConverter]::ToInt32($exe,0x3c)
+    if($pe -lt 64 -or $pe -gt ($exe.Length-6) -or [BitConverter]::ToUInt32($exe,$pe) -ne 0x00004550 -or
+       [BitConverter]::ToUInt16($exe,$pe+4) -ne 0x8664){throw 'Expected the signed Windows x64 Home controller PE.'}
+    return $envelope.sha256
+}
+
+function Test-HomeOfflineInputTuple($Plan){
+    $controller=Resolve-HomeOfflineInput $Plan.ControllerDirectory $true
+    $runtime=Resolve-HomeOfflineInput $Plan.RuntimeDirectory $true
+    $bootstrap=Resolve-HomeOfflineInput $Plan.BootstrapDirectory $true
+    $public=Read-HomeOfflineFile (Resolve-HomeOfflineInput $Plan.PublicKey $false) 8192
+    if((Get-HomeOfflineHash $public) -cne $Plan.PublisherPin){throw 'Exact independent Home publisher did not match.'}
+    $key=& $script:Provision {param([byte[]]$b) Read-PublisherKey $b $false} $public
+    try{
+        if($key.KeySize -lt 3072){throw 'Home controller requires the independently pinned 3072-bit or stronger publisher.'}
+        $controllerHash=Read-HomeOfflineController $controller $public $key $Plan
+        Assert-HomeOfflineFiles $runtime @('cafe-home-runtime.zip','cafe-home-runtime.manifest.json','cafe-home-runtime.manifest.sig')
+        $manifest=Read-HomeOfflineFile (Join-Path $runtime 'cafe-home-runtime.manifest.json') 8192
+        if((Get-HomeOfflineHash $manifest) -cne $Plan.RuntimeManifestPin){throw 'Unexpected independent Home runtime manifest.'}
+        $signature=Read-HomeOfflineFile (Join-Path $runtime 'cafe-home-runtime.manifest.sig') 512
+        $package=Read-HomeOfflineFile (Join-Path $runtime 'cafe-home-runtime.zip') 16MB
+        $pair=& $script:Core {
+            param($m,$s,$zip,$issuer,$v)
+            $metadata=Read-CafeManagedManifest $m $s $issuer
+            if($metadata.Version -cne $v){throw 'Unexpected approved Home runtime version.'}
+            return @{Meta=$metadata;Payload=(Read-CafeManagedPackage $zip $metadata)}
+        } $manifest $signature $package $key $Plan.RuntimeVersion
+        $bundle=& $script:Provision {
+            param($dir,$public,$pin,$expected,$pair)
+            $bundle=Read-BootstrapBundle $dir $public $pin
+            if($bundle.Digest -cne $expected -or $bundle.Metadata.profile -cnotin @('base','open-cafe')){
+                throw 'Unexpected independent Home bootstrap; Internet Cafe and shared-entry are not accepted.'
+            }
+            $files=@{}
+            foreach($f in $bundle.Metadata.files){$files.Add($f.name,$f.sha256)}
+            Assert-SourcePins $pair.Payload['cafe.bat'] $pair.Payload['HomeRemote.ps1'] $files $bundle.Metadata.profile
+            return $bundle
+        } $bootstrap $public $Plan.PublisherPin $Plan.BootstrapManifestPin $pair
+        $agent=$script:Utf8.GetString($pair.Payload['HomeRemote.ps1'])
+        if($agent -cnotmatch '(?m)^# CAFE_MANAGED_STOP_ACK_V1\r?$'){throw 'Signed Home agent cannot acknowledge a verified maintenance stop.'}
+        return [pscustomobject]@{
+            Status='ArtifactsVerifiedNotInstalled';ActivationAuthorized=$false;PublisherSha256=$Plan.PublisherPin
+            ControllerVersion=$Plan.ControllerVersion;ControllerSha256=$controllerHash;ControllerManifestSha256=$Plan.ControllerManifestPin
+            RuntimeVersion=$pair.Meta.Version;RuntimeManifestSha256=$Plan.RuntimeManifestPin;RuntimeZipSha256=$pair.Meta.PackageSHA
+            AgentSha256=$pair.Meta.Files['HomeRemote.ps1'].sha256;BootstrapManifestSha256=$bundle.Digest;BootstrapProfile=$bundle.Metadata.profile
+        }
+    }finally{$key.Dispose()}
+}
+
+function Test-CafeManagedHomeInstallInputs {
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)][string]$ControllerDirectory,
+        [Parameter(Mandatory)][string]$RuntimeDirectory,
+        [Parameter(Mandatory)][string]$BootstrapDirectory,
+        [Parameter(Mandatory)][string]$IndependentlyVerifiedPublicXml,
+        [Parameter(Mandatory)][ValidatePattern('\A[0-9]{4}\.[0-9]{2}\.[0-9]{2}\.[1-9][0-9]{0,8}\z')][string]$ControllerVersion,
+        [Parameter(Mandatory)][ValidatePattern('\A[0-9]{4}\.[0-9]{2}\.[0-9]{2}\.[1-9][0-9]{0,8}\z')][string]$RuntimeVersion,
+        [Parameter(Mandatory)][ValidatePattern('\A[a-f0-9]{64}\z')][string]$IndependentControllerManifestSha256,
+        [Parameter(Mandatory)][ValidatePattern('\A[a-f0-9]{64}\z')][string]$IndependentRuntimeManifestSha256,
+        [Parameter(Mandatory)][ValidatePattern('\A[a-f0-9]{64}\z')][string]$IndependentBootstrapManifestSha256
+    )
+    return (Test-HomeOfflineInputTuple @{
+        ControllerDirectory=$ControllerDirectory;RuntimeDirectory=$RuntimeDirectory;BootstrapDirectory=$BootstrapDirectory
+        PublicKey=$IndependentlyVerifiedPublicXml;PublisherPin=$script:Publisher;ControllerVersion=$ControllerVersion;RuntimeVersion=$RuntimeVersion
+        ControllerManifestPin=$IndependentControllerManifestSha256;RuntimeManifestPin=$IndependentRuntimeManifestSha256;BootstrapManifestPin=$IndependentBootstrapManifestSha256
+    })
+}
+Export-ModuleMember -Function Test-CafeManagedHomeInstallInputs

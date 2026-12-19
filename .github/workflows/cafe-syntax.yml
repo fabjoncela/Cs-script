@@ -151,6 +151,7 @@ jobs:
           & "$env:GITHUB_WORKSPACE\home-remote\managed\Test-CafeManagedHomeDesktopShortcutRoute.ps1"
           & "$env:GITHUB_WORKSPACE\home-remote\managed\Test-CafeManagedHomeSetupTransaction.ps1"
           & "$env:GITHUB_WORKSPACE\home-remote\managed\Test-CafeHomeSetupControllerPackage.ps1"
+          & "$env:GITHUB_WORKSPACE\home-remote\managed\Test-CafeManagedHomeInstallPreflight.ps1"
           & "$env:GITHUB_WORKSPACE\home-remote\managed\Test-CafeManagedSupervisor.ps1"
           & "$env:GITHUB_WORKSPACE\home-remote\managed\Test-CafeManagedSetup.ps1"
           & "$env:GITHUB_WORKSPACE\home-remote\managed\Test-CafeManagedHomeDesktopTransition.ps1"

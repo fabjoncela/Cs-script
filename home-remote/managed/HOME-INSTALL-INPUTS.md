@@ -1,0 +1,24 @@
+# Review the exact signed Managed Home migration inputs
+
+This offline command verifies a candidate **controller, Home runtime and Home bootstrap together** before anyone carries those bytes to a Windows installation. It does not read or write an installed Cafe profile, open pairing, launch or install anything, inspect a scheduled task, or invoke GitHub. Use the checked-out verifier source only after separately authenticating the reviewed checkout. It is not a replacement for the Settings opener or the production controller.
+
+Supply three independent manifest hashes from the approved release record, not hashes obtained only from the untrusted artifact download. The public-only XML must match the existing pinned publisher. The controller and runtime versions are explicit and can differ.
+
+~~~powershell
+Import-Module .\home-remote\managed\CafeManagedHomeInstallPreflight.psm1
+Test-CafeManagedHomeInstallInputs -ControllerDirectory $entry -RuntimeDirectory $runtime -BootstrapDirectory $bootstrap -IndependentlyVerifiedPublicXml $publicXml -ControllerVersion $controllerVersion -RuntimeVersion $runtimeVersion -IndependentControllerManifestSha256 $controllerManifestPin -IndependentRuntimeManifestSha256 $runtimeManifestPin -IndependentBootstrapManifestSha256 $bootstrapManifestPin
+~~~
+
+Expected input directories:
+
+- Controller: exact four Settings files, including the detached manifest signature and exact signed x64 PE.
+- Runtime: exact signed Home manifest, signature and ZIP with the matching launcher and Home Agent. An Internet Cafe package is not a Home runtime.
+- Bootstrap: exact signed Home base or open-cafe profile with its own verified closed file set. The independent signed shared-entry profile is not a replacement. The verifier checks the signed runtime's actual module pins against this bootstrap and requires maintenance stop acknowledgment in the agent.
+
+**ArtifactsVerifiedNotInstalled** means only artifact integrity, exact independent review pins and mutual compatibility passed. It does not authenticate the receiving local consent, prove the EXE implements the reviewed production route, return runnable/post-verification file leases, or authorize activation. The trusted controller must reverify after provisioning and enforce the independent route approval, durable witness, exact previous-worker exit and fresh same-owner sign-in evidence from the Home transaction. Nothing here supplies those callbacks or substitutes a stale heartbeat. Do not install an inert controller from the fixture.
+
+Run the command below. It builds a disposable inert x64 PE but never launches it, packages the actual integrated launcher/agent and bootstrap sources, uses in-memory ephemeral signing, and rejects unsigned, altered, independently unapproved, and individually signed but incompatible tuples.
+
+~~~powershell
+powershell.exe -NoProfile -NonInteractive -File home-remote/managed/Test-CafeManagedHomeInstallPreflight.ps1
+~~~
