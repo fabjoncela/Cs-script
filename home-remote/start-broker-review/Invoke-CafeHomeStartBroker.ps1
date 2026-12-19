@@ -6,6 +6,7 @@ if($args.Count -ne 0 -or $env:CAFE_LAUNCHER_TEST_MODE -ceq '1'){exit 64}
 $approval=$null
 $token=$null
 $loopLease=$null
+$agentLease=$null
 $parent=$null
 try{
     $edition=Import-Module (Join-Path $PSScriptRoot 'CafeHomeStartBrokerApproval.psm1') -DisableNameChecking -PassThru
@@ -52,11 +53,12 @@ try{
     $null=& $artifact {param($path) Resolve-Artifact $path $false $true} $lockPath
     $loopLease=[IO.FileStream]::new($lockPath,'OpenOrCreate','ReadWrite','None')
     $policy.Path=Join-Path $home ('HomeRemote-'+$knownAgent+'.ps1')
-    $agentDigest=& $artifact {
-        param($path)
-        $b=Read-Artifact $path 1MB
-        return (Get-ArtifactHash $b)
-    } $policy.Path
+    $agentPath=& $artifact {param($path) Resolve-Artifact $path $false} $policy.Path
+    $agentLease=[IO.FileStream]::new($agentPath,'Open','Read','Read')
+    if(-not [CafeBootstrapIdentity]::SingleRegular($agentLease.SafeFileHandle) -or $agentLease.Length -lt 1 -or $agentLease.Length -gt 1MB){exit 67}
+    $sha=[Security.Cryptography.SHA256]::Create()
+    try{$agentDigest=[BitConverter]::ToString($sha.ComputeHash($agentLease)).Replace('-','').ToLowerInvariant()}
+    finally{$sha.Dispose()}
     if($agentDigest -cne $knownAgent){exit 67}
     $last=@{Probe=$null}
     $probe={
@@ -105,6 +107,7 @@ try{
 }catch{exit 70}
 finally{
     if($loopLease){$loopLease.Dispose()}
+    if($agentLease){$agentLease.Dispose()}
     if($token){$token.Dispose()}
     if($approval){$approval.Lease.Dispose()}
     if($parent){$parent.Dispose()}
