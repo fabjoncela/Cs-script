@@ -8,6 +8,7 @@ on:
       - 'launcher/managed/Invoke-CafeHostedInternetInstallerChild.ps1'
       - 'launcher/managed/New-CafeHostedTransitionFixture.ps1'
       - 'launcher/managed/Test-CafeHostedTransitionDialog.ps1'
+      - 'launcher/managed/Test-CafeHostedSupervisorFixture.ps1'
 
 permissions:
   contents: read
@@ -21,7 +22,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        scenario: [native, consent]
+        scenario: [native, consent, supervisor]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

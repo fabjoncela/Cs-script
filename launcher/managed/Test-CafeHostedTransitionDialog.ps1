@@ -41,7 +41,11 @@ $utf=[Text.UTF8Encoding]::new($false,$true)
 $script:CafeLauncherTestMode=$false
 $script:LauncherRunningRelease='2026.12.19.13'
 Add-Type -AssemblyName System.Windows.Forms
-function Write-Log([string]$Message,[string]$Level){if($Level -eq 'ERROR'){Write-Warning 'Fixture updater error.'}}
+$script:ObservedSetupStarts=0
+function Write-Log([string]$Message,[string]$Level){
+    if($Message -ceq 'Verified managed Cafe setup started.'){$script:ObservedSetupStarts++}
+    if($Level -eq 'ERROR'){Write-Warning 'Fixture updater error.'}
+}
 function Invoke-CafeTimedRequest([string]$Name,[string]$Uri,[string]$Group,[scriptblock]$Request){& $Request}
 # Simulate the raw CDN response from the same exact reviewed bytes as the
 # injected Contents metadata. The real immutable setup asset fetch and proof
@@ -241,6 +245,13 @@ $script:LauncherRunningRelease='2026.12.19.14'
 Start-CafeManagedSetupAfterUpdate
 'PHASE: actual startup handoff returned.'
 if(Test-Path -LiteralPath $pending){throw 'Replacement startup did not consume the one-use receipt.'}
+if($script:ObservedSetupStarts -ne 1){throw 'Verified setup did not start exactly once after consumption.'}
+'PHASE: repeat exact target startup to check consumed receipt.'
+Start-CafeManagedSetupAfterUpdate
+if($script:ObservedSetupStarts -ne 1 -or (Test-Path -LiteralPath $pending)){
+    throw 'Repeated startup launched setup again or created another receipt.'
+}
+'PASS: repeated startup did not start setup again.'
 $managed=Join-Path $root 'Managed'
 $marker=Join-Path $managed 'shared-launch.json'
 $desktop=[Environment]::GetFolderPath('DesktopDirectory')

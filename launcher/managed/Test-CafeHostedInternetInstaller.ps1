@@ -10,7 +10,8 @@ if($env:GITHUB_ACTIONS -cne 'true' -or $env:RUNNER_ENVIRONMENT -cne 'github-host
     throw 'This script must not run off an approved disposable GitHub-hosted Windows VM.'
 }
 $consent=$env:CAFE_TEST_CASE -ceq 'consent'
-if($env:CAFE_TEST_CASE -cnotin @('native','consent')){throw 'Unknown hosted acceptance case.'}
+$supervisorCase=$env:CAFE_TEST_CASE -ceq 'supervisor'
+if($env:CAFE_TEST_CASE -cnotin @('native','consent','supervisor')){throw 'Unknown hosted acceptance case.'}
 $sourceSha='8e21195e472369855fbfda8f3fa45f054fb045f2'
 $tag='cafe-managed-setup-v2026.12.19.14'
 $installerSha=$env:TEST_INSTALLER_SHA256
@@ -108,8 +109,17 @@ try{
            'PASS: exact GUI consent and No leaves portable seed/receipt unchanged.'
            'PASS: exact GUI Yes verified the target, replaced the BAT, recorded one-use consent and requested restart.'
            'PASS: exact startup handoff consumed the receipt and produced managed activation marker and Desktop shortcut.'
+           'PASS: repeated startup did not start setup again.'
         )
         $timeout=300000
+    }elseif($supervisorCase){
+        $runner=Join-Path $folder 'Test-CafeHostedSupervisorFixture.ps1'
+        Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'Test-CafeHostedSupervisorFixture.ps1') -Destination $runner
+        $template=Join-Path $folder 'approved-template.bat'
+        Copy-Item -LiteralPath (Join-Path $ApprovedSource 'cafe.bat') -Destination $template
+        $argline='-NoLogo -NoProfile -NonInteractive -File "'+$runner+'" -ExpectedUserSid '+$sid+' -ApprovedTemplate "'+$template+'"'
+        $expected=@('PASS: real CMD supervisor deleted its restart flag, ran the replacement once, and exited; inert receipt was consumed once.')
+        $timeout=55000
     }else{
         $runner=Join-Path $folder 'Invoke-CafeHostedInternetInstallerChild.ps1'
         Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'Invoke-CafeHostedInternetInstallerChild.ps1') -Destination $runner
@@ -170,6 +180,8 @@ try{
     if(@(Get-ScheduledTask|Where-Object {$_.TaskName -cin $names}).Count){throw 'Core-only installer unexpectedly created a Cafe task.'}
     if($consent){
         'PASS: isolated exact portable consent, startup handoff and no Home task. Full launcher supervisor was not exercised.'
+    }elseif($supervisorCase){
+        'PASS: isolated production CMD control flow with exactly one relaunch, no Home task or full app startup.'
     }else{
         'PASS: exact immutable installer, fresh standard-user core and shortcut, no Home task. GUI Update -> Yes was not exercised.'
     }
