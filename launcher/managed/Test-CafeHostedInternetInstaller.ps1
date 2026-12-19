@@ -9,10 +9,11 @@ if($env:GITHUB_ACTIONS -cne 'true' -or $env:RUNNER_ENVIRONMENT -cne 'github-host
    $env:RUNNER_OS -cne 'Windows' -or $env:TEST_INSTALL_AUTHORIZED -cne 'true'){
     throw 'This script must not run off an approved disposable GitHub-hosted Windows VM.'
 }
-$protected15=$env:CAFE_TEST_CASE -ceq 'protected15'
-$consent=$env:CAFE_TEST_CASE -cin @('consent','protected15')
+$public15=$env:CAFE_TEST_CASE -ceq 'public15'
+$protected15=$env:CAFE_TEST_CASE -cin @('protected15','public15')
+$consent=$env:CAFE_TEST_CASE -cin @('consent','protected15','public15')
 $supervisorCase=$env:CAFE_TEST_CASE -ceq 'supervisor'
-if($env:CAFE_TEST_CASE -cnotin @('native','consent','supervisor','protected15')){throw 'Unknown hosted acceptance case.'}
+if($env:CAFE_TEST_CASE -cnotin @('native','consent','supervisor','protected15','public15')){throw 'Unknown hosted acceptance case.'}
 $sourceSha='8e21195e472369855fbfda8f3fa45f054fb045f2'
 $tag='cafe-managed-setup-v2026.12.19.14'
 $installerSha=$env:TEST_INSTALLER_SHA256
@@ -110,7 +111,9 @@ try{
         $targetBat=Join-Path $portables 'target\cafe.bat'
         $argline='-NoLogo -NoProfile -NonInteractive -Sta -File "'+$runner+'" -ExpectedUserSid '+$sid+' -Seed "'+$seedBat+'" -Target "'+$targetBat+'"'
         if($protected15){
-            $argline+=' -Protected15 -ApprovedSetup "'+(Join-Path $folder 'approved-setup15')+'" -ApprovedCore "'+(Join-Path $folder 'immutable14-shared\CafeManagedCore.psm1')+'"'
+            $argline+=' -Protected15 -ApprovedCore "'+(Join-Path $folder 'immutable14-shared\CafeManagedCore.psm1')+'"'
+            if($public15){$argline+=' -Public15Network'}
+            else{$argline+=' -ApprovedSetup "'+(Join-Path $folder 'approved-setup15')+'"'}
         }
         $expected=@(
            'PASS: exact GUI consent and No leaves portable seed/receipt unchanged.'
@@ -119,6 +122,7 @@ try{
            'PASS: repeated startup did not start setup again.'
         )
         if($protected15){$expected+=@('PASS: protected .15 setup installed the independently pinned verified .14 core release and correct per-user shortcut.')}
+        if($public15){$expected+=@('PASS: real portable updater downloaded and verified all eight public .15 assets without test pre-cache.')}
         $timeout=300000
     }elseif($supervisorCase){
         $runner=Join-Path $folder 'Test-CafeHostedSupervisorFixture.ps1'
@@ -190,8 +194,10 @@ try{
         $expected
     }finally{$p.Dispose()}
     if(@(Get-ScheduledTask|Where-Object {$_.TaskName -cin $names}).Count){throw 'Core-only installer unexpectedly created a Cafe task.'}
-    if($protected15){
-        'PASS: exact nonpublic .14 to .15 portable consent and setup handoff, embedded .14 signed core and no Home task.'
+    if($public15){
+        'PASS: actual public .15 asset downloads, exact .14 to .15 consent/handoff, signed .14 core and no Home task. Contents was injected and full app startup was not exercised.'
+    }elseif($protected15){
+        'PASS: exact .14 to .15 portable consent and setup handoff with staged protected assets, embedded .14 signed core and no Home task.'
     }elseif($consent){
         'PASS: isolated exact portable consent, startup handoff and no Home task. Full launcher supervisor was not exercised.'
     }elseif($supervisorCase){

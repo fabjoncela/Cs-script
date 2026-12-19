@@ -3,7 +3,7 @@
 param([Parameter(Mandatory)][string]$Seed,
       [Parameter(Mandatory)][string]$Target,
       [Parameter(Mandatory)][ValidatePattern('\AS-1-5-21-(?:[0-9]+-){3}[0-9]+\z')][string]$ExpectedUserSid,
-      [switch]$Protected15,[string]$ApprovedSetup,[string]$ApprovedCore)
+      [switch]$Protected15,[switch]$Public15Network,[string]$ApprovedSetup,[string]$ApprovedCore)
 Set-StrictMode -Version Latest
 $ErrorActionPreference='Stop'
 $identity=[Security.Principal.WindowsIdentity]::GetCurrent()
@@ -22,10 +22,12 @@ if(-not $profile -or -not $local -or $env:LOCALAPPDATA -ine $local -or
    (Test-Path -LiteralPath (Join-Path $local 'CafeLauncher'))){
     throw 'Not a fresh disposable Windows profile; no install or dialog.'
 }
+if($Public15Network -and -not $Protected15){throw 'Public .15 test requires the independently pinned .15 pair.'}
 if($Protected15){
-    if($env:GH_TOKEN -or $env:GITHUB_TOKEN -or -not $ApprovedSetup -or -not $ApprovedCore -or
+    if($env:GH_TOKEN -or $env:GITHUB_TOKEN -or -not $ApprovedCore -or
        [IO.Path]::GetFileName($PSScriptRoot) -cnotmatch '\ACafeInstallerAcceptance-[a-f0-9]{32}\z' -or
-       $ApprovedSetup -ine (Join-Path $PSScriptRoot 'approved-setup15') -or
+       ($Public15Network -and $ApprovedSetup) -or
+       (-not $Public15Network -and $ApprovedSetup -ine (Join-Path $PSScriptRoot 'approved-setup15')) -or
        $ApprovedCore -ine (Join-Path $PSScriptRoot 'immutable14-shared\CafeManagedCore.psm1')){
         throw 'Protected fixture requires approved read-only stage and no GitHub credentials.'
     }
@@ -245,13 +247,11 @@ if((Get-CafeSetupSha ([IO.File]::ReadAllBytes($env:CAFE_SCRIPT))) -cne $seedHash
 }
 'PASS: exact GUI consent and No leaves portable seed/receipt unchanged.'
 if($Protected15){
-    # A real user could not fetch the still-private .15 draft. The approved
-    # parent staged these independently verified bytes without sharing a token.
-    # Do not replace any production checks: the actual bridge rehashes all of
-    # these and validates the official .15 provenance again on target startup.
+    # In the separate protected-artifact case only, the parent can stage the
+    # verified bytes. The public-network case forbids this and reaches the
+    # exact production Receive-CafeSetupAsset function on a genuinely empty cache.
     $assetRoot=Join-Path $root 'UpdateBridgeAssets\2026.12.19.15-318ac02615cb8476'
     if(Test-Path -LiteralPath $root){throw 'No unexpectedly created local Cafe state.'}
-    [void][IO.Directory]::CreateDirectory($assetRoot)
     $names=[ordered]@{'CafeManagedSetup.exe'='Installer';'setup-policy.json'='Signer';'publisher-key.xml'='Publisher';
         'CafeManagedUpdateBridge.psm1'='Bridge';'CafeManagedInstallerAttestation.psm1'='Verifier';
         'gh.exe'='Gh';'trusted-root.jsonl'='Root';'setup-proof.jsonl'='Proof'}
@@ -259,12 +259,18 @@ if($Protected15){
     if($approvedPins.Scheme -cne 'GitHubAttestation' -or $approvedPins.Installer -cne '318ac02615cb84768575b193b709afce44bdedf99b42fb27f5eba9e00c5fdf2a'){
         throw 'Protected pair does not contain independently approved .15 installer.'
     }
-    foreach($name in $names.Keys){
-        $from=Assert-CafeSetupAssetPath (Join-Path $ApprovedSetup $name) $false
-        $bytes=Read-Exact $from $approvedPins[$names[$name]]
-        [IO.File]::WriteAllBytes((Join-Path $assetRoot $name),$bytes)
+    if($Public15Network){
+        if(Test-Path -LiteralPath $assetRoot){throw 'Network asset acceptance must start without any bridge cache.'}
+        'PHASE: empty bridge cache verified before Yes.'
+    }else{
+        [void][IO.Directory]::CreateDirectory($assetRoot)
+        foreach($name in $names.Keys){
+            $from=Assert-CafeSetupAssetPath (Join-Path $ApprovedSetup $name) $false
+            $bytes=Read-Exact $from $approvedPins[$names[$name]]
+            [IO.File]::WriteAllBytes((Join-Path $assetRoot $name),$bytes)
+        }
+        'PHASE: approved protected assets staged after No.'
     }
-    'PHASE: approved nonpublic assets staged after No.'
 }
 Invoke-FixtureChoice Yes
 if((Get-CafeSetupSha ([IO.File]::ReadAllBytes($env:CAFE_SCRIPT))) -cne $targetHash -or
@@ -273,6 +279,16 @@ if((Get-CafeSetupSha ([IO.File]::ReadAllBytes($env:CAFE_SCRIPT))) -cne $targetHa
     throw 'Yes did not verify, replace, record one-use consent, and request restart.'
 }
 'PASS: exact GUI Yes verified the target, replaced the BAT, recorded one-use consent and requested restart.'
+if($Public15Network){
+    if(@(Get-ChildItem -LiteralPath $assetRoot -Force).Count -ne $names.Count){throw 'Network did not populate the eight exact bridge inputs.'}
+    foreach($name in $names.Keys){
+        $downloaded=Assert-CafeSetupAssetPath (Join-Path $assetRoot $name) $false
+        if((Get-FileHash -LiteralPath $downloaded -Algorithm SHA256).Hash.ToLowerInvariant() -cne $approvedPins[$names[$name]]){
+            throw 'Downloaded bridge asset did not match independently reviewed SHA.'
+        }
+    }
+    'PASS: real portable updater downloaded and verified all eight public .15 assets without test pre-cache.'
+}
 # Import the exact target's startup functions. This proves the restart handoff,
 # not a new complete Cafe GUI process or a later signed version transition.
 foreach($definition in @(Get-FixtureUpdaterDefinitions $targetBytes)){. ([scriptblock]::Create($definition))}

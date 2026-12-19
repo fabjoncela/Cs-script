@@ -25,7 +25,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        scenario: [native, consent, supervisor, protected15]
+        scenario: [native, consent, supervisor, protected15, public15]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -49,13 +49,13 @@ jobs:
           path: transition-source
           persist-credentials: false
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        if: matrix.scenario == 'protected15'
+        if: matrix.scenario == 'protected15' || matrix.scenario == 'public15'
         with:
           ref: dc3ef21416c18254dc38d5bbb0f50765f026b6a5
           path: protected15-seed
           persist-credentials: false
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        if: matrix.scenario == 'protected15'
+        if: matrix.scenario == 'protected15' || matrix.scenario == 'public15'
         with:
           ref: dae233fb3bd0438bb3e8d1ee6ff1b59e4b9c97ef
           path: protected15-generator

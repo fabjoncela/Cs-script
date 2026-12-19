@@ -5,7 +5,7 @@ Set-StrictMode -Version Latest
 $ErrorActionPreference='Stop'
 if($env:GITHUB_ACTIONS -cne 'true' -or $env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or
    $env:GITHUB_EVENT_NAME -cne 'pull_request' -or $env:GITHUB_REPOSITORY -cne 'fabjoncela/Cs-script' -or
-   $env:GITHUB_HEAD_REF -cne 'dot/review-cafe-hosted-acceptance-14' -or $env:CAFE_TEST_CASE -cne 'protected15' -or
+   $env:GITHUB_HEAD_REF -cne 'dot/review-cafe-hosted-acceptance-14' -or $env:CAFE_TEST_CASE -cnotin @('protected15','public15') -or
    $env:TEST_INSTALL_AUTHORIZED -cne 'true' -or -not $env:GH_TOKEN){
     throw 'Protected candidate acceptance is limited to the approved disposable workflow.'
 }
@@ -100,6 +100,30 @@ $specs=[ordered]@{
     Root=@('trusted-root.jsonl','5c2561eca7f9788cc64936d823f42674c793ffabd41a345ef78dfad111881940',39441)
     Proof=@('setup-proof.jsonl','6afa4caaafeaa17170d73811b4d38d34d461f62b33e99a714f0ec9f770b39c7b',11869)
 }
+if($env:CAFE_TEST_CASE -ceq 'public15'){
+    $tag15='cafe-managed-setup-v2026.12.19.15'
+    $rel15=Invoke-RestMethod -Uri "$apiBase/releases/tags/$tag15" -Headers $authHeaders -TimeoutSec 20
+    $latest=Invoke-RestMethod -Uri "$apiBase/releases/latest" -Headers $authHeaders -TimeoutSec 20
+    if($rel15.id -ne 489359041 -or $rel15.tag_name -cne $tag15 -or $rel15.immutable -isnot [bool] -or
+       -not $rel15.immutable -or $rel15.draft -or -not $rel15.prerelease -or
+       $latest.id -eq $rel15.id -or @($rel15.assets).Count -ne $specs.Count){
+        throw 'The exact public immutable .15 non-Latest release is not independently verifiable.'
+    }
+    $ref15=(Invoke-RestMethod -Uri "$apiBase/git/ref/tags/$tag15" -Headers $authHeaders -TimeoutSec 20).object
+    for($i=0;$i -lt 2 -and $ref15.type -ceq 'tag';$i++){
+        if($ref15.sha -cnotmatch '\A[a-f0-9]{40}\z'){throw 'Untrusted .15 tag reference.'}
+        $ref15=(Invoke-RestMethod -Uri "$apiBase/git/tags/$($ref15.sha)" -Headers $authHeaders -TimeoutSec 20).object
+    }
+    if($ref15.type -cne 'commit' -or $ref15.sha -cne $source){throw 'Public tag does not match the approved setup source.'}
+    foreach($key in $specs.Keys){
+        $name,$sha,$size=$specs[$key]
+        $url='https://github.com/fabjoncela/Cs-script/releases/download/'+$tag15+'/'+$name
+        $candidate=@($rel15.assets|Where-Object {$_.name -ceq $name})
+        if($candidate.Count -ne 1 -or $candidate[0].digest -cne ('sha256:'+$sha) -or $candidate[0].size -ne $size -or
+           $candidate[0].state -cne 'uploaded' -or $candidate[0].browser_download_url -cne $url){throw 'Published .15 asset differs from approved artifact pin.'}
+    }
+    'Exact public immutable .15 non-Latest tag, source and eight released asset envelopes verified.'
+}
 $artifactId=17325521295
 $artifactSha='af403d66abd68c70cd608642d09fbcfb5ebe01265b7446e7531d0f8e451689d0'
 $artifactSize=265898
@@ -133,7 +157,7 @@ try{
 # exact .15 policy from the separately pinned public .14 policy and check its
 # independent SHA, so this never needs draft visibility or release writes.
 $setup14Tag='cafe-managed-setup-v2026.12.19.14'
-$publishedSetup=Invoke-RestMethod -Uri "$apiBase/releases/489315420" -Headers $safeHeaders -TimeoutSec 20
+$publishedSetup=Invoke-RestMethod -Uri "$apiBase/releases/489315420" -Headers $authHeaders -TimeoutSec 20
 if($publishedSetup.id -ne 489315420 -or $publishedSetup.tag_name -cne $setup14Tag -or
    $publishedSetup.immutable -isnot [bool] -or -not $publishedSetup.immutable -or $publishedSetup.draft){
     throw 'Known immutable .14 setup support is not independently verifiable.'
@@ -190,7 +214,7 @@ foreach($set in $sets){
     $fixture=Join-Path (Join-Path $PSScriptRoot 'hosted-release-evidence') ($set.Name+'.json')
     Assert-ExactFile $fixture $runtimePins[$set.EvidenceKey] $set.EvidenceSize
     $original=[IO.File]::ReadAllText($fixture)|ConvertFrom-Json
-    $published=Invoke-RestMethod -Uri "$apiBase/releases/$($set.Id)" -Headers $safeHeaders -TimeoutSec 20
+    $published=Invoke-RestMethod -Uri "$apiBase/releases/$($set.Id)" -Headers $authHeaders -TimeoutSec 20
     if($original.id -ne $set.Id -or $published.id -ne $set.Id -or $published.tag_name -cne $set.Tag -or
        $published.immutable -isnot [bool] -or -not $published.immutable -or $published.draft){throw 'Approved .14 immutable release is no longer verifiable.'}
     $dir=Join-Path $StageRoot ('immutable14-'+$set.Name)
