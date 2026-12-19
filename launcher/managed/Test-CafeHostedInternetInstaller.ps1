@@ -1,0 +1,118 @@
+#Requires -Version 5.1
+param([Parameter(Mandatory)][string]$ApprovedSource)
+Set-StrictMode -Version Latest
+$ErrorActionPreference='Stop'
+if($env:GITHUB_ACTIONS -cne 'true' -or $env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or
+   $env:GITHUB_EVENT_NAME -cne 'workflow_dispatch' -or $env:GITHUB_REPOSITORY -cne 'fabjoncela/Cs-script' -or
+   $env:RUNNER_OS -cne 'Windows' -or $env:TEST_INSTALL_AUTHORIZED -cne 'true'){
+    throw 'This script must not run off an approved disposable GitHub-hosted Windows VM.'
+}
+$sourceSha='8e21195e472369855fbfda8f3fa45f054fb045f2'
+$tag='cafe-managed-setup-v2026.12.19.14'
+$installerSha=$env:TEST_INSTALLER_SHA256
+$publisherSha=$env:TEST_PUBLISHER_SHA256
+if($installerSha -cnotmatch '\A[a-f0-9]{64}\z' -or $publisherSha -cnotmatch '\A[a-f0-9]{64}\z'){
+    throw 'Independently approved installer and publisher SHA-256 values are mandatory.'
+}
+$ApprovedSource=(Resolve-Path -LiteralPath $ApprovedSource).Path
+$actualSource=(& git -C $ApprovedSource rev-parse HEAD)
+if($LASTEXITCODE -or $actualSource -cne $sourceSha){throw 'Reviewed source checkout is not exact.'}
+$rootApi='https://api.github.com/repos/fabjoncela/Cs-script'
+$headers=@{Accept='application/vnd.github+json';'X-GitHub-Api-Version'='2022-11-28'}
+$r=Invoke-RestMethod -Uri "$rootApi/releases/tags/$tag" -Headers $headers -TimeoutSec 25
+if($r.tag_name -cne $tag -or $r.immutable -isnot [bool] -or -not $r.immutable -or $r.draft){
+    throw 'The exact immutable published .14 release is not available.'
+}
+$asset=@($r.assets|Where-Object {$_.name -ceq 'CafeManagedSetup.exe'})
+$url='https://github.com/fabjoncela/Cs-script/releases/download/'+$tag+'/CafeManagedSetup.exe'
+if($asset.Count -ne 1 -or $asset[0].browser_download_url -cne $url -or
+   $asset[0].state -cne 'uploaded' -or $asset[0].digest -cne ('sha256:'+$installerSha) -or
+   $asset[0].size -lt 1 -or $asset[0].size -gt 32MB){
+    throw 'The published asset does not match the independently approved installer.'
+}
+$ref=(Invoke-RestMethod -Uri "$rootApi/git/ref/tags/$tag" -Headers $headers -TimeoutSec 25).object
+for($i=0;$i -lt 2 -and $ref.type -ceq 'tag';$i++){
+    if($ref.sha -cnotmatch '\A[a-f0-9]{40}\z'){throw 'Invalid annotated tag reference.'}
+    $ref=(Invoke-RestMethod -Uri "$rootApi/git/tags/$($ref.sha)" -Headers $headers -TimeoutSec 25).object
+}
+if($ref.type -cne 'commit' -or $ref.sha -cne $sourceSha){throw 'Tag differs from the approved source.'}
+$id=[Security.Principal.WindowsIdentity]::GetCurrent()
+$supervisor=[Diagnostics.Process]::GetCurrentProcess()
+try{
+    if(-not [Environment]::UserInteractive -or $supervisor.SessionId -eq 0 -or $id.IsSystem -or
+       -not ([Security.Principal.WindowsPrincipal]::new($id)).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)){
+        throw 'No usable interactive hosted supervisor; no installation attempted.'
+    }
+}finally{$supervisor.Dispose();$id.Dispose()}
+
+$cli=(Get-Command gh.exe -CommandType Application).Source
+$sig=Get-AuthenticodeSignature -LiteralPath $cli
+if($sig.Status -ne 'Valid' -or $sig.SignatureType -ne 'Authenticode' -or -not $sig.SignerCertificate -or
+   $sig.SignerCertificate.GetNameInfo([Security.Cryptography.X509Certificates.X509NameType]::SimpleName,$false) -ne 'GitHub, Inc.'){
+    throw 'Hosted GitHub verifier is not authenticated; no installation attempted.'
+}
+$folder=Join-Path ([Environment]::GetFolderPath('CommonDocuments')) ('CafeInstallerAcceptance-'+[Guid]::NewGuid().ToString('N'))
+[void][IO.Directory]::CreateDirectory($folder)
+for($p=$folder;$p;$p=[IO.Path]::GetDirectoryName($p)){
+    if([IO.File]::GetAttributes($p) -band [IO.FileAttributes]::ReparsePoint){throw 'Fixture path is redirected.'}
+}
+$artifact=Join-Path $folder 'CafeManagedSetup.exe'
+& (Join-Path ([Environment]::SystemDirectory) 'curl.exe') --disable --fail --silent --show-error --location --max-redirs 3 --proto '=https' --proto-redir '=https' --max-time 90 --max-filesize ([int]$asset[0].size) --output $artifact $url
+if($LASTEXITCODE -or (Get-Item -LiteralPath $artifact).Length -ne $asset[0].size -or
+   ((Get-FileHash -LiteralPath $artifact -Algorithm SHA256).Hash.ToLowerInvariant() -cne $installerSha)){
+    throw 'Downloaded fixture does not match the reviewed installer.'
+}
+& $cli attestation verify $artifact --repo fabjoncela/Cs-script --signer-workflow fabjoncela/Cs-script/.github/workflows/cafe-managed-setup-release.yml --signer-digest $sourceSha --source-ref ('refs/tags/'+$tag) --source-digest $sourceSha --deny-self-hosted-runners --cert-oidc-issuer https://token.actions.githubusercontent.com --predicate-type https://slsa.dev/provenance/v1 --hostname github.com
+if($LASTEXITCODE){throw 'GitHub build proof failed; no installation attempted.'}
+
+$names=@('CafeLauncherHomeRemote','CafeLauncherHomeManagedUpdate')
+if(@(Get-ScheduledTask|Where-Object {$_.TaskName -cin $names}).Count){throw 'Preexisting Cafe task on clean hosted VM.'}
+$childName='CafeTest'+[Guid]::NewGuid().ToString('N').Substring(0,10)
+$secret=ConvertTo-SecureString ('Cfe!'+[Guid]::NewGuid().ToString('N')+'6Z') -AsPlainText -Force
+$child=$null
+try{
+    $child=New-LocalUser -Name $childName -Password $secret -Description 'Disposable Cafe installer acceptance'
+    $sid=$child.SID.Value
+    $admins=@(Get-LocalGroupMember -SID 'S-1-5-32-544'|ForEach-Object {$_.SID.Value})
+    if($sid -cin $admins){throw 'Fixture account unexpectedly has administrator membership.'}
+    $users=@(Get-LocalGroupMember -SID 'S-1-5-32-545'|ForEach-Object {$_.SID.Value})
+    if($sid -cnotin $users){Add-LocalGroupMember -SID 'S-1-5-32-545' -Member $child}
+    # Do not grant the fixture user write access to proof, installer or scripts.
+    $acl=Get-Acl -LiteralPath $folder
+    $acl.SetAccessRuleProtection($true,$false)
+    foreach($who in @('S-1-5-18','S-1-5-32-544')){
+        $acl.AddAccessRule([Security.AccessControl.FileSystemAccessRule]::new([Security.Principal.SecurityIdentifier]::new($who),'FullControl','ContainerInherit,ObjectInherit','None','Allow'))
+    }
+    $acl.AddAccessRule([Security.AccessControl.FileSystemAccessRule]::new($child.SID,'ReadAndExecute','ContainerInherit,ObjectInherit','None','Allow'))
+    Set-Acl -LiteralPath $folder -AclObject $acl
+    $runner=Join-Path $folder 'Invoke-CafeHostedInternetInstallerChild.ps1'
+    Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'Invoke-CafeHostedInternetInstallerChild.ps1') -Destination $runner
+    Copy-Item -LiteralPath (Join-Path $ApprovedSource 'home-remote\managed\CafeManagedCore.psm1') -Destination (Join-Path $folder 'CafeManagedCore.psm1')
+    $credential=[pscredential]::new(('.\'+$childName),$secret)
+    $stdout=Join-Path $env:RUNNER_TEMP ('CafeInstallOut-'+[Guid]::NewGuid().ToString('N'))
+    $stderr=Join-Path $env:RUNNER_TEMP ('CafeInstallErr-'+[Guid]::NewGuid().ToString('N'))
+    $argline='-NoLogo -NoProfile -NonInteractive -File "'+$runner+'" -ExpectedUserSid '+$sid+
+             ' -InstallerSha '+$installerSha+' -PublisherSha '+$publisherSha
+    $ps=Join-Path ([Environment]::SystemDirectory) 'WindowsPowerShell\v1.0\powershell.exe'
+    $start=@{FilePath=$ps;Credential=$credential;LoadUserProfile=$true;WindowStyle='Hidden';PassThru=$true;
+             ArgumentList=$argline;WorkingDirectory=$folder;RedirectStandardOutput=$stdout;RedirectStandardError=$stderr}
+    # No inherited GitHub token is necessary within the non-admin child.
+    $env:GH_TOKEN=$null
+    $env:GITHUB_TOKEN=$null
+    $p=Start-Process @start
+    try{
+        if(-not $p.WaitForExit(145000)){throw 'Acceptance worker timed out; disposable VM cleanup only, no retry.'}
+        if($p.ExitCode -ne 0){
+            if(Test-Path -LiteralPath $stdout){Get-Content -LiteralPath $stdout -Tail 20}
+            if(Test-Path -LiteralPath $stderr){Get-Content -LiteralPath $stderr -Tail 20}
+            throw ('Acceptance worker did not prove the result; exit '+$p.ExitCode)
+        }
+        Get-Content -LiteralPath $stdout -Tail 20
+    }finally{$p.Dispose()}
+    if(@(Get-ScheduledTask|Where-Object {$_.TaskName -cin $names}).Count){throw 'Core-only installer unexpectedly created a Cafe task.'}
+    'PASS: exact immutable installer, fresh standard-user core and shortcut, no Home task. GUI Update -> Yes was not exercised.'
+}finally{
+    if($child){Remove-LocalUser -SID $child.SID}
+    if($secret){$secret.Dispose()}
+    # Hosted VM is discarded. Do not recursively remove profile files or retry.
+}
