@@ -251,6 +251,7 @@ function Get-FaceitWebsiteSessionResult {
     if(-not $ExistingOnly -or $Expected -cne 'FixtureFab'){throw 'Wrong website verification scope.'}
     $value=$script:DoAllWebsite[0];$script:DoAllWebsite=@($script:DoAllWebsite | Select-Object -Skip 1);return $value
 }
+function Write-CafeHomeDoAllDetail {}
 function Start-FaceitLogfc {
     param($ProfileName,[switch]$WebAction,[ref]$DoAllReason)
     $script:LogfcInvocations++
