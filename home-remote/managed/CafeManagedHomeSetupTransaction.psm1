@@ -155,7 +155,7 @@ function Invoke-CafeHomeSetupAtRoot($Policy,[hashtable]$Local,[hashtable]$Routes
                 } $Policy.Root $Routes $state.Fence
                 $agent=$true
                 if($state.ParkAttempted){
-                    if(-not $stopped){$agent=$false}
+                    if(-not $stopped -or $repair -cnotin @('NoJournal','Restored')){$agent=$false}
                     else{
                         try{$answer=& $Local.RestoreLegacy $state.Snapshot;$agent=$answer -is [bool] -and $answer}
                         catch{$agent=$false}
