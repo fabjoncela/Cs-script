@@ -13,8 +13,8 @@ $pin='150d98cfd26b6e5e0f99f8bb0bfebfcaf5b652620e41f1c741cc07f67cbeccba'
 function Assert-ReviewHash([string]$Path,[string]$Expected){
     if((Get-FileHash -LiteralPath $Path).Hash.ToLowerInvariant() -cne $Expected){throw "Review digest differs for $Path"}
 }
-Assert-ReviewHash (Join-Path $source 'cafe.bat') '65721b45cebce6b7cc55bfca6c46e70627cd02db8bc187c8fb619f5d5e90125f'
-Assert-ReviewHash (Join-Path $source 'home-remote\HomeRemote.ps1') '8f64a4b6d3dcfa88b13ade5b45f872755ae801bd81a60a2d11129e28f03749d1'
+Assert-ReviewHash (Join-Path $source 'cafe.bat') '76f3f2cdc82f7abe54e3a3ead192ea63b24c8efa206402c9288189deffaee3ad'
+Assert-ReviewHash (Join-Path $source 'home-remote\HomeRemote.ps1') '221b449470461d62c47598eced5c300705d566c825e9f61afe37899243de7074'
 $stager=[IO.File]::ReadAllText((Join-Path $PSScriptRoot 'CafeManagedGitHub.psm1')).Replace(([string][char]13+[char]10),[string][char]10)
 $sha=[Security.Cryptography.SHA256]::Create()
 try{$digest=[BitConverter]::ToString($sha.ComputeHash([Text.Encoding]::UTF8.GetBytes($stager))).Replace('-','').ToLowerInvariant()}

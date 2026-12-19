@@ -7,7 +7,7 @@ $agentAst=[Management.Automation.Language.Parser]::ParseFile($agent,[ref]$tokens
 if($errors.Count){throw ($errors -join "`n")}
 foreach($name in @('Get-HomeAgentArguments','Get-HomeStagedAgentArguments','Get-HomeAgentTaskIdentity',
                    'Get-HomeAgentTaskDigest','Test-HomeAgentPackagePin','Save-HomeAgentStagedPackage',
-                   'Start-HomeAgent','Get-HomeAgentStartWaitingText')){
+                   'Test-HomeManagedSafeItem','Enter-HomeWorkerLease','Start-HomeAgent','Get-HomeAgentStartWaitingText')){
     $fn=$agentAst.Find({param($n)
         $n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -ceq $name
     },$true)

@@ -5,6 +5,8 @@ on:
     paths:
       - '.github/workflows/cafe-home-review-inputs.yml'
       - 'home-remote/managed/New-CafeHomeReviewInputs.ps1'
+      - 'home-remote/Test-HomeWorkerSessions.ps1'
+      - 'home-remote/HomeRemote.ps1'
 permissions:
   contents: read
 jobs:
@@ -17,6 +19,9 @@ jobs:
         with:
           persist-credentials: false
           ref: ${{ github.event.pull_request.head.sha }}
+      - name: Exercise the worker lease across two sessions of one disposable owner
+        shell: powershell
+        run: ./home-remote/Test-HomeWorkerSessions.ps1
       - name: Check exact runtime and dependency pins with the public key only
         shell: powershell
         run: ./home-remote/managed/New-CafeHomeReviewInputs.ps1

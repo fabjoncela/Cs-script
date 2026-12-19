@@ -9,7 +9,7 @@ This file gives Codex and maintainers the operational context needed to work saf
 
 ## Home runtime input review
 
-This branch stages .16 as an unsigned Home runtime and matching open-cafe bootstrap for verification only. The public .15 transition remains on main. Never merge this candidate over the exact .15 BAT. The review job checks the launcher, agent, staging module and public key digests, builds twice with detached preparation, and checks that both unsigned inputs still fail verification. Its artifacts have no installation authority. The native controller, enrollment, recovery and paired-session acceptance must be complete before release.
+This branch stages .16 as an unsigned Home runtime and matching open-cafe bootstrap for verification only. The public .15 transition remains on main. The candidate worker holds an exclusive per-profile file throughout dispatch and graceful shutdown in addition to the legacy session-local mutex. Settings checks both before staging. Legacy agents require independent exit evidence because they predate the file lock. Never merge this candidate over the exact .15 BAT. The review job checks the launcher, agent, staging module and public key digests, builds twice with detached preparation, and checks that both unsigned inputs still fail verification. Its artifacts have no installation authority. The native controller, enrollment, recovery and paired-session acceptance must be complete before release.
 
 ## Branch and shipping rules
 

@@ -1,0 +1,119 @@
+#Requires -Version 5.1
+param([ValidateSet('Host','Leader','Contender')][string]$Role='Host',[string]$ExpectedSid)
+$ErrorActionPreference='Stop'
+Set-StrictMode -Version Latest
+function Wait-FixtureFile([string]$File){
+    $limit=[Diagnostics.Stopwatch]::StartNew()
+    while($limit.Elapsed.TotalSeconds -lt 40){
+        if([IO.File]::Exists($File)){
+            $value=[IO.File]::ReadAllText($File)
+            if($value){return $value}
+        }
+        Start-Sleep -Milliseconds 200
+    }
+    throw ('Missing session evidence: '+[IO.Path]::GetFileName($File))
+}
+if($Role -ne 'Host'){
+    $data=Join-Path $PSScriptRoot 'data'
+    $id=[Security.Principal.WindowsIdentity]::GetCurrent()
+    $session=[Diagnostics.Process]::GetCurrentProcess().SessionId
+    $lease=$null
+    try{
+        if($id.User.Value -cne $ExpectedSid -or $id.Name -cnotmatch '\\CafeLock[a-f0-9]{10}\z' -or
+           ([Security.Principal.WindowsPrincipal]::new($id)).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)){
+            throw 'Unexpected fixture account.'
+        }
+        $local=[Environment]::GetFolderPath('LocalApplicationData')
+        if(!$local -or [IO.Path]::GetFileName([Environment]::GetFolderPath('UserProfile')) -ine ($id.Name.Split('\')[-1])){
+            throw 'Unexpected fixture profile.'
+        }
+        $root=Join-Path $local 'CafeLauncher\HomeRemote'
+        $tokens=$null
+        $errors=$null
+        $ast=[Management.Automation.Language.Parser]::ParseFile((Join-Path $PSScriptRoot 'HomeRemote.ps1'),[ref]$tokens,[ref]$errors)
+        if($errors.Count){throw 'Agent parse failed.'}
+        foreach($name in @('Test-HomeManagedSafeItem','Enter-HomeWorkerLease')){
+            $fn=$ast.FindAll({param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -ceq $name},$true)
+            if(@($fn).Count -ne 1){throw 'Missing unique worker helper.'}
+            . ([scriptblock]::Create($fn[0].Extent.Text))
+        }
+        if($Role -ceq 'Leader'){
+            if($session -eq 0 -or (Test-Path -LiteralPath $root)){throw 'Expected a fresh interactive session.'}
+            $null=[IO.Directory]::CreateDirectory($root)
+            $lease=Enter-HomeWorkerLease
+            if(!$lease){throw 'Initial lease refused.'}
+            [IO.File]::WriteAllText((Join-Path $data 'leader'),[string]$session)
+            $null=Wait-FixtureFile (Join-Path $data 'blocked')
+            $lease.Dispose()
+            [IO.File]::WriteAllText((Join-Path $data 'released'),'yes')
+        }else{
+            if($session -ne 0){throw 'Scheduled contender did not enter session zero.'}
+            $lease=Enter-HomeWorkerLease
+            if($lease){throw 'Concurrent worker acquired the lease.'}
+            [IO.File]::WriteAllText((Join-Path $data 'blocked'),'yes')
+            $null=Wait-FixtureFile (Join-Path $data 'released')
+            $lease=Enter-HomeWorkerLease
+            if(!$lease){throw 'Lease could not be transferred.'}
+            [IO.File]::WriteAllText((Join-Path $data 'contender'),'transferred')
+        }
+    }catch{
+        [IO.File]::WriteAllText((Join-Path $data ($Role+'.error')),($_.Exception.GetType().Name+' line '+$_.InvocationInfo.ScriptLineNumber))
+        throw
+    }finally{
+        if($lease){$lease.Dispose()}
+        $id.Dispose()
+    }
+    return
+}
+if($env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or $env:GITHUB_EVENT_NAME -cne 'pull_request' -or
+   $env:GITHUB_REPOSITORY -cne 'fabjoncela/Cs-script' -or $env:GITHUB_HEAD_REF -cne 'dot/cafe-managed-stage-coordinated-pins' -or
+   $env:GITHUB_WORKFLOW_REF -cnotmatch '\Afabjoncela/Cs-script/\.github/workflows/cafe-home-review-inputs\.yml@refs/pull/170/merge\z'){
+    throw 'Only the approved disposable review VM may create a fixture.'
+}
+$nonce=[guid]::NewGuid().ToString('N')
+$userName='CafeLock'+$nonce.Substring(0,10)
+$taskName='CafeWorkerLock-'+$nonce
+$stage=Join-Path ([Environment]::GetFolderPath('CommonDocuments')) $taskName
+$data=Join-Path $stage 'data'
+$exe=Join-Path ([Environment]::SystemDirectory) 'WindowsPowerShell\v1.0\powershell.exe'
+$account=$null
+$registered=$false
+$password=ConvertTo-SecureString ('Case7!'+[guid]::NewGuid().ToString('N')) -AsPlainText -Force
+try{
+    $account=New-LocalUser -Name $userName -Password $password -AccountExpires (Get-Date).AddHours(1)
+    $sid=$account.SID.Value
+    $user=$env:COMPUTERNAME+'\'+$userName
+    $null=New-Item -ItemType Directory -Path $stage
+    $null=New-Item -ItemType Directory -Path $data
+    $scriptPath=Join-Path $stage 'Test-HomeWorkerSessions.ps1'
+    Copy-Item -LiteralPath $PSCommandPath -Destination $scriptPath
+    Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'HomeRemote.ps1') -Destination $stage
+    $acl=Get-Acl -LiteralPath $stage
+    $acl.SetAccessRuleProtection($true,$false)
+    foreach($owner in @('S-1-5-18','S-1-5-32-544')){
+        $acl.AddAccessRule([Security.AccessControl.FileSystemAccessRule]::new([Security.Principal.SecurityIdentifier]::new($owner),'FullControl','ContainerInherit,ObjectInherit','None','Allow'))
+    }
+    $acl.AddAccessRule([Security.AccessControl.FileSystemAccessRule]::new($account.SID,'ReadAndExecute','ContainerInherit,ObjectInherit','None','Allow'))
+    Set-Acl -LiteralPath $stage -AclObject $acl
+    $access=Get-Acl -LiteralPath $data
+    $access.AddAccessRule([Security.AccessControl.FileSystemAccessRule]::new($account.SID,'Modify','ContainerInherit,ObjectInherit','None','Allow'))
+    Set-Acl -LiteralPath $data -AclObject $access
+    $base='-NoProfile -NonInteractive -File "'+$scriptPath+'" -ExpectedSid '+$sid+' -Role '
+    $principal=New-ScheduledTaskPrincipal -UserId $user -LogonType S4U -RunLevel Limited
+    $action=New-ScheduledTaskAction -Execute $exe -Argument ($base+'Contender') -WorkingDirectory $stage
+    $null=Register-ScheduledTask -TaskName $taskName -Action $action -Principal $principal
+    $registered=$true
+    $leader=Start-Process -FilePath $exe -ArgumentList ($base+'Leader') -WorkingDirectory $stage -Credential ([pscredential]::new($user,$password)) -LoadUserProfile -WindowStyle Hidden -PassThru
+    $session=Wait-FixtureFile (Join-Path $data 'leader')
+    Start-ScheduledTask -TaskName $taskName
+    $result=Wait-FixtureFile (Join-Path $data 'contender')
+    if($result -cne 'transferred' -or !$leader.WaitForExit(10000)){throw 'Incomplete transfer.'}
+    Write-Host "PASS: same disposable owner, session $session held the worker lock, session 0 could enter only after release."
+}finally{
+    if($registered){Unregister-ScheduledTask -TaskName $taskName -Confirm:$false}
+    if($account){Remove-LocalUser -SID $account.SID}
+    $password.Dispose()
+    if(Test-Path -LiteralPath $data){
+        Get-ChildItem -LiteralPath $data -Filter '*.error' -File|ForEach-Object {Get-Content -LiteralPath $_.FullName}
+    }
+}
