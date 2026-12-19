@@ -4982,6 +4982,22 @@ function Start-FaceitWebsiteForSelectedProfile {
     }else{Open-FaceitMatchmaking}
 }
 
+function Start-CafeFaceitAntiCheatTile {
+    if($script:FaceitLogfcRunning){return}
+    $profileName=[string]$script:SelectedProfile
+    # The direct Anti-Cheat continuation only recognizes an existing browser
+    # session. With both permissions, use the existing origin-checked logFc
+    # flow to sign in to the website first, then continue the expected account.
+    if($script:GamingProfiles.Contains($profileName) -and (Test-FaceitAutomationEnabled)){
+        $settings=Get-FaceitAutomationSettings
+        if([bool]$settings.WebsiteAutoLogin -and [bool]$settings.AntiCheatAutoLogin){
+            Start-FaceitLogfc -ProfileName $profileName
+            return
+        }
+    }
+    Start-FaceitAntiCheatForSelectedProfile -ProfileName $profileName
+}
+
 function Start-FaceitAntiCheatForSelectedProfile {
     param([string]$ProfileName=[string]$script:SelectedProfile,[switch]$FromLogfc,[switch]$WebAction,[ref]$LogfcDetail)
     if($script:FaceitLogfcRunning -and -not $FromLogfc){return}
@@ -15191,7 +15207,7 @@ New-Tile "LAUNCH ALL" 0 { Launch-ProfileApps } -Primary
 New-Tile "Steam" 1 { Start-DetectedSteam }
 New-Tile "Workshop Cleanup" 18 { Show-CafeWorkshopCleanupDialog }
 New-Tile "FACEIT Anti-Cheat" 2 {
-    Start-FaceitAntiCheatForSelectedProfile
+    Start-CafeFaceitAntiCheatTile
 }
 New-Tile "FACEIT Matchmaking" 3 { Start-FaceitWebsiteForSelectedProfile }
 New-Tile "Spotify" 4 { Open-Spotify }
