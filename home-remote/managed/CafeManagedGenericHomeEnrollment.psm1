@@ -64,7 +64,7 @@ function Read-CafeGenericHomeRollout {
     [CmdletBinding()]
     param(
         [Parameter(Mandatory)][ValidatePattern('\A[a-f0-9]{64}\z')][string]$AuthenticatedControllerSha256,
-        [Parameter(Mandatory)][Collections.Generic.List[IO.FileStream]]$Handles
+        [Parameter(Mandatory)][AllowEmptyCollection()][Collections.Generic.List[IO.FileStream]]$Handles
     )
     # Only the installed native controller may originate this identity. There is
     # no launch argument that sets it. Both the rollout and host are authenticated.
@@ -73,18 +73,16 @@ function Read-CafeGenericHomeRollout {
     return (Read-CafeGenericHomeRolloutAtRoot (Join-Path $local 'CafeLauncher\Managed') '150d98cfd26b6e5e0f99f8bb0bfebfcaf5b652620e41f1c741cc07f67cbeccba' $AuthenticatedControllerSha256 $Handles)
 }
 
-function Get-CafeGenericHomeConsentBytes {
+function Get-CafeGenericHomeConsentRecord {
     [CmdletBinding()]
     param(
         [Parameter(Mandatory)]$AuthenticatedRollout,
         [Parameter(Mandatory)][ValidatePattern('\AS-1-5-21-(?:[0-9]+-){3}[0-9]+\z')][string]$OwnerSid,
         [Parameter(Mandatory)][string]$VerifiedPairedLauncherPath,
-        [Parameter(Mandatory)][Collections.Generic.List[IO.FileStream]]$Handles,
+        [Parameter(Mandatory)][AllowEmptyCollection()][Collections.Generic.List[IO.FileStream]]$Handles,
         [Parameter(Mandatory)][bool]$OwnedTaskPresent,
-        [AllowEmptyString()][string]$ObservedLegacyArguments='',
-        [Parameter(Mandatory)][switch]$ExplicitConsent
+        [AllowEmptyString()][string]$ObservedLegacyArguments=''
     )
-    if(-not $ExplicitConsent){throw 'Explicit local Home migration consent is required.'}
     if($VerifiedPairedLauncherPath -cnotmatch '\A[A-Za-z]:\\[^:\r\n<>"|%!?*^&]+\\[cC][aA][fF][eE][A-Za-z0-9 ._()-]*\.[bB][aA][tT]\z' -or
        $VerifiedPairedLauncherPath.StartsWith(($AuthenticatedRollout.Root+'\'),[StringComparison]::OrdinalIgnoreCase)){
         throw 'Unexpected legacy Cafe launcher path.'
@@ -108,11 +106,119 @@ function Get-CafeGenericHomeConsentBytes {
     $receipt=[ordered]@{schema=1;scope='CafeHomeLocalEnrollment';ownerSid=$OwnerSid;rolloutSha256=$AuthenticatedRollout.RolloutSha256
         controllerSha256=$AuthenticatedRollout.ControllerSha256;legacyLauncherPath=$VerifiedPairedLauncherPath
         legacyLauncherSha256=$launcherSha;legacySignInArgumentsSha256=$approvedArguments;ownedTaskPresent=$OwnedTaskPresent}
-    $utf=[Text.UTF8Encoding]::new($false,$true)
-    $entropy=$utf.GetBytes(('CafeLauncher.HomeLocalEnrollment.v1:'+$AuthenticatedRollout.RolloutSha256))
-    Add-Type -AssemblyName System.Security
-    [byte[]]$secretless=$utf.GetBytes((ConvertTo-Json -InputObject $receipt -Compress))
-    return ,([Security.Cryptography.ProtectedData]::Protect($secretless,$entropy,[Security.Cryptography.DataProtectionScope]::CurrentUser))
+    return $receipt
 }
 
-Export-ModuleMember -Function Read-CafeGenericHomeRollout,Get-CafeGenericHomeConsentBytes
+function Protect-CafeGenericHomeConsentRecord($Record) {
+    $utf=[Text.UTF8Encoding]::new($false,$true)
+    $entropy=$utf.GetBytes(('CafeLauncher.HomeLocalEnrollment.v1:'+$Record.rolloutSha256))
+    Add-Type -AssemblyName System.Security
+    [byte[]]$plain=$utf.GetBytes((ConvertTo-Json -InputObject $Record -Compress))
+    return ,([Security.Cryptography.ProtectedData]::Protect($plain,$entropy,[Security.Cryptography.DataProtectionScope]::CurrentUser))
+}
+
+function Get-CafeGenericHomeConsentBytes {
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)]$AuthenticatedRollout,
+        [Parameter(Mandatory)][ValidatePattern('\AS-1-5-21-(?:[0-9]+-){3}[0-9]+\z')][string]$OwnerSid,
+        [Parameter(Mandatory)][string]$VerifiedPairedLauncherPath,
+        [Parameter(Mandatory)][AllowEmptyCollection()][Collections.Generic.List[IO.FileStream]]$Handles,
+        [Parameter(Mandatory)][bool]$OwnedTaskPresent,
+        [AllowEmptyString()][string]$ObservedLegacyArguments='',
+        [Parameter(Mandatory)][switch]$ExplicitConsent
+    )
+    if(-not $ExplicitConsent){throw 'Explicit local Home migration consent is required.'}
+    $record=Get-CafeGenericHomeConsentRecord $AuthenticatedRollout $OwnerSid $VerifiedPairedLauncherPath $Handles $OwnedTaskPresent $ObservedLegacyArguments
+    return ,(Protect-CafeGenericHomeConsentRecord $record)
+}
+
+function Confirm-CafeGenericHomeEnrollmentAtRoot {
+    param(
+        $AuthenticatedRollout,[string]$OwnerSid,[string]$VerifiedPairedLauncherPath,
+        [Collections.Generic.List[IO.FileStream]]$Handles,[bool]$OwnedTaskPresent,[string]$ObservedLegacyArguments,
+        [ValidateSet('Prepare','Verify')][string]$Mode,[bool]$ExplicitConsent
+    )
+    if($Mode -cnotin @('Prepare','Verify')){throw 'Unexpected enrollment receipt operation.'}
+    if($Mode -ceq 'Prepare' -and -not $ExplicitConsent){throw 'Explicit local Home migration consent is required.'}
+    $record=Get-CafeGenericHomeConsentRecord $AuthenticatedRollout $OwnerSid $VerifiedPairedLauncherPath $Handles $OwnedTaskPresent $ObservedLegacyArguments
+    $read=& $script:approval {Get-Item Function:Get-CafeControllerFile}
+    $digest=& $script:approval {Get-Item Function:Get-CafeControllerDigest}
+    $safePath=& $script:approval {Get-Item Function:Assert-CafeControllerPath}
+    $parent=Join-Path $AuthenticatedRollout.Root 'home-setup-input'
+    $null=& $safePath $parent $true
+    $path=Join-Path $parent 'home-setup-enrollment.bin'
+    $utf=[Text.UTF8Encoding]::new($false,$true)
+    $entropy=$utf.GetBytes(('CafeLauncher.HomeLocalEnrollment.v1:'+$record.rolloutSha256))
+    [byte[]]$expected=$utf.GetBytes((ConvertTo-Json -InputObject $record -Compress))
+    $present=$true
+    try{$null=[IO.File]::GetAttributes($path)}
+    catch [IO.FileNotFoundException]{$present=$false}
+
+    if(-not $present){
+        if($Mode -ceq 'Verify'){throw 'No protected Home enrollment receipt was found.'}
+        $encrypted=Protect-CafeGenericHomeConsentRecord $record
+        if($encrypted.Length -lt 1 -or $encrypted.Length -gt 16384){throw 'Home receipt exceeded its file limit.'}
+        $stage=Join-Path $parent ('.home-setup-enrollment-'+[guid]::NewGuid().ToString('N'))
+        $created=$false
+        try{
+            $writer=[IO.FileStream]::new($stage,'CreateNew','Write','None')
+            $created=$true
+            try{$writer.Write($encrypted,0,$encrypted.Length);$writer.Flush($true)}
+            finally{$writer.Dispose()}
+            # Non-overwriting atomic publication in the existing fixed parent.
+            # A race is not approval to replace or remove another receipt.
+            $null=& $safePath $parent $true
+            [IO.File]::Move($stage,$path)
+            $created=$false
+        }finally{if($created){[IO.File]::Delete($stage)}}
+    }
+
+    # Compare the complete previous plaintext against a newly constructed record
+    # using fresh signed metadata and live verified local observations; DPAPI alone
+    # is not proof that the prior observations are still valid.
+    [byte[]]$protected=& $read $path 16384 $Handles
+    Add-Type -AssemblyName System.Security
+    try{
+        [byte[]]$unprotected=[Security.Cryptography.ProtectedData]::Unprotect(
+            $protected,$entropy,[Security.Cryptography.DataProtectionScope]::CurrentUser)
+    }catch{throw 'The protected enrollment receipt is invalid for this policy and Windows account.'}
+    if($unprotected.Length -ne $expected.Length -or (& $digest $unprotected) -cne (& $digest $expected)){
+        throw 'The saved Home enrollment does not match the currently approved local inputs.'
+    }
+    $status=if(-not $present){'Prepared'}else{'Verified'}
+    return [pscustomobject]@{Status=$status;OwnerSid=$record.ownerSid;LegacyLauncherPath=$record.legacyLauncherPath
+        LegacyLauncherSha256=$record.legacyLauncherSha256;LegacySignInArgumentsSha256=$record.legacySignInArgumentsSha256
+        OwnedTaskPresent=$record.ownedTaskPresent;RolloutSha256=$record.rolloutSha256}
+}
+
+function Confirm-CafeGenericHomeEnrollment {
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)][ValidatePattern('\A[a-f0-9]{64}\z')][string]$AuthenticatedControllerSha256,
+        [Parameter(Mandatory)][ValidatePattern('\AS-1-5-21-(?:[0-9]+-){3}[0-9]+\z')][string]$OwnerSid,
+        [Parameter(Mandatory)][string]$VerifiedPairedLauncherPath,
+        [Parameter(Mandatory)][AllowEmptyCollection()][Collections.Generic.List[IO.FileStream]]$Handles,
+        [Parameter(Mandatory)][bool]$OwnedTaskPresent,
+        [AllowEmptyString()][string]$ObservedLegacyArguments='',
+        [ValidateSet('Prepare','Verify')][string]$Mode='Verify',
+        [switch]$ExplicitConsent
+    )
+    # The authenticated controller is responsible for obtaining these exact
+    # observations from the paired profile and scoped task adapter; callers
+    # may not supply them from native arguments, mutable task output alone,
+    # or a web request. Receipt verification never authorizes startup by itself.
+    $identity=[Security.Principal.WindowsIdentity]::GetCurrent()
+    $self=[Diagnostics.Process]::GetCurrentProcess()
+    try{
+        if(-not [Environment]::UserInteractive -or $self.SessionId -eq 0 -or
+           $identity.IsSystem -or $identity.User.Value -cne $OwnerSid -or
+           ([Security.Principal.WindowsPrincipal]::new($identity)).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)){
+            throw 'Enrollment requires the non-elevated paired Windows account.'
+        }
+    }finally{$identity.Dispose();$self.Dispose()}
+    $verified=Read-CafeGenericHomeRollout -AuthenticatedControllerSha256 $AuthenticatedControllerSha256 -Handles $Handles
+    return (Confirm-CafeGenericHomeEnrollmentAtRoot $verified $OwnerSid $VerifiedPairedLauncherPath $Handles $OwnedTaskPresent $ObservedLegacyArguments $Mode $ExplicitConsent.IsPresent)
+}
+
+Export-ModuleMember -Function Read-CafeGenericHomeRollout,Get-CafeGenericHomeConsentBytes,Confirm-CafeGenericHomeEnrollment
