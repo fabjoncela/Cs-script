@@ -68,3 +68,12 @@ The tray refuses this opt-in stop during CS2, while a poll, job, or job receipt 
 A future approved installer must put the exact five pinned modules under fixed `%LOCALAPPDATA%\CafeLauncher\HomeRemote\StartBroker\AgentLifecycle` siblings `broker` and `managed`, distribute the exact compatible Home add-on/staged package, and independently verify activation and local Off. The existing `cafe.bat` add-on pin and normal/managed releases are intentionally unchanged in this draft; no current launcher installs these sidecars. Without a compatible add-on pin, signed Starter capability, scoped enrollment and owner opt-in, this is not an installable feature.
 
 `powershell.exe -NoProfile -NonInteractive -File home-remote/Test-HomeStarterAgentLifecycleIntegration.ps1` exercises the actual extracted Home worker and tray safety helpers with inert substitutes. It verifies v1/v2 result acknowledgement and loss, blocked concurrent action, missed shutdown acknowledgement, forced worker stop, absent session gate, late CS2, and ordinary Quit. It also verifies the fixed pinned bundle hashes and that the tray orders the startup gate and shutdown commit correctly. It does not instantiate the live tray, open a real service, alter an existing Windows profile or pairing, or establish real cross-session/fast-user-switch exclusion. A paired, reversible pilot with a distinct logon/session and verified off/revoke is still required after safe signing/provisioning.
+
+## Feature-branch Configure bridge
+
+See [the Settings integration and approval runbook](SETTINGS-INTEGRATION-REVIEW.md).
+The reviewed compatible Configure source can open the exact independently
+approved, fixed Settings module closure if it is provisioned. No published
+Cafe package pin, signed artifact, task or paired profile was changed. The
+existing production control remains unavailable until separately approved
+release and Setup work provisions the Starter and its owner-specific inputs.

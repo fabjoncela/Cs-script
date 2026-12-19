@@ -61,8 +61,10 @@ try{
     finally{$sha.Dispose()}
     if($agentDigest -cne $knownAgent){exit 67}
     $last=@{Probe=$null}
+    $readEligibility=$ExecutionContext.InvokeCommand.GetCommand('Get-CafeStarterLocalEligibility','Function')
+    $fixedLaunchInfo=$ExecutionContext.InvokeCommand.GetCommand('New-CafeStarterFixedLaunchInfo','Function')
     $probe={
-        $current=Get-CafeStarterLocalEligibility $policy
+        $current=& $readEligibility $policy
         $last.Probe=$current
         return $current
     }.GetNewClosure()
@@ -75,8 +77,15 @@ try{
         return (& $runtime {param($r,$id) Add-CafeStarterConsumeReceipt $r $id} $root $id)
     }.GetNewClosure()
     $launch={
+        $applyFence=$null
         try{
-            $now=Get-CafeStarterLocalEligibility $policy
+            # Serialize final process creation with the authenticated local
+            # Settings Off barrier. A busy/untrusted fence consumes no extra
+            # action and never retries the already-consumed request.
+            $path=& $artifact {param($r) Resolve-Artifact (Join-Path $r 'starter-settings.lock') $false $true} $root
+            $applyFence=[IO.FileStream]::new($path,'OpenOrCreate','ReadWrite','None')
+            if(-not [CafeBootstrapIdentity]::SingleRegular($applyFence.SafeFileHandle)){return $false}
+            $now=& $readEligibility $policy
             if($null -eq $last.Probe -or $now.epoch -cne $last.Probe.epoch -or -not $now.localHomeAllowed -or
                -not $now.eligibleWindowsSession -or $now.workerState -cne 'StoppedVerified' -or -not $now.noCS2OrJob){return $false}
             $seen=& $artifact {
@@ -85,12 +94,13 @@ try{
                 return (Get-ArtifactHash $b)
             } $policy.Path
             if($seen -cne $knownAgent){return $false}
-            $pi=New-CafeStarterFixedLaunchInfo $knownAgent
+            $pi=& $fixedLaunchInfo $knownAgent
             $child=[Diagnostics.Process]::Start($pi)
             if(-not $child){return $false}
             $child.Dispose()
             return $true
         }catch{return $false}
+        finally{if($applyFence){$applyFence.Dispose()}}
     }.GetNewClosure()
     $state=@{}
     while(-not $parent.HasExited -and (Test-CafeStarterLocalSwitch $policy)){

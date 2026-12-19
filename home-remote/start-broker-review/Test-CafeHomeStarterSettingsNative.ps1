@@ -1,0 +1,105 @@
+#Requires -Version 5.1
+Set-StrictMode -Version Latest
+$ErrorActionPreference='Stop'
+function Assert-True([bool]$ok,[string]$label){if(-not $ok){throw $label}}
+function Assert-Rejected([scriptblock]$call,[string]$label){$denied=$false;try{$null=& $call}catch{$denied=$true};Assert-True $denied $label}
+$homeSource=[IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..'))
+$h=[IO.File]::ReadAllText((Join-Path $homeSource 'HomeRemote.ps1'))
+$tokens=$null;$errors=$null
+$ast=[Management.Automation.Language.Parser]::ParseInput($h,[ref]$tokens,[ref]$errors)
+Assert-True ($errors.Count -eq 0) 'Actual Configure entry must parse.'
+$functions=@('Test-HomeManagedSafeItem','Get-HomeManagedFileDigest','Get-HomeStarterSettingsClosurePins','Open-HomeStarterSettingsClosure','Get-HomeStarterSettingsOffer')
+foreach($name in $functions){
+    $found=@($ast.FindAll({param($x) $x -is [Management.Automation.Language.FunctionDefinitionAst] -and $x.Name -ceq $name},$true))
+    Assert-True ($found.Count -eq 1) ('Missing actual Configure helper: '+$name)
+    . ([scriptblock]::Create($found[0].Extent.Text))
+}
+$ui=@($ast.FindAll({param($x) $x -is [Management.Automation.Language.FunctionDefinitionAst] -and $x.Name -ceq 'Show-HomeRemoteSettings'},$true))[0].Extent.Text
+Assert-True ($ui.Contains('Get-HomeStarterSettingsOffer') -and $ui.Contains('Invoke-HomeStarterSettingsChoiceFromWindow') -and
+    $ui.Contains('RecordsPreparedNotStarted')) 'Real Configure UI must use the verified local bridge and not claim the helper started.'
+$listener=[IO.File]::ReadAllText((Join-Path $PSScriptRoot 'Invoke-CafeHomeStartBroker.ps1'))
+Assert-True ($listener.LastIndexOf('starter-settings.lock') -lt $listener.LastIndexOf('$now=& $readEligibility $policy') -and
+    $listener.LastIndexOf('$now=& $readEligibility $policy') -lt $listener.LastIndexOf('Process]::Start($pi)')) 'Listener must hold the same Off fence through final check and fixed launch.'
+$parent=[IO.Path]::GetFullPath([IO.Path]::GetTempPath()).TrimEnd('\')
+$name='CafeStarterNativeSettings-'+[guid]::NewGuid().ToString('N')
+$fixture=Join-Path $parent $name
+$prior=@{Test=$env:CAFE_LAUNCHER_TEST_MODE;Managed=$env:CAFE_MANAGED_LAUNCH;Shared=$env:CAFE_SHARED_VERIFIED_PAYLOAD}
+try{
+    $env:CAFE_LAUNCHER_TEST_MODE=$null;$env:CAFE_MANAGED_LAUNCH=$null;$env:CAFE_SHARED_VERIFIED_PAYLOAD=$null
+    $root=Join-Path $fixture 'HomeRemote'
+    $starter=Join-Path $root 'StartBroker'
+    # On this intentionally empty fixture, real Configure-side readiness may
+    # only return Unavailable; it cannot enter the native profile.
+    Assert-True ((Get-HomeStarterSettingsOffer) -ceq 'Unavailable') 'Missing closure must refuse before native profile access.'
+    $bundle=Join-Path $starter 'Settings'
+    [void][IO.Directory]::CreateDirectory((Join-Path $bundle 'broker'))
+    [void][IO.Directory]::CreateDirectory((Join-Path $bundle 'managed'))
+    $pins=Get-HomeStarterSettingsClosurePins
+    foreach($part in $pins.Keys){
+        $base=if($part.StartsWith('broker\')){$PSScriptRoot}else{Join-Path $homeSource 'managed'}
+        [IO.File]::Copy((Join-Path $base ([IO.Path]::GetFileName($part))),(Join-Path $bundle $part))
+    }
+    $closure=Open-HomeStarterSettingsClosure
+    Assert-True ($closure -and $closure.Leases.Count -eq 10) 'Real Configure must open exactly the staged pinned dependencies.'
+    try{
+        $bad=Join-Path $bundle 'broker\CafeHomeStarterSettingsNative.psm1'
+        Assert-Rejected {[IO.File]::AppendAllText($bad,'tamper')} 'Actual Configure must hold the module against replacement.'
+        $module=$closure.Module
+        & $module {
+            param($starter,$home,$assert,$reject)
+            $options=New-Object Security.Cryptography.CspParameters(24)
+            $options.Flags=[Security.Cryptography.CspProviderFlags]::CreateEphemeralKey
+            $rsa=New-Object Security.Cryptography.RSACryptoServiceProvider(3072,$options)
+            $svc=@{Root=$starter;Home=$home}
+            $sid='S-1-5-21-1-2-3-1001'
+            $origin='https://fixture.fixture-tailnet.ts.net:9443'
+            $route=Join-Path $home 'Device.json'
+            $full=ConvertTo-SecureString ('p'*43) -AsPlainText -Force
+            try{$saved=ConvertFrom-SecureString $full}finally{$full.Dispose()}
+            $body=(@{origin=$origin;secret=$saved;launcher='C:\fixture\cafe.bat';allowed=@('open-cafe')}|ConvertTo-Json -Compress)
+            [IO.File]::WriteAllText($route,$body,$script:Utf8)
+            $tag=(Get-FileHash -LiteralPath $route -Algorithm SHA256).Hash.ToLowerInvariant()
+            $p=[ordered]@{schema=1;scope='CafeHomeStarterSettings';ownerSid=$sid;pairTag=$tag;origin=$origin
+                version='2026.12.19.15';agentSha256=('a'*64);starterSha256=('b'*64)}
+            try{
+                $key=Join-Path $starter 'starter-publisher.xml'
+                [IO.File]::WriteAllText($key,$rsa.ToXmlString($false),$script:Utf8)
+                $pin=(Get-FileHash -LiteralPath $key -Algorithm SHA256).Hash.ToLowerInvariant()
+                $proofBytes=$script:Utf8.GetBytes(($p|ConvertTo-Json -Compress))
+                [IO.File]::WriteAllBytes((Join-Path $starter 'starter-settings.json'),$proofBytes)
+                [IO.File]::WriteAllBytes((Join-Path $starter 'starter-settings.sig'),$rsa.SignData($proofBytes,[Security.Cryptography.HashAlgorithmName]::SHA256,[Security.Cryptography.RSASignaturePadding]::Pkcs1))
+            }finally{$rsa.Dispose()}
+            $record=Read-CafeStarterSettingsPolicy $starter $pin $sid ('a'*64)
+            & $assert ($record.origin -ceq $origin -and $record.pairTag -ceq $tag) 'Signed Settings binding must verify.'
+            & $reject {Read-CafeStarterSettingsPolicy $starter ('0'*64) $sid ('a'*64)} 'Wrong independent key accepted.'
+            & $reject {Read-CafeStarterSettingsPolicy $starter $pin $sid ('c'*64)} 'Wrong agent digest accepted.'
+            $stream=[IO.FileStream]::new($route,'Open','Read','Read')
+            try{
+                $secret=Open-CafeStarterSettingsPairSecret $stream $tag $origin
+                try{& $assert ($secret -is [Security.SecureString] -and $secret.IsReadOnly() -and $secret.Length -eq 43) 'Direct DPAPI opener must yield only a read-only SecureString.'}
+                finally{$secret.Dispose()}
+                & $reject {Open-CafeStarterSettingsPairSecret $stream ('0'*64) $origin} 'Changed pair accepted.'
+                & $reject {Open-CafeStarterSettingsPairSecret $stream $tag 'https://elsewhere.fixture-tailnet.ts.net'} 'Wrong approved Serve origin accepted.'
+            }finally{$stream.Dispose()}
+            $fence=Enter-CafeStarterSettingsFence $starter
+            try{
+                & $assert ($fence -is [IO.FileStream] -and $null -eq (Enter-CafeStarterSettingsFence $starter)) 'Shared native file fence did not exclude another launch.'
+                & $assert ((& $script:Runtime {param($x) $x} 'fixture') -ceq 'fixture') 'Verified scoped credential dependency is loaded.'
+                $localModule=Get-Module CafeHomeStartBrokerLocalConsent
+                $off=& $localModule {param($r) Set-CafeStarterLocalOffBarrier $r} $starter
+                & $assert ($off -ceq 'LocalOptOutRecorded' -and -not (Test-CafeStarterLocalSwitch $svc)) 'Durable Off wins independently of backend.'
+            }finally{if($fence){$fence.Dispose()}}
+            [IO.File]::AppendAllText((Join-Path $starter 'starter-settings.json'),' ')
+            & $reject {Read-CafeStarterSettingsPolicy $starter $pin $sid ('a'*64)} 'Changed signed policy byte accepted.'
+        } $starter $root ${function:Assert-True} ${function:Assert-Rejected}
+    }finally{foreach($handle in $closure.Leases){$handle.Dispose()}}
+    [IO.File]::AppendAllText((Join-Path $bundle 'broker\CafeHomeStarterSettingsSequence.psm1'),'# tamper')
+    Assert-True ((Get-HomeStarterSettingsOffer) -ceq 'Unavailable') 'Damaged closure must not enter actual installed Settings.'
+    'PASS: real Configure closure fail-closed/held bytes, disposable signed policy, DPAPI direct secret, binding drift, native Off fence and tamper refusal. No live endpoint, UI, task or process.'
+}finally{
+    $env:CAFE_LAUNCHER_TEST_MODE=$prior.Test;$env:CAFE_MANAGED_LAUNCH=$prior.Managed;$env:CAFE_SHARED_VERIFIED_PAYLOAD=$prior.Shared
+    $item=Get-Item -LiteralPath $fixture -ErrorAction SilentlyContinue
+    if($item -and $item.Parent.FullName.TrimEnd('\') -ieq $parent -and $item.Name -ceq $name -and -not ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)){
+        Remove-Item -LiteralPath $item.FullName -Recurse -Force
+    }
+}
