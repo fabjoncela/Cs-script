@@ -2765,6 +2765,71 @@ function Start-HomeManagedSetupFromSettings([string]$LauncherPath) {
 }
 
 
+function Get-HomeStarterSettingsClosurePins {
+    # Exact canonical UTF-8/LF bytes. No catalog or download from the dashboard.
+    return [ordered]@{
+        'broker\CafeHomeStarterSettingsNative.psm1'='e56895230309636830dc439da0923fc4634baab5141ba3b1f42b40fc9341d686'
+        'broker\CafeHomeStarterNative.psm1'='af61ded5abb7996b0288a07b1fb1980f77ad538c484b1002a5729bf0d2b1cced'
+        'broker\CafeHomeStartBrokerApproval.psm1'='6c89270aa88412d46c0e3173fb242ca84e2c04e65b662d03d0a35bb908346381'
+        'broker\CafeHomeStartBrokerIteration.psm1'='e0a67ec1afa45b92ee70adf6b7c024a615e2f47a452120e9c42b8a39d8856097'
+        'broker\CafeHomeStartBrokerContract.psm1'='4009d232bf6fd1d6c047c18e0d88a8c8aaea651495ac55a2dd2e217e5b23e006'
+        'broker\CafeHomeStartBrokerLocalConsent.psm1'='7d20560fd8aa6163524ba27f9f4ed0ba5d1ee0f91c4ebf32833d32cae52f4d39'
+        'broker\CafeHomeStartBrokerEnrollment.psm1'='1254db8b9b6cacde0998097d273f993404fa9432c433962bdc6d3fe497eb2289'
+        'broker\CafeHomeStarterSettingsSequence.psm1'='394b24d40368c64bb7942cc8559b253069f369a7384ae6403d756922fa906f17'
+        'managed\CafeManagedCore.psm1'='1b352d39ce899cd57285f90b6b9e5846a2aba78ab6ef17e81a8d5ab58c8e3b7d'
+        'managed\CafeManagedBootstrapProvision.psm1'='2a4f42fb683821657a4dbe30104290eefbb3ceaae5b36d416b1ce16671c05a47'
+    }
+}
+
+function Open-HomeStarterSettingsClosure {
+    if($env:CAFE_LAUNCHER_TEST_MODE -ceq '1' -or $env:CAFE_MANAGED_LAUNCH -ceq '1' -or
+       $env:CAFE_SHARED_VERIFIED_PAYLOAD -ceq '1'){return $null}
+    $leases=[Collections.Generic.List[IO.FileStream]]::new()
+    $accepted=$false
+    try{
+        $base=Join-Path $root 'StartBroker\Settings'
+        $pins=Get-HomeStarterSettingsClosurePins
+        foreach($name in $pins.Keys){
+            $path=Join-Path $base $name
+            if(-not (Test-HomeManagedSafeItem $path)){throw 'Home Starter Settings dependencies are not installed.'}
+            $handle=[IO.FileStream]::new($path,'Open','Read','Read')
+            $leases.Add($handle)
+            if($handle.Length -lt 1 -or $handle.Length -gt 256KB -or
+               (Get-HomeManagedFileDigest $path -CanonicalBootstrap) -cne $pins[$name]){
+                throw 'Home Starter Settings dependency did not verify.'
+            }
+        }
+        $module=Import-Module (Join-Path $base 'broker\CafeHomeStarterSettingsNative.psm1') -DisableNameChecking -PassThru -Force -ErrorAction Stop
+        $accepted=$true
+        return @{Module=$module;Leases=$leases}
+    }catch{return $null}
+    finally{if(-not $accepted){foreach($handle in $leases){$handle.Dispose()}}}
+}
+
+function Get-HomeStarterSettingsOffer {
+    $v=Open-HomeStarterSettingsClosure
+    if(-not $v){return 'Unavailable'}
+    try{
+        return (& $v.Module {
+            param($pin,$agent)
+            Get-CafeHomeStarterSettingsAvailability -IndependentPublisherPin $pin -VerifiedAgentDigest $agent
+        } (Get-HomeManagedSetupPublisherPin) $PackageHash)
+    }catch{return 'Unavailable'}
+    finally{foreach($handle in $v.Leases){$handle.Dispose()}}
+}
+
+function Invoke-HomeStarterSettingsChoiceFromWindow([string]$Choice,$OwnerWindow){
+    $v=Open-HomeStarterSettingsClosure
+    if(-not $v){return 'NotEligible'}
+    try{
+        return (& $v.Module {
+            param($choice,$pin,$agent,$window)
+            Invoke-CafeHomeStarterInstalledSettings -Choice $choice -IndependentPublisherPin $pin -VerifiedAgentDigest $agent -OwnerWindow $window
+        } $Choice (Get-HomeManagedSetupPublisherPin) $PackageHash $OwnerWindow)
+    }catch{return 'UnavailableOrRecoveryRequired'}
+    finally{foreach($handle in $v.Leases){$handle.Dispose()}}
+}
+
 function Show-HomeRemoteSettings {
     param([string]$LauncherPath)
     $sid=[Security.Principal.WindowsIdentity]::GetCurrent().User.Value
@@ -2942,6 +3007,37 @@ $switchManaged.Add_Click({
         default {$managedStatus.Text='Could not open the Home installer. Nothing was switched.'}
     }
 })
+
+$starterOffer=Get-HomeStarterSettingsOffer
+if($starterOffer -cin @('CanRequestOptIn','CanDisableLocally')){
+    $form.ClientSize=New-Object Drawing.Size(540,738)
+    $starterButton=New-Object Windows.Forms.Button
+    $starterButton.Text=if($starterOffer -ceq 'CanRequestOptIn'){'Allow phone Start Agent'}else{'Turn off phone Start Agent'}
+    $starterButton.Tag=if($starterOffer -ceq 'CanRequestOptIn'){'Enable'}else{'Disable'}
+    $starterButton.AccessibleName=$starterButton.Text
+    $starterButton.Location=New-Object Drawing.Point(15,680)
+    $starterButton.Size=New-Object Drawing.Size(203,33)
+    $form.Controls.Add($starterButton)
+    $starterStatus=New-Object Windows.Forms.Label
+    $starterStatus.Location=New-Object Drawing.Point(230,674)
+    $starterStatus.Size=New-Object Drawing.Size(294,55)
+    $starterStatus.AccessibleName='Home Starter setup status'
+    $form.Controls.Add($starterStatus)
+    $starterButton.Add_Click({
+        $choice=[string]$starterButton.Tag
+        switch -CaseSensitive (Invoke-HomeStarterSettingsChoiceFromWindow $choice $form){
+            'RecordsPreparedNotStarted' {
+                $starterStatus.Text='Consent saved. The verified Start Agent helper has not been started.'
+                $starterButton.Tag='Disable';$starterButton.Text='Turn off phone Start Agent';$starterButton.AccessibleName=$starterButton.Text
+            }
+            'LocalOffRevoked' {$starterStatus.Text='Phone Start Agent is off locally and revoked on the dashboard.';$starterButton.Enabled=$false}
+            'LocalOffRemoteUnconfirmed' {$starterStatus.Text='Phone Start Agent is off locally. Dashboard revocation was not confirmed.'}
+            'NotApproved' {return}
+            'DeferredBusy' {$starterStatus.Text='Home Starter is busy. No new change was made.'}
+            default {$starterStatus.Text='Could not confirm the change. Check the verified Home Starter setup.'}
+        }
+    })
+}
 
 $homeStatusTimer=[Windows.Forms.Timer]::new()
 $homeStatusTimer.Interval=1000
