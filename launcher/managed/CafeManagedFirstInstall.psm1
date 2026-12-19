@@ -68,7 +68,8 @@ function Assert-CafeFirstEligible([string]$Parent) {
 
 function Install-CafeFirstCoreAtRoot {
     param([string]$Root,[string]$RuntimeDirectory,[string]$GenerationDirectory,[byte[]]$PublisherBytes,
-          [string]$PublisherPin,[string]$Version,[scriptblock]$CanActivate)
+          [string]$PublisherPin,[string]$Version,[scriptblock]$CanActivate,
+          [string]$ForegroundSource,[string]$ForegroundOwnerSid,[ref]$PublishedRouteDigest)
     $root=Assert-CafeFirstPath $Root $true -Missing
     $parent=Split-Path -Parent $root
     Assert-CafeFirstEligible $parent
@@ -125,7 +126,23 @@ function Install-CafeFirstCoreAtRoot {
         $entry=Join-Path $stage 'entry'
         [void][IO.Directory]::CreateDirectory($entry)
         [IO.File]::WriteAllBytes((Join-Path $entry 'verified-cafe.bat'),$source)
-        [IO.File]::WriteAllText((Join-Path $entry 'cafe.bat'),$routerText,[Text.Encoding]::ASCII)
+        $route=[Text.Encoding]::ASCII.GetBytes($routerText)
+        if($ForegroundSource){
+            $sourceRoot=Assert-CafeFirstPath $ForegroundSource $true
+            $leaf=Assert-CafeFirstPath (Join-Path $sourceRoot 'launcher\managed\CafeManagedCoreLaunchProvision.psm1') $false
+            $foreground=Import-Module $leaf -DisableNameChecking -PassThru -Force
+            $plan=& $foreground {
+                param($r,$owner,$p,$resolver,$launcher)
+                New-CafeManagedForegroundPlan -AuthenticatedSourceRoot $r -OwnerSid $owner -PublisherPin $p -ResolverPin $resolver -StableLauncherPin $launcher
+            } $sourceRoot $ForegroundOwnerSid $PublisherPin $generation.ResolverSha256 $staged.LauncherSha256
+            & $foreground {
+                param($r,$plan)
+                Copy-CafeManagedForegroundClosure -StagedRoot $r -Plan $plan
+                if(-not (Test-CafeManagedForegroundClosure -Root $r -Plan $plan)){throw 'Foreground closure did not verify.'}
+            } $stage $plan
+            $route=$plan.Router
+        }
+        [IO.File]::WriteAllBytes((Join-Path $entry 'cafe.bat'),$route)
         $switched=& $core {
             param($root,$version)
             Switch-CafeManagedRelease -Root $root -Version $version -CoreOnly -IdleCheck { $true }
@@ -163,6 +180,7 @@ function Install-CafeFirstCoreAtRoot {
             [IO.Directory]::Delete((Join-Path $stageProfile 'CafeLauncher'),$false)
             [IO.Directory]::Delete($stageProfile,$false)
         }catch{} # only our empty scratch directories
+        if($null -ne $PublishedRouteDigest){$PublishedRouteDigest.Value=Get-CafeFirstHash $route}
         return 'Installed'
     }finally{
         # Scratch is isolated and never consulted by a BAT. Keep it for review
@@ -177,10 +195,20 @@ function Install-CafeManagedFirstCore {
           [Parameter(Mandatory)][string]$GenerationDirectory,
           [Parameter(Mandatory)][string]$PublisherPublicKeyPath,
           [Parameter(Mandatory)][ValidatePattern('^[a-f0-9]{64}$')][string]$IndependentPublisherPin,
-          [Parameter(Mandatory)][ValidatePattern('^\d{4}\.\d{2}\.\d{2}\.\d+$')][string]$ExpectedVersion)
+          [Parameter(Mandatory)][ValidatePattern('^\d{4}\.\d{2}\.\d{2}\.\d+$')][string]$ExpectedVersion,
+          [string]$AuthenticatedForegroundSource,[string]$ForegroundOwnerSid)
     if(-not $PSCmdlet.ShouldProcess('The current Windows account','Install the verified Internet Cafe copy')){return 'NotApproved'}
+    if($AuthenticatedForegroundSource){
+        $id=[Security.Principal.WindowsIdentity]::GetCurrent()
+        try{
+            if($id.IsSystem -or $id.User.Value -cne $ForegroundOwnerSid -or
+               ([Security.Principal.WindowsPrincipal]::new($id)).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)){throw 'Wrong foreground owner.'}
+        }finally{$id.Dispose()}
+    }
     $root=Join-Path $env:LOCALAPPDATA 'CafeLauncher\Managed'
-    $result=Install-CafeFirstCoreAtRoot -Root $root -RuntimeDirectory $RuntimeDirectory `
+    $routeDigest=$null
+    $foreground=@{ForegroundSource=$AuthenticatedForegroundSource;ForegroundOwnerSid=$ForegroundOwnerSid;PublishedRouteDigest=([ref]$routeDigest)}
+    $result=Install-CafeFirstCoreAtRoot @foreground -Root $root -RuntimeDirectory $RuntimeDirectory `
         -GenerationDirectory $GenerationDirectory -PublisherBytes (Read-CafeFirstBytes $PublisherPublicKeyPath 8192) `
         -PublisherPin $IndependentPublisherPin -Version $ExpectedVersion -CanActivate {
             [Environment]::UserInteractive -and -not @(Get-Process -Name cs2 -ErrorAction SilentlyContinue).Count
@@ -192,7 +220,7 @@ function Install-CafeManagedFirstCore {
         $shortcut=(& $publisher {
             param($root,$digest)
             Publish-CafeManagedDesktopShortcut -Root $root -PinnedEntrySha256 $digest
-        } $root (Get-CafeFirstHash ([Text.Encoding]::ASCII.GetBytes($routerText)))).Status
+        } $root $routeDigest).Status
     }catch{} # A shortcut collision or inaccessible Desktop cannot corrupt the signed store.
     return [pscustomobject]@{Status='Installed';Shortcut=$shortcut}
 }

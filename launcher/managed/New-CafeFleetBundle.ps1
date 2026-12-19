@@ -8,7 +8,8 @@ param(
     [Parameter(Mandatory)][string]$PublisherPublicKeyPath,
     [Parameter(Mandatory)][ValidatePattern('\A[a-f0-9]{64}\z')][string]$IndependentPublisherPin,
     [Parameter(Mandatory)][ValidatePattern('\A\d{4}\.\d{2}\.\d{2}\.[1-9]\d{0,8}\z')][string]$ExpectedVersion,
-    [Parameter(Mandatory)][string]$OutputDirectory
+    [Parameter(Mandatory)][string]$OutputDirectory,
+    [switch]$IncludeForegroundUpdate
 )
 Set-StrictMode -Version Latest
 $ErrorActionPreference='Stop'
@@ -54,6 +55,11 @@ $toolFiles=@(
  'home-remote/managed/CafeManagedGitHub.psm1',
  'home-remote/managed/CafeManagedBootstrapProvision.psm1'
 )
+if($IncludeForegroundUpdate){
+    $toolFiles+=@('launcher/managed/CafeManagedCoreLaunchProvision.psm1',
+                 'launcher/managed/CafeManagedCoreLaunchUpdate.psm1',
+                 'launcher/managed/Stage-CafeManagedCoreLaunchUpdate.ps1')
+}
 $runtimeFiles=@('cafe-core-runtime.zip','cafe-core-runtime.manifest.json','cafe-core-runtime.manifest.sig')
 $generationFiles=@('cafe-bootstrap.manifest.json','cafe-bootstrap.manifest.sig','CafeManagedCore.psm1','Resolve-CafeSharedEntry.ps1')
 $files=@{}
@@ -120,7 +126,7 @@ try{
     foreach($asset in $owned){$files[$asset.Substring($stage.Length+1).Replace('\','/')]=Get-FleetHash $asset}
     # Receipt is returned to the release operator, never bundled as a trust anchor.
     [IO.Directory]::Move($stage,$output)
-    [pscustomobject]@{Version=$ExpectedVersion;FileSha256=$files;Status='VerifiedBundle';Distribution='InternetCafe';StableResolverSha256=$resolverPin}
+    [pscustomobject]@{Version=$ExpectedVersion;FileSha256=$files;Status='VerifiedBundle';Distribution='InternetCafe';StableResolverSha256=$resolverPin;ForegroundUpdate=[bool]$IncludeForegroundUpdate}
 }finally{
     if([IO.Directory]::Exists($stage)){
         foreach($asset in $owned){try{[IO.File]::Delete($asset)}catch{}}
