@@ -161,6 +161,9 @@ try{
     $lease=Enter-CafeManagedActivityFence -Root $root
     try{
         Assert-True ((Publish-CafeManagedSetupRoutes -Root $root -Candidate $pending -Adapter $adapter -ActivityFence $lease -ExplicitConsent) -ceq 'Prepared') 'Transition journal not prepared.'
+        $snapshots=Get-CafeManagedProvisionalSignInSnapshots -Root $root -PublisherKeySha256 $pin -ExpectedVersion $pending.Version -ActivityFence $lease
+        Assert-True ($snapshots.Before -ceq $signIn -and $snapshots.After -ceq $plannedSignin) 'Prepared precommit journal does not expose its exact sign-in pair for verification.'
+        Assert-True ($null -eq (Get-CafeManagedProvisionalSignInSnapshots -Root $root -PublisherKeySha256 $pin -ExpectedVersion '2099.01.01.1' -ActivityFence $lease)) 'Unapproved candidate version selected a legacy route.'
         Assert-True ((Get-CafeManagedHomeDesktopTransition @routeParams).Status -ceq 'Busy') 'Transition can race the migration fence.'
     }finally{$lease.Dispose()}
     $route=Get-CafeManagedHomeDesktopTransition @routeParams

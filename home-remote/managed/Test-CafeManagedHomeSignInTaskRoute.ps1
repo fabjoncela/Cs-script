@@ -38,6 +38,17 @@ $module=Import-Module (Join-Path $PSScriptRoot 'CafeManagedHomeSignInTaskRoute.p
     $new.Arguments.InnerText=$old.Arguments.InnerText
     Assert-True ($new.Document.DocumentElement.OuterXml -ceq $old.Document.DocumentElement.OuterXml) 'All non-action XML, including disabled states, must survive.'
 
+    $enabledXml=$xml.Replace('<Enabled>false</Enabled>','<Enabled>true</Enabled>')
+    $eligibleBefore=ConvertTo-CafeRouteSnapshot $enabledXml $sddl
+    $eligibleAfter=Get-CafePlannedSignInRoute $policy $eligibleBefore
+    $continue=Get-CafeProvisionalLegacySignInCommand $policy $eligibleBefore $eligibleAfter $eligibleAfter 4
+    Assert-True ($continue.FileName -ceq $policy.PowerShellPath -and $continue.Arguments -ceq $legacyArgs) 'Exact staged sign-in route must resolve only the signed legacy command.'
+    Assert-True ($null -eq (Get-CafeProvisionalLegacySignInCommand $policy $before $after $after 4)) 'Do not continue a previously disabled task.'
+    Assert-True ($null -eq (Get-CafeProvisionalLegacySignInCommand $policy $eligibleBefore $eligibleAfter $eligibleAfter 3)) 'Do not dispatch from a ready but non-running task.'
+    Assert-True ($null -eq (Get-CafeProvisionalLegacySignInCommand $policy $eligibleBefore $eligibleAfter $eligibleBefore 4)) 'Do not dispatch when the live action already is legacy.'
+    Assert-True ($null -eq (Get-CafeProvisionalLegacySignInCommand $policy $before $eligibleAfter $eligibleAfter 4)) 'The journal pair must have exact unchanged task settings.'
+    Assert-True ($null -eq (Get-CafeProvisionalLegacySignInCommand $policy '' $eligibleAfter $eligibleAfter 4)) 'Do not synthesize a legacy action for an absent startup task.'
+
     $state=@{Current=$before;Writes=0}
     $read={$state.Current}
     $update={param($newXml,$security,$expected)
