@@ -135,7 +135,17 @@ $module=Import-Module (Join-Path $PSScriptRoot 'CafeManagedHomeSignInTaskRoute.p
     Assert-Rejected {Read-CafeNativeSignInTask $folder $policy} 'Noninteger native level must not be coerced.'
     $entry.NativeLevel=0
     $entry.NativeXml=$xml
-    Assert-Rejected {Read-CafeNativeSignInTask $folder $policy} 'Native definition XML disagrees with exact registered XML.'
+    Assert-Rejected {Read-CafeNativeSignInTask $folder $policy} 'Native definition XML disagrees without the trusted scheduler parser.'
+    $normalizeFixture={
+        param($raw)
+        if($raw -cne $absentXml){throw 'Different registered XML reached the normalizer.'}
+        return $xml
+    }
+    Assert-True ((Read-CafeNativeSignInTask $folder $policy $normalizeFixture) -ceq $absentBefore) 'Same representation from unregistered parser must not rewrite raw snapshot.'
+    Assert-Rejected {Read-CafeNativeSignInTask $folder $policy {param($raw) $raw}} 'Trusted parser disagreement must fail closed.'
+    $entry.NativeLevel=1
+    Assert-Rejected {Read-CafeNativeSignInTask $folder $policy $normalizeFixture} 'Matching normalized XML cannot authorize elevated COM.'
+    $entry.NativeLevel=0
     $entry.NativeXml=$null
     $entry.Xml=$xml.Replace('LeastPrivilege','HighestAvailable')
     Assert-Rejected {Read-CafeNativeSignInTask $folder $policy} 'Explicit elevated XML cannot be overridden by native COM 0.'

@@ -147,17 +147,30 @@ function Get-CafeNativeSignInTask($Folder) {
     }
 }
 
-function Get-CafeNativeSignInObservation($Folder,$Policy) {
+function Test-CafeNativeDefinitionMatches($Definition,[string]$RegisteredXml,[string]$Security,[string]$Snapshot,[scriptblock]$NormalizeDefinition) {
+    $native=ConvertTo-CafeRouteSnapshot ([string]$Definition.XmlText) $Security
+    if($native -ceq $Snapshot){return $true}
+    # COM Definition can materialize documented defaults not in the registered
+    # XML. Let only the same native scheduler's unregistered parser produce
+    # its representation; never ignore arbitrary XML fields or SDDL.
+    if(-not $NormalizeDefinition){return $false}
+    $normalizedXml=& $NormalizeDefinition $RegisteredXml
+    if($normalizedXml -isnot [string]){return $false}
+    return ((ConvertTo-CafeRouteSnapshot $normalizedXml $Security) -ceq $native)
+}
+
+function Get-CafeNativeSignInObservation($Folder,$Policy,[scriptblock]$NormalizeDefinition) {
     $entry=Get-CafeNativeSignInTask $Folder
     if($null -eq $entry){return $null}
     $state=[int]$entry.State
     $security=[string]$entry.GetSecurityDescriptor(7)
-    $snapshot=ConvertTo-CafeRouteSnapshot ([string]$entry.Xml) $security
+    $registeredXml=[string]$entry.Xml
+    $snapshot=ConvertTo-CafeRouteSnapshot $registeredXml $security
     # Principal and XmlText must come from the same native definition.
     $definition=$entry.Definition
     $level=$definition.Principal.RunLevel
     if($level -isnot [int] -or $level -ne 0 -or
-       (ConvertTo-CafeRouteSnapshot ([string]$definition.XmlText) $security) -cne $snapshot){
+       -not (Test-CafeNativeDefinitionMatches $definition $registeredXml $security $snapshot $NormalizeDefinition)){
         throw 'Could not bind native least privilege to the exact registered definition.'
     }
     $again=Get-CafeNativeSignInTask $Folder
@@ -168,7 +181,7 @@ function Get-CafeNativeSignInObservation($Folder,$Policy) {
     $checkDefinition=$again.Definition
     $checkLevel=$checkDefinition.Principal.RunLevel
     if($checkLevel -isnot [int] -or $checkLevel -ne 0 -or
-       (ConvertTo-CafeRouteSnapshot ([string]$checkDefinition.XmlText) $security) -cne $snapshot){
+       -not (Test-CafeNativeDefinitionMatches $checkDefinition $registeredXml $security $snapshot $NormalizeDefinition)){
         throw 'The registered task privilege evidence changed during verification.'
     }
     $observed=[pscustomobject]@{Snapshot=$snapshot;RunLevel=$level;State=$state}
@@ -176,8 +189,8 @@ function Get-CafeNativeSignInObservation($Folder,$Policy) {
     return $observed
 }
 
-function Read-CafeNativeSignInTask($Folder,$Policy) {
-    $observed=Get-CafeNativeSignInObservation $Folder $Policy
+function Read-CafeNativeSignInTask($Folder,$Policy,[scriptblock]$NormalizeDefinition) {
+    $observed=Get-CafeNativeSignInObservation $Folder $Policy $NormalizeDefinition
     if($null -ne $observed){return $observed.Snapshot}
 }
 
@@ -222,15 +235,15 @@ function Set-CafeNativeSignInTaskAction([hashtable]$Action) {
     ScheduledTasks\Set-ScheduledTask -TaskName $script:TaskName -TaskPath '\' -Action $native -ErrorAction Stop | Out-Null
 }
 
-function Update-CafeNativeSignInTask($Folder,$Policy,[string]$Xml,[string]$Security,[string]$Expected,[scriptblock]$SetAction) {
+function Update-CafeNativeSignInTask($Folder,$Policy,[string]$Xml,[string]$Security,[string]$Expected,[scriptblock]$SetAction,[scriptblock]$NormalizeDefinition) {
     $replacement=ConvertTo-CafeRouteSnapshot $Xml $Security
-    $current=Get-CafeNativeSignInObservation $Folder $Policy
+    $current=Get-CafeNativeSignInObservation $Folder $Policy $NormalizeDefinition
     if(-not $current -or $current.State -notin @(1,3) -or $current.Snapshot -cne $Expected){
         throw 'The sign-in task changed, is active, or is not readable.'
     }
     $action=New-CafeObservedSignInAction $Policy $current $replacement
     $null=& $SetAction $action
-    $after=Get-CafeNativeSignInObservation $Folder $Policy
+    $after=Get-CafeNativeSignInObservation $Folder $Policy $NormalizeDefinition
     if(-not $after -or $after.State -ne $current.State -or $after.Snapshot -cne $replacement){
         throw 'The sign-in task did not preserve the exact approved definition and native least privilege.'
     }
@@ -252,9 +265,15 @@ function Invoke-CafeNativeSignInRoute($Policy,[string]$Mode,[string]$Expected,[s
         $service=New-Object -ComObject 'Schedule.Service'
         $service.Connect()
         $folder=$service.GetFolder('\')
-        if($Mode -ceq 'Read'){return Read-CafeNativeSignInTask $folder $Policy}
+        $normalize={
+            param([string]$xml)
+            $definition=$service.NewTask(0)
+            $definition.XmlText=$xml
+            return [string]$definition.XmlText
+        }.GetNewClosure()
+        if($Mode -ceq 'Read'){return Read-CafeNativeSignInTask $folder $Policy $normalize}
         if($Mode -cnotin @('Plan','Change')){throw 'Unexpected native route operation.'}
-        $observed=Get-CafeNativeSignInObservation $folder $Policy
+        $observed=Get-CafeNativeSignInObservation $folder $Policy $normalize
         if(-not $observed -or $observed.Snapshot -cne $Expected){return $false}
         $source=Read-CafeRouteSnapshot $Expected $Policy $observed
         # An exact rollback must not depend on new controller files still existing.
@@ -279,7 +298,7 @@ function Invoke-CafeNativeSignInRoute($Policy,[string]$Mode,[string]$Expected,[s
             Update-CafeNativeSignInTask $folder $Policy $xml $sddl $Expected {
                 param($action)
                 Set-CafeNativeSignInTaskAction $action
-            }
+            } $normalize
             return $true
         }catch{return $false}
     }finally{if($held){$held.Dispose()}}
