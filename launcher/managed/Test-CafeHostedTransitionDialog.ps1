@@ -46,7 +46,9 @@ function Invoke-CafeTimedRequest([string]$Name,[string]$Uri,[string]$Group,[scri
 # Simulate the raw CDN response from the same exact reviewed bytes as the
 # injected Contents metadata. The real immutable setup asset fetch and proof
 # remain untouched; do not depend on or mutate live main.
-function Invoke-WebRequest([uri]$Uri,[string]$OutFile,[hashtable]$Headers,[switch]$UseBasicParsing,[int]$TimeoutSec){
+function Invoke-WebRequest {
+    [CmdletBinding()]
+    param([uri]$Uri,[string]$OutFile,[hashtable]$Headers,[switch]$UseBasicParsing,[int]$TimeoutSec)
     if($Uri.AbsoluteUri -cnotmatch '\Ahttps://raw\.githubusercontent\.com/fabjoncela/Cs-script/main/cafe\.bat\?fresh=[a-f0-9]{32}\z' -or
        [IO.Path]::GetDirectoryName($OutFile) -ine $env:TEMP -or
        [IO.Path]::GetFileName($OutFile) -cnotmatch '\ACafeLauncher-update-[a-f0-9]{32}\.bat\z' -or
@@ -77,7 +79,13 @@ $metadata=[pscustomobject]@{path='cafe.bat';sha=(Get-GitBlobSha $targetBytes);si
                              encoding='base64';content=[Convert]::ToBase64String($targetBytes)}
 $root=Join-Path $local 'CafeLauncher'
 $pending=Join-Path $root 'UpdateBridge\pending.json'
-
+$targetText=$utf.GetString($targetBytes)
+$directPins=Get-CafeManagedSetupPins '2026.12.19.14'
+$directOffer=Get-CafeManagedSetupOffer '2026.12.19.14' $targetText
+$header=@(($targetText -split '\r?\n')|Select-Object -First 32) -ccontains '# CAFE_UPDATE_MANAGED_PROMPT_V1'
+[Console]::WriteLine(('PHASE: offer {0} pins {1} header {2} cs2 {3} existingRoot {4}.' -f
+    [bool]$directOffer,[bool]$directPins,$header,[bool](Get-Process -Name cs2 -ErrorAction SilentlyContinue),(Test-Path -LiteralPath $root)))
+Remove-Variable directPins,directOffer,targetText,header
 # Observe only the actual MessageBox on this fixture's GUI thread, rather
 # than enumerating the shared interactive desktop across accounts.
 Add-Type -TypeDefinition @'
@@ -138,17 +146,20 @@ public static class CafeConsentDialogFixture {
             uint owner;
             if (GetWindowThreadProcessId(window, out owner) != thread || owner != pid || !IsWindowVisible(window) ||
                 Read(window, true) != "#32770" || Read(window, false) != "CafeLauncher Update Available") return true;
-            bool intro = false, consent = false;
+            bool intro = false, consent = false, legacy = false;
+            int staticCount = 0;
             IntPtr yesControl = IntPtr.Zero, noControl = IntPtr.Zero;
             EnumChildWindows(window, (widget, ignored) => {
                 uint widgetOwner;
                 if (GetWindowThreadProcessId(widget, out widgetOwner) != thread || widgetOwner != pid) return true;
                 string text = Read(widget, false);
                 string kind = Read(widget, true);
-                if (kind == "Static") {
+                if (string.Equals(kind, "Static", StringComparison.OrdinalIgnoreCase)) {
+                    staticCount++;
                     intro |= text.Contains("Update Cafe and set up the official copy and Desktop shortcut?");
                     consent |= text.Contains("Yes applies the update and starts verified setup.");
-                } else if (kind == "Button" && IsWindowEnabled(widget)) {
+                    legacy |= text.Contains("GitHub has a different CafeLauncher build.");
+                } else if (string.Equals(kind, "Button", StringComparison.OrdinalIgnoreCase) && IsWindowEnabled(widget)) {
                     int id = GetDlgCtrlID(widget);
                     if (id == 6 && text.TrimStart('&') == "Yes") yesControl = widget;
                     if (id == 7 && text.TrimStart('&') == "No") noControl = widget;
@@ -159,6 +170,8 @@ public static class CafeConsentDialogFixture {
             bool chooseYes = exact && yes;
             IntPtr button = chooseYes ? yesControl : noControl;
             if (button != IntPtr.Zero && PostMessage(window, 0x111, new UIntPtr(chooseYes ? 6u : 7u), button)) {
+                Console.WriteLine("PHASE: native static {0} intro {1} consent {2} legacy {3} yes {4} no {5}.",
+                    staticCount, intro, consent, legacy, yesControl != IntPtr.Zero, noControl != IntPtr.Zero);
                 result = (exact ? "True:" : "False:") + (chooseYes ? "Yes" : "No");
                 return false;
             }
