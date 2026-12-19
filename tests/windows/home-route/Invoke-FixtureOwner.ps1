@@ -19,7 +19,7 @@ try{
     $processSession=$self.SessionId
 }finally{$self.Dispose();$id.Dispose()}
 $data=Join-Path $Root 'data'
-$report=[ordered]@{ Stage='Profile'; Reason=''; HResult=0; SignInSetupHResult=0; SignInTaskCreated=$false; SignInTaskEligible=$false; DesktopRebound=$false; SignInRebound=$false
+$report=[ordered]@{ Stage='Profile'; Reason=''; HResult=0; SignInSetupHResult=0; SignInSetupReason=''; SignInTaskCreated=$false; SignInTaskEligible=$false; DesktopRebound=$false; SignInRebound=$false
     NativeOwnerNonAdmin=$true; NonzeroSession=($processSession -ne 0); InteractiveWindowStation=[Environment]::UserInteractive
     OptionsUnchanged=$false; PairingPlaceholderUnchanged=$false; AmbiguousOwnerWritesNothing=$false; Idempotent=$false }
 $rsa=$null
@@ -32,7 +32,7 @@ function Save-Exact([string]$Path,[byte[]]$Bytes){
 try{
     if(-not [Environment]::UserInteractive -or $processSession -eq 0){
         $report.Reason='Hosted alternate-credential fixture did not have an interactive window station.'
-        return
+        exit 0
     }
     $profile=[Environment]::GetFolderPath([Environment+SpecialFolder]::UserProfile)
     $local=[Environment]::GetFolderPath([Environment+SpecialFolder]::LocalApplicationData)
@@ -88,7 +88,8 @@ try{
         $folder=$service.GetFolder('\')
         $def=$service.NewTask(0)
         $def.RegistrationInfo.Description='Disposable owned fixture. This disabled task is never run.'
-        $def.Principal.UserId=$idName=$env:COMPUTERNAME+'\'+$FixtureUser
+        $idName=$env:COMPUTERNAME+'\'+$FixtureUser
+        $def.Principal.UserId=$idName
         $def.Principal.LogonType=3
         $def.Principal.RunLevel=0
         $def.Settings.Enabled=$false
@@ -112,6 +113,12 @@ try{
         $report.SignInTaskEligible=$true
     }catch{
         $report.SignInSetupHResult=$_.Exception.HResult
+        $known=@('The sign-in task is not owned by the paired Windows account.',
+            'Unknown Home sign-in task shape.','Unrecognized or differently owned Home sign-in route.',
+            'Unexpected task value.','The action is not the exact approved legacy or managed entry.',
+            'Unknown task security.','Synthetic task is not exact and disabled.',
+            'The non-elevated account could not obtain its exact owned disabled task snapshot.')
+        $report.SignInSetupReason=if($_.Exception.Message -cin $known){$_.Exception.Message}else{$_.Exception.GetType().Name}
         $signBefore=$null
         $signAfter=$null
     }
@@ -202,25 +209,26 @@ try{
     $observedSignIn=& $routes.ReadRoute 'SignIn'
     $report.DesktopRebound=((& $desk.ReadRoute 'Desktop') -ceq $deskAfter) -and (Pin $oldLink) -ceq $oldLinkHash
     $report.SignInRebound=$report.SignInTaskEligible -and $observedSignIn -ceq $signAfter
-    $report.OptionsUnchanged=$report.SignInRebound -or ($observedSignIn -ceq $signBefore)
+    $report.OptionsUnchanged=$report.SignInTaskEligible -and ($report.SignInRebound -or ($observedSignIn -ceq $signBefore))
     $report.PairingPlaceholderUnchanged=(Pin $pair) -ceq $pairHash
     Assert ($report.DesktopRebound -and $report.PairingPlaceholderUnchanged) 'Native fixture did not preserve the original link and pairing placeholder.'
     if(-not $report.SignInTaskEligible){
         Assert ($actual -ceq 'RoutesVerified' -and $state.Writes -eq 1) 'Desktop-only fixture must never attempt an unverified task route.'
         $report.Idempotent=(Attempt) -ceq 'RoutesVerified' -and $state.Writes -eq 1
         $report.Reason='Native Desktop verified; synthetic Windows account could not establish an eligible native disabled task. No task action attempted.'
-        return
+        exit 0
     }
     if($actual -cne 'RoutesVerified'){
         Assert ($actual -ceq 'NeedsReview' -and $observedSignIn -ceq $signBefore) 'Unexpected or partially changed native task state.'
         $report.Reason='Ordinary owner could read permitted disabled task but action update did not complete; exact original task remained.'
-        return
+        exit 0
     }
     Assert ($report.SignInRebound -and $report.OptionsUnchanged -and $state.Writes -eq 2) 'Native signed finalizer did not rebind exactly the two allowed routes.'
     $report.Idempotent=(Attempt) -ceq 'RoutesVerified' -and $state.Writes -eq 2
     Assert $report.Idempotent 'Retry repeated a verified native route write.'
     $report.Stage='Complete'
     $report.Reason='Native disabled action and reserved create-only link verified; no real sign-in or startup origin observed.'
+    exit 0
 }catch{
     $report.HResult=$_.Exception.HResult
     $report.Reason=$_.Exception.GetType().Name
