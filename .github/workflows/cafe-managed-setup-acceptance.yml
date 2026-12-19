@@ -27,7 +27,7 @@ jobs:
           path: approved-source
           persist-credentials: false
       - name: Verify public immutable release and exercise fresh standard-user install
-        shell: powershell.exe -NoLogo -NoProfile -NonInteractive -File {0}
+        shell: powershell
         env:
           TEST_INSTALL_AUTHORIZED: 'true'
           TEST_INSTALLER_SHA256: 080fe572b4c677e01bcb5b55ff7d0fc14e7c19fdc37c2fe9b0a7b15678423566
