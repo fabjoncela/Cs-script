@@ -75,6 +75,7 @@ if($consent){
     if((& git -C $seedSource rev-parse HEAD) -cne '7491b441577ac0395b30704578d91131e9194ace' -or $LASTEXITCODE){throw 'Seed source not exact.'}
     if((& git -C $transitionSource rev-parse HEAD) -cne '4bdb5da15201e7e3a27bd43baaa8dbb148b0e2e2' -or $LASTEXITCODE){throw 'Transition generator not exact.'}
     & (Join-Path $PSScriptRoot 'New-CafeHostedTransitionFixture.ps1') -SeedTemplate (Join-Path $seedSource 'cafe.bat') -TargetTemplate (Join-Path $ApprovedSource 'cafe.bat') -TransitionModule (Join-Path $transitionSource 'launcher\managed\CafeManagedTransitionRelease.psm1') -StageRoot $folder
+    'Consent fixture: exact reviewed copies and setup proof verified.'
 }
 
 $names=@('CafeLauncherHomeRemote','CafeLauncherHomeManagedUpdate')
@@ -140,13 +141,24 @@ try{
         # Own the original process object/handle across the alternate logon.
         $handle=$p.Handle
         if($handle -eq [IntPtr]::Zero){throw 'No reliable worker process handle.'}
-        $out=$p.StandardOutput.ReadToEndAsync()
         $err=$p.StandardError.ReadToEndAsync()
-        if(-not $p.WaitForExit($timeout) -or -not $out.Wait(5000) -or -not $err.Wait(5000)){
+        $summary=[Collections.Generic.List[string]]::new()
+        $elapsed=[Diagnostics.Stopwatch]::StartNew()
+        $lineTask=$p.StandardOutput.ReadLineAsync()
+        while($elapsed.ElapsedMilliseconds -lt $timeout){
+            if(-not $lineTask.Wait(250)){continue}
+            $line=$lineTask.Result
+            if($null -eq $line){break}
+            if($summary.Count -ge 100 -or $line.Length -gt 4096){throw 'Acceptance worker output exceeded the fixture limit.'}
+            $summary.Add($line)
+            if($consent -and $line -match '^PHASE: [A-Za-z .:0-9-]{1,150}$'){Write-Host $line}
+            $lineTask=$p.StandardOutput.ReadLineAsync()
+        }
+        $remain=[Math]::Max(0,$timeout-[int]$elapsed.ElapsedMilliseconds)
+        if(-not $p.WaitForExit($remain) -or -not $err.Wait(5000)){
             throw 'Acceptance worker timed out; disposable VM cleanup only, no retry.'
         }
         $exit=$p.ExitCode
-        $summary=@($out.Result -split '\r?\n')
         if($exit -isnot [int] -or $exit -ne 0 -or
            @($expected|Where-Object {$_ -cnotin $summary}).Count){
             $summary|Select-Object -Last 20

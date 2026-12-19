@@ -72,53 +72,140 @@ function Get-FixtureUpdaterDefinitions([byte[]]$Bat){
     }
 }
 foreach($definition in @(Get-FixtureUpdaterDefinitions $seedBytes)){. ([scriptblock]::Create($definition))}
+'PHASE: exact seed updater functions loaded.'
 $metadata=[pscustomobject]@{path='cafe.bat';sha=(Get-GitBlobSha $targetBytes);size=$targetBytes.Length;
                              encoding='base64';content=[Convert]::ToBase64String($targetBytes)}
 $root=Join-Path $local 'CafeLauncher'
 $pending=Join-Path $root 'UpdateBridge\pending.json'
 
-$interactor={
-    param([int]$FixturePid,[string]$Choice)
-    $ErrorActionPreference='Stop'
-    Add-Type -AssemblyName UIAutomationClient,UIAutomationTypes
-    $pidCondition=[Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::ProcessIdProperty,$FixturePid)
-    $clock=[Diagnostics.Stopwatch]::StartNew()
-    while($clock.Elapsed.TotalSeconds -lt 18){
-        $windows=[Windows.Automation.AutomationElement]::RootElement.FindAll([Windows.Automation.TreeScope]::Children,$pidCondition)
-        foreach($window in $windows){
-            if($window.Current.Name -cne 'CafeLauncher Update Available'){continue}
-            $elements=$window.FindAll([Windows.Automation.TreeScope]::Descendants,[Windows.Automation.Condition]::TrueCondition)
-            $text=($elements|ForEach-Object { $_.Current.Name }) -join ' '
-            # Never accept a legacy prompt whose Yes does not authorize setup.
-            $exact=$text.Contains('Update Cafe and set up the official copy and Desktop shortcut?') -and
-                   $text.Contains('Yes applies the update and starts verified setup.')
-            $wanted=if($exact){$Choice}else{'No'}
-            foreach($el in $elements){
-                if($el.Current.ControlType -ne [Windows.Automation.ControlType]::Button -or
-                   $el.Current.Name.TrimStart('&') -cne $wanted -or -not $el.Current.IsEnabled){continue}
-                $pattern=$null
-                if($el.TryGetCurrentPattern([Windows.Automation.InvokePattern]::Pattern,[ref]$pattern)){
-                    $pattern.Invoke()
-                    return (($exact.ToString())+':'+$wanted)
+# Observe only the actual MessageBox on this fixture's GUI thread, rather
+# than enumerating the shared interactive desktop across accounts.
+Add-Type -TypeDefinition @'
+using System;
+using System.Runtime.InteropServices;
+using System.Text;
+public static class CafeConsentDialogFixture {
+    private delegate bool EnumProc(IntPtr hwnd, IntPtr unused);
+    [DllImport("kernel32.dll", ExactSpelling=true)] public static extern uint GetCurrentThreadId();
+    [DllImport("user32.dll", ExactSpelling=true)]
+    private static extern bool EnumThreadWindows(uint thread, EnumProc callback, IntPtr param);
+    [DllImport("user32.dll", ExactSpelling=true)]
+    private static extern bool EnumChildWindows(IntPtr parent, EnumProc callback, IntPtr param);
+    [DllImport("user32.dll", ExactSpelling=true)]
+    private static extern uint GetWindowThreadProcessId(IntPtr hwnd, out uint pid);
+    [DllImport("user32.dll", ExactSpelling=true)]
+    private static extern int GetDlgCtrlID(IntPtr hwnd);
+    [DllImport("user32.dll", ExactSpelling=true)]
+    private static extern bool IsWindowEnabled(IntPtr hwnd);
+    [DllImport("user32.dll", ExactSpelling=true)]
+    private static extern bool IsWindowVisible(IntPtr hwnd);
+    [DllImport("user32.dll", EntryPoint="GetWindowTextW", CharSet=CharSet.Unicode, ExactSpelling=true)]
+    private static extern int GetWindowText(IntPtr hwnd, StringBuilder text, int size);
+    [DllImport("user32.dll", EntryPoint="GetClassNameW", CharSet=CharSet.Unicode, ExactSpelling=true)]
+    private static extern int GetClassName(IntPtr hwnd, StringBuilder text, int size);
+    [DllImport("user32.dll", EntryPoint="PostMessageW", ExactSpelling=true)]
+    private static extern bool PostMessage(IntPtr hwnd, uint msg, UIntPtr command, IntPtr source);
+    private static string Read(IntPtr hwnd, bool type) {
+        var text = new StringBuilder(2048);
+        if (type) GetClassName(hwnd, text, text.Capacity);
+        else GetWindowText(hwnd, text, text.Capacity);
+        return text.ToString();
+    }
+    public static string CloseOwnFailure(uint thread, uint pid) {
+        string result = null;
+        EnumThreadWindows(thread, (window, _) => {
+            uint owner;
+            if (GetWindowThreadProcessId(window, out owner) != thread || owner != pid ||
+                !IsWindowVisible(window) || Read(window, true) != "#32770") return true;
+            string title = Read(window, false);
+            if (title != "Update Downloaded" && title != "Restart CafeLauncher" && title != "Update Check Failed") return true;
+            EnumChildWindows(window, (widget, ignored) => {
+                uint widgetOwner;
+                if (GetWindowThreadProcessId(widget, out widgetOwner) != thread || widgetOwner != pid ||
+                    Read(widget, true) != "Button" || !IsWindowEnabled(widget) || GetDlgCtrlID(widget) != 1 ||
+                    Read(widget, false).TrimStart('&') != "OK") return true;
+                if (!PostMessage(window, 0x111, new UIntPtr(1u), widget)) return true;
+                result = title;
+                return false;
+            }, IntPtr.Zero);
+            return result == null;
+        }, IntPtr.Zero);
+        return result;
+    }
+    public static string Choose(uint thread, uint pid, bool yes) {
+        string result = null;
+        EnumThreadWindows(thread, (window, _) => {
+            uint owner;
+            if (GetWindowThreadProcessId(window, out owner) != thread || owner != pid || !IsWindowVisible(window) ||
+                Read(window, true) != "#32770" || Read(window, false) != "CafeLauncher Update Available") return true;
+            bool intro = false, consent = false;
+            IntPtr yesControl = IntPtr.Zero, noControl = IntPtr.Zero;
+            EnumChildWindows(window, (widget, ignored) => {
+                uint widgetOwner;
+                if (GetWindowThreadProcessId(widget, out widgetOwner) != thread || widgetOwner != pid) return true;
+                string text = Read(widget, false);
+                string kind = Read(widget, true);
+                if (kind == "Static") {
+                    intro |= text.Contains("Update Cafe and set up the official copy and Desktop shortcut?");
+                    consent |= text.Contains("Yes applies the update and starts verified setup.");
+                } else if (kind == "Button" && IsWindowEnabled(widget)) {
+                    int id = GetDlgCtrlID(widget);
+                    if (id == 6 && text.TrimStart('&') == "Yes") yesControl = widget;
+                    if (id == 7 && text.TrimStart('&') == "No") noControl = widget;
                 }
+                return true;
+            }, IntPtr.Zero);
+            bool exact = intro && consent && yesControl != IntPtr.Zero && noControl != IntPtr.Zero;
+            bool chooseYes = exact && yes;
+            IntPtr button = chooseYes ? yesControl : noControl;
+            if (button != IntPtr.Zero && PostMessage(window, 0x111, new UIntPtr(chooseYes ? 6u : 7u), button)) {
+                result = (exact ? "True:" : "False:") + (chooseYes ? "Yes" : "No");
+                return false;
+            }
+            return true;
+        }, IntPtr.Zero);
+        return result;
+    }
+}
+'@
+$dialogThread=[CafeConsentDialogFixture]::GetCurrentThreadId()
+$interactor={
+    param([uint32]$FixtureTid,[uint32]$FixturePid,[string]$Choice,[Threading.ManualResetEventSlim]$Done)
+    $ErrorActionPreference='Stop'
+    $clock=[Diagnostics.Stopwatch]::StartNew()
+    $verified=$null
+    while($clock.Elapsed.TotalSeconds -lt 60){
+        $failure=[CafeConsentDialogFixture]::CloseOwnFailure($FixtureTid,$FixturePid)
+        if($failure){return ('KnownFailureDialog:'+$failure)}
+        if(-not $verified){
+            $observed=[CafeConsentDialogFixture]::Choose($FixtureTid,$FixturePid,$Choice -ceq 'Yes')
+            if($observed){
+                $verified=$observed
+                [Console]::WriteLine('PHASE: native message box choice '+$observed)
+            }elseif($clock.Elapsed.TotalSeconds -ge 18){
+                [Console]::WriteLine('PHASE: expected native message box was not observed within 18 seconds.')
+                return 'PromptNotObserved'
             }
         }
-        Start-Sleep -Milliseconds 100
+        if($Done.Wait(100)){return $verified}
     }
-    throw 'Could not observe and invoke the exact fixture prompt. No other window was touched.'
+    return 'ModalWorkerTimedOut'
 }
 function Invoke-FixtureChoice([ValidateSet('Yes','No')][string]$Choice){
     $worker=[PowerShell]::Create()
+    $done=[Threading.ManualResetEventSlim]::new($false)
     try{
-        $null=$worker.AddScript($interactor.ToString()).AddArgument($PID).AddArgument($Choice)
+        $null=$worker.AddScript($interactor.ToString()).AddArgument($dialogThread).AddArgument($PID).AddArgument($Choice).AddArgument($done)
         $async=$worker.BeginInvoke()
-        Check-CafeLauncherUpdates -RemoteMetadata $metadata
+        [Console]::WriteLine('PHASE: enter actual updater for '+$Choice)
+        try{Check-CafeLauncherUpdates -RemoteMetadata $metadata}finally{$done.Set()}
+        [Console]::WriteLine('PHASE: actual updater returned for '+$Choice)
         if(-not $async.AsyncWaitHandle.WaitOne(4000)){throw 'Fixture prompt response not confirmed.'}
         $reply=@($worker.EndInvoke($async))
         if($worker.HadErrors -or $reply.Count -ne 1 -or [string]$reply[0] -cne ('True:'+$Choice)){
-            throw 'The intended setup-specific prompt was not verified.'
+            throw ('The intended setup-specific prompt was not verified: '+($reply -join ','))
         }
-    }finally{$worker.Dispose()}
+    }finally{$worker.Dispose();$done.Dispose()}
 }
 Invoke-FixtureChoice No
 if((Get-CafeSetupSha ([IO.File]::ReadAllBytes($env:CAFE_SCRIPT))) -cne $seedHash -or
@@ -137,7 +224,9 @@ if((Get-CafeSetupSha ([IO.File]::ReadAllBytes($env:CAFE_SCRIPT))) -cne $targetHa
 # not a new complete Cafe GUI process or a later signed version transition.
 foreach($definition in @(Get-FixtureUpdaterDefinitions $targetBytes)){. ([scriptblock]::Create($definition))}
 $script:LauncherRunningRelease='2026.12.19.14'
+'PHASE: enter actual target startup handoff.'
 Start-CafeManagedSetupAfterUpdate
+'PHASE: actual startup handoff returned.'
 if(Test-Path -LiteralPath $pending){throw 'Replacement startup did not consume the one-use receipt.'}
 $managed=Join-Path $root 'Managed'
 $marker=Join-Path $managed 'shared-launch.json'
