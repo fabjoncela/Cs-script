@@ -87,6 +87,43 @@ own locks. No portable fallback after marker loss.
 Test-CafeManagedHomeDesktopTransition.ps1 exercises both native launch paths
 using harmless scripts and a disposable signed candidate. It never reads a
 paired config, creates a Desktop shortcut, registers a task, or runs real Cafe.
-The native shortcut and task writers and sign-in bridge still need the signed
-Home controller; they are not provided by this module. Core installer and
-ordinary Home routes are unchanged.
+The native shortcut writer and sign-in bridge still need the signed Home
+controller; they are not provided by this module. Core installer and ordinary
+Home routes are unchanged.
+
+### Existing sign-in task action adapter
+
+`New-CafeManagedHomeSignInTaskRoute` in
+`CafeManagedHomeSignInTaskRoute.psm1` supplies the **SignIn** side of the route
+journal. It is not an installer or startup command. Only the independently
+authenticated local Home installer may construct and compose it with the
+Desktop adapter while holding the setup fence and with explicit consent.
+It also needs the paired user's independent pin of the **verified exact
+legacy Arguments string** (SHA-256 of UTF-8) and the authenticated installed
+controller executable hash. Never derive the legacy pin from the journal or
+whatever task happens to be present.
+
+Only the existing root `\CafeLauncherHomeRemote` task is eligible. The
+adapter checks the real non-elevated interactive user's SID, the task owner,
+principal and per-user logon trigger, and the exact legacy PowerShell action.
+An absent task stays absent. The desired action is the fixed local
+`Managed\entry\CafeManagedUpdateHost.exe --home-sign-in`; its bytes are
+pinned while planning and applying. No user/password, new task, task start,
+pairing change, or legacy Run-key write is performed. The full snapshot stores
+task-definition XML and owner/group/DACL, not a generic command. Only
+Command and Arguments change; enabled status and other task data stay as
+they were. Rollback validates both directions independently and can restore
+the exact old action even if the new controller has been damaged.
+
+Windows Task Scheduler does not provide atomic compare-and-swap against
+external editors. The writer compares the exact known state again immediately
+before an existing-task action-only update and then reads it back; conflicts or
+unknown post-write state stay in the route journal for review. No concurrent
+administrator or other task editor should be operating during migration.
+This implementation was verified with native Windows PowerShell and a fake
+scheduler object, not using an actual task write. The writer does not set any
+security descriptor or try to read audit policy requiring elevated permissions. Validate scheduler
+XML/descriptor round-trip and sign-in on a disposable Windows account before
+connecting it to the paired PC. Do not route a task to the controller before
+its verified **precommit legacy / postcommit managed** sign-in dispatcher
+exists and passes pilot tests.
