@@ -81,7 +81,11 @@ $account=$null
 $registered=$false
 $password=ConvertTo-SecureString ('Case7!'+[guid]::NewGuid().ToString('N')) -AsPlainText -Force
 try{
-    $account=New-LocalUser -Name $userName -Password $password -AccountExpires (Get-Date).AddHours(1)
+    # Record only result codes for this nonce task on the disposable VM.
+    $channel=[Diagnostics.Eventing.Reader.EventLogConfiguration]::new('Microsoft-Windows-TaskScheduler/Operational')
+    $wasEnabled=$channel.IsEnabled
+    if(!$wasEnabled){$channel.IsEnabled=$true;$channel.SaveChanges()}
+    $account=New-LocalUser -Name $userName -Password $password -Description 'Temporary session lock CI account'
     $sid=$account.SID.Value
     $members=@(Get-LocalGroupMember -SID 'S-1-5-32-545'|ForEach-Object {$_.SID.Value})
     if($sid -cnotin $members){Add-LocalGroupMember -SID 'S-1-5-32-545' -Member $account}
@@ -107,10 +111,10 @@ try{
     $credential=[pscredential]::new($user,$password)
     $action=New-ScheduledTaskAction -Execute $exe -Argument ($base+'Contender') -WorkingDirectory $stage
     $settings=New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit ([TimeSpan]::FromMinutes(2))
-    $null=Register-ScheduledTask -TaskName $taskName -Action $action -Settings $settings -User $user -Password $credential.GetNetworkCredential().Password -RunLevel Limited
-    $registered=$true
     $leader=Start-Process -FilePath $exe -ArgumentList ($base+'Leader') -WorkingDirectory $stage -Credential $credential -LoadUserProfile -WindowStyle Hidden -PassThru
     $session=Wait-FixtureFile (Join-Path $data 'leader')
+    $null=Register-ScheduledTask -TaskName $taskName -Action $action -Settings $settings -User $user -Password $credential.GetNetworkCredential().Password -RunLevel Limited
+    $registered=$true
     $service=New-Object -ComObject Schedule.Service
     $service.Connect()
     $native=$service.GetFolder('\').GetTask($taskName)
@@ -122,6 +126,7 @@ try{
     Start-Sleep -Seconds 5
     $detail=Get-ScheduledTaskInfo -TaskName $taskName
     Write-Host ('Contender task result: 0x{0:X8}' -f $detail.LastTaskResult)
+    if($detail.LastTaskResult -eq 0x41303 -and !$instance){throw 'Scheduler did not issue a running instance.'}
     $result=Wait-FixtureFile (Join-Path $data 'contender')
     if($result -cne 'transferred' -or !$leader.WaitForExit(10000)){throw 'Incomplete transfer.'}
     Write-Host "PASS: same disposable owner, session $session held the worker lock, session 0 could enter only after release."
@@ -130,8 +135,8 @@ try{
         $events=@()
         try{$events=Get-WinEvent -FilterHashtable @{LogName='Microsoft-Windows-TaskScheduler/Operational';StartTime=(Get-Date).AddMinutes(-3)} -ErrorAction SilentlyContinue}catch{}
         foreach($event in $events){
-            $xml=[xml]$event.ToXml()
             if($event.ToXml().Contains($taskName)){
+                $xml=[xml]$event.ToXml()
                 $code=$xml.SelectSingleNode("//*[@Name='ResultCode' or @Name='ErrorCode']")
                 if($code){Write-Host ('Scheduler event {0}, code {1}' -f $event.Id,$code.InnerText)}
                 else{Write-Host ('Scheduler event '+$event.Id)}
@@ -141,6 +146,8 @@ try{
         Write-Host ('Final contender task result: 0x{0:X8}' -f $detail.LastTaskResult)
         Unregister-ScheduledTask -TaskName $taskName -Confirm:$false
     }
+    if($channel -and !$wasEnabled){$channel.IsEnabled=$false;$channel.SaveChanges()}
+    if($channel){$channel.Dispose()}
     if($account){Remove-LocalUser -SID $account.SID}
     $password.Dispose()
     if(Test-Path -LiteralPath $data){
