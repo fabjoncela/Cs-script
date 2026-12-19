@@ -36,21 +36,38 @@ function Get-PilotAgentLayout([byte[]]$Bytes,[string]$ExpectedDigest){
     $tokens=$null;$errors=$null
     $ast=[Management.Automation.Language.Parser]::ParseInput($script:Utf8.GetString($Bytes),[ref]$tokens,[ref]$errors)
     if($errors.Count){throw 'The pinned Windows HomeRemote file is not valid PowerShell.'}
-    # Extract only the two literal inventories from independently pinned HomeRemote.
+    # Read only literal inventory ASTs. Never execute code from the package being verified.
     $names=@('Get-HomeStarterPinnedModuleSet','Get-HomeStarterSettingsClosurePins')
     $sets=@{}
     foreach($name in $names){
         $fn=@($ast.FindAll({param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -ceq $name},$true))
-        if($fn.Count -ne 1){throw 'Pinned HomeRemote does not declare one exact module inventory.'}
-        if($fn[0].Body.Find({param($n) $n -is [Management.Automation.Language.CommandAst] -or
-            $n -is [Management.Automation.Language.VariableExpressionAst] -or $n -is [Management.Automation.Language.AssignmentStatementAst]},$true)){
-            throw 'Pinned module inventory is not static.'
+        if($fn.Count -ne 1 -or @($fn[0].Body.EndBlock.Statements).Count -ne 1){
+            throw 'Pinned HomeRemote does not declare one exact module inventory.'
         }
-        . ([scriptblock]::Create($fn[0].Extent.Text))
+        $return=$fn[0].Body.EndBlock.Statements[0]
+        if($return -isnot [Management.Automation.Language.ReturnStatementAst] -or
+           $return.Pipeline -isnot [Management.Automation.Language.PipelineAst] -or
+           @($return.Pipeline.PipelineElements).Count -ne 1 -or
+           $return.Pipeline.PipelineElements[0] -isnot [Management.Automation.Language.CommandExpressionAst]){
+            throw 'Pinned module inventory is not a static return.'
+        }
+        $expression=$return.Pipeline.PipelineElements[0].Expression
         $sets[$name]=[ordered]@{}
+        if($name -ceq $names[0]){
+            if($expression -isnot [Management.Automation.Language.ArrayExpressionAst]){throw 'Invalid literal lifecycle closure.'}
+            foreach($row in $expression.SafeGetValue()){
+                if($row -isnot [hashtable] -or $row.Count -ne 3 -or $row.Path -isnot [string]){throw 'Invalid literal lifecycle module.'}
+                $sets[$name].Add($row.Path,$row.Sha256)
+            }
+        }else{
+            if($expression -isnot [Management.Automation.Language.ConvertExpressionAst] -or $expression.Type.TypeName.FullName -cne 'ordered' -or
+               $expression.Child -isnot [Management.Automation.Language.HashtableAst]){throw 'Invalid literal Settings closure.'}
+            $literal=$expression.Child.SafeGetValue()
+            foreach($key in @($literal.Keys|Sort-Object -CaseSensitive)){
+                $sets[$name].Add($key,$literal[$key])
+            }
+        }
     }
-    foreach($row in (Get-HomeStarterPinnedModuleSet)){$sets[$names[0]].Add($row.Path,$row.Sha256)}
-    foreach($row in (Get-HomeStarterSettingsClosurePins).GetEnumerator()){$sets[$names[1]].Add($row.Key,$row.Value)}
     $layout=[ordered]@{}
     foreach($set in @('AgentLifecycle','Settings')){
         $pins=if($set -ceq 'Settings'){$sets[$names[1]]}else{$sets[$names[0]]}
