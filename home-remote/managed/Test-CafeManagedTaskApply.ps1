@@ -35,13 +35,16 @@ $result=& $m {
     $no={$script:prompts++;$false}
     $ok={$script:checks++;$true}
     $notOk={$script:checks++;$false}
+    Assert-Status 'NotConfigured' (Get-CafeManagedTaskRegistrationState $t)
     Assert-Status 'NotApproved' (Invoke-CafeManagedTaskEnrollment $t $no $ok)
     if($script:checks -ne 0 -or $script:creates -ne 0){throw 'Decline mutated the task.'}
     Assert-Status 'TrustRequired' (Invoke-CafeManagedTaskEnrollment $t $yes $notOk)
     if($script:creates -ne 0){throw 'Changed eligibility registered a task.'}
     Assert-Status 'Registered' (Invoke-CafeManagedTaskEnrollment $t $yes $ok)
     Assert-Status 'AlreadyConfigured' (Invoke-CafeManagedTaskEnrollment $t {throw 'Reprompt'} {throw 'Reregister'})
+    Assert-Status 'Configured' (Get-CafeManagedTaskRegistrationState $t)
     $entry.Definition.Actions.Only.Arguments='--scheduled --extra'
+    Assert-Status 'TaskNeedsReview' (Get-CafeManagedTaskRegistrationState $t)
     Assert-Status 'TaskNeedsReview' (Invoke-CafeManagedTaskEnrollment $t {throw 'Prompted for drifted task'} $ok)
     $script:registeredEntry=$null
     Assert-Status 'RegistrationUnverified' (Invoke-CafeManagedTaskEnrollment $t $yes $ok)

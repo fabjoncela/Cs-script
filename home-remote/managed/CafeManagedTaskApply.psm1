@@ -143,6 +143,48 @@ function Get-CafeManagedTaskEvidence([string]$Root,[string]$PublisherPin) {
     } $Root $PublisherPin $utf8
 }
 
+function Get-CafeManagedTaskRegistrationState($Task) {
+    $existing=Get-CafeManagedTaskRecord (Get-CafeManagedTaskFolder) $Task.Name
+    if(-not $existing){return 'NotConfigured'}
+    if(-not (Test-CafeManagedTaskRecord $existing $Task)){return 'TaskNeedsReview'}
+    return 'Configured'
+}
+
+function Get-CafeManagedHomeUpdateTaskStatus {
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)][ValidatePattern('\AS-1-5-21-(?:[0-9]+-){3}[0-9]+\z')][string]$PairedUserSid,
+        [Parameter(Mandatory)][ValidatePattern('\A[a-f0-9]{64}\z')][string]$IndependentPublisherPin,
+        [Parameter(Mandatory)][ValidatePattern('\A[a-f0-9]{64}\z')][string]$AuthenticatedControllerSha256
+    )
+    # For use by an already authenticated local controller. This is a
+    # read-only check of opt-in, not authorization supplied by a server job.
+    if($env:CAFE_LAUNCHER_TEST_MODE -ceq '1' -or -not [Environment]::UserInteractive){return 'Disabled'}
+    $user=[Security.Principal.WindowsIdentity]::GetCurrent()
+    $self=[Diagnostics.Process]::GetCurrentProcess()
+    try{
+        if($self.SessionId -eq 0 -or $user.IsSystem -or $user.User.Value -cne $PairedUserSid -or
+           [Security.Principal.WindowsPrincipal]::new($user).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)){return 'WrongOwner'}
+    }finally{$user.Dispose();$self.Dispose()}
+    $local=[Environment]::GetFolderPath([Environment+SpecialFolder]::LocalApplicationData)
+    if(-not $local -or $local -ine $env:LOCALAPPDATA){return 'InvalidLocalProfile'}
+    $root=Join-Path $local 'CafeLauncher\Managed'
+    try{
+        $evidence=Get-CafeManagedTaskEvidence $root $IndependentPublisherPin
+        if($evidence -cne 'ApprovedHome'){return $evidence}
+        $planned=& $planModule {
+            param($local,$sid)
+            New-CafeManagedHomeTaskPlan -LocalAppData $local -Mode HomePC -PairOwnerSid $sid -InteractiveUserSid $sid `
+                -HomeUpdateOptIn -SignedPairVerified -TrustedControllerVerified -MigrationVerified
+        } $local $PairedUserSid
+        if($planned.Status -cne 'CreateOnlyPending'){return $planned.Status}
+        $target=$planned.Task.Executable
+        $digest=& $coreModule {param($f) Get-CafeManagedSHA (Read-CafeManagedBytes $f 32MB)} $target
+        if($digest -cne $AuthenticatedControllerSha256){return 'TrustRequired'}
+        return (Get-CafeManagedTaskRegistrationState $planned.Task)
+    }catch{return 'TaskNeedsReview'}
+}
+
 function Install-CafeManagedHomeUpdateTask {
     [CmdletBinding(SupportsShouldProcess,ConfirmImpact='High')]
     param(
@@ -194,4 +236,4 @@ function Install-CafeManagedHomeUpdateTask {
     finally{if($held){$held.Dispose()}}
 }
 
-Export-ModuleMember -Function Install-CafeManagedHomeUpdateTask
+Export-ModuleMember -Function Install-CafeManagedHomeUpdateTask,Get-CafeManagedHomeUpdateTaskStatus
