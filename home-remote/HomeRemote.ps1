@@ -108,7 +108,7 @@ function Get-HomeManagedOpenCafeBootstrap([string]$Root) {
     $pins=[ordered]@{
         'CafeManagedSupervisor.psm1'='fcfba3acdb819ee275b27994c6bf85db485c71ef8bb724d0f494e48d149b0331'
         'CafeManagedGitHub.psm1'='f9d83b01f10e35ff7f0b8057a1ac2e662ecfb4490d0a1939dc8cf6946c9db607'
-        'CafeManagedDesktop.psm1'='a82f8b45f41ce165a1ce5133bc4a2bbeff7e15e214640a9025309122ca08d090'
+        'CafeManagedDesktop.psm1'='72d0de9ce48e2c2c15a2542355a204381b3bf3c45b81c98cafb01f83eab4236f'
         'CafeManagedOpenCafeHandoff.psm1'='7e205cd82cffe12f9118301af9c59da235f6379ea3070b89de87999f35419cca'
         'Start-CafeManagedOpenCafeHandoff.ps1'='542e6a93dc03c3af53b6a8214b83aa960e9b983b9bf0a9038abc546f495242e3'
     }
