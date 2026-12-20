@@ -1,5 +1,5 @@
 #Requires -Version 5.1
-# Read-only Home artifact gates. The offline verifier never opens an installed store.
+# Home artifact gates and private clean-install staging/first-launch coordination.
 Set-StrictMode -Version Latest
 $ErrorActionPreference='Stop'
 $script:Core=Import-Module (Join-Path $PSScriptRoot 'CafeManagedCore.psm1') -DisableNameChecking -PassThru
@@ -228,6 +228,84 @@ function New-HomeCleanBaselineAtNewRoot([string]$Destination,$Plan) {
             Remove-Item -LiteralPath $safe -Recurse -Force
         }
     }
+}
+
+function Invoke-HomeCleanFirstLaunchAtRoot($Plan,[scriptblock]$CheckCleanIdle,[scriptblock]$CandidateFactory,[int]$TimeoutSeconds=15){
+    # Private coordinator for a reviewed fixed local installer. The policy
+    # must prove other agent routes are retired, not merely find no PowerShell.
+    $fence=$null
+    $starter=$null
+    $attempt=$false
+    $confirmed=$false
+    $state='FirstLaunchBlocked'
+    try{
+        if(-not $CheckCleanIdle -or -not $CandidateFactory -or $TimeoutSeconds -lt 1 -or $TimeoutSeconds -gt 30){return $state}
+        $root=& $script:Core {param($p) Get-CafeManagedRoot $p} $Plan.Root
+        $supervisor=Import-Module (Join-Path $PSScriptRoot 'CafeManagedSupervisor.psm1') -DisableNameChecking -PassThru
+        $fence=& $supervisor {param($r) Enter-CafeManagedActivityFence -Root $r} $root
+        if($fence -isnot [IO.FileStream]){return 'DeferredBusy'}
+        if((Get-CafeManagedCurrent -Root $root).Status -cne 'NoCurrent' -or
+           (& $script:Provision {param($p) Test-ArtifactExists $p} (Join-Path $root 'migration.json')) -or
+           (Get-HomeOfflineHash (Read-HomeOfflineFile (Join-Path $root 'publisher-key.xml') 8192)) -cne $Plan.PublisherPin){
+            return 'NeedsReview'
+        }
+        $baseline=& $script:Core {
+            param($r,$version)
+            $key=Get-CafeManagedPublicKey $r
+            try{Get-CafeManagedVerifiedRelease $r $version $key}finally{$key.Dispose()}
+        } $root $Plan.Version
+        $manifest=Join-Path ([IO.Path]::GetDirectoryName($baseline.AgentPath)) 'manifest.json'
+        if((Get-HomeOfflineHash (Read-HomeOfflineFile $manifest 8192)) -cne $Plan.RuntimeManifestSha256 -or
+           (Get-HomeOfflineHash (Read-HomeOfflineFile $baseline.AgentPath 2MB)) -cne $Plan.AgentSha256){return 'NeedsReview'}
+        $idle={
+            $v=& $CheckCleanIdle $root
+            return ($v -is [bool] -and $v)
+        }.GetNewClosure()
+        if(-not (& $idle)){return 'DeferredBusy'}
+        $starter=& $CandidateFactory $root $fence $Plan.PublisherPin $idle
+        if($starter -isnot [hashtable] -or $starter.Count -ne 3){return $state}
+        foreach($name in @('StartCandidate','ReadCandidateHealth','StopCandidate')){
+            if($starter[$name] -isnot [scriptblock]){return $state}
+        }
+        $selected=Switch-CafeManagedRelease -Root $root -Version $Plan.Version -IdleCheck $idle
+        if($selected.Status -cne 'Activated'){return $selected.Status}
+        $candidate=[pscustomobject]@{Version=$selected.Version;LauncherPath=$selected.LauncherPath;AgentPath=$selected.AgentPath
+            AgentSha256=$Plan.AgentSha256;Nonce=[guid]::NewGuid().ToString('N')}
+        $attempt=$true
+        $state='CandidateUnhealthy'
+        $timer=[Diagnostics.Stopwatch]::StartNew()
+        $identity=& $starter.StartCandidate $candidate
+        if($identity -is [string] -and $identity -cmatch '\A[0-9A-Za-z-]{1,80}\z'){
+            while($timer.Elapsed.TotalSeconds -lt $TimeoutSeconds){
+                $health=& $starter.ReadCandidateHealth $candidate $identity
+                if($null -eq $health){Start-Sleep -Milliseconds 100;continue}
+                if($health -isnot [hashtable] -or $health.Count -ne 5 -or
+                   $health.ProcessIdentity -isnot [string] -or $health.ProcessIdentity -cne $identity -or
+                   $health.Version -isnot [string] -or $health.Version -cne $candidate.Version -or
+                   $health.AgentSha256 -isnot [string] -or $health.AgentSha256 -cne $candidate.AgentSha256 -or
+                   $health.Nonce -isnot [string] -or $health.Nonce -cne $candidate.Nonce -or
+                   $health.CheckedIn -isnot [bool] -or -not $health.CheckedIn){break}
+                if(-not (& $idle) -or $timer.Elapsed.TotalSeconds -ge $TimeoutSeconds -or
+                   (Get-HomeOfflineHash (Read-HomeOfflineFile $manifest 8192)) -cne $Plan.RuntimeManifestSha256){break}
+                $state='ConfirmationFailed'
+                if((Confirm-CafeManagedRelease -Root $root -Version $candidate.Version).Status -ne 'Confirmed'){break}
+                $confirmed=$true
+                # A confirmed pointer is not enough to claim work: there is
+                # still no activation marker, startup task or automatic update.
+                $state='VerifiedAwaitingEnrollment'
+                break
+            }
+        }
+    }catch{}finally{
+        if($attempt -and -not $confirmed){
+            try{
+                $exited=& $starter.StopCandidate
+                if($exited -isnot [bool] -or -not $exited){$state='CandidateExitUnverified'}
+            }catch{$state='CandidateExitUnverified'}
+        }
+        if($fence){$fence.Dispose()}
+    }
+    return $state
 }
 
 Export-ModuleMember -Function Test-CafeManagedHomeInstallInputs,Get-CafeManagedInstalledControllerEvidence

@@ -72,6 +72,35 @@ try{
     $badClean=$plan.Clone();$badClean.BootstrapManifestPin='0'*64
     Deny {& $preflight {param($d,$p) New-HomeCleanBaselineAtNewRoot $d $p} $rejected $badClean} '*Unexpected independent Home bootstrap*'
     Assert (-not (Test-Path -LiteralPath $rejected)) 'Rejected inputs published a baseline.'
+    $trial=@{Root=$clean;Version=$built.Version;PublisherPin=$plan.PublisherPin;AgentSha256=$verified.AgentSha256;RuntimeManifestSha256=$verified.RuntimeManifestSha256}
+    $flags=@{Launches=0;Stops=0;WrongNonce=$false}
+    $factory={
+        param($r,$lease,$pin,$idle)
+        if($lease.Name -ine (Join-Path $r 'activity.lock') -or -not (& $idle)){throw 'Expected exclusive clean first-launch fence.'}
+        return @{
+            StartCandidate={param($c) $flags.Launches++;return 'fixture-process'}.GetNewClosure()
+            ReadCandidateHealth={
+                param($c,$proc)
+                $nonce=if($flags.WrongNonce){'incorrect'}else{$c.Nonce}
+                return @{ProcessIdentity=$proc;Version=$c.Version;AgentSha256=$c.AgentSha256;Nonce=$nonce;CheckedIn=$true}
+            }.GetNewClosure()
+            StopCandidate={$flags.Stops++;return $true}.GetNewClosure()
+        }
+    }.GetNewClosure()
+    $notIdle=& $preflight {param($p,$f) Invoke-HomeCleanFirstLaunchAtRoot $p {return $false} $f} $trial $factory
+    Assert ($notIdle -ceq 'DeferredBusy' -and $flags.Launches -eq 0) 'An ineligible clean seat must not start a candidate.'
+    $started=& $preflight {param($p,$f) Invoke-HomeCleanFirstLaunchAtRoot $p {return $true} $f} $trial $factory
+    Assert ($started -ceq 'VerifiedAwaitingEnrollment' -and $flags.Launches -eq 1 -and $flags.Stops -eq 0 -and
+        -not (Test-Path -LiteralPath (Join-Path $clean 'migration.json'))) 'A verified first launch cannot imply enrollment.'
+    $duplicate=& $preflight {param($p,$f) Invoke-HomeCleanFirstLaunchAtRoot $p {return $true} $f} $trial $factory
+    Assert ($duplicate -ceq 'NeedsReview' -and $flags.Launches -eq 1) 'Duplicate attempt started a second process.'
+    $trial.Root=Join-Path $temp 'bad-health-baseline'
+    $null=& $preflight {param($d,$p) New-HomeCleanBaselineAtNewRoot $d $p} $trial.Root $plan
+    $flags.WrongNonce=$true
+    $unsuccessful=& $preflight {param($p,$f) Invoke-HomeCleanFirstLaunchAtRoot $p {return $true} $f} $trial $factory
+    $pending=& $preflight {param($r) Get-CafeManagedCurrent -Root $r} $trial.Root
+    Assert ($unsuccessful -ceq 'CandidateUnhealthy' -and $flags.Launches -eq 2 -and $flags.Stops -eq 1 -and
+        -not $pending.Confirmed -and -not (Test-Path -LiteralPath (Join-Path $trial.Root 'migration.json'))) 'Wrong check-in must leave the candidate unenrolled and request a bounded stop.'
     # Produce an independently signed pair with the same version and bootstrap
     # but without the new agent capability. Valid signatures are not sufficient.
     $legacySource=Join-Path $temp 'without-owner-lock'
