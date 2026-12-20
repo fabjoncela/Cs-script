@@ -345,16 +345,22 @@ function Test-CafeWindowsAdapterIdle($Context,[string]$Root) {
         return [bool]($snapshot -and -not $snapshot.inFlight)
     }catch{return $false}
 }
-function Wait-CafeWindowsAgentExit($Tracked,[int]$Milliseconds) {
+function Open-CafeWindowsAgentExitWitness($Tracked) {
     $process=$null
-    try{$process=[Diagnostics.Process]::GetProcessById([int]$Tracked.ProcessId)}
-    catch [ArgumentException]{return $true}
-    try{
-        if($process.HasExited){return $true}
-        if($process.StartTime.ToUniversalTime().Ticks -ne [long]$Tracked.ProcessStartedUtcTicks){return $true}
-        return $process.WaitForExit($Milliseconds)
-    }finally{$process.Dispose()}
+    try {
+        $process=[Diagnostics.Process]::GetProcessById([int]$Tracked.ProcessId)
+        # Cache the native handle before validating. Do not turn a later PID
+        # lookup, a reused PID, or an already-dead process into proof of exit.
+        if($process.Handle -eq [IntPtr]::Zero -or $process.HasExited -or
+           $process.StartTime.ToUniversalTime().Ticks -ne [long]$Tracked.ProcessStartedUtcTicks -or
+           $process.SessionId -ne [int]$Tracked.SessionId){return}
+        $witness=[pscustomobject]@{Process=$process}
+        $process=$null
+        return $witness
+    }catch{return}
+    finally{if($process){$process.Dispose()}}
 }
+
 function Stop-CafeWindowsAdapterGracefully($Context,$Launch,$Process) {
     $live=Find-CafeWindowsAdapterOwnedProcess $Context $Launch
     if(-not $live -or -not (Test-CafeWindowsAdapterStopCompatible $Context $Launch)){return $false}
@@ -370,9 +376,16 @@ function Stop-CafeWindowsAdapterGracefully($Context,$Launch,$Process) {
                      pid=$Launch.pid;processStartedUtcTicks=$Launch.processStartedUtcTicks;
                      requestId=(New-CafeWindowsAdapterNonce);requestedUtcTicks=[datetime]::UtcNow.Ticks}
     $path=Join-Path (Get-CafeWindowsAdapterRuntime $Context) ('agent-stop.'+$Launch.nonce+'.json')
-    Write-CafeWindowsAdapterJson $path $stop
-    $finished=& $Context.Host.Wait $live 12000
-    if($finished -isnot [bool] -or -not $finished){return $false}
+    $witness=$null
+    try{
+        if($Context.Host.ContainsKey('OpenExitWitness')){
+            $witness=& $Context.Host.OpenExitWitness $live
+            if(-not $witness -or $witness.Process.HasExited){return $false}
+        }
+        Write-CafeWindowsAdapterJson $path $stop
+        $finished=if($witness){$witness.Process.WaitForExit(12000)}else{& $Context.Host.Wait $live 12000}
+        if($finished -isnot [bool] -or -not $finished){return $false}
+    }finally{if($witness){$witness.Process.Dispose()}}
     # Don't trust a provider's successful wait until the exact process is gone.
     if(Find-CafeWindowsAdapterOwnedProcess $Context $Launch){return $false}
     $ack=Read-CafeWindowsAdapterJson ($path+'.ack')
@@ -490,7 +503,7 @@ function New-CafeWindowsLifecycleContext {
             Idle=$nativeIdle
             Find={param($ProcessId) Find-CafeWindowsAgentProcess $ProcessId}
             Start={param($Plan) Start-CafeWindowsAgentProcess $Plan}
-            Wait={param($Tracked,$Milliseconds) Wait-CafeWindowsAgentExit $Tracked $Milliseconds}
+            OpenExitWitness={param($Tracked) Open-CafeWindowsAgentExitWitness $Tracked}
         }
     }
     $exe=Join-Path ([Environment]::GetFolderPath([Environment+SpecialFolder]::System)) 'WindowsPowerShell\v1.0\powershell.exe'
