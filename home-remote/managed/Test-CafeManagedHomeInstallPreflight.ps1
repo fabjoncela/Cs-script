@@ -58,6 +58,20 @@ try{
     Assert ($installedHash -ceq (Hash $exe)) 'Installed read path did not bind the approved exact controller.'
     $wrong=$plan.Clone();$wrong.ControllerManifestPin='0'*64
     Deny {& $preflight {param($d,$p) Read-HomeInstalledControllerRelease $d $p} $controller $wrong} '*independent approval and signature*'
+    $clean=Join-Path $temp 'clean-baseline'
+    $built=& $preflight {param($d,$p) New-HomeCleanBaselineAtNewRoot $d $p} $clean $plan
+    Assert ($built.Status -ceq 'CleanBaselineStaged' -and $built.Version -ceq $prep.Version -and -not $built.ActivationAuthorized) 'A fresh baseline needs a verified staged runtime, not activation.'
+    foreach($p in @('current.json','migration.json','runtime','Device.json','.baseline-input')){
+        Assert (-not (Test-Path -LiteralPath (Join-Path $clean $p))) ('Unexpected enrollment or transient data: '+$p)
+    }
+    Assert ((Hash (Join-Path $clean 'entry\CafeManagedUpdateHost.exe')) -ceq (Hash $exe)) 'Clean baseline did not carry the approved controller.'
+    $versionInfo=& $preflight {param($d,$v) & $script:Core {param($r,$ver) $k=Get-CafeManagedPublicKey $r; try{ Get-CafeManagedVerifiedRelease $r $ver $k }finally{ $k.Dispose() }} $d $v} $clean $prep.Version
+    Assert ($versionInfo.Version -ceq $prep.Version -and (Hash $versionInfo.AgentPath) -ceq $verified.AgentSha256) 'Clean baseline did not store the verified agent.'
+    Deny {& $preflight {param($d,$p) New-HomeCleanBaselineAtNewRoot $d $p} $clean $plan} '*requires a new directory*'
+    $rejected=Join-Path $temp 'rejected-clean-baseline'
+    $badClean=$plan.Clone();$badClean.BootstrapManifestPin='0'*64
+    Deny {& $preflight {param($d,$p) New-HomeCleanBaselineAtNewRoot $d $p} $rejected $badClean} '*Unexpected independent Home bootstrap*'
+    Assert (-not (Test-Path -LiteralPath $rejected)) 'Rejected inputs published a baseline.'
     # Produce an independently signed pair with the same version and bootstrap
     # but without the new agent capability. Valid signatures are not sufficient.
     $legacySource=Join-Path $temp 'without-owner-lock'

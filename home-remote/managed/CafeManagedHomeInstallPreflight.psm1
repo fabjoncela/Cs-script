@@ -166,4 +166,68 @@ function Read-HomeInstalledControllerRelease([string]$Directory,$Plan) {
     }finally{$key.Dispose()}
 }
 
+function New-HomeCleanBaselineAtNewRoot([string]$Destination,$Plan) {
+    # Called from a trusted installer build step. This creates an inert store,
+    # not an enrollment; it does not produce a selection or migration marker.
+    $approved=Test-HomeOfflineInputTuple $Plan
+    $parent=Resolve-HomeOfflineInput ([IO.Path]::GetDirectoryName([IO.Path]::GetFullPath($Destination))) $true
+    $name=[IO.Path]::GetFileName($Destination)
+    if($name -cnotmatch '\A[A-Za-z0-9][A-Za-z0-9._-]{0,79}\z' -or $name.EndsWith('.')){
+        throw 'Invalid clean baseline directory name.'
+    }
+    $dest=Join-Path $parent $name
+    if(& $script:Provision {param($p) Test-ArtifactExists $p} $dest){throw 'Clean Home baseline requires a new directory.'}
+    $scratch=Join-Path $parent ('.cafe-clean-home-'+[guid]::NewGuid().ToString('N'))
+    $null=[IO.Directory]::CreateDirectory($scratch)
+    try{
+        $entry=Join-Path $scratch 'entry'
+        $null=[IO.Directory]::CreateDirectory($entry)
+        $sourceEntry=Resolve-HomeOfflineInput $Plan.ControllerDirectory $true
+        foreach($file in @{'CafeManagedUpdateHost.exe'=32MB;'home-setup-publisher.xml'=8192;'home-setup-controller.json'=4096;'home-setup-controller.sig'=512}.GetEnumerator()){
+            $bytes=Read-HomeOfflineFile (Join-Path $sourceEntry $file.Key) $file.Value
+            & $script:Provision {param($p,[byte[]]$b) Write-Artifact $p $b} (Join-Path $entry $file.Key) $bytes
+        }
+        if((Read-HomeInstalledControllerRelease $entry $Plan) -cne $approved.ControllerSha256){throw 'Staged Home controller changed.'}
+        $public=Read-HomeOfflineFile (Resolve-HomeOfflineInput $Plan.PublicKey $false) 8192
+        if((Get-HomeOfflineHash $public) -cne $Plan.PublisherPin){throw 'Staged publisher changed.'}
+        & $script:Provision {param($p,[byte[]]$b) Write-Artifact $p $b} (Join-Path $scratch 'publisher-key.xml') $public
+        $bootstrap=Resolve-HomeOfflineInput $Plan.BootstrapDirectory $true
+        & $script:Provision {
+            param($d,$src,$pub,$pin,$expected)
+            $bundle=Read-BootstrapBundle $src $pub $pin
+            if($bundle.Digest -cne $expected){throw 'Staged Home bootstrap changed.'}
+            $null=Publish-BootstrapDirectory (Join-Path $d 'bootstrap') $bundle $pub $pin
+        } $scratch $bootstrap $public $Plan.PublisherPin $approved.BootstrapManifestSha256
+        $runtime=Resolve-HomeOfflineInput $Plan.RuntimeDirectory $true
+        $assets=Join-Path $scratch '.baseline-input'
+        $null=[IO.Directory]::CreateDirectory($assets)
+        foreach($file in @{'cafe-home-runtime.zip'=16MB;'cafe-home-runtime.manifest.json'=8192;'cafe-home-runtime.manifest.sig'=512}.GetEnumerator()){
+            $bytes=Read-HomeOfflineFile (Join-Path $runtime $file.Key) $file.Value
+            & $script:Provision {param($p,[byte[]]$b) Write-Artifact $p $b} (Join-Path $assets $file.Key) $bytes
+        }
+        $manifest=Join-Path $assets 'cafe-home-runtime.manifest.json'
+        $package=Join-Path $assets 'cafe-home-runtime.zip'
+        $signature=Join-Path $assets 'cafe-home-runtime.manifest.sig'
+        if((Get-HomeOfflineHash (Read-HomeOfflineFile $manifest 8192)) -cne $approved.RuntimeManifestSha256 -or
+           (Get-HomeOfflineHash (Read-HomeOfflineFile $package 16MB)) -cne $approved.RuntimeZipSha256){throw 'Staged Home runtime changed.'}
+        $staged=Stage-CafeManagedRelease -Root $scratch -ManifestPath $manifest -SignaturePath $signature -PackagePath $package
+        if($staged.Status -cne 'Staged' -or $staged.Version -cne $approved.RuntimeVersion -or
+           (Get-CafeManagedCurrent -Root $scratch).Status -cne 'NoCurrent'){throw 'Expected only a staged clean Home baseline.'}
+        [IO.File]::Delete($manifest)
+        [IO.File]::Delete($package)
+        [IO.File]::Delete($signature)
+        [IO.Directory]::Delete($assets)
+        # Directory.Move fails if a second installer created the destination.
+        [IO.Directory]::Move($scratch,$dest)
+        return [pscustomobject]@{Status='CleanBaselineStaged';Version=$staged.Version;ActivationAuthorized=$false}
+    }finally{
+        if([IO.Directory]::Exists($scratch)){
+            $safe=Resolve-HomeOfflineInput $scratch $true
+            if($safe -cne $scratch -or [IO.Path]::GetDirectoryName($safe) -cne $parent -or
+               [IO.Path]::GetFileName($safe) -cnotmatch '\A\.cafe-clean-home-[a-f0-9]{32}\z'){throw 'Unexpected clean Home scratch path.'}
+            Remove-Item -LiteralPath $safe -Recurse -Force
+        }
+    }
+}
+
 Export-ModuleMember -Function Test-CafeManagedHomeInstallInputs,Get-CafeManagedInstalledControllerEvidence

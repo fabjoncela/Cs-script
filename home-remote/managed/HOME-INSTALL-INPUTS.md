@@ -25,3 +25,9 @@ powershell.exe -NoProfile -NonInteractive -File home-remote/managed/Test-CafeMan
 
 
 The separate Get-CafeManagedInstalledControllerEvidence reader checks the exact installed controller against the independently approved version, manifest digest, and pinned publisher for the current non-elevated owner. It rejects a substituted publisher, manifest, or executable. VerifiedInstalledBytes is point-in-time evidence only; it neither activates updates nor replaces the signed route and live owner/worker proofs.
+
+### Clean first installation
+
+The clean baseline builder prepares a new, inert store from the independently approved controller, runtime and bootstrap. It rechecks the staged bytes and refuses to replace an existing destination. It does not need a legacy BAT, pairing, launcher shutdown, or route snapshot. It deliberately leaves no active version or enrollment marker.
+
+Before a clean install can enable auto-update, select and start the verified baseline through a trusted local installer, use the normal owner-only pairing flow, confirm the exact agent checks in, and only then enroll the signed-in user in automatic updates. A failed installation must not touch an existing Cafe store or pair. Test the first enrollment and then a real upgrade and rollback between two supported releases; the clean path avoids migrating a live old agent but does not remove update verification.
