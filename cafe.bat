@@ -13784,7 +13784,7 @@ function Confirm-CafeDoAllFaceit([string]$ProfileName,[long]$SteamUserId) {
         $expected=Get-FaceitExpectedAccount -ProfileName $ProfileName
         $chrome=Get-ChromePath
         $runtime=Get-FaceitPortableRuntimePath
-        $client=Find-App -Paths @("$env:ProgramFiles\FACEIT ACaceitclient.exe","${env:ProgramFiles(x86)}\FACEIT ACaceitclient.exe")
+        $client=Find-App -Paths @("$env:ProgramFiles\FACEIT AC\faceitclient.exe","${env:ProgramFiles(x86)}\FACEIT AC\faceitclient.exe")
         if($expected -cnotmatch '^[A-Za-z0-9_-]{1,32}$' -or -not $chrome -or -not $client -or -not (Test-Path -LiteralPath $runtime -PathType Leaf)){
             return @{Status='faceit_setup'}
         }
