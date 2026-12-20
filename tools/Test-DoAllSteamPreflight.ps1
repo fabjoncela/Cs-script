@@ -103,6 +103,15 @@ try{
     if((Confirm-CafeDoAllFaceit -ProfileName 'FabMode' -SteamUserId 21).Status -cne 'faceit_setup'){
         throw 'Missing Anti-Cheat must stop Do All before sign-in.'
     }
+    $helperAst=$ast.Find({param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -ceq 'Get-FaceitLoginHelperPath'},$true)
+    $helper=$helperAst.Extent.Text
+    if(-not $helper.Contains('if substring || (ignoreCase && label != "")') -or
+       -not $helper.Contains('(substring ? 2 : 0) | (ignoreCase ? 1 : 0)') -or
+       -not $helper.Contains('FindVisibleControl(root, automation, label, 50000, true, false, 0, purpose = "anticheat")') -or
+       -not $helper.Contains('accept := 0, ignoreCase := false)') -or
+       -not $helper.Contains('if match')){
+        throw 'The Anti-Cheat button must match by exact name ignoring case, without changing other control searches or accepting duplicates.'
+    }
     'Do All FACEIT lookup fixtures passed (no real launch or sign-in).'
     'Do All Steam preflight and bounded outcome fixtures passed (no actual launch or credential entry).'
 }finally{
