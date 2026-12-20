@@ -22,3 +22,6 @@ Run the command below. It builds a disposable inert x64 PE but never launches it
 ~~~powershell
 powershell.exe -NoProfile -NonInteractive -File home-remote/managed/Test-CafeManagedHomeInstallPreflight.ps1
 ~~~
+
+
+The separate Get-CafeManagedInstalledControllerEvidence reader checks the exact installed controller against the independently approved version, manifest digest, and pinned publisher for the current non-elevated owner. It rejects a substituted publisher, manifest, or executable. VerifiedInstalledBytes is point-in-time evidence only; it neither activates updates nor replaces the signed route and live owner/worker proofs.

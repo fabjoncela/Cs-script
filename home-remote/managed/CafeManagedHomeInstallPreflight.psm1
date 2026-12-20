@@ -1,5 +1,5 @@
 #Requires -Version 5.1
-# Read-only offline Home migration artifact gate. It never opens an installed store.
+# Read-only Home artifact gates. The offline verifier never opens an installed store.
 Set-StrictMode -Version Latest
 $ErrorActionPreference='Stop'
 $script:Core=Import-Module (Join-Path $PSScriptRoot 'CafeManagedCore.psm1') -DisableNameChecking -PassThru
@@ -128,4 +128,42 @@ function Test-CafeManagedHomeInstallInputs {
         ControllerManifestPin=$IndependentControllerManifestSha256;RuntimeManifestPin=$IndependentRuntimeManifestSha256;BootstrapManifestPin=$IndependentBootstrapManifestSha256
     })
 }
-Export-ModuleMember -Function Test-CafeManagedHomeInstallInputs
+function Get-CafeManagedInstalledControllerEvidence {
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)][ValidatePattern('\AS-1-5-21-(?:[0-9]+-){3}[0-9]+\z')][string]$PairedUserSid,
+        [Parameter(Mandatory)][ValidatePattern('\A[0-9]{4}\.[0-9]{2}\.[0-9]{2}\.[1-9][0-9]{0,8}\z')][string]$ControllerVersion,
+        [Parameter(Mandatory)][ValidatePattern('\A[a-f0-9]{64}\z')][string]$IndependentControllerManifestSha256
+    )
+    # The pinned manifest digest and expected version must already come
+    # from independent installation approval, never from the entry folder.
+    $notVerified=[pscustomobject]@{Status='Unverified';ActivationAuthorized=$false}
+    if($env:CAFE_LAUNCHER_TEST_MODE -ceq '1' -or -not [Environment]::UserInteractive){return $notVerified}
+    try{
+        $identity=[Security.Principal.WindowsIdentity]::GetCurrent()
+        $process=[Diagnostics.Process]::GetCurrentProcess()
+        try{
+            if(-not $identity.IsAuthenticated -or $identity.IsSystem -or $process.SessionId -eq 0 -or
+                $identity.User.Value -cne $PairedUserSid -or
+                [Security.Principal.WindowsPrincipal]::new($identity).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)){return $notVerified}
+        }finally{$process.Dispose();$identity.Dispose()}
+        $local=[Environment]::GetFolderPath([Environment+SpecialFolder]::LocalApplicationData)
+        if(-not $local -or $env:LOCALAPPDATA -ine $local){return $notVerified}
+        $dir=& $script:Provision {param($p) Resolve-Artifact $p $true} (Join-Path $local 'CafeLauncher\Managed\entry')
+        $plan=@{PublisherPin=$script:Publisher;ControllerManifestPin=$IndependentControllerManifestSha256;ControllerVersion=$ControllerVersion}
+        $digest=Read-HomeInstalledControllerRelease $dir $plan
+        return [pscustomobject]@{Status='VerifiedInstalledBytes';ActivationAuthorized=$false;ControllerSha256=$digest;PublisherSha256=$plan.PublisherPin}
+    }catch{return $notVerified}
+}
+
+function Read-HomeInstalledControllerRelease([string]$Directory,$Plan) {
+    $public=Read-HomeOfflineFile (Join-Path $Directory 'home-setup-publisher.xml') 8192
+    if((Get-HomeOfflineHash $public) -cne $Plan.PublisherPin){throw 'Installed publisher differs from independent approval.'}
+    $key=& $script:Provision {param([byte[]]$b) Read-PublisherKey $b $false} $public
+    try{
+        if($key.KeySize -lt 3072){throw 'Invalid Home controller publisher size.'}
+        return (Read-HomeOfflineController $Directory $public $key $Plan)
+    }finally{$key.Dispose()}
+}
+
+Export-ModuleMember -Function Test-CafeManagedHomeInstallInputs,Get-CafeManagedInstalledControllerEvidence

@@ -54,6 +54,10 @@ try{
     $verified=Verify $plan
     Assert ($verified.Status -ceq 'ArtifactsVerifiedNotInstalled' -and -not $verified.ActivationAuthorized -and
         $verified.ControllerSha256 -ceq (Hash $exe) -and $verified.RuntimeVersion -ceq $prep.Version) 'Verified tuple lost exact component identity or asserted activation.'
+    $installedHash=& $preflight {param($d,$p) Read-HomeInstalledControllerRelease $d $p} $controller $plan
+    Assert ($installedHash -ceq (Hash $exe)) 'Installed read path did not bind the approved exact controller.'
+    $wrong=$plan.Clone();$wrong.ControllerManifestPin='0'*64
+    Deny {& $preflight {param($d,$p) Read-HomeInstalledControllerRelease $d $p} $controller $wrong} '*independent approval and signature*'
     # Produce an independently signed pair with the same version and bootstrap
     # but without the new agent capability. Valid signatures are not sufficient.
     $legacySource=Join-Path $temp 'without-owner-lock'
@@ -82,6 +86,7 @@ try{
     $signedExe=Join-Path $controller 'CafeManagedUpdateHost.exe'
     [IO.File]::AppendAllText($signedExe,'tamper')
     Deny {Verify $plan} '*Home controller bytes do not match*'
+    Deny {& $preflight {param($d,$p) Read-HomeInstalledControllerRelease $d $p} $controller $plan} '*Home controller bytes do not match*'
     [IO.File]::Copy($exe,$signedExe,$true)
     $runtimeZip=Join-Path $runtime 'cafe-home-runtime.zip'
     $zip=[IO.File]::ReadAllBytes($runtimeZip)
