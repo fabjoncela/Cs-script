@@ -1,0 +1,72 @@
+name: Disposable Cafe managed installer acceptance
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - '.github/workflows/cafe-managed-setup-acceptance.yml'
+      - 'launcher/managed/Test-CafeHostedInternetInstaller.ps1'
+      - 'launcher/managed/Invoke-CafeHostedInternetInstallerChild.ps1'
+      - 'launcher/managed/New-CafeHostedTransitionFixture.ps1'
+      - 'launcher/managed/Test-CafeHostedTransitionDialog.ps1'
+      - 'launcher/managed/Test-CafeHostedSupervisorFixture.ps1'
+      - 'launcher/managed/New-CafeHostedProtected15Fixture.ps1'
+      - 'launcher/managed/hosted-release-evidence/**'
+
+permissions:
+  contents: read
+  attestations: read
+  actions: read
+
+jobs:
+  acceptance:
+    if: github.repository == 'fabjoncela/Cs-script' && github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'dot/review-cafe-hosted-acceptance-14'
+    runs-on: windows-2025
+    timeout-minutes: 12
+    strategy:
+      fail-fast: false
+      matrix:
+        scenario: [native, consent, supervisor, protected15, public15]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: acceptance
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: 8e21195e472369855fbfda8f3fa45f054fb045f2
+          path: approved-source
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: matrix.scenario == 'consent'
+        with:
+          ref: 7491b441577ac0395b30704578d91131e9194ace
+          path: seed-source
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: matrix.scenario == 'consent'
+        with:
+          ref: 4bdb5da15201e7e3a27bd43baaa8dbb148b0e2e2
+          path: transition-source
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: matrix.scenario == 'protected15' || matrix.scenario == 'public15'
+        with:
+          ref: dc3ef21416c18254dc38d5bbb0f50765f026b6a5
+          path: protected15-seed
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: matrix.scenario == 'protected15' || matrix.scenario == 'public15'
+        with:
+          ref: dae233fb3bd0438bb3e8d1ee6ff1b59e4b9c97ef
+          path: protected15-generator
+          persist-credentials: false
+      - name: Exercise pinned setup in a fresh standard-user profile
+        shell: powershell
+        env:
+          TEST_INSTALL_AUTHORIZED: 'true'
+          CAFE_TEST_CASE: ${{ matrix.scenario }}
+          TEST_INSTALLER_SHA256: 080fe572b4c677e01bcb5b55ff7d0fc14e7c19fdc37c2fe9b0a7b15678423566
+          TEST_PUBLISHER_SHA256: 150d98cfd26b6e5e0f99f8bb0bfebfcaf5b652620e41f1c741cc07f67cbeccba
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          & ./acceptance/launcher/managed/Test-CafeHostedInternetInstaller.ps1 -ApprovedSource ./approved-source
