@@ -508,4 +508,53 @@ function Start-CafeManagedHomeBaseline {
     }catch{return 'FirstLaunchBlocked'}
 }
 
-Export-ModuleMember -Function Test-CafeManagedHomeInstallInputs,Get-CafeManagedInstalledControllerEvidence,Initialize-CafeManagedHomeBaseline,Start-CafeManagedHomeBaseline
+function Get-CafeManagedHomeCleanEnrollmentEvidence {
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)][ValidatePattern('\A[0-9]{4}\.[0-9]{2}\.[0-9]{2}\.[1-9][0-9]{0,8}\z')][string]$ControllerVersion,
+        [Parameter(Mandatory)][ValidatePattern('\A[0-9]{4}\.[0-9]{2}\.[0-9]{2}\.[1-9][0-9]{0,8}\z')][string]$RuntimeVersion,
+        [Parameter(Mandatory)][ValidatePattern('\A[a-f0-9]{64}\z')][string]$IndependentControllerManifestSha256,
+        [Parameter(Mandatory)][ValidatePattern('\A[a-f0-9]{64}\z')][string]$IndependentRuntimeManifestSha256,
+        [Parameter(Mandatory)][ValidatePattern('\A[a-f0-9]{64}\z')][string]$IndependentBootstrapManifestSha256
+    )
+    $blocked=[pscustomobject]@{Status='Unverified';ActivationAuthorized=$false}
+    if($env:CAFE_LAUNCHER_TEST_MODE -ceq '1' -or -not [Environment]::UserInteractive){return $blocked}
+    try{
+        $local=[Environment]::GetFolderPath([Environment+SpecialFolder]::LocalApplicationData)
+        if(-not $local -or $env:LOCALAPPDATA -ine $local){return $blocked}
+        $root=Join-Path $local 'CafeLauncher\Managed'
+        $sid=Get-HomeCleanLaunchReceiptOwner
+        $installed=Get-CafeManagedInstalledControllerEvidence -PairedUserSid $sid -ControllerVersion $ControllerVersion -IndependentControllerManifestSha256 $IndependentControllerManifestSha256
+        if($installed.Status -cne 'VerifiedInstalledBytes'){return $blocked}
+        if(& $script:Provision {param($r) Test-ArtifactExists (Join-Path $r 'migration.json')} $root){return $blocked}
+        $eligible=& $script:Provision {
+            param($c,$encoding)
+            $remote=Join-Path $c 'HomeRemote'
+            $null=Resolve-Artifact (Join-Path $remote 'Device.json') $false
+            if(Test-ArtifactExists (Join-Path $remote 'UnpairPending')){return $false}
+            return (($encoding.GetString((Read-Artifact (Join-Path $c 'DeviceSettings.json') 1MB))|ConvertFrom-Json).Environment -ceq 'HomePC')
+        } (Join-Path $local 'CafeLauncher') $script:Utf8
+        if($eligible -isnot [bool] -or -not $eligible){return $blocked}
+        $sessions=Import-Module (Join-Path $PSScriptRoot 'CafeManagedHomeSessionObservation.psm1') -PassThru
+        if((& $sessions {Get-CafeObservedInteractiveSession}) -cne 'SingleObservedInteractiveSession'){return $blocked}
+        $current=Get-CafeManagedCurrent -Root $root
+        if($current.Status -cne 'Active' -or -not $current.Confirmed -or $current.Version -cne $RuntimeVersion){return $blocked}
+        $meta=Join-Path ([IO.Path]::GetDirectoryName($current.AgentPath)) 'manifest.json'
+        if((Get-HomeOfflineHash (Read-HomeOfflineFile $meta 8192)) -cne $IndependentRuntimeManifestSha256){return $blocked}
+        $plan=@{Version=$RuntimeVersion;PublisherPin=$script:Publisher;ControllerSha256=$installed.ControllerSha256
+            RuntimeManifestSha256=$IndependentRuntimeManifestSha256;BootstrapManifestPin=$IndependentBootstrapManifestSha256
+            AgentSha256=(Get-HomeOfflineHash (Read-HomeOfflineFile $current.AgentPath 2MB))}
+        if(-not (Test-HomeCleanBootstrapAtRoot $root $plan)){return $blocked}
+        $receipt=Read-HomeCleanLaunchReceipt $plan $root
+        $win=Import-Module (Join-Path $PSScriptRoot 'CafeManagedWindowsLifecycle.psm1') -DisableNameChecking -PassThru
+        $live=& $win {
+            param($r,$proof)
+            $context=New-CafeWindowsLifecycleContext -Root $r -InteractiveIdleCheck {$false}
+            Test-CafeRetainedFirstCheckIn $context $proof ([DateTime]::UtcNow.Ticks)
+        } $root $receipt
+        if($live -isnot [bool] -or -not $live){return $blocked}
+        return [pscustomobject]@{Status='FreshExactMaintenanceCheckIn';ActivationAuthorized=$false;Version=$RuntimeVersion}
+    }catch{return $blocked}
+}
+
+Export-ModuleMember -Function Test-CafeManagedHomeInstallInputs,Get-CafeManagedInstalledControllerEvidence,Initialize-CafeManagedHomeBaseline,Start-CafeManagedHomeBaseline,Get-CafeManagedHomeCleanEnrollmentEvidence
