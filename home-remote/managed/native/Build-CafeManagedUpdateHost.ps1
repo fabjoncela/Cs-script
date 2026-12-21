@@ -2,11 +2,15 @@
 [CmdletBinding()]
 param(
     [Parameter(Mandatory)][string]$OutputDirectory,
-    [switch]$Fixture
+    [switch]$Fixture,[switch]$ControllerPreview
 )
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 
+if ($Fixture -and $ControllerPreview) { throw 'Choose one build kind.' }
+if (-not $Fixture -and -not $ControllerPreview) {
+    throw 'Production setup and sign-in routes are not implemented. No production executable was built.'
+}
 $entry = 'Invoke-CafeManagedHomeController.ps1'
 $managed = Split-Path -Parent $PSScriptRoot
 $source = if ($Fixture) { Join-Path $PSScriptRoot 'fixture' } else { $managed }
@@ -40,7 +44,7 @@ if (-not (Test-Path -LiteralPath $csc -PathType Leaf)) { throw 'The fixed x64 Wi
 $stage = Join-Path $parent ('.cafe-home-native-build-' + [guid]::NewGuid().ToString('N'))
 $stageFiles = [Collections.Generic.List[string]]::new()
 $publicStage = Join-Path $stage 'output'
-$exeName = if ($Fixture) { 'CafeManagedUpdateHost.Fixture.exe' } else { 'CafeManagedUpdateHost.exe' }
+$exeName = if ($Fixture) { 'CafeManagedUpdateHost.Fixture.exe' } else { 'CafeManagedUpdateHost.Preview.exe' }
 $exe = Join-Path $publicStage $exeName
 try {
     $null = [IO.Directory]::CreateDirectory($publicStage)
@@ -103,7 +107,7 @@ try {
     if ($LASTEXITCODE -ne 0 -or -not [IO.File]::Exists($exe)) { throw 'Native Home controller compilation failed.' }
     [IO.Directory]::Move($publicStage, $output)
     [pscustomobject]@{
-        Status = if ($Fixture) { 'InertFixture' } else { 'PreparedUnsigned' }
+        Status = if ($Fixture) { 'InertFixture' } else { 'ControllerPreviewNotInstallable' }
         Executable = Join-Path $output $exeName
         Sha256 = (Get-FileHash -LiteralPath (Join-Path $output $exeName) -Algorithm SHA256).Hash.ToLowerInvariant()
     }

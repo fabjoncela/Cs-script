@@ -1,6 +1,6 @@
 # Native Home controller dispatch (scaffolding)
 
-The production implementation **Invoke-CafeManagedHomeController.ps1** does not exist yet. These files do not migrate a PC, update a task, perform a staged rollback or launch Cafe. The normal builder fails before creating output until the reviewed production entry and its fixed dependencies exist. Do not rename or approve the inert fixture as a production controller.
+The draft controller dispatches the scheduled update route only when the fixed installed controller matches the publisher-signed route intent and the committed per-user approval. It does not yet implement setup, sign-in, or desktop launch. The installer still needs to persist the exact signed intent and signature during enrollment. Do not use the inert fixture or this preview as a production controller. The normal build explicitly refuses to emit a production executable. Use -ControllerPreview only for an offline build check; the filename is deliberately not the installed controller name.
 
 The Windows x64 .NET Framework launcher accepts one case-sensitive argument:
 

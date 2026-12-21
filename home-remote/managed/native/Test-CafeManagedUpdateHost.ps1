@@ -26,13 +26,11 @@ function Invoke-Fixture([string]$Exe, [string]$Arguments) {
     finally { $p.Dispose() }
 }
 try {
-    # Production must not substitute the fixture.
-    if (-not (Test-Path -LiteralPath (Join-Path (Split-Path -Parent $PSScriptRoot) 'Invoke-CafeManagedHomeController.ps1'))) {
-        $failure = $null
-        try { & $builder -OutputDirectory $unsigned } catch { $failure = $_.Exception.Message }
-        if ($failure -notlike '*implementation is missing*' -or (Test-Path -LiteralPath $unsigned)) {
-            throw 'An absent production entry did not fail closed.'
-        }
+    # The partial implementation must not emit production artifacts.
+    $failure = $null
+    try { & $builder -OutputDirectory $unsigned } catch { $failure = $_.Exception.Message }
+    if ($failure -notlike '*No production executable was built*' -or (Test-Path -LiteralPath $unsigned)) {
+        throw 'An incomplete production controller did not fail closed.'
     }
     # Inject a transitive sibling import into a private copy of the inert
     # fixture. The actual builder must reject it before producing any EXE.
