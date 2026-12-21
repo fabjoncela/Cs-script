@@ -49,8 +49,10 @@ function Test-CafeManagedTaskRecord($Entry,$Task) {
         }
         $t=$d.Triggers.Item(1)
         $a=$d.Actions.Item(1)
+        $repeatMatches=if($Task.RepeatMinutes -eq 0){[string]::IsNullOrEmpty([string]$t.Repetition.Interval)}
+        else{Test-CafeManagedTaskDuration $t.Repetition.Interval $Task.RepeatMinutes}
         return ($t.Type -eq 9 -and $t.Enabled -and (Test-CafeManagedTaskSid $t.UserId $Task.UserSid) -and
-                (Test-CafeManagedTaskDuration $t.Delay 1) -and (Test-CafeManagedTaskDuration $t.Repetition.Interval $Task.RepeatMinutes) -and
+                (Test-CafeManagedTaskDuration $t.Delay 1) -and $repeatMatches -and
                 -not $t.Repetition.Duration -and -not $t.Repetition.StopAtDurationEnd -and
                 $a.Type -eq 0 -and $a.Path -ieq $Task.Executable -and $a.Arguments -ceq $Task.Arguments -and
                 $a.WorkingDirectory -ieq $Task.WorkingDirectory)
@@ -105,7 +107,7 @@ function New-CafeManagedTaskNative($Task) {
     $trigger=$definition.Triggers.Create(9) # TASK_TRIGGER_LOGON
     $trigger.UserId=$Task.UserSid
     $trigger.Delay='PT1M'
-    $trigger.Repetition.Interval='PT'+$Task.RepeatMinutes+'M'
+    if($Task.RepeatMinutes -gt 0){$trigger.Repetition.Interval='PT'+$Task.RepeatMinutes+'M'}
     $action=$definition.Actions.Create(0) # TASK_ACTION_EXEC
     $action.Path=$Task.Executable
     $action.Arguments=$Task.Arguments
