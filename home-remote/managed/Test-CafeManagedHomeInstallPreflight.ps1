@@ -78,7 +78,7 @@ try{
         param($r,$lease,$pin,$idle)
         if($lease.Name -ine (Join-Path $r 'activity.lock') -or -not (& $idle)){throw 'Expected exclusive clean first-launch fence.'}
         return @{
-            StartCandidate={param($c) $flags.Launches++;return 'fixture-process'}.GetNewClosure()
+            StartCandidate={param($c) $flags.Launches++;return '110-440'}.GetNewClosure()
             ReadCandidateHealth={
                 param($c,$proc)
                 $nonce=if($flags.WrongNonce){'incorrect'}else{$c.Nonce}
@@ -92,9 +92,19 @@ try{
     Assert ($blocked -ceq 'NeedsReview' -and $flags.Launches -eq 0) 'The wrong independent controller pin must block launch.'
     $notIdle=& $preflight {param($p,$f) Invoke-HomeCleanFirstLaunchAtRoot $p {return $false} $f} $trial $factory
     Assert ($notIdle -ceq 'DeferredBusy' -and $flags.Launches -eq 0) 'An ineligible clean seat must not start a candidate.'
-    $started=& $preflight {param($p,$f) Invoke-HomeCleanFirstLaunchAtRoot $p {return $true} $f} $trial $factory
+    $started=& $preflight {param($p,$f) Invoke-HomeCleanFirstLaunchAtRoot $p {return $true} $f -RecordReceipt} $trial $factory
     Assert ($started -ceq 'VerifiedAwaitingEnrollment' -and $flags.Launches -eq 1 -and $flags.Stops -eq 0 -and
         -not (Test-Path -LiteralPath (Join-Path $clean 'migration.json'))) 'A verified first launch cannot imply enrollment.'
+    $receipt=& $preflight {param($p,$r) Read-HomeCleanLaunchReceipt $p $r} $trial $clean
+    Assert ($receipt.processIdentity -ceq '110-440' -and $receipt.agentSha256 -ceq $trial.AgentSha256) 'The check-in receipt lost the exact candidate identity.'
+    $wrongReceipt=$trial.Clone();$wrongReceipt.BootstrapManifestPin='0'*64
+    Deny {& $preflight {param($p,$r) Read-HomeCleanLaunchReceipt $p $r} $wrongReceipt $clean} '*does not match this install*'
+    $otherReceipt=Join-Path $temp 'other-receipt'
+    [void][IO.Directory]::CreateDirectory($otherReceipt)
+    [IO.File]::Copy((Join-Path $clean 'home-first-checkin.bin'),(Join-Path $otherReceipt 'home-first-checkin.bin'))
+    $transplanted=$false
+    try{$null=& $preflight {param($p,$r) Read-HomeCleanLaunchReceipt $p $r} $trial $otherReceipt}catch{$transplanted=$true}
+    Assert $transplanted 'A receipt copied to a different install must be rejected.'
     $duplicate=& $preflight {param($p,$f) Invoke-HomeCleanFirstLaunchAtRoot $p {return $true} $f} $trial $factory
     Assert ($duplicate -ceq 'NeedsReview' -and $flags.Launches -eq 1) 'Duplicate attempt started a second process.'
     $trial.Root=Join-Path $temp 'bad-health-baseline'
@@ -110,7 +120,7 @@ try{
     $midrun={
         param($r,$lease,$pin,$idle)
         return @{
-            StartCandidate={param($c) return 'fixture-process'}
+            StartCandidate={param($c) return '110-440'}
             ReadCandidateHealth={
                 param($c,$proc)
                 [IO.File]::AppendAllText($changedController,'invalid replacement')

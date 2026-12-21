@@ -312,6 +312,26 @@ try{
         Assert-True (-not (& $initial.ReadCandidateHealth $candidate 'wrong-identity')) 'Other processes may not supply health.'
         $health=& $initial.ReadCandidateHealth $candidate $identity
         Assert-True ($health.CheckedIn -and $health.ProcessIdentity -ceq $identity -and $health.Nonce -ceq $candidate.Nonce) 'Real migration health format not supplied.'
+        $retained=[pscustomobject]@{
+            ownerSid=$owner;version=$baseline;agentSha256=$digest;processIdentity=$identity
+            observedUtcTicks=[DateTime]::UtcNow.Ticks
+        }
+        $verifyReceipt={
+            param($receipt)
+            & $sip {param($r,$h,$proof)
+                $c=New-CafeWindowsLifecycleContext -Root $r -FixtureHost $h
+                Test-CafeRetainedFirstCheckIn $c $proof ([DateTime]::UtcNow.Ticks)
+            } $fresh $fixtureHost $receipt
+        }
+        Assert-True (-not (& $verifyReceipt $retained)) 'An unconfirmed pointer must not qualify for enrollment.'
+        Assert-True ((Confirm-CafeManagedRelease -Root $fresh -Version $baseline).Status -ceq 'Confirmed') 'Fixture could not confirm exact staged version.'
+        Set-FixtureHealth $launch
+        Assert-True (& $verifyReceipt $retained) 'Retained receipt and a fresh exact paused check-in did not match.'
+        Set-FixtureHealth $launch @{ready=$true}
+        Assert-True (-not (& $verifyReceipt $retained)) 'Enrollment must reject a worker that is already ready for commands.'
+        Set-FixtureHealth $launch
+        $retained.processIdentity='321-56'
+        Assert-True (-not (& $verifyReceipt $retained)) 'A receipt for a different process must not match.'
         Assert-True (& $initial.StopCandidate) 'Rollback could not stop the exact acknowledged test candidate.'
         Assert-True (-not $script:stubProcesses.ContainsKey([int]$launch.pid)) 'Rollback left the candidate process alive.'
         Assert-True (-not(Test-Path (Join-Path $fresh 'migration.json'))) 'Candidate adapter should not make the route live.'

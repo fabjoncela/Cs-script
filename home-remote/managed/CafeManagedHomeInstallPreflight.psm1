@@ -247,7 +247,61 @@ function Test-HomeCleanBootstrapAtRoot([string]$Root,$Plan){
     }catch{return $false}
 }
 
-function Invoke-HomeCleanFirstLaunchAtRoot($Plan,[scriptblock]$CheckCleanIdle,[scriptblock]$CandidateFactory,[int]$TimeoutSeconds=15){
+function Get-HomeCleanLaunchReceiptBody($Plan,[string]$OwnerSid,[string]$ProcessIdentity,[string]$Nonce,[long]$ObservedTicks){
+    if($OwnerSid -cnotmatch '\AS-1-5-21-(?:[0-9]+-){3}[0-9]+\z' -or
+       $ProcessIdentity -cnotmatch '\A[1-9][0-9]{0,9}-[1-9][0-9]{0,18}\z' -or $Nonce -cnotmatch '\A[a-f0-9]{32}\z'){
+        throw 'Invalid first-launch receipt identity.'
+    }
+    if($Plan.Version -cnotmatch '\A[0-9]{4}\.[0-9]{2}\.[0-9]{2}\.[1-9][0-9]{0,8}\z'){throw 'Invalid receipt version.'}
+    foreach($name in @('PublisherPin','ControllerSha256','RuntimeManifestSha256','BootstrapManifestPin','AgentSha256')){
+        if($Plan[$name] -isnot [string] -or $Plan[$name] -cnotmatch '\A[a-f0-9]{64}\z'){throw 'Invalid receipt pin.'}
+    }
+    return [ordered]@{
+        schema=1;scope='CafeHomeCleanFirstCheckIn';ownerSid=$OwnerSid;version=$Plan.Version
+        publisherSha256=$Plan.PublisherPin;controllerSha256=$Plan.ControllerSha256
+        runtimeManifestSha256=$Plan.RuntimeManifestSha256;bootstrapManifestSha256=$Plan.BootstrapManifestPin
+        agentSha256=$Plan.AgentSha256;processIdentity=$ProcessIdentity;nonce=$Nonce;observedUtcTicks=$ObservedTicks
+    }
+}
+
+function Get-HomeCleanLaunchReceiptOwner {
+    $id=[Security.Principal.WindowsIdentity]::GetCurrent()
+    try{if(-not $id.IsAuthenticated -or $id.IsSystem){throw 'No eligible local receipt owner.'};return $id.User.Value}
+    finally{$id.Dispose()}
+}
+
+function Write-HomeCleanLaunchReceipt($Plan,[string]$Root,[string]$Identity,[string]$Nonce){
+    $body=Get-HomeCleanLaunchReceiptBody $Plan (Get-HomeCleanLaunchReceiptOwner) $Identity $Nonce ([DateTime]::UtcNow.Ticks)
+    $bytes=$script:Utf8.GetBytes((ConvertTo-Json -InputObject $body -Compress))
+    $entropy=$script:Utf8.GetBytes('Cafe.Home.Clean.FirstCheckIn.1|'+$Root.ToUpperInvariant())
+    Add-Type -AssemblyName System.Security
+    $protected=[Security.Cryptography.ProtectedData]::Protect($bytes,$entropy,[Security.Cryptography.DataProtectionScope]::CurrentUser)
+    $migration=Import-Module (Join-Path $PSScriptRoot 'CafeManagedMigration.psm1') -DisableNameChecking -PassThru
+    & $migration {
+        param($r,[byte[]]$data)
+        $file=Get-MigrationPath (Join-Path $r 'home-first-checkin.bin') -MayBeMissing
+        Write-MigrationNewFile $file $data
+    } $Root $protected
+}
+
+function Read-HomeCleanLaunchReceipt($Plan,[string]$Root){
+    # A receipt is reusable evidence only after a fresh independent live
+    # health check. It is not proof of current pairing or task permission.
+    $root=& $script:Core {param($r) Get-CafeManagedRoot $r} $Root
+    $cipher=Read-HomeOfflineFile (Join-Path $root 'home-first-checkin.bin') 4096
+    $entropy=$script:Utf8.GetBytes('Cafe.Home.Clean.FirstCheckIn.1|'+$root.ToUpperInvariant())
+    Add-Type -AssemblyName System.Security
+    $plain=[Security.Cryptography.ProtectedData]::Unprotect($cipher,$entropy,[Security.Cryptography.DataProtectionScope]::CurrentUser)
+    $body=$script:Utf8.GetString($plain)|ConvertFrom-Json
+    if($body.observedUtcTicks -isnot [long] -or $body.observedUtcTicks -lt ([DateTime]::UtcNow.AddMinutes(-5).Ticks) -or
+       $body.observedUtcTicks -gt [DateTime]::UtcNow.Ticks){throw 'First check-in receipt is stale or invalid.'}
+    $expected=Get-HomeCleanLaunchReceiptBody $Plan (Get-HomeCleanLaunchReceiptOwner) $body.processIdentity $body.nonce $body.observedUtcTicks
+    $canonical=$script:Utf8.GetBytes((ConvertTo-Json -InputObject $expected -Compress))
+    if([Convert]::ToBase64String($plain) -cne [Convert]::ToBase64String($canonical)){throw 'First check-in receipt does not match this install.'}
+    return $body
+}
+
+function Invoke-HomeCleanFirstLaunchAtRoot($Plan,[scriptblock]$CheckCleanIdle,[scriptblock]$CandidateFactory,[int]$TimeoutSeconds=15,[switch]$RecordReceipt){
     # Private coordinator for a reviewed fixed local installer. The policy
     # must prove other agent routes are retired, not merely find no PowerShell.
     $fence=$null
@@ -312,6 +366,10 @@ function Invoke-HomeCleanFirstLaunchAtRoot($Plan,[scriptblock]$CheckCleanIdle,[s
                 $state='ConfirmationFailed'
                 if((Confirm-CafeManagedRelease -Root $root -Version $candidate.Version).Status -ne 'Confirmed'){break}
                 $confirmed=$true
+                if($RecordReceipt){
+                    $state='FirstCheckInReceiptMissing'
+                    Write-HomeCleanLaunchReceipt $Plan $root $identity $candidate.Nonce
+                }
                 # A confirmed pointer is not enough to claim work: there is
                 # still no activation marker, startup task or automatic update.
                 $state='VerifiedAwaitingEnrollment'
@@ -446,7 +504,7 @@ function Start-CafeManagedHomeBaseline {
             RuntimeManifestSha256=$verified.RuntimeManifestSha256;AgentSha256=$verified.AgentSha256
             BootstrapManifestPin=$approved.IndependentBootstrapManifestSha256
         }
-        return (Invoke-HomeCleanFirstLaunchAtRoot $plan $clean $factory -TimeoutSeconds 25)
+        return (Invoke-HomeCleanFirstLaunchAtRoot $plan $clean $factory -TimeoutSeconds 25 -RecordReceipt)
     }catch{return 'FirstLaunchBlocked'}
 }
 

@@ -782,6 +782,25 @@ function Read-CafeInitialCandidate($Context,$State,[IO.FileStream]$Fence,[string
         return @{ProcessIdentity=$Identity;Version=$target.Version;AgentSha256=$target.AgentSha256;Nonce=$State.ControllerNonce;CheckedIn=$true}
     }catch{return}
 }
+function Test-CafeRetainedFirstCheckIn($Context,$Receipt,[long]$NowUtcTicks){
+    try{
+        if(!$Receipt -or $Receipt.ownerSid -cne $Context.OwnerSid -or
+           -not (Test-CafeWindowsAdapterInteger $Receipt.observedUtcTicks ($NowUtcTicks-[TimeSpan]::FromMinutes(5).Ticks) $NowUtcTicks)){return $false}
+        $selected=Get-CafeManagedCurrent -Root $Context.Root
+        if($selected.Status -cne 'Active' -or -not $selected.Confirmed -or $selected.Version -cne $Receipt.version){return $false}
+        $target=Get-CafeWindowsAdapterVerifiedCandidate $Context $selected
+        if($target.AgentSha256 -cne $Receipt.agentSha256){return $false}
+        $launch=Read-CafeWindowsAdapterLaunch $Context
+        if(!$launch -or ('{0}-{1}' -f $launch.pid,$launch.processStartedUtcTicks) -cne $Receipt.processIdentity -or
+           $launch.agentSha256 -cne $target.AgentSha256 -or $launch.buildVersion -cne $target.Version -or
+           -not (Find-CafeWindowsAdapterOwnedProcess $Context $launch)){return $false}
+        $check=Read-CafeWindowsAdapterSnapshot $Context $launch
+        return [bool]($check -and $check.connected -and -not $check.ready -and -not $check.inFlight -and
+            $check.lastSuccessfulPollUtcTicks -ge $Receipt.observedUtcTicks -and
+            ($NowUtcTicks-$check.lastSuccessfulPollUtcTicks) -le [TimeSpan]::FromSeconds(15).Ticks)
+    }catch{return $false}
+}
+
 function Stop-CafeInitialCandidate($Context,$State,[IO.FileStream]$Fence,[string]$PublisherPin) {
     try{
         if(-not $State.Attempted){return $true}
