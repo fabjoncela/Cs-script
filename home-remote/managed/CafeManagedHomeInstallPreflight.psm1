@@ -230,6 +230,18 @@ function New-HomeCleanBaselineAtNewRoot([string]$Destination,$Plan) {
     }
 }
 
+function Test-HomeCleanBootstrapAtRoot([string]$Root,$Plan){
+    try{
+        if($Plan.BootstrapManifestPin -cnotmatch '\A[a-f0-9]{64}\z'){return $false}
+        $public=Read-HomeOfflineFile (Join-Path $Root 'publisher-key.xml') 8192
+        return (& $script:Provision {
+            param($directory,[byte[]]$public,$pin,$expected)
+            $bundle=Read-BootstrapBundle $directory $public $pin
+            return ($bundle.Digest -ceq $expected -and $bundle.Metadata.profile -cin @('base','open-cafe'))
+        } (Join-Path $Root 'bootstrap') $public $Plan.PublisherPin $Plan.BootstrapManifestPin)
+    }catch{return $false}
+}
+
 function Invoke-HomeCleanFirstLaunchAtRoot($Plan,[scriptblock]$CheckCleanIdle,[scriptblock]$CandidateFactory,[int]$TimeoutSeconds=15){
     # Private coordinator for a reviewed fixed local installer. The policy
     # must prove other agent routes are retired, not merely find no PowerShell.
@@ -251,7 +263,7 @@ function Invoke-HomeCleanFirstLaunchAtRoot($Plan,[scriptblock]$CheckCleanIdle,[s
         }
         $entry=Join-Path $root 'entry'
         try{$controllerDigest=Read-HomeInstalledControllerRelease $entry $Plan}catch{return 'NeedsReview'}
-        if($controllerDigest -cne $Plan.ControllerSha256){return 'NeedsReview'}
+        if($controllerDigest -cne $Plan.ControllerSha256 -or -not (Test-HomeCleanBootstrapAtRoot $root $Plan)){return 'NeedsReview'}
         $baseline=& $script:Core {
             param($r,$version)
             $key=Get-CafeManagedPublicKey $r
@@ -291,7 +303,7 @@ function Invoke-HomeCleanFirstLaunchAtRoot($Plan,[scriptblock]$CheckCleanIdle,[s
                 if(-not (& $idle) -or $timer.Elapsed.TotalSeconds -ge $TimeoutSeconds -or
                    (Get-HomeOfflineHash (Read-HomeOfflineFile $manifest 8192)) -cne $Plan.RuntimeManifestSha256){break}
                 try{$freshController=Read-HomeInstalledControllerRelease $entry $Plan}catch{break}
-                if($freshController -cne $controllerDigest -or $timer.Elapsed.TotalSeconds -ge $TimeoutSeconds){break}
+                if($freshController -cne $controllerDigest -or -not (Test-HomeCleanBootstrapAtRoot $root $Plan) -or $timer.Elapsed.TotalSeconds -ge $TimeoutSeconds){break}
                 $state='ConfirmationFailed'
                 if((Confirm-CafeManagedRelease -Root $root -Version $candidate.Version).Status -ne 'Confirmed'){break}
                 $confirmed=$true

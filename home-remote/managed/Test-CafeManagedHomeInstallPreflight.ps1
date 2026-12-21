@@ -72,7 +72,7 @@ try{
     $badClean=$plan.Clone();$badClean.BootstrapManifestPin='0'*64
     Deny {& $preflight {param($d,$p) New-HomeCleanBaselineAtNewRoot $d $p} $rejected $badClean} '*Unexpected independent Home bootstrap*'
     Assert (-not (Test-Path -LiteralPath $rejected)) 'Rejected inputs published a baseline.'
-    $trial=@{Root=$clean;Version=$built.Version;PublisherPin=$plan.PublisherPin;ControllerVersion=$plan.ControllerVersion;ControllerManifestPin=$plan.ControllerManifestPin;ControllerSha256=$verified.ControllerSha256;AgentSha256=$verified.AgentSha256;RuntimeManifestSha256=$verified.RuntimeManifestSha256}
+    $trial=@{Root=$clean;Version=$built.Version;PublisherPin=$plan.PublisherPin;ControllerVersion=$plan.ControllerVersion;ControllerManifestPin=$plan.ControllerManifestPin;ControllerSha256=$verified.ControllerSha256;BootstrapManifestPin=$plan.BootstrapManifestPin;AgentSha256=$verified.AgentSha256;RuntimeManifestSha256=$verified.RuntimeManifestSha256}
     $flags=@{Launches=0;Stops=0;WrongNonce=$false}
     $factory={
         param($r,$lease,$pin,$idle)
@@ -122,6 +122,12 @@ try{
     $afterChange=& $preflight {param($p,$f) Invoke-HomeCleanFirstLaunchAtRoot $p {return $true} $f} $trial $midrun
     $stillPending=& $preflight {param($r) Get-CafeManagedCurrent -Root $r} $trial.Root
     Assert ($afterChange -ceq 'CandidateUnhealthy' -and -not $stillPending.Confirmed -and $flags.Stops -eq 2) 'An otherwise valid check-in must not confirm a substituted controller.'
+    $trial.Root=Join-Path $temp 'changed-bootstrap'
+    $null=& $preflight {param($d,$p) New-HomeCleanBaselineAtNewRoot $d $p} $trial.Root $plan
+    [IO.File]::AppendAllText((Join-Path $trial.Root 'bootstrap\CafeManagedCore.psm1'),'invalid bootstrap replacement')
+    $deniedBootstrap=& $preflight {param($p,$f) Invoke-HomeCleanFirstLaunchAtRoot $p {return $true} $f} $trial $factory
+    $unselected=& $preflight {param($r) Get-CafeManagedCurrent -Root $r} $trial.Root
+    Assert ($deniedBootstrap -ceq 'NeedsReview' -and $unselected.Status -ceq 'NoCurrent' -and $flags.Launches -eq 2) 'A substituted bootstrap must not select or launch the candidate.'
     # Produce an independently signed pair with the same version and bootstrap
     # but without the new agent capability. Valid signatures are not sufficient.
     $legacySource=Join-Path $temp 'without-owner-lock'
