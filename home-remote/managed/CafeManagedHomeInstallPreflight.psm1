@@ -376,4 +376,78 @@ function Initialize-CafeManagedHomeBaseline {
     return (New-HomeCleanBaselineAtNewRoot $root $plan -FixedInstallerRoot)
 }
 
-Export-ModuleMember -Function Test-CafeManagedHomeInstallInputs,Get-CafeManagedInstalledControllerEvidence,Initialize-CafeManagedHomeBaseline
+function Start-CafeManagedHomeBaseline {
+    [CmdletBinding(SupportsShouldProcess,ConfirmImpact='High')]
+    param([Parameter(Mandatory)][hashtable]$IndependentInputs,[switch]$ExplicitLocalConsent)
+    # Local first launch only. Never installs tasks, changes pairing, or
+    # activates updates. Maintenance start cannot claim dashboard jobs.
+    if(-not $ExplicitLocalConsent -or $env:CAFE_LAUNCHER_TEST_MODE -ceq '1' -or -not [Environment]::UserInteractive){return 'NotApproved'}
+    $actor=[Security.Principal.WindowsIdentity]::GetCurrent()
+    $self=[Diagnostics.Process]::GetCurrentProcess()
+    try{
+        if(-not $actor.IsAuthenticated -or $actor.IsSystem -or $self.SessionId -eq 0 -or
+           ([Security.Principal.WindowsPrincipal]::new($actor)).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)){return 'NotApproved'}
+    }finally{$self.Dispose();$actor.Dispose()}
+    $local=[Environment]::GetFolderPath([Environment+SpecialFolder]::LocalApplicationData)
+    if(-not $local -or $local -ine $env:LOCALAPPDATA){return 'NotApproved'}
+    $cafe=Join-Path $local 'CafeLauncher'
+    $root=Join-Path $cafe 'Managed'
+    if(-not $PSCmdlet.ShouldProcess($root,'Start one verified Home Agent in maintenance mode')){return 'NotApproved'}
+    try{
+        $inputNames=@('ControllerDirectory','RuntimeDirectory','BootstrapDirectory','IndependentlyVerifiedPublicXml','ControllerVersion','RuntimeVersion',
+            'IndependentControllerManifestSha256','IndependentRuntimeManifestSha256','IndependentBootstrapManifestSha256')
+        if($IndependentInputs.Count -ne $inputNames.Count){return 'NeedsReview'}
+        $approved=@{}
+        foreach($n in $inputNames){
+            if(-not $IndependentInputs.ContainsKey($n) -or $IndependentInputs[$n] -isnot [string]){return 'NeedsReview'}
+            $approved.Add($n,$IndependentInputs[$n])
+        }
+        $verified=Test-CafeManagedHomeInstallInputs @approved
+        if($verified.Status -cne 'ArtifactsVerifiedNotInstalled'){return 'NeedsReview'}
+        $prov=$script:Provision
+        $encoding=$script:Utf8
+        $sessions=Import-Module (Join-Path $PSScriptRoot 'CafeManagedHomeSessionObservation.psm1') -PassThru
+        $win=Import-Module (Join-Path $PSScriptRoot 'CafeManagedWindowsLifecycle.psm1') -DisableNameChecking -PassThru
+        $clean={
+            param($r)
+            try{
+                if($r -ine $root -or (& $sessions {Get-CafeObservedInteractiveSession}) -cne 'SingleObservedInteractiveSession'){return $false}
+                $eligible=& $prov {
+                    param($area,$utf)
+                    $homeRemote=Join-Path $area 'HomeRemote'
+                    $null=Resolve-Artifact (Join-Path $homeRemote 'Device.json') $false
+                    if(Test-ArtifactExists (Join-Path $homeRemote 'UnpairPending')){return $false}
+                    return (($utf.GetString((Read-Artifact (Join-Path $area 'DeviceSettings.json') 1MB))|ConvertFrom-Json).Environment -ceq 'HomePC')
+                } $cafe $encoding
+                if($eligible -isnot [bool] -or -not $eligible){return $false}
+                $service=New-Object -ComObject 'Schedule.Service'
+                $service.Connect()
+                $folder=$service.GetFolder('\')
+                try{$legacy=$folder.GetTask('CafeLauncherHomeRemote')}
+                catch{
+                    for($errorItem=$_.Exception;$null -ne $errorItem;$errorItem=$errorItem.InnerException){
+                        if($errorItem.HResult -eq -2147024894){return $true}
+                    }
+                    return $false
+                }
+                return ($null -ne $legacy -and $legacy.Enabled -is [bool] -and -not $legacy.Enabled)
+            }catch{return $false}
+        }.GetNewClosure()
+        $factory={
+            param($r,$fence,$pin,$idle)
+            & $win {
+                param($r,$f,$pin,$idle)
+                New-CafeManagedWindowsMigrationCandidate -Root $r -ActivityFence $f -IndependentPublisherPin $pin -InteractiveIdleCheck $idle
+            } $r $fence $pin $idle
+        }.GetNewClosure()
+        $plan=@{
+            Root=$root;Version=$verified.RuntimeVersion;PublisherPin=$script:Publisher;ControllerVersion=$approved.ControllerVersion
+            ControllerManifestPin=$approved.IndependentControllerManifestSha256;ControllerSha256=$verified.ControllerSha256
+            RuntimeManifestSha256=$verified.RuntimeManifestSha256;AgentSha256=$verified.AgentSha256
+            BootstrapManifestPin=$approved.IndependentBootstrapManifestSha256
+        }
+        return (Invoke-HomeCleanFirstLaunchAtRoot $plan $clean $factory -TimeoutSeconds 25)
+    }catch{return 'FirstLaunchBlocked'}
+}
+
+Export-ModuleMember -Function Test-CafeManagedHomeInstallInputs,Get-CafeManagedInstalledControllerEvidence,Initialize-CafeManagedHomeBaseline,Start-CafeManagedHomeBaseline

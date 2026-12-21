@@ -160,6 +160,8 @@ try{
         IndependentRuntimeManifestSha256=$plan.RuntimeManifestPin
         IndependentBootstrapManifestSha256=$plan.BootstrapManifestPin
     }
+    $notLaunched=Start-CafeManagedHomeBaseline -IndependentInputs $stageArgs
+    Assert ($notLaunched -ceq 'NotApproved') 'First launch without explicit local consent must be inert.'
     $notApproved=Initialize-CafeManagedHomeBaseline @stageArgs
     Assert ($notApproved.Status -ceq 'NotApproved' -and -not $notApproved.ActivationAuthorized) 'A staging call without explicit local consent must not reach Windows profile or artifact checks.'
     Deny {& $preflight {param($d,$p) New-HomeCleanBaselineAtNewRoot $d $p -FixedInstallerRoot} (Join-Path $temp 'wrong-fixed-root') $plan} '*Expected only the fixed per-user Managed path*'

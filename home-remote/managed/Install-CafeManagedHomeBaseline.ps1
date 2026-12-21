@@ -7,7 +7,7 @@ param(
     [Parameter(Mandatory)][ValidatePattern('\A[a-f0-9]{64}\z')][string]$IndependentControllerManifestSha256,
     [Parameter(Mandatory)][ValidatePattern('\A[a-f0-9]{64}\z')][string]$IndependentRuntimeManifestSha256,
     [Parameter(Mandatory)][ValidatePattern('\A[a-f0-9]{64}\z')][string]$IndependentBootstrapManifestSha256,
-    [switch]$Stage
+    [switch]$Stage,[switch]$FirstLaunch
 )
 Set-StrictMode -Version Latest
 $ErrorActionPreference='Stop'
@@ -28,6 +28,11 @@ $parameters=@{
     IndependentControllerManifestSha256=$IndependentControllerManifestSha256
     IndependentRuntimeManifestSha256=$IndependentRuntimeManifestSha256
     IndependentBootstrapManifestSha256=$IndependentBootstrapManifestSha256
+}
+if($Stage -and $FirstLaunch){throw 'Stage and first launch are separate steps.'}
+if($FirstLaunch){
+    if(-not $PSCmdlet.ShouldProcess('the current Windows user','Start a single verified Home Agent in maintenance only')){return}
+    return (Start-CafeManagedHomeBaseline -IndependentInputs $parameters -ExplicitLocalConsent -Confirm:$false)
 }
 if(-not $Stage){return (Test-CafeManagedHomeInstallInputs @parameters)}
 if(-not $PSCmdlet.ShouldProcess('the current Windows user','Stage verified Cafe Home files without activating the agent')){return}

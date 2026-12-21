@@ -65,6 +65,7 @@ function Assert-True($Value,[string]$Message){if(-not $Value){throw $Message}}
 $fixtureHost=@{
     Enabled={param($Root) $true}
     Idle={param($Root) return $script:fixtureIdle}
+    InitialGate={param($sid) return $script:fixtureInitialGate}
     Find={
         param([int]$ProcessId)
         if($script:fixtureFindUnavailable){throw 'Injected access denied, not process absence.'}
@@ -296,6 +297,9 @@ try{
         $candidate.Nonce='malformed'
         Assert-True (-not (& $initial.StartCandidate $candidate)) 'A short migration nonce was accepted.'
         $candidate.Nonce=('a'*32)
+        $script:fixtureInitialGate=$false
+        Assert-True (-not (& $initial.StartCandidate $candidate)) 'Held native owner gate must defer before creating a candidate.'
+        $script:fixtureInitialGate=$true
         $identity=& $initial.StartCandidate $candidate
         Assert-True ($identity -match '^\d+-\d+$') 'Fenced initial baseline did not start.'
         Assert-True (-not (& $initial.StartCandidate $candidate)) 'Initial candidate was started twice.'

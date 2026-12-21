@@ -501,6 +501,7 @@ function New-CafeWindowsLifecycleContext {
                 return [bool]($record -and (Get-CafeWindowsAdapterProperty $record 'Environment') -ceq 'HomePC' -and (Test-CafeWindowsAdapterFile $paired))
             }
             Idle=$nativeIdle
+            InitialGate={param($sid) & $windowsModule {param($s) Test-CafeInitialOwnerAgentGates $s} $sid}.GetNewClosure()
             Find={param($ProcessId) Find-CafeWindowsAgentProcess $ProcessId}
             Start={param($Plan) Start-CafeWindowsAgentProcess $Plan}
             OpenExitWitness={param($Tracked) Open-CafeWindowsAgentExitWitness $Tracked}
@@ -708,6 +709,38 @@ function Test-CafeInitialCandidateAuthority($Context,[IO.FileStream]$Fence,[stri
     $idle=& $Context.Host.Idle $Context.Root
     return ($idle -is [bool] -and $idle)
 }
+function Test-CafeInitialAgentGateAvailable([string]$Name,[string]$ExpectedOwner){
+    $mutex=$null
+    $held=$false
+    try{
+        try{$mutex=[Threading.Mutex]::OpenExisting($Name)}
+        catch [Threading.WaitHandleCannotBeOpenedException]{
+            # Reopen or create a temporary gate. Windows rejects a collision
+            # with another object type; access denial never means idle.
+            $created=$false
+            if($ExpectedOwner){
+                $sid=[Security.Principal.SecurityIdentifier]::new($ExpectedOwner)
+                $acl=[Security.AccessControl.MutexSecurity]::new()
+                $acl.SetOwner($sid)
+                $acl.SetAccessRuleProtection($true,$false)
+                $acl.AddAccessRule([Security.AccessControl.MutexAccessRule]::new($sid,
+                    [Security.AccessControl.MutexRights]::FullControl,[Security.AccessControl.AccessControlType]::Allow))
+                $mutex=[Threading.Mutex]::new($false,$Name,[ref]$created,$acl)
+            }else{$mutex=[Threading.Mutex]::new($false,$Name,[ref]$created)}
+        }
+        if($ExpectedOwner -and $mutex.GetAccessControl().GetOwner([Security.Principal.SecurityIdentifier]).Value -cne $ExpectedOwner){return $false}
+        try{$held=$mutex.WaitOne(0)}
+        catch [Threading.AbandonedMutexException]{$held=$true;return $false}
+        return [bool]$held
+    }catch{return $false}
+    finally{if($mutex){try{if($held){$mutex.ReleaseMutex()}}finally{$mutex.Dispose()}}}
+}
+function Test-CafeInitialOwnerAgentGates([string]$OwnerSid){
+    if($OwnerSid -cnotmatch '\AS-1-5-21-(?:[0-9]+-){3}[0-9]+\z'){return $false}
+    return ((Test-CafeInitialAgentGateAvailable ('Global\CafeHomeRemoteAgentV1-'+$OwnerSid) $OwnerSid) -and
+            (Test-CafeInitialAgentGateAvailable ('Local\CafeHomeRemote-'+$OwnerSid) ''))
+}
+
 function Start-CafeInitialCandidate($Context,$State,[IO.FileStream]$Fence,[string]$PublisherPin,$Candidate) {
     try{
         if($State.Attempted -or -not (Test-CafeInitialCandidateAuthority $Context $Fence $PublisherPin) -or
@@ -720,6 +753,9 @@ function Start-CafeInitialCandidate($Context,$State,[IO.FileStream]$Fence,[strin
         try{$null=[IO.File]::GetAttributes((Join-Path $runtime 'agent-launch.json'));return}
         catch [IO.FileNotFoundException]{}
         if(-not (Test-CafeInitialCandidateAuthority $Context $Fence $PublisherPin)){return}
+        if($Context.Host.InitialGate -isnot [scriptblock]){return}
+        $gate=& $Context.Host.InitialGate $Context.OwnerSid
+        if($gate -isnot [bool] -or -not $gate){return}
         $State.Attempted=$true
         $State.ControllerNonce=$Candidate.Nonce
         $State.Nonce=New-CafeWindowsAdapterNonce
