@@ -44,6 +44,24 @@ function ConvertTo-CafeRouteSnapshot([string]$Xml,[string]$Security) {
     return $snapshot
 }
 
+function Get-CafeApprovedLegacyArgumentsDigest([string]$Snapshot){
+    # Only call this on the Before snapshot from a verified signed intent.
+    # Derive the hash without executing or returning the command arguments.
+    if($Snapshot.Length -lt 4 -or $Snapshot.Length -gt 175000){throw 'Invalid sign-in route snapshot.'}
+    $decoded=$script:Utf8.GetString([Convert]::FromBase64String($Snapshot))
+    $sep=$decoded.IndexOf([char]10)
+    if($sep -lt 1){throw 'Missing task security.'}
+    $doc=ConvertFrom-CafeRouteXml ($decoded.Substring($sep+1))
+    if((ConvertTo-CafeRouteSnapshot $doc.DocumentElement.OuterXml $decoded.Substring(0,$sep)) -cne $Snapshot){throw 'Noncanonical route snapshot.'}
+    $ns=[Xml.XmlNamespaceManager]::new($doc.NameTable)
+    $ns.AddNamespace('t',$script:XmlNs)
+    $actions=$doc.DocumentElement.SelectNodes('t:Actions/*',$ns)
+    if($actions.Count -ne 1 -or $actions[0].LocalName -cne 'Exec' -or $actions[0].NamespaceURI -cne $script:XmlNs){throw 'Unexpected sign-in action.'}
+    $arguments=$actions[0].SelectNodes('t:Arguments',$ns)
+    if($arguments.Count -ne 1 -or $arguments[0].InnerText -cnotmatch '\A-NoProfile (?:-STA )?-WindowStyle Hidden -EncodedCommand [A-Za-z0-9+/]+={0,2}\z'){throw 'Not an approved legacy sign-in action.'}
+    return (Get-CafeRouteDigest ($script:Utf8.GetBytes($arguments[0].InnerText)))
+}
+
 function Read-CafeRouteSnapshot([string]$Snapshot,$Policy,$NativeObservation) {
     if($Snapshot.Length -lt 4 -or $Snapshot.Length -gt 175000){throw 'Invalid sign-in route snapshot.'}
     $decoded=$script:Utf8.GetString([Convert]::FromBase64String($Snapshot))

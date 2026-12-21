@@ -32,6 +32,9 @@ $module=Import-Module (Join-Path $PSScriptRoot 'CafeManagedHomeSignInTaskRoute.p
     $after=Get-CafePlannedSignInRoute $policy $before
     $old=Read-CafeRouteSnapshot $before $policy
     $new=Read-CafeRouteSnapshot $after $policy
+    Assert-True ((Get-CafeApprovedLegacyArgumentsDigest $before) -ceq $policy.LegacyArgumentsSha256) 'Controller must derive the exact approved legacy arguments digest.'
+    Assert-Rejected {Get-CafeApprovedLegacyArgumentsDigest $after} 'A managed snapshot is not a legacy approval.'
+    Assert-Rejected {Get-CafeApprovedLegacyArgumentsDigest 'not-base64!'} 'Malformed signed snapshot must be rejected.'
     Assert-True ($new.Mode -ceq 'Managed' -and $old.Mode -ceq 'Legacy' -and $new.Security -ceq $old.Security) 'Must preserve task owner/group/DACL.'
     Assert-True ($new.Command.InnerText -ceq $policy.ControllerPath -and $new.Arguments.InnerText -ceq '--home-sign-in') 'Only use exact fixed controller entry.'
     $new.Command.InnerText=$old.Command.InnerText

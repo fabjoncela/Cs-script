@@ -1,6 +1,6 @@
 # Native Home controller dispatch (scaffolding)
 
-The draft controller dispatches the scheduled update route only when the fixed installed controller matches the publisher-signed route intent and the committed per-user approval. It does not yet implement setup, sign-in, or desktop launch. The installer still needs to persist the exact signed intent and signature during enrollment. Do not use the inert fixture or this preview as a production controller. The normal build explicitly refuses to emit a production executable. Use -ControllerPreview only for an offline build check; the filename is deliberately not the installed controller name.
+The draft controller dispatches scheduled updates and an exact approved Windows sign-in route only when the fixed installed controller matches the publisher-signed route intent and the committed per-user approval. It does not yet implement setup or desktop launch. The installer still needs to persist the exact signed intent and signature during enrollment. Do not use the inert fixture or this preview as a production controller. The normal build explicitly refuses to emit a production executable. Use -ControllerPreview only for an offline build check; the filename is deliberately not the installed controller name.
 
 The Windows x64 .NET Framework launcher accepts one case-sensitive argument:
 
