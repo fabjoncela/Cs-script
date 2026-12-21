@@ -32,13 +32,7 @@ try{
     try{
         # The receipt and signed route intent bind this exact executable to the
         # current user's committed install. Never trust a hash from the task.
-        $record=& $migration {
-            param($r)
-            $marker=Read-MigrationCommit (Read-MigrationFile (Join-Path $r 'migration.json') 256)
-            $intent=Read-MigrationFile (Join-Path $r 'home-routes.json') 710000
-            $sig=Read-MigrationFile (Join-Path $r 'home-routes.sig') 512
-            return @{Commit=$marker;Intent=$intent;Signature=$sig;Digest=(Get-MigrationHash $intent)}
-        } $owned
+        $record=& $approval {param($r) Read-HomeCommittedRouteApproval $r} $owned
         if($record.Commit.Publisher -cne $pin -or $record.Commit.HomeIntent -cne $record.Digest){exit 77}
         $utf=[Text.UTF8Encoding]::new($false,$true)
         $hint=$utf.GetString($record.Intent)|ConvertFrom-Json

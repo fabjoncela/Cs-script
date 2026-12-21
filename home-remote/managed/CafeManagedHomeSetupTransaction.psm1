@@ -169,6 +169,7 @@ function Invoke-CafeHomeSetupAtRoot($Policy,[hashtable]$Local,[hashtable]$Routes
                     if(-not [object]::Equals($after,$item.After)){return $false}
                 }
                 try{
+                    & $finalizer {param($p,$b,$s,$lock) Write-HomePreparedRouteApproval $p $b $s $lock} $Policy $intentBytes $signature $state.Fence
                     & $finalizer {param($p,$h,$lock) Write-HomePreparedRouteWitness $p $h $lock} $Policy $intentDigest $state.Fence
                 }catch{return $false}
                 return $true

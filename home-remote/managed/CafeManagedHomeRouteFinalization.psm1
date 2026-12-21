@@ -119,6 +119,36 @@ function Get-HomeWitnessLocation($Policy,[IO.FileStream]$ActivityFence){
     $file=& $script:Migration {param($r) Get-MigrationPath (Join-Path $r 'home-prepared-routes.bin') -MayBeMissing} $root
     return @{Path=$file;Root=$root}
 }
+function Write-HomePreparedRouteApproval($Policy,[byte[]]$Intent,[byte[]]$Signature,[IO.FileStream]$ActivityFence){
+    $loc=Get-HomeWitnessLocation $Policy $ActivityFence
+    if([IO.File]::Exists((Join-Path $loc.Root 'migration.json'))){throw 'Cannot create route approval after commit.'}
+    $null=Read-HomeFinalizationIntent $Intent $Signature $Policy
+    $body=$script:Utf8.GetBytes((ConvertTo-Json -Compress -InputObject ([ordered]@{
+        schema=1;intent=[Convert]::ToBase64String($Intent);signature=[Convert]::ToBase64String($Signature)
+    })))
+    & $script:Migration {param($p,$b) Write-MigrationNewFile $p $b} (Join-Path $loc.Root 'home-route-approval.json') $body
+}
+
+function Read-HomeCommittedRouteApproval([string]$Root){
+    $data=& $script:Migration {
+        param($r)
+        $rootPath=Get-MigrationPath $r -Directory
+        $marker=Read-MigrationCommit (Read-MigrationFile (Join-Path $rootPath 'migration.json') 256)
+        $payload=Read-MigrationFile (Join-Path $rootPath 'home-route-approval.json') 950000
+        return @{Marker=$marker;Payload=$payload}
+    } $Root
+    $text=$script:Utf8.GetString($data.Payload)
+    $null=& $script:Core {param($s) Assert-CafeManagedJsonKeys $s @{schema=1;intent=1;signature=1}} $text
+    $body=$text|ConvertFrom-Json
+    if($body.schema -isnot [int] -or $body.schema -ne 1 -or $body.intent -isnot [string] -or $body.signature -isnot [string]){throw 'Invalid route approval envelope.'}
+    $intent=[Convert]::FromBase64String($body.intent)
+    $sig=[Convert]::FromBase64String($body.signature)
+    if($intent.Length -lt 1 -or $intent.Length -gt 710000 -or $sig.Length -notin @(384,512)){throw 'Invalid route approval length.'}
+    $hash=& $script:Core {param($b) Get-CafeManagedSHA $b} $intent
+    if($data.Marker.HomeIntent -cne $hash){throw 'The retained approval differs from the committed intent.'}
+    return @{Commit=$data.Marker;Intent=$intent;Signature=$sig;Digest=$hash}
+}
+
 function Write-HomePreparedRouteWitness($Policy,[string]$IntentDigest,[IO.FileStream]$ActivityFence){
     # Called only by the confirmed, fenced migration after matching both
     # native plans to the independently authenticated approval. A prepared
