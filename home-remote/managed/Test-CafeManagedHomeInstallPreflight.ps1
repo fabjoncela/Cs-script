@@ -72,7 +72,7 @@ try{
     $badClean=$plan.Clone();$badClean.BootstrapManifestPin='0'*64
     Deny {& $preflight {param($d,$p) New-HomeCleanBaselineAtNewRoot $d $p} $rejected $badClean} '*Unexpected independent Home bootstrap*'
     Assert (-not (Test-Path -LiteralPath $rejected)) 'Rejected inputs published a baseline.'
-    $trial=@{Root=$clean;Version=$built.Version;PublisherPin=$plan.PublisherPin;AgentSha256=$verified.AgentSha256;RuntimeManifestSha256=$verified.RuntimeManifestSha256}
+    $trial=@{Root=$clean;Version=$built.Version;PublisherPin=$plan.PublisherPin;ControllerVersion=$plan.ControllerVersion;ControllerManifestPin=$plan.ControllerManifestPin;ControllerSha256=$verified.ControllerSha256;AgentSha256=$verified.AgentSha256;RuntimeManifestSha256=$verified.RuntimeManifestSha256}
     $flags=@{Launches=0;Stops=0;WrongNonce=$false}
     $factory={
         param($r,$lease,$pin,$idle)
@@ -87,6 +87,9 @@ try{
             StopCandidate={$flags.Stops++;return $true}.GetNewClosure()
         }
     }.GetNewClosure()
+    $wrongController=$trial.Clone();$wrongController.ControllerManifestPin='0'*64
+    $blocked=& $preflight {param($p,$f) Invoke-HomeCleanFirstLaunchAtRoot $p {return $true} $f} $wrongController $factory
+    Assert ($blocked -ceq 'NeedsReview' -and $flags.Launches -eq 0) 'The wrong independent controller pin must block launch.'
     $notIdle=& $preflight {param($p,$f) Invoke-HomeCleanFirstLaunchAtRoot $p {return $false} $f} $trial $factory
     Assert ($notIdle -ceq 'DeferredBusy' -and $flags.Launches -eq 0) 'An ineligible clean seat must not start a candidate.'
     $started=& $preflight {param($p,$f) Invoke-HomeCleanFirstLaunchAtRoot $p {return $true} $f} $trial $factory
@@ -101,6 +104,24 @@ try{
     $pending=& $preflight {param($r) Get-CafeManagedCurrent -Root $r} $trial.Root
     Assert ($unsuccessful -ceq 'CandidateUnhealthy' -and $flags.Launches -eq 2 -and $flags.Stops -eq 1 -and
         -not $pending.Confirmed -and -not (Test-Path -LiteralPath (Join-Path $trial.Root 'migration.json'))) 'Wrong check-in must leave the candidate unenrolled and request a bounded stop.'
+    $trial.Root=Join-Path $temp 'changed-after-launch'
+    $null=& $preflight {param($d,$p) New-HomeCleanBaselineAtNewRoot $d $p} $trial.Root $plan
+    $changedController=Join-Path $trial.Root 'entry\CafeManagedUpdateHost.exe'
+    $midrun={
+        param($r,$lease,$pin,$idle)
+        return @{
+            StartCandidate={param($c) return 'fixture-process'}
+            ReadCandidateHealth={
+                param($c,$proc)
+                [IO.File]::AppendAllText($changedController,'invalid replacement')
+                return @{ProcessIdentity=$proc;Version=$c.Version;AgentSha256=$c.AgentSha256;Nonce=$c.Nonce;CheckedIn=$true}
+            }.GetNewClosure()
+            StopCandidate={$flags.Stops++;return $true}.GetNewClosure()
+        }
+    }.GetNewClosure()
+    $afterChange=& $preflight {param($p,$f) Invoke-HomeCleanFirstLaunchAtRoot $p {return $true} $f} $trial $midrun
+    $stillPending=& $preflight {param($r) Get-CafeManagedCurrent -Root $r} $trial.Root
+    Assert ($afterChange -ceq 'CandidateUnhealthy' -and -not $stillPending.Confirmed -and $flags.Stops -eq 2) 'An otherwise valid check-in must not confirm a substituted controller.'
     # Produce an independently signed pair with the same version and bootstrap
     # but without the new agent capability. Valid signatures are not sufficient.
     $legacySource=Join-Path $temp 'without-owner-lock'

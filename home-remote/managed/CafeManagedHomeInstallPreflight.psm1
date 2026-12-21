@@ -249,6 +249,9 @@ function Invoke-HomeCleanFirstLaunchAtRoot($Plan,[scriptblock]$CheckCleanIdle,[s
            (Get-HomeOfflineHash (Read-HomeOfflineFile (Join-Path $root 'publisher-key.xml') 8192)) -cne $Plan.PublisherPin){
             return 'NeedsReview'
         }
+        $entry=Join-Path $root 'entry'
+        try{$controllerDigest=Read-HomeInstalledControllerRelease $entry $Plan}catch{return 'NeedsReview'}
+        if($controllerDigest -cne $Plan.ControllerSha256){return 'NeedsReview'}
         $baseline=& $script:Core {
             param($r,$version)
             $key=Get-CafeManagedPublicKey $r
@@ -287,6 +290,8 @@ function Invoke-HomeCleanFirstLaunchAtRoot($Plan,[scriptblock]$CheckCleanIdle,[s
                    $health.CheckedIn -isnot [bool] -or -not $health.CheckedIn){break}
                 if(-not (& $idle) -or $timer.Elapsed.TotalSeconds -ge $TimeoutSeconds -or
                    (Get-HomeOfflineHash (Read-HomeOfflineFile $manifest 8192)) -cne $Plan.RuntimeManifestSha256){break}
+                try{$freshController=Read-HomeInstalledControllerRelease $entry $Plan}catch{break}
+                if($freshController -cne $controllerDigest -or $timer.Elapsed.TotalSeconds -ge $TimeoutSeconds){break}
                 $state='ConfirmationFailed'
                 if((Confirm-CafeManagedRelease -Root $root -Version $candidate.Version).Status -ne 'Confirmed'){break}
                 $confirmed=$true
