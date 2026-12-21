@@ -1,0 +1,33 @@
+#Requires -Version 5.1
+Set-StrictMode -Version Latest
+$ErrorActionPreference='Stop'
+$mod=Import-Module (Join-Path $PSScriptRoot 'CafeManagedHomeCleanEnrollment.psm1') -PassThru
+Import-Module (Join-Path $PSScriptRoot 'CafeManagedTaskPlan.psm1') -Force
+$sid='S-1-5-21-101-102-103-1001'
+$a=New-CafeManagedCleanSignInTaskPlan -OwnerSid $sid -InteractiveSid $sid -Mode HomePC -LocalAppData 'C:\Fixture' -FreshCheckInVerified -ControllerVerified -LocalOptIn
+$b=New-CafeManagedHomeTaskPlan -PairOwnerSid $sid -InteractiveUserSid $sid -Mode HomePC -LocalAppData 'C:\Fixture' -HomeUpdateOptIn -SignedPairVerified -TrustedControllerVerified -MigrationVerified
+$request=@($a.Task,$b.Task)
+foreach($kind in @('Success','Existing','Decline','Drop','CreateFailure','Drift','CommitFailure')){
+    $s=@{Checks=0;Prepared=0;Creates=0;Commits=0;Records=@{}}
+    $authority=@{
+        CheckFresh={$s.Checks++;return -not ($kind -ceq 'Drop' -and $s.Checks -gt 1)}.GetNewClosure()
+        CaptureConsent={return ($kind -cne 'Decline')}.GetNewClosure()
+        WritePrepared={param($t) $s.Prepared++;return $true}.GetNewClosure()
+        Commit={param($t) $s.Commits++;return ($kind -cne 'CommitFailure')}.GetNewClosure()
+    }
+    $tasks=@{
+        Read={param($t) if($kind -ceq 'Existing'){return 'Conflict'};if($s.Records.ContainsKey($t.Name)){return $s.Records[$t.Name]};return 'Absent'}.GetNewClosure()
+        Create={param($t) $s.Creates++;if($kind -ceq 'CreateFailure' -and $s.Creates -eq 2){return 'Refused'}
+            $s.Records[$t.Name]=if($kind -ceq 'Drift' -and $s.Creates -eq 2){'Conflict'}else{'Exact'}
+            return 'Created'
+        }.GetNewClosure()
+    }
+    $value=& $mod {param($r,$a,$t) Invoke-CafeCleanEnrollmentAtRoot $r $a $t} $request $authority $tasks
+    $wanted=@{Success='Enrolled';Existing='ExistingTaskNeedsReview';Decline='NotApproved';Drop='CheckInRequired';
+        CreateFailure='EnrollmentRecoveryRequired';Drift='EnrollmentRecoveryRequired';CommitFailure='EnrollmentRecoveryRequired'}[$kind]
+    if($value -cne $wanted){throw "Expected $wanted in $kind, got $value."}
+    if($kind -cin @('Existing','Decline','Drop') -and ($s.Prepared -ne 0 -or $s.Creates -ne 0)){throw 'Unsafe state prepared or created a task.'}
+    if($kind -cin @('Existing','Decline','Drop','CreateFailure','Drift') -and $s.Commits -ne 0){throw 'Unsafe state attempted activation.'}
+    if($kind -ceq 'Success' -and ($s.Prepared -ne 1 -or $s.Creates -ne 2 -or $s.Commits -ne 1)){throw 'Wrong successful transaction counts.'}
+}
+'PASS: consent, exact task read-back, stale check-in and partial failure all precede activation. No native task accessed.'
