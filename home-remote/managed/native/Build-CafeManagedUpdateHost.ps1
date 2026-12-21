@@ -19,7 +19,7 @@ $dependencyNames = if ($Fixture) { @('CafeHomeControllerFixture.psm1') } else {
       'CafeManagedHomeDesktopShortcutRoute.psm1', 'CafeManagedHomeDesktopTransition.psm1',
       'CafeManagedHomeInstallPreflight.psm1', 'CafeManagedHomeNativeRouteEvidence.psm1',
       'CafeManagedHomeOwnerExclusion.psm1', 'CafeManagedHomeRouteFinalization.psm1',
-      'CafeManagedHomeScheduledRoute.psm1', 'CafeManagedHomeSetupTransaction.psm1', 'CafeManagedHomeSignInRoute.psm1', 'CafeManagedHomeSignInTaskRoute.psm1', 'CafeManagedMigration.psm1',
+      'CafeManagedHomeScheduledRoute.psm1', 'CafeManagedHomeSessionObservation.psm1', 'CafeManagedHomeSetupTransaction.psm1', 'CafeManagedHomeSignInRoute.psm1', 'CafeManagedHomeSignInTaskRoute.psm1', 'CafeManagedMigration.psm1',
       'CafeManagedSetup.psm1', 'CafeManagedSupervisor.psm1', 'CafeManagedTaskApply.psm1',
       'CafeManagedTaskPlan.psm1', 'CafeManagedWindowsLifecycle.psm1')
 }

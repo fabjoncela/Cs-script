@@ -49,9 +49,10 @@ try{
         if($actual -cne $policy.Controller){exit 77}
     }finally{$fence.Dispose()}
 
+    $sessions=Import-Module (Join-Path $PSScriptRoot 'CafeManagedHomeSessionObservation.psm1') -PassThru
     $taskIdle={
         param($store)
-        if($store -ine $owned){return $false}
+        if($store -ine $owned -or (& $sessions {Get-CafeObservedInteractiveSession}) -cne 'SingleObservedInteractiveSession'){return $false}
         try{
             $mark=& $migration {param($r) Read-MigrationCommit (Read-MigrationFile (Join-Path $r 'migration.json') 256)} $owned
             return ($mark.Publisher -ceq $pin -and $mark.HomeIntent -ceq $record.Digest)
