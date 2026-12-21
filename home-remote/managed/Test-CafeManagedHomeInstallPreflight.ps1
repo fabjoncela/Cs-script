@@ -153,6 +153,16 @@ try{
     Deny {Verify $wrong} '*independent Home runtime manifest*'
     $wrong=$plan.Clone();$wrong.ControllerVersion='2000.01.01.3'
     Deny {Verify $wrong} '*exact Home controller manifest*'
+    $stageArgs=@{
+        ControllerDirectory=$controller;RuntimeDirectory=$runtime;BootstrapDirectory=$bootstrap
+        IndependentlyVerifiedPublicXml=$public;ControllerVersion=$controllerVersion;RuntimeVersion=$prep.Version
+        IndependentControllerManifestSha256=$plan.ControllerManifestPin
+        IndependentRuntimeManifestSha256=$plan.RuntimeManifestPin
+        IndependentBootstrapManifestSha256=$plan.BootstrapManifestPin
+    }
+    $notApproved=Initialize-CafeManagedHomeBaseline @stageArgs
+    Assert ($notApproved.Status -ceq 'NotApproved' -and -not $notApproved.ActivationAuthorized) 'A staging call without explicit local consent must not reach Windows profile or artifact checks.'
+    Deny {& $preflight {param($d,$p) New-HomeCleanBaselineAtNewRoot $d $p -FixedInstallerRoot} (Join-Path $temp 'wrong-fixed-root') $plan} '*Expected only the fixed per-user Managed path*'
     $signedExe=Join-Path $controller 'CafeManagedUpdateHost.exe'
     [IO.File]::AppendAllText($signedExe,'tamper')
     Deny {Verify $plan} '*Home controller bytes do not match*'

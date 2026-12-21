@@ -166,11 +166,16 @@ function Read-HomeInstalledControllerRelease([string]$Directory,$Plan) {
     }finally{$key.Dispose()}
 }
 
-function New-HomeCleanBaselineAtNewRoot([string]$Destination,$Plan) {
+function New-HomeCleanBaselineAtNewRoot([string]$Destination,$Plan,[switch]$FixedInstallerRoot) {
     # Called from a trusted installer build step. This creates an inert store,
     # not an enrollment; it does not produce a selection or migration marker.
     $approved=Test-HomeOfflineInputTuple $Plan
-    $parent=Resolve-HomeOfflineInput ([IO.Path]::GetDirectoryName([IO.Path]::GetFullPath($Destination))) $true
+    $requestedParent=[IO.Path]::GetDirectoryName([IO.Path]::GetFullPath($Destination))
+    if($FixedInstallerRoot){
+        $local=[Environment]::GetFolderPath([Environment+SpecialFolder]::LocalApplicationData)
+        if(-not $local -or $Destination -ine (Join-Path $local 'CafeLauncher\Managed')){throw 'Expected only the fixed per-user Managed path.'}
+        $parent=& $script:Provision {param($p) Resolve-Artifact $p $true} $requestedParent
+    }else{$parent=Resolve-HomeOfflineInput $requestedParent $true}
     $name=[IO.Path]::GetFileName($Destination)
     if($name -cnotmatch '\A[A-Za-z0-9][A-Za-z0-9._-]{0,79}\z' -or $name.EndsWith('.')){
         throw 'Invalid clean baseline directory name.'
@@ -222,7 +227,7 @@ function New-HomeCleanBaselineAtNewRoot([string]$Destination,$Plan) {
         return [pscustomobject]@{Status='CleanBaselineStaged';Version=$staged.Version;ActivationAuthorized=$false}
     }finally{
         if([IO.Directory]::Exists($scratch)){
-            $safe=Resolve-HomeOfflineInput $scratch $true
+            $safe=if($FixedInstallerRoot){& $script:Provision {param($p) Resolve-Artifact $p $true} $scratch}else{Resolve-HomeOfflineInput $scratch $true}
             if($safe -cne $scratch -or [IO.Path]::GetDirectoryName($safe) -cne $parent -or
                [IO.Path]::GetFileName($safe) -cnotmatch '\A\.cafe-clean-home-[a-f0-9]{32}\z'){throw 'Unexpected clean Home scratch path.'}
             Remove-Item -LiteralPath $safe -Recurse -Force
@@ -325,4 +330,50 @@ function Invoke-HomeCleanFirstLaunchAtRoot($Plan,[scriptblock]$CheckCleanIdle,[s
     return $state
 }
 
-Export-ModuleMember -Function Test-CafeManagedHomeInstallInputs,Get-CafeManagedInstalledControllerEvidence
+function Initialize-CafeManagedHomeBaseline {
+    [CmdletBinding(SupportsShouldProcess,ConfirmImpact='High')]
+    param(
+        [Parameter(Mandatory)][string]$ControllerDirectory,
+        [Parameter(Mandatory)][string]$RuntimeDirectory,
+        [Parameter(Mandatory)][string]$BootstrapDirectory,
+        [Parameter(Mandatory)][string]$IndependentlyVerifiedPublicXml,
+        [Parameter(Mandatory)][ValidatePattern('\A[0-9]{4}\.[0-9]{2}\.[0-9]{2}\.[1-9][0-9]{0,8}\z')][string]$ControllerVersion,
+        [Parameter(Mandatory)][ValidatePattern('\A[0-9]{4}\.[0-9]{2}\.[0-9]{2}\.[1-9][0-9]{0,8}\z')][string]$RuntimeVersion,
+        [Parameter(Mandatory)][ValidatePattern('\A[a-f0-9]{64}\z')][string]$IndependentControllerManifestSha256,
+        [Parameter(Mandatory)][ValidatePattern('\A[a-f0-9]{64}\z')][string]$IndependentRuntimeManifestSha256,
+        [Parameter(Mandatory)][ValidatePattern('\A[a-f0-9]{64}\z')][string]$IndependentBootstrapManifestSha256,
+        [switch]$ExplicitLocalConsent
+    )
+    # Trusted installer stage only. No live service, task, route, selection,
+    # or pairing is changed and this never starts the staged agent.
+    $unapproved=[pscustomobject]@{Status='NotApproved';ActivationAuthorized=$false}
+    if(-not $ExplicitLocalConsent -or $env:CAFE_LAUNCHER_TEST_MODE -ceq '1' -or -not [Environment]::UserInteractive){return $unapproved}
+    $identity=[Security.Principal.WindowsIdentity]::GetCurrent()
+    $proc=[Diagnostics.Process]::GetCurrentProcess()
+    try{
+        if(-not $identity.IsAuthenticated -or $identity.IsSystem -or $proc.SessionId -eq 0 -or
+           ([Security.Principal.WindowsPrincipal]::new($identity)).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)){return $unapproved}
+    }finally{$proc.Dispose();$identity.Dispose()}
+    $local=[Environment]::GetFolderPath([Environment+SpecialFolder]::LocalApplicationData)
+    if(-not $local -or $local -ine $env:LOCALAPPDATA){return $unapproved}
+    $root=Join-Path $local 'CafeLauncher\Managed'
+    try{
+        $cafe=Join-Path $local 'CafeLauncher'
+        $mode=& $script:Provision {
+            param($area,$encoding)
+            $settings=Read-Artifact (Join-Path $area 'DeviceSettings.json') 1MB
+            if(Test-ArtifactExists (Join-Path $area 'HomeRemote\UnpairPending')){return $false}
+            return (($encoding.GetString($settings)|ConvertFrom-Json).Environment -ceq 'HomePC')
+        } $cafe $script:Utf8
+        if($mode -isnot [bool] -or -not $mode){return $unapproved}
+    }catch{return $unapproved}
+    if(-not $PSCmdlet.ShouldProcess($root,'Stage independently verified Home files without starting Cafe or changing pairing')){return $unapproved}
+    $plan=@{
+        ControllerDirectory=$ControllerDirectory;RuntimeDirectory=$RuntimeDirectory;BootstrapDirectory=$BootstrapDirectory
+        PublicKey=$IndependentlyVerifiedPublicXml;PublisherPin=$script:Publisher;ControllerVersion=$ControllerVersion;RuntimeVersion=$RuntimeVersion
+        ControllerManifestPin=$IndependentControllerManifestSha256;RuntimeManifestPin=$IndependentRuntimeManifestSha256;BootstrapManifestPin=$IndependentBootstrapManifestSha256
+    }
+    return (New-HomeCleanBaselineAtNewRoot $root $plan -FixedInstallerRoot)
+}
+
+Export-ModuleMember -Function Test-CafeManagedHomeInstallInputs,Get-CafeManagedInstalledControllerEvidence,Initialize-CafeManagedHomeBaseline

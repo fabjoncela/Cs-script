@@ -28,6 +28,8 @@ The separate Get-CafeManagedInstalledControllerEvidence reader checks the exact 
 
 ### Clean first installation
 
+The trusted installer's local stage command, Initialize-CafeManagedHomeBaseline, requires explicit consent, Home Mode and the three independently approved versioned inputs. It only creates a previously absent Managed directory for the current interactive user. It never starts the agent, registers a task, or changes pairing. The existing production build remains gated until this stage is wired to the first-launch and enroll transaction.
+
 The clean baseline builder prepares a new, inert store from the independently approved controller, runtime and bootstrap. It rechecks the staged bytes and refuses to replace an existing destination. It does not need a legacy BAT, pairing, launcher shutdown, or route snapshot. It deliberately leaves no active version or enrollment marker.
 
 Before a clean install can enable auto-update, select and start the verified baseline through a trusted local installer, use the normal owner-only pairing flow, confirm the exact agent checks in, and only then enroll the signed-in user in automatic updates. A failed installation must not touch an existing Cafe store or pair. Test the first enrollment and then a real upgrade and rollback between two supported releases; the clean path avoids migrating a live old agent but does not remove update verification.
