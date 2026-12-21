@@ -4,8 +4,8 @@ param([Parameter(Mandatory)][ValidateSet('HomeMigrate','HomeSignIn','HomeDesktop
 Set-StrictMode -Version Latest
 $ErrorActionPreference='Stop'
 
-# Setup and desktop are intentionally unavailable in this preview.
-if($Operation -cnotin @('Scheduled','HomeSignIn')){exit 78}
+# Setup is intentionally unavailable in this preview.
+if($Operation -cnotin @('Scheduled','HomeSignIn','HomeDesktop')){exit 78}
 if($env:CAFE_LAUNCHER_TEST_MODE -ceq '1' -or -not [Environment]::UserInteractive){exit 77}
 try{
     $actor=[Security.Principal.WindowsIdentity]::GetCurrent()
@@ -57,6 +57,44 @@ try{
             return ($mark.Publisher -ceq $pin -and $mark.HomeIntent -ceq $record.Digest)
         }catch{return $false}
     }.GetNewClosure()
+    if($Operation -ceq 'HomeDesktop'){
+        $expected=$intent.routes[0]
+        if($expected.Name -cne 'Desktop' -or $expected.After -isnot [string]){exit 77}
+        $routeModule=Import-Module (Join-Path $PSScriptRoot 'CafeManagedHomeDesktopShortcutRoute.psm1') -DisableNameChecking -PassThru
+        $desktop=Import-Module (Join-Path $PSScriptRoot 'CafeManagedDesktop.psm1') -DisableNameChecking -PassThru
+        $route=& $routeModule {
+            param($s,$digest)
+            New-CafeManagedHomeDesktopShortcutRoute -PairedUserSid $s -AuthenticatedControllerSha256 $digest -ExplicitConsent
+        } $sid $policy.Controller
+        $desktopCheck={
+            try{
+                if(-not (& $taskIdle $owned)){return $false}
+                if((& $route.ReadRoute 'Desktop') -cne $expected.After){return $false}
+                $homeRemote=Join-Path $local 'CafeLauncher\HomeRemote'
+                return (& $migration {
+                    param($c,$remote,$encoding)
+                    $null=Get-MigrationPath (Join-Path $remote 'Device.json')
+                    if(Test-MigrationItem (Join-Path $remote 'UnpairPending')){return $false}
+                    $bytes=Read-MigrationFile (Join-Path $c 'DeviceSettings.json') 1MB
+                    return (($encoding.GetString($bytes)|ConvertFrom-Json).Environment -ceq 'HomePC')
+                } (Join-Path $local 'CafeLauncher') $homeRemote $utf)
+            }catch{return $false}
+        }.GetNewClosure()
+        $launched=& $desktop {
+            param($r,$eligible)
+            Invoke-CafeManagedDesktopLaunch -Root $r -IsEligible $eligible -StartVerified {
+                param($selected)
+                $info=New-CafeManagedDesktopProcessInfo -LauncherPath $selected.LauncherPath -LauncherSha256 $selected.LauncherSha256
+                return [Diagnostics.Process]::Start($info)
+            } -WaitForExit {
+                param($process)
+                $process.WaitForExit()
+                return ($process.HasExited -and $process.ExitCode -eq 0)
+            }
+        } $owned $desktopCheck
+        if($launched.Status -ceq 'Closed'){exit 0}
+        exit 75
+    }
     if($Operation -ceq 'HomeSignIn'){
         $route=$intent.routes[1]
         if($route.Name -cne 'SignIn' -or $route.Before -isnot [string] -or $route.After -isnot [string] -or $route.Before -ceq $route.After){exit 77}
