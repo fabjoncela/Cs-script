@@ -24,6 +24,24 @@ $dependencyNames = if ($Fixture) { @('CafeHomeControllerFixture.psm1') } else {
       'CafeManagedSetup.psm1', 'CafeManagedSupervisor.psm1', 'CafeManagedTaskApply.psm1',
       'CafeManagedTaskPlan.psm1', 'CafeManagedWindowsLifecycle.psm1')
 }
+# Stage the proof stack inside the controller's verified private resource
+# directory. Repository-relative imports are mapped only for these exact
+# edges; the runtime never reaches back into a checkout or user module path.
+$releaseDependencies = @{
+    'CafeManagedGitHubRuntimeAttestation.psm1' = $true
+    'CafeManagedGitHubReleaseLocator.psm1' = $true
+    'CafeManagedInstallerAttestation.psm1' = $true
+}
+$importRelocations = @{
+    'CafeManagedGitHubHomeSignIn.psm1' = '../../launcher/managed/CafeManagedGitHubRuntimeAttestation.psm1'
+    'CafeManagedGitHubRuntimeAttestation.psm1' = '../../home-remote/managed/CafeManagedCore.psm1'
+    'CafeManagedGitHubReleaseLocator.psm1' = '../../home-remote/managed/CafeManagedCore.psm1'
+}
+if (-not $Fixture) {
+    $releaseSource = Join-Path $managed '../../launcher/managed'
+    $dependencyNames += @('CafeManagedGitHubHomeSignIn.psm1','CafeManagedGitHubRuntimeAttestation.psm1',
+        'CafeManagedGitHubReleaseLocator.psm1','CafeManagedInstallerAttestation.psm1')
+}
 if (-not (Test-Path -LiteralPath (Join-Path $source $entry) -PathType Leaf)) {
     if ($Fixture) { throw 'The fixed inert Home controller fixture entry is missing.' }
     throw 'Home controller implementation is missing: the reviewed managed/Invoke-CafeManagedHomeController.ps1 must exist. No production executable was built.'
@@ -55,12 +73,23 @@ try {
     $null = $declarations.Add('namespace CafeLauncher.HomeController { internal static class ControllerBundle {')
     $null = $declarations.Add('internal static readonly string[][] Files = new string[][] {')
     foreach ($name in (@($entry) + @($dependencyNames))) {
-        $item = Get-Item -LiteralPath (Join-Path $source $name)
+        $fixedSource = if (-not $Fixture -and $releaseDependencies.ContainsKey($name)) { $releaseSource } else { $source }
+        $item = Get-Item -LiteralPath (Join-Path $fixedSource $name)
         if ($item -isnot [IO.FileInfo] -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) -or
             $item.Length -lt 1 -or $item.Length -gt 2MB) { throw "Missing or unsafe fixed controller source: $name" }
         $snapshot = Join-Path $stage $name
         $null = $stageFiles.Add($snapshot)
         [IO.File]::Copy($item.FullName, $snapshot, $false)
+        if (-not $Fixture -and $importRelocations.ContainsKey($name)) {
+            $relativeImport = $importRelocations[$name]
+            $relativeLiteral = "'" + $relativeImport + "'"
+            $original = [IO.File]::ReadAllText($snapshot)
+            if ([regex]::Matches($original,[regex]::Escape($relativeLiteral)).Count -ne 1) {
+                throw "Expected one reviewed proof dependency in $name."
+            }
+            $flatLiteral = "'" + [IO.Path]::GetFileName($relativeImport) + "'"
+            [IO.File]::WriteAllText($snapshot,$original.Replace($relativeLiteral,$flatLiteral),[Text.UTF8Encoding]::new($false))
+        }
         $size = ([IO.FileInfo]::new($snapshot)).Length
         $total += $size
         if ($size -lt 1 -or $size -gt 2MB -or $total -gt 8MB) { throw 'Controller source bundle exceeds the fixed input limits.' }

@@ -84,6 +84,47 @@ try {
     [IO.File]::WriteAllBytes($tampered, $bytes)
     if ((Invoke-Fixture $tampered '--home-desktop') -ne 66) { throw 'Damaged embedded dependency was not rejected.' }
     Write-Output 'PASS: fixed native Home operation dispatch, clean child environment, and embedded digest rejection.'
+    # Load the actual candidate's proof modules from a flat, isolated
+    # extraction, just as the Windows controller loads them. A successful
+    # repository import would not catch an embedded-path packaging mistake.
+    $candidateDir = Join-Path $root 'candidate'
+    $flatDir = Join-Path $root 'embedded'
+    $null = [IO.Directory]::CreateDirectory($flatDir)
+    $extracted = [Collections.Generic.List[string]]::new()
+    $proof = $null
+    try {
+        $candidate = & $builder -OutputDirectory $candidateDir -ReleaseCandidate
+        if ($candidate.Status -cne 'UnsignedReleaseCandidate') { throw 'Unexpected candidate status.' }
+        $assembly = [Reflection.Assembly]::Load([IO.File]::ReadAllBytes($candidate.Executable))
+        $resourceNames = $assembly.GetManifestResourceNames()
+        foreach ($name in $resourceNames) {
+            if ($name -cnotmatch '\ACafeHomeController\.(Cafe[A-Za-z0-9]+\.psm1|Invoke-CafeManagedHomeController\.ps1)\z') {
+                throw 'Unexpected fixed native Home resource.'
+            }
+            $target = Join-Path $flatDir $Matches[1]
+            $resource = $assembly.GetManifestResourceStream($name)
+            try {
+                $file = [IO.FileStream]::new($target,'CreateNew','Write','None')
+                $null = $extracted.Add($target)
+                try { $resource.CopyTo($file) } finally { $file.Dispose() }
+            } finally { $resource.Dispose() }
+        }
+        $proof = Import-Module (Join-Path $flatDir 'CafeManagedGitHubHomeSignIn.psm1') -PassThru -Force -DisableNameChecking
+        if ('Open-CafeCommittedGitHubHomeAtSignIn' -cnotin $proof.ExportedFunctions.Keys) {
+            throw 'The native Home candidate is missing its committed release verifier.'
+        }
+        $invalid = & $proof { Open-CafeCommittedGitHubHomeAtSignIn -PairedUserSid 'S-1-5-18' -AuthenticatedControllerSha256 ('a'*64) -ApprovedLegacyArgumentsSha256 ('b'*64) }
+        if ($invalid -cne 'NotAuthorized') { throw 'The embedded verifier did not reject the wrong Windows owner.' }
+        Write-Output 'PASS: embedded GitHub Home verifier loads its complete dependency stack and rejects a different owner.'
+    } finally {
+        if ($proof) { Remove-Module $proof -ErrorAction SilentlyContinue }
+        foreach ($file in $extracted) { [IO.File]::Delete($file) }
+        [IO.Directory]::Delete($flatDir,$false)
+        if ([IO.Directory]::Exists($candidateDir)) {
+            [IO.File]::Delete((Join-Path $candidateDir 'CafeManagedUpdateHost.exe'))
+            [IO.Directory]::Delete($candidateDir,$false)
+        }
+    }
 } finally {
     [Environment]::SetEnvironmentVariable('CAFE_FIXTURE_CALLER_GUARD', $previousGuard, 'Process')
     [IO.File]::Delete($tampered)
