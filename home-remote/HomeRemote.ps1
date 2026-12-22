@@ -1891,7 +1891,10 @@ function Invoke-HomeAgentWork($State,$Wake,$Managed) {
                     $cfg.Launcher=$Managed.Launcher
                     # Only an installed and verified desktop bridge may advertise the GUI action.
                     if($Managed['GitHubStartupOnly']){
-                        $cfg.Allowed=@($cfg.Allowed|Where-Object {$_ -cin @('open-steam','detect-pc')})
+                        # These session controls are also inside the verified
+                        # agent; existing negotiation, desktop, pairing and
+                        # process checks still govern each requested action.
+                        $cfg.Allowed=@($cfg.Allowed|Where-Object {$_ -cin (@('open-steam','detect-pc')+$actionsSession)})
                     }elseif(-not $Managed['OpenCafeEnabled']){$cfg.Allowed=@($cfg.Allowed|Where-Object {$_ -cne 'open-cafe'})}
                 }else{$cfg.Allowed=@()}
             }else{
@@ -2367,7 +2370,7 @@ Invoke-HomeAgentWork $shared $signal $managedWorker
         $tray.Text="Cafe Home Agent"
         $tray.ContextMenuStrip=$menu
         if($Managed -and $Managed['GitHubStartupOnly']){
-            $previewStatus=$menu.Items.Add('GitHub preview: Steam controls only')
+            $previewStatus=$menu.Items.Add('GitHub preview: Steam and session controls')
             $previewStatus.Enabled=$false
         }
         $trayStatusItem=$menu.Items.Add('Agent starting')

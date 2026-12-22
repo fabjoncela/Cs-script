@@ -199,6 +199,76 @@ try{
                 Assert-True ((Start-HomeAction 'detect-pc' $verified.Launcher $verified $null ('x'*32)) -ceq 'not_ready') 'Verified Steam dispatched without the activity fence.'
             }finally{if($jobFence){$jobFence.Dispose()}}
         }
+        # Full preview loop using a disposable request/response harness. The
+        # two effectful handlers are local stubs; no game or PC is touched.
+        & {
+            foreach($fn in @('Test-HomeCS2SessionJob','Clear-HomeCS2ForceTarget')){
+                $definition=$ast.Find({param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -ceq $fn},$true)
+                . ([scriptblock]::Create($definition.Extent.Text))
+            }
+            $actionsSession=@('close-cs2','end-cs2','shutdown-pc')
+            function Test-HomeUnlockedDesktop {$scenario.Unlocked}
+            function Get-HomeShutdownCS2State {$scenario.CS2}
+            function Read-HomeConfig {
+                @{Origin='fixture';Token='unused';Launcher='C:\never-used\cafe.bat';Allowed=$scenario.Permissions}
+            }
+            function Start-HomeCS2SessionAction($Job,$Config,$State,$Force) {
+                if($Job.action -cne 'close-cs2' -or -not $State.ManagedInFlight){throw 'Unexpected game action'}
+                $scenario.Dispatched++
+                'cs2_already_closed'
+            }
+            function Start-HomeShutdownAction($Job,$Config,$State,$Attempted) {
+                if($Job.action -cne 'shutdown-pc' -or -not $State.ManagedInFlight){throw 'Unexpected PC action'}
+                $scenario.Dispatched++
+                'shutdown_requested'
+            }
+            function Call-Home($Origin,$Token,$Route,$Body) {
+                switch -CaseSensitive ($Route) {
+                    '/device/v2/poll' {
+                        $scenario.Polls++
+                        $scenario.Advertised=@($Body.allowed)
+                        if($scenario.Polls -eq 1){
+                            Assert-True ($scenario.Advertised.Count -eq 0) 'Session controls were advertised before negotiation.'
+                            return @{last_wake=$null;job=$null;session_controls_v1=$scenario.Negotiate;shutdown_v1=$scenario.Negotiate}
+                        }
+                        if($scenario.RevokeAfterPoll){$scenario.Permissions=@()}
+                        return @{last_wake=$null;job=@{id=('x'*43);action=$scenario.Action;profile=$null;revision=$null};
+                            session_controls_v1=$scenario.Negotiate;shutdown_v1=$scenario.Negotiate;timing_v1=$false}
+                    }
+                    '/device/v2/result' {
+                        $race=Enter-HomeManagedActivity $verified
+                        if($race){$race.Dispose();throw 'PC/game action released the activity lease before result.'}
+                        $scenario.Result=$Body.result
+                        $state.Quitting=$true
+                        return @{ok=$true}
+                    }
+                    default {throw 'Unexpected test endpoint.'}
+                }
+            }
+            foreach($case in @(
+                @{Action='close-cs2';Negotiate=$true;Unlocked=$true;CS2='running';Advertised='close-cs2,end-cs2';Result='cs2_already_closed'},
+                @{Action='shutdown-pc';Negotiate=$true;Unlocked=$true;CS2='closed';Advertised='close-cs2,end-cs2,shutdown-pc';Result='shutdown_requested'},
+                @{Action='shutdown-pc';Negotiate=$true;Unlocked=$true;CS2='unknown';Advertised='close-cs2,end-cs2';Result='not_ready'},
+                @{Action='close-cs2';Negotiate=$true;Unlocked=$false;CS2='closed';Advertised='';Result='not_ready'},
+                @{Action='close-cs2';Negotiate=$false;Unlocked=$true;CS2='closed';Advertised='';Result='not_ready'},
+                @{Action='close-cs2';Negotiate=$true;Unlocked=$true;CS2='closed';Advertised='close-cs2,end-cs2,shutdown-pc';Result='not_ready';Revoked=$true}
+            )){
+                $scenario=@{Action=$case.Action;Negotiate=$case.Negotiate;Unlocked=$case.Unlocked;CS2=$case.CS2;
+                    Polls=0;Dispatched=0;Advertised=@();Result='';Permissions=$actionsSession;RevokeAfterPoll=$case['Revoked']}
+                $state=@{Paused=$false;Quitting=$false;Ready=$false;LastPoll=[long]0;Connection='starting';LastWake=$null;
+                    AdvancedBusy=$false;ManagedInFlight=$false;ReportableError=$null;ErrorDedupKey=$null}
+                $signal=[pscustomobject]@{}
+                $signal|Add-Member -MemberType ScriptMethod -Name WaitOne -Value {
+                    param($Millis)
+                    if($scenario.Polls -ge 2){$state.Quitting=$true}
+                    return $true
+                }
+                Invoke-HomeAgentWork $state $signal $verified
+                Assert-True ($scenario.Polls -eq 2 -and ($scenario.Advertised -join ',') -ceq $case.Advertised -and
+                    $scenario.Result -ceq $case.Result -and $scenario.Dispatched -eq [int]($case.Result -cne 'not_ready')) (
+                    "Verified session policy mismatch: $($case.Action), $($scenario.Advertised -join ','), $($scenario.Result), $script:fixtureLastError")
+            }
+        }
         $batLease.Dispose()
         $script:fixtureJob='open-steam'
         Run-FixtureWorker $verified $false 0
