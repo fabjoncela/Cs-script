@@ -151,6 +151,50 @@ try{
             [IO.File]::WriteAllText((Join-Path $slot.Directory 'extra.ps1'),'inert fixture')
             Reject {Test-CafeGitHubRuntimePilotSlot @check} 'extra unapproved extracted file'
         }
+        # Real on-disk transactions for three generated Home versions; the
+        # verifier is still the disposable fixture above, never production trust.
+        $selection=Import-Module (Join-Path $PSScriptRoot 'CafeManagedGitHubPilotSelection.psm1') -PassThru -DisableNameChecking
+        $slotRoot=Join-Path $temp ('CafeGitHubStage-'+[guid]::NewGuid().ToString('N'))
+        $null=[IO.Directory]::CreateDirectory($slotRoot)
+        $fakeSource=Join-Path $temp 'version-fixture'
+        $null=[IO.Directory]::CreateDirectory((Join-Path $fakeSource 'home-remote'))
+        Copy-Item -LiteralPath (Join-Path $repo 'home-remote/HomeRemote.ps1') -Destination (Join-Path $fakeSource 'home-remote/HomeRemote.ps1')
+        $enc=[Text.UTF8Encoding]::new($false,$true)
+        $bat=$enc.GetString([IO.File]::ReadAllBytes((Join-Path $repo 'cafe.bat')))
+        $versions=@('2027.01.01.1','2027.01.01.2','2027.01.01.3')
+        $sources=@{}
+        foreach($v in $versions){
+            $sources[$v]='1'*40
+            $body=[regex]::Replace($bat,'(?m)^# CAFE_RELEASE=[^\r\n]+',('# CAFE_RELEASE='+$v))
+            [IO.File]::WriteAllBytes((Join-Path $fakeSource 'cafe.bat'),$enc.GetBytes($body))
+            $build=Join-Path $temp ('build-'+$v)
+            $null=& $producer -SourceDirectory $fakeSource -OutputDirectory $build -PrepareAttestation
+            [IO.File]::WriteAllText((Join-Path $build 'runtime-proof.jsonl'),'fixture proof')
+            $slotArgs=$args.Clone()
+            $slotArgs.Family='Home'
+            $slotArgs.Version=$v
+            $slotArgs.ReleaseDirectory=$build
+            $null=Save-CafeGitHubRuntimePilotSlot @slotArgs -ReviewDirectory $slotRoot
+        }
+        $selectArgs=$args.Clone()
+        foreach($keyName in @('Family','Version','SourceSha','ReleaseDirectory')){$selectArgs.Remove($keyName)}
+        $selectArgs.Family='Home'
+        $selectArgs.ScratchRoot=$slotRoot
+        $selectArgs.IndependentSources=$sources
+        $start=Update-CafeGitHubPilotSelection @selectArgs -Operation Initialize -Version $versions[0]
+        if($start.Status -cne 'DisposableSelectionOnly' -or $start.Confirmed -cne $versions[0]){throw 'Initial pilot selection failed.'}
+        $next=Update-CafeGitHubPilotSelection @selectArgs -Operation Begin -Version $versions[1]
+        if($next.Confirmed -cne $versions[0] -or $next.Pending -cne $versions[1]){throw 'Pending slot displaced the fallback.'}
+        Reject {Update-CafeGitHubPilotSelection @selectArgs -Operation Begin -Version $versions[2]} 'second unfinished candidate'
+        [IO.File]::AppendAllText((Join-Path $slotRoot ('cafe-home-runtime-'+$versions[1]+'/HomeRemote.ps1')),'tampered')
+        Reject {Update-CafeGitHubPilotSelection @selectArgs -Operation ConfirmFixture -Version $versions[1]} 'confirm a modified candidate'
+        $back=Update-CafeGitHubPilotSelection @selectArgs -Operation Rollback -Version $versions[1]
+        if($back.Confirmed -cne $versions[0] -or $back.Pending -or $back.HighWater -cne $versions[1]){throw 'Rollback lost the confirmed fallback or high-water mark.'}
+        Reject {Update-CafeGitHubPilotSelection @selectArgs -Operation Begin -Version $versions[1]} 'retry below high-water mark'
+        $null=Update-CafeGitHubPilotSelection @selectArgs -Operation Begin -Version $versions[2]
+        $confirmed=Update-CafeGitHubPilotSelection @selectArgs -Operation ConfirmFixture -Version $versions[2]
+        if($confirmed.Confirmed -cne $versions[2] -or $confirmed.Pending -or $confirmed.HighWater -cne $versions[2]){throw 'Could not confirm the latest fixture.'}
+        'PASS: isolated Home version selection, damaged-candidate rollback and high-water retention. No process or task was started.'
         [IO.File]::AppendAllText($exe,'modified')
         Reject {Test-CafeGitHubRuntimeRelease @args} 'modified verifier'
         [IO.File]::WriteAllText($exe,'inert unsigned fixture')

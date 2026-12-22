@@ -46,6 +46,13 @@ bytes on a subsequent verification. These commands are restricted to a named
 scratch directory outside the installed Cafe store. A slot receipt is not
 permission to launch it, and no pointer, startup task, or running agent changes.
 
+The disposable selection test also opens a separate per-family transaction
+journal. A pending upgrade leaves the confirmed slot available, rejects
+overlapping attempts, and preserves its version floor after rollback. The
+Windows fixture used three on-disk Home versions and verified that a damaged
+candidate could not be confirmed. Confirmation in this fixture is not an
+agent check-in and does not authorize a real process or scheduled task.
+
 ## Remaining integration gates (do not publish before completion)
 
 1. The integration branch joins the recovered Managed Home installer at 78f1bbb (with fixture repair c2106d6) and the GitHub runtime verifier. The recovered clean-install phases still use the legacy detached-signature store.
