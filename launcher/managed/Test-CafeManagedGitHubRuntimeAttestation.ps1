@@ -273,6 +273,18 @@ try{
            [IO.File]::Exists((Join-Path $intake.Directory 'HomeRemote.ps1')) -or
            [IO.File]::Exists((Join-Path $publishedIntake 'current.json'))){throw 'Published intake modified installation state or used the wrong family.'}
         Reject {Save-CafePublishedGitHubRuntime @publishedArgs} 'published intake must not overwrite an existing slot'
+        $openArgs=$publishedArgs.Clone()
+        $openArgs.Remove('ReleaseDirectory')
+        $openArgs.ApprovedSourceSha='1'*40
+        $heldSlot=Open-CafePublishedGitHubRuntimeSlot @openArgs
+        try{
+            if($heldSlot.Status -cne 'RetainedProofVerifiedHeld' -or $heldSlot.AgentPath -or
+               $heldSlot.LauncherPath -ine (Join-Path $intake.Directory 'cafe.bat')){throw 'Wrong retained slot identity.'}
+            Reject {[IO.File]::AppendAllText($heldSlot.LauncherPath,'modified')} 'cannot modify held launcher'
+        }finally{$heldSlot.Dispose()}
+        [IO.File]::AppendAllText($heldSlot.LauncherPath,'modified')
+        Reject {Open-CafePublishedGitHubRuntimeSlot @openArgs} 'retained proof does not approve changed extracted launcher'
+
         [IO.File]::AppendAllText($exe,'modified')
         Reject {Test-CafeGitHubRuntimeRelease @args} 'modified verifier'
         [IO.File]::WriteAllText($exe,'inert unsigned fixture')

@@ -20,6 +20,44 @@ try{
         if((Get-CafeHomeSignInPosition @{ReadRoute={'exact original task'}} $actual) -cne 'Legacy' -or
            (Get-CafeHomeSignInPosition @{ReadRoute={'exact replacement task'}} $actual) -cne 'Managed' -or
            (Get-CafeHomeSignInPosition @{ReadRoute={'unrelated task change'}} $actual) -cne 'Unknown'){throw 'Wrong sign-in recovery position.'}
+
+        $agent=Join-Path $folder 'HomeRemote.ps1'
+        [IO.File]::WriteAllText($agent,'fixture - not launched')
+        $script:FixtureAgent=$agent
+        $script:FixtureProof=$false
+        $script:FixtureRouteCalls=0
+        function script:Open-CafePublishedGitHubRuntimeSlot {
+            if(-not $script:FixtureProof){throw 'Rejected proof'}
+            $slot=[pscustomobject]@{Status='RetainedProofVerifiedHeld';AgentPath=$script:FixtureAgent;Version='2026.12.22.2'}
+            $slot|Add-Member -MemberType ScriptMethod -Name Dispose -Value {}
+            return $slot
+        }
+        function script:Invoke-CafeGitHubHomeSignInRoute {
+            param($Operation,$PairedUserSid,$ExpectedVersion,$ApprovedLegacyArgumentsSha256,$AuthenticatedControllerSha256,
+                $IsIdleAndOwnsRoutes,$VerifyCandidateAndFreshCheckIn,$ExplicitConsent,$Confirm)
+            $script:FixtureRouteCalls++
+            if(& $VerifyCandidateAndFreshCheckIn){return 'ManagedRouteVerified'}
+            return 'FreshCheckInRequired'
+        }
+        $started=[DateTime]::UtcNow.AddSeconds(-1).Ticks
+        $sha=(Get-FileHash -LiteralPath $agent -Algorithm SHA256).Hash.ToLowerInvariant()
+        $signal=@{BuildVersion='2026.12.22.2';AgentSha256=$sha;Connected=$true;ProcessId=101
+            ProcessStartedUtcTicks=$started;LastSuccessfulPollUtcTicks=$started}
+        $link=@{PairedUserSid=$policy.Owner;Version=$policy.Version;MinimumVersion='2026.12.22.1';ApprovedSourceSha=('1'*40);
+            VerifierPath='unused';TrustedRootPath='unused';IndependentVerifierSha256=('2'*64);IndependentRootSha256=('3'*64);
+            ApprovedLegacyArgumentsSha256=$policy.Legacy;AuthenticatedControllerSha256=$policy.Controller;
+            IsIdleAndOwnsRoutes={$true};ReadPairedHealth=({$signal}.GetNewClosure());CandidateProcessId=101;
+            CandidateStartUtcTicks=$started;SwitchRequestedUtcTicks=$started;ExplicitConsent=$true;Confirm=$false}
+        if((Connect-CafePublishedHomeSignIn @link) -cne 'RuntimeNotVerified' -or $script:FixtureRouteCalls -ne 0){
+            throw 'Proof rejection reached the startup switch.'
+        }
+        $script:FixtureProof=$true
+        $signal.ProcessId=102
+        if((Connect-CafePublishedHomeSignIn @link) -cne 'FreshCheckInRequired'){throw 'Another process authorized the switch.'}
+        $signal.ProcessId=101
+        if((Connect-CafePublishedHomeSignIn @link) -cne 'ManagedRouteVerified'){throw 'Exact fresh check-in did not reach the switch.'}
+        [IO.File]::Delete($agent)
+
         function script:Test-CafeManagedCS2Idle { $true }
         $db=@{Current=$actual.after;Writes=0}
         $routeMock=@{

@@ -142,4 +142,59 @@ function Restore-CafeGitHubHomeSignInAfterFailedHealth($Routes,$Journal,[scriptb
     return 'RouteNeedsRecovery'
 }
 
-Export-ModuleMember -Function Invoke-CafeGitHubHomeSignInRoute
+Import-Module (Join-Path $PSScriptRoot '../../launcher/managed/CafeManagedGitHubRuntimeAttestation.psm1') -DisableNameChecking
+$script:GitHubSupervisor=Import-Module (Join-Path $PSScriptRoot 'CafeManagedSupervisor.psm1') -PassThru -DisableNameChecking
+
+function Connect-CafePublishedHomeSignIn {
+    [CmdletBinding(SupportsShouldProcess,ConfirmImpact='High')]
+    param(
+        [Parameter(Mandatory)][string]$PairedUserSid,
+        [Parameter(Mandatory)][string]$Version,
+        [Parameter(Mandatory)][string]$MinimumVersion,
+        [Parameter(Mandatory)][ValidatePattern('\A[a-f0-9]{40}\z')][string]$ApprovedSourceSha,
+        [Parameter(Mandatory)][string]$VerifierPath,
+        [Parameter(Mandatory)][string]$TrustedRootPath,
+        [Parameter(Mandatory)][string]$IndependentVerifierSha256,
+        [Parameter(Mandatory)][string]$IndependentRootSha256,
+        [Parameter(Mandatory)][string]$ApprovedLegacyArgumentsSha256,
+        [Parameter(Mandatory)][string]$AuthenticatedControllerSha256,
+        [Parameter(Mandatory)][scriptblock]$IsIdleAndOwnsRoutes,
+        [Parameter(Mandatory)][scriptblock]$ReadPairedHealth,
+        [Parameter(Mandatory)][int]$CandidateProcessId,
+        [Parameter(Mandatory)][long]$CandidateStartUtcTicks,
+        [Parameter(Mandatory)][long]$SwitchRequestedUtcTicks,
+        [Parameter(Mandatory)][switch]$ExplicitConsent
+    )
+    # Only the independently authenticated local installer supplies inputs.
+    # No script blocks or process evidence from downloads or the dashboard.
+    if(-not $ExplicitConsent -or $env:CAFE_LAUNCHER_TEST_MODE -ceq '1'){return 'NotAuthorized'}
+    if($CandidateProcessId -le 0 -or $SwitchRequestedUtcTicks -le 0 -or
+       $CandidateStartUtcTicks -lt $SwitchRequestedUtcTicks -or
+       $CandidateStartUtcTicks -gt [DateTime]::UtcNow.Ticks){return 'FreshCheckInRequired'}
+    if(-not $PSCmdlet.ShouldProcess('CafeLauncherHomeRemote sign-in task','Switch to verified Home runtime')){return 'NotAuthorized'}
+    $trust=@{Family='Home';Version=$Version;MinimumVersion=$MinimumVersion;ApprovedSourceSha=$ApprovedSourceSha
+        VerifierPath=$VerifierPath;TrustedRootPath=$TrustedRootPath
+        IndependentVerifierSha256=$IndependentVerifierSha256;IndependentRootSha256=$IndependentRootSha256}
+    $candidate=$null
+    try{
+        try{$candidate=Open-CafePublishedGitHubRuntimeSlot @trust}catch{return 'RuntimeNotVerified'}
+        if($candidate.Status -cne 'RetainedProofVerifiedHeld' -or -not $candidate.AgentPath){return 'RuntimeNotVerified'}
+        $supervisor=$script:GitHubSupervisor
+        $digest=& $supervisor {param($release) Get-CafeSupervisorAgentDigest $release} $candidate
+        $lifecycle=@{ReadHealth=$ReadPairedHealth}
+        $ticket=@{ProcessId=$CandidateProcessId;ProcessStartedUtcTicks=$CandidateStartUtcTicks}
+        $health={
+            # Keep every verified file held through all task checks.
+            return [bool](& $supervisor {
+                param($adapter,$release,$hash,$process,$after)
+                Read-CafeSupervisorHealth $adapter $release $hash $process $after
+            } $lifecycle $candidate $digest $ticket $SwitchRequestedUtcTicks)
+        }.GetNewClosure()
+        $route=@{Operation='Switch';PairedUserSid=$PairedUserSid;ExpectedVersion=$Version
+            ApprovedLegacyArgumentsSha256=$ApprovedLegacyArgumentsSha256;AuthenticatedControllerSha256=$AuthenticatedControllerSha256
+            IsIdleAndOwnsRoutes=$IsIdleAndOwnsRoutes;VerifyCandidateAndFreshCheckIn=$health;ExplicitConsent=$true;Confirm=$false}
+        Invoke-CafeGitHubHomeSignInRoute @route
+    }finally{if($candidate){$candidate.Dispose()}}
+}
+
+Export-ModuleMember -Function Invoke-CafeGitHubHomeSignInRoute,Connect-CafePublishedHomeSignIn

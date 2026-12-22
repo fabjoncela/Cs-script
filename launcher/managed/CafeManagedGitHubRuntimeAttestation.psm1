@@ -360,7 +360,60 @@ function Open-CafePublishedGitHubRuntimeInputs($Parameters) {
     [pscustomobject]@{Inputs=$approved;Tag=$published.Tag;Verify=$verify}
 }
 
-function Get-CafePublishedRuntimeIntakeRoot([string]$Family) {
+
+function Open-CafePublishedGitHubRuntimeSlot {
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)][ValidateSet('Core','Home')][string]$Family,
+        [Parameter(Mandatory)][string]$Version,
+        [Parameter(Mandatory)][string]$MinimumVersion,
+        [Parameter(Mandatory)][ValidatePattern('\A[a-f0-9]{40}\z')][string]$ApprovedSourceSha,
+        [Parameter(Mandatory)][string]$VerifierPath,
+        [Parameter(Mandatory)][string]$TrustedRootPath,
+        [Parameter(Mandatory)][string]$IndependentVerifierSha256,
+        [Parameter(Mandatory)][string]$IndependentRootSha256
+    )
+    # The controller must obtain ApprovedSourceSha from its enrolled local
+    # authority, never the payload, a pending slot, or task arguments.
+    $policy=Get-CafeGitHubRuntimePolicy $Family $Version $MinimumVersion $ApprovedSourceSha
+    $root=Get-CafePublishedRuntimeIntakeRoot $Family -ReadOnly
+    $slot=& $script:CoreModule {param($p) Get-CafeManagedRoot $p} (Join-Path $root ($policy.stem+'-'+$Version))
+    $verify=@{ReleaseDirectory=$slot;SourceSha=$ApprovedSourceSha}
+    foreach($name in $PSBoundParameters.Keys){
+        if($name -cne 'ApprovedSourceSha'){$verify[$name]=$PSBoundParameters[$name]}
+    }
+    $held=[Collections.Generic.List[IO.FileStream]]::new()
+    $success=$false
+    try{
+        # Hold the retained proofs and every executable input against writes
+        # and deletion before probing. The caller owns these handles through
+        # process startup/health; no approval token or unheld path is returned.
+        $null=Hold-CafeRuntimeFile (Join-Path $slot ($policy.stem+'.manifest.json')) ($policy.stem+'.manifest.json') 8KB $held
+        $null=Hold-CafeRuntimeFile (Join-Path $slot ($policy.stem+'.zip')) ($policy.stem+'.zip') 16MB $held
+        $null=Hold-CafeRuntimeFile (Join-Path $slot 'runtime-proof.jsonl') 'runtime-proof.jsonl' 4MB $held
+        $null=Hold-CafeRuntimeFile (Join-Path $slot 'cafe.bat') 'cafe.bat' 16MB $held
+        $agent=$null
+        if(-not $policy.core){
+            $agent=Join-Path $slot 'HomeRemote.ps1'
+            $null=Hold-CafeRuntimeFile $agent 'HomeRemote.ps1' 16MB $held
+        }
+        $inputs=Open-CafeGitHubRuntimeInputs @verify
+        Assert-CafeGitHubMaterializedPayload $slot $inputs $policy
+        $result=[pscustomobject]@{
+            Status='RetainedProofVerifiedHeld'
+            Family=$Family; Version=$Version; SourceSha=$ApprovedSourceSha
+            AgentPath=$agent; LauncherPath=(Join-Path $slot 'cafe.bat')
+            Handles=$held.AsReadOnly()
+        }
+        $result|Add-Member -MemberType ScriptMethod -Name Dispose -Value {
+            foreach($handle in $this.Handles){$handle.Dispose()}
+        }
+        $success=$true
+        return $result
+    }finally{if(-not $success){foreach($handle in $held){$handle.Dispose()}}}
+}
+
+function Get-CafePublishedRuntimeIntakeRoot([string]$Family,[switch]$ReadOnly) {
     # A separate intake store: never overlap the active legacy installation.
     $profile=[Environment]::GetFolderPath([Environment+SpecialFolder]::LocalApplicationData)
     if(-not $profile){throw 'Cannot locate the installed Cafe profile.'}
@@ -368,9 +421,9 @@ function Get-CafePublishedRuntimeIntakeRoot([string]$Family) {
     foreach($name in @('CafeLauncher','GitHubRuntimeIntake',$Family)){
         $next=Join-Path $root $name
         & $script:CoreModule {param($p) Assert-CafeManagedPath $p -Directory -MayBeMissing} $next
-        if(-not [IO.Directory]::Exists($next)){$null=[IO.Directory]::CreateDirectory($next)}
+        if(-not [IO.Directory]::Exists($next)){if($ReadOnly){throw 'Published Cafe runtime intake is absent.'};$null=[IO.Directory]::CreateDirectory($next)}
         $root=& $script:CoreModule {param($p) Get-CafeManagedRoot $p} $next
     }
     return $root
 }
-Export-ModuleMember -Function Test-CafeGitHubRuntimeRelease,Save-CafeGitHubRuntimeReviewStage,Save-CafeGitHubRuntimePilotSlot,Test-CafeGitHubRuntimePilotSlot,Test-CafePublishedGitHubRuntime,Save-CafePublishedGitHubRuntime
+Export-ModuleMember -Function Test-CafeGitHubRuntimeRelease,Save-CafeGitHubRuntimeReviewStage,Save-CafeGitHubRuntimePilotSlot,Test-CafeGitHubRuntimePilotSlot,Test-CafePublishedGitHubRuntime,Save-CafePublishedGitHubRuntime,Open-CafePublishedGitHubRuntimeSlot

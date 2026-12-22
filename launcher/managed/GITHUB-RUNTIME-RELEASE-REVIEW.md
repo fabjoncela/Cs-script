@@ -79,6 +79,16 @@ before restoring it. Missing health restores only the original known task;
 an unrelated task edit is left alone. The production installer must still
 supply the authenticated controller, paired lifecycle and fresh health gates.
 
+The installer-side connection now reopens the retained GitHub proof under the
+enrolled source and verifier policy, holds the exact agent and launcher bytes,
+and checks the new process's version, digest, start time and fresh paired
+check-in before passing control to the protected Windows startup switch.
+Runtime verification and health failures are not approval to switch. This
+connection does not start a second worker or install the controller. The
+authenticated production controller still has to supply verifier enrollment
+and the live handoff and recovery from the currently running paired worker.
+
+
 ## Remaining integration gates (do not publish before completion)
 
 1. The integration branch joins the recovered Managed Home installer at 78f1bbb (with fixture repair c2106d6) and the GitHub runtime verifier. The recovered clean-install phases still use the legacy detached-signature store.
