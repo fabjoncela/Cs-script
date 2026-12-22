@@ -19,7 +19,7 @@ jobs:
     # This distinct workflow cannot sign a production-eligible release: the
     # native policy accepts only the release workflow and exact release tag.
     # PR source is built only on the explicitly approved same-repo branch.
-    if: github.repository == 'fabjoncela/Cs-script' && github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'review/github-managed-releases'
+    if: github.repository == 'fabjoncela/Cs-script' && github.event.pull_request.head.repo.full_name == github.repository && (github.head_ref == 'review/github-managed-releases' || github.head_ref == 'review/managed-github-integration')
     runs-on: windows-2025
     timeout-minutes: 12
     permissions:

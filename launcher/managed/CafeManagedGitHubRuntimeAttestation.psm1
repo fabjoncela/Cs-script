@@ -69,7 +69,7 @@ function Assert-CafeRuntimeInventory([byte[]]$Manifest,[byte[]]$Package,$Policy,
         $null=Read-CafeManagedPackage $p $meta
     } $Manifest $Package $Policy.core $Version
 }
-function Test-CafeGitHubRuntimeRelease {
+function Open-CafeGitHubRuntimeInputs {
     [CmdletBinding()]
     param(
         [Parameter(Mandatory)][ValidateSet('Core','Home')][string]$Family,
@@ -102,7 +102,7 @@ function Test-CafeGitHubRuntimeRelease {
         $proofPath=Join-Path $ReleaseDirectory $proofName
         $manifest=Hold-CafeRuntimeFile $manifestPath $manifestName 8KB $held
         $package=Hold-CafeRuntimeFile $packagePath $packageName 16MB $held
-        $null=Hold-CafeRuntimeFile $proofPath $proofName 4MB $held
+        $proof=Hold-CafeRuntimeFile $proofPath $proofName 4MB $held
         foreach($asset in @($manifestPath,$packagePath)){
             $ok=& $script:TrustModule {
                 param($exe,$policy,$asset,$root,$proof,$folder)
@@ -110,10 +110,31 @@ function Test-CafeGitHubRuntimeRelease {
             } $VerifierPath $policy $asset $TrustedRootPath $proofPath ([IO.Path]::GetDirectoryName($VerifierPath))
             if(-not $ok){throw 'GitHub runtime artifact attestation rejected.'}
         }
-        Assert-CafeRuntimeInventory (Get-CafeRuntimeBytes $manifest) (Get-CafeRuntimeBytes $package) $policy $Version
-        # This receipt is informational, not a transferable authorization or an
-        # executable path. Future staging must consume these same held bytes.
-        [pscustomobject]@{Status='VerifiedReviewOnly';Family=$Family;Version=$Version;SourceSha=$SourceSha}
+        # The same immutable file handles remain open during verification,
+        # reading and inventory validation. Never reopen candidate paths after
+        # gh succeeds or use the public review receipt as an authorization.
+        $manifestBytes=Get-CafeRuntimeBytes $manifest
+        $packageBytes=Get-CafeRuntimeBytes $package
+        $proofBytes=Get-CafeRuntimeBytes $proof
+        Assert-CafeRuntimeInventory $manifestBytes $packageBytes $policy $Version
+        [pscustomobject]@{Family=$Family;Version=$Version;SourceSha=$SourceSha
+            ManifestBytes=$manifestBytes;PackageBytes=$packageBytes;ProofBytes=$proofBytes}
     }finally{foreach($handle in $held){$handle.Dispose()}}
+}
+function Test-CafeGitHubRuntimeRelease {
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)][ValidateSet('Core','Home')][string]$Family,
+        [Parameter(Mandatory)][string]$Version,
+        [Parameter(Mandatory)][string]$MinimumVersion,
+        [Parameter(Mandatory)][string]$SourceSha,
+        [Parameter(Mandatory)][string]$ReleaseDirectory,
+        [Parameter(Mandatory)][string]$VerifierPath,
+        [Parameter(Mandatory)][string]$TrustedRootPath,
+        [Parameter(Mandatory)][string]$IndependentVerifierSha256,
+        [Parameter(Mandatory)][string]$IndependentRootSha256
+    )
+    $verified=Open-CafeGitHubRuntimeInputs @PSBoundParameters
+    [pscustomobject]@{Status='VerifiedReviewOnly';Family=$verified.Family;Version=$verified.Version;SourceSha=$verified.SourceSha}
 }
 Export-ModuleMember -Function Test-CafeGitHubRuntimeRelease

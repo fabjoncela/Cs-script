@@ -93,6 +93,17 @@ try{
             }
         }
         if((Test-CafeGitHubRuntimeRelease @args).Status -cne 'VerifiedReviewOnly'){throw 'Mocked proof did not reach inventory check.'}
+        $accepted=& $m {param($inputs) Open-CafeGitHubRuntimeInputs @inputs} $args
+        if($accepted.ManifestBytes -isnot [byte[]] -or $accepted.PackageBytes -isnot [byte[]] -or $accepted.ProofBytes -isnot [byte[]] -or
+           [Convert]::ToBase64String($accepted.ManifestBytes) -cne [Convert]::ToBase64String($fixtures.Core.Manifest) -or
+           [Convert]::ToBase64String($accepted.PackageBytes) -cne [Convert]::ToBase64String($fixtures.Core.Package) -or
+           [Text.Encoding]::UTF8.GetString($accepted.ProofBytes) -cne 'fixture proof'){
+            throw 'The internal verifier did not return the exact held package, manifest, and proof bytes.'
+        }
+        if((Get-Command Open-CafeGitHubRuntimeInputs -ErrorAction SilentlyContinue) -or
+           (Test-CafeGitHubRuntimeRelease @args).PSObject.Properties.Name -contains 'PackageBytes'){
+            throw 'The internal verified-input reader must not be exposed as a public installer or receipt.'
+        }
         [IO.File]::AppendAllText($exe,'modified')
         Reject {Test-CafeGitHubRuntimeRelease @args} 'modified verifier'
         [IO.File]::WriteAllText($exe,'inert unsigned fixture')

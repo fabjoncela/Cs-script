@@ -29,12 +29,12 @@ to accept these inputs. The 2026.12.22.1 unsigned candidate is not assumed live.
   parser on those bytes. The manifest schema decoder mirrors the legacy parser
   without changing the pinned legacy core module or its RSA signature gate.
   It checks the high-water version before any proof work.
-  It returns a review receipt only; never treat that receipt as permission to
+  The public verifier returns a review receipt only. Its private reader now returns precisely the held validated bytes and proof for the future staging path, without writing or activating a candidate. Never treat the public receipt as permission to
   launch a file from a later path. A hash without proof is never enough.
 
 ## Remaining integration gates (do not publish before completion)
 
-1. Recover/reconcile the missing Managed Home installer work at 78f1bbb.
+1. The integration branch joins the recovered Managed Home installer at 78f1bbb (with fixture repair c2106d6) and the GitHub runtime verifier. The recovered clean-install phases still use the legacy detached-signature store.
    The existing draft PR #198 (head 83829df49904312dea71ccfba4b73779d60df425)
    contains related independently signed preflight, route recovery and owner
    exclusion work, not the missing installer commit or GitHub trust enrollment.
