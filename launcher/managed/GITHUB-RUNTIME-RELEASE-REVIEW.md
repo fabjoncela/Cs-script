@@ -1,0 +1,62 @@
+# GitHub-verified Managed Cafe and Home runtime review
+
+This is an incremental implementation, not a migration installer or release.
+The existing ProDesk-key updater has not been changed and must not be instructed
+to accept these inputs. The 2026.12.22.1 unsigned candidate is not assumed live.
+
+## Implemented trust boundary
+
+* `Release-Package.ps1 -PrepareAttestation` requires no RSA key and produces
+  the existing closed manifest and ZIP inventory. It is deliberately incompatible
+  with old RSA staging until attestation-aware staging is implemented.
+* Core tag: `cafe-github-core-vYYYY.MM.DD.N`; Home tag:
+  `cafe-github-home-vYYYY.MM.DD.N`. The core archive contains only cafe.bat;
+  Home also contains the exact matching HomeRemote.ps1. The tag version, BAT
+  version, manifest and Home Agent hash pin must agree.
+* The review workflow builds from a fixed tag on main, runs disposable fixtures,
+  and attests both exact files. It checks the positive proof and rejects a
+  different workflow, different source ref and altered ZIP using GitHub CLI.
+  No release-write permission is present.
+* A native PowerShell verification entry takes a separately authenticated
+  source commit and previously enrolled SHA-256 pins for GitHub CLI and Sigstore
+  trust roots. It verifies the CLI's Authenticode status and both artifact
+  attestations with exact repository, workflow, tag, source and signer SHA,
+  GitHub OIDC issuer, SLSA predicate and hosted-runner requirement. It keeps file
+  handles open with no write/delete sharing and reuses the strict managed archive
+  parser on those bytes. It checks the high-water version before any proof work.
+  It returns a review receipt only; never treat that receipt as permission to
+  launch a file from a later path. A hash without proof is never enough.
+
+## Remaining integration gates (do not publish before completion)
+
+1. Recover/reconcile the missing Managed Home installer work at 78f1bbb.
+   Implement separate native core and explicitly opt-in Home first-switch
+   installers, preserving the prior launcher, pairing and existing sign-in task
+   until health-confirmed replacement. Core must create no Home task.
+2. Independently enroll trusted verifier, root and release policy; ensure
+   private installation directories cannot be substituted by download paths.
+   Design trusted root rotation, verifier updates and revocation. Authenticode
+   warnings for Cafe binaries must not be suppressed; GitHub provenance is not
+   Windows code signing.
+3. Adapt the existing atomic managed store and bootstrap to consume the held
+   proof-verified bytes directly, persist proofs and revalidate on launch.
+   Keep RSA and GitHub trust modes separate; no automatic fallback to the old
+   key, no accepting a downloaded key and no downgrade after rollback.
+4. Use existing foreground consent for core updates and idle/agent health
+   handshake for Home, with a retained confirmed previous release and a new
+   version high-water mark. Exercise actual first install and two real versions
+   on disposable Windows, including interruption and rollback.
+5. Add an explicitly approved production publishing job and protected tags and
+   environment. Check repository immutability before publishing a draft (the
+   immutable-releases read endpoint requires repository administration read
+   permission). Download/verify all exact assets before publishing; never
+   replace an existing tag/release, never set Latest, and confirm immutable
+   status after publication. Do not alter Web Runner or its release workflow.
+6. Ask owner before touching paired PC. Confirm fresh check-in of the expected
+   version and preserve pairing, shortcuts and normal startup; demonstrate
+   rollback before broad rollout.
+
+No ProDesk signing script or purchased certificate is involved in candidate
+runtime proof generation. No credentials, trusted-root or verifier pins are
+provided by the untrusted candidate. Candidate directories are not enrollment
+inputs and are not to be installed.
