@@ -284,6 +284,58 @@ function Request-CafeExactLegacySignInRestart($Policy,[string]$Expected,[scriptb
     }catch{return 'LegacyRestartUnconfirmed'}
 }
 
+function Test-CafeFreshLegacyRestart($Policy,$Task,$Signal,[long]$Requested,[long]$Now,[int]$Session,[scriptblock]$ObserveProcess) {
+    # A task start receipt or an old AgentStatus file is not restored service.
+    try{
+        if($Requested -le 0 -or $Requested -gt $Now -or $Session -le 0 -or
+           $Task.Mode -cne 'Legacy' -or $Signal.version -ne 1 -or $Signal.connection -cne 'online' -or
+           ($Signal.pid -isnot [int] -and $Signal.pid -isnot [long]) -or
+           $Signal.pid -lt 1 -or $Signal.pid -gt [int]::MaxValue){return $false}
+        foreach($stamp in @($Signal.started,$Signal.lastPoll,$Signal.updated)){if($stamp -isnot [long]){return $false}}
+        if($Signal.started -lt $Requested -or $Signal.lastPoll -lt $Signal.started -or
+           $Signal.updated -lt $Signal.lastPoll -or $Signal.updated -gt $Now -or
+           $Signal.lastPoll -lt ($Now-[TimeSpan]::FromSeconds(12).Ticks) -or
+           $Signal.updated -lt ($Now-[TimeSpan]::FromSeconds(8).Ticks)){return $false}
+        $process=& $ObserveProcess ([int]$Signal.pid)
+        if(-not $process -or $process.ProcessId -ne $Signal.pid -or
+           $process.ProcessStartedUtcTicks -ne $Signal.started -or $process.OwnerSid -cne $Policy.OwnerSid -or
+           $process.SessionId -ne $Session -or $process.Exe -ine $Policy.PowerShellPath -or
+           $process.CommandLine -isnot [string]){return $false}
+        $argsText=$Task.Arguments.InnerText
+        $prefix=$Policy.PowerShellPath
+        if(-not $process.CommandLine.EndsWith(' '+$argsText,[StringComparison]::Ordinal)){return $false}
+        return ($process.CommandLine -ieq ($prefix+' '+$argsText) -or $process.CommandLine -ieq ('"'+$prefix+'" '+$argsText))
+    }catch{return $false}
+}
+
+function Wait-CafeNativeLegacyRestart($Policy,[string]$Expected,[long]$RequestTicks,[scriptblock]$ObserveTask) {
+    try{
+        $self=[Diagnostics.Process]::GetCurrentProcess()
+        try{$session=$self.SessionId}finally{$self.Dispose()}
+        $profile=[Environment]::GetFolderPath([Environment+SpecialFolder]::LocalApplicationData)
+        $statusFile=Join-Path $profile 'CafeLauncher\HomeRemote\AgentStatus.json'
+        $lifecycle=Import-Module (Join-Path $PSScriptRoot 'CafeManagedWindowsLifecycle.psm1') -DisableNameChecking -PassThru
+        $observe={param($idValue) & $lifecycle {param($i) Find-CafeWindowsAgentProcess $i} $idValue}.GetNewClosure()
+        $clock=[Diagnostics.Stopwatch]::StartNew()
+        do{
+            $native=& $ObserveTask
+            if(-not $native -or $native.Snapshot -cne $Expected){return 'LegacyRouteConflict'}
+            $task=Read-CafeRouteSnapshot $Expected $Policy $native
+            try{
+                $bytes=& $script:Core {param($p) ,(Read-CafeManagedBytes $p 4096)} $statusFile
+                $signal=$script:Utf8.GetString($bytes)|ConvertFrom-Json -ErrorAction Stop
+                if(Test-CafeFreshLegacyRestart $Policy $task $signal $RequestTicks ([DateTime]::UtcNow.Ticks) $session $observe){
+                    $seen=& $ObserveTask
+                    if($seen -and $seen.Snapshot -ceq $Expected){return 'LegacyCheckInVerified'}
+                    return 'LegacyRouteConflict'
+                }
+            }catch{}
+            Start-Sleep -Milliseconds 250
+        }while($clock.Elapsed.TotalSeconds -lt 15)
+    }catch{}
+    return 'LegacyRestartUnconfirmed'
+}
+
 function Invoke-CafeNativeSignInRoute($Policy,[string]$Mode,[string]$Expected,[string]$Replacement) {
     if($env:CAFE_LAUNCHER_TEST_MODE -ceq '1'){throw 'Test launch cannot access the real sign-in route.'}
     $identity=[Security.Principal.WindowsIdentity]::GetCurrent()
@@ -325,7 +377,10 @@ function Invoke-CafeNativeSignInRoute($Policy,[string]$Mode,[string]$Expected,[s
                 $instance=$entry.Run($null)
                 return ($null -ne $instance)
             }
-            return Request-CafeExactLegacySignInRestart $Policy $Expected $observe $request
+            $requested=[DateTime]::UtcNow.Ticks
+            $outcome=Request-CafeExactLegacySignInRestart $Policy $Expected $observe $request
+            if($outcome -cne 'LegacyRestartRequested'){return $outcome}
+            return Wait-CafeNativeLegacyRestart $Policy $Expected $requested $observe
         }
         if($Mode -cnotin @('Plan','Change')){throw 'Unexpected native route operation.'}
         $observed=Get-CafeNativeSignInObservation $folder $Policy $normalize

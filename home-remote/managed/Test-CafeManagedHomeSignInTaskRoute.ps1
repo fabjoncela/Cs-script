@@ -66,6 +66,31 @@ $module=Import-Module (Join-Path $PSScriptRoot 'CafeManagedHomeSignInTaskRoute.p
     $restart.Accepted=$false
     Assert-True ((Request-CafeExactLegacySignInRestart $policy $before $observe $request) -ceq 'LegacyRestartUnconfirmed' -and
         $restart.Requests -eq 2) 'Do not retry a launch with an uncertain result.'
+    $now=[DateTime]::UtcNow.Ticks
+    $requestTime=$now-[TimeSpan]::FromSeconds(2).Ticks
+    $started=$requestTime+1
+    $pulse=@{version=1;pid=719;started=$started;lastPoll=($now-1);updated=$now;connection='online'}
+    $originalProcess=@{ProcessId=719;ProcessStartedUtcTicks=$started;SessionId=3;OwnerSid=$sid;Exe=$policy.PowerShellPath
+        CommandLine=('"'+$policy.PowerShellPath+'" '+$legacyArgs)}
+    $process=$originalProcess.Clone()
+    $readProcess={param($n) if($n -eq 719){return $process}}.GetNewClosure()
+    Assert-True (Test-CafeFreshLegacyRestart $policy $old $pulse $requestTime $now 3 $readProcess) 'Exact restarted worker must prove a fresh dashboard poll.'
+    foreach($wrong in @(
+        @{ProcessStartedUtcTicks=$requestTime},
+        @{CommandLine=($policy.PowerShellPath+' '+$legacyArgs+' -fake')},
+        @{OwnerSid=$other},
+        @{SessionId=4},
+        @{Exe='C:\Unexpected\powershell.exe'}
+    )){
+        foreach($k in $wrong.Keys){$process[$k]=$wrong[$k]}
+        Assert-True (-not (Test-CafeFreshLegacyRestart $policy $old $pulse $requestTime $now 3 $readProcess)) 'Unrelated Windows process cannot prove recovery.'
+        foreach($k in $wrong.Keys){$process[$k]=$originalProcess[$k]}
+    }
+    $pulse.lastPoll=$requestTime-1
+    Assert-True (-not (Test-CafeFreshLegacyRestart $policy $old $pulse $requestTime $now 3 $readProcess)) 'Pre-restart result cannot prove profile recovery.'
+    $pulse.lastPoll=$now-1
+    $pulse.connection='unreachable'
+    Assert-True (-not (Test-CafeFreshLegacyRestart $policy $old $pulse $requestTime $now 3 $readProcess)) 'A running process with no dashboard connection is not healthy.'
     $state=@{Current=$before;Writes=0}
     $read={$state.Current}
     $update={param($newXml,$security,$expected)
