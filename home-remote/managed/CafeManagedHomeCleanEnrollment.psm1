@@ -102,3 +102,20 @@ function Invoke-CafeCleanEnrollmentAtRoot($Requests,[hashtable]$Authority,[hasht
         return 'Enrolled'
     }catch{return $state}
 }
+
+function Publish-CafeCleanDesktopAfterEnrollment([hashtable]$Route,[scriptblock]$CanPublish){
+    try{
+        if(-not $CanPublish -or $Route.ReadRoute -isnot [scriptblock] -or
+           $Route.PlanRoute -isnot [scriptblock] -or $Route.CompareAndSetRoute -isnot [scriptblock]){return 'ShortcutNeedsReview'}
+        $allowed=& $CanPublish
+        if($allowed -isnot [bool] -or -not $allowed){return 'ShortcutNeedsReview'}
+        if($null -ne (& $Route.ReadRoute 'Desktop')){return 'ExistingShortcutUnchanged'}
+        $link=& $Route.PlanRoute 'Desktop' $null
+        $allowed=& $CanPublish
+        if($link -isnot [string] -or -not $link -or $allowed -isnot [bool] -or -not $allowed){return 'ShortcutNeedsReview'}
+        if($null -ne (& $Route.ReadRoute 'Desktop')){return 'ExistingShortcutUnchanged'}
+        $written=& $Route.CompareAndSetRoute 'Desktop' $null $link
+        if($written -isnot [bool] -or -not $written -or (& $Route.ReadRoute 'Desktop') -cne $link){return 'ShortcutNeedsReview'}
+        return 'ShortcutCreated'
+    }catch{return 'ShortcutNeedsReview'}
+}

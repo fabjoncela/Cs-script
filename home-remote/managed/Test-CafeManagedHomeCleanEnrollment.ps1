@@ -73,3 +73,24 @@ try{
     [IO.File]::Delete((Join-Path $root 'publisher-key.xml'))
     [IO.Directory]::Delete($root)
 }
+
+& $mod {
+    $state=@{CreateCalls=0;Value=$null;Checks=0}
+    $route=@{
+        ReadRoute={param($kind) return $state.Value}.GetNewClosure()
+        PlanRoute={param($kind,$old) return 'exact-link-proof'}
+        CompareAndSetRoute={param($kind,$before,$after)
+            $state.CreateCalls++
+            if($state.Value -ne $before){return $false}
+            $state.Value=$after
+            return $true
+        }.GetNewClosure()
+    }
+    $revoked={ $state.Checks++; return ($state.Checks -eq 1) }.GetNewClosure()
+    if((Publish-CafeCleanDesktopAfterEnrollment $route $revoked) -cne 'ShortcutNeedsReview' -or $state.CreateCalls -ne 0){throw 'Changed enrollment did not stop shortcut publishing.'}
+    $state.Value='unrelated-existing-link'
+    if((Publish-CafeCleanDesktopAfterEnrollment $route {$true}) -cne 'ExistingShortcutUnchanged' -or $state.CreateCalls -ne 0){throw 'Existing Desktop link was not preserved.'}
+    $state.Value=$null
+    if((Publish-CafeCleanDesktopAfterEnrollment $route {$true}) -cne 'ShortcutCreated' -or $state.CreateCalls -ne 1 -or $state.Value -cne 'exact-link-proof'){throw 'Approved Desktop link was not created once.'}
+}
+'PASS: Desktop link is create-only, with changed consent and conflicts leaving it unchanged.'

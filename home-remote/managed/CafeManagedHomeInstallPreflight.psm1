@@ -641,7 +641,23 @@ function Invoke-CafeCleanEnrollmentForCurrentUser([hashtable]$Pins){
         }
         $guard={return ($state.Approved -and (& $fresh))}.GetNewClosure()
         $adapters=& $apply {param($a,$b,$c) New-CafeNativeCleanTaskAdapters $a $b $c} $plans[0] $plans[1] $guard
-        return (& $transaction {param($p,$a,$t) Invoke-CafeCleanEnrollmentAtRoot $p $a $t} $plans $authority $adapters)
+        $result=& $transaction {param($p,$a,$t) Invoke-CafeCleanEnrollmentAtRoot $p $a $t} $plans $authority $adapters
+        if($result -cne 'Enrolled'){return $result}
+        $shortcut='ShortcutNeedsReview'
+        try{
+            $canLink={
+                try{
+                    if($fence.SafeFileHandle.IsClosed -or $controllerLease.SafeFileHandle.IsClosed){return $false}
+                    $current=& $transaction {param($r) Read-CafeCleanEnrollmentRecord $r 'Committed'} $r
+                    return ($current.Nonce -ceq $proof.Nonce -and $current.TaskPairSha256 -ceq $proof.TaskPairSha256 -and
+                        $current.ControllerSha256 -ceq $proof.ControllerSha256)
+                }catch{return $false}
+            }.GetNewClosure()
+            $desktop=Import-Module (Join-Path $PSScriptRoot 'CafeManagedHomeDesktopShortcutRoute.psm1') -DisableNameChecking -PassThru
+            $route=& $desktop {param($sid,$digest) New-CafeManagedHomeDesktopShortcutRoute -PairedUserSid $sid -AuthenticatedControllerSha256 $digest -ExplicitConsent} $owner $digest
+            $shortcut=& $transaction {param($route,$check) Publish-CafeCleanDesktopAfterEnrollment $route $check} $route $canLink
+        }catch{}
+        return [pscustomobject]@{Status='Enrolled';DesktopShortcut=$shortcut}
     }catch{return 'EnrollmentNeedsReview'}
     finally{if($controllerLease){$controllerLease.Dispose()};if($fence){$fence.Dispose()}}
 }
