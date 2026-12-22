@@ -963,13 +963,54 @@ function Invoke-HomeSteamFastPath([string]$Action) {
     try{Start-Process -FilePath $steam -ErrorAction Stop;return 'launch_requested'}catch{return 'failed'}
 }
 
+function Start-HomeVerifiedNvidiaPanel {
+    # Open only. Locate a fixed NVIDIA executable or the exact Store app, not
+    # a similarly named Start entry and never a command supplied by a job.
+    if(Test-HomeAgentCS2Session){return 'blocked_cs2'}
+    if(-not (Test-HomeUnlockedDesktop)){return 'not_ready'}
+    $windows=[Environment]::GetFolderPath([Environment+SpecialFolder]::Windows)
+    $system=[Environment]::SystemDirectory
+    $file=$null
+    $arguments=$null
+    foreach($folder in @(
+        [Environment]::GetFolderPath([Environment+SpecialFolder]::ProgramFiles),
+        [Environment]::GetFolderPath([Environment+SpecialFolder]::ProgramFilesX86)
+    )){
+        if(-not $folder){continue}
+        $candidate=Join-Path $folder 'NVIDIA Corporation\Control Panel Client\nvcplui.exe'
+        if(Test-HomeManagedSafeItem $candidate){$file=$candidate;break}
+    }
+    if(-not $file -and $system){
+        $candidate=Join-Path $system 'nvcplui.exe'
+        if(Test-HomeManagedSafeItem $candidate){$file=$candidate}
+    }
+    if(-not $file -and $windows){
+        $appId='NVIDIACorp.NVIDIAControlPanel_56jybvy8sckqj!NVIDIACorp.NVIDIAControlPanel'
+        try{$apps=@(Get-StartApps -ErrorAction Stop|Where-Object {$_.AppID -ceq $appId})}catch{$apps=@()}
+        $explorer=Join-Path $windows 'explorer.exe'
+        if($apps.Count -eq 1 -and (Test-HomeManagedSafeItem $explorer)){
+            $file=$explorer
+            $arguments='shell:AppsFolder\'+$appId
+        }
+    }
+    if(-not $file){return 'not_found'}
+    # Recheck after discovery, before doing anything that steals focus.
+    if(-not (Test-HomeMode) -or -not (Test-Path -LiteralPath $configPath -PathType Leaf) -or
+       (Test-Path -LiteralPath $revokePending) -or -not (Test-HomeUnlockedDesktop)){return 'not_ready'}
+    if(Test-HomeAgentCS2Session){return 'blocked_cs2'}
+    try{
+        if($arguments){Start-Process -FilePath $file -ArgumentList $arguments -ErrorAction Stop}
+        else{Start-Process -FilePath $file -ErrorAction Stop}
+        return 'launch_requested'
+    }catch{return 'failed'} # No second attempt after an uncertain launch.
+}
 function Start-HomeAction([string]$Action,[string]$Launcher,$Managed,$ActivityFence,[string]$JobId) {
     if(-not (Test-HomeMode) -or -not (Test-Path -LiteralPath $configPath -PathType Leaf)){return 'not_ready'}
     if($Action -cnotin @('open-cafe','open-steam','open-nvidia','detect-pc')){return 'failed'}
     if($Managed -and $Managed['GitHubStartupOnly']){
-        # These two fixed actions run inside the verified agent. Never delegate
-        # to an unbound or older launcher, even if Steam discovery is unusual.
-        if($Action -cnotin @('open-steam','detect-pc') -or -not $ActivityFence -or -not $ActivityFence.CanWrite){return 'not_ready'}
+        # Fixed in-process actions must never fall back to an unbound launcher.
+        if($Action -cnotin @('open-steam','detect-pc','open-nvidia') -or -not $ActivityFence -or -not $ActivityFence.CanWrite){return 'not_ready'}
+        if($Action -ceq 'open-nvidia'){return (Start-HomeVerifiedNvidiaPanel)}
         $fast=Invoke-HomeSteamFastPath $Action
         if($fast){return $fast}
         # Local-only discovery isn't conclusive when the path is unusual.
@@ -1894,7 +1935,7 @@ function Invoke-HomeAgentWork($State,$Wake,$Managed) {
                         # These session controls are also inside the verified
                         # agent; existing negotiation, desktop, pairing and
                         # process checks still govern each requested action.
-                        $cfg.Allowed=@($cfg.Allowed|Where-Object {$_ -cin (@('open-steam','detect-pc')+$actionsSession)})
+                        $cfg.Allowed=@($cfg.Allowed|Where-Object {$_ -cin (@('open-steam','detect-pc','open-nvidia')+$actionsSession)})
                     }elseif(-not $Managed['OpenCafeEnabled']){$cfg.Allowed=@($cfg.Allowed|Where-Object {$_ -cne 'open-cafe'})}
                 }else{$cfg.Allowed=@()}
             }else{
@@ -2327,7 +2368,7 @@ function Show-HomeAgentTray($Managed) {
             $functions+=@('Test-HomeManagedSafeItem','Read-HomeManagedRecord','Get-HomeManagedFileDigest','Get-HomeManagedBootstrap',
                           'Test-HomeManagedRecordIdentity','Test-HomeManagedLaunch','Test-HomeManagedStop','Confirm-HomeManagedStop',
                           'Enter-HomeManagedActivity','Test-HomeManagedDispatch','Test-HomeGitHubAgentDispatch','Set-HomeManagedWorkerEnvironment',
-                          'Get-HomeManagedOpenCafeBootstrap','Start-HomeManagedOpenCafe')
+                          'Get-HomeManagedOpenCafeBootstrap','Start-HomeManagedOpenCafe','Start-HomeVerifiedNvidiaPanel')
         }
         $definitions=foreach($name in $functions){
             "function $name {"+[Environment]::NewLine+(Get-Command -Name $name -CommandType Function).Definition+[Environment]::NewLine+'}'
@@ -2370,7 +2411,7 @@ Invoke-HomeAgentWork $shared $signal $managedWorker
         $tray.Text="Cafe Home Agent"
         $tray.ContextMenuStrip=$menu
         if($Managed -and $Managed['GitHubStartupOnly']){
-            $previewStatus=$menu.Items.Add('GitHub preview: Steam and session controls')
+            $previewStatus=$menu.Items.Add('GitHub preview: Steam, NVIDIA and session controls')
             $previewStatus.Enabled=$false
         }
         $trayStatusItem=$menu.Items.Add('Agent starting')

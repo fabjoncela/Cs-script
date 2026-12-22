@@ -185,8 +185,16 @@ try{
                     AgentPath=$managed.Agent;LauncherPath=$managed.Launcher;Handles=@($agentLease,$batLease)}}}
         Run-FixtureWorker $verified $true 1 'open-steam'
         $script:fixtureJob='open-nvidia'
+        & {
+            function Read-HomeConfig {
+                @{Origin='test-only';Token='never-used';Launcher='C:\DoesNotExist\renamed-old.bat';Allowed=@('open-steam','open-nvidia','open-cafe')}
+            }
+            Run-FixtureWorker $verified $true 1 'open-steam,open-nvidia'
+            Assert-True ($script:fixtureResult -ceq 'launch_requested') 'Verified NVIDIA did not reach the paired worker.'
+        }
+        $script:fixtureJob='open-cafe'
         Run-FixtureWorker $verified $true 0 'open-steam'
-        Assert-True ($script:fixtureResult -ceq 'not_ready') 'A launcher-backed action bypassed the GitHub allowlist.'
+        Assert-True ($script:fixtureResult -ceq 'not_ready') 'An unwired launcher-backed action bypassed the GitHub allowlist.'
         # Exercise the real in-process delegate with a harmless discovery stub.
         & {
             $actionFn=$ast.Find({param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -ceq 'Start-HomeAction'},$true)
@@ -198,6 +206,39 @@ try{
                 Assert-True ((Start-HomeAction 'open-steam' $verified.Launcher $verified $jobFence ('x'*32)) -ceq 'not_ready') 'No Steam discovery fell back to a launcher.'
                 Assert-True ((Start-HomeAction 'detect-pc' $verified.Launcher $verified $null ('x'*32)) -ceq 'not_ready') 'Verified Steam dispatched without the activity fence.'
             }finally{if($jobFence){$jobFence.Dispose()}}
+        }
+        & {
+            $fn=$ast.Find({param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -ceq 'Start-HomeVerifiedNvidiaPanel'},$true)
+            . ([scriptblock]::Create($fn.Extent.Text))
+            $appId='NVIDIACorp.NVIDIAControlPanel_56jybvy8sckqj!NVIDIACorp.NVIDIAControlPanel'
+            $panel=@{Launches=0;Checks=0;BusyAt=0;Unlocked=$true;Ids=@($appId);DesktopInstall=$false}
+            function Test-HomeAgentCS2Session { $panel.Checks++; return ($panel.BusyAt -gt 0 -and $panel.Checks -ge $panel.BusyAt) }
+            function Test-HomeUnlockedDesktop { $panel.Unlocked }
+            function Test-HomeManagedSafeItem($Path) {
+                return ($Path -like '*\explorer.exe' -or ($panel.DesktopInstall -and $Path -like '*\Control Panel Client\nvcplui.exe'))
+            }
+            function Get-StartApps { foreach($name in $panel.Ids){[pscustomobject]@{Name='NVIDIA Control Panel';AppID=$name}} }
+            function Start-Process($FilePath,$ArgumentList) {
+                if($panel.DesktopInstall){
+                    Assert-True ($FilePath -like '*\Control Panel Client\nvcplui.exe' -and -not $ArgumentList) 'Used an unexpected desktop executable.'
+                }else{
+                    Assert-True ($FilePath -ieq (Join-Path ([Environment]::GetFolderPath('Windows')) 'explorer.exe') -and
+                        $ArgumentList -ceq ('shell:AppsFolder\'+$appId)) 'Used an unexpected Store entry.'
+                }
+                $panel.Launches++
+            }
+            Assert-True ((Start-HomeVerifiedNvidiaPanel) -ceq 'launch_requested' -and $panel.Launches -eq 1) 'Exact Store app did not launch.'
+            $panel.DesktopInstall=$true
+            Assert-True ((Start-HomeVerifiedNvidiaPanel) -ceq 'launch_requested' -and $panel.Launches -eq 2) 'Fixed desktop application did not launch.'
+            $panel.DesktopInstall=$false
+            $panel.Ids=@('Fake.ControlPanel!Example')
+            Assert-True ((Start-HomeVerifiedNvidiaPanel) -ceq 'not_found') 'Accepted a similarly named Start app.'
+            $panel.Ids=@($appId)
+            $panel.Unlocked=$false
+            Assert-True ((Start-HomeVerifiedNvidiaPanel) -ceq 'not_ready') 'Launched while desktop was locked.'
+            $panel.Unlocked=$true
+            $panel.BusyAt=$panel.Checks+2
+            Assert-True ((Start-HomeVerifiedNvidiaPanel) -ceq 'blocked_cs2' -and $panel.Launches -eq 2) 'Lost the CS2 check after app discovery.'
         }
         # Full preview loop using a disposable request/response harness. The
         # two effectful handlers are local stubs; no game or PC is touched.
