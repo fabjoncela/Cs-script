@@ -242,6 +242,7 @@ function Invoke-CafePublishedHomeFirstSwitch {
     param(
         [Parameter(Mandatory)][hashtable]$Policy,
         [Parameter(Mandatory)][hashtable]$Local,
+        [switch]$UseHeldCheckIn,
         [Parameter(Mandatory)][switch]$ExplicitConsent
     )
     # This transaction is an internal controller operation, not an enrollment
@@ -249,7 +250,8 @@ function Invoke-CafePublishedHomeFirstSwitch {
     if(-not $ExplicitConsent -or $env:CAFE_LAUNCHER_TEST_MODE -ceq '1'){return 'NotAuthorized'}
     $keys=@('PairedUserSid','Version','MinimumVersion','ApprovedSourceSha','VerifierPath','TrustedRootPath',
         'IndependentVerifierSha256','IndependentRootSha256','ApprovedLegacyArgumentsSha256','AuthenticatedControllerSha256')
-    $actions=@('IsIdleAndOwnsRoutes','CaptureLegacy','ParkLegacy','StartVerified','ReadPairedHealth','StopCandidate','RestoreLegacy')
+    $actions=@('IsIdleAndOwnsRoutes','CaptureLegacy','ParkLegacy','RestoreLegacy')
+    if(-not $UseHeldCheckIn){$actions+=@('StartVerified','ReadPairedHealth','StopCandidate')}
     if($Policy.Count -ne $keys.Count -or $Local.Count -ne $actions.Count){throw 'Incomplete Home handoff policy.'}
     foreach($key in $keys){
         if($key -cnotin $Policy.Keys -or $Policy[$key] -isnot [string] -or -not $Policy[$key]){throw 'Invalid Home handoff policy.'}
@@ -268,6 +270,7 @@ function Invoke-CafePublishedHomeFirstSwitch {
     $candidateAttempted=$false
     $routeAttempted=$false
     $ticket=$null
+    $heldAttempt=@{Route=$false;ProbeExitKnown=$false;Status='CandidateStartUnconfirmed'}
     $status='RuntimeNotVerified'
     $restoreRoute=@{Operation='Restore';PairedUserSid=$Policy.PairedUserSid;ExpectedVersion=$Policy.Version
         ApprovedLegacyArgumentsSha256=$Policy.ApprovedLegacyArgumentsSha256
@@ -313,7 +316,42 @@ function Invoke-CafePublishedHomeFirstSwitch {
         $status='LegacyParkUnconfirmed'
         if((Test-CafeManagedCS2Idle) -and (Test-CafeHomeSignInGate $Local.IsIdleAndOwnsRoutes)){
             $parked=& $Local.ParkLegacy $legacy
-            if($parked -is [bool] -and $parked){
+            if($parked -is [bool] -and $parked -and $UseHeldCheckIn){
+                $candidateAttempted=$true
+                $probeInputs=$trust.Clone()
+                $probeInputs.Remove('Family')
+                $routeCommand=$ExecutionContext.InvokeCommand.GetCommand('Connect-CafePublishedHomeSignIn',[Management.Automation.CommandTypes]::Function)
+                $connect={
+                    param($held,$pulse,$process)
+                    if($held.Version -cne $Policy.Version -or $held.SourceSha -cne $Policy.ApprovedSourceSha -or
+                       $process -isnot [Diagnostics.Process] -or $process.HasExited){return $false}
+                    $readHealth={
+                        param($ignore)
+                        if(-not $process.HasExited){return $pulse}
+                    }.GetNewClosure()
+                    $switch=$Policy.Clone()
+                    $switch.IsIdleAndOwnsRoutes=$Local.IsIdleAndOwnsRoutes
+                    $switch.ReadPairedHealth=$readHealth
+                    $switch.CandidateProcessId=[int]$pulse.ProcessId
+                    $switch.CandidateStartUtcTicks=[long]$pulse.ProcessStartedUtcTicks
+                    $switch.SwitchRequestedUtcTicks=[long]$pulse.ProcessStartedUtcTicks
+                    $switch.ExplicitConsent=$true
+                    $switch.Confirm=$false
+                    $heldAttempt.Route=$true
+                    $heldAttempt.Status=& $routeCommand @switch
+                    return ($heldAttempt.Status -ceq 'ManagedRouteVerified' -and -not $process.HasExited)
+                }.GetNewClosure()
+                $probe=Invoke-CafeVerifiedHomeCheckInProbe -HomeTrust $probeInputs -PairedUserSid $Policy.PairedUserSid -ConfirmExclusiveHandoff $Local.IsIdleAndOwnsRoutes -WhileCheckedIn $connect -ExplicitConsent -Confirm:$false
+                $heldAttempt.ProbeExitKnown=($null -eq $script:UnconfirmedProbeSlot -and
+                    ($probe -isnot [string] -or $probe -cin @('NotAuthorized','Deferred','RuntimeNotVerified','ProbeRejected')))
+                $status=$heldAttempt.Status
+                if($probe -isnot [string] -and $probe.Status -ceq 'PairedCheckInProbePassed' -and
+                   $heldAttempt.ProbeExitKnown -and $heldAttempt.Status -ceq 'ManagedRouteVerified'){
+                    $status='CommitNeedsRecovery'
+                    Write-CafeGitHubHomeBootReceipt $context $Policy $slot
+                    $status='ManagedRouteVerified'
+                }elseif($status -ceq 'ManagedRouteVerified'){$status='RouteNeedsRecovery'}
+            }elseif($parked -is [bool] -and $parked){
                 $status='CandidateStartUnconfirmed'
                 $request=[DateTime]::UtcNow.Ticks
                 $candidateAttempted=$true
@@ -353,11 +391,13 @@ function Invoke-CafePublishedHomeFirstSwitch {
         if($routeAttempted){$status='RouteNeedsRecovery'}
     }finally{
         try{
+            if($UseHeldCheckIn -and $heldAttempt.Route){$routeAttempted=$true}
             if($parkAttempted -and $status -cne 'ManagedRouteVerified'){
                 # Stop adapter must prove absence even if the start threw or
                 # returned no ticket. Never launch fallback on ambiguous exit.
                 $stopped=-not $candidateAttempted
-                if($candidateAttempted){
+                if($candidateAttempted -and $UseHeldCheckIn){$stopped=$heldAttempt.ProbeExitKnown}
+                elseif($candidateAttempted){
                     try{$value=& $Local.StopCandidate $ticket $slot;$stopped=($value -is [bool] -and $value)}catch{$stopped=$false}
                 }
                 $routeSafe=-not $routeAttempted
@@ -386,6 +426,58 @@ function Invoke-CafePublishedHomeFirstSwitch {
         }
     }
     return $status
+}
+
+
+function Invoke-CafePublishedHomeSwitchAfterLocalQuit {
+    [CmdletBinding(SupportsShouldProcess,ConfirmImpact='High')]
+    param([Parameter(Mandatory)][hashtable]$Policy,[Parameter(Mandatory)][switch]$ExplicitConsent)
+    # This is intentionally the simple opt-in path: the owner quits the old
+    # tray locally. Setup never kills or tries to automate an unknown agent.
+    # Policy comes from the authenticated installer, not a downloaded file.
+    if(-not $ExplicitConsent -or -not (Test-CafeHomeHandoffOwner $Policy.PairedUserSid) -or
+       $env:CAFE_LAUNCHER_TEST_MODE -ceq '1'){return 'NotAuthorized'}
+    if(-not $PSCmdlet.ShouldProcess('Home Agent Windows startup','Switch after the old tray is quit')){return 'NotAuthorized'}
+    try{
+        $sid=$Policy.PairedUserSid
+        $sessionModule=Import-Module (Join-Path $PSScriptRoot 'CafeManagedHomeSessionObservation.psm1') -PassThru
+        $lifeModule=Import-Module (Join-Path $PSScriptRoot 'CafeManagedWindowsLifecycle.psm1') -PassThru -DisableNameChecking
+        $route=New-CafeManagedHomeSignInTaskRoute -PairedUserSid $sid -ApprovedLegacyArgumentsSha256 $Policy.ApprovedLegacyArgumentsSha256 -AuthenticatedControllerSha256 $Policy.AuthenticatedControllerSha256 -ExplicitConsent
+        $before=& $route.ReadRoute 'SignIn'
+        if($before -isnot [string] -or -not $before){return 'LegacyNotVerified'}
+        $after=& $route.PlanRoute 'SignIn' $before
+        if($after -isnot [string] -or -not $after -or $before -ceq $after){return 'LegacyNotVerified'}
+        $idleCommand=$ExecutionContext.InvokeCommand.GetCommand('Test-CafeManagedCS2Idle',[Management.Automation.CommandTypes]::Function)
+        $idle={
+            try{
+                if((-not (& $idleCommand)) -or (& $sessionModule {Get-CafeObservedInteractiveSession}) -cne 'SingleObservedInteractiveSession'){return $false}
+                $observed=& $route.ReadRoute 'SignIn'
+                return ($observed -ceq $before -or $observed -ceq $after)
+            }catch{return $false}
+        }.GetNewClosure()
+        $stopped={
+            try{
+                return ((& $idle) -and (& $route.ReadRoute 'SignIn') -ceq $before -and
+                    (& $lifeModule {param($owner) Test-CafeInitialOwnerAgentGates $owner} $sid))
+            }catch{return $false}
+        }.GetNewClosure()
+        if(-not (& $stopped)){return 'QuitOldTrayLocallyFirst'}
+        $adapter=@{
+            IsIdleAndOwnsRoutes=$idle
+            CaptureLegacy={
+                if(& $stopped){return $before}
+            }.GetNewClosure()
+            ParkLegacy={param($snap) return ($snap -ceq $before -and (& $stopped))}.GetNewClosure()
+            RestoreLegacy={
+                param($snap)
+                if($snap -cne $before){return $false}
+                return ((& $route.RequestLegacyRestart $before $stopped) -ceq 'LegacyCheckInVerified')
+            }.GetNewClosure()
+        }
+        $result=Invoke-CafePublishedHomeFirstSwitch -Policy $Policy -Local $adapter -UseHeldCheckIn -ExplicitConsent -Confirm:$false
+        if($result -ceq 'ManagedRouteVerified'){return 'SwitchStagedForNextSignIn'}
+        return $result
+    }catch{return 'FirstSwitchNotCompleted'}
 }
 
 
@@ -458,7 +550,7 @@ function Invoke-CafeVerifiedHomeCheckInProbe {
             # stays alive holding the agent mutexes. This is a maintenance
             # check-in; it must not be sold as a persistent tray or ready.
             if($process.HasExited){return 'ProbeRejected'}
-            $usable=& $WhileCheckedIn $slot $receipt
+            $usable=& $WhileCheckedIn $slot $receipt $process
             $alive=-not $process.HasExited
             $process.StandardInput.Close()
             if(-not $process.WaitForExit(3500)){return 'ProbeExitUnconfirmed'}
@@ -683,4 +775,4 @@ function Read-CafeGitHubHomeBootReceipt($Context,[string]$Owner,[string]$Control
     return $canonical
 }
 
-Export-ModuleMember -Function Invoke-CafeGitHubHomeSignInRoute,Connect-CafePublishedHomeSignIn,Invoke-CafePublishedHomeFirstSwitch,Invoke-CafeVerifiedHomeCheckInProbe,Open-CafeCommittedGitHubHomeAtSignIn,Invoke-CafeCommittedGitHubHomeAtSignIn
+Export-ModuleMember -Function Invoke-CafePublishedHomeSwitchAfterLocalQuit,Invoke-CafeGitHubHomeSignInRoute,Connect-CafePublishedHomeSignIn,Invoke-CafePublishedHomeFirstSwitch,Invoke-CafeVerifiedHomeCheckInProbe,Open-CafeCommittedGitHubHomeAtSignIn,Invoke-CafeCommittedGitHubHomeAtSignIn
