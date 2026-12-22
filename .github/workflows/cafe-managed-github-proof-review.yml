@@ -126,8 +126,51 @@ jobs:
             IndependentRootSha256=(Get-FileHash -LiteralPath $root).Hash.ToLowerInvariant()}
           $result=Test-CafeGitHubHomeSetupReviewProof @parameters
           if($result.Status -cne 'HomeSetupReviewVerifiedNotInstalled' -or $result.ActivationAuthorized){throw 'Whole setup review proof failed.'}
-          [IO.File]::AppendAllText($asset,'changed archive')
+          $bad=Join-Path $env:RUNNER_TEMP 'tampered-home-setup'
+          $null=New-Item -ItemType Directory -Path $bad
+          $badAsset=Join-Path $bad 'cafe-home-setup-review.zip'
+          Copy-Item -LiteralPath $asset -Destination $badAsset
+          [IO.File]::AppendAllText($badAsset,'changed archive')
+          $badParameters=$parameters.Clone()
+          $badParameters.ArchivePath=$badAsset
           $rejected=$false
-          try{$null=Test-CafeGitHubHomeSetupReviewProof @parameters}catch{$rejected=$true}
+          try{$null=Test-CafeGitHubHomeSetupReviewProof @badParameters}catch{$rejected=$true}
           if(-not $rejected){throw 'Altered Home setup archive was accepted.'}
           Write-Host 'PASS: whole Home setup archive proof and tamper rejection. No installation was attempted.'
+
+      - name: Retain verified review inputs without promoting them
+        shell: powershell
+        env:
+          HOME_PROOF: ${{ steps.home-proof.outputs.bundle-path }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          $ErrorActionPreference='Stop'
+          $dir=Join-Path $env:RUNNER_TEMP 'CafeHomePrepublicationEvidence'
+          $null=New-Item -ItemType Directory -Path $dir
+          $homeDir=Join-Path $env:RUNNER_TEMP 'CafeReview-home'
+          $setupDir=Join-Path $env:RUNNER_TEMP 'CafeHomeSetupReview'
+          foreach($name in @('cafe-home-runtime.manifest.json','cafe-home-runtime.zip')){
+            Copy-Item -LiteralPath (Join-Path $homeDir $name) -Destination $dir
+          }
+          foreach($name in @('cafe-home-setup-review.zip','home-setup-review-proof.jsonl')){
+            Copy-Item -LiteralPath (Join-Path $setupDir $name) -Destination $dir
+          }
+          Copy-Item -LiteralPath $env:HOME_PROOF -Destination (Join-Path $dir 'runtime-proof.jsonl')
+          $sha=git rev-parse HEAD
+          if($LASTEXITCODE -or $sha -cne $env:GITHUB_SHA -or $env:HEAD_SHA -cnotmatch '\A[a-f0-9]{40}\z'){
+            throw 'Review source identity changed.'
+          }
+          $files=@(Get-ChildItem -LiteralPath $dir -File | Sort-Object Name | ForEach-Object {
+            [ordered]@{name=$_.Name;sha256=(Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash.ToLowerInvariant()}
+          })
+          if($files.Count -ne 5){throw 'Unexpected review evidence inventory.'}
+          $note=[ordered]@{scope='ReviewEvidenceOnly';activationAuthorized=$false;testedSourceSha=$sha;
+            pullRequestHeadSha=$env:HEAD_SHA;sourceRef=$env:GITHUB_REF;workflowSha=$env:GITHUB_WORKFLOW_SHA;files=$files}
+          [IO.File]::WriteAllText((Join-Path $dir 'review-evidence.json'),(ConvertTo-Json -InputObject $note -Depth 4),[Text.UTF8Encoding]::new($false))
+      - name: Upload review-only evidence
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: cafe-home-prepublication-evidence-not-for-install
+          path: ${{ runner.temp }}/CafeHomePrepublicationEvidence/*
+          retention-days: 7
+          if-no-files-found: error

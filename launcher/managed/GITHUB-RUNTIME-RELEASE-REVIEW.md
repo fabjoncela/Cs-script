@@ -144,3 +144,9 @@ The fixed Windows sign-in route can now invoke the verified tray directly while 
 First-switch preflight now checks the exact persistent tray entry, holds the verified runtime, and plans the action-only Windows startup change against the independently approved controller before asking the old agent to stop. This preflight does not run the installer or enable migration.
 
 The Home-only candidate workflow also builds and attests the native Windows controller separately on the exact Home tag. The local installer accepts only that proof, uses the independently enrolled verifier, and stages the controller without replacing an existing build or changing the startup task. The review archive is not an installation input. This does not publish the controller or activate Home updates.
+
+### Paired pilot must not depend on publication
+
+The tagged candidate job currently requires reviewed main, and installed update intake requires an immutable published release. Neither is a valid input to a pre-merge paired pilot. The separate PR proof workflow retains verified setup/runtime bytes, their proofs and exact source identities as review evidence only. Do not use that review archive to install or substitute its proof for production trust.
+
+A paired pilot needs its own explicitly authorized first-switch input before publication. It must keep downloads and proof scoped to that one pilot, retain the existing agent and exact Windows startup for rollback, and test actual fresh check-in, required controls, update and rollback. A successful PR check or a one-shot probe does not establish those conditions. Do not release on the strength of the evidence archive. Production publication must verify the exact pilot-approved artifacts and use the existing release trust policy.
