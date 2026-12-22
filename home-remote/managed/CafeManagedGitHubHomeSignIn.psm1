@@ -434,8 +434,7 @@ function Open-CafeCommittedGitHubHomeAtSignIn {
     [CmdletBinding()]
     param(
         [Parameter(Mandatory)][string]$PairedUserSid,
-        [Parameter(Mandatory)][ValidatePattern('\A[a-f0-9]{64}\z')][string]$AuthenticatedControllerSha256,
-        [Parameter(Mandatory)][string]$ApprovedLegacyArgumentsSha256
+        [Parameter(Mandatory)][ValidatePattern('\A[a-f0-9]{64}\z')][string]$AuthenticatedControllerSha256
     )
     # Called by the installed, independently verified Windows controller.
     # Boot arguments do not select a release or grant permission to run one.
@@ -450,12 +449,22 @@ function Open-CafeCommittedGitHubHomeAtSignIn {
         $pending=Join-Path $context.Root 'github-home-handoff.pending'
         & $script:Core {param($p) Assert-CafeManagedPath $p -MayBeMissing} $pending
         if([IO.File]::Exists($pending)){return 'RecoveryRequired'}
+        $active=Join-Path $context.Root 'github-home-active.v1'
+        & $script:Core {param($p) Assert-CafeManagedPath $p -MayBeMissing} $active
+        if(-not [IO.File]::Exists($active)){
+            # An authenticated recovery journal without its commit is not a
+            # legacy install. Never fall back while the task could be switched.
+            if([IO.File]::Exists($context.File)){return 'RecoveryRequired'}
+            return 'NoGitHubEnrollment'
+        }
         # The protected receipt is deliberately distinct from candidate proof
         # intake and the task rollback journal. Neither is a committed install.
         $record=Read-CafeGitHubHomeBootReceipt $context $PairedUserSid $AuthenticatedControllerSha256
-        $routePolicy=@{Owner=$PairedUserSid;Version=$record.version;Controller=$AuthenticatedControllerSha256;Legacy=$ApprovedLegacyArgumentsSha256}
+        $routePolicy=@{Owner=$PairedUserSid;Version=$record.version;Controller=$AuthenticatedControllerSha256;Legacy=$record.legacy}
         $before=Read-CafeHomeSignInJournal $context $routePolicy
-        $routes=New-CafeManagedHomeSignInTaskRoute -PairedUserSid $PairedUserSid -ApprovedLegacyArgumentsSha256 $ApprovedLegacyArgumentsSha256 -AuthenticatedControllerSha256 $AuthenticatedControllerSha256 -ExplicitConsent
+        $priorDigest=& $script:Route {param($route) Get-CafeApprovedLegacyArgumentsDigest $route} $before.before
+        if($priorDigest -cne $record.legacy){return 'RecoveryRequired'}
+        $routes=New-CafeManagedHomeSignInTaskRoute -PairedUserSid $PairedUserSid -ApprovedLegacyArgumentsSha256 $record.legacy -AuthenticatedControllerSha256 $AuthenticatedControllerSha256 -ExplicitConsent
         if((Get-CafeHomeSignInPosition $routes $before) -cne 'Managed'){return 'StartupRouteChanged'}
         $trust=@{Family='Home';Version=$record.version;MinimumVersion=$record.minimumVersion;ApprovedSourceSha=$record.source
             VerifierPath=$record.verifierPath;TrustedRootPath=$record.rootPath;IndependentVerifierSha256=$record.verifier
@@ -477,6 +486,56 @@ function Open-CafeCommittedGitHubHomeAtSignIn {
 }
 
 
+function Invoke-CafeGitHubHomeTrayFromVerifiedBoot($Boot) {
+    if($Boot.Status -cne 'BootRuntimeVerifiedHeld' -or -not $Boot.Slot){return 'RuntimeNotVerified'}
+    $slot=$Boot.Slot
+    if($slot.Family -cne 'Home' -or $slot.Status -cne 'RetainedProofVerifiedHeld' -or
+       $slot.Version -cnotmatch '\A[0-9]{4}\.[0-9]{2}\.[0-9]{2}\.[1-9][0-9]{0,8}\z'){return 'RuntimeNotVerified'}
+    $local=[Environment]::GetFolderPath([Environment+SpecialFolder]::LocalApplicationData)
+    $expected=Join-Path $local ('CafeLauncher\GitHubRuntimeIntake\Home\cafe-home-runtime-'+$slot.Version)
+    if($slot.AgentPath -ine (Join-Path $expected 'HomeRemote.ps1') -or
+       $slot.LauncherPath -ine (Join-Path $expected 'cafe.bat')){return 'RuntimeNotVerified'}
+    $agentLease=@($slot.Handles|Where-Object {
+        $_ -is [IO.FileStream] -and $_.CanRead -and -not $_.CanWrite -and $_.Name -ieq $slot.AgentPath
+    })
+    $launcherLease=@($slot.Handles|Where-Object {
+        $_ -is [IO.FileStream] -and $_.CanRead -and -not $_.CanWrite -and $_.Name -ieq $slot.LauncherPath
+    })
+    if($agentLease.Count -ne 1 -or $launcherLease.Count -ne 1 -or
+       $agentLease[0].Length -lt 1 -or $agentLease[0].Length -gt 2MB){return 'RuntimeNotVerified'}
+    # A legacy or probe-only worker must not enter the tray as if it were
+    # the GitHub-managed agent. Require the exact protocol in verified bytes.
+    $bytes=New-Object byte[] ([int]$agentLease[0].Length)
+    $agentLease[0].Position=0
+    for($p=0;$p -lt $bytes.Length;$p+=$n){
+        $n=$agentLease[0].Read($bytes,$p,$bytes.Length-$p)
+        if($n -le 0){return 'RuntimeNotVerified'}
+    }
+    $agentLease[0].Position=0
+    if($script:Utf8.GetString($bytes) -cnotmatch '(?m)^# CAFE_GITHUB_MANAGED_HOME_TRAY_V1\r?$'){return 'PersistentTrayProtocolMissing'}
+    $digest=& $script:Core {param($b) Get-CafeManagedSHA $b} $bytes
+    # Synchronous invocation inside the verified native controller's own
+    # STA PowerShell child: retain the proof/launcher handles until Quit,
+    # and do not fall back to a legacy launcher or override execution policy.
+    & $slot.AgentPath -Mode Agent -PackageHash $digest -VerifiedGitHubBoot $Boot
+}
+
+function Invoke-CafeCommittedGitHubHomeAtSignIn {
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)][string]$PairedUserSid,
+        [Parameter(Mandatory)][ValidatePattern('\A[a-f0-9]{64}\z')][string]$AuthenticatedControllerSha256
+    )
+    $boot=Open-CafeCommittedGitHubHomeAtSignIn @PSBoundParameters
+    if($boot -is [string]){return $boot}
+    try{
+        $exit=Invoke-CafeGitHubHomeTrayFromVerifiedBoot $boot
+        if($exit -isnot [string]){return 'TrayExitUnconfirmed'}
+        return $exit
+    }catch{return 'TrayFailed'}
+    finally{$boot.Dispose()}
+}
+
 function Write-CafeGitHubHomeBootReceipt($Context,$Policy,$Slot) {
     if($Slot.Status -cne 'RetainedProofVerifiedHeld' -or $Slot.Version -cne $Policy.Version -or
        $Slot.SourceSha -cne $Policy.ApprovedSourceSha){throw 'Only the verified held Home slot can be committed.'}
@@ -486,7 +545,9 @@ function Write-CafeGitHubHomeBootReceipt($Context,$Policy,$Slot) {
         throw 'Refusing to enroll trust from the release directory.'
     }
     Add-Type -AssemblyName System.Security
-    $record=[ordered]@{schema=1;owner=$Policy.PairedUserSid;controller=$Policy.AuthenticatedControllerSha256;version=$Policy.Version
+    if($Policy.ApprovedLegacyArgumentsSha256 -cnotmatch '\A[a-f0-9]{64}\z'){throw 'Missing verified legacy route digest.'}
+    $record=[ordered]@{schema=2;owner=$Policy.PairedUserSid;controller=$Policy.AuthenticatedControllerSha256;version=$Policy.Version
+        legacy=$Policy.ApprovedLegacyArgumentsSha256
         minimumVersion=$Policy.MinimumVersion;source=$Policy.ApprovedSourceSha;verifierPath=$Policy.VerifierPath
         rootPath=$Policy.TrustedRootPath;verifier=$Policy.IndependentVerifierSha256;root=$Policy.IndependentRootSha256}
     $clear=$script:Utf8.GetBytes((ConvertTo-Json -InputObject $record -Compress))
@@ -510,11 +571,11 @@ function Read-CafeGitHubHomeBootReceipt($Context,[string]$Owner,[string]$Control
     $clear=[Security.Cryptography.ProtectedData]::Unprotect($bytes,$entropy,[Security.Cryptography.DataProtectionScope]::CurrentUser)
     $raw=$script:Utf8.GetString($clear)
     $record=ConvertFrom-Json -InputObject $raw
-    $canonical=[ordered]@{schema=1;owner=$Owner;controller=$Controller;version=$record.version;minimumVersion=$record.minimumVersion
+    $canonical=[ordered]@{schema=2;owner=$Owner;controller=$Controller;version=$record.version;legacy=$record.legacy;minimumVersion=$record.minimumVersion
         source=$record.source;verifierPath=$record.verifierPath;rootPath=$record.rootPath;verifier=$record.verifier;root=$record.root}
     if((ConvertTo-Json -InputObject $canonical -Compress) -cne $raw -or
        $record.source -isnot [string] -or $record.source -cnotmatch '\A[a-f0-9]{40}\z'){throw 'Wrong committed Home release identity.'}
-    foreach($field in @('verifier','root')){
+    foreach($field in @('legacy','verifier','root')){
         if($record.$field -isnot [string] -or $record.$field -cnotmatch '\A[a-f0-9]{64}\z'){throw 'Invalid committed Home trust digest.'}
     }
     foreach($field in @('version','minimumVersion')){
@@ -530,4 +591,4 @@ function Read-CafeGitHubHomeBootReceipt($Context,[string]$Owner,[string]$Control
     return $canonical
 }
 
-Export-ModuleMember -Function Invoke-CafeGitHubHomeSignInRoute,Connect-CafePublishedHomeSignIn,Invoke-CafePublishedHomeFirstSwitch,Invoke-CafeVerifiedHomeCheckInProbe,Open-CafeCommittedGitHubHomeAtSignIn
+Export-ModuleMember -Function Invoke-CafeGitHubHomeSignInRoute,Connect-CafePublishedHomeSignIn,Invoke-CafePublishedHomeFirstSwitch,Invoke-CafeVerifiedHomeCheckInProbe,Open-CafeCommittedGitHubHomeAtSignIn,Invoke-CafeCommittedGitHubHomeAtSignIn

@@ -113,7 +113,7 @@ try {
         if ('Open-CafeCommittedGitHubHomeAtSignIn' -cnotin $proof.ExportedFunctions.Keys) {
             throw 'The native Home candidate is missing its committed release verifier.'
         }
-        $invalid = & $proof { Open-CafeCommittedGitHubHomeAtSignIn -PairedUserSid 'S-1-5-18' -AuthenticatedControllerSha256 ('a'*64) -ApprovedLegacyArgumentsSha256 ('b'*64) }
+        $invalid = & $proof { Open-CafeCommittedGitHubHomeAtSignIn -PairedUserSid 'S-1-5-18' -AuthenticatedControllerSha256 ('a'*64) }
         if ($invalid -cne 'NotAuthorized') { throw 'The embedded verifier did not reject the wrong Windows owner.' }
         Write-Output 'PASS: embedded GitHub Home verifier loads its complete dependency stack and rejects a different owner.'
     } finally {

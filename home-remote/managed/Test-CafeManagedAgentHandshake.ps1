@@ -167,6 +167,11 @@ try{
     }finally{$occupied.Dispose()}
     Assert-True (-not (Test-CafeHomeManagedWorkerLease $store)) 'BAT accepted an idle lock file as a held lease.'
     Run-FixtureWorker $managed $true 1
+    # A preview tray may check in, but a response containing work must
+    # not start an app even when the Windows pairing has granted permission.
+    $revokePending=Join-Path $fixture 'not-revoked'
+    Run-FixtureWorker @{GitHubStartupOnly=$true} $false 0
+    Assert-True ($script:fixtureResult -ceq 'not_ready') 'GitHub startup preview accepted a remote action.'
     $script:fixtureJob='open-cafe'
     Run-FixtureWorker $managed $true 0
     Assert-True ($script:fixtureResult -ceq 'not_ready') 'Unwired GUI action was dispatched.'

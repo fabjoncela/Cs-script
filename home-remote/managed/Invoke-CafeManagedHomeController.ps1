@@ -21,6 +21,21 @@ try{
     $root=Join-Path $local 'CafeLauncher\Managed'
     $pin='150d98cfd26b6e5e0f99f8bb0bfebfcaf5b652620e41f1c741cc07f67cbeccba'
     $core=Import-Module (Join-Path $PSScriptRoot 'CafeManagedCore.psm1') -DisableNameChecking -PassThru
+    if($Operation -ceq 'HomeSignIn'){
+        # Internally chosen controller path only. The installed bytes must
+        # match the controller independently approved by the startup receipt.
+        $exe=Join-Path $root 'entry\CafeManagedUpdateHost.exe'
+        $controllerHash=& $core {param($e) Get-CafeManagedSHA (Read-CafeManagedBytes $e 32MB)} $exe
+        $gitHubSignIn=Import-Module (Join-Path $PSScriptRoot 'CafeManagedGitHubHomeSignIn.psm1') -DisableNameChecking -PassThru
+        $boot=& $gitHubSignIn {
+            param($owner,$hash)
+            Invoke-CafeCommittedGitHubHomeAtSignIn -PairedUserSid $owner -AuthenticatedControllerSha256 $hash
+        } $sid $controllerHash
+        if($boot -cin @('VerifiedTrayClosed','VerifiedTrayAlreadyRunning')){exit 0}
+        # Never route an incomplete, changed or rejected GitHub enrollment to
+        # the publisher-signed implementation. A prior legacy install can continue.
+        if($boot -cne 'NoGitHubEnrollment'){exit 75}
+    }
     $approval=Import-Module (Join-Path $PSScriptRoot 'CafeManagedHomeRouteFinalization.psm1') -DisableNameChecking -PassThru
     $migration=Import-Module (Join-Path $PSScriptRoot 'CafeManagedMigration.psm1') -DisableNameChecking -PassThru
     $supervisor=Import-Module (Join-Path $PSScriptRoot 'CafeManagedSupervisor.psm1') -DisableNameChecking -PassThru

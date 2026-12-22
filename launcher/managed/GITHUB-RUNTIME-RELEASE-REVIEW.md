@@ -136,3 +136,7 @@ No ProDesk signing script or purchased certificate is involved in candidate
 runtime proof generation. No credentials, trusted-root or verifier pins are
 provided by the untrusted candidate. Candidate directories are not enrollment
 inputs and are not to be installed.
+
+### Windows startup preview
+
+The fixed Windows sign-in route can now invoke the verified tray directly while retaining the open release files. It checks the committed boot receipt and exact task first. The startup preview can check in but never advertises readiness or dispatches Home jobs. Existing Home installations are not automatically switched. Do not publish this preview as a production update or approve it as a paired production pilot. A compatible verified launcher action path, a working first-switch install, and update/rollback still need to be proved.

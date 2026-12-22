@@ -1,6 +1,7 @@
 # CAFE_MANAGED_AGENT_V1
 # CAFE_MANAGED_STOP_ACK_V1
 # CAFE_HOME_OWNER_WORKER_GATE_V1
+# CAFE_GITHUB_MANAGED_HOME_TRAY_V1
 param(
     [ValidateSet('Configure','Agent','Disable')][string]$Mode = 'Configure',
     [string]$LauncherPath,
@@ -8,7 +9,8 @@ param(
     [string]$ManagedRoot,
     [string]$ManagedVersion,
     [string]$ManagedNonce,
-    [string]$GitHubProbeNonce
+    [string]$GitHubProbeNonce,
+    [psobject]$VerifiedGitHubBoot
 )
 $ErrorActionPreference='Stop'
 if(-not $PackageHash){throw 'Start the verified add-on from CafeLauncher.'}
@@ -264,7 +266,7 @@ function Enter-HomeManagedActivity($Managed) {
 }
 
 function Test-HomeManagedDispatch($Managed,[switch]$VerifyRelease) {
-    if(-not $Managed){return $false}
+    if(-not $Managed -or $Managed['GitHubStartupOnly']){return $false}
     try{
         if(-not (Test-HomeManagedLaunch $Managed) -or -not (Test-CafeManagedMigrationEnabled -Root $Managed.Root)){return $false}
         $pointer=Read-HomeManagedRecord (Join-Path $Managed.Root 'current.json')
@@ -283,7 +285,7 @@ function Test-HomeManagedDispatch($Managed,[switch]$VerifyRelease) {
 }
 
 function Write-HomeManagedHealth($Managed,$State,[long]$Now) {
-    if(-not (Test-HomeManagedLaunch $Managed)){return}
+    if($Managed['GitHubStartupOnly'] -or -not (Test-HomeManagedLaunch $Managed)){return}
     $path=$Managed.HealthPath
     $tmp=$path+'.'+[guid]::NewGuid().ToString('N')+'.tmp'
     $ready=[bool]($State.Ready -and -not $State.Paused -and -not $State.Quitting)
@@ -1824,8 +1826,9 @@ function Invoke-HomeAgentWork($State,$Wake,$Managed) {
     try{
     while(-not $State.Quitting -and (Test-Path -LiteralPath $configPath -PathType Leaf)){
         if($Managed){
-            if(-not (Test-HomeMode) -or -not (Test-HomeManagedLaunch $Managed) -or
-               (Confirm-HomeManagedStop $Managed $State)){$State.Ready=$false;return}
+            if(-not (Test-HomeMode) -or ($Managed['GitHubStartupOnly'] -and (Test-Path -LiteralPath $revokePending)) -or
+               (-not $Managed['GitHubStartupOnly'] -and (-not (Test-HomeManagedLaunch $Managed) -or
+               (Confirm-HomeManagedStop $Managed $State)))){$State.Ready=$false;return}
         }elseif(-not (Test-HomeMode)){[void](Disable-HomeRemote);return}
         $lease=$null
         $waitMs=3000
@@ -1849,7 +1852,7 @@ function Invoke-HomeAgentWork($State,$Wake,$Managed) {
             $pairedLauncher=$cfg.Launcher
             $launcherMissing=$false
             if($Managed){
-                if($localReady){$lease=Enter-HomeManagedActivity $Managed}
+                if($localReady -and -not $Managed['GitHubStartupOnly']){$lease=Enter-HomeManagedActivity $Managed}
                 $isReady=[bool]($lease -and (Test-HomeManagedDispatch $Managed))
                 if($isReady){
                     $cfg.Launcher=$Managed.Launcher
@@ -2242,9 +2245,15 @@ function Show-HomeAgentTray($Managed) {
     $state=[hashtable]::Synchronized(@{Paused=$false;Quitting=$false;Ready=$false;LastPoll=[long]0;Connection='starting';LastWake=$null;AdvancedBusy=$false;ManagedInFlight=$false;ReportableError=$null;ErrorDedupKey=$null})
     try{
         $ownerGate=Enter-HomeOwnerAgentMutex $sid
-        if(-not $ownerGate){return}
+        if(-not $ownerGate){
+            if($Managed -and $Managed['GitHubStartupOnly']){return 'VerifiedTrayAlreadyRunning'}
+            return
+        }
         try{$held=$mutex.WaitOne(0)}catch [Threading.AbandonedMutexException]{$held=$true}
-        if(-not $held){return}
+        if(-not $held){
+            if($Managed -and $Managed['GitHubStartupOnly']){return 'VerifiedTrayAlreadyRunning'}
+            return
+        }
         Add-Type -AssemblyName System.Windows.Forms
         Add-Type -AssemblyName System.Drawing
         $candidate=''
@@ -2260,6 +2269,7 @@ function Show-HomeAgentTray($Managed) {
             }catch{}
         }
         $agentPollIdentity=Get-HomeAgentPollIdentity $PackageHash $candidate $launcherSha
+        if($Managed -and $Managed['GitHubStartupOnly']){$agentPollIdentity.Release=$Managed.Version}
         $wake=[Threading.AutoResetEvent]::new($false)
         $runspace=[RunspaceFactory]::CreateRunspace()
         $runspace.Open()
@@ -2292,7 +2302,7 @@ foreach($key in $locals.Keys){Set-Variable -Name $key -Value $locals[$key]}
 '@
         $entry=$entry+[Environment]::NewLine+($definitions -join [Environment]::NewLine)+[Environment]::NewLine+
 @'
-if($managedWorker){
+if($managedWorker -and -not $managedWorker['GitHubStartupOnly']){
     $modules=Get-HomeManagedBootstrap $managedWorker.Root
     if(-not $modules -or $modules.Count -ne 2){throw 'Managed Cafe bootstrap module verification failed.'}
     foreach($module in $modules){Import-Module $module -DisableNameChecking -ErrorAction Stop}
@@ -2321,6 +2331,10 @@ Invoke-HomeAgentWork $shared $signal $managedWorker
         $tray.Icon=if($brandIcon){$brandIcon}else{[Drawing.SystemIcons]::Application}
         $tray.Text="Cafe Home Agent"
         $tray.ContextMenuStrip=$menu
+        if($Managed -and $Managed['GitHubStartupOnly']){
+            $previewStatus=$menu.Items.Add('GitHub startup preview: remote actions off')
+            $previewStatus.Enabled=$false
+        }
         $trayStatusItem=$menu.Items.Add('Agent starting')
         $trayStatusItem.Enabled=$false
         $pause=$menu.Items.Add('Pause')
@@ -3012,6 +3026,44 @@ function Invoke-HomeGitHubPreSwitchCheckIn([string]$Version,[string]$Nonce,[stri
         $identity.Dispose()
         $process.Dispose()
     }
+}
+function New-HomeGitHubStartupContext($Boot,[string]$Digest) {
+    if(-not $Boot -or $Boot.Status -cne 'BootRuntimeVerifiedHeld' -or -not $Boot.Slot -or
+       $Boot.HandoffLock -isnot [IO.FileStream] -or -not $Boot.HandoffLock.CanWrite -or
+       $env:CAFE_LAUNCHER_TEST_MODE -ceq '1' -or -not [Environment]::UserInteractive){return}
+    $slot=$Boot.Slot
+    if($slot.Status -cne 'RetainedProofVerifiedHeld' -or $slot.Family -cne 'Home' -or
+       $slot.Version -cnotmatch '\A[0-9]{4}\.[0-9]{2}\.[0-9]{2}\.[1-9][0-9]{0,8}\z'){return}
+    $local=[Environment]::GetFolderPath([Environment+SpecialFolder]::LocalApplicationData)
+    if(-not $local -or $env:LOCALAPPDATA -ine $local){return}
+    $managed=Join-Path $local 'CafeLauncher\Managed'
+    $expected=Join-Path $local ('CafeLauncher\GitHubRuntimeIntake\Home\cafe-home-runtime-'+$slot.Version)
+    if($Boot.HandoffLock.Name -ine (Join-Path $managed 'github-home-handoff.lock') -or
+       $PSCommandPath -ine (Join-Path $expected 'HomeRemote.ps1') -or $slot.AgentPath -ine $PSCommandPath -or
+       $slot.LauncherPath -ine (Join-Path $expected 'cafe.bat') -or
+       (Get-HomeManagedFileDigest $PSCommandPath) -cne $Digest -or
+       -not (Test-HomeManagedSafeItem $settingsPath) -or -not (Test-HomeMode) -or
+       -not (Test-HomeManagedSafeItem $configPath) -or (Test-Path -LiteralPath $revokePending)){return}
+    foreach($required in @($slot.AgentPath,$slot.LauncherPath)){
+        if(@($slot.Handles|Where-Object {$_ -is [IO.FileStream] -and $_.CanRead -and -not $_.CanWrite -and $_.Name -ieq $required}).Count -ne 1){return}
+    }
+    $process=[Diagnostics.Process]::GetCurrentProcess()
+    $identity=[Security.Principal.WindowsIdentity]::GetCurrent()
+    try{
+        if($process.SessionId -eq 0 -or -not $identity.IsAuthenticated -or $identity.IsSystem -or
+           ([Security.Principal.WindowsPrincipal]::new($identity)).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)){return}
+    }finally{$identity.Dispose();$process.Dispose()}
+    return @{Root=$managed;Version=$slot.Version;Launcher=$slot.LauncherPath;LauncherSha256='';GitHubStartupOnly=$true}
+}
+
+if($PSBoundParameters.ContainsKey('VerifiedGitHubBoot')){
+    if($Mode -cne 'Agent' -or $ManagedRoot -or $ManagedVersion -or $ManagedNonce -or $LauncherPath -or
+       $PSBoundParameters.ContainsKey('GitHubProbeNonce')){throw 'Conflicting verified Home tray arguments.'}
+    $context=New-HomeGitHubStartupContext $VerifiedGitHubBoot $PackageHash
+    if(-not $context){throw 'A committed GitHub Home boot with held verified files is required.'}
+    $result=Show-HomeAgentTray $context
+    if($result -ceq 'VerifiedTrayAlreadyRunning'){return $result}
+    return 'VerifiedTrayClosed'
 }
 if($PSBoundParameters.ContainsKey('GitHubProbeNonce')){
     if($Mode -cne 'Agent' -or $ManagedRoot -or $ManagedNonce -or $LauncherPath){throw 'Conflicting Home check-in arguments.'}
