@@ -27,7 +27,7 @@ $needed=@('Test-HomeManagedSafeItem','Read-HomeManagedRecord','Get-HomeManagedFi
   'Test-HomeManagedRecordIdentity','Test-HomeManagedLaunch','Test-HomeManagedStop','Confirm-HomeManagedStop','New-HomeManagedContext',
   'Enter-HomeManagedActivity','Test-HomeManagedDispatch','Test-HomeGitHubAgentDispatch','Write-HomeManagedHealth','Invoke-HomeAgentWork',
   'Test-HomeAgentDispatchAllowed','Invoke-HomeAgentPoll','Get-HomeAdvertisedActions','ConvertTo-HomeWakeSummary',
-  'Send-HomeAgentReceipt','Send-HomeAgentResult','Test-HomeV2JobFields')
+  'Send-HomeAgentReceipt','Send-HomeAgentResult','Test-HomeV2JobFields','Test-HomeAdvancedJob','Test-HomeGitHubLauncherFence')
 foreach($fn in $needed){
     $definition=$ast.Find({param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -ceq $fn},$true)
     if(-not $definition){throw ('Missing agent function '+$fn)}
@@ -49,7 +49,9 @@ $script:fixtureStarts=0
 $script:fixtureJob='open-steam'
 function Test-HomeMode {$true}
 function Read-HomeConfig {@{Origin='test-only';Token='never-used';Launcher='C:\DoesNotExist\renamed-old.bat';Allowed=@('open-steam','open-cafe')}}
-function Test-HomeRemoteLauncherPath {throw 'This fixture should not probe advanced paths.'}
+function Test-HomeRemoteLauncherPath([string]$Path,[switch]$Advanced,[switch]$DoAll) {return ($Path -ieq $script:fixtureVerifiedLauncher)}
+function Test-HomeUnlockedDesktop {return $true}
+$script:fixtureVerifiedLauncher=''
 function Write-HomeRemoteLog {}
 function Set-CafeHomeAgentError {if($Error.Count){$script:fixtureLastError=$Error[0].ToString()}}
 function Start-HomeAction($Action,$Launcher,$Managed,$ActivityFence,[string]$ClaimId) {
@@ -61,12 +63,20 @@ function Start-HomeAction($Action,$Launcher,$Managed,$ActivityFence,[string]$Cla
     $script:fixtureStarts++
     return 'launch_requested'
 }
+function Start-HomeAdvancedAction($Job,$Launcher,$Config,$Reason,$Managed,$Steps,$ActivityFence) {
+    Assert-True ($Job.action -ceq 'do-all' -and $Job.profile -ceq 'FabMode' -and $Job.revision -eq 7) 'Changed verified Do All tuple.'
+    Assert-True ($Launcher -ieq $Managed.Launcher -and (Test-HomeGitHubLauncherFence $Managed $ActivityFence)) 'Do All bypassed verified launcher or lease.'
+    $script:fixtureStarts++
+    return 'partial'
+}
 function Call-Home($Origin,$Token,$Route,$Body) {
     $script:fixtureCalls+=@($Route)
     if($Route -ceq '/device/v2/poll'){
         $script:fixtureV2Ready=$Body.ready
         $script:fixtureAllowed=@($Body.allowed)
-        return @{last_wake=$null;timing_v1=$false;job=@{id=('x'*32);action=$script:fixtureJob;profile=$null;revision=$null}}
+        $job=if($script:fixtureJob -ceq 'do-all'){@{id=('x'*43);action='do-all';profile='FabMode';revision=7}}
+             else{@{id=('x'*32);action=$script:fixtureJob;profile=$null;revision=$null}}
+        return @{last_wake=$null;timing_v1=$false;job=$job}
     }
     if($Route -ceq '/device/v2/result'){
         $script:fixtureState.Quitting=$true
@@ -92,7 +102,7 @@ function Run-FixtureWorker($Managed,[bool]$ExpectedReady,[int]$ExpectedStart,[st
     Assert-True (($script:fixtureCalls -join ',') -ceq '/device/v2/poll,/device/v2/result') ('Managed worker request mismatch: '+($script:fixtureCalls -join ',')+' '+$script:fixtureLastError)
     Assert-True ($script:fixtureState.LastPoll -gt 0 -and $script:fixtureState.Connection -ceq 'online') 'Maintenance poll did not record authenticated communication.'
     Assert-True (-not $script:fixtureState.ManagedInFlight) 'Worker leaked in-flight state after result.'
-    if($ExpectedReady){Assert-True (($script:fixtureAllowed -join ',') -ceq $ExpectedAllowed) 'Unwired GUI action is advertised.'}
+    if($ExpectedReady){Assert-True (($script:fixtureAllowed -join ',') -ceq $ExpectedAllowed) ('Wrong advertised actions: expected '+$ExpectedAllowed+'; actual '+($script:fixtureAllowed -join ','))}
     else{Assert-True ($script:fixtureAllowed.Count -eq 0) 'Maintenance poll sent allowed permissions.'}
 }
 $savedEnv=@{}
@@ -185,7 +195,7 @@ try{
                 Slot=@{Status='RetainedProofVerifiedHeld';Family='Home';Version=$managed.Version
                     AgentPath=$managed.Agent;LauncherPath=$managed.Launcher;Handles=@($agentLease,$batLease)
                     LauncherSha256=(Get-HomeManagedFileDigest $managed.Launcher)}}}
-        Run-FixtureWorker $verified $true 1 'open-steam'
+        Run-FixtureWorker $verified $true 1 'open-steam,open-cafe'
         $wrongPin=$verified.Clone()
         $wrongPin.LauncherSha256='0'*64
         Assert-True (-not (Test-HomeManagedDispatch $wrongPin -VerifyRelease)) 'Managed dispatch accepted a mismatched launcher pin.'
@@ -198,12 +208,101 @@ try{
             function Read-HomeConfig {
                 @{Origin='test-only';Token='never-used';Launcher='C:\DoesNotExist\renamed-old.bat';Allowed=@('open-steam','open-nvidia','open-cafe')}
             }
-            Run-FixtureWorker $verified $true 1 'open-steam,open-nvidia'
+            Run-FixtureWorker $verified $true 1 'open-steam,open-nvidia,open-cafe'
             Assert-True ($script:fixtureResult -ceq 'launch_requested') 'Verified NVIDIA did not reach the paired worker.'
         }
         $script:fixtureJob='open-cafe'
-        Run-FixtureWorker $verified $true 0 'open-steam'
-        Assert-True ($script:fixtureResult -ceq 'not_ready') 'An unwired launcher-backed action bypassed the GitHub allowlist.'
+        Run-FixtureWorker $verified $true 1 'open-steam,open-cafe'
+        & {
+            $script:fixtureVerifiedLauncher=$verified.Launcher
+            $script:fixtureJob='do-all'
+            function Read-HomeConfig {
+                @{Origin='test-only';Token='never-used';Launcher='C:\DoesNotExist\renamed-old.bat';Allowed=@('open-steam','do-all','apply-profile','apply-graphics','play-exec','logfc')}
+            }
+            Run-FixtureWorker $verified $true 1 'open-steam,do-all,apply-profile,apply-graphics,play-exec,logfc'
+            Assert-True ($script:fixtureResult -ceq 'partial') 'Verified Do All did not report its worker result.'
+        }
+        & {
+            function Read-HomeConfig {
+                @{Origin='test-only';Token='never-used';Launcher='C:\DoesNotExist\renamed-old.bat';Allowed=@('open-steam','do-all','apply-profile','apply-graphics','play-exec')}
+            }
+            Run-FixtureWorker $verified $true 0 'open-steam,apply-profile,apply-graphics,play-exec'
+            Assert-True ($script:fixtureResult -ceq 'not_ready') 'Verified Do All ignored a missing local permission.'
+        }
+        # Exercise the real child handoff against a harmless payload, never the live launcher.
+        & {
+            $fn=$ast.Find({param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -ceq 'Start-HomeGitHubOpenCafe'},$true)
+            $rootForChild=Join-Path $fixture 'CafeLauncher'
+            $version='2026.12.22.2'
+            $intake=Join-Path $rootForChild ('GitHubRuntimeIntake\Home\cafe-home-runtime-'+$version)
+            $null=[IO.Directory]::CreateDirectory($intake)
+            $payload=Join-Path $intake 'cafe.bat'
+            $marker=Join-Path $intake 'fixture-ran'
+            $code=@('@echo off','# POWERSHELL_GUI',('[IO.File]::WriteAllText('''+$marker.Replace("'","''")+''',''fixture'')'))
+            [IO.File]::WriteAllText($payload,($code -join ([string][char]13+[char]10)),$utf8)
+            $patched=$fn.Extent.Text.Replace("Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) 'CafeLauncher'","'"+$rootForChild.Replace("'","''")+"'")
+            $patched=$patched.Replace('$session -eq 0 -or -not [Environment]::UserInteractive','$false')
+            $patched=$patched.Replace('Get-Process cs2 -ErrorAction SilentlyContinue','@()')
+            . ([scriptblock]::Create($patched))
+            $psExe=Join-Path $PSHOME 'powershell.exe'
+            $gui=@{Root=$store;Version=$version;LauncherSha256=(Get-HomeManagedFileDigest $payload)}
+            $sessionState=@{Busy=$false;Probe=0;RevokeOnSecond=$false}
+            function Test-HomeGitHubLauncherFence($Managed,$ActivityFence){
+                $sessionState.Probe++
+                return ($ActivityFence -is [IO.FileStream] -and $ActivityFence.CanWrite -and
+                        -not ($sessionState.RevokeOnSecond -and $sessionState.Probe -gt 1))
+            }
+            function Test-HomeUnlockedDesktop {return $true}
+            function Test-HomeAgentCS2Session {return $sessionState.Busy}
+            $jobFence=Enter-HomeManagedActivity $verified
+            try{
+                $sessionState.Busy=$true
+                Assert-True ((Start-HomeGitHubOpenCafe $gui $jobFence) -ceq 'blocked_cs2') 'Open Cafe ignored CS2.'
+                $sessionState.Busy=$false
+                $tampered=$gui.Clone();$tampered.LauncherSha256='0'*64
+                Assert-True ((Start-HomeGitHubOpenCafe $tampered $jobFence) -ceq 'not_ready') 'Open Cafe accepted a wrong digest.'
+                $sessionState.Probe=0;$sessionState.RevokeOnSecond=$true
+                Assert-True ((Start-HomeGitHubOpenCafe $gui $jobFence) -ceq 'not_ready') 'Desktop launch ignored the revoked activity fence.'
+                $clock=[Diagnostics.Stopwatch]::StartNew()
+                do{
+                    Start-Sleep -Milliseconds 50
+                    $sessionLock=$null
+                    try{$sessionLock=[IO.FileStream]::new((Join-Path $store 'desktop-session.lock'),'Open','ReadWrite','None')}catch [IO.IOException]{}
+                }while(-not $sessionLock -and $clock.ElapsedMilliseconds -lt 4000)
+                Assert-True ([bool]$sessionLock) 'Aborted child did not release its session lease.'
+                $sessionLock.Dispose()
+                Assert-True (-not [IO.File]::Exists($marker)) 'Aborted child ran the launcher.'
+                $sessionState.RevokeOnSecond=$false
+                Assert-True ((Start-HomeGitHubOpenCafe $gui $jobFence) -ceq 'launch_requested') 'Verified child handshake failed.'
+                $clock.Restart()
+                while(-not [IO.File]::Exists($marker) -and $clock.ElapsedMilliseconds -lt 5000){Start-Sleep -Milliseconds 50}
+                Assert-True ([IO.File]::Exists($marker)) 'Verified child did not run exact payload.'
+
+                $other=Join-Path $intake 'AdvancedFixture.bat'
+                $advancedLines=@('@echo off','# CAFE_HOME_REMOTE_PLAY_V2','# POWERSHELL_GUI',
+                    'if($env:CAFE_HOME_GITHUB_WORKER -ceq "1" -and $env:CAFE_HOME_GITHUB_STARTED -match "^\d+$" -and $env:CAFE_HOME_PLAY_V2_ACTION -ceq "do-all"){exit 54}',
+                    'exit 36')
+                [IO.File]::WriteAllText($other,($advancedLines -join ([string][char]13+[char]10)),$utf8)
+                $script:fixtureVerifiedLauncher=$other
+                foreach($name in @('Start-HomeAdvancedAction','Set-HomeManagedWorkerEnvironment','Read-HomeDoAllDetail')){
+                    $definition=$ast.Find({param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -ceq $name},$true)
+                    . ([scriptblock]::Create($definition.Extent.Text))
+                }
+                function Call-Home($Origin,$Token,$Route,$Body) {
+                    Assert-True ($Route -ceq '/device/v2/do-all-progress' -and $Body.id -ceq ('z'*43)) 'Unexpected managed Do All progress.'
+                    return [pscustomobject]@{stop=$false;do_all_reason_v1=$true}
+                }
+                $request=@{id='z'*43;action='do-all';profile='FabMode';revision=7}
+                $source=@{GitHubStartupOnly=$true;Root=$store;Version=$version;Launcher=$other;ProcessId=$PID;LauncherSha256=(Get-HomeManagedFileDigest $other)}
+                $reason='';$steps=''
+                $config=@{Origin='local-fixture';Token='unused'}
+                $status=Start-HomeAdvancedAction $request $other $config ([ref]$reason) $source ([ref]$steps) $jobFence
+                Assert-True ($status -ceq 'partial' -and $reason -ceq 'faceit_ac_not_connected') ('Verified advanced child handoff failed: '+$status)
+                $source.LauncherSha256='0'*64
+                $status=Start-HomeAdvancedAction $request $other $config ([ref]$reason) $source ([ref]$steps) $jobFence
+                Assert-True ($status -ceq 'interrupted') 'Advanced worker executed a changed payload.'
+            }finally{if($jobFence){$jobFence.Dispose()}}
+        }
         # Exercise the real in-process delegate with a harmless discovery stub.
         & {
             $actionFn=$ast.Find({param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -ceq 'Start-HomeAction'},$true)

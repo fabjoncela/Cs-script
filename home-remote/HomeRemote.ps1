@@ -335,8 +335,14 @@ function Write-HomeManagedHealth($Managed,$State,[long]$Now) {
 
 function Set-HomeManagedWorkerEnvironment($Start,$Managed) {
     if(-not $Managed){return}
+    if($Managed['GitHubStartupOnly']){
+        $owner=[Diagnostics.Process]::GetCurrentProcess()
+        try{$Start.EnvironmentVariables['CAFE_HOME_GITHUB_STARTED']=[string]$owner.StartTime.ToUniversalTime().Ticks}
+        finally{$owner.Dispose()}
+        $Start.EnvironmentVariables['CAFE_HOME_GITHUB_WORKER']='1'
+    }
     $Start.EnvironmentVariables['CAFE_HOME_MANAGED_VERSION']=$Managed.Version
-    $Start.EnvironmentVariables['CAFE_HOME_MANAGED_NONCE']=$Managed.Nonce
+    if(-not $Managed['GitHubStartupOnly']){$Start.EnvironmentVariables['CAFE_HOME_MANAGED_NONCE']=$Managed.Nonce}
     $Start.EnvironmentVariables['CAFE_HOME_MANAGED_AGENT_PID']=[string]$Managed.ProcessId
     $Start.EnvironmentVariables['CAFE_HOME_MANAGED_LAUNCHER_SHA']=[string]$Managed.LauncherSha256
 }
@@ -1007,11 +1013,119 @@ function Start-HomeVerifiedNvidiaPanel {
         return 'launch_requested'
     }catch{return 'failed'} # No second attempt after an uncertain launch.
 }
+function Test-HomeGitHubLauncherFence($Managed,$ActivityFence) {
+    try{
+        return ($ActivityFence -is [IO.FileStream] -and $ActivityFence.CanWrite -and
+            $ActivityFence.Name -ieq (Join-Path $Managed.Root 'activity.lock') -and
+            (Test-HomeGitHubAgentDispatch $Managed -VerifyRelease))
+    }catch{return $false}
+}
+
+function Start-HomeGitHubOpenCafe($Managed,$ActivityFence) {
+    try{$before=Read-HomeConfig}catch{return 'not_ready'}
+    if('open-cafe' -cnotin $before.Allowed){return 'not_ready'}
+    if(-not (Test-HomeGitHubLauncherFence $Managed $ActivityFence) -or -not (Test-HomeUnlockedDesktop)){return 'not_ready'}
+    if(Test-HomeAgentCS2Session){return 'blocked_cs2'}
+    $runner=@'
+$ErrorActionPreference='Stop'
+$desktop=$null
+$launcher=$null
+try{
+    $root=Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) 'CafeLauncher'
+    $version=$env:CAFE_HOME_MANAGED_VERSION
+    $pin=$env:CAFE_HOME_MANAGED_LAUNCHER_SHA
+    if($version -cnotmatch '\A\d{4}\.\d{2}\.\d{2}\.[1-9]\d{0,8}\z' -or $pin -cnotmatch '\A[a-f0-9]{64}\z'){exit 4}
+    $path=Join-Path $root ('GitHubRuntimeIntake\Home\cafe-home-runtime-'+$version+'\cafe.bat')
+    $managed=Join-Path $root 'Managed'
+    $lock=Join-Path $managed 'desktop-session.lock'
+    foreach($candidate in @($path,$lock)){
+        for($p=$candidate;$p;$p=[IO.Path]::GetDirectoryName($p)){
+            try{
+                if([IO.File]::GetAttributes($p) -band [IO.FileAttributes]::ReparsePoint){exit 4}
+            }catch [IO.FileNotFoundException]{if($p -ine $lock){exit 4}}
+        }
+    }
+    $desktop=[IO.FileStream]::new($lock,'OpenOrCreate','ReadWrite','None')
+    foreach($guard in @('desktop-handoff-in-doubt.json','desktop-local-in-doubt.lock')){
+        try{$null=[IO.File]::GetAttributes((Join-Path $managed $guard));exit 4}catch [IO.FileNotFoundException]{}
+    }
+    $launcher=[IO.FileStream]::new($path,'Open','Read','Read')
+    if($launcher.Length -lt 1 -or $launcher.Length -gt 4MB){exit 4}
+    $reader=[IO.BinaryReader]::new($launcher,[Text.Encoding]::UTF8,$true)
+    try{$bytes=$reader.ReadBytes([int]$launcher.Length)}finally{$reader.Dispose()}
+    if($bytes.Length -ne $launcher.Length){exit 4}
+    $sha=[Security.Cryptography.SHA256]::Create()
+    try{$actual=[BitConverter]::ToString($sha.ComputeHash($bytes)).Replace('-','').ToLowerInvariant()}
+    finally{$sha.Dispose()}
+    if($actual -cne $pin){exit 4}
+    $lines=[Text.UTF8Encoding]::new($false,$true).GetString($bytes) -split '\r\n'
+    $i=[Array]::IndexOf($lines,'# POWERSHELL_GUI')
+    if($i -lt 1 -or $i -ge 32 -or $i -ge $lines.Length-1){exit 4}
+    $payload=[scriptblock]::Create(($lines[($i+1)..($lines.Length-1)] -join [Environment]::NewLine))
+    $self=[Diagnostics.Process]::GetCurrentProcess()
+    try{$session=$self.SessionId}finally{$self.Dispose()}
+    if($session -eq 0 -or -not [Environment]::UserInteractive){exit 4}
+    [Console]::Out.WriteLine('VERIFIED-LAUNCH')
+    [Console]::Out.Flush()
+    # No acknowledgement, timeout or lost agent may commit a late launch.
+    $inputPipe=[Console]::OpenStandardInput()
+    $go=$inputPipe.ReadByte()
+    if($go -eq 0xef){
+        if($inputPipe.ReadByte() -ne 0xbb -or $inputPipe.ReadByte() -ne 0xbf){exit 4}
+        $go=$inputPipe.ReadByte()
+    }elseif($go -eq 0xff -or $go -eq 0xfe){
+        if($inputPipe.ReadByte() -ne (0x1fd-$go)){exit 4}
+        $go=$inputPipe.ReadByte()
+    }
+    if($go -ne 0x43){exit 4}
+    foreach($game in @(Get-Process cs2 -ErrorAction SilentlyContinue)){
+        try{if(-not $game.HasExited -and $game.SessionId -eq $session){exit 4}}finally{$game.Dispose()}
+    }
+    $env:CAFE_SCRIPT=$path
+    $env:CAFE_MANAGED_LAUNCH='1'
+    & $payload | Out-Null
+}catch{exit 4}
+finally{if($launcher){$launcher.Dispose()};if($desktop){$desktop.Dispose()}}
+'@
+    $start=[Diagnostics.ProcessStartInfo]::new()
+    $start.FileName=$psExe
+    $start.Arguments='-NoProfile -STA -NonInteractive -WindowStyle Hidden -EncodedCommand '+[Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($runner))
+    $start.UseShellExecute=$false
+    $start.CreateNoWindow=$true
+    $start.RedirectStandardOutput=$true
+    $start.RedirectStandardInput=$true
+    foreach($key in @($start.EnvironmentVariables.Keys)){if($key -like 'CAFE_*'){$start.EnvironmentVariables.Remove($key)}}
+    $start.EnvironmentVariables['CAFE_HOME_MANAGED_VERSION']=$Managed.Version
+    $start.EnvironmentVariables['CAFE_HOME_MANAGED_LAUNCHER_SHA']=$Managed.LauncherSha256
+    $child=$null
+    try{
+        $child=[Diagnostics.Process]::Start($start)
+        if(-not $child){return 'failed'}
+        $reply=$child.StandardOutput.ReadLineAsync()
+        if(-not $reply.Wait(5000) -or $reply.Result -cne 'VERIFIED-LAUNCH'){return 'not_ready'}
+        if(-not (Test-HomeGitHubLauncherFence $Managed $ActivityFence) -or -not (Test-HomeUnlockedDesktop)){return 'not_ready'}
+        if(Test-HomeAgentCS2Session){return 'blocked_cs2'}
+        $live=Read-HomeConfig
+        if($live.Token -cne $before.Token -or $live.Origin -cne $before.Origin -or
+           'open-cafe' -cnotin $live.Allowed){return 'not_ready'}
+        $child.StandardInput.BaseStream.WriteByte(0x43)
+        $child.StandardInput.BaseStream.Flush()
+        return 'launch_requested'
+    }catch{return 'failed'}
+    finally{
+        if($child){
+            try{$child.StandardInput.Close()}catch{}
+            $child.Dispose()
+        }
+    }
+}
+
 function Start-HomeAction([string]$Action,[string]$Launcher,$Managed,$ActivityFence,[string]$JobId) {
     if(-not (Test-HomeMode) -or -not (Test-Path -LiteralPath $configPath -PathType Leaf)){return 'not_ready'}
     if($Action -cnotin @('open-cafe','open-steam','open-nvidia','detect-pc')){return 'failed'}
     if($Managed -and $Managed['GitHubStartupOnly']){
         # Fixed in-process actions must never fall back to an unbound launcher.
+        if($Action -ceq 'open-cafe'){return (Start-HomeGitHubOpenCafe $Managed $ActivityFence)}
         if($Action -cnotin @('open-steam','detect-pc','open-nvidia') -or -not $ActivityFence -or -not $ActivityFence.CanWrite){return 'not_ready'}
         if($Action -ceq 'open-nvidia'){return (Start-HomeVerifiedNvidiaPanel)}
         $fast=Invoke-HomeSteamFastPath $Action
@@ -1111,8 +1225,11 @@ function Read-HomeDoAllDetail([string]$ProgressPath,[int]$Stage) {
     finally{if($stream){$stream.Dispose()}}
 }
 
-function Start-HomeAdvancedAction($Job,[string]$Launcher,$Config,[ref]$ResultReason,$Managed,[ref]$ResultSteps) {
+function Start-HomeAdvancedAction($Job,[string]$Launcher,$Config,[ref]$ResultReason,$Managed,[ref]$ResultSteps,$ActivityFence) {
     if(-not (Test-HomeAdvancedJob $Job)){return 'failed'}
+    if($Managed -and $Managed['GitHubStartupOnly'] -and
+       ($Job.action -cnotin @('apply-profile','apply-graphics','play-exec','logfc','rdyrepeek','do-all') -or $Launcher -ine $Managed.Launcher -or
+        -not (Test-HomeGitHubLauncherFence $Managed $ActivityFence))){return 'not_ready'}
     if($Job.action -ceq 'do-all' -and -not (Test-HomeRemoteLauncherPath $Launcher -DoAll)){return 'not_ready'}
     if(-not (Test-HomeMode) -or -not (Test-HomeRemoteLauncherPath $Launcher -Advanced) -or
        -not (Test-HomeUnlockedDesktop)){return 'not_ready'}
@@ -1205,6 +1322,9 @@ try{
             $supportsOutcome=($outcomeCapability -and $outcomeCapability.Value -is [bool] -and $outcomeCapability.Value)
             if($supportsOutcome){$start.EnvironmentVariables['CAFE_HOME_DO_ALL_OUTCOMES_V1']='1'}
         }
+        if($Managed -and $Managed['GitHubStartupOnly'] -and
+           (-not (Test-HomeGitHubLauncherFence $Managed $ActivityFence) -or -not (Test-HomeUnlockedDesktop))){return 'not_ready'}
+        if($Managed -and $Managed['GitHubStartupOnly'] -and (Test-HomeAgentCS2Session)){return 'blocked_cs2'}
         $process=[Diagnostics.Process]::Start($start)
         if($progressPath){
             $clock=[Diagnostics.Stopwatch]::StartNew()
@@ -1933,12 +2053,10 @@ function Invoke-HomeAgentWork($State,$Wake,$Managed) {
                 $isReady=[bool]($lease -and (Test-HomeManagedDispatch $Managed))
                 if($isReady){
                     $cfg.Launcher=$Managed.Launcher
-                    # Only an installed and verified desktop bridge may advertise the GUI action.
+                    # Leave legacy desktop availability gated by its installed bridge.
                     if($Managed['GitHubStartupOnly']){
-                        # These session controls are also inside the verified
-                        # agent; existing negotiation, desktop, pairing and
-                        # process checks still govern each requested action.
-                        $cfg.Allowed=@($cfg.Allowed|Where-Object {$_ -cin (@('open-steam','detect-pc','open-nvidia')+$actionsSession)})
+                        # Pairing still limits every action; launcher actions also require the held verified slot.
+                        $cfg.Allowed=@($cfg.Allowed|Where-Object {$_ -cin (@('open-steam','detect-pc','open-nvidia','open-cafe')+$actionsSession+$actionsAdvanced)})
                     }elseif(-not $Managed['OpenCafeEnabled']){$cfg.Allowed=@($cfg.Allowed|Where-Object {$_ -cne 'open-cafe'})}
                 }else{$cfg.Allowed=@()}
             }else{
@@ -1998,7 +2116,7 @@ function Invoke-HomeAgentWork($State,$Wake,$Managed) {
                     elseif($sessionAction){$result=Start-HomeCS2SessionAction $job $fresh $State $force}
                     elseif($advanced){
                         $State.AdvancedBusy=$true
-                        try{$result=Start-HomeAdvancedAction $job $fresh.Launcher $fresh ([ref]$reason) $Managed ([ref]$steps)}
+                        try{$result=Start-HomeAdvancedAction $job $fresh.Launcher $fresh ([ref]$reason) $Managed ([ref]$steps) $lease}
                         finally{$State.AdvancedBusy=$false}
                     }
                     $actionClock.Stop()
@@ -2371,7 +2489,7 @@ function Show-HomeAgentTray($Managed) {
             $functions+=@('Test-HomeManagedSafeItem','Read-HomeManagedRecord','Get-HomeManagedFileDigest','Get-HomeManagedBootstrap',
                           'Test-HomeManagedRecordIdentity','Test-HomeManagedLaunch','Test-HomeManagedStop','Confirm-HomeManagedStop',
                           'Enter-HomeManagedActivity','Test-HomeManagedDispatch','Test-HomeGitHubAgentDispatch','Set-HomeManagedWorkerEnvironment',
-                          'Get-HomeManagedOpenCafeBootstrap','Start-HomeManagedOpenCafe','Start-HomeVerifiedNvidiaPanel')
+                          'Get-HomeManagedOpenCafeBootstrap','Start-HomeManagedOpenCafe','Start-HomeVerifiedNvidiaPanel','Test-HomeGitHubLauncherFence','Start-HomeGitHubOpenCafe')
         }
         $definitions=foreach($name in $functions){
             "function $name {"+[Environment]::NewLine+(Get-Command -Name $name -CommandType Function).Definition+[Environment]::NewLine+'}'
@@ -2414,7 +2532,7 @@ Invoke-HomeAgentWork $shared $signal $managedWorker
         $tray.Text="Cafe Home Agent"
         $tray.ContextMenuStrip=$menu
         if($Managed -and $Managed['GitHubStartupOnly']){
-            $previewStatus=$menu.Items.Add('GitHub preview: Steam, NVIDIA and session controls')
+            $previewStatus=$menu.Items.Add('GitHub-verified Home Agent')
             $previewStatus.Enabled=$false
         }
         $trayStatusItem=$menu.Items.Add('Agent starting')
