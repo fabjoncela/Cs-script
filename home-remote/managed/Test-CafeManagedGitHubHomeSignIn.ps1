@@ -114,6 +114,25 @@ try{
         try{$null=Read-CafeHomeSignInJournal $context $policy}catch{$caught=$true}
         if(-not $caught){throw 'Wrong version accepted a recovery record.'}
         $policy.Version=$journal.version
+
+        $boot=Join-Path $folder 'github-home-active.v1'
+        $trust=Join-Path ([Environment]::GetFolderPath([Environment+SpecialFolder]::LocalApplicationData)) 'CafeLauncher\GitHubTrust\Home'
+        $approve=@{Version=$policy.Version;MinimumVersion='2026.12.22.1';ApprovedSourceSha=('3'*40);PairedUserSid=$policy.Owner
+            AuthenticatedControllerSha256=$policy.Controller;VerifierPath=(Join-Path $trust 'gh.exe');TrustedRootPath=(Join-Path $trust 'trusted-root.jsonl')
+            IndependentVerifierSha256=('4'*64);IndependentRootSha256=('5'*64)}
+        $slot=@{Status='RetainedProofVerifiedHeld';Version=$approve.Version;SourceSha=$approve.ApprovedSourceSha}
+        try{
+            Write-CafeGitHubHomeBootReceipt $context $approve $slot
+            $saved=Read-CafeGitHubHomeBootReceipt $context $policy.Owner $policy.Controller
+            if($saved.source -cne $approve.ApprovedSourceSha -or $saved.version -cne $approve.Version){throw 'Changed boot binding.'}
+            $rejected=$false
+            try{$null=Read-CafeGitHubHomeBootReceipt $context $policy.Owner ('6'*64)}catch{$rejected=$true}
+            if(-not $rejected){throw 'Unexpected controller got the Home boot receipt.'}
+            $rejected=$false
+            try{Write-CafeGitHubHomeBootReceipt $context $approve $slot}catch{$rejected=$true}
+            if(-not $rejected){throw 'Existing Home boot receipt was overwritten.'}
+        }finally{[IO.File]::Delete($boot)}
+
         $bytes=[IO.File]::ReadAllBytes($file)
         $bytes[$bytes.Length-1]=$bytes[$bytes.Length-1] -bxor 1
         [IO.File]::WriteAllBytes($file,$bytes)
