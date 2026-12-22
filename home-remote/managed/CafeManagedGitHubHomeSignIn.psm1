@@ -533,7 +533,7 @@ function Invoke-CafeVerifiedHomeCheckInProbe {
         if($sameStarted -lt ($request-[TimeSpan]::FromSeconds(1).Ticks)){return 'ProbeRejected'}
         if($WhileCheckedIn){
             if(-not $result.Wait(12000) -or $process.HasExited -or -not $result.Result -or $result.Result.Length -gt 2048){
-                return 'ProbeRejected'
+                Write-Verbose ('Probe did not produce a bounded receipt while alive.'); return 'ProbeRejected'
             }
         }else{
             if(-not $process.WaitForExit(12000)){return 'ProbeExitUnconfirmed'}
@@ -548,7 +548,7 @@ function Invoke-CafeVerifiedHomeCheckInProbe {
             param($a,$s,$hash,$t,$after)
             Read-CafeSupervisorHealth $a $s $hash $t $after
         } $validate $slot $digest $ticket $sameStarted
-        if(-not $accepted){return 'ProbeRejected'}
+        if(-not $accepted){Write-Verbose 'Probe receipt did not match the native process and fresh check-in.';return 'ProbeRejected'}
         if($WhileCheckedIn){
             # Internal controller-only callback while the exact candidate
             # stays alive holding the agent mutexes. This is a maintenance
@@ -562,7 +562,7 @@ function Invoke-CafeVerifiedHomeCheckInProbe {
                -not $alive -or $usable -isnot [bool] -or -not $usable){return 'ProbeRejected'}
         }
         return [pscustomobject]@{Status='PairedCheckInProbePassed';Version=$slot.Version;SourceSha=$slot.SourceSha}
-    }catch{return 'ProbeRejected'}
+    }catch{Write-Verbose ('Probe failed before completion.');return 'ProbeRejected'}
     finally{
         if($process){
             try{

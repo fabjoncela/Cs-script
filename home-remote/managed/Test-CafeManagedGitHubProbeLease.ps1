@@ -44,7 +44,7 @@ try{
         }.GetNewClosure()
         $args=@{HomeTrust=@{};PairedUserSid='S-1-5-21-1-2-3-1001';ConfirmExclusiveHandoff={$true};
             ExplicitConsent=$true;Confirm=$false;WhileCheckedIn=$whileLive}
-        $receipt=Invoke-CafeVerifiedHomeCheckInProbe @args
+        $receipt=Invoke-CafeVerifiedHomeCheckInProbe @args -Verbose
         if($receipt -is [string] -or $receipt.Status -cne 'PairedCheckInProbePassed' -or $test.Calls -ne 1 -or
             $script:FixtureDisposed.Value -ne 1 -or (Get-Process -Id $test.Id -ErrorAction SilentlyContinue)){
             throw "Expected verified live check-in and clean exit on pipe close. Result: $receipt"
