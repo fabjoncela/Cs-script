@@ -11,7 +11,7 @@ del /q "%CAFE_RESTART_SIGNAL%" >nul 2>&1
 exit /b
 
 # POWERSHELL_GUI
-# CAFE_RELEASE=2026.12.19.15
+# CAFE_RELEASE=2026.12.22.1
 # CAFE_HOME_REMOTE_V1
 # CAFE_MANAGED_LAUNCH_V1
 # CAFE_SHARED_MANAGED_V1
@@ -4189,7 +4189,7 @@ function Get-CafeHomeManagedBootstrap([string]$Root) {
     # BEGIN SHARED MANAGED BOOTSTRAP PINS (also in cafe.bat)
     $pins=[ordered]@{
         'CafeManagedCore.psm1'='1b352d39ce899cd57285f90b6b9e5846a2aba78ab6ef17e81a8d5ab58c8e3b7d'
-        'CafeManagedMigration.psm1'='2b2a78ebf7648f406baf300985c670da7cd1985590e1dd84362613eb90579f09'
+        'CafeManagedMigration.psm1'='0481ff1799a1e45544cc37bf1f7bc7cea68f95ffe92b18231bcdb5583cd3c97c'
     }
     # END SHARED MANAGED BOOTSTRAP PINS
     $directory=Join-Path $Root 'bootstrap'
@@ -14492,7 +14492,7 @@ if($script:GitHubRateLimitSnapshot){
 
 # Internet Cafe startup never loads, inspects, or downloads the Home Remote package.
 function Get-CafeHomeRemotePackageHash {
-    return '9de11ad75c8cf85a19c120a12127f423812ade542a875f18e606d32ae0e8b789'
+    return 'caf0f08479ce83b44254ba6faff7d336d6867e0b7b1adc583e9d52009152aa35'
 }
 
 function Open-CafeHomeRemoteSettings {

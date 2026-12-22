@@ -27,6 +27,60 @@ try{
     $scheduled=Import-Module (Join-Path $PSScriptRoot 'CafeManagedHomeScheduledRoute.psm1') -DisableNameChecking -PassThru
 
     $owned=& $migration {param($p) Get-MigrationPath $p -Directory} $root
+    if(& $migration {param($r) Test-MigrationItem (Join-Path $r 'home-clean-enrolled.bin')} $owned){
+        if(& $migration {param($r) Test-MigrationItem (Join-Path $r 'migration.json')} $owned){exit 77}
+        $authority=& $migration {param($r,$p) Read-MigrationCleanEnrollment $r $p} $owned $pin
+        $installedReader=Import-Module (Join-Path $PSScriptRoot 'CafeManagedHomeInstallPreflight.psm1') -DisableNameChecking -PassThru
+        $checked=& $installedReader {
+            param($sid,$v,$hash)
+            Get-CafeManagedInstalledControllerEvidence -PairedUserSid $sid -ControllerVersion $v -IndependentControllerManifestSha256 $hash
+        } $sid $authority.controllerVersion $authority.controllerManifestSha256
+        if($checked.Status -cne 'VerifiedInstalledBytes' -or $checked.ControllerSha256 -cne $authority.controllerSha256){exit 77}
+        $taskPlan=Import-Module (Join-Path $PSScriptRoot 'CafeManagedTaskPlan.psm1') -DisableNameChecking -PassThru
+        $taskIO=Import-Module (Join-Path $PSScriptRoot 'CafeManagedTaskApply.psm1') -DisableNameChecking -PassThru
+        $nativeSessions=Import-Module (Join-Path $PSScriptRoot 'CafeManagedHomeSessionObservation.psm1') -PassThru
+        $plans=& $taskPlan {
+            param($o,$l)
+            $sign=New-CafeManagedCleanSignInTaskPlan -OwnerSid $o -InteractiveSid $o -LocalAppData $l -Mode HomePC -FreshCheckInVerified -ControllerVerified -LocalOptIn
+            $sched=New-CafeManagedHomeTaskPlan -PairOwnerSid $o -InteractiveUserSid $o -LocalAppData $l -Mode HomePC -SignedPairVerified -TrustedControllerVerified -MigrationVerified -HomeUpdateOptIn
+            if($sign.Status -cne 'CreateOnlyPending' -or $sched.Status -cne 'CreateOnlyPending'){throw 'Unexpected clean task plans.'}
+            return @($sign.Task,$sched.Task)
+        } $sid $local
+        $planBody=[Text.Encoding]::UTF8.GetBytes((ConvertTo-Json -InputObject $plans -Depth 5 -Compress))
+        if((& $core {param($b) Get-CafeManagedSHA $b} $planBody) -cne $authority.taskPairSha256){exit 77}
+        $routes=& $taskIO {param($a,$b) New-CafeNativeCleanTaskAdapters $a $b {$false}} $plans[0] $plans[1]
+        $clean={
+            param($store)
+            if($store -ine $owned -or (& $nativeSessions {Get-CafeObservedInteractiveSession}) -cne 'SingleObservedInteractiveSession'){return $false}
+            try{
+                if(& $migration {param($r) Test-MigrationItem (Join-Path $r 'migration.json')} $owned){return $false}
+                $now=& $migration {param($r,$p) Read-MigrationCleanEnrollment $r $p} $owned $pin
+                if($now.nonce -cne $authority.nonce -or $now.taskPairSha256 -cne $authority.taskPairSha256 -or $now.controllerSha256 -cne $authority.controllerSha256){return $false}
+                foreach($task in $plans){if((& $routes.Read $task) -cne 'Exact'){return $false}}
+                return $true
+            }catch{return $false}
+        }.GetNewClosure()
+        if(-not (& $clean $owned)){exit 77}
+        if($Operation -ceq 'Scheduled'){
+            $result=& $scheduled {
+                param($owner,$publisher,$digest,$idle)
+                Invoke-CafeManagedHomeScheduledRoute -PairedUserSid $owner -IndependentPublisherPin $publisher -AuthenticatedControllerSha256 $digest -InteractiveIdleCheck $idle
+            } $sid $pin $authority.controllerSha256 $clean
+            if($result.Status -cin @('Updated','UpToDate')){exit 0}
+            exit 75
+        }
+        if($Operation -ceq 'HomeSignIn'){
+            $windows=Import-Module (Join-Path $PSScriptRoot 'CafeManagedWindowsLifecycle.psm1') -DisableNameChecking -PassThru
+            $status=& $windows {
+                param($owner,$publisher,$idle)
+                Start-CafeManagedHomeAgentAtSignIn -OwnerSid $owner -IndependentPublisherPin $publisher -InteractiveIdleCheck $idle
+            } $sid $pin $clean
+            if($status -cin @('LaunchRequested','AlreadyRequested')){exit 0}
+            exit 75
+        }
+        # The initial clean installer does not yet create a Desktop link.
+        exit 78
+    }
     $fence=& $supervisor {param($r) Enter-CafeManagedActivityFence -Root $r} $owned
     if($fence -isnot [IO.FileStream]){exit 75}
     try{

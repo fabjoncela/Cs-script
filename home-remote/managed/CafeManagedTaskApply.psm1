@@ -167,8 +167,9 @@ function New-CafeNativeCleanTaskAdapters($SignIn,$Update,[scriptblock]$CanCreate
 }
 
 function Get-CafeManagedTaskEvidence([string]$Root,[string]$PublisherPin) {
+    $reader=Import-Module (Join-Path $PSScriptRoot 'CafeManagedMigration.psm1') -DisableNameChecking -PassThru
     & $coreModule {
-        param($root,$pin,$encoding)
+        param($root,$pin,$encoding,$enrollmentReader)
         $parent=[IO.Path]::GetDirectoryName($root)
         $settings=$encoding.GetString((Read-CafeManagedBytes (Join-Path $parent 'DeviceSettings.json') 1MB)) | ConvertFrom-Json
         if($settings.Environment -cne 'HomePC'){return 'CafeMode'}
@@ -178,9 +179,18 @@ function Get-CafeManagedTaskEvidence([string]$Root,[string]$PublisherPin) {
         if(Test-CafeManagedExists (Join-Path $homeRemoteDirectory 'UnpairPending')){return 'Disabled'}
         $key=Read-CafeManagedBytes (Join-Path $root 'publisher-key.xml') 8192
         if((Get-CafeManagedSHA $key) -cne $pin){return 'TrustRequired'}
+        if(Test-CafeManagedExists (Join-Path $root 'home-clean-enrolled.bin')){
+            if(Test-CafeManagedExists (Join-Path $root 'migration.json')){return 'TrustRequired'}
+            $approved=& $enrollmentReader {
+                param($p,$pin)
+                try{$null=Read-MigrationCleanEnrollment $p $pin;return $true}catch{return $false}
+            } $root $pin
+            if($approved -isnot [bool] -or -not $approved){return 'TrustRequired'}
+        }else{
         $marker=$encoding.GetString((Read-CafeManagedBytes (Join-Path $root 'migration.json') 256))
         $pattern='\A(?:\{"schema":1,"publisherKeySha256":"'+$pin+'"\}|\{"schema":2,"publisherKeySha256":"'+$pin+'","homeRouteIntentSha256":"[a-f0-9]{64}"\})\z'
         if($marker -cnotmatch $pattern){return 'TrustRequired'}
+        }
         $current=Get-CafeManagedCurrent -Root $root
         if($current.Status -cne 'Active' -or -not $current.Confirmed -or -not $current.AgentPath){return 'TrustRequired'}
         # Do not enable a scheduler for an agent that cannot distinguish an
@@ -190,7 +200,7 @@ function Get-CafeManagedTaskEvidence([string]$Root,[string]$PublisherPin) {
             return 'CompatibleAgentRequired'
         }
         return 'ApprovedHome'
-    } $Root $PublisherPin $utf8
+    } $Root $PublisherPin $utf8 $reader
 }
 
 function Get-CafeManagedTaskRegistrationState($Task) {
