@@ -59,6 +59,38 @@ try{
         [IO.File]::Delete($agent)
 
         function script:Test-CafeManagedCS2Idle { $true }
+
+        [IO.File]::WriteAllText($agent,'fixture - not launched')
+        $script:FixtureContext=@{Root=$folder;File=(Join-Path $folder 'fake-route-record')}
+        function script:Get-CafeHomeSignInJournalContext {return $script:FixtureContext}
+        function script:Test-CafeHomeHandoffOwner([string]$Sid){return $true}
+        function script:Connect-CafePublishedHomeSignIn {return 'RouteNeedsRecovery'}
+        function script:Invoke-CafeGitHubHomeSignInRoute {return 'LegacyRouteVerified'}
+        $handoff=$link.Clone()
+        foreach($k in @('IsIdleAndOwnsRoutes','ReadPairedHealth','CandidateProcessId','CandidateStartUtcTicks','SwitchRequestedUtcTicks','ExplicitConsent','Confirm')){$handoff.Remove($k)}
+        $counts=@{Restored=0;AllowStop=$true}
+        $adapter=@{IsIdleAndOwnsRoutes={$true};CaptureLegacy={@{Snapshot='old'}};ParkLegacy={$true}
+            StartVerified={param($s,$at);$signal.ProcessStartedUtcTicks=$at;$signal.LastSuccessfulPollUtcTicks=$at;return @{ProcessId=101;ProcessStartedUtcTicks=$at}}.GetNewClosure()
+            ReadPairedHealth={$signal}.GetNewClosure()
+            StopCandidate={$counts.AllowStop}.GetNewClosure()
+            RestoreLegacy={$counts.Restored++;return $true}.GetNewClosure()}
+        try{
+            if((Invoke-CafePublishedHomeFirstSwitch -Policy $handoff -Local $adapter -ExplicitConsent -Confirm:$false) -cne 'LegacyRestored' -or $counts.Restored -ne 1){
+                throw 'Known exit and startup restore did not restart the old agent.'
+            }
+            $counts.AllowStop=$false
+            if((Invoke-CafePublishedHomeFirstSwitch -Policy $handoff -Local $adapter -ExplicitConsent -Confirm:$false) -cne 'RecoveryRequired' -or $counts.Restored -ne 1){
+                throw 'Uncertain candidate exit started the old agent.'
+            }
+            if((Invoke-CafePublishedHomeFirstSwitch -Policy $handoff -Local $adapter -ExplicitConsent -Confirm:$false) -cne 'ExistingHandoffNeedsReview'){
+                throw 'Interrupted handoff was replayed automatically.'
+            }
+        }finally{
+            [IO.File]::Delete($agent)
+            [IO.File]::Delete((Join-Path $folder 'github-home-handoff.lock'))
+            [IO.File]::Delete((Join-Path $folder 'github-home-handoff.pending'))
+        }
+
         $db=@{Current=$actual.after;Writes=0}
         $routeMock=@{
             ReadRoute={param($name) $db.Current}.GetNewClosure()
