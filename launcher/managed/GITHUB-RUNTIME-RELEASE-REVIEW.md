@@ -71,6 +71,14 @@ live pointer, startup route, shortcut, pairing, or currently running agent.
 The production first-switch controller must still connect this stage to
 activation and rollback after a fresh check-in.
 
+A Home sign-in route adapter now keeps the exact pre-switch action in a
+current-user protected recovery record before changing it. It reuses the
+existing action-only scheduler adapter, requires the independently verified
+controller and a fresh candidate check-in, and compares the current task
+before restoring it. Missing health restores only the original known task;
+an unrelated task edit is left alone. The production installer must still
+supply the authenticated controller, paired lifecycle and fresh health gates.
+
 ## Remaining integration gates (do not publish before completion)
 
 1. The integration branch joins the recovered Managed Home installer at 78f1bbb (with fixture repair c2106d6) and the GitHub runtime verifier. The recovered clean-install phases still use the legacy detached-signature store.
