@@ -10,6 +10,7 @@ param(
     [string]$ManagedVersion,
     [string]$ManagedNonce,
     [string]$GitHubProbeNonce,
+    [switch]$GitHubProbeHold,
     [psobject]$VerifiedGitHubBoot
 )
 $ErrorActionPreference='Stop'
@@ -3058,7 +3059,8 @@ finally{$homeStatusTimer.Stop();$homeStatusTimer.Dispose();$form.Dispose()}
 }
 
 
-function Invoke-HomeGitHubPreSwitchCheckIn([string]$Version,[string]$Nonce,[string]$Digest) {
+function Invoke-HomeGitHubPreSwitchCheckIn([string]$Version,[string]$Nonce,[string]$Digest,[switch]$Hold) {
+    if($Hold -and -not [Console]::IsInputRedirected){throw 'A held check-in requires a controller-owned input pipe.'}
     # This invocation never enters the tray or dispatches a command. The
     # independently verified controller holds the runtime while launching it.
     if($Version -cnotmatch '\A[0-9]{4}\.[0-9]{2}\.[0-9]{2}\.[1-9][0-9]{0,8}\z' -or
@@ -3096,9 +3098,17 @@ function Invoke-HomeGitHubPreSwitchCheckIn([string]$Version,[string]$Nonce,[stri
             $answer=Call-Home $configuration.Origin $configuration.Token '/device/v2/poll' @{ready=$false;allowed=@()}
         }catch{throw 'Home pairing check-in failed.'}
         if(-not $answer -or $null -ne $answer.job){throw 'Expected a successful non-dispatch check-in.'}
-        [ordered]@{nonce=$Nonce;BuildVersion=$Version;AgentSha256=$Digest;ProcessId=$PID
+        $receipt=[ordered]@{nonce=$Nonce;BuildVersion=$Version;AgentSha256=$Digest;ProcessId=$PID
             ProcessStartedUtcTicks=$process.StartTime.ToUniversalTime().Ticks
             LastSuccessfulPollUtcTicks=[DateTime]::UtcNow.Ticks;Connected=$true}|ConvertTo-Json -Compress
+        if($Hold){
+            # The child holds both worker mutexes until its controller closes
+            # stdin. EOF also releases them if the controller crashes. The
+            # input is never parsed as a command and cannot enable dispatch.
+            [Console]::Out.WriteLine($receipt)
+            [Console]::Out.Flush()
+            [void][Console]::In.Read()
+        }else{return $receipt}
     }finally{
         if($legacyMutex){if($legacyHeld){$legacyMutex.ReleaseMutex()};$legacyMutex.Dispose()}
         if($gate){$gate.ReleaseMutex();$gate.Dispose()}
@@ -3136,6 +3146,7 @@ function New-HomeGitHubStartupContext($Boot,[string]$Digest) {
         GitHubBoot=$Boot;ProcessId=$PID;Agent=$slot.AgentPath;Digest=$Digest}
 }
 
+if($GitHubProbeHold -and -not $PSBoundParameters.ContainsKey('GitHubProbeNonce')){throw 'Held check-in must use the probe entry.'}
 if($PSBoundParameters.ContainsKey('VerifiedGitHubBoot')){
     if($Mode -cne 'Agent' -or $ManagedRoot -or $ManagedVersion -or $ManagedNonce -or $LauncherPath -or
        $PSBoundParameters.ContainsKey('GitHubProbeNonce')){throw 'Conflicting verified Home tray arguments.'}
@@ -3147,7 +3158,7 @@ if($PSBoundParameters.ContainsKey('VerifiedGitHubBoot')){
 }
 if($PSBoundParameters.ContainsKey('GitHubProbeNonce')){
     if($Mode -cne 'Agent' -or $ManagedRoot -or $ManagedNonce -or $LauncherPath){throw 'Conflicting Home check-in arguments.'}
-    try{Invoke-HomeGitHubPreSwitchCheckIn $ManagedVersion $GitHubProbeNonce $PackageHash;exit 0}
+    try{Invoke-HomeGitHubPreSwitchCheckIn $ManagedVersion $GitHubProbeNonce $PackageHash -Hold:$GitHubProbeHold;exit 0}
     catch{[Console]::Error.WriteLine('Verified Home check-in rejected.');exit 1}
 }
 

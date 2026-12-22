@@ -395,6 +395,7 @@ function Invoke-CafeVerifiedHomeCheckInProbe {
         [Parameter(Mandatory)][hashtable]$HomeTrust,
         [Parameter(Mandatory)][string]$PairedUserSid,
         [Parameter(Mandatory)][scriptblock]$ConfirmExclusiveHandoff,
+        [scriptblock]$WhileCheckedIn,
         [Parameter(Mandatory)][switch]$ExplicitConsent
     )
     # Internal controller operation: trust comes from independent enrollment.
@@ -423,16 +424,26 @@ function Invoke-CafeVerifiedHomeCheckInProbe {
         $info.UseShellExecute=$false
         $info.RedirectStandardOutput=$true
         $info.RedirectStandardError=$true
+        if($WhileCheckedIn){
+            $info.Arguments+=' -GitHubProbeHold'
+            $info.RedirectStandardInput=$true
+        }
         $request=[DateTime]::UtcNow.Ticks
         $process=[Diagnostics.Process]::Start($info)
         if(-not $process){return 'ProbeLaunchUnconfirmed'}
-        $result=$process.StandardOutput.ReadToEndAsync()
+        $result=if($WhileCheckedIn){$process.StandardOutput.ReadLineAsync()}else{$process.StandardOutput.ReadToEndAsync()}
         $errors=$process.StandardError.ReadToEndAsync()
         $id=$process.Id
         $sameStarted=$process.StartTime.ToUniversalTime().Ticks
-        if(-not $process.WaitForExit(12000)){return 'ProbeExitUnconfirmed'}
-        if(-not $result.Wait(1000) -or -not $errors.Wait(1000) -or $process.ExitCode -ne 0 -or $errors.Result -or
-           $result.Result.Length -gt 2048){return 'ProbeRejected'}
+        if($WhileCheckedIn){
+            if(-not $result.Wait(12000) -or $process.HasExited -or -not $result.Result -or $result.Result.Length -gt 2048){
+                return 'ProbeRejected'
+            }
+        }else{
+            if(-not $process.WaitForExit(12000)){return 'ProbeExitUnconfirmed'}
+            if(-not $result.Wait(1000) -or -not $errors.Wait(1000) -or $process.ExitCode -ne 0 -or $errors.Result -or
+               -not $result.Result -or $result.Result.Length -gt 2048){return 'ProbeRejected'}
+        }
         $receipt=$result.Result|ConvertFrom-Json -ErrorAction Stop
         if($receipt.nonce -cne $nonce){return 'ProbeRejected'}
         $validate=@{ReadHealth={param($ignored) $receipt}.GetNewClosure()}
@@ -442,11 +453,26 @@ function Invoke-CafeVerifiedHomeCheckInProbe {
             Read-CafeSupervisorHealth $a $s $hash $t $after
         } $validate $slot $digest $ticket $request
         if(-not $accepted){return 'ProbeRejected'}
+        if($WhileCheckedIn){
+            # Internal controller-only callback while the exact candidate
+            # stays alive holding the agent mutexes. This is a maintenance
+            # check-in; it must not be sold as a persistent tray or ready.
+            if($process.HasExited){return 'ProbeRejected'}
+            $usable=& $WhileCheckedIn $slot $receipt
+            $alive=-not $process.HasExited
+            $process.StandardInput.Close()
+            if(-not $process.WaitForExit(3500)){return 'ProbeExitUnconfirmed'}
+            if($process.ExitCode -ne 0 -or -not $errors.Wait(1000) -or $errors.Result -or
+               -not $alive -or $usable -isnot [bool] -or -not $usable){return 'ProbeRejected'}
+        }
         return [pscustomobject]@{Status='PairedCheckInProbePassed';Version=$slot.Version;SourceSha=$slot.SourceSha}
     }catch{return 'ProbeRejected'}
     finally{
         if($process){
             try{
+                if($WhileCheckedIn -and -not $process.HasExited){
+                    try{$process.StandardInput.Close();$null=$process.WaitForExit(1500)}catch{}
+                }
                 if(-not $process.HasExited){
                     # This is only the probe process opened by this controller.
                     # Never use a PID lookup or stop the existing tray agent.
