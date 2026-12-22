@@ -444,8 +444,12 @@ function Open-CafePublishedGitHubRuntimeSlot {
         }
         $inputs=Open-CafeGitHubRuntimeInputs @verify
         Assert-CafeGitHubMaterializedPayload $slot $inputs $policy
+        # Derive the handoff pin from the authenticated archive, not a loose
+        # launch-time path or a value supplied by the remote dashboard.
+        $launcherSha=& $script:CoreModule {param([byte[]]$b) Get-CafeManagedSHA $b} ([byte[]]$inputs.Payload['cafe.bat'])
         $result=[pscustomobject]@{
             Status='RetainedProofVerifiedHeld'
+            LauncherSha256=$launcherSha
             Family=$Family; Version=$Version; SourceSha=$ApprovedSourceSha
             AgentPath=$agent; LauncherPath=(Join-Path $slot 'cafe.bat')
             Handles=$held.AsReadOnly()

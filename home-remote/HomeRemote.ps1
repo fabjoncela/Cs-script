@@ -280,11 +280,13 @@ function Test-HomeGitHubAgentDispatch($Managed,[switch]$VerifyRelease) {
         $slot=$boot.Slot
         if($slot.Status -cne 'RetainedProofVerifiedHeld' -or $slot.Family -cne 'Home' -or
            $slot.Version -cne $Managed.Version -or $slot.AgentPath -ine $Managed.Agent -or
-           $slot.LauncherPath -ine $Managed.Launcher){return $false}
+           $slot.LauncherPath -ine $Managed.Launcher -or $slot.LauncherSha256 -cnotmatch '\A[a-f0-9]{64}\z' -or
+           $slot.LauncherSha256 -cne $Managed.LauncherSha256){return $false}
         foreach($path in @($Managed.Agent,$Managed.Launcher)){
             if(@($slot.Handles|Where-Object {$_ -is [IO.FileStream] -and $_.CanRead -and -not $_.CanWrite -and $_.Name -ieq $path}).Count -ne 1){return $false}
         }
-        if($VerifyRelease -and (Get-HomeManagedFileDigest $Managed.Agent) -cne $Managed.Digest){return $false}
+        if($VerifyRelease -and ((Get-HomeManagedFileDigest $Managed.Agent) -cne $Managed.Digest -or
+           (Get-HomeManagedFileDigest $Managed.Launcher) -cne $Managed.LauncherSha256)){return $false}
         return $true
     }catch{return $false}
 }
@@ -3134,6 +3136,8 @@ function New-HomeGitHubStartupContext($Boot,[string]$Digest) {
     if($Boot.HandoffLock.Name -ine (Join-Path $managed 'github-home-handoff.lock') -or
        $PSCommandPath -ine (Join-Path $expected 'HomeRemote.ps1') -or $slot.AgentPath -ine $PSCommandPath -or
        $slot.LauncherPath -ine (Join-Path $expected 'cafe.bat') -or
+       $slot.LauncherSha256 -cnotmatch '\A[a-f0-9]{64}\z' -or
+       (Get-HomeManagedFileDigest $slot.LauncherPath) -cne $slot.LauncherSha256 -or
        (Get-HomeManagedFileDigest $PSCommandPath) -cne $Digest -or
        -not (Test-HomeManagedSafeItem $settingsPath) -or -not (Test-HomeMode) -or
        -not (Test-HomeManagedSafeItem $configPath) -or (Test-Path -LiteralPath $revokePending)){return}
@@ -3146,7 +3150,7 @@ function New-HomeGitHubStartupContext($Boot,[string]$Digest) {
         if($process.SessionId -eq 0 -or -not $identity.IsAuthenticated -or $identity.IsSystem -or
            ([Security.Principal.WindowsPrincipal]::new($identity)).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)){return}
     }finally{$identity.Dispose();$process.Dispose()}
-    return @{Root=$managed;Version=$slot.Version;Launcher=$slot.LauncherPath;LauncherSha256='';GitHubStartupOnly=$true
+    return @{Root=$managed;Version=$slot.Version;Launcher=$slot.LauncherPath;LauncherSha256=$slot.LauncherSha256;GitHubStartupOnly=$true
         GitHubBoot=$Boot;ProcessId=$PID;Agent=$slot.AgentPath;Digest=$Digest}
 }
 

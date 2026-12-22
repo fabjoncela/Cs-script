@@ -180,10 +180,19 @@ try{
     try{
         $verified=@{GitHubStartupOnly=$true;Root=$store;ProcessId=$PID;Version=$managed.Version
             Agent=$managed.Agent;Launcher=$managed.Launcher;Digest=(Get-HomeManagedFileDigest $managed.Agent)
+            LauncherSha256=(Get-HomeManagedFileDigest $managed.Launcher)
             GitHubBoot=@{Status='BootRuntimeVerifiedHeld';HandoffLock=$bootLease
                 Slot=@{Status='RetainedProofVerifiedHeld';Family='Home';Version=$managed.Version
-                    AgentPath=$managed.Agent;LauncherPath=$managed.Launcher;Handles=@($agentLease,$batLease)}}}
+                    AgentPath=$managed.Agent;LauncherPath=$managed.Launcher;Handles=@($agentLease,$batLease)
+                    LauncherSha256=(Get-HomeManagedFileDigest $managed.Launcher)}}}
         Run-FixtureWorker $verified $true 1 'open-steam'
+        $wrongPin=$verified.Clone()
+        $wrongPin.LauncherSha256='0'*64
+        Assert-True (-not (Test-HomeManagedDispatch $wrongPin -VerifyRelease)) 'Managed dispatch accepted a mismatched launcher pin.'
+        $wrongPin.GitHubBoot=$verified.GitHubBoot.Clone()
+        $wrongPin.GitHubBoot.Slot=$verified.GitHubBoot.Slot.Clone()
+        $wrongPin.GitHubBoot.Slot.LauncherSha256=$wrongPin.LauncherSha256
+        Assert-True (-not (Test-HomeManagedDispatch $wrongPin -VerifyRelease)) 'Managed dispatch accepted a pin differing from the held launcher bytes.'
         $script:fixtureJob='open-nvidia'
         & {
             function Read-HomeConfig {
