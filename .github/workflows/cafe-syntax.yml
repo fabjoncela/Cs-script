@@ -310,7 +310,7 @@ jobs:
     concurrency:
       group: cafe-release-main
       cancel-in-progress: false
-    if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
+    if: github.ref == 'refs/heads/main' && (github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && !contains(github.event.head_commit.message, '[cafe-code-only]')))
     permissions:
       contents: write
     outputs:
@@ -369,7 +369,7 @@ jobs:
     name: Publish cafe.bat to Google Drive
     runs-on: ubuntu-latest
     needs: [core, profiles, cs2, hardware, ui, release-bump]
-    if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
+    if: github.ref == 'refs/heads/main' && (github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && !contains(github.event.head_commit.message, '[cafe-code-only]')))
     steps:
       - name: Checkout full history for change detection
         uses: actions/checkout@v7
