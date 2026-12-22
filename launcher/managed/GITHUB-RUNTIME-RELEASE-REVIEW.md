@@ -50,8 +50,10 @@ The disposable selection test also opens a separate per-family transaction
 journal. A pending upgrade leaves the confirmed slot available, rejects
 overlapping attempts, and preserves its version floor after rollback. The
 Windows fixture used three on-disk Home versions and verified that a damaged
-candidate could not be confirmed. Confirmation in this fixture is not an
-agent check-in and does not authorize a real process or scheduled task.
+candidate could not be confirmed. The existing supervisor now checks a real
+disposable Windows process ID and start time against simulated poll replies,
+rejecting stale or mismatched evidence before selecting the new version.
+No paired Home Agent or scheduled task is started by this fixture.
 
 ## Remaining integration gates (do not publish before completion)
 

@@ -4,6 +4,7 @@ Set-StrictMode -Version Latest
 $ErrorActionPreference='Stop'
 $script:Runtime=Import-Module (Join-Path $PSScriptRoot 'CafeManagedGitHubRuntimeAttestation.psm1') -PassThru -DisableNameChecking
 $script:Core=Import-Module (Join-Path $PSScriptRoot '../../home-remote/managed/CafeManagedCore.psm1') -PassThru -DisableNameChecking
+$script:Supervisor=Import-Module (Join-Path $PSScriptRoot '../../home-remote/managed/CafeManagedSupervisor.psm1') -PassThru -DisableNameChecking
 $script:Utf8=[Text.UTF8Encoding]::new($false,$true)
 
 function Get-CafePilotVersion([string]$Version) {
@@ -42,6 +43,7 @@ function Update-CafeGitHubPilotSelection {
         [Parameter(Mandatory)][ValidateSet('Core','Home')][string]$Family,
         [Parameter(Mandatory)][ValidateSet('Initialize','Begin','ConfirmFixture','Rollback','Read')][string]$Operation,
         [string]$Version,
+        [hashtable]$FixtureLifecycle,
         [Parameter(Mandatory)][hashtable]$IndependentSources,
         [Parameter(Mandatory)][string]$MinimumVersion,
         [Parameter(Mandatory)][string]$VerifierPath,
@@ -82,6 +84,22 @@ function Update-CafeGitHubPilotSelection {
                     # the new process's healthy, paired check-in, not this verb.
                     if(-not $state.pending -or $Version -cne $state.pending){throw 'No matching pending pilot version.'}
                     Assert-CafePilotSlotApproved $root $Family $Version $trust $IndependentSources
+                    if($Family -cne 'Home' -or -not $FixtureLifecycle -or $FixtureLifecycle.Count -ne 2 -or
+                       $FixtureLifecycle.RestartExpected -isnot [scriptblock] -or $FixtureLifecycle.ReadHealth -isnot [scriptblock]){
+                        throw 'A Windows restart and check-in fixture is required to confirm Home.'
+                    }
+                    $agent=Join-Path $root ('cafe-home-runtime-'+$Version+'\HomeRemote.ps1')
+                    $hold=[IO.FileStream]::new($agent,'Open','Read','Read')
+                    try{
+                        Assert-CafePilotSlotApproved $root $Family $Version $trust $IndependentSources
+                        $release=[pscustomobject]@{Version=$Version;AgentPath=$agent}
+                        $observed=& $script:Supervisor {
+                            param($adapter,$target)
+                            Restart-CafeSupervisorExpected $adapter $target 3 75
+                        } $FixtureLifecycle $release
+                        if(-not $observed){throw 'The fixture agent did not produce a fresh matching check-in.'}
+                        Assert-CafePilotSlotApproved $root $Family $Version $trust $IndependentSources
+                    }finally{$hold.Dispose()}
                     $state.confirmed=$Version
                     $state.pending=''
                 }

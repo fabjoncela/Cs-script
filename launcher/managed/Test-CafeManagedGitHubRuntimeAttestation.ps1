@@ -192,9 +192,45 @@ try{
         if($back.Confirmed -cne $versions[0] -or $back.Pending -or $back.HighWater -cne $versions[1]){throw 'Rollback lost the confirmed fallback or high-water mark.'}
         Reject {Update-CafeGitHubPilotSelection @selectArgs -Operation Begin -Version $versions[1]} 'retry below high-water mark'
         $null=Update-CafeGitHubPilotSelection @selectArgs -Operation Begin -Version $versions[2]
-        $confirmed=Update-CafeGitHubPilotSelection @selectArgs -Operation ConfirmFixture -Version $versions[2]
-        if($confirmed.Confirmed -cne $versions[2] -or $confirmed.Pending -or $confirmed.HighWater -cne $versions[2]){throw 'Could not confirm the latest fixture.'}
-        'PASS: isolated Home version selection, damaged-candidate rollback and high-water retention. No process or task was started.'
+        $case=@{Child=$null;Mode='stale';Reads=0;Digest='';Started=0L}
+        $exe51=Join-Path $env:SystemRoot 'System32/WindowsPowerShell/v1.0/powershell.exe'
+        $restart={
+            param($release,$requested)
+            $case.Digest=(Get-FileHash -LiteralPath $release.AgentPath).Hash.ToLowerInvariant()
+            $case.Child=Start-Process -FilePath $exe51 -ArgumentList '-NoProfile -NonInteractive -Command "Start-Sleep -Seconds 20"' -WindowStyle Hidden -PassThru
+            $case.Started=$case.Child.StartTime.ToUniversalTime().Ticks
+            [pscustomobject]@{ProcessId=$case.Child.Id;ProcessStartedUtcTicks=$case.Started}
+        }.GetNewClosure()
+        $health={
+            param($release)
+            if($case.Child.HasExited){return}
+            $case.Reads++
+            $poll=[datetime]::UtcNow.Ticks
+            $pidValue=$case.Child.Id
+            $digest=$case.Digest
+            if($case.Mode -ceq 'stale' -or $case.Reads -eq 1){$poll=$case.Started-1}
+            elseif($case.Reads -eq 2){$pidValue++}
+            elseif($case.Reads -eq 3){$digest='0'*64}
+            [pscustomobject]@{BuildVersion=$release.Version;AgentSha256=$digest;Connected=$true;
+                ProcessId=$pidValue;ProcessStartedUtcTicks=$case.Started;LastSuccessfulPollUtcTicks=$poll}
+        }.GetNewClosure()
+        $adapter=@{RestartExpected=$restart;ReadHealth=$health}
+        try{
+            Reject {Update-CafeGitHubPilotSelection @selectArgs -Operation ConfirmFixture -Version $versions[2] -FixtureLifecycle $adapter} 'stale check-in'
+            $still=Update-CafeGitHubPilotSelection @selectArgs -Operation Read
+            if($still.Confirmed -cne $versions[0] -or $still.Pending -cne $versions[2]){throw 'Failed health prematurely committed the upgrade.'}
+        }finally{
+            if($case.Child){try{if(-not $case.Child.HasExited){$case.Child.Kill()};$null=$case.Child.WaitForExit(5000)}finally{$case.Child.Dispose();$case.Child=$null}}
+        }
+        $case.Mode='healthy'
+        $case.Reads=0
+        try{
+            $confirmed=Update-CafeGitHubPilotSelection @selectArgs -Operation ConfirmFixture -Version $versions[2] -FixtureLifecycle $adapter
+            if($case.Reads -lt 4 -or $confirmed.Confirmed -cne $versions[2] -or $confirmed.Pending -or $confirmed.HighWater -cne $versions[2]){throw 'Confirmation ignored process identity or fresh check-in.'}
+        }finally{
+            if($case.Child){try{if(-not $case.Child.HasExited){$case.Child.Kill()};$null=$case.Child.WaitForExit(5000)}finally{$case.Child.Dispose();$case.Child=$null}}
+        }
+        'PASS: disposable Windows worker PID and start time; stale, wrong-process and wrong-build health rejected before confirmation. No paired agent or task changed.'
         [IO.File]::AppendAllText($exe,'modified')
         Reject {Test-CafeGitHubRuntimeRelease @args} 'modified verifier'
         [IO.File]::WriteAllText($exe,'inert unsigned fixture')
