@@ -19,15 +19,18 @@ foreach($name in @('Get-CafeHomeRemotePackageHash','Get-CafeHomeStarterPilotPack
     Assert-True ($found.Count -eq 1) ('Expected entry function missing: '+$name)
     . ([scriptblock]::Create($found[0].Extent.Text))
 }
-$legacy=Get-CafeHomeRemotePackageHash
+# The signed pilot transition retains its immutable .15 fallback.
+# Regular Home Agent releases advance independently of this frozen pilot.
+$legacy='ff7955a2e2564c3410a7734835abb4183b65dded5108cafd93675e7391012c24'
+$stockPin=Get-CafeHomeRemotePackageHash
 $pilot=Get-CafeHomeStarterPilotPackageHash
 $agentPath=Join-Path $PSScriptRoot 'pilot-agent\HomeRemote.ps1'
 $stockAgentPath=Join-Path $repo 'home-remote\HomeRemote.ps1'
-Assert-True ($legacy -ceq 'ff7955a2e2564c3410a7734835abb4183b65dded5108cafd93675e7391012c24' -and
-    $legacy -ceq (Get-FileHash -LiteralPath $stockAgentPath -Algorithm SHA256).Hash.ToLowerInvariant() -and
-    $pilot -ceq (Get-FileHash -LiteralPath $agentPath -Algorithm SHA256).Hash.ToLowerInvariant() -and $legacy -cne $pilot) 'Candidate or default pin drift.'
+Assert-True ($stockPin -ceq (Get-FileHash -LiteralPath $stockAgentPath -Algorithm SHA256).Hash.ToLowerInvariant() -and
+    $pilot -ceq (Get-FileHash -LiteralPath $agentPath -Algorithm SHA256).Hash.ToLowerInvariant() -and
+    $legacy -cne $pilot -and $stockPin -cne $pilot) 'Frozen pilot or current ordinary agent pin drift.'
 $normal=${function:Open-CafeHomeRemoteSettings}.ToString()
-Assert-True ($normal.Contains('Get-CafeHomeRemotePackageHash') -and -not $normal.Contains('StarterPilot')) 'Ordinary Home Settings must remain on its old pin.'
+Assert-True ($normal.Contains('Get-CafeHomeRemotePackageHash') -and -not $normal.Contains('StarterPilot')) 'Ordinary Home Settings must remain on its separate stock pin.'
 $special=${function:Open-CafeHomeStarterPilotControl}.ToString()
 Assert-True ($special.Contains('Get-CafeHomeStarterPilotPackageHash') -and $special.Contains('Invoke-HomeStarterSettingsChoiceFromWindow') -and
     -not $special.Contains('Invoke-WebRequest') -and -not $special.Contains('Set-ScheduledTask')) 'Pilot path may not download or change a task.'
