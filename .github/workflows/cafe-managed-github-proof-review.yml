@@ -81,4 +81,7 @@ jobs:
           Copy-Item -LiteralPath $coreZip -Destination $tampered
           [IO.File]::AppendAllText($tampered,'tamper')
           Check-Proof $tampered $env:CORE_PROOF $workflow $env:GITHUB_REF $false 'tampered archive'
-          # Nothing is published, installed, or retained as an installable release.
+          # All assertions succeeded, including the expected nonzero CLI exits.
+          # Do not propagate the last expected rejection to the runner.
+          # No GitHub Release is published, and nothing is installed.
+          exit 0
