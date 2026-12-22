@@ -245,7 +245,11 @@ function Save-CafeGitHubRuntimeStageInternal($Parameters,[string]$ReviewDirector
         if($name -cne 'ReviewDirectory'){$verifyArgs[$name]=$Parameters[$name]}
     }
     $inputs=Open-CafeGitHubRuntimeInputs @verifyArgs
-    $policy=Get-CafeGitHubRuntimePolicy $inputs.Family $inputs.Version $MinimumVersion $inputs.SourceSha
+    Write-CafeVerifiedRuntimeStage $root $inputs $verifyArgs $Materialize
+}
+
+function Write-CafeVerifiedRuntimeStage([string]$root,$inputs,[hashtable]$verifyArgs,[bool]$Materialize) {
+    $policy=Get-CafeGitHubRuntimePolicy $inputs.Family $inputs.Version $verifyArgs.MinimumVersion $inputs.SourceSha
     $target=Join-Path $root ($policy.stem+'-'+$inputs.Version)
     if(Test-Path -LiteralPath $target){throw 'The review stage already exists.'}
     $temporary=Join-Path $root ('.candidate-'+[guid]::NewGuid().ToString('N'))
@@ -312,11 +316,38 @@ function Test-CafePublishedGitHubRuntime {
         [Parameter(Mandatory)][string]$IndependentVerifierSha256,
         [Parameter(Mandatory)][string]$IndependentRootSha256
     )
-    $published=Resolve-CafeImmutableGitHubRuntime -Family $Family -Version $Version -MinimumVersion $MinimumVersion
+    $published=Open-CafePublishedGitHubRuntimeInputs $PSBoundParameters
+    $approved=$published.Inputs
+    [pscustomobject]@{Status='PublishedProofVerifiedNotInstalled';Family=$Family;Version=$Version;SourceSha=$approved.SourceSha;Tag=$published.Tag}
+}
+
+function Save-CafePublishedGitHubRuntime {
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)][ValidateSet('Core','Home')][string]$Family,
+        [Parameter(Mandatory)][string]$Version,
+        [Parameter(Mandatory)][string]$MinimumVersion,
+        [Parameter(Mandatory)][string]$ReleaseDirectory,
+        [Parameter(Mandatory)][string]$VerifierPath,
+        [Parameter(Mandatory)][string]$TrustedRootPath,
+        [Parameter(Mandatory)][string]$IndependentVerifierSha256,
+        [Parameter(Mandatory)][string]$IndependentRootSha256
+    )
+    # No path, source commit or payload definition is accepted from the
+    # candidate. Verification precedes any change to the user's filesystem.
+    $published=Open-CafePublishedGitHubRuntimeInputs $PSBoundParameters
+    $root=Get-CafePublishedRuntimeIntakeRoot $Family
+    $slot=Write-CafeVerifiedRuntimeStage $root $published.Inputs $published.Verify $true
+    [pscustomobject]@{Status='PublishedProofStagedNotInstalled';Family=$slot.Family;Version=$slot.Version;SourceSha=$slot.SourceSha;Directory=$slot.Directory;Tag=$published.Tag}
+}
+
+function Open-CafePublishedGitHubRuntimeInputs($Parameters) {
+    $family=$Parameters.Family
+    $published=Resolve-CafeImmutableGitHubRuntime -Family $family -Version $Parameters.Version -MinimumVersion $Parameters.MinimumVersion
     $verify=@{SourceSha=$published.SourceSha}
-    foreach($name in $PSBoundParameters.Keys){$verify[$name]=$PSBoundParameters[$name]}
+    foreach($name in $Parameters.Keys){$verify[$name]=$Parameters[$name]}
     $approved=Open-CafeGitHubRuntimeInputs @verify
-    $stem='cafe-'+$Family.ToLowerInvariant()+'-runtime'
+    $stem='cafe-'+$family.ToLowerInvariant()+'-runtime'
     $items=@{'runtime-proof.jsonl'=$approved.ProofBytes}
     $items[$stem+'.manifest.json']=$approved.ManifestBytes
     $items[$stem+'.zip']=$approved.PackageBytes
@@ -326,6 +357,20 @@ function Test-CafePublishedGitHubRuntime {
         $digest=& $script:CoreModule {param($b) Get-CafeManagedSHA $b} $bytes
         if($bytes.Length -ne $asset.Bytes -or $digest -cne $asset.Sha256){throw 'Verified file differs from the immutable release asset.'}
     }
-    [pscustomobject]@{Status='PublishedProofVerifiedNotInstalled';Family=$Family;Version=$Version;SourceSha=$approved.SourceSha;Tag=$published.Tag}
+    [pscustomobject]@{Inputs=$approved;Tag=$published.Tag;Verify=$verify}
 }
-Export-ModuleMember -Function Test-CafeGitHubRuntimeRelease,Save-CafeGitHubRuntimeReviewStage,Save-CafeGitHubRuntimePilotSlot,Test-CafeGitHubRuntimePilotSlot,Test-CafePublishedGitHubRuntime
+
+function Get-CafePublishedRuntimeIntakeRoot([string]$Family) {
+    # A separate intake store: never overlap the active legacy installation.
+    $profile=[Environment]::GetFolderPath([Environment+SpecialFolder]::LocalApplicationData)
+    if(-not $profile){throw 'Cannot locate the installed Cafe profile.'}
+    $root=& $script:CoreModule {param($p) Get-CafeManagedRoot $p} $profile
+    foreach($name in @('CafeLauncher','GitHubRuntimeIntake',$Family)){
+        $next=Join-Path $root $name
+        & $script:CoreModule {param($p) Assert-CafeManagedPath $p -Directory -MayBeMissing} $next
+        if(-not [IO.Directory]::Exists($next)){$null=[IO.Directory]::CreateDirectory($next)}
+        $root=& $script:CoreModule {param($p) Get-CafeManagedRoot $p} $next
+    }
+    return $root
+}
+Export-ModuleMember -Function Test-CafeGitHubRuntimeRelease,Save-CafeGitHubRuntimeReviewStage,Save-CafeGitHubRuntimePilotSlot,Test-CafeGitHubRuntimePilotSlot,Test-CafePublishedGitHubRuntime,Save-CafePublishedGitHubRuntime

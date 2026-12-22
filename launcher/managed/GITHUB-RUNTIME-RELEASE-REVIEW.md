@@ -62,6 +62,15 @@ artifact bytes against both GitHub provenance and the immutable asset digests.
 Metadata alone is not execution approval. No GitHub runtime release or
 production first-switch installer is published by these commands.
 
+The first production intake phase can now stage a published release under the
+current Windows profile in a separate family-specific GitHub intake store.
+It validates the publication before creating the folder, materializes only
+the verified payload, and checks the copied proofs and launcher again before
+the atomic move. It never overwrites an existing version and cannot change the
+live pointer, startup route, shortcut, pairing, or currently running agent.
+The production first-switch controller must still connect this stage to
+activation and rollback after a fresh check-in.
+
 ## Remaining integration gates (do not publish before completion)
 
 1. The integration branch joins the recovered Managed Home installer at 78f1bbb (with fixture repair c2106d6) and the GitHub runtime verifier. The recovered clean-install phases still use the legacy detached-signature store.

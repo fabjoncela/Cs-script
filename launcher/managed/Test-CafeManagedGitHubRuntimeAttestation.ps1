@@ -254,6 +254,25 @@ try{
         }
         & $m {$script:FixturePublishedMismatch=$true}
         Reject {Test-CafePublishedGitHubRuntime @publishedArgs} 'proof bytes differ from immutable published assets'
+        $publishedIntake=Join-Path $temp ('CafeGitHubStage-'+[guid]::NewGuid().ToString('N'))
+        $null=[IO.Directory]::CreateDirectory($publishedIntake)
+        & $m {
+            param($path)
+            $script:FixturePublishedIntake=$path
+            function script:Get-CafePublishedRuntimeIntakeRoot([string]$Family) {
+                if($Family -cne 'Core'){throw 'Wrong intake family.'}
+                return $script:FixturePublishedIntake
+            }
+        } $publishedIntake
+        Reject {Save-CafePublishedGitHubRuntime @publishedArgs} 'do not stage metadata-mismatched files'
+        if(@([IO.Directory]::EnumerateFileSystemEntries($publishedIntake)).Count){throw 'Rejected published candidate wrote an intake file.'}
+        & $m {$script:FixturePublishedMismatch=$false}
+        $intake=Save-CafePublishedGitHubRuntime @publishedArgs
+        if($intake.Status -cne 'PublishedProofStagedNotInstalled' -or
+           -not [IO.File]::Exists((Join-Path $intake.Directory 'cafe.bat')) -or
+           [IO.File]::Exists((Join-Path $intake.Directory 'HomeRemote.ps1')) -or
+           [IO.File]::Exists((Join-Path $publishedIntake 'current.json'))){throw 'Published intake modified installation state or used the wrong family.'}
+        Reject {Save-CafePublishedGitHubRuntime @publishedArgs} 'published intake must not overwrite an existing slot'
         [IO.File]::AppendAllText($exe,'modified')
         Reject {Test-CafeGitHubRuntimeRelease @args} 'modified verifier'
         [IO.File]::WriteAllText($exe,'inert unsigned fixture')
