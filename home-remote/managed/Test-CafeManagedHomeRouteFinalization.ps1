@@ -89,12 +89,37 @@ try{
         }.GetNewClosure()
     }
     $marker=Join-Path $root 'migration.json'
+    $witness=Join-Path $root 'home-prepared-routes.bin'
+    function New-FixturePreparedWitness([string]$Hash) {
+        & $finish {
+            param($p,$h)
+            $locked=Enter-CafeManagedActivityFence -Root $p.Root
+            if(!$locked){throw 'Fixture witness needs the real activity fence.'}
+            try{Write-HomePreparedRouteWitness $p $h $locked}finally{$locked.Dispose()}
+        } $policy $Hash
+    }
     Assert ((Run-Fixture $valid) -ceq 'NotCommitted' -and $state.Reads -eq 0 -and $state.Writes.Count -eq 0) 'Precommit may not inspect or change any route.'
     [IO.File]::WriteAllText($marker,('{"schema":1,"publisherKeySha256":"'+$publisher+'"}'),$utf8)
     Assert ((Run-Fixture $valid) -ne 'RoutesVerified' -and $state.Writes.Count -eq 0) 'Pending signed candidate is not confirmed.'
+    [IO.File]::Delete($marker)
+    New-FixturePreparedWitness $state.ExpectedIntent
+    [IO.File]::WriteAllText($marker,('{"schema":1,"publisherKeySha256":"'+$publisher+'"}'),$utf8)
     $confirmed=Confirm-CafeManagedRelease -Root $root -Version $staged.Version
     Assert ($confirmed.Status -ceq 'Confirmed') 'Fixture confirmation failed.'
+    Assert ((Run-Fixture $valid) -ceq 'NotAuthorized' -and $state.Reads -eq 0 -and $state.Writes.Count -eq 0) 'A legacy publisher-only marker must never authorize recovery.'
+    $markerPrefix='{"schema":2,"publisherKeySha256":"'+$publisher+'","homeRouteIntentSha256":"'
+    [IO.File]::WriteAllText($marker,($markerPrefix+('0'*64)+'"}'),$utf8)
+    Assert ((Run-Fixture $valid) -ceq 'NotAuthorized' -and $state.Reads -eq 0 -and $state.Writes.Count -eq 0) 'A different committed intent must be rejected even if the other local proofs accept.'
+    [IO.File]::WriteAllText($marker,($markerPrefix+$state.ExpectedIntent+'"}'),$utf8)
     $state.Authentic=$false
+    $witnessBytes=[IO.File]::ReadAllBytes($witness)
+    [IO.File]::Delete($witness)
+    Assert ((Run-Fixture $valid) -ceq 'NotAuthorized' -and $state.Reads -eq 0 -and $state.Writes.Count -eq 0) 'A marker and acceptance callbacks alone cannot replace the durable prepared witness.'
+    $altered=$witnessBytes.Clone()
+    $altered[($altered.Length-1)]=$altered[($altered.Length-1)] -bxor 1
+    [IO.File]::WriteAllBytes($witness,$altered)
+    Assert ((Run-Fixture $valid) -ceq 'NotAuthorized' -and $state.Writes.Count -eq 0) 'Altered local receipt authorized route recovery.'
+    [IO.File]::WriteAllBytes($witness,$witnessBytes)
     $result=Run-Fixture $valid
     Assert ($result -ceq 'NotAuthorized' -and $state.Writes.Count -eq 0) ("A marker and signed release are not proof of this exact committed intent: "+$result)
     $state.Authentic=$true
@@ -121,6 +146,12 @@ try{
     $approvalData.routes[1].Before=$null;$approvalData.routes[1].After=$null
     $noSignIn=Make-Approval $approvalData
     $state.ExpectedIntent=& $finish {param($b) & $script:Core {param($b) Get-CafeManagedSHA $b} $b} $noSignIn.Bytes
+    Assert ((Run-Fixture $noSignIn) -ceq 'NotAuthorized' -and $state.Writes.Count -eq 0) 'A second validly signed intent for the same owner and release must not borrow the first commit.'
+    # A second disposable commit fixture for the task-absent scenarios.
+    [IO.File]::Delete($marker)
+    [IO.File]::Delete($witness)
+    New-FixturePreparedWitness $state.ExpectedIntent
+    [IO.File]::WriteAllText($marker,($markerPrefix+$state.ExpectedIntent+'"}'),$utf8)
     Assert ((Run-Fixture $noSignIn) -ceq 'RoutesVerified' -and ($state.Writes -join ',') -ceq 'Desktop' -and $null -eq $state.SignIn) 'Absent sign-in consent must remain absent.'
     $state.Writes.Clear()
     $state.Desktop=$null

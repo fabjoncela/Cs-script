@@ -94,6 +94,84 @@ function Test-HomeFinalizationGate($Callback,$Policy,[string]$IntentHash,[IO.Fil
     }catch{return $false}
 }
 
+function Get-HomeWitnessPayload($Policy,[string]$IntentDigest){
+    return $script:Utf8.GetBytes((ConvertTo-Json -Compress -InputObject ([ordered]@{
+        schema=1;scope='CafeHomePreparedRoutes';ownerSid=$Policy.OwnerSid;publisherSha256=$Policy.Pin
+        controllerSha256=$Policy.Controller;version=$Policy.Version;intentSha256=$IntentDigest
+    })))
+}
+function Get-HomeWitnessEntropy([string]$CanonicalRoot){
+    return $script:Utf8.GetBytes('Cafe.Home.PreparedRoutes.1|'+$CanonicalRoot.ToUpperInvariant())
+}
+function Get-HomeWitnessLocation($Policy,[IO.FileStream]$ActivityFence){
+    $root=& $script:Migration {param($r) Get-MigrationPath $r -Directory} $Policy.Root
+    $lock=& $script:Migration {param($r) Get-MigrationPath (Join-Path $r 'activity.lock')} $root
+    if(!$ActivityFence -or $ActivityFence.SafeFileHandle.IsClosed -or -not $ActivityFence.CanWrite -or $ActivityFence.Name -ine $lock){
+        throw 'Missing exact activity fence.'
+    }
+    # As in the migration candidate adapter: verify the held file excludes
+    # independent readers, not just that it is writable and has the right name.
+    try{
+        $open=[IO.FileStream]::new($lock,'Open','Read','ReadWrite')
+        $open.Dispose()
+        throw 'The activity fence was not exclusive.'
+    }catch [IO.IOException]{if(($_.Exception.HResult -band 65535) -ne 32){throw}}
+    $file=& $script:Migration {param($r) Get-MigrationPath (Join-Path $r 'home-prepared-routes.bin') -MayBeMissing} $root
+    return @{Path=$file;Root=$root}
+}
+function Write-HomePreparedRouteApproval($Policy,[byte[]]$Intent,[byte[]]$Signature,[IO.FileStream]$ActivityFence){
+    $loc=Get-HomeWitnessLocation $Policy $ActivityFence
+    if([IO.File]::Exists((Join-Path $loc.Root 'migration.json'))){throw 'Cannot create route approval after commit.'}
+    $null=Read-HomeFinalizationIntent $Intent $Signature $Policy
+    $body=$script:Utf8.GetBytes((ConvertTo-Json -Compress -InputObject ([ordered]@{
+        schema=1;intent=[Convert]::ToBase64String($Intent);signature=[Convert]::ToBase64String($Signature)
+    })))
+    & $script:Migration {param($p,$b) Write-MigrationNewFile $p $b} (Join-Path $loc.Root 'home-route-approval.json') $body
+}
+
+function Read-HomeCommittedRouteApproval([string]$Root){
+    $data=& $script:Migration {
+        param($r)
+        $rootPath=Get-MigrationPath $r -Directory
+        $marker=Read-MigrationCommit (Read-MigrationFile (Join-Path $rootPath 'migration.json') 256)
+        $payload=Read-MigrationFile (Join-Path $rootPath 'home-route-approval.json') 950000
+        return @{Marker=$marker;Payload=$payload}
+    } $Root
+    $text=$script:Utf8.GetString($data.Payload)
+    $null=& $script:Core {param($s) Assert-CafeManagedJsonKeys $s @{schema=1;intent=1;signature=1}} $text
+    $body=$text|ConvertFrom-Json
+    if($body.schema -isnot [int] -or $body.schema -ne 1 -or $body.intent -isnot [string] -or $body.signature -isnot [string]){throw 'Invalid route approval envelope.'}
+    $intent=[Convert]::FromBase64String($body.intent)
+    $sig=[Convert]::FromBase64String($body.signature)
+    if($intent.Length -lt 1 -or $intent.Length -gt 710000 -or $sig.Length -notin @(384,512)){throw 'Invalid route approval length.'}
+    $hash=& $script:Core {param($b) Get-CafeManagedSHA $b} $intent
+    if($data.Marker.HomeIntent -cne $hash){throw 'The retained approval differs from the committed intent.'}
+    return @{Commit=$data.Marker;Intent=$intent;Signature=$sig;Digest=$hash}
+}
+
+function Write-HomePreparedRouteWitness($Policy,[string]$IntentDigest,[IO.FileStream]$ActivityFence){
+    # Called only by the confirmed, fenced migration after matching both
+    # native plans to the independently authenticated approval. A prepared
+    # witness alone confers no authority while the atomic commit is absent.
+    $loc=Get-HomeWitnessLocation $Policy $ActivityFence
+    if([IO.File]::Exists((Join-Path $loc.Root 'migration.json'))){throw 'Cannot create a witness after commit.'}
+    Add-Type -AssemblyName System.Security
+    $plain=Get-HomeWitnessPayload $Policy $IntentDigest
+    $entropy=Get-HomeWitnessEntropy $loc.Root
+    $encrypted=[Security.Cryptography.ProtectedData]::Protect($plain,$entropy,[Security.Cryptography.DataProtectionScope]::CurrentUser)
+    & $script:Migration {param($p,$b) Write-MigrationNewFile $p $b} $loc.Path $encrypted
+}
+function Test-HomePreparedRouteWitness($Policy,[string]$IntentDigest,[IO.FileStream]$ActivityFence){
+    try{
+        $loc=Get-HomeWitnessLocation $Policy $ActivityFence
+        $encrypted=& $script:Migration {param($p) Read-MigrationFile $p 4096} $loc.Path
+        Add-Type -AssemblyName System.Security
+        $plain=[Security.Cryptography.ProtectedData]::Unprotect($encrypted,(Get-HomeWitnessEntropy $loc.Root),
+            [Security.Cryptography.DataProtectionScope]::CurrentUser)
+        $expected=Get-HomeWitnessPayload $Policy $IntentDigest
+        return ([Convert]::ToBase64String($plain) -ceq [Convert]::ToBase64String($expected))
+    }catch{return $false}
+}
 function Invoke-HomeFinalizationAtRoot($Policy,[byte[]]$IntentBytes,[byte[]]$IntentSignature,[hashtable]$Routes,[hashtable]$Safety){
     $fence=$null
     $marker=$null
@@ -117,6 +195,17 @@ function Invoke-HomeFinalizationAtRoot($Policy,[byte[]]$IntentBytes,[byte[]]$Int
         $publisher=[IO.FileStream]::new($publisherPath,'Open','Read','Read')
         $intent=Read-HomeFinalizationIntent $IntentBytes $IntentSignature $Policy
         $intentHash=& $script:Core {param($bytes) Get-CafeManagedSHA $bytes} $IntentBytes
+        if($marker.Length -lt 1 -or $marker.Length -gt 256){return 'NotAuthorized'}
+        $recordBytes=[byte[]]::new([int]$marker.Length)
+        $offset=0
+        while($offset -lt $recordBytes.Length){
+            $count=$marker.Read($recordBytes,$offset,($recordBytes.Length-$offset))
+            if($count -le 0){return 'NotAuthorized'}
+            $offset+=$count
+        }
+        $commit=& $script:Migration {param($b) Read-MigrationCommit $b} $recordBytes
+        if($commit.Publisher -cne $Policy.Pin -or $commit.HomeIntent -cne $intentHash){return 'NotAuthorized'}
+        if(-not (Test-HomePreparedRouteWitness $Policy $intentHash $fence)){return 'NotAuthorized'}
         $hasSignIn=$null -ne $intent.routes[1].Before
         $sameSnapshot=$intent.routes[1].Before -ceq $intent.routes[1].After
         foreach($item in $intent.routes){

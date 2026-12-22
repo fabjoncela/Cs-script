@@ -1,5 +1,6 @@
 # CAFE_MANAGED_AGENT_V1
 # CAFE_MANAGED_STOP_ACK_V1
+# CAFE_HOME_OWNER_WORKER_GATE_V1
 param(
     [ValidateSet('Configure','Agent','Disable')][string]$Mode = 'Configure',
     [string]$LauncherPath,
@@ -86,7 +87,7 @@ function Get-HomeManagedBootstrap([string]$Root) {
     # BEGIN SHARED MANAGED BOOTSTRAP PINS (also in cafe.bat)
     $pins=[ordered]@{
         'CafeManagedCore.psm1'='1b352d39ce899cd57285f90b6b9e5846a2aba78ab6ef17e81a8d5ab58c8e3b7d'
-        'CafeManagedMigration.psm1'='cd6010a451e1556b1e3807fb6a6a41f8491b4d9d3b19fe94f232f61a63ddd320'
+        'CafeManagedMigration.psm1'='0481ff1799a1e45544cc37bf1f7bc7cea68f95ffe92b18231bcdb5583cd3c97c'
     }
     # END SHARED MANAGED BOOTSTRAP PINS
     $directory=Join-Path $Root 'bootstrap'
@@ -107,7 +108,7 @@ function Get-HomeManagedOpenCafeBootstrap([string]$Root) {
     $pins=[ordered]@{
         'CafeManagedSupervisor.psm1'='fcfba3acdb819ee275b27994c6bf85db485c71ef8bb724d0f494e48d149b0331'
         'CafeManagedGitHub.psm1'='f9d83b01f10e35ff7f0b8057a1ac2e662ecfb4490d0a1939dc8cf6946c9db607'
-        'CafeManagedDesktop.psm1'='a82f8b45f41ce165a1ce5133bc4a2bbeff7e15e214640a9025309122ca08d090'
+        'CafeManagedDesktop.psm1'='72d0de9ce48e2c2c15a2542355a204381b3bf3c45b81c98cafb01f83eab4236f'
         'CafeManagedOpenCafeHandoff.psm1'='7e205cd82cffe12f9118301af9c59da235f6379ea3070b89de87999f35419cca'
         'Start-CafeManagedOpenCafeHandoff.ps1'='542e6a93dc03c3af53b6a8214b83aa960e9b983b9bf0a9038abc546f495242e3'
     }
@@ -1400,6 +1401,44 @@ function Test-HomeLegacyAgentInSession([string]$Arguments,$Account) {
     return $false
 }
 
+function Get-HomeOwnerAgentMutexName([string]$OwnerSid) {
+    if($OwnerSid -cnotmatch '\AS-1-5-21-(?:[0-9]+-){3}[0-9]+\z'){throw 'Unexpected Home owner SID.'}
+    return ('Global\CafeHomeRemoteAgentV1-'+$OwnerSid)
+}
+
+function Enter-HomeOwnerAgentMutex([string]$OwnerSid) {
+    # A controller is never allowed to seize this lock from a worker. A
+    # second session fails closed. Keep the old Local mutex separately until
+    # every approved worker can participate, including the rollback slot.
+    $mutex=$null
+    $held=$false
+    $returnHandle=$false
+    $identity=$null
+    try{
+        $name=Get-HomeOwnerAgentMutexName $OwnerSid
+        $identity=[Security.Principal.WindowsIdentity]::GetCurrent()
+        if(-not $identity.IsAuthenticated -or $identity.IsSystem -or $identity.User.Value -cne $OwnerSid){return}
+        $security=[Security.AccessControl.MutexSecurity]::new()
+        $security.SetOwner($identity.User)
+        $security.SetAccessRuleProtection($true,$false)
+        $security.AddAccessRule([Security.AccessControl.MutexAccessRule]::new(
+            $identity.User,[Security.AccessControl.MutexRights]::FullControl,[Security.AccessControl.AccessControlType]::Allow))
+        $created=$false
+        $mutex=[Threading.Mutex]::new($false,$name,[ref]$created,$security)
+        if($mutex.GetAccessControl().GetOwner([Security.Principal.SecurityIdentifier]).Value -cne $OwnerSid){return}
+        try{$held=$mutex.WaitOne(0)}catch [Threading.AbandonedMutexException]{$held=$true}
+        if(-not $held){return}
+        $returnHandle=$true
+        return $mutex
+    }catch{return}
+    finally{
+        if(-not $returnHandle -and $mutex){
+            try{if($held){$mutex.ReleaseMutex()}}finally{$mutex.Dispose()}
+        }
+        if($identity){$identity.Dispose()}
+    }
+}
+
 function Start-HomeAgent {
     param([switch]$EnableSignIn)
     if(-not (Test-HomeMode) -or -not (Test-Path -LiteralPath $configPath -PathType Leaf)){throw 'Home PC has not been paired.'}
@@ -1412,7 +1451,10 @@ function Start-HomeAgent {
     $taskChanged=$false
     $oldArgs=''
     $argsRemote=''
+    $ownerGate=$null
     try{
+        $ownerGate=Enter-HomeOwnerAgentMutex $account.Sid
+        if(-not $ownerGate){return 'agent_running'}
         try{$held=$gate.WaitOne(0)}catch [Threading.AbandonedMutexException]{$held=$true}
         if(-not $held){return 'agent_running'}
         $staged=Join-Path $root ('HomeRemote-'+$PackageHash+'.ps1')
@@ -1459,8 +1501,10 @@ function Start-HomeAgent {
             $taskChanged=$true
         }
     }finally{
-        if($held){$gate.ReleaseMutex()}
-        $gate.Dispose()
+        try{if($held){$gate.ReleaseMutex()}}finally{
+            $gate.Dispose()
+            if($ownerGate){try{$ownerGate.ReleaseMutex()}finally{$ownerGate.Dispose()}}
+        }
     }
     try{Start-Process -FilePath $psExe -ArgumentList $argsRemote -WindowStyle Hidden -ErrorAction Stop}
     catch{
@@ -2193,8 +2237,11 @@ function Show-HomeAgentTray($Managed) {
     $menu=$null
     $timer=$null
     $context=$null
+    $ownerGate=$null
     $state=[hashtable]::Synchronized(@{Paused=$false;Quitting=$false;Ready=$false;LastPoll=[long]0;Connection='starting';LastWake=$null;AdvancedBusy=$false;ManagedInFlight=$false;ReportableError=$null;ErrorDedupKey=$null})
     try{
+        $ownerGate=Enter-HomeOwnerAgentMutex $sid
+        if(-not $ownerGate){return}
         try{$held=$mutex.WaitOne(0)}catch [Threading.AbandonedMutexException]{$held=$true}
         if(-not $held){return}
         Add-Type -AssemblyName System.Windows.Forms
@@ -2381,9 +2428,12 @@ Invoke-HomeAgentWork $shared $signal $managedWorker
             if($worker){$worker.Dispose()}
             if($runspace){$runspace.Dispose()}
             if($wake){$wake.Dispose()}
-            $mutex.ReleaseMutex()
         }
+        # Runspace disposal above must finish before giving another session
+        # permission to advertise ready or run commands.
+        if($held){$mutex.ReleaseMutex()}
         $mutex.Dispose()
+        if($ownerGate){try{$ownerGate.ReleaseMutex()}finally{$ownerGate.Dispose()}}
     }
 }
 

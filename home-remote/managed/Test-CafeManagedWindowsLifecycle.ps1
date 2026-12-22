@@ -65,6 +65,7 @@ function Assert-True($Value,[string]$Message){if(-not $Value){throw $Message}}
 $fixtureHost=@{
     Enabled={param($Root) $true}
     Idle={param($Root) return $script:fixtureIdle}
+    InitialGate={param($sid) return $script:fixtureInitialGate}
     Find={
         param([int]$ProcessId)
         if($script:fixtureFindUnavailable){throw 'Injected access denied, not process absence.'}
@@ -217,6 +218,13 @@ try{
             Invoke-CafeSignInOnce $local $account $session $boot $publisher
         } $script:fixtureStore $fixtureHost $owner $Logon $ExpectedPin $Boot
     }
+    function SignIn-CheckInFixture([string]$Logon,[long]$Boot=$boot) {
+        & $sip {
+            param($store,$hostFixture,$account,$session,$publisher,$boot)
+            $local=New-CafeWindowsLifecycleContext -Root $store -FixtureHost $hostFixture
+            Read-CafeSignInCheckInAtRoot $local $account $session $boot $publisher
+        } $script:fixtureStore $fixtureHost $owner $Logon $pin $Boot
+    }
     $logon='S-1-5-5-91-2001'
     Assert-True ((SignIn-Fixture $logon ('0'*64)) -ceq 'NotEligible') 'Wrong publisher could establish startup.'
     Assert-True ((SignIn-Fixture $logon) -ceq 'BaselineRecorded') 'Initial live logon started or failed to record baseline.'
@@ -233,7 +241,24 @@ try{
     Assert-True ((SignIn-Fixture $nextLogon) -ceq 'LaunchRequested') 'New verified logon did not start the exact signed selection.'
     $started=Read-FixtureLaunch
     Assert-True ($started.buildVersion -ceq $three -and $started.nonce -cne $last.nonce -and $stubPlans.Count -eq 3) 'New launch descriptor was not bound.'
+    Assert-True ((SignIn-CheckInFixture $nextLogon) -ceq 'AwaitingCheckIn') 'Starting the process must not be treated as a fresh poll.'
+    Assert-True ((SignIn-CheckInFixture $logon) -ceq 'Unverified') 'Enrollment logon is not a fresh sign-in.'
+    Assert-True ((SignIn-CheckInFixture 'S-1-5-5-91-2999') -ceq 'Unverified') 'Already-running receipt borrowed a different sign-in.'
+    Set-FixtureHealth $started @{connected=$false}
+    Assert-True ((SignIn-CheckInFixture $nextLogon) -ceq 'AwaitingCheckIn') 'A disconnected agent was reported checked in.'
+    Set-FixtureHealth $started
+    Assert-True ((SignIn-CheckInFixture $nextLogon ($boot+10)) -ceq 'Unverified') 'Another boot borrowed this proof.'
+    $proc=$script:stubProcesses[[int]$started.pid]
+    $proc.SessionId=92
+    Assert-True ((SignIn-CheckInFixture $nextLogon) -ne 'ExactAgentCheckedIn') 'Process in another session counted as a fresh sign-in.'
+    $proc.SessionId=91
+    $proc.ProcessStartedUtcTicks++
+    Assert-True ((SignIn-CheckInFixture $nextLogon) -ne 'ExactAgentCheckedIn') 'Recycled PID counted as a fresh sign-in.'
+    $proc.ProcessStartedUtcTicks--
+    Assert-True ((SignIn-CheckInFixture $nextLogon) -ceq 'ExactAgentCheckedIn') 'Exact fresh poll after sign-in was not observed.'
+    Assert-True ($stubPlans.Count -eq 3) 'Read-only sign-in observation launched another agent.'
     $script:stubProcesses.Remove([int]$started.pid)
+    Assert-True ((SignIn-CheckInFixture $nextLogon) -ne 'ExactAgentCheckedIn') 'A ceased process remained confirmed.'
     Assert-True ((SignIn-Fixture $nextLogon) -ceq 'AlreadyHandled') 'Replayed sign-in revived ordinary Quit.'
     $thirdLogon='S-1-5-5-91-2003'
     $script:failOneStart=$true
@@ -241,6 +266,12 @@ try{
     Assert-True ((SignIn-Fixture $thirdLogon) -ceq 'AlreadyHandled') 'Ambiguous start was retried.'
     Assert-True ((SignIn-Fixture $nextLogon $pin ($boot+10000)) -ceq 'LaunchRequested') 'A repeated Windows logon SID on a new boot was treated as replay.'
     Assert-True ($stubPlans.Count -eq 4 -and $stopClaims.Count -eq 2) 'Sign-in issued a stop request or restarted twice.'
+    # The same older signed pair remains recognized by legacy fixtures, but
+    # after a bound Home commit it must not replace a worker with the new gate.
+    $bound=Join-Path $script:fixtureStore 'migration.json'
+    [IO.File]::WriteAllText($bound,('{"schema":2,"publisherKeySha256":"'+$pin+'","homeRouteIntentSha256":"'+('f'*64)+'"}'),$utf8)
+    Assert-True (-not (& $life.RestartExpected $winner ([DateTime]::UtcNow.Ticks))) 'Bound Home allowed a signed candidate without the worker gate.'
+    Assert-True ($stubPlans.Count -eq 4 -and $stopClaims.Count -eq 2) 'Gate compatibility was checked after stopping or launching.'
 
     # Model an independently approved first installation in a second disposable
     # store. The mock process provider never starts a real agent.
@@ -266,6 +297,9 @@ try{
         $candidate.Nonce='malformed'
         Assert-True (-not (& $initial.StartCandidate $candidate)) 'A short migration nonce was accepted.'
         $candidate.Nonce=('a'*32)
+        $script:fixtureInitialGate=$false
+        Assert-True (-not (& $initial.StartCandidate $candidate)) 'Held native owner gate must defer before creating a candidate.'
+        $script:fixtureInitialGate=$true
         $identity=& $initial.StartCandidate $candidate
         Assert-True ($identity -match '^\d+-\d+$') 'Fenced initial baseline did not start.'
         Assert-True (-not (& $initial.StartCandidate $candidate)) 'Initial candidate was started twice.'
@@ -278,6 +312,38 @@ try{
         Assert-True (-not (& $initial.ReadCandidateHealth $candidate 'wrong-identity')) 'Other processes may not supply health.'
         $health=& $initial.ReadCandidateHealth $candidate $identity
         Assert-True ($health.CheckedIn -and $health.ProcessIdentity -ceq $identity -and $health.Nonce -ceq $candidate.Nonce) 'Real migration health format not supplied.'
+        $retained=[pscustomobject]@{
+            ownerSid=$owner;version=$baseline;agentSha256=$digest;processIdentity=$identity
+            observedUtcTicks=[DateTime]::UtcNow.Ticks
+        }
+        $verifyReceipt={
+            param($receipt)
+            & $sip {param($r,$h,$proof)
+                $c=New-CafeWindowsLifecycleContext -Root $r -FixtureHost $h
+                Test-CafeRetainedFirstCheckIn $c $proof ([DateTime]::UtcNow.Ticks)
+            } $fresh $fixtureHost $receipt
+        }
+        Assert-True (-not (& $verifyReceipt $retained)) 'An unconfirmed pointer must not qualify for enrollment.'
+        Assert-True ((Confirm-CafeManagedRelease -Root $fresh -Version $baseline).Status -ceq 'Confirmed') 'Fixture could not confirm exact staged version.'
+        Set-FixtureHealth $launch
+        Assert-True (& $verifyReceipt $retained) 'Retained receipt and a fresh exact paused check-in did not match.'
+        Set-FixtureHealth $launch @{ready=$true}
+        Assert-True (-not (& $verifyReceipt $retained)) 'Enrollment must reject a worker that is already ready for commands.'
+        Set-FixtureHealth $launch
+        $retained.processIdentity='321-56'
+        Assert-True (-not (& $verifyReceipt $retained)) 'A receipt for a different process must not match.'
+        $originSaved=& $sip {
+            param($r,$h,$lease,$pin)
+            $c=New-CafeWindowsLifecycleContext -Root $r -FixtureHost $h
+            Write-CafeCleanSignInOrigin $c $lease $pin 'S-1-5-5-10-20' ([DateTime]::UtcNow.AddMinutes(-1).Ticks)
+        } $fresh $fixtureHost $activity $pin
+        Assert-True $originSaved 'Clean enrollment did not record the current logon before scheduled sign-in.'
+        $originChanged=& $sip {
+            param($r,$h,$lease,$pin)
+            $c=New-CafeWindowsLifecycleContext -Root $r -FixtureHost $h
+            Write-CafeCleanSignInOrigin $c $lease $pin 'S-1-5-5-11-21' ([DateTime]::UtcNow.AddMinutes(-3).Ticks)
+        } $fresh $fixtureHost $activity $pin
+        Assert-True (-not $originChanged) 'An enrollment retry must not replace the original logon seed.'
         Assert-True (& $initial.StopCandidate) 'Rollback could not stop the exact acknowledged test candidate.'
         Assert-True (-not $script:stubProcesses.ContainsKey([int]$launch.pid)) 'Rollback left the candidate process alive.'
         Assert-True (-not(Test-Path (Join-Path $fresh 'migration.json'))) 'Candidate adapter should not make the route live.'

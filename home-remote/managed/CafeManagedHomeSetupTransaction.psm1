@@ -43,6 +43,8 @@ function Assert-CafeHomeTransactionCandidate($Policy,$Candidate,[switch]$Provisi
         $bat=Read-CafeManagedBytes $pending.LauncherPath 4MB
         $agent=Read-CafeManagedBytes $pending.AgentPath 2MB
         $digest=Get-CafeManagedSHA $agent
+        $agentCode=[Text.UTF8Encoding]::new($false,$true).GetString($agent)
+        if($agentCode -cnotmatch '(?m)^# CAFE_HOME_OWNER_WORKER_GATE_V1\r?$'){throw 'Signed Home candidate lacks the owner-wide worker gate.'}
         if((Get-CafeManagedSHA $bat) -cne $pending.LauncherSha256){throw 'Candidate launcher changed.'}
         return @{Launcher=$pending.LauncherPath;Agent=$pending.AgentPath;AgentHash=$digest;BatBytes=$bat;AgentBytes=$agent}
     } $Policy.Root $Policy.Version
@@ -91,6 +93,7 @@ function Invoke-CafeHomeSetupAtRoot($Policy,[hashtable]$Local,[hashtable]$Routes
         $core=$script:Core
         $intentBytes=$Policy.ApprovedIntent.Clone()
         $signature=$Policy.ApprovalSignature.Clone()
+        $intentDigest=& $core {param($b) Get-CafeManagedSHA $b} $intentBytes
         $safety=$Policy.Safety.Clone()
         Assert-CafeHomeTransactionCallbacks $safety @('ConfirmCommittedIntent','ProveExclusiveOwner','ProveManagedSignInAuthority')
         $safety.IsIdle={
@@ -165,6 +168,10 @@ function Invoke-CafeHomeSetupAtRoot($Policy,[hashtable]$Local,[hashtable]$Routes
                     $after=& $Routes.PlanRoute $item.Name $before
                     if(-not [object]::Equals($after,$item.After)){return $false}
                 }
+                try{
+                    & $finalizer {param($p,$b,$s,$lock) Write-HomePreparedRouteApproval $p $b $s $lock} $Policy $intentBytes $signature $state.Fence
+                    & $finalizer {param($p,$h,$lock) Write-HomePreparedRouteWitness $p $h $lock} $Policy $intentDigest $state.Fence
+                }catch{return $false}
                 return $true
             }.GetNewClosure()
             RestoreLegacy={
@@ -184,11 +191,12 @@ function Invoke-CafeHomeSetupAtRoot($Policy,[hashtable]$Local,[hashtable]$Routes
             }.GetNewClosure()
         }
         $result=& $script:Migration {
-            param($p,$a)
+            param($p,$a,$digest)
             $params=@{Root=$p.Root;LegacyLauncherPath=$p.Legacy;SourceLauncherPath=$p.Legacy;PublisherKeyPath=$p.Key
-                PublisherKeySha256=$p.Pin;ReleaseDirectory=$p.Release;HostAdapter=$a;ExplicitConsent=$true;HealthTimeoutSeconds=$p.HealthTimeout}
+                PublisherKeySha256=$p.Pin;ReleaseDirectory=$p.Release;HostAdapter=$a;ExplicitConsent=$true
+                HealthTimeoutSeconds=$p.HealthTimeout;HomeRouteIntentSha256=$digest}
             Invoke-CafeManagedMigration @params
-        } $Policy $hostAdapter
+        } $Policy $hostAdapter $intentDigest
         if($result.Status -cne 'Migrated'){
             if($state.Rejected -and $result.Status -cne 'RestoreRequired'){return (New-CafeHomeTransactionResult 'VerificationFailed' $result.Version)}
             return (New-CafeHomeTransactionResult $result.Status $result.Version)

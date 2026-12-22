@@ -151,6 +151,27 @@ try{
             'Success'{'Migrated'} 'AbsentSignIn'{'Migrated'} default{'CandidateUnhealthy'}
         }
         Assert-Fixture ($r.Status -ceq $expected) ("Expected $expected in $case, got $($r.Status); events: "+($context.Events -join ','))
+        if($r.Committed){
+            $retained=& $mod {param($p) & $script:Finalizer {param($r) Read-HomeCommittedRouteApproval $r} $p} $root
+            Assert-Fixture ($retained.Digest -ceq $intentHash -and
+                [Convert]::ToBase64String($retained.Intent) -ceq [Convert]::ToBase64String($approved) -and
+                [Convert]::ToBase64String($retained.Signature) -ceq [Convert]::ToBase64String($sig)) 'Controller did not recover the exact committed signed approval.'
+            if($case -ceq 'Success'){
+                $receipt=Join-Path $root 'home-route-approval.json'
+                $original=[IO.File]::ReadAllBytes($receipt)
+                $altered=$utf8.GetString($original)|ConvertFrom-Json
+                $different=$approved.Clone();$different[0]=$different[0] -bxor 1
+                $altered.intent=[Convert]::ToBase64String($different)
+                [IO.File]::WriteAllText($receipt,($altered|ConvertTo-Json -Compress),$utf8)
+                $denied=$false
+                try{$null=& $mod {param($p) & $script:Finalizer {param($r) Read-HomeCommittedRouteApproval $r} $p} $root}
+                catch{$denied=$_.Exception.Message -like '*differs from the committed intent*'}
+                finally{[IO.File]::WriteAllBytes($receipt,$original)}
+                Assert-Fixture $denied 'A modified retained approval must not authorize restart.'
+            }
+            $boundMarker='{"schema":2,"publisherKeySha256":"'+$publisher+'","homeRouteIntentSha256":"'+$intentHash+'"}'
+            Assert-Fixture ([IO.File]::ReadAllText((Join-Path $root 'migration.json')) -ceq $boundMarker) 'Atomic Home commit did not bind the exact signed intent.'
+        }
         Assert-Fixture ((Get-Hash $legacy) -ceq $legacyPin -and (Get-Hash $pairing) -ceq $pairingPin) 'Original launcher or pairing changed.'
         if($expected -ceq 'MigratedNeedsRouteReview'){
             Assert-Fixture ($r.Committed -and $context.Events -cnotcontains 'restore') 'A committed migration restarted legacy.'

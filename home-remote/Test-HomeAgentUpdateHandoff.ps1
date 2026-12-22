@@ -20,6 +20,10 @@ function Assert-Handoff($actual,$expected,$case) {
 function Test-HomeMode {$true}
 function Read-HomeAgentSnapshot {if($script:activeRun){return @{pid=123}}}
 function Get-HomeStartupAccount {return @{Name='fixture';Sid='cafe-handoff-fixture-'+$PID}}
+function Enter-HomeOwnerAgentMutex([string]$OwnerSid) {
+    if($script:ownerBusy){return}
+    return [Threading.Mutex]::new($true)
+}
 function Test-HomeStartupTaskOwner($TaskUser,$Account) {return ($TaskUser -ceq $Account.Name)}
 function Test-HomeLegacyAgentInSession([string]$Arguments,$Account) {return $script:legacyRunning}
 function Test-HomeAgentCS2Session {return $script:gameRunning}
@@ -101,6 +105,11 @@ try{
     $script:activeRun=$true
     Assert-Handoff (Start-HomeAgent -EnableSignIn) 'agent_running' 'active agent gate'
     $script:activeRun=$false
+    $script:ownerBusy=$true
+    Assert-Handoff (Start-HomeAgent -EnableSignIn) 'agent_running' 'owner gate in another session'
+    Assert-Handoff $script:setCalls 0 'owner gate preserves startup settings'
+    Assert-Handoff $script:launchCalls 0 'owner gate avoids a second launch'
+    $script:ownerBusy=$false
     $script:legacyRunning=$true
     Assert-Handoff (Start-HomeAgent -EnableSignIn) 'agent_running' 'legacy agent without a snapshot'
     $script:legacyRunning=$false
