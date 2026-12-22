@@ -16,7 +16,7 @@ $managed = Split-Path -Parent $PSScriptRoot
 $source = if ($Fixture) { Join-Path $PSScriptRoot 'fixture' } else { $managed }
 $dependencyNames = if ($Fixture) { @('CafeHomeControllerFixture.psm1') } else {
     @('CafeManagedBootstrapProvision.psm1', 'CafeManagedCore.psm1', 'CafeManagedDesktop.psm1', 'CafeManagedGitHub.psm1',
-      'CafeManagedHomeDesktopShortcutRoute.psm1', 'CafeManagedHomeDesktopTransition.psm1',
+      'CafeManagedHomeCleanEnrollment.psm1', 'CafeManagedHomeDesktopShortcutRoute.psm1', 'CafeManagedHomeDesktopTransition.psm1',
       'CafeManagedHomeInstallPreflight.psm1', 'CafeManagedHomeNativeRouteEvidence.psm1',
       'CafeManagedHomeOwnerExclusion.psm1', 'CafeManagedHomeRouteFinalization.psm1',
       'CafeManagedHomeScheduledRoute.psm1', 'CafeManagedHomeSessionObservation.psm1', 'CafeManagedHomeSetupTransaction.psm1', 'CafeManagedHomeSignInRoute.psm1', 'CafeManagedHomeSignInTaskRoute.psm1', 'CafeManagedMigration.psm1',

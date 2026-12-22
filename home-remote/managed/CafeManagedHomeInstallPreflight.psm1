@@ -557,4 +557,79 @@ function Get-CafeManagedHomeCleanEnrollmentEvidence {
     }catch{return $blocked}
 }
 
+function Invoke-CafeCleanEnrollmentForCurrentUser([hashtable]$Pins){
+    # Private wiring for the fixed installer. Do not export until the
+    # controller consumes the separate protected clean enrollment record.
+    $fence=$null
+    $controllerLease=$null
+    try{
+        $local=[Environment]::GetFolderPath([Environment+SpecialFolder]::LocalApplicationData)
+        if(-not $local -or $local -ine $env:LOCALAPPDATA){return 'EnrollmentBlocked'}
+        $r=Join-Path $local 'CafeLauncher\Managed'
+        $owner=Get-HomeCleanLaunchReceiptOwner
+        $observed=Get-CafeManagedHomeCleanEnrollmentEvidence @Pins
+        if($observed.Status -cne 'FreshExactMaintenanceCheckIn'){return 'CheckInRequired'}
+        $installed=Get-CafeManagedInstalledControllerEvidence -PairedUserSid $owner -ControllerVersion $Pins.ControllerVersion -IndependentControllerManifestSha256 $Pins.IndependentControllerManifestSha256
+        if($installed.Status -cne 'VerifiedInstalledBytes'){return 'EnrollmentBlocked'}
+
+        $taskPlan=Import-Module (Join-Path $PSScriptRoot 'CafeManagedTaskPlan.psm1') -DisableNameChecking -PassThru
+        $apply=Import-Module (Join-Path $PSScriptRoot 'CafeManagedTaskApply.psm1') -DisableNameChecking -PassThru
+        $transaction=Import-Module (Join-Path $PSScriptRoot 'CafeManagedHomeCleanEnrollment.psm1') -DisableNameChecking -PassThru
+        $supervisor=Import-Module (Join-Path $PSScriptRoot 'CafeManagedSupervisor.psm1') -DisableNameChecking -PassThru
+        $fence=& $supervisor {param($root) Enter-CafeManagedActivityFence -Root $root} $r
+        if($fence -isnot [IO.FileStream]){return 'DeferredBusy'}
+        $path=Join-Path $r 'entry\CafeManagedUpdateHost.exe'
+        $null=& $script:Provision {param($f) Resolve-Artifact $f $false} $path
+        $controllerLease=[IO.FileStream]::new($path,'Open','Read','Read')
+        if(-not [CafeBootstrapIdentity]::SingleRegular($controllerLease.SafeFileHandle) -or
+           $controllerLease.Length -lt 128 -or $controllerLease.Length -gt 32MB){return 'EnrollmentBlocked'}
+        $sha=[Security.Cryptography.SHA256]::Create()
+        try{$digest=[BitConverter]::ToString($sha.ComputeHash($controllerLease)).Replace('-','').ToLowerInvariant()}
+        finally{$sha.Dispose()}
+        if($digest -cne $installed.ControllerSha256){return 'EnrollmentBlocked'}
+
+        $plans=& $taskPlan {
+            param($o,$local)
+            $a=New-CafeManagedCleanSignInTaskPlan -OwnerSid $o -InteractiveSid $o -LocalAppData $local -Mode HomePC -FreshCheckInVerified -ControllerVerified -LocalOptIn
+            $b=New-CafeManagedHomeTaskPlan -PairOwnerSid $o -InteractiveUserSid $o -LocalAppData $local -Mode HomePC -SignedPairVerified -TrustedControllerVerified -MigrationVerified -HomeUpdateOptIn
+            if($a.Status -cne 'CreateOnlyPending' -or $b.Status -cne 'CreateOnlyPending'){throw 'Unexpected clean Home task plans.'}
+            return @($a.Task,$b.Task)
+        } $owner $local
+        $proof=@{
+            OwnerSid=$owner;Nonce=[guid]::NewGuid().ToString('N');PublisherSha256=$script:Publisher
+            ControllerSha256=$digest;ControllerManifestSha256=$Pins.IndependentControllerManifestSha256;ControllerVersion=$Pins.ControllerVersion
+            TaskPairSha256=(Get-HomeOfflineHash ($script:Utf8.GetBytes((ConvertTo-Json -InputObject $plans -Depth 5 -Compress))))
+        }
+        $check=Get-Command Get-CafeManagedHomeCleanEnrollmentEvidence -CommandType Function -ErrorAction Stop
+        $fresh={
+            if($fence.SafeFileHandle.IsClosed -or $controllerLease.SafeFileHandle.IsClosed){return $false}
+            $evidence=& $check @Pins
+            return ($evidence.Status -ceq 'FreshExactMaintenanceCheckIn')
+        }.GetNewClosure()
+        $state=@{Approved=$false}
+        $authority=@{
+            CheckFresh=$fresh
+            CaptureConsent={
+                $yes=& $apply {Confirm-CafeManagedTaskConsent}
+                $state.Approved=($yes -is [bool] -and $yes)
+                return $state.Approved
+            }.GetNewClosure()
+            WritePrepared={
+                param($taskPair)
+                & $transaction {param($r,$p) Write-CafeCleanEnrollmentRecord $r $p 'Prepared'} $r $proof
+                return $true
+            }.GetNewClosure()
+            Commit={
+                param($taskPair)
+                & $transaction {param($r,$p) Write-CafeCleanEnrollmentRecord $r $p 'Committed'} $r $proof
+                return $true
+            }.GetNewClosure()
+        }
+        $guard={return ($state.Approved -and (& $fresh))}.GetNewClosure()
+        $adapters=& $apply {param($a,$b,$c) New-CafeNativeCleanTaskAdapters $a $b $c} $plans[0] $plans[1] $guard
+        return (& $transaction {param($p,$a,$t) Invoke-CafeCleanEnrollmentAtRoot $p $a $t} $plans $authority $adapters)
+    }catch{return 'EnrollmentNeedsReview'}
+    finally{if($controllerLease){$controllerLease.Dispose()};if($fence){$fence.Dispose()}}
+}
+
 Export-ModuleMember -Function Test-CafeManagedHomeInstallInputs,Get-CafeManagedInstalledControllerEvidence,Initialize-CafeManagedHomeBaseline,Start-CafeManagedHomeBaseline,Get-CafeManagedHomeCleanEnrollmentEvidence
