@@ -78,7 +78,37 @@ try{
             if($status -cin @('LaunchRequested','AlreadyRequested')){exit 0}
             exit 75
         }
-        # The initial clean installer does not yet create a Desktop link.
+        if($Operation -ceq 'HomeDesktop'){
+            $desktop=Import-Module (Join-Path $PSScriptRoot 'CafeManagedDesktop.psm1') -DisableNameChecking -PassThru
+            $provision=Import-Module (Join-Path $PSScriptRoot 'CafeManagedBootstrapProvision.psm1') -DisableNameChecking -PassThru
+            $encoding=[Text.UTF8Encoding]::new($false,$true)
+            $eligible={
+                try{
+                    if(-not (& $clean $owned)){return $false}
+                    return (& $provision {
+                        param($area,$utf)
+                        $remote=Join-Path $area 'HomeRemote'
+                        $null=Resolve-Artifact (Join-Path $remote 'Device.json') $false
+                        if(Test-ArtifactExists (Join-Path $remote 'UnpairPending')){return $false}
+                        return (($utf.GetString((Read-Artifact (Join-Path $area 'DeviceSettings.json') 1MB))|ConvertFrom-Json).Environment -ceq 'HomePC')
+                    } (Join-Path $local 'CafeLauncher') $encoding)
+                }catch{return $false}
+            }.GetNewClosure()
+            $result=& $desktop {
+                param($r,$check)
+                Invoke-CafeManagedDesktopLaunch -Root $r -IsEligible $check -StartVerified {
+                    param($selected)
+                    $info=New-CafeManagedDesktopProcessInfo -LauncherPath $selected.LauncherPath -LauncherSha256 $selected.LauncherSha256
+                    return [Diagnostics.Process]::Start($info)
+                } -WaitForExit {
+                    param($process)
+                    $process.WaitForExit()
+                    return ($process.HasExited -and $process.ExitCode -eq 0)
+                }
+            } $owned $eligible
+            if($result.Status -ceq 'Closed'){exit 0}
+            exit 75
+        }
         exit 78
     }
     $fence=& $supervisor {param($r) Enter-CafeManagedActivityFence -Root $r} $owned
