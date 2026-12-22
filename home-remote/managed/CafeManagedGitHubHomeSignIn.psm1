@@ -527,6 +527,10 @@ function Invoke-CafeVerifiedHomeCheckInProbe {
         $errors=$process.StandardError.ReadToEndAsync()
         $id=$process.Id
         $sameStarted=$process.StartTime.ToUniversalTime().Ticks
+        # Windows process creation and wall-clock timestamps have different
+        # precision on some hosts. The native process handle and unique pipe
+        # nonce bind the candidate, and the actual poll must still be fresh.
+        if($sameStarted -lt ($request-[TimeSpan]::FromSeconds(1).Ticks)){return 'ProbeRejected'}
         if($WhileCheckedIn){
             if(-not $result.Wait(12000) -or $process.HasExited -or -not $result.Result -or $result.Result.Length -gt 2048){
                 return 'ProbeRejected'
@@ -537,13 +541,13 @@ function Invoke-CafeVerifiedHomeCheckInProbe {
                -not $result.Result -or $result.Result.Length -gt 2048){return 'ProbeRejected'}
         }
         $receipt=$result.Result|ConvertFrom-Json -ErrorAction Stop
-        if($receipt.nonce -cne $nonce){return 'ProbeRejected'}
+        if($receipt.nonce -cne $nonce -or $receipt.LastSuccessfulPollUtcTicks -isnot [long] -or $receipt.LastSuccessfulPollUtcTicks -lt $request){return 'ProbeRejected'}
         $validate=@{ReadHealth={param($ignored) $receipt}.GetNewClosure()}
         $ticket=@{ProcessId=$id;ProcessStartedUtcTicks=$sameStarted}
         $accepted=& $script:GitHubSupervisor {
             param($a,$s,$hash,$t,$after)
             Read-CafeSupervisorHealth $a $s $hash $t $after
-        } $validate $slot $digest $ticket $request
+        } $validate $slot $digest $ticket $sameStarted
         if(-not $accepted){return 'ProbeRejected'}
         if($WhileCheckedIn){
             # Internal controller-only callback while the exact candidate

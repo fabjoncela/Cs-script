@@ -197,6 +197,9 @@ try{
         $restart={
             param($release,$requested)
             $case.Digest=(Get-FileHash -LiteralPath $release.AgentPath).Hash.ToLowerInvariant()
+            # The fixture uses native Windows creation ticks, which can
+            # round down relative to the supervisor's request timestamp.
+            Start-Sleep -Milliseconds 50
             $case.Child=Start-Process -FilePath $exe51 -ArgumentList '-NoProfile -NonInteractive -Command "Start-Sleep -Seconds 20"' -WindowStyle Hidden -PassThru
             $case.Started=$case.Child.StartTime.ToUniversalTime().Ticks
             [pscustomobject]@{ProcessId=$case.Child.Id;ProcessStartedUtcTicks=$case.Started}
