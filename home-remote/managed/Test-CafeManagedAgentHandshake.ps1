@@ -25,7 +25,7 @@ $batAst=[Management.Automation.Language.Parser]::ParseInput($bat.Substring($offs
 if($errors.Count){throw ($errors -join [Environment]::NewLine)}
 $needed=@('Test-HomeManagedSafeItem','Read-HomeManagedRecord','Get-HomeManagedFileDigest','Get-HomeManagedBootstrap',
   'Test-HomeManagedRecordIdentity','Test-HomeManagedLaunch','Test-HomeManagedStop','Confirm-HomeManagedStop','New-HomeManagedContext',
-  'Enter-HomeManagedActivity','Test-HomeManagedDispatch','Write-HomeManagedHealth','Invoke-HomeAgentWork',
+  'Enter-HomeManagedActivity','Test-HomeManagedDispatch','Test-HomeGitHubAgentDispatch','Write-HomeManagedHealth','Invoke-HomeAgentWork',
   'Test-HomeAgentDispatchAllowed','Invoke-HomeAgentPoll','Get-HomeAdvertisedActions','ConvertTo-HomeWakeSummary',
   'Send-HomeAgentReceipt','Send-HomeAgentResult','Test-HomeV2JobFields')
 foreach($fn in $needed){
@@ -170,8 +170,39 @@ try{
     # A preview tray may check in, but a response containing work must
     # not start an app even when the Windows pairing has granted permission.
     $revokePending=Join-Path $fixture 'not-revoked'
-    Run-FixtureWorker @{GitHubStartupOnly=$true} $false 0
+    Run-FixtureWorker @{GitHubStartupOnly=$true;Root=$store} $false 0
     Assert-True ($script:fixtureResult -ceq 'not_ready') 'GitHub startup preview accepted a remote action.'
+    $settingsPath=Join-Path $fixture 'CafeLauncher\DeviceSettings.json'
+    [IO.File]::WriteAllText($settingsPath,'{"Environment":"HomePC"}',$utf8)
+    $bootLease=[IO.FileStream]::new((Join-Path $store 'github-home-handoff.lock'),'CreateNew','ReadWrite','None')
+    $agentLease=[IO.FileStream]::new($managed.Agent,'Open','Read','Read')
+    $batLease=[IO.FileStream]::new($managed.Launcher,'Open','Read','Read')
+    try{
+        $verified=@{GitHubStartupOnly=$true;Root=$store;ProcessId=$PID;Version=$managed.Version
+            Agent=$managed.Agent;Launcher=$managed.Launcher;Digest=(Get-HomeManagedFileDigest $managed.Agent)
+            GitHubBoot=@{Status='BootRuntimeVerifiedHeld';HandoffLock=$bootLease
+                Slot=@{Status='RetainedProofVerifiedHeld';Family='Home';Version=$managed.Version
+                    AgentPath=$managed.Agent;LauncherPath=$managed.Launcher;Handles=@($agentLease,$batLease)}}}
+        Run-FixtureWorker $verified $true 1 'open-steam'
+        $script:fixtureJob='open-nvidia'
+        Run-FixtureWorker $verified $true 0 'open-steam'
+        Assert-True ($script:fixtureResult -ceq 'not_ready') 'A launcher-backed action bypassed the GitHub allowlist.'
+        # Exercise the real in-process delegate with a harmless discovery stub.
+        & {
+            $actionFn=$ast.Find({param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -ceq 'Start-HomeAction'},$true)
+            . ([scriptblock]::Create($actionFn.Extent.Text))
+            function Invoke-HomeSteamFastPath {param($Action) if($Action -ceq 'detect-pc'){return 'detected_steam'}}
+            $jobFence=Enter-HomeManagedActivity $verified
+            try{
+                Assert-True ((Start-HomeAction 'detect-pc' $verified.Launcher $verified $jobFence ('x'*32)) -ceq 'detected_steam') 'Verified Steam fast path did not run.'
+                Assert-True ((Start-HomeAction 'open-steam' $verified.Launcher $verified $jobFence ('x'*32)) -ceq 'not_ready') 'No Steam discovery fell back to a launcher.'
+                Assert-True ((Start-HomeAction 'detect-pc' $verified.Launcher $verified $null ('x'*32)) -ceq 'not_ready') 'Verified Steam dispatched without the activity fence.'
+            }finally{if($jobFence){$jobFence.Dispose()}}
+        }
+        $batLease.Dispose()
+        $script:fixtureJob='open-steam'
+        Run-FixtureWorker $verified $false 0
+    }finally{$agentLease.Dispose();$batLease.Dispose();$bootLease.Dispose()}
     $script:fixtureJob='open-cafe'
     Run-FixtureWorker $managed $true 0
     Assert-True ($script:fixtureResult -ceq 'not_ready') 'Unwired GUI action was dispatched.'

@@ -265,8 +265,32 @@ function Enter-HomeManagedActivity($Managed) {
     }catch{return}
 }
 
+function Test-HomeGitHubAgentDispatch($Managed,[switch]$VerifyRelease) {
+    try{
+        # Only the controller can supply these process-local verified handles.
+        # The pairing and profile mode still apply; no old BAT may take over.
+        $boot=$Managed['GitHubBoot']
+        if(-not $boot -or $boot.Status -cne 'BootRuntimeVerifiedHeld' -or
+           $boot.HandoffLock -isnot [IO.FileStream] -or -not $boot.HandoffLock.CanWrite -or
+           $boot.HandoffLock.Name -ine (Join-Path $Managed.Root 'github-home-handoff.lock') -or
+           $Managed.ProcessId -ne $PID -or -not (Test-HomeMode) -or
+           -not (Test-HomeManagedSafeItem $settingsPath) -or -not (Test-HomeManagedSafeItem $configPath) -or
+           (Test-Path -LiteralPath $revokePending)){return $false}
+        $slot=$boot.Slot
+        if($slot.Status -cne 'RetainedProofVerifiedHeld' -or $slot.Family -cne 'Home' -or
+           $slot.Version -cne $Managed.Version -or $slot.AgentPath -ine $Managed.Agent -or
+           $slot.LauncherPath -ine $Managed.Launcher){return $false}
+        foreach($path in @($Managed.Agent,$Managed.Launcher)){
+            if(@($slot.Handles|Where-Object {$_ -is [IO.FileStream] -and $_.CanRead -and -not $_.CanWrite -and $_.Name -ieq $path}).Count -ne 1){return $false}
+        }
+        if($VerifyRelease -and (Get-HomeManagedFileDigest $Managed.Agent) -cne $Managed.Digest){return $false}
+        return $true
+    }catch{return $false}
+}
+
 function Test-HomeManagedDispatch($Managed,[switch]$VerifyRelease) {
-    if(-not $Managed -or $Managed['GitHubStartupOnly']){return $false}
+    if(-not $Managed){return $false}
+    if($Managed['GitHubStartupOnly']){return (Test-HomeGitHubAgentDispatch $Managed -VerifyRelease:$VerifyRelease)}
     try{
         if(-not (Test-HomeManagedLaunch $Managed) -or -not (Test-CafeManagedMigrationEnabled -Root $Managed.Root)){return $false}
         $pointer=Read-HomeManagedRecord (Join-Path $Managed.Root 'current.json')
@@ -942,6 +966,15 @@ function Invoke-HomeSteamFastPath([string]$Action) {
 function Start-HomeAction([string]$Action,[string]$Launcher,$Managed,$ActivityFence,[string]$JobId) {
     if(-not (Test-HomeMode) -or -not (Test-Path -LiteralPath $configPath -PathType Leaf)){return 'not_ready'}
     if($Action -cnotin @('open-cafe','open-steam','open-nvidia','detect-pc')){return 'failed'}
+    if($Managed -and $Managed['GitHubStartupOnly']){
+        # These two fixed actions run inside the verified agent. Never delegate
+        # to an unbound or older launcher, even if Steam discovery is unusual.
+        if($Action -cnotin @('open-steam','detect-pc') -or -not $ActivityFence -or -not $ActivityFence.CanWrite){return 'not_ready'}
+        $fast=Invoke-HomeSteamFastPath $Action
+        if($fast){return $fast}
+        # Local-only discovery isn't conclusive when the path is unusual.
+        return 'not_ready'
+    }
     if(-not (Test-HomeRemoteLauncherPath $Launcher)){return 'not_ready'}
     # Also protect paired PCs whose saved launcher still points at a pre-guard build.
     if($Action -ceq 'open-nvidia' -and (Test-HomeAgentCS2Session)){return 'blocked_cs2'}
@@ -1852,12 +1885,14 @@ function Invoke-HomeAgentWork($State,$Wake,$Managed) {
             $pairedLauncher=$cfg.Launcher
             $launcherMissing=$false
             if($Managed){
-                if($localReady -and -not $Managed['GitHubStartupOnly']){$lease=Enter-HomeManagedActivity $Managed}
+                if($localReady){$lease=Enter-HomeManagedActivity $Managed}
                 $isReady=[bool]($lease -and (Test-HomeManagedDispatch $Managed))
                 if($isReady){
                     $cfg.Launcher=$Managed.Launcher
                     # Only an installed and verified desktop bridge may advertise the GUI action.
-                    if(-not $Managed['OpenCafeEnabled']){$cfg.Allowed=@($cfg.Allowed|Where-Object {$_ -cne 'open-cafe'})}
+                    if($Managed['GitHubStartupOnly']){
+                        $cfg.Allowed=@($cfg.Allowed|Where-Object {$_ -cin @('open-steam','detect-pc')})
+                    }elseif(-not $Managed['OpenCafeEnabled']){$cfg.Allowed=@($cfg.Allowed|Where-Object {$_ -cne 'open-cafe'})}
                 }else{$cfg.Allowed=@()}
             }else{
                 $launcherMissing=$localReady -and -not (Test-Path -LiteralPath $cfg.Launcher -PathType Leaf)
@@ -2288,7 +2323,7 @@ function Show-HomeAgentTray($Managed) {
         if($Managed){
             $functions+=@('Test-HomeManagedSafeItem','Read-HomeManagedRecord','Get-HomeManagedFileDigest','Get-HomeManagedBootstrap',
                           'Test-HomeManagedRecordIdentity','Test-HomeManagedLaunch','Test-HomeManagedStop','Confirm-HomeManagedStop',
-                          'Enter-HomeManagedActivity','Test-HomeManagedDispatch','Set-HomeManagedWorkerEnvironment',
+                          'Enter-HomeManagedActivity','Test-HomeManagedDispatch','Test-HomeGitHubAgentDispatch','Set-HomeManagedWorkerEnvironment',
                           'Get-HomeManagedOpenCafeBootstrap','Start-HomeManagedOpenCafe')
         }
         $definitions=foreach($name in $functions){
@@ -2332,7 +2367,7 @@ Invoke-HomeAgentWork $shared $signal $managedWorker
         $tray.Text="Cafe Home Agent"
         $tray.ContextMenuStrip=$menu
         if($Managed -and $Managed['GitHubStartupOnly']){
-            $previewStatus=$menu.Items.Add('GitHub startup preview: remote actions off')
+            $previewStatus=$menu.Items.Add('GitHub preview: Steam controls only')
             $previewStatus.Enabled=$false
         }
         $trayStatusItem=$menu.Items.Add('Agent starting')
@@ -3053,7 +3088,8 @@ function New-HomeGitHubStartupContext($Boot,[string]$Digest) {
         if($process.SessionId -eq 0 -or -not $identity.IsAuthenticated -or $identity.IsSystem -or
            ([Security.Principal.WindowsPrincipal]::new($identity)).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)){return}
     }finally{$identity.Dispose();$process.Dispose()}
-    return @{Root=$managed;Version=$slot.Version;Launcher=$slot.LauncherPath;LauncherSha256='';GitHubStartupOnly=$true}
+    return @{Root=$managed;Version=$slot.Version;Launcher=$slot.LauncherPath;LauncherSha256='';GitHubStartupOnly=$true
+        GitHubBoot=$Boot;ProcessId=$PID;Agent=$slot.AgentPath;Digest=$Digest}
 }
 
 if($PSBoundParameters.ContainsKey('VerifiedGitHubBoot')){
