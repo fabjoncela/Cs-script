@@ -27,6 +27,12 @@ try{
         if(-not $rejected -or [IO.File]::ReadAllBytes($target)[2] -ne 0 -or
            @(Get-ChildItem -LiteralPath $folder -Force).Count -ne 1){throw 'Conflicting controller replaced existing bytes or left a temp file.'}
     } $entry $file
+    $install=@{PairedUserSid='S-1-5-21-1-2-3-1001';Version='2026.12.22.2';MinimumVersion='2026.12.22.1';
+        ApprovedSourceSha=('1'*40);RuntimeDirectory=$dir;ControllerPath=$file;ControllerProofPath='unused';
+        IndependentVerifierSha256=('2'*64);IndependentRootSha256=('3'*64);ApprovedLegacyArgumentsSha256=('4'*64);
+        ExplicitConsent=$false;ActivateAfterLocalQuit=$true;Confirm=$false}
+    $denied=& (Join-Path $PSScriptRoot 'Install-CafeGitHubHomeFirstSwitch.ps1') @install
+    if($denied -cne 'NotAuthorized'){throw 'First-install command did not require explicit consent.'}
     'PASS: Home controller proof identity and create-only staging; no startup or agent changed.'
 }finally{
     if([IO.File]::Exists($file)){[IO.File]::Delete($file)}

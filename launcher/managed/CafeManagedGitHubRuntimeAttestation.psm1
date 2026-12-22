@@ -341,6 +341,51 @@ function Save-CafePublishedGitHubRuntime {
     [pscustomobject]@{Status='PublishedProofStagedNotInstalled';Family=$slot.Family;Version=$slot.Version;SourceSha=$slot.SourceSha;Directory=$slot.Directory;Tag=$published.Tag}
 }
 
+function Save-CafeGitHubHomeFirstInstallRuntime {
+    [CmdletBinding(SupportsShouldProcess,ConfirmImpact='High')]
+    param(
+        [Parameter(Mandatory)][string]$Version,
+        [Parameter(Mandatory)][string]$MinimumVersion,
+        [Parameter(Mandatory)][ValidatePattern('\A[a-f0-9]{40}\z')][string]$ApprovedSourceSha,
+        [Parameter(Mandatory)][string]$ReleaseDirectory,
+        [Parameter(Mandatory)][ValidatePattern('\A[a-f0-9]{64}\z')][string]$IndependentVerifierSha256,
+        [Parameter(Mandatory)][ValidatePattern('\A[a-f0-9]{64}\z')][string]$IndependentRootSha256,
+        [Parameter(Mandatory)][switch]$ExplicitConsent
+    )
+    # Explicit first install only. Rely on the exact production-workflow
+    # attestation for an independently approved source, not on PR proofs or
+    # an unreviewed release listing. Normal update discovery is not changed.
+    if(-not $ExplicitConsent -or $env:CAFE_LAUNCHER_TEST_MODE -ceq '1' -or -not [Environment]::UserInteractive){return 'NotAuthorized'}
+    $profile=[Environment]::GetFolderPath([Environment+SpecialFolder]::LocalApplicationData)
+    if(-not $profile -or $env:LOCALAPPDATA -ine $profile){return 'NotAuthorized'}
+    $trust=Join-Path $profile 'CafeLauncher\GitHubTrust\Home'
+    $verify=@{Family='Home';Version=$Version;MinimumVersion=$MinimumVersion;SourceSha=$ApprovedSourceSha;
+        ReleaseDirectory=$ReleaseDirectory;VerifierPath=(Join-Path $trust 'gh.exe');TrustedRootPath=(Join-Path $trust 'trusted-root.jsonl');
+        IndependentVerifierSha256=$IndependentVerifierSha256;IndependentRootSha256=$IndependentRootSha256}
+    $verified=Open-CafeGitHubRuntimeInputs @verify
+    if(-not $PSCmdlet.ShouldProcess('Home Agent runtime','Stage the exact GitHub-verified first install without enabling updates')){return 'NotAuthorized'}
+    $root=Get-CafePublishedRuntimeIntakeRoot 'Home'
+    $target=Join-Path $root ('cafe-home-runtime-'+$Version)
+    if([IO.Directory]::Exists($target)){
+        $previous=$verify.Clone()
+        $previous.ReleaseDirectory=$target
+        $checked=Open-CafeGitHubRuntimeInputs @previous
+        $policy=Get-CafeGitHubRuntimePolicy 'Home' $Version $MinimumVersion $ApprovedSourceSha
+        Assert-CafeGitHubMaterializedPayload $target $checked $policy
+        foreach($field in @('ManifestBytes','PackageBytes')){
+            $same=& $script:CoreModule {
+                param([byte[]]$a,[byte[]]$b)
+                return ($a.Length -eq $b.Length -and (Get-CafeManagedSHA $a) -ceq (Get-CafeManagedSHA $b))
+            } $verified.$field $checked.$field
+            if(-not $same){throw 'The existing first-install slot is not the approved runtime. Nothing was replaced.'}
+        }
+    }else{
+        $result=Write-CafeVerifiedRuntimeStage $root $verified $verify $true
+        if($result.Status -cne 'ProofVerifiedSlotNotActivated' -or $result.Directory -ine $target){throw 'First-install runtime verification did not complete.'}
+    }
+    return [pscustomobject]@{Status='FirstInstallRuntimeStagedNotActivated';Version=$Version;SourceSha=$ApprovedSourceSha}
+}
+
 function Open-CafePublishedGitHubRuntimeInputs($Parameters) {
     $family=$Parameters.Family
     $published=Resolve-CafeImmutableGitHubRuntime -Family $family -Version $Parameters.Version -MinimumVersion $Parameters.MinimumVersion
@@ -426,4 +471,4 @@ function Get-CafePublishedRuntimeIntakeRoot([string]$Family,[switch]$ReadOnly) {
     }
     return $root
 }
-Export-ModuleMember -Function Test-CafeGitHubRuntimeRelease,Save-CafeGitHubRuntimeReviewStage,Save-CafeGitHubRuntimePilotSlot,Test-CafeGitHubRuntimePilotSlot,Test-CafePublishedGitHubRuntime,Save-CafePublishedGitHubRuntime,Open-CafePublishedGitHubRuntimeSlot
+Export-ModuleMember -Function Save-CafeGitHubHomeFirstInstallRuntime,Test-CafeGitHubRuntimeRelease,Save-CafeGitHubRuntimeReviewStage,Save-CafeGitHubRuntimePilotSlot,Test-CafeGitHubRuntimePilotSlot,Test-CafePublishedGitHubRuntime,Save-CafePublishedGitHubRuntime,Open-CafePublishedGitHubRuntimeSlot
