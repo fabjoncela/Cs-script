@@ -104,6 +104,26 @@ try{
            (Test-CafeGitHubRuntimeRelease @args).PSObject.Properties.Name -contains 'PackageBytes'){
             throw 'The internal verified-input reader must not be exposed as a public installer or receipt.'
         }
+
+        # Persistence never activates an update. The copied artifacts must
+        # still pass policy independently; a prior receipt or folder is no proof.
+        $stageRoot=Join-Path $temp ('CafeGitHubStage-'+[guid]::NewGuid().ToString('N'))
+        $null=[IO.Directory]::CreateDirectory($stageRoot)
+        $stage=Save-CafeGitHubRuntimeReviewStage @args -ReviewDirectory $stageRoot
+        if($stage.Status -cne 'ProofVerifiedStagedNotActivated' -or
+           (Test-Path -LiteralPath (Join-Path $stageRoot 'current.json')) -or
+           (Test-Path -LiteralPath (Join-Path $stage.Directory 'cafe.bat')) -or
+           (Test-Path -LiteralPath (Join-Path $stage.Directory 'HomeRemote.ps1')) -or
+           @(Get-ChildItem -LiteralPath $stage.Directory -Force).Count -ne 3){throw 'Stage is not an inert exact package inventory.'}
+        Reject {Save-CafeGitHubRuntimeReviewStage @args -ReviewDirectory $stageRoot} 'attempt to overwrite an existing verified stage'
+        Reject {Save-CafeGitHubRuntimeReviewStage @args -ReviewDirectory $temp} 'non-review destination'
+        $readArgs=$args.Clone()
+        $readArgs.ReleaseDirectory=$stage.Directory
+        if((Test-CafeGitHubRuntimeRelease @readArgs).Status -cne 'VerifiedReviewOnly'){throw 'Could not reverify a persisted stage.'}
+        [IO.File]::AppendAllText((Join-Path $stage.Directory 'cafe-core-runtime.zip'),'tamper')
+        Reject {Test-CafeGitHubRuntimeRelease @readArgs} 'modified persisted stage'
+        $readyCount=@(Get-ChildItem -LiteralPath $stageRoot -Force).Count
+        if($readyCount -ne 1){throw 'Collision or refusal left unexpected staging files.'}
         [IO.File]::AppendAllText($exe,'modified')
         Reject {Test-CafeGitHubRuntimeRelease @args} 'modified verifier'
         [IO.File]::WriteAllText($exe,'inert unsigned fixture')

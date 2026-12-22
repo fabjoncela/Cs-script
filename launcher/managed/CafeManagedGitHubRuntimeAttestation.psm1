@@ -137,4 +137,88 @@ function Test-CafeGitHubRuntimeRelease {
     $verified=Open-CafeGitHubRuntimeInputs @PSBoundParameters
     [pscustomobject]@{Status='VerifiedReviewOnly';Family=$verified.Family;Version=$verified.Version;SourceSha=$verified.SourceSha}
 }
-Export-ModuleMember -Function Test-CafeGitHubRuntimeRelease
+
+function Save-CafeGitHubRuntimeReviewStage {
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)][ValidateSet('Core','Home')][string]$Family,
+        [Parameter(Mandatory)][string]$Version,
+        [Parameter(Mandatory)][string]$MinimumVersion,
+        [Parameter(Mandatory)][string]$SourceSha,
+        [Parameter(Mandatory)][string]$ReleaseDirectory,
+        [Parameter(Mandatory)][string]$VerifierPath,
+        [Parameter(Mandatory)][string]$TrustedRootPath,
+        [Parameter(Mandatory)][string]$IndependentVerifierSha256,
+        [Parameter(Mandatory)][string]$IndependentRootSha256,
+        [Parameter(Mandatory)][string]$ReviewDirectory
+    )
+    # Keep the complete signed inputs, not extracted executables. This entry
+    # must never select an installed version or synthesize legacy signatures.
+    $root=& $script:CoreModule {param($p) Get-CafeManagedRoot $p} $ReviewDirectory
+    if([IO.Path]::GetFileName($root) -cnotmatch '\ACafeGitHubStage-[a-f0-9]{32}\z'){
+        throw 'Use an isolated Cafe GitHub review directory.'
+    }
+    $profile=[Environment]::GetFolderPath([Environment+SpecialFolder]::LocalApplicationData)
+    if(-not $profile){throw 'Cannot locate the installed Cafe profile.'}
+    $live=(Join-Path $profile 'CafeLauncher').TrimEnd('\')
+    if($root.Equals($live,[StringComparison]::OrdinalIgnoreCase) -or
+       $root.StartsWith($live+'\',[StringComparison]::OrdinalIgnoreCase)){
+        throw 'Review staging is not allowed in the installed Cafe store.'
+    }
+    $verifyArgs=@{}
+    foreach($name in $PSBoundParameters.Keys){
+        if($name -cne 'ReviewDirectory'){$verifyArgs[$name]=$PSBoundParameters[$name]}
+    }
+    $inputs=Open-CafeGitHubRuntimeInputs @verifyArgs
+    $policy=Get-CafeGitHubRuntimePolicy $inputs.Family $inputs.Version $MinimumVersion $inputs.SourceSha
+    $target=Join-Path $root ($policy.stem+'-'+$inputs.Version)
+    if(Test-Path -LiteralPath $target){throw 'The review stage already exists.'}
+    $temporary=Join-Path $root ('.candidate-'+[guid]::NewGuid().ToString('N'))
+    $copies=@{}
+    $copies[$policy.stem+'.manifest.json']=$inputs.ManifestBytes
+    $copies[$policy.stem+'.zip']=$inputs.PackageBytes
+    $copies['runtime-proof.jsonl']=$inputs.ProofBytes
+    $created=$false
+    try{
+        if(Test-Path -LiteralPath $temporary){throw 'Unexpected review scratch path.'}
+        $null=[IO.Directory]::CreateDirectory($temporary)
+        $created=$true
+        foreach($name in $copies.Keys){
+            $file=Join-Path $temporary $name
+            $expected=[byte[]]$copies[$name]
+            $stream=[IO.FileStream]::new($file,'CreateNew','Write','None')
+            try{$stream.Write($expected,0,$expected.Length);$stream.Flush($true)}
+            finally{$stream.Dispose()}
+        }
+        # Re-open the entire copied artifact set under the same independently
+        # supplied policy. This catches damaged copies before atomic publication.
+        $verifyArgs.ReleaseDirectory=$temporary
+        $checked=Open-CafeGitHubRuntimeInputs @verifyArgs
+        foreach($field in @('ManifestBytes','PackageBytes','ProofBytes')){
+            $same=& $script:CoreModule {
+                param([byte[]]$a,[byte[]]$b)
+                return ($a.Length -eq $b.Length -and (Get-CafeManagedSHA $a) -ceq (Get-CafeManagedSHA $b))
+            } $inputs.$field $checked.$field
+            if(-not $same){throw 'Copied GitHub stage differs from verified inputs.'}
+        }
+        & $script:CoreModule {param($p) Assert-CafeManagedPath $p -Directory} $temporary
+        [IO.Directory]::Move($temporary,$target)
+        $temporary=$null
+        [pscustomobject]@{Status='ProofVerifiedStagedNotActivated';Family=$inputs.Family;Version=$inputs.Version;SourceSha=$inputs.SourceSha;Directory=$target}
+    }finally{
+        if($created -and $temporary -and [IO.Directory]::Exists($temporary)){
+            try{
+                & $script:CoreModule {param($p) Assert-CafeManagedPath $p -Directory} $temporary
+                foreach($name in $copies.Keys){
+                    $item=Join-Path $temporary $name
+                    try{
+                        & $script:CoreModule {param($p) Assert-CafeManagedPath $p -MayBeMissing} $item
+                        [IO.File]::Delete($item)
+                    }catch{}
+                }
+                [IO.Directory]::Delete($temporary,$false)
+            }catch{}
+        }
+    }
+}
+Export-ModuleMember -Function Test-CafeGitHubRuntimeRelease,Save-CafeGitHubRuntimeReviewStage

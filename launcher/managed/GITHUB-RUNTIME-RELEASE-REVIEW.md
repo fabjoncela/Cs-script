@@ -32,6 +32,12 @@ to accept these inputs. The 2026.12.22.1 unsigned candidate is not assumed live.
   The public verifier returns a review receipt only. Its private reader now returns precisely the held validated bytes and proof for the future staging path, without writing or activating a candidate. Never treat the public receipt as permission to
   launch a file from a later path. A hash without proof is never enough.
 
+Save-CafeGitHubRuntimeReviewStage copies only the attested manifest, archive
+and proof into a new inert review directory and reverifies the copy before
+publication into that directory. It does not extract executable entries,
+write an activation pointer, or modify the installed Cafe folder. Reading
+the staged package later must reverify it under independently enrolled trust.
+
 ## Remaining integration gates (do not publish before completion)
 
 1. The integration branch joins the recovered Managed Home installer at 78f1bbb (with fixture repair c2106d6) and the GitHub runtime verifier. The recovered clean-install phases still use the legacy detached-signature store.

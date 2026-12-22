@@ -7,6 +7,24 @@ This file gives Codex and maintainers the operational context needed to work saf
 - Generated from the unique `# CAFE_RELEASE` marker in `cafe.bat` by `tools/Update-Context.ps1`.
 <!-- END GENERATED LAUNCHER STATE -->
 
+### Release trust going forward
+
+For future Managed Cafe and Home Agent releases, GitHub Actions must
+automatically generate artifact attestations for the exact release files.
+Windows must verify the expected repository, release workflow, source,
+package family, and allowed version before staging or activation. Do not
+require the owner to run a ProDesk signing script, enter a signing passphrase,
+or buy a Windows code-signing certificate. GitHub build proof does not replace
+Windows Authenticode or remove Windows security prompts. Do not introduce
+unsigned or hash-only silent updates, and leave Web Runner updates unchanged.
+
+Rollout status: the GitHub route is in review, not live. The isolated review
+stage retains and rechecks the proof, manifest, and archive without launching
+anything or changing a live store. Existing installs keep their current trust
+rules until a separately verified first switch and paired rollback are proven.
+Do not silently alter those trust rules or revive manual signing as the
+default for new releases.
+
 ## Branch and shipping rules
 
 - Continue work on the currently checked-out branch by default. Do not create a new branch for each task or change; create a branch only when the user explicitly asks for one. A branch is a line of development, not a substitute for a commit: keep related edits together on the current branch and make commits only when requested.
