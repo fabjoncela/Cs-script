@@ -231,6 +231,29 @@ try{
             if($case.Child){try{if(-not $case.Child.HasExited){$case.Child.Kill()};$null=$case.Child.WaitForExit(5000)}finally{$case.Child.Dispose();$case.Child=$null}}
         }
         'PASS: disposable Windows worker PID and start time; stale, wrong-process and wrong-build health rejected before confirmation. No paired agent or task changed.'
+        & $m {
+            param($folder)
+            $script:FixturePublishedFolder=$folder
+            $script:FixturePublishedMismatch=$false
+            function script:Resolve-CafeImmutableGitHubRuntime {
+                param($Family,$Version,$MinimumVersion)
+                $assets=@{}
+                foreach($name in @('cafe-core-runtime.manifest.json','cafe-core-runtime.zip','runtime-proof.jsonl')){
+                    $file=Get-Item -LiteralPath (Join-Path $script:FixturePublishedFolder $name)
+                    $hash=(Get-FileHash -LiteralPath $file.FullName).Hash.ToLowerInvariant()
+                    if($script:FixturePublishedMismatch -and $name -ceq 'runtime-proof.jsonl'){$hash='0'*64}
+                    $assets[$name]=@{Bytes=$file.Length;Sha256=$hash}
+                }
+                [pscustomobject]@{SourceSha=('1'*40);Tag=('cafe-github-core-v'+$Version);Assets=$assets}
+            }
+        } $dir
+        $publishedArgs=$args.Clone()
+        $publishedArgs.Remove('SourceSha')
+        if((Test-CafePublishedGitHubRuntime @publishedArgs).Status -cne 'PublishedProofVerifiedNotInstalled'){
+            throw 'Immutable release metadata and verified bytes did not compose.'
+        }
+        & $m {$script:FixturePublishedMismatch=$true}
+        Reject {Test-CafePublishedGitHubRuntime @publishedArgs} 'proof bytes differ from immutable published assets'
         [IO.File]::AppendAllText($exe,'modified')
         Reject {Test-CafeGitHubRuntimeRelease @args} 'modified verifier'
         [IO.File]::WriteAllText($exe,'inert unsigned fixture')

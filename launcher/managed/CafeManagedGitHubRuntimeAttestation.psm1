@@ -8,6 +8,8 @@ $script:Workflow='.github/workflows/cafe-managed-github-release.yml'
 $script:TrustModule=Import-Module (Join-Path $PSScriptRoot 'CafeManagedInstallerAttestation.psm1') -PassThru -DisableNameChecking
 $script:CoreModule=Import-Module (Join-Path $PSScriptRoot '../../home-remote/managed/CafeManagedCore.psm1') -PassThru -DisableNameChecking
 
+Import-Module (Join-Path $PSScriptRoot 'CafeManagedGitHubReleaseLocator.psm1') -DisableNameChecking
+
 function Get-CafeGitHubRuntimePolicy {
     param([ValidateSet('Core','Home')][string]$Family,[string]$Version,[string]$MinimumVersion,[string]$SourceSha)
     $order=& $script:CoreModule {param($v) Get-CafeManagedVersion $v} $Version
@@ -297,4 +299,33 @@ function Save-CafeGitHubRuntimeStageInternal($Parameters,[string]$ReviewDirector
         }
     }
 }
-Export-ModuleMember -Function Test-CafeGitHubRuntimeRelease,Save-CafeGitHubRuntimeReviewStage,Save-CafeGitHubRuntimePilotSlot,Test-CafeGitHubRuntimePilotSlot
+
+function Test-CafePublishedGitHubRuntime {
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)][ValidateSet('Core','Home')][string]$Family,
+        [Parameter(Mandatory)][string]$Version,
+        [Parameter(Mandatory)][string]$MinimumVersion,
+        [Parameter(Mandatory)][string]$ReleaseDirectory,
+        [Parameter(Mandatory)][string]$VerifierPath,
+        [Parameter(Mandatory)][string]$TrustedRootPath,
+        [Parameter(Mandatory)][string]$IndependentVerifierSha256,
+        [Parameter(Mandatory)][string]$IndependentRootSha256
+    )
+    $published=Resolve-CafeImmutableGitHubRuntime -Family $Family -Version $Version -MinimumVersion $MinimumVersion
+    $verify=@{SourceSha=$published.SourceSha}
+    foreach($name in $PSBoundParameters.Keys){$verify[$name]=$PSBoundParameters[$name]}
+    $approved=Open-CafeGitHubRuntimeInputs @verify
+    $stem='cafe-'+$Family.ToLowerInvariant()+'-runtime'
+    $items=@{'runtime-proof.jsonl'=$approved.ProofBytes}
+    $items[$stem+'.manifest.json']=$approved.ManifestBytes
+    $items[$stem+'.zip']=$approved.PackageBytes
+    foreach($name in $items.Keys){
+        $bytes=[byte[]]$items[$name]
+        $asset=$published.Assets[$name]
+        $digest=& $script:CoreModule {param($b) Get-CafeManagedSHA $b} $bytes
+        if($bytes.Length -ne $asset.Bytes -or $digest -cne $asset.Sha256){throw 'Verified file differs from the immutable release asset.'}
+    }
+    [pscustomobject]@{Status='PublishedProofVerifiedNotInstalled';Family=$Family;Version=$Version;SourceSha=$approved.SourceSha;Tag=$published.Tag}
+}
+Export-ModuleMember -Function Test-CafeGitHubRuntimeRelease,Save-CafeGitHubRuntimeReviewStage,Save-CafeGitHubRuntimePilotSlot,Test-CafeGitHubRuntimePilotSlot,Test-CafePublishedGitHubRuntime

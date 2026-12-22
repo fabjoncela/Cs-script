@@ -55,6 +55,13 @@ disposable Windows process ID and start time against simulated poll replies,
 rejecting stale or mismatched evidence before selecting the new version.
 No paired Home Agent or scheduled task is started by this fixture.
 
+Published candidate discovery now resolves an exact immutable GitHub release
+by family/version, rejects unexpected assets, then resolves its exact commit
+from the protected release tag. The composed verifier checks the same held
+artifact bytes against both GitHub provenance and the immutable asset digests.
+Metadata alone is not execution approval. No GitHub runtime release or
+production first-switch installer is published by these commands.
+
 ## Remaining integration gates (do not publish before completion)
 
 1. The integration branch joins the recovered Managed Home installer at 78f1bbb (with fixture repair c2106d6) and the GitHub runtime verifier. The recovered clean-install phases still use the legacy detached-signature store.

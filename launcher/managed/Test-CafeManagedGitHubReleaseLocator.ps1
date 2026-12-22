@@ -1,0 +1,58 @@
+#Requires -Version 5.1
+$ErrorActionPreference='Stop'
+Set-StrictMode -Version Latest
+$m=Import-Module (Join-Path $PSScriptRoot 'CafeManagedGitHubReleaseLocator.psm1') -PassThru -Force -DisableNameChecking
+& $m {
+    $script:FixtureMode='normal'
+    function script:Get-CafeImmutableGitHubJson([string]$Relative){
+        if($Relative -cmatch 'releases/tags/(cafe-github-(core|home)-v[0-9.]+)$'){
+            $tag=$Matches[1];$family=$Matches[2]
+            $assets=@(foreach($n in @("cafe-$family-runtime.manifest.json","cafe-$family-runtime.zip",'runtime-proof.jsonl')){
+                [pscustomobject]@{name=$n;state='uploaded';digest=('sha256:'+('1'*64));size=200;
+                    browser_download_url="https://github.com/fabjoncela/Cs-script/releases/download/$tag/$n"}
+            })
+            if($script:FixtureMode -ceq 'redirect'){$assets[0].browser_download_url='https://example.invalid/elsewhere'}
+            if($script:FixtureMode -ceq 'duplicate'){$assets[1]=$assets[0]}
+            if($script:FixtureMode -ceq 'extra'){$assets+=@($assets[0])}
+            if($script:FixtureMode -ceq 'oversized'){$assets[0].size=32MB}
+            if($script:FixtureMode -ceq 'missingDigest'){$assets[0].digest=$null}
+            if($script:FixtureMode -ceq 'otherFamily'){$assets[1].name='other.zip'}
+            return [pscustomobject]@{tag_name=$tag;immutable=($script:FixtureMode -cne 'mutable');
+                draft=($script:FixtureMode -ceq 'draft');published_at='2026-12-22T12:00:00Z';assets=$assets}
+        }
+        if($Relative -cmatch 'git/ref/tags/(cafe-github-(?:core|home)-v[0-9.]+)$'){
+            $ref='refs/tags/'+$Matches[1]
+            if($script:FixtureMode -ceq 'wrongRef'){$ref+='-extra'}
+            $type=if($script:FixtureMode -cin @('annotated','nested')){'tag'}else{'commit'}
+            return [pscustomobject]@{ref=$ref;object=@{type=$type;sha=('2'*40)}}
+        }
+        if($Relative -ceq ('git/tags/'+('2'*40))){
+            $type=if($script:FixtureMode -ceq 'nested'){'tag'}else{'commit'}
+            return [pscustomobject]@{tag='cafe-github-home-v2026.12.22.2';sha=('2'*40);object=@{type=$type;sha=('3'*40)}}
+        }
+        throw 'Unexpected fixture API route.'
+    }
+}
+$base=@{Family='Home';Version='2026.12.22.2';MinimumVersion='2026.12.22.1'}
+function Mode([string]$Name){& $m {param($v)$script:FixtureMode=$v} $Name}
+function Reject([hashtable]$Arguments,[string]$Label){
+    $rejected=$false
+    try{$null=Resolve-CafeImmutableGitHubRuntime @Arguments}catch{$rejected=$true}
+    if(-not $rejected){throw "Accepted invalid release: $Label"}
+}
+$homeResult=Resolve-CafeImmutableGitHubRuntime @base
+if($homeResult.Status -cne 'ImmutableReleaseLocatedNotVerified' -or $homeResult.SourceSha -cne ('2'*40) -or $homeResult.Assets.Count -ne 3){throw 'Incorrect lightweight tag resolution.'}
+$core=Resolve-CafeImmutableGitHubRuntime -Family Core -Version '2026.12.22.2' -MinimumVersion '2026.12.22.1'
+if(-not $core.Assets.ContainsKey('cafe-core-runtime.zip') -or $core.Assets.ContainsKey('cafe-home-runtime.zip')){throw 'Core resolved a Home asset.'}
+Mode annotated
+if((Resolve-CafeImmutableGitHubRuntime @base).SourceSha -cne ('3'*40)){throw 'Incorrect annotated tag resolution.'}
+foreach($kind in @('mutable','draft','redirect','duplicate','extra','oversized','missingDigest','otherFamily','wrongRef','nested')){
+    Mode $kind
+    Reject $base $kind
+}
+Mode normal
+$base.MinimumVersion=$base.Version
+Reject $base 'equal version'
+$base.MinimumVersion='2027.01.01.1'
+Reject $base 'downgrade'
+'PASS: exact immutable Core and Home candidate discovery, annotated tags and fail-closed metadata. No release was downloaded, published, or installed.'

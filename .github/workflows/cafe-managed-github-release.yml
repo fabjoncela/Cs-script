@@ -23,6 +23,7 @@ jobs:
         shell: powershell
         run: |
           $ErrorActionPreference='Stop'
+          & ./launcher/managed/Test-CafeManagedGitHubReleaseLocator.ps1
           & ./launcher/managed/Test-CafeManagedGitHubRuntimeAttestation.ps1
           & ./launcher/managed/Test-CafeGitHubHomeSetupReview.ps1
           & ./launcher/managed/Test-CafeManagedInstallerAttestation.ps1
