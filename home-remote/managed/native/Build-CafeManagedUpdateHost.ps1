@@ -2,14 +2,15 @@
 [CmdletBinding()]
 param(
     [Parameter(Mandatory)][string]$OutputDirectory,
-    [switch]$Fixture,[switch]$ControllerPreview
+    [switch]$Fixture,[switch]$ControllerPreview,[switch]$ReleaseCandidate
 )
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 
-if ($Fixture -and $ControllerPreview) { throw 'Choose one build kind.' }
-if (-not $Fixture -and -not $ControllerPreview) {
-    throw 'Production setup and sign-in routes are not implemented. No production executable was built.'
+$buildKinds=@(@($Fixture,$ControllerPreview,$ReleaseCandidate)|Where-Object {$_.IsPresent})
+if ($buildKinds.Count -gt 1) { throw 'Choose one build kind.' }
+if ($buildKinds.Count -eq 0) {
+    throw 'Production deployment has not been verified. No production executable was built.'
 }
 $entry = 'Invoke-CafeManagedHomeController.ps1'
 $managed = Split-Path -Parent $PSScriptRoot
@@ -44,7 +45,7 @@ if (-not (Test-Path -LiteralPath $csc -PathType Leaf)) { throw 'The fixed x64 Wi
 $stage = Join-Path $parent ('.cafe-home-native-build-' + [guid]::NewGuid().ToString('N'))
 $stageFiles = [Collections.Generic.List[string]]::new()
 $publicStage = Join-Path $stage 'output'
-$exeName = if ($Fixture) { 'CafeManagedUpdateHost.Fixture.exe' } else { 'CafeManagedUpdateHost.Preview.exe' }
+$exeName = if ($Fixture) { 'CafeManagedUpdateHost.Fixture.exe' } elseif ($ReleaseCandidate) { 'CafeManagedUpdateHost.exe' } else { 'CafeManagedUpdateHost.Preview.exe' }
 $exe = Join-Path $publicStage $exeName
 try {
     $null = [IO.Directory]::CreateDirectory($publicStage)
@@ -107,7 +108,7 @@ try {
     if ($LASTEXITCODE -ne 0 -or -not [IO.File]::Exists($exe)) { throw 'Native Home controller compilation failed.' }
     [IO.Directory]::Move($publicStage, $output)
     [pscustomobject]@{
-        Status = if ($Fixture) { 'InertFixture' } else { 'ControllerPreviewNotInstallable' }
+        Status = if ($Fixture) { 'InertFixture' } elseif ($ReleaseCandidate) { 'UnsignedReleaseCandidate' } else { 'ControllerPreviewNotInstallable' }
         Executable = Join-Path $output $exeName
         Sha256 = (Get-FileHash -LiteralPath (Join-Path $output $exeName) -Algorithm SHA256).Hash.ToLowerInvariant()
     }

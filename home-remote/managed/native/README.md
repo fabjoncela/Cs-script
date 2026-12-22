@@ -1,6 +1,6 @@
-# Native Home controller dispatch (scaffolding)
+# Native Home controller and unsigned release candidate
 
-The draft controller dispatches scheduled updates, Windows sign-in, and Desktop launch only when the fixed installed controller matches the publisher-signed route intent and the committed per-user approval. It does not yet implement the initial Windows setup and enrollment. The setup transaction retains the exact signed intent and signature; the controller requires the committed digest and prepared witness before using them. Do not use the inert fixture or this preview as a production controller. The normal build explicitly refuses to emit a production executable. The local session observer checks the documented Windows Terminal Services inventory twice and defers on ambiguity; it is an extra gate, not proof that no legacy worker exists. Use -ControllerPreview only for an offline build check; the filename is deliberately not the installed controller name.
+The controller handles scheduled updates, Windows sign-in, and Desktop launch from a verified committed clean enrollment or the separately verified legacy-route path. Clean setup is driven by the local Install-CafeManagedHomeBaseline.ps1 phases, not the old Settings migration command. The default native build still refuses production output. ControllerPreview is for offline checks only. ReleaseCandidate builds the actual native controller for independent release review and detached manifest preparation; the result is unsigned and cannot be installed. It does not allow deployment, or establish a passed paired Windows install, update, or rollback.
 
 The Windows x64 .NET Framework launcher accepts one case-sensitive argument:
 
