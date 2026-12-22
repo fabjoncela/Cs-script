@@ -541,7 +541,11 @@ function Invoke-CafeVerifiedHomeCheckInProbe {
                -not $result.Result -or $result.Result.Length -gt 2048){return 'ProbeRejected'}
         }
         $receipt=$result.Result|ConvertFrom-Json -ErrorAction Stop
-        if($receipt.nonce -cne $nonce -or $receipt.LastSuccessfulPollUtcTicks -isnot [long] -or $receipt.LastSuccessfulPollUtcTicks -lt $request){return 'ProbeRejected'}
+        if($receipt.nonce -cne $nonce){Write-Verbose 'Probe nonce mismatch.'; return 'ProbeRejected'}
+        if($receipt.LastSuccessfulPollUtcTicks -isnot [long] -or $receipt.LastSuccessfulPollUtcTicks -lt $request){
+            Write-Verbose 'Probe poll timestamp was missing or predated the request.'
+            return 'ProbeRejected'
+        }
         $validate=@{ReadHealth={param($ignored) $receipt}.GetNewClosure()}
         $ticket=@{ProcessId=$id;ProcessStartedUtcTicks=$sameStarted}
         $accepted=& $script:GitHubSupervisor {
@@ -558,8 +562,9 @@ function Invoke-CafeVerifiedHomeCheckInProbe {
             $alive=-not $process.HasExited
             $process.StandardInput.Close()
             if(-not $process.WaitForExit(3500)){return 'ProbeExitUnconfirmed'}
-            if($process.ExitCode -ne 0 -or -not $errors.Wait(1000) -or $errors.Result -or
-               -not $alive -or $usable -isnot [bool] -or -not $usable){return 'ProbeRejected'}
+            if($process.ExitCode -ne 0){Write-Verbose 'Probe exited with an error.'; return 'ProbeRejected'}
+            if(-not $errors.Wait(1000) -or $errors.Result){Write-Verbose 'Probe diagnostic stream was not clean.'; return 'ProbeRejected'}
+            if(-not $alive -or $usable -isnot [bool] -or -not $usable){Write-Verbose 'Installer did not accept the live probe.'; return 'ProbeRejected'}
         }
         return [pscustomobject]@{Status='PairedCheckInProbePassed';Version=$slot.Version;SourceSha=$slot.SourceSha}
     }catch{Write-Verbose ('Probe failed before completion.');return 'ProbeRejected'}
