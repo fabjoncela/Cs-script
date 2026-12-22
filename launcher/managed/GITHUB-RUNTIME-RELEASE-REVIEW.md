@@ -89,6 +89,17 @@ authenticated production controller still has to supply verifier enrollment
 and the live handoff and recovery from the currently running paired worker.
 
 
+The Home publication job is separate and off by default. A maintainer must
+configure required review on the cafe-home-production GitHub environment,
+restrict the protected Home release tags, and attest the exact pilot source
+using the CAFE_HOME_PAIRED_PILOT_SHA variable there. The environment also
+requires CAFE_IMMUTABILITY_READ_TOKEN with repository Administration read only.
+Do not set the pilot SHA until the exact source passed the paired launch and
+rollback. The publishing job can only upload the fixed manifest, ZIP and
+proof, verifies provenance and draft digests, and never sets Home as Latest.
+The portable installer and Web Runner do not use this publisher.
+
+
 ## Remaining integration gates (do not publish before completion)
 
 1. The integration branch joins the recovered Managed Home installer at 78f1bbb (with fixture repair c2106d6) and the GitHub runtime verifier. The recovered clean-install phases still use the legacy detached-signature store.

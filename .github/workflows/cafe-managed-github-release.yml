@@ -8,6 +8,11 @@ on:
       - 'home-remote/HomeRemote.ps1'
       - 'cafe.bat'
   workflow_dispatch:
+    inputs:
+      publish_home:
+        description: Publish the exact Home tag after paired pilot approval
+        type: boolean
+        default: false
 permissions:
   contents: read
 
@@ -143,3 +148,30 @@ jobs:
           path: ${{ runner.temp }}/CafeGitHubRuntime/*
           retention-days: 7
           if-no-files-found: error
+
+  publish-home:
+    if: github.event_name == 'workflow_dispatch' && inputs.publish_home && github.repository == 'fabjoncela/Cs-script' && startsWith(github.ref, 'refs/tags/cafe-github-home-v')
+    needs: candidate
+    environment: cafe-home-production
+    concurrency:
+      group: cafe-home-production
+      cancel-in-progress: false
+    runs-on: windows-2025
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@70fc10c6e5e1ce46ad2ea6f2b72d43f7d47b13c3 # v8.0.0
+        with:
+          name: cafe-github-runtime-review-not-for-install
+          path: ${{ runner.temp }}/CafeHomePublish
+      - name: Verify, publish, and confirm immutable Home runtime
+        shell: powershell
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CAFE_IMMUTABILITY_READ_TOKEN: ${{ secrets.CAFE_IMMUTABILITY_READ_TOKEN }}
+          APPROVED_PAIRED_PILOT_SHA: ${{ vars.CAFE_HOME_PAIRED_PILOT_SHA }}
+        run: ./launcher/managed/Publish-CafeGitHubHomeRuntime.ps1 -ReleaseDirectory (Join-Path $env:RUNNER_TEMP 'CafeHomePublish')
