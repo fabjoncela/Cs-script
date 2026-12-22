@@ -18,7 +18,7 @@ $runKey='HKCU:\Software\Microsoft\Windows\CurrentVersion\Run'
 $runName='CafeLauncherHomeRemote'
 $actionsBasic=@('open-steam','open-nvidia','open-cafe','detect-pc')
 $actionsAdvanced=@('apply-profile','apply-graphics','play-exec','logfc','rdyrepeek','do-all')
-$actionsSession=@('close-cs2','end-cs2')
+$actionsSession=@('close-cs2','end-cs2','shutdown-pc')
 $actionsHome=$actionsBasic+$actionsAdvanced+$actionsSession
 $revokePending=Join-Path $root 'UnpairPending'
 $psExe=Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
@@ -427,6 +427,7 @@ function Write-HomeRemoteLog([string]$Action,[string]$Result,[long]$ElapsedMs=0)
         'do-all' {'Do All'}
         'close-cs2' {'Close CS2'}
         'end-cs2' {'End CS2 task'}
+        'shutdown-pc' {'Shut down gaming PC'}
         default {return}
     }
     $outcome=switch -CaseSensitive ($Result) {
@@ -443,6 +444,10 @@ function Write-HomeRemoteLog([string]$Action,[string]$Result,[long]$ElapsedMs=0)
         'cs2_target_changed' {'prior CS2 instance not available; no task ended'}
         'cs2_target_unverified' {'could not verify one Steam CS2 process'}
         'cs2_access_denied' {'Windows denied access'}
+        'shutdown_requested' {'normal shutdown requested; PC off not confirmed'}
+        'shutdown_unconfirmed' {'shutdown acceptance unknown; do not replay'}
+        'shutdown_rejected' {'Windows did not accept normal shutdown'}
+        'shutdown_cs2_unverified' {'CS2 status could not be verified; no shutdown requested'}
         'completed' {'completed'}
         'partial' {'partially completed'}
         'skipped' {'skipped'}
@@ -804,14 +809,57 @@ function Test-HomeCS2SessionJob($Job) {
     if($Job.action -ceq 'end-cs2'){
         return ($closeId -is [string] -and $closeId -cmatch '\A[A-Za-z0-9_-]{43}\z' -and $closeId -cne $Job.id)
     }
-    return ($Job.action -ceq 'close-cs2' -and 'close_id' -cnotin $names)
+    return ($Job.action -cin @('close-cs2','shutdown-pc') -and 'close_id' -cnotin $names)
+}
+
+function Get-HomeShutdownCS2State {
+    try{
+        $games=@([Diagnostics.Process]::GetProcessesByName('cs2'))
+        try{
+            # Any CS2 process in any session blocks a system-wide shutdown.
+            if($games.Count){return 'running'}
+            return 'closed'
+        }finally{foreach($game in $games){$game.Dispose()}}
+    }catch{return 'unknown'}
+}
+
+function Invoke-HomeNormalShutdown {
+    # Fixed local Windows executable and arguments. /t 0 is essential:
+    # a positive shutdown.exe timeout implies /f. No force or elevation.
+    $exe=Join-Path ([Environment]::SystemDirectory) 'shutdown.exe'
+    $process=Start-Process -FilePath $exe -ArgumentList @('/s','/t','0') -WindowStyle Hidden -PassThru -ErrorAction Stop
+    try{
+        if(-not $process.WaitForExit(5000)){return 'shutdown_unconfirmed'}
+        if($process.ExitCode -eq 0){return 'shutdown_requested'}
+        return 'shutdown_rejected'
+    }finally{$process.Dispose()}
+}
+
+function Start-HomeShutdownAction($Job,$Config,$State,$Attempted) {
+    if(-not (Test-HomeCS2SessionJob $Job) -or $Job.action -cne 'shutdown-pc'){return 'failed'}
+    # The backend claims each job exactly once. Also suppress a repeated job
+    # within this worker even if its receipt was lost. No restart/retry path
+    # invokes the shutdown executable a second time for this claim.
+    if(-not $Attempted.Add($Job.id)){return 'shutdown_unconfirmed'}
+    try{
+        $fresh=Read-HomeConfig
+        if($State.Paused -or $State.Quitting -or -not (Test-HomeMode) -or
+           -not (Test-HomeUnlockedDesktop) -or $fresh.Origin -cne $Config.Origin -or
+           $fresh.Token -cne $Config.Token -or 'shutdown-pc' -cnotin $fresh.Allowed){
+            return 'not_ready'
+        }
+        $game=Get-HomeShutdownCS2State
+        if($game -ceq 'running'){return 'blocked_cs2'}
+        if($game -cne 'closed'){return 'shutdown_cs2_unverified'}
+        try{return Invoke-HomeNormalShutdown}catch{return 'shutdown_unconfirmed'}
+    }catch{return 'not_ready'}
 }
 
 function Start-HomeCS2SessionAction($Job,$Config,$State,$Force) {
     $target=$null
     $confirmationAge=$null
     $forceAction=$Job.action -ceq 'end-cs2'
-    if(-not (Test-HomeCS2SessionJob $Job)){return 'failed'}
+    if($Job.action -cnotin @('close-cs2','end-cs2') -or -not (Test-HomeCS2SessionJob $Job)){return 'failed'}
     try{
         # Force authorization is single-use, local, and never survives a restart.
         if($forceAction){
@@ -1507,7 +1555,7 @@ function Get-HomeAdvertisedActions($Config,[bool]$Ready,[ref]$PlayBlocker) {
 }
 
 function Invoke-HomeAgentPoll($Config,[bool]$Ready,[ref]$RetryV2After,[bool]$Paused=$false,[bool]$LauncherMissing=$false,
-                              [ref]$SessionNegotiated) {
+                              [ref]$SessionNegotiated,[ref]$ShutdownNegotiated) {
     $reportPause=$Paused -and -not $Ready
     $now=[DateTime]::UtcNow.Ticks
     if($now -ge $RetryV2After.Value){
@@ -1517,6 +1565,12 @@ function Invoke-HomeAgentPoll($Config,[bool]$Ready,[ref]$RetryV2After,[bool]$Pau
             $sessionAllowed=@()
             if($SessionNegotiated -and $SessionNegotiated.Value -and $Ready){
                 $sessionAllowed=@($Config.Allowed | Where-Object {$_ -cin $actionsSession})
+                # Negotiate the new action independently of legacy session controls.
+                if('shutdown-pc' -cin $sessionAllowed -and
+                   (-not $ShutdownNegotiated -or -not $ShutdownNegotiated.Value -or
+                    (Get-HomeShutdownCS2State) -cne 'closed')){
+                    $sessionAllowed=@($sessionAllowed | Where-Object {$_ -cne 'shutdown-pc'})
+                }
                 if('close-cs2' -cnotin $sessionAllowed){$sessionAllowed=@($sessionAllowed | Where-Object {$_ -cne 'end-cs2'})}
                 if($sessionAllowed.Count -and -not (Test-HomeUnlockedDesktop)){
                     $playBlocker='desktop_locked'
@@ -1531,6 +1585,7 @@ function Invoke-HomeAgentPoll($Config,[bool]$Ready,[ref]$RetryV2After,[bool]$Pau
                 # Rollback to an older v2 backend may reject these action names.
                 # Retry the negotiation once, without sending session permissions.
                 $SessionNegotiated.Value=$false
+                if($ShutdownNegotiated){$ShutdownNegotiated.Value=$false}
                 $sessionAllowed=@()
                 $answer=Call-Home $Config.Origin $Config.Token '/device/v2/poll' @{ready=$Ready;allowed=$available} $reportPause $playBlocker
             }
@@ -1540,6 +1595,12 @@ function Invoke-HomeAgentPoll($Config,[bool]$Ready,[ref]$RetryV2After,[bool]$Pau
                 $SessionNegotiated.Value=$feature -is [bool] -and $feature
                 if(-not $SessionNegotiated.Value){$sessionAllowed=@()}
             }
+            if($ShutdownNegotiated){
+                $feature=if($answer -is [Collections.IDictionary]){$answer['shutdown_v1']}
+                         elseif($answer -and $answer.PSObject.Properties['shutdown_v1']){$answer.shutdown_v1}
+                $ShutdownNegotiated.Value=$feature -is [bool] -and $feature
+                if(-not $ShutdownNegotiated.Value){$sessionAllowed=@($sessionAllowed | Where-Object {$_ -cne 'shutdown-pc'})}
+            }
             return @{Version=2;Answer=$answer;Allowed=($available+$sessionAllowed)}
         }catch{
             # Legacy dashboards return 400 for unknown device paths. This fallback
@@ -1547,6 +1608,7 @@ function Invoke-HomeAgentPoll($Config,[bool]$Ready,[ref]$RetryV2After,[bool]$Pau
             $response=$_.Exception.Response
             if(-not $response -or [int]$response.StatusCode -notin @(400,404,405,501)){throw}
             if($SessionNegotiated){$SessionNegotiated.Value=$false}
+            if($ShutdownNegotiated){$ShutdownNegotiated.Value=$false}
             $RetryV2After.Value=$now+[TimeSpan]::FromSeconds(60).Ticks
         }
     }
@@ -1571,7 +1633,7 @@ function New-CafeHomeErrorReport([string]$Build,$Diagnostic) {
     $action=[string]$Diagnostic.Action
     $step=[string]$Diagnostic.Step
     $result=[string]$Diagnostic.Result
-    if($action -cnotin @('none','open-steam','open-nvidia','open-cafe','detect-pc','apply-profile','apply-graphics','play-exec','logfc','rdyrepeek','do-all','close-cs2','end-cs2') -or
+    if($action -cnotin @('none','open-steam','open-nvidia','open-cafe','detect-pc','apply-profile','apply-graphics','play-exec','logfc','rdyrepeek','do-all','close-cs2','end-cs2','shutdown-pc') -or
        $step -cnotin @('configuration','poll','validate-job','preflight','execute-action','publish-result') -or
        $result -cnotin @('not_found','not_ready','failed','partial','interrupted','unreachable','rejected','endpoint_busy','endpoint_error','endpoint_denied')){
         return
@@ -1690,7 +1752,7 @@ function Show-CafeHomeErrorReport([string]$Build,$Diagnostic,$MenuState) {
 
 function Set-CafeHomeAgentError($State,[string]$Action,[string]$Step,[string]$Result,[long]$ElapsedMs) {
     # Ignore identical repeated failures during an outage; never log raw text.
-    if($Action -cnotin @('none','open-steam','open-nvidia','open-cafe','detect-pc','apply-profile','apply-graphics','play-exec','logfc','rdyrepeek','do-all','close-cs2','end-cs2')){$Action='none'}
+    if($Action -cnotin @('none','open-steam','open-nvidia','open-cafe','detect-pc','apply-profile','apply-graphics','play-exec','logfc','rdyrepeek','do-all','close-cs2','end-cs2','shutdown-pc')){$Action='none'}
     if($Step -cnotin @('configuration','poll','validate-job','preflight','execute-action','publish-result') -or
        $Result -cnotin @('not_found','not_ready','failed','partial','interrupted','unreachable','rejected','endpoint_busy','endpoint_error','endpoint_denied')){return}
     $key=$Action+'|'+$Step+'|'+$Result
@@ -1709,6 +1771,8 @@ function Set-CafeHomeAgentError($State,[string]$Action,[string]$Step,[string]$Re
 function Invoke-HomeAgentWork($State,$Wake,$Managed) {
     $retryV2After=[long]0
     $sessionNegotiated=$false
+    $shutdownNegotiated=$false
+    $shutdownAttempted=[Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
     $sessionOrigin=$null
     $sessionToken=$null
     $force=@{}
@@ -1727,6 +1791,7 @@ function Invoke-HomeAgentWork($State,$Wake,$Managed) {
             $cfg=Read-HomeConfig
             if($cfg.Origin -cne $sessionOrigin -or $cfg.Token -cne $sessionToken){
                 $sessionNegotiated=$false
+                $shutdownNegotiated=$false
                 $sessionOrigin=$cfg.Origin
                 $sessionToken=$cfg.Token
             }
@@ -1752,7 +1817,7 @@ function Invoke-HomeAgentWork($State,$Wake,$Managed) {
             }
             $diagnosticStep='poll'
             $diagnosticClock.Restart()
-            $poll=Invoke-HomeAgentPoll $cfg $isReady ([ref]$retryV2After) ($State.Paused -and -not $State.Quitting) $launcherMissing ([ref]$sessionNegotiated)
+            $poll=Invoke-HomeAgentPoll $cfg $isReady ([ref]$retryV2After) ($State.Paused -and -not $State.Quitting) $launcherMissing ([ref]$sessionNegotiated) ([ref]$shutdownNegotiated)
             $answer=$poll.Answer
             $State.LastWake=ConvertTo-HomeWakeSummary $answer.last_wake ([DateTimeOffset]::UtcNow.ToUnixTimeSeconds())
             $State.LastPoll=[DateTime]::UtcNow.Ticks
@@ -1799,6 +1864,7 @@ function Invoke-HomeAgentWork($State,$Wake,$Managed) {
                     $preflightMs=$elapsed.ElapsedMilliseconds
                     $diagnosticClock.Restart()
                     if($basic){$result=Start-HomeAction $action $fresh.Launcher $Managed $lease $id}
+                    elseif($action -ceq 'shutdown-pc'){$result=Start-HomeShutdownAction $job $fresh $State $shutdownAttempted}
                     elseif($sessionAction){$result=Start-HomeCS2SessionAction $job $fresh $State $force}
                     elseif($advanced){
                         $State.AdvancedBusy=$true
@@ -2159,7 +2225,8 @@ function Show-HomeAgentTray($Managed) {
                      'Test-HomeAdvancedJob','Test-HomeV2JobFields','Start-HomeAdvancedAction','Read-HomeDoAllDetail','Get-HomeAdvertisedActions','Invoke-HomeAgentPoll','Set-CafeHomeAgentError')
         $functions+=@('Initialize-HomeCS2ProcessApi','Test-HomeCS2FixedFile','Read-HomeCS2SteamMetadata',
                       'Test-HomeCS2SteamImage','Get-HomeCS2SessionId','Get-HomeCS2SessionProcessIds','Open-HomeCS2SessionProcess',
-                      'Clear-HomeCS2ForceTarget','Test-HomeCS2SessionJob','Start-HomeCS2SessionAction')
+                      'Clear-HomeCS2ForceTarget','Test-HomeCS2SessionJob','Start-HomeCS2SessionAction',
+                      'Get-HomeShutdownCS2State','Invoke-HomeNormalShutdown','Start-HomeShutdownAction')
         if($Managed){
             $functions+=@('Test-HomeManagedSafeItem','Read-HomeManagedRecord','Get-HomeManagedFileDigest','Get-HomeManagedBootstrap',
                           'Test-HomeManagedRecordIdentity','Test-HomeManagedLaunch','Test-HomeManagedStop','Confirm-HomeManagedStop',
@@ -2631,7 +2698,7 @@ if(Test-Path -LiteralPath $configPath -PathType Leaf){
 }
 $labels=@('Open Steam','Open NVIDIA Control Panel','Open Cafe','Detect PC',
           'Apply Profile','Apply Graphics','Play + Exec','FACEIT login (logFc)','Set up Repeek','Do All (requires logFc and all three Play permissions)',
-          'Close CS2','End CS2 task (requires separate confirmation)')
+          'Close CS2','End CS2 task (requires separate confirmation)','Shut down gaming PC (normal shutdown)')
 for($index=0;$index -lt $actionsHome.Count;$index++){
     $action=$actionsHome[$index]
     $checked=if($null -eq $pairedSelection){$action -cin $actionsBasic}else{$action -cin $pairedSelection}
