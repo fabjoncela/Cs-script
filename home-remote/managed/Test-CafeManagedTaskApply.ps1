@@ -23,8 +23,9 @@ $fixture=[pscustomobject]@{
         Actions=(New-Collection ([pscustomobject]@{Type=0;Path=$task.Executable;Arguments=$task.Arguments;WorkingDirectory=$task.WorkingDirectory}))
     }
 }
+$clean=(New-CafeManagedCleanSignInTaskPlan -OwnerSid $sid -InteractiveSid $sid -Mode HomePC -LocalAppData 'C:\Fixture\Local' -FreshCheckInVerified -ControllerVerified -LocalOptIn).Task
 $result=& $m {
-    param($t,$entry)
+    param($t,$entry,$clean)
     $script:reads=0; $script:creates=0; $script:prompts=0; $script:checks=0
     $script:registeredEntry=$null; $script:nextEntry=$entry
     function script:Get-CafeManagedTaskFolder {return 'fixture'}
@@ -50,5 +51,23 @@ $result=& $m {
     Assert-Status 'RegistrationUnverified' (Invoke-CafeManagedTaskEnrollment $t $yes $ok)
     if($script:prompts -ne 4 -or $script:creates -ne 2){throw 'Unexpected task enrollment side effects.'}
     'PASS: one-time consent, decline, eligibility recheck, no reprompt, drift refusal and registration read-back.'
-} $task $fixture
+    $script:registeredEntry=$null
+    $make=$script:creates
+    $native=New-CafeNativeCleanTaskAdapters $clean $t {$false}
+    Assert-Status 'Absent' (& $native.Read $clean)
+    Assert-Status 'Refused' (& $native.Create $clean)
+    $forged=($clean|ConvertTo-Json -Depth 5 -Compress|ConvertFrom-Json);$forged.Arguments='--home-sign-in --extra'
+    Assert-Status 'Conflict' (& $native.Create $forged)
+    Assert-Status 'Conflict' (& $native.Read $forged)
+    if($script:creates -ne $make){throw 'An unauthorized clean route reached Task Scheduler.'}
+    $native=New-CafeNativeCleanTaskAdapters $clean $t {$true}
+    $entry.Path='\'+$clean.Name
+    $entry.Definition.Actions.Only.Arguments=$clean.Arguments
+    $entry.Definition.Triggers.Only.Repetition.Interval=''
+    Assert-Status 'Created' (& $native.Create $clean)
+    Assert-Status 'Exact' (& $native.Read $clean)
+    $entry.Definition.Triggers.Only.Repetition.Interval='PT1H'
+    Assert-Status 'Conflict' (& $native.Read $clean)
+    'PASS: native clean adapter requires an exact non-repeating route, guard, and read-back (mock scheduler).'
+} $task $fixture $clean
 $result

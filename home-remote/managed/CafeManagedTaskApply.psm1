@@ -118,6 +118,54 @@ function New-CafeManagedTaskNative($Task) {
     return 'RegistrationUnverified'
 }
 
+function Test-CafeCleanTaskPlanBinding($Actual,$Expected){
+    if($null -eq $Actual -or $null -eq $Expected){return $false}
+    return ((ConvertTo-Json -InputObject $Actual -Depth 5 -Compress) -ceq (ConvertTo-Json -InputObject $Expected -Depth 5 -Compress))
+}
+
+function New-CafeNativeCleanTaskAdapters($SignIn,$Update,[scriptblock]$CanCreate){
+    # Called by the fixed installer under its activity fence. Even a
+    # create-only action must reverify consent and the exact signed EXE.
+    if($SignIn.Name -cne 'CafeLauncherHomeManagedSignIn' -or $Update.Name -cne 'CafeLauncherHomeManagedUpdate' -or -not $CanCreate){
+        throw 'Expected fixed clean Home task routes and installer authority.'
+    }
+    $module=$ExecutionContext.SessionState.Module
+    $plans=@{}
+    foreach($plan in @($SignIn,$Update)){
+        $plans.Add($plan.Name,($plan|ConvertTo-Json -Depth 5 -Compress|ConvertFrom-Json))
+    }
+    return @{
+        Read={
+            param($task)
+            & $module {
+                param($item,$sealed)
+                if(-not $sealed.ContainsKey($item.Name) -or -not (Test-CafeCleanTaskPlanBinding $item $sealed[$item.Name])){return 'Conflict'}
+                try{
+                    $record=Get-CafeManagedTaskRecord (Get-CafeManagedTaskFolder) $item.Name
+                    if($null -eq $record){return 'Absent'}
+                    if(Test-CafeManagedTaskRecord $record $sealed[$item.Name]){return 'Exact'}
+                    return 'Conflict'
+                }catch{return 'Conflict'}
+            } $task $plans
+        }.GetNewClosure()
+        Create={
+            param($task)
+            & $module {
+                param($item,$sealed,$guard)
+                if(-not $sealed.ContainsKey($item.Name) -or -not (Test-CafeCleanTaskPlanBinding $item $sealed[$item.Name])){return 'Conflict'}
+                try{
+                    $mayCreate=& $guard
+                    if($mayCreate -isnot [bool] -or -not $mayCreate){return 'Refused'}
+                    # Registration is TASK_CREATE: a racing third party entry
+                    # is never overwritten. The sequencer verifies read-back.
+                    if((New-CafeManagedTaskNative $sealed[$item.Name]) -ceq 'Registered'){return 'Created'}
+                    return 'Refused'
+                }catch{return 'Refused'}
+            } $task $plans $CanCreate
+        }.GetNewClosure()
+    }
+}
+
 function Get-CafeManagedTaskEvidence([string]$Root,[string]$PublisherPin) {
     & $coreModule {
         param($root,$pin,$encoding)
