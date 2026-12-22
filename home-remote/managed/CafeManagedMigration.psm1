@@ -101,11 +101,56 @@ function Read-MigrationCommit([byte[]]$Bytes){
     return [pscustomobject]@{Publisher=$m.Groups[1].Value;HomeIntent=$m.Groups[2].Value}
 }
 
+function Read-MigrationCleanEnrollment([string]$Root,[string]$PublisherPin){
+    # The clean enrollment commit has a distinct name and scope. It is not
+    # a legacy migration marker and does not authorize any route edits.
+    $actor=[Security.Principal.WindowsIdentity]::GetCurrent()
+    try{
+        if(-not $actor.IsAuthenticated -or $actor.IsSystem){throw 'Invalid clean Home owner.'}
+        $sid=$actor.User.Value
+    }finally{$actor.Dispose()}
+    $canonical=Get-MigrationPath $Root -Directory
+    $utf=[Text.UTF8Encoding]::new($false,$true)
+    $records=@{}
+    Add-Type -AssemblyName System.Security
+    foreach($phase in @('Prepared','Committed')){
+        $name=if($phase -ceq 'Prepared'){'home-clean-prepared.bin'}else{'home-clean-enrolled.bin'}
+        $cipher=Read-MigrationFile (Join-Path $canonical $name) 4096
+        $entropy=$utf.GetBytes('Cafe.Home.CleanEnrollment.1|'+$canonical.ToUpperInvariant()+'|'+$phase)
+        $plain=[Security.Cryptography.ProtectedData]::Unprotect($cipher,$entropy,[Security.Cryptography.DataProtectionScope]::CurrentUser)
+        $record=$utf.GetString($plain)|ConvertFrom-Json
+        if($record.schema -isnot [int] -or $record.schema -ne 1 -or $record.scope -cne 'CafeHomeCleanEnrollment' -or
+           $record.phase -cne $phase -or $record.ownerSid -cne $sid -or $record.publisherSha256 -cne $PublisherPin -or
+           $record.nonce -cnotmatch '\A[a-f0-9]{32}\z' -or
+           $record.controllerVersion -cnotmatch '\A[0-9]{4}\.[0-9]{2}\.[0-9]{2}\.[1-9][0-9]{0,8}\z'){throw 'Invalid clean Home enrollment record.'}
+        foreach($field in @('controllerSha256','controllerManifestSha256','taskPairSha256')){
+            if($record.$field -isnot [string] -or $record.$field -cnotmatch '\A[a-f0-9]{64}\z'){throw 'Invalid clean Home enrollment digest.'}
+        }
+        $expected=$utf.GetBytes((ConvertTo-Json -InputObject ([ordered]@{
+            schema=1;scope='CafeHomeCleanEnrollment';phase=$phase;ownerSid=$sid;nonce=$record.nonce
+            publisherSha256=$PublisherPin;controllerSha256=$record.controllerSha256;controllerManifestSha256=$record.controllerManifestSha256
+            controllerVersion=$record.controllerVersion;taskPairSha256=$record.taskPairSha256
+        }) -Compress))
+        if([Convert]::ToBase64String($plain) -cne [Convert]::ToBase64String($expected)){throw 'Noncanonical clean Home enrollment record.'}
+        $records[$phase]=$record
+    }
+    foreach($field in @('nonce','controllerSha256','controllerManifestSha256','controllerVersion','taskPairSha256')){
+        if($records.Prepared.$field -cne $records.Committed.$field){throw 'Clean Home prepare and commit differ.'}
+    }
+    if((Get-MigrationHash (Read-MigrationFile (Join-Path $canonical 'publisher-key.xml') 8KB)) -cne $PublisherPin){throw 'Clean Home publisher changed.'}
+    return $records.Committed
+}
+
 function Test-CafeManagedMigrationEnabled {
     [CmdletBinding()]
     param([Parameter(Mandatory)][string]$Root)
     try{
         $Root=Get-MigrationPath $Root -Directory
+        if(Test-MigrationItem (Join-Path $Root 'home-clean-enrolled.bin')){
+            if(Test-MigrationItem (Join-Path $Root 'migration.json')){return $false}
+            $null=Read-MigrationCleanEnrollment $Root '150d98cfd26b6e5e0f99f8bb0bfebfcaf5b652620e41f1c741cc07f67cbeccba'
+            return $true
+        }
         $record=Read-MigrationCommit (Read-MigrationFile (Join-Path $Root 'migration.json') 256)
         return ((Get-MigrationHash (Read-MigrationFile (Join-Path $Root 'publisher-key.xml') 8KB)) -ceq $record.Publisher)
     }catch{return $false}
@@ -118,7 +163,7 @@ function Get-CafeManagedLaunchSelection {
     # pointer must not silently fall back to another, portable or test, BAT.
     try{
         $Root=Get-MigrationPath $Root -Directory -MayBeMissing
-        if(Test-MigrationItem (Join-Path $Root 'migration.json')){
+        if((Test-MigrationItem (Join-Path $Root 'migration.json')) -or (Test-MigrationItem (Join-Path $Root 'home-clean-enrolled.bin'))){
             if(-not (Test-CafeManagedMigrationEnabled -Root $Root)){
                 return [pscustomobject]@{Status='InvalidMigration';LauncherPath=$null;Version=$null}
             }

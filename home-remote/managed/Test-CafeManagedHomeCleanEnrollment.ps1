@@ -38,7 +38,10 @@ $root=Join-Path $base ('CafeCleanCommit-'+[guid]::NewGuid().ToString('N'))
 try{
     $actor=[Security.Principal.WindowsIdentity]::GetCurrent()
     try{$owner=$actor.User.Value}finally{$actor.Dispose()}
-    $policy=@{OwnerSid=$owner;Nonce=('1'*32);PublisherSha256=('2'*64);ControllerSha256=('3'*64);
+    $keyFile=Join-Path $root 'publisher-key.xml'
+    [IO.File]::WriteAllText($keyFile,'isolated clean enrollment test publisher')
+    $pin=(Get-FileHash -LiteralPath $keyFile -Algorithm SHA256).Hash.ToLowerInvariant()
+    $policy=@{OwnerSid=$owner;Nonce=('1'*32);PublisherSha256=$pin;ControllerSha256=('3'*64);
         ControllerManifestSha256=('4'*64);ControllerVersion='2026.12.20.1';TaskPairSha256=('5'*64)}
     & $mod {
         param($r,$a)
@@ -53,6 +56,11 @@ try{
         if(-not $refused){throw 'Changed task route passed the commit.'}
         Write-CafeCleanEnrollmentRecord $r $a 'Committed'
         $result=Read-CafeCleanEnrollmentRecord $r 'Committed'
+        $runtime=& $script:Migration {param($p,$pin) Read-MigrationCleanEnrollment $p $pin} $r $a.PublisherSha256
+        if($runtime.taskPairSha256 -cne $a.TaskPairSha256){throw 'Runtime did not recognize the separate authorized clean commit.'}
+        $refused=$false
+        try{$null=& $script:Migration {param($p,$pin) Read-MigrationCleanEnrollment $p $pin} $r ('0'*64)}catch{$refused=$true}
+        if(-not $refused){throw 'Runtime accepted a different publisher.'}
         if($result.TaskPairSha256 -cne $a.TaskPairSha256 -or $result.OwnerSid -cne $a.OwnerSid){throw 'Protected commit changed authority.'}
         $refused=$false
         try{Write-CafeCleanEnrollmentRecord $r $a 'Committed'}catch{$refused=$true}
@@ -62,5 +70,6 @@ try{
 }finally{
     [IO.File]::Delete((Join-Path $root 'home-clean-enrolled.bin'))
     [IO.File]::Delete((Join-Path $root 'home-clean-prepared.bin'))
+    [IO.File]::Delete((Join-Path $root 'publisher-key.xml'))
     [IO.Directory]::Delete($root)
 }
