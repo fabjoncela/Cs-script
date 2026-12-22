@@ -13,7 +13,7 @@ try{
         ProcessStartedUtcTicks=`$self.StartTime.ToUniversalTime().Ticks;
         LastSuccessfulPollUtcTicks=[DateTime]::UtcNow.Ticks;Connected=`$true}|ConvertTo-Json -Compress
     if(`$GitHubProbeHold){
-        [Console]::Out.WriteLine(`$reply);[Console]::Out.Flush();[void][Console]::In.Read()
+        [Console]::Out.WriteLine(`$reply);[Console]::Out.Flush();for(`$i=0;`$i -lt 256;`$i++){if([Console]::In.Read() -eq -1){break}}
     }else{`$reply}
 }finally{`$self.Dispose()}
 "@
@@ -33,11 +33,15 @@ try{
         }
         $test=@{Id=0;Calls=0;Expected=$true}
         $whileLive={
-            param($held,$receipt)
+            param($held,$receipt,$child)
             $p=[Diagnostics.Process]::GetProcessById([int]$receipt.ProcessId)
             try{
                 if($p.HasExited -or $p.StartTime.ToUniversalTime().Ticks -ne $receipt.ProcessStartedUtcTicks -or
                    $held.Disposal.Value -ne ($test.Calls)){throw 'Controller callback lost the candidate before check-in.'}
+                $child.StandardInput.Write([char]0xFEFF)
+                $child.StandardInput.Flush()
+                Start-Sleep -Milliseconds 75
+                if($child.HasExited){throw 'A pipe preamble must not release the candidate.'}
                 $test.Id=$p.Id;$test.Calls++
                 return $test.Expected
             }finally{$p.Dispose()}

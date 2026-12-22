@@ -3107,7 +3107,11 @@ function Invoke-HomeGitHubPreSwitchCheckIn([string]$Version,[string]$Nonce,[stri
             # input is never parsed as a command and cannot enable dispatch.
             [Console]::Out.WriteLine($receipt)
             [Console]::Out.Flush()
-            [void][Console]::In.Read()
+            # A .NET input writer can emit an encoding preamble even when
+            # no command was written. Wait for EOF, not the first byte.
+            for($i=0;$i -lt 256;$i++){
+                if([Console]::In.Read() -eq -1){break}
+            }
         }else{return $receipt}
     }finally{
         if($legacyMutex){if($legacyHeld){$legacyMutex.ReleaseMutex()};$legacyMutex.Dispose()}
