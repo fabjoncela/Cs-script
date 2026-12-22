@@ -31,6 +31,7 @@ jobs:
           & ./launcher/managed/Test-CafeManagedGitHubReleaseLocator.ps1
           & ./launcher/managed/Test-CafeManagedGitHubRuntimeAttestation.ps1
           & ./launcher/managed/Test-CafeGitHubHomeSetupReview.ps1
+          & ./launcher/managed/Test-CafeManagedGitHubHomeControllerInstall.ps1
           & ./launcher/managed/Test-CafeManagedInstallerAttestation.ps1
           & ./home-remote/managed/Test-ReleasePackage.ps1
           & ./home-remote/managed/Test-CafeDetachedRelease.ps1
@@ -141,6 +142,44 @@ jobs:
           $rejected=$false
           try{$null=Test-CafeGitHubRuntimeRelease @args}catch{$rejected=$true}
           if(-not $rejected){throw 'Native verifier accepted an equal version.'}
+      - name: Build the native Home controller from the same source
+        if: steps.build.outputs.stem == 'cafe-home-runtime'
+        shell: powershell
+        run: |
+          $ErrorActionPreference='Stop'
+          $out=Join-Path $env:RUNNER_TEMP 'CafeGitHubHomeController'
+          $build=& ./home-remote/managed/native/Build-CafeManagedUpdateHost.ps1 -OutputDirectory $out -ReleaseCandidate
+          if($build.Status -cne 'UnsignedReleaseCandidate' -or $build.Executable -ine (Join-Path $out 'CafeManagedUpdateHost.exe')){
+            throw 'Unexpected Home controller build.'
+          }
+      - name: Attest the exact Home controller separately from the runtime
+        if: steps.build.outputs.stem == 'cafe-home-runtime'
+        id: home-controller-proof
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-path: ${{ runner.temp }}/CafeGitHubHomeController/CafeManagedUpdateHost.exe
+      - name: Verify controller build proof
+        if: steps.build.outputs.stem == 'cafe-home-runtime'
+        shell: powershell
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BUNDLE: ${{ steps.home-controller-proof.outputs.bundle-path }}
+        run: |
+          $ErrorActionPreference='Stop'
+          $out=Join-Path $env:RUNNER_TEMP 'CafeGitHubHomeController'
+          $exe=Join-Path $out 'CafeManagedUpdateHost.exe'
+          $proof=Join-Path $out 'controller-proof.jsonl'
+          Copy-Item -LiteralPath $env:BUNDLE -Destination $proof -ErrorAction Stop
+          & gh attestation verify $exe --bundle $proof --repo fabjoncela/Cs-script --signer-workflow 'fabjoncela/Cs-script/.github/workflows/cafe-managed-github-release.yml' --signer-digest $env:GITHUB_SHA --source-ref $env:GITHUB_REF --source-digest $env:GITHUB_SHA --cert-oidc-issuer 'https://token.actions.githubusercontent.com' --predicate-type 'https://slsa.dev/provenance/v1' --deny-self-hosted-runners --hostname github.com
+          if($LASTEXITCODE){throw 'Windows Home controller attestation rejected.'}
+      - name: Retain independently verified Home controller for pilot review
+        if: steps.build.outputs.stem == 'cafe-home-runtime'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: cafe-github-home-controller-not-activated
+          path: ${{ runner.temp }}/CafeGitHubHomeController/*
+          retention-days: 7
+          if-no-files-found: error
       - name: Retain only verified review inputs
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
