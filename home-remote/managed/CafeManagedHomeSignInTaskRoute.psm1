@@ -44,6 +44,24 @@ function ConvertTo-CafeRouteSnapshot([string]$Xml,[string]$Security) {
     return $snapshot
 }
 
+function Get-CafeApprovedLegacyArgumentsDigest([string]$Snapshot){
+    # Only call this on the Before snapshot from a verified signed intent.
+    # Derive the hash without executing or returning the command arguments.
+    if($Snapshot.Length -lt 4 -or $Snapshot.Length -gt 175000){throw 'Invalid sign-in route snapshot.'}
+    $decoded=$script:Utf8.GetString([Convert]::FromBase64String($Snapshot))
+    $sep=$decoded.IndexOf([char]10)
+    if($sep -lt 1){throw 'Missing task security.'}
+    $doc=ConvertFrom-CafeRouteXml ($decoded.Substring($sep+1))
+    if((ConvertTo-CafeRouteSnapshot $doc.DocumentElement.OuterXml $decoded.Substring(0,$sep)) -cne $Snapshot){throw 'Noncanonical route snapshot.'}
+    $ns=[Xml.XmlNamespaceManager]::new($doc.NameTable)
+    $ns.AddNamespace('t',$script:XmlNs)
+    $actions=$doc.DocumentElement.SelectNodes('t:Actions/*',$ns)
+    if($actions.Count -ne 1 -or $actions[0].LocalName -cne 'Exec' -or $actions[0].NamespaceURI -cne $script:XmlNs){throw 'Unexpected sign-in action.'}
+    $arguments=$actions[0].SelectNodes('t:Arguments',$ns)
+    if($arguments.Count -ne 1 -or $arguments[0].InnerText -cnotmatch '\A-NoProfile (?:-STA )?-WindowStyle Hidden -EncodedCommand [A-Za-z0-9+/]+={0,2}\z'){throw 'Not an approved legacy sign-in action.'}
+    return (Get-CafeRouteDigest ($script:Utf8.GetBytes($arguments[0].InnerText)))
+}
+
 function Read-CafeRouteSnapshot([string]$Snapshot,$Policy,$NativeObservation) {
     if($Snapshot.Length -lt 4 -or $Snapshot.Length -gt 175000){throw 'Invalid sign-in route snapshot.'}
     $decoded=$script:Utf8.GetString([Convert]::FromBase64String($Snapshot))
@@ -249,6 +267,75 @@ function Update-CafeNativeSignInTask($Folder,$Policy,[string]$Xml,[string]$Secur
     }
 }
 
+function Request-CafeExactLegacySignInRestart($Policy,[string]$Expected,[scriptblock]$Observe,[scriptblock]$Run) {
+    # Used only after the installer independently confirms candidate exit.
+    # The task still has to be the exact safe, enabled and idle old action.
+    # Request at most once. Never report healthy merely because Task
+    # Scheduler accepted it, and never retry after ambiguous delivery.
+    try{
+        if(-not $Expected){return 'LegacyRouteConflict'}
+        $first=& $Observe
+        if(-not $first -or $first.Snapshot -cne $Expected -or $first.State -ne 3){return 'LegacyRouteConflict'}
+        $record=Read-CafeRouteSnapshot $Expected $Policy $first
+        if($record.Mode -cne 'Legacy'){return 'LegacyRouteConflict'}
+        $accepted=& $Run $Expected
+        if($accepted -is [bool] -and $accepted){return 'LegacyRestartRequested'}
+        return 'LegacyRestartUnconfirmed'
+    }catch{return 'LegacyRestartUnconfirmed'}
+}
+
+function Test-CafeFreshLegacyRestart($Policy,$Task,$Signal,[long]$Requested,[long]$Now,[int]$Session,[scriptblock]$ObserveProcess) {
+    # A task start receipt or an old AgentStatus file is not restored service.
+    try{
+        if($Requested -le 0 -or $Requested -gt $Now -or $Session -le 0 -or
+           $Task.Mode -cne 'Legacy' -or $Signal.version -ne 1 -or $Signal.connection -cne 'online' -or
+           ($Signal.pid -isnot [int] -and $Signal.pid -isnot [long]) -or
+           $Signal.pid -lt 1 -or $Signal.pid -gt [int]::MaxValue){return $false}
+        foreach($stamp in @($Signal.started,$Signal.lastPoll,$Signal.updated)){if($stamp -isnot [long]){return $false}}
+        if($Signal.started -lt $Requested -or $Signal.lastPoll -lt $Signal.started -or
+           $Signal.updated -lt $Signal.lastPoll -or $Signal.updated -gt $Now -or
+           $Signal.lastPoll -lt ($Now-[TimeSpan]::FromSeconds(12).Ticks) -or
+           $Signal.updated -lt ($Now-[TimeSpan]::FromSeconds(8).Ticks)){return $false}
+        $process=& $ObserveProcess ([int]$Signal.pid)
+        if(-not $process -or $process.ProcessId -ne $Signal.pid -or
+           $process.ProcessStartedUtcTicks -ne $Signal.started -or $process.OwnerSid -cne $Policy.OwnerSid -or
+           $process.SessionId -ne $Session -or $process.Exe -ine $Policy.PowerShellPath -or
+           $process.CommandLine -isnot [string]){return $false}
+        $argsText=$Task.Arguments.InnerText
+        $prefix=$Policy.PowerShellPath
+        if(-not $process.CommandLine.EndsWith(' '+$argsText,[StringComparison]::Ordinal)){return $false}
+        return ($process.CommandLine -ieq ($prefix+' '+$argsText) -or $process.CommandLine -ieq ('"'+$prefix+'" '+$argsText))
+    }catch{return $false}
+}
+
+function Wait-CafeNativeLegacyRestart($Policy,[string]$Expected,[long]$RequestTicks,[scriptblock]$ObserveTask) {
+    try{
+        $self=[Diagnostics.Process]::GetCurrentProcess()
+        try{$session=$self.SessionId}finally{$self.Dispose()}
+        $profile=[Environment]::GetFolderPath([Environment+SpecialFolder]::LocalApplicationData)
+        $statusFile=Join-Path $profile 'CafeLauncher\HomeRemote\AgentStatus.json'
+        $lifecycle=Import-Module (Join-Path $PSScriptRoot 'CafeManagedWindowsLifecycle.psm1') -DisableNameChecking -PassThru
+        $observe={param($idValue) & $lifecycle {param($i) Find-CafeWindowsAgentProcess $i} $idValue}.GetNewClosure()
+        $clock=[Diagnostics.Stopwatch]::StartNew()
+        do{
+            $native=& $ObserveTask
+            if(-not $native -or $native.Snapshot -cne $Expected){return 'LegacyRouteConflict'}
+            $task=Read-CafeRouteSnapshot $Expected $Policy $native
+            try{
+                $bytes=& $script:Core {param($p) ,(Read-CafeManagedBytes $p 4096)} $statusFile
+                $signal=$script:Utf8.GetString($bytes)|ConvertFrom-Json -ErrorAction Stop
+                if(Test-CafeFreshLegacyRestart $Policy $task $signal $RequestTicks ([DateTime]::UtcNow.Ticks) $session $observe){
+                    $seen=& $ObserveTask
+                    if($seen -and $seen.Snapshot -ceq $Expected){return 'LegacyCheckInVerified'}
+                    return 'LegacyRouteConflict'
+                }
+            }catch{}
+            Start-Sleep -Milliseconds 250
+        }while($clock.Elapsed.TotalSeconds -lt 15)
+    }catch{}
+    return 'LegacyRestartUnconfirmed'
+}
+
 function Invoke-CafeNativeSignInRoute($Policy,[string]$Mode,[string]$Expected,[string]$Replacement) {
     if($env:CAFE_LAUNCHER_TEST_MODE -ceq '1'){throw 'Test launch cannot access the real sign-in route.'}
     $identity=[Security.Principal.WindowsIdentity]::GetCurrent()
@@ -272,6 +359,29 @@ function Invoke-CafeNativeSignInRoute($Policy,[string]$Mode,[string]$Expected,[s
             return [string]$definition.XmlText
         }.GetNewClosure()
         if($Mode -ceq 'Read'){return Read-CafeNativeSignInTask $folder $Policy $normalize}
+        if($Mode -ceq 'RestartLegacy'){
+            $observe={Get-CafeNativeSignInObservation $folder $Policy $normalize}
+            $request={
+                param($snapshot)
+                # Re-read just before using the scheduler's existing local
+                # registration; do not construct or execute a command line.
+                $again=& $observe
+                if(-not $again -or $again.State -ne 3 -or $again.Snapshot -cne $snapshot){
+                    return $false
+                }
+                $entry=Get-CafeNativeSignInTask $folder
+                if(-not $entry -or [int]$entry.State -ne 3 -or
+                   (ConvertTo-CafeRouteSnapshot ([string]$entry.Xml) ([string]$entry.GetSecurityDescriptor(7))) -cne $snapshot){
+                    return $false
+                }
+                $instance=$entry.Run($null)
+                return ($null -ne $instance)
+            }
+            $requested=[DateTime]::UtcNow.Ticks
+            $outcome=Request-CafeExactLegacySignInRestart $Policy $Expected $observe $request
+            if($outcome -cne 'LegacyRestartRequested'){return $outcome}
+            return Wait-CafeNativeLegacyRestart $Policy $Expected $requested $observe
+        }
         if($Mode -cnotin @('Plan','Change')){throw 'Unexpected native route operation.'}
         $observed=Get-CafeNativeSignInObservation $folder $Policy $normalize
         if(-not $observed -or $observed.Snapshot -cne $Expected){return $false}
@@ -328,6 +438,13 @@ function New-CafeManagedHomeSignInTaskRoute {
         ReadRoute={param($name) if($name -cne 'SignIn'){throw 'Not the sign-in route.'}; & $invoke $policy Read}.GetNewClosure()
         PlanRoute={param($name,$before) if($name -cne 'SignIn'){throw 'Not the sign-in route.'}; & $invoke $policy Plan $before}.GetNewClosure()
         CompareAndSetRoute={param($name,$expected,$replacement) if($name -cne 'SignIn'){return $false}; & $invoke $policy Change $expected $replacement}.GetNewClosure()
+        RequestLegacyRestart={
+            param($before,[scriptblock]$ProveCandidateExitAndIdle)
+            if(-not $ProveCandidateExitAndIdle){return 'LegacyRestartNotAuthorized'}
+            try{$safe=& $ProveCandidateExitAndIdle}catch{return 'LegacyRestartNotAuthorized'}
+            if($safe -isnot [bool] -or -not $safe){return 'LegacyRestartNotAuthorized'}
+            & $invoke $policy RestartLegacy $before
+        }.GetNewClosure()
     }
 }
 

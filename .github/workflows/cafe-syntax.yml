@@ -130,6 +130,7 @@ jobs:
           & "$env:GITHUB_WORKSPACE\home-remote\Test-HomeSessionControls.ps1"
           & "$env:GITHUB_WORKSPACE\home-remote\Test-HomeAgentVersion.ps1"
           & "$env:GITHUB_WORKSPACE\home-remote\Test-HomeAgentUpdateHandoff.ps1"
+          & "$env:GITHUB_WORKSPACE\home-remote\Test-HomeOwnerAgentMutex.ps1"
           & "$env:GITHUB_WORKSPACE\home-remote\Test-HomeManagedSetupButton.ps1"
           & "$env:GITHUB_WORKSPACE\home-remote\Test-HomeDoAllRunspace.ps1"
           & "$env:GITHUB_WORKSPACE\home-remote\Test-HomeErrorReport.ps1"
@@ -151,6 +152,8 @@ jobs:
           & "$env:GITHUB_WORKSPACE\home-remote\managed\Test-CafeManagedHomeDesktopShortcutRoute.ps1"
           & "$env:GITHUB_WORKSPACE\home-remote\managed\Test-CafeManagedHomeSetupTransaction.ps1"
           & "$env:GITHUB_WORKSPACE\home-remote\managed\Test-CafeHomeSetupControllerPackage.ps1"
+          & "$env:GITHUB_WORKSPACE\home-remote\managed\Test-CafeManagedHomeInstallPreflight.ps1"
+          & "$env:GITHUB_WORKSPACE\home-remote\managed\Test-CafeManagedHomeNativeRouteEvidence.ps1"
           & "$env:GITHUB_WORKSPACE\home-remote\managed\Test-CafeManagedSupervisor.ps1"
           & "$env:GITHUB_WORKSPACE\home-remote\managed\Test-CafeManagedSetup.ps1"
           & "$env:GITHUB_WORKSPACE\home-remote\managed\Test-CafeManagedHomeDesktopTransition.ps1"
@@ -307,7 +310,7 @@ jobs:
     concurrency:
       group: cafe-release-main
       cancel-in-progress: false
-    if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
+    if: github.ref == 'refs/heads/main' && (github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && !contains(github.event.head_commit.message, '[cafe-code-only]')))
     permissions:
       contents: write
     outputs:
@@ -366,7 +369,7 @@ jobs:
     name: Publish cafe.bat to Google Drive
     runs-on: ubuntu-latest
     needs: [core, profiles, cs2, hardware, ui, release-bump]
-    if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
+    if: github.ref == 'refs/heads/main' && (github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && !contains(github.event.head_commit.message, '[cafe-code-only]')))
     steps:
       - name: Checkout full history for change detection
         uses: actions/checkout@v7

@@ -1,0 +1,217 @@
+name: Cafe managed GitHub-verified release review
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/cafe-managed-github-release.yml'
+      - 'launcher/managed/**'
+      - 'home-remote/managed/**'
+      - 'home-remote/HomeRemote.ps1'
+      - 'cafe.bat'
+  workflow_dispatch:
+    inputs:
+      publish_home:
+        description: Publish the exact Home tag after paired pilot approval
+        type: boolean
+        default: false
+permissions:
+  contents: read
+
+jobs:
+  fixtures:
+    runs-on: windows-2025
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Disposable release and rollback fixtures
+        shell: powershell
+        run: |
+          $ErrorActionPreference='Stop'
+          & ./launcher/managed/Test-CafeManagedGitHubReleaseLocator.ps1
+          & ./launcher/managed/Test-CafeManagedGitHubRuntimeAttestation.ps1
+          & ./launcher/managed/Test-CafeGitHubHomeSetupReview.ps1
+          & ./launcher/managed/Test-CafeManagedGitHubHomeControllerInstall.ps1
+          & ./launcher/managed/Test-CafeManagedInstallerAttestation.ps1
+          & ./home-remote/managed/Test-ReleasePackage.ps1
+          & ./home-remote/managed/Test-CafeDetachedRelease.ps1
+          & ./home-remote/managed/Test-CafeManagedCore.ps1
+          & ./launcher/managed/Test-CafeManagedFirstInstall.ps1
+          & ./home-remote/managed/Test-CafeManagedSupervisor.ps1
+          & ./home-remote/managed/Test-CafeManagedGitHubHomeSignIn.ps1
+          & ./home-remote/managed/Test-CafeManagedGitHubProbeLease.ps1
+          & ./home-remote/managed/Test-CafeManagedHomeSetupTransaction.ps1
+          & ./home-remote/managed/Test-CafeManagedAgentHandshake.ps1
+
+  candidate:
+    # Never attest PR builds. A fixed family/version tag on reviewed main
+    # must be deliberately dispatched; this job cannot publish a release.
+    if: github.event_name == 'workflow_dispatch' && github.repository == 'fabjoncela/Cs-script' && (startsWith(github.ref, 'refs/tags/cafe-github-core-v') || startsWith(github.ref, 'refs/tags/cafe-github-home-v'))
+    needs: fixtures
+    runs-on: windows-2025
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Build exact family and version from reviewed source
+        id: build
+        shell: powershell
+        run: |
+          $ErrorActionPreference='Stop'
+          if($env:GITHUB_REF -cnotmatch '\Arefs/tags/cafe-github-(core|home)-v(\d{4}\.\d{2}\.\d{2}\.[1-9]\d{0,8})\z'){throw 'Expected exact family and version tag.'}
+          $family=$Matches[1]
+          $version=$Matches[2]
+          & git merge-base --is-ancestor $env:GITHUB_SHA refs/remotes/origin/main
+          if($LASTEXITCODE -ne 0){throw 'Tagged source must be on reviewed main.'}
+          $dir=Join-Path $env:RUNNER_TEMP 'CafeGitHubRuntime'
+          $receipt=& ./home-remote/managed/Release-Package.ps1 -SourceDirectory $env:GITHUB_WORKSPACE -OutputDirectory $dir -PrepareAttestation -CoreOnly:($family -ceq 'core')
+          if($receipt.Status -cne 'NeedsGitHubAttestation' -or $receipt.Version -cne $version -or ('refs/tags/'+$receipt.Tag) -cne $env:GITHUB_REF){throw 'Source version and release tag disagree.'}
+          $stem='cafe-'+$family+'-runtime'
+          if(@(Get-ChildItem -LiteralPath $dir -Force).Count -ne 2){throw 'Unexpected candidate output.'}
+          "stem=$stem" >> $env:GITHUB_OUTPUT
+      - name: Attest exact manifest and runtime ZIP
+        id: proof
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-path: |
+            ${{ runner.temp }}/CafeGitHubRuntime/${{ steps.build.outputs.stem }}.manifest.json
+            ${{ runner.temp }}/CafeGitHubRuntime/${{ steps.build.outputs.stem }}.zip
+      - name: Verify genuine GitHub proofs and exercise rejection
+        shell: powershell
+        env:
+          GH_TOKEN: ${{ github.token }}
+          STEM: ${{ steps.build.outputs.stem }}
+          BUNDLE: ${{ steps.proof.outputs.bundle-path }}
+        run: |
+          $ErrorActionPreference='Stop'
+          $dir=Join-Path $env:RUNNER_TEMP 'CafeGitHubRuntime'
+          $proof=Join-Path $dir 'runtime-proof.jsonl'
+          Copy-Item -LiteralPath $env:BUNDLE -Destination $proof -ErrorAction Stop
+          $workflow='fabjoncela/Cs-script/.github/workflows/cafe-managed-github-release.yml'
+          function Check-Proof([string]$Asset,[string]$Workflow,[string]$Ref,[bool]$Expected){
+            & gh attestation verify $Asset --bundle $proof --repo 'fabjoncela/Cs-script' --signer-workflow $Workflow --signer-digest $env:GITHUB_SHA --source-ref $Ref --source-digest $env:GITHUB_SHA --cert-oidc-issuer 'https://token.actions.githubusercontent.com' --predicate-type 'https://slsa.dev/provenance/v1' --deny-self-hosted-runners --hostname github.com
+            if(($LASTEXITCODE -eq 0) -ne $Expected){throw 'Unexpected GitHub proof verification result.'}
+          }
+          $manifest=Join-Path $dir ($env:STEM+'.manifest.json')
+          $zip=Join-Path $dir ($env:STEM+'.zip')
+          Check-Proof $manifest $workflow $env:GITHUB_REF $true
+          Check-Proof $zip $workflow $env:GITHUB_REF $true
+          Check-Proof $zip 'fabjoncela/Cs-script/.github/workflows/cafe-managed-attested-preview.yml' $env:GITHUB_REF $false
+          Check-Proof $zip $workflow 'refs/heads/main' $false
+          $tampered=Join-Path $env:RUNNER_TEMP 'tampered-runtime.zip'
+          Copy-Item -LiteralPath $zip -Destination $tampered
+          [IO.File]::AppendAllText($tampered,'tamper')
+          Check-Proof $tampered $workflow $env:GITHUB_REF $false
+          # Also exercise the deployed-policy function on Windows with runner-
+          # trusted CLI and root inputs, never from the candidate directory.
+          $trust=Join-Path $env:RUNNER_TEMP 'CafeGitHubReviewTrust'
+          New-Item -ItemType Directory -Path $trust | Out-Null
+          $ghExe=Join-Path $trust 'gh.exe'
+          Copy-Item -LiteralPath (Get-Command gh.exe -CommandType Application).Source -Destination $ghExe
+          $root=Join-Path $trust 'trusted-root.jsonl'
+          $rootLines=& $ghExe attestation trusted-root
+          if($LASTEXITCODE -ne 0 -or -not $rootLines){throw 'Trusted root unavailable.'}
+          [IO.File]::WriteAllLines($root,[string[]]$rootLines,[Text.UTF8Encoding]::new($false))
+          Import-Module ./launcher/managed/CafeManagedGitHubRuntimeAttestation.psm1 -Force
+          if($env:GITHUB_REF -cnotmatch '^refs/tags/cafe-github-(core|home)-v(.+)$'){throw 'Unexpected tag.'}
+          $family=if($Matches[1] -ceq 'core'){'Core'}else{'Home'}
+          $version=$Matches[2]
+          $args=@{Family=$family;Version=$version;MinimumVersion='2025.01.01.1';SourceSha=$env:GITHUB_SHA;
+            ReleaseDirectory=$dir;VerifierPath=$ghExe;TrustedRootPath=$root;
+            IndependentVerifierSha256=(Get-FileHash -LiteralPath $ghExe).Hash.ToLowerInvariant();
+            IndependentRootSha256=(Get-FileHash -LiteralPath $root).Hash.ToLowerInvariant()}
+          $receipt=Test-CafeGitHubRuntimeRelease @args
+          if($receipt.Status -cne 'VerifiedReviewOnly'){throw 'Native verifier did not accept valid proof.'}
+          $scratch=Join-Path $env:RUNNER_TEMP ('CafeGitHubStage-'+[guid]::NewGuid().ToString('N'))
+          $null=New-Item -ItemType Directory -Path $scratch
+          $slot=Save-CafeGitHubRuntimePilotSlot @args -ReviewDirectory $scratch
+          $check=$args.Clone()
+          $check.Remove('ReleaseDirectory')
+          $check.SlotDirectory=$slot.Directory
+          if((Test-CafeGitHubRuntimePilotSlot @check).Status -cne 'ProofVerifiedSlotNotActivated'){throw 'Stored pilot slot failed genuine proof.'}
+          [IO.File]::AppendAllText((Join-Path $slot.Directory 'cafe.bat'),'tamper')
+          $rejected=$false
+          try{$null=Test-CafeGitHubRuntimePilotSlot @check}catch{$rejected=$true}
+          if(-not $rejected){throw 'Modified extracted runtime was accepted.'}
+          $args.MinimumVersion=$version
+          $rejected=$false
+          try{$null=Test-CafeGitHubRuntimeRelease @args}catch{$rejected=$true}
+          if(-not $rejected){throw 'Native verifier accepted an equal version.'}
+      - name: Build the native Home controller from the same source
+        if: steps.build.outputs.stem == 'cafe-home-runtime'
+        shell: powershell
+        run: |
+          $ErrorActionPreference='Stop'
+          $out=Join-Path $env:RUNNER_TEMP 'CafeGitHubHomeController'
+          $build=& ./home-remote/managed/native/Build-CafeManagedUpdateHost.ps1 -OutputDirectory $out -ReleaseCandidate
+          if($build.Status -cne 'UnsignedReleaseCandidate' -or $build.Executable -ine (Join-Path $out 'CafeManagedUpdateHost.exe')){
+            throw 'Unexpected Home controller build.'
+          }
+      - name: Attest the exact Home controller separately from the runtime
+        if: steps.build.outputs.stem == 'cafe-home-runtime'
+        id: home-controller-proof
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-path: ${{ runner.temp }}/CafeGitHubHomeController/CafeManagedUpdateHost.exe
+      - name: Verify controller build proof
+        if: steps.build.outputs.stem == 'cafe-home-runtime'
+        shell: powershell
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BUNDLE: ${{ steps.home-controller-proof.outputs.bundle-path }}
+        run: |
+          $ErrorActionPreference='Stop'
+          $out=Join-Path $env:RUNNER_TEMP 'CafeGitHubHomeController'
+          $exe=Join-Path $out 'CafeManagedUpdateHost.exe'
+          $proof=Join-Path $out 'controller-proof.jsonl'
+          Copy-Item -LiteralPath $env:BUNDLE -Destination $proof -ErrorAction Stop
+          & gh attestation verify $exe --bundle $proof --repo fabjoncela/Cs-script --signer-workflow 'fabjoncela/Cs-script/.github/workflows/cafe-managed-github-release.yml' --signer-digest $env:GITHUB_SHA --source-ref $env:GITHUB_REF --source-digest $env:GITHUB_SHA --cert-oidc-issuer 'https://token.actions.githubusercontent.com' --predicate-type 'https://slsa.dev/provenance/v1' --deny-self-hosted-runners --hostname github.com
+          if($LASTEXITCODE){throw 'Windows Home controller attestation rejected.'}
+      - name: Retain independently verified Home controller for pilot review
+        if: steps.build.outputs.stem == 'cafe-home-runtime'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: cafe-github-home-controller-not-activated
+          path: ${{ runner.temp }}/CafeGitHubHomeController/*
+          retention-days: 7
+          if-no-files-found: error
+      - name: Retain only verified review inputs
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: cafe-github-runtime-review-not-for-install
+          path: ${{ runner.temp }}/CafeGitHubRuntime/*
+          retention-days: 7
+          if-no-files-found: error
+
+  publish-home:
+    if: github.event_name == 'workflow_dispatch' && inputs.publish_home && github.repository == 'fabjoncela/Cs-script' && startsWith(github.ref, 'refs/tags/cafe-github-home-v')
+    needs: candidate
+    environment: cafe-home-production
+    concurrency:
+      group: cafe-home-production
+      cancel-in-progress: false
+    runs-on: windows-2025
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@70fc10c6e5e1ce46ad2ea6f2b72d43f7d47b13c3 # v8.0.0
+        with:
+          name: cafe-github-runtime-review-not-for-install
+          path: ${{ runner.temp }}/CafeHomePublish
+      - name: Verify, publish, and confirm immutable Home runtime
+        shell: powershell
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CAFE_IMMUTABILITY_READ_TOKEN: ${{ secrets.CAFE_IMMUTABILITY_READ_TOKEN }}
+          APPROVED_PAIRED_PILOT_SHA: ${{ vars.CAFE_HOME_PAIRED_PILOT_SHA }}
+        run: ./launcher/managed/Publish-CafeGitHubHomeRuntime.ps1 -ReleaseDirectory (Join-Path $env:RUNNER_TEMP 'CafeHomePublish')

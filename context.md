@@ -3,9 +3,27 @@
 This file gives Codex and maintainers the operational context needed to work safely in this repository. **Always follow the checked-out source tree.** The generated state block below reports the launcher release marker, not whether that code has shipped to `main`.
 
 <!-- BEGIN GENERATED LAUNCHER STATE -->
-- Launcher release: `2026.12.22.1`
+- Launcher release: `2026.12.22.2`
 - Generated from the unique `# CAFE_RELEASE` marker in `cafe.bat` by `tools/Update-Context.ps1`.
 <!-- END GENERATED LAUNCHER STATE -->
+
+### Release trust going forward
+
+For future Managed Cafe and Home Agent releases, GitHub Actions must
+automatically generate artifact attestations for the exact release files.
+Windows must verify the expected repository, release workflow, source,
+package family, and allowed version before staging or activation. Do not
+require the owner to run a ProDesk signing script, enter a signing passphrase,
+or buy a Windows code-signing certificate. GitHub build proof does not replace
+Windows Authenticode or remove Windows security prompts. Do not introduce
+unsigned or hash-only silent updates, and leave Web Runner updates unchanged.
+
+Rollout status: the GitHub route is in review, not live. The isolated review
+stage retains and rechecks the proof, manifest, and archive without launching
+anything or changing a live store. Existing installs keep their current trust
+rules until a separately verified first switch and paired rollback are proven.
+Do not silently alter those trust rules or revive manual signing as the
+default for new releases.
 
 ## Branch and shipping rules
 
@@ -33,6 +51,12 @@ CafeLauncher combines a Windows desktop launcher, a separate browser-to-Windows 
 | **Managed Cafe** | [`launcher/managed/`](launcher/managed/) owns core-only setup, the stable launcher entry and one-use update consent; [`home-remote/managed/`](home-remote/managed/) owns signed Home packages, lifecycle, migration, and rollback. | The eligible Internet Cafe .15 setup installs the signed .14 core runtime and creates a per-user Desktop shortcut, with launcher checks on launch and no Home startup task. The separate Home installer, migration, and silent agent updates are not live. |
 
 **Mode boundary:** Internet Cafe mode does not fetch or start the Home Agent, pair a PC, or install a Home startup task. Home features must remain opt-in. The public Web Runner is independent of both modes. For exact deploy state, use the [backend context](https://github.com/fabjoncela/cafelauncher-backend/blob/main/context.md#private-prodesk-home-remote-dashboard) and the paired PC's reported build, not the launcher release marker.
+
+## GitHub-attested managed runtime review (not shipped)
+
+The dedicated `.github/workflows/cafe-managed-github-release.yml` prepares exact core-only or Home runtime archives without an owner signing key, under separate `cafe-github-core-v...` and `cafe-github-home-v...` tags. It attests both the manifest and ZIP with GitHub-hosted build provenance and exercises genuine verification before retaining review artifacts. `launcher/managed/CafeManagedGitHubRuntimeAttestation.psm1` requires independently pinned Windows GitHub CLI and trust root, fixed repository/workflow/issuer, exact tag and source commit, hosted runner, closed family inventory, matching version and a strictly newer high-water version. It does not expose an executable path or authorize any live activation. Existing RSA verification and Web Runner behavior are unchanged.
+
+The review workflow cannot publish Releases. The independently verified native first-switch installer, enrollment/pin rotation, atomic attested staging and rollback, recurring update integration and protected immutable publication remain separate gates. Do not use a review archive, the old unsigned Home candidate or a throwaway key to replace an installed publisher, task or pairing. See `launcher/managed/GITHUB-RUNTIME-RELEASE-REVIEW.md`.
 
 ## Backend integration in the current launcher
 
@@ -518,6 +542,12 @@ The first-install candidate adapter binds fresh Home Agent check-in to the exact
 The [Home Desktop transition selector](https://github.com/fabjoncela/Cs-script/pull/137) is on main and passed Windows checks. It selects the exact verified legacy BAT only before migration commits, and fails closed if migration state is damaged. The review-only native Home Desktop bridge can dispatch either verified route and was tested with harmless Windows children. No live installer, Windows task, or shortcut invokes it yet; Home sign-in and paired migration remain separate. The reviewed Home sign-in launch adapter runs only once for a distinct actual Windows logon, never reopens an agent after normal Quit in that session, and does not install or replace a Windows task.
 
 The [Home rollback transaction](https://github.com/fabjoncela/Cs-script/pull/149) passed Windows failure fixtures and is on main. The [controller composition](https://github.com/fabjoncela/Cs-script/pull/153) remains a draft. The controller must supply the authenticated approval, independent durable commit witness, native worker/session evidence and sign-in authority to the transaction and retry path. [Windows transaction tests](https://github.com/fabjoncela/Cs-script/actions/runs/50530789547) cover signed migration, rollback, worker conflicts and interrupted writes. The [native recovery run](https://github.com/fabjoncela/Cs-script/actions/runs/50531104574) used an enabled inert owner task and real Desktop link. It lost each write acknowledgement and reconciled both without repeat writes. The worker checks and pairing were simulated. The release inventory found zero published Home runtime candidates. The [Start Home Agent listener](https://github.com/fabjoncela/Cs-script/pull/181) and [private dashboard control](https://github.com/fabjoncela/cafelauncher-backend/pull/34) require a verified independent opt-in starter. Fresh interactive sign-in, true cross-session exclusion and power-loss recovery on a paired Windows profile remain release gates. A signed controller, matching signed runtime/bootstrap, and a paired migration and sign-in test are still required. No live Home migration is enabled. [Home eligibility fixes](https://github.com/fabjoncela/Cs-script/pull/162) are also on main, but do not publish a Home installer or change an installed task.
+
+### Managed Home review: recovery and single-worker prerequisites
+
+The review binds the exact signed route intent in the atomic Home migration record. Recovery rejects a publisher-only record or a different signed intent before reading or changing routes. The separate committed-intent witness and fresh worker/sign-in evidence remain required.
+
+New Home Agents use an owner-only Windows global mutex in addition to the existing per-session mutex. Every enrolled and rollback agent must participate in the same lock; an older agent or the independently signed Starter pilot cannot be assumed to honor it. A disposable Windows process test proves contention and release, not a real second signed-in desktop. Before release, test the same-owner login boundary with the authenticated controller and verified compatible fallback; never claim exclusivity from an old build or from an idle dashboard alone.
 
 **Managed agent wiring (review only):** the signed candidate can report version-, digest-, PID-, session- and nonce-bound local health while unavailable for jobs. Managed dispatch requires the migration marker, confirmed exact signed pair, verified local bootstrap copies, and the shared exclusive activity lock from readiness polling through result delivery. The paired BAT path and permissions stay unchanged; managed Play/FACEIT uses the separately verified managed BAT. The legacy updater is suppressed only when launched through the managed desktop route. Managed **Open Cafe** is advertised only with its separately pinned Desktop bridge and local permission. The bounded acknowledgment confirms the verified launch request, not window readiness; no acknowledgment never replays the job. A claimed launch without proven exit keeps a durable guard so the updater defers instead of replacing a possibly active Cafe session. This does not install a task, publish a release, or migrate this PC.
 

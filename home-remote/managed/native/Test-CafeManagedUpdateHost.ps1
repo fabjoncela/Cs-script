@@ -26,13 +26,37 @@ function Invoke-Fixture([string]$Exe, [string]$Arguments) {
     finally { $p.Dispose() }
 }
 try {
-    # Production must not substitute the fixture.
-    if (-not (Test-Path -LiteralPath (Join-Path (Split-Path -Parent $PSScriptRoot) 'Invoke-CafeManagedHomeController.ps1'))) {
+    # The partial implementation must not emit production artifacts.
+    $failure = $null
+    try { & $builder -OutputDirectory $unsigned } catch { $failure = $_.Exception.Message }
+    if ($failure -notlike '*No production executable was built*' -or (Test-Path -LiteralPath $unsigned)) {
+        throw 'An incomplete production controller did not fail closed.'
+    }
+    # Inject a transitive sibling import into a private copy of the inert
+    # fixture. The actual builder must reject it before producing any EXE.
+    $probeSource = Join-Path $root 'closure-probe'
+    $probeFixture = Join-Path $probeSource 'fixture'
+    $null = [IO.Directory]::CreateDirectory($probeFixture)
+    $probeBuilder = Join-Path $probeSource 'Build-CafeManagedUpdateHost.ps1'
+    $probeEntry = Join-Path $probeFixture 'Invoke-CafeManagedHomeController.ps1'
+    $probeModule = Join-Path $probeFixture 'CafeHomeControllerFixture.psm1'
+    $probeOutput = Join-Path $root 'must-not-build'
+    try {
+        [IO.File]::Copy($builder, $probeBuilder, $false)
+        [IO.File]::Copy((Join-Path $PSScriptRoot 'fixture\Invoke-CafeManagedHomeController.ps1'), $probeEntry, $false)
+        [IO.File]::WriteAllText($probeModule, 'Import-Module (Join-Path $PSScriptRoot ''CafeUnbundledFixture.psm1'')')
         $failure = $null
-        try { & $builder -OutputDirectory $unsigned } catch { $failure = $_.Exception.Message }
-        if ($failure -notlike '*implementation is missing*' -or (Test-Path -LiteralPath $unsigned)) {
-            throw 'An absent production entry did not fail closed.'
+        try { & $probeBuilder -OutputDirectory $probeOutput -Fixture } catch { $failure = $_.Exception.Message }
+        if ($failure -notlike '*Unbundled sibling module dependency in CafeHomeControllerFixture.psm1*' -or
+            (Test-Path -LiteralPath $probeOutput)) {
+            throw 'The builder accepted a missing transitive sibling import or emitted an output.'
         }
+    } finally {
+        [IO.File]::Delete($probeModule)
+        [IO.File]::Delete($probeEntry)
+        [IO.File]::Delete($probeBuilder)
+        [IO.Directory]::Delete($probeFixture, $false)
+        [IO.Directory]::Delete($probeSource, $false)
     }
     $build = & $builder -OutputDirectory $fixture -Fixture
     if ($build.Status -cne 'InertFixture' -or [IO.Path]::GetFileName($build.Executable) -cne 'CafeManagedUpdateHost.Fixture.exe') {
@@ -60,6 +84,47 @@ try {
     [IO.File]::WriteAllBytes($tampered, $bytes)
     if ((Invoke-Fixture $tampered '--home-desktop') -ne 66) { throw 'Damaged embedded dependency was not rejected.' }
     Write-Output 'PASS: fixed native Home operation dispatch, clean child environment, and embedded digest rejection.'
+    # Load the actual candidate's proof modules from a flat, isolated
+    # extraction, just as the Windows controller loads them. A successful
+    # repository import would not catch an embedded-path packaging mistake.
+    $candidateDir = Join-Path $root 'candidate'
+    $flatDir = Join-Path $root 'embedded'
+    $null = [IO.Directory]::CreateDirectory($flatDir)
+    $extracted = [Collections.Generic.List[string]]::new()
+    $proof = $null
+    try {
+        $candidate = & $builder -OutputDirectory $candidateDir -ReleaseCandidate
+        if ($candidate.Status -cne 'UnsignedReleaseCandidate') { throw 'Unexpected candidate status.' }
+        $assembly = [Reflection.Assembly]::Load([IO.File]::ReadAllBytes($candidate.Executable))
+        $resourceNames = $assembly.GetManifestResourceNames()
+        foreach ($name in $resourceNames) {
+            if ($name -cnotmatch '\ACafeHomeController\.(Cafe[A-Za-z0-9]+\.psm1|Invoke-CafeManagedHomeController\.ps1)\z') {
+                throw 'Unexpected fixed native Home resource.'
+            }
+            $target = Join-Path $flatDir $Matches[1]
+            $resource = $assembly.GetManifestResourceStream($name)
+            try {
+                $file = [IO.FileStream]::new($target,'CreateNew','Write','None')
+                $null = $extracted.Add($target)
+                try { $resource.CopyTo($file) } finally { $file.Dispose() }
+            } finally { $resource.Dispose() }
+        }
+        $proof = Import-Module (Join-Path $flatDir 'CafeManagedGitHubHomeSignIn.psm1') -PassThru -Force -DisableNameChecking
+        if ('Open-CafeCommittedGitHubHomeAtSignIn' -cnotin $proof.ExportedFunctions.Keys) {
+            throw 'The native Home candidate is missing its committed release verifier.'
+        }
+        $invalid = & $proof { Open-CafeCommittedGitHubHomeAtSignIn -PairedUserSid 'S-1-5-18' -AuthenticatedControllerSha256 ('a'*64) }
+        if ($invalid -cne 'NotAuthorized') { throw 'The embedded verifier did not reject the wrong Windows owner.' }
+        Write-Output 'PASS: embedded GitHub Home verifier loads its complete dependency stack and rejects a different owner.'
+    } finally {
+        if ($proof) { Remove-Module $proof -ErrorAction SilentlyContinue }
+        foreach ($file in $extracted) { [IO.File]::Delete($file) }
+        [IO.Directory]::Delete($flatDir,$false)
+        if ([IO.Directory]::Exists($candidateDir)) {
+            [IO.File]::Delete((Join-Path $candidateDir 'CafeManagedUpdateHost.exe'))
+            [IO.Directory]::Delete($candidateDir,$false)
+        }
+    }
 } finally {
     [Environment]::SetEnvironmentVariable('CAFE_FIXTURE_CALLER_GUARD', $previousGuard, 'Process')
     [IO.File]::Delete($tampered)

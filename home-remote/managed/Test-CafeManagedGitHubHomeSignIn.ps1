@@ -1,0 +1,247 @@
+#Requires -Version 5.1
+$ErrorActionPreference='Stop'
+Set-StrictMode -Version Latest
+$m=Import-Module (Join-Path $PSScriptRoot 'CafeManagedGitHubHomeSignIn.psm1') -PassThru -Force -DisableNameChecking
+$base=[IO.Path]::GetFullPath([IO.Path]::GetTempPath())
+$tmp=Join-Path $base ('CafeSignInJournal-'+[guid]::NewGuid().ToString('N'))
+$null=[IO.Directory]::CreateDirectory($tmp)
+$file=Join-Path $tmp 'github-home-signin-recovery.v1'
+try{
+    & $m {
+        param($folder,$file)
+        $context=@{Root=$folder;File=$file;Entropy=$script:Utf8.GetBytes('CafeGitHubHomeSignIn-v1|'+$folder)}
+        $policy=@{Owner='S-1-5-21-111-222-333-1001';Version='2026.12.22.2';Controller=('1'*64);Legacy=('2'*64)}
+        $journal=[ordered]@{schema=1;owner=$policy.Owner;version=$policy.Version;controller=$policy.Controller;
+            legacy=$policy.Legacy;before='exact original task';after='exact replacement task'}
+        Write-CafeHomeSignInJournal $context $journal
+        if([Text.Encoding]::UTF8.GetString([IO.File]::ReadAllBytes($file)).Contains($journal.before)){throw 'Task XML stored without protection.'}
+        $actual=Read-CafeHomeSignInJournal $context $policy
+        if($actual.before -cne $journal.before -or $actual.after -cne $journal.after){throw 'Protected recovery data changed.'}
+        if((Get-CafeHomeSignInPosition @{ReadRoute={'exact original task'}} $actual) -cne 'Legacy' -or
+           (Get-CafeHomeSignInPosition @{ReadRoute={'exact replacement task'}} $actual) -cne 'Managed' -or
+           (Get-CafeHomeSignInPosition @{ReadRoute={'unrelated task change'}} $actual) -cne 'Unknown'){throw 'Wrong sign-in recovery position.'}
+
+        $agent=Join-Path $folder 'HomeRemote.ps1'
+        [IO.File]::WriteAllText($agent,'fixture - not launched')
+        $script:FixtureAgent=$agent
+        $script:FixtureProof=$false
+        $script:FixtureRouteCalls=0
+        function script:Open-CafePublishedGitHubRuntimeSlot {
+            if(-not $script:FixtureProof){throw 'Rejected proof'}
+            $slot=[pscustomobject]@{Status='RetainedProofVerifiedHeld';AgentPath=$script:FixtureAgent;Version='2026.12.22.2'}
+            $slot|Add-Member -MemberType ScriptMethod -Name Dispose -Value {}
+            return $slot
+        }
+        function script:Invoke-CafeGitHubHomeSignInRoute {
+            param($Operation,$PairedUserSid,$ExpectedVersion,$ApprovedLegacyArgumentsSha256,$AuthenticatedControllerSha256,
+                $IsIdleAndOwnsRoutes,$VerifyCandidateAndFreshCheckIn,$ExplicitConsent,$Confirm)
+            $script:FixtureRouteCalls++
+            if(& $VerifyCandidateAndFreshCheckIn){return 'ManagedRouteVerified'}
+            return 'FreshCheckInRequired'
+        }
+        $started=[DateTime]::UtcNow.AddSeconds(-1).Ticks
+        $sha=(Get-FileHash -LiteralPath $agent -Algorithm SHA256).Hash.ToLowerInvariant()
+        $signal=@{BuildVersion='2026.12.22.2';AgentSha256=$sha;Connected=$true;ProcessId=101
+            ProcessStartedUtcTicks=$started;LastSuccessfulPollUtcTicks=$started}
+        $link=@{PairedUserSid=$policy.Owner;Version=$policy.Version;MinimumVersion='2026.12.22.1';ApprovedSourceSha=('1'*40);
+            VerifierPath='unused';TrustedRootPath='unused';IndependentVerifierSha256=('2'*64);IndependentRootSha256=('3'*64);
+            ApprovedLegacyArgumentsSha256=$policy.Legacy;AuthenticatedControllerSha256=$policy.Controller;
+            IsIdleAndOwnsRoutes={$true};ReadPairedHealth=({$signal}.GetNewClosure());CandidateProcessId=101;
+            CandidateStartUtcTicks=$started;SwitchRequestedUtcTicks=$started;ExplicitConsent=$true;Confirm=$false}
+        if((Connect-CafePublishedHomeSignIn @link) -cne 'RuntimeNotVerified' -or $script:FixtureRouteCalls -ne 0){
+            throw 'Proof rejection reached the startup switch.'
+        }
+        $script:FixtureProof=$true
+        $signal.ProcessId=102
+        if((Connect-CafePublishedHomeSignIn @link) -cne 'FreshCheckInRequired'){throw 'Another process authorized the switch.'}
+        $signal.ProcessId=101
+        if((Connect-CafePublishedHomeSignIn @link) -cne 'ManagedRouteVerified'){throw 'Exact fresh check-in did not reach the switch.'}
+        [IO.File]::Delete($agent)
+
+        $launcher=Join-Path $folder 'cafe.bat'
+        [IO.File]::WriteAllText($launcher,'fixture - not launched')
+        [IO.File]::WriteAllText($agent,'# signed but probe-only fixture')
+        try{
+            $slot=@{Status='RetainedProofVerifiedHeld';Family='Home';Version=$policy.Version
+                AgentPath=$agent;LauncherPath=$launcher;Handles=@()}
+            foreach($supported in @($false,$true)){
+                if($supported){[IO.File]::WriteAllText($agent,'# CAFE_GITHUB_MANAGED_HOME_TRAY_V1')}
+                $slot.Handles=@([IO.File]::OpenRead($agent),[IO.File]::OpenRead($launcher))
+                try{
+                    $selection=Read-CafeVerifiedGitHubHomeTray $slot $folder
+                    if($supported){
+                        $digest=(Get-FileHash -LiteralPath $agent -Algorithm SHA256).Hash.ToLowerInvariant()
+                        if($selection.Status -cne 'VerifiedPersistentTray' -or $selection.AgentSha256 -cne $digest){throw 'Persistent tray entry was not bound to exact held bytes.'}
+                    }elseif($selection -cne 'PersistentTrayProtocolMissing'){throw 'Verified probe-only bytes passed persistent tray preflight.'}
+                    if((Read-CafeVerifiedGitHubHomeTray $slot (Join-Path $folder 'wrong')) -cne 'RuntimeNotVerified'){throw 'Wrong runtime path passed.'}
+                }finally{
+                    foreach($handle in $slot.Handles){$handle.Dispose()}
+                    $slot.Handles=@()
+                }
+            }
+            if((Read-CafeVerifiedGitHubHomeTray $slot $folder) -cne 'RuntimeNotVerified'){throw 'Runtime with no retained release handles passed.'}
+        }finally{[IO.File]::Delete($agent);[IO.File]::Delete($launcher)}
+        & {
+            $enrollment=Join-Path ([Environment]::GetFolderPath([Environment+SpecialFolder]::LocalApplicationData)) 'CafeLauncher\GitHubTrust\Home'
+            $candidate=@{Version=$policy.Version;SourceSha=('3'*40)}
+            $install=@{Version=$policy.Version;ApprovedSourceSha=$candidate.SourceSha;
+                VerifierPath=(Join-Path $enrollment 'gh.exe');TrustedRootPath=(Join-Path $enrollment 'trusted-root.jsonl')
+                PairedUserSid=$policy.Owner;ApprovedLegacyArgumentsSha256=$policy.Legacy;AuthenticatedControllerSha256=$policy.Controller}
+            $native=@{Status='VerifiedPersistentTray';Reads=0;Plans=0;Drift=$false;ValidController=$true}
+            $script:NativeFixture=$native; $script:NativePolicy=$policy
+            function script:Read-CafeVerifiedGitHubHomeTray($runtime,$directory) {return [pscustomobject]@{Status=$script:NativeFixture.Status}}
+            function script:New-CafeManagedHomeSignInTaskRoute {
+                param($PairedUserSid,$ApprovedLegacyArgumentsSha256,$AuthenticatedControllerSha256,[switch]$ExplicitConsent)
+                $native=$script:NativeFixture; $policy=$script:NativePolicy
+                if($PairedUserSid -cne $policy.Owner -or $ApprovedLegacyArgumentsSha256 -cne $policy.Legacy -or
+                   $AuthenticatedControllerSha256 -cne $policy.Controller -or -not $ExplicitConsent){throw 'Lost startup policy.'}
+                return @{
+                    ReadRoute={param($name) $native.Reads++; if($native.Drift -and $native.Reads -gt 1){return 'changed'}; return 'original'}.GetNewClosure()
+                    PlanRoute={param($name,$before) $native.Plans++; if($before -cne 'original' -or -not $native.ValidController){throw 'Unapproved controller'};return 'planned'}.GetNewClosure()
+                    CompareAndSetRoute={throw 'Preflight changed the task.'}
+                }
+            }
+            $observed=Test-CafeGitHubHomeInstallerPreflight $install $candidate
+            if($observed -cne 'PreflightVerified' -or
+               $native.Reads -ne 2 -or $native.Plans -ne 1){throw "Read-only preflight did not check the exact task twice: $observed reads=$($native.Reads) plans=$($native.Plans)."}
+            $native.Reads=0;$native.Drift=$true
+            if((Test-CafeGitHubHomeInstallerPreflight $install $candidate) -cne 'RouteConflict'){throw 'Changed task passed preflight.'}
+            $native.Drift=$false;$native.ValidController=$false
+            if((Test-CafeGitHubHomeInstallerPreflight $install $candidate) -cne 'RouteConflict'){throw 'Unapproved controller passed preflight.'}
+            $before=$native.Reads
+            $install.VerifierPath=Join-Path $folder 'gh.exe'
+            if((Test-CafeGitHubHomeInstallerPreflight $install $candidate) -cne 'IndependentTrustRequired' -or $native.Reads -ne $before){
+                throw 'Installer let the candidate choose verification trust.'
+            }
+        }
+        function script:Test-CafeManagedCS2Idle { $true }
+
+        [IO.File]::WriteAllText($agent,'fixture - not launched')
+        $script:FixtureContext=@{Root=$folder;File=(Join-Path $folder 'fake-route-record')}
+        function script:Get-CafeHomeSignInJournalContext {return $script:FixtureContext}
+        function script:Test-CafeHomeHandoffOwner([string]$Sid){return $true}
+        $script:NativeFixture.Reads=0
+        $script:NativeFixture.Drift=$false
+        function script:Connect-CafePublishedHomeSignIn {
+            $expect=$script:NativePolicy
+            Write-CafeHomeSignInJournal $script:FixtureContext ([ordered]@{
+                schema=1;owner=$expect.Owner;version=$expect.Version;controller=$expect.Controller;legacy=$expect.Legacy;
+                before='original';after='planned'
+            })
+            return 'RouteNeedsRecovery'
+        }
+        function script:Invoke-CafeGitHubHomeSignInRoute {return 'LegacyRouteVerified'}
+        $handoff=$link.Clone()
+        foreach($k in @('IsIdleAndOwnsRoutes','ReadPairedHealth','CandidateProcessId','CandidateStartUtcTicks','SwitchRequestedUtcTicks','ExplicitConsent','Confirm')){$handoff.Remove($k)}
+        $script:FixturePreflight='PersistentTrayProtocolMissing'
+        function script:Test-CafeGitHubHomeInstallerPreflight {return $script:FixturePreflight}
+        $counts=@{Restored=0;Parks=0;AllowStop=$true}
+        $adapter=@{IsIdleAndOwnsRoutes={$true};CaptureLegacy={@{Snapshot='old'}};ParkLegacy={$counts.Parks++;return $true}.GetNewClosure()
+            StartVerified={param($s,$at);$signal.ProcessStartedUtcTicks=$at;$signal.LastSuccessfulPollUtcTicks=$at;return @{ProcessId=101;ProcessStartedUtcTicks=$at}}.GetNewClosure()
+            ReadPairedHealth={$signal}.GetNewClosure()
+            StopCandidate={$counts.AllowStop}.GetNewClosure()
+            RestoreLegacy={$counts.Restored++;return $true}.GetNewClosure()}
+        try{
+            if((Invoke-CafePublishedHomeFirstSwitch -Policy $handoff -Local $adapter -ExplicitConsent -Confirm:$false) -cne 'PersistentTrayProtocolMissing' -or
+               $counts.Parks -ne 0 -or [IO.File]::Exists((Join-Path $folder 'github-home-handoff.pending'))){
+                throw 'Rejected installer preflight interrupted the existing Home Agent.'
+            }
+            $script:FixturePreflight='PreflightVerified'
+            if((Invoke-CafePublishedHomeFirstSwitch -Policy $handoff -Local $adapter -ExplicitConsent -Confirm:$false) -cne 'LegacyRestored' -or $counts.Restored -ne 1 -or [IO.File]::Exists($script:FixtureContext.File)){
+                throw 'Verified rollback did not restart the old agent and clear the recovery record.'
+            }
+            $counts.AllowStop=$false
+            if((Invoke-CafePublishedHomeFirstSwitch -Policy $handoff -Local $adapter -ExplicitConsent -Confirm:$false) -cne 'RecoveryRequired' -or $counts.Restored -ne 1){
+                throw 'Uncertain candidate exit started the old agent.'
+            }
+            if((Invoke-CafePublishedHomeFirstSwitch -Policy $handoff -Local $adapter -ExplicitConsent -Confirm:$false) -cne 'ExistingHandoffNeedsReview'){
+                throw 'Interrupted handoff was replayed automatically.'
+            }
+        }finally{
+            [IO.File]::Delete($agent)
+            [IO.File]::Delete((Join-Path $folder 'github-home-handoff.lock'))
+            [IO.File]::Delete((Join-Path $folder 'github-home-handoff.pending'))
+            [IO.File]::Delete($script:FixtureContext.File)
+            [IO.File]::Delete((Join-Path $folder 'activity.lock'))
+        }
+
+        $db=@{Current=$actual.after;Writes=0}
+        $routeMock=@{
+            ReadRoute={param($name) $db.Current}.GetNewClosure()
+            CompareAndSetRoute={
+                param($name,$expected,$replacement)
+                if($name -cne 'SignIn' -or $db.Current -cne $expected){return $false}
+                $db.Current=$replacement
+                $db.Writes++
+                return $true
+            }.GetNewClosure()
+        }
+        if((Restore-CafeGitHubHomeSignInAfterFailedHealth $routeMock $actual {$false}) -cne 'RouteNeedsRecovery' -or $db.Writes){throw 'Busy restore touched a task.'}
+        if((Restore-CafeGitHubHomeSignInAfterFailedHealth $routeMock $actual {$true}) -cne 'LegacyRouteRestoredAfterFailedHealth' -or $db.Current -cne $actual.before -or $db.Writes -ne 1){throw 'Failed health did not restore the original action.'}
+        $db.Current='third party change'
+        if((Restore-CafeGitHubHomeSignInAfterFailedHealth $routeMock $actual {$true}) -cne 'RouteNeedsRecovery' -or $db.Writes -ne 1){throw 'Restore overwrote an unrelated task change.'}
+        $caught=$false
+        try{Write-CafeHomeSignInJournal $context $journal}catch{$caught=$true}
+        if(-not $caught){throw 'Existing recovery record was overwritten.'}
+        $caught=$false
+        $policy.Version='2026.12.22.3'
+        try{$null=Read-CafeHomeSignInJournal $context $policy}catch{$caught=$true}
+        if(-not $caught){throw 'Wrong version accepted a recovery record.'}
+        $policy.Version=$journal.version
+
+        $boot=Join-Path $folder 'github-home-active.v1'
+        $trust=Join-Path ([Environment]::GetFolderPath([Environment+SpecialFolder]::LocalApplicationData)) 'CafeLauncher\GitHubTrust\Home'
+        $approve=@{Version=$policy.Version;MinimumVersion='2026.12.22.1';ApprovedSourceSha=('3'*40);PairedUserSid=$policy.Owner
+            AuthenticatedControllerSha256=$policy.Controller;VerifierPath=(Join-Path $trust 'gh.exe');TrustedRootPath=(Join-Path $trust 'trusted-root.jsonl')
+            ApprovedLegacyArgumentsSha256=$policy.Legacy;IndependentVerifierSha256=('4'*64);IndependentRootSha256=('5'*64)}
+        $slot=@{Status='RetainedProofVerifiedHeld';Version=$approve.Version;SourceSha=$approve.ApprovedSourceSha}
+        try{
+            Write-CafeGitHubHomeBootReceipt $context $approve $slot
+            $saved=Read-CafeGitHubHomeBootReceipt $context $policy.Owner $policy.Controller
+            if($saved.source -cne $approve.ApprovedSourceSha -or $saved.version -cne $approve.Version -or $saved.legacy -cne $policy.Legacy){throw 'Changed boot binding.'}
+            $rejected=$false
+            try{$null=Read-CafeGitHubHomeBootReceipt $context $policy.Owner ('6'*64)}catch{$rejected=$true}
+            if(-not $rejected){throw 'Unexpected controller got the Home boot receipt.'}
+            $rejected=$false
+            try{Write-CafeGitHubHomeBootReceipt $context $approve $slot}catch{$rejected=$true}
+            if(-not $rejected){throw 'Existing Home boot receipt was overwritten.'}
+        }finally{[IO.File]::Delete($boot)}
+
+        # The fixed startup route is not permitted to invoke the old agent
+        # on a rejected receipt, nor keep runtime leases after clean quit.
+        $script:FixtureBootStatus='RecoveryRequired'
+        $script:FixtureTrayCalls=0
+        $script:FixtureTrayStatus='VerifiedTrayClosed'
+        $released=@{Count=0}
+        $script:FixtureBoot=[pscustomobject]@{Status='BootRuntimeVerifiedHeld';Fixture=$released}
+        $script:FixtureBoot|Add-Member -MemberType ScriptMethod -Name Dispose -Value {$this.Fixture.Count++}
+        function script:Open-CafeCommittedGitHubHomeAtSignIn {
+            param($PairedUserSid,$AuthenticatedControllerSha256)
+            if($script:FixtureBootStatus -ceq 'BootRuntimeVerifiedHeld'){return $script:FixtureBoot}
+            return $script:FixtureBootStatus
+        }
+        function script:Invoke-CafeGitHubHomeTrayFromVerifiedBoot($boot) {
+            if($boot -ne $script:FixtureBoot -or $boot.Fixture.Count -ne ($script:FixtureTrayCalls)){throw 'Wrong boot lease.'}
+            $script:FixtureTrayCalls++
+            if($script:FixtureTrayStatus -ceq 'throw'){throw 'Fixture tray error'}
+            return $script:FixtureTrayStatus
+        }
+        $startup=@{PairedUserSid=$policy.Owner;AuthenticatedControllerSha256=$policy.Controller}
+        if((Invoke-CafeCommittedGitHubHomeAtSignIn @startup) -cne 'RecoveryRequired' -or $script:FixtureTrayCalls -ne 0){throw 'Unverified boot reached the tray.'}
+        $script:FixtureBootStatus='BootRuntimeVerifiedHeld'
+        if((Invoke-CafeCommittedGitHubHomeAtSignIn @startup) -cne 'VerifiedTrayClosed' -or $released.Count -ne 1){throw 'Verified boot was not held through tray exit.'}
+        $script:FixtureTrayStatus='throw'
+        if((Invoke-CafeCommittedGitHubHomeAtSignIn @startup) -cne 'TrayFailed' -or $released.Count -ne 2){throw 'Failed tray launch forgot to release the verified slot.'}
+
+        $bytes=[IO.File]::ReadAllBytes($file)
+        $bytes[$bytes.Length-1]=$bytes[$bytes.Length-1] -bxor 1
+        [IO.File]::WriteAllBytes($file,$bytes)
+        $caught=$false
+        try{$null=Read-CafeHomeSignInJournal $context $policy}catch{$caught=$true}
+        if(-not $caught){throw 'Altered recovery record was accepted.'}
+    } $tmp $file
+    'PASS: protected Windows sign-in recovery record and exact-route conflict detection; no task changed.'
+}finally{
+    [IO.File]::Delete($file)
+    [IO.Directory]::Delete($tmp,$false)
+}

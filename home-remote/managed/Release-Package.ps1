@@ -3,17 +3,23 @@
 param(
     [Parameter(Mandatory,ParameterSetName='Build')]
     [Parameter(Mandatory,ParameterSetName='Prepare')]
+    [Parameter(Mandatory,ParameterSetName='Attestation')]
     [string]$SourceDirectory,
     [Parameter(Mandatory,ParameterSetName='Build')]
     [Parameter(Mandatory,ParameterSetName='Prepare')]
+    [Parameter(Mandatory,ParameterSetName='Attestation')]
     [string]$OutputDirectory,
     [Parameter(Mandatory,ParameterSetName='Build')]
     [string]$SigningKeyPath,
     [Parameter(Mandatory,ParameterSetName='Prepare')]
     [switch]$PrepareDetached,
+    [Parameter(Mandatory,ParameterSetName='Attestation')]
+    [switch]$PrepareAttestation,
     [Parameter(Mandatory,ParameterSetName='Verify')]
     [string]$ReleaseDirectory,
-    [Parameter(Mandatory)]
+    [Parameter(Mandatory,ParameterSetName='Build')]
+    [Parameter(Mandatory,ParameterSetName='Prepare')]
+    [Parameter(Mandatory,ParameterSetName='Verify')]
     [string]$PublicKeyPath,
     [Parameter(ParameterSetName='Verify')]
     [string]$ExpectedTag,
@@ -213,7 +219,10 @@ function Verify-Release {
     return $manifest
 }
 
-$publicKey = Open-ReleaseKey $PublicKeyPath $false
+$attestation = $PSCmdlet.ParameterSetName -eq 'Attestation'
+if($attestation -and -not $PrepareAttestation){throw 'Attestation preparation requires explicit consent.'}
+$publicKey = if(-not $attestation){Open-ReleaseKey $PublicKeyPath $false}
+
 try {
     if ($PSCmdlet.ParameterSetName -eq 'Verify') {
         Verify-Release ($ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($ReleaseDirectory)) $publicKey $ExpectedTag
@@ -236,7 +245,7 @@ try {
     $stage = Join-Path $parent ('.cafe-release-' + [Guid]::NewGuid().ToString('N'))
     $created = $false
     try {
-        if(-not $PrepareDetached){
+        if(-not $PrepareDetached -and -not $attestation){
             $signingKey = Open-ReleaseKey $SigningKeyPath $true
             if($signingKey.ToXmlString($false) -cne $publicKey.ToXmlString($false)){throw 'Signing key does not match the expected public key.'}
         }
@@ -271,9 +280,13 @@ try {
         if ($CoreOnly) { $record['distribution']='InternetCafe' }
         $manifestBytes = $script:ReleaseEncoding.GetBytes(($record | ConvertTo-Json -Depth 4 -Compress) + [char]10)
         [IO.File]::WriteAllBytes((Join-Path $stage ($script:ReleaseStem + '.manifest.json')), $manifestBytes)
-        if($PrepareDetached){
+        if($PrepareDetached -or $attestation){
             [IO.Directory]::Move($stage,$output)
             $created=$false
+            if($attestation){
+                $family=if($CoreOnly){'core'}else{'home'}
+                return [pscustomobject]@{Status='NeedsGitHubAttestation';Version=$version;ManifestSha256=(Get-BytesHash $manifestBytes);Tag=('cafe-github-'+$family+'-v'+$version)}
+            }
             return [pscustomobject]@{Status='UnsignedNeedsSignature';Version=$version;ManifestSha256=(Get-BytesHash $manifestBytes);Tag=($script:ReleaseStem+'-v'+$version)}
         }
         $signature = $signingKey.SignData($manifestBytes, [Security.Cryptography.HashAlgorithmName]::SHA256,
@@ -292,4 +305,4 @@ try {
             [IO.Directory]::Delete($stage)
         }
     }
-} finally { $publicKey.Dispose() }
+} finally { if($publicKey){$publicKey.Dispose()} }

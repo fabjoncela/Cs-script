@@ -1,0 +1,787 @@
+#Requires -Version 5.1
+# Local, independently authenticated controller code only. No task access on import.
+Set-StrictMode -Version Latest
+$ErrorActionPreference='Stop'
+$script:UnconfirmedProbeSlot=$null
+$script:Utf8=[Text.UTF8Encoding]::new($false,$true)
+$script:Core=Import-Module (Join-Path $PSScriptRoot 'CafeManagedCore.psm1') -PassThru -DisableNameChecking
+$script:Route=Import-Module (Join-Path $PSScriptRoot 'CafeManagedHomeSignInTaskRoute.psm1') -PassThru -DisableNameChecking
+$script:Supervisor=Import-Module (Join-Path $PSScriptRoot 'CafeManagedSupervisor.psm1') -PassThru -DisableNameChecking
+
+function Get-CafeHomeSignInJournalContext {
+    $local=[Environment]::GetFolderPath([Environment+SpecialFolder]::LocalApplicationData)
+    if(-not $local -or $env:LOCALAPPDATA -ine $local){throw 'Wrong Windows profile.'}
+    $root=& $script:Core {param($p) Get-CafeManagedRoot $p} (Join-Path $local 'CafeLauncher\Managed')
+    $file=Join-Path $root 'github-home-signin-recovery.v1'
+    & $script:Core {param($p) Assert-CafeManagedPath $p -MayBeMissing} $file
+    @{Root=$root;File=$file;Entropy=$script:Utf8.GetBytes('CafeGitHubHomeSignIn-v1|'+$root.ToUpperInvariant())}
+}
+
+function Protect-CafeHomeSignInJournal($Context,$Payload) {
+    Add-Type -AssemblyName System.Security
+    $bytes=$script:Utf8.GetBytes((ConvertTo-Json -InputObject $Payload -Compress))
+    [Security.Cryptography.ProtectedData]::Protect($bytes,$Context.Entropy,[Security.Cryptography.DataProtectionScope]::CurrentUser)
+}
+
+function Read-CafeHomeSignInJournal($Context,$Policy) {
+    Add-Type -AssemblyName System.Security
+    $bytes=& $script:Core {param($p) ,(Read-CafeManagedBytes $p 512KB)} $Context.File
+    $clear=[Security.Cryptography.ProtectedData]::Unprotect($bytes,$Context.Entropy,[Security.Cryptography.DataProtectionScope]::CurrentUser)
+    $raw=$script:Utf8.GetString($clear)
+    $row=ConvertFrom-Json -InputObject $raw
+    $fields=[ordered]@{schema=1;owner=$Policy.Owner;version=$Policy.Version;controller=$Policy.Controller;
+        legacy=$Policy.Legacy;before=$row.before;after=$row.after}
+    if($row.before -isnot [string] -or $row.after -isnot [string] -or $row.before -ceq $row.after -or
+       $row.before.Length -lt 4 -or $row.before.Length -gt 175000 -or $row.after.Length -lt 4 -or $row.after.Length -gt 175000 -or
+       (ConvertTo-Json -InputObject $fields -Compress) -cne $raw){throw 'Wrong Home sign-in journal identity.'}
+    return $fields
+}
+
+function Write-CafeHomeSignInJournal($Context,$Payload) {
+    $bytes=[byte[]](Protect-CafeHomeSignInJournal $Context $Payload)
+    $scratch=Join-Path $Context.Root ('.signin-'+[guid]::NewGuid().ToString('N'))
+    $owned=$false
+    try{
+        $stream=[IO.FileStream]::new($scratch,'CreateNew','Write','None')
+        $owned=$true
+        try{$stream.Write($bytes,0,$bytes.Length);$stream.Flush($true)}finally{$stream.Dispose()}
+        [IO.File]::Move($scratch,$Context.File)
+        $owned=$false
+    }finally{if($owned){[IO.File]::Delete($scratch)}}
+}
+
+function Get-CafeHomeSignInPosition($Routes,$Journal) {
+    try{
+        $value=& $Routes.ReadRoute 'SignIn'
+        if($value -isnot [string]){return 'Unknown'}
+        if($value -ceq $Journal.before){return 'Legacy'}
+        if($value -ceq $Journal.after){return 'Managed'}
+    }catch{}
+    return 'Unknown'
+}
+
+function Test-CafeHomeSignInGate([scriptblock]$Gate) {
+    try{$result=& $Gate;return ($result -is [bool] -and $result)}catch{return $false}
+}
+
+function Invoke-CafeGitHubHomeSignInRoute {
+    [CmdletBinding(SupportsShouldProcess,ConfirmImpact='High')]
+    param(
+        [Parameter(Mandatory)][ValidateSet('Switch','Restore')][string]$Operation,
+        [Parameter(Mandatory)][ValidatePattern('\AS-1-5-21-(?:[0-9]+-){3}[0-9]+\z')][string]$PairedUserSid,
+        [Parameter(Mandatory)][string]$ExpectedVersion,
+        [Parameter(Mandatory)][ValidatePattern('\A[a-f0-9]{64}\z')][string]$ApprovedLegacyArgumentsSha256,
+        [Parameter(Mandatory)][ValidatePattern('\A[a-f0-9]{64}\z')][string]$AuthenticatedControllerSha256,
+        [Parameter(Mandatory)][scriptblock]$IsIdleAndOwnsRoutes,
+        [scriptblock]$VerifyCandidateAndFreshCheckIn,
+        [Parameter(Mandatory)][switch]$ExplicitConsent
+    )
+    # Gate callbacks must be provided by independently authenticated local
+    # installer code, never by the downloaded package, server or task XML.
+    if(-not $ExplicitConsent -or $env:CAFE_LAUNCHER_TEST_MODE -ceq '1' -or -not [Environment]::UserInteractive){return 'NotAuthorized'}
+    $identity=[Security.Principal.WindowsIdentity]::GetCurrent()
+    $self=[Diagnostics.Process]::GetCurrentProcess()
+    try{
+        if($identity.IsSystem -or $identity.User.Value -cne $PairedUserSid -or $self.SessionId -eq 0 -or
+           ([Security.Principal.WindowsPrincipal]::new($identity)).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)){return 'NotAuthorized'}
+    }finally{$self.Dispose();$identity.Dispose()}
+    $null=& $script:Core {param($v) Get-CafeManagedVersion $v} $ExpectedVersion
+    if($Operation -cnotin @('Switch','Restore')){return 'NotAuthorized'}
+    if(-not $PSCmdlet.ShouldProcess('CafeLauncherHomeRemote sign-in action',$Operation)){return 'NotAuthorized'}
+    $context=Get-CafeHomeSignInJournalContext
+    $policy=@{Owner=$PairedUserSid;Version=$ExpectedVersion;Controller=$AuthenticatedControllerSha256;Legacy=$ApprovedLegacyArgumentsSha256}
+    $routes=New-CafeManagedHomeSignInTaskRoute -PairedUserSid $PairedUserSid -ApprovedLegacyArgumentsSha256 $ApprovedLegacyArgumentsSha256 -AuthenticatedControllerSha256 $AuthenticatedControllerSha256 -ExplicitConsent
+    $fence=Enter-CafeManagedActivityFence -Root $context.Root
+    if(-not $fence){return 'Busy'}
+    try{
+        if(-not (Test-CafeManagedCS2Idle) -or -not (Test-CafeHomeSignInGate $IsIdleAndOwnsRoutes)){return 'Deferred'}
+        if($Operation -ceq 'Switch' -and -not $VerifyCandidateAndFreshCheckIn){return 'FreshCheckInRequired'}
+        if([IO.File]::Exists($context.File)){
+            $journal=Read-CafeHomeSignInJournal $context $policy
+        }else{
+            if($Operation -ceq 'Restore'){return 'NoRecoveryRecord'}
+            if(-not (Test-CafeHomeSignInGate $VerifyCandidateAndFreshCheckIn)){return 'FreshCheckInRequired'}
+            $before=& $routes.ReadRoute 'SignIn'
+            if($before -isnot [string] -or -not $before){return 'RouteConflict'}
+            $after=& $routes.PlanRoute 'SignIn' $before
+            if($after -isnot [string] -or -not $after -or $before -ceq $after){return 'RouteConflict'}
+            $journal=[ordered]@{schema=1;owner=$policy.Owner;version=$policy.Version;controller=$policy.Controller;
+                legacy=$policy.Legacy;before=$before;after=$after}
+            Write-CafeHomeSignInJournal $context $journal
+        }
+        # Never overwrite a route edited by Windows or the user meanwhile.
+        # Keep the protected recovery record across an interruption.
+        $position=Get-CafeHomeSignInPosition $routes $journal
+        $from=if($Operation -ceq 'Switch'){'Legacy'}else{'Managed'}
+        $to=if($Operation -ceq 'Switch'){'Managed'}else{'Legacy'}
+        if($Operation -ceq 'Switch' -and $position -ceq 'Managed' -and
+           -not (Test-CafeHomeSignInGate $VerifyCandidateAndFreshCheckIn)){
+            return Restore-CafeGitHubHomeSignInAfterFailedHealth $routes $journal $IsIdleAndOwnsRoutes
+        }
+        if($position -ceq $to){return ($to+'RouteVerified')}
+        if($position -cne $from){return 'RouteConflict'}
+        if(-not (Test-CafeManagedCS2Idle) -or -not (Test-CafeHomeSignInGate $IsIdleAndOwnsRoutes)){return 'Deferred'}
+        if($Operation -ceq 'Switch' -and -not (Test-CafeHomeSignInGate $VerifyCandidateAndFreshCheckIn)){return 'FreshCheckInRequired'}
+        if($Operation -ceq 'Switch'){
+            $null=& $routes.CompareAndSetRoute 'SignIn' $journal.before $journal.after
+        }else{
+            $null=& $routes.CompareAndSetRoute 'SignIn' $journal.after $journal.before
+        }
+        if((Get-CafeHomeSignInPosition $routes $journal) -cne $to){return 'RouteNeedsRecovery'}
+        if($Operation -ceq 'Switch' -and -not (Test-CafeHomeSignInGate $VerifyCandidateAndFreshCheckIn)){
+            return Restore-CafeGitHubHomeSignInAfterFailedHealth $routes $journal $IsIdleAndOwnsRoutes
+        }
+        return ($to+'RouteVerified')
+    }catch{return 'RouteNeedsRecovery'}
+    finally{$fence.Dispose()}
+}
+function Restore-CafeGitHubHomeSignInAfterFailedHealth($Routes,$Journal,[scriptblock]$IsIdleAndOwnsRoutes) {
+    if((Get-CafeHomeSignInPosition $Routes $Journal) -cne 'Managed'){return 'RouteNeedsRecovery'}
+    if(-not (Test-CafeManagedCS2Idle) -or -not (Test-CafeHomeSignInGate $IsIdleAndOwnsRoutes)){return 'RouteNeedsRecovery'}
+    $null=& $Routes.CompareAndSetRoute 'SignIn' $Journal.after $Journal.before
+    if((Get-CafeHomeSignInPosition $Routes $Journal) -ceq 'Legacy'){return 'LegacyRouteRestoredAfterFailedHealth'}
+    return 'RouteNeedsRecovery'
+}
+
+Import-Module (Join-Path $PSScriptRoot '../../launcher/managed/CafeManagedGitHubRuntimeAttestation.psm1') -DisableNameChecking
+$script:GitHubSupervisor=Import-Module (Join-Path $PSScriptRoot 'CafeManagedSupervisor.psm1') -PassThru -DisableNameChecking
+
+function Connect-CafePublishedHomeSignIn {
+    [CmdletBinding(SupportsShouldProcess,ConfirmImpact='High')]
+    param(
+        [Parameter(Mandatory)][string]$PairedUserSid,
+        [Parameter(Mandatory)][string]$Version,
+        [Parameter(Mandatory)][string]$MinimumVersion,
+        [Parameter(Mandatory)][ValidatePattern('\A[a-f0-9]{40}\z')][string]$ApprovedSourceSha,
+        [Parameter(Mandatory)][string]$VerifierPath,
+        [Parameter(Mandatory)][string]$TrustedRootPath,
+        [Parameter(Mandatory)][string]$IndependentVerifierSha256,
+        [Parameter(Mandatory)][string]$IndependentRootSha256,
+        [Parameter(Mandatory)][string]$ApprovedLegacyArgumentsSha256,
+        [Parameter(Mandatory)][string]$AuthenticatedControllerSha256,
+        [Parameter(Mandatory)][scriptblock]$IsIdleAndOwnsRoutes,
+        [Parameter(Mandatory)][scriptblock]$ReadPairedHealth,
+        [Parameter(Mandatory)][int]$CandidateProcessId,
+        [Parameter(Mandatory)][long]$CandidateStartUtcTicks,
+        [Parameter(Mandatory)][long]$SwitchRequestedUtcTicks,
+        [Parameter(Mandatory)][switch]$ExplicitConsent
+    )
+    # Only the independently authenticated local installer supplies inputs.
+    # No script blocks or process evidence from downloads or the dashboard.
+    if(-not $ExplicitConsent -or $env:CAFE_LAUNCHER_TEST_MODE -ceq '1'){return 'NotAuthorized'}
+    if($CandidateProcessId -le 0 -or $SwitchRequestedUtcTicks -le 0 -or
+       $CandidateStartUtcTicks -lt $SwitchRequestedUtcTicks -or
+       $CandidateStartUtcTicks -gt [DateTime]::UtcNow.Ticks){return 'FreshCheckInRequired'}
+    if(-not $PSCmdlet.ShouldProcess('CafeLauncherHomeRemote sign-in task','Switch to verified Home runtime')){return 'NotAuthorized'}
+    $trust=@{Family='Home';Version=$Version;MinimumVersion=$MinimumVersion;ApprovedSourceSha=$ApprovedSourceSha
+        VerifierPath=$VerifierPath;TrustedRootPath=$TrustedRootPath
+        IndependentVerifierSha256=$IndependentVerifierSha256;IndependentRootSha256=$IndependentRootSha256}
+    $candidate=$null
+    try{
+        try{$candidate=Open-CafePublishedGitHubRuntimeSlot @trust}catch{return 'RuntimeNotVerified'}
+        if($candidate.Status -cne 'RetainedProofVerifiedHeld' -or -not $candidate.AgentPath){return 'RuntimeNotVerified'}
+        $supervisor=$script:GitHubSupervisor
+        $digest=& $supervisor {param($release) Get-CafeSupervisorAgentDigest $release} $candidate
+        $lifecycle=@{ReadHealth=$ReadPairedHealth}
+        $ticket=@{ProcessId=$CandidateProcessId;ProcessStartedUtcTicks=$CandidateStartUtcTicks}
+        $health={
+            # Keep every verified file held through all task checks.
+            return [bool](& $supervisor {
+                param($adapter,$release,$hash,$process,$after)
+                Read-CafeSupervisorHealth $adapter $release $hash $process $after
+            } $lifecycle $candidate $digest $ticket $SwitchRequestedUtcTicks)
+        }.GetNewClosure()
+        $route=@{Operation='Switch';PairedUserSid=$PairedUserSid;ExpectedVersion=$Version
+            ApprovedLegacyArgumentsSha256=$ApprovedLegacyArgumentsSha256;AuthenticatedControllerSha256=$AuthenticatedControllerSha256
+            IsIdleAndOwnsRoutes=$IsIdleAndOwnsRoutes;VerifyCandidateAndFreshCheckIn=$health;ExplicitConsent=$true;Confirm=$false}
+        Invoke-CafeGitHubHomeSignInRoute @route
+    }finally{if($candidate){$candidate.Dispose()}}
+}
+
+
+
+function Clear-CafeRolledBackHomeJournal($Context,$Policy,[scriptblock]$IsIdleAndOwnsRoutes){
+    # Called only after the verified candidate is gone, the old route is back,
+    # and the old worker is healthy. Keep the pending marker until cleanup
+    # succeeds. Acquire the same activity fence used by task compare-and-set.
+    $fence=$null
+    try{
+        $fence=Enter-CafeManagedActivityFence -Root $Context.Root
+        if(-not $fence -or -not (Test-CafeManagedCS2Idle) -or
+           -not (Test-CafeHomeSignInGate $IsIdleAndOwnsRoutes)){return $false}
+        $active=Join-Path $Context.Root 'github-home-active.v1'
+        & $script:Core {param($a,$j) Assert-CafeManagedPath $a -MayBeMissing; Assert-CafeManagedPath $j -MayBeMissing} $active $Context.File
+        # An active receipt could be evidence of an interrupted commit. Do
+        # not erase state or pretend it is safe to repeat the transition.
+        if([IO.File]::Exists($active)){return $false}
+        if(-not [IO.File]::Exists($Context.File)){return $true}
+        $expected=@{Owner=$Policy.PairedUserSid;Version=$Policy.Version;Controller=$Policy.AuthenticatedControllerSha256;
+            Legacy=$Policy.ApprovedLegacyArgumentsSha256}
+        $journal=Read-CafeHomeSignInJournal $Context $expected
+        $routes=New-CafeManagedHomeSignInTaskRoute -PairedUserSid $expected.Owner -ApprovedLegacyArgumentsSha256 $expected.Legacy -AuthenticatedControllerSha256 $expected.Controller -ExplicitConsent
+        if((Get-CafeHomeSignInPosition $routes $journal) -cne 'Legacy'){return $false}
+        [IO.File]::Delete($Context.File)
+        return (-not [IO.File]::Exists($Context.File))
+    }catch{return $false}
+    finally{if($fence){$fence.Dispose()}}
+}
+
+function Test-CafeHomeHandoffOwner([string]$Sid){
+    if(-not [Environment]::UserInteractive -or $Sid -cnotmatch '\AS-1-5-21-(?:[0-9]+-){3}[0-9]+\z'){return $false}
+    $actor=[Security.Principal.WindowsIdentity]::GetCurrent()
+    $process=[Diagnostics.Process]::GetCurrentProcess()
+    try{
+        return ($actor.IsAuthenticated -and -not $actor.IsSystem -and $actor.User.Value -ceq $Sid -and
+            $process.SessionId -ne 0 -and
+            -not ([Security.Principal.WindowsPrincipal]::new($actor)).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator))
+    }finally{$actor.Dispose();$process.Dispose()}
+}
+
+function Invoke-CafePublishedHomeFirstSwitch {
+    [CmdletBinding(SupportsShouldProcess,ConfirmImpact='High')]
+    param(
+        [Parameter(Mandatory)][hashtable]$Policy,
+        [Parameter(Mandatory)][hashtable]$Local,
+        [switch]$UseHeldCheckIn,
+        [Parameter(Mandatory)][switch]$ExplicitConsent
+    )
+    # This transaction is an internal controller operation, not an enrollment
+    # entry point. All policy and callbacks come from authenticated local code.
+    if(-not $ExplicitConsent -or $env:CAFE_LAUNCHER_TEST_MODE -ceq '1'){return 'NotAuthorized'}
+    $keys=@('PairedUserSid','Version','MinimumVersion','ApprovedSourceSha','VerifierPath','TrustedRootPath',
+        'IndependentVerifierSha256','IndependentRootSha256','ApprovedLegacyArgumentsSha256','AuthenticatedControllerSha256')
+    $actions=@('IsIdleAndOwnsRoutes','CaptureLegacy','ParkLegacy','RestoreLegacy')
+    if(-not $UseHeldCheckIn){$actions+=@('StartVerified','ReadPairedHealth','StopCandidate')}
+    if($Policy.Count -ne $keys.Count -or $Local.Count -ne $actions.Count){throw 'Incomplete Home handoff policy.'}
+    foreach($key in $keys){
+        if($key -cnotin $Policy.Keys -or $Policy[$key] -isnot [string] -or -not $Policy[$key]){throw 'Invalid Home handoff policy.'}
+    }
+    foreach($key in $actions){
+        if($key -cnotin $Local.Keys -or $Local[$key] -isnot [scriptblock]){throw 'Missing trusted Home handoff adapter.'}
+    }
+    if(-not (Test-CafeHomeHandoffOwner $Policy.PairedUserSid)){return 'NotAuthorized'}
+    if(-not $PSCmdlet.ShouldProcess('Current paired Home Agent','Hand off to the GitHub-verified Home release')){return 'NotAuthorized'}
+    $slot=$null
+    $lease=$null
+    $legacy=$null
+    $marker=$null
+    $markerOwned=$false
+    $parkAttempted=$false
+    $candidateAttempted=$false
+    $routeAttempted=$false
+    $ticket=$null
+    $heldAttempt=@{Route=$false;ProbeExitKnown=$false;Status='CandidateStartUnconfirmed'}
+    $status='RuntimeNotVerified'
+    $restoreRoute=@{Operation='Restore';PairedUserSid=$Policy.PairedUserSid;ExpectedVersion=$Policy.Version
+        ApprovedLegacyArgumentsSha256=$Policy.ApprovedLegacyArgumentsSha256
+        AuthenticatedControllerSha256=$Policy.AuthenticatedControllerSha256;ExplicitConsent=$true;Confirm=$false
+        IsIdleAndOwnsRoutes=$Local.IsIdleAndOwnsRoutes}
+    try{
+        $trust=@{Family='Home'}
+        foreach($key in $keys){
+            if($key -cnotin @('PairedUserSid','ApprovedLegacyArgumentsSha256','AuthenticatedControllerSha256')){
+                $trust[$key]=$Policy[$key]
+            }
+        }
+        $slot=Open-CafePublishedGitHubRuntimeSlot @trust
+        if($slot.Status -cne 'RetainedProofVerifiedHeld' -or -not $slot.AgentPath){return 'RuntimeNotVerified'}
+        $context=Get-CafeHomeSignInJournalContext
+        # Different from activity.lock, which the startup route owns during
+        # its CAS. Serialize first-switch attempts without moving that lock.
+        $lockPath=Join-Path $context.Root 'github-home-handoff.lock'
+        & $script:Core {param($p) Assert-CafeManagedPath $p -MayBeMissing} $lockPath
+        $status='Busy'
+        $lease=[IO.FileStream]::new($lockPath,'OpenOrCreate','ReadWrite','None')
+        $status='Deferred'
+        if(-not (Test-CafeManagedCS2Idle) -or -not (Test-CafeHomeSignInGate $Local.IsIdleAndOwnsRoutes)){return $status}
+        # A previous interrupted transition is never replayed automatically.
+        $marker=Join-Path $context.Root 'github-home-handoff.pending'
+        & $script:Core {param($p) Assert-CafeManagedPath $p -MayBeMissing} $marker
+        $active=Join-Path $context.Root 'github-home-active.v1'
+        & $script:Core {param($p) Assert-CafeManagedPath $p -MayBeMissing} $active
+        if([IO.File]::Exists($context.File) -or [IO.File]::Exists($marker) -or [IO.File]::Exists($active)){return 'ExistingHandoffNeedsReview'}
+        # Prove the exact candidate can enter the persistent tray and that an
+        # action-only startup change has an independently verified target.
+        # Neither check writes the task or stops the existing agent.
+        $status=Test-CafeGitHubHomeInstallerPreflight $Policy $slot
+        if($status -cne 'PreflightVerified'){return $status}
+        $legacy=& $Local.CaptureLegacy
+        if($null -eq $legacy){return 'LegacyNotVerified'}
+        # A crash before the task journal is written must not allow a new
+        # installer to assume neither process was touched.
+        $record=[IO.FileStream]::new($marker,'CreateNew','Write','None')
+        $markerOwned=$true
+        try{$record.WriteByte(1);$record.Flush($true)}finally{$record.Dispose()}
+        $parkAttempted=$true
+        $status='LegacyParkUnconfirmed'
+        if((Test-CafeManagedCS2Idle) -and (Test-CafeHomeSignInGate $Local.IsIdleAndOwnsRoutes)){
+            $parked=& $Local.ParkLegacy $legacy
+            if($parked -is [bool] -and $parked -and $UseHeldCheckIn){
+                $candidateAttempted=$true
+                $probeInputs=$trust.Clone()
+                $probeInputs.Remove('Family')
+                $routeCommand=$ExecutionContext.InvokeCommand.GetCommand('Connect-CafePublishedHomeSignIn',[Management.Automation.CommandTypes]::Function)
+                $connect={
+                    param($held,$pulse,$process)
+                    if($held.Version -cne $Policy.Version -or $held.SourceSha -cne $Policy.ApprovedSourceSha -or
+                       $process -isnot [Diagnostics.Process] -or $process.HasExited){return $false}
+                    $readHealth={
+                        param($ignore)
+                        if(-not $process.HasExited){return $pulse}
+                    }.GetNewClosure()
+                    $switch=$Policy.Clone()
+                    $switch.IsIdleAndOwnsRoutes=$Local.IsIdleAndOwnsRoutes
+                    $switch.ReadPairedHealth=$readHealth
+                    $switch.CandidateProcessId=[int]$pulse.ProcessId
+                    $switch.CandidateStartUtcTicks=[long]$pulse.ProcessStartedUtcTicks
+                    $switch.SwitchRequestedUtcTicks=[long]$pulse.ProcessStartedUtcTicks
+                    $switch.ExplicitConsent=$true
+                    $switch.Confirm=$false
+                    $heldAttempt.Route=$true
+                    $heldAttempt.Status=& $routeCommand @switch
+                    return ($heldAttempt.Status -ceq 'ManagedRouteVerified' -and -not $process.HasExited)
+                }.GetNewClosure()
+                $probe=Invoke-CafeVerifiedHomeCheckInProbe -HomeTrust $probeInputs -PairedUserSid $Policy.PairedUserSid -ConfirmExclusiveHandoff $Local.IsIdleAndOwnsRoutes -WhileCheckedIn $connect -ExplicitConsent -Confirm:$false
+                $heldAttempt.ProbeExitKnown=($null -eq $script:UnconfirmedProbeSlot -and
+                    ($probe -isnot [string] -or $probe -cin @('NotAuthorized','Deferred','RuntimeNotVerified','ProbeRejected')))
+                $status=$heldAttempt.Status
+                if($probe -isnot [string] -and $probe.Status -ceq 'PairedCheckInProbePassed' -and
+                   $heldAttempt.ProbeExitKnown -and $heldAttempt.Status -ceq 'ManagedRouteVerified'){
+                    $status='CommitNeedsRecovery'
+                    Write-CafeGitHubHomeBootReceipt $context $Policy $slot
+                    $status='ManagedRouteVerified'
+                }elseif($status -ceq 'ManagedRouteVerified'){$status='RouteNeedsRecovery'}
+            }elseif($parked -is [bool] -and $parked){
+                $status='CandidateStartUnconfirmed'
+                $request=[DateTime]::UtcNow.Ticks
+                $candidateAttempted=$true
+                $ticket=& $Local.StartVerified $slot $request
+                if($ticket -and $ticket.ProcessId -is [int] -and $ticket.ProcessId -gt 0 -and
+                   $ticket.ProcessStartedUtcTicks -is [long] -and $ticket.ProcessStartedUtcTicks -ge $request){
+                    $seen=& $script:GitHubSupervisor {
+                        param($adapter,$candidate,$process,$after)
+                        $sha=Get-CafeSupervisorAgentDigest $candidate
+                        $time=[Diagnostics.Stopwatch]::StartNew()
+                        do{
+                            if(Read-CafeSupervisorHealth $adapter $candidate $sha $process $after){return $true}
+                            Start-Sleep -Milliseconds 250
+                        }while($time.Elapsed.TotalSeconds -lt 20)
+                        return $false
+                    } @{ReadHealth=$Local.ReadPairedHealth} $slot $ticket $request
+                    if(-not $seen){throw 'Candidate did not check in.'}
+                    $switch=$Policy.Clone()
+                    $switch.IsIdleAndOwnsRoutes=$Local.IsIdleAndOwnsRoutes
+                    $switch.ReadPairedHealth=$Local.ReadPairedHealth
+                    $switch.CandidateProcessId=$ticket.ProcessId
+                    $switch.CandidateStartUtcTicks=$ticket.ProcessStartedUtcTicks
+                    $switch.SwitchRequestedUtcTicks=$request
+                    $switch.ExplicitConsent=$true
+                    $switch.Confirm=$false
+                    $routeAttempted=$true
+                    $status=Connect-CafePublishedHomeSignIn @switch
+                    if($status -ceq 'ManagedRouteVerified'){
+                        $status='CommitNeedsRecovery'
+                        Write-CafeGitHubHomeBootReceipt $context $Policy $slot
+                        $status='ManagedRouteVerified'
+                    }
+                }
+            }
+        }
+    }catch{
+        if($routeAttempted){$status='RouteNeedsRecovery'}
+    }finally{
+        try{
+            if($UseHeldCheckIn -and $heldAttempt.Route){$routeAttempted=$true}
+            if($parkAttempted -and $status -cne 'ManagedRouteVerified'){
+                # Stop adapter must prove absence even if the start threw or
+                # returned no ticket. Never launch fallback on ambiguous exit.
+                $stopped=-not $candidateAttempted
+                if($candidateAttempted -and $UseHeldCheckIn){$stopped=$heldAttempt.ProbeExitKnown}
+                elseif($candidateAttempted){
+                    try{$value=& $Local.StopCandidate $ticket $slot;$stopped=($value -is [bool] -and $value)}catch{$stopped=$false}
+                }
+                $routeSafe=-not $routeAttempted
+                if($stopped -and $routeAttempted){
+                    try{
+                        $restored=Invoke-CafeGitHubHomeSignInRoute @restoreRoute
+                        $routeSafe=$restored -cin @('NoRecoveryRecord','LegacyRouteVerified')
+                    }catch{$routeSafe=$false}
+                }
+                if($stopped -and $routeSafe){
+                    try{
+                        $value=& $Local.RestoreLegacy $legacy
+                        if($value -is [bool] -and $value -and (Clear-CafeRolledBackHomeJournal $context $Policy $Local.IsIdleAndOwnsRoutes)){
+                            $status='LegacyRestored'
+                        }else{$status='RecoveryRequired'}
+                    }catch{$status='RecoveryRequired'}
+                }else{$status='RecoveryRequired'}
+            }
+        }finally{
+            try{
+                if($markerOwned -and $status -cin @('ManagedRouteVerified','LegacyRestored')){
+                    try{[IO.File]::Delete($marker)}catch{$status='RecoveryRequired'}
+                }
+                if($slot){$slot.Dispose()}
+            }finally{if($lease){$lease.Dispose()}}
+        }
+    }
+    return $status
+}
+
+
+function Invoke-CafePublishedHomeSwitchAfterLocalQuit {
+    [CmdletBinding(SupportsShouldProcess,ConfirmImpact='High')]
+    param([Parameter(Mandatory)][hashtable]$Policy,[Parameter(Mandatory)][switch]$ExplicitConsent)
+    # This is intentionally the simple opt-in path: the owner quits the old
+    # tray locally. Setup never kills or tries to automate an unknown agent.
+    # Policy comes from the authenticated installer, not a downloaded file.
+    if(-not $ExplicitConsent -or -not (Test-CafeHomeHandoffOwner $Policy.PairedUserSid) -or
+       $env:CAFE_LAUNCHER_TEST_MODE -ceq '1'){return 'NotAuthorized'}
+    if(-not $PSCmdlet.ShouldProcess('Home Agent Windows startup','Switch after the old tray is quit')){return 'NotAuthorized'}
+    try{
+        $sid=$Policy.PairedUserSid
+        $sessionModule=Import-Module (Join-Path $PSScriptRoot 'CafeManagedHomeSessionObservation.psm1') -PassThru
+        $lifeModule=Import-Module (Join-Path $PSScriptRoot 'CafeManagedWindowsLifecycle.psm1') -PassThru -DisableNameChecking
+        $route=New-CafeManagedHomeSignInTaskRoute -PairedUserSid $sid -ApprovedLegacyArgumentsSha256 $Policy.ApprovedLegacyArgumentsSha256 -AuthenticatedControllerSha256 $Policy.AuthenticatedControllerSha256 -ExplicitConsent
+        $before=& $route.ReadRoute 'SignIn'
+        if($before -isnot [string] -or -not $before){return 'LegacyNotVerified'}
+        $after=& $route.PlanRoute 'SignIn' $before
+        if($after -isnot [string] -or -not $after -or $before -ceq $after){return 'LegacyNotVerified'}
+        $idleCommand=$ExecutionContext.InvokeCommand.GetCommand('Test-CafeManagedCS2Idle',[Management.Automation.CommandTypes]::Function)
+        $idle={
+            try{
+                if((-not (& $idleCommand)) -or (& $sessionModule {Get-CafeObservedInteractiveSession}) -cne 'SingleObservedInteractiveSession'){return $false}
+                $observed=& $route.ReadRoute 'SignIn'
+                return ($observed -ceq $before -or $observed -ceq $after)
+            }catch{return $false}
+        }.GetNewClosure()
+        $stopped={
+            try{
+                return ((& $idle) -and (& $route.ReadRoute 'SignIn') -ceq $before -and
+                    (& $lifeModule {param($owner) Test-CafeInitialOwnerAgentGates $owner} $sid))
+            }catch{return $false}
+        }.GetNewClosure()
+        if(-not (& $stopped)){return 'QuitOldTrayLocallyFirst'}
+        $adapter=@{
+            IsIdleAndOwnsRoutes=$idle
+            CaptureLegacy={
+                if(& $stopped){return $before}
+            }.GetNewClosure()
+            ParkLegacy={param($snap) return ($snap -ceq $before -and (& $stopped))}.GetNewClosure()
+            RestoreLegacy={
+                param($snap)
+                if($snap -cne $before){return $false}
+                return ((& $route.RequestLegacyRestart $before $stopped) -ceq 'LegacyCheckInVerified')
+            }.GetNewClosure()
+        }
+        $result=Invoke-CafePublishedHomeFirstSwitch -Policy $Policy -Local $adapter -UseHeldCheckIn -ExplicitConsent -Confirm:$false
+        if($result -ceq 'ManagedRouteVerified'){return 'SwitchStagedForNextSignIn'}
+        return $result
+    }catch{return 'FirstSwitchNotCompleted'}
+}
+
+
+function Invoke-CafeVerifiedHomeCheckInProbe {
+    [CmdletBinding(SupportsShouldProcess,ConfirmImpact='High')]
+    param(
+        [Parameter(Mandatory)][hashtable]$HomeTrust,
+        [Parameter(Mandatory)][string]$PairedUserSid,
+        [Parameter(Mandatory)][scriptblock]$ConfirmExclusiveHandoff,
+        [scriptblock]$WhileCheckedIn,
+        [Parameter(Mandatory)][switch]$ExplicitConsent
+    )
+    # Internal controller operation: trust comes from independent enrollment.
+    # This starts only the check-in probe, not the persistent dispatch worker.
+    if(-not $ExplicitConsent -or -not (Test-CafeHomeHandoffOwner $PairedUserSid) -or
+       $env:CAFE_LAUNCHER_TEST_MODE -ceq '1'){return 'NotAuthorized'}
+    if($script:UnconfirmedProbeSlot){return 'ProbeExitUnconfirmed'}
+    if($HomeTrust.ContainsKey('Family')){throw 'The Home probe accepts only a Home runtime.'}
+    if(-not $PSCmdlet.ShouldProcess('Paired Home Agent','Run one non-dispatch check-in')){return 'NotAuthorized'}
+    $slot=$null
+    $process=$null
+    try{
+        $slot=Open-CafePublishedGitHubRuntimeSlot -Family Home @HomeTrust
+        if($slot.Status -cne 'RetainedProofVerifiedHeld' -or -not $slot.AgentPath){return 'RuntimeNotVerified'}
+        if(-not (Test-CafeManagedCS2Idle) -or -not (Test-CafeHomeSignInGate $ConfirmExclusiveHandoff)){return 'Deferred'}
+        $digest=& $script:GitHubSupervisor {param($s) Get-CafeSupervisorAgentDigest $s} $slot
+        $nonce=[guid]::NewGuid().ToString('N')+[guid]::NewGuid().ToString('N')
+        $system=[Environment]::GetFolderPath([Environment+SpecialFolder]::System)
+        if(-not $system -or $slot.AgentPath -match '["\r\n]'){return 'NotAuthorized'}
+        $info=[Diagnostics.ProcessStartInfo]::new()
+        $info.FileName=Join-Path $system 'WindowsPowerShell\v1.0\powershell.exe'
+        $info.WorkingDirectory=[IO.Path]::GetDirectoryName($slot.AgentPath)
+        $info.Arguments='-NoLogo -NoProfile -NonInteractive -File "'+$slot.AgentPath+'" -Mode Agent -PackageHash '+$digest+
+            ' -ManagedVersion '+$slot.Version+' -GitHubProbeNonce '+$nonce
+        $info.CreateNoWindow=$true
+        $info.UseShellExecute=$false
+        $info.RedirectStandardOutput=$true
+        $info.RedirectStandardError=$true
+        if($WhileCheckedIn){
+            $info.Arguments+=' -GitHubProbeHold'
+            $info.RedirectStandardInput=$true
+        }
+        $request=[DateTime]::UtcNow.Ticks
+        $process=[Diagnostics.Process]::Start($info)
+        if(-not $process){return 'ProbeLaunchUnconfirmed'}
+        $result=if($WhileCheckedIn){$process.StandardOutput.ReadLineAsync()}else{$process.StandardOutput.ReadToEndAsync()}
+        $errors=$process.StandardError.ReadToEndAsync()
+        $id=$process.Id
+        $sameStarted=$process.StartTime.ToUniversalTime().Ticks
+        # Windows process creation and wall-clock timestamps have different
+        # precision on some hosts. The native process handle and unique pipe
+        # nonce bind the candidate, and the actual poll must still be fresh.
+        if($sameStarted -lt ($request-[TimeSpan]::FromSeconds(1).Ticks)){return 'ProbeRejected'}
+        if($WhileCheckedIn){
+            if(-not $result.Wait(12000) -or $process.HasExited -or -not $result.Result -or $result.Result.Length -gt 2048){
+                Write-Verbose ('Probe did not produce a bounded receipt while alive.'); return 'ProbeRejected'
+            }
+        }else{
+            if(-not $process.WaitForExit(12000)){return 'ProbeExitUnconfirmed'}
+            if(-not $result.Wait(1000) -or -not $errors.Wait(1000) -or $process.ExitCode -ne 0 -or $errors.Result -or
+               -not $result.Result -or $result.Result.Length -gt 2048){return 'ProbeRejected'}
+        }
+        $receipt=$result.Result|ConvertFrom-Json -ErrorAction Stop
+        if($receipt.nonce -cne $nonce){Write-Verbose 'Probe nonce mismatch.'; return 'ProbeRejected'}
+        if($receipt.LastSuccessfulPollUtcTicks -isnot [long] -or $receipt.LastSuccessfulPollUtcTicks -lt $request){
+            Write-Verbose 'Probe poll timestamp was missing or predated the request.'
+            return 'ProbeRejected'
+        }
+        $validate=@{ReadHealth={param($ignored) $receipt}.GetNewClosure()}
+        $ticket=@{ProcessId=$id;ProcessStartedUtcTicks=$sameStarted}
+        $accepted=& $script:GitHubSupervisor {
+            param($a,$s,$hash,$t,$after)
+            Read-CafeSupervisorHealth $a $s $hash $t $after
+        } $validate $slot $digest $ticket $sameStarted
+        if(-not $accepted){Write-Verbose 'Probe receipt did not match the native process and fresh check-in.';return 'ProbeRejected'}
+        if($WhileCheckedIn){
+            # Internal controller-only callback while the exact candidate
+            # stays alive holding the agent mutexes. This is a maintenance
+            # check-in; it must not be sold as a persistent tray or ready.
+            if($process.HasExited){return 'ProbeRejected'}
+            $usable=& $WhileCheckedIn $slot $receipt $process
+            $alive=-not $process.HasExited
+            $process.StandardInput.Close()
+            if(-not $process.WaitForExit(3500)){return 'ProbeExitUnconfirmed'}
+            if($process.ExitCode -ne 0){Write-Verbose 'Probe exited with an error.'; return 'ProbeRejected'}
+            if(-not $errors.Wait(1000) -or $errors.Result){Write-Verbose 'Probe diagnostic stream was not clean.'; return 'ProbeRejected'}
+            if(-not $alive -or $usable -isnot [bool] -or -not $usable){Write-Verbose 'Installer did not accept the live probe.'; return 'ProbeRejected'}
+        }
+        return [pscustomobject]@{Status='PairedCheckInProbePassed';Version=$slot.Version;SourceSha=$slot.SourceSha}
+    }catch{Write-Verbose ('Probe failed before completion.');return 'ProbeRejected'}
+    finally{
+        if($process){
+            try{
+                if($WhileCheckedIn -and -not $process.HasExited){
+                    try{$process.StandardInput.Close();$null=$process.WaitForExit(1500)}catch{}
+                }
+                if(-not $process.HasExited){
+                    # This is only the probe process opened by this controller.
+                    # Never use a PID lookup or stop the existing tray agent.
+                    $process.Kill()
+                    if(-not $process.WaitForExit(3000)){throw 'Probe exit is unconfirmed.'}
+                }
+            }catch{
+                if($slot){$script:UnconfirmedProbeSlot=$slot;$slot=$null}
+            }finally{$process.Dispose()}
+        }
+        if($slot){$slot.Dispose()}
+    }
+}
+
+
+function Open-CafeCommittedGitHubHomeAtSignIn {
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)][string]$PairedUserSid,
+        [Parameter(Mandatory)][ValidatePattern('\A[a-f0-9]{64}\z')][string]$AuthenticatedControllerSha256
+    )
+    # Called by the installed, independently verified Windows controller.
+    # Boot arguments do not select a release or grant permission to run one.
+    if(-not (Test-CafeHomeHandoffOwner $PairedUserSid) -or $env:CAFE_LAUNCHER_TEST_MODE -ceq '1'){return 'NotAuthorized'}
+    $held=$null
+    $routeLock=$null
+    try{
+        $context=Get-CafeHomeSignInJournalContext
+        $lockPath=Join-Path $context.Root 'github-home-handoff.lock'
+        & $script:Core {param($p) Assert-CafeManagedPath $p -MayBeMissing} $lockPath
+        $routeLock=[IO.FileStream]::new($lockPath,'OpenOrCreate','ReadWrite','None')
+        $pending=Join-Path $context.Root 'github-home-handoff.pending'
+        & $script:Core {param($p) Assert-CafeManagedPath $p -MayBeMissing} $pending
+        if([IO.File]::Exists($pending)){return 'RecoveryRequired'}
+        $active=Join-Path $context.Root 'github-home-active.v1'
+        & $script:Core {param($p) Assert-CafeManagedPath $p -MayBeMissing} $active
+        if(-not [IO.File]::Exists($active)){
+            # An authenticated recovery journal without its commit is not a
+            # legacy install. Never fall back while the task could be switched.
+            if([IO.File]::Exists($context.File)){return 'RecoveryRequired'}
+            return 'NoGitHubEnrollment'
+        }
+        # The protected receipt is deliberately distinct from candidate proof
+        # intake and the task rollback journal. Neither is a committed install.
+        $record=Read-CafeGitHubHomeBootReceipt $context $PairedUserSid $AuthenticatedControllerSha256
+        $routePolicy=@{Owner=$PairedUserSid;Version=$record.version;Controller=$AuthenticatedControllerSha256;Legacy=$record.legacy}
+        $before=Read-CafeHomeSignInJournal $context $routePolicy
+        $priorDigest=& $script:Route {param($route) Get-CafeApprovedLegacyArgumentsDigest $route} $before.before
+        if($priorDigest -cne $record.legacy){return 'RecoveryRequired'}
+        $routes=New-CafeManagedHomeSignInTaskRoute -PairedUserSid $PairedUserSid -ApprovedLegacyArgumentsSha256 $record.legacy -AuthenticatedControllerSha256 $AuthenticatedControllerSha256 -ExplicitConsent
+        if((Get-CafeHomeSignInPosition $routes $before) -cne 'Managed'){return 'StartupRouteChanged'}
+        $trust=@{Family='Home';Version=$record.version;MinimumVersion=$record.minimumVersion;ApprovedSourceSha=$record.source
+            VerifierPath=$record.verifierPath;TrustedRootPath=$record.rootPath;IndependentVerifierSha256=$record.verifier
+            IndependentRootSha256=$record.root}
+        $held=Open-CafePublishedGitHubRuntimeSlot @trust
+        if($held.Status -cne 'RetainedProofVerifiedHeld' -or $held.Version -cne $record.version -or
+           $held.SourceSha -cne $record.source -or (Get-CafeHomeSignInPosition $routes $before) -cne 'Managed'){
+            return 'RuntimeNotVerified'
+        }
+        $ready=[pscustomobject]@{Status='BootRuntimeVerifiedHeld';Slot=$held;HandoffLock=$routeLock}
+        $ready|Add-Member -MemberType ScriptMethod -Name Dispose -Value {
+            try{$this.Slot.Dispose()}finally{$this.HandoffLock.Dispose()}
+        }
+        $held=$null
+        $routeLock=$null
+        return $ready
+    }catch{return 'RecoveryRequired'}
+    finally{try{if($held){$held.Dispose()}}finally{if($routeLock){$routeLock.Dispose()}}}
+}
+
+
+function Read-CafeVerifiedGitHubHomeTray($slot,[string]$ExpectedDirectory) {
+    # Use the same exact verified entry before parking the old agent and at
+    # subsequent sign-ins. A check-in probe alone cannot satisfy this gate.
+    if($slot.Family -cne 'Home' -or $slot.Status -cne 'RetainedProofVerifiedHeld' -or
+       $slot.Version -cnotmatch '\A[0-9]{4}\.[0-9]{2}\.[0-9]{2}\.[1-9][0-9]{0,8}\z'){return 'RuntimeNotVerified'}
+    if($slot.AgentPath -ine (Join-Path $ExpectedDirectory 'HomeRemote.ps1') -or
+       $slot.LauncherPath -ine (Join-Path $ExpectedDirectory 'cafe.bat')){return 'RuntimeNotVerified'}
+    $agentLease=@($slot.Handles|Where-Object {
+        $_ -is [IO.FileStream] -and $_.CanRead -and -not $_.CanWrite -and $_.Name -ieq $slot.AgentPath
+    })
+    $launcherLease=@($slot.Handles|Where-Object {
+        $_ -is [IO.FileStream] -and $_.CanRead -and -not $_.CanWrite -and $_.Name -ieq $slot.LauncherPath
+    })
+    if($agentLease.Count -ne 1 -or $launcherLease.Count -ne 1 -or
+       $agentLease[0].Length -lt 1 -or $agentLease[0].Length -gt 2MB){return 'RuntimeNotVerified'}
+    # A legacy or probe-only worker must not enter the tray as if it were
+    # the GitHub-managed agent. Require the exact protocol in verified bytes.
+    $bytes=New-Object byte[] ([int]$agentLease[0].Length)
+    $agentLease[0].Position=0
+    for($p=0;$p -lt $bytes.Length;$p+=$n){
+        $n=$agentLease[0].Read($bytes,$p,$bytes.Length-$p)
+        if($n -le 0){return 'RuntimeNotVerified'}
+    }
+    $agentLease[0].Position=0
+    if($script:Utf8.GetString($bytes) -cnotmatch '(?m)^# CAFE_GITHUB_MANAGED_HOME_TRAY_V1\r?$'){return 'PersistentTrayProtocolMissing'}
+    $digest=& $script:Core {param($b) Get-CafeManagedSHA $b} $bytes
+    return [pscustomobject]@{Status='VerifiedPersistentTray';AgentSha256=$digest}
+}
+
+function Test-CafeGitHubHomeInstallerPreflight($Policy,$Slot) {
+    $local=[Environment]::GetFolderPath([Environment+SpecialFolder]::LocalApplicationData)
+    if(-not $local -or $env:LOCALAPPDATA -ine $local){return 'NotAuthorized'}
+    $trust=Join-Path $local 'CafeLauncher\GitHubTrust\Home'
+    if($Policy.VerifierPath -ine (Join-Path $trust 'gh.exe') -or
+       $Policy.TrustedRootPath -ine (Join-Path $trust 'trusted-root.jsonl')){return 'IndependentTrustRequired'}
+    if($Slot.Version -cne $Policy.Version -or $Slot.SourceSha -cne $Policy.ApprovedSourceSha){return 'RuntimeNotVerified'}
+    $expected=Join-Path $local ('CafeLauncher\GitHubRuntimeIntake\Home\cafe-home-runtime-'+$Policy.Version)
+    $entry=Read-CafeVerifiedGitHubHomeTray $Slot $expected
+    if($entry -is [string]){return $entry}
+    if(-not $entry -or $entry.Status -cne 'VerifiedPersistentTray'){return 'RuntimeNotVerified'}
+    try{
+        $routes=New-CafeManagedHomeSignInTaskRoute -PairedUserSid $Policy.PairedUserSid -ApprovedLegacyArgumentsSha256 $Policy.ApprovedLegacyArgumentsSha256 -AuthenticatedControllerSha256 $Policy.AuthenticatedControllerSha256 -ExplicitConsent
+        $before=& $routes.ReadRoute 'SignIn'
+        if($before -isnot [string] -or -not $before){return 'RouteConflict'}
+        # The native plan confirms the installed controller digest and re-reads
+        # the exact least-privilege task. No hypothetical or guessed task action.
+        $after=& $routes.PlanRoute 'SignIn' $before
+        if($after -isnot [string] -or -not $after -or $before -ceq $after -or
+           (& $routes.ReadRoute 'SignIn') -cne $before){return 'RouteConflict'}
+        return 'PreflightVerified'
+    }catch{return 'RouteConflict'}
+}
+
+function Invoke-CafeGitHubHomeTrayFromVerifiedBoot($Boot) {
+    if($Boot.Status -cne 'BootRuntimeVerifiedHeld' -or -not $Boot.Slot){return 'RuntimeNotVerified'}
+    $slot=$Boot.Slot
+    $local=[Environment]::GetFolderPath([Environment+SpecialFolder]::LocalApplicationData)
+    if(-not $local){return 'RuntimeNotVerified'}
+    $expected=Join-Path $local ('CafeLauncher\GitHubRuntimeIntake\Home\cafe-home-runtime-'+$slot.Version)
+    $entry=Read-CafeVerifiedGitHubHomeTray $slot $expected
+    if($entry -is [string]){return $entry}
+    if(-not $entry -or $entry.Status -cne 'VerifiedPersistentTray'){return 'RuntimeNotVerified'}
+    # Synchronous invocation inside the verified native controller's own
+    # STA PowerShell child: retain the proof/launcher handles until Quit,
+    # and do not fall back to a legacy launcher or override execution policy.
+    & $slot.AgentPath -Mode Agent -PackageHash $entry.AgentSha256 -VerifiedGitHubBoot $Boot
+}
+
+function Invoke-CafeCommittedGitHubHomeAtSignIn {
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)][string]$PairedUserSid,
+        [Parameter(Mandatory)][ValidatePattern('\A[a-f0-9]{64}\z')][string]$AuthenticatedControllerSha256
+    )
+    $boot=Open-CafeCommittedGitHubHomeAtSignIn @PSBoundParameters
+    if($boot -is [string]){return $boot}
+    try{
+        $exit=Invoke-CafeGitHubHomeTrayFromVerifiedBoot $boot
+        if($exit -isnot [string]){return 'TrayExitUnconfirmed'}
+        return $exit
+    }catch{return 'TrayFailed'}
+    finally{$boot.Dispose()}
+}
+
+function Write-CafeGitHubHomeBootReceipt($Context,$Policy,$Slot) {
+    if($Slot.Status -cne 'RetainedProofVerifiedHeld' -or $Slot.Version -cne $Policy.Version -or
+       $Slot.SourceSha -cne $Policy.ApprovedSourceSha){throw 'Only the verified held Home slot can be committed.'}
+    $local=[Environment]::GetFolderPath([Environment+SpecialFolder]::LocalApplicationData)
+    $enrollment=Join-Path $local 'CafeLauncher\GitHubTrust\Home'
+    if($Policy.VerifierPath -ine (Join-Path $enrollment 'gh.exe') -or $Policy.TrustedRootPath -ine (Join-Path $enrollment 'trusted-root.jsonl')){
+        throw 'Refusing to enroll trust from the release directory.'
+    }
+    Add-Type -AssemblyName System.Security
+    if($Policy.ApprovedLegacyArgumentsSha256 -cnotmatch '\A[a-f0-9]{64}\z'){throw 'Missing verified legacy route digest.'}
+    $record=[ordered]@{schema=2;owner=$Policy.PairedUserSid;controller=$Policy.AuthenticatedControllerSha256;version=$Policy.Version
+        legacy=$Policy.ApprovedLegacyArgumentsSha256
+        minimumVersion=$Policy.MinimumVersion;source=$Policy.ApprovedSourceSha;verifierPath=$Policy.VerifierPath
+        rootPath=$Policy.TrustedRootPath;verifier=$Policy.IndependentVerifierSha256;root=$Policy.IndependentRootSha256}
+    $clear=$script:Utf8.GetBytes((ConvertTo-Json -InputObject $record -Compress))
+    $entropy=$script:Utf8.GetBytes('CafeGithubHomeBoot-v1|'+$Context.Root.ToUpperInvariant())
+    $bytes=[Security.Cryptography.ProtectedData]::Protect($clear,$entropy,[Security.Cryptography.DataProtectionScope]::CurrentUser)
+    $file=Join-Path $Context.Root 'github-home-active.v1'
+    $temp=Join-Path $Context.Root ('.github-home-active-'+[guid]::NewGuid().ToString('N'))
+    $stream=[IO.FileStream]::new($temp,'CreateNew','Write','None')
+    try{
+        try{$stream.Write($bytes,0,$bytes.Length);$stream.Flush($true)}finally{$stream.Dispose()}
+        # No overwrite of an existing installation or recovery.
+        [IO.File]::Move($temp,$file)
+    }finally{[IO.File]::Delete($temp)}
+}
+
+function Read-CafeGitHubHomeBootReceipt($Context,[string]$Owner,[string]$Controller) {
+    Add-Type -AssemblyName System.Security
+    $path=Join-Path $Context.Root 'github-home-active.v1'
+    $bytes=& $script:Core {param($p) ,(Read-CafeManagedBytes $p 12KB)} $path
+    $entropy=$script:Utf8.GetBytes('CafeGithubHomeBoot-v1|'+$Context.Root.ToUpperInvariant())
+    $clear=[Security.Cryptography.ProtectedData]::Unprotect($bytes,$entropy,[Security.Cryptography.DataProtectionScope]::CurrentUser)
+    $raw=$script:Utf8.GetString($clear)
+    $record=ConvertFrom-Json -InputObject $raw
+    $canonical=[ordered]@{schema=2;owner=$Owner;controller=$Controller;version=$record.version;legacy=$record.legacy;minimumVersion=$record.minimumVersion
+        source=$record.source;verifierPath=$record.verifierPath;rootPath=$record.rootPath;verifier=$record.verifier;root=$record.root}
+    if((ConvertTo-Json -InputObject $canonical -Compress) -cne $raw -or
+       $record.source -isnot [string] -or $record.source -cnotmatch '\A[a-f0-9]{40}\z'){throw 'Wrong committed Home release identity.'}
+    foreach($field in @('legacy','verifier','root')){
+        if($record.$field -isnot [string] -or $record.$field -cnotmatch '\A[a-f0-9]{64}\z'){throw 'Invalid committed Home trust digest.'}
+    }
+    foreach($field in @('version','minimumVersion')){
+        if($record.$field -isnot [string]){throw 'Invalid committed Home version.'}
+        $null=& $script:Core {param($v) Get-CafeManagedVersion $v} $record.$field
+    }
+    $local=[Environment]::GetFolderPath([Environment+SpecialFolder]::LocalApplicationData)
+    $enrollment=Join-Path $local 'CafeLauncher\GitHubTrust\Home'
+    if($record.verifierPath -isnot [string] -or $record.rootPath -isnot [string] -or
+       $record.verifierPath -ine (Join-Path $enrollment 'gh.exe') -or $record.rootPath -ine (Join-Path $enrollment 'trusted-root.jsonl')){
+        throw 'Committed Home verifier must be in its independent enrollment directory.'
+    }
+    return $canonical
+}
+
+Export-ModuleMember -Function Invoke-CafePublishedHomeSwitchAfterLocalQuit,Invoke-CafeGitHubHomeSignInRoute,Connect-CafePublishedHomeSignIn,Invoke-CafePublishedHomeFirstSwitch,Invoke-CafeVerifiedHomeCheckInProbe,Open-CafeCommittedGitHubHomeAtSignIn,Invoke-CafeCommittedGitHubHomeAtSignIn

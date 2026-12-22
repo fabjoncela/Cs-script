@@ -25,7 +25,7 @@ $batAst=[Management.Automation.Language.Parser]::ParseInput($bat.Substring($offs
 if($errors.Count){throw ($errors -join [Environment]::NewLine)}
 $needed=@('Test-HomeManagedSafeItem','Read-HomeManagedRecord','Get-HomeManagedFileDigest','Get-HomeManagedBootstrap',
   'Test-HomeManagedRecordIdentity','Test-HomeManagedLaunch','Test-HomeManagedStop','Confirm-HomeManagedStop','New-HomeManagedContext',
-  'Enter-HomeManagedActivity','Test-HomeManagedDispatch','Write-HomeManagedHealth','Invoke-HomeAgentWork',
+  'Enter-HomeManagedActivity','Test-HomeManagedDispatch','Test-HomeGitHubAgentDispatch','Write-HomeManagedHealth','Invoke-HomeAgentWork',
   'Test-HomeAgentDispatchAllowed','Invoke-HomeAgentPoll','Get-HomeAdvertisedActions','ConvertTo-HomeWakeSummary',
   'Send-HomeAgentReceipt','Send-HomeAgentResult','Test-HomeV2JobFields')
 foreach($fn in $needed){
@@ -167,6 +167,153 @@ try{
     }finally{$occupied.Dispose()}
     Assert-True (-not (Test-CafeHomeManagedWorkerLease $store)) 'BAT accepted an idle lock file as a held lease.'
     Run-FixtureWorker $managed $true 1
+    # A preview tray may check in, but a response containing work must
+    # not start an app even when the Windows pairing has granted permission.
+    $revokePending=Join-Path $fixture 'not-revoked'
+    Run-FixtureWorker @{GitHubStartupOnly=$true;Root=$store} $false 0
+    Assert-True ($script:fixtureResult -ceq 'not_ready') 'GitHub startup preview accepted a remote action.'
+    $settingsPath=Join-Path $fixture 'CafeLauncher\DeviceSettings.json'
+    [IO.File]::WriteAllText($settingsPath,'{"Environment":"HomePC"}',$utf8)
+    $bootLease=[IO.FileStream]::new((Join-Path $store 'github-home-handoff.lock'),'CreateNew','ReadWrite','None')
+    $agentLease=[IO.FileStream]::new($managed.Agent,'Open','Read','Read')
+    $batLease=[IO.FileStream]::new($managed.Launcher,'Open','Read','Read')
+    try{
+        $verified=@{GitHubStartupOnly=$true;Root=$store;ProcessId=$PID;Version=$managed.Version
+            Agent=$managed.Agent;Launcher=$managed.Launcher;Digest=(Get-HomeManagedFileDigest $managed.Agent)
+            GitHubBoot=@{Status='BootRuntimeVerifiedHeld';HandoffLock=$bootLease
+                Slot=@{Status='RetainedProofVerifiedHeld';Family='Home';Version=$managed.Version
+                    AgentPath=$managed.Agent;LauncherPath=$managed.Launcher;Handles=@($agentLease,$batLease)}}}
+        Run-FixtureWorker $verified $true 1 'open-steam'
+        $script:fixtureJob='open-nvidia'
+        & {
+            function Read-HomeConfig {
+                @{Origin='test-only';Token='never-used';Launcher='C:\DoesNotExist\renamed-old.bat';Allowed=@('open-steam','open-nvidia','open-cafe')}
+            }
+            Run-FixtureWorker $verified $true 1 'open-steam,open-nvidia'
+            Assert-True ($script:fixtureResult -ceq 'launch_requested') 'Verified NVIDIA did not reach the paired worker.'
+        }
+        $script:fixtureJob='open-cafe'
+        Run-FixtureWorker $verified $true 0 'open-steam'
+        Assert-True ($script:fixtureResult -ceq 'not_ready') 'An unwired launcher-backed action bypassed the GitHub allowlist.'
+        # Exercise the real in-process delegate with a harmless discovery stub.
+        & {
+            $actionFn=$ast.Find({param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -ceq 'Start-HomeAction'},$true)
+            . ([scriptblock]::Create($actionFn.Extent.Text))
+            function Invoke-HomeSteamFastPath {param($Action) if($Action -ceq 'detect-pc'){return 'detected_steam'}}
+            $jobFence=Enter-HomeManagedActivity $verified
+            try{
+                Assert-True ((Start-HomeAction 'detect-pc' $verified.Launcher $verified $jobFence ('x'*32)) -ceq 'detected_steam') 'Verified Steam fast path did not run.'
+                Assert-True ((Start-HomeAction 'open-steam' $verified.Launcher $verified $jobFence ('x'*32)) -ceq 'not_ready') 'No Steam discovery fell back to a launcher.'
+                Assert-True ((Start-HomeAction 'detect-pc' $verified.Launcher $verified $null ('x'*32)) -ceq 'not_ready') 'Verified Steam dispatched without the activity fence.'
+            }finally{if($jobFence){$jobFence.Dispose()}}
+        }
+        & {
+            $fn=$ast.Find({param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -ceq 'Start-HomeVerifiedNvidiaPanel'},$true)
+            . ([scriptblock]::Create($fn.Extent.Text))
+            $appId='NVIDIACorp.NVIDIAControlPanel_56jybvy8sckqj!NVIDIACorp.NVIDIAControlPanel'
+            $panel=@{Launches=0;Checks=0;BusyAt=0;Unlocked=$true;Ids=@($appId);DesktopInstall=$false}
+            function Test-HomeAgentCS2Session { $panel.Checks++; return ($panel.BusyAt -gt 0 -and $panel.Checks -ge $panel.BusyAt) }
+            function Test-HomeUnlockedDesktop { $panel.Unlocked }
+            function Test-HomeManagedSafeItem($Path) {
+                return ($Path -like '*\explorer.exe' -or ($panel.DesktopInstall -and $Path -like '*\Control Panel Client\nvcplui.exe'))
+            }
+            function Get-StartApps { foreach($name in $panel.Ids){[pscustomobject]@{Name='NVIDIA Control Panel';AppID=$name}} }
+            function Start-Process($FilePath,$ArgumentList) {
+                if($panel.DesktopInstall){
+                    Assert-True ($FilePath -like '*\Control Panel Client\nvcplui.exe' -and -not $ArgumentList) 'Used an unexpected desktop executable.'
+                }else{
+                    Assert-True ($FilePath -ieq (Join-Path ([Environment]::GetFolderPath('Windows')) 'explorer.exe') -and
+                        $ArgumentList -ceq ('shell:AppsFolder\'+$appId)) 'Used an unexpected Store entry.'
+                }
+                $panel.Launches++
+            }
+            Assert-True ((Start-HomeVerifiedNvidiaPanel) -ceq 'launch_requested' -and $panel.Launches -eq 1) 'Exact Store app did not launch.'
+            $panel.DesktopInstall=$true
+            Assert-True ((Start-HomeVerifiedNvidiaPanel) -ceq 'launch_requested' -and $panel.Launches -eq 2) 'Fixed desktop application did not launch.'
+            $panel.DesktopInstall=$false
+            $panel.Ids=@('Fake.ControlPanel!Example')
+            Assert-True ((Start-HomeVerifiedNvidiaPanel) -ceq 'not_found') 'Accepted a similarly named Start app.'
+            $panel.Ids=@($appId)
+            $panel.Unlocked=$false
+            Assert-True ((Start-HomeVerifiedNvidiaPanel) -ceq 'not_ready') 'Launched while desktop was locked.'
+            $panel.Unlocked=$true
+            $panel.BusyAt=$panel.Checks+2
+            Assert-True ((Start-HomeVerifiedNvidiaPanel) -ceq 'blocked_cs2' -and $panel.Launches -eq 2) 'Lost the CS2 check after app discovery.'
+        }
+        # Full preview loop using a disposable request/response harness. The
+        # two effectful handlers are local stubs; no game or PC is touched.
+        & {
+            foreach($fn in @('Test-HomeCS2SessionJob','Clear-HomeCS2ForceTarget')){
+                $definition=$ast.Find({param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -ceq $fn},$true)
+                . ([scriptblock]::Create($definition.Extent.Text))
+            }
+            $actionsSession=@('close-cs2','end-cs2','shutdown-pc')
+            function Test-HomeUnlockedDesktop {$scenario.Unlocked}
+            function Get-HomeShutdownCS2State {$scenario.CS2}
+            function Read-HomeConfig {
+                @{Origin='fixture';Token='unused';Launcher='C:\never-used\cafe.bat';Allowed=$scenario.Permissions}
+            }
+            function Start-HomeCS2SessionAction($Job,$Config,$State,$Force) {
+                if($Job.action -cne 'close-cs2' -or -not $State.ManagedInFlight){throw 'Unexpected game action'}
+                $scenario.Dispatched++
+                'cs2_already_closed'
+            }
+            function Start-HomeShutdownAction($Job,$Config,$State,$Attempted) {
+                if($Job.action -cne 'shutdown-pc' -or -not $State.ManagedInFlight){throw 'Unexpected PC action'}
+                $scenario.Dispatched++
+                'shutdown_requested'
+            }
+            function Call-Home($Origin,$Token,$Route,$Body) {
+                switch -CaseSensitive ($Route) {
+                    '/device/v2/poll' {
+                        $scenario.Polls++
+                        $scenario.Advertised=@($Body.allowed)
+                        if($scenario.Polls -eq 1){
+                            Assert-True ($scenario.Advertised.Count -eq 0) 'Session controls were advertised before negotiation.'
+                            return @{last_wake=$null;job=$null;session_controls_v1=$scenario.Negotiate;shutdown_v1=$scenario.Negotiate}
+                        }
+                        if($scenario.RevokeAfterPoll){$scenario.Permissions=@()}
+                        return @{last_wake=$null;job=@{id=('x'*43);action=$scenario.Action;profile=$null;revision=$null};
+                            session_controls_v1=$scenario.Negotiate;shutdown_v1=$scenario.Negotiate;timing_v1=$false}
+                    }
+                    '/device/v2/result' {
+                        $race=Enter-HomeManagedActivity $verified
+                        if($race){$race.Dispose();throw 'PC/game action released the activity lease before result.'}
+                        $scenario.Result=$Body.result
+                        $state.Quitting=$true
+                        return @{ok=$true}
+                    }
+                    default {throw 'Unexpected test endpoint.'}
+                }
+            }
+            foreach($case in @(
+                @{Action='close-cs2';Negotiate=$true;Unlocked=$true;CS2='running';Advertised='close-cs2,end-cs2';Result='cs2_already_closed'},
+                @{Action='shutdown-pc';Negotiate=$true;Unlocked=$true;CS2='closed';Advertised='close-cs2,end-cs2,shutdown-pc';Result='shutdown_requested'},
+                @{Action='shutdown-pc';Negotiate=$true;Unlocked=$true;CS2='unknown';Advertised='close-cs2,end-cs2';Result='not_ready'},
+                @{Action='close-cs2';Negotiate=$true;Unlocked=$false;CS2='closed';Advertised='';Result='not_ready'},
+                @{Action='close-cs2';Negotiate=$false;Unlocked=$true;CS2='closed';Advertised='';Result='not_ready'},
+                @{Action='close-cs2';Negotiate=$true;Unlocked=$true;CS2='closed';Advertised='close-cs2,end-cs2,shutdown-pc';Result='not_ready';Revoked=$true}
+            )){
+                $scenario=@{Action=$case.Action;Negotiate=$case.Negotiate;Unlocked=$case.Unlocked;CS2=$case.CS2;
+                    Polls=0;Dispatched=0;Advertised=@();Result='';Permissions=$actionsSession;RevokeAfterPoll=$case['Revoked']}
+                $state=@{Paused=$false;Quitting=$false;Ready=$false;LastPoll=[long]0;Connection='starting';LastWake=$null;
+                    AdvancedBusy=$false;ManagedInFlight=$false;ReportableError=$null;ErrorDedupKey=$null}
+                $signal=[pscustomobject]@{}
+                $signal|Add-Member -MemberType ScriptMethod -Name WaitOne -Value {
+                    param($Millis)
+                    if($scenario.Polls -ge 2){$state.Quitting=$true}
+                    return $true
+                }
+                Invoke-HomeAgentWork $state $signal $verified
+                Assert-True ($scenario.Polls -eq 2 -and ($scenario.Advertised -join ',') -ceq $case.Advertised -and
+                    $scenario.Result -ceq $case.Result -and $scenario.Dispatched -eq [int]($case.Result -cne 'not_ready')) (
+                    "Verified session policy mismatch: $($case.Action), $($scenario.Advertised -join ','), $($scenario.Result), $script:fixtureLastError")
+            }
+        }
+        $batLease.Dispose()
+        $script:fixtureJob='open-steam'
+        Run-FixtureWorker $verified $false 0
+    }finally{$agentLease.Dispose();$batLease.Dispose();$bootLease.Dispose()}
     $script:fixtureJob='open-cafe'
     Run-FixtureWorker $managed $true 0
     Assert-True ($script:fixtureResult -ceq 'not_ready') 'Unwired GUI action was dispatched.'

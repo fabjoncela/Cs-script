@@ -32,12 +32,65 @@ $module=Import-Module (Join-Path $PSScriptRoot 'CafeManagedHomeSignInTaskRoute.p
     $after=Get-CafePlannedSignInRoute $policy $before
     $old=Read-CafeRouteSnapshot $before $policy
     $new=Read-CafeRouteSnapshot $after $policy
+    Assert-True ((Get-CafeApprovedLegacyArgumentsDigest $before) -ceq $policy.LegacyArgumentsSha256) 'Controller must derive the exact approved legacy arguments digest.'
+    Assert-Rejected {Get-CafeApprovedLegacyArgumentsDigest $after} 'A managed snapshot is not a legacy approval.'
+    Assert-Rejected {Get-CafeApprovedLegacyArgumentsDigest 'not-base64!'} 'Malformed signed snapshot must be rejected.'
     Assert-True ($new.Mode -ceq 'Managed' -and $old.Mode -ceq 'Legacy' -and $new.Security -ceq $old.Security) 'Must preserve task owner/group/DACL.'
     Assert-True ($new.Command.InnerText -ceq $policy.ControllerPath -and $new.Arguments.InnerText -ceq '--home-sign-in') 'Only use exact fixed controller entry.'
     $new.Command.InnerText=$old.Command.InnerText
     $new.Arguments.InnerText=$old.Arguments.InnerText
     Assert-True ($new.Document.DocumentElement.OuterXml -ceq $old.Document.DocumentElement.OuterXml) 'All non-action XML, including disabled states, must survive.'
 
+    $restart=@{Snapshot=$before;RunLevel=0;State=3;Requests=0;Accepted=$true}
+    $observe={return $restart}.GetNewClosure()
+    $request={
+        param($exact)
+        if($exact -cne $restart.Snapshot){throw 'Restart attempted a different registered task.'}
+        $restart.Requests++
+        return $restart.Accepted
+    }.GetNewClosure()
+    Assert-True ((Request-CafeExactLegacySignInRestart $policy $before $observe $request) -ceq 'LegacyRestartRequested' -and
+        $restart.Requests -eq 1) 'Only request an exact idle original task, without promising health.'
+    $restart.Snapshot=$after
+    Assert-True ((Request-CafeExactLegacySignInRestart $policy $after $observe $request) -ceq 'LegacyRouteConflict' -and
+        $restart.Requests -eq 1) 'A managed startup route is not a legacy rollback.'
+    Assert-True ((Request-CafeExactLegacySignInRestart $policy $before $observe $request) -ceq 'LegacyRouteConflict' -and
+        $restart.Requests -eq 1) 'Do not run an edited task.'
+    $restart.Snapshot=$before
+    foreach($stateNumber in @(1,2,4)){
+        $restart.State=$stateNumber
+        Assert-True ((Request-CafeExactLegacySignInRestart $policy $before $observe $request) -ceq 'LegacyRouteConflict' -and
+            $restart.Requests -eq 1) 'Do not restart a disabled, queued or running task.'
+    }
+    $restart.State=3
+    $restart.Accepted=$false
+    Assert-True ((Request-CafeExactLegacySignInRestart $policy $before $observe $request) -ceq 'LegacyRestartUnconfirmed' -and
+        $restart.Requests -eq 2) 'Do not retry a launch with an uncertain result.'
+    $now=[DateTime]::UtcNow.Ticks
+    $requestTime=$now-[TimeSpan]::FromSeconds(2).Ticks
+    $started=$requestTime+1
+    $pulse=@{version=1;pid=719;started=$started;lastPoll=($now-1);updated=$now;connection='online'}
+    $originalProcess=@{ProcessId=719;ProcessStartedUtcTicks=$started;SessionId=3;OwnerSid=$sid;Exe=$policy.PowerShellPath
+        CommandLine=('"'+$policy.PowerShellPath+'" '+$legacyArgs)}
+    $process=$originalProcess.Clone()
+    $readProcess={param($n) if($n -eq 719){return $process}}.GetNewClosure()
+    Assert-True (Test-CafeFreshLegacyRestart $policy $old $pulse $requestTime $now 3 $readProcess) 'Exact restarted worker must prove a fresh dashboard poll.'
+    foreach($wrong in @(
+        @{ProcessStartedUtcTicks=$requestTime},
+        @{CommandLine=($policy.PowerShellPath+' '+$legacyArgs+' -fake')},
+        @{OwnerSid=$other},
+        @{SessionId=4},
+        @{Exe='C:\Unexpected\powershell.exe'}
+    )){
+        foreach($k in $wrong.Keys){$process[$k]=$wrong[$k]}
+        Assert-True (-not (Test-CafeFreshLegacyRestart $policy $old $pulse $requestTime $now 3 $readProcess)) 'Unrelated Windows process cannot prove recovery.'
+        foreach($k in $wrong.Keys){$process[$k]=$originalProcess[$k]}
+    }
+    $pulse.lastPoll=$requestTime-1
+    Assert-True (-not (Test-CafeFreshLegacyRestart $policy $old $pulse $requestTime $now 3 $readProcess)) 'Pre-restart result cannot prove profile recovery.'
+    $pulse.lastPoll=$now-1
+    $pulse.connection='unreachable'
+    Assert-True (-not (Test-CafeFreshLegacyRestart $policy $old $pulse $requestTime $now 3 $readProcess)) 'A running process with no dashboard connection is not healthy.'
     $state=@{Current=$before;Writes=0}
     $read={$state.Current}
     $update={param($newXml,$security,$expected)
