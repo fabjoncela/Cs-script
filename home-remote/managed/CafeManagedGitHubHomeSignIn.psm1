@@ -200,6 +200,32 @@ function Connect-CafePublishedHomeSignIn {
 
 
 
+function Clear-CafeRolledBackHomeJournal($Context,$Policy,[scriptblock]$IsIdleAndOwnsRoutes){
+    # Called only after the verified candidate is gone, the old route is back,
+    # and the old worker is healthy. Keep the pending marker until cleanup
+    # succeeds. Acquire the same activity fence used by task compare-and-set.
+    $fence=$null
+    try{
+        $fence=Enter-CafeManagedActivityFence -Root $Context.Root
+        if(-not $fence -or -not (Test-CafeManagedCS2Idle) -or
+           -not (Test-CafeHomeSignInGate $IsIdleAndOwnsRoutes)){return $false}
+        $active=Join-Path $Context.Root 'github-home-active.v1'
+        & $script:Core {param($a,$j) Assert-CafeManagedPath $a -MayBeMissing; Assert-CafeManagedPath $j -MayBeMissing} $active $Context.File
+        # An active receipt could be evidence of an interrupted commit. Do
+        # not erase state or pretend it is safe to repeat the transition.
+        if([IO.File]::Exists($active)){return $false}
+        if(-not [IO.File]::Exists($Context.File)){return $true}
+        $expected=@{Owner=$Policy.PairedUserSid;Version=$Policy.Version;Controller=$Policy.AuthenticatedControllerSha256;
+            Legacy=$Policy.ApprovedLegacyArgumentsSha256}
+        $journal=Read-CafeHomeSignInJournal $Context $expected
+        $routes=New-CafeManagedHomeSignInTaskRoute -PairedUserSid $expected.Owner -ApprovedLegacyArgumentsSha256 $expected.Legacy -AuthenticatedControllerSha256 $expected.Controller -ExplicitConsent
+        if((Get-CafeHomeSignInPosition $routes $journal) -cne 'Legacy'){return $false}
+        [IO.File]::Delete($Context.File)
+        return (-not [IO.File]::Exists($Context.File))
+    }catch{return $false}
+    finally{if($fence){$fence.Dispose()}}
+}
+
 function Test-CafeHomeHandoffOwner([string]$Sid){
     if(-not [Environment]::UserInteractive -or $Sid -cnotmatch '\AS-1-5-21-(?:[0-9]+-){3}[0-9]+\z'){return $false}
     $actor=[Security.Principal.WindowsIdentity]::GetCurrent()
@@ -319,7 +345,6 @@ function Invoke-CafePublishedHomeFirstSwitch {
                         $status='CommitNeedsRecovery'
                         Write-CafeGitHubHomeBootReceipt $context $Policy $slot
                         $status='ManagedRouteVerified'
-                        return $status
                     }
                 }
             }
@@ -345,14 +370,16 @@ function Invoke-CafePublishedHomeFirstSwitch {
                 if($stopped -and $routeSafe){
                     try{
                         $value=& $Local.RestoreLegacy $legacy
-                        if($value -is [bool] -and $value){$status='LegacyRestored'}else{$status='RecoveryRequired'}
+                        if($value -is [bool] -and $value -and (Clear-CafeRolledBackHomeJournal $context $Policy $Local.IsIdleAndOwnsRoutes)){
+                            $status='LegacyRestored'
+                        }else{$status='RecoveryRequired'}
                     }catch{$status='RecoveryRequired'}
                 }else{$status='RecoveryRequired'}
             }
         }finally{
             try{
                 if($markerOwned -and $status -cin @('ManagedRouteVerified','LegacyRestored')){
-                    try{[IO.File]::Delete($marker)}catch{}
+                    try{[IO.File]::Delete($marker)}catch{$status='RecoveryRequired'}
                 }
                 if($slot){$slot.Dispose()}
             }finally{if($lease){$lease.Dispose()}}

@@ -120,7 +120,16 @@ try{
         $script:FixtureContext=@{Root=$folder;File=(Join-Path $folder 'fake-route-record')}
         function script:Get-CafeHomeSignInJournalContext {return $script:FixtureContext}
         function script:Test-CafeHomeHandoffOwner([string]$Sid){return $true}
-        function script:Connect-CafePublishedHomeSignIn {return 'RouteNeedsRecovery'}
+        $script:NativeFixture.Reads=0
+        $script:NativeFixture.Drift=$false
+        function script:Connect-CafePublishedHomeSignIn {
+            $expect=$script:NativePolicy
+            Write-CafeHomeSignInJournal $script:FixtureContext ([ordered]@{
+                schema=1;owner=$expect.Owner;version=$expect.Version;controller=$expect.Controller;legacy=$expect.Legacy;
+                before='original';after='planned'
+            })
+            return 'RouteNeedsRecovery'
+        }
         function script:Invoke-CafeGitHubHomeSignInRoute {return 'LegacyRouteVerified'}
         $handoff=$link.Clone()
         foreach($k in @('IsIdleAndOwnsRoutes','ReadPairedHealth','CandidateProcessId','CandidateStartUtcTicks','SwitchRequestedUtcTicks','ExplicitConsent','Confirm')){$handoff.Remove($k)}
@@ -138,8 +147,8 @@ try{
                 throw 'Rejected installer preflight interrupted the existing Home Agent.'
             }
             $script:FixturePreflight='PreflightVerified'
-            if((Invoke-CafePublishedHomeFirstSwitch -Policy $handoff -Local $adapter -ExplicitConsent -Confirm:$false) -cne 'LegacyRestored' -or $counts.Restored -ne 1){
-                throw 'Known exit and startup restore did not restart the old agent.'
+            if((Invoke-CafePublishedHomeFirstSwitch -Policy $handoff -Local $adapter -ExplicitConsent -Confirm:$false) -cne 'LegacyRestored' -or $counts.Restored -ne 1 -or [IO.File]::Exists($script:FixtureContext.File)){
+                throw 'Verified rollback did not restart the old agent and clear the recovery record.'
             }
             $counts.AllowStop=$false
             if((Invoke-CafePublishedHomeFirstSwitch -Policy $handoff -Local $adapter -ExplicitConsent -Confirm:$false) -cne 'RecoveryRequired' -or $counts.Restored -ne 1){
@@ -152,6 +161,8 @@ try{
             [IO.File]::Delete($agent)
             [IO.File]::Delete((Join-Path $folder 'github-home-handoff.lock'))
             [IO.File]::Delete((Join-Path $folder 'github-home-handoff.pending'))
+            [IO.File]::Delete($script:FixtureContext.File)
+            [IO.File]::Delete((Join-Path $folder 'activity.lock'))
         }
 
         $db=@{Current=$actual.after;Writes=0}
