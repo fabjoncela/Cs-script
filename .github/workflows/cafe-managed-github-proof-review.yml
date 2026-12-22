@@ -1,0 +1,84 @@
+name: Cafe disposable GitHub proof verification
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - '.github/workflows/cafe-managed-github-proof-review.yml'
+      - '.github/workflows/cafe-managed-github-release.yml'
+      - 'launcher/managed/**'
+      - 'home-remote/managed/**'
+      - 'home-remote/HomeRemote.ps1'
+      - 'cafe.bat'
+
+permissions:
+  contents: read
+
+jobs:
+  review-proof:
+    # This distinct workflow cannot sign a production-eligible release: the
+    # native policy accepts only the release workflow and exact release tag.
+    # PR source is built only on the explicitly approved same-repo branch.
+    if: github.repository == 'fabjoncela/Cs-script' && github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'review/github-managed-releases'
+    runs-on: windows-2025
+    timeout-minutes: 12
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Prepare separate disposable runtime packages
+        shell: powershell
+        run: |
+          $ErrorActionPreference='Stop'
+          foreach($family in @('core','home')){
+            $dir=Join-Path $env:RUNNER_TEMP ('CafeReview-'+$family)
+            $receipt=& ./home-remote/managed/Release-Package.ps1 -SourceDirectory $env:GITHUB_WORKSPACE -OutputDirectory $dir -PrepareAttestation -CoreOnly:($family -ceq 'core')
+            if($receipt.Status -cne 'NeedsGitHubAttestation' -or @(Get-ChildItem -LiteralPath $dir -Force).Count -ne 2){throw 'Unexpected disposable runtime outputs.'}
+          }
+      - uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        id: core-proof
+        with:
+          subject-path: |
+            ${{ runner.temp }}/CafeReview-core/cafe-core-runtime.manifest.json
+            ${{ runner.temp }}/CafeReview-core/cafe-core-runtime.zip
+      - uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        id: home-proof
+        with:
+          subject-path: |
+            ${{ runner.temp }}/CafeReview-home/cafe-home-runtime.manifest.json
+            ${{ runner.temp }}/CafeReview-home/cafe-home-runtime.zip
+      - name: Verify actual proofs and reject altered identities and bytes
+        shell: powershell
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CORE_PROOF: ${{ steps.core-proof.outputs.bundle-path }}
+          HOME_PROOF: ${{ steps.home-proof.outputs.bundle-path }}
+        run: |
+          $ErrorActionPreference='Stop'
+          $workflow='fabjoncela/Cs-script/.github/workflows/cafe-managed-github-proof-review.yml'
+          $releaseWorkflow='fabjoncela/Cs-script/.github/workflows/cafe-managed-github-release.yml'
+          function Check-Proof([string]$Asset,[string]$Bundle,[string]$Workflow,[string]$Ref,[bool]$Expected,[string]$Label){
+            & gh attestation verify $Asset --bundle $Bundle --repo 'fabjoncela/Cs-script' --signer-workflow $Workflow --signer-digest $env:GITHUB_WORKFLOW_SHA --source-ref $Ref --source-digest $env:GITHUB_SHA --cert-oidc-issuer 'https://token.actions.githubusercontent.com' --predicate-type 'https://slsa.dev/provenance/v1' --deny-self-hosted-runners --hostname github.com
+            if(($LASTEXITCODE -eq 0) -ne $Expected){throw "Unexpected verification result: $Label"}
+            Write-Host "PASS: $Label"
+          }
+          $coreDir=Join-Path $env:RUNNER_TEMP 'CafeReview-core'
+          $homeDir=Join-Path $env:RUNNER_TEMP 'CafeReview-home'
+          $coreZip=Join-Path $coreDir 'cafe-core-runtime.zip'
+          $homeZip=Join-Path $homeDir 'cafe-home-runtime.zip'
+          Check-Proof (Join-Path $coreDir 'cafe-core-runtime.manifest.json') $env:CORE_PROOF $workflow $env:GITHUB_REF $true 'Core manifest'
+          Check-Proof $coreZip $env:CORE_PROOF $workflow $env:GITHUB_REF $true 'Core archive'
+          Check-Proof (Join-Path $homeDir 'cafe-home-runtime.manifest.json') $env:HOME_PROOF $workflow $env:GITHUB_REF $true 'Home manifest'
+          Check-Proof $homeZip $env:HOME_PROOF $workflow $env:GITHUB_REF $true 'Home archive'
+          Check-Proof $homeZip $env:CORE_PROOF $workflow $env:GITHUB_REF $false 'cross-family proof'
+          Check-Proof $coreZip $env:CORE_PROOF $releaseWorkflow $env:GITHUB_REF $false 'production workflow refuses review proof'
+          Check-Proof $coreZip $env:CORE_PROOF $workflow 'refs/heads/main' $false 'wrong source ref'
+          $tampered=Join-Path $env:RUNNER_TEMP 'tampered-review.zip'
+          Copy-Item -LiteralPath $coreZip -Destination $tampered
+          [IO.File]::AppendAllText($tampered,'tamper')
+          Check-Proof $tampered $env:CORE_PROOF $workflow $env:GITHUB_REF $false 'tampered archive'
+          # Nothing is published, installed, or retained as an installable release.

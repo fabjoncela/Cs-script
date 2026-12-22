@@ -143,11 +143,6 @@ function Read-CafeManagedManifest([byte[]]$Manifest,[byte[]]$Signature,$Key,[swi
     if($Signature.Length -ne ($Key.KeySize / 8) -or -not $Key.VerifyData($Manifest,$Signature,[Security.Cryptography.HashAlgorithmName]::SHA256,[Security.Cryptography.RSASignaturePadding]::Pkcs1)){
         throw 'Managed manifest signature does not verify.'
     }
-    return (Read-CafeManagedManifestPayload $Manifest -CoreOnly:$CoreOnly)
-}
-
-# Internal parser only: callers must authenticate the manifest first.
-function Read-CafeManagedManifestPayload([byte[]]$Manifest,[switch]$CoreOnly) {
     $raw=$script:Utf8.GetString($Manifest)
     $names=@(if($CoreOnly){'cafe.bat'}else{'cafe.bat';'HomeRemote.ps1'})
     $schema=if($CoreOnly){2}else{1}

@@ -16,20 +16,28 @@ to accept these inputs. The 2026.12.22.1 unsigned candidate is not assumed live.
 * The review workflow builds from a fixed tag on main, runs disposable fixtures,
   and attests both exact files. It checks the positive proof and rejects a
   different workflow, different source ref and altered ZIP using GitHub CLI.
-  No release-write permission is present.
+  No release-write permission is present. A distinct, same-repository review-branch
+  workflow `cafe-managed-github-proof-review.yml` tests real cryptographic
+  provenance for both runtime families before merging. Its PR identity cannot
+  satisfy the production release policy; no release or installer is published.
 * A native PowerShell verification entry takes a separately authenticated
   source commit and previously enrolled SHA-256 pins for GitHub CLI and Sigstore
   trust roots. It verifies the CLI's Authenticode status and both artifact
   attestations with exact repository, workflow, tag, source and signer SHA,
   GitHub OIDC issuer, SLSA predicate and hosted-runner requirement. It keeps file
   handles open with no write/delete sharing and reuses the strict managed archive
-  parser on those bytes. It checks the high-water version before any proof work.
+  parser on those bytes. The manifest schema decoder mirrors the legacy parser
+  without changing the pinned legacy core module or its RSA signature gate.
+  It checks the high-water version before any proof work.
   It returns a review receipt only; never treat that receipt as permission to
   launch a file from a later path. A hash without proof is never enough.
 
 ## Remaining integration gates (do not publish before completion)
 
 1. Recover/reconcile the missing Managed Home installer work at 78f1bbb.
+   The existing draft PR #198 (head 83829df49904312dea71ccfba4b73779d60df425)
+   contains related independently signed preflight, route recovery and owner
+   exclusion work, not the missing installer commit or GitHub trust enrollment.
    Implement separate native core and explicitly opt-in Home first-switch
    installers, preserving the prior launcher, pairing and existing sign-in task
    until health-confirmed replacement. Core must create no Home task.

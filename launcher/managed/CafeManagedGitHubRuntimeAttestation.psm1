@@ -32,10 +32,39 @@ function Get-CafeRuntimeBytes($Stream) {
 }
 function Assert-CafeRuntimeInventory([byte[]]$Manifest,[byte[]]$Package,$Policy,[string]$Version) {
     # Only called after successful proof verification. Reuse the existing closed
-    # ZIP inventory, manifest schema, version and BAT/HomeRemote pin checks.
+    # ZIP inventory, version and BAT/HomeRemote pin checks. The manifest
+    # schema decoder mirrors the legacy parser without modifying its pinned
+    # bytes or bypassing its RSA signature gate.
     & $script:CoreModule {
         param($m,$p,$core,$version)
-        $meta=Read-CafeManagedManifestPayload $m -CoreOnly:$core
+        $Manifest=$m
+        $CoreOnly=$core
+        $raw=$script:Utf8.GetString($Manifest)
+        $names=@(if($CoreOnly){'cafe.bat'}else{'cafe.bat';'HomeRemote.ps1'})
+        $schema=if($CoreOnly){2}else{1}
+        $fields=@('schema','version','packageSha256','packageBytes','files')
+        $counts=@{schema=1;version=1;packageSha256=1;packageBytes=1;files=1;name=$names.Count;sha256=$names.Count;bytes=$names.Count}
+        if($CoreOnly){$fields+='distribution';$counts.distribution=1}
+        Assert-CafeManagedJsonKeys $raw $counts
+        if(-not $raw.TrimStart().StartsWith('{')){throw 'Expected a managed manifest object.'}
+        $metadata=ConvertFrom-Json -InputObject $raw -ErrorAction Stop
+        if(-not (Test-CafeManagedFields $metadata $fields) -or
+           -not (Test-CafeManagedInteger $metadata.schema $schema $schema) -or
+           ($CoreOnly -and ($metadata.distribution -isnot [string] -or $metadata.distribution -cne 'InternetCafe')) -or $metadata.version -isnot [string] -or
+           $metadata.packageSha256 -isnot [string] -or $metadata.packageSha256 -cnotmatch '^[a-f0-9]{64}$' -or
+           -not (Test-CafeManagedInteger $metadata.packageBytes 1 $script:PackageLimit) -or
+           $metadata.files -isnot [array] -or $metadata.files.Count -ne $names.Count){throw 'Invalid managed manifest.'}
+        $null=Get-CafeManagedVersion $metadata.version
+        $files=@{}
+        foreach($entry in $metadata.files){
+            if(-not (Test-CafeManagedFields $entry @('name','sha256','bytes')) -or
+               $entry.name -isnot [string] -or $entry.name -cnotin $names -or
+               $files.ContainsKey($entry.name) -or $entry.sha256 -isnot [string] -or
+               $entry.sha256 -cnotmatch '^[a-f0-9]{64}$' -or
+               -not (Test-CafeManagedInteger $entry.bytes 1 $script:FileLimits[$entry.name])){throw 'Invalid managed file record.'}
+            $files[$entry.name]=$entry
+        }
+        $meta=@{Version=$metadata.version;PackageBytes=$metadata.packageBytes;PackageSHA=$metadata.packageSha256;Files=$files;CoreOnly=[bool]$CoreOnly}
         if($meta.Version -cne $version){throw 'Attested manifest version does not match release.'}
         $null=Read-CafeManagedPackage $p $meta
     } $Manifest $Package $Policy.core $Version
