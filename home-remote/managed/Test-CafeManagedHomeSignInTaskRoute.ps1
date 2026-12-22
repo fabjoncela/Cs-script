@@ -41,6 +41,31 @@ $module=Import-Module (Join-Path $PSScriptRoot 'CafeManagedHomeSignInTaskRoute.p
     $new.Arguments.InnerText=$old.Arguments.InnerText
     Assert-True ($new.Document.DocumentElement.OuterXml -ceq $old.Document.DocumentElement.OuterXml) 'All non-action XML, including disabled states, must survive.'
 
+    $restart=@{Snapshot=$before;RunLevel=0;State=3;Requests=0;Accepted=$true}
+    $observe={return $restart}.GetNewClosure()
+    $request={
+        param($exact)
+        if($exact -cne $restart.Snapshot){throw 'Restart attempted a different registered task.'}
+        $restart.Requests++
+        return $restart.Accepted
+    }.GetNewClosure()
+    Assert-True ((Request-CafeExactLegacySignInRestart $policy $before $observe $request) -ceq 'LegacyRestartRequested' -and
+        $restart.Requests -eq 1) 'Only request an exact idle original task, without promising health.'
+    $restart.Snapshot=$after
+    Assert-True ((Request-CafeExactLegacySignInRestart $policy $after $observe $request) -ceq 'LegacyRouteConflict' -and
+        $restart.Requests -eq 1) 'A managed startup route is not a legacy rollback.'
+    Assert-True ((Request-CafeExactLegacySignInRestart $policy $before $observe $request) -ceq 'LegacyRouteConflict' -and
+        $restart.Requests -eq 1) 'Do not run an edited task.'
+    $restart.Snapshot=$before
+    foreach($stateNumber in @(1,2,4)){
+        $restart.State=$stateNumber
+        Assert-True ((Request-CafeExactLegacySignInRestart $policy $before $observe $request) -ceq 'LegacyRouteConflict' -and
+            $restart.Requests -eq 1) 'Do not restart a disabled, queued or running task.'
+    }
+    $restart.State=3
+    $restart.Accepted=$false
+    Assert-True ((Request-CafeExactLegacySignInRestart $policy $before $observe $request) -ceq 'LegacyRestartUnconfirmed' -and
+        $restart.Requests -eq 2) 'Do not retry a launch with an uncertain result.'
     $state=@{Current=$before;Writes=0}
     $read={$state.Current}
     $update={param($newXml,$security,$expected)
