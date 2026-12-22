@@ -782,6 +782,24 @@ function Read-CafeInitialCandidate($Context,$State,[IO.FileStream]$Fence,[string
         return @{ProcessIdentity=$Identity;Version=$target.Version;AgentSha256=$target.AgentSha256;Nonce=$State.ControllerNonce;CheckedIn=$true}
     }catch{return}
 }
+function Write-CafeCleanSignInOrigin($Context,[IO.FileStream]$Fence,[string]$PublisherPin,[string]$LogonSid,[long]$BootUtcTicks){
+    if(-not (Test-CafeInitialCandidateAuthority $Context $Fence $PublisherPin) -or
+       $LogonSid -cnotmatch '\AS-1-5-5-[0-9]+-[0-9]+\z' -or
+       $BootUtcTicks -le 0 -or $BootUtcTicks -gt [DateTime]::UtcNow.Ticks){return $false}
+    $runtime=Get-CafeWindowsAdapterRuntime $Context
+    if(-not $runtime){return $false}
+    $current=Get-CafeManagedCurrent -Root $Context.Root
+    if($current.Status -cne 'Active' -or -not $current.Confirmed){return $false}
+    $origin=Join-Path $runtime 'sign-in-origin.json'
+    try{
+        Write-CafeWindowsAdapterJson $origin ([ordered]@{
+            schema=1;ownerSid=$Context.OwnerSid;publisherPin=$PublisherPin;logonSid=$LogonSid;bootUtcTicks=$BootUtcTicks
+        }) -CreateOnly
+        $actual=Read-CafeWindowsAdapterJson $origin
+        return ($actual.ownerSid -ceq $Context.OwnerSid -and $actual.publisherPin -ceq $PublisherPin -and
+            $actual.logonSid -ceq $LogonSid -and $actual.bootUtcTicks -eq $BootUtcTicks)
+    }catch{return $false}
+}
 function Test-CafeRetainedFirstCheckIn($Context,$Receipt,[long]$NowUtcTicks){
     try{
         if(!$Receipt -or $Receipt.ownerSid -cne $Context.OwnerSid -or

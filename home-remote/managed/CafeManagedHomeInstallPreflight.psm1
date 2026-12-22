@@ -572,6 +572,14 @@ function Invoke-CafeCleanEnrollmentForCurrentUser([hashtable]$Pins){
         $installed=Get-CafeManagedInstalledControllerEvidence -PairedUserSid $owner -ControllerVersion $Pins.ControllerVersion -IndependentControllerManifestSha256 $Pins.IndependentControllerManifestSha256
         if($installed.Status -cne 'VerifiedInstalledBytes'){return 'EnrollmentBlocked'}
 
+        $actor=[Security.Principal.WindowsIdentity]::GetCurrent()
+        try{$logons=@($actor.Groups | ForEach-Object {$_.Value} | Where-Object {$_ -cmatch '\AS-1-5-5-[0-9]+-[0-9]+\z'})}
+        finally{$actor.Dispose()}
+        $os=Get-CimInstance -ClassName Win32_OperatingSystem -Property LastBootUpTime -OperationTimeoutSec 2 -ErrorAction Stop
+        if($logons.Count -ne 1 -or $os.LastBootUpTime -isnot [datetime]){return 'EnrollmentBlocked'}
+        $logon=$logons[0];$boot=$os.LastBootUpTime.ToUniversalTime().Ticks
+        $win=Import-Module (Join-Path $PSScriptRoot 'CafeManagedWindowsLifecycle.psm1') -DisableNameChecking -PassThru
+        $publisherPin=$script:Publisher
         $taskPlan=Import-Module (Join-Path $PSScriptRoot 'CafeManagedTaskPlan.psm1') -DisableNameChecking -PassThru
         $apply=Import-Module (Join-Path $PSScriptRoot 'CafeManagedTaskApply.psm1') -DisableNameChecking -PassThru
         $transaction=Import-Module (Join-Path $PSScriptRoot 'CafeManagedHomeCleanEnrollment.psm1') -DisableNameChecking -PassThru
@@ -621,6 +629,12 @@ function Invoke-CafeCleanEnrollmentForCurrentUser([hashtable]$Pins){
             }.GetNewClosure()
             Commit={
                 param($taskPair)
+                $origin=& $win {
+                    param($root,$lock,$publisher,$sid,$boot)
+                    $context=New-CafeWindowsLifecycleContext -Root $root -InteractiveIdleCheck {$true}
+                    Write-CafeCleanSignInOrigin $context $lock $publisher $sid $boot
+                } $r $fence $publisherPin $logon $boot
+                if($origin -isnot [bool] -or -not $origin -or -not (& $fresh)){return $false}
                 & $transaction {param($r,$p) Write-CafeCleanEnrollmentRecord $r $p 'Committed'} $r $proof
                 return $true
             }.GetNewClosure()

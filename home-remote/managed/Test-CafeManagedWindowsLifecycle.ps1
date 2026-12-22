@@ -332,6 +332,18 @@ try{
         Set-FixtureHealth $launch
         $retained.processIdentity='321-56'
         Assert-True (-not (& $verifyReceipt $retained)) 'A receipt for a different process must not match.'
+        $originSaved=& $sip {
+            param($r,$h,$lease,$pin)
+            $c=New-CafeWindowsLifecycleContext -Root $r -FixtureHost $h
+            Write-CafeCleanSignInOrigin $c $lease $pin 'S-1-5-5-10-20' ([DateTime]::UtcNow.AddMinutes(-1).Ticks)
+        } $fresh $fixtureHost $activity $pin
+        Assert-True $originSaved 'Clean enrollment did not record the current logon before scheduled sign-in.'
+        $originChanged=& $sip {
+            param($r,$h,$lease,$pin)
+            $c=New-CafeWindowsLifecycleContext -Root $r -FixtureHost $h
+            Write-CafeCleanSignInOrigin $c $lease $pin 'S-1-5-5-11-21' ([DateTime]::UtcNow.AddMinutes(-3).Ticks)
+        } $fresh $fixtureHost $activity $pin
+        Assert-True (-not $originChanged) 'An enrollment retry must not replace the original logon seed.'
         Assert-True (& $initial.StopCandidate) 'Rollback could not stop the exact acknowledged test candidate.'
         Assert-True (-not $script:stubProcesses.ContainsKey([int]$launch.pid)) 'Rollback left the candidate process alive.'
         Assert-True (-not(Test-Path (Join-Path $fresh 'migration.json'))) 'Candidate adapter should not make the route live.'
