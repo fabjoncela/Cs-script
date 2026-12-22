@@ -271,6 +271,11 @@ function Invoke-CafePublishedHomeFirstSwitch {
         $active=Join-Path $context.Root 'github-home-active.v1'
         & $script:Core {param($p) Assert-CafeManagedPath $p -MayBeMissing} $active
         if([IO.File]::Exists($context.File) -or [IO.File]::Exists($marker) -or [IO.File]::Exists($active)){return 'ExistingHandoffNeedsReview'}
+        # Prove the exact candidate can enter the persistent tray and that an
+        # action-only startup change has an independently verified target.
+        # Neither check writes the task or stops the existing agent.
+        $status=Test-CafeGitHubHomeInstallerPreflight $Policy $slot
+        if($status -cne 'PreflightVerified'){return $status}
         $legacy=& $Local.CaptureLegacy
         if($null -eq $legacy){return 'LegacyNotVerified'}
         # A crash before the task journal is written must not allow a new
@@ -486,15 +491,13 @@ function Open-CafeCommittedGitHubHomeAtSignIn {
 }
 
 
-function Invoke-CafeGitHubHomeTrayFromVerifiedBoot($Boot) {
-    if($Boot.Status -cne 'BootRuntimeVerifiedHeld' -or -not $Boot.Slot){return 'RuntimeNotVerified'}
-    $slot=$Boot.Slot
+function Read-CafeVerifiedGitHubHomeTray($slot,[string]$ExpectedDirectory) {
+    # Use the same exact verified entry before parking the old agent and at
+    # subsequent sign-ins. A check-in probe alone cannot satisfy this gate.
     if($slot.Family -cne 'Home' -or $slot.Status -cne 'RetainedProofVerifiedHeld' -or
        $slot.Version -cnotmatch '\A[0-9]{4}\.[0-9]{2}\.[0-9]{2}\.[1-9][0-9]{0,8}\z'){return 'RuntimeNotVerified'}
-    $local=[Environment]::GetFolderPath([Environment+SpecialFolder]::LocalApplicationData)
-    $expected=Join-Path $local ('CafeLauncher\GitHubRuntimeIntake\Home\cafe-home-runtime-'+$slot.Version)
-    if($slot.AgentPath -ine (Join-Path $expected 'HomeRemote.ps1') -or
-       $slot.LauncherPath -ine (Join-Path $expected 'cafe.bat')){return 'RuntimeNotVerified'}
+    if($slot.AgentPath -ine (Join-Path $ExpectedDirectory 'HomeRemote.ps1') -or
+       $slot.LauncherPath -ine (Join-Path $ExpectedDirectory 'cafe.bat')){return 'RuntimeNotVerified'}
     $agentLease=@($slot.Handles|Where-Object {
         $_ -is [IO.FileStream] -and $_.CanRead -and -not $_.CanWrite -and $_.Name -ieq $slot.AgentPath
     })
@@ -514,10 +517,46 @@ function Invoke-CafeGitHubHomeTrayFromVerifiedBoot($Boot) {
     $agentLease[0].Position=0
     if($script:Utf8.GetString($bytes) -cnotmatch '(?m)^# CAFE_GITHUB_MANAGED_HOME_TRAY_V1\r?$'){return 'PersistentTrayProtocolMissing'}
     $digest=& $script:Core {param($b) Get-CafeManagedSHA $b} $bytes
+    return [pscustomobject]@{Status='VerifiedPersistentTray';AgentSha256=$digest}
+}
+
+function Test-CafeGitHubHomeInstallerPreflight($Policy,$Slot) {
+    $local=[Environment]::GetFolderPath([Environment+SpecialFolder]::LocalApplicationData)
+    if(-not $local -or $env:LOCALAPPDATA -ine $local){return 'NotAuthorized'}
+    $trust=Join-Path $local 'CafeLauncher\GitHubTrust\Home'
+    if($Policy.VerifierPath -ine (Join-Path $trust 'gh.exe') -or
+       $Policy.TrustedRootPath -ine (Join-Path $trust 'trusted-root.jsonl')){return 'IndependentTrustRequired'}
+    if($Slot.Version -cne $Policy.Version -or $Slot.SourceSha -cne $Policy.ApprovedSourceSha){return 'RuntimeNotVerified'}
+    $expected=Join-Path $local ('CafeLauncher\GitHubRuntimeIntake\Home\cafe-home-runtime-'+$Policy.Version)
+    $entry=Read-CafeVerifiedGitHubHomeTray $Slot $expected
+    if($entry -is [string]){return $entry}
+    if(-not $entry -or $entry.Status -cne 'VerifiedPersistentTray'){return 'RuntimeNotVerified'}
+    try{
+        $routes=New-CafeManagedHomeSignInTaskRoute -PairedUserSid $Policy.PairedUserSid -ApprovedLegacyArgumentsSha256 $Policy.ApprovedLegacyArgumentsSha256 -AuthenticatedControllerSha256 $Policy.AuthenticatedControllerSha256 -ExplicitConsent
+        $before=& $routes.ReadRoute 'SignIn'
+        if($before -isnot [string] -or -not $before){return 'RouteConflict'}
+        # The native plan confirms the installed controller digest and re-reads
+        # the exact least-privilege task. No hypothetical or guessed task action.
+        $after=& $routes.PlanRoute 'SignIn' $before
+        if($after -isnot [string] -or -not $after -or $before -ceq $after -or
+           (& $routes.ReadRoute 'SignIn') -cne $before){return 'RouteConflict'}
+        return 'PreflightVerified'
+    }catch{return 'RouteConflict'}
+}
+
+function Invoke-CafeGitHubHomeTrayFromVerifiedBoot($Boot) {
+    if($Boot.Status -cne 'BootRuntimeVerifiedHeld' -or -not $Boot.Slot){return 'RuntimeNotVerified'}
+    $slot=$Boot.Slot
+    $local=[Environment]::GetFolderPath([Environment+SpecialFolder]::LocalApplicationData)
+    if(-not $local){return 'RuntimeNotVerified'}
+    $expected=Join-Path $local ('CafeLauncher\GitHubRuntimeIntake\Home\cafe-home-runtime-'+$slot.Version)
+    $entry=Read-CafeVerifiedGitHubHomeTray $slot $expected
+    if($entry -is [string]){return $entry}
+    if(-not $entry -or $entry.Status -cne 'VerifiedPersistentTray'){return 'RuntimeNotVerified'}
     # Synchronous invocation inside the verified native controller's own
     # STA PowerShell child: retain the proof/launcher handles until Quit,
     # and do not fall back to a legacy launcher or override execution policy.
-    & $slot.AgentPath -Mode Agent -PackageHash $digest -VerifiedGitHubBoot $Boot
+    & $slot.AgentPath -Mode Agent -PackageHash $entry.AgentSha256 -VerifiedGitHubBoot $Boot
 }
 
 function Invoke-CafeCommittedGitHubHomeAtSignIn {
