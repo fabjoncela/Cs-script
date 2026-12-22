@@ -7,7 +7,8 @@ param(
     [ValidatePattern('^[a-f0-9]{64}$')][string]$PackageHash,
     [string]$ManagedRoot,
     [string]$ManagedVersion,
-    [string]$ManagedNonce
+    [string]$ManagedNonce,
+    [string]$GitHubProbeNonce
 )
 $ErrorActionPreference='Stop'
 if(-not $PackageHash){throw 'Start the verified add-on from CafeLauncher.'}
@@ -2961,6 +2962,61 @@ finally{$homeStatusTimer.Stop();$homeStatusTimer.Dispose();$form.Dispose()}
         if($dialogHeld){$dialogLock.ReleaseMutex()}
         $dialogLock.Dispose()
     }
+}
+
+
+function Invoke-HomeGitHubPreSwitchCheckIn([string]$Version,[string]$Nonce,[string]$Digest) {
+    # This invocation never enters the tray or dispatches a command. The
+    # independently verified controller holds the runtime while launching it.
+    if($Version -cnotmatch '\A[0-9]{4}\.[0-9]{2}\.[0-9]{2}\.[1-9][0-9]{0,8}\z' -or
+       $Nonce -cnotmatch '\A[a-f0-9]{64}\z' -or $Digest -cnotmatch '\A[a-f0-9]{64}\z' -or
+       $env:CAFE_LAUNCHER_TEST_MODE -ceq '1' -or -not [Environment]::UserInteractive){throw 'Invalid verified Home check-in parameters.'}
+    $local=[Environment]::GetFolderPath([Environment+SpecialFolder]::LocalApplicationData)
+    if(-not $local -or $local -ine $env:LOCALAPPDATA){throw 'Home check-in needs the active Windows profile.'}
+    $folder=Join-Path $local ('CafeLauncher\GitHubRuntimeIntake\Home\cafe-home-runtime-'+$Version)
+    $expected=Join-Path $folder 'HomeRemote.ps1'
+    if($PSCommandPath -ine $expected -or (Get-HomeManagedFileDigest $expected) -cne $Digest){
+        throw 'Home check-in must run from the exact verified Home slot.'
+    }
+    $process=[Diagnostics.Process]::GetCurrentProcess()
+    $identity=[Security.Principal.WindowsIdentity]::GetCurrent()
+    $gate=$null
+    $legacyMutex=$null
+    $legacyHeld=$false
+    try{
+        if($process.SessionId -eq 0 -or -not $identity.IsAuthenticated -or $identity.IsSystem -or
+           ([Security.Principal.WindowsPrincipal]::new($identity)).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)){
+            throw 'Home check-in needs the signed-in non-elevated account.'
+        }
+        $gate=Enter-HomeOwnerAgentMutex $identity.User.Value
+        if(-not $gate){throw 'Existing Home Agent still owns the account.'}
+        $legacyMutex=[Threading.Mutex]::new($false,('Local\CafeHomeRemote-'+$identity.User.Value))
+        try{$legacyHeld=$legacyMutex.WaitOne(0)}catch [Threading.AbandonedMutexException]{$legacyHeld=$true}
+        if(-not $legacyHeld){throw 'Existing Home Agent still owns the Windows session.'}
+        if(-not (Test-HomeManagedSafeItem $settingsPath) -or -not (Test-HomeMode) -or
+           -not (Test-HomeManagedSafeItem $configPath) -or (Test-Path -LiteralPath $revokePending)){
+            throw 'The current account has no eligible Home pairing.'
+        }
+        try{
+            $agentPollIdentity=@{Build=$Digest.Substring(0,12);Release=$Version}
+            $configuration=Read-HomeConfig
+            $answer=Call-Home $configuration.Origin $configuration.Token '/device/v2/poll' @{ready=$false;allowed=@()}
+        }catch{throw 'Home pairing check-in failed.'}
+        if(-not $answer -or $null -ne $answer.job){throw 'Expected a successful non-dispatch check-in.'}
+        [ordered]@{nonce=$Nonce;BuildVersion=$Version;AgentSha256=$Digest;ProcessId=$PID
+            ProcessStartedUtcTicks=$process.StartTime.ToUniversalTime().Ticks
+            LastSuccessfulPollUtcTicks=[DateTime]::UtcNow.Ticks;Connected=$true}|ConvertTo-Json -Compress
+    }finally{
+        if($legacyMutex){if($legacyHeld){$legacyMutex.ReleaseMutex()};$legacyMutex.Dispose()}
+        if($gate){$gate.ReleaseMutex();$gate.Dispose()}
+        $identity.Dispose()
+        $process.Dispose()
+    }
+}
+if($PSBoundParameters.ContainsKey('GitHubProbeNonce')){
+    if($Mode -cne 'Agent' -or $ManagedRoot -or $ManagedNonce -or $LauncherPath){throw 'Conflicting Home check-in arguments.'}
+    try{Invoke-HomeGitHubPreSwitchCheckIn $ManagedVersion $GitHubProbeNonce $PackageHash;exit 0}
+    catch{[Console]::Error.WriteLine('Verified Home check-in rejected.');exit 1}
 }
 
 if($ManagedRoot -or $ManagedVersion -or $ManagedNonce){

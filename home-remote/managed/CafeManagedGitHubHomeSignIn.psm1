@@ -2,6 +2,7 @@
 # Local, independently authenticated controller code only. No task access on import.
 Set-StrictMode -Version Latest
 $ErrorActionPreference='Stop'
+$script:UnconfirmedProbeSlot=$null
 $script:Utf8=[Text.UTF8Encoding]::new($false,$true)
 $script:Core=Import-Module (Join-Path $PSScriptRoot 'CafeManagedCore.psm1') -PassThru -DisableNameChecking
 $script:Route=Import-Module (Join-Path $PSScriptRoot 'CafeManagedHomeSignInTaskRoute.psm1') -PassThru -DisableNameChecking
@@ -348,4 +349,77 @@ function Invoke-CafePublishedHomeFirstSwitch {
     return $status
 }
 
-Export-ModuleMember -Function Invoke-CafeGitHubHomeSignInRoute,Connect-CafePublishedHomeSignIn,Invoke-CafePublishedHomeFirstSwitch
+
+function Invoke-CafeVerifiedHomeCheckInProbe {
+    [CmdletBinding(SupportsShouldProcess,ConfirmImpact='High')]
+    param(
+        [Parameter(Mandatory)][hashtable]$HomeTrust,
+        [Parameter(Mandatory)][string]$PairedUserSid,
+        [Parameter(Mandatory)][scriptblock]$ConfirmExclusiveHandoff,
+        [Parameter(Mandatory)][switch]$ExplicitConsent
+    )
+    # Internal controller operation: trust comes from independent enrollment.
+    # This starts only the check-in probe, not the persistent dispatch worker.
+    if(-not $ExplicitConsent -or -not (Test-CafeHomeHandoffOwner $PairedUserSid) -or
+       $env:CAFE_LAUNCHER_TEST_MODE -ceq '1'){return 'NotAuthorized'}
+    if($script:UnconfirmedProbeSlot){return 'ProbeExitUnconfirmed'}
+    if($HomeTrust.ContainsKey('Family')){throw 'The Home probe accepts only a Home runtime.'}
+    if(-not $PSCmdlet.ShouldProcess('Paired Home Agent','Run one non-dispatch check-in')){return 'NotAuthorized'}
+    $slot=$null
+    $process=$null
+    try{
+        $slot=Open-CafePublishedGitHubRuntimeSlot -Family Home @HomeTrust
+        if($slot.Status -cne 'RetainedProofVerifiedHeld' -or -not $slot.AgentPath){return 'RuntimeNotVerified'}
+        if(-not (Test-CafeManagedCS2Idle) -or -not (Test-CafeHomeSignInGate $ConfirmExclusiveHandoff)){return 'Deferred'}
+        $digest=& $script:GitHubSupervisor {param($s) Get-CafeSupervisorAgentDigest $s} $slot
+        $nonce=[guid]::NewGuid().ToString('N')+[guid]::NewGuid().ToString('N')
+        $system=[Environment]::GetFolderPath([Environment+SpecialFolder]::System)
+        if(-not $system -or $slot.AgentPath -match '["\r\n]'){return 'NotAuthorized'}
+        $info=[Diagnostics.ProcessStartInfo]::new()
+        $info.FileName=Join-Path $system 'WindowsPowerShell\v1.0\powershell.exe'
+        $info.WorkingDirectory=[IO.Path]::GetDirectoryName($slot.AgentPath)
+        $info.Arguments='-NoLogo -NoProfile -NonInteractive -File "'+$slot.AgentPath+'" -Mode Agent -PackageHash '+$digest+
+            ' -ManagedVersion '+$slot.Version+' -GitHubProbeNonce '+$nonce
+        $info.CreateNoWindow=$true
+        $info.UseShellExecute=$false
+        $info.RedirectStandardOutput=$true
+        $info.RedirectStandardError=$true
+        $request=[DateTime]::UtcNow.Ticks
+        $process=[Diagnostics.Process]::Start($info)
+        if(-not $process){return 'ProbeLaunchUnconfirmed'}
+        $result=$process.StandardOutput.ReadToEndAsync()
+        $errors=$process.StandardError.ReadToEndAsync()
+        $id=$process.Id
+        $sameStarted=$process.StartTime.ToUniversalTime().Ticks
+        if(-not $process.WaitForExit(12000)){return 'ProbeExitUnconfirmed'}
+        if(-not $result.Wait(1000) -or -not $errors.Wait(1000) -or $process.ExitCode -ne 0 -or $errors.Result -or
+           $result.Result.Length -gt 2048){return 'ProbeRejected'}
+        $receipt=$result.Result|ConvertFrom-Json -ErrorAction Stop
+        if($receipt.nonce -cne $nonce){return 'ProbeRejected'}
+        $validate=@{ReadHealth={param($ignored) $receipt}.GetNewClosure()}
+        $ticket=@{ProcessId=$id;ProcessStartedUtcTicks=$sameStarted}
+        $accepted=& $script:GitHubSupervisor {
+            param($a,$s,$hash,$t,$after)
+            Read-CafeSupervisorHealth $a $s $hash $t $after
+        } $validate $slot $digest $ticket $request
+        if(-not $accepted){return 'ProbeRejected'}
+        return [pscustomobject]@{Status='PairedCheckInProbePassed';Version=$slot.Version;SourceSha=$slot.SourceSha}
+    }catch{return 'ProbeRejected'}
+    finally{
+        if($process){
+            try{
+                if(-not $process.HasExited){
+                    # This is only the probe process opened by this controller.
+                    # Never use a PID lookup or stop the existing tray agent.
+                    $process.Kill()
+                    if(-not $process.WaitForExit(3000)){throw 'Probe exit is unconfirmed.'}
+                }
+            }catch{
+                if($slot){$script:UnconfirmedProbeSlot=$slot;$slot=$null}
+            }finally{$process.Dispose()}
+        }
+        if($slot){$slot.Dispose()}
+    }
+}
+
+Export-ModuleMember -Function Invoke-CafeGitHubHomeSignInRoute,Connect-CafePublishedHomeSignIn,Invoke-CafePublishedHomeFirstSwitch,Invoke-CafeVerifiedHomeCheckInProbe
