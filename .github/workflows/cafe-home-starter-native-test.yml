@@ -9,7 +9,7 @@ on:
       - 'home-remote/Test-HomeStarterAgentLifecycleIntegration.ps1'
       - 'tests/windows/home-starter/**'
   push:
-    branches: [dot/home-starter-opt-in-main-review]
+    branches: [dot/home-starter-opt-in-main-review, review/home-starter-removal]
     paths:
       - '.gitattributes'
       - '.github/workflows/cafe-home-starter-native-test.yml'
@@ -41,6 +41,7 @@ jobs:
             'Test-CafeHomeStarterLifecycle.ps1'
             'Test-CafeHomeStarterSettingsSequence.ps1'
             'Test-CafeHomeStarterSettingsNative.ps1'
+            'Test-CafeHomeStarterRemoval.ps1'
             'Test-CafeHomeStarterPilotPackage.ps1'
             'Test-CafeHomeStarterPilotTransition.ps1'
             'Test-CafeHomeStarterDormantReceiver.ps1'

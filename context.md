@@ -411,12 +411,12 @@ The agent advertises usable permissions through /device/v2/poll, checks them aga
 
 **Steam action fast path:** Check Steam and Open Steam reuse the primary launcher lookup inside the already-running Home Agent for a normal fixed-drive installation. They still observe pairing, action permissions and the same-session CS2 guard before Open Steam. Misses or unusual paths go to the old timeout-bounded worker, but a failed launch is never attempted again. Polling, Activity refresh, job claiming and idempotency are unchanged. The launcher and pinned Home Agent resolver definitions must match; the fixture checks for drift.
 
-### Home Agent Starter: planned uninstall
+### Home Agent Starter: private pilot removal
 
 - The private dashboard and the signed Windows Starter were verified together on the paired PC. After **Pause → Quit and allow remote start**, one dashboard request started one signed agent and the dashboard recorded a fresh ready check-in. This is a same-login pilot; stock Cafe does not install it and the normal Windows sign-in task was not changed.
 
-- **To do:** Add **Remove Home Starter** beside the remote-start off switch in Windows Settings. The pilot does not have an uninstall button yet.
-- Turn off remote start before removal. Remove only the optional Starter helper and its own files or launch entries; leave Cafe, the existing gaming PC pairing, the regular Home Agent, and its normal Windows sign-in task unchanged. Verify that ordinary Cafe launches and the existing agent can still start afterward.
+- **Review source, not released:** The independently authenticated private pilot Settings host now proposes a local **Remove Home Starter** button beside the phone Start Agent switch. It retains the exact prior signed pilot HomeRemote and its existing sign-in task (no agent repin or startup changes). The stock Cafe Configure window is intentionally unchanged.
+- Removal requires the unchanged signed owner/agent/pair policy, explicit local Yes (default No), and the existing Off transaction before any deletion. Under the existing Settings, loop, and lifecycle fences, only the exact Starter EXE, protected consent/scoped credential/lifecycle records, pinned AgentLifecycle modules, and recognized consumed-request receipts are removed. The durable StarterOff marker, empty fence files, Settings verification closure, signed proof, provision receipt, directories, and unknown files remain as inert retry evidence. A busy or changed file is left for explicit retry; nothing kills the regular agent, clears pairing, or edits a task. Dashboard revocation remains best-effort and visibly unconfirmed if not acknowledged. No Starter startup entry exists in this pilot. Run the disposable removal fixture and verify ordinary Cafe and agent startup before rollout; no installed PC may be changed without owner approval.
 
 ### Normal Home Agent update and Windows sign-in
 

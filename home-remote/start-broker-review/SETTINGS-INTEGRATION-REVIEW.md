@@ -136,3 +136,70 @@ dependency write protection and tamper refusal, and verifies an inert
 detached signed Settings policy, actual DPAPI credential conversion and the
 common local Off fence. No installed Windows Settings dialog or active
 Starter process, scheduler action, paired device, or backend is exercised.
+
+### Remove Home Starter (review source; not released)
+
+The independently reviewed **Open-CafeHomeStarterPilotSettings.ps1** host
+now supports `-Choice Show` (default) to open its private Windows Settings
+dialog with **Remove Home Starter** beside the phone Start Agent switch.
+`-Choice Remove` enters the same local, default-No confirmation path. As
+before, the provisioner must independently authenticate the exact host and
+installed closure; `-IndependentlyReviewed` is not itself an authenticity
+proof. The previously signed pilot HomeRemote, its pinned dependency bytes,
+production BAT, normal agent and existing sign-in task are unchanged. The
+older embedded Configure screen is not patched in place.
+
+Removal checks the signed Settings owner, exact agent and current pairing
+before offering consent, then calls the existing Disable Settings action
+(the existing Off prompt remains default-No). Off is durable before the
+scoped revocation attempt. It remains durable even if revocation is offline
+or ambiguous. Under the common Settings fence, the removal path rechecks
+the signed policy and native owner/logon, holds the existing pair and Off
+record open read-only against modification, and tries the existing loop
+and lifecycle locks. No process is killed and no task or shortcut is
+registered, updated or removed. A live reader of a Starter file may defer
+cleanup. Quit the tray normally only if necessary and retry after the
+helper has exited; ordinary Start agent continues to work.
+
+Fixed cleanup allowlist under `%LOCALAPPDATA%\CafeLauncher\HomeRemote\StartBroker`:
+
+- `CafeHomeStartBroker.exe` (its exact signed Settings digest);
+- `starter-consent.bin`, `starter-scoped.json`, `starter-lifecycle.bin`;
+- the five digest-pinned files under `AgentLifecycle\broker` and
+  `AgentLifecycle\managed`;
+- only digest-named `UsedRequests\<64 lower-case hex>.used` receipts with
+  the known consumed body (including an empty receipt after interruption).
+
+No recursive removal. All existing candidates are validated before deletion,
+and the native operation compares exact file bytes and deletes by the guarded
+file handle, rejecting hard links, redirected paths, locked or changed files.
+A retry skips an already-absent file and reports an incomplete operation
+rather than inventing success if a file remains. Unknown files and directories
+are retained. The old Settings closure, publisher and signed capability and
+Settings proofs, `StarterOff`, the three fences, and the external provision
+receipt remain as inert verification/retry evidence. This intentionally
+prevents automatic re-enrollment and does not delete any HomeRemote agent
+package (including the pilot package the sign-in task might use) or
+`Device.json`. The same-login pilot creates no Starter-owned startup entry,
+so none is removed. A separate trusted setup/re-enrollment review would be
+required to enable again. A failed scoped revocation may leave a stale server
+enrollment; the local helper is nevertheless disabled and cannot start the
+agent, and the UI reports the uncertainty.
+
+`Test-CafeHomeStarterRemoval.ps1` extracts the actual fixed file-cleanup
+and native delete functions into generated temporary profiles. It injects
+an interruption after every successful deletion, retries to convergence and
+checks a second repeat is a no-op, with unchanged Cafe, pairing, agent and
+task sentinels. It also tests missing Off, modified executable, busy file,
+hard-linked candidate, junction ledger, and foreign-file preservation. It calls the unchanged pilot
+agent lifecycle opener after removal and requires its normal no-Starter
+startup status (`Absent`).
+The existing disposable Windows workflow includes it; no installed pilot
+or live endpoint is part of that fixture. A real native run and manual
+ordinary Cafe/agent-start verification are required before release.
+
+For non-Windows development only, run the same fixture with
+`-PortableSequenceOnly` in PowerShell Core. This executes the actual file
+inventory and removal sequence against disposable files with an inert
+byte-comparison adapter, and compiles but does not invoke the native Windows
+API. It does not certify Windows handle identity, sharing or reparse safety.
