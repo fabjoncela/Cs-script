@@ -73,28 +73,32 @@ try{
     Deny {& $preflight {param($d,$p) New-HomeCleanBaselineAtNewRoot $d $p} $rejected $badClean} '*Unexpected independent Home bootstrap*'
     Assert (-not (Test-Path -LiteralPath $rejected)) 'Rejected inputs published a baseline.'
     $trial=@{Root=$clean;Version=$built.Version;PublisherPin=$plan.PublisherPin;ControllerVersion=$plan.ControllerVersion;ControllerManifestPin=$plan.ControllerManifestPin;ControllerSha256=$verified.ControllerSha256;BootstrapManifestPin=$plan.BootstrapManifestPin;AgentSha256=$verified.AgentSha256;RuntimeManifestSha256=$verified.RuntimeManifestSha256}
-    $flags=@{Launches=0;Stops=0;WrongNonce=$false}
+    $homeFirstCheckInFixture=@{Launches=0;Stops=0;WrongNonce=$false}
+    # Bind callbacks in the fixture scope, before crossing a module boundary.
+    # A nested GetNewClosure inside the already-closed factory can capture a
+    # different test's variables in a shared Windows PowerShell 5.1 runspace.
+    $firstCallbacks=@{
+        StartCandidate={param($c) $homeFirstCheckInFixture.Launches++;return '110-440'}.GetNewClosure()
+        ReadCandidateHealth={
+            param($c,$proc)
+            $nonce=if($homeFirstCheckInFixture.WrongNonce){'incorrect'}else{$c.Nonce}
+            return @{ProcessIdentity=$proc;Version=$c.Version;AgentSha256=$c.AgentSha256;Nonce=$nonce;CheckedIn=$true}
+        }.GetNewClosure()
+        StopCandidate={$homeFirstCheckInFixture.Stops++;return $true}.GetNewClosure()
+    }
     $factory={
         param($r,$lease,$pin,$idle)
         if($lease.Name -ine (Join-Path $r 'activity.lock') -or -not (& $idle)){throw 'Expected exclusive clean first-launch fence.'}
-        return @{
-            StartCandidate={param($c) $flags.Launches++;return '110-440'}.GetNewClosure()
-            ReadCandidateHealth={
-                param($c,$proc)
-                $nonce=if($flags.WrongNonce){'incorrect'}else{$c.Nonce}
-                return @{ProcessIdentity=$proc;Version=$c.Version;AgentSha256=$c.AgentSha256;Nonce=$nonce;CheckedIn=$true}
-            }.GetNewClosure()
-            StopCandidate={$flags.Stops++;return $true}.GetNewClosure()
-        }
+        return $firstCallbacks
     }.GetNewClosure()
     $wrongController=$trial.Clone();$wrongController.ControllerManifestPin='0'*64
     $blocked=& $preflight {param($p,$f) Invoke-HomeCleanFirstLaunchAtRoot $p {return $true} $f} $wrongController $factory
-    Assert ($blocked -ceq 'NeedsReview' -and $flags.Launches -eq 0) 'The wrong independent controller pin must block launch.'
+    Assert ($blocked -ceq 'NeedsReview' -and $homeFirstCheckInFixture.Launches -eq 0) 'The wrong independent controller pin must block launch.'
     $notIdle=& $preflight {param($p,$f) Invoke-HomeCleanFirstLaunchAtRoot $p {return $false} $f} $trial $factory
-    Assert ($notIdle -ceq 'DeferredBusy' -and $flags.Launches -eq 0) 'An ineligible clean seat must not start a candidate.'
+    Assert ($notIdle -ceq 'DeferredBusy' -and $homeFirstCheckInFixture.Launches -eq 0) 'An ineligible clean seat must not start a candidate.'
     $started=& $preflight {param($p,$f) Invoke-HomeCleanFirstLaunchAtRoot $p {return $true} $f -RecordReceipt} $trial $factory
-    Assert ($started -ceq 'VerifiedAwaitingEnrollment' -and $flags.Launches -eq 1 -and $flags.Stops -eq 0 -and
-        -not (Test-Path -LiteralPath (Join-Path $clean 'migration.json'))) 'A verified first launch cannot imply enrollment.'
+    Assert ($started -ceq 'VerifiedAwaitingEnrollment' -and $homeFirstCheckInFixture.Launches -eq 1 -and $homeFirstCheckInFixture.Stops -eq 0 -and
+        -not (Test-Path -LiteralPath (Join-Path $clean 'migration.json'))) ("A verified first launch must await enrollment (state=$started, starts=$($homeFirstCheckInFixture.Launches), stops=$($homeFirstCheckInFixture.Stops)).")
     $receipt=& $preflight {param($p,$r) Read-HomeCleanLaunchReceipt $p $r} $trial $clean
     Assert ($receipt.processIdentity -ceq '110-440' -and $receipt.agentSha256 -ceq $trial.AgentSha256) 'The check-in receipt lost the exact candidate identity.'
     $wrongReceipt=$trial.Clone();$wrongReceipt.BootstrapManifestPin='0'*64
@@ -106,38 +110,36 @@ try{
     try{$null=& $preflight {param($p,$r) Read-HomeCleanLaunchReceipt $p $r} $trial $otherReceipt}catch{$transplanted=$true}
     Assert $transplanted 'A receipt copied to a different install must be rejected.'
     $duplicate=& $preflight {param($p,$f) Invoke-HomeCleanFirstLaunchAtRoot $p {return $true} $f} $trial $factory
-    Assert ($duplicate -ceq 'NeedsReview' -and $flags.Launches -eq 1) 'Duplicate attempt started a second process.'
+    Assert ($duplicate -ceq 'NeedsReview' -and $homeFirstCheckInFixture.Launches -eq 1) 'Duplicate attempt started a second process.'
     $trial.Root=Join-Path $temp 'bad-health-baseline'
     $null=& $preflight {param($d,$p) New-HomeCleanBaselineAtNewRoot $d $p} $trial.Root $plan
-    $flags.WrongNonce=$true
+    $homeFirstCheckInFixture.WrongNonce=$true
     $unsuccessful=& $preflight {param($p,$f) Invoke-HomeCleanFirstLaunchAtRoot $p {return $true} $f} $trial $factory
     $pending=& $preflight {param($r) Get-CafeManagedCurrent -Root $r} $trial.Root
-    Assert ($unsuccessful -ceq 'CandidateUnhealthy' -and $flags.Launches -eq 2 -and $flags.Stops -eq 1 -and
+    Assert ($unsuccessful -ceq 'CandidateUnhealthy' -and $homeFirstCheckInFixture.Launches -eq 2 -and $homeFirstCheckInFixture.Stops -eq 1 -and
         -not $pending.Confirmed -and -not (Test-Path -LiteralPath (Join-Path $trial.Root 'migration.json'))) 'Wrong check-in must leave the candidate unenrolled and request a bounded stop.'
     $trial.Root=Join-Path $temp 'changed-after-launch'
     $null=& $preflight {param($d,$p) New-HomeCleanBaselineAtNewRoot $d $p} $trial.Root $plan
     $changedController=Join-Path $trial.Root 'entry\CafeManagedUpdateHost.exe'
-    $midrun={
-        param($r,$lease,$pin,$idle)
-        return @{
-            StartCandidate={param($c) return '110-440'}
-            ReadCandidateHealth={
-                param($c,$proc)
-                [IO.File]::AppendAllText($changedController,'invalid replacement')
-                return @{ProcessIdentity=$proc;Version=$c.Version;AgentSha256=$c.AgentSha256;Nonce=$c.Nonce;CheckedIn=$true}
-            }.GetNewClosure()
-            StopCandidate={$flags.Stops++;return $true}.GetNewClosure()
-        }
-    }.GetNewClosure()
+    $midrunCallbacks=@{
+        StartCandidate={param($c) return '110-440'}
+        ReadCandidateHealth={
+            param($c,$proc)
+            [IO.File]::AppendAllText($changedController,'invalid replacement')
+            return @{ProcessIdentity=$proc;Version=$c.Version;AgentSha256=$c.AgentSha256;Nonce=$c.Nonce;CheckedIn=$true}
+        }.GetNewClosure()
+        StopCandidate=$firstCallbacks.StopCandidate
+    }
+    $midrun={param($r,$lease,$pin,$idle) return $midrunCallbacks}.GetNewClosure()
     $afterChange=& $preflight {param($p,$f) Invoke-HomeCleanFirstLaunchAtRoot $p {return $true} $f} $trial $midrun
     $stillPending=& $preflight {param($r) Get-CafeManagedCurrent -Root $r} $trial.Root
-    Assert ($afterChange -ceq 'CandidateUnhealthy' -and -not $stillPending.Confirmed -and $flags.Stops -eq 2) 'An otherwise valid check-in must not confirm a substituted controller.'
+    Assert ($afterChange -ceq 'CandidateUnhealthy' -and -not $stillPending.Confirmed -and $homeFirstCheckInFixture.Stops -eq 2) 'An otherwise valid check-in must not confirm a substituted controller.'
     $trial.Root=Join-Path $temp 'changed-bootstrap'
     $null=& $preflight {param($d,$p) New-HomeCleanBaselineAtNewRoot $d $p} $trial.Root $plan
     [IO.File]::AppendAllText((Join-Path $trial.Root 'bootstrap\CafeManagedCore.psm1'),'invalid bootstrap replacement')
     $deniedBootstrap=& $preflight {param($p,$f) Invoke-HomeCleanFirstLaunchAtRoot $p {return $true} $f} $trial $factory
     $unselected=& $preflight {param($r) Get-CafeManagedCurrent -Root $r} $trial.Root
-    Assert ($deniedBootstrap -ceq 'NeedsReview' -and $unselected.Status -ceq 'NoCurrent' -and $flags.Launches -eq 2) 'A substituted bootstrap must not select or launch the candidate.'
+    Assert ($deniedBootstrap -ceq 'NeedsReview' -and $unselected.Status -ceq 'NoCurrent' -and $homeFirstCheckInFixture.Launches -eq 2) 'A substituted bootstrap must not select or launch the candidate.'
     # Produce an independently signed pair with the same version and bootstrap
     # but without the new agent capability. Valid signatures are not sufficient.
     $legacySource=Join-Path $temp 'without-owner-lock'
