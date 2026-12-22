@@ -31,3 +31,36 @@ foreach($kind in @('Success','Existing','Decline','Drop','CreateFailure','Drift'
     if($kind -ceq 'Success' -and ($s.Prepared -ne 1 -or $s.Creates -ne 2 -or $s.Commits -ne 1)){throw 'Wrong successful transaction counts.'}
 }
 'PASS: consent, exact task read-back, stale check-in and partial failure all precede activation. No native task accessed.'
+
+$base=[IO.Path]::GetFullPath([IO.Path]::GetTempPath())
+$root=Join-Path $base ('CafeCleanCommit-'+[guid]::NewGuid().ToString('N'))
+[void][IO.Directory]::CreateDirectory($root)
+try{
+    $actor=[Security.Principal.WindowsIdentity]::GetCurrent()
+    try{$owner=$actor.User.Value}finally{$actor.Dispose()}
+    $policy=@{OwnerSid=$owner;Nonce=('1'*32);PublisherSha256=('2'*64);ControllerSha256=('3'*64);
+        ControllerManifestSha256=('4'*64);ControllerVersion='2026.12.20.1';TaskPairSha256=('5'*64)}
+    & $mod {
+        param($r,$a)
+        $refused=$false
+        try{Write-CafeCleanEnrollmentRecord $r $a 'Committed'}catch{$refused=$true}
+        if(-not $refused){throw 'Commit without preparation was allowed.'}
+        Write-CafeCleanEnrollmentRecord $r $a 'Prepared'
+        $forged=$a.Clone()
+        $forged.TaskPairSha256='6'*64
+        $refused=$false
+        try{Write-CafeCleanEnrollmentRecord $r $forged 'Committed'}catch{$refused=$true}
+        if(-not $refused){throw 'Changed task route passed the commit.'}
+        Write-CafeCleanEnrollmentRecord $r $a 'Committed'
+        $result=Read-CafeCleanEnrollmentRecord $r 'Committed'
+        if($result.TaskPairSha256 -cne $a.TaskPairSha256 -or $result.OwnerSid -cne $a.OwnerSid){throw 'Protected commit changed authority.'}
+        $refused=$false
+        try{Write-CafeCleanEnrollmentRecord $r $a 'Committed'}catch{$refused=$true}
+        if(-not $refused){throw 'Existing commit was overwritten.'}
+    } $root $policy
+    'PASS: protected clean enrollment commits are create-only, owner-bound, and require an identical prepare record.'
+}finally{
+    [IO.File]::Delete((Join-Path $root 'home-clean-enrolled.bin'))
+    [IO.File]::Delete((Join-Path $root 'home-clean-prepared.bin'))
+    [IO.Directory]::Delete($root)
+}
