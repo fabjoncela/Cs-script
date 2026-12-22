@@ -23,7 +23,7 @@ try{
            $policy.workflow -cne '.github/workflows/cafe-managed-github-release.yml' -or $policy.signerSha -cne ('1'*40)){throw 'Policy identity mismatch.'}
         $manifest=[IO.File]::ReadAllBytes((Join-Path $path ($policy.stem+'.manifest.json')))
         $package=[IO.File]::ReadAllBytes((Join-Path $path ($policy.stem+'.zip')))
-        & $m {param($a,$b,$p,$v) Assert-CafeRuntimeInventory $a $b $p $v} $manifest $package $policy $actual
+        $null=& $m {param($a,$b,$p,$v) Assert-CafeRuntimeInventory $a $b $p $v} $manifest $package $policy $actual
         $fixtures[$family]=@{Manifest=$manifest;Package=$package;Policy=$policy;Version=$actual}
         Reject { & $m {param($f,$v) Get-CafeGitHubRuntimePolicy $f $v $v ('1'*40)} $family $actual } 'equal version'
         Reject { & $m {param($f,$v) Get-CafeGitHubRuntimePolicy $f $v '2099.01.01.1' ('1'*40)} $family $actual } 'older version'
@@ -124,6 +124,33 @@ try{
         Reject {Test-CafeGitHubRuntimeRelease @readArgs} 'modified persisted stage'
         $readyCount=@(Get-ChildItem -LiteralPath $stageRoot -Force).Count
         if($readyCount -ne 1){throw 'Collision or refusal left unexpected staging files.'}
+        $stageRoot=Join-Path $temp ('CafeGitHubStage-'+[guid]::NewGuid().ToString('N'))
+        $null=[IO.Directory]::CreateDirectory($stageRoot)
+        foreach($family in @('Core','Home')){
+            $familyArgs=$args.Clone()
+            $familyArgs.Family=$family
+            $familyArgs.Version=$fixtures[$family].Version
+            $familyArgs.ReleaseDirectory=Join-Path $temp $family
+            [IO.File]::WriteAllText((Join-Path $familyArgs.ReleaseDirectory 'runtime-proof.jsonl'),'fixture proof')
+            $slot=Save-CafeGitHubRuntimePilotSlot @familyArgs -ReviewDirectory $stageRoot
+            $check=$familyArgs.Clone()
+            $check.Remove('ReleaseDirectory')
+            $check.SlotDirectory=$slot.Directory
+            if((Test-CafeGitHubRuntimePilotSlot @check).Status -cne 'ProofVerifiedSlotNotActivated' -or
+               (Test-Path -LiteralPath (Join-Path $slot.Directory 'HomeRemote.ps1')) -ne ($family -ceq 'Home') -or
+               (Test-Path -LiteralPath (Join-Path $stageRoot 'current.json'))){throw 'Wrong isolated runtime slot family or state.'}
+            Reject {Save-CafeGitHubRuntimePilotSlot @familyArgs -ReviewDirectory $stageRoot} 'existing materialized slot'
+            $exeFile=Join-Path $slot.Directory 'cafe.bat'
+            $bytes=[IO.File]::ReadAllBytes($exeFile)
+            $original=$bytes[0]
+            $bytes[0]=$bytes[0] -bxor 1
+            [IO.File]::WriteAllBytes($exeFile,$bytes)
+            Reject {Test-CafeGitHubRuntimePilotSlot @check} 'changed extracted bytes with unchanged proof'
+            $bytes[0]=$original
+            [IO.File]::WriteAllBytes($exeFile,$bytes)
+            [IO.File]::WriteAllText((Join-Path $slot.Directory 'extra.ps1'),'inert fixture')
+            Reject {Test-CafeGitHubRuntimePilotSlot @check} 'extra unapproved extracted file'
+        }
         [IO.File]::AppendAllText($exe,'modified')
         Reject {Test-CafeGitHubRuntimeRelease @args} 'modified verifier'
         [IO.File]::WriteAllText($exe,'inert unsigned fixture')

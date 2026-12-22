@@ -119,6 +119,17 @@ jobs:
             IndependentRootSha256=(Get-FileHash -LiteralPath $root).Hash.ToLowerInvariant()}
           $receipt=Test-CafeGitHubRuntimeRelease @args
           if($receipt.Status -cne 'VerifiedReviewOnly'){throw 'Native verifier did not accept valid proof.'}
+          $scratch=Join-Path $env:RUNNER_TEMP ('CafeGitHubStage-'+[guid]::NewGuid().ToString('N'))
+          $null=New-Item -ItemType Directory -Path $scratch
+          $slot=Save-CafeGitHubRuntimePilotSlot @args -ReviewDirectory $scratch
+          $check=$args.Clone()
+          $check.Remove('ReleaseDirectory')
+          $check.SlotDirectory=$slot.Directory
+          if((Test-CafeGitHubRuntimePilotSlot @check).Status -cne 'ProofVerifiedSlotNotActivated'){throw 'Stored pilot slot failed genuine proof.'}
+          [IO.File]::AppendAllText((Join-Path $slot.Directory 'cafe.bat'),'tamper')
+          $rejected=$false
+          try{$null=Test-CafeGitHubRuntimePilotSlot @check}catch{$rejected=$true}
+          if(-not $rejected){throw 'Modified extracted runtime was accepted.'}
           $args.MinimumVersion=$version
           $rejected=$false
           try{$null=Test-CafeGitHubRuntimeRelease @args}catch{$rejected=$true}

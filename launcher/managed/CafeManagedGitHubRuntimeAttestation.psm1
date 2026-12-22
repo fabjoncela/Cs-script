@@ -66,7 +66,7 @@ function Assert-CafeRuntimeInventory([byte[]]$Manifest,[byte[]]$Package,$Policy,
         }
         $meta=@{Version=$metadata.version;PackageBytes=$metadata.packageBytes;PackageSHA=$metadata.packageSha256;Files=$files;CoreOnly=[bool]$CoreOnly}
         if($meta.Version -cne $version){throw 'Attested manifest version does not match release.'}
-        $null=Read-CafeManagedPackage $p $meta
+        return (Read-CafeManagedPackage $p $meta)
     } $Manifest $Package $Policy.core $Version
 }
 function Open-CafeGitHubRuntimeInputs {
@@ -116,9 +116,9 @@ function Open-CafeGitHubRuntimeInputs {
         $manifestBytes=Get-CafeRuntimeBytes $manifest
         $packageBytes=Get-CafeRuntimeBytes $package
         $proofBytes=Get-CafeRuntimeBytes $proof
-        Assert-CafeRuntimeInventory $manifestBytes $packageBytes $policy $Version
+        $payload=Assert-CafeRuntimeInventory $manifestBytes $packageBytes $policy $Version
         [pscustomobject]@{Family=$Family;Version=$Version;SourceSha=$SourceSha
-            ManifestBytes=$manifestBytes;PackageBytes=$packageBytes;ProofBytes=$proofBytes}
+            ManifestBytes=$manifestBytes;PackageBytes=$packageBytes;ProofBytes=$proofBytes;Payload=$payload}
     }finally{foreach($handle in $held){$handle.Dispose()}}
 }
 function Test-CafeGitHubRuntimeRelease {
@@ -152,10 +152,77 @@ function Save-CafeGitHubRuntimeReviewStage {
         [Parameter(Mandatory)][string]$IndependentRootSha256,
         [Parameter(Mandatory)][string]$ReviewDirectory
     )
-    # Keep the complete signed inputs, not extracted executables. This entry
-    # must never select an installed version or synthesize legacy signatures.
-    $root=& $script:CoreModule {param($p) Get-CafeManagedRoot $p} $ReviewDirectory
-    if([IO.Path]::GetFileName($root) -cnotmatch '\ACafeGitHubStage-[a-f0-9]{32}\z'){
+    Save-CafeGitHubRuntimeStageInternal $PSBoundParameters $ReviewDirectory $false
+}
+function Save-CafeGitHubRuntimePilotSlot {
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)][ValidateSet('Core','Home')][string]$Family,
+        [Parameter(Mandatory)][string]$Version,
+        [Parameter(Mandatory)][string]$MinimumVersion,
+        [Parameter(Mandatory)][string]$SourceSha,
+        [Parameter(Mandatory)][string]$ReleaseDirectory,
+        [Parameter(Mandatory)][string]$VerifierPath,
+        [Parameter(Mandatory)][string]$TrustedRootPath,
+        [Parameter(Mandatory)][string]$IndependentVerifierSha256,
+        [Parameter(Mandatory)][string]$IndependentRootSha256,
+        [Parameter(Mandatory)][string]$ReviewDirectory
+    )
+    Save-CafeGitHubRuntimeStageInternal $PSBoundParameters $ReviewDirectory $true
+}
+
+function Test-CafeGitHubRuntimePilotSlot {
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)][ValidateSet('Core','Home')][string]$Family,
+        [Parameter(Mandatory)][string]$Version,
+        [Parameter(Mandatory)][string]$MinimumVersion,
+        [Parameter(Mandatory)][string]$SourceSha,
+        [Parameter(Mandatory)][string]$SlotDirectory,
+        [Parameter(Mandatory)][string]$VerifierPath,
+        [Parameter(Mandatory)][string]$TrustedRootPath,
+        [Parameter(Mandatory)][string]$IndependentVerifierSha256,
+        [Parameter(Mandatory)][string]$IndependentRootSha256
+
+    )
+    $slot=Get-CafeGitHubPilotPath $SlotDirectory -Slot
+    $verify=@{ReleaseDirectory=$slot}
+    foreach($name in $PSBoundParameters.Keys){
+        if($name -cne 'SlotDirectory'){$verify[$name]=$PSBoundParameters[$name]}
+    }
+    $inputs=Open-CafeGitHubRuntimeInputs @verify
+    $policy=Get-CafeGitHubRuntimePolicy $Family $Version $MinimumVersion $SourceSha
+    if([IO.Path]::GetFileName($slot) -cne ($policy.stem+'-'+$Version)){throw 'Wrong GitHub pilot slot path.'}
+    Assert-CafeGitHubMaterializedPayload $slot $inputs $policy
+    [pscustomobject]@{Status='ProofVerifiedSlotNotActivated';Family=$Family;Version=$Version;SourceSha=$SourceSha}
+}
+function Assert-CafeGitHubMaterializedPayload([string]$Directory,$Inputs,$Policy) {
+    $expected=@(($Policy.stem+'.manifest.json'),($Policy.stem+'.zip'),'runtime-proof.jsonl')+@($Inputs.Payload.Keys)
+    $entries=@([IO.Directory]::EnumerateFileSystemEntries($Directory))
+    if($entries.Count -ne $expected.Count){throw 'Unexpected GitHub slot inventory.'}
+    foreach($entry in $entries){
+        if([IO.Path]::GetFileName($entry) -cnotin $expected){throw 'Unexpected GitHub slot entry.'}
+    }
+    foreach($name in $Inputs.Payload.Keys){
+        $safe=& $script:TrustModule {param($p,$n) Assert-CafeAttestedInput $p $n} (Join-Path $Directory $name) $name
+        $handle=[IO.FileStream]::new($safe,'Open','Read','Read')
+        try {
+            $expectedBytes=[byte[]]$Inputs.Payload[$name]
+            if($handle.Length -ne $expectedBytes.Length){throw 'GitHub slot payload size mismatch.'}
+            $actual=Get-CafeRuntimeBytes $handle
+            $same=& $script:CoreModule {
+                param([byte[]]$a,[byte[]]$b)
+                return ((Get-CafeManagedSHA $a) -ceq (Get-CafeManagedSHA $b))
+            } $actual $expectedBytes
+            if(-not $same){throw 'GitHub slot payload hash mismatch.'}
+        }finally{$handle.Dispose()}
+    }
+}
+
+function Get-CafeGitHubPilotPath([string]$Path,[switch]$Slot) {
+    $root=& $script:CoreModule {param($p) Get-CafeManagedRoot $p} $Path
+    $container=if($Slot){[IO.Path]::GetDirectoryName($root)}else{$root}
+    if([IO.Path]::GetFileName($container) -cnotmatch '\ACafeGitHubStage-[a-f0-9]{32}\z'){
         throw 'Use an isolated Cafe GitHub review directory.'
     }
     $profile=[Environment]::GetFolderPath([Environment+SpecialFolder]::LocalApplicationData)
@@ -165,9 +232,15 @@ function Save-CafeGitHubRuntimeReviewStage {
        $root.StartsWith($live+'\',[StringComparison]::OrdinalIgnoreCase)){
         throw 'Review staging is not allowed in the installed Cafe store.'
     }
+    return $root
+}
+
+function Save-CafeGitHubRuntimeStageInternal($Parameters,[string]$ReviewDirectory,[bool]$Materialize) {
+    # The pilot can prepare an exact slot but cannot select an installed version or create legacy signatures.
+    $root=Get-CafeGitHubPilotPath $ReviewDirectory
     $verifyArgs=@{}
-    foreach($name in $PSBoundParameters.Keys){
-        if($name -cne 'ReviewDirectory'){$verifyArgs[$name]=$PSBoundParameters[$name]}
+    foreach($name in $Parameters.Keys){
+        if($name -cne 'ReviewDirectory'){$verifyArgs[$name]=$Parameters[$name]}
     }
     $inputs=Open-CafeGitHubRuntimeInputs @verifyArgs
     $policy=Get-CafeGitHubRuntimePolicy $inputs.Family $inputs.Version $MinimumVersion $inputs.SourceSha
@@ -178,6 +251,7 @@ function Save-CafeGitHubRuntimeReviewStage {
     $copies[$policy.stem+'.manifest.json']=$inputs.ManifestBytes
     $copies[$policy.stem+'.zip']=$inputs.PackageBytes
     $copies['runtime-proof.jsonl']=$inputs.ProofBytes
+    if($Materialize){foreach($name in $inputs.Payload.Keys){$copies[$name]=$inputs.Payload[$name]}}
     $created=$false
     try{
         if(Test-Path -LiteralPath $temporary){throw 'Unexpected review scratch path.'}
@@ -202,9 +276,11 @@ function Save-CafeGitHubRuntimeReviewStage {
             if(-not $same){throw 'Copied GitHub stage differs from verified inputs.'}
         }
         & $script:CoreModule {param($p) Assert-CafeManagedPath $p -Directory} $temporary
+        if($Materialize){Assert-CafeGitHubMaterializedPayload $temporary $checked $policy}
         [IO.Directory]::Move($temporary,$target)
         $temporary=$null
-        [pscustomobject]@{Status='ProofVerifiedStagedNotActivated';Family=$inputs.Family;Version=$inputs.Version;SourceSha=$inputs.SourceSha;Directory=$target}
+        $status=if($Materialize){'ProofVerifiedSlotNotActivated'}else{'ProofVerifiedStagedNotActivated'}
+        [pscustomobject]@{Status=$status;Family=$inputs.Family;Version=$inputs.Version;SourceSha=$inputs.SourceSha;Directory=$target}
     }finally{
         if($created -and $temporary -and [IO.Directory]::Exists($temporary)){
             try{
@@ -221,4 +297,4 @@ function Save-CafeGitHubRuntimeReviewStage {
         }
     }
 }
-Export-ModuleMember -Function Test-CafeGitHubRuntimeRelease,Save-CafeGitHubRuntimeReviewStage
+Export-ModuleMember -Function Test-CafeGitHubRuntimeRelease,Save-CafeGitHubRuntimeReviewStage,Save-CafeGitHubRuntimePilotSlot,Test-CafeGitHubRuntimePilotSlot

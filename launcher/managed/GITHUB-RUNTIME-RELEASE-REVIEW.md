@@ -38,6 +38,14 @@ publication into that directory. It does not extract executable entries,
 write an activation pointer, or modify the installed Cafe folder. Reading
 the staged package later must reverify it under independently enrolled trust.
 
+The disposable Windows slot path now prepares the exact launcher (and, for
+Home only, its matching agent) directly from the proof-verified ZIP bytes.
+It keeps the proof and package alongside the files, reads all of them back
+before publishing the slot, and rejects unexpected files or changed launcher
+bytes on a subsequent verification. These commands are restricted to a named
+scratch directory outside the installed Cafe store. A slot receipt is not
+permission to launch it, and no pointer, startup task, or running agent changes.
+
 ## Remaining integration gates (do not publish before completion)
 
 1. The integration branch joins the recovered Managed Home installer at 78f1bbb (with fixture repair c2106d6) and the GitHub runtime verifier. The recovered clean-install phases still use the legacy detached-signature store.
