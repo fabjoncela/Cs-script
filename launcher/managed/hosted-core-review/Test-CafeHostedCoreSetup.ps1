@@ -80,6 +80,7 @@ foreach($file in $known.Keys){
 }
 $childScript=Join-Path $folder 'Invoke-CafeHostedCoreSetupChild.ps1'
 Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'Invoke-CafeHostedCoreSetupChild.ps1') -Destination $childScript
+Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'Get-HostedCoreBootstrapDiagnostic.ps1') -Destination $folder
 
 $protectedTasks=@('CafeLauncherHomeRemote','CafeLauncherHomeManagedUpdate')
 if(@(Get-ScheduledTask|Where-Object {$_.TaskName -cin $protectedTasks}).Count){throw 'Unexpected Home task in clean hosted VM.'}

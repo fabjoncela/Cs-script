@@ -109,7 +109,11 @@ try{
         $proc=[Diagnostics.Process]::Start($info)
         if(-not $proc -or -not $proc.WaitForExit(105000)){throw 'Managed desktop did not finish.'}
         $observation=Receive-Job -Job $watch -Wait
-        if($observation -ceq 'CoreBootstrapErrorWindow'){$phase='verified desktop bootstrap displayed its error'}
+        if($observation -ceq 'CoreBootstrapErrorWindow'){
+            $phase='verified desktop bootstrap displayed its error'
+            . (Join-Path $PSScriptRoot 'Get-HostedCoreBootstrapDiagnostic.ps1')
+            Test-HostedCoreBootstrapFailure $managed $expectedBat $ExpectedSid $version $source $inputs
+        }
         elseif(-not $observation){$phase='no managed UI was observed'}
         if($proc.ExitCode -ne 0 -or $observation -cne 'ObservedVerifiedCafeWindow'){
             throw 'Real verified Cafe window could not be confirmed.'
