@@ -111,8 +111,15 @@ try{
         $mark=Join-Path $dir 'opened'
         $window=Join-Path $dir 'window.lock'
         $encoding=[Text.UTF8Encoding]::new($false)
+        # Real WinForms callbacks resolve the same helpers as portable Cafe:
+        # an event's GetNewClosure must see the payload's script-scope code.
         $lines=@('@echo off','exit /b 64','# POWERSHELL_GUI',
-            '[IO.File]::WriteAllText((Join-Path (Split-Path $env:CAFE_SCRIPT) ''opened''),$env:CAFE_MANAGED_LAUNCH)')
+            'Add-Type -AssemblyName System.Windows.Forms',
+            'function Write-CafeFixtureProof { [IO.File]::WriteAllText((Join-Path (Split-Path $env:CAFE_SCRIPT) ''opened''),$env:CAFE_MANAGED_LAUNCH) }',
+            '$button=[Windows.Forms.Button]::new()',
+            '$button.Add_SizeChanged({Write-CafeFixtureProof}.GetNewClosure())',
+            '$button.Width=$button.Width+7',
+            '$button.Dispose()')
         [IO.File]::WriteAllText($bat,($lines -join ([string][char]13+[char]10)),$encoding)
         $read=[IO.FileStream]::new($bat,'Open','Read','Read')
         try{
