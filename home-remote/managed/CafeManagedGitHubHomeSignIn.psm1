@@ -737,20 +737,42 @@ function New-CafeGitHubHomeIdleMonitor($Boot) {
     $clock=[Diagnostics.Stopwatch]::StartNew()
     $monitor=@{Next=[long][TimeSpan]::FromHours(4).TotalMilliseconds;Worker=$null;Pending=$null;Offered=''}
     $entry=@'
-param($module,$policy)
+param($module,$policy,$starter)
 $ErrorActionPreference='Stop'
-Import-Module -Name $module -DisableNameChecking -ErrorAction Stop
-$staged=Save-CafeGitHubHomeUpdateCandidate @policy
-if($staged -is [string]){return}
-try{
-    if($staged.Status -ceq 'RetainedProofVerifiedHeld' -and
-       (Get-Item -LiteralPath $staged.AgentPath).Length -le 2MB -and
-       [IO.File]::ReadAllText($staged.AgentPath,[Text.UTF8Encoding]::new($false,$true)) -cmatch '(?m)^# CAFE_GITHUB_MANAGED_HOME_TRIAL_V1\r?$'){
-        return [string]$staged.Version
+$runtimeModule=Import-Module -Name $module -DisableNameChecking -PassThru -ErrorAction Stop
+$staged=$null
+try{$staged=Save-CafeGitHubHomeUpdateCandidate @policy}catch{if(-not $starter){throw}}
+if($staged -and $staged -isnot [string]){
+    try{
+        if($staged.Status -ceq 'RetainedProofVerifiedHeld' -and
+           (Get-Item -LiteralPath $staged.AgentPath).Length -le 2MB -and
+           [IO.File]::ReadAllText($staged.AgentPath,[Text.UTF8Encoding]::new($false,$true)) -cmatch '(?m)^# CAFE_GITHUB_MANAGED_HOME_TRIAL_V1\r?$'){
+            return [string]$staged.Version
+        }
+    }finally{$staged.Dispose()}
+}
+if($starter){
+    $candidate=& $runtimeModule {
+        param($b)
+        $eligible={
+            foreach($barrier in @((Join-Path $b.Root 'StarterOff'),(Join-Path $b.Remote 'StartBroker'),(Join-Path $b.Remote 'UnpairPending'))){
+                if(& $script:CoreModule {param($p) Test-CafeManagedExists $p} $barrier){return $false}
+            }
+            return (& $script:CoreModule {
+                param($p,$e,$t,$s)
+                return ((Get-CafeManagedSHA (Read-CafeManagedBytes $p 16KB)) -ceq $t -and
+                        (Get-CafeManagedSHA (Read-CafeManagedBytes $e 12KB)) -ceq $s)
+            } $b.PairPath $b.ReceiptPath $b.PairTag $b.ReceiptHash)
+        }
+        Save-CafeCommittedStarterUpdateCandidate $b.Root $b.High $b.Trust $eligible
+    } $starter
+    if($candidate){
+        try{return ('Starter:'+[string]$candidate.Version)}finally{$candidate.Dispose()}
     }
-}finally{$staged.Dispose()}
+}
 '@
     $record=$Boot.Record
+    $starterPolicy=$ExecutionContext.InvokeCommand.GetCommand('Get-CafeStarterIdleMonitorPolicy',[Management.Automation.CommandTypes]::Function)
     $poll={
         try{
             if(-not $Boot.HandoffLock.CanWrite){return $false}
@@ -759,7 +781,7 @@ try{
                 try{
                     $captured=@($monitor.Worker.EndInvoke($monitor.Pending))
                     if(-not $monitor.Worker.HadErrors -and $captured.Count -eq 1 -and
-                       [string]$captured[0] -cmatch '\A\d{4}\.\d{2}\.\d{2}\.[1-9]\d{0,8}\z'){
+                       [string]$captured[0] -cmatch '\A(?:Starter:)?\d{4}\.\d{2}\.\d{2}\.[1-9]\d{0,8}\z'){
                         $monitor.Offered=[string]$captured[0]
                     }
                 }finally{
@@ -776,7 +798,8 @@ try{
                 IndependentVerifierSha256=$record.verifier;IndependentRootSha256=$record.root}
             # Network and proof verification run away from the tray and job loop.
             $monitor.Worker=[PowerShell]::Create()
-            $null=$monitor.Worker.AddScript($entry).AddArgument($runtime).AddArgument($policy)
+            $starter=& $starterPolicy $Boot
+            $null=$monitor.Worker.AddScript($entry).AddArgument($runtime).AddArgument($policy).AddArgument($starter)
             $monitor.Pending=$monitor.Worker.BeginInvoke()
         }catch{
             if($monitor.Worker -and -not $monitor.Pending){$monitor.Worker.Dispose();$monitor.Worker=$null}
@@ -790,6 +813,31 @@ try{
         }
     }.GetNewClosure()
     @{Poll=$poll;Close=$close}
+}
+
+function Get-CafeStarterIdleMonitorPolicy($Boot){
+    $f=$null;$p=$null;$r=$null
+    try{
+        $h=[IO.Path]::GetDirectoryName($Boot.HandoffLock.Name)
+        $root=Join-Path $h 'HomeStarter'
+        $remote=Join-Path ([IO.Path]::GetDirectoryName($h)) 'HomeRemote'
+        $enrolled=Join-Path $root 'starter-enrollment.v1'
+        if(-not (& $script:Core {param($e) Test-CafeManagedExists $e} $enrolled)){return}
+        $lock=Join-Path $root 'starter-update.lock'
+        $pairPath=Join-Path $remote 'Device.json'
+        & $script:Core {param($a,$b,$c) Assert-CafeManagedPath $a -MayBeMissing; Assert-CafeManagedPath $b; Assert-CafeManagedPath $c} $lock $pairPath $enrolled
+        $f=[IO.FileStream]::new($lock,'OpenOrCreate','ReadWrite','None')
+        $p=[IO.FileStream]::new($pairPath,'Open','Read','Read')
+        $r=[IO.FileStream]::new($enrolled,'Open','Read','Read')
+        $state=Import-Module (Join-Path $PSScriptRoot 'CafeManagedGitHubStarterReviewState.psm1') -PassThru -DisableNameChecking
+        $en=& $state {param($boot,$f,$p,$r) Open-CafeStarterUpdateEnrollment $boot $f $p $r} $Boot $f $p $r
+        if(-not $en){return}
+        $snapshot=& $state {param($e) & $script:HomeUpdate {param($c) Invoke-UpdateTransition $c Read '' '' ''} $e.State} $en
+        if($snapshot.Pending){return}
+        return @{Root=$root;Remote=$remote;High=$snapshot.High;Trust=$Boot.Record;PairPath=$pairPath;PairTag=$en.Receipt.pairTag;ReceiptPath=$enrolled;
+            ReceiptHash=(& $script:Core {param($s) Get-CafeManagedSHA (Read-CafeManagedExactStream $s ([int]$s.Length))} $r)}
+    }catch{return}
+    finally{if($r){$r.Dispose()};if($p){$p.Dispose()};if($f){$f.Dispose()}}
 }
 
 function Invoke-CafeCommittedStarterMaintenance($Boot){

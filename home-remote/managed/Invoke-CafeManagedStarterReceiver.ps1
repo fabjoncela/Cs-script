@@ -247,9 +247,10 @@ function Invoke-CafeManagedStarterWorker {
         }
         $ready={
             $epoch=& $armedEpoch
+            $taskReady=($epoch -and (& $script:Fixed {param($a) Test-CafeManagedStarterFixedTaskReady $a} $auth))
             return [pscustomobject]@{pairTag=$ctx.PairTag;epoch=$(if($epoch){$epoch}else{'0'*32});localHomeAllowed=[bool](& $fresh);
                 eligibleWindowsSession=[bool]$epoch;workerState=$(if($epoch){'StoppedVerified'}else{'Unknown'});
-                noCS2OrJob=[bool]$epoch;exactSignedLocalStart=[bool]$epoch}
+                noCS2OrJob=[bool]$epoch;exactSignedLocalStart=[bool]$taskReady}
         }
         # Trial activation is separate. This worker can run an already
         # independently enrolled, protected slot, never a dormant seed.
@@ -260,10 +261,15 @@ function Invoke-CafeManagedStarterWorker {
             & $script:Heartbeat {param($c,$p,$l) Write-CafeStarterHeartbeat $c $p $l} $ctx $hostProcess $fence
             $metrics.Last=[DateTime]::UtcNow
         }
+        $completed={
+            if(-not (& $fresh)){return $false}
+            $record=& $script:Life {param($c) Read-CafeManagedStarterLifecycle $c} $ctx
+            return ($record -and $record.status -ceq 'StartAttempted')
+        }
         $null=& $script:Poll {
-            param($a,$tok,$s,$p,$f,$armed,$reserve,$beat)
-            Invoke-CafeManagedStarterReceiverLoop $a $tok $s $p $f $armed $reserve {} $beat
-        } $auth $token $signal $ready $fresh $armedEpoch $reserve $health
+            param($a,$tok,$s,$p,$f,$armed,$reserve,$beat,$done)
+            Invoke-CafeManagedStarterReceiverLoop $a $tok $s $p $f $armed $reserve $done $beat
+        } $auth $token $signal $ready $fresh $armedEpoch $reserve $health $completed
         return 0
     }catch{return 66}
     finally{

@@ -65,6 +65,13 @@ function Initialize-CafeManagedStarterProofEnrollment($Authority,$Slot,
            $w.SourceSha -cne $Slot.SourceSha -or $w.ExeSha -cne $Slot.ExeSha -or $w.PairTag -cne $Authority.PairTag -or
            $w.Nonce -cne $nonce -or $w.ReadyWithoutStart -isnot [bool] -or -not $w.ReadyWithoutStart -or
            -not (& $HasCurrentLocalConsent) -or [IO.File]::Exists((Join-Path $root 'StarterOff'))){return 'LiveReceiverNotVerified'}
+        foreach($name in @('UsedRequests','RunAttempts')){
+            $ledger=Join-Path $root $name
+            & $script:Core {param($p) Assert-CafeManagedPath $p -Directory -MayBeMissing} $ledger
+            if([IO.Directory]::Exists($ledger) -or [IO.File]::Exists($ledger)){return 'ScopedReceiptInert'}
+            $null=[IO.Directory]::CreateDirectory($ledger)
+        }
+        if(-not (& $HasCurrentLocalConsent) -or [IO.File]::Exists((Join-Path $root 'StarterOff'))){return 'ScopedReceiptInert'}
         $enroll=[ordered]@{schema=1;scope='CafeGitHubHomeStarterEnrollment';owner=$Authority.Owner;controller=$Authority.Controller;pairTag=$Authority.PairTag;
             protocol='VerifiedHomeStarterHostV1';version=$Slot.Version;source=$Slot.SourceSha;seedSha=$Slot.ExeSha}
         Write-CafeManagedStarterProtectedNew $root 'starter-enrollment.v1' ($script:Utf.GetBytes((ConvertTo-Json -InputObject $enroll -Compress))) ($script:Utf.GetBytes('CafeGitHubStarterEnrollment-v1|'+$bind))

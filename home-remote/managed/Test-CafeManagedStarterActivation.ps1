@@ -33,6 +33,7 @@ try{
     # credential through explicit authorized cleanup; never overwrite it.
     [IO.File]::Delete((Join-Path $starter 'starter-scoped.v1'))
     if((& $write $a $candidate $token $fresh $live) -cne 'ProtectedStarterEnrollmentCommitted'){throw 'Exact fixture health could not write active record.'}
+    if(-not [IO.Directory]::Exists((Join-Path $starter 'UsedRequests')) -or -not [IO.Directory]::Exists((Join-Path $starter 'RunAttempts'))){throw 'Scoped enrollment did not create the fixed one-use ledgers.'}
     if((& $write $a $candidate $token $fresh $live) -cne 'AlreadyExistsOrOff'){throw 'Existing independent enrollment was overwritten.'}
     'PASS create-only protected Starter enrollment, no consent or preflight activation, and no existing overwrite'
 }finally{
@@ -40,5 +41,7 @@ try{
     foreach($p in @($exe,(Join-Path $starter 'starter-scoped.v1'),(Join-Path $starter 'starter-enrollment.v1'),(Join-Path $starter 'starter-activation.lock'))){
         if([IO.File]::Exists($p)){[IO.File]::Delete($p)}
     }
-    foreach($d in @($slot,$slots,$starter,$root)){[IO.Directory]::Delete($d)}
+    foreach($d in @($slot,$slots,(Join-Path $starter 'UsedRequests'),(Join-Path $starter 'RunAttempts'),$starter,$root)){
+        if([IO.Directory]::Exists($d)){[IO.Directory]::Delete($d)}
+    }
 }

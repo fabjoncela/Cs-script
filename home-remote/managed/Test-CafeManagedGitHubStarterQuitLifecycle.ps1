@@ -91,6 +91,23 @@ try{
     $complete={$runs.Completed++}.GetNewClosure()
     $observe={param($s) if($s.Count){throw 'An old barrier survived receiver restart.'};$runs.Calls++;return 'ConsumedOutcomeUnknown'}.GetNewClosure()
     if((& $loop $stop $fresh $observe $complete) -cne 'StartAttemptConsumed' -or $runs.Calls -ne 1 -or $runs.Completed -ne 1){throw 'Uncertain start was retried or left eligible.'}
+    $residency=@{Polls=0;Requests=0;Beats=0}
+    $stay={
+        param($state)
+        $residency.Polls++
+        if($residency.Polls -eq 1){
+            $state.BarrierEpoch='old'
+            $residency.Requests++
+            return 'LaunchRequestedAwaitAgent'
+        }
+        if($state.Count){throw 'A completed arm left its previous ready lease active.'}
+        $null=$stop.Set()
+        return 'NotReady'
+    }.GetNewClosure()
+    $beat={$residency.Beats++}.GetNewClosure()
+    if((& $loop $stop $fresh $stay {$true} $beat) -cne 'StoppedLocally' -or
+       $residency.Polls -ne 2 -or $residency.Requests -ne 1 -or $residency.Beats -ne 1){throw 'Persistent receiver did not retire the consumed arm and remain not ready.'}
+    $null=$stop.Reset()
     $runs.Fresh=$false
     if((& $loop $stop $fresh $observe $complete) -cne 'AuthorityEnded' -or $runs.Calls -ne 1){throw 'Retired receiver kept polling.'}
     $null=$stop.Set()

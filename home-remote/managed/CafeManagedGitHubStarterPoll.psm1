@@ -57,6 +57,7 @@ function Invoke-CafeManagedStarterOnePoll($Authority,[Security.SecureString]$Sco
         if(-not (& $FreshLocalAuthorization)){return 'Unavailable'}
         $path=Join-Path $used ($id+'.used')
         & $core {param($p) Assert-CafeManagedPath $p -MayBeMissing} $path
+        if(@([IO.Directory]::EnumerateFiles($used,'*.used')|Select-Object -First 4096).Count -ge 4096){return 'Unavailable'}
         try{$file=[IO.FileStream]::new($path,'CreateNew','Write','None')}
         catch [IO.IOException]{if([IO.File]::Exists($path)){return 'Duplicate'};return 'Unavailable'}
         try{
@@ -87,8 +88,12 @@ function Invoke-CafeManagedStarterReceiverLoopCore([Threading.WaitHandle]$Stop,[
         if($status -cin @('LaunchRequestedAwaitAgent','ConsumedOutcomeUnknown')){
             # No stale-ready advertising or extra launch attempts in an armed
             # epoch after Windows may have accepted even one start request.
-            $null=& $Completed
-            return 'StartAttemptConsumed'
+            $durablyRetired=& $Completed
+            if($durablyRetired -isnot [bool] -or -not $durablyRetired){return 'StartAttemptConsumed'}
+            $state.Clear()
+            # Stay resident for the next deliberate Quit, but immediately
+            # clear any previous ready lease. The consumed arm can't be used
+            # again, including after this process is restarted.
         }
         if($Health -and $status -cin @('BarrierConfirmed','NotReady','NoRequest')){
             try{$null=& $Health}catch{}

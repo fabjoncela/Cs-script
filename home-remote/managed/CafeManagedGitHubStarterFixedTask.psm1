@@ -59,6 +59,41 @@ function Read-CafeStarterFixedActiveReceipt([string]$Root,[string]$Owner,[string
     }finally{[Array]::Clear($clear,0,$clear.Length)}
 }
 
+function Test-CafeManagedStarterFixedTaskReady($Authority){
+    try{
+        if(-not $Authority -or $Authority.Status -cne 'ManagedStarterLocalAuthorizationHeld'){return $false}
+        $ctx=& $script:SignIn {Get-CafeHomeSignInJournalContext}
+        $owner=$Authority.Owner
+        $controller=$Authority.Controller
+        if(-not (& $script:SignIn {param($o) Test-CafeHomeHandoffOwner $o} $owner)){return $false}
+        $boot=& $script:SignIn {param($c,$o,$s) Read-CafeGitHubHomeBootReceipt $c $o $s} $ctx $owner $controller
+        $journal=& $script:SignIn {param($c,$p) Read-CafeHomeSignInJournal $c $p} $ctx @{
+            Owner=$owner;Controller=$controller;Version=$boot.version;Legacy=$boot.legacy}
+        $policy=@{OwnerSid=$owner;LegacyArgumentsSha256=$boot.legacy;ControllerPath=(Join-Path $ctx.Root 'entry\CafeManagedUpdateHost.exe');
+            ControllerSha256=$controller;PowerShellPath=(Join-Path ([Environment]::SystemDirectory) 'WindowsPowerShell\v1.0\powershell.exe')}
+        $scheduler=New-Object -ComObject 'Schedule.Service'
+        $scheduler.Connect()
+        $folder=$scheduler.GetFolder('\')
+        $normalize={
+            param($xml)
+            $temporary=$scheduler.NewTask(0)
+            $temporary.XmlText=$xml
+            return ([string]$temporary.XmlText)
+        }.GetNewClosure()
+        $observation=& $script:Route {
+            param($folder,$policy,$normalize)
+            $obs=Get-CafeNativeSignInObservation $folder $policy $normalize
+            $registered=Get-CafeNativeSignInTask $folder
+            if(-not $obs -or -not $registered -or
+               (ConvertTo-CafeRouteSnapshot ([string]$registered.Xml) ([string]$registered.GetSecurityDescriptor(7))) -cne $obs.Snapshot){return}
+            return @{Snapshot=$obs.Snapshot;State=[int]$registered.State;RunLevel=$obs.RunLevel;
+                MultipleInstances=[int]$registered.Definition.Settings.MultipleInstances;Enabled=[bool]$registered.Enabled;
+                AllowDemandStart=[bool]$registered.Definition.Settings.AllowDemandStart}
+        } $folder $policy $normalize
+        return (Test-CafeStarterFixedTaskObservation $observation $journal.after)
+    }catch{return $false}
+}
+
 function Invoke-CafeManagedStarterFixedSignInTask($Authorization,[string]$RequestId,[scriptblock]$FreshLocalAuthorization){
     # A later managed listener must itself hold a protected, freshly armed
     # local session and the existing consume-once backend request. This adapter

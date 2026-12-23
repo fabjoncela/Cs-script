@@ -103,7 +103,12 @@ installed or enabled on any paired PC.
   automatic rollback without discarding the attempted version's floor.
   Unknown occupancy or local Off is never overridden. The managed tray
   reads the authenticated living receiver heartbeat before exposing its
-  explicit armed Quit action. No work here modifies the Home Agent task.
+  explicit armed Quit action. The existing four-hour Home idle monitor can
+  stage a separate immutable Starter candidate away from the tray and yield
+  at the same established idle boundary instead of waiting for another
+  sign-in. A consumed arm remains permanently used, but the independently
+  enrolled receiver can stay resident in not-ready mode for a later new
+  deliberate Quit. No work here modifies the Home Agent task.
 - Missing/unprovisioned/removed Starter, local Off, current pairing drift,
   unpair in progress, busy owner, damaged metadata or stale enrollment
   makes the update ineligible or deferred. No updater recreates consent,
