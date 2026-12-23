@@ -77,4 +77,14 @@ Assert-CafeCoreRecentImmutabilityRead ($now.AddMinutes(-1).ToString('o')) $now
 Assert-Rejected {Assert-CafeCoreRecentImmutabilityRead '' $now} 'missing release-lock result'
 Assert-Rejected {Assert-CafeCoreRecentImmutabilityRead ($now.AddMinutes(-11).ToString('o')) $now} 'stale release-lock result'
 Assert-Rejected {Assert-CafeCoreRecentImmutabilityRead ($now.AddMinutes(1).ToString('o')) $now} 'future release-lock result'
+if((Get-CafeCoreSetupDestinationProbe 0 @('HTTP/2.0 200 OK','{approved-ref}')) -cne 'Present' -or
+   (Get-CafeCoreSetupDestinationProbe 1 @('HTTP/2.0 404 Not Found','gh: Not Found (HTTP 404)')) -cne 'Missing'){
+    throw 'Setup tag probe did not distinguish an expected missing tag from a present tag.'
+}
+foreach($status in @(401,403,429,500,502)){
+    Assert-Rejected {Get-CafeCoreSetupDestinationProbe 1 @("HTTP/2.0 $status Error")} ("HTTP "+$status)
+}
+Assert-Rejected {Get-CafeCoreSetupDestinationProbe 1 @('gh: timed out while resolving a reported 404')} 'transport failure as missing tag'
+Assert-Rejected {Get-CafeCoreSetupDestinationProbe 0 @('HTTP/2.0 404 Not Found')} 'mismatched native status'
+Assert-Rejected {Get-CafeCoreSetupDestinationProbe 1 @('HTTP/2.0 403 Forbidden','HTTP/2.0 404 Not Found')} 'ambiguous HTTP response'
 'PASS: exact pilot approval, hosted build-only run, original artifact and all three file digests; different sources and rebuilt or cross-family bytes rejected.'

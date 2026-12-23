@@ -119,8 +119,15 @@ try{
     if($setup){
         # No replacement or shared tag namespace. Create this exact setup tag
         # if absent; a prior tag is accepted only if it already matches.
-        $existing=& $gh api --hostname github.com "repos/$repo/git/ref/tags/$tag" 2>$null
-        if($LASTEXITCODE -ne 0){
+        $probe=& {
+            # Windows PowerShell 5.1 can treat native stderr as a terminating
+            # error, even with redirection. Only this read collects stderr;
+            # its exit code and structured HTTP status are checked outside.
+            $ErrorActionPreference='Continue'
+            $reply=@(& $gh api --hostname github.com --include "repos/$repo/git/ref/tags/$tag" 2>&1)
+            Get-CafeCoreSetupDestinationProbe $LASTEXITCODE $reply
+        }
+        if($probe -ceq 'Missing'){
             $null=& $gh api --hostname github.com --method POST "repos/$repo/git/refs" -f "ref=refs/tags/$tag" -f "sha=$($approved.source)"
             if($LASTEXITCODE -ne 0){throw 'Could not validate or create the exact Core setup tag.'}
         }

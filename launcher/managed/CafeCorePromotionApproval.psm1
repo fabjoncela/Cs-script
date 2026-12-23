@@ -75,4 +75,14 @@ function Assert-CafeCoreRecentImmutabilityRead([string]$Timestamp,[DateTimeOffse
         throw 'The read-only repository release immutability check must have succeeded in the last ten minutes.'
     }
 }
-Export-ModuleMember -Function Get-CafeCorePromotionApproval,Assert-CafeCorePromotionRun,Assert-CafeCorePromotionFileHashes,Assert-CafeCoreRecentImmutabilityRead
+function Get-CafeCoreSetupDestinationProbe([int]$ExitCode,[object[]]$Response) {
+    # gh --include returns the HTTP status even when its request fails.
+    # Never confuse transport/auth failures or a misleading stderr message
+    # with the explicit API "tag missing" response.
+    $statuses=@($Response | ForEach-Object {[string]$_} | Where-Object {$_ -cmatch '\AHTTP/[0-9]+(?:\.[0-9]+)? [0-9]{3}(?: |$)'})
+    if($statuses.Count -ne 1){throw 'Setup tag request did not return one HTTP status.'}
+    if($ExitCode -eq 0 -and $statuses[0] -cmatch '\AHTTP/[0-9]+(?:\.[0-9]+)? 200(?: |$)'){return 'Present'}
+    if($ExitCode -ne 0 -and $statuses[0] -cmatch '\AHTTP/[0-9]+(?:\.[0-9]+)? 404(?: |$)'){return 'Missing'}
+    throw 'Setup tag request failed; refusing to create a tag.'
+}
+Export-ModuleMember -Function Get-CafeCorePromotionApproval,Assert-CafeCorePromotionRun,Assert-CafeCorePromotionFileHashes,Assert-CafeCoreRecentImmutabilityRead,Get-CafeCoreSetupDestinationProbe
