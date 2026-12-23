@@ -5,6 +5,11 @@ $m=Import-Module (Join-Path $PSScriptRoot 'CafeManagedGitHubHomeControllerInstal
 $dir=Join-Path ([IO.Path]::GetTempPath()) ('CafeHomeControllerInstall-'+[guid]::NewGuid().ToString('N'))
 $entry=Join-Path $dir 'entry'
 $file=Join-Path $entry 'CafeManagedUpdateHost.exe'
+$releaseDir=Join-Path $dir 'release'
+$previewDir=Join-Path $dir 'preview'
+$releaseFile=Join-Path $releaseDir 'CafeManagedUpdateHost.exe'
+$previewFile=Join-Path $previewDir 'CafeManagedUpdateHost.Preview.exe'
+$build=Join-Path $PSScriptRoot '../../home-remote/managed/native/Build-CafeManagedUpdateHost.ps1'
 try{
     & $m {
         param($folder,$target)
@@ -33,9 +38,21 @@ try{
         ExplicitConsent=$false;ActivateAfterLocalQuit=$true;Confirm=$false}
     $denied=& (Join-Path $PSScriptRoot 'Install-CafeGitHubHomeFirstSwitch.ps1') @install
     if($denied -cne 'NotAuthorized'){throw 'First-install command did not require explicit consent.'}
+    $null=& $build -OutputDirectory $releaseDir -ReleaseCandidate
+    $null=& $build -OutputDirectory $previewDir -ControllerPreview
+    & $m {
+        param($release,$preview)
+        if((Test-CafeControllerMaintenanceV2 ([IO.File]::ReadAllBytes($preview))) -or
+           -not (Test-CafeControllerMaintenanceV2 ([IO.File]::ReadAllBytes($release))) -or
+           (Test-CafeControllerMaintenanceV2 ([IO.File]::ReadAllBytes($preview)))){
+            throw 'Only a verified release build may carry the controller maintenance capability.'
+        }
+    } $releaseFile $previewFile
     'PASS: Home controller proof identity and create-only staging; no startup or agent changed.'
 }finally{
     if([IO.File]::Exists($file)){[IO.File]::Delete($file)}
     if([IO.Directory]::Exists($entry)){[IO.Directory]::Delete($entry,$false)}
+    foreach($p in @($releaseFile,$previewFile)){if([IO.File]::Exists($p)){[IO.File]::Delete($p)}}
+    foreach($p in @($releaseDir,$previewDir)){if([IO.Directory]::Exists($p)){[IO.Directory]::Delete($p,$false)}}
     if([IO.Directory]::Exists($dir)){[IO.Directory]::Delete($dir,$false)}
 }

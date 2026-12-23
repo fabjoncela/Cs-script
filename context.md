@@ -540,9 +540,13 @@ bound to the controller digest, and the original installer accepts only schema-2
 read-only rebind planner preserves the selected version, source and high-water mark, rejects pending or
 damaged state, and returns protected bytes for the next controller plus the exact prior digest. Disposable
 Windows tests stage and restore all four exact files, reject drift, and preserve the original recovery journal
-separately. The operator entry still refuses schema-3 replacement pending verified controller capability and
-post-check-in finalization. The review boot path suppresses runtime auto-update while v2 recovery is retained.
-Require an idle single-session handoff and verify the selected runtime checks back in before finalizing. Do not reset pairing or downgrade the
+separately. Schema-3 operator maintenance requires a capable executable with independently verified GitHub
+build proof, the existing controller and exact startup route, and an idle single-session handoff. The new
+controller starts the same selected runtime and requires its fresh paired, not-ready maintenance poll before
+any jobs. Only its exact version/source/nonce/process may finalize, when pairing and the four files still match.
+Success archives the v2 recovery bytes without overwriting older records and normal updates resume. If health
+is not confirmed, the installer can explicitly Restore the exact four prior files after the new controller exits.
+This controller maintenance flow and its refusal cases are tested in fixtures, not deployed or run on a paired PC. Do not reset pairing or downgrade the
 high-water mark. Only then exercise an explicitly approved local, one-time refusal pinned to one exact
 verified candidate, before dispatch, while leaving all normal clients and releases unaffected.
 

@@ -38,6 +38,6 @@ Import-Module (Join-Path $PSScriptRoot '../../home-remote/managed/CafeManagedGit
 $argsForRebind=@{Operation=$Operation;PairedUserSid=$PairedUserSid;BaselineVersion=$BaselineVersion;BaselineSource=$BaselineSource
     PreviousControllerSha256=$PreviousControllerSha256;ApprovedLegacyArgumentsSha256=$ApprovedLegacyArgumentsSha256}
 if($proof){
-    $argsForRebind.VerifiedController=@{Status=$proof.Status;ControllerSha256=$proof.ControllerSha256;ImageBytes=[byte[]]$proof.ImageBytes}
+    $argsForRebind.VerifiedController=@{Status=$proof.Status;ControllerSha256=$proof.ControllerSha256;ImageBytes=[byte[]]$proof.ImageBytes;MaintenanceV2=$proof.MaintenanceV2}
 }
 Invoke-CafePublishedHomeControllerRebind @argsForRebind -ExplicitConsent -Confirm:$false

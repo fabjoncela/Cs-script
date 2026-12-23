@@ -287,6 +287,8 @@ try{
             $v2=Join-Path $folder 'github-home-controller-rebind.v2'
             $stateFile=Join-Path $folder 'github-home-update-state.v1'
             $lockFile=Join-Path $folder 'github-home-handoff.lock'
+            $script:ControllerFixturePair='8'*64
+            function script:Get-CafeControllerPairDigest { $script:ControllerFixturePair }
             $lease=[IO.FileStream]::new($lockFile,'CreateNew','ReadWrite','None')
             try{
                 $priorImage=$script:Utf8.GetBytes('installed fixture image')
@@ -318,6 +320,7 @@ try{
                 [IO.File]::WriteAllBytes($v1,(Protect-CafeControllerRebindRecovery $rebindContext $history))
                 $historyHash=(Get-FileHash -LiteralPath $v1).Hash
                 $plan2=New-CafeGitHubHomeControllerRebindPlan $rebindContext $policy.Owner $installed $new $oldRow.after $lease
+                $plan2.PairDigest=$script:ControllerFixturePair
                 if($plan2.Selection.ActiveVersion -cne '2026.12.23.4' -or $plan2.Selection.High -cne '2026.12.23.5'){
                     throw 'Controller upgrade selected baseline or replayed an attempted version.'
                 }
@@ -349,6 +352,50 @@ try{
                 if(($after -join ',') -cne ($oldHashes -join ',') -or (Get-FileHash -LiteralPath $v1).Hash -cne $historyHash){
                     throw 'Recovery did not restore the four exact files or modified old history.'
                 }
+                if((Invoke-CafeControllerRebindFileSet $rebindContext $plan2 $nextImage $installed $new {$true} $oldRow.after) -cne 'ControllerStagedForHealthCheck'){
+                    throw 'v2 health fixture did not stage.'
+                }
+                $archive=Join-Path $folder ('github-home-controller-rebind-history-'+$new+'.v2')
+                $review=Read-CafeControllerRebindRecovery $rebindContext $v2
+                $reviewHash=(Get-FileHash -LiteralPath $v2).Hash
+                $trial=New-CafeControllerMaintenanceTrial $rebindContext $review $oldRow.after $new '2026.12.23.4' ('4'*40) {$true} $lease
+                $script:ControllerFixturePair='9'*64
+                if((& $trial.Confirm '2026.12.23.4' ('4'*40) $trial.Nonce ([DateTime]::UtcNow.Ticks) $PID) -or [IO.File]::Exists($archive)){
+                    throw 'Changed pairing incorrectly finalized controller maintenance.'
+                }
+                $script:ControllerFixturePair=$plan2.PairDigest
+                if((& $trial.Confirm '2026.12.23.4' ('4'*40) $trial.Nonce 1 $PID) -or
+                   (& $trial.Confirm '2026.12.23.4' ('4'*40) ('d'*64) ([DateTime]::UtcNow.Ticks) $PID) -or
+                   (& $trial.Confirm '2026.12.23.4' ('4'*40) $trial.Nonce ([DateTime]::UtcNow.Ticks) ($PID+1)) -or
+                   (& $trial.Confirm '2026.12.23.4' ('d'*40) $trial.Nonce ([DateTime]::UtcNow.Ticks) $PID) -or [IO.File]::Exists($archive)){
+                    throw 'Unrelated or stale health evidence finalized controller maintenance.'
+                }
+                $errors=$null
+                $agentAst=[Management.Automation.Language.Parser]::ParseFile((Join-Path $PSScriptRoot '../HomeRemote.ps1'),[ref]$null,[ref]$errors)
+                $health=$agentAst.Find({param($node) $node -is [Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -ceq 'Confirm-HomeGitHubTrayUpdate'},$true)
+                if($errors -or -not $health){throw 'Cannot load the exact tray confirmation test entry.'}
+                . ([scriptblock]::Create($health.Extent.Text))
+                function Test-HomeGitHubAgentDispatch($Managed,[switch]$VerifyRelease){[bool]$VerifyRelease}
+                function Test-HomeAgentCS2Session {$false}
+                function Read-HomeConfig {@{Origin='simulated-dashboard';Token='inert'}}
+                $script:MaintenanceFixtureJob=[pscustomobject]@{id='never-dispatch'}
+                function Call-Home($Origin,$Token,$Route,$Payload){
+                    if($Origin -cne 'simulated-dashboard' -or $Token -cne 'inert' -or $Route -cne '/device/v2/poll' -or
+                        $Payload.ready -ne $false -or @($Payload.allowed).Count -ne 0){throw 'Invalid maintenance poll.'}
+                    @{job=$script:MaintenanceFixtureJob}
+                }
+                $bootMock=[pscustomobject]@{UpdateTrial=$trial;Slot=@{SourceSha='4'*40}}
+                $managedMock=@{GitHubStartupOnly=$true;GitHubBoot=$bootMock;Version='2026.12.23.4'}
+                if((Confirm-HomeGitHubTrayUpdate $managedMock $null) -or [IO.File]::Exists($archive)){
+                    throw 'A busy mock dashboard finalized maintenance.'
+                }
+                $script:MaintenanceFixtureJob=$null
+                if(-not (Confirm-HomeGitHubTrayUpdate $managedMock $null) -or
+                   [IO.File]::Exists($v2) -or (Get-FileHash -LiteralPath $archive).Hash -cne $reviewHash -or
+                   (& $trial.Confirm '2026.12.23.4' ('4'*40) $trial.Nonce ([DateTime]::UtcNow.Ticks) $PID)){
+                    throw 'Valid paired trial did not finalize exactly once.'
+                }
+                [IO.File]::Delete($archive)
             }finally{
                 $lease.Dispose()
                 foreach($testFile in @($exe,$v1,$v2,$stateFile,$lockFile,(Join-Path $folder 'github-home-handoff.pending'))){[IO.File]::Delete($testFile)}
