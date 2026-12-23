@@ -29,7 +29,7 @@ $stageOffsets=@($resultStages|ForEach-Object{$source.IndexOf("-Name '$_'",[Strin
 if(@($stageOffsets|Where-Object{$_ -lt 0}).Count -or $stageOffsets[0] -ge $stageOffsets[1] -or $stageOffsets[1] -ge $stageOffsets[2]){
     throw 'Web profile actions must report result construction, serialization, and result-file writing in order.'
 }
-foreach($name in @('Test-CafeWebPinnedActionTarget','New-CafeWebProfileActionEnvelope','Get-CafeWebPendingReason','Reset-CafeWebPendingEditsAfterRunnerUpdate','Complete-CafeWebRunnerProfileReset','Request-LogitechLiveDPI','Write-CafeWebProgress','Start-CafeWebProgressStage','Complete-CafeWebProgressStage','Get-CafeFaceitAcLoginStatus','Open-CafeFaceitAcClient','Wait-CafeFaceitAcLogin','Invoke-CafeWebApplyProfile','Invoke-CafeWebApplyGraphics','Get-CafeDoAllFaceitBlockerText','Get-CafeDoAllFaceitSession','Confirm-CafeDoAllFaceit','Write-CafeHomeDoAllOutcome','Invoke-CafeWebDoAll')){
+foreach($name in @('Test-CafeWebPinnedActionTarget','New-CafeWebProfileActionEnvelope','Get-CafeWebPendingReason','Reset-CafeWebPendingEditsAfterRunnerUpdate','Complete-CafeWebRunnerProfileReset','Request-LogitechLiveDPI','Write-CafeWebProgress','Start-CafeWebProgressStage','Complete-CafeWebProgressStage','Get-CafeFaceitAcLoginStatus','Open-CafeFaceitAcClient','Wait-CafeFaceitAcLogin','Invoke-CafeWebApplyProfile','Invoke-CafeWebApplyGraphics','Get-CafeDoAllFaceitBlockerText','Get-CafeDoAllFaceitSession','Confirm-CafeDoAllFaceit','Write-CafeHomeDoAllOutcome','Get-FaceitCredentialCacheFile','Get-FaceitCredentialDeleteMarker','Test-CafeWebDoAllOptionalFaceitEnabled','Get-CafeWebDoAllCredentialPresence','Invoke-CafeWebDoAll')){
     $definition=@($ast.FindAll({param($node) $node -is [System.Management.Automation.Language.FunctionDefinitionAst]},$true)|Where-Object{$_.Name -eq $name})
     if($definition.Count -ne 1){throw ('Expected one definition for '+$name)}
     Invoke-Expression $definition[0].Extent.Text
@@ -336,6 +336,102 @@ $result=Invoke-CafeWebDoAll -ProfileName FabMode
 if($result.state -cne 'PARTIAL' -or $script:CafeDoAllBlocker -cne 'faceit_ac_not_connected' -or
    ($script:DoAllOrder -join '|') -cne 'Apply Profile|Game Graphics' -or $result.result.summary -notmatch 'CS2 was not launched'){
     throw 'AC must still be connected as the expected account before Play + Exec.'
+}
+
+# Use only scratch credential paths; dummy bytes must never be decrypted.
+$credentialFixture=Join-Path ([IO.Path]::GetTempPath()) ('CafeDoAllCredentials-'+[guid]::NewGuid().ToString('N'))
+$script:GamingProfiles=@{FabMode=@{};ArliMode=@{}}
+$script:FaceitCredentialCachePath=Join-Path $credentialFixture 'local'
+$script:FaceitCredentialRepoPath=Join-Path $credentialFixture 'repo'
+$fixtureRepoDir=Join-Path $script:FaceitCredentialRepoPath 'credentials'
+[void][IO.Directory]::CreateDirectory($script:FaceitCredentialCachePath)
+[void][IO.Directory]::CreateDirectory($fixtureRepoDir)
+try{
+    # The exact committed gate remains off, including when Runner fetches raw main.
+    if(Test-CafeWebDoAllOptionalFaceitEnabled){throw 'Code-only Do All must keep production activation off.'}
+    Reset-DoAllTest
+    $script:DoAllWebsite=@(21)
+    $result=Invoke-CafeWebDoAll -ProfileName FabMode -PublicWebRunner
+    if($result.state -cne 'FAILED' -or $script:CafeDoAllBlocker -cne 'faceit_wrong_account' -or $script:DoAllOrder.Count){
+        throw 'Disabled optional FACEIT must leave the public wrong-account guard in place even with no credentials.'
+    }
+
+    # Simulate an approved build with its compile-time setting changed.
+    function Test-CafeWebDoAllOptionalFaceitEnabled { return $true }
+    foreach($otherProfile in @($false,$true)){
+        if($otherProfile){[IO.File]::WriteAllText((Get-FaceitCredentialCacheFile -ProfileName ArliMode),'inert other-profile bytes')}
+        Reset-DoAllTest
+        $result=Invoke-CafeWebDoAll -ProfileName FabMode -PublicWebRunner
+        if($result.state -cne 'COMPLETED' -or $script:LogfcInvocations -ne 0 -or $script:DoAllAC.Count -ne 2 -or
+            ($script:DoAllOrder -join '|') -cne 'Apply Profile|Game Graphics|Play + Settings' -or
+            $result.result.steps[1].status -cne 'SKIPPED' -or $result.result.summary -notmatch 'Anti-Cheat readiness was not verified'){
+            throw 'Public Do All must skip FACEIT without selected-profile credentials, including when only another profile has them.'
+        }
+    }
+
+    Reset-DoAllTest
+    $script:DoAllSteamUserId=0
+    $result=Invoke-CafeWebDoAll -ProfileName FabMode -PublicWebRunner
+    if($result.state -cne 'SKIPPED' -or $script:DoAllOrder.Count){throw 'Missing FACEIT credentials cannot skip Steam preflight.'}
+
+    Reset-DoAllTest
+    $script:DoAllStates['Apply Profile']='PARTIAL'
+    $result=Invoke-CafeWebDoAll -ProfileName FabMode -PublicWebRunner
+    if($result.state -cne 'PARTIAL' -or $script:DoAllOrder.Count -ne 3 -or $result.result.steps[1].status -cne 'SKIPPED'){
+        throw 'FACEIT skip must not cover up a partial profile result.'
+    }
+
+    # The same missing profile does not opt a private/Home caller into a skip.
+    Reset-DoAllTest
+    $script:DoAllWebsite=@(21)
+    $result=Invoke-CafeWebDoAll -ProfileName FabMode
+    if($result.state -cne 'FAILED' -or $script:DoAllOrder.Count){throw 'Non-public Do All must retain FACEIT guard.'}
+
+    $cache=Get-FaceitCredentialCacheFile -ProfileName FabMode
+    [void][IO.Directory]::CreateDirectory($cache)
+    Reset-DoAllTest
+    $result=Invoke-CafeWebDoAll -ProfileName FabMode -PublicWebRunner
+    if($result.state -cne 'FAILED' -or $result.result.steps[1].status -cne 'FAILED' -or $script:DoAllOrder.Count){
+        throw 'An invalid credential path must not be treated as absent.'
+    }
+    [IO.Directory]::Delete($cache)
+    [IO.Directory]::Delete($fixtureRepoDir)
+    [IO.File]::WriteAllText($fixtureRepoDir,'inert wrong item type')
+    Reset-DoAllTest
+    $result=Invoke-CafeWebDoAll -ProfileName FabMode -PublicWebRunner
+    if($result.state -cne 'FAILED' -or $script:DoAllOrder.Count){throw 'Malformed credential directory must not be treated as absent.'}
+    [IO.File]::Delete($fixtureRepoDir)
+    [void][IO.Directory]::CreateDirectory($fixtureRepoDir)
+
+    foreach($candidate in @($cache,(Join-Path $fixtureRepoDir 'FabMode.json'))){
+        [IO.File]::WriteAllText($candidate,'inert selected-profile bytes, never decrypt')
+        Reset-DoAllTest
+        $script:DoAllWebsite=@(21)
+        $result=Invoke-CafeWebDoAll -ProfileName FabMode -PublicWebRunner
+        if($result.state -cne 'FAILED' -or $script:CafeDoAllBlocker -cne 'faceit_wrong_account' -or $script:DoAllOrder.Count){
+            throw 'A mismatched account with a saved local or cached repository credential must still stop.'
+        }
+        Reset-DoAllTest
+        $script:DoAllAC=@('faceit_ac_unverified')
+        $script:DoAllLoginReason='faceit_setup'
+        $result=Invoke-CafeWebDoAll -ProfileName FabMode -PublicWebRunner
+        if($result.state -cne 'FAILED' -or $script:LogfcInvocations -ne 1 -or $script:DoAllOrder.Count){
+            throw 'A failed login with a saved selected-profile credential must not become a skip.'
+        }
+        Reset-DoAllTest
+        $script:DoAllAC=@('ready','faceit_ac_not_connected')
+        $result=Invoke-CafeWebDoAll -ProfileName FabMode -PublicWebRunner
+        if($result.state -cne 'PARTIAL' -or ($script:DoAllOrder -join '|') -cne 'Apply Profile|Game Graphics'){
+            throw 'A saved credential must retain the final Anti-Cheat guard.'
+        }
+        [IO.File]::Delete($candidate)
+    }
+}finally{
+    # Delete only the GUID-named directory just created within the temp directory.
+    $resolved=(Resolve-Path -LiteralPath $credentialFixture).Path
+    if((Split-Path -Parent $resolved) -eq (Resolve-Path -LiteralPath ([IO.Path]::GetTempPath())).Path.TrimEnd('\')){
+        Remove-Item -LiteralPath $resolved -Recurse -Force
+    }
 }
 
 $script:FaceitWaitRead=0
