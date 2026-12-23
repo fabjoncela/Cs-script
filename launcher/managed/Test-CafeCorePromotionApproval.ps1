@@ -7,7 +7,8 @@ function Assert-Rejected([scriptblock]$Try,[string]$Reason) {
     throw "Accepted $Reason before upload."
 }
 $first=[ordered]@{tag='cafe-github-core-v2026.12.22.4';source='1'*40;runId=51295823258;artifactId=17646262533;
-    artifactSha256='a'*64;manifestSha256='b'*64;runtimeSha256='c'*64;proofSha256='d'*64}
+    artifactSha256='a'*64;manifestSha256='b'*64;runtimeSha256='c'*64;proofSha256='d'*64;
+    setupArtifactId=17647710005;setupArtifactSha256='4'*64;setupSha256='5'*64;setupProofSha256='6'*64}
 $second=[ordered]@{tag='cafe-github-core-v2026.12.22.5';source='1'*40;runId=51295840087;artifactId=17646377827;
     artifactSha256='e'*64;manifestSha256='f'*64;runtimeSha256='2'*64;proofSha256='3'*64}
 $receipt=ConvertTo-Json -InputObject @($first,$second) -Compress
@@ -53,6 +54,24 @@ foreach($key in @($f.Keys)) {
 }
 $f['HomeRemote.ps1']=@{Hash='0'*64}
 Assert-Rejected {Assert-CafeCorePromotionFileHashes $a $f} 'a Home asset in Core'
+$approvedSetup=Get-CafeCorePromotionApproval '2026.12.22.4' $receipt 'Setup'
+if($approvedSetup.SelectedArtifactId -ne $first.setupArtifactId){throw 'Core setup picked a runtime artifact.'}
+Assert-Rejected {Get-CafeCorePromotionApproval '2026.12.22.5' $receipt 'Setup'} 'runtime-only approval for setup'
+Assert-Rejected {Assert-CafeCorePromotionRun $approvedSetup $r $d $jobs} 'runtime archive used as setup'
+$d.id=$approvedSetup.SelectedArtifactId
+$d.name=$approvedSetup.SelectedArtifactName
+$d.digest='sha256:'+$approvedSetup.SelectedArtifactSha256
+Assert-CafeCorePromotionRun $approvedSetup $r $d $jobs
+$sf=@{'cafe-core-setup.zip'=@{Hash=$approvedSetup.setupSha256};'core-setup-proof.jsonl'=@{Hash=$approvedSetup.setupProofSha256}}
+Assert-CafeCorePromotionFileHashes $approvedSetup $sf
+Assert-Rejected {Assert-CafeCorePromotionFileHashes $a $sf} 'setup file inventory used as runtime'
+foreach($key in @($sf.Keys)){
+    $saved=$sf[$key].Hash
+    $sf[$key].Hash='9'*64
+    Assert-Rejected {Assert-CafeCorePromotionFileHashes $approvedSetup $sf} ('altered '+$key)
+    $sf[$key].Hash=$saved
+}
+
 $now=[DateTimeOffset]::Parse('2026-12-23T09:06:00+00:00')
 Assert-CafeCoreRecentImmutabilityRead ($now.AddMinutes(-1).ToString('o')) $now
 Assert-Rejected {Assert-CafeCoreRecentImmutabilityRead '' $now} 'missing release-lock result'

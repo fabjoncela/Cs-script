@@ -1,5 +1,5 @@
 #Requires -Version 5.1
-param([Parameter(Mandatory)][string]$Version)
+param([Parameter(Mandatory)][string]$Version,[ValidateSet('Runtime','Setup')][string]$Package='Runtime')
 Set-StrictMode -Version Latest
 $ErrorActionPreference='Stop'
 $repo='fabjoncela/Cs-script'
@@ -9,13 +9,14 @@ if($env:GITHUB_ACTIONS -cne 'true' -or $env:GITHUB_EVENT_NAME -cne 'workflow_dis
     throw 'The exact Core source and files must match protected standard-user pilot approval on the main promotion workflow.'
 }
 Import-Module (Join-Path $PSScriptRoot 'CafeCorePromotionApproval.psm1') -Force -DisableNameChecking
-$approved=Get-CafeCorePromotionApproval $Version $env:APPROVED_CORE_PROMOTIONS
-$tag=$approved.tag
-$sourceRef="refs/tags/$tag"
+$approved=Get-CafeCorePromotionApproval $Version $env:APPROVED_CORE_PROMOTIONS $Package
+$setup=$Package -ceq 'Setup'
+$sourceRef="refs/tags/$($approved.tag)"
+$tag=if($setup){"cafe-github-core-setup-v$Version"}else{$approved.tag}
 if(-not $env:GH_TOKEN){throw 'A Core release credential is required.'}
 $gh=(Get-Command gh.exe -CommandType Application -ErrorAction Stop).Source
-$names=@('cafe-core-runtime.manifest.json','cafe-core-runtime.zip','runtime-proof.jsonl')
-$limits=@(8KB,16MB,4MB)
+$names=if($setup){@('cafe-core-setup.zip','core-setup-proof.jsonl')}else{@('cafe-core-runtime.manifest.json','cafe-core-runtime.zip','runtime-proof.jsonl')}
+$limits=if($setup){@(2MB,4MB)}else{@(8KB,16MB,4MB)}
 $held=[Collections.Generic.List[IO.FileStream]]::new()
 $files=@{}
 function Read-CafeApi([string]$Endpoint){
@@ -38,31 +39,49 @@ function Assert-CafeAssets($Release,[bool]$Draft){
         $seen[$asset.name]=$true
     }
 }
-function Assert-CafePublishPolicy {
-    Assert-CafeCoreRecentImmutabilityRead $env:CAFE_REPO_IMMUTABILITY_CHECK_AT ([DateTimeOffset]::UtcNow)
-    $ref=Read-CafeApi "git/ref/tags/$tag"
-    if($ref.ref -cne "refs/tags/$tag"){throw 'Unexpected Core release tag.'}
+function Assert-CafeTag([string]$ExpectedTag) {
+    $ref=Read-CafeApi "git/ref/tags/$ExpectedTag"
+    if($ref.ref -cne "refs/tags/$ExpectedTag"){throw 'Unexpected Core release tag.'}
     $target=$ref.object
     if($target.type -ceq 'tag' -and $target.sha -cmatch '\A[a-f0-9]{40}\z'){
         $annotation=Read-CafeApi "git/tags/$($target.sha)"
-        if($annotation.sha -cne $target.sha -or $annotation.tag -cne $tag){throw 'Unexpected Core tag annotation.'}
+        if($annotation.sha -cne $target.sha -or $annotation.tag -cne $ExpectedTag){throw 'Unexpected Core tag annotation.'}
         $target=$annotation.object
     }
     if($target.type -cne 'commit' -or $target.sha -cne $approved.source){throw 'Core tag does not point to the approved source.'}
 }
+function Assert-CafePublishPolicy {
+    Assert-CafeCoreRecentImmutabilityRead $env:CAFE_REPO_IMMUTABILITY_CHECK_AT ([DateTimeOffset]::UtcNow)
+    Assert-CafeTag $approved.tag
+    if($setup) {
+        $runtime=Read-CafeApi "releases/tags/$($approved.tag)"
+        if($runtime.tag_name -cne $approved.tag -or $runtime.draft -isnot [bool] -or $runtime.draft -or
+           $runtime.immutable -isnot [bool] -or -not $runtime.immutable -or -not $runtime.published_at){
+            throw 'The matching immutable Core runtime must be public before publishing its setup.'
+        }
+        $wanted=@{'cafe-core-runtime.manifest.json'=$approved.manifestSha256;'cafe-core-runtime.zip'=$approved.runtimeSha256;'runtime-proof.jsonl'=$approved.proofSha256}
+        $used=@{}
+        if(@($runtime.assets).Count -ne $wanted.Count){throw 'Matching runtime asset inventory differs.'}
+        foreach($asset in $runtime.assets){
+            if($asset.name -cnotin @($wanted.Keys) -or $used.ContainsKey($asset.name) -or
+               $asset.state -cne 'uploaded' -or $asset.digest -cne ('sha256:'+$wanted[$asset.name])){throw 'Matching runtime is not the approved Core pilot release.'}
+            $used[$asset.name]=$true
+        }
+    }
+}
 try{
     Assert-CafePublishPolicy
     $run=Read-CafeApi "actions/runs/$($approved.runId)"
-    $artifact=Read-CafeApi "actions/artifacts/$($approved.artifactId)"
+    $artifact=Read-CafeApi "actions/artifacts/$($approved.SelectedArtifactId)"
     $jobs=(Read-CafeApi "actions/runs/$($approved.runId)/jobs").jobs
     Assert-CafeCorePromotionRun $approved $run $artifact $jobs
-    $listed=Read-CafeApi "actions/runs/$($approved.runId)/artifacts?name=cafe-github-runtime-review-not-for-install"
-    if($listed.total_count -ne 1 -or @($listed.artifacts).Count -ne 1 -or $listed.artifacts[0].id -ne $approved.artifactId){
-        throw 'The approved artifact must be the single named runtime in the original run.'
+    $listed=Read-CafeApi "actions/runs/$($approved.runId)/artifacts?name=$($approved.SelectedArtifactName)"
+    if($listed.total_count -ne 1 -or @($listed.artifacts).Count -ne 1 -or $listed.artifacts[0].id -ne $approved.SelectedArtifactId){
+        throw 'The approved artifact must be the single named package in the original run.'
     }
     $directory=Join-Path $env:RUNNER_TEMP ("CafeCorePromotion-"+[guid]::NewGuid().ToString('N'))
     $null=[IO.Directory]::CreateDirectory($directory)
-    & $gh run download $approved.runId --repo "github.com/$repo" --name 'cafe-github-runtime-review-not-for-install' --dir $directory
+    & $gh run download $approved.runId --repo "github.com/$repo" --name $approved.SelectedArtifactName --dir $directory
     if($LASTEXITCODE -ne 0 -or @([IO.Directory]::EnumerateFileSystemEntries($directory)).Count -ne $names.Count){
         throw 'Unexpected or missing inventory in the retained Core artifact.'
     }
@@ -79,22 +98,37 @@ try{
         $files[$name]=@{Path=$path;Size=$stream.Length;Hash=$digest}
     }
     Assert-CafeCorePromotionFileHashes $approved $files
-    $manifest=Get-Content -LiteralPath $files[$names[0]].Path -Raw | ConvertFrom-Json -ErrorAction Stop
-    if($manifest.schema -ne 2 -or $manifest.distribution -cne 'InternetCafe' -or
-       @($manifest.files).Count -ne 1 -or $manifest.files[0].name -cne 'cafe.bat' -or
-       $manifest.version -cne $version -or $manifest.packageSha256 -cne $files[$names[1]].Hash -or
-       $manifest.packageBytes -ne $files[$names[1]].Size){throw 'Core manifest does not describe the approved runtime.'}
-    foreach($name in $names[0..1]){
-        $proof=@('attestation','verify',$files[$name].Path,'--bundle',$files[$names[2]].Path,'--repo',$repo,
+    if(-not $setup){
+        $manifest=Get-Content -LiteralPath $files[$names[0]].Path -Raw | ConvertFrom-Json -ErrorAction Stop
+        if($manifest.schema -ne 2 -or $manifest.distribution -cne 'InternetCafe' -or
+           @($manifest.files).Count -ne 1 -or $manifest.files[0].name -cne 'cafe.bat' -or
+           $manifest.version -cne $version -or $manifest.packageSha256 -cne $files[$names[1]].Hash -or
+           $manifest.packageBytes -ne $files[$names[1]].Size){throw 'Core manifest does not describe the approved runtime.'}
+    }
+    $subjects=if($setup){@($names[0])}else{@($names[0],$names[1])}
+    $proofName=if($setup){$names[1]}else{$names[2]}
+    foreach($name in $subjects){
+        $proof=@('attestation','verify',$files[$name].Path,'--bundle',$files[$proofName].Path,'--repo',$repo,
             '--signer-workflow',"$repo/.github/workflows/cafe-managed-github-release.yml",'--signer-digest',$approved.source,
             '--source-ref',$sourceRef,'--source-digest',$approved.source,'--cert-oidc-issuer','https://token.actions.githubusercontent.com',
             '--predicate-type','https://slsa.dev/provenance/v1','--deny-self-hosted-runners','--hostname','github.com')
         & $gh @proof
-        if($LASTEXITCODE -ne 0){throw 'Internet Cafe core runtime attestation rejected.'}
+        if($LASTEXITCODE -ne 0){throw 'Internet Cafe Core package attestation rejected.'}
     }
     Assert-CafePublishPolicy
+    if($setup){
+        # No replacement or shared tag namespace. Create this exact setup tag
+        # if absent; a prior tag is accepted only if it already matches.
+        $existing=& $gh api --hostname github.com "repos/$repo/git/ref/tags/$tag" 2>$null
+        if($LASTEXITCODE -ne 0){
+            $null=& $gh api --hostname github.com --method POST "repos/$repo/git/refs" -f "ref=refs/tags/$tag" -f "sha=$($approved.source)"
+            if($LASTEXITCODE -ne 0){throw 'Could not validate or create the exact Core setup tag.'}
+        }
+        Assert-CafeTag $tag
+    }
+    $kind=if($setup){'setup'}else{'runtime'}
     $create=@('api','--hostname','github.com','--method','POST',"repos/$repo/releases",'-f',"tag_name=$tag",
-      '-f',"target_commitish=$($approved.source)",'-f',"name=Cafe Internet Cafe core runtime $version",'-f','body=GitHub-verified Cafe Internet Cafe core runtime.',
+      '-f',"target_commitish=$($approved.source)",'-f',"name=Cafe Internet Cafe core $kind $version",'-f',"body=GitHub-verified Cafe Internet Cafe core $kind. First enrollment guide: https://github.com/fabjoncela/Cs-script/blob/main/launcher/managed/CORE-FIRST-ENROLLMENT.md",
       '-F','draft=true','-F','prerelease=true','-f','make_latest=false')
     $created=& $gh @create
     if($LASTEXITCODE -ne 0){throw 'No new Core draft created; existing releases are never replaced.'}
@@ -106,8 +140,10 @@ try{
     if($LASTEXITCODE -ne 0){throw 'Core upload failed; release remains a draft.'}
     Assert-CafeAssets (Read-CafeApi "releases/$($draft.id)") $true
     Assert-CafePublishPolicy
+    if($setup){Assert-CafeTag $tag}
     $null=& $gh api --hostname github.com --method PATCH "repos/$repo/releases/$($draft.id)" -F 'draft=false' -F 'prerelease=true' -f 'make_latest=false'
     if($LASTEXITCODE -ne 0){throw 'Core publication not confirmed; inspect GitHub before retrying.'}
+    if($setup){Assert-CafeTag $tag}
     Assert-CafeAssets (Read-CafeApi "releases/$($draft.id)") $false
     "Published immutable Core release: https://github.com/$repo/releases/tag/$tag"
 }finally{foreach($stream in $held){$stream.Dispose()}}
