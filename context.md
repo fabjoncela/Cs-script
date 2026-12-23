@@ -439,6 +439,12 @@ The agent advertises usable permissions through /device/v2/poll, checks them aga
 
 **Steam action fast path:** Check Steam and Open Steam reuse the primary launcher lookup inside the already-running Home Agent for a normal fixed-drive installation. They still observe pairing, action permissions and the same-session CS2 guard before Open Steam. Misses or unusual paths go to the old timeout-bounded worker, but a failed launch is never attempted again. Polling, Activity refresh, job claiming and idempotency are unchanged. The launcher and pinned Home Agent resolver definitions must match; the fixture checks for drift.
 
+### Managed Home Starter Settings (review only)
+
+Open the GitHub-verified Managed Home launcher using **Open Cafe**, then choose **Settings → Home Starter Settings** next to **Home PC Remote Control**. The reviewed Home release build embeds the fixed settings functions in its attested launcher; no extra downloaded host, new runtime files, dashboard actions, or Core/Web Runner updater changes. The settings route uses the existing GitHub-verified launch and held launcher/desktop handles, not an environment flag alone.
+
+The maintenance panel offers only **Turn off phone Start Agent** and **Remove Home Starter**, with local default-No confirmation. The legacy Starter's independently signed owner, exact helper and current pairing must still verify, independently of GitHub proof for Cafe. The action retains read leases on the policy and pairing, uses the existing durable Off barrier before any fixed Starter-file cleanup, and preserves Cafe, controller, pairing, Home Agent, and the Windows sign-in task. An old approval for a different pairing is refused and the controls remain disabled; the panel cannot enroll, repin or remove an unverified Starter. With the currently mismatched legacy approval this is a safe read-only panel, not active cleanup. No new release or paired test is claimed.
+
 ### Home Agent Starter: private pilot removal
 
 - The private dashboard and the signed Windows Starter were verified together on the paired PC. After **Pause → Quit and allow remote start**, one dashboard request started one signed agent and the dashboard recorded a fresh ready check-in. This is a same-login pilot; stock Cafe does not install it and the normal Windows sign-in task was not changed.

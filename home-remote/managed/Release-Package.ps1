@@ -140,6 +140,42 @@ function Read-LauncherIdentity {
     return $version
 }
 
+function Add-AttestedHomeStarterSettings {
+    param([byte[]]$Bat,[string]$Source)
+    $marker='# CAFE_GITHUB_HOME_STARTER_SETTINGS_PAYLOAD'
+    $body=$script:ReleaseEncoding.GetString($Bat)
+    $lines=$body -split '\r\n'
+    if(@($lines | Where-Object {$_ -ceq $marker}).Count -ne 1){throw 'Expected one managed Starter Settings anchor.'}
+    $legacy=Join-Path $Source 'home-remote\start-broker-review\Open-CafeHomeStarterPilotSettings.ps1'
+    $settings=Join-Path $Source 'home-remote\managed\CafeManagedHomeStarterSettings.ps1'
+    $blocks=[Collections.Generic.List[string]]::new()
+    foreach($path in @($legacy,$settings)){
+        $text=$script:ReleaseEncoding.GetString((Read-BoundedBytes $path 64KB))
+        $tokens=$null;$errors=$null
+        $ast=[Management.Automation.Language.Parser]::ParseInput($text,[ref]$tokens,[ref]$errors)
+        if($errors.Count){throw 'Invalid managed Starter Settings source.'}
+        $names=if($path -ceq $legacy){
+            @('Get-CafeHomeStarterPilotPackageHash','Initialize-CafeHomeStarterPilotWindowsSecurity',
+              'Initialize-CafePilotRemovalNative','Read-CafePilotRemovalFile','Invoke-CafePilotRemovalFiles',
+              'Test-CafePilotRemovalAuthority','Invoke-CafePilotStarterRemoval','Get-CafePilotRemovalStatusText')
+        }else{@('Enter-CafeManagedStarterMaintenanceAuthority','Invoke-CafeManagedHomeStarterMaintenance','Show-CafeManagedHomeStarterSettings')}
+        foreach($name in $names){
+            $match=@($ast.EndBlock.Statements | Where-Object {$_ -is [Management.Automation.Language.FunctionDefinitionAst] -and $_.Name -ceq $name})
+            if($match.Count -ne 1){throw 'Missing exact managed Starter Settings function.'}
+            $blocks.Add(($match[0].Extent.Text -replace '\r?\n',([string][char]13+[string][char]10)))
+        }
+    }
+    $nl=[string][char]13+[string][char]10
+    $installed=$body.Replace($marker+$nl,($marker+$nl+($blocks -join ($nl+$nl))+$nl+'# END_CAFE_GITHUB_HOME_STARTER_SETTINGS_PAYLOAD'+$nl))
+    $payloadStart=$installed.IndexOf('# POWERSHELL_GUI'+$nl,[StringComparison]::Ordinal)
+    if($payloadStart -lt 0){throw 'Missing launcher payload.'}
+    $tokens=$null;$errors=$null
+    $null=[Management.Automation.Language.Parser]::ParseInput($installed.Substring($payloadStart),[ref]$tokens,[ref]$errors)
+    $bytes=$script:ReleaseEncoding.GetBytes($installed)
+    if($errors.Count -or $bytes.Length -gt 4MB){throw 'Invalid packaged managed Starter Settings.'}
+    return ,$bytes
+}
+
 function Assert-JsonFields {
     param($Object, [string[]]$Names)
     if ($null -eq $Object -or $Object -isnot [pscustomobject]) { throw 'Expected a JSON object.' }
@@ -254,6 +290,10 @@ try {
         $payload['cafe.bat']=$script:ReleaseEncoding.GetBytes($rx.Replace($body,('# CAFE_RELEASE='+$HomePackageVersion)))
         $version=Read-LauncherIdentity $payload['cafe.bat'] $payload['HomeRemote.ps1']
         if($version -cne $HomePackageVersion){throw 'The Home package did not get the intended version.'}
+    }
+    if($attestation -and -not $CoreOnly){
+        $payload['cafe.bat']=Add-AttestedHomeStarterSettings $payload['cafe.bat'] $source
+        $null=Read-LauncherIdentity $payload['cafe.bat'] $payload['HomeRemote.ps1']
     }
     if($PSCmdlet.ParameterSetName -eq 'Prepare' -and -not $PrepareDetached){throw 'Detached output requires explicit preparation.'}
     $signingKey = $null

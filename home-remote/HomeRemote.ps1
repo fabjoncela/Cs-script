@@ -1083,6 +1083,18 @@ try{
     foreach($game in @(Get-Process cs2 -ErrorAction SilentlyContinue)){
         try{if(-not $game.HasExited -and $game.SessionId -eq $session){exit 4}}finally{$game.Dispose()}
     }
+    # Only the held GitHub Home launcher opens Starter maintenance. This
+    # process-local guard is not added to portable or shared launchers.
+    # Close over the held handles before running user-interface functions;
+    # a nested handler's similarly named locals are not launch evidence.
+    $settingsGate={
+        return ($launcher -is [IO.FileStream] -and $launcher.CanRead -and -not $launcher.CanWrite -and
+            $launcher.Name -ieq $path -and $desktop -is [IO.FileStream] -and $desktop.CanWrite -and
+            $desktop.Name -ieq $lock -and $env:CAFE_SCRIPT -ieq $path -and $env:CAFE_MANAGED_LAUNCH -ceq '1' -and
+            [Environment]::UserInteractive -and [Threading.Thread]::CurrentThread.ApartmentState -eq 'STA' -and
+            $session -ne 0)
+    }.GetNewClosure()
+    Set-Item -LiteralPath Function:Test-CafeGitHubHomeSettingsLaunch -Value $settingsGate
     $env:CAFE_SCRIPT=$path
     $env:CAFE_MANAGED_LAUNCH='1'
     & $payload | Out-Null

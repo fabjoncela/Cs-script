@@ -6,6 +6,7 @@ on:
       - 'launcher/managed/**'
       - 'home-remote/managed/**'
       - 'home-remote/HomeRemote.ps1'
+      - 'home-remote/start-broker-review/Open-CafeHomeStarterPilotSettings.ps1'
       - 'cafe.bat'
   workflow_dispatch:
     inputs:
@@ -43,6 +44,8 @@ jobs:
           & ./home-remote/managed/Test-CafeManagedGitHubProbeLease.ps1
           & ./home-remote/managed/Test-CafeManagedHomeSetupTransaction.ps1
           & ./home-remote/managed/Test-CafeManagedAgentHandshake.ps1
+          & ./home-remote/start-broker-review/Test-CafeHomeStarterSettingsNative.ps1
+          & ./home-remote/start-broker-review/Test-CafeHomeStarterRemoval.ps1
 
   candidate:
     # Never attest PR builds. A fixed family/version tag on reviewed main
