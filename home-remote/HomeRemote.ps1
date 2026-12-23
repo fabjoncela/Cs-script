@@ -2514,6 +2514,36 @@ function Request-HomeGitHubIdleYield($Managed,$State,$View,$Wake,$Context) {
     finally{if($desktop){$desktop.Dispose()};if($activity){$activity.Dispose()}}
 }
 
+function Get-HomeManagedStarterLifecycle($Managed) {
+    if(-not $Managed -or -not $Managed['GitHubStartupOnly'] -or -not $Managed.GitHubBoot -or
+       $Managed.GitHubBoot.Status -cne 'BootRuntimeVerifiedHeld' -or
+       -not $Managed.GitHubBoot.PSObject.Properties['StarterLifecycle']){return}
+    $route=$Managed.GitHubBoot.StarterLifecycle
+    if($route -isnot [hashtable] -or $route['Start'] -isnot [scriptblock] -or
+       $route['Arm'] -isnot [scriptblock]){return}
+    return $route
+}
+
+function Set-HomeManagedStarterQuitIntent([hashtable]$State,[bool]$Arm){
+    [Threading.Monitor]::Enter($State.SyncRoot)
+    try{
+        if($State.Quitting -or ($Arm -and ($State.Paused -or $State.ManagedInFlight -or $State.AdvancedBusy))){return $false}
+        $State.StarterQuitRequested=$Arm
+        $State.Quitting=$true
+        $State.Ready=$false
+        return $true
+    }finally{[Threading.Monitor]::Exit($State.SyncRoot)}
+}
+
+function Complete-HomeManagedStarterQuit($Route,$Ticket,[hashtable]$State,[bool]$Drained,[bool]$GateHeld) {
+    if(-not $Route -or -not $Ticket -or -not $State.StarterQuitRequested -or $State.YieldForUpdate -or
+       -not $Drained -or -not $GateHeld -or $State.Paused -or $State.ManagedInFlight -or $State.AdvancedBusy){return}
+    try{
+        $evidence=@{ExplicitLocalQuit=$true;WorkerDrained=$Drained;JobIdle=$true;OwnerGateHeld=$GateHeld;NotPaused=$true}
+        $null=& $Route.Arm $Ticket $evidence
+    }catch{}
+}
+
 function Show-HomeAgentTray($Managed) {
     if(-not [Environment]::UserInteractive -or [Diagnostics.Process]::GetCurrentProcess().SessionId -eq 0){return}
     if(-not (Test-HomeMode) -or -not (Test-Path -LiteralPath $configPath -PathType Leaf)){return}
@@ -2530,7 +2560,10 @@ function Show-HomeAgentTray($Managed) {
     $timer=$null
     $context=$null
     $ownerGate=$null
-    $state=[hashtable]::Synchronized(@{Paused=$false;Quitting=$false;Ready=$false;LastPoll=[long]0;Connection='starting';LastWake=$null;AdvancedBusy=$false;ManagedInFlight=$false;ReportableError=$null;ErrorDedupKey=$null;YieldForUpdate=$false})
+    $starterRoute=$null
+    $starterTicket=$null
+    $armStarterItem=$null
+    $state=[hashtable]::Synchronized(@{Paused=$false;Quitting=$false;Ready=$false;LastPoll=[long]0;Connection='starting';LastWake=$null;AdvancedBusy=$false;ManagedInFlight=$false;ReportableError=$null;ErrorDedupKey=$null;YieldForUpdate=$false;StarterQuitRequested=$false})
     try{
         $ownerGate=Enter-HomeOwnerAgentMutex $sid
         if(-not $ownerGate){
@@ -2635,6 +2668,14 @@ Invoke-HomeAgentWork $shared $signal $managedWorker
             finally{$sendErrorReport.Enabled=$true}
         })
         $quit=$menu.Items.Add('Quit until sign-in or Start agent')
+        $starterRoute=Get-HomeManagedStarterLifecycle $Managed
+        if($starterRoute){
+            try{$starterTicket=& $starterRoute.Start}catch{}
+            if($starterTicket){
+                $quit.Text='Quit until next sign-in'
+                $armStarterItem=$menu.Items.Add('Quit and allow Start agent')
+            }
+        }
         $proc=[Diagnostics.Process]::GetCurrentProcess()
         try{$started=$proc.StartTime.ToUniversalTime().Ticks}finally{$proc.Dispose()}
         $tick=@{
@@ -2649,12 +2690,14 @@ Invoke-HomeAgentWork $shared $signal $managedWorker
         $pause.Add_Click({
             $state.Paused=-not $state.Paused
             $state.Ready=$false
+            if($armStarterItem){$armStarterItem.Enabled=-not $state.Paused}
             [void]$wake.Set()
             & $refresh
         })
         $settingsItem.Add_Click({
             $settingsItem.Enabled=$false
             $quit.Enabled=$false
+            if($armStarterItem){$armStarterItem.Enabled=$false}
             try{
                 $launcher=Get-HomeRemoteConfiguredLauncher
                 if(-not $launcher){throw 'Open CafeLauncher to restore the local launcher path.'}
@@ -2664,6 +2707,7 @@ Invoke-HomeAgentWork $shared $signal $managedWorker
             }finally{
                 $settingsItem.Enabled=$true
                 $quit.Enabled=$true
+                if($armStarterItem){$armStarterItem.Enabled=-not $state.Paused}
             }
         })
         $openDashboard.Add_Click({
@@ -2682,16 +2726,19 @@ Invoke-HomeAgentWork $shared $signal $managedWorker
             }catch{[void][Windows.Forms.MessageBox]::Show('The Cafe log could not be opened.','Cafe Home Remote')}
         })
         $quit.Add_Click({
-            [Threading.Monitor]::Enter($state.SyncRoot)
-            try{
-                if($state.Quitting){return}
-                $state.Quitting=$true
-                $state.Ready=$false
-            }finally{[Threading.Monitor]::Exit($state.SyncRoot)}
+            if(-not (Set-HomeManagedStarterQuitIntent $state $false)){return}
             [void]$wake.Set()
             $tray.Visible=$false
             $context.ExitThread()
         })
+        if($armStarterItem){
+            $armStarterItem.Add_Click({
+                if(-not (Set-HomeManagedStarterQuitIntent $state $true)){return}
+                [void]$wake.Set()
+                $tray.Visible=$false
+                $context.ExitThread()
+            })
+        }
         $timer=[Windows.Forms.Timer]::new()
         $timer.Interval=1000
         $idleUpdateClock=[Diagnostics.Stopwatch]::StartNew()
@@ -2729,17 +2776,21 @@ Invoke-HomeAgentWork $shared $signal $managedWorker
                 [void]$wake.Set()
             }
             Remove-Item -LiteralPath $agentStatusPath -Force -ErrorAction SilentlyContinue
+            $workerDrained=$false
             if($worker -and $pending){
                 # Let in-flight work report its result. Quit does not interrupt an app already launched.
                 try{
                     $finishLimit=if($Managed){343000}else{194000}
-                    if(-not $pending.AsyncWaitHandle.WaitOne($finishLimit)){$worker.Stop()}
+                    $finishedInTime=$pending.AsyncWaitHandle.WaitOne($finishLimit)
+                    if(-not $finishedInTime){$worker.Stop()}
                     [void]$worker.EndInvoke($pending)
+                    $workerDrained=($finishedInTime -and -not $worker.HadErrors)
                 }catch{}
             }
             if($worker){$worker.Dispose()}
             if($runspace){$runspace.Dispose()}
             if($wake){$wake.Dispose()}
+            Complete-HomeManagedStarterQuit $starterRoute $starterTicket $state $workerDrained ([bool]$ownerGate)
         }
         # Runspace disposal above must finish before giving another session
         # permission to advertise ready or run commands.

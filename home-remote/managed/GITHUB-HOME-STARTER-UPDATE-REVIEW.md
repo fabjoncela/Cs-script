@@ -48,14 +48,29 @@ payload. No code in this review is wired to the running controller.
   This probe is not evidence of a working listener. Its standalone output
   has a different filename and is not an eligible release payload.
 - The new private managed poll adapter uses the existing one-action Starter
-  protocol and demands independently proven current local enrollment and
-  an armed owner session before it can poll. Its existing-task route
+  protocol. Polling requires current local host enrollment; only an armed
+  owner session can acknowledge readiness or request the fixed task. Its existing-task route
   matches the protected managed task snapshot, exact controller, ordinary
   owner, and Ready/least-privilege/IgnoreNew native settings. It consumes
   a fresh local run ticket before a parameterless request to the existing
   task, and never edits tasks, retries lost acknowledgements, or accepts
   commands or process paths from the server. Transport and native task
   dispatch are simulated in these tests.
+- The actual tray click handler distinguishes normal Quit from an explicit
+  Quit and allow Start agent, which stays hidden without a slot-supplied
+  trusted local receiver route. Paused, ordinary, busy, failed-drain and
+  update-yield exits do not arm. After successful worker disposal the tray can
+  publish a protected local record while still holding its owner gate. At
+  read time the independently verified receiver must observe that exact tray
+  has exited. The encrypted record is bound to owner, controller, pairing,
+  boot and logon; a new run or verified quit rotates the server barrier
+  epoch. The receiver loop owns a local stop signal, rechecks enrollment
+  every iteration, and exits after a possibly accepted dispatch. The protected
+  lifecycle can reserve one start attempt and revoke that epoch durably even
+  if the receiver later crashes; the native supervisor still needs to use this
+  reservation at the fixed Task Scheduler boundary. The
+  production native host, actual Windows tray menu and persistent task are
+  not enabled in this review.
 - Missing/unprovisioned/removed Starter, local Off, current pairing drift,
   unpair in progress, busy owner, damaged metadata or stale enrollment
   makes the update ineligible or deferred. No updater recreates consent,
@@ -70,6 +85,10 @@ payload. No code in this review is wired to the running controller.
    command line or reentering a legacy BAT. The old pilot EXE is fixed to the
    legacy path and embeds an exact legacy HomeRemote hash and pairing rules;
    replacing it would not produce a compatible managed Starter.
+   The managed native process must wire the private loop and protected
+   tray callbacks, close the exact task/idle/arm proof before advertising
+   ready, and apply the protected one-attempt reservation across a process
+   restart before accepting further grants.
 2. Add the dedicated trusted GitHub-hosted build/attest and immutable publish
    workflow, producing the fixed executable and proof from reviewed main.
    Feed the immutable assets into the separately verified local seed

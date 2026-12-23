@@ -32,12 +32,12 @@ function Invoke-CafeManagedStarterOnePollCore($Authority,[Security.SecureString]
 }
 
 function Invoke-CafeManagedStarterOnePoll($Authority,[Security.SecureString]$ScopedToken,[hashtable]$State,
-    [scriptblock]$Probe,[scriptblock]$FreshLocalAuthorization){
+    [scriptblock]$Probe,[scriptblock]$FreshHostAuthority,[scriptblock]$FreshLocalAuthorization){
     # The eventual native receiver supplies a newly enrolled scoped token,
     # same-owner armed ledger and fresh loop/session proof. A dormant seed,
     # old pilot token, or dashboard payload cannot create that authority.
     if(-not $Authority -or $Authority.Status -cne 'ManagedStarterLocalAuthorizationHeld' -or
-       $env:CAFE_LAUNCHER_TEST_MODE -ceq '1' -or -not (& $FreshLocalAuthorization)){return 'NotAuthorized'}
+       $env:CAFE_LAUNCHER_TEST_MODE -ceq '1' -or -not (& $FreshHostAuthority)){return 'NotAuthorized'}
     $local=[Environment]::GetFolderPath([Environment+SpecialFolder]::LocalApplicationData)
     if(-not $local -or $local -ine $env:LOCALAPPDATA){return 'NotAuthorized'}
     $expected=Join-Path $local 'CafeLauncher\Managed\HomeStarter\starter-loop.lock'
@@ -71,5 +71,37 @@ function Invoke-CafeManagedStarterOnePoll($Authority,[Security.SecureString]$Sco
         & $task {param($o,$i,$fresh) Invoke-CafeManagedStarterFixedSignInTask $o $i $fresh} $Authority $id $FreshLocalAuthorization
     }.GetNewClosure()
     return Invoke-CafeManagedStarterOnePollCore $Authority $ScopedToken $State $Probe $transport $record $run
+}
+
+function Invoke-CafeManagedStarterReceiverLoopCore([Threading.WaitHandle]$Stop,[scriptblock]$Fresh,
+    [scriptblock]$Poll,[scriptblock]$Completed){
+    $state=@{}
+    # Stop is the native host's local retirement signal, not a remote field.
+    # The old Home Agent process does not own this receiver's lifetime.
+    while(-not $Stop.WaitOne(0)){
+        if(-not (& $Fresh)){return 'AuthorityEnded'}
+        try{$status=& $Poll $state}catch{$status='Unavailable'}
+        if($status -cin @('NotAuthorized','DisabledLocally')){return 'AuthorityEnded'}
+        if($status -cin @('LaunchRequestedAwaitAgent','ConsumedOutcomeUnknown')){
+            # No stale-ready advertising or extra launch attempts in an armed
+            # epoch after Windows may have accepted even one start request.
+            $null=& $Completed
+            return 'StartAttemptConsumed'
+        }
+        $delay=if($status -cin @('Unavailable','InvalidReply','BarrierUnconfirmed')){6000}else{2000}
+        if($Stop.WaitOne($delay)){return 'StoppedLocally'}
+    }
+    return 'StoppedLocally'
+}
+
+function Invoke-CafeManagedStarterReceiverLoop($Authority,[Security.SecureString]$ScopedToken,
+    [Threading.WaitHandle]$Stop,[scriptblock]$Probe,[scriptblock]$FreshHostAuthority,
+    [scriptblock]$FreshLocalAuthorization,[scriptblock]$Completed){
+    if(-not $Authority -or $Authority.Status -cne 'ManagedStarterLocalAuthorizationHeld' -or
+       $ScopedToken -isnot [Security.SecureString] -or -not $ScopedToken.IsReadOnly() -or $ScopedToken.Length -ne 43 -or
+       $Stop -isnot [Threading.WaitHandle] -or -not (& $FreshHostAuthority)){return 'NotAuthorized'}
+    $cmd=$ExecutionContext.InvokeCommand.GetCommand('Invoke-CafeManagedStarterOnePoll',[Management.Automation.CommandTypes]::Function)
+    $poll={param($state) & $cmd $Authority $ScopedToken $state $Probe $FreshHostAuthority $FreshLocalAuthorization}.GetNewClosure()
+    return Invoke-CafeManagedStarterReceiverLoopCore $Stop $FreshHostAuthority $poll $Completed
 }
 Export-ModuleMember -Function @()
