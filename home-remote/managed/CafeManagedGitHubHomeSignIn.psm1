@@ -625,15 +625,28 @@ function Open-CafeCommittedGitHubHomeAtSignIn {
         if($priorDigest -cne $record.legacy){return 'RecoveryRequired'}
         $routes=New-CafeManagedHomeSignInTaskRoute -PairedUserSid $PairedUserSid -ApprovedLegacyArgumentsSha256 $record.legacy -AuthenticatedControllerSha256 $AuthenticatedControllerSha256 -ExplicitConsent
         if((Get-CafeHomeSignInPosition $routes $before) -cne 'Managed'){return 'StartupRouteChanged'}
-        $trust=@{Family='Home';Version=$record.version;MinimumVersion=$record.minimumVersion;ApprovedSourceSha=$record.source
+        $pickVersion=$record.version
+        $pickSource=$record.source
+        $pendingState=$null
+        if($record.Contains('autoUpdates') -and $record.autoUpdates -eq $true){
+            $updateModule=Import-Module (Join-Path $PSScriptRoot 'CafeManagedGitHubHomeUpdateState.psm1') -DisableNameChecking -PassThru
+            $selection=& $updateModule {Get-Command Update-CafeGitHubHomeSelection -CommandType Function}
+            $pendingState=& $selection -Root $context.Root -Lock $routeLock -Enrollment $record -Operation Rollback
+            $pickVersion=$pendingState.Active
+            $pickSource=$pendingState.Source
+        }
+        $trust=@{Family='Home';Version=$pickVersion;MinimumVersion=$record.minimumVersion;ApprovedSourceSha=$pickSource
             VerifierPath=$record.verifierPath;TrustedRootPath=$record.rootPath;IndependentVerifierSha256=$record.verifier
             IndependentRootSha256=$record.root}
         $held=Open-CafePublishedGitHubRuntimeSlot @trust
-        if($held.Status -cne 'RetainedProofVerifiedHeld' -or $held.Version -cne $record.version -or
-           $held.SourceSha -cne $record.source -or (Get-CafeHomeSignInPosition $routes $before) -cne 'Managed'){
+        if($held.Status -cne 'RetainedProofVerifiedHeld' -or $held.Version -cne $pickVersion -or
+           $held.SourceSha -cne $pickSource -or (Get-CafeHomeSignInPosition $routes $before) -cne 'Managed'){
             return 'RuntimeNotVerified'
         }
-        $ready=[pscustomobject]@{Status='BootRuntimeVerifiedHeld';Slot=$held;HandoffLock=$routeLock}
+        $position=Get-Command Get-CafeHomeSignInPosition -CommandType Function
+        $stillOwnsRoute={ (& $position $routes $before) -ceq 'Managed' }.GetNewClosure()
+        $ready=[pscustomobject]@{Status='BootRuntimeVerifiedHeld';Slot=$held;HandoffLock=$routeLock;
+            Record=$record;UpdateState=$pendingState;StillOwnsRoute=$stillOwnsRoute;UpdateTrial=$null}
         $ready|Add-Member -MemberType ScriptMethod -Name Dispose -Value {
             try{$this.Slot.Dispose()}finally{$this.HandoffLock.Dispose()}
         }
@@ -671,7 +684,8 @@ function Read-CafeVerifiedGitHubHomeTray($slot,[string]$ExpectedDirectory) {
     $agentLease[0].Position=0
     if($script:Utf8.GetString($bytes) -cnotmatch '(?m)^# CAFE_GITHUB_MANAGED_HOME_TRAY_V1\r?$'){return 'PersistentTrayProtocolMissing'}
     $digest=& $script:Core {param($b) Get-CafeManagedSHA $b} $bytes
-    return [pscustomobject]@{Status='VerifiedPersistentTray';AgentSha256=$digest}
+    return [pscustomobject]@{Status='VerifiedPersistentTray';AgentSha256=$digest;
+        SupportsUpdateTrial=($script:Utf8.GetString($bytes) -cmatch '(?m)^# CAFE_GITHUB_MANAGED_HOME_TRIAL_V1\r?$')}
 }
 
 function Test-CafeGitHubHomeInstallerPreflight($Policy,$Slot) {
@@ -713,6 +727,71 @@ function Invoke-CafeGitHubHomeTrayFromVerifiedBoot($Boot) {
     & $slot.AgentPath -Mode Agent -PackageHash $entry.AgentSha256 -VerifiedGitHubBoot $Boot
 }
 
+function Invoke-CafeGitHubHomeUpdateAtSignIn($Boot) {
+    # Run before dispatch and only after explicit enrollment consent. The
+    # existing controller and Windows task remain untouched.
+    if(-not $Boot.UpdateState -or -not (Test-CafeManagedCS2Idle) -or -not (& $Boot.StillOwnsRoute)){
+        return Invoke-CafeGitHubHomeTrayFromVerifiedBoot $Boot
+    }
+    $root=[IO.Path]::GetDirectoryName($Boot.HandoffLock.Name)
+    $active=$Boot.Slot
+    $record=$Boot.Record
+    $candidate=$null
+    $activity=$null
+    $began=$false
+    $decision=@{Confirmed=$false}
+    $nonce=[guid]::NewGuid().ToString('N')+[guid]::NewGuid().ToString('N')
+    $stateModule=Import-Module (Join-Path $PSScriptRoot 'CafeManagedGitHubHomeUpdateState.psm1') -DisableNameChecking -PassThru
+    $select=& $stateModule {Get-Command Update-CafeGitHubHomeSelection -CommandType Function}
+    try{
+        $activity=Enter-CafeManagedActivityFence -Root $root
+        if($activity -isnot [IO.FileStream]){return Invoke-CafeGitHubHomeTrayFromVerifiedBoot $Boot}
+        $candidate=Save-CafeGitHubHomeUpdateCandidate -CurrentVersion $Boot.UpdateState.High -VerifierPath $record.verifierPath -TrustedRootPath $record.rootPath -IndependentVerifierSha256 $record.verifier -IndependentRootSha256 $record.root
+        if($candidate -is [string]){return Invoke-CafeGitHubHomeTrayAfterUnlock $Boot ([ref]$activity)}
+        $review=Read-CafeVerifiedGitHubHomeTray $candidate ([IO.Path]::GetDirectoryName($candidate.AgentPath))
+        if($review -is [string] -or -not $review.SupportsUpdateTrial -or -not (Test-CafeManagedCS2Idle) -or -not (& $Boot.StillOwnsRoute)){
+            return Invoke-CafeGitHubHomeTrayAfterUnlock $Boot ([ref]$activity)
+        }
+        $null=& $select -Root $root -Lock $Boot.HandoffLock -Enrollment $record -Operation Begin -Slot $candidate -Nonce $nonce
+        $began=$true
+        $trialStart=[DateTime]::UtcNow.Ticks
+        $confirm={
+            param([string]$CheckedVersion,[string]$CheckedSource,[string]$TrialNonce,[long]$PollUtcTicks,[int]$ProcessId)
+            if($CheckedVersion -cne $candidate.Version -or $CheckedSource -cne $candidate.SourceSha -or $TrialNonce -cne $nonce -or
+               $ProcessId -ne $PID -or $PollUtcTicks -lt $trialStart -or $PollUtcTicks -gt [DateTime]::UtcNow.Ticks -or
+               $decision.Confirmed -or -not (& $Boot.StillOwnsRoute)){return $false}
+            try{
+                $null=& $select -Root $root -Lock $Boot.HandoffLock -Enrollment $record -Operation Confirm -Slot $candidate -Nonce $nonce
+                $decision.Confirmed=$true
+                return $true
+            }catch{return $false}
+        }.GetNewClosure()
+        $Boot.Slot=$candidate
+        $Boot.UpdateTrial=@{Nonce=$nonce;Confirm=$confirm}
+        $activity.Dispose();$activity=$null
+        $result=Invoke-CafeGitHubHomeTrayFromVerifiedBoot $Boot
+        if($decision.Confirmed){return $result}
+        if($result -cnotin @('VerifiedTrayTrialFailed','RuntimeNotVerified','PersistentTrayProtocolMissing')){return 'TrayExitUnconfirmed'}
+        # The trial returned before dispatch; only now may the old tray start.
+        $null=& $select -Root $root -Lock $Boot.HandoffLock -Enrollment $record -Operation Rollback -Nonce $nonce
+        $Boot.Slot=$active;$Boot.UpdateTrial=$null
+        return Invoke-CafeGitHubHomeTrayFromVerifiedBoot $Boot
+    }catch{
+        if($began){return 'TrayExitUnconfirmed'}
+        # Invalid or unavailable downloads do not stop the working agent.
+        return Invoke-CafeGitHubHomeTrayAfterUnlock $Boot ([ref]$activity)
+    }finally{
+        $Boot.Slot=$active;$Boot.UpdateTrial=$null
+        if($activity){$activity.Dispose()}
+        if($candidate -and $candidate -isnot [string]){$candidate.Dispose()}
+    }
+}
+
+function Invoke-CafeGitHubHomeTrayAfterUnlock($Boot,[ref]$Lock) {
+    if($Lock.Value){$Lock.Value.Dispose();$Lock.Value=$null}
+    Invoke-CafeGitHubHomeTrayFromVerifiedBoot $Boot
+}
+
 function Invoke-CafeCommittedGitHubHomeAtSignIn {
     [CmdletBinding()]
     param(
@@ -722,7 +801,7 @@ function Invoke-CafeCommittedGitHubHomeAtSignIn {
     $boot=Open-CafeCommittedGitHubHomeAtSignIn @PSBoundParameters
     if($boot -is [string]){return $boot}
     try{
-        $exit=Invoke-CafeGitHubHomeTrayFromVerifiedBoot $boot
+        $exit=if($boot.PSObject.Properties['UpdateState'] -and $boot.UpdateState){Invoke-CafeGitHubHomeUpdateAtSignIn $boot}else{Invoke-CafeGitHubHomeTrayFromVerifiedBoot $boot}
         if($exit -isnot [string]){return 'TrayExitUnconfirmed'}
         return $exit
     }catch{return 'TrayFailed'}
@@ -743,6 +822,9 @@ function Write-CafeGitHubHomeBootReceipt($Context,$Policy,$Slot) {
         legacy=$Policy.ApprovedLegacyArgumentsSha256
         minimumVersion=$Policy.MinimumVersion;source=$Policy.ApprovedSourceSha;verifierPath=$Policy.VerifierPath
         rootPath=$Policy.TrustedRootPath;verifier=$Policy.IndependentVerifierSha256;root=$Policy.IndependentRootSha256}
+    if($Policy.ContainsKey('AllowAutomaticHomeUpdates') -and $Policy.AllowAutomaticHomeUpdates -eq $true){
+        $record.schema=3;$record.autoUpdates=$true
+    }
     $clear=$script:Utf8.GetBytes((ConvertTo-Json -InputObject $record -Compress))
     $entropy=$script:Utf8.GetBytes('CafeGithubHomeBoot-v1|'+$Context.Root.ToUpperInvariant())
     $bytes=[Security.Cryptography.ProtectedData]::Protect($clear,$entropy,[Security.Cryptography.DataProtectionScope]::CurrentUser)
@@ -766,6 +848,9 @@ function Read-CafeGitHubHomeBootReceipt($Context,[string]$Owner,[string]$Control
     $record=ConvertFrom-Json -InputObject $raw
     $canonical=[ordered]@{schema=2;owner=$Owner;controller=$Controller;version=$record.version;legacy=$record.legacy;minimumVersion=$record.minimumVersion
         source=$record.source;verifierPath=$record.verifierPath;rootPath=$record.rootPath;verifier=$record.verifier;root=$record.root}
+    if($record.schema -eq 3 -and $record.PSObject.Properties['autoUpdates'] -and $record.autoUpdates -is [bool] -and $record.autoUpdates){
+        $canonical.schema=3;$canonical.autoUpdates=$true
+    }
     if((ConvertTo-Json -InputObject $canonical -Compress) -cne $raw -or
        $record.source -isnot [string] -or $record.source -cnotmatch '\A[a-f0-9]{40}\z'){throw 'Wrong committed Home release identity.'}
     foreach($field in @('legacy','verifier','root')){

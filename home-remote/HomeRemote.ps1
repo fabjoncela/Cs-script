@@ -2,6 +2,7 @@
 # CAFE_MANAGED_STOP_ACK_V1
 # CAFE_HOME_OWNER_WORKER_GATE_V1
 # CAFE_GITHUB_MANAGED_HOME_TRAY_V1
+# CAFE_GITHUB_MANAGED_HOME_TRIAL_V1
 param(
     [ValidateSet('Configure','Agent','Disable')][string]$Mode = 'Configure',
     [string]$LauncherPath,
@@ -2426,6 +2427,22 @@ rkJggg==
     }finally{$stream.Dispose()}
 }
 
+function Confirm-HomeGitHubTrayUpdate($Managed,$Identity) {
+    if(-not $Managed -or -not $Managed['GitHubStartupOnly'] -or
+       -not $Managed.GitHubBoot.PSObject.Properties['UpdateTrial'] -or -not $Managed.GitHubBoot.UpdateTrial){return $true}
+    try{
+        $trial=$Managed.GitHubBoot.UpdateTrial
+        if($trial.Confirm -isnot [scriptblock] -or $trial.Nonce -cnotmatch '\A[a-f0-9]{64}\z' -or
+           -not (Test-HomeGitHubAgentDispatch $Managed -VerifyRelease) -or (Test-HomeAgentCS2Session)){return $false}
+        $paired=Read-HomeConfig
+        $answer=Call-Home $paired.Origin $paired.Token '/device/v2/poll' @{ready=$false;allowed=@()}
+        if(-not $answer -or $null -ne $answer.job -or (Test-HomeAgentCS2Session) -or
+           -not (Test-HomeGitHubAgentDispatch $Managed -VerifyRelease)){return $false}
+        $result=& $trial.Confirm $Managed.Version $Managed.GitHubBoot.Slot.SourceSha $trial.Nonce ([DateTime]::UtcNow.Ticks) $PID
+        return ($result -is [bool] -and $result)
+    }catch{return $false}
+}
+
 function Show-HomeAgentTray($Managed) {
     if(-not [Environment]::UserInteractive -or [Diagnostics.Process]::GetCurrentProcess().SessionId -eq 0){return}
     if(-not (Test-HomeMode) -or -not (Test-Path -LiteralPath $configPath -PathType Leaf)){return}
@@ -2522,8 +2539,6 @@ Invoke-HomeAgentWork $shared $signal $managedWorker
             agentPollIdentity=$agentPollIdentity
             actionsHome=$actionsHome; actionsBasic=$actionsBasic; actionsAdvanced=$actionsAdvanced; actionsSession=$actionsSession; revokePending=$revokePending; psExe=$psExe
         }).AddArgument($Managed)
-        $pending=$worker.BeginInvoke()
-
         $context=[Windows.Forms.ApplicationContext]::new()
         $menu=[Windows.Forms.ContextMenuStrip]::new()
         $tray=[Windows.Forms.NotifyIcon]::new()
@@ -2616,6 +2631,11 @@ Invoke-HomeAgentWork $shared $signal $managedWorker
             }
             & $refresh
         })
+        # A candidate cannot dispatch while its update is unconfirmed.
+        # Acquire the normal live agent mutexes and build the tray first,
+        # then require a fresh paired maintenance poll from this same process.
+        if(-not (Confirm-HomeGitHubTrayUpdate $Managed $agentPollIdentity)){return 'VerifiedTrayTrialFailed'}
+        $pending=$worker.BeginInvoke()
         & $refresh
         $timer.Start()
         $tray.Visible=$true
@@ -3279,7 +3299,7 @@ if($PSBoundParameters.ContainsKey('VerifiedGitHubBoot')){
     $context=New-HomeGitHubStartupContext $VerifiedGitHubBoot $PackageHash
     if(-not $context){throw 'A committed GitHub Home boot with held verified files is required.'}
     $result=Show-HomeAgentTray $context
-    if($result -ceq 'VerifiedTrayAlreadyRunning'){return $result}
+    if($result -cin @('VerifiedTrayAlreadyRunning','VerifiedTrayTrialFailed')){return $result}
     return 'VerifiedTrayClosed'
 }
 if($PSBoundParameters.ContainsKey('GitHubProbeNonce')){
