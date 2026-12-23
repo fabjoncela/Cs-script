@@ -919,6 +919,117 @@ function New-CafeGitHubHomeControllerRebindPlan($Context,[string]$Owner,[string]
         JournalBytes=[byte[]](Protect-CafeHomeSignInJournal $Context $journal)}
 }
 
+# The deployment adapter must hold the native handoff and activity locks and
+# verify the task is idle. Both controllers honor this pending marker on boot.
+function Invoke-CafeControllerRebindFileSet($Context,$Plan,[byte[]]$Image,[string]$PreviousController,[string]$NextController,[scriptblock]$Gate) {
+    if(-not (Test-CafeHomeSignInGate $Gate)){return 'Deferred'}
+    $targets=Get-CafeControllerRebindTargets $Context
+    $marker=Join-Path $Context.Root 'github-home-handoff.pending'
+    $recovery=Join-Path $Context.Root 'github-home-controller-rebind.v1'
+    $core=$script:Core
+    & $core {param($m,$r) Assert-CafeManagedPath $m -MayBeMissing; Assert-CafeManagedPath $r -MayBeMissing} $marker $recovery
+    if([IO.File]::Exists($marker) -or [IO.File]::Exists($recovery)){return 'RecoveryRequired'}
+    $data=@($Image,$Plan.ActiveBytes,$Plan.JournalBytes)
+    $records=@(for($i=0;$i -lt $targets.Count;$i++){
+        $old=& $core {param($p) ,(Read-CafeManagedBytes $p 8MB)} $targets[$i]
+        $oldDigest=& $core {param($b) Get-CafeManagedSHA $b} $old
+        $nextDigest=& $core {param($b) Get-CafeManagedSHA $b} $data[$i]
+        if($i -eq 0 -and ($oldDigest -cne $PreviousController -or $nextDigest -cne $NextController)){throw 'Controller identity changed.'}
+        [ordered]@{old=[Convert]::ToBase64String($old);before=$oldDigest;after=$nextDigest}
+    })
+    if(-not (Test-CafeHomeSignInGate $Gate)){return 'Deferred'}
+    $id=[guid]::NewGuid().ToString('N')
+    $state=[ordered]@{schema=1;id=$id;items=$records}
+    $proof=Protect-CafeControllerRebindRecovery $Context $state
+    Publish-CafeControllerRebindFile $recovery $proof
+    Publish-CafeControllerRebindFile $marker ($script:Utf8.GetBytes('controller-rebind:'+ $id))
+    try{
+        for($i=0;$i -lt $targets.Count;$i++){
+            if(-not (Test-CafeHomeSignInGate $Gate)){throw 'The startup window is no longer idle.'}
+            Set-CafeControllerRebindFile $targets[$i] $data[$i] $records[$i].before
+        }
+        [IO.File]::Delete($marker)
+        return 'ControllerStagedForHealthCheck'
+    }catch{
+        # Leaving the marker in place is safer than starting a mixed version.
+        # The restore path only accepts the authenticated old and new files.
+        return 'RecoveryRequired'
+    }
+}
+
+function Get-CafeControllerRebindTargets($Context) {
+    @((Join-Path $Context.Root 'entry\CafeManagedUpdateHost.exe'),
+        (Join-Path $Context.Root 'github-home-active.v1'),$Context.File)
+}
+
+function Protect-CafeControllerRebindRecovery($Context,$State) {
+    Add-Type -AssemblyName System.Security
+    $entropy=$script:Utf8.GetBytes('CafeGitHubHomeControllerRebind-v1|'+$Context.Root.ToUpperInvariant())
+    $bytes=$script:Utf8.GetBytes((ConvertTo-Json -InputObject $State -Depth 5 -Compress))
+    [Security.Cryptography.ProtectedData]::Protect($bytes,$entropy,[Security.Cryptography.DataProtectionScope]::CurrentUser)
+}
+
+function Write-CafeControllerRebindFile([string]$Path,[byte[]]$Bytes) {
+    $f=[IO.FileStream]::new($Path,'CreateNew','Write','None')
+    try{$f.Write($Bytes,0,$Bytes.Length);$f.Flush($true)}finally{$f.Dispose()}
+}
+
+function Publish-CafeControllerRebindFile([string]$Path,[byte[]]$Bytes) {
+    $temp=Join-Path ([IO.Path]::GetDirectoryName($Path)) ('.rebind-'+[guid]::NewGuid().ToString('N'))
+    try{
+        Write-CafeControllerRebindFile $temp $Bytes
+        [IO.File]::Move($temp,$Path)
+    }finally{[IO.File]::Delete($temp)}
+}
+
+function Set-CafeControllerRebindFile([string]$Path,[byte[]]$Bytes,[string]$Expected) {
+    $core=$script:Core
+    $temp=Join-Path ([IO.Path]::GetDirectoryName($Path)) ('.rebind-'+[guid]::NewGuid().ToString('N'))
+    Write-CafeControllerRebindFile $temp $Bytes
+    try{
+        $current=& $core {param($p) Get-CafeManagedSHA (Read-CafeManagedBytes $p 8MB)} $Path
+        if($current -cne $Expected){throw 'The installed Home file changed.'}
+        [IO.File]::Replace($temp,$Path,[NullString]::Value)
+    }finally{[IO.File]::Delete($temp)}
+}
+
+function Restore-CafeControllerRebindFileSet($Context,[scriptblock]$Gate) {
+    if(-not (Test-CafeHomeSignInGate $Gate)){return 'Deferred'}
+    $targets=Get-CafeControllerRebindTargets $Context
+    $marker=Join-Path $Context.Root 'github-home-handoff.pending'
+    $recovery=Join-Path $Context.Root 'github-home-controller-rebind.v1'
+    $core=$script:Core
+    try{
+        Add-Type -AssemblyName System.Security
+        $protected=& $core {param($p) ,(Read-CafeManagedBytes $p 14MB)} $recovery
+        $entropy=$script:Utf8.GetBytes('CafeGitHubHomeControllerRebind-v1|'+$Context.Root.ToUpperInvariant())
+        $clear=[Security.Cryptography.ProtectedData]::Unprotect($protected,$entropy,[Security.Cryptography.DataProtectionScope]::CurrentUser)
+        $state=ConvertFrom-Json -InputObject ($script:Utf8.GetString($clear))
+        if($state.schema -ne 1 -or $state.id -cnotmatch '\A[a-f0-9]{32}\z' -or $state.items.Count -ne $targets.Count){return 'RecoveryRequired'}
+        $markerText='controller-rebind:'+$state.id
+        & $core {param($p) Assert-CafeManagedPath $p -MayBeMissing} $marker
+        $present=[IO.File]::Exists($marker)
+        if($present -and $script:Utf8.GetString((& $core {param($p) ,(Read-CafeManagedBytes $p 256)} $marker)) -cne $markerText){return 'RecoveryRequired'}
+        $rows=@(for($i=0;$i -lt $targets.Count;$i++){
+            $r=$state.items[$i]
+            $old=[Convert]::FromBase64String($r.old)
+            $oldDigest=& $core {param($b) Get-CafeManagedSHA $b} $old
+            $live=& $core {param($p) Get-CafeManagedSHA (Read-CafeManagedBytes $p 8MB)} $targets[$i]
+            if($oldDigest -cne $r.before -or $live -cnotin @($r.before,$r.after)){throw 'Unexpected installed file during recovery.'}
+            @{Bytes=$old;Live=$live;Before=$r.before}
+        })
+        if(-not (Test-CafeHomeSignInGate $Gate)){return 'Deferred'}
+        if(-not $present){Publish-CafeControllerRebindFile $marker ($script:Utf8.GetBytes($markerText))}
+        for($i=0;$i -lt $targets.Count;$i++){
+            if(-not (Test-CafeHomeSignInGate $Gate)){return 'RecoveryRequired'}
+            if($rows[$i].Live -cne $rows[$i].Before){Set-CafeControllerRebindFile $targets[$i] $rows[$i].Bytes $rows[$i].Live}
+        }
+        [IO.File]::Delete($marker)
+        [IO.File]::Delete($recovery)
+        return 'PreviousControllerRestored'
+    }catch{return 'RecoveryRequired'}
+}
+
 function Protect-CafeGitHubHomeBootRecord($Context,$Record) {
     Add-Type -AssemblyName System.Security
     $clear=$script:Utf8.GetBytes((ConvertTo-Json -InputObject $Record -Compress))

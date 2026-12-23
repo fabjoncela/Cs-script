@@ -234,6 +234,38 @@ try{
             if((Get-FileHash -LiteralPath $boot).Hash -cne $oldBootHash -or (Get-FileHash -LiteralPath $rebindContext.File).Hash -cne $oldJournalHash){
                 throw 'Planning changed the current enrollment.'
             }
+            $entry=Join-Path $folder 'entry'
+            $null=[IO.Directory]::CreateDirectory($entry)
+            $fixtureExe=Join-Path $entry 'CafeManagedUpdateHost.exe'
+            $fixtureOld=$script:Utf8.GetBytes('old fixture controller, not executable')
+            $fixtureNew=$script:Utf8.GetBytes('new fixture controller, not executable')
+            [IO.File]::WriteAllBytes($fixtureExe,$fixtureOld)
+            $previous=& $script:Core {param($b) Get-CafeManagedSHA $b} $fixtureOld
+            $next=& $script:Core {param($b) Get-CafeManagedSHA $b} $fixtureNew
+            try{
+                $calls=@{Value=0}
+                $gate={$calls.Value++;return ($calls.Value -lt 4)}.GetNewClosure()
+                if((Invoke-CafeControllerRebindFileSet $rebindContext $plan $fixtureNew $previous $next $gate) -cne 'RecoveryRequired'){
+                    throw 'Interrupted replacement did not retain recovery.'
+                }
+                if((Get-FileHash -LiteralPath $fixtureExe).Hash.ToLowerInvariant() -cne $next -or
+                   (Get-FileHash -LiteralPath $boot).Hash -cne $oldBootHash){throw 'Fixture did not reach the intended interruption.'}
+                if((Restore-CafeControllerRebindFileSet $rebindContext {$true}) -cne 'PreviousControllerRestored'){
+                    throw 'Protected recovery could not undo a partial replacement.'
+                }
+                if((Invoke-CafeControllerRebindFileSet $rebindContext $plan $fixtureNew $previous $next {$true}) -cne 'ControllerStagedForHealthCheck'){
+                    throw 'Verified file set could not be staged.'
+                }
+                if((Restore-CafeControllerRebindFileSet $rebindContext {$true}) -cne 'PreviousControllerRestored' -or
+                   (Get-FileHash -LiteralPath $fixtureExe).Hash.ToLowerInvariant() -cne $previous -or
+                   (Get-FileHash -LiteralPath $boot).Hash -cne $oldBootHash -or
+                   (Get-FileHash -LiteralPath $rebindContext.File).Hash -cne $oldJournalHash){throw 'Full replacement did not roll back exactly.'}
+            }finally{
+                [IO.File]::Delete($fixtureExe)
+                [IO.File]::Delete((Join-Path $folder 'github-home-handoff.pending'))
+                [IO.File]::Delete((Join-Path $folder 'github-home-controller-rebind.v1'))
+                [IO.Directory]::Delete($entry)
+            }
             [IO.File]::WriteAllBytes($boot,$plan.ActiveBytes)
             [IO.File]::WriteAllBytes($rebindContext.File,$plan.JournalBytes)
             $newBinding=Read-CafeGitHubHomeBootReceipt $rebindContext $policy.Owner $newDigest
