@@ -1,0 +1,474 @@
+#Requires -Version 5.1
+# Operator/desktop code must be independently authenticated before it runs.
+# Neither the legacy BAT nor the downloaded core runtime enrolls a verifier.
+Set-StrictMode -Version Latest
+$ErrorActionPreference='Stop'
+$script:Core=Import-Module (Join-Path $PSScriptRoot '../../home-remote/managed/CafeManagedCore.psm1') -PassThru -DisableNameChecking
+$script:Runtime=Import-Module (Join-Path $PSScriptRoot 'CafeManagedGitHubRuntimeAttestation.psm1') -PassThru -DisableNameChecking
+$script:CoreEntryFiles=@(
+    'launcher\managed\CafeManagedGitHubCoreFirstInstall.psm1',
+    'launcher\managed\CafeManagedGitHubRuntimeAttestation.psm1',
+    'launcher\managed\CafeManagedGitHubReleaseLocator.psm1',
+    'launcher\managed\CafeManagedInstallerAttestation.psm1',
+    'home-remote\managed\CafeManagedCore.psm1'
+)
+
+function Get-CoreProfile {
+    $local=[Environment]::GetFolderPath([Environment+SpecialFolder]::LocalApplicationData)
+    if(-not $local -or $local -ine $env:LOCALAPPDATA -or -not [Environment]::UserInteractive -or
+       $env:CAFE_LAUNCHER_TEST_MODE -ceq '1' -or $env:CAFE_MANAGED_LAUNCH -ceq '1' -or
+       $env:CAFE_SHARED_VERIFIED_PAYLOAD -ceq '1'){throw 'A normal local Cafe session is required.'}
+    $id=[Security.Principal.WindowsIdentity]::GetCurrent()
+    $p=[Diagnostics.Process]::GetCurrentProcess()
+    try{
+        if($p.SessionId -eq 0 -or -not $id.IsAuthenticated -or $id.IsSystem -or -not $id.User -or
+           ([Security.Principal.WindowsPrincipal]::new($id)).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)){
+            throw 'Use the Internet Cafe account without administrator elevation.'
+        }
+        $local=& $script:Core {param($p) Get-CafeManagedRoot $p} $local
+        [pscustomobject]@{Parent=(Join-Path $local 'CafeLauncher');Owner=$id.User.Value}
+    }finally{$p.Dispose();$id.Dispose()}
+}
+
+function Assert-CoreMode([string]$CafeProfile) {
+    & $script:Core {
+        param($r)
+        Assert-CafeManagedPath $r -Directory -MayBeMissing
+        $remote=Join-Path $r 'HomeRemote'
+        Assert-CafeManagedPath $remote -Directory -MayBeMissing
+        foreach($leaf in @('Device.json','UnpairPending')){
+            if(Test-CafeManagedExists (Join-Path $remote $leaf)){throw 'Use the separate Home Mode setup.'}
+        }
+        $settings=Join-Path $r 'DeviceSettings.json'
+        if(Test-CafeManagedExists $settings){
+            $bytes=Read-CafeManagedBytes $settings 64KB
+            $mode=([Text.UTF8Encoding]::new($false,$true).GetString($bytes)|ConvertFrom-Json).Environment
+            if($mode -cne 'InternetCafe'){throw 'Use the separate Home Mode setup.'}
+        }
+    } $CafeProfile
+}
+
+function Get-CoreHash([byte[]]$Bytes) {
+    & $script:Core {param($b) Get-CafeManagedSHA $b} $Bytes
+}
+
+function Read-CoreFile([string]$Path,[long]$Max) {
+    & $script:Core {param($p,$size) ,(Read-CafeManagedBytes $p $size)} $Path $Max
+}
+
+function Write-CoreNewFile([string]$Path,[byte[]]$Bytes) {
+    $f=[IO.FileStream]::new($Path,'CreateNew','Write','None')
+    try{$f.Write($Bytes,0,$Bytes.Length);$f.Flush($true)}finally{$f.Dispose()}
+}
+
+function Get-CoreLauncherScript($Slot) {
+    if($Slot.Status -cne 'RetainedProofVerifiedHeld' -or $Slot.Family -cne 'Core' -or $Slot.AgentPath){
+        throw 'This is not a held, verified Core runtime.'
+    }
+    $h=@($Slot.Handles|Where-Object { $_.Name -ieq $Slot.LauncherPath -and $_.CanRead -and -not $_.CanWrite })
+    if($h.Count -ne 1 -or $h[0].Length -gt 4MB){throw 'Verified launcher handle is absent.'}
+    $h[0].Position=0
+    $bytes=& $script:Core {param($f) ,(Read-CafeManagedExactStream $f ([int]$f.Length))} $h[0]
+    if((Get-CoreHash $bytes) -cne $Slot.LauncherSha256){throw 'Held Cafe launcher does not match its proof.'}
+    $lines=[Text.UTF8Encoding]::new($false,$true).GetString($bytes) -split '\r\n'
+    $i=[Array]::IndexOf($lines,'# POWERSHELL_GUI')
+    if($i -lt 1 -or $i -ge 32 -or $i -eq $lines.Length-1){throw 'Invalid Cafe launcher payload.'}
+    $code=$lines[($i+1)..($lines.Length-1)] -join ([string][char]13+[char]10)
+    $errors=$null
+    $null=[Management.Automation.Language.Parser]::ParseInput($code,[ref]$null,[ref]$errors)
+    if($errors.Count){throw 'Invalid Cafe launcher syntax.'}
+    [scriptblock]::Create($code)
+}
+
+function New-CoreEntryPlan([string]$Owner,[hashtable]$Enrollment) {
+    $source=Split-Path -Parent (Split-Path -Parent $PSScriptRoot)
+    $files=[ordered]@{}
+    $pins=[ordered]@{}
+    foreach($leaf in $script:CoreEntryFiles){
+        $bytes=Read-CoreFile (Join-Path $source $leaf) 256KB
+        $files[$leaf]=$bytes
+        $pins[$leaf]=Get-CoreHash $bytes
+    }
+    $defs=($script:CoreEntryFiles|ForEach-Object{"'"+$_+"'='"+$pins[$_]+"'"}) -join ';'
+    $bootstrap=@'
+$ErrorActionPreference='Stop'
+$held=[Collections.Generic.List[IO.FileStream]]::new()
+try{
+ $p=[Environment]::GetFolderPath('LocalApplicationData')
+ if(!$p -or $p -ine $env:LOCALAPPDATA -or ([IO.DriveInfo]::new([IO.Path]::GetPathRoot($p))).DriveType -ne [IO.DriveType]::Fixed){exit 31}
+ $base=Join-Path $p 'CafeLauncher\Managed\github-core'
+ $pins=@{__FILES__}
+ foreach($leaf in $pins.Keys){
+  $f=Join-Path $base $leaf
+  for($k=$f;$k;$k=[IO.Path]::GetDirectoryName($k)){
+   $a=[IO.File]::GetAttributes($k)
+   if(($a -band [IO.FileAttributes]::ReparsePoint) -or ([bool]($a -band [IO.FileAttributes]::Directory) -ne ($k -ine $f))){exit 31}
+  }
+  $h=[IO.FileStream]::new($f,'Open','Read','Read');$held.Add($h)
+  if($h.Length -lt 1 -or $h.Length -gt 256KB){exit 31}
+  $s=[Security.Cryptography.SHA256]::Create()
+  try{$digest=[BitConverter]::ToString($s.ComputeHash($h)).Replace('-','').ToLowerInvariant()}finally{$s.Dispose()}
+  if($digest -cne $pins[$leaf]){exit 31}
+ }
+ Import-Module -Name (Join-Path $base 'launcher\managed\CafeManagedGitHubCoreFirstInstall.psm1') -DisableNameChecking
+ Start-CafeGitHubCoreDesktop -Owner '__OWNER__' -Version '__VERSION__' -MinimumVersion '__FLOOR__' -Source '__SOURCE__' -GhPin '__GH__' -RootPin '__ROOT__'
+ exit 0
+}catch{
+ try{Add-Type -AssemblyName System.Windows.Forms;[void][Windows.Forms.MessageBox]::Show('Managed Cafe could not be verified. Your original portable Cafe is unchanged.','Cafe')}catch{}
+ exit 31
+}finally{foreach($h in $held){$h.Dispose()}}
+'@
+    $bootstrap=$bootstrap.Replace('__FILES__',$defs).Replace('__OWNER__',$Owner).Replace('__VERSION__',$Enrollment.Version)
+    $bootstrap=$bootstrap.Replace('__FLOOR__',$Enrollment.MinimumVersion).Replace('__SOURCE__',$Enrollment.ApprovedSourceSha)
+    $bootstrap=$bootstrap.Replace('__GH__',$Enrollment.IndependentVerifierSha256).Replace('__ROOT__',$Enrollment.IndependentRootSha256)
+    $errors=$null
+    $null=[Management.Automation.Language.Parser]::ParseInput($bootstrap,[ref]$null,[ref]$errors)
+    if($errors.Count){throw 'Invalid generated Cafe desktop route.'}
+    $encoded=[Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($bootstrap))
+    $command='"%SystemRoot%\System32\WindowsPowerShell\v1.0\powershell.exe" -NoLogo -NoProfile -NonInteractive -STA -WindowStyle Hidden -EncodedCommand '+$encoded
+    if($command.Length -gt 7800){throw 'Cafe desktop route exceeds the Windows command-line budget.'}
+    $bytes=[Text.Encoding]::ASCII.GetBytes((('@echo off',$command,'@exit /b %ERRORLEVEL%','') -join ([string][char]13+[char]10)))
+    return @{Entry=$bytes;Files=$files;Pins=$pins;Digest=(Get-CoreHash $bytes)}
+}
+
+function Install-CoreRoutes([string]$CafeProfile,[string]$Desktop,[string]$Owner,$Policy,$Trust,$Plan,[scriptblock]$BeforeCommit) {
+    $root=Join-Path $CafeProfile 'Managed'
+    & $script:Core {param($p) Assert-CafeManagedPath $p -Directory -MayBeMissing} $root
+    if([IO.Directory]::Exists($root)){return [pscustomobject]@{Status='AlreadyProvisioned';Shortcut='NotAttempted'}}
+    $stage=Join-Path $CafeProfile ('.github-core-install-'+[guid]::NewGuid().ToString('N'))
+    & $script:Core {param($p) Assert-CafeManagedPath $p -Directory -MayBeMissing} $stage
+    if([IO.Directory]::Exists($stage)){throw 'Unexpected staging directory.'}
+    $null=[IO.Directory]::CreateDirectory($stage)
+    $leaves=[Collections.Generic.List[string]]::new()
+    $dirs=[Collections.Generic.List[string]]::new()
+    $dirs.Add($stage)
+    try{
+        $state=New-CoreStateContext $root $Policy $Owner
+        $file=Join-Path $stage 'github-core-state.v1'
+        Write-CoreNewFile $file (Get-CoreStateBytes $state (New-CoreInitialState $state))
+        $leaves.Add($file)
+        foreach($pair in @(
+            @{Folder='entry';Files=@{'cafe.bat'=$Plan.Entry}},
+            @{Folder='github-core\trust';Files=$Trust},
+            @{Folder='github-core';Files=$Plan.Files}
+        )){
+            foreach($leaf in $pair.Files.Keys){
+                $path=Join-Path (Join-Path $stage $pair.Folder) $leaf
+                $parent=[IO.Path]::GetDirectoryName($path)
+                $new=[Collections.Generic.List[string]]::new()
+                for($d=$parent; -not [IO.Directory]::Exists($d); $d=[IO.Path]::GetDirectoryName($d)){$new.Add($d)}
+                for($i=$new.Count-1;$i -ge 0;$i--){
+                    $null=[IO.Directory]::CreateDirectory($new[$i])
+                    $dirs.Add($new[$i])
+                }
+                & $script:Core {param($p) Assert-CafeManagedPath $p -Directory} $parent
+                Write-CoreNewFile $path $pair.Files[$leaf]
+                $leaves.Add($path)
+            }
+        }
+        $before=& $BeforeCommit
+        if($before -isnot [bool] -or -not $before){return [pscustomobject]@{Status='DeferredBusy';Shortcut='NotAttempted'}}
+        # Do not write shared-launch.json: the old RSA route and portable BAT
+        # remain independent. The stable route is exposed only after commit.
+        [IO.Directory]::Move($stage,$root)
+        $stage=$null
+    }finally{
+        if($stage){
+            for($i=$leaves.Count-1;$i -ge 0;$i--){
+                & $script:Core {param($p) Assert-CafeManagedPath $p -MayBeMissing} $leaves[$i]
+                [IO.File]::Delete($leaves[$i])
+            }
+            for($i=$dirs.Count-1;$i -ge 0;$i--){
+                & $script:Core {param($p) Assert-CafeManagedPath $p -Directory} $dirs[$i]
+                [IO.Directory]::Delete($dirs[$i],$false)
+            }
+        }
+    }
+    $shortcut=Import-Module (Join-Path $PSScriptRoot 'CafeManagedShortcut.psm1') -PassThru -DisableNameChecking
+    $link=& $shortcut {param($r,$d,$h) Publish-CafeShortcutAt $r $d $h} $root $Desktop $Plan.Digest
+    [pscustomobject]@{Status='Installed';Shortcut=$link.Status;Runtime=$Policy.Version}
+}
+
+function Install-CafeGitHubCoreFirst {
+    [CmdletBinding(SupportsShouldProcess,ConfirmImpact='High')]
+    param(
+        [Parameter(Mandatory)][ValidatePattern('\A[0-9.]+\z')][string]$Version,
+        [Parameter(Mandatory)][ValidatePattern('\A[0-9.]+\z')][string]$MinimumVersion,
+        [Parameter(Mandatory)][ValidatePattern('\A[a-f0-9]{40}\z')][string]$ApprovedSourceSha,
+        [Parameter(Mandatory)][string]$ReleaseDirectory,
+        [Parameter(Mandatory)][string]$VerifierPath,
+        [Parameter(Mandatory)][string]$TrustedRootPath,
+        [Parameter(Mandatory)][ValidatePattern('\A[a-f0-9]{64}\z')][string]$IndependentVerifierSha256,
+        [Parameter(Mandatory)][ValidatePattern('\A[a-f0-9]{64}\z')][string]$IndependentRootSha256,
+        [Parameter(Mandatory)][switch]$ExplicitConsent
+    )
+    if(-not $ExplicitConsent){return 'NotAuthorized'}
+    $account=Get-CoreProfile
+    $parent=$account.Parent
+    Assert-CoreMode $parent
+    $root=Join-Path $parent 'Managed'
+    & $script:Core {param($p) Assert-CafeManagedPath $p -Directory -MayBeMissing} $root
+    if([IO.Directory]::Exists($root)){return 'AlreadyProvisioned'}
+    if(Get-Process -Name cs2 -ErrorAction SilentlyContinue){return 'DeferredBusy'}
+    if(-not $PSCmdlet.ShouldProcess('This Windows account','Set up verified Managed Cafe and create its Desktop shortcut')){return 'NotAuthorized'}
+    $intake=@{Family='Core';Version=$Version;MinimumVersion=$MinimumVersion;
+        VerifierPath=$VerifierPath;TrustedRootPath=$TrustedRootPath;
+        IndependentVerifierSha256=$IndependentVerifierSha256;IndependentRootSha256=$IndependentRootSha256}
+    $first=Test-CafePublishedGitHubRuntime @intake -ReleaseDirectory $ReleaseDirectory
+    if($first.Status -cne 'PublishedProofVerifiedNotInstalled' -or $first.SourceSha -cne $ApprovedSourceSha){
+        throw 'This is not the independently approved first Cafe runtime.'
+    }
+    $policy=$intake.Clone();$policy.ApprovedSourceSha=$ApprovedSourceSha
+    $trust=@{}
+    foreach($item in @(@{Leaf='gh.exe';Path=$VerifierPath;Pin=$IndependentVerifierSha256;Max=128MB},
+                     @{Leaf='trusted-root.jsonl';Path=$TrustedRootPath;Pin=$IndependentRootSha256;Max=2MB})){
+        if([IO.Path]::GetFileName($item.Path) -cne $item.Leaf){throw 'Unexpected verifier or root filename.'}
+        $content=Read-CoreFile $item.Path $item.Max
+        if((Get-CoreHash $content) -cne $item.Pin){throw 'Installer trust did not match independently approved bytes.'}
+        $trust[$item.Leaf]=$content
+    }
+    $plan=New-CoreEntryPlan $account.Owner $policy
+    $lockPath=Join-Path $parent 'github-core-first-install.lock'
+    & $script:Core {param($p) Assert-CafeManagedPath $p -Directory -MayBeMissing} $parent
+    $null=[IO.Directory]::CreateDirectory($parent)
+    & $script:Core {param($p) Assert-CafeManagedPath $p -MayBeMissing} $lockPath
+    $lock=[IO.FileStream]::new($lockPath,'OpenOrCreate','ReadWrite','None')
+    $slot=$null
+    try{
+        if([IO.Directory]::Exists($root)){return 'AlreadyProvisioned'}
+        $intakeRoot=& $script:Runtime {Get-CafePublishedRuntimeIntakeRoot 'Core'}
+        $slotPath=Join-Path $intakeRoot ('cafe-core-runtime-'+$Version)
+        if(-not [IO.Directory]::Exists($slotPath)){
+            $saved=Save-CafePublishedGitHubRuntime @intake -ReleaseDirectory $ReleaseDirectory
+            if($saved.Status -cne 'PublishedProofStagedNotInstalled' -or $saved.SourceSha -cne $ApprovedSourceSha){
+                throw 'The staged first Cafe runtime did not match approval.'
+            }
+        }
+        $slot=Open-CafePublishedGitHubRuntimeSlot @policy
+        $null=Get-CoreLauncherScript $slot
+        $desktop=[Environment]::GetFolderPath([Environment+SpecialFolder]::DesktopDirectory)
+        Install-CoreRoutes $parent $desktop $account.Owner $policy $trust $plan {
+            Assert-CoreMode $parent
+            return (-not [bool](Get-Process -Name cs2 -ErrorAction SilentlyContinue))
+        }
+    }finally{if($slot){$slot.Dispose()};$lock.Dispose()}
+}
+
+
+function New-CoreStateContext([string]$Managed,$Policy,[string]$Owner) {
+    $text='CafeGitHubCoreState-v1|'+$Managed.ToUpperInvariant()+'|'+$Owner+'|'+$Policy.Version+'|'+$Policy.ApprovedSourceSha+'|'+$Policy.IndependentVerifierSha256+'|'+$Policy.IndependentRootSha256
+    @{Path=(Join-Path $Managed 'github-core-state.v1');Entropy=[Text.Encoding]::UTF8.GetBytes($text);
+      BaseVersion=$Policy.Version;BaseSource=$Policy.ApprovedSourceSha}
+}
+function New-CoreInitialState($Context) {
+    [ordered]@{Schema=1;Active=$Context.BaseVersion;Source=$Context.BaseSource;
+        High=$Context.BaseVersion;Previous='';PreviousSource=''}
+}
+function Get-CoreVersion([string]$Version) {
+    & $script:Core {param($v) Get-CafeManagedVersion $v} $Version
+}
+function Assert-CoreState($Context,$State) {
+    $base=Get-CoreVersion $Context.BaseVersion
+    $active=Get-CoreVersion $State.Active
+    $high=Get-CoreVersion $State.High
+    if($active -lt $base -or $active -gt $high -or $State.Source -cnotmatch '\A[a-f0-9]{40}\z' -or
+       ($active -eq $base -and $State.Source -cne $Context.BaseSource)){
+        throw 'Invalid confirmed Core update state.'
+    }
+    if($State.Previous){
+        $previous=Get-CoreVersion $State.Previous
+        if($previous -lt $base -or $previous -ge $active -or $State.PreviousSource -cnotmatch '\A[a-f0-9]{40}\z' -or
+           ($previous -eq $base -and $State.PreviousSource -cne $Context.BaseSource)){
+            throw 'Invalid previous Core version.'
+        }
+    }elseif($State.PreviousSource){throw 'Unexpected previous Core source.'}
+}
+function Get-CoreStateBytes($Context,$State) {
+    Assert-CoreState $Context $State
+    Add-Type -AssemblyName System.Security
+    $raw=[Text.Encoding]::UTF8.GetBytes((ConvertTo-Json -InputObject $State -Compress))
+    return ,([Security.Cryptography.ProtectedData]::Protect($raw,$Context.Entropy,[Security.Cryptography.DataProtectionScope]::CurrentUser))
+}
+function Read-CoreState($Context) {
+    Add-Type -AssemblyName System.Security
+    $sealed=Read-CoreFile $Context.Path 16KB
+    $clear=[Security.Cryptography.ProtectedData]::Unprotect($sealed,$Context.Entropy,[Security.Cryptography.DataProtectionScope]::CurrentUser)
+    $raw=[Text.UTF8Encoding]::new($false,$true).GetString($clear)
+    $doc=ConvertFrom-Json -InputObject $raw
+    $s=[ordered]@{Schema=1;Active=[string]$doc.Active;Source=[string]$doc.Source;High=[string]$doc.High;
+        Previous=[string]$doc.Previous;PreviousSource=[string]$doc.PreviousSource}
+    if((ConvertTo-Json -InputObject $s -Compress) -cne $raw){throw 'Invalid protected Cafe Core state.'}
+    Assert-CoreState $Context $s
+    return $s
+}
+function Write-CoreState($Context,$State) {
+    & $script:Core {param($p) Assert-CafeManagedPath $p} $Context.Path
+    $tmp=Join-Path ([IO.Path]::GetDirectoryName($Context.Path)) ('.github-core-state-'+[guid]::NewGuid().ToString('N'))
+    Write-CoreNewFile $tmp (Get-CoreStateBytes $Context $State)
+    try{[IO.File]::Replace($tmp,$Context.Path,[NullString]::Value)}
+    finally{[IO.File]::Delete($tmp)}
+}
+function Open-CoreDesktopSlot($Policy,[string]$Version,[string]$Source) {
+    $request=$Policy.Clone()
+    $request.Version=$Version
+    $request.ApprovedSourceSha=$Source
+    Open-CafePublishedGitHubRuntimeSlot @request
+}
+function Invoke-CoreDesktopSelection($Context,$Policy,[scriptblock]$Open,[scriptblock]$Stage,
+                                     [scriptblock]$Consent,[scriptblock]$Launch,[scriptblock]$Idle) {
+    $current=$null;$candidate=$null
+    try{
+        $s=Read-CoreState $Context
+        try{$current=& $Open $Policy $s.Active $s.Source}
+        catch{
+            if(-not $s.Previous){throw}
+            $current=& $Open $Policy $s.Previous $s.PreviousSource
+            $s.Active=$s.Previous;$s.Source=$s.PreviousSource;$s.Previous='';$s.PreviousSource=''
+            Write-CoreState $Context $s
+        }
+        if((& $Idle) -eq $true){
+            # Discovery or proof failure is not an instruction to replace the
+            # active version. The opened old slot is verified without network.
+            try{$candidate=& $Stage $Policy $s.High}catch{$candidate=$null}
+            if($candidate -isnot [string] -and $candidate -and
+               $candidate.Status -ceq 'RetainedProofVerifiedHeld' -and $candidate.Family -ceq 'Core' -and
+               (Get-CoreVersion $candidate.Version) -gt (Get-CoreVersion $s.High) -and
+               (& $Consent $s.Active $candidate.Version) -eq $true -and (& $Idle) -eq $true){
+                # Commit only after a normal launch and close. If interrupted,
+                # the original remains active; the high-water floor prevents a loop.
+                $s.High=$candidate.Version
+                Write-CoreState $Context $s
+                $success=$false
+                try{$success=((& $Launch $candidate) -eq $true)}catch{}
+                if($success){
+                    $s.Previous=$s.Active;$s.PreviousSource=$s.Source
+                    $s.Active=$candidate.Version;$s.Source=$candidate.SourceSha
+                    Write-CoreState $Context $s
+                    return 'Updated'
+                }
+                # Actions already taken by the user are not replayed. Fallback
+                # means opening the separately verified prior Cafe UI only.
+                if((& $Idle) -ne $true){return 'PreviousKept'}
+                if((& $Launch $current) -ne $true){throw 'The previous verified Cafe could not start.'}
+                return 'PreviousKept'
+            }
+        }
+        if((& $Launch $current) -ne $true){throw 'The previous verified Cafe could not start.'}
+        return 'Closed'
+    }finally{
+        if($candidate -is [IDisposable]){$candidate.Dispose()}
+        elseif($candidate -and $candidate -isnot [string] -and $candidate.PSObject.Methods['Dispose']){$candidate.Dispose()}
+        if($current){$current.Dispose()}
+    }
+}
+
+function Invoke-CoreLauncherChild($Slot,[string]$WindowLock) {
+    # The caller keeps the exact slot/proof handles open through the child.
+    # A clean child exit is required before promoting a candidate; its process
+    # cannot leave partially loaded GUI types in the fallback's new process.
+    $null=Get-CoreLauncherScript $Slot
+    $runner=@'
+$ErrorActionPreference='Stop'
+$lease=$null
+try{
+    $path='__CAFE_PAYLOAD__'
+    $lock='__WINDOW_LOCK__'
+    foreach($file in @($path,$lock)){
+        for($p=$file;$p;$p=[IO.Path]::GetDirectoryName($p)){
+            try{$f=[IO.File]::GetAttributes($p)}
+            catch [IO.FileNotFoundException]{if($p -ceq $lock){continue};throw}
+            if(($f -band [IO.FileAttributes]::ReparsePoint) -or
+               [bool]($f -band [IO.FileAttributes]::Directory) -ne ($p -ine $file)){throw 'Invalid managed path.'}
+        }
+    }
+    $lease=[IO.FileStream]::new($lock,'OpenOrCreate','ReadWrite','None')
+    $file=[IO.FileStream]::new($path,'Open','Read','Read')
+    try{
+        if($file.Length -lt 1 -or $file.Length -gt 4MB){throw 'Unexpected payload length.'}
+        $body=[byte[]]::new([int]$file.Length)
+        for($at=0;$at -lt $body.Length;$at+=$n){
+            $n=$file.Read($body,$at,$body.Length-$at)
+            if($n -le 0){throw 'Incomplete payload.'}
+        }
+        if($file.ReadByte() -ne -1){throw 'Payload changed length.'}
+        $sha=[Security.Cryptography.SHA256]::Create()
+        try{$hash=[BitConverter]::ToString($sha.ComputeHash($body)).Replace('-','').ToLowerInvariant()}finally{$sha.Dispose()}
+        if($hash -cne '__PAYLOAD_SHA__'){throw 'Payload changed after verification.'}
+        $lines=[Text.UTF8Encoding]::new($false,$true).GetString($body) -split '\r\n'
+        $i=[Array]::IndexOf($lines,'# POWERSHELL_GUI')
+        if($i -lt 1 -or $i -ge 32 -or $i -eq $lines.Length-1){throw 'Invalid launcher payload.'}
+        $env:CAFE_MANAGED_LAUNCH='1'
+        $env:CAFE_SCRIPT=$path
+        $null=& ([scriptblock]::Create(($lines[($i+1)..($lines.Length-1)] -join ([string][char]13+[char]10))))
+    }finally{$file.Dispose()}
+    exit 0
+}catch{exit 31}finally{if($lease){$lease.Dispose()}}
+'@
+    $runner=$runner.Replace('__CAFE_PAYLOAD__',$Slot.LauncherPath.Replace("'","''")).Replace('__WINDOW_LOCK__',$WindowLock.Replace("'","''"))
+    $runner=$runner.Replace('__PAYLOAD_SHA__',$Slot.LauncherSha256)
+    $info=[Diagnostics.ProcessStartInfo]::new()
+    $info.FileName=Join-Path ([Environment]::SystemDirectory) 'WindowsPowerShell\v1.0\powershell.exe'
+    $info.Arguments='-NoLogo -NoProfile -NonInteractive -STA -EncodedCommand '+[Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($runner))
+    $info.WorkingDirectory=[IO.Path]::GetDirectoryName($Slot.LauncherPath)
+    $info.UseShellExecute=$false
+    $info.CreateNoWindow=$true
+    foreach($key in @($info.EnvironmentVariables.Keys)){
+        if($key -match '\ACAFE_'){$info.EnvironmentVariables.Remove($key)}
+    }
+    $child=[Diagnostics.Process]::Start($info)
+    if(-not $child){return $false}
+    try{$child.WaitForExit();return ($child.ExitCode -eq 0)}
+    finally{$child.Dispose()}
+}
+function Start-CafeGitHubCoreDesktop {
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)][ValidatePattern('\AS-1-5-21-(?:[0-9]+-){3}[0-9]+\z')][string]$Owner,
+        [Parameter(Mandatory)][string]$Version,[Parameter(Mandatory)][string]$MinimumVersion,
+        [Parameter(Mandatory)][string]$Source,[Parameter(Mandatory)][string]$GhPin,[Parameter(Mandatory)][string]$RootPin
+    )
+    $account=Get-CoreProfile
+    if($account.Owner -cne $Owner){throw 'This managed Cafe desktop belongs to a different Windows account.'}
+    Assert-CoreMode $account.Parent
+    if(Get-Process -Name cs2 -ErrorAction SilentlyContinue){throw 'Close CS2 before opening managed Cafe.'}
+    $managed=Join-Path $account.Parent 'Managed'
+    $leasePath=Join-Path $managed 'github-core-desktop.lock'
+    & $script:Core {param($p) Assert-CafeManagedPath $p -MayBeMissing} $leasePath
+    $lease=[IO.FileStream]::new($leasePath,'OpenOrCreate','ReadWrite','None')
+    try{
+        $windowLock=Join-Path $managed 'github-core-live-window.lock'
+        & $script:Core {param($p) Assert-CafeManagedPath $p -MayBeMissing} $windowLock
+        # If the parent was interrupted but the desktop child survived, do
+        # not switch selection or start a second copy.
+        $ready=[IO.FileStream]::new($windowLock,'OpenOrCreate','ReadWrite','None')
+        $ready.Dispose()
+        $trust=Join-Path $managed 'github-core\trust'
+        $policy=@{Family='Core';Version=$Version;MinimumVersion=$MinimumVersion;ApprovedSourceSha=$Source;
+            VerifierPath=(Join-Path $trust 'gh.exe');TrustedRootPath=(Join-Path $trust 'trusted-root.jsonl');
+            IndependentVerifierSha256=$GhPin;IndependentRootSha256=$RootPin}
+        $context=New-CoreStateContext $managed $policy $Owner
+        $null=Invoke-CoreDesktopSelection $context $policy {
+            param($policy,$version,$source)
+            Open-CoreDesktopSlot $policy $version $source
+        } {
+            param($policy,$floor)
+            Save-CafeGitHubCoreUpdateCandidate -HighWaterVersion $floor -VerifierPath $policy.VerifierPath -TrustedRootPath $policy.TrustedRootPath -IndependentVerifierSha256 $policy.IndependentVerifierSha256 -IndependentRootSha256 $policy.IndependentRootSha256
+        } {
+            param($old,$next)
+            Add-Type -AssemblyName System.Windows.Forms
+            $answer=[Windows.Forms.MessageBox]::Show(("Update managed Cafe from {0} to {1} and open it? Choose No to open the current copy." -f $old,$next),
+                'Verified Cafe Update',[Windows.Forms.MessageBoxButtons]::YesNo,[Windows.Forms.MessageBoxIcon]::Question,
+                [Windows.Forms.MessageBoxDefaultButton]::Button2)
+            return ($answer -eq [Windows.Forms.DialogResult]::Yes)
+        } {
+            param($selected)
+            Assert-CoreMode $account.Parent
+            if(Get-Process -Name cs2 -ErrorAction SilentlyContinue){throw 'Close CS2 before opening managed Cafe.'}
+            Invoke-CoreLauncherChild $selected $windowLock
+        } {
+            Assert-CoreMode $account.Parent
+            return (-not [bool](Get-Process -Name cs2 -ErrorAction SilentlyContinue))
+        }
+    }finally{$lease.Dispose()}
+}
+Export-ModuleMember -Function Install-CafeGitHubCoreFirst,Start-CafeGitHubCoreDesktop

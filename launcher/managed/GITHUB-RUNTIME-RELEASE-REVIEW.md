@@ -126,11 +126,44 @@ Run `Test-CafeManagedGitHubReleaseLocator.ps1` and
 the Core or Home transport and staging fixtures. These fixtures do not
 establish release provenance or validate an actual installed upgrade.
 
-Next: build and independently verify a Core-only first installer, use a
-separate protected Core publisher, wire foreground Update → Yes and rollback
-to the verified stable entry, then repeat fresh standard-user Windows setup,
-offline launch, and a second verified update. Only after that should a new
-trusted portable transition be offered.
+### Local Core first setup and foreground updates (review only)
+
+A reviewed, independently delivered operator checkout can now install using
+Install-CafeGitHubCoreFirst from CafeManagedGitHubCoreFirstInstall.psm1. Use
+non-elevated Windows PowerShell 5.1 on a regular Cafe account. Its inputs
+include the exact approved runtime version and source commit, manifest/ZIP/
+proof directory, and the separately approved Windows-signed GitHub CLI and
+Sigstore root paths and digests. Inspect confirmation before choosing Yes.
+It will not run from a bare downloaded BAT or accept the runtime bundle's
+policy as enrollment. A source revision copied from the candidate itself
+is not independent authorization. There is no Core release to point it at
+yet, and this review is not an unattended migration.
+
+The installer holds and parses the verified launch payload first, then
+atomically exposes the per-account Managed folder. Cafe.lnk targets the fixed
+Managed entry; it does not overwrite unrelated shortcuts or redirect older
+portable BATs. The route verifies its installer-selected module closure
+against embedded hashes and reopens the retained Core proof before launching.
+It avoids Home mode/pairing and does not use an agent, background task or
+Web Runner. The verified core startup check is foreground only. On a real
+offer the user chooses Yes (or No to keep opening the existing copy).
+The Windows-user-protected state retains the last confirmed version and
+high-water floor. It promotes the new version only if its UI run returns
+normally; an interrupted or failed trial retains the verified prior copy and
+will not retry the same version at next launch. It does not roll back user
+actions performed inside Cafe. Missing or damaged trust fails closed.
+
+Test-CafeManagedGitHubCoreFirstInstall.ps1 exercises the real scratch
+Desktop link and DPAPI journal under Windows PowerShell, with simulated
+candidate launches, transport failures and update consent. It is not a
+first install on a production account or a live two-release proof.
+
+Next: deliver an independently authenticated Core setup package to standard
+cafe PCs, add the separately protected Core publisher, and exercise exact
+immutable first setup, offline launch and a second verified update in a
+disposable standard-user Windows profile before an enrolled portable
+transition can offer managed setup. Do not turn on an unsigned legacy
+migration or downgrade a newer BAT to the historic .15 target.
 
 ## Remaining integration gates (do not publish before completion)
 

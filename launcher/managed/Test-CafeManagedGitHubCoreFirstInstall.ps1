@@ -1,0 +1,142 @@
+#Requires -Version 5.1
+$ErrorActionPreference='Stop'
+Set-StrictMode -Version Latest
+$m=Import-Module (Join-Path $PSScriptRoot 'CafeManagedGitHubCoreFirstInstall.psm1') -PassThru -Force -DisableNameChecking
+$base=Join-Path ([IO.Path]::GetTempPath()) ('CafeGitHubCoreInstallFixture-'+[guid]::NewGuid().ToString('N'))
+$null=[IO.Directory]::CreateDirectory($base)
+$parent=Join-Path $base 'CafeLauncher'
+$desktop=Join-Path $base 'Desktop'
+$null=[IO.Directory]::CreateDirectory($parent)
+$null=[IO.Directory]::CreateDirectory($desktop)
+$localInstaller=@{Version='2026.12.22.2';MinimumVersion='2026.12.19.14';ApprovedSourceSha=('1'*40);
+                  IndependentVerifierSha256=('2'*64);IndependentRootSha256=('3'*64)}
+try{
+    $trust=@{'gh.exe'=[Text.Encoding]::ASCII.GetBytes('inert');'trusted-root.jsonl'=[Text.Encoding]::ASCII.GetBytes('inert')}
+    $plan=& $m {param($e) New-CoreEntryPlan 'S-1-5-21-1-2-3-1001' $e} $localInstaller
+    if($plan.Files.Count -ne 5 -or $plan.Digest -cnotmatch '\A[a-f0-9]{64}\z'){throw 'Unexpected Core controller closure.'}
+    $portable=Join-Path $base 'cafe (4).bat'
+    [IO.File]::WriteAllText($portable,'original portable BAT')
+    $decline=Install-CafeGitHubCoreFirst @localInstaller -ReleaseDirectory $base -VerifierPath $portable -TrustedRootPath $portable -ExplicitConsent:$false
+    if($decline -cne 'NotAuthorized'){throw 'First setup proceeded without explicit consent.'}
+    & $m {param($r) Assert-CoreMode $r} $parent
+    [IO.File]::WriteAllText((Join-Path $parent 'DeviceSettings.json'),'{"Environment":"HomePC"}')
+    $blocked=$false
+    try{& $m {param($r) Assert-CoreMode $r} $parent}catch{$blocked=$true}
+    if(-not $blocked){throw 'Core setup accepted Home mode.'}
+    [IO.File]::WriteAllText((Join-Path $parent 'DeviceSettings.json'),'{"Environment":"InternetCafe"}')
+    $profile=Join-Path $parent 'Managed'
+    $link=Join-Path $desktop 'Cafe.lnk'
+    $deferred=& $m {param($r,$d,$p,$t,$a) Install-CoreRoutes $r $d 'S-1-5-21-1-2-3-1001' $p $t $a {$false}} $parent $desktop $localInstaller $trust $plan
+    if($deferred.Status -cne 'DeferredBusy' -or (Test-Path -LiteralPath $profile) -or (Test-Path -LiteralPath $link) -or
+       @(Get-ChildItem -LiteralPath $parent -Filter '.github-core-install-*').Count){throw 'Busy setup left an installed route or scratch files.'}
+    $setup=& $m {param($r,$d,$p,$t,$a) Install-CoreRoutes $r $d 'S-1-5-21-1-2-3-1001' $p $t $a {$true}} $parent $desktop $localInstaller $trust $plan
+    if($setup.Status -cne 'Installed' -or $setup.Shortcut -cne 'Created' -or [IO.File]::ReadAllText($portable) -cne 'original portable BAT' -or
+       [IO.File]::Exists((Join-Path $profile 'shared-launch.json'))){throw 'Wrong first setup result, or portable route changed.'}
+    $shell=New-Object -ComObject WScript.Shell
+    $route=$shell.CreateShortcut($link)
+    $entry=Join-Path $profile 'entry\cafe.bat'
+    try{if($route.TargetPath -ine $entry -or $route.Arguments){throw 'Cafe shortcut points outside its stable entry.'}}
+    finally{[void][Runtime.InteropServices.Marshal]::ReleaseComObject($route);[void][Runtime.InteropServices.Marshal]::ReleaseComObject($shell)}
+    if((Get-FileHash -LiteralPath $entry -Algorithm SHA256).Hash.ToLowerInvariant() -cne $plan.Digest){throw 'Published stable entry changed.'}
+    $again=& $m {param($r,$d,$p,$t,$a) Install-CoreRoutes $r $d 'S-1-5-21-1-2-3-1001' $p $t $a {throw 'Existing root must remain untouched.'}} $parent $desktop $localInstaller $trust $plan
+    if($again.Status -cne 'AlreadyProvisioned'){throw 'Existing managed store was not preserved.'}
+
+    $other=Join-Path $base 'OtherCafeProfile'
+    $null=[IO.Directory]::CreateDirectory($other)
+    [IO.File]::WriteAllText($link,'unowned shortcut fixture')
+    $collision=& $m {param($r,$d,$p,$t,$a) Install-CoreRoutes $r $d 'S-1-5-21-1-2-3-1001' $p $t $a {$true}} $other $desktop $localInstaller $trust $plan
+    if($collision.Shortcut -cne 'ShortcutConflict' -or [IO.File]::ReadAllText($link) -cne 'unowned shortcut fixture'){
+        throw 'First setup replaced another desktop shortcut.'
+    }
+    'PASS: independently pinned Core route assembly, real scratch Desktop shortcut, no consent/paired or busy mutation, portable fallback, existing store/link preservation.'
+
+    & $m {
+        param($r,$policy)
+        $ctx=New-CoreStateContext $r $policy 'S-1-5-21-1-2-3-1001'
+        $runs=[Collections.Generic.List[string]]::new()
+        $case=@{Offer='2026.12.22.3';Mode='Decline';FailVersion='';Damaged='';Ask=0}
+        $open={
+            param($policy,$v,$sha)
+            if($case.Damaged -ceq $v){throw 'fixture active slot is damaged'}
+            $slot=[pscustomobject]@{Status='RetainedProofVerifiedHeld';Family='Core';Version=$v;SourceSha=$sha}
+            $slot|Add-Member -MemberType ScriptMethod -Name Dispose -Value {}
+            return $slot
+        }
+        $stage={
+            param($policy,$floor)
+            if($case.Mode -ceq 'Offline'){throw 'no network'}
+            if([version]$case.Offer -le [version]$floor){return 'UpToDate'}
+            & $open $policy $case.Offer ('4'*40)
+        }
+        $approve={param($old,$new) $case.Ask++;return ($case.Mode -ceq 'Approve')}
+        $launch={
+            param($slot)
+            $runs.Add($slot.Version)
+            if($case.FailVersion -ceq $slot.Version){throw 'fixture new launcher did not start'}
+            return $true
+        }
+        $idle={$true}
+        $first=Invoke-CoreDesktopSelection $ctx $policy $open $stage $approve $launch $idle
+        if($first -cne 'Closed' -or (Read-CoreState $ctx).Active -cne $policy.Version -or
+           ($runs -join ',') -cne $policy.Version -or $case.Ask -ne 1){throw 'No did not retain the installed version.'}
+        $case.Mode='Approve';$runs.Clear()
+        $second=Invoke-CoreDesktopSelection $ctx $policy $open $stage $approve $launch $idle
+        $selected=Read-CoreState $ctx
+        if($second -cne 'Updated' -or $selected.Active -cne $case.Offer -or $selected.Previous -cne $policy.Version -or
+           ($runs -join ',') -cne $case.Offer){throw 'Yes did not confirm the exact Core update and retain its previous version.'}
+        $case.Offer='2026.12.22.4';$case.FailVersion=$case.Offer;$runs.Clear()
+        $failure=Invoke-CoreDesktopSelection $ctx $policy $open $stage $approve $launch $idle
+        $selected=Read-CoreState $ctx
+        if($failure -cne 'PreviousKept' -or $selected.Active -cne '2026.12.22.3' -or $selected.High -cne $case.Offer -or
+           ($runs -join ',') -cne '2026.12.22.4,2026.12.22.3'){throw 'A failed update did not roll back without losing the attempted floor.'}
+        $runs.Clear()
+        $retry=Invoke-CoreDesktopSelection $ctx $policy $open $stage $approve $launch $idle
+        if($retry -cne 'Closed' -or ($runs -join ',') -cne '2026.12.22.3' -or $case.Ask -ne 3){throw 'Failed runtime unexpectedly retried.'}
+        $case.Mode='Offline';$case.Damaged='2026.12.22.3';$runs.Clear()
+        $offline=Invoke-CoreDesktopSelection $ctx $policy $open $stage $approve $launch $idle
+        if($offline -cne 'Closed' -or ($runs -join ',') -cne $policy.Version -or
+           (Read-CoreState $ctx).High -cne '2026.12.22.4'){throw 'Offline startup did not keep its verified prior route or high-water mark.'}
+        [IO.File]::WriteAllText($ctx.Path,'altered')
+        $rejected=$false
+        try{$null=Read-CoreState $ctx}catch{$rejected=$true}
+        if(-not $rejected){throw 'Altered protected state was accepted.'}
+    } $profile $localInstaller
+    'PASS: foreground No and Yes, second update, failed trial fallback, blocked repeat, offline prior slot fallback and altered selection.'
+
+    & $m {
+        param($fixture)
+        $dir=Join-Path $fixture 'HeldCorePayload'
+        $null=[IO.Directory]::CreateDirectory($dir)
+        $bat=Join-Path $dir 'cafe.bat'
+        $mark=Join-Path $dir 'opened'
+        $window=Join-Path $dir 'window.lock'
+        $encoding=[Text.UTF8Encoding]::new($false)
+        $lines=@('@echo off','exit /b 64','# POWERSHELL_GUI',
+            '[IO.File]::WriteAllText((Join-Path (Split-Path $env:CAFE_SCRIPT) ''opened''),$env:CAFE_MANAGED_LAUNCH)')
+        [IO.File]::WriteAllText($bat,($lines -join ([string][char]13+[char]10)),$encoding)
+        $read=[IO.FileStream]::new($bat,'Open','Read','Read')
+        try{
+            $sha=(Get-FileHash -LiteralPath $bat -Algorithm SHA256).Hash.ToLowerInvariant()
+            $slot=[pscustomobject]@{Status='RetainedProofVerifiedHeld';Family='Core';AgentPath=$null;
+                LauncherPath=$bat;LauncherSha256=$sha;Handles=@($read)}
+            if(-not (Invoke-CoreLauncherChild $slot $window) -or [IO.File]::ReadAllText($mark) -cne '1'){
+                throw 'Verified foreground child did not start from the retained byte identity.'
+            }
+            [IO.File]::Delete($mark)
+            $busy=[IO.FileStream]::new($window,'OpenOrCreate','ReadWrite','None')
+            try{
+                if((Invoke-CoreLauncherChild $slot $window) -or [IO.File]::Exists($mark)){
+                    throw 'A surviving desktop child lease did not prevent a second launch.'
+                }
+            }finally{$busy.Dispose()}
+        }finally{$read.Dispose()}
+    } $base
+    'PASS: real isolated Windows PowerShell child runs only the held Core payload and respects the desktop lease.'
+}finally{
+    $own=Get-Item -LiteralPath $base
+    if($own -and $own.Name -cmatch '\ACafeGitHubCoreInstallFixture-[a-f0-9]{32}\z' -and
+       $own.Parent.FullName.TrimEnd('\') -ieq [IO.Path]::GetTempPath().TrimEnd('\') -and
+       -not ($own.Attributes -band [IO.FileAttributes]::ReparsePoint)){
+        Remove-Item -LiteralPath $own.FullName -Recurse -Force
+    }
+}
