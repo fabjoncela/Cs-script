@@ -2628,7 +2628,7 @@ Invoke-HomeAgentWork $shared $signal $managedWorker
             try{
                 $launcher=Get-HomeRemoteConfiguredLauncher
                 if(-not $launcher){throw 'Open CafeLauncher to restore the local launcher path.'}
-                Show-HomeRemoteSettings $launcher
+                Show-HomeRemoteSettings $launcher -Managed $Managed
             }catch{
                 [void][Windows.Forms.MessageBox]::Show('Home Remote settings could not open from the tray. Open CafeLauncher and choose Home PC Remote Control.','Cafe Home Remote')
             }finally{
@@ -2934,7 +2934,45 @@ function Get-HomeManagedSetupApproval([string]$Entry,[string]$PublisherPin,$Hand
     return $exe
 }
 
-function Start-HomeManagedSetupFromSettings([string]$LauncherPath) {
+function Get-HomeManagedSettingsState([string]$Root,$Managed) {
+    # Only the active tray has the controller's verified, held-file context.
+    # A file name or a caller's environment never proves an installation.
+    if($Managed -and $Managed['GitHubStartupOnly']){
+        if(Test-HomeGitHubAgentDispatch $Managed -VerifyRelease){return 'GitHubManagedActive'}
+        return 'GitHubManagedNeedsReview'
+    }
+    if($Root){
+        try{
+            $null=[IO.File]::GetAttributes((Join-Path $Root 'github-home-active.v1'))
+            return 'GitHubManagedNeedsReview'
+        }catch [IO.FileNotFoundException]{}catch [IO.DirectoryNotFoundException]{}catch{
+            return 'GitHubManagedNeedsReview'
+        }
+    }
+    return 'LegacySetup'
+}
+
+function Set-HomeManagedSettingsStatus($Button,$Label,[string]$State) {
+    switch -CaseSensitive ($State){
+        'GitHubManagedActive' {
+            $Button.Enabled=$false
+            $Button.Text='Already on Managed Cafe'
+            $Label.Text='This PC is already using GitHub-verified Managed Home. No switch is needed.'
+        }
+        'GitHubManagedNeedsReview' {
+            $Button.Enabled=$false
+            $Button.Text='Check Managed Cafe status'
+            $Label.Text='A Managed Home setup record exists or could not be checked. Open Settings from the Cafe Home Agent tray to check its status.'
+        }
+        default {
+            $Button.Enabled=$true
+            $Button.Text='Switch to managed Cafe'
+            $Label.Text='Available when the verified Home installer is installed.'
+        }
+    }
+}
+
+function Start-HomeManagedSetupFromSettings([string]$LauncherPath,$Managed) {
     $held=[Collections.Generic.List[IO.FileStream]]::new()
     try{
         if($env:CAFE_LAUNCHER_TEST_MODE -ceq '1' -or -not (Test-HomeMode) -or -not (Test-HomeUnlockedDesktop)){
@@ -2949,11 +2987,13 @@ function Start-HomeManagedSetupFromSettings([string]$LauncherPath) {
                 return 'NotEligible'
             }
         }finally{$id.Dispose()}
+        $root=Join-Path $local 'CafeLauncher\Managed'
+        $setupState=Get-HomeManagedSettingsState $root $Managed
+        if($setupState -cne 'LegacySetup'){return $setupState}
         $paired=Get-HomeRemoteConfiguredLauncher
         if(-not $paired -or $paired -ine $LauncherPath -or (Test-Path -LiteralPath $revokePending)){return 'UsePairedLauncher'}
-        $managed=Join-Path $local 'CafeLauncher\Managed'
-        $entry=Join-Path $managed 'entry'
-        if(Test-Path -LiteralPath (Join-Path $managed 'migration.json')){return 'AlreadyManagedOrNeedsReview'}
+        $entry=Join-Path $root 'entry'
+        if(Test-Path -LiteralPath (Join-Path $root 'migration.json')){return 'AlreadyManagedOrNeedsReview'}
         if(Test-HomeAgentCS2Session){return 'WaitingForCS2'}
         if(-not (Test-Path -LiteralPath (Join-Path $entry 'CafeManagedUpdateHost.exe') -PathType Leaf)){return 'InstallerNotAvailable'}
         try{$exe=Get-HomeManagedSetupApproval $entry (Get-HomeManagedSetupPublisherPin) $held}
@@ -2964,6 +3004,8 @@ function Start-HomeManagedSetupFromSettings([string]$LauncherPath) {
         if(Test-HomeAgentCS2Session){return 'WaitingForCS2'}
         if(-not (Test-HomeUnlockedDesktop) -or (Get-HomeRemoteConfiguredLauncher) -ine $LauncherPath -or
             (Test-Path -LiteralPath $revokePending)){return 'NotEligible'}
+        $setupState=Get-HomeManagedSettingsState $root $Managed
+        if($setupState -cne 'LegacySetup'){return $setupState}
         $start=[Diagnostics.ProcessStartInfo]::new($exe,'--home-migrate')
         $start.UseShellExecute=$false
         $start.WorkingDirectory=$entry
@@ -2980,7 +3022,7 @@ function Start-HomeManagedSetupFromSettings([string]$LauncherPath) {
 
 
 function Show-HomeRemoteSettings {
-    param([string]$LauncherPath)
+    param([string]$LauncherPath,$Managed)
     $sid=[Security.Principal.WindowsIdentity]::GetCurrent().User.Value
     $dialogLock=[Threading.Mutex]::new($false,('Local\CafeHomeRemoteSettings-'+$sid))
     $dialogHeld=$false
@@ -3136,16 +3178,20 @@ $startAgent.Add_Click({
 $switchManaged=New-Object Windows.Forms.Button
 $switchManaged.Location=New-Object Drawing.Point(15,620)
 $switchManaged.Size=New-Object Drawing.Size(203,33)
-$switchManaged.Text='Switch to managed Cafe'
 $form.Controls.Add($switchManaged)
 $managedStatus=New-Object Windows.Forms.Label
 $managedStatus.Location=New-Object Drawing.Point(230,615)
 $managedStatus.Size=New-Object Drawing.Size(294,54)
 $managedStatus.AccessibleName='Managed Cafe setup status'
-$managedStatus.Text='Available when the verified Home installer is installed.'
 $form.Controls.Add($managedStatus)
+$local= [Environment]::GetFolderPath([Environment+SpecialFolder]::LocalApplicationData)
+$managedSettingsRoot=if($local){Join-Path $local 'CafeLauncher\Managed'}
+Set-HomeManagedSettingsStatus $switchManaged $managedStatus (Get-HomeManagedSettingsState $managedSettingsRoot $Managed)
 $switchManaged.Add_Click({
-    switch -CaseSensitive (Start-HomeManagedSetupFromSettings $LauncherPath) {
+    $result=Start-HomeManagedSetupFromSettings $LauncherPath $Managed
+    switch -CaseSensitive ($result) {
+        'GitHubManagedActive' {Set-HomeManagedSettingsStatus $switchManaged $managedStatus $result}
+        'GitHubManagedNeedsReview' {Set-HomeManagedSettingsStatus $switchManaged $managedStatus $result}
         'InstallerOpened' {$managedStatus.Text='Installer opened. Review the switch in its window.'}
         'InstallerNotAvailable' {$managedStatus.Text='The verified Home installer is not installed. Your current setup is unchanged.'}
         'InstallerNotVerified' {$managedStatus.Text='Could not verify the Home installer. Nothing was switched.'}
