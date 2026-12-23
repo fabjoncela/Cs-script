@@ -52,6 +52,7 @@ public class FakeGh {
 }
 "@ -OutputType ConsoleApplication -OutputAssembly $exe
     $env:PATH="$scratch;$env:PATH"
+    if((Get-Command gh.exe -CommandType Application | Select-Object -First 1).Source -ine $exe){throw "Offline fixture CLI is not first on PATH."}
     $env:GH_TOKEN='mock_release'
     $env:CAFE_IMMUTABILITY_READ_TOKEN='mock_lock'
     $env:GITHUB_ACTIONS='true'

@@ -32,7 +32,7 @@ if($PSCmdlet.ParameterSetName -ceq 'RetainedArtifact'){
 }
 $sourceRef="refs/tags/$tag"
 if(-not $env:GH_TOKEN -or -not $env:CAFE_IMMUTABILITY_READ_TOKEN){throw 'Release and repository policy credentials are required.'}
-$gh=(Get-Command gh.exe -CommandType Application -ErrorAction Stop).Source
+$gh=(Get-Command gh.exe -CommandType Application -ErrorAction Stop | Select-Object -First 1).Source
 $names=@('cafe-home-runtime.manifest.json','cafe-home-runtime.zip','runtime-proof.jsonl')
 $limits=@(8KB,16MB,4MB)
 $held=[Collections.Generic.List[IO.FileStream]]::new()
