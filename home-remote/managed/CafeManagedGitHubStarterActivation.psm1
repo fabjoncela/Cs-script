@@ -91,7 +91,7 @@ function Invoke-CafeManagedStarterActivationFromVerifiedLocalConsent($Authority,
     return Initialize-CafeManagedStarterProofEnrollment $Authority $Seed $NewScopedToken $StillOwnsVerifiedLocalConsent $native
 }
 function Invoke-CafeManagedStarterLocalSetup($Authority,$Seed,[IO.FileStream]$VerifiedController,
-    [scriptblock]$ConfirmLocal,[scriptblock]$VerifyCurrentPair,[scriptblock]$OpenCurrentPairSecret){
+    [scriptblock]$ConfirmLocal,[scriptblock]$VerifyCurrentPair,[scriptblock]$OpenCurrentPairSecret,[scriptblock]$ConfirmRetireUnused){
     # Invoked by the verified local Home settings coordinator only. This is
     # never part of auto-update, basic controller startup, or an HTTP action.
     $full=$null;$scoped=$null;$setupLock=$null;$serverMayHaveEnrolled=$false
@@ -136,8 +136,20 @@ function Invoke-CafeManagedStarterLocalSetup($Authority,$Seed,[IO.FileStream]$Ve
                 param($a,$t,$f)
                 Request-CafeManagedStarterEnrollmentByServe $a $t $f
             } $Authority $full $vacant
+            if(-not $reply -or $reply.Status -cne 'Enrolled' -or $reply.ScopedToken -isnot [Security.SecureString]){
+                if($ConfirmRetireUnused -and (& $vacant)){
+                    $confirmed=& $ConfirmRetireUnused
+                    if($confirmed -is [bool] -and $confirmed -and (& $vacant)){
+                        $recovered=& $transport {
+                            param($a,$t,$f)
+                            Request-CafeManagedStarterEnrollmentByServe $a $t $f -RetireUnclaimed
+                        } $Authority $full $vacant
+                        if($recovered -and $recovered.Status -ceq 'UnusedRegistrationRetired'){return 'UnusedRegistrationRetired'}
+                    }
+                }
+                return 'EnrollmentUnknownReviewRequired'
+            }
         }finally{$full.Dispose();$full=$null}
-        if(-not $reply -or $reply.Status -cne 'Enrolled' -or $reply.ScopedToken -isnot [Security.SecureString]){return 'EnrollmentUnknownReviewRequired'}
         $scoped=$reply.ScopedToken
         $active=Invoke-CafeManagedStarterActivationFromVerifiedLocalConsent $Authority $Seed $scoped $fresh
         if($active -cne 'ProtectedStarterEnrollmentCommitted'){return $active}

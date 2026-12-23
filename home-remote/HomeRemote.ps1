@@ -3317,6 +3317,7 @@ if($Managed -and $Managed['GitHubStartupOnly'] -and $Managed.GitHubBoot -and
                 'AlreadyExistsOrOff' {'Starter is already installed, turned off, or needs local recovery. Setup will not overwrite it.'}
                 'RegisteredStartRequested' {'Starter startup installed and requested. Wait for the tray to show Quit and allow Start agent.'}
                 'RegisteredStartNotVerified' {'Starter startup is installed, but the listener has not been verified.'}
+                'UnusedRegistrationRetired' {'Unused registration cleared. Choose Set up Home Starter again to continue.'}
                 'EnrollmentUnknownReviewRequired' {'Setup could not confirm private dashboard registration. It will not retry automatically.'}
                 'LiveReceiverNotVerified' {'The trial did not check in. Starter remains off; existing Home controls were not changed.'}
                 'DeferredBusy' {'Setup is waiting for an idle desktop. No startup task was changed.'}

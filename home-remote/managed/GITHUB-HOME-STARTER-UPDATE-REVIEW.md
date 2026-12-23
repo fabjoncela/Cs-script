@@ -148,3 +148,7 @@ installed or enabled on any paired PC.
    account, then use an approved paired pilot. Keep Web Runner and Home Agent
    normal updates separate. Do not create remote commands or auto-install a
    Starter while doing any part of this review.
+
+An interrupted trial whose exact child exit was not proven remains pending after a controller restart. A vacant receiver lease is not permission to recover it; keep the retained proof and journal for deliberate recovery instead. The normal same-controller known-exit rollback still works.
+
+If the dashboard may have issued the scoped credential but Windows never received it, the verified Settings screen can ask the local owner separately to retire an unused registration. The paired private route verifies a fresh intent-specific nonce. The backend refuses if the receiver ever polled or had a Start request. A confirmed retirement does not enroll again or change pairing: the owner may choose Set up Home Starter again. Neither issue has been tested on the paired PC.

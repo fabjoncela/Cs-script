@@ -5,6 +5,12 @@ Set-StrictMode -Version Latest
 $ErrorActionPreference='Stop'
 $script:State=Import-Module (Join-Path $PSScriptRoot 'CafeManagedGitHubStarterReviewState.psm1') -PassThru -DisableNameChecking
 
+function Get-CafeStarterRestartDisposition($PersistedSelection){
+    # A restarted controller never inherits the prior process witness.
+    if(-not $PersistedSelection){return 'PendingNeedsRecovery'}
+    if($PersistedSelection.Pending){return 'PendingNeedsRecovery'}
+    return 'MayDiscover'
+}
 function Invoke-CafeManagedStarterSwitchCore([scriptblock]$Check,[scriptblock]$Begin,
     [scriptblock]$ParkRetained,[scriptblock]$StartTrial,[scriptblock]$ObserveHealth,
     [scriptblock]$Confirm,[scriptblock]$InspectExactDecision,[scriptblock]$StopExactTrial,

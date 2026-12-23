@@ -897,15 +897,12 @@ function Invoke-CafeCommittedStarterMaintenance($Boot){
             finally{if($l){$l.Dispose()}}
         }.GetNewClosure()
         $startConfirmed=$ExecutionContext.InvokeCommand.GetCommand('Start-CafeCommittedGitHubStarter',[Management.Automation.CommandTypes]::Function)
-        if($selection.Pending){
-            if(-not (& $free)){return 'PendingPeerInUse'}
-            $result=& $state {param($b,$f,$p,$r,$a,$n) Invoke-CafeGitHubStarterSelectionReview $b $f $p $r $a Recover $null $n} $Boot $fence $pair $receipt $active $selection.Nonce
-            if($result -ceq 'RolledBackToRetained' -and (& $canSwitch)){
-                $null=& $startConfirmed $Boot.Record.owner $Boot.Record.controller
-                return 'RollbackLaunchRequested'
-            }
-            return 'PendingNeedsRecovery'
-        }
+        # A prior controller may have failed after creating the native trial
+        # but before confirming its exact exit. Its process witness was local
+        # to that invocation. A vacant listener lease says nothing about a
+        # non-dispatching trial, so hold the pending record for manual review.
+        $restartGate=& $supervisor {param($j) Get-CafeStarterRestartDisposition $j} $selection
+        if($restartGate -cne 'MayDiscover'){return $restartGate}
         $candidate=& $runtime {param($r,$high,$b,$ok) Save-CafeCommittedStarterUpdateCandidate $r $high $b $ok} $root $selection.High $Boot.Record $canSwitch
         if(-not $candidate){return 'NoReadyUpdate'}
         $nativeTrial=& $probe {Get-Command Invoke-CafeHeldStarterNativeTrial}
@@ -1096,10 +1093,14 @@ function Invoke-CafeManagedStarterFirstUseSettings($Boot,$Parent){
         }.GetNewClosure()
         $authority=@{Status='VerifiedLocalStarterEnrollmentAuthorized';Root=$root;Owner=$record.owner;Controller=$record.controller;
             PairTag=$seed.Receipt.pairTag;Origin=$origin;StartupEntryVerified=$true}
+        $retireUnused={
+            $message='The private dashboard could not confirm setup. Retire only an unused Home Starter registration from an interrupted setup? This cannot change your Home Agent or pairing. If it succeeds, choose Set up Home Starter again yourself.'
+            return ([Windows.Forms.MessageBox]::Show($Parent,$message,'Recover interrupted Home Starter setup','YesNo','Question','Button2') -eq [Windows.Forms.DialogResult]::Yes)
+        }.GetNewClosure()
         $activated=& $activation {
-            param($a,$seed,$c,$verify,$open)
-            Invoke-CafeManagedStarterLocalSetup $a $seed $c {$true} $verify $open
-        } $authority $seed $held $currentPair $openPair
+            param($a,$seed,$c,$verify,$open,$recover)
+            Invoke-CafeManagedStarterLocalSetup $a $seed $c {$true} $verify $open $recover
+        } $authority $seed $held $currentPair $openPair $retireUnused
         if($activated -cin @('RegisteredExact','AlreadyRegisteredExact')){
             $launch=Start-CafeCommittedGitHubStarter $record.owner $record.controller
             if($launch -cin @('LaunchRequested','AlreadyRunning')){return 'RegisteredStartRequested'}

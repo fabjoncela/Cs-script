@@ -32,6 +32,17 @@ foreach($scenario in @('Healthy','CommitReplyLost','BadHealth','StopUncertain','
     $recover={$c.Recover++;$c.State='RetainedConfirmed';'RolledBackToRetained'}.GetNewClosure()
     $restore={$c.Restore++}.GetNewClosure()
     $null=& $run $check $begin $park $start $health $confirm $inspect $stop $recover $restore
+    # Run a fresh controller's gate with the first invocation's pending record.
+    if($scenario -ceq 'TrialUnknownExit'){
+        $persisted=[pscustomobject]@{Pending='2026.12.23.2'}
+        $restart=Import-Module (Join-Path $PSScriptRoot 'CafeManagedGitHubStarterControllerTrial.psm1') -Force -PassThru
+        if((& $restart {param($j) Get-CafeStarterRestartDisposition $j} $persisted) -cne 'PendingNeedsRecovery' -or $c.Recover -or $c.Restore){
+            throw 'Restart may recover a pending trial without exact evidence.'
+        }
+        if((& $restart {Get-CafeStarterRestartDisposition ([pscustomobject]@{Pending=''})}) -cne 'MayDiscover'){
+            throw 'Restart blocked a confirmed slot without pending trial.'
+        }
+    }
     switch -CaseSensitive ($scenario){
         {$_ -cin @('Healthy','CommitReplyLost')} {
             if($c.State -cne 'CandidateConfirmed' -or $c.Stop -or $c.Recover -or $c.Restore){throw "Confirmed slot stopped: $scenario"}
