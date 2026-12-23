@@ -13872,8 +13872,33 @@ function Write-CafeHomeDoAllOutcome([int]$Bits) {
     }
 }
 
+function Get-CafeWebDoAllCredentialPresence([string]$ProfileName) {
+    # Inspect only the selected profile's local sources, without decrypting,
+    # importing or fetching anything to decide a Web Do All skip.
+    try {
+        $cache=Get-FaceitCredentialCacheFile -ProfileName $ProfileName
+        $marker=Get-FaceitCredentialDeleteMarker -ProfileName $ProfileName
+        $repoDirectory=Join-Path $script:FaceitCredentialRepoPath 'credentials'
+        $repo=Join-Path $repoDirectory ($ProfileName+'.json')
+        foreach($directory in @($script:FaceitCredentialCachePath,$script:FaceitCredentialRepoPath,$repoDirectory)){
+            try{$parent=Get-Item -LiteralPath $directory -Force -ErrorAction Stop}
+            catch [System.Management.Automation.ItemNotFoundException]{continue}
+            if($parent -isnot [IO.DirectoryInfo] -or ($parent.Attributes -band [IO.FileAttributes]::ReparsePoint)){return 'unverified'}
+        }
+        $saved=$false
+        foreach($path in @($cache,$marker,$repo)){
+            try{$item=Get-Item -LiteralPath $path -Force -ErrorAction Stop}
+            catch [System.Management.Automation.ItemNotFoundException]{continue}
+            if($item -isnot [IO.FileInfo] -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)){return 'unverified'}
+            if($path -ne $marker){$saved=$true}
+        }
+        if($saved){return 'present'}
+        return 'missing'
+    }catch{return 'unverified'}
+}
+
 function Invoke-CafeWebDoAll {
-    param([Parameter(Mandatory=$true)][string]$ProfileName)
+    param([Parameter(Mandatory=$true)][string]$ProfileName,[switch]$PublicWebRunner)
     $steps=New-Object 'System.Collections.Generic.List[object]'
     $startedActions=0
     $confirmedSteps=0
@@ -13926,25 +13951,40 @@ function Invoke-CafeWebDoAll {
             Confirm-CafeHomePlayLocalGate
             [IO.File]::WriteAllText($script:CafeHomeDoAllStage,'1')
         }
-        Start-CafeWebProgressStage -Name 'Verify FACEIT session' -Detail 'Checking for the selected account before using logFc.'
-        $faceitAttempted=$true
-        $faceit=Confirm-CafeDoAllFaceit -ProfileName $ProfileName -SteamUserId $initialSteamUser
-        if($faceit.Status -cne 'ready'){
-            $script:CafeDoAllBlocker=[string]$faceit.Status
-            $known=$faceit.Status -cne 'unknown'
-            $detail=if($faceit.Status -ceq 'desktop-changed'){'The Steam account changed or CS2 started during FACEIT verification.'}
-                    else{Get-CafeDoAllFaceitBlockerText $faceit.Status}
-            $detail+=' No profile or graphics settings were applied and CS2 was not started.'
-            $progressStage=if($script:CafeWebCurrentProgressStage){$script:CafeWebCurrentProgressStage}else{'Verify FACEIT session'}
-            Complete-CafeWebProgressStage -Name $progressStage -Status 'FAILED' -Detail $detail
+        $credentialPresence=if($PublicWebRunner -and -not $script:CafeHomePlayV2){Get-CafeWebDoAllCredentialPresence $ProfileName}else{'required'}
+        $skipFaceit=$credentialPresence -ceq 'missing'
+        if($skipFaceit){
+            $faceitDetail='Skipped logFc: no FACEIT credentials are saved for this profile on this PC. FACEIT and Anti-Cheat readiness were not verified.'
+            Start-CafeWebProgressStage -Name 'Verify FACEIT session' -Detail 'Checking whether the selected profile has saved FACEIT credentials.'
+            Complete-CafeWebProgressStage -Name 'Verify FACEIT session' -Status 'SKIPPED' -Detail $faceitDetail
+            [void]$steps.Add([ordered]@{name='FACEIT verification';status='SKIPPED';detail=$faceitDetail})
+        }elseif($credentialPresence -ceq 'unverified'){
+            $detail='Cafe could not check whether FACEIT credentials are saved for this profile. No profile or graphics settings were applied and CS2 was not started.'
+            Start-CafeWebProgressStage -Name 'Verify FACEIT session' -Detail 'Checking whether the selected profile has saved FACEIT credentials.'
+            Complete-CafeWebProgressStage -Name 'Verify FACEIT session' -Status 'FAILED' -Detail $detail
             [void]$steps.Add([ordered]@{name='FACEIT verification';status='FAILED';detail=$detail})
-            $state=if($known){'FAILED'}else{'INTERRUPTED'}
-            return (New-CafeWebProfileActionEnvelope -State $state -Summary $detail -Steps $steps.ToArray() -ExecutionOutcomeKnown:$known)
+            return (New-CafeWebProfileActionEnvelope -State 'FAILED' -Summary $detail -Steps $steps.ToArray())
+        }else{
+            Start-CafeWebProgressStage -Name 'Verify FACEIT session' -Detail 'Checking for the selected account before using logFc.'
+            $faceitAttempted=$true
+            $faceit=Confirm-CafeDoAllFaceit -ProfileName $ProfileName -SteamUserId $initialSteamUser
+            if($faceit.Status -cne 'ready'){
+                $script:CafeDoAllBlocker=[string]$faceit.Status
+                $known=$faceit.Status -cne 'unknown'
+                $detail=if($faceit.Status -ceq 'desktop-changed'){'The Steam account changed or CS2 started during FACEIT verification.'}
+                        else{Get-CafeDoAllFaceitBlockerText $faceit.Status}
+                $detail+=' No profile or graphics settings were applied and CS2 was not started.'
+                $progressStage=if($script:CafeWebCurrentProgressStage){$script:CafeWebCurrentProgressStage}else{'Verify FACEIT session'}
+                Complete-CafeWebProgressStage -Name $progressStage -Status 'FAILED' -Detail $detail
+                [void]$steps.Add([ordered]@{name='FACEIT verification';status='FAILED';detail=$detail})
+                $state=if($known){'FAILED'}else{'INTERRUPTED'}
+                return (New-CafeWebProfileActionEnvelope -State $state -Summary $detail -Steps $steps.ToArray() -ExecutionOutcomeKnown:$known)
+            }
+            $progressStage=if($script:CafeWebCurrentProgressStage){$script:CafeWebCurrentProgressStage}else{'Verify FACEIT session'}
+            $faceitDetail=if($faceit.Reused){'Reused the verified FACEIT website and connected Anti-Cheat session.'}else{'Verified the selected account on the website and in connected Anti-Cheat.'}
+            Complete-CafeWebProgressStage -Name $progressStage -Status 'SUCCESS' -Detail $faceitDetail
+            [void]$steps.Add([ordered]@{name='FACEIT verification';status='SUCCESS';detail=$faceitDetail})
         }
-        $progressStage=if($script:CafeWebCurrentProgressStage){$script:CafeWebCurrentProgressStage}else{'Verify FACEIT session'}
-        $faceitDetail=if($faceit.Reused){'Reused the verified FACEIT website and connected Anti-Cheat session.'}else{'Verified the selected account on the website and in connected Anti-Cheat.'}
-        Complete-CafeWebProgressStage -Name $progressStage -Status 'SUCCESS' -Detail $faceitDetail
-        [void]$steps.Add([ordered]@{name='FACEIT verification';status='SUCCESS';detail=$faceitDetail})
         foreach($action in @(
             [pscustomobject]@{Name='Apply Profile';Call={Invoke-CafeWebApplyProfile -ProfileName $ProfileName}},
             [pscustomobject]@{Name='Game Graphics';Call={Invoke-CafeWebApplyGraphics -ProfileName $ProfileName}},
@@ -13957,7 +13997,7 @@ function Invoke-CafeWebDoAll {
                 return (New-CafeWebProfileActionEnvelope -State $stopState -Summary $detail -Steps $steps.ToArray())
             }
             if($script:CafeHomePlayV2){Confirm-CafeHomePlayLocalGate -ChangesMayExist:($startedActions -gt 0)}
-            if($action.Name -ceq 'Play + Settings'){
+            if($action.Name -ceq 'Play + Settings' -and -not $skipFaceit){
                 $ac=Get-CafeDoAllAntiCheatState $faceit.Context
                 if($ac -cne 'ready'){
                     $script:CafeDoAllBlocker=$ac
@@ -14006,6 +14046,7 @@ function Invoke-CafeWebDoAll {
         }
         $finalState=if($hadPartial){'PARTIAL'}else{'COMPLETED'}
         $summary=if($hadPartial){'All three Do All actions ran in order. One or more reported partial results; review the marked steps.'}else{'Do All completed in order: Apply Profile, Game Graphics, then Play + Settings.'}
+        if($skipFaceit){$summary+=' FACEIT sign-in was skipped; Anti-Cheat readiness was not verified.'}
         return (New-CafeWebProfileActionEnvelope -State $finalState -Summary $summary -Steps $steps.ToArray())
     }catch{
         $activeProgressStage=Get-Variable -Name CafeWebCurrentProgressStage -Scope Script -ValueOnly -ErrorAction SilentlyContinue
@@ -14201,7 +14242,7 @@ if($env:CAFE_WEB_ACTION -in @('apply-profile','apply-graphics','do-all') -or $we
         $webOutput=switch($env:CAFE_WEB_ACTION){
             'apply-profile'{Invoke-CafeWebApplyProfile -ProfileName $webProfile}
             'apply-graphics'{Invoke-CafeWebApplyGraphics -ProfileName $webProfile}
-            'do-all'{Invoke-CafeWebDoAll -ProfileName $webProfile}
+            'do-all'{Invoke-CafeWebDoAll -ProfileName $webProfile -PublicWebRunner}
             'logfc'{
                 $env:CAFE_LOGFC_HOST_PID=[string]$PID
                 Start-FaceitLogfc -ProfileName $webProfile -WebAction
