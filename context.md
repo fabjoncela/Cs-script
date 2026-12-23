@@ -41,7 +41,7 @@ default for new releases.
 
 ## Architecture and shipping status
 
-CafeLauncher combines a Windows desktop launcher, a separate browser-to-Windows runner, and an opt-in private remote agent. The normal `cafe.bat` is still a portable hybrid BAT with a PowerShell/WinForms UI, profile/action code and embedded C# display/NVIDIA interop. The BAT does not require an EXE build. The separate Web Runner is compiled. Managed Cafe .15 is an opt-in pilot for independently verified Internet Cafe enrollment seeds. Managed Home migration and Home Agent auto-update are not enabled.
+CafeLauncher combines a Windows desktop launcher, a separate browser-to-Windows runner, and an opt-in private remote agent. The normal `cafe.bat` is still a portable hybrid BAT with a PowerShell/WinForms UI, profile/action code and embedded C# display/NVIDIA interop. The BAT does not require an EXE build. The separate Web Runner is compiled. Managed Cafe .15 is an opt-in pilot for independently verified Internet Cafe enrollment seeds. Managed Home 2026.12.23.1 was verified and activated on one paired gaming PC; this was an unpublished pilot. Home Agent auto-update is not live.
 
 | Surface | Where it runs and what it does | Shipping status |
 | --- | --- | --- |
@@ -52,7 +52,11 @@ CafeLauncher combines a Windows desktop launcher, a separate browser-to-Windows 
 
 **Mode boundary:** Internet Cafe mode does not fetch or start the Home Agent, pair a PC, or install a Home startup task. Home features must remain opt-in. The public Web Runner is independent of both modes. For exact deploy state, use the [backend context](https://github.com/fabjoncela/cafelauncher-backend/blob/main/context.md#private-prodesk-home-remote-dashboard) and the paired PC's reported build, not the launcher release marker.
 
-## GitHub-attested managed runtime review (not shipped)
+## GitHub-attested managed runtime and Home pilot
+
+- The paired pilot's Windows startup task starts the independently verified controller, and the agent checked in ready. Pairing and the original rollback packages were preserved. No public Home release or normal Cafe rollout followed from the pilot.
+- The reviewed auto-update path is enabled only by explicit local installer opt-in. It checks at Windows sign-in and every four hours during an idle session, staging only newer immutable GitHub Home releases. Downloads run outside the tray and remote-job loop. To switch, the idle tray yields through its existing controller, never through a remote dashboard command. Active games, locked desktops, foreground Cafe use, in-flight jobs and Pause defer the switch. Normal tray Quit never reopens it.
+- The updater does not dispatch work from a candidate until its own fresh paired check-in confirms the protected selection. An unsuccessful trial keeps the previous verified runtime and is not retried; a restart after interruption reads the same protected selection. The installed 2026.12.23.1 pilot controller does not contain the new path. A verified controller upgrade and paired two-version test are required before claiming live auto-update or publishing.
 
 The dedicated `.github/workflows/cafe-managed-github-release.yml` prepares exact core-only or Home runtime archives without an owner signing key, under separate `cafe-github-core-v...` and `cafe-github-home-v...` tags. It attests both the manifest and ZIP with GitHub-hosted build provenance and exercises genuine verification before retaining review artifacts. `launcher/managed/CafeManagedGitHubRuntimeAttestation.psm1` requires independently pinned Windows GitHub CLI and trust root, fixed repository/workflow/issuer, exact tag and source commit, hosted runner, closed family inventory, matching version and a strictly newer high-water version. It does not expose an executable path or authorize any live activation. Existing RSA verification and Web Runner behavior are unchanged.
 

@@ -1,6 +1,6 @@
 #Requires -Version 5.1
-# Review-only verification boundary. Does not install, stage into a live store,
-# select a release, change trust, launch a payload, or register a task.
+# Runtime proof and staging boundary. The code never activates an update,
+# changes enrolled trust, launches a payload, or registers a task.
 Set-StrictMode -Version Latest
 $ErrorActionPreference='Stop'
 $script:Repository='fabjoncela/Cs-script'
@@ -475,4 +475,95 @@ function Get-CafePublishedRuntimeIntakeRoot([string]$Family,[switch]$ReadOnly) {
     }
     return $root
 }
-Export-ModuleMember -Function Save-CafeGitHubHomeFirstInstallRuntime,Test-CafeGitHubRuntimeRelease,Save-CafeGitHubRuntimeReviewStage,Save-CafeGitHubRuntimePilotSlot,Test-CafeGitHubRuntimePilotSlot,Test-CafePublishedGitHubRuntime,Save-CafePublishedGitHubRuntime,Open-CafePublishedGitHubRuntimeSlot
+function Read-CafeGitHubUpdateAsset([uri]$Uri,[long]$Length) {
+    if($Length -lt 1 -or $Length -gt 16MB -or $Uri.Scheme -cne 'https' -or
+       -not $Uri.IsDefaultPort -or $Uri.UserInfo -or $Uri.Host -cne 'github.com' -or $Uri.Query -or $Uri.Fragment -or
+       $Uri.AbsolutePath -cnotmatch '\A/fabjoncela/Cs-script/releases/download/cafe-github-home-v[0-9.]+/(?:cafe-home-runtime\.(?:manifest\.json|zip)|runtime-proof\.jsonl)\z'){
+        throw 'Unexpected update download target.'
+    }
+    $url=$Uri
+    for($hop=0;$hop -lt 3;$hop++){
+        if($url.Scheme -cne 'https' -or -not $url.IsDefaultPort -or $url.UserInfo -or $url.Fragment -or
+           $url.Host -cnotin @('github.com','release-assets.githubusercontent.com','objects.githubusercontent.com')){
+            throw 'Update redirected outside the GitHub release service.'
+        }
+        if($hop -gt 0 -and $url.Host -ceq 'github.com'){throw 'Unexpected repository redirect.'}
+        $request=[Net.HttpWebRequest]::Create($url)
+        $request.AllowAutoRedirect=$false
+        $request.UserAgent='CafeManagedHomeUpdate'
+        $request.Timeout=12000
+        $request.ReadWriteTimeout=12000
+        $response=$request.GetResponse()
+        try{
+            $status=[int]$response.StatusCode
+            if($status -cin @(301,302,303,307,308)){
+                $next=[uri]$response.Headers['Location']
+                if(-not $next -or -not $next.IsAbsoluteUri){throw 'Update redirect must be an absolute GitHub URL.'}
+                $url=$next
+                continue
+            }
+            if($status -ne 200 -or ($response.ContentLength -ge 0 -and $response.ContentLength -ne $Length)){throw 'Unexpected update response.'}
+            $stream=$response.GetResponseStream()
+            try{
+                $data=[byte[]]::new([int]$Length)
+                $deadline=[Diagnostics.Stopwatch]::StartNew()
+                for($offset=0;$offset -lt $data.Length;$offset+=$n){
+                    if($deadline.ElapsedMilliseconds -gt 30000){throw 'Update download timed out.'}
+                    $n=$stream.Read($data,$offset,[Math]::Min(65536,$data.Length-$offset))
+                    if($n -le 0){throw 'Truncated update asset.'}
+                }
+                if($stream.ReadByte() -ne -1){throw 'Unexpected bytes after update asset.'}
+                return ,$data
+            }finally{$stream.Dispose()}
+        }finally{$response.Dispose()}
+    }
+    throw 'Too many release asset redirects.'
+}
+
+function Save-CafeGitHubHomeUpdateCandidate {
+    [CmdletBinding()]
+    param([Parameter(Mandatory)][string]$CurrentVersion,
+          [Parameter(Mandatory)][string]$VerifierPath,
+          [Parameter(Mandatory)][string]$TrustedRootPath,
+          [Parameter(Mandatory)][ValidatePattern('\A[a-f0-9]{64}\z')][string]$IndependentVerifierSha256,
+          [Parameter(Mandatory)][ValidatePattern('\A[a-f0-9]{64}\z')][string]$IndependentRootSha256)
+    $offer=Find-CafeGitHubHomeUpdate -CurrentVersion $CurrentVersion
+    if(-not $offer){return 'UpToDate'}
+    $root=Get-CafePublishedRuntimeIntakeRoot 'Home'
+    $slot=Join-Path $root ('cafe-home-runtime-'+$offer.Version)
+    $trust=@{Family='Home';Version=$offer.Version;MinimumVersion=$CurrentVersion;VerifierPath=$VerifierPath;
+             TrustedRootPath=$TrustedRootPath;IndependentVerifierSha256=$IndependentVerifierSha256;IndependentRootSha256=$IndependentRootSha256}
+    & $script:CoreModule {param($p) Assert-CafeManagedPath $p -Directory -MayBeMissing} $slot
+    if([IO.Directory]::Exists($slot)){
+        $metadata=Test-CafePublishedGitHubRuntime @trust -ReleaseDirectory $slot
+        if($metadata.Status -cne 'PublishedProofVerifiedNotInstalled' -or $metadata.SourceSha -cne $offer.SourceSha){throw 'Existing slot is not the selected immutable release.'}
+    }else{
+        $scratch=Join-Path $root ('.home-download-'+[guid]::NewGuid().ToString('N'))
+        & $script:CoreModule {param($p) Assert-CafeManagedPath $p -Directory -MayBeMissing} $scratch
+        if([IO.Directory]::Exists($scratch) -or [IO.File]::Exists($scratch)){throw 'Update download directory already exists.'}
+        $null=[IO.Directory]::CreateDirectory($scratch)
+        try{
+            foreach($name in @('cafe-home-runtime.manifest.json','cafe-home-runtime.zip','runtime-proof.jsonl')){
+                $asset=$offer.Assets[$name]
+                $bytes=Read-CafeGitHubUpdateAsset $asset.Uri $asset.Bytes
+                $hash=& $script:CoreModule {param([byte[]]$b) Get-CafeManagedSHA $b} $bytes
+                if($bytes.Length -ne $asset.Bytes -or $hash -cne $asset.Sha256){throw 'Download differs from the immutable release.'}
+                $file=[IO.FileStream]::new((Join-Path $scratch $name),'CreateNew','Write','None')
+                try{$file.Write($bytes,0,$bytes.Length);$file.Flush($true)}finally{$file.Dispose()}
+            }
+            $staged=Save-CafePublishedGitHubRuntime @trust -ReleaseDirectory $scratch
+            if($staged.Status -cne 'PublishedProofStagedNotInstalled' -or $staged.SourceSha -cne $offer.SourceSha -or $staged.Directory -ine $slot){throw 'Wrong staged Home runtime.'}
+        }finally{
+            & $script:CoreModule {param($p) Assert-CafeManagedPath $p -Directory} $scratch
+            foreach($name in @('cafe-home-runtime.manifest.json','cafe-home-runtime.zip','runtime-proof.jsonl')){
+                $leaf=Join-Path $scratch $name
+                & $script:CoreModule {param($p) Assert-CafeManagedPath $p -MayBeMissing} $leaf
+                [IO.File]::Delete($leaf)
+            }
+            [IO.Directory]::Delete($scratch,$false)
+        }
+    }
+    Open-CafePublishedGitHubRuntimeSlot @trust -ApprovedSourceSha $offer.SourceSha
+}
+
+Export-ModuleMember -Function Save-CafeGitHubHomeUpdateCandidate,Save-CafeGitHubHomeFirstInstallRuntime,Test-CafeGitHubRuntimeRelease,Save-CafeGitHubRuntimeReviewStage,Save-CafeGitHubRuntimePilotSlot,Test-CafeGitHubRuntimePilotSlot,Test-CafePublishedGitHubRuntime,Save-CafePublishedGitHubRuntime,Open-CafePublishedGitHubRuntimeSlot

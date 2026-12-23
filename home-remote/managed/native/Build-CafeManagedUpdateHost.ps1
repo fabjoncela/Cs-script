@@ -39,7 +39,7 @@ $importRelocations = @{
 }
 if (-not $Fixture) {
     $releaseSource = Join-Path $managed '../../launcher/managed'
-    $dependencyNames += @('CafeManagedGitHubHomeSignIn.psm1','CafeManagedGitHubRuntimeAttestation.psm1',
+    $dependencyNames += @('CafeManagedGitHubHomeSignIn.psm1','CafeManagedGitHubHomeUpdateState.psm1','CafeManagedGitHubRuntimeAttestation.psm1',
         'CafeManagedGitHubReleaseLocator.psm1','CafeManagedInstallerAttestation.psm1')
 }
 if (-not (Test-Path -LiteralPath (Join-Path $source $entry) -PathType Leaf)) {

@@ -7,7 +7,7 @@ $script:Api='https://api.github.com/repos/'+$script:Repo
 
 function Get-CafeImmutableGitHubJson([string]$Relative) {
     # Only fixed HTTPS routes. Never fetch arbitrary URLs from the response.
-    if($Relative -cnotmatch '\A(?:releases/tags/cafe-github-(?:core|home)-v[0-9.]+|git/ref/tags/cafe-github-(?:core|home)-v[0-9.]+|git/tags/[a-f0-9]{40})\z'){
+    if($Relative -cnotmatch '\A(?:releases\?per_page=25|releases/tags/cafe-github-(?:core|home)-v[0-9.]+|git/ref/tags/cafe-github-(?:core|home)-v[0-9.]+|git/tags/[a-f0-9]{40})\z'){
         throw 'Invalid Cafe release metadata route.'
     }
     $headers=@{'User-Agent'='CafeManagedRelease';'Accept'='application/vnd.github+json';'X-GitHub-Api-Version'='2022-11-28'}
@@ -63,4 +63,26 @@ function Resolve-CafeImmutableGitHubRuntime {
     # manifest and ZIP with the independently installed proof verifier/root.
     [pscustomobject]@{Status='ImmutableReleaseLocatedNotVerified';Family=$Family;Version=$Version;Tag=$tag;SourceSha=$node.sha;Assets=$assets}
 }
-Export-ModuleMember -Function Resolve-CafeImmutableGitHubRuntime
+function Find-CafeGitHubHomeUpdate {
+    [CmdletBinding()]
+    param([Parameter(Mandatory)][string]$CurrentVersion)
+    $highest=& $script:Core {param($v) Get-CafeManagedVersion $v} $CurrentVersion
+    $offer=$null
+    $listing=Get-CafeImmutableGitHubJson 'releases?per_page=25'
+    $releases=@($listing)
+    if($releases.Count -gt 25){throw 'Unexpected Cafe release listing size.'}
+    foreach($release in $releases){
+        if($null -eq $release -or -not $release.PSObject.Properties['tag_name'] -or
+           $release.tag_name -isnot [string] -or
+           $release.tag_name -cnotmatch '\Acafe-github-home-v(\d{4}\.\d{2}\.\d{2}\.[1-9]\d{0,8})\z'){continue}
+        $text=$Matches[1]
+        if(-not $release.PSObject.Properties['immutable'] -or -not $release.PSObject.Properties['draft'] -or
+           -not $release.PSObject.Properties['published_at'] -or
+           $release.immutable -isnot [bool] -or -not $release.immutable -or
+           $release.draft -isnot [bool] -or $release.draft -or -not $release.published_at){continue}
+        try{$candidate=& $script:Core {param($v) Get-CafeManagedVersion $v} $text}catch{continue}
+        if($candidate -gt $highest){$highest=$candidate;$offer=$text}
+    }
+    if($offer){Resolve-CafeImmutableGitHubRuntime -Family Home -Version $offer -MinimumVersion $CurrentVersion}
+}
+Export-ModuleMember -Function Resolve-CafeImmutableGitHubRuntime,Find-CafeGitHubHomeUpdate

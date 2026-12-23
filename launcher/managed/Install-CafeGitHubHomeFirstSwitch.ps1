@@ -14,7 +14,8 @@ param(
     [Parameter(Mandatory)][ValidatePattern('\A[a-f0-9]{64}\z')][string]$IndependentRootSha256,
     [Parameter(Mandatory)][ValidatePattern('\A[a-f0-9]{64}\z')][string]$ApprovedLegacyArgumentsSha256,
     [Parameter(Mandatory)][switch]$ExplicitConsent,
-    [switch]$ActivateAfterLocalQuit
+    [switch]$ActivateAfterLocalQuit,
+    [switch]$AllowAutomaticHomeUpdates
 )
 Set-StrictMode -Version Latest
 $ErrorActionPreference='Stop'
@@ -64,5 +65,5 @@ $trust=Join-Path $root 'GitHubTrust\Home'
 $policy=@{PairedUserSid=$PairedUserSid;Version=$Version;MinimumVersion=$MinimumVersion;ApprovedSourceSha=$ApprovedSourceSha;
     VerifierPath=(Join-Path $trust 'gh.exe');TrustedRootPath=(Join-Path $trust 'trusted-root.jsonl')
     IndependentVerifierSha256=$IndependentVerifierSha256;IndependentRootSha256=$IndependentRootSha256;
-    ApprovedLegacyArgumentsSha256=$ApprovedLegacyArgumentsSha256;AuthenticatedControllerSha256=$controller.ControllerSha256}
+    ApprovedLegacyArgumentsSha256=$ApprovedLegacyArgumentsSha256;AuthenticatedControllerSha256=$controller.ControllerSha256;AllowAutomaticHomeUpdates=[bool]$AllowAutomaticHomeUpdates}
 Invoke-CafePublishedHomeSwitchAfterLocalQuit -Policy $policy -ExplicitConsent -Confirm:$false

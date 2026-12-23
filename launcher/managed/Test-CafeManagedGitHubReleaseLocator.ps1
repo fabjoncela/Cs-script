@@ -5,6 +5,17 @@ $m=Import-Module (Join-Path $PSScriptRoot 'CafeManagedGitHubReleaseLocator.psm1'
 & $m {
     $script:FixtureMode='normal'
     function script:Get-CafeImmutableGitHubJson([string]$Relative){
+        if($Relative -ceq 'releases?per_page=25'){
+            return @(
+                [pscustomobject]@{tag_name='cafe-github-home-v2026.12.22.1';immutable=$true;draft=$false;published_at='yes'},
+                [pscustomobject]@{tag_name='cafe-github-home-v2026.12.22.10';immutable=$false;draft=$false;published_at='yes'},
+                [pscustomobject]@{tag_name='cafe-github-home-v2026.12.22.3';immutable=$true;draft=$false;published_at='yes'},
+                [pscustomobject]@{tag_name='cafe-github-home-v2026.12.22.2';immutable=$true;draft=$false;published_at='yes'},
+                [pscustomobject]@{tag_name='cafe-github-home-v2026.12.22.11';immutable=$true;draft=$true;published_at='yes'},
+                [pscustomobject]@{tag_name='cafe-github-core-v2026.12.23.1';immutable=$true;draft=$false;published_at='yes'},
+                [pscustomobject]@{tag_name='v99.0.0';immutable=$true;draft=$false;published_at='yes'},
+                [pscustomobject]@{tag_name='cafe-github-home-v2026.12.23.2';draft=$false;published_at='yes'})
+        }
         if($Relative -cmatch 'releases/tags/(cafe-github-(core|home)-v[0-9.]+)$'){
             $tag=$Matches[1];$family=$Matches[2]
             $assets=@(foreach($n in @("cafe-$family-runtime.manifest.json","cafe-$family-runtime.zip",'runtime-proof.jsonl')){
@@ -55,4 +66,7 @@ $base.MinimumVersion=$base.Version
 Reject $base 'equal version'
 $base.MinimumVersion='2027.01.01.1'
 Reject $base 'downgrade'
+$offer=Find-CafeGitHubHomeUpdate -CurrentVersion '2026.12.22.1'
+if($offer.Version -cne '2026.12.22.3' -or $offer.SourceSha -cne ('2'*40)){throw 'Wrong highest immutable Home update.'}
+if(Find-CafeGitHubHomeUpdate -CurrentVersion '2026.12.22.3'){throw 'Update discovery accepted a downgrade or a draft.'}
 'PASS: exact immutable Core and Home candidate discovery, annotated tags and fail-closed metadata. No release was downloaded, published, or installed.'
