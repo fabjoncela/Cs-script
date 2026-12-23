@@ -143,7 +143,7 @@ function Restore-CafeGitHubHomeSignInAfterFailedHealth($Routes,$Journal,[scriptb
     return 'RouteNeedsRecovery'
 }
 
-Import-Module (Join-Path $PSScriptRoot '../../launcher/managed/CafeManagedGitHubRuntimeAttestation.psm1') -DisableNameChecking
+$script:GitHubRuntime=Import-Module (Join-Path $PSScriptRoot '../../launcher/managed/CafeManagedGitHubRuntimeAttestation.psm1') -DisableNameChecking -PassThru
 $script:GitHubSupervisor=Import-Module (Join-Path $PSScriptRoot 'CafeManagedSupervisor.psm1') -PassThru -DisableNameChecking
 
 function Connect-CafePublishedHomeSignIn {
@@ -1406,6 +1406,78 @@ function Invoke-CafePublishedHomeControllerRebind {
         return Invoke-CafeControllerRebindFileSet $context $plan $VerifiedController.ImageBytes $PreviousControllerSha256 $VerifiedController.ControllerSha256 $gate $observed
     }catch{return 'ControllerRebindNotCompleted'}
     finally{try{if($slot){$slot.Dispose()}}finally{try{if($fence){$fence.Dispose()}}finally{if($handoff){$handoff.Dispose()}}}}
+}
+
+function Start-CafeCommittedGitHubStarter([string]$Owner,[string]$Controller){
+    $held=$null;$pairFile=$null;$lock=$null
+    try{
+        if(-not (Test-CafeHomeHandoffOwner $Owner) -or $Controller -cnotmatch '\A[a-f0-9]{64}\z'){return 'NotAuthorized'}
+        $home=Get-CafeHomeSignInJournalContext
+        $root=Join-Path $home.Root 'HomeStarter'
+        $remote=Join-Path ([IO.Path]::GetDirectoryName($home.Root)) 'HomeRemote'
+        if(-not [IO.Directory]::Exists($root)){return 'NotEnrolledOrOff'}
+        $controllerPath=Join-Path $home.Root 'entry\CafeManagedUpdateHost.exe'
+        if((& $script:Core {param($p) Get-CafeManagedSHA (Read-CafeManagedBytes $p 32MB)} $controllerPath) -cne $Controller){return 'NotAuthorized'}
+        $boot=Read-CafeGitHubHomeBootReceipt $home $Owner $Controller
+        $pairPath=Join-Path $remote 'Device.json'
+        $enrolled=Join-Path $root 'starter-enrollment.v1'
+        $still={
+            foreach($stop in @((Join-Path $root 'StarterOff'),(Join-Path $remote 'StartBroker'),(Join-Path $remote 'UnpairPending'))){
+                if(& $script:Core {param($p) Test-CafeManagedExists $p} $stop){return $false}
+            }
+            return (& $script:Core {param($p) Test-CafeManagedExists $p} $enrolled)
+        }
+        if(-not (& $still)){return 'NotEnrolledOrOff'}
+        & $script:Core {param($p) Assert-CafeManagedPath $p} $pairPath
+        $pairFile=[IO.FileStream]::new($pairPath,'Open','Read','Read')
+        $pairTag=& $script:Core {param($p) Get-CafeManagedSHA (Read-CafeManagedBytes $p 16KB)} $pairPath
+        $cred=Join-Path $root 'starter-scoped.v1'
+        if(-not (& $script:Core {param($p) Test-CafeManagedExists $p} $cred)){return 'NotEnrolledOrOff'}
+        $sealed=& $script:Core {param($p) ,(Read-CafeManagedBytes $p 12KB)} $enrolled
+        $entropy=$script:Utf8.GetBytes(('CafeGitHubStarterEnrollment-v1|{0}|{1}|{2}|{3}' -f $root.ToUpperInvariant(),$Owner,$Controller,$pairTag))
+        Add-Type -AssemblyName System.Security
+        $plain=[Security.Cryptography.ProtectedData]::Unprotect($sealed,$entropy,[Security.Cryptography.DataProtectionScope]::CurrentUser)
+        try{
+            $raw=$script:Utf8.GetString($plain)
+            $parsed=ConvertFrom-Json -InputObject $raw
+            $record=[ordered]@{schema=1;scope='CafeGitHubHomeStarterEnrollment';owner=$Owner;controller=$Controller;pairTag=$pairTag;
+                protocol='VerifiedHomeStarterHostV1';version=[string]$parsed.version;source=[string]$parsed.source;seedSha=[string]$parsed.seedSha}
+            if((ConvertTo-Json -InputObject $record -Compress) -cne $raw -or $record.source -cnotmatch '\A[a-f0-9]{40}\z' -or
+               $record.seedSha -cnotmatch '\A[a-f0-9]{64}\z'){return 'NotAuthorized'}
+        }finally{[Array]::Clear($plain,0,$plain.Length)}
+        $stateModule=Import-Module (Join-Path $PSScriptRoot 'CafeManagedGitHubHomeUpdateState.psm1') -PassThru -DisableNameChecking
+        $stateEntropy=$script:Utf8.GetBytes(('CafeGitHubStarterUpdate-v1|{0}|{1}|{2}|{3}' -f $root.ToUpperInvariant(),$Controller,$pairTag,$record.seedSha))
+        $context=@{Root=$root;File=(Join-Path $root 'starter-update-state.v1');Entropy=$stateEntropy;BaseVersion=$record.version;BaseSource=$record.source}
+        $s=& $stateModule {param($c) Invoke-UpdateTransition $c Read '' '' ''} $context
+        if($s.Pending){return 'TrialNeedsRecovery'}
+        $slot=Join-Path $root ('slots\'+$s.Active)
+        $exe=Join-Path $slot 'CafeHomeStartBroker.exe'
+        & $script:Core {param($p) Assert-CafeManagedPath $p} $exe
+        $held=[IO.FileStream]::new($exe,'Open','Read','Read')
+        $runtime=$script:GitHubRuntime
+        $candidate=& $runtime {
+            param($v,$dir,$b)
+            Open-CafeVerifiedImmutableStarterInputs -Version $v -MinimumVersion '2026.12.23.1' -ReleaseDirectory $dir -VerifierPath $b.verifierPath -TrustedRootPath $b.rootPath -IndependentVerifierSha256 $b.verifier -IndependentRootSha256 $b.root
+        } $s.Active $slot $boot
+        if(-not $candidate -or $candidate.SourceSha -cne $s.Source -or $candidate.Version -cne $s.Active){return 'NotVerified'}
+        $digest=& $script:Core {param($p,$b) $a=Get-CafeManagedSHA (Read-CafeManagedBytes $p 12MB); if($a -ceq (Get-CafeManagedSHA $b)){return $a}} $exe $candidate.Payload['CafeHomeStartBroker.exe']
+        if(-not $digest -or ($s.Active -ceq $record.version -and $digest -cne $record.seedSha) -or -not (& $still)){return 'NotVerified'}
+        $loop=Join-Path $root 'starter-loop.lock'
+        & $script:Core {param($p) Assert-CafeManagedPath $p -MayBeMissing} $loop
+        try{$lock=[IO.FileStream]::new($loop,'OpenOrCreate','ReadWrite','None')}catch [IO.IOException]{return 'AlreadyRunning'}
+        $info=[Diagnostics.ProcessStartInfo]::new()
+        $info.FileName=$exe;$info.Arguments='--listen';$info.UseShellExecute=$false;$info.CreateNoWindow=$true
+        foreach($key in @($info.EnvironmentVariables.Keys)){if($key -like 'CAFE_*'){$info.EnvironmentVariables.Remove($key)}}
+        if(-not (& $still)){return 'NotEnrolledOrOff'}
+        # The independent receiver owns the loop after exact startup. Its own
+        # re-verification and held lease precede the first network operation.
+        $lock.Dispose();$lock=$null
+        $process=[Diagnostics.Process]::Start($info)
+        if(-not $process){return 'NotStarted'}
+        $process.Dispose()
+        return 'LaunchRequested'
+    }catch{return 'NotAuthorized'}
+    finally{if($lock){$lock.Dispose()};if($pairFile){$pairFile.Dispose()};if($held){$held.Dispose()}}
 }
 
 Export-ModuleMember -Function Invoke-CafePublishedHomeSwitchAfterLocalQuit,Invoke-CafeGitHubHomeSignInRoute,Connect-CafePublishedHomeSignIn,Invoke-CafePublishedHomeFirstSwitch,Invoke-CafeVerifiedHomeCheckInProbe,Open-CafeCommittedGitHubHomeAtSignIn,Invoke-CafeCommittedGitHubHomeAtSignIn,Invoke-CafePublishedHomeControllerRebind,Request-CafeLocalHomeRollbackTrial

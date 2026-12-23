@@ -4,7 +4,8 @@
 The Home controller should eventually update the optional Home Starter using
 its own GitHub polling cadence and verification rules. Starter is a separate
 component, not part of the Home Agent, regular Cafe, or public Web Runner
-payload. No code in this review is wired to the running controller.
+payload. The review adds a fixed controller entry in source; it has not been
+installed or enabled on any paired PC.
 
 ## What this review proves
 
@@ -71,6 +72,24 @@ payload. No code in this review is wired to the running controller.
   reservation at the fixed Task Scheduler boundary. The
   production native host, actual Windows tray menu and persistent task are
   not enabled in this review.
+- The new fixed x64 native receiver package and closed resource inventory
+  build locally. Outside the fixed managed slot Windows tests verify that
+  both prepare and listening operations are refused. An enrolled worker
+  requires the current protected Home controller, immutable Starter proof,
+  exact own image, current pairing, separate wrapped Start credential and
+  an exclusive loop lease. It reserves a protected quit epoch before the
+  existing least-privilege Task Scheduler operation. The separate optional
+  logon task targets the stable verified controller's fixed HomeStarter
+  opcode and cannot overwrite another task. This startup route launches
+  only the retained confirmed slot; it cannot start a pending candidate or
+  create enrollment. Trial orchestration fixtures exercise exact process
+  exit before rollback, lost confirmation, ambiguous stop, and local Off.
+- The dedicated GitHub signer workflow builds only from an exact reviewed
+  Starter tag, attests and verifies both artifacts, and can publish only
+  through the separate approved environment with the exact paired-pilot SHA
+  and immutability enabled. It never becomes the latest release for Web
+  Runner. No GitHub release run, attestation, or publication was requested
+  or executed in this local review.
 - Missing/unprovisioned/removed Starter, local Off, current pairing drift,
   unpair in progress, busy owner, damaged metadata or stale enrollment
   makes the update ineligible or deferred. No updater recreates consent,
@@ -79,25 +98,21 @@ payload. No code in this review is wired to the running controller.
 
 ## What has to be built before this can ship
 
-1. A new native Starter must implement the VerifiedHomeStarterHostV1 protocol,
-   stay available independently after a normal Home Agent quit, and request
-   only the already-approved Managed Home sign-in task without storing its
-   command line or reentering a legacy BAT. The old pilot EXE is fixed to the
-   legacy path and embeds an exact legacy HomeRemote hash and pairing rules;
-   replacing it would not produce a compatible managed Starter.
-   The managed native process must wire the private loop and protected
-   tray callbacks, close the exact task/idle/arm proof before advertising
-   ready, and apply the protected one-attempt reservation across a process
-   restart before accepting further grants.
-2. Add the dedicated trusted GitHub-hosted build/attest and immutable publish
-   workflow, producing the fixed executable and proof from reviewed main.
-   Feed the immutable assets into the separately verified local seed
-   preparer. Native first activation must reverify the held prepared seed
-   and current owner/pair, launch the exact compatible listener, and only
-   then write the active enrollment once its real fresh readiness is
-   established. Existing signed pilot artifacts show historic ownership
-   only; a re-pair does not convey permissions. No ProDesk signing or
-   purchased Windows certificate is part of this plan.
+1. Wire the authenticated Settings activation coordinator and compatible
+   tray lifecycle callbacks. A new, local default-No opt-in must independently
+   authenticate the exact private Serve origin and obtain a new scoped
+   credential with the existing paired credential. Do not reuse the old
+   token or auto-enroll: the backend first-enrollment endpoint rotates its
+   token, so a lost response requires explicit local recovery.
+2. Add a non-dispatch native trial operation with an inherited nonce/health
+   witness, bound to the dormant verified slot, same current Windows owner,
+   and real paired/not-ready poll. Only that fresh witness may publish the
+   protected active receipt and allow the fixed separate logon task.
+   Ordinary prepare-check is not health, and the normal listener requires
+   an already active receipt. Exercise this on a disposable Windows account
+   and authorized backend fixture before publishing. Existing signed pilot
+   artifacts show historic ownership only; a re-pair does not convey
+   permissions. No ProDesk signing or public Windows certificate is required.
 3. Teach the updated native controller to stage releases in the isolated
    Starter slots and authenticate their retained build proofs at each use.
    Obtain real controller ownership, consent and Off witnesses, a fresh

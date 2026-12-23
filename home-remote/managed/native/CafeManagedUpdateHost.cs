@@ -21,6 +21,7 @@ namespace CafeLauncher.HomeController {
             switch (args[0]) {
                 case "--home-migrate": operation = "HomeMigrate"; break;
                 case "--home-sign-in": operation = "HomeSignIn"; break;
+                case "--home-starter": operation = "HomeStarter"; break;
                 case "--home-desktop": operation = "HomeDesktop"; break;
                 case "--scheduled": operation = "Scheduled"; break; // CafeManagedTaskPlan contract.
                 default: return 64;

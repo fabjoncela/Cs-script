@@ -3,6 +3,7 @@ function Get-CafeFixtureExit([string]$Operation) {
     switch -CaseSensitive ($Operation) {
         'HomeMigrate' { 21 }
         'HomeSignIn' { 22 }
+        'HomeStarter' { 25 }
         'HomeDesktop' { 23 }
         'Scheduled' { 24 }
         default { 59 }

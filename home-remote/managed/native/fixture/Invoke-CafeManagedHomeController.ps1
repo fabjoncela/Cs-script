@@ -1,6 +1,6 @@
 #Requires -Version 5.1
 param(
-    [Parameter(Mandatory)][ValidateSet('HomeMigrate','HomeSignIn','HomeDesktop','Scheduled')][string]$Operation
+    [Parameter(Mandatory)][ValidateSet('HomeMigrate','HomeSignIn','HomeDesktop','HomeStarter','Scheduled')][string]$Operation
 )
 $ErrorActionPreference = 'Stop'
 if (Test-Path Env:CAFE_FIXTURE_CALLER_GUARD) { exit 58 }
