@@ -165,6 +165,52 @@ disposable standard-user Windows profile before an enrolled portable
 transition can offer managed setup. Do not turn on an unsigned legacy
 migration or downgrade a newer BAT to the historic .15 target.
 
+## Core standalone release path (review only)
+
+Core and Home publishing are separate. Dispatch on the exact
+cafe-github-core-vVERSION tag from reviewed main. The candidate job builds
+the Core runtime and the separate cafe-core-setup.zip from the same revision.
+Each has its own GitHub build proof; setup/proof files are deliberately not
+placed among the immutable runtime release assets. The Core runtime remains
+exactly the manifest, cafe-core-runtime.zip and runtime-proof.jsonl; it is
+never GitHub Latest. The build does not alter the portable BAT, Home startup,
+Home runtime discovery or the public Web Runner.
+
+An independently authenticated bootstrap uses
+CafeManagedGitHubCoreSetup.psm1 and its reviewed dependencies. Select the
+approved candidate source commit, exact release version, and independently
+pinned Windows-signed GitHub CLI and Sigstore root. Invoke
+Invoke-CafeTrustedCoreSetupUpdate in verify-only mode first. The setup
+archive cannot choose its own verifier, approver or channels. A valid proof
+on the Core setup ZIP is not consent and does not attest a loose runtime.
+The prospective setup handoff prompts **Update Cafe and set up the official
+copy and Desktop shortcut** only when the trusted caller deliberately sets
+Install. Runtime verification is separate; absence of approval, proof,
+normal standard-user session, or an eligible Internet Cafe account leaves
+the existing portable BAT usable. This command is not wired into
+mutable-main legacy BAT updates. Older installations need a trusted
+bootstrap delivered independently first; a legacy Yes is not enrollment.
+
+Before production publication, a separately approved standard-user Windows
+pilot can use Install and ApprovedUnpublishedPilot with the exact tagged
+candidate setup and runtime/proofs; never use PR attestations. This explicit
+pilot exception checks the independent source SHA and production proof,
+does not search for draft releases and does not change discovery for future
+updates. Test opening the new Cafe shortcut, a blocked Home/paired account,
+and offline proof before approving the Core source. Protect the Core
+release tags and configure required owner review on the separate
+cafe-core-production environment. Only for the proved exact pilot commit,
+set CAFE_CORE_STANDARD_USER_PILOT_SHA and the narrowly scoped
+CAFE_IMMUTABILITY_READ_TOKEN secret there. Set publish_core deliberately
+for the verified tag. Core never changes Home approvals or a Web Runner
+release. Prove a subsequent immutable Core update and rollback on a
+standard-user test account before offering setup broadly.
+
+The candidate ZIP and workflow are build/review paths, not authorization
+to modify GitHub settings, publish, switch a PC or run an old updater.
+No ProDesk key/passphrase or purchased Windows certificate is needed.
+Windows policies still apply; a GitHub attestation is not Authenticode.
+
 ## Remaining integration gates (do not publish before completion)
 
 1. The integration branch joins the recovered Managed Home installer at 78f1bbb (with fixture repair c2106d6) and the GitHub runtime verifier. The recovered clean-install phases still use the legacy detached-signature store.

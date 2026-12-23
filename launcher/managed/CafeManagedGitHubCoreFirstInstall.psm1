@@ -200,7 +200,7 @@ function Install-CafeGitHubCoreFirst {
         [Parameter(Mandatory)][string]$TrustedRootPath,
         [Parameter(Mandatory)][ValidatePattern('\A[a-f0-9]{64}\z')][string]$IndependentVerifierSha256,
         [Parameter(Mandatory)][ValidatePattern('\A[a-f0-9]{64}\z')][string]$IndependentRootSha256,
-        [Parameter(Mandatory)][switch]$ExplicitConsent
+        [Parameter(Mandatory)][switch]$ExplicitConsent,[switch]$ApprovedUnpublishedPilot
     )
     if(-not $ExplicitConsent){return 'NotAuthorized'}
     $account=Get-CoreProfile
@@ -214,9 +214,17 @@ function Install-CafeGitHubCoreFirst {
     $intake=@{Family='Core';Version=$Version;MinimumVersion=$MinimumVersion;
         VerifierPath=$VerifierPath;TrustedRootPath=$TrustedRootPath;
         IndependentVerifierSha256=$IndependentVerifierSha256;IndependentRootSha256=$IndependentRootSha256}
-    $first=Test-CafePublishedGitHubRuntime @intake -ReleaseDirectory $ReleaseDirectory
-    if($first.Status -cne 'PublishedProofVerifiedNotInstalled' -or $first.SourceSha -cne $ApprovedSourceSha){
-        throw 'This is not the independently approved first Cafe runtime.'
+    # A separately authorized pre-publication pilot verifies exact tagged
+    # production-workflow bytes against the independent approval. Normal
+    # first setup and all future updates still require immutable releases.
+    if($ApprovedUnpublishedPilot){
+        $first=Test-CafeGitHubRuntimeRelease @intake -ReleaseDirectory $ReleaseDirectory -SourceSha $ApprovedSourceSha
+        if($first.Status -cne 'VerifiedReviewOnly'){throw 'Core pilot runtime proof rejected.'}
+    }else{
+        $first=Test-CafePublishedGitHubRuntime @intake -ReleaseDirectory $ReleaseDirectory
+        if($first.Status -cne 'PublishedProofVerifiedNotInstalled' -or $first.SourceSha -cne $ApprovedSourceSha){
+            throw 'This is not the independently approved first Cafe runtime.'
+        }
     }
     $policy=$intake.Clone();$policy.ApprovedSourceSha=$ApprovedSourceSha
     $trust=@{}
@@ -239,9 +247,19 @@ function Install-CafeGitHubCoreFirst {
         $intakeRoot=& $script:Runtime {Get-CafePublishedRuntimeIntakeRoot 'Core'}
         $slotPath=Join-Path $intakeRoot ('cafe-core-runtime-'+$Version)
         if(-not [IO.Directory]::Exists($slotPath)){
-            $saved=Save-CafePublishedGitHubRuntime @intake -ReleaseDirectory $ReleaseDirectory
-            if($saved.Status -cne 'PublishedProofStagedNotInstalled' -or $saved.SourceSha -cne $ApprovedSourceSha){
-                throw 'The staged first Cafe runtime did not match approval.'
+            if($ApprovedUnpublishedPilot){
+                $approval=$intake.Clone();$approval.SourceSha=$ApprovedSourceSha;$approval.ReleaseDirectory=$ReleaseDirectory
+                $saved=& $script:Runtime {
+                    param($r,$p)
+                    $verified=Open-CafeGitHubRuntimeInputs @p
+                    Write-CafeVerifiedRuntimeStage $r $verified $p $true
+                } $intakeRoot $approval
+                if($saved.Status -cne 'ProofVerifiedSlotNotActivated' -or $saved.Directory -ine $slotPath){throw 'Core pilot staging failed.'}
+            }else{
+                $saved=Save-CafePublishedGitHubRuntime @intake -ReleaseDirectory $ReleaseDirectory
+                if($saved.Status -cne 'PublishedProofStagedNotInstalled' -or $saved.SourceSha -cne $ApprovedSourceSha){
+                    throw 'The staged first Cafe runtime did not match approval.'
+                }
             }
         }
         $slot=Open-CafePublishedGitHubRuntimeSlot @policy
