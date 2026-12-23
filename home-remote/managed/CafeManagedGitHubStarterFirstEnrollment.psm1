@@ -140,7 +140,7 @@ function Test-CafeStarterSeedIdle {
     return $true
 }
 
-function Test-CafeStarterSeedAuthority($Boot,$Context,$Record){
+function Test-CafeStarterSeedAuthority($Boot,$Context,$Record,[switch]$Dormant){
     try{
         if(-not $Boot -or $Boot.Status -cne 'BootRuntimeVerifiedHeld' -or $Boot.HandoffLock -isnot [IO.FileStream] -or
            -not $Boot.HandoffLock.CanWrite -or $Boot.HandoffLock.Name -ine (Join-Path $Context.Root 'github-home-handoff.lock') -or
@@ -158,6 +158,10 @@ function Test-CafeStarterSeedAuthority($Boot,$Context,$Record){
         $settings=$script:Utf8.GetString((Read-CafeStarterSeedFile (Join-Path $cafe 'DeviceSettings.json') 1MB))|ConvertFrom-Json
         if($settings.Environment -cne 'HomePC'){return $false}
         $remote=Join-Path ([IO.Path]::GetDirectoryName($Context.Root)) 'HomeRemote'
+        if($Dormant){
+            $target=Join-Path $Context.Root 'HomeStarter'
+            return ([IO.Directory]::Exists($target) -and (Test-CafeStarterDormantBoundState $target $remote))
+        }
         return (Test-CafeStarterSeedVacant $Context.Root $remote)
     }catch{return $false}
 }
@@ -209,6 +213,129 @@ function Prepare-CafeGitHubStarterFirstEnrollment {
     }catch{return 'Unavailable'}
     finally{
         if($idle){$idle.Dispose()}
+        if($pair){$pair.Dispose()}
+        if($controller){$controller.Dispose()}
+    }
+}
+
+
+function Open-CafeStarterRetainedDormantAtRoot([string]$Managed,[string]$Remote,$Record,[IO.FileStream]$Pair,[scriptblock]$Verify,[scriptblock]$Recheck) {
+    # A held, independently verified seed is preparation, not authority to
+    # enable the optional listener or create an active enrollment.
+    $held=[Collections.Generic.List[IO.FileStream]]::new()
+    $ok=$false
+    try{
+        $target=Join-Path $Managed 'HomeStarter'
+        if($Remote -ine (Join-Path ([IO.Path]::GetDirectoryName($Managed)) 'HomeRemote') -or
+           [IO.Path]::GetFileName($Managed) -cne 'Managed' -or
+           $Record.owner -cnotmatch '\AS-1-5-21-(?:[0-9]+-){3}[0-9]+\z' -or
+           $Record.controller -cnotmatch '\A[a-f0-9]{64}\z' -or
+           -not $Pair -or -not $Pair.CanRead -or $Pair.CanWrite -or $Pair.Name -ine (Join-Path $Remote 'Device.json') -or
+           -not (& $Recheck)){return}
+        foreach($dir in @($Managed,$Remote,$target)){Assert-CafeStarterSeedPath $dir -Directory}
+        if(-not (Test-CafeStarterDormantBoundState $target $Remote)){return}
+        $pending=Join-Path $target 'starter-first-pending.v1'
+        Assert-CafeStarterSeedPath $pending
+        $p=[IO.FileStream]::new($pending,'Open','Read','Read')
+        $held.Add($p)
+        $pairTag=Get-CafeStarterSeedSHA (Read-CafeStarterSeedFile $Pair.Name 16KB)
+        if(-not [CafeBootstrapIdentity]::SingleRegular($Pair.SafeFileHandle)){return}
+        $sealed=Read-CafeStarterSeedFile $pending 12KB
+        $entropy=Get-CafeStarterSeedPendingEntropy $target $Record.owner $Record.controller $pairTag
+        Add-Type -AssemblyName System.Security
+        $clear=[Security.Cryptography.ProtectedData]::Unprotect($sealed,$entropy,[Security.Cryptography.DataProtectionScope]::CurrentUser)
+        try{
+            $raw=$script:Utf8.GetString($clear)
+            $read=ConvertFrom-Json -InputObject $raw
+            $receipt=[ordered]@{schema=1;scope='CafeGitHubHomeStarterDormantSeed';owner=$Record.owner;controller=$Record.controller;pairTag=$pairTag;
+                protocol='VerifiedHomeStarterHostV1';version=[string]$read.version;source=[string]$read.source;seedSha=[string]$read.seedSha;
+                manifestSha=[string]$read.manifestSha;packageSha=[string]$read.packageSha;proofSha=[string]$read.proofSha}
+            if((ConvertTo-Json -InputObject $receipt -Compress) -cne $raw){return}
+        }finally{[Array]::Clear($clear,0,$clear.Length)}
+        $null=& $script:Core {param($v) Get-CafeManagedVersion $v} $receipt.version
+        if($receipt.source -cnotmatch '\A[a-f0-9]{40}\z'){return}
+        $pins=@{'cafe-starter-runtime.manifest.json'=$receipt.manifestSha;'cafe-starter-runtime.zip'=$receipt.packageSha;
+                'runtime-proof.jsonl'=$receipt.proofSha;'CafeHomeStartBroker.exe'=$receipt.seedSha}
+        $slot=Join-Path (Join-Path $target 'slots') $receipt.version
+        Assert-CafeStarterSeedPath $slot -Directory
+        $files=@([IO.Directory]::EnumerateFileSystemEntries($slot)|Select-Object -First 5|ForEach-Object {[IO.Path]::GetFileName($_)})
+        if($files.Count -ne $script:SeedFiles.Count -or @($files|Where-Object {$_ -cnotin $script:SeedFiles}).Count){return}
+        foreach($leaf in $script:SeedFiles){
+            $file=Join-Path $slot $leaf
+            Assert-CafeStarterSeedPath $file
+            $handle=[IO.FileStream]::new($file,'Open','Read','Read')
+            $held.Add($handle)
+            $digest=Get-CafeStarterSeedSHA (Read-CafeStarterSeedFile $file 16MB)
+            if($pins[$leaf] -cne $digest){return}
+        }
+        $proof=& $Verify $receipt.version $slot
+        if(-not $proof -or $proof.Family -cne 'Starter' -or $proof.SourceSha -cne $receipt.source -or $proof.Version -cne $receipt.version -or
+           (Get-CafeStarterSeedSHA $proof.ManifestBytes) -cne $receipt.manifestSha -or
+           (Get-CafeStarterSeedSHA $proof.PackageBytes) -cne $receipt.packageSha -or
+           (Get-CafeStarterSeedSHA $proof.ProofBytes) -cne $receipt.proofSha -or
+           (Get-CafeStarterSeedSHA $proof.Payload['CafeHomeStartBroker.exe']) -cne $receipt.seedSha -or
+           -not (& $Recheck) -or -not (Test-CafeStarterDormantBoundState $target $Remote)){return}
+        $result=[pscustomobject]@{Status='DormantSeedProofVerifiedHeld';Family='Starter';Version=$receipt.version;SourceSha=$receipt.source;
+                                   Exe=$held[$held.Count-1];ExeSha=$receipt.seedSha;Receipt=$receipt;Handles=$held}
+        $result|Add-Member ScriptMethod Dispose {foreach($f in $this.Handles){$f.Dispose()}}
+        $ok=$true
+        return $result
+    }catch{return}
+    finally{if(-not $ok){foreach($f in $held){$f.Dispose()}}}
+}
+
+function Test-CafeStarterDormantBoundState([string]$Target,[string]$Remote){
+    & $script:Core {
+        param($t,$h)
+        foreach($p in @((Join-Path $t 'StarterOff'),(Join-Path $t 'starter-enrollment.v1'),(Join-Path $t 'starter-update-state.v1'),
+                        (Join-Path $h 'StartBroker'),(Join-Path $h 'UnpairPending'))){
+            if(Test-CafeManagedExists $p){return $false}
+        }
+        return $true
+    } $Target $Remote
+}
+
+
+function Test-CafeGitHubStarterDormantNativeReady($VerifiedHomeBoot){
+    # Private readiness gate. Reverify retained proof from the dormant slot
+    # and run only the same image's no-dispatch prepare-check opcode.
+    if($env:CAFE_LAUNCHER_TEST_MODE -ceq '1' -or -not [Environment]::UserInteractive){return 'NotAuthorized'}
+    $pair=$null;$candidate=$null;$activity=$null;$controller=$null
+    try{
+        $boot=$VerifiedHomeBoot
+        $context=& $script:SignIn {Get-CafeHomeSignInJournalContext}
+        $record=& $script:SignIn {param($c,$o,$d) Read-CafeGitHubHomeBootReceipt $c $o $d} $context $boot.Record.owner $boot.Record.controller
+        if(-not (Test-CafeStarterSeedAuthority $boot $context $record -Dormant)){return 'NotAuthorized'}
+        $controllerPath=Join-Path $context.Root 'entry\CafeManagedUpdateHost.exe'
+        Assert-CafeStarterSeedPath $controllerPath
+        $controller=[IO.FileStream]::new($controllerPath,'Open','Read','Read')
+        if((Get-CafeStarterSeedSHA (Read-CafeStarterSeedFile $controllerPath 24MB)) -cne $record.controller){return 'NotAuthorized'}
+        $remote=Join-Path ([IO.Path]::GetDirectoryName($context.Root)) 'HomeRemote'
+        $pairPath=Join-Path $remote 'Device.json'
+        $activityPath=Join-Path $context.Root 'activity.lock'
+        Assert-CafeStarterSeedPath $pairPath
+        Assert-CafeStarterSeedPath $activityPath -MayBeMissing
+        $pair=[IO.FileStream]::new($pairPath,'Open','Read','Read')
+        $activity=[IO.FileStream]::new($activityPath,'OpenOrCreate','ReadWrite','None')
+        if(-not [CafeBootstrapIdentity]::SingleRegular($activity.SafeFileHandle)){return 'NotAuthorized'}
+        $still={Test-CafeStarterSeedAuthority $boot $context $record -Dormant}
+        $verify={
+            param($v,$dir)
+            & $script:Runtime {
+                param($v,$floor,$dir,$r)
+                $inputs=@{Version=$v;MinimumVersion=$floor;ReleaseDirectory=$dir;VerifierPath=$r.verifierPath;
+                          TrustedRootPath=$r.rootPath;IndependentVerifierSha256=$r.verifier;IndependentRootSha256=$r.root}
+                Open-CafeVerifiedImmutableStarterInputs @inputs
+            } $v $script:StarterFloor $dir $record
+        }
+        $candidate=Open-CafeStarterRetainedDormantAtRoot $context.Root $remote $record $pair $verify $still
+        if(-not $candidate){return 'NotVerified'}
+        $probe=Import-Module (Join-Path $PSScriptRoot 'CafeManagedGitHubStarterNativeProbe.psm1') -PassThru -DisableNameChecking
+        return (& $probe {param($s,$r) Invoke-CafeHeldStarterReadinessProbe $s $r} $candidate $still)
+    }catch{return 'Unavailable'}
+    finally{
+        if($candidate){$candidate.Dispose()}
+        if($activity){$activity.Dispose()}
         if($pair){$pair.Dispose()}
         if($controller){$controller.Dispose()}
     }

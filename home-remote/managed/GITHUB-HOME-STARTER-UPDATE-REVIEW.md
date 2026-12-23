@@ -40,6 +40,22 @@ payload. No code in this review is wired to the running controller.
   written. It cannot start the candidate or satisfy the active
   starter-enrollment.v1 check. Existing legacy or managed Starter state
   is refused even if dormant; no in-place replacement/adoption.
+- The dormant reader reopens only exact, held seed inventory, checks the
+  protected current pairing and all receipt hashes, re-verifies immutable
+  GitHub proof, and keeps the executable and its proof held. A separately
+  compiled Windows readiness fixture then exercises the fixed prepare-check
+  opcode and compares a short local nonce, PID, session, image and version.
+  This probe is not evidence of a working listener. Its standalone output
+  has a different filename and is not an eligible release payload.
+- The new private managed poll adapter uses the existing one-action Starter
+  protocol and demands independently proven current local enrollment and
+  an armed owner session before it can poll. Its existing-task route
+  matches the protected managed task snapshot, exact controller, ordinary
+  owner, and Ready/least-privilege/IgnoreNew native settings. It consumes
+  a fresh local run ticket before a parameterless request to the existing
+  task, and never edits tasks, retries lost acknowledgements, or accepts
+  commands or process paths from the server. Transport and native task
+  dispatch are simulated in these tests.
 - Missing/unprovisioned/removed Starter, local Off, current pairing drift,
   unpair in progress, busy owner, damaged metadata or stale enrollment
   makes the update ineligible or deferred. No updater recreates consent,

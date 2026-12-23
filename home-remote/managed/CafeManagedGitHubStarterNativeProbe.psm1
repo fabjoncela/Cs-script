@@ -1,0 +1,91 @@
+
+#Requires -Version 5.1
+Set-StrictMode -Version Latest
+$ErrorActionPreference='Stop'
+$script:Core=Import-Module (Join-Path $PSScriptRoot 'CafeManagedCore.psm1') -PassThru -DisableNameChecking
+
+function Read-CafeStarterProbeLine([IO.Stream]$Stream,[int]$Limit,[Diagnostics.Stopwatch]$Clock){
+    $buffer=[byte[]]::new(1)
+    $result=[Text.StringBuilder]::new()
+    for($i=0;$i -le $Limit;$i++){
+        $remaining=[Math]::Max(1,5000-[int]$Clock.ElapsedMilliseconds)
+        $task=$Stream.ReadAsync($buffer,0,1)
+        if(-not $task.Wait($remaining) -or $task.Result -ne 1 -or $buffer[0] -gt 127){return}
+        if($buffer[0] -eq 10){return $result.ToString().TrimEnd([char]13)}
+        [void]$result.Append([char]$buffer[0])
+    }
+}
+
+function Invoke-CafeStarterNativeProbeAtHeldFile([IO.FileStream]$Held,[string]$Version,[string]$Digest,[switch]$Fixture){
+    # Private fixture seam: no command line, process selector or arbitrary
+    # arguments can be supplied by a remote request.
+    $child=$null
+    try{
+        $null=& $script:Core {param($v) Get-CafeManagedVersion $v} $Version
+        if(-not $Held -or -not $Held.CanRead -or $Held.CanWrite -or $Held.Length -lt 128 -or $Held.Length -gt 12MB -or
+           $Digest -cnotmatch '\A[a-f0-9]{64}\z'){return 'NotVerified'}
+        $path=$Held.Name
+        $expected=if($Fixture){'CafeHomeStartBroker.ReadinessFixture.exe'}else{'CafeHomeStartBroker.exe'}
+        if([IO.Path]::GetFileName($path) -cne $expected){return 'NotVerified'}
+        & $script:Core {param($p) Assert-CafeManagedPath $p} $path
+        $Held.Position=0
+        try{$found=& $script:Core {param($f) Get-CafeManagedSHA (Read-CafeManagedExactStream $f ([int]$f.Length))} $Held}
+        finally{$Held.Position=0}
+        if($found -cne $Digest){return 'NotVerified'}
+        $bytes=[byte[]]::new(32)
+        $rng=[Security.Cryptography.RandomNumberGenerator]::Create()
+        try{$rng.GetBytes($bytes)}finally{$rng.Dispose()}
+        $nonce=[BitConverter]::ToString($bytes).Replace('-','').ToLowerInvariant()
+        $start=[Diagnostics.ProcessStartInfo]::new($path,'--prepare-check')
+        $start.WorkingDirectory=[IO.Path]::GetDirectoryName($path)
+        $start.UseShellExecute=$false
+        $start.CreateNoWindow=$true
+        $start.RedirectStandardInput=$true
+        $start.RedirectStandardOutput=$true
+        $start.RedirectStandardError=$true
+        $start.EnvironmentVariables.Clear()
+        $windows=[IO.Path]::GetDirectoryName([Environment]::SystemDirectory)
+        $start.EnvironmentVariables['SystemRoot']=$windows
+        $start.EnvironmentVariables['WINDIR']=$windows
+        $start.EnvironmentVariables['LOCALAPPDATA']=[Environment]::GetFolderPath([Environment+SpecialFolder]::LocalApplicationData)
+        $before=[DateTime]::UtcNow
+        $clock=[Diagnostics.Stopwatch]::StartNew()
+        $child=[Diagnostics.Process]::Start($start)
+        if(-not $child){return 'ProbeFailed'}
+        $wire=[Text.Encoding]::ASCII.GetBytes(('CafeHomeStarterPrepare-v1:'+$nonce+[char]10))
+        $child.StandardInput.BaseStream.Write($wire,0,$wire.Length)
+        $child.StandardInput.BaseStream.Flush()
+        $line=Read-CafeStarterProbeLine $child.StandardOutput.BaseStream 200 $clock
+        $pidText=$child.Id.ToString([Globalization.CultureInfo]::InvariantCulture)
+        $expectedLine=@('CafeHomeStarterProbe-v1',$nonce,$Version,$pidText,$Digest) -join '|'
+        if($line -cne $expectedLine -or $child.HasExited -or $child.MainModule.FileName -ine $path -or
+           $child.StartTime.ToUniversalTime() -lt $before.AddSeconds(-1)){return 'ProbeFailed'}
+        $self=[Diagnostics.Process]::GetCurrentProcess()
+        try{if($child.SessionId -ne $self.SessionId){return 'ProbeFailed'}}finally{$self.Dispose()}
+        $ok=[Text.Encoding]::ASCII.GetBytes(('OK'+[char]10))
+        $child.StandardInput.BaseStream.Write($ok,0,$ok.Length)
+        $child.StandardInput.BaseStream.Flush()
+        if(-not $child.WaitForExit(3000) -or $child.ExitCode -ne 0){return 'ProbeFailed'}
+        return 'NativeProbeVerifiedNotActivated'
+    }catch{return 'ProbeFailed'}
+    finally{
+        if($child){
+            try{$child.StandardInput.Close()}catch{}
+            try{if(-not $child.WaitForExit(750)){$child.Kill();$null=$child.WaitForExit(2000)}}catch{}
+            $child.Dispose()
+        }
+    }
+}
+
+function Invoke-CafeHeldStarterReadinessProbe($Seed,[scriptblock]$StillOwnsDormantRoute) {
+    if(-not $Seed -or $Seed.Status -cne 'DormantSeedProofVerifiedHeld' -or $Seed.Family -cne 'Starter' -or
+       -not (& $StillOwnsDormantRoute) -or $Seed.Exe -isnot [IO.FileStream]){return 'NotVerified'}
+    $local=[Environment]::GetFolderPath([Environment+SpecialFolder]::LocalApplicationData)
+    $expected=Join-Path $local ('CafeLauncher\Managed\HomeStarter\slots\'+$Seed.Version+'\CafeHomeStartBroker.exe')
+    if($Seed.Exe.Name -ine $expected -or @($Seed.Handles|Where-Object {$_ -eq $Seed.Exe}).Count -ne 1){return 'NotVerified'}
+    $result=Invoke-CafeStarterNativeProbeAtHeldFile $Seed.Exe $Seed.Version $Seed.ExeSha
+    if(-not (& $StillOwnsDormantRoute)){return 'NotVerified'}
+    return $result
+}
+
+Export-ModuleMember -Function @()

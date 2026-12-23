@@ -105,6 +105,32 @@ try{
     try{$null=[Security.Cryptography.ProtectedData]::Unprotect($pending,$badEntropy,[Security.Cryptography.DataProtectionScope]::CurrentUser)}
     catch{$denied=$true}
     Assert $denied 'A changed pairing opened the protected seed receipt.'
+    $proofCheck={param($v,$d) if($v -ceq $version -and $d -ieq $leaf){return $candidate}}.GetNewClosure()
+    function ReadPrepared($proof,$live){
+        & $m {param($a,$r,$o,$f,$v,$l) Open-CafeStarterRetainedDormantAtRoot $a $r $o $f $v $l} $managed $remote $record $pair $proof $live
+    }
+    $retained=ReadPrepared $proofCheck {$true}
+    try{
+        Assert ($retained -and $retained.Status -ceq 'DormantSeedProofVerifiedHeld' -and $retained.Handles.Count -eq 5 -and
+            $retained.Exe.Name -ieq (Join-Path $leaf 'CafeHomeStartBroker.exe')) 'Retained dormant proof did not bind the exact held executable.'
+        $denied=$false
+        try{[IO.File]::AppendAllText((Join-Path $leaf 'runtime-proof.jsonl'),'tamper')}catch{$denied=$true}
+        Assert $denied 'Retained proof bytes could be replaced while held.'
+    }finally{if($retained){$retained.Dispose()}}
+    Assert ($null -eq (ReadPrepared {return} {$true})) 'Retained local bytes without independent proof were accepted.'
+    Assert ($null -eq (ReadPrepared $proofCheck {$false})) 'Lost route held a dormant seed.'
+    $proofFile=Join-Path $leaf 'runtime-proof.jsonl'
+    [IO.File]::AppendAllText($proofFile,'tamper')
+    Assert ($null -eq (ReadPrepared $proofCheck {$true})) 'Changed retained proof bypassed protected seed binding.'
+    [IO.File]::WriteAllBytes($proofFile,$candidate.ProofBytes)
+    $sticky=Join-Path $target 'StarterOff'
+    [IO.File]::WriteAllText($sticky,'off',$utf)
+    Assert ($null -eq (ReadPrepared $proofCheck {$true})) 'An Off dormant seed was eligible for native readiness.'
+    [IO.File]::Delete($sticky) # Fixture only
+    $pair.Dispose()
+    [IO.File]::WriteAllText($p,'changed disposable pairing',$utf)
+    $pair=[IO.FileStream]::new($p,'Open','Read','Read')
+    Assert ($null -eq (ReadPrepared $proofCheck {$true})) 'Changing the pairing did not invalidate the retained dormant seed.'
     $receiptHash=Hash $pendingPath
     Assert ((Publish $candidate {$true}) -ceq 'NotVacantOrOwned') 'Repeat preparation replaced existing state.'
     Assert ((Hash $pendingPath) -ceq $receiptHash) 'Repeat preparation changed pending state.'
