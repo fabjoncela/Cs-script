@@ -174,7 +174,11 @@ Each has its own GitHub build proof; setup/proof files are deliberately not
 placed among the immutable runtime release assets. The Core runtime remains
 exactly the manifest, cafe-core-runtime.zip and runtime-proof.jsonl; it is
 never GitHub Latest. The build does not alter the portable BAT, Home startup,
-Home runtime discovery or the public Web Runner.
+Home runtime discovery or the public Web Runner. If the exact reviewed Core
+release tag is newer than the portable BAT marker, attestation preparation
+rewrites only the bundled BAT's version marker; the separate setup records
+the same exact tag version and source commit. Equal versions use ordinary
+packaging; overrides at or below the source version are rejected.
 
 An independently authenticated bootstrap uses
 CafeManagedGitHubCoreSetup.psm1 and its reviewed dependencies. Select the

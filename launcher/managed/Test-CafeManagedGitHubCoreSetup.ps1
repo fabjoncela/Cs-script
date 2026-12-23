@@ -105,7 +105,28 @@ try{
         }
         if(-not $rejected){throw "Publisher allowed $mode."}
     }
-    'PASS: Core setup has a closed archive, independent exact proof pins, verify-only by default, and no install. Core release publisher rejects Home, Web Runner and unapproved commits before the network.'
+    # Exercise the production assembly contract from the same clean committed
+    # checkout GitHub uses. Source SHA remains the checkout commit even though
+    # the separately attested version is newer than the portable BAT marker.
+    $repo=[IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..\..'))
+    $sourceBat=Join-Path $repo 'cafe.bat'
+    $before=(Get-FileHash -LiteralPath $sourceBat).Hash
+    $builtVersion='2098.01.01.2'
+    $builder=Join-Path $PSScriptRoot 'New-CafeGitHubCoreSetupCandidate.ps1'
+    $candidate=& $builder -OutputDirectory (Join-Path $temp 'built') -CorePackageVersion $builtVersion
+    $commit=git -C $repo rev-parse HEAD
+    if($LASTEXITCODE -or $candidate.Status -cne 'CoreSetupArchiveNeedsAttestation' -or $candidate.Version -cne $builtVersion -or
+       $candidate.Tag -cne ('cafe-github-core-v'+$builtVersion) -or $candidate.SourceSha -cne $commit -or
+       (Get-FileHash -LiteralPath $sourceBat).Hash -cne $before){throw 'A separately versioned Core setup did not preserve source and tag.'}
+    $bytes=[IO.File]::ReadAllBytes($candidate.ArchivePath)
+    $assembled=& $m {param($b,$v,$s) Read-CafeGitHubCoreSetupArchive $b $v $s} $bytes $builtVersion $commit
+    if($assembled.Count -ne 7){throw 'Separately versioned Core setup returned an unexpected inventory.'}
+    Reject {& $m {param($b,$v,$s) Read-CafeGitHubCoreSetupArchive $b $v $s} $bytes $ver $commit} 'separately versioned Core setup with the source BAT version'
+    Reject {& $m {param($b,$v,$s) Read-CafeGitHubCoreSetupArchive $b $v $s} $bytes $builtVersion ('0'*40)} 'separately versioned Core setup with a different source'
+    $sourceVersion=[regex]::Match([IO.File]::ReadAllText($sourceBat),'(?m)^# CAFE_RELEASE=([0-9.]+)\r?$').Groups[1].Value
+    Reject {& $builder -OutputDirectory (Join-Path $temp 'equal') -CorePackageVersion $sourceVersion} 'equal Core setup override'
+    Reject {& $builder -OutputDirectory (Join-Path $temp 'backwards') -CorePackageVersion '2020.01.01.1'} 'downgraded Core setup override'
+    'PASS: Core setup has a closed archive, exact separate version and source, independent proof pins, verify-only by default, and no install. Core release publisher rejects Home, Web Runner and unapproved commits before the network.'
 }finally{
     foreach($key in $keys){[Environment]::SetEnvironmentVariable($key,$prior[$key],'Process')}
     $own=Get-Item -LiteralPath $temp

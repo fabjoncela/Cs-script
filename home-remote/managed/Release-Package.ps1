@@ -18,6 +18,9 @@ param(
     [Parameter(ParameterSetName='Attestation')]
     [ValidatePattern('\A[0-9]{4}\.[0-9]{2}\.[0-9]{2}\.[1-9][0-9]{0,8}\z')]
     [string]$HomePackageVersion,
+    [Parameter(ParameterSetName='Attestation')]
+    [ValidatePattern('\A[0-9]{4}\.[0-9]{2}\.[0-9]{2}\.[1-9][0-9]{0,8}\z')]
+    [string]$CorePackageVersion,
     [Parameter(Mandatory,ParameterSetName='Verify')]
     [string]$ReleaseDirectory,
     [Parameter(Mandatory,ParameterSetName='Build')]
@@ -260,6 +263,9 @@ function Verify-Release {
 
 $attestation = $PSCmdlet.ParameterSetName -eq 'Attestation'
 if($attestation -and -not $PrepareAttestation){throw 'Attestation preparation requires explicit consent.'}
+if($CorePackageVersion -and (-not $CoreOnly -or $HomePackageVersion)){
+    throw 'A separate Core version requires an attested Core-only build, without a Home package version.'
+}
 $publicKey = if(-not $attestation){Open-ReleaseKey $PublicKeyPath $false}
 
 try {
@@ -290,6 +296,16 @@ try {
         $payload['cafe.bat']=$script:ReleaseEncoding.GetBytes($rx.Replace($body,('# CAFE_RELEASE='+$HomePackageVersion)))
         $version=Read-LauncherIdentity $payload['cafe.bat'] $payload['HomeRemote.ps1']
         if($version -cne $HomePackageVersion){throw 'The Home package did not get the intended version.'}
+    }
+    if($CorePackageVersion){
+        if([version]$CorePackageVersion -le [version]$version){throw 'An independent Core package version must be newer than the source launcher.'}
+        # Preserve the ordinary portable file and every non-version payload byte.
+        $body=$script:ReleaseEncoding.GetString($payload['cafe.bat'])
+        $rx=[regex]('(?m)^# CAFE_RELEASE='+[regex]::Escape($version)+'(?=\r$)')
+        if($rx.Matches($body).Count -ne 1){throw 'Expected one source launcher version marker.'}
+        $payload['cafe.bat']=$script:ReleaseEncoding.GetBytes($rx.Replace($body,('# CAFE_RELEASE='+$CorePackageVersion)))
+        $version=Read-LauncherIdentity $payload['cafe.bat'] $null
+        if($version -cne $CorePackageVersion){throw 'The Core package did not get the intended version.'}
     }
     if($attestation -and -not $CoreOnly){
         $payload['cafe.bat']=Add-AttestedHomeStarterSettings $payload['cafe.bat'] $source

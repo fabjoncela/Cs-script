@@ -87,9 +87,10 @@ jobs:
           if($LASTEXITCODE -ne 0){throw 'Tagged source must be on reviewed main.'}
           $dir=Join-Path $env:RUNNER_TEMP 'CafeGitHubRuntime'
           $buildArgs=@{SourceDirectory=$env:GITHUB_WORKSPACE;OutputDirectory=$dir;PrepareAttestation=$true;CoreOnly=($family -ceq 'core')}
-          if($family -ceq 'home'){
-            $header=Get-Content -LiteralPath (Join-Path $env:GITHUB_WORKSPACE 'cafe.bat') -TotalCount 32
-            if(('# CAFE_RELEASE='+$version) -cnotin $header){$buildArgs.HomePackageVersion=$version}
+          $header=Get-Content -LiteralPath (Join-Path $env:GITHUB_WORKSPACE 'cafe.bat') -TotalCount 32
+          if(('# CAFE_RELEASE='+$version) -cnotin $header){
+            if($family -ceq 'home'){$buildArgs.HomePackageVersion=$version}
+            else{$buildArgs.CorePackageVersion=$version}
           }
           $receipt=& ./home-remote/managed/Release-Package.ps1 @buildArgs
           if($receipt.Status -cne 'NeedsGitHubAttestation' -or $receipt.Version -cne $version -or ('refs/tags/'+$receipt.Tag) -cne $env:GITHUB_REF){throw 'Source version and release tag disagree.'}
@@ -171,8 +172,13 @@ jobs:
         run: |
           $ErrorActionPreference='Stop'
           $out=Join-Path $env:RUNNER_TEMP 'CafeGitHubCoreSetup'
-          $setup=& ./launcher/managed/New-CafeGitHubCoreSetupCandidate.ps1 -OutputDirectory $out
-          if($setup.Status -cne 'CoreSetupArchiveNeedsAttestation' -or $setup.SourceSha -cne $env:GITHUB_SHA -or
+          if($env:GITHUB_REF -cnotmatch '\Arefs/tags/cafe-github-core-v(\d{4}\.\d{2}\.\d{2}\.[1-9]\d{0,8})\z'){throw 'Expected exact Core tag.'}
+          $version=$Matches[1]
+          $params=@{OutputDirectory=$out}
+          $header=Get-Content -LiteralPath (Join-Path $env:GITHUB_WORKSPACE 'cafe.bat') -TotalCount 32
+          if(('# CAFE_RELEASE='+$version) -cnotin $header){$params.CorePackageVersion=$version}
+          $setup=& ./launcher/managed/New-CafeGitHubCoreSetupCandidate.ps1 @params
+          if($setup.Status -cne 'CoreSetupArchiveNeedsAttestation' -or $setup.Version -cne $version -or $setup.SourceSha -cne $env:GITHUB_SHA -or
              ('refs/tags/'+$setup.Tag) -cne $env:GITHUB_REF){throw 'Unexpected Core first setup candidate.'}
       - name: Attest the Core setup archive independently of the runtime
         if: steps.build.outputs.stem == 'cafe-core-runtime'
