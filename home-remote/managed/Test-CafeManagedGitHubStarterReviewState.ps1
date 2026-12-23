@@ -106,6 +106,12 @@ try{
     $health.PreviousReleased=$true
     Assert ((Operation $rec $retained Confirm $next ('c'*64) $health) -ceq 'ConfirmedReview') 'Matching native readiness did not select candidate.'
     Assert ((Operation $rec $next Inspect $null '' $null).Active -ceq $three) 'Promoted pointer does not select exact candidate.'
+    $absent=@{Status='ConfirmedExactReceiverAbsent';Version=$next.Version;ExeSha=$next.ExeSha;PairTag=('e'*64)}
+    Assert ((Operation $rec $retained RestoreAfterConfirmedStartFailure $next '' $absent) -ceq 'Unconfirmed') 'Wrong pairing authorized a definite-start-failure rollback.'
+    $absent.PairTag=$pairTag
+    Assert ((Operation $rec $retained RestoreAfterConfirmedStartFailure $next '' $absent) -ceq 'RolledBackToRetained') 'Definite-start-failure rollback did not restore the held prior image.'
+    $again=Operation $rec $retained Inspect $null '' $null
+    Assert ($again.Active -ceq $oldVersion -and $again.High -ceq $three -and -not $again.Pending) 'Definite failure cleared the attempted version high-water.'
     Assert ((Hash $p) -ceq $beforePair -and (Hash $receiptPath) -ceq $beforeReceipt -and (Hash $retained.Exe.Name) -ceq $beforeSeed) 'Pair, consent or old receiver were modified.'
     $pt.Dispose()
     [IO.File]::WriteAllText($p,'fixture-pair-b',$utf)

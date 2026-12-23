@@ -589,7 +589,7 @@ function Get-CafePublishedRuntimeIntakeRoot([string]$Family,[switch]$ReadOnly) {
     }
     return $root
 }
-function Read-CafeGitHubUpdateAsset([uri]$Uri,[long]$Length,[ValidateSet('Core','Home')][string]$Family) {
+function Read-CafeGitHubUpdateAsset([uri]$Uri,[long]$Length,[ValidateSet('Core','Home','Starter')][string]$Family) {
     $kind=$Family.ToLowerInvariant()
     $pathPattern='\A/fabjoncela/Cs-script/releases/download/cafe-github-'+$kind+'-v[0-9.]+/(?:cafe-'+$kind+'-runtime\.(?:manifest\.json|zip)|runtime-proof\.jsonl)\z'
     if($Length -lt 1 -or $Length -gt 16MB -or $Uri.Scheme -cne 'https' -or
@@ -634,6 +634,82 @@ function Read-CafeGitHubUpdateAsset([uri]$Uri,[long]$Length,[ValidateSet('Core',
         }finally{$response.Dispose()}
     }
     throw 'Too many release asset redirects.'
+}
+
+function Open-CafeCommittedStarterRuntimeSlot([string]$Root,[string]$Version,[string]$Floor,$Boot) {
+    $handles=[Collections.Generic.List[IO.FileStream]]::new()
+    $keep=$false
+    try{
+        $fixed=& $script:CoreModule {param($v) Get-CafeManagedVersion $v} $Version
+        $slot=Join-Path $Root ('slots\'+$Version)
+        $names=@('cafe-starter-runtime.manifest.json','cafe-starter-runtime.zip','runtime-proof.jsonl','CafeHomeStartBroker.exe')
+        $entries=@([IO.Directory]::EnumerateFileSystemEntries($slot)|Select-Object -First 5|ForEach-Object {[IO.Path]::GetFileName($_)})
+        if($entries.Count -ne $names.Count -or @($entries|Where-Object {$_ -cnotin $names}).Count){return}
+        foreach($name in $names){
+            $file=Join-Path $slot $name
+            & $script:CoreModule {param($p) Assert-CafeManagedPath $p} $file
+            $handles.Add([IO.FileStream]::new($file,'Open','Read','Read'))
+        }
+        $candidate=Open-CafeVerifiedImmutableStarterInputs -Version $Version -MinimumVersion $Floor -ReleaseDirectory $slot -VerifierPath $Boot.verifierPath -TrustedRootPath $Boot.rootPath -IndependentVerifierSha256 $Boot.verifier -IndependentRootSha256 $Boot.root
+        if(-not $candidate -or $candidate.Version -cne $Version){return}
+        $exe=$handles[$handles.Count-1]
+        $digest=& $script:CoreModule {
+            param($f,$b)
+            if($f.Length -gt 12MB -or $f.Length -lt 128){return}
+            $a=Get-CafeManagedSHA (Read-CafeManagedExactStream $f ([int]$f.Length))
+            $f.Position=0
+            if($a -ceq (Get-CafeManagedSHA $b)){return $a}
+        } $exe $candidate.Payload['CafeHomeStartBroker.exe']
+        if(-not $digest){return}
+        $keep=$true
+        $out=[pscustomobject]@{Status='RetainedStarterProofVerifiedHeld';Family='Starter';Protocol='VerifiedHomeStarterHostV1';Version=$Version;
+            SourceSha=$candidate.SourceSha;Exe=$exe;ExeSha=$digest;Handles=$handles}
+        $out|Add-Member ScriptMethod Dispose {foreach($h in $this.Handles){$h.Dispose()}}
+        return $out
+    }catch{return}
+    finally{if(-not $keep){foreach($h in $handles){$h.Dispose()}}}
+}
+
+function Save-CafeCommittedStarterUpdateCandidate([string]$Root,[string]$High,$Boot,[scriptblock]$Eligible){
+    $local=[Environment]::GetFolderPath([Environment+SpecialFolder]::LocalApplicationData)
+    if($Root -ine (Join-Path $local 'CafeLauncher\Managed\HomeStarter') -or -not (& $Eligible)){return}
+    $slots=Join-Path $Root 'slots'
+    & $script:CoreModule {param($p) Assert-CafeManagedPath $p -Directory} $slots
+    $offer=Find-CafeGitHubStarterUpdate -CurrentVersion $High
+    if(-not $offer -or -not (& $Eligible)){return}
+    $slot=Join-Path $slots $offer.Version
+    & $script:CoreModule {param($p) Assert-CafeManagedPath $p -Directory -MayBeMissing} $slot
+    if(-not [IO.Directory]::Exists($slot)){
+        $scratch=Join-Path $slots ('.starter-download-'+[guid]::NewGuid().ToString('N'))
+        $names=@('cafe-starter-runtime.manifest.json','cafe-starter-runtime.zip','runtime-proof.jsonl','CafeHomeStartBroker.exe')
+        if([IO.Directory]::Exists($scratch) -or [IO.File]::Exists($scratch)){return}
+        $null=[IO.Directory]::CreateDirectory($scratch)
+        try{
+            foreach($name in $names[0..2]){
+                $asset=$offer.Assets[$name]
+                $bytes=Read-CafeGitHubUpdateAsset $asset.Uri $asset.Bytes Starter
+                $sha=& $script:CoreModule {param($b) Get-CafeManagedSHA $b} $bytes
+                if($sha -cne $asset.Sha256 -or -not (& $Eligible)){return}
+                $f=[IO.FileStream]::new((Join-Path $scratch $name),'CreateNew','Write','None')
+                try{$f.Write($bytes,0,$bytes.Length);$f.Flush($true)}finally{$f.Dispose()}
+            }
+            $proof=Open-CafeVerifiedImmutableStarterInputs -Version $offer.Version -MinimumVersion $High -ReleaseDirectory $scratch -VerifierPath $Boot.verifierPath -TrustedRootPath $Boot.rootPath -IndependentVerifierSha256 $Boot.verifier -IndependentRootSha256 $Boot.root
+            if(-not $proof -or $proof.SourceSha -cne $offer.SourceSha -or -not (& $Eligible)){return}
+            $bytes=$proof.Payload['CafeHomeStartBroker.exe']
+            $f=[IO.FileStream]::new((Join-Path $scratch $names[3]),'CreateNew','Write','None')
+            try{$f.Write($bytes,0,$bytes.Length);$f.Flush($true)}finally{$f.Dispose()}
+            if(-not (& $Eligible)){return}
+            [IO.Directory]::Move($scratch,$slot)
+        }finally{
+            if([IO.Directory]::Exists($scratch)){
+                foreach($name in $names){$path=Join-Path $scratch $name;if([IO.File]::Exists($path)){[IO.File]::Delete($path)}}
+                [IO.Directory]::Delete($scratch)
+            }
+        }
+    }
+    $result=Open-CafeCommittedStarterRuntimeSlot $Root $offer.Version $High $Boot
+    if($result -and ($result.SourceSha -cne $offer.SourceSha -or -not (& $Eligible))){$result.Dispose();return}
+    return $result
 }
 
 function Save-CafeGitHubUpdateCandidate {

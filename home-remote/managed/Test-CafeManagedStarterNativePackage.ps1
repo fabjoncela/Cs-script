@@ -16,7 +16,7 @@ try{
     $m=Import-Module (Join-Path $repo 'launcher/managed/CafeManagedGitHubRuntimeAttestation.psm1') -PassThru -DisableNameChecking
     $bundle=& $m {param($a,$b) Read-CafeGitHubStarterCandidateInventory $a $b '2026.12.23.2'} ([IO.File]::ReadAllBytes($man)) ([IO.File]::ReadAllBytes($zip))
     [IO.File]::WriteAllBytes($exe,$bundle['CafeHomeStartBroker.exe'])
-    foreach($case in @(@{Arg='--unknown';Exit=64},@{Arg='--prepare-check';Exit=65},@{Arg='--listen';Exit=65})){
+    foreach($case in @(@{Arg='--unknown';Exit=64},@{Arg='--prepare-check';Exit=65},@{Arg='--trial-check';Exit=65},@{Arg='--listen';Exit=65})){
         $s=[Diagnostics.ProcessStartInfo]::new()
         $s.FileName=$exe;$s.Arguments=$case.Arg;$s.UseShellExecute=$false;$s.CreateNoWindow=$true
         $child=[Diagnostics.Process]::Start($s)

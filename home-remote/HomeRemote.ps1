@@ -2520,7 +2520,7 @@ function Get-HomeManagedStarterLifecycle($Managed) {
        -not $Managed.GitHubBoot.PSObject.Properties['StarterLifecycle']){return}
     $route=$Managed.GitHubBoot.StarterLifecycle
     if($route -isnot [hashtable] -or $route['Start'] -isnot [scriptblock] -or
-       $route['Arm'] -isnot [scriptblock]){return}
+       $route['Arm'] -isnot [scriptblock] -or $route['Check'] -isnot [scriptblock]){return}
     return $route
 }
 
@@ -2561,7 +2561,7 @@ function Show-HomeAgentTray($Managed) {
     $context=$null
     $ownerGate=$null
     $starterRoute=$null
-    $starterTicket=$null
+    $starterUI=@{Ticket=$null;Ready=$false}
     $armStarterItem=$null
     $state=[hashtable]::Synchronized(@{Paused=$false;Quitting=$false;Ready=$false;LastPoll=[long]0;Connection='starting';LastWake=$null;AdvancedBusy=$false;ManagedInFlight=$false;ReportableError=$null;ErrorDedupKey=$null;YieldForUpdate=$false;StarterQuitRequested=$false})
     try{
@@ -2670,11 +2670,9 @@ Invoke-HomeAgentWork $shared $signal $managedWorker
         $quit=$menu.Items.Add('Quit until sign-in or Start agent')
         $starterRoute=Get-HomeManagedStarterLifecycle $Managed
         if($starterRoute){
-            try{$starterTicket=& $starterRoute.Start}catch{}
-            if($starterTicket){
-                $quit.Text='Quit until next sign-in'
-                $armStarterItem=$menu.Items.Add('Quit and allow Start agent')
-            }
+            $armStarterItem=$menu.Items.Add('Quit and allow Start agent')
+            $armStarterItem.Visible=$false
+            $armStarterItem.Enabled=$false
         }
         $proc=[Diagnostics.Process]::GetCurrentProcess()
         try{$started=$proc.StartTime.ToUniversalTime().Ticks}finally{$proc.Dispose()}
@@ -2690,7 +2688,7 @@ Invoke-HomeAgentWork $shared $signal $managedWorker
         $pause.Add_Click({
             $state.Paused=-not $state.Paused
             $state.Ready=$false
-            if($armStarterItem){$armStarterItem.Enabled=-not $state.Paused}
+            if($armStarterItem){$armStarterItem.Enabled=($starterUI.Ready -and -not $state.Paused)}
             [void]$wake.Set()
             & $refresh
         })
@@ -2707,7 +2705,7 @@ Invoke-HomeAgentWork $shared $signal $managedWorker
             }finally{
                 $settingsItem.Enabled=$true
                 $quit.Enabled=$true
-                if($armStarterItem){$armStarterItem.Enabled=-not $state.Paused}
+                if($armStarterItem){$armStarterItem.Enabled=($starterUI.Ready -and -not $state.Paused)}
             }
         })
         $openDashboard.Add_Click({
@@ -2733,6 +2731,7 @@ Invoke-HomeAgentWork $shared $signal $managedWorker
         })
         if($armStarterItem){
             $armStarterItem.Add_Click({
+                if(-not $starterUI.Ticket -or -not (& $starterRoute.Check)){return}
                 if(-not (Set-HomeManagedStarterQuitIntent $state $true)){return}
                 [void]$wake.Set()
                 $tray.Visible=$false
@@ -2742,6 +2741,7 @@ Invoke-HomeAgentWork $shared $signal $managedWorker
         $timer=[Windows.Forms.Timer]::new()
         $timer.Interval=1000
         $idleUpdateClock=[Diagnostics.Stopwatch]::StartNew()
+        $starterClock=[Diagnostics.Stopwatch]::StartNew()
         $timer.Add_Tick({
             if($pending.IsCompleted){
                 $tray.Visible=$false
@@ -2749,6 +2749,16 @@ Invoke-HomeAgentWork $shared $signal $managedWorker
                 return
             }
             & $refresh
+            if($armStarterItem -and $settingsItem.Enabled -and $starterClock.ElapsedMilliseconds -ge 8000){
+                $starterClock.Restart()
+                try{
+                    if(-not $starterUI.Ticket){$starterUI.Ticket=& $starterRoute.Start}
+                    $starterUI.Ready=[bool]($starterUI.Ticket -and (& $starterRoute.Check))
+                }catch{$starterUI.Ready=$false}
+                $armStarterItem.Visible=$starterUI.Ready
+                $armStarterItem.Enabled=($starterUI.Ready -and -not $state.Paused -and -not $state.AdvancedBusy -and -not $state.ManagedInFlight)
+                $quit.Text=if($starterUI.Ticket){'Quit until next sign-in'}else{'Quit until sign-in or Start agent'}
+            }
             if($Managed -and $Managed['GitHubStartupOnly'] -and $idleUpdateClock.ElapsedMilliseconds -ge 15000){
                 $idleUpdateClock.Restart()
                 Request-HomeGitHubIdleYield $Managed $state $settingsItem $wake $context
@@ -2790,7 +2800,7 @@ Invoke-HomeAgentWork $shared $signal $managedWorker
             if($worker){$worker.Dispose()}
             if($runspace){$runspace.Dispose()}
             if($wake){$wake.Dispose()}
-            Complete-HomeManagedStarterQuit $starterRoute $starterTicket $state $workerDrained ([bool]$ownerGate)
+            Complete-HomeManagedStarterQuit $starterRoute $starterUI.Ticket $state $workerDrained ([bool]$ownerGate)
         }
         # Runspace disposal above must finish before giving another session
         # permission to advertise ready or run commands.

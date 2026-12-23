@@ -18,7 +18,8 @@ namespace CafeLauncher.ManagedHomeStarter {
         private static int Main(string[] args) {
             if (args.Length != 1) return 64;
             if (args[0] == "--prepare-check") return ReadyProbe.Main(args);
-            if (args[0] != "--listen") return 64;
+            bool trial = args[0] == "--trial-check";
+            if (args[0] != "--listen" && !trial) return 64;
             try {
                 using (var id = WindowsIdentity.GetCurrent())
                 using (var self = Process.GetCurrentProcess()) {
@@ -31,7 +32,13 @@ namespace CafeLauncher.ManagedHomeStarter {
                     if (!String.Equals(self.MainModule.FileName, expected, StringComparison.OrdinalIgnoreCase)) return 65;
                     Validate(expected, false);
 #endif
-                    return Run(ReadResources(), local, id.User, self.Id);
+                    string nonce = null;
+                    if (trial) {
+                        if (!Console.IsInputRedirected || !Console.IsOutputRedirected) return 65;
+                        nonce = ReadAsciiLine(Console.In, 64);
+                        if (nonce == null || !Regex.IsMatch(nonce, @"\A[a-f0-9]{64}\z")) return 65;
+                    }
+                    return Run(ReadResources(), local, id.User, self.Id, nonce);
                 }
             } catch { return 66; }
         }
@@ -87,7 +94,18 @@ namespace CafeLauncher.ManagedHomeStarter {
             return files;
         }
 
-        private static int Run(Dictionary<string, byte[]> files, string local, SecurityIdentifier owner, int pid) {
+        private static string ReadAsciiLine(TextReader reader, int limit) {
+            var buffer = new System.Text.StringBuilder();
+            for (int i = 0; i <= limit; i++) {
+                int c = reader.Read();
+                if (c == 10) return buffer.ToString().TrimEnd('\r');
+                if (c < 0 || c > 127) return null;
+                buffer.Append((char)c);
+            }
+            return null;
+        }
+
+        private static int Run(Dictionary<string, byte[]> files, string local, SecurityIdentifier owner, int pid, string nonce) {
             string stage = null, broker = null, managed = null;
             var held = new List<FileStream>();
             var written = new List<string>();
@@ -123,6 +141,7 @@ namespace CafeLauncher.ManagedHomeStarter {
                 start.UseShellExecute = false;
                 start.CreateNoWindow = true;
                 start.WorkingDirectory = broker;
+                start.RedirectStandardOutput = nonce != null;
                 StringDictionary environment = start.EnvironmentVariables;
                 var remove = new List<string>();
                 foreach (string key in environment.Keys) if (key.StartsWith("CAFE_", StringComparison.OrdinalIgnoreCase)) remove.Add(key);
@@ -132,10 +151,22 @@ namespace CafeLauncher.ManagedHomeStarter {
                 environment["PSModulePath"] = Path.Combine(Path.GetDirectoryName(exe), "Modules");
                 environment["CAFE_STARTER_PARENT"] = pid.ToString(System.Globalization.CultureInfo.InvariantCulture);
                 environment["CAFE_STARTER_HOST_VERSION"] = StarterBundle.Version;
-
+                if (nonce != null) environment["CAFE_STARTER_TRIAL_NONCE"] = nonce;
 
                 using (Process child = Process.Start(start)) {
                     if (child == null) return 70;
+                    if (nonce != null) {
+                        var answer = System.Threading.Tasks.Task.Factory.StartNew(() => ReadAsciiLine(child.StandardOutput, 380));
+                        if (!answer.Wait(45000) || !child.WaitForExit(1500)) {
+                            try { if (!child.HasExited) child.Kill(); } catch {}
+                            return 71;
+                        }
+                        if (child.ExitCode != 0 || answer.Result == null ||
+                            !answer.Result.StartsWith("CafeHomeStarterTrialReady-v1|" + nonce + "|", StringComparison.Ordinal)) return 72;
+                        Console.WriteLine(answer.Result);
+                        Console.Out.Flush();
+                        return 0;
+                    }
                     child.WaitForExit();
                     return child.ExitCode;
                 }

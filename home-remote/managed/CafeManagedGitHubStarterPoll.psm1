@@ -76,7 +76,7 @@ function Invoke-CafeManagedStarterOnePoll($Authority,[Security.SecureString]$Sco
 }
 
 function Invoke-CafeManagedStarterReceiverLoopCore([Threading.WaitHandle]$Stop,[scriptblock]$Fresh,
-    [scriptblock]$Poll,[scriptblock]$Completed){
+    [scriptblock]$Poll,[scriptblock]$Completed,[scriptblock]$Health){
     $state=@{}
     # Stop is the native host's local retirement signal, not a remote field.
     # The old Home Agent process does not own this receiver's lifetime.
@@ -90,6 +90,9 @@ function Invoke-CafeManagedStarterReceiverLoopCore([Threading.WaitHandle]$Stop,[
             $null=& $Completed
             return 'StartAttemptConsumed'
         }
+        if($Health -and $status -cin @('BarrierConfirmed','NotReady','NoRequest')){
+            try{$null=& $Health}catch{}
+        }
         $delay=if($status -cin @('Unavailable','InvalidReply','BarrierUnconfirmed')){6000}else{2000}
         if($Stop.WaitOne($delay)){return 'StoppedLocally'}
     }
@@ -98,12 +101,12 @@ function Invoke-CafeManagedStarterReceiverLoopCore([Threading.WaitHandle]$Stop,[
 
 function Invoke-CafeManagedStarterReceiverLoop($Authority,[Security.SecureString]$ScopedToken,
     [Threading.WaitHandle]$Stop,[scriptblock]$Probe,[scriptblock]$FreshHostAuthority,
-    [scriptblock]$FreshLocalAuthorization,[scriptblock]$ReserveExactArm,[scriptblock]$Completed){
+    [scriptblock]$FreshLocalAuthorization,[scriptblock]$ReserveExactArm,[scriptblock]$Completed,[scriptblock]$Health){
     if(-not $Authority -or $Authority.Status -cne 'ManagedStarterLocalAuthorizationHeld' -or
        $ScopedToken -isnot [Security.SecureString] -or -not $ScopedToken.IsReadOnly() -or $ScopedToken.Length -ne 43 -or
        $Stop -isnot [Threading.WaitHandle] -or -not (& $FreshHostAuthority)){return 'NotAuthorized'}
     $cmd=$ExecutionContext.InvokeCommand.GetCommand('Invoke-CafeManagedStarterOnePoll',[Management.Automation.CommandTypes]::Function)
     $poll={param($state) & $cmd $Authority $ScopedToken $state $Probe $FreshHostAuthority $FreshLocalAuthorization $ReserveExactArm}.GetNewClosure()
-    return Invoke-CafeManagedStarterReceiverLoopCore $Stop $FreshHostAuthority $poll $Completed
+    return Invoke-CafeManagedStarterReceiverLoopCore $Stop $FreshHostAuthority $poll $Completed $Health
 }
 Export-ModuleMember -Function @()

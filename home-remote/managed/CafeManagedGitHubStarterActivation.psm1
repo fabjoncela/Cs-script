@@ -44,14 +44,6 @@ function Initialize-CafeManagedStarterProofEnrollment($Authority,$Slot,
             if(& $script:Core {param($p) Test-CafeManagedExists $p} (Join-Path $root $name)){return 'AlreadyExistsOrOff'}
         }
         if(-not (& $HasCurrentLocalConsent)){return 'NotAuthorized'}
-        $nonce=[guid]::NewGuid().ToString('N')+[guid]::NewGuid().ToString('N')
-        # A helper's prepare-check is never accepted as a running/paired
-        # witness. Only the native supervisor can provide exact live proof.
-        $w=& $ObserveExactNativeHealth $Slot $nonce
-        if(-not $w -or $w.Status -cne 'ObservedExactStarterReceiverReady' -or $w.Version -cne $Slot.Version -or
-           $w.SourceSha -cne $Slot.SourceSha -or $w.ExeSha -cne $Slot.ExeSha -or $w.PairTag -cne $Authority.PairTag -or
-           $w.Nonce -cne $nonce -or $w.ReadyWithoutStart -isnot [bool] -or -not $w.ReadyWithoutStart -or
-           -not (& $HasCurrentLocalConsent)){return 'LiveReceiverNotVerified'}
         $literal=[Runtime.InteropServices.Marshal]::SecureStringToBSTR($NewScopedToken)
         try{
             $value=[Runtime.InteropServices.Marshal]::PtrToStringBSTR($literal)
@@ -65,6 +57,14 @@ function Initialize-CafeManagedStarterProofEnrollment($Authority,$Slot,
         finally{[Array]::Clear($tokenBytes,0,$tokenBytes.Length)}
         $scopedWritten=$true
         if(-not (& $HasCurrentLocalConsent) -or [IO.File]::Exists((Join-Path $root 'StarterOff'))){return 'ScopedReceiptInert'}
+        $nonce=[guid]::NewGuid().ToString('N')+[guid]::NewGuid().ToString('N')
+        # The scoped receipt alone is inert. Only a current, exact native
+        # false-ready poll may promote the protected enrollment.
+        $w=& $ObserveExactNativeHealth $Slot $nonce
+        if(-not $w -or $w.Status -cne 'ObservedExactStarterReceiverReady' -or $w.Version -cne $Slot.Version -or
+           $w.SourceSha -cne $Slot.SourceSha -or $w.ExeSha -cne $Slot.ExeSha -or $w.PairTag -cne $Authority.PairTag -or
+           $w.Nonce -cne $nonce -or $w.ReadyWithoutStart -isnot [bool] -or -not $w.ReadyWithoutStart -or
+           -not (& $HasCurrentLocalConsent) -or [IO.File]::Exists((Join-Path $root 'StarterOff'))){return 'LiveReceiverNotVerified'}
         $enroll=[ordered]@{schema=1;scope='CafeGitHubHomeStarterEnrollment';owner=$Authority.Owner;controller=$Authority.Controller;pairTag=$Authority.PairTag;
             protocol='VerifiedHomeStarterHostV1';version=$Slot.Version;source=$Slot.SourceSha;seedSha=$Slot.ExeSha}
         Write-CafeManagedStarterProtectedNew $root 'starter-enrollment.v1' ($script:Utf.GetBytes((ConvertTo-Json -InputObject $enroll -Compress))) ($script:Utf.GetBytes('CafeGitHubStarterEnrollment-v1|'+$bind))
@@ -74,4 +74,80 @@ function Initialize-CafeManagedStarterProofEnrollment($Authority,$Slot,
         return 'EnrollmentUnconfirmed'
     }finally{if($lease){$lease.Dispose()}}
 }
+function Invoke-CafeManagedStarterActivationFromVerifiedLocalConsent($Authority,$Seed,[Security.SecureString]$NewScopedToken,
+    [scriptblock]$StillOwnsVerifiedLocalConsent){
+    if($env:CAFE_LAUNCHER_TEST_MODE -ceq '1' -or -not [Environment]::UserInteractive){return 'NotAuthorized'}
+    $probe=Import-Module (Join-Path $PSScriptRoot 'CafeManagedGitHubStarterNativeProbe.psm1') -PassThru -DisableNameChecking
+    $op=& $probe {Get-Command Invoke-CafeHeldStarterNativeTrial}
+    $native={param($slot,$nonce) & $op $slot $nonce $StillOwnsVerifiedLocalConsent}.GetNewClosure()
+    return Initialize-CafeManagedStarterProofEnrollment $Authority $Seed $NewScopedToken $StillOwnsVerifiedLocalConsent $native
+}
+function Invoke-CafeManagedStarterLocalSetup($Authority,$Seed,[IO.FileStream]$VerifiedController,
+    [scriptblock]$ConfirmLocal,[scriptblock]$VerifyPrivateServeAndCurrentPair,[scriptblock]$OpenCurrentPairSecret){
+    # Invoked by the verified local Home settings coordinator only. This is
+    # never part of auto-update, basic controller startup, or an HTTP action.
+    $full=$null;$scoped=$null;$setupLock=$null;$serverMayHaveEnrolled=$false
+    try{
+        if(-not $Authority -or $Authority.Status -cne 'VerifiedLocalStarterEnrollmentAuthorized' -or
+           -not $Seed -or $Seed.Status -cne 'DormantSeedProofVerifiedHeld' -or
+           $Seed.Receipt.pairTag -cne $Authority.PairTag -or -not [Environment]::UserInteractive -or
+           $Authority.StartupEntryVerified -isnot [bool] -or -not $Authority.StartupEntryVerified -or
+           $env:CAFE_LAUNCHER_TEST_MODE -ceq '1'){return 'NotAuthorized'}
+        $verified= & $VerifyPrivateServeAndCurrentPair
+        if($verified -isnot [bool] -or -not $verified){return 'PrivateServeProofRequired'}
+        $yes=& $ConfirmLocal
+        if($yes -isnot [bool] -or -not $yes){return 'Declined'}
+        $gate=Join-Path $Authority.Root 'starter-opt-in.lock'
+        & $script:Core {param($p) Assert-CafeManagedPath $p -MayBeMissing} $gate
+        try{$setupLock=[IO.FileStream]::new($gate,'OpenOrCreate','ReadWrite','None')}catch [IO.IOException]{return 'DeferredBusy'}
+        if(-not [CafeBootstrapIdentity]::SingleRegular($setupLock.SafeFileHandle)){return 'NotAuthorized'}
+        $fresh={
+            $proof=& $VerifyPrivateServeAndCurrentPair
+            if($proof -isnot [bool] -or -not $proof){return $false}
+            $remote=Join-Path ([IO.Path]::GetDirectoryName([IO.Path]::GetDirectoryName($Authority.Root))) 'HomeRemote'
+            foreach($p in @((Join-Path $Authority.Root 'StarterOff'),(Join-Path $remote 'StartBroker'),(Join-Path $remote 'UnpairPending'))){
+                if(& $script:Core {param($x) Test-CafeManagedExists $x} $p){return $false}
+            }
+            return $true
+        }
+        $vacant={
+            if(-not (& $fresh)){return $false}
+            foreach($name in @('starter-scoped.v1','starter-enrollment.v1')){
+                if(& $script:Core {param($p) Test-CafeManagedExists $p} (Join-Path $Authority.Root $name)){return $false}
+            }
+            return $true
+        }
+        if(-not (& $vacant)){return 'AlreadyExistsOrOff'}
+        $full=& $OpenCurrentPairSecret
+        if($full -isnot [Security.SecureString] -or -not $full.IsReadOnly() -or -not (& $vacant)){return 'NotAuthorized'}
+        $transport=Import-Module (Join-Path $PSScriptRoot '../start-broker-review/CafeHomeStartBrokerEnrollment.psm1') -PassThru -DisableNameChecking
+        $serverMayHaveEnrolled=$true
+        try{
+            $reply=& $transport {
+                param($o,$s,$t)
+                Request-CafeHomeStarterEnrollment -ApprovedPrivateServeOrigin $o -PairedWindowsOwnerSid $s -FullPairedToken $t -PrivateServeVerified -VerifiedLocalOptIn
+            } $Authority.Origin $Authority.Owner $full
+        }finally{$full.Dispose();$full=$null}
+        if(-not $reply -or $reply.Status -cne 'Enrolled' -or $reply.ScopedToken -isnot [Security.SecureString]){return 'EnrollmentUnknownReviewRequired'}
+        $scoped=$reply.ScopedToken
+        $active=Invoke-CafeManagedStarterActivationFromVerifiedLocalConsent $Authority $Seed $scoped $fresh
+        if($active -cne 'ProtectedStarterEnrollmentCommitted'){return $active}
+        $task=Import-Module (Join-Path $PSScriptRoot 'CafeManagedGitHubStarterSignInTask.psm1') -PassThru -DisableNameChecking
+        $slot=$Seed.PSObject.Copy()
+        $slot.Status='RetainedStarterProofVerifiedHeld'
+        $registration=@{Status=$active;Owner=$Authority.Owner;PairTag=$Authority.PairTag;StartupEntryVerified=$Authority.StartupEntryVerified}
+        return (& $task {
+            param($r,$s,$c,$f)
+            Register-CafeManagedStarterSignIn $r $s $c $f
+        } $registration $slot $VerifiedController $fresh)
+    }catch{
+        if($serverMayHaveEnrolled){return 'EnrollmentUnknownReviewRequired'}
+        return 'Unavailable'
+    }finally{
+        if($full -is [Security.SecureString]){$full.Dispose()}
+        if($scoped -is [Security.SecureString]){$scoped.Dispose()}
+        if($setupLock){$setupLock.Dispose()}
+    }
+}
+
 Export-ModuleMember -Function @()

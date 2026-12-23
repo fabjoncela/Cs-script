@@ -90,6 +90,20 @@ installed or enabled on any paired PC.
   and immutability enabled. It never becomes the latest release for Web
   Runner. No GitHub release run, attestation, or publication was requested
   or executed in this local review.
+- Exact native trial now exchanges a bounded inherited nonce and connects to
+  the same scoped Starter endpoint with ready=false only. The first seed
+  uses its dormant proof and inert scoped credential; the update trial uses
+  the protected pending selection and exact nonce. Both obtain the native
+  loop exclusively, report only a matching empty response, and exit before
+  dispatch. The real Windows controller startup stages a newer immutable
+  candidate under Home's idle fence and protected journal, waits for the old
+  receiver to release its loop, and restores the held retained version on
+  proven failure. After a confirmed trial, success additionally requires a
+  fresh protected running receiver heartbeat; definite vacancy permits
+  automatic rollback without discarding the attempted version's floor.
+  Unknown occupancy or local Off is never overridden. The managed tray
+  reads the authenticated living receiver heartbeat before exposing its
+  explicit armed Quit action. No work here modifies the Home Agent task.
 - Missing/unprovisioned/removed Starter, local Off, current pairing drift,
   unpair in progress, busy owner, damaged metadata or stale enrollment
   makes the update ineligible or deferred. No updater recreates consent,
@@ -98,19 +112,16 @@ installed or enabled on any paired PC.
 
 ## What has to be built before this can ship
 
-1. Wire the authenticated Settings activation coordinator and compatible
-   tray lifecycle callbacks. A new, local default-No opt-in must independently
+1. Connect the existing Windows Settings UI to the verified, local activation
+   coordinator. A new, local default-No opt-in must independently
    authenticate the exact private Serve origin and obtain a new scoped
    credential with the existing paired credential. Do not reuse the old
    token or auto-enroll: the backend first-enrollment endpoint rotates its
    token, so a lost response requires explicit local recovery.
-2. Add a non-dispatch native trial operation with an inherited nonce/health
-   witness, bound to the dormant verified slot, same current Windows owner,
-   and real paired/not-ready poll. Only that fresh witness may publish the
-   protected active receipt and allow the fixed separate logon task.
-   Ordinary prepare-check is not health, and the normal listener requires
-   an already active receipt. Exercise this on a disposable Windows account
-   and authorized backend fixture before publishing. Existing signed pilot
+2. Exercise the native nonce/health trial on a disposable Windows account
+   and authorized backend fixture before publishing. Ordinary prepare-check
+   is not health, and the normal listener requires an already active receipt.
+   Existing signed pilot
    artifacts show historic ownership only; a re-pair does not convey
    permissions. No ProDesk signing or public Windows certificate is required.
 3. Teach the updated native controller to stage releases in the isolated

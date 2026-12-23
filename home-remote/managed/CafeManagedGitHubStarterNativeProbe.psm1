@@ -4,11 +4,11 @@ Set-StrictMode -Version Latest
 $ErrorActionPreference='Stop'
 $script:Core=Import-Module (Join-Path $PSScriptRoot 'CafeManagedCore.psm1') -PassThru -DisableNameChecking
 
-function Read-CafeStarterProbeLine([IO.Stream]$Stream,[int]$Limit,[Diagnostics.Stopwatch]$Clock){
+function Read-CafeStarterProbeLine([IO.Stream]$Stream,[int]$Limit,[Diagnostics.Stopwatch]$Clock,[int]$TimeoutMs=5000){
     $buffer=[byte[]]::new(1)
     $result=[Text.StringBuilder]::new()
     for($i=0;$i -le $Limit;$i++){
-        $remaining=[Math]::Max(1,5000-[int]$Clock.ElapsedMilliseconds)
+        $remaining=[Math]::Max(1,$TimeoutMs-[int]$Clock.ElapsedMilliseconds)
         $task=$Stream.ReadAsync($buffer,0,1)
         if(-not $task.Wait($remaining) -or $task.Result -ne 1 -or $buffer[0] -gt 127){return}
         if($buffer[0] -eq 10){return $result.ToString().TrimEnd([char]13)}
@@ -86,6 +86,54 @@ function Invoke-CafeHeldStarterReadinessProbe($Seed,[scriptblock]$StillOwnsDorma
     $result=Invoke-CafeStarterNativeProbeAtHeldFile $Seed.Exe $Seed.Version $Seed.ExeSha
     if(-not (& $StillOwnsDormantRoute)){return 'NotVerified'}
     return $result
+}
+
+function Invoke-CafeHeldStarterNativeTrial($Seed,[string]$Nonce,[scriptblock]$StillOwnsDormantRoute,[string]$ExpectedPairTag){
+    $child=$null
+    try{
+        if(-not $Seed -or $Seed.Status -cnotin @('DormantSeedProofVerifiedHeld','RetainedStarterProofVerifiedHeld') -or $Seed.Family -cne 'Starter' -or
+           $Nonce -cnotmatch '\A[a-f0-9]{64}\z' -or -not (& $StillOwnsDormantRoute) -or
+           $Seed.Exe -isnot [IO.FileStream] -or -not $Seed.Exe.CanRead -or $Seed.Exe.CanWrite){return}
+        $local=[Environment]::GetFolderPath([Environment+SpecialFolder]::LocalApplicationData)
+        $path=Join-Path $local ('CafeLauncher\Managed\HomeStarter\slots\'+$Seed.Version+'\CafeHomeStartBroker.exe')
+        if($Seed.Exe.Name -ine $path -or -not [CafeBootstrapIdentity]::SingleRegular($Seed.Exe.SafeFileHandle)){return}
+        $start=[Diagnostics.ProcessStartInfo]::new($path,'--trial-check')
+        $start.WorkingDirectory=[IO.Path]::GetDirectoryName($path)
+        $start.UseShellExecute=$false
+        $start.CreateNoWindow=$true
+        $start.RedirectStandardInput=$true
+        $start.RedirectStandardOutput=$true
+        $start.EnvironmentVariables.Clear()
+        $windows=[IO.Path]::GetDirectoryName([Environment]::SystemDirectory)
+        foreach($entry in @('SystemRoot','WINDIR')){$start.EnvironmentVariables[$entry]=$windows}
+        $start.EnvironmentVariables['LOCALAPPDATA']=$local
+        $start.EnvironmentVariables['TEMP']=[IO.Path]::GetTempPath()
+        $start.EnvironmentVariables['TMP']=$start.EnvironmentVariables['TEMP']
+        $child=[Diagnostics.Process]::Start($start)
+        if(-not $child){return}
+        $process=[Diagnostics.Process]::GetCurrentProcess()
+        try{if($child.SessionId -ne $process.SessionId -or $child.MainModule.FileName -ine $path){return}}
+        finally{$process.Dispose()}
+        $wire=[Text.Encoding]::ASCII.GetBytes(($Nonce+[char]10))
+        $child.StandardInput.BaseStream.Write($wire,0,$wire.Length)
+        $child.StandardInput.BaseStream.Flush()
+        $child.StandardInput.Close()
+        $clock=[Diagnostics.Stopwatch]::StartNew()
+        $line=Read-CafeStarterProbeLine $child.StandardOutput.BaseStream 340 $clock -TimeoutMs 50000
+        $pidText=$child.Id.ToString([Globalization.CultureInfo]::InvariantCulture)
+        $paired=if($Seed.Status -ceq 'DormantSeedProofVerifiedHeld'){$Seed.Receipt.pairTag}else{$ExpectedPairTag}
+        if($paired -cnotmatch '\A[a-f0-9]{64}\z'){return}
+        $expected=@('CafeHomeStarterTrialReady-v1',$Nonce,$Seed.Version,$pidText,$Seed.ExeSha,$Seed.SourceSha,$paired) -join '|'
+        if($line -cne $expected -or -not $child.WaitForExit(1500) -or $child.ExitCode -ne 0 -or -not (& $StillOwnsDormantRoute)){return}
+        return @{Status='ObservedExactStarterReceiverReady';Nonce=$Nonce;Version=$Seed.Version;SourceSha=$Seed.SourceSha;
+            ExeSha=$Seed.ExeSha;PairTag=$paired;ReadyWithoutStart=$true}
+    }catch{return}
+    finally{
+        if($child){
+            try{if(-not $child.HasExited){$child.Kill();$null=$child.WaitForExit(2000)}}catch{}
+            $child.Dispose()
+        }
+    }
 }
 
 Export-ModuleMember -Function @()

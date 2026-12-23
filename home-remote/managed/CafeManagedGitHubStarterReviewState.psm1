@@ -107,7 +107,7 @@ function Test-CafeHeldStarterSlot($Slot,[string]$Root){
 }
 
 function Invoke-CafeGitHubStarterSelectionReview($Boot,[IO.FileStream]$StarterFence,[IO.FileStream]$Pair,[IO.FileStream]$Receipt,
-    $Retained,[ValidateSet('Inspect','Begin','Confirm','Recover')][string]$Operation,$Candidate,[string]$Nonce,$Health){
+    $Retained,[ValidateSet('Inspect','Begin','Confirm','Recover','RestoreAfterConfirmedStartFailure')][string]$Operation,$Candidate,[string]$Nonce,$Health){
     # Review state transitions only. The eventual native supervisor must
     # supply real separately verified live component slots, idle checks and
     # health itself. The still-running Starter is never stopped here.
@@ -115,6 +115,21 @@ function Invoke-CafeGitHubStarterSelectionReview($Boot,[IO.FileStream]$StarterFe
         $ent=Open-CafeStarterUpdateEnrollment $Boot $StarterFence $Pair $Receipt
         if(-not $ent){return 'NotEnrolledOrOff'}
         $s=& $script:HomeUpdate {param($c) Invoke-UpdateTransition $c Read '' '' ''} $ent.State
+        if($Operation -ceq 'RestoreAfterConfirmedStartFailure'){
+            if(-not (Test-CafeHeldStarterSlot $Retained $ent.Root) -or -not (Test-CafeHeldStarterSlot $Candidate $ent.Root) -or
+               $s.Pending -or $s.Active -cne $Candidate.Version -or $s.Source -cne $Candidate.SourceSha -or $s.High -cne $Candidate.Version -or
+               [version]$Retained.Version -ge [version]$Candidate.Version -or
+               -not $Health -or $Health.Status -cne 'ConfirmedExactReceiverAbsent' -or $Health.Version -cne $Candidate.Version -or
+               $Health.ExeSha -cne $Candidate.ExeSha -or $Health.PairTag -cne $ent.Receipt.pairTag -or
+               $Boot.StarterCanChange -isnot [scriptblock] -or -not (& $Boot.StillOwnsRoute) -or -not (& $Boot.StarterCanChange)){
+                return 'Unconfirmed'
+            }
+            if($Retained.Version -ceq $ent.Receipt.version -and $Retained.ExeSha -cne $ent.Receipt.seedSha){return 'Unconfirmed'}
+            $s.Active=$Retained.Version
+            $s.Source=$Retained.SourceSha
+            & $script:HomeUpdate {param($c,$v) Write-UpdateState $c $v} $ent.State $s
+            return 'RolledBackToRetained'
+        }
         if(-not (Test-CafeHeldStarterSlot $Retained $ent.Root) -or $Retained.Version -cne $s.Active -or $Retained.SourceSha -cne $s.Source -or
            ($s.Active -ceq $ent.Receipt.version -and $Retained.ExeSha -cne $ent.Receipt.seedSha)){
             return 'RetainedStarterMissingOrChanged'

@@ -27,7 +27,11 @@ try{
     if((& $write $a $candidate $token $fresh $live) -cne 'NotAuthorized'){throw 'No local consent allowed enrollment.'}
     $allow.Yes=$true
     if((& $write $a $candidate $token $fresh $preflight) -cne 'LiveReceiverNotVerified'){throw 'Preflight authorized real startup.'}
-    if([IO.File]::Exists((Join-Path $starter 'starter-scoped.v1')) -or [IO.File]::Exists((Join-Path $starter 'starter-enrollment.v1'))){throw 'Rejected trial left active output.'}
+    if(-not [IO.File]::Exists((Join-Path $starter 'starter-scoped.v1')) -or [IO.File]::Exists((Join-Path $starter 'starter-enrollment.v1'))){throw 'Rejected trial did not leave only an inert scoped receipt.'}
+    if((& $write $a $candidate $token $fresh $live) -cne 'AlreadyExistsOrOff'){throw 'Uncertain scoped enrollment retried.'}
+    # Isolated fixture reset only. Production must recover an uncertain
+    # credential through explicit authorized cleanup; never overwrite it.
+    [IO.File]::Delete((Join-Path $starter 'starter-scoped.v1'))
     if((& $write $a $candidate $token $fresh $live) -cne 'ProtectedStarterEnrollmentCommitted'){throw 'Exact fixture health could not write active record.'}
     if((& $write $a $candidate $token $fresh $live) -cne 'AlreadyExistsOrOff'){throw 'Existing independent enrollment was overwritten.'}
     'PASS create-only protected Starter enrollment, no consent or preflight activation, and no existing overwrite'

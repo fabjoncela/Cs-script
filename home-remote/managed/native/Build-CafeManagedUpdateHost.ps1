@@ -40,7 +40,9 @@ $importRelocations = @{
 if (-not $Fixture) {
     $releaseSource = Join-Path $managed '../../launcher/managed'
     $dependencyNames += @('CafeManagedGitHubHomeSignIn.psm1','CafeManagedGitHubHomeUpdateState.psm1','CafeManagedGitHubRuntimeAttestation.psm1',
-        'CafeManagedGitHubReleaseLocator.psm1','CafeManagedInstallerAttestation.psm1')
+        'CafeManagedGitHubReleaseLocator.psm1','CafeManagedInstallerAttestation.psm1',
+        'CafeManagedGitHubStarterQuitLifecycle.psm1','CafeManagedGitHubStarterHeartbeat.psm1','CafeHomeStarterNative.psm1',
+        'CafeManagedGitHubStarterReviewState.psm1','CafeManagedGitHubStarterControllerTrial.psm1','CafeManagedGitHubStarterNativeProbe.psm1')
 }
 if (-not (Test-Path -LiteralPath (Join-Path $source $entry) -PathType Leaf)) {
     if ($Fixture) { throw 'The fixed inert Home controller fixture entry is missing.' }
@@ -74,12 +76,22 @@ try {
     $null = $declarations.Add('internal static readonly string[][] Files = new string[][] {')
     foreach ($name in (@($entry) + @($dependencyNames))) {
         $fixedSource = if (-not $Fixture -and $releaseDependencies.ContainsKey($name)) { $releaseSource } else { $source }
+        if(-not $Fixture -and $name -ceq 'CafeHomeStarterNative.psm1'){$fixedSource=Join-Path $managed '../start-broker-review'}
         $item = Get-Item -LiteralPath (Join-Path $fixedSource $name)
         if ($item -isnot [IO.FileInfo] -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) -or
             $item.Length -lt 1 -or $item.Length -gt 2MB) { throw "Missing or unsafe fixed controller source: $name" }
         $snapshot = Join-Path $stage $name
         $null = $stageFiles.Add($snapshot)
         [IO.File]::Copy($item.FullName, $snapshot, $false)
+        if(-not $Fixture -and $name -ceq 'CafeHomeStarterNative.psm1'){
+            $original=[IO.File]::ReadAllText($snapshot)
+            foreach($dependency in @('CafeManagedCore.psm1','CafeManagedBootstrapProvision.psm1')){
+                $relativeLiteral="'..\managed\$dependency'"
+                if([regex]::Matches($original,[regex]::Escape($relativeLiteral)).Count -ne 1){throw 'Expected exact native Starter dependency edge.'}
+                $original=$original.Replace($relativeLiteral,("'"+$dependency+"'"))
+            }
+            [IO.File]::WriteAllText($snapshot,$original,[Text.UTF8Encoding]::new($false))
+        }
         if (-not $Fixture -and $importRelocations.ContainsKey($name)) {
             $relativeImport = $importRelocations[$name]
             $relativeLiteral = "'" + $relativeImport + "'"
