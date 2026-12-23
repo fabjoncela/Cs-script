@@ -7,19 +7,23 @@ $script:Repository='fabjoncela/Cs-script'
 $script:Workflow='.github/workflows/cafe-managed-github-release.yml'
 $script:TrustModule=Import-Module (Join-Path $PSScriptRoot 'CafeManagedInstallerAttestation.psm1') -PassThru -DisableNameChecking
 $script:CoreModule=Import-Module (Join-Path $PSScriptRoot '../../home-remote/managed/CafeManagedCore.psm1') -PassThru -DisableNameChecking
+if(Test-Path -LiteralPath (Join-Path ([IO.Path]::GetDirectoryName($script:CoreModule.Path)) 'CafeManagedGitHubStarterLegacyFence.psm1') -PathType Leaf){
+    Import-Module (Join-Path ([IO.Path]::GetDirectoryName($script:CoreModule.Path)) 'CafeManagedGitHubStarterLegacyFence.psm1') -DisableNameChecking
+}
 
 Import-Module (Join-Path $PSScriptRoot 'CafeManagedGitHubReleaseLocator.psm1') -DisableNameChecking
 
 function Get-CafeGitHubRuntimePolicy {
-    param([ValidateSet('Core','Home')][string]$Family,[string]$Version,[string]$MinimumVersion,[string]$SourceSha)
+    param([ValidateSet('Core','Home','Starter')][string]$Family,[string]$Version,[string]$MinimumVersion,[string]$SourceSha)
     $order=& $script:CoreModule {param($v) Get-CafeManagedVersion $v} $Version
     if($MinimumVersion){
         $minimum=& $script:CoreModule {param($v) Get-CafeManagedVersion $v} $MinimumVersion
         if($order -le $minimum){throw 'GitHub release is not newer than the trusted high-water version.'}
     }
     if($SourceSha -cnotmatch '\A[a-f0-9]{40}\z'){throw 'Expected exact release source commit.'}
-    $kind=if($Family -ceq 'Core'){'core'}elseif($Family -ceq 'Home'){'home'}else{throw 'Unexpected runtime family.'}
-    [pscustomobject]@{repository=$script:Repository;workflow=$script:Workflow;sourceRef=('refs/tags/cafe-github-'+$kind+'-v'+$Version);sourceSha=$SourceSha;signerSha=$SourceSha;stem=('cafe-'+$kind+'-runtime');core=($kind -ceq 'core')}
+    $kind=if($Family -ceq 'Core'){'core'}elseif($Family -ceq 'Home'){'home'}elseif($Family -ceq 'Starter'){'starter'}else{throw 'Unexpected runtime family.'}
+    $workflow=if($kind -ceq 'starter'){'.github/workflows/cafe-starter-github-release.yml'}else{$script:Workflow}
+    [pscustomobject]@{repository=$script:Repository;workflow=$workflow;sourceRef=('refs/tags/cafe-github-'+$kind+'-v'+$Version);sourceSha=$SourceSha;signerSha=$SourceSha;stem=('cafe-'+$kind+'-runtime');starter=($kind -ceq 'starter');core=($kind -ceq 'core')}
 }
 
 function Hold-CafeRuntimeFile([string]$Path,[string]$Name,[long]$Maximum,$Handles) {
@@ -71,10 +75,101 @@ function Assert-CafeRuntimeInventory([byte[]]$Manifest,[byte[]]$Package,$Policy,
         return (Read-CafeManagedPackage $p $meta)
     } $Manifest $Package $Policy.core $Version
 }
+function Read-CafeGitHubStarterCandidateInventory {
+    [CmdletBinding()]
+    param([Parameter(Mandatory)][byte[]]$Manifest,[Parameter(Mandatory)][byte[]]$Package,[Parameter(Mandatory)][string]$Version)
+    $utf=[Text.UTF8Encoding]::new($false,$true)
+    $leaf='CafeHomeStartBroker.exe'
+    if($Manifest.Length -lt 1 -or $Manifest.Length -gt 8KB -or $Package.Length -lt 1 -or $Package.Length -gt 16MB){
+        throw 'Invalid Starter artifact bounds.'
+    }
+    $raw=$utf.GetString($Manifest)
+    $fields=@('schema','family','controllerProtocol','version','packageSha256','packageBytes','files')
+    $meta=& $script:CoreModule {
+        param($text,$fields,$version,$name,$zip)
+        Assert-CafeManagedJsonKeys $text @{schema=1;family=1;controllerProtocol=1;version=1;packageSha256=1;packageBytes=1;files=1;name=1;sha256=1;bytes=1}
+        if(-not $text.TrimStart().StartsWith('{')){throw 'Expected one Starter manifest object.'}
+        $m=ConvertFrom-Json -InputObject $text -ErrorAction Stop
+        if(-not (Test-CafeManagedFields $m $fields) -or -not (Test-CafeManagedInteger $m.schema 1 1) -or
+           $m.family -isnot [string] -or $m.family -cne 'HomeStarter' -or
+           $m.controllerProtocol -isnot [string] -or $m.controllerProtocol -cne 'VerifiedHomeStarterHostV1' -or
+           $m.version -isnot [string] -or $m.version -cne $version -or
+           -not (Test-CafeManagedInteger $m.packageBytes 1 16MB) -or $m.packageBytes -ne $zip.Length -or
+           $m.packageSha256 -isnot [string] -or $m.packageSha256 -cnotmatch '\A[a-f0-9]{64}\z' -or
+           $m.packageSha256 -cne (Get-CafeManagedSHA $zip) -or
+           $m.files -isnot [array] -or $m.files.Count -ne 1){throw 'Invalid Starter manifest metadata.'}
+        $null=Get-CafeManagedVersion $m.version
+        $f=$m.files[0]
+        if(-not (Test-CafeManagedFields $f @('name','sha256','bytes')) -or
+           $f.name -isnot [string] -or $f.name -cne $name -or
+           $f.sha256 -isnot [string] -or $f.sha256 -cnotmatch '\A[a-f0-9]{64}\z' -or
+           -not (Test-CafeManagedInteger $f.bytes 128 12MB)){throw 'Invalid exact Starter payload record.'}
+        return $f
+    } $raw $fields $Version $leaf $Package
+    Add-Type -AssemblyName System.IO.Compression
+    $memory=[IO.MemoryStream]::new($Package,$false)
+    $archive=$null
+    try{
+        $archive=[IO.Compression.ZipArchive]::new($memory,[IO.Compression.ZipArchiveMode]::Read,$true)
+        if($archive.Entries.Count -ne 1){throw 'Unexpected Starter archive inventory.'}
+        $entry=$archive.Entries[0]
+        $bits=$entry.ExternalAttributes
+        if($entry.FullName -cne $leaf -or $entry.Length -ne $meta.bytes -or
+           ($bits -band 0xf0000000) -notin @(0,(-2147483648)) -or ($bits -band 0x410) -ne 0){
+            throw 'Unexpected Starter archive entry.'
+        }
+        $stream=$entry.Open()
+        try{$bytes=& $script:CoreModule {param($s,$n) ,(Read-CafeManagedExactStream $s $n)} $stream ([int]$meta.bytes)}
+        finally{$stream.Dispose()}
+        $hash=& $script:CoreModule {param($v) Get-CafeManagedSHA $v} $bytes
+        if($hash -cne $meta.sha256 -or $bytes[0] -ne 0x4d -or $bytes[1] -ne 0x5a){throw 'Starter executable bytes did not verify.'}
+        $offset=[BitConverter]::ToInt32($bytes,0x3c)
+        if($offset -lt 64 -or $offset -gt ($bytes.Length-4) -or [BitConverter]::ToUInt32($bytes,$offset) -ne 0x00004550){throw 'Invalid Starter PE container.'}
+        return @{$leaf=$bytes}
+    }finally{if($archive){$archive.Dispose()};$memory.Dispose()}
+}
+
+function Assert-CafeStarterImmutableBytes($Offer,[string]$Version,[string]$SourceSha,[byte[]]$Manifest,[byte[]]$Package,[byte[]]$Proof){
+    # The offer comes from Resolve-CafeImmutableGitHubRuntime, not a caller
+    # manifest. Compare the exact already held bytes; no second path read.
+    if(-not $Offer -or $Offer.Status -cne 'ImmutableReleaseLocatedNotVerified' -or $Offer.Family -cne 'Starter' -or
+       $Offer.Version -cne $Version -or $Offer.SourceSha -cne $SourceSha -or
+       $Offer.Tag -cne ('cafe-github-starter-v'+$Version) -or $Offer.Assets -isnot [hashtable] -or $Offer.Assets.Count -ne 3){
+        throw 'Expected independently located immutable Starter metadata.'
+    }
+    $actual=@{'cafe-starter-runtime.manifest.json'=$Manifest;'cafe-starter-runtime.zip'=$Package;'runtime-proof.jsonl'=$Proof}
+    foreach($name in $actual.Keys){
+        $m=$Offer.Assets[$name]
+        if(-not $m -or $m.Name -cne $name -or $m.Bytes -ne $actual[$name].Length -or
+           (& $script:CoreModule {param($bytes) Get-CafeManagedSHA $bytes} $actual[$name]) -cne $m.Sha256){
+            throw 'Held Starter artifact differs from the immutable release.'
+        }
+    }
+}
+
+function ConvertFrom-CafeStarterPilotApproval([string]$Coordinates){
+    if($Coordinates -cnotmatch '\A([0-9]{4}\.[0-9]{2}\.[0-9]{2}\.[1-9][0-9]{0,8})\|([a-f0-9]{40})\|([a-f0-9]{64})\|([a-f0-9]{64})\|([a-f0-9]{64})\z'){return}
+    $v=$Matches[1]
+    $a=@{Version=$v;SourceSha=$Matches[2];ManifestSha256=$Matches[3];PackageSha256=$Matches[4];ProofSha256=$Matches[5]}
+    try{$null=& $script:CoreModule {param($x) Get-CafeManagedVersion $x} $v;return $a}catch{return}
+}
+function Assert-CafeStarterPilotBytes($Approval,[string]$Version,[string]$SourceSha,[byte[]]$Manifest,[byte[]]$Package,[byte[]]$Proof){
+    if($Approval -isnot [hashtable] -or $Approval.Count -ne 5 -or $Approval.Version -cne $Version -or $Approval.SourceSha -cne $SourceSha){
+        throw 'Expected the independently approved exact Starter pilot coordinates.'
+    }
+    foreach($item in @(@{Name='ManifestSha256';Data=$Manifest},@{Name='PackageSha256';Data=$Package},@{Name='ProofSha256';Data=$Proof})){
+        $pin=$Approval[$item.Name]
+        if($pin -isnot [string] -or $pin -cnotmatch '\A[a-f0-9]{64}\z' -or
+           (& $script:CoreModule {param($b) Get-CafeManagedSHA $b} $item.Data) -cne $pin){
+            throw 'Held Starter pilot bytes differ from the independent approval.'
+        }
+    }
+}
+
 function Open-CafeGitHubRuntimeInputs {
     [CmdletBinding()]
     param(
-        [Parameter(Mandatory)][ValidateSet('Core','Home')][string]$Family,
+        [Parameter(Mandatory)][ValidateSet('Core','Home','Starter')][string]$Family,
         [Parameter(Mandatory)][string]$Version,
         [Parameter(Mandatory)][string]$MinimumVersion,
         [Parameter(Mandatory)][string]$SourceSha,
@@ -82,11 +177,14 @@ function Open-CafeGitHubRuntimeInputs {
         [Parameter(Mandatory)][string]$VerifierPath,
         [Parameter(Mandatory)][string]$TrustedRootPath,
         [Parameter(Mandatory)][string]$IndependentVerifierSha256,
-        [Parameter(Mandatory)][string]$IndependentRootSha256
+        [Parameter(Mandatory)][string]$IndependentRootSha256,
+        $ImmutableOffer,
+        [hashtable]$ApprovedStarterPilot
     )
     # SourceSha must come from the independently authenticated immutable tag,
     # and verifier/root pins from enrollment, not from the downloaded candidate.
     $policy=Get-CafeGitHubRuntimePolicy $Family $Version $MinimumVersion $SourceSha
+    if($ApprovedStarterPilot -and (-not $policy.starter -or $ImmutableOffer)){throw 'Starter pilot approval is only for separately staged Starter inputs.'}
     $held=[Collections.Generic.List[IO.FileStream]]::new()
     try{
         $null=& $script:TrustModule {
@@ -118,11 +216,55 @@ function Open-CafeGitHubRuntimeInputs {
         $manifestBytes=Get-CafeRuntimeBytes $manifest
         $packageBytes=Get-CafeRuntimeBytes $package
         $proofBytes=Get-CafeRuntimeBytes $proof
-        $payload=Assert-CafeRuntimeInventory $manifestBytes $packageBytes $policy $Version
+        if($policy.starter){
+            if($ApprovedStarterPilot){
+                Assert-CafeStarterPilotBytes $ApprovedStarterPilot $Version $SourceSha $manifestBytes $packageBytes $proofBytes
+            }else{
+                Assert-CafeStarterImmutableBytes $ImmutableOffer $Version $SourceSha $manifestBytes $packageBytes $proofBytes
+            }
+        }
+        $payload=if($policy.starter){
+            Read-CafeGitHubStarterCandidateInventory $manifestBytes $packageBytes $Version
+        }else{Assert-CafeRuntimeInventory $manifestBytes $packageBytes $policy $Version}
         [pscustomobject]@{Family=$Family;Version=$Version;SourceSha=$SourceSha
             ManifestBytes=$manifestBytes;PackageBytes=$packageBytes;ProofBytes=$proofBytes;Payload=$payload}
     }finally{foreach($handle in $held){$handle.Dispose()}}
 }
+function Open-CafeVerifiedImmutableStarterInputs {
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)][string]$Version,
+        [Parameter(Mandatory)][string]$MinimumVersion,
+        [Parameter(Mandatory)][string]$ReleaseDirectory,
+        [Parameter(Mandatory)][string]$VerifierPath,
+        [Parameter(Mandatory)][string]$TrustedRootPath,
+        [Parameter(Mandatory)][string]$IndependentVerifierSha256,
+        [Parameter(Mandatory)][string]$IndependentRootSha256
+    )
+    # Review only. The new Starter-native controller protocol and separate
+    # protected first enrollment must exist before any executable can switch.
+    $offer=Resolve-CafeImmutableGitHubRuntime -Family Starter -Version $Version -MinimumVersion $MinimumVersion
+    $verified=Open-CafeGitHubRuntimeInputs -Family Starter -SourceSha $offer.SourceSha -ImmutableOffer $offer @PSBoundParameters
+    return $verified
+}
+
+function Test-CafeGitHubStarterRelease {
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)][string]$Version,
+        [Parameter(Mandatory)][string]$MinimumVersion,
+        [Parameter(Mandatory)][string]$ReleaseDirectory,
+        [Parameter(Mandatory)][string]$VerifierPath,
+        [Parameter(Mandatory)][string]$TrustedRootPath,
+        [Parameter(Mandatory)][string]$IndependentVerifierSha256,
+        [Parameter(Mandatory)][string]$IndependentRootSha256
+    )
+    # Review only. The new Starter-native controller protocol and separate
+    # protected first enrollment must exist before any executable can switch.
+    $verified=Open-CafeVerifiedImmutableStarterInputs @PSBoundParameters
+    [pscustomobject]@{Status='VerifiedStarterReviewNotActivated';Family=$verified.Family;Version=$verified.Version;SourceSha=$verified.SourceSha}
+}
+
 function Test-CafeGitHubRuntimeRelease {
     [CmdletBinding()]
     param(
@@ -475,7 +617,7 @@ function Get-CafePublishedRuntimeIntakeRoot([string]$Family,[switch]$ReadOnly) {
     }
     return $root
 }
-function Read-CafeGitHubUpdateAsset([uri]$Uri,[long]$Length,[ValidateSet('Core','Home')][string]$Family) {
+function Read-CafeGitHubUpdateAsset([uri]$Uri,[long]$Length,[ValidateSet('Core','Home','Starter')][string]$Family) {
     $kind=$Family.ToLowerInvariant()
     $pathPattern='\A/fabjoncela/Cs-script/releases/download/cafe-github-'+$kind+'-v[0-9.]+/(?:cafe-'+$kind+'-runtime\.(?:manifest\.json|zip)|runtime-proof\.jsonl)\z'
     if($Length -lt 1 -or $Length -gt 16MB -or $Uri.Scheme -cne 'https' -or
@@ -520,6 +662,152 @@ function Read-CafeGitHubUpdateAsset([uri]$Uri,[long]$Length,[ValidateSet('Core',
         }finally{$response.Dispose()}
     }
     throw 'Too many release asset redirects.'
+}
+
+function Save-CafeImmutableStarterFirstInputs($Boot,[string]$Scratch,[scriptblock]$Approved){
+    $names=@('cafe-starter-runtime.manifest.json','cafe-starter-runtime.zip','runtime-proof.jsonl')
+    & $script:CoreModule {param($p) Assert-CafeManagedPath $p -Directory} $Scratch
+    if(@([IO.Directory]::EnumerateFileSystemEntries($Scratch)|Select-Object -First 1).Count -or -not (& $Approved)){return}
+    $offer=Find-CafeGitHubStarterUpdate -CurrentVersion '2026.12.23.1'
+    if(-not $offer -or -not (& $Approved)){return}
+    foreach($name in $names){
+        $asset=$offer.Assets[$name]
+        $bytes=Read-CafeGitHubUpdateAsset $asset.Uri $asset.Bytes Starter
+        $sha=& $script:CoreModule {param($b) Get-CafeManagedSHA $b} $bytes
+        if($sha -cne $asset.Sha256 -or -not (& $Approved)){return}
+        $stream=[IO.FileStream]::new((Join-Path $Scratch $name),'CreateNew','Write','None')
+        try{$stream.Write($bytes,0,$bytes.Length);$stream.Flush($true)}finally{$stream.Dispose()}
+    }
+    $result=Open-CafeVerifiedImmutableStarterInputs -Version $offer.Version -MinimumVersion '2026.12.23.1' -ReleaseDirectory $Scratch -VerifierPath $Boot.verifierPath -TrustedRootPath $Boot.rootPath -IndependentVerifierSha256 $Boot.verifier -IndependentRootSha256 $Boot.root
+    if($result -and $result.SourceSha -ceq $offer.SourceSha -and (& $Approved)){return $result.Version}
+}
+
+function Get-CafeStarterAcceptedEntropy([string]$Root,$Boot,[string]$Version){
+    return ,[Text.UTF8Encoding]::new($false,$true).GetBytes(('CafeStarterImmutableAccepted-v1|{0}|{1}|{2}|{3}' -f
+        $Root.ToUpperInvariant(),$Boot.owner,$Boot.controller,$Version))
+}
+
+function Write-CafeStarterAcceptedCoordinates([string]$Directory,[string]$Root,$Boot,$Verified){
+    if(-not $Verified -or $Verified.Family -cne 'Starter' -or $Verified.SourceSha -cnotmatch '\A[a-f0-9]{40}\z' -or
+       $Boot.owner -cnotmatch '\AS-1-5-21-(?:[0-9]+-){3}[0-9]+\z' -or $Boot.controller -cnotmatch '\A[a-f0-9]{64}\z'){throw 'Invalid Starter proof acceptance.'}
+    $null=& $script:CoreModule {param($v) Get-CafeManagedVersion $v} $Verified.Version
+    $row=& $script:CoreModule {
+        param($b,$v)
+        return [ordered]@{schema=1;scope='CafeStarterImmutableAccepted';owner=$b.owner;controller=$b.controller;version=$v.Version;source=$v.SourceSha;
+            manifest=(Get-CafeManagedSHA $v.ManifestBytes);package=(Get-CafeManagedSHA $v.PackageBytes);proof=(Get-CafeManagedSHA $v.ProofBytes)}
+    } $Boot $Verified
+    Add-Type -AssemblyName System.Security
+    $raw=[Text.UTF8Encoding]::new($false,$true).GetBytes((ConvertTo-Json -InputObject $row -Compress))
+    try{$bytes=[Security.Cryptography.ProtectedData]::Protect($raw,(Get-CafeStarterAcceptedEntropy $Root $Boot $Verified.Version),[Security.Cryptography.DataProtectionScope]::CurrentUser)}
+    finally{[Array]::Clear($raw,0,$raw.Length)}
+    $out=[IO.FileStream]::new((Join-Path $Directory 'starter-accepted.v1'),'CreateNew','Write','None')
+    try{$out.Write($bytes,0,$bytes.Length);$out.Flush($true)}finally{$out.Dispose()}
+}
+
+function Open-CafePreviouslyAcceptedStarterInputs([string]$Root,[string]$Version,[string]$ExpectedSource,[string]$Directory,$Boot){
+    # A successful online immutable/provenance check recorded these exact
+    # bytes in protected installed state. Offline boot/recovery authenticates
+    # the held bytes against those coordinates, never against network data.
+    $held=[Collections.Generic.List[IO.FileStream]]::new()
+    try{
+        $null=& $script:CoreModule {param($v) Get-CafeManagedVersion $v} $Version
+        if($Directory -ine (Join-Path $Root ('slots\'+$Version)) -or $ExpectedSource -cnotmatch '\A[a-f0-9]{40}\z'){return}
+        $manifest=Hold-CafeRuntimeFile (Join-Path $Directory 'cafe-starter-runtime.manifest.json') 'cafe-starter-runtime.manifest.json' 8KB $held
+        $package=Hold-CafeRuntimeFile (Join-Path $Directory 'cafe-starter-runtime.zip') 'cafe-starter-runtime.zip' 16MB $held
+        $proof=Hold-CafeRuntimeFile (Join-Path $Directory 'runtime-proof.jsonl') 'runtime-proof.jsonl' 4MB $held
+        $receipt=Hold-CafeRuntimeFile (Join-Path $Directory 'starter-accepted.v1') 'starter-accepted.v1' 12KB $held
+        Add-Type -AssemblyName System.Security
+        $plain=[Security.Cryptography.ProtectedData]::Unprotect((Get-CafeRuntimeBytes $receipt),(Get-CafeStarterAcceptedEntropy $Root $Boot $Version),[Security.Cryptography.DataProtectionScope]::CurrentUser)
+        $m=Get-CafeRuntimeBytes $manifest;$p=Get-CafeRuntimeBytes $package;$b=Get-CafeRuntimeBytes $proof
+        try{
+            $current=& $script:CoreModule {
+                param($r,$v,$s,$m,$p,$b)
+                [ordered]@{schema=1;scope='CafeStarterImmutableAccepted';owner=$r.owner;controller=$r.controller;version=$v;source=$s;
+                    manifest=(Get-CafeManagedSHA $m);package=(Get-CafeManagedSHA $p);proof=(Get-CafeManagedSHA $b)}
+            } $Boot $Version $ExpectedSource $m $p $b
+            if((ConvertTo-Json -InputObject $current -Compress) -cne [Text.UTF8Encoding]::new($false,$true).GetString($plain)){return}
+        }finally{[Array]::Clear($plain,0,$plain.Length)}
+        return [pscustomobject]@{Family='Starter';Version=$Version;SourceSha=$ExpectedSource;ManifestBytes=$m;PackageBytes=$p;ProofBytes=$b;
+            Payload=(Read-CafeGitHubStarterCandidateInventory $m $p $Version)}
+    }catch{return}
+    finally{foreach($h in $held){$h.Dispose()}}
+}
+
+function Open-CafeCommittedStarterRuntimeSlot([string]$Root,[string]$Version,[string]$Floor,$Boot,[string]$ExpectedSource) {
+    $handles=[Collections.Generic.List[IO.FileStream]]::new()
+    $keep=$false
+    try{
+        $fixed=& $script:CoreModule {param($v) Get-CafeManagedVersion $v} $Version
+        $slot=Join-Path $Root ('slots\'+$Version)
+        $names=@('cafe-starter-runtime.manifest.json','cafe-starter-runtime.zip','runtime-proof.jsonl','starter-accepted.v1','CafeHomeStartBroker.exe')
+        $entries=@([IO.Directory]::EnumerateFileSystemEntries($slot)|Select-Object -First 6|ForEach-Object {[IO.Path]::GetFileName($_)})
+        if($entries.Count -ne $names.Count -or @($entries|Where-Object {$_ -cnotin $names}).Count){return}
+        foreach($name in $names){
+            $file=Join-Path $slot $name
+            & $script:CoreModule {param($p) Assert-CafeManagedPath $p} $file
+            $handles.Add([IO.FileStream]::new($file,'Open','Read','Read'))
+        }
+        $candidate=Open-CafePreviouslyAcceptedStarterInputs $Root $Version $ExpectedSource $slot $Boot
+        if(-not $candidate -or $candidate.Version -cne $Version){return}
+        $exe=$handles[$handles.Count-1]
+        $digest=& $script:CoreModule {
+            param($f,$b)
+            if($f.Length -gt 12MB -or $f.Length -lt 128){return}
+            $a=Get-CafeManagedSHA (Read-CafeManagedExactStream $f ([int]$f.Length))
+            $f.Position=0
+            if($a -ceq (Get-CafeManagedSHA $b)){return $a}
+        } $exe $candidate.Payload['CafeHomeStartBroker.exe']
+        if(-not $digest){return}
+        $keep=$true
+        $out=[pscustomobject]@{Status='RetainedStarterProofVerifiedHeld';Family='Starter';Protocol='VerifiedHomeStarterHostV1';Version=$Version;
+            SourceSha=$candidate.SourceSha;Exe=$exe;ExeSha=$digest;Handles=$handles}
+        $out|Add-Member ScriptMethod Dispose {foreach($h in $this.Handles){$h.Dispose()}}
+        return $out
+    }catch{return}
+    finally{if(-not $keep){foreach($h in $handles){$h.Dispose()}}}
+}
+
+function Save-CafeCommittedStarterUpdateCandidate([string]$Root,[string]$High,$Boot,[scriptblock]$Eligible){
+    $local=[Environment]::GetFolderPath([Environment+SpecialFolder]::LocalApplicationData)
+    if($Root -ine (Join-Path $local 'CafeLauncher\Managed\HomeStarter') -or -not (& $Eligible)){return}
+    $slots=Join-Path $Root 'slots'
+    & $script:CoreModule {param($p) Assert-CafeManagedPath $p -Directory} $slots
+    $offer=Find-CafeGitHubStarterUpdate -CurrentVersion $High
+    if(-not $offer -or -not (& $Eligible)){return}
+    $slot=Join-Path $slots $offer.Version
+    & $script:CoreModule {param($p) Assert-CafeManagedPath $p -Directory -MayBeMissing} $slot
+    if(-not [IO.Directory]::Exists($slot)){
+        $scratch=Join-Path $slots ('.starter-download-'+[guid]::NewGuid().ToString('N'))
+        $names=@('cafe-starter-runtime.manifest.json','cafe-starter-runtime.zip','runtime-proof.jsonl','CafeHomeStartBroker.exe','starter-accepted.v1')
+        if([IO.Directory]::Exists($scratch) -or [IO.File]::Exists($scratch)){return}
+        $null=[IO.Directory]::CreateDirectory($scratch)
+        try{
+            foreach($name in $names[0..2]){
+                $asset=$offer.Assets[$name]
+                $bytes=Read-CafeGitHubUpdateAsset $asset.Uri $asset.Bytes Starter
+                $sha=& $script:CoreModule {param($b) Get-CafeManagedSHA $b} $bytes
+                if($sha -cne $asset.Sha256 -or -not (& $Eligible)){return}
+                $f=[IO.FileStream]::new((Join-Path $scratch $name),'CreateNew','Write','None')
+                try{$f.Write($bytes,0,$bytes.Length);$f.Flush($true)}finally{$f.Dispose()}
+            }
+            $proof=Open-CafeVerifiedImmutableStarterInputs -Version $offer.Version -MinimumVersion $High -ReleaseDirectory $scratch -VerifierPath $Boot.verifierPath -TrustedRootPath $Boot.rootPath -IndependentVerifierSha256 $Boot.verifier -IndependentRootSha256 $Boot.root
+            if(-not $proof -or $proof.SourceSha -cne $offer.SourceSha -or -not (& $Eligible)){return}
+            $bytes=$proof.Payload['CafeHomeStartBroker.exe']
+            $f=[IO.FileStream]::new((Join-Path $scratch $names[3]),'CreateNew','Write','None')
+            try{$f.Write($bytes,0,$bytes.Length);$f.Flush($true)}finally{$f.Dispose()}
+            Write-CafeStarterAcceptedCoordinates $scratch $Root $Boot $proof
+            if(-not (& $Eligible)){return}
+            [IO.Directory]::Move($scratch,$slot)
+        }finally{
+            if([IO.Directory]::Exists($scratch)){
+                foreach($name in $names){$path=Join-Path $scratch $name;if([IO.File]::Exists($path)){[IO.File]::Delete($path)}}
+                [IO.Directory]::Delete($scratch)
+            }
+        }
+    }
+    $result=Open-CafeCommittedStarterRuntimeSlot $Root $offer.Version $High $Boot $offer.SourceSha
+    if($result -and ($result.SourceSha -cne $offer.SourceSha -or -not (& $Eligible))){$result.Dispose();return}
+    return $result
 }
 
 function Save-CafeGitHubUpdateCandidate {
@@ -595,4 +883,4 @@ function Save-CafeGitHubCoreUpdateCandidate {
     Save-CafeGitHubUpdateCandidate -Family Core -CurrentVersion $HighWaterVersion -VerifierPath $VerifierPath -TrustedRootPath $TrustedRootPath -IndependentVerifierSha256 $IndependentVerifierSha256 -IndependentRootSha256 $IndependentRootSha256
 }
 
-Export-ModuleMember -Function Save-CafeGitHubCoreUpdateCandidate,Save-CafeGitHubHomeUpdateCandidate,Save-CafeGitHubHomeFirstInstallRuntime,Test-CafeGitHubRuntimeRelease,Save-CafeGitHubRuntimeReviewStage,Save-CafeGitHubRuntimePilotSlot,Test-CafeGitHubRuntimePilotSlot,Test-CafePublishedGitHubRuntime,Save-CafePublishedGitHubRuntime,Open-CafePublishedGitHubRuntimeSlot
+Export-ModuleMember -Function Test-CafeGitHubStarterRelease,Save-CafeGitHubCoreUpdateCandidate,Save-CafeGitHubHomeUpdateCandidate,Save-CafeGitHubHomeFirstInstallRuntime,Test-CafeGitHubRuntimeRelease,Save-CafeGitHubRuntimeReviewStage,Save-CafeGitHubRuntimePilotSlot,Test-CafeGitHubRuntimePilotSlot,Test-CafePublishedGitHubRuntime,Save-CafePublishedGitHubRuntime,Open-CafePublishedGitHubRuntimeSlot

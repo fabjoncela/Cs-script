@@ -7,7 +7,7 @@ $script:Api='https://api.github.com/repos/'+$script:Repo
 
 function Get-CafeImmutableGitHubJson([string]$Relative) {
     # Only fixed HTTPS routes. Never fetch arbitrary URLs from the response.
-    if($Relative -cnotmatch '\A(?:releases\?per_page=25|releases/tags/cafe-github-(?:core|home)-v[0-9.]+|git/ref/tags/cafe-github-(?:core|home)-v[0-9.]+|git/tags/[a-f0-9]{40})\z'){
+    if($Relative -cnotmatch '\A(?:releases\?per_page=25|releases/tags/cafe-github-(?:core|home|starter)-v[0-9.]+|git/ref/tags/cafe-github-(?:core|home|starter)-v[0-9.]+|git/tags/[a-f0-9]{40})\z'){
         throw 'Invalid Cafe release metadata route.'
     }
     $headers=@{'User-Agent'='CafeManagedRelease';'Accept'='application/vnd.github+json';'X-GitHub-Api-Version'='2022-11-28'}
@@ -17,11 +17,11 @@ function Get-CafeImmutableGitHubJson([string]$Relative) {
 function Resolve-CafeImmutableGitHubRuntime {
     [CmdletBinding()]
     param(
-        [Parameter(Mandatory)][ValidateSet('Core','Home')][string]$Family,
+        [Parameter(Mandatory)][ValidateSet('Core','Home','Starter')][string]$Family,
         [Parameter(Mandatory)][string]$Version,
         [Parameter(Mandatory)][string]$MinimumVersion
     )
-    if($Family -cnotin @('Core','Home')){throw 'Expected exact Cafe release family.'}
+    if($Family -cnotin @('Core','Home','Starter')){throw 'Expected exact Cafe release family.'}
     $order=& $script:Core {param($v) Get-CafeManagedVersion $v} $Version
     $floor=& $script:Core {param($v) Get-CafeManagedVersion $v} $MinimumVersion
     if($order -le $floor){throw 'Cafe update is at or below its enrollment version floor.'}
@@ -65,7 +65,7 @@ function Resolve-CafeImmutableGitHubRuntime {
 }
 function Find-CafeGitHubRuntimeUpdate {
     [CmdletBinding()]
-    param([Parameter(Mandatory)][ValidateSet('Core','Home')][string]$Family,
+    param([Parameter(Mandatory)][ValidateSet('Core','Home','Starter')][string]$Family,
           [Parameter(Mandatory)][string]$CurrentVersion)
     $prefix='cafe-github-'+$Family.ToLowerInvariant()+'-v'
     $tagPattern='\A'+[regex]::Escape($prefix)+'(\d{4}\.\d{2}\.\d{2}\.[1-9]\d{0,8})\z'
@@ -98,4 +98,9 @@ function Find-CafeGitHubCoreUpdate {
     param([Parameter(Mandatory)][string]$HighWaterVersion)
     Find-CafeGitHubRuntimeUpdate -Family Core -CurrentVersion $HighWaterVersion
 }
-Export-ModuleMember -Function Resolve-CafeImmutableGitHubRuntime,Find-CafeGitHubHomeUpdate,Find-CafeGitHubCoreUpdate
+function Find-CafeGitHubStarterUpdate {
+    [CmdletBinding()]
+    param([Parameter(Mandatory)][string]$CurrentVersion)
+    Find-CafeGitHubRuntimeUpdate -Family Starter -CurrentVersion $CurrentVersion
+}
+Export-ModuleMember -Function Resolve-CafeImmutableGitHubRuntime,Find-CafeGitHubHomeUpdate,Find-CafeGitHubCoreUpdate,Find-CafeGitHubStarterUpdate

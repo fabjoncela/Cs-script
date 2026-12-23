@@ -1,0 +1,160 @@
+
+# Managed Home Starter component updater (review only)
+
+The Home controller should eventually update the optional Home Starter using
+its own GitHub polling cadence and verification rules. Starter is a separate
+component, not part of the Home Agent, regular Cafe, or public Web Runner
+payload. The review adds a fixed controller entry in source; it has not been
+installed or enabled on any paired PC.
+
+## What this review proves
+
+- Immutable release discovery has a separate
+  cafe-github-starter-vYYYY.MM.DD.N family. A Starter cannot be selected
+  as a Home or Core update. The same fixed GitHub REST allowlist, immutable
+  publication, exact tag commit, strict asset set and version floor apply.
+- Candidate verification uses the existing pinned GitHub CLI/root and its
+  exact GitHub workflow, commit, ref and hosted-runner proof checks. It
+  requires the separate cafe-starter-github-release.yml signer workflow,
+  a manifest declaring HomeStarter and VerifiedHomeStarterHostV1, and a ZIP
+  containing only the exact CafeHomeStartBroker.exe. It returns a review-only
+  receipt only after the exact held manifest, ZIP, and proof also match the independently resolved immutable release digests. Neither it nor the locator selects or executes the payload.
+- The private review transaction reuses Home's atomic DPAPI state and version
+  high-water logic in a distinct HomeStarter store. It needs the existing
+  authenticated Home route and its controller handoff lease, a separate
+  current-owner Starter enrollment bound to the current pairing and exact
+  first verified seed, fixed held component slots, and a separate Starter
+  fence. There is no enrollment creation or broad removal operation.
+- The controller would stage a new candidate beside the old receiver.
+  Beginning a trial leaves the old confirmed selection and bytes intact.
+  Only exact health, same pair and single receiver ownership can confirm
+  the candidate. Recovery clears only a pending selection, keeps the old
+  confirmed slot and remembers the failed attempt. Review health/idle and
+  process facts are simulated; the module does not start or park a process.
+- The Windows-local first-seed preparer uses the protected Home boot
+  receipt to select the independently installed verifier and root. It
+  confirms the ordinary owner/route, initial pair, idle Windows session
+  and genuine immutable Starter proof before asking for default-No
+  confirmation. With a held activity/owner/pair fence, it writes the
+  exact seed and proof to a fresh directory, verifies the readback, and
+  publishes create-only. Only a DPAPI-bound starter-first-pending.v1 is
+  written. It cannot start the candidate or satisfy the active
+  starter-enrollment.v1 check. Existing legacy or managed Starter state
+  is refused even if dormant; no in-place replacement/adoption.
+- The dormant reader reopens only exact, held seed inventory, checks the
+  protected current pairing and all receipt hashes, re-verifies immutable
+  GitHub proof, and keeps the executable and its proof held. A separately
+  compiled Windows readiness fixture then exercises the fixed prepare-check
+  opcode and compares a short local nonce, PID, session, image and version.
+  This probe is not evidence of a working listener. Its standalone output
+  has a different filename and is not an eligible release payload.
+- The new private managed poll adapter uses the existing one-action Starter
+  protocol. Polling requires current local host enrollment; only an armed
+  owner session can acknowledge readiness or request the fixed task. Its existing-task route
+  matches the protected managed task snapshot, exact controller, ordinary
+  owner, and Ready/least-privilege/IgnoreNew native settings. It consumes
+  a fresh local run ticket before a parameterless request to the existing
+  task, and never edits tasks, retries lost acknowledgements, or accepts
+  commands or process paths from the server. Transport and native task
+  dispatch are simulated in these tests.
+- The actual tray click handler distinguishes normal Quit from an explicit
+  Quit and allow Start agent, which stays hidden without a slot-supplied
+  trusted local receiver route. Paused, ordinary, busy, failed-drain and
+  update-yield exits do not arm. After successful worker disposal the tray can
+  publish a protected local record while still holding its owner gate. At
+  read time the independently verified receiver must observe that exact tray
+  has exited. The encrypted record is bound to owner, controller, pairing,
+  boot and logon; a new run or verified quit rotates the server barrier
+  epoch. The receiver loop owns a local stop signal, rechecks enrollment
+  every iteration, and exits after a possibly accepted dispatch. The protected
+  lifecycle can reserve one start attempt and revoke that epoch durably even
+  if the receiver later crashes; the native supervisor still needs to use this
+  reservation at the fixed Task Scheduler boundary. The
+  production native host, actual Windows tray menu and persistent task are
+  not enabled in this review.
+- The new fixed x64 native receiver package and closed resource inventory
+  build locally. Outside the fixed managed slot Windows tests verify that
+  both prepare and listening operations are refused. An enrolled worker
+  requires the current protected Home controller, immutable Starter proof,
+  exact own image, current pairing, separate wrapped Start credential and
+  an exclusive loop lease. It reserves a protected quit epoch before the
+  existing least-privilege Task Scheduler operation. The separate optional
+  logon task targets the stable verified controller's fixed HomeStarter
+  opcode and cannot overwrite another task. This startup route launches
+  only the retained confirmed slot; it cannot start a pending candidate or
+  create enrollment. Trial orchestration fixtures exercise exact process
+  exit before rollback, lost confirmation, ambiguous stop, and local Off.
+- The dedicated GitHub signer workflow builds only from an exact reviewed
+  Starter tag, attests and verifies both artifacts, and can publish only
+  through the separate approved environment with the exact paired-pilot SHA
+  and immutability enabled. It never becomes the latest release for Web
+  Runner. No GitHub release run, attestation, or publication was requested
+  or executed in this local review.
+- Exact native trial now exchanges a bounded inherited nonce and connects to
+  the same scoped Starter endpoint with ready=false only. The first seed
+  uses its dormant proof and inert scoped credential; the update trial uses
+  the protected pending selection and exact nonce. Both obtain the native
+  loop exclusively, report only a matching empty response, and exit before
+  dispatch. The real Windows controller startup stages a newer immutable
+  candidate under Home's idle fence and protected journal, waits for the old
+  receiver to release its loop, and restores the held retained version on
+  proven failure. After a confirmed trial, success additionally requires a
+  fresh protected running receiver heartbeat; definite vacancy permits
+  automatic rollback without discarding the attempted version's floor.
+  Unknown occupancy or local Off is never overridden. The managed tray
+  reads the authenticated living receiver heartbeat before exposing its
+  explicit armed Quit action. The existing four-hour Home idle monitor can
+  stage a separate immutable Starter candidate away from the tray and yield
+  at the same established idle boundary instead of waiting for another
+  sign-in. A consumed arm remains permanently used, but the independently
+  enrolled receiver can stay resident in not-ready mode for a later new
+  deliberate Quit. No work here modifies the Home Agent task.
+- Missing/unprovisioned/removed Starter, local Off, current pairing drift,
+  unpair in progress, busy owner, damaged metadata or stale enrollment
+  makes the update ineligible or deferred. No updater recreates consent,
+  asks for credentials, starts disabled Starter, or contacts an old
+  registration. A pin-free legacy Starter is never silently adopted.
+
+## What has to be built before this can ship
+
+1. The verified tray's **Settings â†’ Set up Home Starter** entry now uses
+   a local default-No opt-in and the relay's reviewed private Serve proof
+   route to obtain a new scoped credential with the existing paired
+   credential. The proof is a fresh one-use challenge bound to the current
+   pairing, exact origin and owner. The backend counterpart must be deployed
+   before an authorized pilot; the old endpoint is never used as fallback.
+   Active and merely Off legacy Starters are untouched. Only after the
+   separate explicit Remove has taken away the old fixed runtime and
+   protected Start files does this new opt-in proceed; any legacy Off
+   tombstone stays in place and is never reused as consent. A lost
+   enrollment response requires explicit local recovery.
+2. Exercise the native nonce/health trial on a disposable Windows account
+   and authorized backend fixture before publishing. Ordinary prepare-check
+   is not health, and the normal listener requires an already active receipt.
+   Existing signed pilot
+   artifacts show historic ownership only; a re-pair does not convey
+   permissions. No ProDesk signing or public Windows certificate is required.
+3. Verify the startup and idle update policy against a real published proof,
+   including no GitHub connectivity during retained boot/rollback. Online
+   candidate discovery commits exact immutable coordinates to the
+   DPAPI-protected slot; retained startup checks those held bytes offline.
+   A slow start is not failure: a free loop alone cannot authorize rollback,
+   which also requires exact termination of the process originally launched.
+   Until real exclusive handoff and recovery are demonstrated, keep the
+   working receiver in place. A changed controller pin must explicitly
+   reconcile an independently enrolled Starter receipt, never repin silently.
+4. Exercise real one-time enrollment, opt-out, graceful handoff, failed trial
+   recovery and genuine published-proof verification on a disposable Windows
+   account, then use an approved paired pilot. Keep Web Runner and Home Agent
+   normal updates separate. Do not create remote commands or auto-install a
+   Starter while doing any part of this review.
+
+An interrupted trial whose exact child exit was not proven remains pending after a controller restart. A vacant receiver lease is not permission to recover it; keep the retained proof and journal for deliberate recovery instead. The normal same-controller known-exit rollback still works.
+
+If the dashboard may have issued the scoped credential but Windows never received it, the verified Settings screen can ask the local owner separately to retire an unused registration. The paired private route verifies a fresh intent-specific nonce. The backend refuses if the receiver ever polled or had a Start request. A confirmed retirement does not enroll again or change pairing: the owner may choose Set up Home Starter again. Neither issue has been tested on the paired PC.
+
+### Build-only paired pilot before publishing
+
+The distinct **Prepare Starter pilot** button in the verified Windows tray Settings accepts exact tag version, commit SHA and manifest/ZIP/proof SHA-256 coordinates independently read from the reviewed build-only Actions summary. Choose the extracted artifact from that same run, then confirm the default-No prompt locally. This reuses the pinned verifier, exact official hosted signer/source/tag and fixed payload rules; it only stages a protected dormant seed and does not contact the dashboard, register a task or activate anything. Normal discovery never falls back to pilot files. Only a subsequent separately confirmed **Set up Home Starter** may enroll and run a trial.
+
+Once reviewed and paired-tested, the protected production environment must approve the matching source SHA, exact build-only run ID and those exact coordinates. Publishing downloads that run's artifact, rechecks the exact digests and attestation, and cannot silently rebuild different bytes. Confirm a plan for a newly verified controller/tray on the Windows PC and an approved private backend before attempting the real pilot. This is code-only review; no build-only candidate or release has been dispatched and no experience on the paired PC was observed in this change.

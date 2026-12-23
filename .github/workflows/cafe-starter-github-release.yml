@@ -1,0 +1,151 @@
+name: Cafe Home Starter verified release
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/cafe-starter-github-release.yml'
+      - 'launcher/managed/*Starter*'
+      - 'home-remote/managed/*Starter*'
+      - 'home-remote/managed/starter-native/**'
+  workflow_dispatch:
+    inputs:
+      publish_starter:
+        description: Publish only after the exact paired Starter pilot is approved
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  fixtures:
+    runs-on: windows-2025
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Run Windows Starter policy fixtures
+        shell: powershell
+        run: |
+          $ErrorActionPreference='Stop'
+          & ./launcher/managed/Test-CafeManagedGitHubStarterInventory.ps1
+          & ./home-remote/managed/Test-CafeManagedGitHubStarterFirstEnrollment.ps1
+          & ./home-remote/managed/Test-CafeManagedGitHubStarterNativeProbe.ps1
+          & ./home-remote/managed/Test-CafeManagedStarterNativePackage.ps1
+          & ./home-remote/managed/Test-CafeManagedStarterSignInTask.ps1
+          & ./home-remote/managed/Test-CafeManagedStarterActivation.ps1
+          & ./home-remote/managed/Test-CafeManagedStarterServeEnrollment.ps1
+          & ./home-remote/managed/Test-CafeManagedGitHubStarterQuitLifecycle.ps1
+          & ./home-remote/managed/Test-CafeManagedGitHubStarterControllerTrial.ps1
+          & ./home-remote/managed/Test-CafeManagedGitHubStarterFixedTask.ps1
+          & ./home-remote/managed/Test-CafeManagedGitHubStarterPoll.ps1
+          & ./home-remote/managed/Test-CafeManagedGitHubStarterReviewState.ps1
+
+  candidate:
+    if: github.event_name == 'workflow_dispatch' && !inputs.publish_starter && github.repository == 'fabjoncela/Cs-script' && startsWith(github.ref, 'refs/tags/cafe-github-starter-v')
+    needs: fixtures
+    runs-on: windows-2025
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Produce the exact native Starter payload from reviewed main
+        shell: powershell
+        run: |
+          $ErrorActionPreference='Stop'
+          if($env:GITHUB_REF -cnotmatch '\Arefs/tags/cafe-github-starter-v([0-9]{4}\.[0-9]{2}\.[0-9]{2}\.[1-9][0-9]{0,8})\z'){throw 'Unexpected Starter tag.'}
+          $version=$Matches[1]
+          git merge-base --is-ancestor $env:GITHUB_SHA refs/remotes/origin/main
+          if($LASTEXITCODE -ne 0){throw 'Expected reviewed main source.'}
+          $out=Join-Path $env:RUNNER_TEMP 'CafeGitHubStarter'
+          & ./launcher/managed/New-CafeGitHubStarterRuntime.ps1 -Version $version -OutputDirectory $out
+      - uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6
+        id: proof
+        with:
+          subject-path: |
+            ${{ runner.temp }}/CafeGitHubStarter/cafe-starter-runtime.manifest.json
+            ${{ runner.temp }}/CafeGitHubStarter/cafe-starter-runtime.zip
+      - name: Verify genuine proof and modified package rejection
+        shell: powershell
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PROOF_BUNDLE: ${{ steps.proof.outputs.bundle-path }}
+        run: |
+          $ErrorActionPreference='Stop'
+          $out=Join-Path $env:RUNNER_TEMP 'CafeGitHubStarter'
+          $bundle=Join-Path $out 'runtime-proof.jsonl'
+          Copy-Item -LiteralPath $env:PROOF_BUNDLE -Destination $bundle
+          $workflow='fabjoncela/Cs-script/.github/workflows/cafe-starter-github-release.yml'
+          function Test-Proof([string]$File,[string]$ExpectedWorkflow,[bool]$Accept) {
+            & gh attestation verify $File --bundle $bundle --repo fabjoncela/Cs-script --signer-workflow $ExpectedWorkflow --signer-digest $env:GITHUB_SHA --source-ref $env:GITHUB_REF --source-digest $env:GITHUB_SHA --cert-oidc-issuer 'https://token.actions.githubusercontent.com' --predicate-type 'https://slsa.dev/provenance/v1' --deny-self-hosted-runners --hostname github.com
+            if(($LASTEXITCODE -eq 0) -ne $Accept){throw 'Unexpected Starter attestation result.'}
+          }
+          $manifest=Join-Path $out 'cafe-starter-runtime.manifest.json'
+          $zip=Join-Path $out 'cafe-starter-runtime.zip'
+          Test-Proof $manifest $workflow $true
+          Test-Proof $zip $workflow $true
+          Test-Proof $zip 'fabjoncela/Cs-script/.github/workflows/cafe-managed-github-release.yml' $false
+          $changed=Join-Path $env:RUNNER_TEMP 'changed-starter.zip'
+          Copy-Item -LiteralPath $zip -Destination $changed
+          [IO.File]::AppendAllText($changed,'tamper')
+          Test-Proof $changed $workflow $false
+          $version=$env:GITHUB_REF.Substring('refs/tags/cafe-github-starter-v'.Length)
+          $coordinates=@($version,$env:GITHUB_SHA)
+          foreach($asset in @($manifest,$zip,$bundle)){
+            $coordinates+=(Get-FileHash -Algorithm SHA256 -LiteralPath $asset).Hash.ToLowerInvariant()
+          }
+          '## Build-only Home Starter pilot approval coordinates' >> $env:GITHUB_STEP_SUMMARY
+          'Review the exact tagged run independently. These coordinates are for Windows pilot staging, not enrollment or release.' >> $env:GITHUB_STEP_SUMMARY
+          ('`' + ($coordinates -join '|') + '`') >> $env:GITHUB_STEP_SUMMARY
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: cafe-github-starter-pilot-inputs
+          path: ${{ runner.temp }}/CafeGitHubStarter/*
+          if-no-files-found: error
+          retention-days: 7
+
+  publish:
+    if: github.event_name == 'workflow_dispatch' && inputs.publish_starter && github.repository == 'fabjoncela/Cs-script' && startsWith(github.ref, 'refs/tags/cafe-github-starter-v')
+    needs: fixtures
+    environment: cafe-home-starter-production
+    concurrency:
+      group: cafe-home-starter-production
+      cancel-in-progress: false
+    runs-on: windows-2025
+    timeout-minutes: 10
+    permissions:
+      contents: write
+      actions: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Require the protected exact previously tested build-only run
+        shell: powershell
+        env:
+          APPROVED_PILOT_RUN_ID: ${{ vars.CAFE_STARTER_PAIRED_PILOT_RUN_ID }}
+          APPROVED_PILOT_COORDINATES: ${{ vars.CAFE_STARTER_PAIRED_PILOT_COORDINATES }}
+        run: |
+          if($env:APPROVED_PILOT_RUN_ID -cnotmatch '\A[1-9][0-9]{0,18}\z' -or -not $env:APPROVED_PILOT_COORDINATES){
+            throw 'No exact build-only artifact has been approved for paired pilot publication.'
+          }
+      - uses: actions/download-artifact@70fc10c6e5e1ce46ad2ea6f2b72d43f7d47b13c3
+        with:
+          github-token: ${{ github.token }}
+          run-id: ${{ vars.CAFE_STARTER_PAIRED_PILOT_RUN_ID }}
+          name: cafe-github-starter-pilot-inputs
+          path: ${{ runner.temp }}/CafeStarterPublish
+      - name: Verify protected approval and immutable Starter release
+        shell: powershell
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CAFE_IMMUTABILITY_READ_TOKEN: ${{ secrets.CAFE_IMMUTABILITY_READ_TOKEN }}
+          APPROVED_STARTER_PAIRED_PILOT_SHA: ${{ vars.CAFE_STARTER_PAIRED_PILOT_SHA }}
+          APPROVED_PILOT_COORDINATES: ${{ vars.CAFE_STARTER_PAIRED_PILOT_COORDINATES }}
+        run: ./launcher/managed/Publish-CafeGitHubStarterRuntime.ps1 -ReleaseDirectory (Join-Path $env:RUNNER_TEMP 'CafeStarterPublish')

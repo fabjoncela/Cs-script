@@ -1,11 +1,11 @@
 #Requires -Version 5.1
 [CmdletBinding()]
-param([Parameter(Mandatory)][ValidateSet('HomeMigrate','HomeSignIn','HomeDesktop','Scheduled')][string]$Operation)
+param([Parameter(Mandatory)][ValidateSet('HomeMigrate','HomeSignIn','HomeDesktop','HomeStarter','Scheduled')][string]$Operation)
 Set-StrictMode -Version Latest
 $ErrorActionPreference='Stop'
 
 # Setup is intentionally unavailable in this preview.
-if($Operation -cnotin @('Scheduled','HomeSignIn','HomeDesktop')){exit 78}
+if($Operation -cnotin @('Scheduled','HomeSignIn','HomeDesktop','HomeStarter')){exit 78}
 if($env:CAFE_LAUNCHER_TEST_MODE -ceq '1' -or -not [Environment]::UserInteractive){exit 77}
 try{
     $actor=[Security.Principal.WindowsIdentity]::GetCurrent()
@@ -21,12 +21,17 @@ try{
     $root=Join-Path $local 'CafeLauncher\Managed'
     $pin='150d98cfd26b6e5e0f99f8bb0bfebfcaf5b652620e41f1c741cc07f67cbeccba'
     $core=Import-Module (Join-Path $PSScriptRoot 'CafeManagedCore.psm1') -DisableNameChecking -PassThru
-    if($Operation -ceq 'HomeSignIn'){
+    if($Operation -cin @('HomeSignIn','HomeStarter')){
         # Internally chosen controller path only. The installed bytes must
         # match the controller independently approved by the startup receipt.
         $exe=Join-Path $root 'entry\CafeManagedUpdateHost.exe'
         $controllerHash=& $core {param($e) Get-CafeManagedSHA (Read-CafeManagedBytes $e 32MB)} $exe
         $gitHubSignIn=Import-Module (Join-Path $PSScriptRoot 'CafeManagedGitHubHomeSignIn.psm1') -DisableNameChecking -PassThru
+        if($Operation -ceq 'HomeStarter'){
+            $status=& $gitHubSignIn {param($o,$h) Start-CafeCommittedGitHubStarter $o $h} $sid $controllerHash
+            if($status -cin @('LaunchRequested','AlreadyRunning','NotEnrolledOrOff')){exit 0}
+            exit 75
+        }
         $boot=& $gitHubSignIn {
             param($owner,$hash)
             Invoke-CafeCommittedGitHubHomeAtSignIn -PairedUserSid $owner -AuthenticatedControllerSha256 $hash

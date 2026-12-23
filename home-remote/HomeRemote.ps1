@@ -2514,6 +2514,36 @@ function Request-HomeGitHubIdleYield($Managed,$State,$View,$Wake,$Context) {
     finally{if($desktop){$desktop.Dispose()};if($activity){$activity.Dispose()}}
 }
 
+function Get-HomeManagedStarterLifecycle($Managed) {
+    if(-not $Managed -or -not $Managed['GitHubStartupOnly'] -or -not $Managed.GitHubBoot -or
+       $Managed.GitHubBoot.Status -cne 'BootRuntimeVerifiedHeld' -or
+       -not $Managed.GitHubBoot.PSObject.Properties['StarterLifecycle']){return}
+    $route=$Managed.GitHubBoot.StarterLifecycle
+    if($route -isnot [hashtable] -or $route['Start'] -isnot [scriptblock] -or
+       $route['Arm'] -isnot [scriptblock] -or $route['Check'] -isnot [scriptblock]){return}
+    return $route
+}
+
+function Set-HomeManagedStarterQuitIntent([hashtable]$State,[bool]$Arm){
+    [Threading.Monitor]::Enter($State.SyncRoot)
+    try{
+        if($State.Quitting -or ($Arm -and ($State.Paused -or $State.ManagedInFlight -or $State.AdvancedBusy))){return $false}
+        $State.StarterQuitRequested=$Arm
+        $State.Quitting=$true
+        $State.Ready=$false
+        return $true
+    }finally{[Threading.Monitor]::Exit($State.SyncRoot)}
+}
+
+function Complete-HomeManagedStarterQuit($Route,$Ticket,[hashtable]$State,[bool]$Drained,[bool]$GateHeld) {
+    if(-not $Route -or -not $Ticket -or -not $State.StarterQuitRequested -or $State.YieldForUpdate -or
+       -not $Drained -or -not $GateHeld -or $State.Paused -or $State.ManagedInFlight -or $State.AdvancedBusy){return}
+    try{
+        $evidence=@{ExplicitLocalQuit=$true;WorkerDrained=$Drained;JobIdle=$true;OwnerGateHeld=$GateHeld;NotPaused=$true}
+        $null=& $Route.Arm $Ticket $evidence
+    }catch{}
+}
+
 function Show-HomeAgentTray($Managed) {
     if(-not [Environment]::UserInteractive -or [Diagnostics.Process]::GetCurrentProcess().SessionId -eq 0){return}
     if(-not (Test-HomeMode) -or -not (Test-Path -LiteralPath $configPath -PathType Leaf)){return}
@@ -2530,7 +2560,10 @@ function Show-HomeAgentTray($Managed) {
     $timer=$null
     $context=$null
     $ownerGate=$null
-    $state=[hashtable]::Synchronized(@{Paused=$false;Quitting=$false;Ready=$false;LastPoll=[long]0;Connection='starting';LastWake=$null;AdvancedBusy=$false;ManagedInFlight=$false;ReportableError=$null;ErrorDedupKey=$null;YieldForUpdate=$false})
+    $starterRoute=$null
+    $starterUI=@{Ticket=$null;Ready=$false}
+    $armStarterItem=$null
+    $state=[hashtable]::Synchronized(@{Paused=$false;Quitting=$false;Ready=$false;LastPoll=[long]0;Connection='starting';LastWake=$null;AdvancedBusy=$false;ManagedInFlight=$false;ReportableError=$null;ErrorDedupKey=$null;YieldForUpdate=$false;StarterQuitRequested=$false})
     try{
         $ownerGate=Enter-HomeOwnerAgentMutex $sid
         if(-not $ownerGate){
@@ -2635,6 +2668,12 @@ Invoke-HomeAgentWork $shared $signal $managedWorker
             finally{$sendErrorReport.Enabled=$true}
         })
         $quit=$menu.Items.Add('Quit until sign-in or Start agent')
+        $starterRoute=Get-HomeManagedStarterLifecycle $Managed
+        if($starterRoute){
+            $armStarterItem=$menu.Items.Add('Quit and allow Start agent')
+            $armStarterItem.Visible=$false
+            $armStarterItem.Enabled=$false
+        }
         $proc=[Diagnostics.Process]::GetCurrentProcess()
         try{$started=$proc.StartTime.ToUniversalTime().Ticks}finally{$proc.Dispose()}
         $tick=@{
@@ -2649,12 +2688,14 @@ Invoke-HomeAgentWork $shared $signal $managedWorker
         $pause.Add_Click({
             $state.Paused=-not $state.Paused
             $state.Ready=$false
+            if($armStarterItem){$armStarterItem.Enabled=($starterUI.Ready -and -not $state.Paused)}
             [void]$wake.Set()
             & $refresh
         })
         $settingsItem.Add_Click({
             $settingsItem.Enabled=$false
             $quit.Enabled=$false
+            if($armStarterItem){$armStarterItem.Enabled=$false}
             try{
                 $launcher=Get-HomeRemoteConfiguredLauncher
                 if(-not $launcher){throw 'Open CafeLauncher to restore the local launcher path.'}
@@ -2664,6 +2705,7 @@ Invoke-HomeAgentWork $shared $signal $managedWorker
             }finally{
                 $settingsItem.Enabled=$true
                 $quit.Enabled=$true
+                if($armStarterItem){$armStarterItem.Enabled=($starterUI.Ready -and -not $state.Paused)}
             }
         })
         $openDashboard.Add_Click({
@@ -2682,19 +2724,24 @@ Invoke-HomeAgentWork $shared $signal $managedWorker
             }catch{[void][Windows.Forms.MessageBox]::Show('The Cafe log could not be opened.','Cafe Home Remote')}
         })
         $quit.Add_Click({
-            [Threading.Monitor]::Enter($state.SyncRoot)
-            try{
-                if($state.Quitting){return}
-                $state.Quitting=$true
-                $state.Ready=$false
-            }finally{[Threading.Monitor]::Exit($state.SyncRoot)}
+            if(-not (Set-HomeManagedStarterQuitIntent $state $false)){return}
             [void]$wake.Set()
             $tray.Visible=$false
             $context.ExitThread()
         })
+        if($armStarterItem){
+            $armStarterItem.Add_Click({
+                if(-not $starterUI.Ticket -or -not (& $starterRoute.Check)){return}
+                if(-not (Set-HomeManagedStarterQuitIntent $state $true)){return}
+                [void]$wake.Set()
+                $tray.Visible=$false
+                $context.ExitThread()
+            })
+        }
         $timer=[Windows.Forms.Timer]::new()
         $timer.Interval=1000
         $idleUpdateClock=[Diagnostics.Stopwatch]::StartNew()
+        $starterClock=[Diagnostics.Stopwatch]::StartNew()
         $timer.Add_Tick({
             if($pending.IsCompleted){
                 $tray.Visible=$false
@@ -2702,6 +2749,16 @@ Invoke-HomeAgentWork $shared $signal $managedWorker
                 return
             }
             & $refresh
+            if($armStarterItem -and $settingsItem.Enabled -and $starterClock.ElapsedMilliseconds -ge 8000){
+                $starterClock.Restart()
+                try{
+                    if(-not $starterUI.Ticket){$starterUI.Ticket=& $starterRoute.Start}
+                    $starterUI.Ready=[bool]($starterUI.Ticket -and (& $starterRoute.Check))
+                }catch{$starterUI.Ready=$false}
+                $armStarterItem.Visible=$starterUI.Ready
+                $armStarterItem.Enabled=($starterUI.Ready -and -not $state.Paused -and -not $state.AdvancedBusy -and -not $state.ManagedInFlight)
+                $quit.Text=if($starterUI.Ticket){'Quit until next sign-in'}else{'Quit until sign-in or Start agent'}
+            }
             if($Managed -and $Managed['GitHubStartupOnly'] -and $idleUpdateClock.ElapsedMilliseconds -ge 15000){
                 $idleUpdateClock.Restart()
                 Request-HomeGitHubIdleYield $Managed $state $settingsItem $wake $context
@@ -2729,17 +2786,21 @@ Invoke-HomeAgentWork $shared $signal $managedWorker
                 [void]$wake.Set()
             }
             Remove-Item -LiteralPath $agentStatusPath -Force -ErrorAction SilentlyContinue
+            $workerDrained=$false
             if($worker -and $pending){
                 # Let in-flight work report its result. Quit does not interrupt an app already launched.
                 try{
                     $finishLimit=if($Managed){343000}else{194000}
-                    if(-not $pending.AsyncWaitHandle.WaitOne($finishLimit)){$worker.Stop()}
+                    $finishedInTime=$pending.AsyncWaitHandle.WaitOne($finishLimit)
+                    if(-not $finishedInTime){$worker.Stop()}
                     [void]$worker.EndInvoke($pending)
+                    $workerDrained=($finishedInTime -and -not $worker.HadErrors)
                 }catch{}
             }
             if($worker){$worker.Dispose()}
             if($runspace){$runspace.Dispose()}
             if($wake){$wake.Dispose()}
+            Complete-HomeManagedStarterQuit $starterRoute $starterUI.Ticket $state $workerDrained ([bool]$ownerGate)
         }
         # Runspace disposal above must finish before giving another session
         # permission to advertise ready or run commands.
@@ -3232,6 +3293,62 @@ $switchManaged.Add_Click({
         default {$managedStatus.Text='Could not open the Home installer. Nothing was switched.'}
     }
 })
+
+if($Managed -and $Managed['GitHubStartupOnly'] -and $Managed.GitHubBoot -and
+   $Managed.GitHubBoot.PSObject.Properties['StarterSetup'] -and $Managed.GitHubBoot.StarterSetup -is [scriptblock]){
+    $form.ClientSize=New-Object Drawing.Size(540,775)
+    $starterButton=New-Object Windows.Forms.Button
+    $starterButton.Text='Set up Home Starter'
+    $starterButton.SetBounds(15,678,203,32)
+    $starterLabel=New-Object Windows.Forms.Label
+    $starterLabel.AccessibleName='Home Starter setup status'
+    $starterLabel.SetBounds(230,675,292,56)
+    $starterLabel.Text='Optional. Lets the private dashboard start the tray after a deliberate Quit.'
+    $form.Controls.AddRange(@($starterButton,$starterLabel))
+    $starterButton.Add_Click({
+        $starterButton.Enabled=$false
+        try{
+            $outcome=& $Managed.GitHubBoot.StarterSetup $form
+            $starterLabel.Text=switch -CaseSensitive ($outcome){
+                'Declined' {'Nothing changed.'}
+                'LegacyStarterSeparate' {'An older Starter is still present. Use the separate Home Starter removal controls; setup did not touch it.'}
+                'VerifiedReleaseUnavailable' {'No compatible verified Starter release was found. Nothing was enabled.'}
+                'PrivateServeProofRequired' {'The current pairing could not verify the private dashboard. Nothing was enabled.'}
+                'AlreadyExistsOrOff' {'Starter is already installed, turned off, or needs local recovery. Setup will not overwrite it.'}
+                'RegisteredStartRequested' {'Starter startup installed and requested. Wait for the tray to show Quit and allow Start agent.'}
+                'RegisteredStartNotVerified' {'Starter startup is installed, but the listener has not been verified.'}
+                'UnusedRegistrationRetired' {'Unused registration cleared. Choose Set up Home Starter again to continue.'}
+                'EnrollmentUnknownReviewRequired' {'Setup could not confirm private dashboard registration. It will not retry automatically.'}
+                'LiveReceiverNotVerified' {'The trial did not check in. Starter remains off; existing Home controls were not changed.'}
+                'DeferredBusy' {'Setup is waiting for an idle desktop. No startup task was changed.'}
+                default {'Setup could not finish. Your Home Agent and pairing were not changed.'}
+            }
+        }catch{$starterLabel.Text='Setup could not finish. Your Home Agent and pairing were not changed.'}
+        finally{$starterButton.Enabled=$true}
+    })
+    if($Managed.GitHubBoot.PSObject.Properties['StarterPreparePilot'] -and $Managed.GitHubBoot.StarterPreparePilot -is [scriptblock]){
+        $starterPilot=New-Object Windows.Forms.Button
+        $starterPilot.Text='Prepare Starter pilot'
+        $starterPilot.SetBounds(15,719,203,32)
+        $form.Controls.Add($starterPilot)
+        $starterPilot.Add_Click({
+            $starterPilot.Enabled=$false
+            $starterButton.Enabled=$false
+            try{
+                $pilotOutcome=& $Managed.GitHubBoot.StarterPreparePilot $form
+                $starterLabel.Text=switch -CaseSensitive ($pilotOutcome){
+                    'Declined' {'Nothing changed.'}
+                    'PilotPreparedNotEnabled' {'Verified pilot staged only. Choose Set up Home Starter if you want to enable it.'}
+                    'LegacyStarterSeparate' {'Older Starter must be retired separately. It was not changed.'}
+                    'AlreadyExistsOrOff' {'A Starter is already staged, installed, or turned off. Nothing was overwritten.'}
+                    'PilotApprovalInvalid' {'The independent pilot coordinates are not valid.'}
+                    default {'Pilot preparation did not finish. Nothing was enabled.'}
+                }
+            }catch{$starterLabel.Text='Pilot preparation did not finish. Nothing was enabled.'}
+            finally{$starterPilot.Enabled=$true;$starterButton.Enabled=$true}
+        })
+    }
+}
 
 $homeStatusTimer=[Windows.Forms.Timer]::new()
 $homeStatusTimer.Interval=1000

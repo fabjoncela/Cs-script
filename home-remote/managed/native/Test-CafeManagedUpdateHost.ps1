@@ -64,7 +64,7 @@ try {
     }
     $env:CAFE_FIXTURE_CALLER_GUARD = 'This caller variable must not reach the fixture entry.'
     foreach ($case in @(
-        @('--home-migrate',21), @('--home-sign-in',22), @('--home-desktop',23), @('--scheduled',24),
+        @('--home-migrate',21), @('--home-sign-in',22), @('--home-desktop',23), @('--scheduled',24), @('--home-starter',25),
         @('',64), @('--startup',64), @('--HOME-MIGRATE',64), @('--home-desktop extra',64),
         @('--home-migrate --home-sign-in',64), @('--home-desktop C:\unexpected.ps1',64)
     )) {
@@ -98,6 +98,8 @@ try {
         $assembly = [Reflection.Assembly]::Load([IO.File]::ReadAllBytes($candidate.Executable))
         $resourceNames = $assembly.GetManifestResourceNames()
         foreach ($name in $resourceNames) {
+            # v2 is the separately verified non-script maintenance marker.
+            if($name -ceq 'CafeHomeController.Maintenance.v2'){continue}
             if ($name -cnotmatch '\ACafeHomeController\.(Cafe[A-Za-z0-9]+\.psm1|Invoke-CafeManagedHomeController\.ps1)\z') {
                 throw 'Unexpected fixed native Home resource.'
             }

@@ -21,6 +21,7 @@ namespace CafeLauncher.HomeController {
             switch (args[0]) {
                 case "--home-migrate": operation = "HomeMigrate"; break;
                 case "--home-sign-in": operation = "HomeSignIn"; break;
+                case "--home-starter": operation = "HomeStarter"; break;
                 case "--home-desktop": operation = "HomeDesktop"; break;
                 case "--scheduled": operation = "Scheduled"; break; // CafeManagedTaskPlan contract.
                 default: return 64;
@@ -93,7 +94,7 @@ namespace CafeLauncher.HomeController {
         private static Dictionary<string, byte[]> ReadResources() {
             Assembly assembly = Assembly.GetExecutingAssembly();
             string[][] specs = ControllerBundle.Files;
-            if (specs.Length < 2 || specs.Length > 28 || assembly.GetManifestResourceNames().Length != specs.Length)
+            if (specs.Length < 2 || specs.Length > 40 || assembly.GetManifestResourceNames().Length != specs.Length)
                 throw new InvalidDataException("Unexpected resource set.");
             var files = new Dictionary<string, byte[]>(StringComparer.OrdinalIgnoreCase);
             int total = 0;
