@@ -16,10 +16,11 @@ function Read-CafeStarterProbeLine([IO.Stream]$Stream,[int]$Limit,[Diagnostics.S
     }
 }
 
-function Invoke-CafeStarterNativeProbeAtHeldFile([IO.FileStream]$Held,[string]$Version,[string]$Digest,[switch]$Fixture){
+function Invoke-CafeStarterNativeProbeAtHeldFile([IO.FileStream]$Held,[string]$Version,[string]$Digest,[switch]$Fixture,[hashtable]$FixtureTrace){
     # Private fixture seam: no command line, process selector or arbitrary
     # arguments can be supplied by a remote request.
     $child=$null
+    if(-not $Fixture){$FixtureTrace=$null}
     try{
         $null=& $script:Core {param($v) Get-CafeManagedVersion $v} $Version
         if(-not $Held -or -not $Held.CanRead -or $Held.CanWrite -or $Held.Length -lt 128 -or $Held.Length -gt 12MB -or
@@ -50,28 +51,35 @@ function Invoke-CafeStarterNativeProbeAtHeldFile([IO.FileStream]$Held,[string]$V
         $start.EnvironmentVariables['LOCALAPPDATA']=[Environment]::GetFolderPath([Environment+SpecialFolder]::LocalApplicationData)
         $before=[DateTime]::UtcNow
         $clock=[Diagnostics.Stopwatch]::StartNew()
+        if($FixtureTrace){$FixtureTrace.Phase='ProcessStart'}
         $child=[Diagnostics.Process]::Start($start)
         if(-not $child){return 'ProbeFailed'}
+        if($FixtureTrace){$FixtureTrace.Phase='SendNonce'}
         $wire=[Text.Encoding]::ASCII.GetBytes(('CafeHomeStarterPrepare-v1:'+$nonce+[char]10))
         $child.StandardInput.BaseStream.Write($wire,0,$wire.Length)
         $child.StandardInput.BaseStream.Flush()
+        if($FixtureTrace){$FixtureTrace.Phase='ReadProof'}
         $line=Read-CafeStarterProbeLine $child.StandardOutput.BaseStream 200 $clock
         $pidText=$child.Id.ToString([Globalization.CultureInfo]::InvariantCulture)
         $expectedLine=@('CafeHomeStarterProbe-v1',$nonce,$Version,$pidText,$Digest) -join '|'
-        if($line -cne $expectedLine -or $child.HasExited -or $child.MainModule.FileName -ine $path -or
+        if($line -cne $expectedLine){return 'ProbeFailed'}
+        if($FixtureTrace){$FixtureTrace.Phase='HeldChildIdentity'}
+        if($child.HasExited -or $child.MainModule.FileName -ine $path -or
            $child.StartTime.ToUniversalTime() -lt $before.AddSeconds(-1)){return 'ProbeFailed'}
         $self=[Diagnostics.Process]::GetCurrentProcess()
         try{if($child.SessionId -ne $self.SessionId){return 'ProbeFailed'}}finally{$self.Dispose()}
+        if($FixtureTrace){$FixtureTrace.Phase='AcknowledgeIdentity'}
         $ok=[Text.Encoding]::ASCII.GetBytes(('OK'+[char]10))
         $child.StandardInput.BaseStream.Write($ok,0,$ok.Length)
         $child.StandardInput.BaseStream.Flush()
         if(-not $child.WaitForExit(3000) -or $child.ExitCode -ne 0){return 'ProbeFailed'}
         return 'NativeProbeVerifiedNotActivated'
-    }catch{return 'ProbeFailed'}
+    }catch{if($FixtureTrace){$FixtureTrace.ErrorType=$_.Exception.GetType().Name};return 'ProbeFailed'}
     finally{
         if($child){
             try{$child.StandardInput.Close()}catch{}
             try{if(-not $child.WaitForExit(750)){$child.Kill();$null=$child.WaitForExit(2000)}}catch{}
+            if($FixtureTrace){try{if($child.HasExited){$FixtureTrace.ExitCode=$child.ExitCode}}catch{}}
             $child.Dispose()
         }
     }

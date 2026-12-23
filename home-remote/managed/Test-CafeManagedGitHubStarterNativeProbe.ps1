@@ -13,8 +13,11 @@ try{
     if($built.Status -cne 'NativeProbeOnlyNotAReceiver'){throw 'Probe build claimed receiver authority.'}
     $digest=(Get-FileHash -LiteralPath $built.Executable -Algorithm SHA256).Hash.ToLowerInvariant()
     $held=[IO.FileStream]::new($built.Executable,'Open','Read','Read')
-    $ready=& $module {param($x,$v,$h) Invoke-CafeStarterNativeProbeAtHeldFile $x $v $h -Fixture} $held $version $digest
-    if($ready -cne 'NativeProbeVerifiedNotActivated'){throw "Actual Windows probe did not attest exact local child: $ready"}
+    $trace=@{Phase='Preflight';ExitCode=$null;ErrorType=''}
+    $ready=& $module {param($x,$v,$h,$t) Invoke-CafeStarterNativeProbeAtHeldFile $x $v $h -Fixture -FixtureTrace $t} $held $version $digest $trace
+    if($ready -cne 'NativeProbeVerifiedNotActivated'){
+        throw "Actual Windows probe rejected the fixture: $ready (phase=$($trace.Phase), exit=$($trace.ExitCode), error=$($trace.ErrorType))."
+    }
     $wrong=& $module {param($x,$v) Invoke-CafeStarterNativeProbeAtHeldFile $x $v ('0'*64) -Fixture} $held $version
     if($wrong -cne 'NotVerified'){throw 'Wrong binary digest started a probe.'}
     $wrong=& $module {param($x,$h) Invoke-CafeStarterNativeProbeAtHeldFile $x '2026.12.24.2' $h -Fixture} $held $digest
