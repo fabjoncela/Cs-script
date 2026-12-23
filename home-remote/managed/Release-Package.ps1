@@ -158,7 +158,7 @@ function Add-AttestedHomeStarterSettings {
             @('Get-CafeHomeStarterPilotPackageHash','Initialize-CafeHomeStarterPilotWindowsSecurity',
               'Initialize-CafePilotRemovalNative','Read-CafePilotRemovalFile','Invoke-CafePilotRemovalFiles',
               'Test-CafePilotRemovalAuthority','Invoke-CafePilotStarterRemoval','Get-CafePilotRemovalStatusText')
-        }else{@('Enter-CafeManagedStarterMaintenanceAuthority','Invoke-CafeManagedHomeStarterMaintenance','Show-CafeManagedHomeStarterSettings')}
+        }else{@('Open-HomeStarterSettingsClosure','Enter-CafeManagedStarterMaintenanceAuthority','Invoke-CafeManagedHomeStarterMaintenance','Show-CafeManagedHomeStarterSettings')}
         foreach($name in $names){
             $match=@($ast.EndBlock.Statements | Where-Object {$_ -is [Management.Automation.Language.FunctionDefinitionAst] -and $_.Name -ceq $name})
             if($match.Count -ne 1){throw 'Missing exact managed Starter Settings function.'}

@@ -1,3 +1,33 @@
+function Open-HomeStarterSettingsClosure {
+    # The original pilot's Configure entry deliberately rejects every
+    # managed launch. This is a different entry: fixed to the verified
+    # GitHub Home desktop and the same independently pinned module inventory.
+    if(-not (Test-CafeGitHubHomeSettingsLaunch) -or $env:CAFE_LAUNCHER_TEST_MODE -ceq '1' -or
+       $env:CAFE_SHARED_VERIFIED_PAYLOAD -ceq '1'){return}
+    $leases=[Collections.Generic.List[IO.FileStream]]::new()
+    $accepted=$false
+    try{
+        $local=[Environment]::GetFolderPath([Environment+SpecialFolder]::LocalApplicationData)
+        if(-not $local -or $local -ine $env:LOCALAPPDATA){return}
+        $base=Join-Path $local 'CafeLauncher\HomeRemote\StartBroker\Settings'
+        $pins=Get-HomeStarterSettingsClosurePins
+        if($pins.Count -ne 10){return}
+        foreach($name in $pins.Keys){
+            $path=Join-Path $base $name
+            if(-not (Test-HomeManagedSafeItem $path)){return}
+            $file=[IO.FileStream]::new($path,'Open','Read','Read')
+            $leases.Add($file)
+            if($file.Length -lt 1 -or $file.Length -gt 256KB -or
+               (Get-HomeManagedFileDigest $path -CanonicalBootstrap) -cne $pins[$name]){return}
+        }
+        if(-not (Test-CafeGitHubHomeSettingsLaunch)){return}
+        $module=Microsoft.PowerShell.Core\Import-Module (Join-Path $base 'broker\CafeHomeStarterSettingsNative.psm1') -DisableNameChecking -PassThru -Force -ErrorAction Stop
+        $accepted=$true
+        return @{Module=$module;Leases=$leases}
+    }catch{return}
+    finally{if(-not $accepted){foreach($hold in $leases){$hold.Dispose()}}}
+}
+
 function Enter-CafeManagedStarterMaintenanceAuthority {
     param([string]$PublisherPin,[string]$AgentPin)
     $settings=Open-HomeStarterSettingsClosure
@@ -66,6 +96,7 @@ function Invoke-CafeManagedHomeStarterMaintenance($OwnerWindow,[ValidateSet('Pro
         try{$actual=[BitConverter]::ToString($sha.ComputeHash($legacy)).Replace('-','').ToLowerInvariant()}
         finally{$sha.Dispose()}
         if($actual -cne $hash){return 'ApprovalUnavailable'}
+        $PackageHash=$hash
         $legacy.Position=0
         $reader=[IO.StreamReader]::new($legacy,[Text.UTF8Encoding]::new($false,$true),$false,4096,$true)
         try{$source=$reader.ReadToEnd()}finally{$reader.Dispose()}
@@ -73,7 +104,7 @@ function Invoke-CafeManagedHomeStarterMaintenance($OwnerWindow,[ValidateSet('Pro
         $ast=[Management.Automation.Language.Parser]::ParseInput($source,[ref]$tokens,[ref]$errors)
         if($errors.Count){return 'ApprovalUnavailable'}
         foreach($name in @('Test-HomeManagedSafeItem','Get-HomeManagedFileDigest','Get-HomeManagedSetupPublisherPin',
-                           'Get-HomeStarterPinnedModuleSet','Get-HomeStarterSettingsClosurePins','Open-HomeStarterSettingsClosure',
+                           'Get-HomeStarterPinnedModuleSet','Get-HomeStarterSettingsClosurePins',
                            'Invoke-HomeStarterSettingsChoiceFromWindow')){
             $match=@($ast.FindAll({param($node) $node -is [Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -ceq $name},$false))
             if($match.Count -ne 1){return 'ApprovalUnavailable'}
