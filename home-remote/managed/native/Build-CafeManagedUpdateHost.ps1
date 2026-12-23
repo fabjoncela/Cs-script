@@ -154,7 +154,7 @@ try {
         $capability=Join-Path $stage 'controller-maintenance-v2'
         $stageFiles.Add($capability)
         [IO.File]::WriteAllText($capability,'CafeHomeControllerMaintenanceV2',[Text.UTF8Encoding]::new($false))
-        $compileArgs += ('/resource:{0},CafeHomeController.Maintenance.v2,public' -f $capability)
+        $compileArgs += '/define:CAFE_MAINTENANCE_V2', ('/resource:{0},CafeHomeController.Maintenance.v2,public' -f $capability)
     }
     $compileArgs += @($resourceArgs) + @((Join-Path $PSScriptRoot 'CafeManagedUpdateHost.cs'), $generated)
     & $csc @compileArgs

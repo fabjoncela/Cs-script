@@ -97,6 +97,12 @@ try {
         if ($candidate.Status -cne 'UnsignedReleaseCandidate') { throw 'Unexpected candidate status.' }
         $assembly = [Reflection.Assembly]::Load([IO.File]::ReadAllBytes($candidate.Executable))
         $resourceNames = $assembly.GetManifestResourceNames()
+        # Exercise the release candidate native startup gate directly.
+        $read = $assembly.GetType('CafeLauncher.HomeController.Program', $true).GetMethod('ReadResources', [Reflection.BindingFlags]'NonPublic,Static')
+        $admitted = $read.Invoke($null, $null)
+        if ($admitted.Count -ne ($resourceNames.Length - 1) -or -not $admitted.ContainsKey('Invoke-CafeManagedHomeController.ps1')) {
+            throw 'Release resource startup gate failed.'
+        }
         foreach ($name in $resourceNames) {
             # v2 is the separately verified non-script maintenance marker.
             if($name -ceq 'CafeHomeController.Maintenance.v2'){continue}
