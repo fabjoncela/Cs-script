@@ -238,10 +238,18 @@ try{
             $null=[IO.Directory]::CreateDirectory($intake)
             $payload=Join-Path $intake 'cafe.bat'
             $marker=Join-Path $intake 'fixture-ran'
-            $code=@('@echo off','# POWERSHELL_GUI',('[IO.File]::WriteAllText('''+$marker.Replace("'","''")+''',''fixture'')'))
+            $pairSha=(Get-FileHash -LiteralPath $configPath -Algorithm SHA256).Hash.ToLowerInvariant()
+            $code=@('@echo off','# POWERSHELL_GUI',
+                '& { $path=''sentinel''; $desktop=$null; $launcher=$null; if(-not (Test-CafeGitHubHomeSettingsLaunch)){exit 23} }',
+                ('$handed=Get-CafeGitHubHomeSettingsPair; if(-not $handed -or $handed.PairTag -cne '''+$pairSha+''' -or $handed.Origin -cne ''test-only''){exit 25}'),
+                'if($env:CAFE_HOME_SETTINGS_PAIR_SHA -or $env:CAFE_HOME_SETTINGS_PAIR_ORIGIN){exit 26}',
+                '$env:CAFE_MANAGED_LAUNCH=''0''; if((Test-CafeGitHubHomeSettingsLaunch) -or (Get-CafeGitHubHomeSettingsPair)){exit 24}',
+                ('[IO.File]::WriteAllText('''+$marker.Replace("'","''")+''',''fixture'')'))
             [IO.File]::WriteAllText($payload,($code -join ([string][char]13+[char]10)),$utf8)
             $patched=$fn.Extent.Text.Replace("Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) 'CafeLauncher'","'"+$rootForChild.Replace("'","''")+"'")
             $patched=$patched.Replace('$session -eq 0 -or -not [Environment]::UserInteractive','$false')
+            $patched=$patched.Replace('[Environment]::UserInteractive -and [Threading.Thread]::CurrentThread.ApartmentState -eq ''STA'' -and','$true -and')
+            $patched=$patched.Replace('$session -ne 0)','$true)')
             $patched=$patched.Replace('Get-Process cs2 -ErrorAction SilentlyContinue','@()')
             . ([scriptblock]::Create($patched))
             $psExe=Join-Path $PSHOME 'powershell.exe'

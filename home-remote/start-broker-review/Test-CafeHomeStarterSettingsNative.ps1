@@ -39,14 +39,44 @@ try{
         $base=if($part.StartsWith('broker\')){$PSScriptRoot}else{Join-Path $homeSource 'managed'}
         [IO.File]::Copy((Join-Path $base ([IO.Path]::GetFileName($part))),(Join-Path $bundle $part))
     }
+    & {
+        $managedSource=[IO.File]::ReadAllText((Join-Path $homeSource 'managed/CafeManagedHomeStarterSettings.ps1'))
+        $tokens=$null;$issues=$null
+        $managedAst=[Management.Automation.Language.Parser]::ParseInput($managedSource,[ref]$tokens,[ref]$issues)
+        $opener=@($managedAst.EndBlock.Statements | Where-Object {
+            $_ -is [Management.Automation.Language.FunctionDefinitionAst] -and $_.Name -ceq 'Open-HomeStarterSettingsClosure'
+        })
+        Assert-True ($issues.Count -eq 0 -and $opener.Count -eq 1) 'Expected the managed-only pinned closure opener.'
+        $text=$opener[0].Extent.Text.Replace("Join-Path "+'$local'+" 'CafeLauncher\HomeRemote\StartBroker\Settings'",'$bundle')
+        . ([scriptblock]::Create($text))
+        $fixtureLaunch=@{Verified=$false}
+        function Test-CafeGitHubHomeSettingsLaunch {return $fixtureLaunch.Verified}
+        $env:CAFE_MANAGED_LAUNCH='1'
+        try{
+            Assert-True ($null -eq (Open-HomeStarterSettingsClosure)) 'A managed marker opened the Settings closure alone.'
+            $fixtureLaunch.Verified=$true
+            $heldManaged=Open-HomeStarterSettingsClosure
+            try{
+                Assert-True ($heldManaged -and $heldManaged.Leases.Count -eq 10) 'The verified managed route cannot open the fixed Starter closure.'
+                Assert-Rejected {[IO.File]::AppendAllText((Join-Path $bundle 'broker\CafeHomeStarterSettingsNative.psm1'),'tamper')} 'Managed closure did not hold its approved files.'
+            }finally{if($heldManaged){foreach($h in $heldManaged.Leases){$h.Dispose()}}}
+        }finally{$env:CAFE_MANAGED_LAUNCH=$null}
+    }
     $closure=Open-HomeStarterSettingsClosure
     Assert-True ($closure -and $closure.Leases.Count -eq 10) 'Real Configure must open exactly the staged pinned dependencies.'
     try{
         $bad=Join-Path $bundle 'broker\CafeHomeStarterSettingsNative.psm1'
         Assert-Rejected {[IO.File]::AppendAllText($bad,'tamper')} 'Actual Configure must hold the module against replacement.'
         $module=$closure.Module
+        $managedPath=Join-Path $homeSource 'managed/CafeManagedHomeStarterSettings.ps1'
+        $managedSource=[IO.File]::ReadAllText($managedPath)
+        $managedAst=[Management.Automation.Language.Parser]::ParseInput($managedSource,[ref]$tokens,[ref]$errors)
+        $managedAuthority=@($managedAst.EndBlock.Statements | Where-Object {
+            $_ -is [Management.Automation.Language.FunctionDefinitionAst] -and $_.Name -ceq 'Enter-CafeManagedStarterMaintenanceAuthority'
+        })
+        Assert-True ($errors.Count -eq 0 -and $managedAuthority.Count -eq 1) 'Expected one real Managed Home maintenance authority.'
         & $module {
-            param($starter,$home,$assert,$reject)
+            param($starter,$home,$assert,$reject,$authoritySource,$disposableModule)
             $options=New-Object Security.Cryptography.CspParameters(24)
             $options.Flags=[Security.Cryptography.CspProviderFlags]::CreateEphemeralKey
             $rsa=New-Object Security.Cryptography.RSACryptoServiceProvider(3072,$options)
@@ -59,8 +89,14 @@ try{
             $body=(@{origin=$origin;secret=$saved;launcher='C:\fixture\cafe.bat';allowed=@('open-cafe')}|ConvertTo-Json -Compress)
             [IO.File]::WriteAllText($route,$body,$script:Utf8)
             $tag=(Get-FileHash -LiteralPath $route -Algorithm SHA256).Hash.ToLowerInvariant()
+            # An inert, minimal signed verifier specimen: never executable.
+            $specimen=New-Object byte[] 128
+            $specimen[0]=0x4d;$specimen[1]=0x5a;$specimen[0x3c]=0x40;$specimen[0x40]=0x50;$specimen[0x41]=0x45
+            $exe=Join-Path $starter 'CafeHomeStartBroker.exe'
+            [IO.File]::WriteAllBytes($exe,$specimen)
+            $exeDigest=(Get-FileHash -LiteralPath $exe -Algorithm SHA256).Hash.ToLowerInvariant()
             $p=[ordered]@{schema=1;scope='CafeHomeStarterSettings';ownerSid=$sid;pairTag=$tag;origin=$origin
-                version='2026.12.19.15';agentSha256=('a'*64);starterSha256=('b'*64)}
+                version='2026.12.19.15';agentSha256=('a'*64);starterSha256=$exeDigest}
             try{
                 $key=Join-Path $starter 'starter-publisher.xml'
                 [IO.File]::WriteAllText($key,$rsa.ToXmlString($false),$script:Utf8)
@@ -68,6 +104,10 @@ try{
                 $proofBytes=$script:Utf8.GetBytes(($p|ConvertTo-Json -Compress))
                 [IO.File]::WriteAllBytes((Join-Path $starter 'starter-settings.json'),$proofBytes)
                 [IO.File]::WriteAllBytes((Join-Path $starter 'starter-settings.sig'),$rsa.SignData($proofBytes,[Security.Cryptography.HashAlgorithmName]::SHA256,[Security.Cryptography.RSASignaturePadding]::Pkcs1))
+                $cap=[ordered]@{schema=1;scope='CafeHomeStartBroker';action='start-home-agent';version=$p.version;sha256=$exeDigest;bytes=$specimen.Length}
+                $capBytes=$script:Utf8.GetBytes(($cap|ConvertTo-Json -Compress))
+                [IO.File]::WriteAllBytes((Join-Path $starter 'starter-capability.json'),$capBytes)
+                [IO.File]::WriteAllBytes((Join-Path $starter 'starter-capability.sig'),$rsa.SignData($capBytes,[Security.Cryptography.HashAlgorithmName]::SHA256,[Security.Cryptography.RSASignaturePadding]::Pkcs1))
             }finally{$rsa.Dispose()}
             $record=Read-CafeStarterSettingsPolicy $starter $pin $sid ('a'*64)
             & $assert ($record.origin -ceq $origin -and $record.pairTag -ceq $tag) 'Signed Settings binding must verify.'
@@ -89,13 +129,56 @@ try{
                 $off=& $localModule {param($r) Set-CafeStarterLocalOffBarrier $r} $starter
                 & $assert ($off -ceq 'LocalOptOutRecorded' -and -not (Test-CafeStarterLocalSwitch $svc)) 'Durable Off wins independently of backend.'
             }finally{if($fence){$fence.Dispose()}}
+            # Run only in this newly created disposable module/profile. Model
+            # the local owner and its desktop; retain the native signed-policy,
+            # file-identity, held pair and private-origin checks.
+            $script:ManagedSettingsPaths=$svc
+            $script:ManagedSettingsActor=@{Owner=$sid;Logon='fixture-logon';Session=7}
+            function script:Get-CafeStarterSettingsPaths {return $script:ManagedSettingsPaths}
+            function script:Get-CafeStarterCurrentIdentity {return $script:ManagedSettingsActor}
+            function script:Test-CafeStarterDesktop([int]$Session){return ($Session -eq 7)}
+            function Open-HomeStarterSettingsClosure {return @{Module=$disposableModule;Leases=@()}}
+            . ([scriptblock]::Create($authoritySource))
+            $authority=Enter-CafeManagedStarterMaintenanceAuthority $pin ('a'*64)
+            try{
+                & $assert ($authority -and $authority.Files.Count -eq 4) 'Managed Settings rejected the current approved synthetic owner/pair.'
+                & $reject {[IO.File]::AppendAllText($route,' ')} 'Approved pairing can be replaced while Settings acts.'
+                & $reject {[IO.File]::AppendAllText((Join-Path $starter 'starter-settings.json'),' ')} 'Settings approval can be replaced while acting.'
+            }finally{if($authority){foreach($f in $authority.Files){$f.Dispose()}}}
+            & $assert ($null -eq (Enter-CafeManagedStarterMaintenanceAuthority $pin ('c'*64))) 'Managed Settings accepted another approved agent.'
+            $script:ManagedSettingsActor.Owner='S-1-5-21-1-2-3-1002'
+            & $assert ($null -eq (Enter-CafeManagedStarterMaintenanceAuthority $pin ('a'*64))) 'Managed Settings accepted another owner.'
+            $script:ManagedSettingsActor.Owner=$sid
+            [IO.File]::AppendAllText($route,' ')
+            & $assert ($null -eq (Enter-CafeManagedStarterMaintenanceAuthority $pin ('a'*64))) 'Managed Settings accepted a changed pairing under authentic old approval.'
+            $live=@{PairTag=(Get-FileHash -LiteralPath $route -Algorithm SHA256).Hash.ToLowerInvariant();Origin=$origin}
+            $adopt=Enter-CafeManagedStarterMaintenanceAuthority $pin ('a'*64) $live
+            try{
+                & $assert ($adopt -and $adopt.Historical -and $adopt.Files.Count -eq 6 -and $adopt.PairTag -ceq $live.PairTag) 'The genuine older Starter could not be authorized for local cleanup.'
+                & $reject {[IO.File]::AppendAllText((Join-Path $starter 'starter-capability.json'),' ')} 'Historical Starter capability is not retained.'
+            }finally{if($adopt){foreach($held in $adopt.Files){$held.Dispose()}}}
+            $wrong=$live.Clone();$wrong.PairTag=$tag
+            & $assert ($null -eq (Enter-CafeManagedStarterMaintenanceAuthority $pin ('a'*64) $wrong)) 'A stale managed-launch receipt authorized cleanup.'
+            $wrong=$live.Clone();$wrong.Origin='https://wrong.fixture-tailnet.ts.net'
+            & $assert ($null -eq (Enter-CafeManagedStarterMaintenanceAuthority $pin ('a'*64) $wrong)) 'Another managed origin authorized cleanup.'
+            [IO.File]::AppendAllText($exe,'tamper')
+            & $assert ($null -eq (Enter-CafeManagedStarterMaintenanceAuthority $pin ('a'*64) $live)) 'Changed historical helper authorized cleanup.'
+            [IO.File]::WriteAllBytes($exe,$specimen)
+            [IO.File]::Delete($exe)
+            $adopt=Enter-CafeManagedStarterMaintenanceAuthority $pin ('a'*64) $live
+            try{& $assert ($adopt -and $adopt.Historical) 'A confirmed Off marker does not allow retry after the exact helper was removed.'}
+            finally{if($adopt){foreach($held in $adopt.Files){$held.Dispose()}}}
+            [IO.File]::WriteAllText($route,$body,$script:Utf8)
+            [IO.File]::WriteAllText((Join-Path $home 'UnpairPending'),'fixture',$script:Utf8)
+            & $assert ($null -eq (Enter-CafeManagedStarterMaintenanceAuthority $pin ('a'*64))) 'Managed Settings acted during pending unpair.'
+            [IO.File]::Delete((Join-Path $home 'UnpairPending'))
             [IO.File]::AppendAllText((Join-Path $starter 'starter-settings.json'),' ')
             & $reject {Read-CafeStarterSettingsPolicy $starter $pin $sid ('a'*64)} 'Changed signed policy byte accepted.'
-        } $starter $root ${function:Assert-True} ${function:Assert-Rejected}
+        } $starter $root ${function:Assert-True} ${function:Assert-Rejected} $managedAuthority[0].Extent.Text $module
     }finally{foreach($handle in $closure.Leases){$handle.Dispose()}}
     [IO.File]::AppendAllText((Join-Path $bundle 'broker\CafeHomeStarterSettingsSequence.psm1'),'# tamper')
     Assert-True ((Get-HomeStarterSettingsOffer) -ceq 'Unavailable') 'Damaged closure must not enter actual installed Settings.'
-    'PASS: real Configure closure fail-closed/held bytes, disposable signed policy, DPAPI direct secret, binding drift, native Off fence and tamper refusal. No live endpoint, UI, task or process.'
+    'PASS: real Configure closure fail-closed/held bytes, disposable signed policy, DPAPI direct secret, binding drift, native Off fence, Managed Settings authority and tamper refusal. No live endpoint, UI, task or process.'
 }finally{
     $env:CAFE_LAUNCHER_TEST_MODE=$prior.Test;$env:CAFE_MANAGED_LAUNCH=$prior.Managed;$env:CAFE_SHARED_VERIFIED_PAYLOAD=$prior.Shared
     $item=Get-Item -LiteralPath $fixture -ErrorAction SilentlyContinue

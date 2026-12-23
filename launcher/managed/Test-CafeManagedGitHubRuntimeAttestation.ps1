@@ -54,7 +54,64 @@ try{
     $candidateBat=[Text.Encoding]::UTF8.GetString($built['cafe.bat'])
     $sourceText=[IO.File]::ReadAllText($sourceBat)
     $restored=$candidateBat.Replace('# CAFE_RELEASE='+$next,('# CAFE_RELEASE='+$fixtures.Home.Version))
-    if($restored -cne $sourceText){throw 'An attested Home build altered more than the version marker.'}
+    $begin='# CAFE_GITHUB_HOME_STARTER_SETTINGS_PAYLOAD'
+    $end='# END_CAFE_GITHUB_HOME_STARTER_SETTINGS_PAYLOAD'
+    $strip='(?ms)'+[regex]::Escape($begin)+'\r\n.*?^'+[regex]::Escape($end)+'\r\n'
+    $diffMarker=($begin+([string][char]13+[string][char]10))
+    if([regex]::Matches($restored,$strip).Count -ne 1 -or
+       [regex]::Replace($restored,$strip,$diffMarker) -cne $sourceText){
+        throw 'Home build changed outside the release version and fixed Settings payload.'
+    }
+    foreach($definition in @('Show-CafeManagedHomeStarterSettings','Invoke-CafeManagedHomeStarterMaintenance','Invoke-CafeManagedStarterLocalRetirement')){
+        if($candidateBat -cnotmatch ('(?m)^function '+[regex]::Escape($definition)+'\b')){throw "Missing packaged Settings method: $definition"}
+    }
+    if($candidateBat -cmatch '(?m)^function Open-CafeHomeStarterPilotControl\b'){throw 'Packaged the legacy Settings enrollment entry.'}
+    $coreFixture=$fixtures.Core
+    $coreFiles=& $m {param($a,$b,$p,$v) Assert-CafeRuntimeInventory $a $b $p $v} $coreFixture.Manifest $coreFixture.Package $coreFixture.Policy $coreFixture.Version
+    if([Text.Encoding]::UTF8.GetString($coreFiles['cafe.bat']) -cne $sourceText){throw 'Core build changed its source or gained Home-only Settings.'}
+    & {
+        $tokens=$null;$errs=$null
+        $payload=$candidateBat.Substring([regex]::Match($candidateBat,'(?m)^# POWERSHELL_GUI\r?$').Index)
+        $ast=[Management.Automation.Language.Parser]::ParseInput($payload,[ref]$tokens,[ref]$errs)
+        if($errs.Count){throw 'Packaged Settings payload does not parse.'}
+        foreach($name in @('Test-CafeManagedStarterSettingsAvailable','Show-CafeManagedHomeStarterSettings','Invoke-CafeManagedHomeStarterMaintenance')){
+            $found=@($ast.EndBlock.Statements | Where-Object {$_ -is [Management.Automation.Language.FunctionDefinitionAst] -and $_.Name -ceq $name})
+            if($found.Count -ne 1){throw "Expected one packaged entry: $name"}
+            . ([scriptblock]::Create($found[0].Extent.Text))
+        }
+        $beforeTest=$env:CAFE_LAUNCHER_TEST_MODE
+        $beforeManaged=$env:CAFE_MANAGED_LAUNCH
+        $beforeShared=$env:CAFE_SHARED_VERIFIED_PAYLOAD
+        $beforeFaceit=Get-Variable FaceitDeviceSettings -Scope Script -ErrorAction SilentlyContinue
+        $beforeCafeTest=Get-Variable CafeLauncherTestMode -Scope Script -ErrorAction SilentlyContinue
+        try{
+            $env:CAFE_LAUNCHER_TEST_MODE=$null
+            $env:CAFE_SHARED_VERIFIED_PAYLOAD=$null
+            $env:CAFE_MANAGED_LAUNCH='1'
+            $script:FaceitDeviceSettings=@{Environment='HomePC'}
+            $script:CafeLauncherTestMode=$false
+            if(Test-CafeManagedStarterSettingsAvailable){throw 'A managed marker alone exposed Settings.'}
+            $gateState=@{Ready=$false}
+            function Test-CafeGitHubHomeSettingsLaunch {return $gateState.Ready}
+            if((Invoke-CafeManagedHomeStarterMaintenance $null Probe) -cne 'Unavailable'){throw 'Failed route entered Settings.'}
+            $gateState.Ready=$true
+            if(-not (Test-CafeManagedStarterSettingsAvailable)){throw 'Verified Home route did not expose the Settings button.'}
+            $script:FaceitDeviceSettings.Environment='InternetCafe'
+            if(Test-CafeManagedStarterSettingsAvailable){throw 'Core mode exposed Settings.'}
+            $script:FaceitDeviceSettings.Environment='HomePC'
+            $env:CAFE_SHARED_VERIFIED_PAYLOAD='1'
+            if(Test-CafeManagedStarterSettingsAvailable){throw 'Shared portable launch exposed Settings.'}
+            $env:CAFE_SHARED_VERIFIED_PAYLOAD=$null
+            $env:CAFE_LAUNCHER_TEST_MODE='1'
+            if(Test-CafeManagedStarterSettingsAvailable){throw 'Test launcher exposed Settings.'}
+        }finally{
+            $env:CAFE_LAUNCHER_TEST_MODE=$beforeTest
+            $env:CAFE_MANAGED_LAUNCH=$beforeManaged
+            $env:CAFE_SHARED_VERIFIED_PAYLOAD=$beforeShared
+            if($beforeFaceit){$script:FaceitDeviceSettings=$beforeFaceit.Value}else{Remove-Variable FaceitDeviceSettings -Scope Script}
+            if($beforeCafeTest){$script:CafeLauncherTestMode=$beforeCafeTest.Value}else{Remove-Variable CafeLauncherTestMode -Scope Script}
+        }
+    }
     Reject {& $producer -SourceDirectory $repo -OutputDirectory (Join-Path $temp 'wrong-core') -PrepareAttestation -CoreOnly -HomePackageVersion $next} 'core cannot change version with Home option'
     Reject {& $producer -SourceDirectory $repo -OutputDirectory (Join-Path $temp 'wrong-age') -PrepareAttestation -HomePackageVersion $fixtures.Home.Version} 'Home package cannot reuse source version'
     # Regression: the old signing route must still require an authentic RSA
@@ -175,6 +232,12 @@ try{
         $fakeSource=Join-Path $temp 'version-fixture'
         $null=[IO.Directory]::CreateDirectory((Join-Path $fakeSource 'home-remote'))
         Copy-Item -LiteralPath (Join-Path $repo 'home-remote/HomeRemote.ps1') -Destination (Join-Path $fakeSource 'home-remote/HomeRemote.ps1')
+        foreach($leaf in @('home-remote/managed/CafeManagedHomeStarterSettings.ps1',
+                           'home-remote/start-broker-review/Open-CafeHomeStarterPilotSettings.ps1')){
+            $copy=Join-Path $fakeSource $leaf
+            $null=[IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($copy))
+            Copy-Item -LiteralPath (Join-Path $repo $leaf) -Destination $copy
+        }
         $enc=[Text.UTF8Encoding]::new($false,$true)
         $bat=$enc.GetString([IO.File]::ReadAllBytes((Join-Path $repo 'cafe.bat')))
         $versions=@('2027.01.01.1','2027.01.01.2','2027.01.01.3')

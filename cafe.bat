@@ -14527,7 +14527,7 @@ if($script:GitHubRateLimitSnapshot){
 
 # Internet Cafe startup never loads, inspects, or downloads the Home Remote package.
 function Get-CafeHomeRemotePackageHash {
-    return '7b840d1c8a0dd0cfe40621aa50ecdbae83eb74bd8b2986125b5dc77744506773'
+    return '54653e51a6184bed595484bf1075816e3fcee63235bb36e60aa1596acf03c372'
 }
 
 function Open-CafeHomeRemoteSettings {
@@ -14675,10 +14675,22 @@ function Update-FaceitRuntimeStatus {
     }
 }
 
+function Test-CafeManagedStarterSettingsAvailable {
+    if($env:CAFE_LAUNCHER_TEST_MODE -ceq '1' -or $env:CAFE_SHARED_VERIFIED_PAYLOAD -ceq '1' -or
+       $script:CafeLauncherTestMode -or $script:FaceitDeviceSettings.Environment -cne 'HomePC'){return $false}
+    $entry=Get-Command Show-CafeManagedHomeStarterSettings -CommandType Function -ErrorAction SilentlyContinue
+    $route=Get-Command Test-CafeGitHubHomeSettingsLaunch -CommandType Function -ErrorAction SilentlyContinue
+    if(-not $entry -or -not $route){return $false}
+    return [bool](& $route)
+}
+
 function Update-FaceitSettingsPanel {
     if(-not $script:FaceitEnvironmentCombo){return}
     $isHomeEnvironment=[string]$script:FaceitEnvironmentCombo.SelectedItem -eq 'Home PC'
     if($script:CafeHomeRemoteButton){$script:CafeHomeRemoteButton.Enabled=$isHomeEnvironment}
+    if($script:CafeManagedHomeStarterButton){
+        $script:CafeManagedHomeStarterButton.Visible=$isHomeEnvironment -and (Test-CafeManagedStarterSettingsAvailable)
+    }
     $script:FaceitAutomationEnabledCheck.Enabled=$isHomeEnvironment
     $active=$isHomeEnvironment -and [bool]$script:FaceitAutomationEnabledCheck.Checked
     $script:FaceitWebsiteAutoLoginCheck.Enabled=$active
@@ -14793,6 +14805,17 @@ $script:CafeHomeRemoteButton.Add_Click({
     catch{[void][Windows.Forms.MessageBox]::Show($_.Exception.Message,'Cafe Home Remote')}
 })
 $settingsScroll.Controls.Add($script:CafeHomeRemoteButton)
+$script:CafeManagedHomeStarterButton=[Windows.Forms.Button]::new()
+$script:CafeManagedHomeStarterButton.Text='Home Starter Settings'
+$script:CafeManagedHomeStarterButton.Size=New-Object Drawing.Size(240,34)
+$script:CafeManagedHomeStarterButton.Visible=$false
+Style-CafeDashboardButton -Button $script:CafeManagedHomeStarterButton
+$script:CafeManagedHomeStarterButton.Add_Click({
+    if(Test-CafeManagedStarterSettingsAvailable){Show-CafeManagedHomeStarterSettings ($script:FaceitSettingsTab.FindForm())}
+})
+$settingsScroll.Controls.Add($script:CafeManagedHomeStarterButton)
+
+# CAFE_GITHUB_HOME_STARTER_SETTINGS_PAYLOAD
 
 $faceitOptions=New-Object System.Windows.Forms.GroupBox
 $faceitOptions.Text='Home PC → FACEIT automation'

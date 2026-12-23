@@ -1024,7 +1024,10 @@ function Test-HomeGitHubLauncherFence($Managed,$ActivityFence) {
 }
 
 function Start-HomeGitHubOpenCafe($Managed,$ActivityFence) {
+    # Supply only the current pairing file identity, never its credential.
+    $settingsPair=Get-HomeManagedFileDigest $configPath
     try{$before=Read-HomeConfig}catch{return 'not_ready'}
+    if($settingsPair -and (Get-HomeManagedFileDigest $configPath) -cne $settingsPair){$settingsPair=$null}
     if('open-cafe' -cnotin $before.Allowed){return 'not_ready'}
     if(-not (Test-HomeGitHubLauncherFence $Managed $ActivityFence) -or -not (Test-HomeUnlockedDesktop)){return 'not_ready'}
     if(Test-HomeAgentCS2Session){return 'blocked_cs2'}
@@ -1083,6 +1086,28 @@ try{
     foreach($game in @(Get-Process cs2 -ErrorAction SilentlyContinue)){
         try{if(-not $game.HasExited -and $game.SessionId -eq $session){exit 4}}finally{$game.Dispose()}
     }
+    # Only the held GitHub Home launcher opens Starter maintenance. This
+    # process-local guard is not added to portable or shared launchers.
+    # Close over the held handles before running user-interface functions;
+    # a nested handler's similarly named locals are not launch evidence.
+    $settingsGate={
+        return ($launcher -is [IO.FileStream] -and $launcher.CanRead -and -not $launcher.CanWrite -and
+            $launcher.Name -ieq $path -and $desktop -is [IO.FileStream] -and $desktop.CanWrite -and
+            $desktop.Name -ieq $lock -and $env:CAFE_SCRIPT -ieq $path -and $env:CAFE_MANAGED_LAUNCH -ceq '1' -and
+            [Environment]::UserInteractive -and [Threading.Thread]::CurrentThread.ApartmentState -eq 'STA' -and
+            $session -ne 0)
+    }.GetNewClosure()
+    Set-Item -LiteralPath Function:Test-CafeGitHubHomeSettingsLaunch -Value $settingsGate
+    $currentPair=$env:CAFE_HOME_SETTINGS_PAIR_SHA
+    $currentOrigin=$env:CAFE_HOME_SETTINGS_PAIR_ORIGIN
+    [Environment]::SetEnvironmentVariable('CAFE_HOME_SETTINGS_PAIR_SHA',$null,'Process')
+    [Environment]::SetEnvironmentVariable('CAFE_HOME_SETTINGS_PAIR_ORIGIN',$null,'Process')
+    $settingsPairContext={
+        if((& $settingsGate) -and $currentPair -cmatch '\A[a-f0-9]{64}\z' -and $currentOrigin){
+            return @{PairTag=$currentPair;Origin=$currentOrigin}
+        }
+    }.GetNewClosure()
+    Set-Item -LiteralPath Function:Get-CafeGitHubHomeSettingsPair -Value $settingsPairContext
     $env:CAFE_SCRIPT=$path
     $env:CAFE_MANAGED_LAUNCH='1'
     & $payload | Out-Null
@@ -1099,6 +1124,10 @@ finally{if($launcher){$launcher.Dispose()};if($desktop){$desktop.Dispose()}}
     foreach($key in @($start.EnvironmentVariables.Keys)){if($key -like 'CAFE_*'){$start.EnvironmentVariables.Remove($key)}}
     $start.EnvironmentVariables['CAFE_HOME_MANAGED_VERSION']=$Managed.Version
     $start.EnvironmentVariables['CAFE_HOME_MANAGED_LAUNCHER_SHA']=$Managed.LauncherSha256
+    if($settingsPair -cmatch '\A[a-f0-9]{64}\z'){
+        $start.EnvironmentVariables['CAFE_HOME_SETTINGS_PAIR_SHA']=$settingsPair
+        $start.EnvironmentVariables['CAFE_HOME_SETTINGS_PAIR_ORIGIN']=$before.Origin
+    }
     $child=$null
     try{
         $child=[Diagnostics.Process]::Start($start)
@@ -1109,7 +1138,8 @@ finally{if($launcher){$launcher.Dispose()};if($desktop){$desktop.Dispose()}}
         if(Test-HomeAgentCS2Session){return 'blocked_cs2'}
         $live=Read-HomeConfig
         if($live.Token -cne $before.Token -or $live.Origin -cne $before.Origin -or
-           'open-cafe' -cnotin $live.Allowed){return 'not_ready'}
+           'open-cafe' -cnotin $live.Allowed -or
+           ($settingsPair -and (Get-HomeManagedFileDigest $configPath) -cne $settingsPair)){return 'not_ready'}
         $child.StandardInput.BaseStream.WriteByte(0x43)
         $child.StandardInput.BaseStream.Flush()
         return 'launch_requested'
