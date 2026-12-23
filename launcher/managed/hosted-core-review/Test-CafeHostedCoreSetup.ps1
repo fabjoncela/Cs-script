@@ -148,10 +148,14 @@ try{
             $line=$worker.StandardOutput.ReadLineAsync()
         }
         if(-not $worker.HasExited -and -not $worker.WaitForExit(1000)){throw 'Standard-user setup timed out.'}
-        if($worker.ExitCode -ne 0 -or $safe -cnotcontains 'PASS: genuine Core setup, current-user Cafe shortcut and real managed Cafe window.'){
+        $setupReceipt=if(-not $Published){'PASS: genuine Core setup, current-user Cafe shortcut and real managed Cafe window.'}
+            elseif($Scenario -ceq 'Setup'){'PASS: public immutable Core release enrolled, Desktop shortcut created and verified Cafe window opened.'}
+            else{'PHASE: verified installer wrote actual Cafe shortcut'}
+        if($worker.ExitCode -ne 0 -or $safe -cnotcontains $setupReceipt){
             throw 'Standard-user test failed or did not report the required observation.'
         }
-        $extraReceipt=if($Scenario -ceq 'Update'){'PASS: genuine newer Core UI launched and confirmed with prior verified version retained.'}
+        $extraReceipt=if($Published -and $Scenario -ceq 'Update'){'PASS: public Core download updated the verified Cafe UI after Yes and retained the previous version.'}
+            elseif($Scenario -ceq 'Update'){'PASS: genuine newer Core UI launched and confirmed with prior verified version retained.'}
             elseif($Scenario -ceq 'Rollback'){'PASS: genuine next Core failed its Windows launch and the prior verified UI reopened without retry.'}
             else{$null}
         if($extraReceipt -and $safe -cnotcontains $extraReceipt){throw 'Missing required genuine two-version observation.'}
