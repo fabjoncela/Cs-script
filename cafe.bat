@@ -13872,6 +13872,12 @@ function Write-CafeHomeDoAllOutcome([int]$Bits) {
     }
 }
 
+function Test-CafeWebDoAllOptionalFaceitEnabled {
+    # Raw GitHub main may be selected by Web Runner even without a release.
+    # A separately approved rollout must change this fixed launcher setting.
+    return $false
+}
+
 function Get-CafeWebDoAllCredentialPresence([string]$ProfileName) {
     # Inspect only the selected profile's local sources, without decrypting,
     # importing or fetching anything to decide a Web Do All skip.
@@ -13951,7 +13957,7 @@ function Invoke-CafeWebDoAll {
             Confirm-CafeHomePlayLocalGate
             [IO.File]::WriteAllText($script:CafeHomeDoAllStage,'1')
         }
-        $credentialPresence=if($PublicWebRunner -and -not $script:CafeHomePlayV2){Get-CafeWebDoAllCredentialPresence $ProfileName}else{'required'}
+        $credentialPresence=if($PublicWebRunner -and -not $script:CafeHomePlayV2 -and (Test-CafeWebDoAllOptionalFaceitEnabled)){Get-CafeWebDoAllCredentialPresence $ProfileName}else{'required'}
         $skipFaceit=$credentialPresence -ceq 'missing'
         if($skipFaceit){
             $faceitDetail='Skipped logFc: no FACEIT credentials are saved for this profile on this PC. FACEIT and Anti-Cheat readiness were not verified.'
