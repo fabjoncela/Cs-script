@@ -75,8 +75,8 @@ function Install-CafeGitHubHomeController {
         $eligible=& $script:Core {
             param($root)
             $settings=Read-CafeManagedBytes (Join-Path $root 'DeviceSettings.json') 64KB
-            $home=[Text.UTF8Encoding]::new($false,$true).GetString($settings)|ConvertFrom-Json
-            if($home.Environment -cne 'HomePC'){return $false}
+            $homeEligibility=[Text.UTF8Encoding]::new($false,$true).GetString($settings)|ConvertFrom-Json
+            if($homeEligibility.Environment -cne 'HomePC'){return $false}
             $remote=Join-Path $root 'HomeRemote'
             Assert-CafeManagedPath (Join-Path $remote 'Device.json')
             $revoke=Join-Path $remote 'UnpairPending'
