@@ -898,6 +898,34 @@ function Invoke-CafeCommittedGitHubHomeAtSignIn {
     }
 }
 
+# Verify the current enrollment and plan the two protected replacements.
+# The independently verified installer owns the transaction; no writes here.
+function New-CafeGitHubHomeControllerRebindPlan($Context,[string]$Owner,[string]$CurrentController,[string]$NextController,[string]$ObservedRoute) {
+    if($CurrentController -cnotmatch '\A[a-f0-9]{64}\z' -or $NextController -cnotmatch '\A[a-f0-9]{64}\z' -or
+       $CurrentController -ceq $NextController){throw 'Expected distinct verified controller identities.'}
+    $record=Read-CafeGitHubHomeBootReceipt $Context $Owner $CurrentController
+    if($record.schema -ne 2){throw 'Only the original non-updating enrollment can be rebound here.'}
+    $policy=@{Owner=$Owner;Version=$record.version;Controller=$CurrentController;Legacy=$record.legacy}
+    $journal=Read-CafeHomeSignInJournal $Context $policy
+    if($journal.after -cne $ObservedRoute){throw 'The Windows startup route changed.'}
+    $legacy=& $script:Route {param($snapshot) Get-CafeApprovedLegacyArgumentsDigest $snapshot} $journal.before
+    if($legacy -cne $record.legacy){throw 'The legacy fallback no longer matches enrollment.'}
+    $record.controller=$NextController
+    $record.schema=3
+    $record.autoUpdates=$true
+    $journal.controller=$NextController
+    [pscustomobject]@{BaselineVersion=$record.version;BaselineSource=$record.source
+        ActiveBytes=[byte[]](Protect-CafeGitHubHomeBootRecord $Context $record)
+        JournalBytes=[byte[]](Protect-CafeHomeSignInJournal $Context $journal)}
+}
+
+function Protect-CafeGitHubHomeBootRecord($Context,$Record) {
+    Add-Type -AssemblyName System.Security
+    $clear=$script:Utf8.GetBytes((ConvertTo-Json -InputObject $Record -Compress))
+    $entropy=$script:Utf8.GetBytes('CafeGithubHomeBoot-v1|'+$Context.Root.ToUpperInvariant())
+    [Security.Cryptography.ProtectedData]::Protect($clear,$entropy,[Security.Cryptography.DataProtectionScope]::CurrentUser)
+}
+
 function Write-CafeGitHubHomeBootReceipt($Context,$Policy,$Slot) {
     if($Slot.Status -cne 'RetainedProofVerifiedHeld' -or $Slot.Version -cne $Policy.Version -or
        $Slot.SourceSha -cne $Policy.ApprovedSourceSha){throw 'Only the verified held Home slot can be committed.'}
@@ -915,9 +943,7 @@ function Write-CafeGitHubHomeBootReceipt($Context,$Policy,$Slot) {
     if($Policy.ContainsKey('AllowAutomaticHomeUpdates') -and $Policy.AllowAutomaticHomeUpdates -eq $true){
         $record.schema=3;$record.autoUpdates=$true
     }
-    $clear=$script:Utf8.GetBytes((ConvertTo-Json -InputObject $record -Compress))
-    $entropy=$script:Utf8.GetBytes('CafeGithubHomeBoot-v1|'+$Context.Root.ToUpperInvariant())
-    $bytes=[Security.Cryptography.ProtectedData]::Protect($clear,$entropy,[Security.Cryptography.DataProtectionScope]::CurrentUser)
+    $bytes=[byte[]](Protect-CafeGitHubHomeBootRecord $Context $record)
     $file=Join-Path $Context.Root 'github-home-active.v1'
     $temp=Join-Path $Context.Root ('.github-home-active-'+[guid]::NewGuid().ToString('N'))
     $stream=[IO.FileStream]::new($temp,'CreateNew','Write','None')

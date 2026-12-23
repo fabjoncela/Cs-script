@@ -207,6 +207,47 @@ try{
             if(-not $rejected){throw 'Existing Home boot receipt was overwritten.'}
         }finally{[IO.File]::Delete($boot)}
 
+        $rebindContext=$context.Clone()
+        $rebindContext.File=Join-Path $folder 'controller-rebind-test.v1'
+        $argument='-NoProfile -STA -WindowStyle Hidden -EncodedCommand QQ=='
+        $before=& $script:Route {
+            param($a)
+            ConvertTo-CafeRouteSnapshot ('<Task xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task"><Actions><Exec><Arguments>'+$a+'</Arguments></Exec></Actions></Task>') 'D:'
+        } $argument
+        $approve.ApprovedLegacyArgumentsSha256=& $script:Route {
+            param($snapshot) Get-CafeApprovedLegacyArgumentsDigest $snapshot
+        } $before
+        $newDigest='6'*64
+        $oldRow=[ordered]@{schema=1;owner=$policy.Owner;version=$policy.Version;controller=$policy.Controller
+            legacy=$approve.ApprovedLegacyArgumentsSha256;before=$before;after='exact committed managed task'}
+        try{
+            Write-CafeGitHubHomeBootReceipt $rebindContext $approve $slot
+            Write-CafeHomeSignInJournal $rebindContext $oldRow
+            foreach($observed in @('unrelated task change',$oldRow.before)){
+                $rejected=$false
+                try{$null=New-CafeGitHubHomeControllerRebindPlan $rebindContext $policy.Owner $policy.Controller $newDigest $observed}catch{$rejected=$true}
+                if(-not $rejected){throw 'Unexpected route authorized a rebind.'}
+            }
+            $oldBootHash=(Get-FileHash -LiteralPath $boot).Hash
+            $oldJournalHash=(Get-FileHash -LiteralPath $rebindContext.File).Hash
+            $plan=New-CafeGitHubHomeControllerRebindPlan $rebindContext $policy.Owner $policy.Controller $newDigest $oldRow.after
+            if((Get-FileHash -LiteralPath $boot).Hash -cne $oldBootHash -or (Get-FileHash -LiteralPath $rebindContext.File).Hash -cne $oldJournalHash){
+                throw 'Planning changed the current enrollment.'
+            }
+            [IO.File]::WriteAllBytes($boot,$plan.ActiveBytes)
+            [IO.File]::WriteAllBytes($rebindContext.File,$plan.JournalBytes)
+            $newBinding=Read-CafeGitHubHomeBootReceipt $rebindContext $policy.Owner $newDigest
+            $newJournal=Read-CafeHomeSignInJournal $rebindContext @{Owner=$policy.Owner;Version=$policy.Version;Controller=$newDigest;Legacy=$oldRow.legacy}
+            if($newBinding.schema -ne 3 -or -not $newBinding.autoUpdates -or $newBinding.version -cne $approve.Version -or
+               $newBinding.source -cne $approve.ApprovedSourceSha -or $newBinding.verifier -cne $approve.IndependentVerifierSha256 -or
+               $newBinding.root -cne $approve.IndependentRootSha256 -or $newJournal.before -cne $oldRow.before -or $newJournal.after -cne $oldRow.after){
+                throw 'Rebind changed the original runtime, trust or startup route.'
+            }
+            $rejected=$false
+            try{$null=Read-CafeGitHubHomeBootReceipt $rebindContext $policy.Owner $policy.Controller}catch{$rejected=$true}
+            if(-not $rejected){throw 'Old controller accepted the new boot receipt.'}
+        }finally{[IO.File]::Delete($boot);[IO.File]::Delete($rebindContext.File)}
+
         # The fixed startup route is not permitted to invoke the old agent
         # on a rejected receipt, nor keep runtime leases after clean quit.
         $script:FixtureBootStatus='RecoveryRequired'
