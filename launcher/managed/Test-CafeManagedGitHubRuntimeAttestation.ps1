@@ -1,4 +1,6 @@
 #Requires -Version 5.1
+# Keep this off in CI; this is for transport and proof intake review only.
+param([switch]$RuntimeIntakeOnly)
 $ErrorActionPreference='Stop'
 Set-StrictMode -Version Latest
 $repo=(Resolve-Path (Join-Path $PSScriptRoot '../..')).ProviderPath
@@ -271,48 +273,50 @@ try{
         if($back.Confirmed -cne $versions[0] -or $back.Pending -or $back.HighWater -cne $versions[1]){throw 'Rollback lost the confirmed fallback or high-water mark.'}
         Reject {Update-CafeGitHubPilotSelection @selectArgs -Operation Begin -Version $versions[1]} 'retry below high-water mark'
         $null=Update-CafeGitHubPilotSelection @selectArgs -Operation Begin -Version $versions[2]
-        $case=@{Child=$null;Mode='stale';Reads=0;Digest='';Started=0L}
-        $exe51=Join-Path $env:SystemRoot 'System32/WindowsPowerShell/v1.0/powershell.exe'
-        $restart={
-            param($release,$requested)
-            $case.Digest=(Get-FileHash -LiteralPath $release.AgentPath).Hash.ToLowerInvariant()
-            # The fixture uses native Windows creation ticks, which can
-            # round down relative to the supervisor's request timestamp.
-            Start-Sleep -Milliseconds 50
-            $case.Child=Start-Process -FilePath $exe51 -ArgumentList '-NoProfile -NonInteractive -Command "Start-Sleep -Seconds 20"' -WindowStyle Hidden -PassThru
-            $case.Started=$case.Child.StartTime.ToUniversalTime().Ticks
-            [pscustomobject]@{ProcessId=$case.Child.Id;ProcessStartedUtcTicks=$case.Started}
-        }.GetNewClosure()
-        $health={
-            param($release)
-            if($case.Child.HasExited){return}
-            $case.Reads++
-            $poll=[datetime]::UtcNow.Ticks
-            $pidValue=$case.Child.Id
-            $digest=$case.Digest
-            if($case.Mode -ceq 'stale' -or $case.Reads -eq 1){$poll=$case.Started-1}
-            elseif($case.Reads -eq 2){$pidValue++}
-            elseif($case.Reads -eq 3){$digest='0'*64}
-            [pscustomobject]@{BuildVersion=$release.Version;AgentSha256=$digest;Connected=$true;
-                ProcessId=$pidValue;ProcessStartedUtcTicks=$case.Started;LastSuccessfulPollUtcTicks=$poll}
-        }.GetNewClosure()
-        $adapter=@{RestartExpected=$restart;ReadHealth=$health}
-        try{
-            Reject {Update-CafeGitHubPilotSelection @selectArgs -Operation ConfirmFixture -Version $versions[2] -FixtureLifecycle $adapter} 'stale check-in'
-            $still=Update-CafeGitHubPilotSelection @selectArgs -Operation Read
-            if($still.Confirmed -cne $versions[0] -or $still.Pending -cne $versions[2]){throw 'Failed health prematurely committed the upgrade.'}
-        }finally{
-            if($case.Child){try{if(-not $case.Child.HasExited){$case.Child.Kill()};$null=$case.Child.WaitForExit(5000)}finally{$case.Child.Dispose();$case.Child=$null}}
+        if(-not $RuntimeIntakeOnly){
+            $case=@{Child=$null;Mode='stale';Reads=0;Digest='';Started=0L}
+            $exe51=Join-Path $env:SystemRoot 'System32/WindowsPowerShell/v1.0/powershell.exe'
+            $restart={
+                param($release,$requested)
+                $case.Digest=(Get-FileHash -LiteralPath $release.AgentPath).Hash.ToLowerInvariant()
+                # The fixture uses native Windows creation ticks, which can
+                # round down relative to the supervisor's request timestamp.
+                Start-Sleep -Milliseconds 50
+                $case.Child=Start-Process -FilePath $exe51 -ArgumentList '-NoProfile -NonInteractive -Command "Start-Sleep -Seconds 20"' -WindowStyle Hidden -PassThru
+                $case.Started=$case.Child.StartTime.ToUniversalTime().Ticks
+                [pscustomobject]@{ProcessId=$case.Child.Id;ProcessStartedUtcTicks=$case.Started}
+            }.GetNewClosure()
+            $health={
+                param($release)
+                if($case.Child.HasExited){return}
+                $case.Reads++
+                $poll=[datetime]::UtcNow.Ticks
+                $pidValue=$case.Child.Id
+                $digest=$case.Digest
+                if($case.Mode -ceq 'stale' -or $case.Reads -eq 1){$poll=$case.Started-1}
+                elseif($case.Reads -eq 2){$pidValue++}
+                elseif($case.Reads -eq 3){$digest='0'*64}
+                [pscustomobject]@{BuildVersion=$release.Version;AgentSha256=$digest;Connected=$true;
+                    ProcessId=$pidValue;ProcessStartedUtcTicks=$case.Started;LastSuccessfulPollUtcTicks=$poll}
+            }.GetNewClosure()
+            $adapter=@{RestartExpected=$restart;ReadHealth=$health}
+            try{
+                Reject {Update-CafeGitHubPilotSelection @selectArgs -Operation ConfirmFixture -Version $versions[2] -FixtureLifecycle $adapter} 'stale check-in'
+                $still=Update-CafeGitHubPilotSelection @selectArgs -Operation Read
+                if($still.Confirmed -cne $versions[0] -or $still.Pending -cne $versions[2]){throw 'Failed health prematurely committed the upgrade.'}
+            }finally{
+                if($case.Child){try{if(-not $case.Child.HasExited){$case.Child.Kill()};$null=$case.Child.WaitForExit(5000)}finally{$case.Child.Dispose();$case.Child=$null}}
+            }
+            $case.Mode='healthy'
+            $case.Reads=0
+            try{
+                $confirmed=Update-CafeGitHubPilotSelection @selectArgs -Operation ConfirmFixture -Version $versions[2] -FixtureLifecycle $adapter
+                if($case.Reads -lt 4 -or $confirmed.Confirmed -cne $versions[2] -or $confirmed.Pending -or $confirmed.HighWater -cne $versions[2]){throw 'Confirmation ignored process identity or fresh check-in.'}
+            }finally{
+                if($case.Child){try{if(-not $case.Child.HasExited){$case.Child.Kill()};$null=$case.Child.WaitForExit(5000)}finally{$case.Child.Dispose();$case.Child=$null}}
+            }
+            'PASS: disposable Windows worker PID and start time; stale, wrong-process and wrong-build health rejected before confirmation. No paired agent or task changed.'
         }
-        $case.Mode='healthy'
-        $case.Reads=0
-        try{
-            $confirmed=Update-CafeGitHubPilotSelection @selectArgs -Operation ConfirmFixture -Version $versions[2] -FixtureLifecycle $adapter
-            if($case.Reads -lt 4 -or $confirmed.Confirmed -cne $versions[2] -or $confirmed.Pending -or $confirmed.HighWater -cne $versions[2]){throw 'Confirmation ignored process identity or fresh check-in.'}
-        }finally{
-            if($case.Child){try{if(-not $case.Child.HasExited){$case.Child.Kill()};$null=$case.Child.WaitForExit(5000)}finally{$case.Child.Dispose();$case.Child=$null}}
-        }
-        'PASS: disposable Windows worker PID and start time; stale, wrong-process and wrong-build health rejected before confirmation. No paired agent or task changed.'
         & $m {
             param($folder)
             $script:FixturePublishedFolder=$folder
@@ -324,9 +328,10 @@ try{
                     $file=Get-Item -LiteralPath (Join-Path $script:FixturePublishedFolder $name)
                     $hash=(Get-FileHash -LiteralPath $file.FullName).Hash.ToLowerInvariant()
                     if($script:FixturePublishedMismatch -and $name -ceq 'runtime-proof.jsonl'){$hash='0'*64}
-                    $assets[$name]=@{Bytes=$file.Length;Sha256=$hash}
+                    $assets[$name]=@{Bytes=$file.Length;Sha256=$hash;
+                        Uri=[uri]('https://github.com/fabjoncela/Cs-script/releases/download/cafe-github-core-v'+$Version+'/'+$name)}
                 }
-                [pscustomobject]@{SourceSha=('1'*40);Tag=('cafe-github-core-v'+$Version);Assets=$assets}
+                [pscustomobject]@{SourceSha=('1'*40);Tag=('cafe-github-core-v'+$Version);Assets=$assets;Version=$Version}
             }
         } $dir
         $publishedArgs=$args.Clone()
@@ -369,6 +374,67 @@ try{
         [IO.File]::AppendAllText($heldSlot.LauncherPath,'modified')
         Reject {Open-CafePublishedGitHubRuntimeSlot @openArgs} 'retained proof does not approve changed extracted launcher'
 
+        Reject {& $m {
+            Read-CafeGitHubUpdateAsset ([uri]'https://github.com/fabjoncela/Cs-script/releases/download/cafe-github-home-v2026.12.23.2/cafe-home-runtime.zip') 1 'Core'
+        }} 'Core download refused an otherwise valid Home route before network access'
+        Reject {& $m {
+            Read-CafeGitHubUpdateAsset ([uri]'https://github.com/fabjoncela/Cs-script/releases/download/cafe-github-core-v2026.12.22.2/cafe-home-runtime.zip') 1 'Core'
+        }} 'Core download refused a Home asset on the Core tag'
+        # Exercise the Core offer/downloader seam using an isolated local
+        # store. Supply only mock transport and proof, not live update control.
+        $coreUpdateIntake=Join-Path $temp 'CoreUpdateIntake'
+        $null=[IO.Directory]::CreateDirectory($coreUpdateIntake)
+        & $m {
+            param($intake,$version)
+            $script:FixturePublishedIntake=$intake
+            $script:CoreUpdateVersion=$version
+            $script:CorruptCoreDownload=$true
+            $script:CoreFixtureDownloads=0
+            function script:Find-CafeGitHubCoreUpdate([string]$HighWaterVersion) {
+                if([version]$HighWaterVersion -ge [version]$script:CoreUpdateVersion){return}
+                Resolve-CafeImmutableGitHubRuntime -Family Core -Version $script:CoreUpdateVersion -MinimumVersion $HighWaterVersion
+            }
+            function script:Read-CafeGitHubUpdateAsset([uri]$Uri,[long]$Length,[string]$Family) {
+                if($Family -cne 'Core' -or $Uri.AbsolutePath -cnotmatch '/cafe-github-core-v[0-9.]+/'){
+                    throw 'Unexpected Core download family or route.'
+                }
+                $script:CoreFixtureDownloads++
+                $data=[IO.File]::ReadAllBytes((Join-Path $script:FixturePublishedFolder ([IO.Path]::GetFileName($Uri.AbsolutePath))))
+                if($script:CorruptCoreDownload){$data[0]=$data[0] -bxor 1}
+                return ,$data
+            }
+        } $coreUpdateIntake $args.Version
+        $coreUpdate=@{HighWaterVersion=$args.MinimumVersion;VerifierPath=$exe;TrustedRootPath=$root;
+            IndependentVerifierSha256=$args.IndependentVerifierSha256;IndependentRootSha256=$args.IndependentRootSha256}
+        $corruptRejected=$false
+        try{$null=Save-CafeGitHubCoreUpdateCandidate @coreUpdate}catch{
+            if($_.Exception.Message -cne 'Download differs from the immutable release.'){throw}
+            $corruptRejected=$true
+        }
+        if(-not $corruptRejected){throw 'Core intake accepted a corrupt download.'}
+        if(@([IO.Directory]::EnumerateFileSystemEntries($coreUpdateIntake)).Count -or
+           (& $m {$script:CoreFixtureDownloads}) -ne 1){throw 'Failed Core downloads did not clean up.'}
+        & $m {$script:CorruptCoreDownload=$false;$script:CoreFixtureDownloads=0}
+        $coreCandidate=Save-CafeGitHubCoreUpdateCandidate @coreUpdate
+        try{
+            if($coreCandidate.Status -cne 'RetainedProofVerifiedHeld' -or $coreCandidate.Family -cne 'Core' -or
+               $coreCandidate.Version -cne $args.Version -or $coreCandidate.AgentPath -or
+               [IO.File]::Exists((Join-Path (Split-Path $coreCandidate.LauncherPath) 'HomeRemote.ps1')) -or
+               [IO.File]::Exists((Join-Path $coreUpdateIntake 'current.json')) -or
+               (& $m {$script:CoreFixtureDownloads}) -ne 3){throw 'Core update staged extra files or changed the active store.'}
+            Reject {[IO.File]::AppendAllText($coreCandidate.LauncherPath,'modified')} 'cannot modify held Core candidate'
+        }finally{$coreCandidate.Dispose()}
+        $coreRetry=Save-CafeGitHubCoreUpdateCandidate @coreUpdate
+        try{
+            if($coreRetry.Status -cne 'RetainedProofVerifiedHeld' -or (& $m {$script:CoreFixtureDownloads}) -ne 3){
+                throw 'A cached Core candidate was not reverified without download.'
+            }
+        }finally{$coreRetry.Dispose()}
+        $coreUpdate.HighWaterVersion=$args.Version
+        if((Save-CafeGitHubCoreUpdateCandidate @coreUpdate) -cne 'UpToDate' -or
+           (& $m {$script:CoreFixtureDownloads}) -ne 3){throw 'Failure to honor the Core high-water floor.'}
+        'PASS: Core-only candidate intake, held proof and launcher, changed download rejected, no active pointer or Home payload.'
+
         $homeSrc=Join-Path $temp 'Home'
         [IO.File]::WriteAllText((Join-Path $homeSrc 'runtime-proof.jsonl'),'fixture proof')
         $homeIntake=Join-Path $temp 'HomeUpdateIntake'
@@ -397,7 +463,8 @@ try{
                 if($Family -cne 'Home'){throw 'Wrong update intake family.'}
                 $script:HomeIntakeFixture
             }
-            function script:Read-CafeGitHubUpdateAsset([uri]$Uri,[long]$Length) {
+            function script:Read-CafeGitHubUpdateAsset([uri]$Uri,[long]$Length,[string]$Family) {
+                if($Family -cne 'Home'){throw 'Wrong Home download family.'}
                 $data=[IO.File]::ReadAllBytes((Join-Path $script:HomeAssetSource ([IO.Path]::GetFileName($Uri.AbsolutePath))))
                 if($script:CorruptDownload){$data[0]=$data[0] -bxor 1}
                 return ,$data

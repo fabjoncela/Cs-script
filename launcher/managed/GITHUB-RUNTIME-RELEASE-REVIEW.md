@@ -100,6 +100,38 @@ proof, verifies provenance and draft digests, and never sets Home as Latest.
 The portable installer and Web Runner do not use this publisher.
 
 
+## Internet Cafe Core update intake (review only)
+
+Hosted `.15` setup and `.14` → `.15` transition evidence are both locked, but
+they do not attest today's ordinary BAT from GitHub `main`. The old setup
+uses the signed `.14` Core runtime and is not a bridge to a newer GitHub
+runtime. Do not put the old installer pins on a newer BAT or rewrite old BATs
+to force the `.15` offer. An unprepared Windows account without an independently
+authenticated setup must remain portable.
+
+The new `Save-CafeGitHubCoreUpdateCandidate` intake accepts the independently enrolled
+GitHub CLI and trust-root pins and the existing Core version high-water mark
+from its future trusted caller. It selects only an immutable `cafe-github-core`
+release above the floor. It retrieves the fixed manifest, archive and build
+proof, verifies their exact published digests and GitHub proof, materializes
+only the Core BAT, and returns held verified files to the caller. It does not
+persist enrollment, make a setup offer, launch a payload, replace the selected
+version, publish a release, install a Home Agent, or schedule background work.
+No existing launcher calls it. A missing or rejected offer cannot affect the
+last confirmed launcher. Home update discovery and Web Runner are unchanged.
+
+Run `Test-CafeManagedGitHubReleaseLocator.ps1` and
+`Test-CafeManagedGitHubRuntimeAttestation.ps1` on Windows PowerShell 5.1.
+`-RuntimeIntakeOnly` skips the unrelated inert worker timing exercise, not
+the Core or Home transport and staging fixtures. These fixtures do not
+establish release provenance or validate an actual installed upgrade.
+
+Next: build and independently verify a Core-only first installer, use a
+separate protected Core publisher, wire foreground Update → Yes and rollback
+to the verified stable entry, then repeat fresh standard-user Windows setup,
+offline launch, and a second verified update. Only after that should a new
+trusted portable transition be offered.
+
 ## Remaining integration gates (do not publish before completion)
 
 1. The integration branch joins the recovered Managed Home installer at 78f1bbb (with fixture repair c2106d6) and the GitHub runtime verifier. The recovered clean-install phases still use the legacy detached-signature store.
