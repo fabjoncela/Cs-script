@@ -89,8 +89,14 @@ try{
             $body=(@{origin=$origin;secret=$saved;launcher='C:\fixture\cafe.bat';allowed=@('open-cafe')}|ConvertTo-Json -Compress)
             [IO.File]::WriteAllText($route,$body,$script:Utf8)
             $tag=(Get-FileHash -LiteralPath $route -Algorithm SHA256).Hash.ToLowerInvariant()
+            # An inert, minimal signed verifier specimen: never executable.
+            $specimen=New-Object byte[] 128
+            $specimen[0]=0x4d;$specimen[1]=0x5a;$specimen[0x3c]=0x40;$specimen[0x40]=0x50;$specimen[0x41]=0x45
+            $exe=Join-Path $starter 'CafeHomeStartBroker.exe'
+            [IO.File]::WriteAllBytes($exe,$specimen)
+            $exeDigest=(Get-FileHash -LiteralPath $exe -Algorithm SHA256).Hash.ToLowerInvariant()
             $p=[ordered]@{schema=1;scope='CafeHomeStarterSettings';ownerSid=$sid;pairTag=$tag;origin=$origin
-                version='2026.12.19.15';agentSha256=('a'*64);starterSha256=('b'*64)}
+                version='2026.12.19.15';agentSha256=('a'*64);starterSha256=$exeDigest}
             try{
                 $key=Join-Path $starter 'starter-publisher.xml'
                 [IO.File]::WriteAllText($key,$rsa.ToXmlString($false),$script:Utf8)
@@ -98,6 +104,10 @@ try{
                 $proofBytes=$script:Utf8.GetBytes(($p|ConvertTo-Json -Compress))
                 [IO.File]::WriteAllBytes((Join-Path $starter 'starter-settings.json'),$proofBytes)
                 [IO.File]::WriteAllBytes((Join-Path $starter 'starter-settings.sig'),$rsa.SignData($proofBytes,[Security.Cryptography.HashAlgorithmName]::SHA256,[Security.Cryptography.RSASignaturePadding]::Pkcs1))
+                $cap=[ordered]@{schema=1;scope='CafeHomeStartBroker';action='start-home-agent';version=$p.version;sha256=$exeDigest;bytes=$specimen.Length}
+                $capBytes=$script:Utf8.GetBytes(($cap|ConvertTo-Json -Compress))
+                [IO.File]::WriteAllBytes((Join-Path $starter 'starter-capability.json'),$capBytes)
+                [IO.File]::WriteAllBytes((Join-Path $starter 'starter-capability.sig'),$rsa.SignData($capBytes,[Security.Cryptography.HashAlgorithmName]::SHA256,[Security.Cryptography.RSASignaturePadding]::Pkcs1))
             }finally{$rsa.Dispose()}
             $record=Read-CafeStarterSettingsPolicy $starter $pin $sid ('a'*64)
             & $assert ($record.origin -ceq $origin -and $record.pairTag -ceq $tag) 'Signed Settings binding must verify.'
@@ -141,6 +151,23 @@ try{
             $script:ManagedSettingsActor.Owner=$sid
             [IO.File]::AppendAllText($route,' ')
             & $assert ($null -eq (Enter-CafeManagedStarterMaintenanceAuthority $pin ('a'*64))) 'Managed Settings accepted a changed pairing under authentic old approval.'
+            $live=@{PairTag=(Get-FileHash -LiteralPath $route -Algorithm SHA256).Hash.ToLowerInvariant();Origin=$origin}
+            $adopt=Enter-CafeManagedStarterMaintenanceAuthority $pin ('a'*64) $live
+            try{
+                & $assert ($adopt -and $adopt.Historical -and $adopt.Files.Count -eq 6 -and $adopt.PairTag -ceq $live.PairTag) 'The genuine older Starter could not be authorized for local cleanup.'
+                & $reject {[IO.File]::AppendAllText((Join-Path $starter 'starter-capability.json'),' ')} 'Historical Starter capability is not retained.'
+            }finally{if($adopt){foreach($held in $adopt.Files){$held.Dispose()}}}
+            $wrong=$live.Clone();$wrong.PairTag=$tag
+            & $assert ($null -eq (Enter-CafeManagedStarterMaintenanceAuthority $pin ('a'*64) $wrong)) 'A stale managed-launch receipt authorized cleanup.'
+            $wrong=$live.Clone();$wrong.Origin='https://wrong.fixture-tailnet.ts.net'
+            & $assert ($null -eq (Enter-CafeManagedStarterMaintenanceAuthority $pin ('a'*64) $wrong)) 'Another managed origin authorized cleanup.'
+            [IO.File]::AppendAllText($exe,'tamper')
+            & $assert ($null -eq (Enter-CafeManagedStarterMaintenanceAuthority $pin ('a'*64) $live)) 'Changed historical helper authorized cleanup.'
+            [IO.File]::WriteAllBytes($exe,$specimen)
+            [IO.File]::Delete($exe)
+            $adopt=Enter-CafeManagedStarterMaintenanceAuthority $pin ('a'*64) $live
+            try{& $assert ($adopt -and $adopt.Historical) 'A confirmed Off marker does not allow retry after the exact helper was removed.'}
+            finally{if($adopt){foreach($held in $adopt.Files){$held.Dispose()}}}
             [IO.File]::WriteAllText($route,$body,$script:Utf8)
             [IO.File]::WriteAllText((Join-Path $home 'UnpairPending'),'fixture',$script:Utf8)
             & $assert ($null -eq (Enter-CafeManagedStarterMaintenanceAuthority $pin ('a'*64))) 'Managed Settings acted during pending unpair.'

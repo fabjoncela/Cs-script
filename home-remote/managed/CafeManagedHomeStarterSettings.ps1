@@ -29,13 +29,13 @@ function Open-HomeStarterSettingsClosure {
 }
 
 function Enter-CafeManagedStarterMaintenanceAuthority {
-    param([string]$PublisherPin,[string]$AgentPin)
+    param([string]$PublisherPin,[string]$AgentPin,[hashtable]$ManagedPair)
     $settings=Open-HomeStarterSettingsClosure
     if(-not $settings){return}
     $leases=$null
     try{
-        $leases=& $settings.Module {
-            param($publisher,$agent)
+        $claims=& $settings.Module {
+            param($publisher,$agent,$managed)
             $held=[Collections.Generic.List[IO.FileStream]]::new()
             $keep=$false
             try{
@@ -53,20 +53,60 @@ function Enter-CafeManagedStarterMaintenanceAuthority {
                 $p=& $script:Boot {param($h) Resolve-Artifact (Join-Path $h 'Device.json') $false} $paths.Home
                 $pair=[IO.FileStream]::new($p,'Open','Read','Read')
                 $held.Add($pair)
-                if(-not [CafeBootstrapIdentity]::SingleRegular($pair.SafeFileHandle) -or
-                   (Get-CafeStarterPairTag $paths.Home) -cne $policy.pairTag){return}
-                $null=Get-CafeStarterSettingsPairConfig $pair $policy.pairTag $policy.origin
-                # The managed release and legacy starter proof have different
-                # trust purposes. Neither may be repinned from the other.
-                $binding=Get-CafeStarterVerifiedSettingsBinding $paths $actor $publisher $agent -AllowOff
-                if(-not $binding.ContextVerified -or -not $binding.PrivateServeVerified -or
-                   $binding.OwnerSid -cne $actor.Owner -or $binding.PairTag -cne $policy.pairTag){return}
+                if(-not [CafeBootstrapIdentity]::SingleRegular($pair.SafeFileHandle)){return}
+                $pairTag=if($managed){$managed.PairTag}else{$policy.pairTag}
+                if($pairTag -cnotmatch '\A[a-f0-9]{64}\z' -or
+                   ($managed -and $managed.Origin -cne $policy.origin) -or
+                   (Get-CafeStarterPairTag $paths.Home) -cne $pairTag){return}
+                $null=Get-CafeStarterSettingsPairConfig $pair $pairTag $policy.origin
+                $stale=$policy.pairTag -cne $pairTag
+                if($stale){
+                    # Authentic historic owner policy proves *only* which
+                    # exact local artifact this owner may retire. It says
+                    # nothing about the present pair or remote capability.
+                    foreach($name in @('starter-capability.json','starter-capability.sig')){
+                        $p=& $script:Boot {param($root,$file) Resolve-Artifact (Join-Path $root $file) $false} $paths.Root $name
+                        $proof=[IO.FileStream]::new($p,'Open','Read','Read')
+                        $held.Add($proof)
+                        if(-not [CafeBootstrapIdentity]::SingleRegular($proof.SafeFileHandle)){return}
+                    }
+                    $hasExe=Test-CafeStarterSettingsRecordPresence $paths.Root 'CafeHomeStartBroker.exe'
+                    if($hasExe){
+                        $approvalEntry=Microsoft.PowerShell.Core\Get-Command Open-CafeHomeStartBroker -CommandType Function -ErrorAction Stop
+                        $verified=& $approvalEntry.Module {
+                            param($r,$pin,$ver)
+                            Open-CafeHomeStartBrokerApproval $r $pin $ver
+                        } $paths.Root $publisher $policy.version
+                        if(-not $verified){return}
+                        try{
+                            $verified.Lease.Position=0
+                            $sha=[Security.Cryptography.SHA256]::Create()
+                            try{$digest=[BitConverter]::ToString($sha.ComputeHash($verified.Lease)).Replace('-','').ToLowerInvariant()}
+                            finally{$sha.Dispose()}
+                            if($digest -cne $policy.starterSha256){return}
+                        }finally{$verified.Lease.Dispose()}
+                    }else{
+                        # An interrupted prior Remove can resume only with a
+                        # real durable Off marker and the historic proof.
+                        $barrier=& $script:Boot {param($r) return ,(Read-Artifact (Join-Path $r 'StarterOff') 128)} $paths.Root
+                        if([Text.Encoding]::UTF8.GetString($barrier) -cne 'Disabled locally.'){return}
+                    }
+                }else{
+                    $binding=Get-CafeStarterVerifiedSettingsBinding $paths $actor $publisher $agent -AllowOff
+                    if(-not $binding.ContextVerified -or -not $binding.PrivateServeVerified -or
+                       $binding.OwnerSid -cne $actor.Owner -or $binding.PairTag -cne $policy.pairTag){return}
+                }
                 $keep=$true
-                return ,$held.ToArray()
+                return @{Files=$held.ToArray();Root=$paths.Root;Home=$paths.Home;Boot=$script:Boot;
+                    Owner=$actor.Owner;Logon=$actor.Logon;Session=$actor.Session;PairTag=$pairTag;
+                    ExePin=$policy.starterSha256;Historical=$stale}
             }finally{if(-not $keep){foreach($file in $held){$file.Dispose()}}}
-        } $PublisherPin $AgentPin
-        if(@($leases).Count -ne 4){return}
-        $keep=@{Files=$leases;Closure=$settings}
+        } $PublisherPin $AgentPin $ManagedPair
+        if($claims -isnot [hashtable]){return}
+        $leases=$claims.Files
+        if(@($leases).Count -notin @(4,6)){return}
+        $keep=$claims
+        $keep.Closure=$settings
         $settings=$null
         $leases=$null
         return $keep
@@ -75,6 +115,75 @@ function Enter-CafeManagedStarterMaintenanceAuthority {
         if($leases){foreach($file in $leases){$file.Dispose()}}
         if($settings){foreach($file in $settings.Leases){$file.Dispose()}}
     }
+}
+
+function Invoke-CafeManagedStarterLocalRetirement($OwnerWindow,$Authority,[ValidateSet('Off','Remove')][string]$Choice,$LifecyclePins) {
+    $fences=$null
+    try{
+        if(-not (Test-CafeGitHubHomeSettingsLaunch)){return 'Unavailable'}
+        $message=if($Choice -ceq 'Remove'){
+            'Remove only the verified Home Starter on this PC? It will be turned off locally first. Cafe, your Home Agent, pairing, and Windows sign-in will stay unchanged.'
+        }else{
+            'Turn off the verified Home Starter on this PC? Cafe, your Home Agent, pairing, and Windows sign-in will stay unchanged.'
+        }
+        if($Authority.Historical){$message+=' This Starter belongs to an older pairing. Its old dashboard registration will not be contacted.'}
+        if([Windows.Forms.MessageBox]::Show($OwnerWindow,$message,'Home Starter Settings','YesNo','Question','Button2') -ne [Windows.Forms.DialogResult]::Yes){return 'NotApproved'}
+        if(-not (Test-CafeGitHubHomeSettingsLaunch)){return 'Unavailable'}
+        if($Choice -ceq 'Remove'){Initialize-CafePilotRemovalNative}
+        $step=& $Authority.Closure.Module {
+            param($scope,$remove)
+            $held=[Collections.Generic.List[IO.FileStream]]::new()
+            $off=$false;$keep=$false
+            try{
+                $paths=Get-CafeStarterSettingsPaths
+                $actor=Get-CafeStarterCurrentIdentity
+                if($paths.Root -ine $scope.Root -or $paths.Home -ine $scope.Home -or $actor.Owner -cne $scope.Owner -or
+                   $actor.Logon -cne $scope.Logon -or $actor.Session -ne $scope.Session -or -not (Test-CafeStarterDesktop $actor.Session)){
+                    return 'Unavailable'
+                }
+                $isHome=& $script:Boot {
+                    param($h,$encoding)
+                    $profile=[IO.Path]::GetDirectoryName($h)
+                    $settings=$encoding.GetString((Read-Artifact (Join-Path $profile 'DeviceSettings.json') 1MB))|ConvertFrom-Json
+                    return ($settings.Environment -ceq 'HomePC')
+                } $paths.Home $script:Utf8
+                if(-not $isHome){return 'Unavailable'}
+                $gate=Enter-CafeStarterSettingsFence $paths.Root
+                if(-not $gate){return 'DeferredBusy'}
+                $held.Add($gate)
+                if((& $script:Boot {param($h) Test-ArtifactExists (Join-Path $h 'UnpairPending')} $paths.Home) -or
+                   (Get-CafeStarterPairTag $paths.Home) -cne $scope.PairTag){return 'Unavailable'}
+                $status=Disable-CafeHomeStarterLocal -AuthorizedWindowsOwnerSid $actor.Owner -ExplicitLocalOptOut
+                if($status -cne 'LocalOptOutRecorded'){return 'Unavailable'}
+                $barrier=& $script:Boot {param($r) return ,(Read-Artifact (Join-Path $r 'StarterOff') 128)} $paths.Root
+                if([Text.Encoding]::UTF8.GetString($barrier) -cne 'Disabled locally.'){return 'Unavailable'}
+                $off=$true
+                if(-not $remove){return 'LocalOffRemoteUnconfirmed'}
+                $barrierPath=& $script:Boot {param($r) Resolve-Artifact (Join-Path $r 'StarterOff') $false} $paths.Root
+                $held.Add([IO.FileStream]::new($barrierPath,'Open','Read','Read'))
+                if(-not [CafeBootstrapIdentity]::SingleRegular($held[$held.Count-1].SafeFileHandle)){return 'LocalOffRemovalIncompleteRemoteUnconfirmed'}
+                foreach($leaf in @('starter-loop.lock','starter-lifecycle.lock')){
+                    $p=& $script:Boot {param($r,$n) Resolve-Artifact (Join-Path $r $n) $false $true} $paths.Root $leaf
+                    try{$f=[IO.FileStream]::new($p,'OpenOrCreate','ReadWrite','None')}
+                    catch [IO.IOException]{return 'LocalOffRemovalBusyRemoteUnconfirmed'}
+                    $held.Add($f)
+                    if(-not [CafeBootstrapIdentity]::SingleRegular($f.SafeFileHandle)){return 'LocalOffRemovalIncompleteRemoteUnconfirmed'}
+                }
+                $keep=$true
+                return @{Fences=$held}
+            }catch{if($off){return 'LocalOffRemovalIncompleteRemoteUnconfirmed'};return 'Unavailable'}
+            finally{if(-not $keep){for($n=$held.Count-1;$n -ge 0;$n--){$held[$n].Dispose()}}}
+        } $Authority ($Choice -ceq 'Remove')
+        if($step -is [string]){return $step}
+        if($step -isnot [hashtable]){return 'Unavailable'}
+        $fences=$step.Fences
+        try{
+            $delete={param($p,$b) [CafeStarterPilotRemoval]::DeleteExact($p,$b)}
+            $result=Invoke-CafePilotRemovalFiles $Authority.Boot $Authority.Root $Authority.ExePin $LifecyclePins $delete
+            return ('LocalOff'+$result+'RemoteUnconfirmed')
+        }catch{return 'LocalOffRemovalIncompleteRemoteUnconfirmed'}
+    }catch{return 'Unavailable'}
+    finally{if($fences){for($n=$fences.Count-1;$n -ge 0;$n--){$fences[$n].Dispose()}}}
 }
 
 function Invoke-CafeManagedHomeStarterMaintenance($OwnerWindow,[ValidateSet('Probe','Off','Remove')][string]$Choice) {
@@ -96,7 +205,6 @@ function Invoke-CafeManagedHomeStarterMaintenance($OwnerWindow,[ValidateSet('Pro
         try{$actual=[BitConverter]::ToString($sha.ComputeHash($legacy)).Replace('-','').ToLowerInvariant()}
         finally{$sha.Dispose()}
         if($actual -cne $hash){return 'ApprovalUnavailable'}
-        $PackageHash=$hash
         $legacy.Position=0
         $reader=[IO.StreamReader]::new($legacy,[Text.UTF8Encoding]::new($false,$true),$false,4096,$true)
         try{$source=$reader.ReadToEnd()}finally{$reader.Dispose()}
@@ -104,25 +212,22 @@ function Invoke-CafeManagedHomeStarterMaintenance($OwnerWindow,[ValidateSet('Pro
         $ast=[Management.Automation.Language.Parser]::ParseInput($source,[ref]$tokens,[ref]$errors)
         if($errors.Count){return 'ApprovalUnavailable'}
         foreach($name in @('Test-HomeManagedSafeItem','Get-HomeManagedFileDigest','Get-HomeManagedSetupPublisherPin',
-                           'Get-HomeStarterPinnedModuleSet','Get-HomeStarterSettingsClosurePins',
-                           'Invoke-HomeStarterSettingsChoiceFromWindow')){
+                           'Get-HomeStarterPinnedModuleSet','Get-HomeStarterSettingsClosurePins')){
             $match=@($ast.FindAll({param($node) $node -is [Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -ceq $name},$false))
             if($match.Count -ne 1){return 'ApprovalUnavailable'}
             . ([scriptblock]::Create($match[0].Extent.Text))
         }
         if(-not (Initialize-CafeHomeStarterPilotWindowsSecurity)){return 'ApprovalUnavailable'}
         $publisher=Get-HomeManagedSetupPublisherPin
-        $authority=Enter-CafeManagedStarterMaintenanceAuthority $publisher $hash
+        $pairContext=Get-CafeGitHubHomeSettingsPair
+        if($pairContext -isnot [hashtable]){return 'ApprovalUnavailable'}
+        $authority=Enter-CafeManagedStarterMaintenanceAuthority $publisher $hash $pairContext
         if(-not $authority){return 'ApprovalUnavailable'}
-        if($Choice -ceq 'Probe'){return 'Ready'}
-        if(-not (Test-CafeGitHubHomeSettingsLaunch)){return 'Unavailable'}
-        if($Choice -ceq 'Off'){
-            return (Invoke-HomeStarterSettingsChoiceFromWindow 'Disable' $OwnerWindow)
+        if($Choice -ceq 'Probe'){
+            if($authority.Historical){return 'HistoricLocalOnly'}
+            return 'Ready'
         }
-        if($Choice -ceq 'Remove'){
-            return (Invoke-CafePilotStarterRemoval $OwnerWindow $publisher $hash (Get-HomeStarterPinnedModuleSet))
-        }
-        return 'Unavailable'
+        return (Invoke-CafeManagedStarterLocalRetirement $OwnerWindow $authority $Choice (Get-HomeStarterPinnedModuleSet))
     }catch{return 'ApprovalUnavailable'}
     finally{
         if($authority){
@@ -148,16 +253,20 @@ function Show-CafeManagedHomeStarterSettings($Parent) {
         $remove.Text='Remove Home Starter'
         $remove.SetBounds(264,16,260,36)
         $form.Controls.AddRange(@($off,$remove,$note))
-        $ready=(Invoke-CafeManagedHomeStarterMaintenance $form Probe) -ceq 'Ready'
+        $probe=Invoke-CafeManagedHomeStarterMaintenance $form Probe
+        $ready=$probe -cin @('Ready','HistoricLocalOnly')
         $off.Enabled=$ready
         $remove.Enabled=$ready
-        $note.Text=if($ready){'These controls affect only the optional Home Starter. Cafe, your Home Agent, pairing, and Windows sign-in stay unchanged.'}
-            else{'The installed Starter could not be verified for this Windows account and current pairing. No changes were made.'}
+        $note.Text=if($probe -ceq 'HistoricLocalOnly'){
+            'This verified Starter belongs to an older pairing. You can turn it off or remove it on this PC only. Your current Home Agent and pairing are not changed.'
+        }elseif($ready){
+            'These controls affect only the optional Home Starter on this PC. Your current Home Agent, pairing, and Windows sign-in stay unchanged.'
+        }else{'The installed Starter or this Managed Home pairing could not be verified. No changes were made.'}
         $onAction={
             param($choice)
             $result=Invoke-CafeManagedHomeStarterMaintenance $form $choice
             if($result -ceq 'ApprovalUnavailable'){
-                $note.Text='No changes made. This Starter approval is unavailable or no longer matches the current pairing.'
+                $note.Text='No changes made. The Starter files or current Managed Home pairing could not be verified.'
                 $off.Enabled=$false
                 $remove.Enabled=$false
             }else{

@@ -238,9 +238,12 @@ try{
             $null=[IO.Directory]::CreateDirectory($intake)
             $payload=Join-Path $intake 'cafe.bat'
             $marker=Join-Path $intake 'fixture-ran'
+            $pairSha=(Get-FileHash -LiteralPath $configPath -Algorithm SHA256).Hash.ToLowerInvariant()
             $code=@('@echo off','# POWERSHELL_GUI',
                 '& { $path=''sentinel''; $desktop=$null; $launcher=$null; if(-not (Test-CafeGitHubHomeSettingsLaunch)){exit 23} }',
-                '$env:CAFE_MANAGED_LAUNCH=''0''; if(Test-CafeGitHubHomeSettingsLaunch){exit 24}',
+                ('$handed=Get-CafeGitHubHomeSettingsPair; if(-not $handed -or $handed.PairTag -cne '''+$pairSha+''' -or $handed.Origin -cne ''test-only''){exit 25}'),
+                'if($env:CAFE_HOME_SETTINGS_PAIR_SHA -or $env:CAFE_HOME_SETTINGS_PAIR_ORIGIN){exit 26}',
+                '$env:CAFE_MANAGED_LAUNCH=''0''; if((Test-CafeGitHubHomeSettingsLaunch) -or (Get-CafeGitHubHomeSettingsPair)){exit 24}',
                 ('[IO.File]::WriteAllText('''+$marker.Replace("'","''")+''',''fixture'')'))
             [IO.File]::WriteAllText($payload,($code -join ([string][char]13+[char]10)),$utf8)
             $patched=$fn.Extent.Text.Replace("Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) 'CafeLauncher'","'"+$rootForChild.Replace("'","''")+"'")

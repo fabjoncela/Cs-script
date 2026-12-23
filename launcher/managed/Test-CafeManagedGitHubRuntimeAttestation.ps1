@@ -62,7 +62,7 @@ try{
        [regex]::Replace($restored,$strip,$diffMarker) -cne $sourceText){
         throw 'Home build changed outside the release version and fixed Settings payload.'
     }
-    foreach($definition in @('Show-CafeManagedHomeStarterSettings','Invoke-CafeManagedHomeStarterMaintenance','Invoke-CafePilotStarterRemoval')){
+    foreach($definition in @('Show-CafeManagedHomeStarterSettings','Invoke-CafeManagedHomeStarterMaintenance','Invoke-CafeManagedStarterLocalRetirement')){
         if($candidateBat -cnotmatch ('(?m)^function '+[regex]::Escape($definition)+'\b')){throw "Missing packaged Settings method: $definition"}
     }
     if($candidateBat -cmatch '(?m)^function Open-CafeHomeStarterPilotControl\b'){throw 'Packaged the legacy Settings enrollment entry.'}
