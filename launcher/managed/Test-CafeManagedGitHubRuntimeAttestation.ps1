@@ -290,6 +290,59 @@ try{
         [IO.File]::AppendAllText($heldSlot.LauncherPath,'modified')
         Reject {Open-CafePublishedGitHubRuntimeSlot @openArgs} 'retained proof does not approve changed extracted launcher'
 
+        $homeSrc=Join-Path $temp 'Home'
+        [IO.File]::WriteAllText((Join-Path $homeSrc 'runtime-proof.jsonl'),'fixture proof')
+        $homeIntake=Join-Path $temp 'HomeUpdateIntake'
+        $null=[IO.Directory]::CreateDirectory($homeIntake)
+        & $m {
+            param($source,$intake,$version)
+            $script:HomeAssetSource=$source
+            $script:HomeIntakeFixture=$intake
+            $script:HomeUpdateVersion=$version
+            $script:CorruptDownload=$true
+            function script:Resolve-CafeImmutableGitHubRuntime($Family,$Version,$MinimumVersion) {
+                if($Family -cne 'Home' -or $Version -cne $script:HomeUpdateVersion -or $MinimumVersion -cne '2025.01.01.1'){throw 'Unexpected fixture offer.'}
+                $assets=@{}
+                foreach($name in @('cafe-home-runtime.manifest.json','cafe-home-runtime.zip','runtime-proof.jsonl')){
+                    $file=Get-Item -LiteralPath (Join-Path $script:HomeAssetSource $name)
+                    $assets[$name]=@{Bytes=$file.Length;Sha256=(Get-FileHash -LiteralPath $file.FullName).Hash.ToLowerInvariant();
+                        Uri=[uri]('https://github.com/fabjoncela/Cs-script/releases/download/cafe-github-home-v'+$Version+'/'+$name)}
+                }
+                [pscustomobject]@{SourceSha=('1'*40);Tag=('cafe-github-home-v'+$Version);Assets=$assets;Version=$Version}
+            }
+            function script:Find-CafeGitHubHomeUpdate($CurrentVersion) {
+                if($CurrentVersion -ceq $script:HomeUpdateVersion){return}
+                Resolve-CafeImmutableGitHubRuntime -Family Home -Version $script:HomeUpdateVersion -MinimumVersion $CurrentVersion
+            }
+            function script:Get-CafePublishedRuntimeIntakeRoot([string]$Family,[switch]$ReadOnly) {
+                if($Family -cne 'Home'){throw 'Wrong update intake family.'}
+                $script:HomeIntakeFixture
+            }
+            function script:Read-CafeGitHubUpdateAsset([uri]$Uri,[long]$Length) {
+                $data=[IO.File]::ReadAllBytes((Join-Path $script:HomeAssetSource ([IO.Path]::GetFileName($Uri.AbsolutePath))))
+                if($script:CorruptDownload){$data[0]=$data[0] -bxor 1}
+                return ,$data
+            }
+        } $homeSrc $homeIntake $fixtures.Home.Version
+        $update=@{CurrentVersion='2025.01.01.1';VerifierPath=$exe;TrustedRootPath=$root;
+            IndependentVerifierSha256=$args.IndependentVerifierSha256;IndependentRootSha256=$args.IndependentRootSha256}
+        Reject {Save-CafeGitHubHomeUpdateCandidate @update} 'corrupt downloaded asset'
+        if(@([IO.Directory]::EnumerateFileSystemEntries($homeIntake)).Count){throw 'An unsuccessful download left a slot or scratch files.'}
+        & $m {$script:CorruptDownload=$false}
+        $homeSlot=Save-CafeGitHubHomeUpdateCandidate @update
+        try{
+            if($homeSlot.Status -cne 'RetainedProofVerifiedHeld' -or $homeSlot.Version -cne $fixtures.Home.Version -or -not $homeSlot.AgentPath){
+                throw 'Expected an attested Home update slot with held payloads.'
+            }
+        }finally{$homeSlot.Dispose()}
+        if(@([IO.Directory]::EnumerateFileSystemEntries($homeIntake)).Count -ne 1){throw 'Update staging wrote outside its single candidate slot.'}
+        $retry=Save-CafeGitHubHomeUpdateCandidate @update
+        try{if($retry.Status -cne 'RetainedProofVerifiedHeld'){throw 'A staged immutable candidate did not reverify.'}}finally{$retry.Dispose()}
+        [IO.File]::AppendAllText($homeSlot.AgentPath,'modified')
+        Reject {Save-CafeGitHubHomeUpdateCandidate @update} 'locally modified Home candidate'
+        $update.CurrentVersion=$fixtures.Home.Version
+        if((Save-CafeGitHubHomeUpdateCandidate @update) -cne 'UpToDate'){throw 'Update staging did not skip the installed version.'}
+
         [IO.File]::AppendAllText($exe,'modified')
         Reject {Test-CafeGitHubRuntimeRelease @args} 'modified verifier'
         [IO.File]::WriteAllText($exe,'inert unsigned fixture')
