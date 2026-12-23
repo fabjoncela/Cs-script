@@ -35,7 +35,8 @@ namespace CafeLauncher.ManagedHomeStarter {
                     string nonce = null;
                     if (trial) {
                         if (!Console.IsInputRedirected || !Console.IsOutputRedirected) return 65;
-                        nonce = ReadAsciiLine(Console.In, 64);
+                        using (var input = ReadyProbe.OpenAsciiProtocolInput())
+                            nonce = ReadAsciiLine(input, 64);
                         if (nonce == null || !Regex.IsMatch(nonce, @"\A[a-f0-9]{64}\z")) return 65;
                     }
                     return Run(ReadResources(), local, id.User, self.Id, nonce);

@@ -17,7 +17,8 @@ namespace CafeLauncher.ManagedHomeStarter {
             if (String.Equals(Environment.GetEnvironmentVariable("CAFE_LAUNCHER_TEST_MODE"), "1", StringComparison.Ordinal)) return 65;
             try {
                 using (var self = Process.GetCurrentProcess())
-                using (var user = WindowsIdentity.GetCurrent()) {
+                using (var user = WindowsIdentity.GetCurrent())
+                using (var input = OpenAsciiProtocolInput()) {
                     string path = self.MainModule.FileName;
 #if CAFE_MANAGED_STARTER_PROBE_FIXTURE
                     if (!String.Equals(Path.GetFileName(path), "CafeHomeStartBroker.ReadinessFixture.exe", StringComparison.Ordinal)) return 65;
@@ -32,7 +33,7 @@ namespace CafeLauncher.ManagedHomeStarter {
                     for (string item = path; !String.IsNullOrEmpty(item); item = Path.GetDirectoryName(item)) {
                         if ((File.GetAttributes(item) & FileAttributes.ReparsePoint) != 0) return 65;
                     }
-                    string request = ReadBoundedLine(Console.In, 160);
+                    string request = ReadBoundedLine(input, 160);
                     if (request == null || !Regex.IsMatch(request, @"\ACafeHomeStarterPrepare-v1:[a-f0-9]{64}\z")) return 66;
                     string nonce = request.Substring("CafeHomeStarterPrepare-v1:".Length);
                     string digest;
@@ -47,9 +48,16 @@ namespace CafeLauncher.ManagedHomeStarter {
                     Console.Out.Flush();
                     // Stay alive until the verified parent has compared the
                     // process identity. EOF is an abort, not activation.
-                    return String.Equals(ReadBoundedLine(Console.In, 4), "OK", StringComparison.Ordinal) ? 0 : 67;
+                    return String.Equals(ReadBoundedLine(input, 4), "OK", StringComparison.Ordinal) ? 0 : 67;
                 }
             } catch { return 68; }
+        }
+
+        // .NET Framework can emit a UTF-8 preamble when Process.Start
+        // builds the redirected stdin StreamWriter. Consume only that known
+        // preamble, never infer an arbitrary encoding or loosen ASCII grammar.
+        internal static TextReader OpenAsciiProtocolInput() {
+            return new StreamReader(Console.OpenStandardInput(), new System.Text.UTF8Encoding(true, true), false, 128, true);
         }
 
         private static string ReadBoundedLine(TextReader reader, int limit) {

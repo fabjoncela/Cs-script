@@ -18,6 +18,17 @@ try{
     if($ready -cne 'NativeProbeVerifiedNotActivated'){
         throw "Actual Windows probe rejected the fixture: $ready (phase=$($trace.Phase), exit=$($trace.ExitCode), error=$($trace.ErrorType))."
     }
+    # Reproduce the hosted PowerShell console's UTF-8 stdin preamble.
+    $originalEncoding=[Console]::InputEncoding
+    try{
+        [Console]::InputEncoding=[Text.Encoding]::UTF8
+        if([Console]::InputEncoding.GetPreamble().Length -ne 3){throw 'UTF-8 preamble fixture was not configured.'}
+        $wireTrace=@{Phase='Preflight';ExitCode=$null;ErrorType=''}
+        $utf8=& $module {param($x,$v,$h,$t) Invoke-CafeStarterNativeProbeAtHeldFile $x $v $h -Fixture -FixtureTrace $t} $held $version $digest $wireTrace
+        if($utf8 -cne 'NativeProbeVerifiedNotActivated'){
+            throw "Hosted-style UTF-8 wire failed: $utf8 (phase=$($wireTrace.Phase), exit=$($wireTrace.ExitCode), error=$($wireTrace.ErrorType))."
+        }
+    }finally{[Console]::InputEncoding=$originalEncoding}
     $wrong=& $module {param($x,$v) Invoke-CafeStarterNativeProbeAtHeldFile $x $v ('0'*64) -Fixture} $held $version
     if($wrong -cne 'NotVerified'){throw 'Wrong binary digest started a probe.'}
     $wrong=& $module {param($x,$h) Invoke-CafeStarterNativeProbeAtHeldFile $x '2026.12.24.2' $h -Fixture} $held $digest
