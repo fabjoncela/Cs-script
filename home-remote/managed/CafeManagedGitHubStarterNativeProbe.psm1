@@ -88,8 +88,9 @@ function Invoke-CafeHeldStarterReadinessProbe($Seed,[scriptblock]$StillOwnsDorma
     return $result
 }
 
-function Invoke-CafeHeldStarterNativeTrial($Seed,[string]$Nonce,[scriptblock]$StillOwnsDormantRoute,[string]$ExpectedPairTag){
+function Invoke-CafeHeldStarterNativeTrial($Seed,[string]$Nonce,[scriptblock]$StillOwnsDormantRoute,[string]$ExpectedPairTag,[hashtable]$Tracking){
     $child=$null
+    if($Tracking){$Tracking.SpawnInitiated=$false;$Tracking.Terminated=$false}
     try{
         if(-not $Seed -or $Seed.Status -cnotin @('DormantSeedProofVerifiedHeld','RetainedStarterProofVerifiedHeld') -or $Seed.Family -cne 'Starter' -or
            $Nonce -cnotmatch '\A[a-f0-9]{64}\z' -or -not (& $StillOwnsDormantRoute) -or
@@ -109,6 +110,7 @@ function Invoke-CafeHeldStarterNativeTrial($Seed,[string]$Nonce,[scriptblock]$St
         $start.EnvironmentVariables['LOCALAPPDATA']=$local
         $start.EnvironmentVariables['TEMP']=[IO.Path]::GetTempPath()
         $start.EnvironmentVariables['TMP']=$start.EnvironmentVariables['TEMP']
+        if($Tracking){$Tracking.SpawnInitiated=$true}
         $child=[Diagnostics.Process]::Start($start)
         if(-not $child){return}
         $process=[Diagnostics.Process]::GetCurrentProcess()
@@ -130,7 +132,10 @@ function Invoke-CafeHeldStarterNativeTrial($Seed,[string]$Nonce,[scriptblock]$St
     }catch{return}
     finally{
         if($child){
+            $forcedCleanup=$false
+            try{$forcedCleanup=-not $child.HasExited}catch{$forcedCleanup=$true}
             try{if(-not $child.HasExited){$child.Kill();$null=$child.WaitForExit(2000)}}catch{}
+            if($Tracking -and -not $forcedCleanup){try{$Tracking.Terminated=$child.HasExited}catch{}}
             $child.Dispose()
         }
     }

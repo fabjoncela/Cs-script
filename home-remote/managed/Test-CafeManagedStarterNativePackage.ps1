@@ -50,6 +50,13 @@ try{
     if($errors){throw ($errors -join '; ')}
     $signin=Import-Module (Join-Path $PSScriptRoot 'CafeManagedGitHubHomeSignIn.psm1') -PassThru -DisableNameChecking
     $exit=& $signin {Get-Command Test-CafeStarterCreatedProcessExited}
+    $absent=& $signin {Get-Command Test-CafeStarterLaunchDefinitelyAbsent}
+    if(-not (& $absent @{SpawnInitiated=$false;DefinitePreflightFailure=$true} $null $exe ('c'*64))){
+        throw 'Definite failure before CreateProcess did not allow retained recovery.'
+    }
+    if(& $absent @{SpawnInitiated=$true;DefinitePreflightFailure=$false} $null $exe ('c'*64)){
+        throw 'Uncertain launch without an exact witness allowed rollback.'
+    }
     $ps=Join-Path ([Environment]::SystemDirectory) 'WindowsPowerShell\v1.0\powershell.exe'
     $slow=[Diagnostics.ProcessStartInfo]::new($ps,'-NoProfile -NonInteractive -Command "Start-Sleep -Milliseconds 800"')
     $slow.UseShellExecute=$false;$slow.CreateNoWindow=$true

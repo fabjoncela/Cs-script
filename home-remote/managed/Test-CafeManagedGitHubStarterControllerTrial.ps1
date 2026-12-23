@@ -3,7 +3,7 @@ Set-StrictMode -Version Latest
 $ErrorActionPreference='Stop'
 $m=Import-Module (Join-Path $PSScriptRoot 'CafeManagedGitHubStarterControllerTrial.psm1') -Force -PassThru
 $run=& $m {Get-Command Invoke-CafeManagedStarterSwitchCore}
-foreach($scenario in @('Healthy','CommitReplyLost','BadHealth','StopUncertain','UnknownJournal','TurnedOff','ParkUncertain','NoTrial','UncertainStart')){
+foreach($scenario in @('Healthy','CommitReplyLost','BadHealth','StopUncertain','UnknownJournal','TurnedOff','ParkUncertain','NoTrial','UncertainStart','TrialUnknownExit')){
     $c=@{State='RetainedConfirmed';On=$true;Park=0;Start=0;Stop=0;Recover=0;Restore=0}
     $check={if($c.On){'Eligible'}else{'Off'}}.GetNewClosure()
     $begin={$c.State='PendingExactTrial';'PendingHealthReview'}.GetNewClosure()
@@ -11,7 +11,9 @@ foreach($scenario in @('Healthy','CommitReplyLost','BadHealth','StopUncertain','
     $start={
         $c.Start++
         if($scenario -ceq 'UncertainStart'){throw 'Start acknowledgement lost'}
-        if($scenario -cne 'NoTrial'){@{Status='ExactTrialStarted'}}
+        if($scenario -ceq 'NoTrial'){return @{Status='ExactTrialUnavailable';ProvenNotRunning=$true}}
+        if($scenario -ceq 'TrialUnknownExit'){return @{Status='ExactTrialUnavailable';ProvenNotRunning=$false}}
+        return @{Status='ExactTrialStarted'}
     }.GetNewClosure()
     $health={
         param($proc)
@@ -24,7 +26,8 @@ foreach($scenario in @('Healthy','CommitReplyLost','BadHealth','StopUncertain','
         param($proc)
         $c.Stop++
         if($scenario -cin @('StopUncertain','UncertainStart')){return}
-        if($proc){'ExactTrialStopped'}else{'NoTrialObserved'}
+        if($proc -and ($proc.Status -ceq 'ExactTrialStarted' -or $proc.ProvenNotRunning -eq $true)){'ExactTrialStopped'}
+        elseif(-not $proc){'NoTrialObserved'}
     }.GetNewClosure()
     $recover={$c.Recover++;$c.State='RetainedConfirmed';'RolledBackToRetained'}.GetNewClosure()
     $restore={$c.Restore++}.GetNewClosure()
@@ -36,7 +39,7 @@ foreach($scenario in @('Healthy','CommitReplyLost','BadHealth','StopUncertain','
         {$_ -cin @('BadHealth','NoTrial')} {
             if($c.State -cne 'RetainedConfirmed' -or $c.Stop -ne 1 -or $c.Recover -ne 1 -or $c.Restore -ne 1){throw "Verified parked slot not recovered: $scenario"}
         }
-        {$_ -cin @('StopUncertain','UnknownJournal','UncertainStart')} {
+        {$_ -cin @('StopUncertain','UnknownJournal','UncertainStart','TrialUnknownExit')} {
             if($c.State -cne 'PendingExactTrial' -or $c.Recover -or $c.Restore){throw "Uncertain state could start another peer: $scenario"}
         }
         'TurnedOff' {

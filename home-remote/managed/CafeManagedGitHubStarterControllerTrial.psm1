@@ -9,7 +9,7 @@ function Invoke-CafeManagedStarterSwitchCore([scriptblock]$Check,[scriptblock]$B
     [scriptblock]$ParkRetained,[scriptblock]$StartTrial,[scriptblock]$ObserveHealth,
     [scriptblock]$Confirm,[scriptblock]$InspectExactDecision,[scriptblock]$StopExactTrial,
     [scriptblock]$Recover,[scriptblock]$RestoreRetained){
-    $pending=$false;$oldParked=$false;$trial=$null
+    $pending=$false;$oldParked=$false;$trial=$null;$trialInvoked=$false
     try{
         if((& $Check) -cne 'Eligible'){return 'Deferred'}
         if((& $Begin) -cne 'PendingHealthReview'){return 'Deferred'}
@@ -20,6 +20,7 @@ function Invoke-CafeManagedStarterSwitchCore([scriptblock]$Check,[scriptblock]$B
         if((& $ParkRetained) -cne 'ExclusiveRetainedParked'){return 'RetainedNotParked'}
         $oldParked=$true
         if((& $Check) -cne 'Eligible'){return 'AuthorityEndedBeforeTrial'}
+        $trialInvoked=$true
         $trial=& $StartTrial
         if(-not $trial -or $trial.Status -cne 'ExactTrialStarted'){return 'TrialNotStarted'}
         $health=& $ObserveHealth $trial
@@ -38,7 +39,8 @@ function Invoke-CafeManagedStarterSwitchCore([scriptblock]$Check,[scriptblock]$B
             if($decision -ceq 'PendingExactTrial'){
                 $mayRecover=$false
                 try{
-                    $mayRecover=if($trial){(& $StopExactTrial $trial) -ceq 'ExactTrialStopped'}else{(& $StopExactTrial $null) -ceq 'NoTrialObserved'}
+                    $mayRecover=if($trial){(& $StopExactTrial $trial) -ceq 'ExactTrialStopped'}
+                        elseif(-not $trialInvoked){(& $StopExactTrial $null) -ceq 'NoTrialObserved'}else{$false}
                 }catch{}
                 if($mayRecover){
                     $restoredSelection=$false

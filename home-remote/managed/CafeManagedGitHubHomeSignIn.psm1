@@ -923,8 +923,10 @@ function Invoke-CafeCommittedStarterMaintenance($Boot){
         }.GetNewClosure()
         $start={
             param($new,$n)
-            $result=& $nativeTrial $new $n $canSwitch $pairTag
+            $facts=@{SpawnInitiated=$false;Terminated=$false}
+            $result=& $nativeTrial $new $n $canSwitch $pairTag $facts
             if($result){return @{Status='ExactTrialStarted';Ready=$result}}
+            return @{Status='ExactTrialUnavailable';ProvenNotRunning=(-not $facts.SpawnInitiated -or $facts.Terminated)}
         }.GetNewClosure()
         $health={
             param($new,$peer,$n)
@@ -939,13 +941,17 @@ function Invoke-CafeCommittedStarterMaintenance($Boot){
             # The exact trial is bounded, non-dispatching and returned only
             # after observed exit. Retake the exclusive loop as independent
             # evidence before any rollback can restart the retained receiver.
-            if(& $free){if($peer){return 'ExactTrialStopped'};return 'NoTrialObserved'}
+            if(& $free){
+                if(-not $peer){return 'NoTrialObserved'}
+                if($peer.Status -ceq 'ExactTrialStarted' -or ($peer.Status -ceq 'ExactTrialUnavailable' -and $peer.ProvenNotRunning -is [bool] -and $peer.ProvenNotRunning)){return 'ExactTrialStopped'}
+            }
         }.GetNewClosure()
         $restore={param($old) & $startConfirmed $Boot.Record.owner $Boot.Record.controller}.GetNewClosure()
         $status=& $supervisor {param($b,$f,$p,$r,$a,$c,$n) Invoke-CafeManagedStarterControllerTrial $b $f $p $r $a $c $n} $Boot $fence $pair $receipt $active $candidate @{
             Check=$check;Park=$park;Start=$start;Health=$health;Stop=$stop;Restore=$restore}
         if($status -ceq 'StarterUpdateVerified' -and (& $canSwitch)){
-            $started=& $startConfirmed $Boot.Record.owner $Boot.Record.controller -ReturnLaunchWitness
+            $tracking=@{SpawnInitiated=$false;DefinitePreflightFailure=$false}
+            $started=& $startConfirmed $Boot.Record.owner $Boot.Record.controller -ReturnLaunchWitness -LaunchTracking $tracking
             if($started -is [pscustomobject] -and $started.Status -ceq 'LaunchRequested'){
                 $launchWitness=$started
                 $proof=New-CafeHomeStarterTrayLifecycle $Boot
@@ -961,12 +967,18 @@ function Invoke-CafeCommittedStarterMaintenance($Boot){
             # Never guess from a missing heartbeat or kill an incumbent.
             # Only proven vacancy under the fixed loop fence authorizes the
             # previous held slot to become committed again.
-            if((& $canSwitch) -and (Test-CafeStarterCreatedProcessExited $launchWitness $candidate.Exe.Name $candidate.ExeSha) -and (& $free)){
-                $missing=@{Status='ConfirmedExactReceiverAbsent';Version=$candidate.Version;ExeSha=$candidate.ExeSha;PairTag=$pairTag}
-                $restored=& $state {
-                    param($b,$f,$p,$r,$a,$c,$h)
-                    Invoke-CafeGitHubStarterSelectionReview $b $f $p $r $a RestoreAfterConfirmedStartFailure $c '' $h
-                } $Boot $fence $pair $receipt $active $candidate $missing
+            $provenAbsent=Test-CafeStarterLaunchDefinitelyAbsent $tracking $launchWitness $candidate.Exe.Name $candidate.ExeSha
+            if((& $canSwitch) -and $provenAbsent){
+                $dispatch=Enter-CafeStarterDispatchFence $root
+                if(-not $dispatch){return 'ConfirmedTrialLaunchUnverified'}
+                try{
+                    if(-not (& $free)){return 'ConfirmedTrialLaunchUnverified'}
+                    $missing=@{Status='ConfirmedExactReceiverAbsent';Version=$candidate.Version;ExeSha=$candidate.ExeSha;PairTag=$pairTag}
+                    $restored=& $state {
+                        param($b,$f,$p,$r,$a,$c,$h)
+                        Invoke-CafeGitHubStarterSelectionReview $b $f $p $r $a RestoreAfterConfirmedStartFailure $c '' $h
+                    } $Boot $fence $pair $receipt $active $candidate $missing
+                }finally{$dispatch.Dispose()}
                 if($restored -ceq 'RolledBackToRetained' -and (& $canSwitch)){
                     $null=& $startConfirmed $Boot.Record.owner $Boot.Record.controller
                     return 'RollbackLaunchRequested'
@@ -1817,8 +1829,28 @@ function Test-CafeStarterCreatedProcessExited($Witness,[string]$ExpectedPath,[st
     }catch{return $false}
 }
 
-function Start-CafeCommittedGitHubStarter([string]$Owner,[string]$Controller,[switch]$ReturnLaunchWitness){
-    $held=$null;$pairFile=$null;$lock=$null
+function Test-CafeStarterLaunchDefinitelyAbsent([hashtable]$Tracking,$Witness,[string]$ExpectedPath,[string]$ExpectedSha){
+    return (($Tracking -and $Tracking['DefinitePreflightFailure'] -is [bool] -and $Tracking['DefinitePreflightFailure'] -and
+        $Tracking['SpawnInitiated'] -is [bool] -and -not $Tracking['SpawnInitiated']) -or
+        (Test-CafeStarterCreatedProcessExited $Witness $ExpectedPath $ExpectedSha))
+}
+
+function Enter-CafeStarterDispatchFence([string]$Root){
+    $lock=$null
+    try{
+        $path=Join-Path $Root 'starter-dispatch.lock'
+        & $script:Core {param($p) Assert-CafeManagedPath $p -MayBeMissing} $path
+        $lock=[IO.FileStream]::new($path,'OpenOrCreate','ReadWrite','None')
+        if(-not [CafeBootstrapIdentity]::SingleRegular($lock.SafeFileHandle)){return}
+        $held=$lock;$lock=$null
+        return $held
+    }catch{return}
+    finally{if($lock){$lock.Dispose()}}
+}
+
+function Start-CafeCommittedGitHubStarter([string]$Owner,[string]$Controller,[switch]$ReturnLaunchWitness,[hashtable]$LaunchTracking){
+    $held=$null;$pairFile=$null;$lock=$null;$dispatch=$null
+    if($LaunchTracking){$LaunchTracking.SpawnInitiated=$false;$LaunchTracking.DefinitePreflightFailure=$false}
     try{
         if(-not (Test-CafeHomeHandoffOwner $Owner) -or $Controller -cnotmatch '\A[a-f0-9]{64}\z'){return 'NotAuthorized'}
         $managedHomeRoot=Get-CafeHomeSignInJournalContext
@@ -1838,6 +1870,11 @@ function Start-CafeCommittedGitHubStarter([string]$Owner,[string]$Controller,[sw
             return (& $script:Core {param($p) Test-CafeManagedExists $p} $enrolled)
         }
         if(-not (& $still)){return 'NotEnrolledOrOff'}
+        # Initial proof read loads the shared native file identity helper.
+        $provision=Import-Module (Join-Path $PSScriptRoot 'CafeManagedBootstrapProvision.psm1') -PassThru -DisableNameChecking
+        $null=& $provision {param($p) Read-Artifact $p 12KB} $enrolled
+        $dispatch=Enter-CafeStarterDispatchFence $root
+        if(-not $dispatch){return 'DispatchBusy'}
         & $script:Core {param($p) Assert-CafeManagedPath $p} $pairPath
         $pairFile=[IO.FileStream]::new($pairPath,'Open','Read','Read')
         $pairTag=& $script:Core {param($p) Get-CafeManagedSHA (Read-CafeManagedBytes $p 16KB)} $pairPath
@@ -1862,16 +1899,28 @@ function Start-CafeCommittedGitHubStarter([string]$Owner,[string]$Controller,[sw
         if($s.Pending){return 'TrialNeedsRecovery'}
         $slot=Join-Path $root ('slots\'+$s.Active)
         $exe=Join-Path $slot 'CafeHomeStartBroker.exe'
-        & $script:Core {param($p) Assert-CafeManagedPath $p} $exe
-        $held=[IO.FileStream]::new($exe,'Open','Read','Read')
+        try{
+            & $script:Core {param($p) Assert-CafeManagedPath $p} $exe
+            $held=[IO.FileStream]::new($exe,'Open','Read','Read')
+        }catch{
+            if($LaunchTracking){$LaunchTracking.DefinitePreflightFailure=$true}
+            return 'NotVerified'
+        }
         $runtime=$script:GitHubRuntime
         $candidate=& $runtime {
             param($r,$v,$dir,$b,$s)
             Open-CafePreviouslyAcceptedStarterInputs $r $v $s $dir $b
         } $root $s.Active $slot $boot $s.Source
-        if(-not $candidate -or $candidate.SourceSha -cne $s.Source -or $candidate.Version -cne $s.Active){return 'NotVerified'}
+        if(-not $candidate -or $candidate.SourceSha -cne $s.Source -or $candidate.Version -cne $s.Active){
+            if($LaunchTracking){$LaunchTracking.DefinitePreflightFailure=$true}
+            return 'NotVerified'
+        }
         $digest=& $script:Core {param($p,$b) $a=Get-CafeManagedSHA (Read-CafeManagedBytes $p 12MB); if($a -ceq (Get-CafeManagedSHA $b)){return $a}} $exe $candidate.Payload['CafeHomeStartBroker.exe']
-        if(-not $digest -or ($s.Active -ceq $record.version -and $digest -cne $record.seedSha) -or -not (& $still)){return 'NotVerified'}
+        if(-not $digest -or ($s.Active -ceq $record.version -and $digest -cne $record.seedSha)){
+            if($LaunchTracking){$LaunchTracking.DefinitePreflightFailure=$true}
+            return 'NotVerified'
+        }
+        if(-not (& $still)){return 'NotEnrolledOrOff'}
         $loop=Join-Path $root 'starter-loop.lock'
         & $script:Core {param($p) Assert-CafeManagedPath $p -MayBeMissing} $loop
         try{$lock=[IO.FileStream]::new($loop,'OpenOrCreate','ReadWrite','None')}catch [IO.IOException]{return 'AlreadyRunning'}
@@ -1882,7 +1931,19 @@ function Start-CafeCommittedGitHubStarter([string]$Owner,[string]$Controller,[sw
         # The independent receiver owns the loop after exact startup. Its own
         # re-verification and held lease precede the first network operation.
         $lock.Dispose();$lock=$null
-        $process=[Diagnostics.Process]::Start($info)
+        if($LaunchTracking){$LaunchTracking.SpawnInitiated=$true}
+        try{$process=[Diagnostics.Process]::Start($info)}
+        catch [ComponentModel.Win32Exception]{
+            # Documented native invalid/missing image errors mean CreateProcess
+            # did not create a usable process. Access denial, cancellation or
+            # any unclassified failure remain uncertain.
+            if($LaunchTracking -and $_.Exception.NativeErrorCode -in @(2,3,193,216)){
+                $LaunchTracking.SpawnInitiated=$false
+                $LaunchTracking.DefinitePreflightFailure=$true
+                return 'NotStarted'
+            }
+            throw
+        }
         if(-not $process){return 'NotStarted'}
         if($ReturnLaunchWitness){
             # Retain the original process object/handle rather than looking
@@ -1893,7 +1954,7 @@ function Start-CafeCommittedGitHubStarter([string]$Owner,[string]$Controller,[sw
         $process.Dispose()
         return 'LaunchRequested'
     }catch{return 'NotAuthorized'}
-    finally{if($lock){$lock.Dispose()};if($pairFile){$pairFile.Dispose()};if($held){$held.Dispose()}}
+    finally{if($lock){$lock.Dispose()};if($pairFile){$pairFile.Dispose()};if($held){$held.Dispose()};if($dispatch){$dispatch.Dispose()}}
 }
 
 Export-ModuleMember -Function Invoke-CafePublishedHomeSwitchAfterLocalQuit,Invoke-CafeGitHubHomeSignInRoute,Connect-CafePublishedHomeSignIn,Invoke-CafePublishedHomeFirstSwitch,Invoke-CafeVerifiedHomeCheckInProbe,Open-CafeCommittedGitHubHomeAtSignIn,Invoke-CafeCommittedGitHubHomeAtSignIn,Invoke-CafePublishedHomeControllerRebind,Request-CafeLocalHomeRollbackTrial
