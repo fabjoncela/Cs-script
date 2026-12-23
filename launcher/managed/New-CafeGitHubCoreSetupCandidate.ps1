@@ -1,6 +1,7 @@
 #Requires -Version 5.1
 [CmdletBinding()]
-param([Parameter(Mandatory)][string]$OutputDirectory)
+param([Parameter(Mandatory)][string]$OutputDirectory,
+      [ValidatePattern('\A[0-9]{4}\.[0-9]{2}\.[0-9]{2}\.[1-9][0-9]{0,8}\z')][string]$CorePackageVersion)
 Set-StrictMode -Version Latest
 $ErrorActionPreference='Stop'
 $repo=[IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..\..'))
@@ -12,6 +13,10 @@ $launcher=[IO.File]::ReadAllText((Join-Path $repo 'cafe.bat'))
 $marks=[regex]::Matches($launcher,'(?m)^# CAFE_RELEASE=([0-9]{4}\.[0-9]{2}\.[0-9]{2}\.[1-9][0-9]{0,8})\r?$')
 if($marks.Count -ne 1){throw 'Expected exactly one Cafe release marker.'}
 $version=$marks[0].Groups[1].Value
+if($CorePackageVersion){
+    if([version]$CorePackageVersion -le [version]$version){throw 'The Core setup version must be newer than the source launcher.'}
+    $version=$CorePackageVersion
+}
 $setup=Import-Module (Join-Path $PSScriptRoot 'CafeManagedGitHubCoreSetup.psm1') -PassThru -DisableNameChecking
 $names=@(& $setup {Get-CafeGitHubCoreSetupNames})
 $utf8=[Text.UTF8Encoding]::new($false,$true)

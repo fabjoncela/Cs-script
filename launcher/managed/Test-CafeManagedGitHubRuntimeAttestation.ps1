@@ -45,6 +45,30 @@ try{
     }
     $sourceBat=Join-Path $repo 'cafe.bat'
     $before=(Get-FileHash -LiteralPath $sourceBat).Hash
+    $coreNext='2098.01.01.2'
+    $baseVersion=$fixtures.Core.Version
+    $coreDir=Join-Path $temp 'isolated-core-package'
+    $coreOffer=& $producer -SourceDirectory $repo -OutputDirectory $coreDir -PrepareAttestation -CoreOnly -CorePackageVersion $coreNext
+    if($coreOffer.Status -cne 'NeedsGitHubAttestation' -or $coreOffer.Version -cne $coreNext -or
+       $coreOffer.Tag -cne ('cafe-github-core-v'+$coreNext) -or (Get-FileHash -LiteralPath $sourceBat).Hash -cne $before){
+        throw 'A separate Core version changed the regular Cafe source or used the wrong tag.'
+    }
+    $newCoreManifest=[IO.File]::ReadAllBytes((Join-Path $coreDir 'cafe-core-runtime.manifest.json'))
+    $newCoreZip=[IO.File]::ReadAllBytes((Join-Path $coreDir 'cafe-core-runtime.zip'))
+    $newCorePolicy=& $m {param($v,$floor) Get-CafeGitHubRuntimePolicy 'Core' $v $floor ('1'*40)} $coreNext $baseVersion
+    $newCore=& $m {param($a,$b,$p,$v) Assert-CafeRuntimeInventory $a $b $p $v} $newCoreManifest $newCoreZip $newCorePolicy $coreNext
+    $marker='# CAFE_RELEASE='+$coreNext
+    $newCoreText=[Text.Encoding]::UTF8.GetString($newCore['cafe.bat'])
+    if($newCore.Count -ne 1 -or $newCoreText.Replace($marker,('# CAFE_RELEASE='+$baseVersion)) -cne [IO.File]::ReadAllText($sourceBat)){
+        throw 'A separate Core package version changed unrelated launcher bytes.'
+    }
+    Reject { & $m {param($a,$b,$p,$v) Assert-CafeRuntimeInventory $a $b $p $v} $newCoreManifest $newCoreZip $newCorePolicy $baseVersion } 'separate Core package with mismatched version'
+    Reject { & $producer -SourceDirectory $repo -OutputDirectory (Join-Path $temp 'old-core-override') -PrepareAttestation -CoreOnly -CorePackageVersion $baseVersion } 'equal Core override version'
+    Reject { & $producer -SourceDirectory $repo -OutputDirectory (Join-Path $temp 'downgraded-core-override') -PrepareAttestation -CoreOnly -CorePackageVersion '2020.01.01.1' } 'downgraded Core override version'
+    Reject { & $producer -SourceDirectory $repo -OutputDirectory (Join-Path $temp 'cross-family-core-override') -PrepareAttestation -CorePackageVersion $coreNext } 'Core version on a Home build'
+    Reject { & $producer -SourceDirectory $repo -OutputDirectory (Join-Path $temp 'dual-family-override') -PrepareAttestation -CoreOnly -CorePackageVersion $coreNext -HomePackageVersion $coreNext } 'both family overrides on one package'
+    Reject { & $producer -SourceDirectory $repo -OutputDirectory (Join-Path $temp 'detached-core-override') -PrepareDetached -PublicKeyPath $sourceBat -CoreOnly -CorePackageVersion $coreNext } 'override on the legacy preparation route'
+    'PASS: exact separate Core version, preserved portable BAT bytes, no Home payload, and strict family/version checks.'
     $isolated=Join-Path $temp 'isolated-home'
     $next='2098.01.01.1'
     $offer=& $producer -SourceDirectory $repo -OutputDirectory $isolated -PrepareAttestation -HomePackageVersion $next
