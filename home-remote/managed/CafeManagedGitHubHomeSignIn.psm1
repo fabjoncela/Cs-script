@@ -646,7 +646,7 @@ function Open-CafeCommittedGitHubHomeAtSignIn {
         $position=Get-Command Get-CafeHomeSignInPosition -CommandType Function
         $stillOwnsRoute={ (& $position $routes $before) -ceq 'Managed' }.GetNewClosure()
         $ready=[pscustomobject]@{Status='BootRuntimeVerifiedHeld';Slot=$held;HandoffLock=$routeLock;
-            Record=$record;UpdateState=$pendingState;StillOwnsRoute=$stillOwnsRoute;UpdateTrial=$null}
+            Record=$record;UpdateState=$pendingState;StillOwnsRoute=$stillOwnsRoute;UpdateTrial=$null;IdleUpdatePoll=$null}
         $ready|Add-Member -MemberType ScriptMethod -Name Dispose -Value {
             try{$this.Slot.Dispose()}finally{$this.HandoffLock.Dispose()}
         }
@@ -685,7 +685,8 @@ function Read-CafeVerifiedGitHubHomeTray($slot,[string]$ExpectedDirectory) {
     if($script:Utf8.GetString($bytes) -cnotmatch '(?m)^# CAFE_GITHUB_MANAGED_HOME_TRAY_V1\r?$'){return 'PersistentTrayProtocolMissing'}
     $digest=& $script:Core {param($b) Get-CafeManagedSHA $b} $bytes
     return [pscustomobject]@{Status='VerifiedPersistentTray';AgentSha256=$digest;
-        SupportsUpdateTrial=($script:Utf8.GetString($bytes) -cmatch '(?m)^# CAFE_GITHUB_MANAGED_HOME_TRIAL_V1\r?$')}
+        SupportsUpdateTrial=($script:Utf8.GetString($bytes) -cmatch '(?m)^# CAFE_GITHUB_MANAGED_HOME_TRIAL_V1\r?$');
+        SupportsIdleUpdate=($script:Utf8.GetString($bytes) -cmatch '(?m)^# CAFE_GITHUB_MANAGED_HOME_IDLE_UPDATE_V1\r?$')}
 }
 
 function Test-CafeGitHubHomeInstallerPreflight($Policy,$Slot) {
@@ -712,6 +713,69 @@ function Test-CafeGitHubHomeInstallerPreflight($Policy,$Slot) {
     }catch{return 'RouteConflict'}
 }
 
+function New-CafeGitHubHomeIdleMonitor($Boot) {
+    $root=[IO.Path]::GetDirectoryName($Boot.HandoffLock.Name)
+    $selectionModule=Import-Module (Join-Path $PSScriptRoot 'CafeManagedGitHubHomeUpdateState.psm1') -DisableNameChecking -PassThru
+    $select=& $selectionModule {Get-Command Update-CafeGitHubHomeSelection -CommandType Function}
+    $runtime=(Get-Command Save-CafeGitHubHomeUpdateCandidate -CommandType Function -ErrorAction Stop).Module.Path
+    $clock=[Diagnostics.Stopwatch]::StartNew()
+    $monitor=@{Next=[long][TimeSpan]::FromHours(4).TotalMilliseconds;Worker=$null;Pending=$null;Offered=''}
+    $entry=@'
+param($module,$policy)
+$ErrorActionPreference='Stop'
+Import-Module -Name $module -DisableNameChecking -ErrorAction Stop
+$staged=Save-CafeGitHubHomeUpdateCandidate @policy
+if($staged -is [string]){return}
+try{
+    if($staged.Status -ceq 'RetainedProofVerifiedHeld' -and
+       (Get-Item -LiteralPath $staged.AgentPath).Length -le 2MB -and
+       [IO.File]::ReadAllText($staged.AgentPath,[Text.UTF8Encoding]::new($false,$true)) -cmatch '(?m)^# CAFE_GITHUB_MANAGED_HOME_TRIAL_V1\r?$'){
+        return [string]$staged.Version
+    }
+}finally{$staged.Dispose()}
+'@
+    $record=$Boot.Record
+    $poll={
+        try{
+            if(-not $Boot.HandoffLock.CanWrite){return $false}
+            if($monitor.Pending){
+                if(-not $monitor.Pending.IsCompleted){return $false}
+                try{
+                    $captured=@($monitor.Worker.EndInvoke($monitor.Pending))
+                    if(-not $monitor.Worker.HadErrors -and $captured.Count -eq 1 -and
+                       [string]$captured[0] -cmatch '\A\d{4}\.\d{2}\.\d{2}\.[1-9]\d{0,8}\z'){
+                        $monitor.Offered=[string]$captured[0]
+                    }
+                }finally{
+                    $monitor.Worker.Dispose();$monitor.Worker=$null;$monitor.Pending=$null
+                }
+            }
+            if($monitor.Offered){return $true}
+            if($clock.ElapsedMilliseconds -lt $monitor.Next){return $false}
+            $monitor.Next=$clock.ElapsedMilliseconds+[TimeSpan]::FromHours(4).TotalMilliseconds
+            if(-not (& $Boot.StillOwnsRoute)){return $false}
+            $selected=& $select -Root $root -Lock $Boot.HandoffLock -Enrollment $record -Operation Read
+            if($selected.Pending){return $false}
+            $policy=@{CurrentVersion=$selected.High;VerifierPath=$record.verifierPath;TrustedRootPath=$record.rootPath;
+                IndependentVerifierSha256=$record.verifier;IndependentRootSha256=$record.root}
+            # Network and proof verification run away from the tray and job loop.
+            $monitor.Worker=[PowerShell]::Create()
+            $null=$monitor.Worker.AddScript($entry).AddArgument($runtime).AddArgument($policy)
+            $monitor.Pending=$monitor.Worker.BeginInvoke()
+        }catch{
+            if($monitor.Worker -and -not $monitor.Pending){$monitor.Worker.Dispose();$monitor.Worker=$null}
+        }
+        return $false
+    }.GetNewClosure()
+    $close={
+        if($monitor.Worker){
+            try{if($monitor.Pending -and -not $monitor.Pending.IsCompleted){$monitor.Worker.Stop()}}catch{}
+            finally{$monitor.Worker.Dispose();$monitor.Worker=$null;$monitor.Pending=$null}
+        }
+    }.GetNewClosure()
+    @{Poll=$poll;Close=$close}
+}
+
 function Invoke-CafeGitHubHomeTrayFromVerifiedBoot($Boot) {
     if($Boot.Status -cne 'BootRuntimeVerifiedHeld' -or -not $Boot.Slot){return 'RuntimeNotVerified'}
     $slot=$Boot.Slot
@@ -724,7 +788,29 @@ function Invoke-CafeGitHubHomeTrayFromVerifiedBoot($Boot) {
     # Synchronous invocation inside the verified native controller's own
     # STA PowerShell child: retain the proof/launcher handles until Quit,
     # and do not fall back to a legacy launcher or override execution policy.
-    & $slot.AgentPath -Mode Agent -PackageHash $entry.AgentSha256 -VerifiedGitHubBoot $Boot
+    $monitor=$null
+    if($entry.PSObject.Properties['SupportsIdleUpdate'] -and $entry.SupportsIdleUpdate -and
+       $Boot.PSObject.Properties['UpdateState'] -and $Boot.UpdateState){
+        $monitor=New-CafeGitHubHomeIdleMonitor $Boot
+        $Boot.IdleUpdatePoll=$monitor.Poll
+    }
+    try{& $slot.AgentPath -Mode Agent -PackageHash $entry.AgentSha256 -VerifiedGitHubBoot $Boot}
+    finally{if($monitor){$Boot.IdleUpdatePoll=$null;& $monitor.Close}}
+}
+
+function Test-CafeGitHubHomeDesktopFree([string]$Root) {
+    $held=$null
+    try{
+        $path=Join-Path $Root 'desktop-session.lock'
+        & $script:Core {param($p) Assert-CafeManagedPath $p -MayBeMissing} $path
+        $held=[IO.FileStream]::new($path,'OpenOrCreate','ReadWrite','None')
+        foreach($guard in @('desktop-handoff-in-doubt.json','desktop-local-in-doubt.lock')){
+            try{$null=[IO.File]::GetAttributes((Join-Path $Root $guard));return $false}
+            catch [IO.FileNotFoundException]{}
+        }
+        return $true
+    }catch{return $false}
+    finally{if($held){$held.Dispose()}}
 }
 
 function Invoke-CafeGitHubHomeUpdateAtSignIn($Boot) {
@@ -749,7 +835,8 @@ function Invoke-CafeGitHubHomeUpdateAtSignIn($Boot) {
         $candidate=Save-CafeGitHubHomeUpdateCandidate -CurrentVersion $Boot.UpdateState.High -VerifierPath $record.verifierPath -TrustedRootPath $record.rootPath -IndependentVerifierSha256 $record.verifier -IndependentRootSha256 $record.root
         if($candidate -is [string]){return Invoke-CafeGitHubHomeTrayAfterUnlock $Boot ([ref]$activity)}
         $review=Read-CafeVerifiedGitHubHomeTray $candidate ([IO.Path]::GetDirectoryName($candidate.AgentPath))
-        if($review -is [string] -or -not $review.SupportsUpdateTrial -or -not (Test-CafeManagedCS2Idle) -or -not (& $Boot.StillOwnsRoute)){
+        if($review -is [string] -or -not $review.SupportsUpdateTrial -or -not (Test-CafeManagedCS2Idle) -or
+           -not (Test-CafeGitHubHomeDesktopFree $root) -or -not (& $Boot.StillOwnsRoute)){
             return Invoke-CafeGitHubHomeTrayAfterUnlock $Boot ([ref]$activity)
         }
         $null=& $select -Root $root -Lock $Boot.HandoffLock -Enrollment $record -Operation Begin -Slot $candidate -Nonce $nonce
@@ -798,14 +885,17 @@ function Invoke-CafeCommittedGitHubHomeAtSignIn {
         [Parameter(Mandatory)][string]$PairedUserSid,
         [Parameter(Mandatory)][ValidatePattern('\A[a-f0-9]{64}\z')][string]$AuthenticatedControllerSha256
     )
-    $boot=Open-CafeCommittedGitHubHomeAtSignIn @PSBoundParameters
-    if($boot -is [string]){return $boot}
-    try{
-        $exit=if($boot.PSObject.Properties['UpdateState'] -and $boot.UpdateState){Invoke-CafeGitHubHomeUpdateAtSignIn $boot}else{Invoke-CafeGitHubHomeTrayFromVerifiedBoot $boot}
-        if($exit -isnot [string]){return 'TrayExitUnconfirmed'}
-        return $exit
-    }catch{return 'TrayFailed'}
-    finally{$boot.Dispose()}
+    # Only the verified update yield requests restart. Ordinary Quit stays quit.
+    while($true){
+        $boot=Open-CafeCommittedGitHubHomeAtSignIn @PSBoundParameters
+        if($boot -is [string]){return $boot}
+        try{
+            $exit=if($boot.PSObject.Properties['UpdateState'] -and $boot.UpdateState){Invoke-CafeGitHubHomeUpdateAtSignIn $boot}else{Invoke-CafeGitHubHomeTrayFromVerifiedBoot $boot}
+            if($exit -isnot [string]){return 'TrayExitUnconfirmed'}
+            if($exit -cne 'VerifiedTrayYieldForUpdate' -or -not ($boot.PSObject.Properties['UpdateState'] -and $boot.UpdateState)){return $exit}
+        }catch{return 'TrayFailed'}
+        finally{$boot.Dispose()}
+    }
 }
 
 function Write-CafeGitHubHomeBootReceipt($Context,$Policy,$Slot) {

@@ -3,6 +3,7 @@
 # CAFE_HOME_OWNER_WORKER_GATE_V1
 # CAFE_GITHUB_MANAGED_HOME_TRAY_V1
 # CAFE_GITHUB_MANAGED_HOME_TRIAL_V1
+# CAFE_GITHUB_MANAGED_HOME_IDLE_UPDATE_V1
 param(
     [ValidateSet('Configure','Agent','Disable')][string]$Mode = 'Configure',
     [string]$LauncherPath,
@@ -2443,6 +2444,46 @@ function Confirm-HomeGitHubTrayUpdate($Managed,$Identity) {
     }catch{return $false}
 }
 
+function Request-HomeGitHubIdleYield($Managed,$State,$View,$Wake,$Context) {
+    if(-not $Managed -or -not $Managed['GitHubStartupOnly'] -or
+       -not $Managed.GitHubBoot.PSObject.Properties['IdleUpdatePoll'] -or
+       $Managed.GitHubBoot.IdleUpdatePoll -isnot [scriptblock] -or
+       $State.Paused -or $State.Quitting -or -not $State.Ready -or
+       $State.ManagedInFlight -or $State.AdvancedBusy -or -not $View.Enabled -or
+       -not (Test-HomeUnlockedDesktop) -or (Test-HomeAgentCS2Session)){return}
+    $activity=$null
+    $desktop=$null
+    try{
+        $available=& $Managed.GitHubBoot.IdleUpdatePoll
+        if($available -isnot [bool] -or -not $available){return}
+        $activity=Enter-HomeManagedActivity $Managed
+        if(-not $activity){return}
+        $sessionFile=Join-Path $Managed.Root 'desktop-session.lock'
+        try{
+            $attrs=[IO.File]::GetAttributes($sessionFile)
+            if($attrs -band ([IO.FileAttributes]::Directory -bor [IO.FileAttributes]::ReparsePoint)){return}
+        }catch [IO.FileNotFoundException]{}
+        $desktop=[IO.FileStream]::new($sessionFile,'OpenOrCreate','ReadWrite','None')
+        foreach($guard in @('desktop-handoff-in-doubt.json','desktop-local-in-doubt.lock')){
+            try{$null=[IO.File]::GetAttributes((Join-Path $Managed.Root $guard));return}
+            catch [IO.FileNotFoundException]{}
+        }
+        if(-not (Test-HomeGitHubLauncherFence $Managed $activity) -or
+           -not (Test-HomeUnlockedDesktop) -or (Test-HomeAgentCS2Session)){return}
+        [Threading.Monitor]::Enter($State.SyncRoot)
+        try{
+            if($State.Paused -or $State.Quitting -or -not $State.Ready -or $State.ManagedInFlight -or
+               $State.AdvancedBusy -or -not $View.Enabled){return}
+            # The worker cannot claim work while we hold activity.lock. It
+            # sees Quitting before either lock is released.
+            $State.Quitting=$true;$State.Ready=$false;$State.YieldForUpdate=$true
+        }finally{[Threading.Monitor]::Exit($State.SyncRoot)}
+        [void]$Wake.Set()
+        $Context.ExitThread()
+    }catch{}
+    finally{if($desktop){$desktop.Dispose()};if($activity){$activity.Dispose()}}
+}
+
 function Show-HomeAgentTray($Managed) {
     if(-not [Environment]::UserInteractive -or [Diagnostics.Process]::GetCurrentProcess().SessionId -eq 0){return}
     if(-not (Test-HomeMode) -or -not (Test-Path -LiteralPath $configPath -PathType Leaf)){return}
@@ -2459,7 +2500,7 @@ function Show-HomeAgentTray($Managed) {
     $timer=$null
     $context=$null
     $ownerGate=$null
-    $state=[hashtable]::Synchronized(@{Paused=$false;Quitting=$false;Ready=$false;LastPoll=[long]0;Connection='starting';LastWake=$null;AdvancedBusy=$false;ManagedInFlight=$false;ReportableError=$null;ErrorDedupKey=$null})
+    $state=[hashtable]::Synchronized(@{Paused=$false;Quitting=$false;Ready=$false;LastPoll=[long]0;Connection='starting';LastWake=$null;AdvancedBusy=$false;ManagedInFlight=$false;ReportableError=$null;ErrorDedupKey=$null;YieldForUpdate=$false})
     try{
         $ownerGate=Enter-HomeOwnerAgentMutex $sid
         if(-not $ownerGate){
@@ -2623,6 +2664,7 @@ Invoke-HomeAgentWork $shared $signal $managedWorker
         })
         $timer=[Windows.Forms.Timer]::new()
         $timer.Interval=1000
+        $idleUpdateClock=[Diagnostics.Stopwatch]::StartNew()
         $timer.Add_Tick({
             if($pending.IsCompleted){
                 $tray.Visible=$false
@@ -2630,6 +2672,10 @@ Invoke-HomeAgentWork $shared $signal $managedWorker
                 return
             }
             & $refresh
+            if($Managed -and $Managed['GitHubStartupOnly'] -and $idleUpdateClock.ElapsedMilliseconds -ge 15000){
+                $idleUpdateClock.Restart()
+                Request-HomeGitHubIdleYield $Managed $state $settingsItem $wake $context
+            }
         })
         # A candidate cannot dispatch while its update is unconfirmed.
         # Acquire the normal live agent mutexes and build the tray first,
@@ -2640,6 +2686,7 @@ Invoke-HomeAgentWork $shared $signal $managedWorker
         $timer.Start()
         $tray.Visible=$true
         [Windows.Forms.Application]::Run($context)
+        if($state.YieldForUpdate){return 'VerifiedTrayYieldForUpdate'}
     }finally{
         if($held){
             if($timer){$timer.Stop();$timer.Dispose()}
@@ -3299,7 +3346,7 @@ if($PSBoundParameters.ContainsKey('VerifiedGitHubBoot')){
     $context=New-HomeGitHubStartupContext $VerifiedGitHubBoot $PackageHash
     if(-not $context){throw 'A committed GitHub Home boot with held verified files is required.'}
     $result=Show-HomeAgentTray $context
-    if($result -cin @('VerifiedTrayAlreadyRunning','VerifiedTrayTrialFailed')){return $result}
+    if($result -cin @('VerifiedTrayAlreadyRunning','VerifiedTrayTrialFailed','VerifiedTrayYieldForUpdate')){return $result}
     return 'VerifiedTrayClosed'
 }
 if($PSBoundParameters.ContainsKey('GitHubProbeNonce')){

@@ -86,6 +86,27 @@ try{
     $fixture.Idle=$false;$fixture.Calls.Clear();$boot.UpdateState=$good;$boot.Slot=$fixture.Slot
     $exit=& $controller {param($b) Invoke-CafeGitHubHomeUpdateAtSignIn $b} $boot
     if($exit -cne 'VerifiedTrayClosed' -or ($fixture.Calls -join ',') -cne '2026.12.23.5'){throw 'A busy session did not keep the confirmed tray.'}
+    $loop=@{Opened=0;Closed=0;Yields=1}
+    & $controller {
+        param($f)
+        $script:IdleLoopFixture=$f
+        function script:Open-CafeCommittedGitHubHomeAtSignIn {
+            param($PairedUserSid,$AuthenticatedControllerSha256)
+            $script:IdleLoopFixture.Opened++
+            $mock=[pscustomobject]@{UpdateState=@{Active='fixture'}}
+            $mock|Add-Member -MemberType ScriptMethod -Name Dispose -Value {$script:IdleLoopFixture.Closed++}
+            return $mock
+        }
+        function script:Invoke-CafeGitHubHomeUpdateAtSignIn {
+            if($script:IdleLoopFixture.Yields){
+                $script:IdleLoopFixture.Yields--
+                return 'VerifiedTrayYieldForUpdate'
+            }
+            return 'VerifiedTrayClosed'
+        }
+    } $loop
+    $exit=Invoke-CafeCommittedGitHubHomeAtSignIn -PairedUserSid $enrollment.owner -AuthenticatedControllerSha256 $enrollment.controller
+    if($exit -cne 'VerifiedTrayClosed' -or $loop.Opened -ne 2 -or $loop.Closed -ne 2){throw 'Idle handoff did not restart exactly once, or normal Quit restarted.'}
     $launcher.Dispose()
     $slot.Version='2026.12.23.6'
     Reject {Update-CafeGitHubHomeSelection @base -Operation Begin -Slot $slot -Nonce $nonce}
@@ -97,7 +118,7 @@ try{
     Reject {Update-CafeGitHubHomeSelection @base -Operation Read}
 }finally{
     $launcher.Dispose();$agent.Dispose();$lock.Dispose()
-    foreach($leaf in @('HomeRemote.ps1','cafe.bat','github-home-handoff.lock','github-home-update-state.v1','fixture-activity.lock')){
+    foreach($leaf in @('HomeRemote.ps1','cafe.bat','github-home-handoff.lock','github-home-update-state.v1','fixture-activity.lock','desktop-session.lock')){
         [IO.File]::Delete((Join-Path $root $leaf))
     }
     [IO.Directory]::Delete($root,$false)

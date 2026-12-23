@@ -303,6 +303,38 @@ try{
                 Assert-True ($status -ceq 'interrupted') 'Advanced worker executed a changed payload.'
             }finally{if($jobFence){$jobFence.Dispose()}}
         }
+        # Idle update cannot stop a pending claim, an open game, or a paused tray.
+        & {
+            $fn=$ast.Find({param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -ceq 'Request-HomeGitHubIdleYield'},$true)
+            . ([scriptblock]::Create($fn.Extent.Text))
+            $conditions=@{Game=$true;Polls=0;Exits=0;FenceChecks=0}
+            $v=@{Enabled=$true}
+            $w=[Threading.AutoResetEvent]::new($false)
+            $ctx=[pscustomobject]@{}
+            $ctx|Add-Member -MemberType ScriptMethod -Name ExitThread -Value {$conditions.Exits++}
+            $state=[hashtable]::Synchronized(@{Paused=$false;Quitting=$false;Ready=$true;ManagedInFlight=$false;AdvancedBusy=$false;YieldForUpdate=$false})
+            $boot=[pscustomobject]@{IdleUpdatePoll={$conditions.Polls++;$true}}
+            $m=@{GitHubStartupOnly=$true;GitHubBoot=$boot;Root=$store}
+            function Test-HomeUnlockedDesktop {$true}
+            function Test-HomeAgentCS2Session {$conditions.Game}
+            function Test-HomeGitHubLauncherFence($Managed,$ActivityFence){$conditions.FenceChecks++;return $ActivityFence.CanWrite}
+            try{
+                Request-HomeGitHubIdleYield $m $state $v $w $ctx
+                Assert-True ($conditions.Polls -eq 0 -and -not $state.Quitting) 'A game did not suppress idle update.'
+                $conditions.Game=$false;$state.ManagedInFlight=$true
+                Request-HomeGitHubIdleYield $m $state $v $w $ctx
+                Assert-True ($conditions.Polls -eq 0 -and -not $state.Quitting) 'An active job did not suppress idle update.'
+                $state.ManagedInFlight=$false;$state.Paused=$true
+                Request-HomeGitHubIdleYield $m $state $v $w $ctx
+                Assert-True ($conditions.Polls -eq 0 -and -not $state.Quitting) 'A paused tray did not suppress idle update.'
+                $state.Paused=$false
+                $fence=Enter-HomeManagedActivity $m
+                try{Request-HomeGitHubIdleYield $m $state $v $w $ctx}finally{$fence.Dispose()}
+                Assert-True (-not $state.Quitting -and $conditions.FenceChecks -eq 0) 'The tray yielded without the exclusive activity lease.'
+                Request-HomeGitHubIdleYield $m $state $v $w $ctx
+                Assert-True ($state.YieldForUpdate -and $state.Quitting -and -not $state.Ready -and $conditions.Exits -eq 1 -and $conditions.FenceChecks -eq 1) 'A verified idle tray did not yield exactly once.'
+            }finally{$w.Dispose()}
+        }
         # Exercise the real in-process delegate with a harmless discovery stub.
         & {
             $actionFn=$ast.Find({param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -ceq 'Start-HomeAction'},$true)
