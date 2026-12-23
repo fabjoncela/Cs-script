@@ -41,6 +41,22 @@ try{
         $wrong=if($family -ceq 'Core'){$fixtures.Home.Policy}else{$fixtures.Core.Policy}
         Reject { & $m {param($a,$b,$p,$v) Assert-CafeRuntimeInventory $a $b $p $v} $actual.Manifest $actual.Package $wrong $actual.Version } 'cross-family substitution'
     }
+    $sourceBat=Join-Path $repo 'cafe.bat'
+    $before=(Get-FileHash -LiteralPath $sourceBat).Hash
+    $isolated=Join-Path $temp 'isolated-home'
+    $next='2098.01.01.1'
+    $offer=& $producer -SourceDirectory $repo -OutputDirectory $isolated -PrepareAttestation -HomePackageVersion $next
+    if($offer.Version -cne $next -or $offer.Tag -cne ('cafe-github-home-v'+$next) -or (Get-FileHash -LiteralPath $sourceBat).Hash -cne $before){throw 'A Home pilot changed the regular Cafe source or used the wrong tag.'}
+    $manifest=[IO.File]::ReadAllBytes((Join-Path $isolated 'cafe-home-runtime.manifest.json'))
+    $zip=[IO.File]::ReadAllBytes((Join-Path $isolated 'cafe-home-runtime.zip'))
+    $policy=& $m {param($v) Get-CafeGitHubRuntimePolicy 'Home' $v '2025.01.01.1' ('1'*40)} $next
+    $built=& $m {param($a,$b,$p,$v) Assert-CafeRuntimeInventory $a $b $p $v} $manifest $zip $policy $next
+    $candidateBat=[Text.Encoding]::UTF8.GetString($built['cafe.bat'])
+    $sourceText=[IO.File]::ReadAllText($sourceBat)
+    $restored=$candidateBat.Replace('# CAFE_RELEASE='+$next,('# CAFE_RELEASE='+$fixtures.Home.Version))
+    if($restored -cne $sourceText){throw 'An attested Home build altered more than the version marker.'}
+    Reject {& $producer -SourceDirectory $repo -OutputDirectory (Join-Path $temp 'wrong-core') -PrepareAttestation -CoreOnly -HomePackageVersion $next} 'core cannot change version with Home option'
+    Reject {& $producer -SourceDirectory $repo -OutputDirectory (Join-Path $temp 'wrong-age') -PrepareAttestation -HomePackageVersion $fixtures.Home.Version} 'Home package cannot reuse source version'
     # Regression: the old signing route must still require an authentic RSA
     # signature and reject an attestation-preparation directory.
     $key=[Security.Cryptography.RSA]::Create(2048)
