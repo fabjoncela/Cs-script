@@ -117,24 +117,31 @@ installed or enabled on any paired PC.
 
 ## What has to be built before this can ship
 
-1. Connect the existing Windows Settings UI to the verified, local activation
-   coordinator. A new, local default-No opt-in must independently
-   authenticate the exact private Serve origin and obtain a new scoped
-   credential with the existing paired credential. Do not reuse the old
-   token or auto-enroll: the backend first-enrollment endpoint rotates its
-   token, so a lost response requires explicit local recovery.
+1. The verified tray's **Settings → Set up Home Starter** entry now uses
+   a local default-No opt-in and the relay's reviewed private Serve proof
+   route to obtain a new scoped credential with the existing paired
+   credential. The proof is a fresh one-use challenge bound to the current
+   pairing, exact origin and owner. The backend counterpart must be deployed
+   before an authorized pilot; the old endpoint is never used as fallback.
+   Active and merely Off legacy Starters are untouched. Only after the
+   separate explicit Remove has taken away the old fixed runtime and
+   protected Start files does this new opt-in proceed; any legacy Off
+   tombstone stays in place and is never reused as consent. A lost
+   enrollment response requires explicit local recovery.
 2. Exercise the native nonce/health trial on a disposable Windows account
    and authorized backend fixture before publishing. Ordinary prepare-check
    is not health, and the normal listener requires an already active receipt.
    Existing signed pilot
    artifacts show historic ownership only; a re-pair does not convey
    permissions. No ProDesk signing or public Windows certificate is required.
-3. Teach the updated native controller to stage releases in the isolated
-   Starter slots and authenticate their retained build proofs at each use.
-   Obtain real controller ownership, consent and Off witnesses, a fresh
-   idle/CS2 gate, and a bounded nonce-bound process/image/boot/session health
-   observation. Until real exclusive handoff and recovery are proven, keep
-   the working receiver in place. A changed controller pin must explicitly
+3. Verify the startup and idle update policy against a real published proof,
+   including no GitHub connectivity during retained boot/rollback. Online
+   candidate discovery commits exact immutable coordinates to the
+   DPAPI-protected slot; retained startup checks those held bytes offline.
+   A slow start is not failure: a free loop alone cannot authorize rollback,
+   which also requires exact termination of the process originally launched.
+   Until real exclusive handoff and recovery are demonstrated, keep the
+   working receiver in place. A changed controller pin must explicitly
    reconcile an independently enrolled Starter receipt, never repin silently.
 4. Exercise real one-time enrollment, opt-out, graceful handoff, failed trial
    recovery and genuine published-proof verification on a disposable Windows

@@ -94,7 +94,7 @@ namespace CafeLauncher.HomeController {
         private static Dictionary<string, byte[]> ReadResources() {
             Assembly assembly = Assembly.GetExecutingAssembly();
             string[][] specs = ControllerBundle.Files;
-            if (specs.Length < 2 || specs.Length > 34 || assembly.GetManifestResourceNames().Length != specs.Length)
+            if (specs.Length < 2 || specs.Length > 40 || assembly.GetManifestResourceNames().Length != specs.Length)
                 throw new InvalidDataException("Unexpected resource set.");
             var files = new Dictionary<string, byte[]>(StringComparer.OrdinalIgnoreCase);
             int total = 0;

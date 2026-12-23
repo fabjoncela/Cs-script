@@ -85,7 +85,8 @@ try{
     Assert (@([IO.Directory]::EnumerateDirectories($managed,'HomeStarter')).Count -eq 1) 'Staging root was not atomically published.'
     Assert ((Hash $p) -ceq $before) 'Pairing changed.'
     $leaf=Join-Path $target ('slots\'+$version)
-    Assert (@([IO.Directory]::EnumerateFileSystemEntries($leaf)).Count -eq 4) 'Wrong fixed seed inventory.'
+    Assert (@([IO.Directory]::EnumerateFileSystemEntries($leaf)).Count -eq 5 -and
+        [IO.File]::Exists((Join-Path $leaf 'starter-accepted.v1'))) 'Wrong fixed seed inventory or missing offline acceptance.'
     Assert (-not [IO.File]::Exists((Join-Path $target 'starter-enrollment.v1'))) 'Preparation authorized an active Starter.'
     Assert (-not [IO.File]::Exists((Join-Path $target 'starter-update-state.v1'))) 'Preparation altered update selection.'
     $expected=@{'cafe-starter-runtime.manifest.json'=$candidate.ManifestBytes;'cafe-starter-runtime.zip'=$candidate.PackageBytes;

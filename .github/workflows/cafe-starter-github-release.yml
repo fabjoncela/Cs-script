@@ -34,6 +34,7 @@ jobs:
           & ./home-remote/managed/Test-CafeManagedStarterNativePackage.ps1
           & ./home-remote/managed/Test-CafeManagedStarterSignInTask.ps1
           & ./home-remote/managed/Test-CafeManagedStarterActivation.ps1
+          & ./home-remote/managed/Test-CafeManagedStarterServeEnrollment.ps1
           & ./home-remote/managed/Test-CafeManagedGitHubStarterQuitLifecycle.ps1
           & ./home-remote/managed/Test-CafeManagedGitHubStarterControllerTrial.ps1
           & ./home-remote/managed/Test-CafeManagedGitHubStarterFixedTask.ps1

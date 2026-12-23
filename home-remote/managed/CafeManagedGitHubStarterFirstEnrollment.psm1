@@ -4,6 +4,7 @@
 Set-StrictMode -Version Latest
 $ErrorActionPreference='Stop'
 $script:Core=Import-Module (Join-Path $PSScriptRoot 'CafeManagedCore.psm1') -PassThru -DisableNameChecking
+Import-Module (Join-Path $PSScriptRoot 'CafeManagedGitHubStarterLegacyFence.psm1') -DisableNameChecking
 $script:Provision=Import-Module (Join-Path $PSScriptRoot 'CafeManagedBootstrapProvision.psm1') -PassThru -DisableNameChecking
 $script:SignIn=Import-Module (Join-Path $PSScriptRoot 'CafeManagedGitHubHomeSignIn.psm1') -PassThru -DisableNameChecking
 $script:Sessions=Import-Module (Join-Path $PSScriptRoot 'CafeManagedHomeSessionObservation.psm1') -PassThru -DisableNameChecking
@@ -20,11 +21,12 @@ function Assert-CafeStarterSeedPath([string]$Path,[switch]$Directory,[switch]$Ma
     & $script:Core {param($p,$d,$a) Assert-CafeManagedPath $p -Directory:$d -MayBeMissing:$a} $Path $Directory.IsPresent $MayBeMissing.IsPresent
 }
 function Test-CafeStarterSeedVacant([string]$Managed,[string]$Remote){
+    if(Test-CafeLegacyStarterBlocksNewSetup $Remote){return $false}
     # Existing component, legacy inventory, Off or unpair always win. Do
     # not interpret historic consent or repair a recognized directory here.
     & $script:Core {
         param($m,$h)
-        foreach($p in @((Join-Path $m 'HomeStarter'),(Join-Path $h 'StartBroker'),(Join-Path $h 'UnpairPending'))){
+        foreach($p in @((Join-Path $m 'HomeStarter'),(Join-Path $h 'UnpairPending'))){
             if(Test-CafeManagedExists $p){return $false}
         }
         return $true
@@ -94,6 +96,7 @@ function Publish-CafeStarterDormantSeedAtRoot([string]$Managed,[string]$Remote,$
                 throw 'Starter seed copy did not match verified bytes.'
             }
         }
+        & $script:Runtime {param($dir,$root,$r,$v) Write-CafeStarterAcceptedCoordinates $dir $root $r $v} $seedPath $target $Record $Candidate
         Write-NewCafeStarterSeedFile (Join-Path $stage 'starter-first-pending.v1') $sealed
         if((Get-CafeStarterSeedSHA (Read-CafeStarterSeedFile (Join-Path $stage 'starter-first-pending.v1') 12KB)) -cne
            (Get-CafeStarterSeedSHA $sealed)){throw 'Starter pending record failed readback.'}
@@ -101,10 +104,11 @@ function Publish-CafeStarterDormantSeedAtRoot([string]$Managed,[string]$Remote,$
            (Get-CafeStarterSeedSHA (Read-CafeStarterSeedFile $Pair.Name 16KB)) -cne $pairTag){return 'NotVacantOrOwned'}
         $topLeaves=@([IO.Directory]::EnumerateFileSystemEntries($stage)|Select-Object -First 3|ForEach-Object {[IO.Path]::GetFileName($_)})
         $slotLeaves=@([IO.Directory]::EnumerateFileSystemEntries($slots)|Select-Object -First 2|ForEach-Object {[IO.Path]::GetFileName($_)})
-        $files=@([IO.Directory]::EnumerateFileSystemEntries($seedPath)|Select-Object -First 5|ForEach-Object {[IO.Path]::GetFileName($_)})
+        $fixedFiles=@($script:SeedFiles)+@('starter-accepted.v1')
+        $files=@([IO.Directory]::EnumerateFileSystemEntries($seedPath)|Select-Object -First 6|ForEach-Object {[IO.Path]::GetFileName($_)})
         if($topLeaves.Count -ne 2 -or 'slots' -cnotin $topLeaves -or 'starter-first-pending.v1' -cnotin $topLeaves -or
-           $slotLeaves.Count -ne 1 -or $slotLeaves[0] -cne $version -or $files.Count -ne $script:SeedFiles.Count -or
-           @($files|Where-Object {$_ -cnotin $script:SeedFiles}).Count){return 'UnexpectedStageInventory'}
+           $slotLeaves.Count -ne 1 -or $slotLeaves[0] -cne $version -or $files.Count -ne $fixedFiles.Count -or
+           @($files|Where-Object {$_ -cnotin $fixedFiles}).Count){return 'UnexpectedStageInventory'}
         foreach($directory in @($stage,$slots,$seedPath)){Assert-CafeStarterSeedPath $directory -Directory}
         # Atomic create-only publication. No live starter-enrollment.v1.
         [IO.Directory]::Move($stage,$target)
@@ -119,7 +123,7 @@ function Publish-CafeStarterDormantSeedAtRoot([string]$Managed,[string]$Remote,$
                     if([IO.Directory]::Exists($dir)){Assert-CafeStarterSeedPath $dir -Directory}
                 }
                 if([IO.Directory]::Exists($seedPath)){
-                    foreach($name in $script:SeedFiles){[IO.File]::Delete((Join-Path $seedPath $name))}
+                    foreach($name in (@($script:SeedFiles)+@('starter-accepted.v1'))){[IO.File]::Delete((Join-Path $seedPath $name))}
                     [IO.Directory]::Delete($seedPath,$false)
                 }
                 if([IO.Directory]::Exists($slots)){[IO.Directory]::Delete($slots,$false)}
@@ -169,7 +173,7 @@ function Test-CafeStarterSeedAuthority($Boot,$Context,$Record,[switch]$Dormant){
 function Prepare-CafeGitHubStarterFirstEnrollment {
     [CmdletBinding()]
     param([Parameter(Mandatory)]$VerifiedHomeBoot,[Parameter(Mandatory)][string]$Version,
-          [Parameter(Mandatory)][string]$ReleaseDirectory)
+          [Parameter(Mandatory)][string]$ReleaseDirectory,[scriptblock]$AlreadyApproved)
     # Future local optional-component setup only; the current controller and
     # dashboard do not call this entry. No alternate/unattested source.
     if($env:CAFE_LAUNCHER_TEST_MODE -ceq '1' -or -not [Environment]::UserInteractive -or
@@ -200,9 +204,12 @@ function Prepare-CafeGitHubStarterFirstEnrollment {
         if((Get-CafeStarterSeedSHA (Read-CafeStarterSeedFile $pairPath 16KB)) -cne $beforePair -or
            -not [CafeBootstrapIdentity]::SingleRegular($pair.SafeFileHandle) -or
            -not (Test-CafeStarterSeedAuthority $boot $context $record)){return 'NotAuthorized'}
-        Add-Type -AssemblyName System.Windows.Forms
-        $message='Prepare the independently verified Home Starter for this Windows account? It will not run or enable remote Start Agent yet. Cafe, the paired Home Agent, and Windows sign-in stay unchanged.'
-        if([Windows.Forms.MessageBox]::Show($message,'Prepare Home Starter','YesNo','Question','Button2') -ne [Windows.Forms.DialogResult]::Yes){return 'NotApproved'}
+        if($AlreadyApproved){if(-not (& $AlreadyApproved)){return 'NotApproved'}}
+        else{
+            Add-Type -AssemblyName System.Windows.Forms
+            $message='Prepare the independently verified Home Starter for this Windows account? It will not run or enable remote Start Agent yet. Cafe, the paired Home Agent, and Windows sign-in stay unchanged.'
+            if([Windows.Forms.MessageBox]::Show($message,'Prepare Home Starter','YesNo','Question','Button2') -ne [Windows.Forms.DialogResult]::Yes){return 'NotApproved'}
+        }
         $fencePath=Join-Path $context.Root 'activity.lock'
         Assert-CafeStarterSeedPath $fencePath -MayBeMissing
         $idle=[IO.FileStream]::new($fencePath,'OpenOrCreate','ReadWrite','None')
@@ -258,8 +265,9 @@ function Open-CafeStarterRetainedDormantAtRoot([string]$Managed,[string]$Remote,
                 'runtime-proof.jsonl'=$receipt.proofSha;'CafeHomeStartBroker.exe'=$receipt.seedSha}
         $slot=Join-Path (Join-Path $target 'slots') $receipt.version
         Assert-CafeStarterSeedPath $slot -Directory
-        $files=@([IO.Directory]::EnumerateFileSystemEntries($slot)|Select-Object -First 5|ForEach-Object {[IO.Path]::GetFileName($_)})
-        if($files.Count -ne $script:SeedFiles.Count -or @($files|Where-Object {$_ -cnotin $script:SeedFiles}).Count){return}
+        $fixedFiles=@($script:SeedFiles)+@('starter-accepted.v1')
+        $files=@([IO.Directory]::EnumerateFileSystemEntries($slot)|Select-Object -First 6|ForEach-Object {[IO.Path]::GetFileName($_)})
+        if($files.Count -ne $fixedFiles.Count -or @($files|Where-Object {$_ -cnotin $fixedFiles}).Count){return}
         foreach($leaf in $script:SeedFiles){
             $file=Join-Path $slot $leaf
             Assert-CafeStarterSeedPath $file
@@ -268,7 +276,7 @@ function Open-CafeStarterRetainedDormantAtRoot([string]$Managed,[string]$Remote,
             $digest=Get-CafeStarterSeedSHA (Read-CafeStarterSeedFile $file 16MB)
             if($pins[$leaf] -cne $digest){return}
         }
-        $proof=& $Verify $receipt.version $slot
+        $proof=& $Verify $receipt.version $slot $receipt.source
         if(-not $proof -or $proof.Family -cne 'Starter' -or $proof.SourceSha -cne $receipt.source -or $proof.Version -cne $receipt.version -or
            (Get-CafeStarterSeedSHA $proof.ManifestBytes) -cne $receipt.manifestSha -or
            (Get-CafeStarterSeedSHA $proof.PackageBytes) -cne $receipt.packageSha -or
@@ -285,10 +293,11 @@ function Open-CafeStarterRetainedDormantAtRoot([string]$Managed,[string]$Remote,
 }
 
 function Test-CafeStarterDormantBoundState([string]$Target,[string]$Remote){
+    if(Test-CafeLegacyStarterBlocksNewSetup $Remote){return $false}
     & $script:Core {
         param($t,$h)
         foreach($p in @((Join-Path $t 'StarterOff'),(Join-Path $t 'starter-enrollment.v1'),(Join-Path $t 'starter-update-state.v1'),
-                        (Join-Path $h 'StartBroker'),(Join-Path $h 'UnpairPending'))){
+                        (Join-Path $h 'UnpairPending'))){
             if(Test-CafeManagedExists $p){return $false}
         }
         return $true

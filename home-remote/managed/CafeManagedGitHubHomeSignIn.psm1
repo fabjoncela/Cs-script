@@ -5,6 +5,7 @@ $ErrorActionPreference='Stop'
 $script:UnconfirmedProbeSlot=$null
 $script:Utf8=[Text.UTF8Encoding]::new($false,$true)
 $script:Core=Import-Module (Join-Path $PSScriptRoot 'CafeManagedCore.psm1') -PassThru -DisableNameChecking
+Import-Module (Join-Path $PSScriptRoot 'CafeManagedGitHubStarterLegacyFence.psm1') -DisableNameChecking
 $script:Route=Import-Module (Join-Path $PSScriptRoot 'CafeManagedHomeSignInTaskRoute.psm1') -PassThru -DisableNameChecking
 $script:Supervisor=Import-Module (Join-Path $PSScriptRoot 'CafeManagedSupervisor.psm1') -PassThru -DisableNameChecking
 
@@ -755,7 +756,8 @@ if($starter){
     $candidate=& $runtimeModule {
         param($b)
         $eligible={
-            foreach($barrier in @((Join-Path $b.Root 'StarterOff'),(Join-Path $b.Remote 'StartBroker'),(Join-Path $b.Remote 'UnpairPending'))){
+            if(Test-CafeLegacyStarterBlocksNewSetup $b.Remote){return $false}
+            foreach($barrier in @((Join-Path $b.Root 'StarterOff'),(Join-Path $b.Remote 'UnpairPending'))){
                 if(& $script:CoreModule {param($p) Test-CafeManagedExists $p} $barrier){return $false}
             }
             return (& $script:CoreModule {
@@ -841,7 +843,7 @@ function Get-CafeStarterIdleMonitorPolicy($Boot){
 }
 
 function Invoke-CafeCommittedStarterMaintenance($Boot){
-    $activity=$null;$fence=$null;$pair=$null;$receipt=$null;$active=$null;$candidate=$null
+    $activity=$null;$fence=$null;$pair=$null;$receipt=$null;$active=$null;$candidate=$null;$launchWitness=$null
     try{
         if(-not $Boot -or $Boot.Status -cne 'BootRuntimeVerifiedHeld' -or
            ($Boot.PSObject.Properties['UpdateTrial'] -and $Boot.UpdateTrial) -or
@@ -882,7 +884,7 @@ function Invoke-CafeCommittedStarterMaintenance($Boot){
         if(-not $en){return 'NotEnrolledOrOff'}
         $selection=& $state {param($e) & $script:HomeUpdate {param($c) Invoke-UpdateTransition $c Read '' '' ''} $e.State} $en
         $runtime=$script:GitHubRuntime
-        $active=& $runtime {param($r,$v,$b) Open-CafeCommittedStarterRuntimeSlot $r $v '2026.12.23.1' $b} $root $selection.Active $Boot.Record
+        $active=& $runtime {param($r,$v,$b,$s) Open-CafeCommittedStarterRuntimeSlot $r $v '2026.12.23.1' $b $s} $root $selection.Active $Boot.Record $selection.Source
         if(-not $active -or $active.SourceSha -cne $selection.Source){return 'RetainedNotVerified'}
         $free={
             $l=$null
@@ -943,13 +945,15 @@ function Invoke-CafeCommittedStarterMaintenance($Boot){
         $status=& $supervisor {param($b,$f,$p,$r,$a,$c,$n) Invoke-CafeManagedStarterControllerTrial $b $f $p $r $a $c $n} $Boot $fence $pair $receipt $active $candidate @{
             Check=$check;Park=$park;Start=$start;Health=$health;Stop=$stop;Restore=$restore}
         if($status -ceq 'StarterUpdateVerified' -and (& $canSwitch)){
-            $started=& $startConfirmed $Boot.Record.owner $Boot.Record.controller
-            if($started -cin @('LaunchRequested','AlreadyRunning')){
+            $started=& $startConfirmed $Boot.Record.owner $Boot.Record.controller -ReturnLaunchWitness
+            if($started -is [pscustomobject] -and $started.Status -ceq 'LaunchRequested'){
+                $launchWitness=$started
                 $proof=New-CafeHomeStarterTrayLifecycle $Boot
                 if($proof){
                     $wait=[Diagnostics.Stopwatch]::StartNew()
                     while($wait.ElapsedMilliseconds -lt 18000 -and (& $canSwitch)){
                         if(& $proof.Check){return 'CandidateFreshlyVerified'}
+                        if(Test-CafeStarterCreatedProcessExited $launchWitness $candidate.Exe.Name $candidate.ExeSha){break}
                         Start-Sleep -Milliseconds 250
                     }
                 }
@@ -957,7 +961,7 @@ function Invoke-CafeCommittedStarterMaintenance($Boot){
             # Never guess from a missing heartbeat or kill an incumbent.
             # Only proven vacancy under the fixed loop fence authorizes the
             # previous held slot to become committed again.
-            if((& $canSwitch) -and (& $free)){
+            if((& $canSwitch) -and (Test-CafeStarterCreatedProcessExited $launchWitness $candidate.Exe.Name $candidate.ExeSha) -and (& $free)){
                 $missing=@{Status='ConfirmedExactReceiverAbsent';Version=$candidate.Version;ExeSha=$candidate.ExeSha;PairTag=$pairTag}
                 $restored=& $state {
                     param($b,$f,$p,$r,$a,$c,$h)
@@ -973,12 +977,136 @@ function Invoke-CafeCommittedStarterMaintenance($Boot){
         return $status
     }catch{return 'Unavailable'}
     finally{
+        if($launchWitness){$launchWitness.Process.Dispose()}
         if($candidate){$candidate.Dispose()}
         if($active){$active.Dispose()}
         if($receipt){$receipt.Dispose()}
         if($pair){$pair.Dispose()}
         if($fence){$fence.Dispose()}
         if($activity){$activity.Dispose()}
+    }
+}
+
+function Invoke-CafeManagedStarterFirstUseSettings($Boot,$Parent){
+    $held=$null;$pair=$null;$seed=$null;$activity=$null;$scratch=$null
+    try{
+        if($env:CAFE_LAUNCHER_TEST_MODE -ceq '1' -or -not $Boot -or $Boot.Status -cne 'BootRuntimeVerifiedHeld' -or
+           -not (& $Boot.StillOwnsRoute) -or -not (Test-CafeHomeHandoffOwner $Boot.Record.owner)){return 'NotAuthorized'}
+        $context=Get-CafeHomeSignInJournalContext
+        if($Boot.HandoffLock.Name -ine (Join-Path $context.Root 'github-home-handoff.lock')){return 'NotAuthorized'}
+        $remote=Join-Path ([IO.Path]::GetDirectoryName($context.Root)) 'HomeRemote'
+        $root=Join-Path $context.Root 'HomeStarter'
+        # A legacy Off path or residual files remain protected. Setup cannot
+        # retire the old helper, erase its Tombstone, or rotate its credential.
+        if(Test-CafeLegacyStarterBlocksNewSetup $remote){return 'LegacyStarterSeparate'}
+        foreach($item in @('StarterOff','starter-scoped.v1','starter-enrollment.v1')){
+            if(& $script:Core {param($p) Test-CafeManagedExists $p} (Join-Path $root $item)){return 'AlreadyExistsOrOff'}
+        }
+        $stageModule=Import-Module (Join-Path $PSScriptRoot 'CafeManagedGitHubStarterFirstEnrollment.psm1') -PassThru -DisableNameChecking
+        $activation=Import-Module (Join-Path $PSScriptRoot 'CafeManagedGitHubStarterActivation.psm1') -PassThru -DisableNameChecking
+        $proofModule=$script:GitHubRuntime
+        $record=Read-CafeGitHubHomeBootReceipt $context $Boot.Record.owner $Boot.Record.controller
+        $dormant=[bool][IO.Directory]::Exists($root)
+        $eligible={
+            & $stageModule {param($b,$c,$r,$d) Test-CafeStarterSeedAuthority $b $c $r -Dormant:$d} $Boot $context $record ([bool][IO.Directory]::Exists($root))
+        }.GetNewClosure()
+        if(-not (& $eligible)){return 'NotAuthorized'}
+        Add-Type -AssemblyName System.Windows.Forms
+        $prompt='Set up the optional Home Starter for this Windows account? Cafe downloads and verifies the Starter, verifies the private dashboard with the current pairing, and installs its own startup task. This does not remove an older Starter or change Cafe, the Home Agent, pairing, or its Windows sign-in.'
+        if([Windows.Forms.MessageBox]::Show($Parent,$prompt,'Set up Home Starter','YesNo','Question','Button2') -ne [Windows.Forms.DialogResult]::Yes){return 'Declined'}
+        if(-not (& $eligible)){return 'NotAuthorized'}
+        if(-not $dormant){
+            $local=[Environment]::GetFolderPath([Environment+SpecialFolder]::LocalApplicationData)
+            $scratch=Join-Path $local ('.starter-opt-in-download-'+[guid]::NewGuid().ToString('N'))
+            if([IO.Directory]::Exists($scratch) -or [IO.File]::Exists($scratch)){return 'Unavailable'}
+            $null=[IO.Directory]::CreateDirectory($scratch)
+            $version=& $proofModule {param($r,$p,$ok) Save-CafeImmutableStarterFirstInputs $r $p $ok} $record $scratch $eligible
+            if(-not $version){return 'VerifiedReleaseUnavailable'}
+            $prepared=& $stageModule {
+                param($b,$v,$p,$g)
+                Prepare-CafeGitHubStarterFirstEnrollment -VerifiedHomeBoot $b -Version $v -ReleaseDirectory $p -AlreadyApproved $g
+            } $Boot $version $scratch $eligible
+            if($prepared -isnot [pscustomobject] -or $prepared.Status -cne 'DormantSeedPreparedNotActivated'){return $prepared}
+        }
+        $activity=Enter-CafeManagedActivityFence -Root $context.Root
+        if($activity -isnot [IO.FileStream] -or -not (& $eligible)){return 'DeferredBusy'}
+        $exe=Join-Path $context.Root 'entry\CafeManagedUpdateHost.exe'
+        $pairPath=Join-Path $remote 'Device.json'
+        & $script:Core {param($a,$b) Assert-CafeManagedPath $a; Assert-CafeManagedPath $b} $exe $pairPath
+        $held=[IO.FileStream]::new($exe,'Open','Read','Read')
+        $pair=[IO.FileStream]::new($pairPath,'Open','Read','Read')
+        if((& $script:Core {param($f) Get-CafeManagedSHA (Read-CafeManagedBytes $f 32MB)} $exe) -cne $record.controller){return 'NotAuthorized'}
+        $verify={
+            param($v,$p,$s)
+            & $proofModule {
+                param($parent,$ver,$dir,$r,$source)
+                Open-CafePreviouslyAcceptedStarterInputs $parent $ver $source $dir $r
+            } $root $v $p $record $s
+        }.GetNewClosure()
+        $seed=& $stageModule {param($h,$r,$b,$f,$v,$e) Open-CafeStarterRetainedDormantAtRoot $h $r $b $f $v $e} $context.Root $remote $record $pair $verify $eligible
+        if(-not $seed){return 'VerifiedReleaseUnavailable'}
+        $core=$script:Core
+        $binding={
+            if(-not (& $Boot.StillOwnsRoute) -or -not (& $stageModule {Test-CafeStarterSeedIdle}) -or
+               (Test-CafeLegacyStarterBlocksNewSetup $remote) -or
+               (& $core {param($p) Test-CafeManagedExists $p} (Join-Path $remote 'UnpairPending'))){return}
+            & $core {
+                param($f,$tag)
+                $f.Position=0
+                $bytes=Read-CafeManagedExactStream $f ([int]$f.Length)
+                $f.Position=0
+                try{
+                    if((Get-CafeManagedSHA $bytes) -cne $tag){return}
+                    $text=[Text.UTF8Encoding]::new($false,$true).GetString($bytes)
+                    Assert-CafeManagedJsonKeys $text @{origin=1;secret=1;launcher=1;allowed=1}
+                    $p=ConvertFrom-Json -InputObject $text
+                    if($p.origin -isnot [string] -or $p.origin -cnotmatch '\Ahttps://[a-z0-9-]+\.[a-z0-9-]+\.ts\.net(?::[1-9][0-9]{0,4})?\z' -or
+                       $p.secret -isnot [string] -or $p.secret -cnotmatch '\A(?:[a-fA-F0-9]{2}){1,4096}\z'){return}
+                    return @{Origin=$p.origin;ProtectedSecret=$p.secret}
+                }finally{[Array]::Clear($bytes,0,$bytes.Length)}
+            } $pair $seed.Receipt.pairTag
+        }.GetNewClosure()
+        $pairConfig=& $binding
+        if(-not $pairConfig){return 'NotAuthorized'}
+        $origin=$pairConfig.Origin
+        $pairConfig=$null
+        $currentPair={
+            $now=& $binding
+            return ($now -and $now.Origin -ceq $origin)
+        }.GetNewClosure()
+        $openPair={
+            $now=& $binding
+            if(-not $now -or $now.Origin -cne $origin){return}
+            $secret=ConvertTo-SecureString -String $now.ProtectedSecret -ErrorAction Stop
+            if($secret.Length -ne 43){$secret.Dispose();return}
+            $secret.MakeReadOnly()
+            return $secret
+        }.GetNewClosure()
+        $authority=@{Status='VerifiedLocalStarterEnrollmentAuthorized';Root=$root;Owner=$record.owner;Controller=$record.controller;
+            PairTag=$seed.Receipt.pairTag;Origin=$origin;StartupEntryVerified=$true}
+        $activated=& $activation {
+            param($a,$seed,$c,$verify,$open)
+            Invoke-CafeManagedStarterLocalSetup $a $seed $c {$true} $verify $open
+        } $authority $seed $held $currentPair $openPair
+        if($activated -cin @('RegisteredExact','AlreadyRegisteredExact')){
+            $launch=Start-CafeCommittedGitHubStarter $record.owner $record.controller
+            if($launch -cin @('LaunchRequested','AlreadyRunning')){return 'RegisteredStartRequested'}
+            return 'RegisteredStartNotVerified'
+        }
+        return $activated
+    }catch{return 'Unavailable'}
+    finally{
+        if($seed){$seed.Dispose()}
+        if($pair){$pair.Dispose()}
+        if($held){$held.Dispose()}
+        if($activity){$activity.Dispose()}
+        if($scratch -and [IO.Directory]::Exists($scratch)){
+            foreach($name in @('cafe-starter-runtime.manifest.json','cafe-starter-runtime.zip','runtime-proof.jsonl')){
+                $file=Join-Path $scratch $name
+                if([IO.File]::Exists($file)){[IO.File]::Delete($file)}
+            }
+            [IO.Directory]::Delete($scratch)
+        }
     }
 }
 
@@ -1018,9 +1146,9 @@ function New-CafeHomeStarterTrayLifecycle($Boot){
         if($selected.Pending){return}
         $runtime=$script:GitHubRuntime
         $candidate=& $runtime {
-            param($v,$dir,$b)
-            Open-CafeVerifiedImmutableStarterInputs -Version $v -MinimumVersion '2026.12.23.1' -ReleaseDirectory $dir -VerifierPath $b.verifierPath -TrustedRootPath $b.rootPath -IndependentVerifierSha256 $b.verifier -IndependentRootSha256 $b.root
-        } $selected.Active (Join-Path $root ('slots\'+$selected.Active)) $Boot.Record
+            param($r,$v,$dir,$b,$s)
+            Open-CafePreviouslyAcceptedStarterInputs $r $v $s $dir $b
+        } $root $selected.Active (Join-Path $root ('slots\'+$selected.Active)) $Boot.Record $selected.Source
         if(-not $candidate -or $candidate.Version -cne $selected.Active -or $candidate.SourceSha -cne $selected.Source){return}
         $digest=& $script:Core {param($b) Get-CafeManagedSHA $b} $candidate.Payload['CafeHomeStartBroker.exe']
         if($selected.Active -ceq $expected.version -and $digest -cne $expected.seedSha){return}
@@ -1030,7 +1158,8 @@ function New-CafeHomeStarterTrayLifecycle($Boot){
         $runtimeActive={
             try{
                 if(-not (& $Boot.StillOwnsRoute)){return $false}
-                foreach($stop in @((Join-Path $root 'StarterOff'),(Join-Path $remote 'StartBroker'),(Join-Path $remote 'UnpairPending'))){
+                if(Test-CafeLegacyStarterBlocksNewSetup $remote){return $false}
+                foreach($stop in @((Join-Path $root 'StarterOff'),(Join-Path $remote 'UnpairPending'))){
                     if(& $core {param($p) Test-CafeManagedExists $p} $stop){return $false}
                 }
                 $s=& $journal {param($c) Invoke-UpdateTransition $c Read '' '' ''} $state
@@ -1076,6 +1205,10 @@ function Invoke-CafeGitHubHomeTrayFromVerifiedBoot($Boot) {
     # The optional component uses its distinct proof and journal. Its failure
     # does not prevent normal Home Agent startup or reuse legacy enrollment.
     $null=Invoke-CafeCommittedStarterMaintenance $Boot
+    $setup=$ExecutionContext.InvokeCommand.GetCommand('Invoke-CafeManagedStarterFirstUseSettings',[Management.Automation.CommandTypes]::Function)
+    $settingsEntry={param($parent) & $setup $Boot $parent}.GetNewClosure()
+    if($Boot.PSObject.Properties['StarterSetup']){$Boot.StarterSetup=$settingsEntry}
+    else{$Boot|Add-Member NoteProperty StarterSetup $settingsEntry}
     if($Boot.PSObject.Properties['StarterLifecycle']){$Boot.StarterLifecycle=New-CafeHomeStarterTrayLifecycle $Boot}
     else{$Boot|Add-Member NoteProperty StarterLifecycle (New-CafeHomeStarterTrayLifecycle $Boot)}
     try{& $slot.AgentPath -Mode Agent -PackageHash $entry.AgentSha256 -VerifiedGitHubBoot $Boot}
@@ -1676,7 +1809,15 @@ function Invoke-CafePublishedHomeControllerRebind {
     finally{try{if($slot){$slot.Dispose()}}finally{try{if($fence){$fence.Dispose()}}finally{if($handoff){$handoff.Dispose()}}}}
 }
 
-function Start-CafeCommittedGitHubStarter([string]$Owner,[string]$Controller){
+function Test-CafeStarterCreatedProcessExited($Witness,[string]$ExpectedPath,[string]$ExpectedSha) {
+    try{
+        return ($Witness -and $Witness.Path -ieq $ExpectedPath -and $Witness.ExeSha -ceq $ExpectedSha -and
+                $Witness.Process -is [Diagnostics.Process] -and $Witness.Process.Id -eq $Witness.ProcessId -and
+                $Witness.Process.HasExited)
+    }catch{return $false}
+}
+
+function Start-CafeCommittedGitHubStarter([string]$Owner,[string]$Controller,[switch]$ReturnLaunchWitness){
     $held=$null;$pairFile=$null;$lock=$null
     try{
         if(-not (Test-CafeHomeHandoffOwner $Owner) -or $Controller -cnotmatch '\A[a-f0-9]{64}\z'){return 'NotAuthorized'}
@@ -1690,7 +1831,8 @@ function Start-CafeCommittedGitHubStarter([string]$Owner,[string]$Controller){
         $pairPath=Join-Path $remote 'Device.json'
         $enrolled=Join-Path $root 'starter-enrollment.v1'
         $still={
-            foreach($stop in @((Join-Path $root 'StarterOff'),(Join-Path $remote 'StartBroker'),(Join-Path $remote 'UnpairPending'))){
+            if(Test-CafeLegacyStarterBlocksNewSetup $remote){return $false}
+            foreach($stop in @((Join-Path $root 'StarterOff'),(Join-Path $remote 'UnpairPending'))){
                 if(& $script:Core {param($p) Test-CafeManagedExists $p} $stop){return $false}
             }
             return (& $script:Core {param($p) Test-CafeManagedExists $p} $enrolled)
@@ -1724,9 +1866,9 @@ function Start-CafeCommittedGitHubStarter([string]$Owner,[string]$Controller){
         $held=[IO.FileStream]::new($exe,'Open','Read','Read')
         $runtime=$script:GitHubRuntime
         $candidate=& $runtime {
-            param($v,$dir,$b)
-            Open-CafeVerifiedImmutableStarterInputs -Version $v -MinimumVersion '2026.12.23.1' -ReleaseDirectory $dir -VerifierPath $b.verifierPath -TrustedRootPath $b.rootPath -IndependentVerifierSha256 $b.verifier -IndependentRootSha256 $b.root
-        } $s.Active $slot $boot
+            param($r,$v,$dir,$b,$s)
+            Open-CafePreviouslyAcceptedStarterInputs $r $v $s $dir $b
+        } $root $s.Active $slot $boot $s.Source
         if(-not $candidate -or $candidate.SourceSha -cne $s.Source -or $candidate.Version -cne $s.Active){return 'NotVerified'}
         $digest=& $script:Core {param($p,$b) $a=Get-CafeManagedSHA (Read-CafeManagedBytes $p 12MB); if($a -ceq (Get-CafeManagedSHA $b)){return $a}} $exe $candidate.Payload['CafeHomeStartBroker.exe']
         if(-not $digest -or ($s.Active -ceq $record.version -and $digest -cne $record.seedSha) -or -not (& $still)){return 'NotVerified'}
@@ -1742,6 +1884,12 @@ function Start-CafeCommittedGitHubStarter([string]$Owner,[string]$Controller){
         $lock.Dispose();$lock=$null
         $process=[Diagnostics.Process]::Start($info)
         if(-not $process){return 'NotStarted'}
+        if($ReturnLaunchWitness){
+            # Retain the original process object/handle rather than looking
+            # up a recycled PID or inferring exit from the unclaimed lock.
+            $null=$process.Handle
+            return [pscustomobject]@{Status='LaunchRequested';Process=$process;ProcessId=$process.Id;Path=$exe;ExeSha=$digest}
+        }
         $process.Dispose()
         return 'LaunchRequested'
     }catch{return 'NotAuthorized'}

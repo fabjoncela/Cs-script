@@ -7,6 +7,9 @@ $script:Repository='fabjoncela/Cs-script'
 $script:Workflow='.github/workflows/cafe-managed-github-release.yml'
 $script:TrustModule=Import-Module (Join-Path $PSScriptRoot 'CafeManagedInstallerAttestation.psm1') -PassThru -DisableNameChecking
 $script:CoreModule=Import-Module (Join-Path $PSScriptRoot '../../home-remote/managed/CafeManagedCore.psm1') -PassThru -DisableNameChecking
+if(Test-Path -LiteralPath (Join-Path ([IO.Path]::GetDirectoryName($script:CoreModule.Path)) 'CafeManagedGitHubStarterLegacyFence.psm1') -PathType Leaf){
+    Import-Module (Join-Path ([IO.Path]::GetDirectoryName($script:CoreModule.Path)) 'CafeManagedGitHubStarterLegacyFence.psm1') -DisableNameChecking
+}
 
 Import-Module (Join-Path $PSScriptRoot 'CafeManagedGitHubReleaseLocator.psm1') -DisableNameChecking
 
@@ -636,21 +639,90 @@ function Read-CafeGitHubUpdateAsset([uri]$Uri,[long]$Length,[ValidateSet('Core',
     throw 'Too many release asset redirects.'
 }
 
-function Open-CafeCommittedStarterRuntimeSlot([string]$Root,[string]$Version,[string]$Floor,$Boot) {
+function Save-CafeImmutableStarterFirstInputs($Boot,[string]$Scratch,[scriptblock]$Approved){
+    $names=@('cafe-starter-runtime.manifest.json','cafe-starter-runtime.zip','runtime-proof.jsonl')
+    & $script:CoreModule {param($p) Assert-CafeManagedPath $p -Directory} $Scratch
+    if(@([IO.Directory]::EnumerateFileSystemEntries($Scratch)|Select-Object -First 1).Count -or -not (& $Approved)){return}
+    $offer=Find-CafeGitHubStarterUpdate -CurrentVersion '2026.12.23.1'
+    if(-not $offer -or -not (& $Approved)){return}
+    foreach($name in $names){
+        $asset=$offer.Assets[$name]
+        $bytes=Read-CafeGitHubUpdateAsset $asset.Uri $asset.Bytes Starter
+        $sha=& $script:CoreModule {param($b) Get-CafeManagedSHA $b} $bytes
+        if($sha -cne $asset.Sha256 -or -not (& $Approved)){return}
+        $stream=[IO.FileStream]::new((Join-Path $Scratch $name),'CreateNew','Write','None')
+        try{$stream.Write($bytes,0,$bytes.Length);$stream.Flush($true)}finally{$stream.Dispose()}
+    }
+    $result=Open-CafeVerifiedImmutableStarterInputs -Version $offer.Version -MinimumVersion '2026.12.23.1' -ReleaseDirectory $Scratch -VerifierPath $Boot.verifierPath -TrustedRootPath $Boot.rootPath -IndependentVerifierSha256 $Boot.verifier -IndependentRootSha256 $Boot.root
+    if($result -and $result.SourceSha -ceq $offer.SourceSha -and (& $Approved)){return $result.Version}
+}
+
+function Get-CafeStarterAcceptedEntropy([string]$Root,$Boot,[string]$Version){
+    return ,[Text.UTF8Encoding]::new($false,$true).GetBytes(('CafeStarterImmutableAccepted-v1|{0}|{1}|{2}|{3}' -f
+        $Root.ToUpperInvariant(),$Boot.owner,$Boot.controller,$Version))
+}
+
+function Write-CafeStarterAcceptedCoordinates([string]$Directory,[string]$Root,$Boot,$Verified){
+    if(-not $Verified -or $Verified.Family -cne 'Starter' -or $Verified.SourceSha -cnotmatch '\A[a-f0-9]{40}\z' -or
+       $Boot.owner -cnotmatch '\AS-1-5-21-(?:[0-9]+-){3}[0-9]+\z' -or $Boot.controller -cnotmatch '\A[a-f0-9]{64}\z'){throw 'Invalid Starter proof acceptance.'}
+    $null=& $script:CoreModule {param($v) Get-CafeManagedVersion $v} $Verified.Version
+    $row=& $script:CoreModule {
+        param($b,$v)
+        return [ordered]@{schema=1;scope='CafeStarterImmutableAccepted';owner=$b.owner;controller=$b.controller;version=$v.Version;source=$v.SourceSha;
+            manifest=(Get-CafeManagedSHA $v.ManifestBytes);package=(Get-CafeManagedSHA $v.PackageBytes);proof=(Get-CafeManagedSHA $v.ProofBytes)}
+    } $Boot $Verified
+    Add-Type -AssemblyName System.Security
+    $raw=[Text.UTF8Encoding]::new($false,$true).GetBytes((ConvertTo-Json -InputObject $row -Compress))
+    try{$bytes=[Security.Cryptography.ProtectedData]::Protect($raw,(Get-CafeStarterAcceptedEntropy $Root $Boot $Verified.Version),[Security.Cryptography.DataProtectionScope]::CurrentUser)}
+    finally{[Array]::Clear($raw,0,$raw.Length)}
+    $out=[IO.FileStream]::new((Join-Path $Directory 'starter-accepted.v1'),'CreateNew','Write','None')
+    try{$out.Write($bytes,0,$bytes.Length);$out.Flush($true)}finally{$out.Dispose()}
+}
+
+function Open-CafePreviouslyAcceptedStarterInputs([string]$Root,[string]$Version,[string]$ExpectedSource,[string]$Directory,$Boot){
+    # A successful online immutable/provenance check recorded these exact
+    # bytes in protected installed state. Offline boot/recovery authenticates
+    # the held bytes against those coordinates, never against network data.
+    $held=[Collections.Generic.List[IO.FileStream]]::new()
+    try{
+        $null=& $script:CoreModule {param($v) Get-CafeManagedVersion $v} $Version
+        if($Directory -ine (Join-Path $Root ('slots\'+$Version)) -or $ExpectedSource -cnotmatch '\A[a-f0-9]{40}\z'){return}
+        $manifest=Hold-CafeRuntimeFile (Join-Path $Directory 'cafe-starter-runtime.manifest.json') 'cafe-starter-runtime.manifest.json' 8KB $held
+        $package=Hold-CafeRuntimeFile (Join-Path $Directory 'cafe-starter-runtime.zip') 'cafe-starter-runtime.zip' 16MB $held
+        $proof=Hold-CafeRuntimeFile (Join-Path $Directory 'runtime-proof.jsonl') 'runtime-proof.jsonl' 4MB $held
+        $receipt=Hold-CafeRuntimeFile (Join-Path $Directory 'starter-accepted.v1') 'starter-accepted.v1' 12KB $held
+        Add-Type -AssemblyName System.Security
+        $plain=[Security.Cryptography.ProtectedData]::Unprotect((Get-CafeRuntimeBytes $receipt),(Get-CafeStarterAcceptedEntropy $Root $Boot $Version),[Security.Cryptography.DataProtectionScope]::CurrentUser)
+        $m=Get-CafeRuntimeBytes $manifest;$p=Get-CafeRuntimeBytes $package;$b=Get-CafeRuntimeBytes $proof
+        try{
+            $current=& $script:CoreModule {
+                param($r,$v,$s,$m,$p,$b)
+                [ordered]@{schema=1;scope='CafeStarterImmutableAccepted';owner=$r.owner;controller=$r.controller;version=$v;source=$s;
+                    manifest=(Get-CafeManagedSHA $m);package=(Get-CafeManagedSHA $p);proof=(Get-CafeManagedSHA $b)}
+            } $Boot $Version $ExpectedSource $m $p $b
+            if((ConvertTo-Json -InputObject $current -Compress) -cne [Text.UTF8Encoding]::new($false,$true).GetString($plain)){return}
+        }finally{[Array]::Clear($plain,0,$plain.Length)}
+        return [pscustomobject]@{Family='Starter';Version=$Version;SourceSha=$ExpectedSource;ManifestBytes=$m;PackageBytes=$p;ProofBytes=$b;
+            Payload=(Read-CafeGitHubStarterCandidateInventory $m $p $Version)}
+    }catch{return}
+    finally{foreach($h in $held){$h.Dispose()}}
+}
+
+function Open-CafeCommittedStarterRuntimeSlot([string]$Root,[string]$Version,[string]$Floor,$Boot,[string]$ExpectedSource) {
     $handles=[Collections.Generic.List[IO.FileStream]]::new()
     $keep=$false
     try{
         $fixed=& $script:CoreModule {param($v) Get-CafeManagedVersion $v} $Version
         $slot=Join-Path $Root ('slots\'+$Version)
-        $names=@('cafe-starter-runtime.manifest.json','cafe-starter-runtime.zip','runtime-proof.jsonl','CafeHomeStartBroker.exe')
-        $entries=@([IO.Directory]::EnumerateFileSystemEntries($slot)|Select-Object -First 5|ForEach-Object {[IO.Path]::GetFileName($_)})
+        $names=@('cafe-starter-runtime.manifest.json','cafe-starter-runtime.zip','runtime-proof.jsonl','starter-accepted.v1','CafeHomeStartBroker.exe')
+        $entries=@([IO.Directory]::EnumerateFileSystemEntries($slot)|Select-Object -First 6|ForEach-Object {[IO.Path]::GetFileName($_)})
         if($entries.Count -ne $names.Count -or @($entries|Where-Object {$_ -cnotin $names}).Count){return}
         foreach($name in $names){
             $file=Join-Path $slot $name
             & $script:CoreModule {param($p) Assert-CafeManagedPath $p} $file
             $handles.Add([IO.FileStream]::new($file,'Open','Read','Read'))
         }
-        $candidate=Open-CafeVerifiedImmutableStarterInputs -Version $Version -MinimumVersion $Floor -ReleaseDirectory $slot -VerifierPath $Boot.verifierPath -TrustedRootPath $Boot.rootPath -IndependentVerifierSha256 $Boot.verifier -IndependentRootSha256 $Boot.root
+        $candidate=Open-CafePreviouslyAcceptedStarterInputs $Root $Version $ExpectedSource $slot $Boot
         if(-not $candidate -or $candidate.Version -cne $Version){return}
         $exe=$handles[$handles.Count-1]
         $digest=& $script:CoreModule {
@@ -681,7 +753,7 @@ function Save-CafeCommittedStarterUpdateCandidate([string]$Root,[string]$High,$B
     & $script:CoreModule {param($p) Assert-CafeManagedPath $p -Directory -MayBeMissing} $slot
     if(-not [IO.Directory]::Exists($slot)){
         $scratch=Join-Path $slots ('.starter-download-'+[guid]::NewGuid().ToString('N'))
-        $names=@('cafe-starter-runtime.manifest.json','cafe-starter-runtime.zip','runtime-proof.jsonl','CafeHomeStartBroker.exe')
+        $names=@('cafe-starter-runtime.manifest.json','cafe-starter-runtime.zip','runtime-proof.jsonl','CafeHomeStartBroker.exe','starter-accepted.v1')
         if([IO.Directory]::Exists($scratch) -or [IO.File]::Exists($scratch)){return}
         $null=[IO.Directory]::CreateDirectory($scratch)
         try{
@@ -698,6 +770,7 @@ function Save-CafeCommittedStarterUpdateCandidate([string]$Root,[string]$High,$B
             $bytes=$proof.Payload['CafeHomeStartBroker.exe']
             $f=[IO.FileStream]::new((Join-Path $scratch $names[3]),'CreateNew','Write','None')
             try{$f.Write($bytes,0,$bytes.Length);$f.Flush($true)}finally{$f.Dispose()}
+            Write-CafeStarterAcceptedCoordinates $scratch $Root $Boot $proof
             if(-not (& $Eligible)){return}
             [IO.Directory]::Move($scratch,$slot)
         }finally{
@@ -707,7 +780,7 @@ function Save-CafeCommittedStarterUpdateCandidate([string]$Root,[string]$High,$B
             }
         }
     }
-    $result=Open-CafeCommittedStarterRuntimeSlot $Root $offer.Version $High $Boot
+    $result=Open-CafeCommittedStarterRuntimeSlot $Root $offer.Version $High $Boot $offer.SourceSha
     if($result -and ($result.SourceSha -cne $offer.SourceSha -or -not (& $Eligible))){$result.Dispose();return}
     return $result
 }

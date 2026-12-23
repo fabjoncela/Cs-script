@@ -58,7 +58,7 @@ function Get-CafeStarterReceiverCredentialAndSelection($Context,$HomeBoot,[strin
     }
     $proof=& $script:Proof {
         param($c,$sha,$boot)
-        Open-CafeVerifiedImmutableStarterInputs -Version $c.Version -MinimumVersion '2026.12.23.1' -ReleaseDirectory $c.Slot -VerifierPath $boot.verifierPath -TrustedRootPath $boot.rootPath -IndependentVerifierSha256 $boot.verifier -IndependentRootSha256 $boot.root
+        Open-CafePreviouslyAcceptedStarterInputs $c.Root $c.Version $sha $c.Slot $boot
     } $Context $expectedSource $HomeBoot
     if(-not $proof -or $proof.Version -cne $expectedVersion -or $proof.SourceSha -cne $expectedSource){return}
     $proofImage=& $script:Core {param($b) Get-CafeManagedSHA $b} $proof.Payload['CafeHomeStartBroker.exe']
@@ -85,11 +85,11 @@ function Invoke-CafeStarterDormantNativeTrial($Context,$HomeBoot,[string]$Manage
         & $script:Core {param($p) Assert-CafeManagedPath $p} $PairPath
         $pairFile=[IO.FileStream]::new($PairPath,'Open','Read','Read')
         $verify={
-            param($v,$folder)
+            param($v,$folder,$source)
             & $script:Proof {
-                param($x,$f,$b)
-                Open-CafeVerifiedImmutableStarterInputs -Version $x -MinimumVersion '2026.12.23.1' -ReleaseDirectory $f -VerifierPath $b.verifierPath -TrustedRootPath $b.rootPath -IndependentVerifierSha256 $b.verifier -IndependentRootSha256 $b.root
-            } $v $folder $HomeBoot
+                param($r,$x,$f,$b,$s)
+                Open-CafePreviouslyAcceptedStarterInputs $r $x $s $f $b
+            } $Context.Root $v $folder $HomeBoot $source
         }
         $slot=& $prep {param($m,$r,$b,$p,$v,$c) Open-CafeStarterRetainedDormantAtRoot $m $r $b $p $v $c} $Managed $Remote $HomeBoot $pairFile $verify $still
         if(-not $slot -or $slot.Version -cne $Context.Version -or
@@ -157,8 +157,6 @@ function Invoke-CafeManagedStarterWorker {
         $root=Join-Path $managedHomeRoot.Root 'HomeStarter'
         $remote=Join-Path ([IO.Path]::GetDirectoryName($managedHomeRoot.Root)) 'HomeRemote'
         if(& $script:State {param($a,$b) Test-CafeStarterLocalOff $a $b} $root $remote){return 65}
-        $legacy=Join-Path $remote 'StartBroker'
-        if(& $script:Core {param($p) Test-CafeManagedExists $p} $legacy){return 65}
         $slot=Join-Path $root ('slots\'+$env:CAFE_STARTER_HOST_VERSION)
         $exe=Join-Path $slot 'CafeHomeStartBroker.exe'
         $hostProcess=[Diagnostics.Process]::GetProcessById([int]$env:CAFE_STARTER_PARENT)
@@ -192,8 +190,7 @@ function Invoke-CafeManagedStarterWorker {
         $fresh={
             try{
                 if($hostProcess.HasExited -or $hostProcess.StartTime.ToUniversalTime().Ticks -ne $started -or
-                    (& $script:State {param($a,$b) Test-CafeStarterLocalOff $a $b} $root $remote) -or
-                    (& $script:Core {param($p) Test-CafeManagedExists $p} $legacy)){return $false}
+                    (& $script:State {param($a,$b) Test-CafeStarterLocalOff $a $b} $root $remote)){return $false}
                 $state=& $script:HomeState {param($c) Invoke-UpdateTransition $c Read '' '' ''} $selected.Selection
                 return (-not $state.Pending -and $state.Active -ceq $ctx.Version -and $state.Source -ceq $selected.Source -and
                     (Get-CafeManagedStarterDigest $pairPath 16KB) -ceq $ctx.PairTag -and

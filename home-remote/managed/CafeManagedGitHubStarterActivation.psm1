@@ -4,6 +4,7 @@
 Set-StrictMode -Version Latest
 $ErrorActionPreference='Stop'
 $script:Core=Import-Module (Join-Path $PSScriptRoot 'CafeManagedCore.psm1') -PassThru -DisableNameChecking
+Import-Module (Join-Path $PSScriptRoot 'CafeManagedGitHubStarterLegacyFence.psm1') -DisableNameChecking
 $script:Utf=[Text.UTF8Encoding]::new($false,$true)
 Add-Type -AssemblyName System.Security
 
@@ -90,7 +91,7 @@ function Invoke-CafeManagedStarterActivationFromVerifiedLocalConsent($Authority,
     return Initialize-CafeManagedStarterProofEnrollment $Authority $Seed $NewScopedToken $StillOwnsVerifiedLocalConsent $native
 }
 function Invoke-CafeManagedStarterLocalSetup($Authority,$Seed,[IO.FileStream]$VerifiedController,
-    [scriptblock]$ConfirmLocal,[scriptblock]$VerifyPrivateServeAndCurrentPair,[scriptblock]$OpenCurrentPairSecret){
+    [scriptblock]$ConfirmLocal,[scriptblock]$VerifyCurrentPair,[scriptblock]$OpenCurrentPairSecret){
     # Invoked by the verified local Home settings coordinator only. This is
     # never part of auto-update, basic controller startup, or an HTTP action.
     $full=$null;$scoped=$null;$setupLock=$null;$serverMayHaveEnrolled=$false
@@ -100,7 +101,7 @@ function Invoke-CafeManagedStarterLocalSetup($Authority,$Seed,[IO.FileStream]$Ve
            $Seed.Receipt.pairTag -cne $Authority.PairTag -or -not [Environment]::UserInteractive -or
            $Authority.StartupEntryVerified -isnot [bool] -or -not $Authority.StartupEntryVerified -or
            $env:CAFE_LAUNCHER_TEST_MODE -ceq '1'){return 'NotAuthorized'}
-        $verified= & $VerifyPrivateServeAndCurrentPair
+        $verified= & $VerifyCurrentPair
         if($verified -isnot [bool] -or -not $verified){return 'PrivateServeProofRequired'}
         $yes=& $ConfirmLocal
         if($yes -isnot [bool] -or -not $yes){return 'Declined'}
@@ -109,10 +110,11 @@ function Invoke-CafeManagedStarterLocalSetup($Authority,$Seed,[IO.FileStream]$Ve
         try{$setupLock=[IO.FileStream]::new($gate,'OpenOrCreate','ReadWrite','None')}catch [IO.IOException]{return 'DeferredBusy'}
         if(-not [CafeBootstrapIdentity]::SingleRegular($setupLock.SafeFileHandle)){return 'NotAuthorized'}
         $fresh={
-            $proof=& $VerifyPrivateServeAndCurrentPair
+            $proof=& $VerifyCurrentPair
             if($proof -isnot [bool] -or -not $proof){return $false}
             $remote=Join-Path ([IO.Path]::GetDirectoryName([IO.Path]::GetDirectoryName($Authority.Root))) 'HomeRemote'
-            foreach($p in @((Join-Path $Authority.Root 'StarterOff'),(Join-Path $remote 'StartBroker'),(Join-Path $remote 'UnpairPending'))){
+            if(Test-CafeLegacyStarterBlocksNewSetup $remote){return $false}
+            foreach($p in @((Join-Path $Authority.Root 'StarterOff'),(Join-Path $remote 'UnpairPending'))){
                 if(& $script:Core {param($x) Test-CafeManagedExists $x} $p){return $false}
             }
             return $true
@@ -127,13 +129,13 @@ function Invoke-CafeManagedStarterLocalSetup($Authority,$Seed,[IO.FileStream]$Ve
         if(-not (& $vacant)){return 'AlreadyExistsOrOff'}
         $full=& $OpenCurrentPairSecret
         if($full -isnot [Security.SecureString] -or -not $full.IsReadOnly() -or -not (& $vacant)){return 'NotAuthorized'}
-        $transport=Import-Module (Join-Path $PSScriptRoot '../start-broker-review/CafeHomeStartBrokerEnrollment.psm1') -PassThru -DisableNameChecking
+        $transport=Import-Module (Join-Path $PSScriptRoot 'CafeManagedGitHubStarterServeEnrollment.psm1') -PassThru -DisableNameChecking
         $serverMayHaveEnrolled=$true
         try{
             $reply=& $transport {
-                param($o,$s,$t)
-                Request-CafeHomeStarterEnrollment -ApprovedPrivateServeOrigin $o -PairedWindowsOwnerSid $s -FullPairedToken $t -PrivateServeVerified -VerifiedLocalOptIn
-            } $Authority.Origin $Authority.Owner $full
+                param($a,$t,$f)
+                Request-CafeManagedStarterEnrollmentByServe $a $t $f
+            } $Authority $full $vacant
         }finally{$full.Dispose();$full=$null}
         if(-not $reply -or $reply.Status -cne 'Enrolled' -or $reply.ScopedToken -isnot [Security.SecureString]){return 'EnrollmentUnknownReviewRequired'}
         $scoped=$reply.ScopedToken

@@ -15,6 +15,20 @@ $token=[Security.SecureString]::new()
 foreach($c in ('T'*43).ToCharArray()){$token.AppendChar($c)}
 $token.MakeReadOnly()
 try{
+    $core=Import-Module (Join-Path $PSScriptRoot 'CafeManagedGitHubStarterLegacyFence.psm1') -PassThru -DisableNameChecking
+    $remote=Join-Path $root 'HomeRemote'
+    $legacy=Join-Path $remote 'StartBroker'
+    $null=[IO.Directory]::CreateDirectory($legacy)
+    $tombstone=Join-Path $legacy 'StarterOff'
+    $pilot=Join-Path $legacy 'CafeHomeStartBroker.exe'
+    [IO.File]::WriteAllText($tombstone,'Disabled locally.')
+    [IO.File]::WriteAllText($pilot,'Disposable original')
+    $original=(Get-FileHash -LiteralPath $pilot).Hash
+    if(-not (& $core {param($r) Test-CafeLegacyStarterBlocksNewSetup $r} $remote)){throw 'Off-but-installed legacy Starter did not block fresh setup.'}
+    if(-not [IO.File]::Exists($pilot) -or (Get-FileHash -LiteralPath $pilot).Hash -cne $original){throw 'Eligibility deleted legacy Starter.'}
+    [IO.File]::Delete($pilot) # Simulate separate deliberate retirement, fixture only.
+    if(& $core {param($r) Test-CafeLegacyStarterBlocksNewSetup $r} $remote){throw 'Retired fixed legacy inventory still blocked distinct setup.'}
+    if([IO.File]::ReadAllText($tombstone) -cne 'Disabled locally.'){throw 'Legacy Off barrier was rewritten.'}
     $a=@{Status='VerifiedLocalStarterEnrollmentAuthorized';Root=$starter;Owner='S-1-5-21-1-2-3-1001';Controller=('a'*64);PairTag=('b'*64);Origin='https://fixture.fixture-tailnet.ts.net'}
     $candidate=@{Status='DormantSeedProofVerifiedHeld';Family='Starter';SourceSha=('c'*40);Version='2026.12.23.2';ExeSha=('d'*64);Exe=$h}
     $allow=@{Yes=$false}
@@ -41,7 +55,9 @@ try{
     foreach($p in @($exe,(Join-Path $starter 'starter-scoped.v1'),(Join-Path $starter 'starter-enrollment.v1'),(Join-Path $starter 'starter-activation.lock'))){
         if([IO.File]::Exists($p)){[IO.File]::Delete($p)}
     }
-    foreach($d in @($slot,$slots,(Join-Path $starter 'UsedRequests'),(Join-Path $starter 'RunAttempts'),$starter,$root)){
+    if($tombstone -and [IO.File]::Exists($tombstone)){[IO.File]::Delete($tombstone)}
+    if($pilot -and [IO.File]::Exists($pilot)){[IO.File]::Delete($pilot)}
+    foreach($d in @($slot,$slots,(Join-Path $starter 'UsedRequests'),(Join-Path $starter 'RunAttempts'),$starter,$legacy,$remote,$root)){
         if([IO.Directory]::Exists($d)){[IO.Directory]::Delete($d)}
     }
 }

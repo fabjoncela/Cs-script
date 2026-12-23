@@ -3294,6 +3294,39 @@ $switchManaged.Add_Click({
     }
 })
 
+if($Managed -and $Managed['GitHubStartupOnly'] -and $Managed.GitHubBoot -and
+   $Managed.GitHubBoot.PSObject.Properties['StarterSetup'] -and $Managed.GitHubBoot.StarterSetup -is [scriptblock]){
+    $form.ClientSize=New-Object Drawing.Size(540,736)
+    $starterButton=New-Object Windows.Forms.Button
+    $starterButton.Text='Set up Home Starter'
+    $starterButton.SetBounds(15,678,203,32)
+    $starterLabel=New-Object Windows.Forms.Label
+    $starterLabel.AccessibleName='Home Starter setup status'
+    $starterLabel.SetBounds(230,675,292,56)
+    $starterLabel.Text='Optional. Lets the private dashboard start the tray after a deliberate Quit.'
+    $form.Controls.AddRange(@($starterButton,$starterLabel))
+    $starterButton.Add_Click({
+        $starterButton.Enabled=$false
+        try{
+            $outcome=& $Managed.GitHubBoot.StarterSetup $form
+            $starterLabel.Text=switch -CaseSensitive ($outcome){
+                'Declined' {'Nothing changed.'}
+                'LegacyStarterSeparate' {'An older Starter is still present. Use the separate Home Starter removal controls; setup did not touch it.'}
+                'VerifiedReleaseUnavailable' {'No compatible verified Starter release was found. Nothing was enabled.'}
+                'PrivateServeProofRequired' {'The current pairing could not verify the private dashboard. Nothing was enabled.'}
+                'AlreadyExistsOrOff' {'Starter is already installed, turned off, or needs local recovery. Setup will not overwrite it.'}
+                'RegisteredStartRequested' {'Starter startup installed and requested. Wait for the tray to show Quit and allow Start agent.'}
+                'RegisteredStartNotVerified' {'Starter startup is installed, but the listener has not been verified.'}
+                'EnrollmentUnknownReviewRequired' {'Setup could not confirm private dashboard registration. It will not retry automatically.'}
+                'LiveReceiverNotVerified' {'The trial did not check in. Starter remains off; existing Home controls were not changed.'}
+                'DeferredBusy' {'Setup is waiting for an idle desktop. No startup task was changed.'}
+                default {'Setup could not finish. Your Home Agent and pairing were not changed.'}
+            }
+        }catch{$starterLabel.Text='Setup could not finish. Your Home Agent and pairing were not changed.'}
+        finally{$starterButton.Enabled=$true}
+    })
+}
+
 $homeStatusTimer=[Windows.Forms.Timer]::new()
 $homeStatusTimer.Interval=1000
 $homeStatusTimer.Add_Tick({& $refreshHomeStatus})

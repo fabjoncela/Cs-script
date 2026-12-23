@@ -36,13 +36,18 @@ $importRelocations = @{
     'CafeManagedGitHubHomeSignIn.psm1' = '../../launcher/managed/CafeManagedGitHubRuntimeAttestation.psm1'
     'CafeManagedGitHubRuntimeAttestation.psm1' = '../../home-remote/managed/CafeManagedCore.psm1'
     'CafeManagedGitHubReleaseLocator.psm1' = '../../home-remote/managed/CafeManagedCore.psm1'
+    'CafeManagedGitHubStarterFirstEnrollment.psm1' = '../../launcher/managed/CafeManagedGitHubRuntimeAttestation.psm1'
+    'CafeManagedGitHubStarterServeEnrollment.psm1' = '../start-broker-review/CafeHomeStartBrokerEnrollment.psm1'
+    'CafeManagedGitHubStarterSignInTask.psm1' = '../start-broker-review/CafeHomeStarterNative.psm1'
 }
 if (-not $Fixture) {
     $releaseSource = Join-Path $managed '../../launcher/managed'
     $dependencyNames += @('CafeManagedGitHubHomeSignIn.psm1','CafeManagedGitHubHomeUpdateState.psm1','CafeManagedGitHubRuntimeAttestation.psm1',
         'CafeManagedGitHubReleaseLocator.psm1','CafeManagedInstallerAttestation.psm1',
         'CafeManagedGitHubStarterQuitLifecycle.psm1','CafeManagedGitHubStarterHeartbeat.psm1','CafeHomeStarterNative.psm1',
-        'CafeManagedGitHubStarterReviewState.psm1','CafeManagedGitHubStarterControllerTrial.psm1','CafeManagedGitHubStarterNativeProbe.psm1')
+        'CafeManagedGitHubStarterReviewState.psm1','CafeManagedGitHubStarterControllerTrial.psm1','CafeManagedGitHubStarterNativeProbe.psm1',
+        'CafeManagedGitHubStarterFirstEnrollment.psm1','CafeManagedGitHubStarterActivation.psm1','CafeManagedGitHubStarterServeEnrollment.psm1',
+        'CafeManagedGitHubStarterSignInTask.psm1','CafeHomeStartBrokerEnrollment.psm1','CafeManagedGitHubStarterLegacyFence.psm1')
 }
 if (-not (Test-Path -LiteralPath (Join-Path $source $entry) -PathType Leaf)) {
     if ($Fixture) { throw 'The fixed inert Home controller fixture entry is missing.' }
@@ -76,7 +81,7 @@ try {
     $null = $declarations.Add('internal static readonly string[][] Files = new string[][] {')
     foreach ($name in (@($entry) + @($dependencyNames))) {
         $fixedSource = if (-not $Fixture -and $releaseDependencies.ContainsKey($name)) { $releaseSource } else { $source }
-        if(-not $Fixture -and $name -ceq 'CafeHomeStarterNative.psm1'){$fixedSource=Join-Path $managed '../start-broker-review'}
+        if(-not $Fixture -and $name -cin @('CafeHomeStarterNative.psm1','CafeHomeStartBrokerEnrollment.psm1')){$fixedSource=Join-Path $managed '../start-broker-review'}
         $item = Get-Item -LiteralPath (Join-Path $fixedSource $name)
         if ($item -isnot [IO.FileInfo] -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) -or
             $item.Length -lt 1 -or $item.Length -gt 2MB) { throw "Missing or unsafe fixed controller source: $name" }

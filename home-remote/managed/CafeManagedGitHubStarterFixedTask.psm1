@@ -5,6 +5,7 @@
 Set-StrictMode -Version Latest
 $ErrorActionPreference='Stop'
 $script:Core=Import-Module (Join-Path $PSScriptRoot 'CafeManagedCore.psm1') -PassThru -DisableNameChecking
+Import-Module (Join-Path $PSScriptRoot 'CafeManagedGitHubStarterLegacyFence.psm1') -DisableNameChecking
 $script:Provision=Import-Module (Join-Path $PSScriptRoot 'CafeManagedBootstrapProvision.psm1') -PassThru -DisableNameChecking
 $script:SignIn=Import-Module (Join-Path $PSScriptRoot 'CafeManagedGitHubHomeSignIn.psm1') -PassThru -DisableNameChecking
 $script:Route=Import-Module (Join-Path $PSScriptRoot 'CafeManagedHomeSignInTaskRoute.psm1') -PassThru -DisableNameChecking
@@ -141,7 +142,8 @@ function Invoke-CafeManagedStarterFixedSignInTask($Authorization,[string]$Reques
         $fresh={
             if(-not (& $FreshLocalAuthorization) -or
                (& $script:Sessions {Get-CafeObservedInteractiveSession}) -cne 'SingleObservedInteractiveSession'){return $false}
-            foreach($path in @((Join-Path $starter 'StarterOff'),(Join-Path $remote 'StartBroker'),(Join-Path $remote 'UnpairPending'))){
+            if(Test-CafeLegacyStarterBlocksNewSetup $remote){return $false}
+            foreach($path in @((Join-Path $starter 'StarterOff'),(Join-Path $remote 'UnpairPending'))){
                 if(& $script:Core {param($p) Test-CafeManagedExists $p} $path){return $false}
             }
             $self=[Diagnostics.Process]::GetCurrentProcess()

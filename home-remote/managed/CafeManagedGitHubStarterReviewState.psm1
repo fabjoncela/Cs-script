@@ -5,6 +5,7 @@
 Set-StrictMode -Version Latest
 $ErrorActionPreference='Stop'
 $script:Core=Import-Module (Join-Path $PSScriptRoot 'CafeManagedCore.psm1') -PassThru -DisableNameChecking
+Import-Module (Join-Path $PSScriptRoot 'CafeManagedGitHubStarterLegacyFence.psm1') -DisableNameChecking
 $script:Provision=Import-Module (Join-Path $PSScriptRoot 'CafeManagedBootstrapProvision.psm1') -PassThru -DisableNameChecking
 $script:HomeUpdate=Import-Module (Join-Path $PSScriptRoot 'CafeManagedGitHubHomeUpdateState.psm1') -PassThru -DisableNameChecking
 $script:Utf8=[Text.UTF8Encoding]::new($false,$true)
@@ -27,9 +28,10 @@ function Get-CafeStarterEnrollmentEntropy([string]$Root,[string]$Owner,[string]$
 }
 
 function Test-CafeStarterLocalOff([string]$Root,[string]$Home){
+    if(Test-CafeLegacyStarterBlocksNewSetup $Home){return $true}
     & $script:Core {
         param($r,$h)
-        foreach($p in @((Join-Path $r 'StarterOff'),(Join-Path $h 'UnpairPending'),(Join-Path $h 'StartBroker\StarterOff'))){
+        foreach($p in @((Join-Path $r 'StarterOff'),(Join-Path $h 'UnpairPending'))){
             Assert-CafeManagedPath $p -MayBeMissing
             if(Test-CafeManagedExists $p){return $true}
         }

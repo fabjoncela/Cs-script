@@ -20,6 +20,7 @@ $inventory=@(
     'home-remote\managed\CafeManagedGitHubStarterFixedTask.psm1',
     'home-remote\managed\CafeManagedGitHubStarterQuitLifecycle.psm1',
     'home-remote\managed\CafeManagedGitHubStarterHeartbeat.psm1',
+    'home-remote\managed\CafeManagedGitHubStarterLegacyFence.psm1',
     'home-remote\managed\CafeManagedGitHubStarterReviewState.psm1',
     'home-remote\managed\CafeManagedGitHubStarterFirstEnrollment.psm1',
     'home-remote\managed\CafeManagedGitHubHomeUpdateState.psm1',
