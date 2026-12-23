@@ -63,9 +63,12 @@ function Resolve-CafeImmutableGitHubRuntime {
     # manifest and ZIP with the independently installed proof verifier/root.
     [pscustomobject]@{Status='ImmutableReleaseLocatedNotVerified';Family=$Family;Version=$Version;Tag=$tag;SourceSha=$node.sha;Assets=$assets}
 }
-function Find-CafeGitHubHomeUpdate {
+function Find-CafeGitHubRuntimeUpdate {
     [CmdletBinding()]
-    param([Parameter(Mandatory)][string]$CurrentVersion)
+    param([Parameter(Mandatory)][ValidateSet('Core','Home')][string]$Family,
+          [Parameter(Mandatory)][string]$CurrentVersion)
+    $prefix='cafe-github-'+$Family.ToLowerInvariant()+'-v'
+    $tagPattern='\A'+[regex]::Escape($prefix)+'(\d{4}\.\d{2}\.\d{2}\.[1-9]\d{0,8})\z'
     $highest=& $script:Core {param($v) Get-CafeManagedVersion $v} $CurrentVersion
     $offer=$null
     $listing=Get-CafeImmutableGitHubJson 'releases?per_page=25'
@@ -74,7 +77,7 @@ function Find-CafeGitHubHomeUpdate {
     foreach($release in $releases){
         if($null -eq $release -or -not $release.PSObject.Properties['tag_name'] -or
            $release.tag_name -isnot [string] -or
-           $release.tag_name -cnotmatch '\Acafe-github-home-v(\d{4}\.\d{2}\.\d{2}\.[1-9]\d{0,8})\z'){continue}
+           $release.tag_name -cnotmatch $tagPattern){continue}
         $text=$Matches[1]
         if(-not $release.PSObject.Properties['immutable'] -or -not $release.PSObject.Properties['draft'] -or
            -not $release.PSObject.Properties['published_at'] -or
@@ -83,6 +86,16 @@ function Find-CafeGitHubHomeUpdate {
         try{$candidate=& $script:Core {param($v) Get-CafeManagedVersion $v} $text}catch{continue}
         if($candidate -gt $highest){$highest=$candidate;$offer=$text}
     }
-    if($offer){Resolve-CafeImmutableGitHubRuntime -Family Home -Version $offer -MinimumVersion $CurrentVersion}
+    if($offer){Resolve-CafeImmutableGitHubRuntime -Family $Family -Version $offer -MinimumVersion $CurrentVersion}
 }
-Export-ModuleMember -Function Resolve-CafeImmutableGitHubRuntime,Find-CafeGitHubHomeUpdate
+function Find-CafeGitHubHomeUpdate {
+    [CmdletBinding()]
+    param([Parameter(Mandatory)][string]$CurrentVersion)
+    Find-CafeGitHubRuntimeUpdate -Family Home -CurrentVersion $CurrentVersion
+}
+function Find-CafeGitHubCoreUpdate {
+    [CmdletBinding()]
+    param([Parameter(Mandatory)][string]$HighWaterVersion)
+    Find-CafeGitHubRuntimeUpdate -Family Core -CurrentVersion $HighWaterVersion
+}
+Export-ModuleMember -Function Resolve-CafeImmutableGitHubRuntime,Find-CafeGitHubHomeUpdate,Find-CafeGitHubCoreUpdate

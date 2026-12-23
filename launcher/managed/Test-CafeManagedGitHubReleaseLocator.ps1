@@ -13,6 +13,9 @@ $m=Import-Module (Join-Path $PSScriptRoot 'CafeManagedGitHubReleaseLocator.psm1'
                 [pscustomobject]@{tag_name='cafe-github-home-v2026.12.22.2';immutable=$true;draft=$false;published_at='yes'},
                 [pscustomobject]@{tag_name='cafe-github-home-v2026.12.22.11';immutable=$true;draft=$true;published_at='yes'},
                 [pscustomobject]@{tag_name='cafe-github-core-v2026.12.23.1';immutable=$true;draft=$false;published_at='yes'},
+                [pscustomobject]@{tag_name='cafe-github-core-v2027.02.03.1';immutable=$true;draft=$true;published_at='yes'},
+                [pscustomobject]@{tag_name='cafe-github-core-v2027.02.03.2';immutable=$false;draft=$false;published_at='yes'},
+                [pscustomobject]@{tag_name='cafe-github-HOME-v2027.02.03.1';immutable=$true;draft=$false;published_at='yes'},
                 [pscustomobject]@{tag_name='v99.0.0';immutable=$true;draft=$false;published_at='yes'},
                 [pscustomobject]@{tag_name='cafe-github-home-v2026.12.23.2';draft=$false;published_at='yes'})
         }
@@ -69,4 +72,8 @@ Reject $base 'downgrade'
 $offer=Find-CafeGitHubHomeUpdate -CurrentVersion '2026.12.22.1'
 if($offer.Version -cne '2026.12.22.3' -or $offer.SourceSha -cne ('2'*40)){throw 'Wrong highest immutable Home update.'}
 if(Find-CafeGitHubHomeUpdate -CurrentVersion '2026.12.22.3'){throw 'Update discovery accepted a downgrade or a draft.'}
+$offer=Find-CafeGitHubCoreUpdate -HighWaterVersion '2026.12.22.1'
+if($offer.Family -cne 'Core' -or $offer.Version -cne '2026.12.23.1' -or
+   -not $offer.Assets.ContainsKey('cafe-core-runtime.zip')){throw 'Wrong highest immutable Core update.'}
+if(Find-CafeGitHubCoreUpdate -HighWaterVersion '2026.12.23.1'){throw 'Core discovery accepted an older/draft/mutable/cross-family release.'}
 'PASS: exact immutable Core and Home candidate discovery, annotated tags and fail-closed metadata. No release was downloaded, published, or installed.'
