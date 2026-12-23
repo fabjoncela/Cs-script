@@ -12,6 +12,15 @@ function Get-CafeHomeControllerProofPolicy([string]$Version,[string]$SourceSha) 
         sourceRef=('refs/tags/cafe-github-home-v'+$Version);sourceSha=$SourceSha;signerSha=$SourceSha}
 }
 
+function Test-CafeControllerMaintenanceV2([byte[]]$Bytes) {
+    # Only called after verifying the exact executable's GitHub proof.
+    # Reflection-only metadata inspection must never run controller code.
+    try{
+        $image=[Reflection.Assembly]::ReflectionOnlyLoad($Bytes)
+        return (@($image.GetManifestResourceNames()|Where-Object {$_ -ceq 'CafeHomeController.Maintenance.v2'}).Count -eq 1)
+    }catch{return $false}
+}
+
 function Install-CafeVerifiedHomeControllerBytes([string]$Entry,[byte[]]$Bytes) {
     return & $script:Core {
         param($directory,$image)
@@ -113,7 +122,7 @@ function Install-CafeGitHubHomeController {
         $bytes=& $script:Core {param($h) ,(Read-CafeManagedExactStream $h ([int]$h.Length))} $image
         if($VerifyOnly){
             $hash=& $script:Core {param($b) Get-CafeManagedSHA $b} $bytes
-            return [pscustomobject]@{Status='HomeControllerProofVerified';ControllerSha256=$hash;ImageBytes=[byte[]]$bytes}
+            return [pscustomobject]@{Status='HomeControllerProofVerified';ControllerSha256=$hash;ImageBytes=[byte[]]$bytes;MaintenanceV2=(Test-CafeControllerMaintenanceV2 $bytes)}
         }
         return Install-CafeVerifiedHomeControllerBytes $entry $bytes
     }finally{foreach($handle in $handles){$handle.Dispose()}}

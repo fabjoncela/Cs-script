@@ -132,6 +132,13 @@ try {
         ('/r:' + (Join-Path $framework 'System.dll')), ('/out:' + $exe),
         ('/win32manifest:' + (Join-Path $PSScriptRoot 'CafeManagedUpdateHost.manifest')))
     if ($Fixture) { $compileArgs += '/define:CAFE_FIXTURE' }
+    if($ReleaseCandidate){
+        # Fixed capability in the exact GitHub-attested release executable.
+        $capability=Join-Path $stage 'controller-maintenance-v2'
+        $stageFiles.Add($capability)
+        [IO.File]::WriteAllText($capability,'CafeHomeControllerMaintenanceV2',[Text.UTF8Encoding]::new($false))
+        $compileArgs += ('/resource:{0},CafeHomeController.Maintenance.v2,public' -f $capability)
+    }
     $compileArgs += @($resourceArgs) + @((Join-Path $PSScriptRoot 'CafeManagedUpdateHost.cs'), $generated)
     & $csc @compileArgs
     if ($LASTEXITCODE -ne 0 -or -not [IO.File]::Exists($exe)) { throw 'Native Home controller compilation failed.' }

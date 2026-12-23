@@ -529,6 +529,35 @@ The review-only transition generator has a dedicated .15 setup/portable path whi
 
 #### Future plan: hands-off managed release publishing
 
+**Paired rollback proof (review only).** The Windows update-state fixture now exercises the real tray's fresh,
+not-ready maintenance-poll gate with a simulated dashboard and rejects the exact trial confirmation there. The
+controller restores the previously selected runtime; the candidate cannot dispatch and remains recorded as
+attempted. This is not a test on the paired PC. Never manufacture a failed public release or stop a working
+agent to simulate a failure.
+
+Updating an already-updating controller is a separate maintenance prerequisite. Its protected selection is
+bound to the controller digest, and the original installer accepts only schema-2 enrollment. The private
+read-only rebind planner preserves the selected version, source and high-water mark, rejects pending or
+damaged state, and returns protected bytes for the next controller plus the exact prior digest. Disposable
+Windows tests stage and restore all four exact files, reject drift, and preserve the original recovery journal
+separately. Schema-3 operator maintenance requires a capable executable with independently verified GitHub
+build proof, the existing controller and exact startup route, and an idle single-session handoff. The new
+controller starts the same selected runtime and requires its fresh paired, not-ready maintenance poll before
+any jobs. Only its exact version/source/nonce/process may finalize, when pairing and the four files still match.
+Success archives the v2 recovery bytes without overwriting older records and normal updates resume. If health
+is not confirmed, the installer can explicitly Restore the exact four prior files after the new controller exits.
+This controller maintenance flow and its refusal cases are tested in fixtures, not deployed or run on a paired PC. Do not reset pairing or downgrade the high-water mark.
+
+The local Request-CafeLocalHomeRollbackTrial operator entry requires the paired Windows owner, explicit
+local default-No approval, an idle single desktop with the agent quit, a verified controller startup route and
+the exact next immutable Home candidate. A protected 30-minute receipt binds the controller, pairing, current
+selection and candidate version/source. A fresh, not-ready candidate poll can consume it once before dispatch,
+then normal rollback keeps the prior runtime while recording the tested candidate as attempted on this PC.
+Expired, wrong-pair and wrong-candidate receipts cannot refuse health. There is no dashboard control or release
+flag and no other PC is affected. Use an independently verified, trial-capable controller and a newer genuine
+candidate, then start the normal Home Agent locally while idle. Confirm the consumed receipt and protected
+selection plus a fresh check-in from the prior version; no live paired proof has been run.
+
 **Historical plan and remaining work.** GitHub-attested Home publication and startup auto-update reached the paired pilot. Regular Cafe still needs independently verified first setup, protected Core publication, a tested consent/rollback flow and a clean Windows pilot before general rollout. The prior `.15` pilot is unchanged.
 
 1. **Build and publish:** Use a dedicated, protected GitHub-hosted release workflow with pinned actions. Trigger only on an actual reviewed version bump; bind the release to the exact tested commit and new version tag. Produce separate Internet Cafe core and Home Agent packages. Run Windows checks before [attesting the exact release bytes](https://docs.github.com/en/actions/how-tos/secure-your-work/use-artifact-attestations/use-artifact-attestations). Use the minimum workflow permissions. Stage assets and their proofs in a draft, verify the inventory, and publish only if every check passes. Fail closed on version reuse, conflicting drafts, or partially uploaded assets. Explicitly publish the managed tags **not Latest** and verify the Web Runner's Latest release and download still match.

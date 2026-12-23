@@ -278,6 +278,129 @@ try{
             $rejected=$false
             try{$null=Read-CafeGitHubHomeBootReceipt $rebindContext $policy.Owner $policy.Controller}catch{$rejected=$true}
             if(-not $rejected){throw 'Old controller accepted the new boot receipt.'}
+            # An updating installation has four protected counterparts.
+            # Keep a completed v1 recovery record throughout interrupted v2.
+            $entry=Join-Path $folder 'entry'
+            $null=[IO.Directory]::CreateDirectory($entry)
+            $exe=Join-Path $entry 'CafeManagedUpdateHost.exe'
+            $v1=Join-Path $folder 'github-home-controller-rebind.v1'
+            $v2=Join-Path $folder 'github-home-controller-rebind.v2'
+            $stateFile=Join-Path $folder 'github-home-update-state.v1'
+            $lockFile=Join-Path $folder 'github-home-handoff.lock'
+            $script:ControllerFixturePair='8'*64
+            function script:Get-CafeControllerPairDigest { $script:ControllerFixturePair }
+            $lease=[IO.FileStream]::new($lockFile,'CreateNew','ReadWrite','None')
+            try{
+                $priorImage=$script:Utf8.GetBytes('installed fixture image')
+                $nextImage=$script:Utf8.GetBytes('candidate fixture image')
+                $installed=& $script:Core {param($b) Get-CafeManagedSHA $b} $priorImage
+                $new=& $script:Core {param($b) Get-CafeManagedSHA $b} $nextImage
+                [IO.File]::WriteAllBytes($exe,$priorImage)
+                $newBinding.controller=$installed
+                $newJournal.controller=$installed
+                [IO.File]::WriteAllBytes($boot,(Protect-CafeGitHubHomeBootRecord $rebindContext $newBinding))
+                [IO.File]::Delete($rebindContext.File)
+                Write-CafeHomeSignInJournal $rebindContext $newJournal
+                $stateModule=Import-Module (Join-Path $PSScriptRoot 'CafeManagedGitHubHomeUpdateState.psm1') -DisableNameChecking -PassThru
+                & $stateModule {
+                    param($root,$handle,$rec)
+                    $ctx=New-UpdateContext $root $handle $rec
+                    $sel=Read-UpdateState $ctx
+                    $sel.Active='2026.12.23.4';$sel.Source='4'*40;$sel.High='2026.12.23.5'
+                    Write-UpdateState $ctx $sel
+                } $folder $lease $newBinding
+                $targets=Get-CafeControllerRebindTargets $rebindContext 2
+                $oldHashes=@(foreach($target in $targets){(Get-FileHash -LiteralPath $target).Hash.ToLowerInvariant()})
+                $items=@(foreach($digest in $oldHashes[0..2]){
+                    $inert=$script:Utf8.GetBytes('historical fixture data')
+                    $hash=& $script:Core {param($b) Get-CafeManagedSHA $b} $inert
+                    [ordered]@{old=[Convert]::ToBase64String($inert);before=$hash;after=$digest}
+                })
+                $history=[ordered]@{schema=1;id=('7'*32);route=$oldRow.after;items=$items}
+                [IO.File]::WriteAllBytes($v1,(Protect-CafeControllerRebindRecovery $rebindContext $history))
+                $historyHash=(Get-FileHash -LiteralPath $v1).Hash
+                $plan2=New-CafeGitHubHomeControllerRebindPlan $rebindContext $policy.Owner $installed $new $oldRow.after $lease
+                $plan2.PairDigest=$script:ControllerFixturePair
+                if($plan2.Selection.ActiveVersion -cne '2026.12.23.4' -or $plan2.Selection.High -cne '2026.12.23.5'){
+                    throw 'Controller upgrade selected baseline or replayed an attempted version.'
+                }
+                $calls=@{Value=0}
+                $gate={$calls.Value++;return ($calls.Value -lt 6)}.GetNewClosure()
+                if((Invoke-CafeControllerRebindFileSet $rebindContext $plan2 $nextImage $installed $new $gate $oldRow.after) -cne 'RecoveryRequired' -or
+                   (Get-FileHash -LiteralPath $stateFile).Hash.ToLowerInvariant() -cne $oldHashes[3]){
+                    throw 'Interrupted controller maintenance did not retain recoverable state.'
+                }
+                $intended=[IO.File]::ReadAllBytes($boot)
+                [IO.File]::WriteAllText($boot,'unexpected trial file')
+                if((Restore-CafeControllerRebindFileSet $rebindContext {$true} $oldRow.after $installed) -cne 'RecoveryRequired'){
+                    throw 'Recovery accepted a substituted file.'
+                }
+                [IO.File]::WriteAllBytes($boot,$intended)
+                if((Restore-CafeControllerRebindFileSet $rebindContext {$true} $oldRow.after $installed) -cne 'PreviousControllerRestored'){
+                    throw 'Interrupted v2 did not restore the old controller.'
+                }
+                if((Invoke-CafeControllerRebindFileSet $rebindContext $plan2 $nextImage $installed $new {$true} $oldRow.after) -cne 'ControllerStagedForHealthCheck'){
+                    throw 'v2 controller review did not stage.'
+                }
+                $bound=Read-CafeGitHubHomeBootReceipt $rebindContext $policy.Owner $new
+                $moved=& $stateModule {param($root,$handle,$rec) Update-CafeGitHubHomeSelection -Root $root -Lock $handle -Enrollment $rec -Operation Read} $folder $lease $bound
+                if($moved.Active -cne '2026.12.23.4' -or $moved.High -cne '2026.12.23.5'){throw 'Verified review moved runtime selection.'}
+                if((Restore-CafeControllerRebindFileSet $rebindContext {$true} $oldRow.after $installed) -cne 'PreviousControllerRestored'){
+                    throw 'Staged v2 did not restore.'
+                }
+                $after=@(foreach($target in $targets){(Get-FileHash -LiteralPath $target).Hash.ToLowerInvariant()})
+                if(($after -join ',') -cne ($oldHashes -join ',') -or (Get-FileHash -LiteralPath $v1).Hash -cne $historyHash){
+                    throw 'Recovery did not restore the four exact files or modified old history.'
+                }
+                if((Invoke-CafeControllerRebindFileSet $rebindContext $plan2 $nextImage $installed $new {$true} $oldRow.after) -cne 'ControllerStagedForHealthCheck'){
+                    throw 'v2 health fixture did not stage.'
+                }
+                $archive=Join-Path $folder ('github-home-controller-rebind-history-'+$new+'.v2')
+                $review=Read-CafeControllerRebindRecovery $rebindContext $v2
+                $reviewHash=(Get-FileHash -LiteralPath $v2).Hash
+                $trial=New-CafeControllerMaintenanceTrial $rebindContext $review $oldRow.after $new '2026.12.23.4' ('4'*40) {$true} $lease
+                $script:ControllerFixturePair='9'*64
+                if((& $trial.Confirm '2026.12.23.4' ('4'*40) $trial.Nonce ([DateTime]::UtcNow.Ticks) $PID) -or [IO.File]::Exists($archive)){
+                    throw 'Changed pairing incorrectly finalized controller maintenance.'
+                }
+                $script:ControllerFixturePair=$plan2.PairDigest
+                if((& $trial.Confirm '2026.12.23.4' ('4'*40) $trial.Nonce 1 $PID) -or
+                   (& $trial.Confirm '2026.12.23.4' ('4'*40) ('d'*64) ([DateTime]::UtcNow.Ticks) $PID) -or
+                   (& $trial.Confirm '2026.12.23.4' ('4'*40) $trial.Nonce ([DateTime]::UtcNow.Ticks) ($PID+1)) -or
+                   (& $trial.Confirm '2026.12.23.4' ('d'*40) $trial.Nonce ([DateTime]::UtcNow.Ticks) $PID) -or [IO.File]::Exists($archive)){
+                    throw 'Unrelated or stale health evidence finalized controller maintenance.'
+                }
+                $errors=$null
+                $agentAst=[Management.Automation.Language.Parser]::ParseFile((Join-Path $PSScriptRoot '../HomeRemote.ps1'),[ref]$null,[ref]$errors)
+                $health=$agentAst.Find({param($node) $node -is [Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -ceq 'Confirm-HomeGitHubTrayUpdate'},$true)
+                if($errors -or -not $health){throw 'Cannot load the exact tray confirmation test entry.'}
+                . ([scriptblock]::Create($health.Extent.Text))
+                function Test-HomeGitHubAgentDispatch($Managed,[switch]$VerifyRelease){[bool]$VerifyRelease}
+                function Test-HomeAgentCS2Session {$false}
+                function Read-HomeConfig {@{Origin='simulated-dashboard';Token='inert'}}
+                $script:MaintenanceFixtureJob=[pscustomobject]@{id='never-dispatch'}
+                function Call-Home($Origin,$Token,$Route,$Payload){
+                    if($Origin -cne 'simulated-dashboard' -or $Token -cne 'inert' -or $Route -cne '/device/v2/poll' -or
+                        $Payload.ready -ne $false -or @($Payload.allowed).Count -ne 0){throw 'Invalid maintenance poll.'}
+                    @{job=$script:MaintenanceFixtureJob}
+                }
+                $bootMock=[pscustomobject]@{UpdateTrial=$trial;Slot=@{SourceSha='4'*40}}
+                $managedMock=@{GitHubStartupOnly=$true;GitHubBoot=$bootMock;Version='2026.12.23.4'}
+                if((Confirm-HomeGitHubTrayUpdate $managedMock $null) -or [IO.File]::Exists($archive)){
+                    throw 'A busy mock dashboard finalized maintenance.'
+                }
+                $script:MaintenanceFixtureJob=$null
+                if(-not (Confirm-HomeGitHubTrayUpdate $managedMock $null) -or
+                   [IO.File]::Exists($v2) -or (Get-FileHash -LiteralPath $archive).Hash -cne $reviewHash -or
+                   (& $trial.Confirm '2026.12.23.4' ('4'*40) $trial.Nonce ([DateTime]::UtcNow.Ticks) $PID)){
+                    throw 'Valid paired trial did not finalize exactly once.'
+                }
+                [IO.File]::Delete($archive)
+            }finally{
+                $lease.Dispose()
+                foreach($testFile in @($exe,$v1,$v2,$stateFile,$lockFile,(Join-Path $folder 'github-home-handoff.pending'))){[IO.File]::Delete($testFile)}
+                [IO.Directory]::Delete($entry,$false)
+            }
         }finally{[IO.File]::Delete($boot);[IO.File]::Delete($rebindContext.File)}
 
         # The fixed startup route is not permitted to invoke the old agent
