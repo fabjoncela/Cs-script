@@ -32,7 +32,7 @@ function Invoke-CafeManagedStarterOnePollCore($Authority,[Security.SecureString]
 }
 
 function Invoke-CafeManagedStarterOnePoll($Authority,[Security.SecureString]$ScopedToken,[hashtable]$State,
-    [scriptblock]$Probe,[scriptblock]$FreshHostAuthority,[scriptblock]$FreshLocalAuthorization){
+    [scriptblock]$Probe,[scriptblock]$FreshHostAuthority,[scriptblock]$FreshLocalAuthorization,[scriptblock]$ReserveExactArm){
     # The eventual native receiver supplies a newly enrolled scoped token,
     # same-owner armed ledger and fresh loop/session proof. A dormant seed,
     # old pilot token, or dashboard payload cannot create that authority.
@@ -68,7 +68,9 @@ function Invoke-CafeManagedStarterOnePoll($Authority,[Security.SecureString]$Sco
     }.GetNewClosure()
     $run={
         param($id)
-        & $task {param($o,$i,$fresh) Invoke-CafeManagedStarterFixedSignInTask $o $i $fresh} $Authority $id $FreshLocalAuthorization
+        $permit=& $ReserveExactArm $id
+        if($permit -isnot [scriptblock]){return 'ConsumedNotStarted'}
+        & $task {param($o,$i,$fresh) Invoke-CafeManagedStarterFixedSignInTask $o $i $fresh} $Authority $id $permit
     }.GetNewClosure()
     return Invoke-CafeManagedStarterOnePollCore $Authority $ScopedToken $State $Probe $transport $record $run
 }
@@ -96,12 +98,12 @@ function Invoke-CafeManagedStarterReceiverLoopCore([Threading.WaitHandle]$Stop,[
 
 function Invoke-CafeManagedStarterReceiverLoop($Authority,[Security.SecureString]$ScopedToken,
     [Threading.WaitHandle]$Stop,[scriptblock]$Probe,[scriptblock]$FreshHostAuthority,
-    [scriptblock]$FreshLocalAuthorization,[scriptblock]$Completed){
+    [scriptblock]$FreshLocalAuthorization,[scriptblock]$ReserveExactArm,[scriptblock]$Completed){
     if(-not $Authority -or $Authority.Status -cne 'ManagedStarterLocalAuthorizationHeld' -or
        $ScopedToken -isnot [Security.SecureString] -or -not $ScopedToken.IsReadOnly() -or $ScopedToken.Length -ne 43 -or
        $Stop -isnot [Threading.WaitHandle] -or -not (& $FreshHostAuthority)){return 'NotAuthorized'}
     $cmd=$ExecutionContext.InvokeCommand.GetCommand('Invoke-CafeManagedStarterOnePoll',[Management.Automation.CommandTypes]::Function)
-    $poll={param($state) & $cmd $Authority $ScopedToken $state $Probe $FreshHostAuthority $FreshLocalAuthorization}.GetNewClosure()
+    $poll={param($state) & $cmd $Authority $ScopedToken $state $Probe $FreshHostAuthority $FreshLocalAuthorization $ReserveExactArm}.GetNewClosure()
     return Invoke-CafeManagedStarterReceiverLoopCore $Stop $FreshHostAuthority $poll $Completed
 }
 Export-ModuleMember -Function @()

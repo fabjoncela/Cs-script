@@ -12,7 +12,7 @@ namespace CafeLauncher.ManagedHomeStarter {
     // receiver's live run route must never be inferred from this handshake.
     internal static class ReadyProbe {
         [STAThread]
-        static int Main(string[] args) {
+        internal static int Main(string[] args) {
             if (args.Length != 1 || !String.Equals(args[0], "--prepare-check", StringComparison.Ordinal)) return 64;
             if (String.Equals(Environment.GetEnvironmentVariable("CAFE_LAUNCHER_TEST_MODE"), "1", StringComparison.Ordinal)) return 65;
             try {
