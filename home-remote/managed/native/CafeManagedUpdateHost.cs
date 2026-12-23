@@ -94,7 +94,19 @@ namespace CafeLauncher.HomeController {
         private static Dictionary<string, byte[]> ReadResources() {
             Assembly assembly = Assembly.GetExecutingAssembly();
             string[][] specs = ControllerBundle.Files;
-            if (specs.Length < 2 || specs.Length > 40 || assembly.GetManifestResourceNames().Length != specs.Length)
+            int expectedResourceCount = specs.Length;
+#if CAFE_MAINTENANCE_V2
+            // Admit exactly the release-only marker and its fixed bytes.
+            expectedResourceCount++;
+            byte[] capability = System.Text.Encoding.UTF8.GetBytes("CafeHomeControllerMaintenanceV2");
+            using (Stream marker = assembly.GetManifestResourceStream("CafeHomeController.Maintenance.v2")) {
+                if (marker == null || marker.Length != capability.Length ||
+                    !String.Equals(Digest(ReadLimited(marker, capability.Length)), Digest(capability),
+                                   StringComparison.Ordinal))
+                    throw new InvalidDataException("Unexpected maintenance resource.");
+            }
+#endif
+            if (specs.Length < 2 || specs.Length > 40 || assembly.GetManifestResourceNames().Length != expectedResourceCount)
                 throw new InvalidDataException("Unexpected resource set.");
             var files = new Dictionary<string, byte[]>(StringComparer.OrdinalIgnoreCase);
             int total = 0;
