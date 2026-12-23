@@ -1,6 +1,6 @@
 
 function Invoke-HostedCoreUpgradeTrial([string]$Scenario,[string]$BeforeVersion,[string]$BeforeSource,[string]$NextVersion,[string]$NextSource,
-                                      [string]$RepoPath,[string]$TestInputs,[string]$Owner,[hashtable]$TrustInputs) {
+                                      [string]$RepoPath,[string]$TestInputs,[string]$Owner,[hashtable]$TrustInputs,[bool]$PublicSource) {
     if($Scenario -cnotin @('Update','Rollback') -or $NextSource -cnotmatch '\A[a-f0-9]{40}\z'){
         throw 'Expected an approved hosted two-release trial.'
     }
@@ -14,15 +14,17 @@ function Invoke-HostedCoreUpgradeTrial([string]$Scenario,[string]$BeforeVersion,
     $update=@{Family='Core';Version=$nextVersion;MinimumVersion=$BeforeVersion;SourceSha=$NextSource;ReleaseDirectory=$nextRuntime}
     foreach($key in $ta.Keys){if($key -cne 'Version'){$update[$key]=$ta[$key]}}
     $rt=Import-Module -Name (Join-Path $RepoPath 'launcher\managed\CafeManagedGitHubRuntimeAttestation.psm1') -DisableNameChecking -PassThru
-    $slot=& $rt {
-        param($p)
-        $approved=Open-CafeGitHubRuntimeInputs @p
-        $destination=Get-CafePublishedRuntimeIntakeRoot 'Core'
-        Write-CafeVerifiedRuntimeStage $destination $approved $p $true
-    } $update
-    if($slot.Status -cne 'ProofVerifiedSlotNotActivated' -or $slot.Version -cne $nextVersion -or
-       $slot.SourceSha -cne $NextSource -or [IO.File]::Exists((Join-Path $slot.Directory 'HomeRemote.ps1'))){
-        throw 'Staged next Core slot was not authenticated or included Home.'
+    if(-not $PublicSource){
+        $slot=& $rt {
+            param($p)
+            $approved=Open-CafeGitHubRuntimeInputs @p
+            $destination=Get-CafePublishedRuntimeIntakeRoot 'Core'
+            Write-CafeVerifiedRuntimeStage $destination $approved $p $true
+        } $update
+        if($slot.Status -cne 'ProofVerifiedSlotNotActivated' -or $slot.Version -cne $nextVersion -or
+           $slot.SourceSha -cne $NextSource -or [IO.File]::Exists((Join-Path $slot.Directory 'HomeRemote.ps1'))){
+            throw 'Staged next Core slot was not authenticated or included Home.'
+        }
     }
     $managed=Join-Path ([Environment]::GetFolderPath([Environment+SpecialFolder]::LocalApplicationData)) 'CafeLauncher\Managed'
     $desk=Import-Module -Name (Join-Path $managed 'github-core\launcher\managed\CafeManagedGitHubCoreFirstInstall.psm1') -DisableNameChecking -PassThru
@@ -32,7 +34,7 @@ function Invoke-HostedCoreUpgradeTrial([string]$Scenario,[string]$BeforeVersion,
         IndependentVerifierSha256=$TrustInputs.IndependentVerifierSha256;IndependentRootSha256=$TrustInputs.IndependentRootSha256}
     $watcher=(Get-Item Function:\Start-HostedCoreWindowObserver).ScriptBlock
     $result=& $desk {
-        param($store,$ownerSid,$p,$version,$source,$caseName,$observer)
+        param($store,$ownerSid,$p,$version,$source,$caseName,$observer,$public)
         $state=New-CoreStateContext $store $p $ownerSid
         $controller=[IO.FileStream]::new((Join-Path $store 'github-core-desktop.lock'),'OpenOrCreate','ReadWrite','None')
         $case=@{TrialCount=0;FailedLaunch=$false}
@@ -43,6 +45,14 @@ function Invoke-HostedCoreUpgradeTrial([string]$Scenario,[string]$BeforeVersion,
             } {
                 param($policy,$high)
                 if((Get-CoreVersion $version) -le (Get-CoreVersion $high)){return 'UpToDate'}
+                if($public){
+                    $next=Save-CafeGitHubCoreUpdateCandidate -HighWaterVersion $high -VerifierPath $policy.VerifierPath -TrustedRootPath $policy.TrustedRootPath -IndependentVerifierSha256 $policy.IndependentVerifierSha256 -IndependentRootSha256 $policy.IndependentRootSha256
+                    if($next -is [string] -or -not $next -or $next.Version -cne $version -or $next.SourceSha -cne $source){
+                        if($next -and $next.PSObject.Methods['Dispose']){$next.Dispose()}
+                        throw 'Exact real public Core download and proof did not verify.'
+                    }
+                    return $next
+                }
                 # Substitute only delivery. Boot and updates reopen and verify the
                 # actual official staged proof, then run the normal selection code.
                 Open-CoreDesktopSlot $policy $version $source
@@ -77,6 +87,7 @@ function Invoke-HostedCoreUpgradeTrial([string]$Scenario,[string]$BeforeVersion,
                    $selected.High -cne $version -or ($observed -join ',') -cne $version -or $case.TrialCount -ne 1){
                     throw 'After Yes the newly verified UI/version was not committed.'
                 }
+                if($public){return 'PASS: public Core download updated the verified Cafe UI after Yes and retained the previous version.'}
                 return 'PASS: genuine newer Core UI launched and confirmed with prior verified version retained.'
             }
             if($answer -cne 'PreviousKept' -or -not $case.FailedLaunch -or $case.TrialCount -ne 1 -or
@@ -95,6 +106,6 @@ function Invoke-HostedCoreUpgradeTrial([string]$Scenario,[string]$BeforeVersion,
             if($again -cne 'Closed'){throw 'Previous proof could not be reopened after failure.'}
             return 'PASS: genuine next Core failed its Windows launch and the prior verified UI reopened without retry.'
         }finally{$controller.Dispose()}
-    } $managed $Owner $approval $nextVersion $NextSource $Scenario $watcher
+    } $managed $Owner $approval $nextVersion $NextSource $Scenario $watcher $PublicSource
     Write-Host $result
 }

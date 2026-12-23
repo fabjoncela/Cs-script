@@ -104,41 +104,43 @@ try{
     try{if($shortcut.TargetPath -ine $entry -or $shortcut.Arguments){throw 'Shortcut points outside its managed Core entry.'}}
     finally{[void][Runtime.InteropServices.Marshal]::ReleaseComObject($shortcut);[void][Runtime.InteropServices.Marshal]::ReleaseComObject($shell)}
     Write-Host 'PHASE: verified installer wrote actual Cafe shortcut'
-    $phase='real Core desktop startup'
-    $watch=Start-HostedCoreWindowObserver $expectedBat $ExpectedSid
-    $proc=$null
-    try{
-        if($link -match '[%!?^&"]'){throw 'Unsafe fixture shortcut path.'}
-        $info=[Diagnostics.ProcessStartInfo]::new($link)
-        $info.UseShellExecute=$true
-        $info.WindowStyle=[Diagnostics.ProcessWindowStyle]::Hidden
-        $info.WorkingDirectory=[IO.Path]::GetDirectoryName($link)
-        # Use the actual installed .lnk, not a private shortcut to the
-        # controller. Windows must resolve the stored target as it normally does.
-        $proc=[Diagnostics.Process]::Start($info)
-        if($proc -and -not $proc.WaitForExit(105000)){throw 'Managed desktop did not finish.'}
-        $observation=Receive-Job -Job $watch -Wait
-        if($observation -ceq 'CoreBootstrapErrorWindow'){
-            $phase='verified desktop bootstrap displayed its error'
-            . (Join-Path $PSScriptRoot 'Get-HostedCoreBootstrapDiagnostic.ps1')
-            Test-HostedCoreBootstrapFailure $managed $expectedBat $ExpectedSid $version $source $inputs
+    if(-not ($Published -and $Scenario -ceq 'Update')){
+        $phase='real Core desktop startup'
+        $watch=Start-HostedCoreWindowObserver $expectedBat $ExpectedSid
+        $proc=$null
+        try{
+            if($link -match '[%!?^&"]'){throw 'Unsafe fixture shortcut path.'}
+            $info=[Diagnostics.ProcessStartInfo]::new($link)
+            $info.UseShellExecute=$true
+            $info.WindowStyle=[Diagnostics.ProcessWindowStyle]::Hidden
+            $info.WorkingDirectory=[IO.Path]::GetDirectoryName($link)
+            # Use the actual installed .lnk, not a private shortcut to the
+            # controller. Windows must resolve the stored target as it normally does.
+            $proc=[Diagnostics.Process]::Start($info)
+            if($proc -and -not $proc.WaitForExit(105000)){throw 'Managed desktop did not finish.'}
+            $observation=Receive-Job -Job $watch -Wait
+            if($observation -ceq 'CoreBootstrapErrorWindow'){
+                $phase='verified desktop bootstrap displayed its error'
+                . (Join-Path $PSScriptRoot 'Get-HostedCoreBootstrapDiagnostic.ps1')
+                Test-HostedCoreBootstrapFailure $managed $expectedBat $ExpectedSid $version $source $inputs
+            }
+            elseif(-not $observation){$phase='no managed UI was observed'}
+            if(($proc -and $proc.ExitCode -ne 0) -or $observation -cne 'ObservedVerifiedCafeWindow'){
+                throw 'Real verified Cafe window could not be confirmed.'
+            }
+        }finally{
+            if($proc){if(-not $proc.HasExited){$proc.Kill()};$proc.Dispose()}
+            Remove-Job -Job $watch -Force
         }
-        elseif(-not $observation){$phase='no managed UI was observed'}
-        if(($proc -and $proc.ExitCode -ne 0) -or $observation -cne 'ObservedVerifiedCafeWindow'){
-            throw 'Real verified Cafe window could not be confirmed.'
-        }
-    }finally{
-        if($proc){if(-not $proc.HasExited){$proc.Kill()};$proc.Dispose()}
-        Remove-Job -Job $watch -Force
+        if($Published){Write-Host 'PASS: public immutable Core release enrolled, Desktop shortcut created and verified Cafe window opened.'}
+        else{Write-Host 'PASS: genuine Core setup, current-user Cafe shortcut and real managed Cafe window.'}
     }
-    if($Published){Write-Host 'PASS: public immutable Core release enrolled, Desktop shortcut created and verified Cafe window opened.'}
-    else{Write-Host 'PASS: genuine Core setup, current-user Cafe shortcut and real managed Cafe window.'}
     if($Scenario -cne 'Setup'){
         $phase='genuine two-version Core trial'
         . (Join-Path $PSScriptRoot 'Invoke-HostedCoreUpgradeTrial.ps1')
         $tp=@{VerifierPath=$inputs.VerifierPath;TrustedRootPath=$inputs.TrustedRootPath;
             IndependentVerifierSha256=$inputs.IndependentVerifierSha256;IndependentRootSha256=$inputs.IndependentRootSha256}
-        Invoke-HostedCoreUpgradeTrial $Scenario $version $source $NextVersion $NextSource $repo $PSScriptRoot $ExpectedSid $tp
+        Invoke-HostedCoreUpgradeTrial $Scenario $version $source $NextVersion $NextSource $repo $PSScriptRoot $ExpectedSid $tp ([bool]$Published)
     }
 }catch{
     Write-Host ('FAIL: '+$phase)
