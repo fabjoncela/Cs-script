@@ -608,6 +608,8 @@ function Open-CafeCommittedGitHubHomeAtSignIn {
         $pending=Join-Path $context.Root 'github-home-handoff.pending'
         & $script:Core {param($p) Assert-CafeManagedPath $p -MayBeMissing} $pending
         if([IO.File]::Exists($pending)){return 'RecoveryRequired'}
+        $rebindReview=Join-Path $context.Root 'github-home-controller-rebind.v2'
+        & $script:Core {param($p) Assert-CafeManagedPath $p -MayBeMissing} $rebindReview
         $active=Join-Path $context.Root 'github-home-active.v1'
         & $script:Core {param($p) Assert-CafeManagedPath $p -MayBeMissing} $active
         if(-not [IO.File]::Exists($active)){
@@ -625,6 +627,17 @@ function Open-CafeCommittedGitHubHomeAtSignIn {
         if($priorDigest -cne $record.legacy){return 'RecoveryRequired'}
         $routes=New-CafeManagedHomeSignInTaskRoute -PairedUserSid $PairedUserSid -ApprovedLegacyArgumentsSha256 $record.legacy -AuthenticatedControllerSha256 $AuthenticatedControllerSha256 -ExplicitConsent
         if((Get-CafeHomeSignInPosition $routes $before) -cne 'Managed'){return 'StartupRouteChanged'}
+        $inControllerReview=[IO.File]::Exists($rebindReview)
+        if($inControllerReview){
+            $review=Read-CafeControllerRebindRecovery $context $rebindReview
+            $targets=Get-CafeControllerRebindTargets $context 2
+            if($review.schema -ne 2 -or $review.items.Count -ne 4 -or $review.route -cne $before.after -or
+               $review.items[0].after -cne $AuthenticatedControllerSha256){return 'RecoveryRequired'}
+            for($i=0;$i -lt $targets.Count;$i++){
+                $live=& $script:Core {param($p) Get-CafeManagedSHA (Read-CafeManagedBytes $p 8MB)} $targets[$i]
+                if($live -cne $review.items[$i].after){return 'RecoveryRequired'}
+            }
+        }
         $pickVersion=$record.version
         $pickSource=$record.source
         $pendingState=$null
@@ -646,7 +659,10 @@ function Open-CafeCommittedGitHubHomeAtSignIn {
         $position=Get-Command Get-CafeHomeSignInPosition -CommandType Function
         $stillOwnsRoute={ (& $position $routes $before) -ceq 'Managed' }.GetNewClosure()
         $ready=[pscustomobject]@{Status='BootRuntimeVerifiedHeld';Slot=$held;HandoffLock=$routeLock;
-            Record=$record;UpdateState=$pendingState;StillOwnsRoute=$stillOwnsRoute;UpdateTrial=$null;IdleUpdatePoll=$null}
+            # During controller-only review, start the selected runtime
+            # without beginning a new runtime transaction that could alter
+            # the recovery file set.
+            Record=$record;UpdateState=$(if(-not $inControllerReview){$pendingState});StillOwnsRoute=$stillOwnsRoute;UpdateTrial=$null;IdleUpdatePoll=$null}
         $ready|Add-Member -MemberType ScriptMethod -Name Dispose -Value {
             try{$this.Slot.Dispose()}finally{$this.HandoffLock.Dispose()}
         }
@@ -900,46 +916,68 @@ function Invoke-CafeCommittedGitHubHomeAtSignIn {
 
 # Verify the current enrollment and plan the two protected replacements.
 # The independently verified installer owns the transaction; no writes here.
-function New-CafeGitHubHomeControllerRebindPlan($Context,[string]$Owner,[string]$CurrentController,[string]$NextController,[string]$ObservedRoute) {
+function New-CafeGitHubHomeControllerRebindPlan($Context,[string]$Owner,[string]$CurrentController,[string]$NextController,[string]$ObservedRoute,[IO.FileStream]$HandoffLock) {
     if($CurrentController -cnotmatch '\A[a-f0-9]{64}\z' -or $NextController -cnotmatch '\A[a-f0-9]{64}\z' -or
        $CurrentController -ceq $NextController){throw 'Expected distinct verified controller identities.'}
     $record=Read-CafeGitHubHomeBootReceipt $Context $Owner $CurrentController
-    if($record.schema -ne 2){throw 'Only the original non-updating enrollment can be rebound here.'}
+    if($record.schema -cnotin @(2,3)){throw 'Unexpected Home enrollment schema.'}
     $policy=@{Owner=$Owner;Version=$record.version;Controller=$CurrentController;Legacy=$record.legacy}
     $journal=Read-CafeHomeSignInJournal $Context $policy
     if($journal.after -cne $ObservedRoute){throw 'The Windows startup route changed.'}
     $legacy=& $script:Route {param($snapshot) Get-CafeApprovedLegacyArgumentsDigest $snapshot} $journal.before
     if($legacy -cne $record.legacy){throw 'The legacy fallback no longer matches enrollment.'}
+    $statePlan=$null
+    if($record.schema -eq 3){
+        $module=Import-Module (Join-Path $PSScriptRoot 'CafeManagedGitHubHomeUpdateState.psm1') -DisableNameChecking -PassThru
+        $statePlan=& $module {param($r,$l,$e,$n) New-CafeGitHubHomeUpdateControllerStatePlan $r $l $e $n} $Context.Root $HandoffLock $record $NextController
+    }
     $record.controller=$NextController
     $record.schema=3
     $record.autoUpdates=$true
     $journal.controller=$NextController
     [pscustomobject]@{BaselineVersion=$record.version;BaselineSource=$record.source
         ActiveBytes=[byte[]](Protect-CafeGitHubHomeBootRecord $Context $record)
-        JournalBytes=[byte[]](Protect-CafeHomeSignInJournal $Context $journal)}
+        JournalBytes=[byte[]](Protect-CafeHomeSignInJournal $Context $journal);Selection=$statePlan}
 }
 
 # The deployment adapter must hold the native handoff and activity locks and
 # verify the task is idle. Both controllers honor this pending marker on boot.
 function Invoke-CafeControllerRebindFileSet($Context,$Plan,[byte[]]$Image,[string]$PreviousController,[string]$NextController,[scriptblock]$Gate,[string]$ObservedRoute) {
     if(-not (Test-CafeHomeSignInGate $Gate)){return 'Deferred'}
-    $targets=Get-CafeControllerRebindTargets $Context
+    $version=if($Plan.Selection){2}else{1}
+    $targets=Get-CafeControllerRebindTargets $Context $version
     $marker=Join-Path $Context.Root 'github-home-handoff.pending'
-    $recovery=Join-Path $Context.Root 'github-home-controller-rebind.v1'
+    $v1=Join-Path $Context.Root 'github-home-controller-rebind.v1'
+    $v2=Join-Path $Context.Root 'github-home-controller-rebind.v2'
+    $recovery=if($version -eq 2){$v2}else{$v1}
     $core=$script:Core
-    & $core {param($m,$r) Assert-CafeManagedPath $m -MayBeMissing; Assert-CafeManagedPath $r -MayBeMissing} $marker $recovery
-    if([IO.File]::Exists($marker) -or [IO.File]::Exists($recovery)){return 'RecoveryRequired'}
+    & $core {param($m,$r,$r2) Assert-CafeManagedPath $m -MayBeMissing; Assert-CafeManagedPath $r -MayBeMissing; Assert-CafeManagedPath $r2 -MayBeMissing} $marker $v1 $v2
+    if([IO.File]::Exists($marker) -or [IO.File]::Exists($recovery) -or [IO.File]::Exists($v2)){return 'RecoveryRequired'}
+    if($version -eq 2 -and [IO.File]::Exists($v1)){
+        # Keep the original recovery journal untouched. Start a distinct
+        # v2 journal only after authenticating the completed predecessor.
+        $prior=Read-CafeControllerRebindRecovery $Context $v1
+        if($prior.schema -ne 1 -or $prior.route -cne $ObservedRoute -or $prior.items.Count -ne 3){return 'RecoveryRequired'}
+        for($k=0;$k -lt 3;$k++){
+            $live=& $core {param($p) Get-CafeManagedSHA (Read-CafeManagedBytes $p 8MB)} $targets[$k]
+            $oldBytes=[Convert]::FromBase64String($prior.items[$k].old)
+            $oldHash=& $core {param($b) Get-CafeManagedSHA $b} $oldBytes
+            if($oldHash -cne $prior.items[$k].before -or $live -cne $prior.items[$k].after){return 'RecoveryRequired'}
+        }
+    }
     $data=@($Image,$Plan.ActiveBytes,$Plan.JournalBytes)
+    if($version -eq 2){$data+= ,([byte[]]$Plan.Selection.ReplacementBytes)}
     $records=@(for($i=0;$i -lt $targets.Count;$i++){
         $old=& $core {param($p) ,(Read-CafeManagedBytes $p 8MB)} $targets[$i]
         $oldDigest=& $core {param($b) Get-CafeManagedSHA $b} $old
         $nextDigest=& $core {param($b) Get-CafeManagedSHA $b} $data[$i]
         if($i -eq 0 -and ($oldDigest -cne $PreviousController -or $nextDigest -cne $NextController)){throw 'Controller identity changed.'}
+        if($i -eq 3 -and $oldDigest -cne $Plan.Selection.BeforeSha256){throw 'Home selection changed after planning.'}
         [ordered]@{old=[Convert]::ToBase64String($old);before=$oldDigest;after=$nextDigest}
     })
     if(-not (Test-CafeHomeSignInGate $Gate)){return 'Deferred'}
     $id=[guid]::NewGuid().ToString('N')
-    $state=[ordered]@{schema=1;id=$id;route=$ObservedRoute;items=$records}
+    $state=[ordered]@{schema=$version;id=$id;route=$ObservedRoute;items=$records}
     $proof=Protect-CafeControllerRebindRecovery $Context $state
     Publish-CafeControllerRebindFile $recovery $proof
     Publish-CafeControllerRebindFile $marker ($script:Utf8.GetBytes('controller-rebind:'+ $id))
@@ -957,9 +995,18 @@ function Invoke-CafeControllerRebindFileSet($Context,$Plan,[byte[]]$Image,[strin
     }
 }
 
-function Get-CafeControllerRebindTargets($Context) {
-    @((Join-Path $Context.Root 'entry\CafeManagedUpdateHost.exe'),
+function Get-CafeControllerRebindTargets($Context,[int]$Version=1) {
+    $items=@((Join-Path $Context.Root 'entry\CafeManagedUpdateHost.exe'),
         (Join-Path $Context.Root 'github-home-active.v1'),$Context.File)
+    if($Version -eq 2){$items+=Join-Path $Context.Root 'github-home-update-state.v1'}
+    $items
+}
+function Read-CafeControllerRebindRecovery($Context,[string]$File) {
+    Add-Type -AssemblyName System.Security
+    $protected=& $script:Core {param($p) ,(Read-CafeManagedBytes $p 14MB)} $File
+    $entropy=$script:Utf8.GetBytes('CafeGitHubHomeControllerRebind-v1|'+$Context.Root.ToUpperInvariant())
+    $clear=[Security.Cryptography.ProtectedData]::Unprotect($protected,$entropy,[Security.Cryptography.DataProtectionScope]::CurrentUser)
+    ConvertFrom-Json -InputObject ($script:Utf8.GetString($clear))
 }
 
 function Protect-CafeControllerRebindRecovery($Context,$State) {
@@ -995,17 +1042,16 @@ function Set-CafeControllerRebindFile([string]$Path,[byte[]]$Bytes,[string]$Expe
 
 function Restore-CafeControllerRebindFileSet($Context,[scriptblock]$Gate,[string]$ObservedRoute,[string]$PreviousController) {
     if(-not (Test-CafeHomeSignInGate $Gate)){return 'Deferred'}
-    $targets=Get-CafeControllerRebindTargets $Context
     $marker=Join-Path $Context.Root 'github-home-handoff.pending'
-    $recovery=Join-Path $Context.Root 'github-home-controller-rebind.v1'
+    $v2=Join-Path $Context.Root 'github-home-controller-rebind.v2'
     $core=$script:Core
     try{
-        Add-Type -AssemblyName System.Security
-        $protected=& $core {param($p) ,(Read-CafeManagedBytes $p 14MB)} $recovery
-        $entropy=$script:Utf8.GetBytes('CafeGitHubHomeControllerRebind-v1|'+$Context.Root.ToUpperInvariant())
-        $clear=[Security.Cryptography.ProtectedData]::Unprotect($protected,$entropy,[Security.Cryptography.DataProtectionScope]::CurrentUser)
-        $state=ConvertFrom-Json -InputObject ($script:Utf8.GetString($clear))
-        if($state.schema -ne 1 -or $state.id -cnotmatch '\A[a-f0-9]{32}\z' -or $state.items.Count -ne $targets.Count -or $state.route -cne $ObservedRoute -or ($PreviousController -and $state.items[0].before -cne $PreviousController)){return 'RecoveryRequired'}
+        & $core {param($p) Assert-CafeManagedPath $p -MayBeMissing} $v2
+        $version=if([IO.File]::Exists($v2)){2}else{1}
+        $targets=Get-CafeControllerRebindTargets $Context $version
+        $recovery=Join-Path $Context.Root ('github-home-controller-rebind.v'+$version)
+        $state=Read-CafeControllerRebindRecovery $Context $recovery
+        if($state.schema -ne $version -or $state.id -cnotmatch '\A[a-f0-9]{32}\z' -or $state.items.Count -ne $targets.Count -or $state.route -cne $ObservedRoute -or ($PreviousController -and $state.items[0].before -cne $PreviousController)){return 'RecoveryRequired'}
         $markerText='controller-rebind:'+$state.id
         & $core {param($p) Assert-CafeManagedPath $p -MayBeMissing} $marker
         $present=[IO.File]::Exists($marker)
@@ -1137,11 +1183,16 @@ function Invoke-CafePublishedHomeControllerRebind {
         $record=Read-CafeGitHubHomeBootReceipt $context $PairedUserSid $PreviousControllerSha256
         if($record.version -cne $BaselineVersion -or $record.source -cne $BaselineSource -or
            $record.legacy -cne $ApprovedLegacyArgumentsSha256){return 'EnrollmentChanged'}
-        $trust=@{Family='Home';Version=$record.version;MinimumVersion=$record.minimumVersion;ApprovedSourceSha=$record.source
+        # The v2 transaction remains a review fixture until a verified
+        # controller capability and post-check-in finalizer are available.
+        if($record.schema -eq 3){return 'ControllerMaintenanceReviewOnly'}
+        $plan=New-CafeGitHubHomeControllerRebindPlan $context $PairedUserSid $PreviousControllerSha256 $VerifiedController.ControllerSha256 $observed $handoff
+        $selectedVersion=if($plan.Selection){$plan.Selection.ActiveVersion}else{$record.version}
+        $selectedSource=if($plan.Selection){$plan.Selection.ActiveSource}else{$record.source}
+        $trust=@{Family='Home';Version=$selectedVersion;MinimumVersion=$record.minimumVersion;ApprovedSourceSha=$selectedSource
             VerifierPath=$record.verifierPath;TrustedRootPath=$record.rootPath;IndependentVerifierSha256=$record.verifier;IndependentRootSha256=$record.root}
         $slot=Open-CafePublishedGitHubRuntimeSlot @trust
-        if($slot.Status -cne 'RetainedProofVerifiedHeld' -or -not $slot.AgentPath){return 'BaselineNotVerified'}
-        $plan=New-CafeGitHubHomeControllerRebindPlan $context $PairedUserSid $PreviousControllerSha256 $VerifiedController.ControllerSha256 $observed
+        if($slot.Status -cne 'RetainedProofVerifiedHeld' -or -not $slot.AgentPath -or $slot.Version -cne $selectedVersion -or $slot.SourceSha -cne $selectedSource){return 'SelectedRuntimeNotVerified'}
         return Invoke-CafeControllerRebindFileSet $context $plan $VerifiedController.ImageBytes $PreviousControllerSha256 $VerifiedController.ControllerSha256 $gate $observed
     }catch{return 'ControllerRebindNotCompleted'}
     finally{try{if($slot){$slot.Dispose()}}finally{try{if($fence){$fence.Dispose()}}finally{if($handoff){$handoff.Dispose()}}}}

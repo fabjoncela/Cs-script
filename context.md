@@ -538,11 +538,11 @@ agent to simulate a failure.
 Updating an already-updating controller is a separate maintenance prerequisite. Its protected selection is
 bound to the controller digest, and the original installer accepts only schema-2 enrollment. The private
 read-only rebind planner preserves the selected version, source and high-water mark, rejects pending or
-damaged state, and returns protected bytes for the next controller plus the exact prior digest. No installer
-invokes it yet. A future independently verified operator installer must validate both held runtimes as
-applicable, retain the old controller/receipt/task journal/selection as one recovery transaction, and resolve
-any previous recovery journal without silently overwriting it. Require an idle single-session handoff and
-verify the selected runtime checks back in before finalizing. Do not reset pairing or downgrade the
+damaged state, and returns protected bytes for the next controller plus the exact prior digest. Disposable
+Windows tests stage and restore all four exact files, reject drift, and preserve the original recovery journal
+separately. The operator entry still refuses schema-3 replacement pending verified controller capability and
+post-check-in finalization. The review boot path suppresses runtime auto-update while v2 recovery is retained.
+Require an idle single-session handoff and verify the selected runtime checks back in before finalizing. Do not reset pairing or downgrade the
 high-water mark. Only then exercise an explicitly approved local, one-time refusal pinned to one exact
 verified candidate, before dispatch, while leaving all normal clients and releases unaffected.
 
