@@ -798,9 +798,9 @@ function Invoke-CafeCommittedStarterMaintenance($Boot){
         if(-not $Boot -or $Boot.Status -cne 'BootRuntimeVerifiedHeld' -or
            ($Boot.PSObject.Properties['UpdateTrial'] -and $Boot.UpdateTrial) -or
            ($Boot.PSObject.Properties['ControllerReview'] -and $Boot.ControllerReview)){return 'Deferred'}
-        $home=[IO.Path]::GetDirectoryName($Boot.HandoffLock.Name)
-        $root=Join-Path $home 'HomeStarter'
-        $remote=Join-Path ([IO.Path]::GetDirectoryName($home)) 'HomeRemote'
+        $managedHomeRoot=[IO.Path]::GetDirectoryName($Boot.HandoffLock.Name)
+        $root=Join-Path $managedHomeRoot 'HomeStarter'
+        $remote=Join-Path ([IO.Path]::GetDirectoryName($managedHomeRoot)) 'HomeRemote'
         $approved=Join-Path $root 'starter-enrollment.v1'
         if(-not (& $script:Core {param($p) Test-CafeManagedExists $p} $approved)){return 'NotEnrolledOrOff'}
         $state=Import-Module (Join-Path $PSScriptRoot 'CafeManagedGitHubStarterReviewState.psm1') -PassThru -DisableNameChecking
@@ -811,11 +811,11 @@ function Invoke-CafeCommittedStarterMaintenance($Boot){
         $game=$ExecutionContext.InvokeCommand.GetCommand('Test-CafeManagedCS2Idle',[Management.Automation.CommandTypes]::Function)
         $desktop=$ExecutionContext.InvokeCommand.GetCommand('Test-CafeGitHubHomeDesktopFree',[Management.Automation.CommandTypes]::Function)
         $canSwitch={
-            return ((& $handoffTest) -and (& $game) -and (& $desktop $home) -and
+            return ((& $handoffTest) -and (& $game) -and (& $desktop $managedHomeRoot) -and
                 -not (& $state {param($r,$h) Test-CafeStarterLocalOff $r $h} $root $remote))
         }.GetNewClosure()
         if(-not (& $canSwitch)){return 'Deferred'}
-        $activity=Enter-CafeManagedActivityFence -Root $home
+        $activity=Enter-CafeManagedActivityFence -Root $managedHomeRoot
         if($activity -isnot [IO.FileStream]){return 'Deferred'}
         $lockPath=Join-Path $root 'starter-update.lock'
         $pairPath=Join-Path $remote 'Device.json'
@@ -937,9 +937,9 @@ function Invoke-CafeCommittedStarterMaintenance($Boot){
 function New-CafeHomeStarterTrayLifecycle($Boot){
     try{
         if(-not $Boot -or $Boot.Status -cne 'BootRuntimeVerifiedHeld' -or -not (& $Boot.StillOwnsRoute)){return}
-        $home=[IO.Path]::GetDirectoryName($Boot.HandoffLock.Name)
-        $remote=Join-Path ([IO.Path]::GetDirectoryName($home)) 'HomeRemote'
-        $root=Join-Path $home 'HomeStarter'
+        $managedHomeRoot=[IO.Path]::GetDirectoryName($Boot.HandoffLock.Name)
+        $remote=Join-Path ([IO.Path]::GetDirectoryName($managedHomeRoot)) 'HomeRemote'
+        $root=Join-Path $managedHomeRoot 'HomeStarter'
         $enrolled=Join-Path $root 'starter-enrollment.v1'
         if(-not (& $script:Core {param($p) Test-CafeManagedExists $p} $enrolled)){return}
         $identity=Import-Module (Join-Path $PSScriptRoot 'CafeHomeStarterNative.psm1') -PassThru -DisableNameChecking
@@ -1632,13 +1632,13 @@ function Start-CafeCommittedGitHubStarter([string]$Owner,[string]$Controller){
     $held=$null;$pairFile=$null;$lock=$null
     try{
         if(-not (Test-CafeHomeHandoffOwner $Owner) -or $Controller -cnotmatch '\A[a-f0-9]{64}\z'){return 'NotAuthorized'}
-        $home=Get-CafeHomeSignInJournalContext
-        $root=Join-Path $home.Root 'HomeStarter'
-        $remote=Join-Path ([IO.Path]::GetDirectoryName($home.Root)) 'HomeRemote'
+        $managedHomeRoot=Get-CafeHomeSignInJournalContext
+        $root=Join-Path $managedHomeRoot.Root 'HomeStarter'
+        $remote=Join-Path ([IO.Path]::GetDirectoryName($managedHomeRoot.Root)) 'HomeRemote'
         if(-not [IO.Directory]::Exists($root)){return 'NotEnrolledOrOff'}
-        $controllerPath=Join-Path $home.Root 'entry\CafeManagedUpdateHost.exe'
+        $controllerPath=Join-Path $managedHomeRoot.Root 'entry\CafeManagedUpdateHost.exe'
         if((& $script:Core {param($p) Get-CafeManagedSHA (Read-CafeManagedBytes $p 32MB)} $controllerPath) -cne $Controller){return 'NotAuthorized'}
-        $boot=Read-CafeGitHubHomeBootReceipt $home $Owner $Controller
+        $boot=Read-CafeGitHubHomeBootReceipt $managedHomeRoot $Owner $Controller
         $pairPath=Join-Path $remote 'Device.json'
         $enrolled=Join-Path $root 'starter-enrollment.v1'
         $still={

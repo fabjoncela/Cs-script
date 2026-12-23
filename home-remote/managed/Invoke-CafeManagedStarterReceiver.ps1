@@ -153,9 +153,9 @@ function Invoke-CafeManagedStarterWorker {
            $env:CAFE_STARTER_HOST_VERSION -cnotmatch '\A[0-9]{4}\.[0-9]{2}\.[0-9]{2}\.[1-9][0-9]{0,8}\z'){return 65}
         $id=& $script:Local {Get-CafeStarterCurrentIdentity}
         $bootScope=& $script:Local {param($x) Get-CafeStarterBootScope $x} $id
-        $home=& $script:SignIn {Get-CafeHomeSignInJournalContext}
-        $root=Join-Path $home.Root 'HomeStarter'
-        $remote=Join-Path ([IO.Path]::GetDirectoryName($home.Root)) 'HomeRemote'
+        $managedHomeRoot=& $script:SignIn {Get-CafeHomeSignInJournalContext}
+        $root=Join-Path $managedHomeRoot.Root 'HomeStarter'
+        $remote=Join-Path ([IO.Path]::GetDirectoryName($managedHomeRoot.Root)) 'HomeRemote'
         if(& $script:State {param($a,$b) Test-CafeStarterLocalOff $a $b} $root $remote){return 65}
         $legacy=Join-Path $remote 'StartBroker'
         if(& $script:Core {param($p) Test-CafeManagedExists $p} $legacy){return 65}
@@ -167,9 +167,9 @@ function Invoke-CafeManagedStarterWorker {
         $hostImage=[IO.FileStream]::new($exe,'Open','Read','Read')
         $imageHash=Get-CafeManagedStarterDigest $exe 12MB
         if(-not [CafeBootstrapIdentity]::SingleRegular($hostImage.SafeFileHandle)){return 65}
-        $controller=Join-Path $home.Root 'entry\CafeManagedUpdateHost.exe'
+        $controller=Join-Path $managedHomeRoot.Root 'entry\CafeManagedUpdateHost.exe'
         $controllerSha=Get-CafeManagedStarterDigest $controller 24MB
-        $boot=& $script:SignIn {param($c,$o,$s) Read-CafeGitHubHomeBootReceipt $c $o $s} $home $id.Owner $controllerSha
+        $boot=& $script:SignIn {param($c,$o,$s) Read-CafeGitHubHomeBootReceipt $c $o $s} $managedHomeRoot $id.Owner $controllerSha
         $pairPath=Join-Path $remote 'Device.json'
         $pair=Get-CafeManagedStarterDigest $pairPath 16KB
         $ctx=@{Root=$root;Slot=$slot;Version=$env:CAFE_STARTER_HOST_VERSION;ExeSha=$imageHash;Owner=$id.Owner;Controller=$controllerSha;
@@ -178,7 +178,7 @@ function Invoke-CafeManagedStarterWorker {
             if(& $script:Core {param($p) Test-CafeManagedExists $p} (Join-Path $root 'starter-enrollment.v1')){
                 return Invoke-CafeStarterUpdateNativeTrial $ctx $boot $remote $pairPath $hostProcess $env:CAFE_STARTER_TRIAL_NONCE
             }
-            return Invoke-CafeStarterDormantNativeTrial $ctx $boot $home.Root $remote $pairPath $hostProcess $env:CAFE_STARTER_TRIAL_NONCE
+            return Invoke-CafeStarterDormantNativeTrial $ctx $boot $managedHomeRoot.Root $remote $pairPath $hostProcess $env:CAFE_STARTER_TRIAL_NONCE
         }
         $selected=Get-CafeStarterReceiverCredentialAndSelection $ctx $boot
         if(-not $selected){return 65}
@@ -211,7 +211,7 @@ function Invoke-CafeManagedStarterWorker {
                 if(-not (& $script:Local {param($s) Test-CafeStarterDesktop $s} $id.Session)){return $false}
                 $cs=@(Get-Process -Name cs2 -ErrorAction SilentlyContinue)
                 try{if($cs.Count){return $false}}finally{foreach($item in $cs){$item.Dispose()}}
-                $handoff=Join-Path $home.Root 'github-home-handoff.lock'
+                $handoff=Join-Path $managedHomeRoot.Root 'github-home-handoff.lock'
                 & $script:Core {param($p) Assert-CafeManagedPath $p} $handoff
                 $controllerGate=[IO.FileStream]::new($handoff,'Open','ReadWrite','None')
                 return [CafeBootstrapIdentity]::SingleRegular($controllerGate.SafeFileHandle)

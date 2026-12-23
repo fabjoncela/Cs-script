@@ -47,7 +47,7 @@ function Open-CafeStarterUpdateEnrollment($Boot,[IO.FileStream]$StarterFence,[IO
     if($Boot.HandoffLock.Name -ine (Join-Path $homeManaged 'github-home-handoff.lock') -or
        [IO.Path]::GetFileName($homeManaged) -cne 'Managed'){return}
     $root=Join-Path $homeManaged 'HomeStarter'
-    $home=Join-Path ([IO.Path]::GetDirectoryName($homeManaged)) 'HomeRemote'
+    $managedHomeRoot=Join-Path ([IO.Path]::GetDirectoryName($homeManaged)) 'HomeRemote'
     if(-not [IO.Directory]::Exists($root)){return}
     & $script:Core {param($p) Assert-CafeManagedPath $p -Directory} $root
     if($Receipt -isnot [IO.FileStream] -or -not $Receipt.CanRead -or $Receipt.CanWrite -or
@@ -59,10 +59,10 @@ function Open-CafeStarterUpdateEnrollment($Boot,[IO.FileStream]$StarterFence,[IO
     }
     if($StarterFence -isnot [IO.FileStream] -or -not $StarterFence.CanWrite -or
        $StarterFence.Name -ine (Join-Path $root 'starter-update.lock') -or -not [CafeBootstrapIdentity]::SingleRegular($StarterFence.SafeFileHandle) -or
-       -not (Test-CafeStarterHeldIdentity $Pair (Join-Path $home 'Device.json')) -or
+       -not (Test-CafeStarterHeldIdentity $Pair (Join-Path $managedHomeRoot 'Device.json')) -or
        -not (Test-CafeStarterHeldIdentity $Receipt (Join-Path $root 'starter-enrollment.v1')) -or
        $Receipt.Length -lt 1 -or $Receipt.Length -gt 12KB -or $Pair.Length -gt 16KB -or
-       (Test-CafeStarterLocalOff $root $home)){return}
+       (Test-CafeStarterLocalOff $root $managedHomeRoot)){return}
     foreach($path in @($StarterFence.Name,$Pair.Name,$Receipt.Name)){
         & $script:Core {param($p) Assert-CafeManagedPath $p} $path
     }
@@ -91,7 +91,7 @@ function Open-CafeStarterUpdateEnrollment($Boot,[IO.FileStream]$StarterFence,[IO
         # Reuse Home's exact atomic journal and high-water transitions, but
         # keep the component entropy, receipt and files wholly separate.
         $stateEntropy=$script:Utf8.GetBytes(('CafeGitHubStarterUpdate-v1|{0}|{1}|{2}|{3}' -f $root.ToUpperInvariant(),$controller,$pairTag,$r.seedSha))
-        return @{Root=$root;Home=$home;Receipt=$r;State=@{Root=$root;File=$statePath;Entropy=$stateEntropy;BaseVersion=$r.version;BaseSource=$r.source}}
+        return @{Root=$root;Home=$managedHomeRoot;Receipt=$r;State=@{Root=$root;File=$statePath;Entropy=$stateEntropy;BaseVersion=$r.version;BaseSource=$r.source}}
     }finally{[Array]::Clear($clear,0,$clear.Length)}
 }
 
