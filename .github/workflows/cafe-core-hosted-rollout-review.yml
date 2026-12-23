@@ -12,7 +12,8 @@ permissions:
 
 jobs:
   standard-user:
-    if: github.repository == 'fabjoncela/Cs-script' && github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'review/disposable-core-rollout-acceptance'
+    # Staged prepublication evidence is retained in the earlier runs. After rollout use the public smoke.
+    if: false
     runs-on: windows-2025
     timeout-minutes: 14
     strategy:
