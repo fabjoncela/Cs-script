@@ -59,7 +59,7 @@ function Install-CafeGitHubHomeController {
         [Parameter(Mandatory)][string]$ControllerPath,[Parameter(Mandatory)][string]$ProofPath,
         [Parameter(Mandatory)][string]$Version,[Parameter(Mandatory)][string]$ApprovedSourceSha,
         [Parameter(Mandatory)][string]$IndependentVerifierSha256,[Parameter(Mandatory)][string]$IndependentRootSha256,
-        [Parameter(Mandatory)][switch]$ExplicitConsent
+        [Parameter(Mandatory)][switch]$ExplicitConsent, [switch]$VerifyOnly
     )
     if(-not $ExplicitConsent -or $env:CAFE_LAUNCHER_TEST_MODE -ceq '1' -or -not [Environment]::UserInteractive){return 'NotAuthorized'}
     $owner=[Security.Principal.WindowsIdentity]::GetCurrent()
@@ -111,6 +111,10 @@ function Install-CafeGitHubHomeController {
             return $controller
         } $ControllerPath $ProofPath @($IndependentVerifierSha256,$IndependentRootSha256) $policy $trust $handles
         $bytes=& $script:Core {param($h) ,(Read-CafeManagedExactStream $h ([int]$h.Length))} $image
+        if($VerifyOnly){
+            $hash=& $script:Core {param($b) Get-CafeManagedSHA $b} $bytes
+            return [pscustomobject]@{Status='HomeControllerProofVerified';ControllerSha256=$hash;ImageBytes=[byte[]]$bytes}
+        }
         return Install-CafeVerifiedHomeControllerBytes $entry $bytes
     }finally{foreach($handle in $handles){$handle.Dispose()}}
 }
