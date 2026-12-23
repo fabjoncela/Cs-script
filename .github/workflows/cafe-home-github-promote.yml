@@ -1,0 +1,34 @@
+name: Promote exact tested Cafe Home runtime
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Approved Home version with exact retained build and paired-pilot authorization
+        required: true
+        type: string
+permissions:
+  contents: read
+jobs:
+  promote:
+    if: github.repository == 'fabjoncela/Cs-script' && github.ref == 'refs/heads/main'
+    environment: cafe-home-production
+    concurrency:
+      group: cafe-home-production
+      cancel-in-progress: false
+    runs-on: windows-2025
+    timeout-minutes: 10
+    permissions:
+      contents: write
+      actions: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Promote only the exact retained Home runtime and proof
+        shell: powershell
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CAFE_IMMUTABILITY_READ_TOKEN: ${{ secrets.CAFE_IMMUTABILITY_READ_TOKEN }}
+          APPROVED_HOME_PROMOTIONS: ${{ vars.CAFE_HOME_APPROVED_PROMOTIONS }}
+          REQUESTED_HOME_VERSION: ${{ inputs.version }}
+        run: ./launcher/managed/Publish-CafeGitHubHomeRuntime.ps1 -ExactArtifactVersion $env:REQUESTED_HOME_VERSION

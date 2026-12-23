@@ -4,6 +4,7 @@ on:
     paths:
       - '.github/workflows/cafe-managed-github-release.yml'
       - '.github/workflows/cafe-core-github-promote.yml'
+      - '.github/workflows/cafe-home-github-promote.yml'
       - 'launcher/managed/**'
       - 'home-remote/managed/**'
       - 'home-remote/HomeRemote.ps1'
@@ -31,6 +32,8 @@ jobs:
         run: |
           $ErrorActionPreference='Stop'
           & ./launcher/managed/Test-CafeManagedGitHubReleaseLocator.ps1
+          & ./launcher/managed/Test-CafeHomePromotionApproval.ps1
+          & ./launcher/managed/Test-CafeHomePromotionPublisher.ps1
           & ./launcher/managed/Test-CafeManagedGitHubStarterInventory.ps1
           & ./home-remote/managed/Test-CafeManagedGitHubStarterReviewState.ps1
           & ./home-remote/managed/Test-CafeManagedGitHubStarterFirstEnrollment.ps1
