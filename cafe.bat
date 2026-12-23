@@ -4204,8 +4204,8 @@ function Get-CafeHomeManagedBootstrap([string]$Root) {
 }
 
 
-function Test-CafeHomeManagedWorkerLease([string]$Root) {
-    $path=Join-Path $Root 'activity.lock'
+function Test-CafeHomeManagedWorkerLease([string]$Root,[ValidateSet('activity.lock','github-home-handoff.lock')][string]$Name='activity.lock') {
+    $path=Join-Path $Root $Name
     if(-not (Test-CafeHomeManagedSafeItem $path)){return $false}
     $probe=$null
     try{
@@ -4220,7 +4220,42 @@ function Test-CafeHomeManagedWorkerLease([string]$Root) {
     }finally{if($probe){$probe.Dispose()}}
 }
 
+function Test-CafeHomeGitHubWorkerBinding {
+    try{
+        $version=$env:CAFE_HOME_MANAGED_VERSION
+        $owner=0
+        $started=[long]0
+        if($env:CAFE_HOME_GITHUB_WORKER -cne '1' -or
+           $version -cnotmatch '\A\d{4}\.\d{2}\.\d{2}\.[1-9]\d{0,8}\z' -or
+           $env:CAFE_HOME_MANAGED_LAUNCHER_SHA -cnotmatch '\A[a-f0-9]{64}\z' -or
+           $env:CAFE_HOME_MANAGED_AGENT_PID -cnotmatch '\A[1-9]\d{0,9}\z' -or
+           -not [int]::TryParse($env:CAFE_HOME_MANAGED_AGENT_PID,[ref]$owner) -or
+           -not [long]::TryParse($env:CAFE_HOME_GITHUB_STARTED,[ref]$started) -or $started -le 0){return $false}
+        $local=[Environment]::GetFolderPath('LocalApplicationData')
+        if(-not $local -or $local -ine $env:LOCALAPPDATA){return $false}
+        $root=Join-Path $local 'CafeLauncher'
+        $managed=Join-Path $root 'Managed'
+        $bat=Join-Path $root ('GitHubRuntimeIntake\Home\cafe-home-runtime-'+$version+'\cafe.bat')
+        if($env:CAFE_SCRIPT -ine $bat -or
+           -not (Test-CafeHomeManagedSafeItem (Join-Path $root 'HomeRemote\Device.json')) -or
+           (Test-Path -LiteralPath (Join-Path $root 'HomeRemote\UnpairPending')) -or
+           -not (Test-CafeHomeManagedWorkerLease $managed) -or
+           -not (Test-CafeHomeManagedWorkerLease $managed 'github-home-handoff.lock') -or
+           (Get-CafeHomeManagedFileDigest $bat) -cne $env:CAFE_HOME_MANAGED_LAUNCHER_SHA){return $false}
+        $row=Get-CimInstance -ClassName Win32_Process -Filter ('ProcessId='+$PID) -OperationTimeoutSec 2 -ErrorAction Stop
+        if(-not $row -or $row.ParentProcessId -ne $owner){return $false}
+        $parent=[Diagnostics.Process]::GetProcessById($owner)
+        $self=[Diagnostics.Process]::GetCurrentProcess()
+        try{
+            return (-not $parent.HasExited -and $parent.ProcessName -ieq 'powershell' -and $self.SessionId -ne 0 -and
+                    $parent.SessionId -eq $self.SessionId -and
+                    [Math]::Abs($parent.StartTime.ToUniversalTime().Ticks-$started) -le [TimeSpan]::TicksPerMillisecond)
+        }finally{$parent.Dispose();$self.Dispose()}
+    }catch{return $false}
+}
+
 function Test-CafeHomeManagedWorkerBinding {
+    if($env:CAFE_HOME_GITHUB_WORKER){return (Test-CafeHomeGitHubWorkerBinding)}
     try{
         $version=$env:CAFE_HOME_MANAGED_VERSION
         $nonce=$env:CAFE_HOME_MANAGED_NONCE
@@ -14492,7 +14527,7 @@ if($script:GitHubRateLimitSnapshot){
 
 # Internet Cafe startup never loads, inspects, or downloads the Home Remote package.
 function Get-CafeHomeRemotePackageHash {
-    return '2d668868a585e8006e330235b5cfaef14565f043cae8976a69d73c23323769de'
+    return '96efedfd8ea87796ed0791bd43cc06dfc7ff83b1171bcd324fbb0795e57caa1b'
 }
 
 function Open-CafeHomeRemoteSettings {

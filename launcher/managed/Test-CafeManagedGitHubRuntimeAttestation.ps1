@@ -283,6 +283,8 @@ try{
         try{
             if($heldSlot.Status -cne 'RetainedProofVerifiedHeld' -or $heldSlot.AgentPath -or
                $heldSlot.LauncherPath -ine (Join-Path $intake.Directory 'cafe.bat')){throw 'Wrong retained slot identity.'}
+            $launcherHash=(Get-FileHash -LiteralPath $heldSlot.LauncherPath -Algorithm SHA256).Hash.ToLowerInvariant()
+            if($heldSlot.LauncherSha256 -cne $launcherHash){throw 'Retained slot returned an incorrect verified launcher pin.'}
             Reject {[IO.File]::AppendAllText($heldSlot.LauncherPath,'modified')} 'cannot modify held launcher'
         }finally{$heldSlot.Dispose()}
         [IO.File]::AppendAllText($heldSlot.LauncherPath,'modified')
