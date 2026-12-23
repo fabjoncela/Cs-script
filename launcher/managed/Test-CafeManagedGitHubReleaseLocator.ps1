@@ -10,6 +10,9 @@ $m=Import-Module (Join-Path $PSScriptRoot 'CafeManagedGitHubReleaseLocator.psm1'
                 [pscustomobject]@{tag_name='cafe-github-home-v2026.12.22.1';immutable=$true;draft=$false;published_at='yes'},
                 [pscustomobject]@{tag_name='cafe-github-home-v2026.12.22.10';immutable=$false;draft=$false;published_at='yes'},
                 [pscustomobject]@{tag_name='cafe-github-home-v2026.12.22.3';immutable=$true;draft=$false;published_at='yes'},
+                [pscustomobject]@{tag_name='cafe-github-starter-v2026.12.24.1';immutable=$true;draft=$false;published_at='yes'},
+                [pscustomobject]@{tag_name='cafe-github-starter-v2026.12.24.5';immutable=$false;draft=$false;published_at='yes'},
+                [pscustomobject]@{tag_name='cafe-github-starter-v2026.12.24.9';immutable=$true;draft=$true;published_at='yes'},
                 [pscustomobject]@{tag_name='cafe-github-home-v2026.12.22.2';immutable=$true;draft=$false;published_at='yes'},
                 [pscustomobject]@{tag_name='cafe-github-home-v2026.12.22.11';immutable=$true;draft=$true;published_at='yes'},
                 [pscustomobject]@{tag_name='cafe-github-core-v2026.12.23.1';immutable=$true;draft=$false;published_at='yes'},
@@ -19,7 +22,7 @@ $m=Import-Module (Join-Path $PSScriptRoot 'CafeManagedGitHubReleaseLocator.psm1'
                 [pscustomobject]@{tag_name='v99.0.0';immutable=$true;draft=$false;published_at='yes'},
                 [pscustomobject]@{tag_name='cafe-github-home-v2026.12.23.2';draft=$false;published_at='yes'})
         }
-        if($Relative -cmatch 'releases/tags/(cafe-github-(core|home)-v[0-9.]+)$'){
+        if($Relative -cmatch 'releases/tags/(cafe-github-(core|home|starter)-v[0-9.]+)$'){
             $tag=$Matches[1];$family=$Matches[2]
             $assets=@(foreach($n in @("cafe-$family-runtime.manifest.json","cafe-$family-runtime.zip",'runtime-proof.jsonl')){
                 [pscustomobject]@{name=$n;state='uploaded';digest=('sha256:'+('1'*64));size=200;
@@ -34,7 +37,7 @@ $m=Import-Module (Join-Path $PSScriptRoot 'CafeManagedGitHubReleaseLocator.psm1'
             return [pscustomobject]@{tag_name=$tag;immutable=($script:FixtureMode -cne 'mutable');
                 draft=($script:FixtureMode -ceq 'draft');published_at='2026-12-22T12:00:00Z';assets=$assets}
         }
-        if($Relative -cmatch 'git/ref/tags/(cafe-github-(?:core|home)-v[0-9.]+)$'){
+        if($Relative -cmatch 'git/ref/tags/(cafe-github-(?:core|home|starter)-v[0-9.]+)$'){
             $ref='refs/tags/'+$Matches[1]
             if($script:FixtureMode -ceq 'wrongRef'){$ref+='-extra'}
             $type=if($script:FixtureMode -cin @('annotated','nested')){'tag'}else{'commit'}
@@ -76,4 +79,14 @@ $offer=Find-CafeGitHubCoreUpdate -HighWaterVersion '2026.12.22.1'
 if($offer.Family -cne 'Core' -or $offer.Version -cne '2026.12.23.1' -or
    -not $offer.Assets.ContainsKey('cafe-core-runtime.zip')){throw 'Wrong highest immutable Core update.'}
 if(Find-CafeGitHubCoreUpdate -HighWaterVersion '2026.12.23.1'){throw 'Core discovery accepted an older/draft/mutable/cross-family release.'}
-'PASS: exact immutable Core and Home candidate discovery, annotated tags and fail-closed metadata. No release was downloaded, published, or installed.'
+$starter=Find-CafeGitHubStarterUpdate -CurrentVersion '2026.12.23.4'
+if($starter.Family -cne 'Starter' -or $starter.Version -cne '2026.12.24.1' -or
+   $starter.Status -cne 'ImmutableReleaseLocatedNotVerified' -or -not $starter.Assets.ContainsKey('cafe-starter-runtime.zip') -or
+   $starter.Assets.ContainsKey('cafe-home-runtime.zip')){throw 'Starter locator selected another family or an untrusted release.'}
+if(Find-CafeGitHubStarterUpdate -CurrentVersion '2026.12.24.1'){throw 'Starter locator accepted downgrade, mutable, or draft.'}
+$starterArgs=@{Family='Starter';Version='2026.12.24.1';MinimumVersion='2026.12.23.4'}
+foreach($kind in @('mutable','draft','redirect','duplicate','extra','oversized','missingDigest','otherFamily','wrongRef')){
+    Mode $kind
+    Reject $starterArgs ('Starter '+$kind)
+}
+'PASS: exact immutable Core, Home and optional Starter candidate discovery, annotated tags and fail-closed metadata. No release was downloaded, published, or installed.'

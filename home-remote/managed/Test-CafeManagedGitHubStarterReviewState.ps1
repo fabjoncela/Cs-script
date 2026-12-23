@@ -1,0 +1,123 @@
+
+#Requires -Version 5.1
+Set-StrictMode -Version Latest
+$ErrorActionPreference='Stop'
+Add-Type -AssemblyName System.Security
+$review=Import-Module (Join-Path $PSScriptRoot 'CafeManagedGitHubStarterReviewState.psm1') -PassThru -DisableNameChecking -Force
+$parent=[IO.Path]::GetFullPath([IO.Path]::GetTempPath()).TrimEnd('\')
+$name='CafeStarterUpdateReview-'+[guid]::NewGuid().ToString('N')
+$fixture=Join-Path $parent $name
+$utf=[Text.UTF8Encoding]::new($false,$true)
+$handles=[Collections.Generic.List[IO.FileStream]]::new()
+function Assert([bool]$Ok,[string]$Message){if(-not $Ok){throw $Message}}
+function Hold([string]$Path,[bool]$Write=$false){
+    $f=if($Write){[IO.FileStream]::new($Path,'CreateNew','ReadWrite','None')}else{[IO.FileStream]::new($Path,'Open','Read','Read')}
+    $handles.Add($f)
+    return $f
+}
+function Hash([string]$Path){(Get-FileHash -LiteralPath $Path -Algorithm SHA256).Hash.ToLowerInvariant()}
+try{
+    $managed=Join-Path $fixture 'Managed'
+    $remote=Join-Path $fixture 'HomeRemote'
+    $area=Join-Path $managed 'HomeStarter'
+    [void][IO.Directory]::CreateDirectory($managed)
+    [void][IO.Directory]::CreateDirectory($remote)
+    $p=Join-Path $remote 'Device.json'
+    [IO.File]::WriteAllText($p,'fixture-pair-a',$utf)
+    $pairTag=Hash $p
+    $native=Hold (Join-Path $managed 'github-home-handoff.lock') $true
+    $pt=Hold $p
+    $case=@{Owned=$true;Idle=$true}
+    $boot=@{Status='BootRuntimeVerifiedHeld';HandoffLock=$native;Record=@{owner='S-1-5-21-1-2-3-1001';controller=('c'*64)};
+        StillOwnsRoute={$case.Owned}.GetNewClosure();StarterCanChange={$case.Idle}.GetNewClosure()}
+    function Operation($Receipt,$Retained,[string]$Name,$Candidate,[string]$Nonce,$Health,[IO.FileStream]$Pair=$pt){
+        & $review {param($boot,$f,$pair,$rec,$old,$operation,$new,$n,$health)
+            Invoke-CafeGitHubStarterSelectionReview $boot $f $pair $rec $old $operation $new $n $health
+        } $boot $starterFence $Pair $Receipt $Retained $Name $Candidate $Nonce $Health
+    }
+    $starterFence=$null
+    Assert ((Operation $null $null Inspect $null '' $null) -ceq 'NotEnrolledOrOff') 'Absent component tried to enroll.'
+    Assert (-not [IO.Directory]::Exists($area)) 'Absent component directory was created.'
+    [void][IO.Directory]::CreateDirectory($area)
+    $starterFence=Hold (Join-Path $area 'starter-update.lock') $true
+    $receiptPath=Join-Path $area 'starter-enrollment.v1'
+    $oldVersion='2026.12.23.1'
+    $two='2026.12.23.2'
+    $three='2026.12.23.3'
+    function FixtureSlot([string]$Version,[string]$Source){
+        $dir=Join-Path $area ('slots\'+$Version)
+        [void][IO.Directory]::CreateDirectory($dir)
+        $leaf=Join-Path $dir 'CafeHomeStartBroker.exe'
+        [IO.File]::WriteAllText($leaf,('Inert fixture '+$Version),$utf)
+        $hash=Hash $leaf
+        $stream=Hold $leaf
+        return @{Status='RetainedStarterProofVerifiedHeld';Family='Starter';Protocol='VerifiedHomeStarterHostV1';Version=$Version;SourceSha=$Source;Exe=$stream;ExeSha=$hash}
+    }
+    $retained=FixtureSlot $oldVersion ('1'*40)
+    $trial=FixtureSlot $two ('2'*40)
+    $next=FixtureSlot $three ('3'*40)
+    $state=Join-Path $area 'starter-update-state.v1'
+    Assert ((Operation $null $retained Begin $trial ('a'*64) $null) -ceq 'NotEnrolledOrOff') 'An existing file without independently approved enrollment was adopted.'
+    Assert (-not [IO.File]::Exists($state)) 'State was created without enrollment.'
+    $data=[ordered]@{schema=1;scope='CafeGitHubHomeStarterEnrollment';owner=$boot.Record.owner;controller=$boot.Record.controller;
+        pairTag=$pairTag;protocol='VerifiedHomeStarterHostV1';version=$oldVersion;source=$retained.SourceSha;seedSha=$retained.ExeSha}
+    $entropy=& $review {param($path,$owner,$controller,$pair) ,(Get-CafeStarterEnrollmentEntropy $path $owner $controller $pair)} $area $boot.Record.owner $boot.Record.controller $pairTag
+    $raw=$utf.GetBytes((ConvertTo-Json -InputObject $data -Compress))
+    [IO.File]::WriteAllBytes($receiptPath,[Security.Cryptography.ProtectedData]::Protect($raw,$entropy,[Security.Cryptography.DataProtectionScope]::CurrentUser))
+    $rec=Hold $receiptPath
+    $beforePair=Hash $p
+    $beforeSeed=Hash $retained.Exe.Name
+    $beforeReceipt=Hash $receiptPath
+    Assert ((Operation $rec $retained Inspect $null '' $null).Status -ceq 'EligibleReviewOnly') 'Independently enrolled fixture refused.'
+    $off=Join-Path $area 'StarterOff'
+    [IO.File]::WriteAllText($off,'owner disabled',$utf)
+    Assert ((Operation $rec $retained Begin $trial ('a'*64) $null) -ceq 'NotEnrolledOrOff') 'Off allowed mutation.'
+    Assert ((Hash $off) -and -not [IO.File]::Exists($state)) 'Off did not remain intact.'
+    [IO.File]::Delete($off)
+    $marker=Join-Path $remote 'UnpairPending'
+    [IO.File]::WriteAllText($marker,'fixture',$utf)
+    Assert ((Operation $rec $retained Begin $trial ('a'*64) $null) -ceq 'NotEnrolledOrOff') 'Unpair pending allowed mutation.'
+    [IO.File]::Delete($marker)
+    $case.Idle=$false
+    Assert ((Operation $rec $retained Begin $trial ('a'*64) $null) -ceq 'Deferred') 'Busy native owner attempted update.'
+    $case.Idle=$true
+    $case.Owned=$false
+    Assert ((Operation $rec $retained Begin $trial ('a'*64) $null) -ceq 'NotEnrolledOrOff') 'Lost route attempted update.'
+    $case.Owned=$true
+    $bad=$trial.Clone();$bad.Family='Home'
+    Assert ((Operation $rec $retained Begin $bad ('a'*64) $null) -ceq 'CandidateNotVerified') 'Home runtime treated as Starter candidate.'
+    $bad=$trial.Clone();$bad.ExeSha='0'*64
+    Assert ((Operation $rec $retained Begin $bad ('a'*64) $null) -ceq 'CandidateNotVerified') 'Wrong EXE hash entered trial.'
+    Assert ((Operation $rec $retained Begin $trial ('a'*64) $null) -ceq 'PendingHealthReview') 'Expected staged trial journal.'
+    [IO.File]::WriteAllText($off,'owner disabled after trial staged',$utf)
+    Assert ((Operation $rec $retained Recover $null '' $null) -ceq 'NotEnrolledOrOff') 'Recovery re-enabled an Off Starter.'
+    Assert (([IO.File]::ReadAllText($off)) -ceq 'owner disabled after trial staged') 'Recovery rewrote opt-out.'
+    [IO.File]::Delete($off) # Fixture only; no updater may remove opt-out.
+    Assert ((Operation $rec $retained Inspect $null '' $null).Active -ceq $oldVersion) 'Unconfirmed trial switched running selection.'
+    Assert ((Operation $rec $retained Confirm $trial ('a'*64) $null) -ceq 'TrialHealthNotVerified') 'Confirmed without exact readiness.'
+    Assert ((Operation $rec $retained Recover $null '' $null) -ceq 'RolledBackToRetained') 'Interrupted trial did not restore old confirmed pointer.'
+    $old=Operation $rec $retained Inspect $null '' $null
+    Assert ($old.Active -ceq $oldVersion -and $old.High -ceq $two -and -not $old.Pending) 'Rollback lost retained image or high-water state.'
+    Assert ((Operation $rec $retained Begin $trial ('b'*64) $null) -ceq 'Unavailable') 'Bad version was tried again.'
+    Assert ((Operation $rec $retained Begin $next ('c'*64) $null) -ceq 'PendingHealthReview') 'Newer version could not be tried.'
+    $health=@{Status='ObservedExactStarterReady';Nonce=('c'*64);Version=$next.Version;SourceSha=$next.SourceSha;ExeSha=$next.ExeSha;
+        PairTag=$data.pairTag;PreviousReleased=$false}
+    Assert ((Operation $rec $retained Confirm $next ('c'*64) $health) -ceq 'TrialHealthNotVerified') 'Accepted overlapping workers.'
+    $health.PreviousReleased=$true
+    Assert ((Operation $rec $retained Confirm $next ('c'*64) $health) -ceq 'ConfirmedReview') 'Matching native readiness did not select candidate.'
+    Assert ((Operation $rec $next Inspect $null '' $null).Active -ceq $three) 'Promoted pointer does not select exact candidate.'
+    Assert ((Hash $p) -ceq $beforePair -and (Hash $receiptPath) -ceq $beforeReceipt -and (Hash $retained.Exe.Name) -ceq $beforeSeed) 'Pair, consent or old receiver were modified.'
+    $pt.Dispose()
+    [IO.File]::WriteAllText($p,'fixture-pair-b',$utf)
+    $newPt=Hold $p
+    Assert ((Operation $rec $next Recover $null '' $null $newPt) -ceq 'Unavailable') 'Stale pairing receipt reauthorized an update.'
+    $next.Exe.Dispose()
+    Assert ((Operation $rec $next Inspect $null '' $null $newPt) -ceq 'Unavailable') 'Stale pairing stopped failing closed after helper loss.'
+    'PASS: separate protected Starter enrollment, Off/unpair/busy/lost-route refusal, retained old bytes, exact synthetic readiness, monotonic rollback and stale-pair refusal. No process, task, live machine state or remote permission changed.'
+}finally{
+    foreach($h in $handles){$h.Dispose()}
+    $item=Get-Item -LiteralPath $fixture -ErrorAction SilentlyContinue
+    if($item -and $item.Parent.FullName.TrimEnd('\') -ieq $parent -and $item.Name -ceq $name -and -not ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)){
+        Remove-Item -LiteralPath $item.FullName -Recurse -Force
+    }
+}
