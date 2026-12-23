@@ -147,6 +147,25 @@ function Assert-CafeStarterImmutableBytes($Offer,[string]$Version,[string]$Sourc
     }
 }
 
+function ConvertFrom-CafeStarterPilotApproval([string]$Coordinates){
+    if($Coordinates -cnotmatch '\A([0-9]{4}\.[0-9]{2}\.[0-9]{2}\.[1-9][0-9]{0,8})\|([a-f0-9]{40})\|([a-f0-9]{64})\|([a-f0-9]{64})\|([a-f0-9]{64})\z'){return}
+    $v=$Matches[1]
+    $a=@{Version=$v;SourceSha=$Matches[2];ManifestSha256=$Matches[3];PackageSha256=$Matches[4];ProofSha256=$Matches[5]}
+    try{$null=& $script:CoreModule {param($x) Get-CafeManagedVersion $x} $v;return $a}catch{return}
+}
+function Assert-CafeStarterPilotBytes($Approval,[string]$Version,[string]$SourceSha,[byte[]]$Manifest,[byte[]]$Package,[byte[]]$Proof){
+    if($Approval -isnot [hashtable] -or $Approval.Count -ne 5 -or $Approval.Version -cne $Version -or $Approval.SourceSha -cne $SourceSha){
+        throw 'Expected the independently approved exact Starter pilot coordinates.'
+    }
+    foreach($item in @(@{Name='ManifestSha256';Data=$Manifest},@{Name='PackageSha256';Data=$Package},@{Name='ProofSha256';Data=$Proof})){
+        $pin=$Approval[$item.Name]
+        if($pin -isnot [string] -or $pin -cnotmatch '\A[a-f0-9]{64}\z' -or
+           (& $script:CoreModule {param($b) Get-CafeManagedSHA $b} $item.Data) -cne $pin){
+            throw 'Held Starter pilot bytes differ from the independent approval.'
+        }
+    }
+}
+
 function Open-CafeGitHubRuntimeInputs {
     [CmdletBinding()]
     param(
@@ -159,11 +178,13 @@ function Open-CafeGitHubRuntimeInputs {
         [Parameter(Mandatory)][string]$TrustedRootPath,
         [Parameter(Mandatory)][string]$IndependentVerifierSha256,
         [Parameter(Mandatory)][string]$IndependentRootSha256,
-        $ImmutableOffer
+        $ImmutableOffer,
+        [hashtable]$ApprovedStarterPilot
     )
     # SourceSha must come from the independently authenticated immutable tag,
     # and verifier/root pins from enrollment, not from the downloaded candidate.
     $policy=Get-CafeGitHubRuntimePolicy $Family $Version $MinimumVersion $SourceSha
+    if($ApprovedStarterPilot -and (-not $policy.starter -or $ImmutableOffer)){throw 'Starter pilot approval is only for separately staged Starter inputs.'}
     $held=[Collections.Generic.List[IO.FileStream]]::new()
     try{
         $null=& $script:TrustModule {
@@ -196,7 +217,11 @@ function Open-CafeGitHubRuntimeInputs {
         $packageBytes=Get-CafeRuntimeBytes $package
         $proofBytes=Get-CafeRuntimeBytes $proof
         if($policy.starter){
-            Assert-CafeStarterImmutableBytes $ImmutableOffer $Version $SourceSha $manifestBytes $packageBytes $proofBytes
+            if($ApprovedStarterPilot){
+                Assert-CafeStarterPilotBytes $ApprovedStarterPilot $Version $SourceSha $manifestBytes $packageBytes $proofBytes
+            }else{
+                Assert-CafeStarterImmutableBytes $ImmutableOffer $Version $SourceSha $manifestBytes $packageBytes $proofBytes
+            }
         }
         $payload=if($policy.starter){
             Read-CafeGitHubStarterCandidateInventory $manifestBytes $packageBytes $Version

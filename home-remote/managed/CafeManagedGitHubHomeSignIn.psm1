@@ -996,7 +996,7 @@ function Invoke-CafeCommittedStarterMaintenance($Boot){
     }
 }
 
-function Invoke-CafeManagedStarterFirstUseSettings($Boot,$Parent){
+function Invoke-CafeManagedStarterFirstUseSettings($Boot,$Parent,[switch]$PreparePilot){
     $held=$null;$pair=$null;$seed=$null;$activity=$null;$scratch=$null
     try{
         if($env:CAFE_LAUNCHER_TEST_MODE -ceq '1' -or -not $Boot -or $Boot.Status -cne 'BootRuntimeVerifiedHeld' -or
@@ -1021,6 +1021,30 @@ function Invoke-CafeManagedStarterFirstUseSettings($Boot,$Parent){
         }.GetNewClosure()
         if(-not (& $eligible)){return 'NotAuthorized'}
         Add-Type -AssemblyName System.Windows.Forms
+        if($PreparePilot){
+            if($dormant){return 'AlreadyExistsOrOff'}
+            Add-Type -AssemblyName Microsoft.VisualBasic
+            $coords=[Microsoft.VisualBasic.Interaction]::InputBox('Paste the independently approved coordinates from the reviewed GitHub Actions job summary. Do not use hashes provided by the downloaded files.','Prepare Home Starter pilot','')
+            if(-not $coords){return 'Declined'}
+            $pilot=& $proofModule {param($c) ConvertFrom-CafeStarterPilotApproval $c} $coords
+            if(-not $pilot){return 'PilotApprovalInvalid'}
+            $picker=[Windows.Forms.FolderBrowserDialog]::new()
+            try{
+                $picker.Description='Select the extracted exact build-only GitHub Actions artifact folder'
+                $picker.ShowNewFolderButton=$false
+                if($picker.ShowDialog($Parent) -ne [Windows.Forms.DialogResult]::OK){return 'Declined'}
+                $inputs=$picker.SelectedPath
+            }finally{$picker.Dispose()}
+            $message="Prepare GitHub Home Starter pilot $($pilot.Version) from source $($pilot.SourceSha) for this Windows account? This only stages the verified files. It does not start a listener, contact the dashboard or change pairing or startup."
+            if([Windows.Forms.MessageBox]::Show($Parent,$message,'Prepare exact Home Starter pilot','YesNo','Question','Button2') -ne [Windows.Forms.DialogResult]::Yes){return 'Declined'}
+            if(-not (& $eligible)){return 'NotAuthorized'}
+            $prepared=& $stageModule {
+                param($b,$p,$d,$ok)
+                Prepare-CafeGitHubStarterFirstEnrollment -VerifiedHomeBoot $b -Version $p.Version -ReleaseDirectory $d -AlreadyApproved $ok -ApprovedUnpublishedPilot $p
+            } $Boot $pilot $inputs $eligible
+            if($prepared -is [pscustomobject] -and $prepared.Status -ceq 'DormantSeedPreparedNotActivated'){return 'PilotPreparedNotEnabled'}
+            return 'PilotPreparationUnverified'
+        }
         $prompt='Set up the optional Home Starter for this Windows account? Cafe downloads and verifies the Starter, verifies the private dashboard with the current pairing, and installs its own startup task. This does not remove an older Starter or change Cafe, the Home Agent, pairing, or its Windows sign-in.'
         if([Windows.Forms.MessageBox]::Show($Parent,$prompt,'Set up Home Starter','YesNo','Question','Button2') -ne [Windows.Forms.DialogResult]::Yes){return 'Declined'}
         if(-not (& $eligible)){return 'NotAuthorized'}
@@ -1222,6 +1246,9 @@ function Invoke-CafeGitHubHomeTrayFromVerifiedBoot($Boot) {
     $settingsEntry={param($parent) & $setup $Boot $parent}.GetNewClosure()
     if($Boot.PSObject.Properties['StarterSetup']){$Boot.StarterSetup=$settingsEntry}
     else{$Boot|Add-Member NoteProperty StarterSetup $settingsEntry}
+    $pilotEntry={param($parent) & $setup $Boot $parent -PreparePilot}.GetNewClosure()
+    if($Boot.PSObject.Properties['StarterPreparePilot']){$Boot.StarterPreparePilot=$pilotEntry}
+    else{$Boot|Add-Member NoteProperty StarterPreparePilot $pilotEntry}
     if($Boot.PSObject.Properties['StarterLifecycle']){$Boot.StarterLifecycle=New-CafeHomeStarterTrayLifecycle $Boot}
     else{$Boot|Add-Member NoteProperty StarterLifecycle (New-CafeHomeStarterTrayLifecycle $Boot)}
     try{& $slot.AgentPath -Mode Agent -PackageHash $entry.AgentSha256 -VerifiedGitHubBoot $Boot}

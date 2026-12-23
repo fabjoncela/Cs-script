@@ -3296,7 +3296,7 @@ $switchManaged.Add_Click({
 
 if($Managed -and $Managed['GitHubStartupOnly'] -and $Managed.GitHubBoot -and
    $Managed.GitHubBoot.PSObject.Properties['StarterSetup'] -and $Managed.GitHubBoot.StarterSetup -is [scriptblock]){
-    $form.ClientSize=New-Object Drawing.Size(540,736)
+    $form.ClientSize=New-Object Drawing.Size(540,775)
     $starterButton=New-Object Windows.Forms.Button
     $starterButton.Text='Set up Home Starter'
     $starterButton.SetBounds(15,678,203,32)
@@ -3326,6 +3326,28 @@ if($Managed -and $Managed['GitHubStartupOnly'] -and $Managed.GitHubBoot -and
         }catch{$starterLabel.Text='Setup could not finish. Your Home Agent and pairing were not changed.'}
         finally{$starterButton.Enabled=$true}
     })
+    if($Managed.GitHubBoot.PSObject.Properties['StarterPreparePilot'] -and $Managed.GitHubBoot.StarterPreparePilot -is [scriptblock]){
+        $starterPilot=New-Object Windows.Forms.Button
+        $starterPilot.Text='Prepare Starter pilot'
+        $starterPilot.SetBounds(15,719,203,32)
+        $form.Controls.Add($starterPilot)
+        $starterPilot.Add_Click({
+            $starterPilot.Enabled=$false
+            $starterButton.Enabled=$false
+            try{
+                $pilotOutcome=& $Managed.GitHubBoot.StarterPreparePilot $form
+                $starterLabel.Text=switch -CaseSensitive ($pilotOutcome){
+                    'Declined' {'Nothing changed.'}
+                    'PilotPreparedNotEnabled' {'Verified pilot staged only. Choose Set up Home Starter if you want to enable it.'}
+                    'LegacyStarterSeparate' {'Older Starter must be retired separately. It was not changed.'}
+                    'AlreadyExistsOrOff' {'A Starter is already staged, installed, or turned off. Nothing was overwritten.'}
+                    'PilotApprovalInvalid' {'The independent pilot coordinates are not valid.'}
+                    default {'Pilot preparation did not finish. Nothing was enabled.'}
+                }
+            }catch{$starterLabel.Text='Pilot preparation did not finish. Nothing was enabled.'}
+            finally{$starterPilot.Enabled=$true;$starterButton.Enabled=$true}
+        })
+    }
 }
 
 $homeStatusTimer=[Windows.Forms.Timer]::new()

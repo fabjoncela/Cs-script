@@ -74,7 +74,13 @@ try{
     $inventory=Import-Module (Join-Path $PSScriptRoot 'CafeManagedGitHubRuntimeAttestation.psm1') -PassThru -DisableNameChecking
     $manifestBytes=[IO.File]::ReadAllBytes($files[$names[0]].Path)
     $packageBytes=[IO.File]::ReadAllBytes($files[$names[1]].Path)
-    $null=& $inventory {param($m,$p,$v) Read-CafeGitHubStarterCandidateInventory $m $p $v} $manifestBytes $packageBytes $version
+    $proofBytes=[IO.File]::ReadAllBytes($files[$names[2]].Path)
+    $null=& $inventory {
+        param($m,$p,$proof,$v,$sha,$coords)
+        $approved=ConvertFrom-CafeStarterPilotApproval $coords
+        Assert-CafeStarterPilotBytes $approved $v $sha $m $p $proof
+        Read-CafeGitHubStarterCandidateInventory $m $p $v
+    } $manifestBytes $packageBytes $proofBytes $version $env:GITHUB_SHA $env:APPROVED_PILOT_COORDINATES
     foreach($name in $names[0..1]){
         $proof=@('attestation','verify',$files[$name].Path,'--bundle',$files[$names[2]].Path,'--repo',$repo,
             '--signer-workflow',"$repo/.github/workflows/cafe-starter-github-release.yml",'--signer-digest',$env:GITHUB_SHA,

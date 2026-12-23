@@ -42,7 +42,7 @@ jobs:
           & ./home-remote/managed/Test-CafeManagedGitHubStarterReviewState.ps1
 
   candidate:
-    if: github.event_name == 'workflow_dispatch' && github.repository == 'fabjoncela/Cs-script' && startsWith(github.ref, 'refs/tags/cafe-github-starter-v')
+    if: github.event_name == 'workflow_dispatch' && !inputs.publish_starter && github.repository == 'fabjoncela/Cs-script' && startsWith(github.ref, 'refs/tags/cafe-github-starter-v')
     needs: fixtures
     runs-on: windows-2025
     timeout-minutes: 15
@@ -95,6 +95,14 @@ jobs:
           Copy-Item -LiteralPath $zip -Destination $changed
           [IO.File]::AppendAllText($changed,'tamper')
           Test-Proof $changed $workflow $false
+          $version=$env:GITHUB_REF.Substring('refs/tags/cafe-github-starter-v'.Length)
+          $coordinates=@($version,$env:GITHUB_SHA)
+          foreach($asset in @($manifest,$zip,$bundle)){
+            $coordinates+=(Get-FileHash -Algorithm SHA256 -LiteralPath $asset).Hash.ToLowerInvariant()
+          }
+          '## Build-only Home Starter pilot approval coordinates' >> $env:GITHUB_STEP_SUMMARY
+          'Review the exact tagged run independently. These coordinates are for Windows pilot staging, not enrollment or release.' >> $env:GITHUB_STEP_SUMMARY
+          ('`' + ($coordinates -join '|') + '`') >> $env:GITHUB_STEP_SUMMARY
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: cafe-github-starter-pilot-inputs
@@ -104,7 +112,7 @@ jobs:
 
   publish:
     if: github.event_name == 'workflow_dispatch' && inputs.publish_starter && github.repository == 'fabjoncela/Cs-script' && startsWith(github.ref, 'refs/tags/cafe-github-starter-v')
-    needs: candidate
+    needs: fixtures
     environment: cafe-home-starter-production
     concurrency:
       group: cafe-home-starter-production
@@ -113,12 +121,24 @@ jobs:
     timeout-minutes: 10
     permissions:
       contents: write
+      actions: read
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
+      - name: Require the protected exact previously tested build-only run
+        shell: powershell
+        env:
+          APPROVED_PILOT_RUN_ID: ${{ vars.CAFE_STARTER_PAIRED_PILOT_RUN_ID }}
+          APPROVED_PILOT_COORDINATES: ${{ vars.CAFE_STARTER_PAIRED_PILOT_COORDINATES }}
+        run: |
+          if($env:APPROVED_PILOT_RUN_ID -cnotmatch '\A[1-9][0-9]{0,18}\z' -or -not $env:APPROVED_PILOT_COORDINATES){
+            throw 'No exact build-only artifact has been approved for paired pilot publication.'
+          }
       - uses: actions/download-artifact@70fc10c6e5e1ce46ad2ea6f2b72d43f7d47b13c3
         with:
+          github-token: ${{ github.token }}
+          run-id: ${{ vars.CAFE_STARTER_PAIRED_PILOT_RUN_ID }}
           name: cafe-github-starter-pilot-inputs
           path: ${{ runner.temp }}/CafeStarterPublish
       - name: Verify protected approval and immutable Starter release
@@ -127,4 +147,5 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           CAFE_IMMUTABILITY_READ_TOKEN: ${{ secrets.CAFE_IMMUTABILITY_READ_TOKEN }}
           APPROVED_STARTER_PAIRED_PILOT_SHA: ${{ vars.CAFE_STARTER_PAIRED_PILOT_SHA }}
+          APPROVED_PILOT_COORDINATES: ${{ vars.CAFE_STARTER_PAIRED_PILOT_COORDINATES }}
         run: ./launcher/managed/Publish-CafeGitHubStarterRuntime.ps1 -ReleaseDirectory (Join-Path $env:RUNNER_TEMP 'CafeStarterPublish')

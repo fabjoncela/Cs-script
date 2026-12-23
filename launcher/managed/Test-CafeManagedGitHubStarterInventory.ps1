@@ -73,6 +73,22 @@ Reject {Check-Immutable $foreign $manifestBytes $zip $proofBytes} 'cross-family 
 $foreign=$offer.Clone();$foreign.SourceSha='0'*40
 Reject {Check-Immutable $foreign $manifestBytes $zip $proofBytes} 'wrong immutable tag source'
 Reject {Check-Immutable $null $manifestBytes $zip $proofBytes} 'no immutable locator result'
+# Build-only inputs have distinct independent approval; they never make
+# immutable discovery succeed and changing any reviewed coordinate fails.
+$coordinates=@($version,$commit,(Hash $manifestBytes),(Hash $zip),(Hash $proofBytes)) -join '|'
+$pilot=& $runtime {param($s) ConvertFrom-CafeStarterPilotApproval $s} $coordinates
+Test-Truth ($pilot.SourceSha -ceq $commit -and $pilot.Version -ceq $version) 'Exact pilot coordinates did not parse.'
+function Check-Pilot($p,$src,[byte[]]$m,[byte[]]$z,[byte[]]$proof){
+    & $runtime {param($a,$v,$s,$m,$z,$p) Assert-CafeStarterPilotBytes $a $v $s $m $z $p} $p $version $src $m $z $proof
+}
+Check-Pilot $pilot $commit $manifestBytes $zip $proofBytes
+Reject {Check-Pilot $null $commit $manifestBytes $zip $proofBytes} 'missing independent pilot approval'
+Reject {Check-Pilot $pilot ('0'*40) $manifestBytes $zip $proofBytes} 'wrong pilot source'
+$wrong=[Text.Encoding]::ASCII.GetBytes('wrong')
+Reject {Check-Pilot $pilot $commit $wrong $zip $proofBytes} 'wrong pilot manifest'
+Reject {Check-Pilot $pilot $commit $manifestBytes $wrong $proofBytes} 'wrong pilot package'
+Reject {Check-Pilot $pilot $commit $manifestBytes $zip $wrong} 'wrong pilot proof bytes'
+Test-Truth (-not (& $runtime {param($s) ConvertFrom-CafeStarterPilotApproval $s} ($coordinates+'|excess'))) 'Unexpected extra approval coordinates were accepted.'
 $read=Open-Inventory $zip $manifest
 Test-Truth ($read.Count -eq 1 -and (Hash $read[$leaf]) -ceq (Hash $exe)) 'Exact inert Starter archive did not validate.'
 foreach($variant in @('extra','duplicate','redirect','case','notpe')){

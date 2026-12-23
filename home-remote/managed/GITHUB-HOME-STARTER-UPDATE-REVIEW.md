@@ -117,7 +117,7 @@ installed or enabled on any paired PC.
 
 ## What has to be built before this can ship
 
-1. The verified tray's **Settings → Set up Home Starter** entry now uses
+1. The verified tray's **Settings â†’ Set up Home Starter** entry now uses
    a local default-No opt-in and the relay's reviewed private Serve proof
    route to obtain a new scoped credential with the existing paired
    credential. The proof is a fresh one-use challenge bound to the current
@@ -152,3 +152,9 @@ installed or enabled on any paired PC.
 An interrupted trial whose exact child exit was not proven remains pending after a controller restart. A vacant receiver lease is not permission to recover it; keep the retained proof and journal for deliberate recovery instead. The normal same-controller known-exit rollback still works.
 
 If the dashboard may have issued the scoped credential but Windows never received it, the verified Settings screen can ask the local owner separately to retire an unused registration. The paired private route verifies a fresh intent-specific nonce. The backend refuses if the receiver ever polled or had a Start request. A confirmed retirement does not enroll again or change pairing: the owner may choose Set up Home Starter again. Neither issue has been tested on the paired PC.
+
+### Build-only paired pilot before publishing
+
+The distinct **Prepare Starter pilot** button in the verified Windows tray Settings accepts exact tag version, commit SHA and manifest/ZIP/proof SHA-256 coordinates independently read from the reviewed build-only Actions summary. Choose the extracted artifact from that same run, then confirm the default-No prompt locally. This reuses the pinned verifier, exact official hosted signer/source/tag and fixed payload rules; it only stages a protected dormant seed and does not contact the dashboard, register a task or activate anything. Normal discovery never falls back to pilot files. Only a subsequent separately confirmed **Set up Home Starter** may enroll and run a trial.
+
+Once reviewed and paired-tested, the protected production environment must approve the matching source SHA, exact build-only run ID and those exact coordinates. Publishing downloads that run's artifact, rechecks the exact digests and attestation, and cannot silently rebuild different bytes. Confirm a plan for a newly verified controller/tray on the Windows PC and an approved private backend before attempting the real pilot. This is code-only review; no build-only candidate or release has been dispatched and no experience on the paired PC was observed in this change.

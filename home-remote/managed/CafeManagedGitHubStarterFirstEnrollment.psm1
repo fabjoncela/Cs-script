@@ -173,9 +173,11 @@ function Test-CafeStarterSeedAuthority($Boot,$Context,$Record,[switch]$Dormant){
 function Prepare-CafeGitHubStarterFirstEnrollment {
     [CmdletBinding()]
     param([Parameter(Mandatory)]$VerifiedHomeBoot,[Parameter(Mandatory)][string]$Version,
-          [Parameter(Mandatory)][string]$ReleaseDirectory,[scriptblock]$AlreadyApproved)
-    # Future local optional-component setup only; the current controller and
-    # dashboard do not call this entry. No alternate/unattested source.
+          [Parameter(Mandatory)][string]$ReleaseDirectory,[scriptblock]$AlreadyApproved,[hashtable]$ApprovedUnpublishedPilot)
+    # Local managed Settings only. A build-only pilot also needs a separate
+    # independent exact-byte approval and signed tag provenance; never fall
+    # back to it when normal immutable discovery fails.
+    if($ApprovedUnpublishedPilot -and (-not $AlreadyApproved -or -not (& $AlreadyApproved))){return 'NotApproved'}
     if($env:CAFE_LAUNCHER_TEST_MODE -ceq '1' -or -not [Environment]::UserInteractive -or
        [Threading.Thread]::CurrentThread.ApartmentState -ne [Threading.ApartmentState]::STA){return 'NotAuthorized'}
     $pair=$null;$idle=$null;$controller=$null
@@ -195,11 +197,15 @@ function Prepare-CafeGitHubStarterFirstEnrollment {
         Assert-CafeStarterSeedPath $pairPath
         $beforePair=Get-CafeStarterSeedSHA (Read-CafeStarterSeedFile $pairPath 16KB)
         $candidate=& $script:Runtime {
-            param($v,$floor,$dir,$r)
+            param($v,$floor,$dir,$r,$pilot)
             $proof=@{Version=$v;MinimumVersion=$floor;ReleaseDirectory=$dir;VerifierPath=$r.verifierPath;
                      TrustedRootPath=$r.rootPath;IndependentVerifierSha256=$r.verifier;IndependentRootSha256=$r.root}
-            Open-CafeVerifiedImmutableStarterInputs @proof
-        } $Version $script:StarterFloor $ReleaseDirectory $record
+            if($pilot){
+                Open-CafeGitHubRuntimeInputs -Family Starter -SourceSha $pilot.SourceSha -ApprovedStarterPilot $pilot @proof
+            }else{
+                Open-CafeVerifiedImmutableStarterInputs @proof
+            }
+        } $Version $script:StarterFloor $ReleaseDirectory $record $ApprovedUnpublishedPilot
         $pair=[IO.FileStream]::new($pairPath,'Open','Read','Read')
         if((Get-CafeStarterSeedSHA (Read-CafeStarterSeedFile $pairPath 16KB)) -cne $beforePair -or
            -not [CafeBootstrapIdentity]::SingleRegular($pair.SafeFileHandle) -or
