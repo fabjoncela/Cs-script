@@ -200,15 +200,13 @@ pilot can use Install and ApprovedUnpublishedPilot with the exact tagged
 candidate setup and runtime/proofs; never use PR attestations. This explicit
 pilot exception checks the independent source SHA and production proof,
 does not search for draft releases and does not change discovery for future
-updates. Test opening the new Cafe shortcut, a blocked Home/paired account,
-and offline proof before approving the Core source. Protect the Core
-release tags and configure required owner review on the separate
-cafe-core-production environment. Only for the proved exact pilot commit,
-set CAFE_CORE_STANDARD_USER_PILOT_SHA and the narrowly scoped
-CAFE_IMMUTABILITY_READ_TOKEN secret there. Set publish_core deliberately
-for the verified tag. Core never changes Home approvals or a Web Runner
-release. Prove a subsequent immutable Core update and rollback on a
-standard-user test account before offering setup broadly.
+updates. The standard-user Windows pilot, exact retained artifact hashes,
+separated Core permissions and release-lock preflight are recorded in
+CORE-STANDARD-USER-PILOT.md. Build-only tagged runs never publish from current
+main. Promote only the exact pilot-tested artifact from protected main; do
+not rebuild after approval. No new Core release or setup is live merely
+because testing passed. Confirm public discovery after publication before
+offering independently distributed setup broadly.
 
 The candidate ZIP and workflow are build/review paths, not authorization
 to modify GitHub settings, publish, switch a PC or run an old updater.

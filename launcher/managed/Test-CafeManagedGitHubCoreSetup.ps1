@@ -99,7 +99,7 @@ try{
             'NoPilot' {$env:GITHUB_REF='refs/tags/cafe-github-core-v2026.12.22.2';$env:APPROVED_STANDARD_USER_PILOT_SHA='0'*40}
         }
         $rejected=$false
-        try{$null=& $publish -ReleaseDirectory $temp}catch{
+        try{$null=& $publish -Version $ver}catch{
             if($_.Exception.Message -cnotlike '*protected standard-user pilot approval*'){throw}
             $rejected=$true
         }
