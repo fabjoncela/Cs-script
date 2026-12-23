@@ -100,9 +100,34 @@ jobs:
           foreach($asset in @($manifest,$zip,$bundle)){
             $coordinates+=(Get-FileHash -Algorithm SHA256 -LiteralPath $asset).Hash.ToLowerInvariant()
           }
+          $trust=Join-Path $env:RUNNER_TEMP 'CafeStarterPilotVerifier'
+          $null=[IO.Directory]::CreateDirectory($trust)
+          $ghExe=Join-Path $trust 'gh.exe'
+          $root=Join-Path $trust 'trusted-root.jsonl'
+          Copy-Item -LiteralPath (Get-Command gh.exe -CommandType Application).Source -Destination $ghExe
+          $roots=& $ghExe attestation trusted-root
+          if($LASTEXITCODE -ne 0 -or -not $roots){throw 'Hosted Starter trusted root unavailable.'}
+          [IO.File]::WriteAllLines($root,[string[]]$roots,[Text.UTF8Encoding]::new($false))
+          $rt=Import-Module './launcher/managed/CafeManagedGitHubRuntimeAttestation.psm1' -PassThru -DisableNameChecking
+          $verified=& $rt {
+            param($v,$source,$dir,$exe,$root,$coords)
+            $approval=ConvertFrom-CafeStarterPilotApproval $coords
+            $inputs=@{Family='Starter';Version=$v;MinimumVersion='2026.12.23.1';SourceSha=$source;ReleaseDirectory=$dir;
+              VerifierPath=$exe;TrustedRootPath=$root;ApprovedStarterPilot=$approval;
+              IndependentVerifierSha256=(Get-FileHash -LiteralPath $exe).Hash.ToLowerInvariant();
+              IndependentRootSha256=(Get-FileHash -LiteralPath $root).Hash.ToLowerInvariant()}
+            Open-CafeGitHubRuntimeInputs @inputs
+          } $version $env:GITHUB_SHA $out $ghExe $root ($coordinates -join '|')
+          if(-not $verified -or $verified.Family -cne 'Starter' -or $verified.Version -cne $version -or $verified.SourceSha -cne $env:GITHUB_SHA){
+            throw 'Production Starter pilot policy did not accept exact hosted build proof.'
+          }
           '## Build-only Home Starter pilot approval coordinates' >> $env:GITHUB_STEP_SUMMARY
           'Review the exact tagged run independently. These coordinates are for Windows pilot staging, not enrollment or release.' >> $env:GITHUB_STEP_SUMMARY
           ('`' + ($coordinates -join '|') + '`') >> $env:GITHUB_STEP_SUMMARY
+          # GitHub's Windows PowerShell wrapper exits with LASTEXITCODE.
+          # Expected verifier failures above were already asserted, so a
+          # successful completed verification must not inherit that status.
+          exit 0
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: cafe-github-starter-pilot-inputs
