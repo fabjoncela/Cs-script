@@ -3,7 +3,7 @@
 param([Parameter(Mandatory)][ValidatePattern('\AS-1-5-21-(?:[0-9]+-){3}[0-9]+\z')][string]$ExpectedSid,[Parameter(Mandatory)][ValidatePattern('\A[a-f0-9]{40}\z')][string]$FirstSource,
       [Parameter(Mandatory)][ValidatePattern('\A\d{4}\.\d{2}\.\d{2}\.[1-9]\d{0,8}\z')][string]$FirstVersion,
       [ValidatePattern('\A\d{4}\.\d{2}\.\d{2}\.[1-9]\d{0,8}\z')][string]$NextVersion,
-      [ValidateSet('Setup','Update','Rollback')][string]$Scenario='Setup',[string]$NextSource)
+      [ValidateSet('Setup','Update','Rollback')][string]$Scenario='Setup',[string]$NextSource,[switch]$Published)
 Set-StrictMode -Version Latest
 $ErrorActionPreference='Stop'
 function Start-HostedCoreWindowObserver([string]$ExpectedBat,[string]$OwnerSid) {
@@ -82,12 +82,14 @@ try{
     Write-Host 'PHASE: genuine setup proof verified'
     $phase='decline made no changes'
     $runtime=Join-Path $PSScriptRoot 'runtime'
-    $decline=Invoke-CafeTrustedCoreSetupUpdate @inputs -Install -ApprovedUnpublishedPilot -WhatIf -ReleaseDirectory $runtime -MinimumVersion '2026.12.19.14'
+    $pilot=@{}
+    if(-not $Published){$pilot.ApprovedUnpublishedPilot=$true}
+    $decline=Invoke-CafeTrustedCoreSetupUpdate @inputs @pilot -Install -WhatIf -ReleaseDirectory $runtime -MinimumVersion '2026.12.19.14'
     if($decline -cne 'NotApproved' -or [IO.Directory]::Exists($parent)){throw 'A declined setup would have written profile state.'}
     # Explicit test approval is supplied by the reviewed hosted test caller only.
     # This never relaxes the genuine proof or non-admin runtime checks.
     $phase='real standard user install'
-    $fresh=Invoke-CafeTrustedCoreSetupUpdate @inputs -Install -ApprovedUnpublishedPilot -Confirm:$false -ReleaseDirectory $runtime -MinimumVersion '2026.12.19.14'
+    $fresh=Invoke-CafeTrustedCoreSetupUpdate @inputs @pilot -Install -Confirm:$false -ReleaseDirectory $runtime -MinimumVersion '2026.12.19.14'
     if($fresh.Status -cne 'Installed' -or $fresh.Shortcut -cne 'Created' -or $fresh.Runtime -cne $version){
         throw 'Independently verified setup did not return a completed standard-user install.'
     }
@@ -129,7 +131,8 @@ try{
         if($proc){if(-not $proc.HasExited){$proc.Kill()};$proc.Dispose()}
         Remove-Job -Job $watch -Force
     }
-    Write-Host 'PASS: genuine Core setup, current-user Cafe shortcut and real managed Cafe window.'
+    if($Published){Write-Host 'PASS: public immutable Core release enrolled, Desktop shortcut created and verified Cafe window opened.'}
+    else{Write-Host 'PASS: genuine Core setup, current-user Cafe shortcut and real managed Cafe window.'}
     if($Scenario -cne 'Setup'){
         $phase='genuine two-version Core trial'
         . (Join-Path $PSScriptRoot 'Invoke-HostedCoreUpgradeTrial.ps1')
