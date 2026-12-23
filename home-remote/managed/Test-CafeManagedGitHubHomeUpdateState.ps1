@@ -16,6 +16,7 @@ $base=@{Root=$root;Lock=$lock;Enrollment=$enrollment}
 $slot=@{Status='RetainedProofVerifiedHeld';Family='Home';Version='2026.12.23.2';SourceSha='c'*40;
         AgentPath=$agentPath;LauncherPath=$launcherPath;Handles=@($agent,$launcher)}
 $nonce='e'*64
+$pilotUsed=$null
 function Reject([scriptblock]$Case){
     $thrown=$false
     try{$null=& $Case}catch{$thrown=$true}
@@ -66,6 +67,7 @@ try{
             @{job=$null}
         }
         function script:Test-CafeManagedCS2Idle {$script:UpdateFixture.Idle}
+        function script:Get-CafeControllerPairDigest { '7'*64 }
         function script:Enter-CafeManagedActivityFence($Root) {
             [IO.FileStream]::new((Join-Path $Root 'fixture-activity.lock'),'OpenOrCreate','ReadWrite','None')
         }
@@ -114,6 +116,46 @@ try{
     $fixture.Idle=$false;$fixture.Calls.Clear();$boot.UpdateState=$good;$boot.Slot=$fixture.Slot
     $exit=& $controller {param($b) Invoke-CafeGitHubHomeUpdateAtSignIn $b} $boot
     if($exit -cne 'VerifiedTrayClosed' -or ($fixture.Calls -join ',') -cne '2026.12.23.5'){throw 'A busy session did not keep the confirmed tray.'}
+    # Arm one verified candidate locally in the inert fixture. Both the
+    # exact production health function and the normal controller callback
+    # run; the only simulated external surface is the no-job dashboard.
+    $fixture.Idle=$true
+    $fixture.Calls.Clear()
+    $boot.Slot=$fixture.Slot.Clone()
+    $fixture.Slot.Version='2026.12.23.6';$fixture.Slot.SourceSha='6'*40
+    $pilotPath=Join-Path $root 'github-home-local-rollback-trial.v1'
+    $pilotId=& $controller {
+        param($r,$b,$candidate,$path)
+        $pair='7'*64
+        $approval=New-CafeLocalRollbackTrialApproval $b $candidate $pair ([DateTime]::UtcNow.Ticks)
+        $wrong=($approval|ConvertTo-Json -Compress|ConvertFrom-Json);$wrong.pair='8'*64
+        Publish-CafeControllerRebindFile $path (Protect-CafeLocalRollbackTrial $r $wrong)
+        if(Use-CafeLocalRollbackTrial $r $b $b.Slot $candidate){throw 'Wrong pairing triggered a refusal.'}
+        [IO.File]::Delete($path)
+        $expired=($approval|ConvertTo-Json -Compress|ConvertFrom-Json);$expired.issued=[DateTime]::UtcNow.AddMinutes(-31).Ticks
+        Publish-CafeControllerRebindFile $path (Protect-CafeLocalRollbackTrial $r $expired)
+        if(Use-CafeLocalRollbackTrial $r $b $b.Slot $candidate){throw 'Expired approval triggered a refusal.'}
+        [IO.File]::Delete($path)
+        Publish-CafeControllerRebindFile $path (Protect-CafeLocalRollbackTrial $r $approval)
+        $other=$candidate.Clone();$other.SourceSha='9'*40
+        if(Use-CafeLocalRollbackTrial $r $b $b.Slot $other){throw 'Wrong candidate consumed the local approval.'}
+        return $approval.id
+    } $root $boot $fixture.Slot $pilotPath
+    $pilotUsed=Join-Path $root ('github-home-local-rollback-used-'+$pilotId+'.v1')
+    $beforePolls=$fixture.Polls
+    $exit=& $controller {param($b) Invoke-CafeGitHubHomeUpdateAtSignIn $b} $boot
+    $proofResult=Update-CafeGitHubHomeSelection @base -Operation Read
+    if($exit -cne 'VerifiedTrayClosed' -or ($fixture.Calls -join ',') -cne '2026.12.23.6,2026.12.23.5' -or
+       $fixture.Polls -ne ($beforePolls+1) -or $proofResult.Active -cne '2026.12.23.5' -or
+       $proofResult.High -cne '2026.12.23.6' -or $proofResult.Pending -or
+       [IO.File]::Exists($pilotPath) -or -not [IO.File]::Exists($pilotUsed)){
+        throw 'A one-use refusal did not preserve the exact prior selected runtime.'
+    }
+    $boot.UpdateState=$proofResult;$fixture.Calls.Clear()
+    $exit=& $controller {param($b) Invoke-CafeGitHubHomeUpdateAtSignIn $b} $boot
+    if($exit -cne 'VerifiedTrayClosed' -or ($fixture.Calls -join ',') -cne '2026.12.23.5'){
+        throw 'Consumed local refusal replayed the tested runtime.'
+    }
     $loop=@{Opened=0;Closed=0;Yields=1}
     & $controller {
         param($f)
@@ -136,7 +178,7 @@ try{
     $exit=Invoke-CafeCommittedGitHubHomeAtSignIn -PairedUserSid $enrollment.owner -AuthenticatedControllerSha256 $enrollment.controller
     if($exit -cne 'VerifiedTrayClosed' -or $loop.Opened -ne 2 -or $loop.Closed -ne 2){throw 'Idle handoff did not restart exactly once, or normal Quit restarted.'}
     $launcher.Dispose()
-    $slot.Version='2026.12.23.6'
+    $slot.Version='2026.12.23.7'
     Reject {Update-CafeGitHubHomeSelection @base -Operation Begin -Slot $slot -Nonce $nonce}
     $saved=Update-CafeGitHubHomeSelection @base -Operation Read
     if($saved.Active -cne '2026.12.23.5'){throw 'Rejected update modified the confirmed state.'}
@@ -173,7 +215,8 @@ try{
     Reject {& $rebindModule {param($r,$l,$e,$n) New-CafeGitHubHomeUpdateControllerStatePlan $r $l $e $n} $root $lock $enrollment $newDigest}
 }finally{
     $launcher.Dispose();$agent.Dispose();$lock.Dispose()
-    foreach($leaf in @('HomeRemote.ps1','cafe.bat','github-home-handoff.lock','github-home-update-state.v1','fixture-activity.lock','desktop-session.lock')){
+    if($pilotUsed){[IO.File]::Delete($pilotUsed)}
+    foreach($leaf in @('HomeRemote.ps1','cafe.bat','github-home-handoff.lock','github-home-update-state.v1','fixture-activity.lock','desktop-session.lock','github-home-local-rollback-trial.v1')){
         [IO.File]::Delete((Join-Path $root $leaf))
     }
     [IO.Directory]::Delete($root,$false)

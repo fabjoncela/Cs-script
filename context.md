@@ -546,9 +546,17 @@ controller starts the same selected runtime and requires its fresh paired, not-r
 any jobs. Only its exact version/source/nonce/process may finalize, when pairing and the four files still match.
 Success archives the v2 recovery bytes without overwriting older records and normal updates resume. If health
 is not confirmed, the installer can explicitly Restore the exact four prior files after the new controller exits.
-This controller maintenance flow and its refusal cases are tested in fixtures, not deployed or run on a paired PC. Do not reset pairing or downgrade the
-high-water mark. Only then exercise an explicitly approved local, one-time refusal pinned to one exact
-verified candidate, before dispatch, while leaving all normal clients and releases unaffected.
+This controller maintenance flow and its refusal cases are tested in fixtures, not deployed or run on a paired PC. Do not reset pairing or downgrade the high-water mark.
+
+The local Request-CafeLocalHomeRollbackTrial operator entry requires the paired Windows owner, explicit
+local default-No approval, an idle single desktop with the agent quit, a verified controller startup route and
+the exact next immutable Home candidate. A protected 30-minute receipt binds the controller, pairing, current
+selection and candidate version/source. A fresh, not-ready candidate poll can consume it once before dispatch,
+then normal rollback keeps the prior runtime while recording the tested candidate as attempted on this PC.
+Expired, wrong-pair and wrong-candidate receipts cannot refuse health. There is no dashboard control or release
+flag and no other PC is affected. Use an independently verified, trial-capable controller and a newer genuine
+candidate, then start the normal Home Agent locally while idle. Confirm the consumed receipt and protected
+selection plus a fresh check-in from the prior version; no live paired proof has been run.
 
 **Historical plan and remaining work.** GitHub-attested Home publication and startup auto-update reached the paired pilot. Regular Cafe still needs independently verified first setup, protected Core publication, a tested consent/rollback flow and a clean Windows pilot before general rollout. The prior `.15` pilot is unchanged.
 
