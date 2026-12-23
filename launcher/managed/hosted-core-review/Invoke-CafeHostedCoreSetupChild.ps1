@@ -1,0 +1,112 @@
+#Requires -Version 5.1
+[CmdletBinding()]
+param([Parameter(Mandatory)][ValidatePattern('\AS-1-5-21-(?:[0-9]+-){3}[0-9]+\z')][string]$ExpectedSid)
+Set-StrictMode -Version Latest
+$ErrorActionPreference='Stop'
+$phase='standard user identity'
+try{
+    $id=[Security.Principal.WindowsIdentity]::GetCurrent()
+    $p=[Diagnostics.Process]::GetCurrentProcess()
+    try{
+        if($id.User.Value -cne $ExpectedSid -or $p.SessionId -eq 0 -or -not [Environment]::UserInteractive -or $id.IsSystem -or
+           ([Security.Principal.WindowsPrincipal]::new($id)).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)){
+            throw 'Expected non-admin interactive Windows identity.'
+        }
+    }finally{$p.Dispose();$id.Dispose()}
+    foreach($key in @([Environment]::GetEnvironmentVariables().Keys)){
+        if($key -match '\A(?:GH_TOKEN|GITHUB_TOKEN|ACTIONS_RUNTIME_TOKEN|ACTIONS_ID_TOKEN_REQUEST_TOKEN|CAFE_.*)\z'){
+            [Environment]::SetEnvironmentVariable($key,$null,'Process')
+        }
+    }
+    $local=[Environment]::GetFolderPath([Environment+SpecialFolder]::LocalApplicationData)
+    $desktop=[Environment]::GetFolderPath([Environment+SpecialFolder]::DesktopDirectory)
+    if(-not $local -or -not $desktop -or $local -notmatch '(?i)\\CafeCoreTest[a-f0-9]{8}\\AppData\\Local\z'){
+        throw 'The standard user does not own a clean throwaway profile.'
+    }
+    $env:LOCALAPPDATA=$local
+    if(-not [IO.Directory]::Exists($desktop)){$null=[IO.Directory]::CreateDirectory($desktop)}
+    $parent=Join-Path $local 'CafeLauncher'
+    $managed=Join-Path $parent 'Managed'
+    if([IO.Directory]::Exists($parent) -or [IO.File]::Exists((Join-Path $desktop 'Cafe.lnk'))){throw 'Nonempty disposable profile.'}
+    Write-Host 'PHASE: fresh Windows standard user'
+    $phase='independent setup and runtime proof'
+    $trust=Join-Path $local 'CafeIndependentTestVerifier'
+    $null=[IO.Directory]::CreateDirectory($trust)
+    foreach($leaf in @('gh.exe','trusted-root.jsonl')){
+        Copy-Item -LiteralPath (Join-Path (Join-Path $PSScriptRoot 'independent-trust') $leaf) -Destination $trust
+    }
+    $repo=Join-Path $PSScriptRoot 'trusted-checkout'
+    Import-Module -Name (Join-Path $repo 'launcher\managed\CafeManagedGitHubCoreSetup.psm1') -DisableNameChecking
+    $source='d3136713d565178161ce21e68f0575bdbbe88df0'
+    $version='2026.12.22.2'
+    $setup=Join-Path $PSScriptRoot 'setup'
+    $inputs=@{ArchivePath=(Join-Path $setup 'cafe-core-setup.zip');ProofPath=(Join-Path $setup 'core-setup-proof.jsonl');
+        Version=$version;ApprovedSourceSha=$source;VerifierPath=(Join-Path $trust 'gh.exe');
+        TrustedRootPath=(Join-Path $trust 'trusted-root.jsonl');
+        IndependentVerifierSha256='0f91a3524706cd8dd4842ba269d972952683e5380dbf73c86330195e7a6e8cab';
+        IndependentRootSha256='5c2561eca7f9788cc64936d823f42674c793ffabd41a345ef78dfad111881940'}
+    $verified=Invoke-CafeTrustedCoreSetupUpdate @inputs
+    if($verified.Status -cne 'CoreSetupProofVerifiedNotInstalled' -or $verified.SourceSha -cne $source){
+        throw 'Genuine setup proof did not verify before attempt.'
+    }
+    Write-Host 'PHASE: genuine setup proof verified'
+    $phase='decline made no changes'
+    $runtime=Join-Path $PSScriptRoot 'runtime'
+    $decline=Invoke-CafeTrustedCoreSetupUpdate @inputs -Install -ApprovedUnpublishedPilot -WhatIf -ReleaseDirectory $runtime -MinimumVersion '2026.12.19.14'
+    if($decline -cne 'NotApproved' -or [IO.Directory]::Exists($parent)){throw 'A declined setup would have written profile state.'}
+    # Explicit test approval is supplied by the reviewed hosted test caller only.
+    # This never relaxes the genuine proof or non-admin runtime checks.
+    $phase='real standard user install'
+    $fresh=Invoke-CafeTrustedCoreSetupUpdate @inputs -Install -ApprovedUnpublishedPilot -Confirm:$false -ReleaseDirectory $runtime -MinimumVersion '2026.12.19.14'
+    if($fresh.Status -cne 'Installed' -or $fresh.Shortcut -cne 'Created' -or $fresh.Runtime -cne $version){
+        throw 'Independently verified setup did not return a completed standard-user install.'
+    }
+    $link=Join-Path $desktop 'Cafe.lnk'
+    $entry=Join-Path $managed 'entry\cafe.bat'
+    $expectedBat=Join-Path $parent ('GitHubRuntimeIntake\Core\cafe-core-runtime-'+$version+'\cafe.bat')
+    if(-not [IO.File]::Exists($expectedBat) -or -not [IO.File]::Exists($entry) -or [IO.Directory]::Exists((Join-Path $parent 'HomeRemote'))){
+        throw 'Wrong Core route state or unexpected Home payload.'
+    }
+    $shell=New-Object -ComObject WScript.Shell
+    $shortcut=$shell.CreateShortcut($link)
+    try{if($shortcut.TargetPath -ine $entry -or $shortcut.Arguments){throw 'Shortcut points outside its managed Core entry.'}}
+    finally{[void][Runtime.InteropServices.Marshal]::ReleaseComObject($shortcut);[void][Runtime.InteropServices.Marshal]::ReleaseComObject($shell)}
+    Write-Host 'PHASE: verified installer wrote actual Cafe shortcut'
+    $phase='real Core desktop startup'
+    $watch=Start-Job -ScriptBlock {
+        param($expected,$sid)
+        $clock=[Diagnostics.Stopwatch]::StartNew()
+        while($clock.Elapsed.TotalSeconds -lt 95){
+            $all=@(Get-CimInstance Win32_Process -Filter "Name='powershell.exe'" -ErrorAction SilentlyContinue)
+            foreach($row in $all){
+                if($row.CommandLine -notmatch '(?i)-EncodedCommand\s+([A-Za-z0-9+/=]+)'){continue}
+                try{$body=[Text.Encoding]::Unicode.GetString([Convert]::FromBase64String($Matches[1]))}catch{continue}
+                if(-not $body.Contains($expected) -or -not $body.Contains('$env:CAFE_MANAGED_LAUNCH=')){continue}
+                if((Invoke-CimMethod -InputObject $row -MethodName GetOwnerSid -ErrorAction SilentlyContinue).Sid -cne $sid){continue}
+                $gui=Get-Process -Id $row.ProcessId -ErrorAction SilentlyContinue
+                if($gui -and $gui.MainWindowTitle -ceq 'CafeLauncher | CS2 Setup Center' -and $gui.CloseMainWindow()){
+                    return 'ObservedVerifiedCafeWindow'
+                }
+            }
+            Start-Sleep -Milliseconds 200
+        }
+    } -ArgumentList $expectedBat,$ExpectedSid
+    $proc=$null
+    try{
+        if($entry -match '[%!?^&"]'){throw 'Unsafe fixture command path.'}
+        $info=[Diagnostics.ProcessStartInfo]::new((Join-Path ([Environment]::SystemDirectory) 'cmd.exe'),('/d /s /c ""'+$entry+'""'))
+        $info.UseShellExecute=$false;$info.CreateNoWindow=$true;$info.WorkingDirectory=[IO.Path]::GetDirectoryName($entry)
+        $proc=[Diagnostics.Process]::Start($info)
+        if(-not $proc -or -not $proc.WaitForExit(105000)){throw 'Managed desktop did not finish.'}
+        if($proc.ExitCode -ne 0 -or (Receive-Job -Job $watch -Wait) -cne 'ObservedVerifiedCafeWindow'){
+            throw 'Real verified Cafe window could not be confirmed.'
+        }
+    }finally{
+        if($proc){if(-not $proc.HasExited){$proc.Kill()};$proc.Dispose()}
+        Remove-Job -Job $watch -Force
+    }
+    Write-Host 'PASS: genuine Core setup, current-user Cafe shortcut and real managed Cafe window.'
+}catch{
+    Write-Host ('FAIL: '+$phase)
+    exit 1
+}

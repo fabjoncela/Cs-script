@@ -1,0 +1,47 @@
+name: Disposable real Core setup pilot
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - '.github/workflows/cafe-core-hosted-rollout-review.yml'
+      - 'launcher/managed/hosted-core-review/**'
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  standard-user:
+    if: github.repository == 'fabjoncela/Cs-script' && github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'review/disposable-core-rollout-acceptance'
+    runs-on: windows-2025
+    timeout-minutes: 14
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: review
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: d3136713d565178161ce21e68f0575bdbbe88df0
+          path: approved-source
+          persist-credentials: false
+      - uses: actions/download-artifact@70fc10c6e5e1ce46ad2ea6f2b72d43f7d47b13c3 # v8.0.0
+        with:
+          github-token: ${{ github.token }}
+          repository: fabjoncela/Cs-script
+          run-id: 51291796919
+          name: cafe-github-core-setup-not-activated
+          path: setup-candidate
+      - uses: actions/download-artifact@70fc10c6e5e1ce46ad2ea6f2b72d43f7d47b13c3 # v8.0.0
+        with:
+          github-token: ${{ github.token }}
+          repository: fabjoncela/Cs-script
+          run-id: 51291796919
+          name: cafe-github-runtime-review-not-for-install
+          path: runtime-candidate
+      - name: Test independently proved Core setup under a new standard user
+        shell: powershell
+        env:
+          CAFE_HOSTED_TEST_INSTALL_APPROVED: 'true'
+        run: |
+          & ./review/launcher/managed/hosted-core-review/Test-CafeHostedCoreSetup.ps1 -ApprovedSource ./approved-source -SetupDirectory ./setup-candidate -RuntimeDirectory ./runtime-candidate
