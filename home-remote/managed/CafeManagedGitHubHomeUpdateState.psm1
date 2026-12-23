@@ -35,13 +35,13 @@ function Assert-UpdateState($Context,$State){
         }
     }elseif($State.PendingSource -or $State.Nonce){throw 'Unexpected pending metadata.'}
 }
-function Read-UpdateState($Context){
-    if(-not [IO.File]::Exists($Context.File)){
+function Read-UpdateState($Context,[byte[]]$CapturedBytes){
+    if(-not $CapturedBytes -and -not [IO.File]::Exists($Context.File)){
         return [ordered]@{Schema=1;Active=$Context.BaseVersion;Source=$Context.BaseSource;
                           High=$Context.BaseVersion;Pending='';PendingSource='';Nonce=''}
     }
     Add-Type -AssemblyName System.Security
-    $sealed=& $script:Core {param($p) ,(Read-CafeManagedBytes $p 12KB)} $Context.File
+    $sealed=if($CapturedBytes){$CapturedBytes}else{& $script:Core {param($p) ,(Read-CafeManagedBytes $p 12KB)} $Context.File}
     $clear=[Security.Cryptography.ProtectedData]::Unprotect($sealed,$Context.Entropy,[Security.Cryptography.DataProtectionScope]::CurrentUser)
     $raw=$script:Utf8.GetString($clear)
     $old=ConvertFrom-Json -InputObject $raw
@@ -51,11 +51,14 @@ function Read-UpdateState($Context){
     Assert-UpdateState $Context $s
     return $s
 }
-function Write-UpdateState($Context,$State){
+function Protect-UpdateState($Context,$State){
     Assert-UpdateState $Context $State
     Add-Type -AssemblyName System.Security
     $clear=$script:Utf8.GetBytes((ConvertTo-Json -InputObject $State -Compress))
-    $sealed=[Security.Cryptography.ProtectedData]::Protect($clear,$Context.Entropy,[Security.Cryptography.DataProtectionScope]::CurrentUser)
+    ,([Security.Cryptography.ProtectedData]::Protect($clear,$Context.Entropy,[Security.Cryptography.DataProtectionScope]::CurrentUser))
+}
+function Write-UpdateState($Context,$State){
+    $sealed=Protect-UpdateState $Context $State
     $temp=Join-Path $Context.Root ('.home-update-state-'+[guid]::NewGuid().ToString('N'))
     $out=[IO.FileStream]::new($temp,'CreateNew','Write','None')
     try{
@@ -113,5 +116,27 @@ function Update-CafeGitHubHomeSelection {
         return Invoke-UpdateTransition $ctx $Operation $Slot.Version $Slot.SourceSha $Nonce
     }
     return Invoke-UpdateTransition $ctx $Operation '' '' $Nonce
+}
+
+# Review-only planning primitive. The eventual authenticated controller
+# installer must include these exact bytes in its idle, recoverable file set.
+# In particular a new controller may neither reset High nor assume that the
+# enrolled baseline is still the selected runtime. No files are changed here.
+function New-CafeGitHubHomeUpdateControllerStatePlan {
+    param([Parameter(Mandatory)][string]$Root,[Parameter(Mandatory)][IO.FileStream]$Lock,
+          [Parameter(Mandatory)]$Enrollment,[Parameter(Mandatory)][string]$NextController)
+    $current=New-UpdateContext $Root $Lock $Enrollment
+    if($NextController -cnotmatch '\A[a-f0-9]{64}\z' -or $NextController -ceq $Enrollment.controller){
+        throw 'Expected a distinct verified controller identity.'
+    }
+    $nextEnrollment=@{owner=$Enrollment.owner;controller=$NextController;version=$Enrollment.version;source=$Enrollment.source}
+    $next=New-UpdateContext $Root $Lock $nextEnrollment
+    $captured=[byte[]](& $script:Core {param($p) ,(Read-CafeManagedBytes $p 12KB)} $current.File)
+    if(-not $captured.Length){throw 'Expected existing authenticated update state.'}
+    $state=Read-UpdateState $current $captured
+    if($state.Pending){throw 'A pending runtime trial must recover before controller maintenance.'}
+    $digest=& $script:Core {param($v) Get-CafeManagedSHA $v} $captured
+    [pscustomobject]@{ActiveVersion=$state.Active;ActiveSource=$state.Source;High=$state.High
+        BeforeSha256=$digest;ReplacementBytes=[byte[]](Protect-UpdateState $next $state)}
 }
 Export-ModuleMember -Function Update-CafeGitHubHomeSelection

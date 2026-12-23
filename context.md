@@ -529,6 +529,23 @@ The review-only transition generator has a dedicated .15 setup/portable path whi
 
 #### Future plan: hands-off managed release publishing
 
+**Paired rollback proof (review only).** The Windows update-state fixture now exercises the real tray's fresh,
+not-ready maintenance-poll gate with a simulated dashboard and rejects the exact trial confirmation there. The
+controller restores the previously selected runtime; the candidate cannot dispatch and remains recorded as
+attempted. This is not a test on the paired PC. Never manufacture a failed public release or stop a working
+agent to simulate a failure.
+
+Updating an already-updating controller is a separate maintenance prerequisite. Its protected selection is
+bound to the controller digest, and the original installer accepts only schema-2 enrollment. The private
+read-only rebind planner preserves the selected version, source and high-water mark, rejects pending or
+damaged state, and returns protected bytes for the next controller plus the exact prior digest. No installer
+invokes it yet. A future independently verified operator installer must validate both held runtimes as
+applicable, retain the old controller/receipt/task journal/selection as one recovery transaction, and resolve
+any previous recovery journal without silently overwriting it. Require an idle single-session handoff and
+verify the selected runtime checks back in before finalizing. Do not reset pairing or downgrade the
+high-water mark. Only then exercise an explicitly approved local, one-time refusal pinned to one exact
+verified candidate, before dispatch, while leaving all normal clients and releases unaffected.
+
 **Historical plan and remaining work.** GitHub-attested Home publication and startup auto-update reached the paired pilot. Regular Cafe still needs independently verified first setup, protected Core publication, a tested consent/rollback flow and a clean Windows pilot before general rollout. The prior `.15` pilot is unchanged.
 
 1. **Build and publish:** Use a dedicated, protected GitHub-hosted release workflow with pinned actions. Trigger only on an actual reviewed version bump; bind the release to the exact tested commit and new version tag. Produce separate Internet Cafe core and Home Agent packages. Run Windows checks before [attesting the exact release bytes](https://docs.github.com/en/actions/how-tos/secure-your-work/use-artifact-attestations/use-artifact-attestations). Use the minimum workflow permissions. Stage assets and their proofs in a draft, verify the inventory, and publish only if every check passes. Fail closed on version reuse, conflicting drafts, or partially uploaded assets. Explicitly publish the managed tags **not Latest** and verify the Web Runner's Latest release and download still match.
