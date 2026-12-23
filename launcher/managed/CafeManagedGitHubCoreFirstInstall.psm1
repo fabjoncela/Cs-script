@@ -417,7 +417,11 @@ try{
         if($i -lt 1 -or $i -ge 32 -or $i -eq $lines.Length-1){throw 'Invalid launcher payload.'}
         $env:CAFE_MANAGED_LAUNCH='1'
         $env:CAFE_SCRIPT=$path
-        $null=& ([scriptblock]::Create(($lines[($i+1)..($lines.Length-1)] -join ([string][char]13+[char]10))))
+        # Match the portable and existing managed desktop scope after byte
+        # verification. WinForms GetNewClosure handlers must be able to
+        # resolve helpers defined by the payload in this child script scope.
+        $code=$lines[($i+1)..($lines.Length-1)] -join ([string][char]13+[char]10)
+        $null=Invoke-Expression $code
     }finally{$file.Dispose()}
     exit 0
 }catch{exit 31}finally{if($lease){$lease.Dispose()}}
