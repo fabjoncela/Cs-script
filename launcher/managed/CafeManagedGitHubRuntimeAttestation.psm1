@@ -202,7 +202,7 @@ function Open-CafeGitHubRuntimeInputs {
             ManifestBytes=$manifestBytes;PackageBytes=$packageBytes;ProofBytes=$proofBytes;Payload=$payload}
     }finally{foreach($handle in $held){$handle.Dispose()}}
 }
-function Test-CafeGitHubStarterRelease {
+function Open-CafeVerifiedImmutableStarterInputs {
     [CmdletBinding()]
     param(
         [Parameter(Mandatory)][string]$Version,
@@ -217,6 +217,23 @@ function Test-CafeGitHubStarterRelease {
     # protected first enrollment must exist before any executable can switch.
     $offer=Resolve-CafeImmutableGitHubRuntime -Family Starter -Version $Version -MinimumVersion $MinimumVersion
     $verified=Open-CafeGitHubRuntimeInputs -Family Starter -SourceSha $offer.SourceSha -ImmutableOffer $offer @PSBoundParameters
+    return $verified
+}
+
+function Test-CafeGitHubStarterRelease {
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)][string]$Version,
+        [Parameter(Mandatory)][string]$MinimumVersion,
+        [Parameter(Mandatory)][string]$ReleaseDirectory,
+        [Parameter(Mandatory)][string]$VerifierPath,
+        [Parameter(Mandatory)][string]$TrustedRootPath,
+        [Parameter(Mandatory)][string]$IndependentVerifierSha256,
+        [Parameter(Mandatory)][string]$IndependentRootSha256
+    )
+    # Review only. The new Starter-native controller protocol and separate
+    # protected first enrollment must exist before any executable can switch.
+    $verified=Open-CafeVerifiedImmutableStarterInputs @PSBoundParameters
     [pscustomobject]@{Status='VerifiedStarterReviewNotActivated';Family=$verified.Family;Version=$verified.Version;SourceSha=$verified.SourceSha}
 }
 

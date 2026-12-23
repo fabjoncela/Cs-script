@@ -30,6 +30,16 @@ payload. No code in this review is wired to the running controller.
   the candidate. Recovery clears only a pending selection, keeps the old
   confirmed slot and remembers the failed attempt. Review health/idle and
   process facts are simulated; the module does not start or park a process.
+- The Windows-local first-seed preparer uses the protected Home boot
+  receipt to select the independently installed verifier and root. It
+  confirms the ordinary owner/route, initial pair, idle Windows session
+  and genuine immutable Starter proof before asking for default-No
+  confirmation. With a held activity/owner/pair fence, it writes the
+  exact seed and proof to a fresh directory, verifies the readback, and
+  publishes create-only. Only a DPAPI-bound starter-first-pending.v1 is
+  written. It cannot start the candidate or satisfy the active
+  starter-enrollment.v1 check. Existing legacy or managed Starter state
+  is refused even if dormant; no in-place replacement/adoption.
 - Missing/unprovisioned/removed Starter, local Off, current pairing drift,
   unpair in progress, busy owner, damaged metadata or stale enrollment
   makes the update ineligible or deferred. No updater recreates consent,
@@ -46,12 +56,13 @@ payload. No code in this review is wired to the running controller.
    replacing it would not produce a compatible managed Starter.
 2. Add the dedicated trusted GitHub-hosted build/attest and immutable publish
    workflow, producing the fixed executable and proof from reviewed main.
-   Add a separately verified first installer, with local opt-in, that
-   enrolls the exact owner, active pairing and approved initial artifact.
-   Write the protected receipt only after the initial fixed listener is
-   independently verified. Existing signed pilot artifacts show historic
-   ownership only; a re-pair does not convey permissions. No ProDesk
-   signing or purchased Windows certificate is part of this plan.
+   Feed the immutable assets into the separately verified local seed
+   preparer. Native first activation must reverify the held prepared seed
+   and current owner/pair, launch the exact compatible listener, and only
+   then write the active enrollment once its real fresh readiness is
+   established. Existing signed pilot artifacts show historic ownership
+   only; a re-pair does not convey permissions. No ProDesk signing or
+   purchased Windows certificate is part of this plan.
 3. Teach the updated native controller to stage releases in the isolated
    Starter slots and authenticate their retained build proofs at each use.
    Obtain real controller ownership, consent and Off witnesses, a fresh
