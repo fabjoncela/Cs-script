@@ -1,6 +1,9 @@
 #Requires -Version 5.1
 [CmdletBinding()]
 param([Parameter(Mandatory)][string]$ApprovedSource,[Parameter(Mandatory)][string]$SetupDirectory,[Parameter(Mandatory)][string]$RuntimeDirectory,
+      [Parameter(Mandatory)][ValidatePattern('\A[a-f0-9]{40}\z')][string]$FirstSource,
+      [Parameter(Mandatory)][ValidatePattern('\A\d{4}\.\d{2}\.\d{2}\.[1-9]\d{0,8}\z')][string]$FirstVersion,
+      [ValidatePattern('\A\d{4}\.\d{2}\.\d{2}\.[1-9]\d{0,8}\z')][string]$NextVersion,
       [ValidateSet('Setup','Update','Rollback')][string]$Scenario='Setup',[string]$NextSource,[string]$NextSetupDirectory,[string]$NextRuntimeDirectory)
 Set-StrictMode -Version Latest
 $ErrorActionPreference='Stop'
@@ -18,7 +21,7 @@ try{
         throw 'Hosted runner lacks an interactive supervisor for standard-user execution.'
     }
 }finally{$p.Dispose();$id.Dispose()}
-$sha='d3136713d565178161ce21e68f0575bdbbe88df0'
+$sha=$FirstSource
 $source=(Resolve-Path -LiteralPath $ApprovedSource).ProviderPath
 if((git -C $source rev-parse HEAD) -cne $sha -or @(git -C $source status --porcelain).Count -ne 0){throw 'Wrong independently approved bootstrap checkout.'}
 $set=(Resolve-Path -LiteralPath $SetupDirectory).ProviderPath
@@ -49,7 +52,9 @@ foreach($file in @('cafe-core-setup.zip','core-setup-proof.jsonl')){Copy-Item -L
 foreach($file in @('cafe-core-runtime.manifest.json','cafe-core-runtime.zip','runtime-proof.jsonl')){Copy-Item -LiteralPath (Join-Path $run $file) -Destination $runtime}
 
 if($Scenario -cne 'Setup'){
-    if($NextSource -cnotmatch '\A[a-f0-9]{40}\z'){throw 'Expected exact approved next Core source.'}
+    if($NextSource -cnotmatch '\A[a-f0-9]{40}\z' -or -not $NextVersion -or [version]$NextVersion -le [version]$FirstVersion){
+        throw 'Expected exact approved higher Core source.'
+    }
     $nextSet=(Resolve-Path -LiteralPath $NextSetupDirectory).ProviderPath
     $nextRun=(Resolve-Path -LiteralPath $NextRuntimeDirectory).ProviderPath
     if(@([IO.Directory]::EnumerateFileSystemEntries($nextSet)).Count -ne 2 -or @([IO.Directory]::EnumerateFileSystemEntries($nextRun)).Count -ne 3){
@@ -107,8 +112,8 @@ try{
         $child.SID,[Security.AccessControl.FileSystemRights]::ReadAndExecute,'ContainerInherit,ObjectInherit','None','Allow'))
     Set-Acl -LiteralPath $folder -AclObject $acl
     $ps=Join-Path ([Environment]::SystemDirectory) 'WindowsPowerShell\v1.0\powershell.exe'
-    $arg='-NoLogo -NoProfile -NonInteractive -STA -File "'+$childScript+'" -ExpectedSid '+$sid
-    if($Scenario -cne 'Setup'){$arg+= ' -Scenario '+ $Scenario+' -NextSource '+$NextSource}
+    $arg='-NoLogo -NoProfile -NonInteractive -STA -File "'+$childScript+'" -ExpectedSid '+$sid+' -FirstSource '+$FirstSource+' -FirstVersion '+$FirstVersion
+    if($Scenario -cne 'Setup'){$arg+= ' -Scenario '+ $Scenario+' -NextSource '+$NextSource+' -NextVersion '+$NextVersion}
     $info=[Diagnostics.ProcessStartInfo]::new($ps,$arg)
     $info.UserName=$name
     $info.Domain=$env:COMPUTERNAME

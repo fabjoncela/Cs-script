@@ -1,10 +1,10 @@
 
-function Invoke-HostedCoreUpgradeTrial([string]$Scenario,[string]$BeforeVersion,[string]$BeforeSource,[string]$NextSource,
+function Invoke-HostedCoreUpgradeTrial([string]$Scenario,[string]$BeforeVersion,[string]$BeforeSource,[string]$NextVersion,[string]$NextSource,
                                       [string]$RepoPath,[string]$TestInputs,[string]$Owner,[hashtable]$TrustInputs) {
     if($Scenario -cnotin @('Update','Rollback') -or $NextSource -cnotmatch '\A[a-f0-9]{40}\z'){
         throw 'Expected an approved hosted two-release trial.'
     }
-    $nextVersion='2026.12.22.3'
+    if([version]$NextVersion -le [version]$BeforeVersion){throw 'Expected higher independently verified Core version.'}
     $trustSetup=Join-Path $TestInputs 'next-setup'
     $nextRuntime=Join-Path $TestInputs 'next-runtime'
     $ta=$TrustInputs.Clone();$ta.Version=$nextVersion

@@ -1,6 +1,9 @@
 #Requires -Version 5.1
 [CmdletBinding()]
-param([Parameter(Mandatory)][ValidatePattern('\AS-1-5-21-(?:[0-9]+-){3}[0-9]+\z')][string]$ExpectedSid,[ValidateSet('Setup','Update','Rollback')][string]$Scenario='Setup',[string]$NextSource)
+param([Parameter(Mandatory)][ValidatePattern('\AS-1-5-21-(?:[0-9]+-){3}[0-9]+\z')][string]$ExpectedSid,[Parameter(Mandatory)][ValidatePattern('\A[a-f0-9]{40}\z')][string]$FirstSource,
+      [Parameter(Mandatory)][ValidatePattern('\A\d{4}\.\d{2}\.\d{2}\.[1-9]\d{0,8}\z')][string]$FirstVersion,
+      [ValidatePattern('\A\d{4}\.\d{2}\.\d{2}\.[1-9]\d{0,8}\z')][string]$NextVersion,
+      [ValidateSet('Setup','Update','Rollback')][string]$Scenario='Setup',[string]$NextSource)
 Set-StrictMode -Version Latest
 $ErrorActionPreference='Stop'
 function Start-HostedCoreWindowObserver([string]$ExpectedBat,[string]$OwnerSid) {
@@ -64,8 +67,8 @@ try{
     }
     $repo=Join-Path $PSScriptRoot 'trusted-checkout'
     Import-Module -Name (Join-Path $repo 'launcher\managed\CafeManagedGitHubCoreSetup.psm1') -DisableNameChecking
-    $source='d3136713d565178161ce21e68f0575bdbbe88df0'
-    $version='2026.12.22.2'
+    $source=$FirstSource
+    $version=$FirstVersion
     $setup=Join-Path $PSScriptRoot 'setup'
     $inputs=@{ArchivePath=(Join-Path $setup 'cafe-core-setup.zip');ProofPath=(Join-Path $setup 'core-setup-proof.jsonl');
         Version=$version;ApprovedSourceSha=$source;VerifierPath=(Join-Path $trust 'gh.exe');
@@ -103,11 +106,15 @@ try{
     $watch=Start-HostedCoreWindowObserver $expectedBat $ExpectedSid
     $proc=$null
     try{
-        if($entry -match '[%!?^&"]'){throw 'Unsafe fixture command path.'}
-        $info=[Diagnostics.ProcessStartInfo]::new((Join-Path ([Environment]::SystemDirectory) 'cmd.exe'),('/d /s /c ""'+$entry+'""'))
-        $info.UseShellExecute=$false;$info.CreateNoWindow=$true;$info.WorkingDirectory=[IO.Path]::GetDirectoryName($entry)
+        if($link -match '[%!?^&"]'){throw 'Unsafe fixture shortcut path.'}
+        $info=[Diagnostics.ProcessStartInfo]::new($link)
+        $info.UseShellExecute=$true
+        $info.WindowStyle=[Diagnostics.ProcessWindowStyle]::Hidden
+        $info.WorkingDirectory=[IO.Path]::GetDirectoryName($link)
+        # Use the actual installed .lnk, not a private shortcut to the
+        # controller. Windows must resolve the stored target as it normally does.
         $proc=[Diagnostics.Process]::Start($info)
-        if(-not $proc -or -not $proc.WaitForExit(105000)){throw 'Managed desktop did not finish.'}
+        if($proc -and -not $proc.WaitForExit(105000)){throw 'Managed desktop did not finish.'}
         $observation=Receive-Job -Job $watch -Wait
         if($observation -ceq 'CoreBootstrapErrorWindow'){
             $phase='verified desktop bootstrap displayed its error'
@@ -115,7 +122,7 @@ try{
             Test-HostedCoreBootstrapFailure $managed $expectedBat $ExpectedSid $version $source $inputs
         }
         elseif(-not $observation){$phase='no managed UI was observed'}
-        if($proc.ExitCode -ne 0 -or $observation -cne 'ObservedVerifiedCafeWindow'){
+        if(($proc -and $proc.ExitCode -ne 0) -or $observation -cne 'ObservedVerifiedCafeWindow'){
             throw 'Real verified Cafe window could not be confirmed.'
         }
     }finally{
@@ -128,7 +135,7 @@ try{
         . (Join-Path $PSScriptRoot 'Invoke-HostedCoreUpgradeTrial.ps1')
         $tp=@{VerifierPath=$inputs.VerifierPath;TrustedRootPath=$inputs.TrustedRootPath;
             IndependentVerifierSha256=$inputs.IndependentVerifierSha256;IndependentRootSha256=$inputs.IndependentRootSha256}
-        Invoke-HostedCoreUpgradeTrial $Scenario $version $source $NextSource $repo $PSScriptRoot $ExpectedSid $tp
+        Invoke-HostedCoreUpgradeTrial $Scenario $version $source $NextVersion $NextSource $repo $PSScriptRoot $ExpectedSid $tp
     }
 }catch{
     Write-Host ('FAIL: '+$phase)
