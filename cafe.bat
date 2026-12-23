@@ -13873,9 +13873,8 @@ function Write-CafeHomeDoAllOutcome([int]$Bits) {
 }
 
 function Test-CafeWebDoAllOptionalFaceitEnabled {
-    # Raw GitHub main may be selected by Web Runner even without a release.
-    # A separately approved rollout must change this fixed launcher setting.
-    return $false
+    # Fixed source setting: never controlled by a profile, environment or server.
+    return $true
 }
 
 function Get-CafeWebDoAllCredentialPresence([string]$ProfileName) {

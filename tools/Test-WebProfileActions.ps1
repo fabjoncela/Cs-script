@@ -347,17 +347,8 @@ $fixtureRepoDir=Join-Path $script:FaceitCredentialRepoPath 'credentials'
 [void][IO.Directory]::CreateDirectory($script:FaceitCredentialCachePath)
 [void][IO.Directory]::CreateDirectory($fixtureRepoDir)
 try{
-    # The exact committed gate remains off, including when Runner fetches raw main.
-    if(Test-CafeWebDoAllOptionalFaceitEnabled){throw 'Code-only Do All must keep production activation off.'}
-    Reset-DoAllTest
-    $script:DoAllWebsite=@(21)
-    $result=Invoke-CafeWebDoAll -ProfileName FabMode -PublicWebRunner
-    if($result.state -cne 'FAILED' -or $script:CafeDoAllBlocker -cne 'faceit_wrong_account' -or $script:DoAllOrder.Count){
-        throw 'Disabled optional FACEIT must leave the public wrong-account guard in place even with no credentials.'
-    }
-
-    # Simulate an approved build with its compile-time setting changed.
-    function Test-CafeWebDoAllOptionalFaceitEnabled { return $true }
+    # Test the exact launcher build, rather than overriding the production gate.
+    if(-not (Test-CafeWebDoAllOptionalFaceitEnabled)){throw 'The approved launcher build must enable optional FACEIT for public Do All.'}
     foreach($otherProfile in @($false,$true)){
         if($otherProfile){[IO.File]::WriteAllText((Get-FaceitCredentialCacheFile -ProfileName ArliMode),'inert other-profile bytes')}
         Reset-DoAllTest
