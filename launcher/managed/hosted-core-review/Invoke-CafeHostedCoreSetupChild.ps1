@@ -1,8 +1,35 @@
 #Requires -Version 5.1
 [CmdletBinding()]
-param([Parameter(Mandatory)][ValidatePattern('\AS-1-5-21-(?:[0-9]+-){3}[0-9]+\z')][string]$ExpectedSid)
+param([Parameter(Mandatory)][ValidatePattern('\AS-1-5-21-(?:[0-9]+-){3}[0-9]+\z')][string]$ExpectedSid,[ValidateSet('Setup','Update','Rollback')][string]$Scenario='Setup',[string]$NextSource)
 Set-StrictMode -Version Latest
 $ErrorActionPreference='Stop'
+function Start-HostedCoreWindowObserver([string]$ExpectedBat,[string]$OwnerSid) {
+    Start-Job -ScriptBlock {
+        param($expected,$sid)
+        $clock=[Diagnostics.Stopwatch]::StartNew()
+        while($clock.Elapsed.TotalSeconds -lt 95){
+            $all=@(Get-CimInstance Win32_Process -Filter "Name='powershell.exe'" -ErrorAction SilentlyContinue)
+            foreach($row in $all){
+                if($row.CommandLine -notmatch '(?i)-EncodedCommand\s+([A-Za-z0-9+/=]+)'){continue}
+                try{$body=[Text.Encoding]::Unicode.GetString([Convert]::FromBase64String($Matches[1]))}catch{continue}
+                if($body.Contains('Start-CafeGitHubCoreDesktop') -and
+                   (Invoke-CimMethod -InputObject $row -MethodName GetOwnerSid -ErrorAction SilentlyContinue).Sid -ceq $sid){
+                    $startup=Get-Process -Id $row.ProcessId -ErrorAction SilentlyContinue
+                    if($startup -and $startup.MainWindowTitle -ceq 'Cafe' -and $startup.CloseMainWindow()){
+                        return 'CoreBootstrapErrorWindow'
+                    }
+                }
+                if(-not $body.Contains($expected) -or -not $body.Contains('$env:CAFE_MANAGED_LAUNCH=')){continue}
+                if((Invoke-CimMethod -InputObject $row -MethodName GetOwnerSid -ErrorAction SilentlyContinue).Sid -cne $sid){continue}
+                $gui=Get-Process -Id $row.ProcessId -ErrorAction SilentlyContinue
+                if($gui -and $gui.MainWindowTitle -ceq 'CafeLauncher | CS2 Setup Center' -and $gui.CloseMainWindow()){
+                    return 'ObservedVerifiedCafeWindow'
+                }
+            }
+            Start-Sleep -Milliseconds 200
+        }
+    } -ArgumentList $ExpectedBat,$OwnerSid
+}
 $phase='standard user identity'
 try{
     $id=[Security.Principal.WindowsIdentity]::GetCurrent()
@@ -73,24 +100,7 @@ try{
     finally{[void][Runtime.InteropServices.Marshal]::ReleaseComObject($shortcut);[void][Runtime.InteropServices.Marshal]::ReleaseComObject($shell)}
     Write-Host 'PHASE: verified installer wrote actual Cafe shortcut'
     $phase='real Core desktop startup'
-    $watch=Start-Job -ScriptBlock {
-        param($expected,$sid)
-        $clock=[Diagnostics.Stopwatch]::StartNew()
-        while($clock.Elapsed.TotalSeconds -lt 95){
-            $all=@(Get-CimInstance Win32_Process -Filter "Name='powershell.exe'" -ErrorAction SilentlyContinue)
-            foreach($row in $all){
-                if($row.CommandLine -notmatch '(?i)-EncodedCommand\s+([A-Za-z0-9+/=]+)'){continue}
-                try{$body=[Text.Encoding]::Unicode.GetString([Convert]::FromBase64String($Matches[1]))}catch{continue}
-                if(-not $body.Contains($expected) -or -not $body.Contains('$env:CAFE_MANAGED_LAUNCH=')){continue}
-                if((Invoke-CimMethod -InputObject $row -MethodName GetOwnerSid -ErrorAction SilentlyContinue).Sid -cne $sid){continue}
-                $gui=Get-Process -Id $row.ProcessId -ErrorAction SilentlyContinue
-                if($gui -and $gui.MainWindowTitle -ceq 'CafeLauncher | CS2 Setup Center' -and $gui.CloseMainWindow()){
-                    return 'ObservedVerifiedCafeWindow'
-                }
-            }
-            Start-Sleep -Milliseconds 200
-        }
-    } -ArgumentList $expectedBat,$ExpectedSid
+    $watch=Start-HostedCoreWindowObserver $expectedBat $ExpectedSid
     $proc=$null
     try{
         if($entry -match '[%!?^&"]'){throw 'Unsafe fixture command path.'}
@@ -98,7 +108,10 @@ try{
         $info.UseShellExecute=$false;$info.CreateNoWindow=$true;$info.WorkingDirectory=[IO.Path]::GetDirectoryName($entry)
         $proc=[Diagnostics.Process]::Start($info)
         if(-not $proc -or -not $proc.WaitForExit(105000)){throw 'Managed desktop did not finish.'}
-        if($proc.ExitCode -ne 0 -or (Receive-Job -Job $watch -Wait) -cne 'ObservedVerifiedCafeWindow'){
+        $observation=Receive-Job -Job $watch -Wait
+        if($observation -ceq 'CoreBootstrapErrorWindow'){$phase='verified desktop bootstrap displayed its error'}
+        elseif(-not $observation){$phase='no managed UI was observed'}
+        if($proc.ExitCode -ne 0 -or $observation -cne 'ObservedVerifiedCafeWindow'){
             throw 'Real verified Cafe window could not be confirmed.'
         }
     }finally{
@@ -106,6 +119,13 @@ try{
         Remove-Job -Job $watch -Force
     }
     Write-Host 'PASS: genuine Core setup, current-user Cafe shortcut and real managed Cafe window.'
+    if($Scenario -cne 'Setup'){
+        $phase='genuine two-version Core trial'
+        . (Join-Path $PSScriptRoot 'Invoke-HostedCoreUpgradeTrial.ps1')
+        $tp=@{VerifierPath=$inputs.VerifierPath;TrustedRootPath=$inputs.TrustedRootPath;
+            IndependentVerifierSha256=$inputs.IndependentVerifierSha256;IndependentRootSha256=$inputs.IndependentRootSha256}
+        Invoke-HostedCoreUpgradeTrial $Scenario $version $source $NextSource $repo $PSScriptRoot $ExpectedSid $tp
+    }
 }catch{
     Write-Host ('FAIL: '+$phase)
     exit 1

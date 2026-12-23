@@ -1,6 +1,7 @@
 #Requires -Version 5.1
 [CmdletBinding()]
-param([Parameter(Mandatory)][string]$ApprovedSource,[Parameter(Mandatory)][string]$SetupDirectory,[Parameter(Mandatory)][string]$RuntimeDirectory)
+param([Parameter(Mandatory)][string]$ApprovedSource,[Parameter(Mandatory)][string]$SetupDirectory,[Parameter(Mandatory)][string]$RuntimeDirectory,
+      [ValidateSet('Setup','Update','Rollback')][string]$Scenario='Setup',[string]$NextSource,[string]$NextSetupDirectory,[string]$NextRuntimeDirectory)
 Set-StrictMode -Version Latest
 $ErrorActionPreference='Stop'
 if($env:GITHUB_ACTIONS -cne 'true' -or $env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or
@@ -47,6 +48,22 @@ foreach($file in $sourceFiles){
 foreach($file in @('cafe-core-setup.zip','core-setup-proof.jsonl')){Copy-Item -LiteralPath (Join-Path $set $file) -Destination $setup}
 foreach($file in @('cafe-core-runtime.manifest.json','cafe-core-runtime.zip','runtime-proof.jsonl')){Copy-Item -LiteralPath (Join-Path $run $file) -Destination $runtime}
 
+if($Scenario -cne 'Setup'){
+    if($NextSource -cnotmatch '\A[a-f0-9]{40}\z'){throw 'Expected exact approved next Core source.'}
+    $nextSet=(Resolve-Path -LiteralPath $NextSetupDirectory).ProviderPath
+    $nextRun=(Resolve-Path -LiteralPath $NextRuntimeDirectory).ProviderPath
+    if(@([IO.Directory]::EnumerateFileSystemEntries($nextSet)).Count -ne 2 -or @([IO.Directory]::EnumerateFileSystemEntries($nextRun)).Count -ne 3){
+        throw 'Unexpected next Core artifact inventory.'
+    }
+    $outSet=Join-Path $folder 'next-setup'
+    $outRun=Join-Path $folder 'next-runtime'
+    $null=[IO.Directory]::CreateDirectory($outSet)
+    $null=[IO.Directory]::CreateDirectory($outRun)
+    foreach($file in @('cafe-core-setup.zip','core-setup-proof.jsonl')){Copy-Item -LiteralPath (Join-Path $nextSet $file) -Destination $outSet}
+    foreach($file in @('cafe-core-runtime.manifest.json','cafe-core-runtime.zip','runtime-proof.jsonl')){Copy-Item -LiteralPath (Join-Path $nextRun $file) -Destination $outRun}
+    Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'Invoke-HostedCoreUpgradeTrial.ps1') -Destination $folder
+}
+
 $known=@{
     'gh.exe'=@('0f91a3524706cd8dd4842ba269d972952683e5380dbf73c86330195e7a6e8cab',42445624);
     'trusted-root.jsonl'=@('5c2561eca7f9788cc64936d823f42674c793ffabd41a345ef78dfad111881940',39441)
@@ -90,6 +107,7 @@ try{
     Set-Acl -LiteralPath $folder -AclObject $acl
     $ps=Join-Path ([Environment]::SystemDirectory) 'WindowsPowerShell\v1.0\powershell.exe'
     $arg='-NoLogo -NoProfile -NonInteractive -STA -File "'+$childScript+'" -ExpectedSid '+$sid
+    if($Scenario -cne 'Setup'){$arg+= ' -Scenario '+ $Scenario+' -NextSource '+$NextSource}
     $info=[Diagnostics.ProcessStartInfo]::new($ps,$arg)
     $info.UserName=$name
     $info.Domain=$env:COMPUTERNAME
@@ -105,16 +123,31 @@ try{
     $worker=[Diagnostics.Process]::Start($info)
     if(-not $worker){throw 'Could not start the standard-user profile.'}
     try{
-        $out=$worker.StandardOutput.ReadToEndAsync()
-        $err=$worker.StandardError.ReadToEndAsync()
-        if(-not $worker.WaitForExit(420000) -or -not $out.Wait(3000) -or -not $err.Wait(3000)){
-            throw 'Standard-user setup timed out.'
+        $worker.BeginErrorReadLine()
+        $safe=[Collections.Generic.List[string]]::new()
+        $elapsed=[Diagnostics.Stopwatch]::StartNew()
+        $line=$worker.StandardOutput.ReadLineAsync()
+        while($elapsed.Elapsed.TotalSeconds -lt 420){
+            if(-not $line.Wait(250)){
+                if($worker.HasExited){break}
+                continue
+            }
+            if($null -eq $line.Result){break}
+            if($line.Result -cmatch '^(?:PHASE|PASS|FAIL): [A-Za-z0-9 .,:()_-]{1,130}$'){
+                if($safe.Count -ge 30){throw 'Unexpected excess standard-user fixture output.'}
+                $safe.Add($line.Result)
+                Write-Host $line.Result
+            }
+            $line=$worker.StandardOutput.ReadLineAsync()
         }
-        $safe=@($out.Result -split '\r?\n'|Where-Object {$_ -cmatch '^(?:PHASE|PASS|FAIL): [A-Za-z0-9 .,:()_-]{1,130}$'})
-        foreach($line in $safe){Write-Host $line}
+        if(-not $worker.HasExited -and -not $worker.WaitForExit(1000)){throw 'Standard-user setup timed out.'}
         if($worker.ExitCode -ne 0 -or $safe -cnotcontains 'PASS: genuine Core setup, current-user Cafe shortcut and real managed Cafe window.'){
             throw 'Standard-user test failed or did not report the required observation.'
         }
+        $extraReceipt=if($Scenario -ceq 'Update'){'PASS: genuine newer Core UI launched and confirmed with prior verified version retained.'}
+            elseif($Scenario -ceq 'Rollback'){'PASS: genuine next Core failed its Windows launch and the prior verified UI reopened without retry.'}
+            else{$null}
+        if($extraReceipt -and $safe -cnotcontains $extraReceipt){throw 'Missing required genuine two-version observation.'}
     }finally{
         if(-not $worker.HasExited){$worker.Kill();$null=$worker.WaitForExit(3000)}
         $worker.Dispose()

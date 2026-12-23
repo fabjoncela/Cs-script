@@ -1,0 +1,100 @@
+
+function Invoke-HostedCoreUpgradeTrial([string]$Scenario,[string]$BeforeVersion,[string]$BeforeSource,[string]$NextSource,
+                                      [string]$RepoPath,[string]$TestInputs,[string]$Owner,[hashtable]$TrustInputs) {
+    if($Scenario -cnotin @('Update','Rollback') -or $NextSource -cnotmatch '\A[a-f0-9]{40}\z'){
+        throw 'Expected an approved hosted two-release trial.'
+    }
+    $nextVersion='2026.12.22.3'
+    $trustSetup=Join-Path $TestInputs 'next-setup'
+    $nextRuntime=Join-Path $TestInputs 'next-runtime'
+    $ta=$TrustInputs.Clone();$ta.Version=$nextVersion
+    $nextProof=Invoke-CafeTrustedCoreSetupUpdate @ta -ArchivePath (Join-Path $trustSetup 'cafe-core-setup.zip') -ProofPath (Join-Path $trustSetup 'core-setup-proof.jsonl') -ApprovedSourceSha $NextSource
+    if($nextProof.Status -cne 'CoreSetupProofVerifiedNotInstalled'){throw 'Next setup proof was not independently verified.'}
+    Write-Host 'PHASE: genuine next Core release proof verified'
+    $update=@{Family='Core';Version=$nextVersion;MinimumVersion=$BeforeVersion;SourceSha=$NextSource;ReleaseDirectory=$nextRuntime}
+    foreach($key in $ta.Keys){if($key -cne 'Version'){$update[$key]=$ta[$key]}}
+    $rt=Import-Module -Name (Join-Path $RepoPath 'launcher\managed\CafeManagedGitHubRuntimeAttestation.psm1') -DisableNameChecking -PassThru
+    $slot=& $rt {
+        param($p)
+        $approved=Open-CafeGitHubRuntimeInputs @p
+        $destination=Get-CafePublishedRuntimeIntakeRoot 'Core'
+        Write-CafeVerifiedRuntimeStage $destination $approved $p $true
+    } $update
+    if($slot.Status -cne 'ProofVerifiedSlotNotActivated' -or $slot.Version -cne $nextVersion -or
+       $slot.SourceSha -cne $NextSource -or [IO.File]::Exists((Join-Path $slot.Directory 'HomeRemote.ps1'))){
+        throw 'Staged next Core slot was not authenticated or included Home.'
+    }
+    $managed=Join-Path ([Environment]::GetFolderPath([Environment+SpecialFolder]::LocalApplicationData)) 'CafeLauncher\Managed'
+    $desk=Import-Module -Name (Join-Path $managed 'github-core\launcher\managed\CafeManagedGitHubCoreFirstInstall.psm1') -DisableNameChecking -PassThru
+    $ipath=Join-Path $managed 'github-core\trust'
+    $approval=@{Family='Core';Version=$BeforeVersion;MinimumVersion='2026.12.19.14';ApprovedSourceSha=$BeforeSource;
+        VerifierPath=(Join-Path $ipath 'gh.exe');TrustedRootPath=(Join-Path $ipath 'trusted-root.jsonl');
+        IndependentVerifierSha256=$TrustInputs.IndependentVerifierSha256;IndependentRootSha256=$TrustInputs.IndependentRootSha256}
+    $watcher=(Get-Item Function:\Start-HostedCoreWindowObserver).ScriptBlock
+    $result=& $desk {
+        param($store,$ownerSid,$p,$version,$source,$caseName,$observer)
+        $state=New-CoreStateContext $store $p $ownerSid
+        $controller=[IO.FileStream]::new((Join-Path $store 'github-core-desktop.lock'),'OpenOrCreate','ReadWrite','None')
+        $case=@{TrialCount=0;FailedLaunch=$false}
+        $observed=[Collections.Generic.List[string]]::new()
+        try{
+            $answer=Invoke-CoreDesktopSelection $state $p {
+                param($policy,$v,$s) Open-CoreDesktopSlot $policy $v $s
+            } {
+                param($policy,$high)
+                if((Get-CoreVersion $version) -le (Get-CoreVersion $high)){return 'UpToDate'}
+                # Substitute only delivery. Boot and updates reopen and verify the
+                # actual official staged proof, then run the normal selection code.
+                Open-CoreDesktopSlot $policy $version $source
+            } {
+                param($old,$new)
+                $case.TrialCount++
+                return $true # explicit Yes for this disposable fixture
+            } {
+                param($selected)
+                if($caseName -ceq 'Rollback' -and $selected.Version -ceq $version){
+                    # Induce a real failed CreateFile in the exact verified child
+                    # without altering its binary, proofs, or the production locator.
+                    $testLock=Join-Path $store 'hosted-failed-trial-window.lock'
+                    $held=[IO.FileStream]::new($testLock,'OpenOrCreate','ReadWrite','None')
+                    try{if(Invoke-CoreLauncherChild $selected $testLock){throw 'Expected a real Windows window-lock failure.'}}
+                    finally{$held.Dispose()}
+                    $case.FailedLaunch=$true
+                    return $false
+                }
+                $watch=& $observer $selected.LauncherPath $ownerSid
+                try{
+                    if(-not (Invoke-CoreLauncherChild $selected (Join-Path $store 'github-core-live-window.lock')) -or
+                       (Receive-Job -Job $watch -Wait) -cne 'ObservedVerifiedCafeWindow'){throw 'Verified desktop did not run and close.'}
+                    $observed.Add($selected.Version)
+                    return $true
+                }finally{Remove-Job -Job $watch -Force}
+            } {$true}
+            $selected=Read-CoreState $state
+            if($caseName -ceq 'Update'){
+                if($answer -cne 'Updated' -or $selected.Active -cne $version -or $selected.Source -cne $source -or
+                   $selected.Previous -cne $p.Version -or $selected.PreviousSource -cne $p.ApprovedSourceSha -or
+                   $selected.High -cne $version -or ($observed -join ',') -cne $version -or $case.TrialCount -ne 1){
+                    throw 'After Yes the newly verified UI/version was not committed.'
+                }
+                return 'PASS: genuine newer Core UI launched and confirmed with prior verified version retained.'
+            }
+            if($answer -cne 'PreviousKept' -or -not $case.FailedLaunch -or $case.TrialCount -ne 1 -or
+               $selected.Active -cne $p.Version -or $selected.Source -cne $p.ApprovedSourceSha -or $selected.High -cne $version -or
+               ($observed -join ',') -cne $p.Version){throw 'Failed launch did not restore the real previous Cafe UI.'}
+            $again=Invoke-CoreDesktopSelection $state $p {
+                param($policy,$v,$s) Open-CoreDesktopSlot $policy $v $s
+            } {
+                param($policy,$high)
+                if($high -cne $version){throw 'Rollback lost its attempted floor.'}
+                return 'UpToDate'
+            } {throw 'Failed version unexpectedly prompted again.'} {
+                param($selected)
+                return ($selected.Version -ceq $p.Version -and $selected.SourceSha -ceq $p.ApprovedSourceSha)
+            } {$true}
+            if($again -cne 'Closed'){throw 'Previous proof could not be reopened after failure.'}
+            return 'PASS: genuine next Core failed its Windows launch and the prior verified UI reopened without retry.'
+        }finally{$controller.Dispose()}
+    } $managed $Owner $approval $nextVersion $NextSource $Scenario $watcher
+    Write-Host $result
+}
