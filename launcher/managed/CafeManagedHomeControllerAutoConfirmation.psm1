@@ -13,23 +13,26 @@ function Complete-CafeControllerAutoConfirmedArchive($Context,[IO.FileStream]$Lo
         if(-not [IO.File]::Exists($claimPath)){return 'NoAutoClaim'}
         # Called only after the exact new controller accepted a fresh
         # no-job paired health poll, matching and archiving the review.
-        if(-not (& $Commands.Gate $StillOwns) -or $Review.schema -ne 2 -or
-           $Review.items.Count -ne 4 -or $Review.route -cne $Route){return 'AutoConfirmationReviewMismatch'}
+        $schema=[int]$Review.schema
+        $count=if($schema -eq 2){4}elseif($schema -eq 3 -and $Commands.ContainsKey('V3') -and $Commands.V3){6}else{0}
+        if(-not (& $Commands.Gate $StillOwns) -or $count -eq 0 -or
+           $Review.items.Count -ne $count -or $Review.route -cne $Route){return 'AutoConfirmationReviewMismatch'}
         $candidateSha=$Review.items[0].after
         if($Restored){
             if($Review.items[0].before -cne $Controller){return 'AutoConfirmationReviewMismatch'}
-            $archive=Join-Path $root ('github-home-controller-restored-'+$candidateSha+'.v2')
+            $archive=Join-Path $root ('github-home-controller-restored-'+$candidateSha+'.v'+$schema)
         }else{
             if($candidateSha -cne $Controller){return 'AutoConfirmationReviewMismatch'}
-            $archive=Join-Path $root ('github-home-controller-rebind-history-'+$Controller+'.v2')
+            $archive=Join-Path $root ('github-home-controller-rebind-history-'+$Controller+'.v'+$schema)
         }
         & $Commands.Assert $archive
         $archived=& $Commands.ReadReview $Context $archive $Commands
-        if($archived.id -cne $Review.id -or $archived.schema -ne 2 -or $archived.items.Count -ne 4 -or
+        if($archived.id -cne $Review.id -or $archived.schema -ne $schema -or $archived.items.Count -ne $count -or
            $archived.route -cne $Route -or $archived.items[0].after -cne $candidateSha){return 'AutoConfirmationArchiveMismatch'}
         if($Restored){
+            if($schema -eq 3 -and -not (& $Commands.V3RestoredMatch $Context $archived $Route $Controller)){return 'AutoConfirmationArchiveMismatch'}
             if($archived.items[0].before -cne $Controller -or (& $Commands.PairDigest $Context $Commands) -cne $archived.pair){return 'AutoConfirmationArchiveMismatch'}
-            $targets=& $Commands.Targets $Context 2
+            $targets=& $Commands.Targets $Context $schema
             for($i=0;$i -lt $targets.Count;$i++){
                 $oldBytes=[Convert]::FromBase64String($archived.items[$i].old)
                 if((& $Commands.Hash $oldBytes) -cne $archived.items[$i].before -or

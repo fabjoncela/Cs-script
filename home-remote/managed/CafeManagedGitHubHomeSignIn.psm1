@@ -602,7 +602,7 @@ function Open-CafeCommittedGitHubHomeAtSignIn {
     # Boot arguments do not select a release or grant permission to run one.
     if(-not (Test-CafeHomeHandoffOwner $PairedUserSid) -or $env:CAFE_LAUNCHER_TEST_MODE -ceq '1'){return 'NotAuthorized'}
     $held=$null
-    $routeLock=$null
+    $routeLock=$null;$centerReview=$null
     try{
         $context=Get-CafeHomeSignInJournalContext
         $lockPath=Join-Path $context.Root 'github-home-handoff.lock'
@@ -612,13 +612,16 @@ function Open-CafeCommittedGitHubHomeAtSignIn {
         & $script:Core {param($p) Assert-CafeManagedPath $p -MayBeMissing} $pending
         if([IO.File]::Exists($pending)){return 'RecoveryRequired'}
         $rebindReview=Join-Path $context.Root 'github-home-controller-rebind.v2'
-        & $script:Core {param($p) Assert-CafeManagedPath $p -MayBeMissing} $rebindReview
+        $rebindV3=Join-Path $context.Root 'github-home-controller-rebind.v3'
+        & $script:Core {param($a,$b) Assert-CafeManagedPath $a -MayBeMissing;Assert-CafeManagedPath $b -MayBeMissing} $rebindReview $rebindV3
+        $inV3=[IO.File]::Exists($rebindV3)
+        if($inV3 -and ($InspectOnly -or [IO.File]::Exists($rebindReview))){return 'RecoveryRequired'}
         $active=Join-Path $context.Root 'github-home-active.v1'
         & $script:Core {param($p) Assert-CafeManagedPath $p -MayBeMissing} $active
         if(-not [IO.File]::Exists($active)){
             # An authenticated recovery journal without its commit is not a
             # legacy install. Never fall back while the task could be switched.
-            if([IO.File]::Exists($context.File)){return 'RecoveryRequired'}
+            if([IO.File]::Exists($context.File) -or $inV3){return 'RecoveryRequired'}
             return 'NoGitHubEnrollment'
         }
         # The protected receipt is deliberately distinct from candidate proof
@@ -643,9 +646,9 @@ function Open-CafeCommittedGitHubHomeAtSignIn {
         if($record.Contains('autoUpdates') -and $record.autoUpdates -eq $true){
             $updateModule=Import-Module (Join-Path $PSScriptRoot 'CafeManagedGitHubHomeUpdateState.psm1') -DisableNameChecking -PassThru
             $selection=& $updateModule {Get-Command Update-CafeGitHubHomeSelection -CommandType Function}
-            $readOperation=if($InspectOnly){'Read'}else{'Rollback'}
+            $readOperation=if($InspectOnly -or $inV3){'Read'}else{'Rollback'}
             $pendingState=& $selection -Root $context.Root -Lock $routeLock -Enrollment $record -Operation $readOperation
-            if($InspectOnly -and $pendingState.Pending){return 'RecoveryRequired'}
+            if(($InspectOnly -or $inV3) -and $pendingState.Pending){return 'RecoveryRequired'}
             $pickVersion=$pendingState.Active
             $pickSource=$pendingState.Source
         }
@@ -660,8 +663,17 @@ function Open-CafeCommittedGitHubHomeAtSignIn {
         $position=Get-Command Get-CafeHomeSignInPosition -CommandType Function
         $stillOwnsRoute={ (& $position $routes $before) -ceq 'Managed' }.GetNewClosure()
         $ready=[pscustomobject]@{Status='BootRuntimeVerifiedHeld';Slot=$held;HandoffLock=$routeLock;
-            Record=$record;UpdateState=$pendingState;ControllerReview=$inControllerReview;StillOwnsRoute=$stillOwnsRoute;UpdateTrial=$null;IdleUpdatePoll=$null}
-        if($inControllerReview){
+            Record=$record;UpdateState=$pendingState;ControllerReview=($inControllerReview -or $inV3);StillOwnsRoute=$stillOwnsRoute;UpdateTrial=$null;IdleUpdatePoll=$null;CenterReview=$null}
+        if($inV3){
+            if(-not $pendingState){return 'RecoveryRequired'}
+            $pair=Get-CafeControllerPairDigest $context
+            $v3=Import-Module (Join-Path $PSScriptRoot '../../launcher/managed/CafeManagedHomeControllerCenterRebind.psm1') -PassThru -DisableNameChecking
+            $centerReview=& $v3 {param($r,$l,$o,$p,$route,$h,$g) Open-CafeCenterV3BootReview $r $l $o $p $route $h $g} $context.Root $routeLock $PairedUserSid $pair $before.after $AuthenticatedControllerSha256 $stillOwnsRoute
+            if(-not $centerReview){return 'RecoveryRequired'}
+            $ready.CenterReview=$centerReview
+            $ready.UpdateTrial=New-CafeControllerCenterV3MaintenanceTrial $context $centerReview $pickVersion $pickSource $stillOwnsRoute $routeLock
+            if(-not $ready.UpdateTrial){return 'RecoveryRequired'}
+        }elseif($inControllerReview){
             if(-not $pendingState){return 'RecoveryRequired'}
             $ready.UpdateTrial=New-CafeControllerMaintenanceTrial $context $review $before.after $AuthenticatedControllerSha256 $pickVersion $pickSource $stillOwnsRoute $routeLock
         }elseif(-not $InspectOnly){
@@ -677,13 +689,13 @@ function Open-CafeCommittedGitHubHomeAtSignIn {
             }
         }
         $ready|Add-Member -MemberType ScriptMethod -Name Dispose -Value {
-            try{$this.Slot.Dispose()}finally{$this.HandoffLock.Dispose()}
+            try{$this.Slot.Dispose()}finally{try{if($this.CenterReview){$this.CenterReview.CenterLock.Dispose()}}finally{$this.HandoffLock.Dispose()}}
         }
         $held=$null
-        $routeLock=$null
+        $routeLock=$null;$centerReview=$null
         return $ready
     }catch{return 'RecoveryRequired'}
-    finally{try{if($held){$held.Dispose()}}finally{if($routeLock){$routeLock.Dispose()}}}
+    finally{try{if($held){$held.Dispose()}}finally{try{if($centerReview){$centerReview.CenterLock.Dispose()}}finally{if($routeLock){$routeLock.Dispose()}}}}
 }
 
 
@@ -892,7 +904,7 @@ function Request-CafeCommittedGitHubHomeLocalControl {
         $ctx=Get-CafeHomeSignInJournalContext
         $activity=Enter-CafeManagedActivityFence -Root $ctx.Root
         if(-not $activity -or -not (Test-CafeManagedCS2Idle) -or -not (Test-CafeGitHubHomeDesktopFree $ctx.Root)){return 'LocalQuitDeferred'}
-        foreach($leaf in @('github-home-handoff.pending','github-home-controller-rebind.v2','desktop-handoff-in-doubt.json','desktop-local-in-doubt.lock')){
+        foreach($leaf in @('github-home-handoff.pending','github-home-controller-rebind.v2','github-home-controller-rebind.v3','desktop-handoff-in-doubt.json','desktop-local-in-doubt.lock')){
             $guard=Join-Path $ctx.Root $leaf
             & $script:Core {param($p) Assert-CafeManagedPath $p -MayBeMissing} $guard
             if([IO.File]::Exists($guard)){return 'RecoveryRequired'}
@@ -966,15 +978,27 @@ function Read-CafeAutoControllerClaimForRecovery($Context,$Commands){
 }
 function New-CafeControllerAutoRestorationTrial($Context,[IO.FileStream]$Lock,[string]$Route,[string]$Controller,
     [string]$Version,[string]$Source,[scriptblock]$StillOwns){
+    $centerLock=$null;$keep=$false
     try{
         $commands=Get-CafeControllerReviewCommands
         $claim=Read-CafeAutoControllerClaimForRecovery $Context $commands
         if(-not $claim -or $claim.CurrentSha -cne $Controller){return}
         $path=Join-Path $Context.Root ('github-home-controller-restored-'+$claim.CandidateSha+'.v2')
-        & $commands.Assert $path -MayBeMissing
+        $v3path=Join-Path $Context.Root ('github-home-controller-restored-'+$claim.CandidateSha+'.v3')
+        & $commands.Assert $path -MayBeMissing; & $commands.Assert $v3path -MayBeMissing
+        $schema=2;$count=4
+        if([IO.File]::Exists($v3path)){
+            if([IO.File]::Exists($path)){return}
+            $path=$v3path;$schema=3;$count=6
+            $commands=Get-CafeControllerCenterV3Commands
+            $centerPath=Join-Path ([IO.Path]::GetDirectoryName($Context.Root)) 'ControlCenter\install.lock'
+            & $commands.Assert $centerPath
+            $centerLock=[IO.FileStream]::new($centerPath,'Open','ReadWrite','None')
+        }
         if(-not [IO.File]::Exists($path)){return}
         $review=& $commands.ReadReview $Context $path $commands
-        if($review.schema -ne 2 -or $review.items.Count -ne 4 -or $review.route -cne $Route -or
+        if($schema -eq 3 -and -not (& $commands.V3RestoredMatch $Context $review $Route $Controller)){return}
+        if($review.schema -ne $schema -or $review.items.Count -ne $count -or $review.route -cne $Route -or
            $review.items[0].before -cne $Controller -or $review.items[0].after -cne $claim.CandidateSha -or
            (& $commands.PairDigest $Context $commands) -cne $claim.Pair){return}
         $auto=Import-Module (Join-Path $PSScriptRoot '../../launcher/managed/CafeManagedHomeControllerAutoConfirmation.psm1') -DisableNameChecking -PassThru
@@ -998,10 +1022,13 @@ function New-CafeControllerAutoRestorationTrial($Context,[IO.FileStream]$Lock,[s
             # pending optional receipt must not strand the working tray.
             # No future auto trial is allowed while its claim remains.
             $diagnostic.Code='Confirmed';$diagnostic.Phase='RestoredHealth'
+            if($centerLock){$centerLock.Dispose()}
             return $true
         }.GetNewClosure()
+        $keep=$true
         return @{Nonce=$nonce;Confirm=$confirm;MaintenanceDiagnostic=$diagnostic}
     }catch{return}
+    finally{if(-not $keep -and $centerLock){$centerLock.Dispose()}}
 }
 
 function New-CafeControllerAutoDeferralTrial($Context,[IO.FileStream]$Lock,[string]$Route,[string]$Controller,
@@ -1040,13 +1067,22 @@ function New-CafeControllerAutoDeferralTrial($Context,[IO.FileStream]$Lock,[stri
     }catch{return}
 }
 function Repair-CafeControllerAutoConfirmedArchive($Context,[IO.FileStream]$Lock,[string]$Route,[string]$Controller,[scriptblock]$StillOwns){
+    $centerLock=$null
     try{
         $commands=Get-CafeControllerReviewCommands
         $claim=Join-Path $Context.Root 'github-home-controller-claim.v1'
         & $commands.Assert $claim -MayBeMissing
         if(-not [IO.File]::Exists($claim)){return 'NoAutoClaim'}
         $archive=Join-Path $Context.Root ('github-home-controller-rebind-history-'+$Controller+'.v2')
-        & $commands.Assert $archive -MayBeMissing
+        $v3path=Join-Path $Context.Root ('github-home-controller-rebind-history-'+$Controller+'.v3')
+        & $commands.Assert $archive -MayBeMissing; & $commands.Assert $v3path -MayBeMissing
+        if([IO.File]::Exists($v3path)){
+            if([IO.File]::Exists($archive)){return 'AutoConfirmationRecoveryRequired'}
+            $archive=$v3path;$commands=Get-CafeControllerCenterV3Commands
+            $centerPath=Join-Path ([IO.Path]::GetDirectoryName($Context.Root)) 'ControlCenter\install.lock'
+            & $commands.Assert $centerPath
+            $centerLock=[IO.FileStream]::new($centerPath,'Open','ReadWrite','None')
+        }
         if(-not [IO.File]::Exists($archive)){return 'AutoConfirmationRecoveryRequired'}
         $review=& $commands.ReadReview $Context $archive $commands
         $auto=Import-Module (Join-Path $PSScriptRoot '../../launcher/managed/CafeManagedHomeControllerAutoConfirmation.psm1') -DisableNameChecking -PassThru
@@ -1059,6 +1095,7 @@ function Repair-CafeControllerAutoConfirmedArchive($Context,[IO.FileStream]$Lock
         }
         return $result
     }catch{return 'AutoConfirmationRecoveryRequired'}
+    finally{if($centerLock){$centerLock.Dispose()}}
 }
 
 function Read-CafeVerifiedGitHubHomeTray($slot,[string]$ExpectedDirectory) {
@@ -1236,7 +1273,7 @@ function Get-CafeControllerIdleMonitorPolicy($Boot){
            -not (& $Boot.StillOwnsRoute) -or (Get-CafeHomeStartupPreferenceFromBoot $Boot Read) -cne 'Enabled'){return}
         $root=[IO.Path]::GetDirectoryName($Boot.HandoffLock.Name)
         $ctx=@{Root=$root}
-        foreach($leaf in @('github-home-controller-intent.v1','github-home-controller-claim.v1','github-home-controller-helper-migration.v1','github-home-controller-rebind.v2','github-home-handoff.pending')){
+        foreach($leaf in @('github-home-controller-intent.v1','github-home-controller-claim.v1','github-home-controller-helper-migration.v1','github-home-controller-rebind.v2','github-home-controller-rebind.v3','github-home-handoff.pending')){
             $path=Join-Path $root $leaf
             & $script:Core {param($p) Assert-CafeManagedPath $p -MayBeMissing} $path
             if([IO.File]::Exists($path)){return}
@@ -2489,7 +2526,7 @@ function Invoke-CafeCommittedGitHubHomeDesktop {
         $active=Join-Path $root 'github-home-active.v1'
         & $script:Core {param($p) Assert-CafeManagedPath $p -MayBeMissing} $active
         if(-not [IO.File]::Exists($active)){
-            if([IO.File]::Exists($context.File)){return 'RecoveryRequired'}
+            if([IO.File]::Exists($context.File) -or [IO.File]::Exists((Join-Path $root 'github-home-controller-rebind.v3'))){return 'RecoveryRequired'}
             return 'NoGitHubEnrollment'
         }
         if(-not (Test-CafeManagedCS2Idle)){return 'CS2Running'}
@@ -2499,7 +2536,7 @@ function Invoke-CafeCommittedGitHubHomeDesktop {
             if(-not (Test-CafeManagedCS2Idle)){return 'CS2Running'}
             return 'Busy'
         }
-        foreach($leaf in @('github-home-handoff.pending','github-home-controller-rebind.v2','desktop-handoff-in-doubt.json','desktop-local-in-doubt.lock')){
+        foreach($leaf in @('github-home-handoff.pending','github-home-controller-rebind.v2','github-home-controller-rebind.v3','desktop-handoff-in-doubt.json','desktop-local-in-doubt.lock')){
             $guard=Join-Path $root $leaf
             & $script:Core {param($p) Assert-CafeManagedPath $p -MayBeMissing} $guard
             if([IO.File]::Exists($guard)){return 'RecoveryRequired'}
@@ -3063,6 +3100,9 @@ function Invoke-CafeControllerRebindFileSet($Context,$Plan,[byte[]]$Image,[strin
     $marker=Join-Path $Context.Root 'github-home-handoff.pending'
     $v1=Join-Path $Context.Root 'github-home-controller-rebind.v1'
     $v2=Join-Path $Context.Root 'github-home-controller-rebind.v2'
+    $v3=Join-Path $Context.Root 'github-home-controller-rebind.v3'
+    & $script:Core {param($p) Assert-CafeManagedPath $p -MayBeMissing} $v3
+    if([IO.File]::Exists($v3)){return 'RecoveryRequired'}
     $recovery=if($version -eq 2){$v2}else{$v1}
     $core=$script:Core
     & $core {param($m,$r,$r2) Assert-CafeManagedPath $m -MayBeMissing; Assert-CafeManagedPath $r -MayBeMissing; Assert-CafeManagedPath $r2 -MayBeMissing} $marker $v1 $v2
@@ -3345,6 +3385,58 @@ function Invoke-CafeControllerMaintenanceConfirmation($TrialState,[string]$Check
     }
 }
 
+# Capture distinct v3 review commands. A v2 archive never becomes a v3
+# receipt and existing v2 verification remains unchanged.
+function Get-CafeControllerCenterV3Commands {
+    $commands=Get-CafeControllerReviewCommands
+    $v3=Import-Module (Join-Path $PSScriptRoot '../../launcher/managed/CafeManagedHomeControllerCenterRebind.psm1') -PassThru -DisableNameChecking
+    $read=& $v3 {Get-Command Read-CafeCenterV3Record -CommandType Function}
+    $position=& $v3 {Get-Command Get-CafeCenterV3Position -CommandType Function}
+    $gate=& $v3 {Get-Command Test-CafeCenterV3ReviewGate -CommandType Function}
+    $targets=& $v3 {Get-Command Get-CafeCenterRebindV3Targets -CommandType Function}
+    $commands.V3=$true
+    $commands.V3RestoredMatch={param($c,$r,$route,$controller) return ($r.schema -eq 3 -and $r.items[0].before -ceq $controller -and (& $position $c.Root $r) -ceq 'AllOld' -and (& $gate $c.Root $r $r.owner $r.pair $route {$true}))}.GetNewClosure()
+    $commands.ReadReview={param($c,$f,$x,$d) & $read $c.Root $f}.GetNewClosure()
+    $commands.MatchReview={
+        param($c,$r,$route,$controller,$x)
+        return ($r.schema -eq 3 -and $r.items.Count -eq 6 -and $r.items[0].after -ceq $controller -and
+            (& $position $c.Root $r) -ceq 'AllNew' -and (& $gate $c.Root $r $r.owner $r.pair $route {$true}))
+    }.GetNewClosure()
+    $commands.Targets={param($c,$version) if($version -eq 3){& $targets $c.Root}else{throw 'Expected v3 targets'}}.GetNewClosure()
+    return $commands
+}
+function New-CafeControllerCenterV3MaintenanceTrial($Context,$ReviewContext,[string]$Version,[string]$Source,[scriptblock]$StillOwns,[IO.FileStream]$Lock){
+    try{
+        $commands=Get-CafeControllerCenterV3Commands
+        $v3=Import-Module (Join-Path $PSScriptRoot '../../launcher/managed/CafeManagedHomeControllerCenterRebind.psm1') -PassThru -DisableNameChecking
+        $commit=& $v3 {Get-Command Confirm-CafeCenterRebindV3 -CommandType Function}
+        $auto=Import-Module (Join-Path $PSScriptRoot '../../launcher/managed/CafeManagedHomeControllerAutoConfirmation.psm1') -PassThru -DisableNameChecking
+        $finalize=& $auto {Get-Command Complete-CafeControllerAutoConfirmedArchive -CommandType Function}
+        $nonce=[guid]::NewGuid().ToString('N')+[guid]::NewGuid().ToString('N')
+        $start=[DateTime]::UtcNow.Ticks
+        $once=@{Confirmed=$false}
+        $diagnostic=@{Code='CallbackNotInvoked';Phase='NotStarted';ExceptionType='None';ExceptionCategory='None';AutoSelection='Pending'}
+        $confirm={
+            param($v,$s,$n,[long]$t,[int]$p)
+            $now=[DateTime]::UtcNow.Ticks
+            if($once.Confirmed -or $v -cne $Version -or $s -cne $Source -or $n -cne $nonce -or
+               $p -ne $PID -or $t -lt $start -or $t -gt $now -or ($now-$t) -gt [TimeSpan]::FromSeconds(30).Ticks -or
+               -not (& $commands.Gate $StillOwns)){return $false}
+            try{
+                $result=& $commit $Context.Root $Lock $ReviewContext.CenterLock $ReviewContext.Owner $ReviewContext.Pair $ReviewContext.Route $ReviewContext.Controller $StillOwns
+                if($result -cne 'V3ControllerConfirmed'){return $false}
+                $once.Confirmed=$true
+                try{
+                    $diagnostic.AutoSelection=& $finalize $Context $Lock $ReviewContext.Review $ReviewContext.Route $ReviewContext.Controller $StillOwns $commands
+                }catch{$diagnostic.AutoSelection='AutoConfirmationRecoveryRequired'}
+                $diagnostic.Code='Confirmed';$diagnostic.Phase='ArchiveCommitted'
+                $ReviewContext.CenterLock.Dispose()
+                return $true
+            }catch{return $false}
+        }.GetNewClosure()
+        return @{Nonce=$nonce;Confirm=$confirm;MaintenanceDiagnostic=$diagnostic}
+    }catch{return}
+}
 function New-CafeControllerMaintenanceTrial($Context,$Review,[string]$Route,[string]$Controller,[string]$Version,[string]$Source,[scriptblock]$StillOwns,[IO.FileStream]$Lock){
     # Capture the private FunctionInfo itself, just like the working runtime
     # update callback. The tray script need not resolve a module or function.
@@ -3665,6 +3757,28 @@ function Invoke-CafePublishedHomeControllerRebind {
         Write-CafeHomeControllerMaintenanceDiagnostic $context $Operation $step 'Ready'
         if($Operation -ceq 'Restore'){
             $step='RestoreFileSet'
+            $v3path=Join-Path $context.Root 'github-home-controller-rebind.v3'
+            & $script:Core {param($p) Assert-CafeManagedPath $p -MayBeMissing} $v3path
+            if([IO.File]::Exists($v3path)){
+                $commands=Get-CafeControllerCenterV3Commands
+                $v2path=Join-Path $context.Root 'github-home-controller-rebind.v2'
+                & $commands.Assert $v2path -MayBeMissing
+                if([IO.File]::Exists($v2path)){return 'RecoveryRequired'}
+                $claim=Read-CafeAutoControllerClaimForRecovery $context $commands
+                $review=& $commands.ReadReview $context $v3path $commands
+                $pair=Get-CafeControllerPairDigest $context
+                if(-not $claim -or $claim.Owner -cne $PairedUserSid -or $claim.Pair -cne $pair -or
+                   $claim.CurrentSha -cne $PreviousControllerSha256 -or $claim.CandidateSha -cne $review.items[0].after){return 'RecoveryRequired'}
+                $centerPath=Join-Path ([IO.Path]::GetDirectoryName($context.Root)) 'ControlCenter\install.lock'
+                & $commands.Assert $centerPath
+                $center=[IO.FileStream]::new($centerPath,'Open','ReadWrite','None')
+                try{
+                    $v3=Import-Module (Join-Path $PSScriptRoot '../../launcher/managed/CafeManagedHomeControllerCenterRebind.psm1') -PassThru -DisableNameChecking
+                    $restored=& $v3 {param($r,$h,$c,$o,$p,$route,$prev,$g) Restore-CafeCenterRebindV3 $r $h $c $o $p $route $prev $g} $context.Root $handoff $center $PairedUserSid $pair $observed $PreviousControllerSha256 $gate
+                    if($restored -ceq 'V3PreviousControllerRestored'){return 'PreviousControllerRestored'}
+                    return 'RecoveryRequired'
+                }finally{$center.Dispose()}
+            }
             $result=Restore-CafeControllerRebindFileSet $context $gate $observed $PreviousControllerSha256
             Write-CafeHomeControllerMaintenanceDiagnostic $context $Operation $step $result
             if($gateStatus.Reason -cne 'Ready'){Write-CafeHomeControllerMaintenanceDiagnostic $context $Operation 'IdleGate' $gateStatus.Reason $gateStatus.Failure}

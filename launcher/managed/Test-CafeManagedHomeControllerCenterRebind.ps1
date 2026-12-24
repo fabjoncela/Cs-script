@@ -15,7 +15,9 @@ try{
     & $m {
         param($r,$h,$c,$owner,$pair)
         $targets=Get-CafeCenterRebindV3Targets $r
-        $plan=@{Status='ExactSameCapabilityRebindPlan';Owner=$owner;Pair=$pair;Route='fixture route';Before=@();Replacement=@();
+        $initialCenter=Join-Path ([IO.Path]::GetDirectoryName($r)) 'ControlCenter\CafeControlCenter.ps1'
+        [IO.File]::WriteAllText($initialCenter,'inert fixture companion')
+        $plan=@{Status='ExactSameCapabilityRebindPlan';Owner=$owner;Pair=$pair;Route='fixture route';Before=@();Replacement=@();CompanionDigest=(Get-CafeCenterV3Digest (Read-CafeCenterV3Bytes $initialCenter 128KB));
             Capabilities='Open,Start,Quit,Pause,Resume,MaintenanceEnable,MaintenanceDisable,StartupEnable,StartupDisable,CheckUpdate'}
         for($i=0;$i -lt 6;$i++){
             $old=[byte[]](($i+1)..($i+128))

@@ -673,3 +673,24 @@ independent proof boundary mocked in test; genuine attested companion
 compatibility and actual native task transaction/boot/restore integration
 still required. In particular the existing v2 controller does NOT consume
 v3 journal and must not stage via this standalone module.
+
+V3 candidate boot and recovery integration (source only): candidate boot
+recognizes distinct v3 journal (never ambiguous v2+v3), refuses Inspect
+while unconfirmed, retains exact six-file/companion digest under canonical
+Center lock and existing Home handoff, blocks ordinary runtime updates.
+Exact paired fresh runtime callback captures v3 review commands and
+commits archive, then existing protected automatic controller selection
+under the appropriate v3 schema; interruption recovers the exact same
+archive and preserves state. V3 exact restoration adapter requires
+automatic claim matching old/new controller and current pair/route,
+retains Center lock, restores six targets then old runtime's distinct
+fresh health callback finalizes prior controller without lowering attempted
+floor. StageAndCheck observation recognizes distinct v2/v3 pending/archive
+states and refuses conflicts. Existing v2 staging/desktop/other binding
+routes refuse v3 unresolved journal. Native separate-file v3 candidate
+and restored callbacks passed, wrong nonce refused, interrupted commit
+recovered; existing v2 and deferral/retained startup/helper tests pass.
+Current installed CC remains incompatible (41 resources), source auto
+candidate has 48 script resources + marker. No actual stage adapter can
+create v3 until independent compatible companion proof, exact old history
+and prepared plan are wired and genuine native end-to-end tested.

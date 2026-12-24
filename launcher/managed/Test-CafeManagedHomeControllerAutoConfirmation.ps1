@@ -1,5 +1,5 @@
 #Requires -Version 5.1
-param([switch]$RestoreFixture,[switch]$DeferralFixture)
+param([switch]$RestoreFixture,[switch]$DeferralFixture,[switch]$CenterFixture)
 Set-StrictMode -Version Latest
 $ErrorActionPreference='Stop'
 $area=Join-Path ([IO.Path]::GetTempPath()) ('CafeAutoConfirmFixture-'+[guid]::NewGuid().ToString('N'))
@@ -50,6 +50,72 @@ try{
     } $root $lock $lease $owner $pair $old $new $routeDigest $previousState
     $stage=& $auto {param($r,$l,$p,$route) Use-CafeControllerAutoClaimForStage $r $l $p.Id $p.Owner $p.Pair $p.CurrentSha $route $p.CandidateVersion $p.CandidateSource $p.CandidateSha} $root $lock $plan $route
     if(-not $stage){throw 'Fixture exact Stage claim failed.'}
+    if($CenterFixture){
+        $centerDir=Join-Path $area 'ControlCenter'
+        $null=[IO.Directory]::CreateDirectory($centerDir)
+        foreach($file in @('CafeControlCenter.ps1','home-control.v1','home-auto-rebind-consent.v1')){[IO.File]::WriteAllText((Join-Path $centerDir $file),'inert center fixture')}
+        $centerLock=[IO.FileStream]::new((Join-Path $centerDir 'install.lock'),'CreateNew','ReadWrite','None')
+        $lease.Dispose();$lease=$null
+        $v3=Import-Module (Join-Path $PSScriptRoot 'CafeManagedHomeControllerCenterRebind.psm1') -PassThru -DisableNameChecking
+        try{
+            $staged=& $v3 {
+                param($r,$h,$c,$o,$pair,$route,$image)
+                $files=Get-CafeCenterRebindV3Targets $r
+                $plan=@{Status='ExactSameCapabilityRebindPlan';Owner=$o;Pair=$pair;Route=$route;Before=@();Replacement=@();
+                    Capabilities='Open,Start,Quit,Pause,Resume,MaintenanceEnable,MaintenanceDisable,StartupEnable,StartupDisable,CheckUpdate';
+                    CompanionDigest=(Get-CafeCenterV3Digest (Read-CafeCenterV3Bytes (Join-Path ([IO.Path]::GetDirectoryName($r)) 'ControlCenter\CafeControlCenter.ps1') 128KB))}
+                for($i=0;$i -lt $files.Count;$i++){
+                    $plan.Before+=Get-CafeCenterV3Digest (Read-CafeCenterV3Bytes $files[$i] 8MB)
+                    if($i -eq 0){$plan.Replacement+=,([byte[]]$image)}else{$plan.Replacement+=,([byte[]](($i+60)..($i+187)))}
+                }
+                Stage-CafeCenterRebindV3 $r $h $c $plan {$true}
+            } $root $lock $centerLock $owner $pair $route $newBytes
+            if($staged -cne 'V3ControllerStagedForHealthCheck'){throw ('V3 exact stage fixture failed: '+$staged)}
+        }finally{$centerLock.Dispose()}
+        if($RestoreFixture){
+            $restoreLock=[IO.FileStream]::new((Join-Path $centerDir 'install.lock'),'Open','ReadWrite','None')
+            try{
+                $restored=& $v3 {param($r,$h,$c,$o,$p,$route,$old) Restore-CafeCenterRebindV3 $r $h $c $o $p $route $old {$true}} $root $lock $restoreLock $owner $pair $route $old
+                if($restored -cne 'V3PreviousControllerRestored'){throw 'Exact V3 restore fixture failed.'}
+            }finally{$restoreLock.Dispose()}
+            $controller=Import-Module (Join-Path (Split-Path (Split-Path $PSScriptRoot)) 'home-remote/managed/CafeManagedGitHubHomeSignIn.psm1') -Force -PassThru -DisableNameChecking
+            $context=@{Root=$root;File=$journal}
+            $trial=& $controller {param($c,$l,$r,$old) New-CafeControllerAutoRestorationTrial $c $l $r $old '2026.12.24.11' ('c'*40) {$true}} $context $lock $route $old
+            if(-not $trial){throw 'V3 retained previous health callback unavailable.'}
+            $payload=Join-Path $root 'fixture-health.ps1'
+            [IO.File]::WriteAllText($payload,'param($t) & $t.Confirm ''2026.12.24.11'' (''c''*40) $t.Nonce ([DateTime]::UtcNow.Ticks) $PID')
+            if(-not (& $payload $trial) -or $trial.MaintenanceDiagnostic.AutoSelection -cne 'AutoRestorationCommitted'){throw ('V3 restoration health failed: '+$trial.MaintenanceDiagnostic.AutoSelection)}
+            $state=& $auto {param($r,$l) Read-CafeControllerAutoSelection $r $l} $root $lock
+            if($state.Pending -or $state.Digest -cne $old -or $state.High -cne $plan.CandidateVersion){throw 'V3 restore floor changed.'}
+            'PASS: exact six-file v3 previous bytes restored and separate-file fresh old health finalizes claim without resetting attempted floor.'
+            return
+        }
+        $review=& $v3 {param($r,$h,$o,$p,$route,$id) Open-CafeCenterV3BootReview $r $h $o $p $route $id {$true}} $root $lock $owner $pair $route $new
+        if(-not $review){throw 'V3 candidate boot review could not open canonical lock.'}
+        try{
+            $context=@{Root=$root;File=$journal}
+            $controller=Import-Module (Join-Path (Split-Path (Split-Path $PSScriptRoot)) 'home-remote/managed/CafeManagedGitHubHomeSignIn.psm1') -Force -PassThru -DisableNameChecking
+            $trial=& $controller {param($c,$v,$h) New-CafeControllerCenterV3MaintenanceTrial $c $v '2026.12.24.11' ('c'*40) {$true} $h} $context $review $lock
+            if(-not $trial){throw 'Exact V3 health callback unavailable.'}
+            $payload=Join-Path $root 'fixture-health.ps1'
+            [IO.File]::WriteAllText($payload,'param($t) & $t.Confirm ''2026.12.24.11'' (''c''*40) $t.Nonce ([DateTime]::UtcNow.Ticks) $PID')
+            if((& $trial.Confirm '2026.12.24.11' ('c'*40) ('a'*64) ([DateTime]::UtcNow.Ticks) $PID)){throw 'Wrong v3 health nonce accepted.'}
+            if(-not (& $payload $trial) -or $trial.MaintenanceDiagnostic.AutoSelection -cne 'AutoConfirmationCommitted'){throw ('V3 actual separate-file health failed: '+$trial.MaintenanceDiagnostic.AutoSelection)}
+            $state=& $auto {param($r,$l) Read-CafeControllerAutoSelection $r $l} $root $lock
+            if($state.Pending -or $state.Digest -cne $new -or $state.High -cne $plan.CandidateVersion){throw 'V3 candidate selection not committed.'}
+            # Exact state committed/claim archive interrupted, then recover
+            # the same v3 archive without advancing the floor or changing binding.
+            $claim=Join-Path $root 'github-home-controller-claim.v1'
+            $attempt=Join-Path $root ('github-home-controller-attempt-'+$plan.Id+'.v1')
+            [IO.File]::Move($attempt,$claim)
+            $stateHash=(Get-FileHash -LiteralPath (Join-Path $root 'github-home-controller-selection.v1')).Hash
+            $recovered=& $controller {param($c,$l,$r,$d) Repair-CafeControllerAutoConfirmedArchive $c $l $r $d {$true}} $context $lock $route $new
+            if($recovered -cne 'AutoConfirmationCommitted' -or [IO.File]::Exists($claim) -or -not [IO.File]::Exists($attempt) -or
+               (Get-FileHash -LiteralPath (Join-Path $root 'github-home-controller-selection.v1')).Hash -cne $stateHash){throw 'V3 archive recovery failed.'}
+            'PASS: exact six-file v3 candidate review and separate-file fresh health archive commits automatic controller selection. No native task or actual helper.'
+        }finally{$review.CenterLock.Dispose()}
+        return
+    }
     if($DeferralFixture){
         $recorded=& $auto {param($r,$l,$p,$route)
             New-CafeControllerAutoDeferredReceipt $r $l $p.Id $p.Owner $p.Pair $p.CurrentSha $route $p.CandidateVersion $p.CandidateSource $p.CandidateSha {$true}

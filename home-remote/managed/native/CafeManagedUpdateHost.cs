@@ -125,9 +125,9 @@ namespace CafeLauncher.HomeController {
             // Exact closed source lists are separately bounded; the distinct
             // helper includes the fixed existing maintenance installer.
 #if CAFE_CONTROLLER_MAINTENANCE_HELPER
-            const int maximumResources = 50;
+            const int maximumResources = 51;
 #else
-            const int maximumResources = 47;
+            const int maximumResources = 48;
 #endif
             if (specs.Length < 2 || specs.Length > maximumResources || assembly.GetManifestResourceNames().Length != expectedResourceCount)
                 throw new InvalidDataException("Unexpected resource set.");

@@ -28,8 +28,8 @@ function Read-CafeCenterV3Record([string]$Root,[string]$Path){
     $entropy=$script:Utf8.GetBytes('CafeHomeControllerRebind-v3|'+$Root.ToUpperInvariant())
     $raw=[Security.Cryptography.ProtectedData]::Unprotect((Read-CafeCenterV3Bytes $Path 14MB),$entropy,[Security.Cryptography.DataProtectionScope]::CurrentUser)
     $r=ConvertFrom-Json -InputObject ($script:Utf8.GetString($raw))
-    if($r.schema -ne 3 -or @($r.PSObject.Properties).Count -ne 7 -or $r.id -cnotmatch '\A[a-f0-9]{32}\z' -or
-       $r.owner -cnotmatch '\AS-1-5-21-(?:[0-9]+-){3}[0-9]+\z' -or $r.pair -cnotmatch '\A[a-f0-9]{64}\z' -or
+    if($r.schema -ne 3 -or @($r.PSObject.Properties).Count -ne 8 -or $r.id -cnotmatch '\A[a-f0-9]{32}\z' -or
+       $r.owner -cnotmatch '\AS-1-5-21-(?:[0-9]+-){3}[0-9]+\z' -or $r.pair -cnotmatch '\A[a-f0-9]{64}\z' -or $r.companion -cnotmatch '\A[a-f0-9]{64}\z' -or
        -not $r.route -or $r.route.Length -gt 128KB -or $r.capabilities -cne 'Open,Start,Quit,Pause,Resume,MaintenanceEnable,MaintenanceDisable,StartupEnable,StartupDisable,CheckUpdate' -or
        @($r.items).Count -ne 6){throw 'Unexpected six-file review schema.'}
     for($i=0;$i -lt 6;$i++){
@@ -77,7 +77,8 @@ function Test-CafeCenterV3ReviewGate([string]$Root,$Review,[string]$Owner,[strin
         $p=Join-Path $area 'HomeRemote\Device.json'
         $revoke=Join-Path $area 'HomeRemote\UnpairPending'
         & $script:Core {param($f) Assert-CafeManagedPath $f -MayBeMissing} $revoke
-        return (-not [IO.File]::Exists($revoke) -and (Get-CafeCenterV3Digest (Read-CafeCenterV3Bytes $p 64KB)) -ceq $Pair)
+        return (-not [IO.File]::Exists($revoke) -and (Get-CafeCenterV3Digest (Read-CafeCenterV3Bytes $p 64KB)) -ceq $Pair -and
+            (Get-CafeCenterV3Digest (Read-CafeCenterV3Bytes (Join-Path $area 'ControlCenter\CafeControlCenter.ps1') 128KB)) -ceq $Review.companion)
     }catch{return $false}
 }
 # A v3 plan is created only by the independently verified candidate/consent
@@ -104,7 +105,7 @@ function Stage-CafeCenterRebindV3([string]$Root,[IO.FileStream]$Handoff,[IO.File
             $items+=,@{old=[Convert]::ToBase64String($old);before=$oldHash;after=$newHash}
         }
         $review=[ordered]@{schema=3;id=[guid]::NewGuid().ToString('N');owner=$Plan.Owner;pair=$Plan.Pair;route=$Plan.Route;
-            capabilities=$Plan.Capabilities;items=$items}
+            capabilities=$Plan.Capabilities;companion=$Plan.CompanionDigest;items=$items}
         if(-not(Test-CafeCenterV3ReviewGate $Root $review $Plan.Owner $Plan.Pair $Plan.Route $Gate)){return 'V3Deferred'}
         Write-CafeCenterV3File $journal (Protect-CafeCenterV3Record $Root $review)
         $verified=Read-CafeCenterV3Record $Root $journal
@@ -272,7 +273,26 @@ function New-CafeCenterV3Plan([string]$Root,[IO.FileStream]$Handoff,[IO.FileStre
         $consentBytes=[Security.Cryptography.ProtectedData]::Protect($script:Utf8.GetBytes((ConvertTo-Json $consent -Compress)),$current.ConsentEntropy,[Security.Cryptography.DataProtectionScope]::CurrentUser)
         $before=@($FourTargetPlan.Before)+@($current.Before)
         $replacement=@($FourTargetPlan.Replacement);$replacement+=,([byte[]]$bindingBytes);$replacement+=,([byte[]]$consentBytes)
-        return @{Status='ExactSameCapabilityRebindPlan';Owner=$Owner;Pair=$Pair;Route=$Route;Capabilities=$current.Capabilities;Before=$before;Replacement=$replacement}
+        return @{Status='ExactSameCapabilityRebindPlan';Owner=$Owner;Pair=$Pair;Route=$Route;Capabilities=$current.Capabilities;CompanionDigest=$VerifiedCompanion.Digest;Before=$before;Replacement=$replacement}
     }catch{return}
+}
+# Review-only candidate boot routing: exact six verified bytes and the same
+# installed compatible companion must still match. No fallback if the
+# journal exists but is malformed/partial, and no dispatch until health.
+function Open-CafeCenterV3BootReview([string]$Root,[IO.FileStream]$Handoff,[string]$Owner,[string]$Pair,[string]$Route,[string]$Controller,[scriptblock]$Gate){
+    $center=$null;$keep=$false
+    try{
+        $path=Join-Path ([IO.Path]::GetDirectoryName($Root)) 'ControlCenter\install.lock'
+        & $script:Core {param($p) Assert-CafeManagedPath $p} $path
+        $center=[IO.FileStream]::new($path,'Open','ReadWrite','None')
+        Assert-CafeCenterRebindV3Locks $Root $Handoff $center
+        $file=Join-Path $Root 'github-home-controller-rebind.v3'
+        $review=Read-CafeCenterV3Record $Root $file
+        if($review.items[0].after -cne $Controller -or (Get-CafeCenterV3Position $Root $review) -cne 'AllNew' -or
+           -not(Test-CafeCenterV3ReviewGate $Root $review $Owner $Pair $Route $Gate)){return}
+        $keep=$true
+        return @{Review=$review;CenterLock=$center;Owner=$Owner;Pair=$Pair;Route=$Route;Controller=$Controller}
+    }catch{return}
+    finally{if(-not $keep -and $center){$center.Dispose()}}
 }
 Export-ModuleMember -Function @()

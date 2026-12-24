@@ -82,7 +82,9 @@ $claimPath=Join-Path $root 'github-home-controller-claim.v1'
 if((Test-Path -LiteralPath $claimPath) -and -not $AutomaticMaintenanceClaimId){return 'AutomaticMaintenancePending'}
 $entry=Join-Path $root 'entry\CafeManagedUpdateHost.exe'
 $review=Join-Path $root 'github-home-controller-rebind.v2'
+$reviewV3=Join-Path $root 'github-home-controller-rebind.v3'
 $archive=Join-Path $root ('github-home-controller-rebind-history-'+$proof.ControllerSha256+'.v2')
+$archiveV3=Join-Path $root ('github-home-controller-rebind-history-'+$proof.ControllerSha256+'.v3')
 $agentStatus=Join-Path (Split-Path $root) 'HomeRemote\AgentStatus.json'
 $taskName='CafeLauncherHomeRemote'
 $taskPath='\'
@@ -93,7 +95,7 @@ $checkTask={
 }.GetNewClosure()
 $before=& $checkTask
 if($before.State -ne 'Ready' -or (Get-Process -Name cs2,CafeManagedUpdateHost -ErrorAction SilentlyContinue) -or
-   (Test-Path -LiteralPath $review) -or (Test-Path -LiteralPath $archive)){return 'ControllerMaintenanceNotIdle'}
+   (Test-Path -LiteralPath $review) -or (Test-Path -LiteralPath $reviewV3) -or (Test-Path -LiteralPath $archive) -or (Test-Path -LiteralPath $archiveV3)){return 'ControllerMaintenanceNotIdle'}
 # Snapshot only fixed protected file hashes after the exact task is parked.
 # A failed stage can restart the previous task only if every snapshot and
 # both transaction barriers still prove the installed binding untouched.
@@ -117,7 +119,7 @@ $canRestartUnchanged={
     # use the existing verified transaction.
     if($AutomaticMaintenanceClaimId){return $false}
     try{
-        if((Test-Path -LiteralPath $review) -or (Test-Path -LiteralPath $pendingBarrier) -or
+        if((Test-Path -LiteralPath $review) -or (Test-Path -LiteralPath $reviewV3) -or (Test-Path -LiteralPath $pendingBarrier) -or
            (Get-Process -Name cs2,CafeManagedUpdateHost -ErrorAction SilentlyContinue)){return $false}
         $t=& $checkTask
         if($t.State -ne 'Ready'){return $false}
@@ -217,8 +219,14 @@ $observe={
         $wanted=if($which -ceq 'Candidate'){$proof.ControllerSha256}else{$PreviousControllerSha256}
         if((Get-FileHash -LiteralPath $entry).Hash.ToLowerInvariant() -cne $wanted){return 'Unexpected'}
         if($t.State -eq 'Running'){$tracking.RunningSeen=$true}
-        $pending=Test-Path -LiteralPath $review -PathType Leaf
-        $receipt=if($which -ceq 'Candidate'){(-not $pending -and (Test-Path -LiteralPath $archive -PathType Leaf))}else{-not $pending}
+        $pending2=Test-Path -LiteralPath $review -PathType Leaf
+        $pending3=Test-Path -LiteralPath $reviewV3 -PathType Leaf
+        if($pending2 -and $pending3){return 'Unexpected'}
+        $pending=$pending2 -or $pending3
+        $archive2=Test-Path -LiteralPath $archive -PathType Leaf
+        $archive3=Test-Path -LiteralPath $archiveV3 -PathType Leaf
+        if($archive2 -and $archive3){return 'Unexpected'}
+        $receipt=if($which -ceq 'Candidate'){(-not $pending -and ($archive2 -or $archive3))}else{-not $pending}
         if($receipt -and $t.State -eq 'Running' -and (Test-Path -LiteralPath $agentStatus -PathType Leaf)){
             try{
                 $stat=Get-Content -LiteralPath $agentStatus -Raw | ConvertFrom-Json
