@@ -11,6 +11,7 @@ del /q "%CAFE_RESTART_SIGNAL%" >nul 2>&1
 exit /b
 
 # POWERSHELL_GUI
+# Additional implementation notes: launcher/managed/PORTABLE-BAT-NOTES.md.
 # CAFE_RELEASE=2026.12.22.2
 # CAFE_HOME_REMOTE_V1
 # CAFE_MANAGED_LAUNCH_V1
@@ -19,6 +20,146 @@ exit /b
 # CAFE_HOME_REMOTE_PLAY_V2
 # CAFE_HOME_REMOTE_DO_ALL_V1
 # CAFE_WEB_DO_ALL_LOGFC_V1
+
+# BEGIN CAFE PORTABLE MANAGED REDIRECT
+# An ordinary BAT update grants no first-enrollment authority. Only a
+# pre-existing, current-user protected entry binding may redirect the desktop.
+function Assert-CafeRedirectPath([string]$Path,[bool]$Directory,[bool]$MissingAllowed=$false) {
+    if($Path -notmatch '^[A-Za-z]:\\[^:\r\n<>|*?"]+$' -or [IO.Path]::GetFullPath($Path) -ine $Path -or
+       ([IO.DriveInfo]::new([IO.Path]::GetPathRoot($Path))).DriveType -ne [IO.DriveType]::Fixed){
+        throw 'Cafe requires a fixed local path.'
+    }
+    for($part=$Path;$part;$part=[IO.Path]::GetDirectoryName($part)){
+        try{$attrs=[IO.File]::GetAttributes($part)}
+        catch [IO.FileNotFoundException]{if($MissingAllowed){continue};throw}
+        catch [IO.DirectoryNotFoundException]{if($MissingAllowed){continue};throw}
+        if(($attrs -band [IO.FileAttributes]::ReparsePoint) -or
+           [bool]($attrs -band [IO.FileAttributes]::Directory) -ne ($Directory -or $part -ine $Path)){
+            throw 'A Cafe path is redirected or has an unexpected kind.'
+        }
+    }
+}
+function Test-CafeRedirectMarker([string]$Path) {
+    try{$null=[IO.File]::GetAttributes($Path);Assert-CafeRedirectPath $Path $false;return $true}
+    catch [IO.FileNotFoundException]{return $false}
+    catch [IO.DirectoryNotFoundException]{return $false}
+}
+function Open-CafeRedirectReceipt([string]$Path,[string]$EntropyText){
+    Assert-CafeRedirectPath $Path $false
+    Add-Type -AssemblyName System.Security
+    $file=[IO.FileStream]::new($Path,'Open','Read','Read')
+    try{
+        if($file.Length -lt 1 -or $file.Length -gt 16KB){throw 'Invalid Cafe enrollment receipt length.'}
+        $bytes=[byte[]]::new([int]$file.Length)
+        $offset=0
+        while($offset -lt $bytes.Length){
+            $read=$file.Read($bytes,$offset,$bytes.Length-$offset)
+            if($read -le 0){throw 'Incomplete Cafe enrollment receipt.'}
+            $offset+=$read
+        }
+        if($file.ReadByte() -ne -1){throw 'Unexpected Cafe enrollment receipt length.'}
+        $utf8=[Text.UTF8Encoding]::new($false,$true)
+        $clear=[Security.Cryptography.ProtectedData]::Unprotect($bytes,$utf8.GetBytes($EntropyText),
+            [Security.Cryptography.DataProtectionScope]::CurrentUser)
+        $raw=$utf8.GetString($clear)
+        [pscustomobject]@{Raw=$raw;Record=(ConvertFrom-Json -InputObject $raw);Lease=$file}
+        $file=$null
+    }finally{if($file){$file.Dispose()}}
+}
+function Get-CafeInstalledRedirect([string]$Root,[string]$Owner){
+    $homeMarker=Join-Path $Root 'github-home-active.v1'
+    $core=Join-Path $Root 'github-core-portable-redirect.v1'
+    $coreState=Join-Path $Root 'github-core-state.v1'
+    # Do not open the portable GUI during an interrupted/active handoff, even
+    # if the committed receipt has not yet been recovered.
+    foreach($barrier in @('github-home-handoff.pending','github-home-controller-rebind.v2','desktop-handoff-in-doubt.json','desktop-local-in-doubt.lock')){
+        if(Test-CafeRedirectMarker (Join-Path $Root $barrier)){throw 'Cafe managed maintenance or recovery is pending.'}
+    }
+    $hasHome=Test-CafeRedirectMarker $homeMarker
+    $hasCore=Test-CafeRedirectMarker $core
+    if(-not $hasHome -and -not $hasCore){return}
+    if(($hasHome -and ($hasCore -or (Test-CafeRedirectMarker $coreState))) -or
+       ($hasCore -and -not (Test-CafeRedirectMarker $coreState))){throw 'Conflicting Cafe enrollments.'}
+    $receipt=$null;$entry=$null
+    try{
+        if($hasHome){
+            $receipt=Open-CafeRedirectReceipt $homeMarker ('CafeGithubHomeBoot-v1|'+$Root.ToUpperInvariant())
+            $r=$receipt.Record
+            $doc=[ordered]@{schema=2;owner=$Owner;controller=$r.controller;version=$r.version;
+                legacy=$r.legacy;minimumVersion=$r.minimumVersion;source=$r.source;verifierPath=$r.verifierPath;
+                rootPath=$r.rootPath;verifier=$r.verifier;root=$r.root}
+            if($r.schema -eq 3 -and $r.autoUpdates -is [bool] -and $r.autoUpdates){
+                $doc.schema=3;$doc.autoUpdates=$true
+            }
+            if((ConvertTo-Json -InputObject $doc -Compress) -cne $receipt.Raw){throw 'Invalid Home enrollment.'}
+            foreach($field in @('controller','legacy','verifier','root')){
+                if($r.$field -isnot [string] -or $r.$field -cnotmatch '\A[a-f0-9]{64}\z'){throw 'Invalid Home binding.'}
+            }
+            if($r.source -isnot [string] -or $r.source -cnotmatch '\A[a-f0-9]{40}\z' -or
+               $r.version -cnotmatch '\A[0-9]{4}\.[0-9]{2}\.[0-9]{2}\.[1-9][0-9]{0,8}\z' -or
+               $r.minimumVersion -cnotmatch '\A[0-9]{4}\.[0-9]{2}\.[0-9]{2}\.[1-9][0-9]{0,8}\z'){throw 'Invalid Home identity.'}
+            $trust=Join-Path ([IO.Path]::GetDirectoryName($Root)) 'GitHubTrust\Home'
+            if($r.verifierPath -ine (Join-Path $trust 'gh.exe') -or $r.rootPath -ine (Join-Path $trust 'trusted-root.jsonl')){
+                throw 'Home binding refers to unapproved trust paths.'
+            }
+            $path=Join-Path $Root 'entry\CafeManagedUpdateHost.exe'
+            $digest=$r.controller;$arguments='--home-desktop';$family='Home';$limit=8MB
+        }else{
+            $receipt=Open-CafeRedirectReceipt $core ('CafeGitHubCorePortableRedirect-v1|'+$Root.ToUpperInvariant())
+            $r=$receipt.Record
+            $doc=[ordered]@{schema=1;owner=$Owner;family='Core';entrySha256=$r.entrySha256}
+            if((ConvertTo-Json -InputObject $doc -Compress) -cne $receipt.Raw -or
+               $r.entrySha256 -isnot [string] -or $r.entrySha256 -cnotmatch '\A[a-f0-9]{64}\z'){throw 'Invalid Core entry binding.'}
+            $path=Join-Path $Root 'entry\cafe.bat'
+            $digest=$r.entrySha256;$arguments='';$family='Core';$limit=16KB
+        }
+        Assert-CafeRedirectPath $path $false
+        $entry=[IO.FileStream]::new($path,'Open','Read','Read')
+        if($entry.Length -lt 1 -or $entry.Length -gt $limit){throw 'Invalid Cafe entry length.'}
+        $hasher=[Security.Cryptography.SHA256]::Create()
+        try{$inUse=[BitConverter]::ToString($hasher.ComputeHash($entry)).Replace('-','').ToLowerInvariant()}finally{$hasher.Dispose()}
+        if($inUse -cne $digest){throw 'The enrolled Cafe desktop entry has changed.'}
+        [pscustomobject]@{Family=$family;Path=$path;Arguments=$arguments;EntryLease=$entry;ReceiptLease=$receipt.Lease}
+        $entry=$null;$receipt=$null
+    }finally{if($entry){$entry.Dispose()};if($receipt){$receipt.Lease.Dispose()}}
+}
+function Start-CafeInstalledRedirectRoute($Route) {
+    # Launch the held managed entry, not a mutable .lnk, not a path selected
+    # by the phone, and not the old portable payload.
+    if($Route.Family -ceq 'Home'){
+        Start-Process -FilePath $Route.Path -ArgumentList '--home-desktop' -WorkingDirectory ([IO.Path]::GetDirectoryName($Route.Path)) -WindowStyle Normal -Wait -ErrorAction Stop
+    }elseif($Route.Family -ceq 'Core'){
+        Start-Process -FilePath $Route.Path -WorkingDirectory ([IO.Path]::GetDirectoryName($Route.Path)) -WindowStyle Hidden -Wait -ErrorAction Stop
+    }else{throw 'Unverified Cafe route family.'}
+}
+function Invoke-CafeInstalledRedirect {
+    if($env:CAFE_LAUNCHER_TEST_MODE -ceq '1' -or $env:CAFE_MANAGED_LAUNCH -ceq '1' -or
+       $env:CAFE_SHARED_VERIFIED_PAYLOAD -ceq '1' -or $env:CAFE_WEB_ACTION -or $env:CAFE_HOME_ACTION -or
+       $env:CAFE_HOME_PLAY_V2_ACTION -or -not [Environment]::UserInteractive){return $false}
+    $route=$null;$identity=$null
+    try{
+        $local=[Environment]::GetFolderPath([Environment+SpecialFolder]::LocalApplicationData)
+        if(-not $local -or $local -ine $env:LOCALAPPDATA){return $false}
+        $identity=[Security.Principal.WindowsIdentity]::GetCurrent()
+        if(-not $identity.IsAuthenticated -or $identity.IsSystem -or -not $identity.User){return $false}
+        $root=Join-Path $local 'CafeLauncher\Managed'
+        $route=Get-CafeInstalledRedirect $root $identity.User.Value
+        if(-not $route){return $false}
+        Start-CafeInstalledRedirectRoute $route
+        return $true
+    }catch{
+        # A binding was present but unreadable/mismatched: never open an
+        # unverified portable fallback on a managed account.
+        Add-Type -AssemblyName System.Windows.Forms
+        [void][Windows.Forms.MessageBox]::Show('Managed Cafe could not be opened from this BAT. Use your official Desktop Cafe shortcut or the approved repair. No portable copy was opened.','Cafe')
+        return $true
+    }finally{
+        if($route){$route.EntryLease.Dispose();$route.ReceiptLease.Dispose()}
+        if($identity){$identity.Dispose()}
+    }
+}
+# END CAFE PORTABLE MANAGED REDIRECT
+if(Invoke-CafeInstalledRedirect){return}
 
 Add-Type -AssemblyName System.Windows.Forms
 Add-Type -AssemblyName System.Drawing
@@ -546,8 +687,6 @@ function Write-Log {
 }
 
 function New-CafeSentryLogWorker {
-    # Compile the transport only when Send Logs is pressed. The launcher does
-    # not load an SDK, open a connection, or run a Sentry worker at startup.
     if(-not ('CafeSentryLogWorker' -as [type])){
         Add-Type -Language CSharp -TypeDefinition @'
 using System;
@@ -1033,8 +1172,6 @@ function Apply-ProfileMouse {
         }
         if(-not $pointerRegistryMatches -or -not $accelerationRegistryMatches){Write-Log "Only mismatched mouse registry values were written (speed $PointerSpeed; acceleration $accelDescription)."}
 
-        # Apply the requested acceleration to the active Windows session.
-        # SPI_SETMOUSE expects a pointer to three integers: threshold1, threshold2, acceleration.
         $accelOk=$liveAccelerationMatches
         if($liveAccelerationMatches){
             Write-Log "SPI_SETMOUSE skipped; active acceleration already matched $accelDescription."
@@ -1058,9 +1195,6 @@ function Apply-ProfileMouse {
             }
         }
 
-        # Apply pointer speed to the active Windows session.
-        # IMPORTANT: For SPI_SETMOUSESPEED, pvParam is the numeric value itself
-        # encoded as an IntPtr (1-20), NOT a pointer to a buffer.
         $apiOk=$liveSpeedMatches
         if($liveSpeedMatches){
             Write-Log "SPI_SETMOUSESPEED skipped; active speed already matched $PointerSpeed."
@@ -1100,8 +1234,6 @@ function Apply-ProfileMouse {
         if ($apiOk -and $speedReadOk -and ($actualSpeed -ne $PointerSpeed)) {
             Write-Log "Windows accepted the set call but reports live speed $actualSpeed instead of $PointerSpeed." "ERROR"
         }
-        # Ask Windows to reload the mouse settings. This notification is best-effort:
-        # failure here should not be confused with failure to write the registry.
         try {
             if (-not ("FabMouseNotify" -as [type])) {
                 Add-Type @"
@@ -1229,11 +1361,6 @@ function Open-NvidiaControlPanel {
 }
 
 
-# Windows display-mode API and NVIDIA NVAPI first-stage settings helper.
-# Profile applies select the highest advertised refresh at the profile resolution;
-# if that resolution is unavailable they keep the current resolution and maximize it.
-# The display mode helper uses a byte-array placeholder for DEVMODE's 16-byte union,
-# avoiding compiler/layout problems from the prior explicit union implementation.
 $script:NativeHelperInitializationTimingId=Start-CafeTimingOperation -Type 'Local' -Name 'Display and NVIDIA helper initialization' -Group Startup
 try {
     if (-not ("FabDisplayNative" -as [type])) {
@@ -2772,10 +2899,6 @@ function Write-NvidiaCompatibilityScan {
     return $scan
 }
 
-# Set NVIDIA's driver-level Low Latency Mode for CS2 only. NVIDIA's DRS setter
-# for this setting is unsupported by the public NVAPI SDK and currently needs
-# an elevated process, so run a narrowly scoped helper and verify persisted
-# values before reporting success. This does not change other game profiles.
 function Set-CafeCs2DriverLowLatencyUltra {
     $helperPath=Join-Path $env:TEMP ('CafeLauncher-LowLatency-'+[guid]::NewGuid().ToString('N')+'.ps1')
     $resultPath=[IO.Path]::ChangeExtension($helperPath,'.result')
@@ -3460,8 +3583,6 @@ function Get-SteamLibraryRoots {
     $seenSteam = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
     $seenLibrary = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
 
-    # Cached roots are only hints: each is checked again and fresh registry/VDF
-    # data is still scanned so moved or newly added libraries are discovered.
     $cachedRoots=@(Read-SteamLibraryCache)
     foreach($cachedRoot in $cachedRoots){
         if($seenLibrary.Add($cachedRoot)){$libraryRoots.Add($cachedRoot)}
@@ -3949,9 +4070,6 @@ function Install-ProfileCfg {
     }
 }
 
-# ============================================================== 
-# Automatic PC inventory; safe to run without administrator rights.
-# ============================================================== 
 # BEGIN SHARED STEAM PRIMARY LOOKUP (keep identical in cafe.bat and HomeRemote.ps1)
 function Test-CafeSteamFastPath([string]$Path) {
     # Only probe normal fixed-drive Steam executables in the long-running
@@ -4512,10 +4630,6 @@ function Show-PCDiagnostics {
     }
 }
 
-# ============================================================== 
-# Public GitHub updater: no token needed, never auto-runs new code.
-# Compares local content to the main-branch Git blob SHA, verifies download.
-# ============================================================== 
 function Get-GitBlobSha {
     param([byte[]]$Bytes)
     $head=[Text.Encoding]::ASCII.GetBytes('blob ' + $Bytes.Length + [char]0)
@@ -4532,8 +4646,6 @@ function Test-LauncherIsCurrent {
     if (-not (Test-Path -LiteralPath $CurrentPath -PathType Leaf)) { return $false }
     $bytes=[IO.File]::ReadAllBytes($CurrentPath)
     if ((Get-GitBlobSha -Bytes $bytes) -eq $RemoteBlobSha) { return $true }
-    # Chrome/Drive may preserve CRLF even when GitHub stores LF. Ignore just
-    # line-ending differences and an optional final newline for comparison.
     $normalized=[Text.Encoding]::UTF8.GetString($bytes).Replace("`r`n","`n")
     if ((Get-GitBlobSha -Bytes ([Text.Encoding]::UTF8.GetBytes($normalized))) -eq $RemoteBlobSha) { return $true }
     $oneNewline=$normalized.TrimEnd("`n")
@@ -4851,9 +4963,6 @@ function Check-CafeLauncherUpdates {
             $bytes=[IO.File]::ReadAllBytes($temp)
             if ($bytes.Length -ne [int64]$remote.size -or
                 (Get-GitBlobSha -Bytes $bytes) -ne $remote.sha) {
-                # The raw-content CDN can briefly lag behind the Contents API after a push.
-                # Fall back only to the base64 payload from that same metadata response,
-                # and enforce the exact same size and Git blob SHA before using it.
                 $apiBytes=[Convert]::FromBase64String(($remote.content -replace '\s',''))
                 if ($apiBytes.Length -ne [int64]$remote.size -or
                     (Get-GitBlobSha -Bytes $apiBytes) -ne $remote.sha) {
@@ -4865,9 +4974,6 @@ function Check-CafeLauncherUpdates {
             }
             $text=[Text.Encoding]::UTF8.GetString($bytes)
             if (-not $text.StartsWith('@echo off') -or -not $text.Contains('# POWERSHELL_GUI')) { throw 'Downloaded launcher structure check failed.' }
-            # Verify that the embedded PowerShell can be PARSED before installing it.
-            # In earlier releases, a correct GitHub hash was incorrectly treated as proof
-            # that the replacement could launch. A hash does not verify syntax.
             $downloadLines=[IO.File]::ReadAllLines($temp)
             $marker=[Array]::IndexOf($downloadLines,'# POWERSHELL_GUI')
             if ($marker -lt 0 -or $marker -ge ($downloadLines.Length - 1)) { throw 'Update has no valid PowerShell section.' }
@@ -4878,17 +4984,12 @@ function Check-CafeLauncherUpdates {
             if ($parseErrors.Count -gt 0) {
                 throw ('Refusing update with PowerShell syntax errors: ' + $parseErrors[0].ToString())
             }
-            # Raw GitHub .bat content can use LF-only line endings. cmd.exe on Windows
-            # expects CRLF for reliable BAT interpretation. Verify original bytes above,
-            # then normalize the verified payload BEFORE placing it on disk.
             $windowsText=$text.Replace("`r`n","`n").Replace("`r","`n").Replace("`n","`r`n")
             [IO.File]::WriteAllText($temp,$windowsText,(New-Object System.Text.UTF8Encoding($false)))
             $backupDir=Join-Path $env:LOCALAPPDATA 'CafeLauncher\backups'
             if (-not (Test-Path -LiteralPath $backupDir)) { New-Item -ItemType Directory -Path $backupDir -Force -ErrorAction Stop | Out-Null }
             $backup=Join-Path $backupDir ("cafe-before-update-{0}.bat" -f (Get-Date -Format 'yyyyMMdd-HHmmss'))
             try {
-                # Stage beside the original and replace atomically when supported;
-                # this avoids leaving a partially overwritten BAT after a crash.
                 $staged=Join-Path (Split-Path -Parent $source) ('.CafeLauncher-update-' + [Guid]::NewGuid().ToString('N') + '.bat')
                 try {
                     Copy-Item -LiteralPath $temp -Destination $staged -ErrorAction Stop
@@ -4997,8 +5098,6 @@ function Start-CafeLauncherUpdateCheckAsync {
         Complete-CafeTimingOperation -Id $dispatchTiming -Outcome 'Failed'
         Write-Log ('Automatic launcher update check could not start: '+$_.Exception.Message) 'WARN'
     } finally {
-        # Startup readiness ends once the background check has been dispatched;
-        # the request remains visible as its own span in Startup & API Timings.
         [CafeTimingTrace]::MarkStartupComplete()
     }
 }
@@ -5046,9 +5145,6 @@ function Start-FaceitWebsiteForSelectedProfile {
 function Start-CafeFaceitAntiCheatTile {
     if($script:FaceitLogfcRunning){return}
     $profileName=[string]$script:SelectedProfile
-    # The direct Anti-Cheat continuation only recognizes an existing browser
-    # session. With both permissions, use the existing origin-checked logFc
-    # flow to sign in to the website first, then continue the expected account.
     if($script:GamingProfiles.Contains($profileName) -and (Test-FaceitAutomationEnabled)){
         $settings=Get-FaceitAutomationSettings
         if([bool]$settings.WebsiteAutoLogin -and [bool]$settings.AntiCheatAutoLogin){
@@ -5092,17 +5188,9 @@ function Start-FaceitAntiCheatForSelectedProfile {
     if($FromLogfc){return [bool]$continued}
 }
 
-# ==============================================================
-# PROFILE DEFAULTS - Edit in GUI, save locally or sync via backend
-# Cloud profile settings: profiles/<ProfileName>.json (public read).
-# CS2 .cfg files are stored with profile revisions in the backend; the public GitHub mirror exposes read-only copies.
-# Local unsynced edits ALWAYS win over downloaded cloud settings.
-# ==============================================================
 $script:ProfileDefinitionsTimingId=Start-CafeTimingOperation -Type 'Local' -Name 'Profile definitions and state' -Group Startup
 $script:GithubRepo = 'fabjoncela/Cs-script'
 $script:GithubBranch = 'main'
-# Public GitHub App client ID used only by the optional device sign-in flow.
-# The corresponding app must enable device flow and repo Contents read/write.
 $script:GithubDeviceFlowClientId = 'Iv23libHoHzpzAPDKmNX'
 $script:FabCfgCloudUrl = 'https://fabjon-hp.tail681ec9.ts.net:10000/v1/cfg/fab.cfg'
 $script:GamingProfiles = [ordered]@{
@@ -5474,9 +5562,6 @@ function Get-CafeSteamSubscribedWorkshopIDs {
     }
     if($dllPaths.Count -ne 1){throw 'Could not identify one installed CS2 Steamworks API library for reading the signed-in account subscriptions.'}
     $dllPath=@($dllPaths)[0]
-    # Steam tracks an initialized game's lifetime against its owning process. Keep
-    # Steamworks out of CafeLauncher's long-lived UI process so Steam sees CS2 exit
-    # as soon as this short-lived subscription reader shuts down.
     $helperScript=@'
 param([Parameter(Mandatory=$true)][string]$DllPath)
 $ErrorActionPreference='Stop'
@@ -5547,8 +5632,6 @@ try {
         $process=New-Object Diagnostics.Process
         $process.StartInfo=$startInfo
         if(-not $process.Start()){throw 'Could not start the isolated Steam subscription reader.'}
-        # Drain both redirected pipes while the child is running. Waiting first can
-        # fill a pipe for accounts with large Workshop lists and deadlock the reader.
         $stdoutTask=$process.StandardOutput.ReadToEndAsync()
         $stderrTask=$process.StandardError.ReadToEndAsync()
         if(-not $process.WaitForExit(30000)){
@@ -5560,9 +5643,6 @@ try {
         $output=$stdoutTask.GetAwaiter().GetResult().Trim()
         $errorText=$stderrTask.GetAwaiter().GetResult().Trim()
         if($process.ExitCode -ne 0){throw ('Steam could not provide the signed-in account Workshop list'+$(if($errorText){': '+$errorText}else{'.'}))}
-        # Windows PowerShell 5.1 captures a JSON array as one nested Object[]
-        # pipeline value here, so validating each item sees the whole array.
-        # Parse the helper's strict JSON array format directly instead.
         $jsonPattern='^\s*\[(?:\s*"(?<id>\d{1,20})"\s*(?:,\s*"(?<id>\d{1,20})"\s*)*)?\]\s*$'
         $jsonMatch=[regex]::Match($output,$jsonPattern)
         if(-not $jsonMatch.Success){throw 'Steam returned a malformed Workshop subscription list.'}
@@ -5588,8 +5668,6 @@ function ConvertFrom-CafeWorkshopPublishedDetails {
     $details=@{}
     foreach($item in @($Response.response.publishedfiledetails)){
         $id=[string]$item.publishedfileid
-        # GetPublishedFileDetails does not include consumer_appid in its public
-        # response. Only accept requested IDs, which come from CS2's local 730 folder.
         if(-not $wanted.Contains($id)){continue}
         $title=[Net.WebUtility]::HtmlDecode([string]$item.title)
         if([string]::IsNullOrWhiteSpace($title)){$title='Workshop item '+$id}
@@ -5647,8 +5725,6 @@ function Remove-CafeWorkshopManifestEntries {
     }
     if(-not $wanted.Count){throw 'No Workshop IDs were provided for manifest cleanup.'}
 
-    # Tokenize with source offsets so only the selected object blocks are removed;
-    # preserve every other Steam-owned value, comment, and formatting byte.
     $tokens=New-Object 'System.Collections.Generic.List[object]'
     $i=0
     while($i -lt $Text.Length){
@@ -6009,9 +6085,6 @@ $script:CapturedCS2Binds=@{}
 $script:CafeCS2ResetToDefaultMarker='__CAFE_RESET_TO_DEFAULT__'
 function ConvertFrom-CafeCS2CrosshairShareCode {
     param([Parameter(Mandatory=$true)][string]$ShareCode)
-    # Share-code layouts documented by akiver/csgo-sharecode (MIT):
-    # https://github.com/akiver/csgo-sharecode/blob/main/doc/code_layout.md
-    # This PowerShell implementation is kept local so CafeLauncher needs no Node.js runtime.
     $alphabet='ABCDEFGHJKLMNOPQRSTUVWXYZabcdefhijkmnopqrstuvwxyz23456789'
     $code=$ShareCode.Trim()
     if($code -match '^CSGO(?:-[A-Za-z0-9]{5}){5}$'){
@@ -6194,9 +6267,6 @@ function ConvertTo-CafeCS2CrosshairPreviewModel {
 }
 function New-CafeCS2StaticQuadrantRaster {
     param([Parameter(Mandatory=$true)]$Model,[Parameter(Mandatory=$true)][System.Drawing.Color]$BackgroundColor,[bool]$TransparentBackground=$false)
-    # Geometry follows the CS2 client port in setposgg/cs2-crosshair. Pixel
-    # coverage and linear-light compositing follow the public crosshair.club
-    # reconstruction of csgo_crosshair.vfx; no external renderer is loaded.
     $thickness=[double]$Model.Thickness
     $outer=[Math]::Max(1.0,[double]$Model.Gap)+$thickness
     $radius=[int][Math]::Ceiling($outer+3.0)
@@ -6701,8 +6771,6 @@ function Set-CafeCapturedBindsInCfg {
         }
         if($command.Contains('"') -or $command.Contains(';') -or $command.IndexOfAny([char[]]@([char]10,[char]13)) -ge 0 -or $command.Length -gt 180){throw ('Unsafe captured bind command for '+$normalized)}
         if($command -and -not (Get-CafeCS2BindGroup -Key $normalized -Command $command)){throw ('Unsupported captured action for '+$normalized)}
-        # Empty actions are explicit CS2 unbinds or reviewed cleanup rows. The key is
-        # validated above and the exact CFG diff remains subject to user confirmation.
         [void](Get-CafeCS2CfgBindMap -Content $text -Keys @($normalized))
         $escapedKey=[regex]::Escape($normalized)
         $rx='(?im)^[ \t]*(?:bind[ \t]+"?'+$escapedKey+'"?[ \t]+"(?:\\.|[^"\\])*"|unbind[ \t]+"?'+$escapedKey+'"?)[ \t]*(?://[^\r\n]*)?(?:\r\n|\n|$)'
@@ -7068,9 +7136,6 @@ function Set-CafeCapturedConvarsInCfg {
         cl_crosshairsize='cl_crosshair_length'
         cl_crosshairthickness='cl_crosshair_thickness'
     }
-    # Remove retired settings only when Capture CS2 supplied their current
-    # replacement/current control, so a partial or stale capture cannot erase
-    # profile values that were not captured this time.
     $retiredWhenCaptured=@{
         cl_crosshaircolor=@('cl_crosshaircolor_r','cl_crosshaircolor_g','cl_crosshaircolor_b')
         cl_crosshairalpha=@('cl_crosshaircolor_a')
@@ -9522,9 +9587,6 @@ function Get-GitHubJsonFromContentsApi {
         'Cache-Control'='no-cache'
         Pragma='no-cache'
     }
-    # The raw-content CDN served old profile data even with a unique query.
-    # Read mutable profile/graphics JSON through the API; callers keep their
-    # local copy if this request fails rather than falling back to raw CDN.
     $profileName=[IO.Path]::GetFileNameWithoutExtension($Path)
     $file = Invoke-CafeGitHubRestMethod -Uri (Add-CafeCacheBust -Uri $url) -Method Get -Headers $headers -TimeoutSec 12 -MaximumRedirection 0 `
         -TimingName ('Profile content '+$profileName) -TimingGroup $TimingGroup
@@ -9826,9 +9888,6 @@ function Refresh-ProfileFromGitHub {
     $priorPointer=[string]$script:GamingProfiles[$ProfileName].PointerSpeed
     $verifiedState=$script:VerifiedProfileState[$ProfileName]
     try {
-        # Every refresh checks the latest commit touching the profile, even on
-        # a fresh install with no local verification metadata. Load by immutable
-        # commit SHA so a stale mutable branch response cannot win over GitHub.
         $latestCommit=Get-LatestGitHubFileCommit -Repo $script:GithubRepo -Branch $script:GithubBranch -Path $path -TimingGroup $TimingGroup
         if($verifiedState -and $latestCommit -ceq $verifiedState.CommitSha -and -not $ForceLoad){
             Write-Log "$ProfileName profile refresh: decision=verified-cache; repo=$script:GithubRepo; branch=$script:GithubBranch; path=$path; latestCommit=$latestCommit; verifiedCommit=$($verifiedState.CommitSha); pointer=$priorPointer. Using values verified from this commit."
@@ -10971,9 +11030,6 @@ function Sync-ProfileToGitHub {
             Clear-ProfileGraphicsHistoryCache -ProfileName $ProfileName
         }
 
-        # A successful PUT response confirms a commit, but read the committed
-        # files back before declaring sync complete or allowing local edits to
-        # lose their pending state. Use authenticated, no-cache Contents API reads.
         $readbackFailed=$true
         $fresh=[guid]::NewGuid().ToString('N')
         $profileReadUrl=$uri+'?ref='+[Uri]::EscapeDataString([string]$script:GithubBranch)+'&fresh='+$fresh
@@ -11085,9 +11141,6 @@ function New-EditorNumber {
     return $n
 }
 
-# A closed dropdown must never steal mouse-wheel scrolling from the editor tab.
-# Implement this in WinForms rather than relying on PowerShell MouseWheel handlers:
-# by the time those handlers run, ComboBox may already have changed selection.
 if (-not ('CafeEditorScrollComboBox' -as [type])) {
     Add-Type -ReferencedAssemblies @('System.Windows.Forms','System.Drawing') -TypeDefinition @'
 using System;
@@ -11367,8 +11420,6 @@ function Show-ProfileEditor {
     }
     $p = $script:GamingProfiles[$ProfileName]
     if (-not $p) { throw "Unknown profile: $ProfileName" }
-    # GetNewClosure() creates a dynamic module scope, so capture references to the
-    # launcher's shared state dictionaries before wiring click handlers.
     $pendingSyncState = $script:PendingSync
     $pendingTargetState = $script:PendingTarget
     $graphicsPresetState = $script:GraphicsPresets
@@ -11400,8 +11451,6 @@ function Show-ProfileEditor {
     $dialog.Font = New-Object System.Drawing.Font('Segoe UI',10)
     $script:EditorTextColor = $WHITE
 
-    # A docked layout and per-field cells prevent labels from painting over
-    # neighboring numeric boxes at 100%, 125% and 150% Windows display scaling.
     $editorRoot = New-Object System.Windows.Forms.TableLayoutPanel
     $editorRoot.Dock = 'Fill'
     $editorRoot.ColumnCount = 1
@@ -11796,9 +11845,6 @@ function Show-ProfileEditor {
     }.GetNewClosure())
 
     $historyState=[pscustomobject]@{Loaded=$false;Worker=$null}
-    # GetNewClosure() gives the event handler its own script scope. Capture
-    # these configuration values before registering it so $script: does not
-    # resolve to the closure module and produce an empty GitHub URL.
     $historyRepo=[string]$script:GithubRepo
     $historyBranch=[string]$script:GithubBranch
     $historyUiContext=@{
@@ -12311,9 +12357,6 @@ function Show-ProfileEditor {
         [System.Windows.Forms.Application]::RemoveMessageFilter($wheelFilter)
     }
     $dialog.Dispose()
-    # Editor open already refreshed this profile and its graphics preset; the
-    # local snapshot is updated by Save/Sync handlers. Avoid a duplicate fetch
-    # merely because the editor closed.
     Update-SelectedProfileCard -Name $ProfileName
 }
 
@@ -12367,9 +12410,6 @@ try {
 }
 '@
 
-    # EncodedCommand with positional parameters does not reliably bind flags after
-    # the encoded script; instead pass required data as environment-safe literals
-    # embedded before encoding (validated, generated local paths).
     $worker=$worker.Replace('param([string]$Temp,[string]$Destination,[string]$Status,[string]$Expected)',(
         '$Temp='+("'"+$temp.Replace("'","''")+"'")+'; '+
         '$Destination='+("'"+$exe.Replace("'","''")+"'")+'; '+
@@ -12492,8 +12532,6 @@ function Request-LogitechLiveDPI {
     $script:LogihubRequestGeneration++
     $script:LogihubRequestedDPI=$DPI
     $script:LogihubRequestedRun=if($script:StepScope){$script:StepScope.Run}else{'Manual DPI'}
-    # A cached upstream/older executable must never run; download the pinned fork
-    # automatically, keeping the last requested DPI until the download is verified.
     $cacheReady=$false
     if(Test-Path -LiteralPath $script:LogihubExe -PathType Leaf){
         try {
@@ -12534,8 +12572,6 @@ function Invoke-Logihub {
     return $output
 }
 
-# Better-logihub exposes machine-readable device records with explicit indexes.
-# Only the original PRO X SUPERLIGHT and PRO X SUPERLIGHT 2 are supported here.
 function Select-SuperlightDevice {
     param([Parameter(Mandatory=$true)][string]$Json)
     try {$rows=@(ConvertFrom-Json -InputObject $Json -ErrorAction Stop | ForEach-Object {$_})}
@@ -12780,10 +12816,6 @@ function Invoke-GamingProfile {
     }
     if([bool]$script:GamingProfiles[$ProfileName].ApplyNvidia){
         try{
-            # ScalingMode is also stored in profiles/<Profile>.json for
-            # compatibility, but graphics/<Profile>.json is authoritative.
-            # Refresh and validate it before any profile action so Apply
-            # Profile and Apply Graphics cannot choose different scaling.
             if($profileSnapshot){$graphicsPreset=Get-ProfileGraphicsPreset -ProfileName $ProfileName -CloudSnapshot $profileSnapshot}
             else{$graphicsPreset=Get-ProfileGraphicsPreset -ProfileName $ProfileName -RequireVerifiedCloud}
             $script:GamingProfiles[$ProfileName].ScalingMode=[int]$graphicsPreset.ScalingMode
@@ -12835,10 +12867,6 @@ function Invoke-GamingProfile {
     if ($profile.LaunchApps) {
         $steps += @{ Name = 'Launch apps (without G HUB; including Mouse Pointer Options)'; Action = { Launch-ProfileApps -SkipGHub -ProfileName $ProfileName } }
     }
-    # Profile launch never starts G HUB, which can overwrite the requested mouse DPI.
-    # Web mode prepares the pinned helper in the background while profile settings run,
-    # then waits for verification before applying DPI and reporting the action result.
-    # Neither entry point writes onboard memory here.
     $webLogitechPreparation=$null
     if($WebAction){
         Start-CafeWebProgressStage -Name 'Logitech helper preparation (background)' -Detail 'Checking the pinned helper cache; downloading and verifying it in parallel with profile settings if needed.'
@@ -12900,8 +12928,6 @@ function Invoke-GamingProfile {
     Write-Log "$ProfileName full routine finished. Review logs for individual results."
 }
 
-# Reset the profile-managed bind, radar, sensitivity, FPS, and visibility defaults captured after CS2's in-game Reset to Default.
-# Crosshair commands are omitted so the selected profile CFG remains the authority for crosshair settings.
 function Get-CS2ProfileBaselineCfgText {
     $lines=@(
         '// CafeLauncher profile baseline captured after CS2 Reset to Default.'
@@ -12973,8 +12999,6 @@ function Install-CS2ProfileBaselineCfg {
     finally{if($staged -and (Test-Path -LiteralPath $staged -PathType Leaf)){Remove-Item -LiteralPath $staged -Force -ErrorAction SilentlyContinue}}
 }
 
-# Play + Exec runs the reset baseline first, then the selected current profile
-# CFG. It never changes Steam's persistent launch options or restarts Steam.
 function Get-CS2SteamLaunchArguments {
     param([Parameter(Mandatory=$true)][string]$CfgName)
     if ($CfgName -notmatch '^[A-Za-z0-9_-]+\.cfg$') { throw 'Invalid CFG filename for CS2.' }
@@ -13148,9 +13172,6 @@ function Reset-CafeWebPendingEditsAfterRunnerUpdate {
         if(Get-CafeWebPendingReason -ProfileName ([string]$name)){$pendingProfiles.Add([string]$name)}
     }
     if(-not $pendingProfiles.Count){Complete-CafeWebRunnerProfileReset;return $null}
-    # Only discard after the current primary-backend bundle has been fetched,
-    # validated as one revision for every pending profile. If any read fails,
-    # keep the local draft and stop the action.
     $snapshots=@{}
     foreach($name in $pendingProfiles){
         $revision=if($name -ceq $ProfileName){$PinnedRevision}else{0}
@@ -13561,8 +13582,6 @@ function Invoke-CafeWebPlayExec {
         $cs2Running=[bool](Get-Process -Name 'cs2' -ErrorAction SilentlyContinue)
         Complete-CafeWebProgressStage -Name 'Check pending profile changes and Steam/CS2 session' -Status 'SUCCESS' -Detail 'Steam and the CS2 config target are ready.'
 
-        # Resolve the latest published revision once, then fetch the complete
-        # immutable bundle for that revision instead of composing three latest reads.
         Start-CafeWebProgressStage -Name 'Fetch and verify profile, graphics, and CFG bundle' -Detail 'Reading the latest backend revision and its matching profile, graphics preset, and CFG.'
         if($updatedSnapshot){
             $snapshot=$updatedSnapshot
@@ -14279,8 +14298,6 @@ if($env:CAFE_WEB_ACTION -in @('apply-profile','apply-graphics','do-all') -or $we
     }
 }
 
-# Independent CS2 graphics module; loaded ONLY when Apply Graphics is clicked.
-# Strict hash pin prevents executing unreviewed modified remote module code.
 function Invoke-GraphicsOnly {
     param([Parameter(Mandatory=$true)][string]$ModeName)
     $graphicsRun='Graphics '+$ModeName
@@ -14660,8 +14677,6 @@ if($actual -cne 'PACKAGE_DIGEST'){throw 'Home Remote package verification failed
 '@
     $bootstrap=$bootstrap.Replace('PACKAGE_DIGEST',$digest).Replace('PACKAGE_MODE',$mode).Replace('PACKAGE_FILE',[IO.Path]::GetFileName($scriptFile))
     if(-not $Disable){
-        # The launcher already runs in STA. Show the pairing dialog on its UI thread,
-        # not in a hidden PowerShell process whose first window is suppressed.
         & ([ScriptBlock]::Create($bootstrap))
         return
     }

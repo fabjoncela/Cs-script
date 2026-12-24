@@ -70,6 +70,10 @@ try{
     $decline=Invoke-CafeTrustedCoreSetupUpdate @options -Install -ReleaseDirectory $temp -MinimumVersion '2026.12.19.14' -WhatIf
     if($decline -cnotin @('NotApproved','NotAuthorized')){throw 'Verify/WhatIf invoked setup.'}
     Reject {Invoke-CafeTrustedCoreSetupUpdate @options -ApprovedUnpublishedPilot} 'prepublication flag without setup intent'
+    Reject {Invoke-CafeTrustedCoreSetupUpdate @options -Install -RepairPortableRedirect} 'ambiguous setup and repair intent'
+    Reject {Invoke-CafeTrustedCoreSetupUpdate @options -RepairPortableRedirect -ApprovedUnpublishedPilot} 'repair with unpublished installer authority'
+    $declineRepair=Invoke-CafeTrustedCoreSetupUpdate @options -RepairPortableRedirect -MinimumVersion '2026.12.19.14' -WhatIf
+    if($declineRepair -cnotin @('NotApproved','NotAuthorized')){throw 'WhatIf invoked existing redirect repair.'}
     foreach($fault in @('home','escape','commit')){
         Write-FixtureZip $archive $fault
         Reject {Invoke-CafeTrustedCoreSetupUpdate @options} $fault
