@@ -1,0 +1,193 @@
+import copy
+import json
+import unittest
+
+from cafe_routine_releases import parse_plan, route, REPO, FAMILIES
+
+SOURCE = "a" * 40
+VERSION = "2026.12.24.99"
+DIGEST = "sha256:" + "b" * 64
+RUN_ID = 123
+
+
+def tag(family):
+    return "cafe-github-" + FAMILIES[family][0] + "-v" + VERSION
+
+
+class Fixture:
+    def __init__(self, family="Core", staged=True):
+        self.family = family
+        self.tag = tag(family)
+        self.workflow = FAMILIES[family][1]
+        self.refs = {self.tag: SOURCE}
+        self.releases = []
+        self.runs = []
+        self.promotion_runs = []
+        self.posts = []
+        self.checks = 0
+        self.stale = False
+        self.jobs = [
+            {"name":"fixtures", "conclusion":"success"},
+            {"name":"candidate", "conclusion":"success"},
+            {"name":"publish-home", "conclusion":"skipped"},
+        ]
+        self.artifacts = [
+            {"name": name, "expired": False, "digest": DIGEST}
+            for name in ("cafe-github-runtime-review-not-for-install","cafe-github-core-setup-not-activated",
+                         "cafe-github-home-controller-not-activated","cafe-github-starter-pilot-inputs")
+        ]
+        if staged:
+            self.runs.append({"id": RUN_ID, "head_sha": SOURCE, "head_branch": self.tag,
+                              "event": "workflow_dispatch", "path": ".github/workflows/" + self.workflow,
+                              "status": "completed", "conclusion": "success", "display_title": "Build",
+                              "repository": {"full_name": REPO}, "head_repository": {"full_name": REPO}})
+
+    def get(self, path, missing=False):
+        key = path.removeprefix("git/ref/tags/")
+        if key not in self.refs:
+            if missing:
+                return None
+            raise ValueError("Missing ref")
+        return {"ref": "refs/tags/" + key, "object": {"type":"commit", "sha":self.refs[key]}}
+
+    def post(self, path, body):
+        self.posts.append((path, body))
+        if path == "git/refs":
+            self.refs[body["ref"].removeprefix("refs/tags/")] = body["sha"]
+
+    def pages(self, endpoint, field, **query):
+        if endpoint == "releases":
+            return self.releases
+        if endpoint.endswith("/jobs"):
+            return self.jobs
+        if endpoint.endswith("/artifacts"):
+            return self.artifacts
+        if "head_sha" in query:
+            return self.runs
+        return self.promotion_runs
+
+    def assert_plan_current(self):
+        self.checks += 1
+        if self.stale:
+            raise ValueError("Main moved")
+
+    def publish(self, key):
+        self.refs[key] = SOURCE
+        names = (["cafe-core-setup.zip","core-setup-proof.jsonl"] if key.startswith("cafe-github-core-setup-v")
+                 else [f"cafe-{key.split('-')[2]}-runtime.manifest.json", f"cafe-{key.split('-')[2]}-runtime.zip", "runtime-proof.jsonl"])
+        self.releases.append({"tag_name": key, "draft":False,"prerelease":True,"immutable":True,
+                              "published_at":"today", "assets": [{"name":name,"state":"uploaded","size":50,"digest":DIGEST} for name in names]})
+
+    def go(self, ready=""):
+        return route(self,self.family,VERSION,SOURCE,ready)
+
+    @property
+    def ready(self):
+        return f"{self.family}|{VERSION}|{SOURCE}|{RUN_ID}"
+
+
+class TestRoutineRelease(unittest.TestCase):
+    def test_strict_plan(self):
+        self.assertEqual(parse_plan('{"schema":1,"family":"None","version":""}'),("None",""))
+        self.assertEqual(parse_plan(json.dumps(dict(schema=1,family="Home",version=VERSION))),("Home",VERSION))
+        for bad in (
+            '{"schema":true,"family":"None","version":""}',
+            '{"schema":1,"family":"WebRunner","version":"2026.12.24.2"}',
+            '{"schema":1,"family":"Core","version":"2026.99.24.2"}',
+            '{"schema":1,"family":"Core","version":"2026.12.24.0"}',
+            '{"schema":1,"family":"Core","version":"2026.12.24.2","extra":true}',
+            '{"schema":1,"family":"Core","family":"Home","version":"2026.12.24.2"}',
+        ):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                parse_plan(bad)
+
+    def test_default_noop_and_control_center_reserved(self):
+        f=Fixture()
+        self.assertEqual(route(f,"None","",SOURCE,""),"NoRoutineReleaseRequested")
+        self.assertEqual(route(f,"ControlCenter",VERSION,SOURCE,""),"ControlCenterNoReviewedProductionWorkflow")
+        self.assertFalse(f.posts)
+
+    def test_build_only_each_family(self):
+        for family in FAMILIES:
+            with self.subTest(family=family):
+                f=Fixture(family,False)
+                f.refs={}
+                self.assertEqual(f.go(f.ready),"BuildOnlyDispatched")
+                self.assertEqual(f.posts,[("git/refs",{"ref":"refs/tags/"+f.tag,"sha":SOURCE}),
+                    ("actions/workflows/"+f.workflow+"/dispatches",
+                     {"ref":f.tag,"inputs":{FAMILIES[family][2]:"false"}})])
+                self.assertEqual(f.checks,2)
+
+    def test_stale_and_tag_reuse_never_write(self):
+        f=Fixture(staged=False);f.refs={};f.stale=True
+        with self.assertRaises(ValueError):f.go()
+        self.assertFalse(f.posts)
+        f=Fixture(staged=False);f.refs[f.tag]="c"*40
+        with self.assertRaises(ValueError):f.go()
+        self.assertFalse(f.posts)
+
+    def test_no_retry_pending_failed_and_duplicate(self):
+        f=Fixture();f.runs[0]["status"]="in_progress"
+        self.assertEqual(f.go(),"BuildOnlyPending")
+        f.runs[0].update(status="completed",conclusion="failure")
+        with self.assertRaises(ValueError):f.go()
+        f.runs[0]["conclusion"]="success";f.runs.append(copy.deepcopy(f.runs[0]))
+        with self.assertRaises(ValueError):f.go()
+        self.assertFalse(f.posts)
+
+    def test_build_evidence_and_expired_artifact_fail_closed(self):
+        for mutate in (
+            lambda f:f.jobs[0].update(conclusion="failure"),
+            lambda f:f.jobs[2].update(conclusion="success"),
+            lambda f:f.artifacts[0].update(expired=True),
+            lambda f:f.artifacts[0].update(digest="missing"),
+            lambda f:f.runs[0]["head_repository"].update(full_name="other/repo"),
+        ):
+            f=Fixture(); mutate(f)
+            with self.assertRaises(ValueError):f.go(f.ready)
+            self.assertFalse(f.posts)
+
+    def test_pilot_pointer_exact_and_controller_no_publish(self):
+        for family in ("Core","Home","Starter","Controller"):
+            f=Fixture(family)
+            expected="ControllerBuildOnlyAwaitingLocalPilot" if family=="Controller" else "AwaitingExactProtectedPilotReceipt"
+            self.assertEqual(f.go(),expected)
+            self.assertEqual(f.go(f.ready+"0"),expected)
+            if family=="Controller": self.assertEqual(f.go(f.ready),expected)
+            self.assertFalse(f.posts)
+
+    def test_core_runtime_then_setup_and_no_republish(self):
+        f=Fixture()
+        self.assertEqual(f.go(f.ready),"ProtectedPromotionDispatched")
+        self.assertEqual(f.posts[-1],("actions/workflows/cafe-core-github-promote.yml/dispatches",
+                                     {"ref":"main","inputs":{"version":VERSION,"package":"Runtime"}}))
+        f.publish(f.tag)
+        self.assertEqual(f.go(f.ready),"ProtectedPromotionDispatched")
+        self.assertEqual(f.posts[-1][1]["inputs"]["package"],"Setup")
+        f.publish("cafe-github-core-setup-v"+VERSION)
+        self.assertEqual(f.go(f.ready),"ExistingImmutableReleaseNotRepublished")
+        self.assertEqual(len(f.posts),2)
+
+    def test_separate_home_and_starter_publish(self):
+        for family,wf,ref,inputs in (
+            ("Home","cafe-home-github-promote.yml","main",{"version":VERSION}),
+            ("Starter","cafe-starter-github-release.yml",tag("Starter"),{"publish_starter":"true"}),
+        ):
+            f=Fixture(family)
+            self.assertEqual(f.go(f.ready),"ProtectedPromotionDispatched")
+            self.assertEqual(f.posts,[("actions/workflows/"+wf+"/dispatches",{"ref":ref,"inputs":inputs})])
+
+    def test_partial_draft_downgrade_and_existing_promotion(self):
+        f=Fixture();f.publish(f.tag);f.releases[0]["draft"]=True
+        with self.assertRaises(ValueError):f.go(f.ready)
+        f=Fixture();f.publish("cafe-github-core-v2026.12.25.1")
+        with self.assertRaises(ValueError):f.go(f.ready)
+        f=Fixture();f.promotion_runs=[{"display_title":"Promote Cafe Core Runtime "+VERSION,"status":"in_progress"}]
+        self.assertEqual(f.go(f.ready),"ProtectedPromotionPending")
+        f.promotion_runs[0]["status"]="completed"
+        with self.assertRaises(ValueError):f.go(f.ready)
+        self.assertFalse(f.posts)
+
+
+if __name__ == "__main__":
+    unittest.main()
