@@ -725,6 +725,10 @@ function Start-CafeGitHubCoreDesktop {
     & $script:Core {param($p) Assert-CafeManagedPath $p -MayBeMissing} $leasePath
     $lease=[IO.FileStream]::new($leasePath,'OpenOrCreate','ReadWrite','None')
     try{
+        # CAFE_CORE_ENTRY_MAINTENANCE_V1
+        $maintenance=Join-Path $managed 'github-core-entry-maintenance.v1'
+        & $script:Core {param($p) Assert-CafeManagedPath $p -MayBeMissing} $maintenance
+        if(& $script:Core {param($p) Test-CafeManagedExists $p} $maintenance){throw 'Managed Cafe entry maintenance requires recovery.'}
         $windowLock=Join-Path $managed 'github-core-live-window.lock'
         & $script:Core {param($p) Assert-CafeManagedPath $p -MayBeMissing} $windowLock
         # If the parent was interrupted but the desktop child survived, do

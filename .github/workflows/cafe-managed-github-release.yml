@@ -79,6 +79,8 @@ jobs:
           & ./launcher/managed/Test-CafeCorePromotionApproval.ps1
           & ./launcher/managed/Test-CafeCoreRoutinePilotApproval.ps1
           & ./launcher/managed/Test-CafeCoreEnrollmentPromotion.ps1
+          & powershell.exe -NoProfile -ExecutionPolicy Bypass -File ./launcher/managed/Test-CafeManagedCoreEntryMaintenance.ps1
+          if($LASTEXITCODE){throw 'Core stable entry maintenance fixture failed.'}
 
   candidate:
     # Never attest PR builds. A fixed family/version tag on reviewed main
