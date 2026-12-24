@@ -81,13 +81,14 @@ if(__ACCEPT__){
 }elseif(Request-CafeGitHubCoreBackgroundUpdate '2026.12.24.6' ('a'*40)){throw 'Unavailable candidate accepted.'}
 '@
             $body=$body.Replace('__EXPECTED__',$case.Expected).Replace('__ACCEPT__',$(if($case.Accept){'$true'}else{'$false'}))
-            $source="@echo off`r`nexit /b 64`r`n# POWERSHELL_GUI`r`n"+($body.Replace("`r`n","`n").Replace("`n","`r`n"))
+            $source="@echo off`r`nexit /b 64`r`n# POWERSHELL_GUI`r`n# CAFE_CORE_BG_UPDATE_V1`r`n#"+('x'*9000)+"`r`n"+($body.Replace("`r`n","`n").Replace("`n","`r`n"))
             [IO.File]::WriteAllText($path,$source,[Text.UTF8Encoding]::new($false))
             [IO.File]::Delete($opened)
             $read=[IO.FileStream]::new($path,'Open','Read','Read')
             try{
                 $slot=[pscustomobject]@{Status='RetainedProofVerifiedHeld';Family='Core';AgentPath=$null;
                     LauncherPath=$path;LauncherSha256=(Get-FileHash -LiteralPath $path).Hash.ToLowerInvariant();Handles=@($read)}
+                if(-not(Test-CoreBackgroundUpdateCapability $slot) -or $read.Position -ne 0){throw 'Verified new runtime capability was not found via bounded held header.'}
                 $state=@{Polled=0;Started=$false;Stopped=$false;Opened=$false;Idle=0}
                 $candidate=[pscustomobject]@{Status='RetainedProofVerifiedHeld';Family='Core';Version=$newVersion;SourceSha=$src;LauncherSha256=$launcherSha;Disposed=$false}
                 $candidate|Add-Member -MemberType ScriptMethod -Name Dispose -Value {$this.Disposed=$true}
@@ -130,6 +131,14 @@ if(__ACCEPT__){
                 if($case.Reply -ceq 'Mismatched' -and -not $candidate.Disposed){throw 'Mismatching candidate lease leaked.'}
             }finally{$read.Dispose()}
         }
+        # The new entry controller must not suppress the existing foreground
+        # update prompt when its previously installed runtime lacks the hook.
+        [IO.File]::WriteAllText($path,"@echo off`r`nexit /b 64`r`n# POWERSHELL_GUI`r`n# older verified payload"+('x'*9000))
+        $read=[IO.FileStream]::new($path,'Open','Read','Read')
+        try{
+            $slot=[pscustomobject]@{Status='RetainedProofVerifiedHeld';Family='Core';LauncherPath=$path;Handles=@($read)}
+            if(Test-CoreBackgroundUpdateCapability $slot){throw 'Older retained runtime would lose its foreground update prompt.'}
+        }finally{$read.Dispose()}
     } $dir
     'PASS: real verified child starts before background result, exact pipe-bound consent, stale or unavailable candidate rejected, worker and held candidate disposed.'
 }finally{

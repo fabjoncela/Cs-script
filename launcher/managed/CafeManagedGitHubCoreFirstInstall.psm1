@@ -351,6 +351,27 @@ function Open-CoreDesktopSlot($Policy,[string]$Version,[string]$Source) {
     $request.ApprovedSourceSha=$Source
     Open-CafePublishedGitHubRuntimeSlot @request
 }
+function Test-CoreBackgroundUpdateCapability($Slot){
+    # Compatibility gate: an older retained runtime has no banner hook, so
+    # its independently upgraded entry must retain the foreground prompt.
+    if($Slot.Status -cne 'RetainedProofVerifiedHeld' -or $Slot.Family -cne 'Core'){return $false}
+    $h=@($Slot.Handles|Where-Object {$_.Name -ieq $Slot.LauncherPath -and $_.CanRead -and -not $_.CanWrite})
+    if($h.Count -ne 1){return $false}
+    $position=$h[0].Position
+    try{
+        $h[0].Position=0
+        $length=[int][Math]::Min(8192,$h[0].Length)
+        $bytes=[byte[]]::new($length)
+        for($offset=0;$offset -lt $length;$offset+=$n){
+            $n=$h[0].Read($bytes,$offset,$length-$offset)
+            if($n -le 0){return $false}
+        }
+        $lines=[Text.Encoding]::ASCII.GetString($bytes) -split '\r\n'
+        $gui=[Array]::IndexOf($lines,'# POWERSHELL_GUI')
+        $marker=[Array]::IndexOf($lines,'# CAFE_CORE_BG_UPDATE_V1')
+        return ($gui -ge 0 -and $marker -gt $gui -and $marker -lt 32)
+    }finally{$h[0].Position=$position}
+}
 function Invoke-CoreDesktopSelection($Context,$Policy,[scriptblock]$Open,[scriptblock]$Stage,
                                      [scriptblock]$Consent,[scriptblock]$Launch,[scriptblock]$Idle) {
     $current=$null;$candidate=$null
@@ -366,7 +387,7 @@ function Invoke-CoreDesktopSelection($Context,$Policy,[scriptblock]$Open,[script
         if((& $Idle) -eq $true){
             # Discovery or proof failure is not an instruction to replace the
             # active version. The opened old slot is verified without network.
-            try{$candidate=& $Stage $Policy $s.High}catch{$candidate=$null}
+            try{$candidate=& $Stage $Policy $s.High $current}catch{$candidate=$null}
             if($candidate -isnot [string] -and $candidate -and
                $candidate.Status -ceq 'RetainedProofVerifiedHeld' -and $candidate.Family -ceq 'Core' -and
                (Get-CoreVersion $candidate.Version) -gt (Get-CoreVersion $s.High) -and
@@ -719,9 +740,9 @@ function Start-CafeGitHubCoreDesktop {
             param($policy,$version,$source)
             Open-CoreDesktopSlot $policy $version $source
         } {
-            param($policy,$floor)
+            param($policy,$floor,$current)
             try{
-                if(-not $manual.Repeat){
+                if(-not $manual.Repeat -and (Test-CoreBackgroundUpdateCapability $current)){
                     # Start the exact retained current UI first. Candidate
                     # discovery/proof belongs to the optional background path.
                     $manual.BackgroundFloor=$floor
