@@ -1,0 +1,67 @@
+#Requires -Version 5.1
+Set-StrictMode -Version Latest
+$ErrorActionPreference='Stop'
+$root=Join-Path ([IO.Path]::GetTempPath()) ('CafeControllerStateFixture-'+[guid]::NewGuid().ToString('N'))
+$null=[IO.Directory]::CreateDirectory((Join-Path $root 'entry'))
+$lock=$null;$image=$null
+try{
+    $entry=Join-Path $root 'entry\CafeManagedUpdateHost.exe'
+    [IO.File]::WriteAllBytes($entry,[byte[]](0..255)) # inert bytes, never executed
+    $image=[IO.FileStream]::new($entry,'Open','Read','Read')
+    $lock=[IO.FileStream]::new((Join-Path $root 'github-home-handoff.lock'),'CreateNew','ReadWrite','None')
+    $digest=(Get-FileHash -LiteralPath $entry).Hash.ToLowerInvariant()
+    $mod=Import-Module (Join-Path $PSScriptRoot 'CafeManagedHomeControllerAutoState.psm1') -Force -PassThru -DisableNameChecking
+    & $mod {
+        param($root,$lock,$image,$digest)
+        $boot=@{owner='S-1-5-21-1-2-3-1001';controller=$digest;version='2026.12.20.1'}
+        $pair='a'*64
+        $proof=@{Status='HomeControllerProofVerified';MaintenanceV2=$true;ControllerSha256=$digest;Version='2026.12.24.13';SourceSha=('b'*40)}
+        function Assert-Denied($work){$blocked=$false;try{& $work|Out-Null}catch{$blocked=$true};if(-not $blocked){throw 'Unsafe operation accepted.'}}
+        $bad=$proof.Clone();$bad.ControllerSha256='f'*64
+        Assert-Denied {Initialize-CafeControllerAutoSelection $root $lock $boot $pair $image $bad {$true}}
+        $initial=Initialize-CafeControllerAutoSelection $root $lock $boot $pair $image $proof {$true}
+        if($initial.Version -cne '2026.12.24.13' -or $initial.High -cne $initial.Version){throw 'Wrong bootstrap floor.'}
+        Assert-Denied {Initialize-CafeControllerAutoSelection $root $lock $boot $pair $image $proof {$true}}
+        $plan=@{Status='LocalHandoffPlanOnly';Schema=1;Id=[guid]::NewGuid().ToString('N');Owner=$boot.owner;Pair=$pair;CurrentSha=$digest;
+            CurrentVersion=$initial.Version;CurrentHigh=$initial.High;CurrentSource=$initial.SourceSha;SessionId=[int]1;Route=('c'*64);Selection=('d'*64);
+            CandidateVersion='2026.12.24.14';CandidateSource=('e'*40);CandidateSha=('f'*64);Issued=[DateTime]::UtcNow.Ticks}
+        New-CafeControllerAutoIntent $root $lock $plan
+        Assert-Denied {New-CafeControllerAutoIntent $root $lock $plan}
+        $park=@{Mode='HomePC';Owner=$plan.Owner;Pair=$pair;SessionId=1;ControllerSha=$digest;ControllerVersion=$initial.Version;
+            ControllerSource=$initial.SourceSha;ControllerHigh=$initial.High;RouteDigest=$plan.Route;SelectionDigest=$plan.Selection;
+            CandidateVersion=$plan.CandidateVersion;CandidateSource=$plan.CandidateSource;CandidateSha=$plan.CandidateSha}
+        foreach($guard in @('OriginalProcessExited','ExactTaskReady','OwnerAndPairVerified','StandingConsentVerified','RouteVerified',
+            'SingleInteractiveSession','JobIdle','DesktopIdle','CS2Idle','NoRetirementOrOffPending','NoRecoveryPending','CandidateStillProofVerified',
+            'IntentUnconsumed','ControllerSelectionStillAuthenticated')){$park[$guard]=$true}
+        $bad=$park.Clone();$bad.OriginalProcessExited=$false
+        Assert-Denied {Claim-CafeControllerAutoIntent $root $lock $bad ([DateTime]::UtcNow.Ticks)}
+        $claimed=Claim-CafeControllerAutoIntent $root $lock $park ([DateTime]::UtcNow.Ticks)
+        if($claimed.Id -cne $plan.Id){throw 'Wrong intent claimed.'}
+        Assert-Denied {Claim-CafeControllerAutoIntent $root $lock $park ([DateTime]::UtcNow.Ticks)}
+        $pending=Read-CafeControllerAutoSelection $root $lock
+        if($pending.High -cne $plan.CandidateVersion -or $pending.Pending.Id -cne $plan.Id){throw 'Pending floor not durable.'}
+        if((Complete-CafeControllerAutoSelection $root $lock $plan.Id 'ControllerHealthCheckPending' $digest {$true}) -cne 'ControllerSelectionRecoveryRequired'){throw 'Uncertain trial was finalized.'}
+        if((Complete-CafeControllerAutoSelection $root $lock $plan.Id 'PreviousControllerRestoredHealthy' $digest {$true}) -cne 'ControllerSelectionCommitted'){throw 'Exact restored state not finalized.'}
+        $restored=Read-CafeControllerAutoSelection $root $lock
+        if($restored.Pending -or $restored.Digest -cne $digest -or $restored.High -cne $plan.CandidateVersion){throw 'Rollback reset controller floor.'}
+        Assert-Denied {New-CafeControllerAutoIntent $root $lock $plan}
+        $plan.Id=[guid]::NewGuid().ToString('N');$plan.CurrentHigh=$restored.High;$plan.CandidateVersion='2026.12.24.15';$plan.Issued=[DateTime]::UtcNow.Ticks
+        $park.ControllerHigh=$plan.CurrentHigh;$park.CandidateVersion=$plan.CandidateVersion
+        New-CafeControllerAutoIntent $root $lock $plan
+        $null=Claim-CafeControllerAutoIntent $root $lock $park ([DateTime]::UtcNow.Ticks)
+        if((Complete-CafeControllerAutoSelection $root $lock $plan.Id 'ControllerConfirmedHealthy' $plan.CandidateSha {$true}) -cne 'ControllerSelectionCommitted'){throw 'Healthy controller not finalized.'}
+        $final=Read-CafeControllerAutoSelection $root $lock
+        if($final.Pending -or $final.Version -cne $plan.CandidateVersion -or $final.Digest -cne $plan.CandidateSha){throw 'Wrong committed candidate.'}
+        # Protected state cannot be decoded under another purpose.
+        Assert-Denied {Read-CafeControllerAutoRecord $root (Get-CafeControllerStatePath $root) 'Intent'}
+        # Simulate missing selection in the fixture; retained attempt history
+        # must forbid silent bootstrap and resetting the attempted floor.
+        [IO.File]::Delete((Get-CafeControllerStatePath $root))
+        Assert-Denied {Initialize-CafeControllerAutoSelection $root $lock $boot $pair $image $proof {$true}}
+    } $root $lock $image $digest
+    'PASS: native DPAPI receipt bootstrap and exact held-byte match, create-only, protected one-shot claim, uncertain recovery, failed floor and confirmed candidate. No task or executable launched.'
+}finally{
+    if($image){$image.Dispose()};if($lock){$lock.Dispose()}
+    # Remove only files created in this unique fixed disposable root.
+    if([IO.Directory]::Exists($root)){[IO.Directory]::Delete($root,$true)}
+}

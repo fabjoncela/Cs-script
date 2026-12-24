@@ -96,3 +96,54 @@ protected intent storage and create-only consumption, native single-shot helper
 identity/launch/cleanup and manual-Quit distinction, production release proof,
 and separate Windows disposable failure/recovery and owner-authorized paired
 pilot. Do not merge as a complete automatic update feature.
+
+## Phase 2: protected local state, not yet activation
+
+A private (no exported commands) native Windows PowerShell module now
+implements separately protected controller selection and handoff-intent
+storage under the existing Home handoff lock:
+- Selection contains owner, pairing digest, controller version, source,
+  exact image digest, attempted high water and pending trial.
+- Bootstrap requires exact independently verified current controller proof
+  and held installed image bytes matching the existing independently
+  authenticated boot record. Version/source are now returned by the
+  existing VerifyOnly proof result. A prior receipt, claim, intent, or
+  attempt history prevents automatic bootstrap. A native adapter must
+  independently authenticate the boot receipt and current proof before
+  calling these private primitives. No discovery or release metadata alone
+  can authorize bootstrap.
+- The DPAPI CurrentUser entropy binds both exact root and purpose. Intent
+  creation and claim are create-only; a fixed outstanding claim barrier
+  blocks another attempt. Attempt high water is recorded before staging,
+  and survives healthy restoration. Uncertain results leave the claim and
+  pending state blocked; a confirmed healthy exact candidate or independently
+  proven healthy restored controller can finalize. Completion archives the
+  original exact claim; a crash between commit and archive remains blocked.
+  This design fails closed, not self-heals arbitrary interrupted state.
+
+The disposable PS5.1 test uses actual encryption, exclusive file lock,
+held inert executable-named bytes, atomic writes and moves; tests
+substitution, duplicate bootstrap, claim replay, unexited original,
+uncertain outcome, rollback floor, successful finalization, purpose
+substitution and missing selection with retained history. It does not
+execute a controller image, register or start a task, modify live state,
+or perform a real managed agent quit.
+
+Do not connect the state module to startup until both native processes
+implement a maintenance-specific quiesce acknowledgment. Today
+Request-CafeLocalHomeAgentQuit.ps1 proves the worker and signals the
+existing graceful local Quit event, but does not authenticate *why* the
+worker exits (ordinary tray Quit and maintenance could race). Existing
+StageAndCheck intentionally refuses any running CafeManagedUpdateHost,
+including a copied helper of that name. A new authenticated native entry
+format must distinguish the exact held current-image helper process from
+the original controller, exclude only that process from the no-controller
+check, verify explicit maintenance acknowledgment, preserve user Quit/Off
+and all other process checks, and safely reacquire the existing handoff
+lock after original exit. Do not rename a copied image merely to avoid
+the existing process-name guard. The helper must not execute an installer
+module fetched from the candidate or from mutable source.
+
+No native one-shot process adapter, controller release publication or
+automatic StageAndCheck integration is implemented yet. The existing manual
+verified maintenance and runtime automatic update routes remain unchanged.

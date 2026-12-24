@@ -1,0 +1,152 @@
+#Requires -Version 5.1
+# Internal protected state primitives. Only invoke from an independently
+# authenticated local controller adapter holding the existing Home handoff
+# lock. This module itself is not a native invocation or proof authority.
+Set-StrictMode -Version Latest
+$ErrorActionPreference='Stop'
+$script:Core=Import-Module (Join-Path $PSScriptRoot '../../home-remote/managed/CafeManagedCore.psm1') -PassThru -DisableNameChecking
+$script:Utf8=[Text.UTF8Encoding]::new($false,$true)
+Add-Type -AssemblyName System.Security
+function Assert-CafeControllerStateLock([string]$Root,[IO.FileStream]$Lock){
+    & $script:Core {param($r) Assert-CafeManagedPath $r -Directory} $Root
+    if(-not $Lock -or -not $Lock.CanWrite -or
+       $Lock.Name -ine (Join-Path $Root 'github-home-handoff.lock')){throw 'Controller state handoff not held.'}
+}
+function Get-CafeControllerStatePath([string]$Root){Join-Path $Root 'github-home-controller-selection.v1'}
+function Get-CafeControllerClaimPath([string]$Root){Join-Path $Root 'github-home-controller-claim.v1'}
+function Get-CafeControllerIntentPath([string]$Root){Join-Path $Root 'github-home-controller-intent.v1'}
+function Protect-CafeControllerAutoRecord([string]$Root,[string]$Kind,$Record){
+    $bytes=$script:Utf8.GetBytes((ConvertTo-Json -InputObject $Record -Depth 5 -Compress))
+    $entropy=$script:Utf8.GetBytes('CafeHomeControllerAuto-'+$Kind+'-v1|'+$Root.ToUpperInvariant())
+    ,([Security.Cryptography.ProtectedData]::Protect($bytes,$entropy,[Security.Cryptography.DataProtectionScope]::CurrentUser))
+}
+function Read-CafeControllerAutoRecord([string]$Root,[string]$Path,[string]$Kind){
+    $sealed=& $script:Core {param($p) ,(Read-CafeManagedBytes $p 16KB)} $Path
+    $entropy=$script:Utf8.GetBytes('CafeHomeControllerAuto-'+$Kind+'-v1|'+$Root.ToUpperInvariant())
+    $clear=[Security.Cryptography.ProtectedData]::Unprotect($sealed,$entropy,[Security.Cryptography.DataProtectionScope]::CurrentUser)
+    ConvertFrom-Json -InputObject ($script:Utf8.GetString($clear))
+}
+function Publish-CafeControllerAutoRecord([string]$Root,[string]$Path,[string]$Kind,$Record,[switch]$Replace){
+    & $script:Core {param($p) Assert-CafeManagedPath $p -MayBeMissing} $Path
+    $temp=Join-Path $Root ('.controller-auto-'+[guid]::NewGuid().ToString('N'))
+    $owned=$false
+    try{
+        $bytes=[byte[]](Protect-CafeControllerAutoRecord $Root $Kind $Record)
+        $stream=[IO.FileStream]::new($temp,'CreateNew','Write','None')
+        $owned=$true
+        try{$stream.Write($bytes,0,$bytes.Length);$stream.Flush($true)}finally{$stream.Dispose()}
+        if($Replace){[IO.File]::Replace($temp,$Path,[NullString]::Value)}else{[IO.File]::Move($temp,$Path)}
+        $owned=$false
+    }finally{if($owned){[IO.File]::Delete($temp)}}
+}
+function Assert-CafeControllerAutoIdentity($Identity){
+    foreach($f in @('Digest','Pair')){
+        if($Identity.$f -isnot [string] -or $Identity.$f -cnotmatch '\A[a-f0-9]{64}\z'){throw 'Invalid controller digest.'}
+    }
+    if($Identity.Owner -isnot [string] -or $Identity.Owner -cnotmatch '\AS-1-5-21-(?:[0-9]+-){3}[0-9]+\z' -or
+       $Identity.SourceSha -isnot [string] -or $Identity.SourceSha -cnotmatch '\A[a-f0-9]{40}\z'){throw 'Invalid controller owner or source.'}
+    $null=& $script:Core {param($v) Get-CafeManagedVersion $v} $Identity.Version
+}
+function Read-CafeControllerAutoSelection([string]$Root,[IO.FileStream]$Lock){
+    Assert-CafeControllerStateLock $Root $Lock
+    $record=Read-CafeControllerAutoRecord $Root (Get-CafeControllerStatePath $Root) 'Selection'
+    if($record.Schema -ne 1 -or @($record.PSObject.Properties).Count -ne 8){throw 'Unexpected controller selection schema.'}
+    Assert-CafeControllerAutoIdentity $record
+    $active=& $script:Core {param($v) Get-CafeManagedVersion $v} $record.Version
+    $high=& $script:Core {param($v) Get-CafeManagedVersion $v} $record.High
+    if($high -lt $active){throw 'Controller replay floor is invalid.'}
+    if($record.Pending){
+        if(@($record.Pending.PSObject.Properties).Count -ne 4 -or $record.Pending.Id -cnotmatch '\A[a-f0-9]{32}\z' -or
+           $record.Pending.Digest -cnotmatch '\A[a-f0-9]{64}\z' -or $record.Pending.Digest -ceq $record.Digest -or
+           $record.Pending.Source -cnotmatch '\A[a-f0-9]{40}\z' -or $record.Pending.Version -cne $record.High -or
+           $high -le $active){throw 'Invalid pending controller identity.'}
+    }
+    return $record
+}
+function Initialize-CafeControllerAutoSelection([string]$Root,[IO.FileStream]$Lock,$BootRecord,[string]$Pair,
+    [IO.FileStream]$HeldCurrentImage,$CurrentProof,[scriptblock]$Gate){
+    Assert-CafeControllerStateLock $Root $Lock
+    if($CurrentProof.Status -cne 'HomeControllerProofVerified' -or $CurrentProof.MaintenanceV2 -isnot [bool] -or -not $CurrentProof.MaintenanceV2 -or
+       $HeldCurrentImage.Name -ine (Join-Path $Root 'entry\CafeManagedUpdateHost.exe') -or
+       $HeldCurrentImage.Length -lt 64 -or $HeldCurrentImage.Length -gt 8MB){throw 'Exact current proof and held controller required.'}
+    $HeldCurrentImage.Position=0
+    $digest=& $script:Core {param($h) Get-CafeManagedSHA (Read-CafeManagedExactStream $h ([int]$h.Length))} $HeldCurrentImage
+    if($digest -cne $BootRecord.controller -or $digest -cne $CurrentProof.ControllerSha256){throw 'Current controller proof does not match enrolled image.'}
+    $record=[ordered]@{Schema=1;Owner=$BootRecord.owner;Pair=$Pair;Version=$CurrentProof.Version;SourceSha=$CurrentProof.SourceSha;
+        Digest=$digest;High=$CurrentProof.Version;Pending=$null}
+    Assert-CafeControllerAutoIdentity $record
+    $ok=& $Gate
+    if($ok -isnot [bool] -or -not $ok){throw 'Controller bootstrap native gate refused.'}
+    # Never infer a new floor if any prior automatic evidence survives.
+    # Explicit independently authenticated offline recovery is separate.
+    foreach($path in @((Get-CafeControllerClaimPath $Root),(Get-CafeControllerIntentPath $Root))){
+        & $script:Core {param($p) Assert-CafeManagedPath $p -MayBeMissing} $path
+        if([IO.File]::Exists($path)){throw 'Prior controller state needs recovery.'}
+    }
+    if(@([IO.Directory]::EnumerateFiles($Root,'github-home-controller-attempt-*.v1',[IO.SearchOption]::TopDirectoryOnly)).Count){
+        throw 'Controller attempt history exists; selection recovery required.'
+    }
+    # Create only. A missing or broken record cannot reset an existing floor.
+    Publish-CafeControllerAutoRecord $Root (Get-CafeControllerStatePath $Root) 'Selection' $record
+    Read-CafeControllerAutoSelection $Root $Lock
+}
+function New-CafeControllerAutoIntent([string]$Root,[IO.FileStream]$Lock,$Plan){
+    Assert-CafeControllerStateLock $Root $Lock
+    $state=Read-CafeControllerAutoSelection $Root $Lock
+    if($state.Pending -or $Plan.Status -cne 'LocalHandoffPlanOnly' -or $Plan.Owner -cne $state.Owner -or
+       $Plan.Pair -cne $state.Pair -or $Plan.CurrentSha -cne $state.Digest -or $Plan.CurrentVersion -cne $state.Version -or
+       $Plan.CurrentSource -cne $state.SourceSha -or $Plan.CurrentHigh -cne $state.High){throw 'Controller intent does not match protected selection.'}
+    $claim=Get-CafeControllerClaimPath $Root
+    & $script:Core {param($p) Assert-CafeManagedPath $p -MayBeMissing} $claim
+    if([IO.File]::Exists($claim)){throw 'Prior controller claim needs recovery.'}
+    Publish-CafeControllerAutoRecord $Root (Get-CafeControllerIntentPath $Root) 'Intent' $Plan
+}
+function Claim-CafeControllerAutoIntent([string]$Root,[IO.FileStream]$Lock,$Parked,[long]$NowTicks){
+    Assert-CafeControllerStateLock $Root $Lock
+    $path=Get-CafeControllerIntentPath $Root
+    $saved=Read-CafeControllerAutoRecord $Root $path 'Intent'
+    # Normalize only the DPAPI-protected record for the pure planner.
+    $plan=@{};foreach($p in $saved.PSObject.Properties){$plan[$p.Name]=$p.Value}
+    $module=Import-Module (Join-Path $PSScriptRoot 'CafeManagedHomeControllerAutoUpdatePlan.psm1') -PassThru -DisableNameChecking
+    if(-not (& $module {param($a,$b,$n) Test-CafeHomeControllerAutoHandoffPlan $a $b $n} $plan $Parked $NowTicks)){throw 'Parked intent rejected.'}
+    $state=Read-CafeControllerAutoSelection $Root $Lock
+    if($state.Pending -or $state.Owner -cne $plan.Owner -or $state.Pair -cne $plan.Pair -or
+       $state.Digest -cne $plan.CurrentSha -or $state.Version -cne $plan.CurrentVersion -or
+       $state.SourceSha -cne $plan.CurrentSource -or $state.High -cne $plan.CurrentHigh){throw 'Protected controller selection changed.'}
+    if($plan.CandidateSha -cnotmatch '\A[a-f0-9]{64}\z' -or $plan.CandidateSource -cnotmatch '\A[a-f0-9]{40}\z' -or
+       $plan.CandidateSha -ceq $state.Digest -or [version]$plan.CandidateVersion -le [version]$state.High){throw 'Controller trial identity rejected.'}
+    $null=& $script:Core {param($v) Get-CafeManagedVersion $v} $plan.CandidateVersion
+    $claimed=Get-CafeControllerClaimPath $Root
+    & $script:Core {param($p) Assert-CafeManagedPath $p -MayBeMissing} $claimed
+    # Atomic one-use claim. Crash before floor update is blocked by the
+    # retained claimed marker; adapter must refuse unresolved attempts.
+    [IO.File]::Move($path,$claimed)
+    $state.High=$plan.CandidateVersion
+    $state.Pending=[ordered]@{Id=$plan.Id;Version=$plan.CandidateVersion;Source=$plan.CandidateSource;Digest=$plan.CandidateSha}
+    Publish-CafeControllerAutoRecord $Root (Get-CafeControllerStatePath $Root) 'Selection' $state -Replace
+    $plan
+}
+function Complete-CafeControllerAutoSelection([string]$Root,[IO.FileStream]$Lock,[string]$Id,[string]$Result,
+    [string]$AuthenticatedCurrentDigest,[scriptblock]$Gate){
+    Assert-CafeControllerStateLock $Root $Lock
+    $state=Read-CafeControllerAutoSelection $Root $Lock
+    if(-not $state.Pending -or $state.Pending.Id -cne $Id){throw 'No matching pending controller trial.'}
+    $ok=& $Gate
+    if($ok -isnot [bool] -or -not $ok){return 'ControllerSelectionRecoveryRequired'}
+    if($Result -ceq 'ControllerConfirmedHealthy' -and $AuthenticatedCurrentDigest -ceq $state.Pending.Digest){
+        $state.Digest=$state.Pending.Digest;$state.SourceSha=$state.Pending.Source;$state.Version=$state.Pending.Version
+    }elseif($Result -cin @('PreviousControllerRestoredHealthy','PreviousControllerUnchangedHealthy') -and $AuthenticatedCurrentDigest -ceq $state.Digest){
+        # Deliberately preserve attempted high water after restoration.
+    }else{return 'ControllerSelectionRecoveryRequired'}
+    $claim=Get-CafeControllerClaimPath $Root
+    $claimed=Read-CafeControllerAutoRecord $Root $claim 'Intent'
+    if($claimed.Id -cne $Id){throw 'Claim identity changed.'}
+    $archive=Join-Path $Root ('github-home-controller-attempt-'+$Id+'.v1')
+    & $script:Core {param($p) Assert-CafeManagedPath $p -MayBeMissing} $archive
+    $state.Pending=$null
+    Publish-CafeControllerAutoRecord $Root (Get-CafeControllerStatePath $Root) 'Selection' $state -Replace
+    [IO.File]::Move($claim,$archive)
+    return 'ControllerSelectionCommitted'
+}
+# No public exported commands; native host integration is a distinct gate.
+Export-ModuleMember -Function @()
