@@ -5,9 +5,20 @@ param([Parameter(Mandatory)][string]$Home17ArtifactDirectory,
       [Parameter(Mandatory)][string]$Independent20ArtifactDirectory,
       [Parameter(Mandatory)][string]$VerifierPath,
       [Parameter(Mandatory)][string]$TrustedRootPath,
-      [Parameter(Mandatory)][ValidateSet('DisposableOnly')][string]$Scope)
+      [Parameter(Mandatory)][ValidateSet('DisposableOnly')][string]$Scope,[string]$ExpectedOwnerSid,[switch]$ResultJson)
 Set-StrictMode -Version Latest
 $ErrorActionPreference='Stop'
+if($ExpectedOwnerSid){
+    $identity=[Security.Principal.WindowsIdentity]::GetCurrent()
+    try{
+        if($ExpectedOwnerSid -cnotmatch '\AS-1-5-21-(?:[0-9]+-){3}[0-9]+\z' -or $identity.User.Value -cne $ExpectedOwnerSid -or
+           $identity.IsSystem -or ([Security.Principal.WindowsPrincipal]::new($identity)).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator) -or
+           $env:GH_TOKEN -or $env:GITHUB_TOKEN){throw 'Disposable hosted standard-user identity missing.'}
+        $profile=[Environment]::GetFolderPath([Environment+SpecialFolder]::UserProfile)
+        $temp=[IO.Path]::GetFullPath([IO.Path]::GetTempPath())
+        if(-not $profile -or -not $temp.StartsWith($profile.TrimEnd('\')+'\',[StringComparison]::OrdinalIgnoreCase)){throw 'Disposable temporary path is outside isolated owner profile.'}
+    }finally{$identity.Dispose()}
+}
 # Genuine reviewed artifacts and native local-profile mechanics; no production
 # root, existing user shortcut, pairing, Home task, controller execution,
 # public release or real user consent. The Home authority inputs in this
@@ -143,7 +154,8 @@ try{
         (Get-FileHash -LiteralPath $base).Hash.ToLowerInvariant() -ceq $legacy.companion -and
         (Get-FileHash -LiteralPath (Join-Path $history ($home19.version+'\control-center-proof.jsonl'))).Hash.ToLowerInvariant() -ceq $home19.proof) 'Original base, selected link/payload or original proof changed.'
     Check (-not [IO.Directory]::Exists((Join-Path $profile 'Managed')) -and -not [IO.Directory]::Exists((Join-Path $profile 'HomeRemote'))) 'Unexpected actual Home state touched.'
-    [pscustomobject]@{Status='NativeSameBytesDisposableReviewVerified';OriginalHomeSource=$home19.source;IndependentSource=$independent.source;CompanionSha256=$slotHash;OriginalProofSha256=$home19.proof;IndependentProofSha256=$independent.proof;NativeDefaultNoVerified=$true;ProtectedFixtureReceiptVerified=$true;ActualPairedAcceptance=$false;ActualOwnerConsent=$false;ProductionActivation=$false}
+    $result=[pscustomobject]@{Status='NativeSameBytesDisposableReviewVerified';OriginalHomeSource=$home19.source;IndependentSource=$independent.source;CompanionSha256=$slotHash;OriginalProofSha256=$home19.proof;IndependentProofSha256=$independent.proof;NativeDefaultNoVerified=$true;ProtectedFixtureReceiptVerified=$true;ActualPairedAcceptance=$false;ActualOwnerConsent=$false;ProductionActivation=$false;HostedStandardUserVerified=[bool]$ExpectedOwnerSid}
+    if($ResultJson){ConvertTo-Json $result -Compress}else{$result}
 }finally{
     if($owned){$owned.Held.Dispose();$owned.LinkHeld.Dispose()}
     if($lock){$lock.Dispose()}
