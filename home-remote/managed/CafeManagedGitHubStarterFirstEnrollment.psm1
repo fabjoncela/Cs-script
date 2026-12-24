@@ -147,11 +147,13 @@ function Test-CafeStarterSeedIdle {
     return $true
 }
 
-function Test-CafeStarterSeedAuthority($Boot,$Context,$Record,[switch]$Dormant){
+function Test-CafeStarterSeedAuthority($Boot,$Context,$Record,[switch]$Dormant,$Diagnostic){
     try{
+        if($Diagnostic){$Diagnostic.Reason='BootLeaseRejected'}
         if(-not $Boot -or $Boot.Status -cne 'BootRuntimeVerifiedHeld' -or $Boot.HandoffLock -isnot [IO.FileStream] -or
            -not $Boot.HandoffLock.CanWrite -or $Boot.HandoffLock.Name -ine (Join-Path $Context.Root 'github-home-handoff.lock') -or
            $Boot.StillOwnsRoute -isnot [scriptblock] -or -not (& $Boot.StillOwnsRoute)){return $false}
+        if($Diagnostic){$Diagnostic.Reason='HeldRuntimeRejected'}
         $slot=$Boot.Slot
         if(-not $slot -or $slot.Status -cne 'RetainedProofVerifiedHeld' -or $slot.Family -cne 'Home'){return $false}
         foreach($path in @($slot.AgentPath,$slot.LauncherPath)){
@@ -159,18 +161,22 @@ function Test-CafeStarterSeedAuthority($Boot,$Context,$Record,[switch]$Dormant){
                 $_ -is [IO.FileStream] -and $_.CanRead -and -not $_.CanWrite -and $_.Name -ieq $path
             }).Count -ne 1){return $false}
         }
-        if(-not (& $script:SignIn {param($u) Test-CafeHomeHandoffOwner $u} $Record.owner) -or
-           -not (Test-CafeStarterSeedIdle)){return $false}
+        if($Diagnostic){$Diagnostic.Reason='OwnerRejected'}
+        if(-not (& $script:SignIn {param($u) Test-CafeHomeHandoffOwner $u} $Record.owner)){return $false}
+        if($Diagnostic){$Diagnostic.Reason='DesktopNotIdle'}
+        if(-not (Test-CafeStarterSeedIdle)){return $false}
+        if($Diagnostic){$Diagnostic.Reason='HomeModeRejected'}
         $cafe=[IO.Path]::GetDirectoryName($Context.Root)
         $settings=$script:Utf8.GetString((Read-CafeStarterSeedFile (Join-Path $cafe 'DeviceSettings.json') 1MB))|ConvertFrom-Json
         if($settings.Environment -cne 'HomePC'){return $false}
         $remote=Join-Path ([IO.Path]::GetDirectoryName($Context.Root)) 'HomeRemote'
+        if($Diagnostic){$Diagnostic.Reason='SeedNotVacantOrBound'}
         if($Dormant){
             $target=Join-Path $Context.Root 'HomeStarter'
             return ([IO.Directory]::Exists($target) -and (Test-CafeStarterDormantBoundState $target $remote))
         }
         return (Test-CafeStarterSeedVacant $Context.Root $remote)
-    }catch{return $false}
+    }catch{if($Diagnostic){$Diagnostic.Reason='SeedAuthorityException';$Diagnostic.Failure=$_};return $false}
 }
 
 function Prepare-CafeGitHubStarterFirstEnrollment {
@@ -224,6 +230,9 @@ function Prepare-CafeGitHubStarterFirstEnrollment {
         $idle=[IO.FileStream]::new($fencePath,'OpenOrCreate','ReadWrite','None')
         if(-not [CafeBootstrapIdentity]::SingleRegular($idle.SafeFileHandle) -or
            -not (Test-CafeStarterSeedAuthority $boot $context $record)){return 'NotAuthorized'}
+        $migration=Import-Module (Join-Path $PSScriptRoot 'CafeManagedGitHubStarterLegacyFence.psm1') -PassThru -DisableNameChecking
+        $migrationPolicy=& $migration {param($m,$r,$o,$p,$c) Get-CafeStarterMigrationIdentity $m $r $o $p $c} $context.Root $remote $record.owner $beforePair $record.controller
+        if((& $migration {param($c) Get-CafeStarterMigrationEnrollmentGate $c} $migrationPolicy) -cnotin @('NoLegacy','HistoricalRetiredReviewed')){return 'LegacyMigrationReviewUnavailable'}
         $check={Test-CafeStarterSeedAuthority $boot $context $record}
         return (Publish-CafeStarterDormantSeedAtRoot $context.Root $remote $record $candidate $pair $check)
     }catch{return 'Unavailable'}

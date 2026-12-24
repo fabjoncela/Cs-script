@@ -59,10 +59,39 @@ try{
     $agentScript=Join-Path $PSScriptRoot '../HomeRemote.ps1'
     $ast=[Management.Automation.Language.Parser]::ParseFile($agentScript,[ref]$tokens,[ref]$errors)
     if($errors){throw ($errors -join [Environment]::NewLine)}
-    foreach($name in @('Set-HomeManagedStarterQuitIntent','Complete-HomeManagedStarterQuit')){
+    foreach($name in @('Get-HomeManagedStarterLifecycle','Update-HomeManagedStarterTrayReadiness','Set-HomeManagedStarterQuitIntent','Complete-HomeManagedStarterQuit')){
         $node=$ast.Find({param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -ceq $name},$true)
         if(-not $node){throw "Missing actual tray entry point: $name"}
         . ([scriptblock]::Create($node.Extent.Text))
+    }
+    # The managed tray lifecycle is created at a verified boot. A newly
+    # installed receiver cannot add arming to an already-open tray until
+    # the explicit normal restart; no old portable path is consulted.
+    $boot=[pscustomobject]@{Status='BootRuntimeVerifiedHeld';StarterLifecycle=$null}
+    $managed=@{GitHubStartupOnly=$true;GitHubBoot=$boot}
+    if(Get-HomeManagedStarterLifecycle $managed){throw 'Unenrolled boot exposed arm controls.'}
+    $witness=@{Ready=$true;Calls=0;Throw=$false;NonBoolean=$false}
+    $lifecycle=@{
+        Start={if(-not $witness.Ready){return};$witness.Calls++;return @{epoch=('fixture-'+$witness.Calls)}}.GetNewClosure()
+        Check={if($witness.Throw){throw 'inert heartbeat failure'};if($witness.NonBoolean){return 'not a boolean'};return [bool]$witness.Ready}.GetNewClosure()
+        Arm={throw 'Status test must never arm the receiver'}
+    }
+    $boot.StarterLifecycle=$lifecycle
+    if(-not (Get-HomeManagedStarterLifecycle $managed)){throw 'Verified restarted Boot could not expose Starter lifecycle.'}
+    $ui=@{Ticket=$null;Ready=$false}
+    if(-not (Update-HomeManagedStarterTrayReadiness $lifecycle $ui) -or $ui.Ticket.epoch -cne 'fixture-1'){throw 'First fresh Running epoch not observed.'}
+    $witness.Ready=$false
+    if((Update-HomeManagedStarterTrayReadiness $lifecycle $ui) -or $ui.Ticket -or $ui.Ready){throw 'Lost heartbeat retained a stale Start ticket.'}
+    $witness.Ready=$true
+    if(-not (Update-HomeManagedStarterTrayReadiness $lifecycle $ui) -or $ui.Ticket.epoch -cne 'fixture-2'){throw 'Recovered receiver reused old Start ticket.'}
+    $witness.Throw=$true
+    if((Update-HomeManagedStarterTrayReadiness $lifecycle $ui) -or $ui.Ticket -or $ui.Ready){throw 'Failed verification retained Start authority.'}
+    $witness.Throw=$false;$witness.NonBoolean=$true
+    if((Update-HomeManagedStarterTrayReadiness $lifecycle $ui) -or $ui.Ticket -or $ui.Ready){throw 'Non-Boolean verification granted Start authority.'}
+    $setup=$ast.Find({param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -ceq 'Show-HomeRemoteSettings'},$true).Extent.Text
+    if($setup -cnotmatch "RegisteredStartRequested[^`r`n]*quit the Agent normally, then Start Home Agent locally" -or
+       $setup -cnotmatch "RegisteredStartNotVerified[^`r`n]*Restart the Agent normally using local Start Home Agent"){
+        throw 'First-enrollment Settings did not explain the required local normal restart.'
     }
     $trayState=[hashtable]::Synchronized(@{Paused=$false;Quitting=$false;Ready=$true;StarterQuitRequested=$false;ManagedInFlight=$false;AdvancedBusy=$false;YieldForUpdate=$false})
     $sample=@{Calls=0}

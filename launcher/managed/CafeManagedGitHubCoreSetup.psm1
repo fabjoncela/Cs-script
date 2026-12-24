@@ -138,6 +138,12 @@ function Write-CafeVerifiedCoreRedirectReceipt([string]$Root,[string]$Owner,$Pla
         foreach($file in $held){$file.Dispose()}
     }
 }
+function Publish-CafeVerifiedCoreRepairShortcut($Installer,[string]$Root,[string]$Desktop,$Plan,[string]$ReceiptStatus) {
+    if($ReceiptStatus -cnotin @('CorePortableRedirectEnabled','CorePortableRedirectAlreadyEnabled')){throw 'Verified Core redirect receipt is required.'}
+    $shortcut=Import-Module (Join-Path ([IO.Path]::GetDirectoryName($Installer.Path)) 'CafeManagedShortcut.psm1') -PassThru -DisableNameChecking
+    $result=& $shortcut {param($r,$d,$h) Publish-CafeShortcutAt $r $d $h} $Root $Desktop $Plan.Digest
+    [pscustomobject]@{Status=$ReceiptStatus;Shortcut=$result.Status}
+}
 function Enable-CafeExistingCoreRedirect($Installer,$Inputs) {
     $account=& $Installer {Get-CoreProfile}
     $parent=$account.Parent
@@ -145,7 +151,12 @@ function Enable-CafeExistingCoreRedirect($Installer,$Inputs) {
     $root=Join-Path $parent 'Managed'
     & $script:Core {param($p) Assert-CafeManagedPath $p -Directory} $root
     $trust=Join-Path $root 'github-core\trust'
-    $policy=@{Family='Core';Version=$Inputs.Version;MinimumVersion=$Inputs.MinimumVersion;ApprovedSourceSha=$Inputs.ApprovedSourceSha;
+    # An independently upgraded entry preserves the original enrollment
+    # identity even though the current setup archive has a newer source.
+    $version=if($Inputs.ContainsKey('EnrollmentVersion')){$Inputs.EnrollmentVersion}else{$Inputs.Version}
+    $source=if($Inputs.ContainsKey('EnrollmentSourceSha')){$Inputs.EnrollmentSourceSha}else{$Inputs.ApprovedSourceSha}
+    if((& $script:Core {param($v) Get-CafeManagedVersion $v} $version) -gt (& $script:Core {param($v) Get-CafeManagedVersion $v} $Inputs.Version)){throw 'Enrollment cannot be newer than the verified stable setup.'}
+    $policy=@{Family='Core';Version=$version;MinimumVersion=$Inputs.MinimumVersion;ApprovedSourceSha=$source;
         VerifierPath=(Join-Path $trust 'gh.exe');TrustedRootPath=(Join-Path $trust 'trusted-root.jsonl');
         IndependentVerifierSha256=$Inputs.IndependentVerifierSha256;IndependentRootSha256=$Inputs.IndependentRootSha256}
     $plan=& $Installer {param($o,$p) New-CoreEntryPlan $o $p} $account.Owner $policy
@@ -157,15 +168,22 @@ function Enable-CafeExistingCoreRedirect($Installer,$Inputs) {
         $window=Join-Path $root 'github-core-live-window.lock'
         & $script:Core {param($p) Assert-CafeManagedPath $p -MayBeMissing} $window
         $windowLease=[IO.FileStream]::new($window,'OpenOrCreate','ReadWrite','None')
+        $maintenance=Join-Path $root 'github-core-entry-maintenance.v1'
+        & $script:Core {param($p) Assert-CafeManagedPath $p -MayBeMissing} $maintenance
+        if(& $script:Core {param($p) Test-CafeManagedExists $p} $maintenance){return 'CoreEntryRecoveryRequired'}
         if(Get-Process -Name cs2 -ErrorAction SilentlyContinue){return 'DeferredBusy'}
         $state=& $Installer {param($r,$p,$o) Read-CoreState (New-CoreStateContext $r $p $o)} $root $policy $account.Owner
         $slot=& $Installer {param($p,$v,$s) Open-CoreDesktopSlot $p $v $s} $policy $state.Active $state.Source
         $null=& $Installer {param($s) Get-CoreLauncherScript $s} $slot
-        Write-CafeVerifiedCoreRedirectReceipt $root $account.Owner $plan {
+        $receiptStatus=Write-CafeVerifiedCoreRedirectReceipt $root $account.Owner $plan {
             & $Installer {param($p) Assert-CoreMode $p} $parent
             if(Get-Process -Name cs2 -ErrorAction SilentlyContinue){throw 'Cafe became busy.'}
             return $true
         }
+        if($Inputs.ContainsKey('RepairDesktopShortcut') -and $Inputs.RepairDesktopShortcut){
+            return (Publish-CafeVerifiedCoreRepairShortcut $Installer $root ([Environment]::GetFolderPath([Environment+SpecialFolder]::DesktopDirectory)) $plan $receiptStatus)
+        }
+        return $receiptStatus
     }finally{if($slot){$slot.Dispose()};if($windowLease){$windowLease.Dispose()};$lock.Dispose()}
 }
 
@@ -179,10 +197,13 @@ function Invoke-CafeTrustedCoreSetupUpdate {
         [Parameter(Mandatory)][ValidatePattern('\A[a-f0-9]{64}\z')][string]$IndependentVerifierSha256,
         [Parameter(Mandatory)][ValidatePattern('\A[a-f0-9]{64}\z')][string]$IndependentRootSha256,
         [string]$ReleaseDirectory,[string]$MinimumVersion,
-        [switch]$Install,[switch]$ApprovedUnpublishedPilot,[switch]$RepairPortableRedirect
+        [ValidatePattern('\A[0-9.]+\z')][string]$EnrollmentVersion,[ValidatePattern('\A[a-f0-9]{40}\z')][string]$EnrollmentSourceSha,
+        [switch]$Install,[switch]$ApprovedUnpublishedPilot,[switch]$RepairPortableRedirect,[switch]$RepairDesktopShortcut
     )
     # Verify-only is the default. No first-install authority is inferred from a
     # successful legacy BAT update, filenames, mutable metadata or setup proof.
+    if($PSBoundParameters.ContainsKey('EnrollmentVersion') -ne $PSBoundParameters.ContainsKey('EnrollmentSourceSha') -or (($PSBoundParameters.ContainsKey('EnrollmentVersion') -or $PSBoundParameters.ContainsKey('EnrollmentSourceSha')) -and -not $RepairPortableRedirect)){throw 'Original enrollment version and source may only be supplied together for verified existing entry repair.'}
+    if($RepairDesktopShortcut -and -not $RepairPortableRedirect){throw 'Desktop shortcut repair requires verified existing redirect repair.'}
     if($Install -and $RepairPortableRedirect){throw 'Choose installation or existing redirect repair, not both.'}
     if($ApprovedUnpublishedPilot -and -not $Install){throw 'The pilot flag is for explicit local installation only.'}
     $files=Get-CafeVerifiedCoreSetupFiles $PSBoundParameters
@@ -192,7 +213,7 @@ function Invoke-CafeTrustedCoreSetupUpdate {
     if(-not $MinimumVersion -or ($Install -and -not $ReleaseDirectory)){throw 'An independently approved Core version floor and, for installation, runtime are required.'}
     if(-not [Environment]::UserInteractive -or $env:CAFE_LAUNCHER_TEST_MODE -ceq '1' -or
        $env:CAFE_MANAGED_LAUNCH -ceq '1' -or $env:CAFE_SHARED_VERIFIED_PAYLOAD -ceq '1'){return 'NotAuthorized'}
-    $operation=if($RepairPortableRedirect){'Enable portable redirects to the existing verified Core entry'}else{'Update Cafe and set up the official copy and Desktop shortcut'}
+    $operation=if($RepairDesktopShortcut){'Repair the verified existing Core redirect and Desktop shortcut'}elseif($RepairPortableRedirect){'Enable portable redirects to the existing verified Core entry'}else{'Update Cafe and set up the official copy and Desktop shortcut'}
     if(-not $PSCmdlet.ShouldProcess('This Windows account',$operation)){return 'NotApproved'}
     $local=[Environment]::GetFolderPath([Environment+SpecialFolder]::LocalApplicationData)
     if(-not $local -or $local -ine $env:LOCALAPPDATA){return 'NotAuthorized'}

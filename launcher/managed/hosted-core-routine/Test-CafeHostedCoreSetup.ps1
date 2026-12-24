@@ -1,17 +1,39 @@
-#Requires -Version 5.1
+﻿#Requires -Version 5.1
 [CmdletBinding()]
 param([Parameter(Mandatory)][string]$ApprovedSource,[Parameter(Mandatory)][string]$SetupDirectory,[Parameter(Mandatory)][string]$RuntimeDirectory,
       [Parameter(Mandatory)][ValidatePattern('\A[a-f0-9]{40}\z')][string]$FirstSource,
       [Parameter(Mandatory)][ValidatePattern('\A\d{4}\.\d{2}\.\d{2}\.[1-9]\d{0,8}\z')][string]$FirstVersion,
       [ValidatePattern('\A\d{4}\.\d{2}\.\d{2}\.[1-9]\d{0,8}\z')][string]$NextVersion,
-      [ValidateSet('Setup','Update','Rollback')][string]$Scenario='Setup',[string]$NextSource,[string]$NextSetupDirectory,[string]$NextRuntimeDirectory,[switch]$Published)
+      [ValidateSet('Setup','Update','Rollback','EntryMaintenance','BackgroundDecline','BackgroundAccept','BackgroundRollback','BackgroundRecoveryRestore','StatusAcceptance','RepairHandoff')][string]$Scenario='Setup',[string]$NextSource,[string]$NextSetupDirectory,[string]$NextRuntimeDirectory,[switch]$Published,
+      [string]$MaintenanceSource,[ValidatePattern('\A[a-f0-9]{64}\z')][string]$OldSetupSha256,[ValidatePattern('\A[a-f0-9]{64}\z')][string]$NewSetupSha256,
+      [string]$CompanionDirectory,[string]$CompanionSourceCheckout,[ValidatePattern('\A[a-f0-9]{40}\z')][string]$CompanionSource,[ValidatePattern('\A\d{4}\.\d{2}\.\d{2}\.[1-9]\d{0,8}\z')][string]$CompanionVersion,
+      [ValidatePattern('\A[a-f0-9]{64}\z')][string]$CompanionSha256,[ValidatePattern('\A[a-f0-9]{64}\z')][string]$CompanionProofSha256,
+      [string]$RepairDirectory,[string]$RestoreDirectory,[ValidatePattern('\A[a-f0-9]{40}\z')][string]$RepairSource,
+      [ValidatePattern('\A[a-f0-9]{64}\z')][string]$RepairSha256,[ValidatePattern('\A[a-f0-9]{64}\z')][string]$RepairProofSha256,
+      [ValidatePattern('\A[a-f0-9]{64}\z')][string]$RestoreSha256,[ValidatePattern('\A[a-f0-9]{64}\z')][string]$RestoreProofSha256)
 Set-StrictMode -Version Latest
 $ErrorActionPreference='Stop'
+$background=$Scenario -cin @('BackgroundDecline','BackgroundAccept','BackgroundRollback','BackgroundRecoveryRestore')
+$statusAcceptance=$Scenario -ceq 'StatusAcceptance'
+$repairHandoff=$Scenario -ceq 'RepairHandoff'
+$workflow=if($repairHandoff){'fabjoncela/Cs-script/.github/workflows/cafe-core-repair-handoff-smoke.yml@refs/heads/main'}elseif($statusAcceptance){'fabjoncela/Cs-script/.github/workflows/cafe-control-center-status-acceptance.yml@refs/heads/main'}elseif($background){'fabjoncela/Cs-script/.github/workflows/cafe-core-background-offer-acceptance.yml@refs/heads/main'}elseif($Scenario -ceq 'EntryMaintenance'){'fabjoncela/Cs-script/.github/workflows/cafe-core-entry-maintenance-acceptance.yml@refs/heads/main'}else{'fabjoncela/Cs-script/.github/workflows/cafe-core-routine-pilot.yml@refs/heads/main'}
 if($env:GITHUB_ACTIONS -cne 'true' -or $env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or
    $env:GITHUB_EVENT_NAME -cne 'workflow_dispatch' -or $env:GITHUB_REPOSITORY -cne 'fabjoncela/Cs-script' -or
-   $env:GITHUB_REF -cne 'refs/heads/main' -or $env:GITHUB_WORKFLOW_REF -cne 'fabjoncela/Cs-script/.github/workflows/cafe-core-routine-pilot.yml@refs/heads/main' -or
+   $env:GITHUB_REF -cne 'refs/heads/main' -or $env:GITHUB_WORKFLOW_REF -cne $workflow -or
    $env:CAFE_HOSTED_TEST_INSTALL_APPROVED -cne 'true'){
     throw 'This test is restricted to the reviewed, disposable hosted Windows job.'
+}
+if($background -and (-not $Published -or $FirstVersion -cne '2026.12.24.6' -or $NextVersion -cne '2026.12.24.8' -or
+   $NextSource -cnotmatch '\A[a-f0-9]{40}\z' -or $NextSource -ceq $FirstSource -or -not $NextSetupDirectory -or -not $NextRuntimeDirectory -or -not $MaintenanceSource -or -not $OldSetupSha256 -or -not $NewSetupSha256)){
+    throw 'Expected exact independently approved background acceptance inputs.'
+}
+if($statusAcceptance -and (-not $Published -or $FirstVersion -cne '2026.12.24.6' -or $FirstSource -cne 'd0f715540e22993ba20dcfc0cc760745d97ca7f1' -or
+   -not $CompanionVersion -or [version]$CompanionVersion -le [version]'2026.12.24.18' -or -not $CompanionSource -or $CompanionSource -ceq $FirstSource -or
+   -not $CompanionDirectory -or -not $CompanionSourceCheckout -or -not $CompanionSha256 -or -not $CompanionProofSha256)){
+    throw 'Expected exact approved companion status acceptance inputs.'
+}
+if($repairHandoff -and (-not $Published -or $FirstVersion -cne '2026.12.24.6' -or $FirstSource -cne 'd0f715540e22993ba20dcfc0cc760745d97ca7f1' -or -not $RepairSource -or -not $RepairDirectory -or -not $RestoreDirectory -or -not $RepairSha256 -or -not $RepairProofSha256 -or -not $RestoreSha256 -or -not $RestoreProofSha256)){
+    throw 'Expected exact approved repair handoff acceptance inputs.'
 }
 $id=[Security.Principal.WindowsIdentity]::GetCurrent()
 $p=[Diagnostics.Process]::GetCurrentProcess()
@@ -51,7 +73,7 @@ foreach($file in $sourceFiles){
 foreach($file in @('cafe-core-setup.zip','core-setup-proof.jsonl')){Copy-Item -LiteralPath (Join-Path $set $file) -Destination $setup}
 foreach($file in @('cafe-core-runtime.manifest.json','cafe-core-runtime.zip','runtime-proof.jsonl')){Copy-Item -LiteralPath (Join-Path $run $file) -Destination $runtime}
 
-if($Scenario -cin @('Update','Rollback')){
+if($Scenario -cin @('Update','Rollback') -or $background){
     if($NextSource -cnotmatch '\A[a-f0-9]{40}\z' -or -not $NextVersion -or [version]$NextVersion -le [version]$FirstVersion){
         throw 'Expected exact approved higher Core source.'
     }
@@ -66,9 +88,63 @@ if($Scenario -cin @('Update','Rollback')){
     $null=[IO.Directory]::CreateDirectory($outRun)
     foreach($file in @('cafe-core-setup.zip','core-setup-proof.jsonl')){Copy-Item -LiteralPath (Join-Path $nextSet $file) -Destination $outSet}
     foreach($file in @('cafe-core-runtime.manifest.json','cafe-core-runtime.zip','runtime-proof.jsonl')){Copy-Item -LiteralPath (Join-Path $nextRun $file) -Destination $outRun}
-    Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'Invoke-HostedCoreUpgradeTrial.ps1') -Destination $folder
+    $trial=if($background){'Invoke-HostedCoreBackgroundOfferTrial.ps1'}else{'Invoke-HostedCoreUpgradeTrial.ps1'}
+    Copy-Item -LiteralPath (Join-Path $PSScriptRoot $trial) -Destination $folder
 }
 
+if($Scenario -ceq 'EntryMaintenance' -or $background){
+    if(-not $Published -or (-not $background -and ($FirstVersion -cne '2026.12.24.5' -or $NextVersion -cne '2026.12.24.6')) -or ($background -and ($FirstVersion -cne '2026.12.24.6' -or $NextVersion -cne '2026.12.24.8')) -or
+       $NextSource -cnotmatch '\A[a-f0-9]{40}\z' -or -not $MaintenanceSource -or -not $OldSetupSha256 -or -not $NewSetupSha256){throw 'Expected exact independently approved stable entry maintenance fixture inputs.'}
+    $review=(Resolve-Path -LiteralPath $MaintenanceSource).ProviderPath
+    if((git -C $review rev-parse HEAD) -cne $env:GITHUB_SHA -or @(git -C $review status --porcelain).Count -ne 0){throw 'Wrong independently reviewed maintenance operator checkout.'}
+    $nextSet=(Resolve-Path -LiteralPath $NextSetupDirectory).ProviderPath
+    if(@([IO.Directory]::EnumerateFileSystemEntries($nextSet)).Count -ne 2 -or
+       (Get-FileHash -LiteralPath (Join-Path $setup 'cafe-core-setup.zip')).Hash.ToLowerInvariant() -cne $OldSetupSha256 -or
+       (Get-FileHash -LiteralPath (Join-Path $nextSet 'cafe-core-setup.zip')).Hash.ToLowerInvariant() -cne $NewSetupSha256){throw 'Unexpected independently approved stable-entry setup inventory.'}
+    if(-not $background){
+        $outSet=Join-Path $folder 'next-setup';$null=[IO.Directory]::CreateDirectory($outSet)
+        foreach($file in @('cafe-core-setup.zip','core-setup-proof.jsonl')){Copy-Item -LiteralPath (Join-Path $nextSet $file) -Destination $outSet}
+    }
+    $maintenance=Join-Path $folder 'trusted-maintenance'
+    foreach($file in ($sourceFiles+@('launcher\managed\CafeManagedCoreEntryMaintenance.psm1'))){
+        $dest=Join-Path $maintenance $file
+        $null=[IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($dest))
+        Copy-Item -LiteralPath (Join-Path $review $file) -Destination $dest
+    }
+    Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'Invoke-HostedCoreEntryMaintenanceTrial.ps1') -Destination $folder
+}
+
+if($statusAcceptance){
+    $review=(Resolve-Path -LiteralPath $CompanionSourceCheckout).ProviderPath
+    if((git -C $review rev-parse HEAD) -cne $CompanionSource -or @(git -C $review status --porcelain).Count -ne 0){throw 'Wrong independently reviewed companion checkout.'}
+    $inputDir=(Resolve-Path -LiteralPath $CompanionDirectory).ProviderPath
+    if(@([IO.Directory]::EnumerateFileSystemEntries($inputDir)).Count -ne 2){throw 'Unexpected companion input inventory.'}
+    $out=Join-Path $folder 'companion';$null=[IO.Directory]::CreateDirectory($out)
+    foreach($spec in @(@('CafeControlCenter.ps1',$CompanionSha256,128KB),@('control-center-proof.jsonl',$CompanionProofSha256,4MB))){
+        $from=Join-Path $inputDir $spec[0];$f=Get-Item -LiteralPath $from -ErrorAction Stop
+        if($f.PSIsContainer -or ($f.Attributes -band [IO.FileAttributes]::ReparsePoint) -or $f.Length -lt 1 -or $f.Length -gt $spec[2] -or (Get-FileHash -LiteralPath $from).Hash.ToLowerInvariant() -cne $spec[1]){throw 'Exact companion input mismatch.'}
+        Copy-Item -LiteralPath $from -Destination (Join-Path $out $spec[0])
+    }
+    $trusted=Join-Path $folder 'trusted-companion-checkout'
+    foreach($file in 'launcher\control-center\CafeControlCenterInstall.psm1','launcher\managed\CafeManagedInstallerAttestation.psm1'){
+        $dest=Join-Path $trusted $file;$null=[IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($dest));Copy-Item -LiteralPath (Join-Path $review $file) -Destination $dest
+    }
+    Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'Invoke-HostedCoreCompanionStatusTrial.ps1') -Destination $folder
+}
+
+if($repairHandoff){
+    foreach($item in @(@{Source=$RepairDirectory;Dir='repair';Name='Repair-Managed-Cafe-2026.12.24.6-to-2026.12.24.8.cmd';Sha=$RepairSha256;Proof=$RepairProofSha256},@{Source=$RestoreDirectory;Dir='restore';Name='Restore-Managed-Cafe-2026.12.24.6-to-2026.12.24.8.cmd';Sha=$RestoreSha256;Proof=$RestoreProofSha256})){
+        $inputDir=(Resolve-Path -LiteralPath $item.Source).ProviderPath
+        if(@([IO.Directory]::EnumerateFileSystemEntries($inputDir)).Count -ne 2){throw 'Unexpected repair handoff input inventory.'}
+        $out=Join-Path $folder $item.Dir;$null=[IO.Directory]::CreateDirectory($out)
+        foreach($spec in @(@($item.Name,$item.Sha,128KB),@('repair-companion-proof.jsonl',$item.Proof,4MB))){
+            $from=Join-Path $inputDir $spec[0];$file=Get-Item -LiteralPath $from
+            if($file.PSIsContainer -or ($file.Attributes -band [IO.FileAttributes]::ReparsePoint) -or $file.Length -lt 1 -or $file.Length -gt $spec[2] -or (Get-FileHash -LiteralPath $from).Hash.ToLowerInvariant() -cne $spec[1]){throw 'Exact repair handoff input mismatch.'}
+            Copy-Item -LiteralPath $from -Destination (Join-Path $out $spec[0])
+        }
+    }
+    Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'Invoke-HostedCoreRepairHandoffTrial.ps1') -Destination $folder
+}
 $known=@{
     'gh.exe'=@('0f91a3524706cd8dd4842ba269d972952683e5380dbf73c86330195e7a6e8cab',42445624);
     'trusted-root.jsonl'=@('5c2561eca7f9788cc64936d823f42674c793ffabd41a345ef78dfad111881940',39441)
@@ -89,6 +165,31 @@ Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'Get-HostedCoreBootstrapDiagnost
 
 $protectedTasks=@('CafeLauncherHomeRemote','CafeLauncherHomeManagedUpdate')
 if(@(Get-ScheduledTask|Where-Object {$_.TaskName -cin $protectedTasks}).Count){throw 'Unexpected Home task in clean hosted VM.'}
+function Read-HostedBackgroundObserverPhase([string]$Name){
+    # This is the exact newly created disposable hosted Windows profile, not
+    # the current runner account. Read only its one fixed test trace.
+    if($Name -cnotmatch '\ACafeCoreTest[a-f0-9]{8}\z'){return ''}
+    try{
+        $local=Join-Path ($env:SystemDrive+'\Users') ($Name+'\AppData\Local')
+        for($check=$local;$check;$check=[IO.Path]::GetDirectoryName($check)){
+            if(([IO.File]::GetAttributes($check) -band [IO.FileAttributes]::ReparsePoint)){return ''}
+        }
+        $scratch=@([IO.Directory]::GetDirectories($local,'CafeCoreBackgroundFixture-*')|Where-Object {[IO.Path]::GetFileName($_) -cmatch '\ACafeCoreBackgroundFixture-[a-f0-9]{32}\z'})
+        if($scratch.Count -ne 1 -or ([IO.File]::GetAttributes($scratch[0]) -band [IO.FileAttributes]::ReparsePoint)){return ''}
+        $trace=Join-Path $scratch[0] 'background-current-window-seen.flag.trace'
+        if(([IO.File]::GetAttributes($trace) -band [IO.FileAttributes]::ReparsePoint)){return ''}
+        $file=[IO.FileStream]::new($trace,'Open','Read','ReadWrite')
+        try{
+            if($file.Length -lt 1 -or $file.Length -gt 4096){return ''}
+            $reader=[IO.StreamReader]::new($file,[Text.Encoding]::ASCII,$false,1024,$true)
+            try{$rows=$reader.ReadToEnd() -split '\r?\n'}finally{$reader.Dispose()}
+        }finally{$file.Dispose()}
+        $allowed=@('ObserverStart','RootObserved','PendingSeen','OfferClickPosted','ConsentDialogSeen','OwnedErrorDialogSeen','YesPosted','NoPosted','ChildExit43','UnexpectedExit','ClosingRoot','RootClosed','ObserverTimeout','CleanupModalCancel','CleanupRootClose','CleanupUnconfirmed','CleanupExited')
+        $last=@($rows|Where-Object {$_ -cin $allowed}|Select-Object -Last 4)
+        if($last.Count){return ($last -join ',')}
+    }catch{}
+    return ''
+}
 $name='CafeCoreTest'+[guid]::NewGuid().ToString('N').Substring(0,8)
 $secret=ConvertTo-SecureString ('Cfe!'+[guid]::NewGuid().ToString('N')+'6Z') -AsPlainText -Force
 $child=$null
@@ -116,7 +217,11 @@ try{
     if($Published){$arg+= ' -Published'}
 
 
-    if($Scenario -cin @('Update','Rollback')){$arg+= ' -Scenario '+ $Scenario+' -NextSource '+$NextSource+' -NextVersion '+$NextVersion}
+    if($Scenario -cin @('Update','Rollback') -or $background){$arg+= ' -Scenario '+ $Scenario+' -NextSource '+$NextSource+' -NextVersion '+$NextVersion}
+    if($Scenario -ceq 'EntryMaintenance'){$arg+=' -Scenario EntryMaintenance -NextSource '+$NextSource+' -NextVersion '+$NextVersion+' -OldSetupSha256 '+$OldSetupSha256+' -NewSetupSha256 '+$NewSetupSha256}
+    if($statusAcceptance){$arg+=' -Scenario StatusAcceptance -CompanionSource '+$CompanionSource+' -CompanionVersion '+$CompanionVersion+' -CompanionSha256 '+$CompanionSha256+' -CompanionProofSha256 '+$CompanionProofSha256}
+    if($repairHandoff){$arg+=' -Scenario RepairHandoff -RepairSource '+$RepairSource+' -RepairSha256 '+$RepairSha256+' -RepairProofSha256 '+$RepairProofSha256+' -RestoreSha256 '+$RestoreSha256+' -RestoreProofSha256 '+$RestoreProofSha256}
+    if($background){$arg+= ' -OldSetupSha256 '+$OldSetupSha256+' -NewSetupSha256 '+$NewSetupSha256}
     $info=[Diagnostics.ProcessStartInfo]::new($ps,$arg)
     $info.UserName=$name
     $info.Domain=$env:COMPUTERNAME
@@ -136,7 +241,13 @@ try{
         $safe=[Collections.Generic.List[string]]::new()
         $elapsed=[Diagnostics.Stopwatch]::StartNew()
         $line=$worker.StandardOutput.ReadLineAsync()
-        while($elapsed.Elapsed.TotalSeconds -lt 420){
+        $traceClock=[Diagnostics.Stopwatch]::StartNew();$lastTrace=''
+        while($elapsed.Elapsed.TotalSeconds -lt $(if($Scenario -ceq 'EntryMaintenance' -or $background -or $statusAcceptance -or $repairHandoff){600}else{420})){
+            if($background -and $traceClock.ElapsedMilliseconds -ge 3000){
+                $traceClock.Restart()
+                $phase=Read-HostedBackgroundObserverPhase $name
+                if($phase -and $phase -cne $lastTrace){Write-Host ('PHASE: background observer '+$phase);$lastTrace=$phase}
+            }
             if(-not $line.Wait(250)){
                 if($worker.HasExited){break}
                 continue
@@ -157,10 +268,18 @@ try{
         }
         $extraReceipt=if($Scenario -ceq 'Update'){'PASS: genuine newer Core UI launched and confirmed with prior verified version retained.'}
             elseif($Scenario -ceq 'Rollback'){'PASS: genuine next Core failed its Windows launch and the prior verified UI reopened without retry.'}
+            elseif($Scenario -cin @('EntryMaintenance','BackgroundRecoveryRestore')){'PASS: exact attended Core stable entry upgrade and restore opened the existing verified runtime through its real shortcut.'}
+            elseif($Scenario -ceq 'BackgroundDecline'){'PASS: real verified background banner No kept the current UI and selection.'}
+            elseif($Scenario -ceq 'BackgroundAccept'){'PASS: real verified background banner Yes opened and committed the genuine higher UI.'}
+            elseif($Scenario -ceq 'BackgroundRollback'){'PASS: real background banner Yes failed its candidate launch and restored the verified prior UI.'}
+            elseif($repairHandoff){'PASS: exact repair No, Yes and Restore preserved the selected Core runtime and existing shortcut.'}
+            elseif($statusAcceptance){'PASS: offline retained proof, tampered payload refusal, exact restoration and no Home state creation.'}
 
 
             else{$null}
+        if($statusAcceptance -and $safe -cnotcontains 'PASS: actual Core 24.6 fast entry, deep retained version, stale refusal and one Core row.'){throw 'Missing required fresh and stale status observation.'}
         if($extraReceipt -and $safe -cnotcontains $extraReceipt){throw 'Missing required genuine two-version observation.'}
+        if($background -and $Scenario -cne 'BackgroundRecoveryRestore' -and $safe -cnotcontains 'PASS: exact corrected Core stable entry upgraded while retaining its verified runtime and shortcut.'){throw 'Missing genuine corrected entry recovery observation.'}
     }finally{
         if(-not $worker.HasExited){$worker.Kill();$null=$worker.WaitForExit(3000)}
         $worker.Dispose()

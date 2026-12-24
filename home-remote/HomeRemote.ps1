@@ -6,6 +6,7 @@
 # CAFE_GITHUB_MANAGED_HOME_TRIAL_V1
 # CAFE_GITHUB_MANAGED_HOME_IDLE_UPDATE_V1
 # CAFE_GITHUB_MANAGED_HOME_CONTROLLER_MAINTENANCE_V1
+# CAFE_GITHUB_MANAGED_HOME_SETTINGS_HANDOFF_V1
 param(
     [ValidateSet('Configure','Agent','Disable')][string]$Mode = 'Configure',
     [string]$LauncherPath,
@@ -432,7 +433,52 @@ function Read-HomeConfig {
     return @{Origin=[string]$cfg.origin;Launcher=[string]$cfg.launcher;Token=$credential.GetNetworkCredential().Password;Allowed=$allowed}
 }
 
+# Receipt presence is not managed authority. It is only a conservative
+# exclusion fence: a portable/old add-on must never alter a verified or
+# unresolved managed startup route, even if its old BAT path is missing.
+function Test-HomeManagedEnrollmentGuard([string]$ManagedPath=''){
+    try{
+        if(-not $ManagedPath){
+            $local=[Environment]::GetFolderPath([Environment+SpecialFolder]::LocalApplicationData)
+            if(-not $local -or $env:LOCALAPPDATA -ine $local){return $true}
+            $ManagedPath=Join-Path $local 'CafeLauncher\Managed'
+        }
+        for($part=$ManagedPath;$part;$part=[IO.Path]::GetDirectoryName($part)){
+            try{if([IO.File]::GetAttributes($part) -band [IO.FileAttributes]::ReparsePoint){return $true}}
+            catch [IO.FileNotFoundException]{}catch [IO.DirectoryNotFoundException]{}
+        }
+        foreach($leaf in @('github-home-active.v1','github-home-signin-recovery.v1','github-home-handoff.pending',
+            'github-home-controller-rebind.v2','github-home-controller-rebind.v3','github-home-controller-rebind.v4','migration.json','home-clean-enrolled.bin')){
+            try{$null=[IO.File]::GetAttributes((Join-Path $ManagedPath $leaf));return $true}
+            catch [IO.FileNotFoundException]{}catch [IO.DirectoryNotFoundException]{}
+        }
+        return $false
+    }catch{return $true}
+}
+function Test-HomeLegacyCleanupTask {
+    try{
+        $task=Get-ScheduledTask -TaskName $runName -TaskPath '\' -ErrorAction Stop
+        $actions=@($task.Actions)
+        return ($actions.Count -eq 1 -and $actions[0].Execute -ieq $psExe -and
+            (Test-HomeStartupTaskOwner ([string]$task.Principal.UserId) (Get-HomeStartupAccount)) -and
+            [bool](Get-HomeAgentTaskIdentity ([string]$actions[0].Arguments)))
+    }catch{
+        # A missing task is valid for portable cleanup, but unreadable or
+        # non-legacy startup is not authority to unregister anything.
+        return ($_.CategoryInfo.Category -eq [Management.Automation.ErrorCategory]::ObjectNotFound)
+    }
+}
+function Test-HomeSettingsManagedLifecycle($Managed){
+    if($Managed -or (Test-HomeManagedEnrollmentGuard)){return $true}
+    if(Test-Path Function:Test-CafeGitHubHomeSettingsLaunch){return $true}
+    return $false
+}
+function Get-HomeManagedLifecycleGuidance([ValidateSet('Start','Remove','Unpair','Pair')][string]$Action){
+    if($Action -ceq 'Start'){return 'Close Cafe, then open Cafe Control Center from Start and use Start Agent. Wait for a fresh dashboard check-in.'}
+    return 'Managed Home pairing and startup require verified maintenance. Nothing was changed here. Use Pause or Quit in the tray for a temporary stop.'
+}
 function Disable-HomeRemote {
+    if((Test-HomeManagedEnrollmentGuard) -or -not (Test-HomeLegacyCleanupTask)){return $false}
     Remove-ItemProperty -LiteralPath $runKey -Name $runName -ErrorAction SilentlyContinue
     Unregister-ScheduledTask -TaskName $runName -Confirm:$false -ErrorAction SilentlyContinue
     if(-not (Test-Path -LiteralPath $configPath -PathType Leaf)){return (-not (Test-Path -LiteralPath $revokePending))}
@@ -469,6 +515,7 @@ function Write-HomeRemoteLog([string]$Action,[string]$Result,[long]$ElapsedMs=0)
         'close-cs2' {'Close CS2'}
         'end-cs2' {'End CS2 task'}
         'shutdown-pc' {'Shut down gaming PC'}
+        'tray-settings' {'Tray Settings'}
         default {return}
     }
     $outcome=switch -CaseSensitive ($Result) {
@@ -494,6 +541,9 @@ function Write-HomeRemoteLog([string]$Action,[string]$Result,[long]$ElapsedMs=0)
         'skipped' {'skipped'}
         'interrupted' {'interrupted; check the PC before retrying'}
         'failed' {'failed'}
+        'managed_launcher_unverified' {'verified launcher unavailable; no fallback used'}
+        'configured_launcher_missing' {'configured launcher unavailable'}
+        'settings_dialog_failed' {'settings dialog could not open'}
         default {return}
     }
     $line='{0} [remote] {1}: {2} ({3} ms){4}' -f (Get-Date -Format 'HH:mm:ss'),$label,$outcome,$ElapsedMs,[Environment]::NewLine
@@ -531,6 +581,18 @@ function Get-HomeRemoteConfiguredLauncher {
         $launcher=[string](Get-Content -LiteralPath $configPath -Raw | ConvertFrom-Json).launcher
         if(Test-HomeRemoteLauncherPath $launcher){return $launcher}
     }catch{}
+}
+
+function Get-HomeTraySettingsLauncher($Managed) {
+    # Managed agents must use their held verified release, not the obsolete
+    # portable BAT path retained in the pairing record. Never fall back when
+    # the managed proof is unavailable or has changed.
+    if($Managed){
+        if((Test-HomeManagedDispatch $Managed -VerifyRelease) -and
+           (Test-HomeRemoteLauncherPath ([string]$Managed.Launcher))){return [string]$Managed.Launcher}
+        return
+    }
+    return (Get-HomeRemoteConfiguredLauncher)
 }
 
 function Test-HomeAgentCS2Session {
@@ -1675,6 +1737,7 @@ function Enter-HomeOwnerAgentMutex([string]$OwnerSid) {
 
 function Start-HomeAgent {
     param([switch]$EnableSignIn)
+    if(Test-HomeManagedEnrollmentGuard){return 'managed_requires_verified_start'}
     if(-not (Test-HomeMode) -or -not (Test-Path -LiteralPath $configPath -PathType Leaf)){throw 'Home PC has not been paired.'}
     if(Read-HomeAgentSnapshot){return 'agent_running'}
     $account=Get-HomeStartupAccount
@@ -1691,6 +1754,7 @@ function Start-HomeAgent {
         if(-not $ownerGate){return 'agent_running'}
         try{$held=$gate.WaitOne(0)}catch [Threading.AbandonedMutexException]{$held=$true}
         if(-not $held){return 'agent_running'}
+        if(Test-HomeManagedEnrollmentGuard){return 'managed_requires_verified_start'}
         $staged=Join-Path $root ('HomeRemote-'+$PackageHash+'.ps1')
         $flat=Join-Path $root 'HomeRemote.ps1'
         if(-not (Test-HomeAgentPackagePin $staged $PackageHash)){Save-HomeAgentStagedPackage $flat $PackageHash}
@@ -1720,6 +1784,7 @@ function Start-HomeAgent {
         }
         if(-not $argsRemote){$argsRemote=Get-HomeStagedAgentArguments $PackageHash $previous}
         if($oldArgs -cne $argsRemote -and ($existing -or $EnableSignIn)){
+            if(Test-HomeManagedEnrollmentGuard){return 'managed_requires_verified_start'}
             if(Test-HomeAgentCS2Session){return 'cs2_running'}
             $taskAction=New-ScheduledTaskAction -Execute $psExe -Argument $argsRemote
             if($existing){
@@ -2688,6 +2753,44 @@ function Complete-HomeControllerMaintenanceYield($Managed,$State,[bool]$Drained,
     return 'VerifiedTrayControllerMaintenanceUnconfirmed'
 }
 
+function Invoke-HomeVerifiedTraySettingsHandoff($Managed,$State,$SettingsItem,[string]$Sid){
+    if(-not $Managed -or -not $Managed['GitHubStartupOnly'] -or -not $Managed.GitHubBoot.PSObject.Properties['SettingsHandoff'] -or
+       -not $Managed.GitHubBoot.SettingsHandoff -or $Managed.GitHubBoot.SettingsHandoff.Poll -isnot [scriptblock]){return}
+    $fence=@{Activity=$null;Mutex=$null;Held=$false}
+    try{
+        # The controller invokes this closure from a different module scope.
+        # Retain actual FunctionInfo guards, not dynamic same-named functions.
+        $unlocked=Get-Command Test-HomeUnlockedDesktop -CommandType Function -ErrorAction Stop
+        $cs2=Get-Command Test-HomeAgentCS2Session -CommandType Function -ErrorAction Stop
+        $dispatch=Get-Command Test-HomeGitHubAgentDispatch -CommandType Function -ErrorAction Stop
+        $activity=Get-Command Enter-HomeManagedActivity -CommandType Function -ErrorAction Stop
+        $verify=Get-Command Test-HomeGitHubLauncherFence -CommandType Function -ErrorAction Stop
+        $eligible={param($phase)
+            if(-not $SettingsItem.Enabled -or $State.Quitting -or $State.ManagedInFlight -or $State.AdvancedBusy -or
+               -not (& $unlocked) -or (& $cs2) -or -not (& $dispatch $Managed)){return $false}
+            if($phase -ceq 'Request'){return $true}
+            if($phase -cne 'Commit'){return $false}
+            # The only accepted handoff owns the same modal mutex and exact
+            # activity fence while checking current idle/held launcher state.
+            $fence.Activity= & $activity $Managed
+            if(-not $fence.Activity -or -not (& $verify $Managed $fence.Activity)){return $false}
+            $fence.Mutex=[Threading.Mutex]::new($false,('Local\CafeHomeRemoteSettings-'+$Sid))
+            try{$fence.Held=$fence.Mutex.WaitOne(0)}catch [Threading.AbandonedMutexException]{$fence.Held=$true}
+            return ($fence.Held -and $SettingsItem.Enabled -and -not $State.Quitting -and -not $State.ManagedInFlight -and -not $State.AdvancedBusy -and
+                    (& $unlocked) -and -not (& $cs2))
+        }.GetNewClosure()
+        $result=& $Managed.GitHubBoot.SettingsHandoff.Poll $eligible
+        if($result -ceq 'Accepted' -and $fence.Held -and $fence.Activity){
+            # Do not lock normal Agent polling for the lifetime of a modal.
+            # The named mutex remains held on this same STA thread; the normal
+            # Settings handler can recursively acquire it, but another window cannot.
+            $fence.Activity.Dispose();$fence.Activity=$null
+            $SettingsItem.PerformClick()
+        }
+    }catch{}
+    finally{if($fence.Activity){$fence.Activity.Dispose()};if($fence.Held){$fence.Mutex.ReleaseMutex()};if($fence.Mutex){$fence.Mutex.Dispose()}}
+}
+
 function Get-HomeManagedStarterLifecycle($Managed) {
     if(-not $Managed -or -not $Managed['GitHubStartupOnly'] -or -not $Managed.GitHubBoot -or
        $Managed.GitHubBoot.Status -cne 'BootRuntimeVerifiedHeld' -or
@@ -2696,6 +2799,19 @@ function Get-HomeManagedStarterLifecycle($Managed) {
     if($route -isnot [hashtable] -or $route['Start'] -isnot [scriptblock] -or
        $route['Arm'] -isnot [scriptblock] -or $route['Check'] -isnot [scriptblock]){return}
     return $route
+}
+
+function Update-HomeManagedStarterTrayReadiness($Route,[hashtable]$StarterUI){
+    # A ticket is useful only while its fixed, verified lifecycle callback
+    # still recognizes the selected Starter and a fresh receiver heartbeat.
+    # Never retain a stale ticket after Off, removal or loss of authority.
+    try{
+        if(-not $StarterUI.Ticket){$StarterUI.Ticket=& $Route.Start}
+        $checked=if($StarterUI.Ticket){& $Route.Check}else{$false}
+        $StarterUI.Ready=($checked -is [bool] -and $checked)
+    }catch{$StarterUI.Ready=$false}
+    if(-not $StarterUI.Ready){$StarterUI.Ticket=$null}
+    return [bool]$StarterUI.Ready
 }
 
 function Set-HomeManagedStarterQuitIntent([hashtable]$State,[bool]$Arm){
@@ -2720,20 +2836,28 @@ function Complete-HomeManagedStarterQuit($Route,$Ticket,[hashtable]$State,[bool]
 
 # BEGIN SHARED CONTROL CENTER HOST
 function Open-CafePinnedControlCenter($Actions){
- $p=Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) 'CafeLauncher\ControlCenter\CafeControlCenter.ps1'
- for($a=$p;$a;$a=[IO.Path]::GetDirectoryName($a)){
-  if([IO.File]::GetAttributes($a) -band [IO.FileAttributes]::ReparsePoint){throw 'Redirected Control Center.'}
- }
- $f=[IO.File]::OpenRead($p)
- try{
-  if($f.Length -lt 1 -or $f.Length -gt 128KB){throw 'Invalid Control Center size.'}
-  $rd=[IO.StreamReader]::new($f,[Text.UTF8Encoding]::new($false,$true),$false)
-  try{$s=$rd.ReadToEnd().Replace(([string][char]13+[char]10),[string][char]10)}finally{$rd.Dispose()}
- }finally{$f.Dispose()}
- $sha=[Security.Cryptography.SHA256]::Create()
- try{$h=[BitConverter]::ToString($sha.ComputeHash([Text.Encoding]::UTF8.GetBytes($s))).Replace('-','').ToLowerInvariant()}finally{$sha.Dispose()}
- if($h -cne 'c94221d89b90512656c1f5186cac31902266824f77160e8db7e81633fa05a103'){throw 'Unverified Control Center.'}
- & ([scriptblock]::Create($s)) -LocalActions $Actions
+$k='44cea8dada56dcafabb2e2b7fd285b878c1fbd619147ce51f21fc7767c9d48e1';$l=[Environment]::GetFolderPath('LocalApplicationData')
+if(!$l -or [IO.Path]::GetFullPath($l) -ine $l -or !$l.StartsWith(([Environment]::GetFolderPath('UserProfile')+'\'),[StringComparison]::OrdinalIgnoreCase) -or [IO.DriveInfo]::new([IO.Path]::GetPathRoot($l)).DriveType -ne 'Fixed'){throw 'Unsafe Center.'}
+$d=Join-Path $l 'CafeLauncher\ControlCenter'
+foreach($p in "$d\Slots\$k\CafeControlCenter.ps1","$d\CafeControlCenter.ps1"){
+$m=$false
+for($a=$p;$a;$a=[IO.Path]::GetDirectoryName($a)){
+try{$t=[IO.File]::GetAttributes($a)}catch [IO.FileNotFoundException],[IO.DirectoryNotFoundException]{$m=$true;continue}
+if(($t -band 1024) -or [bool]($t -band 16) -ne ($a -ine $p)){throw 'Unsafe Center.'}
+}
+if($m){continue}
+$f=[IO.File]::OpenRead($p)
+try{
+if($f.Length -lt 1 -or $f.Length -gt 128KB){throw 'Invalid size.'}
+$b=([IO.BinaryReader]::new($f)).ReadBytes([int]$f.Length)
+$s=[Security.Cryptography.SHA256]::Create()
+try{$h=[BitConverter]::ToString($s.ComputeHash($b)).Replace('-','')}finally{$s.Dispose()}
+if($h -ine $k){throw 'Unverified Center.'}
+& ([scriptblock]::Create([Text.UTF8Encoding]::new($false,$true).GetString($b))) -LocalActions $Actions
+return
+}finally{$f.Dispose()}
+}
+throw 'Center unavailable.'
 }
 # END SHARED CONTROL CENTER HOST
 
@@ -2792,7 +2916,7 @@ function Show-HomeAgentTray($Managed) {
         $worker=[PowerShell]::Create()
         $worker.Runspace=$runspace
         # Transfer only the agent's fixed local helpers; the token stays within the worker's request flow.
-        $functions=@('Test-HomeMode','Test-Origin','Call-Home','Test-HomeRemoteLauncherName','Test-HomeRemoteLauncherPath','Read-HomeConfig','Disable-HomeRemote',
+        $functions=@('Test-HomeMode','Test-Origin','Call-Home','Test-HomeRemoteLauncherName','Test-HomeRemoteLauncherPath','Read-HomeConfig','Test-HomeManagedEnrollmentGuard','Get-HomeAgentArguments','Get-HomeStagedAgentArguments','Get-HomeAgentTaskIdentity','Get-HomeStartupAccount','Test-HomeStartupTaskOwner','Test-HomeLegacyCleanupTask','Disable-HomeRemote',
                      'Write-HomeRemoteLog','Test-HomeAgentCS2Session','Start-HomeAction','Test-HomeAgentDispatchAllowed',
                      'Test-CafeSteamFastPath','Get-CafeSteamPrimaryCandidates','Invoke-HomeSteamFastPath',
                      'Send-HomeAgentReceipt','Send-HomeAgentResult','ConvertTo-HomeWakeSummary','Invoke-HomeAgentWork','Test-HomeUnlockedDesktop',
@@ -2892,12 +3016,20 @@ Invoke-HomeAgentWork $shared $signal $managedWorker
             $settingsItem.Enabled=$false
             $quit.Enabled=$false
             if($armStarterItem){$armStarterItem.Enabled=$false}
+            $settingsOutcome=if($Managed){'managed_launcher_unverified'}else{'configured_launcher_missing'}
             try{
-                $launcher=Get-HomeRemoteConfiguredLauncher
-                if(-not $launcher){throw 'Open CafeLauncher to restore the local launcher path.'}
+                $launcher=Get-HomeTraySettingsLauncher $Managed
+                if(-not $launcher){throw 'Tray settings launcher unavailable.'}
+                $settingsOutcome='settings_dialog_failed'
                 Show-HomeRemoteSettings $launcher -Managed $Managed
             }catch{
-                [void][Windows.Forms.MessageBox]::Show('Home Remote settings could not open from the tray. Open CafeLauncher and choose Home PC Remote Control.','Cafe Home Remote')
+                Write-HomeRemoteLog 'tray-settings' $settingsOutcome
+                $message=switch -CaseSensitive ($settingsOutcome){
+                    'managed_launcher_unverified' {'The verified Managed Cafe launcher is unavailable. No other launcher was opened. Check the managed installation.'}
+                    'configured_launcher_missing' {'The paired portable Cafe launcher is unavailable. Open CafeLauncher and choose Home PC Remote Control.'}
+                    default {'Home Remote settings could not open from the tray. Check the local Cafe log.'}
+                }
+                [void][Windows.Forms.MessageBox]::Show($message,'Cafe Home Remote')
             }finally{
                 $settingsItem.Enabled=$true
                 $quit.Enabled=$true
@@ -2941,7 +3073,16 @@ Invoke-HomeAgentWork $shared $signal $managedWorker
         })
         if($armStarterItem){
             $armStarterItem.Add_Click({
-                if(-not $starterUI.Ticket -or -not (& $starterRoute.Check)){return}
+                $current=$false
+                try{
+                    if($starterUI.Ready -and $starterUI.Ticket){$checked=& $starterRoute.Check;$current=($checked -is [bool] -and $checked)}
+                }catch{}
+                if(-not $current){
+                    $starterUI.Ready=$false;$starterUI.Ticket=$null
+                    $armStarterItem.Visible=$false;$armStarterItem.Enabled=$false
+                    $quit.Text='Quit until sign-in or local Start'
+                    return
+                }
                 if(-not (Set-HomeManagedStarterQuitIntent $state $true)){return}
                 [void]$wake.Set()
                 $tray.Visible=$false
@@ -2961,15 +3102,13 @@ Invoke-HomeAgentWork $shared $signal $managedWorker
                 return
             }
             & $refresh
+            Invoke-HomeVerifiedTraySettingsHandoff $Managed $state $settingsItem $sid
             if($armStarterItem -and $settingsItem.Enabled -and $starterClock.ElapsedMilliseconds -ge 8000){
                 $starterClock.Restart()
-                try{
-                    if(-not $starterUI.Ticket){$starterUI.Ticket=& $starterRoute.Start}
-                    $starterUI.Ready=[bool]($starterUI.Ticket -and (& $starterRoute.Check))
-                }catch{$starterUI.Ready=$false}
+                $null=Update-HomeManagedStarterTrayReadiness $starterRoute $starterUI
                 $armStarterItem.Visible=$starterUI.Ready
                 $armStarterItem.Enabled=($starterUI.Ready -and -not $state.Paused -and -not $state.AdvancedBusy -and -not $state.ManagedInFlight)
-                $quit.Text=if($starterUI.Ticket){'Quit until next sign-in'}else{'Quit until sign-in or Start agent'}
+                $quit.Text=if($starterUI.Ready){'Quit until next sign-in'}else{'Quit until sign-in or local Start'}
             }
             if($localQuitSignal){
                 Update-HomeLocalMaintenanceQuit $Managed $state $settingsItem $wake $context $localQuitRequest $localQuitClock.ElapsedMilliseconds ($localQuitSignal.WaitOne(0))
@@ -3103,7 +3242,31 @@ function Test-HomeReadinessFaceitProfile([string]$Profile) {
     }catch{return $false}
 }
 
-function Get-HomeReadinessReport([string]$Profile) {
+function Get-HomeReadinessLauncherState([string]$Configured,[string]$LauncherPath,$Managed) {
+    # A managed readiness check follows the same verified route as its Settings
+    # host. The pairing's historical portable BAT is not a managed selector.
+    if($Managed){
+        try{
+            $path=Get-HomeTraySettingsLauncher $Managed
+            if($path -and $path -ieq $LauncherPath -and (Test-HomeRemoteLauncherPath $path -DoAll)){return 'Ready'}
+        }catch{}
+        return 'ManagedUnverified'
+    }
+    if((Test-Path Function:Test-CafeGitHubHomeSettingsLaunch) -or $env:CAFE_MANAGED_LAUNCH -or $env:CAFE_SHARED_VERIFIED_PAYLOAD){
+        try{
+            if(Test-Path Function:Test-CafeGitHubHomeSettingsLaunch){
+                $verified=Test-CafeGitHubHomeSettingsLaunch
+                if($verified -is [bool] -and $verified -and $LauncherPath -and $LauncherPath -ieq $env:CAFE_SCRIPT -and
+                   (Test-HomeRemoteLauncherPath $LauncherPath -DoAll)){return 'Ready'}
+            }
+        }catch{}
+        return 'ManagedUnverified'
+    }
+    if(Test-HomeRemoteLauncherPath $Configured -DoAll){return 'Ready'}
+    return 'PortableUnavailable'
+}
+
+function Get-HomeReadinessReport([string]$Profile,[string]$LauncherPath,$Managed) {
     if($Profile -cnotin @('FabMode','ArliMode','BrileMode','ArmlMode','OliMode','Provmode')){
         return 'Choose the same Cafe profile you plan to use from the dashboard.'
     }
@@ -3117,8 +3280,10 @@ function Get-HomeReadinessReport([string]$Profile) {
     foreach($action in $needed.Keys){
         if($action -cnotin @($config.allowed)){return ('Enable '+$needed[$action]+' and press Save allowed actions.')}
     }
-    if(-not (Test-HomeRemoteLauncherPath ([string]$config.launcher) -DoAll)){
-        return 'Update the paired Cafe launcher before using Do All.'
+    switch -CaseSensitive (Get-HomeReadinessLauncherState ([string]$config.launcher) $LauncherPath $Managed){
+        'Ready' {}
+        'ManagedUnverified' {return 'The verified Managed Cafe launcher is unavailable or incompatible with Do All. Check the managed installation.'}
+        default {return 'Update the paired Cafe launcher before using Do All.'}
     }
     $record=Read-HomeAgentSnapshot
     if(-not $record){return 'Start Cafe Home Agent and wait for a dashboard check-in.'}
@@ -3160,7 +3325,7 @@ function Get-HomeReadinessReport([string]$Profile) {
     return 'FACEIT readiness: Not verified. Check the selected account in Chrome and in FACEIT Anti-Cheat, and confirm Anti-Cheat says Connected.'
 }
 
-function Add-HomeReadinessControls($Form) {
+function Add-HomeReadinessControls($Form,[string]$LauncherPath,$Managed) {
     $profile=New-Object Windows.Forms.ComboBox
     $profile.Location=New-Object Drawing.Point(15,523)
     $profile.Size=New-Object Drawing.Size(225,28)
@@ -3173,12 +3338,12 @@ function Add-HomeReadinessControls($Form) {
     $button.Text='Check Readiness'
     $button.Location=New-Object Drawing.Point(250,519)
     $button.Size=New-Object Drawing.Size(168,32)
-    $button.Tag=@{Profile=$profile;Form=$Form}
+    $button.Tag=@{Profile=$profile;Form=$Form;Launcher=$LauncherPath;Managed=$Managed}
     $button.Add_Click({
         param($sender,$eventArgs)
         $context=$sender.Tag
         $name=[string]$context.Profile.SelectedItem
-        try{$message=Get-HomeReadinessReport $name}
+        try{$message=Get-HomeReadinessReport $name $context.Launcher $context.Managed}
         catch{$message='Readiness could not be verified. Check the launcher and Cafe Home Agent locally.'}
         $title=if($context.Profile.SelectedIndex -gt 0){'Do All readiness - '+$name}else{'Do All readiness'}
         Show-HomeReadinessResult $context.Form $title $message
@@ -3360,6 +3525,7 @@ function Show-HomeRemoteSettings {
     $sid=[Security.Principal.WindowsIdentity]::GetCurrent().User.Value
     $dialogLock=[Threading.Mutex]::new($false,('Local\CafeHomeRemoteSettings-'+$sid))
     $dialogHeld=$false
+    $handoff=@{Requested=$false}
     try{
         try{$dialogHeld=$dialogLock.WaitOne(0)}catch [Threading.AbandonedMutexException]{$dialogHeld=$true}
         if(-not $dialogHeld){
@@ -3452,7 +3618,7 @@ $updateStatus.Size=New-Object Drawing.Size(346,38)
 $updateStatus.AccessibleName='Home Agent update status'
 $form.Controls.Add($updateStatus)
 $startWait=[pscustomobject]@{WaitingForGame=$false}
-Add-HomeReadinessControls $form
+Add-HomeReadinessControls $form $LauncherPath $Managed
 $refreshHomeStatus={
     $paired=Test-Path -LiteralPath $configPath -PathType Leaf
     $saveAllowed.Enabled=$paired
@@ -3460,7 +3626,7 @@ $refreshHomeStatus={
     $record=Read-HomeAgentSnapshot
     $now=[DateTime]::UtcNow.Ticks
     $starting=([long]$startAgent.Tag -gt $now)
-    $startAgent.Text='Start agent'
+    $startAgent.Text=if(Test-HomeSettingsManagedLifecycle $Managed){'Start Agent help'}else{'Start agent'}
     $startAgent.Enabled=($paired -and -not $record -and -not $starting)
     $history=if($paired -and $record){$record.lastWake}else{$null}
     $powerHistory.Text=Format-HomeWakeSummary $history ([DateTimeOffset]::UtcNow.ToUnixTimeSeconds())
@@ -3489,12 +3655,14 @@ $refreshHomeStatus={
         }
     }elseif($starting){$localStatus.Text='Starting the paired agent; waiting for its local tray status...'}
     elseif([long]$startAgent.Tag -gt 0){$localStatus.Text='The agent did not start. Try Start agent again; pairing is retained.'}
-    else{$localStatus.Text='Paired, but the tray agent is not running. Use Start agent to reconnect.'}
+    else{$localStatus.Text=if(Test-HomeSettingsManagedLifecycle $Managed){'Paired, but the tray agent is not running. '+(Get-HomeManagedLifecycleGuidance Start)}else{'Paired, but the tray agent is not running. Use Start agent to reconnect.'}}
 }
 $startAgent.Add_Click({
+    if((Test-HomeSettingsManagedLifecycle $Managed) -or -not (Test-HomeLegacyCleanupTask)){$info.Text=Get-HomeManagedLifecycleGuidance Start;return}
     $startWait.WaitingForGame=$false
     try{
         switch -CaseSensitive (Start-HomeAgent -EnableSignIn) {
+            'managed_requires_verified_start' {$info.Text=Get-HomeManagedLifecycleGuidance Start}
             'started' {$startAgent.Tag=[DateTime]::UtcNow.AddSeconds(10).Ticks;$info.Text='Starting Cafe Home Agent.'}
             'agent_running' {$info.Text='The existing agent is still running. When idle, Quit it in the tray, then click Start agent.'}
             'cs2_running' {
@@ -3537,6 +3705,22 @@ $switchManaged.Add_Click({
     }
 })
 
+if(-not $Managed -and (Test-Path Function:Test-CafeGitHubHomeSettingsLaunch)){
+    $verified=Test-CafeGitHubHomeSettingsLaunch
+    if($verified -is [bool] -and $verified){
+        $form.ClientSize=New-Object Drawing.Size(540,740)
+        $openTray=New-Object Windows.Forms.Button
+        $openTray.Text='Open Starter setup in tray'
+        $openTray.SetBounds(15,678,245,32)
+        $openTray.Enabled=(Test-Path Function:Request-CafeGitHubHomeTraySettings)
+        $trayHint=New-Object Windows.Forms.Label
+        $trayHint.SetBounds(270,674,252,56)
+        $trayHint.Text='Or right-click Cafe Home Agent in the system tray and choose Settings.'
+        $form.Controls.AddRange(@($openTray,$trayHint))
+        $openTray.Add_Click({$handoff.Requested=$true;$form.Close()})
+    }
+}
+
 if($Managed -and $Managed['GitHubStartupOnly'] -and $Managed.GitHubBoot -and
    $Managed.GitHubBoot.PSObject.Properties['StarterSetup'] -and $Managed.GitHubBoot.StarterSetup -is [scriptblock]){
     $form.ClientSize=New-Object Drawing.Size(540,775)
@@ -3545,7 +3729,7 @@ if($Managed -and $Managed['GitHubStartupOnly'] -and $Managed.GitHubBoot -and
     $starterButton.SetBounds(15,678,203,32)
     $starterLabel=New-Object Windows.Forms.Label
     $starterLabel.AccessibleName='Home Starter setup status'
-    $starterLabel.SetBounds(230,675,292,56)
+    $starterLabel.SetBounds(230,675,292,74)
     $starterLabel.Text='Optional. Lets the private dashboard start the tray after a deliberate Quit.'
     $form.Controls.AddRange(@($starterButton,$starterLabel))
     $starterButton.Add_Click({
@@ -3555,11 +3739,12 @@ if($Managed -and $Managed['GitHubStartupOnly'] -and $Managed.GitHubBoot -and
             $starterLabel.Text=switch -CaseSensitive ($outcome){
                 'Declined' {'Nothing changed.'}
                 'LegacyStarterSeparate' {'An older Starter is still present. Use the separate Home Starter removal controls; setup did not touch it.'}
+                'LegacyMigrationReviewUnavailable' {'The older Starter retirement proof could not be verified for this setup. Nothing was enabled; keep historical files and check the local Starter settings.'}
                 'VerifiedReleaseUnavailable' {'No compatible verified Starter release was found. Nothing was enabled.'}
                 'PrivateServeProofRequired' {'The current pairing could not verify the private dashboard. Nothing was enabled.'}
                 'AlreadyExistsOrOff' {'Starter is already installed, turned off, or needs local recovery. Setup will not overwrite it.'}
-                'RegisteredStartRequested' {'Starter startup installed and requested. Wait for the tray to show Quit and allow Start agent.'}
-                'RegisteredStartNotVerified' {'Starter startup is installed, but the listener has not been verified.'}
+                'RegisteredStartRequested' {'Starter installed. Close Settings, quit the Agent normally, then Start Home Agent locally. After restart, wait for Quit and allow Start agent.'}
+                'RegisteredStartNotVerified' {'Starter installed; listener not confirmed. Restart the Agent normally using local Start Home Agent, then check status. Do not run setup again.'}
                 'UnusedRegistrationRetired' {'Unused registration cleared. Choose Set up Home Starter again to continue.'}
                 'EnrollmentUnknownReviewRequired' {'Setup could not confirm private dashboard registration. It will not retry automatically.'}
                 'LiveReceiverNotVerified' {'The trial did not check in. Starter remains off; existing Home controls were not changed.'}
@@ -3583,6 +3768,7 @@ if($Managed -and $Managed['GitHubStartupOnly'] -and $Managed.GitHubBoot -and
                     'Declined' {'Nothing changed.'}
                     'PilotPreparedNotEnabled' {'Verified pilot staged only. Choose Set up Home Starter if you want to enable it.'}
                     'LegacyStarterSeparate' {'Older Starter must be retired separately. It was not changed.'}
+                    'LegacyMigrationReviewUnavailable' {'The older Starter retirement proof could not be verified for this setup. Nothing was enabled; keep historical files and check the local Starter settings.'}
                     'AlreadyExistsOrOff' {'A Starter is already staged, installed, or turned off. Nothing was overwritten.'}
                     'PilotApprovalInvalid' {'The independent pilot coordinates are not valid.'}
                     default {'Pilot preparation did not finish. Nothing was enabled.'}
@@ -3645,11 +3831,14 @@ $remove.Location=New-Object Drawing.Point(379,571)
 $remove.Size=New-Object Drawing.Size(141,36)
 $form.Controls.Add($remove)
 $remove.Add_Click({
+    if((Test-HomeSettingsManagedLifecycle $Managed) -or -not (Test-HomeLegacyCleanupTask)){$info.Text=Get-HomeManagedLifecycleGuidance Remove;return}
     $confirmed=[Windows.Forms.MessageBox]::Show('Disable remote control and remove the local add-on?','Cafe Home Remote','YesNo','Question')
     if($confirmed -ne [Windows.Forms.DialogResult]::Yes){return}
+    if((Test-HomeSettingsManagedLifecycle $Managed) -or -not (Test-HomeLegacyCleanupTask)){$info.Text=Get-HomeManagedLifecycleGuidance Remove;return}
     if(-not (Disable-HomeRemote)){
         [void][Windows.Forms.MessageBox]::Show('Stopped locally. Unpair the PC on the dashboard to revoke Power On.','Cafe Home Remote')
     }
+    if((Test-HomeSettingsManagedLifecycle $Managed) -or -not (Test-HomeLegacyCleanupTask)){$info.Text=Get-HomeManagedLifecycleGuidance Remove;return}
     Remove-Item -LiteralPath (Join-Path $root 'HomeRemote.ps1') -Force -ErrorAction SilentlyContinue
     foreach($package in @(Get-ChildItem -LiteralPath $root -File -ErrorAction SilentlyContinue)){
         if($package.Name -cmatch '\AHomeRemote-[a-f0-9]{64}\.ps1\z' -and
@@ -3660,15 +3849,18 @@ $remove.Add_Click({
     $form.Close()
 })
 $disable.Add_Click({
+    if((Test-HomeSettingsManagedLifecycle $Managed) -or -not (Test-HomeLegacyCleanupTask)){$info.Text=Get-HomeManagedLifecycleGuidance Unpair;return}
     $confirmed=[Windows.Forms.MessageBox]::Show(
         $form,'Unpair this PC from the dashboard? This stops the agent, removes its sign-in task, and requires a new pairing secret to reconnect. For a temporary stop, use Pause or Quit in the tray.',
         'Unpair PC','YesNo','Warning','Button2')
     if($confirmed -ne [Windows.Forms.DialogResult]::Yes){return}
+    if((Test-HomeSettingsManagedLifecycle $Managed) -or -not (Test-HomeLegacyCleanupTask)){$info.Text=Get-HomeManagedLifecycleGuidance Unpair;return}
     if(Disable-HomeRemote){$info.Text='Unpaired. Use Pair PC on the dashboard to reconnect.'}
     else{$info.Text='Stopped locally. Unpair the PC on the dashboard to revoke access there.'}
     $tokenBox.Clear()
 })
 $install.Add_Click({
+    if((Test-HomeSettingsManagedLifecycle $Managed) -or -not (Test-HomeLegacyCleanupTask)){$info.Text=Get-HomeManagedLifecycleGuidance Pair;return}
     $token=$tokenBox.Text.Trim()
     $origin=$originBox.Text.Trim().TrimEnd('/')
     $setupStarted=$false
@@ -3679,6 +3871,7 @@ $install.Add_Click({
         $token=[string]$pairing.token
         if($token -cnotmatch '^[A-Za-z0-9_-]{43}$'){throw 'Invalid device credential.'}
         $setupStarted=$true
+        if(Test-HomeManagedEnrollmentGuard){throw 'Managed enrollment appeared; no local pairing was written.'}
         New-Item -ItemType Directory -Path $root -Force | Out-Null
         $encrypted=ConvertFrom-SecureString (ConvertTo-SecureString -String $token -AsPlainText -Force)
         $temp=$configPath+'.'+[guid]::NewGuid().ToString('N')
@@ -3693,12 +3886,12 @@ $install.Add_Click({
         Remove-Item -LiteralPath $revokePending -ErrorAction SilentlyContinue
         $info.Text='Paired. Refresh the dashboard to confirm Cafe ready.'
     }catch{
-        if($setupStarted){
+        if($setupStarted -and -not (Test-HomeManagedEnrollmentGuard) -and (Test-HomeLegacyCleanupTask)){
             Remove-ItemProperty -LiteralPath $runKey -Name $runName -ErrorAction SilentlyContinue
             Unregister-ScheduledTask -TaskName $runName -Confirm:$false -ErrorAction SilentlyContinue
             if(Test-Path -LiteralPath $configPath){[void](Disable-HomeRemote)}
-            try{$null=Call-Home $origin $token '/device/revoke' @{}}catch{}
         }
+        if($setupStarted){try{$null=Call-Home $origin $token '/device/revoke' @{}}catch{}}
         $info.Text='Pairing failed. Verify the private address and request a fresh secret.'
     }finally{$tokenBox.Clear()}
 })
@@ -3709,6 +3902,15 @@ finally{$homeStatusTimer.Stop();$homeStatusTimer.Dispose();$form.Dispose()}
     }finally{
         if($dialogHeld){$dialogLock.ReleaseMutex()}
         $dialogLock.Dispose()
+    }
+    # Only hand off after closing the Desktop modal and releasing its mutex.
+    if($handoff.Requested){
+        $request='Unavailable'
+        try{if(Test-Path Function:Request-CafeGitHubHomeTraySettings){$request=Request-CafeGitHubHomeTraySettings}}catch{}
+        if($request -cne 'Accepted'){
+            $text=if($request -ceq 'UnconfirmedDoNotRetry'){'The tray Settings request was not confirmed. Check if it opened before trying again.'}else{'The tray Settings request is unavailable. Start Cafe Home Agent if needed, then right-click its tray icon and choose Settings.'}
+            [void][Windows.Forms.MessageBox]::Show($text,'Cafe Home Remote')
+        }
     }
 }
 
@@ -3837,6 +4039,10 @@ if($Mode -ceq 'Agent'){
 Add-Type -AssemblyName System.Windows.Forms
 Add-Type -AssemblyName System.Drawing
 if($Mode -ceq 'Disable'){
+    if((Test-HomeManagedEnrollmentGuard) -or -not (Test-HomeLegacyCleanupTask)){
+        [void][Windows.Forms.MessageBox]::Show((Get-HomeManagedLifecycleGuidance Unpair),'Cafe Home Remote')
+        return
+    }
     if(-not (Disable-HomeRemote)){
         [void][Windows.Forms.MessageBox]::Show('Stopped locally. Unpair the PC on the dashboard to disable its Power On button.','Cafe Home Remote')
     }

@@ -144,6 +144,16 @@ function Assert-Preserved([string]$Broker){
     }
 }
 try{
+    # The reopened Settings probe shares the exact inventory but must be a
+    # read-only operation, never a hidden removal callback.
+    $inspection=New-RemovalFixture 99
+    Assert-True ((Invoke-CafePilotRemovalFiles $boot $inspection $exePin $pins -InspectOnly) -ceq 'RemovalIncomplete') 'Read-only probe missed owned residue.'
+    Assert-Rejected {Invoke-CafePilotRemovalFiles $boot $inspection $exePin $pins $delete -InspectOnly} 'Read-only probe accepted a deletion callback.'
+    foreach($item in $removeNames){Assert-True ([IO.File]::Exists((Join-Path $inspection $item))) 'Read-only probe deleted a file.'}
+    Assert-Preserved $inspection
+    Assert-True ((Invoke-CafePilotRemovalFiles $boot $inspection $exePin $pins $delete) -ceq 'Removed') 'Fixture retirement failed.'
+    Assert-True ((Invoke-CafePilotRemovalFiles $boot $inspection $exePin $pins -InspectOnly) -ceq 'AlreadyRemoved') 'Read-only probe failed to recognize completed retirement.'
+    Assert-Preserved $inspection
     # Lose the acknowledgment after each possible successful native deletion.
     # Each retry must reconcile absence, remove only the remainder and become
     # idempotent. Include an already-empty consumed request receipt.

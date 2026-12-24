@@ -36,18 +36,27 @@ jobs:
           & ./launcher/control-center/Test-CafeControlCenter.ps1
           & ./launcher/control-center/Test-CafeControlCenterInstall.ps1
           & ./launcher/control-center/Test-CafeControlCenterBinding.ps1
+          & ./launcher/control-center/Test-CafeControlCenterIntegrated.ps1
+          & ./launcher/control-center/Test-CafeControlCenterHostSlots.ps1
+          & ./launcher/control-center/Test-CafeControlCenterActivity.ps1
+          & ./launcher/control-center/Test-CafeControlCenterStatusProvider.ps1
+          & ./launcher/control-center/Test-CafeControlCenterStatusWorker.ps1
+          & ./launcher/control-center/Test-CafeControlCenterCoreProofStatus.ps1
+          & ./launcher/control-center/Test-CafeControlCenterHomeProofStatus.ps1
           & ./launcher/managed/Test-CafeManagedGitHubReleaseLocator.ps1
           & ./launcher/managed/Test-CafeHomePromotionApproval.ps1
           & ./launcher/managed/Test-CafeHomePromotionPublisher.ps1
           & ./launcher/managed/Test-CafeManagedGitHubStarterInventory.ps1
           & ./home-remote/managed/Test-CafeManagedGitHubStarterReviewState.ps1
           & ./home-remote/managed/Test-CafeManagedGitHubStarterFirstEnrollment.ps1
+          & ./home-remote/managed/Test-CafeStarterFirstUseAuthorityGate.ps1
           & ./home-remote/managed/Test-CafeManagedGitHubStarterNativeProbe.ps1
           & ./home-remote/managed/Test-CafeManagedGitHubStarterFixedTask.ps1
           & ./home-remote/managed/Test-CafeManagedGitHubStarterPoll.ps1
           & ./home-remote/managed/Test-CafeManagedGitHubStarterQuitLifecycle.ps1
           & ./launcher/managed/Test-CafeManagedGitHubRuntimeAttestation.ps1
           & ./launcher/managed/Test-CafeGitHubHomeSetupReview.ps1
+          & ./launcher/managed/Test-CafeGitHubHomeFirstEnrollmentBuild.ps1
           & ./launcher/managed/Test-CafeManagedGitHubHomeControllerInstall.ps1
           & ./launcher/managed/Test-CafeHomeControllerMaintenanceTransaction.ps1
           & ./launcher/managed/Test-CafeManagedHomeControllerAutoUpdatePlan.ps1
@@ -76,6 +85,9 @@ jobs:
           & ./home-remote/managed/Test-CafeManagedHomeSetupTransaction.ps1
           & ./home-remote/managed/Test-CafeManagedAgentHandshake.ps1
           & ./home-remote/start-broker-review/Test-CafeHomeStarterSettingsNative.ps1
+          & ./home-remote/managed/Test-CafeManagedStarterLegacyMigrationReview.ps1
+          & ./home-remote/managed/Test-CafeStarterMigrationDesktopBridge.ps1
+          & ./home-remote/managed/Test-CafeManagedGitHubHomeSettingsHandoff.ps1
           & ./home-remote/start-broker-review/Test-CafeHomeStarterRemoval.ps1
 
       - name: Review only Internet Cafe setup, foreground update and release separation
@@ -85,11 +97,15 @@ jobs:
           $ErrorActionPreference='Stop'
           & ./launcher/managed/Test-CafeManagedGitHubCoreFirstInstall.ps1
           & ./launcher/managed/Test-CafeManagedGitHubCoreBackgroundUpdate.ps1
+          & ./launcher/managed/Test-CafeCoreBackgroundConsentClosure.ps1
           & ./launcher/managed/Test-CafePortableManagedRedirect.ps1
           & ./launcher/managed/Test-CafeManagedGitHubCoreSetup.ps1
           & ./launcher/managed/Test-CafeCorePromotionApproval.ps1
           & ./launcher/managed/Test-CafeCoreRoutinePilotApproval.ps1
           & ./launcher/managed/Test-CafeCoreEnrollmentPromotion.ps1
+          & ./launcher/managed/Test-CafeCoreRepairHandoff24_8.ps1
+          & powershell.exe -NoProfile -ExecutionPolicy Bypass -File ./launcher/managed/Test-CafeManagedCoreEntryMaintenance.ps1
+          if($LASTEXITCODE){throw 'Core stable entry maintenance fixture failed.'}
 
   candidate:
     # Never attest PR builds. A fixed family/version tag on reviewed main

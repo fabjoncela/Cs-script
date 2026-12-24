@@ -162,3 +162,5 @@ These unchanged explanatory source comments were moved from the portable BAT to 
 - Editable DPI input replaces the fixed-800 live button in tile 18.
 - New-Tile "Set DPI 800 (Onboard)" 19 { Invoke-LogitechDpiButton -Onboard } # disabled until hardware tested
 - PC detection remains available on demand through the existing Detect PC tool.
+
+Managed mode is fixed by the approved installation. A rejected mode dropdown change restores its saved selection; Home-only controls and the Home settings entry do not fall back to the legacy package from Core. Local CFG fallback checks the existing per-user cfg-cache and already supported explicit/local sources. Do not put files in immutable managed release slots or scan Downloads for old BATs or CFGs.

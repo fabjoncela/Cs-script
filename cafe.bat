@@ -69,12 +69,12 @@ function Get-CafeInstalledRedirect([string]$Root,[string]$Owner){
     $homeMarker=Join-Path $Root 'github-home-active.v1'
     $core=Join-Path $Root 'github-core-portable-redirect.v1'
     $coreState=Join-Path $Root 'github-core-state.v1'
-    foreach($barrier in @('github-home-handoff.pending','github-home-controller-rebind.v2','desktop-handoff-in-doubt.json','desktop-local-in-doubt.lock')){
+    foreach($barrier in @('github-core-entry-maintenance.v1','github-home-handoff.pending','github-home-controller-rebind.v2','github-home-controller-rebind.v3','github-home-controller-rebind.v4','desktop-handoff-in-doubt.json','desktop-local-in-doubt.lock')){
         if(Test-CafeRedirectMarker (Join-Path $Root $barrier)){throw 'Cafe managed maintenance or recovery is pending.'}
     }
     $hasHome=Test-CafeRedirectMarker $homeMarker
     $hasCore=Test-CafeRedirectMarker $core
-    if(-not $hasHome -and -not $hasCore){return}
+    if(-not $hasHome -and -not $hasCore){if(Test-CafeRedirectMarker $coreState){throw 'Managed Core entry binding is missing.'};return}
     if(($hasHome -and ($hasCore -or (Test-CafeRedirectMarker $coreState))) -or
        ($hasCore -and -not (Test-CafeRedirectMarker $coreState))){throw 'Conflicting Cafe enrollments.'}
     $receipt=$null;$entry=$null
@@ -124,7 +124,8 @@ function Start-CafeInstalledRedirectRoute($Route) {
     if($Route.Family -ceq 'Home'){
         Start-Process -FilePath $Route.Path -ArgumentList '--home-desktop' -WorkingDirectory ([IO.Path]::GetDirectoryName($Route.Path)) -WindowStyle Normal -Wait -ErrorAction Stop
     }elseif($Route.Family -ceq 'Core'){
-        Start-Process -FilePath $Route.Path -WorkingDirectory ([IO.Path]::GetDirectoryName($Route.Path)) -WindowStyle Hidden -Wait -ErrorAction Stop
+        $child=Start-Process -FilePath $Route.Path -WorkingDirectory ([IO.Path]::GetDirectoryName($Route.Path)) -WindowStyle Hidden -Wait -PassThru -ErrorAction Stop
+        try{if($child.ExitCode -ne 0){throw 'Managed Core entry did not complete.'}}finally{$child.Dispose()}
     }else{throw 'Unverified Cafe route family.'}
 }
 function Invoke-CafeInstalledRedirect {
@@ -3759,76 +3760,76 @@ function Confirm-LocalProfileCfgFallback {
     return $true
 }
 function Get-ProfileCfgSource {
-    param([Parameter(Mandatory=$true)][string]$CfgName,[string]$DownloadUrl='',[switch]$CloudPreferred,$CloudSnapshot,[switch]$UseSnapshotOnly)
-    if($CfgName -notmatch '^[a-z0-9_-]+\.cfg$'){throw 'Invalid profile CFG filename.'}
-    $launcherDir = Split-Path -Parent $env:CAFE_SCRIPT
-    if($CloudPreferred){
-        $profileName=($script:GamingProfiles.Keys|Where-Object{[string]$script:GamingProfiles[$_].ConfigFile -ceq $CfgName}|Select-Object -First 1)
-        if(-not $profileName){throw ('No profile owns CFG '+$CfgName+'.')}
-        $cached=Join-Path $env:LOCALAPPDATA ('CafeLauncher\cfg-cache\'+$CfgName)
-        $snapshot=$CloudSnapshot
-        $cloudError=''
-        if(-not $snapshot -and -not $UseSnapshotOnly){
-            try{$snapshot=Get-CafeCloudSnapshot -ProfileName ([string]$profileName)}
-            catch{$cloudError=$_.Exception.Message}
-        }
-        if(-not $snapshot -and $UseSnapshotOnly){$cloudError='No verified profile snapshot is available for this action.'}
-        if($snapshot){
-            if([int]$snapshot.Revision -lt 1 -or [string]$snapshot.Profile.ProfileName -cne [string]$profileName){
-                throw 'The supplied cloud snapshot does not match the selected profile.'
-            }
-            [void](Get-CafeCS2CfgSensitivity -Content ([string]$snapshot.Cfg))
-            try{
-                $cacheDir=Split-Path -Parent $cached
-                if(-not(Test-Path -LiteralPath $cacheDir)){[void](New-Item -ItemType Directory -Path $cacheDir -Force -ErrorAction Stop)}
-                $temporary=Join-Path $cacheDir ($CfgName+'.'+[Guid]::NewGuid().ToString('N')+'.tmp')
-                try{
-                    [IO.File]::WriteAllText($temporary,[string]$snapshot.Cfg,(New-Object Text.UTF8Encoding($false)))
-                    Move-Item -LiteralPath $temporary -Destination $cached -Force -ErrorAction Stop
-                }finally{if(Test-Path -LiteralPath $temporary){Remove-Item -LiteralPath $temporary -Force -ErrorAction SilentlyContinue}}
-                Write-Log ($CfgName+' loaded from '+$snapshot.Source+' for installation.')
-                return [pscustomobject]@{Type='File';Value=$cached;RememberUrl=$false}
-            }catch{
-                Write-Log ('Could not cache verified '+$CfgName+'; installing from the same in-memory snapshot: '+$_.Exception.Message) 'WARN'
-                return [pscustomobject]@{Type='Content';Value=[string]$snapshot.Cfg;RememberUrl=$false}
-            }
-        }
-        Write-Log ('Backend and GitHub mirror CFG read failed: '+$cloudError) 'WARN'
-        $fallbackPath=$null
-        if(Test-Path -LiteralPath $cached -PathType Leaf){$fallbackPath=$cached}
-        if(-not $fallbackPath -and $launcherDir){$localCfg=Join-Path $launcherDir $CfgName;if(Test-Path -LiteralPath $localCfg -PathType Leaf){$fallbackPath=$localCfg}}
-        if($fallbackPath){
-            if(-not (Confirm-LocalProfileCfgFallback -CfgName $CfgName -Path $fallbackPath -Reason ('Latest cloud CFG could not be verified. '+$cloudError))){
-                throw ('Local '+$CfgName+' fallback was declined.')
-            }
-            return [pscustomobject]@{Type='File';Value=$fallbackPath;RememberUrl=$false}
-        }
-        throw ('No verified cloud or local '+$CfgName+' is available. '+$cloudError)
-    }
-    if ($CloudPreferred -and -not [string]::IsNullOrWhiteSpace($DownloadUrl)) {
-        Assert-ConfigUrl $DownloadUrl
-        return [pscustomobject]@{ Type='Url'; Value=$DownloadUrl; RememberUrl=$false }
-    }
-    if($launcherDir){
-        $localCfg=Join-Path $launcherDir $CfgName
-        if(Test-Path -LiteralPath $localCfg -PathType Leaf){
-            Write-Log "Found $CfgName next to launcher: $localCfg"
-            return [pscustomobject]@{Type='File';Value=$localCfg;RememberUrl=$false}
-        }
-    }
-    if(-not [string]::IsNullOrWhiteSpace($env:LOCALAPPDATA)){
-        $cached=Join-Path $env:LOCALAPPDATA ("CafeLauncher\cfg-cache\$CfgName")
-        if(Test-Path -LiteralPath $cached -PathType Leaf){
-            Write-Log "Using previously cached $CfgName." 'WARN'
-            return [pscustomobject]@{Type='File';Value=$cached;RememberUrl=$false}
-        }
-    }
-    if(-not [string]::IsNullOrWhiteSpace($DownloadUrl)){
-        Assert-ConfigUrl $DownloadUrl
-        return [pscustomobject]@{Type='Url';Value=$DownloadUrl;RememberUrl=$false}
-    }
-    Write-Log "No source available for $CfgName. Use its profile download URL or place the CFG beside the launcher." 'WARN'
-    return $null
+	param([Parameter(Mandatory=$true)][string]$CfgName,[string]$DownloadUrl='',[switch]$CloudPreferred,$CloudSnapshot,[switch]$UseSnapshotOnly)
+	if($CfgName -notmatch '^[a-z0-9_-]+\.cfg$'){throw 'Invalid profile CFG filename.'}
+	$launcherDir = Split-Path -Parent $env:CAFE_SCRIPT
+	if($CloudPreferred){
+		$profileName=($script:GamingProfiles.Keys|Where-Object{[string]$script:GamingProfiles[$_].ConfigFile -ceq $CfgName}|Select-Object -First 1)
+		if(-not $profileName){throw ('No profile owns CFG '+$CfgName+'.')}
+		$cached=Join-Path $env:LOCALAPPDATA ('CafeLauncher\cfg-cache\'+$CfgName)
+		$snapshot=$CloudSnapshot
+		$cloudError=''
+		if(-not $snapshot -and -not $UseSnapshotOnly){
+			try{$snapshot=Get-CafeCloudSnapshot -ProfileName ([string]$profileName)}
+			catch{$cloudError=$_.Exception.Message}
+		}
+		if(-not $snapshot -and $UseSnapshotOnly){$cloudError='No verified profile snapshot is available for this action.'}
+		if($snapshot){
+			if([int]$snapshot.Revision -lt 1 -or [string]$snapshot.Profile.ProfileName -cne [string]$profileName){
+				throw 'The supplied cloud snapshot does not match the selected profile.'
+			}
+			[void](Get-CafeCS2CfgSensitivity -Content ([string]$snapshot.Cfg))
+			try{
+				$cacheDir=Split-Path -Parent $cached
+				if(-not(Test-Path -LiteralPath $cacheDir)){[void](New-Item -ItemType Directory -Path $cacheDir -Force -ErrorAction Stop)}
+				$temporary=Join-Path $cacheDir ($CfgName+'.'+[Guid]::NewGuid().ToString('N')+'.tmp')
+				try{
+					[IO.File]::WriteAllText($temporary,[string]$snapshot.Cfg,(New-Object Text.UTF8Encoding($false)))
+					Move-Item -LiteralPath $temporary -Destination $cached -Force -ErrorAction Stop
+				}finally{if(Test-Path -LiteralPath $temporary){Remove-Item -LiteralPath $temporary -Force -ErrorAction SilentlyContinue}}
+				Write-Log ($CfgName+' loaded from '+$snapshot.Source+' for installation.')
+				return [pscustomobject]@{Type='File';Value=$cached;RememberUrl=$false}
+			}catch{
+				Write-Log ('Could not cache verified '+$CfgName+'; installing from the same in-memory snapshot: '+$_.Exception.Message) 'WARN'
+				return [pscustomobject]@{Type='Content';Value=[string]$snapshot.Cfg;RememberUrl=$false}
+			}
+		}
+		Write-Log ('Backend and GitHub mirror CFG read failed: '+$cloudError) 'WARN'
+		$fallbackPath=$null
+		if(Test-Path -LiteralPath $cached -PathType Leaf){$fallbackPath=$cached}
+		if(-not $fallbackPath -and $launcherDir){$localCfg=Join-Path $launcherDir $CfgName;if(Test-Path -LiteralPath $localCfg -PathType Leaf){$fallbackPath=$localCfg}}
+		if($fallbackPath){
+			if(-not (Confirm-LocalProfileCfgFallback -CfgName $CfgName -Path $fallbackPath -Reason ('Latest cloud CFG could not be verified. '+$cloudError))){
+				throw ('Local '+$CfgName+' fallback was declined.')
+			}
+			return [pscustomobject]@{Type='File';Value=$fallbackPath;RememberUrl=$false}
+		}
+		throw ('No verified cloud or local '+$CfgName+' is available. '+$cloudError)
+	}
+	if ($CloudPreferred -and -not [string]::IsNullOrWhiteSpace($DownloadUrl)) {
+		Assert-ConfigUrl $DownloadUrl
+		return [pscustomobject]@{ Type='Url'; Value=$DownloadUrl; RememberUrl=$false }
+	}
+	if($launcherDir){
+		$localCfg=Join-Path $launcherDir $CfgName
+		if(Test-Path -LiteralPath $localCfg -PathType Leaf){
+			Write-Log "Found $CfgName next to launcher: $localCfg"
+			return [pscustomobject]@{Type='File';Value=$localCfg;RememberUrl=$false}
+		}
+	}
+	if(-not [string]::IsNullOrWhiteSpace($env:LOCALAPPDATA)){
+		$cached=Join-Path $env:LOCALAPPDATA ("CafeLauncher\cfg-cache\$CfgName")
+		if(Test-Path -LiteralPath $cached -PathType Leaf){
+			Write-Log "Using previously cached $CfgName." 'WARN'
+			return [pscustomobject]@{Type='File';Value=$cached;RememberUrl=$false}
+		}
+	}
+	if(-not [string]::IsNullOrWhiteSpace($DownloadUrl)){
+		Assert-ConfigUrl $DownloadUrl
+		return [pscustomobject]@{Type='Url';Value=$DownloadUrl;RememberUrl=$false}
+	}
+	Write-Log "No source available for $CfgName. Use its profile URL or a local CFG fallback." 'WARN'
+	return $null
 }
 function Get-FriendConfigFallback {
     param([string]$CfgName, [string]$CfgDirectory)
@@ -3844,166 +3845,166 @@ function Get-FriendConfigFallback {
     return $null
 }
 function Install-ProfileCfg {
-    param(
-        [switch]$Silent,
-        [Parameter(Mandatory=$true)][string]$CfgName,
-        [string]$DownloadUrl = '',
-        [switch]$CloudPreferred,
-        $CloudSnapshot,
-        [switch]$UseSnapshotOnly,
-        [string]$CfgDirectory=''
-    )
-    if ($CfgName -notmatch '^[A-Za-z0-9_-]+\.cfg$') {
-        Write-Log "Unsafe config filename rejected: $CfgName" 'ERROR'
-        return
-    }
-    $downloaded = $null
-    $staged = $null
-    $cloudDownloaded = $false
-    try {
-        Write-Log "CS2 config installation started: $CfgName."
-        $source = Get-ProfileCfgSource -CfgName $CfgName -DownloadUrl $DownloadUrl -CloudPreferred:$CloudPreferred -CloudSnapshot $CloudSnapshot -UseSnapshotOnly:$UseSnapshotOnly
-        if (-not $source) {
-            Write-Log "CS2 $CfgName installation cancelled; no file or URL selected." 'WARN'
-            return $false
-        }
+	param(
+		[switch]$Silent,
+		[Parameter(Mandatory=$true)][string]$CfgName,
+		[string]$DownloadUrl = '',
+		[switch]$CloudPreferred,
+		$CloudSnapshot,
+		[switch]$UseSnapshotOnly,
+		[string]$CfgDirectory=''
+	)
+	if ($CfgName -notmatch '^[A-Za-z0-9_-]+\.cfg$') {
+		Write-Log "Unsafe config filename rejected: $CfgName" 'ERROR'
+		return
+	}
+	$downloaded = $null
+	$staged = $null
+	$cloudDownloaded = $false
+	try {
+		Write-Log "CS2 config installation started: $CfgName."
+		$source = Get-ProfileCfgSource -CfgName $CfgName -DownloadUrl $DownloadUrl -CloudPreferred:$CloudPreferred -CloudSnapshot $CloudSnapshot -UseSnapshotOnly:$UseSnapshotOnly
+		if (-not $source) {
+			Write-Log "CS2 $CfgName installation cancelled; no file or URL selected." 'WARN'
+			return $false
+		}
 
-        if($CfgDirectory){
-            $cfgDirectory=[IO.Path]::GetFullPath($CfgDirectory)
-            if(-not (Test-Path -LiteralPath $cfgDirectory -PathType Container) -or
-               $cfgDirectory -notmatch '(?i)\\game\\csgo\\cfg$'){
-                throw 'The pinned CS2 config directory is invalid.'
-            }
-            $currentCfgDirectory=Find-CS2ConfigFolder -NoPrompt:$Silent
-            if(-not $currentCfgDirectory -or -not [string]::Equals([IO.Path]::GetFullPath($currentCfgDirectory),$cfgDirectory,[StringComparison]::OrdinalIgnoreCase)){
-                throw 'The active CS2 config target changed before the profile CFG could be installed.'
-            }
-        }else{
-            $cfgDirectory = Find-CS2ConfigFolder -NoPrompt:$Silent
-        }
-        if (-not $cfgDirectory) {
-            Write-Log "CS2 $CfgName installation cancelled; no CS2 config folder selected." 'WARN'
-            return $false
-        }
+		if($CfgDirectory){
+			$cfgDirectory=[IO.Path]::GetFullPath($CfgDirectory)
+			if(-not (Test-Path -LiteralPath $cfgDirectory -PathType Container) -or
+			   $cfgDirectory -notmatch '(?i)\\game\\csgo\\cfg$'){
+				throw 'The pinned CS2 config directory is invalid.'
+			}
+			$currentCfgDirectory=Find-CS2ConfigFolder -NoPrompt:$Silent
+			if(-not $currentCfgDirectory -or -not [string]::Equals([IO.Path]::GetFullPath($currentCfgDirectory),$cfgDirectory,[StringComparison]::OrdinalIgnoreCase)){
+				throw 'The active CS2 config target changed before the profile CFG could be installed.'
+			}
+		}else{
+			$cfgDirectory = Find-CS2ConfigFolder -NoPrompt:$Silent
+		}
+		if (-not $cfgDirectory) {
+			Write-Log "CS2 $CfgName installation cancelled; no CS2 config folder selected." 'WARN'
+			return $false
+		}
 
-        if ($source.Type -eq 'Content') {
-            $downloaded = Join-Path $env:TEMP ("CafeLauncher-{0}-{1}.cfg" -f [IO.Path]::GetFileNameWithoutExtension($CfgName), [Guid]::NewGuid().ToString('N'))
-            [IO.File]::WriteAllText($downloaded,[string]$source.Value,(New-Object Text.UTF8Encoding($false)))
-            $sourcePath = $downloaded
-            $cloudDownloaded = $true
-        } elseif ($source.Type -eq 'Url') {
-            $downloaded = Join-Path $env:TEMP ("CafeLauncher-{0}-{1}.cfg" -f [IO.Path]::GetFileNameWithoutExtension($CfgName), [Guid]::NewGuid().ToString('N'))
-            Write-Log "Downloading $CfgName from $($source.Value)"
-            [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
-            try {
-                $downloadUri=Add-CafeCacheBust -Uri $source.Value
-                Invoke-CafeTimedRequest -Name 'Profile CFG download' -Uri $downloadUri -Request {
-                    Invoke-WebRequest -Uri $downloadUri -OutFile $downloaded -Headers @{'Cache-Control'='no-cache'} -UseBasicParsing -TimeoutSec 15 -MaximumRedirection 5 -ErrorAction Stop
-                } | Out-Null
-                $sourcePath = $downloaded
-                $cloudDownloaded = [bool]$CloudPreferred
-            } catch {
-                if (-not $CloudPreferred) { throw }
-                Write-Log "Could not download latest ${CfgName}: $($_.Exception.Message)" 'WARN'
-                $sourcePath = Get-FriendConfigFallback -CfgName $CfgName -CfgDirectory $cfgDirectory
-                if (-not $sourcePath) {
-                    throw "GitHub download unavailable and no cached/local $CfgName exists. Skipping this config; other profile steps can continue."
-                }
-                Write-Log "Using offline fallback for ${CfgName}: $sourcePath" 'WARN'
-                $source = [pscustomobject]@{ Type='File'; Value=$sourcePath; RememberUrl=$false }
-            }
-        } else {
-            $sourcePath = $source.Value
-        }
+		if ($source.Type -eq 'Content') {
+			$downloaded = Join-Path $env:TEMP ("CafeLauncher-{0}-{1}.cfg" -f [IO.Path]::GetFileNameWithoutExtension($CfgName), [Guid]::NewGuid().ToString('N'))
+			[IO.File]::WriteAllText($downloaded,[string]$source.Value,(New-Object Text.UTF8Encoding($false)))
+			$sourcePath = $downloaded
+			$cloudDownloaded = $true
+		} elseif ($source.Type -eq 'Url') {
+			$downloaded = Join-Path $env:TEMP ("CafeLauncher-{0}-{1}.cfg" -f [IO.Path]::GetFileNameWithoutExtension($CfgName), [Guid]::NewGuid().ToString('N'))
+			Write-Log "Downloading $CfgName from $($source.Value)"
+			[Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
+			try {
+				$downloadUri=Add-CafeCacheBust -Uri $source.Value
+				Invoke-CafeTimedRequest -Name 'Profile CFG download' -Uri $downloadUri -Request {
+					Invoke-WebRequest -Uri $downloadUri -OutFile $downloaded -Headers @{'Cache-Control'='no-cache'} -UseBasicParsing -TimeoutSec 15 -MaximumRedirection 5 -ErrorAction Stop
+				} | Out-Null
+				$sourcePath = $downloaded
+				$cloudDownloaded = [bool]$CloudPreferred
+			} catch {
+				if (-not $CloudPreferred) { throw }
+				Write-Log "Could not download latest ${CfgName}: $($_.Exception.Message)" 'WARN'
+				$sourcePath = Get-FriendConfigFallback -CfgName $CfgName -CfgDirectory $cfgDirectory
+				if (-not $sourcePath) {
+					throw "GitHub download unavailable and no cached/local $CfgName exists. Skipping this config; other profile steps can continue."
+				}
+				Write-Log "Using offline fallback for ${CfgName}: $sourcePath" 'WARN'
+				$source = [pscustomobject]@{ Type='File'; Value=$sourcePath; RememberUrl=$false }
+			}
+		} else {
+			$sourcePath = $source.Value
+		}
 
-        $fileInfo = Get-Item -LiteralPath $sourcePath -ErrorAction Stop
-        if ($fileInfo.Length -lt 1 -or $fileInfo.Length -gt 2097152) {
-            throw "$CfgName is empty or larger than 2 MB. Installation stopped."
-        }
-        $buffer = [IO.File]::ReadAllBytes($sourcePath)
-        $firstBytes = [Text.Encoding]::UTF8.GetString($buffer, 0, [Math]::Min($buffer.Length, 300)).TrimStart([char[]]@([char]0xFEFF, [char]32, [char]13, [char]10, [char]9))
-        if ($firstBytes -match '(?i)^(<!doctype\s+html|<html\b|\{\s*"(?:message|error)"\s*:)') {
-            throw 'The download appears to be a webpage/API error rather than a .cfg file. Use a direct raw-file download URL.'
-        }
-        if ([Array]::IndexOf($buffer, [byte]0) -ge 0) {
-            throw 'The source contains NUL bytes and does not appear to be a plain-text CFG.'
-        }
+		$fileInfo = Get-Item -LiteralPath $sourcePath -ErrorAction Stop
+		if ($fileInfo.Length -lt 1 -or $fileInfo.Length -gt 2097152) {
+			throw "$CfgName is empty or larger than 2 MB. Installation stopped."
+		}
+		$buffer = [IO.File]::ReadAllBytes($sourcePath)
+		$firstBytes = [Text.Encoding]::UTF8.GetString($buffer, 0, [Math]::Min($buffer.Length, 300)).TrimStart([char[]]@([char]0xFEFF, [char]32, [char]13, [char]10, [char]9))
+		if ($firstBytes -match '(?i)^(<!doctype\s+html|<html\b|\{\s*"(?:message|error)"\s*:)') {
+			throw 'The download appears to be a webpage/API error rather than a .cfg file. Use a direct raw-file download URL.'
+		}
+		if ([Array]::IndexOf($buffer, [byte]0) -ge 0) {
+			throw 'The source contains NUL bytes and does not appear to be a plain-text CFG.'
+		}
 
-        $cfgSensitivity=Get-CafeCS2CfgSensitivity -Content ([IO.File]::ReadAllText($sourcePath))
-        Write-Log "$CfgName sensitivity verified: $cfgSensitivity."
+		$cfgSensitivity=Get-CafeCS2CfgSensitivity -Content ([IO.File]::ReadAllText($sourcePath))
+		Write-Log "$CfgName sensitivity verified: $cfgSensitivity."
 
-        $dest = Join-Path $cfgDirectory $CfgName
-        $expected = (Get-CafeCfgFileSha256 -Path $sourcePath)
-        $previousHash = if (Test-Path -LiteralPath $dest -PathType Leaf) {
-            (Get-CafeCfgFileSha256 -Path $dest)
-        } else { $null }
-        if ($previousHash -eq $expected) {
-            Write-Log "$CfgName already matches the latest source (no replacement/backup needed)."
-        } else {
-            $staged = Join-Path $cfgDirectory ("{0}.cafe-{1}.tmp" -f $CfgName, [Guid]::NewGuid().ToString('N'))
-            Copy-Item -LiteralPath $sourcePath -Destination $staged -ErrorAction Stop
-            if ($previousHash) {
-                $stamp = Get-Date -Format 'yyyyMMdd-HHmmss-fff'
-                $backup = Join-Path $cfgDirectory ("{0}.backup-{1}" -f $CfgName, $stamp)
-                Copy-Item -LiteralPath $dest -Destination $backup -ErrorAction Stop
-                Write-Log "Backed up previous $CfgName to $backup"
-            }
-            Copy-Item -LiteralPath $staged -Destination $dest -Force -ErrorAction Stop
-        }
-        $actual = (Get-CafeCfgFileSha256 -Path $dest)
-        if ($expected -ne $actual) { throw 'SHA-256 verification failed: installed file does not match the source.' }
+		$dest = Join-Path $cfgDirectory $CfgName
+		$expected = (Get-CafeCfgFileSha256 -Path $sourcePath)
+		$previousHash = if (Test-Path -LiteralPath $dest -PathType Leaf) {
+			(Get-CafeCfgFileSha256 -Path $dest)
+		} else { $null }
+		if ($previousHash -eq $expected) {
+			Write-Log "$CfgName already matches the latest source (no replacement/backup needed)."
+		} else {
+			$staged = Join-Path $cfgDirectory ("{0}.cafe-{1}.tmp" -f $CfgName, [Guid]::NewGuid().ToString('N'))
+			Copy-Item -LiteralPath $sourcePath -Destination $staged -ErrorAction Stop
+			if ($previousHash) {
+				$stamp = Get-Date -Format 'yyyyMMdd-HHmmss-fff'
+				$backup = Join-Path $cfgDirectory ("{0}.backup-{1}" -f $CfgName, $stamp)
+				Copy-Item -LiteralPath $dest -Destination $backup -ErrorAction Stop
+				Write-Log "Backed up previous $CfgName to $backup"
+			}
+			Copy-Item -LiteralPath $staged -Destination $dest -Force -ErrorAction Stop
+		}
+		$actual = (Get-CafeCfgFileSha256 -Path $dest)
+		if ($expected -ne $actual) { throw 'SHA-256 verification failed: installed file does not match the source.' }
 
-        if ($cloudDownloaded -and $downloaded -and (Test-Path -LiteralPath $downloaded -PathType Leaf)) {
-            try {
-                $cacheDir = Join-Path $env:LOCALAPPDATA 'CafeLauncher\cfg-cache'
-                if (-not (Test-Path -LiteralPath $cacheDir)) { New-Item -ItemType Directory -Path $cacheDir -Force -ErrorAction Stop | Out-Null }
-                Copy-Item -LiteralPath $downloaded -Destination (Join-Path $cacheDir $CfgName) -Force -ErrorAction Stop
-                Write-Log "Verified cloud $CfgName cached for offline use."
-            } catch {
-                Write-Log "Could not update offline CFG cache: $($_.Exception.Message)" 'WARN'
-            }
-        }
+		if ($cloudDownloaded -and $downloaded -and (Test-Path -LiteralPath $downloaded -PathType Leaf)) {
+			try {
+				$cacheDir = Join-Path $env:LOCALAPPDATA 'CafeLauncher\cfg-cache'
+				if (-not (Test-Path -LiteralPath $cacheDir)) { New-Item -ItemType Directory -Path $cacheDir -Force -ErrorAction Stop | Out-Null }
+				Copy-Item -LiteralPath $downloaded -Destination (Join-Path $cacheDir $CfgName) -Force -ErrorAction Stop
+				Write-Log "Verified cloud $CfgName cached for offline use."
+			} catch {
+				Write-Log "Could not update offline CFG cache: $($_.Exception.Message)" 'WARN'
+			}
+		}
 
-        if ($source.Type -eq 'Url' -and $source.RememberUrl) {
-            try {
-                $savedFile = Join-Path $env:LOCALAPPDATA ('CafeLauncher\{0}_cfg_url.txt' -f [IO.Path]::GetFileNameWithoutExtension($CfgName))
-                $savedDir = Split-Path -Parent $savedFile
-                if (-not (Test-Path -LiteralPath $savedDir)) { New-Item -ItemType Directory -Path $savedDir -Force -ErrorAction Stop | Out-Null }
-                Set-Content -LiteralPath $savedFile -Value $source.Value -Encoding UTF8 -ErrorAction Stop
-                Write-Log "Saved config download URL for later use on this PC: $savedFile"
-            } catch {
-                Write-Log "Installed $CfgName, but could not save the download URL: $($_.Exception.Message)" 'WARN'
-            }
-        }
+		if ($source.Type -eq 'Url' -and $source.RememberUrl) {
+			try {
+				$savedFile = Join-Path $env:LOCALAPPDATA ('CafeLauncher\{0}_cfg_url.txt' -f [IO.Path]::GetFileNameWithoutExtension($CfgName))
+				$savedDir = Split-Path -Parent $savedFile
+				if (-not (Test-Path -LiteralPath $savedDir)) { New-Item -ItemType Directory -Path $savedDir -Force -ErrorAction Stop | Out-Null }
+				Set-Content -LiteralPath $savedFile -Value $source.Value -Encoding UTF8 -ErrorAction Stop
+				Write-Log "Saved config download URL for later use on this PC: $savedFile"
+			} catch {
+				Write-Log "Installed $CfgName, but could not save the download URL: $($_.Exception.Message)" 'WARN'
+			}
+		}
 
-        Write-Log "CS2 $CfgName installed and SHA-256 verified: $dest"
-        if (-not $Silent) {
-            [System.Windows.Forms.MessageBox]::Show(
-                "$CfgName installed successfully!`n`n$dest`n`nTo load it in CS2: exec $([IO.Path]::GetFileNameWithoutExtension($CfgName))",
-                'Cafe Launcher',
-                [System.Windows.Forms.MessageBoxButtons]::OK,
-                [System.Windows.Forms.MessageBoxIcon]::Information
-            ) | Out-Null
-        }
-        return $true
-    } catch {
-        Write-Log "CS2 $CfgName installation failed: $($_.Exception.Message)" 'ERROR'
-        if (-not $Silent) {
-            [System.Windows.Forms.MessageBox]::Show(
-                "Could not install ${CfgName}:`n$($_.Exception.Message)",
-                'Cafe Launcher',
-                [System.Windows.Forms.MessageBoxButtons]::OK,
-                [System.Windows.Forms.MessageBoxIcon]::Error
-            ) | Out-Null
-        }
-        return $false
-    } finally {
-        foreach ($temporary in @($downloaded, $staged)) {
-            if ($temporary -and (Test-Path -LiteralPath $temporary -PathType Leaf)) {
-                try { Remove-Item -LiteralPath $temporary -Force -ErrorAction Stop } catch {}
-            }
-        }
-    }
+		Write-Log "CS2 $CfgName installed and SHA-256 verified: $dest"
+		if (-not $Silent) {
+			[System.Windows.Forms.MessageBox]::Show(
+				"$CfgName installed successfully!`n`n$dest`n`nTo load it in CS2: exec $([IO.Path]::GetFileNameWithoutExtension($CfgName))",
+				'Cafe Launcher',
+				[System.Windows.Forms.MessageBoxButtons]::OK,
+				[System.Windows.Forms.MessageBoxIcon]::Information
+			) | Out-Null
+		}
+		return $true
+	} catch {
+		Write-Log "CS2 $CfgName installation failed: $($_.Exception.Message)" 'ERROR'
+		if (-not $Silent) {
+			[System.Windows.Forms.MessageBox]::Show(
+				"Could not install ${CfgName}:`n$($_.Exception.Message)",
+				'Cafe Launcher',
+				[System.Windows.Forms.MessageBoxButtons]::OK,
+				[System.Windows.Forms.MessageBoxIcon]::Error
+			) | Out-Null
+		}
+		return $false
+	} finally {
+		foreach ($temporary in @($downloaded, $staged)) {
+			if ($temporary -and (Test-Path -LiteralPath $temporary -PathType Leaf)) {
+				try { Remove-Item -LiteralPath $temporary -Force -ErrorAction Stop } catch {}
+			}
+		}
+	}
 }
 
 # BEGIN SHARED STEAM PRIMARY LOOKUP (keep identical in cafe.bat and HomeRemote.ps1)
@@ -13087,40 +13088,40 @@ function Invoke-CafeWebApplyProfile {
     }
 }
 function Get-CafeVerifiedGraphicsModulePath {
-    param()
-    $expected='4119dd3ef19f5964925a7085c4f819ffc105251d'
-    $cache=Join-Path $env:LOCALAPPDATA 'CafeLauncher\graphics-module.ps1'
-    $parent=Split-Path -Parent $cache
-    if(-not (Test-Path -LiteralPath $parent)){[void](New-Item -Path $parent -ItemType Directory -Force)}
-    $localModule=Join-Path (Split-Path -Parent $env:CAFE_SCRIPT) 'graphics\ApplyGraphics.ps1'
-    $loaded=$false
-    if((Test-Path -LiteralPath $localModule -PathType Leaf) -and (Get-GitBlobSha -Bytes ([IO.File]::ReadAllBytes($localModule))) -eq $expected){
-        $tokens=$null;$errors=$null
-        [void][System.Management.Automation.Language.Parser]::ParseFile($localModule,[ref]$tokens,[ref]$errors)
-        if(@($errors).Count){throw 'Local graphics module has invalid PowerShell syntax.'}
-        Copy-Item -LiteralPath $localModule -Destination $cache -Force -ErrorAction Stop
-        $loaded=$true
-    }
-    if(-not $loaded -and (Test-Path -LiteralPath $cache -PathType Leaf) -and (Get-GitBlobSha -Bytes ([IO.File]::ReadAllBytes($cache))) -eq $expected){$loaded=$true}
-    if(-not $loaded){
-        $source=Add-CafeCacheBust -Uri 'https://raw.githubusercontent.com/fabjoncela/Cs-script/main/graphics/ApplyGraphics.ps1'
-        $temp=Join-Path $env:TEMP ('CafeLauncher-graphics-module-'+[guid]::NewGuid().ToString('N')+'.ps1')
-        try{
-            [Net.ServicePointManager]::SecurityProtocol=[Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
-            Invoke-WebRequest -Uri $source -OutFile $temp -UseBasicParsing -TimeoutSec 12 -ErrorAction Stop
-            $bytes=[IO.File]::ReadAllBytes($temp)
-            if((Get-GitBlobSha -Bytes $bytes) -ne $expected){throw 'Downloaded graphics helper failed its pinned Git blob SHA.'}
-            $tokens=$null;$errors=$null
-            [void][System.Management.Automation.Language.Parser]::ParseFile($temp,[ref]$tokens,[ref]$errors)
-            if(@($errors).Count){throw 'Downloaded graphics module has invalid PowerShell syntax.'}
-            Copy-Item -LiteralPath $temp -Destination $cache -Force -ErrorAction Stop
-        }finally{Remove-Item -LiteralPath $temp -Force -ErrorAction SilentlyContinue}
-    }
-    if((Get-GitBlobSha -Bytes ([IO.File]::ReadAllBytes($cache))) -ne $expected){throw 'Cached graphics helper failed its pinned Git blob SHA.'}
-    $tokens=$null;$errors=$null
-    [void][System.Management.Automation.Language.Parser]::ParseFile($cache,[ref]$tokens,[ref]$errors)
-    if(@($errors).Count){throw 'Cached graphics module has invalid PowerShell syntax.'}
-    return $cache
+	param()
+	$expected='4119dd3ef19f5964925a7085c4f819ffc105251d'
+	$cache=Join-Path $env:LOCALAPPDATA 'CafeLauncher\graphics-module.ps1'
+	$parent=Split-Path -Parent $cache
+	if(-not (Test-Path -LiteralPath $parent)){[void](New-Item -Path $parent -ItemType Directory -Force)}
+	$localModule=Join-Path (Split-Path -Parent $env:CAFE_SCRIPT) 'graphics\ApplyGraphics.ps1'
+	$loaded=$false
+	if((Test-Path -LiteralPath $localModule -PathType Leaf) -and (Get-GitBlobSha -Bytes ([IO.File]::ReadAllBytes($localModule))) -eq $expected){
+		$tokens=$null;$errors=$null
+		[void][System.Management.Automation.Language.Parser]::ParseFile($localModule,[ref]$tokens,[ref]$errors)
+		if(@($errors).Count){throw 'Local graphics module has invalid PowerShell syntax.'}
+		Copy-Item -LiteralPath $localModule -Destination $cache -Force -ErrorAction Stop
+		$loaded=$true
+	}
+	if(-not $loaded -and (Test-Path -LiteralPath $cache -PathType Leaf) -and (Get-GitBlobSha -Bytes ([IO.File]::ReadAllBytes($cache))) -eq $expected){$loaded=$true}
+	if(-not $loaded){
+		$source=Add-CafeCacheBust -Uri 'https://raw.githubusercontent.com/fabjoncela/Cs-script/main/graphics/ApplyGraphics.ps1'
+		$temp=Join-Path $env:TEMP ('CafeLauncher-graphics-module-'+[guid]::NewGuid().ToString('N')+'.ps1')
+		try{
+			[Net.ServicePointManager]::SecurityProtocol=[Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
+			Invoke-WebRequest -Uri $source -OutFile $temp -UseBasicParsing -TimeoutSec 12 -ErrorAction Stop
+			$bytes=[IO.File]::ReadAllBytes($temp)
+			if((Get-GitBlobSha -Bytes $bytes) -ne $expected){throw 'Downloaded graphics helper failed its pinned Git blob SHA.'}
+			$tokens=$null;$errors=$null
+			[void][System.Management.Automation.Language.Parser]::ParseFile($temp,[ref]$tokens,[ref]$errors)
+			if(@($errors).Count){throw 'Downloaded graphics module has invalid PowerShell syntax.'}
+			Copy-Item -LiteralPath $temp -Destination $cache -Force -ErrorAction Stop
+		}finally{Remove-Item -LiteralPath $temp -Force -ErrorAction SilentlyContinue}
+	}
+	if((Get-GitBlobSha -Bytes ([IO.File]::ReadAllBytes($cache))) -ne $expected){throw 'Cached graphics helper failed its pinned Git blob SHA.'}
+	$tokens=$null;$errors=$null
+	[void][System.Management.Automation.Language.Parser]::ParseFile($cache,[ref]$tokens,[ref]$errors)
+	if(@($errors).Count){throw 'Cached graphics module has invalid PowerShell syntax.'}
+	return $cache
 }
 function Invoke-CafeGraphicsPresetCore {
     param([Parameter(Mandatory=$true)][string]$ModeName,[Parameter(Mandatory=$true)]$Preset,[switch]$WebAction,[string]$ModulePath='')
@@ -14393,95 +14394,118 @@ if($script:GitHubRateLimitSnapshot){
 
 # BEGIN SHARED CONTROL CENTER HOST
 function Open-CafePinnedControlCenter($Actions){
- $p=Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) 'CafeLauncher\ControlCenter\CafeControlCenter.ps1'
- for($a=$p;$a;$a=[IO.Path]::GetDirectoryName($a)){
-  if([IO.File]::GetAttributes($a) -band [IO.FileAttributes]::ReparsePoint){throw 'Redirected Control Center.'}
- }
- $f=[IO.File]::OpenRead($p)
- try{
-  if($f.Length -lt 1 -or $f.Length -gt 128KB){throw 'Invalid Control Center size.'}
-  $rd=[IO.StreamReader]::new($f,[Text.UTF8Encoding]::new($false,$true),$false)
-  try{$s=$rd.ReadToEnd().Replace(([string][char]13+[char]10),[string][char]10)}finally{$rd.Dispose()}
- }finally{$f.Dispose()}
- $sha=[Security.Cryptography.SHA256]::Create()
- try{$h=[BitConverter]::ToString($sha.ComputeHash([Text.Encoding]::UTF8.GetBytes($s))).Replace('-','').ToLowerInvariant()}finally{$sha.Dispose()}
- if($h -cne 'c94221d89b90512656c1f5186cac31902266824f77160e8db7e81633fa05a103'){throw 'Unverified Control Center.'}
- & ([scriptblock]::Create($s)) -LocalActions $Actions
+$k='44cea8dada56dcafabb2e2b7fd285b878c1fbd619147ce51f21fc7767c9d48e1';$l=[Environment]::GetFolderPath('LocalApplicationData')
+if(!$l -or [IO.Path]::GetFullPath($l) -ine $l -or !$l.StartsWith(([Environment]::GetFolderPath('UserProfile')+'\'),[StringComparison]::OrdinalIgnoreCase) -or [IO.DriveInfo]::new([IO.Path]::GetPathRoot($l)).DriveType -ne 'Fixed'){throw 'Unsafe Center.'}
+$d=Join-Path $l 'CafeLauncher\ControlCenter'
+foreach($p in "$d\Slots\$k\CafeControlCenter.ps1","$d\CafeControlCenter.ps1"){
+$m=$false
+for($a=$p;$a;$a=[IO.Path]::GetDirectoryName($a)){
+try{$t=[IO.File]::GetAttributes($a)}catch [IO.FileNotFoundException],[IO.DirectoryNotFoundException]{$m=$true;continue}
+if(($t -band 1024) -or [bool]($t -band 16) -ne ($a -ine $p)){throw 'Unsafe Center.'}
+}
+if($m){continue}
+$f=[IO.File]::OpenRead($p)
+try{
+if($f.Length -lt 1 -or $f.Length -gt 128KB){throw 'Invalid size.'}
+$b=([IO.BinaryReader]::new($f)).ReadBytes([int]$f.Length)
+$s=[Security.Cryptography.SHA256]::Create()
+try{$h=[BitConverter]::ToString($s.ComputeHash($b)).Replace('-','')}finally{$s.Dispose()}
+if($h -ine $k){throw 'Unverified Center.'}
+& ([scriptblock]::Create([Text.UTF8Encoding]::new($false,$true).GetString($b))) -LocalActions $Actions
+return
+}finally{$f.Dispose()}
+}
+throw 'Center unavailable.'
 }
 # END SHARED CONTROL CENTER HOST
 
 function Get-CafeHomeRemotePackageHash {
-    return '1f3f136b6a6b8336ed683e9fa5d9bea9cd9611e460364399c8d8f2f666746118'
+    return '8281562632f10f8f3cc1abdab2f5f3f03043aa47a490a8416773a295b27f7921'
+}
+function Test-CafeManagedHomeLifecycleGuard {
+    try{
+        $l=[Environment]::GetFolderPath('LocalApplicationData');if(!$l -or $l -ine $env:LOCALAPPDATA){return $true}
+        $r=Join-Path $l 'CafeLauncher\Managed'
+        foreach($n in 'github-home-active.v1','github-home-signin-recovery.v1','github-home-handoff.pending','github-home-controller-rebind.v2','github-home-controller-rebind.v3','github-home-controller-rebind.v4','migration.json','home-clean-enrolled.bin'){
+            try{$null=[IO.File]::GetAttributes((Join-Path $r $n));return $true}catch [IO.FileNotFoundException]{}catch [IO.DirectoryNotFoundException]{}
+        };return $false
+    }catch{return $true}
 }
 function Open-CafeHomeRemoteSettings {
-    param([switch]$Disable)
-    $digest=Get-CafeHomeRemotePackageHash
-    if(-not $Disable -and $env:CAFE_MANAGED_LAUNCH -ceq '1' -and
-       (Test-Path Function:Test-CafeGitHubHomeSettingsLaunch)){
-        $verified=Test-CafeGitHubHomeSettingsLaunch
-        if($verified -isnot [bool] -or -not $verified){throw 'Managed Home Settings could not be verified.'}
-        $path=Join-Path (Split-Path -Parent $env:CAFE_SCRIPT) 'HomeRemote.ps1'
-        $file=[IO.FileStream]::new($path,'Open','Read','Read')
-        try{
-            if($file.Length -lt 1 -or $file.Length -gt 16MB){throw 'Invalid managed Home Remote package size.'}
-            $bytes=[byte[]]::new([int]$file.Length)
-            for($at=0;$at -lt $bytes.Length;){
-                $read=$file.Read($bytes,$at,$bytes.Length-$at)
-                if($read -le 0){throw 'Incomplete managed Home Remote package.'}
-                $at+=$read
-            }
-            $sha=[Security.Cryptography.SHA256]::Create()
-            try{$actual=[BitConverter]::ToString($sha.ComputeHash($bytes)).Replace('-','').ToLowerInvariant()}finally{$sha.Dispose()}
-            if($actual -cne $digest){throw 'Managed Home Remote package verification failed.'}
-            & ([ScriptBlock]::Create([Text.UTF8Encoding]::new($false,$true).GetString($bytes))) -Mode Configure -PackageHash $digest -LauncherPath $env:CAFE_SCRIPT
-        }finally{$file.Dispose()}
-        return
+param([switch]$Disable)
+if(-not $Disable -and ($script:FaceitDeviceSettings.Environment -cne 'HomePC' -or ($env:CAFE_MANAGED_LAUNCH -ceq '1' -and -not(Test-Path Function:Test-CafeGitHubHomeSettingsLaunch)))){throw 'Home Mode is not available in this Cafe installation.'}
+if($Disable -and (Test-CafeManagedHomeLifecycleGuard)){
+    [void][Windows.Forms.MessageBox]::Show('Managed Home requires verified maintenance. Nothing removed. Use Pause or Quit.','Cafe Home Remote')
+    return
+}
+$digest=Get-CafeHomeRemotePackageHash
+if(-not $Disable -and $env:CAFE_MANAGED_LAUNCH -ceq '1' -and
+   (Test-Path Function:Test-CafeGitHubHomeSettingsLaunch)){
+    $verified=Test-CafeGitHubHomeSettingsLaunch
+    if($verified -isnot [bool] -or -not $verified){throw 'Managed Home Settings could not be verified.'}
+    $path=Join-Path (Split-Path -Parent $env:CAFE_SCRIPT) 'HomeRemote.ps1'
+    $file=[IO.FileStream]::new($path,'Open','Read','Read')
+    try{
+        if($file.Length -lt 1 -or $file.Length -gt 16MB){throw 'Invalid managed Home Remote package size.'}
+        $bytes=[byte[]]::new([int]$file.Length)
+        for($at=0;$at -lt $bytes.Length;){
+            $read=$file.Read($bytes,$at,$bytes.Length-$at)
+            if($read -le 0){throw 'Incomplete managed Home Remote package.'}
+            $at+=$read
+        }
+        $sha=[Security.Cryptography.SHA256]::Create()
+        try{$actual=[BitConverter]::ToString($sha.ComputeHash($bytes)).Replace('-','').ToLowerInvariant()}finally{$sha.Dispose()}
+        if($actual -cne $digest){throw 'Managed Home Remote package verification failed.'}
+        & ([ScriptBlock]::Create([Text.UTF8Encoding]::new($false,$true).GetString($bytes))) -Mode Configure -PackageHash $digest -LauncherPath $env:CAFE_SCRIPT
+    }finally{$file.Dispose()}
+    return
+}
+$folder=Join-Path $env:LOCALAPPDATA 'CafeLauncher\HomeRemote'
+$staged=Join-Path $folder ('HomeRemote-'+$digest+'.ps1')
+$scriptFile=$staged
+$isValid=(Test-Path -LiteralPath $scriptFile -PathType Leaf) -and
+    ((Get-FileHash -LiteralPath $scriptFile -Algorithm SHA256 -ErrorAction Stop).Hash -ieq $digest)
+if(-not $isValid){
+    $flat=Join-Path $folder 'HomeRemote.ps1'
+    if((Test-Path -LiteralPath $flat -PathType Leaf) -and
+       ((Get-FileHash -LiteralPath $flat -Algorithm SHA256 -ErrorAction Stop).Hash -ieq $digest)){
+        $scriptFile=$flat
+        $isValid=$true
     }
-    $folder=Join-Path $env:LOCALAPPDATA 'CafeLauncher\HomeRemote'
-    $staged=Join-Path $folder ('HomeRemote-'+$digest+'.ps1')
-    $scriptFile=$staged
-    $isValid=(Test-Path -LiteralPath $scriptFile -PathType Leaf) -and
-        ((Get-FileHash -LiteralPath $scriptFile -Algorithm SHA256 -ErrorAction Stop).Hash -ieq $digest)
+}
+if($Disable -and -not $isValid){
+    try{$existing=Get-ScheduledTask -TaskName 'CafeLauncherHomeRemote' -TaskPath '\' -ErrorAction Stop}catch{if($_.CategoryInfo.Category -ne [Management.Automation.ErrorCategory]::ObjectNotFound){throw};$existing=$null}
+    if($existing){[void][Windows.Forms.MessageBox]::Show('Home Remote package not verified. Startup and pairing unchanged.','Cafe Home Remote');return}
+    $hadRemoteConfig=Test-Path -LiteralPath (Join-Path $folder 'Device.json') -PathType Leaf
+    Remove-ItemProperty -LiteralPath 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run' -Name 'CafeLauncherHomeRemote' -ErrorAction SilentlyContinue
+    Remove-Item -LiteralPath (Join-Path $folder 'Device.json') -ErrorAction SilentlyContinue
+    if($hadRemoteConfig){[void][Windows.Forms.MessageBox]::Show('Remote control stopped locally. Unpair the PC on the dashboard to revoke Power On.','Cafe Home Remote')}
+    return
+}
+if(-not $Disable){
+    if($script:FaceitDeviceSettings.Environment -cne 'HomePC'){return}
     if(-not $isValid){
-        $flat=Join-Path $folder 'HomeRemote.ps1'
-        if((Test-Path -LiteralPath $flat -PathType Leaf) -and
-           ((Get-FileHash -LiteralPath $flat -Algorithm SHA256 -ErrorAction Stop).Hash -ieq $digest)){
-            $scriptFile=$flat
-            $isValid=$true
-        }
+        $choice=[Windows.Forms.MessageBox]::Show('Install the optional Home Remote add-on? After pairing, choose Start agent to enable Windows sign-in startup.','Cafe Home Remote','YesNo','Question')
+        if($choice -ne [Windows.Forms.DialogResult]::Yes){return}
+        New-Item -ItemType Directory -Path $folder -Force -ErrorAction Stop | Out-Null
+        $temp=Join-Path $folder ([guid]::NewGuid().ToString('N')+'.download')
+        try{
+            $nearby=Join-Path (Split-Path -Parent $env:CAFE_SCRIPT) 'home-remote\HomeRemote.ps1'
+            if($script:CafeLauncherTestMode -and (Test-Path -LiteralPath $nearby -PathType Leaf)){
+                Copy-Item -LiteralPath $nearby -Destination $temp -ErrorAction Stop
+            }else{
+                $uri='https://raw.githubusercontent.com/fabjoncela/Cs-script/main/home-remote/HomeRemote.ps1'
+                Invoke-WebRequest -UseBasicParsing -Uri $uri -MaximumRedirection 0 -TimeoutSec 15 -OutFile $temp -ErrorAction Stop
+            }
+            if((Get-FileHash -LiteralPath $temp -Algorithm SHA256 -ErrorAction Stop).Hash -ine $digest){throw 'Home Remote package verification failed.'}
+            if([IO.File]::Exists($staged)){[IO.File]::Replace($temp,$staged,[NullString]::Value)}
+            else{[IO.File]::Move($temp,$staged)}
+        }finally{Remove-Item -LiteralPath $temp -ErrorAction SilentlyContinue}
     }
-    if($Disable -and -not $isValid){
-        $hadRemoteConfig=Test-Path -LiteralPath (Join-Path $folder 'Device.json') -PathType Leaf
-        Remove-ItemProperty -LiteralPath 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run' -Name 'CafeLauncherHomeRemote' -ErrorAction SilentlyContinue
-        Unregister-ScheduledTask -TaskName 'CafeLauncherHomeRemote' -Confirm:$false -ErrorAction SilentlyContinue
-        Remove-Item -LiteralPath (Join-Path $folder 'Device.json') -ErrorAction SilentlyContinue
-        if($hadRemoteConfig){[void][Windows.Forms.MessageBox]::Show('Remote control stopped locally. Unpair the PC on the dashboard to revoke Power On.','Cafe Home Remote')}
-        return
-    }
-    if(-not $Disable){
-        if($script:FaceitDeviceSettings.Environment -cne 'HomePC'){return}
-        if(-not $isValid){
-            $choice=[Windows.Forms.MessageBox]::Show('Install the optional Home Remote add-on? After pairing, choose Start agent to enable Windows sign-in startup.','Cafe Home Remote','YesNo','Question')
-            if($choice -ne [Windows.Forms.DialogResult]::Yes){return}
-            New-Item -ItemType Directory -Path $folder -Force -ErrorAction Stop | Out-Null
-            $temp=Join-Path $folder ([guid]::NewGuid().ToString('N')+'.download')
-            try{
-                $nearby=Join-Path (Split-Path -Parent $env:CAFE_SCRIPT) 'home-remote\HomeRemote.ps1'
-                if($script:CafeLauncherTestMode -and (Test-Path -LiteralPath $nearby -PathType Leaf)){
-                    Copy-Item -LiteralPath $nearby -Destination $temp -ErrorAction Stop
-                }else{
-                    $uri='https://raw.githubusercontent.com/fabjoncela/Cs-script/main/home-remote/HomeRemote.ps1'
-                    Invoke-WebRequest -UseBasicParsing -Uri $uri -MaximumRedirection 0 -TimeoutSec 15 -OutFile $temp -ErrorAction Stop
-                }
-                if((Get-FileHash -LiteralPath $temp -Algorithm SHA256 -ErrorAction Stop).Hash -ine $digest){throw 'Home Remote package verification failed.'}
-                if([IO.File]::Exists($staged)){[IO.File]::Replace($temp,$staged,[NullString]::Value)}
-                else{[IO.File]::Move($temp,$staged)}
-            }finally{Remove-Item -LiteralPath $temp -ErrorAction SilentlyContinue}
-        }
-    }
-    $exe=Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
-    $mode=if($Disable){'Disable'}else{'Configure'}
-    $bootstrap=@'
+}
+$exe=Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
+$mode=if($Disable){'Disable'}else{'Configure'}
+$bootstrap=@'
 $ErrorActionPreference='Stop'
 $folder=Join-Path $env:LOCALAPPDATA 'CafeLauncher\HomeRemote'
 $path=Join-Path $folder 'PACKAGE_FILE'
@@ -14491,22 +14515,25 @@ try{$actual=[BitConverter]::ToString($sha.ComputeHash($bytes)).Replace('-','').T
 if($actual -cne 'PACKAGE_DIGEST'){throw 'Home Remote package verification failed.'}
 & ([ScriptBlock]::Create([Text.Encoding]::UTF8.GetString($bytes))) -Mode 'PACKAGE_MODE' -PackageHash 'PACKAGE_DIGEST' -LauncherPath $env:CAFE_SCRIPT
 '@
-    $bootstrap=$bootstrap.Replace('PACKAGE_DIGEST',$digest).Replace('PACKAGE_MODE',$mode).Replace('PACKAGE_FILE',[IO.Path]::GetFileName($scriptFile))
-    if(-not $Disable){
-        & ([ScriptBlock]::Create($bootstrap))
-        return
-    }
-    $argsHome='-NoProfile -STA -EncodedCommand '+[Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($bootstrap))
-    Start-Process -FilePath $exe -ArgumentList $argsHome -WindowStyle Hidden -ErrorAction Stop
+$bootstrap=$bootstrap.Replace('PACKAGE_DIGEST',$digest).Replace('PACKAGE_MODE',$mode).Replace('PACKAGE_FILE',[IO.Path]::GetFileName($scriptFile))
+if(-not $Disable){
+    & ([ScriptBlock]::Create($bootstrap))
+    return
+}
+$argsHome='-NoProfile -STA -EncodedCommand '+[Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($bootstrap))
+Start-Process -FilePath $exe -ArgumentList $argsHome -WindowStyle Hidden -ErrorAction Stop
 }
 function Save-FaceitSettingsFromUi {
+    if((Get-Variable FaceitModeReset -Scope Script -ErrorAction SilentlyContinue) -and $script:FaceitModeReset){return}
     $automation=$script:FaceitDeviceSettings.HomeFeatures.FaceitAutomation
     $environment=if([string]$script:FaceitEnvironmentCombo.SelectedItem -eq 'Home PC'){'HomePC'}else{'InternetCafe'}
     $previousEnvironment=$script:FaceitDeviceSettings.Environment
-    if(($env:CAFE_SHARED_VERIFIED_PAYLOAD -ceq '1' -or $env:CAFE_MANAGED_LAUNCH -ceq '1') -and $previousEnvironment -cne $environment){
+    if(($env:CAFE_SHARED_VERIFIED_PAYLOAD -ceq '1' -or $env:CAFE_MANAGED_LAUNCH -ceq '1' -or (Test-CafeManagedHomeLifecycleGuard)) -and $previousEnvironment -cne $environment){
         [void][System.Windows.Forms.MessageBox]::Show(
             'This managed Cafe installation needs the approved package for the other mode. No settings were changed.',
             'Cafe Mode')
+        $script:FaceitModeReset=$true
+        try{$script:FaceitEnvironmentCombo.SelectedItem=if($previousEnvironment -ceq 'HomePC'){'Home PC'}else{'Internet Cafe'}}finally{$script:FaceitModeReset=$false}
         Update-FaceitSettingsPanel
         return
     }
@@ -14581,7 +14608,7 @@ function Test-CafeManagedStarterSettingsAvailable {
 }
 function Update-FaceitSettingsPanel {
     if(-not $script:FaceitEnvironmentCombo){return}
-    $isHomeEnvironment=[string]$script:FaceitEnvironmentCombo.SelectedItem -eq 'Home PC'
+    $isHomeEnvironment=$script:FaceitDeviceSettings.Environment -ceq 'HomePC'
     if($script:CafeHomeRemoteButton){$script:CafeHomeRemoteButton.Enabled=$isHomeEnvironment}
     if($script:CafeCoreSetupButton){$script:CafeCoreSetupButton.Visible=-not $isHomeEnvironment -and -not $env:CAFE_MANAGED_LAUNCH -and -not $env:CAFE_SHARED_VERIFIED_PAYLOAD}
     if($script:CafeManagedHomeStarterButton){

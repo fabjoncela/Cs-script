@@ -909,3 +909,20 @@ PowerShell paths, URLs or scripts from a companion or dashboard. A caller
 which lacks a compatible capability must display unavailable, not fall back
 to portable execution or skip verification. This design does not authorize
 a new production API or alter the existing controller.
+
+Local integration checkpoint (main 1779279e22535d45c63673c631f23ff1e0575f5f):
+reconciled the future lineage with current Home Settings handoff, historical
+Starter migration/first-use diagnostics and the exact selected Control Center
+companion/shortcut proof, native task XML+SDDL snapshot and nonblocking
+Home-before-Center binding commit. Current manual binding public parameters
+remain identical to main; the future same-capability auto-rebind consent
+functions are private only, not reachable by the current public binding call.
+Existing immutable .18/.19/.20 bytes, slots and proofs remain unchanged;
+the future branch's new companion/agent exact source pins are review-only
+and must not substitute historical artifacts. Historical hosted acceptance
+asset pins are deliberately unchanged. The future independent selection
+producer and owner-bound exact compatible proof remain outstanding;
+normal SignIn still rejects pending V4 and the helper's operational marker
+is absent. The exact merged unsigned controller is reflection-tested as
+Auto49, independently pinned frozen .17 as Legacy41. Neither is actual
+operational native task acceptance. No publication or installation.

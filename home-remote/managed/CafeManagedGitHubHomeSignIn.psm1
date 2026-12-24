@@ -239,6 +239,20 @@ function Test-CafeHomeHandoffOwner([string]$Sid){
     }finally{$actor.Dispose();$process.Dispose()}
 }
 
+function Get-CafeHomeFirstSwitchRoutePolicy([hashtable]$Policy){
+    $keys=@('PairedUserSid','Version','MinimumVersion','ApprovedSourceSha','VerifierPath','TrustedRootPath',
+        'IndependentVerifierSha256','IndependentRootSha256','ApprovedLegacyArgumentsSha256','AuthenticatedControllerSha256')
+    $allowed=$keys+@('AllowAutomaticHomeUpdates')
+    foreach($key in $Policy.Keys){if($key -cnotin $allowed){throw 'Invalid Home handoff policy key.'}}
+    if('AllowAutomaticHomeUpdates' -cin $Policy.Keys -and $Policy.AllowAutomaticHomeUpdates -isnot [bool]){throw 'Invalid Home automatic update consent.'}
+    $route=@{}
+    foreach($key in $keys){
+        if($key -cnotin $Policy.Keys -or $Policy[$key] -isnot [string] -or -not $Policy[$key]){throw 'Invalid Home handoff policy.'}
+        $route[$key]=$Policy[$key]
+    }
+    return $route
+}
+
 function Invoke-CafePublishedHomeFirstSwitch {
     [CmdletBinding(SupportsShouldProcess,ConfirmImpact='High')]
     param(
@@ -250,14 +264,11 @@ function Invoke-CafePublishedHomeFirstSwitch {
     # This transaction is an internal controller operation, not an enrollment
     # entry point. All policy and callbacks come from authenticated local code.
     if(-not $ExplicitConsent -or $env:CAFE_LAUNCHER_TEST_MODE -ceq '1'){return 'NotAuthorized'}
-    $keys=@('PairedUserSid','Version','MinimumVersion','ApprovedSourceSha','VerifierPath','TrustedRootPath',
-        'IndependentVerifierSha256','IndependentRootSha256','ApprovedLegacyArgumentsSha256','AuthenticatedControllerSha256')
+    $routePolicy=Get-CafeHomeFirstSwitchRoutePolicy $Policy
+    $keys=@($routePolicy.Keys)
     $actions=@('IsIdleAndOwnsRoutes','CaptureLegacy','ParkLegacy','RestoreLegacy')
     if(-not $UseHeldCheckIn){$actions+=@('StartVerified','ReadPairedHealth','StopCandidate')}
-    if($Policy.Count -ne $keys.Count -or $Local.Count -ne $actions.Count){throw 'Incomplete Home handoff policy.'}
-    foreach($key in $keys){
-        if($key -cnotin $Policy.Keys -or $Policy[$key] -isnot [string] -or -not $Policy[$key]){throw 'Invalid Home handoff policy.'}
-    }
+    if($Local.Count -ne $actions.Count){throw 'Incomplete Home handoff policy.'}
     foreach($key in $actions){
         if($key -cnotin $Local.Keys -or $Local[$key] -isnot [scriptblock]){throw 'Missing trusted Home handoff adapter.'}
     }
@@ -331,7 +342,7 @@ function Invoke-CafePublishedHomeFirstSwitch {
                         param($ignore)
                         if(-not $process.HasExited){return $pulse}
                     }.GetNewClosure()
-                    $switch=$Policy.Clone()
+                    $switch=$routePolicy.Clone() # exclude receipt-only automatic-update consent from task route arguments
                     $switch.IsIdleAndOwnsRoutes=$Local.IsIdleAndOwnsRoutes
                     $switch.ReadPairedHealth=$readHealth
                     $switch.CandidateProcessId=[int]$pulse.ProcessId
@@ -371,7 +382,7 @@ function Invoke-CafePublishedHomeFirstSwitch {
                         return $false
                     } @{ReadHealth=$Local.ReadPairedHealth} $slot $ticket $request
                     if(-not $seen){throw 'Candidate did not check in.'}
-                    $switch=$Policy.Clone()
+                    $switch=$routePolicy.Clone() # exclude receipt-only automatic-update consent from task route arguments
                     $switch.IsIdleAndOwnsRoutes=$Local.IsIdleAndOwnsRoutes
                     $switch.ReadPairedHealth=$Local.ReadPairedHealth
                     $switch.CandidateProcessId=$ticket.ProcessId
@@ -1130,7 +1141,7 @@ function Read-CafeVerifiedGitHubHomeTray($slot,[string]$ExpectedDirectory) {
     return [pscustomobject]@{Status='VerifiedPersistentTray';AgentSha256=$digest;
         SupportsUpdateTrial=($script:Utf8.GetString($bytes) -cmatch '(?m)^# CAFE_GITHUB_MANAGED_HOME_TRIAL_V1\r?$');
         SupportsIdleUpdate=($script:Utf8.GetString($bytes) -cmatch '(?m)^# CAFE_GITHUB_MANAGED_HOME_IDLE_UPDATE_V1\r?$'); SupportsLocalPause=($script:Utf8.GetString($bytes) -cmatch '(?m)^# CAFE_GITHUB_MANAGED_HOME_LOCAL_PAUSE_V1\r?$');
-        SupportsControllerMaintenance=($script:Utf8.GetString($bytes) -cmatch '(?m)^# CAFE_GITHUB_MANAGED_HOME_CONTROLLER_MAINTENANCE_V1\r?$')}
+        SupportsControllerMaintenance=($script:Utf8.GetString($bytes) -cmatch '(?m)^# CAFE_GITHUB_MANAGED_HOME_CONTROLLER_MAINTENANCE_V1\r?$'); SupportsSettingsHandoff=($script:Utf8.GetString($bytes) -cmatch '(?m)^# CAFE_GITHUB_MANAGED_HOME_SETTINGS_HANDOFF_V1\r?$')}
 }
 
 function Test-CafeGitHubHomeInstallerPreflight($Policy,$Slot) {
@@ -1155,6 +1166,154 @@ function Test-CafeGitHubHomeInstallerPreflight($Policy,$Slot) {
            (& $routes.ReadRoute 'SignIn') -cne $before){return 'RouteConflict'}
         return 'PreflightVerified'
     }catch{return 'RouteConflict'}
+}
+
+function Initialize-CafeSettingsPipeNative {
+    if('CafeSettingsPipeNative' -as [type]){return}
+    Add-Type -TypeDefinition @"
+using System;
+using System.Runtime.InteropServices;
+using System.Text;
+using Microsoft.Win32.SafeHandles;
+public static class CafeSettingsPipeNative {
+ [DllImport("kernel32.dll", SetLastError=true)] public static extern bool GetNamedPipeClientProcessId(SafePipeHandle f, out uint pid);
+ [DllImport("kernel32.dll", SetLastError=true)] public static extern bool GetNamedPipeServerProcessId(SafePipeHandle f, out uint pid);
+ [StructLayout(LayoutKind.Sequential)] private struct SECURITY_ATTRIBUTES { public int nLength;public IntPtr lpSecurityDescriptor;[MarshalAs(UnmanagedType.Bool)] public bool bInheritHandle; }
+ [DllImport("kernel32.dll", CharSet=CharSet.Unicode, SetLastError=true)] private static extern SafePipeHandle CreateNamedPipe(string name,uint openMode,uint pipeMode,uint maxInstances,uint outSize,uint inSize,uint timeout,ref SECURITY_ATTRIBUTES security);
+ public static SafePipeHandle CreateLocalOnly(string name,byte[] descriptor) {
+  GCHandle pinned=GCHandle.Alloc(descriptor,GCHandleType.Pinned);
+  try {
+   SECURITY_ATTRIBUTES sa=new SECURITY_ATTRIBUTES(); sa.nLength=Marshal.SizeOf(typeof(SECURITY_ATTRIBUTES)); sa.lpSecurityDescriptor=pinned.AddrOfPinnedObject(); sa.bInheritHandle=false;
+   // overlapped + first-instance + duplex; reject remote clients in kernel.
+   return CreateNamedPipe(@"\\.\pipe\"+name,0x40080003,8,1,256,256,0,ref sa);
+  } finally {pinned.Free();}
+ }
+}
+"@
+}
+function New-CafeSettingsHandoffIdentity([string]$Owner,[string]$Controller,[string]$Pair,[string]$Version,[string]$Source,[int]$Session,[int]$AgentPid,[long]$Started){
+    if($Owner -cnotmatch '\AS-1-5-21-(?:[0-9]+-){3}[0-9]+\z' -or $Controller -cnotmatch '\A[a-f0-9]{64}\z' -or $Pair -cnotmatch '\A[a-f0-9]{64}\z' -or
+       $Version -cnotmatch '\A\d{4}\.\d{2}\.\d{2}\.[1-9]\d{0,8}\z' -or $Source -cnotmatch '\A[a-f0-9]{40}\z' -or
+       $Session -lt 1 -or $AgentPid -lt 1 -or $Started -le 0){throw 'Invalid local Settings identity.'}
+    $sha=[Security.Cryptography.SHA256]::Create()
+    try{$hash=[BitConverter]::ToString($sha.ComputeHash([Text.Encoding]::UTF8.GetBytes("CafeHomeSettingsV1|$Owner|$Controller|$Pair|$Version|$Source|$Session|$AgentPid|$Started"))).Replace('-','').ToLowerInvariant()}finally{$sha.Dispose()}
+    return @{Owner=$Owner;Name=('CafeHomeSettingsV1-'+$hash);Session=$Session;AgentPid=$AgentPid;Started=$Started}
+}
+function Test-CafeSettingsPipeOwner($Context){
+    $id=[Security.Principal.WindowsIdentity]::GetCurrent();$p=[Diagnostics.Process]::GetCurrentProcess()
+    try{return ($id.IsAuthenticated -and -not $id.IsSystem -and $id.User.Value -ceq $Context.Owner -and $p.SessionId -eq $Context.Session -and $Context.Name -cmatch '\ACafeHomeSettingsV1-[a-f0-9]{64}\z')}
+    finally{$id.Dispose();$p.Dispose()}
+}
+function Test-CafeSettingsPipePeer($Pipe,$Context,[bool]$Server){
+    $process=$null
+    try{
+        Initialize-CafeSettingsPipeNative
+        [uint32]$peer=0
+        if($Server){
+            if(-not [CafeSettingsPipeNative]::GetNamedPipeClientProcessId($Pipe.SafePipeHandle,[ref]$peer)){return $false}
+        }elseif(-not [CafeSettingsPipeNative]::GetNamedPipeServerProcessId($Pipe.SafePipeHandle,[ref]$peer) -or $peer -ne $Context.AgentPid){return $false}
+        if($peer -le 0 -or $peer -gt [int]::MaxValue){return $false}
+        $process=[Diagnostics.Process]::GetProcessById([int]$peer)
+        if($process.HasExited -or $process.SessionId -ne $Context.Session){return $false}
+        if(-not $Server -and $process.StartTime.ToUniversalTime().Ticks -ne $Context.Started){return $false}
+        if($Server){
+            # The verified owner-only pipe DACL + native remote-client refusal/session
+            # is the authorization boundary. No external process is launched.
+            $name=$Pipe.GetImpersonationUserName()
+            $peerSid=([Security.Principal.NTAccount]::new($name)).Translate([Security.Principal.SecurityIdentifier]).Value
+            if($peerSid -cne $Context.Owner){return $false}
+        }
+        return $true
+    }catch{return $false}
+    finally{if($process){$process.Dispose()}}
+}
+function Test-CafeSettingsPipeAcl($Pipe,[string]$Owner){
+    try{
+        $security=$Pipe.GetAccessControl();$rules=@($security.GetAccessRules($true,$true,[Security.Principal.SecurityIdentifier]))
+        return ($security.AreAccessRulesProtected -and $security.GetOwner([Security.Principal.SecurityIdentifier]).Value -ceq $Owner -and $rules.Count -eq 1 -and
+            $rules[0].IdentityReference.Value -ceq $Owner -and $rules[0].AccessControlType -eq [Security.AccessControl.AccessControlType]::Allow -and
+            $rules[0].PipeAccessRights -eq [IO.Pipes.PipeAccessRights]::FullControl)
+    }catch{return $false}
+}
+function Open-CafeSettingsHandoffListener($Context){
+    $pipe=$null
+    try{
+        if(-not(Test-CafeSettingsPipeOwner $Context) -or $Context.AgentPid -ne $PID){return}
+        $process=[Diagnostics.Process]::GetCurrentProcess();try{if($process.StartTime.ToUniversalTime().Ticks -ne $Context.Started){return}}finally{$process.Dispose()}
+        $owner=[Security.Principal.SecurityIdentifier]::new($Context.Owner)
+        $acl=[IO.Pipes.PipeSecurity]::new();$acl.SetOwner($owner);$acl.SetAccessRuleProtection($true,$false)
+        $acl.AddAccessRule([IO.Pipes.PipeAccessRule]::new($owner,[IO.Pipes.PipeAccessRights]::FullControl,[Security.AccessControl.AccessControlType]::Allow))
+        Initialize-CafeSettingsPipeNative
+        $native=[CafeSettingsPipeNative]::CreateLocalOnly($Context.Name,$acl.GetSecurityDescriptorBinaryForm())
+        if(-not $native -or $native.IsInvalid){if($native){$native.Dispose()};return}
+        try{$pipe=[IO.Pipes.NamedPipeServerStream]::new([IO.Pipes.PipeDirection]::InOut,$true,$false,$native)}catch{$native.Dispose();return}
+        if(-not(Test-CafeSettingsPipeAcl $pipe $Context.Owner)){return}
+        $state=@{Pipe=$pipe;Wait=$pipe.BeginWaitForConnection($null,$null);Read=$null;Byte=[byte[]]::new(1);Phase='Waiting';Clock=$null;Context=$Context}
+        $pipe=$null;return $state
+    }catch{return}
+    finally{if($pipe){$pipe.Dispose()}}
+}
+function Close-CafeSettingsHandoffListener($Listener){if($Listener -and $Listener.Pipe){$Listener.Pipe.Dispose();$Listener.Pipe=$null}}
+function Poll-CafeSettingsHandoffListener($Listener,[scriptblock]$Eligible){
+    # Called on existing tray UI timer. One connection is one request, no
+    # persistent queue/retry and no action when eligibility is unknown.
+    if(-not $Listener -or -not $Listener.Pipe){return 'Unavailable'}
+    $pipe=$Listener.Pipe
+    try{
+        if($Listener.Phase -ceq 'Waiting'){
+            if(-not $Listener.Wait.IsCompleted){return 'Waiting'}
+            $pipe.EndWaitForConnection($Listener.Wait)
+            $Listener.Clock=[Diagnostics.Stopwatch]::StartNew()
+            $Listener.Read=$pipe.BeginRead($Listener.Byte,0,1,$null,$null);$Listener.Phase='Request'
+            return 'Waiting'
+        }
+        if($Listener.Clock.ElapsedMilliseconds -gt 4000){Close-CafeSettingsHandoffListener $Listener;return 'Expired'}
+        if(-not $Listener.Read.IsCompleted){return 'Waiting'}
+        if($pipe.EndRead($Listener.Read) -ne 1){Close-CafeSettingsHandoffListener $Listener;return 'Rejected'}
+        $ok=& $Eligible $Listener.Phase
+        if($ok -isnot [bool] -or -not $ok -or -not(Test-CafeSettingsPipePeer $pipe $Listener.Context $true)){
+            try{$pipe.WriteByte(0x4e);$pipe.Flush()}catch{};Close-CafeSettingsHandoffListener $Listener;return 'Rejected'
+        }
+        if($Listener.Phase -ceq 'Request' -and $Listener.Byte[0] -eq 0x53){
+            $pipe.WriteByte(0x52);$pipe.Flush()
+            $Listener.Read=$pipe.BeginRead($Listener.Byte,0,1,$null,$null);$Listener.Phase='Commit';return 'Waiting'
+        }
+        if($Listener.Phase -ceq 'Commit' -and $Listener.Byte[0] -eq 0x43){
+            # Ack means accepted by current tray, not proof dialog painted.
+            # If client disappeared the final write must succeed before action.
+            $pipe.WriteByte(0x41);$pipe.Flush()
+            Close-CafeSettingsHandoffListener $Listener
+            return 'Accepted'
+        }
+        Close-CafeSettingsHandoffListener $Listener;return 'Rejected'
+    }catch{Close-CafeSettingsHandoffListener $Listener;return 'Rejected'}
+}
+function Read-CafeSettingsPipeByte($Pipe,[Diagnostics.Stopwatch]$Clock){
+    $buffer=[byte[]]::new(1);$pending=$Pipe.BeginRead($buffer,0,1,$null,$null)
+    $left=[int][Math]::Max(0,5000-$Clock.ElapsedMilliseconds)
+    if(-not $pending.AsyncWaitHandle.WaitOne($left) -or $Pipe.EndRead($pending) -ne 1){return -1}
+    return [int]$buffer[0]
+}
+function Request-CafeSettingsHandoff($Context,[scriptblock]$StillOwns){
+    # Call only AFTER Desktop settings modal closes and its mutex is released.
+    $pipe=$null;$committed=$false
+    try{
+        $ok=& $StillOwns
+        if($ok -isnot [bool] -or -not $ok -or -not(Test-CafeSettingsPipeOwner $Context)){return 'Unavailable'}
+        $clock=[Diagnostics.Stopwatch]::StartNew()
+        $rights=[IO.Pipes.PipeAccessRights]::ReadWrite -bor [IO.Pipes.PipeAccessRights]::ReadPermissions
+        $pipe=[IO.Pipes.NamedPipeClientStream]::new('.',$Context.Name,$rights,[IO.Pipes.PipeOptions]::Asynchronous,[Security.Principal.TokenImpersonationLevel]::Identification,[IO.HandleInheritability]::None)
+        $pipe.Connect(500)
+        if(-not(Test-CafeSettingsPipeAcl $pipe $Context.Owner) -or -not(Test-CafeSettingsPipePeer $pipe $Context $false)){return 'Unavailable'}
+        $pipe.WriteByte(0x53);$pipe.Flush()
+        if((Read-CafeSettingsPipeByte $pipe $clock) -ne 0x52){return 'RejectedOrUnavailable'}
+        $ok=& $StillOwns
+        if($clock.ElapsedMilliseconds -gt 4000 -or $ok -isnot [bool] -or -not $ok){return 'RejectedOrUnavailable'}
+        $committed=$true;$pipe.WriteByte(0x43);$pipe.Flush()
+        if((Read-CafeSettingsPipeByte $pipe $clock) -eq 0x41){return 'Accepted'}
+        return 'UnconfirmedDoNotRetry'
+    }catch{if($committed){return 'UnconfirmedDoNotRetry'};return 'Unavailable'}
+    finally{if($pipe){$pipe.Dispose()}}
 }
 
 function Get-CafeGitHubHomeManualUpdateName($Record,[string]$Pair,$Slot) {
@@ -1642,42 +1801,158 @@ function Invoke-CafeCommittedStarterMaintenance($Boot){
     }
 }
 
-function Invoke-CafeManagedStarterFirstUseSettings($Boot,$Parent,[switch]$PreparePilot){
-    $held=$null;$pair=$null;$seed=$null;$activity=$null;$scratch=$null
+function Open-CafeVerifiedHistoricalStarterReviewFromBoot($Boot,$Context,$Pair){
+    # Fixed, attested historical authority definitions from the current held
+    # runtime and exact pinned old package. No raw portable script execution,
+    # and no pretend Desktop gate in the controller-local inspection host.
+    $old=$null;$closure=$null;$authority=$null;$keep=$false
     try{
+        if(-not $Boot -or $Boot.Status -cne 'BootRuntimeVerifiedHeld' -or -not (Test-CafeHomeHandoffOwner $Boot.Record.owner) -or
+           -not (& $Boot.StillOwnsRoute) -or -not (Test-CafeManagedCS2Idle)){return}
+        $payload=Read-CafeGitHubHomeDesktopPayload $Boot.Slot
+        $errors=$null;$ast=[Management.Automation.Language.Parser]::ParseInput($payload,[ref]$null,[ref]$errors)
+        if($errors.Count){return}
+        foreach($name in @('Get-CafeHomeStarterPilotPackageHash','Initialize-CafeHomeStarterPilotWindowsSecurity','Read-CafePilotRemovalFile',
+            'Invoke-CafePilotRemovalFiles','Open-HomeStarterSettingsClosure','Enter-CafeManagedStarterMaintenanceAuthority','Get-CafeManagedStarterMaintenanceProbe')){
+            $defs=@($ast.EndBlock.Statements|Where-Object {$_ -is [Management.Automation.Language.FunctionDefinitionAst] -and $_.Name -ceq $name})
+            if($defs.Count -ne 1){return}
+            . ([scriptblock]::Create($defs[0].Extent.Text))
+        }
+        $pin=Get-CafeHomeStarterPilotPackageHash
+        if($pin -cnotmatch '\A[a-f0-9]{64}\z'){return}
+        $remote=Join-Path ([IO.Path]::GetDirectoryName($Context.Root)) 'HomeRemote'
+        $file=Join-Path $remote ('HomeRemote-'+$pin+'.ps1')
+        & $script:Core {param($p) Assert-CafeManagedPath $p} $file
+        $old=[IO.FileStream]::new($file,'Open','Read','Read')
+        if($old.Length -lt 1 -or $old.Length -gt 1MB){return}
+        $bytes=& $script:Core {param($h) ,(Read-CafeManagedExactStream $h ([int]$h.Length))} $old
+        if((& $script:Core {param($b) Get-CafeManagedSHA $b} $bytes) -cne $pin){return}
+        $errors=$null;$prior=[Management.Automation.Language.Parser]::ParseInput($script:Utf8.GetString($bytes),[ref]$null,[ref]$errors)
+        if($errors.Count){return}
+        foreach($name in @('Test-HomeManagedSafeItem','Get-HomeManagedFileDigest','Get-HomeManagedSetupPublisherPin','Get-HomeStarterPinnedModuleSet','Get-HomeStarterSettingsClosurePins')){
+            $defs=@($prior.EndBlock.Statements|Where-Object {$_ -is [Management.Automation.Language.FunctionDefinitionAst] -and $_.Name -ceq $name})
+            if($defs.Count -ne 1){return}
+            . ([scriptblock]::Create($defs[0].Extent.Text))
+        }
+        if(-not(Initialize-CafeHomeStarterPilotWindowsSecurity)){return}
+        $pairRead=Get-Command Get-CafeGitHubHomeDesktopPair -CommandType Function
+        $ownerCheck=Get-Command Test-CafeHomeHandoffOwner -CommandType Function
+        $idleCheck=Get-Command Test-CafeManagedCS2Idle -CommandType Function
+        $gate={try{$o=& $Boot.StillOwnsRoute;if($o -isnot [bool] -or -not $o -or -not (& $ownerCheck $Boot.Record.owner) -or -not (& $idleCheck)){return $false};$now=& $pairRead $Context;return ($now.PairTag -ceq $Pair.PairTag -and $now.Origin -ceq $Pair.Origin)}catch{return $false}}.GetNewClosure()
+        # Explicit verified Boot route exists only in this reviewed payload
+        # generation. Old runtimes lacking it fail closed, never fake Desktop.
+        $cmd=Get-Command Open-HomeStarterSettingsClosure -CommandType Function
+        if(-not $cmd.Parameters.ContainsKey('VerifiedBootGate')){return}
+        $closure=Open-HomeStarterSettingsClosure -VerifiedBootGate $gate
+        if(-not $closure){return}
+        $authority=Enter-CafeManagedStarterMaintenanceAuthority (Get-HomeManagedSetupPublisherPin) $pin $Pair $closure
+        if(-not $authority){return}
+        $closure=$null
+        $pins=Get-HomeStarterPinnedModuleSet
+        $probe=Get-Command Get-CafeManagedStarterMaintenanceProbe -CommandType Function
+        $read=Get-Command Read-CafePilotRemovalFile -CommandType Function
+        $inspect=Get-Command Invoke-CafePilotRemovalFiles -CommandType Function
+        $review={param($a)
+            # Same actual read-only native removal inspection as the historical
+            # Settings probe. No delete callback or old remote registration.
+            if(-not (& $gate) -or -not $a.Historical){return 'ApprovalUnavailable'}
+            . ([scriptblock]::Create($read.Definition))
+            . ([scriptblock]::Create($inspect.Definition))
+            $barrier=Read-CafePilotRemovalFile $a.Boot (Join-Path $a.Root 'StarterOff') 128
+            if(-not $barrier -or [Text.Encoding]::UTF8.GetString($barrier) -cne 'Disabled locally.'){return 'ApprovalUnavailable'}
+            if((Invoke-CafePilotRemovalFiles $a.Boot $a.Root $a.ExePin $pins -InspectOnly) -ceq 'AlreadyRemoved'){return 'HistoricRemovedLocalOnly'}
+            return 'HistoricOffRemovalPending'
+        }.GetNewClosure()
+        if((& $probe $authority $pins) -cne 'HistoricRemovedLocalOnly'){return}
+        $keep=$true
+        return @{Authority=$authority;Gate=$gate;Review=$review;LegacyLease=$old}
+    }catch{return}
+    finally{if(-not $keep){if($authority){foreach($h in $authority.Files){$h.Dispose()};foreach($h in $authority.Closure.Leases){$h.Dispose()}};if($closure){foreach($h in $closure.Leases){$h.Dispose()}};if($old){$old.Dispose()}}}
+}
+
+function Close-CafeVerifiedHistoricalStarterReview($Review){
+    if($Review){foreach($h in $Review.Authority.Files){$h.Dispose()};foreach($h in $Review.Authority.Closure.Leases){$h.Dispose()};$Review.LegacyLease.Dispose()}
+}
+function Complete-CafeHistoricalStarterSetupConsent($Module,$Migration,$Review){
+    if(-not $Review){return $true}
+    $out=& $Module {param($c,$r) New-CafeStarterMigrationReceipt $c $r.Authority $true $r.Gate $r.Review} $Migration $Review
+    return ($out -cin @('ReviewedNotEnrolled','AlreadyReviewed'))
+}
+
+function New-CafeStarterFirstUseAuthorityGate($StartupRead,$StageModule,$Boot,$Context,$Record,[string]$Root,$Diagnostic){
+    # Capture the original private FunctionInfo and exact module instance.
+    # Require one Boolean result, never a truthy collection from nested imports.
+    return {
+        try{
+            $Diagnostic.Reason='StartupPreferenceChanged';$Diagnostic.Failure=$null
+            if((& $StartupRead $Boot Read) -cne 'Enabled'){return $false}
+            $Diagnostic.Reason='SeedAuthorityRejected'
+            $ready=& $StageModule {param($b,$c,$r,$d,$diag) Test-CafeStarterSeedAuthority $b $c $r -Dormant:$d -Diagnostic $diag} $Boot $Context $Record ([bool][IO.Directory]::Exists($Root)) $Diagnostic
+            if($ready -isnot [bool] -or -not $ready){return $false}
+            $Diagnostic.Reason='Ready';return $true
+        }catch{$Diagnostic.Reason='SeedAuthorityException';$Diagnostic.Failure=$_;return $false}
+    }.GetNewClosure()
+}
+function Invoke-CafeManagedStarterFirstUseSettings($Boot,$Parent,[switch]$PreparePilot){
+    $held=$null;$pair=$null;$seed=$null;$activity=$null;$scratch=$null;$historicalReview=$null;$migration=$null;$migrationModule=$null
+    $context=$null;$diagnosticContext=$null;$phase='BootGate';$operation=if($PreparePilot){'StarterPreparePilot'}else{'StarterSetup'}
+    try{
+        $local=[Environment]::GetFolderPath([Environment+SpecialFolder]::LocalApplicationData)
+        if($local){$diagnosticContext=@{Root=(Join-Path $local 'CafeLauncher\Managed')}}
+        $startupRead=$ExecutionContext.InvokeCommand.GetCommand('Get-CafeHomeStartupPreferenceFromBoot',[Management.Automation.CommandTypes]::Function)
         if($env:CAFE_LAUNCHER_TEST_MODE -ceq '1' -or -not $Boot -or $Boot.Status -cne 'BootRuntimeVerifiedHeld' -or
-           -not (& $Boot.StillOwnsRoute) -or -not (Test-CafeHomeHandoffOwner $Boot.Record.owner)){return 'NotAuthorized'}
+           -not (Test-CafeHomeSignInGate $Boot.StillOwnsRoute) -or -not (Test-CafeHomeHandoffOwner $Boot.Record.owner)){Write-CafeHomeControllerMaintenanceDiagnostic $diagnosticContext $operation $phase 'NotAuthorized';return 'NotAuthorized'}
+        $phase='JournalContext'
         $context=Get-CafeHomeSignInJournalContext
-        if($Boot.HandoffLock.Name -ine (Join-Path $context.Root 'github-home-handoff.lock')){return 'NotAuthorized'}
+        $phase='StartupPreference'
+        if($Boot.HandoffLock.Name -ine (Join-Path $context.Root 'github-home-handoff.lock')){Write-CafeHomeControllerMaintenanceDiagnostic $context $operation $phase 'HandoffMismatch';return 'NotAuthorized'}
+        if((& $startupRead $Boot Read) -cne 'Enabled'){Write-CafeHomeControllerMaintenanceDiagnostic $context $operation $phase 'StartupDisabled';return 'StartupDisabled'}
         if(Test-CafeControllerV4Pending $context.Root){return 'RecoveryRequired'}
-        if((Get-CafeHomeStartupPreferenceFromBoot $Boot Read) -cne 'Enabled'){return 'StartupDisabled'}
+        $phase='LegacyFence'
         $remote=Join-Path ([IO.Path]::GetDirectoryName($context.Root)) 'HomeRemote'
         $root=Join-Path $context.Root 'HomeStarter'
         # A legacy Off path or residual files remain protected. Setup cannot
         # retire the old helper, erase its Tombstone, or rotate its credential.
-        if(Test-CafeLegacyStarterBlocksNewSetup $remote){return 'LegacyStarterSeparate'}
+        if(Test-CafeLegacyStarterBlocksNewSetup $remote){Write-CafeHomeControllerMaintenanceDiagnostic $context $operation $phase 'LegacyStarterSeparate';return 'LegacyStarterSeparate'}
         foreach($item in @('StarterOff','starter-scoped.v1','starter-enrollment.v1')){
-            if(& $script:Core {param($p) Test-CafeManagedExists $p} (Join-Path $root $item)){return 'AlreadyExistsOrOff'}
+            if(& $script:Core {param($p) Test-CafeManagedExists $p} (Join-Path $root $item)){Write-CafeHomeControllerMaintenanceDiagnostic $context $operation $phase 'AlreadyExistsOrOff';return 'AlreadyExistsOrOff'}
         }
+        $phase='ImportStageModule'
         $stageModule=Import-Module (Join-Path $PSScriptRoot 'CafeManagedGitHubStarterFirstEnrollment.psm1') -PassThru -DisableNameChecking
+        $phase='ImportActivationModule'
         $activation=Import-Module (Join-Path $PSScriptRoot 'CafeManagedGitHubStarterActivation.psm1') -PassThru -DisableNameChecking
         $proofModule=$script:GitHubRuntime
+        $phase='ReadBootReceipt'
         $record=Read-CafeGitHubHomeBootReceipt $context $Boot.Record.owner $Boot.Record.controller
+        $phase='HistoricalMigrationReview'
+        $migrationModule=Import-Module (Join-Path $PSScriptRoot 'CafeManagedGitHubStarterLegacyFence.psm1') -PassThru -DisableNameChecking
+        $currentPair=Get-CafeGitHubHomeDesktopPair $context
+        $migration=& $migrationModule {param($r,$h,$o,$p,$c) Get-CafeStarterMigrationIdentity $r $h $o $p $c} $context.Root $remote $record.owner $currentPair.PairTag $record.controller
+        $migrationState=& $migrationModule {param($c) Get-CafeStarterMigrationEnrollmentGate $c} $migration
+        if($migrationState -ceq 'HistoricalRetiredNeedsReview'){
+            $historicalReview=Open-CafeVerifiedHistoricalStarterReviewFromBoot $Boot $context $currentPair
+            if(-not $historicalReview){Write-CafeHomeControllerMaintenanceDiagnostic $context $operation $phase 'LegacyMigrationReviewUnavailable';return 'LegacyMigrationReviewUnavailable'}
+        }elseif($migrationState -cnotin @('NoLegacy','HistoricalRetiredReviewed')){Write-CafeHomeControllerMaintenanceDiagnostic $context $operation 'HistoricalMigrationReview' 'LegacyMigrationReviewUnavailable';return 'LegacyMigrationReviewUnavailable'}
+        $migrationNote=if($historicalReview){' This also records the already verified local retirement of the older Starter; its historical proofs and current pairing remain unchanged.'}else{''}
         $dormant=[bool][IO.Directory]::Exists($root)
-        $startupRead=Get-Command Get-CafeHomeStartupPreferenceFromBoot -CommandType Function
-        $eligible={
-            if((& $startupRead $Boot Read) -cne 'Enabled'){return $false}
-            & $stageModule {param($b,$c,$r,$d) Test-CafeStarterSeedAuthority $b $c $r -Dormant:$d} $Boot $context $record ([bool][IO.Directory]::Exists($root))
-        }.GetNewClosure()
-        if(-not (& $eligible)){return 'NotAuthorized'}
+        $phase='SeedAuthority'
+        $eligibility=@{Reason='NotChecked';Failure=$null}
+        $eligible=New-CafeStarterFirstUseAuthorityGate $startupRead $stageModule $Boot $context $record $root $eligibility
+        if(-not (& $eligible)){
+            Write-CafeHomeControllerMaintenanceDiagnostic $context $operation $phase $eligibility.Reason $eligibility.Failure
+            return 'NotAuthorized'
+        }
+        $phase='ConsentDialog'
         Add-Type -AssemblyName System.Windows.Forms
         if($PreparePilot){
-            if($dormant){return 'AlreadyExistsOrOff'}
+            if($dormant){Write-CafeHomeControllerMaintenanceDiagnostic $context $operation $phase 'AlreadyExistsOrOff';return 'AlreadyExistsOrOff'}
             Add-Type -AssemblyName Microsoft.VisualBasic
+            Write-CafeHomeControllerMaintenanceDiagnostic $context $operation $phase 'PilotCoordinatesRequested'
             $coords=[Microsoft.VisualBasic.Interaction]::InputBox('Paste the independently approved coordinates from the reviewed GitHub Actions job summary. Do not use hashes provided by the downloaded files.','Prepare Home Starter pilot','')
             if(-not $coords){return 'Declined'}
+            $phase='PilotCoordinates'
             $pilot=& $proofModule {param($c) ConvertFrom-CafeStarterPilotApproval $c} $coords
-            if(-not $pilot){return 'PilotApprovalInvalid'}
+            if(-not $pilot){Write-CafeHomeControllerMaintenanceDiagnostic $context $operation $phase 'PilotApprovalInvalid';return 'PilotApprovalInvalid'}
             $picker=[Windows.Forms.FolderBrowserDialog]::new()
             try{
                 $picker.Description='Select the extracted exact build-only GitHub Actions artifact folder'
@@ -1686,18 +1961,25 @@ function Invoke-CafeManagedStarterFirstUseSettings($Boot,$Parent,[switch]$Prepar
                 $inputs=$picker.SelectedPath
             }finally{$picker.Dispose()}
             $message="Prepare GitHub Home Starter pilot $($pilot.Version) from source $($pilot.SourceSha) for this Windows account? This only stages the verified files. It does not start a listener, contact the dashboard or change pairing or startup."
-            if([Windows.Forms.MessageBox]::Show($Parent,$message,'Prepare exact Home Starter pilot','YesNo','Question','Button2') -ne [Windows.Forms.DialogResult]::Yes){return 'Declined'}
-            if(-not (& $eligible)){return 'NotAuthorized'}
+            if([Windows.Forms.MessageBox]::Show($Parent,($message+$migrationNote),'Prepare exact Home Starter pilot','YesNo','Question','Button2') -ne [Windows.Forms.DialogResult]::Yes){return 'Declined'}
+            if(-not (& $eligible)){Write-CafeHomeControllerMaintenanceDiagnostic $context $operation 'SeedAuthority' $eligibility.Reason $eligibility.Failure;return 'NotAuthorized'}
+            if(-not (Complete-CafeHistoricalStarterSetupConsent $migrationModule $migration $historicalReview)){Write-CafeHomeControllerMaintenanceDiagnostic $context $operation 'HistoricalMigrationReview' 'LegacyMigrationReviewUnavailable';return 'LegacyMigrationReviewUnavailable'}
+            Close-CafeVerifiedHistoricalStarterReview $historicalReview;$historicalReview=$null
+            $phase='PreparePilot'
             $prepared=& $stageModule {
                 param($b,$p,$d,$ok)
                 Prepare-CafeGitHubStarterFirstEnrollment -VerifiedHomeBoot $b -Version $p.Version -ReleaseDirectory $d -AlreadyApproved $ok -ApprovedUnpublishedPilot $p
             } $Boot $pilot $inputs $eligible
-            if($prepared -is [pscustomobject] -and $prepared.Status -ceq 'DormantSeedPreparedNotActivated'){return 'PilotPreparedNotEnabled'}
+            if($prepared -is [pscustomobject] -and $prepared.Status -ceq 'DormantSeedPreparedNotActivated'){Write-CafeHomeControllerMaintenanceDiagnostic $context $operation $phase 'PilotPreparedNotEnabled';return 'PilotPreparedNotEnabled'}
+            $reason=if($prepared -is [string] -and $prepared -cin @('NotApproved','NotAuthorized','NotVacantOrOwned','NotVerified','DeferredBusy','UnexpectedStageInventory','Unavailable','VerifiedReleaseUnavailable')){$prepared}else{'UnverifiedResult'}
+            Write-CafeHomeControllerMaintenanceDiagnostic $context $operation $phase $reason
             return 'PilotPreparationUnverified'
         }
         $prompt='Set up the optional Home Starter for this Windows account? Cafe downloads and verifies the Starter, verifies the private dashboard with the current pairing, and installs its own startup task. This does not remove an older Starter or change Cafe, the Home Agent, pairing, or its Windows sign-in.'
-        if([Windows.Forms.MessageBox]::Show($Parent,$prompt,'Set up Home Starter','YesNo','Question','Button2') -ne [Windows.Forms.DialogResult]::Yes){return 'Declined'}
-        if(-not (& $eligible)){return 'NotAuthorized'}
+        if([Windows.Forms.MessageBox]::Show($Parent,($prompt+$migrationNote),'Set up Home Starter','YesNo','Question','Button2') -ne [Windows.Forms.DialogResult]::Yes){return 'Declined'}
+        if(-not (& $eligible)){Write-CafeHomeControllerMaintenanceDiagnostic $context $operation 'SeedAuthority' $eligibility.Reason $eligibility.Failure;return 'NotAuthorized'}
+        if(-not (Complete-CafeHistoricalStarterSetupConsent $migrationModule $migration $historicalReview)){Write-CafeHomeControllerMaintenanceDiagnostic $context $operation 'HistoricalMigrationReview' 'LegacyMigrationReviewUnavailable';return 'LegacyMigrationReviewUnavailable'}
+        Close-CafeVerifiedHistoricalStarterReview $historicalReview;$historicalReview=$null
         if(-not $dormant){
             $local=[Environment]::GetFolderPath([Environment+SpecialFolder]::LocalApplicationData)
             $scratch=Join-Path $local ('.starter-opt-in-download-'+[guid]::NewGuid().ToString('N'))
@@ -1705,6 +1987,7 @@ function Invoke-CafeManagedStarterFirstUseSettings($Boot,$Parent,[switch]$Prepar
             $null=[IO.Directory]::CreateDirectory($scratch)
             $version=& $proofModule {param($r,$p,$ok) Save-CafeImmutableStarterFirstInputs $r $p $ok} $record $scratch $eligible
             if(-not $version){return 'VerifiedReleaseUnavailable'}
+            $phase='PreparePilot'
             $prepared=& $stageModule {
                 param($b,$v,$p,$g)
                 Prepare-CafeGitHubStarterFirstEnrollment -VerifiedHomeBoot $b -Version $v -ReleaseDirectory $p -AlreadyApproved $g
@@ -1713,6 +1996,7 @@ function Invoke-CafeManagedStarterFirstUseSettings($Boot,$Parent,[switch]$Prepar
         }
         $activity=Enter-CafeManagedActivityFence -Root $context.Root
         if($activity -isnot [IO.FileStream] -or -not (& $eligible)){return 'DeferredBusy'}
+        if((& $migrationModule {param($c) Get-CafeStarterMigrationEnrollmentGate $c} $migration) -cnotin @('NoLegacy','HistoricalRetiredReviewed')){Write-CafeHomeControllerMaintenanceDiagnostic $context $operation 'HistoricalMigrationReview' 'LegacyMigrationReviewUnavailable';return 'LegacyMigrationReviewUnavailable'}
         $exe=Join-Path $context.Root 'entry\CafeManagedUpdateHost.exe'
         $pairPath=Join-Path $remote 'Device.json'
         & $script:Core {param($a,$b) Assert-CafeManagedPath $a; Assert-CafeManagedPath $b} $exe $pairPath
@@ -1782,8 +2066,9 @@ function Invoke-CafeManagedStarterFirstUseSettings($Boot,$Parent,[switch]$Prepar
             return 'RegisteredStartNotVerified'
         }
         return $activated
-    }catch{return 'Unavailable'}
+    }catch{Write-CafeHomeControllerMaintenanceDiagnostic $diagnosticContext $operation $phase 'Unavailable' $_;return 'Unavailable'}
     finally{
+        Close-CafeVerifiedHistoricalStarterReview $historicalReview
         if($seed){$seed.Dispose()}
         if($pair){$pair.Dispose()}
         if($held){$held.Dispose()}
@@ -2128,6 +2413,7 @@ function New-CafeControllerIdleMaintenanceSupplier($Boot,$Monitor){
     $consent=Get-Command Test-CafeLocalControllerConsentReceipt -CommandType Function
     $startup=Get-Command Get-CafeHomeStartupPreferenceFromBoot -CommandType Function
     $starter=Get-Command Test-CafeControllerReplacementPreservesStarter -CommandType Function
+    $center=Get-Command Test-CafeControllerAutoPreservesControlCenter -CommandType Function
     $game=Get-Command Test-CafeManagedCS2Idle -CommandType Function
     $routeGetter=Get-Command Read-CafeHomeSignInJournal -CommandType Function
     $journalContext=Get-Command Get-CafeHomeSignInJournalContext -CommandType Function
@@ -2227,6 +2513,50 @@ function New-CafeControllerIdleMaintenanceSupplier($Boot,$Monitor){
     }.GetNewClosure()
     return @{Route=@{Prepare=$prepare;Commit=$commit};Complete=$complete;Close=$close}
 }
+
+function New-CafeHomeTraySettingsHandoff($Boot){
+    try{
+        $root=[IO.Path]::GetDirectoryName($Boot.HandoffLock.Name)
+        $pair=Get-CafeControllerPairDigest @{Root=$root}
+        $p=[Diagnostics.Process]::GetCurrentProcess()
+        try{$identity=New-CafeSettingsHandoffIdentity $Boot.Record.owner $Boot.Record.controller $pair $Boot.Slot.Version $Boot.Slot.SourceSha $p.SessionId $PID $p.StartTime.ToUniversalTime().Ticks}finally{$p.Dispose()}
+        $open=Get-Command Open-CafeSettingsHandoffListener -CommandType Function
+        $poll=Get-Command Poll-CafeSettingsHandoffListener -CommandType Function
+        $close=Get-Command Close-CafeSettingsHandoffListener -CommandType Function
+        $pairRead=Get-Command Get-CafeControllerPairDigest -CommandType Function
+        $state=@{Listener=(& $open $identity);Closed=$false}
+        return @{
+            Poll={param($eligible)
+                if($state.Closed){return 'Unavailable'}
+                if(-not $state.Listener -or -not $state.Listener.Pipe){$state.Listener=& $open $identity}
+                if(-not $state.Listener){return 'Unavailable'}
+                $check={param($phase)
+                    try{$owns=& $Boot.StillOwnsRoute;if($owns -isnot [bool] -or -not $owns -or (& $pairRead @{Root=$root}) -cne $pair){return $false};$ok=& $eligible $phase;return ($ok -is [bool] -and $ok)}catch{return $false}
+                }.GetNewClosure()
+                return (& $poll $state.Listener $check)
+            }.GetNewClosure()
+            Close={ $state.Closed=$true;if($state.Listener){& $close $state.Listener} }.GetNewClosure()
+        }
+    }catch{return}
+}
+function Get-CafeHomeDesktopSettingsHandoff($Context,$Record,$Pair,$Slot){
+    try{
+        $area=[IO.Path]::GetDirectoryName($Context.Root)
+        $statusPath=Join-Path $area 'HomeRemote\AgentStatus.json'
+        $row=& $script:Core {param($p) [Text.UTF8Encoding]::new($false,$true).GetString((Read-CafeManagedBytes $p 4096))|ConvertFrom-Json} $statusPath
+        $now=[DateTime]::UtcNow.Ticks
+        if($row.version -ne 1 -or $row.updated -isnot [long] -or $row.updated -gt $now -or $now-$row.updated -gt [TimeSpan]::FromSeconds(10).Ticks -or
+           $row.pid -isnot [int] -or $row.pid -le 0 -or $row.started -isnot [long]){return}
+        $tray=Read-CafeVerifiedGitHubHomeTray $Slot ([IO.Path]::GetDirectoryName($Slot.AgentPath))
+        if($tray -is [string] -or $tray.Status -cne 'VerifiedPersistentTray' -or -not $tray.SupportsSettingsHandoff -or $row.packageBuild -cne $tray.AgentSha256.Substring(0,12)){return}
+        $p=[Diagnostics.Process]::GetProcessById($row.pid);$self=[Diagnostics.Process]::GetCurrentProcess()
+        try{
+            if($p.HasExited -or $p.ProcessName -ine 'powershell' -or $p.SessionId -ne $self.SessionId -or $p.StartTime.ToUniversalTime().Ticks -ne $row.started){return}
+            return New-CafeSettingsHandoffIdentity $Record.owner $Record.controller $Pair.PairTag $Slot.Version $Slot.SourceSha $self.SessionId $p.Id $row.started
+        }finally{$p.Dispose();$self.Dispose()}
+    }catch{return}
+}
+
 function Invoke-CafeGitHubHomeTrayFromVerifiedBoot($Boot) {
     if($Boot.Status -cne 'BootRuntimeVerifiedHeld' -or -not $Boot.Slot){return 'RuntimeNotVerified'}
     $slot=$Boot.Slot
@@ -2239,7 +2569,7 @@ function Invoke-CafeGitHubHomeTrayFromVerifiedBoot($Boot) {
     # Synchronous invocation inside the verified native controller's own
     # STA PowerShell child: retain the proof/launcher handles until Quit,
     # and do not fall back to a legacy launcher or override execution policy.
-    $monitor=$null;$supplier=$null
+    $monitor=$null;$supplier=$null;$settingsHandoff=$null
     $diagnosticContext=@{Root=[IO.Path]::GetDirectoryName($Boot.HandoffLock.Name)}
     $trayPhase='IdleMonitor'
     try{
@@ -2283,6 +2613,8 @@ function Invoke-CafeGitHubHomeTrayFromVerifiedBoot($Boot) {
         # on an ordinary verified boot or via the approved local create-only route.
         $trayPhase='Payload'
         Write-CafeHomeControllerMaintenanceDiagnostic $diagnosticContext HomeSignIn TrayStart VerifiedPersistentTray
+        $settingsHandoff=if($entry.PSObject.Properties['SupportsSettingsHandoff'] -and $entry.SupportsSettingsHandoff){New-CafeHomeTraySettingsHandoff $Boot}
+        if($settingsHandoff){$Boot|Add-Member NoteProperty SettingsHandoff $settingsHandoff -Force}
         $result=& $slot.AgentPath -Mode Agent -PackageHash $entry.AgentSha256 -VerifiedGitHubBoot $Boot
         if($supplier -and $result -ceq 'VerifiedTrayControllerMaintenanceAcknowledged'){
             if((& $supplier.Complete $result) -cne 'MaintenanceExitAcknowledged'){$result='VerifiedTrayControllerMaintenanceUnconfirmed'}
@@ -2325,7 +2657,7 @@ function Invoke-CafeGitHubHomeTrayFromVerifiedBoot($Boot) {
         Write-CafeHomeControllerMaintenanceDiagnostic $diagnosticContext HomeSignIn ('Tray'+$trayPhase) TrayFailed $_ $phaseFunction
         throw
     }
-    finally{if($supplier){& $supplier.Close};if($monitor){$Boot.IdleUpdatePoll=$null;& $monitor.Close}}
+    finally{if($settingsHandoff){& $settingsHandoff.Close};if($supplier){& $supplier.Close};if($monitor){$Boot.IdleUpdatePoll=$null;& $monitor.Close}}
 }
 
 function Test-CafeGitHubHomeDesktopFree([string]$Root,$AssertCommand=$null) {
@@ -2376,7 +2708,7 @@ function Read-CafeGitHubHomeDesktopPayload($Slot){
     return ($lines[($i+1)..($lines.Length-1)] -join [Environment]::NewLine)
 }
 
-function Invoke-CafeVerifiedDesktopRunspace([string]$Payload,[IO.FileStream]$Launcher,[string]$Path,[IO.FileStream]$Desktop,[string]$Lock,$Pair,$StartupTiming=$null,$TimingContext=$null,$UpdateName=$null,$UpdateOwner=$null){
+function Invoke-CafeVerifiedDesktopRunspace([string]$Payload,[IO.FileStream]$Launcher,[string]$Path,[IO.FileStream]$Desktop,[string]$Lock,$Pair,$StartupTiming=$null,$TimingContext=$null,$UpdateName=$null,$UpdateOwner=$null,$MigrationControllerDigest=$null,$SettingsHandoff=$null){
     # The native desktop controller is a separate process. Run the exact
     # held payload in a dedicated STA runspace, with a top-level scope like
     # the original BAT. WinForms event closures must not inherit the private
@@ -2394,7 +2726,7 @@ function Invoke-CafeVerifiedDesktopRunspace([string]$Payload,[IO.FileStream]$Lau
         $runspace.ApartmentState=[Threading.ApartmentState]::STA
         $runspace.ThreadOptions=[Management.Automation.Runspaces.PSThreadOptions]::ReuseThread
         $runspace.Open()
-        $runspace.SessionStateProxy.SetVariable('CafeVerifiedDesktopContext',@{Launcher=$Launcher;Path=$Path;Lease=$Desktop;Lock=$Lock;Pair=$Pair;UpdateName=$UpdateName;UpdateOwner=$UpdateOwner})
+        $runspace.SessionStateProxy.SetVariable('CafeVerifiedDesktopContext',@{Launcher=$Launcher;Path=$Path;Lease=$Desktop;Lock=$Lock;Pair=$Pair;UpdateName=$UpdateName;UpdateOwner=$UpdateOwner;MigrationControllerDigest=$MigrationControllerDigest;SettingsHandoff=$SettingsHandoff})
         $power=[PowerShell]::Create()
         $power.Runspace=$runspace
         $setup=@'
@@ -2407,6 +2739,42 @@ function Test-CafeGitHubHomeSettingsLaunch {
 }
 function Get-CafeGitHubHomeSettingsPair {
     if(Test-CafeGitHubHomeSettingsLaunch){return $global:CafeVerifiedDesktopContext.Pair}
+}
+function Open-CafeGitHubHomeStarterMigrationController {
+    # A lazy read at explicit local maintenance, not another startup hash.
+    # The current Desktop context already owns the verified launcher and
+    # desktop lease. Never source the controller identity from environment,
+    # task arguments, the pair record, or the historical helper.
+    $owner=$null;$handle=$null;$keep=$false
+    try{
+        if(-not (Test-CafeGitHubHomeSettingsLaunch)){return}
+        $c=$global:CafeVerifiedDesktopContext
+        if($c.MigrationControllerDigest -cnotmatch '\A[a-f0-9]{64}\z' -or $c.UpdateOwner -cnotmatch '\AS-1-5-21-(?:[0-9]+-){3}[0-9]+\z' -or
+           $c.Pair -isnot [hashtable] -or $c.Pair.PairTag -cnotmatch '\A[a-f0-9]{64}\z'){return}
+        $owner=[Security.Principal.WindowsIdentity]::GetCurrent()
+        if($owner.User.Value -cne $c.UpdateOwner){return}
+        $root=[IO.Path]::GetDirectoryName($c.Lock)
+        if([IO.Path]::GetFileName($root) -cne 'Managed' -or $c.Lease.Name -ine (Join-Path $root 'desktop-session.lock')){return}
+        $path=Join-Path $root 'entry\CafeManagedUpdateHost.exe'
+        for($p=$path;$p;$p=[IO.Path]::GetDirectoryName($p)){
+            $attr=[IO.File]::GetAttributes($p)
+            if(($attr -band [IO.FileAttributes]::ReparsePoint) -or ([bool]($attr -band [IO.FileAttributes]::Directory) -ne ($p -ine $path))){return}
+        }
+        $handle=[IO.FileStream]::new($path,'Open','Read','Read')
+        if($handle.Length -lt 1 -or $handle.Length -gt 32MB){return}
+        $sha=[Security.Cryptography.SHA256]::Create()
+        try{$actual=[BitConverter]::ToString($sha.ComputeHash($handle)).Replace('-','').ToLowerInvariant()}finally{$handle.Position=0;$sha.Dispose()}
+        if($actual -cne $c.MigrationControllerDigest -or -not (Test-CafeGitHubHomeSettingsLaunch)){return}
+        $keep=$true
+        return @{Controller=$actual;Owner=$c.UpdateOwner;PairTag=$c.Pair.PairTag;Root=$root;Held=$handle}
+    }catch{return}
+    finally{if($handle -and -not $keep){$handle.Dispose()};if($owner){$owner.Dispose()}}
+}
+function Request-CafeGitHubHomeTraySettings {
+    if(-not (Test-CafeGitHubHomeSettingsLaunch)){return 'Unavailable'}
+    $c=$global:CafeVerifiedDesktopContext
+    if(-not $c.SettingsHandoff){return 'Unavailable'}
+    return Request-CafeSettingsHandoff $c.SettingsHandoff { Test-CafeGitHubHomeSettingsLaunch }
 }
 function Request-CafeGitHubHomeUpdateNow {
     try{
@@ -2422,6 +2790,10 @@ function Request-CafeGitHubHomeUpdateNow {
         # callback from remote data or the caller's environment.
         $open=Get-Command Open-CafeGitHubHomeManualUpdateSignal -CommandType Function -ErrorAction Stop
         $setup+=([Environment]::NewLine+'function Open-CafeGitHubHomeManualUpdateSignal {'+$open.Definition+'}')
+        foreach($n in @('Initialize-CafeSettingsPipeNative','Test-CafeSettingsPipeOwner','Test-CafeSettingsPipePeer','Test-CafeSettingsPipeAcl','Read-CafeSettingsPipeByte','Request-CafeSettingsHandoff')){
+            $fn=Get-Command $n -CommandType Function -ErrorAction Stop
+            $setup+=([Environment]::NewLine+'function '+$n+' {'+$fn.Definition+'}')
+        }
         $null=$power.AddScript($setup,$false)
         $null=$power.Invoke()
         if($power.HadErrors -or $power.Streams.Error.Count -gt 0 -or $power.InvocationStateInfo.State -ne [Management.Automation.PSInvocationState]::Completed){throw 'Verified settings bridge initialization failed.'}
@@ -2601,7 +2973,8 @@ function Invoke-CafeCommittedGitHubHomeDesktop {
             if($record.Contains('autoUpdates') -and $record.autoUpdates){
                 $updateName=Get-CafeGitHubHomeManualUpdateName $record $pair.PairTag $slot
             }
-            return Invoke-CafeVerifiedDesktopRunspace $payload $launcher $path $desktop $lock $pair $timing $context $updateName $record.owner
+            $settingsHandoff=Get-CafeHomeDesktopSettingsHandoff $context $record $pair $slot
+            return Invoke-CafeVerifiedDesktopRunspace $payload $launcher $path $desktop $lock $pair $timing $context $updateName $record.owner $record.controller $settingsHandoff
         }catch{
             Write-CafeHomeControllerMaintenanceDiagnostic $context HomeDesktop Payload DesktopPayloadFailed $_
             return 'DesktopPayloadFailed'
@@ -3990,6 +4363,9 @@ function Invoke-CafePublishedHomeControllerRebind {
         try{$handoff=[IO.FileStream]::new($lockPath,'OpenOrCreate','ReadWrite','None')}
         catch [IO.IOException]{Write-CafeHomeControllerMaintenanceDiagnostic $context $Operation $step 'QuitHomeTrayLocallyFirst' $_;return 'QuitHomeTrayLocallyFirst'}
         Write-CafeHomeControllerMaintenanceDiagnostic $context $Operation $step 'Acquired'
+        $v4Barrier=Join-Path $context.Root 'github-home-controller-rebind.v4'
+        & $script:Core {param($p) Assert-CafeManagedPath $p -MayBeMissing} $v4Barrier
+        if([IO.File]::Exists($v4Barrier) -or [IO.Directory]::Exists($v4Barrier)){return 'RecoveryRequired'}
         $step='ActivityFence'
         $fence=Enter-CafeManagedActivityFence -Root $context.Root
         if(-not $fence){Write-CafeHomeControllerMaintenanceDiagnostic $context $Operation $step 'ActivityBusy';return 'Deferred'}

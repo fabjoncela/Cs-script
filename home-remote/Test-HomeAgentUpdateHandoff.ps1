@@ -7,7 +7,7 @@ $agentAst=[Management.Automation.Language.Parser]::ParseFile($agent,[ref]$tokens
 if($errors.Count){throw ($errors -join "`n")}
 foreach($name in @('Get-HomeAgentArguments','Get-HomeStagedAgentArguments','Get-HomeAgentTaskIdentity',
                    'Get-HomeAgentTaskDigest','Test-HomeAgentPackagePin','Save-HomeAgentStagedPackage',
-                   'Start-HomeAgent','Get-HomeAgentStartWaitingText')){
+                   'Start-HomeAgent','Get-HomeAgentStartWaitingText','Test-HomeSettingsManagedLifecycle')){
     $fn=$agentAst.Find({param($n)
         $n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -ceq $name
     },$true)
@@ -18,6 +18,8 @@ function Assert-Handoff($actual,$expected,$case) {
     if($actual -cne $expected){throw "$($case): expected <$expected>, got <$actual>"}
 }
 function Test-HomeMode {$true}
+$script:fixtureManaged=$false
+function Test-HomeManagedEnrollmentGuard{return $script:fixtureManaged}
 function Read-HomeAgentSnapshot {if($script:activeRun){return @{pid=123}}}
 function Get-HomeStartupAccount {return @{Name='fixture';Sid='cafe-handoff-fixture-'+$PID}}
 function Enter-HomeOwnerAgentMutex([string]$OwnerSid) {
@@ -102,6 +104,9 @@ try{
     Assert-Handoff ([IO.File]::ReadAllText($flat)) $oldBody 'legacy path left unchanged during stage'
     Invoke-FixtureBootstrap $oldArgs 0 'old'
 
+    $script:fixtureManaged=$true
+    Assert-Handoff (Start-HomeAgent -EnableSignIn) 'managed_requires_verified_start' 'managed enrollment refuses legacy handoff'
+    $script:fixtureManaged=$false
     $script:activeRun=$true
     Assert-Handoff (Start-HomeAgent -EnableSignIn) 'agent_running' 'active agent gate'
     $script:activeRun=$false

@@ -157,7 +157,30 @@ Export-ModuleMember -Function *
         Check ($route -and $route.Path -ceq $coreEntry) 'Approved exact regular entry required.'
         $route.EntryLease.Dispose();$route.ReceiptLease.Dispose()
         $actions=Get-CafeCenterStandaloneActions $root
-        Check ($actions.Count -eq 1 -and $actions.ContainsKey('CoreOpen')) 'Regular mode exposed wrong controls.'
+        Check ($actions.Count -eq 2 -and $actions.ContainsKey('CoreOpen') -and $actions.ContainsKey('RepairCoreShortcut')) 'Regular mode exposed wrong controls.'
+        $shortcutDesktop=Join-Path $root 'FixtureDesktop'
+        $null=[IO.Directory]::CreateDirectory($shortcutDesktop)
+        Check ((Invoke-CafeCenterCoreShortcutRepairAt $root $shortcutDesktop) -ceq 'CoreRepairNotVerified') 'Core repair ignored leftover Home pairing.'
+        [IO.File]::Delete($pairFile)
+        # The fixed native Core shortcut publisher is exercised on disposable
+        # paths, never on the current user's actual Desktop.
+        $pending=Join-Path $managed 'github-core-entry-maintenance.v1'
+        [IO.File]::WriteAllText($pending,'pending fixture',$utf)
+        Check ((Invoke-CafeCenterCoreShortcutRepairAt $root $shortcutDesktop) -ceq 'RecoveryRequired') 'Pending maintenance was not fenced.'
+        [IO.File]::Delete($pending)
+        $busy=[IO.FileStream]::new((Join-Path $managed 'github-core-desktop.lock'),'OpenOrCreate','ReadWrite','None')
+        try{Check ((Invoke-CafeCenterCoreShortcutRepairAt $root $shortcutDesktop) -ceq 'DeferredBusy') 'Busy Core desktop was not fenced.'}
+        finally{$busy.Dispose()}
+        $link=Join-Path $shortcutDesktop 'Cafe.lnk'
+        [IO.File]::WriteAllText($link,'foreign shortcut',$utf)
+        Check ((Invoke-CafeCenterCoreShortcutRepairAt $root $shortcutDesktop) -ceq 'CoreShortcutConflict') 'Foreign link was not preserved.'
+        Check ([IO.File]::ReadAllText($link) -ceq 'foreign shortcut') 'Foreign link was modified.'
+        [IO.File]::Delete($link)
+        Check ((Invoke-CafeCenterCoreShortcutRepairAt $root $shortcutDesktop) -ceq 'CoreShortcutCreated') 'Missing owned shortcut was not created.'
+        $linkHash=(Get-FileHash -LiteralPath $link).Hash
+        Check ((Invoke-CafeCenterCoreShortcutRepairAt $root $shortcutDesktop) -ceq 'CoreShortcutAlreadyCurrent') 'Exact repaired shortcut was not recognized.'
+        Check ((Get-FileHash -LiteralPath $link).Hash -ceq $linkHash) 'Idempotent repair changed verified shortcut.'
+        Check ([IO.File]::ReadAllText($coreEntry) -ceq '@echo fixture-only') 'Repair mutated the entry.'
         [IO.File]::WriteAllText((Join-Path $managed 'github-home-active.v1'),'conflict',$utf)
         Check (-not(Get-CafeCenterCoreEntryTrust $root)) 'Conflicting Home route accepted.'
         [IO.File]::Delete((Join-Path $managed 'github-home-active.v1'))

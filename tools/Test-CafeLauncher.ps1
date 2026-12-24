@@ -876,6 +876,8 @@ $form=$null
 try {
     $script:CafeLauncherTestMode=$false
     Invoke-Expression $psSource.Substring($dashboardStart,$dashboardEnd-$dashboardStart)
+    # This synthetic legacy Settings fixture is not the installed Windows account route.
+    function Test-CafeManagedHomeLifecycleGuard {return $false}
     $drawHandlerStart=$psSource.IndexOf('$tabs.Add_DrawItem({',[StringComparison]::Ordinal)
     $drawHandlerEnd=$psSource.IndexOf('}.GetNewClosure())',$drawHandlerStart,[StringComparison]::Ordinal)
     if($drawHandlerStart -lt 0 -or $drawHandlerEnd -le $drawHandlerStart){throw 'Owner-drawn dashboard tab handler was not found.'}

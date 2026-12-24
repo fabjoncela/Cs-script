@@ -38,6 +38,8 @@ $settingsFixture=Join-Path ([IO.Path]::GetTempPath()) ('CafeManagedSettingsRoute
 [void][IO.Directory]::CreateDirectory($settingsFixture)
 $oldScript=$env:CAFE_SCRIPT;$oldManaged=$env:CAFE_MANAGED_LAUNCH
 try{
+    # The actual managed Settings route also requires its local Home mode guard.
+    $script:FaceitDeviceSettings=@{Environment='HomePC'}
     & {
         $agentFixture=Join-Path $settingsFixture 'HomeRemote.ps1'
         [IO.File]::WriteAllText($agentFixture,'param($Mode,$PackageHash,$LauncherPath) if($Mode -cne ''Configure''){throw ''Not Configure''}; ''ManagedSettingsOpened''',[Text.UTF8Encoding]::new($false))

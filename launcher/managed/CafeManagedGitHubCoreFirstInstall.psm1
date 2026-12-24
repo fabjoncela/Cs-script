@@ -599,11 +599,15 @@ try{
                     if($offer.Status -cne 'Available'){$Subtitle.Text=$originalText;return}
                     $Subtitle.Text='Verified Cafe update '+$offer.Version+' available - click to update'
                     $Subtitle.Cursor=[Windows.Forms.Cursors]::Hand
+                    # Nested click closure must capture explicit locals from this tick,
+                    # not variables hidden in the enclosing timer module scope.
+                    $requestOffer=$acceptOffer;$targetWindow=$Window
+                    $targetVersion=$offer.Version;$targetSource=$offer.Source
                     $Subtitle.Add_Click({
-                        if($Window.IsDisposed -or (Get-Process -Name cs2 -ErrorAction SilentlyContinue)){return}
-                        $msg='Update managed Cafe to '+$offer.Version+'? Cafe will close and reopen. Choose No to keep the current copy.'
-                        if([Windows.Forms.MessageBox]::Show($Window,$msg,'Verified Cafe Update','YesNo','Question','Button2') -ne 'Yes'){return}
-                        if((& $acceptOffer $offer.Version $offer.Source) -eq $true){$Window.Close()}
+                        if(-not $targetWindow -or $targetWindow.IsDisposed -or (Get-Process -Name cs2 -ErrorAction SilentlyContinue)){return}
+                        $msg='Update managed Cafe to '+$targetVersion+'? Cafe will close and reopen. Choose No to keep the current copy.'
+                        if([Windows.Forms.MessageBox]::Show($targetWindow,$msg,'Verified Cafe Update','YesNo','Question','Button2') -ne 'Yes'){return}
+                        if((& $requestOffer $targetVersion $targetSource) -eq $true){$targetWindow.Close()}
                     }.GetNewClosure())
                 }catch{$timer.Stop();if(-not $Window.IsDisposed){$Subtitle.Text=$originalText}}
             }.GetNewClosure())
@@ -725,6 +729,10 @@ function Start-CafeGitHubCoreDesktop {
     & $script:Core {param($p) Assert-CafeManagedPath $p -MayBeMissing} $leasePath
     $lease=[IO.FileStream]::new($leasePath,'OpenOrCreate','ReadWrite','None')
     try{
+        # CAFE_CORE_ENTRY_MAINTENANCE_V1
+        $maintenance=Join-Path $managed 'github-core-entry-maintenance.v1'
+        & $script:Core {param($p) Assert-CafeManagedPath $p -MayBeMissing} $maintenance
+        if(& $script:Core {param($p) Test-CafeManagedExists $p} $maintenance){throw 'Managed Cafe entry maintenance requires recovery.'}
         $windowLock=Join-Path $managed 'github-core-live-window.lock'
         & $script:Core {param($p) Assert-CafeManagedPath $p -MayBeMissing} $windowLock
         # If the parent was interrupted but the desktop child survived, do

@@ -1,0 +1,87 @@
+name: Control Center genuine Home companion Switch acceptance
+run-name: Exact Home 24.17 to 24.19 companion disposable Switch review
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/cafe-control-center-switch-acceptance.yml'
+      - 'launcher/control-center/hosted-switch/**'
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+jobs:
+  fixture:
+    if: github.repository == 'fabjoncela/Cs-script' && github.event_name == 'pull_request'
+    runs-on: windows-2025
+    timeout-minutes: 4
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Read-only syntax and hosted guard fixtures
+        shell: powershell
+        run: |
+          $ErrorActionPreference='Stop'
+          & ./launcher/control-center/hosted-switch/Test-HostedCenterSwitchSource.ps1
+          python -B ./launcher/control-center/hosted-switch/Test-HostedCenterSwitchInputs.py
+          if($LASTEXITCODE){throw 'Companion identity negative fixture failed.'}
+  prepare:
+    if: github.repository == 'fabjoncela/Cs-script' && github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Verify two exact retained Home build-only identities
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 -B launcher/control-center/hosted-switch/Resolve-HostedCenterSwitchInputs.py
+  standard-user:
+    needs: prepare
+    if: github.repository == 'fabjoncela/Cs-script' && github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
+    runs-on: windows-2025
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          path: review
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: e1b31205b7c4f3648d8d0b21d524a42f2368a692
+          path: old-reviewed-source
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: a3323f66df81db23c45a3857ba7a2725e009bb72
+          path: new-reviewed-source
+          persist-credentials: false
+      - uses: actions/download-artifact@70fc10c6e5e1ce46ad2ea6f2b72d43f7d47b13c3
+        with:
+          github-token: ${{ github.token }}
+          repository: fabjoncela/Cs-script
+          run-id: 51657264287
+          artifact-ids: 17796883122
+          path: old-companion
+          merge-multiple: true
+          digest-mismatch: error
+      - uses: actions/download-artifact@70fc10c6e5e1ce46ad2ea6f2b72d43f7d47b13c3
+        with:
+          github-token: ${{ github.token }}
+          repository: fabjoncela/Cs-script
+          run-id: 51666517423
+          artifact-ids: 17801700544
+          path: new-companion
+          merge-multiple: true
+          digest-mismatch: error
+      - name: Actual standard-user genuine Home companion Switch and rollback
+        shell: powershell
+        env:
+          CAFE_HOSTED_TEST_INSTALL_APPROVED: 'true'
+        run: |
+          $ErrorActionPreference='Stop'
+          & ./review/launcher/control-center/hosted-switch/Test-HostedCenterSwitch.ps1 -OldSource ./old-reviewed-source -NewSource ./new-reviewed-source -OldAssets ./old-companion -NewAssets ./new-companion
