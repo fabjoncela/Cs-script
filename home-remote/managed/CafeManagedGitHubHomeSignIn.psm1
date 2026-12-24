@@ -1588,50 +1588,79 @@ function Complete-CafeHistoricalStarterSetupConsent($Module,$Migration,$Review){
     return ($out -cin @('ReviewedNotEnrolled','AlreadyReviewed'))
 }
 
+function New-CafeStarterFirstUseAuthorityGate($StartupRead,$StageModule,$Boot,$Context,$Record,[string]$Root,$Diagnostic){
+    # Capture the original private FunctionInfo and exact module instance.
+    # Require one Boolean result, never a truthy collection from nested imports.
+    return {
+        try{
+            $Diagnostic.Reason='StartupPreferenceChanged';$Diagnostic.Failure=$null
+            if((& $StartupRead $Boot Read) -cne 'Enabled'){return $false}
+            $Diagnostic.Reason='SeedAuthorityRejected'
+            $ready=& $StageModule {param($b,$c,$r,$d,$diag) Test-CafeStarterSeedAuthority $b $c $r -Dormant:$d -Diagnostic $diag} $Boot $Context $Record ([bool][IO.Directory]::Exists($Root)) $Diagnostic
+            if($ready -isnot [bool] -or -not $ready){return $false}
+            $Diagnostic.Reason='Ready';return $true
+        }catch{$Diagnostic.Reason='SeedAuthorityException';$Diagnostic.Failure=$_;return $false}
+    }.GetNewClosure()
+}
 function Invoke-CafeManagedStarterFirstUseSettings($Boot,$Parent,[switch]$PreparePilot){
     $held=$null;$pair=$null;$seed=$null;$activity=$null;$scratch=$null;$historicalReview=$null;$migration=$null;$migrationModule=$null
+    $context=$null;$diagnosticContext=$null;$phase='BootGate';$operation=if($PreparePilot){'StarterPreparePilot'}else{'StarterSetup'}
     try{
+        $local=[Environment]::GetFolderPath([Environment+SpecialFolder]::LocalApplicationData)
+        if($local){$diagnosticContext=@{Root=(Join-Path $local 'CafeLauncher\Managed')}}
+        $startupRead=$ExecutionContext.InvokeCommand.GetCommand('Get-CafeHomeStartupPreferenceFromBoot',[Management.Automation.CommandTypes]::Function)
         if($env:CAFE_LAUNCHER_TEST_MODE -ceq '1' -or -not $Boot -or $Boot.Status -cne 'BootRuntimeVerifiedHeld' -or
-           -not (& $Boot.StillOwnsRoute) -or -not (Test-CafeHomeHandoffOwner $Boot.Record.owner)){return 'NotAuthorized'}
+           -not (Test-CafeHomeSignInGate $Boot.StillOwnsRoute) -or -not (Test-CafeHomeHandoffOwner $Boot.Record.owner)){Write-CafeHomeControllerMaintenanceDiagnostic $diagnosticContext $operation $phase 'NotAuthorized';return 'NotAuthorized'}
+        $phase='JournalContext'
         $context=Get-CafeHomeSignInJournalContext
-        if($Boot.HandoffLock.Name -ine (Join-Path $context.Root 'github-home-handoff.lock')){return 'NotAuthorized'}
-        if((Get-CafeHomeStartupPreferenceFromBoot $Boot Read) -cne 'Enabled'){return 'StartupDisabled'}
+        $phase='StartupPreference'
+        if($Boot.HandoffLock.Name -ine (Join-Path $context.Root 'github-home-handoff.lock')){Write-CafeHomeControllerMaintenanceDiagnostic $context $operation $phase 'HandoffMismatch';return 'NotAuthorized'}
+        if((& $startupRead $Boot Read) -cne 'Enabled'){Write-CafeHomeControllerMaintenanceDiagnostic $context $operation $phase 'StartupDisabled';return 'StartupDisabled'}
+        $phase='LegacyFence'
         $remote=Join-Path ([IO.Path]::GetDirectoryName($context.Root)) 'HomeRemote'
         $root=Join-Path $context.Root 'HomeStarter'
         # A legacy Off path or residual files remain protected. Setup cannot
         # retire the old helper, erase its Tombstone, or rotate its credential.
-        if(Test-CafeLegacyStarterBlocksNewSetup $remote){return 'LegacyStarterSeparate'}
+        if(Test-CafeLegacyStarterBlocksNewSetup $remote){Write-CafeHomeControllerMaintenanceDiagnostic $context $operation $phase 'LegacyStarterSeparate';return 'LegacyStarterSeparate'}
         foreach($item in @('StarterOff','starter-scoped.v1','starter-enrollment.v1')){
-            if(& $script:Core {param($p) Test-CafeManagedExists $p} (Join-Path $root $item)){return 'AlreadyExistsOrOff'}
+            if(& $script:Core {param($p) Test-CafeManagedExists $p} (Join-Path $root $item)){Write-CafeHomeControllerMaintenanceDiagnostic $context $operation $phase 'AlreadyExistsOrOff';return 'AlreadyExistsOrOff'}
         }
+        $phase='ImportStageModule'
         $stageModule=Import-Module (Join-Path $PSScriptRoot 'CafeManagedGitHubStarterFirstEnrollment.psm1') -PassThru -DisableNameChecking
+        $phase='ImportActivationModule'
         $activation=Import-Module (Join-Path $PSScriptRoot 'CafeManagedGitHubStarterActivation.psm1') -PassThru -DisableNameChecking
         $proofModule=$script:GitHubRuntime
+        $phase='ReadBootReceipt'
         $record=Read-CafeGitHubHomeBootReceipt $context $Boot.Record.owner $Boot.Record.controller
+        $phase='HistoricalMigrationReview'
         $migrationModule=Import-Module (Join-Path $PSScriptRoot 'CafeManagedGitHubStarterLegacyFence.psm1') -PassThru -DisableNameChecking
         $currentPair=Get-CafeGitHubHomeDesktopPair $context
         $migration=& $migrationModule {param($r,$h,$o,$p,$c) Get-CafeStarterMigrationIdentity $r $h $o $p $c} $context.Root $remote $record.owner $currentPair.PairTag $record.controller
         $migrationState=& $migrationModule {param($c) Get-CafeStarterMigrationEnrollmentGate $c} $migration
         if($migrationState -ceq 'HistoricalRetiredNeedsReview'){
             $historicalReview=Open-CafeVerifiedHistoricalStarterReviewFromBoot $Boot $context $currentPair
-            if(-not $historicalReview){return 'LegacyMigrationReviewUnavailable'}
-        }elseif($migrationState -cnotin @('NoLegacy','HistoricalRetiredReviewed')){return 'LegacyMigrationReviewUnavailable'}
+            if(-not $historicalReview){Write-CafeHomeControllerMaintenanceDiagnostic $context $operation $phase 'LegacyMigrationReviewUnavailable';return 'LegacyMigrationReviewUnavailable'}
+        }elseif($migrationState -cnotin @('NoLegacy','HistoricalRetiredReviewed')){Write-CafeHomeControllerMaintenanceDiagnostic $context $operation 'HistoricalMigrationReview' 'LegacyMigrationReviewUnavailable';return 'LegacyMigrationReviewUnavailable'}
         $migrationNote=if($historicalReview){' This also records the already verified local retirement of the older Starter; its historical proofs and current pairing remain unchanged.'}else{''}
         $dormant=[bool][IO.Directory]::Exists($root)
-        $startupRead=Get-Command Get-CafeHomeStartupPreferenceFromBoot -CommandType Function
-        $eligible={
-            if((& $startupRead $Boot Read) -cne 'Enabled'){return $false}
-            & $stageModule {param($b,$c,$r,$d) Test-CafeStarterSeedAuthority $b $c $r -Dormant:$d} $Boot $context $record ([bool][IO.Directory]::Exists($root))
-        }.GetNewClosure()
-        if(-not (& $eligible)){return 'NotAuthorized'}
+        $phase='SeedAuthority'
+        $eligibility=@{Reason='NotChecked';Failure=$null}
+        $eligible=New-CafeStarterFirstUseAuthorityGate $startupRead $stageModule $Boot $context $record $root $eligibility
+        if(-not (& $eligible)){
+            Write-CafeHomeControllerMaintenanceDiagnostic $context $operation $phase $eligibility.Reason $eligibility.Failure
+            return 'NotAuthorized'
+        }
+        $phase='ConsentDialog'
         Add-Type -AssemblyName System.Windows.Forms
         if($PreparePilot){
-            if($dormant){return 'AlreadyExistsOrOff'}
+            if($dormant){Write-CafeHomeControllerMaintenanceDiagnostic $context $operation $phase 'AlreadyExistsOrOff';return 'AlreadyExistsOrOff'}
             Add-Type -AssemblyName Microsoft.VisualBasic
+            Write-CafeHomeControllerMaintenanceDiagnostic $context $operation $phase 'PilotCoordinatesRequested'
             $coords=[Microsoft.VisualBasic.Interaction]::InputBox('Paste the independently approved coordinates from the reviewed GitHub Actions job summary. Do not use hashes provided by the downloaded files.','Prepare Home Starter pilot','')
             if(-not $coords){return 'Declined'}
+            $phase='PilotCoordinates'
             $pilot=& $proofModule {param($c) ConvertFrom-CafeStarterPilotApproval $c} $coords
-            if(-not $pilot){return 'PilotApprovalInvalid'}
+            if(-not $pilot){Write-CafeHomeControllerMaintenanceDiagnostic $context $operation $phase 'PilotApprovalInvalid';return 'PilotApprovalInvalid'}
             $picker=[Windows.Forms.FolderBrowserDialog]::new()
             try{
                 $picker.Description='Select the extracted exact build-only GitHub Actions artifact folder'
@@ -1641,20 +1670,23 @@ function Invoke-CafeManagedStarterFirstUseSettings($Boot,$Parent,[switch]$Prepar
             }finally{$picker.Dispose()}
             $message="Prepare GitHub Home Starter pilot $($pilot.Version) from source $($pilot.SourceSha) for this Windows account? This only stages the verified files. It does not start a listener, contact the dashboard or change pairing or startup."
             if([Windows.Forms.MessageBox]::Show($Parent,($message+$migrationNote),'Prepare exact Home Starter pilot','YesNo','Question','Button2') -ne [Windows.Forms.DialogResult]::Yes){return 'Declined'}
-            if(-not (& $eligible)){return 'NotAuthorized'}
-            if(-not (Complete-CafeHistoricalStarterSetupConsent $migrationModule $migration $historicalReview)){return 'LegacyMigrationReviewUnavailable'}
+            if(-not (& $eligible)){Write-CafeHomeControllerMaintenanceDiagnostic $context $operation 'SeedAuthority' $eligibility.Reason $eligibility.Failure;return 'NotAuthorized'}
+            if(-not (Complete-CafeHistoricalStarterSetupConsent $migrationModule $migration $historicalReview)){Write-CafeHomeControllerMaintenanceDiagnostic $context $operation 'HistoricalMigrationReview' 'LegacyMigrationReviewUnavailable';return 'LegacyMigrationReviewUnavailable'}
             Close-CafeVerifiedHistoricalStarterReview $historicalReview;$historicalReview=$null
+            $phase='PreparePilot'
             $prepared=& $stageModule {
                 param($b,$p,$d,$ok)
                 Prepare-CafeGitHubStarterFirstEnrollment -VerifiedHomeBoot $b -Version $p.Version -ReleaseDirectory $d -AlreadyApproved $ok -ApprovedUnpublishedPilot $p
             } $Boot $pilot $inputs $eligible
-            if($prepared -is [pscustomobject] -and $prepared.Status -ceq 'DormantSeedPreparedNotActivated'){return 'PilotPreparedNotEnabled'}
+            if($prepared -is [pscustomobject] -and $prepared.Status -ceq 'DormantSeedPreparedNotActivated'){Write-CafeHomeControllerMaintenanceDiagnostic $context $operation $phase 'PilotPreparedNotEnabled';return 'PilotPreparedNotEnabled'}
+            $reason=if($prepared -is [string] -and $prepared -cin @('NotApproved','NotAuthorized','NotVacantOrOwned','NotVerified','DeferredBusy','UnexpectedStageInventory','Unavailable','VerifiedReleaseUnavailable')){$prepared}else{'UnverifiedResult'}
+            Write-CafeHomeControllerMaintenanceDiagnostic $context $operation $phase $reason
             return 'PilotPreparationUnverified'
         }
         $prompt='Set up the optional Home Starter for this Windows account? Cafe downloads and verifies the Starter, verifies the private dashboard with the current pairing, and installs its own startup task. This does not remove an older Starter or change Cafe, the Home Agent, pairing, or its Windows sign-in.'
         if([Windows.Forms.MessageBox]::Show($Parent,($prompt+$migrationNote),'Set up Home Starter','YesNo','Question','Button2') -ne [Windows.Forms.DialogResult]::Yes){return 'Declined'}
-        if(-not (& $eligible)){return 'NotAuthorized'}
-        if(-not (Complete-CafeHistoricalStarterSetupConsent $migrationModule $migration $historicalReview)){return 'LegacyMigrationReviewUnavailable'}
+        if(-not (& $eligible)){Write-CafeHomeControllerMaintenanceDiagnostic $context $operation 'SeedAuthority' $eligibility.Reason $eligibility.Failure;return 'NotAuthorized'}
+        if(-not (Complete-CafeHistoricalStarterSetupConsent $migrationModule $migration $historicalReview)){Write-CafeHomeControllerMaintenanceDiagnostic $context $operation 'HistoricalMigrationReview' 'LegacyMigrationReviewUnavailable';return 'LegacyMigrationReviewUnavailable'}
         Close-CafeVerifiedHistoricalStarterReview $historicalReview;$historicalReview=$null
         if(-not $dormant){
             $local=[Environment]::GetFolderPath([Environment+SpecialFolder]::LocalApplicationData)
@@ -1663,6 +1695,7 @@ function Invoke-CafeManagedStarterFirstUseSettings($Boot,$Parent,[switch]$Prepar
             $null=[IO.Directory]::CreateDirectory($scratch)
             $version=& $proofModule {param($r,$p,$ok) Save-CafeImmutableStarterFirstInputs $r $p $ok} $record $scratch $eligible
             if(-not $version){return 'VerifiedReleaseUnavailable'}
+            $phase='PreparePilot'
             $prepared=& $stageModule {
                 param($b,$v,$p,$g)
                 Prepare-CafeGitHubStarterFirstEnrollment -VerifiedHomeBoot $b -Version $v -ReleaseDirectory $p -AlreadyApproved $g
@@ -1671,7 +1704,7 @@ function Invoke-CafeManagedStarterFirstUseSettings($Boot,$Parent,[switch]$Prepar
         }
         $activity=Enter-CafeManagedActivityFence -Root $context.Root
         if($activity -isnot [IO.FileStream] -or -not (& $eligible)){return 'DeferredBusy'}
-        if((& $migrationModule {param($c) Get-CafeStarterMigrationEnrollmentGate $c} $migration) -cnotin @('NoLegacy','HistoricalRetiredReviewed')){return 'LegacyMigrationReviewUnavailable'}
+        if((& $migrationModule {param($c) Get-CafeStarterMigrationEnrollmentGate $c} $migration) -cnotin @('NoLegacy','HistoricalRetiredReviewed')){Write-CafeHomeControllerMaintenanceDiagnostic $context $operation 'HistoricalMigrationReview' 'LegacyMigrationReviewUnavailable';return 'LegacyMigrationReviewUnavailable'}
         $exe=Join-Path $context.Root 'entry\CafeManagedUpdateHost.exe'
         $pairPath=Join-Path $remote 'Device.json'
         & $script:Core {param($a,$b) Assert-CafeManagedPath $a; Assert-CafeManagedPath $b} $exe $pairPath
@@ -1741,7 +1774,7 @@ function Invoke-CafeManagedStarterFirstUseSettings($Boot,$Parent,[switch]$Prepar
             return 'RegisteredStartNotVerified'
         }
         return $activated
-    }catch{return 'Unavailable'}
+    }catch{Write-CafeHomeControllerMaintenanceDiagnostic $diagnosticContext $operation $phase 'Unavailable' $_;return 'Unavailable'}
     finally{
         Close-CafeVerifiedHistoricalStarterReview $historicalReview
         if($seed){$seed.Dispose()}
