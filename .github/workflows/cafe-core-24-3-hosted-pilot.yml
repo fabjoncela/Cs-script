@@ -1,4 +1,4 @@
-name: Disposable Core 24.3 verified setup, update and rollback
+name: Disposable Core 24.4 verified setup, update and rollback
 on:
   pull_request:
     branches: [main]
@@ -24,21 +24,21 @@ jobs:
           persist-credentials: false
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ matrix.scenario == 'Manual' && 'a2931537ec317fa0206bd909251068328c1c4ce9' || '4a1bd5d290b027e107a1f94c715a93c908ee933c' }}
+          ref: ${{ matrix.scenario == 'Manual' && '902a23067376e50c0d90bbb51dfcdefddafd1a73' || '4a1bd5d290b027e107a1f94c715a93c908ee933c' }}
           path: approved-source
           persist-credentials: false
       - uses: actions/download-artifact@70fc10c6e5e1ce46ad2ea6f2b72d43f7d47b13c3 # v8.0.0
         with:
           github-token: ${{ github.token }}
           repository: fabjoncela/Cs-script
-          run-id: 51645143714
+          run-id: 51650168447
           name: cafe-github-core-setup-not-activated
           path: next-setup-candidate
       - uses: actions/download-artifact@70fc10c6e5e1ce46ad2ea6f2b72d43f7d47b13c3 # v8.0.0
         with:
           github-token: ${{ github.token }}
           repository: fabjoncela/Cs-script
-          run-id: 51645143714
+          run-id: 51650168447
           name: cafe-github-runtime-review-not-for-install
           path: next-runtime-candidate
       - name: Verify independently reviewed candidate files
@@ -46,11 +46,11 @@ jobs:
         run: |
           $ErrorActionPreference='Stop'
           $expected=@{
-            'next-setup-candidate/cafe-core-setup.zip'='c5215e85b387082b21c86f3062359e9b0e85768876dcd73cb366dd053eef297b'
-            'next-setup-candidate/core-setup-proof.jsonl'='d27e565ad61fe509cac6493f011653eb47e96cc4b2fd261c0a63b2e0dfb87003'
-            'next-runtime-candidate/cafe-core-runtime.manifest.json'='69cc357eb4037e345a0f73c0e840b0fc9ada6695e351ed23d191fd913fb07ba5'
-            'next-runtime-candidate/cafe-core-runtime.zip'='2d443b896e090a85bbb9b1571ae3f96fa937aac85a8c9e839a9aa14541f1b4dd'
-            'next-runtime-candidate/runtime-proof.jsonl'='97783af0831348b485b998f9775372e37cdac67b8cec8b8f599e502d112b57a2'
+            'next-setup-candidate/cafe-core-setup.zip'='f249589411fe9faef0e5c7ae142cfaa0013dd2e6571d6ba39467996295dde471'
+            'next-setup-candidate/core-setup-proof.jsonl'='3b563e4dd7c2f6382b4519f0fc9378c4f09297993b8f2d99557c293ee0ea4dbf'
+            'next-runtime-candidate/cafe-core-runtime.manifest.json'='b441480e445b0eb1fc51dafba016bb45e6f817b7834aaac703095226a13fd9a8'
+            'next-runtime-candidate/cafe-core-runtime.zip'='964ed00b19df21b0a6cd68755e83c12c09bb78921d7ce83bf11fdbde722b4984'
+            'next-runtime-candidate/runtime-proof.jsonl'='af90254105c6e699cf9d5a489d295bb676a454ca6c9e74efd596bf50f766d555'
           }
           foreach($file in $expected.Keys){
             if((Get-FileHash -LiteralPath $file).Hash.ToLowerInvariant() -cne $expected[$file]){throw 'Candidate differs from independently reviewed bytes'}
@@ -94,8 +94,8 @@ jobs:
           $ErrorActionPreference='Stop'
           $params=@{ApprovedSource='./approved-source';FirstSource='4a1bd5d290b027e107a1f94c715a93c908ee933c';
             FirstVersion='2026.12.24.2';SetupDirectory='./setup-public';RuntimeDirectory='./runtime-public';
-            Scenario=$env:CAFE_TEST_CASE;Published=$true;NextSource='a2931537ec317fa0206bd909251068328c1c4ce9';
-            NextVersion='2026.12.24.3';NextSetupDirectory='./next-setup-candidate';NextRuntimeDirectory='./next-runtime-candidate'}
+            Scenario=$env:CAFE_TEST_CASE;Published=$true;NextSource='902a23067376e50c0d90bbb51dfcdefddafd1a73';
+            NextVersion='2026.12.24.4';NextSetupDirectory='./next-setup-candidate';NextRuntimeDirectory='./next-runtime-candidate'}
           if($params.Scenario -ceq 'Manual'){
             $params.FirstSource=$params.NextSource
             $params.FirstVersion=$params.NextVersion
