@@ -58,3 +58,36 @@ file fixture verifies decline, incomplete inspection, old marker only, repeated
 review, exact existing bytes preserved, stale controller/pair/proof and helper
 return. The historical authentication callback is a synthetic approved fixture;
 actual publisher-proven integrated Desktop/prepare path remains untested.
+
+Bridge/fence phase: the actual verified Desktop runspace now receives the
+controller digest from the already-authenticated committed controller receipt.
+Its new fixed Open-CafeGitHubHomeStarterMigrationController callback checks the
+held desktop/launcher gate, current owner and pair context, safely opens and
+hashes the exact fixed controller entry, and returns its held read-only handle.
+The hash is lazy (no repeated first-paint cost). Missing or different identity
+returns no authority. This remains source-only. The migration recorder accepts
+an optional existing exclusive activity fence from the trusted caller, verifies
+the fixed path, read/write access and a sharing-violation probe, and does not
+release a borrowed fence. A permissively shared handle is refused. If caller
+has no fence, the existing exclusive activity file is opened without creating
+new state. The actual historical signed Settings native fixture now passes its
+real `HistoricRemovedLocalOnly` result and all six held authoritative files
+(including current pair) into the recorder with the existing activity fence;
+no synthetic affirmative historical probe is used in that positive path. A
+disposable independently generated RSA policy (not a production certificate)
+exercises actual signature checks, then native DPAPI receipt read-back, no pair
+change, and refused nonexclusive fence. A separate real isolated STA desktop
+callback fixture verifies exact held controller bytes and missing/tampered
+identity refusal, using inert fixture controller bytes and no window launch.
+
+Next integration must include the reviewed migration module bytes in an
+independently verified controller/desktop Settings closure before calling
+these helpers; consume the bridge only in the already-authorized explicit
+retirement/Prepare/Set up path. Keep a current controller handle through the
+record operation. The source is not deployed and no existing modern runtime
+predicate has changed. In a live controller setup callback with its own
+activity fence, pass the borrowed fence; never reacquire the same lock. The
+user can combine prior historical retirement confirmation with prepare/setup
+when trusted host evidence is available, but do not silently enroll or pretend
+older runtime/paired credentials are verified. Positive publisher-verified
+integrated candidate acceptance still requires a genuine hosted environment.

@@ -55,7 +55,7 @@ function Read-CafeStarterMigrationReceipt($Context,[string]$ProofDigest){
         }finally{[Array]::Clear($clear,0,$clear.Length)}
     }catch{return $false}
 }
-function New-CafeStarterMigrationReceipt($Context,$Authority,[bool]$Approved,[scriptblock]$StillOwns,[scriptblock]$VerifyRetired){
+function New-CafeStarterMigrationReceipt($Context,$Authority,[bool]$Approved,[scriptblock]$StillOwns,[scriptblock]$VerifyRetired,[IO.FileStream]$HeldActivity){
     # Trusted local host only: Approved must come from the existing explicit
     # Remove or new Starter Prepare/Setup consent, with migration text shown.
     # VerifyRetired is the existing exact historical proof inspection result,
@@ -63,7 +63,7 @@ function New-CafeStarterMigrationReceipt($Context,$Authority,[bool]$Approved,[sc
     if(-not $Approved -or -not $Authority -or -not $Authority.Historical -or $Authority.Root -ine (Join-Path $Context.Remote 'StartBroker') -or
        $Authority.Home -ine $Context.Remote -or $Authority.Owner -cne $Context.Owner -or $Authority.PairTag -cne $Context.Pair -or
        $StillOwns -isnot [scriptblock] -or $VerifyRetired -isnot [scriptblock]){return 'NotAuthorized'}
-    $gate=$null;$tmp=$null
+    $gate=$null;$ownsGate=$false;$tmp=$null
     try{
         $owns=& $StillOwns
         if($owns -isnot [bool] -or -not $owns -or (Test-CafeStarterMigrationRetiredShape $Context) -cne 'HistoricalRetiredNeedsReview'){return 'ReviewRequired'}
@@ -74,7 +74,16 @@ function New-CafeStarterMigrationReceipt($Context,$Authority,[bool]$Approved,[sc
         # permission record, not a new background process or enrollment.
         $lock=Join-Path $Context.Root 'activity.lock'
         & $script:Core {param($p) Assert-CafeManagedPath $p} $lock
-        $gate=[IO.FileStream]::new($lock,'Open','ReadWrite','None')
+        if($HeldActivity){
+            if(-not $HeldActivity.CanRead -or -not $HeldActivity.CanWrite -or $HeldActivity.Name -ine $lock){return 'ReviewRequired'}
+            # Confirm the supplied handle is the existing exclusive lease,
+            # not merely a writable handle with permissive sharing.
+            $other=$null
+            try{$other=[IO.FileStream]::new($lock,'Open','Read','ReadWrite');return 'ReviewRequired'}
+            catch [IO.IOException]{if(($_.Exception.HResult -band 65535) -ne 32){return 'ReviewRequired'}}
+            finally{if($other){$other.Dispose()}}
+            $gate=$HeldActivity
+        }else{$gate=[IO.FileStream]::new($lock,'Open','ReadWrite','None');$ownsGate=$true}
         $owns=& $StillOwns
         if($owns -isnot [bool] -or -not $owns -or (Test-CafeStarterMigrationRetiredShape $Context) -cne 'HistoricalRetiredNeedsReview' -or
            (& $VerifyRetired $Authority) -cne 'HistoricRemovedLocalOnly' -or (Get-CafeStarterMigrationHistoricalDigest $Context.Remote $Authority.Files) -cne $proof){return 'ReviewRequired'}
@@ -93,7 +102,7 @@ function New-CafeStarterMigrationReceipt($Context,$Authority,[bool]$Approved,[sc
         if(-not (Read-CafeStarterMigrationReceipt $Context $proof)){return 'ExistingReviewNeedsRecovery'}
         return 'ReviewedNotEnrolled'
     }catch{return 'ReviewRequired'}
-    finally{if($tmp -and [IO.File]::Exists($tmp)){[IO.File]::Delete($tmp)};if($gate){$gate.Dispose()}}
+    finally{if($tmp -and [IO.File]::Exists($tmp)){[IO.File]::Delete($tmp)};if($gate -and $ownsGate){$gate.Dispose()}}
 }
 function Get-CafeStarterMigrationEnrollmentGate($Context){
     # Invoke only in first modern enrollment / dormant-pilot preparation; the

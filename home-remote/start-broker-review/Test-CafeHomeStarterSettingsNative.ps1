@@ -129,8 +129,9 @@ try{
             Assert-True ($definition.Count -eq 1) ('Missing exact Starter status function: '+$fn)
             $statusFunctions+=$definition[0].Extent.Text
         }
+        $migrationPath=Join-Path $homeSource 'managed/CafeManagedStarterLegacyMigrationReview.psm1'
         & $module {
-            param($starter,$home,$assert,$reject,$authoritySource,$disposableModule,$statusSources)
+            param($starter,$home,$assert,$reject,$authoritySource,$disposableModule,$statusSources,$migrationPath)
             foreach($definition in $statusSources){. ([scriptblock]::Create($definition))}
             $lifecyclePins=@(foreach($name in @('broker\CafeHomeStartBrokerApproval.psm1','broker\CafeHomeStarterLifecycle.psm1',
                   'broker\CafeHomeStarterNative.psm1','managed\CafeManagedCore.psm1','managed\CafeManagedBootstrapProvision.psm1')){
@@ -275,6 +276,28 @@ try{
                     & $assert (-not $badView.Off -and -not $badView.Remove -and $badView.Note -match 'could not be verified') 'Malformed Off marker claimed completed retirement.'
                 }finally{[IO.File]::WriteAllBytes($barrierPath,$savedBarrier)}
                 & $assert ((Get-CafeManagedStarterMaintenanceProbe $adopt $lifecyclePins) -ceq 'HistoricRemovedLocalOnly') 'Repeated completed probe did not converge.'
+                # The real signed historical authority with all six held files
+                # (including current pair) now supplies the exact existing
+                # local inspection to the migration receipt under a held fence.
+                $migration=Import-Module $migrationPath -PassThru -DisableNameChecking
+                $managed=Join-Path ([IO.Path]::GetDirectoryName($home)) 'Managed'
+                $null=[IO.Directory]::CreateDirectory($managed)
+                $lock=Join-Path $managed 'activity.lock';[IO.File]::WriteAllText($lock,'')
+                $ctx=& $migration {param($m,$r,$o,$p) Get-CafeStarterMigrationIdentity $m $r $o $p ('b'*64)} $managed $home $sid $live.PairTag
+                $probeCommand=Get-Command Get-CafeManagedStarterMaintenanceProbe -CommandType Function
+                $review={param($a)& $probeCommand $a $lifecyclePins}.GetNewClosure()
+                $shared=[IO.FileStream]::new($lock,'Open','ReadWrite','ReadWrite')
+                try{
+                    $rejected=& $migration {param($c,$a,$q,$f) New-CafeStarterMigrationReceipt $c $a $true {$true} $q $f} $ctx $adopt $review $shared
+                    & $assert ($rejected -ceq 'ReviewRequired' -and -not [IO.File]::Exists($ctx.File)) 'Nonexclusive fence allowed migration review.'
+                }finally{$shared.Dispose()}
+                $fence=[IO.FileStream]::new($lock,'Open','ReadWrite','None')
+                try{
+                    $approved=& $migration {param($c,$a,$q,$f) New-CafeStarterMigrationReceipt $c $a $true {$true} $q $f} $ctx $adopt $review $fence
+                    & $assert ($approved -ceq 'ReviewedNotEnrolled' -and $fence.CanWrite) 'Signed historical proof path did not retain borrowed activity fence.'
+                    & $assert ((& $migration {param($c) Get-CafeStarterMigrationEnrollmentGate $c} $ctx) -ceq 'HistoricalRetiredReviewed') 'Exact signed historical review receipt did not verify.'
+                }finally{$fence.Dispose();Remove-Module $migration -Force}
+
                 foreach($name in $kept){& $assert ((Get-FileHash -LiteralPath (Join-Path $starter $name)).Hash -ceq $hashes[$name]) 'Historical proof/tombstone changed during probe.'}
                 & $assert ((Get-FileHash -LiteralPath $route).Hash -ceq $beforePair) 'Historical probe changed pairing.'
             }
@@ -285,7 +308,7 @@ try{
             [IO.File]::Delete((Join-Path $home 'UnpairPending'))
             [IO.File]::AppendAllText((Join-Path $starter 'starter-settings.json'),' ')
             & $reject {Read-CafeStarterSettingsPolicy $starter $pin $sid ('a'*64)} 'Changed signed policy byte accepted.'
-        } $starter $root ${function:Assert-True} ${function:Assert-Rejected} $managedAuthority[0].Extent.Text $module (, $statusFunctions)
+        } $starter $root ${function:Assert-True} ${function:Assert-Rejected} $managedAuthority[0].Extent.Text $module (, $statusFunctions) $migrationPath
     }finally{foreach($handle in $closure.Leases){$handle.Dispose()}}
     [IO.File]::AppendAllText((Join-Path $bundle 'broker\CafeHomeStarterSettingsSequence.psm1'),'# tamper')
     Assert-True ((Get-HomeStarterSettingsOffer) -ceq 'Unavailable') 'Damaged closure must not enter actual installed Settings.'

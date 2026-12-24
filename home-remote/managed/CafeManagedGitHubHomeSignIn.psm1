@@ -1950,7 +1950,7 @@ function Read-CafeGitHubHomeDesktopPayload($Slot){
     return ($lines[($i+1)..($lines.Length-1)] -join [Environment]::NewLine)
 }
 
-function Invoke-CafeVerifiedDesktopRunspace([string]$Payload,[IO.FileStream]$Launcher,[string]$Path,[IO.FileStream]$Desktop,[string]$Lock,$Pair,$StartupTiming=$null,$TimingContext=$null,$UpdateName=$null,$UpdateOwner=$null){
+function Invoke-CafeVerifiedDesktopRunspace([string]$Payload,[IO.FileStream]$Launcher,[string]$Path,[IO.FileStream]$Desktop,[string]$Lock,$Pair,$StartupTiming=$null,$TimingContext=$null,$UpdateName=$null,$UpdateOwner=$null,$MigrationControllerDigest=$null){
     # The native desktop controller is a separate process. Run the exact
     # held payload in a dedicated STA runspace, with a top-level scope like
     # the original BAT. WinForms event closures must not inherit the private
@@ -1968,7 +1968,7 @@ function Invoke-CafeVerifiedDesktopRunspace([string]$Payload,[IO.FileStream]$Lau
         $runspace.ApartmentState=[Threading.ApartmentState]::STA
         $runspace.ThreadOptions=[Management.Automation.Runspaces.PSThreadOptions]::ReuseThread
         $runspace.Open()
-        $runspace.SessionStateProxy.SetVariable('CafeVerifiedDesktopContext',@{Launcher=$Launcher;Path=$Path;Lease=$Desktop;Lock=$Lock;Pair=$Pair;UpdateName=$UpdateName;UpdateOwner=$UpdateOwner})
+        $runspace.SessionStateProxy.SetVariable('CafeVerifiedDesktopContext',@{Launcher=$Launcher;Path=$Path;Lease=$Desktop;Lock=$Lock;Pair=$Pair;UpdateName=$UpdateName;UpdateOwner=$UpdateOwner;MigrationControllerDigest=$MigrationControllerDigest})
         $power=[PowerShell]::Create()
         $power.Runspace=$runspace
         $setup=@'
@@ -1981,6 +1981,36 @@ function Test-CafeGitHubHomeSettingsLaunch {
 }
 function Get-CafeGitHubHomeSettingsPair {
     if(Test-CafeGitHubHomeSettingsLaunch){return $global:CafeVerifiedDesktopContext.Pair}
+}
+function Open-CafeGitHubHomeStarterMigrationController {
+    # A lazy read at explicit local maintenance, not another startup hash.
+    # The current Desktop context already owns the verified launcher and
+    # desktop lease. Never source the controller identity from environment,
+    # task arguments, the pair record, or the historical helper.
+    $owner=$null;$handle=$null;$keep=$false
+    try{
+        if(-not (Test-CafeGitHubHomeSettingsLaunch)){return}
+        $c=$global:CafeVerifiedDesktopContext
+        if($c.MigrationControllerDigest -cnotmatch '\A[a-f0-9]{64}\z' -or $c.UpdateOwner -cnotmatch '\AS-1-5-21-(?:[0-9]+-){3}[0-9]+\z' -or
+           $c.Pair -isnot [hashtable] -or $c.Pair.PairTag -cnotmatch '\A[a-f0-9]{64}\z'){return}
+        $owner=[Security.Principal.WindowsIdentity]::GetCurrent()
+        if($owner.User.Value -cne $c.UpdateOwner){return}
+        $root=[IO.Path]::GetDirectoryName($c.Lock)
+        if([IO.Path]::GetFileName($root) -cne 'Managed' -or $c.Lease.Name -ine (Join-Path $root 'desktop-session.lock')){return}
+        $path=Join-Path $root 'entry\CafeManagedUpdateHost.exe'
+        for($p=$path;$p;$p=[IO.Path]::GetDirectoryName($p)){
+            $attr=[IO.File]::GetAttributes($p)
+            if(($attr -band [IO.FileAttributes]::ReparsePoint) -or ([bool]($attr -band [IO.FileAttributes]::Directory) -ne ($p -ine $path))){return}
+        }
+        $handle=[IO.FileStream]::new($path,'Open','Read','Read')
+        if($handle.Length -lt 1 -or $handle.Length -gt 32MB){return}
+        $sha=[Security.Cryptography.SHA256]::Create()
+        try{$actual=[BitConverter]::ToString($sha.ComputeHash($handle)).Replace('-','').ToLowerInvariant()}finally{$handle.Position=0;$sha.Dispose()}
+        if($actual -cne $c.MigrationControllerDigest -or -not (Test-CafeGitHubHomeSettingsLaunch)){return}
+        $keep=$true
+        return @{Controller=$actual;Owner=$c.UpdateOwner;PairTag=$c.Pair.PairTag;Root=$root;Held=$handle}
+    }catch{return}
+    finally{if($handle -and -not $keep){$handle.Dispose()};if($owner){$owner.Dispose()}}
 }
 function Request-CafeGitHubHomeUpdateNow {
     try{
@@ -2175,7 +2205,7 @@ function Invoke-CafeCommittedGitHubHomeDesktop {
             if($record.Contains('autoUpdates') -and $record.autoUpdates){
                 $updateName=Get-CafeGitHubHomeManualUpdateName $record $pair.PairTag $slot
             }
-            return Invoke-CafeVerifiedDesktopRunspace $payload $launcher $path $desktop $lock $pair $timing $context $updateName $record.owner
+            return Invoke-CafeVerifiedDesktopRunspace $payload $launcher $path $desktop $lock $pair $timing $context $updateName $record.owner $record.controller
         }catch{
             Write-CafeHomeControllerMaintenanceDiagnostic $context HomeDesktop Payload DesktopPayloadFailed $_
             return 'DesktopPayloadFailed'
