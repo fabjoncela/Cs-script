@@ -26,12 +26,12 @@ For subsequent authentic historical Remove, show in its existing explicit
 local confirmation text that verified retirement will be recorded for a later
 modern setup, then record only after actual complete removal and exact
 read-only reinspection. For already-removed historical evidence, combine
-review with the existing explicit Prepare Starter pilot / Set up Home Starter
+review with the existing explicit advanced review-only preparation / Enable Home Starter
 consent (not a second Yes) if the trusted host can independently authenticate
 the exact historical retirement authority and current owner/controller/pair.
 Never produce this receipt from marker presence or an untrusted callback alone.
 The protected receipt is separate from modern enrollment; preparing a pilot
-remains dormant and a later distinct modern Set up approval is still required.
+remains dormant and a later distinct modern Enable approval and independently verified immutable publication are still required.
 No legacy proof deletion, pairing rewrite, arbitrary task deletion or new service.
 
 The new review module has no exported production entry yet. Integration must

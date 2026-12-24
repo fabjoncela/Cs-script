@@ -2,6 +2,13 @@
 $ErrorActionPreference='Stop'
 Set-StrictMode -Version Latest
 $m=Import-Module (Join-Path $PSScriptRoot 'CafeManagedGitHubReleaseLocator.psm1') -PassThru -Force -DisableNameChecking
+Add-Type -TypeDefinition @"
+using System.Net;
+public sealed class CafeStarterFixtureResponse : WebResponse {
+    public HttpStatusCode StatusCode { get; private set; }
+    public CafeStarterFixtureResponse(HttpStatusCode code) { StatusCode=code; }
+}
+"@
 & $m {
     $script:FixtureMode='normal'
     function script:Get-CafeImmutableGitHubJson([string]$Relative){
@@ -23,6 +30,11 @@ $m=Import-Module (Join-Path $PSScriptRoot 'CafeManagedGitHubReleaseLocator.psm1'
                 [pscustomobject]@{tag_name='cafe-github-home-v2026.12.23.2';draft=$false;published_at='yes'})
         }
         if($Relative -cmatch 'releases/tags/(cafe-github-(core|home|starter)-v[0-9.]+)$'){
+            if($script:FixtureMode -cin @('notFound','forbidden','timeout')){
+                if($script:FixtureMode -ceq 'timeout'){throw [Net.WebException]::new('fixture timeout',[Net.WebExceptionStatus]::Timeout)}
+                $code=if($script:FixtureMode -ceq 'notFound'){[Net.HttpStatusCode]::NotFound}else{[Net.HttpStatusCode]::Forbidden}
+                throw [Net.WebException]::new('fixture status',$null,[Net.WebExceptionStatus]::ProtocolError,[CafeStarterFixtureResponse]::new($code))
+            }
             $tag=$Matches[1];$family=$Matches[2]
             $assets=@(foreach($n in @("cafe-$family-runtime.manifest.json","cafe-$family-runtime.zip",'runtime-proof.jsonl')){
                 [pscustomobject]@{name=$n;state='uploaded';digest=('sha256:'+('1'*64));size=200;
@@ -90,3 +102,13 @@ foreach($kind in @('mutable','draft','redirect','duplicate','extra','oversized',
     Reject $starterArgs ('Starter '+$kind)
 }
 'PASS: exact immutable Core, Home and optional Starter candidate discovery, annotated tags and fail-closed metadata. No release was downloaded, published, or installed.'
+
+# The review gate accepts only an actual 404 protocol signal for the fixed
+# newer Starter release tag; never a generic failure or published release.
+foreach($case in @(@('notFound',$true),@('forbidden',$false),@('timeout',$false),@('normal',$false),@('draft',$false))){
+    Mode $case[0]
+    if((Test-CafeUnpublishedStarterReviewTag '2026.12.24.19') -ne $case[1]){throw 'Unexpected exact unpublished review gate.'}
+}
+Mode 'notFound'
+if((Test-CafeUnpublishedStarterReviewTag '2026.12.23.1') -or (Test-CafeUnpublishedStarterReviewTag 'arbitrary/path')){throw 'Invalid review tag accepted.'}
+'PASS: explicit review accepts only newer fixed-tag 404; published/draft/forbidden/timeout/invalid refused with no network.'
