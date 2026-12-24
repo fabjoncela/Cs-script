@@ -380,10 +380,12 @@ try{
                 $review=Read-CafeControllerRebindRecovery $rebindContext $v2
                 $reviewHash=(Get-FileHash -LiteralPath $v2).Hash
                 $trial=New-CafeControllerMaintenanceTrial $rebindContext $review $oldRow.after $new '2026.12.23.4' ('4'*40) {$true} $lease
+                if($trial.MaintenanceDiagnostic.Code -cne 'CallbackNotInvoked'){throw 'Unexpected initial maintenance diagnostic.'}
                 $script:ControllerFixturePair='9'*64
                 if((& $trial.Confirm '2026.12.23.4' ('4'*40) $trial.Nonce ([DateTime]::UtcNow.Ticks) $PID) -or [IO.File]::Exists($archive)){
                     throw 'Changed pairing incorrectly finalized controller maintenance.'
                 }
+                if($trial.MaintenanceDiagnostic.Code -cne 'FinalizationRejected'){throw 'Changed pair diagnostic was lost.'}
                 $script:ControllerFixturePair=$plan2.PairDigest
                 if((& $trial.Confirm '2026.12.23.4' ('4'*40) $trial.Nonce 1 $PID) -or
                    (& $trial.Confirm '2026.12.23.4' ('4'*40) ('d'*64) ([DateTime]::UtcNow.Ticks) $PID) -or
@@ -391,6 +393,7 @@ try{
                    (& $trial.Confirm '2026.12.23.4' ('d'*40) $trial.Nonce ([DateTime]::UtcNow.Ticks) $PID) -or [IO.File]::Exists($archive)){
                     throw 'Unrelated or stale health evidence finalized controller maintenance.'
                 }
+                if($trial.MaintenanceDiagnostic.Code -cne 'TrialEvidenceMismatch'){throw 'Invalid health evidence diagnostic was lost.'}
                 $errors=$null
                 $agentAst=[Management.Automation.Language.Parser]::ParseFile((Join-Path $PSScriptRoot '../HomeRemote.ps1'),[ref]$null,[ref]$errors)
                 $health=$agentAst.Find({param($node) $node -is [Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -ceq 'Confirm-HomeGitHubTrayUpdate'},$true)
@@ -420,7 +423,7 @@ try{
                 }
                 if('Poll/UnexpectedJob' -cnotin (& $trayScope {$script:trialCodes})){throw 'Missing fixed busy health reason.'}
                 $healthy=& $trayScope {param($mock) $script:MaintenanceFixtureJob=$null; Confirm-HomeGitHubTrayUpdate $mock $null} $managedMock
-                if(-not $healthy -or
+                if($healthy -isnot [bool] -or -not $healthy -or $trial.MaintenanceDiagnostic.Code -cne 'Confirmed' -or
                    [IO.File]::Exists($v2) -or (Get-FileHash -LiteralPath $archive).Hash -cne $reviewHash -or
                    (& $trial.Confirm '2026.12.23.4' ('4'*40) $trial.Nonce ([DateTime]::UtcNow.Ticks) $PID)){
                     throw 'Valid paired trial did not finalize exactly once across module scope.'
