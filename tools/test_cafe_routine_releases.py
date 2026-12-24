@@ -28,6 +28,7 @@ class Fixture:
         self.posts = []
         self.checks = 0
         self.stale = False
+        self.starter_available = True
         self.jobs = [
             {"name":"fixtures", "conclusion":"success"},
             {"name":"candidate", "conclusion":"success"},
@@ -47,6 +48,10 @@ class Fixture:
     def get(self, path, missing=False):
         if path == "actions/runs/" + str(RUN_ID):
             return self.runs[0]
+        if path == "actions/workflows/cafe-starter-github-promote.yml":
+            if not self.starter_available:
+                return None
+            return {"path":".github/workflows/cafe-starter-github-promote.yml","state":"active"}
         key = path.removeprefix("git/ref/tags/")
         if key not in self.refs:
             if missing:
@@ -216,11 +221,16 @@ class TestRoutineRelease(unittest.TestCase):
     def test_separate_home_and_starter_publish(self):
         for family,wf,ref,inputs in (
             ("Home","cafe-home-github-promote.yml","main",{"version":VERSION}),
-            ("Starter","cafe-starter-github-release.yml",tag("Starter"),{"publish_starter":"true"}),
+            ("Starter","cafe-starter-github-promote.yml","main",{"version":VERSION}),
         ):
             f=Fixture(family)
             self.assertEqual(f.go(f.ready),"ProtectedPromotionDispatched")
             self.assertEqual(f.posts,[("actions/workflows/"+wf+"/dispatches",{"ref":ref,"inputs":inputs})])
+
+    def test_missing_new_starter_promoter_never_uses_legacy_publish(self):
+        f=Fixture("Starter");f.starter_available=False
+        self.assertEqual(f.go(f.ready),"StarterProtectedPromoterUnavailable")
+        self.assertFalse(f.posts)
 
     def test_partial_draft_downgrade_and_existing_promotion(self):
         f=Fixture();f.publish(f.tag);f.releases[0]["draft"]=True

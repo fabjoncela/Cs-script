@@ -129,7 +129,7 @@ def route(api, family, version, source, ready):
         return "ExistingImmutableReleaseNotRepublished"
 
     runs = api.pages(f"actions/workflows/{workflow}/runs", "workflow_runs", head_sha=source, event="workflow_dispatch")
-    runs = [run for run in runs if run["head_branch"] == tag and not (family == "Starter" and run.get("display_title") == f"Publish Cafe Starter {tag}")]
+    runs = [run for run in runs if run["head_branch"] == tag ]
     build_runs = [run for run in runs if exact_run(run, source, tag, workflow)]
     if runs and len(build_runs) != len(runs):
         raise ValueError("Conflicting tagged workflow run")
@@ -201,10 +201,13 @@ def route(api, family, version, source, ready):
     elif ready != pointer:
         return "AwaitingExactProtectedPilotReceipt"
     if family == "Starter":
-        # Starter publication dispatch is on the existing exact tag and reuses
-        # the protected build-only artifact. Distinct title prevents conflation.
-        promo_workflow, promo_ref, inputs = workflow, tag, {"publish_starter": "true"}
-        title = f"Publish Cafe Starter {tag}"
+        # The new protected main-only retained-artifact promoter is mandatory.
+        # Never dispatch the legacy tagged publication route.
+        promo_workflow, promo_ref, inputs = "cafe-starter-github-promote.yml", "main", {"version": version}
+        resolved = api.get("actions/workflows/" + promo_workflow, missing=True)
+        if not resolved or resolved.get("path") != ".github/workflows/" + promo_workflow or resolved.get("state") != "active":
+            return "StarterProtectedPromoterUnavailable"
+        title = f"Promote Cafe Starter {version}"
     elif family == "Home":
         promo_workflow, promo_ref, inputs = "cafe-home-github-promote.yml", "main", {"version": version}
         title = f"Promote Cafe Home {version}"

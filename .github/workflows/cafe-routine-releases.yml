@@ -20,6 +20,7 @@ on:
       - Routine Core hosted standard-user pilot
       - Promote exact tested Cafe Core artifact
       - Promote exact tested Cafe Home runtime
+      - Promote exact tested Cafe Home Starter artifact
     types: [completed]
   schedule:
     - cron: '27 * * * *'

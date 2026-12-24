@@ -1,5 +1,4 @@
 name: Cafe Home Starter verified release
-run-name: ${{ inputs.publish_starter && 'Publish Cafe Starter' || 'Build Cafe Starter' }} ${{ github.ref_name }}
 on:
   pull_request:
     paths:
