@@ -2519,18 +2519,42 @@ function Confirm-HomeGitHubTrayUpdate($Managed,$Identity) {
         return $ok
     }catch{Write-HomeGitHubTrayTrialDiagnostic $Managed $step Failed $_;return $false}
 }
-function Request-HomeGitHubIdleYield($Managed,$State,$View,$Wake,$Context) {
+function New-HomeLocalMaintenanceQuitSignal($Managed,[string]$Sid,[long]$Started) {
+    # Same signed-in Windows owner only; no socket, dashboard command, process
+    # termination, executable path or persistent request. A signal is one-shot.
+    try{
+        if(-not $Managed -or -not $Managed['GitHubStartupOnly'] -or
+           $Managed.GitHubBoot.Record.owner -cne $Sid -or
+           $Sid -cnotmatch '\AS-1-5-21-(?:[0-9]+-){3}[0-9]+\z' -or $Started -le 0 -or
+           -not (Test-HomeGitHubAgentDispatch $Managed)){return}
+        $owner=[Security.Principal.SecurityIdentifier]::new($Sid)
+        $security=[Security.AccessControl.EventWaitHandleSecurity]::new()
+        $security.SetOwner($owner)
+        $security.SetAccessRuleProtection($true,$false)
+        $security.AddAccessRule([Security.AccessControl.EventWaitHandleAccessRule]::new(
+            $owner,[Security.AccessControl.EventWaitHandleRights]::FullControl,[Security.AccessControl.AccessControlType]::Allow))
+        $name='Local\CafeHomeMaintenanceQuit-'+$Sid+'-'+$PID+'-'+$Started
+        $created=$false
+        $handle=[Threading.EventWaitHandle]::new($false,[Threading.EventResetMode]::AutoReset,$name,[ref]$created,$security)
+        if(-not $created){$handle.Dispose();return}
+        return $handle
+    }catch{return}
+}
+
+function Request-HomeGitHubIdleYield($Managed,$State,$View,$Wake,$Context,[switch]$LocalQuit) {
     if(-not $Managed -or -not $Managed['GitHubStartupOnly'] -or
-       -not $Managed.GitHubBoot.PSObject.Properties['IdleUpdatePoll'] -or
-       $Managed.GitHubBoot.IdleUpdatePoll -isnot [scriptblock] -or
+       (-not $LocalQuit -and (-not $Managed.GitHubBoot.PSObject.Properties['IdleUpdatePoll'] -or
+       $Managed.GitHubBoot.IdleUpdatePoll -isnot [scriptblock])) -or
        $State.Paused -or $State.Quitting -or -not $State.Ready -or
        $State.ManagedInFlight -or $State.AdvancedBusy -or -not $View.Enabled -or
        -not (Test-HomeUnlockedDesktop) -or (Test-HomeAgentCS2Session)){return}
     $activity=$null
     $desktop=$null
     try{
-        $available=& $Managed.GitHubBoot.IdleUpdatePoll
-        if($available -isnot [bool] -or -not $available){return}
+        if(-not $LocalQuit){
+            $available=& $Managed.GitHubBoot.IdleUpdatePoll
+            if($available -isnot [bool] -or -not $available){return}
+        }
         $activity=Enter-HomeManagedActivity $Managed
         if(-not $activity){return}
         $sessionFile=Join-Path $Managed.Root 'desktop-session.lock'
@@ -2551,8 +2575,9 @@ function Request-HomeGitHubIdleYield($Managed,$State,$View,$Wake,$Context) {
                $State.AdvancedBusy -or -not $View.Enabled){return}
             # The worker cannot claim work while we hold activity.lock. It
             # sees Quitting before either lock is released.
-            $State.Quitting=$true;$State.Ready=$false;$State.YieldForUpdate=$true
+            $State.Quitting=$true;$State.Ready=$false;$State.YieldForUpdate=(-not $LocalQuit)
         }finally{[Threading.Monitor]::Exit($State.SyncRoot)}
+        if($LocalQuit){Write-HomeGitHubTrayTrialDiagnostic $Managed LocalQuit Accepted}
         [void]$Wake.Set()
         $Context.ExitThread()
     }catch{}
@@ -2608,6 +2633,7 @@ function Show-HomeAgentTray($Managed) {
     $starterRoute=$null
     $starterUI=@{Ticket=$null;Ready=$false}
     $armStarterItem=$null
+    $localQuitSignal=$null
     $state=[hashtable]::Synchronized(@{Paused=$false;Quitting=$false;Ready=$false;LastPoll=[long]0;Connection='starting';LastWake=$null;AdvancedBusy=$false;ManagedInFlight=$false;ReportableError=$null;ErrorDedupKey=$null;YieldForUpdate=$false;StarterQuitRequested=$false})
     try{
         $ownerGate=Enter-HomeOwnerAgentMutex $sid
@@ -2804,6 +2830,9 @@ Invoke-HomeAgentWork $shared $signal $managedWorker
                 $armStarterItem.Enabled=($starterUI.Ready -and -not $state.Paused -and -not $state.AdvancedBusy -and -not $state.ManagedInFlight)
                 $quit.Text=if($starterUI.Ticket){'Quit until next sign-in'}else{'Quit until sign-in or Start agent'}
             }
+            if($localQuitSignal -and $localQuitSignal.WaitOne(0)){
+                Request-HomeGitHubIdleYield $Managed $state $settingsItem $wake $context -LocalQuit
+            }
             if($Managed -and $Managed['GitHubStartupOnly'] -and $idleUpdateClock.ElapsedMilliseconds -ge 15000){
                 $idleUpdateClock.Restart()
                 Request-HomeGitHubIdleYield $Managed $state $settingsItem $wake $context
@@ -2813,6 +2842,7 @@ Invoke-HomeAgentWork $shared $signal $managedWorker
         # Acquire the normal live agent mutexes and build the tray first,
         # then require a fresh paired maintenance poll from this same process.
         if(-not (Confirm-HomeGitHubTrayUpdate $Managed $agentPollIdentity)){return 'VerifiedTrayTrialFailed'}
+        $localQuitSignal=New-HomeLocalMaintenanceQuitSignal $Managed $sid $started
         $pending=$worker.BeginInvoke()
         & $refresh
         $timer.Start()
@@ -2822,6 +2852,7 @@ Invoke-HomeAgentWork $shared $signal $managedWorker
     }finally{
         if($held){
             if($timer){$timer.Stop();$timer.Dispose()}
+            if($localQuitSignal){$localQuitSignal.Dispose()}
             if($tray){$tray.Visible=$false;$tray.Dispose()}
             if($brandIcon){$brandIcon.Dispose()}
             if($menu){$menu.Dispose()}
