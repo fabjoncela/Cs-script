@@ -16,6 +16,7 @@ if (-not (Test-Path -LiteralPath $batPath -PathType Leaf)) {
 
 $bytes = [System.IO.File]::ReadAllBytes($batPath)
 if ($bytes.Length -lt 100) { throw 'cafe.bat is empty or too small.' }
+if ($bytes.Length -gt 1000000) { throw 'cafe.bat exceeds the existing portable updater 1,000,000-byte ceiling. Preserve legacy update compatibility.' }
 
 # The launcher is a hybrid BAT/PowerShell file. Preserve Windows line endings
 # so cmd.exe reads the BAT header predictably after downloads from GitHub.
