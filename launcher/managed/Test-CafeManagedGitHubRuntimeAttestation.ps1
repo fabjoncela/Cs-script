@@ -183,10 +183,14 @@ try{
         $trustModule=& $m {$script:TrustModule}
         & $trustModule {
             function script:Get-AuthenticodeSignature {param($LiteralPath) @{Status='Valid';SignatureType='Authenticode';SignerCertificate=$true}}
-            function script:Invoke-CafeAttestationVerifier {
-                param($Verifier,$Arguments,$Folder)
-                foreach($required in @('fabjoncela/Cs-script','fabjoncela/Cs-script/.github/workflows/cafe-managed-github-release.yml','--signer-digest','--source-digest','--deny-self-hosted-runners','https://token.actions.githubusercontent.com','https://slsa.dev/provenance/v1')){
-                    if($Arguments -cnotcontains $required){throw 'Missing proof argument.'}
+            function script:Invoke-CafeRuntimeAttestationVerifierPair {
+                param($Verifier,$Policy,$Manifest,$Package,$Root,$Proof,$Folder)
+                if($Manifest -ceq $Package){throw 'Runtime proof subjects must be separate.'}
+                foreach($subject in @($Manifest,$Package)){
+                    $arguments=Get-CafeAttestationArguments $Policy $subject $Root $Proof
+                    foreach($required in @('fabjoncela/Cs-script','fabjoncela/Cs-script/.github/workflows/cafe-managed-github-release.yml','--signer-digest','--source-digest','--deny-self-hosted-runners','https://token.actions.githubusercontent.com','https://slsa.dev/provenance/v1',('"'+$subject+'"'))){
+                        if($arguments -cnotcontains $required){throw 'Missing proof argument.'}
+                    }
                 }
                 return $true
             }
@@ -516,7 +520,7 @@ try{
         [IO.File]::AppendAllText($exe,'modified')
         Reject {Test-CafeGitHubRuntimeRelease @args} 'modified verifier'
         [IO.File]::WriteAllText($exe,'inert unsigned fixture')
-        & $trustModule {function script:Invoke-CafeAttestationVerifier {return $false}}
+        & $trustModule {function script:Invoke-CafeRuntimeAttestationVerifierPair {return $false}}
         Reject {Test-CafeGitHubRuntimeRelease @args} 'invalid proof'
         'PASS: Windows native file/pin boundary with mocked proof success and failure (not a cryptographic proof).'
     }

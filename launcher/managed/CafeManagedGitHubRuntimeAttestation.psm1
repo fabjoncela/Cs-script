@@ -203,13 +203,11 @@ function Open-CafeGitHubRuntimeInputs {
         $manifest=Hold-CafeRuntimeFile $manifestPath $manifestName 8KB $held
         $package=Hold-CafeRuntimeFile $packagePath $packageName 16MB $held
         $proof=Hold-CafeRuntimeFile $proofPath $proofName 4MB $held
-        foreach($asset in @($manifestPath,$packagePath)){
-            $ok=& $script:TrustModule {
-                param($exe,$policy,$asset,$root,$proof,$folder)
-                Invoke-CafeAttestationVerifier $exe (Get-CafeAttestationArguments $policy $asset $root $proof) $folder
-            } $VerifierPath $policy $asset $TrustedRootPath $proofPath ([IO.Path]::GetDirectoryName($VerifierPath))
-            if(-not $ok){throw 'GitHub runtime artifact attestation rejected.'}
-        }
+        $ok=& $script:TrustModule {
+            param($exe,$policy,$manifest,$package,$root,$proof,$folder)
+            Invoke-CafeRuntimeAttestationVerifierPair $exe $policy $manifest $package $root $proof $folder
+        } $VerifierPath $policy $manifestPath $packagePath $TrustedRootPath $proofPath ([IO.Path]::GetDirectoryName($VerifierPath))
+        if($ok -isnot [bool] -or -not $ok){throw 'GitHub runtime artifact attestation rejected.'}
         # The same immutable file handles remain open during verification,
         # reading and inventory validation. Never reopen candidate paths after
         # gh succeeds or use the public review receipt as an authorization.
