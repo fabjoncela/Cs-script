@@ -14,7 +14,7 @@ CafeLauncher provides a Windows setup launcher for CS2 internet cafes, an offici
 | Component | Latest version | Distribution status |
 | --- | --- | --- |
 | Managed Cafe runtime (regular PCs) | [2026.12.24.4](https://github.com/fabjoncela/Cs-script/releases/tag/cafe-github-core-v2026.12.24.4) | Published immutable release |
-| Core first-time setup | [2026.12.24.2](https://github.com/fabjoncela/Cs-script/releases/tag/cafe-github-core-setup-v2026.12.24.2) | Published immutable release |
+| Core first-time setup | [2026.12.24.4](https://github.com/fabjoncela/Cs-script/releases/tag/cafe-github-core-setup-v2026.12.24.4) | Published immutable release |
 | Managed Home runtime / Home Agent | [2026.12.24.12](https://github.com/fabjoncela/Cs-script/releases/tag/cafe-github-home-v2026.12.24.12) | Published immutable release |
 | Managed Home controller | [2026.12.24.15](https://github.com/fabjoncela/Cs-script/actions/runs/51652820005) | Verified build-only |
 | Home Starter | [2026.12.23.3](https://github.com/fabjoncela/Cs-script/actions/runs/51301180534) | Verified build-only |
