@@ -1,0 +1,29 @@
+name: Hosted Home controller acceptance prerequisite
+on:
+  workflow_dispatch:
+    inputs:
+      coordinates:
+        description: Independently reviewed schema-1 exact artifact coordinates JSON
+        required: true
+        type: string
+permissions:
+  contents: read
+jobs:
+  prerequisite:
+    if: github.repository == 'fabjoncela/Cs-script' && github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch'
+    runs-on: windows-2025
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Refuse unreviewed coordinates and unimplemented native activation
+        shell: powershell
+        env:
+          REVIEWED_COORDINATES: ${{ inputs.coordinates }}
+        run: |
+          $ErrorActionPreference='Stop'
+          if(-not $env:GITHUB_ACTIONS -or $env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or $env:GITHUB_REF -cne 'refs/heads/main'){throw 'HostedMainOnly'}
+          $result = & ./tests/windows/home-controller/Test-HostedControllerAcceptanceCoordinates.ps1 -CoordinatesJson $env:REVIEWED_COORDINATES -ReviewedSource $env:GITHUB_SHA
+          if($result.Status -cne 'CoordinatesValidatedOnly' -or $result.ActivationAuthorized -or $result.NativeTaskTested -or $result.ProofVerified){throw 'UnexpectedPrerequisiteResult'}
+          throw 'NativeAcceptanceBlocked: compatible attested companion and operational helper marker, proof verification, disposable setup and Stage adapter are not yet implemented. No artifacts fetched or executed.'

@@ -694,3 +694,40 @@ Current installed CC remains incompatible (41 resources), source auto
 candidate has 48 script resources + marker. No actual stage adapter can
 create v3 until independent compatible companion proof, exact old history
 and prepared plan are wired and genuine native end-to-end tested.
+
+Hosted acceptance prerequisite (review-only):
+- Workflow cafe-home-controller-hosted-acceptance.yml is explicit main-only
+  dispatch, first-party repo, GitHub-hosted Windows, contents read, no secrets,
+  deployment environment, publishing or checkout credential persistence.
+- Exact schema 1 input JSON: reviewedSource (the actual workflow source SHA),
+  current and next (strict version, exact separate home-controller release
+  tag, immutable release ID independently supplied as decimal string, source
+  SHA, and a map of four independent SHA256 pins for CafeManagedUpdateHost.exe,
+  controller-proof.jsonl, CafeHomeControllerMaintenanceHelper.exe and
+  controller-maintenance-helper-proof.jsonl); companion has the analogous
+  exact separate control-center family and two asset pins (CafeControlCenter.ps1
+  and control-center-proof.jsonl); trust has exact ghSha256 and rootSha256.
+  No coordinate is discovered from a candidate's own bytes. Next must be a
+  distinct higher version; separate release IDs and distinct controller/helper
+  images are required. A syntactically valid input does not establish proof.
+- The dispatch deliberately fails with NativeAcceptanceBlocked after coordinate
+  checks. No artifact is fetched or run. Native coordinate fixture tests the
+  refusal paths. Do NOT turn this failure into a successful acceptance.
+- Next: read-only immutable release lookup and independent held asset/proof
+  verification against exact coordinates, vetted native CLI/root and exact
+  build refs/source. Require current and candidate operational helper marker
+  and independently verified compatible companion plus actual v3 Stage adapter
+  before running any artifact. Disposable hosted standard user must use fresh
+  official setup/enrollment, fake authenticated local backend only, native
+  task and current owner consent, never inherit the real owner's profile/pair.
+  Keep GitHub token out of child environment. Native positive: ordinary Quit
+  and Off must not yield ACK/claim; re-arm through exact local consent only,
+  hold idle fences, launch distinct verified helper, witness actual parent
+  exit, consume one intent, stage all six, fresh authenticated no-job health,
+  archive and helper/Center binding migration, no orphan. Native negatives:
+  changed pair/route/consent/companion, no ACK, unexpected task/worker, CS2 or
+  job/desktop busy; six separate interruption boundaries restore exact all six
+  prior digests and distinct fresh health, no floor reset. Verify independent
+  actual artifacts and task execution prior to reporting PASS, and preserve
+  standard account cleanup. Do not substitute these synthetic coordinate
+  fixtures for this end-to-end gate.
