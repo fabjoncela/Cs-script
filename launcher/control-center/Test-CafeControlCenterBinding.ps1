@@ -20,7 +20,7 @@ try{
 function Open-CafeCommittedGitHubHomeAtSignIn {
     param(`$PairedUserSid,`$AuthenticatedControllerSha256,[switch]`$InspectOnly)
     if(-not `$InspectOnly){throw 'Wrong operation'}
-    `$b=[pscustomobject]@{Status='BootRuntimeVerifiedHeld';ControllerReview=`$false;StillOwnsRoute={`$true}}
+    `$b=[pscustomobject]@{Status='BootRuntimeVerifiedHeld';ControllerReview=`$false;StillOwnsRoute={`$true};Slot=[pscustomobject]@{AgentPath='C:\Fixture\HomeRemote.ps1'}}
     `$b|Add-Member ScriptMethod Dispose {}
     return `$b
 }
@@ -28,6 +28,36 @@ function Request-CafeCommittedGitHubHomeLocalStart {
     [CmdletBinding(SupportsShouldProcess)]param(`$PairedUserSid,`$AuthenticatedControllerSha256,[switch]`$ExplicitConsent)
     if(-not `$ExplicitConsent){throw 'No consent'}
     return 'ManagedStartRequested'
+}
+function Read-CafeVerifiedGitHubHomeTray {
+    param(`$Slot,`$Directory)
+    return [pscustomobject]@{SupportsLocalPause=`$true}
+}
+function Request-CafeCommittedGitHubHomeLocalControl {
+    [CmdletBinding(SupportsShouldProcess)]param(`$PairedUserSid,`$AuthenticatedControllerSha256,[switch]`$ExplicitConsent,[ValidateSet('Pause','Resume','CheckUpdate')]`$Action)
+    if(-not `$ExplicitConsent){throw 'No consent'}
+    if(`$Action -ceq 'Pause'){return 'AgentPausedConfirmed'}
+    if(`$Action -ceq 'Resume'){return 'AgentResumedConfirmed'}
+    if(`$Action -ceq 'CheckUpdate'){return 'ManualUpdateRequested'}
+    throw 'Unexpected local action'
+}
+function Request-CafeCommittedGitHubHomeLocalQuit {
+    [CmdletBinding(SupportsShouldProcess)]param(`$PairedUserSid,`$AuthenticatedControllerSha256,[switch]`$ExplicitConsent)
+    if(-not `$ExplicitConsent){throw 'No consent'}
+    return 'AgentQuitConfirmed'
+}
+function Set-CafeCommittedGitHubHomeStartupPreference {
+    [CmdletBinding(SupportsShouldProcess)]param(`$Mode,`$PairedUserSid,`$AuthenticatedControllerSha256,[switch]`$ExplicitConsent)
+    if(-not `$ExplicitConsent){throw 'No consent'}
+    if(`$Mode -ceq 'Enable'){return 'Enabled'}
+    if(`$Mode -ceq 'Disable'){return 'Disabled'}
+    throw 'Unexpected startup operation.'
+}
+function Set-CafeLocalControllerMaintenanceConsent {
+    param(`$Mode,`$PairedUserSid,`$AuthenticatedControllerSha256)
+    if(`$Mode -ceq 'Enable'){return 'Enabled'}
+    if(`$Mode -ceq 'Disable'){return 'Disabled'}
+    throw 'Unexpected maintenance permission.'
 }
 function Invoke-CafeCommittedGitHubHomeDesktop {
     param(`$PairedUserSid,`$AuthenticatedControllerSha256)
@@ -51,6 +81,14 @@ Export-ModuleMember -Function *
     [IO.File]::WriteAllText((Join-Path $center 'home-control.v1'),'opaque fixture marker',$utf)
     Check ((Invoke-CafeCenterControllerModules $trust $root Start) -ceq 'ManagedStartRequested') 'Fixed Start fixture failed.'
     Check ((Invoke-CafeCenterControllerModules $trust $root Open) -ceq 'Closed') 'Fixed STA Open fixture failed.'
+    Check ((Invoke-CafeCenterControllerModules $trust $root Quit) -ceq 'AgentQuitConfirmed') 'Fixed Quit fixture failed.'
+    Check ((Invoke-CafeCenterControllerModules $trust $root MaintenanceEnable) -ceq 'Enabled') 'Fixed maintenance Enable fixture failed.'
+    Check ((Invoke-CafeCenterControllerModules $trust $root MaintenanceDisable) -ceq 'Disabled') 'Fixed maintenance Disable fixture failed.'
+    Check ((Invoke-CafeCenterControllerModules $trust $root Pause) -ceq 'AgentPausedConfirmed') 'Fixed Pause fixture failed.'
+    Check ((Invoke-CafeCenterControllerModules $trust $root Resume) -ceq 'AgentResumedConfirmed') 'Fixed Resume fixture failed.'
+    Check ((Invoke-CafeCenterControllerModules $trust $root StartupEnable) -ceq 'HomeStartupEnabled') 'Fixed startup Enable fixture failed.'
+    Check ((Invoke-CafeCenterControllerModules $trust $root StartupDisable) -ceq 'HomeStartupDisabled') 'Fixed startup Disable fixture failed.'
+    Check ((Invoke-CafeCenterControllerModules $trust $root CheckUpdate) -ceq 'ManualUpdateRequested') 'Fixed update discovery fixture failed.'
     $trust.Controller='0'*64
     Check ((Invoke-CafeCenterControllerModules $trust $root Start) -ceq 'ControllerNotVerified') 'Modified digest accepted.'
     Check (@([IO.Directory]::GetDirectories($center)).Count -eq 0) 'Private resource staging remained after operation.'
@@ -73,12 +111,58 @@ Export-ModuleMember -Function *
         [IO.File]::WriteAllBytes((Join-Path $center 'home-control.v1'),$sealed)
         $bound=Get-CafeCenterBoundHomeTrust $root
         Check ($bound -and $bound.Controller -ceq $digest) 'Expected current-user binding rejected.'
+        Check ('Quit' -cnotin $bound.Capabilities) 'Old binding silently enabled new controls.'
+        $bound.Held.Dispose()
+        $r.schema=2;$r.capabilities='Open,Start,Quit,MaintenanceEnable,MaintenanceDisable'
+        $sealed=[Security.Cryptography.ProtectedData]::Protect($utf.GetBytes((ConvertTo-Json $r -Compress)),(Get-CafeCenterBindingEntropy $root),[Security.Cryptography.DataProtectionScope]::CurrentUser)
+        [IO.File]::WriteAllBytes((Join-Path $center 'home-control.v1'),$sealed)
+        $bound=Get-CafeCenterBoundHomeTrust $root
+        Check ($bound -and 'Quit' -cin $bound.Capabilities -and 'MaintenanceDisable' -cin $bound.Capabilities -and 'Pause' -cnotin $bound.Capabilities) 'Schema-2 control binding drift.'
+        $bound.Held.Dispose()
+        $r.schema=3;$r.capabilities='Open,Start,Quit,Pause,Resume,MaintenanceEnable,MaintenanceDisable'
+        $sealed=[Security.Cryptography.ProtectedData]::Protect($utf.GetBytes((ConvertTo-Json $r -Compress)),(Get-CafeCenterBindingEntropy $root),[Security.Cryptography.DataProtectionScope]::CurrentUser)
+        [IO.File]::WriteAllBytes((Join-Path $center 'home-control.v1'),$sealed)
+        $bound=Get-CafeCenterBoundHomeTrust $root
+        Check ($bound -and 'Pause' -cin $bound.Capabilities -and 'Resume' -cin $bound.Capabilities -and 'StartupDisable' -cnotin $bound.Capabilities) 'Schema-3 control binding drift.'
+        $bound.Held.Dispose()
+        $r.schema=4;$r.capabilities='Open,Start,Quit,Pause,Resume,MaintenanceEnable,MaintenanceDisable,StartupEnable,StartupDisable'
+        $sealed=[Security.Cryptography.ProtectedData]::Protect($utf.GetBytes((ConvertTo-Json $r -Compress)),(Get-CafeCenterBindingEntropy $root),[Security.Cryptography.DataProtectionScope]::CurrentUser)
+        [IO.File]::WriteAllBytes((Join-Path $center 'home-control.v1'),$sealed)
+        $bound=Get-CafeCenterBoundHomeTrust $root
+        Check ($bound -and 'StartupEnable' -cin $bound.Capabilities -and 'StartupDisable' -cin $bound.Capabilities -and 'CheckUpdate' -cnotin $bound.Capabilities) 'Schema-4 startup control binding drift.'
+        $bound.Held.Dispose()
+        $r.schema=5;$r.capabilities='Open,Start,Quit,Pause,Resume,MaintenanceEnable,MaintenanceDisable,StartupEnable,StartupDisable,CheckUpdate'
+        $sealed=[Security.Cryptography.ProtectedData]::Protect($utf.GetBytes((ConvertTo-Json $r -Compress)),(Get-CafeCenterBindingEntropy $root),[Security.Cryptography.DataProtectionScope]::CurrentUser)
+        [IO.File]::WriteAllBytes((Join-Path $center 'home-control.v1'),$sealed)
+        $bound=Get-CafeCenterBoundHomeTrust $root
+        Check ($bound -and 'CheckUpdate' -cin $bound.Capabilities) 'Schema-5 update discovery control not available.'
         $bound.Held.Dispose()
         [IO.File]::AppendAllText($pairFile,'changed')
         Check (-not (Get-CafeCenterBoundHomeTrust $root)) 'Changed pair remained authorized.'
         [IO.File]::WriteAllText($pairFile,'opaque fixture pairing',$utf)
         [IO.File]::AppendAllText($installed,'changed')
         Check (-not (Get-CafeCenterBoundHomeTrust $root)) 'Controller replacement remained authorized.'
+
+        [IO.File]::WriteAllText((Join-Path $root 'DeviceSettings.json'),'{"Environment":"InternetCafe"}',$utf)
+        $managed=Join-Path $root 'Managed'
+        $coreEntry=Join-Path $entry 'cafe.bat'
+        [IO.File]::WriteAllText($coreEntry,'@echo fixture-only',$utf)
+        [IO.File]::WriteAllText((Join-Path $managed 'github-core-state.v1'),'opaque protected fixture',$utf)
+        $file=[IO.FileStream]::new($coreEntry,'Open','Read','Read')
+        try{$coreHash=Get-CafeCenterExactDigest $file 16KB}finally{$file.Dispose()}
+        $coreRecord=[ordered]@{schema=1;owner=$owner;family='Core';entrySha256=$coreHash}
+        $coreSealed=[Security.Cryptography.ProtectedData]::Protect($utf.GetBytes((ConvertTo-Json $coreRecord -Compress)),$utf.GetBytes('CafeGitHubCorePortableRedirect-v1|'+$managed.ToUpperInvariant()),[Security.Cryptography.DataProtectionScope]::CurrentUser)
+        [IO.File]::WriteAllBytes((Join-Path $managed 'github-core-portable-redirect.v1'),$coreSealed)
+        $route=Get-CafeCenterCoreEntryTrust $root
+        Check ($route -and $route.Path -ceq $coreEntry) 'Approved exact regular entry required.'
+        $route.EntryLease.Dispose();$route.ReceiptLease.Dispose()
+        $actions=Get-CafeCenterStandaloneActions $root
+        Check ($actions.Count -eq 1 -and $actions.ContainsKey('CoreOpen')) 'Regular mode exposed wrong controls.'
+        [IO.File]::WriteAllText((Join-Path $managed 'github-home-active.v1'),'conflict',$utf)
+        Check (-not(Get-CafeCenterCoreEntryTrust $root)) 'Conflicting Home route accepted.'
+        [IO.File]::Delete((Join-Path $managed 'github-home-active.v1'))
+        [IO.File]::AppendAllText($coreEntry,'changed')
+        Check (-not(Get-CafeCenterCoreEntryTrust $root)) 'Tampered stable entry accepted.'
     }
     'PASS: private resource extraction, exact bound digest, fixed Start/Open adapter, STA, regular isolation, stage cleanup; no real task or process started.'
 }finally{

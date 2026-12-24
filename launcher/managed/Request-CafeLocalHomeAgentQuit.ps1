@@ -6,6 +6,15 @@ param(
 )
 Set-StrictMode -Version Latest
 $ErrorActionPreference='Stop'
+# In a trusted source checkout share the verified controller's exact helper.
+# Retain the original fixed standalone procedure below for a separately
+# obtained single-file maintenance script with no adjacent source checkout.
+$routeModule=Join-Path $PSScriptRoot '../../home-remote/managed/CafeManagedHomeSignInTaskRoute.psm1'
+if($env:CAFE_LAUNCHER_TEST_MODE -ceq '1'){return 'NotInteractive'}
+if(Test-Path -LiteralPath $routeModule -PathType Leaf){
+    $module=Import-Module $routeModule -PassThru -DisableNameChecking
+    return (& $module {param($c,$b) Request-CafeExactLocalHomeAgentQuit -ExpectedControllerSha256 $c -ExpectedAgentBuild $b} $ExpectedControllerSha256 $ExpectedAgentBuild)
+}
 if(-not [Environment]::UserInteractive -or [Diagnostics.Process]::GetCurrentProcess().SessionId -eq 0){return 'NotInteractive'}
 $event=$null
 try{

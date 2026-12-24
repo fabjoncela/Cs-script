@@ -243,6 +243,32 @@ $module=Import-Module (Join-Path $PSScriptRoot 'CafeManagedHomeSignInTaskRoute.p
     $obs.Snapshot=$before
     Assert-True ((Request-CafeExactManagedSignInStart $policy $before $observe $run {$true}) -ceq 'ManagedStartRouteConflict') 'Legacy task refused.'
     Assert-True ($calls.Count -eq 1) 'No request on rejected state.'
+
+    $now=[DateTime]::UtcNow.Ticks
+    $quit=[pscustomobject]@{version=1;packageBuild='abcdef123456';ready=$true;paused=$false;advancedBusy=$false;pid=42;started=($now-10000000);updated=$now}
+    Assert-True (Test-CafeExactLocalQuitObservation $quit 'abcdef123456' $now $false) 'Fresh exact idle quit observation.'
+    Assert-True (-not(Test-CafeExactLocalQuitObservation $quit '000000000000' $now $false)) 'Unverified build refused.'
+    Assert-True (-not(Test-CafeExactLocalQuitObservation $quit 'abcdef123456' $now $true)) 'CS2 running refused.'
+    $quit.advancedBusy=$true
+    Assert-True (-not(Test-CafeExactLocalQuitObservation $quit 'abcdef123456' $now $false)) 'Active work refused.'
+    $quit.advancedBusy=$false;$quit.ready='true'
+    Assert-True (-not(Test-CafeExactLocalQuitObservation $quit 'abcdef123456' $now $false)) 'Untrusted typed status refused.'
+    $quit.ready=$true;$quit.updated=$now-[TimeSpan]::FromSeconds(11).Ticks
+    Assert-True (-not(Test-CafeExactLocalQuitObservation $quit 'abcdef123456' $now $false)) 'Stale status refused.'
+
+    $quit.updated=$now;$quit.ready=$false;$quit.paused=$true
+    Assert-True (Test-CafeExactLocalQuitObservation $quit 'abcdef123456' $now $false Resume) 'Paused agent may request local resume without claiming readiness.'
+    Assert-True (-not(Test-CafeExactLocalQuitObservation $quit 'abcdef123456' $now $false Quit)) 'Paused state still refuses maintenance Quit.'
+    $quit.paused=$false
+    Assert-True (Test-CafeExactLocalQuitObservation $quit 'abcdef123456' $now $false Pause) 'Offline idle agent may request pause.'
+
+    $beforeState=[pscustomobject]@{pid=42;started=$quit.started}
+    $quit.paused=$true;$quit.updated=$now
+    Assert-True (Test-CafeLocalPauseResumeAcknowledgement $beforeState $quit 'abcdef123456' ($now-10) $now $false Pause) 'Fresh exact same-process pause acknowledgement.'
+    Assert-True (-not(Test-CafeLocalPauseResumeAcknowledgement $beforeState $quit 'abcdef123456' $now $now $false Pause)) 'Pre-request snapshot cannot acknowledge.'
+    Assert-True (-not(Test-CafeLocalPauseResumeAcknowledgement $beforeState $quit 'abcdef123456' ($now-10) $now $false Resume)) 'Wrong requested target cannot acknowledge.'
+    $quit.pid=43
+    Assert-True (-not(Test-CafeLocalPauseResumeAcknowledgement $beforeState $quit 'abcdef123456' ($now-10) $now $false Pause)) 'Different worker cannot acknowledge.'
     Write-Output 'Home sign-in route fixture OK (preserve, apply/rollback, conflict and trust rejection). No task accessed.'
 }
 

@@ -680,6 +680,33 @@ function Call-Home($Origin,$Token,$Route,$Payload){
         $released=@{Count=0}
         $script:FixtureBoot=[pscustomobject]@{Status='BootRuntimeVerifiedHeld';Fixture=$released}
         $script:FixtureBoot|Add-Member -MemberType ScriptMethod -Name Dispose -Value {$this.Fixture.Count++}
+
+        # Protected durable preference + single-use manual grant native file
+        # fixture, never Task Scheduler. Starter conflict leaves no change.
+        $preferenceOwner=$policy.Owner;$preferencePair='a'*64;$preferenceController='b'*64;$clock=[DateTime]::UtcNow.Ticks
+        try{
+            if((Invoke-CafeHomeStartupPreferenceTransition $context.Root $preferenceOwner $preferencePair $preferenceController Read $clock) -cne 'Enabled'){throw 'Default startup should remain enabled.'}
+            if((Invoke-CafeHomeStartupPreferenceTransition $context.Root $preferenceOwner $preferencePair $preferenceController Disable $clock $true) -cne 'StarterSeparate'){throw 'Starter conflict did not refuse Off.'}
+            if((Invoke-CafeHomeStartupPreferenceTransition $context.Root $preferenceOwner $preferencePair $preferenceController Disable $clock) -cne 'Disabled'){throw 'Protected Off failed.'}
+            if((Invoke-CafeHomeStartupPreferenceTransition $context.Root $preferenceOwner $preferencePair $preferenceController Consume $clock) -cne 'StartupDisabled'){throw 'Disabled normal scheduler boot accepted.'}
+            if((Invoke-CafeHomeStartupPreferenceTransition $context.Root $preferenceOwner $preferencePair $preferenceController Grant $clock) -cne 'ManualStartGranted'){throw 'Manual grant failed.'}
+            if((Invoke-CafeHomeStartupPreferenceTransition $context.Root $preferenceOwner $preferencePair $preferenceController Grant $clock) -cne 'ManualStartPending'){throw 'Duplicate grant accepted.'}
+            if((Invoke-CafeHomeStartupPreferenceTransition $context.Root $preferenceOwner $preferencePair ('c'*64) Consume $clock) -cne 'StartupDisabled'){throw 'Wrong controller consumed grant.'}
+            if((Invoke-CafeHomeStartupPreferenceTransition $context.Root $preferenceOwner $preferencePair $preferenceController Consume ($clock+1)) -cne 'ManualStartAuthorized'){throw 'Single exact manual boot rejected.'}
+            if((Invoke-CafeHomeStartupPreferenceTransition $context.Root $preferenceOwner $preferencePair $preferenceController Consume ($clock+2)) -cne 'StartupDisabled'){throw 'Consumed grant replayed.'}
+            if((Invoke-CafeHomeStartupPreferenceTransition $context.Root $preferenceOwner $preferencePair $preferenceController Grant ($clock+3)) -cne 'ManualStartGranted'){throw 'Second explicit grant failed.'}
+            if((Invoke-CafeHomeStartupPreferenceTransition $context.Root $preferenceOwner $preferencePair $preferenceController Consume ($clock+[TimeSpan]::FromSeconds(46).Ticks)) -cne 'StartupDisabled'){throw 'Expired grant accepted.'}
+            if((Invoke-CafeHomeStartupPreferenceTransition $context.Root $preferenceOwner ('d'*64) $preferenceController Read $clock) -cne 'StartupChoicePairChanged'){throw 'Changed pair reused permission.'}
+            if((Invoke-CafeHomeStartupPreferenceTransition $context.Root $preferenceOwner ('d'*64) $preferenceController Enable $clock) -cne 'Enabled'){throw 'Explicit new-pair enable failed.'}
+            if((Invoke-CafeHomeStartupPreferenceTransition $context.Root $preferenceOwner ('d'*64) $preferenceController Consume $clock) -cne 'Enabled'){throw 'Enable did not restore normal boot.'}
+            $choice=Join-Path $context.Root 'github-home-startup-preference.v1'
+            $bad=[IO.File]::ReadAllBytes($choice); $bad[[int]($bad.Length/2)]=$bad[[int]($bad.Length/2)] -bxor 1; [IO.File]::WriteAllBytes($choice,$bad)
+            if((Invoke-CafeHomeStartupPreferenceTransition $context.Root $preferenceOwner ('d'*64) $preferenceController Consume $clock) -cne 'StartupChoiceNotVerified'){throw 'Corrupt preference authorized boot.'}
+        }finally{
+            foreach($leaf in @('github-home-startup-preference.v1','github-home-startup-preference.lock')){[IO.File]::Delete((Join-Path $context.Root $leaf))}
+        }
+        $script:FixtureStartupChoice='Enabled'
+        function script:Get-CafeHomeStartupPreferenceFromBoot($Boot,$Operation){return $script:FixtureStartupChoice}
         function script:Open-CafeCommittedGitHubHomeAtSignIn {
             param($PairedUserSid,$AuthenticatedControllerSha256)
             if($script:FixtureBootStatus -ceq 'BootRuntimeVerifiedHeld'){return $script:FixtureBoot}
@@ -694,6 +721,10 @@ function Call-Home($Origin,$Token,$Route,$Payload){
         $startup=@{PairedUserSid=$policy.Owner;AuthenticatedControllerSha256=$policy.Controller}
         if((Invoke-CafeCommittedGitHubHomeAtSignIn @startup) -cne 'RecoveryRequired' -or $script:FixtureTrayCalls -ne 0){throw 'Unverified boot reached the tray.'}
         $script:FixtureBootStatus='BootRuntimeVerifiedHeld'
+        $script:FixtureStartupChoice='StartupDisabled'
+        if((Invoke-CafeCommittedGitHubHomeAtSignIn @startup) -cne 'StartupDisabled' -or $script:FixtureTrayCalls -ne 0 -or $released.Count -ne 1){throw 'Disabled verified boot dispatched tray.'}
+        $released.Clear()
+        $script:FixtureStartupChoice='Enabled'
         if((Invoke-CafeCommittedGitHubHomeAtSignIn @startup) -cne 'VerifiedTrayClosed' -or $released.Count -ne 1){throw 'Verified boot was not held through tray exit.'}
         $script:FixtureTrayStatus='throw'
         if((Invoke-CafeCommittedGitHubHomeAtSignIn @startup) -cne 'TrayFailed' -or $released.Count -ne 2){throw 'Failed tray launch forgot to release the verified slot.'}
@@ -710,6 +741,7 @@ function Call-Home($Origin,$Token,$Route,$Payload){
         $env:CAFE_LAUNCHER_TEST_MODE='1'
         $owner=[Security.Principal.WindowsIdentity]::GetCurrent().User.Value
         if((Request-CafeCommittedGitHubHomeLocalStart -PairedUserSid $owner -AuthenticatedControllerSha256 ('0'*64) -ExplicitConsent -Confirm:$false) -cne 'ManagedStartNotAuthorized'){throw 'Control Center startup fixture reached native route.'}
+        if((Request-CafeCommittedGitHubHomeLocalQuit -PairedUserSid $owner -AuthenticatedControllerSha256 ('0'*64) -ExplicitConsent -Confirm:$false) -cne 'LocalQuitNotAuthorized'){throw 'Control Center quit fixture reached native route.'}
     }finally{$env:CAFE_LAUNCHER_TEST_MODE=$priorMode}
     'PASS: protected Windows sign-in recovery record and exact-route conflict detection; no task changed.'
 }finally{

@@ -271,7 +271,7 @@ Confirm-HomeGitHubTrayUpdate @{GitHubStartupOnly=$true;GitHubBoot=$b;Version=$b.
        $lost.Active -cne '2026.12.23.7' -or $lost.High -cne '2026.12.23.8' -or $lost.Pending){
         throw 'Armed receipt loss during the checked trial silently promoted the candidate.'
     }
-    $loop=@{Opened=0;Closed=0;Yields=1}
+    $loop=@{Opened=0;Closed=0;Yields=1;StartupChecks=0}
     & $controller {
         param($f)
         $script:IdleLoopFixture=$f
@@ -282,6 +282,13 @@ Confirm-HomeGitHubTrayUpdate @{GitHubStartupOnly=$true;GitHubBoot=$b;Version=$b.
             $mock|Add-Member -MemberType ScriptMethod -Name Dispose -Value {$script:IdleLoopFixture.Closed++}
             return $mock
         }
+        function script:Get-CafeHomeStartupPreferenceFromBoot {
+            param($Boot,$Operation)
+            if($Operation -cne 'Consume'){throw 'Unexpected startup preference operation.'}
+            $script:IdleLoopFixture.StartupChecks++
+            if($script:IdleLoopFixture.StartupChecks -eq 1){return 'ManualStartAuthorized'}
+            return 'StartupDisabled'
+        }
         function script:Invoke-CafeGitHubHomeUpdateAtSignIn {
             if($script:IdleLoopFixture.Yields){
                 $script:IdleLoopFixture.Yields--
@@ -291,7 +298,7 @@ Confirm-HomeGitHubTrayUpdate @{GitHubStartupOnly=$true;GitHubBoot=$b;Version=$b.
         }
     } $loop
     $exit=Invoke-CafeCommittedGitHubHomeAtSignIn -PairedUserSid $enrollment.owner -AuthenticatedControllerSha256 $enrollment.controller
-    if($exit -cne 'VerifiedTrayClosed' -or $loop.Opened -ne 2 -or $loop.Closed -ne 2){throw 'Idle handoff did not restart exactly once, or normal Quit restarted.'}
+    if($exit -cne 'VerifiedTrayClosed' -or $loop.Opened -ne 2 -or $loop.Closed -ne 2 -or $loop.StartupChecks -ne 1){throw 'Idle handoff did not restart exactly once, or normal Quit restarted.'}
     $launcher.Dispose()
     $slot.Version='2026.12.23.9'
     Reject {Update-CafeGitHubHomeSelection @base -Operation Begin -Slot $slot -Nonce $nonce}

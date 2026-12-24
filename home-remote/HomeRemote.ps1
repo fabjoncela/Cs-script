@@ -2,6 +2,7 @@
 # CAFE_MANAGED_STOP_ACK_V1
 # CAFE_HOME_OWNER_WORKER_GATE_V1
 # CAFE_GITHUB_MANAGED_HOME_TRAY_V1
+# CAFE_GITHUB_MANAGED_HOME_LOCAL_PAUSE_V1
 # CAFE_GITHUB_MANAGED_HOME_TRIAL_V1
 # CAFE_GITHUB_MANAGED_HOME_IDLE_UPDATE_V1
 param(
@@ -2541,6 +2542,44 @@ function New-HomeLocalMaintenanceQuitSignal($Managed,[string]$Sid,[long]$Started
     }catch{return}
 }
 
+function New-HomeLocalPauseResumeSignal($Managed,[string]$Sid,[long]$Started,[ValidateSet('Pause','Resume')][string]$Action){
+    try{
+        if(-not $Managed -or -not $Managed['GitHubStartupOnly'] -or $Managed.GitHubBoot.Record.owner -cne $Sid -or
+           $Sid -cnotmatch '\AS-1-5-21-(?:[0-9]+-){3}[0-9]+\z' -or $Started -le 0 -or -not (Test-HomeGitHubAgentDispatch $Managed)){return}
+        $owner=[Security.Principal.SecurityIdentifier]::new($Sid)
+        $security=[Security.AccessControl.EventWaitHandleSecurity]::new()
+        $security.SetOwner($owner);$security.SetAccessRuleProtection($true,$false)
+        $security.AddAccessRule([Security.AccessControl.EventWaitHandleAccessRule]::new($owner,[Security.AccessControl.EventWaitHandleRights]::FullControl,[Security.AccessControl.AccessControlType]::Allow))
+        $name='Local\CafeHomeLocal'+$Action+'-'+$Sid+'-'+$PID+'-'+$Started
+        $created=$false
+        $handle=[Threading.EventWaitHandle]::new($false,[Threading.EventResetMode]::AutoReset,$name,[ref]$created,$security)
+        if(-not $created){$handle.Dispose();return}
+        return $handle
+    }catch{return}
+}
+function Update-HomeLocalPauseResume($Managed,$State,$View,$Wake,[ValidateSet('Pause','Resume')][string]$Action){
+    # Explicit target state, never a blind toggle. The existing worker checks
+    # its normal Home Mode/permission/freshness gates again after wake.
+    if(-not $Managed -or -not $Managed['GitHubStartupOnly'] -or $State.Quitting -or $State.ManagedInFlight -or
+       $State.AdvancedBusy -or -not $View.Enabled -or -not(Test-HomeUnlockedDesktop) -or (Test-HomeAgentCS2Session)){return 'Refused'}
+    $activity=$null
+    try{
+        $activity=Enter-HomeManagedActivity $Managed
+        if(-not $activity){return 'Deferred'}
+        if(-not(Test-HomeGitHubLauncherFence $Managed $activity) -or -not(Test-HomeUnlockedDesktop) -or (Test-HomeAgentCS2Session)){return 'Refused'}
+        [Threading.Monitor]::Enter($State.SyncRoot)
+        try{
+            if($State.Quitting -or $State.ManagedInFlight -or $State.AdvancedBusy -or -not $View.Enabled){return 'Refused'}
+            $desired=$Action -ceq 'Pause'
+            if($State.Paused -eq $desired){return 'Already'}
+            $State.Paused=$desired;$State.Ready=$false
+        }finally{[Threading.Monitor]::Exit($State.SyncRoot)}
+        [void]$Wake.Set()
+        return 'Applied'
+    }catch{return 'Refused'}
+    finally{if($activity){$activity.Dispose()}}
+}
+
 function Request-HomeGitHubIdleYield($Managed,$State,$View,$Wake,$Context,[switch]$LocalQuit,[hashtable]$LocalQuitResult) {
     if($LocalQuitResult){$LocalQuitResult.Code='Refused'}
     if(-not $Managed -or -not $Managed['GitHubStartupOnly'] -or
@@ -2651,7 +2690,7 @@ function Open-CafePinnedControlCenter($Actions){
  }finally{$f.Dispose()}
  $sha=[Security.Cryptography.SHA256]::Create()
  try{$h=[BitConverter]::ToString($sha.ComputeHash([Text.Encoding]::UTF8.GetBytes($s))).Replace('-','').ToLowerInvariant()}finally{$sha.Dispose()}
- if($h -cne 'c57dc1dbdb5dca0768ff760bc5560cc9d2ee181a9cef3ef4288371d0f4210ff9'){throw 'Unverified Control Center.'}
+ if($h -cne 'c94221d89b90512656c1f5186cac31902266824f77160e8db7e81633fa05a103'){throw 'Unverified Control Center.'}
  & ([scriptblock]::Create($s)) -LocalActions $Actions
 }
 # END SHARED CONTROL CENTER HOST
@@ -2675,7 +2714,7 @@ function Show-HomeAgentTray($Managed) {
     $starterRoute=$null
     $starterUI=@{Ticket=$null;Ready=$false}
     $armStarterItem=$null
-    $localQuitSignal=$null
+    $localQuitSignal=$null;$localPauseSignal=$null;$localResumeSignal=$null
     $state=[hashtable]::Synchronized(@{Paused=$false;Quitting=$false;Ready=$false;LastPoll=[long]0;Connection='starting';LastWake=$null;AdvancedBusy=$false;ManagedInFlight=$false;ReportableError=$null;ErrorDedupKey=$null;YieldForUpdate=$false;StarterQuitRequested=$false})
     try{
         $ownerGate=Enter-HomeOwnerAgentMutex $sid
@@ -2892,6 +2931,13 @@ Invoke-HomeAgentWork $shared $signal $managedWorker
             if($localQuitSignal){
                 Update-HomeLocalMaintenanceQuit $Managed $state $settingsItem $wake $context $localQuitRequest $localQuitClock.ElapsedMilliseconds ($localQuitSignal.WaitOne(0))
             }
+            $pauseRequested=($localPauseSignal -and $localPauseSignal.WaitOne(0))
+            $resumeRequested=($localResumeSignal -and $localResumeSignal.WaitOne(0))
+            if($pauseRequested -xor $resumeRequested){
+                $desired=if($pauseRequested){'Pause'}else{'Resume'}
+                $null=Update-HomeLocalPauseResume $Managed $state $settingsItem $wake $desired
+                & $refresh
+            }
             if($Managed -and $Managed['GitHubStartupOnly'] -and $idleUpdateClock.ElapsedMilliseconds -ge 15000){
                 $idleUpdateClock.Restart()
                 Request-HomeGitHubIdleYield $Managed $state $settingsItem $wake $context
@@ -2902,6 +2948,8 @@ Invoke-HomeAgentWork $shared $signal $managedWorker
         # then require a fresh paired maintenance poll from this same process.
         if(-not (Confirm-HomeGitHubTrayUpdate $Managed $agentPollIdentity)){return 'VerifiedTrayTrialFailed'}
         $localQuitSignal=New-HomeLocalMaintenanceQuitSignal $Managed $sid $started
+        $localPauseSignal=New-HomeLocalPauseResumeSignal $Managed $sid $started Pause
+        $localResumeSignal=New-HomeLocalPauseResumeSignal $Managed $sid $started Resume
         $pending=$worker.BeginInvoke()
         & $refresh
         $timer.Start()
@@ -2912,6 +2960,8 @@ Invoke-HomeAgentWork $shared $signal $managedWorker
         if($held){
             if($timer){$timer.Stop();$timer.Dispose()}
             if($localQuitSignal){$localQuitSignal.Dispose()}
+            if($localPauseSignal){$localPauseSignal.Dispose()}
+            if($localResumeSignal){$localResumeSignal.Dispose()}
             if($tray){$tray.Visible=$false;$tray.Dispose()}
             if($brandIcon){$brandIcon.Dispose()}
             if($menu){$menu.Dispose()}
