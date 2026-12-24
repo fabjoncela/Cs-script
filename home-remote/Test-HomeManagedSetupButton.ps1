@@ -5,7 +5,8 @@ $tokens=$null;$errors=$null
 $ast=[Management.Automation.Language.Parser]::ParseFile($src,[ref]$tokens,[ref]$errors)
 if($errors){throw 'HomeRemote.ps1 does not parse.'}
 foreach($fn in @('Test-HomeManagedSafeItem','Get-HomeManagedFileDigest','Test-HomeGitHubAgentDispatch',
-    'Get-HomeManagedSettingsState','Set-HomeManagedSettingsStatus','Open-HomeManagedSetupInput','Read-HomeManagedSetupInput','Get-HomeManagedSetupDigest','Get-HomeManagedSetupApproval')){
+    'Get-HomeManagedSettingsState','Set-HomeManagedSettingsStatus','Open-HomeManagedSetupInput','Read-HomeManagedSetupInput','Get-HomeManagedSetupDigest','Get-HomeManagedSetupApproval',
+    'Test-HomeManagedDispatch','Test-HomeRemoteLauncherName','Test-HomeRemoteLauncherPath','Get-HomeRemoteConfiguredLauncher','Get-HomeTraySettingsLauncher')){
     $node=$ast.Find({param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -ceq $fn},$true)
     if(-not $node){throw ('Missing setup test boundary: '+$fn)}
     . ([scriptblock]::Create($node.Extent.Text))
@@ -14,6 +15,7 @@ $settings=$ast.Find({param($n) $n -is [Management.Automation.Language.FunctionDe
 $tray=$ast.Find({param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -ceq 'Show-HomeAgentTray'},$true)
 if(-not $settings.Extent.Text.Contains('Start-HomeManagedSetupFromSettings $LauncherPath $Managed') -or
    -not $settings.Extent.Text.Contains('Set-HomeManagedSettingsStatus $switchManaged $managedStatus (Get-HomeManagedSettingsState $managedSettingsRoot $Managed)') -or
+   -not $tray.Extent.Text.Contains('$launcher=Get-HomeTraySettingsLauncher $Managed') -or
    -not $tray.Extent.Text.Contains('Show-HomeRemoteSettings $launcher -Managed $Managed')){throw 'The local Settings action is not wired.'}
 $launcher=$ast.Find({param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -ceq 'Start-HomeManagedSetupFromSettings'},$true)
 if(-not $launcher.Extent.Text.Contains('[Diagnostics.ProcessStartInfo]::new($exe,''--home-migrate'')') -or
@@ -27,6 +29,8 @@ $sig=Join-Path $tmp 'home-setup-controller.sig'
 $fake=Join-Path $tmp 'CafeManagedUpdateHost.exe'
 $agentPath=Join-Path $tmp 'HomeRemote.ps1'
 $cafePath=Join-Path $tmp 'cafe.bat'
+$portablePath=Join-Path $tmp 'portable.bat'
+$header=@('@echo off','# POWERSHELL_GUI','# CAFE_HOME_REMOTE_V1','# CAFE_RELEASE=2026.12.23.2') -join [Environment]::NewLine
 $handoffPath=Join-Path $tmp 'github-home-handoff.lock'
 $recordPath=Join-Path $tmp 'github-home-active.v1'
 $settingsPath=Join-Path $tmp 'settings.json'
@@ -78,7 +82,7 @@ try{
     }
     [IO.File]::Delete($recordPath)
     [IO.File]::WriteAllText($agentPath,'disposable agent fixture',$utf)
-    [IO.File]::WriteAllText($cafePath,'disposable launcher fixture',$utf)
+    [IO.File]::WriteAllText($cafePath,$header,$utf)
     [IO.File]::WriteAllText($settingsPath,'{}',$utf)
     [IO.File]::WriteAllText($configPath,'{}',$utf)
     $handoff=[IO.FileStream]::new($handoffPath,[IO.FileMode]::CreateNew,[IO.FileAccess]::ReadWrite,[IO.FileShare]::None)
@@ -91,7 +95,17 @@ try{
             Root=$tmp;ProcessId=$PID;Version=$slot.Version;Agent=$agentPath;Digest=(Get-HomeManagedFileDigest $agentPath)
             Launcher=$cafePath;LauncherSha256=$slot.LauncherSha256}
         Assert-SettingsState $managed 'GitHubManagedActive' $false 'Already on Managed Cafe'
+        # Reproduce the real stale paired portable BAT after managed migration.
+        [IO.File]::WriteAllText($configPath,(@{launcher=$portablePath}|ConvertTo-Json -Compress),$utf)
+        $original=[IO.File]::ReadAllText($configPath)
+        if(Get-HomeTraySettingsLauncher $null){throw 'Missing portable BAT should still refuse legacy tray Settings.'}
+        if((Get-HomeTraySettingsLauncher $managed) -cne $cafePath){throw 'Managed tray Settings failed to select its exact held launcher.'}
+        if([IO.File]::ReadAllText($configPath) -cne $original){throw 'Settings path resolution rewrote pairing.'}
+        [IO.File]::WriteAllText($portablePath,$header,$utf)
+        if((Get-HomeTraySettingsLauncher $null) -cne $portablePath){throw 'Existing portable tray Settings no longer works.'}
+        if((Get-HomeTraySettingsLauncher $managed) -cne $cafePath){throw 'Managed tray Settings took valid portable path.'}
         $managed.Digest='0'*64
+        if(Get-HomeTraySettingsLauncher $managed){throw 'Unverified managed slot fell back to portable path.'}
         Assert-SettingsState $managed 'GitHubManagedNeedsReview' $false 'Check Managed Cafe status'
         $managed.Digest=Get-HomeManagedFileDigest $agentPath
         [IO.File]::WriteAllText($revokePending,'revoked',$utf)
@@ -99,6 +113,7 @@ try{
         [IO.File]::Delete($revokePending)
         $cafe.Dispose()
         Assert-SettingsState $managed 'GitHubManagedNeedsReview' $false 'Check Managed Cafe status'
+        if(Get-HomeTraySettingsLauncher $managed){throw 'Released managed slot fell back to portable path.'}
     }finally{$agent.Dispose();$cafe.Dispose();$handoff.Dispose()}
     Assert-SettingsState $null 'LegacySetup' $true 'Switch to managed Cafe'
     [IO.File]::WriteAllText($key,$rsa.ToXmlString($false),$utf)
@@ -114,9 +129,9 @@ try{
     Save-FixturePolicy 'CafeHomeMigrationController'
     [IO.File]::Delete($sig)
     Assert-Approval $false $pin
-    'PASS: verified Home tray and record-only Settings states, unchanged legacy setup, and exact installer approval.'
+    'PASS: verified held launcher selection despite stale paired BAT, no fallback or pairing rewrite, Home tray and record-only Settings states, unchanged legacy setup, and exact installer approval.'
 }finally{
     $rsa.Dispose()
-    foreach($f in @($key,$meta,$sig,$fake,$agentPath,$cafePath,$handoffPath,$recordPath,$settingsPath,$configPath,$revokePending)){[IO.File]::Delete($f)}
+    foreach($f in @($key,$meta,$sig,$fake,$agentPath,$cafePath,$portablePath,$handoffPath,$recordPath,$settingsPath,$configPath,$revokePending)){[IO.File]::Delete($f)}
     [IO.Directory]::Delete($tmp,$false)
 }

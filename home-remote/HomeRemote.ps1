@@ -468,6 +468,7 @@ function Write-HomeRemoteLog([string]$Action,[string]$Result,[long]$ElapsedMs=0)
         'close-cs2' {'Close CS2'}
         'end-cs2' {'End CS2 task'}
         'shutdown-pc' {'Shut down gaming PC'}
+        'tray-settings' {'Tray Settings'}
         default {return}
     }
     $outcome=switch -CaseSensitive ($Result) {
@@ -493,6 +494,9 @@ function Write-HomeRemoteLog([string]$Action,[string]$Result,[long]$ElapsedMs=0)
         'skipped' {'skipped'}
         'interrupted' {'interrupted; check the PC before retrying'}
         'failed' {'failed'}
+        'managed_launcher_unverified' {'verified launcher unavailable; no fallback used'}
+        'configured_launcher_missing' {'configured launcher unavailable'}
+        'settings_dialog_failed' {'settings dialog could not open'}
         default {return}
     }
     $line='{0} [remote] {1}: {2} ({3} ms){4}' -f (Get-Date -Format 'HH:mm:ss'),$label,$outcome,$ElapsedMs,[Environment]::NewLine
@@ -530,6 +534,18 @@ function Get-HomeRemoteConfiguredLauncher {
         $launcher=[string](Get-Content -LiteralPath $configPath -Raw | ConvertFrom-Json).launcher
         if(Test-HomeRemoteLauncherPath $launcher){return $launcher}
     }catch{}
+}
+
+function Get-HomeTraySettingsLauncher($Managed) {
+    # Managed agents must use their held verified release, not the obsolete
+    # portable BAT path retained in the pairing record. Never fall back when
+    # the managed proof is unavailable or has changed.
+    if($Managed){
+        if((Test-HomeManagedDispatch $Managed -VerifyRelease) -and
+           (Test-HomeRemoteLauncherPath ([string]$Managed.Launcher))){return [string]$Managed.Launcher}
+        return
+    }
+    return (Get-HomeRemoteConfiguredLauncher)
 }
 
 function Test-HomeAgentCS2Session {
@@ -2849,12 +2865,20 @@ Invoke-HomeAgentWork $shared $signal $managedWorker
             $settingsItem.Enabled=$false
             $quit.Enabled=$false
             if($armStarterItem){$armStarterItem.Enabled=$false}
+            $settingsOutcome=if($Managed){'managed_launcher_unverified'}else{'configured_launcher_missing'}
             try{
-                $launcher=Get-HomeRemoteConfiguredLauncher
-                if(-not $launcher){throw 'Open CafeLauncher to restore the local launcher path.'}
+                $launcher=Get-HomeTraySettingsLauncher $Managed
+                if(-not $launcher){throw 'Tray settings launcher unavailable.'}
+                $settingsOutcome='settings_dialog_failed'
                 Show-HomeRemoteSettings $launcher -Managed $Managed
             }catch{
-                [void][Windows.Forms.MessageBox]::Show('Home Remote settings could not open from the tray. Open CafeLauncher and choose Home PC Remote Control.','Cafe Home Remote')
+                Write-HomeRemoteLog 'tray-settings' $settingsOutcome
+                $message=switch -CaseSensitive ($settingsOutcome){
+                    'managed_launcher_unverified' {'The verified Managed Cafe launcher is unavailable. No other launcher was opened. Check the managed installation.'}
+                    'configured_launcher_missing' {'The paired portable Cafe launcher is unavailable. Open CafeLauncher and choose Home PC Remote Control.'}
+                    default {'Home Remote settings could not open from the tray. Check the local Cafe log.'}
+                }
+                [void][Windows.Forms.MessageBox]::Show($message,'Cafe Home Remote')
             }finally{
                 $settingsItem.Enabled=$true
                 $quit.Enabled=$true
