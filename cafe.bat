@@ -8228,7 +8228,7 @@ function Get-FaceitLoginHelperPath {
 #Requires AutoHotkey v2.0
 #SingleInstance Force
 #Warn
-FindVisibleControl(root, automation, label, controlType, requireEnabled := true, substring := false, accept := 0) {
+FindVisibleControl(root, automation, label, controlType, requireEnabled := true, substring := false, accept := 0, ignoreCase := false) {
     ; UI Automation NameProperty (30005), with a VT_BSTR condition.
     variant := Buffer(24, 0)
     name := 0
@@ -8243,8 +8243,8 @@ FindVisibleControl(root, automation, label, controlType, requireEnabled := true,
         NumPut("ptr", name, variant, 8)
     }
     try {
-        if substring
-            ComCall(24, automation, "int", 30005, "ptr", variant, "int", 2, "ptr*", &condition := 0)
+        if substring || (ignoreCase && label != "")
+            ComCall(24, automation, "int", 30005, "ptr", variant, "int", (substring ? 2 : 0) | (ignoreCase ? 1 : 0), "ptr*", &condition := 0)
         else
             ComCall(23, automation, "int", propertyId, "ptr", variant, "ptr*", &condition := 0)
     }
@@ -8427,7 +8427,7 @@ OpenOfficialSignIn(purpose, targetPath, probe := false, existingWindows := "") {
                 root := ComValue(13, rootPtr, 1)
                 if purpose = "website" && !RegExMatch(ReadAddress(root, automation), "i)^(?:https://)?(?:www\.)?faceit\.com/en/?$")
                     continue
-                button := FindVisibleControl(root, automation, label, 50000)
+                button := FindVisibleControl(root, automation, label, 50000, true, false, 0, purpose = "anticheat")
                 if !button && purpose = "website"
                     button := FindVisibleControl(root, automation, "LOG IN", 50000)
                 if !button
@@ -13824,7 +13824,7 @@ function Confirm-CafeDoAllFaceit([string]$ProfileName,[long]$SteamUserId) {
         $expected=Get-FaceitExpectedAccount -ProfileName $ProfileName
         $chrome=Get-ChromePath
         $runtime=Get-FaceitPortableRuntimePath
-        $client=Find-App -Paths @("$env:ProgramFiles\FACEIT ACaceitclient.exe","${env:ProgramFiles(x86)}\FACEIT ACaceitclient.exe")
+        $client=Find-App -Paths @("$env:ProgramFiles\FACEIT AC\faceitclient.exe","${env:ProgramFiles(x86)}\FACEIT AC\faceitclient.exe")
         if($expected -cnotmatch '^[A-Za-z0-9_-]{1,32}$' -or -not $chrome -or -not $client -or -not (Test-Path -LiteralPath $runtime -PathType Leaf)){
             return @{Status='faceit_setup'}
         }

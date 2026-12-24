@@ -76,6 +76,43 @@ try{
         if([IO.File]::Exists($outcomeFile)){[IO.File]::Delete($outcomeFile)}
         if([IO.File]::Exists($outcomeFile+'.tmp')){[IO.File]::Delete($outcomeFile+'.tmp')}
     }
+    $fn=$ast.Find({param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -ceq 'Confirm-CafeDoAllFaceit'},$true)
+    . ([scriptblock]::Create($fn.Extent.Text))
+    function Get-FaceitExpectedAccount {param($ProfileName) 'FixtureAccount'}
+    function Get-ChromePath {'fixture-chrome.exe'}
+    function Get-FaceitPortableRuntimePath {$script:SteamFixture}
+    function Get-FaceitLoginHelperPath {param([switch]$ReadOnlyProbe) 'fixture-helper.ahk'}
+    function Get-CafeDoAllFaceitSession {param($Context) 'ready'}
+    function Start-FaceitLogfc {throw 'The test must not attempt a real sign-in.'}
+    function Find-App {
+        param([string[]]$Paths)
+        foreach($path in $Paths){
+            if($path.EndsWith('\FACEIT AC\faceitclient.exe',[StringComparison]::OrdinalIgnoreCase) -and
+                $path.StartsWith($script:ExpectedProgramFiles+'\',[StringComparison]::OrdinalIgnoreCase)){return $path}
+        }
+    }
+    foreach($root in @($env:ProgramFiles,${env:ProgramFiles(x86)}) | Where-Object {$_}){
+        $script:ExpectedProgramFiles=$root
+        $result=Confirm-CafeDoAllFaceit -ProfileName 'FabMode' -SteamUserId 21
+        if($result.Status -cne 'ready' -or -not $result.Reused -or
+            $result.Context.Client -cne ($root+'\FACEIT AC\faceitclient.exe')){
+            throw "Do All did not recognize the fixture FACEIT Anti-Cheat installation."
+        }
+    }
+    $script:ExpectedProgramFiles='X:\missing'
+    if((Confirm-CafeDoAllFaceit -ProfileName 'FabMode' -SteamUserId 21).Status -cne 'faceit_setup'){
+        throw 'Missing Anti-Cheat must stop Do All before sign-in.'
+    }
+    $helperAst=$ast.Find({param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -ceq 'Get-FaceitLoginHelperPath'},$true)
+    $helper=$helperAst.Extent.Text
+    if(-not $helper.Contains('if substring || (ignoreCase && label != "")') -or
+       -not $helper.Contains('(substring ? 2 : 0) | (ignoreCase ? 1 : 0)') -or
+       -not $helper.Contains('FindVisibleControl(root, automation, label, 50000, true, false, 0, purpose = "anticheat")') -or
+       -not $helper.Contains('accept := 0, ignoreCase := false)') -or
+       -not $helper.Contains('if match')){
+        throw 'The Anti-Cheat button must match by exact name ignoring case, without changing other control searches or accepting duplicates.'
+    }
+    'Do All FACEIT lookup fixtures passed (no real launch or sign-in).'
     'Do All Steam preflight and bounded outcome fixtures passed (no actual launch or credential entry).'
 }finally{
     Remove-Item -LiteralPath $script:SteamFixture -Force
