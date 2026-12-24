@@ -77,6 +77,10 @@ try{
     $script:StartupProfileInvalid=$true
     Finish-Fixture
     if($script:Saved -ne 1 -or $script:Outcome -ne 'Skipped'){throw 'Newer request was overwritten'}
+    Start-CafeInitialProfileRefresh
+    [IO.File]::WriteAllText($script:ProfileSettingsPath,'fixture edit')
+    Finish-Fixture
+    if($script:Saved -ne 1 -or $script:Outcome -ne 'Skipped'){throw 'Changed local cache file was overwritten'}
     $script:BackendBaseUrl='https://fail.invalid'
     Start-CafeInitialProfileRefresh
     Finish-Fixture
@@ -91,5 +95,6 @@ try{
     if((Refresh-ProfileFromBackend 'FabMode') -ne 'Backend' -or $script:Saved -ne 2){throw 'Normal profile action no longer verifies its own snapshot'}
     Write-Host 'PASS: deferred worker, stale edit/request rejection, fallback retention, revision floor and independently verified actions.'
 }finally{
+    [IO.File]::Delete($script:ProfileSettingsPath)
     if(Get-Variable StartupProfileJob -Scope Script -ErrorAction SilentlyContinue){Remove-Job $script:StartupProfileJob -Force}
 }
