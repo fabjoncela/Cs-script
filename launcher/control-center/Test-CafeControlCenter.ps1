@@ -10,6 +10,15 @@ $managed=Join-Path $root 'Managed'
 $null=[IO.Directory]::CreateDirectory($homePath)
 $null=[IO.Directory]::CreateDirectory($managed)
 try{
+    $repo=Join-Path $PSScriptRoot '../..'
+    $pattern='(?ms)^# BEGIN SHARED CONTROL CENTER HOST.*?^# END SHARED CONTROL CENTER HOST'
+    $batBlock=[regex]::Match([IO.File]::ReadAllText((Join-Path $repo 'cafe.bat')),$pattern).Value
+    $agentBlock=[regex]::Match([IO.File]::ReadAllText((Join-Path $repo 'home-remote/HomeRemote.ps1')),$pattern).Value
+    $batBlock=$batBlock.Replace(([string][char]13+[char]10),[string][char]10)
+    $controlBytes=[Text.Encoding]::UTF8.GetBytes(([IO.File]::ReadAllText((Join-Path $PSScriptRoot 'CafeControlCenter.ps1'))).Replace(([string][char]13+[char]10),[string][char]10))
+    $sha=[Security.Cryptography.SHA256]::Create()
+    try{$hash=[BitConverter]::ToString($sha.ComputeHash($controlBytes)).Replace('-','').ToLowerInvariant()}finally{$sha.Dispose()}
+    Confirm-Case ($batBlock -ceq $agentBlock -and $batBlock.Contains($hash)) 'Settings and tray must use the same exact companion pin.'
     $settings=Join-Path $root 'DeviceSettings.json'
     $current=Join-Path $managed 'github-core-state.v1'
     [IO.File]::WriteAllText($settings,'{"Environment":"InternetCafe"}')

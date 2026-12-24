@@ -14575,8 +14575,27 @@ if($script:GitHubRateLimitSnapshot){
         -Limit ([string]$script:GitHubRateLimitSnapshot.Limit)
 }
 
+# BEGIN SHARED CONTROL CENTER HOST
+function Open-CafePinnedControlCenter($Actions){
+ $p=Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) 'CafeLauncher\ControlCenter\CafeControlCenter.ps1'
+ for($a=$p;$a;$a=[IO.Path]::GetDirectoryName($a)){
+  if([IO.File]::GetAttributes($a) -band [IO.FileAttributes]::ReparsePoint){throw 'Redirected Control Center.'}
+ }
+ $f=[IO.File]::OpenRead($p)
+ try{
+  if($f.Length -lt 1 -or $f.Length -gt 128KB){throw 'Invalid Control Center size.'}
+  $rd=[IO.StreamReader]::new($f,[Text.UTF8Encoding]::new($false,$true),$false)
+  try{$s=$rd.ReadToEnd().Replace(([string][char]13+[char]10),[string][char]10)}finally{$rd.Dispose()}
+ }finally{$f.Dispose()}
+ $sha=[Security.Cryptography.SHA256]::Create()
+ try{$h=[BitConverter]::ToString($sha.ComputeHash([Text.Encoding]::UTF8.GetBytes($s))).Replace('-','').ToLowerInvariant()}finally{$sha.Dispose()}
+ if($h -cne '616513e24ec7149e2dcebb7efa60b131769786073025750ad56cfc752acdc8d1'){throw 'Unverified Control Center.'}
+ & ([scriptblock]::Create($s)) -LocalActions $Actions
+}
+# END SHARED CONTROL CENTER HOST
+
 function Get-CafeHomeRemotePackageHash {
-    return '21449de44d12c7f5c6539df6cc59e5c7de8e8fc36b058c887d5da561f91213cb'
+    return '2c99504cc33b619ae4fc196db33a41a381d7465a0bef3c9057bae9dcc27e5199'
 }
 
 function Open-CafeHomeRemoteSettings {
@@ -14899,6 +14918,21 @@ $script:CafeManagedHomeStarterButton.Add_Click({
     if(Test-CafeManagedStarterSettingsAvailable){Show-CafeManagedHomeStarterSettings ($script:FaceitSettingsTab.FindForm())}
 })
 $settingsScroll.Controls.Add($script:CafeManagedHomeStarterButton)
+
+$cc=[Windows.Forms.Button]::new()
+$cc.Text='Control Center'
+$cc.Enabled=-not $script:CafeLauncherTestMode
+Style-CafeDashboardButton -Button $cc
+$cc.Add_Click({
+ try{
+  $a=@{}
+  if($script:CafeHomeRemoteButton.Enabled){$a.HomeSettings={$script:CafeHomeRemoteButton.PerformClick()}}
+  if($script:CafeManagedHomeStarterButton.Visible){$a.StarterSettings={$script:CafeManagedHomeStarterButton.PerformClick()}}
+  if($managedUpdateButton.Visible){$a.UpdateCafe={$managedUpdateButton.PerformClick()}.GetNewClosure()}
+  Open-CafePinnedControlCenter $a
+ }catch{[void][Windows.Forms.MessageBox]::Show('Install the verified Control Center first.','Cafe')}
+})
+$settingsScroll.Controls.Add($cc)
 
 # CAFE_GITHUB_HOME_STARTER_SETTINGS_PAYLOAD
 

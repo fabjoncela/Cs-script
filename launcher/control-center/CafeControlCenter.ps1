@@ -82,8 +82,10 @@ function Get-CafeCenterInventory {
     if((Get-CafeCenterField $agent 'version') -eq 1 -and $validTime){try{$live=((& $AgentProbe $agent) -eq $true)}catch{}}
     $build=Get-CafeCenterField $agent 'packageBuild'
     $version=if($live -and $build -is [string] -and $build -cmatch '\A[a-f0-9]{12}\z'){'Build '+$build}else{'Unknown'}
+    $lastPoll=Get-CafeCenterField $agent 'lastPoll'
+    $freshPoll=($lastPoll -is [long] -and $lastPoll -gt 0 -and $lastPoll -le $Now -and ($Now-$lastPoll) -le [TimeSpan]::FromSeconds(12).Ticks)
     $agentHealth=if(-not $paired){'Pairing not detected'}elseif(-not $live){'No fresh local status'}elseif((Get-CafeCenterField $agent 'paused') -eq $true){'Paused'}
-        elseif((Get-CafeCenterField $agent 'connection') -ceq 'online'){'Dashboard connected'}else{'Dashboard not confirmed'}
+        elseif($freshPoll -and (Get-CafeCenterField $agent 'connection') -ceq 'online'){'Dashboard connected'}else{'Dashboard not confirmed'}
     $running=if($live){'Running in this session'}else{'Not confirmed'}
     $startup=& $TaskProbe
     New-CafeCenterRow 'agent' 'Cafe Home Agent' $version $agentHealth $running $startup
@@ -91,7 +93,14 @@ function Get-CafeCenterInventory {
     $health=if($controller){'Host file detected; proof not checked'}else{'Host not detected'}
     New-CafeCenterRow 'controller' 'Home Controller' 'Unknown' $health 'Not verified' 'Shares Home sign-in route'
     $starter=Test-CafeCenterFile (Join-Path $managed 'HomeStarter\starter-enrollment.v1')
-    $health=if($starter){'Enrollment record detected'}else{'No managed enrollment record'}
+    $legacy=Join-Path $homePath 'StartBroker'
+    $old=Test-CafeCenterFile (Join-Path $legacy 'CafeHomeStartBroker.exe')
+    $off=Test-CafeCenterFile (Join-Path $legacy 'StarterOff')
+    $health=if($starter -and $old){'Managed and legacy records detected'}
+        elseif($starter){'Managed enrollment record detected'}
+        elseif($off){'Legacy Off marker detected'}
+        elseif($old){'Legacy Starter file detected'}
+        else{'No Starter record detected'}
     New-CafeCenterRow 'starter' 'Home Starter' 'Unknown' $health 'Not verified' 'Separate phone-start permission'
 }
 function New-CafeCenterForm {
@@ -123,13 +132,20 @@ function New-CafeCenterForm {
     }.GetNewClosure()
     $refresh.Add_Click($load)
     # Only internal callers can provide named UI actions. The standalone host passes none.
-    foreach($spec in @(@('HomeSettings','Home Agent Settings'),@('StarterSettings','Home Starter Settings'),@('Pause','Pause / Resume Agent'),@('Quit','Quit Agent'))){
+    foreach($spec in @(@('HomeSettings','Home Agent Settings'),@('StarterSettings','Home Starter Settings'),@('UpdateCafe','Check for Cafe Update'),@('Pause','Pause / Resume Agent'),@('Quit','Quit Agent'))){
         $key=$spec[0]
         if(-not $Actions.ContainsKey($key) -or $Actions[$key] -isnot [scriptblock]){continue}
         $action=$Actions[$key]
+        $closeFirst=$key -ceq 'UpdateCafe'
+        $closeAfter=$key -ceq 'Quit'
         $button=[Windows.Forms.Button]::new();$button.AutoSize=$true;$button.Text=$spec[1]
         $button.Add_Click({
-            try{& $action; $notice.Text='Request handed to Cafe. Refresh to check the resulting state.'; & $load}
+            try{
+                if($closeFirst){$form.Close()}
+                & $action
+                if($closeAfter){$form.Close()}
+                elseif(-not $closeFirst){$notice.Text='Request handed to Cafe. Check the resulting state.'; & $load}
+            }
             catch{$notice.Text='Cafe could not complete the request. No success was assumed.'}
         }.GetNewClosure())
         [void]$footer.Controls.Add($button)
@@ -139,7 +155,8 @@ function New-CafeCenterForm {
 }
 if(-not $NoShow){
     $root=Join-Path ([Environment]::GetFolderPath([Environment+SpecialFolder]::LocalApplicationData)) 'CafeLauncher'
-    $read={Get-CafeCenterInventory -Root $root}.GetNewClosure()
+    $reader=Get-Command Get-CafeCenterInventory -CommandType Function
+    $read={& $reader -Root $root}.GetNewClosure()
     $view=New-CafeCenterForm -Inventory $read -Actions $(if($LocalActions){$LocalActions}else{@{}})
     try{[void]$view.Form.ShowDialog()}finally{$view.Form.Dispose()}
 }

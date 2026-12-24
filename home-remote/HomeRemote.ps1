@@ -2637,6 +2637,25 @@ function Complete-HomeManagedStarterQuit($Route,$Ticket,[hashtable]$State,[bool]
     }catch{}
 }
 
+# BEGIN SHARED CONTROL CENTER HOST
+function Open-CafePinnedControlCenter($Actions){
+ $p=Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) 'CafeLauncher\ControlCenter\CafeControlCenter.ps1'
+ for($a=$p;$a;$a=[IO.Path]::GetDirectoryName($a)){
+  if([IO.File]::GetAttributes($a) -band [IO.FileAttributes]::ReparsePoint){throw 'Redirected Control Center.'}
+ }
+ $f=[IO.File]::OpenRead($p)
+ try{
+  if($f.Length -lt 1 -or $f.Length -gt 128KB){throw 'Invalid Control Center size.'}
+  $rd=[IO.StreamReader]::new($f,[Text.UTF8Encoding]::new($false,$true),$false)
+  try{$s=$rd.ReadToEnd().Replace(([string][char]13+[char]10),[string][char]10)}finally{$rd.Dispose()}
+ }finally{$f.Dispose()}
+ $sha=[Security.Cryptography.SHA256]::Create()
+ try{$h=[BitConverter]::ToString($sha.ComputeHash([Text.Encoding]::UTF8.GetBytes($s))).Replace('-','').ToLowerInvariant()}finally{$sha.Dispose()}
+ if($h -cne '616513e24ec7149e2dcebb7efa60b131769786073025750ad56cfc752acdc8d1'){throw 'Unverified Control Center.'}
+ & ([scriptblock]::Create($s)) -LocalActions $Actions
+}
+# END SHARED CONTROL CENTER HOST
+
 function Show-HomeAgentTray($Managed) {
     if(-not [Environment]::UserInteractive -or [Diagnostics.Process]::GetCurrentProcess().SessionId -eq 0){return}
     if(-not (Test-HomeMode) -or -not (Test-Path -LiteralPath $configPath -PathType Leaf)){return}
@@ -2752,6 +2771,7 @@ Invoke-HomeAgentWork $shared $signal $managedWorker
         $trayStatusItem.Enabled=$false
         $pause=$menu.Items.Add('Pause')
         $settingsItem=$menu.Items.Add('Settings...')
+        $controlCenterItem=$menu.Items.Add('Control Center')
         $openDashboard=$menu.Items.Add('Open dashboard')
         $openLogs=$menu.Items.Add('Open logs')
         $sendErrorReport=$menu.Items.Add('Send error report...')
@@ -2801,6 +2821,20 @@ Invoke-HomeAgentWork $shared $signal $managedWorker
                 $quit.Enabled=$true
                 if($armStarterItem){$armStarterItem.Enabled=($starterUI.Ready -and -not $state.Paused)}
             }
+        })
+        $controlCenterItem.Add_Click({
+            try{
+                $idleProbe=Get-Command Test-HomeAgentCS2Session -CommandType Function
+                $actions=@{
+                    HomeSettings={$settingsItem.PerformClick()}.GetNewClosure()
+                    Pause={$pause.PerformClick()}.GetNewClosure()
+                    Quit={
+                        if($state.ManagedInFlight -or $state.AdvancedBusy -or (& $idleProbe)){throw 'Wait for the active job or CS2.'}
+                        $quit.PerformClick()
+                    }.GetNewClosure()
+                }
+                Open-CafePinnedControlCenter $actions
+            }catch{[void][Windows.Forms.MessageBox]::Show('The matching Control Center is not available. Cafe and its startup settings were not changed.','Cafe Control Center')}
         })
         $openDashboard.Add_Click({
             try{
