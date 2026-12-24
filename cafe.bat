@@ -69,12 +69,12 @@ function Get-CafeInstalledRedirect([string]$Root,[string]$Owner){
     $homeMarker=Join-Path $Root 'github-home-active.v1'
     $core=Join-Path $Root 'github-core-portable-redirect.v1'
     $coreState=Join-Path $Root 'github-core-state.v1'
-    foreach($barrier in @('github-home-handoff.pending','github-home-controller-rebind.v2','desktop-handoff-in-doubt.json','desktop-local-in-doubt.lock')){
+    foreach($barrier in @('github-core-entry-maintenance.v1','github-home-handoff.pending','github-home-controller-rebind.v2','desktop-handoff-in-doubt.json','desktop-local-in-doubt.lock')){
         if(Test-CafeRedirectMarker (Join-Path $Root $barrier)){throw 'Cafe managed maintenance or recovery is pending.'}
     }
     $hasHome=Test-CafeRedirectMarker $homeMarker
     $hasCore=Test-CafeRedirectMarker $core
-    if(-not $hasHome -and -not $hasCore){return}
+    if(-not $hasHome -and -not $hasCore){if(Test-CafeRedirectMarker $coreState){throw 'Managed Core entry binding is missing.'};return}
     if(($hasHome -and ($hasCore -or (Test-CafeRedirectMarker $coreState))) -or
        ($hasCore -and -not (Test-CafeRedirectMarker $coreState))){throw 'Conflicting Cafe enrollments.'}
     $receipt=$null;$entry=$null
@@ -124,7 +124,8 @@ function Start-CafeInstalledRedirectRoute($Route) {
     if($Route.Family -ceq 'Home'){
         Start-Process -FilePath $Route.Path -ArgumentList '--home-desktop' -WorkingDirectory ([IO.Path]::GetDirectoryName($Route.Path)) -WindowStyle Normal -Wait -ErrorAction Stop
     }elseif($Route.Family -ceq 'Core'){
-        Start-Process -FilePath $Route.Path -WorkingDirectory ([IO.Path]::GetDirectoryName($Route.Path)) -WindowStyle Hidden -Wait -ErrorAction Stop
+        $child=Start-Process -FilePath $Route.Path -WorkingDirectory ([IO.Path]::GetDirectoryName($Route.Path)) -WindowStyle Hidden -Wait -PassThru -ErrorAction Stop
+        try{if($child.ExitCode -ne 0){throw 'Managed Core entry did not complete.'}}finally{$child.Dispose()}
     }else{throw 'Unverified Cafe route family.'}
 }
 function Invoke-CafeInstalledRedirect {

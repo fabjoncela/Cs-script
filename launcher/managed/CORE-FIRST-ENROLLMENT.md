@@ -119,7 +119,7 @@ When an old portable BAT accepts **Update â†’ Yes**, it gets the compatible
 launcher. If the current Windows account already has the protected verified
 Managed Cafe route, the BAT opens that official copy instead of its embedded UI.
 If it has never enrolled, the portable BAT remains portable. The first setup
-above creates the protected route binding and Desktop shortcut; a generic old
+above creates the protected route binding and Desktop shortcut; a missing or damaged Core binding must stop rather than open a duplicate portable UI. Use the official Desktop shortcut, or request independently verified repair. A generic old
 BAT update cannot authorize a first enrollment by itself. Home Mode is separate.
 
 The new setup, update, Windows rollback, and actual updated BAT redirect passed
@@ -160,3 +160,17 @@ Invoke-CafeTrustedCoreSetupUpdate -ArchivePath $archive -ProofPath $proof -Versi
 The repair reconstructs the original independently verified stable entry,
 checks installed files and the active retained runtime, and commits only the
 protected redirect record. If any check fails, leave the installation alone.
+
+A deleted shortcut, an unsafe Desktop, or an unrelated existing Cafe.lnk can leave
+the verified installation intact but without its expected shortcut. Do not
+reinstall or replace an unrelated link. The newer reviewed operator source
+supports explicit -RepairPortableRedirect -RepairDesktopShortcut -Confirm
+after independently verifying the exact setup that assembled the current
+stable entry (including any later entry maintenance), using its original
+enrollment policy and the retained runtime proof. For a maintained entry,
+supply the exact original -EnrollmentVersion and -EnrollmentSourceSha together,
+not the current runtime release. It refuses maintenance
+pending recovery, reports shortcut Created / AlreadyCurrent / ShortcutConflict
+or another specific failure, and never needs an old portable BAT. The historical
+module hash in the .24.2 instructions above does not authorize this newer
+operator code; obtain an independently authenticated reviewed operator first.
