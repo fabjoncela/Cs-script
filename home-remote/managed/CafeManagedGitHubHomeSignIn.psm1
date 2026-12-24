@@ -744,6 +744,20 @@ function Test-CafeHomeStarterBlocksStartupOff($Context){
         return $false
     }catch{return $true}
 }
+function Get-CafeCommittedGitHubHomeStartupPreference {
+    param([Parameter(Mandatory)][string]$PairedUserSid,
+          [Parameter(Mandatory)][ValidatePattern('\A[a-f0-9]{64}\z')][string]$AuthenticatedControllerSha256)
+    try{
+        if(-not(Test-CafeHomeHandoffOwner $PairedUserSid) -or $env:CAFE_LAUNCHER_TEST_MODE -ceq '1'){return 'StartupChoiceNotVerified'}
+        $context=Get-CafeHomeSignInJournalContext
+        $path=Join-Path $context.Root 'github-home-startup-preference.v1'
+        & $script:Core {param($p) Assert-CafeManagedPath $p -MayBeMissing} $path
+        if(-not [IO.File]::Exists($path)){return 'Enabled'}
+        $id=Get-CafeLocalControllerConsentIdentity $PairedUserSid $AuthenticatedControllerSha256
+        return Invoke-CafeHomeStartupPreferenceTransition $id.Context.Root $PairedUserSid $id.Pair $AuthenticatedControllerSha256 Read ([DateTime]::UtcNow.Ticks)
+    }catch{return 'StartupChoiceNotVerified'}
+}
+
 function Set-CafeCommittedGitHubHomeStartupPreference {
     [CmdletBinding(SupportsShouldProcess,ConfirmImpact='High')]
     param([Parameter(Mandatory)][string]$PairedUserSid,
@@ -3215,6 +3229,9 @@ function Invoke-CafePublishedHomeControllerRebind {
             if($gateStatus.Reason -cne 'Ready'){Write-CafeHomeControllerMaintenanceDiagnostic $context $Operation 'IdleGate' $gateStatus.Reason $gateStatus.Failure}
             return $result
         }
+        $step='StartupPreference'
+        $startup=Get-CafeCommittedGitHubHomeStartupPreference -PairedUserSid $PairedUserSid -AuthenticatedControllerSha256 $PreviousControllerSha256
+        if($startup -cne 'Enabled'){Write-CafeHomeControllerMaintenanceDiagnostic $context $Operation $step 'EnableHomeStartupFirst';return 'EnableHomeStartupFirst'}
         $step='StarterBinding'
         if(-not (Test-CafeControllerReplacementPreservesStarter $context.Root $PairedUserSid)){
             Write-CafeHomeControllerMaintenanceDiagnostic $context $Operation $step 'StarterRebindRequired'
@@ -3409,4 +3426,4 @@ function Start-CafeCommittedGitHubStarter([string]$Owner,[string]$Controller,[sw
     finally{if($lock){$lock.Dispose()};if($pairFile){$pairFile.Dispose()};if($held){$held.Dispose()};if($dispatch){$dispatch.Dispose()}}
 }
 
-Export-ModuleMember -Function Invoke-CafePublishedHomeSwitchAfterLocalQuit,Invoke-CafeGitHubHomeSignInRoute,Connect-CafePublishedHomeSignIn,Invoke-CafePublishedHomeFirstSwitch,Invoke-CafeVerifiedHomeCheckInProbe,Open-CafeCommittedGitHubHomeAtSignIn,Invoke-CafeCommittedGitHubHomeAtSignIn,Invoke-CafePublishedHomeControllerRebind,Request-CafeLocalHomeRollbackTrial,Invoke-CafeCommittedGitHubHomeDesktop,Install-CafeCommittedGitHubHomeDesktopShortcut,Test-CafeLocalControllerMaintenanceConsent,Set-CafeLocalControllerMaintenanceConsent,Request-CafeCommittedGitHubHomeLocalStart,Request-CafeCommittedGitHubHomeLocalQuit,Request-CafeCommittedGitHubHomeLocalControl,Set-CafeCommittedGitHubHomeStartupPreference
+Export-ModuleMember -Function Invoke-CafePublishedHomeSwitchAfterLocalQuit,Invoke-CafeGitHubHomeSignInRoute,Connect-CafePublishedHomeSignIn,Invoke-CafePublishedHomeFirstSwitch,Invoke-CafeVerifiedHomeCheckInProbe,Open-CafeCommittedGitHubHomeAtSignIn,Invoke-CafeCommittedGitHubHomeAtSignIn,Invoke-CafePublishedHomeControllerRebind,Request-CafeLocalHomeRollbackTrial,Invoke-CafeCommittedGitHubHomeDesktop,Install-CafeCommittedGitHubHomeDesktopShortcut,Test-CafeLocalControllerMaintenanceConsent,Set-CafeLocalControllerMaintenanceConsent,Request-CafeCommittedGitHubHomeLocalStart,Request-CafeCommittedGitHubHomeLocalQuit,Request-CafeCommittedGitHubHomeLocalControl,Set-CafeCommittedGitHubHomeStartupPreference,Get-CafeCommittedGitHubHomeStartupPreference

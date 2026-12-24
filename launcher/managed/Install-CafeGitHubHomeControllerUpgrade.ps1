@@ -35,6 +35,9 @@ if($UseLocalMaintenanceConsent){
 }elseif(-not $PSCmdlet.ShouldProcess('Paired Home controller',$approval)){return 'NotAuthorized'}
 $proof=$null
 if($Operation -cin @('Stage','StageAndCheck')){
+    Import-Module (Join-Path $PSScriptRoot '../../home-remote/managed/CafeManagedGitHubHomeSignIn.psm1') -DisableNameChecking
+    if((Get-CafeCommittedGitHubHomeStartupPreference -PairedUserSid $PairedUserSid -AuthenticatedControllerSha256 $PreviousControllerSha256) -cne 'Enabled'){return 'EnableHomeStartupFirst'}
+
     try{
         $core=Import-Module (Join-Path $PSScriptRoot '../../home-remote/managed/CafeManagedCore.psm1') -PassThru -DisableNameChecking
         $new=& $core {param($v) Get-CafeManagedVersion $v} $Version
