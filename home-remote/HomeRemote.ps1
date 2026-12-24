@@ -2541,7 +2541,8 @@ function New-HomeLocalMaintenanceQuitSignal($Managed,[string]$Sid,[long]$Started
     }catch{return}
 }
 
-function Request-HomeGitHubIdleYield($Managed,$State,$View,$Wake,$Context,[switch]$LocalQuit) {
+function Request-HomeGitHubIdleYield($Managed,$State,$View,$Wake,$Context,[switch]$LocalQuit,[hashtable]$LocalQuitResult) {
+    if($LocalQuitResult){$LocalQuitResult.Code='Refused'}
     if(-not $Managed -or -not $Managed['GitHubStartupOnly'] -or
        (-not $LocalQuit -and (-not $Managed.GitHubBoot.PSObject.Properties['IdleUpdatePoll'] -or
        $Managed.GitHubBoot.IdleUpdatePoll -isnot [scriptblock])) -or
@@ -2556,7 +2557,7 @@ function Request-HomeGitHubIdleYield($Managed,$State,$View,$Wake,$Context,[switc
             if($available -isnot [bool] -or -not $available){return}
         }
         $activity=Enter-HomeManagedActivity $Managed
-        if(-not $activity){return}
+        if(-not $activity){if($LocalQuitResult){$LocalQuitResult.Code='ActivityBusy'};return}
         $sessionFile=Join-Path $Managed.Root 'desktop-session.lock'
         try{
             $attrs=[IO.File]::GetAttributes($sessionFile)
@@ -2577,11 +2578,33 @@ function Request-HomeGitHubIdleYield($Managed,$State,$View,$Wake,$Context,[switc
             # sees Quitting before either lock is released.
             $State.Quitting=$true;$State.Ready=$false;$State.YieldForUpdate=(-not $LocalQuit)
         }finally{[Threading.Monitor]::Exit($State.SyncRoot)}
+        if($LocalQuitResult){$LocalQuitResult.Code='Accepted'}
         if($LocalQuit){Write-HomeGitHubTrayTrialDiagnostic $Managed LocalQuit Accepted}
         [void]$Wake.Set()
         $Context.ExitThread()
-    }catch{}
+    }catch{if($LocalQuitResult){$LocalQuitResult.Code='GuardException'}}
     finally{if($desktop){$desktop.Dispose()};if($activity){$activity.Dispose()}}
+}
+
+function Update-HomeLocalMaintenanceQuit($Managed,$State,$View,$Wake,$Context,[hashtable]$Request,[long]$Now,[bool]$SignalReceived) {
+    # A one-shot local event can arrive during the short poll activity lock.
+    # Retry only that exact busy gate, for a bounded time in this agent instance.
+    # A changed job, game, desktop or permission guard cancels the request.
+    if($SignalReceived -and -not $Request.Pending){
+        $Request.Pending=$true
+        $Request.Deadline=$Now+15000
+    }
+    if(-not $Request.Pending){return}
+    if($Now -ge $Request.Deadline){
+        $Request.Pending=$false
+        Write-HomeGitHubTrayTrialDiagnostic $Managed LocalQuit ActivityTimeout
+        return
+    }
+    $outcome=@{Code='Refused'}
+    Request-HomeGitHubIdleYield $Managed $State $View $Wake $Context -LocalQuit -LocalQuitResult $outcome
+    if($outcome.Code -ceq 'ActivityBusy'){return}
+    $Request.Pending=$false
+    if($outcome.Code -cne 'Accepted'){Write-HomeGitHubTrayTrialDiagnostic $Managed LocalQuit $outcome.Code}
 }
 
 function Get-HomeManagedStarterLifecycle($Managed) {
@@ -2812,6 +2835,8 @@ Invoke-HomeAgentWork $shared $signal $managedWorker
         $timer=[Windows.Forms.Timer]::new()
         $timer.Interval=1000
         $idleUpdateClock=[Diagnostics.Stopwatch]::StartNew()
+        $localQuitClock=[Diagnostics.Stopwatch]::StartNew()
+        $localQuitRequest=@{Pending=$false;Deadline=[long]0}
         $starterClock=[Diagnostics.Stopwatch]::StartNew()
         $timer.Add_Tick({
             if($pending.IsCompleted){
@@ -2830,8 +2855,8 @@ Invoke-HomeAgentWork $shared $signal $managedWorker
                 $armStarterItem.Enabled=($starterUI.Ready -and -not $state.Paused -and -not $state.AdvancedBusy -and -not $state.ManagedInFlight)
                 $quit.Text=if($starterUI.Ticket){'Quit until next sign-in'}else{'Quit until sign-in or Start agent'}
             }
-            if($localQuitSignal -and $localQuitSignal.WaitOne(0)){
-                Request-HomeGitHubIdleYield $Managed $state $settingsItem $wake $context -LocalQuit
+            if($localQuitSignal){
+                Update-HomeLocalMaintenanceQuit $Managed $state $settingsItem $wake $context $localQuitRequest $localQuitClock.ElapsedMilliseconds ($localQuitSignal.WaitOne(0))
             }
             if($Managed -and $Managed['GitHubStartupOnly'] -and $idleUpdateClock.ElapsedMilliseconds -ge 15000){
                 $idleUpdateClock.Restart()
