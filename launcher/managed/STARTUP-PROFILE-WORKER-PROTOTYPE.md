@@ -23,8 +23,7 @@ partial result was committed. The observed approximate 500 ms reduction
 is a **mock profile freshness improvement hypothesis**, not real installed
 startup, native proof time, or physical first paint.
 
-Reproduce with `powershell.exe -NoProfile -NonInteractive -ExecutionPolicy
-Bypass -File tools/Test-CafeStartupProfileWorkerPrototype.ps1` on a
+Reproduce with `powershell.exe -NoProfile -NonInteractive -File tools/Test-CafeStartupProfileWorkerPrototype.ps1` on a
 disposable native test machine/checkout. It wraps Start/Receive/Remove-Job
 only in the fixture scope; no production loader reference or BAT edit.
 
@@ -75,3 +74,44 @@ stricter than the current separate per-request/read timeouts and must be
 reviewed as a deliberate fail-closed compatibility change, not silently
 alter retries. No replacement of current startup worker until native
 production-equivalent tests prove all paths. No production loader reference.
+
+
+### Independent isolation/privacy review before implementation
+
+A separate read-only reviewer verified that these files have no production
+references. The loopback transport does not yet prove actual TLS handshake,
+certificate/hostname validation, DNS/TLS stall, normal proxy and integrated
+Windows authentication behavior, or UI close. Retain the existing exact
+allowed HTTPS origins/ports and fixed expected path families; explicitly
+reject userinfo, unexpected query/secret input, and all redirects even to a
+same host. Keep fixed User-Agent, Accept and no-cache headers. Preserve
+standard certificate/hostname checks; never add custom permissive
+validation. Disable cookies and default/ambient credentials, do not add
+authorization headers or proxy credential fallback. Validate true system
+TLS policy and current platform compatibility without changing static
+ServicePointManager. The actual startup implementation must retain normal
+verified transport behavior or fail closed to reviewed existing worker,
+not downgrade hosts, proof or authentication.
+
+Use a closed result DTO of exact snapshot bytes/verified revision and
+bounded stage/status only, never serialize credential/session/global data,
+full URLs, response bodies in diagnostic text, or raw network exceptions.
+A runspace shares environment and static assemblies; unlike a process it
+is not an isolation/security sandbox. Execute only the fixed pure read
+closure already supplied to the existing worker, not settings/credential/
+task/write logic. Require same snapshot revision/hash + fresh UI token
+before any existing commit. No mirror or retry after cancellation or
+invalidated generation.
+
+The prototype's fixture Remove-Job can synchronously Stop/Dispose for
+controlled cleanup; **do not use that on the production UI thread**. UI
+FormClosed invalidates current generation first and requests cancellation
+off UI, returns/close without waiting, retains sole worker ownership until
+bounded acknowledgment, then disposes off UI; no overlapping new request
+or stale callback, no force-stop of current UI process. Test actual form
+close vs completion race, 2/3 partial backend then mirror fallback,
+cancel during DNS/TLS and slow headers/body, true HTTPS with trusted,
+untrusted and mismatched fixture certificate, hostile proxy and total
+workflow deadline. No live user URLs/credentials or security bypass.
+Only after these native isolated acceptance tests and explicit reviewed
+integration may the candidate replace the current process worker.
