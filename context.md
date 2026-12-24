@@ -783,3 +783,21 @@ it is not a released or installed .24.8 feature.
 - **Startup performance:** [Managed Home .18 read-only checkpoint](launcher/managed/HOME-18-STARTUP-CHECKPOINT.md) records current fresh Agent, previous native dispatch stage values and an optional first-paint/profile-freshness measurement plan. There is no measured actual .18 UI first-paint or wall-clock startup yet. Keep proof/security before dispatch, pending edits safe and future pure-read worker optimization separate from release/maintenance changes.
 
 All component families remain distinct. Public Web Runner is not changed by these source/test activities. Preserve ASCII Cafe spelling.
+
+## Managed graphics helper retention
+
+The verified Core/Home launcher pins the graphics helper Git blob and the
+immutable source commit containing that exact helper. Its per-user cache is
+digest-scoped (`graphics-module-<Git blob SHA>.ps1`); the old shared public Web
+Runner warmup cache can seed a scope only when its held bytes match the exact
+pin. A retained runtime never fetches its helper from mutable main. A cold
+scope uses the fixed immutable source, existing bounded HTTPS reader, exact
+pin, syntax validation and atomic replacement. At managed action execution
+the helper is read under a shared-read-only file lease and parsed from the
+exact verified bytes, rather than executing a later pathname selection.
+Current public Web Runner updater, legacy warmup path/literal and portable
+action dispatch are not changed. Old immutable releases cannot retroactively
+receive this correction; their old helper may still need the exact shared
+cache. Native historical/current isolated fixture covers parallel scopes and
+same-digest acquisition, offline rollback, owner mismatch, tamper refusal and
+exact immutable repair without sending real commands or network requests.
