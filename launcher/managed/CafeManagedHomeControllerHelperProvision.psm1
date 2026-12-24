@@ -385,7 +385,7 @@ function Find-CafeScheduledControllerReview($Policy){
                 foreach($path in $Policy.Paths.Keys){
                     if((& $core {param($p) Get-CafeManagedSHA (Read-CafeManagedBytes $p 64KB)} $path) -cne $Policy.Paths[$path]){return $false}
                 }
-                foreach($leaf in @('github-home-controller-intent.v1','github-home-controller-claim.v1','github-home-controller-helper-migration.v1','github-home-controller-rebind.v2','github-home-handoff.pending')){
+                foreach($leaf in @('github-home-controller-intent.v1','github-home-controller-claim.v1','github-home-controller-helper-migration.v1','github-home-controller-rebind.v2','github-home-controller-rebind.v3','github-home-controller-rebind.v4','github-home-handoff.pending')){
                     $path=Join-Path $Policy.Root $leaf
                     & $core {param($p) Assert-CafeManagedPath $p -MayBeMissing} $path
                     if([IO.File]::Exists($path)){return $false}

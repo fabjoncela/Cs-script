@@ -250,7 +250,7 @@ function Invoke-CafeNativeControllerMaintenanceHelperFromIntent {
                -not(Test-CafeControllerAutoPreservesControlCenter $context.Root) -or
                (& $sessions {Get-CafeObservedInteractiveSession}) -cne 'SingleObservedInteractiveSession' -or
                -not (& $life {param($sid) Test-CafeInitialOwnerAgentGates $sid} $c.Owner)){return}
-            foreach($barrier in @('github-home-handoff.pending','github-home-controller-rebind.v2')){
+            foreach($barrier in @('github-home-handoff.pending','github-home-controller-rebind.v2','github-home-controller-rebind.v3','github-home-controller-rebind.v4')){
                 if(Test-Path -LiteralPath (Join-Path $context.Root $barrier)){return}
             }
             @{Record=$r;ObservedRoute=$journal.after;Pair=$pair}

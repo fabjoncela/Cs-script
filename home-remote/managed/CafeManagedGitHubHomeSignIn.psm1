@@ -797,7 +797,7 @@ function Set-CafeCommittedGitHubHomeStartupPreference {
         if(-not $PSCmdlet.ShouldProcess('Verified current Windows Home pairing',($Mode+' automatic sign-in startup; existing Agent and pairing are unchanged'))){return 'NotAuthorized'}
         $activity=Enter-CafeManagedActivityFence -Root $id.Context.Root
         if(-not $activity -or -not (Test-CafeManagedCS2Idle) -or -not (Test-CafeGitHubHomeDesktopFree $id.Context.Root)){return 'Deferred'}
-        foreach($leaf in @('github-home-handoff.pending','github-home-controller-rebind.v2')){
+        foreach($leaf in @('github-home-handoff.pending','github-home-controller-rebind.v2','github-home-controller-rebind.v3','github-home-controller-rebind.v4')){
             $guard=Join-Path $id.Context.Root $leaf
             & $script:Core {param($p) Assert-CafeManagedPath $p -MayBeMissing} $guard
             if([IO.File]::Exists($guard)){return 'RecoveryRequired'}
@@ -1451,10 +1451,21 @@ if($controller){
     @{Poll=$poll;Close=$close;ControllerOffer={return $monitor.ControllerOffer}.GetNewClosure()}
 }
 
+function Test-CafeControllerV4Pending([string]$ManagedRoot){
+    try{
+        foreach($leaf in @('github-home-handoff.pending','github-home-controller-rebind.v4')){
+            $path=Join-Path $ManagedRoot $leaf
+            & $script:Core {param($p) Assert-CafeManagedPath $p -MayBeMissing} $path
+            if([IO.File]::Exists($path) -or [IO.Directory]::Exists($path)){return $true}
+        }
+        return $false
+    }catch{return $true}
+}
 function Get-CafeStarterIdleMonitorPolicy($Boot){
     $f=$null;$p=$null;$r=$null
     try{
         $h=[IO.Path]::GetDirectoryName($Boot.HandoffLock.Name)
+        if(Test-CafeControllerV4Pending $h){return}
         $root=Join-Path $h 'HomeStarter'
         $remote=Join-Path ([IO.Path]::GetDirectoryName($h)) 'HomeRemote'
         $enrolled=Join-Path $root 'starter-enrollment.v1'
@@ -1483,6 +1494,7 @@ function Invoke-CafeCommittedStarterMaintenance($Boot){
            ($Boot.PSObject.Properties['UpdateTrial'] -and $Boot.UpdateTrial) -or
            ($Boot.PSObject.Properties['ControllerReview'] -and $Boot.ControllerReview)){return 'Deferred'}
         $managedHomeRoot=[IO.Path]::GetDirectoryName($Boot.HandoffLock.Name)
+        if(Test-CafeControllerV4Pending $managedHomeRoot){return 'RecoveryRequired'}
         $root=Join-Path $managedHomeRoot 'HomeStarter'
         $remote=Join-Path ([IO.Path]::GetDirectoryName($managedHomeRoot)) 'HomeRemote'
         $approved=Join-Path $root 'starter-enrollment.v1'
@@ -1637,6 +1649,7 @@ function Invoke-CafeManagedStarterFirstUseSettings($Boot,$Parent,[switch]$Prepar
            -not (& $Boot.StillOwnsRoute) -or -not (Test-CafeHomeHandoffOwner $Boot.Record.owner)){return 'NotAuthorized'}
         $context=Get-CafeHomeSignInJournalContext
         if($Boot.HandoffLock.Name -ine (Join-Path $context.Root 'github-home-handoff.lock')){return 'NotAuthorized'}
+        if(Test-CafeControllerV4Pending $context.Root){return 'RecoveryRequired'}
         if((Get-CafeHomeStartupPreferenceFromBoot $Boot Read) -cne 'Enabled'){return 'StartupDisabled'}
         $remote=Join-Path ([IO.Path]::GetDirectoryName($context.Root)) 'HomeRemote'
         $root=Join-Path $context.Root 'HomeStarter'
@@ -1789,6 +1802,7 @@ function New-CafeHomeStarterTrayLifecycle($Boot){
     try{
         if(-not $Boot -or $Boot.Status -cne 'BootRuntimeVerifiedHeld' -or -not (& $Boot.StillOwnsRoute)){return}
         $managedHomeRoot=[IO.Path]::GetDirectoryName($Boot.HandoffLock.Name)
+        if(Test-CafeControllerV4Pending $managedHomeRoot){return 'RecoveryRequired'}
         $remote=Join-Path ([IO.Path]::GetDirectoryName($managedHomeRoot)) 'HomeRemote'
         $root=Join-Path $managedHomeRoot 'HomeStarter'
         $enrolled=Join-Path $root 'starter-enrollment.v1'
@@ -1872,6 +1886,7 @@ function Invoke-CafeManagedStarterRetirementSettings($Boot,$Parent,[ValidateSet(
            $env:CAFE_LAUNCHER_TEST_MODE -ceq '1'){return 'NotAuthorized'}
         if(-not (Test-CafeHomeHandoffOwner $Boot.Record.owner)){return 'NotAuthorized'}
         $home=[IO.Path]::GetDirectoryName($Boot.HandoffLock.Name)
+        if(Test-CafeControllerV4Pending $home){return 'RecoveryRequired'}
         $root=Join-Path $home 'HomeStarter'
         $remote=Join-Path ([IO.Path]::GetDirectoryName($home)) 'HomeRemote'
         $core=$script:Core;$runtime=$script:GitHubRuntime
@@ -2608,7 +2623,7 @@ function Install-CafeCommittedGitHubHomeDesktopShortcut {
         $context=Get-CafeHomeSignInJournalContext
         $activity=Enter-CafeManagedActivityFence -Root $context.Root
         if(-not $activity -or -not (Test-CafeManagedCS2Idle) -or -not (Test-CafeGitHubHomeDesktopFree $context.Root)){return 'Deferred'}
-        foreach($leaf in @('github-home-handoff.pending','github-home-controller-rebind.v2')){
+        foreach($leaf in @('github-home-handoff.pending','github-home-controller-rebind.v2','github-home-controller-rebind.v3','github-home-controller-rebind.v4')){
             $guard=Join-Path $context.Root $leaf
             & $script:Core {param($p) Assert-CafeManagedPath $p -MayBeMissing} $guard
             if([IO.File]::Exists($guard)){return 'RecoveryRequired'}
@@ -3096,6 +3111,60 @@ function New-CafeGitHubHomeControllerRebindPlan($Context,[string]$Owner,[string]
 
 # The deployment adapter must hold the native handoff and activity locks and
 # verify the task is idle. Both controllers honor this pending marker on boot.
+# Strict native one-use V4 stage adapter. Unreachable from ordinary Stage,
+# Restore or the old native helper. The future independently verified
+# companion producer and operational native helper must pass the existing
+# parked-process/route/Starter/CS2/desktop/consent gates first.
+function Invoke-CafeControllerV4NativeOneUseStage($Context,[IO.FileStream]$Handoff,[IO.FileStream]$Center,$Record,$Claim,$Review,$VerifiedCompanion,$PairWitness,$FourTargetPlan,[string]$ObservedRoute,[scriptblock]$Gate){
+    try{
+        $local=[Environment]::GetFolderPath([Environment+SpecialFolder]::LocalApplicationData)
+        if(-not $Context -or $Context.Root -ine (Join-Path $local 'CafeLauncher\Managed') -or
+           -not $Handoff.CanWrite -or $Handoff.Name -ine (Join-Path $Context.Root 'github-home-handoff.lock')){return 'V4NativeNotAuthorized'}
+        $centerPath=Join-Path ([IO.Path]::GetDirectoryName($Context.Root)) 'ControlCenter\install.lock'
+        if(-not $Center.CanWrite -or $Center.Name -ine $centerPath -or
+           $Record.schema -ne 3 -or $Review.Status -cne 'ControllerMaintenanceInputsVerifiedHeld' -or
+           $VerifiedCompanion.Status -cne 'IndependentCompanionProofVerifiedHeld' -or $Claim.Status -cne 'LocalHandoffPlanOnly' -or
+           $Claim.Id -cnotmatch '\A[a-f0-9]{32}\z' -or $Claim.Owner -cne $Record.owner -or $Claim.CurrentSha -cne $Record.controller -or
+           $Review.CurrentSha -cne $Claim.CurrentSha -or $Review.ControllerSha -cne $Claim.CandidateSha -or $Review.Version -cne $Claim.CandidateVersion -or
+           $Review.SourceSha -cne $Claim.CandidateSource -or $Claim.Native.HelperSha -cne $Review.CurrentHelperSha -or
+           $PairWitness.Owner -cne $Claim.Owner -or $PairWitness.Session -ne $Claim.SessionId -or
+           $PairWitness.Original.Id -ne $Claim.Native.OriginalId -or $PairWitness.Original.Started -ne $Claim.Native.OriginalStarted -or
+           $PairWitness.Worker.Id -ne $Claim.Native.WorkerId -or $PairWitness.Worker.Started -ne $Claim.Native.WorkerStarted -or
+           -not $PairWitness.Original.Process.HasExited -or -not $PairWitness.Worker.Process.HasExited){return 'V4NativeNotAuthorized'}
+        if(-not(Test-CafeHomeHandoffOwner $Claim.Owner) -or -not(Test-CafeHomeSignInGate $Gate) -or
+           -not(Test-CafeLocalControllerConsentReceipt $Context $Claim.Owner $Claim.Pair) -or
+           -not(Test-CafeControllerReplacementPreservesStarter $Context.Root $Claim.Owner) -or
+           -not(Test-CafeManagedCS2Idle) -or -not(Test-CafeGitHubHomeDesktopFree $Context.Root)){return 'V4NativeNotIdle'}
+        $parentRow=Get-CimInstance Win32_Process -Filter ('ProcessId='+$PID) -ErrorAction Stop
+        $parent=Get-Process -Id ([int]$parentRow.ParentProcessId) -ErrorAction Stop
+        try{
+            $helper=Join-Path $Context.Root 'controller-maintenance\CafeHomeControllerMaintenanceHelper.exe'
+            if($parent.Path -ine $helper -or $parent.SessionId -ne $Claim.SessionId -or
+               (Invoke-CimMethod -InputObject $parentRow -MethodName GetOwnerSid -ErrorAction Stop).Sid -cne $Claim.Owner -or
+               (Get-FileHash -LiteralPath $helper -Algorithm SHA256).Hash.ToLowerInvariant() -cne $Review.CurrentHelperSha){return 'V4NativeNotAuthorized'}
+        }finally{$parent.Dispose()}
+        $task=Get-ScheduledTask -TaskName CafeLauncherHomeRemote -TaskPath '\' -ErrorAction Stop
+        if($task.State -ne 'Ready' -or @($task.Actions).Count -ne 1 -or
+           $task.Actions.Execute -ine (Join-Path $Context.Root 'entry\CafeManagedUpdateHost.exe') -or $task.Actions.Arguments -cne '--home-sign-in' -or
+           (Get-Process -Name cs2,CafeManagedUpdateHost -ErrorAction SilentlyContinue)){return 'V4NativeNotIdle'}
+        $v4=Import-Module (Join-Path $PSScriptRoot '../../launcher/managed/CafeManagedHomeControllerCenterRebind.psm1') -PassThru -DisableNameChecking
+        $plan=& $v4 {param($r,$h,$c,$o,$p,$route,$prev,$four,$review,$cc,$g) New-CafeCenterV4Plan $r $h $c $o $p $route $prev $four $review $cc $g} $Context.Root $Handoff $Center $Claim.Owner $Claim.Pair $ObservedRoute $Claim.CurrentSha $FourTargetPlan $Review $VerifiedCompanion $Gate
+        if(-not $plan -or $plan.Status -cne 'StrictV4ReviewPlanOnly' -or -not(Test-CafeHomeSignInGate $Gate)){return 'V4CompatibilityRequired'}
+        $auto=Import-Module (Join-Path $PSScriptRoot '../../launcher/managed/CafeManagedHomeControllerAutoState.psm1') -PassThru -DisableNameChecking
+        # Re-authenticate the exact existing maintenance-specific ack/claim
+        # before the future one-use stage. Do not consume it while the V4
+        # native boot/old-health finalizer is not connected.
+        $allowed=& $auto {param($r,$h,$id,$o,$p,$prev,$route,$version,$source,$candidate) Test-CafeControllerAutoClaimForStage $r $h $id $o $p $prev $route $version $source $candidate} $Context.Root $Handoff $Claim.Id $Claim.Owner $Claim.Pair $Claim.CurrentSha $ObservedRoute $Claim.CandidateVersion $Claim.CandidateSource $Claim.CandidateSha
+        if($allowed -isnot [bool] -or -not $allowed){return 'V4NativeClaimRejected'}
+        # Next reviewed adapter must perform Use-CafeControllerAutoClaimForStage
+        # and exact V4 journal publication under these same held locks, with
+        # the claim ID bound into the journal. This source has no authorized
+        # operational helper marker or native trial finalizer; leave claim
+        # and all installed bytes untouched rather than create a one-shot
+        # receipt with no safe continuation.
+        return 'V4NativeClaimVerifiedActivationNotAvailable'
+    }catch{return 'V4NativeStageNotVerified'}
+}
 function Invoke-CafeControllerRebindFileSet($Context,$Plan,[byte[]]$Image,[string]$PreviousController,[string]$NextController,[scriptblock]$Gate,[string]$ObservedRoute) {
     if(-not (Test-CafeHomeSignInGate $Gate)){return 'Deferred'}
     $version=if($Plan.Selection){2}else{1}
@@ -3904,6 +3973,7 @@ function Start-CafeCommittedGitHubStarter([string]$Owner,[string]$Controller,[sw
     try{
         if(-not (Test-CafeHomeHandoffOwner $Owner) -or $Controller -cnotmatch '\A[a-f0-9]{64}\z'){return 'NotAuthorized'}
         $managedHomeRoot=Get-CafeHomeSignInJournalContext
+        if(Test-CafeControllerV4Pending $managedHomeRoot.Root){return 'RecoveryRequired'}
         $root=Join-Path $managedHomeRoot.Root 'HomeStarter'
         $remote=Join-Path ([IO.Path]::GetDirectoryName($managedHomeRoot.Root)) 'HomeRemote'
         if(-not [IO.Directory]::Exists($root)){return 'NotEnrolledOrOff'}
@@ -3912,8 +3982,9 @@ function Start-CafeCommittedGitHubStarter([string]$Owner,[string]$Controller,[sw
         $boot=Read-CafeGitHubHomeBootReceipt $managedHomeRoot $Owner $Controller
         $pairPath=Join-Path $remote 'Device.json'
         $enrolled=Join-Path $root 'starter-enrollment.v1'
+        $v4Pending=Get-Command Test-CafeControllerV4Pending -CommandType Function
         $still={
-            if(Test-CafeLegacyStarterBlocksNewSetup $remote){return $false}
+            if((& $v4Pending $managedHomeRoot.Root) -or (Test-CafeLegacyStarterBlocksNewSetup $remote)){return $false}
             foreach($stop in @((Join-Path $root 'StarterOff'),(Join-Path $remote 'UnpairPending'))){
                 if(& $script:Core {param($p) Test-CafeManagedExists $p} $stop){return $false}
             }

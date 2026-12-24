@@ -818,3 +818,29 @@ Strict V4 persistence review (source mechanics only):
   Genuine hosted standard-user full transaction and failure recovery are
   required before any operational marker. Preserve original .17/.19
   canonical base and retained proof throughout; no live writes.
+
+V4 native adapter / consumer fence (source review):
+- Added private native stage preflight with the existing maintenance-specific
+  parent/worker witness, same owner/session, canonical installed root, exact
+  held candidate and independent companion proof result, real paired consent,
+  Starter preservation, CS2/desktop idle, exact helper parent image/digest and
+  parked sign-in task, ordered original locks, strict eight-target plan, and
+  existing Test-CafeControllerAutoClaimForStage authenticated one-use check.
+  No normal installer arguments or public entry invoke it.
+- Do not consume the real claim yet: return
+  V4NativeClaimVerifiedActivationNotAvailable before creating StageUsed.
+  Genuine operational helper and independent compatibility producer, claim ID
+  bound into V4 protected journal, actual one-use StageAndCheck, distinct
+  candidate/old fresh native health callback and automatic selection/attempt
+  finalizer all remain required. No owner state or task is changed by this
+  review branch. Claim burning without safe native continuation is forbidden.
+- Future companion bound trust and bind path, Starter local/idle/dispatch/
+  retirement and startup/desktop, deferred/helper migration and existing
+  installer checks refuse pending V4. No old canonical or installed .17/.19
+  source changed. Future independent companion selection updater also must
+  refuse pending V4 before using or mutating selected state.
+- Native inert negative guard rejects noncanonical root before task/proof or
+  claim access, and pending unknown V4 file/directory blocks. Retained SignIn,
+  automatic stage guard, V4 fixture and CC binding regressions pass. Exact
+  unsigned review build passed after increasing only the two reviewed import
+  relocation occurrence counts for existing modules; no new resource leaf.

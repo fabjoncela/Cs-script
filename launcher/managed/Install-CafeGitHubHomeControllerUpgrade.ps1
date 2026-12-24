@@ -83,6 +83,7 @@ if((Test-Path -LiteralPath $claimPath) -and -not $AutomaticMaintenanceClaimId){r
 $entry=Join-Path $root 'entry\CafeManagedUpdateHost.exe'
 $review=Join-Path $root 'github-home-controller-rebind.v2'
 $reviewV3=Join-Path $root 'github-home-controller-rebind.v3'
+$reviewV4=Join-Path $root 'github-home-controller-rebind.v4'
 $archive=Join-Path $root ('github-home-controller-rebind-history-'+$proof.ControllerSha256+'.v2')
 $archiveV3=Join-Path $root ('github-home-controller-rebind-history-'+$proof.ControllerSha256+'.v3')
 $agentStatus=Join-Path (Split-Path $root) 'HomeRemote\AgentStatus.json'
@@ -95,7 +96,7 @@ $checkTask={
 }.GetNewClosure()
 $before=& $checkTask
 if($before.State -ne 'Ready' -or (Get-Process -Name cs2,CafeManagedUpdateHost -ErrorAction SilentlyContinue) -or
-   (Test-Path -LiteralPath $review) -or (Test-Path -LiteralPath $reviewV3) -or (Test-Path -LiteralPath $archive) -or (Test-Path -LiteralPath $archiveV3)){return 'ControllerMaintenanceNotIdle'}
+   (Test-Path -LiteralPath $review) -or (Test-Path -LiteralPath $reviewV3) -or (Test-Path -LiteralPath $reviewV4) -or (Test-Path -LiteralPath $archive) -or (Test-Path -LiteralPath $archiveV3)){return 'ControllerMaintenanceNotIdle'}
 # Snapshot only fixed protected file hashes after the exact task is parked.
 # A failed stage can restart the previous task only if every snapshot and
 # both transaction barriers still prove the installed binding untouched.
@@ -119,7 +120,7 @@ $canRestartUnchanged={
     # use the existing verified transaction.
     if($AutomaticMaintenanceClaimId){return $false}
     try{
-        if((Test-Path -LiteralPath $review) -or (Test-Path -LiteralPath $reviewV3) -or (Test-Path -LiteralPath $pendingBarrier) -or
+        if((Test-Path -LiteralPath $review) -or (Test-Path -LiteralPath $reviewV3) -or (Test-Path -LiteralPath $reviewV4) -or (Test-Path -LiteralPath $pendingBarrier) -or
            (Get-Process -Name cs2,CafeManagedUpdateHost -ErrorAction SilentlyContinue)){return $false}
         $t=& $checkTask
         if($t.State -ne 'Ready'){return $false}

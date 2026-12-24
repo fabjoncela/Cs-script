@@ -136,6 +136,9 @@ function Get-CafeCenterBoundHomeTrust([string]$Root){
            $env:CAFE_LAUNCHER_TEST_MODE -ceq '1'){return}
         # Ordinary Cafe never loads the Home binding or inspects its assets.
         if((Get-CafeCenterField (Read-CafeCenterJson (Join-Path $Root 'DeviceSettings.json') 1MB) 'Environment') -cne 'HomePC'){return}
+        foreach($leaf in @('github-home-handoff.pending','github-home-controller-rebind.v2','github-home-controller-rebind.v3','github-home-controller-rebind.v4')){
+            if(Test-CafeCenterLocalPathPresent (Join-Path $Root ('Managed\'+$leaf))){return}
+        }
         $path=Join-Path $Root 'ControlCenter\home-control.v1'
         if(-not(Test-CafeCenterFile $path)){return}
         $file=[IO.FileStream]::new($path,'Open','Read','Read')

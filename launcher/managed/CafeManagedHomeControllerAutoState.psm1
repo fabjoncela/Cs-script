@@ -229,7 +229,7 @@ function New-CafeControllerAutoDeferredReceipt([string]$Root,[IO.FileStream]$Loc
         if(-not(Test-CafeControllerAutoClaimForStage $Root $Lock $Id $Owner $Pair $Previous $Route $Version $Source $Candidate)){return 'AutoDeferralNotVerified'}
         $ok=& $Unchanged
         if($ok -isnot [bool] -or -not $ok){return 'AutoDeferralNotVerified'}
-        foreach($leaf in @('github-home-handoff.pending','github-home-controller-rebind.v2','github-home-controller-helper-migration.v1')){
+        foreach($leaf in @('github-home-handoff.pending','github-home-controller-rebind.v2','github-home-controller-rebind.v3','github-home-controller-rebind.v4','github-home-controller-helper-migration.v1')){
             $p=Join-Path $Root $leaf
             & $script:Core {param($f) Assert-CafeManagedPath $f -MayBeMissing} $p
             if([IO.File]::Exists($p)){return 'AutoDeferralNotVerified'}
@@ -265,7 +265,7 @@ function Test-CafeControllerAutoDeferredReceipt([string]$Root,[IO.FileStream]$Lo
            $receipt.Prior -cne $Previous -or $receipt.Candidate -cne $claim.CandidateSha -or $receipt.Route -cne $claim.Route -or
            $receipt.Selection -cne $claim.Selection -or $receipt.Observed -lt $claim.Issued -or
            $receipt.Observed -gt ($claim.Issued+[TimeSpan]::FromMinutes(5).Ticks)){return}
-        foreach($leaf in @('github-home-handoff.pending','github-home-controller-rebind.v2','github-home-controller-helper-migration.v1')){
+        foreach($leaf in @('github-home-handoff.pending','github-home-controller-rebind.v2','github-home-controller-rebind.v3','github-home-controller-rebind.v4','github-home-controller-helper-migration.v1')){
             $p=Join-Path $Root $leaf
             & $script:Core {param($f) Assert-CafeManagedPath $f -MayBeMissing} $p
             if([IO.File]::Exists($p)){return}
