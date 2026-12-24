@@ -37,7 +37,7 @@ try{
     $source=$source.Replace($original,('    $root='''+$profile+''''))
     $before='    try{[void]$view.Form.ShowDialog()}finally{$view.Form.Dispose()}'
     Check ($source.Contains($before)) 'Find actual UI modal entry.'
-    $shown='    $view.Form.Add_Shown({[IO.File]::WriteAllText('''+$mark+''',($view.Grid.Items.Count.ToString()+''|''+$view.Grid.Items[0].Text));$view.Form.Close()})'
+    $shown='    $view.Form.Add_Shown({[IO.File]::WriteAllText('''+$mark+''',($view.Cards.Count.ToString()+''|''+$view.Cards.cafe.Title.Text));$view.Form.Close()})'
     $source=$source.Replace($before,$shown+[Environment]::NewLine+$before)
     $bytes=$utf.GetBytes($source)
     $pin=& $m {param($b) Get-CenterInstallDigest $b} $bytes

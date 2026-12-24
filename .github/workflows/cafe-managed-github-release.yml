@@ -36,6 +36,12 @@ jobs:
           & ./launcher/control-center/Test-CafeControlCenter.ps1
           & ./launcher/control-center/Test-CafeControlCenterInstall.ps1
           & ./launcher/control-center/Test-CafeControlCenterBinding.ps1
+          & ./launcher/control-center/Test-CafeControlCenterIntegrated.ps1
+          & ./launcher/control-center/Test-CafeControlCenterActivity.ps1
+          & ./launcher/control-center/Test-CafeControlCenterStatusProvider.ps1
+          & ./launcher/control-center/Test-CafeControlCenterStatusWorker.ps1
+          & ./launcher/control-center/Test-CafeControlCenterCoreProofStatus.ps1
+          & ./launcher/control-center/Test-CafeControlCenterHomeProofStatus.ps1
           & ./launcher/managed/Test-CafeManagedGitHubReleaseLocator.ps1
           & ./launcher/managed/Test-CafeHomePromotionApproval.ps1
           & ./launcher/managed/Test-CafeHomePromotionPublisher.ps1
