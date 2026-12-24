@@ -127,10 +127,10 @@ try {
                 $relativeLiteral = "'" + $relativeImport + "'"
                 $expectedCount=if($name -ceq 'CafeManagedHomeControllerAutoState.psm1' -and
                     $relativeImport -ceq '../../home-remote/managed/native/CafeHomeControllerMaintenanceWitness.psm1'){2}
-                elseif($name -ceq 'CafeManagedGitHubHomeSignIn.psm1' -and $relativeImport -ceq '../../launcher/managed/CafeManagedHomeControllerAutoConfirmation.psm1'){4}
-                elseif($name -ceq 'CafeManagedGitHubHomeSignIn.psm1' -and $relativeImport -ceq '../../launcher/managed/CafeManagedHomeControllerAutoState.psm1'){5}
+                elseif($name -ceq 'CafeManagedGitHubHomeSignIn.psm1' -and $relativeImport -ceq '../../launcher/managed/CafeManagedHomeControllerAutoConfirmation.psm1'){6}
+                elseif($name -ceq 'CafeManagedGitHubHomeSignIn.psm1' -and $relativeImport -ceq '../../launcher/managed/CafeManagedHomeControllerAutoState.psm1'){6}
                 elseif($name -ceq 'CafeManagedGitHubHomeSignIn.psm1' -and $relativeImport -ceq '../../launcher/managed/CafeManagedHomeControllerHelperProvision.psm1'){4}
-                elseif($name -ceq 'CafeManagedGitHubHomeSignIn.psm1' -and $relativeImport -ceq '../../launcher/managed/CafeManagedHomeControllerCenterRebind.psm1'){5}
+                elseif($name -ceq 'CafeManagedGitHubHomeSignIn.psm1' -and $relativeImport -ceq '../../launcher/managed/CafeManagedHomeControllerCenterRebind.psm1'){7}
                 elseif($name -ceq 'Install-CafeGitHubHomeControllerUpgrade.ps1' -and $relativeImport -ceq '../../home-remote/managed/CafeManagedGitHubHomeSignIn.psm1'){3}
                 elseif($name -ceq 'Install-CafeGitHubHomeControllerUpgrade.ps1' -and $relativeImport -ceq '../../launcher/managed/CafeManagedHomeControllerAutoState.psm1'){2}else{1}
                 if ([regex]::Matches($original,[regex]::Escape($relativeLiteral)).Count -ne $expectedCount) {

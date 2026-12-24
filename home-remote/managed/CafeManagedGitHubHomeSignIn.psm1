@@ -3509,6 +3509,130 @@ function New-CafeControllerCenterV3MaintenanceTrial($Context,$ReviewContext,[str
         return @{Nonce=$nonce;Confirm=$confirm;MaintenanceDiagnostic=$diagnostic}
     }catch{return}
 }
+# Exact V4 native trial/finalizer source. Does not alter the existing normal
+# SignIn V4 pending refusal; actual proof producer/operational helper/one-use
+# native start adapter must be independently completed before wiring.
+function Get-CafeControllerCenterV4Commands([string]$Owner){
+    $commands=Get-CafeControllerReviewCommands
+    $v4=Import-Module (Join-Path $PSScriptRoot '../../launcher/managed/CafeManagedHomeControllerCenterRebind.psm1') -PassThru -DisableNameChecking
+    $read=& $v4 {Get-Command Read-CafeCenterV4Journal -CommandType Function}
+    $position=& $v4 {Get-Command Get-CafeCenterV4Position -CommandType Function}
+    $gate=& $v4 {Get-Command Test-CafeCenterV4Gate -CommandType Function}
+    $records=& $v4 {Get-Command Test-CafeCenterV4Records -CommandType Function}
+    $targets=& $v4 {Get-Command Get-CafeCenterV4Targets -CommandType Function}
+    $readBytes=$commands.Read
+    $commands.V4=$true
+    $commands.ReadReview={param($c,$f,$x) & $read $c.Root $Owner $f}.GetNewClosure()
+    $commands.V4RestoredMatch={
+        param($c,$r,$route,$controller)
+        return ($r.schema -eq 4 -and $r.items.Count -eq 8 -and $r.items[0].before -ceq $controller -and
+            (& $position $c.Root $r) -ceq 'AllOld' -and (& $gate $c.Root $r $r.owner $r.pair $route {$true} -Restore))
+    }.GetNewClosure()
+    $commands.MatchReview={
+        param($c,$r,$route,$controller,$x)
+        if($r.schema -ne 4 -or $r.items.Count -ne 8 -or $r.items[0].after -cne $controller -or
+           (& $position $c.Root $r) -cne 'AllNew' -or -not (& $gate $c.Root $r $r.owner $r.pair $route {$true})){return $false}
+        $p=& $targets $c.Root
+        return (& $records $c.Root $r (& $readBytes $p[6] 64KB) (& $readBytes $p[7] 64KB))
+    }.GetNewClosure()
+    $commands.Targets={param($c,$version) if($version -eq 4){& $targets $c.Root}else{throw 'Expected strict v4 targets'}}.GetNewClosure()
+    return $commands
+}
+function Test-CafeControllerV4ClaimWitness($Context,[IO.FileStream]$Lock,$Review,[string]$Route,[switch]$Restored){
+    try{
+        if(-not $Lock.CanWrite -or $Lock.Name -ine (Join-Path $Context.Root 'github-home-handoff.lock') -or $Review.schema -ne 4 -or
+           $Review.compatibility.nativeClaim -cnotmatch '\A[a-f0-9]{32}\z'){return $false}
+        $root=$Context.Root
+        $auto=Import-Module (Join-Path $PSScriptRoot '../../launcher/managed/CafeManagedHomeControllerAutoState.psm1') -PassThru -DisableNameChecking
+        return (& $auto {
+            param($root,$lock,$r,$route,$restored)
+            Assert-CafeControllerStateLock $root $lock
+            $id=$r.compatibility.nativeClaim
+            $claim=Read-CafeControllerAutoRecord $root (Get-CafeControllerClaimPath $root) Intent
+            $state=Read-CafeControllerAutoSelection $root $lock
+            $stage=Read-CafeControllerAutoRecord $root (Join-Path $root ('github-home-controller-stage-used-'+$id+'.v1')) StageUsed
+            $ack=Read-CafeControllerAutoRecord $root (Join-Path $root ('github-home-controller-ack-'+$id+'.v1')) MaintenanceAck
+            if($claim.Id -cne $id -or $claim.Owner -cne $r.owner -or $claim.Pair -cne $r.pair -or
+               $claim.CurrentSha -cne $r.items[0].before -or $claim.CandidateSha -cne $r.items[0].after -or $claim.Selection -cne $r.items[3].before -or
+               $claim.CandidateVersion -cne $r.compatibility.controller.version -or $claim.CandidateSource -cne $r.compatibility.controller.source -or
+               $claim.Route -cne (& $script:Core {param($x) Get-CafeManagedSHA ([Text.Encoding]::UTF8.GetBytes($x))} $route) -or
+               $stage.Schema -ne 1 -or $ack.Schema -ne 1 -or $stage.Id -cne $id -or $ack.Id -cne $id -or
+               $stage.Owner -cne $claim.Owner -or $ack.Owner -cne $claim.Owner -or $stage.Pair -cne $claim.Pair -or $ack.Pair -cne $claim.Pair -or
+               $stage.Previous -cne $claim.CurrentSha -or $ack.Controller -cne $claim.CurrentSha -or $stage.Candidate -cne $claim.CandidateSha -or $ack.Candidate -cne $claim.CandidateSha -or
+               $ack.Reason -cne 'ControllerMaintenance' -or $ack.Accepted -lt $claim.Issued -or $stage.Started -lt $ack.Accepted -or
+               $stage.Started -gt ($claim.Issued+[TimeSpan]::FromMinutes(5).Ticks)){return $false}
+            $identity=[Security.Principal.WindowsIdentity]::GetCurrent()
+            try{if(-not $identity.IsAuthenticated -or $identity.IsSystem -or $identity.User.Value -cne $claim.Owner){return $false}}finally{$identity.Dispose()}
+            return ($state.Schema -eq 1 -and $state.Owner -ceq $claim.Owner -and $state.Pair -ceq $claim.Pair -and $state.Digest -ceq $claim.CurrentSha -and
+                $state.Version -ceq $claim.CurrentVersion -and $state.SourceSha -ceq $claim.CurrentSource -and [version]$claim.CandidateVersion -gt [version]$claim.CurrentHigh -and
+                $state.High -ceq $claim.CandidateVersion -and $state.Pending -and $state.Pending.Id -ceq $id -and $state.Pending.Digest -ceq $claim.CandidateSha -and
+                $state.Pending.Version -ceq $claim.CandidateVersion -and $state.Pending.Source -ceq $claim.CandidateSource)
+        } $root $Lock $Review $Route ([bool]$Restored))
+    }catch{return $false}
+}
+function New-CafeControllerCenterV4MaintenanceTrial($Context,$ReviewContext,[string]$Version,[string]$Source,[scriptblock]$StillOwns,[IO.FileStream]$Lock,[switch]$Restored){
+    try{
+        if(-not $ReviewContext -or -not (Test-CafeControllerV4ClaimWitness $Context $Lock $ReviewContext.Review $ReviewContext.Route -Restored:$Restored)){return}
+        $commands=Get-CafeControllerCenterV4Commands $ReviewContext.Owner
+        $v4=Import-Module (Join-Path $PSScriptRoot '../../launcher/managed/CafeManagedHomeControllerCenterRebind.psm1') -PassThru -DisableNameChecking
+        $commit=& $v4 {Get-Command Confirm-CafeCenterV4Review -CommandType Function}
+        $bootReview=& $v4 {Get-Command Test-CafeCenterV4BootReview -CommandType Function}
+        $auto=Import-Module (Join-Path $PSScriptRoot '../../launcher/managed/CafeManagedHomeControllerAutoConfirmation.psm1') -PassThru -DisableNameChecking
+        $finalize=& $auto {Get-Command Complete-CafeControllerAutoConfirmedArchive -CommandType Function}
+        $claimCheck=Get-Command Test-CafeControllerV4ClaimWitness -CommandType Function
+        $nonce=[guid]::NewGuid().ToString('N')+[guid]::NewGuid().ToString('N')
+        $started=[DateTime]::UtcNow.Ticks;$once=@{Done=$false}
+        $restoring=[bool]$Restored
+        if(-not $restoring -and -not (& $bootReview $Context.Root $Lock $ReviewContext.CenterLock $ReviewContext.Owner $ReviewContext.Pair $ReviewContext.Route $ReviewContext.Controller $StillOwns)){return}
+        if($restoring -and -not (& $commands.V4RestoredMatch $Context $ReviewContext.Review $ReviewContext.Route $ReviewContext.Controller)){return}
+        $confirm={
+            param($v,$s,$n,[long]$t,[int]$p)
+            $now=[DateTime]::UtcNow.Ticks
+            if($once.Done -or $v -cne $Version -or $s -cne $Source -or $n -cne $nonce -or $p -ne $PID -or
+               $t -lt $started -or $t -gt $now -or ($now-$t) -gt [TimeSpan]::FromSeconds(30).Ticks -or
+               -not(& $commands.Gate $StillOwns) -or -not(& $claimCheck $Context $Lock $ReviewContext.Review $ReviewContext.Route -Restored:$restoring)){return $false}
+            try{
+                if(-not $restoring){
+                    $result=& $commit $Context.Root $Lock $ReviewContext.CenterLock $ReviewContext.Owner $ReviewContext.Pair $ReviewContext.Route $ReviewContext.Controller $StillOwns
+                    if($result -cne 'V4ControllerConfirmedReviewOnly'){return $false}
+                }
+                $expected=if($restoring){'AutoRestorationCommitted'}else{'AutoConfirmationCommitted'}
+                $done=& $finalize $Context $Lock $ReviewContext.Review $ReviewContext.Route $ReviewContext.Controller $StillOwns $commands -Restored:$restoring
+                if($done -cne $expected){return $false}
+                $once.Done=$true;$ReviewContext.CenterLock.Dispose()
+                return $true
+            }catch{return $false}
+        }.GetNewClosure()
+        return @{Nonce=$nonce;Confirm=$confirm}
+    }catch{return}
+}
+# A previously authenticated exact V4 archive can finish a claim whose
+# selection commit or claim move was interrupted. Pending marker still
+# requires a new authenticated health witness through the distinct path.
+function Repair-CafeControllerV4AutoArchive($Context,[IO.FileStream]$Lock,[string]$Route,[string]$Controller,[scriptblock]$StillOwns,[switch]$Restored){
+    $center=$null
+    try{
+        $root=$Context.Root;$commands=Get-CafeControllerReviewCommands
+        if(-not $Lock.CanWrite -or $Lock.Name -ine (Join-Path $root 'github-home-handoff.lock') -or
+           -not(& $commands.Gate $StillOwns)){return 'AutoConfirmationRecoveryRequired'}
+        foreach($leaf in @('github-home-controller-rebind.v4','github-home-handoff.pending')){
+            $p=Join-Path $root $leaf;& $commands.Assert $p -MayBeMissing
+            if([IO.File]::Exists($p) -or [IO.Directory]::Exists($p)){return 'AutoConfirmationRecoveryRequired'}
+        }
+        $claim=Read-CafeAutoControllerClaimForRecovery $Context $commands
+        if(-not $claim){return 'NoAutoClaim'}
+        $commands=Get-CafeControllerCenterV4Commands $claim.Owner
+        $centerPath=Join-Path ([IO.Path]::GetDirectoryName($root)) 'ControlCenter\install.lock'
+        & $commands.Assert $centerPath
+        $center=[IO.FileStream]::new($centerPath,'Open','ReadWrite','None')
+        $archive=Join-Path $root $(if($Restored){'github-home-controller-restored-'+$claim.CandidateSha+'.v4'}else{'github-home-controller-rebind-history-'+$Controller+'.v4'})
+        & $commands.Assert $archive
+        $review=& $commands.ReadReview $Context $archive $commands
+        $auto=Import-Module (Join-Path $PSScriptRoot '../../launcher/managed/CafeManagedHomeControllerAutoConfirmation.psm1') -PassThru -DisableNameChecking
+        $finalize=& $auto {Get-Command Complete-CafeControllerAutoConfirmedArchive -CommandType Function}
+        return (& $finalize $Context $Lock $review $Route $Controller $StillOwns $commands -Restored:$Restored)
+    }catch{return 'AutoConfirmationRecoveryRequired'}finally{if($center){$center.Dispose()}}
+}
 function New-CafeControllerMaintenanceTrial($Context,$Review,[string]$Route,[string]$Controller,[string]$Version,[string]$Source,[scriptblock]$StillOwns,[IO.FileStream]$Lock){
     # Capture the private FunctionInfo itself, just like the working runtime
     # update callback. The tray script need not resolve a module or function.

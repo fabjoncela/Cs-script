@@ -1,5 +1,5 @@
 #Requires -Version 5.1
-param([switch]$RestoreFixture,[switch]$DeferralFixture,[switch]$CenterFixture)
+param([switch]$RestoreFixture,[switch]$DeferralFixture,[switch]$CenterFixture,[switch]$StrictCenterFixture)
 Set-StrictMode -Version Latest
 $ErrorActionPreference='Stop'
 $area=Join-Path ([IO.Path]::GetTempPath()) ('CafeAutoConfirmFixture-'+[guid]::NewGuid().ToString('N'))
@@ -48,8 +48,93 @@ try{
         $null=Claim-CafeControllerAutoIntentAfterExit $r $l $park $original $worker ([DateTime]::UtcNow.Ticks)
         return $intent
     } $root $lock $lease $owner $pair $old $new $routeDigest $previousState
+    if(-not $StrictCenterFixture){
     $stage=& $auto {param($r,$l,$p,$route) Use-CafeControllerAutoClaimForStage $r $l $p.Id $p.Owner $p.Pair $p.CurrentSha $route $p.CandidateVersion $p.CandidateSource $p.CandidateSha} $root $lock $plan $route
     if(-not $stage){throw 'Fixture exact Stage claim failed.'}
+    }
+    if($StrictCenterFixture){
+        # Independent proof/parent/worker observations are synthetic; actual
+        # protected claim, stage-used receipt, DPAPI selection, journal,
+        # file locks and callback are the genuine private routines.
+        $centerDir=Join-Path $area 'ControlCenter';$null=[IO.Directory]::CreateDirectory($centerDir)
+        $legacy=Join-Path $centerDir 'CafeControlCenter.ps1';[IO.File]::WriteAllText($legacy,'inert legacy canonical')
+        $binding=Join-Path $centerDir 'home-control.v1';[IO.File]::WriteAllText($binding,'inert previous binding')
+        $rebindConsent=Join-Path $centerDir 'home-auto-rebind-consent.v1';[IO.File]::WriteAllText($rebindConsent,'inert previous consent')
+        $v4=Import-Module (Join-Path $PSScriptRoot 'CafeManagedHomeControllerCenterRebind.psm1') -Force -PassThru -DisableNameChecking
+        $centerLock=[IO.FileStream]::new((Join-Path $centerDir 'install.lock'),'CreateNew','ReadWrite','None')
+        try{
+            $lease.Dispose();$lease=$null
+            $reviewPlan=& $v4 {
+                param($r,$owner,$pair,$route,$old,$new,$newBytes,$plan,$centerDir,$legacy)
+                $targets=Get-CafeCenterV4Targets $r
+                $assetBytes=$script:Utf8.GetBytes('inert exact compatible slot')
+                $assetHash=Get-CafeCenterV3Digest $assetBytes
+                $slot=Join-Path $centerDir ('Slots\'+$assetHash);$null=[IO.Directory]::CreateDirectory($slot)
+                [IO.File]::WriteAllBytes((Join-Path $slot 'CafeControlCenter.ps1'),$assetBytes)
+                $proofBytes=$script:Utf8.GetBytes('inert companion proof')
+                [IO.File]::WriteAllBytes((Join-Path $slot 'control-center-proof.jsonl'),$proofBytes)
+                $candidateDir=Join-Path $r ('controller-maintenance-review\'+$plan.CandidateVersion);$null=[IO.Directory]::CreateDirectory($candidateDir)
+                $controllerProof=$script:Utf8.GetBytes('inert controller proof')
+                [IO.File]::WriteAllBytes((Join-Path $candidateDir 'controller-proof.jsonl'),$controllerProof)
+                $caps='Open,Start,Quit,Pause,Resume,MaintenanceEnable,MaintenanceDisable,StartupEnable,StartupDisable,CheckUpdate'
+                $companion=[ordered]@{family='ControlCenter';version='2026.12.24.99';source='d'*40;sha256=$assetHash;proofSha256=(Get-CafeCenterV3Digest $proofBytes)}
+                $controller=[ordered]@{version=$plan.CandidateVersion;source=$plan.CandidateSource;sha256=$new;proofSha256=(Get-CafeCenterV3Digest $controllerProof);
+                    inventoryProfile='Auto49';inventorySha256=(Get-CafeCenterReviewedInventoryDigest Auto49)}
+                $legacyHash=Get-CafeCenterV3Digest (Read-CafeCenterV3Bytes $legacy 128KB)
+                $bindingHash=Get-CafeCenterV3Digest (Read-CafeCenterV3Bytes $targets[4] 8KB)
+                $selection=[ordered]@{schema=1;scope='CafeControlCenterIndependentSelection';owner=$owner;mode='Home';verifier='e'*64;root='f'*64;
+                    active=[ordered]@{family='ControlCenter';version=$companion.version;source=$companion.source;companion=$companion.sha256;proof=$companion.proofSha256};
+                    previous=$null;previousShortcut='';high=$companion.version;binding=$bindingHash;shortcut='a'*64;pending=$null}
+                $selected=Protect-CafeCenterV4 $r $owner Selection $selection
+                [IO.File]::WriteAllBytes($targets[6],$selected)
+                $approval=[ordered]@{Status='IndependentControllerCompanionCompatibilityVerifiedHeld';Schema=2;owner=$owner;pair=$pair;previousController=$old;binding=$bindingHash;capabilities=$caps;
+                    controllerIdentity=$controller;selectedCompanion=$companion;selectionSha256=(Get-CafeCenterV3Digest $selected);legacyCanonicalSha256=$legacyHash}
+                [IO.File]::WriteAllBytes($targets[7],(Protect-CafeCenterV4 $r $owner Approval $approval))
+                $before=@();$replacement=@(,([byte[]]$newBytes))
+                for($i=0;$i -lt 8;$i++){$before+=Get-CafeCenterV3Digest (Read-CafeCenterV3Bytes $targets[$i] (Get-CafeCenterV4Limit $i))}
+                for($i=1;$i -lt 6;$i++){$replacement+=,([byte[]](($i+90)..($i+217)))}
+                $selection.binding=Get-CafeCenterV3Digest $replacement[4]
+                $newSelected=Protect-CafeCenterV4 $r $owner Selection $selection
+                $approval.Status='ConsumedControllerCompanionCompatibility';$approval.resultBinding=$selection.binding;$approval.resultSelection=Get-CafeCenterV3Digest $newSelected
+                $replacement+=,([byte[]]$newSelected);$replacement+=,([byte[]](Protect-CafeCenterV4 $r $owner Approval $approval))
+                return @{Status='StrictV4ReviewPlanOnly';Owner=$owner;Pair=$pair;Route=$route;Capabilities=$caps;
+                    Compatibility=@{legacy=$legacyHash;controller=$controller;companion=$companion};Before=$before;Replacement=$replacement}
+            } $root $owner $pair $route $old $new $newBytes $plan $centerDir $legacy
+            $result=& $v4 {param($r,$h,$c,$p,$id) Invoke-CafeCenterV4ClaimedStage $r $h $c $p $id {$true}} $root $lock $centerLock $reviewPlan $plan.Id
+            if($result -cne 'V4StagedAwaitingVerifiedTrial'){throw ('Strict fixture stage failed: '+$result)}
+            if((& $v4 {param($r,$h,$c,$p,$id) Invoke-CafeCenterV4ClaimedStage $r $h $c $p $id {$true}} $root $lock $centerLock $reviewPlan $plan.Id) -ceq 'V4StagedAwaitingVerifiedTrial'){throw 'Strict claim replay accepted.'}
+            $reviewPath=Join-Path $root 'github-home-controller-rebind.v4'
+            if($RestoreFixture){
+                $result=& $v4 {param($r,$h,$c,$o,$p,$route,$prev) Restore-CafeCenterV4Review $r $h $c $o $p $route $prev {$true}} $root $lock $centerLock $owner $pair $route $old
+                if($result -cne 'V4PreviousControllerRestoredReviewOnly'){throw 'Strict fixture restore failed.'}
+                $reviewPath=Join-Path $root ('github-home-controller-restored-'+$new+'.v4')
+            }
+            $review=& $v4 {param($r,$o,$f) Read-CafeCenterV4Journal $r $o $f} $root $owner $reviewPath
+            $controllerDigest=if($RestoreFixture){$old}else{$new}
+            $context=@{Root=$root;File=$journal}
+            $rc=@{Review=$review;CenterLock=$centerLock;Owner=$owner;Pair=$pair;Route=$route;Controller=$controllerDigest}
+            $controllerModule=Import-Module (Join-Path (Split-Path (Split-Path $PSScriptRoot)) 'home-remote/managed/CafeManagedGitHubHomeSignIn.psm1') -Force -PassThru -DisableNameChecking
+            $trial=& $controllerModule {param($c,$rc,$h,$restored) New-CafeControllerCenterV4MaintenanceTrial $c $rc '2026.12.24.11' ('c'*40) {$true} $h -Restored:$restored} $context $rc $lock ([bool]$RestoreFixture)
+            if(-not $trial){throw 'Strict exact health callback unavailable.'}
+            $payload=Join-Path $root 'fixture-v4-health.ps1'
+            [IO.File]::WriteAllText($payload,'param($t) & $t.Confirm ''2026.12.24.11'' (''c''*40) $t.Nonce ([DateTime]::UtcNow.Ticks) $PID')
+            if((& $trial.Confirm '2026.12.24.11' ('c'*40) ('a'*64) ([DateTime]::UtcNow.Ticks) $PID)){throw 'Wrong V4 health nonce accepted.'}
+            if(-not (& $payload $trial)){throw 'Strict separate-file health callback failed.'}
+            $state=& $auto {param($r,$l) Read-CafeControllerAutoSelection $r $l} $root $lock
+            if($state.Pending -or $state.Digest -cne $controllerDigest -or $state.High -cne $plan.CandidateVersion){throw 'Strict selection/floor mismatch.'}
+            if([IO.File]::Exists((Join-Path $root 'github-home-controller-claim.v1')) -or -not [IO.File]::Exists((Join-Path $root ('github-home-controller-attempt-'+$plan.Id+'.v1')))){throw 'Strict claim did not finalize.'}
+            if(& $payload $trial){throw 'Strict health replay accepted.'}
+            # Fixture-only exact archive/selection commit interruption.
+            $attempt=Join-Path $root ('github-home-controller-attempt-'+$plan.Id+'.v1');$claim=Join-Path $root 'github-home-controller-claim.v1'
+            [IO.File]::Move($attempt,$claim)
+            $statePath=Join-Path $root 'github-home-controller-selection.v1';$before=(Get-FileHash -LiteralPath $statePath).Hash
+            $repair=& $controllerModule {param($c,$l,$route,$d,$restored) Repair-CafeControllerV4AutoArchive $c $l $route $d {$true} -Restored:$restored} $context $lock $route $controllerDigest ([bool]$RestoreFixture)
+            $expected=if($RestoreFixture){'AutoRestorationCommitted'}else{'AutoConfirmationCommitted'}
+            if($repair -cne $expected -or [IO.File]::Exists($claim) -or -not [IO.File]::Exists($attempt) -or (Get-FileHash -LiteralPath $statePath).Hash -cne $before){throw 'Strict archive claim repair altered selected bytes/floor.'}
+            Write-Output 'PASS: strict V4 exact eight-target archive and actual protected one-use claim finalized by separate-file fresh health; no real native task or operational helper.'
+        }finally{if($centerLock){$centerLock.Dispose()}}
+        return
+    }
     if($CenterFixture){
         $centerDir=Join-Path $area 'ControlCenter'
         $null=[IO.Directory]::CreateDirectory($centerDir)

@@ -14,7 +14,7 @@ function Complete-CafeControllerAutoConfirmedArchive($Context,[IO.FileStream]$Lo
         # Called only after the exact new controller accepted a fresh
         # no-job paired health poll, matching and archiving the review.
         $schema=[int]$Review.schema
-        $count=if($schema -eq 2){4}elseif($schema -eq 3 -and $Commands.ContainsKey('V3') -and $Commands.V3){6}else{0}
+        $count=if($schema -eq 2){4}elseif($schema -eq 3 -and $Commands.ContainsKey('V3') -and $Commands.V3){6}elseif($schema -eq 4 -and $Commands.ContainsKey('V4') -and $Commands.V4){8}else{0}
         if(-not (& $Commands.Gate $StillOwns) -or $count -eq 0 -or
            $Review.items.Count -ne $count -or $Review.route -cne $Route){return 'AutoConfirmationReviewMismatch'}
         $candidateSha=$Review.items[0].after
@@ -31,6 +31,7 @@ function Complete-CafeControllerAutoConfirmedArchive($Context,[IO.FileStream]$Lo
            $archived.route -cne $Route -or $archived.items[0].after -cne $candidateSha){return 'AutoConfirmationArchiveMismatch'}
         if($Restored){
             if($schema -eq 3 -and -not (& $Commands.V3RestoredMatch $Context $archived $Route $Controller)){return 'AutoConfirmationArchiveMismatch'}
+            if($schema -eq 4 -and -not (& $Commands.V4RestoredMatch $Context $archived $Route $Controller)){return 'AutoConfirmationArchiveMismatch'}
             if($archived.items[0].before -cne $Controller -or (& $Commands.PairDigest $Context $Commands) -cne $archived.pair){return 'AutoConfirmationArchiveMismatch'}
             $targets=& $Commands.Targets $Context $schema
             for($i=0;$i -lt $targets.Count;$i++){
@@ -51,6 +52,9 @@ function Complete-CafeControllerAutoConfirmedArchive($Context,[IO.FileStream]$Lo
             ConvertFrom-Json -InputObject ($encoding.GetString($clear))
         }
         $claim=ReadLocalAuto $claimPath 'Intent'
+        if($schema -eq 4 -and ($archived.compatibility.nativeClaim -cne $claim.Id -or $Review.compatibility.nativeClaim -cne $claim.Id -or
+           $archived.compatibility.controller.version -cne $claim.CandidateVersion -or $archived.compatibility.controller.source -cne $claim.CandidateSource -or
+           $archived.compatibility.controller.sha256 -cne $claim.CandidateSha)){return 'AutoConfirmationClaimMismatch'}
         $identity=[Security.Principal.WindowsIdentity]::GetCurrent()
         try{if(-not $identity.IsAuthenticated -or $identity.IsSystem -or $identity.User.Value -cne $claim.Owner){return 'AutoConfirmationClaimMismatch'}}
         finally{$identity.Dispose()}

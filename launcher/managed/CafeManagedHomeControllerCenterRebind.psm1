@@ -499,7 +499,10 @@ function Read-CafeCenterV4Journal([string]$Root,[string]$Owner,[string]$Path){
        $r.pair -cnotmatch '\A[a-f0-9]{64}\z' -or -not $r.route -or $r.route.Length -gt 128KB -or
        $r.capabilities -cne 'Open,Start,Quit,Pause,Resume,MaintenanceEnable,MaintenanceDisable,StartupEnable,StartupDisable,CheckUpdate' -or @($r.items).Count -ne 8){throw 'Invalid strict controller journal.'}
     $c=$r.compatibility
-    if(-not(Test-CafeCenterV4Fields $c @('legacy','controller','companion')) -or $c.legacy -cnotmatch '\A[a-f0-9]{64}\z' -or
+    $native=$c.PSObject.Properties['nativeClaim']
+    if($native -and $native.Value -cnotmatch '\A[a-f0-9]{32}\z'){throw 'Invalid strict native claim identity.'}
+    $fields=if($native){@('legacy','controller','companion','nativeClaim')}else{@('legacy','controller','companion')}
+    if(-not(Test-CafeCenterV4Fields $c $fields) -or $c.legacy -cnotmatch '\A[a-f0-9]{64}\z' -or
        -not(Test-CafeCenterV4Fields $c.controller @('version','source','sha256','proofSha256','inventoryProfile','inventorySha256')) -or
        -not(Test-CafeCenterV4Fields $c.companion @('family','version','source','sha256','proofSha256')) -or
        $c.controller.sha256 -cne $r.items[0].after -or $c.controller.inventoryProfile -cne 'Auto49' -or $c.controller.inventorySha256 -cne (Get-CafeCenterReviewedInventoryDigest Auto49) -or
@@ -602,6 +605,41 @@ function Stage-CafeCenterV4Review([string]$Root,[IO.FileStream]$Handoff,[IO.File
         # fixtures only call the explicit Verify/Confirm source below.
         return 'V4StagedAwaitingVerifiedTrial'
     }catch{return 'V4RecoveryRequired'}
+}
+# Native one-use core (private). Only a future verified native caller may
+# enter this after the actual parked helper and compatibility preflight.
+# Fixture calls it with disposable DPAPI claim/receipt and both real locks.
+function Invoke-CafeCenterV4ClaimedStage([string]$Root,[IO.FileStream]$Handoff,[IO.FileStream]$Center,$Plan,[string]$ClaimId,[scriptblock]$Gate){
+    try{
+        Assert-CafeCenterRebindV3Locks $Root $Handoff $Center
+        if($Plan.Status -cne 'StrictV4ReviewPlanOnly' -or @($Plan.Before).Count -ne 8 -or @($Plan.Replacement).Count -ne 8 -or
+           $ClaimId -cnotmatch '\A[a-f0-9]{32}\z'){return 'V4NativeClaimRejected'}
+        $identity=$Plan.Compatibility.controller;$paths=Get-CafeCenterV4Targets $Root
+        if((Get-CafeCenterV3Digest ([byte[]]$Plan.Replacement[0])) -cne $identity.sha256){return 'V4NativeClaimRejected'}
+        foreach($leaf in @('github-home-handoff.pending','github-home-controller-rebind.v2','github-home-controller-rebind.v3','github-home-controller-rebind.v4')){
+            $barrier=Join-Path $Root $leaf
+            & $script:Core {param($f) Assert-CafeManagedPath $f -MayBeMissing} $barrier
+            if([IO.File]::Exists($barrier) -or [IO.Directory]::Exists($barrier)){return 'V4RecoveryRequired'}
+        }
+        for($i=0;$i -lt 8;$i++){
+            if((Get-CafeCenterV3Digest (Read-CafeCenterV3Bytes $paths[$i] (Get-CafeCenterV4Limit $i))) -cne $Plan.Before[$i]){return 'V4NativeClaimRejected'}
+        }
+        $pre=@{owner=$Plan.Owner;pair=$Plan.Pair;route=$Plan.Route;compatibility=$Plan.Compatibility}
+        if(-not(Test-CafeCenterV4Gate $Root $pre $Plan.Owner $Plan.Pair $Plan.Route $Gate)){return 'V4NativeClaimRejected'}
+        $state=Import-Module (Join-Path $PSScriptRoot 'CafeManagedHomeControllerAutoState.psm1') -DisableNameChecking -PassThru
+        $used=& $state {
+            param($r,$h,$id,$o,$p,$prev,$route,$v,$s,$d)
+            Use-CafeControllerAutoClaimForStage $r $h $id $o $p $prev $route $v $s $d
+        } $Root $Handoff $ClaimId $Plan.Owner $Plan.Pair $Plan.Before[0] $Plan.Route $identity.version $identity.source $identity.sha256
+        if($used -isnot [bool] -or -not $used){return 'V4NativeClaimRejected'}
+        # The authenticated StageUsed receipt is durable. From here on,
+        # either this exact journal completes or recovery remains required;
+        # never consume/retry the same claim or an ordinary Quit.
+        $Plan.Compatibility.nativeClaim=$ClaimId
+        $result=Stage-CafeCenterV4Review $Root $Handoff $Center $Plan $Gate
+        if($result -cne 'V4StagedAwaitingVerifiedTrial'){return 'V4NativeClaimConsumedRecoveryRequired'}
+        return $result
+    }catch{return 'V4NativeStageNotVerified'}
 }
 function Test-CafeCenterV4BootReview([string]$Root,[IO.FileStream]$Handoff,[IO.FileStream]$Center,[string]$Owner,[string]$Pair,[string]$Route,[string]$Controller,[scriptblock]$Gate){
     try{

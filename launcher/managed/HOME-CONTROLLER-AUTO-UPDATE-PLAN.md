@@ -844,3 +844,41 @@ V4 native adapter / consumer fence (source review):
   automatic stage guard, V4 fixture and CC binding regressions pass. Exact
   unsigned review build passed after increasing only the two reviewed import
   relocation occurrence counts for existing modules; no new resource leaf.
+
+V4 actual one-use/fresh-health private source review:
+- V4 claimed stage uses the genuine protected StageUsed one-shot routine
+  under both exact locks, after exact eight old digests/slot proofs/idle gate
+  are rechecked. Persists native claim ID in strict protected V4 journal;
+  failed/uncertain stage after consumption is recovery, never repeat. The
+  private application-level native preflight stays disconnected until
+  exact operational helper and independently verified companion producer
+  plus genuine startup integration exist.
+- Candidate/restore callbacks capture exact private FunctionInfo and
+  enforce authenticated same Windows owner, claim+maintenance ACK+StageUsed,
+  old/new controller version/source/digest, route/pair, pending high-water,
+  exact V4 journal/slot/approval/selection and fresh authenticated agent
+  nonce/PID/time. Candidate archive and old restoration archive invoke
+  existing automatic controller selection/attempt finalizer extended to
+  V4 eight targets. Wrong nonce/replay refused, interrupted exact
+  committed archive can finish only same claim and unchanged state;
+  unresolved marker still requires distinct fresh health.
+- Native PS5.1 disposable strict candidate and old restoration tests
+  exercise genuine DPAPI state, actual Use claim, eight-target stage,
+  separate-script fresh callback, candidate/old active and unchanged
+  attempted floor, claim move and exact archive recovery. Parent/worker
+  process observations, independent proofs, and the fresh poll itself
+  are synthetic. Old V3 callbacks and unsigned native 49-name build
+  still pass. This is not hosted native operational acceptance.
+- Actual hosted gate: build independent compatible Auto49 companion and
+  distinct controller/helper with approved exact artifacts (not the
+  retained Legacy41 .17/.19 or independent .20 baseline). Disposable
+  standard-user official setup, current operational helper and exact
+  owner/paired consent plus current independent selection/compatibility
+  producer, native task and synthetic authenticated local backend. First
+  prove ordinary Quit/Off/no ACK/CS2 busy/refusal cannot consume; then real
+  distinct native helper one-use claim, exact eight stage, real verified
+  candidate no-job check-in and native finalizer. Separate child failure,
+  old task restored and fresh old health with attempted floor retained,
+  every interrupted stage/restore/marker boundary and no replay. All
+  consumers must refuse pending V4 while selected proof unknown. No
+  production marker/publication before reviewed exact genuine results.
