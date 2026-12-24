@@ -20,10 +20,20 @@ function Get-CafeHttpBytes {
     Start-Sleep -Milliseconds 400
     if($Uri -match 'fail'){throw 'Mock network outage'}
     $route=([Uri]$Uri).AbsolutePath
+    $profile='{"ProfileName":"FabMode","SchemaVersion":1,"CfgDownloadUrl":"/v1/cfg/fab.cfg","LogitechDPI":850}'
+    $graphics='{"ProfileName":"FabMode","ScalingMode":2,"Settings":{"Width":1280,"Height":960,"AspectRatioMode":0,"Fullscreen":1,"MSAASamples":4,"ShadowQuality":1,"DynamicShadows":0,"TextureDetail":1,"ShaderQuality":1,"ParticleDetail":1,"AmbientOcclusion":0,"HDRDetail":0,"NvidiaReflex":1,"TextureFiltering":1,"FSRDetail":0,"VSync":0,"CMAA":0}}'
+    $cfg='sensitivity "1.5"'
     switch -Wildcard ($route) {
-        '*/profiles/*' {$payload='{"ProfileName":"FabMode","SchemaVersion":1,"CfgDownloadUrl":"/v1/cfg/fab.cfg","LogitechDPI":850}'}
-        '*/graphics/*' {$payload='{"ProfileName":"FabMode","ScalingMode":2,"Settings":{"Width":1280,"Height":960,"AspectRatioMode":0,"Fullscreen":1,"MSAASamples":4,"ShadowQuality":1,"DynamicShadows":0,"TextureDetail":1,"ShaderQuality":1,"ParticleDetail":1,"AmbientOcclusion":0,"HDRDetail":0,"NvidiaReflex":1,"TextureFiltering":1,"FSRDetail":0,"VSync":0,"CMAA":0}}'}
-        '*/cfg/*' {$payload='sensitivity "1.5"'}
+        '*/profiles/*' {$payload=$profile}
+        '*/graphics/*' {$payload=$graphics}
+        '*/cfg/*' {$payload=$cfg}
+        '*/mirror-manifest.json' {
+            $hashes=@{};$sha=[Security.Cryptography.SHA256]::Create()
+            try{
+                foreach($kind in @('profile','graphics','cfg')){$hashes[$kind]=[BitConverter]::ToString($sha.ComputeHash([Text.Encoding]::UTF8.GetBytes((Get-Variable $kind -ValueOnly)))).Replace('-','').ToLowerInvariant()}
+            }finally{$sha.Dispose()}
+            $payload=@{schemaVersion=1;repository='fabjoncela/cafelauncher-backend-mirror';branch='main';generation=1;profiles=@{FabMode=@{revision=11;files=@{profile='profiles/FabMode.json';graphics='graphics/FabMode.json';cfg='cfg/fab.cfg'};sha256=$hashes}}}|ConvertTo-Json -Depth 8 -Compress
+        }
         default {throw 'Mock route invalid'}
     }
     [pscustomobject]@{Bytes=[Text.Encoding]::UTF8.GetBytes($payload);Headers=@{'X-Profile-Revision'='11'}}
@@ -93,6 +103,17 @@ try{
     # The normal action path still obtains and verifies its own fresh snapshot.
     $script:BackendRevisions['FabMode']=10
     if((Refresh-ProfileFromBackend 'FabMode') -ne 'Backend' -or $script:Saved -ne 2){throw 'Normal profile action no longer verifies its own snapshot'}
+    # Same production mirror validation executes inside the read-only worker,
+    # then the original UI-side revision-floor checks gate any cache update.
+    $script:BackendBaseUrl='https://fail.invalid'
+    $script:MirrorRawBase='https://mirror.invalid'
+    Start-CafeInitialProfileRefresh
+    Finish-Fixture
+    if($script:Saved -ne 3 -or $script:ReadSource -cne 'GitHubMirror'){throw 'Valid mirror worker fallback failed'}
+    $script:BackendRevisions['FabMode']=12
+    Start-CafeInitialProfileRefresh
+    Finish-Fixture
+    if($script:Saved -ne 3 -or $script:BackendRevisions['FabMode'] -ne 12 -or $script:ReadSource -ne 'LocalFallback'){throw 'Stale mirror worker result bypassed revision floor'}
     Write-Host 'PASS: deferred worker, stale edit/request rejection, fallback retention, revision floor and independently verified actions.'
 }finally{
     [IO.File]::Delete($script:ProfileSettingsPath)
