@@ -21,3 +21,18 @@ if($FixtureController){
     }finally{$h.Dispose()}
 }
 'PASS: fixed exact .20/.23.3 pin, unproved image and missing genuine Boot refused. No actual paired operation.'
+
+# Exact reviewed executor functions are defined only, not auto-invoked. The
+# actual test-mode guard must refuse before reaching any live root/receipt or
+# opening UI. A fixed action-only parameter contract prevents arbitrary args.
+. (Join-Path $PSScriptRoot 'Invoke-CafePairedStarterBaselineReview.ps1')
+$prior=$env:CAFE_LAUNCHER_TEST_MODE
+try{
+    $env:CAFE_LAUNCHER_TEST_MODE='1'
+    foreach($phase in 'Prepare','Trial'){Assert ((Invoke-CafePairedStarterBaselineReview -Phase $phase) -ceq 'ReviewNotAuthorized') 'Explicit test guard did not refuse before live state.'}
+}finally{$env:CAFE_LAUNCHER_TEST_MODE=$prior}
+$fn=(Get-Command Invoke-CafePairedStarterBaselineReview -CommandType Function).ScriptBlock.Ast
+$source=$fn.Extent.Text
+Assert ($fn.Body.ParamBlock.Parameters.Count -eq 1 -and $fn.Body.ParamBlock.Parameters[0].Name.VariablePath.UserPath -ceq 'Phase') 'Reviewed executor accepted caller paths or coordinates.'
+Assert ($source.Contains('Get-CafeCenterBoundHomeTrust $root') -and $source.Contains('Open-CafeCommittedGitHubHomeAtSignIn -PairedUserSid $Owner -AuthenticatedControllerSha256 $Controller -InspectOnly') -and $source.Contains('Test-CafePairedStarterBaselineBoot $boot') -and $source.Contains('Invoke-CafeManagedStarterFirstUseSettings $b $p -PreparePilot') -and $source.Contains('Invoke-CafeManagedStarterFirstUseSettings $b $p -ReviewedPilotTrial') -and -not $source.Contains('AlreadyApproved') -and -not $source.Contains('Stop-Process') -and -not $source.Contains('Start-ScheduledTask')) 'Fixed genuine owner/Boot/consent route changed or bypass added.'
+'PASS: reviewed paired executor refuses test mode, fixed Prepare/Trial only and genuine held route/consent call paths. No actual modal, proof acquisition or paired action.'
