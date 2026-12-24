@@ -742,3 +742,17 @@ Queue after #18 (private Home Remote mini Control Center). Plan only; do not sta
 - **#25 - Final cross-mode compatibility audit (last):** audit every new feature and option after the preceding queue is complete. Compare Home Mode, regular Internet Cafe/Core and portable Cafe against the separate public Web Runner. Verify option visibility and permissions, non-admin install/update/rollback, old portable redirect only for an already verified enrolled copy, local Control Center actions and their fail-closed unavailable states, and Home-only pairing/private commands/Agent/Controller/Starter never on regular cafe PCs. Keep the public Web Runner release, protocol and local-runner behavior unchanged. Exercise representative disposable standard-user Windows first, then explicitly approved paired-PC tests where safe (no live match, destructive test or broad rollout by inference); document verified behavior and remaining limits by mode.
 
 Test interrupted update/repair/migration, stale/missing inventory, failed launch/rollback, lost retirement acknowledgment, log bounds/redaction and UI behavior using disposable fixtures before any approved paired acceptance.
+
+Managed Home lifecycle / portable compatibility (source review): a managed
+or unresolved enrollment is an exclusion fence, never authority from a
+portable launcher path. The Settings Start Agent button must not stage a
+legacy package or recreate an old PowerShell sign-in task: close Cafe and
+use the verified Control Center Start, then verify a fresh dashboard poll.
+Managed Unpair / Remove add-on / mode-conversion legacy cleanup remain
+explicitly blocked until an authenticated joint retirement transaction
+can preserve or safely retire the protected Home enrollment, startup and
+pairing. Existing managed state is not deleted by portable fallback;
+temporary Pause/Quit remain available. Ordinary verified legacy Home
+startup and cleanup are unchanged; unrecognized native/unknown tasks
+are not removed. No managed pairing/config migration is inferred from
+a stale downloaded BAT.

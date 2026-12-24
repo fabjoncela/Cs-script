@@ -50,7 +50,7 @@ try{
     Assert-Refused {Get-CafeInstalledRedirect $managed $owner} 'A missing Home receipt during pending maintenance permitted portable fallback.'
     [IO.File]::Delete($barrier)
     [IO.File]::WriteAllText($coreState,'inert Core state; actual stable entry verifies it independently')
-    Assert-Redirect (Get-CafeInstalledRedirect $managed $owner) $null 'Older Core installations with no entry receipt must not self-enroll.'
+    Assert-Refused {Get-CafeInstalledRedirect $managed $owner} 'Core state without a redirect receipt must require official entry or approved repair.'
     $coreSha=(Get-FileHash -LiteralPath $coreEntry -Algorithm SHA256).Hash.ToLowerInvariant()
     # Simulate the independently verified setup's reconstructed inert plan,
     # including an exact module binding; no real installed Core state read.
@@ -66,8 +66,30 @@ try{
     Assert-Redirect $receipt 'CorePortableRedirectEnabled' 'Trusted Core repair did not commit.'
     $repeat=& $setup {param($r,$o,$p) Write-CafeVerifiedCoreRedirectReceipt $r $o $p {$true}} $managed $owner $plan
     Assert-Redirect $repeat 'CorePortableRedirectAlreadyEnabled' 'Repeated repair must preserve the receipt.'
+    $desktop=Join-Path $base 'Desktop'
+    $null=[IO.Directory]::CreateDirectory($desktop)
+    $installer=Get-Item (Join-Path $PSScriptRoot 'CafeManagedGitHubCoreFirstInstall.psm1')
+    $installer=@{Path=$installer.FullName}
+    $repairShortcut={param($m,$r,$d,$p,$s) Publish-CafeVerifiedCoreRepairShortcut $m $r $d $p $s}
+    Assert-Refused {& $setup $repairShortcut $installer $managed $desktop $plan 'Unverified'} 'Shortcut repair accepted an unverified receipt.'
+    $fixed=& $setup $repairShortcut $installer $managed $desktop $plan $repeat
+    Assert-Redirect $fixed.Shortcut 'Created' 'Verified missing Desktop shortcut was not repaired.'
+    $link=Join-Path $desktop 'Cafe.lnk'
+    $fixed=& $setup $repairShortcut $installer $managed $desktop $plan $repeat
+    Assert-Redirect $fixed.Shortcut 'AlreadyCurrent' 'Repeated shortcut repair was not idempotent.'
+    [IO.File]::WriteAllText($link,'unrelated shortcut fixture')
+    $fixed=& $setup $repairShortcut $installer $managed $desktop $plan $repeat
+    Assert-Redirect $fixed.Shortcut 'ShortcutConflict' 'Existing unrelated shortcut was replaced.'
+    Assert-Redirect ([IO.File]::ReadAllText($link)) 'unrelated shortcut fixture' 'Unrelated shortcut bytes changed.'
     [IO.File]::AppendAllText($modulePath,'changed')
     Assert-Refused {& $setup {param($r,$o,$p) Write-CafeVerifiedCoreRedirectReceipt $r $o $p {$true}} $managed $owner $plan} 'Changed module accepted during Core repair.'
+    $barrier=Join-Path $managed 'github-core-entry-maintenance.v1'
+    [IO.File]::WriteAllText($barrier,'interrupted Core fixture')
+    Assert-Refused {Get-CafeInstalledRedirect $managed $owner} 'Core maintenance journal allowed portable dispatch.'
+    [IO.File]::Delete($barrier)
+    $failedEntry=Join-Path $entry 'failure.bat'
+    [IO.File]::WriteAllText($failedEntry,"@echo off`r`nexit /b 31`r`n",[Text.Encoding]::ASCII)
+    Assert-Refused {Start-CafeInstalledRedirectRoute @{Family='Core';Path=$failedEntry}} 'Core entry exit 31 was ignored.'
     $route=Get-CafeInstalledRedirect $managed $owner
     try{
         Assert-Redirect $route.Family 'Core' 'Incorrect Core family.'

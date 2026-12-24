@@ -72,6 +72,11 @@ try{
     Reject {Invoke-CafeTrustedCoreSetupUpdate @options -ApprovedUnpublishedPilot} 'prepublication flag without setup intent'
     Reject {Invoke-CafeTrustedCoreSetupUpdate @options -Install -RepairPortableRedirect} 'ambiguous setup and repair intent'
     Reject {Invoke-CafeTrustedCoreSetupUpdate @options -RepairPortableRedirect -ApprovedUnpublishedPilot} 'repair with unpublished installer authority'
+    Reject {Invoke-CafeTrustedCoreSetupUpdate @options -RepairDesktopShortcut} 'shortcut repair without verified existing entry'
+    Reject {Invoke-CafeTrustedCoreSetupUpdate @options -RepairPortableRedirect -EnrollmentVersion '2026.12.22.1'} 'partial original enrollment identity'
+    Reject {Invoke-CafeTrustedCoreSetupUpdate @options -EnrollmentVersion '2026.12.22.1' -EnrollmentSourceSha ('2'*40)} 'original enrollment override outside repair'
+    $declineShortcut=Invoke-CafeTrustedCoreSetupUpdate @options -RepairPortableRedirect -RepairDesktopShortcut -EnrollmentVersion '2026.12.22.1' -EnrollmentSourceSha ('2'*40) -MinimumVersion '2026.12.19.14' -WhatIf
+    if($declineShortcut -cnotin @('NotApproved','NotAuthorized')){throw 'WhatIf invoked existing shortcut repair.'}
     $declineRepair=Invoke-CafeTrustedCoreSetupUpdate @options -RepairPortableRedirect -MinimumVersion '2026.12.19.14' -WhatIf
     if($declineRepair -cnotin @('NotApproved','NotAuthorized')){throw 'WhatIf invoked existing redirect repair.'}
     foreach($fault in @('home','escape','commit')){
