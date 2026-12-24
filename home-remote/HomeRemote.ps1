@@ -3076,7 +3076,31 @@ function Test-HomeReadinessFaceitProfile([string]$Profile) {
     }catch{return $false}
 }
 
-function Get-HomeReadinessReport([string]$Profile) {
+function Get-HomeReadinessLauncherState([string]$Configured,[string]$LauncherPath,$Managed) {
+    # A managed readiness check follows the same verified route as its Settings
+    # host. The pairing's historical portable BAT is not a managed selector.
+    if($Managed){
+        try{
+            $path=Get-HomeTraySettingsLauncher $Managed
+            if($path -and $path -ieq $LauncherPath -and (Test-HomeRemoteLauncherPath $path -DoAll)){return 'Ready'}
+        }catch{}
+        return 'ManagedUnverified'
+    }
+    if((Test-Path Function:Test-CafeGitHubHomeSettingsLaunch) -or $env:CAFE_MANAGED_LAUNCH -or $env:CAFE_SHARED_VERIFIED_PAYLOAD){
+        try{
+            if(Test-Path Function:Test-CafeGitHubHomeSettingsLaunch){
+                $verified=Test-CafeGitHubHomeSettingsLaunch
+                if($verified -is [bool] -and $verified -and $LauncherPath -and $LauncherPath -ieq $env:CAFE_SCRIPT -and
+                   (Test-HomeRemoteLauncherPath $LauncherPath -DoAll)){return 'Ready'}
+            }
+        }catch{}
+        return 'ManagedUnverified'
+    }
+    if(Test-HomeRemoteLauncherPath $Configured -DoAll){return 'Ready'}
+    return 'PortableUnavailable'
+}
+
+function Get-HomeReadinessReport([string]$Profile,[string]$LauncherPath,$Managed) {
     if($Profile -cnotin @('FabMode','ArliMode','BrileMode','ArmlMode','OliMode','Provmode')){
         return 'Choose the same Cafe profile you plan to use from the dashboard.'
     }
@@ -3090,8 +3114,10 @@ function Get-HomeReadinessReport([string]$Profile) {
     foreach($action in $needed.Keys){
         if($action -cnotin @($config.allowed)){return ('Enable '+$needed[$action]+' and press Save allowed actions.')}
     }
-    if(-not (Test-HomeRemoteLauncherPath ([string]$config.launcher) -DoAll)){
-        return 'Update the paired Cafe launcher before using Do All.'
+    switch -CaseSensitive (Get-HomeReadinessLauncherState ([string]$config.launcher) $LauncherPath $Managed){
+        'Ready' {}
+        'ManagedUnverified' {return 'The verified Managed Cafe launcher is unavailable or incompatible with Do All. Check the managed installation.'}
+        default {return 'Update the paired Cafe launcher before using Do All.'}
     }
     $record=Read-HomeAgentSnapshot
     if(-not $record){return 'Start Cafe Home Agent and wait for a dashboard check-in.'}
@@ -3133,7 +3159,7 @@ function Get-HomeReadinessReport([string]$Profile) {
     return 'FACEIT readiness: Not verified. Check the selected account in Chrome and in FACEIT Anti-Cheat, and confirm Anti-Cheat says Connected.'
 }
 
-function Add-HomeReadinessControls($Form) {
+function Add-HomeReadinessControls($Form,[string]$LauncherPath,$Managed) {
     $profile=New-Object Windows.Forms.ComboBox
     $profile.Location=New-Object Drawing.Point(15,523)
     $profile.Size=New-Object Drawing.Size(225,28)
@@ -3146,12 +3172,12 @@ function Add-HomeReadinessControls($Form) {
     $button.Text='Check Readiness'
     $button.Location=New-Object Drawing.Point(250,519)
     $button.Size=New-Object Drawing.Size(168,32)
-    $button.Tag=@{Profile=$profile;Form=$Form}
+    $button.Tag=@{Profile=$profile;Form=$Form;Launcher=$LauncherPath;Managed=$Managed}
     $button.Add_Click({
         param($sender,$eventArgs)
         $context=$sender.Tag
         $name=[string]$context.Profile.SelectedItem
-        try{$message=Get-HomeReadinessReport $name}
+        try{$message=Get-HomeReadinessReport $name $context.Launcher $context.Managed}
         catch{$message='Readiness could not be verified. Check the launcher and Cafe Home Agent locally.'}
         $title=if($context.Profile.SelectedIndex -gt 0){'Do All readiness - '+$name}else{'Do All readiness'}
         Show-HomeReadinessResult $context.Form $title $message
@@ -3425,7 +3451,7 @@ $updateStatus.Size=New-Object Drawing.Size(346,38)
 $updateStatus.AccessibleName='Home Agent update status'
 $form.Controls.Add($updateStatus)
 $startWait=[pscustomobject]@{WaitingForGame=$false}
-Add-HomeReadinessControls $form
+Add-HomeReadinessControls $form $LauncherPath $Managed
 $refreshHomeStatus={
     $paired=Test-Path -LiteralPath $configPath -PathType Leaf
     $saveAllowed.Enabled=$paired

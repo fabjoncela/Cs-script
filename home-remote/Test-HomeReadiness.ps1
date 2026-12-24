@@ -4,7 +4,7 @@ Add-Type -AssemblyName System.Drawing
 $errors=$null
 $agent=[Management.Automation.Language.Parser]::ParseFile((Join-Path $PSScriptRoot 'HomeRemote.ps1'),[ref]$null,[ref]$errors)
 if($errors){throw 'Home Agent did not parse.'}
-foreach($name in @('Test-HomeReadinessFaceitProfile','Get-HomeReadinessReport','Add-HomeReadinessControls','Get-HomeAgentConnectionFreshness')){
+foreach($name in @('Test-HomeReadinessFaceitProfile','Get-HomeReadinessLauncherState','Get-HomeReadinessReport','Add-HomeReadinessControls','Get-HomeAgentConnectionFreshness')){
     $fn=$agent.Find({param($n)$n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -ceq $name},$true)
     if(-not $fn){throw ('Missing readiness function '+$name)}
     . ([scriptblock]::Create($fn.Extent.Text))
@@ -15,12 +15,13 @@ $fixture=Join-Path ([IO.Path]::GetTempPath()) ('CafeReadinessTest-'+[guid]::NewG
 $configPath=Join-Path $fixture 'Pairing.fixture.json'
 $settingsPath=Join-Path $fixture 'Settings.fixture.json'
 $all=@('do-all','logfc','apply-profile','apply-graphics','play-exec')
-function Write-PermissionFixture($Permissions){
+function Write-PermissionFixture($Permissions,[string]$Launcher='C:\fixture\Cafe.bat'){
     [IO.File]::WriteAllText($configPath,(ConvertTo-Json -InputObject @{
-        launcher='C:\fixture\Cafe.bat'; allowed=$Permissions; secret='Fixture secret: never used'
+        launcher=$Launcher; allowed=$Permissions; secret='Fixture secret: never used'
     }))
 }
-function Test-HomeRemoteLauncherPath([string]$Path,[switch]$DoAll) { return $DoAll.IsPresent -and $Path -ceq 'C:\fixture\Cafe.bat' }
+function Test-HomeRemoteLauncherPath([string]$Path,[switch]$DoAll) { return $DoAll.IsPresent -and $Path -cin @('C:\fixture\Cafe.bat','C:\fixture\Managed\cafe.bat') }
+function Get-HomeTraySettingsLauncher($Managed){if($script:managedProof){return $Managed.Launcher}}
 function Read-HomeAgentSnapshot {
     $ts=[DateTime]::UtcNow.Ticks
     return @{updated=($ts-($script:localAge*[TimeSpan]::TicksPerSecond))
@@ -62,6 +63,33 @@ try{
     $button=$window.Controls | Where-Object {$_.Text -ceq 'Check Readiness'}
     $raiseClick=$button.GetType().GetMethod('OnClick',[Reflection.BindingFlags]'Instance,NonPublic')
     Invoke-Readiness 0 'Choose the same Cafe profile'
+    Invoke-Readiness 2 'FACEIT readiness: Not verified'
+    # Exercise real readiness Click callback on a removed portable path.
+    Write-PermissionFixture $all 'C:\fixture\OldDeleted.bat'
+    Invoke-Readiness 2 'Update the paired Cafe launcher'
+    $button.Tag.Launcher='C:\fixture\Managed\cafe.bat'
+    $button.Tag.Managed=@{Launcher=$button.Tag.Launcher}
+    $script:managedProof=$true
+    Invoke-Readiness 2 'FACEIT readiness: Not verified'
+    $script:managedProof=$false
+    Invoke-Readiness 2 'The verified Managed Cafe launcher is unavailable'
+    # Verified Desktop route can help without the live tray-held boot context.
+    $button.Tag.Managed=$null
+    $priorScript=$env:CAFE_SCRIPT;$priorManaged=$env:CAFE_MANAGED_LAUNCH
+    try{
+        $env:CAFE_SCRIPT=$button.Tag.Launcher;$env:CAFE_MANAGED_LAUNCH='1'
+        & {
+            function Test-CafeGitHubHomeSettingsLaunch {return $true}
+            Invoke-Readiness 2 'FACEIT readiness: Not verified'
+            function Test-CafeGitHubHomeSettingsLaunch {return 'true'}
+            Invoke-Readiness 2 'The verified Managed Cafe launcher is unavailable'
+            function Test-CafeGitHubHomeSettingsLaunch {return $false}
+            Invoke-Readiness 2 'The verified Managed Cafe launcher is unavailable'
+        }
+        Invoke-Readiness 2 'The verified Managed Cafe launcher is unavailable'
+    }finally{$env:CAFE_SCRIPT=$priorScript;$env:CAFE_MANAGED_LAUNCH=$priorManaged}
+    $button.Tag.Launcher=$null
+    Write-PermissionFixture $all
     Invoke-Readiness 2 'FACEIT readiness: Not verified'
     $script:localAge=9
     Invoke-Readiness 2 'The agent is not ready'

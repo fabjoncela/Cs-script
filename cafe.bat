@@ -14411,7 +14411,7 @@ function Open-CafePinnedControlCenter($Actions){
 # END SHARED CONTROL CENTER HOST
 
 function Get-CafeHomeRemotePackageHash {
-    return 'da9452f053b4813d3723153082f96d37d8dfaf8f7322d5f82c25d97c2c1198ad'
+    return '6ebbd09dd0b097ac85a4e2fc6736ba0aa729f99eeae971d219b5c6c5569ad69d'
 }
 function Open-CafeHomeRemoteSettings {
     param([switch]$Disable)
