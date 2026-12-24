@@ -46,6 +46,8 @@ try{
             param($owner,$hash)
             Invoke-CafeCommittedGitHubHomeAtSignIn -PairedUserSid $owner -AuthenticatedControllerSha256 $hash
         } $sid $controllerHash
+        # The task itself has only an exit code; retain the exact safe boot result.
+        try{& $gitHubSignIn {param($r,$status) Write-CafeHomeControllerMaintenanceDiagnostic @{Root=$r} HomeSignIn ControllerResult $status} $root $boot}catch{}
         if($boot -cin @('VerifiedTrayClosed','VerifiedTrayAlreadyRunning')){exit 0}
         # Never route an incomplete, changed or rejected GitHub enrollment to
         # the publisher-signed implementation. A prior legacy install can continue.
