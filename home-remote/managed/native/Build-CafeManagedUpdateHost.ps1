@@ -41,7 +41,7 @@ $releaseDependencies = @{
     'CafeManagedHomeControllerHelperProvision.psm1' = $true
 }
 $importRelocations = @{
-    'CafeManagedGitHubHomeSignIn.psm1' = @('../../launcher/managed/CafeManagedGitHubRuntimeAttestation.psm1','../../launcher/managed/CafeManagedHomeControllerAutoState.psm1','../../launcher/managed/CafeManagedHomeControllerAutoConfirmation.psm1','../../launcher/managed/CafeManagedHomeControllerHelperProvision.psm1')
+    'CafeManagedGitHubHomeSignIn.psm1' = @('../../launcher/managed/CafeManagedGitHubRuntimeAttestation.psm1','../../launcher/managed/CafeManagedHomeControllerAutoState.psm1','../../launcher/managed/CafeManagedHomeControllerAutoConfirmation.psm1','../../launcher/managed/CafeManagedHomeControllerHelperProvision.psm1','../../launcher/managed/CafeManagedHomeControllerAutoUpdatePlan.psm1','native/CafeHomeControllerMaintenanceWitness.psm1')
     'CafeManagedHomeControllerAutoState.psm1' = @('../../home-remote/managed/CafeManagedCore.psm1','../../home-remote/managed/native/CafeHomeControllerMaintenanceWitness.psm1')
     'CafeManagedHomeControllerAutoUpdatePlan.psm1' = '../../home-remote/managed/CafeManagedCore.psm1'
     'CafeManagedGitHubRuntimeAttestation.psm1' = '../../home-remote/managed/CafeManagedCore.psm1'
@@ -127,6 +127,7 @@ try {
                     $relativeImport -ceq '../../home-remote/managed/native/CafeHomeControllerMaintenanceWitness.psm1'){2}
                 elseif($name -ceq 'CafeManagedGitHubHomeSignIn.psm1' -and $relativeImport -ceq '../../launcher/managed/CafeManagedHomeControllerAutoConfirmation.psm1'){3}
                 elseif($name -ceq 'CafeManagedGitHubHomeSignIn.psm1' -and $relativeImport -ceq '../../launcher/managed/CafeManagedHomeControllerAutoState.psm1'){3}
+                elseif($name -ceq 'CafeManagedGitHubHomeSignIn.psm1' -and $relativeImport -ceq '../../launcher/managed/CafeManagedHomeControllerHelperProvision.psm1'){2}
                 elseif($name -ceq 'Install-CafeGitHubHomeControllerUpgrade.ps1' -and $relativeImport -ceq '../../home-remote/managed/CafeManagedGitHubHomeSignIn.psm1'){3}
                 elseif($name -ceq 'Install-CafeGitHubHomeControllerUpgrade.ps1' -and $relativeImport -ceq '../../launcher/managed/CafeManagedHomeControllerAutoState.psm1'){2}else{1}
                 if ([regex]::Matches($original,[regex]::Escape($relativeLiteral)).Count -ne $expectedCount) {

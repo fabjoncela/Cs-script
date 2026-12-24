@@ -366,6 +366,7 @@ function Archive-CafeUnacknowledgedControllerIntent([string]$Root,[IO.FileStream
 # before disclosure of a candidate, and verify all four exact subjects.
 function Find-CafeScheduledControllerReview($Policy){
     $held=$null
+    $retain=$false
     try{
         $core=$script:Core
         $eligible={
@@ -398,8 +399,17 @@ function Find-CafeScheduledControllerReview($Policy){
         $h[0].Position=0
         $nextBytes=& $core {param($f) ,(Read-CafeManagedExactStream $f ([int]$f.Length))} $h[0]
         if(-not(Test-CafeControllerMaintenanceHelperActivationCapability $nextBytes)){return}
-        return @{Status='ControllerCandidateProofVerifiedNotActivated';Offer=$candidate.Offer;Directory=$candidate.Directory}
-    }finally{if($held){$held.Dispose()}}
+        $controller=@($held.Handles|Where-Object {$_.Name -ieq (Join-Path $candidate.Directory 'CafeManagedUpdateHost.exe')})
+        if($controller.Count -ne 1){return}
+        $controller[0].Position=0
+        $controllerBytes=& $core {param($f) ,(Read-CafeManagedExactStream $f ([int]$f.Length))} $controller[0]
+        $controller[0].Position=0
+        $assembly=[Reflection.Assembly]::ReflectionOnlyLoad($controllerBytes)
+        if(@($assembly.GetManifestResourceNames()|Where-Object {$_ -ceq 'CafeHomeController.Maintenance.v2'}).Count -ne 1){return}
+        [void]($held|Add-Member NoteProperty VerifiedUtc ([DateTime]::UtcNow.Ticks))
+        $retain=$true
+        return @{Status='ControllerCandidateProofVerifiedNotActivated';Offer=$candidate.Offer;Directory=$candidate.Directory;Review=$held;Current=$Policy.Current}
+    }finally{if($held -and -not $retain){$held.Dispose()}}
 }
 # Find the protected exact successful automatic attempt for the currently
 # selected controller. Restored, unconfirmed or unrelated/manual rebinds

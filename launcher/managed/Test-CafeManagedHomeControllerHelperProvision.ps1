@@ -113,7 +113,31 @@ try{
                [IO.File]::Exists($journal) -or -not [IO.File]::Exists($history)){throw 'Interrupted exact image swap not recovered.'}
         }finally{$nextLease.Dispose()}
     } $root $lock $image $helper $digest $owner $pair $bytes $build.Sha256
-    'PASS: native review-only helper has no activation capability; forged success cannot provision files or create launch intent. Scheduled network discovery refused before any request; exact protected post-confirm attempt found, changed gate/restored selection and missing assets rejected. Inert migration journal swaps exact bytes, is idempotent and recovers image-replaced/receipt-old crash point. No real helper run.'
+    # Actual cross-scope supplier with an empty worker offer refuses without
+    # touching task/process/network. Control Center's exact local binding
+    # blocks automatic replacement until its rebind transaction is audited.
+    $signIn=Import-Module (Join-Path (Split-Path (Split-Path $PSScriptRoot)) 'home-remote/managed/CafeManagedGitHubHomeSignIn.psm1') -PassThru -DisableNameChecking
+    $fixtureBoot=@{HandoffLock=$lock}
+    $supplier=& $signIn {param($b) New-CafeControllerIdleMaintenanceSupplier $b @{ControllerOffer={$null}}} $fixtureBoot
+    try{
+        if((& $supplier.Route.Prepare) -or (& $supplier.Route.Commit ('a'*32) @{}) -or
+           (& $supplier.Complete 'VerifiedTrayClosed') -cne 'MaintenanceExitNotAcknowledged'){throw 'Empty offer or ordinary Quit created maintenance approval.'}
+    }finally{& $supplier.Close}
+    if(-not (& $signIn {param($r) Test-CafeControllerAutoPreservesControlCenter $r} $root)){throw 'Absent Control Center binding not recognized.'}
+    $center=Join-Path $area 'ControlCenter'
+    $null=[IO.Directory]::CreateDirectory($center)
+    [IO.File]::WriteAllText((Join-Path $center 'home-control.v1'),'inert binding fixture')
+    if(& $signIn {param($r) Test-CafeControllerAutoPreservesControlCenter $r} $root){throw 'Existing Control Center binding accepted automatic controller rebind.'}
+    # FileStreams transferred through an actual asynchronous PowerShell
+    # worker remain valid and read-held after worker disposal.
+    $worker=[PowerShell]::Create()
+    try{
+        $null=$worker.AddScript('param($p) @{Review=@{Handle=[IO.FileStream]::new($p,"Open","Read","Read")}}').AddArgument($entry)
+        $pending=$worker.BeginInvoke();$offer=@($worker.EndInvoke($pending))[0]
+    }finally{$worker.Dispose()}
+    try{if(-not $offer.Review.Handle.CanRead -or $offer.Review.Handle.CanWrite){throw 'Worker review handle transfer unavailable.'}}
+    finally{$offer.Review.Handle.Dispose()}
+    'PASS: native review-only helper has no activation capability; forged success cannot provision files or create launch intent. Scheduled network discovery refused before any request; exact protected post-confirm attempt found, changed gate/restored selection and missing assets rejected. Inert migration journal swaps exact bytes, is idempotent and recovers image-replaced/receipt-old crash point. Actual empty-offer supplier/ordinary Quit refused, existing Control Center binding blocks auto rebind, cross-worker held native stream survives disposal. No real helper run.'
 }finally{
     if($helper){$helper.Dispose()};if($image){$image.Dispose()};if($lock){$lock.Dispose()}
     $full=[IO.Path]::GetFullPath($area);$temp=[IO.Path]::GetFullPath([IO.Path]::GetTempPath()).TrimEnd('\')+'\'

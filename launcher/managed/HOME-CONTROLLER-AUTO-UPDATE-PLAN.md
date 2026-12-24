@@ -560,3 +560,23 @@ recovery. Existing restoration and candidate confirmation fixtures and
 retained startup tests passed; native review-only helper bundle still
 builds and refuses activation. This is source integration plus disposable
 fixture coverage, not a genuine actual scheduled task run.
+
+Actual idle-worker delivery and tray handshake slice: verified worker
+returns retained exact proof handles and short-lived reviewed offer to the
+same process; disposal/expiry bounded. Optional supplier is initialized
+only when installed helper binding exists and tray advertises exact
+maintenance capability. The tray invokes Prepare under its actual two
+idle fences; supplier rechecks selected identity, consent, startup Enabled,
+Starter, current route/owner/pair/CS2, actual native parent/worker handles,
+single interactive session and retained proof. It launches only the exact
+verified current helper through the distinct one-use plan and waits for its
+independently verified ready receipt before requesting maintenance-specific
+exit. Actual tray drain callback and normal controller scope write its
+protected ACK; ordinary quit does not. An exited helper with no ACK can
+archive only its precise intent, never restart. Control Center ownership
+binding blocks automatic controller update until exact integrated rebind
+is audited; ordinary manual routes remain unchanged. Native empty-offer
+supplier, ordinary quit, existing Control Center refusal, real cross-runspace
+held proof stream retention, tray fence/ACK and retained startup tests passed.
+Operational marker still absent, no real helper activated. Post-confirm
+migration scheduler and genuine native task end-to-end remain release gates.

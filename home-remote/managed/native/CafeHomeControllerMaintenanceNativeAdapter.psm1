@@ -180,7 +180,7 @@ function Invoke-CafeNativeControllerMaintenanceHelperFromIntent {
             $pairBinding=Get-CafeGitHubHomeDesktopPair $context
             if((Get-CafeHomeSignInPosition $route $journal) -cne 'Managed' -or $pairBinding.PairTag -cne $c.Pair -or
                (Get-CafeControllerPairDigest $context) -cne $c.Pair -or
-               -not (Test-CafeLocalControllerConsentReceipt $context $c.Owner $c.Pair)){return}
+               -not (Test-CafeLocalControllerConsentReceipt $context $c.Owner $c.Pair) -or -not(Test-CafeControllerAutoPreservesControlCenter $context.Root)){return}
             @{Record=$r;ObservedRoute=$journal.after}
         } $claim
         if(-not $snapshot){return 'NativeHelperRouteNotVerified'}
@@ -246,7 +246,8 @@ function Invoke-CafeNativeControllerMaintenanceHelperFromIntent {
             $life=Import-Module (Join-Path $PSScriptRoot 'CafeManagedWindowsLifecycle.psm1') -DisableNameChecking -PassThru
             if((Get-CafeHomeSignInPosition $route $journal) -cne 'Managed' -or $pair -cne $c.Pair -or
                -not(Test-CafeLocalControllerConsentReceipt $context $c.Owner $pair) -or -not(Test-CafeManagedCS2Idle) -or
-               -not(Test-CafeGitHubHomeDesktopFree $context.Root) -or -not(Test-CafeControllerReplacementPreservesStarter $context.Root) -or
+               -not(Test-CafeGitHubHomeDesktopFree $context.Root) -or -not(Test-CafeControllerReplacementPreservesStarter $context.Root $c.Owner) -or
+               -not(Test-CafeControllerAutoPreservesControlCenter $context.Root) -or
                (& $sessions {Get-CafeObservedInteractiveSession}) -cne 'SingleObservedInteractiveSession' -or
                -not (& $life {param($sid) Test-CafeInitialOwnerAgentGates $sid} $c.Owner)){return}
             foreach($barrier in @('github-home-handoff.pending','github-home-controller-rebind.v2')){
