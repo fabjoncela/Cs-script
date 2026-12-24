@@ -3,13 +3,14 @@ on:
   pull_request:
     paths:
       - '.github/workflows/cafe-starter-github-release.yml'
+      - '.github/workflows/cafe-starter-github-promote.yml'
       - 'launcher/managed/*Starter*'
       - 'home-remote/managed/*Starter*'
       - 'home-remote/managed/starter-native/**'
   workflow_dispatch:
     inputs:
       publish_starter:
-        description: Publish only after the exact paired Starter pilot is approved
+        description: Legacy option is refused; use protected main exact promotion
         type: boolean
         default: false
 
@@ -29,6 +30,7 @@ jobs:
         run: |
           $ErrorActionPreference='Stop'
           & ./launcher/managed/Test-CafeManagedGitHubStarterInventory.ps1
+          & ./launcher/managed/Test-CafeStarterPromotionApproval.ps1
           & ./home-remote/managed/Test-CafeManagedGitHubStarterFirstEnrollment.ps1
           & ./home-remote/managed/Test-CafeManagedGitHubStarterNativeProbe.ps1
           & ./home-remote/managed/Test-CafeManagedStarterNativePackage.ps1
@@ -135,42 +137,13 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
-  publish:
-    if: github.event_name == 'workflow_dispatch' && inputs.publish_starter && github.repository == 'fabjoncela/Cs-script' && startsWith(github.ref, 'refs/tags/cafe-github-starter-v')
-    needs: fixtures
-    environment: cafe-home-starter-production
-    concurrency:
-      group: cafe-home-starter-production
-      cancel-in-progress: false
+  legacy-publish-refused:
+    if: github.event_name == 'workflow_dispatch' && inputs.publish_starter
     runs-on: windows-2025
-    timeout-minutes: 10
+    timeout-minutes: 2
     permissions:
-      contents: write
-      actions: read
+      contents: read
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          persist-credentials: false
-      - name: Require the protected exact previously tested build-only run
+      - name: Require separate protected main-only promotion
         shell: powershell
-        env:
-          APPROVED_PILOT_RUN_ID: ${{ vars.CAFE_STARTER_PAIRED_PILOT_RUN_ID }}
-          APPROVED_PILOT_COORDINATES: ${{ vars.CAFE_STARTER_PAIRED_PILOT_COORDINATES }}
-        run: |
-          if($env:APPROVED_PILOT_RUN_ID -cnotmatch '\A[1-9][0-9]{0,18}\z' -or -not $env:APPROVED_PILOT_COORDINATES){
-            throw 'No exact build-only artifact has been approved for paired pilot publication.'
-          }
-      - uses: actions/download-artifact@70fc10c6e5e1ce46ad2ea6f2b72d43f7d47b13c3
-        with:
-          github-token: ${{ github.token }}
-          run-id: ${{ vars.CAFE_STARTER_PAIRED_PILOT_RUN_ID }}
-          name: cafe-github-starter-pilot-inputs
-          path: ${{ runner.temp }}/CafeStarterPublish
-      - name: Verify protected approval and immutable Starter release
-        shell: powershell
-        env:
-          GH_TOKEN: ${{ github.token }}
-          CAFE_IMMUTABILITY_READ_TOKEN: ${{ secrets.CAFE_IMMUTABILITY_READ_TOKEN }}
-          APPROVED_STARTER_PAIRED_PILOT_SHA: ${{ vars.CAFE_STARTER_PAIRED_PILOT_SHA }}
-          APPROVED_PILOT_COORDINATES: ${{ vars.CAFE_STARTER_PAIRED_PILOT_COORDINATES }}
-        run: ./launcher/managed/Publish-CafeGitHubStarterRuntime.ps1 -ReleaseDirectory (Join-Path $env:RUNNER_TEMP 'CafeStarterPublish')
+        run: throw 'This tag workflow is build-only. Use the reviewed main exact Starter promotion.'

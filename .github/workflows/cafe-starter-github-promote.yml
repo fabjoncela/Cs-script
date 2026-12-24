@@ -1,0 +1,57 @@
+name: Promote exact tested Cafe Home Starter artifact
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Exact version with protected Starter pilot approval
+        required: true
+        type: string
+permissions:
+  contents: read
+jobs:
+  read-release-lock:
+    if: github.repository == 'fabjoncela/Cs-script' && github.ref == 'refs/heads/main'
+    # Reuse only the existing read credential; no checkout or Starter
+    # variables, secrets, write permissions or release input in this job.
+    environment: cafe-home-production
+    runs-on: windows-2025
+    timeout-minutes: 3
+    outputs:
+      checked-at: ${{ steps.lock.outputs.checked-at }}
+    steps:
+      - name: Check only repository immutability
+        id: lock
+        shell: powershell
+        env:
+          GH_TOKEN: ${{ secrets.CAFE_IMMUTABILITY_READ_TOKEN }}
+        run: |
+          $ErrorActionPreference='Stop'
+          if(-not $env:GH_TOKEN){throw 'Existing read credential unavailable.'}
+          $policy=& gh api --hostname github.com --method GET 'repos/fabjoncela/Cs-script/immutable-releases' --jq '.enabled'
+          if($LASTEXITCODE -ne 0 -or $policy -cne 'true'){throw 'Repository release immutability not confirmed.'}
+          $checked=[DateTimeOffset]::UtcNow.ToString('o',[Globalization.CultureInfo]::InvariantCulture)
+          [IO.File]::AppendAllText($env:GITHUB_OUTPUT,('checked-at='+$checked+[Environment]::NewLine),[Text.UTF8Encoding]::new($false))
+  promote:
+    needs: read-release-lock
+    if: github.repository == 'fabjoncela/Cs-script' && github.ref == 'refs/heads/main'
+    environment: cafe-home-starter-production
+    concurrency:
+      group: cafe-home-starter-production
+      cancel-in-progress: false
+    runs-on: windows-2025
+    timeout-minutes: 10
+    permissions:
+      contents: write
+      actions: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Promote exact previously tested Starter only
+        shell: powershell
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CAFE_REPO_IMMUTABILITY_CHECK_AT: ${{ needs.read-release-lock.outputs.checked-at }}
+          APPROVED_STARTER_PROMOTIONS: ${{ vars.CAFE_STARTER_APPROVED_PROMOTIONS }}
+          REQUESTED_STARTER_VERSION: ${{ inputs.version }}
+        run: ./launcher/managed/Promote-CafeGitHubStarterRuntime.ps1 -Version $env:REQUESTED_STARTER_VERSION
