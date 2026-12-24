@@ -4072,10 +4072,14 @@ function Install-ProfileCfg {
 
 # BEGIN SHARED STEAM PRIMARY LOOKUP (keep identical in cafe.bat and HomeRemote.ps1)
 function Test-CafeSteamFastPath([string]$Path) {
+    # Only probe normal fixed-drive Steam executables in the long-running
+    # runspace. Leave unusual installs to the existing timeout-bounded worker.
     if($Path -notmatch '^[A-Za-z]:[\\/].+[\\/]steam\.exe\z'){return $false}
     try{
         $full=[IO.Path]::GetFullPath($Path)
         if(([IO.DriveInfo]::new([IO.Path]::GetPathRoot($full))).DriveType -ne [IO.DriveType]::Fixed){return $false}
+        # Check ancestors from the root before touching the target; a junction
+        # can lead to a slow or unavailable volume despite a fixed drive letter.
         $root=[IO.Path]::GetPathRoot($full)
         $parent=$root
         $parts=@($full.Substring($root.Length).Split([char]92))
@@ -4093,6 +4097,8 @@ function Test-CafeSteamFastPath([string]$Path) {
 function Get-CafeSteamPrimaryCandidates {
     param([switch]$LocalOnly)
     $candidates=New-Object 'System.Collections.Generic.List[string]'
+    # Prefer the client whose ActiveProcess registry value supplied the user ID.
+    # This avoids pairing an active account with another stale Steam install.
     try{
         foreach($process in @(Get-Process -Name 'steam' -ErrorAction Stop)){
             if($LocalOnly){
