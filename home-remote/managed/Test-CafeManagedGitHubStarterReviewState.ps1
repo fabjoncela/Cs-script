@@ -194,6 +194,24 @@ try{
     [IO.File]::WriteAllText($off,'Disabled locally.',$utf)
     $en=& $review {param($b,$f,$p,$r) Open-CafeStarterUpdateEnrollment $b $f $p $r -ForRetirement} $boot $starterFence $archivePair $rec
     Assert ([bool]$en) 'Retirement archive authority was not recognized.'
+    $remoteState=@{Calls=0;Digest=$null;Reply='Unconfirmed'}
+    $exchange={param($digest)
+        $remoteState.Calls++
+        if($remoteState.Digest -and $remoteState.Digest -cne $digest){throw 'Retry changed proof.'}
+        $remoteState.Digest=$digest
+        return $remoteState.Reply
+    }.GetNewClosure()
+    $enrollHash=Hash $receiptPath
+    $scopeHash='d'*64
+    $check=& $review {param($e,$h,$s,$x) Resolve-CafeStarterRemoteRetirementReceipt $e $h $s $x} $en $enrollHash $scopeHash $exchange
+    Assert ($check -ceq 'Unconfirmed' -and $remoteState.Calls -eq 1) 'Lost remote reply allowed cleanup.'
+    $check=& $review {param($e,$h,$s,$x) Resolve-CafeStarterRemoteRetirementReceipt $e $h $s $x} $en $enrollHash ('f'*64) $exchange
+    Assert ($check -ceq 'Unverified' -and $remoteState.Calls -eq 1) 'Changed scoped credential retried retirement.'
+    $remoteState.Reply='Acknowledged'
+    $check=& $review {param($e,$h,$s,$x) Resolve-CafeStarterRemoteRetirementReceipt $e $h $s $x} $en $enrollHash $scopeHash $exchange
+    Assert ($check -ceq 'Acknowledged' -and $remoteState.Calls -eq 2) 'Explicit same-proof acknowledgment was not persisted.'
+    $check=& $review {param($e,$h,$s,$x) Resolve-CafeStarterRemoteRetirementReceipt $e $h $s $x} $en $enrollHash '' $exchange
+    Assert ($check -ceq 'Acknowledged' -and $remoteState.Calls -eq 2) 'Interrupted local cleanup replayed a confirmed remote retirement.'
     $unknown=Join-Path $area 'owner-file.txt'
     [IO.File]::WriteAllText($unknown,'foreign',$utf)
     $attempt=& $review {param($b,$p,$e) Complete-CafeStarterRetirementArchive $b $p $e {$false} {$true}} $boot $archivePair $en

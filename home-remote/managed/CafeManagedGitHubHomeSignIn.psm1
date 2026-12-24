@@ -1394,7 +1394,7 @@ function Invoke-CafeManagedStarterRetirementSettings($Boot,$Parent,[ValidateSet(
             & $core {param($p) Assert-CafeManagedPath $p} $pairPath
             $pair=[IO.FileStream]::new($pairPath,'Open','Read','Read')
             if(& $state {param($b,$p) Test-CafeCompletedStarterArchive $b $p} $Boot $pair){
-                return 'LocalOffAlreadyRemovedRemoteUnconfirmed'
+                return 'LocalOffAlreadyRemovedRemoteConfirmed'
             }
             return 'NotAuthorized'
         }
@@ -1463,6 +1463,53 @@ function Invoke-CafeManagedStarterRetirementSettings($Boot,$Parent,[ValidateSet(
             }
             return $false
         }.GetNewClosure()
+
+        $serve=Import-Module (Join-Path $PSScriptRoot 'CafeManagedGitHubStarterServeEnrollment.psm1') -PassThru -DisableNameChecking
+        $acknowledgeScope={
+            param($en,$sealed,$scopedRecord)
+            $scopeHash=if($sealed){& $core {param($b) Get-CafeManagedSHA $b} $sealed}else{''}
+            $enrollmentHash=& $state {param($f) Get-CafeStarterHeldSHA $f} $receipt
+            $fresh={
+                try{
+                    return ((& $auth) -and (& $state {param($p) Get-CafeStarterHeldSHA $p} $pair) -ceq $en.Receipt.pairTag)
+                }catch{return $false}
+            }.GetNewClosure()
+            $exchange={
+                param($digest)
+                $fullSecret=$null;$scopedSecret=$null
+                try{
+                    if(-not $scopedRecord -or -not (& $fresh)){return}
+                    $binding=& $core {
+                        param($f,$tag)
+                        $f.Position=0
+                        $bytes=Read-CafeManagedExactStream $f ([int]$f.Length)
+                        $f.Position=0
+                        try{
+                            if((Get-CafeManagedSHA $bytes) -cne $tag){return}
+                            $text=[Text.UTF8Encoding]::new($false,$true).GetString($bytes)
+                            Assert-CafeManagedJsonKeys $text @{origin=1;secret=1;launcher=1;allowed=1}
+                            $p=ConvertFrom-Json -InputObject $text
+                            if($p.origin -isnot [string] -or $p.secret -isnot [string] -or $p.secret -cnotmatch '\A(?:[a-fA-F0-9]{2}){1,4096}\z'){return}
+                            return @{Origin=$p.origin;ProtectedSecret=$p.secret}
+                        }finally{[Array]::Clear($bytes,0,$bytes.Length)}
+                    } $pair $en.Receipt.pairTag
+                    if(-not $binding -or $binding.Origin -cne $scopedRecord.origin){return}
+                    $fullSecret=ConvertTo-SecureString -String $binding.ProtectedSecret -ErrorAction Stop
+                    if($fullSecret.Length -ne 43){return}
+                    $fullSecret.MakeReadOnly()
+                    $scopedSecret=[Security.SecureString]::new()
+                    foreach($ch in $scopedRecord.token.ToCharArray()){$scopedSecret.AppendChar($ch)}
+                    $scopedSecret.MakeReadOnly()
+                    return (& $serve {
+                        param($a,$p,$s,$d,$f) Request-CafeManagedStarterActiveRetirementByServe $a $p $s $d $f
+                    } @{Owner=$en.Receipt.owner;Origin=$binding.Origin} $fullSecret $scopedSecret $digest $fresh)
+                }finally{
+                    if($fullSecret){$fullSecret.Dispose()}
+                    if($scopedSecret){$scopedSecret.Dispose()}
+                }
+            }.GetNewClosure()
+            return (& $state {param($e,$h,$s,$x) Resolve-CafeStarterRemoteRetirementReceipt $e $h $s $x} $en $enrollmentHash $scopeHash $exchange)
+        }.GetNewClosure()
         $remove={
             param($en)
             if(-not $quiescence.Lease -or -not (& $auth)){return 'Incomplete'}
@@ -1519,9 +1566,12 @@ function Invoke-CafeManagedStarterRetirementSettings($Boot,$Parent,[ValidateSet(
                     $expected=[ordered]@{schema=1;scope='CafeGitHubHomeStarterScoped';owner=$en.Receipt.owner;controller=$en.Receipt.controller;pairTag=$en.Receipt.pairTag;origin=$r.origin;token=$r.token}
                     if((ConvertTo-Json -InputObject $expected -Compress) -cne $raw -or $r.token -cnotmatch '\A[A-Za-z0-9_-]{43}\z'){return 'Incomplete'}
                 }finally{[Array]::Clear($clear,0,$clear.Length)}
+                if((& $acknowledgeScope $en $sealed $r) -cne 'Acknowledged'){return 'Incomplete'}
+                $r=$null
+                $raw=$null
                 if(-not (& $auth) -or -not [CafeLauncher.ManagedHome.DesktopLinkFile]::DeleteExact($cred,$sealed)){return 'Incomplete'}
                 $removed=$true
-            }
+            }elseif((& $acknowledgeScope $en $null $null) -cne 'Acknowledged'){return 'Incomplete'}
             if($removed){return 'Removed'}
             return 'AlreadyRemoved'
         }.GetNewClosure()
@@ -1546,7 +1596,7 @@ function Invoke-CafeManagedStarterRetirementSettings($Boot,$Parent,[ValidateSet(
         if((& $state {param($b,$p,$e,$release,$q) Complete-CafeStarterRetirementArchive $b $p $e $release $q} $Boot $pair $en $releaseHandles $noReceiver) -cne 'Archived'){
             return 'LocalOffRemovalIncompleteRemoteUnconfirmed'
         }
-        return 'LocalOffRemovedRemoteUnconfirmed'
+        return 'LocalOffRemovedRemoteConfirmed'
     }catch{return 'NotAuthorized'}
     finally{
         if($quiescence.Lease){$quiescence.Lease.Dispose()}

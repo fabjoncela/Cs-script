@@ -3508,8 +3508,8 @@ if($Managed -and $Managed['GitHubStartupOnly'] -and $Managed.GitHubBoot -and
                 $starterLabel.Text=switch -CaseSensitive ($status){
                     'NotApproved' {'Nothing changed.'}
                     'LocalOffRemoteUnconfirmed' {'Starter is off locally; remote revocation not confirmed.'}
-                    'LocalOffRemovedRemoteUnconfirmed' {'Optional Starter removed locally; remote revocation not confirmed.'}
-                    'LocalOffAlreadyRemovedRemoteUnconfirmed' {'Optional Starter already removed locally; remote revocation not confirmed.'}
+                    'LocalOffRemovedRemoteConfirmed' {'Optional Starter removed and its dashboard registration retired.'}
+                    'LocalOffAlreadyRemovedRemoteConfirmed' {'Optional Starter already removed; dashboard registration retired.'}
                     'LocalOffRemovalBusyRemoteUnconfirmed' {'Starter is off locally. Waiting for helper exit; retry removal later.'}
                     'LocalOffRemovalIncompleteRemoteUnconfirmed' {'Starter is off locally. Removal incomplete; retry after review.'}
                     'DeferredBusy' {'Wait until the current action finishes. Nothing was changed.'}
