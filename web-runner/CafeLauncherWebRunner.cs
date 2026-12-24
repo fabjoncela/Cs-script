@@ -702,8 +702,7 @@ internal static class CafeLauncherWebRunner
                 SendEvent(requestId, capability, "CANCELED", null, null, null, CancellationResult(action, profile));
                 return 1;
             }
-            actionMayHaveRun = action != "detect-pc";
-            Dictionary<string, object> detection = RunLauncherAction(launcherPath, requestId, action, profile, profileRevision, runnerUpdated, capability);
+            Dictionary<string, object> detection = RunLauncherAction(launcherPath, (byte[])release["bytes"], requestId, action, profile, profileRevision, runnerUpdated, capability, ref actionMayHaveRun);
             if (action != "detect-pc")
             {
                 if (Convert.ToInt32(detection["schemaVersion"]) != 1)
@@ -1092,24 +1091,86 @@ internal static class CafeLauncherWebRunner
         }
     }
 
-    private static Dictionary<string, object> RunLauncherAction(string launcherPath, string requestId, string action, string profile, int profileRevision, bool runnerUpdated, string capability)
+    // The caller already verified package SHA-256 or Git blob SHA over the
+    // selected bounded bytes. Preserve that exact identity through local use.
+    // A path mismatch is a refusal, never another download/source selection.
+    internal static FileStream HoldExactActionFile(string path, byte[] expected, int maximum)
     {
-        byte[] sourceBytes = File.ReadAllBytes(launcherPath);
-        string source = Encoding.UTF8.GetString(sourceBytes);
+        if (expected == null || expected.Length == 0 || expected.Length > maximum)
+            throw new InvalidOperationException("Verified launcher bytes exceed the action limit.");
+        FileStream held = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read);
+        try
+        {
+            if (held.Length != expected.Length)
+                throw new InvalidOperationException("The verified local action file changed.");
+            byte[] buffer = new byte[8192];
+            int offset = 0;
+            while (offset < expected.Length)
+            {
+                int n = held.Read(buffer, 0, Math.Min(buffer.Length, expected.Length - offset));
+                if (n == 0) throw new InvalidOperationException("The verified local action file changed.");
+                for (int i = 0; i < n; i++)
+                    if (buffer[i] != expected[offset + i])
+                        throw new InvalidOperationException("The verified local action file changed.");
+                offset += n;
+            }
+            if (held.ReadByte() != -1) throw new InvalidOperationException("The verified local action file changed.");
+            return held;
+        }
+        catch { held.Dispose(); throw; }
+    }
+
+    internal static byte[] BuildVerifiedActionScript(byte[] verifiedLauncherBytes)
+    {
+        if (verifiedLauncherBytes == null || verifiedLauncherBytes.Length < 10000 ||
+            verifiedLauncherBytes.Length > MaxLauncherBytes)
+            throw new InvalidOperationException("The verified launcher source size is invalid.");
+        string source = new UTF8Encoding(false, true).GetString(verifiedLauncherBytes);
         Match marker = Regex.Match(source, @"(?m)^# POWERSHELL_GUI\r?\n", RegexOptions.CultureInvariant);
         if (!marker.Success) throw new InvalidOperationException("The verified launcher does not contain its PowerShell entry point.");
         string script = source.Substring(marker.Index + marker.Length);
+        // Windows PowerShell 5.1 needs a BOM to preserve exact Unicode.
+        UTF8Encoding encoding = new UTF8Encoding(true, true);
+        byte[] preamble = encoding.GetPreamble(), payload = encoding.GetBytes(script);
+        byte[] result = new byte[preamble.Length + payload.Length];
+        Buffer.BlockCopy(preamble, 0, result, 0, preamble.Length);
+        Buffer.BlockCopy(payload, 0, result, preamble.Length, payload.Length);
+        return result;
+    }
+
+    internal static FileStream StageVerifiedActionScript(string scriptPath, byte[] scriptBytes)
+    {
+        if (scriptBytes == null || scriptBytes.Length == 0 || scriptBytes.Length > MaxLauncherBytes + 3)
+            throw new InvalidOperationException("The derived action script size is invalid.");
+        using (FileStream output = new FileStream(scriptPath, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+        {
+            output.Write(scriptBytes, 0, scriptBytes.Length);
+            output.Flush(true);
+        }
+        // Reopen and compare while retaining the read lease for the child.
+        // This detects even a change in the write-to-read transition.
+        return HoldExactActionFile(scriptPath, scriptBytes, MaxLauncherBytes + 3);
+    }
+
+    private static Dictionary<string, object> RunLauncherAction(string launcherPath, byte[] verifiedLauncherBytes, string requestId, string action, string profile, int profileRevision, bool runnerUpdated, string capability, ref bool actionMayHaveRun)
+    {
         string workDir = Path.Combine(Path.GetTempPath(), "CafeLauncher-Web-" + Guid.NewGuid().ToString("N"));
-        Directory.CreateDirectory(workDir);
         string scriptPath = Path.Combine(workDir, "launcher.ps1");
         string resultPath = Path.Combine(workDir, "result.json");
         string progressDirectory = Path.Combine(workDir, "progress");
-        Directory.CreateDirectory(progressDirectory);
-        // Windows PowerShell 5.1 treats BOM-less scripts as the active ANSI
-        // code page; preserve the verified launcher's Unicode source exactly.
-        File.WriteAllText(scriptPath, script, new UTF8Encoding(true));
+        FileStream launcherLease = null, scriptLease = null;
+        bool created = false;
         try
         {
+            // Keep CAFE_SCRIPT and adjacent immutable-package semantics
+            // unchanged, but do not execute a second unverified disk read.
+            launcherLease = HoldExactActionFile(launcherPath, verifiedLauncherBytes, MaxLauncherBytes);
+            byte[] scriptBytes = BuildVerifiedActionScript(verifiedLauncherBytes);
+            if (Directory.Exists(workDir)) throw new InvalidOperationException("Local action workspace already exists.");
+            Directory.CreateDirectory(workDir);
+            created = true;
+            Directory.CreateDirectory(progressDirectory);
+            scriptLease = StageVerifiedActionScript(scriptPath, scriptBytes);
             string powershell = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Windows), "System32", "WindowsPowerShell", "v1.0", "powershell.exe");
             ProcessStartInfo start = new ProcessStartInfo(powershell,
                 "-NoProfile -ExecutionPolicy Bypass -STA -WindowStyle Hidden -File \"" + scriptPath + "\"");
@@ -1124,6 +1185,8 @@ internal static class CafeLauncherWebRunner
             if (ActionUsesProfile(action)) start.EnvironmentVariables["CAFE_WEB_PROFILE_REVISION"] = profileRevision.ToString(CultureInfo.InvariantCulture);
             if (runnerUpdated) start.EnvironmentVariables["CAFE_WEB_RUNNER_UPDATED"] = "1";
             if (profile != null) start.EnvironmentVariables["CAFE_WEB_PROFILE"] = profile;
+            // Preflight failures are known not to have started an action.
+            actionMayHaveRun = action != "detect-pc";
             using (Process process = Process.Start(start))
             {
                 if (process == null) throw new InvalidOperationException("Windows PowerShell could not be started.");
@@ -1194,7 +1257,9 @@ internal static class CafeLauncherWebRunner
         }
         finally
         {
-            try { Directory.Delete(workDir, true); } catch { }
+            if (scriptLease != null) scriptLease.Dispose();
+            if (launcherLease != null) launcherLease.Dispose();
+            if (created) { try { Directory.Delete(workDir, true); } catch { } }
         }
     }
 

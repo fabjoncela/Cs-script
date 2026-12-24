@@ -19,6 +19,15 @@ if ($runnerCode -notmatch [regex]::Escape($requiredRevisionForwarding) -or
     throw 'The runner must forward the claimed revision and fail safely when an in-flight ticket has no revision.'
 }
 $graphicsLoader = [regex]::Match($launcherCode, '(?s)function Get-CafeVerifiedGraphicsModulePath\s*\{(.*?)\r?\n\}\s*\r?\nfunction Invoke-CafeGraphicsPresetCore')
+# The verified action handoff must use selected in-memory bytes and exact
+# source/script leases, not the previous second unverified pathname read.
+if ($runnerCode -notmatch 'RunLauncherAction\(launcherPath, \(byte\[\]\)release\["bytes"\]' -or
+    $runnerCode -notmatch 'launcherLease = HoldExactActionFile\(launcherPath, verifiedLauncherBytes' -or
+    $runnerCode -notmatch 'scriptLease = StageVerifiedActionScript\(scriptPath, scriptBytes\)' -or
+    $runnerCode -match 'File.ReadAllBytes\(launcherPath\)' -or
+    $runnerCode -notmatch 'start.EnvironmentVariables\["CAFE_SCRIPT"\] = launcherPath') {
+    throw 'Verified action bytes/path handoff changed.'
+}
 if (-not $graphicsLoader.Success -or
     $graphicsLoader.Groups[1].Value -notmatch "\`$expected='[0-9a-f]{40}'" -or
     $graphicsLoader.Groups[1].Value -notmatch 'https://raw\.githubusercontent\.com/fabjoncela/Cs-script/main/graphics/ApplyGraphics\.ps1' -or
@@ -149,11 +158,79 @@ internal static class CompatibilityTests
             CafeLauncherWebRunner.CanReuseGithubLauncherAfterNotModified(304, "\"etag-1\"", "\"etag-1\"", false))
             throw new Exception("Conditional GitHub ETag response handling was incorrect.");
 
+        TestVerifiedActionHandoff(validated, olderLauncher, newerLauncher);
         TestCompletedResultStopsLingeringPowerShell();
         TestTimeoutDiagnosticReportsSafeLocalState();
 
         Console.WriteLine("PASS: GitHub blob/ETag validation, automatic newer-source selection, verified fallback cache, result-file recovery, safe timeout diagnostics, action detection, and tamper rejection.");
         return 0;
+    }
+
+    private static void TestVerifiedActionHandoff(params byte[][] selected)
+    {
+        string root = Path.Combine(Path.GetTempPath(), "CafeRunnerActionHandoffFixture-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(root);
+        try
+        {
+            for (int generation = 0; generation < selected.Length; generation++)
+            {
+                byte[] verified = selected[generation];
+                string package = Path.Combine(root, "package-" + generation.ToString());
+                Directory.CreateDirectory(package);
+                string launcher = Path.Combine(package, "cafe.bat");
+                string nearby = Path.Combine(package, "adjacent-fixture");
+                File.WriteAllBytes(launcher, verified);
+                File.WriteAllText(nearby, "adjacent package remains available");
+                byte[] payload = CafeLauncherWebRunner.BuildVerifiedActionScript(verified);
+
+                // Independently compare the exact payload contract (including
+                // UTF8 BOM), not just the helper's own reported digest.
+                string text = new UTF8Encoding(false, true).GetString(verified);
+                string marker = "# POWERSHELL_GUI\r\n";
+                string expected = text.Substring(text.IndexOf(marker, StringComparison.Ordinal) + marker.Length);
+                string script = Path.Combine(root, "derived-" + generation.ToString() + ".ps1");
+                using (FileStream heldSource = CafeLauncherWebRunner.HoldExactActionFile(launcher, verified, 1000000))
+                using (FileStream heldScript = CafeLauncherWebRunner.StageVerifiedActionScript(script, payload))
+                {
+                    if (payload[0] != 0xef || payload[1] != 0xbb || payload[2] != 0xbf ||
+                        File.ReadAllText(script, Encoding.UTF8) != expected ||
+                        File.ReadAllText(nearby) != "adjacent package remains available")
+                        throw new Exception("Exact derived PowerShell or adjacent package continuity failed.");
+                    bool blockedSource = false, blockedScript = false;
+                    try { File.WriteAllText(launcher, "inert mutation"); } catch (IOException) { blockedSource = true; }
+                    try { File.WriteAllText(script, "inert mutation"); } catch (IOException) { blockedScript = true; }
+                    if (!blockedSource || !blockedScript)
+                        throw new Exception("Held verified source or derived script was writable.");
+                    if (File.ReadAllText(script, Encoding.UTF8) != expected)
+                        throw new Exception("Held exact derived script changed.");
+                }
+                // Native same-size substitution after source selection, before
+                // the handoff, must be refused. No changed script is executed.
+                byte[] changed = (byte[])verified.Clone();
+                changed[changed.Length - 1] ^= 1;
+                File.WriteAllBytes(launcher, changed);
+                bool refusedSource = false;
+                try { using (CafeLauncherWebRunner.HoldExactActionFile(launcher, verified, 1000000)) { } }
+                catch (InvalidOperationException) { refusedSource = true; }
+                if (!refusedSource) throw new Exception("Changed cache bytes were accepted after verification.");
+                // Simulate changed derived bytes during write/open transition.
+                File.WriteAllBytes(script, new byte[] { 1, 2, 3 });
+                bool refusedScript = false;
+                try { using (CafeLauncherWebRunner.HoldExactActionFile(script, payload, 1000003)) { } }
+                catch (InvalidOperationException) { refusedScript = true; }
+                if (!refusedScript) throw new Exception("Changed derived script accepted.");
+                bool refusedOverwrite = false;
+                try { using (CafeLauncherWebRunner.StageVerifiedActionScript(script, payload)) { } }
+                catch (IOException) { refusedOverwrite = true; }
+                if (!refusedOverwrite) throw new Exception("Existing derived script overwritten.");
+            }
+            bool refusedOversize = false;
+            try { CafeLauncherWebRunner.BuildVerifiedActionScript(new byte[1000001]); }
+            catch (InvalidOperationException) { refusedOversize = true; }
+            if (!refusedOversize) throw new Exception("Oversized selected bytes accepted.");
+            Console.WriteLine("PASS: verified raw/current/fallback action bytes, exact derived UTF8 script, adjacent path continuity, held file mutation/overwrite refusal.");
+        }
+        finally { Directory.Delete(root, true); }
     }
 
     private static void TestCompletedResultStopsLingeringPowerShell()
