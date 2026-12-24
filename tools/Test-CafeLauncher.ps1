@@ -906,6 +906,12 @@ try {
             throw "The logfc button must be at the end of the $profileKey row and target that profile."
         }
     }
+    if($script:FaceitCredentialStatusLabel.Text -or $script:FaceitRuntimeStatusLabel.Text){
+        throw 'Hidden Settings status must not be inspected at dashboard construction.'
+    }
+    $null=$tabs.Handle
+    $tabs.SelectedTab=$script:FaceitSettingsTab
+    if($tabs.SelectedTab -ne $script:FaceitSettingsTab){throw 'Settings entry did not finish its fresh status check.'}
     if(-not $script:FaceitCredentialStatusLabel.Text.StartsWith('NOT SAVED') -or
        (-not $script:FaceitRuntimeStatusLabel.Text.StartsWith('READY') -and -not $script:FaceitRuntimeStatusLabel.Text.StartsWith('NOT READY')) -or
        $script:FaceitRuntimeStatusLabel.Text -notlike '*profile*'){
@@ -1009,7 +1015,7 @@ try {
         throw 'Dashboard summary, manual DPI or utility buttons were not created correctly.'
     }
     if($script:ProfileRefreshCalls.Count -ne 0 -or
-       $script:SelectedProfileHint.Text -ne 'Profile values have not been refreshed from the backend yet.'){
+       $script:SelectedProfileHint.Text -ne 'Checking profile; local values shown.'){
         throw 'Dashboard must display initial cached profile without blocking on backend before showing the window.'
     }
     $script:PendingSync['FabMode']=$true
