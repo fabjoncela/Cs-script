@@ -40,9 +40,15 @@ try{
         Confirm-Case ($view.Grid.Items.Count -eq 4) 'Missing WinForms component rows.'
         Confirm-Case ($view.Grid.Items[1].SubItems[1].Text -ceq 'Build abcd1234abcd' -and
             $view.Grid.Items[1].SubItems[2].Text -ceq 'Dashboard not confirmed') 'Offline agent status was confused with not installed.'
-        $view.Form.Show();[Windows.Forms.Application]::DoEvents()
-        $view.Refresh.PerformClick()
-        $view.Actions.Controls[1].PerformClick()
+        if([Environment]::UserInteractive){
+            $view.Form.Show();[Windows.Forms.Application]::DoEvents()
+            $view.Refresh.PerformClick()
+            $view.Actions.Controls[1].PerformClick()
+        }else{
+            $onClick=[Windows.Forms.Control].GetMethod('OnClick',[Reflection.BindingFlags]'Instance,NonPublic')
+            $null=$onClick.Invoke($view.Refresh,@([EventArgs]::Empty))
+            $null=$onClick.Invoke($view.Actions.Controls[1],@([EventArgs]::Empty))
+        }
         Confirm-Case ($state.Probes -ge 3 -and $state.Clicks -eq 1) 'Actual WinForms buttons did not use the refresh / existing-action adapter.'
         Confirm-Case ($view.Actions.Controls.Count -eq 2) 'Unsupported action appeared in offline UI.'
     }finally{$view.Form.Dispose()}
