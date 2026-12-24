@@ -1,12 +1,27 @@
 # CafeLauncher
 
-CafeLauncher is a portable Windows setup launcher for CS2 internet cafes. It runs from a single hybrid `cafe.bat` file and provides a PowerShell/Windows Forms dashboard for player profiles, mouse and display settings, CS2 configuration, app shortcuts, and launcher updates. No installation or compiled build is required to use the portable launcher.
+CafeLauncher provides a Windows setup launcher for CS2 internet cafes, an official Managed Cafe installation, optional private Home PC Remote Control, and a separate Web Runner. The portable launcher runs from a single hybrid `cafe.bat` file and provides a PowerShell/Windows Forms dashboard for player profiles, mouse and display settings, CS2 configuration, app shortcuts, and launcher updates. No installation or compiled build is required to use the portable launcher.
 
 [Technical architecture and maintenance notes](./context.md)
 
 <!-- BEGIN GENERATED LAUNCHER RELEASE -->
-> Launcher release: **2026.12.22.2**. Features depend on the PC's hardware, installed programs and user permissions.
+> Portable launcher release: **2026.12.22.2**. Features depend on the PC's hardware, installed programs and user permissions.
 <!-- END GENERATED LAUNCHER RELEASE -->
+
+## Latest component versions
+
+<!-- BEGIN GENERATED COMPONENT VERSIONS -->
+| Component | Latest version | Distribution status |
+| --- | --- | --- |
+| Managed Cafe runtime (regular PCs) | [2026.12.22.5](https://github.com/fabjoncela/Cs-script/releases/tag/cafe-github-core-v2026.12.22.5) | Published immutable release |
+| Core first-time setup | [2026.12.22.5](https://github.com/fabjoncela/Cs-script/releases/tag/cafe-github-core-setup-v2026.12.22.5) | Published immutable release |
+| Managed Home runtime / Home Agent | [2026.12.24.9](https://github.com/fabjoncela/Cs-script/releases/tag/cafe-github-home-v2026.12.24.9) | Published immutable release |
+| Managed Home controller | [2026.12.24.9](https://github.com/fabjoncela/Cs-script/actions/runs/51621653952) | Verified build-only |
+| Home Starter | [2026.12.23.3](https://github.com/fabjoncela/Cs-script/actions/runs/51301180534) | Verified build-only |
+| Web Runner | [0.7.15](https://github.com/fabjoncela/Cs-script/releases/tag/cafelauncher-web-runner-v0.7.15) | Published release |
+
+Published rows report GitHub's release and asset metadata, not a fresh installation check. Build-only rows link successful tagged workflows that verified their artifact proof; they do not mean the component was published, installed, or activated. Versions are independent per component.
+<!-- END GENERATED COMPONENT VERSIONS -->
 
 ## Download and start
 
@@ -17,11 +32,11 @@ CafeLauncher is a portable Windows setup launcher for CS2 internet cafes. It run
 
 The launcher does not require installation or administrator rights to open. Windows permissions, drivers, installed applications, and the connected hardware can limit individual operations.
 
-## Managed setup pilot for regular cafe PCs
+## Managed Cafe for regular cafe PCs
 
-For an eligible standard Windows account, use the [independently verified enrollment release](https://github.com/fabjoncela/Cs-script/releases/tag/cafe-portable-transition-v2026.12.19.14-to-v2026.12.19.15). The enrollment seed is the .14 BAT in that release, not the .15 target. Verify the separate seed proof through your trusted deployment channel. Then launch the seed normally and choose **Update Cafe and set up the official copy and Desktop shortcut**. It verifies the specific first update and provisions a managed copy and Desktop shortcut without adding a Home Agent or scheduled task. The installed signed runtime is .14; the transition launcher and installer are .15.
+Use the [current independently verified Core first-enrollment guide](./launcher/managed/CORE-FIRST-ENROLLMENT.md) once per eligible standard Windows account. It checks GitHub build proof for the exact setup and runtime before the local consent prompt, installs the official per-user copy and creates the Desktop Cafe shortcut. It does not add a Home Agent or a scheduled background task. Future updates are handled by Managed Cafe.
 
-Existing portable copies without the verified seed stay portable, even after a normal Update. Home Mode is not part of this pilot. If verification fails, keep using the portable launcher, rather than bypassing Windows or installer checks. See the [enrollment proof notes](launcher/managed/PORTABLE-PAIR-PROOF-DRAFT.md).
+A normal update to an older, unprepared portable BAT is not permission to install a new managed copy. Keep the current BAT usable if verification fails; never bypass Windows or installer checks. Home PCs use the separate Home Mode setup.
 
 ## Player profiles
 
@@ -102,6 +117,6 @@ Backups are stored under `%LOCALAPPDATA%\CafeLauncher\backups`. If the original 
 
 ## Contributing and validation
 
-The application is a hybrid BAT/PowerShell launcher; there is no compile or install step. Keep `cafe.bat` in Windows CRLF format and increment its `# CAFE_RELEASE` marker for a launcher release. The release line in this README and the one in `context.md` are generated from that marker by [`tools/Update-Context.ps1`](./tools/Update-Context.ps1). Git hooks refresh the generated text, and GitHub Actions checks that it is current.
+The portable application is a hybrid BAT/PowerShell launcher; there is no compile or install step for that entry point. Managed components and the Web Runner are built and released separately. Keep `cafe.bat` in Windows CRLF format and increment its `# CAFE_RELEASE` marker for a launcher release. The release line in this README and the one in `context.md` are generated from that marker by [`tools/Update-Context.ps1`](./tools/Update-Context.ps1). Git hooks refresh the generated portable release text, and GitHub Actions checks that it is current. The separate component version table is refreshed from GitHub release and verified-build metadata by tools/update_component_versions.py and the README component-version sync workflow; it does not bump or publish any launcher.
 
 Windows PowerShell 5.1 regression checks are in [`tools/`](./tools/). GitHub Actions runs the relevant validation jobs for pull requests and pushes to `main`. Automated checks do not replace a real Windows/Steam/CS2/monitor smoke test. See [context.md](./context.md) for the full architecture, safety boundaries, and verification commands.
