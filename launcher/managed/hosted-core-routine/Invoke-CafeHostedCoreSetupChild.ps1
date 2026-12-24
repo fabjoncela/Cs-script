@@ -3,7 +3,8 @@
 param([Parameter(Mandatory)][ValidatePattern('\AS-1-5-21-(?:[0-9]+-){3}[0-9]+\z')][string]$ExpectedSid,[Parameter(Mandatory)][ValidatePattern('\A[a-f0-9]{40}\z')][string]$FirstSource,
       [Parameter(Mandatory)][ValidatePattern('\A\d{4}\.\d{2}\.\d{2}\.[1-9]\d{0,8}\z')][string]$FirstVersion,
       [ValidatePattern('\A\d{4}\.\d{2}\.\d{2}\.[1-9]\d{0,8}\z')][string]$NextVersion,
-      [ValidateSet('Setup','Update','Rollback')][string]$Scenario='Setup',[string]$NextSource,[switch]$Published)
+      [ValidateSet('Setup','Update','Rollback','EntryMaintenance')][string]$Scenario='Setup',[string]$NextSource,[switch]$Published,
+      [ValidatePattern('\A[a-f0-9]{64}\z')][string]$OldSetupSha256,[ValidatePattern('\A[a-f0-9]{64}\z')][string]$NewSetupSha256)
 Set-StrictMode -Version Latest
 $ErrorActionPreference='Stop'
 function Start-HostedCoreWindowObserver([string]$ExpectedBat,[string]$OwnerSid) {
@@ -133,7 +134,17 @@ try{
     }
     if($Published){Write-Host 'PASS: public immutable Core release enrolled, Desktop shortcut created and verified Cafe window opened.'}
     else{Write-Host 'PASS: genuine Core setup, current-user Cafe shortcut and real managed Cafe window.'}
-    if($Scenario -cne 'Setup'){
+    if($Scenario -ceq 'EntryMaintenance'){
+        $phase='genuine stable Core entry upgrade and restore'
+        if(-not $Published -or $version -cne '2026.12.24.5' -or $NextVersion -cne '2026.12.24.6'){throw 'Wrong stable-entry acceptance versions.'}
+        $old=$inputs.Clone();$old.IndependentArchiveSha256=$OldSetupSha256
+        $next=$inputs.Clone();$next.Version=$NextVersion;$next.ApprovedSourceSha=$NextSource
+        $next.ArchivePath=Join-Path $PSScriptRoot 'next-setup\cafe-core-setup.zip';$next.ProofPath=Join-Path $PSScriptRoot 'next-setup\core-setup-proof.jsonl'
+        $next.IndependentArchiveSha256=$NewSetupSha256
+        . (Join-Path $PSScriptRoot 'Invoke-HostedCoreEntryMaintenanceTrial.ps1')
+        $maintenance=Join-Path $PSScriptRoot 'trusted-maintenance\launcher\managed\CafeManagedCoreEntryMaintenance.psm1'
+        Invoke-HostedCoreEntryMaintenanceTrial -OldSetup $old -NewSetup $next -TrustedMaintenanceModule $maintenance -EnrollmentVersion $version -MinimumVersion '2026.12.19.14' -EnrollmentSourceSha $source -ExpectedSid $ExpectedSid
+    }elseif($Scenario -cne 'Setup'){
         $phase='genuine two-version Core trial'
         . (Join-Path $PSScriptRoot 'Invoke-HostedCoreUpgradeTrial.ps1')
         $tp=@{VerifierPath=$inputs.VerifierPath;TrustedRootPath=$inputs.TrustedRootPath;
