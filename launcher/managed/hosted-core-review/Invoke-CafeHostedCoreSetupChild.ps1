@@ -10,7 +10,7 @@ function Start-HostedCoreWindowObserver([string]$ExpectedBat,[string]$OwnerSid,[
     Start-Job -ScriptBlock {
         param($expected,$sid,$manual)
         $clock=[Diagnostics.Stopwatch]::StartNew()
-        $firstPid=0;$requested=$false;$confirmed=$false;$outcome=$false;$pendingInvoke=$null; $parentSeen=$false;$childSeen=$false;$windowSeen=$false; $ownerSeen=$false;$titleSeen=$false;$settingsSeen=$false;$selectedTab=$false;$buttonSeen=$false
+        $firstPid=0;$firstProcess=$null;$parentPid=0;$requested=$false;$confirmed=$false;$outcome=$false;$pendingInvoke=$null; $parentSeen=$false;$childSeen=$false;$windowSeen=$false; $ownerSeen=$false;$titleSeen=$false;$settingsSeen=$false;$selectedTab=$false;$buttonSeen=$false
         if($manual){
             Add-Type -AssemblyName UIAutomationClient
             Add-Type -AssemblyName UIAutomationTypes
@@ -127,6 +127,8 @@ public static class CafeHostedCoreUiFixture {
                 $ownerSeen=$true
                 if($isParent){
                     $parentSeen=$true
+                    if($parentPid -ne 0 -and $parentPid -ne $row.ProcessId){return (Format-HostedObservation 'ManualControlInvocationFailed')}
+                    $parentPid=[int]$row.ProcessId
                     $startup=Get-Process -Id $row.ProcessId -ErrorAction SilentlyContinue
                     if($startup -and $startup.MainWindowTitle -ceq 'Cafe' -and $startup.CloseMainWindow()){
                         return 'CoreBootstrapErrorWindow'
@@ -146,7 +148,7 @@ public static class CafeHostedCoreUiFixture {
                         }
                     }
                 }
-                if(-not $isChild){continue}
+                if(-not $isChild -or $parentPid -eq 0 -or $row.ParentProcessId -ne $parentPid){continue}
                 $childSeen=$true
                 $gui=Get-Process -Id $row.ProcessId -ErrorAction SilentlyContinue
                 if(-not $gui){continue}
@@ -175,11 +177,21 @@ public static class CafeHostedCoreUiFixture {
                 if($gui.MainWindowTitle -cne 'CafeLauncher | CS2 Setup Center' -or -not $gui.MainWindowHandle){continue}
                 $titleSeen=$true
                 if($firstPid -ne 0 -and $gui.Id -ne $firstPid){
-                    if($confirmed -and $outcome -and $gui.CloseMainWindow()){return 'ObservedManualVerifiedCafeReopen'}
+                    # Closing a new visible window is not itself proof that it
+                    # finished. Require the original process to have exited,
+                    # the exact same verified parent and a bounded clean exit.
+                    if($confirmed -and $outcome -and $firstProcess -and $firstProcess.HasExited -and $gui.CloseMainWindow()){
+                        if($gui.WaitForExit(10000) -and $gui.ExitCode -eq 0){return 'ObservedManualVerifiedCafeReopen'}
+                        return (Format-HostedObservation 'ManualReopenedWindowDidNotExit')
+                    }
                     continue
                 }
                 if($requested){continue}
-                $firstPid=$gui.Id
+                if($firstPid -eq 0){
+                    $firstPid=$gui.Id
+                    $firstProcess=$gui
+                    $null=$firstProcess.Handle # retain the exact process identity across its exit
+                }
                 try{
                     $element=[Windows.Automation.AutomationElement]::FromHandle($gui.MainWindowHandle)
                     $settings=Find-HostedControl $element 'Settings' ([Windows.Automation.ControlType]::TabItem)
@@ -318,13 +330,13 @@ try{
         # state marker by implicitly comparing an array to a scalar, and never
         # log arbitrary job output (which may contain paths/process metadata).
         $rows=@($observation)
-        $markers=@($rows|Where-Object {$_ -is [string] -and $_ -cmatch '^(?:(?:ObserverTimeout|ManualControlInvocationFailed)-[01](?:-[01]){10}|CoreBootstrapErrorWindow|ObservedManualVerifiedCafeReopen|ObservedVerifiedCafeWindow)$'})
+        $markers=@($rows|Where-Object {$_ -is [string] -and $_ -cmatch '^(?:(?:ObserverTimeout|ManualControlInvocationFailed|ManualReopenedWindowDidNotExit)-[01](?:-[01]){10}|CoreBootstrapErrorWindow|ObservedManualVerifiedCafeReopen|ObservedVerifiedCafeWindow)$'})
         $observation=if($rows.Count -eq 1 -and $markers.Count -eq 1){[string]$markers[0]}else{$null}
         if($observation){Write-Host ('PHASE: observer '+$observation)}
         elseif($rows.Count -eq 0){Write-Host 'PHASE: observer returned no marker'}
         else{Write-Host 'PHASE: observer output missing or ambiguous'}
         if(-not $exited){
-            if($observation -cmatch '^(?:ObserverTimeout|ManualControlInvocationFailed)-[01](?:-[01]){10}$'){$phase=$observation}
+            if($observation -cmatch '^(?:ObserverTimeout|ManualControlInvocationFailed|ManualReopenedWindowDidNotExit)-[01](?:-[01]){10}$'){$phase=$observation}
             elseif($observation -ceq 'ObservedManualVerifiedCafeReopen'){$phase='manual UI reopened and was closed but managed parent did not exit'}
             else{$phase='desktop timeout after observer '+$watch.State}
             throw 'Managed desktop did not finish.'
@@ -337,7 +349,7 @@ try{
         elseif(-not $observation){$phase='no managed UI was observed'}
         $wanted=if($Scenario -ceq 'Manual'){'ObservedManualVerifiedCafeReopen'}else{'ObservedVerifiedCafeWindow'}
         if(($proc -and $proc.ExitCode -ne 0) -or $observation -cne $wanted){
-            if($observation -cmatch '^(?:ObserverTimeout|ManualControlInvocationFailed)-[01](?:-[01]){10}$'){$phase=$observation}
+            if($observation -cmatch '^(?:ObserverTimeout|ManualControlInvocationFailed|ManualReopenedWindowDidNotExit)-[01](?:-[01]){10}$'){$phase=$observation}
             throw 'Real verified Cafe window could not be confirmed.'
         }
     }finally{
