@@ -198,6 +198,8 @@ def route(api, family, version, source, ready, auto_core_publish=False):
         core_pilot = str(pilot["id"])
         if not re.fullmatch("[1-9][0-9]{0,18}", core_pilot):
             raise ValueError("Invalid retained routine pilot ID")
+        if not auto_core_publish:
+            return "RoutineCorePilotVerifiedAwaitingOwnerPolicy"
     elif ready != pointer:
         return "AwaitingExactProtectedPilotReceipt"
     if family == "Starter":

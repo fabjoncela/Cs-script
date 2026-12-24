@@ -89,8 +89,8 @@ class Fixture:
         self.releases.append({"tag_name": key, "draft":False,"prerelease":True,"immutable":True,
                               "published_at":"today", "assets": [{"name":name,"state":"uploaded","size":50,"digest":DIGEST} for name in names]})
 
-    def go(self, ready=""):
-        return route(self,self.family,VERSION,SOURCE,ready)
+    def go(self, ready="", auto_core_publish=False):
+        return route(self,self.family,VERSION,SOURCE,ready,auto_core_publish=auto_core_publish)
 
     @property
     def ready(self):
@@ -186,10 +186,16 @@ class TestRoutineRelease(unittest.TestCase):
         run.update(status="completed",conclusion="failure")
         with self.assertRaises(ValueError):f.go()
         run.update(conclusion="success")
-        self.assertEqual(f.go(),"ProtectedPromotionDispatched")
+        count=len(f.posts)
+        self.assertEqual(f.go(),"RoutineCorePilotVerifiedAwaitingOwnerPolicy")
+        self.assertEqual(len(f.posts),count)
+        self.assertEqual(f.go(auto_core_publish=True),"ProtectedPromotionDispatched")
         self.assertEqual(f.posts[-1][1]["inputs"],{"version":VERSION,"package":"Runtime","routine_pilot_run":"456"})
         f.publish(f.tag)
-        self.assertEqual(f.go(),"ProtectedPromotionDispatched")
+        count=len(f.posts)
+        self.assertEqual(f.go(),"RoutineCorePilotVerifiedAwaitingOwnerPolicy")
+        self.assertEqual(len(f.posts),count)
+        self.assertEqual(f.go(auto_core_publish=True),"ProtectedPromotionDispatched")
         self.assertEqual(f.posts[-1][1]["inputs"]["package"],"Setup")
 
     def test_prepare_actual_candidate_and_prior_pair(self):
