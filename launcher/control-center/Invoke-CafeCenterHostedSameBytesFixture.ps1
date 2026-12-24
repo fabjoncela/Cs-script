@@ -25,7 +25,7 @@ try{
         $names=if($leaf -ceq 'trust'){@('gh.exe','trusted-root.jsonl')}else{@('CafeControlCenter.ps1','control-center-proof.jsonl')}
         foreach($name in $names){Copy-Item -LiteralPath (Join-Path (Join-Path $inputs $leaf) $name) -Destination (Join-Path $dest $name)}
     }
-    $child=New-LocalUser -Name $account -Password $secret -Description 'Disposable GitHub-hosted Control Center proof review'
+    $child=New-LocalUser -Name $account -Password $secret -Description 'Disposable Cafe Center proof review'
     $sid=$child.SID.Value
     if($sid -cin @(Get-LocalGroupMember -SID 'S-1-5-32-544'|ForEach-Object {$_.SID.Value})){throw 'Fixture account unexpectedly elevated.'}
     if($sid -cnotin @(Get-LocalGroupMember -SID 'S-1-5-32-545'|ForEach-Object {$_.SID.Value})){Add-LocalGroupMember -SID 'S-1-5-32-545' -Member $child}
