@@ -2308,8 +2308,8 @@ function Invoke-CafeGitHubHomeTrayFromVerifiedBoot($Boot) {
         if($Boot.PSObject.Properties['StarterSetup']){$Boot.StarterSetup=$settingsEntry}
         else{$Boot|Add-Member NoteProperty StarterSetup $settingsEntry}
         $pilotEntry={param($parent,$coordinates,$directory) & $setup $Boot $parent -PreparePilot -ReviewedCoordinates $coordinates -ReviewedDirectory $directory}.GetNewClosure()
-        if($Boot.PSObject.Properties['StarterPreparePilot']){$Boot.StarterPreparePilot=$pilotEntry}
-        else{$Boot|Add-Member NoteProperty StarterPreparePilot $pilotEntry}
+        if($Boot.PSObject.Properties['StarterReviewPrepare']){$Boot.StarterReviewPrepare=$pilotEntry}
+        else{$Boot|Add-Member NoteProperty StarterReviewPrepare $pilotEntry}
         # Private reviewed harness only; no production Settings button or remote action.
         $reviewTrialEntry={param($parent,$coordinates) & $setup $Boot $parent -ReviewedPilotTrial -ReviewedCoordinates $coordinates}.GetNewClosure()
         if($Boot.PSObject.Properties['StarterReviewedPilotTrial']){$Boot.StarterReviewedPilotTrial=$reviewTrialEntry}

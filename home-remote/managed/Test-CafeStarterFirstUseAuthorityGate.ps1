@@ -133,6 +133,8 @@ try{
             Assert (@($result|Where-Object {$_ -is [string] -and $_ -ceq 'NotAuthorized'}).Count -eq 1) 'Private review callback did not preserve ordinary owner gate.'
         }
     }finally{$env:CAFE_LAUNCHER_TEST_MODE=$priorTest}
+    $trayBinding=& $sign {(Get-Command Invoke-CafeGitHubHomeTrayFromVerifiedBoot -CommandType Function).ScriptBlock.Ast.Extent.Text}
+    Assert ($trayBinding.Contains('NoteProperty StarterReviewPrepare') -and -not $trayBinding.Contains('NoteProperty StarterPreparePilot') -and -not $trayBinding.Contains('$Boot.StarterPreparePilot=')) 'Old retained Agent would expose the retired coordinate button.'
     'PASS: private exact review approval, retained proof/source/version and fixed input directory; no real artifact or live setup.'
     $first=& $sign {(Get-Command Invoke-CafeManagedStarterFirstUseSettings -CommandType Function).ScriptBlock.Ast.Extent.Text}
     $preflight=$first.IndexOf("`$phase='ReleasePreflight'");$discovery=$first.IndexOf('Save-CafeImmutableStarterFirstInputs',$preflight)
