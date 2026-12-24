@@ -14752,6 +14752,7 @@ function Update-FaceitSettingsPanel {
     if(-not $script:FaceitEnvironmentCombo){return}
     $isHomeEnvironment=[string]$script:FaceitEnvironmentCombo.SelectedItem -eq 'Home PC'
     if($script:CafeHomeRemoteButton){$script:CafeHomeRemoteButton.Enabled=$isHomeEnvironment}
+    if($script:CafeCoreSetupButton){$script:CafeCoreSetupButton.Visible=-not $isHomeEnvironment -and -not $env:CAFE_MANAGED_LAUNCH -and -not $env:CAFE_SHARED_VERIFIED_PAYLOAD}
     if($script:CafeManagedHomeStarterButton){
         $script:CafeManagedHomeStarterButton.Visible=$isHomeEnvironment -and (Test-CafeManagedStarterSettingsAvailable)
     }
@@ -14869,6 +14870,17 @@ $script:CafeHomeRemoteButton.Add_Click({
     catch{[void][Windows.Forms.MessageBox]::Show($_.Exception.Message,'Cafe Home Remote')}
 })
 $settingsScroll.Controls.Add($script:CafeHomeRemoteButton)
+$script:CafeCoreSetupButton=[Windows.Forms.Button]::new()
+$script:CafeCoreSetupButton.Text='Switch to Managed Cafe'
+$script:CafeCoreSetupButton.Size=[Drawing.Size]::new(240,34)
+$script:CafeCoreSetupButton.Visible=$false
+Style-CafeDashboardButton -Button $script:CafeCoreSetupButton
+$script:CafeCoreSetupButton.Add_Click({
+    if($script:CafeLauncherTestMode -or $script:FaceitDeviceSettings.Environment -eq 'HomePC' -or $env:CAFE_MANAGED_LAUNCH -or $env:CAFE_SHARED_VERIFIED_PAYLOAD){return}
+    try{Start-Process 'https://github.com/fabjoncela/Cs-script/blob/main/launcher/managed/CORE-FIRST-ENROLLMENT.md#switch-from-portable-cafe'}
+    catch{[void][Windows.Forms.MessageBox]::Show('Could not open the official setup guide. Your Cafe was not changed.','Managed Cafe')}
+})
+$settingsScroll.Controls.Add($script:CafeCoreSetupButton)
 $script:CafeManagedHomeStarterButton=[Windows.Forms.Button]::new()
 $script:CafeManagedHomeStarterButton.Text='Home Starter Settings'
 $script:CafeManagedHomeStarterButton.Size=New-Object Drawing.Size(240,34)
