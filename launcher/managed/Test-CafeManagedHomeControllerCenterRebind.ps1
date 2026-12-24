@@ -163,6 +163,36 @@ try{
             $selection=[ordered]@{schema=1;scope='CafeControlCenterIndependentSelection';owner=$owner;mode='Home';verifier='e'*64;root='d'*64;
                 active=[ordered]@{family='ControlCenter';version=$cc.Version;source=$cc.SourceSha;companion=$cc.Digest;proof=$cc.ProofSha256};
                 previous=$null;previousShortcut='';high=$cc.Version;binding=(Get-CafeCenterV3Digest $bindingBytes);shortcut='a'*64;pending=$null}
+            # Actual file leases and DPAPI record, inert proof payloads and
+            # fixture-only shortcut path seam. No actual Programs shortcut.
+            if(-not(Test-CafeCenterV4Selection $r $selection $approval $owner $selection.binding)){throw 'Existing distinct selection rejected.'}
+            $shortcutFixture=Join-Path $area 'fixture-Cafe Control Center.lnk'
+            [IO.File]::WriteAllText($shortcutFixture,'inert exact same shortcut')
+            function script:Get-CafeCenterV4ShortcutPath([string]$Root){return (Join-Path ([IO.Path]::GetDirectoryName($Root)) 'fixture-Cafe Control Center.lnk')}
+            $priorVersion='2026.12.24.19';$priorDir=Join-Path $slot ('HomeBaseline\'+$priorVersion)
+            $null=[IO.Directory]::CreateDirectory($priorDir)
+            $priorProof=Join-Path $priorDir 'control-center-proof.jsonl'
+            [IO.File]::WriteAllText($priorProof,'inert retained Home-family proof fixture')
+            $selection.shortcut=Get-CafeCenterV3Digest (Read-CafeCenterV3Bytes $shortcutFixture 128KB)
+            $selection.previousShortcut=$selection.shortcut
+            $selection.previous=[ordered]@{family='Home';version=$priorVersion;source='f'*40;companion=$cc.Digest;proof=(Get-CafeCenterV3Digest (Read-CafeCenterV3Bytes $priorProof 4MB))}
+            if(-not(Test-CafeCenterV4Selection $r $selection $approval $owner $selection.binding)){throw 'Same-byte Home provenance adoption rejected.'}
+            foreach($case in @('family','version','source','companion','proof')){
+                $saved=$selection.previous[$case]
+                $selection.previous[$case]=switch($case){'family'{'ControlCenter'};'version'{$selection.active.version};'source'{$selection.active.source};'companion'{'e'*64};'proof'{$selection.active.proof}}
+                if(Test-CafeCenterV4Selection $r $selection $approval $owner $selection.binding){throw ('Same shortcut accepted invalid prior '+$case)}
+                $selection.previous[$case]=$saved
+            }
+            if(Test-CafeCenterV4Selection $r $selection $approval 'S-1-5-21-1-2-3-4' $selection.binding){throw 'Wrong owner accepted same-byte shortcut.'}
+            $priorBytes=Read-CafeCenterV3Bytes $priorProof 4MB
+            [IO.File]::WriteAllText($priorProof,'changed retained proof')
+            if(Test-CafeCenterV4Selection $r $selection $approval $owner $selection.binding){throw 'Changed prior proof accepted.'}
+            [IO.File]::WriteAllBytes($priorProof,$priorBytes)
+            $shortcutBytes=Read-CafeCenterV3Bytes $shortcutFixture 128KB
+            [IO.File]::WriteAllText($shortcutFixture,'changed actual shortcut')
+            if(Test-CafeCenterV4Selection $r $selection $approval $owner $selection.binding){throw 'Changed actual shortcut accepted.'}
+            [IO.File]::WriteAllBytes($shortcutFixture,$shortcutBytes)
+            if(-not(Test-CafeCenterV4Selection $r $selection $approval $owner $selection.binding)){throw 'Exact restored same-byte evidence refused.'}
             $selectedBytes=Protect-CafeCenterV4 $r $owner Selection $selection
             [IO.File]::WriteAllBytes($v4Targets[6],$selectedBytes)
             $approval.selectionSha256=Get-CafeCenterV3Digest $selectedBytes;$approval.legacyCanonicalSha256=$legacyDigest

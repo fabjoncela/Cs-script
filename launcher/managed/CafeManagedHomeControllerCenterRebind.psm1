@@ -432,7 +432,48 @@ function Test-CafeCenterV4Fields($Object,[string[]]$Names){
     return $true
 }
 function Get-CafeCenterV4Limit([int]$Index){if($Index -eq 0){return 8MB};if($Index -ge 6){return 64KB};if($Index -ge 4){return 8KB};return 1MB}
-function Test-CafeCenterV4Selection($Selection,$Approved,[string]$Owner,[string]$Binding){
+function Get-CafeCenterV4ShortcutPath([string]$Root){
+    $local=[Environment]::GetFolderPath([Environment+SpecialFolder]::LocalApplicationData)
+    $programs=[Environment]::GetFolderPath([Environment+SpecialFolder]::Programs)
+    if(-not $local -or -not $programs -or $Root -ine (Join-Path $local 'CafeLauncher\Managed')){return}
+    return (Join-Path $programs 'Cafe Control Center.lnk')
+}
+# Same-byte Home-to-independent proof adoption must not invent a shortcut
+# change. Accept equal shortcut digests only for this exact provenance
+# transition, re-reading the actual bounded retained proof and slot bytes.
+# The prior Home-family proof must already be authenticated and bound by
+# the independent owner enrollment producer; this checks preservation, not
+# an untrusted JSON proof assertion or a new enrollment.
+function Test-CafeCenterV4SameByteAdoption([string]$Root,$Selection){
+    $leases=@()
+    try{
+        $old=$Selection.previous;$a=$Selection.active
+        if($old.family -cne 'Home' -or $a.family -cne 'ControlCenter' -or
+           $old.version -cnotmatch '\A20[0-9]{2}\.[0-9]{1,2}\.[0-9]{1,2}\.[0-9]+\z' -or
+           [version]$old.version -ge [version]$a.version -or $old.source -ceq $a.source -or
+           $old.companion -cne $a.companion -or $old.proof -ceq $a.proof -or
+           $Selection.previousShortcut -cne $Selection.shortcut){return $false}
+        $slot=Join-Path ([IO.Path]::GetDirectoryName($Root)) ('ControlCenter\Slots\'+$a.companion)
+        $prior=Join-Path $slot ('HomeBaseline\'+$old.version+'\control-center-proof.jsonl')
+        $shortcut=Get-CafeCenterV4ShortcutPath $Root
+        if(-not $shortcut){return $false}
+        $paths=@((Join-Path $slot 'CafeControlCenter.ps1'),(Join-Path $slot 'control-center-proof.jsonl'),$prior,$shortcut)
+        $limits=@(128KB,4MB,4MB,128KB)
+        $expected=@($a.companion,$a.proof,$old.proof,$Selection.shortcut)
+        for($i=0;$i -lt $paths.Count;$i++){
+            & $script:Core {param($p) Assert-CafeManagedPath $p} $paths[$i]
+            $leases+=,[IO.FileStream]::new($paths[$i],'Open','Read','Read')
+        }
+        for($i=0;$i -lt $leases.Count;$i++){
+            $h=$leases[$i]
+            if($h.Length -lt 1 -or $h.Length -gt $limits[$i]){return $false}
+            $bytes=& $script:Core {param($s) ,(Read-CafeManagedExactStream $s ([int]$s.Length))} $h
+            if((Get-CafeCenterV3Digest $bytes) -cne $expected[$i]){return $false}
+        }
+        return $true
+    }catch{return $false}finally{foreach($lease in $leases){$lease.Dispose()}}
+}
+function Test-CafeCenterV4Selection([string]$Root,$Selection,$Approved,[string]$Owner,[string]$Binding){
     try{
         if(-not(Test-CafeCenterV4Fields $Selection @('schema','scope','owner','mode','verifier','root','active','previous','previousShortcut','high','binding','shortcut','pending')) -or
            $Selection.schema -ne 1 -or $Selection.scope -cne 'CafeControlCenterIndependentSelection' -or $Selection.owner -cne $Owner -or
@@ -446,7 +487,8 @@ function Test-CafeCenterV4Selection($Selection,$Approved,[string]$Owner,[string]
             $old=$Selection.previous
             if(-not(Test-CafeCenterV4Fields $old @('family','version','source','companion','proof')) -or $old.family -cnotin @('Home','ControlCenter') -or
                $old.source -cnotmatch '\A[a-f0-9]{40}\z' -or $old.companion -cnotmatch '\A[a-f0-9]{64}\z' -or $old.proof -cnotmatch '\A[a-f0-9]{64}\z' -or
-               [version]$old.version -gt [version]$Selection.high -or $Selection.previousShortcut -cnotmatch '\A[a-f0-9]{64}\z' -or $Selection.previousShortcut -ceq $Selection.shortcut){return $false}
+               [version]$old.version -gt [version]$Selection.high -or $Selection.previousShortcut -cnotmatch '\A[a-f0-9]{64}\z'){return $false}
+            if($Selection.previousShortcut -ceq $Selection.shortcut -and -not(Test-CafeCenterV4SameByteAdoption $Root $Selection)){return $false}
         }elseif($Selection.previousShortcut){return $false}
         return $true
     }catch{return $false}
@@ -474,7 +516,7 @@ function New-CafeCenterV4Plan([string]$Root,[IO.FileStream]$Handoff,[IO.FileStre
         }
         foreach($name in @('family','version','source','sha256','proofSha256')){if($approval.selectedCompanion.$name -cne $external.selectedCompanion.$name){return}}
         if($VerifiedCompanion.CompatibilityReceiptSha256 -cne $approvalHash -or $VerifiedCompanion.SelectionReceiptSha256 -cne $selectionHash -or
-           -not(Test-CafeCenterV4Selection $selection $approval $Owner $six.Before[4])){return}
+           -not(Test-CafeCenterV4Selection $Root $selection $approval $Owner $six.Before[4])){return}
         $legacy=Join-Path ([IO.Path]::GetDirectoryName($Root)) 'ControlCenter\CafeControlCenter.ps1'
         if((Get-CafeCenterV3Digest (Read-CafeCenterV3Bytes $legacy 128KB)) -cne $approval.legacyCanonicalSha256){return}
         # Same companion selection, same capabilities; change only binding.
@@ -559,8 +601,8 @@ function Test-CafeCenterV4Records([string]$Root,$Review,[byte[]]$NewSelection,[b
            $oldApproval.binding -cne $Review.items[4].before -or $oldApproval.capabilities -cne $Review.capabilities -or
            $oldApproval.legacyCanonicalSha256 -cne $compat.legacy -or $oldApproval.selectionSha256 -cne $Review.items[6].before -or
            (Get-CafeCenterV3Digest $NewSelection) -cne $Review.items[6].after -or (Get-CafeCenterV3Digest $NewApproval) -cne $Review.items[7].after -or
-           -not(Test-CafeCenterV4Selection $oldSelection $oldApproval $owner $Review.items[4].before) -or
-           -not(Test-CafeCenterV4Selection $newSelectionValue $oldApproval $owner $Review.items[4].after)){return $false}
+           -not(Test-CafeCenterV4Selection $Root $oldSelection $oldApproval $owner $Review.items[4].before) -or
+           -not(Test-CafeCenterV4Selection $Root $newSelectionValue $oldApproval $owner $Review.items[4].after)){return $false}
         foreach($name in @('version','source','sha256','proofSha256','inventoryProfile','inventorySha256')){if($oldApproval.controllerIdentity.$name -cne $compat.controller.$name){return $false}}
         foreach($name in @('family','version','source','sha256','proofSha256')){if($oldApproval.selectedCompanion.$name -cne $compat.companion.$name){return $false}}
         # Compare the entire exact old record transformed only as allowed;

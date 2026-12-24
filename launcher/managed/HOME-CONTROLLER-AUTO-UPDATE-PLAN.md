@@ -926,3 +926,22 @@ normal SignIn still rejects pending V4 and the helper's operational marker
 is absent. The exact merged unsigned controller is reflection-tested as
 Auto49, independently pinned frozen .17 as Legacy41. Neither is actual
 operational native task acceptance. No publication or installation.
+
+Same-byte Home-to-independent companion adoption uses the exact schema1
+selection with prior Home-family identity and equal previous/current shortcut
+digest only for the verified same companion subject, distinct retained proof
+and source, advancing independent version, and unchanged owner/binding.
+The prior proof is retained at
+`ControlCenter\Slots\<same SHA>\HomeBaseline\<previous.version>\control-center-proof.jsonl`;
+the current independent proof is the direct slot leaf. The V4 consumer
+opens all four exact files (subject, current proof, previous Home proof,
+actual fixed selected shortcut) under simultaneous read-only leases and
+checks bounded bytes against authenticated digests before admitting this
+specific equality case. The producer must have independently verified both
+families and sealed the original evidence under explicit owner consent;
+this comparison is not new proof enrollment. Ordinary differing-shortcut
+selection rules are unchanged. Native strict eight-target fixture uses inert
+proof/shortcut files under a disposable root, exercises exact same-byte
+acceptance and negative family/version/source/subject/proof/owner/actual
+shortcut mutations, changed retained proof, stage/restore and fresh
+confirmation. No real proof enrollment, task or activation marker.
