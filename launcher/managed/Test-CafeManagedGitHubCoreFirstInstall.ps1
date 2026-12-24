@@ -137,6 +137,20 @@ try{
             $sha=(Get-FileHash -LiteralPath $bat -Algorithm SHA256).Hash.ToLowerInvariant()
             $slot=[pscustomobject]@{Status='RetainedProofVerifiedHeld';Family='Core';AgentPath=$null;
                 LauncherPath=$bat;LauncherSha256=$sha;Handles=@($read)}
+            $invalid=Join-Path $dir 'invalid-payload.bat'
+            $badLines=@('@echo off','exit /b 64','# POWERSHELL_GUI','throw "fixture never executes"; (')
+            [IO.File]::WriteAllText($invalid,($badLines -join [Environment]::NewLine),$encoding)
+            $badRead=[IO.FileStream]::new($invalid,'Open','Read','Read')
+            try{
+                $badSlot=[pscustomobject]@{Status='RetainedProofVerifiedHeld';Family='Core';AgentPath=$null;
+                    LauncherPath=$invalid;LauncherSha256=(Get-FileHash -LiteralPath $invalid).Hash.ToLowerInvariant();Handles=@($badRead)}
+                $rejected=$false
+                try{$null=Get-CoreLauncherScript $badSlot}catch{$rejected=$true}
+                if(-not $rejected){throw 'Malformed verified Core syntax was accepted.'}
+            }finally{$badRead.Dispose()}
+            $payload=Get-CoreLauncherScript $slot
+            $expected=$lines[3..($lines.Length-1)] -join [Environment]::NewLine
+            if($payload -isnot [string] -or $payload -cne $expected){throw 'Verified source preflight did not return identical text.'}
             if(-not (Invoke-CoreLauncherChild $slot $window) -or [IO.File]::ReadAllText($mark) -cne '1'){
                 throw 'Verified foreground child did not start from the retained byte identity.'
             }
