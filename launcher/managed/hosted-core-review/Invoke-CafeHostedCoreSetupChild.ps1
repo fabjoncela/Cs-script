@@ -110,9 +110,12 @@ public static class CafeHostedCoreUiFixture {
                 [Windows.Automation.AutomationElement]::RootElement.FindFirst([Windows.Automation.TreeScope]::Children,$condition)
             }
         }
+        function Format-HostedObservation([string]$status) {
+            return ($status+'-'+[int]$ownerSeen+'-'+[int]$parentSeen+'-'+[int]$childSeen+'-'+[int]$windowSeen+'-'+[int]$requested+'-'+[int]$confirmed+'-'+[int]$outcome+'-'+[int]$titleSeen+'-'+[int]$settingsSeen+'-'+[int]$selectedTab+'-'+[int]$buttonSeen)
+        }
         $limit=if($manual){145}else{95}
         while($clock.Elapsed.TotalSeconds -lt $limit){
-            if($pendingInvoke -and $pendingInvoke.IsFaulted){return 'ManualControlInvocationFailed'}
+            if($pendingInvoke -and $pendingInvoke.IsFaulted){return (Format-HostedObservation 'ManualControlInvocationFailed')}
             $all=@(Get-CimInstance Win32_Process -Filter "Name='powershell.exe'" -ErrorAction SilentlyContinue)
             foreach($row in $all){
                 if($row.CommandLine -notmatch '(?i)-EncodedCommand\s+([A-Za-z0-9+/=]+)'){continue}
@@ -212,7 +215,7 @@ public static class CafeHostedCoreUiFixture {
             }
             Start-Sleep -Milliseconds 200
         }
-        return ('ObserverTimeout-'+[int]$ownerSeen+'-'+[int]$parentSeen+'-'+[int]$childSeen+'-'+[int]$windowSeen+'-'+[int]$requested+'-'+[int]$confirmed+'-'+[int]$outcome+'-'+[int]$titleSeen+'-'+[int]$settingsSeen+'-'+[int]$selectedTab+'-'+[int]$buttonSeen)
+        return (Format-HostedObservation 'ObserverTimeout')
     } -ArgumentList $ExpectedBat,$OwnerSid,([bool]$Manual)
 }
 function Write-HostedCoreFailureMarkerSafe($Record){
@@ -311,8 +314,18 @@ try{
             $phase='observer '+$_.Exception.GetType().Name+' line '+[int]$_.InvocationInfo.ScriptLineNumber
             throw
         }
+        # Receive-Job can stream several records. Never lose the one bounded
+        # state marker by implicitly comparing an array to a scalar, and never
+        # log arbitrary job output (which may contain paths/process metadata).
+        $rows=@($observation)
+        $markers=@($rows|Where-Object {$_ -is [string] -and $_ -cmatch '^(?:(?:ObserverTimeout|ManualControlInvocationFailed)-[01](?:-[01]){10}|CoreBootstrapErrorWindow|ObservedManualVerifiedCafeReopen|ObservedVerifiedCafeWindow)$'})
+        $observation=if($rows.Count -eq 1 -and $markers.Count -eq 1){[string]$markers[0]}else{$null}
+        if($observation){Write-Host ('PHASE: observer '+$observation)}
+        elseif($rows.Count -eq 0){Write-Host 'PHASE: observer returned no marker'}
+        else{Write-Host 'PHASE: observer output missing or ambiguous'}
         if(-not $exited){
-            if($observation -cmatch '^ObserverTimeout-[01](?:-[01]){10}$'){$phase=$observation}
+            if($observation -cmatch '^(?:ObserverTimeout|ManualControlInvocationFailed)-[01](?:-[01]){10}$'){$phase=$observation}
+            elseif($observation -ceq 'ObservedManualVerifiedCafeReopen'){$phase='manual UI reopened and was closed but managed parent did not exit'}
             else{$phase='desktop timeout after observer '+$watch.State}
             throw 'Managed desktop did not finish.'
         }
@@ -324,7 +337,7 @@ try{
         elseif(-not $observation){$phase='no managed UI was observed'}
         $wanted=if($Scenario -ceq 'Manual'){'ObservedManualVerifiedCafeReopen'}else{'ObservedVerifiedCafeWindow'}
         if(($proc -and $proc.ExitCode -ne 0) -or $observation -cne $wanted){
-            if($observation -cmatch '^(ObserverTimeout-[01](?:-[01]){10}|ManualControlInvocationFailed)$'){$phase=$observation}
+            if($observation -cmatch '^(?:ObserverTimeout|ManualControlInvocationFailed)-[01](?:-[01]){10}$'){$phase=$observation}
             throw 'Real verified Cafe window could not be confirmed.'
         }
     }finally{
