@@ -10,15 +10,87 @@ function Start-HostedCoreWindowObserver([string]$ExpectedBat,[string]$OwnerSid,[
     Start-Job -ScriptBlock {
         param($expected,$sid,$manual)
         $clock=[Diagnostics.Stopwatch]::StartNew()
-        $firstPid=0;$requested=$false;$confirmed=$false;$outcome=$false;$pendingInvoke=$null; $parentSeen=$false;$childSeen=$false;$windowSeen=$false; $ownerSeen=$false
+        $firstPid=0;$requested=$false;$confirmed=$false;$outcome=$false;$pendingInvoke=$null; $parentSeen=$false;$childSeen=$false;$windowSeen=$false; $ownerSeen=$false;$titleSeen=$false;$settingsSeen=$false;$selectedTab=$false;$buttonSeen=$false
         if($manual){
             Add-Type -AssemblyName UIAutomationClient
             Add-Type -AssemblyName UIAutomationTypes
             $references=@([Windows.Automation.AutomationElement].Assembly.Location,[Windows.Automation.ControlType].Assembly.Location)|Select-Object -Unique
             Add-Type -ReferencedAssemblies $references -TypeDefinition @"
+using System;
+using System.Collections.Generic;
+using System.Runtime.InteropServices;
+using System.Text;
 using System.Threading.Tasks;
 using System.Windows.Automation;
 public static class CafeHostedCoreUiFixture {
+    private delegate bool EnumChildProc(IntPtr child, IntPtr data);
+    [DllImport("user32.dll")] private static extern bool EnumWindows(EnumChildProc cb, IntPtr data);
+    [DllImport("user32.dll", CharSet=CharSet.Unicode)] private static extern int GetWindowText(IntPtr hwnd, StringBuilder text,int count);
+    [DllImport("user32.dll")] private static extern bool EnumChildWindows(IntPtr parent, EnumChildProc cb, IntPtr data);
+    [DllImport("user32.dll")] private static extern bool IsWindowVisible(IntPtr hwnd);
+    [DllImport("user32.dll")] private static extern bool IsWindowEnabled(IntPtr hwnd);
+    [DllImport("user32.dll")] private static extern uint GetWindowThreadProcessId(IntPtr hwnd, out uint pid);
+    [DllImport("user32.dll", CharSet=CharSet.Unicode)] private static extern int GetClassName(IntPtr hwnd, StringBuilder text, int count);
+    [DllImport("user32.dll", CharSet=CharSet.Unicode)] private static extern IntPtr SendMessageTimeout(IntPtr hwnd,uint msg,IntPtr wp,IntPtr lp,uint flags,uint timeout,out IntPtr result);
+    [DllImport("user32.dll", EntryPoint="SendMessageTimeoutW", CharSet=CharSet.Unicode)] private static extern IntPtr SendText(IntPtr hwnd,uint msg,IntPtr wp,StringBuilder lp,uint flags,uint timeout,out IntPtr result);
+    private static List<IntPtr> Children(IntPtr root, uint expectedPid) {
+        uint pid;
+        if(GetWindowThreadProcessId(root,out pid)==0 || pid!=expectedPid) return new List<IntPtr>();
+        var rows=new List<IntPtr>();
+        EnumChildWindows(root,delegate(IntPtr c,IntPtr d){uint cp; if(GetWindowThreadProcessId(c,out cp)!=0 && cp==expectedPid)rows.Add(c); return true;},IntPtr.Zero);
+        return rows;
+    }
+    private static string Class(IntPtr hwnd) {
+        var text=new StringBuilder(128); GetClassName(hwnd,text,text.Capacity); return text.ToString();
+    }
+    private static int Query(IntPtr hwnd,uint msg) {
+        IntPtr result;
+        return SendMessageTimeout(hwnd,msg,IntPtr.Zero,IntPtr.Zero,2,1000,out result)==IntPtr.Zero ? -1 : result.ToInt32();
+    }
+    public static int SelectSettingsTab(IntPtr root,uint pid) {
+        var tabs=new List<IntPtr>();
+        foreach(var c in Children(root,pid)) {
+            if(IsWindowVisible(c) && Class(c).StartsWith("WindowsForms10.SysTabControl32.",StringComparison.OrdinalIgnoreCase) && Query(c,0x1304)==3)tabs.Add(c);
+        }
+        if(tabs.Count!=1)return -2;
+        var tab=tabs[0];
+        if(Query(tab,0x130B)==2)return 2;
+        // Native user-like End keyboard navigation, not a raw state write.
+        IntPtr result;
+        SendMessageTimeout(tab,0x0100,new IntPtr(0x23),IntPtr.Zero,2,1000,out result);
+        SendMessageTimeout(tab,0x0101,new IntPtr(0x23),IntPtr.Zero,2,1000,out result);
+        return Query(tab,0x130B);
+    }
+    public static IntPtr FindDialogButton(uint pid,string title,string expected) {
+        var windows=new List<IntPtr>();
+        EnumWindows(delegate(IntPtr hwnd,IntPtr d){
+            uint owner;
+            if(GetWindowThreadProcessId(hwnd,out owner)==0||owner!=pid||!IsWindowVisible(hwnd))return true;
+            var text=new StringBuilder(256); GetWindowText(hwnd,text,text.Capacity);
+            if(text.ToString().Equals(title,StringComparison.Ordinal))windows.Add(hwnd);
+            return true;
+        },IntPtr.Zero);
+        return windows.Count==1?FindButton(windows[0],pid,expected):IntPtr.Zero;
+    }
+    public static IntPtr FindButton(IntPtr root,uint pid,string expected) {
+        var matches=new List<IntPtr>();
+        foreach(var child in Children(root,pid)) {
+            if(!IsWindowVisible(child)||!IsWindowEnabled(child))continue;
+            var cls=Class(child);
+            if(!cls.StartsWith("WindowsForms10.BUTTON.",StringComparison.OrdinalIgnoreCase)&&!cls.Equals("Button",StringComparison.OrdinalIgnoreCase))continue;
+            var text=new StringBuilder(256);IntPtr result;
+            if(SendText(child,0x000D,new IntPtr(text.Capacity),text,2,1000,out result)==IntPtr.Zero)continue;
+            if(text.ToString().Replace("&","").Equals(expected,StringComparison.Ordinal))matches.Add(child);
+        }
+        return matches.Count==1?matches[0]:IntPtr.Zero;
+    }
+    public static Task ClickAsync(IntPtr hwnd) {
+        return Task.Run(() => {
+            IntPtr result;
+            if(SendMessageTimeout(hwnd,0x00F5,IntPtr.Zero,IntPtr.Zero,2,30000,out result)==IntPtr.Zero)
+                throw new InvalidOperationException("Native fixture button click timed out.");
+        });
+    }
     public static Task InvokeAsync(AutomationElement element) {
         return Task.Run(() => ((InvokePattern)element.GetCurrentPattern(InvokePattern.Pattern)).Invoke());
     }
@@ -90,6 +162,7 @@ public static class CafeHostedCoreUiFixture {
                     continue
                 }
                 if($gui.MainWindowTitle -cne 'CafeLauncher | CS2 Setup Center' -or -not $gui.MainWindowHandle){continue}
+                $titleSeen=$true
                 if($firstPid -ne 0 -and $gui.Id -ne $firstPid){
                     if($confirmed -and $outcome -and $gui.CloseMainWindow()){return 'ObservedManualVerifiedCafeReopen'}
                     continue
@@ -99,19 +172,39 @@ public static class CafeHostedCoreUiFixture {
                 try{
                     $element=[Windows.Automation.AutomationElement]::FromHandle($gui.MainWindowHandle)
                     $settings=Find-HostedControl $element 'Settings' ([Windows.Automation.ControlType]::TabItem)
-                    if(-not $settings){continue}
-                    $select=$settings.GetCurrentPattern([Windows.Automation.SelectionItemPattern]::Pattern)
-                    if(-not $select.Current.IsSelected){$select.Select();continue}
+                    if($settings){
+                        $settingsSeen=$true
+                        $select=$settings.GetCurrentPattern([Windows.Automation.SelectionItemPattern]::Pattern)
+                        if(-not $select.Current.IsSelected){$select.Select()}
+                        else{$selectedTab=$true}
+                    }
                     $update=Find-HostedControl $element 'Update Managed Cafe' ([Windows.Automation.ControlType]::Button)
-                    if($update -and $update.Current.IsEnabled){
+                    if($update -and $update.Current.IsEnabled -and -not $update.Current.IsOffscreen){
+                        $buttonSeen=$true
                         $pendingInvoke=[CafeHostedCoreUiFixture]::InvokeAsync($update)
                         $requested=$true
                     }
                 }catch{}
+                if(-not $requested){
+                    # Owner-drawn WinForms tabs sometimes omit the UIA TabItem.
+                    # Only target the exact managed process/window, with one
+                    # known three-tab control and one visible exact-text button.
+                    $selection=[CafeHostedCoreUiFixture]::SelectSettingsTab($gui.MainWindowHandle,[uint32]$gui.Id)
+                    if($selection -ne -2){$settingsSeen=$true}
+                    if($selection -eq 2){
+                        $selectedTab=$true
+                        $button=[CafeHostedCoreUiFixture]::FindButton($gui.MainWindowHandle,[uint32]$gui.Id,'Update Managed Cafe')
+                        if($button -ne [IntPtr]::Zero){
+                            $buttonSeen=$true
+                            $pendingInvoke=[CafeHostedCoreUiFixture]::ClickAsync($button)
+                            $requested=$true
+                        }
+                    }
+                }
             }
             Start-Sleep -Milliseconds 200
         }
-        return ('ObserverTimeout-'+[int]$ownerSeen+'-'+[int]$parentSeen+'-'+[int]$childSeen+'-'+[int]$windowSeen+'-'+[int]$requested+'-'+[int]$confirmed+'-'+[int]$outcome)
+        return ('ObserverTimeout-'+[int]$ownerSeen+'-'+[int]$parentSeen+'-'+[int]$childSeen+'-'+[int]$windowSeen+'-'+[int]$requested+'-'+[int]$confirmed+'-'+[int]$outcome+'-'+[int]$titleSeen+'-'+[int]$settingsSeen+'-'+[int]$selectedTab+'-'+[int]$buttonSeen)
     } -ArgumentList $ExpectedBat,$OwnerSid,([bool]$Manual)
 }
 function Write-HostedCoreFailureMarkerSafe($Record){
@@ -211,7 +304,7 @@ try{
             throw
         }
         if(-not $exited){
-            if($observation -cmatch '^ObserverTimeout-[01](?:-[01]){6}$'){$phase=$observation}
+            if($observation -cmatch '^ObserverTimeout-[01](?:-[01]){10}$'){$phase=$observation}
             else{$phase='desktop timeout after observer '+$watch.State}
             throw 'Managed desktop did not finish.'
         }
@@ -223,7 +316,7 @@ try{
         elseif(-not $observation){$phase='no managed UI was observed'}
         $wanted=if($Scenario -ceq 'Manual'){'ObservedManualVerifiedCafeReopen'}else{'ObservedVerifiedCafeWindow'}
         if(($proc -and $proc.ExitCode -ne 0) -or $observation -cne $wanted){
-            if($observation -cmatch '^(ObserverTimeout-[01](?:-[01]){6}|ManualControlInvocationFailed)$'){$phase=$observation}
+            if($observation -cmatch '^(ObserverTimeout-[01](?:-[01]){10}|ManualControlInvocationFailed)$'){$phase=$observation}
             throw 'Real verified Cafe window could not be confirmed.'
         }
     }finally{
