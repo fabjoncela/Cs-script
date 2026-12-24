@@ -1,0 +1,98 @@
+# Home Controller automatic maintenance: review-only first increment
+
+The Home runtime/agent and the native controller are different separately
+protected artifacts. A runtime release is not evidence of the installed
+controller's semantic version. The current protected Home boot receipt
+contains the enrolled runtime baseline and the controller digest; it does
+not record the controller's independently verified release version/source,
+or its own replay floor. Do not use the runtime High as the controller High.
+Nothing in this increment enrolls, starts, stops, updates, installs, or
+creates a task. It also does not publish a controller release.
+
+## Exact controller distribution and claim
+
+Keep the existing immutable Home runtime release with its exact three assets.
+A future independent controller release contains only CafeManagedUpdateHost.exe
+and controller-proof.jsonl at cafe-github-home-controller-v<version>. Both
+the immutable distribution tag and the original cafe-github-home-v<version>
+build tag must resolve to the same reviewed source. Verify the separately
+held executable's official GitHub attestation against the current pinned
+verifier/root, repository, existing protected workflow, exact build tag/source
+and MaintenanceV2 before any activation. Metadata is only a locator and cannot
+authorize execution. The new locator is dormant; no workflow emits or
+publishes this distribution yet. The listing is bounded and no alternate
+network route or credential is introduced.
+
+The next controller installer transaction must persist a separately protected
+controller release record (version, source, current executable digest, owner,
+pair, confirmed selection, high-water and pending data). Existing installs
+without one must either wait for explicit independent verification of their
+installed controller or preserve the old manual maintenance path. The first
+candidate can be newer than the active controller but must be newer than its
+attempted controller high-water. Add this record to the recoverable
+controller rebind transaction, including exact old-state restoration. Do not
+retroactively infer it from current deploy metadata or installed runtime.
+
+## Future one-shot orchestration and safety
+
+1. Only the running, authenticated local Home controller may consider a
+   candidate. Reuse confirmed local owner/pair-bound maintenance consent,
+   existing active startup route and authenticated held runtime state,
+   no job, CS2 or other busy desktop, one interactive owner session.
+   Run discovery on existing idle schedule with quota backoff; do not add
+   a new service, startup task, arbitrary remote command or extra polling.
+   An explicit normal Quit or Off cancels automation. The current controller
+   must not be overwritten while executing.
+2. Under existing handoff and activity fences, bind the exact current
+   controller image, controller-specific replay floor, exact candidate
+   proof/source/version, current protected selection/route and owner/pair to
+   one short-lived CurrentUser DPAPI-protected, create-only local maintenance
+   intent. Stage a separately held copy of the already authenticated CURRENT
+   controller as the one-shot verifier/launcher, not the incoming candidate.
+   A future native operation must accept only this fixed protected route and
+   independently authenticate the helper image before any permitted mutation.
+   The helper is not a second permanent agent. It must use only fixed paths,
+   system PowerShell, existing exact module closure and no execution-policy override.
+3. Request existing graceful idle yield with a uniquely acknowledged maintenance
+   reason. A normal Quit/Off race, refusal, active job or CS2 cancels the intent
+   and does not restart the user-stopped agent. Wait for the exact original
+   controller and worker exit plus exact task Ready, never kill or substitute
+   an unrelated process. If exit becomes uncertain, do nothing and report
+   recovery required. Do not restart any arbitrary task.
+4. Reopen and reverify everything under fresh fences after exact original exit:
+   owner/session/pair, saved consent, Home mode, current controller and
+   independent controller selection/high-water, exact startup route, retained
+   runtime and protected selection, candidate proof and held bytes, state
+   barriers and intent consumption. Respect retirement/Off and recovery:
+   reuse the existing Test-CafeControllerReplacementPreservesStarter, including
+   validated archived Starter retirement history; missing/invalid pending or
+   archived evidence must block controller replacement. No modification of
+   Starter enrollment or retirement paths during this workflow. Claim the
+   exact single-use intent, never accept one supplied from a dashboard.
+5. Invoke the existing verified local StageAndCheck maintenance transaction
+   with the already checked standing consent. Keep the exact existing task
+   and pairing. Require actual fresh no-job check-in and successful
+   authenticated new controller review before confirming. If candidate exits
+   before confirmation, use existing validated restoration and restart the
+   prior task only when exact prior protected bytes are restored/proven.
+   Timeout or unknown process stays recovery-required, never force rollback.
+   Preserve the attempted high-water and do not retry a failed controller.
+   No silent enrollment, no resetting the floor or storing private keys.
+6. Remove the one-shot helper only when its native job/cleanup is known
+   complete; never recursively remove unknown paths. Store only fixed bounded
+   diagnostic stages/reasons and optional next eligible check time.
+
+## What this increment actually proves
+
+The headless native fixture validates the dedicated locator on inert API data,
+the pure authenticated-input plan contract and comparison of parked snapshots.
+It rejects unrelated runtime-family releases, mutable/draft/extra assets,
+mismatched source refs, equal floor, wrong proof, expired plan, changed
+pair/selection/session/controller, active work, missing local consent, Off or
+retirement/recovery changes and replay. It is not an activation path or a
+substitute for authenticating inputs. Existing tested maintenance transaction
+remains unchanged. Still required: controller receipt migration/rebind tests,
+protected intent storage and create-only consumption, native single-shot helper
+identity/launch/cleanup and manual-Quit distinction, production release proof,
+and separate Windows disposable failure/recovery and owner-authorized paired
+pilot. Do not merge as a complete automatic update feature.

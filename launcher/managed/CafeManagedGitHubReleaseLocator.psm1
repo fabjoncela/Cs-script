@@ -7,7 +7,7 @@ $script:Api='https://api.github.com/repos/'+$script:Repo
 
 function Get-CafeImmutableGitHubJson([string]$Relative) {
     # Only fixed HTTPS routes. Never fetch arbitrary URLs from the response.
-    if($Relative -cnotmatch '\A(?:releases\?per_page=25|releases/tags/cafe-github-(?:core|home|starter)-v[0-9.]+|git/ref/tags/cafe-github-(?:core|home|starter)-v[0-9.]+|git/tags/[a-f0-9]{40})\z'){
+    if($Relative -cnotmatch '\A(?:releases\?per_page=25|releases/tags/cafe-github-(?:core|home|starter|home-controller)-v[0-9.]+|git/ref/tags/cafe-github-(?:core|home|starter|home-controller)-v[0-9.]+|git/tags/[a-f0-9]{40})\z'){
         throw 'Invalid Cafe release metadata route.'
     }
     $headers=@{'User-Agent'='CafeManagedRelease';'Accept'='application/vnd.github+json';'X-GitHub-Api-Version'='2022-11-28'}
@@ -103,4 +103,74 @@ function Find-CafeGitHubStarterUpdate {
     param([Parameter(Mandatory)][string]$CurrentVersion)
     Find-CafeGitHubRuntimeUpdate -Family Starter -CurrentVersion $CurrentVersion
 }
-Export-ModuleMember -Function Resolve-CafeImmutableGitHubRuntime,Find-CafeGitHubHomeUpdate,Find-CafeGitHubCoreUpdate,Find-CafeGitHubStarterUpdate
+function Resolve-CafeGitHubControllerTagCommit([string]$Tag){
+    if($Tag -cnotmatch '\Acafe-github-(?:home|home-controller)-v\d{4}\.\d{2}\.\d{2}\.[1-9]\d{0,8}\z'){throw 'Invalid exact controller build reference.'}
+    $reference=Get-CafeImmutableGitHubJson ('git/ref/tags/'+$Tag)
+    if($reference.ref -cne ('refs/tags/'+$Tag)){throw 'Unexpected exact controller source ref.'}
+    $node=$reference.object
+    if($node.sha -isnot [string] -or $node.sha -cnotmatch '\A[a-f0-9]{40}\z'){throw 'Invalid controller source object ID.'}
+    if($node.type -ceq 'tag'){
+        $annotation=Get-CafeImmutableGitHubJson ('git/tags/'+$node.sha)
+        if($annotation.sha -cne $node.sha -or $annotation.tag -cne $Tag){throw 'Controller annotation identity did not match.'}
+        $node=$annotation.object
+    }
+    if($node.type -cne 'commit' -or $node.sha -isnot [string] -or $node.sha -cnotmatch '\A[a-f0-9]{40}\z'){throw 'Controller tag does not identify exact source.'}
+    return [string]$node.sha
+}
+
+function Resolve-CafeImmutableGitHubHomeController {
+    [CmdletBinding()]
+    param([Parameter(Mandatory)][string]$Version,[Parameter(Mandatory)][string]$MinimumControllerVersion)
+    # The floor must come from an independently authenticated controller
+    # selection receipt, not the Home runtime or a dashboard input.
+    $requested=& $script:Core {param($v) Get-CafeManagedVersion $v} $Version
+    $floor=& $script:Core {param($v) Get-CafeManagedVersion $v} $MinimumControllerVersion
+    if($requested -le $floor){throw 'Controller candidate is at or below the controller floor.'}
+    $tag='cafe-github-home-controller-v'+$Version
+    $buildTag='cafe-github-home-v'+$Version
+    $release=Get-CafeImmutableGitHubJson ('releases/tags/'+$tag)
+    if($release.tag_name -cne $tag -or $release.immutable -isnot [bool] -or -not $release.immutable -or
+       $release.draft -isnot [bool] -or $release.draft -or -not $release.published_at){throw 'Controller release is not independently published and immutable.'}
+    $limits=@{'CafeManagedUpdateHost.exe'=8MB;'controller-proof.jsonl'=4MB}
+    $assets=@{}
+    if(@($release.assets).Count -ne $limits.Count){throw 'Controller release has an unexpected asset count.'}
+    foreach($asset in $release.assets){
+        $n=$asset.name
+        if($n -isnot [string] -or $n -cnotin $limits.Keys -or $assets.ContainsKey($n) -or
+           $asset.state -cne 'uploaded' -or $asset.digest -isnot [string] -or $asset.digest -cnotmatch '\Asha256:[a-f0-9]{64}\z' -or
+           ($asset.size -isnot [int] -and $asset.size -isnot [long]) -or $asset.size -lt 1 -or $asset.size -gt $limits[$n]){
+            throw 'Unexpected controller release asset record.'
+        }
+        $url='https://github.com/'+$script:Repo+'/releases/download/'+$tag+'/'+$n
+        if($asset.browser_download_url -cne $url){throw 'Unexpected controller asset download URI.'}
+        $assets[$n]=[pscustomobject]@{Name=$n;Uri=$url;Bytes=[long]$asset.size;Sha256=$asset.digest.Substring(7)}
+    }
+    # Distribution tag is distinct from the existing Home runtime three
+    # assets. It must resolve to the exact original attested Home build tag.
+    $source=Resolve-CafeGitHubControllerTagCommit $tag
+    if((Resolve-CafeGitHubControllerTagCommit $buildTag) -cne $source){throw 'Controller distribution source differs from the approved build tag.'}
+    [pscustomobject]@{Status='ControllerReleaseLocatedNotVerified';Family='HomeController';Version=$Version;
+        Tag=$tag;BuildRef=('refs/tags/'+$buildTag);SourceSha=$source;Assets=$assets}
+}
+function Find-CafeImmutableGitHubHomeControllerUpdate {
+    [CmdletBinding()]
+    param([Parameter(Mandatory)][string]$HighWaterControllerVersion)
+    $highest=& $script:Core {param($v) Get-CafeManagedVersion $v} $HighWaterControllerVersion
+    $reply=Get-CafeImmutableGitHubJson 'releases?per_page=25'
+    $listing=@($reply)
+    if($listing.Count -gt 25){throw 'Unexpected controller release listing size.'}
+    $candidateVersion=$null
+    foreach($release in $listing){
+        if(-not $release -or -not $release.PSObject.Properties['tag_name'] -or
+           $release.tag_name -isnot [string] -or
+           $release.tag_name -cnotmatch '\Acafe-github-home-controller-v(\d{4}\.\d{2}\.\d{2}\.[1-9]\d{0,8})\z'){continue}
+        $text=$Matches[1]
+        if(-not $release.PSObject.Properties['immutable'] -or $release.immutable -isnot [bool] -or -not $release.immutable -or
+           -not $release.PSObject.Properties['draft'] -or $release.draft -isnot [bool] -or $release.draft -or
+           -not $release.PSObject.Properties['published_at'] -or -not $release.published_at){continue}
+        try{$v=& $script:Core {param($a) Get-CafeManagedVersion $a} $text}catch{continue}
+        if($v -gt $highest){$highest=$v;$candidateVersion=$text}
+    }
+    if($candidateVersion){Resolve-CafeImmutableGitHubHomeController -Version $candidateVersion -MinimumControllerVersion $HighWaterControllerVersion}
+}
+Export-ModuleMember -Function Resolve-CafeImmutableGitHubRuntime,Find-CafeGitHubHomeUpdate,Find-CafeGitHubCoreUpdate,Find-CafeGitHubStarterUpdate,Resolve-CafeImmutableGitHubHomeController,Find-CafeImmutableGitHubHomeControllerUpdate
