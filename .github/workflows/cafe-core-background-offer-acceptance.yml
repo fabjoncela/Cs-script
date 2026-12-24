@@ -1,6 +1,10 @@
 name: Core real background offer acceptance
 run-name: Core 24.6 to 24.7 disposable background consent review
 on:
+  pull_request:
+    paths:
+      - '.github/workflows/cafe-core-background-offer-acceptance.yml'
+      - 'launcher/managed/hosted-core-routine/**'
   workflow_dispatch:
     inputs:
       baseline:
@@ -15,8 +19,24 @@ permissions:
   contents: read
   actions: read
 jobs:
+  fixture:
+    if: github.repository == 'fabjoncela/Cs-script' && github.event_name == 'pull_request'
+    runs-on: windows-2025
+    timeout-minutes: 4
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Native observer and supervisor boundary fixtures only
+        shell: powershell
+        run: |
+          $ErrorActionPreference='Stop'
+          & ./launcher/managed/hosted-core-routine/Test-HostedCoreBackgroundOfferObserver.ps1
+          & ./launcher/managed/hosted-core-routine/Test-HostedCoreBackgroundSupervisorContract.ps1
   prepare:
-    if: github.repository == 'fabjoncela/Cs-script' && github.ref == 'refs/heads/main'
+    if: github.repository == 'fabjoncela/Cs-script' && github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     outputs:
