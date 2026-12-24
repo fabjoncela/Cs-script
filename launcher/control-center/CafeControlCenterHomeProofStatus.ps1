@@ -13,18 +13,18 @@ function Get-CafeHomeHeldComponentStatus($Boot){
         $root=[IO.Path]::GetDirectoryName($Boot.HandoffLock.Name)
         $local=[Environment]::GetFolderPath([Environment+SpecialFolder]::LocalApplicationData)
         if($root -ine (Join-Path $local 'CafeLauncher\Managed') -or $Boot.HandoffLock -isnot [IO.FileStream] -or -not $Boot.HandoffLock.CanWrite){return 'HomeStatusUnavailable'}
-        $home=Join-Path ([IO.Path]::GetDirectoryName($root)) 'HomeRemote'
+        $homeRemote=Join-Path ([IO.Path]::GetDirectoryName($root)) 'HomeRemote'
         $expected=Join-Path $local ('CafeLauncher\GitHubRuntimeIntake\Home\cafe-home-runtime-'+$held.Version)
         $tray=Read-CafeVerifiedGitHubHomeTray $held $expected
         if($tray -is [string] -or $tray.Status -cne 'VerifiedPersistentTray'){return 'HomeStatusUnavailable'}
         $agent=[pscustomobject]@{Status='HomeRuntimeHeldVerified';Version=$held.Version;AgentDigest=$tray.AgentSha256;LauncherDigest=$held.LauncherSha256}
         $starter=[pscustomobject]@{Status='StarterProofUnavailable';Version='';Digest='';Receiver='NotConfirmed'}
         $starterRoot=Join-Path $root 'HomeStarter'
-        $lockPath=Join-Path $starterRoot 'starter-update.lock';$pairPath=Join-Path $home 'Device.json';$approved=Join-Path $starterRoot 'starter-enrollment.v1'
+        $lockPath=Join-Path $starterRoot 'starter-update.lock';$pairPath=Join-Path $homeRemote 'Device.json';$approved=Join-Path $starterRoot 'starter-enrollment.v1'
         if(-not [IO.File]::Exists($approved)){return [pscustomobject]@{Status='HomeComponentsObserved';Runtime=$agent;Starter=$starter}}
         $stateModule=Import-Module (Join-Path $PSScriptRoot 'CafeManagedGitHubStarterReviewState.psm1') -PassThru -DisableNameChecking
         $core=$script:Core
-        if(& $stateModule {param($r,$h) Test-CafeStarterLocalOff $r $h} $starterRoot $home){
+        if(& $stateModule {param($r,$h) Test-CafeStarterLocalOff $r $h} $starterRoot $homeRemote){
             $starter.Status='StarterOffOrLegacyBlocked'
             return [pscustomobject]@{Status='HomeComponentsObserved';Runtime=$agent;Starter=$starter}
         }
@@ -41,7 +41,7 @@ function Get-CafeHomeHeldComponentStatus($Boot){
             if(-not $slot -or $slot.Version -cne $selection.Active -or $slot.SourceSha -cne $selection.Source -or
                -not (& $stateModule {param($s,$r) Test-CafeHeldStarterSlot $s $r} $slot $starterRoot) -or
                ($slot.Version -ceq $en.Receipt.version -and $slot.ExeSha -cne $en.Receipt.seedSha)){return [pscustomobject]@{Status='HomeComponentsObserved';Runtime=$agent;Starter=$starter}}
-            if(-not (& $Boot.StillOwnsRoute) -or (& $stateModule {param($r,$h) Test-CafeStarterLocalOff $r $h} $starterRoot $home)){return 'HomeStatusUnavailable'}
+            if(-not (& $Boot.StillOwnsRoute) -or (& $stateModule {param($r,$h) Test-CafeStarterLocalOff $r $h} $starterRoot $homeRemote)){return 'HomeStatusUnavailable'}
             $starter.Status='StarterRuntimeHeldVerified';$starter.Version=$slot.Version;$starter.Digest=$slot.ExeSha
             # Use existing same-logon/boot/native-process/digest heartbeat verifier.
             $identity=Import-Module (Join-Path $PSScriptRoot 'CafeHomeStarterNative.psm1') -PassThru -DisableNameChecking
