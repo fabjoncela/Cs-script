@@ -229,3 +229,12 @@ changed paths and freeze the final SHA/tree explicitly with root approval;
 exclude any unreviewed #9 automatic controller work. No tag or dispatch
 performed. The build-only candidate and first-enrollment artifact remain
 separate, and no actual .20 publication/install is authorized by this plan.
+The actual docs-only checkpoint PR306 subsequently merged
+`1779279e22535d45c63673c631f23ff1e0575f5f` (tree
+`380a12d3a25bb65b930fdbae983adc2caa2aaaa2`). Only context and startup
+checkpoint documentation changed after PR303, so the proposed exact
+build-only source at final review can be this current main commit. Freeze
+and recheck any subsequent main advances before tag/dispatch; this plan PR
+itself is documentation only. Both old and current source pins, fixed
+resource count and prior artifact references remain as above. Root approval
+and actual hosted genuine paired prequalification are still separate gates.
