@@ -313,6 +313,13 @@ jobs:
           retention-days: 7
           if-no-files-found: error
 
+  continue-routine:
+    if: github.repository == 'fabjoncela/Cs-script' && github.event_name == 'workflow_dispatch' && github.actor == 'github-actions[bot]' && !inputs.publish_home && vars.CAFE_ROUTINE_RELEASES_ENABLED == 'true' && (startsWith(github.ref, 'refs/tags/cafe-github-core-v') || startsWith(github.ref, 'refs/tags/cafe-github-home-v'))
+    needs: candidate
+    permissions:
+      actions: write
+    uses: ./.github/workflows/cafe-routine-continuation.yml
+
   publish-home:
     if: github.event_name == 'workflow_dispatch' && inputs.publish_home && github.repository == 'fabjoncela/Cs-script' && startsWith(github.ref, 'refs/tags/cafe-github-home-v')
     needs: candidate

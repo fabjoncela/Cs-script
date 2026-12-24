@@ -2,7 +2,7 @@ import copy
 import json
 import unittest
 
-from cafe_routine_releases import parse_plan, route, REPO, FAMILIES, GitHub
+from cafe_routine_releases import parse_plan, route, REPO, FAMILIES, GitHub, wait_for_continuation
 from cafe_core_routine_pilot import prepare
 
 SOURCE = "a" * 40
@@ -98,6 +98,46 @@ class Fixture:
 
 
 class TestRoutineRelease(unittest.TestCase):
+    def test_exact_continuation_waits_and_rejects_wrong_run(self):
+        f=Fixture()
+        f.runs[0]["status"]="in_progress"
+        passed=[]
+        def sleep(seconds):
+            passed.append(seconds)
+            f.runs[0]["status"]="completed"
+        self.assertTrue(wait_for_continuation(f,"Core",VERSION,SOURCE,str(RUN_ID),lambda sha:True,sleep=sleep))
+        self.assertEqual(passed,[5])
+        for key,value in (("head_sha","c"*40),("event","pull_request"),("head_branch","another-tag")):
+            old=f.runs[0][key];f.runs[0][key]=value
+            with self.assertRaises(ValueError):wait_for_continuation(f,"Core",VERSION,SOURCE,str(RUN_ID),lambda sha:True)
+            f.runs[0][key]=old
+        f.runs[0]["conclusion"]="failure"
+        with self.assertRaises(ValueError):wait_for_continuation(f,"Core",VERSION,SOURCE,str(RUN_ID),lambda sha:True)
+        self.assertFalse(f.posts)
+
+    def test_main_pilot_and_promotion_continuation_bound_to_current_plan(self):
+        f=Fixture()
+        run=f.runs[0]
+        run.update(head_branch="main",head_sha="c"*40,path=".github/workflows/cafe-core-routine-pilot.yml",
+                   display_title=f"Pilot Core {VERSION} {SOURCE} 999")
+        self.assertTrue(wait_for_continuation(f,"Core",VERSION,SOURCE,str(RUN_ID),lambda sha:sha=="c"*40))
+        with self.assertRaises(ValueError):wait_for_continuation(f,"Core",VERSION,SOURCE,str(RUN_ID),lambda sha:False)
+        with self.assertRaises(ValueError):wait_for_continuation(f,"Core","2026.12.24.98",SOURCE,str(RUN_ID),lambda sha:True)
+        run.update(path=".github/workflows/cafe-core-github-promote.yml",display_title=f"Promote Cafe Core Runtime {VERSION}")
+        self.assertTrue(wait_for_continuation(f,"Core",VERSION,SOURCE,str(RUN_ID),lambda sha:True))
+        run["display_title"]=f"Promote Cafe Core Setup {VERSION}"
+        with self.assertRaises(ValueError):wait_for_continuation(f,"Core",VERSION,SOURCE,str(RUN_ID),lambda sha:True)
+        self.assertFalse(f.posts)
+
+    def test_continuation_wait_timeout_no_write(self):
+        f=Fixture()
+        f.runs[0]["status"]="in_progress"
+        t=[0]
+        def sleep(seconds):t[0]+=seconds
+        self.assertFalse(wait_for_continuation(f,"Core",VERSION,SOURCE,str(RUN_ID),lambda sha:True,
+                                              timeout=10,sleep=sleep,clock=lambda:t[0]))
+        self.assertFalse(f.posts)
+
     def test_strict_plan(self):
         self.assertEqual(parse_plan('{"schema":1,"family":"None","version":""}'),("None",""))
         self.assertEqual(parse_plan(json.dumps(dict(schema=1,family="Home",version=VERSION))),("Home",VERSION))

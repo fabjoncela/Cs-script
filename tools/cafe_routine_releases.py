@@ -5,6 +5,7 @@ import os
 import re
 import subprocess
 import sys
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -68,6 +69,41 @@ def exact_run(run, source, tag, workflow):
 
 def version_key(value):
     return tuple(map(int, value.split(".")))
+
+
+def wait_for_continuation(api, family, version, source, wait_id, is_reviewed,
+                          timeout=120, sleep=time.sleep, clock=time.monotonic):
+    """Wait only for the exact current plan's trusted continuation source."""
+    if family not in FAMILIES or not re.fullmatch(r"[1-9][0-9]{0,18}", wait_id):
+        raise ValueError("Invalid routine continuation coordinates")
+    stem, workflow, _ = FAMILIES[family]
+    tag = f"cafe-github-{stem}-v{version}"
+    deadline = clock() + timeout
+    while True:
+        run = api.get("actions/runs/" + wait_id)
+        if (str(run["id"]) != wait_id or run["event"] != "workflow_dispatch"
+                or run["repository"]["full_name"] != REPO or run["head_repository"]["full_name"] != REPO):
+            raise ValueError("Unexpected continuation workflow identity")
+        valid = exact_run(run, source, tag, workflow)
+        if not valid and family == "Core" and run["head_branch"] == "main" and SHA.fullmatch(run["head_sha"]) and is_reviewed(run["head_sha"]):
+            path = run["path"]
+            title = run.get("display_title") or ""
+            valid = (
+                path in (".github/workflows/cafe-core-routine-pilot.yml", ".github/workflows/cafe-core-routine-pilot.yml@refs/heads/main")
+                and re.fullmatch(re.escape(f"Pilot Core {version} {source} ") + r"[1-9][0-9]{0,18}", title)
+            ) or (
+                path in (".github/workflows/cafe-core-github-promote.yml", ".github/workflows/cafe-core-github-promote.yml@refs/heads/main")
+                and title == f"Promote Cafe Core Runtime {version}"
+            )
+        if not valid:
+            raise ValueError("Continuation source is not the current reviewed plan")
+        if run["status"] == "completed":
+            if run["conclusion"] != "success":
+                raise ValueError("Continuation source did not succeed; no automatic progression")
+            return True
+        if clock() >= deadline:
+            return False
+        sleep(5)
 
 
 def route(api, family, version, source, ready, auto_core_publish=False):
@@ -305,7 +341,18 @@ def main():
             raise ValueError("Plan differs from its reviewed first-parent source")
     api = GitHub(os.environ.get("GH_TOKEN"), head)
     api.assert_plan_current()
-    print(route(api, *parse_plan(raw), source, os.environ.get("CAFE_ROUTINE_PROMOTION_READY", ""),
+    family, version = parse_plan(raw)
+    wait_id = os.environ.get("CAFE_ROUTINE_WAIT_RUN", "")
+    if wait_id:
+        if os.environ.get("GITHUB_EVENT_NAME") != "workflow_dispatch":
+            raise ValueError("Continuation is restricted to explicit workflow dispatch")
+        if not wait_for_continuation(api, family, version, source, wait_id,
+                                     lambda sha: subprocess.run(["git","merge-base","--is-ancestor",sha,head],
+                                                                check=False).returncode == 0):
+            print("ContinuationSourceStillPending; scheduled fallback will recheck")
+            return
+        api.assert_plan_current()
+    print(route(api, family, version, source, os.environ.get("CAFE_ROUTINE_PROMOTION_READY", ""),
                 auto_core_publish=os.environ.get("CAFE_CORE_ROUTINE_PROMOTION_ENABLED") == "true"))
 
 
