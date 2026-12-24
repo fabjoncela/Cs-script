@@ -50,6 +50,12 @@ jobs:
           & ./launcher/managed/Test-CafeGitHubHomeSetupReview.ps1
           & ./launcher/managed/Test-CafeManagedGitHubHomeControllerInstall.ps1
           & ./launcher/managed/Test-CafeHomeControllerMaintenanceTransaction.ps1
+          & ./launcher/managed/Test-CafeManagedHomeControllerAutoUpdatePlan.ps1
+          & ./launcher/managed/Test-CafeManagedHomeControllerAutoState.ps1
+          # The native helper process test requires an ordinary interactive
+          # non-elevated Windows session; hosted default runner is not proof.
+          $helperFixture=& ./home-remote/managed/native/Build-CafeHomeControllerMaintenanceHelper.ps1 -OutputDirectory (Join-Path $env:RUNNER_TEMP 'CafeHelperCompileFixture') -Fixture
+          if($helperFixture.Status -cne 'InertHelperFixture'){throw 'Unexpected native helper compile result.'}
           & ./launcher/managed/Test-CafeManagedInstallerAttestation.ps1
           & ./home-remote/managed/Test-ReleasePackage.ps1
           & ./home-remote/managed/Test-CafeDetachedRelease.ps1
@@ -304,6 +310,47 @@ jobs:
         with:
           name: cafe-control-center-review-not-installed
           path: ${{ runner.temp }}/CafeControlCenter/*
+          retention-days: 7
+          if-no-files-found: error
+      # Separate non-installable helper review artifact; never included in the
+      # Home runtime or controller publication. Same source/build tag as the
+      # controller, separate subject proof, no production activation.
+      - name: Build the distinct Home controller maintenance helper review
+        if: steps.build.outputs.stem == 'cafe-home-runtime'
+        shell: powershell
+        run: |
+          $ErrorActionPreference='Stop'
+          $out=Join-Path $env:RUNNER_TEMP 'CafeHomeMaintenanceHelperReview'
+          $build=& ./home-remote/managed/native/Build-CafeHomeControllerMaintenanceHelper.ps1 -OutputDirectory $out -ReviewCandidate
+          if($build.Status -cne 'HelperReviewCandidateNotActivated' -or $build.Executable -ine (Join-Path $out 'CafeHomeControllerMaintenanceHelper.exe')){
+            throw 'Unexpected helper review artifact.'
+          }
+      - name: Attest the exact distinct maintenance helper review artifact
+        if: steps.build.outputs.stem == 'cafe-home-runtime'
+        id: home-maintenance-helper-proof
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-path: ${{ runner.temp }}/CafeHomeMaintenanceHelperReview/CafeHomeControllerMaintenanceHelper.exe
+      - name: Verify exact maintenance helper review proof without executing it
+        if: steps.build.outputs.stem == 'cafe-home-runtime'
+        shell: powershell
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BUNDLE: ${{ steps.home-maintenance-helper-proof.outputs.bundle-path }}
+        run: |
+          $ErrorActionPreference='Stop'
+          $out=Join-Path $env:RUNNER_TEMP 'CafeHomeMaintenanceHelperReview'
+          $exe=Join-Path $out 'CafeHomeControllerMaintenanceHelper.exe'
+          $proof=Join-Path $out 'controller-maintenance-helper-proof.jsonl'
+          Copy-Item -LiteralPath $env:BUNDLE -Destination $proof -ErrorAction Stop
+          & gh attestation verify $exe --bundle $proof --repo fabjoncela/Cs-script --signer-workflow 'fabjoncela/Cs-script/.github/workflows/cafe-managed-github-release.yml' --signer-digest $env:GITHUB_SHA --source-ref $env:GITHUB_REF --source-digest $env:GITHUB_SHA --cert-oidc-issuer 'https://token.actions.githubusercontent.com' --predicate-type 'https://slsa.dev/provenance/v1' --deny-self-hosted-runners --hostname github.com
+          if($LASTEXITCODE){throw 'Windows Home maintenance helper attestation rejected.'}
+      - name: Retain maintenance helper review only
+        if: steps.build.outputs.stem == 'cafe-home-runtime'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: cafe-home-controller-maintenance-helper-not-activated
+          path: ${{ runner.temp }}/CafeHomeMaintenanceHelperReview/*
           retention-days: 7
           if-no-files-found: error
       - name: Retain only verified review inputs

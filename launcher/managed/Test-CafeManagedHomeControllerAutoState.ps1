@@ -35,7 +35,15 @@ try{
             'IntentUnconsumed','ControllerSelectionStillAuthenticated')){$park[$guard]=$true}
         $bad=$park.Clone();$bad.OriginalProcessExited=$false
         Assert-Denied {Claim-CafeControllerAutoIntent $root $lock $bad ([DateTime]::UtcNow.Ticks)}
-        $claimed=Claim-CafeControllerAutoIntent $root $lock $park ([DateTime]::UtcNow.Ticks)
+        $original=@{Id=10;Started=$plan.Issued-3;Session=1;Hash=$digest;Process=@{Id=10;HasExited=$false}}
+        $worker=@{Id=11;Started=$plan.Issued-2;Session=1;Process=@{Id=11;HasExited=$false}}
+        Assert-Denied {Claim-CafeControllerAutoIntentAfterExit $root $lock $park $original $worker ([DateTime]::UtcNow.Ticks)}
+        if((Write-CafeControllerAutoExitAck $root $lock $plan $original $worker 'NormalQuit' $true) -cne 'MaintenanceExitNotAcknowledged'){throw 'Manual Quit issued protected approval.'}
+        if((Write-CafeControllerAutoExitAck $root $lock $plan $original $worker 'ControllerMaintenance' $true) -cne 'MaintenanceExitAcknowledged'){throw 'Exact local acknowledgment missing.'}
+        Assert-Denied {Write-CafeControllerAutoExitAck $root $lock $plan $original $worker 'ControllerMaintenance' $true}
+        Assert-Denied {Claim-CafeControllerAutoIntentAfterExit $root $lock $park $original $worker ([DateTime]::UtcNow.Ticks)}
+        $original.Process.HasExited=$true;$worker.Process.HasExited=$true
+        $claimed=Claim-CafeControllerAutoIntentAfterExit $root $lock $park $original $worker ([DateTime]::UtcNow.Ticks)
         if($claimed.Id -cne $plan.Id){throw 'Wrong intent claimed.'}
         Assert-Denied {Claim-CafeControllerAutoIntent $root $lock $park ([DateTime]::UtcNow.Ticks)}
         $pending=Read-CafeControllerAutoSelection $root $lock

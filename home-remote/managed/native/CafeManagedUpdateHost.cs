@@ -12,12 +12,20 @@ using System.Text.RegularExpressions;
 namespace CafeLauncher.HomeController {
     internal static class Program {
         private const string ResourcePrefix = "CafeHomeController.";
+#if CAFE_CONTROLLER_MAINTENANCE_HELPER
+        internal const string ScriptName = "Invoke-CafeHomeControllerMaintenanceHelper.ps1";
+#else
         internal const string ScriptName = "Invoke-CafeManagedHomeController.ps1";
+#endif
 
         [STAThread]
         private static int Main(string[] args) {
             if (args.Length != 1) return 64;
             string operation;
+#if CAFE_CONTROLLER_MAINTENANCE_HELPER
+            if (args[0] != "--controller-maintenance") return 64;
+            operation = "ControllerMaintenance";
+#else
             switch (args[0]) {
                 case "--home-migrate": operation = "HomeMigrate"; break;
                 case "--home-sign-in": operation = "HomeSignIn"; break;
@@ -27,6 +35,7 @@ namespace CafeLauncher.HomeController {
                 default: return 64;
             }
 
+#endif
             Stopwatch bootClock = Stopwatch.StartNew();
             WindowsIdentity identity;
             string local;
@@ -43,7 +52,11 @@ namespace CafeLauncher.HomeController {
                 local = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
                 ValidateExistingPath(local, true);
 #if !CAFE_FIXTURE
+#if CAFE_CONTROLLER_MAINTENANCE_HELPER
+                string expected = Path.Combine(local, @"CafeLauncher\Managed\controller-maintenance\CafeHomeControllerMaintenanceHelper.exe");
+#else
                 string expected = Path.Combine(local, @"CafeLauncher\Managed\entry\CafeManagedUpdateHost.exe");
+#endif
                 using (var self = Process.GetCurrentProcess()) {
                     if (!String.Equals(self.MainModule.FileName, expected, StringComparison.OrdinalIgnoreCase)) {
                         identity.Dispose();

@@ -148,5 +148,30 @@ function Complete-CafeControllerAutoSelection([string]$Root,[IO.FileStream]$Lock
     [IO.File]::Move($claim,$archive)
     return 'ControllerSelectionCommitted'
 }
+# Called only by the authenticated local runtime after its actual guarded
+# maintenance-specific transition, not the ordinary Quit menu/event.
+function Write-CafeControllerAutoExitAck([string]$Root,[IO.FileStream]$Lock,$Plan,$Original,$Worker,[string]$Reason,[bool]$Quiesced){
+    Assert-CafeControllerStateLock $Root $Lock
+    $saved=Read-CafeControllerAutoRecord $Root (Get-CafeControllerIntentPath $Root) 'Intent'
+    if($saved.Id -cnotmatch '\A[a-f0-9]{32}\z' -or $saved.Id -cne $Plan.Id -or $saved.Owner -cne $Plan.Owner -or $saved.Pair -cne $Plan.Pair -or
+       $saved.CurrentSha -cne $Plan.CurrentSha -or $saved.CandidateSha -cne $Plan.CandidateSha){throw 'Maintenance intent changed.'}
+    $witness=Import-Module (Join-Path $PSScriptRoot '../../home-remote/managed/native/CafeHomeControllerMaintenanceWitness.psm1') -PassThru -DisableNameChecking
+    $ack=& $witness {param($p,$o,$w,$r,$q) New-CafeControllerMaintenanceAck $p $o $w $r $q} $saved $Original $Worker $Reason $Quiesced
+    if(-not $ack){return 'MaintenanceExitNotAcknowledged'}
+    $path=Join-Path $Root ('github-home-controller-ack-'+$saved.Id+'.v1')
+    Publish-CafeControllerAutoRecord $Root $path 'MaintenanceAck' $ack
+    return 'MaintenanceExitAcknowledged'
+}
+function Claim-CafeControllerAutoIntentAfterExit([string]$Root,[IO.FileStream]$Lock,$Parked,$Original,$Worker,[long]$NowTicks){
+    Assert-CafeControllerStateLock $Root $Lock
+    $saved=Read-CafeControllerAutoRecord $Root (Get-CafeControllerIntentPath $Root) 'Intent'
+    if($saved.Id -cnotmatch '\A[a-f0-9]{32}\z'){throw 'Unexpected maintenance intent identity.'}
+    $path=Join-Path $Root ('github-home-controller-ack-'+$saved.Id+'.v1')
+    $ack=Read-CafeControllerAutoRecord $Root $path 'MaintenanceAck'
+    $witness=Import-Module (Join-Path $PSScriptRoot '../../home-remote/managed/native/CafeHomeControllerMaintenanceWitness.psm1') -PassThru -DisableNameChecking
+    $ok=& $witness {param($p,$a,$o,$w,$n) Test-CafeControllerMaintenanceAck $p $a $o $w $n} $saved $ack $Original $Worker $NowTicks
+    if($ok -isnot [bool] -or -not $ok){throw 'Exact maintenance acknowledgment and original exits not verified.'}
+    Claim-CafeControllerAutoIntent $Root $Lock $Parked $NowTicks
+}
 # No public exported commands; native host integration is a distinct gate.
 Export-ModuleMember -Function @()

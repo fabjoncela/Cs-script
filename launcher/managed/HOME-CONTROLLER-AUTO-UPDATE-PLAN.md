@@ -147,3 +147,56 @@ module fetched from the candidate or from mutable source.
 No native one-shot process adapter, controller release publication or
 automatic StageAndCheck integration is implemented yet. The existing manual
 verified maintenance and runtime automatic update routes remain unchanged.
+
+## Phase 3: separately built native helper and exit-witness contract
+
+The separate helper build compiles the native verified-resource host with a
+different compile-time entry script, one fixed operation and its own canonical
+installed path. It is not a copied or renamed running controller. It uses the
+same private resource staging and no-console fixed system PowerShell process,
+inherited policy, stripped Cafe environment and held resource byte checks.
+Its fixture is a different binary built with the existing fixture path guard;
+the build-only candidate must refuse from a noncanonical path. The candidate's
+fixed entry deliberately returns 78 (not activated). It is not safe to activate
+it yet. The release review workflow can attest it independently from the same
+reviewed Home source/version and retain it in its own review-only artifact:
+no change to the runtime release assets, public controller locator, or publish
+jobs. No such workflow has been dispatched here.
+
+The private acknowledgment contract records exact intent/owner/pair, old/new
+image, session, original and worker PID + start times, maintenance-specific
+reason, and acceptance timestamp. It requires an actual guarded transition
+from the verified runtime callback, not ordinary local Quit or Off. It can be
+sealed as a separate DPAPI purpose and published create-only under the same
+handoff lock. The helper's future claim adapter requires both the exact
+acknowledgment and original process/worker exit witnesses before invoking the
+protected claim. A missing, duplicate, changed, or non-maintenance acknowledgment
+does not authorize a claim. The process witness keeps a real process handle
+and checks exact path/hash; its eventual native caller must also prove actual
+parent-child relationship and prevent image/path replacement with retained
+leases. The current local fixture does not establish that real relationship.
+
+Native headless test compiles both exact binaries, checks fixed operation,
+canonical path refusal, environment isolation, resource mutation rejection,
+and actual Windows process handles for two independent inert children which
+exit by themselves. It tests refusal before the exact exits, changed start
+time, ordinary Quit/Off. State fixture independently covers missing, duplicate
+and manual-Quit acknowledgment, protected exact acknowledgment and pre-exit
+refusal. Existing full controller native fixture remains green. These are
+separate tests, not a real managed runtime handoff.
+
+Remaining production boundary: implement current controller's verified
+IdleUpdate callback that downloads/pins the distinct helper + proof and
+candidate controller + proof, independently authenticates both exact subject
+hashes to their approved immutable distribution/build source, binds and holds
+the original parent/worker identities, creates short-lived protected intent,
+starts only that fixed helper, and then requests the new independent
+maintenance-specific worker transition. The current worker ordinary local quit
+event is not such a transition. The helper must independently recover the
+receipt and exact process witnesses before claiming; a copied executable,
+renamed host, unverified script, caller-provided arbitrary command or scheduler
+bypass is forbidden. Once the helper claims, it must call the same StageAndCheck
+transaction with the existing verified local consent, observe actual fresh
+candidate health or exact rollback, and finalize state while preserving prior
+controller high-water. That final adapter and live distribution are not
+implemented by this increment; no actual scheduler changes or process stops.
