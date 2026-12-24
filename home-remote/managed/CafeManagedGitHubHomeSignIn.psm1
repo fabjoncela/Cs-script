@@ -3,6 +3,7 @@
 Set-StrictMode -Version Latest
 $ErrorActionPreference='Stop'
 $script:UnconfirmedProbeSlot=$null
+$script:HomeGitHubQuotaBackoffUtcTicks=[long]0
 $script:Utf8=[Text.UTF8Encoding]::new($false,$true)
 $script:Core=Import-Module (Join-Path $PSScriptRoot 'CafeManagedCore.psm1') -PassThru -DisableNameChecking
 Import-Module (Join-Path $PSScriptRoot 'CafeManagedGitHubStarterLegacyFence.psm1') -DisableNameChecking
@@ -778,6 +779,7 @@ function Get-CafeGitHubHomeUpdateCheckDisposition($Monitor,[long]$Elapsed,$Signa
     # path or authorization and cannot make an idle/health gate succeed.
     if($Monitor.Pending -or $Monitor.Offered){return 'Wait'}
     $requested=$Signal -and $Signal.WaitOne(0)
+    if($Monitor.Contains('QuotaUntil') -and $Elapsed -lt $Monitor.QuotaUntil){return 'Wait'}
     if($Elapsed -ge $Monitor.Next){return 'Scheduled'}
     if($requested){return 'Manual'}
     return 'Wait'
@@ -789,11 +791,14 @@ function New-CafeGitHubHomeIdleMonitor($Boot) {
     $select=& $selectionModule {Get-Command Update-CafeGitHubHomeSelection -CommandType Function}
     $runtime=(Get-Command Save-CafeGitHubHomeUpdateCandidate -CommandType Function -ErrorAction Stop).Module.Path
     $clock=[Diagnostics.Stopwatch]::StartNew()
-    $monitor=@{Next=[long][TimeSpan]::FromHours(4).TotalMilliseconds;Worker=$null;Pending=$null;Offered='';Manual=$false}
+    $remaining=[long][Math]::Max(0,($script:HomeGitHubQuotaBackoffUtcTicks-[DateTime]::UtcNow.Ticks)/[TimeSpan]::TicksPerMillisecond)
+    $monitor=@{Next=[long][TimeSpan]::FromHours(4).TotalMilliseconds;QuotaUntil=$remaining;Worker=$null;Pending=$null;Offered='';Manual=$false}
     $signal=$null
     try{$signal=New-CafeGitHubHomeManualUpdateSignal $Boot.Record (Get-CafeControllerPairDigest @{Root=$root}) $Boot.Slot}catch{}
     $checkDue=$ExecutionContext.InvokeCommand.GetCommand('Get-CafeGitHubHomeUpdateCheckDisposition',[Management.Automation.CommandTypes]::Function)
     $diagnostic=$ExecutionContext.InvokeCommand.GetCommand('Write-CafeHomeControllerMaintenanceDiagnostic',[Management.Automation.CommandTypes]::Function)
+    $failureCode=$ExecutionContext.InvokeCommand.GetCommand('Get-CafeHomeUpdateFailureCode',[Management.Automation.CommandTypes]::Function)
+    $quotaBackoff=$ExecutionContext.InvokeCommand.GetCommand('Set-CafeHomeUpdateQuotaBackoff',[Management.Automation.CommandTypes]::Function)
     $entry=@'
 param($module,$policy,$starter)
 $ErrorActionPreference='Stop'
@@ -848,7 +853,14 @@ if($starter){
                         & $diagnostic @{Root=$root} HomeManualUpdate Discovery $outcome
                     }
                 }catch{
-                    if($monitor.Manual){& $diagnostic @{Root=$root} HomeManualUpdate Discovery CheckFailed}
+                    $failure=$_
+                    if($monitor.Worker.Streams.Error.Count){$failure=$monitor.Worker.Streams.Error[0]}
+                    $code=& $failureCode $failure
+                    if($code -ceq 'GitHubApiRateLimited'){
+                        $monitor.QuotaUntil=$clock.ElapsedMilliseconds+(& $quotaBackoff $failure)
+                    }
+                    $operation=if($monitor.Manual){'HomeManualUpdate'}else{'HomeRuntimeUpdate'}
+                    & $diagnostic @{Root=$root} $operation Discovery $code
                     throw
                 }finally{
                     $monitor.Worker.Dispose();$monitor.Worker=$null;$monitor.Pending=$null;$monitor.Manual=$false
@@ -1802,6 +1814,65 @@ function Get-CafeRollbackApprovalArchiveKind([string]$Root,$Boot,$Previous,[stri
     return ''
 }
 
+function Get-CafeHomeUpdateFailureCode($Failure){
+    # Fixed reason codes only. Never emit URLs, response bodies, exception
+    # messages, pairing contents, API credentials or request headers.
+    try{
+        $cause=$Failure.Exception
+        for($i=0;$cause -and $i -lt 5;$i++){
+            $prop=$cause.PSObject.Properties['Response']
+            if($prop -and $prop.Value){
+                $response=$prop.Value
+                $status=$response.PSObject.Properties['StatusCode']
+                if($status){
+                    $code=[int]$status.Value
+                    $headers=$response.PSObject.Properties['Headers']
+                    $remaining=if($headers -and $headers.Value){[string]$headers.Value['X-RateLimit-Remaining']}else{''}
+                    if($code -eq 429 -or ($code -eq 403 -and $remaining -ceq '0')){return 'GitHubApiRateLimited'}
+                    if($code -eq 403){return 'GitHubApiForbidden'}
+                    if($code -eq 404){return 'GitHubApiNotFound'}
+                    if($code -ge 500 -and $code -le 599){return 'GitHubApiUnavailable'}
+                    if($code -ge 400 -and $code -le 499){return 'GitHubApiRejected'}
+                }
+            }
+            $state=$cause.PSObject.Properties['Status']
+            if($state -and [string]$state.Value -ceq 'Timeout'){return 'GitHubRequestTimedOut'}
+            $inner=$cause.PSObject.Properties['InnerException']
+            $cause=if($inner){$inner.Value}else{$null}
+        }
+    }catch{}
+    return 'UnexpectedFailure'
+}
+
+function Get-CafeHomeUpdateQuotaDelayMilliseconds($Failure,[long]$NowUnixSeconds){
+    # Honor a numeric provider reset time without accepting unbounded delay.
+    # No persistent files, no retries in this helper, no alternate endpoint.
+    $seconds=900L
+    try{
+        $cause=$Failure.Exception
+        for($i=0;$cause -and $i -lt 5;$i++){
+            $prop=$cause.PSObject.Properties['Response']
+            if($prop -and $prop.Value){
+                $headers=$prop.Value.PSObject.Properties['Headers']
+                if($headers -and $headers.Value){
+                    $reset=[string]$headers.Value['X-RateLimit-Reset']
+                    $retry=[string]$headers.Value['Retry-After']
+                    if($reset -cmatch '\A[0-9]{1,12}\z'){$seconds=[long]$reset-$NowUnixSeconds+5;break}
+                    if($retry -cmatch '\A[0-9]{1,6}\z'){$seconds=[long]$retry+5;break}
+                }
+            }
+            $inner=$cause.PSObject.Properties['InnerException']
+            $cause=if($inner){$inner.Value}else{$null}
+        }
+    }catch{}
+    return [long]([Math]::Min(3600,[Math]::Max(60,$seconds))*1000)
+}
+function Set-CafeHomeUpdateQuotaBackoff($Failure){
+    $now=[DateTimeOffset]::UtcNow
+    $delay=Get-CafeHomeUpdateQuotaDelayMilliseconds $Failure $now.ToUnixTimeSeconds()
+    $script:HomeGitHubQuotaBackoffUtcTicks=$now.AddMilliseconds($delay).UtcDateTime.Ticks
+    return $delay
+}
 function Request-CafeLocalHomeRollbackTrial {
     [CmdletBinding()]
     param([Parameter(Mandatory)][string]$PairedUserSid,
@@ -1811,15 +1882,17 @@ function Request-CafeLocalHomeRollbackTrial {
           [Parameter(Mandatory)][switch]$ExplicitConsent)
     if(-not $ExplicitConsent -or -not (Test-CafeHomeHandoffOwner $PairedUserSid) -or
        $env:CAFE_LAUNCHER_TEST_MODE -ceq '1'){return 'NotAuthorized'}
-    $boot=$null;$fence=$null;$slot=$null
+    $boot=$null;$fence=$null;$slot=$null;$diagnosticContext=@{Root=''};$step='BootInspection'
     try{
         # Read-only opening cannot clean up a pending trial.
         $boot=Open-CafeCommittedGitHubHomeAtSignIn -PairedUserSid $PairedUserSid -AuthenticatedControllerSha256 $AuthenticatedControllerSha256 -InspectOnly
         if($boot -is [string]){return $boot}
         if(-not $boot.UpdateState -or $boot.ControllerReview){return 'ControllerNotReady'}
         $root=[IO.Path]::GetDirectoryName($boot.HandoffLock.Name)
+        $diagnosticContext.Root=$root;$step='ActivityFence'
         $fence=Enter-CafeManagedActivityFence -Root $root
         if(-not $fence){return 'Deferred'}
+        $step='IdleGate'
         $life=Import-Module (Join-Path $PSScriptRoot 'CafeManagedWindowsLifecycle.psm1') -DisableNameChecking -PassThru
         $sessions=Import-Module (Join-Path $PSScriptRoot 'CafeManagedHomeSessionObservation.psm1') -PassThru
         $idle=Get-Command Test-CafeManagedCS2Idle -CommandType Function
@@ -1831,15 +1904,19 @@ function Request-CafeLocalHomeRollbackTrial {
         }.GetNewClosure()
         if(-not (Test-CafeHomeSignInGate $safe)){return 'Deferred'}
         $rec=$boot.Record
+        $step='CandidateDiscoveryAndProof'
         $slot=Save-CafeGitHubHomeUpdateCandidate -CurrentVersion $boot.UpdateState.High -VerifierPath $rec.verifierPath -TrustedRootPath $rec.rootPath -IndependentVerifierSha256 $rec.verifier -IndependentRootSha256 $rec.root
         if($slot -is [string] -or $slot.Version -cne $CandidateVersion -or $slot.SourceSha -cne $CandidateSource){
             return 'ExactVerifiedCandidateUnavailable'
         }
+        $step='CandidateCapabilities'
         $review=Read-CafeVerifiedGitHubHomeTray $slot ([IO.Path]::GetDirectoryName($slot.AgentPath))
         if($review -is [string] -or -not $review.SupportsUpdateTrial){return 'TrialNotSupported'}
+        $step='PairIdentity'
         $pair=Get-CafeControllerPairDigest @{Root=$root}
         $path=Get-CafeRollbackTrialPath $root
         $archive=$null;$archiveKind=''
+        $step='ReadPriorReceipt'
         if([IO.File]::Exists($path)){
             $previous=Read-CafeLocalRollbackTrial $root $path
             $archiveKind=Get-CafeRollbackApprovalArchiveKind $root $boot $previous $pair
@@ -1849,6 +1926,7 @@ function Request-CafeLocalHomeRollbackTrial {
             & $script:Core {param($p) Assert-CafeManagedPath $p -MayBeMissing} $archive
             if([IO.File]::Exists($archive)){return 'RollbackApprovalArchiveAlreadyPresent'}
         }
+        $step='LocalConsentPrompt'
         Add-Type -AssemblyName System.Windows.Forms
         $description="Run one local rollback proof for verified Home Agent $CandidateVersion. Its first healthy maintenance check will deliberately be refused before any jobs, then Cafe will keep $($boot.Slot.Version). This PC will skip $CandidateVersion and can update to a newer release later. Continue only while Cafe and CS2 are idle."
         if($archiveKind -cin @('SupersededSelected','SupersededReboundController')){
@@ -1857,6 +1935,7 @@ function Request-CafeLocalHomeRollbackTrial {
         $answer=[Windows.Forms.MessageBox]::Show($description,'Cafe local rollback proof',[Windows.Forms.MessageBoxButtons]::YesNo,[Windows.Forms.MessageBoxIcon]::Warning,[Windows.Forms.MessageBoxDefaultButton]::Button2)
         if($answer -ne [Windows.Forms.DialogResult]::Yes){return 'NotAuthorized'}
         if(-not (Test-CafeHomeSignInGate $safe) -or $pair -cne (Get-CafeControllerPairDigest @{Root=$root})){return 'Deferred'}
+        $step='ArchiveAndArmReceipt'
         $approval=New-CafeLocalRollbackTrialApproval $boot $slot $pair ([DateTime]::UtcNow.Ticks)
         if($archive){
             # State is still held under the original handoff and activity
@@ -1871,7 +1950,10 @@ function Request-CafeLocalHomeRollbackTrial {
         }elseif([IO.File]::Exists($path)){return 'RollbackApprovalChanged'}
         Publish-CafeControllerRebindFile $path (Protect-CafeLocalRollbackTrial $root $approval)
         return 'RollbackTrialArmedForNextStartup'
-    }catch{return 'RollbackTrialNotArmed'}
+    }catch{
+        Write-CafeHomeControllerMaintenanceDiagnostic $diagnosticContext HomeRollbackTrial $step (Get-CafeHomeUpdateFailureCode $_) $_
+        return 'RollbackTrialNotArmed'
+    }
     finally{try{if($slot -and $slot -isnot [string]){$slot.Dispose()}}finally{try{if($fence){$fence.Dispose()}}finally{if($boot -and $boot -isnot [string]){$boot.Dispose()}}}}
 }
 
@@ -1886,7 +1968,7 @@ function Invoke-CafeGitHubHomeUpdateAtSignIn($Boot) {
     $record=$Boot.Record
     $candidate=$null
     $activity=$null
-    $began=$false
+    $began=$false;$step='ActivityFence'
     $decision=@{Confirmed=$false;RollbackTrialCode='NotCalled'}
     $nonce=[guid]::NewGuid().ToString('N')+[guid]::NewGuid().ToString('N')
     $stateModule=Import-Module (Join-Path $PSScriptRoot 'CafeManagedGitHubHomeUpdateState.psm1') -DisableNameChecking -PassThru
@@ -1894,13 +1976,16 @@ function Invoke-CafeGitHubHomeUpdateAtSignIn($Boot) {
     try{
         $activity=Enter-CafeManagedActivityFence -Root $root
         if($activity -isnot [IO.FileStream]){return Invoke-CafeGitHubHomeTrayFromVerifiedBoot $Boot}
+        $step='CandidateDiscoveryAndProof'
         $candidate=Save-CafeGitHubHomeUpdateCandidate -CurrentVersion $Boot.UpdateState.High -VerifierPath $record.verifierPath -TrustedRootPath $record.rootPath -IndependentVerifierSha256 $record.verifier -IndependentRootSha256 $record.root
         if($candidate -is [string]){return Invoke-CafeGitHubHomeTrayAfterUnlock $Boot ([ref]$activity)}
+        $step='CandidateCapabilities'
         $review=Read-CafeVerifiedGitHubHomeTray $candidate ([IO.Path]::GetDirectoryName($candidate.AgentPath))
         if($review -is [string] -or -not $review.SupportsUpdateTrial -or -not (Test-CafeManagedCS2Idle) -or
            -not (Test-CafeGitHubHomeDesktopFree $root) -or -not (& $Boot.StillOwnsRoute)){
             return Invoke-CafeGitHubHomeTrayAfterUnlock $Boot ([ref]$activity)
         }
+        $step='LocalTrialPreflight'
         $context=@{Root=$root}
         $expectedTrial=Get-CafeLocalRollbackTrialVerdict $root $Boot $active $candidate
         if($expectedTrial.Code -cne 'NotArmed'){
@@ -1913,6 +1998,7 @@ function Invoke-CafeGitHubHomeUpdateAtSignIn($Boot) {
         }
         $localTrial=$ExecutionContext.InvokeCommand.GetCommand('Use-CafeLocalRollbackTrial',[Management.Automation.CommandTypes]::Function)
         if($localTrial -isnot [Management.Automation.FunctionInfo]){throw 'Verified local rollback finalizer unavailable.'}
+        $step='BeginTrial'
         $null=& $select -Root $root -Lock $Boot.HandoffLock -Enrollment $record -Operation Begin -Slot $candidate -Nonce $nonce
         $began=$true
         $trialStart=[DateTime]::UtcNow.Ticks
@@ -1935,6 +2021,7 @@ function Invoke-CafeGitHubHomeUpdateAtSignIn($Boot) {
         $Boot.Slot=$candidate
         $Boot.UpdateTrial=@{Nonce=$nonce;Confirm=$confirm}
         $activity.Dispose();$activity=$null
+        $step='TrayTrial'
         $result=Invoke-CafeGitHubHomeTrayFromVerifiedBoot $Boot
         if($decision.RollbackTrialCode -cnotin @('Ordinary','NotCalled') -or $expectedTrial.Code -ceq 'Armed'){
             Write-CafeHomeControllerMaintenanceDiagnostic $context HomeRollbackTrial Confirmation $decision.RollbackTrialCode
@@ -1946,6 +2033,9 @@ function Invoke-CafeGitHubHomeUpdateAtSignIn($Boot) {
         $Boot.Slot=$active;$Boot.UpdateTrial=$null
         return Invoke-CafeGitHubHomeTrayFromVerifiedBoot $Boot
     }catch{
+        $code=Get-CafeHomeUpdateFailureCode $_
+        if($code -ceq 'GitHubApiRateLimited'){$null=Set-CafeHomeUpdateQuotaBackoff $_}
+        Write-CafeHomeControllerMaintenanceDiagnostic @{Root=$root} HomeRuntimeUpdate $step $code $_
         if($began){return 'TrayExitUnconfirmed'}
         # Invalid or unavailable downloads do not stop the working agent.
         return Invoke-CafeGitHubHomeTrayAfterUnlock $Boot ([ref]$activity)
