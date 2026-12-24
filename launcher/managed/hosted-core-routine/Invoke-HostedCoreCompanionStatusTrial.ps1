@@ -62,13 +62,13 @@ function Invoke-HostedCoreCompanionStatusTrial {
     }
     # Read only bytes already verified by the existing independent companion proof policy.
     # The supervisor copies only the fixed installer closure from the exact reviewed commit.
-    Write-Host 'PHASE: companion test exact candidate and verifier bytes verified; checking attestation.'; $m=Import-Module -Name $installer -PassThru -DisableNameChecking
+    Write-Host 'PHASE: companion test exact candidate and verifier bytes verified, checking attestation.'; $m=Import-Module -Name $installer -PassThru -DisableNameChecking
     $bytes=& $m {param($v,$s,$c,$p,$gh,$root,$pin)
         if($script:ExpectedCompanion -cne $pin){throw 'Candidate differs from reviewed companion pin.'}
         ,(Read-CenterVerifiedAsset Home $v $s $c $p $gh $root '0f91a3524706cd8dd4842ba269d972952683e5380dbf73c86330195e7a6e8cab' '5c2561eca7f9788cc64936d823f42674c793ffabd41a345ef78dfad111881940' $pin)
     } $CompanionVersion $CompanionSource $center $centerProof $gh $trustedRoot $CompanionSha256
     if($bytes -isnot [byte[]] -or $bytes.Length -lt 1 -or $bytes.Length -gt 128KB){throw 'No exact proved companion bytes returned.'}
-    Write-Host 'PHASE: companion test genuine attestation accepted; loading NoShow.'; . ([scriptblock]::Create([Text.UTF8Encoding]::new($false,$true).GetString($bytes))) -NoShow
+    Write-Host 'PHASE: companion test genuine attestation accepted, loading NoShow.'; . ([scriptblock]::Create([Text.UTF8Encoding]::new($false,$true).GetString($bytes))) -NoShow
     function Read-JobResult([switch]$Deep){
         $job=Start-CafeCenterStatusJob -Root $root -IncludeRetainedProof:$Deep
         if(-not $job){throw 'Status worker unavailable.'}
@@ -84,7 +84,7 @@ function Invoke-HostedCoreCompanionStatusTrial {
     Assert-Status ($deep.ReasonCode -ceq 'CoreRuntimeVerified' -and $deep.Version -ceq '2026.12.24.6' -and $deep.VersionState -ceq 'VerifiedRuntime' -and $deep.Update -ceq 'Not checked') 'Actual retained Core proof/version not reported.'
     $checked=[DateTime]::ParseExact($deep.CheckedUtc,'o',[Globalization.CultureInfo]::InvariantCulture,[Globalization.DateTimeStyles]::RoundtripKind)
     Assert-Status ((Get-CafeCenterStatusFreshness $deep $checked.Ticks) -and -not(Get-CafeCenterStatusFreshness $deep $checked.AddSeconds(16).Ticks)) 'Stale status classified as current.'
-    Write-Host 'PASS: actual Core .24.6 fast entry observation, deep retained version proof, stale observation rejection; one Core row only.'
+    Write-Host 'PASS: actual Core 24.6 fast entry, deep retained version, stale refusal and one Core row.'
     # Disable network transport for this disposable process only. Offline attestation must use the retained local trust root/bundle.
     $saved=@{};foreach($key in 'HTTP_PROXY','HTTPS_PROXY','ALL_PROXY','NO_PROXY'){$saved[$key]=[Environment]::GetEnvironmentVariable($key,'Process')}
     try{
@@ -104,5 +104,5 @@ function Invoke-HostedCoreCompanionStatusTrial {
     Assert-Status ($restored.Version -ceq '2026.12.24.6' -and $restored.VersionState -ceq 'VerifiedRuntime') 'Exact restored retained payload failed.'
     foreach($p in $before.Keys){Assert-Status ((Digest $p) -ceq $before[$p]) 'Status fixture changed the original route/proof/payload.'}
     Assert-Status (-not [IO.Directory]::Exists($homeDirectory) -and -not [IO.File]::Exists((Join-Path $managed 'github-home-active.v1'))) 'Status fixture created Home state.'
-    Write-Host 'PASS: process-offline retained proof, tampered payload refusal, exact restored proof/route, no Home state creation.'
+    Write-Host 'PASS: offline retained proof, tampered payload refusal, exact restoration and no Home state creation.'
 }

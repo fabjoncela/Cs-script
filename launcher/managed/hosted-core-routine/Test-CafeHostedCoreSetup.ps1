@@ -1,4 +1,4 @@
-#Requires -Version 5.1
+﻿#Requires -Version 5.1
 [CmdletBinding()]
 param([Parameter(Mandatory)][string]$ApprovedSource,[Parameter(Mandatory)][string]$SetupDirectory,[Parameter(Mandatory)][string]$RuntimeDirectory,
       [Parameter(Mandatory)][ValidatePattern('\A[a-f0-9]{40}\z')][string]$FirstSource,
@@ -251,10 +251,11 @@ try{
             elseif($Scenario -ceq 'BackgroundDecline'){'PASS: real verified background banner No kept the current UI and selection.'}
             elseif($Scenario -ceq 'BackgroundAccept'){'PASS: real verified background banner Yes opened and committed the genuine higher UI.'}
             elseif($Scenario -ceq 'BackgroundRollback'){'PASS: real background banner Yes failed its candidate launch and restored the verified prior UI.'}
-            elseif($statusAcceptance){'PASS: process-offline retained proof, tampered payload refusal, exact restored proof/route, no Home state creation.'}
+            elseif($statusAcceptance){'PASS: offline retained proof, tampered payload refusal, exact restoration and no Home state creation.'}
 
 
             else{$null}
+        if($statusAcceptance -and $safe -cnotcontains 'PASS: actual Core 24.6 fast entry, deep retained version, stale refusal and one Core row.'){throw 'Missing required fresh and stale status observation.'}
         if($extraReceipt -and $safe -cnotcontains $extraReceipt){throw 'Missing required genuine two-version observation.'}
         if($background -and $Scenario -cne 'BackgroundRecoveryRestore' -and $safe -cnotcontains 'PASS: exact corrected Core stable entry upgraded while retaining its verified runtime and shortcut.'){throw 'Missing genuine corrected entry recovery observation.'}
     }finally{

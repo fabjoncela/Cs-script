@@ -239,6 +239,20 @@ function Test-CafeHomeHandoffOwner([string]$Sid){
     }finally{$actor.Dispose();$process.Dispose()}
 }
 
+function Get-CafeHomeFirstSwitchRoutePolicy([hashtable]$Policy){
+    $keys=@('PairedUserSid','Version','MinimumVersion','ApprovedSourceSha','VerifierPath','TrustedRootPath',
+        'IndependentVerifierSha256','IndependentRootSha256','ApprovedLegacyArgumentsSha256','AuthenticatedControllerSha256')
+    $allowed=$keys+@('AllowAutomaticHomeUpdates')
+    foreach($key in $Policy.Keys){if($key -cnotin $allowed){throw 'Invalid Home handoff policy key.'}}
+    if('AllowAutomaticHomeUpdates' -cin $Policy.Keys -and $Policy.AllowAutomaticHomeUpdates -isnot [bool]){throw 'Invalid Home automatic update consent.'}
+    $route=@{}
+    foreach($key in $keys){
+        if($key -cnotin $Policy.Keys -or $Policy[$key] -isnot [string] -or -not $Policy[$key]){throw 'Invalid Home handoff policy.'}
+        $route[$key]=$Policy[$key]
+    }
+    return $route
+}
+
 function Invoke-CafePublishedHomeFirstSwitch {
     [CmdletBinding(SupportsShouldProcess,ConfirmImpact='High')]
     param(
@@ -250,14 +264,11 @@ function Invoke-CafePublishedHomeFirstSwitch {
     # This transaction is an internal controller operation, not an enrollment
     # entry point. All policy and callbacks come from authenticated local code.
     if(-not $ExplicitConsent -or $env:CAFE_LAUNCHER_TEST_MODE -ceq '1'){return 'NotAuthorized'}
-    $keys=@('PairedUserSid','Version','MinimumVersion','ApprovedSourceSha','VerifierPath','TrustedRootPath',
-        'IndependentVerifierSha256','IndependentRootSha256','ApprovedLegacyArgumentsSha256','AuthenticatedControllerSha256')
+    $routePolicy=Get-CafeHomeFirstSwitchRoutePolicy $Policy
+    $keys=@($routePolicy.Keys)
     $actions=@('IsIdleAndOwnsRoutes','CaptureLegacy','ParkLegacy','RestoreLegacy')
     if(-not $UseHeldCheckIn){$actions+=@('StartVerified','ReadPairedHealth','StopCandidate')}
-    if($Policy.Count -ne $keys.Count -or $Local.Count -ne $actions.Count){throw 'Incomplete Home handoff policy.'}
-    foreach($key in $keys){
-        if($key -cnotin $Policy.Keys -or $Policy[$key] -isnot [string] -or -not $Policy[$key]){throw 'Invalid Home handoff policy.'}
-    }
+    if($Local.Count -ne $actions.Count){throw 'Incomplete Home handoff policy.'}
     foreach($key in $actions){
         if($key -cnotin $Local.Keys -or $Local[$key] -isnot [scriptblock]){throw 'Missing trusted Home handoff adapter.'}
     }
@@ -331,7 +342,7 @@ function Invoke-CafePublishedHomeFirstSwitch {
                         param($ignore)
                         if(-not $process.HasExited){return $pulse}
                     }.GetNewClosure()
-                    $switch=$Policy.Clone()
+                    $switch=$routePolicy.Clone() # exclude receipt-only automatic-update consent from task route arguments
                     $switch.IsIdleAndOwnsRoutes=$Local.IsIdleAndOwnsRoutes
                     $switch.ReadPairedHealth=$readHealth
                     $switch.CandidateProcessId=[int]$pulse.ProcessId
@@ -371,7 +382,7 @@ function Invoke-CafePublishedHomeFirstSwitch {
                         return $false
                     } @{ReadHealth=$Local.ReadPairedHealth} $slot $ticket $request
                     if(-not $seen){throw 'Candidate did not check in.'}
-                    $switch=$Policy.Clone()
+                    $switch=$routePolicy.Clone() # exclude receipt-only automatic-update consent from task route arguments
                     $switch.IsIdleAndOwnsRoutes=$Local.IsIdleAndOwnsRoutes
                     $switch.ReadPairedHealth=$Local.ReadPairedHealth
                     $switch.CandidateProcessId=$ticket.ProcessId

@@ -66,7 +66,7 @@ try{
     $local=[Environment]::GetFolderPath([Environment+SpecialFolder]::LocalApplicationData)
     $programs=[Environment]::GetFolderPath([Environment+SpecialFolder]::Programs)
     $profile=[Environment]::GetFolderPath([Environment+SpecialFolder]::UserProfile)
-    Check ($local -cmatch '(?i)\\CafeCenterTest[a-f0-9]{8}\\AppData\\Local\z' -and $programs -and $profile -and
+    Check ($local -cmatch '(?i)\\CafeCCTest[a-f0-9]{8}\\AppData\\Local\z' -and $programs -and $profile -and
            $programs.StartsWith(($profile.TrimEnd('\')+'\'),[StringComparison]::OrdinalIgnoreCase) -and
            $PSScriptRoot -cmatch '(?i)\\CafeCenterHostedSwitch-[a-f0-9]{32}\z' -and
            [IO.Path]::GetDirectoryName($PSScriptRoot) -ieq [Environment]::GetFolderPath([Environment+SpecialFolder]::CommonApplicationData)) 'Not a fresh isolated hosted profile.'
