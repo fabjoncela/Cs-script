@@ -16,10 +16,9 @@ foreach($entry in @(@('Name',($n.Groups[1].Value+('f'*8)),20),@('Description',$d
     if($a.Count -ne 1 -or $a[0].MaxLength -ne $entry[2] -or $entry[1].Length -gt $a[0].MaxLength){throw 'Account parameter bounds.'}
 }
 foreach($needle in @('GetHostAddresses','127.0.0.1','Cert:\CurrentUser\My','Cert:\CurrentUser\Root','GetProxy','ConvertFrom-SecureString','Test-Origin','Call-Home','MaximumRedirection')){
-    if($needle -ceq 'MaximumRedirection'){continue}
     if(-not $c.Contains($needle)){throw 'Required isolated TLS contract absent.'}
 }
-if(($s+$c) -match 'ServerCertificateValidationCallback|SkipCertificateCheck|Cert:\\LocalMachine|Register-ScheduledTask|Set-ScheduledTask'){throw 'TLS fixture must not bypass verification or touch task/system trust.'}
+if(($s+$c) -match 'Cert:\\LocalMachine|Register-ScheduledTask|Set-ScheduledTask|ServerCertificateValidationCallback\s*=|\s-SkipCertificateCheck\b'){throw 'TLS fixture must not bypass verification or touch task/system trust.'}
 if($s.IndexOf('restricted to an explicitly dispatched disposable GitHub-hosted Windows job') -gt $s.IndexOf('[IO.File]::WriteAllBytes($hosts,$updated)') -or
    -not $s.Contains('[IO.File]::WriteAllBytes($hosts,$original)') -or -not $s.Contains('Remove-NetFirewallRule -Name $firewallName') -or -not $s.Contains('127.0.0.2-255.255.255.255')){throw 'Disposable hosts exact restoration missing.'}
 Add-Type -Path (Join-Path $PSScriptRoot 'NoJobTlsFixture.cs')

@@ -40,7 +40,10 @@ try{
     foreach($name in @('Test-Origin','Call-Home')){
         $matches=@($ast.FindAll({param($x) $x -is [Management.Automation.Language.FunctionDefinitionAst] -and $x.Name -ceq $name},$false))
         if($matches.Count -ne 1){throw 'Expected fixed source function missing.'}
-        . ([scriptblock]::Create($matches[0].Extent.Text))
+        $text=$matches[0].Extent.Text
+        if($name -ceq 'Call-Home' -and (-not $text.Contains('-MaximumRedirection 0') -or
+            -not $text.Contains('-Uri ($Origin+$Route)') -or $text -match 'SkipCertificateCheck|ServerCertificateValidationCallback')){throw 'Reviewed call transport contract changed.'}
+        . ([scriptblock]::Create($text))
     }
     $agentPollIdentity=@{}
     Add-Type -Path (Join-Path $PSScriptRoot 'NoJobTlsFixture.cs')
