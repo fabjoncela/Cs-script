@@ -137,7 +137,7 @@ try{
         $signInAst=[Management.Automation.Language.Parser]::ParseFile((Join-Path $homeSource 'managed/CafeManagedGitHubHomeSignIn.psm1'),[ref]$null,[ref]$null)
         $consentSource=($signInAst.Find({param($n)$n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -ceq 'Complete-CafeHistoricalStarterSetupConsent'},$true)).Extent.Text
         $firstUse=($signInAst.Find({param($n)$n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -ceq 'Invoke-CafeManagedStarterFirstUseSettings'},$true)).Extent.Text
-        Assert-True ($firstUse.IndexOf('starter-enrollment.v1') -lt $firstUse.IndexOf('Get-CafeStarterMigrationEnrollmentGate') -and $firstUse.IndexOf('Prepare exact Home Starter pilot') -lt $firstUse.IndexOf('Complete-CafeHistoricalStarterSetupConsent') -and $firstUse.IndexOf('Set up Home Starter') -lt $firstUse.LastIndexOf('Complete-CafeHistoricalStarterSetupConsent')) 'Existing active Starter or declined setup must never enter migration review.'
+        Assert-True ($firstUse.IndexOf('starter-enrollment.v1') -lt $firstUse.IndexOf('Get-CafeStarterMigrationEnrollmentGate') -and $firstUse.IndexOf('Prepare exact Home Starter pilot') -lt $firstUse.IndexOf('Complete-CafeHistoricalStarterSetupConsent') -and $firstUse.IndexOf('Enable Home Starter') -lt $firstUse.LastIndexOf('Complete-CafeHistoricalStarterSetupConsent')) 'Existing active Starter or declined setup must never enter migration review.'
         & $module {
             param($starter,$home,$assert,$reject,$authoritySource,$disposableModule,$statusSources,$migrationPath,$consentSource)
             foreach($definition in $statusSources){. ([scriptblock]::Create($definition))}
