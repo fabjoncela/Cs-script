@@ -1035,13 +1035,22 @@ function Get-CafeGitHubHomeUpdateCheckDisposition($Monitor,[long]$Elapsed,$Signa
     return 'Wait'
 }
 
+function Get-CafeHomeRemainingQuotaMilliseconds([long]$UntilUtcTicks,[long]$NowUtcTicks){
+    # Avoid PS5.1 overload inference from int literal 0 and a negative
+    # epoch-sized double when quota delay is unset or expired.
+    if($NowUtcTicks -le 0 -or $UntilUtcTicks -le $NowUtcTicks){return [long]0}
+    $ticks=$UntilUtcTicks-$NowUtcTicks
+    if($ticks -ge [TimeSpan]::FromHours(1).Ticks){return [long]3600000}
+    # A positive sub-millisecond delay remains pending until its reset.
+    return [long][Math]::Ceiling(([double]$ticks)/[TimeSpan]::TicksPerMillisecond)
+}
 function New-CafeGitHubHomeIdleMonitor($Boot) {
     $root=[IO.Path]::GetDirectoryName($Boot.HandoffLock.Name)
     $selectionModule=Import-Module (Join-Path $PSScriptRoot 'CafeManagedGitHubHomeUpdateState.psm1') -DisableNameChecking -PassThru
     $select=& $selectionModule {Get-Command Update-CafeGitHubHomeSelection -CommandType Function}
     $runtime=(Get-Command Save-CafeGitHubHomeUpdateCandidate -CommandType Function -ErrorAction Stop).Module.Path
     $clock=[Diagnostics.Stopwatch]::StartNew()
-    $remaining=[long][Math]::Max(0,($script:HomeGitHubQuotaBackoffUtcTicks-[DateTime]::UtcNow.Ticks)/[TimeSpan]::TicksPerMillisecond)
+    $remaining=Get-CafeHomeRemainingQuotaMilliseconds $script:HomeGitHubQuotaBackoffUtcTicks ([DateTime]::UtcNow.Ticks)
     $monitor=@{Next=[long][TimeSpan]::FromHours(4).TotalMilliseconds;QuotaUntil=$remaining;Worker=$null;Pending=$null;Offered='';Manual=$false}
     $signal=$null
     try{$signal=New-CafeGitHubHomeManualUpdateSignal $Boot.Record (Get-CafeControllerPairDigest @{Root=$root}) $Boot.Slot}catch{}
@@ -1810,37 +1819,42 @@ function Invoke-CafeGitHubHomeTrayFromVerifiedBoot($Boot) {
     # STA PowerShell child: retain the proof/launcher handles until Quit,
     # and do not fall back to a legacy launcher or override execution policy.
     $monitor=$null
-    if($entry.PSObject.Properties['SupportsIdleUpdate'] -and $entry.SupportsIdleUpdate -and
-       $Boot.PSObject.Properties['UpdateState'] -and $Boot.UpdateState){
-        $monitor=New-CafeGitHubHomeIdleMonitor $Boot
-        $Boot.IdleUpdatePoll=$monitor.Poll
-    }
-    # The optional component uses its distinct proof and journal. Its failure
-    # does not prevent normal Home Agent startup or reuse legacy enrollment.
-    # A completed opt-in Home enrollment provisions the stable Desktop link once.
-    # Never create it during a pending runtime/controller review or after removal.
-    if($Boot.PSObject.Properties['Record'] -and (-not $Boot.PSObject.Properties['ControllerReview'] -or -not $Boot.ControllerReview) -and (-not $Boot.PSObject.Properties['UpdateTrial'] -or -not $Boot.UpdateTrial)){
-        $null=Install-CafeCommittedGitHubHomeDesktopShortcut -PairedUserSid $Boot.Record.owner -AuthenticatedControllerSha256 $Boot.Record.controller -ExplicitConsent -Confirm:$false
-    }
-    $null=Invoke-CafeCommittedStarterMaintenance $Boot
-    $setup=$ExecutionContext.InvokeCommand.GetCommand('Invoke-CafeManagedStarterFirstUseSettings',[Management.Automation.CommandTypes]::Function)
-    $settingsEntry={param($parent) & $setup $Boot $parent}.GetNewClosure()
-    if($Boot.PSObject.Properties['StarterSetup']){$Boot.StarterSetup=$settingsEntry}
-    else{$Boot|Add-Member NoteProperty StarterSetup $settingsEntry}
-    $pilotEntry={param($parent) & $setup $Boot $parent -PreparePilot}.GetNewClosure()
-    if($Boot.PSObject.Properties['StarterPreparePilot']){$Boot.StarterPreparePilot=$pilotEntry}
-    else{$Boot|Add-Member NoteProperty StarterPreparePilot $pilotEntry}
-    $retire=$ExecutionContext.InvokeCommand.GetCommand('Invoke-CafeManagedStarterRetirementSettings',[Management.Automation.CommandTypes]::Function)
-    $retirementEntry={param($parent,$choice) & $retire $Boot $parent $choice}.GetNewClosure()
-    if($Boot.PSObject.Properties['StarterRetirement']){$Boot.StarterRetirement=$retirementEntry}
-    else{$Boot|Add-Member NoteProperty StarterRetirement $retirementEntry}
-    if($Boot.PSObject.Properties['StarterLifecycle']){$Boot.StarterLifecycle=New-CafeHomeStarterTrayLifecycle $Boot}
-    else{$Boot|Add-Member NoteProperty StarterLifecycle (New-CafeHomeStarterTrayLifecycle $Boot)}
-    # Keep the paired health callback unchanged. Shortcut provisioning happens
-    # on an ordinary verified boot or via the approved local create-only route.
     $diagnosticContext=@{Root=[IO.Path]::GetDirectoryName($Boot.HandoffLock.Name)}
-    Write-CafeHomeControllerMaintenanceDiagnostic $diagnosticContext HomeSignIn TrayStart VerifiedPersistentTray
+    $trayPhase='IdleMonitor'
     try{
+        if($entry.PSObject.Properties['SupportsIdleUpdate'] -and $entry.SupportsIdleUpdate -and
+           $Boot.PSObject.Properties['UpdateState'] -and $Boot.UpdateState){
+            $monitor=New-CafeGitHubHomeIdleMonitor $Boot
+            $Boot.IdleUpdatePoll=$monitor.Poll
+        }
+        # The optional component uses its distinct proof and journal. Its failure
+        # does not prevent normal Home Agent startup or reuse legacy enrollment.
+        # A completed opt-in Home enrollment provisions the stable Desktop link once.
+        # Never create it during a pending runtime/controller review or after removal.
+        $trayPhase='DesktopShortcut'
+        if($Boot.PSObject.Properties['Record'] -and (-not $Boot.PSObject.Properties['ControllerReview'] -or -not $Boot.ControllerReview) -and (-not $Boot.PSObject.Properties['UpdateTrial'] -or -not $Boot.UpdateTrial)){
+            $null=Install-CafeCommittedGitHubHomeDesktopShortcut -PairedUserSid $Boot.Record.owner -AuthenticatedControllerSha256 $Boot.Record.controller -ExplicitConsent -Confirm:$false
+        }
+        $trayPhase='StarterMaintenance'
+        $null=Invoke-CafeCommittedStarterMaintenance $Boot
+        $trayPhase='StarterBindings'
+        $setup=$ExecutionContext.InvokeCommand.GetCommand('Invoke-CafeManagedStarterFirstUseSettings',[Management.Automation.CommandTypes]::Function)
+        $settingsEntry={param($parent) & $setup $Boot $parent}.GetNewClosure()
+        if($Boot.PSObject.Properties['StarterSetup']){$Boot.StarterSetup=$settingsEntry}
+        else{$Boot|Add-Member NoteProperty StarterSetup $settingsEntry}
+        $pilotEntry={param($parent) & $setup $Boot $parent -PreparePilot}.GetNewClosure()
+        if($Boot.PSObject.Properties['StarterPreparePilot']){$Boot.StarterPreparePilot=$pilotEntry}
+        else{$Boot|Add-Member NoteProperty StarterPreparePilot $pilotEntry}
+        $retire=$ExecutionContext.InvokeCommand.GetCommand('Invoke-CafeManagedStarterRetirementSettings',[Management.Automation.CommandTypes]::Function)
+        $retirementEntry={param($parent,$choice) & $retire $Boot $parent $choice}.GetNewClosure()
+        if($Boot.PSObject.Properties['StarterRetirement']){$Boot.StarterRetirement=$retirementEntry}
+        else{$Boot|Add-Member NoteProperty StarterRetirement $retirementEntry}
+        if($Boot.PSObject.Properties['StarterLifecycle']){$Boot.StarterLifecycle=New-CafeHomeStarterTrayLifecycle $Boot}
+        else{$Boot|Add-Member NoteProperty StarterLifecycle (New-CafeHomeStarterTrayLifecycle $Boot)}
+        # Keep the paired health callback unchanged. Shortcut provisioning happens
+        # on an ordinary verified boot or via the approved local create-only route.
+        $trayPhase='Payload'
+        Write-CafeHomeControllerMaintenanceDiagnostic $diagnosticContext HomeSignIn TrayStart VerifiedPersistentTray
         $result=& $slot.AgentPath -Mode Agent -PackageHash $entry.AgentSha256 -VerifiedGitHubBoot $Boot
         if($Boot.PSObject.Properties['ControllerReview'] -and $Boot.ControllerReview -and
            $Boot.UpdateTrial -and $Boot.UpdateTrial.MaintenanceDiagnostic){
@@ -1864,7 +1878,11 @@ function Invoke-CafeGitHubHomeTrayFromVerifiedBoot($Boot) {
         }else{Write-CafeHomeControllerMaintenanceDiagnostic $diagnosticContext HomeSignIn TrayReturn UnexpectedResult}
         return $result
     }catch{
-        Write-CafeHomeControllerMaintenanceDiagnostic $diagnosticContext HomeSignIn TrayException TrayFailed $_
+        # Phase names are fixed source literals; no user path or raw error.
+        $phaseFunction=@{IdleMonitor='New-CafeGitHubHomeIdleMonitor';DesktopShortcut='Install-CafeCommittedGitHubHomeDesktopShortcut';
+            StarterMaintenance='Invoke-CafeCommittedStarterMaintenance';StarterBindings='New-CafeHomeStarterTrayLifecycle';
+            Payload='Invoke-CafeGitHubHomeTrayFromVerifiedBoot'}[$trayPhase]
+        Write-CafeHomeControllerMaintenanceDiagnostic $diagnosticContext HomeSignIn ('Tray'+$trayPhase) TrayFailed $_ $phaseFunction
         throw
     }
     finally{if($monitor){$Boot.IdleUpdatePoll=$null;& $monitor.Close}}
@@ -2381,7 +2399,9 @@ function Get-CafeHomeUpdateQuotaDelayMilliseconds($Failure,[long]$NowUnixSeconds
             $cause=if($inner){$inner.Value}else{$null}
         }
     }catch{}
-    return [long]([Math]::Min(3600,[Math]::Max(60,$seconds))*1000)
+    if($seconds -lt 60L){return [long]60000}
+    if($seconds -gt 3600L){return [long]3600000}
+    return [long]($seconds*1000L)
 }
 function Set-CafeHomeUpdateQuotaBackoff($Failure){
     $now=[DateTimeOffset]::UtcNow
@@ -3066,7 +3086,7 @@ function Read-CafeGitHubHomeBootReceipt($Context,[string]$Owner,[string]$Control
     return $canonical
 }
 
-function Write-CafeHomeControllerMaintenanceDiagnostic($Context,[string]$Operation,[string]$Step,[string]$Code,$Failure=$null){
+function Write-CafeHomeControllerMaintenanceDiagnostic($Context,[string]$Operation,[string]$Step,[string]$Code,$Failure=$null,[string]$PhaseFunction=''){
     # Only fixed stage/reason codes, never exception text, arguments, tokens,
     # protected receipts, pairing contents, URLs or command lines.
     $safe=@($Operation,$Step,$Code)
@@ -3077,6 +3097,17 @@ function Write-CafeHomeControllerMaintenanceDiagnostic($Context,[string]$Operati
         $category=$Failure.CategoryInfo.Category.ToString()
         if($type -cmatch '\A[A-Za-z0-9_.-]{1,100}\z'){$detail+=' exception='+$type}
         if($category -cmatch '\A[A-Za-z]{1,40}\z'){$detail+=' category='+$category}
+        $functionPattern='\A(?:Get|New|Read|Write|Invoke|Test|Open|Complete|Set|Protect|Publish|Use|Restore|Install|Request|Connect|Clear|Enter|Start|Add|Format)-Cafe[A-Za-z0-9]{1,90}\z'
+        if($PhaseFunction -cmatch $functionPattern){$detail+=' function='+$PhaseFunction}
+        try{
+            $invocation=$Failure.InvocationInfo
+            if($invocation){
+                $name=$invocation.MyCommand.Name
+                if(-not $PhaseFunction -and $name -cmatch $functionPattern){$detail+=' function='+$name}
+                $sourceLine=[int]$invocation.ScriptLineNumber
+                if($sourceLine -gt 0 -and $sourceLine -le 20000){$detail+=' line='+$sourceLine}
+            }
+        }catch{}
     }
     $line=('{0:o} {1} {2} {3}{4}' -f [DateTime]::UtcNow,$Operation,$Step,$Code,$detail)
     Write-Information $line -InformationAction Continue

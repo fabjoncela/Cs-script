@@ -58,6 +58,10 @@ $start={
     $script:lastNonce=$Nonce
     $stamp=[DateTime]::UtcNow.Ticks
     if($script:fixtureCase -cnotin @('late','wrong-ack')){
+        # A loaded hosted runner can take over a second before its verified
+        # shim gets scheduled. Model that delay in the claimed-but-unknown
+        # case so the fixture cannot confuse a pre-claim expiry with a crash.
+        if($script:fixtureCase -ceq 'unknown-start'){Start-Sleep -Milliseconds 1200}
         $script:lastShimStatus=Invoke-FixtureShim $Nonce $stamp
     }elseif($script:fixtureCase -ceq 'wrong-ack'){
         $wrong=[ordered]@{schema=1;nonce=$Nonce;version=$script:selectedVersion;shimPid=9999;shimStarted=$stamp;
@@ -156,8 +160,14 @@ try{
     Assert-Equal $script:guiProcesses 1 'Wrong owner spawned a GUI.'
 
     $script:fixtureCase='unknown-start'
-    $data.TimeoutMilliseconds=1000
+    # Give the real signed proof/lease/claim work the same bounded allowance as
+    # the other successful handoff fixture. The injected delayed shim must
+    # actually claim and reach the ambiguous start; the no-ack path still
+    # reaches the real deadline and must retain the durable guard afterwards.
+    $data.TimeoutMilliseconds=8000
     Assert-Equal (Invoke-CafeManagedOpenCafe @data -JobId ('z'*32)) 'Unconfirmed' 'Ambiguous process startup was reported as success.'
+    Assert-Equal $script:lastShimStatus 'Unconfirmed' 'Delayed shim expired before testing ambiguous process startup.'
+    Assert-Equal $script:guiProcesses 2 'Ambiguous process start callback was not reached.'
     Assert-Equal (Test-Path -LiteralPath (Join-Path $relay ('claimed-'+$script:lastNonce+'.json'))) $true 'Claimed offer was lost after timeout.'
     Assert-Equal (Test-CafeManagedDesktopSessionIdle -Root $store) $false 'Ambiguous claimed process released the durable guard.'
     Assert-Equal (Invoke-CafeManagedOpenCafe @data -JobId ('z'*32)) 'DuplicateOrUnavailable' 'Uncertain claimed job was replayed.'
