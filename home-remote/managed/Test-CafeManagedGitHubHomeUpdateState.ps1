@@ -138,6 +138,53 @@ try{
     $fixture.Calls.Clear()
     $boot.Slot=$fixture.Slot.Clone()
     $fixture.Slot.Version='2026.12.23.6';$fixture.Slot.SourceSha='6'*40
+    # A newly authorized pilot may only archive a fresh receipt when it
+    # describes the exact authenticated current selection, never a future
+    # or substituted candidate. Exercise real DPAPI rebind history too.
+    & $controller {
+        param($r,$b)
+        $pair=Get-CafeControllerPairDigest @{Root=$r}
+        $checked=[pscustomobject]@{Status='BootRuntimeVerifiedHeld';ControllerReview=$false;Record=$b.Record;
+            HandoffLock=$b.HandoffLock;StillOwnsRoute=$b.StillOwnsRoute;Slot=$b.Slot.Clone();
+            UpdateState=@{Active='2026.12.23.5';Source='5'*40;High='2026.12.23.5';Pending=''}}
+        $prior=[pscustomobject]@{schema=1;id=[guid]::NewGuid().ToString('N');issued=[DateTime]::UtcNow.Ticks;
+            owner=$b.Record.owner;controller=$b.Record.controller;pair=$pair;beforeVersion='2026.12.23.3';beforeSource=('3'*40);
+            candidateVersion='2026.12.23.5';candidateSource=('5'*40)}
+        if((Get-CafeRollbackApprovalArchiveKind $r $checked $prior $pair) -cne 'SupersededSelected'){
+            throw 'Exact healthy selected receipt could not be archived.'
+        }
+        foreach($case in @(@('candidateSource',('0'*40)),@('candidateVersion','2026.12.23.9'),
+            @('pair',('0'*64)),@('owner','S-1-5-21-1-2-3-2000'),@('schema',2))){
+            $changed=$prior|ConvertTo-Json -Compress|ConvertFrom-Json
+            $changed.($case[0])=$case[1]
+            if(Get-CafeRollbackApprovalArchiveKind $r $checked $changed $pair){throw ('Fresh mismatch permitted archive: '+$case[0])}
+        }
+        foreach($case in @(@('Pending','2026.12.23.6'),@('High','2026.12.23.6'),@('Source',('0'*40)),@('Active','2026.12.23.3'))){
+            $state=$checked.UpdateState.Clone()
+            $checked.UpdateState[$case[0]]=$case[1]
+            if(Get-CafeRollbackApprovalArchiveKind $r $checked $prior $pair){throw ('Unconfirmed selection permitted archive: '+$case[0])}
+            $checked.UpdateState=$state
+        }
+        $expired=$prior|ConvertTo-Json -Compress|ConvertFrom-Json
+        $expired.candidateSource='0'*40;$expired.issued=[DateTime]::UtcNow.AddMinutes(-31).Ticks
+        if((Get-CafeRollbackApprovalArchiveKind $r $checked $expired $pair) -cne 'Expired'){throw 'Existing expiry policy was lost.'}
+        $oldImage=[Text.Encoding]::ASCII.GetBytes('inert old controller fixture')
+        $prior.controller=& $script:Core {param($i) Get-CafeManagedSHA $i} $oldImage
+        if(Get-CafeRollbackApprovalArchiveKind $r $checked $prior $pair){throw 'Unproven prior controller permitted archive.'}
+        $history=Join-Path $r ('github-home-controller-rebind-history-'+$checked.Record.controller+'.v2')
+        $item=[ordered]@{before=$prior.controller;after=$checked.Record.controller;old=[Convert]::ToBase64String($oldImage)}
+        $record=[ordered]@{schema=2;id=[guid]::NewGuid().ToString('N');pair=$pair;route='fixture-verified-route';items=@($item,$item,$item,$item)}
+        try{
+            Publish-CafeControllerRebindFile $history (Protect-CafeControllerRebindRecovery @{Root=$r} $record)
+            if((Get-CafeRollbackApprovalArchiveKind $r $checked $prior $pair) -cne 'SupersededReboundController'){
+                throw 'Authenticated prior-controller archive did not authorize archival only.'
+            }
+            [IO.File]::Delete($history)
+            $record.pair='0'*64
+            Publish-CafeControllerRebindFile $history (Protect-CafeControllerRebindRecovery @{Root=$r} $record)
+            if(Get-CafeRollbackApprovalArchiveKind $r $checked $prior $pair){throw 'Wrong-history pair permitted archival.'}
+        }finally{[IO.File]::Delete($history)}
+    } $root $boot
     $pilotPath=Join-Path $root 'github-home-local-rollback-trial.v1'
     $pilotApproval=& $controller {
         param($r,$b,$candidate,$path)

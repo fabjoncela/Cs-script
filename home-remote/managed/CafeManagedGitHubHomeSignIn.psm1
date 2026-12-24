@@ -1669,6 +1669,53 @@ function Use-CafeLocalRollbackTrial([string]$Root,$Boot,$Before,$Candidate,$Expe
     }catch{return 'ReceiptConsumeFailed'}
 }
 
+function Get-CafeSupersededRollbackApprovalKind([string]$Root,$Boot,$Previous,[string]$Pair){
+    # Archive authority is far narrower than update/rollback authority. A
+    # superseded request is only evidence about the exact now-selected slot;
+    # it never becomes consent for the new candidate.
+    try{
+        if($Boot.Status -cne 'BootRuntimeVerifiedHeld' -or $Boot.ControllerReview -or
+           -not $Boot.UpdateState -or $Boot.UpdateState.Pending -or
+           -not $Boot.HandoffLock.CanWrite -or $Boot.HandoffLock.Name -ine (Join-Path $Root 'github-home-handoff.lock') -or
+           -not (Test-CafeHomeSignInGate $Boot.StillOwnsRoute)){return ''}
+        if($Previous.schema -ne 1 -or $Previous.id -cnotmatch '\A[a-f0-9]{32}\z' -or
+           $Previous.issued -isnot [long] -or $Previous.issued -gt [DateTime]::UtcNow.Ticks -or
+           $Previous.owner -cne $Boot.Record.owner -or $Previous.owner -cnotmatch '\AS-1-5-21-(?:[0-9]+-){3}[0-9]+\z' -or
+           $Previous.controller -cnotmatch '\A[a-f0-9]{64}\z' -or $Boot.Record.controller -cnotmatch '\A[a-f0-9]{64}\z' -or
+           $Pair -cnotmatch '\A[a-f0-9]{64}\z' -or $Previous.pair -cne $Pair -or
+           $Previous.candidateVersion -cnotmatch '\A\d{4}\.\d{1,2}\.\d{1,2}\.[1-9]\d{0,8}\z' -or
+           $Previous.beforeVersion -cnotmatch '\A\d{4}\.\d{1,2}\.\d{1,2}\.[1-9]\d{0,8}\z' -or
+           $Previous.beforeSource -cnotmatch '\A[a-f0-9]{40}\z' -or $Previous.candidateSource -cnotmatch '\A[a-f0-9]{40}\z' -or
+           [version]$Previous.beforeVersion -ge [version]$Previous.candidateVersion){return ''}
+        if($Boot.Slot.Status -cne 'RetainedProofVerifiedHeld' -or $Boot.Slot.Family -cne 'Home' -or
+           $Boot.Slot.Version -cne $Previous.candidateVersion -or $Boot.Slot.SourceSha -cne $Previous.candidateSource -or
+           $Boot.UpdateState.Active -cne $Previous.candidateVersion -or $Boot.UpdateState.Source -cne $Previous.candidateSource -or
+           $Boot.UpdateState.High -cne $Previous.candidateVersion){return ''}
+        if((Get-CafeControllerPairDigest @{Root=$Root}) -cne $Pair){return ''}
+        if($Previous.controller -ceq $Boot.Record.controller){return 'SupersededSelected'}
+        # A prior controller can be identified only by the authenticated
+        # completed rebind archive for this exact current image, not by a
+        # caller-provided controller digest or by an unfinished review.
+        $archive=Join-Path $Root ('github-home-controller-rebind-history-'+$Boot.Record.controller+'.v2')
+        & $script:Core {param($p) Assert-CafeManagedPath $p} $archive
+        $history=Read-CafeControllerRebindRecovery @{Root=$Root} $archive
+        if($history.schema -ne 2 -or $history.id -cnotmatch '\A[a-f0-9]{32}\z' -or -not $history.route -or
+           $history.items.Count -ne 4 -or $history.pair -cne $Pair -or
+           $history.items[0].before -cne $Previous.controller -or $history.items[0].after -cne $Boot.Record.controller){return ''}
+        $bytes=[Convert]::FromBase64String($history.items[0].old)
+        if((& $script:Core {param($b) Get-CafeManagedSHA $b} $bytes) -cne $Previous.controller){return ''}
+        return 'SupersededReboundController'
+    }catch{return ''}
+}
+
+function Get-CafeRollbackApprovalArchiveKind([string]$Root,$Boot,$Previous,[string]$Pair){
+    if($Previous.owner -cne $Boot.Record.owner){return ''}
+    $superseded=Get-CafeSupersededRollbackApprovalKind $Root $Boot $Previous $Pair
+    if($superseded){return $superseded}
+    if($Previous.issued -lt [DateTime]::UtcNow.AddMinutes(-30).Ticks){return 'Expired'}
+    return ''
+}
+
 function Request-CafeLocalHomeRollbackTrial {
     [CmdletBinding()]
     param([Parameter(Mandatory)][string]$PairedUserSid,
@@ -1706,21 +1753,36 @@ function Request-CafeLocalHomeRollbackTrial {
         if($review -is [string] -or -not $review.SupportsUpdateTrial){return 'TrialNotSupported'}
         $pair=Get-CafeControllerPairDigest @{Root=$root}
         $path=Get-CafeRollbackTrialPath $root
-        $expired=$null
+        $archive=$null;$archiveKind=''
         if([IO.File]::Exists($path)){
             $previous=Read-CafeLocalRollbackTrial $root $path
-            if($previous.owner -cne $boot.Record.owner -or
-               $previous.issued -ge [DateTime]::UtcNow.AddMinutes(-30).Ticks){return 'RollbackApprovalAlreadyPresent'}
-            $expired=Join-Path $root ('github-home-local-rollback-expired-'+$previous.id+'.v1')
-            & $script:Core {param($p) Assert-CafeManagedPath $p -MayBeMissing} $expired
+            $archiveKind=Get-CafeRollbackApprovalArchiveKind $root $boot $previous $pair
+            if(-not $archiveKind){return 'RollbackApprovalAlreadyPresent'}
+            $label=if($archiveKind -ceq 'Expired'){'expired'}else{'superseded'}
+            $archive=Join-Path $root ('github-home-local-rollback-'+$label+'-'+$previous.id+'.v1')
+            & $script:Core {param($p) Assert-CafeManagedPath $p -MayBeMissing} $archive
+            if([IO.File]::Exists($archive)){return 'RollbackApprovalArchiveAlreadyPresent'}
         }
         Add-Type -AssemblyName System.Windows.Forms
         $description="Run one local rollback proof for verified Home Agent $CandidateVersion. Its first healthy maintenance check will deliberately be refused before any jobs, then Cafe will keep $($boot.Slot.Version). This PC will skip $CandidateVersion and can update to a newer release later. Continue only while Cafe and CS2 are idle."
+        if($archiveKind -cin @('SupersededSelected','SupersededReboundController')){
+            $description+=" The earlier request matches the now-confirmed runtime and will be archived, not reused."
+        }
         $answer=[Windows.Forms.MessageBox]::Show($description,'Cafe local rollback proof',[Windows.Forms.MessageBoxButtons]::YesNo,[Windows.Forms.MessageBoxIcon]::Warning,[Windows.Forms.MessageBoxDefaultButton]::Button2)
         if($answer -ne [Windows.Forms.DialogResult]::Yes){return 'NotAuthorized'}
         if(-not (Test-CafeHomeSignInGate $safe) -or $pair -cne (Get-CafeControllerPairDigest @{Root=$root})){return 'Deferred'}
         $approval=New-CafeLocalRollbackTrialApproval $boot $slot $pair ([DateTime]::UtcNow.Ticks)
-        if($expired){[IO.File]::Move($path,$expired)}
+        if($archive){
+            # State is still held under the original handoff and activity
+            # fences. Check both exact receipt contents and current authority
+            # again after the explicit Yes; Move is create-only.
+            $fresh=Read-CafeLocalRollbackTrial $root $path
+            if((ConvertTo-Json $fresh -Compress) -cne (ConvertTo-Json $previous -Compress) -or
+               (Get-CafeRollbackApprovalArchiveKind $root $boot $fresh $pair) -cne $archiveKind -or
+               [IO.File]::Exists($archive)){return 'RollbackApprovalChanged'}
+            [IO.File]::Move($path,$archive)
+            Write-CafeHomeControllerMaintenanceDiagnostic @{Root=$root} HomeRollbackTrial ArchivePrior $archiveKind
+        }elseif([IO.File]::Exists($path)){return 'RollbackApprovalChanged'}
         Publish-CafeControllerRebindFile $path (Protect-CafeLocalRollbackTrial $root $approval)
         return 'RollbackTrialArmedForNextStartup'
     }catch{return 'RollbackTrialNotArmed'}
