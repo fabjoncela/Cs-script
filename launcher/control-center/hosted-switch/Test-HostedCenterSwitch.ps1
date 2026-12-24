@@ -73,7 +73,7 @@ $script=Join-Path $folder 'Invoke-HostedCenterSwitchChild.ps1'
 Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'Invoke-HostedCenterSwitchChild.ps1') -Destination $script
 $protected=@('CafeLauncherHomeRemote','CafeLauncherHomeManagedUpdate','CafeLauncherManagedHomeStarter')
 if(@(Get-ScheduledTask|Where-Object {$_.TaskName -cin $protected}).Count){throw 'Unexpected Home task in disposable VM.'}
-$name='CafeCenterTest'+[guid]::NewGuid().ToString('N').Substring(0,8)
+$name='CafeCCTest'+[guid]::NewGuid().ToString('N').Substring(0,8)
 $secret=ConvertTo-SecureString ('Cfe!'+[guid]::NewGuid().ToString('N')+'6Z') -AsPlainText -Force
 $child=$null;$worker=$null
 try{
