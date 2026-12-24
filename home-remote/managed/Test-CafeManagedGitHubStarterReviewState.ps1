@@ -109,6 +109,24 @@ try{
     $absent=@{Status='ConfirmedExactReceiverAbsent';Version=$next.Version;ExeSha=$next.ExeSha;PairTag=('e'*64)}
     Assert ((Operation $rec $retained RestoreAfterConfirmedStartFailure $next '' $absent) -ceq 'Unconfirmed') 'Wrong pairing authorized a definite-start-failure rollback.'
     $absent.PairTag=$pairTag
+    $beforeRace=Hash $state
+    $plainIdle=$boot.StarterCanChange
+    $boot.StarterCanChange={
+        [IO.File]::WriteAllText($off,'owner disabled during rollback probe',$utf)
+        return $true
+    }.GetNewClosure()
+    Assert ((Operation $rec $retained RestoreAfterConfirmedStartFailure $next '' $absent) -ceq 'Deferred') 'Off arriving during the final idle probe allowed rollback.'
+    Assert ((Hash $state) -ceq $beforeRace -and [IO.File]::Exists($off)) 'Interrupted rollback rewrote active/high-water State or erased Off.'
+    $boot.StarterCanChange=$plainIdle
+    [IO.File]::Delete($off) # Disposable fixture only.
+    $boot.StarterCanChange={
+        [IO.File]::WriteAllText($marker,'unpair began during rollback probe',$utf)
+        return $true
+    }.GetNewClosure()
+    Assert ((Operation $rec $retained RestoreAfterConfirmedStartFailure $next '' $absent) -ceq 'Deferred') 'Unpair arriving during the final idle probe allowed rollback.'
+    Assert ((Hash $state) -ceq $beforeRace) 'Rollback modified selected state while unpair was pending.'
+    $boot.StarterCanChange=$plainIdle
+    [IO.File]::Delete($marker) # Disposable fixture only.
     Assert ((Operation $rec $retained RestoreAfterConfirmedStartFailure $next '' $absent) -ceq 'RolledBackToRetained') 'Definite-start-failure rollback did not restore the held prior image.'
     $again=Operation $rec $retained Inspect $null '' $null
     Assert ($again.Active -ceq $oldVersion -and $again.High -ceq $three -and -not $again.Pending) 'Definite failure cleared the attempted version high-water.'

@@ -127,6 +127,9 @@ function Invoke-CafeGitHubStarterSelectionReview($Boot,[IO.FileStream]$StarterFe
                 return 'Unconfirmed'
             }
             if($Retained.Version -ceq $ent.Receipt.version -and $Retained.ExeSha -cne $ent.Receipt.seedSha){return 'Unconfirmed'}
+            # The owner can turn Starter off during the final native liveness
+            # probe. Never rewrite the retained pointer after an Off/unpair barrier.
+            if((Test-CafeStarterLocalOff $ent.Root $ent.Home)){return 'Deferred'}
             $s.Active=$Retained.Version
             $s.Source=$Retained.SourceSha
             & $script:HomeUpdate {param($c,$v) Write-UpdateState $c $v} $ent.State $s
