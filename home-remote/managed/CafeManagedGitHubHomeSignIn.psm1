@@ -968,7 +968,7 @@ function Read-CafeVerifiedGitHubHomeTray($slot,[string]$ExpectedDirectory) {
     $digest=& $script:Core {param($b) Get-CafeManagedSHA $b} $bytes
     return [pscustomobject]@{Status='VerifiedPersistentTray';AgentSha256=$digest;
         SupportsUpdateTrial=($script:Utf8.GetString($bytes) -cmatch '(?m)^# CAFE_GITHUB_MANAGED_HOME_TRIAL_V1\r?$');
-        SupportsIdleUpdate=($script:Utf8.GetString($bytes) -cmatch '(?m)^# CAFE_GITHUB_MANAGED_HOME_IDLE_UPDATE_V1\r?$'); SupportsLocalPause=($script:Utf8.GetString($bytes) -cmatch '(?m)^# CAFE_GITHUB_MANAGED_HOME_LOCAL_PAUSE_V1\r?$')}
+        SupportsIdleUpdate=($script:Utf8.GetString($bytes) -cmatch '(?m)^# CAFE_GITHUB_MANAGED_HOME_IDLE_UPDATE_V1\r?$'); SupportsLocalPause=($script:Utf8.GetString($bytes) -cmatch '(?m)^# CAFE_GITHUB_MANAGED_HOME_LOCAL_PAUSE_V1\r?$'); SupportsSettingsHandoff=($script:Utf8.GetString($bytes) -cmatch '(?m)^# CAFE_GITHUB_MANAGED_HOME_SETTINGS_HANDOFF_V1\r?$')}
 }
 
 function Test-CafeGitHubHomeInstallerPreflight($Policy,$Slot) {
@@ -993,6 +993,154 @@ function Test-CafeGitHubHomeInstallerPreflight($Policy,$Slot) {
            (& $routes.ReadRoute 'SignIn') -cne $before){return 'RouteConflict'}
         return 'PreflightVerified'
     }catch{return 'RouteConflict'}
+}
+
+function Initialize-CafeSettingsPipeNative {
+    if('CafeSettingsPipeNative' -as [type]){return}
+    Add-Type -TypeDefinition @"
+using System;
+using System.Runtime.InteropServices;
+using System.Text;
+using Microsoft.Win32.SafeHandles;
+public static class CafeSettingsPipeNative {
+ [DllImport("kernel32.dll", SetLastError=true)] public static extern bool GetNamedPipeClientProcessId(SafePipeHandle f, out uint pid);
+ [DllImport("kernel32.dll", SetLastError=true)] public static extern bool GetNamedPipeServerProcessId(SafePipeHandle f, out uint pid);
+ [StructLayout(LayoutKind.Sequential)] private struct SECURITY_ATTRIBUTES { public int nLength;public IntPtr lpSecurityDescriptor;[MarshalAs(UnmanagedType.Bool)] public bool bInheritHandle; }
+ [DllImport("kernel32.dll", CharSet=CharSet.Unicode, SetLastError=true)] private static extern SafePipeHandle CreateNamedPipe(string name,uint openMode,uint pipeMode,uint maxInstances,uint outSize,uint inSize,uint timeout,ref SECURITY_ATTRIBUTES security);
+ public static SafePipeHandle CreateLocalOnly(string name,byte[] descriptor) {
+  GCHandle pinned=GCHandle.Alloc(descriptor,GCHandleType.Pinned);
+  try {
+   SECURITY_ATTRIBUTES sa=new SECURITY_ATTRIBUTES(); sa.nLength=Marshal.SizeOf(typeof(SECURITY_ATTRIBUTES)); sa.lpSecurityDescriptor=pinned.AddrOfPinnedObject(); sa.bInheritHandle=false;
+   // overlapped + first-instance + duplex; reject remote clients in kernel.
+   return CreateNamedPipe(@"\\.\pipe\"+name,0x40080003,8,1,256,256,0,ref sa);
+  } finally {pinned.Free();}
+ }
+}
+"@
+}
+function New-CafeSettingsHandoffIdentity([string]$Owner,[string]$Controller,[string]$Pair,[string]$Version,[string]$Source,[int]$Session,[int]$AgentPid,[long]$Started){
+    if($Owner -cnotmatch '\AS-1-5-21-(?:[0-9]+-){3}[0-9]+\z' -or $Controller -cnotmatch '\A[a-f0-9]{64}\z' -or $Pair -cnotmatch '\A[a-f0-9]{64}\z' -or
+       $Version -cnotmatch '\A\d{4}\.\d{2}\.\d{2}\.[1-9]\d{0,8}\z' -or $Source -cnotmatch '\A[a-f0-9]{40}\z' -or
+       $Session -lt 1 -or $AgentPid -lt 1 -or $Started -le 0){throw 'Invalid local Settings identity.'}
+    $sha=[Security.Cryptography.SHA256]::Create()
+    try{$hash=[BitConverter]::ToString($sha.ComputeHash([Text.Encoding]::UTF8.GetBytes("CafeHomeSettingsV1|$Owner|$Controller|$Pair|$Version|$Source|$Session|$AgentPid|$Started"))).Replace('-','').ToLowerInvariant()}finally{$sha.Dispose()}
+    return @{Owner=$Owner;Name=('CafeHomeSettingsV1-'+$hash);Session=$Session;AgentPid=$AgentPid;Started=$Started}
+}
+function Test-CafeSettingsPipeOwner($Context){
+    $id=[Security.Principal.WindowsIdentity]::GetCurrent();$p=[Diagnostics.Process]::GetCurrentProcess()
+    try{return ($id.IsAuthenticated -and -not $id.IsSystem -and $id.User.Value -ceq $Context.Owner -and $p.SessionId -eq $Context.Session -and $Context.Name -cmatch '\ACafeHomeSettingsV1-[a-f0-9]{64}\z')}
+    finally{$id.Dispose();$p.Dispose()}
+}
+function Test-CafeSettingsPipePeer($Pipe,$Context,[bool]$Server){
+    $process=$null
+    try{
+        Initialize-CafeSettingsPipeNative
+        [uint32]$peer=0
+        if($Server){
+            if(-not [CafeSettingsPipeNative]::GetNamedPipeClientProcessId($Pipe.SafePipeHandle,[ref]$peer)){return $false}
+        }elseif(-not [CafeSettingsPipeNative]::GetNamedPipeServerProcessId($Pipe.SafePipeHandle,[ref]$peer) -or $peer -ne $Context.AgentPid){return $false}
+        if($peer -le 0 -or $peer -gt [int]::MaxValue){return $false}
+        $process=[Diagnostics.Process]::GetProcessById([int]$peer)
+        if($process.HasExited -or $process.SessionId -ne $Context.Session){return $false}
+        if(-not $Server -and $process.StartTime.ToUniversalTime().Ticks -ne $Context.Started){return $false}
+        if($Server){
+            # The verified owner-only pipe DACL + native remote-client refusal/session
+            # is the authorization boundary. No external process is launched.
+            $name=$Pipe.GetImpersonationUserName()
+            $peerSid=([Security.Principal.NTAccount]::new($name)).Translate([Security.Principal.SecurityIdentifier]).Value
+            if($peerSid -cne $Context.Owner){return $false}
+        }
+        return $true
+    }catch{return $false}
+    finally{if($process){$process.Dispose()}}
+}
+function Test-CafeSettingsPipeAcl($Pipe,[string]$Owner){
+    try{
+        $security=$Pipe.GetAccessControl();$rules=@($security.GetAccessRules($true,$true,[Security.Principal.SecurityIdentifier]))
+        return ($security.AreAccessRulesProtected -and $security.GetOwner([Security.Principal.SecurityIdentifier]).Value -ceq $Owner -and $rules.Count -eq 1 -and
+            $rules[0].IdentityReference.Value -ceq $Owner -and $rules[0].AccessControlType -eq [Security.AccessControl.AccessControlType]::Allow -and
+            $rules[0].PipeAccessRights -eq [IO.Pipes.PipeAccessRights]::FullControl)
+    }catch{return $false}
+}
+function Open-CafeSettingsHandoffListener($Context){
+    $pipe=$null
+    try{
+        if(-not(Test-CafeSettingsPipeOwner $Context) -or $Context.AgentPid -ne $PID){return}
+        $process=[Diagnostics.Process]::GetCurrentProcess();try{if($process.StartTime.ToUniversalTime().Ticks -ne $Context.Started){return}}finally{$process.Dispose()}
+        $owner=[Security.Principal.SecurityIdentifier]::new($Context.Owner)
+        $acl=[IO.Pipes.PipeSecurity]::new();$acl.SetOwner($owner);$acl.SetAccessRuleProtection($true,$false)
+        $acl.AddAccessRule([IO.Pipes.PipeAccessRule]::new($owner,[IO.Pipes.PipeAccessRights]::FullControl,[Security.AccessControl.AccessControlType]::Allow))
+        Initialize-CafeSettingsPipeNative
+        $native=[CafeSettingsPipeNative]::CreateLocalOnly($Context.Name,$acl.GetSecurityDescriptorBinaryForm())
+        if(-not $native -or $native.IsInvalid){if($native){$native.Dispose()};return}
+        try{$pipe=[IO.Pipes.NamedPipeServerStream]::new([IO.Pipes.PipeDirection]::InOut,$true,$false,$native)}catch{$native.Dispose();return}
+        if(-not(Test-CafeSettingsPipeAcl $pipe $Context.Owner)){return}
+        $state=@{Pipe=$pipe;Wait=$pipe.BeginWaitForConnection($null,$null);Read=$null;Byte=[byte[]]::new(1);Phase='Waiting';Clock=$null;Context=$Context}
+        $pipe=$null;return $state
+    }catch{return}
+    finally{if($pipe){$pipe.Dispose()}}
+}
+function Close-CafeSettingsHandoffListener($Listener){if($Listener -and $Listener.Pipe){$Listener.Pipe.Dispose();$Listener.Pipe=$null}}
+function Poll-CafeSettingsHandoffListener($Listener,[scriptblock]$Eligible){
+    # Called on existing tray UI timer. One connection is one request, no
+    # persistent queue/retry and no action when eligibility is unknown.
+    if(-not $Listener -or -not $Listener.Pipe){return 'Unavailable'}
+    $pipe=$Listener.Pipe
+    try{
+        if($Listener.Phase -ceq 'Waiting'){
+            if(-not $Listener.Wait.IsCompleted){return 'Waiting'}
+            $pipe.EndWaitForConnection($Listener.Wait)
+            $Listener.Clock=[Diagnostics.Stopwatch]::StartNew()
+            $Listener.Read=$pipe.BeginRead($Listener.Byte,0,1,$null,$null);$Listener.Phase='Request'
+            return 'Waiting'
+        }
+        if($Listener.Clock.ElapsedMilliseconds -gt 4000){Close-CafeSettingsHandoffListener $Listener;return 'Expired'}
+        if(-not $Listener.Read.IsCompleted){return 'Waiting'}
+        if($pipe.EndRead($Listener.Read) -ne 1){Close-CafeSettingsHandoffListener $Listener;return 'Rejected'}
+        $ok=& $Eligible $Listener.Phase
+        if($ok -isnot [bool] -or -not $ok -or -not(Test-CafeSettingsPipePeer $pipe $Listener.Context $true)){
+            try{$pipe.WriteByte(0x4e);$pipe.Flush()}catch{};Close-CafeSettingsHandoffListener $Listener;return 'Rejected'
+        }
+        if($Listener.Phase -ceq 'Request' -and $Listener.Byte[0] -eq 0x53){
+            $pipe.WriteByte(0x52);$pipe.Flush()
+            $Listener.Read=$pipe.BeginRead($Listener.Byte,0,1,$null,$null);$Listener.Phase='Commit';return 'Waiting'
+        }
+        if($Listener.Phase -ceq 'Commit' -and $Listener.Byte[0] -eq 0x43){
+            # Ack means accepted by current tray, not proof dialog painted.
+            # If client disappeared the final write must succeed before action.
+            $pipe.WriteByte(0x41);$pipe.Flush()
+            Close-CafeSettingsHandoffListener $Listener
+            return 'Accepted'
+        }
+        Close-CafeSettingsHandoffListener $Listener;return 'Rejected'
+    }catch{Close-CafeSettingsHandoffListener $Listener;return 'Rejected'}
+}
+function Read-CafeSettingsPipeByte($Pipe,[Diagnostics.Stopwatch]$Clock){
+    $buffer=[byte[]]::new(1);$pending=$Pipe.BeginRead($buffer,0,1,$null,$null)
+    $left=[int][Math]::Max(0,5000-$Clock.ElapsedMilliseconds)
+    if(-not $pending.AsyncWaitHandle.WaitOne($left) -or $Pipe.EndRead($pending) -ne 1){return -1}
+    return [int]$buffer[0]
+}
+function Request-CafeSettingsHandoff($Context,[scriptblock]$StillOwns){
+    # Call only AFTER Desktop settings modal closes and its mutex is released.
+    $pipe=$null;$committed=$false
+    try{
+        $ok=& $StillOwns
+        if($ok -isnot [bool] -or -not $ok -or -not(Test-CafeSettingsPipeOwner $Context)){return 'Unavailable'}
+        $clock=[Diagnostics.Stopwatch]::StartNew()
+        $rights=[IO.Pipes.PipeAccessRights]::ReadWrite -bor [IO.Pipes.PipeAccessRights]::ReadPermissions
+        $pipe=[IO.Pipes.NamedPipeClientStream]::new('.',$Context.Name,$rights,[IO.Pipes.PipeOptions]::Asynchronous,[Security.Principal.TokenImpersonationLevel]::Identification,[IO.HandleInheritability]::None)
+        $pipe.Connect(500)
+        if(-not(Test-CafeSettingsPipeAcl $pipe $Context.Owner) -or -not(Test-CafeSettingsPipePeer $pipe $Context $false)){return 'Unavailable'}
+        $pipe.WriteByte(0x53);$pipe.Flush()
+        if((Read-CafeSettingsPipeByte $pipe $clock) -ne 0x52){return 'RejectedOrUnavailable'}
+        $ok=& $StillOwns
+        if($clock.ElapsedMilliseconds -gt 4000 -or $ok -isnot [bool] -or -not $ok){return 'RejectedOrUnavailable'}
+        $committed=$true;$pipe.WriteByte(0x43);$pipe.Flush()
+        if((Read-CafeSettingsPipeByte $pipe $clock) -eq 0x41){return 'Accepted'}
+        return 'UnconfirmedDoNotRetry'
+    }catch{if($committed){return 'UnconfirmedDoNotRetry'};return 'Unavailable'}
+    finally{if($pipe){$pipe.Dispose()}}
 }
 
 function Get-CafeGitHubHomeManualUpdateName($Record,[string]$Pair,$Slot) {
@@ -1820,6 +1968,49 @@ function Invoke-CafeManagedStarterRetirementSettings($Boot,$Parent,[ValidateSet(
     }
 }
 
+function New-CafeHomeTraySettingsHandoff($Boot){
+    try{
+        $root=[IO.Path]::GetDirectoryName($Boot.HandoffLock.Name)
+        $pair=Get-CafeControllerPairDigest @{Root=$root}
+        $p=[Diagnostics.Process]::GetCurrentProcess()
+        try{$identity=New-CafeSettingsHandoffIdentity $Boot.Record.owner $Boot.Record.controller $pair $Boot.Slot.Version $Boot.Slot.SourceSha $p.SessionId $PID $p.StartTime.ToUniversalTime().Ticks}finally{$p.Dispose()}
+        $open=Get-Command Open-CafeSettingsHandoffListener -CommandType Function
+        $poll=Get-Command Poll-CafeSettingsHandoffListener -CommandType Function
+        $close=Get-Command Close-CafeSettingsHandoffListener -CommandType Function
+        $pairRead=Get-Command Get-CafeControllerPairDigest -CommandType Function
+        $state=@{Listener=(& $open $identity);Closed=$false}
+        return @{
+            Poll={param($eligible)
+                if($state.Closed){return 'Unavailable'}
+                if(-not $state.Listener -or -not $state.Listener.Pipe){$state.Listener=& $open $identity}
+                if(-not $state.Listener){return 'Unavailable'}
+                $check={param($phase)
+                    try{$owns=& $Boot.StillOwnsRoute;if($owns -isnot [bool] -or -not $owns -or (& $pairRead @{Root=$root}) -cne $pair){return $false};$ok=& $eligible $phase;return ($ok -is [bool] -and $ok)}catch{return $false}
+                }.GetNewClosure()
+                return (& $poll $state.Listener $check)
+            }.GetNewClosure()
+            Close={ $state.Closed=$true;if($state.Listener){& $close $state.Listener} }.GetNewClosure()
+        }
+    }catch{return}
+}
+function Get-CafeHomeDesktopSettingsHandoff($Context,$Record,$Pair,$Slot){
+    try{
+        $area=[IO.Path]::GetDirectoryName($Context.Root)
+        $statusPath=Join-Path $area 'HomeRemote\AgentStatus.json'
+        $row=& $script:Core {param($p) [Text.UTF8Encoding]::new($false,$true).GetString((Read-CafeManagedBytes $p 4096))|ConvertFrom-Json} $statusPath
+        $now=[DateTime]::UtcNow.Ticks
+        if($row.version -ne 1 -or $row.updated -isnot [long] -or $row.updated -gt $now -or $now-$row.updated -gt [TimeSpan]::FromSeconds(10).Ticks -or
+           $row.pid -isnot [int] -or $row.pid -le 0 -or $row.started -isnot [long]){return}
+        $tray=Read-CafeVerifiedGitHubHomeTray $Slot ([IO.Path]::GetDirectoryName($Slot.AgentPath))
+        if($tray -is [string] -or $tray.Status -cne 'VerifiedPersistentTray' -or -not $tray.SupportsSettingsHandoff -or $row.packageBuild -cne $tray.AgentSha256.Substring(0,12)){return}
+        $p=[Diagnostics.Process]::GetProcessById($row.pid);$self=[Diagnostics.Process]::GetCurrentProcess()
+        try{
+            if($p.HasExited -or $p.ProcessName -ine 'powershell' -or $p.SessionId -ne $self.SessionId -or $p.StartTime.ToUniversalTime().Ticks -ne $row.started){return}
+            return New-CafeSettingsHandoffIdentity $Record.owner $Record.controller $Pair.PairTag $Slot.Version $Slot.SourceSha $self.SessionId $p.Id $row.started
+        }finally{$p.Dispose();$self.Dispose()}
+    }catch{return}
+}
+
 function Invoke-CafeGitHubHomeTrayFromVerifiedBoot($Boot) {
     if($Boot.Status -cne 'BootRuntimeVerifiedHeld' -or -not $Boot.Slot){return 'RuntimeNotVerified'}
     $slot=$Boot.Slot
@@ -1832,7 +2023,7 @@ function Invoke-CafeGitHubHomeTrayFromVerifiedBoot($Boot) {
     # Synchronous invocation inside the verified native controller's own
     # STA PowerShell child: retain the proof/launcher handles until Quit,
     # and do not fall back to a legacy launcher or override execution policy.
-    $monitor=$null
+    $monitor=$null;$settingsHandoff=$null
     $diagnosticContext=@{Root=[IO.Path]::GetDirectoryName($Boot.HandoffLock.Name)}
     $trayPhase='IdleMonitor'
     try{
@@ -1869,6 +2060,8 @@ function Invoke-CafeGitHubHomeTrayFromVerifiedBoot($Boot) {
         # on an ordinary verified boot or via the approved local create-only route.
         $trayPhase='Payload'
         Write-CafeHomeControllerMaintenanceDiagnostic $diagnosticContext HomeSignIn TrayStart VerifiedPersistentTray
+        $settingsHandoff=if($entry.PSObject.Properties['SupportsSettingsHandoff'] -and $entry.SupportsSettingsHandoff){New-CafeHomeTraySettingsHandoff $Boot}
+        if($settingsHandoff){$Boot|Add-Member NoteProperty SettingsHandoff $settingsHandoff -Force}
         $result=& $slot.AgentPath -Mode Agent -PackageHash $entry.AgentSha256 -VerifiedGitHubBoot $Boot
         if($Boot.PSObject.Properties['ControllerReview'] -and $Boot.ControllerReview -and
            $Boot.UpdateTrial -and $Boot.UpdateTrial.MaintenanceDiagnostic){
@@ -1899,7 +2092,7 @@ function Invoke-CafeGitHubHomeTrayFromVerifiedBoot($Boot) {
         Write-CafeHomeControllerMaintenanceDiagnostic $diagnosticContext HomeSignIn ('Tray'+$trayPhase) TrayFailed $_ $phaseFunction
         throw
     }
-    finally{if($monitor){$Boot.IdleUpdatePoll=$null;& $monitor.Close}}
+    finally{if($settingsHandoff){& $settingsHandoff.Close};if($monitor){$Boot.IdleUpdatePoll=$null;& $monitor.Close}}
 }
 
 function Test-CafeGitHubHomeDesktopFree([string]$Root,$AssertCommand=$null) {
@@ -1950,7 +2143,7 @@ function Read-CafeGitHubHomeDesktopPayload($Slot){
     return ($lines[($i+1)..($lines.Length-1)] -join [Environment]::NewLine)
 }
 
-function Invoke-CafeVerifiedDesktopRunspace([string]$Payload,[IO.FileStream]$Launcher,[string]$Path,[IO.FileStream]$Desktop,[string]$Lock,$Pair,$StartupTiming=$null,$TimingContext=$null,$UpdateName=$null,$UpdateOwner=$null,$MigrationControllerDigest=$null){
+function Invoke-CafeVerifiedDesktopRunspace([string]$Payload,[IO.FileStream]$Launcher,[string]$Path,[IO.FileStream]$Desktop,[string]$Lock,$Pair,$StartupTiming=$null,$TimingContext=$null,$UpdateName=$null,$UpdateOwner=$null,$MigrationControllerDigest=$null,$SettingsHandoff=$null){
     # The native desktop controller is a separate process. Run the exact
     # held payload in a dedicated STA runspace, with a top-level scope like
     # the original BAT. WinForms event closures must not inherit the private
@@ -1968,7 +2161,7 @@ function Invoke-CafeVerifiedDesktopRunspace([string]$Payload,[IO.FileStream]$Lau
         $runspace.ApartmentState=[Threading.ApartmentState]::STA
         $runspace.ThreadOptions=[Management.Automation.Runspaces.PSThreadOptions]::ReuseThread
         $runspace.Open()
-        $runspace.SessionStateProxy.SetVariable('CafeVerifiedDesktopContext',@{Launcher=$Launcher;Path=$Path;Lease=$Desktop;Lock=$Lock;Pair=$Pair;UpdateName=$UpdateName;UpdateOwner=$UpdateOwner;MigrationControllerDigest=$MigrationControllerDigest})
+        $runspace.SessionStateProxy.SetVariable('CafeVerifiedDesktopContext',@{Launcher=$Launcher;Path=$Path;Lease=$Desktop;Lock=$Lock;Pair=$Pair;UpdateName=$UpdateName;UpdateOwner=$UpdateOwner;MigrationControllerDigest=$MigrationControllerDigest;SettingsHandoff=$SettingsHandoff})
         $power=[PowerShell]::Create()
         $power.Runspace=$runspace
         $setup=@'
@@ -2012,6 +2205,12 @@ function Open-CafeGitHubHomeStarterMigrationController {
     }catch{return}
     finally{if($handle -and -not $keep){$handle.Dispose()};if($owner){$owner.Dispose()}}
 }
+function Request-CafeGitHubHomeTraySettings {
+    if(-not (Test-CafeGitHubHomeSettingsLaunch)){return 'Unavailable'}
+    $c=$global:CafeVerifiedDesktopContext
+    if(-not $c.SettingsHandoff){return 'Unavailable'}
+    return Request-CafeSettingsHandoff $c.SettingsHandoff { Test-CafeGitHubHomeSettingsLaunch }
+}
 function Request-CafeGitHubHomeUpdateNow {
     try{
         if(-not (Test-CafeGitHubHomeSettingsLaunch)){return $false}
@@ -2026,6 +2225,10 @@ function Request-CafeGitHubHomeUpdateNow {
         # callback from remote data or the caller's environment.
         $open=Get-Command Open-CafeGitHubHomeManualUpdateSignal -CommandType Function -ErrorAction Stop
         $setup+=([Environment]::NewLine+'function Open-CafeGitHubHomeManualUpdateSignal {'+$open.Definition+'}')
+        foreach($n in @('Initialize-CafeSettingsPipeNative','Test-CafeSettingsPipeOwner','Test-CafeSettingsPipePeer','Test-CafeSettingsPipeAcl','Read-CafeSettingsPipeByte','Request-CafeSettingsHandoff')){
+            $fn=Get-Command $n -CommandType Function -ErrorAction Stop
+            $setup+=([Environment]::NewLine+'function '+$n+' {'+$fn.Definition+'}')
+        }
         $null=$power.AddScript($setup,$false)
         $null=$power.Invoke()
         if($power.HadErrors -or $power.Streams.Error.Count -gt 0 -or $power.InvocationStateInfo.State -ne [Management.Automation.PSInvocationState]::Completed){throw 'Verified settings bridge initialization failed.'}
@@ -2205,7 +2408,8 @@ function Invoke-CafeCommittedGitHubHomeDesktop {
             if($record.Contains('autoUpdates') -and $record.autoUpdates){
                 $updateName=Get-CafeGitHubHomeManualUpdateName $record $pair.PairTag $slot
             }
-            return Invoke-CafeVerifiedDesktopRunspace $payload $launcher $path $desktop $lock $pair $timing $context $updateName $record.owner $record.controller
+            $settingsHandoff=Get-CafeHomeDesktopSettingsHandoff $context $record $pair $slot
+            return Invoke-CafeVerifiedDesktopRunspace $payload $launcher $path $desktop $lock $pair $timing $context $updateName $record.owner $record.controller $settingsHandoff
         }catch{
             Write-CafeHomeControllerMaintenanceDiagnostic $context HomeDesktop Payload DesktopPayloadFailed $_
             return 'DesktopPayloadFailed'
