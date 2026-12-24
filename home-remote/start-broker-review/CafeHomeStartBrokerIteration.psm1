@@ -80,7 +80,7 @@ function Receive-CafeStarterPollJson([string]$Text){
     return $reply
 }
 
-function Send-CafeStarterPoll([string]$ApprovedOrigin,[Security.SecureString]$ScopedToken,[bool]$Ready,[string]$VerifiedVersion=''){
+function Send-CafeStarterPoll([string]$ApprovedOrigin,[Security.SecureString]$ScopedToken,[bool]$Ready){
     $uri=ConvertTo-CafeStarterOrigin $ApprovedOrigin
     $request=[Net.HttpWebRequest][Net.WebRequest]::Create([uri]::new($uri,'/device/starter/poll'))
     $request.Method='POST'
@@ -102,9 +102,6 @@ function Send-CafeStarterPoll([string]$ApprovedOrigin,[Security.SecureString]$Sc
         $bearer=[Runtime.InteropServices.Marshal]::PtrToStringBSTR($literal)
         if($bearer -cnotmatch '\A[A-Za-z0-9_-]{43}\z'){throw 'Unexpected scoped token.'}
         $request.Headers['Authorization']='Bearer '+$bearer
-        if($VerifiedVersion -cmatch '\A[0-9]{4}\.[0-9]{2}\.[0-9]{2}\.[1-9][0-9]{0,8}\z'){
-            $request.Headers['X-Cafe-Starter-Version']=$VerifiedVersion
-        }
         $writer=$request.GetRequestStream()
         try{$writer.Write($body,0,$body.Length)}finally{$writer.Dispose()}
         $reply=[Net.HttpWebResponse]$request.GetResponse()
