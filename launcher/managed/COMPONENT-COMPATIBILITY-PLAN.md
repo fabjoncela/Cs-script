@@ -1,6 +1,6 @@
 # Component compatibility plan
 
-Audit baseline is Cs-script main at 1779279e22535d45c63673c631f23ff1e0575f5f. This is the first checked-in copy of this plan. For current production evidence, see [context](../../context.md#maintainer-quick-index).
+Audit started at main 1779279e22535d45c63673c631f23ff1e0575f5f and includes the reviewed main advance to 3eade866ab59b7a196c36f450be2517b4e699702. See [context](../../context.md#maintainer-quick-index) for production evidence and [manual compatibility maintenance](HOME-MANUAL-DIAGNOSTIC-MAINTENANCE.md) for Dot's separately frozen Home .20 proof and rebind sequence. Keep that full-closure path for deliberate controller/binding changes.
 
 ## Why releases are coupled
 
