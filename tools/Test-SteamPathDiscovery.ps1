@@ -11,7 +11,7 @@ $ast=[Management.Automation.Language.Parser]::ParseInput($source,[ref]$tokens,[r
 if(@($errors).Count){throw 'Launcher PowerShell failed to parse.'}
 $wanted=@('Find-App','Get-SteamLibraryCachePath','Read-SteamLibraryCache','Write-SteamLibraryCache',
     'Get-SteamLibraryRoots','Find-CS2ConfigInsideInstall','Get-CS2InstallFromManifest',
-    'Find-CS2ConfigFolder','Get-SteamExecutable','Get-CafeSteamPrimaryCandidates','Test-CafeSteamFastPath')
+    'Find-CS2ConfigFolder','Get-PCDiagnostics','Get-SteamExecutable','Get-CafeSteamPrimaryCandidates','Test-CafeSteamFastPath')
 $definitions=@{}
 foreach($function in $ast.FindAll({param($node) $node -is [Management.Automation.Language.FunctionDefinitionAst]},$true)){
     if($function.Name -in $wanted){$definitions[$function.Name]=$function.Extent.Text}
@@ -19,6 +19,7 @@ foreach($function in $ast.FindAll({param($node) $node -is [Management.Automation
 foreach($name in $wanted){if(-not $definitions.ContainsKey($name)){throw ('Missing function under test: '+$name)}}
 foreach($name in $wanted){Invoke-Expression $definitions[$name]}
 
+ $script:DiscoveryCalls=0
  $script:TestLogs=New-Object 'System.Collections.Generic.List[string]'
 function Write-Log { param([string]$Message,[string]$Level='INFO') $script:TestLogs.Add(($Level+': '+$Message)) }
 function Get-ItemProperty {
@@ -35,12 +36,18 @@ function Get-Process {
 function Get-PSDrive {
     [CmdletBinding()]
     param([string]$PSProvider)
+    $script:DiscoveryCalls++
     return @(
         [pscustomobject]@{Root=($script:TestSandbox.TrimEnd('\')+'\');DisplayRoot=$null},
         [pscustomobject]@{Root='Z:\';DisplayRoot='\\offline-server\steam'}
     )
 }
 
+function Set-CafeStartupStatus { param([string]$Message) }
+function Get-NvidiaCompatibilityScan { return @{Report=@()} }
+function Get-CimInstance { [CmdletBinding()]param([string]$ClassName) }
+function Get-ChromePath { return $null }
+function Get-StartApps { [CmdletBinding()]param() }
 $sandbox=Join-Path $env:TEMP ('CafeLauncher-SteamDiscovery-'+[Guid]::NewGuid().ToString('N'))
 $savedLocalAppData=$env:LOCALAPPDATA
 $savedProgramFiles=$env:ProgramFiles
@@ -123,6 +130,26 @@ try{
     }
     if(Get-CS2InstallFromManifest -LibraryRoot $invalidLibrary){throw 'A stale manifest with the wrong appid was accepted.'}
 
+    $script:DiscoveryCalls=0
+    $oldTime=[Diagnostics.Stopwatch]::StartNew()
+    for($i=0;$i -lt 6;$i++){ $null=Get-SteamExecutable; $null=@(Get-SteamLibraryRoots); $null=Find-CS2ConfigFolder -NoPrompt }
+    $oldTime.Stop()
+    if($script:DiscoveryCalls -ne 18){throw 'Standalone resolver discovery count changed.'}
+    $script:DiscoveryCalls=0
+    $newTime=[Diagnostics.Stopwatch]::StartNew()
+    for($i=0;$i -lt 6;$i++){ $diagnostic=Get-PCDiagnostics -AsObject }
+    $newTime.Stop()
+    if($script:DiscoveryCalls -ne 6 -or $diagnostic.Steam.Executable -cne $script:TestSteamExe -or $diagnostic.CS2.ConfigPath -cne $cfg){throw 'Object PC diagnostics did not reuse one exact scan.'}
+    $script:DiscoveryCalls=0
+    $textDiagnostic=Get-PCDiagnostics
+    if($script:DiscoveryCalls -ne 1 -or $textDiagnostic -notmatch 'Steam libraries:' -or $textDiagnostic -notmatch [regex]::Escape($cfg)){throw 'Text PC diagnostics did not reuse one exact scan.'}
+    $script:DiscoveryCalls=0
+    $null=Get-SteamExecutable -LibraryRoots @()
+    if(Find-CS2ConfigFolder -NoPrompt -LibraryRoots @()){throw 'Explicit empty roots incorrectly found an installation.'}
+    if($script:DiscoveryCalls){throw 'Explicit empty snapshot was rediscovered.'}
+    Write-Host ("Fixture timings for six old resolver scans (18 discoveries) vs six object diagnostic scans (6 discoveries): {0} ms vs {1} ms." -f $oldTime.ElapsedMilliseconds,$newTime.ElapsedMilliseconds)
+
+
     # The bounded fallback may locate a relocated matching folder only inside
     # the manifest-confirmed CS2 install; it must never fall back to old roots.
     Remove-Item -LiteralPath $cfg -Recurse -Force
@@ -159,6 +186,10 @@ try{
 }
 "@)
     if(Find-CS2ConfigFolder -NoPrompt){throw 'Ambiguous valid CS2 installs must not select the first library silently.'}
+    $script:DiscoveryCalls=0
+    $changed=Get-PCDiagnostics -AsObject
+    if($script:DiscoveryCalls -ne 1 -or $secondLibrary -notin $changed.Steam.Libraries -or $changed.CS2.Status -cne 'NOT_UNIQUELY_DETECTED'){throw 'A subsequent scan missed new library roots or suppressed ambiguity.'}
+
 
     # Without a valid appmanifest, a plausible-looking orphan folder is not an
     # automatic target. Noninteractive profile apply must skip it safely.
