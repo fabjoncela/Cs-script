@@ -123,7 +123,7 @@ jobs:
           Write-Host ('Independent build-only candidate SHA256: '+$env:APPROVED_COMPANION)
           Write-Host ('Independent proof SHA256: '+(Get-FileHash -LiteralPath $proof -Algorithm SHA256).Hash.ToLowerInvariant())
       - name: Retain exact build-only independent companion proof
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f3752f3646cd9 # v7.0.2
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: cafe-control-center-independent-review-not-installed-${{ github.run_id }}
           path: |

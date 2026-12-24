@@ -1,6 +1,18 @@
 #Requires -Version 5.1
 Set-StrictMode -Version Latest
 $ErrorActionPreference='Stop'
+# Compare every action used by this workflow to the existing proven release
+# workflow's exact pins. A well-shaped but nonexistent SHA must fail PR CI,
+# not the first genuine build-only attempt.
+$workflowRoot=Join-Path $PSScriptRoot '../../.github/workflows'
+$independent=[IO.File]::ReadAllText((Join-Path $workflowRoot 'cafe-control-center-github-release-review.yml'))
+$managed=[IO.File]::ReadAllText((Join-Path $workflowRoot 'cafe-managed-github-release.yml'))
+foreach($action in @('checkout','attest','upload-artifact')){
+    $pattern='(?m)uses:\s*actions/'+[regex]::Escape($action)+'@([a-f0-9]{40})(?=\s|$)'
+    $known=@([regex]::Matches($managed,$pattern)|ForEach-Object {$_.Groups[1].Value}|Sort-Object -Unique)
+    $actual=@([regex]::Matches($independent,$pattern)|ForEach-Object {$_.Groups[1].Value}|Sort-Object -Unique)
+    if($known.Count -ne 1 -or $actual.Count -ne 1 -or $known[0] -cne $actual[0]){throw ('Independent workflow action pin differs from proven managed workflow: '+$action)}
+}
 $check=Join-Path $PSScriptRoot 'Assert-CafeControlCenterBuildReview.ps1'
 $git=(Get-Command git.exe -CommandType Application -ErrorAction Stop | Select-Object -First 1).Source
 $root=Join-Path ([IO.Path]::GetTempPath()) ('CafeCenterBuildReview-'+[guid]::NewGuid().ToString('N'))
