@@ -20,7 +20,29 @@ foreach($needle in @('GetHostAddresses','127.0.0.1','Cert:\CurrentUser\My','Cert
 }
 if(($s+$c) -match 'Cert:\\LocalMachine|Register-ScheduledTask|Set-ScheduledTask|ServerCertificateValidationCallback\s*=|\s-SkipCertificateCheck\b'){throw 'TLS fixture must not bypass verification or touch task/system trust.'}
 if($s.IndexOf('restricted to an explicitly dispatched disposable GitHub-hosted Windows job') -gt $s.IndexOf('[IO.File]::WriteAllBytes($hosts,$updated)') -or
-   -not $s.Contains('[IO.File]::WriteAllBytes($hosts,$original)') -or -not $s.Contains('Remove-NetFirewallRule -Name $firewallName') -or -not $s.Contains('127.0.0.2-255.255.255.255')){throw 'Disposable hosts exact restoration missing.'}
+   -not $s.Contains('[IO.File]::WriteAllBytes($hosts,$original)') -or -not $s.Contains('Remove-NetFirewallRule -Name $firewallName') -or -not $s.Contains('128.0.0.0/2') -or -not $s.Contains('2000::/3')){throw 'Disposable hosts exact restoration missing.'}
+# Validate the exact IPv4 routable-address complement mathematically,
+# without calling firewall APIs or changing the local network.
+$match=[regex]::Match($s,'(?m)[$]v4=@\(([^)]+)\)')
+if(-not $match.Success){throw 'Fixed IPv4 list missing.'}
+$prefixes=@([regex]::Matches($match.Groups[1].Value,"'([^']+)'")|ForEach-Object {$_.Groups[1].Value})
+$ranges=@(foreach($p in $prefixes){
+    $parts=$p.Split('/');$ip=[Net.IPAddress]::Parse($parts[0]);$bits=[int]$parts[1]
+    if($ip.AddressFamily -ne [Net.Sockets.AddressFamily]::InterNetwork -or $bits -lt 1 -or $bits -gt 32){throw 'Invalid IPv4 CIDR.'}
+    $bytes=$ip.GetAddressBytes();$first=([long]$bytes[0]*16777216)+([long]$bytes[1]*65536)+([long]$bytes[2]*256)+$bytes[3]
+    $size=[long][Math]::Pow(2,32-$bits)
+    if($first%$size){throw 'Unaligned IPv4 CIDR.'}
+    [pscustomobject]@{First=$first;Last=($first+$size-1)}
+})
+$ranges=@($ranges|Sort-Object First)
+$next=[long]16777216
+foreach($range in $ranges){
+    if($next -eq 2130706432){$next=2147483648}
+    if($range.First -ne $next){throw 'IPv4 routable complement gap or overlap.'}
+    $next=$range.Last+1
+}
+if($next -ne 3758096384){throw 'IPv4 routable complement incomplete.'}
+if($s -match '127\.0\.0\.0/8|::/0'){throw 'Loopback or invalid wildcard accidentally included.'}
 Add-Type -Path (Join-Path $PSScriptRoot 'NoJobTlsFixture.cs')
 $hostName='fixture.test:12345';$token='a'*43;$body='{"ready":false,"allowed":[]}'
 $crlf=[string][char]13+[char]10
