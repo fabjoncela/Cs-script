@@ -6,6 +6,7 @@ on:
       - '.github/workflows/cafe-core-github-promote.yml'
       - '.github/workflows/cafe-home-github-promote.yml'
       - 'launcher/managed/**'
+      - 'launcher/control-center/**'
       - 'home-remote/managed/**'
       - 'home-remote/HomeRemote.ps1'
       - 'home-remote/start-broker-review/Open-CafeHomeStarterPilotSettings.ps1'
@@ -31,6 +32,9 @@ jobs:
         shell: powershell
         run: |
           $ErrorActionPreference='Stop'
+          & ./launcher/control-center/Test-CafeControlCenter.ps1
+          & ./launcher/control-center/Test-CafeControlCenterInstall.ps1
+          & ./launcher/control-center/Test-CafeControlCenterBinding.ps1
           & ./launcher/managed/Test-CafeManagedGitHubReleaseLocator.ps1
           & ./launcher/managed/Test-CafeHomePromotionApproval.ps1
           & ./launcher/managed/Test-CafeHomePromotionPublisher.ps1
@@ -264,6 +268,38 @@ jobs:
         with:
           name: cafe-github-home-controller-not-activated
           path: ${{ runner.temp }}/CafeGitHubHomeController/*
+          retention-days: 7
+          if-no-files-found: error
+      - name: Build exact Control Center companion from reviewed source
+        shell: powershell
+        run: |
+          $ErrorActionPreference='Stop'
+          $out=Join-Path $env:RUNNER_TEMP 'CafeControlCenter'
+          $candidate=& ./launcher/control-center/New-CafeControlCenterCandidate.ps1 -OutputDirectory $out
+          if($candidate.Status -cne 'NeedsGitHubAttestation'){throw 'Unexpected Control Center candidate.'}
+      - name: Attest exact Control Center companion
+        id: center-proof
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-path: ${{ runner.temp }}/CafeControlCenter/CafeControlCenter.ps1
+      - name: Verify exact companion proof
+        shell: powershell
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CENTER_PROOF: ${{ steps.center-proof.outputs.bundle-path }}
+        run: |
+          $ErrorActionPreference='Stop'
+          $out=Join-Path $env:RUNNER_TEMP 'CafeControlCenter'
+          $asset=Join-Path $out 'CafeControlCenter.ps1'
+          $proof=Join-Path $out 'control-center-proof.jsonl'
+          Copy-Item -LiteralPath $env:CENTER_PROOF -Destination $proof -ErrorAction Stop
+          & gh attestation verify $asset --bundle $proof --repo 'fabjoncela/Cs-script' --signer-workflow 'fabjoncela/Cs-script/.github/workflows/cafe-managed-github-release.yml' --signer-digest $env:GITHUB_SHA --source-ref $env:GITHUB_REF --source-digest $env:GITHUB_SHA --cert-oidc-issuer 'https://token.actions.githubusercontent.com' --predicate-type 'https://slsa.dev/provenance/v1' --deny-self-hosted-runners --hostname github.com
+          if($LASTEXITCODE){throw 'Control Center proof rejected.'}
+      - name: Retain verified Control Center candidate separately
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: cafe-control-center-review-not-installed
+          path: ${{ runner.temp }}/CafeControlCenter/*
           retention-days: 7
           if-no-files-found: error
       - name: Retain only verified review inputs

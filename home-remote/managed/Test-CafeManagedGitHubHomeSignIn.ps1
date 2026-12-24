@@ -702,6 +702,12 @@ function Call-Home($Origin,$Token,$Route,$Payload){
         try{$null=Read-CafeHomeSignInJournal $context $policy}catch{$caught=$true}
         if(-not $caught){throw 'Altered recovery record was accepted.'}
     } $tmp $file
+    $priorMode=$env:CAFE_LAUNCHER_TEST_MODE
+    try{
+        $env:CAFE_LAUNCHER_TEST_MODE='1'
+        $owner=[Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+        if((Request-CafeCommittedGitHubHomeLocalStart -PairedUserSid $owner -AuthenticatedControllerSha256 ('0'*64) -ExplicitConsent -Confirm:$false) -cne 'ManagedStartNotAuthorized'){throw 'Control Center startup fixture reached native route.'}
+    }finally{$env:CAFE_LAUNCHER_TEST_MODE=$priorMode}
     'PASS: protected Windows sign-in recovery record and exact-route conflict detection; no task changed.'
 }finally{
     [IO.File]::Delete($file)

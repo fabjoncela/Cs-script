@@ -11,7 +11,7 @@ del /q "%CAFE_RESTART_SIGNAL%" >nul 2>&1
 exit /b
 
 # POWERSHELL_GUI
-# Additional implementation notes: launcher/managed/PORTABLE-BAT-NOTES.md.
+# Notes: launcher/managed/PORTABLE-BAT-NOTES.md.
 # CAFE_RELEASE=2026.12.24.2
 # CAFE_HOME_REMOTE_V1
 # CAFE_MANAGED_LAUNCH_V1
@@ -22,8 +22,6 @@ exit /b
 # CAFE_WEB_DO_ALL_LOGFC_V1
 
 # BEGIN CAFE PORTABLE MANAGED REDIRECT
-# An ordinary BAT update grants no first-enrollment authority. Only a
-# pre-existing, current-user protected entry binding may redirect the desktop.
 function Assert-CafeRedirectPath([string]$Path,[bool]$Directory,[bool]$MissingAllowed=$false) {
     if($Path -notmatch '^[A-Za-z]:\\[^:\r\n<>|*?"]+$' -or [IO.Path]::GetFullPath($Path) -ine $Path -or
        ([IO.DriveInfo]::new([IO.Path]::GetPathRoot($Path))).DriveType -ne [IO.DriveType]::Fixed){
@@ -70,8 +68,6 @@ function Get-CafeInstalledRedirect([string]$Root,[string]$Owner){
     $homeMarker=Join-Path $Root 'github-home-active.v1'
     $core=Join-Path $Root 'github-core-portable-redirect.v1'
     $coreState=Join-Path $Root 'github-core-state.v1'
-    # Do not open the portable GUI during an interrupted/active handoff, even
-    # if the committed receipt has not yet been recovered.
     foreach($barrier in @('github-home-handoff.pending','github-home-controller-rebind.v2','desktop-handoff-in-doubt.json','desktop-local-in-doubt.lock')){
         if(Test-CafeRedirectMarker (Join-Path $Root $barrier)){throw 'Cafe managed maintenance or recovery is pending.'}
     }
@@ -124,8 +120,6 @@ function Get-CafeInstalledRedirect([string]$Root,[string]$Owner){
     }finally{if($entry){$entry.Dispose()};if($receipt){$receipt.Lease.Dispose()}}
 }
 function Start-CafeInstalledRedirectRoute($Route) {
-    # Launch the held managed entry, not a mutable .lnk, not a path selected
-    # by the phone, and not the old portable payload.
     if($Route.Family -ceq 'Home'){
         Start-Process -FilePath $Route.Path -ArgumentList '--home-desktop' -WorkingDirectory ([IO.Path]::GetDirectoryName($Route.Path)) -WindowStyle Normal -Wait -ErrorAction Stop
     }elseif($Route.Family -ceq 'Core'){
@@ -148,8 +142,6 @@ function Invoke-CafeInstalledRedirect {
         Start-CafeInstalledRedirectRoute $route
         return $true
     }catch{
-        # A binding was present but unreadable/mismatched: never open an
-        # unverified portable fallback on a managed account.
         Add-Type -AssemblyName System.Windows.Forms
         [void][Windows.Forms.MessageBox]::Show('Managed Cafe could not be opened from this BAT. Use your official Desktop Cafe shortcut or the approved repair. No portable copy was opened.','Cafe')
         return $true
@@ -1073,7 +1065,6 @@ function Open-MousePointerOptions {
     Start-Process -FilePath "$env:windir\System32\control.exe" -ArgumentList "main.cpl,,2"
 }
 
-# Windows API for mouse settings
 if (-not ("FabMouseNative" -as [type])) {
     Add-Type @"
 using System;
@@ -1308,7 +1299,6 @@ function Test-CafeHomeCS2Session {
 function Open-NvidiaControlPanel {
     param([switch]$ReturnStatus,[switch]$HomeRemoteGamingGuard)
     Write-Log "Opening NVIDIA Control Panel (open-only; it does not itself apply requested options)."
-    # Traditional desktop installation
     $paths = @(
         "$env:ProgramFiles\NVIDIA Corporation\Control Panel Client\nvcplui.exe",
         "${env:ProgramFiles(x86)}\NVIDIA Corporation\Control Panel Client\nvcplui.exe",
@@ -1326,7 +1316,6 @@ function Open-NvidiaControlPanel {
         }
     }
 
-    # Microsoft Store / packaged app
     try {
         $app = Get-StartApps -ErrorAction Stop |
             Where-Object { $_.Name -match "NVIDIA Control Panel" } |
@@ -1344,7 +1333,6 @@ function Open-NvidiaControlPanel {
 
     if($ReturnStatus){return $false}
 
-    # Last fallback
     Write-Log "NVIDIA Control Panel executable/app not found; opening Store listing." "WARN"
     Start-Process "ms-windows-store://pdp/?ProductId=9NF8H0H7WMLT"
 }
@@ -3609,7 +3597,6 @@ function Get-SteamLibraryRoots {
     } catch {}
 
     foreach ($drive in (Get-PSDrive -PSProvider FileSystem -ErrorAction SilentlyContinue)) {
-        # Do not probe disconnected mapped/network drives during startup.
         if(($drive.DisplayRoot -and [string]$drive.DisplayRoot -match '^\\\\') -or
            ([string]$drive.Root -match '^\\\\')){continue}
         foreach ($folderName in @('SteamLibrary', 'Steam', 'Games\SteamLibrary', 'Games\Steam')) {
@@ -3631,7 +3618,6 @@ function Get-SteamLibraryRoots {
         if (-not (Test-Path -LiteralPath $vdf -PathType Leaf)) { continue }
         try {
             $raw = Get-Content -LiteralPath $vdf -Raw -ErrorAction Stop
-            # New format: "path" "D:\\SteamLibrary". Old: "1" "D:\\SteamLibrary".
             $matches = [regex]::Matches($raw, '(?m)^\s*"(?:path|\d+)"\s+"([^"\r\n]+)"')
             foreach ($match in $matches) {
                 $root = $match.Groups[1].Value.Replace('\\', '\').Replace('/', '\').TrimEnd('\')
@@ -4395,7 +4381,6 @@ function Test-CafeHomeManagedWorkerBinding {
     }catch{return $false}
 }
 
-# Local Home Remote worker; separate from the existing cafe web protocol.
 if($env:CAFE_HOME_ACTION){
     if($env:CAFE_WEB_ACTION -or $env:CAFE_HOME_PLAY_V2_ACTION){exit 24}
     try{
@@ -4426,7 +4411,6 @@ if($env:CAFE_HOME_ACTION){
                 exit 21
             }
             'detect-pc' {
-                # Home Remote returns only Steam presence, not the full web inventory.
                 if(Get-SteamExecutable){exit 22}
                 exit 23
             }
@@ -12845,7 +12829,6 @@ function Invoke-GamingProfile {
         if ($ProfileName -eq 'FabMode' -and [string]::IsNullOrWhiteSpace($profileCfgUrl)) {
             $profileCfgUrl = $script:FabCfgCloudUrl
         }
-        # Profile Apply installs its CFG without editing any Steam launch options.
         $steps += @{ Name = "Install CS2 $profileCfgName"; Action = {
             if($WebAction){
                 if(-not (Test-CafeWebPinnedActionTarget -SteamUserId $WebSteamUserId -SteamPath $WebSteamPath -CfgDirectory $WebCfgDirectory)){
@@ -13686,7 +13669,6 @@ function Invoke-CafeWebPlayExec {
 }
 
 function Get-CafeDoAllSteamClientState {
-    # ActiveUser can remain cached in the registry after Steam exits.
     $self=[Diagnostics.Process]::GetCurrentProcess()
     try{$session=$self.SessionId}finally{$self.Dispose()}
     $clients=@(Get-Process -Name 'steam' -ErrorAction SilentlyContinue)
@@ -14314,7 +14296,6 @@ function Invoke-GraphicsOnly {
     }
 }
 
-# Backward-compatible entry point.
 function Invoke-FabModeFull { Invoke-GamingProfile -ProfileName 'FabMode' }
 
 $script:ProfileAccentColors=@{
@@ -14345,7 +14326,7 @@ $script:DashboardPalette=@{
     LogBackground=[System.Drawing.Color]::FromArgb(10,14,20)
     LogText=[System.Drawing.Color]::FromArgb(196,214,226)
 }
-# Modern CafeLauncher dashboard. Profile actions remain separate and independently callable.
+# Modern CafeLauncher dashboard.
 $script:DashboardConstructionTimingId=Start-CafeTimingOperation -Type 'Local' -Name 'Dashboard construction' -Group Startup
 $script:DashboardLayoutTimingId=Start-CafeTimingOperation -Type 'Local' -Name 'Dashboard layout' -Group Startup
 $form=New-Object System.Windows.Forms.Form
@@ -14575,8 +14556,27 @@ if($script:GitHubRateLimitSnapshot){
         -Limit ([string]$script:GitHubRateLimitSnapshot.Limit)
 }
 
+# BEGIN SHARED CONTROL CENTER HOST
+function Open-CafePinnedControlCenter($Actions){
+ $p=Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) 'CafeLauncher\ControlCenter\CafeControlCenter.ps1'
+ for($a=$p;$a;$a=[IO.Path]::GetDirectoryName($a)){
+  if([IO.File]::GetAttributes($a) -band [IO.FileAttributes]::ReparsePoint){throw 'Redirected Control Center.'}
+ }
+ $f=[IO.File]::OpenRead($p)
+ try{
+  if($f.Length -lt 1 -or $f.Length -gt 128KB){throw 'Invalid Control Center size.'}
+  $rd=[IO.StreamReader]::new($f,[Text.UTF8Encoding]::new($false,$true),$false)
+  try{$s=$rd.ReadToEnd().Replace(([string][char]13+[char]10),[string][char]10)}finally{$rd.Dispose()}
+ }finally{$f.Dispose()}
+ $sha=[Security.Cryptography.SHA256]::Create()
+ try{$h=[BitConverter]::ToString($sha.ComputeHash([Text.Encoding]::UTF8.GetBytes($s))).Replace('-','').ToLowerInvariant()}finally{$sha.Dispose()}
+ if($h -cne 'c57dc1dbdb5dca0768ff760bc5560cc9d2ee181a9cef3ef4288371d0f4210ff9'){throw 'Unverified Control Center.'}
+ & ([scriptblock]::Create($s)) -LocalActions $Actions
+}
+# END SHARED CONTROL CENTER HOST
+
 function Get-CafeHomeRemotePackageHash {
-    return 'fdccc9d7054e1bcc14ba28470bf3f91c84c70f4a8484a89cae2c8c9b51b334ec'
+    return '75c1aaf6b85f39bfe2644e69e8245e10338643cc5637d5c63ab3d75a586874c5'
 }
 
 function Open-CafeHomeRemoteSettings {
@@ -14899,6 +14899,21 @@ $script:CafeManagedHomeStarterButton.Add_Click({
     if(Test-CafeManagedStarterSettingsAvailable){Show-CafeManagedHomeStarterSettings ($script:FaceitSettingsTab.FindForm())}
 })
 $settingsScroll.Controls.Add($script:CafeManagedHomeStarterButton)
+
+$cc=[Windows.Forms.Button]::new()
+$cc.Text='Control Center'
+$cc.Enabled=-not $script:CafeLauncherTestMode
+Style-CafeDashboardButton -Button $cc
+$cc.Add_Click({
+ try{
+  $a=@{}
+  if($script:CafeHomeRemoteButton.Enabled){$a.HomeSettings={$script:CafeHomeRemoteButton.PerformClick()}}
+  if($script:CafeManagedHomeStarterButton.Visible){$a.StarterSettings={$script:CafeManagedHomeStarterButton.PerformClick()}}
+  if($managedUpdateButton.Visible){$a.UpdateCafe={$managedUpdateButton.PerformClick()}.GetNewClosure()}
+  Open-CafePinnedControlCenter $a
+ }catch{[void][Windows.Forms.MessageBox]::Show('Install the verified Control Center first.','Cafe')}
+})
+$settingsScroll.Controls.Add($cc)
 
 # CAFE_GITHUB_HOME_STARTER_SETTINGS_PAYLOAD
 
@@ -15417,7 +15432,6 @@ New-Tile "Check for Updates" 16 { Check-CafeLauncherUpdates -Manual -Window $for
 New-Tile "Exit" 17 { $form.Close() }
 New-Tile "Startup & API Timings" 19 { Show-CafeStartupApiTimings }
 Complete-CafeTimingOperation -Id $script:DashboardToolsTilesTimingId -Outcome 'Success'
-# Editable DPI input replaces the fixed-800 live button in tile 18.
 $script:DashboardDpiControlsTimingId=Start-CafeTimingOperation -Type 'Local' -Name 'Manual DPI controls' -Group Startup
 $manualDpiPanel=New-Object System.Windows.Forms.Panel
 $manualDpiPanel.Size=New-Object System.Drawing.Size(198,58)
@@ -15474,7 +15488,7 @@ $script:ManualDpiInput.Add_KeyDown({
 })
 $toolsFlow.Controls.Add($manualDpiPanel)
 Complete-CafeTimingOperation -Id $script:DashboardDpiControlsTimingId -Outcome 'Success'
-# New-Tile "Set DPI 800 (Onboard)" 19 { Invoke-LogitechDpiButton -Onboard } # disabled until hardware tested
+# New-Tile "Set DPI 800 (Onboard)" 19
 
 
 $script:DashboardLogControlsTimingId=Start-CafeTimingOperation -Type 'Local' -Name 'LIVE LOGS controls' -Group Startup
@@ -15732,7 +15746,7 @@ $form.Add_FormClosed({
     }
     if($script:LogBoldFont){$script:LogBoldFont.Dispose();$script:LogBoldFont=$null}
 })
-# PC detection remains available on demand through the existing Detect PC tool.
+# PC detection remains available on demand
 $script:StartupInventoryRunning=$false
 $script:StartupOverlay=$null
 $script:StartupOverlayLabel=$null

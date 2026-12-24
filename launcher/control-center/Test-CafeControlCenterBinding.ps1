@@ -1,0 +1,88 @@
+#Requires -Version 5.1
+$ErrorActionPreference='Stop'
+Set-StrictMode -Version Latest
+. (Join-Path $PSScriptRoot 'CafeControlCenter.ps1') -NoShow
+function Check($ok,$msg){if(-not $ok){throw $msg}}
+$tmp=[IO.Path]::GetFullPath([IO.Path]::GetTempPath()).TrimEnd('\')
+$name='CafeCenterBindingFixture-'+[Guid]::NewGuid().ToString('N')
+$root=Join-Path $tmp $name
+$center=Join-Path $root 'ControlCenter'
+$null=[IO.Directory]::CreateDirectory($center)
+$held=$null
+try{
+    $utf=[Text.UTF8Encoding]::new($false)
+    $src=Join-Path $root 'Fixture.cs'
+    $mod=Join-Path $root 'CafeManagedGitHubHomeSignIn.psm1'
+    $dep=Join-Path $root 'CafeFixture.psm1'
+    $exe=Join-Path $root ('CafeControlCenterBindingFixture-'+[Guid]::NewGuid().ToString('N')+'.exe')
+    [IO.File]::WriteAllText($src,'public class Fixture { public static void Main(){ throw new System.Exception("Never execute image"); } }',$utf)
+    $fixture=@"
+function Open-CafeCommittedGitHubHomeAtSignIn {
+    param(`$PairedUserSid,`$AuthenticatedControllerSha256,[switch]`$InspectOnly)
+    if(-not `$InspectOnly){throw 'Wrong operation'}
+    `$b=[pscustomobject]@{Status='BootRuntimeVerifiedHeld';ControllerReview=`$false;StillOwnsRoute={`$true}}
+    `$b|Add-Member ScriptMethod Dispose {}
+    return `$b
+}
+function Request-CafeCommittedGitHubHomeLocalStart {
+    [CmdletBinding(SupportsShouldProcess)]param(`$PairedUserSid,`$AuthenticatedControllerSha256,[switch]`$ExplicitConsent)
+    if(-not `$ExplicitConsent){throw 'No consent'}
+    return 'ManagedStartRequested'
+}
+function Invoke-CafeCommittedGitHubHomeDesktop {
+    param(`$PairedUserSid,`$AuthenticatedControllerSha256)
+    if([Threading.Thread]::CurrentThread.ApartmentState -ne 'STA'){throw 'Not STA'}
+    return 'Closed'
+}
+Export-ModuleMember -Function *
+"@
+    [IO.File]::WriteAllText($mod,$fixture,$utf)
+    [IO.File]::WriteAllText($dep,'# inert fixture',$utf)
+    $csc=Join-Path ([Environment]::GetFolderPath([Environment+SpecialFolder]::Windows)) 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
+    $null=& $csc /nologo /target:exe ("/out:"+$exe) ("/resource:"+$mod+",CafeHomeController.CafeManagedGitHubHomeSignIn.psm1") ("/resource:"+$dep+",CafeHomeController.CafeFixture.psm1") $src
+    Check ($LASTEXITCODE -eq 0 -and [IO.File]::Exists($exe)) 'Fixture build failed.'
+    $held=[IO.FileStream]::new($exe,'Open','Read','Read')
+    $digest=Get-CafeCenterExactDigest $held 8MB
+    $identity=[Security.Principal.WindowsIdentity]::GetCurrent()
+    try{$owner=$identity.User.Value}finally{$identity.Dispose()}
+    $trust=@{Held=$held;Controller=$digest;Owner=$owner}
+    Check ((Invoke-CafeCenterControllerModules $trust $root Inspect) -ceq 'CommittedHomeVerified') 'Verified reflection-only fixture did not inspect.'
+    $r=Invoke-CafeCenterControllerModules $trust $root Start;Check ($r -ceq 'BindingRequired') ('Missing binding result: '+$r)
+    [IO.File]::WriteAllText((Join-Path $center 'home-control.v1'),'opaque fixture marker',$utf)
+    Check ((Invoke-CafeCenterControllerModules $trust $root Start) -ceq 'ManagedStartRequested') 'Fixed Start fixture failed.'
+    Check ((Invoke-CafeCenterControllerModules $trust $root Open) -ceq 'Closed') 'Fixed STA Open fixture failed.'
+    $trust.Controller='0'*64
+    Check ((Invoke-CafeCenterControllerModules $trust $root Start) -ceq 'ControllerNotVerified') 'Modified digest accepted.'
+    Check (@([IO.Directory]::GetDirectories($center)).Count -eq 0) 'Private resource staging remained after operation.'
+    [IO.File]::WriteAllText((Join-Path $root 'DeviceSettings.json'),'{"Environment":"InternetCafe"}',$utf)
+    Check ((Get-CafeCenterStandaloneActions $root).Count -eq 0) 'Regular mode enabled Home controls.'
+    # DPAPI receipt is current-user + exact installed image + current pair.
+    $principal=[Security.Principal.WindowsPrincipal]::new([Security.Principal.WindowsIdentity]::GetCurrent())
+    if([Environment]::UserInteractive -and [Diagnostics.Process]::GetCurrentProcess().SessionId -ne 0 -and -not $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)){
+        $remote=Join-Path $root 'HomeRemote';$entry=Join-Path $root 'Managed\entry'
+        $null=[IO.Directory]::CreateDirectory($remote);$null=[IO.Directory]::CreateDirectory($entry)
+        $installed=Join-Path $entry 'CafeManagedUpdateHost.exe'
+        [IO.File]::Copy($exe,$installed)
+        [IO.File]::WriteAllText((Join-Path $root 'DeviceSettings.json'),'{"Environment":"HomePC"}',$utf)
+        $pairFile=Join-Path $remote 'Device.json'
+        [IO.File]::WriteAllText($pairFile,'opaque fixture pairing',$utf)
+        $pair=Get-CafeCenterPairTag $root
+        $r=[ordered]@{schema=1;owner=$owner;scope='verified-local-home-controls';controller=$digest;pair=$pair}
+        Add-Type -AssemblyName System.Security
+        $sealed=[Security.Cryptography.ProtectedData]::Protect($utf.GetBytes((ConvertTo-Json $r -Compress)),(Get-CafeCenterBindingEntropy $root),[Security.Cryptography.DataProtectionScope]::CurrentUser)
+        [IO.File]::WriteAllBytes((Join-Path $center 'home-control.v1'),$sealed)
+        $bound=Get-CafeCenterBoundHomeTrust $root
+        Check ($bound -and $bound.Controller -ceq $digest) 'Expected current-user binding rejected.'
+        $bound.Held.Dispose()
+        [IO.File]::AppendAllText($pairFile,'changed')
+        Check (-not (Get-CafeCenterBoundHomeTrust $root)) 'Changed pair remained authorized.'
+        [IO.File]::WriteAllText($pairFile,'opaque fixture pairing',$utf)
+        [IO.File]::AppendAllText($installed,'changed')
+        Check (-not (Get-CafeCenterBoundHomeTrust $root)) 'Controller replacement remained authorized.'
+    }
+    'PASS: private resource extraction, exact bound digest, fixed Start/Open adapter, STA, regular isolation, stage cleanup; no real task or process started.'
+}finally{
+    if($held){$held.Dispose()}
+    $item=Get-Item -LiteralPath $root -ErrorAction SilentlyContinue
+    if($item -and $item.Name -ceq $name -and $item.Parent.FullName.TrimEnd('\') -ieq $tmp -and ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) -eq 0){Remove-Item -LiteralPath $item.FullName -Recurse -Force}
+}
