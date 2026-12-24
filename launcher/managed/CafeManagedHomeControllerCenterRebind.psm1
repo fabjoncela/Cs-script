@@ -92,7 +92,7 @@ function Stage-CafeCenterRebindV3([string]$Root,[IO.FileStream]$Handoff,[IO.File
         $targets=Get-CafeCenterRebindV3Targets $Root
         $journal=Join-Path $Root 'github-home-controller-rebind.v3'
         $marker=Join-Path $Root 'github-home-handoff.pending'
-        foreach($path in @($journal,$marker,(Join-Path $Root 'github-home-controller-rebind.v2'))){
+        foreach($path in @($journal,$marker,(Join-Path $Root 'github-home-controller-rebind.v2'),(Join-Path $Root 'github-home-controller-rebind.v4'))){
             & $script:Core {param($f) Assert-CafeManagedPath $f -MayBeMissing} $path
             if([IO.File]::Exists($path)){return 'V3RecoveryRequired'}
         }
@@ -405,5 +405,277 @@ function Open-CafeCenterV3BootReview([string]$Root,[IO.FileStream]$Handoff,[stri
         return @{Review=$review;CenterLock=$center;Owner=$Owner;Pair=$Pair;Route=$Route;Controller=$Controller}
     }catch{return}
     finally{if(-not $keep -and $center){$center.Dispose()}}
+}
+# V4 strict slot review transaction. One additional protected selection and
+# one consumed compatibility receipt accompany the six original targets.
+# No native activation caller exists. V3 still refuses strict plans.
+function Get-CafeCenterV4Targets([string]$Root){
+    $area=[IO.Path]::GetDirectoryName($Root)
+    return @(Get-CafeCenterRebindV3Targets $Root)+@((Join-Path $area 'ControlCenter\independent-selection.v1'),(Join-Path $area 'ControlCenter\home-auto-compatibility.v2'))
+}
+function Get-CafeCenterV4Entropy([string]$Root,[string]$Owner,[string]$Kind){
+    $area=Join-Path ([IO.Path]::GetDirectoryName($Root)) 'ControlCenter'
+    $domain=switch -CaseSensitive ($Kind){'Selection'{'CafeControlCenterIndependentSelection-v1'}; 'Approval'{'CafeControlCenterAutoCompatibility-v2'}; 'Journal'{'CafeHomeControllerRebind-v4'}; default{throw 'Unknown protected record.'}}
+    return ,$script:Utf8.GetBytes($domain+'|'+$area.ToUpperInvariant()+'|'+$Owner)
+}
+function Protect-CafeCenterV4([string]$Root,[string]$Owner,[string]$Kind,$Object){
+    return ,([Security.Cryptography.ProtectedData]::Protect($script:Utf8.GetBytes((ConvertTo-Json -InputObject $Object -Compress -Depth 12)),(Get-CafeCenterV4Entropy $Root $Owner $Kind),[Security.Cryptography.DataProtectionScope]::CurrentUser))
+}
+function Read-CafeCenterV4([string]$Root,[string]$Owner,[string]$Kind,[byte[]]$Sealed){
+    $bytes=[Security.Cryptography.ProtectedData]::Unprotect($Sealed,(Get-CafeCenterV4Entropy $Root $Owner $Kind),[Security.Cryptography.DataProtectionScope]::CurrentUser)
+    try{return (ConvertFrom-Json -InputObject ($script:Utf8.GetString($bytes)))}finally{[Array]::Clear($bytes,0,$bytes.Length)}
+}
+function Test-CafeCenterV4Fields($Object,[string[]]$Names){
+    if($Object -is [Collections.IDictionary]){$fields=@($Object.Keys)}elseif($Object -is [pscustomobject]){$fields=@($Object.PSObject.Properties.Name)}else{return $false}
+    if($fields.Count -ne $Names.Count){return $false}
+    foreach($field in $fields){if($field -cnotin $Names){return $false}}
+    return $true
+}
+function Get-CafeCenterV4Limit([int]$Index){if($Index -eq 0){return 8MB};if($Index -ge 6){return 64KB};if($Index -ge 4){return 8KB};return 1MB}
+function Test-CafeCenterV4Selection($Selection,$Approved,[string]$Owner,[string]$Binding){
+    try{
+        if(-not(Test-CafeCenterV4Fields $Selection @('schema','scope','owner','mode','verifier','root','active','previous','previousShortcut','high','binding','shortcut','pending')) -or
+           $Selection.schema -ne 1 -or $Selection.scope -cne 'CafeControlCenterIndependentSelection' -or $Selection.owner -cne $Owner -or
+           $Selection.mode -cne 'Home' -or $Selection.binding -cne $Binding -or $null -ne $Selection.pending -or
+           $Selection.verifier -cnotmatch '\A[a-f0-9]{64}\z' -or $Selection.root -cnotmatch '\A[a-f0-9]{64}\z' -or
+           $Selection.shortcut -cnotmatch '\A[a-f0-9]{64}\z' -or [version]$Selection.high -lt [version]$Selection.active.version){return $false}
+        $a=$Selection.active;$c=$Approved.selectedCompanion
+        if(-not(Test-CafeCenterV4Fields $a @('family','version','source','companion','proof')) -or
+           $a.family -cne 'ControlCenter' -or $a.version -cne $c.version -or $a.source -cne $c.source -or $a.companion -cne $c.sha256 -or $a.proof -cne $c.proofSha256){return $false}
+        if($Selection.previous){
+            $old=$Selection.previous
+            if(-not(Test-CafeCenterV4Fields $old @('family','version','source','companion','proof')) -or $old.family -cnotin @('Home','ControlCenter') -or
+               $old.source -cnotmatch '\A[a-f0-9]{40}\z' -or $old.companion -cnotmatch '\A[a-f0-9]{64}\z' -or $old.proof -cnotmatch '\A[a-f0-9]{64}\z' -or
+               [version]$old.version -gt [version]$Selection.high -or $Selection.previousShortcut -cnotmatch '\A[a-f0-9]{64}\z' -or $Selection.previousShortcut -ceq $Selection.shortcut){return $false}
+        }elseif($Selection.previousShortcut){return $false}
+        return $true
+    }catch{return $false}
+}
+function New-CafeCenterV4Plan([string]$Root,[IO.FileStream]$Handoff,[IO.FileStream]$Center,[string]$Owner,[string]$Pair,[string]$Route,
+    [string]$Previous,$FourTargetPlan,$VerifiedCandidate,$VerifiedCompanion,[scriptblock]$Gate){
+    try{
+        $six=New-CafeCenterV3Plan $Root $Handoff $Center $Owner $Pair $Route $Previous $FourTargetPlan $VerifiedCandidate $VerifiedCompanion $Gate
+        if(-not $six -or -not $six.CompatibilityPersistenceRequired){return}
+        $paths=Get-CafeCenterV4Targets $Root
+        $selectionBytes=Read-CafeCenterV3Bytes $paths[6] 64KB;$approvalBytes=Read-CafeCenterV3Bytes $paths[7] 64KB
+        $selectionHash=Get-CafeCenterV3Digest $selectionBytes;$approvalHash=Get-CafeCenterV3Digest $approvalBytes
+        $selection=Read-CafeCenterV4 $Root $Owner Selection $selectionBytes
+        $approval=Read-CafeCenterV4 $Root $Owner Approval $approvalBytes
+        $external=$VerifiedCompanion.Compatibility
+        if(-not(Test-CafeCenterV4Fields $approval @('Status','Schema','owner','pair','previousController','binding','capabilities','controllerIdentity','selectedCompanion','selectionSha256','legacyCanonicalSha256')) -or
+           $approval.Status -cne 'IndependentControllerCompanionCompatibilityVerifiedHeld' -or $approval.Schema -ne 2 -or
+           $approval.owner -cne $Owner -or $approval.pair -cne $Pair -or $approval.previousController -cne $Previous -or
+           $approval.binding -cne $six.Before[4] -or $approval.capabilities -cne $six.Capabilities -or $approval.selectionSha256 -cne $selectionHash -or
+           $approval.legacyCanonicalSha256 -cnotmatch '\A[a-f0-9]{64}\z' -or
+           -not(Test-CafeCenterV4Fields $approval.controllerIdentity @('version','source','sha256','proofSha256','inventoryProfile','inventorySha256')) -or
+           -not(Test-CafeCenterV4Fields $approval.selectedCompanion @('family','version','source','sha256','proofSha256'))){return}
+        foreach($name in @('version','source','sha256','proofSha256','inventoryProfile','inventorySha256')){
+            if($approval.controllerIdentity.$name -cne $external.controllerIdentity.$name){return}
+        }
+        foreach($name in @('family','version','source','sha256','proofSha256')){if($approval.selectedCompanion.$name -cne $external.selectedCompanion.$name){return}}
+        if($VerifiedCompanion.CompatibilityReceiptSha256 -cne $approvalHash -or $VerifiedCompanion.SelectionReceiptSha256 -cne $selectionHash -or
+           -not(Test-CafeCenterV4Selection $selection $approval $Owner $six.Before[4])){return}
+        $legacy=Join-Path ([IO.Path]::GetDirectoryName($Root)) 'ControlCenter\CafeControlCenter.ps1'
+        if((Get-CafeCenterV3Digest (Read-CafeCenterV3Bytes $legacy 128KB)) -cne $approval.legacyCanonicalSha256){return}
+        # Same companion selection, same capabilities; change only binding.
+        # The separate exact candidate approval is consumed, not repinned
+        # into another controller's consent.
+        $selection.binding=Get-CafeCenterV3Digest $six.Replacement[4]
+        $selected=Protect-CafeCenterV4 $Root $Owner Selection $selection
+        $approval.Status='ConsumedControllerCompanionCompatibility'
+        $approval|Add-Member NoteProperty resultBinding $selection.binding
+        $approval|Add-Member NoteProperty resultSelection (Get-CafeCenterV3Digest $selected)
+        $consumed=Protect-CafeCenterV4 $Root $Owner Approval $approval
+        $before=@($six.Before)+@($selectionHash,$approvalHash)
+        $after=@($six.Replacement);$after+=,([byte[]]$selected);$after+=,([byte[]]$consumed)
+        return @{Status='StrictV4ReviewPlanOnly';Owner=$Owner;Pair=$Pair;Route=$Route;Capabilities=$six.Capabilities;
+            Compatibility=@{legacy=$approval.legacyCanonicalSha256;controller=$approval.controllerIdentity;companion=$approval.selectedCompanion};Before=$before;Replacement=$after}
+    }catch{return}
+}
+function Read-CafeCenterV4Journal([string]$Root,[string]$Owner,[string]$Path){
+    $r=Read-CafeCenterV4 $Root $Owner Journal (Read-CafeCenterV3Bytes $Path 15MB)
+    if(-not(Test-CafeCenterV4Fields $r @('schema','id','owner','pair','route','capabilities','compatibility','items')) -or
+       $r.schema -ne 4 -or $r.id -cnotmatch '\A[a-f0-9]{32}\z' -or $r.owner -cne $Owner -or
+       $r.pair -cnotmatch '\A[a-f0-9]{64}\z' -or -not $r.route -or $r.route.Length -gt 128KB -or
+       $r.capabilities -cne 'Open,Start,Quit,Pause,Resume,MaintenanceEnable,MaintenanceDisable,StartupEnable,StartupDisable,CheckUpdate' -or @($r.items).Count -ne 8){throw 'Invalid strict controller journal.'}
+    $c=$r.compatibility
+    if(-not(Test-CafeCenterV4Fields $c @('legacy','controller','companion')) -or $c.legacy -cnotmatch '\A[a-f0-9]{64}\z' -or
+       -not(Test-CafeCenterV4Fields $c.controller @('version','source','sha256','proofSha256','inventoryProfile','inventorySha256')) -or
+       -not(Test-CafeCenterV4Fields $c.companion @('family','version','source','sha256','proofSha256')) -or
+       $c.controller.sha256 -cne $r.items[0].after -or $c.controller.inventoryProfile -cne 'Auto49' -or $c.controller.inventorySha256 -cne (Get-CafeCenterReviewedInventoryDigest Auto49) -or
+       $c.companion.family -cne 'ControlCenter'){throw 'Invalid strict compatibility journal.'}
+    foreach($identity in @($c.controller,$c.companion)){
+        if($identity.version -cnotmatch '\A[0-9]{4}\.[0-9]{2}\.[0-9]{2}\.[1-9][0-9]{0,8}\z' -or
+           $identity.source -cnotmatch '\A[a-f0-9]{40}\z' -or $identity.sha256 -cnotmatch '\A[a-f0-9]{64}\z' -or $identity.proofSha256 -cnotmatch '\A[a-f0-9]{64}\z'){throw 'Invalid exact journal identity.'}
+    }
+    for($i=0;$i -lt 8;$i++){
+        $item=$r.items[$i]
+        if(-not(Test-CafeCenterV4Fields $item @('before','after','old')) -or $item.before -cnotmatch '\A[a-f0-9]{64}\z' -or $item.after -cnotmatch '\A[a-f0-9]{64}\z'){throw 'Unexpected strict journal target.'}
+        $bytes=[Convert]::FromBase64String($item.old)
+        if($bytes.Length -lt 1 -or $bytes.Length -gt (Get-CafeCenterV4Limit $i) -or (Get-CafeCenterV3Digest $bytes) -cne $item.before){throw 'Strict rollback bytes changed.'}
+    }
+    return $r
+}
+function Get-CafeCenterV4Position([string]$Root,$Review){
+    $paths=Get-CafeCenterV4Targets $Root;$old=0;$new=0
+    for($i=0;$i -lt 8;$i++){
+        $hash=Get-CafeCenterV3Digest (Read-CafeCenterV3Bytes $paths[$i] (Get-CafeCenterV4Limit $i))
+        if($hash -ceq $Review.items[$i].before){$old++}elseif($hash -ceq $Review.items[$i].after){$new++}else{return 'Unknown'}
+    }
+    if($old -eq 8){return 'AllOld'};if($new -eq 8){return 'AllNew'};return 'MixedKnown'
+}
+function Test-CafeCenterV4Gate([string]$Root,$Review,[string]$Owner,[string]$Pair,[string]$Route,[scriptblock]$Gate,[switch]$Restore){
+    try{
+        $ok=& $Gate
+        if($ok -isnot [bool] -or -not $ok -or $Review.owner -cne $Owner -or $Review.pair -cne $Pair -or $Review.route -cne $Route){return $false}
+        $area=[IO.Path]::GetDirectoryName($Root);$c=$Review.compatibility
+        $revoke=Join-Path $area 'HomeRemote\UnpairPending'
+        & $script:Core {param($f) Assert-CafeManagedPath $f -MayBeMissing} $revoke
+        if([IO.File]::Exists($revoke) -or (Get-CafeCenterV3Digest (Read-CafeCenterV3Bytes (Join-Path $area 'HomeRemote\Device.json') 64KB)) -cne $Pair -or
+           (Get-CafeCenterV3Digest (Read-CafeCenterV3Bytes (Join-Path $area 'ControlCenter\CafeControlCenter.ps1') 128KB)) -cne $c.legacy){return $false}
+        # Never require candidate-only proof to restore exact old known
+        # bytes. Neither unknown target data nor changed legacy/pair/route
+        # permits restore; slot and proof files are never rewritten.
+        if($Restore){return $true}
+        $slot=Join-Path $area ('ControlCenter\Slots\'+$c.companion.sha256)
+        $candidateProof=Join-Path $Root ('controller-maintenance-review\'+$c.controller.version+'\controller-proof.jsonl')
+        return ((Get-CafeCenterV3Digest (Read-CafeCenterV3Bytes (Join-Path $slot 'CafeControlCenter.ps1') 128KB)) -ceq $c.companion.sha256 -and
+            (Get-CafeCenterV3Digest (Read-CafeCenterV3Bytes (Join-Path $slot 'control-center-proof.jsonl') 4MB)) -ceq $c.companion.proofSha256 -and
+            (Get-CafeCenterV3Digest (Read-CafeCenterV3Bytes $candidateProof 4MB)) -ceq $c.controller.proofSha256)
+    }catch{return $false}
+}
+function Test-CafeCenterV4Records([string]$Root,$Review,[byte[]]$NewSelection,[byte[]]$NewApproval){
+    try{
+        $owner=$Review.owner;$compat=$Review.compatibility
+        $oldSelection=Read-CafeCenterV4 $Root $owner Selection ([Convert]::FromBase64String($Review.items[6].old))
+        $oldApproval=Read-CafeCenterV4 $Root $owner Approval ([Convert]::FromBase64String($Review.items[7].old))
+        $newSelectionValue=Read-CafeCenterV4 $Root $owner Selection $NewSelection
+        $newApprovalValue=Read-CafeCenterV4 $Root $owner Approval $NewApproval
+        if($oldApproval.Status -cne 'IndependentControllerCompanionCompatibilityVerifiedHeld' -or $oldApproval.Schema -ne 2 -or
+           $oldApproval.owner -cne $owner -or $oldApproval.pair -cne $Review.pair -or $oldApproval.previousController -cne $Review.items[0].before -or
+           $oldApproval.binding -cne $Review.items[4].before -or $oldApproval.capabilities -cne $Review.capabilities -or
+           $oldApproval.legacyCanonicalSha256 -cne $compat.legacy -or $oldApproval.selectionSha256 -cne $Review.items[6].before -or
+           (Get-CafeCenterV3Digest $NewSelection) -cne $Review.items[6].after -or (Get-CafeCenterV3Digest $NewApproval) -cne $Review.items[7].after -or
+           -not(Test-CafeCenterV4Selection $oldSelection $oldApproval $owner $Review.items[4].before) -or
+           -not(Test-CafeCenterV4Selection $newSelectionValue $oldApproval $owner $Review.items[4].after)){return $false}
+        foreach($name in @('version','source','sha256','proofSha256','inventoryProfile','inventorySha256')){if($oldApproval.controllerIdentity.$name -cne $compat.controller.$name){return $false}}
+        foreach($name in @('family','version','source','sha256','proofSha256')){if($oldApproval.selectedCompanion.$name -cne $compat.companion.$name){return $false}}
+        # Compare the entire exact old record transformed only as allowed;
+        # no stale selection, mutable permissions, or additional fields.
+        $oldSelection.binding=$Review.items[4].after
+        $oldApproval.Status='ConsumedControllerCompanionCompatibility'
+        $oldApproval|Add-Member NoteProperty resultBinding $Review.items[4].after
+        $oldApproval|Add-Member NoteProperty resultSelection $Review.items[6].after
+        return ((ConvertTo-Json $oldSelection -Depth 12 -Compress) -ceq (ConvertTo-Json $newSelectionValue -Depth 12 -Compress) -and
+            (ConvertTo-Json $oldApproval -Depth 12 -Compress) -ceq (ConvertTo-Json $newApprovalValue -Depth 12 -Compress))
+    }catch{return $false}
+}
+function Stage-CafeCenterV4Review([string]$Root,[IO.FileStream]$Handoff,[IO.FileStream]$Center,$Plan,[scriptblock]$Gate){
+    try{
+        Assert-CafeCenterRebindV3Locks $Root $Handoff $Center
+        if($Plan.Status -cne 'StrictV4ReviewPlanOnly' -or @($Plan.Before).Count -ne 8 -or @($Plan.Replacement).Count -ne 8){return 'V4PlanNotVerified'}
+        $journal=Join-Path $Root 'github-home-controller-rebind.v4';$marker=Join-Path $Root 'github-home-handoff.pending'
+        foreach($path in @($journal,$marker,(Join-Path $Root 'github-home-controller-rebind.v2'),(Join-Path $Root 'github-home-controller-rebind.v3'))){
+            & $script:Core {param($f) Assert-CafeManagedPath $f -MayBeMissing} $path
+            if([IO.File]::Exists($path)){return 'V4RecoveryRequired'}
+        }
+        $paths=Get-CafeCenterV4Targets $Root;$items=@()
+        for($i=0;$i -lt 8;$i++){
+            $limit=Get-CafeCenterV4Limit $i;$old=Read-CafeCenterV3Bytes $paths[$i] $limit;$new=[byte[]]$Plan.Replacement[$i]
+            $before=Get-CafeCenterV3Digest $old;$after=Get-CafeCenterV3Digest $new
+            if($new.Length -lt 1 -or $new.Length -gt $limit -or $before -cne $Plan.Before[$i] -or $before -ceq $after){return 'V4PlanNotVerified'}
+            $items+=,@{old=[Convert]::ToBase64String($old);before=$before;after=$after}
+        }
+        $r=[ordered]@{schema=4;id=[guid]::NewGuid().ToString('N');owner=$Plan.Owner;pair=$Plan.Pair;route=$Plan.Route;capabilities=$Plan.Capabilities;compatibility=$Plan.Compatibility;items=$items}
+        if(-not(Test-CafeCenterV4Records $Root $r ([byte[]]$Plan.Replacement[6]) ([byte[]]$Plan.Replacement[7]))){return 'V4PlanNotVerified'}
+        if(-not(Test-CafeCenterV4Gate $Root $r $Plan.Owner $Plan.Pair $Plan.Route $Gate)){return 'V4Deferred'}
+        Write-CafeCenterV3File $journal (Protect-CafeCenterV4 $Root $Plan.Owner Journal $r)
+        $r=Read-CafeCenterV4Journal $Root $Plan.Owner $journal
+        Write-CafeCenterV3File $marker ($script:Utf8.GetBytes('controller-rebind-v4:'+$r.id))
+        for($i=0;$i -lt 8;$i++){
+            if(-not(Test-CafeCenterV4Gate $Root $r $Plan.Owner $Plan.Pair $Plan.Route $Gate)){return 'V4RecoveryRequired'}
+            Write-CafeCenterV3File $paths[$i] ([byte[]]$Plan.Replacement[$i]) $r.items[$i].before
+        }
+        if((Get-CafeCenterV4Position $Root $r) -cne 'AllNew' -or -not(Test-CafeCenterV4Gate $Root $r $Plan.Owner $Plan.Pair $Plan.Route $Gate)){return 'V4RecoveryRequired'}
+        # Keep pending marker until the candidate-specific boot adapter
+        # receives the one-use claim and actual health authority. Review
+        # fixtures only call the explicit Verify/Confirm source below.
+        return 'V4StagedAwaitingVerifiedTrial'
+    }catch{return 'V4RecoveryRequired'}
+}
+function Test-CafeCenterV4BootReview([string]$Root,[IO.FileStream]$Handoff,[IO.FileStream]$Center,[string]$Owner,[string]$Pair,[string]$Route,[string]$Controller,[scriptblock]$Gate){
+    try{
+        Assert-CafeCenterRebindV3Locks $Root $Handoff $Center
+        $r=Read-CafeCenterV4Journal $Root $Owner (Join-Path $Root 'github-home-controller-rebind.v4')
+        if($r.items[0].after -cne $Controller -or (Get-CafeCenterV4Position $Root $r) -cne 'AllNew' -or
+           $script:Utf8.GetString((Read-CafeCenterV3Bytes (Join-Path $Root 'github-home-handoff.pending') 128)) -cne ('controller-rebind-v4:'+$r.id) -or
+           -not(Test-CafeCenterV4Gate $Root $r $Owner $Pair $Route $Gate)){return}
+        $paths=Get-CafeCenterV4Targets $Root
+        if(-not(Test-CafeCenterV4Records $Root $r (Read-CafeCenterV3Bytes $paths[6] 64KB) (Read-CafeCenterV3Bytes $paths[7] 64KB))){return}
+        return $r
+    }catch{return}
+}
+function Confirm-CafeCenterV4Review([string]$Root,[IO.FileStream]$Handoff,[IO.FileStream]$Center,[string]$Owner,[string]$Pair,[string]$Route,[string]$Controller,[scriptblock]$FreshHealthGate){
+    try{
+        $r=Test-CafeCenterV4BootReview $Root $Handoff $Center $Owner $Pair $Route $Controller $FreshHealthGate
+        if(-not $r){return 'V4RecoveryRequired'}
+        # Health authority is mocked in source tests; actual native adapter
+        # and one-use claim still required before calling this function.
+        $archive=Join-Path $Root ('github-home-controller-rebind-history-'+$Controller+'.v4')
+        & $script:Core {param($f) Assert-CafeManagedPath $f -MayBeMissing} $archive
+        if([IO.File]::Exists($archive)){return 'V4RecoveryRequired'}
+        # Move archive first; pending marker remains on interruption, so
+        # neither legacy nor future normal startup can assume confirmation.
+        [IO.File]::Move((Join-Path $Root 'github-home-controller-rebind.v4'),$archive)
+        [IO.File]::Delete((Join-Path $Root 'github-home-handoff.pending'))
+        return 'V4ControllerConfirmedReviewOnly'
+    }catch{return 'V4RecoveryRequired'}
+}
+function Restore-CafeCenterV4Review([string]$Root,[IO.FileStream]$Handoff,[IO.FileStream]$Center,[string]$Owner,[string]$Pair,[string]$Route,[string]$Previous,[scriptblock]$Gate){
+    try{
+        Assert-CafeCenterRebindV3Locks $Root $Handoff $Center
+        $journal=Join-Path $Root 'github-home-controller-rebind.v4';$marker=Join-Path $Root 'github-home-handoff.pending'
+        $r=Read-CafeCenterV4Journal $Root $Owner $journal
+        if($r.items[0].before -cne $Previous -or (Get-CafeCenterV4Position $Root $r) -ceq 'Unknown' -or -not(Test-CafeCenterV4Gate $Root $r $Owner $Pair $Route $Gate -Restore)){return 'V4RecoveryRequired'}
+        $expected='controller-rebind-v4:'+$r.id
+        if([IO.File]::Exists($marker)){if($script:Utf8.GetString((Read-CafeCenterV3Bytes $marker 128)) -cne $expected){return 'V4RecoveryRequired'}}else{Write-CafeCenterV3File $marker ($script:Utf8.GetBytes($expected))}
+        $paths=Get-CafeCenterV4Targets $Root
+        for($i=7;$i -ge 0;$i--){
+            if(-not(Test-CafeCenterV4Gate $Root $r $Owner $Pair $Route $Gate -Restore)){return 'V4RecoveryRequired'}
+            $hash=Get-CafeCenterV3Digest (Read-CafeCenterV3Bytes $paths[$i] (Get-CafeCenterV4Limit $i))
+            if($hash -ceq $r.items[$i].before){continue}
+            if($hash -cne $r.items[$i].after){return 'V4RecoveryRequired'}
+            Write-CafeCenterV3File $paths[$i] ([Convert]::FromBase64String($r.items[$i].old)) $hash
+        }
+        if((Get-CafeCenterV4Position $Root $r) -cne 'AllOld' -or -not(Test-CafeCenterV4Gate $Root $r $Owner $Pair $Route $Gate -Restore)){return 'V4RecoveryRequired'}
+        $archive=Join-Path $Root ('github-home-controller-restored-'+$r.items[0].after+'.v4')
+        & $script:Core {param($f) Assert-CafeManagedPath $f -MayBeMissing} $archive
+        if([IO.File]::Exists($archive)){return 'V4RecoveryRequired'}
+        [IO.File]::Move($journal,$archive);[IO.File]::Delete($marker)
+        return 'V4PreviousControllerRestoredReviewOnly'
+    }catch{return 'V4RecoveryRequired'}
+}
+# Exact archive/marker interruption recovery, review-only; never replay a
+# launch or infer fresh health from an archive. Actual adapter must present
+# the separate one-use claim and authenticated fresh candidate/old witness.
+function Complete-CafeCenterV4InterruptedArchive([string]$Root,[IO.FileStream]$Handoff,[IO.FileStream]$Center,[string]$Owner,[string]$Pair,[string]$Route,[string]$Controller,[string]$Candidate,[scriptblock]$FreshHealthGate,[switch]$Restored){
+    try{
+        Assert-CafeCenterRebindV3Locks $Root $Handoff $Center
+        if($Controller -cnotmatch '\A[a-f0-9]{64}\z' -or $Candidate -cnotmatch '\A[a-f0-9]{64}\z'){return 'V4RecoveryRequired'}
+        $journal=Join-Path $Root 'github-home-controller-rebind.v4';$marker=Join-Path $Root 'github-home-handoff.pending'
+        if([IO.File]::Exists($journal) -or -not [IO.File]::Exists($marker)){return 'V4RecoveryRequired'}
+        $archive=Join-Path $Root $(if($Restored){'github-home-controller-restored-'+$Candidate+'.v4'}else{'github-home-controller-rebind-history-'+$Candidate+'.v4'})
+        $r=Read-CafeCenterV4Journal $Root $Owner $archive
+        if($r.items[0].after -cne $Candidate -or $script:Utf8.GetString((Read-CafeCenterV3Bytes $marker 128)) -cne ('controller-rebind-v4:'+$r.id)){return 'V4RecoveryRequired'}
+        if($Restored){
+            if($r.items[0].before -cne $Controller -or (Get-CafeCenterV4Position $Root $r) -cne 'AllOld' -or -not(Test-CafeCenterV4Gate $Root $r $Owner $Pair $Route $FreshHealthGate -Restore)){return 'V4RecoveryRequired'}
+        }else{
+            if($Controller -cne $Candidate -or (Get-CafeCenterV4Position $Root $r) -cne 'AllNew' -or -not(Test-CafeCenterV4Gate $Root $r $Owner $Pair $Route $FreshHealthGate)){return 'V4RecoveryRequired'}
+            $targets=Get-CafeCenterV4Targets $Root
+            if(-not(Test-CafeCenterV4Records $Root $r (Read-CafeCenterV3Bytes $targets[6] 64KB) (Read-CafeCenterV3Bytes $targets[7] 64KB))){return 'V4RecoveryRequired'}
+        }
+        [IO.File]::Delete($marker)
+        return 'V4ExactArchiveFinalizedReviewOnly'
+    }catch{return 'V4RecoveryRequired'}
 }
 Export-ModuleMember -Function @()

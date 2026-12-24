@@ -612,6 +612,9 @@ function Open-CafeCommittedGitHubHomeAtSignIn {
         & $script:Core {param($p) Assert-CafeManagedPath $p -MayBeMissing} $pending
         if([IO.File]::Exists($pending)){return 'RecoveryRequired'}
         $rebindReview=Join-Path $context.Root 'github-home-controller-rebind.v2'
+        $rebindV4=Join-Path $context.Root 'github-home-controller-rebind.v4'
+        $null=& $script:Core {param($f) Assert-CafeManagedPath $f -MayBeMissing} $rebindV4
+        if([IO.File]::Exists($rebindV4)){return 'RecoveryRequired'}
         $rebindV3=Join-Path $context.Root 'github-home-controller-rebind.v3'
         & $script:Core {param($a,$b) Assert-CafeManagedPath $a -MayBeMissing;Assert-CafeManagedPath $b -MayBeMissing} $rebindReview $rebindV3
         $inV3=[IO.File]::Exists($rebindV3)
@@ -904,7 +907,7 @@ function Request-CafeCommittedGitHubHomeLocalControl {
         $ctx=Get-CafeHomeSignInJournalContext
         $activity=Enter-CafeManagedActivityFence -Root $ctx.Root
         if(-not $activity -or -not (Test-CafeManagedCS2Idle) -or -not (Test-CafeGitHubHomeDesktopFree $ctx.Root)){return 'LocalQuitDeferred'}
-        foreach($leaf in @('github-home-handoff.pending','github-home-controller-rebind.v2','github-home-controller-rebind.v3','desktop-handoff-in-doubt.json','desktop-local-in-doubt.lock')){
+        foreach($leaf in @('github-home-handoff.pending','github-home-controller-rebind.v2','github-home-controller-rebind.v3','github-home-controller-rebind.v4','desktop-handoff-in-doubt.json','desktop-local-in-doubt.lock')){
             $guard=Join-Path $ctx.Root $leaf
             & $script:Core {param($p) Assert-CafeManagedPath $p -MayBeMissing} $guard
             if([IO.File]::Exists($guard)){return 'RecoveryRequired'}
@@ -1273,7 +1276,7 @@ function Get-CafeControllerIdleMonitorPolicy($Boot){
            -not (& $Boot.StillOwnsRoute) -or (Get-CafeHomeStartupPreferenceFromBoot $Boot Read) -cne 'Enabled'){return}
         $root=[IO.Path]::GetDirectoryName($Boot.HandoffLock.Name)
         $ctx=@{Root=$root}
-        foreach($leaf in @('github-home-controller-intent.v1','github-home-controller-claim.v1','github-home-controller-helper-migration.v1','github-home-controller-rebind.v2','github-home-controller-rebind.v3','github-home-handoff.pending')){
+        foreach($leaf in @('github-home-controller-intent.v1','github-home-controller-claim.v1','github-home-controller-helper-migration.v1','github-home-controller-rebind.v2','github-home-controller-rebind.v3','github-home-controller-rebind.v4','github-home-handoff.pending')){
             $path=Join-Path $root $leaf
             & $script:Core {param($p) Assert-CafeManagedPath $p -MayBeMissing} $path
             if([IO.File]::Exists($path)){return}
@@ -2526,7 +2529,7 @@ function Invoke-CafeCommittedGitHubHomeDesktop {
         $active=Join-Path $root 'github-home-active.v1'
         & $script:Core {param($p) Assert-CafeManagedPath $p -MayBeMissing} $active
         if(-not [IO.File]::Exists($active)){
-            if([IO.File]::Exists($context.File) -or [IO.File]::Exists((Join-Path $root 'github-home-controller-rebind.v3'))){return 'RecoveryRequired'}
+            if([IO.File]::Exists($context.File) -or [IO.File]::Exists((Join-Path $root 'github-home-controller-rebind.v3')) -or [IO.File]::Exists((Join-Path $root 'github-home-controller-rebind.v4'))){return 'RecoveryRequired'}
             return 'NoGitHubEnrollment'
         }
         if(-not (Test-CafeManagedCS2Idle)){return 'CS2Running'}
@@ -2536,7 +2539,7 @@ function Invoke-CafeCommittedGitHubHomeDesktop {
             if(-not (Test-CafeManagedCS2Idle)){return 'CS2Running'}
             return 'Busy'
         }
-        foreach($leaf in @('github-home-handoff.pending','github-home-controller-rebind.v2','github-home-controller-rebind.v3','desktop-handoff-in-doubt.json','desktop-local-in-doubt.lock')){
+        foreach($leaf in @('github-home-handoff.pending','github-home-controller-rebind.v2','github-home-controller-rebind.v3','github-home-controller-rebind.v4','desktop-handoff-in-doubt.json','desktop-local-in-doubt.lock')){
             $guard=Join-Path $root $leaf
             & $script:Core {param($p) Assert-CafeManagedPath $p -MayBeMissing} $guard
             if([IO.File]::Exists($guard)){return 'RecoveryRequired'}

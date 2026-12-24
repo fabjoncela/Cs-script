@@ -770,3 +770,51 @@ Strict future controller/companion compatibility source review:
   Control Center lock. Never simply remove this refusal or copy candidate
   slot over original canonical companion. Genuine standard-user native task
   and operational helper/compatible companion proof remain required.
+
+Strict V4 persistence review (source mechanics only):
+- V3 remains six-target and refuses the strict-slot plan. The future
+  independent Control Center selection includes the exact binding hash,
+  so V4 is a distinct eight-target journal, not a silent V3 repin.
+  Fixed adds: ControlCenter/independent-selection.v1 and
+  ControlCenter/home-auto-compatibility.v2. Proposed DPAPI entropy uses
+  distinct domains CafeControlCenterIndependentSelection-v1 and
+  CafeControlCenterAutoCompatibility-v2 with canonical upper-case Center
+  root plus owner SID; existing review-only selection-review.v1 does not
+  carry this authority. Both require an actual independent producer.
+- Old selection/approval are authenticated and compared against exact
+  verified companion/controller coordinates, selection digest, old binding,
+  owner/pair/controller/caps, original canonical legacy digest, and
+  independently held artifact/proof. Selection changes only binding to
+  the exact new home-control digest; compatibility is consumed with
+  exact resulting selection/binding digests, never silently repinned into
+  permission for another version. Old/new raw bytes are journaled with all
+  original six; stage checks same records before replacement and boot/health
+  checks exact new records again.
+- Exact V4 journal, pending marker, fixed target paths, ordered dual locks,
+  per-target before/after digest, old rollback bytes, candidate and selected
+  companion proof digests, original canonical companion digest, and fresh
+  candidate health gate. Marker remains through trial and archive. Unknown
+  state, changed owner/pair/route or canonical legacy bytes refuse. Restore
+  can recover known old exact eight bytes after candidate-only proof loss;
+  it never modifies proof files or canonical companion. Fresh candidate or
+  restored health and exact archive ID/digests required to reconcile an
+  interrupted archive-marker transition; no retry/replay.
+- Native disposable real DPAPI/file-lock/fixture PE tests pass all nine
+  interruption boundaries (zero through eight replacements), exact old
+  restore, staged selected binding and consumed approval, proof change
+  blocks candidate boot, old restore permitted, fresh health-only
+  archive and interrupted marker recovery. Independent proof and health
+  authority are mocked. Existing v3/retained SignIn callback regressions
+  pass; unsigned review build preserves resource count. No native task,
+  actual compatibility approval or independent release produced.
+- V4 helpers remain private and disconnected from actual StageAndCheck.
+  Current review controller explicitly refuses pending V4 in normal
+  sign-in/desktop/maintenance gates. Before real activation, complete the
+  separately reviewed compatibility/selection producer, exact independently
+  attested companion and helper, V4 native one-use worker/boot/old-health
+  finalizer and recovery archive integration, and make every relevant
+  companion/Starter/local maintenance/update consumer refuse pending V4.
+  No selected state may be advertised live while the journal/marker exists.
+  Genuine hosted standard-user full transaction and failure recovery are
+  required before any operational marker. Preserve original .17/.19
+  canonical base and retained proof throughout; no live writes.

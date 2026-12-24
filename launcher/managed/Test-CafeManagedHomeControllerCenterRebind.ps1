@@ -58,7 +58,7 @@ try{
         if($parts.Count -ne 2 -or $parts[0] -cne $parts[1]){throw 'Reviewed controller/companion contracts diverge.'}
         # Actual held inert native resource and DPAPI consent fixture.
         $area=[IO.Path]::GetDirectoryName($r)
-        $dir=Join-Path $area 'candidate';$null=[IO.Directory]::CreateDirectory($dir)
+        $dir=Join-Path $r 'controller-maintenance-review\2026.12.24.99';$null=[IO.Directory]::CreateDirectory($dir)
         $source=Join-Path $dir 'Fixture.cs'
         $module=Join-Path $dir 'CafeManagedGitHubHomeSignIn.psm1'
         $markerFile=Join-Path $dir 'marker.txt'
@@ -155,11 +155,68 @@ try{
             $newConsent=ConvertFrom-Json -InputObject ($script:Utf8.GetString([Security.Cryptography.ProtectedData]::Unprotect($next.Replacement[5],$consentEntropy,[Security.Cryptography.DataProtectionScope]::CurrentUser)))
             if($newBinding.controller -cne $nextHash -or $newBinding.owner -cne $owner -or $newBinding.pair -cne $pair -or $newBinding.capabilities -cne $caps -or
                $newConsent.binding -cne (Get-CafeCenterV3Digest $next.Replacement[4]) -or $newConsent.capabilities -cne $caps){throw 'New binding changed approved scope.'}
+            # V4's independent selected companion and one-use compatibility
+            # approval are distinct protected targets (not live enrollment).
+            $v4Targets=Get-CafeCenterV4Targets $r
+            $legacy=Join-Path $area 'ControlCenter\CafeControlCenter.ps1'
+            $legacyDigest=Get-CafeCenterV3Digest (Read-CafeCenterV3Bytes $legacy 128KB)
+            $selection=[ordered]@{schema=1;scope='CafeControlCenterIndependentSelection';owner=$owner;mode='Home';verifier='e'*64;root='d'*64;
+                active=[ordered]@{family='ControlCenter';version=$cc.Version;source=$cc.SourceSha;companion=$cc.Digest;proof=$cc.ProofSha256};
+                previous=$null;previousShortcut='';high=$cc.Version;binding=(Get-CafeCenterV3Digest $bindingBytes);shortcut='a'*64;pending=$null}
+            $selectedBytes=Protect-CafeCenterV4 $r $owner Selection $selection
+            [IO.File]::WriteAllBytes($v4Targets[6],$selectedBytes)
+            $approval.selectionSha256=Get-CafeCenterV3Digest $selectedBytes;$approval.legacyCanonicalSha256=$legacyDigest
+            $approvalBytes=Protect-CafeCenterV4 $r $owner Approval $approval
+            [IO.File]::WriteAllBytes($v4Targets[7],$approvalBytes)
+            $cc.CompatibilityReceiptSha256=Get-CafeCenterV3Digest $approvalBytes;$cc.SelectionReceiptSha256=$approval.selectionSha256
+            $v4=New-CafeCenterV4Plan $r $h $c $owner $pair 'fixture route' $previous $four $cv $cc {$true}
+            if(-not $v4 -or @($v4.Replacement).Count -ne 8){throw 'Expected strict atomic review plan with eight fixed targets.'}
+            $v4Archive=Join-Path $r ('github-home-controller-restored-'+$nextHash+'.v4')
+            # Every known interruption point, including before first and
+            # after last write, restores exact prior eight records. Move
+            # only synthetic archive between fresh fixture attempts.
+            for($boundary=0;$boundary -le 8;$boundary++){
+                $counter=@{Calls=0;Stop=$boundary+2}
+                $gate={ $counter.Calls++;return [bool]($counter.Calls -lt $counter.Stop) }.GetNewClosure()
+                if((Stage-CafeCenterV4Review $r $h $c $v4 $gate) -cne 'V4RecoveryRequired'){throw ('Unexpected strict interruption: '+$boundary)}
+                if((Restore-CafeCenterV4Review $r $h $c $owner $pair 'fixture route' $previous {$true}) -cne 'V4PreviousControllerRestoredReviewOnly'){throw ('Strict restore failed: '+$boundary)}
+                for($j=0;$j -lt 8;$j++){if((Get-CafeCenterV3Digest (Read-CafeCenterV3Bytes $v4Targets[$j] 8MB)) -cne $v4.Before[$j]){throw 'Strict restore changed exact old bytes.'}}
+                [IO.File]::Move($v4Archive,(Join-Path $r ('fixture-v4-restored-'+$boundary+'.v4')))
+            }
+            if((Stage-CafeCenterV4Review $r $h $c $v4 {$true}) -cne 'V4StagedAwaitingVerifiedTrial'){throw 'Strict full staging failed.'}
+            if(-not(Test-CafeCenterV4BootReview $r $h $c $owner $pair 'fixture route' $nextHash {$true})){throw 'Strict candidate boot review failed.'}
+            $newSelection=Read-CafeCenterV4 $r $owner Selection (Read-CafeCenterV3Bytes $v4Targets[6] 64KB)
+            $consumed=Read-CafeCenterV4 $r $owner Approval (Read-CafeCenterV3Bytes $v4Targets[7] 64KB)
+            if($newSelection.active.companion -cne $cc.Digest -or $newSelection.binding -cne (Get-CafeCenterV3Digest $v4.Replacement[4]) -or
+               $consumed.Status -cne 'ConsumedControllerCompanionCompatibility' -or $consumed.resultSelection -cne (Get-CafeCenterV3Digest $v4.Replacement[6])){throw 'Strict state was silently repinned or not consumed.'}
+            if((Confirm-CafeCenterV4Review $r $h $c $owner $pair 'fixture route' $nextHash {$false}) -cne 'V4RecoveryRequired'){throw 'Unconfirmed strict health committed.'}
+            # Existing fixture holds proof handles. Change a metadata field
+            # represented by actual slot bytes only after closing that lease.
+            $proofBackup=Read-CafeCenterV3Bytes $companionProofPath 4MB
+            $companionProof.Dispose()
+            [IO.File]::WriteAllText($companionProofPath,'changed candidate-only proof fixture')
+            if(Test-CafeCenterV4BootReview $r $h $c $owner $pair 'fixture route' $nextHash {$true}){throw 'Changed slot proof accepted at boot.'}
+            if((Restore-CafeCenterV4Review $r $h $c $owner $pair 'fixture route' $previous {$true}) -cne 'V4PreviousControllerRestoredReviewOnly'){throw 'Old eight-target recovery blocked solely by changed candidate proof.'}
+            [IO.File]::WriteAllBytes($companionProofPath,$proofBackup)
+            [IO.File]::Move($v4Archive,(Join-Path $r 'fixture-v4-restored-proof.v4'))
+            if((Stage-CafeCenterV4Review $r $h $c $v4 {$true}) -cne 'V4StagedAwaitingVerifiedTrial' -or
+               (Confirm-CafeCenterV4Review $r $h $c $owner $pair 'fixture route' $nextHash {$true}) -cne 'V4ControllerConfirmedReviewOnly'){throw 'Strict mock fresh health archive failed.'}
+            # Recreate only the exact synthetic interrupted-archive marker,
+            # not a native launch. Stale/absent health cannot finalize it.
+            $confirmedPath=Join-Path $r ('github-home-controller-rebind-history-'+$nextHash+'.v4')
+            $confirmed=Read-CafeCenterV4Journal $r $owner $confirmedPath
+            $pending=Join-Path $r 'github-home-handoff.pending'
+            Write-CafeCenterV3File $pending ($script:Utf8.GetBytes('controller-rebind-v4:'+$confirmed.id))
+            if((Complete-CafeCenterV4InterruptedArchive $r $h $c $owner $pair 'fixture route' $nextHash $nextHash {$false}) -cne 'V4RecoveryRequired' -or -not [IO.File]::Exists($pending)){throw 'Strict archive finalized without fresh witness.'}
+            if((Complete-CafeCenterV4InterruptedArchive $r $h $c $owner $pair 'fixture route' $nextHash $nextHash {$true}) -cne 'V4ExactArchiveFinalizedReviewOnly' -or [IO.File]::Exists($pending)){throw 'Strict interrupted archive did not recover from exact fresh evidence.'}
+            if((Get-CafeCenterV3Digest (Read-CafeCenterV3Bytes $legacy 128KB)) -cne $legacyDigest){throw 'Legacy canonical companion changed.'}
+            # The original synthetic V3 binding is now stale after the
+            # strict fixture. Unknown/invalid consent must still refuse.
             [IO.File]::WriteAllText($targets[5],'invalid consent fixture')
             if(New-CafeCenterV3Plan $r $h $c $owner $pair 'fixture route' $previous $four $cv $cc {$true}){throw 'Missing/corrupt owner consent accepted.'}
         }finally{$candidateLease.Dispose();$companionLease.Dispose();$candidateProof.Dispose();$companionProof.Dispose()}
     } $root $handoff $lock $owner $pair
-    'PASS: six exact fixed file targets under actual dual locks, interrupted stage and exact rollback, changed pair/unknown consent refusal, fresh health-only archive. Exact inert held candidate resource/companion contract and derived same-capability DPAPI binding/consent proven; corrupt consent rejected. Independent proof boundary mocked; no real controller/task.'
+    'PASS: six exact fixed file targets under actual dual locks, interrupted stage and exact rollback, changed pair/unknown consent refusal, fresh health-only archive. Exact inert held candidate resource/companion contract and derived same-capability DPAPI binding/consent proven; corrupt consent rejected. V4 strict eight fixed targets, every interrupted boundary, exact protected selection and consumed approval, changed slot proof and old restore, fresh health archive and interrupted marker recovery. Independent proof/health boundary mocked; no real controller/task.'
 }finally{
     if($lock){$lock.Dispose()};if($handoff){$handoff.Dispose()}
     $full=[IO.Path]::GetFullPath($area);$temp=[IO.Path]::GetFullPath([IO.Path]::GetTempPath()).TrimEnd('\')+'\'
