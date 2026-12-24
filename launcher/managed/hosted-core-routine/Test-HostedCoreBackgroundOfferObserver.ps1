@@ -23,7 +23,7 @@ try{
 }finally{$form.Dispose()}
 . $path
 $refused=$false
-try{Invoke-HostedCoreBackgroundOfferTrial BackgroundDecline '2026.12.24.6' ('a'*40) '2026.12.24.7' ('b'*40) 'inert' 'inert' 'S-1-5-21-1-2-3-1000' @{}}
+try{Invoke-HostedCoreBackgroundOfferTrial BackgroundDecline '2026.12.24.6' ('a'*40) '2026.12.24.8' ('b'*40) 'inert' 'inert' 'S-1-5-21-1-2-3-1000' @{}}
 catch{$refused=$_.Exception.Message -match 'disposable standard-user profile'}
 if(-not $refused){throw 'Non-disposable profile was not rejected before all work.'}
 'PASS: native exact observer compiled, hidden/missing controls rejected, ordinary profile rejected before proof or file work.'

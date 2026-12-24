@@ -1,5 +1,5 @@
 name: Core real background offer acceptance
-run-name: Core 24.6 to 24.7 disposable background consent review
+run-name: Core 24.6 to 24.8 disposable background consent review
 on:
   pull_request:
     paths:
@@ -12,7 +12,7 @@ on:
         required: true
         type: string
       candidate:
-        description: Independently approved Core 24.7 source, exact build run/attempt, both artifact IDs/digests and five file pins (JSON)
+        description: Independently approved Core 24.8 source, exact build run/attempt, both artifact IDs/digests and five file pins (JSON)
         required: true
         type: string
 permissions:
@@ -90,7 +90,7 @@ jobs:
               subprocess.check_call(["git","merge-base","--is-ancestor",source,"HEAD"])
           assert git("rev-parse","refs/tags/"+core+"6^{}")==old["source"]
           assert git("rev-parse","refs/tags/"+setup+"6^{}")==old["source"]
-          assert git("rev-parse","refs/tags/"+core+"7^{}")==new["source"]
+          assert git("rev-parse","refs/tags/"+core+"8^{}")==new["source"]
           def api(path):
               return json.loads(subprocess.check_output(["gh","api","--hostname","github.com",path],text=True))
           for tag,mapping in (
@@ -102,7 +102,7 @@ jobs:
               assert {a["name"] for a in release["assets"]}==set(mapping)
               for a in release["assets"]:
                   assert a["state"]=="uploaded" and a["digest"]=="sha256:"+old[mapping[a["name"]]]
-          for tag in (core+"7",setup+"7"):
+          for tag in (core+"7",setup+"7",core+"8",setup+"8"):
               response=subprocess.run(["gh","api","--include","--hostname","github.com",f"repos/{repo}/releases/tags/{tag}"],capture_output=True,text=True)
               assert response.returncode!=0 and re.search(r"HTTP(?:/[^ ]+)?\s+404|\(HTTP 404\)",response.stdout+response.stderr), "Candidate must remain unpublished"
           pages=json.loads(subprocess.check_output(["gh","api","--paginate","--slurp","--hostname","github.com",f"repos/{repo}/releases?per_page=100"],text=True))
@@ -114,7 +114,7 @@ jobs:
           run=api(f"repos/{repo}/actions/runs/{new['runId']}")
           assert run["id"]==new["runId"] and run["run_attempt"]==new["runAttempt"]
           assert run["repository"]["full_name"]==repo and run["head_repository"]["full_name"]==repo
-          assert run["head_sha"]==new["source"] and run["head_branch"]==core+"7"
+          assert run["head_sha"]==new["source"] and run["head_branch"]==core+"8"
           assert run["event"]=="workflow_dispatch" and run["status"]=="completed" and run["conclusion"]=="success"
           assert run["path"].split("@",1)[0]==".github/workflows/cafe-managed-github-release.yml"
           data=api(f"repos/{repo}/actions/runs/{new['runId']}/artifacts?per_page=100")
@@ -139,7 +139,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        scenario: [BackgroundDecline, BackgroundAccept, BackgroundRollback]
+        scenario: [BackgroundRecoveryRestore, BackgroundDecline, BackgroundAccept, BackgroundRollback]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -217,6 +217,8 @@ jobs:
           CAFE_TEST_CASE: ${{ matrix.scenario }}
           OLD_SOURCE: ${{ needs.prepare.outputs.first_source }}
           NEW_SOURCE: ${{ needs.prepare.outputs.next_source }}
+          BASELINE: ${{ inputs.baseline }}
+          CANDIDATE: ${{ inputs.candidate }}
         run: |
           $ErrorActionPreference='Stop'
-          & ./review/launcher/managed/hosted-core-routine/Test-CafeHostedCoreSetup.ps1 -ApprovedSource ./approved-source -SetupDirectory ./setup-public -RuntimeDirectory ./runtime-public -FirstSource $env:OLD_SOURCE -FirstVersion '2026.12.24.6' -Published -Scenario $env:CAFE_TEST_CASE -NextSource $env:NEW_SOURCE -NextVersion '2026.12.24.7' -NextSetupDirectory ./next-setup-candidate -NextRuntimeDirectory ./next-runtime-candidate
+          & ./review/launcher/managed/hosted-core-routine/Test-CafeHostedCoreSetup.ps1 -ApprovedSource ./approved-source -SetupDirectory ./setup-public -RuntimeDirectory ./runtime-public -FirstSource $env:OLD_SOURCE -FirstVersion '2026.12.24.6' -Published -Scenario $env:CAFE_TEST_CASE -NextSource $env:NEW_SOURCE -NextVersion '2026.12.24.8' -NextSetupDirectory ./next-setup-candidate -NextRuntimeDirectory ./next-runtime-candidate -MaintenanceSource ./review -OldSetupSha256 (($env:BASELINE|ConvertFrom-Json).setupSha256) -NewSetupSha256 (($env:CANDIDATE|ConvertFrom-Json).setupSha256)

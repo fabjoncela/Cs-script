@@ -6,8 +6,11 @@ function Invoke-HostedCoreEntryMaintenanceTrial {
         [Parameter(Mandatory)][string]$TrustedMaintenanceModule,
         [Parameter(Mandatory)][string]$EnrollmentVersion,[Parameter(Mandatory)][string]$MinimumVersion,
         [Parameter(Mandatory)][ValidatePattern('\A[a-f0-9]{40}\z')][string]$EnrollmentSourceSha,
-        [Parameter(Mandatory)][ValidatePattern('\AS-1-5-21-(?:[0-9]+-){3}[0-9]+\z')][string]$ExpectedSid)
+        [Parameter(Mandatory)][ValidatePattern('\AS-1-5-21-(?:[0-9]+-){3}[0-9]+\z')][string]$ExpectedSid,[switch]$RetainVerifiedUpgrade)
     $ErrorActionPreference='Stop'
+    if($RetainVerifiedUpgrade){
+        if($EnrollmentVersion -cne '2026.12.24.6' -or $OldSetup.Version -cne '2026.12.24.6' -or $NewSetup.Version -cne '2026.12.24.8'){throw 'Wrong retained recovery fixture coordinates.'}
+    }
     $local=[Environment]::GetFolderPath([Environment+SpecialFolder]::LocalApplicationData)
     $desktop=[Environment]::GetFolderPath([Environment+SpecialFolder]::DesktopDirectory)
     $common=[Environment]::GetFolderPath([Environment+SpecialFolder]::CommonApplicationData)
@@ -66,6 +69,10 @@ function Invoke-HostedCoreEntryMaintenanceTrial {
     & $check
     & $open
     & $check
+    if($RetainVerifiedUpgrade){
+        Write-Host 'PASS: exact corrected Core stable entry upgraded while retaining its verified runtime and shortcut.'
+        return
+    }
     $args.Operation='Restore'
     $result=& $module {param($a) Invoke-CafeVerifiedCoreEntryMaintenance @a} $args
     if($result -cne 'PreviousEntryRestored' -or (Get-FileHash -LiteralPath $entry).Hash -cne $oldHash){throw 'Exact prior stable entry not restored.'}

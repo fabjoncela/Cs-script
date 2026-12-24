@@ -4,13 +4,13 @@ param([Parameter(Mandatory)][string]$ApprovedSource,[Parameter(Mandatory)][strin
       [Parameter(Mandatory)][ValidatePattern('\A[a-f0-9]{40}\z')][string]$FirstSource,
       [Parameter(Mandatory)][ValidatePattern('\A\d{4}\.\d{2}\.\d{2}\.[1-9]\d{0,8}\z')][string]$FirstVersion,
       [ValidatePattern('\A\d{4}\.\d{2}\.\d{2}\.[1-9]\d{0,8}\z')][string]$NextVersion,
-      [ValidateSet('Setup','Update','Rollback','EntryMaintenance','BackgroundDecline','BackgroundAccept','BackgroundRollback','StatusAcceptance')][string]$Scenario='Setup',[string]$NextSource,[string]$NextSetupDirectory,[string]$NextRuntimeDirectory,[switch]$Published,
+      [ValidateSet('Setup','Update','Rollback','EntryMaintenance','BackgroundDecline','BackgroundAccept','BackgroundRollback','BackgroundRecoveryRestore','StatusAcceptance')][string]$Scenario='Setup',[string]$NextSource,[string]$NextSetupDirectory,[string]$NextRuntimeDirectory,[switch]$Published,
       [string]$MaintenanceSource,[ValidatePattern('\A[a-f0-9]{64}\z')][string]$OldSetupSha256,[ValidatePattern('\A[a-f0-9]{64}\z')][string]$NewSetupSha256,
       [string]$CompanionDirectory,[string]$CompanionSourceCheckout,[ValidatePattern('\A[a-f0-9]{40}\z')][string]$CompanionSource,[ValidatePattern('\A\d{4}\.\d{2}\.\d{2}\.[1-9]\d{0,8}\z')][string]$CompanionVersion,
       [ValidatePattern('\A[a-f0-9]{64}\z')][string]$CompanionSha256,[ValidatePattern('\A[a-f0-9]{64}\z')][string]$CompanionProofSha256)
 Set-StrictMode -Version Latest
 $ErrorActionPreference='Stop'
-$background=$Scenario -cin @('BackgroundDecline','BackgroundAccept','BackgroundRollback')
+$background=$Scenario -cin @('BackgroundDecline','BackgroundAccept','BackgroundRollback','BackgroundRecoveryRestore')
 $statusAcceptance=$Scenario -ceq 'StatusAcceptance'
 $workflow=if($statusAcceptance){'fabjoncela/Cs-script/.github/workflows/cafe-control-center-status-acceptance.yml@refs/heads/main'}elseif($background){'fabjoncela/Cs-script/.github/workflows/cafe-core-background-offer-acceptance.yml@refs/heads/main'}elseif($Scenario -ceq 'EntryMaintenance'){'fabjoncela/Cs-script/.github/workflows/cafe-core-entry-maintenance-acceptance.yml@refs/heads/main'}else{'fabjoncela/Cs-script/.github/workflows/cafe-core-routine-pilot.yml@refs/heads/main'}
 if($env:GITHUB_ACTIONS -cne 'true' -or $env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or
@@ -19,8 +19,8 @@ if($env:GITHUB_ACTIONS -cne 'true' -or $env:RUNNER_ENVIRONMENT -cne 'github-host
    $env:CAFE_HOSTED_TEST_INSTALL_APPROVED -cne 'true'){
     throw 'This test is restricted to the reviewed, disposable hosted Windows job.'
 }
-if($background -and (-not $Published -or $FirstVersion -cne '2026.12.24.6' -or $NextVersion -cne '2026.12.24.7' -or
-   $NextSource -cnotmatch '\A[a-f0-9]{40}\z' -or $NextSource -ceq $FirstSource -or -not $NextSetupDirectory -or -not $NextRuntimeDirectory)){
+if($background -and (-not $Published -or $FirstVersion -cne '2026.12.24.6' -or $NextVersion -cne '2026.12.24.8' -or
+   $NextSource -cnotmatch '\A[a-f0-9]{40}\z' -or $NextSource -ceq $FirstSource -or -not $NextSetupDirectory -or -not $NextRuntimeDirectory -or -not $MaintenanceSource -or -not $OldSetupSha256 -or -not $NewSetupSha256)){
     throw 'Expected exact independently approved background acceptance inputs.'
 }
 if($statusAcceptance -and (-not $Published -or $FirstVersion -cne '2026.12.24.6' -or $FirstSource -cne 'd0f715540e22993ba20dcfc0cc760745d97ca7f1' -or
@@ -85,8 +85,8 @@ if($Scenario -cin @('Update','Rollback') -or $background){
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot $trial) -Destination $folder
 }
 
-if($Scenario -ceq 'EntryMaintenance'){
-    if(-not $Published -or $FirstVersion -cne '2026.12.24.5' -or $NextVersion -cne '2026.12.24.6' -or
+if($Scenario -ceq 'EntryMaintenance' -or $background){
+    if(-not $Published -or (-not $background -and ($FirstVersion -cne '2026.12.24.5' -or $NextVersion -cne '2026.12.24.6')) -or ($background -and ($FirstVersion -cne '2026.12.24.6' -or $NextVersion -cne '2026.12.24.8')) -or
        $NextSource -cnotmatch '\A[a-f0-9]{40}\z' -or -not $MaintenanceSource -or -not $OldSetupSha256 -or -not $NewSetupSha256){throw 'Expected exact independently approved stable entry maintenance fixture inputs.'}
     $review=(Resolve-Path -LiteralPath $MaintenanceSource).ProviderPath
     if((git -C $review rev-parse HEAD) -cne $env:GITHUB_SHA -or @(git -C $review status --porcelain).Count -ne 0){throw 'Wrong independently reviewed maintenance operator checkout.'}
@@ -94,8 +94,10 @@ if($Scenario -ceq 'EntryMaintenance'){
     if(@([IO.Directory]::EnumerateFileSystemEntries($nextSet)).Count -ne 2 -or
        (Get-FileHash -LiteralPath (Join-Path $setup 'cafe-core-setup.zip')).Hash.ToLowerInvariant() -cne $OldSetupSha256 -or
        (Get-FileHash -LiteralPath (Join-Path $nextSet 'cafe-core-setup.zip')).Hash.ToLowerInvariant() -cne $NewSetupSha256){throw 'Unexpected independently approved stable-entry setup inventory.'}
-    $outSet=Join-Path $folder 'next-setup';$null=[IO.Directory]::CreateDirectory($outSet)
-    foreach($file in @('cafe-core-setup.zip','core-setup-proof.jsonl')){Copy-Item -LiteralPath (Join-Path $nextSet $file) -Destination $outSet}
+    if(-not $background){
+        $outSet=Join-Path $folder 'next-setup';$null=[IO.Directory]::CreateDirectory($outSet)
+        foreach($file in @('cafe-core-setup.zip','core-setup-proof.jsonl')){Copy-Item -LiteralPath (Join-Path $nextSet $file) -Destination $outSet}
+    }
     $maintenance=Join-Path $folder 'trusted-maintenance'
     foreach($file in ($sourceFiles+@('launcher\managed\CafeManagedCoreEntryMaintenance.psm1'))){
         $dest=Join-Path $maintenance $file
@@ -198,6 +200,7 @@ try{
     if($Scenario -cin @('Update','Rollback') -or $background){$arg+= ' -Scenario '+ $Scenario+' -NextSource '+$NextSource+' -NextVersion '+$NextVersion}
     if($Scenario -ceq 'EntryMaintenance'){$arg+=' -Scenario EntryMaintenance -NextSource '+$NextSource+' -NextVersion '+$NextVersion+' -OldSetupSha256 '+$OldSetupSha256+' -NewSetupSha256 '+$NewSetupSha256}
     if($statusAcceptance){$arg+=' -Scenario StatusAcceptance -CompanionSource '+$CompanionSource+' -CompanionVersion '+$CompanionVersion+' -CompanionSha256 '+$CompanionSha256+' -CompanionProofSha256 '+$CompanionProofSha256}
+    if($background){$arg+= ' -OldSetupSha256 '+$OldSetupSha256+' -NewSetupSha256 '+$NewSetupSha256}
     $info=[Diagnostics.ProcessStartInfo]::new($ps,$arg)
     $info.UserName=$name
     $info.Domain=$env:COMPUTERNAME
@@ -244,7 +247,7 @@ try{
         }
         $extraReceipt=if($Scenario -ceq 'Update'){'PASS: genuine newer Core UI launched and confirmed with prior verified version retained.'}
             elseif($Scenario -ceq 'Rollback'){'PASS: genuine next Core failed its Windows launch and the prior verified UI reopened without retry.'}
-            elseif($Scenario -ceq 'EntryMaintenance'){'PASS: exact attended Core stable entry upgrade and restore opened the existing verified runtime through its real shortcut.'}
+            elseif($Scenario -cin @('EntryMaintenance','BackgroundRecoveryRestore')){'PASS: exact attended Core stable entry upgrade and restore opened the existing verified runtime through its real shortcut.'}
             elseif($Scenario -ceq 'BackgroundDecline'){'PASS: real verified background banner No kept the current UI and selection.'}
             elseif($Scenario -ceq 'BackgroundAccept'){'PASS: real verified background banner Yes opened and committed the genuine higher UI.'}
             elseif($Scenario -ceq 'BackgroundRollback'){'PASS: real background banner Yes failed its candidate launch and restored the verified prior UI.'}
@@ -253,6 +256,7 @@ try{
 
             else{$null}
         if($extraReceipt -and $safe -cnotcontains $extraReceipt){throw 'Missing required genuine two-version observation.'}
+        if($background -and $Scenario -cne 'BackgroundRecoveryRestore' -and $safe -cnotcontains 'PASS: exact corrected Core stable entry upgraded while retaining its verified runtime and shortcut.'){throw 'Missing genuine corrected entry recovery observation.'}
     }finally{
         if(-not $worker.HasExited){$worker.Kill();$null=$worker.WaitForExit(3000)}
         $worker.Dispose()
