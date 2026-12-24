@@ -650,3 +650,26 @@ never remove Center binding to make updater pass. Native disposable
 end-to-end (including interruption at each file replace, old/new real
 helper fixtures, owner Quit/Off) and independent review required before
 changing auto guard or adding operational marker. No live writes.
+
+Six-target v3 review-only transaction source: a separate private module
+CafeManagedHomeControllerCenterRebind.psm1 defines exactly the existing four
+managed files and the two explicit Control Center binding/consent files.
+Requires canonical Home handoff and Center install locks, exact owner,
+pair/route and pre/post byte identities. Protected v3 review, exact marker,
+atomic replacement of all six, unknown-state refusal, reverse exact
+rollback (Center records restored before controller), and health-only
+archive provided. Native disposable real DPAPI and file-lock fixture
+proved mixed known interrupted stage, exact rollback of all six, changed
+pair and unknown consent refusal, exact complete stage and fresh-health
+confirmation. Same-capability plan builder independently validates
+protected schema5 binding plus separate exact local consent, candidate and
+companion held bytes/digests/static resource and API contract. Derives new
+binding changing only controller digest, consent binds exact new bytes,
+preserving same owner/pair/capabilities. Inert compiled PE resource and
+DPAPI fixture passed exact plan, changed gate and corrupt consent refusal.
+Existing companion's 41-resource limit is incompatible with proposed
+expanded auto controller; no auto guard relaxation. Candidate/companion
+independent proof boundary mocked in test; genuine attested companion
+compatibility and actual native task transaction/boot/restore integration
+still required. In particular the existing v2 controller does NOT consume
+v3 journal and must not stage via this standalone module.
