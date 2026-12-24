@@ -1151,7 +1151,7 @@ function Get-CafeControllerIdleMonitorPolicy($Boot){
            -not (& $Boot.StillOwnsRoute) -or (Get-CafeHomeStartupPreferenceFromBoot $Boot Read) -cne 'Enabled'){return}
         $root=[IO.Path]::GetDirectoryName($Boot.HandoffLock.Name)
         $ctx=@{Root=$root}
-        foreach($leaf in @('github-home-controller-intent.v1','github-home-controller-claim.v1','github-home-controller-rebind.v2','github-home-handoff.pending')){
+        foreach($leaf in @('github-home-controller-intent.v1','github-home-controller-claim.v1','github-home-controller-helper-migration.v1','github-home-controller-rebind.v2','github-home-handoff.pending')){
             $path=Join-Path $root $leaf
             & $script:Core {param($p) Assert-CafeManagedPath $p -MayBeMissing} $path
             if([IO.File]::Exists($path)){return}

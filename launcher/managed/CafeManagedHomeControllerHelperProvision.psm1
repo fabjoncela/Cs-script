@@ -143,6 +143,9 @@ function Start-CafeCurrentControllerMaintenanceHelper([string]$Root,[IO.FileStre
            $PairWitness.Owner -cne $Verified.Owner -or $PairWitness.Session -ne $Plan.SessionId -or
            $PairWitness.Original.Hash -cne $Verified.ControllerSha256 -or $PairWitness.Worker.Id -ne $PID -or
            $PairWitness.Original.Process.HasExited -or $PairWitness.Worker.Process.HasExited){return 'HelperLaunchNotAuthorized'}
+        $migration=Join-Path $Root 'github-home-controller-helper-migration.v1'
+        & $script:Core {param($p) Assert-CafeManagedPath $p -MayBeMissing} $migration
+        if([IO.File]::Exists($migration)){return 'HelperBindingRecoveryRequired'}
         $bindingPath=Join-Path $Root 'github-home-controller-helper-binding.v1'
         $binding=& $script:State {param($r,$p) Read-CafeControllerAutoRecord $r $p 'HelperBinding'} $Root $bindingPath
         if($binding.Schema -ne 1 -or $binding.Owner -cne $Verified.Owner -or $binding.Pair -cne $Verified.Pair -or
@@ -370,7 +373,7 @@ function Find-CafeScheduledControllerReview($Policy){
                 foreach($path in $Policy.Paths.Keys){
                     if((& $core {param($p) Get-CafeManagedSHA (Read-CafeManagedBytes $p 64KB)} $path) -cne $Policy.Paths[$path]){return $false}
                 }
-                foreach($leaf in @('github-home-controller-intent.v1','github-home-controller-claim.v1','github-home-controller-rebind.v2','github-home-handoff.pending')){
+                foreach($leaf in @('github-home-controller-intent.v1','github-home-controller-claim.v1','github-home-controller-helper-migration.v1','github-home-controller-rebind.v2','github-home-handoff.pending')){
                     $path=Join-Path $Policy.Root $leaf
                     & $core {param($p) Assert-CafeManagedPath $p -MayBeMissing} $path
                     if([IO.File]::Exists($path)){return $false}
@@ -498,5 +501,94 @@ function Copy-CafeConfirmedControllerHelperProofInventory([string]$Root,[IO.File
             [IO.Directory]::Delete($stage,$false)
         }
     }
+}
+# Crash-recoverable binding swap after the selected controller has accepted
+# fresh health. This function is not called by the ordinary tray yet.
+function Complete-CafeConfirmedControllerHelperBinding([string]$Root,[IO.FileStream]$Lock,$Boot,$Verified,[scriptblock]$Gate){
+    $oldImage=$null
+    try{
+        & $script:State {param($r,$l) Assert-CafeControllerStateLock $r $l} $Root $Lock
+        if($Boot.Status -cne 'BootRuntimeVerifiedHeld' -or $Boot.ControllerReview -or $Boot.UpdateTrial -or
+           $Verified.Status -cne 'CurrentControllerHelperProofVerifiedHeld' -or
+           $Verified.Owner -cne $Boot.Record.owner -or $Verified.ControllerSha256 -cne $Boot.Record.controller -or
+           -not (& $Boot.StillOwnsRoute)){return 'HelperBindingRecoveryRequired'}
+        $ok=& $Gate
+        if($ok -isnot [bool] -or -not $ok){return 'HelperBindingRecoveryRequired'}
+        $selected=& $script:State {param($r,$l) Read-CafeControllerAutoSelection $r $l} $Root $Lock
+        if($selected.Pending -or $selected.Owner -cne $Verified.Owner -or $selected.Pair -cne $Verified.Pair -or
+           $selected.Version -cne $Verified.Version -or $selected.SourceSha -cne $Verified.SourceSha -or
+           $selected.Digest -cne $Verified.ControllerSha256){return 'HelperBindingRecoveryRequired'}
+        $Verified.HelperLease.Position=0
+        $newBytes=& $script:Core {param($h) ,(Read-CafeManagedExactStream $h ([int]$h.Length))} $Verified.HelperLease
+        $Verified.HelperLease.Position=0
+        if((& $script:Core {param($b) Get-CafeManagedSHA $b} $newBytes) -cne $Verified.HelperDigest -or
+           -not(Test-CafeControllerMaintenanceHelperActivationCapability $newBytes)){return 'HelperBindingRecoveryRequired'}
+        $newBinding=[ordered]@{Schema=1;Owner=$Verified.Owner;Pair=$Verified.Pair;Version=$Verified.Version;
+            SourceSha=$Verified.SourceSha;ControllerSha=$Verified.ControllerSha256;HelperSha=$Verified.HelperDigest;HelperProofSha=$Verified.HelperProofDigest}
+        $bindingPath=Join-Path $Root 'github-home-controller-helper-binding.v1'
+        $journalPath=Join-Path $Root 'github-home-controller-helper-migration.v1'
+        $target=Join-Path $Root 'controller-maintenance\CafeHomeControllerMaintenanceHelper.exe'
+        & $script:Core {param($b,$j,$t) Assert-CafeManagedPath $b;Assert-CafeManagedPath $j -MayBeMissing;Assert-CafeManagedPath $t} $bindingPath $journalPath $target
+        $current=& $script:State {param($r,$p) Read-CafeControllerAutoRecord $r $p HelperBinding} $Root $bindingPath
+        $same={param($a,$b) return ($a.Schema -eq 1 -and $b.Schema -eq 1 -and $a.Owner -ceq $b.Owner -and $a.Pair -ceq $b.Pair -and
+            $a.Version -ceq $b.Version -and $a.SourceSha -ceq $b.SourceSha -and $a.ControllerSha -ceq $b.ControllerSha -and
+            $a.HelperSha -ceq $b.HelperSha -and $a.HelperProofSha -ceq $b.HelperProofSha)}
+        $running=@([Diagnostics.Process]::GetProcessesByName('CafeHomeControllerMaintenanceHelper'))
+        try{if($running.Count){return 'HelperMigrationDeferred'}}finally{foreach($proc in $running){$proc.Dispose()}}
+        if([IO.File]::Exists($journalPath)){
+            $journal=& $script:State {param($r,$p) Read-CafeControllerAutoRecord $r $p HelperMigration} $Root $journalPath
+            if($journal.Schema -ne 1 -or $journal.Id -cnotmatch '\A[a-f0-9]{32}\z' -or
+               -not (& $same $journal.Next $newBinding) -or $journal.Previous.Owner -cne $newBinding.Owner -or
+               $journal.Previous.Pair -cne $newBinding.Pair -or
+               (-not (& $same $current $journal.Previous) -and -not (& $same $current $newBinding))){return 'HelperBindingRecoveryRequired'}
+        }else{
+            if((& $same $current $newBinding)){
+                if((& $script:Core {param($p) Get-CafeManagedSHA (Read-CafeManagedBytes $p 8MB)} $target) -ceq $newBinding.HelperSha){return 'CurrentHelperBindingCommitted'}
+                return 'HelperBindingRecoveryRequired'
+            }
+            $promotion=Get-CafeConfirmedControllerHelperPromotion $Root $Lock $Boot $Gate
+            if(-not $promotion -or -not (& $same $promotion.PreviousBinding $current)){return 'HelperBindingRecoveryRequired'}
+            $assets=$promotion.Claim.Native.CandidateAssets
+            if($assets.'CafeHomeControllerMaintenanceHelper.exe'.Sha256 -cne $newBinding.HelperSha -or
+               $assets.'controller-maintenance-helper-proof.jsonl'.Sha256 -cne $newBinding.HelperProofSha){return 'HelperBindingRecoveryRequired'}
+            $journal=[ordered]@{Schema=1;Id=$promotion.Claim.Id;Previous=$current;Next=$newBinding}
+            & $script:State {param($r,$p,$j) Publish-CafeControllerAutoRecord $r $p HelperMigration $j} $Root $journalPath $journal
+        }
+        # The old exact bound image is archived before changing it. A crash
+        # at either replace leaves a single recoverable journal. Never accept
+        # unrelated bytes and never operate on a running helper.
+        $archive=Join-Path $Root ('controller-maintenance-previous-'+$journal.Id+'.exe')
+        $history=Join-Path $Root ('github-home-controller-helper-migration-history-'+$journal.Id+'.v1')
+        & $script:Core {param($a,$h) Assert-CafeManagedPath $a -MayBeMissing;Assert-CafeManagedPath $h -MayBeMissing} $archive $history
+        if([IO.File]::Exists($history)){return 'HelperBindingRecoveryRequired'}
+        $actual=& $script:Core {param($p) Get-CafeManagedSHA (Read-CafeManagedBytes $p 8MB)} $target
+        if($actual -ceq $journal.Previous.HelperSha -and -not (& $same $current $newBinding)){
+            if([IO.File]::Exists($archive)){return 'HelperBindingRecoveryRequired'}
+            $temp=Join-Path ([IO.Path]::GetDirectoryName($target)) ('.helper-migration-'+[guid]::NewGuid().ToString('N'))
+            $owned=$false
+            try{
+                $writer=[IO.FileStream]::new($temp,'CreateNew','Write','None');$owned=$true
+                try{$writer.Write($newBytes,0,$newBytes.Length);$writer.Flush($true)}finally{$writer.Dispose()}
+                $ok=& $Gate
+                if($ok -isnot [bool] -or -not $ok -or -not (& $Boot.StillOwnsRoute)){return 'HelperMigrationDeferred'}
+                if((Get-FileHash -LiteralPath $target).Hash.ToLowerInvariant() -cne $journal.Previous.HelperSha){return 'HelperBindingRecoveryRequired'}
+                [IO.File]::Replace($temp,$target,$archive);$owned=$false
+            }finally{if($owned){[IO.File]::Delete($temp)}}
+        }
+        if(-not [IO.File]::Exists($archive) -or
+           (& $script:Core {param($p) Get-CafeManagedSHA (Read-CafeManagedBytes $p 8MB)} $archive) -cne $journal.Previous.HelperSha -or
+           (& $script:Core {param($p) Get-CafeManagedSHA (Read-CafeManagedBytes $p 8MB)} $target) -cne $newBinding.HelperSha){return 'HelperBindingRecoveryRequired'}
+        $ok=& $Gate
+        if($ok -isnot [bool] -or -not $ok -or -not (& $Boot.StillOwnsRoute)){return 'HelperMigrationDeferred'}
+        if(-not (& $same $current $newBinding)){
+            if(-not (& $same $current $journal.Previous)){return 'HelperBindingRecoveryRequired'}
+            & $script:State {param($r,$p,$b) Publish-CafeControllerAutoRecord $r $p HelperBinding $b -Replace} $Root $bindingPath $newBinding
+        }
+        $after=& $script:State {param($r,$p) Read-CafeControllerAutoRecord $r $p HelperBinding} $Root $bindingPath
+        if(-not (& $same $after $newBinding)){return 'HelperBindingRecoveryRequired'}
+        [IO.File]::Move($journalPath,$history)
+        return 'CurrentHelperBindingCommitted'
+    }catch{return 'HelperBindingRecoveryRequired'}
+    finally{if($oldImage){$oldImage.Dispose()}}
 }
 Export-ModuleMember -Function @()

@@ -513,3 +513,18 @@ binding migration. Native protected fixture locates exact attempt, rejects
 changed gate, restored selection, missing candidate assets. No swap of
 canonical helper bytes yet; that still needs separate crash-recoverable
 journal, exact prior executable archive, and no-running-helper gate.
+
+Canonical helper binding migration transaction: after exact independently
+verified current image and candidate helper are held, and matching committed
+selection/archived attempt is observed, require no running helper and create
+a protected one-attempt journal. Atomically replace canonical helper with
+exact verified new bytes and retain exact previous helper as backup. Verify
+both raw digests, recheck owner/route gate, replace protected binding,
+then archive journal create-only. Discovery/launch refuses unresolved
+journal. If interrupted after image replace but before binding replace,
+the same authenticated journal resumes only exact before/after bytes;
+uncertain states remain blocked. Native inert-file fixture (only the
+already-verified capability boundary mocked) passed exact swap,
+idempotence, prior image retention, changed guard, and interrupted
+image-replaced/receipt-old recovery. Still not a live helper test or wired
+production activation; no operational capability marker is generated.

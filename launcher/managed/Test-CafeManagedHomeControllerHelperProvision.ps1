@@ -79,8 +79,41 @@ try{
         # must not create a current proof inventory or swap helper bytes.
         if((Copy-CafeConfirmedControllerHelperProofInventory $r $lock $boot {$true}) -cne 'ConfirmedHelperPromotionUnavailable' -or
            [IO.Directory]::Exists((Join-Path $r 'controller-maintenance-current'))){throw 'Unverified assets staged as current proof.'}
+        # The actual migration journal/file swap uses inert fixture bytes and
+        # a mocked *already verified* proof/capability boundary. No operational
+        # marker exists and no helper is launched.
+        $nextPath=Join-Path $r 'fixture-next.bin'
+        [IO.File]::WriteAllBytes($nextPath,[byte[]](10..137))
+        $nextHash=(Get-FileHash -LiteralPath $nextPath).Hash.ToLowerInvariant()
+        $nextLease=[IO.FileStream]::new($nextPath,'Open','Read','Read')
+        try{
+            $nextProofHash='4'*64
+            $candidate.Native.CandidateAssets=@{'CafeHomeControllerMaintenanceHelper.exe'=@{Sha256=$nextHash;Bytes=128};
+                'controller-maintenance-helper-proof.jsonl'=@{Sha256=$nextProofHash;Bytes=10}}
+            & $script:State {param($r,$id,$c) Publish-CafeControllerAutoRecord $r (Join-Path $r ('github-home-controller-attempt-'+$id+'.v1')) Intent $c -Replace} $r $id $candidate
+            $verified=@{Status='CurrentControllerHelperProofVerifiedHeld';Owner=$owner;Pair=$pair;ControllerSha256=$nextSha;
+                Version=$nextVersion;SourceSha=$nextSource;HelperDigest=$nextHash;HelperProofDigest=$nextProofHash;HelperLease=$nextLease}
+            # Mock only capability (the synthetic bytes aren't an executable).
+            function Test-CafeControllerMaintenanceHelperActivationCapability {return $true}
+            $journal=Join-Path $r 'github-home-controller-helper-migration.v1'
+            $archive=Join-Path $r ('controller-maintenance-previous-'+$id+'.exe')
+            $history=Join-Path $r ('github-home-controller-helper-migration-history-'+$id+'.v1')
+            if((Complete-CafeConfirmedControllerHelperBinding $r $lock $boot $verified {$false}) -cne 'HelperBindingRecoveryRequired' -or
+               [IO.File]::Exists($journal)){throw 'Changed gate altered migration state.'}
+            $result=Complete-CafeConfirmedControllerHelperBinding $r $lock $boot $verified {$true}
+            if($result -cne 'CurrentHelperBindingCommitted' -or [IO.File]::Exists($journal) -or -not [IO.File]::Exists($history) -or
+               (Get-FileHash -LiteralPath $path).Hash.ToLowerInvariant() -cne $nextHash -or
+               (Get-FileHash -LiteralPath $archive).Hash.ToLowerInvariant() -cne $helperSha){throw 'Exact journaled helper swap failed.'}
+            if((Complete-CafeConfirmedControllerHelperBinding $r $lock $boot $verified {$true}) -cne 'CurrentHelperBindingCommitted'){throw 'Committed migration not idempotent.'}
+            # Recreate only the precise crash point in the disposable fixture:
+            # image already replaced, old protected binding remains, journal.
+            [IO.File]::Move($history,$journal)
+            & $script:State {param($r,$b) Publish-CafeControllerAutoRecord $r (Join-Path $r 'github-home-controller-helper-binding.v1') HelperBinding $b -Replace} $r $previous
+            if((Complete-CafeConfirmedControllerHelperBinding $r $lock $boot $verified {$true}) -cne 'CurrentHelperBindingCommitted' -or
+               [IO.File]::Exists($journal) -or -not [IO.File]::Exists($history)){throw 'Interrupted exact image swap not recovered.'}
+        }finally{$nextLease.Dispose()}
     } $root $lock $image $helper $digest $owner $pair $bytes $build.Sha256
-    'PASS: native review-only helper has no activation capability; forged success cannot provision files or create launch intent. Scheduled network discovery refused before any request; exact protected post-confirm attempt found, changed gate/restored selection and missing assets rejected. No real helper run.'
+    'PASS: native review-only helper has no activation capability; forged success cannot provision files or create launch intent. Scheduled network discovery refused before any request; exact protected post-confirm attempt found, changed gate/restored selection and missing assets rejected. Inert migration journal swaps exact bytes, is idempotent and recovers image-replaced/receipt-old crash point. No real helper run.'
 }finally{
     if($helper){$helper.Dispose()};if($image){$image.Dispose()};if($lock){$lock.Dispose()}
     $full=[IO.Path]::GetFullPath($area);$temp=[IO.Path]::GetFullPath([IO.Path]::GetTempPath()).TrimEnd('\')+'\'
