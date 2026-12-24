@@ -676,6 +676,111 @@ function Open-CafeCommittedGitHubHomeAtSignIn {
 }
 
 
+
+function Invoke-CafeHomeStartupPreferenceTransition([string]$Root,[string]$Owner,[string]$Pair,[string]$Controller,
+    [ValidateSet('Read','Enable','Disable','Grant','Consume')][string]$Operation,[long]$Now,[bool]$StarterPresent=$false){
+    # Local preference only: the exact Windows task/ACL/journal remain
+    # unchanged. One short-lived grant is consumed atomically on normal boot.
+    if($Owner -cnotmatch '\AS-1-5-21-(?:[0-9]+-){3}[0-9]+\z' -or $Pair -cnotmatch '\A[a-f0-9]{64}\z' -or
+       $Controller -cnotmatch '\A[a-f0-9]{64}\z' -or $Now -le 0){return 'StartupChoiceNotVerified'}
+    $lock=$null
+    try{
+        $path=Join-Path $Root 'github-home-startup-preference.v1'
+        $gate=Join-Path $Root 'github-home-startup-preference.lock'
+        & $script:Core {param($p,$g) Assert-CafeManagedPath $p -MayBeMissing;Assert-CafeManagedPath $g -MayBeMissing} $path $gate
+        $lock=[IO.FileStream]::new($gate,'OpenOrCreate','ReadWrite','None')
+        $oldHash=$null;$row=$null
+        $entropy=$script:Utf8.GetBytes('CafeHomeStartupPreference-v1|'+$Root.ToUpperInvariant())
+        Add-Type -AssemblyName System.Security
+        if([IO.File]::Exists($path)){
+            $sealed=& $script:Core {param($p) ,(Read-CafeManagedBytes $p 8192)} $path
+            $oldHash=& $script:Core {param($b) Get-CafeManagedSHA $b} $sealed
+            $clear=[Security.Cryptography.ProtectedData]::Unprotect($sealed,$entropy,[Security.Cryptography.DataProtectionScope]::CurrentUser)
+            $raw=$script:Utf8.GetString($clear)
+            $read=ConvertFrom-Json -InputObject $raw
+            if($read.owner -cne $Owner -or $read.pair -cnotmatch '\A[a-f0-9]{64}\z' -or $read.enabled -isnot [bool] -or
+               $read.grant -isnot [string] -or $read.grantController -isnot [string] -or
+               ($read.expires -isnot [int] -and $read.expires -isnot [long])){return 'StartupChoiceNotVerified'}
+            $row=[ordered]@{schema=1;owner=$Owner;pair=$read.pair;enabled=$read.enabled;grant=$read.grant;grantController=$read.grantController;expires=$read.expires}
+            if((ConvertTo-Json -InputObject $row -Compress) -cne $raw){return 'StartupChoiceNotVerified'}
+            if($row.grant){
+                if($row.enabled -or $row.grant -cnotmatch '\A[a-f0-9]{32}\z' -or $row.grantController -cnotmatch '\A[a-f0-9]{64}\z' -or $row.expires -le 0){return 'StartupChoiceNotVerified'}
+            }elseif($row.grantController -or $row.expires -ne 0){return 'StartupChoiceNotVerified'}
+            if($row.pair -cne $Pair -and $Operation -cnotin @('Enable','Disable')){return 'StartupChoicePairChanged'}
+        }else{$row=[ordered]@{schema=1;owner=$Owner;pair=$Pair;enabled=$true;grant='';grantController='';expires=0}}
+        if($Operation -ceq 'Read'){if($row.enabled){return 'Enabled'};return 'Disabled'}
+        if($Operation -ceq 'Disable' -and $StarterPresent){return 'StarterSeparate'}
+        if($Operation -cin @('Enable','Disable')){
+            $desired=$Operation -ceq 'Enable'
+            if($row.pair -ceq $Pair -and $row.enabled -eq $desired -and -not $row.grant){if($desired){return 'Enabled'};return 'Disabled'}
+            $row.pair=$Pair;$row.enabled=$desired;$row.grant='';$row.grantController='';$row.expires=0
+            $result=if($desired){'Enabled'}else{'Disabled'}
+        }elseif($row.enabled){return 'Enabled'}
+        elseif($Operation -ceq 'Grant'){
+            if($row.grant -and $row.expires -gt $Now){return 'ManualStartPending'}
+            $row.grant=[Guid]::NewGuid().ToString('N');$row.grantController=$Controller
+            $row.expires=$Now+[TimeSpan]::FromSeconds(45).Ticks
+            $result='ManualStartGranted'
+        }else{
+            if(-not $row.grant -or $row.grantController -cne $Controller -or $row.expires -lt $Now -or
+               $row.expires -gt ($Now+[TimeSpan]::FromSeconds(45).Ticks)){return 'StartupDisabled'}
+            $row.grant='';$row.grantController='';$row.expires=0
+            $result='ManualStartAuthorized'
+        }
+        $bytes=[byte[]][Security.Cryptography.ProtectedData]::Protect($script:Utf8.GetBytes((ConvertTo-Json -InputObject $row -Compress)),$entropy,[Security.Cryptography.DataProtectionScope]::CurrentUser)
+        if($oldHash){Set-CafeControllerRebindFile $path $bytes $oldHash}else{Publish-CafeControllerRebindFile $path $bytes}
+        return $result
+    }catch{return 'StartupChoiceNotVerified'}
+    finally{if($lock){$lock.Dispose()}}
+}
+function Test-CafeHomeStarterBlocksStartupOff($Context){
+    try{
+        $remote=Join-Path ([IO.Path]::GetDirectoryName($Context.Root)) 'HomeRemote'
+        foreach($path in @((Join-Path $Context.Root 'HomeStarter'),(Join-Path $remote 'StartBroker'))){
+            & $script:Core {param($p) Assert-CafeManagedPath $p -Directory -MayBeMissing} $path
+            if([IO.Directory]::Exists($path)){return $true}
+        }
+        if(Test-CafeLegacyStarterBlocksNewSetup $remote){return $true}
+        return $false
+    }catch{return $true}
+}
+function Set-CafeCommittedGitHubHomeStartupPreference {
+    [CmdletBinding(SupportsShouldProcess,ConfirmImpact='High')]
+    param([Parameter(Mandatory)][string]$PairedUserSid,
+          [Parameter(Mandatory)][ValidatePattern('\A[a-f0-9]{64}\z')][string]$AuthenticatedControllerSha256,
+          [Parameter(Mandatory)][ValidateSet('Enable','Disable')][string]$Mode,
+          [Parameter(Mandatory)][switch]$ExplicitConsent)
+    if(-not $ExplicitConsent -or -not (Test-CafeHomeHandoffOwner $PairedUserSid) -or $env:CAFE_LAUNCHER_TEST_MODE -ceq '1'){return 'NotAuthorized'}
+    $activity=$null
+    try{
+        $id=Get-CafeLocalControllerConsentIdentity $PairedUserSid $AuthenticatedControllerSha256
+        if(-not $PSCmdlet.ShouldProcess('Verified current Windows Home pairing',($Mode+' automatic sign-in startup; existing Agent and pairing are unchanged'))){return 'NotAuthorized'}
+        $activity=Enter-CafeManagedActivityFence -Root $id.Context.Root
+        if(-not $activity -or -not (Test-CafeManagedCS2Idle) -or -not (Test-CafeGitHubHomeDesktopFree $id.Context.Root)){return 'Deferred'}
+        foreach($leaf in @('github-home-handoff.pending','github-home-controller-rebind.v2')){
+            $guard=Join-Path $id.Context.Root $leaf
+            & $script:Core {param($p) Assert-CafeManagedPath $p -MayBeMissing} $guard
+            if([IO.File]::Exists($guard)){return 'RecoveryRequired'}
+        }
+        $again=Get-CafeLocalControllerConsentIdentity $PairedUserSid $AuthenticatedControllerSha256
+        if($again.Pair -cne $id.Pair){return 'PairChanged'}
+        $blocked=Test-CafeHomeStarterBlocksStartupOff $again.Context
+        return Invoke-CafeHomeStartupPreferenceTransition $again.Context.Root $PairedUserSid $again.Pair $AuthenticatedControllerSha256 $Mode ([DateTime]::UtcNow.Ticks) $blocked
+    }catch{return 'StartupChoiceNotVerified'}
+    finally{if($activity){$activity.Dispose()}}
+}
+function Get-CafeHomeStartupPreferenceFromBoot($Boot,[ValidateSet('Read','Consume')][string]$Operation){
+    try{
+        if(-not $Boot -or $Boot.Status -cne 'BootRuntimeVerifiedHeld' -or -not (& $Boot.StillOwnsRoute)){return 'StartupChoiceNotVerified'}
+        $ctx=@{Root=[IO.Path]::GetDirectoryName($Boot.HandoffLock.Name)}
+        $path=Join-Path $ctx.Root 'github-home-startup-preference.v1'
+        & $script:Core {param($p) Assert-CafeManagedPath $p -MayBeMissing} $path
+        if(-not [IO.File]::Exists($path)){return 'Enabled'}
+        $pair=Get-CafeControllerPairDigest $ctx
+        return Invoke-CafeHomeStartupPreferenceTransition $ctx.Root $Boot.Record.owner $pair $Boot.Record.controller $Operation ([DateTime]::UtcNow.Ticks)
+    }catch{return 'StartupChoiceNotVerified'}
+}
+
 function Request-CafeCommittedGitHubHomeLocalStart {
     [CmdletBinding(SupportsShouldProcess,ConfirmImpact='Medium')]
     param([Parameter(Mandatory)][string]$PairedUserSid,
@@ -711,6 +816,8 @@ function Request-CafeCommittedGitHubHomeLocalStart {
         $again=Get-CafeGitHubHomeDesktopPair $context
         if((Get-CafeHomeSignInPosition $routes $journal) -cne 'Managed' -or $again.PairTag -cne $pair.PairTag -or
             $again.Origin -cne $pair.Origin -or -not (Test-CafeManagedCS2Idle)){return 'ManagedStartDeferred'}
+        $startup=Invoke-CafeHomeStartupPreferenceTransition $context.Root $PairedUserSid $pair.PairTag $AuthenticatedControllerSha256 Grant ([DateTime]::UtcNow.Ticks)
+        if($startup -cnotin @('Enabled','ManualStartGranted')){return $startup}
         # Release the boot/update leases before requesting the scheduler so
         # the new normal controller can obtain them. Keep the exact approved
         # controller image held across submission; native adapter verifies
@@ -1221,6 +1328,7 @@ function Invoke-CafeManagedStarterFirstUseSettings($Boot,$Parent,[switch]$Prepar
            -not (& $Boot.StillOwnsRoute) -or -not (Test-CafeHomeHandoffOwner $Boot.Record.owner)){return 'NotAuthorized'}
         $context=Get-CafeHomeSignInJournalContext
         if($Boot.HandoffLock.Name -ine (Join-Path $context.Root 'github-home-handoff.lock')){return 'NotAuthorized'}
+        if((Get-CafeHomeStartupPreferenceFromBoot $Boot Read) -cne 'Enabled'){return 'StartupDisabled'}
         $remote=Join-Path ([IO.Path]::GetDirectoryName($context.Root)) 'HomeRemote'
         $root=Join-Path $context.Root 'HomeStarter'
         # A legacy Off path or residual files remain protected. Setup cannot
@@ -1234,7 +1342,9 @@ function Invoke-CafeManagedStarterFirstUseSettings($Boot,$Parent,[switch]$Prepar
         $proofModule=$script:GitHubRuntime
         $record=Read-CafeGitHubHomeBootReceipt $context $Boot.Record.owner $Boot.Record.controller
         $dormant=[bool][IO.Directory]::Exists($root)
+        $startupRead=Get-Command Get-CafeHomeStartupPreferenceFromBoot -CommandType Function
         $eligible={
+            if((& $startupRead $Boot Read) -cne 'Enabled'){return $false}
             & $stageModule {param($b,$c,$r,$d) Test-CafeStarterSeedAuthority $b $c $r -Dormant:$d} $Boot $context $record ([bool][IO.Directory]::Exists($root))
         }.GetNewClosure()
         if(-not (& $eligible)){return 'NotAuthorized'}
@@ -2456,10 +2566,16 @@ function Invoke-CafeCommittedGitHubHomeAtSignIn {
         [Parameter(Mandatory)][ValidatePattern('\A[a-f0-9]{64}\z')][string]$AuthenticatedControllerSha256
     )
     # Only the verified update yield requests restart. Ordinary Quit stays quit.
+    $initialBoot=$true
     while($true){
         $boot=Open-CafeCommittedGitHubHomeAtSignIn @PSBoundParameters
         if($boot -is [string]){return $boot}
         try{
+            if($initialBoot){
+                $startup=Get-CafeHomeStartupPreferenceFromBoot $boot Consume
+                if($startup -cnotin @('Enabled','ManualStartAuthorized')){return $startup}
+                $initialBoot=$false
+            }
             # Use an identical verified selected runtime for controller
             # review; its worker and idle monitor cannot tick until the
             # fresh confirmation closes the controller recovery journal.
@@ -2480,6 +2596,12 @@ function New-CafeGitHubHomeControllerRebindPlan($Context,[string]$Owner,[string]
     if($CurrentController -cnotmatch '\A[a-f0-9]{64}\z' -or $NextController -cnotmatch '\A[a-f0-9]{64}\z' -or
        $CurrentController -ceq $NextController){throw 'Expected distinct verified controller identities.'}
     $record=Read-CafeGitHubHomeBootReceipt $Context $Owner $CurrentController
+    $startupPath=Join-Path $Context.Root 'github-home-startup-preference.v1'
+    & $script:Core {param($p) Assert-CafeManagedPath $p -MayBeMissing} $startupPath
+    if([IO.File]::Exists($startupPath)){
+        $pair=Get-CafeControllerPairDigest $Context
+        if((Invoke-CafeHomeStartupPreferenceTransition $Context.Root $Owner $pair $CurrentController Read ([DateTime]::UtcNow.Ticks)) -cne 'Enabled'){throw 'Enable automatic Home startup before controller replacement.'}
+    }
     if($record.schema -cnotin @(2,3)){throw 'Unexpected Home enrollment schema.'}
     $policy=@{Owner=$Owner;Version=$record.version;Controller=$CurrentController;Legacy=$record.legacy}
     $journal=Read-CafeHomeSignInJournal $Context $policy
@@ -3169,6 +3291,7 @@ function Start-CafeCommittedGitHubStarter([string]$Owner,[string]$Controller,[sw
         & $script:Core {param($p) Assert-CafeManagedPath $p} $pairPath
         $pairFile=[IO.FileStream]::new($pairPath,'Open','Read','Read')
         $pairTag=& $script:Core {param($p) Get-CafeManagedSHA (Read-CafeManagedBytes $p 16KB)} $pairPath
+        if((Invoke-CafeHomeStartupPreferenceTransition $managedHomeRoot.Root $Owner $pairTag $Controller Read ([DateTime]::UtcNow.Ticks)) -cne 'Enabled'){return 'NotEnrolledOrOff'}
         $cred=Join-Path $root 'starter-scoped.v1'
         if(-not (& $script:Core {param($p) Test-CafeManagedExists $p} $cred)){return 'NotEnrolledOrOff'}
         $sealed=& $script:Core {param($p) ,(Read-CafeManagedBytes $p 12KB)} $enrolled
@@ -3248,4 +3371,4 @@ function Start-CafeCommittedGitHubStarter([string]$Owner,[string]$Controller,[sw
     finally{if($lock){$lock.Dispose()};if($pairFile){$pairFile.Dispose()};if($held){$held.Dispose()};if($dispatch){$dispatch.Dispose()}}
 }
 
-Export-ModuleMember -Function Invoke-CafePublishedHomeSwitchAfterLocalQuit,Invoke-CafeGitHubHomeSignInRoute,Connect-CafePublishedHomeSignIn,Invoke-CafePublishedHomeFirstSwitch,Invoke-CafeVerifiedHomeCheckInProbe,Open-CafeCommittedGitHubHomeAtSignIn,Invoke-CafeCommittedGitHubHomeAtSignIn,Invoke-CafePublishedHomeControllerRebind,Request-CafeLocalHomeRollbackTrial,Invoke-CafeCommittedGitHubHomeDesktop,Install-CafeCommittedGitHubHomeDesktopShortcut,Test-CafeLocalControllerMaintenanceConsent,Set-CafeLocalControllerMaintenanceConsent,Request-CafeCommittedGitHubHomeLocalStart,Request-CafeCommittedGitHubHomeLocalQuit,Request-CafeCommittedGitHubHomeLocalControl
+Export-ModuleMember -Function Invoke-CafePublishedHomeSwitchAfterLocalQuit,Invoke-CafeGitHubHomeSignInRoute,Connect-CafePublishedHomeSignIn,Invoke-CafePublishedHomeFirstSwitch,Invoke-CafeVerifiedHomeCheckInProbe,Open-CafeCommittedGitHubHomeAtSignIn,Invoke-CafeCommittedGitHubHomeAtSignIn,Invoke-CafePublishedHomeControllerRebind,Request-CafeLocalHomeRollbackTrial,Invoke-CafeCommittedGitHubHomeDesktop,Install-CafeCommittedGitHubHomeDesktopShortcut,Test-CafeLocalControllerMaintenanceConsent,Set-CafeLocalControllerMaintenanceConsent,Request-CafeCommittedGitHubHomeLocalStart,Request-CafeCommittedGitHubHomeLocalQuit,Request-CafeCommittedGitHubHomeLocalControl,Set-CafeCommittedGitHubHomeStartupPreference
