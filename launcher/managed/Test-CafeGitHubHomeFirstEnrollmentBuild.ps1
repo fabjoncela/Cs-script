@@ -1,0 +1,49 @@
+#Requires -Version 5.1
+Set-StrictMode -Version Latest
+$ErrorActionPreference='Stop'
+$base=[IO.Path]::GetFullPath([IO.Path]::GetTempPath()).TrimEnd('\')
+$dir=Join-Path $base ('CafeHomeFirstEnrollmentBuildFixture-'+[guid]::NewGuid().ToString('N'))
+$m=Import-Module (Join-Path $PSScriptRoot 'CafeManagedGitHubHomeFirstEnrollmentBuild.psm1') -PassThru -DisableNameChecking
+function Reject([scriptblock]$Try,[string]$Label){$bad=$false;try{$null=& $Try}catch{$bad=$true};if(-not $bad){throw ('Accepted '+$Label)}}
+try{
+    $p=@{OutputDirectory=$dir;RuntimeVersion='2026.12.24.18';RuntimeSourceSha=('a'*40);MinimumRuntimeVersion='2026.12.24.17'
+        RuntimeManifestSha256=('1'*64);RuntimeZipSha256=('2'*64);RuntimeProofSha256=('3'*64);ControllerSha256=('4'*64);ControllerProofSha256=('5'*64)}
+    $built=& (Join-Path $PSScriptRoot 'New-CafeGitHubHomeFirstEnrollmentBuild.ps1') @p
+    if($built.Status -cne 'HomeFirstEnrollmentBuildNeedsAttestation' -or $built.ActivationAuthorized){throw 'Unexpected build result.'}
+    $bytes=[IO.File]::ReadAllBytes($built.ArchivePath)
+    $plan=$built.Plan
+    $parsed=& $m {param($b,$p) Read-CafeHomeFirstEnrollmentArchive $b $p} $bytes $plan
+    if($parsed.Count -ne $built.Files -or -not $parsed.ContainsKey('launcher/managed/Install-CafeGitHubHomeFirstSwitch.ps1')){throw 'Missing exact first-switch operator.'}
+    function Copy-Plan {$c=@{};foreach($k in $plan.Keys){$c[$k]=$plan[$k]};return $c}
+    $wrong=Copy-Plan;$wrong.controllerSha256=('6'*64)
+    Reject {& $m {param($b,$p) Read-CafeHomeFirstEnrollmentArchive $b $p} $bytes $wrong} 'wrong external controller digest'
+    $wrong=Copy-Plan;$wrong.Add('unknown','1')
+    Reject {& $m {param($b,$p) Read-CafeHomeFirstEnrollmentArchive $b $p} $bytes $wrong} 'extra plan field'
+    $wrong=Copy-Plan;$wrong.minimumRuntimeVersion='2026.12.24.19'
+    Reject {& $m {param($b,$p) Read-CafeHomeFirstEnrollmentArchive $b $p} $bytes $wrong} 'downgrade plan'
+    Add-Type -AssemblyName System.IO.Compression
+    $mutated=Join-Path $dir 'invalid.zip'
+    [IO.File]::WriteAllBytes($mutated,$bytes)
+    $f=[IO.FileStream]::new($mutated,'Open','ReadWrite','None');$zip=$null
+    try{
+        $zip=[IO.Compression.ZipArchive]::new($f,[IO.Compression.ZipArchiveMode]::Update,$true)
+        $entry=$zip.GetEntry('launcher/managed/Install-CafeGitHubHomeFirstSwitch.ps1')
+        $stream=$entry.Open();try{$stream.WriteByte(0)}finally{$stream.Dispose()}
+    }finally{if($zip){$zip.Dispose()};$f.Dispose()}
+    Reject {& $m {param($b,$p) Read-CafeHomeFirstEnrollmentArchive $b $p} ([IO.File]::ReadAllBytes($mutated)) $plan} 'modified operator bytes'
+    [IO.File]::WriteAllBytes($mutated,$bytes)
+    $f=[IO.FileStream]::new($mutated,'Open','ReadWrite','None');$zip=$null
+    try{
+        $zip=[IO.Compression.ZipArchive]::new($f,[IO.Compression.ZipArchiveMode]::Update,$true)
+        $zip.GetEntry('home-enrollment.json').Delete()
+        $entry=$zip.CreateEntry('../home-enrollment.json')
+        $stream=$entry.Open();try{$stream.WriteByte(1)}finally{$stream.Dispose()}
+    }finally{if($zip){$zip.Dispose()};$f.Dispose()}
+    Reject {& $m {param($b,$p) Read-CafeHomeFirstEnrollmentArchive $b $p} ([IO.File]::ReadAllBytes($mutated)) $plan} 'redirected manifest entry'
+    'PASS: closed build-only Home first enrollment archive, exact external artifact plan, unknown field, downgrade, changed operator and redirect rejected. No activation attempted.'
+}finally{
+    if([IO.Directory]::Exists($dir) -and [IO.Path]::GetDirectoryName($dir) -ieq $base -and [IO.Path]::GetFileName($dir) -cmatch '\ACafeHomeFirstEnrollmentBuildFixture-[a-f0-9]{32}\z' -and ([IO.File]::GetAttributes($dir)-band [IO.FileAttributes]::ReparsePoint) -eq 0){
+        foreach($leaf in @('cafe-home-first-enrollment-build.zip','invalid.zip')){[IO.File]::Delete((Join-Path $dir $leaf))}
+        [IO.Directory]::Delete($dir,$false)
+    }
+}

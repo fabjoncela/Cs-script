@@ -1,0 +1,119 @@
+name: Cafe Home first-enrollment build only
+on:
+  workflow_dispatch:
+    inputs:
+      runtime_version:
+        description: Independently approved runtime version
+        type: string
+        required: true
+      runtime_source_sha:
+        description: Independently approved runtime source sha
+        type: string
+        required: true
+      minimum_runtime_version:
+        description: Independently approved minimum runtime version
+        type: string
+        required: true
+      runtime_manifest_sha256:
+        description: Independently approved runtime manifest sha256
+        type: string
+        required: true
+      runtime_zip_sha256:
+        description: Independently approved runtime zip sha256
+        type: string
+        required: true
+      runtime_proof_sha256:
+        description: Independently approved runtime proof sha256
+        type: string
+        required: true
+      controller_sha256:
+        description: Independently approved controller sha256
+        type: string
+        required: true
+      controller_proof_sha256:
+        description: Independently approved controller proof sha256
+        type: string
+        required: true
+permissions:
+  contents: read
+jobs:
+  build-only:
+    if: github.repository == 'fabjoncela/Cs-script' && github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
+    runs-on: windows-2025
+    timeout-minutes: 12
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Build closed operator archive (not for activation)
+        shell: powershell
+        env:
+          RUNTIME_VERSION: ${{ inputs.runtime_version }}
+          RUNTIME_SOURCE_SHA: ${{ inputs.runtime_source_sha }}
+          MINIMUM_RUNTIME_VERSION: ${{ inputs.minimum_runtime_version }}
+          RUNTIME_MANIFEST_SHA256: ${{ inputs.runtime_manifest_sha256 }}
+          RUNTIME_ZIP_SHA256: ${{ inputs.runtime_zip_sha256 }}
+          RUNTIME_PROOF_SHA256: ${{ inputs.runtime_proof_sha256 }}
+          CONTROLLER_SHA256: ${{ inputs.controller_sha256 }}
+          CONTROLLER_PROOF_SHA256: ${{ inputs.controller_proof_sha256 }}
+        run: |
+          $ErrorActionPreference='Stop'
+          $params=@{
+            RuntimeVersion=$env:RUNTIME_VERSION
+            RuntimeSourceSha=$env:RUNTIME_SOURCE_SHA
+            MinimumRuntimeVersion=$env:MINIMUM_RUNTIME_VERSION
+            RuntimeManifestSha256=$env:RUNTIME_MANIFEST_SHA256
+            RuntimeZipSha256=$env:RUNTIME_ZIP_SHA256
+            RuntimeProofSha256=$env:RUNTIME_PROOF_SHA256
+            ControllerSha256=$env:CONTROLLER_SHA256
+            ControllerProofSha256=$env:CONTROLLER_PROOF_SHA256
+          }
+          $dir=Join-Path $env:RUNNER_TEMP 'CafeHomeFirstEnrollmentBuild'
+          $built=& ./launcher/managed/New-CafeGitHubHomeFirstEnrollmentBuild.ps1 @params -OutputDirectory $dir
+          if($built.Status -cne 'HomeFirstEnrollmentBuildNeedsAttestation' -or $built.ActivationAuthorized -or $built.Plan.setupSourceSha -cne $env:GITHUB_SHA){throw 'Unexpected build-only result.'}
+          [IO.File]::WriteAllText((Join-Path $dir 'build-plan.json'),(ConvertTo-Json -InputObject $built.Plan -Depth 4),[Text.UTF8Encoding]::new($false))
+      - uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        id: proof
+        with:
+          subject-path: ${{ runner.temp }}/CafeHomeFirstEnrollmentBuild/cafe-home-first-enrollment-build.zip
+      - name: Verify exact build-only archive and retain proof
+        shell: powershell
+        env:
+          PROOF: ${{ steps.proof.outputs.bundle-path }}
+        run: |
+          $ErrorActionPreference='Stop'
+          $dir=Join-Path $env:RUNNER_TEMP 'CafeHomeFirstEnrollmentBuild'
+          $asset=Join-Path $dir 'cafe-home-first-enrollment-build.zip'
+          $proof=Join-Path $dir 'home-first-enrollment-build-proof.jsonl'
+          Copy-Item -LiteralPath $env:PROOF -Destination $proof
+          $trust=Join-Path $env:RUNNER_TEMP 'CafeHomeFirstEnrollmentBuildTrust'
+          $null=New-Item -ItemType Directory -Path $trust
+          $exe=Join-Path $trust 'gh.exe'
+          Copy-Item -LiteralPath (Get-Command gh.exe -CommandType Application).Source -Destination $exe
+          $root=Join-Path $trust 'trusted-root.jsonl'
+          $lines=& $exe attestation trusted-root
+          if($LASTEXITCODE -or -not $lines){throw 'Trusted root unavailable.'}
+          [IO.File]::WriteAllLines($root,[string[]]$lines,[Text.UTF8Encoding]::new($false))
+          function Hash([string]$Path){(Get-FileHash -LiteralPath $Path -Algorithm SHA256).Hash.ToLowerInvariant()}
+          $plan=@{}
+          $p=Get-Content -LiteralPath (Join-Path $dir 'build-plan.json') -Raw | ConvertFrom-Json
+          foreach($field in $p.PSObject.Properties){$plan[$field.Name]=$field.Value}
+          Import-Module ./launcher/managed/CafeManagedGitHubHomeFirstEnrollmentBuild.psm1 -DisableNameChecking
+          $params=@{ArchivePath=$asset;ProofPath=$proof;ApprovedPlan=$plan;ApprovedWorkflowSha=$env:GITHUB_WORKFLOW_SHA
+            VerifierPath=$exe;TrustedRootPath=$root;IndependentVerifierSha256=(Hash $exe);IndependentRootSha256=(Hash $root)
+            ApprovedArchiveSha256=(Hash $asset);ApprovedProofSha256=(Hash $proof)}
+          $checked=Test-CafeHomeFirstEnrollmentBuildProof @params
+          if($checked.Status -cne 'HomeFirstEnrollmentBuildVerifiedNotAuthorized' -or $checked.ActivationAuthorized){throw 'Build-only proof rejected.'}
+          $evidence=[ordered]@{activationAuthorized=$false;sourceSha=$env:GITHUB_SHA;workflowSha=$env:GITHUB_WORKFLOW_SHA
+            archiveSha256=(Hash $asset);proofSha256=(Hash $proof);runtimeControllerProofIndependentlyVerified=$false;disposableActivationTested=$false}
+          [IO.File]::WriteAllText((Join-Path $dir 'build-evidence.json'),(ConvertTo-Json -InputObject $evidence),[Text.UTF8Encoding]::new($false))
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: cafe-home-first-enrollment-build-not-for-install
+          path: ${{ runner.temp }}/CafeHomeFirstEnrollmentBuild/*
+          if-no-files-found: error
+          retention-days: 7
