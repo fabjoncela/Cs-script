@@ -523,6 +523,43 @@ function Call-Home($Origin,$Token,$Route,$Payload){
             }
         }finally{[IO.File]::Delete($boot);[IO.File]::Delete($rebindContext.File)}
 
+        # Real isolated STA runspace + WinForms callback regression. The
+        # desktop launcher has top-level functions even though the controller
+        # itself was imported as a private module. No real UI is displayed.
+        $fakeLauncher=Join-Path $folder 'desktop-held-fixture.bat'
+        $fakeLease=Join-Path $folder 'desktop-held-fixture.lock'
+        [IO.File]::WriteAllText($fakeLauncher,'inert')
+        $heldLauncher=$null;$heldDesktop=$null
+        $savedScript=$env:CAFE_SCRIPT;$savedManaged=$env:CAFE_MANAGED_LAUNCH
+        try{
+            $heldLauncher=[IO.FileStream]::new($fakeLauncher,'Open','Read','Read')
+            $heldDesktop=[IO.FileStream]::new($fakeLease,'CreateNew','ReadWrite','None')
+            $payload={
+                $ErrorActionPreference='Stop'
+                Add-Type -AssemblyName System.Windows.Forms
+                if(-not (Test-CafeGitHubHomeSettingsLaunch) -or (Get-CafeGitHubHomeSettingsPair).PairTag -cne ('c'*64)){
+                    throw 'Verified settings bridge unavailable.'
+                }
+                function Update-DesktopFixtureRounded {param($Control) $Control.Tag='callback-ok'}
+                $b=New-Object Windows.Forms.Button
+                try{
+                    $rounded=$b
+                    $b.Add_SizeChanged({Update-DesktopFixtureRounded -Control $rounded}.GetNewClosure())
+                    $b.Width=42
+                    if($b.Tag -cne 'callback-ok'){throw 'Desktop event lost its launcher function.'}
+                }finally{$b.Dispose()}
+            }
+            if((Invoke-CafeVerifiedDesktopRunspace $payload $heldLauncher $fakeLauncher $heldDesktop $fakeLease @{PairTag=('c'*64);Origin='inert'}) -cne 'Closed' -or
+               -not $heldLauncher.CanRead -or -not $heldDesktop.CanWrite -or
+               $env:CAFE_SCRIPT -cne $savedScript -or $env:CAFE_MANAGED_LAUNCH -cne $savedManaged){
+                throw 'Verified desktop did not preserve its held leases or restore its environment.'
+            }
+        }finally{
+            if($heldLauncher){$heldLauncher.Dispose()}
+            if($heldDesktop){$heldDesktop.Dispose()}
+            [IO.File]::Delete($fakeLauncher)
+            [IO.File]::Delete($fakeLease)
+        }
         # The fixed startup route is not permitted to invoke the old agent
         # on a rejected receipt, nor keep runtime leases after clean quit.
         $script:FixtureBootStatus='RecoveryRequired'
