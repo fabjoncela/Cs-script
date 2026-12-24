@@ -2,7 +2,7 @@ import copy
 import json
 import unittest
 
-from cafe_routine_releases import parse_plan, route, REPO, FAMILIES
+from cafe_routine_releases import parse_plan, route, REPO, FAMILIES, GitHub
 from cafe_core_routine_pilot import prepare
 
 SOURCE = "a" * 40
@@ -111,6 +111,12 @@ class TestRoutineRelease(unittest.TestCase):
         ):
             with self.subTest(bad=bad), self.assertRaises(ValueError):
                 parse_plan(bad)
+
+    def test_search_truncation_is_not_absent_prior_run(self):
+        api=GitHub("unused",SOURCE)
+        api.get=lambda endpoint: {"total_count":1001,"workflow_runs":[]}
+        with self.assertRaises(ValueError):
+            api.pages("actions/workflows/cafe-core-github-promote.yml/runs","workflow_runs",branch="main")
 
     def test_default_noop_and_control_center_reserved(self):
         f=Fixture()
