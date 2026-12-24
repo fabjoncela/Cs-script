@@ -1,0 +1,123 @@
+# Historical Starter migration review (source-only)
+
+PR277's authentic historical Settings probe already distinguishes an older
+pair, incomplete local removal, and fully removed historical files retained
+for evidence. Its existing retirement operation records Off before exact
+cleanup, refuses an unowned native process, and never contacts an old remote
+registration. The existing legacy fence allows the normal modern lifecycle
+when the fixed legacy runtime/credential/lifecycle files are absent and the
+exact Off marker is present. Do not change that operational fence or retroactively
+require a new review receipt from a currently functioning modern enrollment.
+
+This separate first-enrollment review adds a durable protected record ONLY
+for a future historical-to-modern setup. A clean profile with no legacy
+directory remains eligible for ordinary modern approval. Legacy runtime present,
+unverified or missing Off barrier blocks. A fully retired historical directory
+is not enough to authorize migration. Use the already authenticated historical
+retirement Settings closure and its exact `HistoricRemovedLocalOnly` probe,
+hold the five signed historical proof inputs and derive an ordered aggregate
+digest from those bytes, recheck current pairing and trusted local route.
+The record binds the authenticated Windows owner, current pair digest, exact
+independently approved current controller digest and historical proof digest
+with DPAPI CurrentUser and fixed scope. No raw credentials, pair contents,
+remote origin or arbitrary paths are recorded or sent.
+
+For subsequent authentic historical Remove, show in its existing explicit
+local confirmation text that verified retirement will be recorded for a later
+modern setup, then record only after actual complete removal and exact
+read-only reinspection. For already-removed historical evidence, combine
+review with the existing explicit Prepare Starter pilot / Set up Home Starter
+consent (not a second Yes) if the trusted host can independently authenticate
+the exact historical retirement authority and current owner/controller/pair.
+Never produce this receipt from marker presence or an untrusted callback alone.
+The protected receipt is separate from modern enrollment; preparing a pilot
+remains dormant and a later distinct modern Set up approval is still required.
+No legacy proof deletion, pairing rewrite, arbitrary task deletion or new service.
+
+The new review module has no exported production entry yet. Integration must
+supply the independently authenticated exact controller identity to the
+existing verified Desktop historical review host (the present Desktop pair
+bridge exposes pair/origin but not controller digest) or add an equally
+verified controller-local historical proof inspection path. It must wire the
+new gate only before modern dormant preparation/first enrollment, not before
+normal enrolled boot/update or existing operational Starter checks. The current
+Desktop consent can publish the receipt only after the verified removal fence
+and subsequent inspection; do not acquire activity/Starter locks in reversed
+order or duplicate removal. Existing nested controller or Starter setup
+activity fences will require a checked held-fence adapter rather than nested
+acquisition. This source review uses an existing separate activity lock for
+the local receipt write; integration must preserve that boundary.
+
+Interrupted before receipt publication: retry exact local review after proving
+retired state. Exact repeat is idempotent. Unknown, tampered or prior pair /
+controller receipts are preserved, never overwritten or interpreted as approval;
+explicit separately reviewed recovery is needed. A changed current pair,
+reappearing helper, changed retained proof or recovery marker refuses. No
+silent migration from older helper or enrollment. Native disposable DPAPI and
+file fixture verifies decline, incomplete inspection, old marker only, repeated
+review, exact existing bytes preserved, stale controller/pair/proof and helper
+return. The historical authentication callback is a synthetic approved fixture;
+actual publisher-proven integrated Desktop/prepare path remains untested.
+
+Bridge/fence phase: the actual verified Desktop runspace now receives the
+controller digest from the already-authenticated committed controller receipt.
+Its new fixed Open-CafeGitHubHomeStarterMigrationController callback checks the
+held desktop/launcher gate, current owner and pair context, safely opens and
+hashes the exact fixed controller entry, and returns its held read-only handle.
+The hash is lazy (no repeated first-paint cost). Missing or different identity
+returns no authority. This remains source-only. The migration recorder accepts
+an optional existing exclusive activity fence from the trusted caller, verifies
+the fixed path, read/write access and a sharing-violation probe, and does not
+release a borrowed fence. A permissively shared handle is refused. If caller
+has no fence, the existing exclusive activity file is opened without creating
+new state. The actual historical signed Settings native fixture now passes its
+real `HistoricRemovedLocalOnly` result and all six held authoritative files
+(including current pair) into the recorder with the existing activity fence;
+no synthetic affirmative historical probe is used in that positive path. A
+disposable independently generated RSA policy (not a production certificate)
+exercises actual signature checks, then native DPAPI receipt read-back, no pair
+change, and refused nonexclusive fence. A separate real isolated STA desktop
+callback fixture verifies exact held controller bytes and missing/tampered
+identity refusal, using inert fixture controller bytes and no window launch.
+
+Next integration must include the reviewed migration module bytes in an
+independently verified controller/desktop Settings closure before calling
+these helpers; consume the bridge only in the already-authorized explicit
+retirement/Prepare/Set up path. Keep a current controller handle through the
+record operation. The source is not deployed and no existing modern runtime
+predicate has changed. In a live controller setup callback with its own
+activity fence, pass the borrowed fence; never reacquire the same lock. The
+user can combine prior historical retirement confirmation with prepare/setup
+when trusted host evidence is available, but do not silently enroll or pretend
+older runtime/paired credentials are verified. Positive publisher-verified
+integrated candidate acceptance still requires a genuine hosted environment.
+
+Integrated source phase: the fixed recorder now lives privately in the already
+attested LegacyFence module (no new controller bundle resource). The existing
+operational legacy predicate/export is unchanged. The verified first-use tray
+Setup/Prepare path checks the migration status only after excluding existing
+modern enrollment. If a retired historical folder has no valid receipt, it
+parses the exact held attested launcher and exact independently pinned old
+HomeRemote package, extracts only the named historical proof functions, and
+opens their pinned closure using an explicit verified Boot owner/pair/route
+callback; never sets or imitates the Desktop launch gate. Historical authority,
+current pair and exact local-retirement inspection are held while the existing
+Prepare/Set up prompt explains the review. Its same one Yes writes the
+protected receipt, releases the proof handles, and continues normal separate
+modern package/enrollment approval. Decline does not write. Dormant preparation
+under activity fence and final first activation recheck receipt/current state;
+existing enrolled receiver/startup/updates never use the new migration check.
+Old runtimes without the explicit Boot historical gate refuse and explain the
+review is unavailable; a new compatible controller/agent package is required.
+
+The existing Desktop Remove confirmation and cleanup remain authentic and
+unchanged; its retained evidence is reviewed at the subsequent normal Prepare
+or Set up approval, not at another standalone confirmation or by automatically
+deleting the historical helper. The lazy controller identity bridge remains
+available for future optional receipt creation under the existing Remove consent.
+A separate unknown receipt still requires explicit reviewed recovery, not blind
+replacement. Native signed fixture exercises the actual retirement authority,
+explicit Boot-gate type check, borrowed fence, and same post-consent helper with
+no added confirmation, preserving historical and normal pairing bytes. Positive
+production-publisher integrated historical setup is not claimed until accepted
+on an independently verified candidate. No installed .18/.17 are affected.

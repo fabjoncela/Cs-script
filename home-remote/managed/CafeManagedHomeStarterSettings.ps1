@@ -1,8 +1,10 @@
 function Open-HomeStarterSettingsClosure {
+    param([scriptblock]$VerifiedBootGate)
     # The original pilot's Configure entry deliberately rejects every
     # managed launch. This is a different entry: fixed to the verified
     # GitHub Home desktop and the same independently pinned module inventory.
-    if(-not (Test-CafeGitHubHomeSettingsLaunch) -or $env:CAFE_LAUNCHER_TEST_MODE -ceq '1' -or
+    $verified=if($VerifiedBootGate){& $VerifiedBootGate}else{Test-CafeGitHubHomeSettingsLaunch}
+    if($verified -isnot [bool] -or -not $verified -or $env:CAFE_LAUNCHER_TEST_MODE -ceq '1' -or
        $env:CAFE_SHARED_VERIFIED_PAYLOAD -ceq '1'){return}
     $leases=[Collections.Generic.List[IO.FileStream]]::new()
     $accepted=$false
@@ -20,7 +22,8 @@ function Open-HomeStarterSettingsClosure {
             if($file.Length -lt 1 -or $file.Length -gt 256KB -or
                (Get-HomeManagedFileDigest $path -CanonicalBootstrap) -cne $pins[$name]){return}
         }
-        if(-not (Test-CafeGitHubHomeSettingsLaunch)){return}
+        $verified=if($VerifiedBootGate){& $VerifiedBootGate}else{Test-CafeGitHubHomeSettingsLaunch}
+        if($verified -isnot [bool] -or -not $verified){return}
         $module=Microsoft.PowerShell.Core\Import-Module (Join-Path $base 'broker\CafeHomeStarterSettingsNative.psm1') -DisableNameChecking -PassThru -Force -ErrorAction Stop
         $accepted=$true
         return @{Module=$module;Leases=$leases}
@@ -29,8 +32,8 @@ function Open-HomeStarterSettingsClosure {
 }
 
 function Enter-CafeManagedStarterMaintenanceAuthority {
-    param([string]$PublisherPin,[string]$AgentPin,[hashtable]$ManagedPair)
-    $settings=Open-HomeStarterSettingsClosure
+    param([string]$PublisherPin,[string]$AgentPin,[hashtable]$ManagedPair,$VerifiedClosure)
+    $settings=if($VerifiedClosure){$VerifiedClosure}else{Open-HomeStarterSettingsClosure}
     if(-not $settings){return}
     $leases=$null
     try{

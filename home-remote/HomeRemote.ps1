@@ -5,6 +5,7 @@
 # CAFE_GITHUB_MANAGED_HOME_LOCAL_PAUSE_V1
 # CAFE_GITHUB_MANAGED_HOME_TRIAL_V1
 # CAFE_GITHUB_MANAGED_HOME_IDLE_UPDATE_V1
+# CAFE_GITHUB_MANAGED_HOME_SETTINGS_HANDOFF_V1
 param(
     [ValidateSet('Configure','Agent','Disable')][string]$Mode = 'Configure',
     [string]$LauncherPath,
@@ -2710,6 +2711,44 @@ function Update-HomeLocalMaintenanceQuit($Managed,$State,$View,$Wake,$Context,[h
     if($outcome.Code -cne 'Accepted'){Write-HomeGitHubTrayTrialDiagnostic $Managed LocalQuit $outcome.Code}
 }
 
+function Invoke-HomeVerifiedTraySettingsHandoff($Managed,$State,$SettingsItem,[string]$Sid){
+    if(-not $Managed -or -not $Managed['GitHubStartupOnly'] -or -not $Managed.GitHubBoot.PSObject.Properties['SettingsHandoff'] -or
+       -not $Managed.GitHubBoot.SettingsHandoff -or $Managed.GitHubBoot.SettingsHandoff.Poll -isnot [scriptblock]){return}
+    $fence=@{Activity=$null;Mutex=$null;Held=$false}
+    try{
+        # The controller invokes this closure from a different module scope.
+        # Retain actual FunctionInfo guards, not dynamic same-named functions.
+        $unlocked=Get-Command Test-HomeUnlockedDesktop -CommandType Function -ErrorAction Stop
+        $cs2=Get-Command Test-HomeAgentCS2Session -CommandType Function -ErrorAction Stop
+        $dispatch=Get-Command Test-HomeGitHubAgentDispatch -CommandType Function -ErrorAction Stop
+        $activity=Get-Command Enter-HomeManagedActivity -CommandType Function -ErrorAction Stop
+        $verify=Get-Command Test-HomeGitHubLauncherFence -CommandType Function -ErrorAction Stop
+        $eligible={param($phase)
+            if(-not $SettingsItem.Enabled -or $State.Quitting -or $State.ManagedInFlight -or $State.AdvancedBusy -or
+               -not (& $unlocked) -or (& $cs2) -or -not (& $dispatch $Managed)){return $false}
+            if($phase -ceq 'Request'){return $true}
+            if($phase -cne 'Commit'){return $false}
+            # The only accepted handoff owns the same modal mutex and exact
+            # activity fence while checking current idle/held launcher state.
+            $fence.Activity= & $activity $Managed
+            if(-not $fence.Activity -or -not (& $verify $Managed $fence.Activity)){return $false}
+            $fence.Mutex=[Threading.Mutex]::new($false,('Local\CafeHomeRemoteSettings-'+$Sid))
+            try{$fence.Held=$fence.Mutex.WaitOne(0)}catch [Threading.AbandonedMutexException]{$fence.Held=$true}
+            return ($fence.Held -and $SettingsItem.Enabled -and -not $State.Quitting -and -not $State.ManagedInFlight -and -not $State.AdvancedBusy -and
+                    (& $unlocked) -and -not (& $cs2))
+        }.GetNewClosure()
+        $result=& $Managed.GitHubBoot.SettingsHandoff.Poll $eligible
+        if($result -ceq 'Accepted' -and $fence.Held -and $fence.Activity){
+            # Do not lock normal Agent polling for the lifetime of a modal.
+            # The named mutex remains held on this same STA thread; the normal
+            # Settings handler can recursively acquire it, but another window cannot.
+            $fence.Activity.Dispose();$fence.Activity=$null
+            $SettingsItem.PerformClick()
+        }
+    }catch{}
+    finally{if($fence.Activity){$fence.Activity.Dispose()};if($fence.Held){$fence.Mutex.ReleaseMutex()};if($fence.Mutex){$fence.Mutex.Dispose()}}
+}
+
 function Get-HomeManagedStarterLifecycle($Managed) {
     if(-not $Managed -or -not $Managed['GitHubStartupOnly'] -or -not $Managed.GitHubBoot -or
        $Managed.GitHubBoot.Status -cne 'BootRuntimeVerifiedHeld' -or
@@ -3020,6 +3059,7 @@ Invoke-HomeAgentWork $shared $signal $managedWorker
                 return
             }
             & $refresh
+            Invoke-HomeVerifiedTraySettingsHandoff $Managed $state $settingsItem $sid
             if($armStarterItem -and $settingsItem.Enabled -and $starterClock.ElapsedMilliseconds -ge 8000){
                 $starterClock.Restart()
                 $null=Update-HomeManagedStarterTrayReadiness $starterRoute $starterUI
@@ -3434,6 +3474,7 @@ function Show-HomeRemoteSettings {
     $sid=[Security.Principal.WindowsIdentity]::GetCurrent().User.Value
     $dialogLock=[Threading.Mutex]::new($false,('Local\CafeHomeRemoteSettings-'+$sid))
     $dialogHeld=$false
+    $handoff=@{Requested=$false}
     try{
         try{$dialogHeld=$dialogLock.WaitOne(0)}catch [Threading.AbandonedMutexException]{$dialogHeld=$true}
         if(-not $dialogHeld){
@@ -3613,6 +3654,22 @@ $switchManaged.Add_Click({
     }
 })
 
+if(-not $Managed -and (Test-Path Function:Test-CafeGitHubHomeSettingsLaunch)){
+    $verified=Test-CafeGitHubHomeSettingsLaunch
+    if($verified -is [bool] -and $verified){
+        $form.ClientSize=New-Object Drawing.Size(540,740)
+        $openTray=New-Object Windows.Forms.Button
+        $openTray.Text='Open Starter setup in tray'
+        $openTray.SetBounds(15,678,245,32)
+        $openTray.Enabled=(Test-Path Function:Request-CafeGitHubHomeTraySettings)
+        $trayHint=New-Object Windows.Forms.Label
+        $trayHint.SetBounds(270,674,252,56)
+        $trayHint.Text='Or right-click Cafe Home Agent in the system tray and choose Settings.'
+        $form.Controls.AddRange(@($openTray,$trayHint))
+        $openTray.Add_Click({$handoff.Requested=$true;$form.Close()})
+    }
+}
+
 if($Managed -and $Managed['GitHubStartupOnly'] -and $Managed.GitHubBoot -and
    $Managed.GitHubBoot.PSObject.Properties['StarterSetup'] -and $Managed.GitHubBoot.StarterSetup -is [scriptblock]){
     $form.ClientSize=New-Object Drawing.Size(540,775)
@@ -3631,6 +3688,7 @@ if($Managed -and $Managed['GitHubStartupOnly'] -and $Managed.GitHubBoot -and
             $starterLabel.Text=switch -CaseSensitive ($outcome){
                 'Declined' {'Nothing changed.'}
                 'LegacyStarterSeparate' {'An older Starter is still present. Use the separate Home Starter removal controls; setup did not touch it.'}
+                'LegacyMigrationReviewUnavailable' {'The older Starter retirement proof could not be verified for this setup. Nothing was enabled; keep historical files and check the local Starter settings.'}
                 'VerifiedReleaseUnavailable' {'No compatible verified Starter release was found. Nothing was enabled.'}
                 'PrivateServeProofRequired' {'The current pairing could not verify the private dashboard. Nothing was enabled.'}
                 'AlreadyExistsOrOff' {'Starter is already installed, turned off, or needs local recovery. Setup will not overwrite it.'}
@@ -3659,6 +3717,7 @@ if($Managed -and $Managed['GitHubStartupOnly'] -and $Managed.GitHubBoot -and
                     'Declined' {'Nothing changed.'}
                     'PilotPreparedNotEnabled' {'Verified pilot staged only. Choose Set up Home Starter if you want to enable it.'}
                     'LegacyStarterSeparate' {'Older Starter must be retired separately. It was not changed.'}
+                    'LegacyMigrationReviewUnavailable' {'The older Starter retirement proof could not be verified for this setup. Nothing was enabled; keep historical files and check the local Starter settings.'}
                     'AlreadyExistsOrOff' {'A Starter is already staged, installed, or turned off. Nothing was overwritten.'}
                     'PilotApprovalInvalid' {'The independent pilot coordinates are not valid.'}
                     default {'Pilot preparation did not finish. Nothing was enabled.'}
@@ -3792,6 +3851,15 @@ finally{$homeStatusTimer.Stop();$homeStatusTimer.Dispose();$form.Dispose()}
     }finally{
         if($dialogHeld){$dialogLock.ReleaseMutex()}
         $dialogLock.Dispose()
+    }
+    # Only hand off after closing the Desktop modal and releasing its mutex.
+    if($handoff.Requested){
+        $request='Unavailable'
+        try{if(Test-Path Function:Request-CafeGitHubHomeTraySettings){$request=Request-CafeGitHubHomeTraySettings}}catch{}
+        if($request -cne 'Accepted'){
+            $text=if($request -ceq 'UnconfirmedDoNotRetry'){'The tray Settings request was not confirmed. Check if it opened before trying again.'}else{'The tray Settings request is unavailable. Start Cafe Home Agent if needed, then right-click its tray icon and choose Settings.'}
+            [void][Windows.Forms.MessageBox]::Show($text,'Cafe Home Remote')
+        }
     }
 }
 
