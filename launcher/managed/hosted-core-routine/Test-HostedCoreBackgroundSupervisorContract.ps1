@@ -42,4 +42,7 @@ try{
 $exe=Join-Path ([Environment]::SystemDirectory) 'WindowsPowerShell\v1.0\powershell.exe'
 $result=@(& $exe -NoProfile -NonInteractive -File $child -ExpectedSid 'S-1-5-21-1-2-3-1000' -FirstSource ('a'*40) -FirstVersion '2026.12.24.6' -Published -Scenario BackgroundAccept -NextSource ('b'*40) -NextVersion '2026.12.24.7')
 if($LASTEXITCODE -eq 0 -or $result -cnotcontains 'FAIL: standard user identity'){throw 'Real profile reached the disposable child background path.'}
+# Expected native child refusal is success of this negative test. Clear only
+# after confirming the refusal so Actions does not propagate its exit code.
+$global:LASTEXITCODE=0
 'PASS: exact workflow/coordinates gate and actual ordinary-account child refusal before any fixture work.'
