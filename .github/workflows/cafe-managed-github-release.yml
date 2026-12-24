@@ -81,6 +81,7 @@ jobs:
           $ErrorActionPreference='Stop'
           & ./launcher/managed/Test-CafeManagedGitHubCoreFirstInstall.ps1
           & ./launcher/managed/Test-CafeManagedGitHubCoreBackgroundUpdate.ps1
+          & ./launcher/managed/Test-CafeCoreBackgroundConsentClosure.ps1
           & ./launcher/managed/Test-CafePortableManagedRedirect.ps1
           & ./launcher/managed/Test-CafeManagedGitHubCoreSetup.ps1
           & ./launcher/managed/Test-CafeCorePromotionApproval.ps1
