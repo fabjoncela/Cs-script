@@ -2672,6 +2672,19 @@ function Get-HomeManagedStarterLifecycle($Managed) {
     return $route
 }
 
+function Update-HomeManagedStarterTrayReadiness($Route,[hashtable]$StarterUI){
+    # A ticket is useful only while its fixed, verified lifecycle callback
+    # still recognizes the selected Starter and a fresh receiver heartbeat.
+    # Never retain a stale ticket after Off, removal or loss of authority.
+    try{
+        if(-not $StarterUI.Ticket){$StarterUI.Ticket=& $Route.Start}
+        $checked=if($StarterUI.Ticket){& $Route.Check}else{$false}
+        $StarterUI.Ready=($checked -is [bool] -and $checked)
+    }catch{$StarterUI.Ready=$false}
+    if(-not $StarterUI.Ready){$StarterUI.Ticket=$null}
+    return [bool]$StarterUI.Ready
+}
+
 function Set-HomeManagedStarterQuitIntent([hashtable]$State,[bool]$Arm){
     [Threading.Monitor]::Enter($State.SyncRoot)
     try{
@@ -2922,7 +2935,16 @@ Invoke-HomeAgentWork $shared $signal $managedWorker
         })
         if($armStarterItem){
             $armStarterItem.Add_Click({
-                if(-not $starterUI.Ticket -or -not (& $starterRoute.Check)){return}
+                $current=$false
+                try{
+                    if($starterUI.Ready -and $starterUI.Ticket){$checked=& $starterRoute.Check;$current=($checked -is [bool] -and $checked)}
+                }catch{}
+                if(-not $current){
+                    $starterUI.Ready=$false;$starterUI.Ticket=$null
+                    $armStarterItem.Visible=$false;$armStarterItem.Enabled=$false
+                    $quit.Text='Quit until sign-in or local Start'
+                    return
+                }
                 if(-not (Set-HomeManagedStarterQuitIntent $state $true)){return}
                 [void]$wake.Set()
                 $tray.Visible=$false
@@ -2944,13 +2966,10 @@ Invoke-HomeAgentWork $shared $signal $managedWorker
             & $refresh
             if($armStarterItem -and $settingsItem.Enabled -and $starterClock.ElapsedMilliseconds -ge 8000){
                 $starterClock.Restart()
-                try{
-                    if(-not $starterUI.Ticket){$starterUI.Ticket=& $starterRoute.Start}
-                    $starterUI.Ready=[bool]($starterUI.Ticket -and (& $starterRoute.Check))
-                }catch{$starterUI.Ready=$false}
+                $null=Update-HomeManagedStarterTrayReadiness $starterRoute $starterUI
                 $armStarterItem.Visible=$starterUI.Ready
                 $armStarterItem.Enabled=($starterUI.Ready -and -not $state.Paused -and -not $state.AdvancedBusy -and -not $state.ManagedInFlight)
-                $quit.Text=if($starterUI.Ticket){'Quit until next sign-in'}else{'Quit until sign-in or Start agent'}
+                $quit.Text=if($starterUI.Ready){'Quit until next sign-in'}else{'Quit until sign-in or local Start'}
             }
             if($localQuitSignal){
                 Update-HomeLocalMaintenanceQuit $Managed $state $settingsItem $wake $context $localQuitRequest $localQuitClock.ElapsedMilliseconds ($localQuitSignal.WaitOne(0))
@@ -3544,7 +3563,7 @@ if($Managed -and $Managed['GitHubStartupOnly'] -and $Managed.GitHubBoot -and
     $starterButton.SetBounds(15,678,203,32)
     $starterLabel=New-Object Windows.Forms.Label
     $starterLabel.AccessibleName='Home Starter setup status'
-    $starterLabel.SetBounds(230,675,292,56)
+    $starterLabel.SetBounds(230,675,292,74)
     $starterLabel.Text='Optional. Lets the private dashboard start the tray after a deliberate Quit.'
     $form.Controls.AddRange(@($starterButton,$starterLabel))
     $starterButton.Add_Click({
@@ -3557,8 +3576,8 @@ if($Managed -and $Managed['GitHubStartupOnly'] -and $Managed.GitHubBoot -and
                 'VerifiedReleaseUnavailable' {'No compatible verified Starter release was found. Nothing was enabled.'}
                 'PrivateServeProofRequired' {'The current pairing could not verify the private dashboard. Nothing was enabled.'}
                 'AlreadyExistsOrOff' {'Starter is already installed, turned off, or needs local recovery. Setup will not overwrite it.'}
-                'RegisteredStartRequested' {'Starter startup installed and requested. Wait for the tray to show Quit and allow Start agent.'}
-                'RegisteredStartNotVerified' {'Starter startup is installed, but the listener has not been verified.'}
+                'RegisteredStartRequested' {'Starter installed. Close Settings, quit the Agent normally, then Start Home Agent locally. After restart, wait for Quit and allow Start agent.'}
+                'RegisteredStartNotVerified' {'Starter installed; listener not confirmed. Restart the Agent normally using local Start Home Agent, then check status. Do not run setup again.'}
                 'UnusedRegistrationRetired' {'Unused registration cleared. Choose Set up Home Starter again to continue.'}
                 'EnrollmentUnknownReviewRequired' {'Setup could not confirm private dashboard registration. It will not retry automatically.'}
                 'LiveReceiverNotVerified' {'The trial did not check in. Starter remains off; existing Home controls were not changed.'}
