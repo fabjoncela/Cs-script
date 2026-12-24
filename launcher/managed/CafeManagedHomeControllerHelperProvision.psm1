@@ -1,0 +1,322 @@
+#Requires -Version 5.1
+# Independently verified current-controller helper provisioning only.
+# No dashboard input, arbitrary executable, task registration or service.
+Set-StrictMode -Version Latest
+$ErrorActionPreference='Stop'
+$script:Core=Import-Module (Join-Path $PSScriptRoot '../../home-remote/managed/CafeManagedCore.psm1') -PassThru -DisableNameChecking
+$script:Proof=Import-Module (Join-Path $PSScriptRoot 'CafeManagedInstallerAttestation.psm1') -PassThru -DisableNameChecking
+$script:State=Import-Module (Join-Path $PSScriptRoot 'CafeManagedHomeControllerAutoState.psm1') -PassThru -DisableNameChecking
+function Test-CafeControllerMaintenanceHelperActivationCapability([byte[]]$Bytes){
+    # Reflection-only exact verified bytes. Review-only helper intentionally
+    # has no activation marker and therefore cannot be provisioned/launched.
+    try{
+        $assembly=[Reflection.Assembly]::ReflectionOnlyLoad($Bytes)
+        $name='CafeHomeController.MaintenanceHelper.Activation.v1'
+        if(@($assembly.GetManifestResourceNames()|Where-Object {$_ -ceq $name}).Count -ne 1){return $false}
+        $stream=$assembly.GetManifestResourceStream($name)
+        if(-not $stream){return $false}
+        try{
+            $expected=[Text.Encoding]::UTF8.GetBytes('CafeHomeControllerMaintenanceHelperActivationV1')
+            if($stream.Length -ne $expected.Length){return $false}
+            $bytes=[byte[]]::new($expected.Length)
+            if($stream.Read($bytes,0,$bytes.Length) -ne $bytes.Length -or $stream.ReadByte() -ne -1){return $false}
+            return ([Convert]::ToBase64String($bytes) -ceq [Convert]::ToBase64String($expected))
+        }finally{$stream.Dispose()}
+    }catch{return $false}
+}
+function Open-CafeCurrentControllerHelperProof([string]$Root,[IO.FileStream]$Lock,$Boot,[string]$Pair,[string]$Version,[string]$Source){
+    $handles=[Collections.Generic.List[IO.FileStream]]::new()
+    $keep=$false
+    try{
+        & $script:State {param($r,$l) Assert-CafeControllerStateLock $r $l} $Root $Lock
+        if($Boot.Status -cne 'BootRuntimeVerifiedHeld' -or $Boot.ControllerReview -or $Boot.UpdateTrial -or
+           $Boot.HandoffLock -ne $Lock -or $Boot.Record.controller -cnotmatch '\A[a-f0-9]{64}\z' -or
+           $Boot.Record.owner -cnotmatch '\AS-1-5-21-(?:[0-9]+-){3}[0-9]+\z' -or $Pair -cnotmatch '\A[a-f0-9]{64}\z' -or
+           $Source -cnotmatch '\A[a-f0-9]{40}\z' -or -not (& $Boot.StillOwnsRoute)){return 'CurrentControllerNotVerified'}
+        $null=& $script:Core {param($v) Get-CafeManagedVersion $v} $Version
+        $current=Join-Path $Root ('controller-maintenance-current\'+$Version)
+        & $script:Core {param($d) Assert-CafeManagedPath $d -Directory} $current
+        $names=@('controller-proof.jsonl','CafeHomeControllerMaintenanceHelper.exe','controller-maintenance-helper-proof.jsonl')
+        $actual=@([IO.Directory]::EnumerateFileSystemEntries($current)|ForEach-Object {[IO.Path]::GetFileName($_)})
+        if($actual.Count -ne $names.Count -or @($actual|Where-Object {$_ -cnotin $names}).Count){return 'CurrentHelperInventoryRejected'}
+        $local=[Environment]::GetFolderPath([Environment+SpecialFolder]::LocalApplicationData)
+        $trust=Join-Path $local 'CafeLauncher\GitHubTrust\Home'
+        if($Boot.Record.verifierPath -ine (Join-Path $trust 'gh.exe') -or $Boot.Record.rootPath -ine (Join-Path $trust 'trusted-root.jsonl')){return 'CurrentHelperTrustRejected'}
+        $policy=@{repository='fabjoncela/Cs-script';workflow='.github/workflows/cafe-managed-github-release.yml';sourceRef=('refs/tags/cafe-github-home-v'+$Version);sourceSha=$Source;signerSha=$Source}
+        $checked=& $script:Proof {
+            param($r,$dir,$root,$trust,$policy,$leases)
+            $null=Hold-CafeAttestedInput $r.verifierPath 'gh.exe' 128MB $r.verifier $leases
+            $null=Hold-CafeAttestedInput $r.rootPath 'trusted-root.jsonl' 2MB $r.root $leases
+            $sig=Get-AuthenticodeSignature -LiteralPath $r.verifierPath
+            if($sig.Status -ne 'Valid' -or $sig.SignatureType -ne 'Authenticode' -or -not $sig.SignerCertificate){throw 'Independent verifier signature refused.'}
+            $entry=Join-Path $root 'entry\CafeManagedUpdateHost.exe'
+            $controller=Hold-CafeAttestedInput $entry 'CafeManagedUpdateHost.exe' 8MB $r.controller $leases
+            $specs=@(@('controller-proof.jsonl',4MB),@('CafeHomeControllerMaintenanceHelper.exe',8MB),@('controller-maintenance-helper-proof.jsonl',4MB))
+            $files=@{}
+            foreach($spec in $specs){
+                $name=$spec[0]
+                $path=Join-Path $dir $name
+                $stream=[IO.FileStream]::new((Assert-CafeAttestedInput $path $name),'Open','Read','Read');$leases.Add($stream)
+                if($stream.Length -lt 1 -or $stream.Length -gt $spec[1]){throw 'Helper proof subject too large.'}
+                $files[$name]=$stream
+            }
+            if(-not(Invoke-CafeAttestationVerifier $r.verifierPath (Get-CafeAttestationArguments $policy $entry $r.rootPath $files['controller-proof.jsonl'].Name) $trust) -or
+               -not(Invoke-CafeAttestationVerifier $r.verifierPath (Get-CafeAttestationArguments $policy $files['CafeHomeControllerMaintenanceHelper.exe'].Name $r.rootPath $files['controller-maintenance-helper-proof.jsonl'].Name) $trust)){
+                throw 'Independent current controller/helper GitHub proof refused.'
+            }
+            @{Controller=$controller;Files=$files}
+        } $Boot.Record $current $Root $trust $policy $handles
+        $controllerBytes=& $script:Core {param($s) ,(Read-CafeManagedExactStream $s ([int]$s.Length))} $checked.Controller
+        $checked.Controller.Position=0
+        $controllerAssembly=[Reflection.Assembly]::ReflectionOnlyLoad($controllerBytes)
+        if(@($controllerAssembly.GetManifestResourceNames()|Where-Object {$_ -ceq 'CafeHomeController.Maintenance.v2'}).Count -ne 1){return 'CurrentControllerMaintenanceCapabilityMissing'}
+        $helper=$checked.Files['CafeHomeControllerMaintenanceHelper.exe'];$proof=$checked.Files['controller-maintenance-helper-proof.jsonl']
+        $helperBytes=& $script:Core {param($s) ,(Read-CafeManagedExactStream $s ([int]$s.Length))} $helper
+        $helper.Position=0
+        if(-not (Test-CafeControllerMaintenanceHelperActivationCapability $helperBytes)){return 'HelperActivationCapabilityMissing'}
+        $helperDigest=& $script:Core {param($b) Get-CafeManagedSHA $b} $helperBytes
+        $proofDigest=& $script:Core {param($s) Get-CafeManagedSHA (Read-CafeManagedExactStream $s ([int]$s.Length))} $proof
+        $proof.Position=0
+        $result=[pscustomobject]@{Status='CurrentControllerHelperProofVerifiedHeld';Owner=$Boot.Record.owner;Pair=$Pair;
+            Version=$Version;SourceSha=$Source;ControllerSha256=$Boot.Record.controller;MaintenanceV2=$true;
+            HelperDigest=$helperDigest;HelperProofDigest=$proofDigest;ControllerLease=$checked.Controller;HelperLease=$helper;Handles=$handles}
+        $result|Add-Member ScriptMethod Dispose {foreach($h in $this.Handles){$h.Dispose()}}
+        $keep=$true
+        return $result
+    }catch{return 'CurrentControllerHelperProofRejected'}
+    finally{if(-not $keep){foreach($h in $handles){$h.Dispose()}}}
+}
+function Publish-CafeCurrentControllerHelperBinding([string]$Root,[IO.FileStream]$Lock,$Boot,$Verified,[scriptblock]$Gate){
+    # Exact trusted bootstrap only. No self-attestation from installed files,
+    # no overwrite of an existing helper/receipt, no trial controller.
+    if($Verified.Status -cne 'CurrentControllerHelperProofVerifiedHeld' -or
+       $Verified.ControllerSha256 -cne $Boot.Record.controller -or $Verified.Owner -cne $Boot.Record.owner -or
+       $Verified.HelperDigest -cnotmatch '\A[a-f0-9]{64}\z' -or $Verified.HelperProofDigest -cnotmatch '\A[a-f0-9]{64}\z'){return 'HelperBindingNotAuthorized'}
+    $rootLock=$Lock
+    try{
+        & $script:State {param($r,$l) Assert-CafeControllerStateLock $r $l} $Root $rootLock
+        $selection=& $script:State {param($r,$l) Read-CafeControllerAutoSelection $r $l} $Root $rootLock
+        if($selection.Pending -or $selection.Owner -cne $Verified.Owner -or $selection.Pair -cne $Verified.Pair -or
+           $selection.Version -cne $Verified.Version -or $selection.SourceSha -cne $Verified.SourceSha -or
+           $selection.Digest -cne $Verified.ControllerSha256){return 'HelperBindingNotAuthorized'}
+        $mustBeTrue=& $Gate
+        if($mustBeTrue -isnot [bool] -or -not $mustBeTrue){return 'HelperBindingNotAuthorized'}
+        $processes=@([Diagnostics.Process]::GetProcessesByName('CafeHomeControllerMaintenanceHelper'))
+        try{if($processes.Count){return 'HelperAlreadyRunning'}}finally{foreach($p in $processes){$p.Dispose()}}
+        $Verified.HelperLease.Position=0
+        $bytes=& $script:Core {param($s) ,(Read-CafeManagedExactStream $s ([int]$s.Length))} $Verified.HelperLease
+        $Verified.HelperLease.Position=0
+        if(($digest=& $script:Core {param($b) Get-CafeManagedSHA $b} $bytes) -cne $Verified.HelperDigest -or
+           -not (Test-CafeControllerMaintenanceHelperActivationCapability $bytes)){return 'HelperBindingNotAuthorized'}
+        $dir=Join-Path $Root 'controller-maintenance'
+        & $script:Core {param($d) Assert-CafeManagedPath $d -Directory -MayBeMissing} $dir
+        $null=[IO.Directory]::CreateDirectory($dir)
+        & $script:Core {param($d) Assert-CafeManagedPath $d -Directory} $dir
+        $target=Join-Path $dir 'CafeHomeControllerMaintenanceHelper.exe'
+        $binding=Join-Path $Root 'github-home-controller-helper-binding.v1'
+        & $script:Core {param($p,$b) Assert-CafeManagedPath $p -MayBeMissing;Assert-CafeManagedPath $b -MayBeMissing} $target $binding
+        if([IO.File]::Exists($binding)){return 'ExistingHelperBindingNeedsReview'}
+        if([IO.File]::Exists($target)){
+            if((Get-FileHash -LiteralPath $target).Hash.ToLowerInvariant() -cne $digest){return 'ExistingHelperBindingNeedsReview'}
+        }else{
+            $temp=Join-Path $dir ('.helper-'+[guid]::NewGuid().ToString('N'))
+            $owned=$false
+            try{
+                $writer=[IO.FileStream]::new($temp,'CreateNew','Write','None');$owned=$true
+                try{$writer.Write($bytes,0,$bytes.Length);$writer.Flush($true)}finally{$writer.Dispose()}
+                [IO.File]::Move($temp,$target);$owned=$false
+            }finally{if($owned){[IO.File]::Delete($temp)}}
+        }
+        $record=[ordered]@{Schema=1;Owner=$Verified.Owner;Pair=$Verified.Pair;Version=$Verified.Version;SourceSha=$Verified.SourceSha;
+            ControllerSha=$Verified.ControllerSha256;HelperSha=$Verified.HelperDigest;HelperProofSha=$Verified.HelperProofDigest}
+        & $script:State {param($r,$p,$b) Publish-CafeControllerAutoRecord $r $p 'HelperBinding' $b} $Root $binding $record
+        return 'CurrentHelperBindingCommitted'
+    }catch{return 'HelperBindingRecoveryRequired'}
+}
+function Start-CafeCurrentControllerMaintenanceHelper([string]$Root,[IO.FileStream]$Lock,$Boot,$Verified,$PairWitness,$Plan,[scriptblock]$Gate){
+    $lease=$null;$child=$null
+    try{
+        & $script:State {param($r,$l) Assert-CafeControllerStateLock $r $l} $Root $Lock
+        if($Verified.Status -cne 'CurrentControllerHelperProofVerifiedHeld' -or $Boot.Status -cne 'BootRuntimeVerifiedHeld' -or
+           $Boot.ControllerReview -or $Boot.UpdateTrial -or $Boot.HandoffLock -ne $Lock -or
+           $Boot.Record.owner -cne $Verified.Owner -or $Boot.Record.controller -cne $Verified.ControllerSha256 -or
+           $PairWitness.Owner -cne $Verified.Owner -or $PairWitness.Session -ne $Plan.SessionId -or
+           $PairWitness.Original.Hash -cne $Verified.ControllerSha256 -or $PairWitness.Worker.Id -ne $PID -or
+           $PairWitness.Original.Process.HasExited -or $PairWitness.Worker.Process.HasExited){return 'HelperLaunchNotAuthorized'}
+        $bindingPath=Join-Path $Root 'github-home-controller-helper-binding.v1'
+        $binding=& $script:State {param($r,$p) Read-CafeControllerAutoRecord $r $p 'HelperBinding'} $Root $bindingPath
+        if($binding.Schema -ne 1 -or $binding.Owner -cne $Verified.Owner -or $binding.Pair -cne $Verified.Pair -or
+           $binding.Version -cne $Verified.Version -or $binding.SourceSha -cne $Verified.SourceSha -or
+           $binding.ControllerSha -cne $Verified.ControllerSha256 -or $binding.HelperSha -cne $Verified.HelperDigest -or
+           $binding.HelperProofSha -cne $Verified.HelperProofDigest -or
+           $Plan.Owner -cne $binding.Owner -or $Plan.Pair -cne $binding.Pair -or $Plan.CurrentSha -cne $binding.ControllerSha){
+            return 'HelperLaunchNotAuthorized'
+        }
+        $path=Join-Path $Root 'controller-maintenance\CafeHomeControllerMaintenanceHelper.exe'
+        & $script:Core {param($p) Assert-CafeManagedPath $p} $path
+        $lease=[IO.FileStream]::new($path,'Open','Read','Read')
+        if($lease.Length -lt 64 -or $lease.Length -gt 8MB){return 'HelperLaunchNotAuthorized'}
+        $bytes=& $script:Core {param($s) ,(Read-CafeManagedExactStream $s ([int]$s.Length))} $lease
+        if((& $script:Core {param($b) Get-CafeManagedSHA $b} $bytes) -cne $binding.HelperSha -or
+           -not(Test-CafeControllerMaintenanceHelperActivationCapability $bytes)){return 'HelperLaunchNotAuthorized'}
+        $running=@([Diagnostics.Process]::GetProcessesByName('CafeHomeControllerMaintenanceHelper'))
+        try{if($running.Count){return 'HelperAlreadyRunning'}}finally{foreach($p in $running){$p.Dispose()}}
+        $gateResult=& $Gate
+        if($gateResult -isnot [bool] -or -not $gateResult -or -not (& $Boot.StillOwnsRoute)){return 'HelperLaunchNotAuthorized'}
+        # No path/command or credentials can be passed into the helper.
+        # Original controller and worker identity are sealed under existing
+        # handoff lock for independent reconstruction before either exits.
+        $candidateAssets=$Plan.CandidateAssets
+        $names=@('CafeManagedUpdateHost.exe','controller-proof.jsonl','CafeHomeControllerMaintenanceHelper.exe','controller-maintenance-helper-proof.jsonl')
+        if(-not $candidateAssets -or @($candidateAssets.Keys).Count -ne $names.Count){return 'HelperLaunchNotAuthorized'}
+        $exact=[ordered]@{}
+        foreach($name in $names){
+            $asset=$candidateAssets[$name]
+            if($asset.Sha256 -cnotmatch '\A[a-f0-9]{64}\z' -or $asset.Bytes -lt 1 -or $asset.Bytes -gt 8MB){return 'HelperLaunchNotAuthorized'}
+            $exact[$name]=@{Sha256=$asset.Sha256;Bytes=[long]$asset.Bytes}
+        }
+        if($exact['CafeManagedUpdateHost.exe'].Sha256 -cne $Plan.CandidateSha){return 'HelperLaunchNotAuthorized'}
+        $Plan['Native']=[ordered]@{Schema=1;OriginalId=$PairWitness.Original.Id;OriginalStarted=$PairWitness.Original.Started;
+            WorkerId=$PairWitness.Worker.Id;WorkerStarted=$PairWitness.Worker.Started;Session=$PairWitness.Session;
+            HelperSha=$binding.HelperSha;HelperProofSha=$binding.HelperProofSha;CandidateAssets=$exact}
+        & $script:State {param($r,$l,$p) New-CafeControllerAutoIntent $r $l $p} $Root $Lock $Plan
+        $start=[Diagnostics.ProcessStartInfo]::new($path,'--controller-maintenance')
+        $start.UseShellExecute=$false;$start.CreateNoWindow=$true
+        $start.WorkingDirectory=[IO.Path]::GetDirectoryName($path)
+        foreach($key in @($start.EnvironmentVariables.Keys)){
+            if($key.StartsWith('CAFE_',[StringComparison]::OrdinalIgnoreCase)){$start.EnvironmentVariables.Remove($key)}
+        }
+        $start.EnvironmentVariables['PATH']=[Environment]::SystemDirectory
+        $child=[Diagnostics.Process]::Start($start)
+        if(-not $child){return 'HelperLaunchUnconfirmed'}
+        $null=$child.Handle
+        # A launched helper is NOT readiness or permission to quit.
+        # A future verified ready/intent acknowledgment is required.
+        $result=[pscustomobject]@{Status='HelperLaunchRequestedNotAcknowledged';Process=$child;Id=$Plan.Id;HelperSha=$binding.HelperSha}
+        $child=$null
+        return $result
+    }catch{return 'HelperLaunchUnconfirmed'}
+    finally{if($child){$child.Dispose()};if($lease){$lease.Dispose()}}
+}
+function Initialize-CafeCurrentControllerMaintenance([string]$Root,[IO.FileStream]$Lock,$Boot,$Verified,[scriptblock]$Gate){
+    if($Verified.Status -cne 'CurrentControllerHelperProofVerifiedHeld' -or $Boot.ControllerReview -or $Boot.UpdateTrial -or
+       $Boot.Record.owner -cne $Verified.Owner -or $Boot.Record.controller -cne $Verified.ControllerSha256){return 'HelperBindingNotAuthorized'}
+    try{
+        & $script:State {param($r,$l) Assert-CafeControllerStateLock $r $l} $Root $Lock
+        $allowed=& $Gate
+        if($allowed -isnot [bool] -or -not $allowed -or -not (& $Boot.StillOwnsRoute)){return 'HelperBindingNotAuthorized'}
+        $path=Join-Path $Root 'github-home-controller-selection.v1'
+        & $script:Core {param($p) Assert-CafeManagedPath $p -MayBeMissing} $path
+        if(-not [IO.File]::Exists($path)){
+            $currentProof=@{Status='HomeControllerProofVerified';MaintenanceV2=$true;ControllerSha256=$Verified.ControllerSha256;
+                Version=$Verified.Version;SourceSha=$Verified.SourceSha}
+            $null=& $script:State {
+                param($r,$l,$b,$pair,$image,$proof,$gate)
+                Initialize-CafeControllerAutoSelection $r $l $b $pair $image $proof $gate
+            } $Root $Lock $Boot.Record $Verified.Pair $Verified.ControllerLease $currentProof $Gate
+        }
+        Publish-CafeCurrentControllerHelperBinding $Root $Lock $Boot $Verified $Gate
+    }catch{return 'HelperBindingRecoveryRequired'}
+}
+function New-CafeControllerMaintenanceTrayCallbacks([string]$Root,$Boot,$Claim,$Launch,$PairWitness,[scriptblock]$Gate){
+    if($Launch.Status -cne 'HelperLaunchRequestedNotAcknowledged' -or $Launch.Id -cne $Claim.Id -or
+       $Boot.Status -cne 'BootRuntimeVerifiedHeld' -or $Boot.ControllerReview -or $Boot.UpdateTrial){return}
+    $core=$script:Core
+    $commands=& $core {@{Read=(Get-Command Read-CafeManagedBytes -CommandType Function);
+        Hash=(Get-Command Get-CafeManagedSHA -CommandType Function);Assert=(Get-Command Assert-CafeManagedPath -CommandType Function)}}
+    $adapter=Import-Module (Join-Path $PSScriptRoot '../../home-remote/managed/native/CafeHomeControllerMaintenanceNativeAdapter.psm1') -PassThru -DisableNameChecking
+    $ready=& $adapter {Get-Command Test-CafeControllerHelperReady -CommandType Function}
+    $state=@{Prepared=$false;Drained=$false;Completed=$false}
+    # Explicit FunctionInfo and data only cross the separate tray script
+    # scope. The durable DPAPI ACK is written by controller after return,
+    # not from an arbitrary UI callback scope.
+    $prepare={
+        try{
+            if($state.Prepared -or $Launch.Process.HasExited -or -not (& $Boot.StillOwnsRoute)){return}
+            $ok=& $Gate
+            if($ok -isnot [bool] -or -not $ok -or
+               -not (& $ready $Root $Claim $Launch ([DateTime]::UtcNow.Ticks) $commands)){return}
+            $state.Prepared=$true
+            return $Claim.Id
+        }catch{return}
+    }.GetNewClosure()
+    $commit={
+        param($ticket,$evidence)
+        if(-not $state.Prepared -or $state.Drained -or $ticket -cne $Claim.Id -or
+           $evidence.Reason -cne 'ControllerMaintenance' -or $evidence.WorkerDrained -isnot [bool] -or -not $evidence.WorkerDrained -or
+           $evidence.OwnerGateHeld -isnot [bool] -or -not $evidence.OwnerGateHeld -or $evidence.JobIdle -isnot [bool] -or -not $evidence.JobIdle){
+            return $false
+        }
+        $state.Drained=$true
+        return $true
+    }.GetNewClosure()
+    return @{Route=@{Prepare=$prepare;Commit=$commit};State=$state;Claim=$Claim;Launch=$Launch;PairWitness=$PairWitness;Boot=$Boot;Commands=$commands;Ready=$ready;Gate=$Gate;Root=$Root}
+}
+function Complete-CafeControllerMaintenanceTrayExit($Callbacks,[string]$Result){
+    # Called only by verified native controller in normal module scope once
+    # the actual separate tray script has fully returned after worker drain.
+    try{
+        if($Result -cne 'VerifiedTrayControllerMaintenanceAcknowledged' -or
+           -not $Callbacks.State.Prepared -or -not $Callbacks.State.Drained -or $Callbacks.State.Completed -or
+           -not (& $Callbacks.Boot.StillOwnsRoute)){return 'MaintenanceExitNotAcknowledged'}
+        $ok=& $Callbacks.Gate
+        if($ok -isnot [bool] -or -not $ok -or
+           -not (& $Callbacks.Ready $Callbacks.Root $Callbacks.Claim $Callbacks.Launch ([DateTime]::UtcNow.Ticks) $Callbacks.Commands)){
+            return 'MaintenanceExitNotAcknowledged'
+        }
+        $Callbacks.State.Completed=$true
+        return (& $script:State {
+            param($r,$l,$claim,$pair)
+            Write-CafeControllerAutoExitAck $r $l $claim $pair.Original $pair.Worker 'ControllerMaintenance' $true
+        } $Callbacks.Root $Callbacks.Boot.HandoffLock $Callbacks.Claim $Callbacks.PairWitness)
+    }catch{return 'MaintenanceExitNotAcknowledged'}
+}
+function Save-CafeControllerMaintenanceCandidateReview([string]$Root,$Current,[scriptblock]$Eligible){
+    # Called only from the existing controller's scheduled idle worker;
+    # never the phone job poll, and never while eligibility is unverified.
+    try{
+        $allowed=& $Eligible
+        if($allowed -isnot [bool] -or -not $allowed -or -not $Current -or $Current.Pending){return}
+        $locator=Import-Module (Join-Path $PSScriptRoot 'CafeManagedGitHubReleaseLocator.psm1') -PassThru -DisableNameChecking
+        $offer=& $locator {param($h) Find-CafeImmutableGitHubHomeControllerUpdate -HighWaterControllerVersion $h -WithMaintenanceHelper} $Current.High
+        if(-not $offer){return}
+        $runtime=Import-Module (Join-Path $PSScriptRoot 'CafeManagedGitHubRuntimeAttestation.psm1') -PassThru -DisableNameChecking
+        $limits=@{'CafeManagedUpdateHost.exe'=8MB;'controller-proof.jsonl'=4MB;
+            'CafeHomeControllerMaintenanceHelper.exe'=8MB;'controller-maintenance-helper-proof.jsonl'=4MB}
+        if(@($offer.Assets.Keys).Count -ne $limits.Count){return}
+        $destination=Join-Path $Root ('controller-maintenance-review\'+$offer.Version)
+        $allowed=& $Eligible
+        if($allowed -isnot [bool] -or -not $allowed){return}
+        & $script:Core {param($p) Assert-CafeManagedPath $p -Directory -MayBeMissing} $destination
+        $null=[IO.Directory]::CreateDirectory($destination)
+        & $script:Core {param($p) Assert-CafeManagedPath $p -Directory} $destination
+        foreach($name in $limits.Keys){
+            $asset=$offer.Assets[$name]
+            if($asset.Bytes -lt 1 -or $asset.Bytes -gt $limits[$name] -or $asset.Sha256 -cnotmatch '\A[a-f0-9]{64}\z'){return}
+            $target=Join-Path $destination $name
+            & $script:Core {param($p) Assert-CafeManagedPath $p -MayBeMissing} $target
+            if([IO.File]::Exists($target)){
+                $digest=& $script:Core {param($p,$max) Get-CafeManagedSHA (Read-CafeManagedBytes $p $max)} $target $limits[$name]
+                if($digest -cne $asset.Sha256 -or (Get-Item -LiteralPath $target).Length -ne $asset.Bytes){return}
+                continue
+            }
+            $allowed=& $Eligible
+            if($allowed -isnot [bool] -or -not $allowed){return}
+            $bytes=& $runtime {param($uri,$length) ,(Read-CafeGitHubUpdateAsset $uri $length HomeController)} $asset.Uri $asset.Bytes
+            if($bytes.Length -ne $asset.Bytes -or (& $script:Core {param($b) Get-CafeManagedSHA $b} $bytes) -cne $asset.Sha256){return}
+            $temp=Join-Path $destination ('.controller-candidate-'+[guid]::NewGuid().ToString('N'))
+            $owned=$false
+            try{
+                $writer=[IO.FileStream]::new($temp,'CreateNew','Write','None');$owned=$true
+                try{$writer.Write($bytes,0,$bytes.Length);$writer.Flush($true)}finally{$writer.Dispose()}
+                $allowed=& $Eligible
+                if($allowed -isnot [bool] -or -not $allowed){return}
+                [IO.File]::Move($temp,$target);$owned=$false
+            }finally{if($owned){[IO.File]::Delete($temp)}}
+        }
+        # Locator/download only. Independently verify all held subjects
+        # before an intent; no activation or trust from metadata.
+        return @{Status='ControllerCandidateDownloadedNotVerified';Offer=$offer;Directory=$destination}
+    }catch{throw} # Existing bounded rate/backoff handler owns network failures.
+}
+Export-ModuleMember -Function @()

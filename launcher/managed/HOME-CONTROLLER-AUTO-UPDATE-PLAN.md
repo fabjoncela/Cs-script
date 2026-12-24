@@ -382,3 +382,90 @@ invocation (including verified dependency closure) remain. Until these
 are implemented and tested, the helper still refuses activation. This
 source branch provides the protected Stage gate and both real fresh
 confirmation paths, but not an end-to-end real scheduler automatic update.
+
+## Phase 7: current helper proof/provisioning and fixed native entry
+
+The private current-helper verifier requires the verified current boot,
+exact current controller digest and independent GitHub proof of both
+current controller and its own distinct helper from the same exact
+Home version/source/workflow; pinned verifier/root and held subject
+proofs, exact file inventory, and explicit native maintenance capability
+are required. Only a separately operational helper with the fixed
+CafeHomeController.MaintenanceHelper.Activation.v1 resource and exact
+bytes can be provisioned. The current review helper deliberately has
+no such resource. Even forged success status cannot provision the
+review image. Initial canonical helper copy is create-only, or exact
+identical bytes only; its protected owner/pair/current-controller
+version/source/helper/proof digest binding is create-only. Existing
+binding conflicts block rather than silently replace or reset trust.
+Separate controller selection bootstrap is only allowed under the
+verified existing handoff lock and caller's standing consent/route gate.
+
+The source fixed helper launch adapter checks independently held helper
+proof and protected current binding, exact original native/worker
+witness, known owner/session and actual canonical helper hash/capability.
+It seals the exact original IDs/start times, session and four candidate
+hashes/lengths into the one-use protected intent before starting only
+the fixed helper path with fixed operation, hidden process and no
+caller-supplied paths or arbitrary commands. Launch is deliberately not
+readiness or permission to quit. Separate create-only DPAPI readiness
+is bound to exact intent, owner/pair, original process/worker, actual
+helper process ID/start/hash and time. The real tray callback bridge
+only gives a maintenance ticket after exact readiness and consent;
+after the actual guarded drain it records evidence in shared state,
+and the controller writes the protected ACK only after the actual
+separate tray script returns its distinctive maintenance result.
+Ordinary Quit/Off cannot produce that ACK.
+
+The distinct review helper now uses the same exact native resource
+closure builder as the controller, with the fixed existing StageAndCheck
+installer, proof/transaction/held verification/provision/adapter
+modules. The existing native verified resource host allows only the
+additional exact installer script in helper mode, under the fixed
+resource count, byte digests and bounded private directory. No
+mutable checkout or arbitrary PowerShell invocation is accepted.
+The helper entry source reconstructs its actual native parent, exact
+current helper image, protected current intent/binding and native
+parent/worker witness while alive; re-verifies current/candidate/helper
+subjects independently, only then publishes protected readiness.
+It waits boundedly for the exact original controller and worker exits
+and exact existing task Ready; no force kill or task creation. It
+re-observes current owner/mode/pair/consent/route/Starter/CS2/desktop
+under the real handoff lock, and claims only the exact maintenance ACK.
+The fixed embedded StageAndCheck adapter checks the helper parent,
+claimed original exits and exact ready route, releases only old image
+leases and handoff lock for the existing rebind to re-authenticate
+the claim under its own real locks; then calls only the exact embedded
+installer with standing consent and exact candidate coordinates.
+No generic scheduler or remote exec surface. The helper build still
+has no activation marker; its entry refuses before installed
+intent access, and review-only proof cannot authorize Stage.
+
+The fixed controller-family downloader source admits only its distinct
+immutable four named assets with existing bounded HTTPS GitHub redirect
+and size rules. Candidate review download is create-only, verifies
+exact expected lengths/digests, never executes, and returns unverified
+review metadata. It is not yet attached to the actual idle worker.
+
+Native PS5.1 tests independently build and inspect the exact helper
+resource closure, extract its fixed embedded installer/adapter and
+verify negative review/missing consent gates with no installed access.
+The review-only helper capability/provision fixture confirms it cannot
+write a helper file or create an intent even if private result status
+is fabricated. The real inert native helper ready test verifies actual
+parent/worker process identity, exact helper process lifetime, one-use
+DPAPI ready, refusal before readiness, stale or duplicate readiness and
+actual exits. Existing normal controller resource build unaffected.
+
+Do not merge or activate as a complete updater. Remaining integration:
+attach current helper enrollment and scheduled four-hour discovery to
+the genuine verified controller idle worker (with existing quota
+backoff and no new polling/service); provision exact current immutable
+proofs through approved initial install, and migrate the helper binding
+atomically after a confirmed controller update when prior helper exits.
+Connect the actual tray prepare/commit callback supplier and outer ACK
+finalizer to that verified running controller, complete no-ACK and
+automatic deferred-stage safe recovery, and run full disposable
+end-to-end future operational helper proof/activation/rollback before
+adding activation capability or publishing anything. The current code
+remains source-only, fail-closed, with no live task/agent changes.

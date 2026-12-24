@@ -22,6 +22,32 @@ try{
     foreach($case in @(@('--controller-maintenance',26),@('--home-sign-in',64),@('--controller-maintenance extra',64),@('',64))){
         if((Invoke-InertHelper $fixture.Executable $case[0]) -ne $case[1]){throw ('Incorrect fixed operation result: '+$case[0])}
     }
+    # Verify the actual helper candidate's closed embedded installer bytes
+    # without running the helper or allowing arbitrary local script paths.
+    $assembly=[Reflection.Assembly]::Load([IO.File]::ReadAllBytes($candidate.Executable))
+    $read=$assembly.GetType('CafeLauncher.HomeController.Program',$true).GetMethod('ReadResources',[Reflection.BindingFlags]'NonPublic,Static')
+    $admitted=$read.Invoke($null,$null)
+    if($admitted.Count -ne $assembly.GetManifestResourceNames().Length -or
+       -not $admitted.ContainsKey('Install-CafeGitHubHomeControllerUpgrade.ps1') -or
+       -not $admitted.ContainsKey('CafeHomeControllerMaintenanceNativeAdapter.psm1') -or
+       -not $admitted.ContainsKey('CafeHomeControllerMaintenanceTransaction.psm1')){
+        throw 'Exact embedded StageAndCheck closure missing.'
+    }
+    $flat=Join-Path $root 'verified-flat-review'
+    $null=[IO.Directory]::CreateDirectory($flat)
+    $extracted=[Collections.Generic.List[string]]::new()
+    try{
+        foreach($name in $admitted.Keys){
+            $path=Join-Path $flat $name
+            [IO.File]::WriteAllBytes($path,$admitted[$name]);$extracted.Add($path)
+        }
+        $module=Import-Module (Join-Path $flat 'CafeHomeControllerMaintenanceNativeAdapter.psm1') -Force -PassThru
+        $result=& $module {Invoke-CafeEmbeddedControllerMaintenanceStageAndCheck '' $null @{} @{} @{Status='ControllerMaintenanceInputsVerifiedHeldNotActivated'} @{}}
+        if($result -cne 'AutomaticMaintenanceNotAuthorized'){throw 'Review-only native adapter invoked an installed operation.'}
+        $path=Join-Path $flat 'Install-CafeGitHubHomeControllerUpgrade.ps1'
+        $result=& $path -Operation StageAndCheck -PairedUserSid 'S-1-5-21-1-2-3-1001' -BaselineVersion '2026.12.23.1' -BaselineSource ('a'*40) -PreviousControllerSha256 ('b'*64) -ApprovedLegacyArgumentsSha256 ('c'*64) -AutomaticMaintenanceClaimId ('d'*32) -ExplicitConsent -Confirm:$false
+        if($result -cne 'NotAuthorized'){throw 'Embedded exact installer allowed automatic operation without consent.'}
+    }finally{foreach($f in $extracted){[IO.File]::Delete($f)};[IO.Directory]::Delete($flat,$false)}
     # Candidate cannot run outside its fixed managed location. Do not put it
     # into that location; no installed root or task is touched.
     if((Invoke-InertHelper $candidate.Executable '--controller-maintenance') -ne 65){throw 'Review candidate accepted a noncanonical location.'}

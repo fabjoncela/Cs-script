@@ -627,9 +627,11 @@ function Get-CafePublishedRuntimeIntakeRoot([string]$Family,[switch]$ReadOnly) {
     }
     return $root
 }
-function Read-CafeGitHubUpdateAsset([uri]$Uri,[long]$Length,[ValidateSet('Core','Home','Starter')][string]$Family) {
+function Read-CafeGitHubUpdateAsset([uri]$Uri,[long]$Length,[ValidateSet('Core','Home','Starter','HomeController')][string]$Family) {
     $kind=$Family.ToLowerInvariant()
-    $pathPattern='\A/fabjoncela/Cs-script/releases/download/cafe-github-'+$kind+'-v[0-9.]+/(?:cafe-'+$kind+'-runtime\.(?:manifest\.json|zip)|runtime-proof\.jsonl)\z'
+    $pathPattern=if($Family -ceq 'HomeController'){
+        '\A/fabjoncela/Cs-script/releases/download/cafe-github-home-controller-v\d{4}\.\d{2}\.\d{2}\.[1-9]\d{0,8}/(?:CafeManagedUpdateHost\.exe|controller-proof\.jsonl|CafeHomeControllerMaintenanceHelper\.exe|controller-maintenance-helper-proof\.jsonl)\z'
+    }else{'\A/fabjoncela/Cs-script/releases/download/cafe-github-'+$kind+'-v[0-9.]+/(?:cafe-'+$kind+'-runtime\.(?:manifest\.json|zip)|runtime-proof\.jsonl)\z'}
     if($Length -lt 1 -or $Length -gt 16MB -or $Uri.Scheme -cne 'https' -or
        -not $Uri.IsDefaultPort -or $Uri.UserInfo -or $Uri.Host -cne 'github.com' -or $Uri.Query -or $Uri.Fragment -or
        $Uri.AbsolutePath -cnotmatch $pathPattern){

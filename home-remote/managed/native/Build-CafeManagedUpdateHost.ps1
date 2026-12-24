@@ -2,17 +2,17 @@
 [CmdletBinding()]
 param(
     [Parameter(Mandatory)][string]$OutputDirectory,
-    [switch]$Fixture,[switch]$ControllerPreview,[switch]$ReleaseCandidate
+    [switch]$Fixture,[switch]$ControllerPreview,[switch]$ReleaseCandidate,[switch]$MaintenanceHelperReview
 )
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 
-$buildKinds=@(@($Fixture,$ControllerPreview,$ReleaseCandidate)|Where-Object {$_.IsPresent})
+$buildKinds=@(@($Fixture,$ControllerPreview,$ReleaseCandidate,$MaintenanceHelperReview)|Where-Object {$_.IsPresent})
 if ($buildKinds.Count -gt 1) { throw 'Choose one build kind.' }
 if ($buildKinds.Count -eq 0) {
     throw 'Production deployment has not been verified. No production executable was built.'
 }
-$entry = 'Invoke-CafeManagedHomeController.ps1'
+$entry = if($MaintenanceHelperReview){'Invoke-CafeHomeControllerMaintenanceHelper.ps1'}else{'Invoke-CafeManagedHomeController.ps1'}
 $managed = Split-Path -Parent $PSScriptRoot
 $source = if ($Fixture) { Join-Path $PSScriptRoot 'fixture' } else { $managed }
 $dependencyNames = if ($Fixture) { @('CafeHomeControllerFixture.psm1') } else {
@@ -34,6 +34,11 @@ $releaseDependencies = @{
     'CafeManagedHomeControllerAutoState.psm1' = $true
     'CafeManagedHomeControllerAutoConfirmation.psm1' = $true
     'CafeManagedHomeControllerAutoUpdatePlan.psm1' = $true
+    'Install-CafeGitHubHomeControllerUpgrade.ps1' = $true
+    'CafeManagedGitHubHomeControllerInstall.psm1' = $true
+    'CafeHomeControllerMaintenanceTransaction.psm1' = $true
+    'CafeManagedHomeControllerHeldReview.psm1' = $true
+    'CafeManagedHomeControllerHelperProvision.psm1' = $true
 }
 $importRelocations = @{
     'CafeManagedGitHubHomeSignIn.psm1' = @('../../launcher/managed/CafeManagedGitHubRuntimeAttestation.psm1','../../launcher/managed/CafeManagedHomeControllerAutoState.psm1','../../launcher/managed/CafeManagedHomeControllerAutoConfirmation.psm1')
@@ -44,6 +49,10 @@ $importRelocations = @{
     'CafeManagedGitHubStarterFirstEnrollment.psm1' = '../../launcher/managed/CafeManagedGitHubRuntimeAttestation.psm1'
     'CafeManagedGitHubStarterServeEnrollment.psm1' = '../start-broker-review/CafeHomeStartBrokerEnrollment.psm1'
     'CafeManagedGitHubStarterSignInTask.psm1' = '../start-broker-review/CafeHomeStarterNative.psm1'
+    'Install-CafeGitHubHomeControllerUpgrade.ps1' = @('../../home-remote/managed/CafeManagedGitHubHomeSignIn.psm1','../../home-remote/managed/CafeManagedCore.psm1')
+    'CafeManagedGitHubHomeControllerInstall.psm1' = '../../home-remote/managed/CafeManagedCore.psm1'
+    'CafeManagedHomeControllerHeldReview.psm1' = '../../home-remote/managed/CafeManagedCore.psm1'
+    'CafeManagedHomeControllerHelperProvision.psm1' = @('../../home-remote/managed/CafeManagedCore.psm1','../../home-remote/managed/native/CafeHomeControllerMaintenanceNativeAdapter.psm1')
 }
 if (-not $Fixture) {
     $releaseSource = Join-Path $managed '../../launcher/managed'
@@ -55,7 +64,13 @@ if (-not $Fixture) {
         'CafeManagedGitHubStarterFirstEnrollment.psm1','CafeManagedGitHubStarterActivation.psm1','CafeManagedGitHubStarterServeEnrollment.psm1',
         'CafeManagedGitHubStarterSignInTask.psm1','CafeHomeStartBrokerEnrollment.psm1','CafeManagedGitHubStarterLegacyFence.psm1')
 }
-if (-not (Test-Path -LiteralPath (Join-Path $source $entry) -PathType Leaf)) {
+if($MaintenanceHelperReview){
+    $dependencyNames+=@('Install-CafeGitHubHomeControllerUpgrade.ps1','CafeManagedGitHubHomeControllerInstall.psm1',
+        'CafeHomeControllerMaintenanceTransaction.psm1','CafeManagedHomeControllerHeldReview.psm1',
+        'CafeManagedHomeControllerHelperProvision.psm1','CafeHomeControllerMaintenanceNativeAdapter.psm1')
+}
+$entrySource=if($MaintenanceHelperReview){$PSScriptRoot}else{$source}
+if (-not (Test-Path -LiteralPath (Join-Path $entrySource $entry) -PathType Leaf)) {
     if ($Fixture) { throw 'The fixed inert Home controller fixture entry is missing.' }
     throw 'Home controller implementation is missing: the reviewed managed/Invoke-CafeManagedHomeController.ps1 must exist. No production executable was built.'
 }
@@ -76,7 +91,7 @@ if (-not (Test-Path -LiteralPath $csc -PathType Leaf)) { throw 'The fixed x64 Wi
 $stage = Join-Path $parent ('.cafe-home-native-build-' + [guid]::NewGuid().ToString('N'))
 $stageFiles = [Collections.Generic.List[string]]::new()
 $publicStage = Join-Path $stage 'output'
-$exeName = if ($Fixture) { 'CafeManagedUpdateHost.Fixture.exe' } elseif ($ReleaseCandidate) { 'CafeManagedUpdateHost.exe' } else { 'CafeManagedUpdateHost.Preview.exe' }
+$exeName = if ($Fixture) { 'CafeManagedUpdateHost.Fixture.exe' } elseif ($ReleaseCandidate) { 'CafeManagedUpdateHost.exe' } elseif($MaintenanceHelperReview){'CafeHomeControllerMaintenanceHelper.exe'} else { 'CafeManagedUpdateHost.Preview.exe' }
 $exe = Join-Path $publicStage $exeName
 try {
     $null = [IO.Directory]::CreateDirectory($publicStage)
@@ -87,7 +102,7 @@ try {
     $null = $declarations.Add('internal static readonly string[][] Files = new string[][] {')
     foreach ($name in (@($entry) + @($dependencyNames))) {
         $fixedSource = if (-not $Fixture -and $releaseDependencies.ContainsKey($name)) { $releaseSource } else { $source }
-        if(-not $Fixture -and $name -ceq 'CafeHomeControllerMaintenanceWitness.psm1'){$fixedSource=$PSScriptRoot}
+        if(-not $Fixture -and $name -cin @('CafeHomeControllerMaintenanceWitness.psm1','Invoke-CafeHomeControllerMaintenanceHelper.ps1','CafeHomeControllerMaintenanceNativeAdapter.psm1')){$fixedSource=$PSScriptRoot}
         if(-not $Fixture -and $name -cin @('CafeHomeStarterNative.psm1','CafeHomeStartBrokerEnrollment.psm1')){$fixedSource=Join-Path $managed '../start-broker-review'}
         $item = Get-Item -LiteralPath (Join-Path $fixedSource $name)
         if ($item -isnot [IO.FileInfo] -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) -or
@@ -110,7 +125,8 @@ try {
                 $relativeLiteral = "'" + $relativeImport + "'"
                 $expectedCount=if($name -ceq 'CafeManagedHomeControllerAutoState.psm1' -and
                     $relativeImport -ceq '../../home-remote/managed/native/CafeHomeControllerMaintenanceWitness.psm1'){2}
-                elseif($name -ceq 'CafeManagedGitHubHomeSignIn.psm1' -and $relativeImport -ceq '../../launcher/managed/CafeManagedHomeControllerAutoConfirmation.psm1'){3}else{1}
+                elseif($name -ceq 'CafeManagedGitHubHomeSignIn.psm1' -and $relativeImport -ceq '../../launcher/managed/CafeManagedHomeControllerAutoConfirmation.psm1'){3}
+                elseif($name -ceq 'Install-CafeGitHubHomeControllerUpgrade.ps1' -and $relativeImport -ceq '../../home-remote/managed/CafeManagedGitHubHomeSignIn.psm1'){2}else{1}
                 if ([regex]::Matches($original,[regex]::Escape($relativeLiteral)).Count -ne $expectedCount) {
                     throw "Unexpected reviewed proof dependency count in $name."
                 }
@@ -161,6 +177,7 @@ try {
         ('/r:' + (Join-Path $framework 'System.dll')), ('/out:' + $exe),
         ('/win32manifest:' + (Join-Path $PSScriptRoot 'CafeManagedUpdateHost.manifest')))
     if ($Fixture) { $compileArgs += '/define:CAFE_FIXTURE' }
+    if($MaintenanceHelperReview){$compileArgs+='/define:CAFE_CONTROLLER_MAINTENANCE_HELPER'}
     if($ReleaseCandidate){
         # Fixed capability in the exact GitHub-attested release executable.
         $capability=Join-Path $stage 'controller-maintenance-v2'
@@ -173,7 +190,7 @@ try {
     if ($LASTEXITCODE -ne 0 -or -not [IO.File]::Exists($exe)) { throw 'Native Home controller compilation failed.' }
     [IO.Directory]::Move($publicStage, $output)
     [pscustomobject]@{
-        Status = if ($Fixture) { 'InertFixture' } elseif ($ReleaseCandidate) { 'UnsignedReleaseCandidate' } else { 'ControllerPreviewNotInstallable' }
+        Status = if ($Fixture) { 'InertFixture' } elseif ($ReleaseCandidate) { 'UnsignedReleaseCandidate' } elseif($MaintenanceHelperReview){'HelperReviewCandidateNotActivated'} else { 'ControllerPreviewNotInstallable' }
         Executable = Join-Path $output $exeName
         Sha256 = (Get-FileHash -LiteralPath (Join-Path $output $exeName) -Algorithm SHA256).Hash.ToLowerInvariant()
     }

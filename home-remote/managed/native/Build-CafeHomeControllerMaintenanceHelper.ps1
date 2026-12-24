@@ -4,6 +4,11 @@ param([Parameter(Mandatory)][string]$OutputDirectory,[switch]$Fixture,[switch]$R
 Set-StrictMode -Version Latest
 $ErrorActionPreference='Stop'
 if($Fixture.IsPresent -eq $ReviewCandidate.IsPresent){throw 'Choose exactly one inert fixture or build-only review candidate.'}
+if($ReviewCandidate){
+    # Same closed independently verified resource builder as the Home
+    # controller, with a distinct fixed helper entry and installer bundle.
+    return (& (Join-Path $PSScriptRoot 'Build-CafeManagedUpdateHost.ps1') -OutputDirectory $OutputDirectory -MaintenanceHelperReview)
+}
 $output=[IO.Path]::GetFullPath($OutputDirectory)
 $parent=[IO.Path]::GetDirectoryName($output)
 if(-not $parent -or -not [IO.Directory]::Exists($parent) -or (Test-Path -LiteralPath $output)){throw 'Use a new output directory.'}

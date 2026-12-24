@@ -56,6 +56,7 @@ jobs:
           & ./launcher/managed/Test-CafeManagedHomeControllerAutoConfirmation.ps1 -RestoreFixture
           & ./launcher/managed/Test-CafeHomeControllerAutomaticStageGuard.ps1
           & ./launcher/managed/Test-CafeManagedHomeControllerHeldReview.ps1
+          & ./launcher/managed/Test-CafeManagedHomeControllerHelperProvision.ps1
           # The native helper process test requires an ordinary interactive
           # non-elevated Windows session; hosted default runner is not proof.
           $helperFixture=& ./home-remote/managed/native/Build-CafeHomeControllerMaintenanceHelper.ps1 -OutputDirectory (Join-Path $env:RUNNER_TEMP 'CafeHelperCompileFixture') -Fixture

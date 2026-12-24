@@ -7,7 +7,11 @@ $null=[IO.Directory]::CreateDirectory($entryDir)
 $cs=Join-Path $root 'inert.cs'
 $entry=Join-Path $entryDir 'CafeManagedUpdateHost.exe'
 $receipt=Join-Path $entryDir 'fixture-child.txt'
-$proc=$null;$pair=$null
+$proc=$null;$pair=$null;$helperProcess=$null
+$helperDir=Join-Path $root 'controller-maintenance'
+$helperPath=Join-Path $helperDir 'CafeHomeControllerMaintenanceHelper.exe'
+$helperCs=Join-Path $root 'helper-inert.cs'
+$null=[IO.Directory]::CreateDirectory($helperDir)
 try{
     @"
 using System;
@@ -51,12 +55,45 @@ class Inert {
     $blocked=$false
     try{$h=[IO.FileStream]::new($entry,'Open','Write','None');$h.Dispose()}catch [IO.IOException]{$blocked=$true}
     if(-not $blocked){throw 'Running current controller file not pinned.'}
+    # An independently created inert helper process at the fixture's own
+    # canonical path proves actual process-handle and protected ready behavior.
+    [IO.File]::WriteAllText($helperCs,'using System.Threading; class InertHelper { static void Main() { Thread.Sleep(6000); } }')
+    & $csc /nologo /target:winexe /platform:x64 ('/out:'+$helperPath) $helperCs
+    if($LASTEXITCODE){throw 'Inert helper compilation failed.'}
+    $helperPsi=[Diagnostics.ProcessStartInfo]::new($helperPath)
+    $helperPsi.UseShellExecute=$false;$helperPsi.CreateNoWindow=$true
+    $helperProcess=[Diagnostics.Process]::Start($helperPsi)
+    $null=$helperProcess.Handle
+    $helperSha=(Get-FileHash -LiteralPath $helperPath).Hash.ToLowerInvariant()
+    $plan=@{Status='LocalHandoffPlanOnly';Id=[guid]::NewGuid().ToString('N');Owner=$owner;Pair=('a'*64);CurrentSha=$hash;
+        CandidateSha=('b'*64);SessionId=$session;Issued=[DateTime]::UtcNow.Ticks;
+        Native=@{HelperSha=$helperSha;OriginalId=$pair.Original.Id;OriginalStarted=$pair.Original.Started;
+            WorkerId=$pair.Worker.Id;WorkerStarted=$pair.Worker.Started}}
+    $launch=@{Status='HelperLaunchRequestedNotAcknowledged';Id=$plan.Id;HelperSha=$helperSha;Process=$helperProcess}
+    $core=Import-Module (Join-Path (Split-Path $PSScriptRoot) 'CafeManagedCore.psm1') -DisableNameChecking -PassThru
+    $commands=& $core {@{Read=(Get-Command Read-CafeManagedBytes -CommandType Function);Hash=(Get-Command Get-CafeManagedSHA -CommandType Function);Assert=(Get-Command Assert-CafeManagedPath -CommandType Function)}}
+    $adapter=Import-Module (Join-Path $PSScriptRoot 'CafeHomeControllerMaintenanceNativeAdapter.psm1') -Force -PassThru
+    $ready=& $adapter {
+        param($r,$p,$launch,$pair,$helper,$sha,$commands)
+        if(Test-CafeControllerHelperReady $r $p $launch ([DateTime]::UtcNow.Ticks) $commands){throw 'Missing ready ack accepted.'}
+        if(-not(Publish-CafeControllerHelperReady $r $p $pair $helper $sha $commands)){throw 'Exact inert helper ready refused.'}
+        if(Publish-CafeControllerHelperReady $r $p $pair $helper $sha $commands){throw 'Duplicate ready ack overwritten.'}
+        if(-not(Test-CafeControllerHelperReady $r $p $launch ([DateTime]::UtcNow.Ticks) $commands)){throw 'Exact helper process ready refused.'}
+        if(Test-CafeControllerHelperReady $r $p $launch ([DateTime]::UtcNow.AddMinutes(6).Ticks) $commands){throw 'Stale helper ready accepted.'}
+        return $true
+    } $root $plan $launch $pair $helperProcess $helperSha $commands
+    if(-not $ready){throw 'Ready test did not complete.'}
     if(-not $pair.Worker.Process.WaitForExit(12000) -or -not $pair.Original.Process.WaitForExit(12000)){throw 'Inert process exit not observed.'}
     if(-not $pair.Worker.Process.HasExited -or -not $pair.Original.Process.HasExited){throw 'Exact original exit refused.'}
-    'PASS: genuine Windows native parent/PowerShell child relationship, same owner/session, exact start times and held image; inert natural exit. No task.'
+    if(-not $helperProcess.WaitForExit(12000)){throw 'Inert helper exit unconfirmed.'}
+    if((& $adapter {param($r,$p,$l,$c) Test-CafeControllerHelperReady $r $p $l ([DateTime]::UtcNow.Ticks) $c} $root $plan $launch $commands)){throw 'Exited helper ready accepted.'}
+    [IO.File]::Delete((Join-Path $root ('github-home-controller-helper-ready-'+$plan.Id+'.v1')))
+    'PASS: genuine Windows native parent/PowerShell child relationship, exact held image, protected one-use helper ready bound to actual process lifetime; inert natural exit. No task.'
 }finally{
     if($pair){$pair.Dispose()}
     if($proc){$null=$proc.WaitForExit(13000);$proc.Dispose()}
-    foreach($f in @($receipt,$entry,$cs)){[IO.File]::Delete($f)}
+    if($helperProcess){$null=$helperProcess.WaitForExit(12000);$helperProcess.Dispose()}
+    foreach($f in @($receipt,$entry,$cs,$helperPath,$helperCs)){[IO.File]::Delete($f)}
+    [IO.Directory]::Delete($helperDir,$false)
     [IO.Directory]::Delete($entryDir,$false);[IO.Directory]::Delete($root,$false)
 }

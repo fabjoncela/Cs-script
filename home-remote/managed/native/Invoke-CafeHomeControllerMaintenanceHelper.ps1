@@ -6,4 +6,7 @@ param([Parameter(Mandatory)][ValidateSet('ControllerMaintenance')][string]$Opera
 Set-StrictMode -Version Latest
 $ErrorActionPreference='Stop'
 Import-Module (Join-Path $PSScriptRoot 'CafeHomeControllerMaintenanceWitness.psm1') -DisableNameChecking
+$adapter=Import-Module (Join-Path $PSScriptRoot 'CafeHomeControllerMaintenanceNativeAdapter.psm1') -PassThru -DisableNameChecking
+$result=& $adapter {Invoke-CafeNativeControllerMaintenanceHelperFromIntent}
+if($result -cin @('ControllerConfirmedHealthy','PreviousControllerRestoredHealthy')){exit 0}
 exit 78
