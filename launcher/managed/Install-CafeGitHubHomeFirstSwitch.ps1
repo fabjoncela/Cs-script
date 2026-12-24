@@ -47,7 +47,7 @@ try{
     } $root
     if($home -isnot [bool] -or -not $home){return 'NotEligible'}
 }catch{return 'NotEligible'}
-$operation=if($ActivateAfterLocalQuit){'Verify and switch the paired Windows startup'}else{'Stage verified Home setup only'}
+$operation=if($ActivateAfterLocalQuit){'Verify and switch the paired Windows startup and set up the official Cafe Desktop shortcut'}else{'Stage verified Home setup only'}
 if(-not $PSCmdlet.ShouldProcess('The paired Windows account',$operation)){return 'NotAuthorized'}
 Import-Module (Join-Path $PSScriptRoot 'CafeManagedGitHubHomeControllerInstall.psm1') -DisableNameChecking
 Import-Module (Join-Path $PSScriptRoot 'CafeManagedGitHubRuntimeAttestation.psm1') -DisableNameChecking

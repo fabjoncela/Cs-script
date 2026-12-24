@@ -7,9 +7,10 @@ $script:Utf8=[Text.UTF8Encoding]::new($false,$true)
 function Get-UpdateVersion([string]$Version){
     & $script:Core {param($v) Get-CafeManagedVersion $v} $Version
 }
-function New-UpdateContext([string]$Root,[IO.FileStream]$Lock,$Enrollment){
+function New-UpdateContext([string]$Root,[IO.FileStream]$Lock,$Enrollment,[switch]$DesktopRead){
     $r=& $script:Core {param($p) Get-CafeManagedRoot $p} $Root
-    if(-not $Lock.CanWrite -or $Lock.Name -ine (Join-Path $r 'github-home-handoff.lock')){
+    $lockName=if($DesktopRead){'activity.lock'}else{'github-home-handoff.lock'}
+    if(-not $Lock.CanWrite -or $Lock.Name -ine (Join-Path $r $lockName)){
         throw 'Home update requires the exact controller handoff lock.'
     }
     if($Enrollment.owner -cnotmatch '\AS-1-5-21-(?:[0-9]+-){3}[0-9]+\z' -or
@@ -116,6 +117,14 @@ function Update-CafeGitHubHomeSelection {
         return Invoke-UpdateTransition $ctx $Operation $Slot.Version $Slot.SourceSha $Nonce
     }
     return Invoke-UpdateTransition $ctx $Operation '' '' $Nonce
+}
+
+# Read-only desktop selection under the same activity fence as every update
+# Begin and controller replacement. Never grants permission to write state.
+function Read-CafeGitHubHomeDesktopSelection([string]$Root,[IO.FileStream]$ActivityFence,$Enrollment){
+    $state=Read-UpdateState (New-UpdateContext $Root $ActivityFence $Enrollment -DesktopRead)
+    if($state.Pending){throw 'Home runtime update is not yet confirmed.'}
+    return $state
 }
 
 # Review-only planning primitive. The eventual authenticated controller
