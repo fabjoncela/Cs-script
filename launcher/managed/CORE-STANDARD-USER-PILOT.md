@@ -52,3 +52,10 @@ The three-asset Runtime and separate two-asset Setup are public and immutable fo
   }
 ]
 ```
+
+## Core 2026.12.24.2 release receipt
+
+- Source `4a1bd5d290b027e107a1f94c715a93c908ee933c`, [retained build-only run](https://github.com/fabjoncela/Cs-script/actions/runs/51628872406), [real standard-user pilot](https://github.com/fabjoncela/Cs-script/actions/runs/51629416719). All four scenarios passed, including first setup, previous-version update, induced rollback, and updated portable BAT redirect.
+- [Runtime](https://github.com/fabjoncela/Cs-script/releases/tag/cafe-github-core-v2026.12.24.2) [exact promotion](https://github.com/fabjoncela/Cs-script/actions/runs/51629737035) and [Setup](https://github.com/fabjoncela/Cs-script/releases/tag/cafe-github-core-setup-v2026.12.24.2) [exact promotion](https://github.com/fabjoncela/Cs-script/actions/runs/51630209866) are separate immutable non-Latest prereleases. All five published files were anonymously downloaded and matched the independently verified originals. The public Web Runner Latest remains 0.7.15.
+- The [post-publication Windows smoke](https://github.com/fabjoncela/Cs-script/actions/runs/51630621924) passed exact anonymous asset discovery, real first setup and actual .22.5-to-.24.2 update after Yes, retaining the previous version; test-only PR #241 was closed unmerged. No physical Cafe fleet or paired Home PC was changed by these hosted tests.
+- [First enrollment or older Core redirect repair](CORE-FIRST-ENROLLMENT.md) has the exact new setup and independent wrapper/source hashes; it keeps the prior original setup proof for record-only repair. Never infer first enrollment authority from legacy Update Yes.
