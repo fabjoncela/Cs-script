@@ -45,6 +45,10 @@ try{
     $coreDone=Join-Path $entry 'core-ran.txt'
     [IO.File]::WriteAllText($coreEntry,"@echo off"+[Environment]::NewLine+"echo verified>%~dp0core-ran.txt"+[Environment]::NewLine,[Text.Encoding]::ASCII)
     Assert-Redirect (Get-CafeInstalledRedirect $managed $owner) $null 'An entry file alone must not authorize redirect.'
+    $barrier=Join-Path $managed 'github-home-handoff.pending'
+    [IO.File]::WriteAllText($barrier,'interrupted fixture')
+    Assert-Refused {Get-CafeInstalledRedirect $managed $owner} 'A missing Home receipt during pending maintenance permitted portable fallback.'
+    [IO.File]::Delete($barrier)
     [IO.File]::WriteAllText($coreState,'inert Core state; actual stable entry verifies it independently')
     Assert-Redirect (Get-CafeInstalledRedirect $managed $owner) $null 'Older Core installations with no entry receipt must not self-enroll.'
     $coreSha=(Get-FileHash -LiteralPath $coreEntry -Algorithm SHA256).Hash.ToLowerInvariant()

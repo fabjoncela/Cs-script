@@ -72,6 +72,11 @@ function Get-CafeInstalledRedirect([string]$Root,[string]$Owner){
     $homeMarker=Join-Path $Root 'github-home-active.v1'
     $core=Join-Path $Root 'github-core-portable-redirect.v1'
     $coreState=Join-Path $Root 'github-core-state.v1'
+    # Do not open the portable GUI during an interrupted/active handoff, even
+    # if the committed receipt has not yet been recovered.
+    foreach($barrier in @('github-home-handoff.pending','github-home-controller-rebind.v2','desktop-handoff-in-doubt.json','desktop-local-in-doubt.lock')){
+        if(Test-CafeRedirectMarker (Join-Path $Root $barrier)){throw 'Cafe managed maintenance or recovery is pending.'}
+    }
     $hasHome=Test-CafeRedirectMarker $homeMarker
     $hasCore=Test-CafeRedirectMarker $core
     if(-not $hasHome -and -not $hasCore){return}
