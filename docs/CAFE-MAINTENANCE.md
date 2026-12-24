@@ -44,9 +44,21 @@ In development; not released. Consolidate local status and maintenance in one Wi
 Keep these older tasks visible; they are not part of the current release simply because they remain documented.
 
 - **Home controller:** automatic controller discovery/maintenance remains separate from already-proven Home runtime auto-update; preserve saved local consent, exact controller provenance, the idle gates and the previous verified controller.
-- **Backend/mirror:** deploy or verify the public profile mirror graphicsRevision regeneration and read-back from the authoritative backend; do not infer a deployed worker from source. Finish the explicitly authorized real-device acceptance checks for backend and paired control behavior.
+- **Backend/mirror:** the public graphicsRevision snapshot and in-memory Windows consumer are verified (see below). Remaining: separately verify authoritative generation alignment when authorized and test actual Edit XProfile offline history behavior without changing settings. Finish explicitly authorized real-device acceptance checks for backend and paired control behavior.
 - **Mouse and graphics:** reconnect-triggered live DPI reapply only if explicitly requested (bounded event-driven retry); investigate ZOWIE DyAc Premium only with exact supported monitor and official profile support; optionally verify individual graphics selectors/preset application with real before/after captures. Investigate Superlight 1 fallback only if both current verified live-DPI approaches fail.
 - **Diagnostics:** reuse Steam library discovery within one PC diagnostics scan, then rediscover on later scans.
 - **Releases:** hands-off routine verified release publication remains a future plan independent of existing protected exact promotion workflows. Keep owner safety and release identity gates; do not weaken provenance or turn fixtures into field acceptance.
 
 See the detailed [deferred runtime notes](../context.md#runtime-behavior-and-safety-boundaries), [graphics follow-up](../context.md#potential-follow-up-verify-cs2-preset-application) and [hands-off publication plan](../context.md#future-plan-hands-off-managed-release-publishing).
+
+
+## Profile mirror verification and recovery
+
+December 24 authenticated GitHub read: public [mirror manifest](https://github.com/fabjoncela/cafelauncher-backend-mirror/blob/main/mirror-manifest.json) blob e372a5595cfcf91a2a32339c7f90b5326d2c14b0, generation 19. All six graphicsRevision fields matched the history head and were no newer than the profile revision; all 12 graphics/history SHA-256 checks matched, and the current graphics object equaled the head. Native Windows PowerShell 5.1 used the actual launcher mirror reader/validator/restore conversion against those exact public bytes through an inert transport. It accepted all six and rejected tampering. The real paired editor offline journey and authoritative live database generation were not checked; no need to redeploy or rebuild the matching public artifact.
+
+If the public snapshot later lags or becomes inconsistent:
+
+1. Read the fixed mirror manifest twice around checking only required history metadata, graphics/head equality and file hashes. Treat a changed generation as a new sample.
+2. Have the authorized backend operator inspect the existing cafelauncher-github-mirror service and the worker's documented read-only status command in [Backend deployment](https://github.com/fabjoncela/cafelauncher-backend/blob/main/deploy/DEPLOYMENT.md). Compare generation with mirrored_generation; if pending, the existing watch loop retries. The exact --once command only processes pending generations and cannot force a rebuild of an already mirrored generation.
+3. If the correct worker source has not deployed, the existing protected backend-ci-deploy workflow on main is the tested deploy route, after operator authorization and normal CI/rollback gates. Do not rerun bootstrap, change pairing, edit public data manually or fake a generation to force publishing. If caught up but wrong, diagnose that discrepancy and review a specific snapshot-rebuild mechanism before any write.
+4. After recovery, repeat the read-only consistency checks, then separately test Edit XProfile with backend unavailable but the verified mirror reachable. Validate earlier revisions in memory/UI without saving, applying or syncing settings.
