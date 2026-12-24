@@ -27,6 +27,7 @@ namespace CafeLauncher.HomeController {
                 default: return 64;
             }
 
+            Stopwatch bootClock = Stopwatch.StartNew();
             WindowsIdentity identity;
             string local;
             try {
@@ -54,10 +55,12 @@ namespace CafeLauncher.HomeController {
             } catch { return 65; }
 
             using (identity) {
+                long preflightMs = bootClock.ElapsedMilliseconds;
                 Dictionary<string, byte[]> files;
                 try { files = ReadResources(); }
                 catch { return 66; }
-                return RunVerified(files, operation, local, identity.User);
+                long resourcesMs = bootClock.ElapsedMilliseconds - preflightMs;
+                return RunVerified(files, operation, local, identity.User, bootClock, preflightMs, resourcesMs);
             }
         }
 
@@ -131,7 +134,7 @@ namespace CafeLauncher.HomeController {
         }
 
         private static int RunVerified(Dictionary<string, byte[]> files, string operation, string local,
-                                       SecurityIdentifier owner) {
+                                       SecurityIdentifier owner, Stopwatch bootClock, long preflightMs, long resourcesMs) {
             var handles = new List<FileStream>();
             var ownedFiles = new List<string>();
             string stage = null;
@@ -183,6 +186,15 @@ namespace CafeLauncher.HomeController {
                 environment["LOCALAPPDATA"] = local;
                 environment["PSModulePath"] = Path.Combine(Path.GetDirectoryName(powerShell), "Modules");
                 environment["PATH"] = system + ";" + Path.GetDirectoryName(powerShell);
+                if (operation == "HomeDesktop") {
+                    // Telemetry only. Caller-supplied CAFE_* values were removed.
+                    // No trust, identity, file path or operation data is passed.
+                    long stageMs = bootClock.ElapsedMilliseconds - preflightMs - resourcesMs;
+                    environment["CAFE_HOME_DESKTOP_NATIVE_TIMINGS"] =
+                        Math.Min(60000L, preflightMs).ToString(System.Globalization.CultureInfo.InvariantCulture) + "," +
+                        Math.Min(60000L, resourcesMs).ToString(System.Globalization.CultureInfo.InvariantCulture) + "," +
+                        Math.Min(60000L, stageMs).ToString(System.Globalization.CultureInfo.InvariantCulture);
+                }
                 using (Process child = Process.Start(start)) {
                     if (child == null) return 70;
                     child.WaitForExit();

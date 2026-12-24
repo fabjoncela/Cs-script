@@ -1333,10 +1333,13 @@ function Read-CafeGitHubHomeDesktopPayload($Slot){
     $lines=$script:Utf8.GetString($bytes) -split '\r\n'
     $i=[Array]::IndexOf($lines,'# POWERSHELL_GUI')
     if($i -lt 1 -or $i -ge 32 -or $i -ge $lines.Length-1 -or '# CAFE_MANAGED_LAUNCH_V1' -cnotin $lines[0..([Math]::Min(31,$lines.Length-1))]){throw 'Unsupported managed launcher payload.'}
-    return [scriptblock]::Create(($lines[($i+1)..($lines.Length-1)] -join [Environment]::NewLine))
+    # Return the identical authenticated payload text. The dedicated STA
+    # PowerShell.AddScript parses it before executing; pre-parsing here and
+    # stringifying the ScriptBlock caused a second full parse on every launch.
+    return ($lines[($i+1)..($lines.Length-1)] -join [Environment]::NewLine)
 }
 
-function Invoke-CafeVerifiedDesktopRunspace([scriptblock]$Payload,[IO.FileStream]$Launcher,[string]$Path,[IO.FileStream]$Desktop,[string]$Lock,$Pair){
+function Invoke-CafeVerifiedDesktopRunspace([string]$Payload,[IO.FileStream]$Launcher,[string]$Path,[IO.FileStream]$Desktop,[string]$Lock,$Pair,$StartupTiming=$null,$TimingContext=$null){
     # The native desktop controller is a separate process. Run the exact
     # held payload in a dedicated STA runspace, with a top-level scope like
     # the original BAT. WinForms event closures must not inherit the private
@@ -1373,7 +1376,11 @@ function Get-CafeGitHubHomeSettingsPair {
         $null=$power.Invoke()
         if($power.HadErrors){throw 'Verified settings bridge initialization failed.'}
         $power.Commands.Clear()
-        $null=$power.AddScript($Payload.ToString(),$false)
+        $null=$power.AddScript($Payload,$false)
+        if($StartupTiming){
+            Add-CafeHomeDesktopStartupStage $StartupTiming 'RunspaceSetup'
+            Write-CafeHomeDesktopStartupTiming $TimingContext $StartupTiming 'PayloadDispatch'
+        }
         $null=$power.Invoke()
         if($power.HadErrors){throw $power.Streams.Error[0]}
         return 'Closed'
@@ -1400,16 +1407,71 @@ function Enter-CafeDesktopActivityFence([string]$Root,[ValidateRange(0,3000)][in
     }while($clock.ElapsedMilliseconds -lt $WaitMilliseconds)
 }
 
+function New-CafeHomeDesktopStartupTiming([long]$BootstrapMilliseconds,[string]$NativeTimings) {
+    $values=[ordered]@{}
+    if($NativeTimings -cmatch '\A([0-9]{1,5}),([0-9]{1,5}),([0-9]{1,5})\z'){
+        $native=@([int]$Matches[1],[int]$Matches[2],[int]$Matches[3])
+        if(@($native|Where-Object {$_ -gt 60000}).Count -eq 0){
+            $values.NativePreflight=$native[0];$values.NativeResources=$native[1];$values.NativeStage=$native[2]
+        }
+    }
+    if($BootstrapMilliseconds -ge 0 -and $BootstrapMilliseconds -le 60000){$values.ControllerBootstrap=$BootstrapMilliseconds}
+    return @{Clock=[Diagnostics.Stopwatch]::StartNew();Last=[long]0;Values=$values;Written=$false}
+}
+function Add-CafeHomeDesktopStartupStage($Timing,[ValidateSet('OwnerAndContext','ActivityFence','DesktopAndSession','EnrollmentRoute','Pairing','RuntimeSelection','RuntimeProof','HeldPayload','FinalGate','RunspaceSetup')][string]$Stage) {
+    try {
+        if(-not $Timing -or $Timing.Written -or $Timing.Values.Contains($Stage)){return}
+        $now=$Timing.Clock.ElapsedMilliseconds
+        $Timing.Values[$Stage]=[Math]::Min(60000L,[Math]::Max(0L,($now-$Timing.Last)))
+        $Timing.Last=$now
+    }catch{} # A diagnostic must never change verification behavior.
+}
+function Format-CafeHomeDesktopStartupTiming($Timing,[ValidateSet('PayloadDispatch','Aborted')][string]$Outcome) {
+    $stages=@('NativePreflight','NativeResources','NativeStage','ControllerBootstrap','OwnerAndContext','ActivityFence',
+        'DesktopAndSession','EnrollmentRoute','Pairing','RuntimeSelection','RuntimeProof','HeldPayload','FinalGate','RunspaceSetup')
+    $parts=[Collections.Generic.List[string]]::new()
+    foreach($stage in $stages){
+        if(-not $Timing.Values.Contains($stage)){continue}
+        $value=$Timing.Values[$stage]
+        if(($value -isnot [long] -and $value -isnot [int]) -or $value -lt 0 -or $value -gt 60000){continue}
+        $parts.Add(('{0}={1}ms' -f $stage,$value))
+    }
+    return ('{0:o} HomeDesktopStartup {1} {2}' -f [DateTime]::UtcNow,$Outcome,($parts -join ' '))
+}
+function Write-CafeHomeDesktopStartupTiming($Context,$Timing,[ValidateSet('PayloadDispatch','Aborted')][string]$Outcome) {
+    try {
+        if(-not $Timing -or $Timing.Written){return}
+        $Timing.Written=$true
+        # The fixed, current-user local path is the only log destination.
+        $root=Join-Path ([Environment]::GetFolderPath([Environment+SpecialFolder]::LocalApplicationData)) 'CafeLauncher\Managed'
+        if(-not $Context -or $Context.Root -ine $root -or $env:CAFE_LAUNCHER_TEST_MODE -ceq '1'){return}
+        $path=Join-Path $root 'desktop-startup-timing.log'
+        & $script:Core {param($p) Assert-CafeManagedPath $p -MayBeMissing} $path
+        $line=Format-CafeHomeDesktopStartupTiming $Timing $Outcome
+        $bytes=[Text.UTF8Encoding]::new($false).GetBytes($line+[Environment]::NewLine)
+        $file=[IO.FileStream]::new($path,'OpenOrCreate','Write','Read')
+        try {
+            # At most one short line per startup attempt, hard file bound.
+            if($file.Length+$bytes.Length -gt 64KB){return}
+            $null=$file.Seek(0,[IO.SeekOrigin]::End)
+            $file.Write($bytes,0,$bytes.Length)
+        }finally{$file.Dispose()}
+    }catch{} # Never delay, reject or retry a launch because logging failed.
+}
+
 function Invoke-CafeCommittedGitHubHomeDesktop {
     [CmdletBinding()]
     param([Parameter(Mandatory)][string]$PairedUserSid,
-          [Parameter(Mandatory)][ValidatePattern('\A[a-f0-9]{64}\z')][string]$AuthenticatedControllerSha256)
+          [Parameter(Mandatory)][ValidatePattern('\A[a-f0-9]{64}\z')][string]$AuthenticatedControllerSha256,
+          [long]$BootstrapMilliseconds=-1,[string]$NativeTimings)
     if(-not (Test-CafeHomeHandoffOwner $PairedUserSid) -or $env:CAFE_LAUNCHER_TEST_MODE -ceq '1' -or
        [Threading.Thread]::CurrentThread.ApartmentState -ne 'STA'){return 'NotAuthorized'}
-    $activity=$null;$desktop=$null;$slot=$null
+    $activity=$null;$desktop=$null;$slot=$null;$context=$null
+    $timing=New-CafeHomeDesktopStartupTiming $BootstrapMilliseconds $NativeTimings
     try{
         $context=Get-CafeHomeSignInJournalContext
         $root=$context.Root
+        Add-CafeHomeDesktopStartupStage $timing OwnerAndContext
         $active=Join-Path $root 'github-home-active.v1'
         & $script:Core {param($p) Assert-CafeManagedPath $p -MayBeMissing} $active
         if(-not [IO.File]::Exists($active)){
@@ -1418,6 +1480,7 @@ function Invoke-CafeCommittedGitHubHomeDesktop {
         }
         if(-not (Test-CafeManagedCS2Idle)){return 'CS2Running'}
         $activity=Enter-CafeDesktopActivityFence -Root $root
+        Add-CafeHomeDesktopStartupStage $timing ActivityFence
         if(-not $activity){
             if(-not (Test-CafeManagedCS2Idle)){return 'CS2Running'}
             return 'Busy'
@@ -1433,12 +1496,15 @@ function Invoke-CafeCommittedGitHubHomeDesktop {
         if(-not (Test-CafeManagedCS2Idle)){return 'CS2Running'}
         $sessions=Import-Module (Join-Path $PSScriptRoot 'CafeManagedHomeSessionObservation.psm1') -PassThru
         if((& $sessions {Get-CafeObservedInteractiveSession}) -cne 'SingleObservedInteractiveSession'){return 'NotAuthorized'}
+        Add-CafeHomeDesktopStartupStage $timing DesktopAndSession
         $record=Read-CafeGitHubHomeBootReceipt $context $PairedUserSid $AuthenticatedControllerSha256
         $policy=@{Owner=$PairedUserSid;Version=$record.version;Controller=$AuthenticatedControllerSha256;Legacy=$record.legacy}
         $journal=Read-CafeHomeSignInJournal $context $policy
         $routes=New-CafeManagedHomeSignInTaskRoute -PairedUserSid $PairedUserSid -ApprovedLegacyArgumentsSha256 $record.legacy -AuthenticatedControllerSha256 $AuthenticatedControllerSha256 -ExplicitConsent
         if((Get-CafeHomeSignInPosition $routes $journal) -cne 'Managed'){return 'StartupRouteChanged'}
+        Add-CafeHomeDesktopStartupStage $timing EnrollmentRoute
         $pair=Get-CafeGitHubHomeDesktopPair $context
+        Add-CafeHomeDesktopStartupStage $timing Pairing
         $v=$record.version;$source=$record.source
         if($record.Contains('autoUpdates') -and $record.autoUpdates){
             $stateModule=Import-Module (Join-Path $PSScriptRoot 'CafeManagedGitHubHomeUpdateState.psm1') -DisableNameChecking -PassThru
@@ -1447,9 +1513,12 @@ function Invoke-CafeCommittedGitHubHomeDesktop {
         }
         $trust=@{Family='Home';Version=$v;MinimumVersion=$record.minimumVersion;ApprovedSourceSha=$source;
             VerifierPath=$record.verifierPath;TrustedRootPath=$record.rootPath;IndependentVerifierSha256=$record.verifier;IndependentRootSha256=$record.root}
+        Add-CafeHomeDesktopStartupStage $timing RuntimeSelection
         $slot=Open-CafePublishedGitHubRuntimeSlot @trust
+        Add-CafeHomeDesktopStartupStage $timing RuntimeProof
         if($slot.Version -cne $v -or $slot.SourceSha -cne $source){return 'RuntimeNotVerified'}
         $payload=Read-CafeGitHubHomeDesktopPayload $slot
+        Add-CafeHomeDesktopStartupStage $timing HeldPayload
         $again=Get-CafeGitHubHomeDesktopPair $context
         if($again.PairTag -cne $pair.PairTag -or $again.Origin -cne $pair.Origin -or
            (Get-CafeHomeSignInPosition $routes $journal) -cne 'Managed' -or -not (Test-CafeManagedCS2Idle)){return 'Deferred'}
@@ -1458,14 +1527,15 @@ function Invoke-CafeCommittedGitHubHomeDesktop {
         $path=$slot.LauncherPath
         $launcher=@($slot.Handles|Where-Object {$_.Name -ieq $path})[0]
         $activity.Dispose();$activity=$null
+        Add-CafeHomeDesktopStartupStage $timing FinalGate
         try{
-            return Invoke-CafeVerifiedDesktopRunspace $payload $launcher $path $desktop $lock $pair
+            return Invoke-CafeVerifiedDesktopRunspace $payload $launcher $path $desktop $lock $pair $timing $context
         }catch{
             Write-CafeHomeControllerMaintenanceDiagnostic $context HomeDesktop Payload DesktopPayloadFailed $_
             return 'DesktopPayloadFailed'
         }
     }catch{return 'DesktopLaunchNotVerified'}
-    finally{if($slot){$slot.Dispose()};if($desktop){$desktop.Dispose()};if($activity){$activity.Dispose()}}
+    finally{if($slot){$slot.Dispose()};if($desktop){$desktop.Dispose()};if($activity){$activity.Dispose()};Write-CafeHomeDesktopStartupTiming $context $timing 'Aborted'}
 }
 
 function Install-CafeCommittedGitHubHomeDesktopShortcut {

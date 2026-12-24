@@ -568,11 +568,31 @@ function Call-Home($Origin,$Token,$Route,$Payload){
                     if($b.Tag -cne 'callback-ok'){throw 'Desktop event lost its launcher function.'}
                 }finally{$b.Dispose()}
             }
-            if((Invoke-CafeVerifiedDesktopRunspace $payload $heldLauncher $fakeLauncher $heldDesktop $fakeLease @{PairTag=('c'*64);Origin='inert'}) -cne 'Closed' -or
+            if((Invoke-CafeVerifiedDesktopRunspace ($payload.ToString()) $heldLauncher $fakeLauncher $heldDesktop $fakeLease @{PairTag=('c'*64);Origin='inert'}) -cne 'Closed' -or
                -not $heldLauncher.CanRead -or -not $heldDesktop.CanWrite -or
                $env:CAFE_SCRIPT -cne $savedScript -or $env:CAFE_MANAGED_LAUNCH -cne $savedManaged){
                 throw 'Verified desktop did not preserve its held leases or restore its environment.'
             }
+            $trace=New-CafeHomeDesktopStartupTiming 25 '10,20,30'
+            Add-CafeHomeDesktopStartupStage $trace OwnerAndContext
+            Add-CafeHomeDesktopStartupStage $trace RuntimeProof
+            $trace.Values['NeverLogThisSecret']='https://private.example.invalid/token'
+            $trace.Values['Pairing']=-1
+            $line=Format-CafeHomeDesktopStartupTiming $trace PayloadDispatch
+            if($line -notmatch 'NativePreflight=10ms NativeResources=20ms NativeStage=30ms ControllerBootstrap=25ms' -or
+               $line -notmatch 'OwnerAndContext=[0-9]+ms' -or $line -match 'NeverLog|private|Pairing='){
+                throw 'Desktop timing exposed non-stage data or omitted safe stages.'
+            }
+            $trace=New-CafeHomeDesktopStartupTiming 2 '123,456,99999'
+            if((Format-CafeHomeDesktopStartupTiming $trace Aborted) -match 'NativePreflight'){
+                throw 'Unbounded native telemetry was admitted.'
+            }
+            $syntaxMarker=Join-Path $folder 'desktop-parse-must-not-run.txt'
+            $bad="[IO.File]::WriteAllText('"+$syntaxMarker.Replace("'","''")+"','wrong'); ("
+            $rejected=$false
+            try{$null=Invoke-CafeVerifiedDesktopRunspace $bad $heldLauncher $fakeLauncher $heldDesktop $fakeLease @{PairTag=('c'*64);Origin='inert'}}
+            catch{$rejected=$true}
+            if(-not $rejected -or [IO.File]::Exists($syntaxMarker)){throw 'Malformed exact payload was executed or silently accepted.'}
         }finally{
             if($heldLauncher){$heldLauncher.Dispose()}
             if($heldDesktop){$heldDesktop.Dispose()}

@@ -9,7 +9,7 @@ $source=[string]::Join([Environment]::NewLine,[string[]]$lines[($marker+1)..($li
 $tokens=$null;$errors=$null
 $ast=[Management.Automation.Language.Parser]::ParseInput($source,[ref]$tokens,[ref]$errors)
 if(@($errors).Count){throw ('Launcher syntax failed: '+$errors[0].Message)}
-foreach($name in @('Get-CafeCloudSnapshot','Confirm-LocalProfileApply','Invoke-GraphicsOnly')){
+foreach($name in @('Assert-CafeMirrorRevision','Get-CafeCloudSnapshot','Confirm-LocalProfileApply','Invoke-GraphicsOnly')){
     $found=@($ast.FindAll({param($node)$node -is [Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -eq $name},$true))
     if($found.Count -ne 1){throw ('Expected one '+$name+' definition.')}
     if($name -eq 'Invoke-GraphicsOnly'){$graphicsOnly=$found[0].Extent.Text;continue}

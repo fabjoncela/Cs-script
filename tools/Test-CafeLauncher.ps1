@@ -639,7 +639,7 @@ $dashboardSource=$psSource.Substring($psSource.IndexOf('# Modern CafeLauncher da
 if($dashboardSource -notmatch 'New-Object System.Windows.Forms.TabControl' -or
    $dashboardSource -notmatch 'Update-SelectedProfileCard' -or
    $dashboardSource -match 'Refresh-DashboardProfiles' -or
-   $dashboardSource -notmatch "Refresh-SelectedProfileCard -Name 'FabMode'" -or
+   $dashboardSource -notmatch "Update-SelectedProfileCard -Name 'FabMode'" -or
    $dashboardSource -notmatch 'Refresh-SelectedProfileCard -Name \$selectedProfile' -or
    $dashboardSource -notmatch 'Show Logs' -or
    $dashboardSource -notmatch 'Tools & Apps'){
@@ -999,7 +999,7 @@ try {
        -not $script:ProfileDashboardPrevious.Enabled -or
        $pageTwoProfiles.Count -ne 1 -or
        $pageTwoProfiles[0] -cne 'Provmode' -or
-       $script:ProfileRefreshCalls.Count -ne 1){
+       $script:ProfileRefreshCalls.Count -ne 0){
         throw 'Dashboard page 2 must show only Provmode without refreshing profile data.'
     }
     Set-ProfileDashboardPage -PageIndex 0
@@ -1008,9 +1008,9 @@ try {
        $toolsFlow.Controls.Count -lt 9){
         throw 'Dashboard summary, manual DPI or utility buttons were not created correctly.'
     }
-    if($script:ProfileRefreshCalls.Count -ne 1 -or $script:ProfileRefreshCalls[0] -cne 'FabMode' -or
-       $script:SelectedProfileHint.Text -ne 'Profile values verified from backend.'){
-        throw 'Dashboard startup must refresh and display only its initially selected backend profile.'
+    if($script:ProfileRefreshCalls.Count -ne 0 -or
+       $script:SelectedProfileHint.Text -ne 'Profile values have not been refreshed from the backend yet.'){
+        throw 'Dashboard must display initial cached profile without blocking on backend before showing the window.'
     }
     $script:PendingSync['FabMode']=$true
     Update-SelectedProfileCard -Name 'FabMode'

@@ -216,7 +216,7 @@ try{
         $desktopSlot=@{Status='RetainedProofVerifiedHeld';Family='Home';LauncherPath=$desktopBat;
             LauncherSha256=(Get-FileHash -LiteralPath $desktopBat).Hash.ToLowerInvariant();Handles=@($desktopFile)}
         $payload=& $controller {param($s) Read-CafeGitHubHomeDesktopPayload $s} $desktopSlot
-        if((& $payload) -cne 'fixture-only'){throw 'Held desktop payload did not match.'}
+        if($payload -isnot [string] -or $payload -cne ('# CAFE_MANAGED_LAUNCH_V1'+[Environment]::NewLine+"'fixture-only'")){throw 'Held desktop payload text did not match.'}
         $desktopSlot.LauncherSha256='0'*64
         Reject {& $controller {param($s) Read-CafeGitHubHomeDesktopPayload $s} $desktopSlot}
         $desktopSlot.LauncherSha256=(Get-FileHash -LiteralPath $desktopBat).Hash.ToLowerInvariant();$desktopSlot.Handles=@()

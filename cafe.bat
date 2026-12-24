@@ -472,8 +472,6 @@ function Invoke-CafeTimedRequest {
 
 $script:CafeLauncherInitializationTimingId=Start-CafeTimingOperation -Type 'Local' -Name 'Launcher initialization' -Group Startup
 
-# Capture the version represented by this process at startup. The BAT on disk
-# can be replaced while its already-open PowerShell UI is still running.
 $script:LauncherRunningRelease='unknown'
 try{
     $startupSource=[string]$env:CAFE_SCRIPT
@@ -510,8 +508,6 @@ $script:LogFileSyncRoot = New-Object object
 $script:SentryDsn = 'https://0d97a16d9ecacc4ebced5dddd7b4aff1@o4512273562402816.ingest.de.sentry.io/4512273566007376'
 $script:SentryLogWorker = $null
 try {
-    # Keep recent entries from the previous launch so failed automatic restarts
-    # remain visible after the user opens CafeLauncher manually.
     $previousLog=@()
     if(-not $env:CAFE_HOME_ACTION -and -not $env:CAFE_HOME_PLAY_V2_ACTION){
         if(Test-Path -LiteralPath $script:LogPath -PathType Leaf){$previousLog=@(Get-Content -LiteralPath $script:LogPath -Tail 2000 -ErrorAction Stop)}
@@ -808,8 +804,6 @@ public sealed class CafeSentryLogWorker : BackgroundWorker {
     return (New-Object CafeSentryLogWorker($script:SentryDsn,$script:LogPath,$script:LauncherRunningRelease,$timing.Start,$timing.Complete))
 }
 
-# Track the primary REST quota from responses the launcher already receives.
-# This deliberately makes no additional request to GitHub.
 $script:GitHubRateLimitSnapshot=$null
 $script:GitHubRateLimitLabel=$null
 $script:CloudReadSource='Checking'
@@ -1210,7 +1204,6 @@ function Apply-ProfileMouse {
             }
         }
 
-        # Read back the live speed using SPI_GETMOUSESPEED, which DOES require a pointer.
         $readSpeedPtr = [Runtime.InteropServices.Marshal]::AllocHGlobal(4)
         $speedReadOk = $false
         $actualSpeed = -1
@@ -1261,7 +1254,6 @@ public static class FabMouseNotify {
             Write-Log "Could not broadcast settings-change notification: $($_.Exception.Message)" "WARN"
         }
 
-        # Verify that the requested values are present in the current user's profile.
         $current = Get-ItemProperty -Path $mousePath -ErrorAction Stop
         if ($current.MouseSensitivity -ne [string]$PointerSpeed -or
             $current.MouseSpeed -ne $accelSetting -or
@@ -3794,8 +3786,6 @@ function Assert-ConfigUrl {
 
 function Get-CafeCfgFileSha256 {
     param([Parameter(Mandatory=$true)][string]$Path)
-    # Hidden Windows PowerShell workers do not always have Get-FileHash
-    # available. Use the same SHA-256 directly without module auto-loading.
     $file=$ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($Path)
     $stream=[IO.File]::OpenRead($file)
     try{
@@ -4291,7 +4281,6 @@ function Get-CafeHomeManagedFileDigest([string]$Path,[switch]$CanonicalBootstrap
         $stream=[IO.FileStream]::new($Path,[IO.FileMode]::Open,[IO.FileAccess]::Read,[IO.FileShare]::Read)
         if($stream.Length -lt 1 -or $stream.Length -gt 2MB){return}
         if($CanonicalBootstrap){
-            # Repository module digests use strict UTF-8, no BOM, LF line endings.
             $reader=[IO.StreamReader]::new($stream,[Text.UTF8Encoding]::new($false,$true),$false,4096,$true)
             try{$text=$reader.ReadToEnd()}finally{$reader.Dispose()}
             if($text.Length -gt 2MB -or $text[0] -eq [char]0xfeff -or $text -match '\r(?!\n)'){return}
@@ -4330,7 +4319,6 @@ function Test-CafeHomeManagedWorkerLease([string]$Root,[ValidateSet('activity.lo
         $probe=[IO.FileStream]::new($path,[IO.FileMode]::Open,[IO.FileAccess]::ReadWrite,[IO.FileShare]::None)
         return $false
     }catch{
-        # A sharing violation is expected. Access denied or an absent path is not a held lease.
         for($cause=$_.Exception;$cause;$cause=$cause.InnerException){
             if($cause -is [IO.IOException] -and ($cause.HResult -band 65535) -eq 32){return $true}
         }
@@ -4398,7 +4386,6 @@ function Test-CafeHomeManagedWorkerBinding {
                 return $false
             }
         }finally{$parent.Dispose();$self.Dispose()}
-        # Require this worker's actual creator, not just a known live PID somewhere on the PC.
         $row=Get-CimInstance -ClassName Win32_Process -Filter ('ProcessId='+$PID) -OperationTimeoutSec 2 -ErrorAction Stop
         if(-not $row -or $row.ParentProcessId -ne $owner){return $false}
         $modules=Get-CafeHomeManagedBootstrap $managedRoot
@@ -4452,7 +4439,6 @@ if($env:CAFE_HOME_ACTION){
 }
 
 function Test-CafeHomeUnlockedDesktop {
-    # WTS active alone includes locked sessions; require the current Default input desktop too.
     if(-not [Environment]::UserInteractive){return $false}
     try{
         $proc=[Diagnostics.Process]::GetCurrentProcess()
@@ -4557,8 +4543,6 @@ if($env:CAFE_HOME_PLAY_V2_ACTION){
     Confirm-CafeHomePlayLocalGate
 }
 
-# The portable web runner sets these values only for a verified, claimed
-# Detect PC request. This branch exits before the Windows dashboard is built.
 if($env:CAFE_WEB_ACTION -ceq 'detect-pc'){
     try{
         if($env:CAFE_WEB_ACTION -cne 'detect-pc' -or $env:CAFE_WEB_REQUEST_ID -notmatch '^[A-Za-z0-9_-]{43}$'){
@@ -4896,7 +4880,6 @@ function Check-CafeLauncherUpdates {
         else{$remote=Invoke-CafeGitHubRestMethod -Uri $uri -Headers @{'User-Agent'='CafeLauncher-Updater'; 'Accept'='application/vnd.github+json'} -TimeoutSec 8 -TimingGroup $timingGroup}
         if ($remote.path -ne 'cafe.bat' -or $remote.sha -notmatch '^[a-fA-F0-9]{40}$' -or
             [int64]$remote.size -lt 10000 -or [int64]$remote.size -gt 1000000) { throw 'Unexpected update metadata from GitHub.' }
-        # Ignore older/unversioned GitHub builds; the SHA handles same-version changes.
         if ($remote.encoding -ne 'base64' -or [string]::IsNullOrWhiteSpace($remote.content)) {
             throw 'GitHub did not include update version metadata.'
         }
@@ -4913,7 +4896,6 @@ function Check-CafeLauncherUpdates {
         $runningReleaseText=Get-CafeLauncherRelease
         $runningRelease=if($runningReleaseText -match '^\d{4}\.\d{1,2}\.\d{1,2}\.\d+$'){[version]::Parse($runningReleaseText)}else{[version]'0.0.0.0'}
         $diskRelease=if ($localMatch.Success) { [version]::Parse($localMatch.Groups[1].Value) } else { [version]'0.0.0.0' }
-        # Version prevents downgrades; Git blob SHA detects builds that forgot a version bump.
         if ($remoteRelease -lt $runningRelease) {
             Write-Log "GitHub release $remoteRelease is older than running release $runningRelease; skipping downgrade."
             if ($Manual) { [System.Windows.Forms.MessageBox]::Show("Your running CafeLauncher ($runningRelease) is newer than GitHub ($remoteRelease).", 'Update Check', 'OK', 'Information') | Out-Null }
@@ -5112,7 +5094,6 @@ function Launch-ProfileApps {
     )
 
     Open-FaceitMatchmaking
-    # Profile-specific website is optional; standalone Launch All retains Spotify.
     if ($ProfileName) {
         if((Get-Variable -Name GamingProfiles -Scope Script -ErrorAction SilentlyContinue) -and $script:GamingProfiles.Contains($ProfileName) -and [bool]$script:GamingProfiles[$ProfileName].LaunchWebsiteEnabled){
             Open-ProfileWebsite -Url (Get-ProfileLaunchWebsite -ProfileName $ProfileName)
@@ -5182,7 +5163,6 @@ function Start-FaceitAntiCheatForSelectedProfile {
     $settings=Get-FaceitAutomationSettings
     if(-not(Test-FaceitAutomationEnabled) -or -not [bool]$settings.AntiCheatAutoLogin){return}
     $loginParams=@{ProfileName=$profileName;Purpose="anticheat";AntiCheatPath=$faceitPath;WebAction=$WebAction}
-    # A direct tile click omits this optional reference. Passing $null binds as an error.
     if($PSBoundParameters.ContainsKey("LogfcDetail")){$loginParams.LogfcDetail=$LogfcDetail}
     $continued=Invoke-FaceitProfileLogin @loginParams
     if($FromLogfc){return [bool]$continued}
@@ -6027,7 +6007,6 @@ function ConvertFrom-CafeCS2VideoText {
             throw ('Invalid CS2 video value for '+$keyMap[$field]+'. Nothing was imported.')
         }
         if($field -eq 'FSRDetail'){
-            # Translate CS2's reversed FSR enum back to the editor/profile order.
             $value=switch($value){0{0}1{4}2{3}3{2}4{1}default{throw 'Unsupported CS2 FSR value; nothing was imported.'}}
         }
         $settings[$field]=$value
@@ -6324,8 +6303,6 @@ function New-CafeCS2StaticQuadrantRaster {
                 if($Model.Outline -and $Model.Dot -and $thickness -gt 0){$dotOutline=($x -ge ($radius-$before-1) -and $x -lt ($radius+$after+1) -and $y -ge ($radius-$before-1) -and $y -lt ($radius+$after+1))}
                 $fillAlpha=[Math]::Max($arcFill*$fillOpacity,$(if($dotFill){$fillOpacity}else{0.0}))
                 $outlineAlpha=[Math]::Max($arcOutline*$outlineOpacity,$(if($dotOutline){$outlineOpacity}else{0.0}))
-                # The game's shader attenuates the outline before combining
-                # it with the fill, then applies the fill's opacity again.
                 $outlineBelowFill=(1.0-$fillAlpha)*(1.0-$fillAlpha)*$outlineAlpha
                 $alpha=$fillAlpha+$outlineBelowFill
                 if($alpha -le 0 -and $TransparentBackground){continue}
@@ -7148,8 +7125,6 @@ function Set-CafeCapturedConvarsInCfg {
     foreach($name in @($Values.Keys|Sort-Object)){
         if(-not (Get-CafeCS2ConvarGroup -Name $name)){continue}
         $value=[string]$Values[$name]
-        # If CS2 saved both spellings, prefer its newer spelling and do not
-        # reintroduce the legacy command after it has been removed.
         if($legacyToModern.ContainsKey($name) -and $Values.Contains($legacyToModern[$name])){
             $modernValue=[string]$Values[$legacyToModern[$name]]
             if($modernValue -cne $script:CafeCS2ResetToDefaultMarker -or $value -cne $script:CafeCS2ResetToDefaultMarker){continue}
@@ -7423,7 +7398,6 @@ function Get-ProfileGraphicsHistory {
     }
     $cache=Join-Path $env:LOCALAPPDATA ('CafeLauncher\graphics-history\'+$ProfileName+'.json')
     $versions=New-Object 'System.Collections.Generic.List[object]'
-    # The newest path commit is the current version. Keep the next three older versions.
     foreach($commit in @($response|Select-Object -Skip 1 -First 3)){
         $entry=ConvertTo-CafeGraphicsHistoryEntry -Commit $commit
         if($entry){$versions.Add($entry)}
@@ -7716,7 +7690,6 @@ function Load-ProfileSettings {
             if (-not $savedProfile -or -not $savedProfile.Value) { continue }
             Import-ProfileValues -ProfileName $name -SavedProfile $savedProfile.Value -SourceLabel 'local'
             $dirty = $savedProfile.Value.PSObject.Properties['SyncPending']
-            # Old versions saved ONLY locally: protect edits from being replaced by cloud defaults.
             if ($dirty -and $dirty.Value -is [bool]) {
                 $script:PendingSync[$name] = [bool]$dirty.Value
             } else {
@@ -9502,9 +9475,6 @@ function Export-ProfileValues {
 }
 
 function Save-ProfileSettings {
-    # Build a full independent snapshot before writing to disk. Do NOT index
-    # $settings[$name] immediately after assignment: in some Windows PowerShell
-    # hosts a missing/empty pipeline output caused a null-array exception here.
     $settings = [ordered]@{}
     foreach ($name in @($script:GamingProfiles.Keys)) {
         $values = Export-ProfileValues -ProfileName $name
@@ -9717,7 +9687,7 @@ function Confirm-CafeBackendRevisionRollback {
     return $true
 }
 
-function Get-CafeBackendSnapshot {
+function Get-CafeBackendSnapshotData {
     param([Parameter(Mandatory=$true)][string]$ProfileName)
     if(-not $script:GamingProfiles.Contains($ProfileName)){throw 'Unknown backend profile.'}
     $cfgName=[string]$script:GamingProfiles[$ProfileName].ConfigFile
@@ -9733,14 +9703,19 @@ function Get-CafeBackendSnapshot {
     $profile=ConvertFrom-CafeCloudJson -Bytes $responses[0].Bytes
     $graphics=ConvertFrom-CafeCloudJson -Bytes $responses[1].Bytes
     $cfg=(New-Object Text.UTF8Encoding($false,$true)).GetString($responses[2].Bytes)
-    $snapshot=Assert-CafeCloudSnapshot -ProfileName $ProfileName -Profile $profile -Graphics $graphics -Cfg $cfg -Revision $revision -Source 'Backend'
+    return Assert-CafeCloudSnapshot -ProfileName $ProfileName -Profile $profile -Graphics $graphics -Cfg $cfg -Revision $revision -Source 'Backend'
+}
+function Get-CafeBackendSnapshot {
+    param([string]$ProfileName)
+    $snapshot=Get-CafeBackendSnapshotData -ProfileName $ProfileName
+    $revision=$snapshot.Revision
     if(-not (Confirm-CafeBackendRevisionRollback -ProfileName $ProfileName -Snapshot $snapshot)){
         throw ([System.OperationCanceledException]::new('Backend revision rollback was declined for '+$ProfileName+' ('+$revision+').'))
     }
     Set-CafeCloudReadSourceDisplay -Source 'Backend'
     return $snapshot
 }
-function Get-CafeMirrorSnapshot {
+function Get-CafeMirrorSnapshotData {
     param([Parameter(Mandatory=$true)][string]$ProfileName)
     if(-not $script:GamingProfiles.Contains($ProfileName)){throw 'Unknown mirror profile.'}
     $manifestResponse=Get-CafeHttpBytes -Uri ($script:MirrorRawBase+'/mirror-manifest.json?fresh='+[Guid]::NewGuid().ToString('N'))
@@ -9766,28 +9741,37 @@ function Get-CafeMirrorSnapshot {
     $profile=ConvertFrom-CafeCloudJson -Bytes $payload.profile
     $graphics=ConvertFrom-CafeCloudJson -Bytes $payload.graphics
     $cfg=(New-Object Text.UTF8Encoding($false,$true)).GetString($payload.cfg)
-    $snapshot=Assert-CafeCloudSnapshot -ProfileName $ProfileName -Profile $profile -Graphics $graphics -Cfg $cfg -Revision ([int]$entry.revision) -Source 'GitHubMirror'
+    return Assert-CafeCloudSnapshot -ProfileName $ProfileName -Profile $profile -Graphics $graphics -Cfg $cfg -Revision ([int]$entry.revision) -Source 'GitHubMirror'
+}
+function Get-CafeMirrorSnapshot {
+    param([string]$ProfileName)
+    $snapshot=Get-CafeMirrorSnapshotData -ProfileName $ProfileName
     Set-CafeCloudReadSourceDisplay -Source 'GitHubMirror'
     return $snapshot
 }
+function Assert-CafeMirrorRevision {
+    param([string]$ProfileName,$snapshot )
+    if($script:BackendRevisions.ContainsKey($ProfileName)){
+        $lastVerifiedRevision=[int]$script:BackendRevisions[$ProfileName]
+        if($script:BackendRevisionRollbackApprovals.ContainsKey($ProfileName)){
+            $approvedRevision=[int]$script:BackendRevisionRollbackApprovals[$ProfileName]
+            if($approvedRevision -lt $lastVerifiedRevision){$lastVerifiedRevision=$approvedRevision}
+        }
+        if([int]$snapshot.Revision -lt $lastVerifiedRevision){
+            throw ('GitHub mirror revision '+$snapshot.Revision+' is older than the last accepted revision '+$lastVerifiedRevision+'.')
+        }
+    }
+}
 function Get-CafeCloudSnapshot {
     param([Parameter(Mandatory=$true)][string]$ProfileName,[switch]$ForceRefresh)
+    if(Get-Variable StartupProfileJob -Scope Script -ErrorAction SilentlyContinue){$script:StartupProfileInvalid=$true}
     try{$snapshot=Get-CafeBackendSnapshot -ProfileName $ProfileName}
     catch{
         if($_.Exception -is [System.OperationCanceledException]){Set-CafeCloudReadSourceDisplay -Source 'LocalFallback';throw}
         Write-Log ('Backend read failed for '+$ProfileName+'; trying the GitHub mirror: '+$_.Exception.Message) 'WARN'
         try{
             $snapshot=Get-CafeMirrorSnapshot -ProfileName $ProfileName
-            if($script:BackendRevisions.ContainsKey($ProfileName)){
-                $lastVerifiedRevision=[int]$script:BackendRevisions[$ProfileName]
-                if($script:BackendRevisionRollbackApprovals.ContainsKey($ProfileName)){
-                    $approvedRevision=[int]$script:BackendRevisionRollbackApprovals[$ProfileName]
-                    if($approvedRevision -lt $lastVerifiedRevision){$lastVerifiedRevision=$approvedRevision}
-                }
-                if([int]$snapshot.Revision -lt $lastVerifiedRevision){
-                    throw ('GitHub mirror revision '+$snapshot.Revision+' is older than the last accepted revision '+$lastVerifiedRevision+'.')
-                }
-            }
+            Assert-CafeMirrorRevision $ProfileName $snapshot
         }
         catch{Set-CafeCloudReadSourceDisplay -Source 'LocalFallback';throw}
     }
@@ -9928,9 +9912,12 @@ function Refresh-ProfileFromGitHub {
     }
 }
 
+function Get-CafeStartupProfileToken {
+    ConvertTo-Json -Depth 12 -Compress -InputObject @($script:GamingProfiles,$script:GraphicsPresets,$script:BackendRevisions,$script:PendingSync,[IO.File]::GetLastWriteTimeUtc($script:ProfileSettingsPath).Ticks)
+}
 function Refresh-ProfileFromBackend {
     param([Parameter(Mandatory=$true)][string]$ProfileName,[switch]$NoSave,[switch]$ForceLoad,
-        [ValidateSet('Startup','Later')][string]$TimingGroup='Later',[switch]$PassThruSnapshot)
+        [ValidateSet('Startup','Later')][string]$TimingGroup='Later',[switch]$PassThruSnapshot,$StartupSnapshot)
     if(-not $script:GamingProfiles.Contains($ProfileName)){throw 'Unknown backend profile.'}
     if($script:PendingSync[$ProfileName]){
         $script:ProfileRefreshStatus[$ProfileName]='LocalPending'
@@ -9938,7 +9925,17 @@ function Refresh-ProfileFromBackend {
         return 'LocalPending'
     }
     try{
-        $snapshot=Get-CafeCloudSnapshot -ProfileName $ProfileName -ForceRefresh
+        if($StartupSnapshot){
+            $snapshot=Assert-CafeCloudSnapshot $ProfileName $StartupSnapshot.Profile $StartupSnapshot.Graphics $StartupSnapshot.Cfg $StartupSnapshot.Revision $StartupSnapshot.Source
+            switch($snapshot.Source){
+                'Backend' {if(-not (Confirm-CafeBackendRevisionRollback $ProfileName $snapshot)){throw 'Backend revision rollback declined.'}}
+                'GitHubMirror' {Assert-CafeMirrorRevision $ProfileName $snapshot}
+                default {throw 'Invalid startup profile source.'}
+            }
+            if($script:StartupProfileInvalid -or $script:PendingSync[$ProfileName] -or (Get-CafeStartupProfileToken) -cne $script:StartupProfileToken){return 'Superseded'}
+            Set-CafeCloudReadSourceDisplay $snapshot.Source
+            $script:BackendSnapshots[$ProfileName]=$snapshot
+        }else{$snapshot=Get-CafeCloudSnapshot -ProfileName $ProfileName -ForceRefresh}
         $remote=ConvertFrom-Json -InputObject ($snapshot.Profile|ConvertTo-Json -Depth 6 -Compress) -ErrorAction Stop
         $cfgName=[string]$script:GamingProfiles[$ProfileName].ConfigFile
         $remote.CfgDownloadUrl=($script:BackendBaseUrl+'/v1/cfg/'+$cfgName)
@@ -9956,6 +9953,7 @@ function Refresh-ProfileFromBackend {
         if($PassThruSnapshot){return $snapshot}
         return [string]$snapshot.Source
     }catch{
+        if($StartupSnapshot){Set-CafeCloudReadSourceDisplay -Source 'LocalFallback'}
         Write-Log ($ProfileName+' backend and mirror reads failed; local values retained: '+$_.Exception.Message) 'WARN'
         $script:ProfileRefreshStatus[$ProfileName]='LocalFallback'
         return 'LocalFallback'
@@ -10973,8 +10971,6 @@ function Sync-ProfileToGitHub {
         branch=$script:GithubBranch
     }
     if($existingGraphicsSha){$graphicsBody.sha=$existingGraphicsSha}
-    # The profile CFG is the canonical sensitivity source. Read it on every
-    # sync so even unrelated profile edits cannot publish an invalid CFG.
     $cfgRemote=Get-GitHubCfgFromContentsApi -Repo $script:GithubRepo -Branch $script:GithubBranch -Path $cfgName -Headers $headers
     $cfgText=[string]$cfgRemote.Content
     $cfgSensitivity=[string]$cfgRemote.Sensitivity
@@ -11071,8 +11067,6 @@ function Sync-ProfileToGitHub {
             throw ('GitHub graphics read-back does not match the selected preset in '+$graphicsPath)
         }
 
-        # Adopt the verified remote snapshot before the caller clears SyncPending
-        # and persists the local profile file.
         foreach($key in @($values.Keys)){
             $verifiedProperty=$verifiedProfile.PSObject.Properties[$key]
             $script:GamingProfiles[$ProfileName][$key]=$verifiedProperty.Value
@@ -11219,7 +11213,6 @@ public sealed class CafeProfileEditorWheelMessageFilter : IMessageFilter {
 '@
 }
 
-# Field controls live in isolated table cells: labels can never cover adjacent inputs.
 function New-EditorTabGrid {
     param($Page,[int]$Rows)
     $grid=New-Object System.Windows.Forms.TableLayoutPanel
@@ -12366,7 +12359,6 @@ function Assert-LogitechDPI {
     param([int]$DPI)
     if($DPI -lt 100 -or $DPI -gt 25600){throw 'Logitech DPI must be 100 to 25600.'}
 }
-# One asynchronous download at a time. WinForms timer handles completion on UI thread.
 $script:LogihubDownloadProcess=$null
 $script:LogihubDownloadTimer=$null
 $script:LogihubTimingId=0L
@@ -12392,8 +12384,6 @@ function Start-LogihubDownloadWorker {
     $temp=Join-Path $script:LogihubDirectory ('logihub-'+$id+'.tmp')
     $exe=$script:LogihubExe
     $expected=$script:LogihubExpectedSHA
-    # Separate PowerShell process: no GUI-thread network I/O. Only this
-    # known embedded script runs, and only the SHA-verified binary is cached.
     $worker=@'
 param([string]$Temp,[string]$Destination,[string]$Status,[string]$Expected)
 try {
@@ -12528,7 +12518,6 @@ function Request-LogitechLiveDPI {
         Set-LogitechLiveDPI -DPI $DPI -WebAction
         return
     }
-    # Latest-click-wins: a later profile changes the target DPI, not the download.
     $script:LogihubRequestGeneration++
     $script:LogihubRequestedDPI=$DPI
     $script:LogihubRequestedRun=if($script:StepScope){$script:StepScope.Run}else{'Manual DPI'}
@@ -12549,7 +12538,6 @@ function Request-LogitechLiveDPI {
         $dpi=[int]$script:LogihubRequestedDPI
         $script:LogihubRequestedDPI=$null
         Write-Log 'Logitech helper cache verified successfully.'
-        # Device discovery and DPI errors must propagate separately to the step result.
         Set-LogitechLiveDPI -DPI $dpi
         return
     }
@@ -13733,8 +13721,6 @@ function Wait-CafeDoAllSteamSession {
         }
         if($state -ceq 'other-session'){return @{Status='other-session';UserId=0L}}
         if($state -ceq 'closed'){
-            # A private Do All opt-in does not silently grant the separate
-            # permission to launch Steam when it is not already open.
             if($script:CafeHomePlayV2 -and -not (Test-CafeHomePlayConfiguration 'open-steam')){
                 return @{Status='open-not-allowed';UserId=0L}
             }
@@ -13897,8 +13883,6 @@ function Test-CafeWebDoAllOptionalFaceitEnabled {
 }
 
 function Get-CafeWebDoAllCredentialPresence([string]$ProfileName) {
-    # Inspect only the selected profile's local sources, without decrypting,
-    # importing or fetching anything to decide a Web Do All skip.
     try {
         $cache=Get-FaceitCredentialCacheFile -ProfileName $ProfileName
         $marker=Get-FaceitCredentialDeleteMarker -ProfileName $ProfileName
@@ -14494,6 +14478,7 @@ function Get-CafeBackendRevisionLabel {
 function Update-SelectedProfileCard {
     param([string]$Name)
     if(-not $script:GamingProfiles.Contains($Name)){return}
+    if(Get-Variable StartupProfileJob -Scope Script -ErrorAction SilentlyContinue){$script:StartupProfileInvalid=$true}
     $script:SelectedProfile=$Name
     $p=$script:GamingProfiles[$Name]
     $cs2Preset=$null
@@ -14588,7 +14573,6 @@ if($script:GitHubRateLimitSnapshot){
         -Limit ([string]$script:GitHubRateLimitSnapshot.Limit)
 }
 
-# Internet Cafe startup never loads, inspects, or downloads the Home Remote package.
 function Get-CafeHomeRemotePackageHash {
     return '6b062850a957f723f1d38ef04e95938be59003ecfde4f14e39501b304ef3dbcd'
 }
@@ -14596,8 +14580,6 @@ function Get-CafeHomeRemotePackageHash {
 function Open-CafeHomeRemoteSettings {
     param([switch]$Disable)
     $digest=Get-CafeHomeRemotePackageHash
-    # Managed Home already holds the attested runtime. Its Settings must
-    # use that exact add-on, not stage a second portable HomeRemote package.
     if(-not $Disable -and $env:CAFE_MANAGED_LAUNCH -ceq '1' -and
        (Test-Path Function:Test-CafeGitHubHomeSettingsLaunch)){
         $verified=Test-CafeGitHubHomeSettingsLaunch
@@ -14656,8 +14638,6 @@ function Open-CafeHomeRemoteSettings {
                     Invoke-WebRequest -UseBasicParsing -Uri $uri -MaximumRedirection 0 -TimeoutSec 15 -OutFile $temp -ErrorAction Stop
                 }
                 if((Get-FileHash -LiteralPath $temp -Algorithm SHA256 -ErrorAction Stop).Hash -ine $digest){throw 'Home Remote package verification failed.'}
-                # Stage at the pinned version path. A sign-in task may still
-                # need the old flat file, or an earlier versioned package.
                 if([IO.File]::Exists($staged)){[IO.File]::Replace($temp,$staged,[NullString]::Value)}
                 else{[IO.File]::Move($temp,$staged)}
             }finally{Remove-Item -LiteralPath $temp -ErrorAction SilentlyContinue}
@@ -15248,8 +15228,6 @@ function New-Tile {
         $logfc.Dock='Fill'
         $logfc.Add_Click({param($sender,$eventArgs) Start-FaceitLogfc -ProfileName ([string]$sender.Tag) -Button $sender})
         $card.Controls.Add($logfc,6,0)
-        # Track pointer position over the entire row, including its child buttons.
-        # Avoid a white hover border against the dark dashboard.
         $rowHover=New-Object System.Windows.Forms.Timer
         $rowHover.Interval=80
         $rowHover.Add_Tick({
@@ -15387,7 +15365,6 @@ New-Tile "Spotify" 4 { Open-Spotify }
 New-Tile "Logitech G HUB" 5 { Open-GHub }
 Complete-CafeTimingOperation -Id $script:DashboardActionTilesTimingId -Outcome 'Success'
 
-# Profile cards are built once from the ordered profile registry, then only five are attached to the dashboard at a time.
 $script:DashboardProfileCardsTimingId=Start-CafeTimingOperation -Type 'Local' -Name 'Profile card creation' -Group Startup
 $profileTileIndex=6
 foreach($profileName in @($script:GamingProfiles.Keys)){
@@ -15399,8 +15376,6 @@ foreach($profileName in @($script:GamingProfiles.Keys)){
 Set-ProfileDashboardPage -PageIndex $script:ProfileDashboardPage
 Complete-CafeTimingOperation -Id $script:DashboardProfileCardsTimingId -Outcome 'Success'
 
-# Hover feedback belongs only to the active dashboard. Clear it immediately when
-# another window (including the profile editor) takes focus.
 $script:DashboardWindowActive=$true
 $form.Add_Deactivate({
     $script:DashboardWindowActive=$false
@@ -15416,7 +15391,6 @@ $form.Add_Activated({$script:DashboardWindowActive=$true})
 $script:DashboardToolsTilesTimingId=Start-CafeTimingOperation -Type 'Local' -Name 'Tools & Apps tiles' -Group Startup
 New-Tile "Mouse Pointer Options" 11 { Open-MousePointerOptions }
 New-Tile "NVIDIA Control Panel" 12 { Open-NvidiaControlPanel }
-# Legacy standalone shortcuts are disabled; profile actions handle NVIDIA and CFG setup.
 New-Tile "Detect PC" 15 { Show-PCDiagnostics }
 New-Tile "Check for Updates" 16 { Check-CafeLauncherUpdates -Manual }
 New-Tile "Exit" 17 { $form.Close() }
@@ -15596,7 +15570,6 @@ $logPane.Controls.Add($script:LogBox,0,1)
 $logPane.SetColumnSpan($script:LogBox,4)
 $script:LogBox.Visible=$false
 $script:LogsExpanded=$false
-# Home Remote writes from a separate process; show its new entries while Logs is open.
 $script:LiveRemoteLogTimer=New-Object Windows.Forms.Timer
 $script:LiveRemoteLogTimer.Interval=1000
 $script:LiveRemoteLogTimer.Add_Tick({
@@ -15678,13 +15651,46 @@ $sendLogs.Add_Click({
 })
 Complete-CafeTimingOperation -Id $script:DashboardLogControlsTimingId -Outcome 'Success'
 Write-Log ('CafeLauncher dashboard ready. Log file: '+$script:LogPath)
-$script:InitialProfileRefreshTimingId=Start-CafeTimingOperation -Type 'Local' -Name 'Initial selected profile refresh' -Group Startup
-try {
-    [void](Refresh-SelectedProfileCard -Name 'FabMode' -TimingGroup Startup)
-    Complete-CafeTimingOperation -Id $script:InitialProfileRefreshTimingId -Outcome 'Success'
-} catch {
-    Complete-CafeTimingOperation -Id $script:InitialProfileRefreshTimingId -Outcome 'Failed'
-    throw
+Update-SelectedProfileCard -Name 'FabMode'
+function Start-CafeInitialProfileRefresh {
+    $script:InitialProfileRefreshTimingId=Start-CafeTimingOperation -Type 'Local' -Name 'Initial selected profile refresh' -Group Startup
+    if($script:PendingSync['FabMode']){Set-CafeCloudReadSourceDisplay LocalPending;Complete-CafeTimingOperation $script:InitialProfileRefreshTimingId;return}
+    $script:StartupProfileToken=Get-CafeStartupProfileToken
+    $script:StartupProfileInvalid=$false
+    try{
+        $definitions=$(foreach($name in @('Get-CafeHttpBytes','ConvertFrom-CafeCloudJson','Assert-CafeCloudSnapshot','ConvertTo-CafeGraphicsPreset','Get-CafeCS2CfgSensitivity','ConvertTo-CafeCS2Sensitivity','Get-CafeBackendSnapshotData','Get-CafeMirrorSnapshotData')){
+            'function '+$name+' {'+(Get-Command $name -CommandType Function).Definition+'}'
+        }) -join [Environment]::NewLine
+        $script:StartupProfileJob=Start-Job -ScriptBlock {
+            param($defs,$cfg,$scale,$backend,$mirror)
+            $ErrorActionPreference='Stop'
+            $script:GamingProfiles=@{FabMode=@{ConfigFile=$cfg;ScalingMode=$scale}}
+            $script:BackendBaseUrl=$backend;$script:MirrorRawBase=$mirror
+            . ([scriptblock]::Create($defs))
+            try{Get-CafeBackendSnapshotData 'FabMode'}catch{Get-CafeMirrorSnapshotData 'FabMode'}
+        } -ArgumentList $definitions,$script:GamingProfiles['FabMode'].ConfigFile,$script:GamingProfiles['FabMode'].ScalingMode,$script:BackendBaseUrl,$script:MirrorRawBase
+        $script:StartupProfileTimer=New-Object System.Windows.Forms.Timer
+        $script:StartupProfileTimer.Interval=100
+        $script:StartupProfileTimer.Add_Tick({Complete-CafeInitialProfileRefresh})
+        $script:StartupProfileTimer.Start()
+    }catch{if(Get-Variable StartupProfileJob -Scope Script -ErrorAction SilentlyContinue){Remove-Job $script:StartupProfileJob -Force;Remove-Variable StartupProfileJob -Scope Script};Set-CafeCloudReadSourceDisplay LocalFallback;Complete-CafeTimingOperation $script:InitialProfileRefreshTimingId Failed}
+}
+function Complete-CafeInitialProfileRefresh {
+    if($script:StartupProfileJob.State -notin @('Completed','Failed','Stopped') -or -not $form.Enabled){return}
+    $script:StartupProfileTimer.Stop();$script:StartupProfileTimer.Dispose()
+    try{
+        if($script:StartupProfileInvalid -or $script:SelectedProfile -cne 'FabMode' -or $script:PendingSync['FabMode'] -or (Get-CafeStartupProfileToken) -cne $script:StartupProfileToken){
+            Complete-CafeTimingOperation $script:InitialProfileRefreshTimingId Skipped;return
+        }
+        $snapshot=Receive-Job $script:StartupProfileJob -ErrorAction Stop
+        if(-not $snapshot -or @($snapshot).Count -ne 1){throw 'Missing initial profile response.'}
+        $source=Refresh-ProfileFromBackend -ProfileName 'FabMode' -StartupSnapshot $snapshot -TimingGroup Startup
+        if($source -ne 'Superseded'){Update-SelectedProfileCard -Name 'FabMode'}
+        Complete-CafeTimingOperation $script:InitialProfileRefreshTimingId $(if($source -in @('Backend','GitHubMirror')){'Success'}else{'Failed'})
+    }catch{
+        if(-not $script:StartupProfileInvalid){$script:ProfileRefreshStatus['FabMode']='LocalFallback';Set-CafeCloudReadSourceDisplay LocalFallback;Update-SelectedProfileCard -Name 'FabMode'}
+        Complete-CafeTimingOperation $script:InitialProfileRefreshTimingId Failed
+    }finally{Remove-Job $script:StartupProfileJob -Force;Remove-Variable StartupProfileJob -Scope Script}
 }
 $script:DashboardFinalizationTimingId=Start-CafeTimingOperation -Type 'Local' -Name 'Dashboard finalization' -Group Startup
 $footer=New-CafeLabel -Text '  CAFE LAUNCHER | production dashboard | %TEMP%\CafeLauncher.log' -FontSize 9
@@ -15692,6 +15698,7 @@ $footer.ForeColor=$script:DashboardPalette.Muted
 $root.Controls.Add($footer,0,3)
 
 $form.Add_FormClosed({
+    if(Get-Variable StartupProfileJob -Scope Script -ErrorAction SilentlyContinue){$script:StartupProfileTimer.Stop();$script:StartupProfileTimer.Dispose();Remove-Job $script:StartupProfileJob -Force}
     if($startupTimer){try{$startupTimer.Stop();$startupTimer.Dispose()}catch{}}
     if($script:BackendRetryTimer){$script:BackendRetryTimer.Stop();$script:BackendRetryTimer.Dispose();$script:BackendRetryTimer=$null}
     $script:BackendSyncToken=$null
@@ -15717,6 +15724,7 @@ $startupTimer.Interval=350
 $startupTimer.Add_Tick({
     $startupTimer.Stop()
     $startupTimer.Dispose()
+    Start-CafeInitialProfileRefresh
     Start-CafeLauncherUpdateCheckAsync
 })
 $form.Add_Shown({

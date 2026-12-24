@@ -4,5 +4,8 @@ param(
 )
 $ErrorActionPreference = 'Stop'
 if (Test-Path Env:CAFE_FIXTURE_CALLER_GUARD) { exit 58 }
+if($Operation -ceq 'HomeDesktop'){
+    if($env:CAFE_HOME_DESKTOP_NATIVE_TIMINGS -cnotmatch '\A[0-9]{1,5},[0-9]{1,5},[0-9]{1,5}\z'){exit 59}
+}elseif($env:CAFE_HOME_DESKTOP_NATIVE_TIMINGS){exit 59}
 Import-Module (Join-Path $PSScriptRoot 'CafeHomeControllerFixture.psm1') -ErrorAction Stop
 exit (Get-CafeFixtureExit -Operation $Operation)
