@@ -61,20 +61,22 @@ do{
     Start-Sleep -Milliseconds 20
 }while($clock.ElapsedMilliseconds -lt 15000)
 if($offer.Status -cne '__EXPECTED__'){throw 'Unexpected background response.'}
+# Real hidden WinForms controls and timer callbacks, without opening a
+# window or dialog on the test computer.
+Add-Type -AssemblyName System.Windows.Forms
+$form=[Windows.Forms.Form]::new();$label=[Windows.Forms.Label]::new()
+$label.Text='Original dashboard subtitle';$form.Controls.Add($label)
+try{
+    Start-CafeGitHubCoreBackgroundUpdateBanner $form $label
+    if($label.Text -cne 'Checking for verified Cafe updates...'){throw 'Pending check was not distinguished from UI readiness.'}
+    $paint=[Diagnostics.Stopwatch]::StartNew()
+    while($label.Text -eq 'Checking for verified Cafe updates...' -and $paint.ElapsedMilliseconds -lt 3000){
+        [Windows.Forms.Application]::DoEvents();Start-Sleep -Milliseconds 25
+    }
+    $expectedBanner=if(__ACCEPT__){'Verified Cafe update 2026.12.24.6 available - click to update'}else{'Original dashboard subtitle'}
+    if($label.Text -cne $expectedBanner){throw 'Incorrect terminal in-window banner.'}
+}finally{$form.Dispose()}
 if(__ACCEPT__){
-    # Real hidden WinForms controls and timer callbacks, without opening a
-    # window or dialog on the test computer.
-    Add-Type -AssemblyName System.Windows.Forms
-    $form=[Windows.Forms.Form]::new();$label=[Windows.Forms.Label]::new()
-    $label.Text='Original dashboard subtitle';$form.Controls.Add($label)
-    try{
-        Start-CafeGitHubCoreBackgroundUpdateBanner $form $label
-        $paint=[Diagnostics.Stopwatch]::StartNew()
-        while($label.Text -eq 'Original dashboard subtitle' -and $paint.ElapsedMilliseconds -lt 3000){
-            [Windows.Forms.Application]::DoEvents();Start-Sleep -Milliseconds 25
-        }
-        if($label.Text -cne 'Verified Cafe update 2026.12.24.6 available - click to update'){throw 'Verified offer did not reach the in-window banner.'}
-    }finally{$form.Dispose()}
     if(Request-CafeGitHubCoreBackgroundUpdate '2026.12.24.7' ('a'*40)){throw 'Mismatched version accepted.'}
     if(Request-CafeGitHubCoreBackgroundUpdate '2026.12.24.6' ('b'*40)){throw 'Mismatched source accepted.'}
     if(-not(Request-CafeGitHubCoreBackgroundUpdate '2026.12.24.6' ('a'*40))){throw 'Exact candidate acceptance rejected.'}

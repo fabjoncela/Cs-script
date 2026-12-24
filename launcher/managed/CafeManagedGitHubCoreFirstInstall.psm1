@@ -588,13 +588,15 @@ try{
             $acceptOffer=Get-Command Request-CafeGitHubCoreBackgroundUpdate -CommandType Function
             $timer=New-Object Windows.Forms.Timer
             $timer.Interval=250
+            $originalText=$Subtitle.Text
+            $Subtitle.Text='Checking for verified Cafe updates...'
             $timer.Add_Tick({
                 try{
                     if($Window.IsDisposed){$timer.Stop();return}
                     $offer=& $getOffer
                     if($offer.Status -ceq 'Checking'){return}
                     $timer.Stop()
-                    if($offer.Status -cne 'Available'){return}
+                    if($offer.Status -cne 'Available'){$Subtitle.Text=$originalText;return}
                     $Subtitle.Text='Verified Cafe update '+$offer.Version+' available - click to update'
                     $Subtitle.Cursor=[Windows.Forms.Cursors]::Hand
                     $Subtitle.Add_Click({
@@ -603,7 +605,7 @@ try{
                         if([Windows.Forms.MessageBox]::Show($Window,$msg,'Verified Cafe Update','YesNo','Question','Button2') -ne 'Yes'){return}
                         if((& $acceptOffer $offer.Version $offer.Source) -eq $true){$Window.Close()}
                     }.GetNewClosure())
-                }catch{$timer.Stop()}
+                }catch{$timer.Stop();if(-not $Window.IsDisposed){$Subtitle.Text=$originalText}}
             }.GetNewClosure())
             $Window.Add_FormClosed({$timer.Stop();$timer.Dispose()}.GetNewClosure())
             $timer.Start()
