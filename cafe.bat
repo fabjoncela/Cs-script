@@ -13087,48 +13087,67 @@ function Invoke-CafeWebApplyProfile {
         return (New-CafeWebProfileActionEnvelope -State $(if($unknown){'INTERRUPTED'}else{'FAILED'}) -Summary ('CafeLauncher could not confirm the complete '+$ProfileName+' profile apply. '+$_.Exception.Message) -Steps $steps -ExecutionOutcomeKnown:(-not $unknown))
     }
 }
+function Test-CafeGraphicsManaged{return ($env:CAFE_MANAGED_LAUNCH -eq '1' -or $env:CAFE_SHARED_VERIFIED_PAYLOAD -eq '1' -or $env:CAFE_HOME_MANAGED_VERSION)}
+function Get-CafeGraphicsOwnerPath{return [Environment]::GetFolderPath('LocalApplicationData')}
 function Get-CafeVerifiedGraphicsModulePath {
-	param()
-	$expected='4119dd3ef19f5964925a7085c4f819ffc105251d'
-	$cache=Join-Path $env:LOCALAPPDATA 'CafeLauncher\graphics-module.ps1'
-	$parent=Split-Path -Parent $cache
-	if(-not (Test-Path -LiteralPath $parent)){[void](New-Item -Path $parent -ItemType Directory -Force)}
-	$localModule=Join-Path (Split-Path -Parent $env:CAFE_SCRIPT) 'graphics\ApplyGraphics.ps1'
-	$loaded=$false
-	if((Test-Path -LiteralPath $localModule -PathType Leaf) -and (Get-GitBlobSha -Bytes ([IO.File]::ReadAllBytes($localModule))) -eq $expected){
-		$tokens=$null;$errors=$null
-		[void][System.Management.Automation.Language.Parser]::ParseFile($localModule,[ref]$tokens,[ref]$errors)
-		if(@($errors).Count){throw 'Local graphics module has invalid PowerShell syntax.'}
-		Copy-Item -LiteralPath $localModule -Destination $cache -Force -ErrorAction Stop
-		$loaded=$true
-	}
-	if(-not $loaded -and (Test-Path -LiteralPath $cache -PathType Leaf) -and (Get-GitBlobSha -Bytes ([IO.File]::ReadAllBytes($cache))) -eq $expected){$loaded=$true}
-	if(-not $loaded){
-		$source=Add-CafeCacheBust -Uri 'https://raw.githubusercontent.com/fabjoncela/Cs-script/main/graphics/ApplyGraphics.ps1'
-		$temp=Join-Path $env:TEMP ('CafeLauncher-graphics-module-'+[guid]::NewGuid().ToString('N')+'.ps1')
-		try{
-			[Net.ServicePointManager]::SecurityProtocol=[Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
-			Invoke-WebRequest -Uri $source -OutFile $temp -UseBasicParsing -TimeoutSec 12 -ErrorAction Stop
-			$bytes=[IO.File]::ReadAllBytes($temp)
-			if((Get-GitBlobSha -Bytes $bytes) -ne $expected){throw 'Downloaded graphics helper failed its pinned Git blob SHA.'}
-			$tokens=$null;$errors=$null
-			[void][System.Management.Automation.Language.Parser]::ParseFile($temp,[ref]$tokens,[ref]$errors)
-			if(@($errors).Count){throw 'Downloaded graphics module has invalid PowerShell syntax.'}
-			Copy-Item -LiteralPath $temp -Destination $cache -Force -ErrorAction Stop
-		}finally{Remove-Item -LiteralPath $temp -Force -ErrorAction SilentlyContinue}
-	}
-	if((Get-GitBlobSha -Bytes ([IO.File]::ReadAllBytes($cache))) -ne $expected){throw 'Cached graphics helper failed its pinned Git blob SHA.'}
-	$tokens=$null;$errors=$null
-	[void][System.Management.Automation.Language.Parser]::ParseFile($cache,[ref]$tokens,[ref]$errors)
-	if(@($errors).Count){throw 'Cached graphics module has invalid PowerShell syntax.'}
-	return $cache
+param([switch]$ForExecution)
+$expected='4119dd3ef19f5964925a7085c4f819ffc105251d'
+$g=Test-CafeGraphicsManaged
+$s=Join-Path $env:LOCALAPPDATA 'CafeLauncher\graphics-module.ps1'
+$cache=$s
+if($g){
+if((Get-CafeGraphicsOwnerPath) -ine $env:LOCALAPPDATA){throw 'Graphics owner path changed.'}
+$cache=Join-Path (Split-Path $s) ('graphics-module-'+$expected+'.ps1')
+$null=Assert-CafeSetupAssetPath $cache $false -Missing
+}
+$read={
+param($p)
+$h=$null
+try{
+if($g){$null=Assert-CafeSetupAssetPath $p $false}
+$h=[IO.FileStream]::new($p,'Open','Read','Read')
+if($h.Length -lt 1 -or $h.Length -gt 8MB){return}
+$m=[IO.MemoryStream]::new()
+try{$h.CopyTo($m);$b=$m.ToArray()}finally{$m.Dispose()}
+if((Get-GitBlobSha -Bytes $b) -ceq $expected){return ,$b}
+}catch{}finally{if($h){$h.Dispose()}}
+}
+$bytes=& $read $cache
+if(-not $bytes){
+foreach($p in @((Join-Path (Split-Path -Parent $env:CAFE_SCRIPT) 'graphics\ApplyGraphics.ps1'),$s)){
+$bytes=& $read $p;if($bytes){break}
+}
+$dir=Split-Path $cache
+$null=[IO.Directory]::CreateDirectory($dir)
+$temp=Join-Path $dir ('.graphics-'+[guid]::NewGuid().ToString('N')+'.tmp')
+try{
+if(-not $bytes){
+if($g){$bytes=(Get-CafeHttpBytes 'https://raw.githubusercontent.com/fabjoncela/Cs-script/b0cc06a2ed4ef7421437b1413bd1a4c414a1a912/graphics/ApplyGraphics.ps1' 1MB).Bytes}
+else{
+$source=Add-CafeCacheBust -Uri 'https://raw.githubusercontent.com/fabjoncela/Cs-script/main/graphics/ApplyGraphics.ps1'
+[Net.ServicePointManager]::SecurityProtocol=[Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
+Invoke-WebRequest -Uri $source -OutFile $temp -UseBasicParsing -TimeoutSec 12 -ErrorAction Stop
+$bytes=& $read $temp
+}
+}
+if(-not $bytes -or (Get-GitBlobSha -Bytes $bytes) -cne $expected){throw 'Graphics helper pin mismatch.'}
+$null=[scriptblock]::Create([Text.UTF8Encoding]::new($false,$true).GetString($bytes))
+if($g){$null=Assert-CafeSetupAssetPath $cache $false -Missing}
+[IO.File]::WriteAllBytes($temp,$bytes)
+try{if([IO.File]::Exists($cache)){[IO.File]::Replace($temp,$cache,[NullString]::Value)}else{[IO.File]::Move($temp,$cache)}}catch [IO.IOException]{if(-not (& $read $cache)){throw}}
+}finally{Remove-Item -LiteralPath $temp -Force -ErrorAction SilentlyContinue}
+$bytes=& $read $cache
+}
+if(-not $bytes){throw 'Graphics helper not verified.'}
+$code=[scriptblock]::Create([Text.UTF8Encoding]::new($false,$true).GetString($bytes))
+if($ForExecution){return $code}
+return $cache
 }
 function Invoke-CafeGraphicsPresetCore {
-    param([Parameter(Mandatory=$true)][string]$ModeName,[Parameter(Mandatory=$true)]$Preset,[switch]$WebAction,[string]$ModulePath='')
-    if(-not $ModulePath){$ModulePath=Get-CafeVerifiedGraphicsModulePath}
-    . $ModulePath
-    if($WebAction){return (Apply-CS2ModeGraphics -ModeName $ModeName -Preset $Preset -WebAction)}
-    return (Apply-CS2ModeGraphics -ModeName $ModeName -Preset $Preset)
+param([Parameter(Mandatory=$true)][string]$ModeName,[Parameter(Mandatory=$true)]$Preset,[switch]$WebAction,[string]$ModulePath='')
+if(Test-CafeGraphicsManaged){. (Get-CafeVerifiedGraphicsModulePath -ForExecution)}else{if(!$ModulePath){$ModulePath=Get-CafeVerifiedGraphicsModulePath};. $ModulePath}
+if($WebAction){return (Apply-CS2ModeGraphics -ModeName $ModeName -Preset $Preset -WebAction)}
+return (Apply-CS2ModeGraphics -ModeName $ModeName -Preset $Preset)
 }
 function Invoke-CafeWebApplyGraphics {
     param([Parameter(Mandatory=$true)][string]$ProfileName)
