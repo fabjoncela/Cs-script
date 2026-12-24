@@ -68,3 +68,53 @@ are preserved; the old semantic owner/digest receipt is freshly protected.
 This is distinct from automatic failed-health rollback, which restores the
 original receipt bytes from the recovery journal. Unknown/mixed bytes without
 an authenticated in-progress journal remain refused.
+## Disposable exact hosted acceptance: 24.5 -> 24.6 stable entry
+
+The new workflow .github/workflows/cafe-core-entry-maintenance-acceptance.yml
+is dispatch-only on reviewed main of fabjoncela/Cs-script, with repository
+contents/actions read permissions only. It cannot produce an attestation,
+publish a release, approve a routine pilot, or install on a connected PC.
+Do not dispatch until the #13-16 combined code and entry-maintenance journal
+barrier are reviewed/merged, an independently approved Core .24.6 tag exists
+on that source, and its normal managed-release build-only job produces the
+setup candidate. Core .24.6 runtime must remain unpublished for this check.
+
+Exact dispatch inputs:
+- old_source: commit resolving immutable Core runtime tag
+  cafe-github-core-v2026.12.24.5 (and the old setup proof source)
+- new_source: reviewed commit resolving cafe-github-core-v2026.12.24.6
+- new_build_run: exact successful managed GitHub release review workflow
+  dispatch for that tag, not a PR or other family
+- new_setup_artifact_id: exact cafe-github-core-setup-not-activated artifact
+  ID from that successful run
+- new_setup_artifact_sha256: independently approved artifact digest without
+  sha256 prefix
+- new_setup_sha256: independently approved SHA-256 of exact
+  cafe-core-setup.zip inside that artifact (proof bundle is covered by the
+  artifact digest and verified independently by the standard user)
+
+First step resolves both tags against reviewed main, checks run workflow,
+source/tag, success, artifact ID/digest/expiry and confirms .24.6 is not
+already published. Windows step rechecks exact artifact metadata after pinned
+ID download, independently checks .24.5 setup/runtime asset inventories,
+immutable release flags, public asset size/digests, verifies new setup ZIP
+digest, then reuses the existing signed gh/root bootstrap and disposable
+standard-user supervisor. Source checkout .24.5 constructs the exact prior
+Core entry; current reviewed source supplies the separate trusted maintenance
+operator. No new runtime is enrolled merely by using the higher setup.
+
+The child first installs genuine published .24.5 and observes its actual Cafe
+Desktop shortcut opening the real verified .24.5 window. It then executes the
+exact stable entry upgrade using both genuine setup proofs and the original
+enrollment, confirms changed stable entry hash but unchanged protected runtime
+state and shortcut, observes the real window via that same shortcut, explicitly
+restores prior entry, and observes the real window once more. No Home payload
+or Home task is allowed. The exact success observation is:
+
+PASS: exact attended Core stable entry upgrade and restore opened the existing verified runtime through its real shortcut.
+
+A failure, ambiguous window or unexpected source/receipt/shortcut/state is
+not releasable evidence. Do not set any production release or rollout variable
+from this workflow result. The routine Core pilot remains independent; a new
+runtime publication must follow its existing protected approval. This fixture
+has not been dispatched by the source-review worktree.

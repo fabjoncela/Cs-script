@@ -4,12 +4,14 @@ param([Parameter(Mandatory)][string]$ApprovedSource,[Parameter(Mandatory)][strin
       [Parameter(Mandatory)][ValidatePattern('\A[a-f0-9]{40}\z')][string]$FirstSource,
       [Parameter(Mandatory)][ValidatePattern('\A\d{4}\.\d{2}\.\d{2}\.[1-9]\d{0,8}\z')][string]$FirstVersion,
       [ValidatePattern('\A\d{4}\.\d{2}\.\d{2}\.[1-9]\d{0,8}\z')][string]$NextVersion,
-      [ValidateSet('Setup','Update','Rollback')][string]$Scenario='Setup',[string]$NextSource,[string]$NextSetupDirectory,[string]$NextRuntimeDirectory,[switch]$Published)
+      [ValidateSet('Setup','Update','Rollback','EntryMaintenance')][string]$Scenario='Setup',[string]$NextSource,[string]$NextSetupDirectory,[string]$NextRuntimeDirectory,[switch]$Published,
+      [string]$MaintenanceSource,[ValidatePattern('\A[a-f0-9]{64}\z')][string]$OldSetupSha256,[ValidatePattern('\A[a-f0-9]{64}\z')][string]$NewSetupSha256)
 Set-StrictMode -Version Latest
 $ErrorActionPreference='Stop'
+$workflow=if($Scenario -ceq 'EntryMaintenance'){'fabjoncela/Cs-script/.github/workflows/cafe-core-entry-maintenance-acceptance.yml@refs/heads/main'}else{'fabjoncela/Cs-script/.github/workflows/cafe-core-routine-pilot.yml@refs/heads/main'}
 if($env:GITHUB_ACTIONS -cne 'true' -or $env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or
    $env:GITHUB_EVENT_NAME -cne 'workflow_dispatch' -or $env:GITHUB_REPOSITORY -cne 'fabjoncela/Cs-script' -or
-   $env:GITHUB_REF -cne 'refs/heads/main' -or $env:GITHUB_WORKFLOW_REF -cne 'fabjoncela/Cs-script/.github/workflows/cafe-core-routine-pilot.yml@refs/heads/main' -or
+   $env:GITHUB_REF -cne 'refs/heads/main' -or $env:GITHUB_WORKFLOW_REF -cne $workflow -or
    $env:CAFE_HOSTED_TEST_INSTALL_APPROVED -cne 'true'){
     throw 'This test is restricted to the reviewed, disposable hosted Windows job.'
 }
@@ -69,6 +71,26 @@ if($Scenario -cin @('Update','Rollback')){
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'Invoke-HostedCoreUpgradeTrial.ps1') -Destination $folder
 }
 
+if($Scenario -ceq 'EntryMaintenance'){
+    if(-not $Published -or $FirstVersion -cne '2026.12.24.5' -or $NextVersion -cne '2026.12.24.6' -or
+       $NextSource -cnotmatch '\A[a-f0-9]{40}\z' -or -not $MaintenanceSource -or -not $OldSetupSha256 -or -not $NewSetupSha256){throw 'Expected exact independently approved stable entry maintenance fixture inputs.'}
+    $review=(Resolve-Path -LiteralPath $MaintenanceSource).ProviderPath
+    if((git -C $review rev-parse HEAD) -cne $env:GITHUB_SHA -or @(git -C $review status --porcelain).Count -ne 0){throw 'Wrong independently reviewed maintenance operator checkout.'}
+    $nextSet=(Resolve-Path -LiteralPath $NextSetupDirectory).ProviderPath
+    if(@([IO.Directory]::EnumerateFileSystemEntries($nextSet)).Count -ne 2 -or
+       (Get-FileHash -LiteralPath (Join-Path $setup 'cafe-core-setup.zip')).Hash.ToLowerInvariant() -cne $OldSetupSha256 -or
+       (Get-FileHash -LiteralPath (Join-Path $nextSet 'cafe-core-setup.zip')).Hash.ToLowerInvariant() -cne $NewSetupSha256){throw 'Unexpected independently approved stable-entry setup inventory.'}
+    $outSet=Join-Path $folder 'next-setup';$null=[IO.Directory]::CreateDirectory($outSet)
+    foreach($file in @('cafe-core-setup.zip','core-setup-proof.jsonl')){Copy-Item -LiteralPath (Join-Path $nextSet $file) -Destination $outSet}
+    $maintenance=Join-Path $folder 'trusted-maintenance'
+    foreach($file in ($sourceFiles+@('launcher\managed\CafeManagedCoreEntryMaintenance.psm1'))){
+        $dest=Join-Path $maintenance $file
+        $null=[IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($dest))
+        Copy-Item -LiteralPath (Join-Path $review $file) -Destination $dest
+    }
+    Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'Invoke-HostedCoreEntryMaintenanceTrial.ps1') -Destination $folder
+}
+
 $known=@{
     'gh.exe'=@('0f91a3524706cd8dd4842ba269d972952683e5380dbf73c86330195e7a6e8cab',42445624);
     'trusted-root.jsonl'=@('5c2561eca7f9788cc64936d823f42674c793ffabd41a345ef78dfad111881940',39441)
@@ -117,6 +139,7 @@ try{
 
 
     if($Scenario -cin @('Update','Rollback')){$arg+= ' -Scenario '+ $Scenario+' -NextSource '+$NextSource+' -NextVersion '+$NextVersion}
+    if($Scenario -ceq 'EntryMaintenance'){$arg+=' -Scenario EntryMaintenance -NextSource '+$NextSource+' -NextVersion '+$NextVersion+' -OldSetupSha256 '+$OldSetupSha256+' -NewSetupSha256 '+$NewSetupSha256}
     $info=[Diagnostics.ProcessStartInfo]::new($ps,$arg)
     $info.UserName=$name
     $info.Domain=$env:COMPUTERNAME
@@ -136,7 +159,7 @@ try{
         $safe=[Collections.Generic.List[string]]::new()
         $elapsed=[Diagnostics.Stopwatch]::StartNew()
         $line=$worker.StandardOutput.ReadLineAsync()
-        while($elapsed.Elapsed.TotalSeconds -lt 420){
+        while($elapsed.Elapsed.TotalSeconds -lt $(if($Scenario -ceq 'EntryMaintenance'){600}else{420})){
             if(-not $line.Wait(250)){
                 if($worker.HasExited){break}
                 continue
@@ -157,6 +180,7 @@ try{
         }
         $extraReceipt=if($Scenario -ceq 'Update'){'PASS: genuine newer Core UI launched and confirmed with prior verified version retained.'}
             elseif($Scenario -ceq 'Rollback'){'PASS: genuine next Core failed its Windows launch and the prior verified UI reopened without retry.'}
+            elseif($Scenario -ceq 'EntryMaintenance'){'PASS: exact attended Core stable entry upgrade and restore opened the existing verified runtime through its real shortcut.'}
 
 
             else{$null}
