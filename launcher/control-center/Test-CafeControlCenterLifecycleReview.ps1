@@ -54,7 +54,7 @@ try{
     `$view.Form.Opacity=0
     `$view.Form.ShowInTaskbar=`$false
     `$view.Form.Add_Shown({
-        [IO.File]::WriteAllText('$marker',([IO.File]::ReadAllText('$challenge')+'|'+`$PID+'|'+`$view.Grid.Items.Count+'|'+`$view.Grid.Items[0].Text))
+        [IO.File]::WriteAllText('$marker',([IO.File]::ReadAllText('$challenge')+'|'+`$PID+'|'+`$view.Cards.Count+'|'+`$view.Cards.cafe.Title.Text))
     })
     `$clock=[Diagnostics.Stopwatch]::StartNew()
     `$timer=[Windows.Forms.Timer]::new();`$timer.Interval=100
