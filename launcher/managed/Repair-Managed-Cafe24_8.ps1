@@ -32,6 +32,33 @@ function Get-RepairModulePins {
       'home-remote/managed/CafeManagedCore.psm1'='1b352d39ce899cd57285f90b6b9e5846a2aba78ab6ef17e81a8d5ab58c8e3b7d'
     }
 }
+# Exact CRLF bytes of the same seven independently reviewed .24.8 source
+# modules used by the successful Windows checkout/hosted acceptance. Never
+# relax either hash or normalize an arbitrary/unapproved module at runtime.
+function Get-RepairWindowsModulePins {
+    @{
+      'launcher/managed/CafeManagedCoreEntryMaintenance.psm1'='ae290c7381a112556f9fe758992e318520e2f00ded8526d27068a6bd19c32165'
+      'launcher/managed/CafeManagedGitHubCoreSetup.psm1'='f9f54a3a81c63018de2dd831b2bd8eeb86a6050b6b0b6bc33704a7d1922ba857'
+      'launcher/managed/CafeManagedGitHubCoreFirstInstall.psm1'='a2b34ccf6fbb6a59e086cce7a0ae2642ae7b61e6caea1743613b648475ee2a5e'
+      'launcher/managed/CafeManagedGitHubRuntimeAttestation.psm1'='c31600c034c82cd485ea7c78ab8954f56e81e512b7ff3f6cb80249166d55fa5a'
+      'launcher/managed/CafeManagedGitHubReleaseLocator.psm1'='faf66a237bbb85d2de5bc30ebc029f1158a400a68f7b95f004e5e0a565a400c4'
+      'launcher/managed/CafeManagedInstallerAttestation.psm1'='1e0b2bd23f0902f8651e91b5721f0a718fbe57837f410bba2bc268d30b3ca178'
+      'home-remote/managed/CafeManagedCore.psm1'='a63567d7d3806f7d860381a56b9db6512dc4695371ca14ae7cdb70f343346c0e'
+    }
+}
+function Convert-RepairPinnedWindowsModule([byte[]]$Raw,[string]$Name){
+    $rawPins=Get-RepairModulePins;$windowsPins=Get-RepairWindowsModulePins
+    if(-not $rawPins.ContainsKey($Name) -or -not $windowsPins.ContainsKey($Name) -or $Name -cnotin $rawPins.Keys -or $Raw.Length -lt 1 -or $Raw.Length -gt 256KB){throw 'Unknown approved module.'}
+    $hash=[Security.Cryptography.SHA256]::Create()
+    try{
+        if([BitConverter]::ToString($hash.ComputeHash($Raw)).Replace('-','').ToLowerInvariant() -cne $rawPins[$Name]){throw 'Exact approved raw module hash differs.'}
+        $utf=[Text.UTF8Encoding]::new($false,$true);$text=$utf.GetString($Raw)
+        if($text.Contains("`r")){throw 'Expected exact raw LF source.'}
+        $windows=$utf.GetBytes($text.Replace("`n","`r`n"))
+        if([BitConverter]::ToString($hash.ComputeHash($windows)).Replace('-','').ToLowerInvariant() -cne $windowsPins[$Name]){throw 'Exact approved Windows module hash differs.'}
+        return ,$windows
+    }finally{$hash.Dispose()}
+}
 function Show-RepairMessage([string]$Text){[void][Windows.Forms.MessageBox]::Show($Text,'Managed Cafe repair')}
 function Write-RepairPhase([string]$Phase){Write-Host ('REPAIR_PHASE: '+$Phase)}
 Add-Type -AssemblyName System.Windows.Forms
@@ -45,7 +72,7 @@ function Hold-RepairFile([string]$Path,[string]$Expected,[long]$Limit){
     $lease.Position=0
     $Path
 }
-function Fetch-RepairFile([string]$Url,[string]$Relative,[string]$Expected,[long]$Limit){
+function New-RepairStagingPath([string]$Relative){
     $target=Join-Path $stage $Relative;$parent=[IO.Path]::GetDirectoryName($target)
     $pending=[Collections.Generic.List[string]]::new()
     for($d=$parent;-not [IO.Directory]::Exists($d);$d=[IO.Path]::GetDirectoryName($d)){$pending.Add($d)}
@@ -53,6 +80,10 @@ function Fetch-RepairFile([string]$Url,[string]$Relative,[string]$Expected,[long
     Assert-RepairPath $parent $true
     if([IO.File]::Exists($target)){throw 'Repair staging path already exists.'}
     $files.Add($target)
+    return $target
+}
+function Fetch-RepairFile([string]$Url,[string]$Relative,[string]$Expected,[long]$Limit){
+    $target=New-RepairStagingPath $Relative
     & (Join-Path $env:WINDIR 'System32\curl.exe') --disable --fail --silent --show-error --location --max-redirs 3 --proto '=https' --proto-redir '=https' --connect-timeout 15 --max-time 180 --max-filesize $Limit --output $target $Url
     if($LASTEXITCODE){throw 'Approved GitHub file download failed.'}
     Hold-RepairFile $target $Expected $Limit
@@ -87,7 +118,15 @@ try{
     $null=[IO.Directory]::CreateDirectory($stage);$dirs.Add($stage);Assert-RepairPath $stage $true
     $raw='https://raw.githubusercontent.com/fabjoncela/Cs-script/'+$new.Source
     $pins=Get-RepairModulePins
-    foreach($name in $pins.Keys){$null=Fetch-RepairFile "$raw/$name" $name $pins[$name] 256KB}
+    $windowsPins=Get-RepairWindowsModulePins
+    foreach($name in $pins.Keys){
+        $sourceFile=Fetch-RepairFile "$raw/$name" ('raw/'+$name) $pins[$name] 256KB
+        $bytes=Convert-RepairPinnedWindowsModule ([IO.File]::ReadAllBytes($sourceFile)) $name
+        $target=New-RepairStagingPath ('operator/'+$name)
+        $writer=[IO.FileStream]::new($target,'CreateNew','Write','None')
+        try{$writer.Write($bytes,0,$bytes.Length);$writer.Flush($true)}finally{$writer.Dispose()}
+        $null=Hold-RepairFile $target $windowsPins[$name] 256KB
+    }
     Write-RepairPhase 'OperatorFilesVerified'
     $downloads='https://github.com/fabjoncela/Cs-script/releases/download/cafe-github-core-setup-v'
     $oldArchive=Fetch-RepairFile ($downloads+$old.Version+'/cafe-core-setup.zip') 'old/cafe-core-setup.zip' $old.Archive 2MB
@@ -95,7 +134,7 @@ try{
     $newArchive=Fetch-RepairFile ($downloads+$new.Version+'/cafe-core-setup.zip') 'new/cafe-core-setup.zip' $new.Archive 2MB
     $newProof=Fetch-RepairFile ($downloads+$new.Version+'/core-setup-proof.jsonl') 'new/core-setup-proof.jsonl' $new.Proof 4MB
     Write-RepairPhase 'SetupFilesVerified'
-    $modulePath=Join-Path $stage 'launcher/managed/CafeManagedCoreEntryMaintenance.psm1'
+    $modulePath=Join-Path $stage 'operator/launcher/managed/CafeManagedCoreEntryMaintenance.psm1'
     $module=Import-Module -Name $modulePath -PassThru -ErrorAction Stop -DisableNameChecking
     if($module.Path -ine $modulePath.Replace('/','\')){throw 'Unexpected repair operator module path.'}
     Write-RepairPhase 'OperatorImported'

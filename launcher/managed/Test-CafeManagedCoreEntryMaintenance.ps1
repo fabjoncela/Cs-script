@@ -208,7 +208,8 @@ try{
     Check ((Invoke-CafeVerifiedCoreEntryMaintenance @bad) -ceq 'EntryMaintenanceNotVerified') 'Wrong independent setup digest accepted.'
     $bad=$options.Clone();$bad.NewSetupSourceSha='2'*40
     Check ((Invoke-CafeVerifiedCoreEntryMaintenance @bad) -ceq 'EntryMaintenanceNotVerified') 'Wrong independently approved setup source accepted.'
-    Check ((Invoke-CafeVerifiedCoreEntryMaintenance @options) -ceq 'CoreEntryUpgraded') 'Exact approved operator integration failed.'
+    $approvedResult=Invoke-CafeVerifiedCoreEntryMaintenance @options
+    Check ($approvedResult -ceq 'CoreEntryUpgraded') ('Exact approved operator integration failed: '+$approvedResult)
     Check ((Get-FileHash -LiteralPath $ctx.State).Hash -ceq $before) 'Exported operator altered runtime state.'
     $options.Operation='Restore'
     Check ((Invoke-CafeVerifiedCoreEntryMaintenance @options) -ceq 'PreviousEntryRestored') 'Exact explicit operator rollback failed.'
