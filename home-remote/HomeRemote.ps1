@@ -431,7 +431,52 @@ function Read-HomeConfig {
     return @{Origin=[string]$cfg.origin;Launcher=[string]$cfg.launcher;Token=$credential.GetNetworkCredential().Password;Allowed=$allowed}
 }
 
+# Receipt presence is not managed authority. It is only a conservative
+# exclusion fence: a portable/old add-on must never alter a verified or
+# unresolved managed startup route, even if its old BAT path is missing.
+function Test-HomeManagedEnrollmentGuard([string]$ManagedPath=''){
+    try{
+        if(-not $ManagedPath){
+            $local=[Environment]::GetFolderPath([Environment+SpecialFolder]::LocalApplicationData)
+            if(-not $local -or $env:LOCALAPPDATA -ine $local){return $true}
+            $ManagedPath=Join-Path $local 'CafeLauncher\Managed'
+        }
+        for($part=$ManagedPath;$part;$part=[IO.Path]::GetDirectoryName($part)){
+            try{if([IO.File]::GetAttributes($part) -band [IO.FileAttributes]::ReparsePoint){return $true}}
+            catch [IO.FileNotFoundException]{}catch [IO.DirectoryNotFoundException]{}
+        }
+        foreach($leaf in @('github-home-active.v1','github-home-signin-recovery.v1','github-home-handoff.pending',
+            'github-home-controller-rebind.v2','migration.json','home-clean-enrolled.bin')){
+            try{$null=[IO.File]::GetAttributes((Join-Path $ManagedPath $leaf));return $true}
+            catch [IO.FileNotFoundException]{}catch [IO.DirectoryNotFoundException]{}
+        }
+        return $false
+    }catch{return $true}
+}
+function Test-HomeLegacyCleanupTask {
+    try{
+        $task=Get-ScheduledTask -TaskName $runName -TaskPath '\' -ErrorAction Stop
+        $actions=@($task.Actions)
+        return ($actions.Count -eq 1 -and $actions[0].Execute -ieq $psExe -and
+            (Test-HomeStartupTaskOwner ([string]$task.Principal.UserId) (Get-HomeStartupAccount)) -and
+            [bool](Get-HomeAgentTaskIdentity ([string]$actions[0].Arguments)))
+    }catch{
+        # A missing task is valid for portable cleanup, but unreadable or
+        # non-legacy startup is not authority to unregister anything.
+        return ($_.CategoryInfo.Category -eq [Management.Automation.ErrorCategory]::ObjectNotFound)
+    }
+}
+function Test-HomeSettingsManagedLifecycle($Managed){
+    if($Managed -or (Test-HomeManagedEnrollmentGuard)){return $true}
+    if(Test-Path Function:Test-CafeGitHubHomeSettingsLaunch){return $true}
+    return $false
+}
+function Get-HomeManagedLifecycleGuidance([ValidateSet('Start','Remove','Unpair','Pair')][string]$Action){
+    if($Action -ceq 'Start'){return 'Close Cafe, then open Cafe Control Center from Start and use Start Agent. Wait for a fresh dashboard check-in.'}
+    return 'Managed Home pairing and startup require verified maintenance. Nothing was changed here. Use Pause or Quit in the tray for a temporary stop.'
+}
 function Disable-HomeRemote {
+    if((Test-HomeManagedEnrollmentGuard) -or -not (Test-HomeLegacyCleanupTask)){return $false}
     Remove-ItemProperty -LiteralPath $runKey -Name $runName -ErrorAction SilentlyContinue
     Unregister-ScheduledTask -TaskName $runName -Confirm:$false -ErrorAction SilentlyContinue
     if(-not (Test-Path -LiteralPath $configPath -PathType Leaf)){return (-not (Test-Path -LiteralPath $revokePending))}
@@ -1690,6 +1735,7 @@ function Enter-HomeOwnerAgentMutex([string]$OwnerSid) {
 
 function Start-HomeAgent {
     param([switch]$EnableSignIn)
+    if(Test-HomeManagedEnrollmentGuard){return 'managed_requires_verified_start'}
     if(-not (Test-HomeMode) -or -not (Test-Path -LiteralPath $configPath -PathType Leaf)){throw 'Home PC has not been paired.'}
     if(Read-HomeAgentSnapshot){return 'agent_running'}
     $account=Get-HomeStartupAccount
@@ -1706,6 +1752,7 @@ function Start-HomeAgent {
         if(-not $ownerGate){return 'agent_running'}
         try{$held=$gate.WaitOne(0)}catch [Threading.AbandonedMutexException]{$held=$true}
         if(-not $held){return 'agent_running'}
+        if(Test-HomeManagedEnrollmentGuard){return 'managed_requires_verified_start'}
         $staged=Join-Path $root ('HomeRemote-'+$PackageHash+'.ps1')
         $flat=Join-Path $root 'HomeRemote.ps1'
         if(-not (Test-HomeAgentPackagePin $staged $PackageHash)){Save-HomeAgentStagedPackage $flat $PackageHash}
@@ -1735,6 +1782,7 @@ function Start-HomeAgent {
         }
         if(-not $argsRemote){$argsRemote=Get-HomeStagedAgentArguments $PackageHash $previous}
         if($oldArgs -cne $argsRemote -and ($existing -or $EnableSignIn)){
+            if(Test-HomeManagedEnrollmentGuard){return 'managed_requires_verified_start'}
             if(Test-HomeAgentCS2Session){return 'cs2_running'}
             $taskAction=New-ScheduledTaskAction -Execute $psExe -Argument $argsRemote
             if($existing){
@@ -2778,7 +2826,7 @@ function Show-HomeAgentTray($Managed) {
         $worker=[PowerShell]::Create()
         $worker.Runspace=$runspace
         # Transfer only the agent's fixed local helpers; the token stays within the worker's request flow.
-        $functions=@('Test-HomeMode','Test-Origin','Call-Home','Test-HomeRemoteLauncherName','Test-HomeRemoteLauncherPath','Read-HomeConfig','Disable-HomeRemote',
+        $functions=@('Test-HomeMode','Test-Origin','Call-Home','Test-HomeRemoteLauncherName','Test-HomeRemoteLauncherPath','Read-HomeConfig','Test-HomeManagedEnrollmentGuard','Get-HomeAgentArguments','Get-HomeStagedAgentArguments','Get-HomeAgentTaskIdentity','Get-HomeStartupAccount','Test-HomeStartupTaskOwner','Test-HomeLegacyCleanupTask','Disable-HomeRemote',
                      'Write-HomeRemoteLog','Test-HomeAgentCS2Session','Start-HomeAction','Test-HomeAgentDispatchAllowed',
                      'Test-CafeSteamFastPath','Get-CafeSteamPrimaryCandidates','Invoke-HomeSteamFastPath',
                      'Send-HomeAgentReceipt','Send-HomeAgentResult','ConvertTo-HomeWakeSummary','Invoke-HomeAgentWork','Test-HomeUnlockedDesktop',
@@ -3478,7 +3526,7 @@ $refreshHomeStatus={
     $record=Read-HomeAgentSnapshot
     $now=[DateTime]::UtcNow.Ticks
     $starting=([long]$startAgent.Tag -gt $now)
-    $startAgent.Text='Start agent'
+    $startAgent.Text=if(Test-HomeSettingsManagedLifecycle $Managed){'Start Agent help'}else{'Start agent'}
     $startAgent.Enabled=($paired -and -not $record -and -not $starting)
     $history=if($paired -and $record){$record.lastWake}else{$null}
     $powerHistory.Text=Format-HomeWakeSummary $history ([DateTimeOffset]::UtcNow.ToUnixTimeSeconds())
@@ -3507,12 +3555,14 @@ $refreshHomeStatus={
         }
     }elseif($starting){$localStatus.Text='Starting the paired agent; waiting for its local tray status...'}
     elseif([long]$startAgent.Tag -gt 0){$localStatus.Text='The agent did not start. Try Start agent again; pairing is retained.'}
-    else{$localStatus.Text='Paired, but the tray agent is not running. Use Start agent to reconnect.'}
+    else{$localStatus.Text=if(Test-HomeSettingsManagedLifecycle $Managed){'Paired, but the tray agent is not running. '+(Get-HomeManagedLifecycleGuidance Start)}else{'Paired, but the tray agent is not running. Use Start agent to reconnect.'}}
 }
 $startAgent.Add_Click({
+    if((Test-HomeSettingsManagedLifecycle $Managed) -or -not (Test-HomeLegacyCleanupTask)){$info.Text=Get-HomeManagedLifecycleGuidance Start;return}
     $startWait.WaitingForGame=$false
     try{
         switch -CaseSensitive (Start-HomeAgent -EnableSignIn) {
+            'managed_requires_verified_start' {$info.Text=Get-HomeManagedLifecycleGuidance Start}
             'started' {$startAgent.Tag=[DateTime]::UtcNow.AddSeconds(10).Ticks;$info.Text='Starting Cafe Home Agent.'}
             'agent_running' {$info.Text='The existing agent is still running. When idle, Quit it in the tray, then click Start agent.'}
             'cs2_running' {
@@ -3663,11 +3713,14 @@ $remove.Location=New-Object Drawing.Point(379,571)
 $remove.Size=New-Object Drawing.Size(141,36)
 $form.Controls.Add($remove)
 $remove.Add_Click({
+    if((Test-HomeSettingsManagedLifecycle $Managed) -or -not (Test-HomeLegacyCleanupTask)){$info.Text=Get-HomeManagedLifecycleGuidance Remove;return}
     $confirmed=[Windows.Forms.MessageBox]::Show('Disable remote control and remove the local add-on?','Cafe Home Remote','YesNo','Question')
     if($confirmed -ne [Windows.Forms.DialogResult]::Yes){return}
+    if((Test-HomeSettingsManagedLifecycle $Managed) -or -not (Test-HomeLegacyCleanupTask)){$info.Text=Get-HomeManagedLifecycleGuidance Remove;return}
     if(-not (Disable-HomeRemote)){
         [void][Windows.Forms.MessageBox]::Show('Stopped locally. Unpair the PC on the dashboard to revoke Power On.','Cafe Home Remote')
     }
+    if((Test-HomeSettingsManagedLifecycle $Managed) -or -not (Test-HomeLegacyCleanupTask)){$info.Text=Get-HomeManagedLifecycleGuidance Remove;return}
     Remove-Item -LiteralPath (Join-Path $root 'HomeRemote.ps1') -Force -ErrorAction SilentlyContinue
     foreach($package in @(Get-ChildItem -LiteralPath $root -File -ErrorAction SilentlyContinue)){
         if($package.Name -cmatch '\AHomeRemote-[a-f0-9]{64}\.ps1\z' -and
@@ -3678,15 +3731,18 @@ $remove.Add_Click({
     $form.Close()
 })
 $disable.Add_Click({
+    if((Test-HomeSettingsManagedLifecycle $Managed) -or -not (Test-HomeLegacyCleanupTask)){$info.Text=Get-HomeManagedLifecycleGuidance Unpair;return}
     $confirmed=[Windows.Forms.MessageBox]::Show(
         $form,'Unpair this PC from the dashboard? This stops the agent, removes its sign-in task, and requires a new pairing secret to reconnect. For a temporary stop, use Pause or Quit in the tray.',
         'Unpair PC','YesNo','Warning','Button2')
     if($confirmed -ne [Windows.Forms.DialogResult]::Yes){return}
+    if((Test-HomeSettingsManagedLifecycle $Managed) -or -not (Test-HomeLegacyCleanupTask)){$info.Text=Get-HomeManagedLifecycleGuidance Unpair;return}
     if(Disable-HomeRemote){$info.Text='Unpaired. Use Pair PC on the dashboard to reconnect.'}
     else{$info.Text='Stopped locally. Unpair the PC on the dashboard to revoke access there.'}
     $tokenBox.Clear()
 })
 $install.Add_Click({
+    if((Test-HomeSettingsManagedLifecycle $Managed) -or -not (Test-HomeLegacyCleanupTask)){$info.Text=Get-HomeManagedLifecycleGuidance Pair;return}
     $token=$tokenBox.Text.Trim()
     $origin=$originBox.Text.Trim().TrimEnd('/')
     $setupStarted=$false
@@ -3697,6 +3753,7 @@ $install.Add_Click({
         $token=[string]$pairing.token
         if($token -cnotmatch '^[A-Za-z0-9_-]{43}$'){throw 'Invalid device credential.'}
         $setupStarted=$true
+        if(Test-HomeManagedEnrollmentGuard){throw 'Managed enrollment appeared; no local pairing was written.'}
         New-Item -ItemType Directory -Path $root -Force | Out-Null
         $encrypted=ConvertFrom-SecureString (ConvertTo-SecureString -String $token -AsPlainText -Force)
         $temp=$configPath+'.'+[guid]::NewGuid().ToString('N')
@@ -3711,12 +3768,12 @@ $install.Add_Click({
         Remove-Item -LiteralPath $revokePending -ErrorAction SilentlyContinue
         $info.Text='Paired. Refresh the dashboard to confirm Cafe ready.'
     }catch{
-        if($setupStarted){
+        if($setupStarted -and -not (Test-HomeManagedEnrollmentGuard) -and (Test-HomeLegacyCleanupTask)){
             Remove-ItemProperty -LiteralPath $runKey -Name $runName -ErrorAction SilentlyContinue
             Unregister-ScheduledTask -TaskName $runName -Confirm:$false -ErrorAction SilentlyContinue
             if(Test-Path -LiteralPath $configPath){[void](Disable-HomeRemote)}
-            try{$null=Call-Home $origin $token '/device/revoke' @{}}catch{}
         }
+        if($setupStarted){try{$null=Call-Home $origin $token '/device/revoke' @{}}catch{}}
         $info.Text='Pairing failed. Verify the private address and request a fresh secret.'
     }finally{$tokenBox.Clear()}
 })
@@ -3855,6 +3912,10 @@ if($Mode -ceq 'Agent'){
 Add-Type -AssemblyName System.Windows.Forms
 Add-Type -AssemblyName System.Drawing
 if($Mode -ceq 'Disable'){
+    if((Test-HomeManagedEnrollmentGuard) -or -not (Test-HomeLegacyCleanupTask)){
+        [void][Windows.Forms.MessageBox]::Show((Get-HomeManagedLifecycleGuidance Unpair),'Cafe Home Remote')
+        return
+    }
     if(-not (Disable-HomeRemote)){
         [void][Windows.Forms.MessageBox]::Show('Stopped locally. Unpair the PC on the dashboard to disable its Power On button.','Cafe Home Remote')
     }

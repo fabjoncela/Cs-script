@@ -14412,11 +14412,24 @@ function Open-CafePinnedControlCenter($Actions){
 # END SHARED CONTROL CENTER HOST
 
 function Get-CafeHomeRemotePackageHash {
-    return '6ebbd09dd0b097ac85a4e2fc6736ba0aa729f99eeae971d219b5c6c5569ad69d'
+    return 'a8f7eee00e340b48034c3f9ffe74ccbb229b3077ff2de552ef6f97b616a372eb'
+}
+function Test-CafeManagedHomeLifecycleGuard {
+    try{
+        $l=[Environment]::GetFolderPath('LocalApplicationData');if(!$l -or $l -ine $env:LOCALAPPDATA){return $true}
+        $r=Join-Path $l 'CafeLauncher\Managed'
+        foreach($n in 'github-home-active.v1','github-home-signin-recovery.v1','github-home-handoff.pending','github-home-controller-rebind.v2','migration.json','home-clean-enrolled.bin'){
+            try{$null=[IO.File]::GetAttributes((Join-Path $r $n));return $true}catch [IO.FileNotFoundException]{}catch [IO.DirectoryNotFoundException]{}
+        };return $false
+    }catch{return $true}
 }
 function Open-CafeHomeRemoteSettings {
     param([switch]$Disable)
     if(-not $Disable -and ($script:FaceitDeviceSettings.Environment -cne 'HomePC' -or ($env:CAFE_MANAGED_LAUNCH -ceq '1' -and -not(Test-Path Function:Test-CafeGitHubHomeSettingsLaunch)))){throw 'Home Mode is not available in this Cafe installation.'}
+    if($Disable -and (Test-CafeManagedHomeLifecycleGuard)){
+        [void][Windows.Forms.MessageBox]::Show('Managed Home requires verified maintenance. Nothing removed. Use Pause or Quit.','Cafe Home Remote')
+        return
+    }
     $digest=Get-CafeHomeRemotePackageHash
     if(-not $Disable -and $env:CAFE_MANAGED_LAUNCH -ceq '1' -and
        (Test-Path Function:Test-CafeGitHubHomeSettingsLaunch)){
@@ -14453,9 +14466,10 @@ function Open-CafeHomeRemoteSettings {
         }
     }
     if($Disable -and -not $isValid){
+        try{$existing=Get-ScheduledTask -TaskName 'CafeLauncherHomeRemote' -TaskPath '\' -ErrorAction Stop}catch{if($_.CategoryInfo.Category -ne [Management.Automation.ErrorCategory]::ObjectNotFound){throw};$existing=$null}
+        if($existing){[void][Windows.Forms.MessageBox]::Show('Home Remote package not verified. Startup and pairing unchanged.','Cafe Home Remote');return}
         $hadRemoteConfig=Test-Path -LiteralPath (Join-Path $folder 'Device.json') -PathType Leaf
         Remove-ItemProperty -LiteralPath 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run' -Name 'CafeLauncherHomeRemote' -ErrorAction SilentlyContinue
-        Unregister-ScheduledTask -TaskName 'CafeLauncherHomeRemote' -Confirm:$false -ErrorAction SilentlyContinue
         Remove-Item -LiteralPath (Join-Path $folder 'Device.json') -ErrorAction SilentlyContinue
         if($hadRemoteConfig){[void][Windows.Forms.MessageBox]::Show('Remote control stopped locally. Unpair the PC on the dashboard to revoke Power On.','Cafe Home Remote')}
         return
@@ -14506,7 +14520,7 @@ function Save-FaceitSettingsFromUi {
     $automation=$script:FaceitDeviceSettings.HomeFeatures.FaceitAutomation
     $environment=if([string]$script:FaceitEnvironmentCombo.SelectedItem -eq 'Home PC'){'HomePC'}else{'InternetCafe'}
     $previousEnvironment=$script:FaceitDeviceSettings.Environment
-    if(($env:CAFE_SHARED_VERIFIED_PAYLOAD -ceq '1' -or $env:CAFE_MANAGED_LAUNCH -ceq '1') -and $previousEnvironment -cne $environment){
+    if(($env:CAFE_SHARED_VERIFIED_PAYLOAD -ceq '1' -or $env:CAFE_MANAGED_LAUNCH -ceq '1' -or (Test-CafeManagedHomeLifecycleGuard)) -and $previousEnvironment -cne $environment){
         [void][System.Windows.Forms.MessageBox]::Show(
             'This managed Cafe installation needs the approved package for the other mode. No settings were changed.',
             'Cafe Mode')
