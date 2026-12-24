@@ -45,6 +45,15 @@ Import-Module (Join-Path $PSScriptRoot 'CafeManagedGitHubReleaseLocator.psm1') -
         if(-not $denied){throw ('Unsafe controller locator accepted '+$kind)}
         $script:ReleaseFixture=$restore
     }
+    $script:OtherBuildCommit=$script:FixtureCommit
+    foreach($name in @('CafeHomeControllerMaintenanceHelper.exe','controller-maintenance-helper-proof.jsonl')){
+        $script:ReleaseFixture.assets+=@([pscustomobject]@{name=$name;state='uploaded';digest=('sha256:'+('f'*64));size=128;browser_download_url=('https://github.com/fabjoncela/Cs-script/releases/download/'+$tag+'/'+$name)})
+    }
+    $withHelper=Find-CafeImmutableGitHubHomeControllerUpdate '2026.12.24.13' -WithMaintenanceHelper
+    if($withHelper.Assets.Count -ne 4){throw 'Exact helper distribution not recognized.'}
+    $denied=$false
+    try{$null=Find-CafeImmutableGitHubHomeControllerUpdate '2026.12.24.13'}catch{$denied=$true}
+    if(-not $denied){throw 'Unexpected additional helper assets accepted on two-asset path.'}
 }
 Import-Module (Join-Path $PSScriptRoot 'CafeManagedHomeControllerAutoUpdatePlan.psm1') -Force -DisableNameChecking
 $owner='S-1-5-21-1-2-3-1001';$pair='a'*64;$image='b'*64;$source='c'*40;$nextImage='d'*64;$nextSource='e'*40

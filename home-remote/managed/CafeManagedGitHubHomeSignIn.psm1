@@ -968,7 +968,8 @@ function Read-CafeVerifiedGitHubHomeTray($slot,[string]$ExpectedDirectory) {
     $digest=& $script:Core {param($b) Get-CafeManagedSHA $b} $bytes
     return [pscustomobject]@{Status='VerifiedPersistentTray';AgentSha256=$digest;
         SupportsUpdateTrial=($script:Utf8.GetString($bytes) -cmatch '(?m)^# CAFE_GITHUB_MANAGED_HOME_TRIAL_V1\r?$');
-        SupportsIdleUpdate=($script:Utf8.GetString($bytes) -cmatch '(?m)^# CAFE_GITHUB_MANAGED_HOME_IDLE_UPDATE_V1\r?$'); SupportsLocalPause=($script:Utf8.GetString($bytes) -cmatch '(?m)^# CAFE_GITHUB_MANAGED_HOME_LOCAL_PAUSE_V1\r?$')}
+        SupportsIdleUpdate=($script:Utf8.GetString($bytes) -cmatch '(?m)^# CAFE_GITHUB_MANAGED_HOME_IDLE_UPDATE_V1\r?$'); SupportsLocalPause=($script:Utf8.GetString($bytes) -cmatch '(?m)^# CAFE_GITHUB_MANAGED_HOME_LOCAL_PAUSE_V1\r?$');
+        SupportsControllerMaintenance=($script:Utf8.GetString($bytes) -cmatch '(?m)^# CAFE_GITHUB_MANAGED_HOME_CONTROLLER_MAINTENANCE_V1\r?$')}
 }
 
 function Test-CafeGitHubHomeInstallerPreflight($Policy,$Slot) {

@@ -53,7 +53,7 @@ try{
         } $sid $controllerHash
         # The task itself has only an exit code; retain the exact safe boot result.
         try{& $gitHubSignIn {param($r,$status) Write-CafeHomeControllerMaintenanceDiagnostic @{Root=$r} HomeSignIn ControllerResult $status} $root $boot}catch{}
-        if($boot -cin @('VerifiedTrayClosed','VerifiedTrayAlreadyRunning','StartupDisabled')){exit 0}
+        if($boot -cin @('VerifiedTrayClosed','VerifiedTrayAlreadyRunning','StartupDisabled','VerifiedTrayControllerMaintenanceAcknowledged')){exit 0}
         # Never route an incomplete, changed or rejected GitHub enrollment to
         # the publisher-signed implementation. A prior legacy install can continue.
         if($boot -cne 'NoGitHubEnrollment'){exit 75}

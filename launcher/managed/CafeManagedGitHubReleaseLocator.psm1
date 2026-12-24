@@ -120,7 +120,7 @@ function Resolve-CafeGitHubControllerTagCommit([string]$Tag){
 
 function Resolve-CafeImmutableGitHubHomeController {
     [CmdletBinding()]
-    param([Parameter(Mandatory)][string]$Version,[Parameter(Mandatory)][string]$MinimumControllerVersion)
+    param([Parameter(Mandatory)][string]$Version,[Parameter(Mandatory)][string]$MinimumControllerVersion,[switch]$WithMaintenanceHelper)
     # The floor must come from an independently authenticated controller
     # selection receipt, not the Home runtime or a dashboard input.
     $requested=& $script:Core {param($v) Get-CafeManagedVersion $v} $Version
@@ -132,6 +132,10 @@ function Resolve-CafeImmutableGitHubHomeController {
     if($release.tag_name -cne $tag -or $release.immutable -isnot [bool] -or -not $release.immutable -or
        $release.draft -isnot [bool] -or $release.draft -or -not $release.published_at){throw 'Controller release is not independently published and immutable.'}
     $limits=@{'CafeManagedUpdateHost.exe'=8MB;'controller-proof.jsonl'=4MB}
+    if($WithMaintenanceHelper){
+        $limits['CafeHomeControllerMaintenanceHelper.exe']=8MB
+        $limits['controller-maintenance-helper-proof.jsonl']=4MB
+    }
     $assets=@{}
     if(@($release.assets).Count -ne $limits.Count){throw 'Controller release has an unexpected asset count.'}
     foreach($asset in $release.assets){
@@ -154,7 +158,7 @@ function Resolve-CafeImmutableGitHubHomeController {
 }
 function Find-CafeImmutableGitHubHomeControllerUpdate {
     [CmdletBinding()]
-    param([Parameter(Mandatory)][string]$HighWaterControllerVersion)
+    param([Parameter(Mandatory)][string]$HighWaterControllerVersion,[switch]$WithMaintenanceHelper)
     $highest=& $script:Core {param($v) Get-CafeManagedVersion $v} $HighWaterControllerVersion
     $reply=Get-CafeImmutableGitHubJson 'releases?per_page=25'
     $listing=@($reply)
@@ -171,6 +175,6 @@ function Find-CafeImmutableGitHubHomeControllerUpdate {
         try{$v=& $script:Core {param($a) Get-CafeManagedVersion $a} $text}catch{continue}
         if($v -gt $highest){$highest=$v;$candidateVersion=$text}
     }
-    if($candidateVersion){Resolve-CafeImmutableGitHubHomeController -Version $candidateVersion -MinimumControllerVersion $HighWaterControllerVersion}
+    if($candidateVersion){Resolve-CafeImmutableGitHubHomeController -Version $candidateVersion -MinimumControllerVersion $HighWaterControllerVersion -WithMaintenanceHelper:$WithMaintenanceHelper}
 }
 Export-ModuleMember -Function Resolve-CafeImmutableGitHubRuntime,Find-CafeGitHubHomeUpdate,Find-CafeGitHubCoreUpdate,Find-CafeGitHubStarterUpdate,Resolve-CafeImmutableGitHubHomeController,Find-CafeImmutableGitHubHomeControllerUpdate

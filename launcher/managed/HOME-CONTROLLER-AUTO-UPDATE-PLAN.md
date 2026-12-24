@@ -200,3 +200,68 @@ transaction with the existing verified local consent, observe actual fresh
 candidate health or exact rollback, and finalize state while preserving prior
 controller high-water. That final adapter and live distribution are not
 implemented by this increment; no actual scheduler changes or process stops.
+
+## Phase 4: actual guarded tray transition and held review
+
+The actual HomeRemote tray now advertises a separate verified runtime protocol
+marker for controller maintenance. Older Home controllers and runtime
+packages remain compatible: no maintenance callback is supplied by default.
+When a future independently verified controller supplies the exact private
+Prepare/Commit callbacks, the tray's existing 15-second idle callback can
+consider the prepared request. It is separate from the ordinary runtime
+update and local Quit paths. It refuses runtime/controller review overlap,
+CS2, paused/not-ready/active jobs, disabled mode, unavailable desktop or
+activity locks, and combined ordinary/maintenance requests. Preparation
+must be quick/nonblocking when unarmed and can only return an exact unique
+ticket while both actual tray idle file fences are held. The tray marks
+quitting under the same worker synchronization gate. After its worker
+really drains and the owner mutex remains held, it can invoke the distinct
+maintenance acknowledgment once. A manual Quit/Off race, active job,
+failed drain, missing owner mutex or changed CS2/desktop refuses the
+acknowledgment. This new protocol result is distinguished from ordinary
+Quit and runtime-yield by the native controller. The current controller
+does not supply the callbacks, so this change alone cannot start or stop
+an agent or launch any helper.
+
+The new private held-review module separately verifies current controller
+image + current proof; current separately attested helper + current helper
+proof; candidate controller + candidate proof; candidate helper + candidate
+helper proof. It binds each pair to its own exact Home build tag, source
+digest and fixed workflow, and requires independently pinned verifier/root.
+The current helper hashes must come from a separate authenticated binding,
+not the candidate or mutable metadata. Never run the candidate helper
+before its controller has become confirmed active. Candidate review files
+are exact four-asset inventory, fixed local directory, pinned metadata
+byte lengths and hashes. Current proof is checked against the exact held
+installed executable digest. All subject/proof files remain held read-only
+until explicit disposal; all handles release on rejection. The new optional
+four-asset locator preserves the earlier two-asset controller review
+contract. This is a review route only; a successful return is explicitly
+NOT activation authority. It does not download from GitHub or install
+anything and does not implicitly migrate the protected current helper
+binding.
+
+Native disposable fixtures exercise the actual tray transition functions
+under real Windows idle file locks: ordinary Quit never prepares or commits
+a controller request, job/CS2 prevent preparation, correct ticket requires
+real lock ownership, worker not drained and ordinary Quit/Off race reject,
+successful drain calls the acknowledgment once only. Separate held-review
+fixture has real Windows subject/proof file leases, four distinct source-
+bound verifier invocations and subject substitution/refusal/mutation tests;
+the independent verifier itself is explicitly mocked and no online proof
+is claimed. Existing controller native host, sign-in transaction and local
+Quit tests also pass. No actual scheduler task is modified or tested here.
+
+The genuine production-native adapter still needs: migrate owner/pair-bound
+current helper receipt under independently verified existing controller
+installation/StageAndCheck; acquire exact current helper from its own
+immutable release (review-only helper currently cannot activate); retain
+native process and parent/worker-image witnesses across the explicit
+acknowledgment; authenticate Ready exact task and original exit; claim once;
+invoke the existing strict StageAndCheck transaction using verified embedded
+installer dependency closure; confirm exact candidate health or restore prior
+and finalize the protected controller/next-helper identity atomically.
+No code currently opens the helper's activation path: it deliberately
+returns 78. Do not claim real end-to-end scheduler success or rollout. No
+live consent, task, release channel, pairing, controller or agent is
+modified by these source increments.
