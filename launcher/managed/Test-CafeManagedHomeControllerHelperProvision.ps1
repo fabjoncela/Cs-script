@@ -113,6 +113,13 @@ try{
                [IO.File]::Exists($journal) -or -not [IO.File]::Exists($history)){throw 'Interrupted exact image swap not recovered.'}
         }finally{$nextLease.Dispose()}
     } $root $lock $image $helper $digest $owner $pair $bytes $build.Sha256
+    # The actual first-enrollment entry refuses a review-only helper
+    # before any installed local state lookup, despite exact helper digest.
+    $installer=Join-Path $PSScriptRoot 'Install-CafeCurrentControllerHelperEnrollment.ps1'
+    $args=@{PairedUserSid=$owner;IndependentControllerSha256=$digest;ControllerVersion='2026.12.24.16';ApprovedControllerSource=('b'*40);
+        IndependentProofDirectory=(Split-Path $build.Executable);ControllerProofSha256=('c'*64);HelperSha256=$build.Sha256;HelperProofSha256=('d'*64);
+        ExplicitConsent=$true;VerifyOnly=$true;Confirm=$false}
+    if((& $installer @args) -cne 'HelperActivationCapabilityMissing'){throw 'Actual enrollment entry did not reject review-only helper before installed state lookup.'}
     # Actual cross-scope supplier with an empty worker offer refuses without
     # touching task/process/network. Control Center's exact local binding
     # blocks automatic replacement until its rebind transaction is audited.
@@ -139,7 +146,7 @@ try{
     }finally{$worker.Dispose()}
     try{if(-not $offer.Review.Handle.CanRead -or $offer.Review.Handle.CanWrite){throw 'Worker review handle transfer unavailable.'}}
     finally{$offer.Review.Handle.Dispose()}
-    'PASS: native review-only helper has no activation capability; forged success cannot provision files or create launch intent. Scheduled network discovery refused before any request; exact protected post-confirm attempt found, changed gate/restored selection and missing assets rejected. Inert migration journal swaps exact bytes, is idempotent and recovers image-replaced/receipt-old crash point. Actual empty-offer supplier/ordinary Quit refused, existing Control Center binding blocks auto rebind, cross-worker held native stream survives disposal. No real helper run.'
+    'PASS: native review-only helper has no activation capability; forged success cannot provision files or create launch intent. Scheduled network discovery refused before any request; exact protected post-confirm attempt found, changed gate/restored selection and missing assets rejected. Inert migration journal swaps exact bytes, is idempotent and recovers image-replaced/receipt-old crash point. Actual empty-offer supplier/ordinary Quit refused, existing Control Center binding blocks auto rebind, cross-worker held native stream survives disposal. Actual first-enrollment entry fails closed with review-only helper before installed state lookup. No real helper run.'
 }finally{
     if($helper){$helper.Dispose()};if($image){$image.Dispose()};if($lock){$lock.Dispose()}
     $full=[IO.Path]::GetFullPath($area);$temp=[IO.Path]::GetFullPath([IO.Path]::GetTempPath()).TrimEnd('\')+'\'

@@ -24,7 +24,7 @@ function Test-CafeControllerMaintenanceHelperActivationCapability([byte[]]$Bytes
         }finally{$stream.Dispose()}
     }catch{return $false}
 }
-function Open-CafeCurrentControllerHelperProof([string]$Root,[IO.FileStream]$Lock,$Boot,[string]$Pair,[string]$Version,[string]$Source){
+function Open-CafeCurrentControllerHelperProof([string]$Root,[IO.FileStream]$Lock,$Boot,[string]$Pair,[string]$Version,[string]$Source,[string]$IndependentDirectory='', [hashtable]$IndependentPins){
     $handles=[Collections.Generic.List[IO.FileStream]]::new()
     $keep=$false
     try{
@@ -35,6 +35,10 @@ function Open-CafeCurrentControllerHelperProof([string]$Root,[IO.FileStream]$Loc
            $Source -cnotmatch '\A[a-f0-9]{40}\z' -or -not (& $Boot.StillOwnsRoute)){return 'CurrentControllerNotVerified'}
         $null=& $script:Core {param($v) Get-CafeManagedVersion $v} $Version
         $current=Join-Path $Root ('controller-maintenance-current\'+$Version)
+        if($IndependentDirectory){
+            if(-not $IndependentPins -or $IndependentPins.Count -ne 3){return 'CurrentHelperIndependentPinsRequired'}
+            $current=[IO.Path]::GetFullPath($IndependentDirectory)
+        }elseif($IndependentPins){return 'CurrentHelperIndependentPinsRequired'}
         & $script:Core {param($d) Assert-CafeManagedPath $d -Directory} $current
         $names=@('controller-proof.jsonl','CafeHomeControllerMaintenanceHelper.exe','controller-maintenance-helper-proof.jsonl')
         $actual=@([IO.Directory]::EnumerateFileSystemEntries($current)|ForEach-Object {[IO.Path]::GetFileName($_)})
@@ -44,7 +48,7 @@ function Open-CafeCurrentControllerHelperProof([string]$Root,[IO.FileStream]$Loc
         if($Boot.Record.verifierPath -ine (Join-Path $trust 'gh.exe') -or $Boot.Record.rootPath -ine (Join-Path $trust 'trusted-root.jsonl')){return 'CurrentHelperTrustRejected'}
         $policy=@{repository='fabjoncela/Cs-script';workflow='.github/workflows/cafe-managed-github-release.yml';sourceRef=('refs/tags/cafe-github-home-v'+$Version);sourceSha=$Source;signerSha=$Source}
         $checked=& $script:Proof {
-            param($r,$dir,$root,$trust,$policy,$leases)
+            param($r,$dir,$root,$trust,$policy,$leases,$pins)
             $null=Hold-CafeAttestedInput $r.verifierPath 'gh.exe' 128MB $r.verifier $leases
             $null=Hold-CafeAttestedInput $r.rootPath 'trusted-root.jsonl' 2MB $r.root $leases
             $sig=Get-AuthenticodeSignature -LiteralPath $r.verifierPath
@@ -59,13 +63,20 @@ function Open-CafeCurrentControllerHelperProof([string]$Root,[IO.FileStream]$Loc
                 $stream=[IO.FileStream]::new((Assert-CafeAttestedInput $path $name),'Open','Read','Read');$leases.Add($stream)
                 if($stream.Length -lt 1 -or $stream.Length -gt $spec[1]){throw 'Helper proof subject too large.'}
                 $files[$name]=$stream
+                if($pins){
+                    if($pins[$name] -cnotmatch '\A[a-f0-9]{64}\z'){throw 'Independent current helper pin required.'}
+                    $sha=[Security.Cryptography.SHA256]::Create()
+                    try{$digest=[BitConverter]::ToString($sha.ComputeHash($stream)).Replace('-','').ToLowerInvariant()}finally{$sha.Dispose()}
+                    if($digest -cne $pins[$name]){throw 'Independent helper pin changed.'}
+                    $stream.Position=0
+                }
             }
             if(-not(Invoke-CafeAttestationVerifier $r.verifierPath (Get-CafeAttestationArguments $policy $entry $r.rootPath $files['controller-proof.jsonl'].Name) $trust) -or
                -not(Invoke-CafeAttestationVerifier $r.verifierPath (Get-CafeAttestationArguments $policy $files['CafeHomeControllerMaintenanceHelper.exe'].Name $r.rootPath $files['controller-maintenance-helper-proof.jsonl'].Name) $trust)){
                 throw 'Independent current controller/helper GitHub proof refused.'
             }
             @{Controller=$controller;Files=$files}
-        } $Boot.Record $current $Root $trust $policy $handles
+        } $Boot.Record $current $Root $trust $policy $handles $IndependentPins
         $controllerBytes=& $script:Core {param($s) ,(Read-CafeManagedExactStream $s ([int]$s.Length))} $checked.Controller
         $checked.Controller.Position=0
         $controllerAssembly=[Reflection.Assembly]::ReflectionOnlyLoad($controllerBytes)
@@ -79,7 +90,7 @@ function Open-CafeCurrentControllerHelperProof([string]$Root,[IO.FileStream]$Loc
         $proof.Position=0
         $result=[pscustomobject]@{Status='CurrentControllerHelperProofVerifiedHeld';Owner=$Boot.Record.owner;Pair=$Pair;
             Version=$Version;SourceSha=$Source;ControllerSha256=$Boot.Record.controller;MaintenanceV2=$true;
-            HelperDigest=$helperDigest;HelperProofDigest=$proofDigest;ControllerLease=$checked.Controller;HelperLease=$helper;Handles=$handles}
+            HelperDigest=$helperDigest;HelperProofDigest=$proofDigest;ControllerLease=$checked.Controller;HelperLease=$helper;Handles=$handles;ProofDirectory=$current;ProofFiles=$checked.Files}
         $result|Add-Member ScriptMethod Dispose {foreach($h in $this.Handles){$h.Dispose()}}
         $keep=$true
         return $result
@@ -624,5 +635,53 @@ function Find-CafeScheduledControllerMigrationReview($Policy){
         $retain=$true
         return @{Status='ControllerHelperMigrationVerified';Current=$Policy.Current;Review=$held}
     }finally{if($held -and $held -isnot [string] -and -not $retain){$held.Dispose()}}
+}
+# Independent first-enrollment intake. The existing committed controller
+# has been independently authenticated by a trusted local caller. Do not
+# infer its semantic version from the runtime or from the helper package.
+function Initialize-CafeCurrentControllerFromIndependentInventory([string]$Root,[IO.FileStream]$Lock,$Boot,
+    [string]$Pair,[string]$Version,[string]$Source,[string]$IndependentDirectory,[hashtable]$IndependentPins,[scriptblock]$Gate,[switch]$VerifyOnly){
+    $verified=$null;$stage=$null
+    try{
+        $ok=& $Gate
+        if($ok -isnot [bool] -or -not $ok -or -not (& $Boot.StillOwnsRoute)){return 'HelperBindingNotAuthorized'}
+        $verified=Open-CafeCurrentControllerHelperProof $Root $Lock $Boot $Pair $Version $Source $IndependentDirectory $IndependentPins
+        if($verified -is [string] -or -not $verified -or $verified.Status -cne 'CurrentControllerHelperProofVerifiedHeld'){return 'HelperIndependentProofRejected'}
+        if($VerifyOnly){return 'CurrentHelperIndependentProofVerified'}
+        $parent=Join-Path $Root 'controller-maintenance-current'
+        $target=Join-Path $parent $Version
+        & $script:Core {param($p,$d) Assert-CafeManagedPath $p -Directory -MayBeMissing;Assert-CafeManagedPath $d -Directory -MayBeMissing} $parent $target
+        if([IO.Directory]::Exists($target)){return 'ExistingHelperBindingNeedsReview'}
+        foreach($leaf in @('github-home-controller-selection.v1','github-home-controller-helper-binding.v1','github-home-controller-intent.v1','github-home-controller-claim.v1','github-home-controller-helper-migration.v1')){
+            $path=Join-Path $Root $leaf
+            & $script:Core {param($p) Assert-CafeManagedPath $p -MayBeMissing} $path
+            if([IO.File]::Exists($path)){return 'ExistingHelperBindingNeedsReview'}
+        }
+        $null=[IO.Directory]::CreateDirectory($parent)
+        $stage=Join-Path $parent ('.enroll-'+[guid]::NewGuid().ToString('N'))
+        $null=[IO.Directory]::CreateDirectory($stage)
+        foreach($name in @('controller-proof.jsonl','CafeHomeControllerMaintenanceHelper.exe','controller-maintenance-helper-proof.jsonl')){
+            $stream=$verified.ProofFiles[$name]
+            $stream.Position=0
+            $bytes=& $script:Core {param($s) ,(Read-CafeManagedExactStream $s ([int]$s.Length))} $stream
+            $stream.Position=0
+            if((& $script:Core {param($b) Get-CafeManagedSHA $b} $bytes) -cne $IndependentPins[$name]){return 'HelperIndependentProofRejected'}
+            $writer=[IO.FileStream]::new((Join-Path $stage $name),'CreateNew','Write','None')
+            try{$writer.Write($bytes,0,$bytes.Length);$writer.Flush($true)}finally{$writer.Dispose()}
+        }
+        $ok=& $Gate
+        if($ok -isnot [bool] -or -not $ok -or -not (& $Boot.StillOwnsRoute)){return 'HelperBindingNotAuthorized'}
+        [IO.Directory]::Move($stage,$target);$stage=$null
+        return (Initialize-CafeCurrentControllerMaintenance $Root $Lock $Boot $verified $Gate)
+    }catch{return 'HelperBindingRecoveryRequired'}
+    finally{
+        if($verified -and $verified -isnot [string]){$verified.Dispose()}
+        if($stage -and [IO.Directory]::Exists($stage) -and [IO.Path]::GetFileName($stage) -cmatch '\A\.enroll-[a-f0-9]{32}\z'){
+            foreach($name in @('controller-proof.jsonl','CafeHomeControllerMaintenanceHelper.exe','controller-maintenance-helper-proof.jsonl')){
+                $p=Join-Path $stage $name;if([IO.File]::Exists($p)){[IO.File]::Delete($p)}
+            }
+            [IO.Directory]::Delete($stage,$false)
+        }
+    }
 }
 Export-ModuleMember -Function @()

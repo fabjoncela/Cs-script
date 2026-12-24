@@ -595,3 +595,19 @@ Retained native startup and review helper tests pass; changed protected
 digest blocks migration proof before verification. First independent
 bootstrap and genuine operational helper native task trial are still
 unimplemented release gates. No installed state or operational marker.
+
+First independent helper bootstrap source: verified local checkout entry
+Install-CafeCurrentControllerHelperEnrollment.ps1 requires independent
+current controller hash/version/source and exact separate controller proof,
+helper image and helper proof digests. Review-only helper is rejected before
+any installed state lookup. Positive route requires local standard owner,
+standing consent, exact committed current boot held, startup Enabled,
+Starter/Control Center guards, idle CS2/desktop and no live controller/helper.
+Independent verifier/root remain those of enrolled proof policy; exact
+controller and separate same-build helper proof must verify, capability must
+be operational. VerifyOnly performs no write; provisioning creates exact
+current proof inventory and protected helper selection/binding only after
+verified gate. Native exact review-helper negative test passed through actual
+bootstrap entry. No operational marker or positive installed task trial yet;
+existing Control Center binding deliberately blocks automatic activation
+until exact integrated rebind is implemented.
