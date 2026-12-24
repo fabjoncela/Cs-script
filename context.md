@@ -783,3 +783,21 @@ it is not a released or installed .24.8 feature.
 - **Startup performance:** [Managed Home .18 read-only checkpoint](launcher/managed/HOME-18-STARTUP-CHECKPOINT.md) records current fresh Agent, previous native dispatch stage values and an optional first-paint/profile-freshness measurement plan. There is no measured actual .18 UI first-paint or wall-clock startup yet. Keep proof/security before dispatch, pending edits safe and future pure-read worker optimization separate from release/maintenance changes.
 
 All component families remain distinct. Public Web Runner is not changed by these source/test activities. Preserve ASCII Cafe spelling.
+
+## Web Runner verified action handoff (source review)
+
+The public Web Runner's already verified, size-bounded immutable-release or
+GitHub Contents launcher bytes are the executable input. The action handoff
+retains the selected original launcher path under a read-share-only lease
+and compares it to those exact bytes, preserving the existing adjacent
+package files and CAFE_SCRIPT semantics. A changed cache file is refused,
+not fetched, retried, or selected again. The PowerShell action script derives
+only from the verified in-memory bytes with the Windows PowerShell UTF-8 BOM,
+uses a create-only temporary leaf, reopens and compares exact bytes and holds
+the script read lease through the child. Preflight failure precedes the
+existing action-may-have-run indicator. Native isolated tests cover verified
+raw/current/fallback selection, adjacent path and exact Unicode bytes,
+same-size source replacement, derived-file tamper and held write refusal.
+This is a source-only defensive review; existing public release selection,
+installer, updater and API behavior are unchanged. Requires a separately
+verified Web Runner build and release before it could affect installed PCs.
