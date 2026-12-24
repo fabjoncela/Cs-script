@@ -676,6 +676,66 @@ function Open-CafeCommittedGitHubHomeAtSignIn {
 }
 
 
+function Request-CafeCommittedGitHubHomeLocalStart {
+    [CmdletBinding(SupportsShouldProcess,ConfirmImpact='Medium')]
+    param([Parameter(Mandatory)][string]$PairedUserSid,
+          [Parameter(Mandatory)][ValidatePattern('\A[a-f0-9]{64}\z')][string]$AuthenticatedControllerSha256,
+          [Parameter(Mandatory)][switch]$ExplicitConsent)
+    # Trusted local callers only: the controller pin must come from independent
+    # approval, never from the current binary or an unverified status file.
+    if(-not $ExplicitConsent -or -not (Test-CafeHomeHandoffOwner $PairedUserSid) -or
+       $env:CAFE_LAUNCHER_TEST_MODE -ceq '1'){return 'ManagedStartNotAuthorized'}
+    if(-not $PSCmdlet.ShouldProcess('Verified Home sign-in task','Request local Cafe Home Agent start')){return 'ManagedStartNotAuthorized'}
+    $boot=$null;$fence=$null;$controller=$null
+    try{
+        $context=Get-CafeHomeSignInJournalContext
+        $fence=Enter-CafeManagedActivityFence -Root $context.Root
+        if(-not $fence -or -not (Test-CafeManagedCS2Idle) -or -not (Test-CafeGitHubHomeDesktopFree $context.Root) -or
+            (Get-Process -Name CafeManagedUpdateHost -ErrorAction SilentlyContinue)){return 'ManagedStartDeferred'}
+        $pair=Get-CafeGitHubHomeDesktopPair $context
+        $entry=Join-Path $context.Root 'entry\CafeManagedUpdateHost.exe'
+        & $script:Core {param($p) Assert-CafeManagedPath $p} $entry
+        $controller=[IO.FileStream]::new($entry,'Open','Read','Read')
+        if($controller.Length -lt 1 -or $controller.Length -gt 32MB){return 'ManagedStartNotAuthorized'}
+        $sha=[Security.Cryptography.SHA256]::Create()
+        try{$digest=[BitConverter]::ToString($sha.ComputeHash($controller)).Replace('-','').ToLowerInvariant()}
+        finally{$sha.Dispose()}
+        if($digest -cne $AuthenticatedControllerSha256){return 'ManagedStartNotAuthorized'}
+        $boot=Open-CafeCommittedGitHubHomeAtSignIn -PairedUserSid $PairedUserSid -AuthenticatedControllerSha256 $AuthenticatedControllerSha256 -InspectOnly
+        if($boot -is [string] -or $boot.Status -cne 'BootRuntimeVerifiedHeld' -or $boot.ControllerReview -or
+           -not (& $boot.StillOwnsRoute)){return 'ManagedStartNotAuthorized'}
+        $record=$boot.Record
+        $policy=@{Owner=$PairedUserSid;Version=$record.version;Controller=$AuthenticatedControllerSha256;Legacy=$record.legacy}
+        $journal=Read-CafeHomeSignInJournal $context $policy
+        $routes=New-CafeManagedHomeSignInTaskRoute -PairedUserSid $PairedUserSid -ApprovedLegacyArgumentsSha256 $record.legacy -AuthenticatedControllerSha256 $AuthenticatedControllerSha256 -ExplicitConsent
+        $again=Get-CafeGitHubHomeDesktopPair $context
+        if((Get-CafeHomeSignInPosition $routes $journal) -cne 'Managed' -or $again.PairTag -cne $pair.PairTag -or
+            $again.Origin -cne $pair.Origin -or -not (Test-CafeManagedCS2Idle)){return 'ManagedStartDeferred'}
+        # Release the boot/update leases before requesting the scheduler so
+        # the new normal controller can obtain them. Keep the exact approved
+        # controller image held across submission; native adapter verifies
+        # task owner/least privilege/exact snapshot/Ready state again.
+        $boot.Dispose();$boot=$null
+        $fence.Dispose();$fence=$null
+        $gate={
+            try{
+                $a=Get-CafeGitHubHomeDesktopPair $context
+                return ($a.PairTag -ceq $pair.PairTag -and $a.Origin -ceq $pair.Origin -and
+                    (Test-CafeManagedCS2Idle) -and (Test-CafeGitHubHomeDesktopFree $context.Root) -and
+                    (Get-CafeHomeSignInPosition $routes $journal) -ceq 'Managed')
+            }catch{return $false}
+        }
+        # Acceptance is deliberately not a claim of Agent readiness. The
+        # normal controller boot re-verifies the retained slot and route.
+        return (& $routes.RequestManagedStart $journal.after $gate)
+    }catch{return 'ManagedStartUnconfirmed'}
+    finally{
+        if($boot -and $boot -isnot [string]){$boot.Dispose()}
+        if($fence){$fence.Dispose()}
+        if($controller){$controller.Dispose()}
+    }
+}
+
 function Read-CafeVerifiedGitHubHomeTray($slot,[string]$ExpectedDirectory) {
     # Use the same exact verified entry before parking the old agent and at
     # subsequent sign-ins. A check-in probe alone cannot satisfy this gate.
@@ -3043,4 +3103,4 @@ function Start-CafeCommittedGitHubStarter([string]$Owner,[string]$Controller,[sw
     finally{if($lock){$lock.Dispose()};if($pairFile){$pairFile.Dispose()};if($held){$held.Dispose()};if($dispatch){$dispatch.Dispose()}}
 }
 
-Export-ModuleMember -Function Invoke-CafePublishedHomeSwitchAfterLocalQuit,Invoke-CafeGitHubHomeSignInRoute,Connect-CafePublishedHomeSignIn,Invoke-CafePublishedHomeFirstSwitch,Invoke-CafeVerifiedHomeCheckInProbe,Open-CafeCommittedGitHubHomeAtSignIn,Invoke-CafeCommittedGitHubHomeAtSignIn,Invoke-CafePublishedHomeControllerRebind,Request-CafeLocalHomeRollbackTrial,Invoke-CafeCommittedGitHubHomeDesktop,Install-CafeCommittedGitHubHomeDesktopShortcut,Test-CafeLocalControllerMaintenanceConsent,Set-CafeLocalControllerMaintenanceConsent
+Export-ModuleMember -Function Invoke-CafePublishedHomeSwitchAfterLocalQuit,Invoke-CafeGitHubHomeSignInRoute,Connect-CafePublishedHomeSignIn,Invoke-CafePublishedHomeFirstSwitch,Invoke-CafeVerifiedHomeCheckInProbe,Open-CafeCommittedGitHubHomeAtSignIn,Invoke-CafeCommittedGitHubHomeAtSignIn,Invoke-CafePublishedHomeControllerRebind,Request-CafeLocalHomeRollbackTrial,Invoke-CafeCommittedGitHubHomeDesktop,Install-CafeCommittedGitHubHomeDesktopShortcut,Test-CafeLocalControllerMaintenanceConsent,Set-CafeLocalControllerMaintenanceConsent,Request-CafeCommittedGitHubHomeLocalStart

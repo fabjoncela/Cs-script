@@ -230,6 +230,19 @@ $module=Import-Module (Join-Path $PSScriptRoot 'CafeManagedHomeSignInTaskRoute.p
     $lossOfEvidenceAfterWrite={param($a) ++$folder.Calls; $entry.Xml=$state.After; $entry.NativeLevel=1}
     Assert-Rejected {Update-CafeNativeSignInTask $folder $policy $state.After $sddl $absentBefore $lossOfEvidenceAfterWrite} 'A post-write level mismatch may not be reported as success.'
     Assert-True ($folder.Calls -eq 4) 'An uncertain write must not trigger a second mutation.'
+    $calls=[pscustomobject]@{Count=0}
+    $obs=[pscustomobject]@{Snapshot=$after;RunLevel=0;State=3}
+    $observe={$obs}
+    $run={param($expected) if($expected -cne $after){throw 'Wrong managed snapshot.'};$calls.Count++;return $true}
+    Assert-True ((Request-CafeExactManagedSignInStart $policy $after $observe $run {$true}) -ceq 'ManagedStartRequested') 'Exact Ready managed route should request once.'
+    Assert-True ($calls.Count -eq 1) 'One request only.'
+    $obs.State=4
+    Assert-True ((Request-CafeExactManagedSignInStart $policy $after $observe $run {$true}) -ceq 'ManagedStartRouteConflict') 'Running task refused.'
+    $obs.State=3
+    Assert-True ((Request-CafeExactManagedSignInStart $policy $after $observe $run {$false}) -ceq 'ManagedStartDeferred') 'Busy session refused.'
+    $obs.Snapshot=$before
+    Assert-True ((Request-CafeExactManagedSignInStart $policy $before $observe $run {$true}) -ceq 'ManagedStartRouteConflict') 'Legacy task refused.'
+    Assert-True ($calls.Count -eq 1) 'No request on rejected state.'
     Write-Output 'Home sign-in route fixture OK (preserve, apply/rollback, conflict and trust rejection). No task accessed.'
 }
 
