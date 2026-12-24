@@ -15011,111 +15011,111 @@ Complete-CafeTimingOperation -Id $script:DashboardLayoutTimingId -Outcome 'Succe
 
 $script:DashboardHelpersTimingId=Start-CafeTimingOperation -Type 'Local' -Name 'Dashboard helper setup' -Group Startup
 function New-Tile {
-    param([string]$Text,[int]$Index,[scriptblock]$Action,[switch]$Primary,[string]$EditProfile='')
-    $button=New-Object System.Windows.Forms.Button
-    $button.Text=if($EditProfile){"1.Apply $Text"}else{$Text}
-    Style-CafeButton -Button $button -Primary:$Primary
-    $actionToRun=$Action
-    if($EditProfile){
-        $selectedProfile=$EditProfile
-        $card=New-Object System.Windows.Forms.TableLayoutPanel
-        $card.Dock='Fill'
-        $card.ColumnCount=7
-        $card.RowCount=1
-        $profileColor=$script:DashboardPalette.RowBorder
-        $card.BackColor=$profileColor
-        $card.Padding=New-Object System.Windows.Forms.Padding(2)
-        $card.Tag=$selectedProfile
-        $card.Margin=New-Object System.Windows.Forms.Padding(3)
-        $roundedCard=$card
-        $card.Add_SizeChanged({Update-CafeDashboardRoundedRegion -Control $roundedCard -Radius 9}.GetNewClosure())
-        foreach($pct in @(24,20,20)){[void]$card.ColumnStyles.Add((New-Object System.Windows.Forms.ColumnStyle('Percent',$pct)))}
-        [void]$card.ColumnStyles.Add((New-Object System.Windows.Forms.ColumnStyle('Absolute',12)))
-        foreach($pct in @(14,22)){[void]$card.ColumnStyles.Add((New-Object System.Windows.Forms.ColumnStyle('Percent',$pct)))}
-        [void]$card.ColumnStyles.Add((New-Object System.Windows.Forms.ColumnStyle('Absolute',106)))
-        $button.Dock='Fill'
-        Style-CafeDashboardButton -Button $button -Primary
-        $button.Add_Click({
-            Update-SelectedProfileCard -Name $selectedProfile
-            Write-Log ('Clicked: Apply '+$selectedProfile)
-            try { & $actionToRun; Update-SelectedProfileCard -Name $selectedProfile }
-            catch { Write-Log ('Profile '+$selectedProfile+' failed: '+$_.Exception.Message) 'ERROR' }
-        }.GetNewClosure())
-        $card.Controls.Add($button,0,0)
-        $play=New-Object System.Windows.Forms.Button
-        $play.Text='3.Play + Settings'
-        Style-CafeDashboardButton -Button $play
-        $play.Dock='Fill'
-        $play.Add_Click({
-            Update-SelectedProfileCard -Name $selectedProfile
-            try { Start-CS2WithProfileCfg -ProfileName $selectedProfile; Update-SelectedProfileCard -Name $selectedProfile }
-            catch{Write-Log ('Play + Exec failed for '+$selectedProfile+': '+$_.Exception.Message) 'ERROR'}
-        }.GetNewClosure())
-        $card.Controls.Add($play,2,0)
-        $graphics=New-Object System.Windows.Forms.Button
-        $graphics.Text='2.Game Graphics'
-        Style-CafeDashboardButton -Button $graphics
-        $graphics.Dock='Fill'
-        $graphics.Add_Click({
-            Update-SelectedProfileCard -Name $selectedProfile
-            try { [void](Refresh-SelectedProfileCard -Name $selectedProfile); Invoke-GraphicsOnly -ModeName $selectedProfile }
-            catch{Write-Log ('Graphics failed for '+$selectedProfile+': '+$_.Exception.Message) 'ERROR'}
-        }.GetNewClosure())
-        $card.Controls.Add($graphics,1,0)
-        $edit=New-Object System.Windows.Forms.Button
-        $edit.Text=[string]([char]0x2699)+' Edit '+$selectedProfile
-        Style-CafeDashboardButton -Button $edit
-        $edit.Dock='Fill'
-        $edit.Add_Click({
-            Update-SelectedProfileCard -Name $selectedProfile
-            try{
-                Show-ProfileEditor -ProfileName $selectedProfile
-                Update-SelectedProfileCard -Name $selectedProfile
-            }catch{Write-Log ('Editor failed: '+$_.Exception.Message) 'ERROR'}
-        }.GetNewClosure())
-        $card.Controls.Add($edit,4,0)
-        $capture=New-Object System.Windows.Forms.Button
-        $capture.Text='Capture CS2'
-        Style-CafeDashboardButton -Button $capture
-        $capture.Dock='Fill'
-        $capture.Add_Click({
-            try{
-                Show-ProfileEditor -ProfileName $selectedProfile -CaptureOnOpen
-                Update-SelectedProfileCard -Name $selectedProfile
-            }catch{Write-Log ('Capture shortcut failed for '+$selectedProfile+': '+$_.Exception.Message) 'ERROR'}
-        }.GetNewClosure())
-        $card.Controls.Add($capture,5,0)
-        $logfc=New-Object System.Windows.Forms.Button
-        $logfc.Text='logfc'
-        $logfc.Tag=$selectedProfile
-        Style-CafeDashboardButton -Button $logfc
-        $logfc.Dock='Fill'
-        $logfc.Add_Click({param($sender,$eventArgs) Start-FaceitLogfc -ProfileName ([string]$sender.Tag) -Button $sender})
-        $card.Controls.Add($logfc,6,0)
-        $rowHover=New-Object System.Windows.Forms.Timer
-        $rowHover.Interval=80
-        $rowHover.Add_Tick({
-            if($card.IsDisposed){$rowHover.Stop();$rowHover.Dispose();return}
-            $pointer=$card.PointToClient([System.Windows.Forms.Cursor]::Position)
-            $inside=$card.ClientRectangle.Contains($pointer)
-            $dashboardInteractive=$script:DashboardWindowActive -and $form.Visible -and ($tabs.SelectedTab -eq $dashboard)
-            $desired=if($dashboardInteractive -and $inside){$script:DashboardPalette.RowBorderHover}else{$profileColor}
-            if($card.BackColor.ToArgb() -ne $desired.ToArgb()){$card.BackColor=$desired}
-        }.GetNewClosure())
-        $script:ProfileDashboardTimers[$selectedProfile]=$rowHover
-        $script:ProfileDashboardCards[$selectedProfile]=$card
-    }else{
-        $button.Add_Click({
-            Write-Log ('Clicked: '+$this.Text)
-            try { & $actionToRun }
-            catch {
-                Write-Log ('Button error: '+$_.Exception.Message) 'ERROR'
-                [void][System.Windows.Forms.MessageBox]::Show($_.Exception.Message,'CafeLauncher','OK','Warning')
-            }
-        }.GetNewClosure())
-        $button.Size=New-Object System.Drawing.Size(198,58)
-        $toolsFlow.Controls.Add($button)
-    }
+	param([string]$Text,[int]$Index,[scriptblock]$Action,[switch]$Primary,[string]$EditProfile='')
+	$button=New-Object System.Windows.Forms.Button
+	$button.Text=if($EditProfile){"1.Apply $Text"}else{$Text}
+	Style-CafeButton -Button $button -Primary:$Primary
+	$actionToRun=$Action
+	if($EditProfile){
+		$selectedProfile=$EditProfile
+		$card=New-Object System.Windows.Forms.TableLayoutPanel
+		$card.Dock='Fill'
+		$card.ColumnCount=7
+		$card.RowCount=1
+		$profileColor=$script:DashboardPalette.RowBorder
+		$card.BackColor=$profileColor
+		$card.Padding=New-Object System.Windows.Forms.Padding(2)
+		$card.Tag=$selectedProfile
+		$card.Margin=New-Object System.Windows.Forms.Padding(3)
+		$roundedCard=$card
+		$card.Add_SizeChanged({Update-CafeDashboardRoundedRegion -Control $roundedCard -Radius 9}.GetNewClosure())
+		foreach($pct in @(24,20,20)){[void]$card.ColumnStyles.Add((New-Object System.Windows.Forms.ColumnStyle('Percent',$pct)))}
+		[void]$card.ColumnStyles.Add((New-Object System.Windows.Forms.ColumnStyle('Absolute',12)))
+		foreach($pct in @(14,22)){[void]$card.ColumnStyles.Add((New-Object System.Windows.Forms.ColumnStyle('Percent',$pct)))}
+		[void]$card.ColumnStyles.Add((New-Object System.Windows.Forms.ColumnStyle('Absolute',106)))
+		$button.Dock='Fill'
+		Style-CafeDashboardButton -Button $button -Primary
+		$button.Add_Click({
+			Update-SelectedProfileCard -Name $selectedProfile
+			Write-Log ('Clicked: Apply '+$selectedProfile)
+			try { & $actionToRun; Update-SelectedProfileCard -Name $selectedProfile }
+			catch { Write-Log ('Profile '+$selectedProfile+' failed: '+$_.Exception.Message) 'ERROR' }
+		}.GetNewClosure())
+		$card.Controls.Add($button,0,0)
+		$play=New-Object System.Windows.Forms.Button
+		$play.Text='3.Play + Settings'
+		Style-CafeDashboardButton -Button $play
+		$play.Dock='Fill'
+		$play.Add_Click({
+			Update-SelectedProfileCard -Name $selectedProfile
+			try { Start-CS2WithProfileCfg -ProfileName $selectedProfile; Update-SelectedProfileCard -Name $selectedProfile }
+			catch{Write-Log ('Play + Exec failed for '+$selectedProfile+': '+$_.Exception.Message) 'ERROR'}
+		}.GetNewClosure())
+		$card.Controls.Add($play,2,0)
+		$graphics=New-Object System.Windows.Forms.Button
+		$graphics.Text='2.Game Graphics'
+		Style-CafeDashboardButton -Button $graphics
+		$graphics.Dock='Fill'
+		$graphics.Add_Click({
+			Update-SelectedProfileCard -Name $selectedProfile
+			try { [void](Refresh-SelectedProfileCard -Name $selectedProfile); Invoke-GraphicsOnly -ModeName $selectedProfile }
+			catch{Write-Log ('Graphics failed for '+$selectedProfile+': '+$_.Exception.Message) 'ERROR'}
+		}.GetNewClosure())
+		$card.Controls.Add($graphics,1,0)
+		$edit=New-Object System.Windows.Forms.Button
+		$edit.Text=[string]([char]0x2699)+' Edit '+$selectedProfile
+		Style-CafeDashboardButton -Button $edit
+		$edit.Dock='Fill'
+		$edit.Add_Click({
+			Update-SelectedProfileCard -Name $selectedProfile
+			try{
+				Show-ProfileEditor -ProfileName $selectedProfile
+				Update-SelectedProfileCard -Name $selectedProfile
+			}catch{Write-Log ('Editor failed: '+$_.Exception.Message) 'ERROR'}
+		}.GetNewClosure())
+		$card.Controls.Add($edit,4,0)
+		$capture=New-Object System.Windows.Forms.Button
+		$capture.Text='Capture CS2'
+		Style-CafeDashboardButton -Button $capture
+		$capture.Dock='Fill'
+		$capture.Add_Click({
+			try{
+				Show-ProfileEditor -ProfileName $selectedProfile -CaptureOnOpen
+				Update-SelectedProfileCard -Name $selectedProfile
+			}catch{Write-Log ('Capture shortcut failed for '+$selectedProfile+': '+$_.Exception.Message) 'ERROR'}
+		}.GetNewClosure())
+		$card.Controls.Add($capture,5,0)
+		$logfc=New-Object System.Windows.Forms.Button
+		$logfc.Text='logfc'
+		$logfc.Tag=$selectedProfile
+		Style-CafeDashboardButton -Button $logfc
+		$logfc.Dock='Fill'
+		$logfc.Add_Click({param($sender,$eventArgs) Start-FaceitLogfc -ProfileName ([string]$sender.Tag) -Button $sender})
+		$card.Controls.Add($logfc,6,0)
+		$rowHover=New-Object System.Windows.Forms.Timer
+		$rowHover.Interval=80
+		$rowHover.Add_Tick({
+			if($card.IsDisposed){$rowHover.Stop();$rowHover.Dispose();return}
+			$pointer=$card.PointToClient([System.Windows.Forms.Cursor]::Position)
+			$inside=$card.ClientRectangle.Contains($pointer)
+			$dashboardInteractive=$script:DashboardWindowActive -and $form.Visible -and ($tabs.SelectedTab -eq $dashboard)
+			$desired=if($dashboardInteractive -and $inside){$script:DashboardPalette.RowBorderHover}else{$profileColor}
+			if($card.BackColor.ToArgb() -ne $desired.ToArgb()){$card.BackColor=$desired}
+		}.GetNewClosure())
+		$script:ProfileDashboardTimers[$selectedProfile]=$rowHover
+		$script:ProfileDashboardCards[$selectedProfile]=$card
+	}else{
+		$button.Add_Click({
+			Write-Log ('Clicked: '+$this.Text)
+			try { & $actionToRun }
+			catch {
+				Write-Log ('Button error: '+$_.Exception.Message) 'ERROR'
+				[void][System.Windows.Forms.MessageBox]::Show($_.Exception.Message,'CafeLauncher','OK','Warning')
+			}
+		}.GetNewClosure())
+		$button.Size=New-Object System.Drawing.Size(198,58)
+		$toolsFlow.Controls.Add($button)
+	}
 }
 function Set-ProfileDashboardPage {
     param([int]$PageIndex)
@@ -15143,75 +15143,75 @@ function Set-ProfileDashboardPage {
     }finally{$profilesGrid.ResumeLayout($true)}
 }
 function Show-CafeStartupApiTimings {
-    $dialog=New-Object System.Windows.Forms.Form
-    $dialog.Text='Startup & API Timings'
-    $dialog.StartPosition='CenterParent'
-    $dialog.Size=New-Object System.Drawing.Size(1040,590)
-    $dialog.MinimumSize=New-Object System.Drawing.Size(860,420)
-    $dialog.BackColor=$BG
-    $dialog.ForeColor=$WHITE
-    $layout=New-Object System.Windows.Forms.TableLayoutPanel
-    $layout.Dock='Fill'
-    $layout.ColumnCount=1
-    $layout.RowCount=3
-    $layout.Padding=New-Object System.Windows.Forms.Padding(14)
-    [void]$layout.RowStyles.Add((New-Object System.Windows.Forms.RowStyle('Absolute',64)))
-    [void]$layout.RowStyles.Add((New-Object System.Windows.Forms.RowStyle('Absolute',42)))
-    [void]$layout.RowStyles.Add((New-Object System.Windows.Forms.RowStyle('Percent',100)))
-    $dialog.Controls.Add($layout)
-    $header=New-Object System.Windows.Forms.Label
-    $header.Dock='Fill'
-    $header.ForeColor=$MUTED
-    $header.Font=New-Object System.Drawing.Font('Segoe UI',9)
-    $header.TextAlign='MiddleLeft'
-    $layout.Controls.Add($header,0,0)
-    $refresh=New-Object System.Windows.Forms.Button
-    $refresh.Text='Refresh timings'
-    Style-CafeButton -Button $refresh
-    $refresh.Dock='Right'
-    $refresh.Width=150
-    $layout.Controls.Add($refresh,0,1)
-    $list=New-Object System.Windows.Forms.ListView
-    $list.Dock='Fill'
-    $list.View='Details'
-    $list.FullRowSelect=$true
-    $list.GridLines=$true
-    $list.HideSelection=$false
-    $list.BackColor=[System.Drawing.Color]::FromArgb(12,15,20)
-    $list.ForeColor=$WHITE
-    $list.Font=New-Object System.Drawing.Font('Segoe UI',9)
-    foreach($column in @(@('Group',72),@('Type',76),@('Operation',210),@('Host / path',260),@('Start (ms)',90),@('Elapsed (ms)',100),@('Outcome / HTTP',130))){
-        [void]$list.Columns.Add([string]$column[0],[int]$column[1])
-    }
-    $layout.Controls.Add($list,0,2)
-    $loadRows={
-        $list.BeginUpdate()
-        try{
-            $list.Items.Clear()
-            foreach($entry in [CafeTimingTrace]::Snapshot()){
-                $httpText=if($entry.HttpStatus){'HTTP '+$entry.HttpStatus}else{''}
-                $outcomeText=[string]$entry.Outcome
-                if($httpText){$outcomeText+=' / '+$httpText}
-                $item=New-Object System.Windows.Forms.ListViewItem([string]$entry.Group)
-                [void]$item.SubItems.Add([string]$entry.Type)
-                [void]$item.SubItems.Add([string]$entry.Name)
-                [void]$item.SubItems.Add([string]$entry.HostPath)
-                [void]$item.SubItems.Add($entry.StartOffsetMs.ToString('N1'))
-                [void]$item.SubItems.Add($entry.ElapsedMs.ToString('N1'))
-                [void]$item.SubItems.Add($outcomeText)
-                [void]$list.Items.Add($item)
-            }
-            $ready=[CafeTimingTrace]::DashboardReadyMs
-            $total=[CafeTimingTrace]::StartupElapsedMs
-            $readyText=if($null -eq $ready){'pending'}else{([double]$ready).ToString('N1')+' ms'}
-            $state=if([CafeTimingTrace]::StartupIsComplete){'complete'}else{'in progress'}
-            $header.Text=('First dashboard paint: '+$readyText+'    |    Startup checks: '+([double]$total).ToString('N1')+' ms ('+$state+')    |    App-observed wait time; overlapping requests are shown individually. Latest 500 operations.')
-        }finally{$list.EndUpdate()}
-    }.GetNewClosure()
-    $refresh.Add_Click($loadRows)
-    & $loadRows
-    [void]$dialog.ShowDialog($form)
-    $dialog.Dispose()
+	$dialog=New-Object System.Windows.Forms.Form
+	$dialog.Text='Startup & API Timings'
+	$dialog.StartPosition='CenterParent'
+	$dialog.Size=New-Object System.Drawing.Size(1040,590)
+	$dialog.MinimumSize=New-Object System.Drawing.Size(860,420)
+	$dialog.BackColor=$BG
+	$dialog.ForeColor=$WHITE
+	$layout=New-Object System.Windows.Forms.TableLayoutPanel
+	$layout.Dock='Fill'
+	$layout.ColumnCount=1
+	$layout.RowCount=3
+	$layout.Padding=New-Object System.Windows.Forms.Padding(14)
+	[void]$layout.RowStyles.Add((New-Object System.Windows.Forms.RowStyle('Absolute',64)))
+	[void]$layout.RowStyles.Add((New-Object System.Windows.Forms.RowStyle('Absolute',42)))
+	[void]$layout.RowStyles.Add((New-Object System.Windows.Forms.RowStyle('Percent',100)))
+	$dialog.Controls.Add($layout)
+	$header=New-Object System.Windows.Forms.Label
+	$header.Dock='Fill'
+	$header.ForeColor=$MUTED
+	$header.Font=New-Object System.Drawing.Font('Segoe UI',9)
+	$header.TextAlign='MiddleLeft'
+	$layout.Controls.Add($header,0,0)
+	$refresh=New-Object System.Windows.Forms.Button
+	$refresh.Text='Refresh timings'
+	Style-CafeButton -Button $refresh
+	$refresh.Dock='Right'
+	$refresh.Width=150
+	$layout.Controls.Add($refresh,0,1)
+	$list=New-Object System.Windows.Forms.ListView
+	$list.Dock='Fill'
+	$list.View='Details'
+	$list.FullRowSelect=$true
+	$list.GridLines=$true
+	$list.HideSelection=$false
+	$list.BackColor=[System.Drawing.Color]::FromArgb(12,15,20)
+	$list.ForeColor=$WHITE
+	$list.Font=New-Object System.Drawing.Font('Segoe UI',9)
+	foreach($column in @(@('Group',72),@('Type',76),@('Operation',210),@('Host / path',260),@('Start (ms)',90),@('Elapsed (ms)',100),@('Outcome / HTTP',130))){
+		[void]$list.Columns.Add([string]$column[0],[int]$column[1])
+	}
+	$layout.Controls.Add($list,0,2)
+	$loadRows={
+		$list.BeginUpdate()
+		try{
+			$list.Items.Clear()
+			foreach($entry in [CafeTimingTrace]::Snapshot()){
+				$httpText=if($entry.HttpStatus){'HTTP '+$entry.HttpStatus}else{''}
+				$outcomeText=[string]$entry.Outcome
+				if($httpText){$outcomeText+=' / '+$httpText}
+				$item=New-Object System.Windows.Forms.ListViewItem([string]$entry.Group)
+				[void]$item.SubItems.Add([string]$entry.Type)
+				[void]$item.SubItems.Add([string]$entry.Name)
+				[void]$item.SubItems.Add([string]$entry.HostPath)
+				[void]$item.SubItems.Add($entry.StartOffsetMs.ToString('N1'))
+				[void]$item.SubItems.Add($entry.ElapsedMs.ToString('N1'))
+				[void]$item.SubItems.Add($outcomeText)
+				[void]$list.Items.Add($item)
+			}
+			$ready=[CafeTimingTrace]::DashboardReadyMs
+			$total=[CafeTimingTrace]::StartupElapsedMs
+			$readyText=if($null -eq $ready){'pending'}else{([double]$ready).ToString('N1')+' ms'}
+			$state=if([CafeTimingTrace]::StartupIsComplete){'complete'}else{'in progress'}
+			$header.Text=('First dashboard paint: '+$readyText+'    |    Startup checks: '+([double]$total).ToString('N1')+' ms ('+$state+')    |    App-observed wait time; overlapping requests are shown individually. Latest 500 operations.')
+		}finally{$list.EndUpdate()}
+	}.GetNewClosure()
+	$refresh.Add_Click($loadRows)
+	& $loadRows
+	[void]$dialog.ShowDialog($form)
+	$dialog.Dispose()
 }
 Complete-CafeTimingOperation -Id $script:DashboardHelpersTimingId -Outcome 'Success'
 
