@@ -112,7 +112,7 @@ public static class CafeHostedCoreUiFixture {
             Start-Sleep -Milliseconds 200
         }
         return ('ObserverTimeout-'+[int]$ownerSeen+'-'+[int]$parentSeen+'-'+[int]$childSeen+'-'+[int]$windowSeen+'-'+[int]$requested+'-'+[int]$confirmed+'-'+[int]$outcome)
-    } -ArgumentList $ExpectedBat,$OwnerSid,[bool]$Manual
+    } -ArgumentList $ExpectedBat,$OwnerSid,([bool]$Manual)
 }
 function Write-HostedCoreFailureMarkerSafe($Record){
     $type=$Record.Exception.GetType().Name
