@@ -270,6 +270,10 @@ class GitHub:
         rows = []
         for page in range(1, 21):
             data = self.get(endpoint + "?" + urllib.parse.urlencode(dict(query, per_page=100, page=page)))
+            if field is not None and type(data.get("total_count")) is int and data["total_count"] > 1000:
+                # GitHub search caps filtered run inventories at 1,000 results.
+                # Never interpret a truncated history as absence of a prior run.
+                raise ValueError("GitHub inventory exceeds filtered search bound")
             batch = data if field is None else data[field]
             if not isinstance(batch, list) or len(batch) > 100:
                 raise ValueError("Invalid bounded GitHub inventory")
