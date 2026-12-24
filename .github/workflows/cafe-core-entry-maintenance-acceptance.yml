@@ -54,6 +54,7 @@ jobs:
           [[ "$OLD_SOURCE" =~ ^[a-f0-9]{40}$ && "$NEW_SOURCE" =~ ^[a-f0-9]{40}$ ]]
           [[ "$NEW_RUN" =~ ^[1-9][0-9]{0,19}$ && "$ARTIFACT_ID" =~ ^[1-9][0-9]{0,19}$ ]]
           [[ "$ARTIFACT_SHA" =~ ^[a-f0-9]{64}$ && "$SETUP_SHA" =~ ^[a-f0-9]{64}$ ]]
+          test "$OLD_SOURCE" = "9d8281df616ec13e469eecd5aeff0606e859205e"
           git merge-base --is-ancestor "$OLD_SOURCE" HEAD
           git merge-base --is-ancestor "$NEW_SOURCE" HEAD
           test "$(git rev-parse 'refs/tags/cafe-github-core-v2026.12.24.5^{}')" = "$OLD_SOURCE"
@@ -120,6 +121,13 @@ jobs:
             @{Dir='setup-public';Tag='cafe-github-core-setup-v2026.12.24.5';Assets=@{'cafe-core-setup.zip'=2MB;'core-setup-proof.jsonl'=4MB}},
             @{Dir='runtime-public';Tag='cafe-github-core-v2026.12.24.5';Assets=@{'cafe-core-runtime.manifest.json'=8KB;'cafe-core-runtime.zip'=16MB;'runtime-proof.jsonl'=4MB}}
           )
+          $approvedOld=@{
+            'cafe-core-setup.zip'='c62942f72796bf61772361a12cfe04af5c747ba86e37613c171e001de6db4baf'
+            'core-setup-proof.jsonl'='8b2183d37c940cdbbd2d4916e3a3ae31e255036cc22b2cdf73d92c6d95cc72c1'
+            'cafe-core-runtime.manifest.json'='35347fcb3ca6ebfefacb72a640d28968032ed0871d2b1cec35374415b6538e2b'
+            'cafe-core-runtime.zip'='f52f4d1297bdf8cb8135ef25fdb002bfa955a6e61168e83d4d2e5fdd757a1b05'
+            'runtime-proof.jsonl'='d21e063af619073a2e3bca1c575e7106961da42fd5fc69f9b0ec96ec9cf4525d'
+          }
           foreach($batch in $batches){
             $raw=& gh api --hostname github.com "repos/fabjoncela/Cs-script/releases/tags/$($batch.Tag)"
             if($LASTEXITCODE){throw 'Could not verify prior immutable release.'}
@@ -128,7 +136,7 @@ jobs:
             $null=New-Item -ItemType Directory -Path $batch.Dir
             foreach($name in $batch.Assets.Keys){
               $asset=@($record.assets|Where-Object {$_.name -ceq $name});$path=Join-Path $batch.Dir $name
-              if($asset.Count -ne 1 -or $asset[0].digest -cnotmatch '\Asha256:[a-f0-9]{64}\z' -or $asset[0].state -cne 'uploaded' -or $asset[0].size -lt 1 -or $asset[0].size -gt $batch.Assets[$name]){throw 'Unexpected prior asset.'}
+              if($asset.Count -ne 1 -or $asset[0].digest -cne ('sha256:'+$approvedOld[$name]) -or $asset[0].state -cne 'uploaded' -or $asset[0].size -lt 1 -or $asset[0].size -gt $batch.Assets[$name]){throw 'Unexpected prior asset.'}
               & curl.exe --disable --silent --show-error --fail --location --max-redirs 3 --proto '=https' --proto-redir '=https' --max-time 60 --max-filesize $batch.Assets[$name] --output $path "$base/$($batch.Tag)/$name"
               $digest=(Get-FileHash -LiteralPath $path).Hash.ToLowerInvariant()
               if($LASTEXITCODE -or $digest -cne $asset[0].digest.Substring(7) -or ([IO.FileInfo]::new($path)).Length -ne $asset[0].size){throw 'Prior immutable asset mismatch.'}
