@@ -117,6 +117,31 @@ Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'Get-HostedCoreBootstrapDiagnost
 
 $protectedTasks=@('CafeLauncherHomeRemote','CafeLauncherHomeManagedUpdate')
 if(@(Get-ScheduledTask|Where-Object {$_.TaskName -cin $protectedTasks}).Count){throw 'Unexpected Home task in clean hosted VM.'}
+function Read-HostedBackgroundObserverPhase([string]$Name){
+    # This is the exact newly created disposable hosted Windows profile, not
+    # the current runner account. Read only its one fixed test trace.
+    if($Name -cnotmatch '\ACafeCoreTest[a-f0-9]{8}\z'){return ''}
+    try{
+        $local=Join-Path ($env:SystemDrive+'\Users') ($Name+'\AppData\Local')
+        for($check=$local;$check;$check=[IO.Path]::GetDirectoryName($check)){
+            if(([IO.File]::GetAttributes($check) -band [IO.FileAttributes]::ReparsePoint)){return ''}
+        }
+        $scratch=@([IO.Directory]::GetDirectories($local,'CafeCoreBackgroundFixture-*')|Where-Object {[IO.Path]::GetFileName($_) -cmatch '\ACafeCoreBackgroundFixture-[a-f0-9]{32}\z'})
+        if($scratch.Count -ne 1 -or ([IO.File]::GetAttributes($scratch[0]) -band [IO.FileAttributes]::ReparsePoint)){return ''}
+        $trace=Join-Path $scratch[0] 'background-current-window-seen.flag.trace'
+        if(([IO.File]::GetAttributes($trace) -band [IO.FileAttributes]::ReparsePoint)){return ''}
+        $file=[IO.FileStream]::new($trace,'Open','Read','ReadWrite')
+        try{
+            if($file.Length -lt 1 -or $file.Length -gt 4096){return ''}
+            $reader=[IO.StreamReader]::new($file,[Text.Encoding]::ASCII,$false,1024,$true)
+            try{$rows=$reader.ReadToEnd() -split '\r?\n'}finally{$reader.Dispose()}
+        }finally{$file.Dispose()}
+        $allowed=@('ObserverStart','RootObserved','PendingSeen','OfferClickPosted','ConsentDialogSeen','OwnedErrorDialogSeen','YesPosted','NoPosted','ChildExit43','UnexpectedExit','ClosingRoot','RootClosed','ObserverTimeout','CleanupModalCancel','CleanupRootClose','CleanupUnconfirmed','CleanupExited')
+        $last=@($rows|Where-Object {$_ -cin $allowed}|Select-Object -Last 4)
+        if($last.Count){return ($last -join ',')}
+    }catch{}
+    return ''
+}
 $name='CafeCoreTest'+[guid]::NewGuid().ToString('N').Substring(0,8)
 $secret=ConvertTo-SecureString ('Cfe!'+[guid]::NewGuid().ToString('N')+'6Z') -AsPlainText -Force
 $child=$null
@@ -165,7 +190,13 @@ try{
         $safe=[Collections.Generic.List[string]]::new()
         $elapsed=[Diagnostics.Stopwatch]::StartNew()
         $line=$worker.StandardOutput.ReadLineAsync()
+        $traceClock=[Diagnostics.Stopwatch]::StartNew();$lastTrace=''
         while($elapsed.Elapsed.TotalSeconds -lt $(if($Scenario -ceq 'EntryMaintenance' -or $background){600}else{420})){
+            if($background -and $traceClock.ElapsedMilliseconds -ge 3000){
+                $traceClock.Restart()
+                $phase=Read-HostedBackgroundObserverPhase $name
+                if($phase -and $phase -cne $lastTrace){Write-Host ('PHASE: background observer '+$phase);$lastTrace=$phase}
+            }
             if(-not $line.Wait(250)){
                 if($worker.HasExited){break}
                 continue
