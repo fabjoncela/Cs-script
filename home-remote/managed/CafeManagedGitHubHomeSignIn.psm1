@@ -1268,6 +1268,15 @@ function Invoke-CafeGitHubHomeTrayFromVerifiedBoot($Boot) {
             if($code -cin @('CallbackNotInvoked','CallbackDispatched','CallbackEntered','TrialEvidenceMismatch',
                 'FinalizationRejected','Confirmed','ConfirmationException','CallbackNonBoolean','CallbackInvocationException')){
                 Write-CafeHomeControllerMaintenanceDiagnostic $diagnosticContext HomeSignIn MaintenanceOutcome $code
+                $detail=$Boot.UpdateTrial.MaintenanceDiagnostic
+                if($detail.Phase -cin @('NotStarted','TrialEvidence','InvokeFinalizer','Handoff','HandoffLost','Route','StartupRouteChanged','HandoffPending',
+                    'ReadReview','ReviewChanged','VerifyReviewFiles','ReviewedFilesOrPairChanged','ArchivePath','FinalRouteAndPair','FinalRouteOrPairChanged','ArchiveMove','ArchiveCommitted')){
+                    Write-CafeHomeControllerMaintenanceDiagnostic $diagnosticContext HomeSignIn MaintenancePhase $detail.Phase
+                }
+                if($detail.ExceptionType -cmatch '\A[A-Za-z0-9_.-]{1,100}\z' -and $detail.ExceptionCategory -cmatch '\A[A-Za-z]{1,40}\z'){
+                    Write-CafeHomeControllerMaintenanceDiagnostic $diagnosticContext HomeSignIn MaintenanceExceptionType $detail.ExceptionType
+                    Write-CafeHomeControllerMaintenanceDiagnostic $diagnosticContext HomeSignIn MaintenanceExceptionCategory $detail.ExceptionCategory
+                }
             }
         }
         if($result -is [string]){
@@ -1854,65 +1863,80 @@ function Test-CafeControllerMaintenanceMatch($Context,$Review,[string]$ObservedR
     return $true
 }
 
-function Complete-CafeControllerMaintenance($Context,$Review,[string]$Route,[string]$Controller,[scriptblock]$StillOwns,[IO.FileStream]$Lock) {
+function Complete-CafeControllerMaintenance($Context,$Review,[string]$Route,[string]$Controller,[scriptblock]$StillOwns,[IO.FileStream]$Lock,$Diagnostic) {
+    # Keep the precise failing stage in shared state. Emit only from the
+    # controller after the tray returns; logging cannot break finalization.
+    $Diagnostic.Phase='Handoff'
     $v2=Join-Path $Context.Root 'github-home-controller-rebind.v2'
     $marker=Join-Path $Context.Root 'github-home-handoff.pending'
     if(-not $Lock.CanWrite -or $Lock.Name -ine (Join-Path $Context.Root 'github-home-handoff.lock')){
-        Write-CafeHomeControllerMaintenanceDiagnostic $Context HomeSignIn MaintenanceFinalize HandoffLost
+        $Diagnostic.Phase='HandoffLost'
         return $false
     }
+    $Diagnostic.Phase='Route'
     if(-not (Test-CafeHomeSignInGate $StillOwns)){
-        Write-CafeHomeControllerMaintenanceDiagnostic $Context HomeSignIn MaintenanceFinalize StartupRouteChanged
+        $Diagnostic.Phase='StartupRouteChanged'
         return $false
     }
     if([IO.File]::Exists($marker)){
-        Write-CafeHomeControllerMaintenanceDiagnostic $Context HomeSignIn MaintenanceFinalize HandoffPending
+        $Diagnostic.Phase='HandoffPending'
         return $false
     }
+    $Diagnostic.Phase='ReadReview'
     $fresh=Read-CafeControllerRebindRecovery $Context $v2
     if($fresh.id -cne $Review.id){
-        Write-CafeHomeControllerMaintenanceDiagnostic $Context HomeSignIn MaintenanceFinalize ReviewChanged
+        $Diagnostic.Phase='ReviewChanged'
         return $false
     }
+    $Diagnostic.Phase='VerifyReviewFiles'
     if(-not (Test-CafeControllerMaintenanceMatch $Context $fresh $Route $Controller)){
-        Write-CafeHomeControllerMaintenanceDiagnostic $Context HomeSignIn MaintenanceFinalize ReviewedFilesOrPairChanged
+        $Diagnostic.Phase='ReviewedFilesOrPairChanged'
         return $false
     }
+    $Diagnostic.Phase='ArchivePath'
     $archive=Join-Path $Context.Root ('github-home-controller-rebind-history-'+$Controller+'.v2')
     & $script:Core {param($a) Assert-CafeManagedPath $a -MayBeMissing} $archive
     # Atomic create-only archive records this completed controller review.
     # Both the exact original v1 history and the exact v2 bytes survive.
+    $Diagnostic.Phase='FinalRouteAndPair'
     if(-not (Test-CafeHomeSignInGate $StillOwns) -or (Get-CafeControllerPairDigest $Context) -cne $fresh.pair){
-        Write-CafeHomeControllerMaintenanceDiagnostic $Context HomeSignIn MaintenanceFinalize FinalRouteOrPairChanged
+        $Diagnostic.Phase='FinalRouteOrPairChanged'
         return $false
     }
+    $Diagnostic.Phase='ArchiveMove'
     [IO.File]::Move($v2,$archive)
+    $Diagnostic.Phase='ArchiveCommitted'
     return $true
 }
 function Invoke-CafeControllerMaintenanceConfirmation($TrialState,[string]$CheckedVersion,[string]$CheckedSource,[string]$TrialNonce,[long]$PollUtcTicks,[int]$ProcessId){
     $TrialState.Diagnostic.Code='CallbackEntered'
+    $TrialState.Diagnostic.Phase='TrialEvidence'
+    $TrialState.Diagnostic.ExceptionType='None'
+    $TrialState.Diagnostic.ExceptionCategory='None'
     $now=[DateTime]::UtcNow.Ticks
     if($TrialState.Confirmed -or $CheckedVersion -cne $TrialState.Version -or $CheckedSource -cne $TrialState.Source -or
        $TrialNonce -cne $TrialState.Nonce -or $ProcessId -ne $PID -or $PollUtcTicks -lt $TrialState.Start -or
        $PollUtcTicks -gt $now -or ($now-$PollUtcTicks) -gt [TimeSpan]::FromSeconds(30).Ticks){
         $TrialState.Diagnostic.Code='TrialEvidenceMismatch'
-        Write-CafeHomeControllerMaintenanceDiagnostic $TrialState.Context HomeSignIn MaintenanceCheck TrialEvidenceMismatch
+
         return $false
     }
     try{
-        $finalized=Complete-CafeControllerMaintenance $TrialState.Context $TrialState.Review $TrialState.Route $TrialState.Controller $TrialState.StillOwns $TrialState.Lock
+        $TrialState.Diagnostic.Phase='InvokeFinalizer'
+        $finalized=& $TrialState.Finalizer $TrialState.Context $TrialState.Review $TrialState.Route $TrialState.Controller $TrialState.StillOwns $TrialState.Lock $TrialState.Diagnostic
         if($finalized -isnot [bool] -or -not $finalized){
             $TrialState.Diagnostic.Code='FinalizationRejected'
-            Write-CafeHomeControllerMaintenanceDiagnostic $TrialState.Context HomeSignIn MaintenanceCheck FinalizationRejected
+
             return $false
         }
         $TrialState.Confirmed=$true
         $TrialState.Diagnostic.Code='Confirmed'
-        Write-CafeHomeControllerMaintenanceDiagnostic $TrialState.Context HomeSignIn MaintenanceCheck Confirmed
+
         return $true
     }catch{
         $TrialState.Diagnostic.Code='ConfirmationException'
-        Write-CafeHomeControllerMaintenanceDiagnostic $TrialState.Context HomeSignIn MaintenanceCheck ConfirmationException $_
+        $TrialState.Diagnostic.ExceptionType=$_.Exception.GetType().Name
+        $TrialState.Diagnostic.ExceptionCategory=$_.CategoryInfo.Category.ToString()
         return $false
     }
 }
@@ -1921,11 +1945,12 @@ function New-CafeControllerMaintenanceTrial($Context,$Review,[string]$Route,[str
     # Capture the private FunctionInfo itself, just like the working runtime
     # update callback. The tray script need not resolve a module or function.
     $confirmationCommand=$ExecutionContext.InvokeCommand.GetCommand('Invoke-CafeControllerMaintenanceConfirmation',[Management.Automation.CommandTypes]::Function)
-    if(-not $confirmationCommand){throw 'Maintenance confirmation command unavailable.'}
-    $maintenanceDiagnostic=@{Code='CallbackNotInvoked'}
+    $finalizerCommand=$ExecutionContext.InvokeCommand.GetCommand('Complete-CafeControllerMaintenance',[Management.Automation.CommandTypes]::Function)
+    if(-not $confirmationCommand -or -not $finalizerCommand){throw 'Maintenance confirmation command unavailable.'}
+    $maintenanceDiagnostic=@{Code='CallbackNotInvoked';Phase='NotStarted';ExceptionType='None';ExceptionCategory='None'}
     $maintenanceState=@{Context=$Context;Review=$Review;Route=$Route;Controller=$Controller;Version=$Version;Source=$Source
         StillOwns=$StillOwns;Lock=$Lock;Nonce=([guid]::NewGuid().ToString('N')+[guid]::NewGuid().ToString('N'))
-        Start=[DateTime]::UtcNow.Ticks;Confirmed=$false;Diagnostic=$maintenanceDiagnostic}
+        Start=[DateTime]::UtcNow.Ticks;Confirmed=$false;Diagnostic=$maintenanceDiagnostic;Finalizer=$finalizerCommand}
     $confirm={
         param([string]$CheckedVersion,[string]$CheckedSource,[string]$TrialNonce,[long]$PollUtcTicks,[int]$ProcessId)
         $maintenanceState.Diagnostic.Code='CallbackDispatched'

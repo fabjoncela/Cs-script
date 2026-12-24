@@ -385,7 +385,7 @@ try{
                 if((& $trial.Confirm '2026.12.23.4' ('4'*40) $trial.Nonce ([DateTime]::UtcNow.Ticks) $PID) -or [IO.File]::Exists($archive)){
                     throw 'Changed pairing incorrectly finalized controller maintenance.'
                 }
-                if($trial.MaintenanceDiagnostic.Code -cne 'FinalizationRejected'){throw 'Changed pair diagnostic was lost.'}
+                if($trial.MaintenanceDiagnostic.Code -cne 'FinalizationRejected' -or $trial.MaintenanceDiagnostic.Phase -cne 'ReviewedFilesOrPairChanged'){throw 'Changed pair diagnostic was lost.'}
                 $script:ControllerFixturePair=$plan2.PairDigest
                 if((& $trial.Confirm '2026.12.23.4' ('4'*40) $trial.Nonce 1 $PID) -or
                    (& $trial.Confirm '2026.12.23.4' ('4'*40) ('d'*64) ([DateTime]::UtcNow.Ticks) $PID) -or
@@ -393,7 +393,19 @@ try{
                    (& $trial.Confirm '2026.12.23.4' ('d'*40) $trial.Nonce ([DateTime]::UtcNow.Ticks) $PID) -or [IO.File]::Exists($archive)){
                     throw 'Unrelated or stale health evidence finalized controller maintenance.'
                 }
-                if($trial.MaintenanceDiagnostic.Code -cne 'TrialEvidenceMismatch'){throw 'Invalid health evidence diagnostic was lost.'}
+                if($trial.MaintenanceDiagnostic.Code -cne 'TrialEvidenceMismatch' -or $trial.MaintenanceDiagnostic.Phase -cne 'TrialEvidence'){throw 'Invalid health evidence diagnostic was lost.'}
+                # Exercise a real archive conflict and preserve the pending record.
+                [IO.File]::WriteAllText($archive,'occupied archive fixture')
+                try{
+                    $rejected=& $trial.Confirm '2026.12.23.4' ('4'*40) $trial.Nonce ([DateTime]::UtcNow.Ticks) $PID
+                    if($rejected -isnot [bool] -or $rejected -or
+                       $trial.MaintenanceDiagnostic.Code -cne 'ConfirmationException' -or
+                       $trial.MaintenanceDiagnostic.Phase -cne 'ArchiveMove' -or
+                       $trial.MaintenanceDiagnostic.ExceptionType -ceq 'None' -or
+                       -not [IO.File]::Exists($v2) -or [IO.File]::ReadAllText($archive) -cne 'occupied archive fixture'){
+                        throw 'Archive conflict lost precise diagnostics or modified reviewed files.'
+                    }
+                }finally{[IO.File]::Delete($archive)}
                 $errors=$null
                 $agentAst=[Management.Automation.Language.Parser]::ParseFile((Join-Path $PSScriptRoot '../HomeRemote.ps1'),[ref]$null,[ref]$errors)
                 $health=$agentAst.Find({param($node) $node -is [Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -ceq 'Confirm-HomeGitHubTrayUpdate'},$true)
@@ -423,7 +435,7 @@ try{
                 }
                 if('Poll/UnexpectedJob' -cnotin (& $trayScope {$script:trialCodes})){throw 'Missing fixed busy health reason.'}
                 $healthy=& $trayScope {param($mock) $script:MaintenanceFixtureJob=$null; Confirm-HomeGitHubTrayUpdate $mock $null} $managedMock
-                if($healthy -isnot [bool] -or -not $healthy -or $trial.MaintenanceDiagnostic.Code -cne 'Confirmed' -or
+                if($healthy -isnot [bool] -or -not $healthy -or $trial.MaintenanceDiagnostic.Code -cne 'Confirmed' -or $trial.MaintenanceDiagnostic.Phase -cne 'ArchiveCommitted' -or
                    [IO.File]::Exists($v2) -or (Get-FileHash -LiteralPath $archive).Hash -cne $reviewHash -or
                    (& $trial.Confirm '2026.12.23.4' ('4'*40) $trial.Nonce ([DateTime]::UtcNow.Ticks) $PID)){
                     throw 'Valid paired trial did not finalize exactly once across module scope.'
