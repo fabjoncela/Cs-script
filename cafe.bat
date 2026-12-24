@@ -4855,11 +4855,35 @@ function Start-CafeManagedSetupAfterUpdate {
 }
 # END CAFE MANAGED GITHUB SETUP
 
+function Request-CafeManagedUpdateNow($Window) {
+    if($script:CafeLauncherTestMode -or -not $Window -or $Window.IsDisposed){return}
+    if($env:CAFE_MANAGED_LAUNCH -cne '1' -and $env:CAFE_SHARED_VERIFIED_PAYLOAD -cne '1'){return}
+    if(Get-Process -Name cs2 -ErrorAction SilentlyContinue){
+        [void][Windows.Forms.MessageBox]::Show('Close CS2 before updating Cafe. No update was requested.','Managed Cafe update');return
+    }
+    $home=Test-Path Function:Request-CafeGitHubHomeUpdateNow
+    $core=Test-Path Function:Request-CafeGitHubCoreUpdateNow
+    if($home -eq $core){
+        $message=if($script:FaceitDeviceSettings.Environment -ceq 'HomePC'){'This Home controller does not yet support an immediate check. Automatic updates remain unchanged.'}else{'Close Cafe and reopen its official shortcut to check for a verified update.'}
+        [void][Windows.Forms.MessageBox]::Show($message,'Managed Cafe update');return
+    }
+    $message=if($home){'Check for a verified Home update now? Cafe will close. The running Home Agent checks when idle and applies only an eligible verified update. Reopen Cafe from its shortcut after the check.'}else{'Close and reopen Cafe to check for a verified update now? You will be asked before installing a newer version.'}
+    if([Windows.Forms.MessageBox]::Show($Window,$message,'Update Managed Cafe','YesNo','Question','Button2') -ne 'Yes'){return}
+    $accepted=$false
+    try{$accepted=if($home){Request-CafeGitHubHomeUpdateNow}else{Request-CafeGitHubCoreUpdateNow}}catch{}
+    if($accepted -is [bool] -and $accepted){
+        Write-Log 'Immediate managed update check requested; closing Cafe.'
+        $Window.Close()
+    }else{
+        $message=if($home){'The verified Home Agent is not available for an immediate check. Start it and reopen Cafe, or use its normal automatic update.'}else{'Immediate restart is unavailable. Close Cafe and reopen its official shortcut to check for updates.'}
+        [void][Windows.Forms.MessageBox]::Show($message,'Managed Cafe update')
+    }
+}
 function Check-CafeLauncherUpdates {
-    param([switch]$Manual,[object]$RemoteMetadata)
+    param([switch]$Manual,[object]$RemoteMetadata,$Window)
     if($env:CAFE_MANAGED_LAUNCH -ceq '1' -or $env:CAFE_SHARED_VERIFIED_PAYLOAD -ceq '1'){
         Write-Log 'The approved managed installation handles Cafe updates.' 'INFO'
-        if($Manual){[void][System.Windows.Forms.MessageBox]::Show('This managed Cafe copy is maintained by the approved installation. The legacy updater is off.','Managed Cafe')}
+        if($Manual){Request-CafeManagedUpdateNow $Window}
         return
     }
     if($script:CafeLauncherTestMode){
@@ -14859,6 +14883,13 @@ $script:FaceitEnvironmentCombo.Width=220
 $script:FaceitEnvironmentCombo.SelectedItem=if($script:FaceitDeviceSettings.Environment -ceq 'HomePC'){'Home PC'}else{'Internet Cafe'}
 $environmentRow.Controls.Add($environmentLabel);$environmentRow.Controls.Add($script:FaceitEnvironmentCombo)
 $settingsScroll.Controls.Add($environmentRow)
+$managedUpdateButton=[Windows.Forms.Button]::new()
+$managedUpdateButton.Text='Update Managed Cafe'
+$managedUpdateButton.Size=New-Object Drawing.Size(240,34)
+$managedUpdateButton.Visible=(-not $script:CafeLauncherTestMode -and ($env:CAFE_MANAGED_LAUNCH -ceq '1' -or $env:CAFE_SHARED_VERIFIED_PAYLOAD -ceq '1'))
+Style-CafeDashboardButton -Button $managedUpdateButton
+$managedUpdateButton.Add_Click({Request-CafeManagedUpdateNow $form})
+$settingsScroll.Controls.Add($managedUpdateButton)
 $script:CafeHomeRemoteButton=New-Object System.Windows.Forms.Button
 $script:CafeHomeRemoteButton.Text='Home PC Remote Control'
 $script:CafeHomeRemoteButton.Size=New-Object System.Drawing.Size(240,34)
@@ -15392,7 +15423,7 @@ $script:DashboardToolsTilesTimingId=Start-CafeTimingOperation -Type 'Local' -Nam
 New-Tile "Mouse Pointer Options" 11 { Open-MousePointerOptions }
 New-Tile "NVIDIA Control Panel" 12 { Open-NvidiaControlPanel }
 New-Tile "Detect PC" 15 { Show-PCDiagnostics }
-New-Tile "Check for Updates" 16 { Check-CafeLauncherUpdates -Manual }
+New-Tile "Check for Updates" 16 { Check-CafeLauncherUpdates -Manual -Window $form }
 New-Tile "Exit" 17 { $form.Close() }
 New-Tile "Startup & API Timings" 19 { Show-CafeStartupApiTimings }
 Complete-CafeTimingOperation -Id $script:DashboardToolsTilesTimingId -Outcome 'Success'

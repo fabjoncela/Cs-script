@@ -730,13 +730,70 @@ function Test-CafeGitHubHomeInstallerPreflight($Policy,$Slot) {
     }catch{return 'RouteConflict'}
 }
 
+function Get-CafeGitHubHomeManualUpdateName($Record,[string]$Pair,$Slot) {
+    if($Record.owner -cnotmatch '\AS-1-5-21-(?:[0-9]+-){3}[0-9]+\z' -or
+       $Record.controller -cnotmatch '\A[a-f0-9]{64}\z' -or $Pair -cnotmatch '\A[a-f0-9]{64}\z' -or
+       $Slot.Version -cnotmatch '\A\d{4}\.\d{2}\.\d{2}\.[1-9]\d{0,8}\z' -or $Slot.SourceSha -cnotmatch '\A[a-f0-9]{40}\z' -or
+       $Slot.Family -cne 'Home' -or $Slot.Status -cne 'RetainedProofVerifiedHeld'){throw 'Invalid manual update binding.'}
+    $hash=& $script:Core {param($b) Get-CafeManagedSHA $b} ($script:Utf8.GetBytes(($Record.owner+'|'+$Record.controller+'|'+$Pair+'|'+$Slot.Version+'|'+$Slot.SourceSha)))
+    'Local\CafeHomeManualUpdate-'+$Record.owner+'-'+$hash
+}
+
+function New-CafeGitHubHomeManualUpdateSignal($Record,[string]$Pair,$Slot) {
+    try{
+        if(-not (Test-CafeHomeHandoffOwner $Record.owner)){return}
+        $name=Get-CafeGitHubHomeManualUpdateName $Record $Pair $Slot
+        $owner=[Security.Principal.SecurityIdentifier]::new($Record.owner)
+        $security=[Security.AccessControl.EventWaitHandleSecurity]::new()
+        $security.SetOwner($owner)
+        $security.SetAccessRuleProtection($true,$false)
+        $security.AddAccessRule([Security.AccessControl.EventWaitHandleAccessRule]::new(
+            $owner,[Security.AccessControl.EventWaitHandleRights]::FullControl,[Security.AccessControl.AccessControlType]::Allow))
+        $created=$false
+        $signal=[Threading.EventWaitHandle]::new($false,[Threading.EventResetMode]::AutoReset,$name,[ref]$created,$security)
+        if(-not $created){$signal.Dispose();return}
+        return $signal
+    }catch{return}
+}
+
+function Open-CafeGitHubHomeManualUpdateSignal([string]$Name,[string]$Owner) {
+    $signal=$null
+    try{
+        if($Name -cnotmatch '\ALocal\\CafeHomeManualUpdate-S-1-5-21-(?:[0-9]+-){3}[0-9]+-[a-f0-9]{64}\z'){return}
+        $rights=[Security.AccessControl.EventWaitHandleRights]::Modify -bor [Security.AccessControl.EventWaitHandleRights]::ReadPermissions
+        $signal=[Threading.EventWaitHandle]::OpenExisting($name,$rights)
+        $security=$signal.GetAccessControl()
+        $rules=@($security.GetAccessRules($true,$true,[Security.Principal.SecurityIdentifier]))
+        if(-not $security.AreAccessRulesProtected -or $security.GetOwner([Security.Principal.SecurityIdentifier]).Value -cne $Owner -or
+           $rules.Count -ne 1 -or $rules[0].IdentityReference.Value -cne $Owner -or
+           $rules[0].AccessControlType -ne [Security.AccessControl.AccessControlType]::Allow -or
+           $rules[0].EventWaitHandleRights -ne [Security.AccessControl.EventWaitHandleRights]::FullControl){return}
+        $verified=$signal;$signal=$null;return $verified
+    }catch{return}
+    finally{if($signal){$signal.Dispose()}}
+}
+
+function Get-CafeGitHubHomeUpdateCheckDisposition($Monitor,[long]$Elapsed,$Signal){
+    # A request accelerates only discovery. It supplies no code, version,
+    # path or authorization and cannot make an idle/health gate succeed.
+    if($Monitor.Pending -or $Monitor.Offered){return 'Wait'}
+    $requested=$Signal -and $Signal.WaitOne(0)
+    if($Elapsed -ge $Monitor.Next){return 'Scheduled'}
+    if($requested){return 'Manual'}
+    return 'Wait'
+}
+
 function New-CafeGitHubHomeIdleMonitor($Boot) {
     $root=[IO.Path]::GetDirectoryName($Boot.HandoffLock.Name)
     $selectionModule=Import-Module (Join-Path $PSScriptRoot 'CafeManagedGitHubHomeUpdateState.psm1') -DisableNameChecking -PassThru
     $select=& $selectionModule {Get-Command Update-CafeGitHubHomeSelection -CommandType Function}
     $runtime=(Get-Command Save-CafeGitHubHomeUpdateCandidate -CommandType Function -ErrorAction Stop).Module.Path
     $clock=[Diagnostics.Stopwatch]::StartNew()
-    $monitor=@{Next=[long][TimeSpan]::FromHours(4).TotalMilliseconds;Worker=$null;Pending=$null;Offered=''}
+    $monitor=@{Next=[long][TimeSpan]::FromHours(4).TotalMilliseconds;Worker=$null;Pending=$null;Offered='';Manual=$false}
+    $signal=$null
+    try{$signal=New-CafeGitHubHomeManualUpdateSignal $Boot.Record (Get-CafeControllerPairDigest @{Root=$root}) $Boot.Slot}catch{}
+    $checkDue=$ExecutionContext.InvokeCommand.GetCommand('Get-CafeGitHubHomeUpdateCheckDisposition',[Management.Automation.CommandTypes]::Function)
+    $diagnostic=$ExecutionContext.InvokeCommand.GetCommand('Write-CafeHomeControllerMaintenanceDiagnostic',[Management.Automation.CommandTypes]::Function)
     $entry=@'
 param($module,$policy,$starter)
 $ErrorActionPreference='Stop'
@@ -786,13 +843,21 @@ if($starter){
                        [string]$captured[0] -cmatch '\A(?:Starter:)?\d{4}\.\d{2}\.\d{2}\.[1-9]\d{0,8}\z'){
                         $monitor.Offered=[string]$captured[0]
                     }
+                    if($monitor.Manual){
+                        $outcome=if($monitor.Worker.HadErrors){'CheckFailed'}elseif($monitor.Offered){'VerifiedCandidate'}else{'NoNewVerifiedCandidate'}
+                        & $diagnostic @{Root=$root} HomeManualUpdate Discovery $outcome
+                    }
+                }catch{
+                    if($monitor.Manual){& $diagnostic @{Root=$root} HomeManualUpdate Discovery CheckFailed}
+                    throw
                 }finally{
-                    $monitor.Worker.Dispose();$monitor.Worker=$null;$monitor.Pending=$null
+                    $monitor.Worker.Dispose();$monitor.Worker=$null;$monitor.Pending=$null;$monitor.Manual=$false
                 }
             }
             if($monitor.Offered){return $true}
-            if($clock.ElapsedMilliseconds -lt $monitor.Next){return $false}
-            $monitor.Next=$clock.ElapsedMilliseconds+[TimeSpan]::FromHours(4).TotalMilliseconds
+            $disposition=& $checkDue $monitor $clock.ElapsedMilliseconds $signal
+            if($disposition -ceq 'Wait'){return $false}
+            if($disposition -ceq 'Scheduled'){$monitor.Next=$clock.ElapsedMilliseconds+[TimeSpan]::FromHours(4).TotalMilliseconds}
             if(-not (& $Boot.StillOwnsRoute)){return $false}
             $selected=& $select -Root $root -Lock $Boot.HandoffLock -Enrollment $record -Operation Read
             if($selected.Pending){return $false}
@@ -800,19 +865,24 @@ if($starter){
                 IndependentVerifierSha256=$record.verifier;IndependentRootSha256=$record.root}
             # Network and proof verification run away from the tray and job loop.
             $monitor.Worker=[PowerShell]::Create()
-            $starter=& $starterPolicy $Boot
+            # An early manual Cafe check does not accelerate the separate Starter schedule.
+            $starter=if($disposition -ceq 'Scheduled'){& $starterPolicy $Boot}else{$null}
             $null=$monitor.Worker.AddScript($entry).AddArgument($runtime).AddArgument($policy).AddArgument($starter)
+            $monitor.Manual=($disposition -ceq 'Manual')
             $monitor.Pending=$monitor.Worker.BeginInvoke()
+            if($monitor.Manual){& $diagnostic @{Root=$root} HomeManualUpdate Discovery Started}
         }catch{
             if($monitor.Worker -and -not $monitor.Pending){$monitor.Worker.Dispose();$monitor.Worker=$null}
         }
         return $false
     }.GetNewClosure()
     $close={
-        if($monitor.Worker){
-            try{if($monitor.Pending -and -not $monitor.Pending.IsCompleted){$monitor.Worker.Stop()}}catch{}
-            finally{$monitor.Worker.Dispose();$monitor.Worker=$null;$monitor.Pending=$null}
-        }
+        try{
+            if($monitor.Worker){
+                try{if($monitor.Pending -and -not $monitor.Pending.IsCompleted){$monitor.Worker.Stop()}}catch{}
+                finally{$monitor.Worker.Dispose();$monitor.Worker=$null;$monitor.Pending=$null}
+            }
+        }finally{if($signal){$signal.Dispose()}}
     }.GetNewClosure()
     @{Poll=$poll;Close=$close}
 }
@@ -1339,7 +1409,7 @@ function Read-CafeGitHubHomeDesktopPayload($Slot){
     return ($lines[($i+1)..($lines.Length-1)] -join [Environment]::NewLine)
 }
 
-function Invoke-CafeVerifiedDesktopRunspace([string]$Payload,[IO.FileStream]$Launcher,[string]$Path,[IO.FileStream]$Desktop,[string]$Lock,$Pair,$StartupTiming=$null,$TimingContext=$null){
+function Invoke-CafeVerifiedDesktopRunspace([string]$Payload,[IO.FileStream]$Launcher,[string]$Path,[IO.FileStream]$Desktop,[string]$Lock,$Pair,$StartupTiming=$null,$TimingContext=$null,$UpdateName=$null,$UpdateOwner=$null){
     # The native desktop controller is a separate process. Run the exact
     # held payload in a dedicated STA runspace, with a top-level scope like
     # the original BAT. WinForms event closures must not inherit the private
@@ -1357,7 +1427,7 @@ function Invoke-CafeVerifiedDesktopRunspace([string]$Payload,[IO.FileStream]$Lau
         $runspace.ApartmentState=[Threading.ApartmentState]::STA
         $runspace.ThreadOptions=[Management.Automation.Runspaces.PSThreadOptions]::ReuseThread
         $runspace.Open()
-        $runspace.SessionStateProxy.SetVariable('CafeVerifiedDesktopContext',@{Launcher=$Launcher;Path=$Path;Lease=$Desktop;Lock=$Lock;Pair=$Pair})
+        $runspace.SessionStateProxy.SetVariable('CafeVerifiedDesktopContext',@{Launcher=$Launcher;Path=$Path;Lease=$Desktop;Lock=$Lock;Pair=$Pair;UpdateName=$UpdateName;UpdateOwner=$UpdateOwner})
         $power=[PowerShell]::Create()
         $power.Runspace=$runspace
         $setup=@'
@@ -1371,7 +1441,20 @@ function Test-CafeGitHubHomeSettingsLaunch {
 function Get-CafeGitHubHomeSettingsPair {
     if(Test-CafeGitHubHomeSettingsLaunch){return $global:CafeVerifiedDesktopContext.Pair}
 }
+function Request-CafeGitHubHomeUpdateNow {
+    try{
+        if(-not (Test-CafeGitHubHomeSettingsLaunch)){return $false}
+        $c=$global:CafeVerifiedDesktopContext
+        $signal=Open-CafeGitHubHomeManualUpdateSignal $c.UpdateName $c.UpdateOwner
+        if($signal -isnot [Threading.EventWaitHandle]){return $false}
+        try{return $signal.Set()}finally{$signal.Dispose()}
+    }catch{return $false}
+}
 '@
+        # Use the controller's exact local ACL-checking function, never a
+        # callback from remote data or the caller's environment.
+        $open=Get-Command Open-CafeGitHubHomeManualUpdateSignal -CommandType Function -ErrorAction Stop
+        $setup+=([Environment]::NewLine+'function Open-CafeGitHubHomeManualUpdateSignal {'+$open.Definition+'}')
         $null=$power.AddScript($setup,$false)
         $null=$power.Invoke()
         if($power.HadErrors){throw 'Verified settings bridge initialization failed.'}
@@ -1466,7 +1549,7 @@ function Invoke-CafeCommittedGitHubHomeDesktop {
           [long]$BootstrapMilliseconds=-1,[string]$NativeTimings)
     if(-not (Test-CafeHomeHandoffOwner $PairedUserSid) -or $env:CAFE_LAUNCHER_TEST_MODE -ceq '1' -or
        [Threading.Thread]::CurrentThread.ApartmentState -ne 'STA'){return 'NotAuthorized'}
-    $activity=$null;$desktop=$null;$slot=$null;$context=$null
+    $activity=$null;$desktop=$null;$slot=$null;$context=$null;$updateName=$null
     $timing=New-CafeHomeDesktopStartupTiming $BootstrapMilliseconds $NativeTimings
     try{
         $context=Get-CafeHomeSignInJournalContext
@@ -1529,7 +1612,10 @@ function Invoke-CafeCommittedGitHubHomeDesktop {
         $activity.Dispose();$activity=$null
         Add-CafeHomeDesktopStartupStage $timing FinalGate
         try{
-            return Invoke-CafeVerifiedDesktopRunspace $payload $launcher $path $desktop $lock $pair $timing $context
+            if($record.Contains('autoUpdates') -and $record.autoUpdates){
+                $updateName=Get-CafeGitHubHomeManualUpdateName $record $pair.PairTag $slot
+            }
+            return Invoke-CafeVerifiedDesktopRunspace $payload $launcher $path $desktop $lock $pair $timing $context $updateName $record.owner
         }catch{
             Write-CafeHomeControllerMaintenanceDiagnostic $context HomeDesktop Payload DesktopPayloadFailed $_
             return 'DesktopPayloadFailed'

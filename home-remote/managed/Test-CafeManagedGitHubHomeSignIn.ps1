@@ -573,6 +573,43 @@ function Call-Home($Origin,$Token,$Route,$Payload){
                $env:CAFE_SCRIPT -cne $savedScript -or $env:CAFE_MANAGED_LAUNCH -cne $savedManaged){
                 throw 'Verified desktop did not preserve its held leases or restore its environment.'
             }
+            # Real owner-protected, session-local event with unique fixture
+            # identity. It neither touches a paired PC nor queues any work.
+            $identity=[Security.Principal.WindowsIdentity]::GetCurrent()
+            try{$owner=$identity.User.Value}finally{$identity.Dispose()}
+            $unique=[guid]::NewGuid().ToString('N')
+            $binding=@{owner=$owner;controller=($unique+$unique)}
+            $fixtureSlot=@{Version='2026.12.24.99';SourceSha=('a'*40);Family='Home';Status='RetainedProofVerifiedHeld'}
+            $pair=('b'*64)
+            $signal=New-CafeGitHubHomeManualUpdateSignal $binding $pair $fixtureSlot
+            if(-not $signal){throw 'Owner-only manual update fixture event unavailable.'}
+            try{
+                $name=Get-CafeGitHubHomeManualUpdateName $binding $pair $fixtureSlot
+                if(New-CafeGitHubHomeManualUpdateSignal $binding $pair $fixtureSlot){throw 'Duplicate monitor accepted pre-existing event.'}
+                if(Open-CafeGitHubHomeManualUpdateSignal $name 'S-1-5-21-1-2-3-1001'){throw 'Wrong owner could open manual update event.'}
+                $different=Get-CafeGitHubHomeManualUpdateName $binding ('d'*64) $fixtureSlot
+                if(Open-CafeGitHubHomeManualUpdateSignal $different $owner){throw 'Changed pairing could reach stale event.'}
+                $manual=@{Next=14400000L;Pending=$null;Offered=''}
+                if((Get-CafeGitHubHomeUpdateCheckDisposition $manual 1 $signal) -cne 'Wait'){throw 'Unexpected early background check.'}
+                $payloadSignal={
+                    $ErrorActionPreference='Stop'
+                    Add-Type -AssemblyName System.Windows.Forms
+                    $b=New-Object Windows.Forms.Button
+                    try {
+                        $b.Add_SizeChanged({if(-not (Request-CafeGitHubHomeUpdateNow)){throw 'Manual update was not accepted.'}}.GetNewClosure())
+                        $b.Width=43
+                    }finally{$b.Dispose()}
+                }
+                if((Invoke-CafeVerifiedDesktopRunspace $payloadSignal.ToString() $heldLauncher $fakeLauncher $heldDesktop $fakeLease @{PairTag=$pair;Origin='inert'} -UpdateName $name -UpdateOwner $owner) -cne 'Closed'){throw 'Verified Settings callback did not dispatch signal.'}
+                $manual.Pending=$true
+                if((Get-CafeGitHubHomeUpdateCheckDisposition $manual 2 $signal) -cne 'Wait'){throw 'An in-progress worker was interrupted.'}
+                $manual.Pending=$null
+                if((Get-CafeGitHubHomeUpdateCheckDisposition $manual 3 $signal) -cne 'Manual' -or
+                   (Get-CafeGitHubHomeUpdateCheckDisposition $manual 4 $signal) -cne 'Wait' -or
+                   (Get-CafeGitHubHomeUpdateCheckDisposition $manual 14400000 $signal) -cne 'Scheduled'){throw 'Manual signal replayed or changed scheduled cadence.'}
+            }finally{$signal.Dispose()}
+            $noListener='if(Request-CafeGitHubHomeUpdateNow){throw "A stopped monitor accepted an update request."}'
+            if((Invoke-CafeVerifiedDesktopRunspace $noListener $heldLauncher $fakeLauncher $heldDesktop $fakeLease @{PairTag=$pair;Origin='inert'} -UpdateName $name -UpdateOwner $owner) -cne 'Closed'){throw 'Missing monitor produced an unsafe request.'}
             $trace=New-CafeHomeDesktopStartupTiming 25 '10,20,30'
             Add-CafeHomeDesktopStartupStage $trace OwnerAndContext
             Add-CafeHomeDesktopStartupStage $trace RuntimeProof

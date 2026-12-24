@@ -397,7 +397,7 @@ function Invoke-CoreDesktopSelection($Context,$Policy,[scriptblock]$Open,[script
     }
 }
 
-function Invoke-CoreLauncherChild($Slot,[string]$WindowLock) {
+function Invoke-CoreLauncherChild($Slot,[string]$WindowLock,$Manual=$null) {
     # The caller keeps the exact slot/proof handles open through the child.
     # A clean child exit is required before promoting a candidate; its process
     # cannot leave partially loaded GUI types in the fallback's new process.
@@ -434,17 +434,30 @@ try{
         if($i -lt 1 -or $i -ge 32 -or $i -eq $lines.Length-1){throw 'Invalid launcher payload.'}
         $env:CAFE_MANAGED_LAUNCH='1'
         $env:CAFE_SCRIPT=$path
+        $script:CafeCoreManualUpdateRequested=$false
+        $script:CafeCoreVerifiedUpdateContext=@{File=$file;Lease=$lease;Path=$path;Lock=$lock;Allowed=__MANUAL_ALLOWED__}
+        function Request-CafeGitHubCoreUpdateNow {
+            $c=$script:CafeCoreVerifiedUpdateContext
+            if(-not $c.Allowed -or -not $c.File.CanRead -or $c.File.CanWrite -or $c.File.Name -ine $c.Path -or
+               -not $c.Lease.CanWrite -or $c.Lease.Name -ine $c.Lock -or $env:CAFE_SCRIPT -ine $c.Path -or
+               $env:CAFE_MANAGED_LAUNCH -cne '1' -or -not [Environment]::UserInteractive -or
+               [Threading.Thread]::CurrentThread.ApartmentState -ne 'STA'){return $false}
+            $script:CafeCoreManualUpdateRequested=$true
+            return $true
+        }
         # Match the portable and existing managed desktop scope after byte
         # verification. WinForms GetNewClosure handlers must be able to
         # resolve helpers defined by the payload in this child script scope.
         $code=$lines[($i+1)..($lines.Length-1)] -join ([string][char]13+[char]10)
         $null=Invoke-Expression $code
     }finally{$file.Dispose()}
+    if($script:CafeCoreManualUpdateRequested){exit 42}
     exit 0
 }catch{exit 31}finally{if($lease){$lease.Dispose()}}
 '@
     $runner=$runner.Replace('__CAFE_PAYLOAD__',$Slot.LauncherPath.Replace("'","''")).Replace('__WINDOW_LOCK__',$WindowLock.Replace("'","''"))
     $runner=$runner.Replace('__PAYLOAD_SHA__',$Slot.LauncherSha256)
+    $runner=$runner.Replace('__MANUAL_ALLOWED__',$(if($Manual -and $Manual.Allowed){'$true'}else{'$false'}))
     $info=[Diagnostics.ProcessStartInfo]::new()
     $info.FileName=Join-Path ([Environment]::SystemDirectory) 'WindowsPowerShell\v1.0\powershell.exe'
     $info.Arguments='-NoLogo -NoProfile -NonInteractive -STA -EncodedCommand '+[Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($runner))
@@ -456,9 +469,26 @@ try{
     }
     $child=[Diagnostics.Process]::Start($info)
     if(-not $child){return $false}
-    try{$child.WaitForExit();return ($child.ExitCode -eq 0)}
+    try{
+        $child.WaitForExit()
+        if($child.ExitCode -eq 42 -and $Manual -and $Manual.Allowed){$Manual.Requested=$true;return $true}
+        return ($child.ExitCode -eq 0)
+    }
     finally{$child.Dispose()}
 }
+function Invoke-CoreManualRecheckLoop([scriptblock]$Cycle,[scriptblock]$Idle){
+    $manual=@{Allowed=$true;Requested=$false;Repeat=$false;Result='';Remaining=3}
+    do{
+        $manual.Requested=$false
+        $manual.Result=''
+        $manual.Allowed=($manual.Remaining -gt 0)
+        & $Cycle $manual
+        if(-not $manual.Requested -or -not $manual.Allowed -or (& $Idle) -ne $true){break}
+        $manual.Remaining--
+        $manual.Repeat=$true
+    }while($true)
+}
+
 function Start-CafeGitHubCoreDesktop {
     [CmdletBinding()]
     param(
@@ -486,12 +516,18 @@ function Start-CafeGitHubCoreDesktop {
             VerifierPath=(Join-Path $trust 'gh.exe');TrustedRootPath=(Join-Path $trust 'trusted-root.jsonl');
             IndependentVerifierSha256=$GhPin;IndependentRootSha256=$RootPin}
         $context=New-CoreStateContext $managed $policy $Owner
-        $null=Invoke-CoreDesktopSelection $context $policy {
+        Invoke-CoreManualRecheckLoop {
+            param($manual)
+            $null=Invoke-CoreDesktopSelection $context $policy {
             param($policy,$version,$source)
             Open-CoreDesktopSlot $policy $version $source
         } {
             param($policy,$floor)
-            Save-CafeGitHubCoreUpdateCandidate -HighWaterVersion $floor -VerifierPath $policy.VerifierPath -TrustedRootPath $policy.TrustedRootPath -IndependentVerifierSha256 $policy.IndependentVerifierSha256 -IndependentRootSha256 $policy.IndependentRootSha256
+            try{
+                $candidate=Save-CafeGitHubCoreUpdateCandidate -HighWaterVersion $floor -VerifierPath $policy.VerifierPath -TrustedRootPath $policy.TrustedRootPath -IndependentVerifierSha256 $policy.IndependentVerifierSha256 -IndependentRootSha256 $policy.IndependentRootSha256
+                $manual.Result=if($candidate -is [string] -and $candidate -ceq 'UpToDate'){'NoNewer'}elseif($candidate -and $candidate -isnot [string]){'Available'}else{'Unavailable'}
+                return $candidate
+            }catch{$manual.Result='Unavailable';throw}
         } {
             param($old,$next)
             Add-Type -AssemblyName System.Windows.Forms
@@ -503,7 +539,17 @@ function Start-CafeGitHubCoreDesktop {
             param($selected)
             Assert-CoreMode $account.Parent
             if(Get-Process -Name cs2 -ErrorAction SilentlyContinue){throw 'Close CS2 before opening managed Cafe.'}
-            Invoke-CoreLauncherChild $selected $windowLock
+            if($manual.Repeat -and $manual.Result -cin @('NoNewer','Unavailable')){
+                Add-Type -AssemblyName System.Windows.Forms
+                $message=if($manual.Result -ceq 'NoNewer'){'No newer eligible verified release was found. Cafe will reopen.'}else{'No verified update could be obtained. Cafe will reopen the retained version.'}
+                $manual.Result=''
+                [void][Windows.Forms.MessageBox]::Show($message,'Managed Cafe update')
+            }
+            Invoke-CoreLauncherChild $selected $windowLock $manual
+            } {
+                Assert-CoreMode $account.Parent
+                return (-not [bool](Get-Process -Name cs2 -ErrorAction SilentlyContinue))
+            }
         } {
             Assert-CoreMode $account.Parent
             return (-not [bool](Get-Process -Name cs2 -ErrorAction SilentlyContinue))
