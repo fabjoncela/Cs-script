@@ -143,6 +143,53 @@ function Read-LauncherIdentity {
     return $version
 }
 
+function Add-AttestedStartupProfileWorker {
+    param([byte[]]$Bat,[string]$Source)
+    $marker='# CAFE_ATTESTED_STARTUP_READ_V1'
+    $text=$script:ReleaseEncoding.GetString($Bat)
+    $nl=[string][char]13+[string][char]10
+    $count=@(($text -split '\r\n') | Where-Object {$_ -ceq $marker}).Count
+    if($count -eq 0){return ,$Bat} # older known fixture/portable source
+    if($count -ne 1){throw 'Unexpected Startup worker package anchor.'}
+    $payload=$text.IndexOf('# POWERSHELL_GUI'+$nl,[StringComparison]::Ordinal)
+    if($payload -lt 0){throw 'Missing launcher payload.'}
+    $begin=$payload+('# POWERSHELL_GUI'+$nl).Length
+    $body=$text.Substring($begin)
+    $tokens=$null;$errors=$null
+    $ast=[Management.Automation.Language.Parser]::ParseInput($body,[ref]$tokens,[ref]$errors)
+    if($errors.Count){throw 'Startup payload parse failed.'}
+    $resource=$script:ReleaseEncoding.GetString((Read-BoundedBytes (Join-Path $Source 'launcher\managed\CafeManagedStartupProfileWorker.ps1') 64KB))
+    $worker=[Management.Automation.Language.Parser]::ParseInput($resource,[ref]$tokens,[ref]$errors)
+    if($errors.Count){throw 'Invalid managed Startup worker resource.'}
+    $names=@('Initialize-CafeManagedStartupReadType','Get-CafeManagedCancellableStartupHttpBytes','Stop-CafeManagedStartupProfileWorker','Start-CafeInitialProfileRefresh','Complete-CafeInitialProfileRefresh')
+    $defs=@($worker.EndBlock.Statements)
+    if($defs.Count -ne $names.Count -or @($defs|Where-Object {$_ -isnot [Management.Automation.Language.FunctionDefinitionAst] -or $_.Name -cnotin $names}).Count){throw 'Unexpected Startup worker resource closure.'}
+    $fresh=[Collections.Generic.List[string]]::new()
+    foreach($name in $names){
+        $found=@($defs|Where-Object {$_.Name -ceq $name})
+        if($found.Count -ne 1){throw 'Missing exact Startup worker function.'}
+        $fresh.Add(($found[0].Extent.Text -replace '\r?\n',$nl))
+    }
+    $old=@('Start-CafeInitialProfileRefresh','Complete-CafeInitialProfileRefresh')
+    # Replace exact top-level declarations only; retain process worker body.
+    foreach($name in $old){
+        $found=@($ast.EndBlock.Statements|Where-Object {$_ -is [Management.Automation.Language.FunctionDefinitionAst] -and $_.Name -ceq $name})
+        if($found.Count -ne 1){throw 'Missing exact existing Startup worker.'}
+        $from='function '+$name+' {'
+        $to=if($name -ceq 'Start-CafeInitialProfileRefresh'){'function Start-CafeProcessInitialProfileRefresh {'}else{'function Complete-CafeProcessInitialProfileRefresh {'}
+        if([regex]::Matches($body,[regex]::Escape($from)).Count -ne 1){throw 'Startup worker declaration shape differs.'}
+        $body=$body.Replace($from,$to)
+    }
+    $closing='if(Get-Variable StartupProfileJob -Scope Script -ErrorAction SilentlyContinue){$script:StartupProfileTimer.Stop();$script:StartupProfileTimer.Dispose();Remove-Job $script:StartupProfileJob -Force}'
+    if([regex]::Matches($body,[regex]::Escape($closing)).Count -ne 1){throw 'Startup close route differs.'}
+    $body=$body.Replace($closing,'if(Get-Variable StartupProfileJob -Scope Script -ErrorAction SilentlyContinue){$script:StartupProfileInvalid=$true;$script:StartupProfileTimer.Stop();$script:StartupProfileTimer.Dispose();Stop-CafeManagedStartupProfileWorker $script:StartupProfileJob;Remove-Variable StartupProfileJob -Scope Script}')
+    $body=$body.Replace($marker+$nl,($marker+$nl+($fresh -join ($nl+$nl))+$nl+'# END_CAFE_ATTESTED_STARTUP_READ_V1'+$nl))
+    $null=[Management.Automation.Language.Parser]::ParseInput($body,[ref]$tokens,[ref]$errors)
+    $bytes=$script:ReleaseEncoding.GetBytes($text.Substring(0,$begin)+$body)
+    if($errors.Count -or $bytes.Length -gt 4MB){throw 'Invalid packaged managed Startup worker.'}
+    return ,$bytes
+}
+
 function Add-AttestedHomeStarterSettings {
     param([byte[]]$Bat,[string]$Source)
     $marker='# CAFE_GITHUB_HOME_STARTER_SETTINGS_PAYLOAD'
@@ -306,6 +353,10 @@ try {
         $payload['cafe.bat']=$script:ReleaseEncoding.GetBytes($rx.Replace($body,('# CAFE_RELEASE='+$CorePackageVersion)))
         $version=Read-LauncherIdentity $payload['cafe.bat'] $null
         if($version -cne $CorePackageVersion){throw 'The Core package did not get the intended version.'}
+    }
+    if($attestation){
+        $payload['cafe.bat']=Add-AttestedStartupProfileWorker $payload['cafe.bat'] $source
+        $null=Read-LauncherIdentity $payload['cafe.bat'] $payload['HomeRemote.ps1']
     }
     if($attestation -and -not $CoreOnly){
         $payload['cafe.bat']=Add-AttestedHomeStarterSettings $payload['cafe.bat'] $source

@@ -14,6 +14,8 @@ on:
       - 'launcher/managed/**'
       - 'tools/Test-StartupApiTimings.ps1'
       - 'tools/Test-CafeStartupProfileRefresh.ps1'
+      - 'tools/Test-CafeManagedStartupProfileWorker.ps1'
+      - 'tools/Test-CafeStartupCancellableTransportPrototype.ps1'
       - 'tools/Test-GitHubRateLimit.ps1'
       - 'tools/Test-ProfileSave.ps1'
       - 'tools/Test-ProfileHistory.ps1'
@@ -67,6 +69,8 @@ on:
       - 'launcher/managed/**'
       - 'tools/Test-StartupApiTimings.ps1'
       - 'tools/Test-CafeStartupProfileRefresh.ps1'
+      - 'tools/Test-CafeManagedStartupProfileWorker.ps1'
+      - 'tools/Test-CafeStartupCancellableTransportPrototype.ps1'
       - 'tools/Test-GitHubRateLimit.ps1'
       - 'tools/Test-ProfileSave.ps1'
       - 'tools/Test-ProfileHistory.ps1'
@@ -161,6 +165,8 @@ jobs:
         run: |
           & "$env:GITHUB_WORKSPACE\tools\Test-StartupApiTimings.ps1"
           & "$env:GITHUB_WORKSPACE\tools\Test-CafeStartupProfileRefresh.ps1"
+          & powershell.exe -NoProfile -NonInteractive -STA -ExecutionPolicy Bypass -File "$env:GITHUB_WORKSPACE\tools\Test-CafeManagedStartupProfileWorker.ps1"
+          if($LASTEXITCODE){throw 'Managed startup worker fixture failed.'}
       - name: Test GitHub API remaining display without extra requests
         shell: powershell
         run: |

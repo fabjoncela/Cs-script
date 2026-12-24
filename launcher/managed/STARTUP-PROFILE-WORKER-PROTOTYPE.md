@@ -115,3 +115,61 @@ untrusted and mismatched fixture certificate, hostile proxy and total
 workflow deadline. No live user URLs/credentials or security bypass.
 Only after these native isolated acceptance tests and explicit reviewed
 integration may the candidate replace the current process worker.
+
+
+## Independent managed-package source candidate (not deployed)
+
+The separate candidate injects five closed reviewed functions only while
+building independently attested managed Core/Home packages. A 33-byte
+non-executable raw BAT marker selects the exact generator location; the
+original portable process worker is preserved and renamed only in the
+packaged output for a fixed fallback before a candidate has started.
+Legacy/RSA/portable generation remains unchanged apart from the marker.
+Packages retain their original closed runtime file inventory and pinned
+HomeRemote. No new executable, persistent service, updater, Home Agent
+poll or public Web Runner change. Native transition/release fixture
+confirmed raw 998778 bytes, generated seed 999639 and target 998779, CRLF,
+861-byte pin overhead and exact proof behavior; the raw marker is not a
+change to executable parser tokens.
+
+Actual generated Home and Core scratch fixture source passed all existing
+initial profile, stale edit/revision and mirror fallback cases with mocked
+transport. Initial cold candidate dispatch including C# type compile was
+about 200-245 ms, completion about 1598-1715 ms; baseline process samples
+were 195-201 / 1821-1852 ms. Thus cold mock improvement may be modest,
+and no genuine .18/other production first-paint or network timing is
+established. It preserves first-paint ordering; do not lower the delay
+because of this alone. Prior native hidden actual generated FormClosed
+witness canceled in-flight/late-result races without visible UI and released
+at 64/30 ms, exact candidate transport-body loopback passed capped
+responses, redirect refusal, delayed header/body cancellation and unchanged
+global TLS. The final late-blocking cleanup and injected timer-creation
+failure cases are separate additional regression tests; their exact final
+run must pass review before integration. The prototype's original mocked
+runspace benchmark remains independent.
+
+Candidate uses one exact-start read worker, the existing fixed pure
+function closure, independently isolated runspace scope, closed serialized
+snapshot and original UI-side stale token/selection/revision/owner gates.
+The exact allowed backend origin/port and FabMode profile/graphics/CFG
+paths, existing mirror origin/path and fresh GUID nonce, fixed headers,
+no redirects/cookies/ambient default or proxy credentials, per-handler TLS,
+max buffered response and cancellation passed loopback source test.
+There is a 12-second absolute per-read limit rather than old separate
+request/read timeout, and a 90-second whole worker cancellation deadline
+(three backend plus four mirror reads, no mirror after cancellation).
+This is a deliberate stricter failure-bound policy requiring exact review;
+local pending profile remains untouched. The existing process worker is
+only a pre-dispatch fallback (no duplicate in-flight requests).
+FormClosed invalidates before requesting cancellation off the UI thread;
+after 2+2 seconds a still-running native pipeline registers one late
+terminal cleanup instead of disposing unsafely or blocking UI.
+
+Before production release, still exercise actual standard-user disposable
+HTTPS trusted/untrusted/mismatched certificate, normal/misconfigured proxy
+and DNS/TLS stall, actual full window first-paint, native timer failure,
+late cleanup, cancellation vs partial/mirror race and measured cold/warm
+startup on authorized idle PC. Do not trust loopback alone for real TLS
+or promise an FPS/first-paint improvement. Preserve existing standard
+certificate verification and no user trust mutation. This candidate is
+specifically excluded from the already built .20 release.

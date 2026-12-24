@@ -1,5 +1,7 @@
 #Requires -Version 5.1
 # Disposable loopback transport prototype only. No production URL or files.
+[CmdletBinding()]
+param([string]$ManagedWorkerSource)
 Set-StrictMode -Version Latest
 $ErrorActionPreference='Stop'
 Add-Type -AssemblyName System.Net.Http
@@ -96,18 +98,48 @@ function Read-InertLoopbackCandidate([uri]$Uri,[int]$Limit,[Threading.Cancellati
         if($response){$response.Dispose()};if($req){$req.Dispose()};if($client){$client.Dispose()}else{$handler.Dispose()}
     }
 }
+$actualTransport=$null
+if($ManagedWorkerSource){
+    # Execute the exact transport-body statements from the proposed production
+    # resource; replace only the fixed URI intake in this disposable loopback
+    # fixture. Separately test production path rejection without network.
+    $tokens=$null;$errors=$null
+    $ast=[Management.Automation.Language.Parser]::ParseFile($ManagedWorkerSource,[ref]$tokens,[ref]$errors)
+    if($errors.Count){throw 'Production worker resource did not parse.'}
+    $fn=@($ast.EndBlock.Statements|Where-Object {$_ -is [Management.Automation.Language.FunctionDefinitionAst] -and $_.Name -ceq 'Get-CafeManagedCancellableStartupHttpBytes'})
+    if($fn.Count -ne 1){throw 'Production transport function not unique.'}
+    . ([scriptblock]::Create($fn[0].Extent.Text))
+    $script:GamingProfiles=@{FabMode=@{ConfigFile='fab.cfg'}}
+    $blocked=[Threading.CancellationTokenSource]::new();$blocked.Cancel();$script:CafeStartupReadCancel=$blocked.Token
+    foreach($invalid in @('http://127.0.0.1:9/fixture','https://fabjon-hp.tail681ec9.ts.net:9443/v1/profiles/FabMode','https://u@fabjon-hp.tail681ec9.ts.net:10000/v1/profiles/FabMode','https://raw.githubusercontent.com/fabjoncela/cafelauncher-backend-mirror/main/profiles/ArliMode.json','https://raw.githubusercontent.com/fabjoncela/cafelauncher-backend-mirror/main/profiles/FabMode.json?token=example')){
+        $refused=$false
+        try{$null=Get-CafeManagedCancellableStartupHttpBytes $invalid}catch{$refused=($_.Exception.Message -cin @('Unexpected cloud URL.','Unexpected startup backend path.','Unexpected startup mirror path.'))}
+        if(-not $refused){throw 'Unexpected production path accepted.'}
+    }
+    $blocked.Dispose()
+    $statements=@($fn[0].Body.EndBlock.Statements)
+    $start=-1
+    for($i=0;$i -lt $statements.Count;$i++){if($statements[$i].Extent.Text -ceq 'Add-Type -AssemblyName System.Net.Http'){$start=$i;break}}
+    if($start -lt 0){throw 'Production transport body anchor absent.'}
+    $body=($statements[$start..($statements.Count-1)]|ForEach-Object {$_.Extent.Text}) -join [Environment]::NewLine
+    $actualTransport=[scriptblock]::Create('param([uri]$parsed,[int]$MaxBytes,[Threading.CancellationToken]$token); $script:CafeStartupReadCancel=$token;'+$body)
+    # Set only this disposable test process to no proxy so the ephemeral
+    # loopback test cannot accidentally send a request outside the PC.
+    [Net.WebRequest]::DefaultWebProxy=[Net.WebProxy]::new()
+}
 $prior=[Net.ServicePointManager]::SecurityProtocol
 foreach($kind in @('valid','header-stall','body-stall','oversize-length','oversize-chunked','redirect','timeout')){
     $actual=if($kind -ceq 'timeout'){'body-stall'}else{$kind}
     $server=[CafeLoopbackStartupFixture]::new($actual);$cancel=[Threading.CancellationTokenSource]::new()
     try{
         if($kind -cin @('header-stall','body-stall')){$cancel.CancelAfter(120)}
+        if($actualTransport -and $kind -ceq 'timeout'){$cancel.CancelAfter(160)}
         $elapsed=[Diagnostics.Stopwatch]::StartNew();$failure=$false;$value=$null
         $deadline=if($kind -ceq 'timeout'){160}else{3000}
-        try{$value=Read-InertLoopbackCandidate ([uri]('http://127.0.0.1:'+$server.Port+'/fixture')) 512 $cancel.Token $deadline}
+        try{if($actualTransport){$value=& $actualTransport ([uri]('http://127.0.0.1:'+$server.Port+'/fixture')) 512 $cancel.Token}else{$value=Read-InertLoopbackCandidate ([uri]('http://127.0.0.1:'+$server.Port+'/fixture')) 512 $cancel.Token $deadline}}
         catch{$failure=$true}
         if($kind -ceq 'valid'){
-            if($failure -or [Text.Encoding]::UTF8.GetString($value.Bytes) -cne '{}' -or $value.Revision -cne '11'){throw 'Valid fixed fixture rejected.'}
+            if($failure -or [Text.Encoding]::UTF8.GetString($value.Bytes) -cne '{}' -or ($actualTransport -and $value.Headers['X-Profile-Revision'] -cne '11') -or (-not $actualTransport -and $value.Revision -cne '11')){throw 'Valid fixed fixture rejected.'}
         }elseif(-not $failure -or $null -ne $value){throw ('Unexpected partial/invalid acceptance: '+$kind)}
         if($kind -cin @('header-stall','body-stall','timeout') -and $elapsed.ElapsedMilliseconds -gt 1500){throw ('Cancellation was not timely: '+$kind)}
         if($server.Accepted -ne 1){throw ('Unexpected fixture connection count: '+$kind)}
