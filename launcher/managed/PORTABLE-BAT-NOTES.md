@@ -136,3 +136,29 @@ These unchanged explanatory source comments were moved from the portable BAT to 
 - **Top-level launcher:** Strict hash pin prevents executing unreviewed modified remote module code.
 - **Open-CafeHomeRemoteSettings:** The launcher already runs in STA. Show the pairing dialog on its UI thread,
 - **Open-CafeHomeRemoteSettings:** not in a hidden PowerShell process whose first window is suppressed.
+
+## Additional portable comments retained outside the one-megabyte BAT
+
+- An ordinary BAT update grants no first-enrollment authority. Only a
+- pre-existing, current-user protected entry binding may redirect the desktop.
+- Do not open the portable GUI during an interrupted/active handoff, even
+- if the committed receipt has not yet been recovered.
+- Launch the held managed entry, not a mutable .lnk, not a path selected
+- by the phone, and not the old portable payload.
+- A binding was present but unreadable/mismatched: never open an
+- unverified portable fallback on a managed account.
+- Windows API for mouse settings
+- Traditional desktop installation
+- Microsoft Store / packaged app
+- Last fallback
+- Do not probe disconnected mapped/network drives during startup.
+- New format: "path" "D:\\SteamLibrary". Old: "1" "D:\\SteamLibrary".
+- Local Home Remote worker; separate from the existing cafe web protocol.
+- Home Remote returns only Steam presence, not the full web inventory.
+- Profile Apply installs its CFG without editing any Steam launch options.
+- ActiveUser can remain cached in the registry after Steam exits.
+- Backward-compatible entry point.
+- Modern CafeLauncher dashboard. Profile actions remain separate and independently callable.
+- Editable DPI input replaces the fixed-800 live button in tile 18.
+- New-Tile "Set DPI 800 (Onboard)" 19 { Invoke-LogitechDpiButton -Onboard } # disabled until hardware tested
+- PC detection remains available on demand through the existing Detect PC tool.
