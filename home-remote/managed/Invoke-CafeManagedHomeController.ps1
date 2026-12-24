@@ -42,7 +42,7 @@ try{
             if($status -ceq 'Closed'){exit 0}
             if($status -cne 'NoGitHubEnrollment'){
                 Add-Type -AssemblyName System.Windows.Forms
-                $message=if($status -ceq 'CS2Running'){'Close CS2 before opening managed Cafe.'}elseif($status -ceq 'DesktopBusy'){'Cafe is already open. Return to its existing window.'}elseif($status -ceq 'Busy'){'Cafe Home Agent is temporarily busy. Try again when it is idle.'}elseif($status -ceq 'DesktopPayloadFailed'){'Cafe was verified, but its window failed to start. No portable copy was opened.'}else{'The managed Home launcher could not be verified. No portable copy was opened.'}
+                $message=if($status -ceq 'CS2Running'){'Close CS2 before opening managed Cafe.'}elseif($status -ceq 'DesktopBusy'){'Cafe is already open. Return to its existing window.'}elseif($status -ceq 'Busy'){'Cafe Home Agent is temporarily busy. Try again when it is idle.'}elseif($status -ceq 'DesktopPayloadFailed'){'Cafe was verified, but its window encountered an error. No portable copy was opened.'}else{'The managed Home launcher could not be verified. No portable copy was opened.'}
                 $null=[Windows.Forms.MessageBox]::Show($message,'Cafe Home',[Windows.Forms.MessageBoxButtons]::OK,[Windows.Forms.MessageBoxIcon]::Information)
                 exit 75
             }
