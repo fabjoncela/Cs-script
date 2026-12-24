@@ -137,6 +137,10 @@ public static class CafeHostedCoreUiFixture {
                                 $outcome=$true
                             }
                         }catch{}
+                        if(-not $outcome){
+                            $native=[CafeHostedCoreUiFixture]::FindDialogButton([uint32]$row.ProcessId,'Managed Cafe update','OK')
+                            if($native -ne [IntPtr]::Zero){$null=[CafeHostedCoreUiFixture]::ClickAsync($native);$outcome=$true}
+                        }
                     }
                 }
                 if(-not $isChild){continue}
@@ -159,6 +163,10 @@ public static class CafeHostedCoreUiFixture {
                             $confirmed=$true
                         }
                     }catch{}
+                    if(-not $confirmed){
+                        $native=[CafeHostedCoreUiFixture]::FindDialogButton([uint32]$firstPid,'Update Managed Cafe','Yes')
+                        if($native -ne [IntPtr]::Zero){$null=[CafeHostedCoreUiFixture]::ClickAsync($native);$confirmed=$true}
+                    }
                     continue
                 }
                 if($gui.MainWindowTitle -cne 'CafeLauncher | CS2 Setup Center' -or -not $gui.MainWindowHandle){continue}
