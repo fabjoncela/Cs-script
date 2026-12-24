@@ -630,6 +630,9 @@ function Call-Home($Origin,$Token,$Route,$Payload){
                    (Get-CafeHomeUpdateQuotaDelayMilliseconds $failure -10000) -ne 3600000L){
                     throw 'Provider reset delay was not bounded.'
                 }
+                $headers['X-RateLimit-Reset']='999999999999'
+                if((Get-CafeHomeUpdateQuotaDelayMilliseconds $failure 1000) -ne 3600000L){throw 'Large numeric provider reset overran bounded delay.'}
+                $headers['X-RateLimit-Reset']='2000'
                 $headers['X-RateLimit-Remaining']='1'
                 if((Get-CafeHomeUpdateFailureCode $failure) -cne 'GitHubApiForbidden'){throw 'Unrelated 403 was mislabeled quota.'}
                 $inner.Response.StatusCode=429
