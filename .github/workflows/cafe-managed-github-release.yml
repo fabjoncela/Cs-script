@@ -44,6 +44,7 @@ jobs:
           & ./launcher/managed/Test-CafeManagedGitHubRuntimeAttestation.ps1
           & ./launcher/managed/Test-CafeGitHubHomeSetupReview.ps1
           & ./launcher/managed/Test-CafeManagedGitHubHomeControllerInstall.ps1
+          & ./launcher/managed/Test-CafeHomeControllerMaintenanceTransaction.ps1
           & ./launcher/managed/Test-CafeManagedInstallerAttestation.ps1
           & ./home-remote/managed/Test-ReleasePackage.ps1
           & ./home-remote/managed/Test-CafeDetachedRelease.ps1

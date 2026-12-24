@@ -2,7 +2,7 @@
 # Run only from the independently authenticated installer checkout.
 [CmdletBinding(SupportsShouldProcess,ConfirmImpact='High')]
 param(
-    [Parameter(Mandatory)][ValidateSet('Stage','Restore')][string]$Operation,
+    [Parameter(Mandatory)][ValidateSet('Stage','Restore','StageAndCheck')][string]$Operation,
     [Parameter(Mandatory)][string]$PairedUserSid,
     [Parameter(Mandatory)][string]$BaselineVersion,
     [Parameter(Mandatory)][ValidatePattern('\A[a-f0-9]{40}\z')][string]$BaselineSource,
@@ -19,9 +19,11 @@ param(
 Set-StrictMode -Version Latest
 $ErrorActionPreference='Stop'
 if(-not $ExplicitConsent -or $env:CAFE_LAUNCHER_TEST_MODE -ceq '1' -or -not [Environment]::UserInteractive){return 'NotAuthorized'}
-if(-not $PSCmdlet.ShouldProcess('Paired Home controller',$Operation)){return 'NotAuthorized'}
+if($Operation -ceq 'StageAndCheck' -and [Console]::IsInputRedirected){return 'NotAuthorized'}
+$approval=if($Operation -ceq 'StageAndCheck'){'Stage verified controller, test startup, and restore previous if trial exits unconfirmed'}else{$Operation}
+if(-not $PSCmdlet.ShouldProcess('Paired Home controller',$approval)){return 'NotAuthorized'}
 $proof=$null
-if($Operation -ceq 'Stage'){
+if($Operation -cin @('Stage','StageAndCheck')){
     try{
         $core=Import-Module (Join-Path $PSScriptRoot '../../home-remote/managed/CafeManagedCore.psm1') -PassThru -DisableNameChecking
         $new=& $core {param($v) Get-CafeManagedVersion $v} $Version
@@ -40,4 +42,86 @@ $argsForRebind=@{Operation=$Operation;PairedUserSid=$PairedUserSid;BaselineVersi
 if($proof){
     $argsForRebind.VerifiedController=@{Status=$proof.Status;ControllerSha256=$proof.ControllerSha256;ImageBytes=[byte[]]$proof.ImageBytes;MaintenanceV2=$proof.MaintenanceV2}
 }
-Invoke-CafePublishedHomeControllerRebind @argsForRebind -ExplicitConsent -Confirm:$false
+if($Operation -cne 'StageAndCheck'){
+    return Invoke-CafePublishedHomeControllerRebind @argsForRebind -ExplicitConsent -Confirm:$false
+}
+# One exact, locally approved maintenance transaction; not an unattended
+# installer for arbitrary controller bytes. Reuse the existing checks for
+# both stage and restore. The task is never altered, stopped or recreated.
+if(-not $proof.MaintenanceV2){return 'ControllerMaintenanceCapabilityMissing'}
+Import-Module (Join-Path $PSScriptRoot 'CafeHomeControllerMaintenanceTransaction.psm1') -DisableNameChecking
+$root=Join-Path ([Environment]::GetFolderPath([Environment+SpecialFolder]::LocalApplicationData)) 'CafeLauncher\Managed'
+$entry=Join-Path $root 'entry\CafeManagedUpdateHost.exe'
+$review=Join-Path $root 'github-home-controller-rebind.v2'
+$archive=Join-Path $root ('github-home-controller-rebind-history-'+$proof.ControllerSha256+'.v2')
+$agentStatus=Join-Path (Split-Path $root) 'HomeRemote\AgentStatus.json'
+$taskName='CafeLauncherHomeRemote'
+$taskPath='\'
+$checkTask={
+    $t=Get-ScheduledTask -TaskName $taskName -TaskPath $taskPath -ErrorAction Stop
+    if(@($t.Actions).Count -ne 1 -or $t.Actions.Execute -ine $entry -or $t.Actions.Arguments -cne '--home-sign-in'){throw 'Controller route changed.'}
+    $t
+}.GetNewClosure()
+$before=& $checkTask
+if($before.State -ne 'Ready' -or (Get-Process -Name cs2,CafeManagedUpdateHost -ErrorAction SilentlyContinue) -or
+   (Test-Path -LiteralPath $review) -or (Test-Path -LiteralPath $archive)){return 'ControllerMaintenanceNotIdle'}
+$tracking=@{StartedAt=[long]0;PriorRun=$null;RunningSeen=$false;StartError=$false}
+$rebind=Get-Command Invoke-CafePublishedHomeControllerRebind -CommandType Function
+$stage={
+    $argsForRebind.Operation='Stage'
+    & $rebind @argsForRebind -ExplicitConsent -Confirm:$false
+}.GetNewClosure()
+$start={
+    param($which)
+    $wanted=if($which -ceq 'Candidate'){$proof.ControllerSha256}else{$PreviousControllerSha256}
+    $tracking.StartedAt=[DateTime]::UtcNow.Ticks
+    $tracking.PriorRun=$null
+    $tracking.RunningSeen=$false
+    $tracking.StartError=$false
+    try{
+        $t=& $checkTask
+        if($t.State -ne 'Ready' -or (Get-Process -Name cs2,CafeManagedUpdateHost -ErrorAction SilentlyContinue) -or
+           (Get-FileHash -LiteralPath $entry).Hash.ToLowerInvariant() -cne $wanted){return $false}
+        $tracking.PriorRun=(Get-ScheduledTaskInfo -TaskName $taskName -TaskPath $taskPath).LastRunTime
+        Start-ScheduledTask -TaskName $taskName -TaskPath $taskPath -ErrorAction Stop
+        return $true
+    }catch{$tracking.StartError=$true;return $false}
+}.GetNewClosure()
+$observe={
+    param($which)
+    try{
+        $t=& $checkTask
+        $wanted=if($which -ceq 'Candidate'){$proof.ControllerSha256}else{$PreviousControllerSha256}
+        if((Get-FileHash -LiteralPath $entry).Hash.ToLowerInvariant() -cne $wanted){return 'Unexpected'}
+        if($t.State -eq 'Running'){$tracking.RunningSeen=$true}
+        $pending=Test-Path -LiteralPath $review -PathType Leaf
+        $receipt=if($which -ceq 'Candidate'){(-not $pending -and (Test-Path -LiteralPath $archive -PathType Leaf))}else{-not $pending}
+        if($receipt -and $t.State -eq 'Running' -and (Test-Path -LiteralPath $agentStatus -PathType Leaf)){
+            try{
+                $stat=Get-Content -LiteralPath $agentStatus -Raw | ConvertFrom-Json
+                $now=[DateTime]::UtcNow.Ticks
+                $controllers=@(Get-Process -Name CafeManagedUpdateHost -ErrorAction SilentlyContinue)
+                $worker=Get-CimInstance Win32_Process -Filter ('ProcessId='+[int]$stat.pid) -Property ProcessId,ParentProcessId,Name -ErrorAction Stop
+                if($controllers.Count -eq 1 -and $controllers[0].Path -ieq $entry -and $worker -and $worker.Name -ieq 'powershell.exe' -and $worker.ParentProcessId -eq $controllers[0].Id -and $stat.ready -eq $true -and $stat.connection -ceq 'online' -and
+                   [long]$stat.lastPoll -ge $tracking.StartedAt -and [long]$stat.lastPoll -le $now -and
+                   ($now-[long]$stat.lastPoll) -le [TimeSpan]::FromSeconds(15).Ticks -and
+                   (Get-Process -Id ([int]$stat.pid) -ErrorAction SilentlyContinue)){return 'Healthy'}
+            }catch{}
+        }
+        $info=Get-ScheduledTaskInfo -TaskName $taskName -TaskPath $taskPath
+        # LastRunTime or an observed Running state proves a launch happened.
+        # An explicit start failure may also be recovered if no process exists.
+        if($t.State -eq 'Ready' -and -not (Get-Process -Name CafeManagedUpdateHost,cs2 -ErrorAction SilentlyContinue) -and
+           ($tracking.RunningSeen -or $tracking.StartError -or ($tracking.PriorRun -and $info.LastRunTime -ne $tracking.PriorRun))){
+            if($which -ceq 'Candidate' -and $pending){return 'ExitedPending'}
+            if($which -ceq 'Previous'){return 'ExitedPending'}
+        }
+        return 'Waiting'
+    }catch{return 'Unexpected'}
+}.GetNewClosure()
+$restore={
+    $argsForRebind.Operation='Restore'
+    $null=$argsForRebind.Remove('VerifiedController')
+    & $rebind @argsForRebind -ExplicitConsent -Confirm:$false
+}.GetNewClosure()
+Invoke-CafeControllerMaintenanceTransaction -Stage $stage -Observe $observe -Start $start -Restore $restore
