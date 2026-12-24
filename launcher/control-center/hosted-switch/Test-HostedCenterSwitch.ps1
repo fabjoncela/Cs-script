@@ -77,10 +77,13 @@ $name='CafeCCTest'+[guid]::NewGuid().ToString('N').Substring(0,8)
 $secret=ConvertTo-SecureString ('Cfe!'+[guid]::NewGuid().ToString('N')+'6Z') -AsPlainText -Force
 $child=$null;$worker=$null
 try{
-    $child=New-LocalUser -Name $name -Password $secret -Description 'Disposable GitHub-hosted Control Center acceptance'
+    Write-Host 'PHASE: disposable local account creation'
+    $child=New-LocalUser -Name $name -Password $secret -Description 'Disposable hosted Cafe Switch test'
+    Write-Host 'PHASE: disposable standard-user group check'
     $sid=$child.SID.Value
     if($sid -cin @(Get-LocalGroupMember -SID 'S-1-5-32-544'|ForEach-Object {$_.SID.Value})){throw 'Unexpected administrator test user.'}
     if($sid -cnotin @(Get-LocalGroupMember -SID 'S-1-5-32-545'|ForEach-Object {$_.SID.Value})){Add-LocalGroupMember -SID 'S-1-5-32-545' -Member $child}
+    Write-Host 'PHASE: seal exact fixture inputs'
     $acl=Get-Acl -LiteralPath $folder
     $acl.SetAccessRuleProtection($true,$false)
     foreach($adminSid in @('S-1-5-18','S-1-5-32-544')){
@@ -95,6 +98,7 @@ try{
     $info.UserName=$name;$info.Domain=$env:COMPUTERNAME;$info.Password=$secret;$info.LoadUserProfile=$true
     $info.WorkingDirectory=$folder;$info.UseShellExecute=$false;$info.CreateNoWindow=$true
     $info.RedirectStandardOutput=$true;$info.RedirectStandardError=$true
+    Write-Host 'PHASE: start disposable standard-user profile'
     $worker=[Diagnostics.Process]::Start($info)
     if(-not $worker){throw 'Disposable child did not start.'}
     $worker.BeginErrorReadLine()

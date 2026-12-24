@@ -33,5 +33,14 @@ if($valid -cnotmatch $pattern){throw 'Child rejects maximum-length generated dis
 foreach($wrong in @('User','CafeCenterTestaaaaaaaa','CafeCCTestaaaaaaa','CafeCCTestaaaaaaaaa','CafeCCTestzzzzzzzz')){
     if(('C:\Users\'+$wrong+'\AppData\Local') -cmatch $pattern){throw 'Child accepts wrong or partial disposable identity.'}
 }
+# Read installed cmdlet metadata without creating any account or task. Validate actual literals and maximum generated alias.
+$description=[regex]::Match($source,"(?m)[$]child=New-LocalUser -Name [$]name -Password [$]secret -Description '([^']+)'")
+if(-not $description.Success){throw 'Account parameters no longer use fixed bounded description.'}
+$cmd=Get-Command New-LocalUser -ErrorAction Stop
+foreach($entry in @(@('Name',($prefix+('f'*$digits)),20),@('Description',$description.Groups[1].Value,48))){
+    $attr=@($cmd.Parameters[$entry[0]].Attributes|Where-Object {$_ -is [Management.Automation.ValidateLengthAttribute]})
+    if($attr.Count -ne 1 -or $attr[0].MaxLength -ne $entry[2] -or $entry[1].Length -lt $attr[0].MinLength -or $entry[1].Length -gt $attr[0].MaxLength){throw 'Generated account parameter violates native Windows validation bounds.'}
+}
+foreach($text in @($source,$childSource)){if($text -match '(?m)\b(?:Register-ScheduledTask|New-ScheduledTask|Set-ScheduledTask)\b'){throw 'Standalone test must create no scheduled tasks.'}}
 if($childSource -match 'Set-ScheduledTask|Register-ScheduledTask|Set-CafeVerifiedControlCenterHomeBinding|Device\.json|Start-CafeManagedHomeController'){throw 'Disposable companion test attempted Home enrollment or task mutation.'}
 'PASS: native syntax and missing-host refusal, exact actual UI/rollback/foreign-link test contract; no local account or UI created.'
