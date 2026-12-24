@@ -48,6 +48,14 @@ try{
         [IO.File]::WriteAllBytes($targets[5],$plan.Replacement[5])
         if((Confirm-CafeCenterRebindV3 $r $h $c $owner $pair $plan.Route $candidate {$true}) -cne 'V3ControllerConfirmed'){throw 'Exact full candidate not confirmed.'}
         if([IO.File]::Exists($journal) -or -not [IO.File]::Exists((Join-Path $r ('github-home-controller-rebind-history-'+$candidate+'.v3')))){throw 'Review archive not committed.'}
+        # Ensure both future source consumers share byte-identical closed inventory logic.
+        $begin='# BEGIN SHARED CONTROLLER INVENTORY CONTRACT';$end='# END SHARED CONTROLLER INVENTORY CONTRACT'
+        $parts=@(foreach($src in @((Join-Path $PSScriptRoot 'CafeManagedHomeControllerCenterRebind.psm1'),(Join-Path $PSScriptRoot '../control-center/CafeCenterResourceContractFutureReview.ps1'))){
+            $raw=[IO.File]::ReadAllText($src);$i=$raw.IndexOf($begin);$j=$raw.IndexOf($end,$i)+$end.Length
+            if($i -lt 0 -or $j -le $i){throw 'Expected exact shared contract missing'}
+            $raw.Substring($i,$j-$i).Replace("`r`n","`n")
+        })
+        if($parts.Count -ne 2 -or $parts[0] -cne $parts[1]){throw 'Reviewed controller/companion contracts diverge.'}
         # Actual held inert native resource and DPAPI consent fixture.
         $area=[IO.Path]::GetDirectoryName($r)
         $dir=Join-Path $area 'candidate';$null=[IO.Directory]::CreateDirectory($dir)
@@ -63,10 +71,25 @@ try{
         [IO.File]::WriteAllText($module,$body)
         $exe=Join-Path $dir 'CafeManagedUpdateHost.exe'
         $csc=Join-Path ([Environment]::GetFolderPath([Environment+SpecialFolder]::Windows)) 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
-        $null=& $csc /nologo /target:exe ("/out:"+$exe) ("/resource:"+$module+",CafeHomeController.CafeManagedGitHubHomeSignIn.psm1") ("/resource:"+$markerFile+",CafeHomeController.Maintenance.v2") $source
+        $dummy=Join-Path $dir 'dummy.txt';[IO.File]::WriteAllText($dummy,'inert resource fixture')
+        $resourceArgs=@(foreach($name in @(Get-CafeCenterReviewedControllerResources 'Auto49')){
+            $file=if($name -ceq 'CafeHomeController.CafeManagedGitHubHomeSignIn.psm1'){$module}elseif($name -ceq 'CafeHomeController.Maintenance.v2'){$markerFile}else{$dummy}
+            '/resource:'+ $file+','+$name
+        })
+        $null=& $csc /nologo /target:exe ("/out:"+$exe) @resourceArgs $source
         if($LASTEXITCODE){throw 'Inert fixture controller build failed.'}
-        $companion=Join-Path $area 'ControlCenter\CafeControlCenter.ps1'
-        [IO.File]::WriteAllText($companion,'if($names.Count -gt 41){throw "fixture limit"}')
+        # Keep the existing legacy base unchanged; future independent input
+        # is a distinct digest slot with a matching held proof.
+        $future=[IO.File]::ReadAllBytes((Join-Path $PSScriptRoot '../control-center/CafeCenterResourceContractFutureReview.ps1'))
+        $companionDigest=Get-CafeCenterV3Digest $future
+        $slot=Join-Path $area ('ControlCenter\Slots\'+$companionDigest)
+        $null=[IO.Directory]::CreateDirectory($slot)
+        $companion=Join-Path $slot 'CafeControlCenter.ps1'
+        [IO.File]::WriteAllBytes($companion,$future)
+        $companionProofPath=Join-Path $slot 'control-center-proof.jsonl'
+        $candidateProofPath=Join-Path $dir 'controller-proof.jsonl'
+        [IO.File]::WriteAllText($companionProofPath,'inert independently held companion proof fixture')
+        [IO.File]::WriteAllText($candidateProofPath,'inert independently held controller proof fixture')
         $previous=Get-CafeCenterV3Digest (Read-CafeCenterV3Bytes $targets[0] 8MB)
         $bindingEntropy=$script:Utf8.GetBytes('CafeControlCenterHomeBinding-v1|'+$area.ToUpperInvariant())
         $consentEntropy=$script:Utf8.GetBytes('CafeControlCenterAutoRebindConsent-v1|'+$area.ToUpperInvariant())
@@ -79,6 +102,8 @@ try{
         [IO.File]::WriteAllBytes($targets[4],$bindingBytes);[IO.File]::WriteAllBytes($targets[5],$consentBytes)
         $candidateLease=[IO.FileStream]::new($exe,'Open','Read','Read')
         $companionLease=[IO.FileStream]::new($companion,'Open','Read','Read')
+        $companionProof=[IO.FileStream]::new($companionProofPath,'Open','Read','Read')
+        $candidateProof=[IO.FileStream]::new($candidateProofPath,'Open','Read','Read')
         try{
             $nextImage=Read-CafeCenterV3Bytes $exe 8MB
             $nextHash=Get-CafeCenterV3Digest $nextImage
@@ -87,18 +112,52 @@ try{
                 $four.Before+=Get-CafeCenterV3Digest (Read-CafeCenterV3Bytes $targets[$i] 8MB)
                 if($i -eq 0){$four.Replacement+=,([byte[]]$nextImage)}else{$four.Replacement+=,([byte[]](($i+90)..($i+217)))}
             }
-            $cv=@{Status='ControllerMaintenanceInputsVerifiedHeld';ControllerSha=$nextHash;Directory=$dir;Handles=@($candidateLease)}
-            $cc=@{Status='IndependentCompanionProofVerifiedHeld';Lease=$companionLease;Digest=(Get-CafeCenterV3Digest (Read-CafeCenterV3Bytes $companion 128KB))}
+            $cv=@{Status='ControllerMaintenanceInputsVerifiedHeld';Version='2026.12.24.99';SourceSha='a'*40;ControllerSha=$nextHash;
+                ControllerProofSha256=(Get-CafeCenterV3Digest (Read-CafeCenterV3Bytes $candidateProofPath 4MB));Directory=$dir;Handles=@($candidateLease,$candidateProof)}
+            $cc=@{Status='IndependentCompanionProofVerifiedHeld';Version='2026.12.24.98';SourceSha='b'*40;Lease=$companionLease;ProofLease=$companionProof;
+                Digest=$companionDigest;ProofSha256=(Get-CafeCenterV3Digest (Read-CafeCenterV3Bytes $companionProofPath 4MB))}
+            $approval=@{Status='IndependentControllerCompanionCompatibilityVerifiedHeld';Schema=2;owner=$owner;pair=$pair;previousController=$previous;
+                binding=(Get-CafeCenterV3Digest $bindingBytes);capabilities=$caps;
+                controllerIdentity=@{version=$cv.Version;source=$cv.SourceSha;sha256=$cv.ControllerSha;proofSha256=$cv.ControllerProofSha256;
+                    inventoryProfile='Auto49';inventorySha256=(Get-CafeCenterReviewedInventoryDigest 'Auto49')};
+                selectedCompanion=@{family='ControlCenter';version=$cc.Version;source=$cc.SourceSha;sha256=$cc.Digest;proofSha256=$cc.ProofSha256}}
+            # No proof producer/approval exists in this isolated inert fixture.
+            # Exercise explicit fail-closed comparison; no operational marker.
+            $cc.Compatibility=$approval
+            $approval.controllerIdentity.inventoryProfile='Legacy41'
+            if(New-CafeCenterV3Plan $r $h $c $owner $pair 'fixture route' $previous $four $cv $cc {$true}){throw 'Wrong profile accepted by count.'}
+            $approval.controllerIdentity.inventoryProfile='Auto49'
+            $approval.controllerIdentity.inventorySha256='d'*64
+            if(New-CafeCenterV3Plan $r $h $c $owner $pair 'fixture route' $previous $four $cv $cc {$true}){throw 'Wrong inventory digest accepted.'}
+            $approval.controllerIdentity.inventorySha256=Get-CafeCenterReviewedInventoryDigest 'Auto49'
+            $approval.selectedCompanion.proofSha256='f'*64
+            if(New-CafeCenterV3Plan $r $h $c $owner $pair 'fixture route' $previous $four $cv $cc {$true}){throw 'Wrong companion proof accepted.'}
+            $approval.selectedCompanion.proofSha256=$cc.ProofSha256
+            $savedProof=$cc.ProofSha256
+            $cc.ProofSha256='f'*64;$approval.selectedCompanion.proofSha256=$cc.ProofSha256
+            if(New-CafeCenterV3Plan $r $h $c $owner $pair 'fixture route' $previous $four $cv $cc {$true}){throw 'Matching fake proof metadata accepted despite held bytes.'}
+            $cc.ProofSha256=$savedProof;$approval.selectedCompanion.proofSha256=$savedProof
+            $approval.controllerIdentity.source='f'*40
+            if(New-CafeCenterV3Plan $r $h $c $owner $pair 'fixture route' $previous $four $cv $cc {$true}){throw 'Changed controller source accepted.'}
+            $approval.controllerIdentity.source=$cv.SourceSha
+            $approval.owner='S-1-5-21-1-2-3-4'
+            if(New-CafeCenterV3Plan $r $h $c $owner $pair 'fixture route' $previous $four $cv $cc {$true}){throw 'Changed owner accepted.'}
+            $approval.owner=$owner
+            $approval.binding='f'*64
+            if(New-CafeCenterV3Plan $r $h $c $owner $pair 'fixture route' $previous $four $cv $cc {$true}){throw 'Changed binding accepted.'}
+            $approval.binding=Get-CafeCenterV3Digest $bindingBytes
             if(New-CafeCenterV3Plan $r $h $c $owner $pair 'fixture route' $previous $four $cv $cc {$false}){throw 'Changed gate accepted plan.'}
             $next=New-CafeCenterV3Plan $r $h $c $owner $pair 'fixture route' $previous $four $cv $cc {$true}
             if(-not $next -or $next.Status -cne 'ExactSameCapabilityRebindPlan' -or @($next.Replacement).Count -ne 6){throw 'Expected exact compatible same-capability plan unavailable.'}
+            if((Stage-CafeCenterRebindV3 $r $h $c $next {$true}) -cne 'V3CompatibilityPersistenceRequired'){throw 'Review-only plan accepted for actual staging.'}
+            if(-not(New-CafeCenterV3Plan $r $h $c $owner $pair 'fixture route' $previous $four $cv $cc {$true})){throw 'Exact same held controller was not reusable in the review process.'}
             $newBinding=ConvertFrom-Json -InputObject ($script:Utf8.GetString([Security.Cryptography.ProtectedData]::Unprotect($next.Replacement[4],$bindingEntropy,[Security.Cryptography.DataProtectionScope]::CurrentUser)))
             $newConsent=ConvertFrom-Json -InputObject ($script:Utf8.GetString([Security.Cryptography.ProtectedData]::Unprotect($next.Replacement[5],$consentEntropy,[Security.Cryptography.DataProtectionScope]::CurrentUser)))
             if($newBinding.controller -cne $nextHash -or $newBinding.owner -cne $owner -or $newBinding.pair -cne $pair -or $newBinding.capabilities -cne $caps -or
                $newConsent.binding -cne (Get-CafeCenterV3Digest $next.Replacement[4]) -or $newConsent.capabilities -cne $caps){throw 'New binding changed approved scope.'}
             [IO.File]::WriteAllText($targets[5],'invalid consent fixture')
             if(New-CafeCenterV3Plan $r $h $c $owner $pair 'fixture route' $previous $four $cv $cc {$true}){throw 'Missing/corrupt owner consent accepted.'}
-        }finally{$candidateLease.Dispose();$companionLease.Dispose()}
+        }finally{$candidateLease.Dispose();$companionLease.Dispose();$candidateProof.Dispose();$companionProof.Dispose()}
     } $root $handoff $lock $owner $pair
     'PASS: six exact fixed file targets under actual dual locks, interrupted stage and exact rollback, changed pair/unknown consent refusal, fresh health-only archive. Exact inert held candidate resource/companion contract and derived same-capability DPAPI binding/consent proven; corrupt consent rejected. Independent proof boundary mocked; no real controller/task.'
 }finally{

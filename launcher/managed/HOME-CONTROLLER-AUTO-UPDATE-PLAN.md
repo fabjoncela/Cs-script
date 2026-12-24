@@ -731,3 +731,42 @@ Hosted acceptance prerequisite (review-only):
   actual artifacts and task execution prior to reporting PASS, and preserve
   standard account cleanup. Do not substitute these synthetic coordinate
   fixtures for this end-to-end gate.
+
+Strict future controller/companion compatibility source review:
+- The actual independently pinned .17 controller uses Legacy41, exactly 41
+  named resources including fixed Maintenance.v2 marker. The future review
+  controller contains Auto49 (eight exact additional leaves); no extra
+  controller resource is introduced by this contract. Keep the existing
+  .17/.19 legacy companion behavior and original base unchanged, regardless
+  of active runtime version. The review-only companion source file is not
+  compiled into a published companion and is not imported from disk.
+- Same byte-identical shared source in the controller and future companion
+  review consumers enumerates the two closed names sets, exact case, size,
+  duplicate/missing/excess/unknown and marker-byte rejection. Canonical
+  inventory digest is SHA256 of UTF8 no BOM, ordinal sorted names with LF and
+  final LF: Legacy41 782ff8488096a288de4ccdaf4135ab2a235254200120ef72e842793e6e8cfd25,
+  Auto49 3352c3d3c068d0f73002cda27cfddd3046f7c025ffb9841681f987df2c2848d5.
+  Do not infer an allowed profile from a count, a basename regex or candidate
+  text. Held image must match exact separately verified digest and approved
+  record; same digest reflection cache is allowed, a different image needs
+  a fresh process. This is not an independent proof verifier.
+- Future V3 planning requires independently verified controller proof SHA
+  plus held exact companion and proof in ControlCenter/Slots/<digest>, and
+  separate same-scope schema2 compatibility approval from the future trusted
+  independent enrollment adapter. That record binds owner, pair, previous
+  controller, exact current binding/caps; controllerIdentity version, source,
+  sha256, proofSha256, inventoryProfile/sha256; selectedCompanion family,
+  version, source, sha256, proofSha256. The actual candidate/companion/proof
+  handles must match all approved inputs; missing or changed records refuse.
+  No actual producer exists today. The test substitutes that boundary only
+  with exact inert native PE, held dummy proof files and protected consent.
+- V3 current journal and restore track the legacy canonical companion only.
+  The strict slot plan is therefore deliberately marked
+  CompatibilityPersistenceRequired and Stage refuses it. Before wiring an
+  actual adapter, add protected exact selection/approval and proof checkpoint
+  to the v3 transaction (including post-claim/recovery and boot confirmation),
+  independent proof verification, transactional companion binding and old
+  restore, with current independent selection/slot held under handoff then
+  Control Center lock. Never simply remove this refusal or copy candidate
+  slot over original canonical companion. Genuine standard-user native task
+  and operational helper/compatible companion proof remain required.

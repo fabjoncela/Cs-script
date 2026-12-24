@@ -1,8 +1,10 @@
 #Requires -Version 5.1
-# Review-only inventory contract. No callers in production.
+# Review-only closed inventory contract; no production callers.
 Set-StrictMode -Version Latest
 $ErrorActionPreference='Stop'
-
+# BEGIN SHARED CONTROLLER INVENTORY CONTRACT
+# A fresh process is required for a different independently held controller.
+$script:CafeCenterReviewedReflection=@{}
 function Get-CafeCenterReviewedControllerResources {
     param([ValidateSet('Legacy41','Auto49')][string]$Contract)
     $leafNames=@(
@@ -42,7 +44,7 @@ function Test-CafeCenterReviewedControllerInventory {
     return $true
 }
 function Test-CafeCenterReviewedControllerResourceContract {
-    param([IO.FileStream]$Held,$IndependentlyApprovedContract,$VerifiedIdentity)
+    param([IO.FileStream]$Held,$IndependentlyApprovedContract,$VerifiedIdentity,[ref]$Assembly)
     try{
         # The caller must supply two independently authenticated records,
         # not let the candidate or its declared version choose the profile.
@@ -60,7 +62,11 @@ function Test-CafeCenterReviewedControllerResourceContract {
         $sha=[Security.Cryptography.SHA256]::Create()
         try{$digest=[BitConverter]::ToString($sha.ComputeHash($image)).Replace('-','').ToLowerInvariant()}finally{$sha.Dispose()}
         if($digest -cne $a.ControllerDigest){return $false}
-        $asm=[Reflection.Assembly]::ReflectionOnlyLoad($image)
+        if(-not $script:CafeCenterReviewedReflection.ContainsKey($digest)){
+            if($script:CafeCenterReviewedReflection.Count){return $false}
+            $script:CafeCenterReviewedReflection[$digest]=[Reflection.Assembly]::ReflectionOnlyLoad($image)
+        }
+        $asm=$script:CafeCenterReviewedReflection[$digest]
         $names=@($asm.GetManifestResourceNames())
         if(-not(Test-CafeCenterReviewedControllerInventory $a.Contract $names)){return $false}
         $total=0L
@@ -79,7 +85,16 @@ function Test-CafeCenterReviewedControllerResourceContract {
                 }
             }finally{$stream.Dispose()}
         }
+        if($Assembly){$Assembly.Value=$asm}
         return $true
     }catch{return $false}
 }
-Export-ModuleMember -Function Get-CafeCenterReviewedControllerResources,Test-CafeCenterReviewedControllerInventory,Test-CafeCenterReviewedControllerResourceContract
+function Get-CafeCenterReviewedInventoryDigest([ValidateSet('Legacy41','Auto49')][string]$Contract){
+    [string[]]$names=@(Get-CafeCenterReviewedControllerResources $Contract)
+    [Array]::Sort($names,[StringComparer]::Ordinal)
+    $bytes=[Text.UTF8Encoding]::new($false,$true).GetBytes(($names -join [string][char]10)+[char]10)
+    $sha=[Security.Cryptography.SHA256]::Create()
+    try{return [BitConverter]::ToString($sha.ComputeHash($bytes)).Replace('-','').ToLowerInvariant()}finally{$sha.Dispose()}
+}
+# END SHARED CONTROLLER INVENTORY CONTRACT
+Export-ModuleMember -Function Get-CafeCenterReviewedControllerResources,Test-CafeCenterReviewedControllerInventory,Test-CafeCenterReviewedControllerResourceContract,Get-CafeCenterReviewedInventoryDigest

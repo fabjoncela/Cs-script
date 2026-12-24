@@ -86,6 +86,7 @@ function Test-CafeCenterV3ReviewGate([string]$Root,$Review,[string]$Owner,[strin
 # transaction receives no path input and cannot affect extra local records.
 function Stage-CafeCenterRebindV3([string]$Root,[IO.FileStream]$Handoff,[IO.FileStream]$Center,$Plan,[scriptblock]$Gate){
     try{
+        if($Plan -is [Collections.IDictionary] -and $Plan.Contains('CompatibilityPersistenceRequired')){return 'V3CompatibilityPersistenceRequired'}
         Assert-CafeCenterRebindV3Locks $Root $Handoff $Center
         if($Plan.Status -cne 'ExactSameCapabilityRebindPlan' -or @($Plan.Before).Count -ne 6 -or @($Plan.Replacement).Count -ne 6){return 'V3PlanNotVerified'}
         $targets=Get-CafeCenterRebindV3Targets $Root
@@ -197,35 +198,135 @@ function Open-CafeCenterV3Binding([string]$Root,[string]$Owner,[string]$Pair,[st
             BindingEntropy=$bindingEntropy;ConsentEntropy=$consentEntropy;Capabilities=$caps}
     }catch{return}
 }
+# BEGIN SHARED CONTROLLER INVENTORY CONTRACT
+# A fresh process is required for a different independently held controller.
+$script:CafeCenterReviewedReflection=@{}
+function Get-CafeCenterReviewedControllerResources {
+    param([ValidateSet('Legacy41','Auto49')][string]$Contract)
+    $leafNames=@(
+        'CafeHomeStartBrokerEnrollment.psm1','CafeHomeStarterNative.psm1',
+        'CafeManagedBootstrapProvision.psm1','CafeManagedCore.psm1','CafeManagedDesktop.psm1','CafeManagedGitHub.psm1',
+        'CafeManagedGitHubHomeSignIn.psm1','CafeManagedGitHubHomeUpdateState.psm1','CafeManagedGitHubReleaseLocator.psm1',
+        'CafeManagedGitHubRuntimeAttestation.psm1','CafeManagedGitHubStarterActivation.psm1',
+        'CafeManagedGitHubStarterControllerTrial.psm1','CafeManagedGitHubStarterFirstEnrollment.psm1',
+        'CafeManagedGitHubStarterHeartbeat.psm1','CafeManagedGitHubStarterLegacyFence.psm1',
+        'CafeManagedGitHubStarterNativeProbe.psm1','CafeManagedGitHubStarterQuitLifecycle.psm1',
+        'CafeManagedGitHubStarterReviewState.psm1','CafeManagedGitHubStarterServeEnrollment.psm1',
+        'CafeManagedGitHubStarterSignInTask.psm1','CafeManagedHomeCleanEnrollment.psm1',
+        'CafeManagedHomeDesktopShortcutRoute.psm1','CafeManagedHomeDesktopTransition.psm1',
+        'CafeManagedHomeInstallPreflight.psm1','CafeManagedHomeNativeRouteEvidence.psm1',
+        'CafeManagedHomeOwnerExclusion.psm1','CafeManagedHomeRouteFinalization.psm1',
+        'CafeManagedHomeScheduledRoute.psm1','CafeManagedHomeSessionObservation.psm1',
+        'CafeManagedHomeSetupTransaction.psm1','CafeManagedHomeSignInRoute.psm1',
+        'CafeManagedHomeSignInTaskRoute.psm1','CafeManagedInstallerAttestation.psm1',
+        'CafeManagedMigration.psm1','CafeManagedSetup.psm1','CafeManagedSupervisor.psm1',
+        'CafeManagedTaskApply.psm1','CafeManagedTaskPlan.psm1','CafeManagedWindowsLifecycle.psm1',
+        'Invoke-CafeManagedHomeController.ps1','Maintenance.v2'
+    )
+    if($Contract -ceq 'Auto49'){$leafNames+=@(
+        'CafeHomeControllerMaintenanceNativeAdapter.psm1','CafeHomeControllerMaintenanceWitness.psm1',
+        'CafeManagedHomeControllerAutoConfirmation.psm1','CafeManagedHomeControllerAutoState.psm1',
+        'CafeManagedHomeControllerAutoUpdatePlan.psm1','CafeManagedHomeControllerCenterRebind.psm1',
+        'CafeManagedHomeControllerHeldReview.psm1','CafeManagedHomeControllerHelperProvision.psm1'
+    )}
+    foreach($leaf in $leafNames){'CafeHomeController.'+$leaf}
+}
+function Test-CafeCenterReviewedControllerInventory {
+    param([ValidateSet('Legacy41','Auto49')][string]$Contract,[string[]]$Names)
+    $expected=@(Get-CafeCenterReviewedControllerResources $Contract)
+    if($Names.Count -ne $expected.Count){return $false}
+    foreach($name in $Names){if($name -cnotin $expected){return $false}}
+    foreach($name in $expected){if(@($Names|Where-Object{$_ -ceq $name}).Count -ne 1){return $false}}
+    return $true
+}
+function Test-CafeCenterReviewedControllerResourceContract {
+    param([IO.FileStream]$Held,$IndependentlyApprovedContract,$VerifiedIdentity,[ref]$Assembly)
+    try{
+        # The caller must supply two independently authenticated records,
+        # not let the candidate or its declared version choose the profile.
+        # This review routine cannot establish their provenance or authorize
+        # a controller. Do not connect before exact proof and release policy.
+        $a=$IndependentlyApprovedContract;$v=$VerifiedIdentity
+        if($a.Contract -cnotin @('Legacy41','Auto49') -or $a.ControllerVersion -cnotmatch '\A[0-9]{4}\.[0-9]{2}\.[0-9]{2}\.[1-9][0-9]{0,8}\z' -or
+           $a.ControllerSource -cnotmatch '\A[a-f0-9]{40}\z' -or $a.ControllerDigest -cnotmatch '\A[a-f0-9]{64}\z' -or
+           $a.CompanionDigest -cnotmatch '\A[a-f0-9]{64}\z' -or $a.ControllerVersion -cne $v.ControllerVersion -or
+           $a.ControllerSource -cne $v.ControllerSource -or $a.ControllerDigest -cne $v.ControllerDigest -or $a.CompanionDigest -cne $v.CompanionDigest){return $false}
+        if(-not $Held.CanRead -or $Held.CanWrite -or $Held.Length -lt 1 -or $Held.Length -gt 8MB){return $false}
+        $Held.Position=0;$image=[byte[]]::new([int]$Held.Length)
+        for($offset=0;$offset -lt $image.Length;$offset+=$n){$n=$Held.Read($image,$offset,$image.Length-$offset);if($n -lt 1){return $false}}
+        $Held.Position=0
+        $sha=[Security.Cryptography.SHA256]::Create()
+        try{$digest=[BitConverter]::ToString($sha.ComputeHash($image)).Replace('-','').ToLowerInvariant()}finally{$sha.Dispose()}
+        if($digest -cne $a.ControllerDigest){return $false}
+        if(-not $script:CafeCenterReviewedReflection.ContainsKey($digest)){
+            if($script:CafeCenterReviewedReflection.Count){return $false}
+            $script:CafeCenterReviewedReflection[$digest]=[Reflection.Assembly]::ReflectionOnlyLoad($image)
+        }
+        $asm=$script:CafeCenterReviewedReflection[$digest]
+        $names=@($asm.GetManifestResourceNames())
+        if(-not(Test-CafeCenterReviewedControllerInventory $a.Contract $names)){return $false}
+        $total=0L
+        foreach($name in $names){
+            $stream=$asm.GetManifestResourceStream($name)
+            if(-not $stream){return $false}
+            try{
+                if($stream.Length -lt 1 -or $stream.Length -gt 2MB){return $false}
+                $total+=$stream.Length;if($total -gt 8MB){return $false}
+                if($name -ceq 'CafeHomeController.Maintenance.v2'){
+                    $marker=[Text.Encoding]::UTF8.GetBytes('CafeHomeControllerMaintenanceV2')
+                    if($stream.Length -ne $marker.Length){return $false}
+                    $actual=[byte[]]::new($marker.Length)
+                    for($i=0;$i -lt $actual.Length;$i+=$n){$n=$stream.Read($actual,$i,$actual.Length-$i);if($n -lt 1){return $false}}
+                    if([Convert]::ToBase64String($actual) -cne [Convert]::ToBase64String($marker)){return $false}
+                }
+            }finally{$stream.Dispose()}
+        }
+        if($Assembly){$Assembly.Value=$asm}
+        return $true
+    }catch{return $false}
+}
+function Get-CafeCenterReviewedInventoryDigest([ValidateSet('Legacy41','Auto49')][string]$Contract){
+    [string[]]$names=@(Get-CafeCenterReviewedControllerResources $Contract)
+    [Array]::Sort($names,[StringComparer]::Ordinal)
+    $bytes=[Text.UTF8Encoding]::new($false,$true).GetBytes(($names -join [string][char]10)+[char]10)
+    $sha=[Security.Cryptography.SHA256]::Create()
+    try{return [BitConverter]::ToString($sha.ComputeHash($bytes)).Replace('-','').ToLowerInvariant()}finally{$sha.Dispose()}
+}
+# END SHARED CONTROLLER INVENTORY CONTRACT
+
 # Check the actual independently held resource inventory and exact local
 # companion bytes. Do not invoke the candidate controller or arbitrary code.
-function Test-CafeCenterV3CandidateContract([IO.FileStream]$Candidate,[string]$ExpectedController,[IO.FileStream]$Companion,[string]$ExpectedCompanion){
+function Test-CafeCenterV3CandidateContract([IO.FileStream]$Candidate,$VerifiedCandidate,$VerifiedCompanion,$Approval){
     try{
-        if(-not $Candidate.CanRead -or $Candidate.CanWrite -or $Candidate.Length -gt 8MB -or
-           -not $Companion.CanRead -or $Companion.CanWrite -or $Companion.Length -gt 128KB -or
-           $ExpectedController -cnotmatch '\A[a-f0-9]{64}\z' -or $ExpectedCompanion -cnotmatch '\A[a-f0-9]{64}\z'){return $false}
-        $Candidate.Position=0;$Companion.Position=0
-        $image=& $script:Core {param($h) ,(Read-CafeManagedExactStream $h ([int]$h.Length))} $Candidate
-        $textBytes=& $script:Core {param($h) ,(Read-CafeManagedExactStream $h ([int]$h.Length))} $Companion
-        $Candidate.Position=0;$Companion.Position=0
-        if((Get-CafeCenterV3Digest $image) -cne $ExpectedController -or (Get-CafeCenterV3Digest $textBytes) -cne $ExpectedCompanion){return $false}
-        $text=$script:Utf8.GetString($textBytes)
-        # Until the independently reviewed companion ships a new exact
-        # inventory compatibility contract, retain its known old bound.
-        # Never treat arbitrary source text or release metadata as consent.
-        $bound=[regex]::Matches($text,'\$names\.Count -gt ([0-9]{1,2})')
-        if($bound.Count -ne 1){return $false}
-        $limit=[int]$bound[0].Groups[1].Value
-        if($limit -lt 2 -or $limit -gt 64){return $false}
-        $asm=[Reflection.Assembly]::ReflectionOnlyLoad($image)
-        $names=@($asm.GetManifestResourceNames())
-        if($names.Count -lt 2 -or $names.Count -gt $limit -or
-           'CafeHomeController.Maintenance.v2' -cnotin $names -or
-           'CafeHomeController.CafeManagedGitHubHomeSignIn.psm1' -cnotin $names){return $false}
-        foreach($name in $names){
-            if($name -cin @('CafeHomeController.Invoke-CafeManagedHomeController.ps1','CafeHomeController.Maintenance.v2')){continue}
-            if($name -cnotmatch '\ACafeHomeController\.(Cafe[A-Za-z0-9]+\.psm1)\z'){return $false}
-        }
+        # Only a future trusted, independent proof/owner enrollment adapter
+        # may produce this result. No caller or local text chooses a profile.
+        if($Approval.Status -cne 'IndependentControllerCompanionCompatibilityVerifiedHeld' -or $Approval.Schema -ne 2){return $false}
+        $controller=$Approval.controllerIdentity;$companion=$Approval.selectedCompanion
+        if($controller.inventoryProfile -cne 'Auto49' -or $controller.inventorySha256 -cne (Get-CafeCenterReviewedInventoryDigest 'Auto49') -or
+           $controller.version -cne $VerifiedCandidate.Version -or $controller.source -cne $VerifiedCandidate.SourceSha -or
+           $controller.sha256 -cne $VerifiedCandidate.ControllerSha -or $controller.proofSha256 -cne $VerifiedCandidate.ControllerProofSha256 -or
+           $controller.proofSha256 -cnotmatch '\A[a-f0-9]{64}\z' -or
+           $companion.family -cne 'ControlCenter' -or $companion.version -cne $VerifiedCompanion.Version -or
+           $companion.source -cne $VerifiedCompanion.SourceSha -or $companion.sha256 -cne $VerifiedCompanion.Digest -or
+           $companion.proofSha256 -cne $VerifiedCompanion.ProofSha256 -or
+           $companion.version -cnotmatch '\A[0-9]{4}\.[0-9]{2}\.[0-9]{2}\.[1-9][0-9]{0,8}\z' -or
+           $companion.source -cnotmatch '\A[a-f0-9]{40}\z' -or $companion.proofSha256 -cnotmatch '\A[a-f0-9]{64}\z'){return $false}
+        $lease=$VerifiedCompanion.Lease;$proof=$VerifiedCompanion.ProofLease
+        if(-not $lease.CanRead -or $lease.CanWrite -or $lease.Length -lt 1 -or $lease.Length -gt 128KB -or
+           -not $proof.CanRead -or $proof.CanWrite -or $proof.Length -lt 1 -or $proof.Length -gt 4MB){return $false}
+        $lease.Position=0;$proof.Position=0
+        $textBytes=& $script:Core {param($h) ,(Read-CafeManagedExactStream $h ([int]$h.Length))} $lease
+        $proofBytes=& $script:Core {param($h) ,(Read-CafeManagedExactStream $h ([int]$h.Length))} $proof
+        $lease.Position=0;$proof.Position=0
+        if((Get-CafeCenterV3Digest $textBytes) -cne $companion.sha256 -or (Get-CafeCenterV3Digest $proofBytes) -cne $companion.proofSha256){return $false}
+        $contract=@{Contract=$controller.inventoryProfile;ControllerVersion=$controller.version;ControllerSource=$controller.source;
+            ControllerDigest=$controller.sha256;CompanionDigest=$companion.sha256}
+        $identity=@{ControllerVersion=$VerifiedCandidate.Version;ControllerSource=$VerifiedCandidate.SourceSha;
+            ControllerDigest=$VerifiedCandidate.ControllerSha;CompanionDigest=$VerifiedCompanion.Digest}
+        $asm=$null
+        if(-not(Test-CafeCenterReviewedControllerResourceContract $Candidate $contract $identity ([ref]$asm)) -or -not $asm){return $false}
+        # This source alone does not prove the companion actually enforces
+        # the same profile; the independent exact receipt pins its shipped bytes.
         $stream=$asm.GetManifestResourceStream('CafeHomeController.CafeManagedGitHubHomeSignIn.psm1')
         try{
             if($stream.Length -lt 1 -or $stream.Length -gt 2MB){return $false}
@@ -261,11 +362,21 @@ function New-CafeCenterV3Plan([string]$Root,[IO.FileStream]$Handoff,[IO.FileStre
         if($candidate -ceq $Previous -or $candidate -cnotmatch '\A[a-f0-9]{64}\z' -or
            $FourTargetPlan.Before[0] -cne $Previous -or (Get-CafeCenterV3Digest ([byte[]]$FourTargetPlan.Replacement[0])) -cne $candidate){return}
         $candidateLease=@($VerifiedCandidate.Handles|Where-Object {$_.Name -ieq (Join-Path $VerifiedCandidate.Directory 'CafeManagedUpdateHost.exe')})
-        $companionPath=Join-Path ([IO.Path]::GetDirectoryName($Root)) 'ControlCenter\CafeControlCenter.ps1'
-        if($candidateLease.Count -ne 1 -or $VerifiedCompanion.Lease.Name -ine $companionPath -or
-           -not(Test-CafeCenterV3CandidateContract $candidateLease[0] $candidate $VerifiedCompanion.Lease $VerifiedCompanion.Digest)){return}
+        $proofLease=@($VerifiedCandidate.Handles|Where-Object {$_.Name -ieq (Join-Path $VerifiedCandidate.Directory 'controller-proof.jsonl')})
+        $slot=Join-Path ([IO.Path]::GetDirectoryName($Root)) ('ControlCenter\Slots\'+$VerifiedCompanion.Digest)
+        $approval=$VerifiedCompanion.Compatibility
         $current=Open-CafeCenterV3Binding $Root $Owner $Pair $Previous
-        if(-not $current){return}
+        if(-not $current -or $approval.owner -cne $Owner -or $approval.pair -cne $Pair -or
+           $approval.previousController -cne $Previous -or $approval.binding -cne $current.Before[0] -or
+           $approval.capabilities -cne $current.Capabilities -or
+           $candidateLease.Count -ne 1 -or $proofLease.Count -ne 1 -or
+           $VerifiedCompanion.Lease.Name -ine (Join-Path $slot 'CafeControlCenter.ps1') -or
+           $VerifiedCompanion.ProofLease.Name -ine (Join-Path $slot 'control-center-proof.jsonl')){return}
+        $cp=$proofLease[0]
+        if(-not $cp.CanRead -or $cp.CanWrite -or $cp.Length -lt 1 -or $cp.Length -gt 4MB){return}
+        $cp.Position=0;$cpBytes=& $script:Core {param($h) ,(Read-CafeManagedExactStream $h ([int]$h.Length))} $cp;$cp.Position=0
+        if((Get-CafeCenterV3Digest $cpBytes) -cne $VerifiedCandidate.ControllerProofSha256 -or
+           -not(Test-CafeCenterV3CandidateContract $candidateLease[0] $VerifiedCandidate $VerifiedCompanion $approval)){return}
         $binding=[ordered]@{schema=5;owner=$Owner;scope='verified-local-home-controls';controller=$candidate;pair=$Pair;capabilities=$current.Capabilities}
         $bindingBytes=[Security.Cryptography.ProtectedData]::Protect($script:Utf8.GetBytes((ConvertTo-Json $binding -Compress)),$current.BindingEntropy,[Security.Cryptography.DataProtectionScope]::CurrentUser)
         $consent=[ordered]@{schema=1;owner=$Owner;pair=$Pair;controller=$candidate;binding=(Get-CafeCenterV3Digest $bindingBytes);
@@ -273,7 +384,7 @@ function New-CafeCenterV3Plan([string]$Root,[IO.FileStream]$Handoff,[IO.FileStre
         $consentBytes=[Security.Cryptography.ProtectedData]::Protect($script:Utf8.GetBytes((ConvertTo-Json $consent -Compress)),$current.ConsentEntropy,[Security.Cryptography.DataProtectionScope]::CurrentUser)
         $before=@($FourTargetPlan.Before)+@($current.Before)
         $replacement=@($FourTargetPlan.Replacement);$replacement+=,([byte[]]$bindingBytes);$replacement+=,([byte[]]$consentBytes)
-        return @{Status='ExactSameCapabilityRebindPlan';Owner=$Owner;Pair=$Pair;Route=$Route;Capabilities=$current.Capabilities;CompanionDigest=$VerifiedCompanion.Digest;Before=$before;Replacement=$replacement}
+        return @{Status='ExactSameCapabilityRebindPlan';CompatibilityPersistenceRequired=$true;Owner=$Owner;Pair=$Pair;Route=$Route;Capabilities=$current.Capabilities;CompanionDigest=$VerifiedCompanion.Digest;Before=$before;Replacement=$replacement}
     }catch{return}
 }
 # Review-only candidate boot routing: exact six verified bytes and the same
