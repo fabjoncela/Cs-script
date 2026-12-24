@@ -308,8 +308,52 @@ try{
             $v2=Join-Path $folder 'github-home-controller-rebind.v2'
             $stateFile=Join-Path $folder 'github-home-update-state.v1'
             $lockFile=Join-Path $folder 'github-home-handoff.lock'
-            $script:ControllerFixturePair='8'*64
-            function script:Get-CafeControllerPairDigest { $script:ControllerFixturePair }
+            # A controller replacement must never strand a separately
+            # enrolled, controller-bound Home Starter.
+            if(-not (Test-CafeControllerReplacementPreservesStarter $folder)){throw 'Absent Starter blocked maintenance.'}
+            $starterFixture=Join-Path $folder 'HomeStarter'
+            $null=[IO.Directory]::CreateDirectory($starterFixture)
+            try{
+                foreach($leaf in @('starter-enrollment.v1','starter-update-state.v1','starter-scoped.v1')){
+                    $item=Join-Path $starterFixture $leaf
+                    [IO.File]::WriteAllText($item,'inert')
+                    try{
+                        if(Test-CafeControllerReplacementPreservesStarter $folder){throw 'Controller replacement would strand Starter.'}
+                    }finally{[IO.File]::Delete($item)}
+                }
+                if(-not (Test-CafeControllerReplacementPreservesStarter $folder)){throw 'Empty Starter fixture blocked maintenance.'}
+            }finally{[IO.Directory]::Delete($starterFixture,$false)}
+            # Verify the actual pair digest reader and revocation barrier
+            # using synthetic data, never an installed pair or secret.
+            $pairFixture=Join-Path $folder 'pair-reader-fixture'
+            $pairHome=Join-Path $pairFixture 'Managed'
+            $pairRemote=Join-Path $pairFixture 'HomeRemote'
+            $null=[IO.Directory]::CreateDirectory($pairHome)
+            $null=[IO.Directory]::CreateDirectory($pairRemote)
+            $pairFile=Join-Path $pairRemote 'Device.json'
+            $revocation=Join-Path $pairRemote 'UnpairPending'
+            try{
+                [IO.File]::WriteAllText($pairFile,'{"fixture":true}')
+                $commands=Get-CafeControllerReviewCommands
+                $expectedPair=(Get-FileHash -LiteralPath $pairFile).Hash.ToLowerInvariant()
+                $ambientCore=$script:Core
+                try{
+                    $script:Core=$null
+                    if((& $commands.PairDigest @{Root=$pairHome} $commands) -cne $expectedPair){throw 'Pinned pair reader mismatch.'}
+                    [IO.File]::WriteAllText($revocation,'inert')
+                    $blocked=$false
+                    try{$null=& $commands.PairDigest @{Root=$pairHome} $commands}catch{$blocked=$true}
+                    if(-not $blocked){throw 'Revocation barrier skipped.'}
+                }finally{$script:Core=$ambientCore}
+            }finally{
+                [IO.File]::Delete($revocation)
+                [IO.File]::Delete($pairFile)
+                [IO.Directory]::Delete($pairRemote,$false)
+                [IO.Directory]::Delete($pairHome,$false)
+                [IO.Directory]::Delete($pairFixture,$false)
+            }
+            $fixturePair=@{Value=('8'*64)}
+            Set-Item Function:script:Get-CafeControllerPairDigest -Value ({$fixturePair.Value}.GetNewClosure())
             $lease=[IO.FileStream]::new($lockFile,'CreateNew','ReadWrite','None')
             try{
                 $priorImage=$script:Utf8.GetBytes('installed fixture image')
@@ -341,7 +385,7 @@ try{
                 [IO.File]::WriteAllBytes($v1,(Protect-CafeControllerRebindRecovery $rebindContext $history))
                 $historyHash=(Get-FileHash -LiteralPath $v1).Hash
                 $plan2=New-CafeGitHubHomeControllerRebindPlan $rebindContext $policy.Owner $installed $new $oldRow.after $lease
-                $plan2.PairDigest=$script:ControllerFixturePair
+                $plan2.PairDigest=$fixturePair.Value
                 if($plan2.Selection.ActiveVersion -cne '2026.12.23.4' -or $plan2.Selection.High -cne '2026.12.23.5'){
                     throw 'Controller upgrade selected baseline or replayed an attempted version.'
                 }
@@ -381,12 +425,12 @@ try{
                 $reviewHash=(Get-FileHash -LiteralPath $v2).Hash
                 $trial=New-CafeControllerMaintenanceTrial $rebindContext $review $oldRow.after $new '2026.12.23.4' ('4'*40) {$true} $lease
                 if($trial.MaintenanceDiagnostic.Code -cne 'CallbackNotInvoked'){throw 'Unexpected initial maintenance diagnostic.'}
-                $script:ControllerFixturePair='9'*64
+                $fixturePair.Value='9'*64
                 if((& $trial.Confirm '2026.12.23.4' ('4'*40) $trial.Nonce ([DateTime]::UtcNow.Ticks) $PID) -or [IO.File]::Exists($archive)){
                     throw 'Changed pairing incorrectly finalized controller maintenance.'
                 }
                 if($trial.MaintenanceDiagnostic.Code -cne 'FinalizationRejected' -or $trial.MaintenanceDiagnostic.Phase -cne 'ReviewedFilesOrPairChanged'){throw 'Changed pair diagnostic was lost.'}
-                $script:ControllerFixturePair=$plan2.PairDigest
+                $fixturePair.Value=$plan2.PairDigest
                 if((& $trial.Confirm '2026.12.23.4' ('4'*40) $trial.Nonce 1 $PID) -or
                    (& $trial.Confirm '2026.12.23.4' ('4'*40) ('d'*64) ([DateTime]::UtcNow.Ticks) $PID) -or
                    (& $trial.Confirm '2026.12.23.4' ('4'*40) $trial.Nonce ([DateTime]::UtcNow.Ticks) ($PID+1)) -or
@@ -434,13 +478,43 @@ try{
                     throw 'A busy mock dashboard finalized maintenance.'
                 }
                 if('Poll/UnexpectedJob' -cnotin (& $trayScope {$script:trialCodes})){throw 'Missing fixed busy health reason.'}
-                $healthy=& $trayScope {param($mock) $script:MaintenanceFixtureJob=$null; Confirm-HomeGitHubTrayUpdate $mock $null} $managedMock
+                # Run the extracted health function in a real script file,
+                # not only another module within the controller fixture scope.
+                $trayFile=Join-Path $folder 'ControllerHealthFixture.ps1'
+                $fixturePrelude=@'
+param($Mock)
+Set-StrictMode -Version Latest
+$ErrorActionPreference='Stop'
+function Write-HomeGitHubTrayTrialDiagnostic($Managed,$Step,$Code,$Failure){$Managed.FixtureCodes.Add($Step+'/'+$Code)}
+function Test-HomeGitHubAgentDispatch($Managed,[switch]$VerifyRelease){[bool]$VerifyRelease}
+function Test-HomeAgentCS2Session {$false}
+function Read-HomeConfig {@{Origin='simulated-dashboard';Token='inert'}}
+function Call-Home($Origin,$Token,$Route,$Payload){
+    if($Origin -cne 'simulated-dashboard' -or $Token -cne 'inert' -or $Route -cne '/device/v2/poll' -or
+       $Payload.ready -ne $false -or @($Payload.allowed).Count -ne 0){throw 'Invalid maintenance poll.'}
+    @{job=$null}
+}
+'@
+                $managedMock.FixtureCodes=[Collections.Generic.List[string]]::new()
+                $originalCore=$script:Core
+                $originalUtf8=$script:Utf8
+                try{
+                    [IO.File]::WriteAllText($trayFile,($fixturePrelude+[Environment]::NewLine+$health.Extent.Text+[Environment]::NewLine+'Confirm-HomeGitHubTrayUpdate $Mock $null'))
+                    $script:Core=$null
+                    $script:Utf8=$null
+                    $healthy=& $trayFile $managedMock
+                }finally{
+                    $script:Core=$originalCore
+                    $script:Utf8=$originalUtf8
+                    [IO.File]::Delete($trayFile)
+                }
+
                 if($healthy -isnot [bool] -or -not $healthy -or $trial.MaintenanceDiagnostic.Code -cne 'Confirmed' -or $trial.MaintenanceDiagnostic.Phase -cne 'ArchiveCommitted' -or
                    [IO.File]::Exists($v2) -or (Get-FileHash -LiteralPath $archive).Hash -cne $reviewHash -or
                    (& $trial.Confirm '2026.12.23.4' ('4'*40) $trial.Nonce ([DateTime]::UtcNow.Ticks) $PID)){
                     throw 'Valid paired trial did not finalize exactly once across module scope.'
                 }
-                if('Confirm/Confirmed' -cnotin (& $trayScope {$script:trialCodes})){throw 'Missing fixed successful health reason.'}
+                if('Confirm/Confirmed' -cnotin $managedMock.FixtureCodes){throw 'Missing fixed successful health reason.'}
                 [IO.File]::Delete($archive)
             }finally{
                 $lease.Dispose()

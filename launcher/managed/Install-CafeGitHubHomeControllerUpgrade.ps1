@@ -84,6 +84,36 @@ $checkTask={
 $before=& $checkTask
 if($before.State -ne 'Ready' -or (Get-Process -Name cs2,CafeManagedUpdateHost -ErrorAction SilentlyContinue) -or
    (Test-Path -LiteralPath $review) -or (Test-Path -LiteralPath $archive)){return 'ControllerMaintenanceNotIdle'}
+# Snapshot only fixed protected file hashes after the exact task is parked.
+# A failed stage can restart the previous task only if every snapshot and
+# both transaction barriers still prove the installed binding untouched.
+$protectedPaths=@($entry,(Join-Path $root 'github-home-active.v1'),(Join-Path $root 'github-home-signin-recovery.v1'),
+    (Join-Path $root 'github-home-update-state.v1'),(Join-Path (Split-Path $root) 'HomeRemote\Device.json'))
+$beforeHashes=@{}
+try{
+    foreach($p in $protectedPaths){
+        if($p -ieq (Join-Path $root 'github-home-update-state.v1') -and -not(Test-Path -LiteralPath $p)){$beforeHashes[$p]='Absent';continue}
+        $item=Get-Item -LiteralPath $p -ErrorAction Stop
+        if($item.PSIsContainer -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)){throw 'Unsafe maintenance snapshot.'}
+        $beforeHashes[$p]=(Get-FileHash -LiteralPath $p -Algorithm SHA256).Hash
+    }
+}catch{return 'ControllerMaintenanceSnapshotUnavailable'}
+$pendingBarrier=Join-Path $root 'github-home-handoff.pending'
+$canRestartUnchanged={
+    try{
+        if((Test-Path -LiteralPath $review) -or (Test-Path -LiteralPath $pendingBarrier) -or
+           (Get-Process -Name cs2,CafeManagedUpdateHost -ErrorAction SilentlyContinue)){return $false}
+        $t=& $checkTask
+        if($t.State -ne 'Ready'){return $false}
+        foreach($p in $protectedPaths){
+            if($beforeHashes[$p] -ceq 'Absent'){if(Test-Path -LiteralPath $p){return $false};continue}
+            $item=Get-Item -LiteralPath $p -ErrorAction Stop
+            if($item.PSIsContainer -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) -or
+               (Get-FileHash -LiteralPath $p -Algorithm SHA256).Hash -cne $beforeHashes[$p]){return $false}
+        }
+        return $true
+    }catch{return $false}
+}.GetNewClosure()
 $tracking=@{StartedAt=[long]0;PriorRun=$null;RunningSeen=$false;StartError=$false}
 $rebind=Get-Command Invoke-CafePublishedHomeControllerRebind -CommandType Function
 $stage={
@@ -144,4 +174,4 @@ $restore={
     $null=$argsForRebind.Remove('VerifiedController')
     & $rebind @argsForRebind -ExplicitConsent -Confirm:$false
 }.GetNewClosure()
-Invoke-CafeControllerMaintenanceTransaction -Stage $stage -Observe $observe -Start $start -Restore $restore
+Invoke-CafeControllerMaintenanceTransaction -Stage $stage -Observe $observe -Start $start -Restore $restore -CanRestartUnchanged $canRestartUnchanged
