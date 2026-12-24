@@ -138,10 +138,27 @@ function Invoke-EntryMaintenanceTransaction($Context,$OldPlan,$NewPlan,[string]$
         if([IO.File]::Exists($Context.Journal)){
             $journal=Read-EntryMaintenanceJournal $Context $Old $New $OldSetup $NewSetup $stateHash
         }else{
-            if($Operation -ceq 'Restore'){return 'NoRecoveryJournal'}
-            foreach($leaf in $script:Leaves){if((Get-EntryMaintenanceHash (Read-EntryMaintenanceBytes (Join-Path $Context.Root $leaf))) -cne (Get-EntryMaintenanceHash $Old[$leaf])){return 'ExistingEntryNotVerified'}}
-            $oldReceipt=Get-EntryMaintenanceReceipt $Context.Root $Context.Owner $OldPlan.Digest (Read-EntryMaintenanceBytes $Context.Receipt 16KB)
-            $newReceipt=Get-EntryMaintenanceReceipt $Context.Root $Context.Owner $NewPlan.Digest $null
+            $allOld=$true;$allNew=$true
+            foreach($leaf in $script:Leaves){
+                $actual=Get-EntryMaintenanceHash (Read-EntryMaintenanceBytes (Join-Path $Context.Root $leaf))
+                if($actual -cne (Get-EntryMaintenanceHash $Old[$leaf])){$allOld=$false}
+                if($actual -cne (Get-EntryMaintenanceHash $New[$leaf])){$allNew=$false}
+            }
+            if(-not $allOld -and -not $allNew){return 'ExistingEntryNotVerified'}
+            $receiptBytes=Read-EntryMaintenanceBytes $Context.Receipt 16KB
+            if($allOld){
+                $oldReceipt=Get-EntryMaintenanceReceipt $Context.Root $Context.Owner $OldPlan.Digest $receiptBytes
+                if($Operation -ceq 'Restore'){return 'AlreadyPreviousEntryRestored'}
+                $newReceipt=Get-EntryMaintenanceReceipt $Context.Root $Context.Owner $NewPlan.Digest $null
+            }else{
+                $newReceipt=Get-EntryMaintenanceReceipt $Context.Root $Context.Owner $NewPlan.Digest $receiptBytes
+                if($Operation -ceq 'Upgrade'){return 'AlreadyCoreEntryUpgraded'}
+                # Explicit post-commit stable-entry rollback is allowed from
+                # the exact independently approved new closure, not from a
+                # hash discovered on disk. Re-protect the same prior owner/
+                # digest receipt, preserving current active runtime state.
+                $oldReceipt=Get-EntryMaintenanceReceipt $Context.Root $Context.Owner $OldPlan.Digest $null
+            }
             $row=Get-EntryMaintenanceRow $Context $Old $New $OldSetup $NewSetup $stateHash $oldReceipt $newReceipt
             Add-Type -AssemblyName System.Security
             $sealed=[byte[]][Security.Cryptography.ProtectedData]::Protect($script:Utf8.GetBytes((ConvertTo-Json -InputObject $row -Depth 5 -Compress)),$Context.Entropy,[Security.Cryptography.DataProtectionScope]::CurrentUser)
@@ -273,7 +290,8 @@ function Invoke-CafeVerifiedCoreEntryMaintenance {
         $oldFiles=Get-VerifiedEntryMaintenanceSetup $oldInputs $IndependentOldSetupSha256
         $newFiles=Get-VerifiedEntryMaintenanceSetup $newInputs $IndependentNewSetupSha256
         $candidateText=$script:Utf8.GetString([byte[]]$newFiles['launcher/managed/CafeManagedGitHubCoreFirstInstall.psm1'])
-        if($candidateText -cnotmatch '(?m)^\s*# CAFE_CORE_ENTRY_MAINTENANCE_V1?$'){return 'NewEntryMaintenanceCapabilityMissing'}
+        if($candidateText -cnotmatch '(?m)^\s*# CAFE_CORE_ENTRY_MAINTENANCE_V1
+?$'){return 'NewEntryMaintenanceCapabilityMissing'}
         # Stable source version is distinct from existing runtime enrollment.
         # Both reconstructed entries retain exactly the original baseline
         # and trust pins; active selection/high-water/previous are never changed.

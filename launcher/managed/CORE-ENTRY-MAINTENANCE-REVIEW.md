@@ -58,3 +58,13 @@ discovery/game/launch. No live installation or publication is performed.
 Retirement-aware entry upgrade may later reuse this exact maintenance route,
 but must add its separate parent-level retirement gate and independently
 reviewed retirement capability before an uninstall action is advertised.
+
+An exact repeated Upgrade is idempotent. Explicit Restore after a completed
+upgrade can also select the independently approved prior stable entry when the
+current installed closure and protected redirect receipt exactly match the new
+approved plan. The current retained runtime is independently verified again
+and its current selection bytes (including a later approved runtime update)
+are preserved; the old semantic owner/digest receipt is freshly protected.
+This is distinct from automatic failed-health rollback, which restores the
+original receipt bytes from the recovery journal. Unknown/mixed bytes without
+an authenticated in-progress journal remain refused.

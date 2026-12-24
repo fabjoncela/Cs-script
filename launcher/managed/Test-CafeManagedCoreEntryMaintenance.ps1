@@ -101,6 +101,15 @@ try{
             Check ((Get-FileHash -LiteralPath (Join-Path $root 'entry\cafe.bat')).Hash.ToLowerInvariant() -ceq $new.Digest) 'New actual stable entry not selected.'
             $null=& $m {param($r,$o,$h,$p) Get-EntryMaintenanceReceipt $r $o $h (Read-EntryMaintenanceBytes $p 16KB)} $root $owner $new.Digest $ctx.Receipt
             Check (-not [IO.File]::Exists($ctx.Journal)) 'Finished transaction left unresolved journal.'
+            $again=& $m {param($c,$a,$b,$oi,$ni,$i,$v,$h) Invoke-EntryMaintenanceTransaction $c $a $b $oi $ni Upgrade $i $v $h} $ctx $old $new $oldIdentity $newIdentity $idle $verify $health
+            Check ($again -ceq 'AlreadyCoreEntryUpgraded') 'Exact repeated upgrade not idempotent.'
+            if($case -ceq 'Upgrade'){
+                [IO.File]::AppendAllText($ctx.State,'advanced runtime selection fixture')
+                $nowState=(Get-FileHash -LiteralPath $ctx.State).Hash
+                $restore=& $m {param($c,$a,$b,$oi,$ni,$i,$v,$h) Invoke-EntryMaintenanceTransaction $c $a $b $oi $ni Restore $i $v $h} $ctx $old $new $oldIdentity $newIdentity $idle $verify $health
+                Check ($restore -ceq 'PreviousEntryRestored' -and (Get-FileHash -LiteralPath $ctx.State).Hash -ceq $nowState) 'Explicit stable-entry rollback changed current runtime selection.'
+                $null=& $m {param($r,$o,$h,$p) Get-EntryMaintenanceReceipt $r $o $h (Read-EntryMaintenanceBytes $p 16KB)} $root $owner $old.Digest $ctx.Receipt
+            }
         }elseif($case -cin @('Rollback','RestoreInterrupted')){
             Check ((Get-FileHash -LiteralPath (Join-Path $root 'entry\cafe.bat')).Hash.ToLowerInvariant() -ceq $old.Digest) 'Failed health did not restore actual old entry.'
             Check ([Convert]::ToBase64String([IO.File]::ReadAllBytes($ctx.Receipt)) -ceq [Convert]::ToBase64String($oldReceipt)) 'Original redirect receipt bytes changed after rollback.'
