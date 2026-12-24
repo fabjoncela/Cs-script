@@ -289,6 +289,59 @@ function Open-CenterBindingSelection([string]$Root,[string]$Programs) {
     }
 }
 
+function Get-CafeCenterBindingCommitSnapshot([string]$Root,[scriptblock]$TaskXml){
+    try{
+        $managed=Join-Path $Root 'Managed'
+        foreach($leaf in @('github-home-handoff.pending','github-home-controller-rebind.v2','github-home-controller-intent.v1',
+            'github-home-controller-claim.v1','github-home-controller-helper-migration.v1','desktop-handoff-in-doubt.json','desktop-local-in-doubt.lock')){
+            $p=Join-Path $managed $leaf
+            Assert-CenterInstallPath $p $false -AllowMissing
+            if(Test-CenterInstallExists $p){return}
+        }
+        $unpair=Join-Path $Root 'HomeRemote\UnpairPending'
+        Assert-CenterInstallPath $unpair $false -AllowMissing
+        if(Test-CenterInstallExists $unpair){return}
+        $hashes=[ordered]@{}
+        foreach($leaf in @('DeviceSettings.json','HomeRemote\Device.json','Managed\entry\CafeManagedUpdateHost.exe',
+            'Managed\github-home-active.v1','Managed\github-home-signin-recovery.v1','Managed\github-home-update-state.v1','ControlCenter\home-control.v1')){
+            $p=Join-Path $Root $leaf
+            Assert-CenterInstallPath $p $false -AllowMissing
+            if(-not(Test-CenterInstallExists $p)){
+                if($leaf -cin @('Managed\github-home-update-state.v1','ControlCenter\home-control.v1')){$hashes[$leaf]='Absent';continue}
+                return
+            }
+            $file=[IO.FileStream]::new($p,'Open','Read','Read')
+            try{
+                if($file.Length -lt 1 -or $file.Length -gt 8MB){return}
+                $sha=[Security.Cryptography.SHA256]::Create()
+                try{$hashes[$leaf]=[BitConverter]::ToString($sha.ComputeHash($file)).Replace('-','').ToLowerInvariant()}finally{$sha.Dispose()}
+            }finally{$file.Dispose()}
+        }
+        $xml=& $TaskXml
+        if($xml -isnot [string] -or -not $xml -or $xml.Length -gt 140KB){return}
+        $hashes.Task=(Get-CenterInstallDigest $script:Utf8.GetBytes($xml))
+        return (ConvertTo-Json $hashes -Compress)
+    }catch{return}
+}
+function Open-CafeCenterBindingCommitHandoff([string]$Root){
+    # Nonblocking canonical ordering: Home handoff, then Center install
+    # lock. If an auto-controller owner holds it, refuse rather than wait.
+    $path=Join-Path $Root 'Managed\github-home-handoff.lock'
+    Assert-CenterInstallPath $path $false
+    return [IO.FileStream]::new($path,'Open','ReadWrite','None')
+}
+
+function Read-CafeCenterBindingTaskRoute {
+    $service=$null;$folder=$null;$task=$null
+    try{
+        $service=New-Object -ComObject 'Schedule.Service';$service.Connect()
+        $folder=$service.GetFolder('\');$task=$folder.GetTask('CafeLauncherHomeRemote')
+        $xml=[string]$task.Xml;$security=[string]$task.GetSecurityDescriptor(7)
+        if(-not $xml -or $xml.Length -gt 128KB -or -not $security -or $security.Length -gt 8192 -or $security -match '[\r\n]'){throw 'Native route unavailable.'}
+        return ($security+[char]10+$xml)
+    }finally{foreach($x in @($task,$folder,$service)){if($x -and [Runtime.InteropServices.Marshal]::IsComObject($x)){[void][Runtime.InteropServices.Marshal]::ReleaseComObject($x)}}}
+}
+
 function Set-CafeVerifiedControlCenterHomeBinding {
     [CmdletBinding(SupportsShouldProcess,ConfirmImpact='High')]
     param([Parameter(Mandatory)][string]$ControllerPath,[Parameter(Mandatory)][string]$ControllerProofPath,
@@ -326,12 +379,9 @@ function Set-CafeVerifiedControlCenterHomeBinding {
     $directory=Join-Path $paths.Root 'ControlCenter'
     $entry=Join-Path $paths.Root 'Managed\entry\CafeManagedUpdateHost.exe'
     $binding=Join-Path $directory 'home-control.v1'
-    $selection=$null;$held=$null;$lock=$null;$scratch=$null;$owner=$null
+    $selection=$null;$checkedSelection=$null;$held=$null;$lock=$null;$handoff=$null;$scratch=$null;$owner=$null
     try{
         Assert-CenterInstallPath $directory $true
-        $gate=Join-Path $directory 'install.lock'
-        Assert-CenterInstallPath $gate $false -AllowMissing
-        $lock=[IO.FileStream]::new($gate,'OpenOrCreate','ReadWrite','None')
         try{$selection=Open-CenterBindingSelection $paths.Root $paths.Programs}catch{return 'CompanionRejected'}
         . ([scriptblock]::Create($script:Utf8.GetString($selection.Bytes))) -NoShow
         $pair=Get-CafeCenterPairTag $paths.Root
@@ -340,10 +390,24 @@ function Set-CafeVerifiedControlCenterHomeBinding {
         if((Get-CafeCenterExactDigest $held 8MB) -cne $IndependentControllerSha256){return 'ControllerNotVerified'}
         $owner=[Security.Principal.WindowsIdentity]::GetCurrent()
         $trust=@{Owner=$owner.User.Value;Pair=$pair;Controller=$IndependentControllerSha256;Held=$held;Path=$entry}
-        if((Invoke-CafeCenterControllerModules $trust $paths.Root Inspect) -cne 'CommittedHomeVerified'){return 'ProtectedHomeNotVerified'}
+        $taskRoute={Read-CafeCenterBindingTaskRoute}
+        $snapshot=Get-CafeCenterBindingCommitSnapshot $paths.Root $taskRoute
+        if(-not $snapshot -or (Invoke-CafeCenterControllerModules $trust $paths.Root Inspect) -cne 'CommittedHomeVerified'){return 'ProtectedHomeNotVerified'}
         if(-not $PSCmdlet.ShouldProcess('Current paired Windows account','Authorize local Control Center Open, Start, Quit, Pause, Resume, startup preference, update discovery and maintenance permission controls for this exact verified controller')){return 'NotApproved'}
         if(Get-Process -Name cs2,CafeManagedUpdateHost -ErrorAction SilentlyContinue){return 'DeferredBusy'}
+        # Inspect obtains the Home handoff itself. Only after it returns
+        # acquire nonblocking Home then Center locks; do not Inspect again.
+        try{
+            $handoff=Open-CafeCenterBindingCommitHandoff $paths.Root
+            $gate=Join-Path $directory 'install.lock'
+            Assert-CenterInstallPath $gate $false -AllowMissing
+            $lock=[IO.FileStream]::new($gate,'OpenOrCreate','ReadWrite','None')
+        }catch{return 'DeferredBusy'}
         if((Get-CafeCenterPairTag $paths.Root) -cne $pair){return 'PairingChanged'}
+        if((Get-CafeCenterBindingCommitSnapshot $paths.Root $taskRoute) -cne $snapshot){return 'ProtectedHomeChanged'}
+        try{$checkedSelection=Open-CenterBindingSelection $paths.Root $paths.Programs}catch{return 'CompanionRejected'}
+        if($checkedSelection.Path -ine $selection.Path){return 'CompanionRejected'}
+        if(Get-Process -Name cs2,CafeManagedUpdateHost -ErrorAction SilentlyContinue){return 'DeferredBusy'}
         $record=[ordered]@{schema=5;owner=$owner.User.Value;scope='verified-local-home-controls';controller=$IndependentControllerSha256;pair=$pair;capabilities='Open,Start,Quit,Pause,Resume,MaintenanceEnable,MaintenanceDisable,StartupEnable,StartupDisable,CheckUpdate'}
         Add-Type -AssemblyName System.Security
         $sealed=[Security.Cryptography.ProtectedData]::Protect($script:Utf8.GetBytes((ConvertTo-Json $record -Compress)),(Get-CafeCenterBindingEntropy $paths.Root),[Security.Cryptography.DataProtectionScope]::CurrentUser)
@@ -358,8 +422,8 @@ function Set-CafeVerifiedControlCenterHomeBinding {
         return 'HomeControlsBound'
     }catch{return 'HomeControlsNotBound'}
     finally{
-        if($selection){$selection.Held.Dispose();$selection.LinkHeld.Dispose()}
-        foreach($item in @($held,$lock,$owner)){if($item){$item.Dispose()}}
+        foreach($x in @($checkedSelection,$selection)){if($x){$x.Held.Dispose();$x.LinkHeld.Dispose()}}
+        foreach($item in @($held,$lock,$handoff,$owner)){if($item){$item.Dispose()}}
         if($scratch -and [IO.File]::Exists($scratch)){[IO.File]::Delete($scratch)}
     }
 }

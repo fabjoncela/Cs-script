@@ -133,6 +133,58 @@ try{
     }
     Check (-not [IO.Directory]::Exists((Join-Path $profile 'HomeRemote')) -and
            -not [IO.Directory]::Exists((Join-Path $profile 'Managed'))) 'Standalone installer wrote a managed or Home component.'
+    # Real file leases plus a synthetic route string (no scheduled-task
+    # registration). Capture owner/pair/entry/receipts/binding before Inspect,
+    # then check the exact state under canonical Home-before-Center ordering.
+    $bindingRoot=Join-Path $root 'binding-snapshot'
+    foreach($d in @('Managed\entry','HomeRemote','ControlCenter')){$null=[IO.Directory]::CreateDirectory((Join-Path $bindingRoot $d))}
+    $fixed=@('DeviceSettings.json','HomeRemote\Device.json','Managed\entry\CafeManagedUpdateHost.exe',
+        'Managed\github-home-active.v1','Managed\github-home-signin-recovery.v1','Managed\github-home-handoff.lock','ControlCenter\install.lock')
+    foreach($leaf in $fixed){[IO.File]::WriteAllText((Join-Path $bindingRoot $leaf),'fixture-only')}
+    & $m {
+        param($r)
+        $route=@{Value='synthetic XML and SDDL'}
+        $read={$route.Value}.GetNewClosure()
+        $baseline=Get-CafeCenterBindingCommitSnapshot $r $read
+        if(-not $baseline){throw 'Synthetic binding commit snapshot missing.'}
+        $home=Open-CafeCenterBindingCommitHandoff $r
+        $center=$null
+        try{
+            $contended=$false
+            try{$second=Open-CafeCenterBindingCommitHandoff $r;$second.Dispose()}catch{$contended=$true}
+            if(-not $contended){throw 'Home handoff lock did not fail closed.'}
+            $center=[IO.FileStream]::new((Join-Path $r 'ControlCenter\install.lock'),'Open','ReadWrite','None')
+            if((Get-CafeCenterBindingCommitSnapshot $r $read) -cne $baseline){throw 'Unchanged protected snapshot mismatched.'}
+            foreach($leaf in @('DeviceSettings.json','HomeRemote\Device.json','Managed\entry\CafeManagedUpdateHost.exe','Managed\github-home-active.v1','Managed\github-home-signin-recovery.v1')){
+                $p=Join-Path $r $leaf;[IO.File]::WriteAllText($p,'changed')
+                if((Get-CafeCenterBindingCommitSnapshot $r $read) -ceq $baseline){throw 'Changed protected state accepted.'}
+                [IO.File]::WriteAllText($p,'fixture-only')
+            }
+            $route.Value='changed synthetic SDDL or XML'
+            if((Get-CafeCenterBindingCommitSnapshot $r $read) -ceq $baseline){throw 'Changed native route accepted.'}
+            $route.Value='synthetic XML and SDDL'
+            foreach($leaf in @('Managed\github-home-update-state.v1','ControlCenter\home-control.v1')){
+                $p=Join-Path $r $leaf;[IO.File]::WriteAllText($p,'new protected receipt')
+                if((Get-CafeCenterBindingCommitSnapshot $r $read) -ceq $baseline){throw 'Changed optional receipt accepted.'}
+                [IO.File]::Delete($p)
+            }
+            foreach($leaf in @('Managed\github-home-handoff.pending','Managed\github-home-controller-rebind.v2','Managed\github-home-controller-intent.v1','Managed\github-home-controller-claim.v1','Managed\github-home-controller-helper-migration.v1','Managed\desktop-handoff-in-doubt.json','Managed\desktop-local-in-doubt.lock','HomeRemote\UnpairPending')){
+                $p=Join-Path $r $leaf;[IO.File]::WriteAllText($p,'pending')
+                if(Get-CafeCenterBindingCommitSnapshot $r $read){throw 'Pending Home recovery accepted.'}
+                [IO.File]::Delete($p)
+            }
+            if((Get-CafeCenterBindingCommitSnapshot $r $read) -cne $baseline){throw 'Restored protected snapshot mismatched.'}
+        }finally{if($center){$center.Dispose()};$home.Dispose()}
+    } $bindingRoot
+    $bindingSource=(Get-Command -Name Set-CafeVerifiedControlCenterHomeBinding -Module CafeControlCenterInstall).Definition
+    $inspectAt=$bindingSource.IndexOf('Invoke-CafeCenterControllerModules ')
+    $handoffAt=$bindingSource.IndexOf('Open-CafeCenterBindingCommitHandoff ')
+    $centerAt=$bindingSource.IndexOf('$lock=[IO.FileStream]::new')
+    $recheckAt=$bindingSource.LastIndexOf('Get-CafeCenterBindingCommitSnapshot ')
+    $selectionAt=$bindingSource.LastIndexOf('Open-CenterBindingSelection ')
+    $writeAt=$bindingSource.IndexOf('[IO.File]::Replace')
+    Check ($inspectAt -ge 0 -and $inspectAt -lt $handoffAt -and $handoffAt -lt $centerAt -and $centerAt -lt $recheckAt -and
+        $recheckAt -lt $selectionAt -and $selectionAt -lt $writeAt -and $bindingSource -notmatch 'AllowExactAutomaticRebind') 'Binding commit lock order or capability boundary changed.'
     $sourceSha='a'*40
     $originalPin=& $m {$script:ExpectedCompanion}
     $same=[Text.UTF8Encoding]::new($false).GetBytes(([IO.File]::ReadAllText((Join-Path $PSScriptRoot 'CafeControlCenter.ps1'))).Replace(([string][char]13+[char]10),[string][char]10))
