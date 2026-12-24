@@ -17,8 +17,21 @@ try{
     if(-not $refused){throw 'Unapproved host did not fail closed.'}
 }finally{$env:CAFE_HOSTED_TEST_INSTALL_APPROVED=$saved}
 $childSource=[IO.File]::ReadAllText($child)
-foreach($needle in @('Install-CafeVerifiedControlCenter','Switch-CafeVerifiedControlCenter','-Rollback','PreviousSelectionRejected','CloseMainWindow','CafeCenterTest','home-control.v1')){
+foreach($needle in @('Install-CafeVerifiedControlCenter','Switch-CafeVerifiedControlCenter','-Rollback','PreviousSelectionRejected','CloseMainWindow','CafeCCTest','home-control.v1')){
     if(-not $childSource.Contains($needle)){throw 'Expected actual hosted test contract missing.'}
+}
+# Match the exact supervisor generator and the child profile guard; reject overlong, foreign, and partial aliases.
+$nameGenerator=[regex]::Match($source, "(?m)^[$]name='([A-Za-z]+)'[+]\[guid\]::NewGuid\(\).ToString\('N'\).Substring\(0,([0-9]+)\)")
+if(-not $nameGenerator.Success){throw 'Disposable account generator is not closed.'}
+$prefix=$nameGenerator.Groups[1].Value;$digits=[int]$nameGenerator.Groups[2].Value
+if($prefix -cne 'CafeCCTest' -or $digits -ne 8 -or ($prefix.Length+$digits) -gt 20){throw 'Disposable account exceeds Windows limit or fixed scope.'}
+$profileGuard=[regex]::Match($childSource,"(?m)[$]local -cmatch '([^']+)'")
+if(-not $profileGuard.Success){throw 'Child profile guard missing.'}
+$pattern=$profileGuard.Groups[1].Value
+$valid='C:\Users\'+$prefix+('a'*$digits)+'\AppData\Local'
+if($valid -cnotmatch $pattern){throw 'Child rejects maximum-length generated disposable identity.'}
+foreach($wrong in @('User','CafeCenterTestaaaaaaaa','CafeCCTestaaaaaaa','CafeCCTestaaaaaaaaa','CafeCCTestzzzzzzzz')){
+    if(('C:\Users\'+$wrong+'\AppData\Local') -cmatch $pattern){throw 'Child accepts wrong or partial disposable identity.'}
 }
 if($childSource -match 'Set-ScheduledTask|Register-ScheduledTask|Set-CafeVerifiedControlCenterHomeBinding|Device\.json|Start-CafeManagedHomeController'){throw 'Disposable companion test attempted Home enrollment or task mutation.'}
 'PASS: native syntax and missing-host refusal, exact actual UI/rollback/foreign-link test contract; no local account or UI created.'
