@@ -19,6 +19,15 @@ try{
     $boot=[pscustomobject]@{Status='BootRuntimeVerifiedHeld';HandoffLock=$handoff;Record=$record;StillOwnsRoute={$state.Route}.GetNewClosure()
         Slot=[pscustomobject]@{Status='RetainedProofVerifiedHeld';Family='Home';AgentPath=$agent;LauncherPath=$launcher;Handles=$held.AsReadOnly()}}
     $sign=Import-Module (Join-Path $PSScriptRoot 'CafeManagedGitHubHomeSignIn.psm1') -PassThru -DisableNameChecking
+    # Exercise the actual frozen-style local entry's early refusal. Test mode
+    # forbids live diagnostic writes; capture only bounded information records.
+    $previousTest=$env:CAFE_LAUNCHER_TEST_MODE
+    try{
+        $env:CAFE_LAUNCHER_TEST_MODE='1'
+        $out=@(& $sign {Invoke-CafeManagedStarterFirstUseSettings $null $null -PreparePilot} 6>&1)
+        Assert (@($out|Where-Object {$_ -is [string] -and $_ -ceq 'NotAuthorized'}).Count -eq 1) 'Early first-use refusal changed.'
+        Assert (@($out|Where-Object {$_ -is [Management.Automation.InformationRecord] -and $_.MessageData -match 'StarterPreparePilot BootGate NotAuthorized$'}).Count -eq 1) 'Early refusal missing fixed diagnostic.'
+    }finally{$env:CAFE_LAUNCHER_TEST_MODE=$previousTest}
     # Capture before nested imports, as production does. Do not show any native dialog.
     $startup=& $sign {$ExecutionContext.InvokeCommand.GetCommand('Get-CafeHomeStartupPreferenceFromBoot',[Management.Automation.CommandTypes]::Function)}
     $stage=Import-Module (Join-Path $PSScriptRoot 'CafeManagedGitHubStarterFirstEnrollment.psm1') -PassThru -DisableNameChecking
