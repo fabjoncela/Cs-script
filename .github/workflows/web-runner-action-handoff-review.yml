@@ -1,0 +1,25 @@
+name: Review verified Web Runner action handoff
+
+on:
+  pull_request:
+    paths:
+      - 'web-runner/CafeLauncherWebRunner.cs'
+      - 'tools/Test-WebRunnerCompatibility.ps1'
+      - '.github/workflows/web-runner-action-handoff-review.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  native-handoff-review:
+    runs-on: windows-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Verify native inert action handoff and compatibility fixtures
+        shell: powershell
+        run: |
+          & ./tools/Test-WebRunnerCompatibility.ps1
+          if ($LASTEXITCODE -ne 0) { throw 'Compatibility fixtures failed.' }
