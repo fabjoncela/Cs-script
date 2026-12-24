@@ -40,7 +40,7 @@ try{
         Confirm-Case ($view.Grid.Items.Count -eq 4) 'Missing WinForms component rows.'
         Confirm-Case ($view.Grid.Items[1].SubItems[1].Text -ceq 'Build abcd1234abcd' -and
             $view.Grid.Items[1].SubItems[2].Text -ceq 'Dashboard not confirmed') 'Offline agent status was confused with not installed.'
-        if([Environment]::UserInteractive){
+        if([Environment]::UserInteractive -and $env:CAFE_CONTROL_CENTER_HEADLESS_FIXTURE -cne '1'){
             $view.Form.Show();[Windows.Forms.Application]::DoEvents()
             $view.Refresh.PerformClick()
             $view.Actions.Controls[1].PerformClick()

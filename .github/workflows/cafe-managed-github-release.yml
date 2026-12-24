@@ -34,6 +34,7 @@ jobs:
           $ErrorActionPreference='Stop'
           & ./launcher/control-center/Test-CafeControlCenter.ps1
           & ./launcher/control-center/Test-CafeControlCenterInstall.ps1
+          & ./launcher/control-center/Test-CafeControlCenterBinding.ps1
           & ./launcher/managed/Test-CafeManagedGitHubReleaseLocator.ps1
           & ./launcher/managed/Test-CafeHomePromotionApproval.ps1
           & ./launcher/managed/Test-CafeHomePromotionPublisher.ps1

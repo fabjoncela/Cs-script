@@ -11,7 +11,7 @@ del /q "%CAFE_RESTART_SIGNAL%" >nul 2>&1
 exit /b
 
 # POWERSHELL_GUI
-# Additional implementation notes: launcher/managed/PORTABLE-BAT-NOTES.md.
+# Notes: launcher/managed/PORTABLE-BAT-NOTES.md.
 # CAFE_RELEASE=2026.12.24.2
 # CAFE_HOME_REMOTE_V1
 # CAFE_MANAGED_LAUNCH_V1
@@ -14326,6 +14326,7 @@ $script:DashboardPalette=@{
     LogBackground=[System.Drawing.Color]::FromArgb(10,14,20)
     LogText=[System.Drawing.Color]::FromArgb(196,214,226)
 }
+# Modern CafeLauncher dashboard.
 $script:DashboardConstructionTimingId=Start-CafeTimingOperation -Type 'Local' -Name 'Dashboard construction' -Group Startup
 $script:DashboardLayoutTimingId=Start-CafeTimingOperation -Type 'Local' -Name 'Dashboard layout' -Group Startup
 $form=New-Object System.Windows.Forms.Form
@@ -14569,13 +14570,13 @@ function Open-CafePinnedControlCenter($Actions){
  }finally{$f.Dispose()}
  $sha=[Security.Cryptography.SHA256]::Create()
  try{$h=[BitConverter]::ToString($sha.ComputeHash([Text.Encoding]::UTF8.GetBytes($s))).Replace('-','').ToLowerInvariant()}finally{$sha.Dispose()}
- if($h -cne '616513e24ec7149e2dcebb7efa60b131769786073025750ad56cfc752acdc8d1'){throw 'Unverified Control Center.'}
+ if($h -cne 'db4dae473d0f1efec75101371fbb5e0d223b98c028887e344d7af24287d4b1f7'){throw 'Unverified Control Center.'}
  & ([scriptblock]::Create($s)) -LocalActions $Actions
 }
 # END SHARED CONTROL CENTER HOST
 
 function Get-CafeHomeRemotePackageHash {
-    return '2c99504cc33b619ae4fc196db33a41a381d7465a0bef3c9057bae9dcc27e5199'
+    return '22cc51653841faa0370ddbf8bf372c6b202f232488e9bdbfbd2ef3a456ea7055'
 }
 
 function Open-CafeHomeRemoteSettings {
@@ -15744,6 +15745,7 @@ $form.Add_FormClosed({
     }
     if($script:LogBoldFont){$script:LogBoldFont.Dispose();$script:LogBoldFont=$null}
 })
+# PC detection remains available on demand
 $script:StartupInventoryRunning=$false
 $script:StartupOverlay=$null
 $script:StartupOverlayLabel=$null

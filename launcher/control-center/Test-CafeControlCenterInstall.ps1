@@ -60,7 +60,7 @@ try{
     $pin2=& $m {param($b) Get-CenterInstallDigest $b} $v2
     $switch=& $m {param($r,$p,$b,$h,$old,$oldHash) Switch-CenterAt $r $p $b $h $old $oldHash} $profile $programs $v2 $pin2 $bytes $pin
     Check ($switch -ceq 'Selected') ('Proof-owned version transition failed: '+$switch)
-    if([Environment]::UserInteractive -and [Diagnostics.Process]::GetCurrentProcess().SessionId -ne 0){
+    if([Environment]::UserInteractive -and $env:CAFE_CONTROL_CENTER_HEADLESS_FIXTURE -cne '1' -and [Diagnostics.Process]::GetCurrentProcess().SessionId -ne 0){
         Check ((Launch-FixtureShortcut $link) -eq 0 -and [IO.File]::ReadAllText($mark) -ceq '1|Managed Cafe') 'New version shortcut did not open native offline UI.'
         [IO.File]::Delete($mark)
     }
@@ -69,7 +69,7 @@ try{
     $back=& $m {param($r,$p,$b,$h,$old,$oldHash) Switch-CenterAt $r $p $b $h $old $oldHash} $profile $programs $bytes $pin $v2 $pin2
     Check ($back -ceq 'Selected') ('Previous verified version rollback failed: '+$back)
     $target=Join-Path (Join-Path (Join-Path $profile 'ControlCenter\Slots') $pin) 'CafeControlCenter.ps1'
-    if([Environment]::UserInteractive -and [Diagnostics.Process]::GetCurrentProcess().SessionId -ne 0){
+    if([Environment]::UserInteractive -and $env:CAFE_CONTROL_CENTER_HEADLESS_FIXTURE -cne '1' -and [Diagnostics.Process]::GetCurrentProcess().SessionId -ne 0){
         Check ((Launch-FixtureShortcut $link) -eq 0 -and [IO.File]::ReadAllText($mark) -ceq '1|Managed Cafe') 'Actual shortcut did not display the offline regular Cafe UI.'
         [IO.File]::Delete($mark)
         [IO.File]::AppendAllText($target,'# tampered')

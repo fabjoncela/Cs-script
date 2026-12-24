@@ -2651,7 +2651,7 @@ function Open-CafePinnedControlCenter($Actions){
  }finally{$f.Dispose()}
  $sha=[Security.Cryptography.SHA256]::Create()
  try{$h=[BitConverter]::ToString($sha.ComputeHash([Text.Encoding]::UTF8.GetBytes($s))).Replace('-','').ToLowerInvariant()}finally{$sha.Dispose()}
- if($h -cne '616513e24ec7149e2dcebb7efa60b131769786073025750ad56cfc752acdc8d1'){throw 'Unverified Control Center.'}
+ if($h -cne 'db4dae473d0f1efec75101371fbb5e0d223b98c028887e344d7af24287d4b1f7'){throw 'Unverified Control Center.'}
  & ([scriptblock]::Create($s)) -LocalActions $Actions
 }
 # END SHARED CONTROL CENTER HOST

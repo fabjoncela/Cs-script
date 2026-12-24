@@ -3,7 +3,7 @@ Set-StrictMode -Version Latest
 $ErrorActionPreference='Stop'
 $script:Trust=Import-Module (Join-Path $PSScriptRoot '../managed/CafeManagedInstallerAttestation.psm1') -PassThru -DisableNameChecking
 $script:Utf8=[Text.UTF8Encoding]::new($false,$true)
-$script:ExpectedCompanion='616513e24ec7149e2dcebb7efa60b131769786073025750ad56cfc752acdc8d1'
+$script:ExpectedCompanion='db4dae473d0f1efec75101371fbb5e0d223b98c028887e344d7af24287d4b1f7'
 
 function Assert-CenterInstallPath([string]$Path,[bool]$Directory,[switch]$AllowMissing){
     if($Path -cnotmatch '\A[A-Za-z]:\\[^:\r\n<>|*?"]+\z' -or [IO.Path]::GetFullPath($Path) -ine $Path -or
@@ -258,4 +258,81 @@ function Switch-CafeVerifiedControlCenter {
     if(Get-Process -Name cs2 -ErrorAction SilentlyContinue){return 'DeferredBusy'}
     return (Switch-CenterAt $paths.Root $paths.Programs $bytes $IndependentCompanionSha256 $oldBytes $IndependentPreviousCompanionSha256)
 }
-Export-ModuleMember -Function Install-CafeVerifiedControlCenter,Switch-CafeVerifiedControlCenter
+
+function Set-CafeVerifiedControlCenterHomeBinding {
+    [CmdletBinding(SupportsShouldProcess,ConfirmImpact='High')]
+    param([Parameter(Mandatory)][string]$ControllerPath,[Parameter(Mandatory)][string]$ControllerProofPath,
+        [Parameter(Mandatory)][ValidatePattern('\A[0-9]{4}\.[0-9]{2}\.[0-9]{2}\.[1-9][0-9]{0,8}\z')][string]$Version,
+        [Parameter(Mandatory)][ValidatePattern('\A[a-f0-9]{40}\z')][string]$ApprovedSourceSha,
+        [Parameter(Mandatory)][ValidatePattern('\A[a-f0-9]{64}\z')][string]$IndependentControllerSha256,
+        [Parameter(Mandatory)][ValidatePattern('\A[a-f0-9]{64}\z')][string]$IndependentVerifierSha256,
+        [Parameter(Mandatory)][ValidatePattern('\A[a-f0-9]{64}\z')][string]$IndependentRootSha256)
+    $paths=Assert-CenterCurrentUser
+    if(Get-Process -Name cs2,CafeManagedUpdateHost -ErrorAction SilentlyContinue){return 'DeferredBusy'}
+    # Same controller-proof policy as the existing verified installer.
+    # Do not reflection-load the input in this verifier: the companion's
+    # isolated controller resource reader will do that after exact proof.
+    $policy=[pscustomobject]@{repository='fabjoncela/Cs-script';workflow='.github/workflows/cafe-managed-github-release.yml';
+        sourceRef=('refs/tags/cafe-github-home-v'+$Version);sourceSha=$ApprovedSourceSha;signerSha=$ApprovedSourceSha}
+    $proofHeld=[Collections.Generic.List[IO.FileStream]]::new()
+    try{
+        $trustDir=Join-Path $paths.Root 'GitHubTrust\Home'
+        $approved=& $script:Trust {
+            param($folder,$image,$bundle,$pins,$p,$leases)
+            $gh=Join-Path $folder 'gh.exe';$root=Join-Path $folder 'trusted-root.jsonl'
+            $null=Hold-CafeAttestedInput $gh 'gh.exe' 128MB $pins[0] $leases
+            $null=Hold-CafeAttestedInput $root 'trusted-root.jsonl' 2MB $pins[1] $leases
+            $null=Hold-CafeAttestedInput $image 'CafeManagedUpdateHost.exe' 8MB $pins[2] $leases
+            $proof=[IO.FileStream]::new((Assert-CafeAttestedInput $bundle 'controller-proof.jsonl'),'Open','Read','Read')
+            $leases.Add($proof)
+            if($proof.Length -lt 1 -or $proof.Length -gt 4MB){return $false}
+            $sig=Get-AuthenticodeSignature -LiteralPath $gh
+            if($sig.Status -ne 'Valid' -or $sig.SignatureType -ne 'Authenticode' -or -not $sig.SignerCertificate){return $false}
+            return (Invoke-CafeAttestationVerifier $gh (Get-CafeAttestationArguments $p $image $root $bundle) $folder)
+        } $trustDir $ControllerPath $ControllerProofPath @($IndependentVerifierSha256,$IndependentRootSha256,$IndependentControllerSha256) $policy $proofHeld
+        if($approved -isnot [bool] -or -not $approved){return 'ControllerNotVerified'}
+    }catch{return 'ControllerNotVerified'}
+    finally{foreach($item in $proofHeld){$item.Dispose()}}
+    $directory=Join-Path $paths.Root 'ControlCenter'
+    $companion=Join-Path $directory 'CafeControlCenter.ps1'
+    $entry=Join-Path $paths.Root 'Managed\entry\CafeManagedUpdateHost.exe'
+    $binding=Join-Path $directory 'home-control.v1'
+    $lease=$null;$held=$null;$lock=$null;$scratch=$null;$owner=$null
+    try{
+        Assert-CenterInstallPath $companion $false
+        $lease=[IO.FileStream]::new($companion,'Open','Read','Read')
+        $bytes=Read-CenterInstallHeld $lease
+        if((Get-CenterInstallDigest $bytes) -cne $script:ExpectedCompanion){return 'CompanionRejected'}
+        . ([scriptblock]::Create($script:Utf8.GetString($bytes))) -NoShow
+        $pair=Get-CafeCenterPairTag $paths.Root
+        Assert-CenterInstallPath $entry $false
+        $held=[IO.FileStream]::new($entry,'Open','Read','Read')
+        if((Get-CafeCenterExactDigest $held 8MB) -cne $IndependentControllerSha256){return 'ControllerNotVerified'}
+        $owner=[Security.Principal.WindowsIdentity]::GetCurrent()
+        $trust=@{Owner=$owner.User.Value;Pair=$pair;Controller=$IndependentControllerSha256;Held=$held;Path=$entry}
+        if((Invoke-CafeCenterControllerModules $trust $paths.Root Inspect) -cne 'CommittedHomeVerified'){return 'ProtectedHomeNotVerified'}
+        if(-not $PSCmdlet.ShouldProcess('Current paired Windows account','Authorize local Control Center Open and Start for this exact verified controller')){return 'NotApproved'}
+        if(Get-Process -Name cs2,CafeManagedUpdateHost -ErrorAction SilentlyContinue){return 'DeferredBusy'}
+        $gate=Join-Path $directory 'install.lock'
+        Assert-CenterInstallPath $gate $false -AllowMissing
+        $lock=[IO.FileStream]::new($gate,'OpenOrCreate','ReadWrite','None')
+        if((Get-CafeCenterPairTag $paths.Root) -cne $pair){return 'PairingChanged'}
+        $record=[ordered]@{schema=1;owner=$owner.User.Value;scope='verified-local-home-controls';controller=$IndependentControllerSha256;pair=$pair}
+        Add-Type -AssemblyName System.Security
+        $sealed=[Security.Cryptography.ProtectedData]::Protect($script:Utf8.GetBytes((ConvertTo-Json $record -Compress)),(Get-CafeCenterBindingEntropy $paths.Root),[Security.Cryptography.DataProtectionScope]::CurrentUser)
+        Assert-CenterInstallPath $binding $false -AllowMissing
+        $scratch=Join-Path $directory ('.home-binding-'+[Guid]::NewGuid().ToString('N')+'.tmp')
+        $writer=[IO.FileStream]::new($scratch,'CreateNew','Write','None')
+        try{$writer.Write($sealed,0,$sealed.Length);$writer.Flush($true)}finally{$writer.Dispose()}
+        if(Test-CenterInstallExists $binding){
+            [IO.File]::Replace($scratch,$binding,(Join-Path $directory ('previous-binding-'+[Guid]::NewGuid().ToString('N')+'.bak')))
+        }else{[IO.File]::Move($scratch,$binding)}
+        $scratch=$null
+        return 'HomeControlsBound'
+    }catch{return 'HomeControlsNotBound'}
+    finally{
+        foreach($item in @($lease,$held,$lock,$owner)){if($item){$item.Dispose()}}
+        if($scratch -and [IO.File]::Exists($scratch)){[IO.File]::Delete($scratch)}
+    }
+}
+Export-ModuleMember -Function Install-CafeVerifiedControlCenter,Switch-CafeVerifiedControlCenter,Set-CafeVerifiedControlCenterHomeBinding
