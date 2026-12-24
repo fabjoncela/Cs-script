@@ -3673,6 +3673,7 @@ if($Managed -and $Managed['GitHubStartupOnly'] -and $Managed.GitHubBoot -and
             $starterLabel.Text=switch -CaseSensitive ($outcome){
                 'Declined' {'Nothing changed.'}
                 'LegacyStarterSeparate' {'An older Starter is still present. Use the separate Home Starter removal controls; setup did not touch it.'}
+                'LegacyMigrationReviewUnavailable' {'The older Starter retirement proof could not be verified for this setup. Nothing was enabled; keep historical files and check the local Starter settings.'}
                 'VerifiedReleaseUnavailable' {'No compatible verified Starter release was found. Nothing was enabled.'}
                 'PrivateServeProofRequired' {'The current pairing could not verify the private dashboard. Nothing was enabled.'}
                 'AlreadyExistsOrOff' {'Starter is already installed, turned off, or needs local recovery. Setup will not overwrite it.'}
@@ -3701,6 +3702,7 @@ if($Managed -and $Managed['GitHubStartupOnly'] -and $Managed.GitHubBoot -and
                     'Declined' {'Nothing changed.'}
                     'PilotPreparedNotEnabled' {'Verified pilot staged only. Choose Set up Home Starter if you want to enable it.'}
                     'LegacyStarterSeparate' {'Older Starter must be retired separately. It was not changed.'}
+                    'LegacyMigrationReviewUnavailable' {'The older Starter retirement proof could not be verified for this setup. Nothing was enabled; keep historical files and check the local Starter settings.'}
                     'AlreadyExistsOrOff' {'A Starter is already staged, installed, or turned off. Nothing was overwritten.'}
                     'PilotApprovalInvalid' {'The independent pilot coordinates are not valid.'}
                     default {'Pilot preparation did not finish. Nothing was enabled.'}

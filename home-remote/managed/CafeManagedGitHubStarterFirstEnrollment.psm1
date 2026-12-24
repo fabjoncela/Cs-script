@@ -224,6 +224,9 @@ function Prepare-CafeGitHubStarterFirstEnrollment {
         $idle=[IO.FileStream]::new($fencePath,'OpenOrCreate','ReadWrite','None')
         if(-not [CafeBootstrapIdentity]::SingleRegular($idle.SafeFileHandle) -or
            -not (Test-CafeStarterSeedAuthority $boot $context $record)){return 'NotAuthorized'}
+        $migration=Import-Module (Join-Path $PSScriptRoot 'CafeManagedGitHubStarterLegacyFence.psm1') -PassThru -DisableNameChecking
+        $migrationPolicy=& $migration {param($m,$r,$o,$p,$c) Get-CafeStarterMigrationIdentity $m $r $o $p $c} $context.Root $remote $record.owner $beforePair $record.controller
+        if((& $migration {param($c) Get-CafeStarterMigrationEnrollmentGate $c} $migrationPolicy) -cnotin @('NoLegacy','HistoricalRetiredReviewed')){return 'LegacyMigrationReviewUnavailable'}
         $check={Test-CafeStarterSeedAuthority $boot $context $record}
         return (Publish-CafeStarterDormantSeedAtRoot $context.Root $remote $record $candidate $pair $check)
     }catch{return 'Unavailable'}

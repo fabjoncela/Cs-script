@@ -1,6 +1,6 @@
 #Requires -Version 5.1
 $ErrorActionPreference='Stop';Set-StrictMode -Version Latest
-$module=Import-Module (Join-Path $PSScriptRoot 'CafeManagedStarterLegacyMigrationReview.psm1') -PassThru -DisableNameChecking
+$module=Import-Module (Join-Path $PSScriptRoot 'CafeManagedGitHubStarterLegacyFence.psm1') -PassThru -DisableNameChecking
 $base=Join-Path ([IO.Path]::GetTempPath()) ('CafeLegacyMigrationFixture-'+[guid]::NewGuid().ToString('N'))
 $managed=Join-Path $base 'Managed';$remote=Join-Path $base 'HomeRemote';$legacy=Join-Path $remote 'StartBroker'
 $null=[IO.Directory]::CreateDirectory($managed);$null=[IO.Directory]::CreateDirectory($remote)

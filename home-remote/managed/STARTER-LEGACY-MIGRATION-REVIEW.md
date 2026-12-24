@@ -91,3 +91,33 @@ user can combine prior historical retirement confirmation with prepare/setup
 when trusted host evidence is available, but do not silently enroll or pretend
 older runtime/paired credentials are verified. Positive publisher-verified
 integrated candidate acceptance still requires a genuine hosted environment.
+
+Integrated source phase: the fixed recorder now lives privately in the already
+attested LegacyFence module (no new controller bundle resource). The existing
+operational legacy predicate/export is unchanged. The verified first-use tray
+Setup/Prepare path checks the migration status only after excluding existing
+modern enrollment. If a retired historical folder has no valid receipt, it
+parses the exact held attested launcher and exact independently pinned old
+HomeRemote package, extracts only the named historical proof functions, and
+opens their pinned closure using an explicit verified Boot owner/pair/route
+callback; never sets or imitates the Desktop launch gate. Historical authority,
+current pair and exact local-retirement inspection are held while the existing
+Prepare/Set up prompt explains the review. Its same one Yes writes the
+protected receipt, releases the proof handles, and continues normal separate
+modern package/enrollment approval. Decline does not write. Dormant preparation
+under activity fence and final first activation recheck receipt/current state;
+existing enrolled receiver/startup/updates never use the new migration check.
+Old runtimes without the explicit Boot historical gate refuse and explain the
+review is unavailable; a new compatible controller/agent package is required.
+
+The existing Desktop Remove confirmation and cleanup remain authentic and
+unchanged; its retained evidence is reviewed at the subsequent normal Prepare
+or Set up approval, not at another standalone confirmation or by automatically
+deleting the historical helper. The lazy controller identity bridge remains
+available for future optional receipt creation under the existing Remove consent.
+A separate unknown receipt still requires explicit reviewed recovery, not blind
+replacement. Native signed fixture exercises the actual retirement authority,
+explicit Boot-gate type check, borrowed fence, and same post-consent helper with
+no added confirmation, preserving historical and normal pairing bytes. Positive
+production-publisher integrated historical setup is not claimed until accepted
+on an independently verified candidate. No installed .18/.17 are affected.
