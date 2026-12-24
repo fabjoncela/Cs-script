@@ -1246,19 +1246,6 @@ function Invoke-CafeGitHubHomeTrayFromVerifiedBoot($Boot) {
     if($Boot.PSObject.Properties['Record'] -and (-not $Boot.PSObject.Properties['ControllerReview'] -or -not $Boot.ControllerReview) -and (-not $Boot.PSObject.Properties['UpdateTrial'] -or -not $Boot.UpdateTrial)){
         $null=Install-CafeCommittedGitHubHomeDesktopShortcut -PairedUserSid $Boot.Record.owner -AuthenticatedControllerSha256 $Boot.Record.controller -ExplicitConsent -Confirm:$false
     }
-    if($Boot.PSObject.Properties['ControllerReview'] -and $Boot.ControllerReview -and $Boot.UpdateTrial){
-        $priorConfirm=$Boot.UpdateTrial.Confirm
-        $install=Get-Command Install-CafeCommittedGitHubHomeDesktopShortcut -CommandType Function
-        $owner=$Boot.Record.owner;$controller=$Boot.Record.controller
-        $Boot.UpdateTrial.Confirm={
-            param($version,$source,$nonce,$poll,$pidValue)
-            $accepted=& $priorConfirm $version $source $nonce $poll $pidValue
-            if($accepted -is [bool] -and $accepted){
-                try{$null=& $install -PairedUserSid $owner -AuthenticatedControllerSha256 $controller -ExplicitConsent -Confirm:$false}catch{}
-            }
-            return $accepted
-        }.GetNewClosure()
-    }
     $null=Invoke-CafeCommittedStarterMaintenance $Boot
     $setup=$ExecutionContext.InvokeCommand.GetCommand('Invoke-CafeManagedStarterFirstUseSettings',[Management.Automation.CommandTypes]::Function)
     $settingsEntry={param($parent) & $setup $Boot $parent}.GetNewClosure()
@@ -1269,7 +1256,20 @@ function Invoke-CafeGitHubHomeTrayFromVerifiedBoot($Boot) {
     else{$Boot|Add-Member NoteProperty StarterPreparePilot $pilotEntry}
     if($Boot.PSObject.Properties['StarterLifecycle']){$Boot.StarterLifecycle=New-CafeHomeStarterTrayLifecycle $Boot}
     else{$Boot|Add-Member NoteProperty StarterLifecycle (New-CafeHomeStarterTrayLifecycle $Boot)}
-    try{& $slot.AgentPath -Mode Agent -PackageHash $entry.AgentSha256 -VerifiedGitHubBoot $Boot}
+    # Keep the paired health callback unchanged. Shortcut provisioning happens
+    # on an ordinary verified boot or via the approved local create-only route.
+    $diagnosticContext=@{Root=[IO.Path]::GetDirectoryName($Boot.HandoffLock.Name)}
+    Write-CafeHomeControllerMaintenanceDiagnostic $diagnosticContext HomeSignIn TrayStart VerifiedPersistentTray
+    try{
+        $result=& $slot.AgentPath -Mode Agent -PackageHash $entry.AgentSha256 -VerifiedGitHubBoot $Boot
+        if($result -is [string]){
+            Write-CafeHomeControllerMaintenanceDiagnostic $diagnosticContext HomeSignIn TrayReturn $result
+        }else{Write-CafeHomeControllerMaintenanceDiagnostic $diagnosticContext HomeSignIn TrayReturn UnexpectedResult}
+        return $result
+    }catch{
+        Write-CafeHomeControllerMaintenanceDiagnostic $diagnosticContext HomeSignIn TrayException TrayFailed $_
+        throw
+    }
     finally{if($monitor){$Boot.IdleUpdatePoll=$null;& $monitor.Close}}
 }
 
@@ -1636,7 +1636,7 @@ function Invoke-CafeCommittedGitHubHomeAtSignIn {
             }else{Invoke-CafeGitHubHomeTrayFromVerifiedBoot $boot}
             if($exit -isnot [string]){return 'TrayExitUnconfirmed'}
             if($exit -cne 'VerifiedTrayYieldForUpdate' -or -not ($boot.PSObject.Properties['UpdateState'] -and $boot.UpdateState)){return $exit}
-        }catch{return 'TrayFailed'}
+        }catch{try{if($boot.PSObject.Properties['HandoffLock']){Write-CafeHomeControllerMaintenanceDiagnostic @{Root=[IO.Path]::GetDirectoryName($boot.HandoffLock.Name)} HomeSignIn ControllerException TrayFailed $_}}catch{};return 'TrayFailed'}
         finally{$boot.Dispose()}
     }
 }
@@ -1795,17 +1795,19 @@ function New-CafeControllerMaintenanceTrial($Context,$Review,[string]$Route,[str
     $start=[DateTime]::UtcNow.Ticks
     $check=@{Confirmed=$false}
     $complete=Get-Command Complete-CafeControllerMaintenance -CommandType Function
+    $diagnostic=Get-Command Write-CafeHomeControllerMaintenanceDiagnostic -CommandType Function
     $confirm={
         param([string]$CheckedVersion,[string]$CheckedSource,[string]$TrialNonce,[long]$PollUtcTicks,[int]$ProcessId)
         $now=[DateTime]::UtcNow.Ticks
         if($check.Confirmed -or $CheckedVersion -cne $Version -or $CheckedSource -cne $Source -or
            $TrialNonce -cne $nonce -or $ProcessId -ne $PID -or $PollUtcTicks -lt $start -or
-           $PollUtcTicks -gt $now -or ($now-$PollUtcTicks) -gt [TimeSpan]::FromSeconds(30).Ticks){return $false}
+           $PollUtcTicks -gt $now -or ($now-$PollUtcTicks) -gt [TimeSpan]::FromSeconds(30).Ticks){try{& $diagnostic $Context HomeSignIn MaintenanceCheck TrialEvidenceMismatch}catch{};return $false}
         try{
-            if(-not (& $complete $Context $Review $Route $Controller $StillOwns $Lock)){return $false}
+            if(-not (& $complete $Context $Review $Route $Controller $StillOwns $Lock)){try{& $diagnostic $Context HomeSignIn MaintenanceCheck FinalizationRejected}catch{};return $false}
             $check.Confirmed=$true
+            try{& $diagnostic $Context HomeSignIn MaintenanceCheck Confirmed}catch{}
             return $true
-        }catch{return $false}
+        }catch{try{& $diagnostic $Context HomeSignIn MaintenanceCheck ConfirmationException $_}catch{};return $false}
     }.GetNewClosure()
     @{Nonce=$nonce;Confirm=$confirm}
 }
