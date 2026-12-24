@@ -119,6 +119,98 @@ try{
         }
     }
 
+
+    # Exercise the exported trusted operator with exact setup archives and a
+    # mocked attestation verifier/active runtime only. Native route replacement
+    # is real in the disposable current-user root; no real network or launch.
+    $approvedParent=Join-Path $area 'ApprovedOperator'
+    $root=Join-Path $approvedParent 'Managed'
+    $null=[IO.Directory]::CreateDirectory($root)
+    foreach($key in $oldMap.Keys){
+        $path=Join-Path $root $key
+        $null=[IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($path))
+        [IO.File]::WriteAllBytes($path,[byte[]]$oldMap[$key])
+    }
+    [IO.File]::WriteAllText((Join-Path $approvedParent 'DeviceSettings.json'),'{"Environment":"InternetCafe"}')
+    $ctx=& $m {param($r,$o) Get-EntryMaintenanceContext $r $o} $root $owner
+    $receipt=& $m {param($r,$o,$h) Get-EntryMaintenanceReceipt $r $o $h $null} $root $owner $old.Digest
+    [IO.File]::WriteAllBytes($ctx.Receipt,$receipt)
+    $installer=& $m {$script:Installer}
+    $trust=& $m {& $script:Setup {$script:Trust}}
+    $oldSetupVersion='2026.12.22.5';$newSetupVersion='2026.12.24.20'
+    $oldSource='d'*40;$newSource='f'*40
+    $verifyDir=Join-Path $area 'Verifier';$null=[IO.Directory]::CreateDirectory($verifyDir)
+    $gh=Join-Path $verifyDir 'gh.exe';$trustRoot=Join-Path $verifyDir 'trusted-root.jsonl'
+    [IO.File]::WriteAllText($gh,'inert approved verifier fixture')
+    [IO.File]::WriteAllText($trustRoot,'inert approved trust fixture')
+    $ghPin=(Get-FileHash -LiteralPath $gh).Hash.ToLowerInvariant()
+    $rootPin=(Get-FileHash -LiteralPath $trustRoot).Hash.ToLowerInvariant()
+    # Reconstruct using the exact pins of this approved fixture (production
+    # pin inputs are the independently approved signed verifier and root).
+    $operatorPolicy=$policy.Clone();$operatorPolicy.IndependentVerifierSha256=$ghPin;$operatorPolicy.IndependentRootSha256=$rootPin
+    $oldOp=& $m {param($a,$o,$p,$f) New-EntryMaintenancePlanFromSetup $a $o $p $f} $area $owner $operatorPolicy $oldFiles
+    $oldOpMap=& $m {param($p) Get-EntryMaintenancePlanMap $p} $oldOp
+    foreach($key in $oldOpMap.Keys){[IO.File]::WriteAllBytes((Join-Path $root $key),[byte[]]$oldOpMap[$key])}
+    $receipt=& $m {param($r,$o,$h) Get-EntryMaintenanceReceipt $r $o $h $null} $root $owner $oldOp.Digest
+    [IO.File]::WriteAllBytes($ctx.Receipt,$receipt)
+    $stateBytes=& $installer {param($r,$p,$o) $c=New-CoreStateContext $r $p $o; Get-CoreStateBytes $c (New-CoreInitialState $c)} $root $operatorPolicy $owner
+    [IO.File]::WriteAllBytes($ctx.State,[byte[]]$stateBytes)
+    $before=(Get-FileHash -LiteralPath $ctx.State).Hash
+    Add-Type -AssemblyName System.IO.Compression
+    function Write-SetupArchive($Directory,$Files,$Version,$Source){
+        $null=[IO.Directory]::CreateDirectory($Directory)
+        $archive=Join-Path $Directory 'cafe-core-setup.zip'
+        $proof=Join-Path $Directory 'core-setup-proof.jsonl'
+        $copy=$Files.Clone()
+        $copy['core-setup.json']=$utf.GetBytes((& $m {param($v,$s) & $script:Setup {param($v,$s) Get-CafeGitHubCoreSetupIdentity $v $s} $v $s} $Version $Source))
+        $f=[IO.FileStream]::new($archive,'CreateNew','Write','None')
+        try{
+            $zip=[IO.Compression.ZipArchive]::new($f,[IO.Compression.ZipArchiveMode]::Create,$true)
+            try{foreach($leaf in $copy.Keys){$item=$zip.CreateEntry($leaf);$item.ExternalAttributes=0;$w=$item.Open();try{$b=[byte[]]$copy[$leaf];$w.Write($b,0,$b.Length)}finally{$w.Dispose()}}}
+            finally{$zip.Dispose()}
+        }finally{$f.Dispose()}
+        [IO.File]::WriteAllText($proof,'inert matching proof fixture')
+        return @{Archive=$archive;Proof=$proof;Sha=(Get-FileHash -LiteralPath $archive).Hash.ToLowerInvariant()}
+    }
+    $a=Write-SetupArchive (Join-Path $area 'OldSetup') $oldFiles $oldSetupVersion $oldSource
+    $b=Write-SetupArchive (Join-Path $area 'NewSetup') $newFiles $newSetupVersion $newSource
+    & $trust {
+        param($v1,$v2,$s1,$s2)
+        $script:FixtureProofs=@{$v1=$s1;$v2=$s2}
+        function script:Get-AuthenticodeSignature($LiteralPath){return [pscustomobject]@{Status='Valid';SignatureType='Authenticode';SignerCertificate=$true}}
+        function script:Invoke-CafeAttestationVerifier([string]$Verifier,[string[]]$Arguments,[string]$Folder){
+            $line=$Arguments -join ' '
+            foreach($version in $script:FixtureProofs.Keys){
+                if($line -clike ('* --source-ref refs/tags/cafe-github-core-v'+$version+' *') -and $line -clike ('* --source-digest '+$script:FixtureProofs[$version]+' *') -and
+                    $line -clike '* --signer-workflow fabjoncela/Cs-script/.github/workflows/cafe-managed-github-release.yml *'){return $true}
+            }
+            return $false
+        }
+    } $oldSetupVersion $newSetupVersion $oldSource $newSource
+    & $installer {
+        param($p,$o)
+        $script:FixtureProfile=$p;$script:FixtureOwner=$o
+        function script:Get-CoreProfile {[pscustomobject]@{Parent=$script:FixtureProfile;Owner=$script:FixtureOwner}}
+        function script:Open-CoreDesktopSlot($Policy,$Version,$Source){
+            if($Version -cne $Policy.Version -or $Source -cne $Policy.ApprovedSourceSha){throw 'Operator changed enrollment.'}
+            $s=[pscustomobject]@{Status='RetainedProofVerifiedHeld';Family='Core';Version=$Version;SourceSha=$Source}
+            $s|Add-Member ScriptMethod Dispose {}
+            return $s
+        }
+        function script:Get-CoreLauncherScript($Slot){if($Slot.Status -cne 'RetainedProofVerifiedHeld'){throw 'Unverified slot.'};return 'inert'}
+    } $approvedParent $owner
+    & $m {function script:Get-Process {param($Name,$ErrorAction) return}}
+    $options=@{Operation='Upgrade';OldSetupArchivePath=$a.Archive;OldSetupProofPath=$a.Proof;OldSetupVersion=$oldSetupVersion;OldSetupSourceSha=$oldSource;
+        IndependentOldSetupSha256=$a.Sha;NewSetupArchivePath=$b.Archive;NewSetupProofPath=$b.Proof;NewSetupVersion=$newSetupVersion;NewSetupSourceSha=$newSource;IndependentNewSetupSha256=$b.Sha;
+        EnrollmentVersion=$operatorPolicy.Version;MinimumVersion=$operatorPolicy.MinimumVersion;EnrollmentSourceSha=$operatorPolicy.ApprovedSourceSha;VerifierPath=$gh;TrustedRootPath=$trustRoot;
+        IndependentVerifierSha256=$ghPin;IndependentRootSha256=$rootPin;ExplicitConsent=$true;Confirm=$false}
+    $bad=$options.Clone();$bad.IndependentNewSetupSha256='0'*64
+    Check ((Invoke-CafeVerifiedCoreEntryMaintenance @bad) -ceq 'EntryMaintenanceNotVerified') 'Wrong independent setup digest accepted.'
+    Check ((Invoke-CafeVerifiedCoreEntryMaintenance @options) -ceq 'CoreEntryUpgraded') 'Exact approved operator integration failed.'
+    Check ((Get-FileHash -LiteralPath $ctx.State).Hash -ceq $before) 'Exported operator altered runtime state.'
+    $options.Operation='Restore'
+    Check ((Invoke-CafeVerifiedCoreEntryMaintenance @options) -ceq 'PreviousEntryRestored') 'Exact explicit operator rollback failed.'
+    Check ((Get-FileHash -LiteralPath (Join-Path $root 'entry\cafe.bat')).Hash.ToLowerInvariant() -ceq $oldOp.Digest) 'Exported operator failed to restore prior entry.'
     $parent=Join-Path $area 'Barrier'
     $root=Join-Path $parent 'Managed'
     $null=[IO.Directory]::CreateDirectory($root)
