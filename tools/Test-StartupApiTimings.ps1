@@ -69,8 +69,21 @@ if(-not $wrapperFailure -or $script:mockRequestCalls -ne 2){throw 'The timed wra
 if([CafeTimingMockRequests]::ParallelElapsedMilliseconds -gt 220){throw 'Mock HTTP spans were not exercised concurrently.'}
 $failedId=[CafeTimingTrace]::Start('HTTP','Mock failed request','https://example.test/api/fail?code=private-secret','Later')
 [CafeTimingTrace]::Complete($failedId,'Failed',503)
-[CafeTimingTrace]::MarkStartupComplete()
-
+$footer=[pscustomobject]@{Text='Checking profile and updates...';IsDisposed=$false}
+$script:ProfileRefreshStatus=@{FabMode='Backend'}
+$complete=$ast.Find({param($node)$node -is [Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -ceq 'Complete-CafeStartupPart'},$true)
+if(-not $complete){throw 'Startup terminal UI helper missing'}
+. ([scriptblock]::Create($complete.Extent.Text))
+& {
+    Complete-CafeStartupPart $false
+    if([CafeTimingTrace]::StartupIsComplete -or $footer.Text -notmatch 'Checking'){throw 'Finishing update check alone falsely completed startup.'}
+    Complete-CafeStartupPart $true
+    $finished=[CafeTimingTrace]::StartupElapsedMs
+    if($footer.Text -notmatch 'checks finished'){throw 'Terminal state did not replace loading indicator.'}
+    Start-Sleep -Milliseconds 20
+    Complete-CafeStartupPart $true
+    if([CafeTimingTrace]::StartupElapsedMs -ne $finished){throw 'Repeated terminal notification changed startup timing.'}
+}
 $entries=@([CafeTimingTrace]::Snapshot())
 if($entries.Count -ne 6){throw ('Expected six mocked timing entries; found '+$entries.Count)}
 if(@($entries|Where-Object {$_.Group -eq 'Startup'}).Count -ne 1 -or
@@ -159,4 +172,59 @@ for($index=0;$index -lt 510;$index++){
     [CafeTimingTrace]::Complete($id,'Success',0)
 }
 if(@([CafeTimingTrace]::Snapshot()).Count -ne 500){throw 'Timing trace retention must stay bounded to the latest 500 operations.'}
+Add-Type -AssemblyName System.Windows.Forms,System.Drawing
+# Real WinForms construction and offscreen paint, no visible desktop/window
+# or production initialization. Cold form vs warm form is a fixture sample.
+foreach($trial in 0..2){
+    $clock=[Diagnostics.Stopwatch]::StartNew()
+    $fixture=New-Object Windows.Forms.Form
+    $fixture.ClientSize=[Drawing.Size]::new(1080,825)
+    $panel=New-Object Windows.Forms.TableLayoutPanel
+    $panel.Dock='Fill'
+    $label=New-Object Windows.Forms.Label
+    $label.Text='Checking profile and updates...'
+    $panel.Controls.Add($label)
+    $fixture.Controls.Add($panel)
+    $paint=@{Seen=$false}
+    $fixture.Add_Paint({$paint.Seen=$true}.GetNewClosure())
+    $null=$fixture.Handle
+    $bitmap=[Drawing.Bitmap]::new(1080,825)
+    try{
+        $fixture.DrawToBitmap($bitmap,[Drawing.Rectangle]::new(0,0,1080,825))
+        if(-not $paint.Seen){throw 'Dock-filled native fixture never produced a Form paint.'}
+        Write-Host ('Offscreen WinForms fixture '+$trial+' first paint '+$clock.ElapsedMilliseconds+'ms.')
+    }finally{$bitmap.Dispose();$fixture.Dispose()}
+}
+
+# Load the exact on-demand Settings gate, with the real TabControl and
+# an inert status function. No actual credential, runtime or Home proof reads.
+$selection=$ast.Find({param($node) $node -is [Management.Automation.Language.InvokeMemberExpressionAst] -and $node.Extent.Text -match '^\$tabs\.Add_Selecting\(' -and $node.Extent.Text -match 'Update-FaceitSettingsPanel'},$true)
+if(-not $selection){throw 'Settings inspection must not run during dashboard construction.'}
+$tabs=New-Object Windows.Forms.TabControl
+$script:FaceitSettingsTab=New-Object Windows.Forms.TabPage
+$dash=New-Object Windows.Forms.TabPage
+$tabs.TabPages.Add($dash)
+$tabs.TabPages.Add($script:FaceitSettingsTab)
+$script:FixtureSettingsReads=0
+function Write-Log {param($Message,$Level)}
+$script:FixtureSettingsFail=$false
+function Update-FaceitSettingsPanel {$script:FixtureSettingsReads++;if($script:FixtureSettingsFail){throw 'Inert proof failure'}}
+try{
+    . ([scriptblock]::Create($selection.Extent.Text))
+    $null=$tabs.Handle
+    if($script:FixtureSettingsReads -ne 0){throw 'Settings read ran before visiting Settings.'}
+    $tabs.SelectedTab=$script:FaceitSettingsTab
+    if($script:FixtureSettingsReads -ne 1){throw 'Settings was not checked on entry.'}
+    $tabs.SelectedTab=$dash
+    $tabs.SelectedTab=$script:FaceitSettingsTab
+    if($script:FixtureSettingsReads -ne 2){throw 'Re-entered Settings used stale readiness.'}
+    $tabs.SelectedTab=$dash
+    $script:FixtureSettingsFail=$true
+    $tabs.SelectedTab=$script:FaceitSettingsTab
+    if($tabs.SelectedTab -ne $dash -or $script:FixtureSettingsReads -ne 3){throw 'Failed Settings check exposed unvalidated controls.'}
+    $script:FixtureSettingsFail=$false
+    $tabs.SelectedTab=$script:FaceitSettingsTab
+    if($tabs.SelectedTab -ne $script:FaceitSettingsTab -or $script:FixtureSettingsReads -ne 4){throw 'Settings could not retry a failed check.'}
+}finally{$tabs.Dispose()}
+Write-Host 'PASS: native Settings status verification runs only on entry and refreshes on every revisit.'
 Write-Host 'Startup/API timing trace tests passed (mocked delays, failure, parallel calls, grouping, privacy, and no extra UI requests).'
