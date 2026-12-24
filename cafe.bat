@@ -9717,7 +9717,7 @@ function Confirm-CafeBackendRevisionRollback {
     return $true
 }
 
-function Get-CafeBackendSnapshot {
+function Get-CafeBackendSnapshotData {
     param([Parameter(Mandatory=$true)][string]$ProfileName)
     if(-not $script:GamingProfiles.Contains($ProfileName)){throw 'Unknown backend profile.'}
     $cfgName=[string]$script:GamingProfiles[$ProfileName].ConfigFile
@@ -9733,14 +9733,19 @@ function Get-CafeBackendSnapshot {
     $profile=ConvertFrom-CafeCloudJson -Bytes $responses[0].Bytes
     $graphics=ConvertFrom-CafeCloudJson -Bytes $responses[1].Bytes
     $cfg=(New-Object Text.UTF8Encoding($false,$true)).GetString($responses[2].Bytes)
-    $snapshot=Assert-CafeCloudSnapshot -ProfileName $ProfileName -Profile $profile -Graphics $graphics -Cfg $cfg -Revision $revision -Source 'Backend'
+    return Assert-CafeCloudSnapshot -ProfileName $ProfileName -Profile $profile -Graphics $graphics -Cfg $cfg -Revision $revision -Source 'Backend'
+}
+function Get-CafeBackendSnapshot {
+    param([string]$ProfileName)
+    $snapshot=Get-CafeBackendSnapshotData -ProfileName $ProfileName
+    $revision=$snapshot.Revision
     if(-not (Confirm-CafeBackendRevisionRollback -ProfileName $ProfileName -Snapshot $snapshot)){
         throw ([System.OperationCanceledException]::new('Backend revision rollback was declined for '+$ProfileName+' ('+$revision+').'))
     }
     Set-CafeCloudReadSourceDisplay -Source 'Backend'
     return $snapshot
 }
-function Get-CafeMirrorSnapshot {
+function Get-CafeMirrorSnapshotData {
     param([Parameter(Mandatory=$true)][string]$ProfileName)
     if(-not $script:GamingProfiles.Contains($ProfileName)){throw 'Unknown mirror profile.'}
     $manifestResponse=Get-CafeHttpBytes -Uri ($script:MirrorRawBase+'/mirror-manifest.json?fresh='+[Guid]::NewGuid().ToString('N'))
@@ -9766,28 +9771,37 @@ function Get-CafeMirrorSnapshot {
     $profile=ConvertFrom-CafeCloudJson -Bytes $payload.profile
     $graphics=ConvertFrom-CafeCloudJson -Bytes $payload.graphics
     $cfg=(New-Object Text.UTF8Encoding($false,$true)).GetString($payload.cfg)
-    $snapshot=Assert-CafeCloudSnapshot -ProfileName $ProfileName -Profile $profile -Graphics $graphics -Cfg $cfg -Revision ([int]$entry.revision) -Source 'GitHubMirror'
+    return Assert-CafeCloudSnapshot -ProfileName $ProfileName -Profile $profile -Graphics $graphics -Cfg $cfg -Revision ([int]$entry.revision) -Source 'GitHubMirror'
+}
+function Get-CafeMirrorSnapshot {
+    param([string]$ProfileName)
+    $snapshot=Get-CafeMirrorSnapshotData -ProfileName $ProfileName
     Set-CafeCloudReadSourceDisplay -Source 'GitHubMirror'
     return $snapshot
 }
+function Assert-CafeMirrorRevision {
+    param([string]$ProfileName,$snapshot )
+    if($script:BackendRevisions.ContainsKey($ProfileName)){
+        $lastVerifiedRevision=[int]$script:BackendRevisions[$ProfileName]
+        if($script:BackendRevisionRollbackApprovals.ContainsKey($ProfileName)){
+            $approvedRevision=[int]$script:BackendRevisionRollbackApprovals[$ProfileName]
+            if($approvedRevision -lt $lastVerifiedRevision){$lastVerifiedRevision=$approvedRevision}
+        }
+        if([int]$snapshot.Revision -lt $lastVerifiedRevision){
+            throw ('GitHub mirror revision '+$snapshot.Revision+' is older than the last accepted revision '+$lastVerifiedRevision+'.')
+        }
+    }
+}
 function Get-CafeCloudSnapshot {
     param([Parameter(Mandatory=$true)][string]$ProfileName,[switch]$ForceRefresh)
+    if(Get-Variable StartupProfileJob -Scope Script -ErrorAction SilentlyContinue){$script:StartupProfileInvalid=$true}
     try{$snapshot=Get-CafeBackendSnapshot -ProfileName $ProfileName}
     catch{
         if($_.Exception -is [System.OperationCanceledException]){Set-CafeCloudReadSourceDisplay -Source 'LocalFallback';throw}
         Write-Log ('Backend read failed for '+$ProfileName+'; trying the GitHub mirror: '+$_.Exception.Message) 'WARN'
         try{
             $snapshot=Get-CafeMirrorSnapshot -ProfileName $ProfileName
-            if($script:BackendRevisions.ContainsKey($ProfileName)){
-                $lastVerifiedRevision=[int]$script:BackendRevisions[$ProfileName]
-                if($script:BackendRevisionRollbackApprovals.ContainsKey($ProfileName)){
-                    $approvedRevision=[int]$script:BackendRevisionRollbackApprovals[$ProfileName]
-                    if($approvedRevision -lt $lastVerifiedRevision){$lastVerifiedRevision=$approvedRevision}
-                }
-                if([int]$snapshot.Revision -lt $lastVerifiedRevision){
-                    throw ('GitHub mirror revision '+$snapshot.Revision+' is older than the last accepted revision '+$lastVerifiedRevision+'.')
-                }
-            }
+            Assert-CafeMirrorRevision $ProfileName $snapshot
         }
         catch{Set-CafeCloudReadSourceDisplay -Source 'LocalFallback';throw}
     }
@@ -9928,9 +9942,12 @@ function Refresh-ProfileFromGitHub {
     }
 }
 
+function Get-CafeStartupProfileToken {
+    ConvertTo-Json -Depth 12 -Compress -InputObject @($script:GamingProfiles,$script:GraphicsPresets,$script:BackendRevisions,$script:PendingSync,[IO.File]::GetLastWriteTimeUtc($script:ProfileSettingsPath).Ticks)
+}
 function Refresh-ProfileFromBackend {
     param([Parameter(Mandatory=$true)][string]$ProfileName,[switch]$NoSave,[switch]$ForceLoad,
-        [ValidateSet('Startup','Later')][string]$TimingGroup='Later',[switch]$PassThruSnapshot)
+        [ValidateSet('Startup','Later')][string]$TimingGroup='Later',[switch]$PassThruSnapshot,$StartupSnapshot)
     if(-not $script:GamingProfiles.Contains($ProfileName)){throw 'Unknown backend profile.'}
     if($script:PendingSync[$ProfileName]){
         $script:ProfileRefreshStatus[$ProfileName]='LocalPending'
@@ -9938,7 +9955,17 @@ function Refresh-ProfileFromBackend {
         return 'LocalPending'
     }
     try{
-        $snapshot=Get-CafeCloudSnapshot -ProfileName $ProfileName -ForceRefresh
+        if($StartupSnapshot){
+            $snapshot=Assert-CafeCloudSnapshot $ProfileName $StartupSnapshot.Profile $StartupSnapshot.Graphics $StartupSnapshot.Cfg $StartupSnapshot.Revision $StartupSnapshot.Source
+            switch($snapshot.Source){
+                'Backend' {if(-not (Confirm-CafeBackendRevisionRollback $ProfileName $snapshot)){throw 'Backend revision rollback declined.'}}
+                'GitHubMirror' {Assert-CafeMirrorRevision $ProfileName $snapshot}
+                default {throw 'Invalid startup profile source.'}
+            }
+            if($script:StartupProfileInvalid -or $script:PendingSync[$ProfileName] -or (Get-CafeStartupProfileToken) -cne $script:StartupProfileToken){return 'Superseded'}
+            Set-CafeCloudReadSourceDisplay $snapshot.Source
+            $script:BackendSnapshots[$ProfileName]=$snapshot
+        }else{$snapshot=Get-CafeCloudSnapshot -ProfileName $ProfileName -ForceRefresh}
         $remote=ConvertFrom-Json -InputObject ($snapshot.Profile|ConvertTo-Json -Depth 6 -Compress) -ErrorAction Stop
         $cfgName=[string]$script:GamingProfiles[$ProfileName].ConfigFile
         $remote.CfgDownloadUrl=($script:BackendBaseUrl+'/v1/cfg/'+$cfgName)
@@ -9956,6 +9983,7 @@ function Refresh-ProfileFromBackend {
         if($PassThruSnapshot){return $snapshot}
         return [string]$snapshot.Source
     }catch{
+        if($StartupSnapshot){Set-CafeCloudReadSourceDisplay -Source 'LocalFallback'}
         Write-Log ($ProfileName+' backend and mirror reads failed; local values retained: '+$_.Exception.Message) 'WARN'
         $script:ProfileRefreshStatus[$ProfileName]='LocalFallback'
         return 'LocalFallback'
@@ -14494,6 +14522,7 @@ function Get-CafeBackendRevisionLabel {
 function Update-SelectedProfileCard {
     param([string]$Name)
     if(-not $script:GamingProfiles.Contains($Name)){return}
+    if(Get-Variable StartupProfileJob -Scope Script -ErrorAction SilentlyContinue){$script:StartupProfileInvalid=$true}
     $script:SelectedProfile=$Name
     $p=$script:GamingProfiles[$Name]
     $cs2Preset=$null
@@ -15678,13 +15707,46 @@ $sendLogs.Add_Click({
 })
 Complete-CafeTimingOperation -Id $script:DashboardLogControlsTimingId -Outcome 'Success'
 Write-Log ('CafeLauncher dashboard ready. Log file: '+$script:LogPath)
-$script:InitialProfileRefreshTimingId=Start-CafeTimingOperation -Type 'Local' -Name 'Initial selected profile refresh' -Group Startup
-try {
-    [void](Refresh-SelectedProfileCard -Name 'FabMode' -TimingGroup Startup)
-    Complete-CafeTimingOperation -Id $script:InitialProfileRefreshTimingId -Outcome 'Success'
-} catch {
-    Complete-CafeTimingOperation -Id $script:InitialProfileRefreshTimingId -Outcome 'Failed'
-    throw
+Update-SelectedProfileCard -Name 'FabMode'
+function Start-CafeInitialProfileRefresh {
+    $script:InitialProfileRefreshTimingId=Start-CafeTimingOperation -Type 'Local' -Name 'Initial selected profile refresh' -Group Startup
+    if($script:PendingSync['FabMode']){Set-CafeCloudReadSourceDisplay LocalPending;Complete-CafeTimingOperation $script:InitialProfileRefreshTimingId;return}
+    $script:StartupProfileToken=Get-CafeStartupProfileToken
+    $script:StartupProfileInvalid=$false
+    try{
+        $definitions=$(foreach($name in @('Get-CafeHttpBytes','ConvertFrom-CafeCloudJson','Assert-CafeCloudSnapshot','ConvertTo-CafeGraphicsPreset','Get-CafeCS2CfgSensitivity','ConvertTo-CafeCS2Sensitivity','Get-CafeBackendSnapshotData','Get-CafeMirrorSnapshotData')){
+            'function '+$name+' {'+(Get-Command $name -CommandType Function).Definition+'}'
+        }) -join [Environment]::NewLine
+        $script:StartupProfileJob=Start-Job -ScriptBlock {
+            param($defs,$cfg,$scale,$backend,$mirror)
+            $ErrorActionPreference='Stop'
+            $script:GamingProfiles=@{FabMode=@{ConfigFile=$cfg;ScalingMode=$scale}}
+            $script:BackendBaseUrl=$backend;$script:MirrorRawBase=$mirror
+            . ([scriptblock]::Create($defs))
+            try{Get-CafeBackendSnapshotData 'FabMode'}catch{Get-CafeMirrorSnapshotData 'FabMode'}
+        } -ArgumentList $definitions,$script:GamingProfiles['FabMode'].ConfigFile,$script:GamingProfiles['FabMode'].ScalingMode,$script:BackendBaseUrl,$script:MirrorRawBase
+        $script:StartupProfileTimer=New-Object System.Windows.Forms.Timer
+        $script:StartupProfileTimer.Interval=100
+        $script:StartupProfileTimer.Add_Tick({Complete-CafeInitialProfileRefresh})
+        $script:StartupProfileTimer.Start()
+    }catch{if(Get-Variable StartupProfileJob -Scope Script -ErrorAction SilentlyContinue){Remove-Job $script:StartupProfileJob -Force;Remove-Variable StartupProfileJob -Scope Script};Set-CafeCloudReadSourceDisplay LocalFallback;Complete-CafeTimingOperation $script:InitialProfileRefreshTimingId Failed}
+}
+function Complete-CafeInitialProfileRefresh {
+    if($script:StartupProfileJob.State -notin @('Completed','Failed','Stopped') -or -not $form.Enabled){return}
+    $script:StartupProfileTimer.Stop();$script:StartupProfileTimer.Dispose()
+    try{
+        if($script:StartupProfileInvalid -or $script:SelectedProfile -cne 'FabMode' -or $script:PendingSync['FabMode'] -or (Get-CafeStartupProfileToken) -cne $script:StartupProfileToken){
+            Complete-CafeTimingOperation $script:InitialProfileRefreshTimingId Skipped;return
+        }
+        $snapshot=Receive-Job $script:StartupProfileJob -ErrorAction Stop
+        if(-not $snapshot -or @($snapshot).Count -ne 1){throw 'Missing initial profile response.'}
+        $source=Refresh-ProfileFromBackend -ProfileName 'FabMode' -StartupSnapshot $snapshot -TimingGroup Startup
+        if($source -ne 'Superseded'){Update-SelectedProfileCard -Name 'FabMode'}
+        Complete-CafeTimingOperation $script:InitialProfileRefreshTimingId $(if($source -in @('Backend','GitHubMirror')){'Success'}else{'Failed'})
+    }catch{
+        if(-not $script:StartupProfileInvalid){$script:ProfileRefreshStatus['FabMode']='LocalFallback';Set-CafeCloudReadSourceDisplay LocalFallback;Update-SelectedProfileCard -Name 'FabMode'}
+        Complete-CafeTimingOperation $script:InitialProfileRefreshTimingId Failed
+    }finally{Remove-Job $script:StartupProfileJob -Force;Remove-Variable StartupProfileJob -Scope Script}
 }
 $script:DashboardFinalizationTimingId=Start-CafeTimingOperation -Type 'Local' -Name 'Dashboard finalization' -Group Startup
 $footer=New-CafeLabel -Text '  CAFE LAUNCHER | production dashboard | %TEMP%\CafeLauncher.log' -FontSize 9
@@ -15692,6 +15754,7 @@ $footer.ForeColor=$script:DashboardPalette.Muted
 $root.Controls.Add($footer,0,3)
 
 $form.Add_FormClosed({
+    if(Get-Variable StartupProfileJob -Scope Script -ErrorAction SilentlyContinue){$script:StartupProfileTimer.Stop();$script:StartupProfileTimer.Dispose();Remove-Job $script:StartupProfileJob -Force}
     if($startupTimer){try{$startupTimer.Stop();$startupTimer.Dispose()}catch{}}
     if($script:BackendRetryTimer){$script:BackendRetryTimer.Stop();$script:BackendRetryTimer.Dispose();$script:BackendRetryTimer=$null}
     $script:BackendSyncToken=$null
@@ -15717,6 +15780,7 @@ $startupTimer.Interval=350
 $startupTimer.Add_Tick({
     $startupTimer.Stop()
     $startupTimer.Dispose()
+    Start-CafeInitialProfileRefresh
     Start-CafeLauncherUpdateCheckAsync
 })
 $form.Add_Shown({

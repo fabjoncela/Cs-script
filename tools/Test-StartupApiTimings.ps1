@@ -131,7 +131,7 @@ if($source -notmatch "Name 'Retained log load' -Group Later" -or
 }
 if($source -notmatch 'Profile commit ''\+\$profileName' -or
    $source -notmatch 'Profile content ''\+\$profileName' -or
-   $source -notmatch "Refresh-SelectedProfileCard -Name 'FabMode' -TimingGroup Startup"){
+   $source -notmatch "Refresh-ProfileFromBackend -ProfileName 'FabMode' -StartupSnapshot"){
     throw 'Initial profile refresh requests must be named and grouped as startup work.'
 }
 $updateWorkerMatch=[regex]::Match($source,"(?s)public sealed class CafeLauncherUpdateBackgroundWorker : BackgroundWorker \{(.*?)\n\}")
