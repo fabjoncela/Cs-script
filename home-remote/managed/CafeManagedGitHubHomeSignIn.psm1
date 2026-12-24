@@ -1079,9 +1079,10 @@ function Invoke-CafeManagedStarterFirstUseSettings($Boot,$Parent,[switch]$Prepar
         $seed=& $stageModule {param($h,$r,$b,$f,$v,$e) Open-CafeStarterRetainedDormantAtRoot $h $r $b $f $v $e} $context.Root $remote $record $pair $verify $eligible
         if(-not $seed){return 'VerifiedReleaseUnavailable'}
         $core=$script:Core
+        $legacyFence=Get-Command Test-CafeLegacyStarterBlocksNewSetup -CommandType Function -ErrorAction Stop
         $binding={
             if(-not (& $Boot.StillOwnsRoute) -or -not (& $stageModule {Test-CafeStarterSeedIdle}) -or
-               (Test-CafeLegacyStarterBlocksNewSetup $remote) -or
+               (& $legacyFence $remote) -or
                (& $core {param($p) Test-CafeManagedExists $p} (Join-Path $remote 'UnpairPending'))){return}
             & $core {
                 param($f,$tag)
@@ -1192,10 +1193,11 @@ function New-CafeHomeStarterTrayLifecycle($Boot){
         $core=$script:Core
         $readBeat=& $heartbeat {Get-Command Read-CafeStarterHeartbeat}
         $change=& $life {Get-Command Invoke-CafeManagedStarterLifecycleTransition}
+        $legacyFence=Get-Command Test-CafeLegacyStarterBlocksNewSetup -CommandType Function -ErrorAction Stop
         $runtimeActive={
             try{
                 if(-not (& $Boot.StillOwnsRoute)){return $false}
-                if(Test-CafeLegacyStarterBlocksNewSetup $remote){return $false}
+                if(& $legacyFence $remote){return $false}
                 foreach($stop in @((Join-Path $root 'StarterOff'),(Join-Path $remote 'UnpairPending'))){
                     if(& $core {param($p) Test-CafeManagedExists $p} $stop){return $false}
                 }
@@ -2173,6 +2175,20 @@ function New-CafeHomeControllerRebindIdleGate($Context,$Route,[string]$Observed,
     }.GetNewClosure()
 }
 
+function Test-CafeControllerReplacementPreservesStarter([string]$Root){
+    # The enrolled Starter receipt and journals include the exact controller
+    # SHA. Until their own atomic rebind exists, preserve them and stop rather
+    # than installing a new controller which cannot authenticate them.
+    $starterRoot=Join-Path $Root 'HomeStarter'
+    foreach($leaf in @('starter-enrollment.v1','starter-update-state.v1','starter-scoped.v1')){
+        $file=Join-Path $starterRoot $leaf
+        try{
+            & $script:Core {param($p) Assert-CafeManagedPath $p -MayBeMissing} $file
+            if([IO.File]::Exists($file)){return $false}
+        }catch{return $false}
+    }
+    return $true
+}
 function Invoke-CafePublishedHomeControllerRebind {
     [CmdletBinding(SupportsShouldProcess,ConfirmImpact='High')]
     param(
@@ -2221,6 +2237,11 @@ function Invoke-CafePublishedHomeControllerRebind {
             Write-CafeHomeControllerMaintenanceDiagnostic $context $Operation $step $result
             if($gateStatus.Reason -cne 'Ready'){Write-CafeHomeControllerMaintenanceDiagnostic $context $Operation 'IdleGate' $gateStatus.Reason $gateStatus.Failure}
             return $result
+        }
+        $step='StarterBinding'
+        if(-not (Test-CafeControllerReplacementPreservesStarter $context.Root)){
+            Write-CafeHomeControllerMaintenanceDiagnostic $context $Operation $step 'StarterRebindRequired'
+            return 'StarterRebindRequired'
         }
         $step='Candidate'
         if(-not $VerifiedController -or $VerifiedController.Status -cne 'HomeControllerProofVerified' -or
