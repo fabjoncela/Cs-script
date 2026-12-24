@@ -859,7 +859,7 @@ function Request-CafeCommittedGitHubHomeLocalControl {
     param([Parameter(Mandatory)][string]$PairedUserSid,
           [Parameter(Mandatory)][ValidatePattern('\A[a-f0-9]{64}\z')][string]$AuthenticatedControllerSha256,
           [Parameter(Mandatory)][switch]$ExplicitConsent,
-          [ValidateSet('Quit','Pause','Resume')][string]$Action='Quit')
+          [ValidateSet('Quit','Pause','Resume','CheckUpdate')][string]$Action='Quit')
     if(-not $ExplicitConsent -or -not (Test-CafeHomeHandoffOwner $PairedUserSid) -or $env:CAFE_LAUNCHER_TEST_MODE -ceq '1'){return 'LocalQuitNotAuthorized'}
     if(-not $PSCmdlet.ShouldProcess('Verified local Home Agent',$Action)){return 'LocalQuitNotAuthorized'}
     $activity=$null;$controller=$null;$slot=$null
@@ -897,7 +897,7 @@ function Request-CafeCommittedGitHubHomeLocalControl {
         $expected=Join-Path ([Environment]::GetFolderPath([Environment+SpecialFolder]::LocalApplicationData)) ('CafeLauncher\GitHubRuntimeIntake\Home\cafe-home-runtime-'+$v)
         $tray=Read-CafeVerifiedGitHubHomeTray $slot $expected
         if($tray -is [string] -or $tray.Status -cne 'VerifiedPersistentTray'){return 'LocalQuitNotAuthorized'}
-        if($Action -cne 'Quit' -and -not $tray.SupportsLocalPause){return 'LocalControlNotSupported'}
+        if($Action -cin @('Pause','Resume') -and -not $tray.SupportsLocalPause){return 'LocalControlNotSupported'}
         $again=Get-CafeGitHubHomeDesktopPair $ctx
         if($again.PairTag -cne $pair.PairTag -or $again.Origin -cne $pair.Origin -or (Get-CafeHomeSignInPosition $routes $journal) -cne 'Managed'){return 'StartupRouteChanged'}
         # The existing Agent's own activity lock must be free to accept the
@@ -909,6 +909,13 @@ function Request-CafeCommittedGitHubHomeLocalControl {
                 return ($fresh.PairTag -ceq $pair.PairTag -and $fresh.Origin -ceq $pair.Origin -and
                     (Get-CafeHomeSignInPosition $routes $journal) -ceq 'Managed' -and (Test-CafeManagedCS2Idle))
             }catch{return $false}
+        }
+        if($Action -ceq 'CheckUpdate'){
+            if(-not $record.Contains('autoUpdates') -or -not $record.autoUpdates -or -not (& $gate)){return 'ManualUpdateNotAvailable'}
+            $name=Get-CafeGitHubHomeManualUpdateName $record $pair.PairTag $slot
+            $signal=Open-CafeGitHubHomeManualUpdateSignal $name $PairedUserSid
+            if($signal -isnot [Threading.EventWaitHandle]){return 'ManualUpdateNotAvailable'}
+            try{if($signal.Set()){return 'ManualUpdateRequested'};return 'ManualUpdateNotConfirmed'}finally{$signal.Dispose()}
         }
         return Request-CafeExactLocalHomeAgentQuit -ExpectedControllerSha256 $AuthenticatedControllerSha256 -ExpectedAgentBuild ($tray.AgentSha256.Substring(0,12)) -RecheckRoute $gate -Action $Action
     }catch{return 'LocalQuitNotConfirmed'}

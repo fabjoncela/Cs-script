@@ -3,7 +3,7 @@ Set-StrictMode -Version Latest
 $ErrorActionPreference='Stop'
 $script:Trust=Import-Module (Join-Path $PSScriptRoot '../managed/CafeManagedInstallerAttestation.psm1') -PassThru -DisableNameChecking
 $script:Utf8=[Text.UTF8Encoding]::new($false,$true)
-$script:ExpectedCompanion='2e5fb8ab37adf9619ef5f535838313f14e026c392cdaa44029539a4bf0ba179f'
+$script:ExpectedCompanion='c94221d89b90512656c1f5186cac31902266824f77160e8db7e81633fa05a103'
 
 function Assert-CenterInstallPath([string]$Path,[bool]$Directory,[switch]$AllowMissing){
     if($Path -cnotmatch '\A[A-Za-z]:\\[^:\r\n<>|*?"]+\z' -or [IO.Path]::GetFullPath($Path) -ine $Path -or
@@ -311,13 +311,13 @@ function Set-CafeVerifiedControlCenterHomeBinding {
         $owner=[Security.Principal.WindowsIdentity]::GetCurrent()
         $trust=@{Owner=$owner.User.Value;Pair=$pair;Controller=$IndependentControllerSha256;Held=$held;Path=$entry}
         if((Invoke-CafeCenterControllerModules $trust $paths.Root Inspect) -cne 'CommittedHomeVerified'){return 'ProtectedHomeNotVerified'}
-        if(-not $PSCmdlet.ShouldProcess('Current paired Windows account','Authorize local Control Center Open, Start, Quit, Pause, Resume, startup preference and maintenance permission controls for this exact verified controller')){return 'NotApproved'}
+        if(-not $PSCmdlet.ShouldProcess('Current paired Windows account','Authorize local Control Center Open, Start, Quit, Pause, Resume, startup preference, update discovery and maintenance permission controls for this exact verified controller')){return 'NotApproved'}
         if(Get-Process -Name cs2,CafeManagedUpdateHost -ErrorAction SilentlyContinue){return 'DeferredBusy'}
         $gate=Join-Path $directory 'install.lock'
         Assert-CenterInstallPath $gate $false -AllowMissing
         $lock=[IO.FileStream]::new($gate,'OpenOrCreate','ReadWrite','None')
         if((Get-CafeCenterPairTag $paths.Root) -cne $pair){return 'PairingChanged'}
-        $record=[ordered]@{schema=4;owner=$owner.User.Value;scope='verified-local-home-controls';controller=$IndependentControllerSha256;pair=$pair;capabilities='Open,Start,Quit,Pause,Resume,MaintenanceEnable,MaintenanceDisable,StartupEnable,StartupDisable'}
+        $record=[ordered]@{schema=5;owner=$owner.User.Value;scope='verified-local-home-controls';controller=$IndependentControllerSha256;pair=$pair;capabilities='Open,Start,Quit,Pause,Resume,MaintenanceEnable,MaintenanceDisable,StartupEnable,StartupDisable,CheckUpdate'}
         Add-Type -AssemblyName System.Security
         $sealed=[Security.Cryptography.ProtectedData]::Protect($script:Utf8.GetBytes((ConvertTo-Json $record -Compress)),(Get-CafeCenterBindingEntropy $paths.Root),[Security.Cryptography.DataProtectionScope]::CurrentUser)
         Assert-CenterInstallPath $binding $false -AllowMissing
