@@ -1,4 +1,4 @@
-#Requires -Version 5.1
+﻿#Requires -Version 5.1
 Set-StrictMode -Version Latest
 $ErrorActionPreference='Stop'
 $super=Join-Path $PSScriptRoot 'Test-HostedHomeRoute.ps1';$child=Join-Path $PSScriptRoot 'Invoke-HostedHomeRouteChild.ps1'
@@ -19,5 +19,9 @@ foreach($entry in @(@('Name',($prefix+('f'*$digits)),20),@('Description',$descr.
 foreach($needle in @('RegisterTaskDefinition(''CafeLauncherHomeRemote'',$definition,2,','Principal.LogonType=3','Principal.RunLevel=0','Triggers.Create(9)','Read-CafeRouteSnapshot','GetSecurityDescriptor(7)','$task.Run($null)','witness.txt','CafeHRoute','DeleteTask(''CafeLauncherHomeRemote'',0)')){
     if(-not $text.Contains($needle)){throw 'Expected exact disposable route contract missing.'}
 }
+# PowerShell's automatic $args cannot be used as a scriptblock formal
+# parameter: it is rebound to unbound arguments rather than the expected digest.
+if($text -match '(?i)\$args\b'){throw 'Automatic variable would lose the native legacy route argument.'}
+if(-not $text.Contains('param($task,$sid,$ps,$legacyArguments,$local)') -or -not $text.Contains('NativeActionDigest')){throw 'Explicit legacy argument or bounded native refusal diagnostics missing.'}
 if($text -match 'Device\.json|HomeRemote\.ps1|Invoke-RestMethod|Start-CafeManagedHomeController|Set-CafeVerifiedControlCenterHomeBinding'){throw 'Route prequalification must not create genuine pairing/runtime or call backend.'}
 'PASS: native syntax, account metadata, fixed disposable route contract, missing host guard. No local user/task created.'
