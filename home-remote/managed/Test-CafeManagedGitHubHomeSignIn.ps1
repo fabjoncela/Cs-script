@@ -434,7 +434,19 @@ try{
                     throw 'A busy mock dashboard finalized maintenance.'
                 }
                 if('Poll/UnexpectedJob' -cnotin (& $trayScope {$script:trialCodes})){throw 'Missing fixed busy health reason.'}
-                $healthy=& $trayScope {param($mock) $script:MaintenanceFixtureJob=$null; Confirm-HomeGitHubTrayUpdate $mock $null} $managedMock
+                # The real tray crossed a script/module scope boundary before
+                # reading the protected review. Explicitly take away ambient
+                # module state after capturing the authenticated commands.
+                $originalCore=$script:Core
+                $originalUtf8=$script:Utf8
+                try{
+                    $script:Core=$null
+                    $script:Utf8=$null
+                    $healthy=& $trayScope {param($mock) $script:MaintenanceFixtureJob=$null; Confirm-HomeGitHubTrayUpdate $mock $null} $managedMock
+                }finally{
+                    $script:Core=$originalCore
+                    $script:Utf8=$originalUtf8
+                }
                 if($healthy -isnot [bool] -or -not $healthy -or $trial.MaintenanceDiagnostic.Code -cne 'Confirmed' -or $trial.MaintenanceDiagnostic.Phase -cne 'ArchiveCommitted' -or
                    [IO.File]::Exists($v2) -or (Get-FileHash -LiteralPath $archive).Hash -cne $reviewHash -or
                    (& $trial.Confirm '2026.12.23.4' ('4'*40) $trial.Nonce ([DateTime]::UtcNow.Ticks) $PID)){

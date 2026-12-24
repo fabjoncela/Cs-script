@@ -1270,7 +1270,7 @@ function Invoke-CafeGitHubHomeTrayFromVerifiedBoot($Boot) {
                 Write-CafeHomeControllerMaintenanceDiagnostic $diagnosticContext HomeSignIn MaintenanceOutcome $code
                 $detail=$Boot.UpdateTrial.MaintenanceDiagnostic
                 if($detail.Phase -cin @('NotStarted','TrialEvidence','InvokeFinalizer','Handoff','HandoffLost','Route','StartupRouteChanged','HandoffPending',
-                    'ReadReview','ReviewChanged','VerifyReviewFiles','ReviewedFilesOrPairChanged','ArchivePath','FinalRouteAndPair','FinalRouteOrPairChanged','ArchiveMove','ArchiveCommitted')){
+                    'ReadReview','ReviewReadBytes','ReviewDecrypt','ReviewParse','ReviewChanged','VerifyReviewFiles','ReviewedFilesOrPairChanged','ArchivePath','FinalRouteAndPair','FinalRouteOrPairChanged','ArchiveMove','ArchiveCommitted')){
                     Write-CafeHomeControllerMaintenanceDiagnostic $diagnosticContext HomeSignIn MaintenancePhase $detail.Phase
                 }
                 if($detail.ExceptionType -cmatch '\A[A-Za-z0-9_.-]{1,100}\z' -and $detail.ExceptionCategory -cmatch '\A[A-Za-z]{1,40}\z'){
@@ -1755,25 +1755,44 @@ function Get-CafeControllerRebindTargets($Context,[int]$Version=1) {
     if($Version -eq 2){$items+=Join-Path $Context.Root 'github-home-update-state.v1'}
     $items
 }
-function Read-CafeControllerRebindRecovery($Context,[string]$File) {
-    Add-Type -AssemblyName System.Security
-    $protected=& $script:Core {param($p) ,(Read-CafeManagedBytes $p 14MB)} $File
-    $entropy=$script:Utf8.GetBytes('CafeGitHubHomeControllerRebind-v1|'+$Context.Root.ToUpperInvariant())
+function Get-CafeControllerReviewCommands {
+    # Resolve the exact private commands while still in the authenticated
+    # controller module. Later tray execution must not depend on ambient
+    # script-scoped module variables or re-importing a module.
+    $read=& $script:Core {Get-Command Read-CafeManagedBytes -CommandType Function}
+    $hash=& $script:Core {Get-Command Get-CafeManagedSHA -CommandType Function}
+    $assert=& $script:Core {Get-Command Assert-CafeManagedPath -CommandType Function}
+    if($read -isnot [Management.Automation.FunctionInfo] -or $hash -isnot [Management.Automation.FunctionInfo] -or
+       $assert -isnot [Management.Automation.FunctionInfo]){throw 'Verified controller review commands unavailable.'}
+    return @{Read=$read;Hash=$hash;Assert=$assert;
+        ReadReview=$ExecutionContext.InvokeCommand.GetCommand('Read-CafeControllerRebindRecovery',[Management.Automation.CommandTypes]::Function)
+        MatchReview=$ExecutionContext.InvokeCommand.GetCommand('Test-CafeControllerMaintenanceMatch',[Management.Automation.CommandTypes]::Function)
+        PairDigest=$ExecutionContext.InvokeCommand.GetCommand('Get-CafeControllerPairDigest',[Management.Automation.CommandTypes]::Function)
+        Targets=$ExecutionContext.InvokeCommand.GetCommand('Get-CafeControllerRebindTargets',[Management.Automation.CommandTypes]::Function)
+        Gate=$ExecutionContext.InvokeCommand.GetCommand('Test-CafeHomeSignInGate',[Management.Automation.CommandTypes]::Function)}
+}
+
+function Read-CafeControllerRebindRecovery($Context,[string]$File,$Commands=$null,$Diagnostic=$null) {
+    if(-not $Commands){$Commands=Get-CafeControllerReviewCommands}
+    # Boot has already loaded System.Security before the tray starts.
+    if($Diagnostic){$Diagnostic.Phase='ReviewReadBytes'}else{Add-Type -AssemblyName System.Security}
+    $protected=& $Commands.Read $File 14MB
+    if($Diagnostic){$Diagnostic.Phase='ReviewDecrypt'}
+    $encoding=[Text.UTF8Encoding]::new($false,$true)
+    $entropy=$encoding.GetBytes('CafeGitHubHomeControllerRebind-v1|'+$Context.Root.ToUpperInvariant())
     $clear=[Security.Cryptography.ProtectedData]::Unprotect($protected,$entropy,[Security.Cryptography.DataProtectionScope]::CurrentUser)
-    ConvertFrom-Json -InputObject ($script:Utf8.GetString($clear))
+    if($Diagnostic){$Diagnostic.Phase='ReviewParse'}
+    ConvertFrom-Json -InputObject ($encoding.GetString($clear))
 }
 
-function Get-CafeControllerPairDigest($Context){
+function Get-CafeControllerPairDigest($Context,$Commands=$null){
+    if(-not $Commands){$Commands=Get-CafeControllerReviewCommands}
     $remote=Join-Path ([IO.Path]::GetDirectoryName($Context.Root)) 'HomeRemote'
-    & $script:Core {
-        param($dir)
-        $revocation=Join-Path $dir 'UnpairPending'
-        Assert-CafeManagedPath $revocation -MayBeMissing
-        if([IO.File]::Exists($revocation)){throw 'Pair removal is pending.'}
-        Get-CafeManagedSHA (Read-CafeManagedBytes (Join-Path $dir 'Device.json') 64KB)
-    } $remote
+    $revocation=Join-Path $remote 'UnpairPending'
+    & $Commands.Assert $revocation -MayBeMissing
+    if([IO.File]::Exists($revocation)){throw 'Pair removal is pending.'}
+    & $Commands.Hash (& $Commands.Read (Join-Path $remote 'Device.json') 64KB)
 }
-
 function Get-CafeLocalControllerConsentPath($Context){
     $path=Join-Path $Context.Root 'github-home-controller-maintenance-consent.v1'
     & $script:Core {param($p) Assert-CafeManagedPath $p -MayBeMissing} $path
@@ -1850,20 +1869,21 @@ function Set-CafeLocalControllerMaintenanceConsent {
     finally{if($activity){$activity.Dispose()}}
 }
 
-function Test-CafeControllerMaintenanceMatch($Context,$Review,[string]$ObservedRoute,[string]$Controller){
+function Test-CafeControllerMaintenanceMatch($Context,$Review,[string]$ObservedRoute,[string]$Controller,$Commands=$null){
+    if(-not $Commands){$Commands=Get-CafeControllerReviewCommands}
     if($Review.schema -ne 2 -or $Review.id -cnotmatch '\A[a-f0-9]{32}\z' -or
        $Review.items.Count -ne 4 -or $Review.route -cne $ObservedRoute -or
        $Review.items[0].after -cne $Controller -or $Review.pair -cnotmatch '\A[a-f0-9]{64}\z' -or
-       (Get-CafeControllerPairDigest $Context) -cne $Review.pair){return $false}
-    $targets=Get-CafeControllerRebindTargets $Context 2
+       (& $Commands.PairDigest $Context $Commands) -cne $Review.pair){return $false}
+    $targets=& $Commands.Targets $Context 2
     for($i=0;$i -lt $targets.Count;$i++){
-        $live=& $script:Core {param($p) Get-CafeManagedSHA (Read-CafeManagedBytes $p 8MB)} $targets[$i]
+        $live=& $Commands.Hash (& $Commands.Read $targets[$i] 8MB)
         if($live -cne $Review.items[$i].after){return $false}
     }
     return $true
 }
 
-function Complete-CafeControllerMaintenance($Context,$Review,[string]$Route,[string]$Controller,[scriptblock]$StillOwns,[IO.FileStream]$Lock,$Diagnostic) {
+function Complete-CafeControllerMaintenance($Context,$Review,[string]$Route,[string]$Controller,[scriptblock]$StillOwns,[IO.FileStream]$Lock,$Diagnostic,$Commands) {
     # Keep the precise failing stage in shared state. Emit only from the
     # controller after the tray returns; logging cannot break finalization.
     $Diagnostic.Phase='Handoff'
@@ -1874,7 +1894,7 @@ function Complete-CafeControllerMaintenance($Context,$Review,[string]$Route,[str
         return $false
     }
     $Diagnostic.Phase='Route'
-    if(-not (Test-CafeHomeSignInGate $StillOwns)){
+    if(-not (& $Commands.Gate $StillOwns)){
         $Diagnostic.Phase='StartupRouteChanged'
         return $false
     }
@@ -1883,23 +1903,23 @@ function Complete-CafeControllerMaintenance($Context,$Review,[string]$Route,[str
         return $false
     }
     $Diagnostic.Phase='ReadReview'
-    $fresh=Read-CafeControllerRebindRecovery $Context $v2
+    $fresh=& $Commands.ReadReview $Context $v2 $Commands $Diagnostic
     if($fresh.id -cne $Review.id){
         $Diagnostic.Phase='ReviewChanged'
         return $false
     }
     $Diagnostic.Phase='VerifyReviewFiles'
-    if(-not (Test-CafeControllerMaintenanceMatch $Context $fresh $Route $Controller)){
+    if(-not (& $Commands.MatchReview $Context $fresh $Route $Controller $Commands)){
         $Diagnostic.Phase='ReviewedFilesOrPairChanged'
         return $false
     }
     $Diagnostic.Phase='ArchivePath'
     $archive=Join-Path $Context.Root ('github-home-controller-rebind-history-'+$Controller+'.v2')
-    & $script:Core {param($a) Assert-CafeManagedPath $a -MayBeMissing} $archive
+    & $Commands.Assert $archive -MayBeMissing
     # Atomic create-only archive records this completed controller review.
     # Both the exact original v1 history and the exact v2 bytes survive.
     $Diagnostic.Phase='FinalRouteAndPair'
-    if(-not (Test-CafeHomeSignInGate $StillOwns) -or (Get-CafeControllerPairDigest $Context) -cne $fresh.pair){
+    if(-not (& $Commands.Gate $StillOwns) -or (& $Commands.PairDigest $Context $Commands) -cne $fresh.pair){
         $Diagnostic.Phase='FinalRouteOrPairChanged'
         return $false
     }
@@ -1923,7 +1943,7 @@ function Invoke-CafeControllerMaintenanceConfirmation($TrialState,[string]$Check
     }
     try{
         $TrialState.Diagnostic.Phase='InvokeFinalizer'
-        $finalized=& $TrialState.Finalizer $TrialState.Context $TrialState.Review $TrialState.Route $TrialState.Controller $TrialState.StillOwns $TrialState.Lock $TrialState.Diagnostic
+        $finalized=& $TrialState.Finalizer $TrialState.Context $TrialState.Review $TrialState.Route $TrialState.Controller $TrialState.StillOwns $TrialState.Lock $TrialState.Diagnostic $TrialState.Commands
         if($finalized -isnot [bool] -or -not $finalized){
             $TrialState.Diagnostic.Code='FinalizationRejected'
 
@@ -1950,7 +1970,7 @@ function New-CafeControllerMaintenanceTrial($Context,$Review,[string]$Route,[str
     $maintenanceDiagnostic=@{Code='CallbackNotInvoked';Phase='NotStarted';ExceptionType='None';ExceptionCategory='None'}
     $maintenanceState=@{Context=$Context;Review=$Review;Route=$Route;Controller=$Controller;Version=$Version;Source=$Source
         StillOwns=$StillOwns;Lock=$Lock;Nonce=([guid]::NewGuid().ToString('N')+[guid]::NewGuid().ToString('N'))
-        Start=[DateTime]::UtcNow.Ticks;Confirmed=$false;Diagnostic=$maintenanceDiagnostic;Finalizer=$finalizerCommand}
+        Start=[DateTime]::UtcNow.Ticks;Confirmed=$false;Diagnostic=$maintenanceDiagnostic;Finalizer=$finalizerCommand;Commands=(Get-CafeControllerReviewCommands)}
     $confirm={
         param([string]$CheckedVersion,[string]$CheckedSource,[string]$TrialNonce,[long]$PollUtcTicks,[int]$ProcessId)
         $maintenanceState.Diagnostic.Code='CallbackDispatched'
