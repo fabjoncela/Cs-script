@@ -50,6 +50,23 @@ try{
     [IO.File]::WriteAllText($target,($baseText -replace $pattern,'# CAFE_RELEASE=2026.12.19.10'),$utf8)
     $plan=@{Seed=$seed;From='2026.12.19.9';SeedPin=(Get-Digest $seed);Target=$target;To='2026.12.19.10';
         TargetPin=(Get-Digest $target);Assets=$assets;Pins=$pins;Source=('a'*40);Signer=('b'*40);Output=(Join-Path $fixture 'receipt')}
+    # The published portable BAT's raw size is not enough by itself: the
+    # legacy transition generator writes an independently approved target pin
+    # into both the update and offer paths. Check the actual generated shape
+    # with these disposable exact pins before invoking the publication fixture.
+    $rawBytes=(Get-Item -LiteralPath $template).Length
+    Assert-True ($rawBytes -le 1000000) 'Raw launcher exceeded the portable updater ceiling.'
+    $preflight=& $mod {
+        param($p)
+        $seed=Write-TransitionPins ([IO.File]::ReadAllText($p.Seed,$script:Utf8)) $p.From $p.To $p.Pins
+        $target=Write-TransitionPins ([IO.File]::ReadAllText($p.Target,$script:Utf8)) $p.To $p.To $p.Pins
+        $beforePin=$script:Utf8.GetByteCount($seed)
+        $targetDigest=Get-TransitionDigest ($script:Utf8.GetBytes($target))
+        $seed=Write-TransitionSeedTargetPin $seed $p.From $p.To $targetDigest
+        @{Seed=$script:Utf8.GetByteCount($seed);Target=$script:Utf8.GetByteCount($target);PinBytes=($script:Utf8.GetByteCount($seed)-$beforePin)}
+    } $plan
+    Assert-True ($preflight.Seed -le 1000000 -and $preflight.Target -le 1000000 -and $preflight.PinBytes -gt 0) 'Generated portable transition seed or target exceeded the updater ceiling.'
+    Write-Host ('Portable size preflight: raw={0}, generated seed={1}, generated target={2}, independent seed pin overhead={3} bytes.' -f $rawBytes,$preflight.Seed,$preflight.Target,$preflight.PinBytes)
     $state=@{Calls=0}
     $verifier={
         param($dir,$locked,$p)
@@ -71,6 +88,8 @@ try{
         $version=if($lane -ceq 'seed'){$plan.From}else{$plan.To}
         $field=if($lane -ceq 'seed'){'portableSeedSha256'}else{'portableTargetSha256'}
         Assert-True ((Get-Digest $outBat) -ceq $catalog.$field) 'Catalog does not match generated BAT.'
+        $expectedBytes=if($lane -ceq 'seed'){$preflight.Seed}else{$preflight.Target}
+        Assert-True ((Get-Item -LiteralPath $outBat).Length -eq $expectedBytes -and $expectedBytes -le 1000000) 'Actual generated size differs from ceiling preflight.'
         $t=[IO.File]::ReadAllText($outBat,$utf8)
         $function=& $mod {param($t,$v) (Get-TransitionBatAst $t $v).Catalog.Extent.Text} $t $version
         . ([scriptblock]::Create($function))

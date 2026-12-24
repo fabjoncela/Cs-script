@@ -13,7 +13,7 @@ foreach($name in $names){
     Invoke-Expression $fn[0].Extent.Text
 }
 $text=$ast.Extent.Text
-if($text -notmatch '(?s)\$startupTimer\.Add_Tick\(\{.*?Start-CafeInitialProfileRefresh.*?\}\).*?\$form\.Add_Shown\(\{.*?MarkDashboardReady\(\).*?\$startupTimer\.Start\(\)'){throw 'Startup network dispatch must follow window readiness.'}
+if($text -notmatch '(?s)\$startupTimer\.Add_Tick\(\{.*?Start-CafeInitialProfileRefresh.*?\}\).*?\$form\.Add_Paint\(\{.*?MarkDashboardReady\(\).*?\$startupTimer\.Start\(\)'){throw 'Startup network dispatch must follow window readiness.'}
 Add-Type -AssemblyName System.Windows.Forms
 function Get-CafeHttpBytes {
     param([string]$Uri,[int]$MaxBytes=1048576)
@@ -51,11 +51,13 @@ $script:MirrorRawBase='https://fail.invalid'
 $script:ReadSource='Checking'
 $script:ProfileSettingsPath=Join-Path ([IO.Path]::GetTempPath()) ([Guid]::NewGuid().ToString('N')+'-cafe-profile-fixture.json')
 $script:Saved=0
+$script:ProfileTerminals=0
 $script:Rollbacks=0
 $script:UiThread=[Threading.Thread]::CurrentThread.ManagedThreadId
 $form=[pscustomobject]@{Enabled=$true}
 function Start-CafeTimingOperation {param($Type,$Name,$Group);return 1}
 function Complete-CafeTimingOperation {param($Id,$Outcome);$script:Outcome=$Outcome}
+function Complete-CafeStartupPart {param([bool]$Profile);if(-not $Profile){throw 'Unexpected update terminal'};$script:ProfileTerminals++}
 function Update-SelectedProfileCard {param($Name)}
 function Set-CafeCloudReadSourceDisplay {param($Source);$script:ReadSource=$Source}
 function Write-Log {param($Message,$Level)}
@@ -114,6 +116,10 @@ try{
     Start-CafeInitialProfileRefresh
     Finish-Fixture
     if($script:Saved -ne 3 -or $script:BackendRevisions['FabMode'] -ne 12 -or $script:ReadSource -ne 'LocalFallback'){throw 'Stale mirror worker result bypassed revision floor'}
+    $script:PendingSync['FabMode']=$true
+    Start-CafeInitialProfileRefresh
+    if((Get-Variable StartupProfileJob -Scope Script -ErrorAction SilentlyContinue) -or $script:ReadSource -ne 'LocalPending'){throw 'Pending local edits triggered a startup cloud request.'}
+    if($script:ProfileTerminals -ne 9){throw 'Each profile attempt or intentional skip needs a terminal readiness state.'}
     Write-Host 'PASS: deferred worker, stale edit/request rejection, fallback retention, revision floor and independently verified actions.'
 }finally{
     [IO.File]::Delete($script:ProfileSettingsPath)
