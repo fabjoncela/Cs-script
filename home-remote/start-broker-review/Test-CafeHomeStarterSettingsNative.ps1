@@ -1,6 +1,15 @@
 #Requires -Version 5.1
+param([switch]$FreshProcess)
 Set-StrictMode -Version Latest
 $ErrorActionPreference='Stop'
+# CI invokes many fixtures in one PowerShell process. The cold-open regression
+# must run before the native identity type exists, even in the combined suite.
+if('CafeBootstrapIdentity' -as [type]){
+    if($FreshProcess){throw 'Fresh native Settings fixture is not cold.'}
+    & (Join-Path $PSHOME 'powershell.exe') -NoProfile -NonInteractive -STA -File $PSCommandPath -FreshProcess
+    if($LASTEXITCODE -ne 0){throw 'Cold native Settings fixture failed in the isolated host.'}
+    return
+}
 function Assert-True([bool]$ok,[string]$label){if(-not $ok){throw $label}}
 function Assert-Rejected([scriptblock]$call,[string]$label){$denied=$false;try{$null=& $call}catch{$denied=$true};Assert-True $denied $label}
 $homeSource=[IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..'))
