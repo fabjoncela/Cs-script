@@ -47,7 +47,7 @@ try{
     [IO.File]::WriteAllText((Join-Path $remote 'UnpairPending'),'inert unpair blocker')
     Assert ((& $gate) -eq $false -and (-not $reference -or $diagnostic.Reason -ceq 'SeedNotVacantOrBound')) 'Unpair marker did not block authority.'
     # A bad closure cannot make a true-looking nonboolean result pass.
-    $bad=New-Module -ScriptBlock {function Test-CafeStarterSeedAuthority {return @($false,$true)}}
+    $bad=New-Module -ScriptBlock {function Test-CafeStarterSeedAuthority {return @($false,$true)};Export-ModuleMember -Function @()}
     $badGate=& $sign {param($s,$m,$b,$c,$r,$p,$d) New-CafeStarterFirstUseAuthorityGate $s $m $b $c $r $p $d} $startup $bad $boot @{Root=$managed} $record (Join-Path $managed 'HomeStarter') $diagnostic
     Assert ((& $badGate) -eq $false -and $diagnostic.Reason -ceq 'SeedAuthorityRejected') 'Nonboolean closure result authorized.'
     # Actual production verifier closure in the controller module, with an
@@ -63,6 +63,7 @@ try{
             $script:calls[1]++;if($script:mode -ceq 'Unpublished'){return}
             [pscustomobject]@{Family='Starter';Version=$(if($script:mode -ceq 'WrongVersion'){'2026.12.24.99'}else{$Version});SourceSha=$(if($script:mode -ceq 'WrongSource'){'f'*40}else{'b'*40})}
         }
+        Export-ModuleMember -Function @()
     }
     $fixtureRecord=@{verifierPath='fixture';rootPath='fixture';verifier=('a'*64);root=('b'*64)}
     $verify=& $sign {param($m,$r,$b) New-CafeProductionStarterDormantVerifier $m $r $b} $fixture (Join-Path $managed 'HomeStarter') $fixtureRecord
@@ -96,6 +97,7 @@ try{
         function Open-CafeGitHubRuntimeInputs($Family,$Version,$MinimumVersion,$SourceSha,$ReleaseDirectory,$VerifierPath,$TrustedRootPath,$IndependentVerifierSha256,$IndependentRootSha256,$ApprovedStarterPilot){
             $script:called++;if($Family -ceq 'Starter' -and $ApprovedStarterPilot.Version -ceq $Version -and $ApprovedStarterPilot.SourceSha -ceq $SourceSha){return [pscustomobject]@{Family=$Family;Version=$Version;SourceSha=$SourceSha}}
         }
+        Export-ModuleMember -Function @()
     }
     $approval=& $sign {param($m) Get-CafeReviewedStarterApproval $m 'fixture-review'} $reviewProof
     Assert ($approval.Version -ceq '2026.12.24.19' -and $approval.SourceSha -ceq ('b'*40)) 'Exact unpublished review approval refused.'
@@ -135,6 +137,7 @@ try{
     }finally{$env:CAFE_LAUNCHER_TEST_MODE=$priorTest}
     $trayBinding=& $sign {(Get-Command Invoke-CafeGitHubHomeTrayFromVerifiedBoot -CommandType Function).ScriptBlock.Ast.Extent.Text}
     Assert ($trayBinding.Contains('NoteProperty StarterReviewPrepare') -and -not $trayBinding.Contains('NoteProperty StarterPreparePilot') -and -not $trayBinding.Contains('$Boot.StarterPreparePilot=')) 'Old retained Agent would expose the retired coordinate button.'
+    Assert (-not (Get-Command Open-CafeGitHubRuntimeInputs -ErrorAction SilentlyContinue)) 'Private mock exported runtime reader into shared CI session.'
     'PASS: private exact review approval, retained proof/source/version and fixed input directory; no real artifact or live setup.'
     $first=& $sign {(Get-Command Invoke-CafeManagedStarterFirstUseSettings -CommandType Function).ScriptBlock.Ast.Extent.Text}
     $preflight=$first.IndexOf("`$phase='ReleasePreflight'");$discovery=$first.IndexOf('Save-CafeImmutableStarterFirstInputs',$preflight)
