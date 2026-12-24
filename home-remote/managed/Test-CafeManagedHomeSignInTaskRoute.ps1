@@ -255,6 +255,12 @@ $module=Import-Module (Join-Path $PSScriptRoot 'CafeManagedHomeSignInTaskRoute.p
     Assert-True (-not(Test-CafeExactLocalQuitObservation $quit 'abcdef123456' $now $false)) 'Untrusted typed status refused.'
     $quit.ready=$true;$quit.updated=$now-[TimeSpan]::FromSeconds(11).Ticks
     Assert-True (-not(Test-CafeExactLocalQuitObservation $quit 'abcdef123456' $now $false)) 'Stale status refused.'
+
+    $quit.updated=$now;$quit.ready=$false;$quit.paused=$true
+    Assert-True (Test-CafeExactLocalQuitObservation $quit 'abcdef123456' $now $false Resume) 'Paused agent may request local resume without claiming readiness.'
+    Assert-True (-not(Test-CafeExactLocalQuitObservation $quit 'abcdef123456' $now $false Quit)) 'Paused state still refuses maintenance Quit.'
+    $quit.paused=$false
+    Assert-True (Test-CafeExactLocalQuitObservation $quit 'abcdef123456' $now $false Pause) 'Offline idle agent may request pause.'
     Write-Output 'Home sign-in route fixture OK (preserve, apply/rollback, conflict and trust rejection). No task accessed.'
 }
 

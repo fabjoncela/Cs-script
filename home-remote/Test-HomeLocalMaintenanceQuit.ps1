@@ -5,7 +5,7 @@ $path=Join-Path $PSScriptRoot 'HomeRemote.ps1'
 $errors=$null
 $ast=[Management.Automation.Language.Parser]::ParseFile($path,[ref]$null,[ref]$errors)
 if($errors){throw 'HomeRemote syntax failure.'}
-foreach($name in @('New-HomeLocalMaintenanceQuitSignal','Request-HomeGitHubIdleYield','Update-HomeLocalMaintenanceQuit')){
+foreach($name in @('New-HomeLocalMaintenanceQuitSignal','Request-HomeGitHubIdleYield','Update-HomeLocalMaintenanceQuit','New-HomeLocalPauseResumeSignal','Update-HomeLocalPauseResume')){
     $def=$ast.Find({param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -ceq $name},$true)
     if(-not $def){throw "Missing $name"}
     . ([scriptblock]::Create($def.Extent.Text))
@@ -22,7 +22,7 @@ $root=Join-Path ([IO.Path]::GetTempPath()) ('CafeLocalQuit-'+[guid]::NewGuid().T
 $null=[IO.Directory]::CreateDirectory($root)
 $script:fixtureActivityBusy=$false
 $script:fixtureCs2=$false
-$sig=$null;$client=$null;$wake=$null
+$sig=$null;$client=$null;$wake=$null;$pauseSignal=$null;$resumeSignal=$null;$pauseClient=$null;$resumeClient=$null
 try{
     $m=@{Root=$root;GitHubStartupOnly=$true;GitHubBoot=[pscustomobject]@{Record=@{owner=$sid}}}
     $sig=New-HomeLocalMaintenanceQuitSignal $m $sid $started
@@ -65,9 +65,30 @@ $script:fixtureCs2=$false;$st.ManagedInFlight=$true
     Update-HomeLocalMaintenanceQuit $m $st $view $wake $ctx $request 3000 $true
     Update-HomeLocalMaintenanceQuit $m $st $view $wake $ctx $request 18001 $false
     if($request.Pending -or $st.Quitting -or $ctx.Exited){throw 'Local quit exceeded its bounded retry window'}
-    'PASS: same-owner one-shot event, collision refusal, CS2 and job gates, graceful quit without auto-update yield.'
+
+    $pauseSignal=New-HomeLocalPauseResumeSignal $m $sid $started Pause
+    $resumeSignal=New-HomeLocalPauseResumeSignal $m $sid $started Resume
+    if(-not $pauseSignal -or -not $resumeSignal){throw 'Fixed Pause/Resume event missing'}
+    if(New-HomeLocalPauseResumeSignal $m $sid $started Pause){throw 'Duplicate Pause event admitted'}
+    $pauseClient=[Threading.EventWaitHandle]::OpenExisting(('Local\CafeHomeLocalPause-'+$sid+'-'+$PID+'-'+$started),[Security.AccessControl.EventWaitHandleRights]::Modify)
+    $resumeClient=[Threading.EventWaitHandle]::OpenExisting(('Local\CafeHomeLocalResume-'+$sid+'-'+$PID+'-'+$started),[Security.AccessControl.EventWaitHandleRights]::Modify)
+    if(-not $pauseClient.Set() -or -not $pauseSignal.WaitOne(0) -or $pauseSignal.WaitOne(0) -or $resumeSignal.WaitOne(0)){throw 'Pause signal not isolated one-shot'}
+    $script:fixtureActivityBusy=$false;$script:fixtureCs2=$false;$st.Quitting=$false;$st.ManagedInFlight=$false;$st.AdvancedBusy=$false;$st.Paused=$false;$st.Ready=$true
+    if((Update-HomeLocalPauseResume $m $st $view $wake Pause) -cne 'Applied' -or -not $st.Paused -or $st.Ready -or -not $wake.WaitOne(0)){throw 'Pause did not set exact desired state'}
+    if((Update-HomeLocalPauseResume $m $st $view $wake Pause) -cne 'Already' -or -not $st.Paused){throw 'Duplicate pause toggled state'}
+    $script:fixtureCs2=$true
+    if((Update-HomeLocalPauseResume $m $st $view $wake Resume) -cne 'Refused' -or -not $st.Paused){throw 'CS2 Resume accepted'}
+    $script:fixtureCs2=$false;$st.ManagedInFlight=$true
+    if((Update-HomeLocalPauseResume $m $st $view $wake Resume) -cne 'Refused' -or -not $st.Paused){throw 'Busy Resume accepted'}
+    $st.ManagedInFlight=$false;$script:fixtureActivityBusy=$true
+    if((Update-HomeLocalPauseResume $m $st $view $wake Resume) -cne 'Deferred' -or -not $st.Paused){throw 'Contended Resume accepted'}
+    $script:fixtureActivityBusy=$false
+    if(-not $resumeClient.Set() -or -not $resumeSignal.WaitOne(0) -or $resumeSignal.WaitOne(0)){throw 'Resume signal not one-shot'}
+    if((Update-HomeLocalPauseResume $m $st $view $wake Resume) -cne 'Applied' -or $st.Paused -or $st.Ready -or -not $wake.WaitOne(0)){throw 'Resume claimed readiness or failed target state'}
+    if((Update-HomeLocalPauseResume $m $st $view $wake Resume) -cne 'Already' -or $st.Paused){throw 'Duplicate resume toggled state'}
+    'PASS: same-owner fixed one-shot Quit/Pause/Resume signals, collision refusal, target state idempotence, CS2/job/fence gates, graceful quit without auto-update yield.'
 }finally{
-    if($client){$client.Dispose()};if($sig){$sig.Dispose()};if($wake){$wake.Dispose()}
+    foreach($handle in @($client,$sig,$wake,$pauseSignal,$resumeSignal,$pauseClient,$resumeClient)){if($handle){$handle.Dispose()}}
     foreach($leaf in @('activity.lock','desktop-session.lock')){[IO.File]::Delete((Join-Path $root $leaf))}
     [IO.Directory]::Delete($root,$false)
 }

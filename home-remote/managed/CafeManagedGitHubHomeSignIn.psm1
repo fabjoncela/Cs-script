@@ -744,6 +744,17 @@ function Request-CafeCommittedGitHubHomeLocalQuit {
           [Parameter(Mandatory)][switch]$ExplicitConsent)
     if(-not $ExplicitConsent -or -not (Test-CafeHomeHandoffOwner $PairedUserSid) -or $env:CAFE_LAUNCHER_TEST_MODE -ceq '1'){return 'LocalQuitNotAuthorized'}
     if(-not $PSCmdlet.ShouldProcess('Verified local Home Agent','Quit until next Windows sign-in or explicit Start')){return 'LocalQuitNotAuthorized'}
+    return Request-CafeCommittedGitHubHomeLocalControl -PairedUserSid $PairedUserSid -AuthenticatedControllerSha256 $AuthenticatedControllerSha256 -ExplicitConsent:$ExplicitConsent -Action Quit -Confirm:$false
+}
+
+function Request-CafeCommittedGitHubHomeLocalControl {
+    [CmdletBinding(SupportsShouldProcess,ConfirmImpact='Medium')]
+    param([Parameter(Mandatory)][string]$PairedUserSid,
+          [Parameter(Mandatory)][ValidatePattern('\A[a-f0-9]{64}\z')][string]$AuthenticatedControllerSha256,
+          [Parameter(Mandatory)][switch]$ExplicitConsent,
+          [ValidateSet('Quit','Pause','Resume')][string]$Action='Quit')
+    if(-not $ExplicitConsent -or -not (Test-CafeHomeHandoffOwner $PairedUserSid) -or $env:CAFE_LAUNCHER_TEST_MODE -ceq '1'){return 'LocalQuitNotAuthorized'}
+    if(-not $PSCmdlet.ShouldProcess('Verified local Home Agent',$Action)){return 'LocalQuitNotAuthorized'}
     $activity=$null;$controller=$null;$slot=$null
     try{
         $ctx=Get-CafeHomeSignInJournalContext
@@ -779,6 +790,7 @@ function Request-CafeCommittedGitHubHomeLocalQuit {
         $expected=Join-Path ([Environment]::GetFolderPath([Environment+SpecialFolder]::LocalApplicationData)) ('CafeLauncher\GitHubRuntimeIntake\Home\cafe-home-runtime-'+$v)
         $tray=Read-CafeVerifiedGitHubHomeTray $slot $expected
         if($tray -is [string] -or $tray.Status -cne 'VerifiedPersistentTray'){return 'LocalQuitNotAuthorized'}
+        if($Action -cne 'Quit' -and -not $tray.SupportsLocalPause){return 'LocalControlNotSupported'}
         $again=Get-CafeGitHubHomeDesktopPair $ctx
         if($again.PairTag -cne $pair.PairTag -or $again.Origin -cne $pair.Origin -or (Get-CafeHomeSignInPosition $routes $journal) -cne 'Managed'){return 'StartupRouteChanged'}
         # The existing Agent's own activity lock must be free to accept the
@@ -791,7 +803,7 @@ function Request-CafeCommittedGitHubHomeLocalQuit {
                     (Get-CafeHomeSignInPosition $routes $journal) -ceq 'Managed' -and (Test-CafeManagedCS2Idle))
             }catch{return $false}
         }
-        return Request-CafeExactLocalHomeAgentQuit -ExpectedControllerSha256 $AuthenticatedControllerSha256 -ExpectedAgentBuild ($tray.AgentSha256.Substring(0,12)) -RecheckRoute $gate
+        return Request-CafeExactLocalHomeAgentQuit -ExpectedControllerSha256 $AuthenticatedControllerSha256 -ExpectedAgentBuild ($tray.AgentSha256.Substring(0,12)) -RecheckRoute $gate -Action $Action
     }catch{return 'LocalQuitNotConfirmed'}
     finally{
         if($slot -and $slot -isnot [string]){$slot.Dispose()}
@@ -828,7 +840,7 @@ function Read-CafeVerifiedGitHubHomeTray($slot,[string]$ExpectedDirectory) {
     $digest=& $script:Core {param($b) Get-CafeManagedSHA $b} $bytes
     return [pscustomobject]@{Status='VerifiedPersistentTray';AgentSha256=$digest;
         SupportsUpdateTrial=($script:Utf8.GetString($bytes) -cmatch '(?m)^# CAFE_GITHUB_MANAGED_HOME_TRIAL_V1\r?$');
-        SupportsIdleUpdate=($script:Utf8.GetString($bytes) -cmatch '(?m)^# CAFE_GITHUB_MANAGED_HOME_IDLE_UPDATE_V1\r?$')}
+        SupportsIdleUpdate=($script:Utf8.GetString($bytes) -cmatch '(?m)^# CAFE_GITHUB_MANAGED_HOME_IDLE_UPDATE_V1\r?$'); SupportsLocalPause=($script:Utf8.GetString($bytes) -cmatch '(?m)^# CAFE_GITHUB_MANAGED_HOME_LOCAL_PAUSE_V1\r?$')}
 }
 
 function Test-CafeGitHubHomeInstallerPreflight($Policy,$Slot) {
@@ -3217,4 +3229,4 @@ function Start-CafeCommittedGitHubStarter([string]$Owner,[string]$Controller,[sw
     finally{if($lock){$lock.Dispose()};if($pairFile){$pairFile.Dispose()};if($held){$held.Dispose()};if($dispatch){$dispatch.Dispose()}}
 }
 
-Export-ModuleMember -Function Invoke-CafePublishedHomeSwitchAfterLocalQuit,Invoke-CafeGitHubHomeSignInRoute,Connect-CafePublishedHomeSignIn,Invoke-CafePublishedHomeFirstSwitch,Invoke-CafeVerifiedHomeCheckInProbe,Open-CafeCommittedGitHubHomeAtSignIn,Invoke-CafeCommittedGitHubHomeAtSignIn,Invoke-CafePublishedHomeControllerRebind,Request-CafeLocalHomeRollbackTrial,Invoke-CafeCommittedGitHubHomeDesktop,Install-CafeCommittedGitHubHomeDesktopShortcut,Test-CafeLocalControllerMaintenanceConsent,Set-CafeLocalControllerMaintenanceConsent,Request-CafeCommittedGitHubHomeLocalStart,Request-CafeCommittedGitHubHomeLocalQuit
+Export-ModuleMember -Function Invoke-CafePublishedHomeSwitchAfterLocalQuit,Invoke-CafeGitHubHomeSignInRoute,Connect-CafePublishedHomeSignIn,Invoke-CafePublishedHomeFirstSwitch,Invoke-CafeVerifiedHomeCheckInProbe,Open-CafeCommittedGitHubHomeAtSignIn,Invoke-CafeCommittedGitHubHomeAtSignIn,Invoke-CafePublishedHomeControllerRebind,Request-CafeLocalHomeRollbackTrial,Invoke-CafeCommittedGitHubHomeDesktop,Install-CafeCommittedGitHubHomeDesktopShortcut,Test-CafeLocalControllerMaintenanceConsent,Set-CafeLocalControllerMaintenanceConsent,Request-CafeCommittedGitHubHomeLocalStart,Request-CafeCommittedGitHubHomeLocalQuit,Request-CafeCommittedGitHubHomeLocalControl
