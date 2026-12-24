@@ -58,21 +58,27 @@ try{
     $ast=[Management.Automation.Language.Parser]::ParseFile((Join-Path (Split-Path $PSScriptRoot) 'HomeRemote.ps1'),[ref]$null,[ref]$parseErrors)
     $health=$ast.Find({param($x) $x -is [Management.Automation.Language.FunctionDefinitionAst] -and $x.Name -ceq 'Confirm-HomeGitHubTrayUpdate'},$true)
     if($parseErrors -or -not $health){throw 'Could not read the exact tray health gate.'}
-    $fixture.Payload=New-Module -Name CafeIsolatedTrialPayload -ArgumentList $fixture,$health.Extent.Text -ScriptBlock {
-        param($f,$healthSource)
-        $script:UpdateFixture=$f
-        . ([scriptblock]::Create($healthSource.Replace('function Confirm-HomeGitHubTrayUpdate(', 'function script:Confirm-HomeGitHubTrayUpdate(')))
-        function script:Write-HomeGitHubTrayTrialDiagnostic($Managed,$Step,$Code,$Failure){ }
-        function script:Test-HomeGitHubAgentDispatch($Managed,[switch]$VerifyRelease){[bool]$VerifyRelease}
-        function script:Test-HomeAgentCS2Session { -not $script:UpdateFixture.Idle }
-        function script:Read-HomeConfig { @{Origin='mock-only';Token='fixture-only'} }
-        function script:Call-Home($Origin,$Token,$Route,$Payload){
+    # Invoke the exact health gate from a separate script file, as native
+    # controller startup invokes its actual verified tray payload.
+    $fixture.Payload=Join-Path $root 'fixture-trial-payload.ps1'
+    $fixtureBody=@'
+param($b,$f)
+$script:UpdateFixture=$f
+        function Write-HomeGitHubTrayTrialDiagnostic($Managed,$Step,$Code,$Failure){ }
+        function Test-HomeGitHubAgentDispatch($Managed,[switch]$VerifyRelease){[bool]$VerifyRelease}
+        function Test-HomeAgentCS2Session { -not $script:UpdateFixture.Idle }
+        function Read-HomeConfig { @{Origin='mock-only';Token='fixture-only'} }
+        function Call-Home($Origin,$Token,$Route,$Payload){
             if($Origin -cne 'mock-only' -or $Token -cne 'fixture-only' -or $Route -cne '/device/v2/poll' -or
                $Payload.ready -ne $false -or @($Payload.allowed).Count -ne 0){throw 'Unsafe fixture trial poll.'}
             $script:UpdateFixture.Polls++
             @{job=$null}
         }
-    }
+
+Confirm-HomeGitHubTrayUpdate @{GitHubStartupOnly=$true;GitHubBoot=$b;Version=$b.Slot.Version} $null
+'@
+    $fixtureBody=$fixtureBody.Replace('param($b,$f)',('param($b,$f)'+[Environment]::NewLine+$health.Extent.Text))
+    [IO.File]::WriteAllText($fixture.Payload,$fixtureBody,[Text.UTF8Encoding]::new($false))
     & $controller {
         param($f)
         $script:UpdateFixture=$f
@@ -101,12 +107,8 @@ try{
                     }
                 }
                 if($script:UpdateFixture.Outcome -ceq 'receipt-lost'){[IO.File]::Delete($script:UpdateFixture.ReceiptPath)}
-                # Load the exact health function in a different module scope,
-                # as the real verified payload is separate from the controller.
-                $ok=& $script:UpdateFixture.Payload {
-                    param($b)
-                    Confirm-HomeGitHubTrayUpdate @{GitHubStartupOnly=$true;GitHubBoot=$b;Version=$b.Slot.Version} $null
-                } $Boot
+                # Load the actual separate script health function, as in production.
+                $ok=& $script:UpdateFixture.Payload $Boot $script:UpdateFixture
                 if(-not $ok){return 'VerifiedTrayTrialFailed'}
             }
             return 'VerifiedTrayClosed'
@@ -237,14 +239,21 @@ try{
     }
     $fixture.Calls.Clear();$fixture.Outcome='success'
     $fixture.Slot.Version='2026.12.23.7';$fixture.Slot.SourceSha='7'*40
+    # A stale receipt from an older controller, past its window and lower
+    # candidate version, must remain byte-exact while ordinary update succeeds.
+    $stale=$pilotApproval|ConvertTo-Json -Compress|ConvertFrom-Json
+    $stale.issued=[DateTime]::UtcNow.AddHours(-1).Ticks
+    $stale.controller='9'*64
     & $controller {
         param($r,$p,$approved)
         Publish-CafeControllerRebindFile $p (Protect-CafeLocalRollbackTrial $r $approved)
-    } $root $pilotPath $pilotApproval
+    } $root $pilotPath $stale
+    $staleHash=(Get-FileHash -LiteralPath $pilotPath).Hash
     $exit=& $controller {param($b) Invoke-CafeGitHubHomeUpdateAtSignIn $b} $boot
     $ordinary=Update-CafeGitHubHomeSelection @base -Operation Read
     if($exit -cne 'VerifiedTrayClosed' -or ($fixture.Calls -join ',') -cne '2026.12.23.7' -or
-       $ordinary.Active -cne '2026.12.23.7' -or $ordinary.Pending -or -not [IO.File]::Exists($pilotPath)){
+       $ordinary.Active -cne '2026.12.23.7' -or $ordinary.Pending -or -not [IO.File]::Exists($pilotPath) -or
+       (Get-FileHash -LiteralPath $pilotPath).Hash -cne $staleHash){
         throw 'Older unrelated receipt stopped or changed an ordinary verified update.'
     }
     [IO.File]::Delete($pilotPath)
@@ -352,6 +361,7 @@ try{
     foreach($leaf in @('HomeRemote.ps1','cafe.bat','github-home-handoff.lock','github-home-update-state.v1','fixture-activity.lock','desktop-session.lock','github-home-local-rollback-trial.v1')){
         [IO.File]::Delete((Join-Path $root $leaf))
     }
+    [IO.File]::Delete((Join-Path $root 'fixture-trial-payload.ps1'))
     [IO.Directory]::Delete($root,$false)
     [IO.File]::Delete($pairFile)
     [IO.Directory]::Delete($pairRoot,$false)
