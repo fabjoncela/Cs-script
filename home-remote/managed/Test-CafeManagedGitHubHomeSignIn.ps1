@@ -607,6 +607,39 @@ function Call-Home($Origin,$Token,$Route,$Payload){
                 if((Get-CafeGitHubHomeUpdateCheckDisposition $manual 3 $signal) -cne 'Manual' -or
                    (Get-CafeGitHubHomeUpdateCheckDisposition $manual 4 $signal) -cne 'Wait' -or
                    (Get-CafeGitHubHomeUpdateCheckDisposition $manual 14400000 $signal) -cne 'Scheduled'){throw 'Manual signal replayed or changed scheduled cadence.'}
+                # Exact provider quota cannot turn repeated local checks into
+                # another network request before the bounded reset window.
+                $manual.QuotaUntil=300L;$manual.Next=200L
+                $null=$signal.Set()
+                if((Get-CafeGitHubHomeUpdateCheckDisposition $manual 250 $signal) -cne 'Wait' -or
+                   (Get-CafeGitHubHomeUpdateCheckDisposition $manual 301 $signal) -cne 'Scheduled'){
+                    throw 'Known quota did not defer an already-due discovery.'
+                }
+                $manual.Next=14400000L
+                if((Get-CafeGitHubHomeUpdateCheckDisposition $manual 302 $signal) -cne 'Wait'){throw 'Quota-deferred signal replayed.'}
+                $null=$signal.Set()
+                if((Get-CafeGitHubHomeUpdateCheckDisposition $manual 303 $signal) -cne 'Manual'){throw 'Manual discovery did not recover after quota expired.'}
+                $headers=@{'X-RateLimit-Remaining'='0';'X-RateLimit-Reset'='2000'}
+                $inner=[pscustomobject]@{Response=[pscustomobject]@{StatusCode=403;Headers=$headers};Message='fixture-private-info'}
+                $failure=[pscustomobject]@{Exception=[pscustomobject]@{InnerException=$inner}}
+                if((Get-CafeHomeUpdateFailureCode $failure) -cne 'GitHubApiRateLimited' -or
+                   (Get-CafeHomeUpdateQuotaDelayMilliseconds $failure 1000) -ne 1005000L){
+                    throw 'Exact wrapped GitHub primary quota or reset was not recognized.'
+                }
+                if((Get-CafeHomeUpdateQuotaDelayMilliseconds $failure 2100) -ne 60000L -or
+                   (Get-CafeHomeUpdateQuotaDelayMilliseconds $failure -10000) -ne 3600000L){
+                    throw 'Provider reset delay was not bounded.'
+                }
+                $headers['X-RateLimit-Remaining']='1'
+                if((Get-CafeHomeUpdateFailureCode $failure) -cne 'GitHubApiForbidden'){throw 'Unrelated 403 was mislabeled quota.'}
+                $inner.Response.StatusCode=429
+                $headers.Remove('X-RateLimit-Reset')
+                $headers['Retry-After']='120'
+                if((Get-CafeHomeUpdateFailureCode $failure) -cne 'GitHubApiRateLimited' -or
+                   (Get-CafeHomeUpdateQuotaDelayMilliseconds $failure 1000) -ne 125000L){throw 'Numeric server retry delay was not respected.'}
+                $headers.Remove('Retry-After')
+                if((Get-CafeHomeUpdateQuotaDelayMilliseconds $failure 1000) -ne 900000L){throw 'Missing provider reset did not use bounded fallback.'}
+
             }finally{$signal.Dispose()}
             $noListener='if(Request-CafeGitHubHomeUpdateNow){throw "A stopped monitor accepted an update request."}'
             if((Invoke-CafeVerifiedDesktopRunspace $noListener $heldLauncher $fakeLauncher $heldDesktop $fakeLease @{PairTag=$pair;Origin='inert'} -UpdateName $name -UpdateOwner $owner) -cne 'Closed'){throw 'Missing monitor produced an unsafe request.'}
