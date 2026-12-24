@@ -16,6 +16,7 @@ $fixture = Join-Path $root 'fixture'
 $tampered = Join-Path $root 'CafeManagedUpdateHost.TamperedFixture.exe'
 $builder = Join-Path $PSScriptRoot 'Build-CafeManagedUpdateHost.ps1'
 $previousGuard = [Environment]::GetEnvironmentVariable('CAFE_FIXTURE_CALLER_GUARD', 'Process')
+$previousTiming = [Environment]::GetEnvironmentVariable('CAFE_HOME_DESKTOP_NATIVE_TIMINGS', 'Process')
 function Invoke-Fixture([string]$Exe, [string]$Arguments) {
     if ($Arguments) {
         $p = Start-Process -FilePath $Exe -ArgumentList $Arguments -WindowStyle Hidden -Wait -PassThru
@@ -63,6 +64,7 @@ try {
         throw 'Fixture was not labelled inert and distinct from production.'
     }
     $env:CAFE_FIXTURE_CALLER_GUARD = 'This caller variable must not reach the fixture entry.'
+    $env:CAFE_HOME_DESKTOP_NATIVE_TIMINGS = 'caller-forged-telemetry'
     foreach ($case in @(
         @('--home-migrate',21), @('--home-sign-in',22), @('--home-desktop',23), @('--scheduled',24), @('--home-starter',25),
         @('',64), @('--startup',64), @('--HOME-MIGRATE',64), @('--home-desktop extra',64),
@@ -135,6 +137,7 @@ try {
     }
 } finally {
     [Environment]::SetEnvironmentVariable('CAFE_FIXTURE_CALLER_GUARD', $previousGuard, 'Process')
+    [Environment]::SetEnvironmentVariable('CAFE_HOME_DESKTOP_NATIVE_TIMINGS', $previousTiming, 'Process')
     [IO.File]::Delete($tampered)
     if ([IO.Directory]::Exists($fixture)) {
         [IO.File]::Delete((Join-Path $fixture 'CafeManagedUpdateHost.Fixture.exe'))

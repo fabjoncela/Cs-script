@@ -3,6 +3,7 @@
 param([Parameter(Mandatory)][ValidateSet('HomeMigrate','HomeSignIn','HomeDesktop','HomeStarter','Scheduled')][string]$Operation)
 Set-StrictMode -Version Latest
 $ErrorActionPreference='Stop'
+$desktopBootstrapClock=if($Operation -ceq 'HomeDesktop'){[Diagnostics.Stopwatch]::StartNew()}else{$null}
 
 # Setup is intentionally unavailable in this preview.
 if($Operation -cnotin @('Scheduled','HomeSignIn','HomeDesktop','HomeStarter')){exit 78}
@@ -33,7 +34,11 @@ try{
             exit 75
         }
         if($Operation -ceq 'HomeDesktop'){
-            $status=& $gitHubSignIn {param($o,$h) Invoke-CafeCommittedGitHubHomeDesktop -PairedUserSid $o -AuthenticatedControllerSha256 $h} $sid $controllerHash
+            $bootstrapMs=[Math]::Min(60000L,$desktopBootstrapClock.ElapsedMilliseconds)
+            $status=& $gitHubSignIn {
+                param($o,$h,$ms,$native)
+                Invoke-CafeCommittedGitHubHomeDesktop -PairedUserSid $o -AuthenticatedControllerSha256 $h -BootstrapMilliseconds $ms -NativeTimings $native
+            } $sid $controllerHash $bootstrapMs ([string]$env:CAFE_HOME_DESKTOP_NATIVE_TIMINGS)
             if($status -ceq 'Closed'){exit 0}
             if($status -cne 'NoGitHubEnrollment'){
                 Add-Type -AssemblyName System.Windows.Forms
