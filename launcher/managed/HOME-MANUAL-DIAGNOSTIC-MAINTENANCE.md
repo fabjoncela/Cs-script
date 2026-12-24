@@ -140,8 +140,8 @@ updates are deliberately separate workstreams. None is authorized by this plan.
 Source-only diagnostic and first-enrollment PR merges are verified:
 `05477ddc9d63457a2950c32218cb041e0192acf4`, followed by reviewed main
 `35dd0058b1d0888ef7da3a29ab6914eccfd3c4e3` (tree
-`47522896e37d9232159346d8214b4fdbeb55842b`). This is the proposed build
-source **subject to root's final live main/tag/approval recheck**; this
+`47522896e37d9232159346d8214b4fdbeb55842b`). These were the reviewed pre-binding-fix source coordinates; **not** the new proposed build
+source; this
 documentation commit is not required in the candidate. At review the Home
 .20 tag does not exist remotely. Static source inspection (no package
 built) confirms 22 legacy controller dependency leaves + 17 current Home
@@ -152,9 +152,9 @@ present in BAT, new handoff marker and VerifiedBootGate source both present.
 
 Canonical current companion pin
 `362244c3f5ee7b4d4c5432bdcb377d335bbcbd05e4de36e88e06fefdc2fb16be`;
-source diff from independent CC .19 tag
+consumer and candidate producer diff from independent CC .19 tag
 `efccdcd13fd01ff18df57298598c491084b3b5c3` to reviewed main for
-CafeControlCenter, install module and candidate producer is empty. Check
+CafeControlCenter and candidate producer is empty. The install module was subsequently changed in PR303 for safe binding to the selected digest slot. Check
 actual built companion bytes/pin again, prefer the already independently
 verified .19 candidate rather than any redundant companion deployment.
 
@@ -198,3 +198,34 @@ No fake production Boot, no copying user protected data, no live ProDesk
 or game action. This genuine paired-host acceptance harness still needs
 implementation/review; its success cannot be assumed from standalone
 companion or mock journal tests.
+
+### New reviewed source after digest-slot binding repair
+
+PR303 merged `ba2fb4184cc5809989b285db6809079ffff95e51` (tree
+`c648fcb6ba07f380146374d0bac550a24c19db1c`), exact reviewed source as of
+this check. Its only controller-related source change is the Control Center
+installer + fixture: Open-CenterBindingSelection opens the compile-time
+exact expected digest slot, authenticates selected Start-menu shortcut while
+holding both bytes, refuses malformed/reparse/wrong selections, and commits
+under Home→Center lock order while rechecking the protected route/pair/slot.
+The distinct untouched .19 canonical consumer and companion candidate
+producer match the reviewed independent .19 source; compiled pin remains
+362244c3f5ee7b4d4c5432bdcb377d335bbcbd05e4de36e88e06fefdc2fb16be.
+The legacy native builder/HomeRemote/BAT blobs are unchanged from the earlier
+reviewed source, so the static 41-resource inventory and exact HomeRemote
+pin/998745 bytes remain. The release workflow added only a separate Core
+repair-handoff fixture, not publication/dispatch behavior. Home .20 tag still
+absent; .19 standalone Switch has passed actual hosted proof/rollback and
+owner completed local exact digest-slot selection, preserving old base and
+paired state. The new selected local UI and paired same-scope binding have
+not yet been witnessed. The genuine disposable .20 paired route and rebind
+prequalification is being developed separately (PR308 test-only); do not
+confuse source fixtures with accepted native paired maintenance.
+
+Proposed build source is now the latest exact main containing this binding
+fix and documented current rollout, with the same resource/pin/protocol
+constraints. If main advances with docs/test-only changes, re-evaluate
+changed paths and freeze the final SHA/tree explicitly with root approval;
+exclude any unreviewed #9 automatic controller work. No tag or dispatch
+performed. The build-only candidate and first-enrollment artifact remain
+separate, and no actual .20 publication/install is authorized by this plan.
