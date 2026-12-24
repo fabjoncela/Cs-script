@@ -8,6 +8,17 @@ function Start-HostedCoreBackgroundOfferObserver([string]$ExpectedBat,[string]$O
         param($expected,$sid,$parent,$scriptPath,$decision,$version,$flag)
         $ErrorActionPreference='Stop'
         $clock=[Diagnostics.Stopwatch]::StartNew()
+        $trace=$flag+'.trace'
+        function Record-ObserverPhase([string]$Phase){
+            if($Phase -cnotin @('ObserverStart','RootObserved','PendingSeen','OfferClickPosted','ConsentDialogSeen','YesPosted','NoPosted','ChildExit43','UnexpectedExit','ClosingRoot','RootClosed','ObserverTimeout','CleanupModalCancel','CleanupRootClose','CleanupUnconfirmed','CleanupExited')){throw 'Unexpected observer phase.'}
+            $attrs=[IO.File]::GetAttributes([IO.Path]::GetDirectoryName($trace))
+            if($attrs -band [IO.FileAttributes]::ReparsePoint){throw 'Observer scratch redirected.'}
+            if([IO.File]::Exists($trace)){
+                if(([IO.File]::GetAttributes($trace) -band [IO.FileAttributes]::ReparsePoint) -or [IO.FileInfo]::new($trace).Length -gt 2048){throw 'Observer trace invalid.'}
+            }
+            [IO.File]::AppendAllText($trace,$Phase+[Environment]::NewLine,[Text.Encoding]::ASCII)
+        }
+        Record-ObserverPhase 'ObserverStart'
         $row=Get-CimInstance Win32_Process -Filter ('ProcessId='+$parent)
         if(-not $row -or $row.Name -ine 'powershell.exe' -or -not $row.CommandLine.Contains('-File "'+$scriptPath+'" -ExpectedSid '+$sid) -or
            (Invoke-CimMethod -InputObject $row -MethodName GetOwnerSid).Sid -cne $sid){return 'BackgroundObserverParentRejected'}
@@ -62,13 +73,19 @@ public static class CafeHostedBackgroundOfferUi {
         return PostMessage(h,0x0201,new IntPtr(1),pos)&&PostMessage(h,0x0202,IntPtr.Zero,pos);
     }
     public static bool ClickButton(IntPtr h,uint pid){return Owned(h,pid)&&IsWindowVisible(h)&&IsWindowEnabled(h)&&PostMessage(h,0x00F5,IntPtr.Zero,IntPtr.Zero);}
+    public static bool CloseOwnedWindow(IntPtr h,uint pid,string exactTitle){
+        if(!Owned(h,pid)||!IsWindowVisible(h))return false;
+        var text=new StringBuilder(256);GetWindowText(h,text,text.Capacity);
+        return text.ToString().Equals(exactTitle,StringComparison.Ordinal)&&PostMessage(h,0x0010,IntPtr.Zero,IntPtr.Zero);
+    }
 }
 "@
-        $observed=$null;$pending=$false;$clicked=$false;$consented=$false
+        $observed=$null;$rootHandle=[IntPtr]::Zero;$pending=$false;$clicked=$false;$consented=$false;$dialogSeen=$false
         try{
             while($clock.Elapsed.TotalSeconds -lt 100){
                 if($observed -and $observed.HasExited){
-                    if($decision -ceq 'Accept' -and $consented -and $observed.ExitCode -eq 43){return 'ObservedBackgroundConsentAccepted'}
+                    if($decision -ceq 'Accept' -and $consented -and $observed.ExitCode -eq 43){Record-ObserverPhase 'ChildExit43';return 'ObservedBackgroundConsentAccepted'}
+                    Record-ObserverPhase 'UnexpectedExit'
                     return 'BackgroundObserverUnexpectedExit'
                 }
                 if(-not $observed){
@@ -80,7 +97,7 @@ public static class CafeHostedBackgroundOfferUi {
                         $p=Get-Process -Id $process.ProcessId -ErrorAction SilentlyContinue
                         if($p -and $p.MainWindowTitle -ceq 'CafeLauncher | CS2 Setup Center' -and $p.MainWindowHandle){
                             if($observed){return 'BackgroundObserverAmbiguousWindow'}
-                            $observed=$p;$null=$observed.Handle
+                            $observed=$p;$null=$observed.Handle;$rootHandle=$p.MainWindowHandle;Record-ObserverPhase 'RootObserved'
                         }
                     }
                 }
@@ -88,38 +105,68 @@ public static class CafeHostedBackgroundOfferUi {
                 $observed.Refresh()
                 $id=[uint32]$observed.Id
                 if($decision -ceq 'Close'){
-                    if($observed.CloseMainWindow() -and $observed.WaitForExit(10000) -and $observed.ExitCode -eq 0){return 'ObservedExactBackgroundTrialWindow'}
+                    Record-ObserverPhase 'ClosingRoot'
+                    if([CafeHostedBackgroundOfferUi]::CloseOwnedWindow($rootHandle,$id,'CafeLauncher | CS2 Setup Center') -and $observed.WaitForExit(10000) -and $observed.ExitCode -eq 0){Record-ObserverPhase 'RootClosed';return 'ObservedExactBackgroundTrialWindow'}
                     return 'BackgroundObserverNormalCloseUnconfirmed'
                 }
                 if(-not $pending){
-                    $label=[CafeHostedBackgroundOfferUi]::Find($observed.MainWindowHandle,$id,'Checking for verified Cafe updates...',$false)
+                    $label=[CafeHostedBackgroundOfferUi]::Find($rootHandle,$id,'Checking for verified Cafe updates...',$false)
                     if($label -ne [IntPtr]::Zero){
-                        $f=[IO.FileStream]::new($flag,'CreateNew','Write','None');$f.Dispose();$pending=$true
+                        $f=[IO.FileStream]::new($flag,'CreateNew','Write','None');$f.Dispose();$pending=$true;Record-ObserverPhase 'PendingSeen'
                     }
                 }elseif(-not $clicked){
-                    $label=[CafeHostedBackgroundOfferUi]::Find($observed.MainWindowHandle,$id,('Verified Cafe update '+$version+' available - click to update'),$false)
-                    if($label -ne [IntPtr]::Zero){$clicked=[CafeHostedBackgroundOfferUi]::ClickLabel($label,$id)}
+                    $label=[CafeHostedBackgroundOfferUi]::Find($rootHandle,$id,('Verified Cafe update '+$version+' available - click to update'),$false)
+                    if($label -ne [IntPtr]::Zero){$clicked=[CafeHostedBackgroundOfferUi]::ClickLabel($label,$id);if($clicked){Record-ObserverPhase 'OfferClickPosted'}}
                 }elseif(-not $consented){
                     $dialog=[CafeHostedBackgroundOfferUi]::FindDialog($id,'Verified Cafe Update')
                     if($dialog -ne [IntPtr]::Zero){
                         $message='Update managed Cafe to '+$version+'? Cafe will close and reopen. Choose No to keep the current copy.'
                         if([CafeHostedBackgroundOfferUi]::Find($dialog,$id,$message,$false) -eq [IntPtr]::Zero){return 'BackgroundObserverConsentIdentityRejected'}
+                        if(-not $dialogSeen){Record-ObserverPhase 'ConsentDialogSeen';$dialogSeen=$true}
                         $choice=if($decision -ceq 'Accept'){'Yes'}else{'No'}
                         $button=[CafeHostedBackgroundOfferUi]::Find($dialog,$id,$choice,$true)
-                        if($button -ne [IntPtr]::Zero){$consented=[CafeHostedBackgroundOfferUi]::ClickButton($button,$id)}
+                        if($button -ne [IntPtr]::Zero){$consented=[CafeHostedBackgroundOfferUi]::ClickButton($button,$id);if($consented){Record-ObserverPhase ($choice+'Posted')}}
                     }
                 }elseif($decision -ceq 'Decline' -and [CafeHostedBackgroundOfferUi]::FindDialog($id,'Verified Cafe Update') -eq [IntPtr]::Zero -and $observed.MainWindowTitle -ceq 'CafeLauncher | CS2 Setup Center'){
                     # No must keep the exact caller's current window open.
-                    if($observed.CloseMainWindow() -and $observed.WaitForExit(10000) -and $observed.ExitCode -eq 0){return 'ObservedBackgroundConsentDeclined'}
+                    Record-ObserverPhase 'ClosingRoot'
+                    if([CafeHostedBackgroundOfferUi]::CloseOwnedWindow($rootHandle,$id,'CafeLauncher | CS2 Setup Center') -and $observed.WaitForExit(10000) -and $observed.ExitCode -eq 0){Record-ObserverPhase 'RootClosed';return 'ObservedBackgroundConsentDeclined'}
                     return 'BackgroundObserverDeclineCloseUnconfirmed'
                 }
                 Start-Sleep -Milliseconds 100
             }
+            Record-ObserverPhase 'ObserverTimeout'
             'BackgroundObserverTimeout-'+[int][bool]$observed+'-'+[int]$pending+'-'+[int]$clicked+'-'+[int]$consented
         }finally{
-            # On a failed observation ask only the exact already authenticated
-            # disposable child to close normally. Never target another window.
-            if($observed){try{if(-not $observed.HasExited){$null=$observed.CloseMainWindow()}}finally{$observed.Dispose()}}
+            # A consent modal can replace Process.MainWindowHandle. On a
+            # failure, cancel only the exact authenticated child's matching
+            # consent dialog, then close the original authenticated root HWND.
+            # Cleanup never changes a timeout/refusal into a successful trial.
+            if($observed){
+                try{
+                    if(-not $observed.HasExited){
+                        $id=[uint32]$observed.Id
+                        $dialog=[CafeHostedBackgroundOfferUi]::FindDialog($id,'Verified Cafe Update')
+                        $message='Update managed Cafe to '+$version+'? Cafe will close and reopen. Choose No to keep the current copy.'
+                        if($dialog -ne [IntPtr]::Zero -and [CafeHostedBackgroundOfferUi]::Find($dialog,$id,$message,$false) -ne [IntPtr]::Zero){
+                            $no=[CafeHostedBackgroundOfferUi]::Find($dialog,$id,'No',$true)
+                            $cancelled=$false
+                            if($no -ne [IntPtr]::Zero){$cancelled=[CafeHostedBackgroundOfferUi]::ClickButton($no,$id)}
+                            if(-not $cancelled){$cancelled=[CafeHostedBackgroundOfferUi]::CloseOwnedWindow($dialog,$id,'Verified Cafe Update')}
+                            if($cancelled){
+                                Record-ObserverPhase 'CleanupModalCancel'
+                                $closeClock=[Diagnostics.Stopwatch]::StartNew()
+                                while(-not $observed.HasExited -and [CafeHostedBackgroundOfferUi]::FindDialog($id,'Verified Cafe Update') -ne [IntPtr]::Zero -and $closeClock.ElapsedMilliseconds -lt 2000){Start-Sleep -Milliseconds 100}
+                            }
+                        }
+                        if(-not $observed.HasExited -and [CafeHostedBackgroundOfferUi]::CloseOwnedWindow($rootHandle,$id,'CafeLauncher | CS2 Setup Center')){
+                            Record-ObserverPhase 'CleanupRootClose'
+                            $null=$observed.WaitForExit(5000)
+                        }
+                        Record-ObserverPhase $(if($observed.HasExited){'CleanupExited'}else{'CleanupUnconfirmed'})
+                    }
+                }finally{$observed.Dispose()}
+            }
         }
     } -ArgumentList $ExpectedBat,$OwnerSid,$FixtureParent,$FixtureScript,$Decision,$CandidateVersion,$ReadyFlag
 }
@@ -250,10 +297,12 @@ Export-ModuleMember Save-CafeGitHubCoreUpdateCandidate
                                 Idle={Assert-CoreMode ([IO.Path]::GetDirectoryName($root));return (-not [bool](Get-Process -Name cs2 -ErrorAction SilentlyContinue))}
                             }
                         }
+                        Write-Host ('PHASE: background launch '+$decision)
                         $watch=& $observer $selected.LauncherPath $ownerSid $fixtureParent $fixtureScript $decision $next $ready
                         try{
                             $success=Invoke-CoreLauncherChild $selected $windowLock $manual $bg
                             $rows=@(Receive-Job -Job $watch -Wait -ErrorAction Stop)
+                            Write-Host ('PHASE: background observer returned '+$decision)
                             if(-not $success -or $rows.Count -ne 1 -or $rows[0] -cne $wanted){
                                 if($rows.Count -eq 1 -and $rows[0] -cmatch '^BackgroundObserver[A-Za-z]*(?:-[01](?:-[01]){3})?$'){Write-Host ('PHASE: '+$rows[0])}
                                 throw 'Real background offer/consent or verified window was not observed.'
@@ -290,5 +339,5 @@ Export-ModuleMember Save-CafeGitHubCoreUpdateCandidate
                 return 'PASS: real background banner Yes failed its candidate launch and restored the verified prior UI.'
             }finally{$controller.Dispose()}
         } $managed $entry $policy $Owner $NextVersion $NextSource $Scenario $observer (Join-Path $TestInputs 'Invoke-CafeHostedCoreSetupChild.ps1') $transport $ready $PID | Write-Host
-    }finally{[IO.File]::Delete($transport);[IO.File]::Delete($ready);[IO.Directory]::Delete($scratch,$false)}
+    }finally{[IO.File]::Delete($transport);[IO.File]::Delete($ready);[IO.File]::Delete($ready+'.trace');[IO.Directory]::Delete($scratch,$false)}
 }

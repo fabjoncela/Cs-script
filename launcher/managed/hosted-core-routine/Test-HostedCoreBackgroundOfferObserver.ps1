@@ -17,7 +17,7 @@ try{
     $h=$form.Handle
     $fixturePid=[uint32][Diagnostics.Process]::GetCurrentProcess().Id
     if([CafeHostedBackgroundOfferUi]::Find($h,$fixturePid,'Checking for verified Cafe updates...',$false) -ne [IntPtr]::Zero -or
-       [CafeHostedBackgroundOfferUi]::ClickLabel($h,$fixturePid) -or [CafeHostedBackgroundOfferUi]::ClickButton($h,$fixturePid)){
+       [CafeHostedBackgroundOfferUi]::ClickLabel($h,$fixturePid) -or [CafeHostedBackgroundOfferUi]::ClickButton($h,$fixturePid) -or [CafeHostedBackgroundOfferUi]::CloseOwnedWindow($h,$fixturePid,'CafeLauncher | CS2 Setup Center')){
         throw 'Hidden or missing native controls unexpectedly actionable.'
     }
 }finally{$form.Dispose()}
