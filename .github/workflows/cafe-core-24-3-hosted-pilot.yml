@@ -1,0 +1,106 @@
+name: Disposable Core 24.3 verified setup, update and rollback
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - '.github/workflows/cafe-core-24-3-hosted-pilot.yml'
+      - 'launcher/managed/hosted-core-review/**'
+permissions:
+  contents: read
+  actions: read
+jobs:
+  standard-user:
+    if: github.repository == 'fabjoncela/Cs-script' && github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'review/disposable-core-24-3-20261224'
+    runs-on: windows-2025
+    timeout-minutes: 14
+    strategy:
+      fail-fast: false
+      matrix:
+        scenario: [Manual, Update, Rollback]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: review
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ matrix.scenario == 'Manual' && 'a2931537ec317fa0206bd909251068328c1c4ce9' || '4a1bd5d290b027e107a1f94c715a93c908ee933c' }}
+          path: approved-source
+          persist-credentials: false
+      - uses: actions/download-artifact@70fc10c6e5e1ce46ad2ea6f2b72d43f7d47b13c3 # v8.0.0
+        with:
+          github-token: ${{ github.token }}
+          repository: fabjoncela/Cs-script
+          run-id: 51645143714
+          name: cafe-github-core-setup-not-activated
+          path: next-setup-candidate
+      - uses: actions/download-artifact@70fc10c6e5e1ce46ad2ea6f2b72d43f7d47b13c3 # v8.0.0
+        with:
+          github-token: ${{ github.token }}
+          repository: fabjoncela/Cs-script
+          run-id: 51645143714
+          name: cafe-github-runtime-review-not-for-install
+          path: next-runtime-candidate
+      - name: Verify independently reviewed candidate files
+        shell: powershell
+        run: |
+          $ErrorActionPreference='Stop'
+          $expected=@{
+            'next-setup-candidate/cafe-core-setup.zip'='c5215e85b387082b21c86f3062359e9b0e85768876dcd73cb366dd053eef297b'
+            'next-setup-candidate/core-setup-proof.jsonl'='d27e565ad61fe509cac6493f011653eb47e96cc4b2fd261c0a63b2e0dfb87003'
+            'next-runtime-candidate/cafe-core-runtime.manifest.json'='69cc357eb4037e345a0f73c0e840b0fc9ada6695e351ed23d191fd913fb07ba5'
+            'next-runtime-candidate/cafe-core-runtime.zip'='2d443b896e090a85bbb9b1571ae3f96fa937aac85a8c9e839a9aa14541f1b4dd'
+            'next-runtime-candidate/runtime-proof.jsonl'='97783af0831348b485b998f9775372e37cdac67b8cec8b8f599e502d112b57a2'
+          }
+          foreach($file in $expected.Keys){
+            if((Get-FileHash -LiteralPath $file).Hash.ToLowerInvariant() -cne $expected[$file]){throw 'Candidate differs from independently reviewed bytes'}
+          }
+          if(@(Get-ChildItem -LiteralPath 'next-setup-candidate' -Force).Count -ne 2 -or
+             @(Get-ChildItem -LiteralPath 'next-runtime-candidate' -Force).Count -ne 3){throw 'Unexpected candidate inventory'}
+      - name: Fetch original public immutable Core 24.2
+        if: matrix.scenario != 'Manual'
+        shell: powershell
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $ErrorActionPreference='Stop'
+          $repo='fabjoncela/Cs-script';$base="https://github.com/$repo/releases/download"
+          $batches=@(
+            @{Dir='setup-public';Tag='cafe-github-core-setup-v2026.12.24.2';Assets=@{'cafe-core-setup.zip'='bf564cec35f1d28fc17e654b3489922aa1e9d8b33156533a2f5887861b23dc9f';'core-setup-proof.jsonl'='6f99a9be20d9791a4ea07dc5853e34f8196b50779905f177690e2ebe94548d1c'}},
+            @{Dir='runtime-public';Tag='cafe-github-core-v2026.12.24.2';Assets=@{'cafe-core-runtime.manifest.json'='382680feb4548215ac6ada2e10a21f4046feb7bfbdf68cc0ee087ad73387d0db';'cafe-core-runtime.zip'='85060fc8ccb87352f50df9d36ab0762ba9cc6844b07cfb5f99a22d199735c2c9';'runtime-proof.jsonl'='f1c90db473e15f486ce429e3612edace3a0621bb93e020c57565565a887e7f69'}}
+          )
+          foreach($batch in $batches){
+            $raw=& gh api --hostname github.com "repos/$repo/releases/tags/$($batch.Tag)"
+            if($LASTEXITCODE){throw 'Could not confirm prior public immutable release'}
+            $record=$raw|ConvertFrom-Json
+            if($record.tag_name -cne $batch.Tag -or $record.immutable -isnot [bool] -or -not $record.immutable -or $record.draft -or
+               -not $record.prerelease -or @($record.assets).Count -ne $batch.Assets.Count){throw 'Prior public release inventory or lock failed'}
+            $null=New-Item -ItemType Directory -Path $batch.Dir
+            foreach($name in $batch.Assets.Keys){
+              $asset=@($record.assets|Where-Object {$_.name -ceq $name})
+              $path=Join-Path $batch.Dir $name;$expected=$batch.Assets[$name]
+              if($asset.Count -ne 1 -or $asset[0].digest -cne ('sha256:'+$expected)){throw 'Prior release asset digest changed'}
+              & curl.exe --disable --silent --show-error --fail --location --max-redirs 3 --proto '=https' --proto-redir '=https' --max-time 60 --max-filesize 16777216 --output $path "$base/$($batch.Tag)/$name"
+              if($LASTEXITCODE -ne 0 -or (Get-FileHash -LiteralPath $path).Hash.ToLowerInvariant() -cne $expected){throw 'Public asset differs from original tested bytes'}
+            }
+          }
+          Write-Host 'PASS: prior public immutable Core 24.2 assets matched exact production proof inputs.'
+      - name: Real non-admin Core setup or two-version update trial
+        shell: powershell
+        env:
+          CAFE_HOSTED_TEST_INSTALL_APPROVED: 'true'
+          CAFE_TEST_CASE: ${{ matrix.scenario }}
+        run: |
+          $ErrorActionPreference='Stop'
+          $params=@{ApprovedSource='./approved-source';FirstSource='4a1bd5d290b027e107a1f94c715a93c908ee933c';
+            FirstVersion='2026.12.24.2';SetupDirectory='./setup-public';RuntimeDirectory='./runtime-public';
+            Scenario=$env:CAFE_TEST_CASE;Published=$true;NextSource='a2931537ec317fa0206bd909251068328c1c4ce9';
+            NextVersion='2026.12.24.3';NextSetupDirectory='./next-setup-candidate';NextRuntimeDirectory='./next-runtime-candidate'}
+          if($params.Scenario -ceq 'Manual'){
+            $params.FirstSource=$params.NextSource
+            $params.FirstVersion=$params.NextVersion
+            $params.SetupDirectory=$params.NextSetupDirectory
+            $params.RuntimeDirectory=$params.NextRuntimeDirectory
+            $params.Published=$false
+          }
+          & ./review/launcher/managed/hosted-core-review/Test-CafeHostedCoreSetup.ps1 @params

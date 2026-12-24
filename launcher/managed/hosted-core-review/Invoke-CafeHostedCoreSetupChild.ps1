@@ -1,0 +1,227 @@
+#Requires -Version 5.1
+[CmdletBinding()]
+param([Parameter(Mandatory)][ValidatePattern('\AS-1-5-21-(?:[0-9]+-){3}[0-9]+\z')][string]$ExpectedSid,[Parameter(Mandatory)][ValidatePattern('\A[a-f0-9]{40}\z')][string]$FirstSource,
+      [Parameter(Mandatory)][ValidatePattern('\A\d{4}\.\d{2}\.\d{2}\.[1-9]\d{0,8}\z')][string]$FirstVersion,
+      [ValidatePattern('\A\d{4}\.\d{2}\.\d{2}\.[1-9]\d{0,8}\z')][string]$NextVersion,
+      [ValidateSet('Setup','Manual','Update','Rollback')][string]$Scenario='Setup',[string]$NextSource,[switch]$Published)
+Set-StrictMode -Version Latest
+$ErrorActionPreference='Stop'
+function Start-HostedCoreWindowObserver([string]$ExpectedBat,[string]$OwnerSid,[switch]$Manual) {
+    Start-Job -ScriptBlock {
+        param($expected,$sid,$manual)
+        $clock=[Diagnostics.Stopwatch]::StartNew()
+        $firstPid=0;$requested=$false;$confirmed=$false;$outcome=$false;$pendingInvoke=$null
+        if($manual){
+            Add-Type -AssemblyName UIAutomationClient
+            Add-Type -AssemblyName UIAutomationTypes
+            $references=@([Windows.Automation.AutomationElement].Assembly.Location,[Windows.Automation.ControlType].Assembly.Location)|Select-Object -Unique
+            Add-Type -ReferencedAssemblies $references -TypeDefinition @"
+using System.Threading.Tasks;
+using System.Windows.Automation;
+public static class CafeHostedCoreUiFixture {
+    public static Task InvokeAsync(AutomationElement element) {
+        return Task.Run(() => ((InvokePattern)element.GetCurrentPattern(InvokePattern.Pattern)).Invoke());
+    }
+}
+"@
+            function Find-HostedControl($element,[string]$label,$type){
+                if(-not $element){return}
+                $name=[Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::NameProperty,$label)
+                $kind=[Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::ControlTypeProperty,$type)
+                $condition=[Windows.Automation.AndCondition]::new($name,$kind)
+                $element.FindFirst([Windows.Automation.TreeScope]::Descendants,$condition)
+            }
+            function Find-HostedDialog([int]$proc,[string]$title){
+                $pidCondition=[Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::ProcessIdProperty,$proc)
+                $titleCondition=[Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::NameProperty,$title)
+                $condition=[Windows.Automation.AndCondition]::new($pidCondition,$titleCondition)
+                [Windows.Automation.AutomationElement]::RootElement.FindFirst([Windows.Automation.TreeScope]::Children,$condition)
+            }
+        }
+        $limit=if($manual){145}else{95}
+        while($clock.Elapsed.TotalSeconds -lt $limit){
+            if($pendingInvoke -and $pendingInvoke.IsFaulted){return 'ManualControlInvocationFailed'}
+            $all=@(Get-CimInstance Win32_Process -Filter "Name='powershell.exe'" -ErrorAction SilentlyContinue)
+            foreach($row in $all){
+                if($row.CommandLine -notmatch '(?i)-EncodedCommand\s+([A-Za-z0-9+/=]+)'){continue}
+                try{$body=[Text.Encoding]::Unicode.GetString([Convert]::FromBase64String($Matches[1]))}catch{continue}
+                $isParent=$body.Contains('Start-CafeGitHubCoreDesktop')
+                $isChild=$body.Contains($expected) -and $body.Contains('$env:CAFE_MANAGED_LAUNCH=')
+                if(-not $isParent -and -not $isChild){continue}
+                if((Invoke-CimMethod -InputObject $row -MethodName GetOwnerSid -ErrorAction SilentlyContinue).Sid -cne $sid){continue}
+                if($isParent){
+                    $startup=Get-Process -Id $row.ProcessId -ErrorAction SilentlyContinue
+                    if($startup -and $startup.MainWindowTitle -ceq 'Cafe' -and $startup.CloseMainWindow()){
+                        return 'CoreBootstrapErrorWindow'
+                    }
+                    if($manual -and $confirmed -and -not $outcome){
+                        try{
+                            $dialog=Find-HostedDialog $row.ProcessId 'Managed Cafe update'
+                            $ok=Find-HostedControl $dialog 'OK' ([Windows.Automation.ControlType]::Button)
+                            if($ok -and $ok.Current.IsEnabled){
+                                $null=[CafeHostedCoreUiFixture]::InvokeAsync($ok)
+                                $outcome=$true
+                            }
+                        }catch{}
+                    }
+                }
+                if(-not $isChild){continue}
+                $gui=Get-Process -Id $row.ProcessId -ErrorAction SilentlyContinue
+                if(-not $gui){continue}
+                if(-not $manual){
+                    if($gui.MainWindowTitle -ceq 'CafeLauncher | CS2 Setup Center' -and $gui.CloseMainWindow()){return 'ObservedVerifiedCafeWindow'}
+                    continue
+                }
+                # Only the exact genuine standard-user Windows child can own
+                # the Settings control and confirmation used in this fixture.
+                if($firstPid -ne 0 -and $gui.Id -eq $firstPid -and $requested -and -not $confirmed){
+                    try{
+                        $dialog=Find-HostedDialog $firstPid 'Update Managed Cafe'
+                        $yes=Find-HostedControl $dialog 'Yes' ([Windows.Automation.ControlType]::Button)
+                        if($yes -and $yes.Current.IsEnabled){
+                            $null=[CafeHostedCoreUiFixture]::InvokeAsync($yes)
+                            $confirmed=$true
+                        }
+                    }catch{}
+                    continue
+                }
+                if($gui.MainWindowTitle -cne 'CafeLauncher | CS2 Setup Center' -or -not $gui.MainWindowHandle){continue}
+                if($firstPid -ne 0 -and $gui.Id -ne $firstPid){
+                    if($confirmed -and $outcome -and $gui.CloseMainWindow()){return 'ObservedManualVerifiedCafeReopen'}
+                    continue
+                }
+                if($requested){continue}
+                $firstPid=$gui.Id
+                try{
+                    $element=[Windows.Automation.AutomationElement]::FromHandle($gui.MainWindowHandle)
+                    $settings=Find-HostedControl $element 'Settings' ([Windows.Automation.ControlType]::TabItem)
+                    if(-not $settings){continue}
+                    $select=$settings.GetCurrentPattern([Windows.Automation.SelectionItemPattern]::Pattern)
+                    if(-not $select.Current.IsSelected){$select.Select();continue}
+                    $update=Find-HostedControl $element 'Update Managed Cafe' ([Windows.Automation.ControlType]::Button)
+                    if($update -and $update.Current.IsEnabled){
+                        $pendingInvoke=[CafeHostedCoreUiFixture]::InvokeAsync($update)
+                        $requested=$true
+                    }
+                }catch{}
+            }
+            Start-Sleep -Milliseconds 200
+        }
+        if($manual){return ('ManualTimeout-'+[int]$requested+'-'+[int]$confirmed+'-'+[int]$outcome)}
+    } -ArgumentList $ExpectedBat,$OwnerSid,[bool]$Manual
+}
+$phase='standard user identity'
+try{
+    $id=[Security.Principal.WindowsIdentity]::GetCurrent()
+    $p=[Diagnostics.Process]::GetCurrentProcess()
+    try{
+        if($id.User.Value -cne $ExpectedSid -or $p.SessionId -eq 0 -or -not [Environment]::UserInteractive -or $id.IsSystem -or
+           ([Security.Principal.WindowsPrincipal]::new($id)).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)){
+            throw 'Expected non-admin interactive Windows identity.'
+        }
+    }finally{$p.Dispose();$id.Dispose()}
+    foreach($key in @([Environment]::GetEnvironmentVariables().Keys)){
+        if($key -match '\A(?:GH_TOKEN|GITHUB_TOKEN|ACTIONS_RUNTIME_TOKEN|ACTIONS_ID_TOKEN_REQUEST_TOKEN|CAFE_.*)\z'){
+            [Environment]::SetEnvironmentVariable($key,$null,'Process')
+        }
+    }
+    $local=[Environment]::GetFolderPath([Environment+SpecialFolder]::LocalApplicationData)
+    $desktop=[Environment]::GetFolderPath([Environment+SpecialFolder]::DesktopDirectory)
+    if(-not $local -or -not $desktop -or $local -notmatch '(?i)\\CafeCoreTest[a-f0-9]{8}\\AppData\\Local\z'){
+        throw 'The standard user does not own a clean throwaway profile.'
+    }
+    $env:LOCALAPPDATA=$local
+    if(-not [IO.Directory]::Exists($desktop)){$null=[IO.Directory]::CreateDirectory($desktop)}
+    $parent=Join-Path $local 'CafeLauncher'
+    $managed=Join-Path $parent 'Managed'
+    if([IO.Directory]::Exists($parent) -or [IO.File]::Exists((Join-Path $desktop 'Cafe.lnk'))){throw 'Nonempty disposable profile.'}
+    Write-Host 'PHASE: fresh Windows standard user'
+    $phase='independent setup and runtime proof'
+    $trust=Join-Path $local 'CafeIndependentTestVerifier'
+    $null=[IO.Directory]::CreateDirectory($trust)
+    foreach($leaf in @('gh.exe','trusted-root.jsonl')){
+        Copy-Item -LiteralPath (Join-Path (Join-Path $PSScriptRoot 'independent-trust') $leaf) -Destination $trust
+    }
+    $repo=Join-Path $PSScriptRoot 'trusted-checkout'
+    Import-Module -Name (Join-Path $repo 'launcher\managed\CafeManagedGitHubCoreSetup.psm1') -DisableNameChecking
+    $source=$FirstSource
+    $version=$FirstVersion
+    $setup=Join-Path $PSScriptRoot 'setup'
+    $inputs=@{ArchivePath=(Join-Path $setup 'cafe-core-setup.zip');ProofPath=(Join-Path $setup 'core-setup-proof.jsonl');
+        Version=$version;ApprovedSourceSha=$source;VerifierPath=(Join-Path $trust 'gh.exe');
+        TrustedRootPath=(Join-Path $trust 'trusted-root.jsonl');
+        IndependentVerifierSha256='0f91a3524706cd8dd4842ba269d972952683e5380dbf73c86330195e7a6e8cab';
+        IndependentRootSha256='5c2561eca7f9788cc64936d823f42674c793ffabd41a345ef78dfad111881940'}
+    $verified=Invoke-CafeTrustedCoreSetupUpdate @inputs
+    if($verified.Status -cne 'CoreSetupProofVerifiedNotInstalled' -or $verified.SourceSha -cne $source){
+        throw 'Genuine setup proof did not verify before attempt.'
+    }
+    Write-Host 'PHASE: genuine setup proof verified'
+    $phase='decline made no changes'
+    $runtime=Join-Path $PSScriptRoot 'runtime'
+    $pilot=@{}
+    if(-not $Published){$pilot.ApprovedUnpublishedPilot=$true}
+    $decline=Invoke-CafeTrustedCoreSetupUpdate @inputs @pilot -Install -WhatIf -ReleaseDirectory $runtime -MinimumVersion '2026.12.19.14'
+    if($decline -cne 'NotApproved' -or [IO.Directory]::Exists($parent)){throw 'A declined setup would have written profile state.'}
+    # Explicit test approval is supplied by the reviewed hosted test caller only.
+    # This never relaxes the genuine proof or non-admin runtime checks.
+    $phase='real standard user install'
+    $fresh=Invoke-CafeTrustedCoreSetupUpdate @inputs @pilot -Install -Confirm:$false -ReleaseDirectory $runtime -MinimumVersion '2026.12.19.14'
+    if($fresh.Status -cne 'Installed' -or $fresh.Shortcut -cne 'Created' -or $fresh.Runtime -cne $version){
+        throw 'Independently verified setup did not return a completed standard-user install.'
+    }
+    $link=Join-Path $desktop 'Cafe.lnk'
+    $entry=Join-Path $managed 'entry\cafe.bat'
+    $expectedBat=Join-Path $parent ('GitHubRuntimeIntake\Core\cafe-core-runtime-'+$version+'\cafe.bat')
+    if(-not [IO.File]::Exists($expectedBat) -or -not [IO.File]::Exists($entry) -or [IO.Directory]::Exists((Join-Path $parent 'HomeRemote'))){
+        throw 'Wrong Core route state or unexpected Home payload.'
+    }
+    $shell=New-Object -ComObject WScript.Shell
+    $shortcut=$shell.CreateShortcut($link)
+    try{if($shortcut.TargetPath -ine $entry -or $shortcut.Arguments){throw 'Shortcut points outside its managed Core entry.'}}
+    finally{[void][Runtime.InteropServices.Marshal]::ReleaseComObject($shortcut);[void][Runtime.InteropServices.Marshal]::ReleaseComObject($shell)}
+    Write-Host 'PHASE: verified installer wrote actual Cafe shortcut'
+    $phase='real Core desktop startup'
+    $watch=Start-HostedCoreWindowObserver $expectedBat $ExpectedSid -Manual:($Scenario -ceq 'Manual')
+    $proc=$null
+    try{
+        if($link -match '[%!?^&"]'){throw 'Unsafe fixture shortcut path.'}
+        $info=[Diagnostics.ProcessStartInfo]::new($link)
+        $info.UseShellExecute=$true
+        $info.WindowStyle=[Diagnostics.ProcessWindowStyle]::Hidden
+        $info.WorkingDirectory=[IO.Path]::GetDirectoryName($link)
+        # Use the actual installed .lnk, not a private shortcut to the
+        # controller. Windows must resolve the stored target as it normally does.
+        $proc=[Diagnostics.Process]::Start($info)
+        $wait=if($Scenario -ceq 'Manual'){155000}else{105000}
+        if($proc -and -not $proc.WaitForExit($wait)){throw 'Managed desktop did not finish.'}
+        $observation=Receive-Job -Job $watch -Wait
+        if($observation -ceq 'CoreBootstrapErrorWindow'){
+            $phase='verified desktop bootstrap displayed its error'
+            . (Join-Path $PSScriptRoot 'Get-HostedCoreBootstrapDiagnostic.ps1')
+            Test-HostedCoreBootstrapFailure $managed $expectedBat $ExpectedSid $version $source $inputs
+        }
+        elseif(-not $observation){$phase='no managed UI was observed'}
+        $wanted=if($Scenario -ceq 'Manual'){'ObservedManualVerifiedCafeReopen'}else{'ObservedVerifiedCafeWindow'}
+        if(($proc -and $proc.ExitCode -ne 0) -or $observation -cne $wanted){
+            if($Scenario -ceq 'Manual' -and $observation -cmatch '^(ManualTimeout-[01]-[01]-[01]|ManualControlInvocationFailed)$'){$phase=$observation}
+            throw 'Real verified Cafe window could not be confirmed.'
+        }
+    }finally{
+        if($proc){if(-not $proc.HasExited){$proc.Kill()};$proc.Dispose()}
+        Remove-Job -Job $watch -Force
+    }
+    if($Published){Write-Host 'PASS: public immutable Core release enrolled, Desktop shortcut created and verified Cafe window opened.'}
+    else{Write-Host 'PASS: genuine Core setup, current-user Cafe shortcut and real managed Cafe window.'}
+    if($Scenario -ceq 'Manual'){Write-Host 'PASS: Settings Update Managed Cafe initiated verified Core check and reopened Cafe.'}
+    if($Scenario -cin @('Update','Rollback')){
+        $phase='genuine two-version Core trial'
+        . (Join-Path $PSScriptRoot 'Invoke-HostedCoreUpgradeTrial.ps1')
+        $tp=@{VerifierPath=$inputs.VerifierPath;TrustedRootPath=$inputs.TrustedRootPath;
+            IndependentVerifierSha256=$inputs.IndependentVerifierSha256;IndependentRootSha256=$inputs.IndependentRootSha256}
+        Invoke-HostedCoreUpgradeTrial $Scenario $version $source $NextVersion $NextSource $repo $PSScriptRoot $ExpectedSid $tp
+    }
+}catch{
+    Write-Host ('FAIL: '+$phase)
+    exit 1
+}
