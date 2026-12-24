@@ -32,7 +32,7 @@ function Invoke-HostedCoreUpgradeTrial([string]$Scenario,[string]$BeforeVersion,
         IndependentVerifierSha256=$TrustInputs.IndependentVerifierSha256;IndependentRootSha256=$TrustInputs.IndependentRootSha256}
     $watcher=(Get-Item Function:\Start-HostedCoreWindowObserver).ScriptBlock
     $result=& $desk {
-        param($store,$ownerSid,$p,$version,$source,$caseName,$observer)
+        param($store,$ownerSid,$p,$version,$source,$caseName,$observer,$fixtureScript)
         $state=New-CoreStateContext $store $p $ownerSid
         $controller=[IO.FileStream]::new((Join-Path $store 'github-core-desktop.lock'),'OpenOrCreate','ReadWrite','None')
         $case=@{TrialCount=0;FailedLaunch=$false}
@@ -62,7 +62,7 @@ function Invoke-HostedCoreUpgradeTrial([string]$Scenario,[string]$BeforeVersion,
                     $case.FailedLaunch=$true
                     return $false
                 }
-                $watch=& $observer $selected.LauncherPath $ownerSid
+                $watch=& $observer $selected.LauncherPath $ownerSid -DirectFixtureParentPid $PID -DirectFixtureScript $fixtureScript
                 try{
                     if(-not (Invoke-CoreLauncherChild $selected (Join-Path $store 'github-core-live-window.lock')) -or
                        (Receive-Job -Job $watch -Wait) -cne 'ObservedVerifiedCafeWindow'){throw 'Verified desktop did not run and close.'}
@@ -95,6 +95,6 @@ function Invoke-HostedCoreUpgradeTrial([string]$Scenario,[string]$BeforeVersion,
             if($again -cne 'Closed'){throw 'Previous proof could not be reopened after failure.'}
             return 'PASS: genuine next Core failed its Windows launch and the prior verified UI reopened without retry.'
         }finally{$controller.Dispose()}
-    } $managed $Owner $approval $nextVersion $NextSource $Scenario $watcher
+    } $managed $Owner $approval $nextVersion $NextSource $Scenario $watcher (Join-Path $TestInputs 'Invoke-CafeHostedCoreSetupChild.ps1')
     Write-Host $result
 }

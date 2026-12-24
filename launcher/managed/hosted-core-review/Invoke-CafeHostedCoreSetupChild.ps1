@@ -6,9 +6,9 @@ param([Parameter(Mandatory)][ValidatePattern('\AS-1-5-21-(?:[0-9]+-){3}[0-9]+\z'
       [ValidateSet('Setup','Manual','Update','Rollback')][string]$Scenario='Setup',[string]$NextSource,[switch]$Published)
 Set-StrictMode -Version Latest
 $ErrorActionPreference='Stop'
-function Start-HostedCoreWindowObserver([string]$ExpectedBat,[string]$OwnerSid,[switch]$Manual) {
+function Start-HostedCoreWindowObserver([string]$ExpectedBat,[string]$OwnerSid,[switch]$Manual,[int]$DirectFixtureParentPid=0,[string]$DirectFixtureScript) {
     Start-Job -ScriptBlock {
-        param($expected,$sid,$manual)
+        param($expected,$sid,$manual,$directPid,$directScript)
         $clock=[Diagnostics.Stopwatch]::StartNew()
         $firstPid=0;$firstProcess=$null;$parentPid=0;$requested=$false;$confirmed=$false;$outcome=$false;$pendingInvoke=$null; $parentSeen=$false;$childSeen=$false;$windowSeen=$false; $ownerSeen=$false;$titleSeen=$false;$settingsSeen=$false;$selectedTab=$false;$buttonSeen=$false
         if($manual){
@@ -113,6 +113,23 @@ public static class CafeHostedCoreUiFixture {
         function Format-HostedObservation([string]$status) {
             return ($status+'-'+[int]$ownerSeen+'-'+[int]$parentSeen+'-'+[int]$childSeen+'-'+[int]$windowSeen+'-'+[int]$requested+'-'+[int]$confirmed+'-'+[int]$outcome+'-'+[int]$titleSeen+'-'+[int]$settingsSeen+'-'+[int]$selectedTab+'-'+[int]$buttonSeen)
         }
+        if($directPid -ne 0){
+            # The two-version test calls the exact verified child directly
+            # under its own standard-user fixture process rather than using
+            # the Desktop bootstrap. Independently confirm the one supplied
+            # parent is that fixed fixture, with the same actual owner SID.
+            if($manual -or $directPid -lt 1 -or [IO.Path]::GetFileName($directScript) -cne 'Invoke-CafeHostedCoreSetupChild.ps1'){
+                return (Format-HostedObservation 'ManualControlInvocationFailed')
+            }
+            $direct=Get-CimInstance Win32_Process -Filter ('ProcessId='+$directPid) -ErrorAction SilentlyContinue
+            $commandIdentity='-File "'+$directScript+'" -ExpectedSid '+$sid
+            if(-not $direct -or $direct.Name -ine 'powershell.exe' -or -not $direct.CommandLine -or
+               -not $direct.CommandLine.Contains($commandIdentity) -or
+               (Invoke-CimMethod -InputObject $direct -MethodName GetOwnerSid -ErrorAction SilentlyContinue).Sid -cne $sid){
+                return (Format-HostedObservation 'ManualControlInvocationFailed')
+            }
+            $parentPid=[int]$directPid;$parentSeen=$true;$ownerSeen=$true
+        }
         $limit=if($manual){145}else{95}
         while($clock.Elapsed.TotalSeconds -lt $limit){
             if($pendingInvoke -and $pendingInvoke.IsFaulted){return (Format-HostedObservation 'ManualControlInvocationFailed')}
@@ -125,7 +142,7 @@ public static class CafeHostedCoreUiFixture {
                 if(-not $isParent -and -not $isChild){continue}
                 if((Invoke-CimMethod -InputObject $row -MethodName GetOwnerSid -ErrorAction SilentlyContinue).Sid -cne $sid){continue}
                 $ownerSeen=$true
-                if($isParent){
+                if($isParent -and $directPid -eq 0){
                     $parentSeen=$true
                     if($parentPid -ne 0 -and $parentPid -ne $row.ProcessId){return (Format-HostedObservation 'ManualControlInvocationFailed')}
                     $parentPid=[int]$row.ProcessId
@@ -234,7 +251,7 @@ public static class CafeHostedCoreUiFixture {
             Start-Sleep -Milliseconds 200
         }
         return (Format-HostedObservation 'ObserverTimeout')
-    } -ArgumentList $ExpectedBat,$OwnerSid,([bool]$Manual)
+    } -ArgumentList $ExpectedBat,$OwnerSid,([bool]$Manual),$DirectFixtureParentPid,$DirectFixtureScript
 }
 function Write-HostedCoreFailureMarkerSafe($Record){
     $type=$Record.Exception.GetType().Name
