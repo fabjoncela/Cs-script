@@ -1,0 +1,33 @@
+name: Web fallback publisher offline review
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - '.github/workflows/cafe-web-fallback-publisher-review.yml'
+      - 'tools/Publish-WebActionPackage.ps1'
+      - 'tools/Test-CafeWebActionPackageCoverage.ps1'
+      - 'tools/Test-CafeWebActionPublisherPreflight.ps1'
+permissions:
+  contents: read
+jobs:
+  offline-preflight:
+    runs-on: windows-2025
+    timeout-minutes: 6
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Checkout exact known main fixture (not publication authority)
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: fabjoncela/Cs-script
+          ref: f58d23226fae460616d692518d9ae481af9cc602
+          path: approved-fixture
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Verify only offline package coverage and rejection gates
+        shell: powershell
+        run: |
+          $ErrorActionPreference='Stop'
+          ./tools/Test-CafeWebActionPublisherPreflight.ps1 -ArtifactRepository "$env:GITHUB_WORKSPACE\approved-fixture" -ApprovedSource f58d23226fae460616d692518d9ae481af9cc602 -ApprovedLauncherSha256 293c87ae8b171edeb8b49f4efcc4a32b9882f40c0d1a101262e6dc15c635d9d9 -ApprovedGraphicsBlob 4119dd3ef19f5964925a7085c4f819ffc105251d -ApprovedGraphicsSha256 3dce9506a7abfd73065a04bb55bbe2f694e4d28d0f90bf81ba00c472b90d124f
+          if($LASTEXITCODE -ne 0){throw 'Offline preflight fixture failed.'}
