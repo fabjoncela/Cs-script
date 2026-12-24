@@ -118,9 +118,12 @@ function Read-CafePilotRemovalFile($Boot,[string]$Path,[int]$Limit) {
     }finally{$f.Dispose()}
 }
 
-function Invoke-CafePilotRemovalFiles($Boot,[string]$Root,[string]$ExePin,$LifecyclePins,[scriptblock]$DeleteOne) {
+function Invoke-CafePilotRemovalFiles($Boot,[string]$Root,[string]$ExePin,$LifecyclePins,[scriptblock]$DeleteOne,[switch]$InspectOnly) {
     # Caller holds authenticated owner/pair, durable Off, and the three
-    # existing Settings/loop/lifecycle fences. Only fixture code injects DeleteOne.
+    # existing Settings/loop/lifecycle fences. InspectOnly is a read-only
+    # status probe: it never invokes a deletion callback or changes files.
+    if($InspectOnly -and $DeleteOne){throw 'Inspection cannot accept a deletion callback.'}
+    if(-not $InspectOnly -and -not $DeleteOne){throw 'A verified deletion callback is required.'}
     $Root=& $Boot {param($p) Resolve-Artifact $p $true} $Root
     if([IO.Path]::GetFileName($Root) -cne 'StartBroker' -or $ExePin -cnotmatch '\A[a-f0-9]{64}\z'){
         throw 'Invalid Starter cleanup boundary.'
@@ -172,6 +175,7 @@ function Invoke-CafePilotRemovalFiles($Boot,[string]$Root,[string]$ExePin,$Lifec
         $inventory.Add($path,$bytes)
     }
     if($inventory.Count -eq 0){return 'AlreadyRemoved'}
+    if($InspectOnly){return 'RemovalIncomplete'}
     foreach($item in $inventory.GetEnumerator()){
         if((& $DeleteOne $item.Key $item.Value) -isnot [bool]){return 'RemovalIncomplete'}
         # Confirm absence as well as the callback result. A lost result leaves

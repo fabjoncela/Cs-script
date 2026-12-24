@@ -191,6 +191,32 @@ function Invoke-CafeManagedStarterLocalRetirement($OwnerWindow,$Authority,[Valid
     finally{if($fences){for($n=$fences.Count-1;$n -ge 0;$n--){$fences[$n].Dispose()}}}
 }
 
+function Get-CafeManagedStarterMaintenanceProbe($Authority,$LifecyclePins) {
+    if(-not $Authority){return 'ApprovalUnavailable'}
+    if(-not $Authority.Historical){return 'Ready'}
+    try{
+        # Historic signed proofs survive successful removal by design. They
+        # authorize exact local cleanup, not imply an active helper remains.
+        $barrier=Read-CafePilotRemovalFile $Authority.Boot (Join-Path $Authority.Root 'StarterOff') 128
+        if($null -eq $barrier){return 'HistoricLocalOnly'}
+        if([Text.Encoding]::UTF8.GetString($barrier) -cne 'Disabled locally.'){return 'ApprovalUnavailable'}
+        $status=Invoke-CafePilotRemovalFiles $Authority.Boot $Authority.Root $Authority.ExePin $LifecyclePins -InspectOnly
+        if($status -ceq 'AlreadyRemoved'){return 'HistoricRemovedLocalOnly'}
+        if($status -ceq 'RemovalIncomplete'){return 'HistoricOffRemovalPending'}
+        return 'ApprovalUnavailable'
+    }catch{return 'ApprovalUnavailable'}
+}
+
+function Get-CafeManagedStarterMaintenanceView([string]$Probe) {
+    switch -CaseSensitive ($Probe){
+        'HistoricRemovedLocalOnly' {return @{Off=$false;Remove=$false;Note='The older Home Starter was removed locally. Phone Start Agent is off on this PC. Historical approval files are retained; the old dashboard registration was not contacted. Cafe and your current pairing are unchanged.'}}
+        'HistoricOffRemovalPending' {return @{Off=$false;Remove=$true;Note='The older Home Starter is already off locally. Removal is incomplete; retry Remove Home Starter to finish verified local cleanup. Your current Home Agent and pairing are unchanged.'}}
+        'HistoricLocalOnly' {return @{Off=$true;Remove=$true;Note='This verified Starter belongs to an older pairing. You can turn it off or remove it on this PC only. Your current Home Agent and pairing are not changed.'}}
+        'Ready' {return @{Off=$true;Remove=$true;Note='These controls affect only the optional Home Starter on this PC. Your current Home Agent, pairing, and Windows sign-in stay unchanged.'}}
+        default {return @{Off=$false;Remove=$false;Note='The installed Starter or this Managed Home pairing could not be verified. No changes were made.'}}
+    }
+}
+
 function Invoke-CafeManagedHomeStarterMaintenance($OwnerWindow,[ValidateSet('Probe','Off','Remove')][string]$Choice) {
     $legacy=$null
     $authority=$null
@@ -228,11 +254,13 @@ function Invoke-CafeManagedHomeStarterMaintenance($OwnerWindow,[ValidateSet('Pro
         if($pairContext -isnot [hashtable]){return 'ApprovalUnavailable'}
         $authority=Enter-CafeManagedStarterMaintenanceAuthority $publisher $hash $pairContext
         if(-not $authority){return 'ApprovalUnavailable'}
-        if($Choice -ceq 'Probe'){
-            if($authority.Historical){return 'HistoricLocalOnly'}
-            return 'Ready'
-        }
-        return (Invoke-CafeManagedStarterLocalRetirement $OwnerWindow $authority $Choice (Get-HomeStarterPinnedModuleSet))
+        $pins=Get-HomeStarterPinnedModuleSet
+        $probe=Get-CafeManagedStarterMaintenanceProbe $authority $pins
+        if($Choice -ceq 'Probe'){return $probe}
+        if($probe -ceq 'HistoricRemovedLocalOnly'){return 'LocalOffAlreadyRemovedRemoteUnconfirmed'}
+        if($probe -ceq 'HistoricOffRemovalPending' -and $Choice -ceq 'Off'){return 'LocalOffRemoteUnconfirmed'}
+        if($probe -ceq 'ApprovalUnavailable'){return 'ApprovalUnavailable'}
+        return (Invoke-CafeManagedStarterLocalRetirement $OwnerWindow $authority $Choice $pins)
     }catch{return 'ApprovalUnavailable'}
     finally{
         if($authority){
@@ -259,14 +287,10 @@ function Show-CafeManagedHomeStarterSettings($Parent) {
         $remove.SetBounds(264,16,260,36)
         $form.Controls.AddRange(@($off,$remove,$note))
         $probe=Invoke-CafeManagedHomeStarterMaintenance $form Probe
-        $ready=$probe -cin @('Ready','HistoricLocalOnly')
-        $off.Enabled=$ready
-        $remove.Enabled=$ready
-        $note.Text=if($probe -ceq 'HistoricLocalOnly'){
-            'This verified Starter belongs to an older pairing. You can turn it off or remove it on this PC only. Your current Home Agent and pairing are not changed.'
-        }elseif($ready){
-            'These controls affect only the optional Home Starter on this PC. Your current Home Agent, pairing, and Windows sign-in stay unchanged.'
-        }else{'The installed Starter or this Managed Home pairing could not be verified. No changes were made.'}
+        $initial=Get-CafeManagedStarterMaintenanceView $probe
+        $off.Enabled=$initial.Off
+        $remove.Enabled=$initial.Remove
+        $note.Text=$initial.Note
         $onAction={
             param($choice)
             $result=Invoke-CafeManagedHomeStarterMaintenance $form $choice

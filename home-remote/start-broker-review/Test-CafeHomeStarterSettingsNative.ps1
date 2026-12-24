@@ -122,8 +122,20 @@ try{
             $_ -is [Management.Automation.Language.FunctionDefinitionAst] -and $_.Name -ceq 'Enter-CafeManagedStarterMaintenanceAuthority'
         })
         Assert-True ($errors.Count -eq 0 -and $managedAuthority.Count -eq 1) 'Expected one real Managed Home maintenance authority.'
+        $statusFunctions=@()
+        foreach($fn in @('Read-CafePilotRemovalFile','Invoke-CafePilotRemovalFiles','Get-CafeManagedStarterMaintenanceProbe','Get-CafeManagedStarterMaintenanceView')){
+            $sourceAst=if($fn -clike '*PilotRemoval*'){$pilotAst}else{$managedAst}
+            $definition=@($sourceAst.EndBlock.Statements|Where-Object {$_ -is [Management.Automation.Language.FunctionDefinitionAst] -and $_.Name -ceq $fn})
+            Assert-True ($definition.Count -eq 1) ('Missing exact Starter status function: '+$fn)
+            $statusFunctions+=$definition[0].Extent.Text
+        }
         & $module {
-            param($starter,$home,$assert,$reject,$authoritySource,$disposableModule)
+            param($starter,$home,$assert,$reject,$authoritySource,$disposableModule,$statusSources)
+            foreach($definition in $statusSources){. ([scriptblock]::Create($definition))}
+            $lifecyclePins=@(foreach($name in @('broker\CafeHomeStartBrokerApproval.psm1','broker\CafeHomeStarterLifecycle.psm1',
+                  'broker\CafeHomeStarterNative.psm1','managed\CafeManagedCore.psm1','managed\CafeManagedBootstrapProvision.psm1')){
+                @{Path=$name;Sha256=('a'*64)}
+            })
             $options=New-Object Security.Cryptography.CspParameters(24)
             $options.Flags=[Security.Cryptography.CspProviderFlags]::CreateEphemeralKey
             $rsa=New-Object Security.Cryptography.RSACryptoServiceProvider(3072,$options)
@@ -170,7 +182,11 @@ try{
             [IO.File]::AppendAllText($route,' ')
             $current=@{PairTag=(Get-FileHash -LiteralPath $route -Algorithm SHA256).Hash.ToLowerInvariant();Origin=$origin}
             $cold=Enter-CafeManagedStarterMaintenanceAuthority $pin ('a'*64) $current
-            try{& $assert ($cold -and $cold.Historical -and $cold.Files.Count -eq 6) 'Cold first-open could not verify historic Starter for local cleanup.'}
+            try{
+                & $assert ($cold -and $cold.Historical -and $cold.Files.Count -eq 6) 'Cold first-open could not verify historic Starter for local cleanup.'
+                $view=Get-CafeManagedStarterMaintenanceView (Get-CafeManagedStarterMaintenanceProbe $cold $lifecyclePins)
+                & $assert ($view.Off -and $view.Remove -and $view.Note -match 'older pairing') 'Active historical Starter did not retain its local retirement controls.'
+            }
             finally{if($cold){foreach($f in $cold.Files){$f.Dispose()}}}
             [IO.File]::WriteAllText($route,$body,$script:Utf8)
             $record=Read-CafeStarterSettingsPolicy $starter $pin $sid ('a'*64)
@@ -220,6 +236,9 @@ try{
             try{
                 & $assert ($adopt -and $adopt.Historical -and $adopt.Files.Count -eq 6 -and $adopt.PairTag -ceq $live.PairTag) 'The genuine older Starter could not be authorized for local cleanup.'
                 & $reject {[IO.File]::AppendAllText((Join-Path $starter 'starter-capability.json'),' ')} 'Historical Starter capability is not retained.'
+                $probe=Get-CafeManagedStarterMaintenanceProbe $adopt $lifecyclePins
+                $view=Get-CafeManagedStarterMaintenanceView $probe
+                & $assert ($probe -ceq 'HistoricOffRemovalPending' -and -not $view.Off -and $view.Remove) 'Historical Off with exact helper present did not show retryable removal.'
             }finally{if($adopt){foreach($held in $adopt.Files){$held.Dispose()}}}
             $wrong=$live.Clone();$wrong.PairTag=$tag
             & $assert ($null -eq (Enter-CafeManagedStarterMaintenanceAuthority $pin ('a'*64) $wrong)) 'A stale managed-launch receipt authorized cleanup.'
@@ -230,7 +249,35 @@ try{
             [IO.File]::WriteAllBytes($exe,$specimen)
             [IO.File]::Delete($exe)
             $adopt=Enter-CafeManagedStarterMaintenanceAuthority $pin ('a'*64) $live
-            try{& $assert ($adopt -and $adopt.Historical) 'A confirmed Off marker does not allow retry after the exact helper was removed.'}
+            try{
+                & $assert ($adopt -and $adopt.Historical) 'Historical proof was not retained after exact helper removal.'
+                $kept=@('starter-publisher.xml','starter-settings.json','starter-settings.sig','starter-capability.json','starter-capability.sig','StarterOff')
+                $hashes=@{};foreach($name in $kept){$hashes[$name]=(Get-FileHash -LiteralPath (Join-Path $starter $name)).Hash}
+                $beforePair=(Get-FileHash -LiteralPath $route).Hash
+                $probe=Get-CafeManagedStarterMaintenanceProbe $adopt $lifecyclePins
+                $view=Get-CafeManagedStarterMaintenanceView $probe
+                & $assert ($probe -ceq 'HistoricRemovedLocalOnly' -and -not $view.Off -and -not $view.Remove -and $view.Note -match 'removed locally' -and $view.Note -match 'not contacted') 'Reopened removed historical Settings falsely offered Off or Remove.'
+                $residue=Join-Path $starter 'starter-scoped.json'
+                [IO.File]::WriteAllText($residue,'inert')
+                try{
+                    $view=Get-CafeManagedStarterMaintenanceView (Get-CafeManagedStarterMaintenanceProbe $adopt $lifecyclePins)
+                    & $assert (-not $view.Off -and $view.Remove -and [IO.File]::Exists($residue)) 'Pending residue did not retain only Remove, or probe deleted it.'
+                }finally{[IO.File]::Delete($residue)}
+                $ledger=Join-Path $starter 'UsedRequests';$null=[IO.Directory]::CreateDirectory($ledger)
+                $receiptPath=Join-Path $ledger (('a'*64)+'.used');[IO.File]::WriteAllText($receiptPath,'consumed')
+                try{
+                    & $assert ((Get-CafeManagedStarterMaintenanceProbe $adopt $lifecyclePins) -ceq 'HistoricOffRemovalPending' -and [IO.File]::Exists($receiptPath)) 'Owned ledger receipt was ignored or deleted by probe.'
+                }finally{[IO.File]::Delete($receiptPath)}
+                $barrierPath=Join-Path $starter 'StarterOff';$savedBarrier=[IO.File]::ReadAllBytes($barrierPath)
+                [IO.File]::WriteAllText($barrierPath,'not a completed Off marker')
+                try{
+                    $badView=Get-CafeManagedStarterMaintenanceView (Get-CafeManagedStarterMaintenanceProbe $adopt $lifecyclePins)
+                    & $assert (-not $badView.Off -and -not $badView.Remove -and $badView.Note -match 'could not be verified') 'Malformed Off marker claimed completed retirement.'
+                }finally{[IO.File]::WriteAllBytes($barrierPath,$savedBarrier)}
+                & $assert ((Get-CafeManagedStarterMaintenanceProbe $adopt $lifecyclePins) -ceq 'HistoricRemovedLocalOnly') 'Repeated completed probe did not converge.'
+                foreach($name in $kept){& $assert ((Get-FileHash -LiteralPath (Join-Path $starter $name)).Hash -ceq $hashes[$name]) 'Historical proof/tombstone changed during probe.'}
+                & $assert ((Get-FileHash -LiteralPath $route).Hash -ceq $beforePair) 'Historical probe changed pairing.'
+            }
             finally{if($adopt){foreach($held in $adopt.Files){$held.Dispose()}}}
             [IO.File]::WriteAllText($route,$body,$script:Utf8)
             [IO.File]::WriteAllText((Join-Path $home 'UnpairPending'),'fixture',$script:Utf8)
@@ -238,7 +285,7 @@ try{
             [IO.File]::Delete((Join-Path $home 'UnpairPending'))
             [IO.File]::AppendAllText((Join-Path $starter 'starter-settings.json'),' ')
             & $reject {Read-CafeStarterSettingsPolicy $starter $pin $sid ('a'*64)} 'Changed signed policy byte accepted.'
-        } $starter $root ${function:Assert-True} ${function:Assert-Rejected} $managedAuthority[0].Extent.Text $module
+        } $starter $root ${function:Assert-True} ${function:Assert-Rejected} $managedAuthority[0].Extent.Text $module (, $statusFunctions)
     }finally{foreach($handle in $closure.Leases){$handle.Dispose()}}
     [IO.File]::AppendAllText((Join-Path $bundle 'broker\CafeHomeStarterSettingsSequence.psm1'),'# tamper')
     Assert-True ((Get-HomeStarterSettingsOffer) -ceq 'Unavailable') 'Damaged closure must not enter actual installed Settings.'
