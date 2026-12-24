@@ -108,8 +108,33 @@ permissions:
   contents: read
 
 jobs:
+  # Keep the historical required check name and publication dependency, but run
+  # the independent fixture families on separate Windows runners. The gate
+  # must fail (never silently skip) if any family failed or was cancelled.
   core:
     name: Core validation (PowerShell 5.1)
+    needs: [core-launcher, core-home-worker, core-managed-lifecycle, core-managed-install]
+    if: ${{ always() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      - name: Require all Core fixtures to succeed
+        shell: bash
+        env:
+          LAUNCHER_RESULT: ${{ needs['core-launcher'].result }}
+          HOME_WORKER_RESULT: ${{ needs['core-home-worker'].result }}
+          MANAGED_LIFECYCLE_RESULT: ${{ needs['core-managed-lifecycle'].result }}
+          MANAGED_INSTALL_RESULT: ${{ needs['core-managed-install'].result }}
+        run: |
+          for result in "$LAUNCHER_RESULT" "$HOME_WORKER_RESULT" "$MANAGED_LIFECYCLE_RESULT" "$MANAGED_INSTALL_RESULT"; do
+            if [ "$result" != success ]; then
+              echo "A required Core fixture family did not succeed."
+              exit 1
+            fi
+          done
+
+  core-launcher:
+    name: Core fixtures / launcher and timing (PowerShell 5.1)
     runs-on: windows-latest
     timeout-minutes: 5
     steps:
@@ -125,6 +150,23 @@ jobs:
           & "$env:GITHUB_WORKSPACE\tools\Test-CafeLauncher.ps1"
           & "$env:GITHUB_WORKSPACE\tools\Test-RdyRepeek.ps1"
           & "$env:GITHUB_WORKSPACE\launcher\managed\Test-CafeSharedEntry.ps1"
+      - name: Test startup and API timing trace without network requests
+        shell: powershell
+        run: |
+          & "$env:GITHUB_WORKSPACE\tools\Test-StartupApiTimings.ps1"
+          & "$env:GITHUB_WORKSPACE\tools\Test-CafeStartupProfileRefresh.ps1"
+      - name: Test GitHub API remaining display without extra requests
+        shell: powershell
+        run: |
+          & "$env:GITHUB_WORKSPACE\tools\Test-GitHubRateLimit.ps1"
+
+  core-home-worker:
+    name: Core fixtures / Home worker (PowerShell 5.1)
+    runs-on: windows-latest
+    timeout-minutes: 5
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
       - name: Validate the optional Home Remote Windows worker
         shell: powershell
         run: |
@@ -139,7 +181,15 @@ jobs:
           & "$env:GITHUB_WORKSPACE\home-remote\Test-HomeReadiness.ps1"
           & "$env:GITHUB_WORKSPACE\tools\Test-DoAllSteamPreflight.ps1"
           & "$env:GITHUB_WORKSPACE\tools\Test-WebProfileActions.ps1"
-      - name: Validate managed Cafe update packages with disposable keys
+
+  core-managed-lifecycle:
+    name: Core fixtures / managed lifecycle (PowerShell 5.1)
+    runs-on: windows-latest
+    timeout-minutes: 5
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+      - name: Validate managed Cafe package and lifecycle fixtures
         shell: powershell
         run: |
           & "$env:GITHUB_WORKSPACE\home-remote\managed\Test-ReleasePackage.ps1"
@@ -161,6 +211,17 @@ jobs:
           & "$env:GITHUB_WORKSPACE\home-remote\managed\Test-CafeManagedHomeDesktopTransition.ps1"
           & "$env:GITHUB_WORKSPACE\home-remote\managed\Test-CafeManagedTaskPlan.ps1"
           & "$env:GITHUB_WORKSPACE\home-remote\managed\Test-CafeManagedTaskApply.ps1"
+
+  core-managed-install:
+    name: Core fixtures / managed installers (PowerShell 5.1)
+    runs-on: windows-latest
+    timeout-minutes: 5
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+      - name: Validate managed Cafe installers, updates and migration
+        shell: powershell
+        run: |
           & "$env:GITHUB_WORKSPACE\launcher\managed\Test-CafeManagedInstallerBuild.ps1"
           & "$env:GITHUB_WORKSPACE\launcher\managed\Test-CafeManagedInstallerAttestation.ps1"
           & "$env:GITHUB_WORKSPACE\launcher\managed\Test-CafeManagedSetupPilot.ps1"
@@ -180,15 +241,6 @@ jobs:
           & "$env:GITHUB_WORKSPACE\home-remote\managed\Test-CafeManagedMigration.ps1"
           & "$env:GITHUB_WORKSPACE\home-remote\managed\Test-CafeManagedDesktop.ps1"
           & "$env:GITHUB_WORKSPACE\home-remote\managed\Test-CafeManagedAgentHandshake.ps1"
-      - name: Test startup and API timing trace without network requests
-        shell: powershell
-        run: |
-          & "$env:GITHUB_WORKSPACE\tools\Test-StartupApiTimings.ps1"
-          & "$env:GITHUB_WORKSPACE\tools\Test-CafeStartupProfileRefresh.ps1"
-      - name: Test GitHub API remaining display without extra requests
-        shell: powershell
-        run: |
-          & "$env:GITHUB_WORKSPACE\tools\Test-GitHubRateLimit.ps1"
   profiles:
     name: Profiles validation (PowerShell 5.1)
     runs-on: windows-latest
