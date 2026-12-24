@@ -1,0 +1,118 @@
+#Requires -Version 5.1
+# Disposable standard-user acceptance only, never a production operator.
+function Invoke-HostedCoreRepairHandoffTrial {
+    [CmdletBinding()]
+    param([Parameter(Mandatory)][ValidatePattern('\AS-1-5-21-(?:[0-9]+-){3}[0-9]+\z')][string]$ExpectedSid,
+          [Parameter(Mandatory)][string]$FixtureRoot,[Parameter(Mandatory)][ValidatePattern('\A[a-f0-9]{40}\z')][string]$ApprovedSource,
+          [Parameter(Mandatory)][ValidatePattern('\A[a-f0-9]{64}\z')][string]$RepairSha256,[Parameter(Mandatory)][ValidatePattern('\A[a-f0-9]{64}\z')][string]$RepairProofSha256,
+          [Parameter(Mandatory)][ValidatePattern('\A[a-f0-9]{64}\z')][string]$RestoreSha256,[Parameter(Mandatory)][ValidatePattern('\A[a-f0-9]{64}\z')][string]$RestoreProofSha256)
+    $ErrorActionPreference='Stop'
+    $identity=[Security.Principal.WindowsIdentity]::GetCurrent()
+    $local=[Environment]::GetFolderPath('LocalApplicationData');$desktop=[Environment]::GetFolderPath('DesktopDirectory')
+    $common=[Environment]::GetFolderPath('CommonApplicationData')
+    try{
+        if($identity.User.Value -cne $ExpectedSid -or $identity.IsSystem -or ([Security.Principal.WindowsPrincipal]::new($identity)).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator) -or -not [Environment]::UserInteractive -or $local -notmatch '(?i)\\CafeCoreTest[a-f0-9]{8}\\AppData\\Local\z' -or -not $FixtureRoot.StartsWith($common.TrimEnd('\')+'\CafeCoreHostedPilot-',[StringComparison]::OrdinalIgnoreCase)){throw 'Disposable repair fixture authority required.'}
+    }finally{$identity.Dispose()}
+    $env:TEMP=Join-Path $local 'Temp';$env:TMP=$env:TEMP;$null=[IO.Directory]::CreateDirectory($env:TEMP)
+    $parent=Join-Path $local 'CafeLauncher';$root=Join-Path $parent 'Managed';$link=Join-Path $desktop 'Cafe.lnk'
+    $state=Join-Path $root 'github-core-state.v1';$receipt=Join-Path $root 'github-core-portable-redirect.v1';$entry=Join-Path $root 'entry\cafe.bat'
+    $expectedBat=Join-Path $parent 'GitHubRuntimeIntake\Core\cafe-core-runtime-2026.12.24.6\cafe.bat'
+    $gh=Join-Path $root 'github-core\trust\gh.exe';$trust=Join-Path $root 'github-core\trust\trusted-root.jsonl'
+    if((Get-FileHash -LiteralPath $gh).Hash.ToLowerInvariant() -cne '0f91a3524706cd8dd4842ba269d972952683e5380dbf73c86330195e7a6e8cab' -or (Get-FileHash -LiteralPath $trust).Hash.ToLowerInvariant() -cne '5c2561eca7f9788cc64936d823f42674c793ffabd41a345ef78dfad111881940' -or (Get-AuthenticodeSignature -LiteralPath $gh).Status -ne 'Valid'){throw 'Independent installed verifier pins failed.'}
+    $repair=Join-Path $FixtureRoot 'repair\Repair-Managed-Cafe-2026.12.24.6-to-2026.12.24.8.cmd'
+    $restore=Join-Path $FixtureRoot 'restore\Restore-Managed-Cafe-2026.12.24.6-to-2026.12.24.8.cmd'
+    foreach($item in @(@($repair,$RepairSha256,$RepairProofSha256),@($restore,$RestoreSha256,$RestoreProofSha256))){
+        $proof=Join-Path ([IO.Path]::GetDirectoryName($item[0])) 'repair-companion-proof.jsonl'
+        if((Get-FileHash -LiteralPath $item[0]).Hash.ToLowerInvariant() -cne $item[1] -or (Get-FileHash -LiteralPath $proof).Hash.ToLowerInvariant() -cne $item[2]){throw 'Exact handoff bytes changed.'}
+        & $gh attestation verify $item[0] --bundle $proof --custom-trusted-root $trust --repo 'fabjoncela/Cs-script' --signer-workflow 'fabjoncela/Cs-script/.github/workflows/cafe-core-repair-handoff-review.yml' --signer-digest $ApprovedSource --source-ref 'refs/heads/main' --source-digest $ApprovedSource --cert-oidc-issuer 'https://token.actions.githubusercontent.com' --predicate-type 'https://slsa.dev/provenance/v1' --deny-self-hosted-runners --hostname github.com | Out-Null
+        if($LASTEXITCODE){throw 'Independent handoff proof failed.'}
+    }
+    Write-Host 'PHASE: both exact repair handoff proofs verified'
+    $before=@{};foreach($path in @($state,$receipt,$entry,$link,$expectedBat)){$before[$path]=(Get-FileHash -LiteralPath $path).Hash}
+    Add-Type -AssemblyName UIAutomationClient,UIAutomationTypes
+    Add-Type -TypeDefinition @'
+using System;
+using System.Runtime.InteropServices;
+public static class CafeRepairSmokeNative {
+    [DllImport("user32.dll", SetLastError=true)] public static extern IntPtr SendMessageTimeout(IntPtr h, uint m, IntPtr w, IntPtr l, uint flags, uint timeout, out UIntPtr result);
+    [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr h, out uint pid);
+}
+'@
+    function Find-RepairDialog($Launcher){
+        foreach($row in @(Get-CimInstance Win32_Process -Filter "Name='powershell.exe'"|Where-Object {$_.ParentProcessId -eq $Launcher.Id -and $_.CommandLine -like '*CAFE_REPAIR_SCRIPT*'})){
+            if((Invoke-CimMethod -InputObject $row -MethodName GetOwnerSid).Sid -cne $ExpectedSid){continue}
+            $cond=[Windows.Automation.AndCondition]::new([Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::ProcessIdProperty,[int]$row.ProcessId),[Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::NameProperty,'Managed Cafe repair'))
+            $win=[Windows.Automation.AutomationElement]::RootElement.FindFirst([Windows.Automation.TreeScope]::Children,$cond)
+            if($win){return $win}
+        }
+    }
+    function Find-RepairButton($Window,[string]$Name,[string]$Id){
+        $cond=[Windows.Automation.AndCondition]::new([Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::NameProperty,$Name),[Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::AutomationIdProperty,$Id))
+        return $Window.FindFirst([Windows.Automation.TreeScope]::Descendants,$cond)
+    }
+    function Test-RepairDialogText($Window,[string]$Needle){
+        $all=$Window.FindAll([Windows.Automation.TreeScope]::Descendants,[Windows.Automation.Condition]::TrueCondition)
+        foreach($element in $all){if($element.Current.Name -and $element.Current.Name.Contains($Needle)){return $true}}
+        return $false
+    }
+    function Run-RepairHandoff([string]$Path,[bool]$Accept,[bool]$Restore){
+        $worker=$null
+        $question=if($Restore){'Restore the previous verified Cafe entry?'}else{'Repair the verified Cafe entry to enable background updates?'}
+        $success=if($Restore){'The previous verified Cafe entry was restored.'}else{'The verified Cafe entry is ready.'}
+        try{
+            if($Path -match '[%!?^&"]'){throw 'Unexpected command path.'}
+            $info=[Diagnostics.ProcessStartInfo]::new((Join-Path ([Environment]::SystemDirectory) 'cmd.exe'),('/d /c ""'+$Path+'""'));$info.UseShellExecute=$false;$info.WorkingDirectory=[IO.Path]::GetDirectoryName($Path)
+            $worker=[Diagnostics.Process]::Start($info);$sw=[Diagnostics.Stopwatch]::StartNew();$win=$null
+            while($sw.Elapsed.TotalSeconds -lt 30){$win=Find-RepairDialog $worker;if($win){break};if($worker.HasExited){throw 'No exact repair dialog.'};Start-Sleep -Milliseconds 200}
+            if(-not $win -or -not (Test-RepairDialogText $win $question) -or -not (Test-RepairDialogText $win 'Original setup: 2026.12.24.6')){throw 'Exact repair question not observed.'}
+            $no=Find-RepairButton $win 'No' '7';$yes=Find-RepairButton $win 'Yes' '6'
+            $handle=[IntPtr]$win.Current.NativeWindowHandle;$pidWitness=[uint32]0;$default=[UIntPtr]::Zero
+            $null=[CafeRepairSmokeNative]::GetWindowThreadProcessId($handle,[ref]$pidWitness)
+            $sent=[CafeRepairSmokeNative]::SendMessageTimeout($handle,0x400,[IntPtr]::Zero,[IntPtr]::Zero,2,1000,[ref]$default)
+            if(-not $no -or -not $yes -or -not $no.Current.IsEnabled -or -not $yes.Current.IsEnabled -or $pidWitness -ne $win.Current.ProcessId -or $sent -eq [IntPtr]::Zero -or $default.ToUInt64() -ne 0x534B0007){throw 'Default-No consent not observed.'}
+            $button=if($Accept){$yes}else{$no};$button.GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern).Invoke()
+            if(-not $Accept){if(-not $worker.WaitForExit(10000) -or $worker.ExitCode -ne 0){throw 'Repair decline did not finish.'};return}
+            $sw.Restart()
+            while($sw.Elapsed.TotalSeconds -lt 150){
+                if($worker.HasExited){throw 'Repair exited before success message.'}
+                $win=Find-RepairDialog $worker
+                if($win){$ok=Find-RepairButton $win 'OK' '1';if($ok -and $ok.Current.IsEnabled){
+                    $succeeded=Test-RepairDialogText $win $success
+                    $ok.GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern).Invoke()
+                    if(-not $worker.WaitForExit(10000) -or $worker.ExitCode -ne 0 -or -not $succeeded){throw 'Repair reported failure rather than exact success.'};return
+                }}
+                Start-Sleep -Milliseconds 250
+            }
+            throw 'Repair result timed out.'
+        }finally{
+            if($worker){
+                if(-not $worker.HasExited){
+                    # Only the exact owned handoff dialog may be dismissed, never accept on timeout.
+                    try{$w=Find-RepairDialog $worker;if($w){$cancel=Find-RepairButton $w 'No' '7';if(-not $cancel){$cancel=Find-RepairButton $w 'OK' '1'};if($cancel -and $cancel.Current.IsEnabled){$cancel.GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern).Invoke()}}}catch{}
+                    $null=$worker.WaitForExit(3000)
+                }
+                $worker.Dispose()
+            }
+        }
+    }
+    function Assert-RepairRetained([bool]$Previous){
+        foreach($path in @($state,$link,$expectedBat)){if((Get-FileHash -LiteralPath $path).Hash -cne $before[$path]){throw 'Repair changed retained runtime or shortcut.'}}
+        if(([IO.Directory]::Exists((Join-Path $parent 'HomeRemote'))) -or ([IO.File]::Exists((Join-Path $root 'github-core-entry-maintenance.v1')))){throw 'Unexpected Home state or pending repair journal.'}
+        $same=((Get-FileHash -LiteralPath $entry).Hash -ceq $before[$entry]);if($same -ne $Previous){throw 'Stable entry direction was not verified.'}
+    }
+    function Show-RetainedCafe {
+        $observer=Start-HostedCoreWindowObserver $expectedBat $ExpectedSid;$proc=$null
+        try{
+            $info=[Diagnostics.ProcessStartInfo]::new($link);$info.UseShellExecute=$true;$info.WindowStyle=[Diagnostics.ProcessWindowStyle]::Hidden;$info.WorkingDirectory=$desktop
+            $proc=[Diagnostics.Process]::Start($info);if($proc -and -not $proc.WaitForExit(105000)){throw 'Retained Cafe window did not finish.'}
+            if((Receive-Job -Job $observer -Wait) -cne 'ObservedVerifiedCafeWindow' -or ($proc -and $proc.ExitCode -ne 0)){throw 'Retained Cafe did not open through actual shortcut.'}
+        }finally{if($proc){if(-not $proc.HasExited){$proc.Kill()};$proc.Dispose()};Remove-Job -Job $observer -Force}
+    }
+    Run-RepairHandoff $repair $false $false;Assert-RepairRetained $true
+    if((Get-FileHash -LiteralPath $receipt).Hash -cne $before[$receipt]){throw 'Decline changed protected redirect receipt.'}
+    Write-Host 'PHASE: actual default No left exact entry and receipt unchanged'
+    Run-RepairHandoff $repair $true $false;Assert-RepairRetained $false;Show-RetainedCafe;Assert-RepairRetained $false
+    Write-Host 'PHASE: actual repair Yes opened retained verified Core through existing shortcut'
+    Run-RepairHandoff $restore $true $true;Assert-RepairRetained $true;Show-RetainedCafe;Assert-RepairRetained $true
+    Write-Host 'PASS: exact repair No, Yes and Restore preserved the selected Core runtime and existing shortcut.'
+}

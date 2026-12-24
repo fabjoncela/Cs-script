@@ -4,15 +4,19 @@ param([Parameter(Mandatory)][string]$ApprovedSource,[Parameter(Mandatory)][strin
       [Parameter(Mandatory)][ValidatePattern('\A[a-f0-9]{40}\z')][string]$FirstSource,
       [Parameter(Mandatory)][ValidatePattern('\A\d{4}\.\d{2}\.\d{2}\.[1-9]\d{0,8}\z')][string]$FirstVersion,
       [ValidatePattern('\A\d{4}\.\d{2}\.\d{2}\.[1-9]\d{0,8}\z')][string]$NextVersion,
-      [ValidateSet('Setup','Update','Rollback','EntryMaintenance','BackgroundDecline','BackgroundAccept','BackgroundRollback','BackgroundRecoveryRestore','StatusAcceptance')][string]$Scenario='Setup',[string]$NextSource,[string]$NextSetupDirectory,[string]$NextRuntimeDirectory,[switch]$Published,
+      [ValidateSet('Setup','Update','Rollback','EntryMaintenance','BackgroundDecline','BackgroundAccept','BackgroundRollback','BackgroundRecoveryRestore','StatusAcceptance','RepairHandoff')][string]$Scenario='Setup',[string]$NextSource,[string]$NextSetupDirectory,[string]$NextRuntimeDirectory,[switch]$Published,
       [string]$MaintenanceSource,[ValidatePattern('\A[a-f0-9]{64}\z')][string]$OldSetupSha256,[ValidatePattern('\A[a-f0-9]{64}\z')][string]$NewSetupSha256,
       [string]$CompanionDirectory,[string]$CompanionSourceCheckout,[ValidatePattern('\A[a-f0-9]{40}\z')][string]$CompanionSource,[ValidatePattern('\A\d{4}\.\d{2}\.\d{2}\.[1-9]\d{0,8}\z')][string]$CompanionVersion,
-      [ValidatePattern('\A[a-f0-9]{64}\z')][string]$CompanionSha256,[ValidatePattern('\A[a-f0-9]{64}\z')][string]$CompanionProofSha256)
+      [ValidatePattern('\A[a-f0-9]{64}\z')][string]$CompanionSha256,[ValidatePattern('\A[a-f0-9]{64}\z')][string]$CompanionProofSha256,
+      [string]$RepairDirectory,[string]$RestoreDirectory,[ValidatePattern('\A[a-f0-9]{40}\z')][string]$RepairSource,
+      [ValidatePattern('\A[a-f0-9]{64}\z')][string]$RepairSha256,[ValidatePattern('\A[a-f0-9]{64}\z')][string]$RepairProofSha256,
+      [ValidatePattern('\A[a-f0-9]{64}\z')][string]$RestoreSha256,[ValidatePattern('\A[a-f0-9]{64}\z')][string]$RestoreProofSha256)
 Set-StrictMode -Version Latest
 $ErrorActionPreference='Stop'
 $background=$Scenario -cin @('BackgroundDecline','BackgroundAccept','BackgroundRollback','BackgroundRecoveryRestore')
 $statusAcceptance=$Scenario -ceq 'StatusAcceptance'
-$workflow=if($statusAcceptance){'fabjoncela/Cs-script/.github/workflows/cafe-control-center-status-acceptance.yml@refs/heads/main'}elseif($background){'fabjoncela/Cs-script/.github/workflows/cafe-core-background-offer-acceptance.yml@refs/heads/main'}elseif($Scenario -ceq 'EntryMaintenance'){'fabjoncela/Cs-script/.github/workflows/cafe-core-entry-maintenance-acceptance.yml@refs/heads/main'}else{'fabjoncela/Cs-script/.github/workflows/cafe-core-routine-pilot.yml@refs/heads/main'}
+$repairHandoff=$Scenario -ceq 'RepairHandoff'
+$workflow=if($repairHandoff){'fabjoncela/Cs-script/.github/workflows/cafe-core-repair-handoff-smoke.yml@refs/heads/main'}elseif($statusAcceptance){'fabjoncela/Cs-script/.github/workflows/cafe-control-center-status-acceptance.yml@refs/heads/main'}elseif($background){'fabjoncela/Cs-script/.github/workflows/cafe-core-background-offer-acceptance.yml@refs/heads/main'}elseif($Scenario -ceq 'EntryMaintenance'){'fabjoncela/Cs-script/.github/workflows/cafe-core-entry-maintenance-acceptance.yml@refs/heads/main'}else{'fabjoncela/Cs-script/.github/workflows/cafe-core-routine-pilot.yml@refs/heads/main'}
 if($env:GITHUB_ACTIONS -cne 'true' -or $env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or
    $env:GITHUB_EVENT_NAME -cne 'workflow_dispatch' -or $env:GITHUB_REPOSITORY -cne 'fabjoncela/Cs-script' -or
    $env:GITHUB_REF -cne 'refs/heads/main' -or $env:GITHUB_WORKFLOW_REF -cne $workflow -or
@@ -27,6 +31,9 @@ if($statusAcceptance -and (-not $Published -or $FirstVersion -cne '2026.12.24.6'
    -not $CompanionVersion -or [version]$CompanionVersion -le [version]'2026.12.24.18' -or -not $CompanionSource -or $CompanionSource -ceq $FirstSource -or
    -not $CompanionDirectory -or -not $CompanionSourceCheckout -or -not $CompanionSha256 -or -not $CompanionProofSha256)){
     throw 'Expected exact approved companion status acceptance inputs.'
+}
+if($repairHandoff -and (-not $Published -or $FirstVersion -cne '2026.12.24.6' -or $FirstSource -cne 'd0f715540e22993ba20dcfc0cc760745d97ca7f1' -or -not $RepairSource -or -not $RepairDirectory -or -not $RestoreDirectory -or -not $RepairSha256 -or -not $RepairProofSha256 -or -not $RestoreSha256 -or -not $RestoreProofSha256)){
+    throw 'Expected exact approved repair handoff acceptance inputs.'
 }
 $id=[Security.Principal.WindowsIdentity]::GetCurrent()
 $p=[Diagnostics.Process]::GetCurrentProcess()
@@ -125,6 +132,19 @@ if($statusAcceptance){
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'Invoke-HostedCoreCompanionStatusTrial.ps1') -Destination $folder
 }
 
+if($repairHandoff){
+    foreach($item in @(@{Source=$RepairDirectory;Dir='repair';Name='Repair-Managed-Cafe-2026.12.24.6-to-2026.12.24.8.cmd';Sha=$RepairSha256;Proof=$RepairProofSha256},@{Source=$RestoreDirectory;Dir='restore';Name='Restore-Managed-Cafe-2026.12.24.6-to-2026.12.24.8.cmd';Sha=$RestoreSha256;Proof=$RestoreProofSha256})){
+        $inputDir=(Resolve-Path -LiteralPath $item.Source).ProviderPath
+        if(@([IO.Directory]::EnumerateFileSystemEntries($inputDir)).Count -ne 2){throw 'Unexpected repair handoff input inventory.'}
+        $out=Join-Path $folder $item.Dir;$null=[IO.Directory]::CreateDirectory($out)
+        foreach($spec in @(@($item.Name,$item.Sha,128KB),@('repair-companion-proof.jsonl',$item.Proof,4MB))){
+            $from=Join-Path $inputDir $spec[0];$file=Get-Item -LiteralPath $from
+            if($file.PSIsContainer -or ($file.Attributes -band [IO.FileAttributes]::ReparsePoint) -or $file.Length -lt 1 -or $file.Length -gt $spec[2] -or (Get-FileHash -LiteralPath $from).Hash.ToLowerInvariant() -cne $spec[1]){throw 'Exact repair handoff input mismatch.'}
+            Copy-Item -LiteralPath $from -Destination (Join-Path $out $spec[0])
+        }
+    }
+    Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'Invoke-HostedCoreRepairHandoffTrial.ps1') -Destination $folder
+}
 $known=@{
     'gh.exe'=@('0f91a3524706cd8dd4842ba269d972952683e5380dbf73c86330195e7a6e8cab',42445624);
     'trusted-root.jsonl'=@('5c2561eca7f9788cc64936d823f42674c793ffabd41a345ef78dfad111881940',39441)
@@ -200,6 +220,7 @@ try{
     if($Scenario -cin @('Update','Rollback') -or $background){$arg+= ' -Scenario '+ $Scenario+' -NextSource '+$NextSource+' -NextVersion '+$NextVersion}
     if($Scenario -ceq 'EntryMaintenance'){$arg+=' -Scenario EntryMaintenance -NextSource '+$NextSource+' -NextVersion '+$NextVersion+' -OldSetupSha256 '+$OldSetupSha256+' -NewSetupSha256 '+$NewSetupSha256}
     if($statusAcceptance){$arg+=' -Scenario StatusAcceptance -CompanionSource '+$CompanionSource+' -CompanionVersion '+$CompanionVersion+' -CompanionSha256 '+$CompanionSha256+' -CompanionProofSha256 '+$CompanionProofSha256}
+    if($repairHandoff){$arg+=' -Scenario RepairHandoff -RepairSource '+$RepairSource+' -RepairSha256 '+$RepairSha256+' -RepairProofSha256 '+$RepairProofSha256+' -RestoreSha256 '+$RestoreSha256+' -RestoreProofSha256 '+$RestoreProofSha256}
     if($background){$arg+= ' -OldSetupSha256 '+$OldSetupSha256+' -NewSetupSha256 '+$NewSetupSha256}
     $info=[Diagnostics.ProcessStartInfo]::new($ps,$arg)
     $info.UserName=$name
@@ -221,7 +242,7 @@ try{
         $elapsed=[Diagnostics.Stopwatch]::StartNew()
         $line=$worker.StandardOutput.ReadLineAsync()
         $traceClock=[Diagnostics.Stopwatch]::StartNew();$lastTrace=''
-        while($elapsed.Elapsed.TotalSeconds -lt $(if($Scenario -ceq 'EntryMaintenance' -or $background -or $statusAcceptance){600}else{420})){
+        while($elapsed.Elapsed.TotalSeconds -lt $(if($Scenario -ceq 'EntryMaintenance' -or $background -or $statusAcceptance -or $repairHandoff){600}else{420})){
             if($background -and $traceClock.ElapsedMilliseconds -ge 3000){
                 $traceClock.Restart()
                 $phase=Read-HostedBackgroundObserverPhase $name
@@ -251,6 +272,7 @@ try{
             elseif($Scenario -ceq 'BackgroundDecline'){'PASS: real verified background banner No kept the current UI and selection.'}
             elseif($Scenario -ceq 'BackgroundAccept'){'PASS: real verified background banner Yes opened and committed the genuine higher UI.'}
             elseif($Scenario -ceq 'BackgroundRollback'){'PASS: real background banner Yes failed its candidate launch and restored the verified prior UI.'}
+            elseif($repairHandoff){'PASS: exact repair No, Yes and Restore preserved the selected Core runtime and existing shortcut.'}
             elseif($statusAcceptance){'PASS: offline retained proof, tampered payload refusal, exact restoration and no Home state creation.'}
 
 
