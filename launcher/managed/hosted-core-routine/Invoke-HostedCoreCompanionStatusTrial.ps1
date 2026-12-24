@@ -38,19 +38,19 @@ function Invoke-HostedCoreCompanionStatusTrial {
     }
     function Digest([string]$Path){(Get-FileHash -Algorithm SHA256 -LiteralPath $Path).Hash.ToLowerInvariant()}
     function Assert-Status($Condition,[string]$Message){if(-not $Condition){throw $Message}}
-    $root=Join-Path $local 'CafeLauncher';$managed=Join-Path $root 'Managed';$home=Join-Path $root 'HomeRemote'
+    Write-Host 'PHASE: companion test disposable profile and fixture identity verified.'; $root=Join-Path $local 'CafeLauncher';$managed=Join-Path $root 'Managed';$homeDirectory=Join-Path $root 'HomeRemote'
     $entry=Join-Path $managed 'entry\cafe.bat';$state=Join-Path $managed 'github-core-state.v1'
     $runtime=Join-Path $root 'GitHubRuntimeIntake\Core\cafe-core-runtime-2026.12.24.6'
     $bat=Join-Path $runtime 'cafe.bat';$bundle=Join-Path $runtime 'cafe-core-runtime.zip';$manifest=Join-Path $runtime 'cafe-core-runtime.manifest.json'
     $proof=Join-Path $runtime 'runtime-proof.jsonl';$receipt=Join-Path $managed 'github-core-portable-redirect.v1'
     foreach($p in @($entry,$state,$bat,$bundle,$manifest,$proof,$receipt)){Assert-TestPath $p}
-    if([IO.Directory]::Exists($home) -or [IO.File]::Exists((Join-Path $managed 'github-home-active.v1'))){throw 'Unexpected Home components in disposable Core profile.'}
+    if([IO.Directory]::Exists($homeDirectory) -or [IO.File]::Exists((Join-Path $managed 'github-home-active.v1'))){throw 'Unexpected Home components in disposable Core profile.'}
     if((Digest $bundle) -cne 'baeaa8d74891d2db39c4d4534bff63fe975e31e08a98eca69c1cf3c40e638523' -or
        (Digest $manifest) -cne 'bfba5e496fa6f76fc245fce69835d5ed104a4bb1903fcd2ea89a276e431f01df' -or
        (Digest $proof) -cne 'f561b0a4d6584e127fc84833db5bc80e4419653fdb82e2701f15b293d37fa0a5'){
         throw 'Installed disposable .24.6 retained public proof differs from approved input.'
     }
-    $before=@{};foreach($p in @($entry,$state,$bat,$bundle,$manifest,$proof,$receipt)){$before[$p]=Digest $p}
+    Write-Host 'PHASE: companion test exact retained Core baseline verified.'; $before=@{};foreach($p in @($entry,$state,$bat,$bundle,$manifest,$proof,$receipt)){$before[$p]=Digest $p}
     $center=Join-Path $fixture 'companion\CafeControlCenter.ps1';$centerProof=Join-Path $fixture 'companion\control-center-proof.jsonl'
     $trust=Join-Path $local 'CafeIndependentTestVerifier';$gh=Join-Path $trust 'gh.exe';$trustedRoot=Join-Path $trust 'trusted-root.jsonl'
     $installer=Join-Path $fixture 'trusted-companion-checkout\launcher\control-center\CafeControlCenterInstall.psm1'
@@ -62,13 +62,13 @@ function Invoke-HostedCoreCompanionStatusTrial {
     }
     # Read only bytes already verified by the existing independent companion proof policy.
     # The supervisor copies only the fixed installer closure from the exact reviewed commit.
-    $m=Import-Module -Name $installer -PassThru -DisableNameChecking
+    Write-Host 'PHASE: companion test exact candidate and verifier bytes verified; checking attestation.'; $m=Import-Module -Name $installer -PassThru -DisableNameChecking
     $bytes=& $m {param($v,$s,$c,$p,$gh,$root,$pin)
         if($script:ExpectedCompanion -cne $pin){throw 'Candidate differs from reviewed companion pin.'}
         ,(Read-CenterVerifiedAsset Home $v $s $c $p $gh $root '0f91a3524706cd8dd4842ba269d972952683e5380dbf73c86330195e7a6e8cab' '5c2561eca7f9788cc64936d823f42674c793ffabd41a345ef78dfad111881940' $pin)
     } $CompanionVersion $CompanionSource $center $centerProof $gh $trustedRoot $CompanionSha256
     if($bytes -isnot [byte[]] -or $bytes.Length -lt 1 -or $bytes.Length -gt 128KB){throw 'No exact proved companion bytes returned.'}
-    . ([scriptblock]::Create([Text.UTF8Encoding]::new($false,$true).GetString($bytes))) -NoShow
+    Write-Host 'PHASE: companion test genuine attestation accepted; loading NoShow.'; . ([scriptblock]::Create([Text.UTF8Encoding]::new($false,$true).GetString($bytes))) -NoShow
     function Read-JobResult([switch]$Deep){
         $job=Start-CafeCenterStatusJob -Root $root -IncludeRetainedProof:$Deep
         if(-not $job){throw 'Status worker unavailable.'}
@@ -78,9 +78,9 @@ function Invoke-HostedCoreCompanionStatusTrial {
         if($result.Status -cne 'Checked' -or @($result.Rows).Count -ne 1 -or $result.Rows[0].Id -cne 'cafe'){throw 'Core status did not return exactly one Cafe row.'}
         return $result.Rows[0]
     }
-    $fast=Read-JobResult
+    Write-Host 'PHASE: companion test fast status observation.'; $fast=Read-JobResult
     Assert-Status ($fast.ReasonCode -ceq 'CoreEntryVerified' -and $fast.Version -ceq 'Unknown' -and $fast.VersionState -ceq 'Unavailable' -and $fast.Update -ceq 'Not checked') 'Fast observation incorrectly claims active proof/update.'
-    $deep=Read-JobResult -Deep
+    Write-Host 'PHASE: companion test deep retained runtime status.'; $deep=Read-JobResult -Deep
     Assert-Status ($deep.ReasonCode -ceq 'CoreRuntimeVerified' -and $deep.Version -ceq '2026.12.24.6' -and $deep.VersionState -ceq 'VerifiedRuntime' -and $deep.Update -ceq 'Not checked') 'Actual retained Core proof/version not reported.'
     $checked=[DateTime]::ParseExact($deep.CheckedUtc,'o',[Globalization.CultureInfo]::InvariantCulture,[Globalization.DateTimeStyles]::RoundtripKind)
     Assert-Status ((Get-CafeCenterStatusFreshness $deep $checked.Ticks) -and -not(Get-CafeCenterStatusFreshness $deep $checked.AddSeconds(16).Ticks)) 'Stale status classified as current.'
@@ -90,19 +90,19 @@ function Invoke-HostedCoreCompanionStatusTrial {
     try{
         foreach($key in 'HTTP_PROXY','HTTPS_PROXY','ALL_PROXY'){[Environment]::SetEnvironmentVariable($key,'http://127.0.0.1:9','Process')}
         [Environment]::SetEnvironmentVariable('NO_PROXY',$null,'Process')
-        $offline=Read-JobResult -Deep
+        Write-Host 'PHASE: companion test offline retained runtime status.'; $offline=Read-JobResult -Deep
         Assert-Status ($offline.ReasonCode -ceq 'CoreRuntimeVerified' -and $offline.Version -ceq '2026.12.24.6' -and $offline.Update -ceq 'Not checked') 'Retained proof unavailable with disposable process proxy blocked.'
     }finally{foreach($key in $saved.Keys){[Environment]::SetEnvironmentVariable($key,$saved[$key],'Process')}}
     # Tamper only the closed disposable runtime, then restore exact bytes and reverify. Never run tampered bytes.
     $original=[IO.File]::ReadAllBytes($bat)
     try{
-        [IO.File]::AppendAllText($bat,'fixture-tamper')
+        Write-Host 'PHASE: companion test disposable payload tamper refusal.'; [IO.File]::AppendAllText($bat,'fixture-tamper')
         $tampered=Read-JobResult -Deep
         Assert-Status ($tampered.Version -ceq 'Unknown' -and $tampered.VersionState -cne 'VerifiedRuntime') 'Tampered retained payload was shown as proved.'
     }finally{[IO.File]::WriteAllBytes($bat,$original)}
     $restored=Read-JobResult -Deep
     Assert-Status ($restored.Version -ceq '2026.12.24.6' -and $restored.VersionState -ceq 'VerifiedRuntime') 'Exact restored retained payload failed.'
     foreach($p in $before.Keys){Assert-Status ((Digest $p) -ceq $before[$p]) 'Status fixture changed the original route/proof/payload.'}
-    Assert-Status (-not [IO.Directory]::Exists($home) -and -not [IO.File]::Exists((Join-Path $managed 'github-home-active.v1'))) 'Status fixture created Home state.'
+    Assert-Status (-not [IO.Directory]::Exists($homeDirectory) -and -not [IO.File]::Exists((Join-Path $managed 'github-home-active.v1'))) 'Status fixture created Home state.'
     Write-Host 'PASS: process-offline retained proof, tampered payload refusal, exact restored proof/route, no Home state creation.'
 }
