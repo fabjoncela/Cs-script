@@ -133,3 +133,68 @@ controller/runtime/Starter transaction:
 First Home enrollment build-only artifact, future trusted Home/Starter status
 producer, independent companion activation/rollback and #9 automatic controller
 updates are deliberately separate workstreams. None is authorized by this plan.
+
+
+## Exact review snapshot (before any build)
+
+Source-only diagnostic and first-enrollment PR merges are verified:
+`05477ddc9d63457a2950c32218cb041e0192acf4`, followed by reviewed main
+`35dd0058b1d0888ef7da3a29ab6914eccfd3c4e3` (tree
+`47522896e37d9232159346d8214b4fdbeb55842b`). This is the proposed build
+source **subject to root's final live main/tag/approval recheck**; this
+documentation commit is not required in the candidate. At review the Home
+.20 tag does not exist remotely. Static source inspection (no package
+built) confirms 22 legacy controller dependency leaves + 17 current Home
+dependency leaves + entry + maintenance marker = 41; the current companion's
+41-resource bound stays unchanged. Raw BAT 998745 bytes, HomeRemote LF
+SHA-256 `fde23821bdc49842859db45813935cba1a42f50aa923461c0b6e38b8c5809756`
+present in BAT, new handoff marker and VerifiedBootGate source both present.
+
+Canonical current companion pin
+`362244c3f5ee7b4d4c5432bdcb377d335bbcbd05e4de36e88e06fefdc2fb16be`;
+source diff from independent CC .19 tag
+`efccdcd13fd01ff18df57298598c491084b3b5c3` to reviewed main for
+CafeControlCenter, install module and candidate producer is empty. Check
+actual built companion bytes/pin again, prefer the already independently
+verified .19 candidate rather than any redundant companion deployment.
+
+Frozen proof coordinates to independently reverify, not blindly trust metadata:
+
+- Home controller .17: tag source
+  `e1b31205b7c4f3648d8d0b21d524a42f2368a692`; build-only run
+  `51657264287`, controller artifact `17797587308`, archive SHA
+  `29a7c91bcc4636afa7911d42c6d1e4f7c9d685ca4b97d4442b0c48340f3114b3`
+  (retained at review; expires Dec 31 20:00:52 UTC). Unpack/verify exact
+  EXE/proof and compare independently approved actual installed controller
+  SHA, never infer from the archive SHA.
+- Retained published Home .18 runtime tag source
+  `9f46632a0b61415518f274b73a0b5c134a2ee215`; verify actual immutable
+  release manifest/ZIP/proof and exact selected slot before test.
+- Earlier .19 Home build source `a3323f66df81db23c45a3857ba7a2725e009bb72`,
+  build-only run `51666517423`, companion artifact `17801700544`, archive
+  SHA `f5ac972b430c398c91c34cdfa9f3b2cee36e57980a8fd446e3b7197c25771de3`
+  (expires Dec 31 21:05:52 UTC; review companion remains separate).
+
+Do not dispatch routine bot promotion. Manually create the exact Home .20 tag
+and dispatch the standard managed release build on that tag **only after
+root explicitly approves build-only** (not publication). Observe original
+run/attempt, fixtures, exact candidate attestation, runtime and controller
+artifact IDs/hashes, coherent companion output, and terminal skip of both
+publish-home and continue-routine. If any unexpected publication job queues,
+stop rather than activating. The future independently attested first
+enrollment build-only operator artifact is a different main-only workflow
+and proof policy; its external plan must use exact independently approved
+matching runtime/controller proof coordinates from genuine candidate and
+remain activationAuthorized:false. It is not needed to upgrade an already
+paired PC and does not authorize an installer.
+
+The existing standalone .19 Switch harness uses HomePC mode **without** a
+paired owner/controller and is insufficient to prove the controller
+replacement/rebind matrix. A separate disposable native trial must supply
+its own synthetic owner-bound DPAPI pairing, fixed local no-job response
+and exact independently verified controller/runtime closure, then exercise
+the existing protected first-switch/maintenance/CC binding transaction.
+No fake production Boot, no copying user protected data, no live ProDesk
+or game action. This genuine paired-host acceptance harness still needs
+implementation/review; its success cannot be assumed from standalone
+companion or mock journal tests.
