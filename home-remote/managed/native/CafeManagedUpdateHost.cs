@@ -23,6 +23,7 @@ namespace CafeLauncher.HomeController {
                 case "--home-sign-in": operation = "HomeSignIn"; break;
                 case "--home-starter": operation = "HomeStarter"; break;
                 case "--home-desktop": operation = "HomeDesktop"; break;
+                case "--home-status": operation = "HomeStatus"; break;
                 case "--scheduled": operation = "Scheduled"; break; // CafeManagedTaskPlan contract.
                 default: return 64;
             }
@@ -61,6 +62,48 @@ namespace CafeLauncher.HomeController {
                 catch { return 66; }
                 long resourcesMs = bootClock.ElapsedMilliseconds - preflightMs;
                 return RunVerified(files, operation, local, identity.User, bootClock, preflightMs, resourcesMs);
+            }
+        }
+
+        // Closed ASCII snapshot only. Do not forward child stderr, arbitrary
+        // JSON properties, errors, paths, identity, or any private arguments.
+        private static bool IsStatusReceipt(string value) {
+            return value != null && value.Length <= 512 &&
+                (Regex.IsMatch(value, @"\A\{""schema"":1,""status"":""(?:HomeStatusUnavailable|HomeRecoveryRequired|HomeRouteChanged|HomeStateChanged)""\}\z") ||
+                 Regex.IsMatch(value, @"\A\{""schema"":1,""status"":""HomeRuntimeVerified"",""version"":""[0-9]{4}\.[0-9]{2}\.[0-9]{2}\.[1-9][0-9]{0,8}"",""agentDigest"":""[a-f0-9]{64}"",""launcherDigest"":""[a-f0-9]{64}"",""controllerDigest"":""[a-f0-9]{64}""\}\z"));
+        }
+
+        private static int ReadStatusChild(Process child) {
+            var clock = Stopwatch.StartNew();
+            var output = new System.Text.StringBuilder(513);
+            char[] buffer = new char[513];
+            try {
+                child.ErrorDataReceived += (sender, args) => { }; // discard only
+                child.BeginErrorReadLine();
+                while (output.Length <= 512) {
+                    int remaining = 513 - output.Length;
+                    var read = child.StandardOutput.ReadAsync(buffer, 0, remaining);
+                    int delay = 10000 - (int)clock.ElapsedMilliseconds;
+                    if (delay <= 0 || !read.Wait(delay)) return 75;
+                    int count = read.Result;
+                    if (count == 0) break;
+                    output.Append(buffer, 0, count);
+                }
+                int left = 10000 - (int)clock.ElapsedMilliseconds;
+                if (left <= 0 || !child.WaitForExit(left) || child.ExitCode != 0) return 75;
+                string receipt = output.ToString();
+                if (receipt.EndsWith("\r\n", StringComparison.Ordinal)) receipt = receipt.Substring(0, receipt.Length - 2);
+                else if (receipt.EndsWith("\n", StringComparison.Ordinal)) receipt = receipt.Substring(0, receipt.Length - 1);
+                if (!IsStatusReceipt(receipt)) return 75;
+                // This path is useful only to a capturing local caller. No
+                // on-disk result or dashboard command is created.
+                Console.Out.WriteLine(receipt);
+                return 0;
+            } catch { return 75; }
+            finally {
+                // A timed-out read-only child is this exact newly spawned
+                // process, never the independently running Home Agent.
+                try { if (!child.HasExited) { child.Kill(); child.WaitForExit(1000); } } catch { }
             }
         }
 
@@ -177,6 +220,7 @@ namespace CafeLauncher.HomeController {
                     "\" -Operation " + operation);
                 start.UseShellExecute = false;
                 start.CreateNoWindow = true;
+                if (operation == "HomeStatus") { start.RedirectStandardOutput = true; start.RedirectStandardError = true; }
                 start.WorkingDirectory = stage;
                 StringDictionary environment = start.EnvironmentVariables;
                 var remove = new List<string>();
@@ -197,6 +241,7 @@ namespace CafeLauncher.HomeController {
                 }
                 using (Process child = Process.Start(start)) {
                     if (child == null) return 70;
+                    if (operation == "HomeStatus") return ReadStatusChild(child);
                     child.WaitForExit();
                     return child.ExitCode;
                 }

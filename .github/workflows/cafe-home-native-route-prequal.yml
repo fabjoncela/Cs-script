@@ -1,0 +1,38 @@
+name: Home actual disposable native route prequalification
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/cafe-home-native-route-prequal.yml'
+      - 'launcher/managed/hosted-home-route/**'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  fixture:
+    if: github.repository == 'fabjoncela/Cs-script' && github.event_name == 'pull_request'
+    runs-on: windows-2025
+    timeout-minutes: 4
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Closed host and native parameter constraints
+        shell: powershell
+        run: |
+          $ErrorActionPreference='Stop'
+          & ./launcher/managed/hosted-home-route/Test-HostedHomeRouteSource.ps1
+  standard-user:
+    if: github.repository == 'fabjoncela/Cs-script' && github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
+    runs-on: windows-2025
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Actual disposable native route
+        env:
+          CAFE_HOSTED_TEST_INSTALL_APPROVED: 'true'
+        shell: powershell
+        run: |
+          $ErrorActionPreference='Stop'
+          & ./launcher/managed/hosted-home-route/Test-HostedHomeRoute.ps1

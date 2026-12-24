@@ -17,4 +17,18 @@ $cmd=@($ast.FindAll({param($n)$n -is [Management.Automation.Language.CommandAst]
 if($cmd -contains 'Start-Process' -or $cmd -contains 'Invoke-WebRequest' -or $cmd -contains 'Register-ScheduledTask' -or $cmd -contains 'Set-Content'){throw 'Mutating status producer.'}
 foreach($required in @('Read-CafeGithubHomeBootReceipt','Read-CafeGitHubHomeDesktopSelection','Open-CafePublishedGitHubRuntimeSlot','Open-CafeStarterUpdateEnrollment','Open-CafeCommittedStarterRuntimeSlot','Read-CafeStarterHeartbeat')){if($required -notin $cmd){throw ('Missing exact existing proof route '+$required)}}
 $raw=$ast.Extent.Text;if($raw.Contains("'OpenOrCreate'") -or $raw.Contains('starter-scoped.v1')){throw 'Status may not create state or inspect scoped credential.'}
+# Native PS5.1 closed projection positive from inert proof-result shape only.
+# This is a contract fixture, not a claim that a real Home route was proved.
+$expected='c'*64
+$sample=[pscustomobject][ordered]@{Status='HomeRuntimeVerified';Version='2026.12.24.19';AgentDigest=('a'*64);LauncherDigest=('b'*64);ControllerDigest=$expected}
+$raw=ConvertTo-CafeHomeControllerStatusReceipt $sample $expected
+$decoded=$raw|ConvertFrom-Json
+if($decoded.schema -ne 1 -or $decoded.status -cne 'HomeRuntimeVerified' -or $decoded.version -cne $sample.Version -or $decoded.controllerDigest -cne $expected -or @($decoded.PSObject.Properties).Count -ne 6){throw 'Closed native positive projection mismatch.'}
+$unavailable='{"schema":1,"status":"HomeStatusUnavailable"}'
+Assert-Equal (ConvertTo-CafeHomeControllerStatusReceipt $sample ('d'*64)) $unavailable 'unbound controller'
+$sample.Version='unverified';Assert-Equal (ConvertTo-CafeHomeControllerStatusReceipt $sample $expected) $unavailable 'false semantic version rejected'
+$sample.Version='2026.12.24.19';$sample|Add-Member NoteProperty Private 'not-public';Assert-Equal (ConvertTo-CafeHomeControllerStatusReceipt $sample $expected) $unavailable 'unexpected private property rejected'
+Assert-Equal (ConvertTo-CafeHomeControllerStatusReceipt 'arbitrary private error' $expected) $unavailable 'closed negative result only'
+Assert-Equal (ConvertTo-CafeHomeControllerStatusReceipt 'HomeRecoveryRequired' $expected) '{"schema":1,"status":"HomeRecoveryRequired"}' 'precise recovery result'
+'PASS: native exact bounded status projection, mismatched proof/controller/version and extra property refused.'
 'PASS: unowned and pending Home status gates; exact existing retained and Starter heartbeat proof path; no live mutation, no claimed positive native verification.'
