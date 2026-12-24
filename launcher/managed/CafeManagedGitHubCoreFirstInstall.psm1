@@ -399,11 +399,94 @@ function Invoke-CoreDesktopSelection($Context,$Policy,[scriptblock]$Open,[script
     }
 }
 
-function Invoke-CoreLauncherChild($Slot,[string]$WindowLock,$Manual=$null) {
+function Start-CoreBackgroundStage($Policy,[string]$Floor) {
+    # Reuse the independently installed entry modules, holding their exact
+    # files while a separate runspace imports them. No active route writes:
+    # this is the existing verified, unactivated Core intake only.
+    $entry=[IO.Path]::GetFullPath((Join-Path $PSScriptRoot '../..'))
+    $leases=[Collections.Generic.List[IO.FileStream]]::new()
+    $worker=$null
+    try{
+        foreach($name in $script:CoreEntryFiles){
+            $p=Join-Path $entry $name
+            & $script:Core {param($p) Assert-CafeManagedPath $p} $p
+            $leases.Add([IO.FileStream]::new($p,'Open','Read','Read'))
+        }
+        if(Test-Path -LiteralPath (Join-Path $entry 'home-remote/managed/CafeManagedGitHubStarterLegacyFence.psm1')){throw 'Unexpected Core entry dependency.'}
+        return New-CoreBackgroundStageWorker $script:Runtime.Path $Policy $Floor $leases
+    }catch{
+        foreach($s in $leases){$s.Dispose()}
+        return $null
+    }
+}
+function New-CoreBackgroundStageWorker([string]$ModulePath,$Policy,[string]$Floor,$Leases){
+    $worker=$null
+    try{
+        $worker=[PowerShell]::Create()
+        $null=$worker.AddScript({
+            param($modulePath,$floor,$p)
+            $ErrorActionPreference='Stop'
+            $slot=$null
+            try{
+                Import-Module (Join-Path $PSHOME 'Modules\Microsoft.PowerShell.Security\Microsoft.PowerShell.Security.psd1') -ErrorAction Stop
+                Import-Module -Name $modulePath -DisableNameChecking -ErrorAction Stop
+                $slot=Save-CafeGitHubCoreUpdateCandidate -HighWaterVersion $floor -VerifierPath $p.VerifierPath -TrustedRootPath $p.TrustedRootPath -IndependentVerifierSha256 $p.IndependentVerifierSha256 -IndependentRootSha256 $p.IndependentRootSha256
+                if($slot -is [string]){
+                    if($slot -ceq 'UpToDate'){return [pscustomobject]@{Status='UpToDate'}}
+                }elseif($slot -and $slot.Status -ceq 'RetainedProofVerifiedHeld' -and $slot.Family -ceq 'Core'){
+                    return [pscustomobject]@{Status='Available';Version=$slot.Version;Source=$slot.SourceSha;LauncherSha256=$slot.LauncherSha256}
+                }
+                [pscustomobject]@{Status='Unavailable'}
+            }catch{[pscustomobject]@{Status='Unavailable'}}
+            finally{if($slot -and $slot -isnot [string] -and $slot.PSObject.Methods['Dispose']){$slot.Dispose()}}
+        }.ToString()).AddArgument($ModulePath).AddArgument($Floor).AddArgument($Policy)
+        $async=$worker.BeginInvoke()
+        return @{Worker=$worker;Async=$async;Leases=$Leases}
+    }catch{
+        if($worker){$worker.Dispose()}
+        foreach($s in $Leases){$s.Dispose()}
+        return $null
+    }
+}
+function Stop-CoreBackgroundStage($Work){
+    if(-not $Work){return}
+    try{if(-not $Work.Async.IsCompleted){$Work.Worker.Stop()}}catch{}
+    finally{try{$Work.Worker.Dispose()}finally{foreach($s in $Work.Leases){$s.Dispose()}}}
+}
+function Read-CoreBackgroundStage($Work){
+    if(-not $Work){return [pscustomobject]@{Status='Unavailable'}}
+    if(-not $Work.Async.IsCompleted){return [pscustomobject]@{Status='Checking'}}
+    try{
+        $rows=@($Work.Worker.EndInvoke($Work.Async))
+        if($rows.Count -eq 1){return $rows[0]}
+    }catch{}
+    return [pscustomobject]@{Status='Unavailable'}
+}
+function Open-CoreAcceptedBackgroundCandidate($Approved,$Policy,[string]$Floor,[scriptblock]$Open){
+    $candidate=$null;$success=$false
+    try{
+        $candidate=& $Open $Policy $Approved.Version $Approved.Source
+        if(-not $candidate -or $candidate.Status -cne 'RetainedProofVerifiedHeld' -or $candidate.Family -cne 'Core' -or
+           $candidate.Version -cne $Approved.Version -or $candidate.SourceSha -cne $Approved.Source -or
+           $candidate.LauncherSha256 -cne $Approved.LauncherSha256 -or
+           (Get-CoreVersion $candidate.Version) -le (Get-CoreVersion $Floor)){throw 'The approved background candidate no longer matches.'}
+        $success=$true
+        return $candidate
+    }finally{if(-not $success -and $candidate -and $candidate.PSObject.Methods['Dispose']){$candidate.Dispose()}}
+}
+
+function Invoke-CoreLauncherChild($Slot,[string]$WindowLock,$Manual=$null,$Background=$null) {
     # The caller keeps the exact slot/proof handles open through the child.
     # A clean child exit is required before promoting a candidate; its process
     # cannot leave partially loaded GUI types in the fallback's new process.
     $null=Get-CoreLauncherScript $Slot
+    $pipe=$null;$pipeHandle=''
+    if($Background -and $Manual -and $Manual.Allowed){
+        try{
+            $pipe=[IO.Pipes.AnonymousPipeServerStream]::new([IO.Pipes.PipeDirection]::Out,[IO.HandleInheritability]::Inheritable)
+            $pipeHandle=$pipe.GetClientHandleAsString()
+        }catch{if($pipe){$pipe.Dispose()};$pipe=$null}
+    }
     $runner=@'
 $ErrorActionPreference='Stop'
 $lease=$null
@@ -438,6 +521,17 @@ try{
         $env:CAFE_SCRIPT=$path
         $script:CafeCoreManualUpdateRequested=$false
         $script:CafeCoreVerifiedUpdateContext=@{File=$file;Lease=$lease;Path=$path;Lock=$lock;Allowed=__MANUAL_ALLOWED__}
+        $script:CafeCoreBackgroundAccepted=$false
+        $script:CafeCoreBackgroundOffer=$null
+        $script:CafeCoreBackgroundReader=$null
+        $script:CafeCoreBackgroundRead=$null
+        if('__BACKGROUND_PIPE__' -cmatch '\A[0-9]+\z'){
+            try{
+                $incoming=[IO.Pipes.AnonymousPipeClientStream]::new([IO.Pipes.PipeDirection]::In,'__BACKGROUND_PIPE__')
+                $script:CafeCoreBackgroundReader=[IO.StreamReader]::new($incoming,[Text.UTF8Encoding]::new($false,$true))
+                $script:CafeCoreBackgroundRead=$script:CafeCoreBackgroundReader.ReadLineAsync()
+            }catch{}
+        }
         function Request-CafeGitHubCoreUpdateNow {
             $c=$script:CafeCoreVerifiedUpdateContext
             if(-not $c.Allowed -or -not $c.File.CanRead -or $c.File.CanWrite -or $c.File.Name -ine $c.Path -or
@@ -447,12 +541,59 @@ try{
             $script:CafeCoreManualUpdateRequested=$true
             return $true
         }
+        function Get-CafeGitHubCoreBackgroundUpdateOffer {
+            if($script:CafeCoreBackgroundOffer){return $script:CafeCoreBackgroundOffer}
+            if(-not $script:CafeCoreBackgroundRead){return [pscustomobject]@{Status='Unavailable'}}
+            if(-not $script:CafeCoreBackgroundRead.IsCompleted){return [pscustomobject]@{Status='Checking'}}
+            $line=$null
+            try{$line=$script:CafeCoreBackgroundRead.GetAwaiter().GetResult()}catch{}
+            if($line -cmatch '\AAvailable\|([0-9]{4}\.[0-9]{2}\.[0-9]{2}\.[1-9][0-9]{0,8})\|([a-f0-9]{40})\z'){
+                $script:CafeCoreBackgroundOffer=[pscustomobject]@{Status='Available';Version=$Matches[1];Source=$Matches[2]}
+            }else{
+                $script:CafeCoreBackgroundOffer=[pscustomobject]@{Status=$(if($line -ceq 'UpToDate'){'UpToDate'}else{'Unavailable'})}
+            }
+            return $script:CafeCoreBackgroundOffer
+        }
+        function Request-CafeGitHubCoreBackgroundUpdate([string]$Version,[string]$Source) {
+            $offer=Get-CafeGitHubCoreBackgroundUpdateOffer
+            if($offer.Status -cne 'Available' -or $offer.Version -cne $Version -or $offer.Source -cne $Source -or
+               (Request-CafeGitHubCoreUpdateNow) -ne $true){return $false}
+            $script:CafeCoreBackgroundAccepted=$true
+            return $true
+        }
+        function Start-CafeGitHubCoreBackgroundUpdateBanner($Window,$Subtitle) {
+            if(-not $script:CafeCoreBackgroundRead -or -not $Window -or $Window.IsDisposed -or -not $Subtitle){return}
+            $getOffer=Get-Command Get-CafeGitHubCoreBackgroundUpdateOffer -CommandType Function
+            $acceptOffer=Get-Command Request-CafeGitHubCoreBackgroundUpdate -CommandType Function
+            $timer=New-Object Windows.Forms.Timer
+            $timer.Interval=250
+            $timer.Add_Tick({
+                try{
+                    if($Window.IsDisposed){$timer.Stop();return}
+                    $offer=& $getOffer
+                    if($offer.Status -ceq 'Checking'){return}
+                    $timer.Stop()
+                    if($offer.Status -cne 'Available'){return}
+                    $Subtitle.Text='Verified Cafe update '+$offer.Version+' available - click to update'
+                    $Subtitle.Cursor=[Windows.Forms.Cursors]::Hand
+                    $Subtitle.Add_Click({
+                        if($Window.IsDisposed -or (Get-Process -Name cs2 -ErrorAction SilentlyContinue)){return}
+                        $msg='Update managed Cafe to '+$offer.Version+'? Cafe will close and reopen. Choose No to keep the current copy.'
+                        if([Windows.Forms.MessageBox]::Show($Window,$msg,'Verified Cafe Update','YesNo','Question','Button2') -ne 'Yes'){return}
+                        if((& $acceptOffer $offer.Version $offer.Source) -eq $true){$Window.Close()}
+                    }.GetNewClosure())
+                }catch{$timer.Stop()}
+            }.GetNewClosure())
+            $Window.Add_FormClosed({$timer.Stop();$timer.Dispose()}.GetNewClosure())
+            $timer.Start()
+        }
         # Match the portable and existing managed desktop scope after byte
         # verification. WinForms GetNewClosure handlers must be able to
         # resolve helpers defined by the payload in this child script scope.
         $code=$lines[($i+1)..($lines.Length-1)] -join ([string][char]13+[char]10)
         $null=Invoke-Expression $code
-    }finally{$file.Dispose()}
+    }finally{if($script:CafeCoreBackgroundReader){$script:CafeCoreBackgroundReader.Dispose()};$file.Dispose()}
+    if($script:CafeCoreBackgroundAccepted){exit 43}
     if($script:CafeCoreManualUpdateRequested){exit 42}
     exit 0
 }catch{exit 31}finally{if($lease){$lease.Dispose()}}
@@ -460,6 +601,7 @@ try{
     $runner=$runner.Replace('__CAFE_PAYLOAD__',$Slot.LauncherPath.Replace("'","''")).Replace('__WINDOW_LOCK__',$WindowLock.Replace("'","''"))
     $runner=$runner.Replace('__PAYLOAD_SHA__',$Slot.LauncherSha256)
     $runner=$runner.Replace('__MANUAL_ALLOWED__',$(if($Manual -and $Manual.Allowed){'$true'}else{'$false'}))
+    $runner=$runner.Replace('__BACKGROUND_PIPE__',$pipeHandle)
     $info=[Diagnostics.ProcessStartInfo]::new()
     $info.FileName=Join-Path ([Environment]::SystemDirectory) 'WindowsPowerShell\v1.0\powershell.exe'
     $info.Arguments='-NoLogo -NoProfile -NonInteractive -STA -EncodedCommand '+[Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($runner))
@@ -469,20 +611,73 @@ try{
     foreach($key in @($info.EnvironmentVariables.Keys)){
         if($key -match '\ACAFE_'){$info.EnvironmentVariables.Remove($key)}
     }
-    $child=[Diagnostics.Process]::Start($info)
-    if(-not $child){return $false}
+    $child=$null;$work=$null;$candidate=$null;$sent=$false
     try{
-        $child.WaitForExit()
+        $child=[Diagnostics.Process]::Start($info)
+        if(-not $child){return $false}
+        if($pipe){
+            $pipe.DisposeLocalCopyOfClientHandle()
+            $idleClock=[Diagnostics.Stopwatch]::StartNew()
+            try{if(-not $Background.ContainsKey('Idle') -or (& $Background.Idle) -eq $true){$work=& $Background.Start}}catch{}
+            while(-not $child.WaitForExit(100)){
+                if($sent){continue}
+                if($work -and $Background.ContainsKey('Idle') -and $idleClock.ElapsedMilliseconds -ge 500){
+                    $idleClock.Restart()
+                    $stillIdle=$false
+                    try{$stillIdle=((& $Background.Idle) -eq $true)}catch{}
+                    if(-not $stillIdle){
+                        try{& $Background.Stop $work}catch{}
+                        $work=$null
+                    }
+                }
+                $answer=$null
+                try{$answer=& $Background.Poll $work}catch{}
+                if($answer -and $answer.Status -ceq 'Checking'){continue}
+                $line='Unavailable'
+                if($answer -and $answer.Status -ceq 'UpToDate'){$line='UpToDate'}
+                elseif($answer -and $answer.Status -ceq 'Available' -and
+                       $answer.Version -cmatch '\A[0-9]{4}\.[0-9]{2}\.[0-9]{2}\.[1-9][0-9]{0,8}\z' -and
+                       $answer.Source -cmatch '\A[a-f0-9]{40}\z' -and $answer.LauncherSha256 -cmatch '\A[a-f0-9]{64}\z'){
+                    # Reopen with the parent verifier, and hold this exact
+                    # candidate until the verified current window exits.
+                    try{
+                        $candidate=& $Background.Open $answer.Version $answer.Source
+                        if($candidate -and $candidate.Status -ceq 'RetainedProofVerifiedHeld' -and $candidate.Family -ceq 'Core' -and
+                           $candidate.Version -ceq $answer.Version -and $candidate.SourceSha -ceq $answer.Source -and
+                           $candidate.LauncherSha256 -ceq $answer.LauncherSha256){
+                            $line='Available|'+$candidate.Version+'|'+$candidate.SourceSha
+                        }
+                    }catch{}
+                }
+                try{
+                    $writer=[IO.StreamWriter]::new($pipe,[Text.UTF8Encoding]::new($false))
+                    try{$writer.WriteLine($line);$writer.Flush();$sent=$true}finally{$writer.Dispose()}
+                }catch{$sent=$true;$line='Unavailable'}
+                if($line -notlike 'Available|*' -and $candidate){$candidate.Dispose();$candidate=$null}
+            }
+        }else{$child.WaitForExit()}
+        if($child.ExitCode -eq 43 -and $candidate -and $sent -and $Manual -and $Manual.Allowed){
+            $Manual.Accepted=@{Version=$candidate.Version;Source=$candidate.SourceSha;LauncherSha256=$candidate.LauncherSha256}
+            $Manual.Requested=$true
+            return $true
+        }
         if($child.ExitCode -eq 42 -and $Manual -and $Manual.Allowed){$Manual.Requested=$true;return $true}
         return ($child.ExitCode -eq 0)
     }
-    finally{$child.Dispose()}
+    finally{
+        if($pipe){$pipe.Dispose()}
+        if($work){try{& $Background.Stop $work}catch{}}
+        if($candidate){$candidate.Dispose()}
+        if($child){$child.Dispose()}
+    }
 }
 function Invoke-CoreManualRecheckLoop([scriptblock]$Cycle,[scriptblock]$Idle){
-    $manual=@{Allowed=$true;Requested=$false;Repeat=$false;Result='';Remaining=3}
+    $manual=@{Allowed=$true;Requested=$false;Repeat=$false;Result='';Remaining=3;Accepted=$null;ConsentVersion='';BackgroundFloor=''}
     do{
         $manual.Requested=$false
         $manual.Result=''
+        $manual.ConsentVersion=''
+        $manual.BackgroundFloor=''
         $manual.Allowed=($manual.Remaining -gt 0)
         & $Cycle $manual
         if(-not $manual.Requested -or -not $manual.Allowed -or (& $Idle) -ne $true){break}
@@ -526,12 +721,27 @@ function Start-CafeGitHubCoreDesktop {
         } {
             param($policy,$floor)
             try{
+                if(-not $manual.Repeat){
+                    # Start the exact retained current UI first. Candidate
+                    # discovery/proof belongs to the optional background path.
+                    $manual.BackgroundFloor=$floor
+                    return 'UpToDate'
+                }
+                if($manual.Accepted){
+                    $approved=$manual.Accepted
+                    $manual.Accepted=$null
+                    $candidate=Open-CoreAcceptedBackgroundCandidate $approved $policy $floor {param($p,$v,$source) Open-CoreDesktopSlot $p $v $source}
+                    $manual.ConsentVersion=$candidate.Version
+                    $manual.Result='Available'
+                    return $candidate
+                }
                 $candidate=Save-CafeGitHubCoreUpdateCandidate -HighWaterVersion $floor -VerifierPath $policy.VerifierPath -TrustedRootPath $policy.TrustedRootPath -IndependentVerifierSha256 $policy.IndependentVerifierSha256 -IndependentRootSha256 $policy.IndependentRootSha256
                 $manual.Result=if($candidate -is [string] -and $candidate -ceq 'UpToDate'){'NoNewer'}elseif($candidate -and $candidate -isnot [string]){'Available'}else{'Unavailable'}
                 return $candidate
             }catch{$manual.Result='Unavailable';throw}
         } {
             param($old,$next)
+            if($manual.ConsentVersion -ceq $next){$manual.ConsentVersion='';return $true}
             Add-Type -AssemblyName System.Windows.Forms
             $answer=[Windows.Forms.MessageBox]::Show(("Update managed Cafe from {0} to {1} and open it? Choose No to open the current copy." -f $old,$next),
                 'Verified Cafe Update',[Windows.Forms.MessageBoxButtons]::YesNo,[Windows.Forms.MessageBoxIcon]::Question,
@@ -547,7 +757,23 @@ function Start-CafeGitHubCoreDesktop {
                 $manual.Result=''
                 [void][Windows.Forms.MessageBox]::Show($message,'Managed Cafe update')
             }
-            Invoke-CoreLauncherChild $selected $windowLock $manual
+            $background=$null
+            if(-not $manual.Repeat -and $manual.BackgroundFloor -and $manual.Allowed){
+                $background=@{
+                    Start={Start-CoreBackgroundStage $policy $manual.BackgroundFloor}
+                    Poll={param($work) Read-CoreBackgroundStage $work}
+                    Open={param($v,$source)
+                        if((Get-CoreVersion $v) -le (Get-CoreVersion $manual.BackgroundFloor)){throw 'Background candidate is no longer above the trusted floor.'}
+                        Open-CoreDesktopSlot $policy $v $source
+                    }
+                    Stop={param($work) Stop-CoreBackgroundStage $work}
+                    Idle={
+                        Assert-CoreMode $account.Parent
+                        return (-not [bool](Get-Process -Name cs2 -ErrorAction SilentlyContinue))
+                    }
+                }
+            }
+            Invoke-CoreLauncherChild $selected $windowLock $manual $background
             } {
                 Assert-CoreMode $account.Parent
                 return (-not [bool](Get-Process -Name cs2 -ErrorAction SilentlyContinue))

@@ -15599,5 +15599,6 @@ $form.Add_Shown({
     Complete-CafeTimingOperation -Id $script:DashboardConstructionTimingId -Outcome 'Success'
     $script:BackendRetryTimer.Start()
 })
+if(Test-Path Function:Start-CafeGitHubCoreBackgroundUpdateBanner){$form.Add_Shown({Start-CafeGitHubCoreBackgroundUpdateBanner $form $subtitle})}
 Complete-CafeTimingOperation -Id $script:DashboardFinalizationTimingId -Outcome 'Success'
 [void]$form.ShowDialog()
