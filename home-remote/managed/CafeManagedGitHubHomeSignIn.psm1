@@ -1998,15 +1998,34 @@ function Request-CafeGitHubHomeUpdateNow {
         $setup+=([Environment]::NewLine+'function Open-CafeGitHubHomeManualUpdateSignal {'+$open.Definition+'}')
         $null=$power.AddScript($setup,$false)
         $null=$power.Invoke()
-        if($power.HadErrors){throw 'Verified settings bridge initialization failed.'}
+        if($power.HadErrors -or $power.Streams.Error.Count -gt 0 -or $power.InvocationStateInfo.State -ne [Management.Automation.PSInvocationState]::Completed){throw 'Verified settings bridge initialization failed.'}
         $power.Commands.Clear()
         $null=$power.AddScript($Payload,$false)
         if($StartupTiming){
             Add-CafeHomeDesktopStartupStage $StartupTiming 'RunspaceSetup'
             Write-CafeHomeDesktopStartupTiming $TimingContext $StartupTiming 'PayloadDispatch'
         }
+        # A handled/suppressed PowerShell error can set HadErrors without
+        # emitting any ErrorRecord. Never index an empty error stream.
+        $priorTimingType='CafeTimingTrace' -as [type]
         $null=$power.Invoke()
-        if($power.HadErrors){throw $power.Streams.Error[0]}
+        if($power.Streams.Error.Count -gt 0){throw $power.Streams.Error[0]}
+        if($power.InvocationStateInfo.State -ne [Management.Automation.PSInvocationState]::Completed){
+            if($power.InvocationStateInfo.Reason){throw $power.InvocationStateInfo.Reason}
+            throw 'Verified desktop pipeline did not complete.'
+        }
+        if($power.HadErrors){
+            # This exception-to-success path is restricted to a real fresh
+            # dashboard that reached its own Shown/first-paint milestone in
+            # this controller process. A stale type, missing form, or an
+            # early return cannot excuse missing error details.
+            $timingType='CafeTimingTrace' -as [type]
+            $window=$runspace.SessionStateProxy.GetVariable('form')
+            $ready=if($timingType -and -not $priorTimingType){$timingType.GetProperty('DashboardReadyMs').GetValue($null,$null)}else{$null}
+            if($window -isnot [Windows.Forms.Form] -or $null -eq $ready -or $ready -lt 0){
+                throw 'Verified desktop reported handled errors without a fresh window-entry witness.'
+            }
+        }
         return 'Closed'
     }finally{
         if($power){$power.Dispose()}

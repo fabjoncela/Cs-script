@@ -573,6 +573,57 @@ function Call-Home($Origin,$Token,$Route,$Payload){
                $env:CAFE_SCRIPT -cne $savedScript -or $env:CAFE_MANAGED_LAUNCH -cne $savedManaged){
                 throw 'Verified desktop did not preserve its held leases or restore its environment.'
             }
+            # Handled PowerShell errors leave HadErrors set even when the
+            # stream is empty and the invocation completed. The same native
+            # verified runspace must not turn a normal window close into an
+            # ArgumentOutOfRangeException by indexing the empty collection.
+            $raw=[PowerShell]::Create()
+            try{
+                $null=$raw.AddScript('try{throw "fixture-caught"}catch{};Write-Error "fixture-suppressed" -ErrorAction SilentlyContinue')
+                $null=$raw.Invoke()
+                if(-not $raw.HadErrors -or $raw.Streams.Error.Count -ne 0 -or $raw.InvocationStateInfo.State -ne [Management.Automation.PSInvocationState]::Completed){
+                    throw 'Expected native handled-error/empty-stream condition was not reproduced.'
+                }
+            }finally{$raw.Dispose()}
+            $noWindow='try{throw "fixture-caught"}catch{};Write-Error "fixture-suppressed" -ErrorAction SilentlyContinue'
+            $rejected=$false
+            try{$null=Invoke-CafeVerifiedDesktopRunspace $noWindow $heldLauncher $fakeLauncher $heldDesktop $fakeLease @{PairTag=('c'*64);Origin='inert'}}
+            catch{$rejected=$_.Exception.Message -match 'without a fresh window-entry witness' -and $_.Exception -isnot [ArgumentOutOfRangeException]}
+            if(-not $rejected){throw 'Handled error with no real window-entry witness was accepted or misdiagnosed.'}
+            # Reuse the real launcher timing type and actual Shown marker,
+            # not a fake readiness property or an external test callback.
+            $stock=[IO.File]::ReadAllText([IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..\..\cafe.bat')))
+            $typeCode=[regex]::Match($stock,"(?s)Add-Type -Language CSharp -TypeDefinition @'\r?\n.*?\r?\n'@")
+            if(-not $typeCode.Success -or $typeCode.Value -notmatch 'class CafeTimingTrace'){throw 'Actual dashboard timing type not found.'}
+            $closeBody={
+                try{throw 'fixture-caught'}catch{}
+                Write-Error 'fixture-suppressed' -ErrorAction SilentlyContinue
+                $form=[Windows.Forms.Form]::new()
+                # Actual native ShowDialog/Shown/Close, fully transparent and
+                # offscreen; no Cafe actions or real user-visible window.
+                $form.ShowInTaskbar=$false
+                $form.StartPosition=[Windows.Forms.FormStartPosition]::Manual
+                $form.Location=[Drawing.Point]::new(-20000,-20000)
+                $form.Opacity=0
+                $form.Add_Shown({[CafeTimingTrace]::MarkDashboardReady();$form.Close()})
+                [void]$form.ShowDialog()
+                $form.Dispose()
+            }
+            $closePayload='Add-Type -AssemblyName System.Windows.Forms,System.Drawing'+[Environment]::NewLine+$typeCode.Value+[Environment]::NewLine+$closeBody.ToString()
+            if((Invoke-CafeVerifiedDesktopRunspace $closePayload $heldLauncher $fakeLauncher $heldDesktop $fakeLease @{PairTag=('c'*64);Origin='inert'}) -cne 'Closed'){
+                throw 'A real shown/closed verified window with only handled errors was rejected.'
+            }
+            foreach($failurePayload in @('Write-Error "fixture-unhandled" -ErrorAction Continue','throw "fixture-terminating"')){
+                $rejected=$false
+                try{$null=Invoke-CafeVerifiedDesktopRunspace $failurePayload $heldLauncher $fakeLauncher $heldDesktop $fakeLease @{PairTag=('c'*64);Origin='inert'}}
+                catch{$rejected=$_.Exception.Message -match 'fixture-(unhandled|terminating)' -and $_.Exception -isnot [ArgumentOutOfRangeException]}
+                if(-not $rejected){throw 'A genuine error was lost or replaced with an empty-stream exception.'}
+            }
+            $stalePayload='Add-Type -AssemblyName System.Windows.Forms; $form=[Windows.Forms.Form]::new(); $form.Dispose(); '+$noWindow
+            $rejected=$false
+            try{$null=Invoke-CafeVerifiedDesktopRunspace $stalePayload $heldLauncher $fakeLauncher $heldDesktop $fakeLease @{PairTag=('c'*64);Origin='inert'}}
+            catch{$rejected=$_.Exception.Message -match 'without a fresh window-entry witness'}
+            if(-not $rejected){throw 'A stale timing type from a previous invocation was accepted as a new window.'}
             # Real owner-protected, session-local event with unique fixture
             # identity. It neither touches a paired PC nor queues any work.
             $identity=[Security.Principal.WindowsIdentity]::GetCurrent()
