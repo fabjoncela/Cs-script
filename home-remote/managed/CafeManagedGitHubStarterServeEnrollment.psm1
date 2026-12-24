@@ -59,4 +59,58 @@ function Request-CafeManagedStarterEnrollmentByServe($Authority,[Security.Secure
     $send=& $legacy {Get-Command Send-CafeStarterControlExchange}
     return Invoke-CafeManagedStarterServeExchange $Authority.Origin $Authority.Owner $Pairing $FreshPair $send -RetireUnclaimed:$RetireUnclaimed
 }
+
+function Invoke-CafeManagedStarterRetirementExchange([string]$Origin,[Security.SecureString]$Pairing,[Security.SecureString]$Scoped,
+    [string]$Digest,[scriptblock]$FreshPair,[scriptblock]$Send){
+    $requestBytes=$null;$reply=$null
+    try{
+        if(-not $Pairing -or -not $Pairing.IsReadOnly() -or $Pairing.Length -ne 43 -or
+           -not $Scoped -or -not $Scoped.IsReadOnly() -or $Scoped.Length -ne 43 -or
+           $Digest -cnotmatch '\A[a-f0-9]{64}\z' -or -not (& $FreshPair)){return}
+        $legacy=$script:Legacy
+        $allowed=& $legacy {param($x) Get-CafeStarterControlExchange Enroll $x} $Origin
+        $nonce=[guid]::NewGuid().ToString('N')+[guid]::NewGuid().ToString('N')
+        $timer=[Diagnostics.Stopwatch]::StartNew()
+        $makeBody={
+            param($prefix)
+            $ptr=[Runtime.InteropServices.Marshal]::SecureStringToBSTR($Scoped)
+            try{
+                $literal=[Runtime.InteropServices.Marshal]::PtrToStringBSTR($ptr)
+                if($literal -cnotmatch '\A[A-Za-z0-9_-]{43}\z'){throw 'Invalid scoped credential.'}
+                return ,[Text.Encoding]::ASCII.GetBytes($prefix+'","starter_token":"'+$literal+'"}')
+            }finally{[Runtime.InteropServices.Marshal]::ZeroFreeBSTR($ptr);$literal=$null}
+        }.GetNewClosure()
+        $requestBytes=& $makeBody ('{"nonce":"'+$nonce+'","intent":"retire-active","retirement_digest":"'+$Digest)
+        $reply=& $Send ([pscustomobject]@{Endpoint=[uri]::new($allowed.Endpoint,'/device/starter/serve-check');Body=$requestBytes}) $Pairing
+        [Array]::Clear($requestBytes,0,$requestBytes.Length);$requestBytes=$null
+        if($reply -isnot [byte[]] -or $reply.Length -lt 1 -or $reply.Length -gt 512 -or $timer.ElapsedMilliseconds -gt 4500){return}
+        $text=[Text.UTF8Encoding]::new($false,$true).GetString($reply)
+        & $script:Core {param($s) Assert-CafeManagedJsonKeys $s @{nonce=1;origin=1;private_serve=1;intent=1}} $text
+        $proof=ConvertFrom-Json -InputObject $text
+        if(-not $proof -or @($proof.PSObject.Properties).Count -ne 4 -or $proof.origin -cne $Origin -or $proof.nonce -cne $nonce -or
+           $proof.intent -cne 'retire-active' -or $proof.private_serve -isnot [bool] -or -not $proof.private_serve -or
+           -not (& $FreshPair) -or $timer.ElapsedMilliseconds -gt 7000){return}
+        [Array]::Clear($reply,0,$reply.Length);$reply=$null
+        $requestBytes=& $makeBody ('{"confirm_retire_active":true,"private_nonce":"'+$nonce+'","retirement_digest":"'+$Digest)
+        $reply=& $Send ([pscustomobject]@{Endpoint=[uri]::new($allowed.Endpoint,'/device/starter/retire-active');Body=$requestBytes}) $Pairing
+        if($reply -isnot [byte[]] -or $reply.Length -lt 1 -or $reply.Length -gt 80){return}
+        $text=[Text.UTF8Encoding]::new($false,$true).GetString($reply)
+        & $script:Core {param($s) Assert-CafeManagedJsonKeys $s @{retired=1;already_retired=1}} $text
+        $result=ConvertFrom-Json -InputObject $text
+        if(@($result.PSObject.Properties).Count -eq 2 -and $result.retired -is [bool] -and $result.retired -and $result.already_retired -is [bool] -and (& $FreshPair)){
+            return 'Acknowledged'
+        }
+    }catch{return}
+    finally{
+        if($requestBytes -is [byte[]]){[Array]::Clear($requestBytes,0,$requestBytes.Length)}
+        if($reply -is [byte[]]){[Array]::Clear($reply,0,$reply.Length)}
+    }
+}
+
+function Request-CafeManagedStarterActiveRetirementByServe($Authority,[Security.SecureString]$Pairing,[Security.SecureString]$Scoped,[string]$Digest,[scriptblock]$FreshPair){
+    if(-not (& $script:Legacy {param($o) Test-CafeStarterControlLocalOwner $o} $Authority.Owner)){return}
+    $send=& $script:Legacy {Get-Command Send-CafeStarterControlExchange}
+    return Invoke-CafeManagedStarterRetirementExchange $Authority.Origin $Pairing $Scoped $Digest $FreshPair $send
+}
+
 Export-ModuleMember -Function @()

@@ -59,6 +59,8 @@ try{
     $quiescence=@{Lease=[IO.MemoryStream]::new()}
     $auth={$true}
     $readTask={};$disableTask={};$deleteTask={};$matchesTask={}
+    $ackFixture=@{Ready=$false;Calls=0}
+    $acknowledgeScope={param($en,$sealed,$record) $ackFixture.Calls++;if($ackFixture.Ready){'Acknowledged'}else{'Unconfirmed'}}.GetNewClosure()
     $taskFixture=@{Removed=$false}
     $taskRetire={
         if($taskFixture.Removed){return 'AlreadyAbsent'}
@@ -82,6 +84,8 @@ try{
         $lock=[IO.FileStream]::new($retainedExe,'Open','Read','Read')
         try{if((& $remove $en) -cne 'Incomplete' -or -not [IO.File]::Exists($retainedExe)){throw 'Busy receiver was deleted.'}}
         finally{$lock.Dispose()}
+        if((& $remove $en) -cne 'Incomplete' -or [IO.File]::Exists($retainedExe) -or -not [IO.File]::Exists($cred) -or $ackFixture.Calls -ne 1){throw 'Unconfirmed backend retirement did not keep only the scoped credential for explicit retry.'}
+        $ackFixture.Ready=$true
         if((& $remove $en) -cne 'Removed' -or [IO.File]::Exists($retainedExe) -or [IO.File]::Exists($cred)){throw 'Exact accepted receiver or scoped token not removed.'}
         if((& $remove $en) -cne 'AlreadyRemoved'){throw 'Exact modern removal could not be repeated.'}
         foreach($name in $offlineNames){if(-not [IO.File]::Exists((Join-Path $offline $name))){throw 'Recovery evidence unexpectedly erased.'}}

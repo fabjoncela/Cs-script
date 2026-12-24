@@ -68,5 +68,46 @@ try{
             throw "Unsafe retirement on $case"
         }
     }
+
+    $modern=& $m {Get-Command Invoke-CafeManagedStarterRetirementExchange}
+    $scoped=[Security.SecureString]::new()
+    foreach($ch in ('S'*43).ToCharArray()){$scoped.AppendChar($ch)}
+    $scoped.MakeReadOnly()
+    try{
+        foreach($case in @('Declined','PairChanged','WrongProof','WrongOrigin','LostSuccess','Busy','Allowed','Recovered')){
+            $c=@{Checks=0;Calls=0;Commit=0;Nonce=''}
+            $digest='d'*64
+            $fresh={
+                $c.Checks++
+                return ($case -cne 'Declined' -and -not ($case -ceq 'PairChanged' -and $c.Checks -gt 1))
+            }.GetNewClosure()
+            $send={
+                param($exchange,$credential)
+                $c.Calls++
+                if(-not [object]::ReferenceEquals($credential,$token)){throw 'Wrong full bearer.'}
+                $input=[Text.Encoding]::ASCII.GetString($exchange.Body)|ConvertFrom-Json
+                if($input.starter_token -cne ('S'*43) -or $input.retirement_digest -cne $digest){throw 'Wrong scoped proof.'}
+                if($exchange.Endpoint.AbsoluteUri -ceq ($origin+'/device/starter/serve-check')){
+                    $c.Nonce=$input.nonce
+                    if($input.intent -cne 'retire-active'){throw 'Wrong intent.'}
+                    $out=@{nonce=$c.Nonce;origin=$(if($case -ceq 'WrongOrigin'){'https://other.test.ts.net'}else{$origin})
+                        private_serve=$true;intent=$(if($case -ceq 'WrongProof'){'retire-unclaimed'}else{'retire-active'})}
+                    return ,[Text.Encoding]::ASCII.GetBytes((ConvertTo-Json $out -Compress))
+                }
+                if($exchange.Endpoint.AbsoluteUri -cne ($origin+'/device/starter/retire-active') -or
+                   $input.private_nonce -cne $c.Nonce -or $input.confirm_retire_active -isnot [bool] -or -not $input.confirm_retire_active){throw 'Unsafe active retirement request.'}
+                $c.Commit++
+                if($case -ceq 'LostSuccess'){return}
+                if($case -ceq 'Busy'){throw 'Transport refused busy scope.'}
+                return ,[Text.Encoding]::ASCII.GetBytes((ConvertTo-Json @{retired=$true;already_retired=($case -ceq 'Recovered')} -Compress))
+            }.GetNewClosure()
+            $answer=& $modern $origin $token $scoped $digest $fresh $send
+            if($case -cin @('Allowed','Recovered')){
+                if($answer -cne 'Acknowledged' -or $c.Calls -ne 2 -or $c.Commit -ne 1){throw 'Retirement did not acknowledge exactly once.'}
+            }elseif($answer -or $c.Commit -gt 1 -or ($case -cnotin @('LostSuccess','Busy') -and $c.Commit) -or ($case -ceq 'Declined' -and $c.Calls)){
+                throw ('Unsafe active retirement: '+$case)
+            }
+        }
+    }finally{$scoped.Dispose()}
     'PASS first-use proof transport: consent, current pairing, exact origin, fresh one-shot nonce and no enrollment after rejection'
 }finally{$token.Dispose()}
