@@ -37,6 +37,7 @@ jobs:
           & ./launcher/control-center/Test-CafeControlCenterIndependentUpdate.ps1
           & ./launcher/control-center/Test-CafeControlCenterLifecycleReview.ps1
           & ./launcher/control-center/Test-CafeControlCenterEnrollmentReview.ps1
+          & ./launcher/control-center/Test-CafeControlCenterSameBytesEnrollmentReview.ps1
           & ./launcher/control-center/Test-CafeControlCenterBuildReview.ps1
           & ./launcher/control-center/Test-CafeControlCenterInstall.ps1
           & ./launcher/control-center/Test-CafeControlCenterBinding.ps1
