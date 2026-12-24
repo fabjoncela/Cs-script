@@ -49,6 +49,7 @@ jobs:
           & ./launcher/managed/Test-CafeManagedGitHubStarterInventory.ps1
           & ./home-remote/managed/Test-CafeManagedGitHubStarterReviewState.ps1
           & ./home-remote/managed/Test-CafeManagedGitHubStarterFirstEnrollment.ps1
+          & ./home-remote/managed/Test-CafeStarterFirstUseAuthorityGate.ps1
           & ./home-remote/managed/Test-CafeManagedGitHubStarterNativeProbe.ps1
           & ./home-remote/managed/Test-CafeManagedGitHubStarterFixedTask.ps1
           & ./home-remote/managed/Test-CafeManagedGitHubStarterPoll.ps1
