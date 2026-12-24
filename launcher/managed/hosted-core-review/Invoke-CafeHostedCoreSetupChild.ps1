@@ -10,7 +10,7 @@ function Start-HostedCoreWindowObserver([string]$ExpectedBat,[string]$OwnerSid,[
     Start-Job -ScriptBlock {
         param($expected,$sid,$manual)
         $clock=[Diagnostics.Stopwatch]::StartNew()
-        $firstPid=0;$requested=$false;$confirmed=$false;$outcome=$false;$pendingInvoke=$null
+        $firstPid=0;$requested=$false;$confirmed=$false;$outcome=$false;$pendingInvoke=$null; $parentSeen=$false;$childSeen=$false;$windowSeen=$false; $ownerSeen=$false
         if($manual){
             Add-Type -AssemblyName UIAutomationClient
             Add-Type -AssemblyName UIAutomationTypes
@@ -49,7 +49,9 @@ public static class CafeHostedCoreUiFixture {
                 $isChild=$body.Contains($expected) -and $body.Contains('$env:CAFE_MANAGED_LAUNCH=')
                 if(-not $isParent -and -not $isChild){continue}
                 if((Invoke-CimMethod -InputObject $row -MethodName GetOwnerSid -ErrorAction SilentlyContinue).Sid -cne $sid){continue}
+                $ownerSeen=$true
                 if($isParent){
+                    $parentSeen=$true
                     $startup=Get-Process -Id $row.ProcessId -ErrorAction SilentlyContinue
                     if($startup -and $startup.MainWindowTitle -ceq 'Cafe' -and $startup.CloseMainWindow()){
                         return 'CoreBootstrapErrorWindow'
@@ -66,8 +68,10 @@ public static class CafeHostedCoreUiFixture {
                     }
                 }
                 if(-not $isChild){continue}
+                $childSeen=$true
                 $gui=Get-Process -Id $row.ProcessId -ErrorAction SilentlyContinue
                 if(-not $gui){continue}
+                if($gui.MainWindowHandle){$windowSeen=$true}
                 if(-not $manual){
                     if($gui.MainWindowTitle -ceq 'CafeLauncher | CS2 Setup Center' -and $gui.CloseMainWindow()){return 'ObservedVerifiedCafeWindow'}
                     continue
@@ -107,8 +111,14 @@ public static class CafeHostedCoreUiFixture {
             }
             Start-Sleep -Milliseconds 200
         }
-        if($manual){return ('ManualTimeout-'+[int]$requested+'-'+[int]$confirmed+'-'+[int]$outcome)}
+        return ('ObserverTimeout-'+[int]$ownerSeen+'-'+[int]$parentSeen+'-'+[int]$childSeen+'-'+[int]$windowSeen+'-'+[int]$requested+'-'+[int]$confirmed+'-'+[int]$outcome)
     } -ArgumentList $ExpectedBat,$OwnerSid,[bool]$Manual
+}
+function Write-HostedCoreFailureMarkerSafe($Record){
+    $type=$Record.Exception.GetType().Name
+    if($type -cmatch '\A[A-Za-z0-9]+\z'){
+        Write-Host ('FAIL: fixture '+$type+' line '+[int]$Record.InvocationInfo.ScriptLineNumber)
+    }
 }
 $phase='standard user identity'
 try{
@@ -194,8 +204,17 @@ try{
         # controller. Windows must resolve the stored target as it normally does.
         $proc=[Diagnostics.Process]::Start($info)
         $wait=if($Scenario -ceq 'Manual'){155000}else{105000}
-        if($proc -and -not $proc.WaitForExit($wait)){throw 'Managed desktop did not finish.'}
-        $observation=Receive-Job -Job $watch -Wait
+        $exited=(-not $proc -or $proc.WaitForExit($wait))
+        try{$observation=Receive-Job -Job $watch -Wait -ErrorAction Stop}
+        catch{
+            $phase='observer '+$_.Exception.GetType().Name+' line '+[int]$_.InvocationInfo.ScriptLineNumber
+            throw
+        }
+        if(-not $exited){
+            if($observation -cmatch '^ObserverTimeout-[01](?:-[01]){6}$'){$phase=$observation}
+            else{$phase='desktop timeout after observer '+$watch.State}
+            throw 'Managed desktop did not finish.'
+        }
         if($observation -ceq 'CoreBootstrapErrorWindow'){
             $phase='verified desktop bootstrap displayed its error'
             . (Join-Path $PSScriptRoot 'Get-HostedCoreBootstrapDiagnostic.ps1')
@@ -204,7 +223,7 @@ try{
         elseif(-not $observation){$phase='no managed UI was observed'}
         $wanted=if($Scenario -ceq 'Manual'){'ObservedManualVerifiedCafeReopen'}else{'ObservedVerifiedCafeWindow'}
         if(($proc -and $proc.ExitCode -ne 0) -or $observation -cne $wanted){
-            if($Scenario -ceq 'Manual' -and $observation -cmatch '^(ManualTimeout-[01]-[01]-[01]|ManualControlInvocationFailed)$'){$phase=$observation}
+            if($observation -cmatch '^(ObserverTimeout-[01](?:-[01]){6}|ManualControlInvocationFailed)$'){$phase=$observation}
             throw 'Real verified Cafe window could not be confirmed.'
         }
     }finally{
@@ -223,5 +242,6 @@ try{
     }
 }catch{
     Write-Host ('FAIL: '+$phase)
+    Write-HostedCoreFailureMarkerSafe $_
     exit 1
 }
