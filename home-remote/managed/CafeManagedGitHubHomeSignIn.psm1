@@ -1336,6 +1336,55 @@ function Read-CafeGitHubHomeDesktopPayload($Slot){
     return [scriptblock]::Create(($lines[($i+1)..($lines.Length-1)] -join [Environment]::NewLine))
 }
 
+function Invoke-CafeVerifiedDesktopRunspace([scriptblock]$Payload,[IO.FileStream]$Launcher,[string]$Path,[IO.FileStream]$Desktop,[string]$Lock,$Pair){
+    # The native desktop controller is a separate process. Run the exact
+    # held payload in a dedicated STA runspace, with a top-level scope like
+    # the original BAT. WinForms event closures must not inherit the private
+    # controller module scope (which hides launcher functions).
+    if(-not $Payload -or -not $Launcher.CanRead -or $Launcher.CanWrite -or
+       $Launcher.Name -ine $Path -or -not $Desktop.CanWrite -or $Desktop.Name -ine $Lock){throw 'Verified desktop lease unavailable.'}
+    $previousScript=$env:CAFE_SCRIPT
+    $previousManaged=$env:CAFE_MANAGED_LAUNCH
+    $runspace=$null
+    $power=$null
+    try{
+        $env:CAFE_SCRIPT=$Path
+        $env:CAFE_MANAGED_LAUNCH='1'
+        $runspace=[RunspaceFactory]::CreateRunspace()
+        $runspace.ApartmentState=[Threading.ApartmentState]::STA
+        $runspace.ThreadOptions=[Management.Automation.Runspaces.PSThreadOptions]::ReuseThread
+        $runspace.Open()
+        $runspace.SessionStateProxy.SetVariable('CafeVerifiedDesktopContext',@{Launcher=$Launcher;Path=$Path;Lease=$Desktop;Lock=$Lock;Pair=$Pair})
+        $power=[PowerShell]::Create()
+        $power.Runspace=$runspace
+        $setup=@'
+function Test-CafeGitHubHomeSettingsLaunch {
+    $c=$global:CafeVerifiedDesktopContext
+    return ($c.Launcher -is [IO.FileStream] -and $c.Launcher.CanRead -and -not $c.Launcher.CanWrite -and
+        $c.Launcher.Name -ieq $c.Path -and $c.Lease.CanWrite -and $c.Lease.Name -ieq $c.Lock -and
+        $env:CAFE_SCRIPT -ieq $c.Path -and $env:CAFE_MANAGED_LAUNCH -ceq '1' -and
+        [Environment]::UserInteractive -and [Threading.Thread]::CurrentThread.ApartmentState -eq 'STA')
+}
+function Get-CafeGitHubHomeSettingsPair {
+    if(Test-CafeGitHubHomeSettingsLaunch){return $global:CafeVerifiedDesktopContext.Pair}
+}
+'@
+        $null=$power.AddScript($setup,$false)
+        $null=$power.Invoke()
+        if($power.HadErrors){throw 'Verified settings bridge initialization failed.'}
+        $power.Commands.Clear()
+        $null=$power.AddScript($Payload.ToString(),$false)
+        $null=$power.Invoke()
+        if($power.HadErrors){throw $power.Streams.Error[0]}
+        return 'Closed'
+    }finally{
+        if($power){$power.Dispose()}
+        if($runspace){$runspace.Dispose()}
+        $env:CAFE_SCRIPT=$previousScript
+        $env:CAFE_MANAGED_LAUNCH=$previousManaged
+    }
+}
+
 function Invoke-CafeCommittedGitHubHomeDesktop {
     [CmdletBinding()]
     param([Parameter(Mandatory)][string]$PairedUserSid,
@@ -1385,25 +1434,17 @@ function Invoke-CafeCommittedGitHubHomeDesktop {
         $again=Get-CafeGitHubHomeDesktopPair $context
         if($again.PairTag -cne $pair.PairTag -or $again.Origin -cne $pair.Origin -or
            (Get-CafeHomeSignInPosition $routes $journal) -cne 'Managed' -or -not (Test-CafeManagedCS2Idle)){return 'Deferred'}
-        # The controller PowerShell process itself hosts the foreground GUI.
-        # Its verified held launcher and desktop lease live until the GUI exits.
-        # No child or arbitrary path is selected from arguments or the dashboard.
+        # Keep both exact held leases in the controller until the foreground
+        # runspace exits. The verified launcher alone obtains its settings gate.
         $path=$slot.LauncherPath
         $launcher=@($slot.Handles|Where-Object {$_.Name -ieq $path})[0]
-        $settingsGate={
-            return ($launcher -is [IO.FileStream] -and $launcher.CanRead -and -not $launcher.CanWrite -and
-                $launcher.Name -ieq $path -and $desktop.CanWrite -and $desktop.Name -ieq $lock -and
-                $env:CAFE_SCRIPT -ieq $path -and $env:CAFE_MANAGED_LAUNCH -ceq '1' -and
-                [Environment]::UserInteractive -and [Threading.Thread]::CurrentThread.ApartmentState -eq 'STA')
-        }.GetNewClosure()
-        Set-Item -LiteralPath Function:Test-CafeGitHubHomeSettingsLaunch -Value $settingsGate
-        $pairGate={if(& $settingsGate){return $pair}}.GetNewClosure()
-        Set-Item -LiteralPath Function:Get-CafeGitHubHomeSettingsPair -Value $pairGate
-        $env:CAFE_SCRIPT=$path
-        $env:CAFE_MANAGED_LAUNCH='1'
         $activity.Dispose();$activity=$null
-        & {param($code) Set-StrictMode -Off; & $code | Out-Null} $payload
-        return 'Closed'
+        try{
+            return Invoke-CafeVerifiedDesktopRunspace $payload $launcher $path $desktop $lock $pair
+        }catch{
+            Write-CafeHomeControllerMaintenanceDiagnostic $context HomeDesktop Payload DesktopPayloadFailed $_
+            return 'DesktopPayloadFailed'
+        }
     }catch{return 'DesktopLaunchNotVerified'}
     finally{if($slot){$slot.Dispose()};if($desktop){$desktop.Dispose()};if($activity){$activity.Dispose()}}
 }
