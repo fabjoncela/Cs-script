@@ -38,6 +38,27 @@ try{
         ExplicitConsent=$false;ActivateAfterLocalQuit=$true;Confirm=$false}
     $denied=& (Join-Path $PSScriptRoot 'Install-CafeGitHubHomeFirstSwitch.ps1') @install
     if($denied -cne 'NotAuthorized'){throw 'First-install command did not require explicit consent.'}
+    # Exercise the actual source's local eligibility try/catch with an inert
+    # module callback. The real account/proof/staging gates remain untouched.
+    $operator=Join-Path $PSScriptRoot 'Install-CafeGitHubHomeFirstSwitch.ps1'
+    $tokens=$null;$errors=$null
+    $ast=[Management.Automation.Language.Parser]::ParseFile($operator,[ref]$tokens,[ref]$errors)
+    if($errors.Count){throw 'First-switch operator failed to parse.'}
+    $gate=@($ast.FindAll({param($node) $node -is [Management.Automation.Language.TryStatementAst] -and $node.Extent.Text -match 'return ''NotEligible'''},$true))
+    if($gate.Count -ne 1){throw 'First-switch eligibility gate changed.'}
+    $gateScript=[scriptblock]::Create($gate[0].Extent.Text)
+    $originalHome=$HOME
+    $root=$dir
+    $core={param($callback,$folder) if($folder -cne $root -or $callback -isnot [scriptblock]){throw 'Wrong fixture root or callback.'};return $true}
+    $outcome=@(& $gateScript)
+    if($outcome.Count -ne 0 -or $HOME -cne $originalHome){throw 'Eligible Home gate failed or changed readonly HOME.'}
+    foreach($fixture in @($false,'not-a-boolean')){
+        $core={param($callback,$folder) return $fixture}
+        $outcome=@(& $gateScript)
+        if($outcome.Count -ne 1 -or $outcome[0] -cne 'NotEligible' -or $HOME -cne $originalHome){throw 'Ineligible Home gate accepted invalid result.'}
+    }
+    $core={throw 'Inert owner fixture read failure'}
+    if((& $gateScript) -cne 'NotEligible' -or $HOME -cne $originalHome){throw 'Home eligibility read failure did not fail closed.'}
     $null=& $build -OutputDirectory $releaseDir -ReleaseCandidate
     $null=& $build -OutputDirectory $previewDir -ControllerPreview
     & $m {
