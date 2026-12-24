@@ -2716,19 +2716,26 @@ function Invoke-HomeVerifiedTraySettingsHandoff($Managed,$State,$SettingsItem,[s
        -not $Managed.GitHubBoot.SettingsHandoff -or $Managed.GitHubBoot.SettingsHandoff.Poll -isnot [scriptblock]){return}
     $fence=@{Activity=$null;Mutex=$null;Held=$false}
     try{
+        # The controller invokes this closure from a different module scope.
+        # Retain actual FunctionInfo guards, not dynamic same-named functions.
+        $unlocked=Get-Command Test-HomeUnlockedDesktop -CommandType Function -ErrorAction Stop
+        $cs2=Get-Command Test-HomeAgentCS2Session -CommandType Function -ErrorAction Stop
+        $dispatch=Get-Command Test-HomeGitHubAgentDispatch -CommandType Function -ErrorAction Stop
+        $activity=Get-Command Enter-HomeManagedActivity -CommandType Function -ErrorAction Stop
+        $verify=Get-Command Test-HomeGitHubLauncherFence -CommandType Function -ErrorAction Stop
         $eligible={param($phase)
             if(-not $SettingsItem.Enabled -or $State.Quitting -or $State.ManagedInFlight -or $State.AdvancedBusy -or
-               -not (Test-HomeUnlockedDesktop) -or (Test-HomeAgentCS2Session) -or -not (Test-HomeGitHubAgentDispatch $Managed)){return $false}
+               -not (& $unlocked) -or (& $cs2) -or -not (& $dispatch $Managed)){return $false}
             if($phase -ceq 'Request'){return $true}
             if($phase -cne 'Commit'){return $false}
             # The only accepted handoff owns the same modal mutex and exact
             # activity fence while checking current idle/held launcher state.
-            $fence.Activity=Enter-HomeManagedActivity $Managed
-            if(-not $fence.Activity -or -not (Test-HomeGitHubLauncherFence $Managed $fence.Activity)){return $false}
+            $fence.Activity= & $activity $Managed
+            if(-not $fence.Activity -or -not (& $verify $Managed $fence.Activity)){return $false}
             $fence.Mutex=[Threading.Mutex]::new($false,('Local\CafeHomeRemoteSettings-'+$Sid))
             try{$fence.Held=$fence.Mutex.WaitOne(0)}catch [Threading.AbandonedMutexException]{$fence.Held=$true}
             return ($fence.Held -and $SettingsItem.Enabled -and -not $State.Quitting -and -not $State.ManagedInFlight -and -not $State.AdvancedBusy -and
-                    (Test-HomeUnlockedDesktop) -and -not (Test-HomeAgentCS2Session))
+                    (& $unlocked) -and -not (& $cs2))
         }.GetNewClosure()
         $result=& $Managed.GitHubBoot.SettingsHandoff.Poll $eligible
         if($result -ceq 'Accepted' -and $fence.Held -and $fence.Activity){
