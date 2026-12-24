@@ -55,6 +55,19 @@ public static class CafeRepairSmokeNative {
         foreach($element in $all){if($element.Current.Name -and $element.Current.Name.Contains($Needle)){return $true}}
         return $false
     }
+    function Read-RepairSmokePhases($Worker,$Trace){
+        while($Trace.Line -and $Trace.Line.IsCompleted){
+            $row=$Trace.Line.Result
+            if($null -eq $row){$Trace.Line=$null;break}
+            if($row -cmatch '^REPAIR_PHASE: (Declined|ConsentAccepted|TrustVerified|OperatorFilesVerified|SetupFilesVerified|OperatorImported|Failed|TransactionReturned (?:CoreEntryUpgraded|PreviousEntryRestored|AlreadyCoreEntryUpgraded|AlreadyPreviousEntryRestored|ExistingEntryNotVerified|DeferredBusy|EntryMaintenanceNotVerified|RecoveryRequired|ActiveCoreNotVerified|SameEntry|NotAuthorized|NewEntryMaintenanceCapabilityMissing|SetupVersionNotNewer|UnrecognizedResult))$'){
+                $phase=$Matches[1]
+                if($Trace.Rows.Count -ge 8){throw 'Unexpected excess repair diagnostics.'}
+                $Trace.Rows.Add($phase)
+                Write-Host ('PHASE: repair handoff '+$phase)
+            }
+            $Trace.Line=$Worker.StandardOutput.ReadLineAsync()
+        }
+    }
     function Run-RepairHandoff([string]$Path,[bool]$Accept,[bool]$Restore){
         $worker=$null
         $question=if($Restore){'Restore the previous verified Cafe entry?'}else{'Repair the verified Cafe entry to enable background updates?'}
@@ -62,8 +75,9 @@ public static class CafeRepairSmokeNative {
         try{
             if($Path -match '[%!?^&"]'){throw 'Unexpected command path.'}
             $info=[Diagnostics.ProcessStartInfo]::new((Join-Path ([Environment]::SystemDirectory) 'cmd.exe'),('/d /c ""'+$Path+'""'));$info.UseShellExecute=$false;$info.WorkingDirectory=[IO.Path]::GetDirectoryName($Path)
-            $worker=[Diagnostics.Process]::Start($info);$sw=[Diagnostics.Stopwatch]::StartNew();$win=$null
-            while($sw.Elapsed.TotalSeconds -lt 30){$win=Find-RepairDialog $worker;if($win){break};if($worker.HasExited){throw 'No exact repair dialog.'};Start-Sleep -Milliseconds 200}
+            $info.RedirectStandardOutput=$true;$info.RedirectStandardError=$true
+            $worker=[Diagnostics.Process]::Start($info);$worker.BeginErrorReadLine();$trace=@{Line=$worker.StandardOutput.ReadLineAsync();Rows=[Collections.Generic.List[string]]::new()};$sw=[Diagnostics.Stopwatch]::StartNew();$win=$null
+            while($sw.Elapsed.TotalSeconds -lt 30){Read-RepairSmokePhases $worker $trace;$win=Find-RepairDialog $worker;if($win){break};if($worker.HasExited){throw 'No exact repair dialog.'};Start-Sleep -Milliseconds 200}
             if(-not $win -or -not (Test-RepairDialogText $win $question) -or -not (Test-RepairDialogText $win 'Original setup: 2026.12.24.6')){throw 'Exact repair question not observed.'}
             $no=Find-RepairButton $win 'No' '7';$yes=Find-RepairButton $win 'Yes' '6'
             $handle=[IntPtr]$win.Current.NativeWindowHandle;$pidWitness=[uint32]0;$default=[UIntPtr]::Zero
@@ -71,15 +85,19 @@ public static class CafeRepairSmokeNative {
             $sent=[CafeRepairSmokeNative]::SendMessageTimeout($handle,0x400,[IntPtr]::Zero,[IntPtr]::Zero,2,1000,[ref]$default)
             if(-not $no -or -not $yes -or -not $no.Current.IsEnabled -or -not $yes.Current.IsEnabled -or $pidWitness -ne $win.Current.ProcessId -or $sent -eq [IntPtr]::Zero -or $default.ToUInt64() -ne 0x534B0007){throw 'Default-No consent not observed.'}
             $button=if($Accept){$yes}else{$no};$button.GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern).Invoke()
-            if(-not $Accept){if(-not $worker.WaitForExit(10000) -or $worker.ExitCode -ne 0){throw 'Repair decline did not finish.'};return}
+            if(-not $Accept){if(-not $worker.WaitForExit(10000) -or $worker.ExitCode -ne 0){throw 'Repair decline did not finish.'};Read-RepairSmokePhases $worker $trace;if($trace.Rows -cnotcontains 'Declined'){throw 'Exact decline diagnostic missing.'};return}
             $sw.Restart()
             while($sw.Elapsed.TotalSeconds -lt 150){
+                Read-RepairSmokePhases $worker $trace
                 if($worker.HasExited){throw 'Repair exited before success message.'}
                 $win=Find-RepairDialog $worker
                 if($win){$ok=Find-RepairButton $win 'OK' '1';if($ok -and $ok.Current.IsEnabled){
                     $succeeded=Test-RepairDialogText $win $success
                     $ok.GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern).Invoke()
-                    if(-not $worker.WaitForExit(10000) -or $worker.ExitCode -ne 0 -or -not $succeeded){throw 'Repair reported failure rather than exact success.'};return
+                    if(-not $worker.WaitForExit(10000) -or $worker.ExitCode -ne 0 -or -not $succeeded){throw 'Repair reported failure rather than exact success.'}
+                    Read-RepairSmokePhases $worker $trace
+                    $expected=if($Restore){'TransactionReturned PreviousEntryRestored'}else{'TransactionReturned CoreEntryUpgraded'}
+                    if($trace.Rows -cnotcontains $expected){throw 'Exact successful transaction diagnostic missing.'};return
                 }}
                 Start-Sleep -Milliseconds 250
             }
