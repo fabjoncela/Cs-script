@@ -469,3 +469,18 @@ automatic deferred-stage safe recovery, and run full disposable
 end-to-end future operational helper proof/activation/rollback before
 adding activation capability or publishing anything. The current code
 remains source-only, fail-closed, with no live task/agent changes.
+
+Phase 8 reconciliation and first recovery slice: current main 092cbd4 was
+rebased with exact local Pause/Resume, protected startup preference, retained
+rollback callback and zero/expired quota fixes preserved. Native tray and
+callback tests remain green. A launched helper now retains its exact native
+process ID/start time and canonical path. An unacknowledged intent can be
+archived only under the original held handoff lock, after that exact retained
+process handle proves exit, the current route/owner/pair/selection still
+match, and no claim, ACK or stage-used marker exists. The attempted floor is
+unchanged; archival neither starts the Agent nor retries a task. An inert
+native process fixture proves changed PID/gate and ACK refusal, exact archive
+and no replay. This does not activate the helper or implement post-claim
+deferral recovery. Initial/current proof intake, scheduled supplier,
+post-confirm helper binding migration and full disposable native transaction
+remain activation gates.

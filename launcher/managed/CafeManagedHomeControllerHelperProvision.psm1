@@ -192,7 +192,7 @@ function Start-CafeCurrentControllerMaintenanceHelper([string]$Root,[IO.FileStre
         $null=$child.Handle
         # A launched helper is NOT readiness or permission to quit.
         # A future verified ready/intent acknowledgment is required.
-        $result=[pscustomobject]@{Status='HelperLaunchRequestedNotAcknowledged';Process=$child;Id=$Plan.Id;HelperSha=$binding.HelperSha}
+        $result=[pscustomobject]@{Status='HelperLaunchRequestedNotAcknowledged';Process=$child;Id=$Plan.Id;HelperSha=$binding.HelperSha;HelperId=$child.Id;HelperStarted=$child.StartTime.ToUniversalTime().Ticks;HelperPath=$path}
         $child=$null
         return $result
     }catch{return 'HelperLaunchUnconfirmed'}
@@ -318,5 +318,44 @@ function Save-CafeControllerMaintenanceCandidateReview([string]$Root,$Current,[s
         # before an intent; no activation or trust from metadata.
         return @{Status='ControllerCandidateDownloadedNotVerified';Offer=$offer;Directory=$destination}
     }catch{throw} # Existing bounded rate/backoff handler owns network failures.
+}
+# Archive only an unacknowledged intent from THIS controller's retained
+# OS process handle after the independently held helper has actually exited.
+# No task start, no retry, no advancement of the authenticated replay floor.
+function Archive-CafeUnacknowledgedControllerIntent([string]$Root,[IO.FileStream]$Lock,$Boot,$Launch,$Plan,[scriptblock]$Gate){
+    try{
+        & $script:State {param($r,$l) Assert-CafeControllerStateLock $r $l} $Root $Lock
+        if($Launch.Status -cne 'HelperLaunchRequestedNotAcknowledged' -or $Launch.Id -cne $Plan.Id -or
+           $Plan.Id -cnotmatch '\A[a-f0-9]{32}\z' -or $Launch.Process -isnot [Diagnostics.Process] -or
+           -not $Launch.Process.HasExited -or $Launch.Process.Id -ne $Launch.HelperId -or
+           $Launch.Process.StartTime.ToUniversalTime().Ticks -ne $Launch.HelperStarted -or
+           $Launch.HelperStarted -lt $Plan.Issued -or $Launch.HelperSha -cne $Plan.Native.HelperSha -or
+           $Launch.HelperPath -ine (Join-Path $Root 'controller-maintenance\CafeHomeControllerMaintenanceHelper.exe') -or
+           $Boot.Status -cne 'BootRuntimeVerifiedHeld' -or $Boot.Record.owner -cne $Plan.Owner -or
+           $Boot.Record.controller -cne $Plan.CurrentSha -or -not (& $Boot.StillOwnsRoute)){return 'UnacknowledgedIntentRetained'}
+        $ok=& $Gate
+        if($ok -isnot [bool] -or -not $ok){return 'UnacknowledgedIntentRetained'}
+        $result=& $script:State {
+            param($r,$l,$p)
+            $state=Read-CafeControllerAutoSelection $r $l
+            if($state.Pending -or $state.Owner -cne $p.Owner -or $state.Pair -cne $p.Pair -or $state.Digest -cne $p.CurrentSha -or
+               $state.Version -cne $p.CurrentVersion -or $state.SourceSha -cne $p.CurrentSource -or $state.High -cne $p.CurrentHigh){return 'UnacknowledgedIntentRetained'}
+            $intent=Get-CafeControllerIntentPath $r
+            $saved=Read-CafeControllerAutoRecord $r $intent 'Intent'
+            if($saved.Id -cne $p.Id -or $saved.Owner -cne $p.Owner -or $saved.Pair -cne $p.Pair -or
+               $saved.CurrentSha -cne $p.CurrentSha -or $saved.CandidateSha -cne $p.CandidateSha -or
+               $saved.Native.HelperSha -cne $p.Native.HelperSha -or $saved.Issued -ne $p.Issued){return 'UnacknowledgedIntentRetained'}
+            foreach($path in @((Get-CafeControllerClaimPath $r),(Join-Path $r ('github-home-controller-ack-'+$p.Id+'.v1')),
+                (Join-Path $r ('github-home-controller-stage-used-'+$p.Id+'.v1')))){
+                & $script:Core {param($f) Assert-CafeManagedPath $f -MayBeMissing} $path
+                if([IO.File]::Exists($path)){return 'UnacknowledgedIntentRetained'}
+            }
+            $archive=Join-Path $r ('github-home-controller-attempt-abandoned-'+$p.Id+'.v1')
+            & $script:Core {param($f) Assert-CafeManagedPath $f -MayBeMissing} $archive
+            [IO.File]::Move($intent,$archive)
+            return 'UnacknowledgedIntentArchived'
+        } $Root $Lock $Plan
+        return $result
+    }catch{return 'UnacknowledgedIntentRetained'}
 }
 Export-ModuleMember -Function @()

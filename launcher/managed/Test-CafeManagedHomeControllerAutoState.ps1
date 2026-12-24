@@ -30,6 +30,37 @@ try{
         $plan=@{Status='LocalHandoffPlanOnly';Schema=1;Id=[guid]::NewGuid().ToString('N');Owner=$boot.owner;Pair=$pair;CurrentSha=$digest;
             CurrentVersion=$initial.Version;CurrentHigh=$initial.High;CurrentSource=$initial.SourceSha;SessionId=[int]1;Route=$routeDigest;Selection=$selectionDigest;
             CandidateVersion='2026.12.24.14';CandidateSource=('e'*40);CandidateSha=('f'*64);Issued=[DateTime]::UtcNow.Ticks}
+        # Inert process held by fixture: native handle remains exact after exit.
+        # This tests archival only; no real helper or scheduled task is launched.
+        $provision=Import-Module (Join-Path $PSScriptRoot 'CafeManagedHomeControllerHelperProvision.psm1') -DisableNameChecking -PassThru
+        $fixturePlan=$plan.Clone()
+        $fixturePlan.Id=[guid]::NewGuid().ToString('N')
+        $fixturePlan.Native=@{HelperSha=('9'*64)}
+        $fixturePlan.Issued=[DateTime]::UtcNow.Ticks
+        New-CafeControllerAutoIntent $root $lock $fixturePlan
+        $start=[Diagnostics.ProcessStartInfo]::new((Join-Path ([Environment]::SystemDirectory) 'cmd.exe'),'/d /c exit 0')
+        $start.UseShellExecute=$false;$start.CreateNoWindow=$true
+        $inert=[Diagnostics.Process]::Start($start)
+        try{
+            $null=$inert.Handle
+            $started=$inert.StartTime.ToUniversalTime().Ticks
+            if(-not $inert.WaitForExit(5000)){throw 'Inert process did not exit.'}
+            $launch=@{Status='HelperLaunchRequestedNotAcknowledged';Id=$fixturePlan.Id;Process=$inert;HelperId=$inert.Id;
+                HelperStarted=$started;HelperSha=$fixturePlan.Native.HelperSha;
+                HelperPath=(Join-Path $root 'controller-maintenance\CafeHomeControllerMaintenanceHelper.exe')}
+            $bootView=@{Status='BootRuntimeVerifiedHeld';Record=$boot;StillOwnsRoute={$true}}
+            $badLaunch=$launch.Clone();$badLaunch.HelperId++
+            $archive={param($r,$l,$b,$x,$p,$g) Archive-CafeUnacknowledgedControllerIntent $r $l $b $x $p $g}
+            if((& $provision $archive $root $lock $bootView $badLaunch $fixturePlan {$true}) -cne 'UnacknowledgedIntentRetained'){throw 'Changed process accepted'}
+            if((& $provision $archive $root $lock $bootView $launch $fixturePlan {$false}) -cne 'UnacknowledgedIntentRetained'){throw 'Changed local gate accepted'}
+            $ack=Join-Path $root ('github-home-controller-ack-'+$fixturePlan.Id+'.v1')
+            [IO.File]::WriteAllText($ack,'inert blocking marker')
+            if((& $provision $archive $root $lock $bootView $launch $fixturePlan {$true}) -cne 'UnacknowledgedIntentRetained'){throw 'Existing ACK ignored'}
+            [IO.File]::Delete($ack)
+            if((& $provision $archive $root $lock $bootView $launch $fixturePlan {$true}) -cne 'UnacknowledgedIntentArchived'){throw 'Exact exited no-ACK intent not archived'}
+            if((Read-CafeControllerAutoSelection $root $lock).High -cne $initial.High){throw 'Abandoned attempt changed high water'}
+            if((& $provision $archive $root $lock $bootView $launch $fixturePlan {$true}) -cne 'UnacknowledgedIntentRetained'){throw 'Abandoned intent replay accepted'}
+        }finally{$inert.Dispose()}
         New-CafeControllerAutoIntent $root $lock $plan
         Assert-Denied {New-CafeControllerAutoIntent $root $lock $plan}
         $park=@{Mode='HomePC';Owner=$plan.Owner;Pair=$pair;SessionId=1;ControllerSha=$digest;ControllerVersion=$initial.Version;
@@ -83,7 +114,7 @@ try{
         [IO.File]::Delete((Get-CafeControllerStatePath $root))
         Assert-Denied {Initialize-CafeControllerAutoSelection $root $lock $boot $pair $image $proof {$true}}
     } $root $lock $image $digest
-    'PASS: native DPAPI receipt bootstrap and exact held-byte match, create-only, protected one-shot claim, uncertain recovery, failed floor and confirmed candidate. No task or executable launched.'
+    'PASS: native DPAPI receipt bootstrap and exact held-byte match, create-only, protected one-shot claim, uncertain recovery, failed floor and confirmed candidate. Retained inert process no-ACK archival tested; no actual helper or task launched.'
 }finally{
     if($image){$image.Dispose()};if($lock){$lock.Dispose()}
     # Remove only files created in this unique fixed disposable root.
