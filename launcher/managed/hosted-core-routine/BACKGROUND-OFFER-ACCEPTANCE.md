@@ -17,17 +17,34 @@ signature or unproven build. The current Core release must remain the
 highest public eligible runtime so the initial shortcut smoke cannot
 consume the candidate before the trial.
 
-## Later dispatch-only acceptance workflow
+## Dispatch-only acceptance workflow (prepared, not run)
 
-1. Reuse the merged hosted-core-routine Test-CafeHostedCoreSetup.ps1 and
+The separate cafe-core-background-offer-acceptance.yml workflow and
+supervisor/child allowlists are now wired. It accepts two strict JSON
+objects only after the independent approvals are available:
+
+- baseline: source, manifestSha256, runtimeSha256, proofSha256,
+  setupSha256, setupProofSha256.
+- candidate: the same fields, plus runId, runAttempt, artifactId,
+  artifactSha256, setupArtifactId, setupArtifactSha256.
+
+Fields are exact, no extras or duplicate keys; SHA values are lowercase
+hex without a prefix. IDs/attempt are positive JSON integers, not strings.
+Use the independently reviewed .24.6 immutable public assets and .24.7
+successful build-only artifacts. The main-only workflow independently
+checks tags, run identity, both artifact digests, exact members and
+public release inventory before creating any disposable profile. It has
+only contents:read and actions:read and no release promotion job.
+
+1. The workflow reuses the merged hosted-core-routine Test-CafeHostedCoreSetup.ps1 and
    Invoke-CafeHostedCoreSetupChild.ps1. Preserve the separate EntryMaintenance
-   scenario. Add the three explicit scenario values BackgroundDecline,
+   scenario. It adds the three explicit scenario values BackgroundDecline,
    BackgroundAccept and BackgroundRollback, using existing two-version
    inputs and a fresh standard-user profile per job. Copy
    Invoke-HostedCoreBackgroundOfferTrial.ps1 beside the disposable child
    and dispatch it after genuine baseline setup and normal Desktop shortcut
    smoke. Use bounded expected receipts; attach no promotion permission.
-2. Require .24.6 public immutable prerelease setup/runtime exact assets and
+2. It requires .24.6 public immutable prerelease setup/runtime exact assets and
    reviewed .24.7 build-only setup/runtime archive members. Pin both full
    source SHAs, artifact run/id/archive digests and each file hash in the
    future workflow. Use current production pinned gh/root proof. Verify

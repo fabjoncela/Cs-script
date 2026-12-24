@@ -152,9 +152,14 @@ function Invoke-HostedCoreBackgroundOfferTrial([ValidateSet('BackgroundDecline',
     $entry=Join-Path $managed 'github-core'
     $desk=Import-Module (Join-Path $entry 'launcher/managed/CafeManagedGitHubCoreFirstInstall.psm1') -DisableNameChecking -PassThru
     $runtime=Join-Path $entry 'launcher/managed/CafeManagedGitHubRuntimeAttestation.psm1'
-    $ready=Join-Path $TestInputs 'background-current-window-seen.flag'
-    $transport=Join-Path $TestInputs 'background-fixture-delivery.psm1'
-    if([IO.File]::Exists($ready) -or [IO.File]::Exists($transport)){throw 'Unexpected fixture reuse.'}
+    # Supervisor inputs are intentionally read-only to the disposable user.
+    # Keep the test-only delivery module and marker in that user's own fresh
+    # scratch directory, not the approved input bundle or managed entry.
+    $scratch=Join-Path $local ('CafeCoreBackgroundFixture-'+[guid]::NewGuid().ToString('N'))
+    if([IO.Directory]::Exists($scratch)){throw 'Unexpected fixture reuse.'}
+    [void][IO.Directory]::CreateDirectory($scratch)
+    $ready=Join-Path $scratch 'background-current-window-seen.flag'
+    $transport=Join-Path $scratch 'background-fixture-delivery.psm1'
     $policy=@{Family='Core';Version=$BeforeVersion;MinimumVersion='2026.12.19.14';ApprovedSourceSha=$BeforeSource;
         VerifierPath=(Join-Path $entry 'trust\gh.exe');TrustedRootPath=(Join-Path $entry 'trust\trusted-root.jsonl');
         IndependentVerifierSha256=$TrustInputs.IndependentVerifierSha256;IndependentRootSha256=$TrustInputs.IndependentRootSha256}
@@ -285,5 +290,5 @@ Export-ModuleMember Save-CafeGitHubCoreUpdateCandidate
                 return 'PASS: real background banner Yes failed its candidate launch and restored the verified prior UI.'
             }finally{$controller.Dispose()}
         } $managed $entry $policy $Owner $NextVersion $NextSource $Scenario $observer (Join-Path $TestInputs 'Invoke-CafeHostedCoreSetupChild.ps1') $transport $ready $PID | Write-Host
-    }finally{[IO.File]::Delete($transport);[IO.File]::Delete($ready)}
+    }finally{[IO.File]::Delete($transport);[IO.File]::Delete($ready);[IO.Directory]::Delete($scratch,$false)}
 }
