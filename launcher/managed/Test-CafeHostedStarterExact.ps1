@@ -16,6 +16,11 @@ $candidate=[ordered]@{coordinates=$CandidateCoordinates;run=$CandidateRun;artifa
 function Assert([bool]$Ok,[string]$Reason){if(-not $Ok){throw $Reason}}
 function Hash([string]$Path){(Get-FileHash -LiteralPath $Path -Algorithm SHA256).Hash.ToLowerInvariant()}
 function Read-Api([string]$Endpoint){$j=& $gh api --hostname github.com --method GET ('repos/fabjoncela/Cs-script/'+$Endpoint);if($LASTEXITCODE -ne 0){throw 'Read-only GitHub metadata unavailable.'};$j|ConvertFrom-Json}
+function Assert-TagSource($Data){
+    $obj=(Read-Api ('git/ref/tags/'+$Data.tag)).object
+    if($obj.type -ceq 'tag'){$obj=(Read-Api ('git/tags/'+$obj.sha)).object}
+    Assert ($obj.type -ceq 'commit' -and $obj.sha -ceq $Data.source) 'Exact tag source changed.'
+}
 function Convert-Coordinates([string]$Text){
     Assert ($Text -cmatch '\A[0-9]{4}\.[0-9]{2}\.[0-9]{2}\.[1-9][0-9]{0,8}\|[a-f0-9]{40}(?:\|[a-f0-9]{64}){3}\z') 'Bad exact coordinates.'
     $b=$Text -split '\|';return @{tag=('cafe-github-starter-v'+$b[0]);source=$b[1];manifestSha256=$b[2];runtimeSha256=$b[3];proofSha256=$b[4]}
@@ -23,6 +28,7 @@ function Convert-Coordinates([string]$Text){
 $old=Convert-Coordinates $baseline.coordinates;$new=Convert-Coordinates $candidate.coordinates
 Assert ([version]($CandidateCoordinates -split '\|')[0] -gt [version]'2026.12.23.3' -and $CandidateRun -gt 0 -and $CandidateArtifact -gt 0) 'Not a distinct higher build.'
 $new.runId=$CandidateRun;$new.artifactId=$CandidateArtifact;$new.artifactSha256=$CandidateArchive
+Assert-TagSource $old;Assert-TagSource $new
 $public=Read-Api ('releases/tags/'+$old.tag)
 Assert-CafeStarterPromotionAssets $public $old $false $null
 $run=Read-Api ('actions/runs/'+$CandidateRun);$artifact=Read-Api ('actions/artifacts/'+$CandidateArtifact);$jobs=@((Read-Api ('actions/runs/'+$CandidateRun+'/jobs')).jobs)
@@ -81,7 +87,7 @@ try{
     foreach($scenario in @('Success','RejectedTrial')){
         $passwd=ConvertTo-SecureString ('Cfe!'+[guid]::NewGuid().ToString('N')+'6Z') -AsPlainText -Force;$child=$null;$proc=$null
         try{
-            $child=New-LocalUser -Name ('CafeStarterTest'+[guid]::NewGuid().ToString('N').Substring(0,8)) -Password $passwd -Description 'Disposable exact Starter native fixture'
+            $child=New-LocalUser -Name ('CafeStTest'+[guid]::NewGuid().ToString('N').Substring(0,8)) -Password $passwd -Description 'Disposable exact Starter native fixture'
             Assert ($child.SID.Value -cnotin @(Get-LocalGroupMember -SID 'S-1-5-32-544'|ForEach-Object {$_.SID.Value})) 'Unexpected fixture administrator.'
             if($child.SID.Value -cnotin @(Get-LocalGroupMember -SID 'S-1-5-32-545'|ForEach-Object {$_.SID.Value})){Add-LocalGroupMember -SID 'S-1-5-32-545' -Member $child}
             $acl=Get-Acl -LiteralPath $root;$acl.AddAccessRule([Security.AccessControl.FileSystemAccessRule]::new($child.SID,'ReadAndExecute','ContainerInherit,ObjectInherit','None','Allow'));Set-Acl -LiteralPath $root $acl
@@ -92,12 +98,12 @@ try{
             $info.EnvironmentVariables.Clear();foreach($keyName in @('SystemRoot','WINDIR','PATH','ComSpec','PATHEXT','ProgramFiles','ProgramFiles(x86)','ProgramData','GITHUB_ACTIONS','RUNNER_ENVIRONMENT','GITHUB_EVENT_NAME','GITHUB_REPOSITORY')){$v=[Environment]::GetEnvironmentVariable($keyName);if($v){$info.EnvironmentVariables[$keyName]=$v}}
             $proc=[Diagnostics.Process]::Start($info);$out=$proc.StandardOutput.ReadToEndAsync();$errors=$proc.StandardError.ReadToEndAsync()
             Assert ($proc.WaitForExit(420000)) 'Disposable native scenario timed out.'
-            $lines=$out.Result -split '\r?\n';foreach($line in $lines){if($line -cmatch '^(?:PHASE|PASS): [A-Za-z0-9 .:_-]{1,140}$'){Write-Host $line}}
+            $lines=$out.Result -split '\r?\n';foreach($line in $lines){if($line -cmatch '^(?:PHASE|PASS|FAIL): [A-Za-z0-9 .:_-]{1,140}$'){Write-Host $line}}
             Assert ($proc.ExitCode -eq 0 -and $lines -ccontains ('PASS: exact native Starter '+$scenario+' fixture.')) ('Disposable native scenario failed: '+$scenario)
         }finally{
             if($proc){if(-not $proc.HasExited){$proc.Kill();$null=$proc.WaitForExit(3000)};$proc.Dispose()}
             if($child){Remove-LocalUser -SID $child.SID};$passwd.Dispose()
-            if(Test-Path -LiteralPath (Join-Path $control 'reject')){[IO.File]::Delete((Join-Path $control 'reject'))}
+            foreach($marker in @('reject','rejected-once')){if(Test-Path -LiteralPath (Join-Path $control $marker)){[IO.File]::Delete((Join-Path $control $marker))}}
         }
     }
     Assert (@(Get-ScheduledTask|Where-Object {$_.TaskName -match 'CafeLauncher|CafeHome'}).Count -eq 0) 'Fixture unexpectedly installed a task.'

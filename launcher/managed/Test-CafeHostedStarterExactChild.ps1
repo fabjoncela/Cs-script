@@ -7,7 +7,7 @@ if($env:GITHUB_ACTIONS -cne 'true' -or $env:RUNNER_ENVIRONMENT -cne 'github-host
 $identity=[Security.Principal.WindowsIdentity]::GetCurrent()
 $local=[Environment]::GetFolderPath('LocalApplicationData')
 if($identity.User.Value -cne $OwnerSid -or ([Security.Principal.WindowsPrincipal]::new($identity)).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator) -or
-   $local -notmatch '(?i)\\CafeStarterTest[a-f0-9]{8}\\AppData\\Local\z' -or -not [Environment]::UserInteractive -or [Diagnostics.Process]::GetCurrentProcess().SessionId -eq 0){throw 'Expected disposable standard owner.'}
+   $local -notmatch '(?i)\\CafeStTest[a-f0-9]{8}\\AppData\\Local\z' -or -not [Environment]::UserInteractive -or [Diagnostics.Process]::GetCurrentProcess().SessionId -eq 0){throw 'Expected disposable standard owner.'}
 $env:LOCALAPPDATA=$local;$env:USERPROFILE=[Environment]::GetFolderPath('UserProfile');$env:TEMP=Join-Path $local 'Temp';$env:TMP=$env:TEMP
 $null=[IO.Directory]::CreateDirectory($env:TEMP)
 $cafe=Join-Path $local 'CafeLauncher';if(Test-Path -LiteralPath $cafe){throw 'Nonempty disposable fixture profile.'}
@@ -15,6 +15,7 @@ $meta=Get-Content -Raw -LiteralPath (Join-Path $FixtureRoot 'inputs.json')|Conve
 $repo=Join-Path $FixtureRoot 'source';$m=Join-Path $repo 'home-remote\managed';$l=Join-Path $repo 'launcher\managed'
 $proof=Import-Module (Join-Path $l 'CafeManagedGitHubRuntimeAttestation.psm1') -PassThru -DisableNameChecking
 $review=Import-Module (Join-Path $m 'CafeManagedGitHubStarterReviewState.psm1') -PassThru -DisableNameChecking
+$supervisor=Import-Module (Join-Path $m 'CafeManagedGitHubStarterControllerTrial.psm1') -PassThru -DisableNameChecking
 $probe=Import-Module (Join-Path $m 'CafeManagedGitHubStarterNativeProbe.psm1') -PassThru -DisableNameChecking
 $signin=Import-Module (Join-Path $m 'CafeManagedGitHubHomeSignIn.psm1') -PassThru -DisableNameChecking
 $heart=Import-Module (Join-Path $m 'CafeManagedGitHubStarterHeartbeat.psm1') -PassThru -DisableNameChecking
@@ -44,7 +45,9 @@ $ctx=& $signin {Get-CafeHomeSignInJournalContext}
 $sealed=& $signin {param($c,$r) Protect-CafeGitHubHomeBootRecord $c $r} $ctx $bootRecord
 [IO.File]::WriteAllBytes((Join-Path $managed 'github-home-active.v1'),$sealed)
 Import-Certificate -FilePath (Join-Path $FixtureRoot 'relay.cer') -CertStoreLocation 'Cert:\CurrentUser\Root' | Out-Null
-Assert (@([Net.Dns]::GetHostAddresses('starter-fixture.cafe-test.ts.net')|Where-Object {$_.ToString() -ne '127.0.0.1'}).Count -eq 0) 'Fixture DNS escaped loopback.'
+$addresses=@([Net.Dns]::GetHostAddresses('starter-fixture.cafe-test.ts.net'))
+Assert ($addresses.Count -gt 0 -and @($addresses|Where-Object {$_.ToString() -ne '127.0.0.1'}).Count -eq 0) 'Fixture DNS escaped loopback.'
+Write-Output 'PHASE: standard owner and loopback-only fixture trust ready.'
 $held=[Collections.Generic.List[IDisposable]]::new();$peers=[Collections.Generic.List[Diagnostics.Process]]::new();$off=Join-Path $root 'StarterOff'
 function Hold([string]$Path,[bool]$Write=$false){$f=if($Write){[IO.FileStream]::new($Path,'CreateNew','ReadWrite','None')}else{[IO.FileStream]::new($Path,'Open','Read','Read')};$held.Add($f);return $f}
 function Stage($Item,[string]$Label){
@@ -60,10 +63,10 @@ function Stage($Item,[string]$Label){
     $files=@{'cafe-starter-runtime.manifest.json'=$verified.ManifestBytes;'cafe-starter-runtime.zip'=$verified.PackageBytes;'runtime-proof.jsonl'=$verified.ProofBytes;'CafeHomeStartBroker.exe'=$verified.Payload['CafeHomeStartBroker.exe']}
     foreach($name in $files.Keys){[IO.File]::WriteAllBytes((Join-Path $dest $name),$files[$name])}
     & $proof {param($d,$r,$b,$v) Write-CafeStarterAcceptedCoordinates $d $r $b $v} $dest $root $bootRecord $verified
-    $again=& $proof {param($r,$v,$s,$d,$b) Open-CafePreviouslyAcceptedStarterInputs $r $v $s $d $b} $root $verified.Version $verified.SourceSha $dest $bootRecord
-    Assert ($again -and $again.Version -ceq $verified.Version) 'Retained exact proof refused.'
-    $path=Join-Path $dest 'CafeHomeStartBroker.exe';$image=Hold $path
-    return @{Status='RetainedStarterProofVerifiedHeld';Family='Starter';Protocol='VerifiedHomeStarterHostV1';Version=$verified.Version;SourceSha=$verified.SourceSha;Exe=$image;ExeSha=(Hash $path)}
+    $slot=& $proof {param($r,$v,$b,$s) Open-CafeCommittedStarterRuntimeSlot $r $v '2026.12.23.1' $b $s} $root $verified.Version $bootRecord $verified.SourceSha
+    Assert ($slot -and $slot.Status -ceq 'RetainedStarterProofVerifiedHeld' -and $slot.Version -ceq $verified.Version -and $slot.Handles.Count -eq 5) 'Retained exact proof refused.'
+    foreach($handle in $slot.Handles){$held.Add($handle)}
+    return $slot
 }
 function StartPeer($Slot,[string]$Mode='--listen'){
     $i=[Diagnostics.ProcessStartInfo]::new($Slot.Exe.Name,$Mode);$i.UseShellExecute=$false;$i.CreateNoWindow=$true;$i.WorkingDirectory=[IO.Path]::GetDirectoryName($Slot.Exe.Name)
@@ -81,8 +84,13 @@ function CheckHeartbeat($Slot,$Peer){
 }
 function Review([string]$Operation,$Old,$New,[string]$Nonce,$Health){& $review {param($b,$f,$p,$r,$o,$op,$n,$x,$h) Invoke-CafeGitHubStarterSelectionReview $b $f $p $r $o $op $n $x $h} $boot $fence $pair $receipt $Old $Operation $New $Nonce $Health}
 try{
+    $phase='exact-proof'
     $old=Stage $meta.baseline 'baseline';$new=Stage $meta.candidate 'candidate'
     Assert ([version]$old.Version -lt [version]$new.Version -and $old.ExeSha -cne $new.ExeSha) 'Candidate not distinct and newer.'
+    Write-Output 'PHASE: both exact hosted build proofs and retained bytes verified.'
+    $phase='pre-enrollment-native-guard'
+    $unapproved=StartPeer $new;Assert ($unapproved.WaitForExit(25000) -and $unapproved.ExitCode -ne 0) 'Candidate listened without local enrollment.'
+    $phase='synthetic-receipt'
     $receiptPath=Join-Path $root 'starter-enrollment.v1';$record=[ordered]@{schema=1;scope='CafeGitHubHomeStarterEnrollment';owner=$OwnerSid;controller=$controller;pairTag=$pairTag;protocol='VerifiedHomeStarterHostV1';version=$old.Version;source=$old.SourceSha;seedSha=$old.ExeSha}
     $entropy=& $review {param($r,$o,$c,$p) ,(Get-CafeStarterEnrollmentEntropy $r $o $c $p)} $root $OwnerSid $controller $pairTag
     ProtectFixture $receiptPath $record $entropy
@@ -93,35 +101,66 @@ try{
     $boot=@{Status='BootRuntimeVerifiedHeld';HandoffLock=$handoff;Record=$bootRecord;StillOwnsRoute={$true};StarterCanChange={$true}}
     $id=& $native {Get-CafeStarterCurrentIdentity};$bs=& $native {param($i) Get-CafeStarterBootScope $i} $id
     $hctx=@{Root=$root;Owner=$OwnerSid;Controller=$controller;PairTag=$pairTag;Boot=$bs;Logon=$id.Logon;Session=$id.Session}
+    $phase='baseline-listener'
     $guard=StartPeer $new '--unknown';Assert ($guard.WaitForExit(5000) -and $guard.ExitCode -eq 64) 'Unknown native opcode accepted.'
     $baselinePeer=StartPeer $old;CheckHeartbeat $old $baselinePeer
-    $duplicate=StartPeer $old;Assert ($duplicate.WaitForExit(15000) -and $duplicate.ExitCode -ne 0) 'Duplicate receiver acquired loop.';CheckHeartbeat $old $baselinePeer
+    $unselected=StartPeer $new;Assert ($unselected.WaitForExit(25000) -and $unselected.ExitCode -ne 0) 'Unselected candidate listened.';CheckHeartbeat $old $baselinePeer
+    $duplicate=StartPeer $old;Assert ($duplicate.WaitForExit(25000) -and $duplicate.ExitCode -ne 0) 'Duplicate receiver acquired loop.';CheckHeartbeat $old $baselinePeer
     Write-Output 'PHASE: baseline heartbeat and exclusive receiver verified.'
-    $nonce=('c'*64);Assert ((Review Begin $old $new $nonce $null) -ceq 'PendingHealthReview') 'Candidate plan not accepted.'
-    Assert ($baselinePeer.WaitForExit(25000)) 'Retained receiver did not park.'
-    if($Scenario -ceq 'RejectedTrial'){[IO.File]::WriteAllText((Join-Path $FixtureRoot 'relay-control\reject'),'reject')}
-    $tracking=@{SpawnInitiated=$false;Terminated=$false}
-    $observed=& $probe {param($s,$n,$p,$t) Invoke-CafeHeldStarterNativeTrial $s $n {$true} $p $t} $new $nonce $pairTag $tracking
-    Assert ($tracking.SpawnInitiated -and $tracking.Terminated) 'Candidate did not provide exact known-exit evidence.'
+    # Real controller trial sequencing/DPAPI selection is under test, with
+    # fixture-only local authority and launch callbacks. Never impersonate a
+    # production controller or create real Home/Starter scheduled tasks.
+    $phase='controller-adapter-and-native-trial'
+    $nativeTrial=& $probe {Get-Command Invoke-CafeHeldStarterNativeTrial}
+    $startPeerCmd=$ExecutionContext.InvokeCommand.GetCommand('StartPeer',[Management.Automation.CommandTypes]::Function)
+    $reject=Join-Path $FixtureRoot 'relay-control\reject';$facts=@{SpawnInitiated=$false;Terminated=$false;Ready=$null;Restored=$null;Parked=$false}
+    $free={
+        $lock=$null
+        try{$lock=[IO.FileStream]::new((Join-Path $root 'starter-loop.lock'),'Open','ReadWrite','None');return [CafeBootstrapIdentity]::SingleRegular($lock.SafeFileHandle)}
+        catch{return $false}finally{if($lock){$lock.Dispose()}}
+    }.GetNewClosure()
+    $check={param($b,$a,$n) if(-not [IO.File]::Exists($off)){'Eligible'}}.GetNewClosure()
+    $park={param($a,$nonce) if($baselinePeer.WaitForExit(25000) -and (& $free)){$facts.Parked=$true;'ExclusiveRetainedParked'}}.GetNewClosure()
+    $start={
+        param($candidate,$nonce)
+        if($Scenario -ceq 'RejectedTrial'){[IO.File]::WriteAllText($reject,'reject')}
+        $tracking=@{SpawnInitiated=$false;Terminated=$false}
+        $observed=& $nativeTrial $candidate $nonce {-not [IO.File]::Exists($off)}.GetNewClosure() $pairTag $tracking
+        $facts.SpawnInitiated=$tracking.SpawnInitiated;$facts.Terminated=$tracking.Terminated;$facts.Ready=$observed
+        if($observed){return @{Status='ExactTrialStarted';Ready=$observed}}
+        return @{Status='ExactTrialUnavailable';ProvenNotRunning=[bool]$tracking.Terminated}
+    }.GetNewClosure()
+    $health={
+        param($candidate,$peer,$nonce)
+        if($peer.Ready -and $peer.Ready.Nonce -ceq $nonce -and $facts.Parked -and (& $free)){
+            $peer.Ready.Status='ObservedExactStarterReady';$peer.Ready.PreviousReleased=$true;return $peer.Ready
+        }
+    }.GetNewClosure()
+    $stop={param($candidate,$peer,$nonce) if($facts.Terminated -and (& $free)){'ExactTrialStopped'}}.GetNewClosure()
+    $restore={param($retained) if([IO.File]::Exists($reject)){[IO.File]::Delete($reject)};$facts.Restored=& $startPeerCmd $retained}.GetNewClosure()
+    $decision=& $supervisor {param($b,$f,$p,$r,$a,$c,$n) Invoke-CafeManagedStarterControllerTrial $b $f $p $r $a $c $n} $boot $fence $pair $receipt $old $new @{Check=$check;Park=$park;Start=$start;Health=$health;Stop=$stop;Restore=$restore}
+    Assert ($facts.Parked -and $facts.SpawnInitiated -and $facts.Terminated) 'Candidate did not provide exact known-exit evidence.'
     if($Scenario -ceq 'RejectedTrial'){
-        Assert (-not $observed) 'Rejected real fixture relay trial unexpectedly passed.'
-        [IO.File]::Delete((Join-Path $FixtureRoot 'relay-control\reject'))
-        Assert ((Review Recover $old $new $nonce $null) -ceq 'RolledBackToRetained') 'Known-exit pending rollback failed.'
+        $phase='known-exit-rollback'
+        Assert ($decision -ceq 'RetainedSelectionUnchanged' -and -not $facts.Ready -and $facts.Restored -and [IO.File]::Exists((Join-Path $FixtureRoot 'relay-control\rejected-once'))) 'Rejected real fixture relay trial did not roll back.'
         $after=Review Inspect $old $null '' $null;Assert ($after.Active -ceq $old.Version -and $after.High -ceq $new.Version -and -not $after.Pending) 'Rollback lowered version floor or left journal pending.'
-        $retainedPeer=StartPeer $old;CheckHeartbeat $old $retainedPeer
+        $retainedPeer=$facts.Restored;CheckHeartbeat $old $retainedPeer
         Write-Output 'PHASE: exact failed native trial rolled back and retained listener recovered.'
     }else{
-        Assert ($observed -and $observed.ReadyWithoutStart -and $observed.Nonce -ceq $nonce -and $observed.ExeSha -ceq $new.ExeSha) 'Exact native trial nonce failed.'
-        $health=@{Status='ObservedExactStarterReady';Nonce=$observed.Nonce;Version=$observed.Version;SourceSha=$observed.SourceSha;ExeSha=$observed.ExeSha;PairTag=$observed.PairTag;PreviousReleased=$baselinePeer.HasExited}
-        Assert ((Review Confirm $old $new $nonce $health) -ceq 'ConfirmedReview') 'Native trial cannot confirm exact selected candidate.'
+        $phase='candidate-confirmed-listener'
+        Assert ($decision -ceq 'StarterUpdateVerified' -and $facts.Ready -and $facts.Ready.ReadyWithoutStart -and $facts.Ready.ExeSha -ceq $new.ExeSha -and -not $facts.Restored) 'Exact native trial nonce or protected confirmation failed.'
+        $after=Review Inspect $new $null '' $null;Assert ($after.Active -ceq $new.Version -and $after.High -ceq $new.Version -and -not $after.Pending) 'Confirmed exact candidate missing.'
         $retainedPeer=StartPeer $new;CheckHeartbeat $new $retainedPeer
-        $duplicate2=StartPeer $new;Assert ($duplicate2.WaitForExit(15000) -and $duplicate2.ExitCode -ne 0) 'Updated duplicate acquired loop.';CheckHeartbeat $new $retainedPeer
+        $duplicate2=StartPeer $new;Assert ($duplicate2.WaitForExit(25000) -and $duplicate2.ExitCode -ne 0) 'Updated duplicate acquired loop.';CheckHeartbeat $new $retainedPeer
         Write-Output 'PHASE: exact higher version nonce confirmed and fresh heartbeat verified.'
     }
-    Assert ((Hash $pairPath) -ceq $pairTag -and (Hash $receiptPath) -ceq $receiptHash -and (Hash $scopePath) -ceq $scopeHash) 'Fixture pairing or scoped consent changed.'
+    $phase='scope-and-off';Assert ((Hash $pairPath) -ceq $pairTag -and (Hash $receiptPath) -ceq $receiptHash -and (Hash $scopePath) -ceq $scopeHash) 'Fixture pairing or scoped consent changed.'
     [IO.File]::WriteAllText($off,'disposable owner stopped',$utf);Assert ($retainedPeer.WaitForExit(25000)) 'Off did not stop exact listener.'
     $blocked=StartPeer $old;Assert ($blocked.WaitForExit(15000) -and $blocked.ExitCode -ne 0) 'Off allowed a retained start.'
     Write-Output ('PASS: exact native Starter '+$Scenario+' fixture.')
+}catch{
+    Write-Output ('FAIL: '+$phase+' '+$_.Exception.GetType().Name)
+    throw 'Disposable exact native fixture failed at its reported phase.'
 }finally{
     if(-not [IO.File]::Exists($off)){[IO.File]::WriteAllText($off,'disposable cleanup',$utf)}
     foreach($p in $peers){try{if(-not $p.HasExited){$null=$p.WaitForExit(8000)};if(-not $p.HasExited){$p.Kill();$null=$p.WaitForExit(2000)}}finally{$p.Dispose()}}

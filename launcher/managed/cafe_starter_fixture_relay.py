@@ -19,7 +19,13 @@ def main():
                 and self.headers.get('Content-Length') == '15'
                 and self.rfile.read(15) == b'{"ready":false}'
             )
-            if not valid or (control / 'reject').is_file():
+            if valid and (control / 'reject').is_file():
+                # Evidence that an authenticated real native trial reached this
+                # intentionally failing fixture, not just a local preflight.
+                (control / 'rejected-once').write_text('valid non-ready poll rejected', encoding='ascii')
+                self.send_error(503)
+                return
+            if not valid:
                 self.send_error(503)
                 return
             answer = b'{"start":null}'
