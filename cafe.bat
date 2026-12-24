@@ -14394,25 +14394,33 @@ if($script:GitHubRateLimitSnapshot){
 
 # BEGIN SHARED CONTROL CENTER HOST
 function Open-CafePinnedControlCenter($Actions){
- $p=Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) 'CafeLauncher\ControlCenter\CafeControlCenter.ps1'
- for($a=$p;$a;$a=[IO.Path]::GetDirectoryName($a)){
-  if([IO.File]::GetAttributes($a) -band [IO.FileAttributes]::ReparsePoint){throw 'Redirected Control Center.'}
- }
- $f=[IO.File]::OpenRead($p)
- try{
-  if($f.Length -lt 1 -or $f.Length -gt 128KB){throw 'Invalid Control Center size.'}
-  $rd=[IO.StreamReader]::new($f,[Text.UTF8Encoding]::new($false,$true),$false)
-  try{$s=$rd.ReadToEnd().Replace(([string][char]13+[char]10),[string][char]10)}finally{$rd.Dispose()}
- }finally{$f.Dispose()}
- $sha=[Security.Cryptography.SHA256]::Create()
- try{$h=[BitConverter]::ToString($sha.ComputeHash([Text.Encoding]::UTF8.GetBytes($s))).Replace('-','').ToLowerInvariant()}finally{$sha.Dispose()}
- if($h -cne '362244c3f5ee7b4d4c5432bdcb377d335bbcbd05e4de36e88e06fefdc2fb16be'){throw 'Unverified Control Center.'}
- & ([scriptblock]::Create($s)) -LocalActions $Actions
+$k='362244c3f5ee7b4d4c5432bdcb377d335bbcbd05e4de36e88e06fefdc2fb16be';$l=[Environment]::GetFolderPath('LocalApplicationData')
+if(!$l -or [IO.Path]::GetFullPath($l) -ine $l -or !$l.StartsWith(([Environment]::GetFolderPath('UserProfile')+'\'),[StringComparison]::OrdinalIgnoreCase) -or [IO.DriveInfo]::new([IO.Path]::GetPathRoot($l)).DriveType -ne 'Fixed'){throw 'Unsafe Center.'}
+$d=Join-Path $l 'CafeLauncher\ControlCenter'
+foreach($p in "$d\Slots\$k\CafeControlCenter.ps1","$d\CafeControlCenter.ps1"){
+$m=$false
+for($a=$p;$a;$a=[IO.Path]::GetDirectoryName($a)){
+try{$t=[IO.File]::GetAttributes($a)}catch [IO.FileNotFoundException],[IO.DirectoryNotFoundException]{$m=$true;continue}
+if(($t -band 1024) -or [bool]($t -band 16) -ne ($a -ine $p)){throw 'Unsafe Center.'}
+}
+if($m){continue}
+$f=[IO.File]::OpenRead($p)
+try{
+if($f.Length -lt 1 -or $f.Length -gt 128KB){throw 'Invalid size.'}
+$b=([IO.BinaryReader]::new($f)).ReadBytes([int]$f.Length)
+$s=[Security.Cryptography.SHA256]::Create()
+try{$h=[BitConverter]::ToString($s.ComputeHash($b)).Replace('-','')}finally{$s.Dispose()}
+if($h -ine $k){throw 'Unverified Center.'}
+& ([scriptblock]::Create([Text.UTF8Encoding]::new($false,$true).GetString($b))) -LocalActions $Actions
+return
+}finally{$f.Dispose()}
+}
+throw 'Center unavailable.'
 }
 # END SHARED CONTROL CENTER HOST
 
 function Get-CafeHomeRemotePackageHash {
-    return '6dcf7277b5b091641643c6fbe87011b088095e04f84bd2eecc5b0c6f0adce2f2'
+    return 'b94b2b48078f691c1d8beaeee5e36d2f9a4ca9a73d206c52abd5d5f3ff9fb08d'
 }
 function Test-CafeManagedHomeLifecycleGuard {
     try{
@@ -14424,80 +14432,80 @@ function Test-CafeManagedHomeLifecycleGuard {
     }catch{return $true}
 }
 function Open-CafeHomeRemoteSettings {
-    param([switch]$Disable)
-    if(-not $Disable -and ($script:FaceitDeviceSettings.Environment -cne 'HomePC' -or ($env:CAFE_MANAGED_LAUNCH -ceq '1' -and -not(Test-Path Function:Test-CafeGitHubHomeSettingsLaunch)))){throw 'Home Mode is not available in this Cafe installation.'}
-    if($Disable -and (Test-CafeManagedHomeLifecycleGuard)){
-        [void][Windows.Forms.MessageBox]::Show('Managed Home requires verified maintenance. Nothing removed. Use Pause or Quit.','Cafe Home Remote')
-        return
+param([switch]$Disable)
+if(-not $Disable -and ($script:FaceitDeviceSettings.Environment -cne 'HomePC' -or ($env:CAFE_MANAGED_LAUNCH -ceq '1' -and -not(Test-Path Function:Test-CafeGitHubHomeSettingsLaunch)))){throw 'Home Mode is not available in this Cafe installation.'}
+if($Disable -and (Test-CafeManagedHomeLifecycleGuard)){
+    [void][Windows.Forms.MessageBox]::Show('Managed Home requires verified maintenance. Nothing removed. Use Pause or Quit.','Cafe Home Remote')
+    return
+}
+$digest=Get-CafeHomeRemotePackageHash
+if(-not $Disable -and $env:CAFE_MANAGED_LAUNCH -ceq '1' -and
+   (Test-Path Function:Test-CafeGitHubHomeSettingsLaunch)){
+    $verified=Test-CafeGitHubHomeSettingsLaunch
+    if($verified -isnot [bool] -or -not $verified){throw 'Managed Home Settings could not be verified.'}
+    $path=Join-Path (Split-Path -Parent $env:CAFE_SCRIPT) 'HomeRemote.ps1'
+    $file=[IO.FileStream]::new($path,'Open','Read','Read')
+    try{
+        if($file.Length -lt 1 -or $file.Length -gt 16MB){throw 'Invalid managed Home Remote package size.'}
+        $bytes=[byte[]]::new([int]$file.Length)
+        for($at=0;$at -lt $bytes.Length;){
+            $read=$file.Read($bytes,$at,$bytes.Length-$at)
+            if($read -le 0){throw 'Incomplete managed Home Remote package.'}
+            $at+=$read
+        }
+        $sha=[Security.Cryptography.SHA256]::Create()
+        try{$actual=[BitConverter]::ToString($sha.ComputeHash($bytes)).Replace('-','').ToLowerInvariant()}finally{$sha.Dispose()}
+        if($actual -cne $digest){throw 'Managed Home Remote package verification failed.'}
+        & ([ScriptBlock]::Create([Text.UTF8Encoding]::new($false,$true).GetString($bytes))) -Mode Configure -PackageHash $digest -LauncherPath $env:CAFE_SCRIPT
+    }finally{$file.Dispose()}
+    return
+}
+$folder=Join-Path $env:LOCALAPPDATA 'CafeLauncher\HomeRemote'
+$staged=Join-Path $folder ('HomeRemote-'+$digest+'.ps1')
+$scriptFile=$staged
+$isValid=(Test-Path -LiteralPath $scriptFile -PathType Leaf) -and
+    ((Get-FileHash -LiteralPath $scriptFile -Algorithm SHA256 -ErrorAction Stop).Hash -ieq $digest)
+if(-not $isValid){
+    $flat=Join-Path $folder 'HomeRemote.ps1'
+    if((Test-Path -LiteralPath $flat -PathType Leaf) -and
+       ((Get-FileHash -LiteralPath $flat -Algorithm SHA256 -ErrorAction Stop).Hash -ieq $digest)){
+        $scriptFile=$flat
+        $isValid=$true
     }
-    $digest=Get-CafeHomeRemotePackageHash
-    if(-not $Disable -and $env:CAFE_MANAGED_LAUNCH -ceq '1' -and
-       (Test-Path Function:Test-CafeGitHubHomeSettingsLaunch)){
-        $verified=Test-CafeGitHubHomeSettingsLaunch
-        if($verified -isnot [bool] -or -not $verified){throw 'Managed Home Settings could not be verified.'}
-        $path=Join-Path (Split-Path -Parent $env:CAFE_SCRIPT) 'HomeRemote.ps1'
-        $file=[IO.FileStream]::new($path,'Open','Read','Read')
-        try{
-            if($file.Length -lt 1 -or $file.Length -gt 16MB){throw 'Invalid managed Home Remote package size.'}
-            $bytes=[byte[]]::new([int]$file.Length)
-            for($at=0;$at -lt $bytes.Length;){
-                $read=$file.Read($bytes,$at,$bytes.Length-$at)
-                if($read -le 0){throw 'Incomplete managed Home Remote package.'}
-                $at+=$read
-            }
-            $sha=[Security.Cryptography.SHA256]::Create()
-            try{$actual=[BitConverter]::ToString($sha.ComputeHash($bytes)).Replace('-','').ToLowerInvariant()}finally{$sha.Dispose()}
-            if($actual -cne $digest){throw 'Managed Home Remote package verification failed.'}
-            & ([ScriptBlock]::Create([Text.UTF8Encoding]::new($false,$true).GetString($bytes))) -Mode Configure -PackageHash $digest -LauncherPath $env:CAFE_SCRIPT
-        }finally{$file.Dispose()}
-        return
-    }
-    $folder=Join-Path $env:LOCALAPPDATA 'CafeLauncher\HomeRemote'
-    $staged=Join-Path $folder ('HomeRemote-'+$digest+'.ps1')
-    $scriptFile=$staged
-    $isValid=(Test-Path -LiteralPath $scriptFile -PathType Leaf) -and
-        ((Get-FileHash -LiteralPath $scriptFile -Algorithm SHA256 -ErrorAction Stop).Hash -ieq $digest)
+}
+if($Disable -and -not $isValid){
+    try{$existing=Get-ScheduledTask -TaskName 'CafeLauncherHomeRemote' -TaskPath '\' -ErrorAction Stop}catch{if($_.CategoryInfo.Category -ne [Management.Automation.ErrorCategory]::ObjectNotFound){throw};$existing=$null}
+    if($existing){[void][Windows.Forms.MessageBox]::Show('Home Remote package not verified. Startup and pairing unchanged.','Cafe Home Remote');return}
+    $hadRemoteConfig=Test-Path -LiteralPath (Join-Path $folder 'Device.json') -PathType Leaf
+    Remove-ItemProperty -LiteralPath 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run' -Name 'CafeLauncherHomeRemote' -ErrorAction SilentlyContinue
+    Remove-Item -LiteralPath (Join-Path $folder 'Device.json') -ErrorAction SilentlyContinue
+    if($hadRemoteConfig){[void][Windows.Forms.MessageBox]::Show('Remote control stopped locally. Unpair the PC on the dashboard to revoke Power On.','Cafe Home Remote')}
+    return
+}
+if(-not $Disable){
+    if($script:FaceitDeviceSettings.Environment -cne 'HomePC'){return}
     if(-not $isValid){
-        $flat=Join-Path $folder 'HomeRemote.ps1'
-        if((Test-Path -LiteralPath $flat -PathType Leaf) -and
-           ((Get-FileHash -LiteralPath $flat -Algorithm SHA256 -ErrorAction Stop).Hash -ieq $digest)){
-            $scriptFile=$flat
-            $isValid=$true
-        }
+        $choice=[Windows.Forms.MessageBox]::Show('Install the optional Home Remote add-on? After pairing, choose Start agent to enable Windows sign-in startup.','Cafe Home Remote','YesNo','Question')
+        if($choice -ne [Windows.Forms.DialogResult]::Yes){return}
+        New-Item -ItemType Directory -Path $folder -Force -ErrorAction Stop | Out-Null
+        $temp=Join-Path $folder ([guid]::NewGuid().ToString('N')+'.download')
+        try{
+            $nearby=Join-Path (Split-Path -Parent $env:CAFE_SCRIPT) 'home-remote\HomeRemote.ps1'
+            if($script:CafeLauncherTestMode -and (Test-Path -LiteralPath $nearby -PathType Leaf)){
+                Copy-Item -LiteralPath $nearby -Destination $temp -ErrorAction Stop
+            }else{
+                $uri='https://raw.githubusercontent.com/fabjoncela/Cs-script/main/home-remote/HomeRemote.ps1'
+                Invoke-WebRequest -UseBasicParsing -Uri $uri -MaximumRedirection 0 -TimeoutSec 15 -OutFile $temp -ErrorAction Stop
+            }
+            if((Get-FileHash -LiteralPath $temp -Algorithm SHA256 -ErrorAction Stop).Hash -ine $digest){throw 'Home Remote package verification failed.'}
+            if([IO.File]::Exists($staged)){[IO.File]::Replace($temp,$staged,[NullString]::Value)}
+            else{[IO.File]::Move($temp,$staged)}
+        }finally{Remove-Item -LiteralPath $temp -ErrorAction SilentlyContinue}
     }
-    if($Disable -and -not $isValid){
-        try{$existing=Get-ScheduledTask -TaskName 'CafeLauncherHomeRemote' -TaskPath '\' -ErrorAction Stop}catch{if($_.CategoryInfo.Category -ne [Management.Automation.ErrorCategory]::ObjectNotFound){throw};$existing=$null}
-        if($existing){[void][Windows.Forms.MessageBox]::Show('Home Remote package not verified. Startup and pairing unchanged.','Cafe Home Remote');return}
-        $hadRemoteConfig=Test-Path -LiteralPath (Join-Path $folder 'Device.json') -PathType Leaf
-        Remove-ItemProperty -LiteralPath 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run' -Name 'CafeLauncherHomeRemote' -ErrorAction SilentlyContinue
-        Remove-Item -LiteralPath (Join-Path $folder 'Device.json') -ErrorAction SilentlyContinue
-        if($hadRemoteConfig){[void][Windows.Forms.MessageBox]::Show('Remote control stopped locally. Unpair the PC on the dashboard to revoke Power On.','Cafe Home Remote')}
-        return
-    }
-    if(-not $Disable){
-        if($script:FaceitDeviceSettings.Environment -cne 'HomePC'){return}
-        if(-not $isValid){
-            $choice=[Windows.Forms.MessageBox]::Show('Install the optional Home Remote add-on? After pairing, choose Start agent to enable Windows sign-in startup.','Cafe Home Remote','YesNo','Question')
-            if($choice -ne [Windows.Forms.DialogResult]::Yes){return}
-            New-Item -ItemType Directory -Path $folder -Force -ErrorAction Stop | Out-Null
-            $temp=Join-Path $folder ([guid]::NewGuid().ToString('N')+'.download')
-            try{
-                $nearby=Join-Path (Split-Path -Parent $env:CAFE_SCRIPT) 'home-remote\HomeRemote.ps1'
-                if($script:CafeLauncherTestMode -and (Test-Path -LiteralPath $nearby -PathType Leaf)){
-                    Copy-Item -LiteralPath $nearby -Destination $temp -ErrorAction Stop
-                }else{
-                    $uri='https://raw.githubusercontent.com/fabjoncela/Cs-script/main/home-remote/HomeRemote.ps1'
-                    Invoke-WebRequest -UseBasicParsing -Uri $uri -MaximumRedirection 0 -TimeoutSec 15 -OutFile $temp -ErrorAction Stop
-                }
-                if((Get-FileHash -LiteralPath $temp -Algorithm SHA256 -ErrorAction Stop).Hash -ine $digest){throw 'Home Remote package verification failed.'}
-                if([IO.File]::Exists($staged)){[IO.File]::Replace($temp,$staged,[NullString]::Value)}
-                else{[IO.File]::Move($temp,$staged)}
-            }finally{Remove-Item -LiteralPath $temp -ErrorAction SilentlyContinue}
-        }
-    }
-    $exe=Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
-    $mode=if($Disable){'Disable'}else{'Configure'}
-    $bootstrap=@'
+}
+$exe=Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
+$mode=if($Disable){'Disable'}else{'Configure'}
+$bootstrap=@'
 $ErrorActionPreference='Stop'
 $folder=Join-Path $env:LOCALAPPDATA 'CafeLauncher\HomeRemote'
 $path=Join-Path $folder 'PACKAGE_FILE'
@@ -14507,13 +14515,13 @@ try{$actual=[BitConverter]::ToString($sha.ComputeHash($bytes)).Replace('-','').T
 if($actual -cne 'PACKAGE_DIGEST'){throw 'Home Remote package verification failed.'}
 & ([ScriptBlock]::Create([Text.Encoding]::UTF8.GetString($bytes))) -Mode 'PACKAGE_MODE' -PackageHash 'PACKAGE_DIGEST' -LauncherPath $env:CAFE_SCRIPT
 '@
-    $bootstrap=$bootstrap.Replace('PACKAGE_DIGEST',$digest).Replace('PACKAGE_MODE',$mode).Replace('PACKAGE_FILE',[IO.Path]::GetFileName($scriptFile))
-    if(-not $Disable){
-        & ([ScriptBlock]::Create($bootstrap))
-        return
-    }
-    $argsHome='-NoProfile -STA -EncodedCommand '+[Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($bootstrap))
-    Start-Process -FilePath $exe -ArgumentList $argsHome -WindowStyle Hidden -ErrorAction Stop
+$bootstrap=$bootstrap.Replace('PACKAGE_DIGEST',$digest).Replace('PACKAGE_MODE',$mode).Replace('PACKAGE_FILE',[IO.Path]::GetFileName($scriptFile))
+if(-not $Disable){
+    & ([ScriptBlock]::Create($bootstrap))
+    return
+}
+$argsHome='-NoProfile -STA -EncodedCommand '+[Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($bootstrap))
+Start-Process -FilePath $exe -ArgumentList $argsHome -WindowStyle Hidden -ErrorAction Stop
 }
 function Save-FaceitSettingsFromUi {
     if((Get-Variable FaceitModeReset -Scope Script -ErrorAction SilentlyContinue) -and $script:FaceitModeReset){return}
