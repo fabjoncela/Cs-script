@@ -6,6 +6,20 @@ on:
       - 'launcher/control-center/**'
       - 'launcher/managed/CafeManagedInstallerAttestation.psm1'
       - 'home-remote/managed/CafeManagedCore.psm1'
+  workflow_dispatch:
+    inputs:
+      approved_source_sha:
+        description: Exact reviewed source commit (selected tag must resolve to this)
+        required: true
+        type: string
+      approved_companion_sha256:
+        description: Exact canonical committed CafeControlCenter.ps1 SHA256
+        required: true
+        type: string
+      confirmation:
+        description: Type BUILD-ONLY-NO-PUBLISH
+        required: true
+        type: string
 permissions:
   contents: read
 jobs:
@@ -23,14 +37,38 @@ jobs:
           & ./launcher/control-center/Test-CafeControlCenterIndependentUpdate.ps1
           & ./launcher/control-center/Test-CafeControlCenterLifecycleReview.ps1
           & ./launcher/control-center/Test-CafeControlCenterEnrollmentReview.ps1
+          & ./launcher/control-center/Test-CafeControlCenterBuildReview.ps1
           & ./launcher/control-center/Test-CafeControlCenterInstall.ps1
           & ./launcher/control-center/Test-CafeControlCenterBinding.ps1
+  preflight:
+    # Read-only independent approval/committed-byte preflight, before any
+    # attestation job is scheduled. Repeat in the fresh build checkout.
+    if: github.event_name == 'workflow_dispatch' && github.repository == 'fabjoncela/Cs-script' && github.ref_type == 'tag' && startsWith(github.ref, 'refs/tags/cafe-github-control-center-v') && github.sha == inputs.approved_source_sha && inputs.confirmation == 'BUILD-ONLY-NO-PUBLISH'
+    needs: fixtures
+    runs-on: windows-2025
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Validate approved tag and committed companion
+        shell: powershell
+        env:
+          APPROVED_SOURCE: ${{ inputs.approved_source_sha }}
+          APPROVED_COMPANION: ${{ inputs.approved_companion_sha256 }}
+          BUILD_CONFIRMATION: ${{ inputs.confirmation }}
+        run: |
+          $ErrorActionPreference='Stop'
+          $review=& ./launcher/control-center/Assert-CafeControlCenterBuildReview.ps1 -RepositoryRoot $env:GITHUB_WORKSPACE -Repository $env:GITHUB_REPOSITORY -TagRef $env:GITHUB_REF -EventSourceSha $env:GITHUB_SHA -ApprovedSourceSha $env:APPROVED_SOURCE -ApprovedCompanionSha256 $env:APPROVED_COMPANION -Confirmation $env:BUILD_CONFIRMATION
+          if($review.Status -cne 'BuildOnlyReviewAccepted'){throw 'Independent build review rejected.'}
   candidate:
     # This is build-only. No release, tag, production environment, installation
     # or activation is created. A reviewed independent publisher is future work.
-    # Disarmed until independent publisher and local enrollment are reviewed.
-    if: ${{ false }}
-    needs: fixtures
+    # Manual exact tag only. No PR, push, schedule or regular Home release
+    # can attest this independent companion. No contents:write permission.
+    if: github.event_name == 'workflow_dispatch' && github.repository == 'fabjoncela/Cs-script' && github.ref_type == 'tag' && startsWith(github.ref, 'refs/tags/cafe-github-control-center-v') && github.sha == inputs.approved_source_sha && inputs.confirmation == 'BUILD-ONLY-NO-PUBLISH'
+    needs: [fixtures, preflight]
     runs-on: windows-2025
     timeout-minutes: 10
     permissions:
@@ -44,17 +82,20 @@ jobs:
           fetch-depth: 0
       - name: Build exact independent companion from reviewed tag
         shell: powershell
+        env:
+          APPROVED_SOURCE: ${{ inputs.approved_source_sha }}
+          APPROVED_COMPANION: ${{ inputs.approved_companion_sha256 }}
+          BUILD_CONFIRMATION: ${{ inputs.confirmation }}
         run: |
           $ErrorActionPreference='Stop'
-          if($env:GITHUB_REF -cnotmatch '\Arefs/tags/cafe-github-control-center-v(\d{4}\.\d{2}\.\d{2}\.[1-9]\d{0,8})\z'){throw 'Expected exact independent Control Center tag.'}
-          $version=$Matches[1]
-          $m=Import-Module ./launcher/control-center/CafeControlCenterIndependentProof.psm1 -PassThru -DisableNameChecking
-          $null=& $m {param($v) Get-CafeCenterIndependentVersion $v} $version
-          & git merge-base --is-ancestor $env:GITHUB_SHA refs/remotes/origin/main
-          if($LASTEXITCODE -ne 0){throw 'Tagged source must be on reviewed main.'}
+          $review=& ./launcher/control-center/Assert-CafeControlCenterBuildReview.ps1 -RepositoryRoot $env:GITHUB_WORKSPACE -Repository $env:GITHUB_REPOSITORY -TagRef $env:GITHUB_REF -EventSourceSha $env:GITHUB_SHA -ApprovedSourceSha $env:APPROVED_SOURCE -ApprovedCompanionSha256 $env:APPROVED_COMPANION -Confirmation $env:BUILD_CONFIRMATION
+          if($review.Status -cne 'BuildOnlyReviewAccepted'){throw 'Independent build review rejected.'}
           $out=Join-Path $env:RUNNER_TEMP 'CafeIndependentControlCenter'
           $candidate=& ./launcher/control-center/New-CafeControlCenterCandidate.ps1 -OutputDirectory $out
-          if($candidate.Status -cne 'NeedsGitHubAttestation' -or @(Get-ChildItem -LiteralPath $out -Force).Count -ne 1){throw 'Unexpected independent companion candidate.'}
+          $asset=Join-Path $out 'CafeControlCenter.ps1'
+          if($candidate.Status -cne 'NeedsGitHubAttestation' -or $candidate.SHA256 -cne $review.CompanionSha256 -or
+             (Get-FileHash -LiteralPath $asset -Algorithm SHA256).Hash.ToLowerInvariant() -cne $review.CompanionSha256 -or
+             (Get-Item -LiteralPath $asset).Length -ne $review.CompanionBytes -or @(Get-ChildItem -LiteralPath $out -Force).Count -ne 1){throw 'Unexpected independent companion candidate.'}
       - name: Attest the exact independent Control Center subject
         id: proof
         uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
@@ -65,19 +106,29 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           BUNDLE: ${{ steps.proof.outputs.bundle-path }}
+          APPROVED_COMPANION: ${{ inputs.approved_companion_sha256 }}
         run: |
           $ErrorActionPreference='Stop'
           $out=Join-Path $env:RUNNER_TEMP 'CafeIndependentControlCenter'
           $asset=Join-Path $out 'CafeControlCenter.ps1'
           $proof=Join-Path $out 'control-center-proof.jsonl'
+          if((Get-FileHash -LiteralPath $asset -Algorithm SHA256).Hash.ToLowerInvariant() -cne $env:APPROVED_COMPANION){throw 'Candidate changed before proof verification.'}
           Copy-Item -LiteralPath $env:BUNDLE -Destination $proof -ErrorAction Stop
+          $proofSize=(Get-Item -LiteralPath $proof).Length
+          if($proofSize -lt 1 -or $proofSize -gt 4MB){throw 'Unexpected independent proof length.'}
           & gh attestation verify $asset --bundle $proof --repo 'fabjoncela/Cs-script' --signer-workflow 'fabjoncela/Cs-script/.github/workflows/cafe-control-center-github-release-review.yml' --signer-digest $env:GITHUB_SHA --source-ref $env:GITHUB_REF --source-digest $env:GITHUB_SHA --cert-oidc-issuer 'https://token.actions.githubusercontent.com' --predicate-type 'https://slsa.dev/provenance/v1' --deny-self-hosted-runners --hostname github.com
           if($LASTEXITCODE -ne 0){throw 'Independent Control Center proof rejected.'}
-          if(@(Get-ChildItem -LiteralPath $out -Force).Count -ne 2){throw 'Unexpected retained independent companion inventory.'}
+          if((Get-FileHash -LiteralPath $asset -Algorithm SHA256).Hash.ToLowerInvariant() -cne $env:APPROVED_COMPANION -or
+             @(Get-ChildItem -LiteralPath $out -Force).Count -ne 2){throw 'Unexpected retained independent companion inventory.'}
+          Write-Host ('Independent build-only candidate SHA256: '+$env:APPROVED_COMPANION)
+          Write-Host ('Independent proof SHA256: '+(Get-FileHash -LiteralPath $proof -Algorithm SHA256).Hash.ToLowerInvariant())
       - name: Retain exact build-only independent companion proof
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f3752f3646cd9 # v7.0.2
         with:
-          name: cafe-control-center-independent-review-not-installed
-          path: ${{ runner.temp }}/CafeIndependentControlCenter/*
+          name: cafe-control-center-independent-review-not-installed-${{ github.run_id }}
+          path: |
+            ${{ runner.temp }}/CafeIndependentControlCenter/CafeControlCenter.ps1
+            ${{ runner.temp }}/CafeIndependentControlCenter/control-center-proof.jsonl
+          overwrite: false
           retention-days: 7
           if-no-files-found: error
