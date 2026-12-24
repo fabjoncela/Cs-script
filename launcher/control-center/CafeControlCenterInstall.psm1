@@ -259,6 +259,36 @@ function Switch-CafeVerifiedControlCenter {
     return (Switch-CenterAt $paths.Root $paths.Programs $bytes $IndependentCompanionSha256 $oldBytes $IndependentPreviousCompanionSha256)
 }
 
+function Open-CenterBindingSelection([string]$Root,[string]$Programs) {
+    # Fixed compile-time companion identity only. A present malformed slot,
+    # including a reparse ancestor with a missing leaf, never falls back.
+    $directory=Join-Path $Root 'ControlCenter'
+    Assert-CenterInstallPath $Root $true
+    Assert-CenterInstallPath $Programs $true
+    Assert-CenterInstallPath $directory $true
+    $slot=Get-CenterVersionTarget $directory $script:ExpectedCompanion
+    Assert-CenterInstallPath $slot $false -AllowMissing
+    $path=if(Test-CenterInstallExists $slot){$slot}else{Join-Path $directory 'CafeControlCenter.ps1'}
+    Assert-CenterInstallPath $path $false
+    $link=Join-Path $Programs 'Cafe Control Center.lnk'
+    Assert-CenterInstallPath $link $false
+    $file=$null;$linkFile=$null;$shell=$null;$keep=$false
+    try{
+        $file=[IO.FileStream]::new($path,'Open','Read','Read')
+        $bytes=Read-CenterInstallHeld $file
+        if((Get-CenterInstallDigest $bytes) -cne $script:ExpectedCompanion){throw 'Installed companion digest mismatch.'}
+        $linkFile=[IO.FileStream]::new($link,'Open','Read','Read')
+        $powershell=Join-Path ([Environment]::SystemDirectory) 'WindowsPowerShell\v1.0\powershell.exe'
+        $shell=New-Object -ComObject WScript.Shell
+        if(-not (Test-CenterShortcut $shell $link $powershell (New-CenterShortcutArguments $path $script:ExpectedCompanion) $directory)){throw 'Selected companion shortcut mismatch.'}
+        $keep=$true
+        return @{Path=$path;Bytes=$bytes;Held=$file;LinkHeld=$linkFile}
+    }finally{
+        if(-not $keep){foreach($h in @($file,$linkFile)){if($h){$h.Dispose()}}}
+        if($shell -and [Runtime.InteropServices.Marshal]::IsComObject($shell)){[void][Runtime.InteropServices.Marshal]::ReleaseComObject($shell)}
+    }
+}
+
 function Set-CafeVerifiedControlCenterHomeBinding {
     [CmdletBinding(SupportsShouldProcess,ConfirmImpact='High')]
     param([Parameter(Mandatory)][string]$ControllerPath,[Parameter(Mandatory)][string]$ControllerProofPath,
@@ -294,16 +324,16 @@ function Set-CafeVerifiedControlCenterHomeBinding {
     }catch{return 'ControllerNotVerified'}
     finally{foreach($item in $proofHeld){$item.Dispose()}}
     $directory=Join-Path $paths.Root 'ControlCenter'
-    $companion=Join-Path $directory 'CafeControlCenter.ps1'
     $entry=Join-Path $paths.Root 'Managed\entry\CafeManagedUpdateHost.exe'
     $binding=Join-Path $directory 'home-control.v1'
-    $lease=$null;$held=$null;$lock=$null;$scratch=$null;$owner=$null
+    $selection=$null;$held=$null;$lock=$null;$scratch=$null;$owner=$null
     try{
-        Assert-CenterInstallPath $companion $false
-        $lease=[IO.FileStream]::new($companion,'Open','Read','Read')
-        $bytes=Read-CenterInstallHeld $lease
-        if((Get-CenterInstallDigest $bytes) -cne $script:ExpectedCompanion){return 'CompanionRejected'}
-        . ([scriptblock]::Create($script:Utf8.GetString($bytes))) -NoShow
+        Assert-CenterInstallPath $directory $true
+        $gate=Join-Path $directory 'install.lock'
+        Assert-CenterInstallPath $gate $false -AllowMissing
+        $lock=[IO.FileStream]::new($gate,'OpenOrCreate','ReadWrite','None')
+        try{$selection=Open-CenterBindingSelection $paths.Root $paths.Programs}catch{return 'CompanionRejected'}
+        . ([scriptblock]::Create($script:Utf8.GetString($selection.Bytes))) -NoShow
         $pair=Get-CafeCenterPairTag $paths.Root
         Assert-CenterInstallPath $entry $false
         $held=[IO.FileStream]::new($entry,'Open','Read','Read')
@@ -313,9 +343,6 @@ function Set-CafeVerifiedControlCenterHomeBinding {
         if((Invoke-CafeCenterControllerModules $trust $paths.Root Inspect) -cne 'CommittedHomeVerified'){return 'ProtectedHomeNotVerified'}
         if(-not $PSCmdlet.ShouldProcess('Current paired Windows account','Authorize local Control Center Open, Start, Quit, Pause, Resume, startup preference, update discovery and maintenance permission controls for this exact verified controller')){return 'NotApproved'}
         if(Get-Process -Name cs2,CafeManagedUpdateHost -ErrorAction SilentlyContinue){return 'DeferredBusy'}
-        $gate=Join-Path $directory 'install.lock'
-        Assert-CenterInstallPath $gate $false -AllowMissing
-        $lock=[IO.FileStream]::new($gate,'OpenOrCreate','ReadWrite','None')
         if((Get-CafeCenterPairTag $paths.Root) -cne $pair){return 'PairingChanged'}
         $record=[ordered]@{schema=5;owner=$owner.User.Value;scope='verified-local-home-controls';controller=$IndependentControllerSha256;pair=$pair;capabilities='Open,Start,Quit,Pause,Resume,MaintenanceEnable,MaintenanceDisable,StartupEnable,StartupDisable,CheckUpdate'}
         Add-Type -AssemblyName System.Security
@@ -331,7 +358,8 @@ function Set-CafeVerifiedControlCenterHomeBinding {
         return 'HomeControlsBound'
     }catch{return 'HomeControlsNotBound'}
     finally{
-        foreach($item in @($lease,$held,$lock,$owner)){if($item){$item.Dispose()}}
+        if($selection){$selection.Held.Dispose();$selection.LinkHeld.Dispose()}
+        foreach($item in @($held,$lock,$owner)){if($item){$item.Dispose()}}
         if($scratch -and [IO.File]::Exists($scratch)){[IO.File]::Delete($scratch)}
     }
 }
