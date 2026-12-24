@@ -292,7 +292,7 @@ function Open-CenterBindingSelection([string]$Root,[string]$Programs) {
 function Get-CafeCenterBindingCommitSnapshot([string]$Root,[scriptblock]$TaskXml){
     try{
         $managed=Join-Path $Root 'Managed'
-        foreach($leaf in @('github-home-handoff.pending','github-home-controller-rebind.v2','github-home-controller-intent.v1',
+        foreach($leaf in @('github-home-handoff.pending','github-home-controller-rebind.v2','github-home-controller-rebind.v3','github-home-controller-rebind.v4','github-home-controller-intent.v1',
             'github-home-controller-claim.v1','github-home-controller-helper-migration.v1','desktop-handoff-in-doubt.json','desktop-local-in-doubt.lock')){
             $p=Join-Path $managed $leaf
             Assert-CenterInstallPath $p $false -AllowMissing

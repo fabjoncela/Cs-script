@@ -168,7 +168,7 @@ try{
                 if((Get-CafeCenterBindingCommitSnapshot $r $read) -ceq $baseline){throw 'Changed optional receipt accepted.'}
                 [IO.File]::Delete($p)
             }
-            foreach($leaf in @('Managed\github-home-handoff.pending','Managed\github-home-controller-rebind.v2','Managed\github-home-controller-intent.v1','Managed\github-home-controller-claim.v1','Managed\github-home-controller-helper-migration.v1','Managed\desktop-handoff-in-doubt.json','Managed\desktop-local-in-doubt.lock','HomeRemote\UnpairPending')){
+            foreach($leaf in @('Managed\github-home-handoff.pending','Managed\github-home-controller-rebind.v2','Managed\github-home-controller-rebind.v3','Managed\github-home-controller-rebind.v4','Managed\github-home-controller-intent.v1','Managed\github-home-controller-claim.v1','Managed\github-home-controller-helper-migration.v1','Managed\desktop-handoff-in-doubt.json','Managed\desktop-local-in-doubt.lock','HomeRemote\UnpairPending')){
                 $p=Join-Path $r $leaf;[IO.File]::WriteAllText($p,'pending')
                 if(Get-CafeCenterBindingCommitSnapshot $r $read){throw 'Pending Home recovery accepted.'}
                 [IO.File]::Delete($p)
