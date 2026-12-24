@@ -1,0 +1,112 @@
+#Requires -Version 5.1
+param([switch]$RestoreFixture)
+Set-StrictMode -Version Latest
+$ErrorActionPreference='Stop'
+$area=Join-Path ([IO.Path]::GetTempPath()) ('CafeAutoConfirmFixture-'+[guid]::NewGuid().ToString('N'))
+$root=Join-Path $area 'Managed'
+$remote=Join-Path $area 'HomeRemote'
+foreach($d in @((Join-Path $root 'entry'),$remote)){$null=[IO.Directory]::CreateDirectory($d)}
+$entry=Join-Path $root 'entry\CafeManagedUpdateHost.exe'
+$boot=Join-Path $root 'github-home-active.v1'
+$journal=Join-Path $root 'github-home-signin-recovery.v1'
+$selection=Join-Path $root 'github-home-update-state.v1'
+$pairFile=Join-Path $remote 'Device.json'
+$lock=$null;$lease=$null
+try{
+    $targets=@($entry,$boot,$journal,$selection)
+    for($i=0;$i -lt $targets.Count;$i++){[IO.File]::WriteAllBytes($targets[$i],[byte[]](($i+1)..($i+128)))}
+    [IO.File]::WriteAllText($pairFile,'{"fixture":true}')
+    $pair=(Get-FileHash -LiteralPath $pairFile).Hash.ToLowerInvariant()
+    $old=(Get-FileHash -LiteralPath $entry).Hash.ToLowerInvariant()
+    $newBytes=[byte[]](30..157)
+    $sha=[Security.Cryptography.SHA256]::Create()
+    try{$new=[BitConverter]::ToString($sha.ComputeHash($newBytes)).Replace('-','').ToLowerInvariant()}finally{$sha.Dispose()}
+    $owner=[Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+    $lock=[IO.FileStream]::new((Join-Path $root 'github-home-handoff.lock'),'CreateNew','ReadWrite','None')
+    $lease=[IO.FileStream]::new($entry,'Open','Read','Read')
+    $route='fixture-exact-route';$routeDigest=(Get-FileHash -InputStream ([IO.MemoryStream]::new([Text.Encoding]::UTF8.GetBytes($route)))).Hash.ToLowerInvariant()
+    $previousState=(Get-FileHash -LiteralPath $selection).Hash.ToLowerInvariant()
+    $auto=Import-Module (Join-Path $PSScriptRoot 'CafeManagedHomeControllerAutoState.psm1') -Force -PassThru -DisableNameChecking
+    $plan=& $auto {
+        param($r,$l,$lease,$owner,$pair,$old,$new,$routeDigest,$previousState)
+        $b=@{owner=$owner;controller=$old}
+        $proof=@{Status='HomeControllerProofVerified';MaintenanceV2=$true;ControllerSha256=$old;Version='2026.12.24.13';SourceSha=('a'*40)}
+        $initial=Initialize-CafeControllerAutoSelection $r $l $b $pair $lease $proof {$true}
+        $intent=@{Status='LocalHandoffPlanOnly';Schema=1;Id=[guid]::NewGuid().ToString('N');Owner=$owner;Pair=$pair;CurrentSha=$old;
+            CurrentVersion=$initial.Version;CurrentHigh=$initial.High;CurrentSource=$initial.SourceSha;SessionId=[int]1;
+            Route=$routeDigest;Selection=$previousState;CandidateVersion='2026.12.24.14';CandidateSource=('b'*40);CandidateSha=$new;Issued=[DateTime]::UtcNow.Ticks}
+        New-CafeControllerAutoIntent $r $l $intent
+        $original=@{Id=10;Started=$intent.Issued-3;Session=1;Hash=$old;Process=@{Id=10;HasExited=$true}}
+        $worker=@{Id=11;Started=$intent.Issued-2;Session=1;Process=@{Id=11;HasExited=$true}}
+        if((Write-CafeControllerAutoExitAck $r $l $intent $original $worker ControllerMaintenance $true) -cne 'MaintenanceExitAcknowledged'){throw 'Fixture ACK failed.'}
+        $park=@{Mode='HomePC';Owner=$owner;Pair=$pair;SessionId=1;ControllerSha=$old;ControllerVersion=$initial.Version;
+            ControllerSource=$initial.SourceSha;ControllerHigh=$initial.High;RouteDigest=$intent.Route;SelectionDigest=$intent.Selection;
+            CandidateVersion=$intent.CandidateVersion;CandidateSource=$intent.CandidateSource;CandidateSha=$new}
+        foreach($guard in @('OriginalProcessExited','ExactTaskReady','OwnerAndPairVerified','StandingConsentVerified','RouteVerified',
+            'SingleInteractiveSession','JobIdle','DesktopIdle','CS2Idle','NoRetirementOrOffPending','NoRecoveryPending','CandidateStillProofVerified',
+            'IntentUnconsumed','ControllerSelectionStillAuthenticated')){$park[$guard]=$true}
+        $null=Claim-CafeControllerAutoIntentAfterExit $r $l $park $original $worker ([DateTime]::UtcNow.Ticks)
+        return $intent
+    } $root $lock $lease $owner $pair $old $new $routeDigest $previousState
+    $stage=& $auto {param($r,$l,$p,$route) Use-CafeControllerAutoClaimForStage $r $l $p.Id $p.Owner $p.Pair $p.CurrentSha $route $p.CandidateVersion $p.CandidateSource $p.CandidateSha} $root $lock $plan $route
+    if(-not $stage){throw 'Fixture exact Stage claim failed.'}
+    $lease.Dispose();$lease=$null
+    $items=@(for($i=0;$i -lt $targets.Count;$i++){
+        $bytes=[IO.File]::ReadAllBytes($targets[$i])
+        $before=(Get-FileHash -LiteralPath $targets[$i]).Hash.ToLowerInvariant()
+        $afterBytes=if($i -eq 0){$newBytes}else{[byte[]](($i+60)..($i+187))}
+        [IO.File]::WriteAllBytes($targets[$i],[byte[]]$afterBytes)
+        @{old=[Convert]::ToBase64String($bytes);before=$before;after=(Get-FileHash -LiteralPath $targets[$i]).Hash.ToLowerInvariant()}
+    })
+    $context=@{Root=$root;File=$journal}
+    $review=[ordered]@{schema=2;id=[guid]::NewGuid().ToString('N');route=$route;pair=$pair;items=$items}
+    $reviewPath=Join-Path $root 'github-home-controller-rebind.v2'
+    $controller=Import-Module (Join-Path (Split-Path (Split-Path $PSScriptRoot)) 'home-remote/managed/CafeManagedGitHubHomeSignIn.psm1') -Force -PassThru -DisableNameChecking
+    $trial=& $controller {
+        param($c,$l,$review,$file,$route,$new,$old,$restore)
+        Publish-CafeControllerRebindFile $file (Protect-CafeControllerRebindRecovery $c $review)
+        if($restore){
+            if((Restore-CafeControllerRebindFileSet $c {$true} $route $old) -cne 'PreviousControllerRestored'){throw 'Exact fixture restoration failed.'}
+            New-CafeControllerAutoRestorationTrial $c $l $route $old '2026.12.24.11' ('c'*40) {$true}
+        }else{
+            New-CafeControllerMaintenanceTrial $c $review $route $new '2026.12.24.11' ('c'*40) {$true} $l
+        }
+    } $context $lock $review $reviewPath $route $new $old ([bool]$RestoreFixture)
+    if(-not $trial){throw 'Exact fresh health callback unavailable.'}
+    # Actual cross-file callback with exact retained-runtime identity.
+    $payload=Join-Path $root 'fixture-health.ps1'
+    [IO.File]::WriteAllText($payload,'param($t) & $t.Confirm ''2026.12.24.11'' (''c''*40) $t.Nonce ([DateTime]::UtcNow.Ticks) $PID')
+    $expectedResult=if($RestoreFixture){'AutoRestorationCommitted'}else{'AutoConfirmationCommitted'}
+    if(-not (& $payload $trial) -or $trial.MaintenanceDiagnostic.AutoSelection -cne $expectedResult){
+        throw ('Exact controller health did not commit auto selection: '+$trial.MaintenanceDiagnostic.AutoSelection)
+    }
+    $state=& $auto {param($r,$l) Read-CafeControllerAutoSelection $r $l} $root $lock
+    $claim=Join-Path $root 'github-home-controller-claim.v1'
+    $attempt=Join-Path $root ('github-home-controller-attempt-'+$plan.Id+'.v1')
+    $expectedDigest=if($RestoreFixture){$old}else{$new}
+    if($state.Pending -or $state.Digest -cne $expectedDigest -or $state.High -cne $plan.CandidateVersion -or
+       [IO.File]::Exists($claim) -or -not [IO.File]::Exists($attempt)){throw 'Wrong committed selection or claim.'}
+    # Interruption after selection replacement before claim archival: restore
+    # only fixture claim file from exact archived bytes, then re-authenticate.
+    [IO.File]::Move($attempt,$claim)
+    $stateHash=(Get-FileHash -LiteralPath (Join-Path $root 'github-home-controller-selection.v1')).Hash
+    $wrong=& $controller {param($c,$l,$r,$d) Repair-CafeControllerAutoConfirmedArchive $c $l $r $d {$true}} $context $lock 'different-route' $expectedDigest
+    if($wrong -ceq 'AutoConfirmationCommitted' -or -not [IO.File]::Exists($claim) -or
+       (Get-FileHash -LiteralPath (Join-Path $root 'github-home-controller-selection.v1')).Hash -cne $stateHash){throw 'Changed route recovery changed protected state.'}
+    if($RestoreFixture){
+        $again=& $controller {param($c,$l,$r,$old) New-CafeControllerAutoRestorationTrial $c $l $r $old '2026.12.24.11' ('c'*40) {$true}} $context $lock $route $old
+        if(-not $again -or -not (& $payload $again)){throw 'Restored recovery callback unavailable.'}
+        $recovered=$again.MaintenanceDiagnostic.AutoSelection
+        if((Get-FileHash -LiteralPath $entry).Hash.ToLowerInvariant() -cne $old){throw 'Previous controller image changed during recovery.'}
+    }else{
+        $recovered=& $controller {param($c,$l,$r,$d) Repair-CafeControllerAutoConfirmedArchive $c $l $r $d {$true}} $context $lock $route $new
+    }
+    if($recovered -cne $expectedResult -or [IO.File]::Exists($claim) -or -not [IO.File]::Exists($attempt) -or
+       (Get-FileHash -LiteralPath (Join-Path $root 'github-home-controller-selection.v1')).Hash -cne $stateHash){throw 'Exact interruption recovery failed.'}
+    if($RestoreFixture){'PASS: exact restored controller bytes, real protected restoration archive and separate-file fresh health; attempted floor preserved and interrupted archival recovers. No task.'}
+    else{'PASS: real protected auto controller archive confirmation from separate script callback; exact interrupted claim archival recovers without changing committed selection. No task.'}
+}finally{
+    if($lease){$lease.Dispose()};if($lock){$lock.Dispose()}
+    $full=[IO.Path]::GetFullPath($area);$temp=[IO.Path]::GetFullPath([IO.Path]::GetTempPath()).TrimEnd('\')+'\'
+    if($full.StartsWith($temp,[StringComparison]::OrdinalIgnoreCase) -and [IO.Path]::GetFileName($full) -cmatch '\ACafeAutoConfirmFixture-[a-f0-9]{32}\z'){[IO.Directory]::Delete($full,$true)}
+}

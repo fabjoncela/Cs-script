@@ -122,8 +122,8 @@ namespace CafeLauncher.HomeController {
                     throw new InvalidDataException("Unexpected maintenance resource.");
             }
 #endif
-            // Exact closed dependency list now includes the three controller-auto state, plan and witness modules.
-            if (specs.Length < 2 || specs.Length > 43 || assembly.GetManifestResourceNames().Length != expectedResourceCount)
+            // Exact closed dependency list now includes the four controller-auto state, plan, confirmation and witness modules.
+            if (specs.Length < 2 || specs.Length > 44 || assembly.GetManifestResourceNames().Length != expectedResourceCount)
                 throw new InvalidDataException("Unexpected resource set.");
             var files = new Dictionary<string, byte[]>(StringComparer.OrdinalIgnoreCase);
             int total = 0;

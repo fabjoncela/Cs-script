@@ -325,3 +325,60 @@ Restoration needs the same authenticated old-controller confirmation path
 preserving attempted high-water. Do not use a second lock or mutate behind
 the running controller. This confirmation/recovery integration and the
 verified current-helper enrollment/publication remain outstanding.
+
+## Phase 6: fresh controller confirmation and exact restoration receipt
+
+The new controller confirmation finalizer now has a private scope-independent
+module with the exact controller review commands captured before the retained
+tray payload executes. It requires the existing verified fresh health callback
+and exact completed controller rebind archive, authenticated current owner,
+pair, route and claim; the claim's prior selected runtime hash must match
+the archived old-state hash, and the actual new files must match the
+existing controller archive. The separate stage-used marker and explicit
+maintenance ACK must match and be within the exact issued window. It uses
+the live controller's already-held handoff lock, never a second lock.
+After the original authenticated archive commits, it atomically replaces
+the protected controller selection, retaining attempted high water, then
+moves the original one-use claim to its exact attempt archive. A crash after
+state replacement but before claim move can only finish the exact archive
+on next verified non-InspectOnly boot; it cannot promote another version
+or change an already confirmed selection. If optional auto-receipt
+completion fails after the real health archive commits, the working tray
+continues and the unfinished claim blocks future automatic maintenance.
+No raw values enter diagnostics.
+
+The exact existing Restore file-set routine, under its usual locks and
+gate, preserves a separate authenticated restoration archive only when
+the protected auto claim matches that precise restored old/new image,
+pair, route and old runtime selection hash. It still restores exact prior
+bytes if optional archival fails (auto claim then remains blocked).
+Normal manual restore remains unchanged. On verified noninspection boot
+of the restored old controller, an exact archive-backed fresh health
+callback is used independently from runtime update discovery. It
+authenticates the old image and actual restored file hashes, pair/route,
+stage marker and explicit maintenance ACK before clearing the automatic
+pending trial while preserving the failed attempted high water and prior
+controller version/source. Interrupted exact archival can repeat the
+same fresh check-in and finish the same claim, never retry the failed
+controller. Healthy retained runtime remains available if optional
+receipt finalization cannot complete. Inspection does not mutate.
+
+Native PS5.1 fixtures invoke the actual controller health callback from
+a separate script file, actual DPAPI review/claim/selection, actual
+restored file set and exact file leases. Both successful candidate
+promotion and failed-candidate restoration preserve the correct identity
+and replay floor. Simulated interruption after state commit but before
+claim move recovers exact archival, and changed route cannot mutate
+protected state. No task, actual network, production pairing or real
+agent is touched. The native builder adds the fourth fixed auto module
+to the closed controller bundle with exact 44-script bound plus its
+known maintenance capability; the existing full native host test passes.
+
+The distinct helper's activation/provisioning is still not complete:
+independent immutable current-helper enrollment, actual candidate/helper
+download, exact native one-shot start from the current controller, protected
+intent process coordinates, and the final fixed embedded StageAndCheck
+invocation (including verified dependency closure) remain. Until these
+are implemented and tested, the helper still refuses activation. This
+source branch provides the protected Stage gate and both real fresh
+confirmation paths, but not an end-to-end real scheduler automatic update.

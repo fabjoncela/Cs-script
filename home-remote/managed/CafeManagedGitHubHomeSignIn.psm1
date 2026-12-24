@@ -664,6 +664,14 @@ function Open-CafeCommittedGitHubHomeAtSignIn {
         if($inControllerReview){
             if(-not $pendingState){return 'RecoveryRequired'}
             $ready.UpdateTrial=New-CafeControllerMaintenanceTrial $context $review $before.after $AuthenticatedControllerSha256 $pickVersion $pickSource $stillOwnsRoute $routeLock
+        }elseif(-not $InspectOnly){
+            $restoreTrial=New-CafeControllerAutoRestorationTrial $context $routeLock $before.after $AuthenticatedControllerSha256 $pickVersion $pickSource $stillOwnsRoute
+            if($restoreTrial){
+                $ready.UpdateTrial=$restoreTrial
+                $ready|Add-Member NoteProperty AutoRestoreReview $true
+            }else{
+                $null=Repair-CafeControllerAutoConfirmedArchive $context $routeLock $before.after $AuthenticatedControllerSha256 $stillOwnsRoute
+            }
         }
         $ready|Add-Member -MemberType ScriptMethod -Name Dispose -Value {
             try{$this.Slot.Dispose()}finally{$this.HandoffLock.Dispose()}
@@ -938,6 +946,81 @@ function Request-CafeCommittedGitHubHomeLocalControl {
         if($activity){$activity.Dispose()}
         if($controller){$controller.Dispose()}
     }
+}
+
+function Read-CafeAutoControllerClaimForRecovery($Context,$Commands){
+    $path=Join-Path $Context.Root 'github-home-controller-claim.v1'
+    & $Commands.Assert $path -MayBeMissing
+    if(-not [IO.File]::Exists($path)){return}
+    Add-Type -AssemblyName System.Security
+    $encoding=[Text.UTF8Encoding]::new($false,$true)
+    $entropy=$encoding.GetBytes('CafeHomeControllerAuto-Intent-v1|'+$Context.Root.ToUpperInvariant())
+    $raw=[Security.Cryptography.ProtectedData]::Unprotect((& $Commands.Read $path 16KB),$entropy,[Security.Cryptography.DataProtectionScope]::CurrentUser)
+    $claim=ConvertFrom-Json -InputObject ($encoding.GetString($raw))
+    if($claim.Schema -ne 1 -or $claim.Id -cnotmatch '\A[a-f0-9]{32}\z' -or
+       $claim.CurrentSha -cnotmatch '\A[a-f0-9]{64}\z' -or $claim.CandidateSha -cnotmatch '\A[a-f0-9]{64}\z'){throw 'Invalid automatic claim.'}
+    return $claim
+}
+function New-CafeControllerAutoRestorationTrial($Context,[IO.FileStream]$Lock,[string]$Route,[string]$Controller,
+    [string]$Version,[string]$Source,[scriptblock]$StillOwns){
+    try{
+        $commands=Get-CafeControllerReviewCommands
+        $claim=Read-CafeAutoControllerClaimForRecovery $Context $commands
+        if(-not $claim -or $claim.CurrentSha -cne $Controller){return}
+        $path=Join-Path $Context.Root ('github-home-controller-restored-'+$claim.CandidateSha+'.v2')
+        & $commands.Assert $path -MayBeMissing
+        if(-not [IO.File]::Exists($path)){return}
+        $review=& $commands.ReadReview $Context $path $commands
+        if($review.schema -ne 2 -or $review.items.Count -ne 4 -or $review.route -cne $Route -or
+           $review.items[0].before -cne $Controller -or $review.items[0].after -cne $claim.CandidateSha -or
+           (& $commands.PairDigest $Context $commands) -cne $claim.Pair){return}
+        $auto=Import-Module (Join-Path $PSScriptRoot '../../launcher/managed/CafeManagedHomeControllerAutoConfirmation.psm1') -DisableNameChecking -PassThru
+        $finalizer=& $auto {Get-Command Complete-CafeControllerAutoConfirmedArchive -CommandType Function}
+        $nonce=[guid]::NewGuid().ToString('N')+[guid]::NewGuid().ToString('N')
+        $start=[DateTime]::UtcNow.Ticks
+        $diagnostic=@{Code='CallbackNotInvoked';Phase='NotStarted';ExceptionType='None';ExceptionCategory='None';AutoSelection='Pending'}
+        $once=@{Confirmed=$false}
+        $confirm={
+            param($v,$s,$n,[long]$t,[int]$p)
+            $now=[DateTime]::UtcNow.Ticks
+            if($once.Confirmed -or $v -cne $Version -or $s -cne $Source -or $n -cne $nonce -or
+               $p -ne $PID -or $t -lt $start -or $t -gt $now -or ($now-$t) -gt [TimeSpan]::FromSeconds(30).Ticks -or
+               -not (& $commands.Gate $StillOwns)){return $false}
+            $once.Confirmed=$true
+            try{
+                $result=& $finalizer $Context $Lock $review $Route $Controller $StillOwns $commands -Restored
+                $diagnostic.AutoSelection=if($result -ceq 'AutoRestorationCommitted'){$result}else{'AutoConfirmationRecoveryRequired'}
+            }catch{$diagnostic.AutoSelection='AutoConfirmationRecoveryRequired'}
+            # Actual retained controller/runtime health was accepted. A
+            # pending optional receipt must not strand the working tray.
+            # No future auto trial is allowed while its claim remains.
+            $diagnostic.Code='Confirmed';$diagnostic.Phase='RestoredHealth'
+            return $true
+        }.GetNewClosure()
+        return @{Nonce=$nonce;Confirm=$confirm;MaintenanceDiagnostic=$diagnostic}
+    }catch{return}
+}
+
+function Repair-CafeControllerAutoConfirmedArchive($Context,[IO.FileStream]$Lock,[string]$Route,[string]$Controller,[scriptblock]$StillOwns){
+    try{
+        $commands=Get-CafeControllerReviewCommands
+        $claim=Join-Path $Context.Root 'github-home-controller-claim.v1'
+        & $commands.Assert $claim -MayBeMissing
+        if(-not [IO.File]::Exists($claim)){return 'NoAutoClaim'}
+        $archive=Join-Path $Context.Root ('github-home-controller-rebind-history-'+$Controller+'.v2')
+        & $commands.Assert $archive -MayBeMissing
+        if(-not [IO.File]::Exists($archive)){return 'AutoConfirmationRecoveryRequired'}
+        $review=& $commands.ReadReview $Context $archive $commands
+        $auto=Import-Module (Join-Path $PSScriptRoot '../../launcher/managed/CafeManagedHomeControllerAutoConfirmation.psm1') -DisableNameChecking -PassThru
+        $finalizer=& $auto {Get-Command Complete-CafeControllerAutoConfirmedArchive -CommandType Function}
+        $result=& $finalizer $Context $Lock $review $Route $Controller $StillOwns $commands
+        if($result -ceq 'AutoConfirmationCommitted'){
+            Write-CafeHomeControllerMaintenanceDiagnostic $Context HomeSignIn AutoConfirmation Committed
+        }elseif($result -cne 'NoAutoClaim'){
+            Write-CafeHomeControllerMaintenanceDiagnostic $Context HomeSignIn AutoConfirmation RecoveryRequired
+        }
+        return $result
+    }catch{return 'AutoConfirmationRecoveryRequired'}
 }
 
 function Read-CafeVerifiedGitHubHomeTray($slot,[string]$ExpectedDirectory) {
@@ -1888,6 +1971,15 @@ function Invoke-CafeGitHubHomeTrayFromVerifiedBoot($Boot) {
                 }
             }
         }
+        if($Boot.PSObject.Properties['UpdateTrial'] -and $Boot.UpdateTrial -is [hashtable] -and $Boot.UpdateTrial.ContainsKey('MaintenanceDiagnostic') -and $Boot.UpdateTrial.MaintenanceDiagnostic -and
+           $Boot.UpdateTrial.MaintenanceDiagnostic.ContainsKey('AutoSelection')){
+            $autoOutcome=$Boot.UpdateTrial.MaintenanceDiagnostic.AutoSelection
+            if($autoOutcome -cin @('AutoConfirmationCommitted','AutoRestorationCommitted','AutoConfirmationRecoveryRequired',
+                'AutoConfirmationLockLost','AutoConfirmationReviewMismatch','AutoConfirmationArchiveMismatch','AutoConfirmationClaimMismatch',
+                'AutoConfirmationStageMismatch','AutoConfirmationSelectionMismatch','AutoConfirmationFinalGateRejected')){
+                Write-CafeHomeControllerMaintenanceDiagnostic $diagnosticContext HomeSignIn AutoSelection $autoOutcome
+            }
+        }
         if($result -is [string]){
             Write-CafeHomeControllerMaintenanceDiagnostic $diagnosticContext HomeSignIn TrayReturn $result
         }else{Write-CafeHomeControllerMaintenanceDiagnostic $diagnosticContext HomeSignIn TrayReturn UnexpectedResult}
@@ -2640,7 +2732,8 @@ function Invoke-CafeCommittedGitHubHomeAtSignIn {
             # Use an identical verified selected runtime for controller
             # review; its worker and idle monitor cannot tick until the
             # fresh confirmation closes the controller recovery journal.
-            $inReview=($boot.PSObject.Properties['ControllerReview'] -and $boot.ControllerReview)
+            $inReview=(($boot.PSObject.Properties['ControllerReview'] -and $boot.ControllerReview) -or
+                ($boot.PSObject.Properties['AutoRestoreReview'] -and $boot.AutoRestoreReview))
             $exit=if(-not $inReview -and $boot.PSObject.Properties['UpdateState'] -and $boot.UpdateState){
                 Invoke-CafeGitHubHomeUpdateAtSignIn $boot
             }else{Invoke-CafeGitHubHomeTrayFromVerifiedBoot $boot}
@@ -2925,6 +3018,20 @@ function Complete-CafeControllerMaintenance($Context,$Review,[string]$Route,[str
     $Diagnostic.Phase='ArchiveMove'
     [IO.File]::Move($v2,$archive)
     $Diagnostic.Phase='ArchiveCommitted'
+    # The archive is the existing authenticated proof of a fresh health poll.
+    # Automatic receipt completion runs with the live controller's already
+    # held lock, after archive creation. If interrupted, keep the healthy
+    # agent and blocked claim for exact archive-based recovery on next boot.
+    if($Commands.ContainsKey('AutoConfirmation')){
+        try{
+            $autoResult=& $Commands.AutoConfirmation $Context $Lock $fresh $Route $Controller $StillOwns $Commands
+            $Diagnostic.AutoSelection=if($autoResult -is [string] -and $autoResult -cin @('NoAutoClaim','AutoConfirmationCommitted',
+                'AutoConfirmationLockLost','AutoConfirmationReviewMismatch','AutoConfirmationArchiveMismatch','AutoConfirmationClaimMismatch',
+                'AutoConfirmationStageMismatch','AutoConfirmationSelectionMismatch','AutoConfirmationFinalGateRejected','AutoConfirmationRecoveryRequired')){
+                $autoResult
+            }else{'AutoConfirmationRecoveryRequired'}
+        }catch{$Diagnostic.AutoSelection='AutoConfirmationRecoveryRequired'}
+    }
     return $true
 }
 function Invoke-CafeControllerMaintenanceConfirmation($TrialState,[string]$CheckedVersion,[string]$CheckedSource,[string]$TrialNonce,[long]$PollUtcTicks,[int]$ProcessId){
@@ -2966,10 +3073,18 @@ function New-CafeControllerMaintenanceTrial($Context,$Review,[string]$Route,[str
     $confirmationCommand=$ExecutionContext.InvokeCommand.GetCommand('Invoke-CafeControllerMaintenanceConfirmation',[Management.Automation.CommandTypes]::Function)
     $finalizerCommand=$ExecutionContext.InvokeCommand.GetCommand('Complete-CafeControllerMaintenance',[Management.Automation.CommandTypes]::Function)
     if(-not $confirmationCommand -or -not $finalizerCommand){throw 'Maintenance confirmation command unavailable.'}
-    $maintenanceDiagnostic=@{Code='CallbackNotInvoked';Phase='NotStarted';ExceptionType='None';ExceptionCategory='None'}
+    $maintenanceDiagnostic=@{Code='CallbackNotInvoked';Phase='NotStarted';ExceptionType='None';ExceptionCategory='None';AutoSelection='NotPending'}
+    $commands=Get-CafeControllerReviewCommands
+    $claimPath=Join-Path $Context.Root 'github-home-controller-claim.v1'
+    & $commands.Assert $claimPath -MayBeMissing
+    if([IO.File]::Exists($claimPath)){
+        $auto=Import-Module (Join-Path $PSScriptRoot '../../launcher/managed/CafeManagedHomeControllerAutoConfirmation.psm1') -DisableNameChecking -PassThru
+        $commands.AutoConfirmation=& $auto {Get-Command Complete-CafeControllerAutoConfirmedArchive -CommandType Function}
+        if($commands.AutoConfirmation -isnot [Management.Automation.FunctionInfo]){throw 'Automatic confirmation command unavailable.'}
+    }
     $maintenanceState=@{Context=$Context;Review=$Review;Route=$Route;Controller=$Controller;Version=$Version;Source=$Source
         StillOwns=$StillOwns;Lock=$Lock;Nonce=([guid]::NewGuid().ToString('N')+[guid]::NewGuid().ToString('N'))
-        Start=[DateTime]::UtcNow.Ticks;Confirmed=$false;Diagnostic=$maintenanceDiagnostic;Finalizer=$finalizerCommand;Commands=(Get-CafeControllerReviewCommands)}
+        Start=[DateTime]::UtcNow.Ticks;Confirmed=$false;Diagnostic=$maintenanceDiagnostic;Finalizer=$finalizerCommand;Commands=$commands}
     $confirm={
         param([string]$CheckedVersion,[string]$CheckedSource,[string]$TrialNonce,[long]$PollUtcTicks,[int]$ProcessId)
         $maintenanceState.Diagnostic.Code='CallbackDispatched'
@@ -3047,6 +3162,29 @@ function Restore-CafeControllerRebindFileSet($Context,[scriptblock]$Gate,[string
         for($i=0;$i -lt $targets.Count;$i++){
             if(-not (Test-CafeHomeSignInGate $Gate)){return 'RecoveryRequired'}
             if($rows[$i].Live -cne $rows[$i].Before){Set-CafeControllerRebindFile $targets[$i] $rows[$i].Bytes $rows[$i].Live}
+        }
+        # Keep exact restoration evidence only if the protected automatic
+        # claim binds this specific old/new/pair/route and prior selected bytes.
+        # Normal manual restore remains unchanged, even if auto evidence fails.
+        if($version -eq 2){
+            $claimPath=Join-Path $Context.Root 'github-home-controller-claim.v1'
+            if([IO.File]::Exists($claimPath)){
+                try{
+                    $commands=Get-CafeControllerReviewCommands
+                    $claim=Read-CafeAutoControllerClaimForRecovery $Context $commands
+                    if($claim -and $claim.CurrentSha -ceq $state.items[0].before -and
+                       $claim.CandidateSha -ceq $state.items[0].after -and $claim.Pair -ceq $state.pair -and
+                       $claim.Selection -ceq $state.items[3].before -and
+                       $claim.Route -ceq (& $commands.Hash ($script:Utf8.GetBytes($ObservedRoute)))){
+                        $archive=Join-Path $Context.Root ('github-home-controller-restored-'+$claim.CandidateSha+'.v2')
+                        & $commands.Assert $archive -MayBeMissing
+                        $exact=& $commands.Read $recovery 14MB
+                        if([IO.File]::Exists($archive)){
+                            if((& $commands.Hash (& $commands.Read $archive 14MB)) -cne (& $commands.Hash $exact)){throw 'Conflicting restoration evidence.'}
+                        }else{Publish-CafeControllerRebindFile $archive $exact}
+                    }
+                }catch{Write-CafeHomeControllerMaintenanceDiagnostic $Context Restore AutoEvidence RecoveryRequired $_}
+            }
         }
         [IO.File]::Delete($marker)
         [IO.File]::Delete($recovery)

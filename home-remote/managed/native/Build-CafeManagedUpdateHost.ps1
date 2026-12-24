@@ -32,10 +32,11 @@ $releaseDependencies = @{
     'CafeManagedGitHubReleaseLocator.psm1' = $true
     'CafeManagedInstallerAttestation.psm1' = $true
     'CafeManagedHomeControllerAutoState.psm1' = $true
+    'CafeManagedHomeControllerAutoConfirmation.psm1' = $true
     'CafeManagedHomeControllerAutoUpdatePlan.psm1' = $true
 }
 $importRelocations = @{
-    'CafeManagedGitHubHomeSignIn.psm1' = @('../../launcher/managed/CafeManagedGitHubRuntimeAttestation.psm1','../../launcher/managed/CafeManagedHomeControllerAutoState.psm1')
+    'CafeManagedGitHubHomeSignIn.psm1' = @('../../launcher/managed/CafeManagedGitHubRuntimeAttestation.psm1','../../launcher/managed/CafeManagedHomeControllerAutoState.psm1','../../launcher/managed/CafeManagedHomeControllerAutoConfirmation.psm1')
     'CafeManagedHomeControllerAutoState.psm1' = @('../../home-remote/managed/CafeManagedCore.psm1','../../home-remote/managed/native/CafeHomeControllerMaintenanceWitness.psm1')
     'CafeManagedHomeControllerAutoUpdatePlan.psm1' = '../../home-remote/managed/CafeManagedCore.psm1'
     'CafeManagedGitHubRuntimeAttestation.psm1' = '../../home-remote/managed/CafeManagedCore.psm1'
@@ -48,7 +49,7 @@ if (-not $Fixture) {
     $releaseSource = Join-Path $managed '../../launcher/managed'
     $dependencyNames += @('CafeManagedGitHubHomeSignIn.psm1','CafeManagedGitHubHomeUpdateState.psm1','CafeManagedGitHubRuntimeAttestation.psm1',
         'CafeManagedGitHubReleaseLocator.psm1','CafeManagedInstallerAttestation.psm1',
-        'CafeManagedHomeControllerAutoState.psm1','CafeManagedHomeControllerAutoUpdatePlan.psm1','CafeHomeControllerMaintenanceWitness.psm1',
+        'CafeManagedHomeControllerAutoState.psm1','CafeManagedHomeControllerAutoUpdatePlan.psm1','CafeManagedHomeControllerAutoConfirmation.psm1','CafeHomeControllerMaintenanceWitness.psm1',
         'CafeManagedGitHubStarterQuitLifecycle.psm1','CafeManagedGitHubStarterHeartbeat.psm1','CafeHomeStarterNative.psm1',
         'CafeManagedGitHubStarterReviewState.psm1','CafeManagedGitHubStarterControllerTrial.psm1','CafeManagedGitHubStarterNativeProbe.psm1',
         'CafeManagedGitHubStarterFirstEnrollment.psm1','CafeManagedGitHubStarterActivation.psm1','CafeManagedGitHubStarterServeEnrollment.psm1',
@@ -108,7 +109,8 @@ try {
             foreach($relativeImport in @($importRelocations[$name])){
                 $relativeLiteral = "'" + $relativeImport + "'"
                 $expectedCount=if($name -ceq 'CafeManagedHomeControllerAutoState.psm1' -and
-                    $relativeImport -ceq '../../home-remote/managed/native/CafeHomeControllerMaintenanceWitness.psm1'){2}else{1}
+                    $relativeImport -ceq '../../home-remote/managed/native/CafeHomeControllerMaintenanceWitness.psm1'){2}
+                elseif($name -ceq 'CafeManagedGitHubHomeSignIn.psm1' -and $relativeImport -ceq '../../launcher/managed/CafeManagedHomeControllerAutoConfirmation.psm1'){3}else{1}
                 if ([regex]::Matches($original,[regex]::Escape($relativeLiteral)).Count -ne $expectedCount) {
                     throw "Unexpected reviewed proof dependency count in $name."
                 }
