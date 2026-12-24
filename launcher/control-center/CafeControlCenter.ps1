@@ -143,19 +143,24 @@ function Get-CafeCenterBoundHomeTrust([string]$Root){
         Add-Type -AssemblyName System.Security
         $raw=[Security.Cryptography.ProtectedData]::Unprotect($bytes,(Get-CafeCenterBindingEntropy $Root),[Security.Cryptography.DataProtectionScope]::CurrentUser)
         $record=[Text.UTF8Encoding]::new($false,$true).GetString($raw)|ConvertFrom-Json
-        if($record.schema -ne 1 -or $record.owner -cne $identity.User.Value -or $record.scope -cne 'verified-local-home-controls' -or
+        if($record.schema -notin @(1,2) -or $record.owner -cne $identity.User.Value -or $record.scope -cne 'verified-local-home-controls' -or
            $record.controller -cnotmatch '\A[a-f0-9]{64}\z' -or $record.pair -cnotmatch '\A[a-f0-9]{64}\z' -or
            $record.pair -cne (Get-CafeCenterPairTag $Root)){return}
+        $capabilities=@('Open','Start')
+        if($record.schema -eq 2){
+            if((Get-CafeCenterField $record 'capabilities') -isnot [string] -or $record.capabilities -cne 'Open,Start,Quit,MaintenanceEnable,MaintenanceDisable'){return}
+            $capabilities+=@('Quit','MaintenanceEnable','MaintenanceDisable')
+        }
         $entry=Join-Path $Root 'Managed\entry\CafeManagedUpdateHost.exe'
         if(-not(Test-CafeCenterFile $entry)){return}
         $controller=[IO.FileStream]::new($entry,'Open','Read','Read')
         if((Get-CafeCenterExactDigest $controller 8MB) -cne $record.controller){return}
         $keep=$true
-        return @{Owner=$record.owner;Pair=$record.pair;Controller=$record.controller;Held=$controller;Path=$entry}
+        return @{Owner=$record.owner;Pair=$record.pair;Controller=$record.controller;Held=$controller;Path=$entry;Capabilities=$capabilities}
     }catch{return}
     finally{if($file){$file.Dispose()};if($controller -and -not $keep){$controller.Dispose()};$identity.Dispose()}
 }
-function Invoke-CafeCenterControllerModules($Trust,[string]$Root,[ValidateSet('Inspect','Start','Open')][string]$Operation){
+function Invoke-CafeCenterControllerModules($Trust,[string]$Root,[ValidateSet('Inspect','Start','Open','Quit','MaintenanceEnable','MaintenanceDisable')][string]$Operation){
     # The independently approved native controller is held and verified.
     # Reflection-only loading reads its exact embedded PowerShell modules;
     # no executable assembly code runs, no module path comes from settings.
@@ -214,14 +219,24 @@ function Invoke-CafeCenterControllerModules($Trust,[string]$Root,[ValidateSet('I
             param($Path,$Owner,$Hash,$Action)
             $ErrorActionPreference='Stop'
             $m=Import-Module -Name $Path -PassThru -DisableNameChecking
+            if($Action -cin @('MaintenanceEnable','MaintenanceDisable')){
+                $mode=if($Action -ceq 'MaintenanceEnable'){'Enable'}else{'Disable'}
+                return Set-CafeLocalControllerMaintenanceConsent -Mode $mode -PairedUserSid $Owner -AuthenticatedControllerSha256 $Hash
+            }
             if($Action -ceq 'Open'){
                 return Invoke-CafeCommittedGitHubHomeDesktop -PairedUserSid $Owner -AuthenticatedControllerSha256 $Hash
+            }
+            if($Action -ceq 'Quit'){
+                $f=Get-Command Request-CafeCommittedGitHubHomeLocalQuit -Module $m.Name -ErrorAction Stop
+                return & $f -PairedUserSid $Owner -AuthenticatedControllerSha256 $Hash -ExplicitConsent -Confirm:$false
             }
             if($Action -ceq 'Start'){
                 $f=Get-Command Request-CafeCommittedGitHubHomeLocalStart -Module $m.Name -ErrorAction Stop
                 return & $f -PairedUserSid $Owner -AuthenticatedControllerSha256 $Hash -ExplicitConsent -Confirm:$false
             }
-            if(-not (Get-Command Request-CafeCommittedGitHubHomeLocalStart -Module $m.Name -ErrorAction SilentlyContinue)){return 'ControllerNotSupported'}
+            foreach($required in @('Request-CafeCommittedGitHubHomeLocalStart','Request-CafeCommittedGitHubHomeLocalQuit','Set-CafeLocalControllerMaintenanceConsent')){
+                if(-not (Get-Command $required -Module $m.Name -ErrorAction SilentlyContinue)){return 'ControllerNotSupported'}
+            }
             $boot=Open-CafeCommittedGitHubHomeAtSignIn -PairedUserSid $Owner -AuthenticatedControllerSha256 $Hash -InspectOnly
             if($boot -is [string]){return $boot}
             try{
@@ -241,14 +256,15 @@ function Invoke-CafeCenterControllerModules($Trust,[string]$Root,[ValidateSet('I
         if($stage){try{[IO.Directory]::Delete($stage,$false)}catch{}}
     }
 }
-function Invoke-CafeCenterBoundHomeAction([string]$Root,[ValidateSet('Open','Start')][string]$Operation){
+function Invoke-CafeCenterBoundHomeAction([string]$Root,[ValidateSet('Open','Start','Quit','MaintenanceEnable','MaintenanceDisable')][string]$Operation){
     $trust=Get-CafeCenterBoundHomeTrust $Root
     if(-not $trust){return 'BindingRequired'}
     $pairLease=$null
     try{
+        if($Operation -cnotin $trust.Capabilities){return 'BindingRequired'}
         if(Get-Process -Name cs2 -ErrorAction SilentlyContinue){return 'DeferredBusy'}
         if($trust.Pair -cne (Get-CafeCenterPairTag $Root)){return 'BindingRequired'}
-        if($Operation -ceq 'Start'){
+        if($Operation -cin @('Start','Quit')){
             $pairPath=Join-Path $Root 'HomeRemote\Device.json'
             if(-not(Test-CafeCenterFile $pairPath)){return 'BindingRequired'}
             $pairLease=[IO.FileStream]::new($pairPath,'Open','Read','Read')
@@ -262,10 +278,20 @@ function Get-CafeCenterStandaloneActions([string]$Root){
     if(-not $trust){return @{}}
     $trust.Held.Dispose()
     $invoke=Get-Command Invoke-CafeCenterBoundHomeAction -CommandType Function
-    return @{
+    $actions=@{
         OpenCafe={& $invoke $Root Open}.GetNewClosure()
         StartAgent={& $invoke $Root Start}.GetNewClosure()
     }
+    if('Quit' -cin $trust.Capabilities){
+        $actions.QuitAgent={
+            $answer=[Windows.Forms.MessageBox]::Show('Quit the Home Agent until the next Windows sign-in or explicit Start? Startup and pairing will stay enabled.','Cafe Home Agent',[Windows.Forms.MessageBoxButtons]::YesNo,[Windows.Forms.MessageBoxIcon]::Question,[Windows.Forms.MessageBoxDefaultButton]::Button2)
+            if($answer -ne [Windows.Forms.DialogResult]::Yes){return 'NotAuthorized'}
+            & $invoke $Root Quit
+        }.GetNewClosure()
+        $actions.MaintenanceEnable={& $invoke $Root MaintenanceEnable}.GetNewClosure()
+        $actions.MaintenanceDisable={& $invoke $Root MaintenanceDisable}.GetNewClosure()
+    }
+    return $actions
 }
 function New-CafeCenterForm {
     param([scriptblock]$Inventory,[hashtable]$Actions=@{})
@@ -296,7 +322,7 @@ function New-CafeCenterForm {
     }.GetNewClosure()
     $refresh.Add_Click($load)
     # Only internal callers can provide named UI actions. The standalone host passes none.
-    foreach($spec in @(@('OpenCafe','Open Cafe'),@('StartAgent','Start Home Agent'),@('HomeSettings','Home Agent Settings'),@('StarterSettings','Home Starter Settings'),@('UpdateCafe','Check for Cafe Update'),@('Pause','Pause / Resume Agent'),@('Quit','Quit Agent'))){
+    foreach($spec in @(@('OpenCafe','Open Cafe'),@('StartAgent','Start Home Agent'),@('QuitAgent','Quit Home Agent'),@('MaintenanceEnable','Allow controller maintenance'),@('MaintenanceDisable','Disable maintenance permission'),@('HomeSettings','Home Agent Settings'),@('StarterSettings','Home Starter Settings'),@('UpdateCafe','Check for Cafe Update'),@('Pause','Pause / Resume Agent'),@('Quit','Quit Agent'))){
         $key=$spec[0]
         if(-not $Actions.ContainsKey($key) -or $Actions[$key] -isnot [scriptblock]){continue}
         $action=$Actions[$key]
@@ -308,7 +334,7 @@ function New-CafeCenterForm {
                 if($closeFirst){$form.Close()}
                 $outcome=& $action
                 if($closeAfter){$form.Close()}
-                elseif(-not $closeFirst){$notice.Text=if($outcome -eq 'Closed'){'Cafe window closed.'}elseif($outcome -eq 'ManagedStartRequested'){'Agent start requested. Refresh to verify readiness.'}elseif($outcome -is [string] -and $outcome -cmatch '\A(?:BindingRequired|ControllerNotSupported|ControllerRestartCenterRequired|ControllerNotVerified|ControllerRequestUnconfirmed|ManagedStart[A-Za-z]+|DeferredBusy|OpenUnconfirmed|DesktopLaunchNotVerified|DesktopPayloadFailed|DesktopBusy|CS2Running|RecoveryRequired|Busy|Deferred)\z'){'Request deferred or not confirmed: '+$outcome}else{'Request handed to Cafe. Check the resulting state.'}; & $load}
+                elseif(-not $closeFirst){$notice.Text=if($outcome -eq 'Closed'){'Cafe window closed.'}elseif($outcome -cin @('Enabled','AlreadyEnabled')){'Controller maintenance permission enabled.'}elseif($outcome -cin @('Disabled','AlreadyDisabled')){'Controller maintenance permission disabled; normal startup unchanged.'}elseif($outcome -eq 'AgentQuitConfirmed'){'Home Agent quit confirmed; startup and pairing unchanged.'}elseif($outcome -eq 'AgentQuitDeferred'){'Quit not confirmed. No forced stop or retry.'}elseif($outcome -eq 'ManagedStartRequested'){'Agent start requested. Refresh to verify readiness.'}elseif($outcome -is [string] -and $outcome -cmatch '\A(?:BindingRequired|ControllerNotSupported|ControllerRestartCenterRequired|ControllerNotVerified|ControllerRequestUnconfirmed|ManagedStart[A-Za-z]+|DeferredBusy|OpenUnconfirmed|DesktopLaunchNotVerified|DesktopPayloadFailed|DesktopBusy|CS2Running|RecoveryRequired|Busy|Deferred|LocalQuit[A-Za-z]+|IdentityNotVerified|NotIdleOrStale|StartupRouteChanged|QuitRequestFailed|ConsentNotChanged|NotAuthorized|PairChanged|ExistingConsentNeedsDisable)\z'){'Request deferred or not confirmed: '+$outcome}else{'Request handed to Cafe. Check the resulting state.'}; & $load}
             }
             catch{$notice.Text='Cafe could not complete the request. No success was assumed.'}
         }.GetNewClosure())

@@ -707,6 +707,7 @@ function Call-Home($Origin,$Token,$Route,$Payload){
         $env:CAFE_LAUNCHER_TEST_MODE='1'
         $owner=[Security.Principal.WindowsIdentity]::GetCurrent().User.Value
         if((Request-CafeCommittedGitHubHomeLocalStart -PairedUserSid $owner -AuthenticatedControllerSha256 ('0'*64) -ExplicitConsent -Confirm:$false) -cne 'ManagedStartNotAuthorized'){throw 'Control Center startup fixture reached native route.'}
+        if((Request-CafeCommittedGitHubHomeLocalQuit -PairedUserSid $owner -AuthenticatedControllerSha256 ('0'*64) -ExplicitConsent -Confirm:$false) -cne 'LocalQuitNotAuthorized'){throw 'Control Center quit fixture reached native route.'}
     }finally{$env:CAFE_LAUNCHER_TEST_MODE=$priorMode}
     'PASS: protected Windows sign-in recovery record and exact-route conflict detection; no task changed.'
 }finally{

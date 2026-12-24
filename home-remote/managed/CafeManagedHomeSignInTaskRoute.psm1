@@ -500,4 +500,74 @@ function New-CafeManagedHomeSignInTaskRoute {
     }
 }
 
-Export-ModuleMember -Function New-CafeManagedHomeSignInTaskRoute
+function Test-CafeExactLocalQuitObservation($Status,[string]$ExpectedAgentBuild,[long]$Now,[bool]$CS2Running){
+    try{
+        if($CS2Running -or $Status.version -ne 1 -or $Status.packageBuild -cne $ExpectedAgentBuild -or
+           $Status.ready -isnot [bool] -or -not $Status.ready -or
+           $Status.paused -isnot [bool] -or $Status.paused -or
+           $Status.advancedBusy -isnot [bool] -or $Status.advancedBusy -or
+           ($Status.pid -isnot [int] -and $Status.pid -isnot [long]) -or $Status.pid -lt 1 -or $Status.pid -gt [int]::MaxValue -or
+           $Status.started -isnot [long] -or $Status.updated -isnot [long] -or $Status.started -le 0 -or
+           $Status.updated -lt $Status.started -or $Status.updated -gt $Now -or
+           ($Now-$Status.updated) -gt [TimeSpan]::FromSeconds(10).Ticks){return $false}
+        return $true
+    }catch{return $false}
+}
+
+# Same fixed local maintenance Quit helper used by the reviewed
+# standalone maintenance entry. No process kill or task state changes.
+function Request-CafeExactLocalHomeAgentQuit {
+    [CmdletBinding()]
+    param([Parameter(Mandatory)][ValidatePattern('\A[a-f0-9]{64}\z')][string]$ExpectedControllerSha256,
+          [Parameter(Mandatory)][ValidatePattern('\A[a-f0-9]{12}\z')][string]$ExpectedAgentBuild,
+          [scriptblock]$RecheckRoute)
+    if(-not [Environment]::UserInteractive -or [Diagnostics.Process]::GetCurrentProcess().SessionId -eq 0 -or $env:CAFE_LAUNCHER_TEST_MODE -ceq '1'){return 'NotInteractive'}
+    $event=$null;$worker=$null;$controllers=@()
+    try{
+        $owner=[Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+        $session=[Diagnostics.Process]::GetCurrentProcess().SessionId
+        $root=Join-Path ([Environment]::GetFolderPath([Environment+SpecialFolder]::LocalApplicationData)) 'CafeLauncher'
+        $entry=Join-Path $root 'Managed\entry\CafeManagedUpdateHost.exe'
+        $status=Join-Path $root 'HomeRemote\AgentStatus.json'
+        if((Get-Item -LiteralPath $status).Length -gt 4096 -or
+           ((Get-Item -LiteralPath $status).Attributes -band [IO.FileAttributes]::ReparsePoint) -or
+           (Get-FileHash -LiteralPath $entry).Hash.ToLowerInvariant() -cne $ExpectedControllerSha256){return 'IdentityNotVerified'}
+        $s=Get-Content -LiteralPath $status -Raw|ConvertFrom-Json
+        $now=[DateTime]::UtcNow.Ticks
+        if(-not (Test-CafeExactLocalQuitObservation $s $ExpectedAgentBuild $now ([bool](Get-Process -Name cs2 -ErrorAction SilentlyContinue)))){return 'NotIdleOrStale'}
+        $task=Get-ScheduledTask -TaskName CafeLauncherHomeRemote -TaskPath '\'
+        if($task.State -ne 'Running' -or @($task.Actions).Count -ne 1 -or
+           $task.Actions.Execute -ine $entry -or $task.Actions.Arguments -cne '--home-sign-in'){return 'StartupRouteChanged'}
+        $worker=Get-Process -Id ([int]$s.pid) -ErrorAction Stop
+        $controllers=@(Get-Process -Name CafeManagedUpdateHost -ErrorAction SilentlyContinue)
+        if($controllers.Count -ne 1 -or $controllers[0].Path -ine $entry -or
+           $controllers[0].SessionId -ne $session -or
+           $worker.ProcessName -ine 'powershell' -or $worker.SessionId -ne $session -or
+           $worker.StartTime.ToUniversalTime().Ticks -ne [long]$s.started){return 'IdentityNotVerified'}
+        $child=Get-CimInstance Win32_Process -Filter ('ProcessId='+[int]$s.pid)
+        if($child.ParentProcessId -ne $controllers[0].Id -or
+           (Invoke-CimMethod -InputObject $child -MethodName GetOwnerSid).Sid -cne $owner){return 'IdentityNotVerified'}
+        if(-not(Test-CafeExactLocalQuitObservation $s $ExpectedAgentBuild ([DateTime]::UtcNow.Ticks) ([bool](Get-Process -Name cs2 -ErrorAction SilentlyContinue)))){return 'NotIdleOrStale'}
+        if($RecheckRoute){
+            $same=& $RecheckRoute
+            if($same -isnot [bool] -or -not $same){return 'StartupRouteChanged'}
+        }
+        $name='Local\CafeHomeMaintenanceQuit-'+$owner+'-'+[int]$s.pid+'-'+[long]$s.started
+        try{$event=[Threading.EventWaitHandle]::OpenExisting($name,[Security.AccessControl.EventWaitHandleRights]::Modify)}
+        catch [Threading.WaitHandleCannotBeOpenedException]{return 'LocalQuitNotSupported'}
+        if(-not $event.Set()){return 'QuitRequestFailed'}
+        # Accepted signal is not proof of an exit. Do not force-stop or start the task.
+        $limit=[DateTime]::UtcNow.AddSeconds(20)
+        do{
+            if((Get-ScheduledTask -TaskName CafeLauncherHomeRemote -TaskPath '\').State -eq 'Ready' -and
+               -not (Get-Process -Name CafeManagedUpdateHost -ErrorAction SilentlyContinue)){
+                return 'AgentQuitConfirmed'
+            }
+            Start-Sleep -Milliseconds 300
+        }while([DateTime]::UtcNow -lt $limit)
+        return 'AgentQuitDeferred'
+    }catch{return 'LocalQuitNotConfirmed'}
+    finally{if($event){$event.Dispose()};if($worker){$worker.Dispose()};foreach($controller in $controllers){$controller.Dispose()}}
+}
+
+Export-ModuleMember -Function New-CafeManagedHomeSignInTaskRoute,Request-CafeExactLocalHomeAgentQuit

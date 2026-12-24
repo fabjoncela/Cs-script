@@ -14570,13 +14570,13 @@ function Open-CafePinnedControlCenter($Actions){
  }finally{$f.Dispose()}
  $sha=[Security.Cryptography.SHA256]::Create()
  try{$h=[BitConverter]::ToString($sha.ComputeHash([Text.Encoding]::UTF8.GetBytes($s))).Replace('-','').ToLowerInvariant()}finally{$sha.Dispose()}
- if($h -cne 'c57dc1dbdb5dca0768ff760bc5560cc9d2ee181a9cef3ef4288371d0f4210ff9'){throw 'Unverified Control Center.'}
+ if($h -cne '0c7acd1e5886093c156f82d76663fa88a2608db5590bc6de69e512f8b688c6fd'){throw 'Unverified Control Center.'}
  & ([scriptblock]::Create($s)) -LocalActions $Actions
 }
 # END SHARED CONTROL CENTER HOST
 
 function Get-CafeHomeRemotePackageHash {
-    return '75c1aaf6b85f39bfe2644e69e8245e10338643cc5637d5c63ab3d75a586874c5'
+    return 'd6adc2227c1575a05c97af9f019b6c30487f0d9dce7aed3716537eb0c0232e53'
 }
 
 function Open-CafeHomeRemoteSettings {

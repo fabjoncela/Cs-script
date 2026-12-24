@@ -29,6 +29,17 @@ function Request-CafeCommittedGitHubHomeLocalStart {
     if(-not `$ExplicitConsent){throw 'No consent'}
     return 'ManagedStartRequested'
 }
+function Request-CafeCommittedGitHubHomeLocalQuit {
+    [CmdletBinding(SupportsShouldProcess)]param(`$PairedUserSid,`$AuthenticatedControllerSha256,[switch]`$ExplicitConsent)
+    if(-not `$ExplicitConsent){throw 'No consent'}
+    return 'AgentQuitConfirmed'
+}
+function Set-CafeLocalControllerMaintenanceConsent {
+    param(`$Mode,`$PairedUserSid,`$AuthenticatedControllerSha256)
+    if(`$Mode -ceq 'Enable'){return 'Enabled'}
+    if(`$Mode -ceq 'Disable'){return 'Disabled'}
+    throw 'Unexpected maintenance permission.'
+}
 function Invoke-CafeCommittedGitHubHomeDesktop {
     param(`$PairedUserSid,`$AuthenticatedControllerSha256)
     if([Threading.Thread]::CurrentThread.ApartmentState -ne 'STA'){throw 'Not STA'}
@@ -51,6 +62,9 @@ Export-ModuleMember -Function *
     [IO.File]::WriteAllText((Join-Path $center 'home-control.v1'),'opaque fixture marker',$utf)
     Check ((Invoke-CafeCenterControllerModules $trust $root Start) -ceq 'ManagedStartRequested') 'Fixed Start fixture failed.'
     Check ((Invoke-CafeCenterControllerModules $trust $root Open) -ceq 'Closed') 'Fixed STA Open fixture failed.'
+    Check ((Invoke-CafeCenterControllerModules $trust $root Quit) -ceq 'AgentQuitConfirmed') 'Fixed Quit fixture failed.'
+    Check ((Invoke-CafeCenterControllerModules $trust $root MaintenanceEnable) -ceq 'Enabled') 'Fixed maintenance Enable fixture failed.'
+    Check ((Invoke-CafeCenterControllerModules $trust $root MaintenanceDisable) -ceq 'Disabled') 'Fixed maintenance Disable fixture failed.'
     $trust.Controller='0'*64
     Check ((Invoke-CafeCenterControllerModules $trust $root Start) -ceq 'ControllerNotVerified') 'Modified digest accepted.'
     Check (@([IO.Directory]::GetDirectories($center)).Count -eq 0) 'Private resource staging remained after operation.'
@@ -73,6 +87,13 @@ Export-ModuleMember -Function *
         [IO.File]::WriteAllBytes((Join-Path $center 'home-control.v1'),$sealed)
         $bound=Get-CafeCenterBoundHomeTrust $root
         Check ($bound -and $bound.Controller -ceq $digest) 'Expected current-user binding rejected.'
+        Check ('Quit' -cnotin $bound.Capabilities) 'Old binding silently enabled new controls.'
+        $bound.Held.Dispose()
+        $r.schema=2;$r.capabilities='Open,Start,Quit,MaintenanceEnable,MaintenanceDisable'
+        $sealed=[Security.Cryptography.ProtectedData]::Protect($utf.GetBytes((ConvertTo-Json $r -Compress)),(Get-CafeCenterBindingEntropy $root),[Security.Cryptography.DataProtectionScope]::CurrentUser)
+        [IO.File]::WriteAllBytes((Join-Path $center 'home-control.v1'),$sealed)
+        $bound=Get-CafeCenterBoundHomeTrust $root
+        Check ($bound -and 'Quit' -cin $bound.Capabilities -and 'MaintenanceDisable' -cin $bound.Capabilities) 'New exact binding not visible.'
         $bound.Held.Dispose()
         [IO.File]::AppendAllText($pairFile,'changed')
         Check (-not (Get-CafeCenterBoundHomeTrust $root)) 'Changed pair remained authorized.'
