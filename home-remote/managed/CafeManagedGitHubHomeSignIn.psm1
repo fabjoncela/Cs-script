@@ -3606,6 +3606,62 @@ function New-CafeControllerCenterV4MaintenanceTrial($Context,$ReviewContext,[str
         return @{Nonce=$nonce;Confirm=$confirm}
     }catch{return}
 }
+# Private startup dispatch for the future exact native task. The caller
+# supplies the already authenticated retained runtime and route. This
+# function neither selects a runtime nor grants permission for maintenance.
+# Normal SignIn remains fail-closed until the separately reviewed native
+# operational helper and independent companion selection producer exist.
+function Open-CafeControllerV4StartupTrial($Context,[IO.FileStream]$Lock,[string]$Owner,[string]$Pair,[string]$Route,[string]$Controller,
+    [string]$Version,[string]$Source,[scriptblock]$StillOwns){
+    $center=$null;$keep=$false
+    try{
+        if(-not $Lock.CanWrite -or $Lock.Name -ine (Join-Path $Context.Root 'github-home-handoff.lock') -or
+           -not(Test-CafeHomeHandoffOwner $Owner) -or -not(Test-CafeHomeSignInGate $StillOwns) -or
+           $Pair -cnotmatch '\A[a-f0-9]{64}\z' -or $Controller -cnotmatch '\A[a-f0-9]{64}\z' -or
+           $Source -cnotmatch '\A[a-f0-9]{40}\z'){return}
+        $root=$Context.Root;$commands=Get-CafeControllerCenterV4Commands $Owner
+        $claim=Read-CafeAutoControllerClaimForRecovery $Context $commands
+        if(-not $claim -or $claim.Owner -cne $Owner -or $claim.Pair -cne $Pair -or
+           (Get-CafeControllerPairDigest $Context) -cne $Pair){return}
+        foreach($leaf in @('github-home-controller-rebind.v2','github-home-controller-rebind.v3')){
+            $p=Join-Path $root $leaf;& $commands.Assert $p -MayBeMissing
+            if([IO.File]::Exists($p) -or [IO.Directory]::Exists($p)){return}
+        }
+        $journal=Join-Path $root 'github-home-controller-rebind.v4'
+        $marker=Join-Path $root 'github-home-handoff.pending'
+        foreach($p in @($journal,$marker)){
+            & $commands.Assert $p -MayBeMissing
+            if([IO.Directory]::Exists($p)){return}
+        }
+        $centerPath=Join-Path ([IO.Path]::GetDirectoryName($root)) 'ControlCenter\install.lock'
+        & $commands.Assert $centerPath
+        $center=[IO.FileStream]::new($centerPath,'Open','ReadWrite','None')
+        # A candidate may enter only from the exact staged journal and
+        # matching pending marker. An old runtime may enter only through
+        # the exact completed restoration archive, never a partial set.
+        # Archive/marker interruption remains recovery required and does
+        # not silently enter ordinary startup.
+        $restoring=$false
+        if([IO.File]::Exists($journal)){
+            if(-not [IO.File]::Exists($marker) -or $Controller -cne $claim.CandidateSha){return}
+            $review=& $commands.ReadReview $Context $journal $commands
+        }elseif(-not [IO.File]::Exists($marker) -and $Controller -ceq $claim.CurrentSha){
+            $restoring=$true
+            $archive=Join-Path $root ('github-home-controller-restored-'+$claim.CandidateSha+'.v4')
+            & $commands.Assert $archive
+            $review=& $commands.ReadReview $Context $archive $commands
+        }else{return}
+        if($review.owner -cne $Owner -or $review.pair -cne $Pair -or $review.route -cne $Route -or
+           $review.compatibility.nativeClaim -cne $claim.Id){return}
+        $rc=@{Review=$review;CenterLock=$center;Owner=$Owner;Pair=$Pair;Route=$Route;Controller=$Controller}
+        $trial=New-CafeControllerCenterV4MaintenanceTrial $Context $rc $Version $Source $StillOwns $Lock -Restored:$restoring
+        if(-not $trial){return}
+        $keep=$true
+        return @{CenterReview=$rc;UpdateTrial=$trial;ControllerReview=$true;AutoRestoreReview=$restoring}
+    }catch{return}
+    finally{if($center -and -not $keep){$center.Dispose()}}
+}
+
 # A previously authenticated exact V4 archive can finish a claim whose
 # selection commit or claim move was interrupted. Pending marker still
 # requires a new authenticated health witness through the distinct path.

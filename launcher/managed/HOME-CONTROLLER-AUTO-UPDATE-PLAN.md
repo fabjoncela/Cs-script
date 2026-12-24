@@ -882,3 +882,30 @@ V4 actual one-use/fresh-health private source review:
   every interrupted stage/restore/marker boundary and no replay. All
   consumers must refuse pending V4 while selected proof unknown. No
   production marker/publication before reviewed exact genuine results.
+
+Private V4 startup dispatch review: the fresh callback is now selected through
+one private SignIn adapter, using the held Home handoff then Center lock,
+current actual Windows owner, canonical pair digest, exact route and claimed
+controller identity. Candidate review requires both the active authenticated
+V4 journal and matching marker; restoration requires the exact restored
+archive and absent marker. Conflicting V2/V3, changed route/pair/controller,
+partial or interrupted marker/archive sets fail closed. It returns only the
+existing candidate/restore fresh-health callback and holds both lock lifetimes
+until confirmation/disposal. Tests invoke this actual private adapter with
+disposable DPAPI and file locks, synthetic proof/native process observations
+and a separate-file callback; exact candidate and retained restoration pass,
+wrong controller refuses. Ordinary SignIn still refuses pending V4; no
+operational helper marker, independently verified active companion producer,
+or actual native scheduled-task acceptance exists in this source.
+
+Long-term capability boundary: keep the native controller as the small stable
+owner/pair/proof/task/rollback host. Expose only explicitly versioned,
+typed and bounded local operations with strict inputs, named capability IDs
+and minimum/maximum supported protocol versions. Independently verified
+runtime, Control Center and Starter packages can change UI/features without
+a controller upgrade for every change; new trust/lifecycle operations need
+a reviewed controller capability. Never accept arbitrary command lines,
+PowerShell paths, URLs or scripts from a companion or dashboard. A caller
+which lacks a compatible capability must display unavailable, not fall back
+to portable execution or skip verification. This design does not authorize
+a new production API or alter the existing controller.

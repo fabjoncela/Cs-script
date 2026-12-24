@@ -114,7 +114,19 @@ try{
             $context=@{Root=$root;File=$journal}
             $rc=@{Review=$review;CenterLock=$centerLock;Owner=$owner;Pair=$pair;Route=$route;Controller=$controllerDigest}
             $controllerModule=Import-Module (Join-Path (Split-Path (Split-Path $PSScriptRoot)) 'home-remote/managed/CafeManagedGitHubHomeSignIn.psm1') -Force -PassThru -DisableNameChecking
-            $trial=& $controllerModule {param($c,$rc,$h,$restored) New-CafeControllerCenterV4MaintenanceTrial $c $rc '2026.12.24.11' ('c'*40) {$true} $h -Restored:$restored} $context $rc $lock ([bool]$RestoreFixture)
+            $centerLock.Dispose();$centerLock=$null
+            $dispatch=& $controllerModule {
+                param($c,$l,$o,$p,$route,$controller)
+                Open-CafeControllerV4StartupTrial $c $l $o $p $route $controller '2026.12.24.11' ('c'*40) {$true}
+            } $context $lock $owner $pair $route ('f'*64)
+            if($dispatch){throw 'Wrong V4 controller startup accepted.'}
+            $dispatch=& $controllerModule {
+                param($c,$l,$o,$p,$route,$controller)
+                Open-CafeControllerV4StartupTrial $c $l $o $p $route $controller '2026.12.24.11' ('c'*40) {$true}
+            } $context $lock $owner $pair $route $controllerDigest
+            if(-not $dispatch -or -not $dispatch.ControllerReview -or $dispatch.AutoRestoreReview -ne [bool]$RestoreFixture){throw 'V4 exact startup dispatch refused.'}
+            $centerLock=$dispatch.CenterReview.CenterLock
+            $trial=$dispatch.UpdateTrial
             if(-not $trial){throw 'Strict exact health callback unavailable.'}
             $payload=Join-Path $root 'fixture-v4-health.ps1'
             [IO.File]::WriteAllText($payload,'param($t) & $t.Confirm ''2026.12.24.11'' (''c''*40) $t.Nonce ([DateTime]::UtcNow.Ticks) $PID')
