@@ -504,7 +504,6 @@ $script:LiveLogHydrationTimer = $null
 $script:LiveLogHydrationTimingId = 0
 $script:ClearLogsButton = $null
 $script:LogFileSyncRoot = New-Object object
-# Sentry project DSN is a public, send-only identifier; no user login is needed.
 $script:SentryDsn = 'https://0d97a16d9ecacc4ebced5dddd7b4aff1@o4512273562402816.ingest.de.sentry.io/4512273566007376'
 $script:SentryLogWorker = $null
 try {
@@ -875,7 +874,6 @@ function Invoke-CafeGitHubRestMethod {
     try{return ($response.Content | ConvertFrom-Json -ErrorAction Stop)}catch{return [string]$response.Content}
 }
 
-# Result records are separate from diagnostic INFO/WARN/ERROR logs.
 $script:StepResults=New-Object 'System.Collections.Generic.List[object]'
 $script:RunOutcomes=New-Object 'System.Collections.Generic.List[object]'
 $script:StepScope=$null
@@ -1157,7 +1155,6 @@ function Apply-ProfileMouse {
             Write-Log 'Could not read all active Windows mouse values for the no-change check; continuing with the normal verified apply.'
         }
 
-        # Write only the Windows registry values that do not already match.
         if(-not $pointerRegistryMatches){Set-ItemProperty -Path $mousePath -Name MouseSensitivity -Value ([string]$PointerSpeed) -ErrorAction Stop}
         if(-not $accelerationRegistryMatches){
             Set-ItemProperty -Path $mousePath -Name MouseSpeed -Value $accelSetting -ErrorAction Stop
@@ -2793,7 +2790,6 @@ function Start-ColorWatch {
 }
 
 
-# Read-only NVIDIA compatibility inventory; no automatic driver installation.
 function Get-NvidiaCompatibilityScan {
     param([int]$Width=1920,[int]$Height=1080,[int]$RefreshHz=360)
     $report=New-Object 'System.Collections.Generic.List[string]'
@@ -3947,7 +3943,6 @@ function Install-ProfileCfg {
         } elseif ($source.Type -eq 'Url') {
             $downloaded = Join-Path $env:TEMP ("CafeLauncher-{0}-{1}.cfg" -f [IO.Path]::GetFileNameWithoutExtension($CfgName), [Guid]::NewGuid().ToString('N'))
             Write-Log "Downloading $CfgName from $($source.Value)"
-            # Windows PowerShell 5.1 uses TLS 1.2 when supported by the system.
             [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
             try {
                 $downloadUri=Add-CafeCacheBust -Uri $source.Value
@@ -5002,7 +4997,6 @@ function Check-CafeLauncherUpdates {
                     try {
                         [IO.File]::Replace($staged,$source,$backup)
                     } catch {
-                        # File.Replace can be unavailable on network/FAT volumes.
                         Copy-Item -LiteralPath $source -Destination $backup -ErrorAction Stop
                         Copy-Item -LiteralPath $staged -Destination $source -Force -ErrorAction Stop
                     }
@@ -6082,7 +6076,6 @@ function Get-CafeCS2GraphicsCapture {
     return ConvertFrom-CafeCS2VideoText -ProfileName $ProfileName -Text $text -BasePreset $BasePreset -Path $source.Path -AccountID $source.AccountID
 }
 
-# CS2 user settings captured only on demand; keyed by target profile.
 $script:CapturedCS2Convars=@{}
 $script:CapturedCS2Binds=@{}
 $script:CafeCS2ResetToDefaultMarker='__CAFE_RESET_TO_DEFAULT__'
@@ -6384,7 +6377,6 @@ function Draw-CafeCS2CrosshairPreview {
     $armLength=[Math]::Max(0.0,[double]$Model.Length*$scale)
     $outlineWidth=if($Model.Outline){[Math]::Max(1.0,$scale*0.75)}else{0.0}
     if($Model.Style -eq 9){
-        # Keep each authored-resolution pixel an integer-sized preview block.
         if($scale -ge 1.0){$scale=[Math]::Max(1.0,[Math]::Min(8.0,[Math]::Round($scale,[MidpointRounding]::AwayFromZero)))}
         $raster=$null
         $disposeRaster=($null -eq $RasterCache)
@@ -9105,7 +9097,6 @@ try {
 }
 '@
     if($ReadOnlyProbe){
-        # Probing must not terminate a separately running interactive logFc.
         $source=$source.Replace('#SingleInstance Force','#SingleInstance Off')
     }
     [IO.File]::WriteAllText($path,$source,(New-Object Text.UTF8Encoding($false)))
@@ -9494,7 +9485,6 @@ function Export-ProfileValues {
         VoicePushToTalkKey=$(if($p.Contains('VoicePushToTalkKey')){[string]$p['VoicePushToTalkKey']}else{''}); CfgDownloadUrl=[string]$p.CfgDownloadUrl
         LaunchApps=[bool]$p.LaunchApps; LaunchWebsiteEnabled=$(if($p.Contains('LaunchWebsiteEnabled')){[bool]$p['LaunchWebsiteEnabled']}else{$true}); LaunchWebsiteUrl=$(if($p.Contains('LaunchWebsiteUrl')){[string]$p['LaunchWebsiteUrl']}else{'https://metastack.gg/'})
     }
-    # Preserve the dictionary as ONE pipeline object on Windows PowerShell 5.1.
     Write-Output -NoEnumerate $profileValues
 }
 
@@ -10540,7 +10530,6 @@ function Get-CafeGitHubVoiceBinding {
     $text=[Text.Encoding]::UTF8.GetString([Convert]::FromBase64String(([string]$remote.content -replace '\s','')))
     return Get-CafeVoiceBindingFromCfg -Content $text
 }
-# Replace the active CS2 sensitivity command without changing binds or comments.
 function ConvertTo-CafeCS2Sensitivity {
     param([Parameter(Mandatory=$true)][string]$Value)
     $text=$Value.Trim()
@@ -10985,7 +10974,6 @@ function Sync-ProfileToGitHub {
             }
             $graphicsChanged=(($currentGraphicsPayload|ConvertTo-Json -Depth 6 -Compress) -cne ($graphicsPayload|ConvertTo-Json -Depth 6 -Compress))
         }catch{
-            # Replace a malformed/older file with the validated editor preset.
             $graphicsChanged=$true
         }
     }
@@ -11580,7 +11568,6 @@ function Show-ProfileEditor {
     $cfgFile.Text=[string]$p.ConfigFile
     $cfgFile.ReadOnly=$true
     Add-EditorTabField -Grid $cs2Grid -Title 'CS2 config filename (fixed)' -Control $cfgFile -Column 0 -Row 0
-    # CFG remains authoritative unless this profile has unsynced local edits.
     $voiceSelected=[string]$p.VoicePushToTalkKey
     if(-not $pendingSyncState[$ProfileName]){
         try{
@@ -11953,7 +11940,6 @@ function Show-ProfileEditor {
                 'Restore Graphics Version','OK','Warning')
         }finally{$dialog.Cursor=[System.Windows.Forms.Cursors]::Default}
     }.GetNewClosure())
-    # One shared action powers the editor button and dashboard shortcut.
     $invokeCS2Capture={
         try{
             $captureGraphics.Enabled=$false
@@ -12237,7 +12223,6 @@ function Show-ProfileEditor {
             AspectRatioMode=[int](& $readChoiceValue $aspectChoice)
             Fullscreen=[int](& $readChoiceValue $fullscreenChoice)
             RefreshHz=[int]$gameRefresh.Value
-            # One CS2 menu entry updates both established profile fields.
             ShadowQuality=[int](& $readChoiceValue $shadowChoice)
             DynamicShadows=[int](& $readChoiceValue $dynamicShadowChoice)
             TextureDetail=[int](& $readChoiceValue $textureChoice)
@@ -12293,7 +12278,6 @@ function Show-ProfileEditor {
         if($stagedVoiceKeys.Count -and ($stagedVoiceKeys.Count -ne 1 -or $stagedVoiceKeys[0] -cne $p.VoicePushToTalkKey)){
             [void](Remove-CafeCS2PendingVoiceBindActions -ProfileName $ProfileName -BindsByProfile $capturedCS2BindsState)
         }
-        # Use the captured shared dictionary, not script: scope in this closure.
         $pendingSyncState[$ProfileName] = $true
         $pendingTargetState[$ProfileName]='Backend'
         [void]$backendRetryBlockedState.Remove($ProfileName)
@@ -12378,7 +12362,6 @@ function Show-ProfileEditor {
 }
 
 
-# Portable Logitech HID++ CLI, downloaded from our tested SHA-256 pinned release.
 function Assert-LogitechDPI {
     param([int]$DPI)
     if($DPI -lt 100 -or $DPI -gt 25600){throw 'Logitech DPI must be 100 to 25600.'}
@@ -12593,7 +12576,6 @@ function Select-SuperlightDevice {
         if($null -eq $row){continue}
         $model=[string]$row.model_id
         $name=[string]$row.display_name
-        # Trust the CLI model_id, not a receiver name containing 'Superlight'.
         if($model -notin @('pro_x_wireless_mouse','pro_x_2_wireless_mouse')){continue}
         if(([string]$row.type) -match '^(receiver)$'){continue}
         if(([string]$row.status) -ne 'connected'){continue} # paired but powered-off mice report 'unreachable: ...'
@@ -12783,7 +12765,6 @@ function Set-LogitechOnboardDPI {
     [void](Invoke-Logihub -Arguments @('onboard','mode','set','on','--device',([string]$target.Index)))
     Write-Log ('Onboard DPI '+$DPI+' command completed. Backup: '+$backup)
 }
-# Parse custom DPI text; reject empty, decimal, negative and out-of-range values.
 function ConvertTo-ManualLogitechDPI {
     param([AllowEmptyString()][string]$Text)
     $raw=$Text.Trim()
@@ -13719,7 +13700,6 @@ function Write-CafeHomeDoAllDetail([string]$Detail) {
        $Detail -ceq $script:CafeHomeDoAllLastDetail -or
        $Detail -cnotin @('opening_steam','steam_started','steam_ready','steam_already_running','steam_ready_after_launch',
                         'waiting_faceit','waiting_faceit_ac')){return}
-    # Telemetry failure must not block Steam, FACEIT, or any existing action.
     try{
         [IO.File]::WriteAllText($script:CafeHomeDoAllStage+'.detail',$Detail,[Text.Encoding]::ASCII)
         $script:CafeHomeDoAllLastDetail=$Detail
@@ -13814,7 +13794,6 @@ function Get-CafeDoAllFaceitBlockerText([string]$Reason) {
 function Get-CafeDoAllAntiCheatState($Context) {
     $worker=$null
     try{
-        # Read-only helper: never opens a window or submits credentials.
         $arguments='/ErrorStdOut "'+$Context.Helper+'" verify_anticheat "'+$Context.Client+'" "'+$Context.Expected+'"'
         $worker=Start-Process -FilePath $Context.Runtime -ArgumentList $arguments -WindowStyle Hidden -PassThru -ErrorAction Stop
         if(-not $worker.WaitForExit(3500)){
@@ -13833,7 +13812,6 @@ function Get-CafeDoAllAntiCheatState($Context) {
 function Get-CafeDoAllFaceitSession($Context) {
     $ac=Get-CafeDoAllAntiCheatState $Context
     if($ac -cne 'ready'){return $ac}
-    # Checking existing Chrome windows is intentional; no new browser is needed.
     try{
         $website=Get-FaceitWebsiteSessionResult -Runtime $Context.Runtime -Helper $Context.Helper -Chrome $Context.Chrome -Excluded 'existing' -Expected $Context.Expected -WaitMs 1200 -ExistingOnly
         if($website -eq 0){return 'ready'}
@@ -13897,12 +13875,10 @@ function Write-CafeHomeDoAllOutcome([int]$Bits) {
         if([IO.File]::Exists($destination)){[IO.File]::Replace($pending,$destination,[NullString]::Value)}
         else{[IO.File]::Move($pending,$destination)}
     }catch{
-        # Preserve the prior evidence; reporting must not change an action.
     }
 }
 
 function Test-CafeWebDoAllOptionalFaceitEnabled {
-    # Fixed source setting: never controlled by a profile, environment or server.
     return $true
 }
 
