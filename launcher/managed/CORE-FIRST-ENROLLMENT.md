@@ -4,7 +4,7 @@ Use this one-time procedure for a regular Cafe Windows account only. Do not use
 it on a machine paired to Cafe Home Remote. It enrolls the current account
 without admin rights, creates the Desktop Cafe shortcut, and keeps any existing
 BAT. It installs no Home Agent, sign-in task or background updater. After that,
-launch the Desktop shortcut and accept a verified **Update → Yes** when offered.
+launch the Desktop shortcut and accept a verified **Update â†’ Yes** when offered.
 
 This guide is an authenticated handoff from the project owner, not a bootstrap
 embedded in an arbitrary old BAT. If you did not receive it from a trusted
@@ -95,10 +95,11 @@ independently authenticated build of that file and distribute its exact approval
 through the trusted owner channel. If that file has not been separately
 delivered and approved, the companion path is not available yet. Do not use a
 mutable branch download or trust a hash supplied only by the download itself.
+See [the build and exact promotion gates](CORE-ENROLLMENT-COMPANION-RELEASE.md).
 
 ## Compatible BAT redirects
 
-When an old portable BAT accepts **Update → Yes**, it gets the compatible
+When an old portable BAT accepts **Update â†’ Yes**, it gets the compatible
 launcher. If the current Windows account already has the protected verified
 Managed Cafe route, the BAT opens that official copy instead of its embedded UI.
 If it has never enrolled, the portable BAT remains portable. The first setup
