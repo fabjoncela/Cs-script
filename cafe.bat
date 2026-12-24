@@ -14573,13 +14573,36 @@ if($script:GitHubRateLimitSnapshot){
 
 # Internet Cafe startup never loads, inspects, or downloads the Home Remote package.
 function Get-CafeHomeRemotePackageHash {
-    return 'fda53694aa4fd45f5481941ca4d554a656043c1ddca461ec389c2c854bbd047b'
+    return 'b04ae932beb68ffd7024e2e76de91db1b680f135a22acb36784698990807606b'
 }
 
 function Open-CafeHomeRemoteSettings {
     param([switch]$Disable)
-    $folder=Join-Path $env:LOCALAPPDATA 'CafeLauncher\HomeRemote'
     $digest=Get-CafeHomeRemotePackageHash
+    # Managed Home already holds the attested runtime. Its Settings must
+    # use that exact add-on, not stage a second portable HomeRemote package.
+    if(-not $Disable -and $env:CAFE_MANAGED_LAUNCH -ceq '1' -and
+       (Test-Path Function:Test-CafeGitHubHomeSettingsLaunch)){
+        $verified=Test-CafeGitHubHomeSettingsLaunch
+        if($verified -isnot [bool] -or -not $verified){throw 'Managed Home Settings could not be verified.'}
+        $path=Join-Path (Split-Path -Parent $env:CAFE_SCRIPT) 'HomeRemote.ps1'
+        $file=[IO.FileStream]::new($path,'Open','Read','Read')
+        try{
+            if($file.Length -lt 1 -or $file.Length -gt 16MB){throw 'Invalid managed Home Remote package size.'}
+            $bytes=[byte[]]::new([int]$file.Length)
+            for($at=0;$at -lt $bytes.Length;){
+                $read=$file.Read($bytes,$at,$bytes.Length-$at)
+                if($read -le 0){throw 'Incomplete managed Home Remote package.'}
+                $at+=$read
+            }
+            $sha=[Security.Cryptography.SHA256]::Create()
+            try{$actual=[BitConverter]::ToString($sha.ComputeHash($bytes)).Replace('-','').ToLowerInvariant()}finally{$sha.Dispose()}
+            if($actual -cne $digest){throw 'Managed Home Remote package verification failed.'}
+            & ([ScriptBlock]::Create([Text.UTF8Encoding]::new($false,$true).GetString($bytes))) -Mode Configure -PackageHash $digest -LauncherPath $env:CAFE_SCRIPT
+        }finally{$file.Dispose()}
+        return
+    }
+    $folder=Join-Path $env:LOCALAPPDATA 'CafeLauncher\HomeRemote'
     $staged=Join-Path $folder ('HomeRemote-'+$digest+'.ps1')
     $scriptFile=$staged
     $isValid=(Test-Path -LiteralPath $scriptFile -PathType Leaf) -and

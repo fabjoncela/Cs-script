@@ -64,6 +64,18 @@ try{
     # Record presence alone cannot produce the verified label or authorize migration.
     [IO.File]::WriteAllText($recordPath,'untrusted placeholder',$utf)
     Assert-SettingsState $null 'GitHubManagedNeedsReview' $false 'Check Managed Cafe status'
+    # A verified desktop invokes Configure in a child scope, without the tray's
+    # Managed argument. A live controller-provided gate is sufficient here.
+    & {
+        function Test-CafeGitHubHomeSettingsLaunch {return $true}
+        Assert-SettingsState $null 'GitHubManagedActive' $false 'Already on Managed Cafe'
+        function Test-CafeGitHubHomeSettingsLaunch {return $false}
+        Assert-SettingsState $null 'GitHubManagedNeedsReview' $false 'Check Managed Cafe status'
+        function Test-CafeGitHubHomeSettingsLaunch {return 'true'}
+        Assert-SettingsState $null 'GitHubManagedNeedsReview' $false 'Check Managed Cafe status'
+        function Test-CafeGitHubHomeSettingsLaunch {throw 'fixture unavailable'}
+        Assert-SettingsState $null 'GitHubManagedNeedsReview' $false 'Check Managed Cafe status'
+    }
     [IO.File]::Delete($recordPath)
     [IO.File]::WriteAllText($agentPath,'disposable agent fixture',$utf)
     [IO.File]::WriteAllText($cafePath,'disposable launcher fixture',$utf)

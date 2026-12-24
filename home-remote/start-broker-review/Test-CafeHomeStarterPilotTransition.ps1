@@ -31,6 +31,35 @@ Assert-True ($stockPin -ceq (Get-FileHash -LiteralPath $stockAgentPath -Algorith
     $legacy -cne $pilot -and $stockPin -cne $pilot) 'Frozen pilot or current ordinary agent pin drift.'
 $normal=${function:Open-CafeHomeRemoteSettings}.ToString()
 Assert-True ($normal.Contains('Get-CafeHomeRemotePackageHash') -and -not $normal.Contains('StarterPilot')) 'Ordinary Home Settings must remain on its separate stock pin.'
+# The verified desktop Configure path reuses a held sibling payload rather
+# than downloading a separate add-on. Exercise the actual entry with inert
+# bytes and a synthetic controller gate, not a live Home pairing.
+$settingsFixture=Join-Path ([IO.Path]::GetTempPath()) ('CafeManagedSettingsRoute-'+[guid]::NewGuid().ToString('N'))
+[void][IO.Directory]::CreateDirectory($settingsFixture)
+$oldScript=$env:CAFE_SCRIPT;$oldManaged=$env:CAFE_MANAGED_LAUNCH
+try{
+    & {
+        $agentFixture=Join-Path $settingsFixture 'HomeRemote.ps1'
+        [IO.File]::WriteAllText($agentFixture,'param($Mode,$PackageHash,$LauncherPath) if($Mode -cne ''Configure''){throw ''Not Configure''}; ''ManagedSettingsOpened''',[Text.UTF8Encoding]::new($false))
+        $env:CAFE_SCRIPT=Join-Path $settingsFixture 'cafe.bat'
+        $env:CAFE_MANAGED_LAUNCH='1'
+        function Get-CafeHomeRemotePackageHash {return (Get-FileHash -LiteralPath $agentFixture).Hash.ToLowerInvariant()}
+        function Test-CafeGitHubHomeSettingsLaunch {return $true}
+        Assert-True ((Open-CafeHomeRemoteSettings) -ceq 'ManagedSettingsOpened') 'Verified desktop Settings did not reuse the exact sibling payload.'
+        $expected=Get-CafeHomeRemotePackageHash
+        function Get-CafeHomeRemotePackageHash {return $expected}
+        [IO.File]::AppendAllText($agentFixture,'# changed')
+        $rejected=$false;try{$null=Open-CafeHomeRemoteSettings}catch{$rejected=$true}
+        Assert-True $rejected 'Changed sibling HomeRemote package was executed.'
+        function Test-CafeGitHubHomeSettingsLaunch {return $false}
+        $rejected=$false;try{$null=Open-CafeHomeRemoteSettings}catch{$rejected=$true}
+        Assert-True $rejected 'Unverified desktop Settings route was accepted.'
+    }
+}finally{
+    $env:CAFE_SCRIPT=$oldScript;$env:CAFE_MANAGED_LAUNCH=$oldManaged
+    [IO.File]::Delete((Join-Path $settingsFixture 'HomeRemote.ps1'))
+    [IO.Directory]::Delete($settingsFixture,$false)
+}
 $special=${function:Open-CafeHomeStarterPilotControl}.ToString()
 Assert-True ($special.Contains('Get-CafeHomeStarterPilotPackageHash') -and $special.Contains('Invoke-HomeStarterSettingsChoiceFromWindow') -and
     -not $special.Contains('Invoke-WebRequest') -and -not $special.Contains('Set-ScheduledTask')) 'Pilot path may not download or change a task.'

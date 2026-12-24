@@ -109,6 +109,23 @@ try{
                 [IO.File]::WriteAllBytes((Join-Path $starter 'starter-capability.json'),$capBytes)
                 [IO.File]::WriteAllBytes((Join-Path $starter 'starter-capability.sig'),$rsa.SignData($capBytes,[Security.Cryptography.HashAlgorithmName]::SHA256,[Security.Cryptography.RSASignaturePadding]::Pkcs1))
             }finally{$rsa.Dispose()}
+            # First-open regression: no previous Configure read can initialize
+            # the native type for us. Exercise historic local-only authorization
+            # before any Read-Artifact call in this fresh PowerShell process.
+            & $assert ($null -eq ('CafeBootstrapIdentity' -as [type])) 'Fixture accidentally initialized native file identity before the first read.'
+            $script:ManagedSettingsPaths=$svc
+            $script:ManagedSettingsActor=@{Owner=$sid;Logon='fixture-logon';Session=7}
+            function script:Get-CafeStarterSettingsPaths {return $script:ManagedSettingsPaths}
+            function script:Get-CafeStarterCurrentIdentity {return $script:ManagedSettingsActor}
+            function script:Test-CafeStarterDesktop([int]$Session){return ($Session -eq 7)}
+            function Open-HomeStarterSettingsClosure {return @{Module=$disposableModule;Leases=@()}}
+            . ([scriptblock]::Create($authoritySource))
+            [IO.File]::AppendAllText($route,' ')
+            $current=@{PairTag=(Get-FileHash -LiteralPath $route -Algorithm SHA256).Hash.ToLowerInvariant();Origin=$origin}
+            $cold=Enter-CafeManagedStarterMaintenanceAuthority $pin ('a'*64) $current
+            try{& $assert ($cold -and $cold.Historical -and $cold.Files.Count -eq 6) 'Cold first-open could not verify historic Starter for local cleanup.'}
+            finally{if($cold){foreach($f in $cold.Files){$f.Dispose()}}}
+            [IO.File]::WriteAllText($route,$body,$script:Utf8)
             $record=Read-CafeStarterSettingsPolicy $starter $pin $sid ('a'*64)
             & $assert ($record.origin -ceq $origin -and $record.pairTag -ceq $tag) 'Signed Settings binding must verify.'
             & $reject {Read-CafeStarterSettingsPolicy $starter ('0'*64) $sid ('a'*64)} 'Wrong independent key accepted.'

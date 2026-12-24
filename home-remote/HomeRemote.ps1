@@ -3102,8 +3102,15 @@ function Get-HomeManagedSetupApproval([string]$Entry,[string]$PublisherPin,$Hand
 }
 
 function Get-HomeManagedSettingsState([string]$Root,$Managed) {
-    # Only the active tray has the controller's verified, held-file context.
-    # A file name or a caller's environment never proves an installation.
+    # The active tray or verified desktop controller can establish status.
+    # In the desktop runspace the controller supplies this live lease gate;
+    # mere record presence, environment markers or a portable BAT cannot.
+    if(Test-Path Function:Test-CafeGitHubHomeSettingsLaunch){
+        try{
+            $desktopVerified=Test-CafeGitHubHomeSettingsLaunch
+            if($desktopVerified -is [bool] -and $desktopVerified){return 'GitHubManagedActive'}
+        }catch{}
+    }
     if($Managed -and $Managed['GitHubStartupOnly']){
         if(Test-HomeGitHubAgentDispatch $Managed -VerifyRelease){return 'GitHubManagedActive'}
         return 'GitHubManagedNeedsReview'
