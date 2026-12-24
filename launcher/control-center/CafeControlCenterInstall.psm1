@@ -3,7 +3,7 @@ Set-StrictMode -Version Latest
 $ErrorActionPreference='Stop'
 $script:Trust=Import-Module (Join-Path $PSScriptRoot '../managed/CafeManagedInstallerAttestation.psm1') -PassThru -DisableNameChecking
 $script:Utf8=[Text.UTF8Encoding]::new($false,$true)
-$script:ExpectedCompanion='db4dae473d0f1efec75101371fbb5e0d223b98c028887e344d7af24287d4b1f7'
+$script:ExpectedCompanion='c57dc1dbdb5dca0768ff760bc5560cc9d2ee181a9cef3ef4288371d0f4210ff9'
 
 function Assert-CenterInstallPath([string]$Path,[bool]$Directory,[switch]$AllowMissing){
     if($Path -cnotmatch '\A[A-Za-z]:\\[^:\r\n<>|*?"]+\z' -or [IO.Path]::GetFullPath($Path) -ine $Path -or

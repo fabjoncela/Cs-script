@@ -221,6 +221,7 @@ function Invoke-CafeCenterControllerModules($Trust,[string]$Root,[ValidateSet('I
                 $f=Get-Command Request-CafeCommittedGitHubHomeLocalStart -Module $m.Name -ErrorAction Stop
                 return & $f -PairedUserSid $Owner -AuthenticatedControllerSha256 $Hash -ExplicitConsent -Confirm:$false
             }
+            if(-not (Get-Command Request-CafeCommittedGitHubHomeLocalStart -Module $m.Name -ErrorAction SilentlyContinue)){return 'ControllerNotSupported'}
             $boot=Open-CafeCommittedGitHubHomeAtSignIn -PairedUserSid $Owner -AuthenticatedControllerSha256 $Hash -InspectOnly
             if($boot -is [string]){return $boot}
             try{
