@@ -39,7 +39,7 @@ function Test-CafeStarterLocalOff([string]$Root,[string]$Home){
     } $Root $Home
 }
 
-function Open-CafeStarterUpdateEnrollment($Boot,[IO.FileStream]$StarterFence,[IO.FileStream]$Pair,[IO.FileStream]$Receipt) {
+function Open-CafeStarterUpdateEnrollment($Boot,[IO.FileStream]$StarterFence,[IO.FileStream]$Pair,[IO.FileStream]$Receipt,[switch]$ForRetirement) {
     # Caller must bring a live authenticated Home boot with its native lease.
     # Nothing here is callable from a browser, CLI or older portable BAT.
     if(-not $Boot -or $Boot.Status -cne 'BootRuntimeVerifiedHeld' -or
@@ -64,7 +64,17 @@ function Open-CafeStarterUpdateEnrollment($Boot,[IO.FileStream]$StarterFence,[IO
        -not (Test-CafeStarterHeldIdentity $Pair (Join-Path $managedHomeRoot 'Device.json')) -or
        -not (Test-CafeStarterHeldIdentity $Receipt (Join-Path $root 'starter-enrollment.v1')) -or
        $Receipt.Length -lt 1 -or $Receipt.Length -gt 12KB -or $Pair.Length -gt 16KB -or
-       (Test-CafeStarterLocalOff $root $managedHomeRoot)){return}
+       (-not $ForRetirement -and (Test-CafeStarterLocalOff $root $managedHomeRoot))){return}
+    if($ForRetirement){
+        # Retirement may reopen an already Off receipt but must never trust
+        # a changed pairing or a historical/independent legacy helper.
+        if(Test-CafeLegacyStarterBlocksNewSetup $managedHomeRoot){return}
+        if(& $script:Core {param($h)
+            $p=Join-Path $h 'UnpairPending'
+            Assert-CafeManagedPath $p -MayBeMissing
+            Test-CafeManagedExists $p
+        } $managedHomeRoot){return}
+    }
     foreach($path in @($StarterFence.Name,$Pair.Name,$Receipt.Name)){
         & $script:Core {param($p) Assert-CafeManagedPath $p} $path
     }
@@ -171,6 +181,53 @@ function Invoke-CafeGitHubStarterSelectionReview($Boot,[IO.FileStream]$StarterFe
     }catch{return 'Unavailable'}
 }
 
+
+function Invoke-CafeStarterRetirementReview($Boot,[IO.FileStream]$StarterFence,[IO.FileStream]$Pair,[IO.FileStream]$Receipt,
+    [ValidateSet('Off','Remove')][string]$Choice,[scriptblock]$ConfirmLocal,[scriptblock]$QuiesceOwned,[scriptblock]$RemoveOwned){
+    # Only a trusted local Settings coordinator may supply these callbacks.
+    # Never call this with command text, paths, receipts or consent from a job.
+    $off=$false
+    $barrier=$null
+    try{
+        if($env:CAFE_LAUNCHER_TEST_MODE -ceq '1' -or -not $ConfirmLocal -or -not $QuiesceOwned -or -not $RemoveOwned){return 'NotAuthorized'}
+        $en=Open-CafeStarterUpdateEnrollment $Boot $StarterFence $Pair $Receipt -ForRetirement
+        if(-not $en){return 'NotAuthorized'}
+        $confirmed=& $ConfirmLocal $Choice
+        if($confirmed -isnot [bool] -or -not $confirmed){return 'NotApproved'}
+        $en=Open-CafeStarterUpdateEnrollment $Boot $StarterFence $Pair $Receipt -ForRetirement
+        if(-not $en){return 'NotAuthorized'}
+        $path=Join-Path $en.Root 'StarterOff'
+        $bytes=$script:Utf8.GetBytes('Disabled locally.')
+        & $script:Core {param($p) Assert-CafeManagedPath $p -MayBeMissing} $path
+        if(-not [IO.File]::Exists($path)){
+            $temp=Join-Path $en.Root ('.starter-off-'+[guid]::NewGuid().ToString('N'))
+            $created=$false
+            try{
+                $file=[IO.FileStream]::new($temp,'CreateNew','Write','None')
+                $created=$true
+                try{$file.Write($bytes,0,$bytes.Length);$file.Flush($true)}finally{$file.Dispose()}
+                [IO.File]::Move($temp,$path)
+                $created=$false
+            }finally{if($created){[IO.File]::Delete($temp)}}
+        }
+        $barrier=[IO.FileStream]::new($path,'Open','Read','Read')
+        if(-not (Test-CafeStarterHeldIdentity $barrier $path) -or $barrier.Length -ne $bytes.Length){return 'NotAuthorized'}
+        $read=& $script:Core {param($f) ,(Read-CafeManagedExactStream $f ([int]$f.Length))} $barrier
+        if($script:Utf8.GetString($read) -cne 'Disabled locally.'){return 'NotAuthorized'}
+        $off=$true
+        $result=& $QuiesceOwned $en $Choice
+        if($result -isnot [bool] -or -not $result){return 'LocalOffRemovalBusyRemoteUnconfirmed'}
+        if($Choice -ceq 'Off'){return 'LocalOffRemoteUnconfirmed'}
+        # Reauthenticate after the bounded native stop. The signed receipt
+        # remains held; even after cleanup, keep it and Off as retry authority.
+        $en=Open-CafeStarterUpdateEnrollment $Boot $StarterFence $Pair $Receipt -ForRetirement
+        if(-not $en){return 'LocalOffRemovalIncompleteRemoteUnconfirmed'}
+        $result=& $RemoveOwned $en
+        if($result -isnot [string] -or $result -cnotin @('Removed','AlreadyRemoved')){return 'LocalOffRemovalIncompleteRemoteUnconfirmed'}
+        return ('LocalOff'+$result+'RemoteUnconfirmed')
+    }catch{if($off){return 'LocalOffRemovalIncompleteRemoteUnconfirmed'};return 'NotAuthorized'}
+    finally{if($barrier){$barrier.Dispose()}}
+}
 # No production export until the authenticated enrollment writer and native
 # owner/idle/retirement/health supervisor are implemented and reviewed.
 Export-ModuleMember -Function @()

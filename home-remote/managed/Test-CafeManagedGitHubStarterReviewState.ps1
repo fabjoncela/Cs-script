@@ -131,6 +131,38 @@ try{
     $again=Operation $rec $retained Inspect $null '' $null
     Assert ($again.Active -ceq $oldVersion -and $again.High -ceq $three -and -not $again.Pending) 'Definite failure cleared the attempted version high-water.'
     Assert ((Hash $p) -ceq $beforePair -and (Hash $receiptPath) -ceq $beforeReceipt -and (Hash $retained.Exe.Name) -ceq $beforeSeed) 'Pair, consent or old receiver were modified.'
+    # Modern independently enrolled retirement: only the held real receipt and
+    # owner pairing authorize Off/retry. Callback writers are fixture-only.
+    $retireState=@{Consent=$false;Idle=$true;Fail=$false;Deletes=0}
+    $confirm={param($choice) return $retireState.Consent}.GetNewClosure()
+    $quiesce={param($en,$choice)
+        if(-not [IO.File]::Exists((Join-Path $en.Root 'StarterOff'))){throw 'Off must precede quiescence.'}
+        return $retireState.Idle
+    }.GetNewClosure()
+    $cleanup={param($en)
+        if(-not [IO.File]::Exists((Join-Path $en.Root 'StarterOff'))){throw 'Off missing.'}
+        if($retireState.Fail){throw 'Interrupted removal fixture.'}
+        $retireState.Deletes++
+        if($retireState.Deletes -eq 1){return 'Removed'}
+        return 'AlreadyRemoved'
+    }.GetNewClosure()
+    function Retire([string]$choice,[IO.FileStream]$Pair=$pt){
+        & $review {param($b,$f,$p,$r,$c,$a,$q,$x) Invoke-CafeStarterRetirementReview $b $f $p $r $c $a $q $x } $boot $starterFence $Pair $rec $choice $confirm $quiesce $cleanup
+    }
+    Assert ((Retire Remove) -ceq 'NotApproved' -and -not [IO.File]::Exists($off)) 'Declined modern retirement made changes.'
+    $retireState.Consent=$true
+    $retireState.Idle=$false
+    Assert ((Retire Remove) -ceq 'LocalOffRemovalBusyRemoteUnconfirmed' -and [IO.File]::Exists($off)) 'Busy removal did not durably disable first.'
+    $retireState.Idle=$true
+    Assert ((Retire Off) -ceq 'LocalOffRemoteUnconfirmed') 'Repeat Off failed to reauthenticate the current paired receipt.'
+    $retireState.Fail=$true
+    Assert ((Retire Remove) -ceq 'LocalOffRemovalIncompleteRemoteUnconfirmed') 'Interrupted removal claimed success.'
+    $retireState.Fail=$false
+    Assert ((Retire Remove) -ceq 'LocalOffRemovedRemoteUnconfirmed') 'Modern removal could not resume.'
+    Assert ((Retire Remove) -ceq 'LocalOffAlreadyRemovedRemoteUnconfirmed') 'Repeated modern removal was not idempotent.'
+    Assert ((Operation $rec $retained Begin $next ('e'*64) $null) -ceq 'NotEnrolledOrOff') 'Retirement enabled automatic updates.'
+    Assert ((Hash $p) -ceq $beforePair -and (Hash $receiptPath) -ceq $beforeReceipt) 'Retirement altered pairing or its durable authority.'
+    [IO.File]::Delete($off) # Fixture only, to retain prior unrelated stale-pair test.
     $pt.Dispose()
     [IO.File]::WriteAllText($p,'fixture-pair-b',$utf)
     $newPt=Hold $p
