@@ -398,6 +398,14 @@ try{
             $launcherHash=(Get-FileHash -LiteralPath $heldSlot.LauncherPath -Algorithm SHA256).Hash.ToLowerInvariant()
             if($heldSlot.LauncherSha256 -cne $launcherHash){throw 'Retained slot returned an incorrect verified launcher pin.'}
             Reject {[IO.File]::AppendAllText($heldSlot.LauncherPath,'modified')} 'cannot modify held launcher'
+            $leaves=@('cafe-core-runtime.manifest.json','cafe-core-runtime.zip','runtime-proof.jsonl','cafe.bat')
+            if($heldSlot.Handles.Count -ne $leaves.Count){throw 'Wrong retained proof/payload lease count.'}
+            foreach($leaf in $leaves){
+                $path=Join-Path $intake.Directory $leaf
+                $lease=@($heldSlot.Handles|Where-Object {$_.Name -ieq $path})
+                if($lease.Count -ne 1 -or -not $lease[0].CanRead -or $lease[0].CanWrite -or $lease[0].Position -ne 0){throw 'Exact retained input is not held at start.'}
+                Reject {[IO.File]::AppendAllText($path,'modified')} ('cannot modify held '+$leaf)
+            }
         }finally{$heldSlot.Dispose()}
         [IO.File]::AppendAllText($heldSlot.LauncherPath,'modified')
         Reject {Open-CafePublishedGitHubRuntimeSlot @openArgs} 'retained proof does not approve changed extracted launcher'

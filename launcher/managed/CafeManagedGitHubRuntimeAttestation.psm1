@@ -179,13 +179,23 @@ function Open-CafeGitHubRuntimeInputs {
         [Parameter(Mandatory)][string]$IndependentVerifierSha256,
         [Parameter(Mandatory)][string]$IndependentRootSha256,
         $ImmutableOffer,
-        [hashtable]$ApprovedStarterPilot
+        [hashtable]$ApprovedStarterPilot,
+        [Collections.Generic.List[IO.FileStream]]$RetainedProofHandles
     )
     # SourceSha must come from the independently authenticated immutable tag,
     # and verifier/root pins from enrollment, not from the downloaded candidate.
     $policy=Get-CafeGitHubRuntimePolicy $Family $Version $MinimumVersion $SourceSha
     if($ApprovedStarterPilot -and (-not $policy.starter -or $ImmutableOffer)){throw 'Starter pilot approval is only for separately staged Starter inputs.'}
     $held=[Collections.Generic.List[IO.FileStream]]::new()
+    # On the retained desktop path, transfer the exact proof file handles
+    # opened for these verification invocations to the caller's lease set.
+    # Staging still disposes its own proof inputs. Verifier/root leases stay
+    # local through both gh invocations; never trust caller-supplied handles.
+    $proofHandles=$held
+    if($PSBoundParameters.ContainsKey('RetainedProofHandles')){
+        if($null -eq $RetainedProofHandles -or $policy.starter){throw 'Invalid retained proof lease destination.'}
+        $proofHandles=$RetainedProofHandles
+    }
     try{
         $null=& $script:TrustModule {
             param($exe,$root,$exeSha,$rootSha,$handles)
@@ -200,9 +210,9 @@ function Open-CafeGitHubRuntimeInputs {
         $manifestPath=Join-Path $ReleaseDirectory $manifestName
         $packagePath=Join-Path $ReleaseDirectory $packageName
         $proofPath=Join-Path $ReleaseDirectory $proofName
-        $manifest=Hold-CafeRuntimeFile $manifestPath $manifestName 8KB $held
-        $package=Hold-CafeRuntimeFile $packagePath $packageName 16MB $held
-        $proof=Hold-CafeRuntimeFile $proofPath $proofName 4MB $held
+        $manifest=Hold-CafeRuntimeFile $manifestPath $manifestName 8KB $proofHandles
+        $package=Hold-CafeRuntimeFile $packagePath $packageName 16MB $proofHandles
+        $proof=Hold-CafeRuntimeFile $proofPath $proofName 4MB $proofHandles
         $ok=& $script:TrustModule {
             param($exe,$policy,$manifest,$package,$root,$proof,$folder)
             Invoke-CafeRuntimeAttestationVerifierPair $exe $policy $manifest $package $root $proof $folder
@@ -214,6 +224,7 @@ function Open-CafeGitHubRuntimeInputs {
         $manifestBytes=Get-CafeRuntimeBytes $manifest
         $packageBytes=Get-CafeRuntimeBytes $package
         $proofBytes=Get-CafeRuntimeBytes $proof
+        $manifest.Position=0;$package.Position=0;$proof.Position=0
         if($policy.starter){
             if($ApprovedStarterPilot){
                 Assert-CafeStarterPilotBytes $ApprovedStarterPilot $Version $SourceSha $manifestBytes $packageBytes $proofBytes
@@ -573,16 +584,17 @@ function Open-CafePublishedGitHubRuntimeSlot {
         # Hold the retained proofs and every executable input against writes
         # and deletion before probing. The caller owns these handles through
         # process startup/health; no approval token or unheld path is returned.
-        $null=Hold-CafeRuntimeFile (Join-Path $slot ($policy.stem+'.manifest.json')) ($policy.stem+'.manifest.json') 8KB $held
-        $null=Hold-CafeRuntimeFile (Join-Path $slot ($policy.stem+'.zip')) ($policy.stem+'.zip') 16MB $held
-        $null=Hold-CafeRuntimeFile (Join-Path $slot 'runtime-proof.jsonl') 'runtime-proof.jsonl' 4MB $held
+
         $null=Hold-CafeRuntimeFile (Join-Path $slot 'cafe.bat') 'cafe.bat' 16MB $held
         $agent=$null
         if(-not $policy.core){
             $agent=Join-Path $slot 'HomeRemote.ps1'
             $null=Hold-CafeRuntimeFile $agent 'HomeRemote.ps1' 16MB $held
         }
-        $inputs=Open-CafeGitHubRuntimeInputs @verify
+        # The materialized payloads are already held before either proof runs.
+        # Open the proof inputs just once, retain those exact handles, then
+        # independently recheck the materialized paths against verified bytes.
+        $inputs=Open-CafeGitHubRuntimeInputs @verify -RetainedProofHandles $held
         Assert-CafeGitHubMaterializedPayload $slot $inputs $policy
         # Derive the handoff pin from the authenticated archive, not a loose
         # launch-time path or a value supplied by the remote dashboard.
