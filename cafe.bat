@@ -4858,21 +4858,21 @@ function Request-CafeManagedUpdateNow($Window) {
     if(Get-Process -Name cs2 -ErrorAction SilentlyContinue){
         [void][Windows.Forms.MessageBox]::Show('Close CS2 before updating Cafe. No update was requested.','Managed Cafe update');return
     }
-    $home=Test-Path Function:Request-CafeGitHubHomeUpdateNow
+    $homeUpdateAvailable=Test-Path Function:Request-CafeGitHubHomeUpdateNow
     $core=Test-Path Function:Request-CafeGitHubCoreUpdateNow
-    if($home -eq $core){
+    if($homeUpdateAvailable -eq $core){
         $message=if($script:FaceitDeviceSettings.Environment -ceq 'HomePC'){'This Home controller does not yet support an immediate check. Automatic updates remain unchanged.'}else{'Close Cafe and reopen its official shortcut to check for a verified update.'}
         [void][Windows.Forms.MessageBox]::Show($message,'Managed Cafe update');return
     }
-    $message=if($home){'Check for a verified Home update now? Cafe will close. The running Home Agent checks when idle and applies only an eligible verified update. Reopen Cafe from its shortcut after the check.'}else{'Close and reopen Cafe to check for a verified update now? You will be asked before installing a newer version.'}
+    $message=if($homeUpdateAvailable){'Check for a verified Home update now? Cafe will close. The running Home Agent checks when idle and applies only an eligible verified update. Reopen Cafe from its shortcut after the check.'}else{'Close and reopen Cafe to check for a verified update now? You will be asked before installing a newer version.'}
     if([Windows.Forms.MessageBox]::Show($Window,$message,'Update Managed Cafe','YesNo','Question','Button2') -ne 'Yes'){return}
     $accepted=$false
-    try{$accepted=if($home){Request-CafeGitHubHomeUpdateNow}else{Request-CafeGitHubCoreUpdateNow}}catch{}
+    try{$accepted=if($homeUpdateAvailable){Request-CafeGitHubHomeUpdateNow}else{Request-CafeGitHubCoreUpdateNow}}catch{}
     if($accepted -is [bool] -and $accepted){
         Write-Log 'Immediate managed update check requested; closing Cafe.'
         $Window.Close()
     }else{
-        $message=if($home){'The verified Home Agent is not available for an immediate check. Start it and reopen Cafe, or use its normal automatic update.'}else{'Immediate restart is unavailable. Close Cafe and reopen its official shortcut to check for updates.'}
+        $message=if($homeUpdateAvailable){'The verified Home Agent is not available for an immediate check. Start it and reopen Cafe, or use its normal automatic update.'}else{'Immediate restart is unavailable. Close Cafe and reopen its official shortcut to check for updates.'}
         [void][Windows.Forms.MessageBox]::Show($message,'Managed Cafe update')
     }
 }
