@@ -1727,6 +1727,7 @@ function Invoke-CafeControllerRebindFileSet($Context,$Plan,[byte[]]$Image,[strin
     }catch{
         # Leaving the marker in place is safer than starting a mixed version.
         # The restore path only accepts the authenticated old and new files.
+        Write-CafeHomeControllerMaintenanceDiagnostic $Context Stage ApplyFiles RecoveryRequired $_
         return 'RecoveryRequired'
     }
 }
@@ -1873,7 +1874,7 @@ function Restore-CafeControllerRebindFileSet($Context,[scriptblock]$Gate,[string
         [IO.File]::Delete($marker)
         [IO.File]::Delete($recovery)
         return 'PreviousControllerRestored'
-    }catch{return 'RecoveryRequired'}
+    }catch{Write-CafeHomeControllerMaintenanceDiagnostic $Context Restore RestoreFiles RecoveryRequired $_;return 'RecoveryRequired'}
 }
 
 function Protect-CafeGitHubHomeBootRecord($Context,$Record) {
@@ -1942,6 +1943,58 @@ function Read-CafeGitHubHomeBootReceipt($Context,[string]$Owner,[string]$Control
     return $canonical
 }
 
+function Write-CafeHomeControllerMaintenanceDiagnostic($Context,[string]$Operation,[string]$Step,[string]$Code,$Failure=$null){
+    # Only fixed stage/reason codes, never exception text, arguments, tokens,
+    # protected receipts, pairing contents, URLs or command lines.
+    $safe=@($Operation,$Step,$Code)
+    if($safe.Where({$_ -cnotmatch '\A[A-Za-z0-9_.-]{1,100}\z'}).Count){return}
+    $detail=''
+    if($Failure){
+        $type=$Failure.Exception.GetType().Name
+        $category=$Failure.CategoryInfo.Category.ToString()
+        if($type -cmatch '\A[A-Za-z0-9_.-]{1,100}\z'){$detail+=' exception='+$type}
+        if($category -cmatch '\A[A-Za-z]{1,40}\z'){$detail+=' category='+$category}
+    }
+    $line=('{0:o} {1} {2} {3}{4}' -f [DateTime]::UtcNow,$Operation,$Step,$Code,$detail)
+    Write-Information $line -InformationAction Continue
+    try{
+        $root=Join-Path ([Environment]::GetFolderPath([Environment+SpecialFolder]::LocalApplicationData)) 'CafeLauncher\Managed'
+        if($env:CAFE_LAUNCHER_TEST_MODE -ceq '1' -or $Context.Root -ine $root){return}
+        $path=Join-Path $root 'controller-maintenance.log'
+        & $script:Core {param($p) Assert-CafeManagedPath $p -MayBeMissing} $path
+        $file=[IO.FileStream]::new($path,'OpenOrCreate','Write','Read')
+        try{
+            if($file.Length -gt 256KB){return}
+            $null=$file.Seek(0,[IO.SeekOrigin]::End)
+            $bytes=[Text.UTF8Encoding]::new($false).GetBytes($line+[Environment]::NewLine)
+            $file.Write($bytes,0,$bytes.Length);$file.Flush()
+        }finally{$file.Dispose()}
+    }catch{} # A logging failure must not change transaction behavior.
+}
+
+function New-CafeHomeControllerRebindIdleGate($Context,$Route,[string]$Observed,$Sessions,$Life,[string]$OwnerSid,$Diagnostic){
+    # Capture FunctionInfo objects before GetNewClosure. A private module
+    # function name alone cannot be resolved from the closure's module.
+    $idleCommand=$ExecutionContext.InvokeCommand.GetCommand('Test-CafeManagedCS2Idle',[Management.Automation.CommandTypes]::Function)
+    $desktopCommand=$ExecutionContext.InvokeCommand.GetCommand('Test-CafeGitHubHomeDesktopFree',[Management.Automation.CommandTypes]::Function)
+    return {
+        try{
+            $Diagnostic.Reason='CS2Running'
+            if(-not (& $idleCommand)){return $false}
+            $Diagnostic.Reason='DesktopBusyOrRecoveryPending'
+            if(-not (& $desktopCommand $Context.Root)){return $false}
+            $Diagnostic.Reason='InteractiveSessionNotVerified'
+            if((& $Sessions {Get-CafeObservedInteractiveSession}) -cne 'SingleObservedInteractiveSession'){return $false}
+            $Diagnostic.Reason='SignInRouteChanged'
+            if((& $Route.ReadRoute 'SignIn') -cne $Observed){return $false}
+            $Diagnostic.Reason='AgentNotIdle'
+            if(-not (& $Life {param($sid) Test-CafeInitialOwnerAgentGates $sid} $OwnerSid)){return $false}
+            $Diagnostic.Reason='Ready'
+            return $true
+        }catch{$Diagnostic.Reason='GateException';$Diagnostic.Failure=$_;return $false}
+    }.GetNewClosure()
+}
+
 function Invoke-CafePublishedHomeControllerRebind {
     [CmdletBinding(SupportsShouldProcess,ConfirmImpact='High')]
     param(
@@ -1953,39 +2006,61 @@ function Invoke-CafePublishedHomeControllerRebind {
         [Parameter(Mandatory)][ValidatePattern('\A[a-f0-9]{40}\z')][string]$BaselineSource,
         [hashtable]$VerifiedController, [Parameter(Mandatory)][switch]$ExplicitConsent
     )
-    # Only the independently authenticated upgrade installer calls this.
     if(-not $ExplicitConsent -or $env:CAFE_LAUNCHER_TEST_MODE -ceq '1' -or
        -not (Test-CafeHomeHandoffOwner $PairedUserSid)){return 'NotAuthorized'}
     if(-not $PSCmdlet.ShouldProcess('Existing paired Home controller',$Operation)){return 'NotAuthorized'}
-    $fence=$null;$handoff=$null;$slot=$null
+    $fence=$null;$handoff=$null;$slot=$null;$context=$null;$step='Context'
+    $gateStatus=@{Reason='NotChecked';Failure=$null}
     try{
         $context=Get-CafeHomeSignInJournalContext
+        Write-CafeHomeControllerMaintenanceDiagnostic $context $Operation $step 'Ready'
+        $step='Handoff'
         $lockPath=Join-Path $context.Root 'github-home-handoff.lock'
         & $script:Core {param($p) Assert-CafeManagedPath $p -MayBeMissing} $lockPath
-        try{$handoff=[IO.FileStream]::new($lockPath,'OpenOrCreate','ReadWrite','None')}catch [IO.IOException]{return 'QuitHomeTrayLocallyFirst'}
+        try{$handoff=[IO.FileStream]::new($lockPath,'OpenOrCreate','ReadWrite','None')}
+        catch [IO.IOException]{Write-CafeHomeControllerMaintenanceDiagnostic $context $Operation $step 'QuitHomeTrayLocallyFirst' $_;return 'QuitHomeTrayLocallyFirst'}
+        Write-CafeHomeControllerMaintenanceDiagnostic $context $Operation $step 'Acquired'
+        $step='ActivityFence'
         $fence=Enter-CafeManagedActivityFence -Root $context.Root
-        if(-not $fence){return 'Deferred'}
+        if(-not $fence){Write-CafeHomeControllerMaintenanceDiagnostic $context $Operation $step 'ActivityBusy';return 'Deferred'}
+        Write-CafeHomeControllerMaintenanceDiagnostic $context $Operation $step 'Acquired'
+        $step='SignInRoute'
         $route=New-CafeManagedHomeSignInTaskRoute -PairedUserSid $PairedUserSid -ApprovedLegacyArgumentsSha256 $ApprovedLegacyArgumentsSha256 -AuthenticatedControllerSha256 $PreviousControllerSha256 -ExplicitConsent
         $sessions=Import-Module (Join-Path $PSScriptRoot 'CafeManagedHomeSessionObservation.psm1') -PassThru
         $life=Import-Module (Join-Path $PSScriptRoot 'CafeManagedWindowsLifecycle.psm1') -DisableNameChecking -PassThru
-        $idleCommand=$ExecutionContext.InvokeCommand.GetCommand('Test-CafeManagedCS2Idle',[Management.Automation.CommandTypes]::Function)
         $observed=& $route.ReadRoute 'SignIn'
-        $gate={
-            if(-not (& $idleCommand) -or -not (Test-CafeGitHubHomeDesktopFree $context.Root) -or (& $sessions {Get-CafeObservedInteractiveSession}) -cne 'SingleObservedInteractiveSession'){return $false}
-            if((& $route.ReadRoute 'SignIn') -cne $observed){return $false}
-            return [bool](& $life {param($sid) Test-CafeInitialOwnerAgentGates $sid} $PairedUserSid)
-        }.GetNewClosure()
-        if(-not $observed -or -not (Test-CafeHomeSignInGate $gate)){return 'Deferred'}
-        if($Operation -ceq 'Restore'){return Restore-CafeControllerRebindFileSet $context $gate $observed $PreviousControllerSha256}
+        if(-not $observed){Write-CafeHomeControllerMaintenanceDiagnostic $context $Operation $step 'RouteNotVerified';return 'Deferred'}
+        $step='IdleGate'
+        $gate=New-CafeHomeControllerRebindIdleGate $context $route $observed $sessions $life $PairedUserSid $gateStatus
+        if(-not (Test-CafeHomeSignInGate $gate)){
+            Write-CafeHomeControllerMaintenanceDiagnostic $context $Operation $step $gateStatus.Reason $gateStatus.Failure
+            return 'Deferred'
+        }
+        Write-CafeHomeControllerMaintenanceDiagnostic $context $Operation $step 'Ready'
+        if($Operation -ceq 'Restore'){
+            $step='RestoreFileSet'
+            $result=Restore-CafeControllerRebindFileSet $context $gate $observed $PreviousControllerSha256
+            Write-CafeHomeControllerMaintenanceDiagnostic $context $Operation $step $result
+            if($gateStatus.Reason -cne 'Ready'){Write-CafeHomeControllerMaintenanceDiagnostic $context $Operation 'IdleGate' $gateStatus.Reason $gateStatus.Failure}
+            return $result
+        }
+        $step='Candidate'
         if(-not $VerifiedController -or $VerifiedController.Status -cne 'HomeControllerProofVerified' -or
            $VerifiedController.ControllerSha256 -cnotmatch '\A[a-f0-9]{64}\z' -or
-           $VerifiedController.ImageBytes -isnot [byte[]]){return 'ControllerNotVerified'}
+           $VerifiedController.ImageBytes -isnot [byte[]]){
+            Write-CafeHomeControllerMaintenanceDiagnostic $context $Operation $step 'ControllerNotVerified';return 'ControllerNotVerified'
+        }
+        $step='Enrollment'
         $record=Read-CafeGitHubHomeBootReceipt $context $PairedUserSid $PreviousControllerSha256
         if($record.version -cne $BaselineVersion -or $record.source -cne $BaselineSource -or
-           $record.legacy -cne $ApprovedLegacyArgumentsSha256){return 'EnrollmentChanged'}
-        if($record.schema -eq 3 -and ($VerifiedController.MaintenanceV2 -isnot [bool] -or -not $VerifiedController.MaintenanceV2)){
-            return 'ControllerMaintenanceCapabilityMissing'
+           $record.legacy -cne $ApprovedLegacyArgumentsSha256){
+            Write-CafeHomeControllerMaintenanceDiagnostic $context $Operation $step 'EnrollmentChanged';return 'EnrollmentChanged'
         }
+        if($record.schema -eq 3 -and ($VerifiedController.MaintenanceV2 -isnot [bool] -or -not $VerifiedController.MaintenanceV2)){
+            Write-CafeHomeControllerMaintenanceDiagnostic $context $Operation $step 'ControllerMaintenanceCapabilityMissing';return 'ControllerMaintenanceCapabilityMissing'
+        }
+        Write-CafeHomeControllerMaintenanceDiagnostic $context $Operation $step 'Verified'
+        $step='Plan'
         $plan=New-CafeGitHubHomeControllerRebindPlan $context $PairedUserSid $PreviousControllerSha256 $VerifiedController.ControllerSha256 $observed $handoff
         if($plan.Selection){
             $plan.PairDigest=Get-CafeControllerPairDigest $context
@@ -1993,17 +2068,31 @@ function Invoke-CafePublishedHomeControllerRebind {
             $pair=$plan.PairDigest
             $priorGate=$gate
             $gate={
-                (& $priorGate) -and ((& $digestCommand $context) -ceq $pair)
+                try{
+                    if(-not (& $priorGate)){return $false}
+                    $gateStatus.Reason='PairingChanged'
+                    if((& $digestCommand $context) -cne $pair){return $false}
+                    $gateStatus.Reason='Ready';return $true
+                }catch{$gateStatus.Reason='PairingGateException';$gateStatus.Failure=$_;return $false}
             }.GetNewClosure()
         }
+        Write-CafeHomeControllerMaintenanceDiagnostic $context $Operation $step 'Prepared'
         $selectedVersion=if($plan.Selection){$plan.Selection.ActiveVersion}else{$record.version}
         $selectedSource=if($plan.Selection){$plan.Selection.ActiveSource}else{$record.source}
+        $step='RetainedRuntime'
         $trust=@{Family='Home';Version=$selectedVersion;MinimumVersion=$record.minimumVersion;ApprovedSourceSha=$selectedSource
             VerifierPath=$record.verifierPath;TrustedRootPath=$record.rootPath;IndependentVerifierSha256=$record.verifier;IndependentRootSha256=$record.root}
         $slot=Open-CafePublishedGitHubRuntimeSlot @trust
-        if($slot.Status -cne 'RetainedProofVerifiedHeld' -or -not $slot.AgentPath -or $slot.Version -cne $selectedVersion -or $slot.SourceSha -cne $selectedSource){return 'SelectedRuntimeNotVerified'}
-        return Invoke-CafeControllerRebindFileSet $context $plan $VerifiedController.ImageBytes $PreviousControllerSha256 $VerifiedController.ControllerSha256 $gate $observed
-    }catch{return 'ControllerRebindNotCompleted'}
+        if($slot.Status -cne 'RetainedProofVerifiedHeld' -or -not $slot.AgentPath -or $slot.Version -cne $selectedVersion -or $slot.SourceSha -cne $selectedSource){
+            Write-CafeHomeControllerMaintenanceDiagnostic $context $Operation $step 'SelectedRuntimeNotVerified';return 'SelectedRuntimeNotVerified'
+        }
+        Write-CafeHomeControllerMaintenanceDiagnostic $context $Operation $step 'Verified'
+        $step='StageFileSet'
+        $result=Invoke-CafeControllerRebindFileSet $context $plan $VerifiedController.ImageBytes $PreviousControllerSha256 $VerifiedController.ControllerSha256 $gate $observed
+        Write-CafeHomeControllerMaintenanceDiagnostic $context $Operation $step $result
+        if($gateStatus.Reason -cne 'Ready'){Write-CafeHomeControllerMaintenanceDiagnostic $context $Operation 'IdleGate' $gateStatus.Reason $gateStatus.Failure}
+        return $result
+    }catch{Write-CafeHomeControllerMaintenanceDiagnostic $context $Operation $step 'ControllerRebindNotCompleted' $_;return 'ControllerRebindNotCompleted'}
     finally{try{if($slot){$slot.Dispose()}}finally{try{if($fence){$fence.Dispose()}}finally{if($handoff){$handoff.Dispose()}}}}
 }
 

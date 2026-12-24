@@ -11,6 +11,27 @@ try{
         param($folder,$file)
         $context=@{Root=$folder;File=$file;Entropy=$script:Utf8.GetBytes('CafeGitHubHomeSignIn-v1|'+$folder)}
         $policy=@{Owner='S-1-5-21-111-222-333-1001';Version='2026.12.22.2';Controller=('1'*64);Legacy=('2'*64)}
+        # Reproduce the actual deferred gate while using disposable session
+        # and task adapters. A private function name must survive closure scope.
+        $sessions=New-Module -ScriptBlock {function Get-CafeObservedInteractiveSession {'SingleObservedInteractiveSession'}}
+        $life=New-Module -ScriptBlock {function Test-CafeInitialOwnerAgentGates($sid){$true}}
+        $route=@{ReadRoute={'fixture-route'}}
+        $why=@{Reason='NotChecked';Failure=$null}
+        $gate=New-CafeHomeControllerRebindIdleGate $context $route 'fixture-route' $sessions $life $policy.Owner $why
+        $lockPath=Join-Path $folder 'desktop-session.lock'
+        try{
+            if(-not (& $gate) -or $why.Reason -cne 'Ready'){throw 'Idle closure lost the private desktop command.'}
+            $held=[IO.FileStream]::new($lockPath,'OpenOrCreate','ReadWrite','None')
+            try{if((& $gate) -or $why.Reason -cne 'DesktopBusyOrRecoveryPending'){throw 'Desktop lock did not report its exact blocker.'}}
+            finally{$held.Dispose()}
+            $route.ReadRoute={'changed-route'}
+            if((& $gate) -or $why.Reason -cne 'SignInRouteChanged'){throw 'Changed route did not report its exact blocker.'}
+            $failure=$null;try{throw 'PRIVATE_PAIRING_SECRET_FIXTURE'}catch{$failure=$_}
+            $report=(Write-CafeHomeControllerMaintenanceDiagnostic $context Stage IdleGate GateException $failure 6>&1 | Out-String)
+            if($report -notmatch 'Stage IdleGate GateException' -or $report -match 'PRIVATE_PAIRING_SECRET_FIXTURE' -or
+               [IO.File]::Exists((Join-Path $folder 'controller-maintenance.log'))){throw 'Unsafe or missing maintenance diagnostic.'}
+        }finally{[IO.File]::Delete($lockPath)}
+
         $journal=[ordered]@{schema=1;owner=$policy.Owner;version=$policy.Version;controller=$policy.Controller;
             legacy=$policy.Legacy;before='exact original task';after='exact replacement task'}
         Write-CafeHomeSignInJournal $context $journal
