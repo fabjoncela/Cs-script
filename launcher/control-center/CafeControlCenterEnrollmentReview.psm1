@@ -164,4 +164,28 @@ function Invoke-EnrollmentReviewGate($Context,[IO.FileStream]$Lock,[ValidateSet(
     }
     return Write-EnrollmentReview $Context $Lock $s $r.Digest
 }
+function Adopt-EnrollmentReviewSameBytes($Context,[IO.FileStream]$Lock,$ObservedAnchor,$IndependentCoordinates,[string]$ObservedShortcut,$ExplicitLocalYes){
+    # This is a disposable model of first enrollment, not a publisher,
+    # download authority or automatic updater. Production must independently
+    # verify both held original-family and independent-family proofs.
+    $r=Read-EnrollmentReview $Context $Lock;$s=$r.State
+    if($ExplicitLocalYes -isnot [bool] -or -not $ExplicitLocalYes -or -not $s.allowed -or $s.launch -or
+       -not(Test-EnrollmentAnchorMatch $s.anchor $ObservedAnchor) -or $ObservedShortcut -cne $s.anchor.shortcut){return 'EnrollmentNotCurrent'}
+    $candidate=& $script:Selection {param($o) ConvertTo-CenterReviewCoordinates $o} $IndependentCoordinates
+    $base=$s.anchor.baseline
+    if($candidate.family -cne 'ControlCenter' -or $candidate.companion -cne $base.companion -or $candidate.proof -ceq $base.proof -or
+       $candidate.source -ceq $base.source -or [version]$candidate.version -le [version]$base.version){return 'ExactSameBytesProofRequired'}
+    $j=& $script:Selection {param($p) Get-CenterReviewContext $p} $Context.Root
+    $selection=& $script:Selection {param($c,$l) Read-CenterReviewState $c $l} $j $Lock
+    $state=$selection.State
+    if($state.pending -or $state.previous -or $state.mode -cne $s.anchor.mode -or $state.verifier -cne $s.anchor.verifier -or
+       $state.root -cne $s.anchor.root -or $state.binding -cne $s.anchor.binding -or $state.shortcut -cne $ObservedShortcut){return 'SelectionNotCurrent'}
+    if((ConvertTo-Json $state.active -Compress) -ceq (ConvertTo-Json $candidate -Compress) -and $state.high -ceq $candidate.version){return 'AlreadyAdopted'}
+    if((ConvertTo-Json $state.active -Compress) -cne (ConvertTo-Json $base -Compress) -or $state.high -cne $base.version){return 'SelectionNotCurrent'}
+    # Exact same script/shortcut remains selected. The original family proof
+    # remains in the immutable enrollment anchor; no duplicate slot or
+    # previous-state rollback entry is needed because payload did not change.
+    $state.active=$candidate;$state.high=$candidate.version
+    return & $script:Selection {param($c,$l,$s,$d) Write-CenterReviewState $c $l $s $d} $j $Lock $state $selection.Digest
+}
 Export-ModuleMember -Function @()
