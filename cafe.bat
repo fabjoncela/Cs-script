@@ -3759,76 +3759,76 @@ function Confirm-LocalProfileCfgFallback {
     return $true
 }
 function Get-ProfileCfgSource {
-    param([Parameter(Mandatory=$true)][string]$CfgName,[string]$DownloadUrl='',[switch]$CloudPreferred,$CloudSnapshot,[switch]$UseSnapshotOnly)
-    if($CfgName -notmatch '^[a-z0-9_-]+\.cfg$'){throw 'Invalid profile CFG filename.'}
-    $launcherDir = Split-Path -Parent $env:CAFE_SCRIPT
-    if($CloudPreferred){
-        $profileName=($script:GamingProfiles.Keys|Where-Object{[string]$script:GamingProfiles[$_].ConfigFile -ceq $CfgName}|Select-Object -First 1)
-        if(-not $profileName){throw ('No profile owns CFG '+$CfgName+'.')}
-        $cached=Join-Path $env:LOCALAPPDATA ('CafeLauncher\cfg-cache\'+$CfgName)
-        $snapshot=$CloudSnapshot
-        $cloudError=''
-        if(-not $snapshot -and -not $UseSnapshotOnly){
-            try{$snapshot=Get-CafeCloudSnapshot -ProfileName ([string]$profileName)}
-            catch{$cloudError=$_.Exception.Message}
-        }
-        if(-not $snapshot -and $UseSnapshotOnly){$cloudError='No verified profile snapshot is available for this action.'}
-        if($snapshot){
-            if([int]$snapshot.Revision -lt 1 -or [string]$snapshot.Profile.ProfileName -cne [string]$profileName){
-                throw 'The supplied cloud snapshot does not match the selected profile.'
-            }
-            [void](Get-CafeCS2CfgSensitivity -Content ([string]$snapshot.Cfg))
-            try{
-                $cacheDir=Split-Path -Parent $cached
-                if(-not(Test-Path -LiteralPath $cacheDir)){[void](New-Item -ItemType Directory -Path $cacheDir -Force -ErrorAction Stop)}
-                $temporary=Join-Path $cacheDir ($CfgName+'.'+[Guid]::NewGuid().ToString('N')+'.tmp')
-                try{
-                    [IO.File]::WriteAllText($temporary,[string]$snapshot.Cfg,(New-Object Text.UTF8Encoding($false)))
-                    Move-Item -LiteralPath $temporary -Destination $cached -Force -ErrorAction Stop
-                }finally{if(Test-Path -LiteralPath $temporary){Remove-Item -LiteralPath $temporary -Force -ErrorAction SilentlyContinue}}
-                Write-Log ($CfgName+' loaded from '+$snapshot.Source+' for installation.')
-                return [pscustomobject]@{Type='File';Value=$cached;RememberUrl=$false}
-            }catch{
-                Write-Log ('Could not cache verified '+$CfgName+'; installing from the same in-memory snapshot: '+$_.Exception.Message) 'WARN'
-                return [pscustomobject]@{Type='Content';Value=[string]$snapshot.Cfg;RememberUrl=$false}
-            }
-        }
-        Write-Log ('Backend and GitHub mirror CFG read failed: '+$cloudError) 'WARN'
-        $fallbackPath=$null
-        if(Test-Path -LiteralPath $cached -PathType Leaf){$fallbackPath=$cached}
-        if(-not $fallbackPath -and $launcherDir){$localCfg=Join-Path $launcherDir $CfgName;if(Test-Path -LiteralPath $localCfg -PathType Leaf){$fallbackPath=$localCfg}}
-        if($fallbackPath){
-            if(-not (Confirm-LocalProfileCfgFallback -CfgName $CfgName -Path $fallbackPath -Reason ('Latest cloud CFG could not be verified. '+$cloudError))){
-                throw ('Local '+$CfgName+' fallback was declined.')
-            }
-            return [pscustomobject]@{Type='File';Value=$fallbackPath;RememberUrl=$false}
-        }
-        throw ('No verified cloud or local '+$CfgName+' is available. '+$cloudError)
-    }
-    if ($CloudPreferred -and -not [string]::IsNullOrWhiteSpace($DownloadUrl)) {
-        Assert-ConfigUrl $DownloadUrl
-        return [pscustomobject]@{ Type='Url'; Value=$DownloadUrl; RememberUrl=$false }
-    }
-    if($launcherDir){
-        $localCfg=Join-Path $launcherDir $CfgName
-        if(Test-Path -LiteralPath $localCfg -PathType Leaf){
-            Write-Log "Found $CfgName next to launcher: $localCfg"
-            return [pscustomobject]@{Type='File';Value=$localCfg;RememberUrl=$false}
-        }
-    }
-    if(-not [string]::IsNullOrWhiteSpace($env:LOCALAPPDATA)){
-        $cached=Join-Path $env:LOCALAPPDATA ("CafeLauncher\cfg-cache\$CfgName")
-        if(Test-Path -LiteralPath $cached -PathType Leaf){
-            Write-Log "Using previously cached $CfgName." 'WARN'
-            return [pscustomobject]@{Type='File';Value=$cached;RememberUrl=$false}
-        }
-    }
-    if(-not [string]::IsNullOrWhiteSpace($DownloadUrl)){
-        Assert-ConfigUrl $DownloadUrl
-        return [pscustomobject]@{Type='Url';Value=$DownloadUrl;RememberUrl=$false}
-    }
-    Write-Log "No source available for $CfgName. Use its profile download URL or place the CFG beside the launcher." 'WARN'
-    return $null
+	param([Parameter(Mandatory=$true)][string]$CfgName,[string]$DownloadUrl='',[switch]$CloudPreferred,$CloudSnapshot,[switch]$UseSnapshotOnly)
+	if($CfgName -notmatch '^[a-z0-9_-]+\.cfg$'){throw 'Invalid profile CFG filename.'}
+	$launcherDir = Split-Path -Parent $env:CAFE_SCRIPT
+	if($CloudPreferred){
+		$profileName=($script:GamingProfiles.Keys|Where-Object{[string]$script:GamingProfiles[$_].ConfigFile -ceq $CfgName}|Select-Object -First 1)
+		if(-not $profileName){throw ('No profile owns CFG '+$CfgName+'.')}
+		$cached=Join-Path $env:LOCALAPPDATA ('CafeLauncher\cfg-cache\'+$CfgName)
+		$snapshot=$CloudSnapshot
+		$cloudError=''
+		if(-not $snapshot -and -not $UseSnapshotOnly){
+			try{$snapshot=Get-CafeCloudSnapshot -ProfileName ([string]$profileName)}
+			catch{$cloudError=$_.Exception.Message}
+		}
+		if(-not $snapshot -and $UseSnapshotOnly){$cloudError='No verified profile snapshot is available for this action.'}
+		if($snapshot){
+			if([int]$snapshot.Revision -lt 1 -or [string]$snapshot.Profile.ProfileName -cne [string]$profileName){
+				throw 'The supplied cloud snapshot does not match the selected profile.'
+			}
+			[void](Get-CafeCS2CfgSensitivity -Content ([string]$snapshot.Cfg))
+			try{
+				$cacheDir=Split-Path -Parent $cached
+				if(-not(Test-Path -LiteralPath $cacheDir)){[void](New-Item -ItemType Directory -Path $cacheDir -Force -ErrorAction Stop)}
+				$temporary=Join-Path $cacheDir ($CfgName+'.'+[Guid]::NewGuid().ToString('N')+'.tmp')
+				try{
+					[IO.File]::WriteAllText($temporary,[string]$snapshot.Cfg,(New-Object Text.UTF8Encoding($false)))
+					Move-Item -LiteralPath $temporary -Destination $cached -Force -ErrorAction Stop
+				}finally{if(Test-Path -LiteralPath $temporary){Remove-Item -LiteralPath $temporary -Force -ErrorAction SilentlyContinue}}
+				Write-Log ($CfgName+' loaded from '+$snapshot.Source+' for installation.')
+				return [pscustomobject]@{Type='File';Value=$cached;RememberUrl=$false}
+			}catch{
+				Write-Log ('Could not cache verified '+$CfgName+'; installing from the same in-memory snapshot: '+$_.Exception.Message) 'WARN'
+				return [pscustomobject]@{Type='Content';Value=[string]$snapshot.Cfg;RememberUrl=$false}
+			}
+		}
+		Write-Log ('Backend and GitHub mirror CFG read failed: '+$cloudError) 'WARN'
+		$fallbackPath=$null
+		if(Test-Path -LiteralPath $cached -PathType Leaf){$fallbackPath=$cached}
+		if(-not $fallbackPath -and $launcherDir){$localCfg=Join-Path $launcherDir $CfgName;if(Test-Path -LiteralPath $localCfg -PathType Leaf){$fallbackPath=$localCfg}}
+		if($fallbackPath){
+			if(-not (Confirm-LocalProfileCfgFallback -CfgName $CfgName -Path $fallbackPath -Reason ('Latest cloud CFG could not be verified. '+$cloudError))){
+				throw ('Local '+$CfgName+' fallback was declined.')
+			}
+			return [pscustomobject]@{Type='File';Value=$fallbackPath;RememberUrl=$false}
+		}
+		throw ('No verified cloud or local '+$CfgName+' is available. '+$cloudError)
+	}
+	if ($CloudPreferred -and -not [string]::IsNullOrWhiteSpace($DownloadUrl)) {
+		Assert-ConfigUrl $DownloadUrl
+		return [pscustomobject]@{ Type='Url'; Value=$DownloadUrl; RememberUrl=$false }
+	}
+	if($launcherDir){
+		$localCfg=Join-Path $launcherDir $CfgName
+		if(Test-Path -LiteralPath $localCfg -PathType Leaf){
+			Write-Log "Found $CfgName next to launcher: $localCfg"
+			return [pscustomobject]@{Type='File';Value=$localCfg;RememberUrl=$false}
+		}
+	}
+	if(-not [string]::IsNullOrWhiteSpace($env:LOCALAPPDATA)){
+		$cached=Join-Path $env:LOCALAPPDATA ("CafeLauncher\cfg-cache\$CfgName")
+		if(Test-Path -LiteralPath $cached -PathType Leaf){
+			Write-Log "Using previously cached $CfgName." 'WARN'
+			return [pscustomobject]@{Type='File';Value=$cached;RememberUrl=$false}
+		}
+	}
+	if(-not [string]::IsNullOrWhiteSpace($DownloadUrl)){
+		Assert-ConfigUrl $DownloadUrl
+		return [pscustomobject]@{Type='Url';Value=$DownloadUrl;RememberUrl=$false}
+	}
+	Write-Log "No source available for $CfgName. Use its profile URL or a local CFG fallback." 'WARN'
+	return $null
 }
 function Get-FriendConfigFallback {
     param([string]$CfgName, [string]$CfgDirectory)
@@ -14415,6 +14415,7 @@ function Get-CafeHomeRemotePackageHash {
 }
 function Open-CafeHomeRemoteSettings {
     param([switch]$Disable)
+    if(-not $Disable -and ($script:FaceitDeviceSettings.Environment -cne 'HomePC' -or ($env:CAFE_MANAGED_LAUNCH -ceq '1' -and -not(Test-Path Function:Test-CafeGitHubHomeSettingsLaunch)))){throw 'Home Mode is not available in this Cafe installation.'}
     $digest=Get-CafeHomeRemotePackageHash
     if(-not $Disable -and $env:CAFE_MANAGED_LAUNCH -ceq '1' -and
        (Test-Path Function:Test-CafeGitHubHomeSettingsLaunch)){
@@ -14500,6 +14501,7 @@ if($actual -cne 'PACKAGE_DIGEST'){throw 'Home Remote package verification failed
     Start-Process -FilePath $exe -ArgumentList $argsHome -WindowStyle Hidden -ErrorAction Stop
 }
 function Save-FaceitSettingsFromUi {
+    if((Get-Variable FaceitModeReset -Scope Script -ErrorAction SilentlyContinue) -and $script:FaceitModeReset){return}
     $automation=$script:FaceitDeviceSettings.HomeFeatures.FaceitAutomation
     $environment=if([string]$script:FaceitEnvironmentCombo.SelectedItem -eq 'Home PC'){'HomePC'}else{'InternetCafe'}
     $previousEnvironment=$script:FaceitDeviceSettings.Environment
@@ -14507,6 +14509,8 @@ function Save-FaceitSettingsFromUi {
         [void][System.Windows.Forms.MessageBox]::Show(
             'This managed Cafe installation needs the approved package for the other mode. No settings were changed.',
             'Cafe Mode')
+        $script:FaceitModeReset=$true
+        try{$script:FaceitEnvironmentCombo.SelectedItem=if($previousEnvironment -ceq 'HomePC'){'Home PC'}else{'Internet Cafe'}}finally{$script:FaceitModeReset=$false}
         Update-FaceitSettingsPanel
         return
     }
@@ -14581,7 +14585,7 @@ function Test-CafeManagedStarterSettingsAvailable {
 }
 function Update-FaceitSettingsPanel {
     if(-not $script:FaceitEnvironmentCombo){return}
-    $isHomeEnvironment=[string]$script:FaceitEnvironmentCombo.SelectedItem -eq 'Home PC'
+    $isHomeEnvironment=$script:FaceitDeviceSettings.Environment -ceq 'HomePC'
     if($script:CafeHomeRemoteButton){$script:CafeHomeRemoteButton.Enabled=$isHomeEnvironment}
     if($script:CafeCoreSetupButton){$script:CafeCoreSetupButton.Visible=-not $isHomeEnvironment -and -not $env:CAFE_MANAGED_LAUNCH -and -not $env:CAFE_SHARED_VERIFIED_PAYLOAD}
     if($script:CafeManagedHomeStarterButton){
