@@ -1773,45 +1773,72 @@ function Test-CafeControllerMaintenanceMatch($Context,$Review,[string]$ObservedR
 function Complete-CafeControllerMaintenance($Context,$Review,[string]$Route,[string]$Controller,[scriptblock]$StillOwns,[IO.FileStream]$Lock) {
     $v2=Join-Path $Context.Root 'github-home-controller-rebind.v2'
     $marker=Join-Path $Context.Root 'github-home-handoff.pending'
-    if(-not $Lock.CanWrite -or $Lock.Name -ine (Join-Path $Context.Root 'github-home-handoff.lock') -or
-       -not (Test-CafeHomeSignInGate $StillOwns) -or [IO.File]::Exists($marker)){
+    if(-not $Lock.CanWrite -or $Lock.Name -ine (Join-Path $Context.Root 'github-home-handoff.lock')){
+        Write-CafeHomeControllerMaintenanceDiagnostic $Context HomeSignIn MaintenanceFinalize HandoffLost
+        return $false
+    }
+    if(-not (Test-CafeHomeSignInGate $StillOwns)){
+        Write-CafeHomeControllerMaintenanceDiagnostic $Context HomeSignIn MaintenanceFinalize StartupRouteChanged
+        return $false
+    }
+    if([IO.File]::Exists($marker)){
+        Write-CafeHomeControllerMaintenanceDiagnostic $Context HomeSignIn MaintenanceFinalize HandoffPending
         return $false
     }
     $fresh=Read-CafeControllerRebindRecovery $Context $v2
-    if($fresh.id -cne $Review.id -or -not (Test-CafeControllerMaintenanceMatch $Context $fresh $Route $Controller)){
+    if($fresh.id -cne $Review.id){
+        Write-CafeHomeControllerMaintenanceDiagnostic $Context HomeSignIn MaintenanceFinalize ReviewChanged
+        return $false
+    }
+    if(-not (Test-CafeControllerMaintenanceMatch $Context $fresh $Route $Controller)){
+        Write-CafeHomeControllerMaintenanceDiagnostic $Context HomeSignIn MaintenanceFinalize ReviewedFilesOrPairChanged
         return $false
     }
     $archive=Join-Path $Context.Root ('github-home-controller-rebind-history-'+$Controller+'.v2')
     & $script:Core {param($a) Assert-CafeManagedPath $a -MayBeMissing} $archive
     # Atomic create-only archive records this completed controller review.
     # Both the exact original v1 history and the exact v2 bytes survive.
-    if(-not (Test-CafeHomeSignInGate $StillOwns) -or (Get-CafeControllerPairDigest $Context) -cne $fresh.pair){return $false}
+    if(-not (Test-CafeHomeSignInGate $StillOwns) -or (Get-CafeControllerPairDigest $Context) -cne $fresh.pair){
+        Write-CafeHomeControllerMaintenanceDiagnostic $Context HomeSignIn MaintenanceFinalize FinalRouteOrPairChanged
+        return $false
+    }
     [IO.File]::Move($v2,$archive)
     return $true
 }
-
 function New-CafeControllerMaintenanceTrial($Context,$Review,[string]$Route,[string]$Controller,[string]$Version,[string]$Source,[scriptblock]$StillOwns,[IO.FileStream]$Lock){
-    $nonce=[guid]::NewGuid().ToString('N')+[guid]::NewGuid().ToString('N')
-    $start=[DateTime]::UtcNow.Ticks
-    $check=@{Confirmed=$false}
-    $complete=Get-Command Complete-CafeControllerMaintenance -CommandType Function
-    $diagnostic=Get-Command Write-CafeHomeControllerMaintenanceDiagnostic -CommandType Function
+    # The verified tray runs in another script scope. Explicitly re-enter the
+    # originating module for private commands and keep all trial data together.
+    $maintenanceModule=$ExecutionContext.SessionState.Module
+    $maintenanceState=@{Context=$Context;Review=$Review;Route=$Route;Controller=$Controller;Version=$Version;Source=$Source
+        StillOwns=$StillOwns;Lock=$Lock;Nonce=([guid]::NewGuid().ToString('N')+[guid]::NewGuid().ToString('N'))
+        Start=[DateTime]::UtcNow.Ticks;Confirmed=$false}
     $confirm={
         param([string]$CheckedVersion,[string]$CheckedSource,[string]$TrialNonce,[long]$PollUtcTicks,[int]$ProcessId)
-        $now=[DateTime]::UtcNow.Ticks
-        if($check.Confirmed -or $CheckedVersion -cne $Version -or $CheckedSource -cne $Source -or
-           $TrialNonce -cne $nonce -or $ProcessId -ne $PID -or $PollUtcTicks -lt $start -or
-           $PollUtcTicks -gt $now -or ($now-$PollUtcTicks) -gt [TimeSpan]::FromSeconds(30).Ticks){try{& $diagnostic $Context HomeSignIn MaintenanceCheck TrialEvidenceMismatch}catch{};return $false}
-        try{
-            if(-not (& $complete $Context $Review $Route $Controller $StillOwns $Lock)){try{& $diagnostic $Context HomeSignIn MaintenanceCheck FinalizationRejected}catch{};return $false}
-            $check.Confirmed=$true
-            try{& $diagnostic $Context HomeSignIn MaintenanceCheck Confirmed}catch{}
-            return $true
-        }catch{try{& $diagnostic $Context HomeSignIn MaintenanceCheck ConfirmationException $_}catch{};return $false}
+        & $maintenanceModule {
+            param($trialState,$checkedV,$checkedS,$checkedNonce,$pollTicks,$workerPid)
+            $now=[DateTime]::UtcNow.Ticks
+            if($trialState.Confirmed -or $checkedV -cne $trialState.Version -or $checkedS -cne $trialState.Source -or
+               $checkedNonce -cne $trialState.Nonce -or $workerPid -ne $PID -or $pollTicks -lt $trialState.Start -or
+               $pollTicks -gt $now -or ($now-$pollTicks) -gt [TimeSpan]::FromSeconds(30).Ticks){
+                Write-CafeHomeControllerMaintenanceDiagnostic $trialState.Context HomeSignIn MaintenanceCheck TrialEvidenceMismatch
+                return $false
+            }
+            try{
+                if(-not (Complete-CafeControllerMaintenance $trialState.Context $trialState.Review $trialState.Route $trialState.Controller $trialState.StillOwns $trialState.Lock)){
+                    Write-CafeHomeControllerMaintenanceDiagnostic $trialState.Context HomeSignIn MaintenanceCheck FinalizationRejected
+                    return $false
+                }
+                $trialState.Confirmed=$true
+                Write-CafeHomeControllerMaintenanceDiagnostic $trialState.Context HomeSignIn MaintenanceCheck Confirmed
+                return $true
+            }catch{
+                Write-CafeHomeControllerMaintenanceDiagnostic $trialState.Context HomeSignIn MaintenanceCheck ConfirmationException $_
+                return $false
+            }
+        } $maintenanceState $CheckedVersion $CheckedSource $TrialNonce $PollUtcTicks $ProcessId
     }.GetNewClosure()
-    @{Nonce=$nonce;Confirm=$confirm}
+    @{Nonce=$maintenanceState.Nonce;Confirm=$confirm}
 }
-
 function Protect-CafeControllerRebindRecovery($Context,$State) {
     Add-Type -AssemblyName System.Security
     $entropy=$script:Utf8.GetBytes('CafeGitHubHomeControllerRebind-v1|'+$Context.Root.ToUpperInvariant())

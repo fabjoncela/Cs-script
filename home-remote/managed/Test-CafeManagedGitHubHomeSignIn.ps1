@@ -395,31 +395,37 @@ try{
                 $agentAst=[Management.Automation.Language.Parser]::ParseFile((Join-Path $PSScriptRoot '../HomeRemote.ps1'),[ref]$null,[ref]$errors)
                 $health=$agentAst.Find({param($node) $node -is [Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -ceq 'Confirm-HomeGitHubTrayUpdate'},$true)
                 if($errors -or -not $health){throw 'Cannot load the exact tray confirmation test entry.'}
-                . ([scriptblock]::Create($health.Extent.Text))
-                $trialCodes=[Collections.Generic.List[string]]::new()
-                function Write-HomeGitHubTrayTrialDiagnostic($Managed,$Step,$Code,$Failure){$trialCodes.Add($Step+'/'+$Code)}
-                function Test-HomeGitHubAgentDispatch($Managed,[switch]$VerifyRelease){[bool]$VerifyRelease}
-                function Test-HomeAgentCS2Session {$false}
-                function Read-HomeConfig {@{Origin='simulated-dashboard';Token='inert'}}
-                $script:MaintenanceFixtureJob=[pscustomobject]@{id='never-dispatch'}
-                function Call-Home($Origin,$Token,$Route,$Payload){
-                    if($Origin -cne 'simulated-dashboard' -or $Token -cne 'inert' -or $Route -cne '/device/v2/poll' -or
-                        $Payload.ready -ne $false -or @($Payload.allowed).Count -ne 0){throw 'Invalid maintenance poll.'}
-                    @{job=$script:MaintenanceFixtureJob}
+                # Invoke the real tray confirmation from a distinct module like
+                # HomeRemote.ps1 rather than from the controller's test scope.
+                $trayScope=New-Module -ArgumentList @($health.Extent.Text) -ScriptBlock {
+                    param($healthSource)
+                    . ([scriptblock]::Create($healthSource))
+                    $script:trialCodes=[Collections.Generic.List[string]]::new()
+                    $script:MaintenanceFixtureJob=[pscustomobject]@{id='never-dispatch'}
+                    function Write-HomeGitHubTrayTrialDiagnostic($Managed,$Step,$Code,$Failure){$script:trialCodes.Add($Step+'/'+$Code)}
+                    function Test-HomeGitHubAgentDispatch($Managed,[switch]$VerifyRelease){[bool]$VerifyRelease}
+                    function Test-HomeAgentCS2Session {$false}
+                    function Read-HomeConfig {@{Origin='simulated-dashboard';Token='inert'}}
+                    function Call-Home($Origin,$Token,$Route,$Payload){
+                        if($Origin -cne 'simulated-dashboard' -or $Token -cne 'inert' -or $Route -cne '/device/v2/poll' -or
+                            $Payload.ready -ne $false -or @($Payload.allowed).Count -ne 0){throw 'Invalid maintenance poll.'}
+                        @{job=$script:MaintenanceFixtureJob}
+                    }
                 }
                 $bootMock=[pscustomobject]@{UpdateTrial=$trial;Slot=@{SourceSha='4'*40}}
                 $managedMock=@{GitHubStartupOnly=$true;GitHubBoot=$bootMock;Version='2026.12.23.4'}
-                if((Confirm-HomeGitHubTrayUpdate $managedMock $null) -or [IO.File]::Exists($archive)){
+                $busy=& $trayScope {param($mock) Confirm-HomeGitHubTrayUpdate $mock $null} $managedMock
+                if($busy -or [IO.File]::Exists($archive)){
                     throw 'A busy mock dashboard finalized maintenance.'
                 }
-                if('Poll/UnexpectedJob' -cnotin $trialCodes){throw 'Missing fixed busy health reason.'}
-                $script:MaintenanceFixtureJob=$null
-                if(-not (Confirm-HomeGitHubTrayUpdate $managedMock $null) -or
+                if('Poll/UnexpectedJob' -cnotin (& $trayScope {$script:trialCodes})){throw 'Missing fixed busy health reason.'}
+                $healthy=& $trayScope {param($mock) $script:MaintenanceFixtureJob=$null; Confirm-HomeGitHubTrayUpdate $mock $null} $managedMock
+                if(-not $healthy -or
                    [IO.File]::Exists($v2) -or (Get-FileHash -LiteralPath $archive).Hash -cne $reviewHash -or
                    (& $trial.Confirm '2026.12.23.4' ('4'*40) $trial.Nonce ([DateTime]::UtcNow.Ticks) $PID)){
-                    throw 'Valid paired trial did not finalize exactly once.'
+                    throw 'Valid paired trial did not finalize exactly once across module scope.'
                 }
-                if('Confirm/Confirmed' -cnotin $trialCodes){throw 'Missing fixed successful health reason.'}
+                if('Confirm/Confirmed' -cnotin (& $trayScope {$script:trialCodes})){throw 'Missing fixed successful health reason.'}
                 [IO.File]::Delete($archive)
             }finally{
                 $lease.Dispose()

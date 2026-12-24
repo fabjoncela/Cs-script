@@ -50,6 +50,14 @@ if($Operation -cne 'StageAndCheck'){
 # both stage and restore. The task is never altered, stopped or recreated.
 if(-not $proof.MaintenanceV2){return 'ControllerMaintenanceCapabilityMissing'}
 Import-Module (Join-Path $PSScriptRoot 'CafeHomeControllerMaintenanceTransaction.psm1') -DisableNameChecking
+# Explicit -Confirm lowers the inherited ConfirmPreference. Importing the
+# Windows read-only process-query module otherwise prompts once per alias.
+# Scope the normal preference to this standard module import, not maintenance.
+$priorConfirmPreference=$ConfirmPreference
+try {
+    $ConfirmPreference='High'
+    Import-Module CimCmdlets -ErrorAction Stop
+} finally { $ConfirmPreference=$priorConfirmPreference }
 $root=Join-Path ([Environment]::GetFolderPath([Environment+SpecialFolder]::LocalApplicationData)) 'CafeLauncher\Managed'
 $entry=Join-Path $root 'entry\CafeManagedUpdateHost.exe'
 $review=Join-Path $root 'github-home-controller-rebind.v2'
