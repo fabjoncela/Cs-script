@@ -12,6 +12,44 @@ if('CafeBootstrapIdentity' -as [type]){
 }
 function Assert-True([bool]$ok,[string]$label){if(-not $ok){throw $label}}
 function Assert-Rejected([scriptblock]$call,[string]$label){$denied=$false;try{$null=& $call}catch{$denied=$true};Assert-True $denied $label}
+# Replicate the actual isolated STA desktop host, not just the default
+# process runspace. The genuine Security cmdlet may have no Module.Path.
+$pilotAst=[Management.Automation.Language.Parser]::ParseFile((Join-Path $PSScriptRoot 'Open-CafeHomeStarterPilotSettings.ps1'),[ref]$null,[ref]$null)
+$initializer=$pilotAst.Find({param($node) $node -is [Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -ceq 'Initialize-CafeHomeStarterPilotWindowsSecurity'},$true)
+if(-not $initializer){throw 'Missing actual Windows security initializer.'}
+$runspace=[RunspaceFactory]::CreateRunspace()
+$runspace.ApartmentState=[Threading.ApartmentState]::STA
+$runspace.ThreadOptions=[Management.Automation.Runspaces.PSThreadOptions]::ReuseThread
+$power=$null
+try{
+    $runspace.Open()
+    $power=[PowerShell]::Create();$power.Runspace=$runspace
+    $null=$power.AddScript($initializer.Extent.Text,$false)
+    $null=$power.Invoke()
+    if($power.HadErrors){throw 'Could not import exact security initializer into isolated desktop runspace.'}
+    $power.Commands.Clear()
+    $null=$power.AddScript(@'
+Add-Type -AssemblyName System.Windows.Forms
+$b=[Windows.Forms.Button]::new()
+try{
+    $answer=@{Ready=$false;ShadowRejected=$false}
+    $b.Add_Click({
+        $answer.Ready=Initialize-CafeHomeStarterPilotWindowsSecurity
+        if($answer.Ready){
+            $secret=ConvertTo-SecureString 'fixture-only' -AsPlainText -Force
+            try{$answer.Ready=($secret -is [Security.SecureString])}finally{$secret.Dispose()}
+        }
+    })
+    $b.PerformClick()
+    function ConvertTo-SecureString {throw 'Shadow command must never run'}
+    $answer.ShadowRejected=(-not (Initialize-CafeHomeStarterPilotWindowsSecurity))
+    $answer.Ready -and $answer.ShadowRejected
+}finally{$b.Dispose()}
+'@,$false)
+    $result=@($power.Invoke())
+    Assert-True (-not $power.HadErrors -and $result.Count -eq 1 -and $result[0] -is [bool] -and $result[0] -eq $true) 'Actual isolated WinForms security callback failed or accepted a shadow cmdlet.'
+}finally{if($power){$power.Dispose()};$runspace.Dispose()}
+
 $homeSource=[IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..'))
 $h=[IO.File]::ReadAllText((Join-Path $PSScriptRoot 'pilot-agent\HomeRemote.ps1'))
 $tokens=$null;$errors=$null

@@ -22,9 +22,21 @@ function Initialize-CafeHomeStarterPilotWindowsSecurity {
     try{
         # Global within this Windows PowerShell host, reachable by the nested
         # verified modules after this initialization function returns.
-        $null=Microsoft.PowerShell.Core\Import-Module -Name $manifest -Global -ErrorAction Stop
+        $modules=@(Microsoft.PowerShell.Core\Import-Module -Name $manifest -Global -PassThru -ErrorAction Stop)
+        if($modules.Count -ne 1 -or $modules[0].Path -ine $manifest){return $false}
+        $export=$modules[0].ExportedCmdlets['ConvertTo-SecureString']
         $command=Microsoft.PowerShell.Core\Get-Command -Name 'ConvertTo-SecureString' -ListImported -ErrorAction Stop
-        return ($command.CommandType -eq [Management.Automation.CommandTypes]::Cmdlet -and $command.Module.Path -ieq $manifest)
+        if($command -isnot [Management.Automation.CmdletInfo] -or $export -isnot [Management.Automation.CmdletInfo] -or
+           $command.ImplementingType -ne $export.ImplementingType -or
+           $command.ImplementingType.FullName -cne 'Microsoft.PowerShell.Commands.ConvertToSecureStringCommand' -or
+           -not $command.ImplementingType.Assembly.GlobalAssemblyCache){return $false}
+        if($command.Module -and $command.Module.Path -ieq $manifest){return $true}
+        # A pristine RunspaceFactory Windows PowerShell 5.1 runspace already
+        # registers the genuine security snap-in; its CmdletInfo.Module.Path
+        # can be empty even after the exact manifest was imported. The matched
+        # implementing type must be the same as the pinned manifest export.
+        return ($null -eq $command.Module -and $command.ModuleName -ceq 'Microsoft.PowerShell.Security' -and
+            $command.PSSnapIn -and $command.PSSnapIn.Name -ceq 'Microsoft.PowerShell.Security')
     }catch{return $false}
 }
 
