@@ -68,12 +68,30 @@ try {
     foreach ($case in @(
         @('--home-migrate',21), @('--home-sign-in',22), @('--home-desktop',23), @('--scheduled',24), @('--home-starter',25),
         @('',64), @('--startup',64), @('--HOME-MIGRATE',64), @('--home-desktop extra',64),
-        @('--home-migrate --home-sign-in',64), @('--home-desktop C:\unexpected.ps1',64)
+        @('--home-migrate --home-sign-in',64), @('--home-desktop C:\unexpected.ps1',64), @('--home-status extra',64)
     )) {
         $code = Invoke-Fixture $build.Executable $case[0]
         if ($code -ne $case[1]) { throw "Unexpected result for '$($case[0])': $code; expected $($case[1])." }
     }
 
+    # Native status fixture is exact, captures only the closed receipt and
+    # never launches a Home Agent or inspects an installed account.
+    $start=[Diagnostics.ProcessStartInfo]::new($build.Executable,'--home-status')
+    $start.UseShellExecute=$false;$start.CreateNoWindow=$true;$start.RedirectStandardOutput=$true;$start.RedirectStandardError=$true
+    $statusProcess=[Diagnostics.Process]::Start($start)
+    try{
+        $stdout=$statusProcess.StandardOutput.ReadToEnd();$stderr=$statusProcess.StandardError.ReadToEnd()
+        if(-not $statusProcess.WaitForExit(12000) -or $statusProcess.ExitCode -ne 0 -or $stderr -or
+           $stdout.Trim() -cne '{"schema":1,"status":"HomeStatusUnavailable"}') {throw 'Native closed status transport failed.'}
+    }finally{if(-not $statusProcess.HasExited){$statusProcess.Kill()};$statusProcess.Dispose()}
+    $assembly=[Reflection.Assembly]::Load([IO.File]::ReadAllBytes($build.Executable))
+    $valid=$assembly.GetType('CafeLauncher.HomeController.Program',$true).GetMethod('IsStatusReceipt',[Reflection.BindingFlags]'NonPublic,Static')
+    $positive='{"schema":1,"status":"HomeRuntimeVerified","version":"2026.12.24.19","agentDigest":"'+('a'*64)+'","launcherDigest":"'+('b'*64)+'","controllerDigest":"'+('c'*64)+'"}'
+    if(-not $valid.Invoke($null,@($positive))){throw 'Native status grammar rejected an exact positive fixture.'}
+    foreach($bad in @($positive.Replace('2026.12.24.19','unknown'),$positive.Replace('"version"','"owner"'),($positive+' extra'),('{"schema":1,"status":"HomeStatusUnavailable","path":"private"}'),('x'*513))){
+        if($valid.Invoke($null,@($bad))){throw 'Native status grammar admitted a private or malformed value.'}
+    }
+    Write-Output 'PASS: inert native status pipe, stderr suppression and exact closed positive/negative receipt grammar.'
     # Mutate one inert resource byte without changing PE size or the recorded digest.
     $bytes = [IO.File]::ReadAllBytes($build.Executable)
     $contents = [Text.Encoding]::GetEncoding(28591).GetString($bytes)
@@ -99,6 +117,7 @@ try {
         if ($candidate.Status -cne 'UnsignedReleaseCandidate') { throw 'Unexpected candidate status.' }
         $assembly = [Reflection.Assembly]::Load([IO.File]::ReadAllBytes($candidate.Executable))
         $resourceNames = $assembly.GetManifestResourceNames()
+        if($resourceNames.Count -ne 41){throw 'Status producer changed legacy-compatible native resource inventory.'}
         # Exercise the release candidate native startup gate directly.
         $read = $assembly.GetType('CafeLauncher.HomeController.Program', $true).GetMethod('ReadResources', [Reflection.BindingFlags]'NonPublic,Static')
         $admitted = $read.Invoke($null, $null)
@@ -123,6 +142,22 @@ try {
         if ('Open-CafeCommittedGitHubHomeAtSignIn' -cnotin $proof.ExportedFunctions.Keys) {
             throw 'The native Home candidate is missing its committed release verifier.'
         }
+        $statusFunctions=& $proof { @('Get-CafeHomeHeldComponentStatus','Get-CafeHomeControllerReadOnlyStatus','ConvertTo-CafeHomeControllerStatusReceipt')|ForEach-Object {[bool](Get-Command $_ -CommandType Function -ErrorAction SilentlyContinue)} }
+        if(@($statusFunctions|Where-Object {-not $_}).Count -or $statusFunctions.Count -ne 3){throw 'Native controller omitted fixed status producer.'}
+        $closed=& $proof {ConvertTo-CafeHomeControllerStatusReceipt (Get-CafeHomeControllerReadOnlyStatus 'S-1-5-18' ('a'*64) $null) ('a'*64)}
+        if($closed -cne '{"schema":1,"status":"HomeStatusUnavailable"}'){throw 'Embedded status producer did not refuse unverified owner.'}
+        $closedCallback=& $proof {
+            # Actual captured closure assignment from the embedded function,
+            # not a mock implementation. Rejected Boot prevents all file reads.
+            $entry=(Get-Command Invoke-CafeGitHubHomeTrayFromVerifiedBoot -CommandType Function).ScriptBlock.Ast
+            $bind=@($entry.FindAll({param($n) $n -is [Management.Automation.Language.AssignmentStatementAst] -and $n.Left -is [Management.Automation.Language.VariableExpressionAst] -and $n.Left.VariablePath.UserPath -ceq 'statusEntry'},$true))
+            if($bind.Count -ne 1){throw 'Embedded status binding missing.'}
+            $statusCommand=Get-Command Get-CafeHomeHeldComponentStatus -CommandType Function
+            $Boot=[pscustomobject]@{Status='BootRuntimeVerifiedHeld';Slot=@{Version='2026.12.24.99'};StillOwnsRoute={$false}}
+            . ([scriptblock]::Create($bind[0].Extent.Text))
+            $statusEntry
+        }
+        if($closedCallback -isnot [scriptblock] -or (& $closedCallback) -cne 'HomeStatusUnavailable'){throw 'Embedded captured callback did not preserve its fail-closed route.'}
         $invalid = & $proof { Open-CafeCommittedGitHubHomeAtSignIn -PairedUserSid 'S-1-5-18' -AuthenticatedControllerSha256 ('a'*64) }
         if ($invalid -cne 'NotAuthorized') { throw 'The embedded verifier did not reject the wrong Windows owner.' }
         Write-Output 'PASS: embedded GitHub Home verifier loads its complete dependency stack and rejects a different owner.'

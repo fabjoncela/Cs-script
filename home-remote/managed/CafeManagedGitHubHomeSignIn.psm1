@@ -2162,6 +2162,14 @@ function Invoke-CafeGitHubHomeTrayFromVerifiedBoot($Boot) {
         else{$Boot|Add-Member NoteProperty StarterLifecycle (New-CafeHomeStarterTrayLifecycle $Boot)}
         # Keep the paired health callback unchanged. Shortcut provisioning happens
         # on an ordinary verified boot or via the approved local create-only route.
+        # The fixed private fragment is included only in the native verified
+        # controller closure. No dashboard command or external callback is wired.
+        $statusCommand=$ExecutionContext.InvokeCommand.GetCommand('Get-CafeHomeHeldComponentStatus',[Management.Automation.CommandTypes]::Function)
+        if($statusCommand){
+            $statusEntry={ & $statusCommand $Boot }.GetNewClosure()
+            if($Boot.PSObject.Properties['ComponentStatus']){$Boot.ComponentStatus=$statusEntry}
+            else{$Boot|Add-Member NoteProperty ComponentStatus $statusEntry}
+        }
         $trayPhase='Payload'
         Write-CafeHomeControllerMaintenanceDiagnostic $diagnosticContext HomeSignIn TrayStart VerifiedPersistentTray
         $settingsHandoff=if($entry.PSObject.Properties['SupportsSettingsHandoff'] -and $entry.SupportsSettingsHandoff){New-CafeHomeTraySettingsHandoff $Boot}
