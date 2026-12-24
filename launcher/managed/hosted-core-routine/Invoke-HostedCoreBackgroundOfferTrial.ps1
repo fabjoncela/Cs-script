@@ -74,7 +74,7 @@ public static class CafeHostedBackgroundOfferUi {
     }
     public static bool ClickButton(IntPtr h,uint pid){return Owned(h,pid)&&IsWindowVisible(h)&&IsWindowEnabled(h)&&PostMessage(h,0x00F5,IntPtr.Zero,IntPtr.Zero);}
     public static bool CloseOwnedWindow(IntPtr h,uint pid,string exactTitle){
-        if(!Owned(h,pid)||!IsWindowVisible(h))return false;
+        if(!Owned(h,pid)||!IsWindowVisible(h)||!IsWindowEnabled(h))return false;
         var text=new StringBuilder(256);GetWindowText(h,text,text.Capacity);
         return text.ToString().Equals(exactTitle,StringComparison.Ordinal)&&PostMessage(h,0x0010,IntPtr.Zero,IntPtr.Zero);
     }
@@ -154,16 +154,16 @@ public static class CafeHostedBackgroundOfferUi {
                             if($no -ne [IntPtr]::Zero){$cancelled=[CafeHostedBackgroundOfferUi]::ClickButton($no,$id)}
                             if(-not $cancelled){$cancelled=[CafeHostedBackgroundOfferUi]::CloseOwnedWindow($dialog,$id,'Verified Cafe Update')}
                             if($cancelled){
-                                Record-ObserverPhase 'CleanupModalCancel'
+                                try{Record-ObserverPhase 'CleanupModalCancel'}catch{}
                                 $closeClock=[Diagnostics.Stopwatch]::StartNew()
                                 while(-not $observed.HasExited -and [CafeHostedBackgroundOfferUi]::FindDialog($id,'Verified Cafe Update') -ne [IntPtr]::Zero -and $closeClock.ElapsedMilliseconds -lt 2000){Start-Sleep -Milliseconds 100}
                             }
                         }
                         if(-not $observed.HasExited -and [CafeHostedBackgroundOfferUi]::CloseOwnedWindow($rootHandle,$id,'CafeLauncher | CS2 Setup Center')){
-                            Record-ObserverPhase 'CleanupRootClose'
+                            try{Record-ObserverPhase 'CleanupRootClose'}catch{}
                             $null=$observed.WaitForExit(5000)
                         }
-                        Record-ObserverPhase $(if($observed.HasExited){'CleanupExited'}else{'CleanupUnconfirmed'})
+                        try{Record-ObserverPhase $(if($observed.HasExited){'CleanupExited'}else{'CleanupUnconfirmed'})}catch{}
                     }
                 }finally{$observed.Dispose()}
             }
