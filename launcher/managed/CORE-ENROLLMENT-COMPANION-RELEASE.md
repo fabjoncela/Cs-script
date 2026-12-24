@@ -32,7 +32,11 @@ unchanged.
    environment; the publishing job receives only the fresh check timestamp.
    Promotion verifies the exact tag/run/artifact, the native proof/consent
    smoke, exact inventory and SHA-256s, and GitHub proof again. It refuses
-   pre-existing releases/drafts rather than replacing them. It publishes an
+   pre-existing releases and incomplete, ambiguous or unrelated drafts. If a
+   verified upload already completed but publishing failed, the publisher can
+   resume only the unique exactly matching complete draft by its release ID.
+   It checks the approved tag/source, title, notes, asset names, sizes and
+   hashes and never overwrites or uploads any replacement on recovery. It publishes an
    immutable non-Latest prerelease, verifies public digests, and confirms
    Web Runner Latest is unchanged.
 4. Independently re-download and verify the published files; only then add
@@ -43,7 +47,13 @@ unchanged.
    download/hash. The user opens the independently authenticated companion
    and selects Yes once; no PowerShell paste or public certificate purchase.
 
-Release receipt: **not yet built, tested in the hosted profile, or published.**
+Release receipt: the exact companion passed the [hosted standard-user No/Yes
+smoke](https://github.com/fabjoncela/Cs-script/actions/runs/51644277154) at
+source `1661781fde207ddc0ca46a4fa1a742e08645dfc4`. The approved files were
+independently downloaded and verified. The first promotion attempt retained
+the exact two uploaded assets in draft release ID 496481597; a tag lookup
+returned 404 before publication. This is **not a published release**. Resume
+only the exact verified draft through the protected promotion workflow.
 Do not use a draft workflow artifact as enrollment authority. The new workflows
 operate only on the fixed .24.2 enrollment tag. A later companion version must
 review its pinned source and artifacts and use a new tag, not replace this one.

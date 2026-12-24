@@ -70,6 +70,7 @@ jobs:
           & ./launcher/managed/Test-CafePortableManagedRedirect.ps1
           & ./launcher/managed/Test-CafeManagedGitHubCoreSetup.ps1
           & ./launcher/managed/Test-CafeCorePromotionApproval.ps1
+          & ./launcher/managed/Test-CafeCoreEnrollmentPromotion.ps1
 
   candidate:
     # Never attest PR builds. A fixed family/version tag on reviewed main
