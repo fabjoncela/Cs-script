@@ -3,8 +3,10 @@
 param([Parameter(Mandatory)][ValidatePattern('\AS-1-5-21-(?:[0-9]+-){3}[0-9]+\z')][string]$ExpectedSid,[Parameter(Mandatory)][ValidatePattern('\A[a-f0-9]{40}\z')][string]$FirstSource,
       [Parameter(Mandatory)][ValidatePattern('\A\d{4}\.\d{2}\.\d{2}\.[1-9]\d{0,8}\z')][string]$FirstVersion,
       [ValidatePattern('\A\d{4}\.\d{2}\.\d{2}\.[1-9]\d{0,8}\z')][string]$NextVersion,
-      [ValidateSet('Setup','Update','Rollback','EntryMaintenance','BackgroundDecline','BackgroundAccept','BackgroundRollback')][string]$Scenario='Setup',[string]$NextSource,[switch]$Published,
-      [ValidatePattern('\A[a-f0-9]{64}\z')][string]$OldSetupSha256,[ValidatePattern('\A[a-f0-9]{64}\z')][string]$NewSetupSha256)
+      [ValidateSet('Setup','Update','Rollback','EntryMaintenance','BackgroundDecline','BackgroundAccept','BackgroundRollback','StatusAcceptance')][string]$Scenario='Setup',[string]$NextSource,[switch]$Published,
+      [ValidatePattern('\A[a-f0-9]{64}\z')][string]$OldSetupSha256,[ValidatePattern('\A[a-f0-9]{64}\z')][string]$NewSetupSha256,
+      [ValidatePattern('\A[a-f0-9]{40}\z')][string]$CompanionSource,[ValidatePattern('\A\d{4}\.\d{2}\.\d{2}\.[1-9]\d{0,8}\z')][string]$CompanionVersion,
+      [ValidatePattern('\A[a-f0-9]{64}\z')][string]$CompanionSha256,[ValidatePattern('\A[a-f0-9]{64}\z')][string]$CompanionProofSha256)
 Set-StrictMode -Version Latest
 $ErrorActionPreference='Stop'
 $background=$Scenario -cin @('BackgroundDecline','BackgroundAccept','BackgroundRollback')
@@ -58,6 +60,10 @@ try{
     if($background -and (-not $Published -or $FirstVersion -cne '2026.12.24.6' -or $NextVersion -cne '2026.12.24.7' -or
        $NextSource -cnotmatch '\A[a-f0-9]{40}\z' -or $NextSource -ceq $FirstSource)){
         throw 'Wrong background acceptance fixture versions or proof coordinates.'
+    }
+    if($Scenario -ceq 'StatusAcceptance' -and (-not $Published -or $FirstVersion -cne '2026.12.24.6' -or $FirstSource -cne 'd0f715540e22993ba20dcfc0cc760745d97ca7f1' -or
+       -not $CompanionVersion -or [version]$CompanionVersion -le [version]'2026.12.24.18' -or -not $CompanionSource -or $CompanionSource -ceq $FirstSource -or -not $CompanionSha256 -or -not $CompanionProofSha256)){
+        throw 'Wrong companion status fixture proof coordinates.'
     }
     $env:LOCALAPPDATA=$local
     if(-not [IO.Directory]::Exists($desktop)){$null=[IO.Directory]::CreateDirectory($desktop)}
@@ -155,6 +161,10 @@ try{
         $tp=@{VerifierPath=$inputs.VerifierPath;TrustedRootPath=$inputs.TrustedRootPath;
             IndependentVerifierSha256=$inputs.IndependentVerifierSha256;IndependentRootSha256=$inputs.IndependentRootSha256}
         Invoke-HostedCoreBackgroundOfferTrial $Scenario $version $source $NextVersion $NextSource $repo $PSScriptRoot $ExpectedSid $tp
+    }elseif($Scenario -ceq 'StatusAcceptance'){
+        $phase='genuine companion status and retained proof trial'
+        . (Join-Path $PSScriptRoot 'Invoke-HostedCoreCompanionStatusTrial.ps1')
+        Invoke-HostedCoreCompanionStatusTrial -ExpectedSid $ExpectedSid -FixtureRoot $PSScriptRoot -CompanionVersion $CompanionVersion -CompanionSource $CompanionSource -CompanionSha256 $CompanionSha256 -CompanionProofSha256 $CompanionProofSha256
     }elseif($Scenario -cne 'Setup'){
         $phase='genuine two-version Core trial'
         . (Join-Path $PSScriptRoot 'Invoke-HostedCoreUpgradeTrial.ps1')

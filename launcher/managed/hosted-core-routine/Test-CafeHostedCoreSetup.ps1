@@ -4,12 +4,15 @@ param([Parameter(Mandatory)][string]$ApprovedSource,[Parameter(Mandatory)][strin
       [Parameter(Mandatory)][ValidatePattern('\A[a-f0-9]{40}\z')][string]$FirstSource,
       [Parameter(Mandatory)][ValidatePattern('\A\d{4}\.\d{2}\.\d{2}\.[1-9]\d{0,8}\z')][string]$FirstVersion,
       [ValidatePattern('\A\d{4}\.\d{2}\.\d{2}\.[1-9]\d{0,8}\z')][string]$NextVersion,
-      [ValidateSet('Setup','Update','Rollback','EntryMaintenance','BackgroundDecline','BackgroundAccept','BackgroundRollback')][string]$Scenario='Setup',[string]$NextSource,[string]$NextSetupDirectory,[string]$NextRuntimeDirectory,[switch]$Published,
-      [string]$MaintenanceSource,[ValidatePattern('\A[a-f0-9]{64}\z')][string]$OldSetupSha256,[ValidatePattern('\A[a-f0-9]{64}\z')][string]$NewSetupSha256)
+      [ValidateSet('Setup','Update','Rollback','EntryMaintenance','BackgroundDecline','BackgroundAccept','BackgroundRollback','StatusAcceptance')][string]$Scenario='Setup',[string]$NextSource,[string]$NextSetupDirectory,[string]$NextRuntimeDirectory,[switch]$Published,
+      [string]$MaintenanceSource,[ValidatePattern('\A[a-f0-9]{64}\z')][string]$OldSetupSha256,[ValidatePattern('\A[a-f0-9]{64}\z')][string]$NewSetupSha256,
+      [string]$CompanionDirectory,[string]$CompanionSourceCheckout,[ValidatePattern('\A[a-f0-9]{40}\z')][string]$CompanionSource,[ValidatePattern('\A\d{4}\.\d{2}\.\d{2}\.[1-9]\d{0,8}\z')][string]$CompanionVersion,
+      [ValidatePattern('\A[a-f0-9]{64}\z')][string]$CompanionSha256,[ValidatePattern('\A[a-f0-9]{64}\z')][string]$CompanionProofSha256)
 Set-StrictMode -Version Latest
 $ErrorActionPreference='Stop'
 $background=$Scenario -cin @('BackgroundDecline','BackgroundAccept','BackgroundRollback')
-$workflow=if($background){'fabjoncela/Cs-script/.github/workflows/cafe-core-background-offer-acceptance.yml@refs/heads/main'}elseif($Scenario -ceq 'EntryMaintenance'){'fabjoncela/Cs-script/.github/workflows/cafe-core-entry-maintenance-acceptance.yml@refs/heads/main'}else{'fabjoncela/Cs-script/.github/workflows/cafe-core-routine-pilot.yml@refs/heads/main'}
+$statusAcceptance=$Scenario -ceq 'StatusAcceptance'
+$workflow=if($statusAcceptance){'fabjoncela/Cs-script/.github/workflows/cafe-control-center-status-acceptance.yml@refs/heads/main'}elseif($background){'fabjoncela/Cs-script/.github/workflows/cafe-core-background-offer-acceptance.yml@refs/heads/main'}elseif($Scenario -ceq 'EntryMaintenance'){'fabjoncela/Cs-script/.github/workflows/cafe-core-entry-maintenance-acceptance.yml@refs/heads/main'}else{'fabjoncela/Cs-script/.github/workflows/cafe-core-routine-pilot.yml@refs/heads/main'}
 if($env:GITHUB_ACTIONS -cne 'true' -or $env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or
    $env:GITHUB_EVENT_NAME -cne 'workflow_dispatch' -or $env:GITHUB_REPOSITORY -cne 'fabjoncela/Cs-script' -or
    $env:GITHUB_REF -cne 'refs/heads/main' -or $env:GITHUB_WORKFLOW_REF -cne $workflow -or
@@ -19,6 +22,11 @@ if($env:GITHUB_ACTIONS -cne 'true' -or $env:RUNNER_ENVIRONMENT -cne 'github-host
 if($background -and (-not $Published -or $FirstVersion -cne '2026.12.24.6' -or $NextVersion -cne '2026.12.24.7' -or
    $NextSource -cnotmatch '\A[a-f0-9]{40}\z' -or $NextSource -ceq $FirstSource -or -not $NextSetupDirectory -or -not $NextRuntimeDirectory)){
     throw 'Expected exact independently approved background acceptance inputs.'
+}
+if($statusAcceptance -and (-not $Published -or $FirstVersion -cne '2026.12.24.6' -or $FirstSource -cne 'd0f715540e22993ba20dcfc0cc760745d97ca7f1' -or
+   -not $CompanionVersion -or [version]$CompanionVersion -le [version]'2026.12.24.18' -or -not $CompanionSource -or $CompanionSource -ceq $FirstSource -or
+   -not $CompanionDirectory -or -not $CompanionSourceCheckout -or -not $CompanionSha256 -or -not $CompanionProofSha256)){
+    throw 'Expected exact approved companion status acceptance inputs.'
 }
 $id=[Security.Principal.WindowsIdentity]::GetCurrent()
 $p=[Diagnostics.Process]::GetCurrentProcess()
@@ -97,6 +105,24 @@ if($Scenario -ceq 'EntryMaintenance'){
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'Invoke-HostedCoreEntryMaintenanceTrial.ps1') -Destination $folder
 }
 
+if($statusAcceptance){
+    $review=(Resolve-Path -LiteralPath $CompanionSourceCheckout).ProviderPath
+    if((git -C $review rev-parse HEAD) -cne $CompanionSource -or @(git -C $review status --porcelain).Count -ne 0){throw 'Wrong independently reviewed companion checkout.'}
+    $inputDir=(Resolve-Path -LiteralPath $CompanionDirectory).ProviderPath
+    if(@([IO.Directory]::EnumerateFileSystemEntries($inputDir)).Count -ne 2){throw 'Unexpected companion input inventory.'}
+    $out=Join-Path $folder 'companion';$null=[IO.Directory]::CreateDirectory($out)
+    foreach($spec in @(@('CafeControlCenter.ps1',$CompanionSha256,128KB),@('control-center-proof.jsonl',$CompanionProofSha256,4MB))){
+        $from=Join-Path $inputDir $spec[0];$f=Get-Item -LiteralPath $from -ErrorAction Stop
+        if($f.PSIsContainer -or ($f.Attributes -band [IO.FileAttributes]::ReparsePoint) -or $f.Length -lt 1 -or $f.Length -gt $spec[2] -or (Get-FileHash -LiteralPath $from).Hash.ToLowerInvariant() -cne $spec[1]){throw 'Exact companion input mismatch.'}
+        Copy-Item -LiteralPath $from -Destination (Join-Path $out $spec[0])
+    }
+    $trusted=Join-Path $folder 'trusted-companion-checkout'
+    foreach($file in 'launcher\control-center\CafeControlCenterInstall.psm1','launcher\managed\CafeManagedInstallerAttestation.psm1'){
+        $dest=Join-Path $trusted $file;$null=[IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($dest));Copy-Item -LiteralPath (Join-Path $review $file) -Destination $dest
+    }
+    Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'Invoke-HostedCoreCompanionStatusTrial.ps1') -Destination $folder
+}
+
 $known=@{
     'gh.exe'=@('0f91a3524706cd8dd4842ba269d972952683e5380dbf73c86330195e7a6e8cab',42445624);
     'trusted-root.jsonl'=@('5c2561eca7f9788cc64936d823f42674c793ffabd41a345ef78dfad111881940',39441)
@@ -171,6 +197,7 @@ try{
 
     if($Scenario -cin @('Update','Rollback') -or $background){$arg+= ' -Scenario '+ $Scenario+' -NextSource '+$NextSource+' -NextVersion '+$NextVersion}
     if($Scenario -ceq 'EntryMaintenance'){$arg+=' -Scenario EntryMaintenance -NextSource '+$NextSource+' -NextVersion '+$NextVersion+' -OldSetupSha256 '+$OldSetupSha256+' -NewSetupSha256 '+$NewSetupSha256}
+    if($statusAcceptance){$arg+=' -Scenario StatusAcceptance -CompanionSource '+$CompanionSource+' -CompanionVersion '+$CompanionVersion+' -CompanionSha256 '+$CompanionSha256+' -CompanionProofSha256 '+$CompanionProofSha256}
     $info=[Diagnostics.ProcessStartInfo]::new($ps,$arg)
     $info.UserName=$name
     $info.Domain=$env:COMPUTERNAME
@@ -191,7 +218,7 @@ try{
         $elapsed=[Diagnostics.Stopwatch]::StartNew()
         $line=$worker.StandardOutput.ReadLineAsync()
         $traceClock=[Diagnostics.Stopwatch]::StartNew();$lastTrace=''
-        while($elapsed.Elapsed.TotalSeconds -lt $(if($Scenario -ceq 'EntryMaintenance' -or $background){600}else{420})){
+        while($elapsed.Elapsed.TotalSeconds -lt $(if($Scenario -ceq 'EntryMaintenance' -or $background -or $statusAcceptance){600}else{420})){
             if($background -and $traceClock.ElapsedMilliseconds -ge 3000){
                 $traceClock.Restart()
                 $phase=Read-HostedBackgroundObserverPhase $name
@@ -221,6 +248,7 @@ try{
             elseif($Scenario -ceq 'BackgroundDecline'){'PASS: real verified background banner No kept the current UI and selection.'}
             elseif($Scenario -ceq 'BackgroundAccept'){'PASS: real verified background banner Yes opened and committed the genuine higher UI.'}
             elseif($Scenario -ceq 'BackgroundRollback'){'PASS: real background banner Yes failed its candidate launch and restored the verified prior UI.'}
+            elseif($statusAcceptance){'PASS: process-offline retained proof, tampered payload refusal, exact restored proof/route, no Home state creation.'}
 
 
             else{$null}
