@@ -1753,11 +1753,12 @@ function Invoke-CafeGitHubHomeTrayFromVerifiedBoot($Boot) {
     finally{if($monitor){$Boot.IdleUpdatePoll=$null;& $monitor.Close}}
 }
 
-function Test-CafeGitHubHomeDesktopFree([string]$Root) {
+function Test-CafeGitHubHomeDesktopFree([string]$Root,$AssertCommand=$null) {
     $held=$null
     try{
         $path=Join-Path $Root 'desktop-session.lock'
-        & $script:Core {param($p) Assert-CafeManagedPath $p -MayBeMissing} $path
+        if($AssertCommand){& $AssertCommand $path -MayBeMissing}
+        else{& $script:Core {param($p) Assert-CafeManagedPath $p -MayBeMissing} $path}
         $held=[IO.FileStream]::new($path,'OpenOrCreate','ReadWrite','None')
         foreach($guard in @('desktop-handoff-in-doubt.json','desktop-local-in-doubt.lock')){
             try{$null=[IO.File]::GetAttributes((Join-Path $Root $guard));return $false}
@@ -2077,22 +2078,40 @@ function Protect-CafeLocalRollbackTrial([string]$Root,$Approval){
     ,([Security.Cryptography.ProtectedData]::Protect($clear,$entropy,[Security.Cryptography.DataProtectionScope]::CurrentUser))
 }
 
-function Read-CafeLocalRollbackTrial([string]$Root,[string]$Path){
+function Read-CafeLocalRollbackTrial([string]$Root,[string]$Path,$Commands=$null){
     Add-Type -AssemblyName System.Security
-    $entropy=$script:Utf8.GetBytes('CafeGitHubHomeLocalRollbackTrial-v1|'+$Root.ToUpperInvariant())
-    $sealed=& $script:Core {param($p) ,(Read-CafeManagedBytes $p 8KB)} $Path
+    if(-not $Commands){$Commands=Get-CafeControllerReviewCommands}
+    $encoding=[Text.UTF8Encoding]::new($false,$true)
+    $entropy=$encoding.GetBytes('CafeGitHubHomeLocalRollbackTrial-v1|'+$Root.ToUpperInvariant())
+    $sealed=& $Commands.Read $Path 8KB
     $clear=[Security.Cryptography.ProtectedData]::Unprotect($sealed,$entropy,[Security.Cryptography.DataProtectionScope]::CurrentUser)
-    $saved=ConvertFrom-Json -InputObject ($script:Utf8.GetString($clear))
+    $saved=ConvertFrom-Json -InputObject ($encoding.GetString($clear))
     if($saved.schema -ne 1 -or $saved.id -cnotmatch '\A[a-f0-9]{32}\z' -or
        $saved.issued -isnot [long]){throw 'Invalid protected local rollback approval.'}
     $saved
 }
 
-function Get-CafeLocalRollbackTrialVerdict([string]$Root,$Boot,$Before,$Candidate) {
+function Get-CafeLocalRollbackTrialCommands {
+    # Capture every private operation while still in the verified controller
+    # scope. A separate tray script's callback can otherwise lose $script:Core.
+    $commands=Get-CafeControllerReviewCommands
+    foreach($pair in @(@('ReadReceipt','Read-CafeLocalRollbackTrial'),@('Verdict','Get-CafeLocalRollbackTrialVerdict'),
+        @('Finalizer','Use-CafeLocalRollbackTrial'),@('DesktopFree','Test-CafeGitHubHomeDesktopFree'),
+        @('CS2Idle','Test-CafeManagedCS2Idle'))){
+        $command=$ExecutionContext.InvokeCommand.GetCommand($pair[1],[Management.Automation.CommandTypes]::Function)
+        if($command -isnot [Management.Automation.FunctionInfo]){throw 'Verified rollback command unavailable.'}
+        $commands[$pair[0]]=$command
+    }
+    return $commands
+}
+
+function Get-CafeLocalRollbackTrialVerdict([string]$Root,$Boot,$Before,$Candidate,$Commands=$null) {
     # Never return receipt contents or raw errors to a dashboard or log.
     $step='ReceiptPath'
     try{
-        $path=Get-CafeRollbackTrialPath $Root
+        if(-not $Commands){$Commands=Get-CafeLocalRollbackTrialCommands}
+        $path=Join-Path $Root 'github-home-local-rollback-trial.v1'
+        & $Commands.Assert $path -MayBeMissing
         try{$null=[IO.File]::GetAttributes($path)}
         catch [IO.FileNotFoundException]{return @{Code='NotArmed'}}
         $step='HandoffLock'
@@ -2100,7 +2119,7 @@ function Get-CafeLocalRollbackTrialVerdict([string]$Root,$Boot,$Before,$Candidat
             return @{Code='HandoffLockUnavailable'}
         }
         $step='ReadReceipt'
-        $saved=Read-CafeLocalRollbackTrial $Root $path
+        $saved=& $Commands.ReadReceipt $Root $path $Commands
         $step='ReceiptVersion'
         if($saved.candidateVersion -cnotmatch '\A\d{4}\.\d{1,2}\.\d{1,2}\.[1-9]\d{0,8}\z'){return @{Code='ReceiptVersionInvalid'}}
         if([version]$Candidate.Version -gt [version]$saved.candidateVersion){return @{Code='OlderTrialNotApplicable'}}
@@ -2113,21 +2132,22 @@ function Get-CafeLocalRollbackTrialVerdict([string]$Root,$Boot,$Before,$Candidat
         if($saved.beforeVersion -cne $Before.Version -or $saved.beforeSource -cne $Before.SourceSha){return @{Code='PriorSelectionMismatch'}}
         if($Candidate.Status -cne 'RetainedProofVerifiedHeld' -or $Candidate.Family -cne 'Home'){return @{Code='CandidateProofUnavailable'}}
         $step='ReadPair'
-        if($saved.pair -cne (Get-CafeControllerPairDigest @{Root=$Root})){return @{Code='PairChanged'}}
+        if($saved.pair -cne (& $Commands.PairDigest @{Root=$Root} $Commands)){return @{Code='PairChanged'}}
         $step='Route'
-        if(-not (Test-CafeHomeSignInGate $Boot.StillOwnsRoute)){return @{Code='RouteChanged'}}
+        if(-not (& $Commands.Gate $Boot.StillOwnsRoute)){return @{Code='RouteChanged'}}
         $step='CS2'
-        if(-not (Test-CafeManagedCS2Idle)){return @{Code='CS2Busy'}}
+        if(-not (& $Commands.CS2Idle)){return @{Code='CS2Busy'}}
         $step='Desktop'
-        if(-not (Test-CafeGitHubHomeDesktopFree $Root)){return @{Code='DesktopBusyOrRecoveryPending'}}
+        if(-not (& $Commands.DesktopFree $Root $Commands.Assert)){return @{Code='DesktopBusyOrRecoveryPending'}}
         return @{Code='Armed';Id=$saved.id;Path=$path}
     }catch{return @{Code=($step+'Failed')}}
 }
 
-function Use-CafeLocalRollbackTrial([string]$Root,$Boot,$Before,$Candidate,$Expected) {
+function Use-CafeLocalRollbackTrial([string]$Root,$Boot,$Before,$Candidate,$Expected,$Commands=$null) {
     # Only after an exact fresh trial check-in. Never make an unconsumed
     # authorization (including one that vanished) look like ordinary success.
-    $current=Get-CafeLocalRollbackTrialVerdict $Root $Boot $Before $Candidate
+    if(-not $Commands){$Commands=Get-CafeLocalRollbackTrialCommands}
+    $current=& $Commands.Verdict $Root $Boot $Before $Candidate $Commands
     if($Expected.Code -cne 'Armed'){
         if($current.Code -cin @('NotArmed','OlderTrialNotApplicable')){return 'Ordinary'}
         if($current.Code -ceq 'Armed'){return 'UnexpectedArm'}
@@ -2138,7 +2158,7 @@ function Use-CafeLocalRollbackTrial([string]$Root,$Boot,$Before,$Candidate,$Expe
     if($current.Id -cne $Expected.Id){return 'ArmedReceiptChanged'}
     try{
         $used=Join-Path $Root ('github-home-local-rollback-used-'+$current.Id+'.v1')
-        & $script:Core {param($p) Assert-CafeManagedPath $p -MayBeMissing} $used
+        & $Commands.Assert $used -MayBeMissing
         # Only the atomic move to a previously absent consumed receipt
         # authorizes the deliberately induced refusal.
         [IO.File]::Move($current.Path,$used)
@@ -2366,7 +2386,8 @@ function Invoke-CafeGitHubHomeUpdateAtSignIn($Boot) {
         }
         $step='LocalTrialPreflight'
         $context=@{Root=$root}
-        $expectedTrial=Get-CafeLocalRollbackTrialVerdict $root $Boot $active $candidate
+        $rollbackCommands=Get-CafeLocalRollbackTrialCommands
+        $expectedTrial=& $rollbackCommands.Verdict $root $Boot $active $candidate $rollbackCommands
         if($expectedTrial.Code -cne 'NotArmed'){
             Write-CafeHomeControllerMaintenanceDiagnostic $context HomeRollbackTrial Preflight $expectedTrial.Code
         }
@@ -2375,8 +2396,6 @@ function Invoke-CafeGitHubHomeUpdateAtSignIn($Boot) {
             # receipt must not silently confirm or skip the matched candidate.
             return Invoke-CafeGitHubHomeTrayAfterUnlock $Boot ([ref]$activity)
         }
-        $localTrial=$ExecutionContext.InvokeCommand.GetCommand('Use-CafeLocalRollbackTrial',[Management.Automation.CommandTypes]::Function)
-        if($localTrial -isnot [Management.Automation.FunctionInfo]){throw 'Verified local rollback finalizer unavailable.'}
         $step='BeginTrial'
         $null=& $select -Root $root -Lock $Boot.HandoffLock -Enrollment $record -Operation Begin -Slot $candidate -Nonce $nonce
         $began=$true
@@ -2390,7 +2409,7 @@ function Invoke-CafeGitHubHomeUpdateAtSignIn($Boot) {
                 if($TrialNonce -cne $nonce -or $ProcessId -ne $PID){$decision.RollbackTrialCode='HealthIdentityMismatch';return $false}
                 if($PollUtcTicks -lt $trialStart -or $PollUtcTicks -gt [DateTime]::UtcNow.Ticks){$decision.RollbackTrialCode='HealthTimeOutsideWindow';return $false}
                 if(-not (& $Boot.StillOwnsRoute)){$decision.RollbackTrialCode='HealthRouteChanged';return $false}
-                $decision.RollbackTrialCode=& $localTrial $root $Boot $active $candidate $expectedTrial
+                $decision.RollbackTrialCode=& $rollbackCommands.Finalizer $root $Boot $active $candidate $expectedTrial $rollbackCommands
                 if($decision.RollbackTrialCode -cne 'Ordinary'){return $false}
                 $null=& $select -Root $root -Lock $Boot.HandoffLock -Enrollment $record -Operation Confirm -Slot $candidate -Nonce $nonce
                 $decision.Confirmed=$true
