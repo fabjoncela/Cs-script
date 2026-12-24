@@ -1,0 +1,167 @@
+#Requires -Version 5.1
+[CmdletBinding()]
+param([Parameter(Mandatory)][string]$ApprovedSource,[Parameter(Mandatory)][string]$SetupDirectory,[Parameter(Mandatory)][string]$RuntimeDirectory,
+      [Parameter(Mandatory)][ValidatePattern('\A[a-f0-9]{40}\z')][string]$FirstSource,
+      [Parameter(Mandatory)][ValidatePattern('\A\d{4}\.\d{2}\.\d{2}\.[1-9]\d{0,8}\z')][string]$FirstVersion,
+      [ValidatePattern('\A\d{4}\.\d{2}\.\d{2}\.[1-9]\d{0,8}\z')][string]$NextVersion,
+      [ValidateSet('Setup','Update','Rollback')][string]$Scenario='Setup',[string]$NextSource,[string]$NextSetupDirectory,[string]$NextRuntimeDirectory,[switch]$Published)
+Set-StrictMode -Version Latest
+$ErrorActionPreference='Stop'
+if($env:GITHUB_ACTIONS -cne 'true' -or $env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or
+   $env:GITHUB_EVENT_NAME -cne 'pull_request' -or $env:GITHUB_REPOSITORY -cne 'fabjoncela/Cs-script' -or
+   $env:GITHUB_HEAD_REF -cne 'review/disposable-core-startup-20261224' -or
+   $env:CAFE_HOSTED_TEST_INSTALL_APPROVED -cne 'true'){
+    throw 'This test is restricted to the reviewed, disposable hosted Windows job.'
+}
+$id=[Security.Principal.WindowsIdentity]::GetCurrent()
+$p=[Diagnostics.Process]::GetCurrentProcess()
+try{
+    if(-not [Environment]::UserInteractive -or $p.SessionId -eq 0 -or
+       -not ([Security.Principal.WindowsPrincipal]::new($id)).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)){
+        throw 'Hosted runner lacks an interactive supervisor for standard-user execution.'
+    }
+}finally{$p.Dispose();$id.Dispose()}
+$sha=$FirstSource
+$source=(Resolve-Path -LiteralPath $ApprovedSource).ProviderPath
+if((git -C $source rev-parse HEAD) -cne $sha -or @(git -C $source status --porcelain).Count -ne 0){throw 'Wrong independently approved bootstrap checkout.'}
+$set=(Resolve-Path -LiteralPath $SetupDirectory).ProviderPath
+$run=(Resolve-Path -LiteralPath $RuntimeDirectory).ProviderPath
+if(@([IO.Directory]::EnumerateFileSystemEntries($set)).Count -ne 2 -or @([IO.Directory]::EnumerateFileSystemEntries($run)).Count -ne 3){
+    throw 'Unexpected setup or runtime artifact inventory.'
+}
+$folder=Join-Path ([Environment]::GetFolderPath([Environment+SpecialFolder]::CommonApplicationData)) ('CafeCoreHostedPilot-'+[guid]::NewGuid().ToString('N'))
+if([IO.Directory]::Exists($folder)){throw 'Unexpected existing fixture folder.'}
+$null=[IO.Directory]::CreateDirectory($folder)
+$sourceFiles=@(
+    'launcher\managed\CafeManagedGitHubCoreSetup.psm1','launcher\managed\CafeManagedInstallerAttestation.psm1',
+    'launcher\managed\CafeManagedGitHubCoreFirstInstall.psm1','launcher\managed\CafeManagedGitHubRuntimeAttestation.psm1',
+    'launcher\managed\CafeManagedGitHubReleaseLocator.psm1','launcher\managed\CafeManagedShortcut.psm1',
+    'home-remote\managed\CafeManagedCore.psm1'
+)
+$repoTree=Join-Path $folder 'trusted-checkout'
+$setup=Join-Path $folder 'setup'
+$runtime=Join-Path $folder 'runtime'
+$trust=Join-Path $folder 'independent-trust'
+foreach($dir in @($repoTree,$setup,$runtime,$trust)){$null=[IO.Directory]::CreateDirectory($dir)}
+foreach($file in $sourceFiles){
+    $path=Join-Path $repoTree $file
+    $null=[IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($path))
+    Copy-Item -LiteralPath (Join-Path $source $file) -Destination $path
+}
+foreach($file in @('cafe-core-setup.zip','core-setup-proof.jsonl')){Copy-Item -LiteralPath (Join-Path $set $file) -Destination $setup}
+foreach($file in @('cafe-core-runtime.manifest.json','cafe-core-runtime.zip','runtime-proof.jsonl')){Copy-Item -LiteralPath (Join-Path $run $file) -Destination $runtime}
+
+if($Scenario -cne 'Setup'){
+    if($NextSource -cnotmatch '\A[a-f0-9]{40}\z' -or -not $NextVersion -or [version]$NextVersion -le [version]$FirstVersion){
+        throw 'Expected exact approved higher Core source.'
+    }
+    $nextSet=(Resolve-Path -LiteralPath $NextSetupDirectory).ProviderPath
+    $nextRun=(Resolve-Path -LiteralPath $NextRuntimeDirectory).ProviderPath
+    if(@([IO.Directory]::EnumerateFileSystemEntries($nextSet)).Count -ne 2 -or @([IO.Directory]::EnumerateFileSystemEntries($nextRun)).Count -ne 3){
+        throw 'Unexpected next Core artifact inventory.'
+    }
+    $outSet=Join-Path $folder 'next-setup'
+    $outRun=Join-Path $folder 'next-runtime'
+    $null=[IO.Directory]::CreateDirectory($outSet)
+    $null=[IO.Directory]::CreateDirectory($outRun)
+    foreach($file in @('cafe-core-setup.zip','core-setup-proof.jsonl')){Copy-Item -LiteralPath (Join-Path $nextSet $file) -Destination $outSet}
+    foreach($file in @('cafe-core-runtime.manifest.json','cafe-core-runtime.zip','runtime-proof.jsonl')){Copy-Item -LiteralPath (Join-Path $nextRun $file) -Destination $outRun}
+    Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'Invoke-HostedCoreUpgradeTrial.ps1') -Destination $folder
+}
+
+$known=@{
+    'gh.exe'=@('0f91a3524706cd8dd4842ba269d972952683e5380dbf73c86330195e7a6e8cab',42445624);
+    'trusted-root.jsonl'=@('5c2561eca7f9788cc64936d823f42674c793ffabd41a345ef78dfad111881940',39441)
+}
+$curl=Join-Path ([Environment]::SystemDirectory) 'curl.exe'
+foreach($file in $known.Keys){
+    $url='https://github.com/fabjoncela/Cs-script/releases/download/cafe-managed-setup-v2026.12.19.15/'+$file
+    $dst=Join-Path $trust $file
+    & $curl --disable --fail --silent --show-error --location --max-redirs 3 --proto '=https' --proto-redir '=https' --connect-timeout 15 --max-time 180 --max-filesize $known[$file][1] --output $dst $url
+    if($LASTEXITCODE -or ([IO.FileInfo]::new($dst)).Length -ne $known[$file][1] -or
+       (Get-FileHash -LiteralPath $dst -Algorithm SHA256).Hash.ToLowerInvariant() -cne $known[$file][0]){
+        throw 'Independent GitHub verifier/root pins did not match.'
+    }
+}
+$childScript=Join-Path $folder 'Invoke-CafeHostedCoreSetupChild.ps1'
+Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'Invoke-CafeHostedCoreSetupChild.ps1') -Destination $childScript
+Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'Get-HostedCoreBootstrapDiagnostic.ps1') -Destination $folder
+
+$protectedTasks=@('CafeLauncherHomeRemote','CafeLauncherHomeManagedUpdate')
+if(@(Get-ScheduledTask|Where-Object {$_.TaskName -cin $protectedTasks}).Count){throw 'Unexpected Home task in clean hosted VM.'}
+$name='CafeCoreTest'+[guid]::NewGuid().ToString('N').Substring(0,8)
+$secret=ConvertTo-SecureString ('Cfe!'+[guid]::NewGuid().ToString('N')+'6Z') -AsPlainText -Force
+$child=$null
+try{
+    $child=New-LocalUser -Name $name -Password $secret -Description 'Disposable GitHub-hosted Internet Cafe pilot'
+    $sid=$child.SID.Value
+    if($sid -cin @(Get-LocalGroupMember -SID 'S-1-5-32-544'|ForEach-Object {$_.SID.Value})){
+        throw 'Test account unexpectedly belongs to Administrators.'
+    }
+    if($sid -cnotin @(Get-LocalGroupMember -SID 'S-1-5-32-545'|ForEach-Object {$_.SID.Value})){
+        Add-LocalGroupMember -SID 'S-1-5-32-545' -Member $child
+    }
+    $acl=Get-Acl -LiteralPath $folder
+    $acl.SetAccessRuleProtection($true,$false)
+    foreach($adminSid in @('S-1-5-18','S-1-5-32-544')){
+        $acl.AddAccessRule([Security.AccessControl.FileSystemAccessRule]::new(
+            ([Security.Principal.SecurityIdentifier]::new($adminSid)),
+            [Security.AccessControl.FileSystemRights]::FullControl,'ContainerInherit,ObjectInherit','None','Allow'))
+    }
+    $acl.AddAccessRule([Security.AccessControl.FileSystemAccessRule]::new(
+        $child.SID,[Security.AccessControl.FileSystemRights]::ReadAndExecute,'ContainerInherit,ObjectInherit','None','Allow'))
+    Set-Acl -LiteralPath $folder -AclObject $acl
+    $ps=Join-Path ([Environment]::SystemDirectory) 'WindowsPowerShell\v1.0\powershell.exe'
+    $arg='-NoLogo -NoProfile -NonInteractive -STA -File "'+$childScript+'" -ExpectedSid '+$sid+' -FirstSource '+$FirstSource+' -FirstVersion '+$FirstVersion
+    if($Published){$arg+= ' -Published'}
+    if($Scenario -cne 'Setup'){$arg+= ' -Scenario '+ $Scenario+' -NextSource '+$NextSource+' -NextVersion '+$NextVersion}
+    $info=[Diagnostics.ProcessStartInfo]::new($ps,$arg)
+    $info.UserName=$name
+    $info.Domain=$env:COMPUTERNAME
+    $info.Password=$secret
+    $info.LoadUserProfile=$true
+    $info.WorkingDirectory=$folder
+    $info.UseShellExecute=$false
+    $info.CreateNoWindow=$true
+    $info.RedirectStandardOutput=$true
+    $info.RedirectStandardError=$true
+    # Windows builds the new profile environment for this logon; avoid
+    # passing the supervisor's workspace variables or any connector token.
+    $worker=[Diagnostics.Process]::Start($info)
+    if(-not $worker){throw 'Could not start the standard-user profile.'}
+    try{
+        $worker.BeginErrorReadLine()
+        $safe=[Collections.Generic.List[string]]::new()
+        $elapsed=[Diagnostics.Stopwatch]::StartNew()
+        $line=$worker.StandardOutput.ReadLineAsync()
+        while($elapsed.Elapsed.TotalSeconds -lt 420){
+            if(-not $line.Wait(250)){
+                if($worker.HasExited){break}
+                continue
+            }
+            if($null -eq $line.Result){break}
+            if($line.Result -cmatch '^(?:PHASE|PASS|FAIL): [A-Za-z0-9 .,:()_-]{1,130}$'){
+                if($safe.Count -ge 30){throw 'Unexpected excess standard-user fixture output.'}
+                $safe.Add($line.Result)
+                Write-Host $line.Result
+            }
+            $line=$worker.StandardOutput.ReadLineAsync()
+        }
+        if(-not $worker.HasExited -and -not $worker.WaitForExit(1000)){throw 'Standard-user setup timed out.'}
+        if($worker.ExitCode -ne 0 -or $safe -cnotcontains 'PASS: genuine Core setup, current-user Cafe shortcut and real managed Cafe window.'){
+            throw 'Standard-user test failed or did not report the required observation.'
+        }
+        $extraReceipt=if($Scenario -ceq 'Update'){'PASS: genuine newer Core UI launched and confirmed with prior verified version retained.'}
+            elseif($Scenario -ceq 'Rollback'){'PASS: genuine next Core failed its Windows launch and the prior verified UI reopened without retry.'}
+            else{$null}
+        if($extraReceipt -and $safe -cnotcontains $extraReceipt){throw 'Missing required genuine two-version observation.'}
+    }finally{
+        if(-not $worker.HasExited){$worker.Kill();$null=$worker.WaitForExit(3000)}
+        $worker.Dispose()
+    }
+    if(@(Get-ScheduledTask|Where-Object {$_.TaskName -cin $protectedTasks}).Count){throw 'Core setup unexpectedly created a Home task.'}
+}finally{
+    if($child){Remove-LocalUser -SID $child.SID}
+    $secret.Dispose()
+    # Disposable hosted VM owns the scratch files, process profile and ACL.
+}
