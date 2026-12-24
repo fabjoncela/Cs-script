@@ -335,6 +335,7 @@ public static class CafeTimingTrace {
     private static long nextId;
     private static long dashboardReadyTicks = -1;
     private static long startupCompleteTicks = -1;
+    private static volatile bool profileDone,updateDone;
 
     public static long Start(string type, string name, string uri) {
         return Start(type, name, uri, "Later");
@@ -382,8 +383,9 @@ public static class CafeTimingTrace {
         Interlocked.CompareExchange(ref dashboardReadyTicks, Clock.ElapsedTicks, -1);
     }
 
-    public static void MarkStartupComplete() {
-        Interlocked.CompareExchange(ref startupCompleteTicks, Clock.ElapsedTicks, -1);
+    public static void MarkStartupPart(bool profile) {
+        if(profile)profileDone=true;else updateDone=true;
+        if(profileDone&&updateDone) Interlocked.CompareExchange(ref startupCompleteTicks,Clock.ElapsedTicks,-1);
     }
 
     public static double? DashboardReadyMs {
@@ -5029,16 +5031,16 @@ function Check-CafeLauncherUpdates {
 
 function Start-CafeLauncherUpdateCheckAsync {
     if($env:CAFE_MANAGED_LAUNCH -ceq '1' -or $env:CAFE_SHARED_VERIFIED_PAYLOAD -ceq '1'){
-        [CafeTimingTrace]::MarkStartupComplete()
+        Complete-CafeStartupPart $false
         return
     }
     if($script:CafeLauncherTestMode){
         Write-Log 'Automatic launcher update check skipped in TEST BUILD mode.' 'INFO'
-        [CafeTimingTrace]::MarkStartupComplete()
+        Complete-CafeStartupPart $false
         return
     }
     if ([string]::IsNullOrWhiteSpace([string]$env:CAFE_SCRIPT)) {
-        [CafeTimingTrace]::MarkStartupComplete()
+        Complete-CafeStartupPart $false
         return
     }
     if ($script:CafeLauncherUpdateWorker -and $script:CafeLauncherUpdateWorker.IsBusy) { return }
@@ -5051,7 +5053,7 @@ function Start-CafeLauncherUpdateCheckAsync {
         $worker.Add_RunWorkerCompleted({
             $completedWorker=$script:CafeLauncherUpdateWorker
             $script:CafeLauncherUpdateWorker=$null
-            if (-not $completedWorker) { return }
+            if (-not $completedWorker) { Complete-CafeStartupPart $false;return }
             try {
                 if($form -and $form.IsDisposed){return}
                 Update-CafeGitHubRateLimitFromHeaders -Headers @{
@@ -5076,6 +5078,7 @@ function Start-CafeLauncherUpdateCheckAsync {
                 }
             } finally {
                 $completedWorker.Dispose()
+                Complete-CafeStartupPart $false
             }
         })
         $worker.RunWorkerAsync()
@@ -5083,8 +5086,7 @@ function Start-CafeLauncherUpdateCheckAsync {
     } catch {
         Complete-CafeTimingOperation -Id $dispatchTiming -Outcome 'Failed'
         Write-Log ('Automatic launcher update check could not start: '+$_.Exception.Message) 'WARN'
-    } finally {
-        [CafeTimingTrace]::MarkStartupComplete()
+        Complete-CafeStartupPart $false
     }
 }
 
@@ -14487,6 +14489,7 @@ function Update-SelectedProfileCard {
                 'GitHubMirror' {$script:SelectedProfileHint.Text='Profile values verified from GitHub mirror.';break}
                 'LocalPending' {$script:SelectedProfileHint.Text='Showing local values; changes are pending sync.';break}
                 'LocalFallback' {$script:SelectedProfileHint.Text='Backend and mirror unavailable; showing local values.';break}
+                'Checking' {$script:SelectedProfileHint.Text='Checking profile; local values shown.';break}
                 default {$script:SelectedProfileHint.Text='Profile values have not been refreshed from the backend yet.'}
             }
         }
@@ -15089,7 +15092,7 @@ $script:FaceitRuntimeButton.Add_Click({
         [void][System.Windows.Forms.MessageBox]::Show('Portable AutoHotkey setup failed. Check the network and official checksum source, then retry.','CafeLauncher FACEIT','OK','Warning')
     }
 })
-Update-FaceitSettingsPanel
+$tabs.Add_Selecting({param($s,$e)if($e.TabPage -eq $script:FaceitSettingsTab){$e.Cancel=$true;try{Update-FaceitSettingsPanel;$e.Cancel=$false}catch{Write-Log 'Settings check failed.' 'WARN'}}})
 $dashGrid=New-Object System.Windows.Forms.TableLayoutPanel
 $dashGrid.Dock='Fill'
 $dashGrid.BackColor=$script:DashboardPalette.Background
@@ -15379,7 +15382,7 @@ function Show-CafeStartupApiTimings {
             $total=[CafeTimingTrace]::StartupElapsedMs
             $readyText=if($null -eq $ready){'pending'}else{([double]$ready).ToString('N1')+' ms'}
             $state=if([CafeTimingTrace]::StartupIsComplete){'complete'}else{'in progress'}
-            $header.Text=('Dashboard ready: '+$readyText+'    |    Total startup: '+([double]$total).ToString('N1')+' ms ('+$state+')    |    App-observed wait time; overlapping requests are shown individually. Latest 500 operations.')
+            $header.Text=('First dashboard paint: '+$readyText+'    |    Startup checks: '+([double]$total).ToString('N1')+' ms ('+$state+')    |    App-observed wait time; overlapping requests are shown individually. Latest 500 operations.')
         }finally{$list.EndUpdate()}
     }.GetNewClosure()
     $refresh.Add_Click($loadRows)
@@ -15686,10 +15689,11 @@ $sendLogs.Add_Click({
 })
 Complete-CafeTimingOperation -Id $script:DashboardLogControlsTimingId -Outcome 'Success'
 Write-Log ('CafeLauncher dashboard ready. Log file: '+$script:LogPath)
+$script:ProfileRefreshStatus['FabMode']='Checking'
 Update-SelectedProfileCard -Name 'FabMode'
 function Start-CafeInitialProfileRefresh {
     $script:InitialProfileRefreshTimingId=Start-CafeTimingOperation -Type 'Local' -Name 'Initial selected profile refresh' -Group Startup
-    if($script:PendingSync['FabMode']){Set-CafeCloudReadSourceDisplay LocalPending;Complete-CafeTimingOperation $script:InitialProfileRefreshTimingId;return}
+    if($script:PendingSync['FabMode']){Set-CafeCloudReadSourceDisplay LocalPending;Complete-CafeTimingOperation $script:InitialProfileRefreshTimingId;Complete-CafeStartupPart $true;return}
     $script:StartupProfileToken=Get-CafeStartupProfileToken
     $script:StartupProfileInvalid=$false
     try{
@@ -15708,7 +15712,7 @@ function Start-CafeInitialProfileRefresh {
         $script:StartupProfileTimer.Interval=100
         $script:StartupProfileTimer.Add_Tick({Complete-CafeInitialProfileRefresh})
         $script:StartupProfileTimer.Start()
-    }catch{if(Get-Variable StartupProfileJob -Scope Script -ErrorAction SilentlyContinue){Remove-Job $script:StartupProfileJob -Force;Remove-Variable StartupProfileJob -Scope Script};Set-CafeCloudReadSourceDisplay LocalFallback;Complete-CafeTimingOperation $script:InitialProfileRefreshTimingId Failed}
+    }catch{if(Get-Variable StartupProfileJob -Scope Script -ErrorAction SilentlyContinue){Remove-Job $script:StartupProfileJob -Force;Remove-Variable StartupProfileJob -Scope Script};$script:ProfileRefreshStatus['FabMode']='LocalFallback';Set-CafeCloudReadSourceDisplay LocalFallback;Complete-CafeTimingOperation $script:InitialProfileRefreshTimingId Failed;Complete-CafeStartupPart $true}
 }
 function Complete-CafeInitialProfileRefresh {
     if($script:StartupProfileJob.State -notin @('Completed','Failed','Stopped') -or -not $form.Enabled){return}
@@ -15725,12 +15729,17 @@ function Complete-CafeInitialProfileRefresh {
     }catch{
         if(-not $script:StartupProfileInvalid){$script:ProfileRefreshStatus['FabMode']='LocalFallback';Set-CafeCloudReadSourceDisplay LocalFallback;Update-SelectedProfileCard -Name 'FabMode'}
         Complete-CafeTimingOperation $script:InitialProfileRefreshTimingId Failed
-    }finally{Remove-Job $script:StartupProfileJob -Force;Remove-Variable StartupProfileJob -Scope Script}
+    }finally{Remove-Job $script:StartupProfileJob -Force;Remove-Variable StartupProfileJob -Scope Script;Complete-CafeStartupPart $true}
 }
 $script:DashboardFinalizationTimingId=Start-CafeTimingOperation -Type 'Local' -Name 'Dashboard finalization' -Group Startup
-$footer=New-CafeLabel -Text '  CAFE LAUNCHER | production dashboard | %TEMP%\CafeLauncher.log' -FontSize 9
+$footer=New-CafeLabel -Text '  CAFE | Checking profile and updates...' -FontSize 9
 $footer.ForeColor=$script:DashboardPalette.Muted
 $root.Controls.Add($footer,0,3)
+function Complete-CafeStartupPart([bool]$Profile){
+    if($Profile -and $script:ProfileRefreshStatus['FabMode'] -eq 'Checking'){$script:ProfileRefreshStatus['FabMode']='';if($script:SelectedProfile -eq 'FabMode'){Update-SelectedProfileCard 'FabMode'}}
+    [CafeTimingTrace]::MarkStartupPart($Profile)
+    if([CafeTimingTrace]::StartupIsComplete -and $footer -and -not $footer.IsDisposed){$footer.Text='  CAFE | Checks finished | %TEMP%\CafeLauncher.log'}
+}
 
 $form.Add_FormClosed({
     if(Get-Variable StartupProfileJob -Scope Script -ErrorAction SilentlyContinue){$script:StartupProfileTimer.Stop();$script:StartupProfileTimer.Dispose();Remove-Job $script:StartupProfileJob -Force}
@@ -15762,11 +15771,10 @@ $startupTimer.Add_Tick({
     Start-CafeInitialProfileRefresh
     Start-CafeLauncherUpdateCheckAsync
 })
+$form.Add_Paint({if($null -eq [CafeTimingTrace]::DashboardReadyMs){[CafeTimingTrace]::MarkDashboardReady();$startupTimer.Start()}})
 $form.Add_Shown({
     Complete-CafeTimingOperation -Id $script:CafeLauncherInitializationTimingId -Outcome 'Success'
-    [CafeTimingTrace]::MarkDashboardReady()
     Complete-CafeTimingOperation -Id $script:DashboardConstructionTimingId -Outcome 'Success'
-    $startupTimer.Start()
     $script:BackendRetryTimer.Start()
 })
 Complete-CafeTimingOperation -Id $script:DashboardFinalizationTimingId -Outcome 'Success'
