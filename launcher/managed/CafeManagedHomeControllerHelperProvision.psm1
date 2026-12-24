@@ -601,4 +601,28 @@ function Complete-CafeConfirmedControllerHelperBinding([string]$Root,[IO.FileStr
     }catch{return 'HelperBindingRecoveryRequired'}
     finally{if($oldImage){$oldImage.Dispose()}}
 }
+# Background proof-only review for a post-confirm helper migration; the
+# held original route lock belongs to the parent verified controller.
+function Find-CafeScheduledControllerMigrationReview($Policy){
+    $held=$null;$retain=$false
+    try{
+        $core=$script:Core
+        $unchanged={
+            try{
+                foreach($path in $Policy.Paths.Keys){
+                    if((& $core {param($p) Get-CafeManagedSHA (Read-CafeManagedBytes $p 64KB)} $path) -cne $Policy.Paths[$path]){return $false}
+                }
+                return $true
+            }catch{return $false}
+        }.GetNewClosure()
+        if(-not (& $unchanged)){return}
+        $view=@{Status='BootRuntimeVerifiedHeld';ControllerReview=$false;UpdateTrial=$null;Record=$Policy.Trust;
+            HandoffLock=$Policy.Lock;StillOwnsRoute=$unchanged}
+        $held=Open-CafeCurrentControllerHelperProof $Policy.Root $Policy.Lock $view $Policy.Pair $Policy.Current.Version $Policy.Current.SourceSha
+        if($held -is [string] -or -not $held -or $held.Status -cne 'CurrentControllerHelperProofVerifiedHeld' -or -not (& $unchanged)){return}
+        $held|Add-Member NoteProperty VerifiedUtc ([DateTime]::UtcNow.Ticks)
+        $retain=$true
+        return @{Status='ControllerHelperMigrationVerified';Current=$Policy.Current;Review=$held}
+    }finally{if($held -and $held -isnot [string] -and -not $retain){$held.Dispose()}}
+}
 Export-ModuleMember -Function @()

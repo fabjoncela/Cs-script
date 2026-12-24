@@ -128,6 +128,8 @@ try{
     $null=[IO.Directory]::CreateDirectory($center)
     [IO.File]::WriteAllText((Join-Path $center 'home-control.v1'),'inert binding fixture')
     if(& $signIn {param($r) Test-CafeControllerAutoPreservesControlCenter $r} $root){throw 'Existing Control Center binding accepted automatic controller rebind.'}
+    $badMigration=@{Root=$root;Paths=@{(Join-Path $root 'entry\CafeManagedUpdateHost.exe')=('0'*64)}}
+    if(& $mod {param($p) Find-CafeScheduledControllerMigrationReview $p} $badMigration){throw 'Changed protected digest admitted background migration proof.'}
     # FileStreams transferred through an actual asynchronous PowerShell
     # worker remain valid and read-held after worker disposal.
     $worker=[PowerShell]::Create()

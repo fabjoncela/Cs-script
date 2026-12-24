@@ -580,3 +580,18 @@ supplier, ordinary quit, existing Control Center refusal, real cross-runspace
 held proof stream retention, tray fence/ACK and retained startup tests passed.
 Operational marker still absent, no real helper activated. Post-confirm
 migration scheduler and genuine native task end-to-end remain release gates.
+
+Post-confirm migration scheduling integration (rebased main 40bfaab):
+existing scheduled idle worker distinguishes ordinary controller discovery
+from an exact old-binding/new-selected migration. It prepares the retained
+current proof inventory only from exact archived confirmed attempt or
+existing protected migration journal, rechecks protected digests and
+independently verifies current installed controller and next helper in
+the same background worker. The distinct typed held migration offer is
+delivered through tray idle fences; supplier checks same owner/pair/route,
+startup Enabled, consent, Starter, Control Center and CS2, then performs
+journaled helper migration; no helper launch, task start or tray exit.
+Retained native startup and review helper tests pass; changed protected
+digest blocks migration proof before verification. First independent
+bootstrap and genuine operational helper native task trial are still
+unimplemented release gates. No installed state or operational marker.

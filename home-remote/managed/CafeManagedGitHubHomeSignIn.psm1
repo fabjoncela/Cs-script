@@ -1193,6 +1193,43 @@ function Test-CafeControllerAutoPreservesControlCenter([string]$Root){
         return (-not [IO.File]::Exists($binding))
     }catch{return $false}
 }
+# Scheduled post-confirm provisioning. Staging copies only the exact
+# archived candidate inventory; actual canonical helper replacement is
+# later delivered through the verified tray's idle transition.
+function Get-CafeControllerMigrationIdlePolicy($Boot){
+    try{
+        if($Boot.Status -cne 'BootRuntimeVerifiedHeld' -or $Boot.ControllerReview -or $Boot.UpdateTrial -or
+           -not (& $Boot.StillOwnsRoute) -or (Get-CafeHomeStartupPreferenceFromBoot $Boot Read) -cne 'Enabled'){return}
+        $root=[IO.Path]::GetDirectoryName($Boot.HandoffLock.Name)
+        $ctx=@{Root=$root}
+        $pair=(Get-CafeGitHubHomeDesktopPair $ctx).PairTag
+        if(-not(Test-CafeLocalControllerConsentReceipt $ctx $Boot.Record.owner $pair) -or
+           -not(Test-CafeControllerReplacementPreservesStarter $root $Boot.Record.owner) -or
+           -not(Test-CafeControllerAutoPreservesControlCenter $root)){return}
+        $provision=Import-Module (Join-Path $PSScriptRoot '../../launcher/managed/CafeManagedHomeControllerHelperProvision.psm1') -PassThru -DisableNameChecking
+        $stateModule=Import-Module (Join-Path $PSScriptRoot '../../launcher/managed/CafeManagedHomeControllerAutoState.psm1') -PassThru -DisableNameChecking
+        $current=& $stateModule {param($r,$l) Read-CafeControllerAutoSelection $r $l} $root $Boot.HandoffLock
+        if($current.Pending -or $current.Digest -cne $Boot.Record.controller -or $current.Owner -cne $Boot.Record.owner -or $current.Pair -cne $pair){return}
+        $bindingPath=Join-Path $root 'github-home-controller-helper-binding.v1'
+        $binding=& $stateModule {param($r,$p) Read-CafeControllerAutoRecord $r $p HelperBinding} $root $bindingPath
+        $journal=Join-Path $root 'github-home-controller-helper-migration.v1'
+        & $script:Core {param($p) Assert-CafeManagedPath $p -MayBeMissing} $journal
+        if($binding.ControllerSha -ceq $current.Digest -and -not [IO.File]::Exists($journal)){return}
+        $gate={return (& $Boot.StillOwnsRoute)}
+        if(-not [IO.File]::Exists($journal)){
+            $staged=& $provision {param($r,$l,$b,$g) Copy-CafeConfirmedControllerHelperProofInventory $r $l $b $g} $root $Boot.HandoffLock $Boot $gate
+            if($staged -cne 'CurrentHelperProofInventoryRetained'){return}
+        }
+        $paths=@{}
+        foreach($path in @((Join-Path $root 'github-home-controller-selection.v1'),$bindingPath,
+            (Join-Path ([IO.Path]::GetDirectoryName($root)) 'HomeRemote\Device.json'),
+            (Join-Path $root 'github-home-controller-maintenance-consent.v1'))){
+            $paths[$path]=& $script:Core {param($p) Get-CafeManagedSHA (Read-CafeManagedBytes $p 64KB)} $path
+        }
+        return @{Root=$root;Current=$current;Pair=$pair;Paths=$paths;Trust=$Boot.Record;Lock=$Boot.HandoffLock;
+            Module=(Join-Path $PSScriptRoot '../../launcher/managed/CafeManagedHomeControllerHelperProvision.psm1');Migration=$true}
+    }catch{return}
+}
 function Get-CafeControllerIdleMonitorPolicy($Boot){
     try{
         if($Boot.Status -cne 'BootRuntimeVerifiedHeld' -or $Boot.ControllerReview -or $Boot.UpdateTrial -or
@@ -1285,13 +1322,17 @@ if($starter){
 }
 if($controller){
     $controllerModule=Import-Module $controller.Module -DisableNameChecking -PassThru
-    $found=& $controllerModule {param($p) Find-CafeScheduledControllerReview $p} $controller
+    $found=& $controllerModule {
+        param($p)
+        if($p.ContainsKey('Migration') -and $p.Migration){Find-CafeScheduledControllerMigrationReview $p}else{Find-CafeScheduledControllerReview $p}
+    } $controller
     if($found){return $found}
 }
 '@
     $record=$Boot.Record
     $starterPolicy=$ExecutionContext.InvokeCommand.GetCommand('Get-CafeStarterIdleMonitorPolicy',[Management.Automation.CommandTypes]::Function)
     $controllerPolicy=$ExecutionContext.InvokeCommand.GetCommand('Get-CafeControllerIdleMonitorPolicy',[Management.Automation.CommandTypes]::Function)
+    $migrationPolicy=$ExecutionContext.InvokeCommand.GetCommand('Get-CafeControllerMigrationIdlePolicy',[Management.Automation.CommandTypes]::Function)
     $poll={
         try{
             if(-not $Boot.HandoffLock.CanWrite){return $false}
@@ -1304,7 +1345,7 @@ if($controller){
                         $monitor.Offered=[string]$captured[0]
                     }
                     if(-not $monitor.Worker.HadErrors -and $captured.Count -eq 1 -and $captured[0] -is [hashtable] -and
-                       $captured[0].Status -ceq 'ControllerCandidateProofVerifiedNotActivated'){
+                       $captured[0].Status -cin @('ControllerCandidateProofVerifiedNotActivated','ControllerHelperMigrationVerified')){
                         if($monitor.ControllerOffer){$monitor.ControllerOffer.Review.Dispose()}
                         $monitor.ControllerOffer=$captured[0]
                     }
@@ -1342,7 +1383,7 @@ if($controller){
             $monitor.Worker=[PowerShell]::Create()
             # An early manual Cafe check does not accelerate the separate Starter schedule.
             $starter=if($disposition -ceq 'Scheduled'){& $starterPolicy $Boot}else{$null}
-            $controller=if($disposition -ceq 'Scheduled'){& $controllerPolicy $Boot}else{$null}
+            $controller=if($disposition -ceq 'Scheduled'){$p=& $controllerPolicy $Boot;if($p){$p}else{& $migrationPolicy $Boot}}else{$null}
             $null=$monitor.Worker.AddScript($entry).AddArgument($runtime).AddArgument($policy).AddArgument($starter).AddArgument($controller)
             $monitor.Manual=($disposition -ceq 'Manual')
             $monitor.Pending=$monitor.Worker.BeginInvoke()
@@ -1359,7 +1400,7 @@ if($controller){
                     if($monitor.Pending -and -not $monitor.Pending.IsCompleted){$monitor.Worker.Stop()}
                     elseif($monitor.Pending){
                         foreach($result in @($monitor.Worker.EndInvoke($monitor.Pending))){
-                            if($result -is [hashtable] -and $result.Status -ceq 'ControllerCandidateProofVerifiedNotActivated' -and $result.Review){$result.Review.Dispose()}
+                            if($result -is [hashtable] -and $result.Status -cin @('ControllerCandidateProofVerifiedNotActivated','ControllerHelperMigrationVerified') -and $result.Review){$result.Review.Dispose()}
                         }
                     }
                 }catch{}
@@ -2061,6 +2102,17 @@ function New-CafeControllerIdleMaintenanceSupplier($Boot,$Monitor){
             }
             if($state.Consumed){return}
             $offer=& $Monitor.ControllerOffer
+            if($offer -and $offer.Status -ceq 'ControllerHelperMigrationVerified'){
+                $state.Consumed=$true
+                $pair=$offer.Current.Pair
+                $p=@{Owner=$Boot.Record.owner;Version=$Boot.Record.version;Controller=$Boot.Record.controller;Legacy=$Boot.Record.legacy}
+                $route=(& $routeGetter (& $journalContext) $p).after
+                $gate={return (& $getGate $pair $route)}.GetNewClosure()
+                if((& $gate) -and ([DateTime]::UtcNow.Ticks-$offer.Review.VerifiedUtc) -le [TimeSpan]::FromMinutes(5).Ticks){
+                    $null=& $provision {param($r,$l,$b,$v,$g) Complete-CafeConfirmedControllerHelperBinding $r $l $b $v $g} $root $Boot.HandoffLock $Boot $offer.Review $gate
+                }
+                return
+            }
             if(-not $offer -or $offer.Status -cne 'ControllerCandidateProofVerifiedNotActivated' -or
                $offer.Review.Status -cne 'ControllerMaintenanceInputsVerifiedHeldNotActivated' -or
                ([DateTime]::UtcNow.Ticks-$offer.Review.VerifiedUtc) -gt [TimeSpan]::FromMinutes(5).Ticks){return}
