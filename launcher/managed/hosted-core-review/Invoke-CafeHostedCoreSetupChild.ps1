@@ -180,9 +180,15 @@ public static class CafeHostedCoreUiFixture {
                     # Closing a new visible window is not itself proof that it
                     # finished. Require the original process to have exited,
                     # the exact same verified parent and a bounded clean exit.
-                    if($confirmed -and $outcome -and $firstProcess -and $firstProcess.HasExited -and $gui.CloseMainWindow()){
-                        if($gui.WaitForExit(10000) -and $gui.ExitCode -eq 0){return 'ObservedManualVerifiedCafeReopen'}
-                        return (Format-HostedObservation 'ManualReopenedWindowDidNotExit')
+                    if($confirmed -and $outcome -and $firstProcess -and $firstProcess.HasExited){
+                        # Get-Process does not retain an exit-code handle by
+                        # default in Windows PowerShell 5.1; acquire it while
+                        # this exact child is alive, before requesting close.
+                        $null=$gui.Handle
+                        if(-not $gui.CloseMainWindow()){continue}
+                        if(-not $gui.WaitForExit(10000)){return (Format-HostedObservation 'ManualReopenedWindowExitTimeout')}
+                        if($gui.ExitCode -ne 0){return (Format-HostedObservation 'ManualReopenedWindowExitUnconfirmed')}
+                        return 'ObservedManualVerifiedCafeReopen'
                     }
                     continue
                 }
@@ -330,13 +336,13 @@ try{
         # state marker by implicitly comparing an array to a scalar, and never
         # log arbitrary job output (which may contain paths/process metadata).
         $rows=@($observation)
-        $markers=@($rows|Where-Object {$_ -is [string] -and $_ -cmatch '^(?:(?:ObserverTimeout|ManualControlInvocationFailed|ManualReopenedWindowDidNotExit)-[01](?:-[01]){10}|CoreBootstrapErrorWindow|ObservedManualVerifiedCafeReopen|ObservedVerifiedCafeWindow)$'})
+        $markers=@($rows|Where-Object {$_ -is [string] -and $_ -cmatch '^(?:(?:ObserverTimeout|ManualControlInvocationFailed|ManualReopenedWindowExitTimeout|ManualReopenedWindowExitUnconfirmed)-[01](?:-[01]){10}|CoreBootstrapErrorWindow|ObservedManualVerifiedCafeReopen|ObservedVerifiedCafeWindow)$'})
         $observation=if($rows.Count -eq 1 -and $markers.Count -eq 1){[string]$markers[0]}else{$null}
         if($observation){Write-Host ('PHASE: observer '+$observation)}
         elseif($rows.Count -eq 0){Write-Host 'PHASE: observer returned no marker'}
         else{Write-Host 'PHASE: observer output missing or ambiguous'}
         if(-not $exited){
-            if($observation -cmatch '^(?:ObserverTimeout|ManualControlInvocationFailed|ManualReopenedWindowDidNotExit)-[01](?:-[01]){10}$'){$phase=$observation}
+            if($observation -cmatch '^(?:ObserverTimeout|ManualControlInvocationFailed|ManualReopenedWindowExitTimeout|ManualReopenedWindowExitUnconfirmed)-[01](?:-[01]){10}$'){$phase=$observation}
             elseif($observation -ceq 'ObservedManualVerifiedCafeReopen'){$phase='manual UI reopened and was closed but managed parent did not exit'}
             else{$phase='desktop timeout after observer '+$watch.State}
             throw 'Managed desktop did not finish.'
@@ -349,7 +355,7 @@ try{
         elseif(-not $observation){$phase='no managed UI was observed'}
         $wanted=if($Scenario -ceq 'Manual'){'ObservedManualVerifiedCafeReopen'}else{'ObservedVerifiedCafeWindow'}
         if(($proc -and $proc.ExitCode -ne 0) -or $observation -cne $wanted){
-            if($observation -cmatch '^(?:ObserverTimeout|ManualControlInvocationFailed|ManualReopenedWindowDidNotExit)-[01](?:-[01]){10}$'){$phase=$observation}
+            if($observation -cmatch '^(?:ObserverTimeout|ManualControlInvocationFailed|ManualReopenedWindowExitTimeout|ManualReopenedWindowExitUnconfirmed)-[01](?:-[01]){10}$'){$phase=$observation}
             throw 'Real verified Cafe window could not be confirmed.'
         }
     }finally{
