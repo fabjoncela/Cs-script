@@ -71,7 +71,18 @@ def verify(r):
     require(run["head_sha"] == r["source"] and run["head_branch"] == starter_tag and run["event"] == "workflow_dispatch" and run["run_attempt"] == r["runAttempt"] and run["status"] == "completed" and run["conclusion"] == "success" and run["path"].split("@", 1)[0] == WORKFLOW, "Unexpected exact build-only Starter run")
     jobs = api(f"repos/{REPO}/actions/runs/{r['runId']}/attempts/{r['runAttempt']}/jobs?per_page=100")
     require(jobs["total_count"] == len(jobs["jobs"]), "Incomplete build jobs")
-    for name, conclusion in (("fixtures", "success"), ("candidate", "success"), ("continue-routine", "skipped"), ("legacy-publish-refused", "skipped")):
+    # This retained historical baseline predates the newer workflow job names.
+    # Accept its old job inventory only for the independently documented exact
+    # build-only baseline (not arbitrary legacy runs or unrecognized jobs).
+    legacy = (r["version"], r["source"], r["runId"], r["runAttempt"], r["artifactId"], r["artifactSha256"]) == (
+        "2026.12.23.3", "a01fc4b92ea37dda5bf5324fbcc933d8219d64e5", 51301180534, 1, 17648364868,
+        "ea180caabe0479f257be5810951365e5a534f5fa254997bfa6612ef9db90c737")
+    if legacy:
+        expected_jobs = (("fixtures", "success"), ("candidate", "success"), ("publish", "skipped"))
+    else:
+        expected_jobs = (("fixtures", "success"), ("candidate", "success"), ("continue-routine", "skipped"), ("legacy-publish-refused", "skipped"))
+    require(len(jobs["jobs"]) == len(expected_jobs), "Unexpected build-only job inventory")
+    for name, conclusion in expected_jobs:
         found = [job for job in jobs["jobs"] if job["name"] == name]
         require(len(found) == 1 and found[0]["conclusion"] == conclusion, "Unexpected build-only job result")
     artifacts = api(f"repos/{REPO}/actions/runs/{r['runId']}/artifacts?per_page=100")
