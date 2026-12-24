@@ -21,6 +21,11 @@ foreach($source in @($prep,$supervisor)){
 foreach($pin in @('17796883122','17801700544','17800768833','0f91a3524706cd8dd4842ba269d972952683e5380dbf73c86330195e7a6e8cab','5c2561eca7f9788cc64936d823f42674c793ffabd41a345ef78dfad111881940')){
     if(-not $prep.Contains($pin)){throw 'Exact reviewed input pin missing.'}
 }
+# Native LocalAccounts bounds are enforced before account creation.
+$description=[regex]::Match($supervisor,"-Description '([^']+)'")
+$prefix=[regex]::Match($supervisor,'\$account=''([^'']+)''')
+if(-not $description.Success -or $description.Groups[1].Value.Length -gt 48){throw 'Fixture account description exceeds native Windows limit.'}
+if(-not $prefix.Success -or ($prefix.Groups[1].Value.Length + 8) -gt 20){throw 'Fixture account name exceeds native Windows limit.'}
 $native=[IO.File]::ReadAllText((Join-Path $PSScriptRoot 'Invoke-CafeCenterSameBytesNativeAcceptanceReview.ps1'))
 if(-not $native.Contains('ActualPairedAcceptance=$false;ActualOwnerConsent=$false;ProductionActivation=$false') -or -not $native.Contains('$form.AcceptButton=$no;$form.CancelButton=$no')){throw 'Fixture owner/activation boundary missing.'}
 'PASS: hosted exact native fixture source, explicit manual read-only workflow and disposable-only consent boundary. No external action or user account created.'
