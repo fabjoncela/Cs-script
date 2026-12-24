@@ -43,4 +43,28 @@ Invoke-Fixture $false
 Invoke-Fixture $true $true
 Invoke-Fixture $true $false $true
 Invoke-Fixture $true $false $false $true
+# The actual controller Desktop identity producer accepts only fresh matching
+# AgentStatus and the held capability marker; old runtime and stale PID cannot
+# acquire a listener identity from a loose record.
+$tmp=Join-Path ([IO.Path]::GetTempPath()) ('CafeSettingsIdentity-'+[guid]::NewGuid().ToString('N'))
+$managed=Join-Path $tmp 'Managed';$remote=Join-Path $tmp 'HomeRemote';$slotRoot=Join-Path $tmp 'Slot'
+foreach($d in @($managed,$remote,$slotRoot)){$null=[IO.Directory]::CreateDirectory($d)}
+$agent=Join-Path $slotRoot 'HomeRemote.ps1';$launcher=Join-Path $slotRoot 'cafe.bat';$status=Join-Path $remote 'AgentStatus.json'
+$agentHandle=$null;$launcherHandle=$null
+try{
+    [IO.File]::WriteAllText($launcher,'inert launcher')
+    [IO.File]::WriteAllText($agent,"# CAFE_GITHUB_MANAGED_HOME_TRAY_V1`n# CAFE_GITHUB_MANAGED_HOME_SETTINGS_HANDOFF_V1")
+    $agentHash=(Get-FileHash -LiteralPath $agent).Hash.ToLowerInvariant()
+    $agentHandle=[IO.FileStream]::new($agent,'Open','Read','Read');$launcherHandle=[IO.FileStream]::new($launcher,'Open','Read','Read')
+    $slot=[pscustomobject]@{Family='Home';Status='RetainedProofVerifiedHeld';Version='2026.12.24.18';SourceSha=('c'*40);AgentPath=$agent;LauncherPath=$launcher;Handles=@($agentHandle,$launcherHandle)}
+    $record=@{owner=$owner;controller=('a'*64)};$pairRecord=@{PairTag=('b'*64)};$ctx=@{Root=$managed}
+    $row=@{version=1;updated=[DateTime]::UtcNow.Ticks;pid=$PID;started=$started;packageBuild=$agentHash.Substring(0,12)}
+    [IO.File]::WriteAllText($status,($row|ConvertTo-Json -Compress))
+    $created=& $module {param($c,$r,$p,$s) Get-CafeHomeDesktopSettingsHandoff $c $r $p $s} $ctx $record $pairRecord $slot
+    if(-not $created -or $created.Name -cne (New-Facts ('a'*64)).Name){throw 'Fresh verified Desktop identity did not match listener.'}
+    $row.updated=[DateTime]::UtcNow.AddSeconds(-20).Ticks;[IO.File]::WriteAllText($status,($row|ConvertTo-Json -Compress))
+    if(& $module {param($c,$r,$p,$s) Get-CafeHomeDesktopSettingsHandoff $c $r $p $s} $ctx $record $pairRecord $slot){throw 'Stale Agent status authorized Settings.'}
+    $row.updated=[DateTime]::UtcNow.Ticks;$row.packageBuild='0'*12;[IO.File]::WriteAllText($status,($row|ConvertTo-Json -Compress))
+    if(& $module {param($c,$r,$p,$s) Get-CafeHomeDesktopSettingsHandoff $c $r $p $s} $ctx $record $pairRecord $slot){throw 'Mismatched runtime build authorized Settings.'}
+}finally{if($agentHandle){$agentHandle.Dispose()};if($launcherHandle){$launcherHandle.Dispose()};foreach($f in @($status,$agent,$launcher)){[IO.File]::Delete($f)};foreach($d in @($managed,$remote,$slotRoot,$tmp)){[IO.Directory]::Delete($d,$false)}}
 'PASS: real owner-pinned named pipe Settings handshake, local process/session check, rejected guard/wrong identity, one-shot no replay; no GUI, command or live tray changes.'
