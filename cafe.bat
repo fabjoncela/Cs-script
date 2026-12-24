@@ -3724,8 +3724,8 @@ function Get-CS2InstallFromManifest {
 }
 
 function Find-CS2ConfigFolder {
-    param([switch]$NoPrompt)
-    $roots = @(Get-SteamLibraryRoots)
+    param([switch]$NoPrompt,[string[]]$LibraryRoots)
+    $roots = if($PSBoundParameters.ContainsKey('LibraryRoots')){,@($LibraryRoots)}else{,@(Get-SteamLibraryRoots)}
     Write-Log "Searching $($roots.Count) Steam library location(s) for a validated CS2 app 730 install."
     $installs=New-Object 'System.Collections.Generic.List[object]'
     foreach ($root in $roots) {
@@ -4121,9 +4121,11 @@ function Get-CafeSteamPrimaryCandidates {
 # END SHARED STEAM PRIMARY LOOKUP
 
 function Get-SteamExecutable {
+    param([string[]]$LibraryRoots)
     $candidates=New-Object 'System.Collections.Generic.List[string]'
     foreach($candidate in @(Get-CafeSteamPrimaryCandidates)){$candidates.Add($candidate)}
-    foreach ($root in @(Get-SteamLibraryRoots)) { $candidates.Add((Join-Path $root 'steam.exe')) }
+    if(-not $PSBoundParameters.ContainsKey('LibraryRoots')){$LibraryRoots=@(Get-SteamLibraryRoots)}
+    foreach ($root in $LibraryRoots) { $candidates.Add((Join-Path $root 'steam.exe')) }
     return Find-App -Paths $candidates.ToArray()
 }
 
@@ -4147,10 +4149,10 @@ function Set-CafeStartupStatus {
 function Get-PCDiagnostics {
     param([switch]$AsObject)
     if($AsObject){
-        $steam=Get-SteamExecutable
         $roots=@(Get-SteamLibraryRoots)
+        $steam=Get-SteamExecutable -LibraryRoots $roots
         $cs2=$null
-        try{$cs2=Find-CS2ConfigFolder -NoPrompt}catch{}
+        try{$cs2=Find-CS2ConfigFolder -NoPrompt -LibraryRoots $roots}catch{}
         $cs2InstallPath=$null
         if($cs2){
             $cs2InstallPath=Split-Path -Parent (Split-Path -Parent (Split-Path -Parent ([string]$cs2)))
@@ -4212,11 +4214,11 @@ function Get-PCDiagnostics {
         $lines.Add("Mouse registry: speed=$($m.MouseSensitivity), acceleration=$($m.MouseSpeed), thresholds=$($m.MouseThreshold1)/$($m.MouseThreshold2)")
     } catch { $lines.Add('Mouse settings could not be read') }
     Set-CafeStartupStatus 'Finding Steam and CS2...'
-    $steam = Get-SteamExecutable
-    $lines.Add('Steam: ' + $(if ($steam) { $steam } else { 'not detected' }))
     $roots = @(Get-SteamLibraryRoots)
+    $steam = Get-SteamExecutable -LibraryRoots $roots
+    $lines.Add('Steam: ' + $(if ($steam) { $steam } else { 'not detected' }))
     $lines.Add('Steam libraries: ' + $(if ($roots.Count) { $roots -join '; ' } else { 'not detected' }))
-    $cs2 = Find-CS2ConfigFolder -NoPrompt
+    $cs2 = Find-CS2ConfigFolder -NoPrompt -LibraryRoots $roots
     $lines.Add('CS2 config: ' + $(if ($cs2) { $cs2 } else { 'not detected' }))
     Set-CafeStartupStatus 'Checking installed apps...'
     $faceit = Find-App -Paths @("$env:ProgramFiles\FACEIT AC\faceitclient.exe", "${env:ProgramFiles(x86)}\FACEIT AC\faceitclient.exe")
