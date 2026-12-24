@@ -3600,17 +3600,20 @@ function New-CafeHomeControllerRebindIdleGate($Context,$Route,[string]$Observed,
 }
 
 function Test-CafeControllerReplacementPreservesStarter([string]$Root,[string]$Owner){
-    # The enrolled Starter receipt and journals include the exact controller
-    # SHA. Until their own atomic rebind exists, preserve them and stop rather
-    # than installing a new controller which cannot authenticate them.
+    # Active and dormant first-enrollment Starter receipts include the exact
+    # controller SHA. Until an atomic rebind is reviewed, an interrupted,
+    # Off-but-not-retired or unknown modern Starter inventory must not be
+    # stranded by changing its controller. Empty/absent is not enrollment;
+    # previously completed retirements retain their authenticated history.
     $starterRoot=Join-Path $Root 'HomeStarter'
-    foreach($leaf in @('starter-enrollment.v1','starter-update-state.v1','starter-scoped.v1')){
-        $file=Join-Path $starterRoot $leaf
-        try{
-            & $script:Core {param($p) Assert-CafeManagedPath $p -MayBeMissing} $file
-            if([IO.File]::Exists($file)){return $false}
-        }catch{return $false}
-    }
+    try{
+        & $script:Core {param($p) Assert-CafeManagedPath $p -Directory -MayBeMissing} $starterRoot
+        if([IO.Directory]::Exists($starterRoot)){
+            $entries=[IO.Directory]::EnumerateFileSystemEntries($starterRoot).GetEnumerator()
+            try{if($entries.MoveNext()){return $false}}
+            finally{$entries.Dispose()}
+        }
+    }catch{return $false}
     if(-not $Owner){$Owner=[Security.Principal.WindowsIdentity]::GetCurrent().User.Value}
     $state=Import-Module (Join-Path $PSScriptRoot 'CafeManagedGitHubStarterReviewState.psm1') -PassThru -DisableNameChecking
     if(-not (& $state {param($r,$o) Test-CafeStarterRetirementHistory $r $o} $Root $Owner)){return $false}
