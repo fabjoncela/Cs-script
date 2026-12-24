@@ -1,5 +1,5 @@
 #Requires -Version 5.1
-param([switch]$RestoreFixture)
+param([switch]$RestoreFixture,[switch]$DeferralFixture)
 Set-StrictMode -Version Latest
 $ErrorActionPreference='Stop'
 $area=Join-Path ([IO.Path]::GetTempPath()) ('CafeAutoConfirmFixture-'+[guid]::NewGuid().ToString('N'))
@@ -50,6 +50,31 @@ try{
     } $root $lock $lease $owner $pair $old $new $routeDigest $previousState
     $stage=& $auto {param($r,$l,$p,$route) Use-CafeControllerAutoClaimForStage $r $l $p.Id $p.Owner $p.Pair $p.CurrentSha $route $p.CandidateVersion $p.CandidateSource $p.CandidateSha} $root $lock $plan $route
     if(-not $stage){throw 'Fixture exact Stage claim failed.'}
+    if($DeferralFixture){
+        $recorded=& $auto {param($r,$l,$p,$route)
+            New-CafeControllerAutoDeferredReceipt $r $l $p.Id $p.Owner $p.Pair $p.CurrentSha $route $p.CandidateVersion $p.CandidateSource $p.CandidateSha {$true}
+        } $root $lock $plan $route
+        if($recorded -cne 'AutoDeferralRecorded'){throw 'Exact deferred receipt fixture failed.'}
+        $context=@{Root=$root;File=$journal}
+        $controller=Import-Module (Join-Path (Split-Path (Split-Path $PSScriptRoot)) 'home-remote/managed/CafeManagedGitHubHomeSignIn.psm1') -Force -PassThru -DisableNameChecking
+        $trial=& $controller {param($c,$l,$r,$o,$owner) New-CafeControllerAutoDeferralTrial $c $l $r $o '2026.12.24.11' ('c'*40) {$true} $owner} $context $lock $route $old $owner
+        if(-not $trial){throw 'Exact deferred health trial unavailable.'}
+        $payload=Join-Path $root 'fixture-health.ps1'
+        [IO.File]::WriteAllText($payload,'param($t) & $t.Confirm ''2026.12.24.11'' (''c''*40) $t.Nonce ([DateTime]::UtcNow.Ticks) $PID')
+        if((& $trial.Confirm '2026.12.24.11' ('c'*40) ('a'*64) ([DateTime]::UtcNow.Ticks) $PID)){throw 'Wrong health nonce accepted.'}
+        if(-not (& $payload $trial) -or $trial.MaintenanceDiagnostic.AutoSelection -cne 'AutoDeferralCommitted'){throw ('Exact deferred health did not commit: '+$trial.MaintenanceDiagnostic.AutoSelection)}
+        $state=& $auto {param($r,$l) Read-CafeControllerAutoSelection $r $l} $root $lock
+        $claim=Join-Path $root 'github-home-controller-claim.v1'
+        $attempt=Join-Path $root ('github-home-controller-attempt-deferred-'+$plan.Id+'.v1')
+        if($state.Pending -or $state.Digest -cne $old -or $state.High -cne $plan.CandidateVersion -or [IO.File]::Exists($claim) -or
+           -not [IO.File]::Exists($attempt) -or (& $payload $trial)){throw 'Wrong deferred state or replay.'}
+        [IO.File]::Move($attempt,$claim)
+        $again=& $controller {param($c,$l,$r,$o,$owner) New-CafeControllerAutoDeferralTrial $c $l $r $o '2026.12.24.11' ('c'*40) {$true} $owner} $context $lock $route $old $owner
+        if(-not $again -or -not (& $payload $again) -or $again.MaintenanceDiagnostic.AutoSelection -cne 'AutoDeferralCommitted' -or
+           [IO.File]::Exists($claim) -or -not [IO.File]::Exists($attempt)){throw 'Exact interrupted deferral archival not recovered.'}
+        'PASS: exact independent file callback confirms retained old runtime following no-mutation deferral; wrong nonce/replay rejected, no floor reset, interrupted claim archive recovered. No task.'
+        return
+    }
     $lease.Dispose();$lease=$null
     $items=@(for($i=0;$i -lt $targets.Count;$i++){
         $bytes=[IO.File]::ReadAllBytes($targets[$i])

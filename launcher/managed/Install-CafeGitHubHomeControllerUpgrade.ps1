@@ -52,7 +52,7 @@ if($Operation -cin @('Stage','StageAndCheck')){
         if($proof -is [string] -or $proof.Status -cne 'HomeControllerProofVerified'){return 'ControllerNotVerified'}
     }catch{return 'ControllerNotVerified'}
 }
-Import-Module (Join-Path $PSScriptRoot '../../home-remote/managed/CafeManagedGitHubHomeSignIn.psm1') -DisableNameChecking
+$signInModule=Import-Module (Join-Path $PSScriptRoot '../../home-remote/managed/CafeManagedGitHubHomeSignIn.psm1') -DisableNameChecking -PassThru
 $argsForRebind=@{Operation=$Operation;PairedUserSid=$PairedUserSid;BaselineVersion=$BaselineVersion;BaselineSource=$BaselineSource
     PreviousControllerSha256=$PreviousControllerSha256;ApprovedLegacyArgumentsSha256=$ApprovedLegacyArgumentsSha256}
 if($proof){
@@ -109,6 +109,7 @@ try{
     }
 }catch{return 'ControllerMaintenanceSnapshotUnavailable'}
 $pendingBarrier=Join-Path $root 'github-home-handoff.pending'
+$tracking=@{StartedAt=[long]0;PriorRun=$null;RunningSeen=$false;StartError=$false;Deferred=$false}
 $canRestartUnchanged={
     # Until the native automatic adapter can re-authenticate unchanged
     # claim/route/pair after a deferral, fail closed rather than restart an
@@ -126,10 +127,45 @@ $canRestartUnchanged={
             if($item.PSIsContainer -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) -or
                (Get-FileHash -LiteralPath $p -Algorithm SHA256).Hash -cne $beforeHashes[$p]){return $false}
         }
+        if($AutomaticMaintenanceClaimId){
+            # Only a genuinely claimed maintenance-specific ACK can issue
+            # a no-mutation receipt. Ordinary Quit/Off never reaches here.
+            # Reopen the exact current committed boot and route under lock.
+            $boot=Open-CafeCommittedGitHubHomeAtSignIn -PairedUserSid $PairedUserSid -AuthenticatedControllerSha256 $PreviousControllerSha256 -InspectOnly
+            if($boot -is [string]){return $false}
+            try{
+                $result=& $signInModule {
+                    param($b,$id,$p,$hashes)
+                    $ctx=@{Root=[IO.Path]::GetDirectoryName($b.HandoffLock.Name)}
+                    $pair=(Get-CafeGitHubHomeDesktopPair $ctx).PairTag
+                    if($b.Status -cne 'BootRuntimeVerifiedHeld' -or $b.ControllerReview -or $b.UpdateTrial -or
+                       (Get-CafeHomeStartupPreferenceFromBoot $b Read) -cne 'Enabled' -or
+                       -not(Test-CafeLocalControllerConsentReceipt $ctx $b.Record.owner $pair) -or
+                       -not(Test-CafeControllerReplacementPreservesStarter $ctx.Root $b.Record.owner) -or
+                       -not(Test-CafeManagedCS2Idle) -or -not(Test-CafeGitHubHomeDesktopFree $ctx.Root)){return $false}
+                    $policy=@{Owner=$b.Record.owner;Version=$b.Record.version;Controller=$b.Record.controller;Legacy=$b.Record.legacy}
+                    $route=(Read-CafeHomeSignInJournal (Get-CafeHomeSignInJournalContext) $policy).after
+                    $state=Import-Module (Join-Path $PSScriptRoot '../../launcher/managed/CafeManagedHomeControllerAutoState.psm1') -PassThru -DisableNameChecking
+                    $preference=Get-Command Get-CafeHomeStartupPreferenceFromBoot -CommandType Function
+                    $unchanged={
+                        if(-not (& $b.StillOwnsRoute) -or (& $preference $b Read) -cne 'Enabled'){return $false}
+                        foreach($path in $hashes.Keys){
+                            if((Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash -cne $hashes[$path]){return $false}
+                        }
+                        return $true
+                    }.GetNewClosure()
+                    $result=& $state {param($r,$l,$id,$o,$pair,$prev,$route,$p,$g)
+                        New-CafeControllerAutoDeferredReceipt $r $l $id $o $pair $prev $route $p.Version $p.SourceSha $p.ControllerSha256 $g
+                    } $ctx.Root $b.HandoffLock $id $b.Record.owner $pair $b.Record.controller $route $p $unchanged
+                    return ($result -ceq 'AutoDeferralRecorded')
+                } $boot $AutomaticMaintenanceClaimId $proof $beforeHashes
+                if($result -is [bool] -and $result){$tracking.Deferred=$true;return $true}
+                return $false
+            }finally{$boot.Dispose()}
+        }
         return $true
     }catch{return $false}
 }.GetNewClosure()
-$tracking=@{StartedAt=[long]0;PriorRun=$null;RunningSeen=$false;StartError=$false}
 $rebind=Get-Command Invoke-CafePublishedHomeControllerRebind -CommandType Function
 $stage={
     if($UseLocalMaintenanceConsent -and -not (Test-CafeLocalControllerMaintenanceConsent -PairedUserSid $PairedUserSid -AuthenticatedControllerSha256 $PreviousControllerSha256)){return 'LocalMaintenanceConsentRequired'}
@@ -147,6 +183,28 @@ $start={
         $t=& $checkTask
         if($t.State -ne 'Ready' -or (Get-Process -Name cs2,CafeManagedUpdateHost -ErrorAction SilentlyContinue) -or
            (Get-FileHash -LiteralPath $entry).Hash.ToLowerInvariant() -cne $wanted){return $false}
+        if($AutomaticMaintenanceClaimId -and $which -ceq 'Previous' -and (Get-CafeCommittedGitHubHomeStartupPreference -PairedUserSid $PairedUserSid -AuthenticatedControllerSha256 $wanted) -cne 'Enabled'){return $false}
+        if($tracking.Deferred){
+            $boot=Open-CafeCommittedGitHubHomeAtSignIn -PairedUserSid $PairedUserSid -AuthenticatedControllerSha256 $wanted -InspectOnly
+            if($boot -is [string]){return $false}
+            try{
+                $ok=& $signInModule {
+                    param($b,$id)
+                    $ctx=@{Root=[IO.Path]::GetDirectoryName($b.HandoffLock.Name)}
+                    $pair=(Get-CafeGitHubHomeDesktopPair $ctx).PairTag
+                    if((Get-CafeHomeStartupPreferenceFromBoot $b Read) -cne 'Enabled' -or
+                       -not(Test-CafeLocalControllerConsentReceipt $ctx $b.Record.owner $pair) -or
+                       -not(Test-CafeControllerReplacementPreservesStarter $ctx.Root $b.Record.owner) -or
+                       -not(Test-CafeManagedCS2Idle) -or -not(Test-CafeGitHubHomeDesktopFree $ctx.Root)){return $false}
+                    $policy=@{Owner=$b.Record.owner;Version=$b.Record.version;Controller=$b.Record.controller;Legacy=$b.Record.legacy}
+                    $route=(Read-CafeHomeSignInJournal (Get-CafeHomeSignInJournalContext) $policy).after
+                    $state=Import-Module (Join-Path $PSScriptRoot '../../launcher/managed/CafeManagedHomeControllerAutoState.psm1') -PassThru -DisableNameChecking
+                    $ready=& $state {param($r,$l,$o,$pair,$prev,$route) Test-CafeControllerAutoDeferredReceipt $r $l $o $pair $prev $route} $ctx.Root $b.HandoffLock $b.Record.owner $pair $b.Record.controller $route
+                    return ($ready -and $ready.Id -ceq $id -and (& $b.StillOwnsRoute))
+                } $boot $AutomaticMaintenanceClaimId
+                if($ok -isnot [bool] -or -not $ok){return $false}
+            }finally{$boot.Dispose()}
+        }
         $tracking.PriorRun=(Get-ScheduledTaskInfo -TaskName $taskName -TaskPath $taskPath).LastRunTime
         Start-ScheduledTask -TaskName $taskName -TaskPath $taskPath -ErrorAction Stop
         return $true

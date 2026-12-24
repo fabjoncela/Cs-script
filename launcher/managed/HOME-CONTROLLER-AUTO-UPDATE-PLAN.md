@@ -541,3 +541,22 @@ The installer must still call this only after independently verifying all
 unchanged observations; a separate fresh-health callback must finalize the
 old controller and archive the pending claim. Until those adapters are
 fully tested, automatic deferral restart remains disabled.
+
+Deferred old-health integration (rebased eac3a75): the existing
+StageAndCheck transaction can now request a previous-controller restart
+after exact no-mutation observations only through the protected automatic
+claim/ACK route. It reopens held exact committed enrollment, checks local
+Home startup remains Enabled, same pairing, standing consent, guarded
+Starter, CS2 and desktop idle, exact protected snapshot hashes and route;
+creates the one-use deferral receipt. Immediately before actual prior task
+restart it independently reopens and revalidates the receipt and guards.
+The old controller recognizes this separate trial before ordinary update
+discovery and uses a captured real fresh-health callback. Only exact
+version/source/nonce/process/time/pair/route can finalize pending state,
+preserving attempted high water and atomically archiving the claim.
+Separate-file native fixture passed exact healthy old callback, wrong
+nonce and replay refusal, and interrupted state-committed/claim-unarchived
+recovery. Existing restoration and candidate confirmation fixtures and
+retained startup tests passed; native review-only helper bundle still
+builds and refuses activation. This is source integration plus disposable
+fixture coverage, not a genuine actual scheduled task run.

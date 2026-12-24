@@ -248,7 +248,7 @@ function New-CafeControllerAutoDeferredReceipt([string]$Root,[IO.FileStream]$Loc
         return 'AutoDeferralRecorded'
     }catch{return 'AutoDeferralNotVerified'}
 }
-function Test-CafeControllerAutoDeferredReceipt([string]$Root,[IO.FileStream]$Lock,[string]$Owner,[string]$Pair,[string]$Previous,[string]$Route){
+function Test-CafeControllerAutoDeferredReceipt([string]$Root,[IO.FileStream]$Lock,[string]$Owner,[string]$Pair,[string]$Previous,[string]$Route,[switch]$AllowCommittedRecovery){
     try{
         Assert-CafeControllerStateLock $Root $Lock
         $claim=Read-CafeControllerAutoRecord $Root (Get-CafeControllerClaimPath $Root) Intent
@@ -256,8 +256,9 @@ function Test-CafeControllerAutoDeferredReceipt([string]$Root,[IO.FileStream]$Lo
         if($claim.Id -cnotmatch '\A[a-f0-9]{32}\z' -or $claim.Owner -cne $Owner -or $claim.Pair -cne $Pair -or
            $claim.CurrentSha -cne $Previous -or $state.Owner -cne $Owner -or $state.Pair -cne $Pair -or
            $state.Digest -cne $Previous -or $state.Version -cne $claim.CurrentVersion -or $state.SourceSha -cne $claim.CurrentSource -or
-           $state.High -cne $claim.CandidateVersion -or -not $state.Pending -or $state.Pending.Id -cne $claim.Id -or
-           $state.Pending.Digest -cne $claim.CandidateSha){return}
+           $state.High -cne $claim.CandidateVersion){return}
+        if($state.Pending){if($state.Pending.Id -cne $claim.Id -or $state.Pending.Digest -cne $claim.CandidateSha -or $state.Pending.Version -cne $claim.CandidateVersion -or $state.Pending.Source -cne $claim.CandidateSource){return}}
+        elseif(-not $AllowCommittedRecovery){return}
         if((& $script:Core {param($r) Get-CafeManagedSHA ([Text.Encoding]::UTF8.GetBytes($r))} $Route) -cne $claim.Route){return}
         $receipt=Read-CafeControllerAutoRecord $Root (Join-Path $Root ('github-home-controller-deferred-'+$claim.Id+'.v1')) Deferred
         if($receipt.Schema -ne 1 -or $receipt.Id -cne $claim.Id -or $receipt.Owner -cne $Owner -or $receipt.Pair -cne $Pair -or
@@ -280,5 +281,25 @@ function Test-CafeControllerAutoDeferredReceipt([string]$Root,[IO.FileStream]$Lo
            $ack.Accepted -lt $claim.Issued -or $ack.Accepted -gt $receipt.Observed){return}
         return @{Id=$claim.Id;Candidate=$claim.CandidateSha}
     }catch{return}
+}
+# This private finalizer is called ONLY by the verified old runtime's fresh
+# health callback. Keep the attempted high-water even if no image changed.
+function Complete-CafeControllerAutoDeferredHealth([string]$Root,[IO.FileStream]$Lock,[string]$Owner,[string]$Pair,[string]$Previous,[string]$Route,[string]$Id,[scriptblock]$HealthGate){
+    try{
+        $proof=Test-CafeControllerAutoDeferredReceipt $Root $Lock $Owner $Pair $Previous $Route -AllowCommittedRecovery
+        if(-not $proof -or $proof.Id -cne $Id){return 'AutoDeferralHealthRecoveryRequired'}
+        $ok=& $HealthGate
+        if($ok -isnot [bool] -or -not $ok){return 'AutoDeferralHealthRecoveryRequired'}
+        $state=Read-CafeControllerAutoSelection $Root $Lock
+        $archive=Join-Path $Root ('github-home-controller-attempt-deferred-'+$Id+'.v1')
+        & $script:Core {param($p) Assert-CafeManagedPath $p -MayBeMissing} $archive
+        if([IO.File]::Exists($archive)){return 'AutoDeferralHealthRecoveryRequired'}
+        if($state.Pending){
+            $state.Pending=$null
+            Publish-CafeControllerAutoRecord $Root (Get-CafeControllerStatePath $Root) Selection $state -Replace
+        }
+        [IO.File]::Move((Get-CafeControllerClaimPath $Root),$archive)
+        return 'AutoDeferralCommitted'
+    }catch{return 'AutoDeferralHealthRecoveryRequired'}
 }
 Export-ModuleMember -Function @()

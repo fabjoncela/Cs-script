@@ -666,6 +666,9 @@ function Open-CafeCommittedGitHubHomeAtSignIn {
             $ready.UpdateTrial=New-CafeControllerMaintenanceTrial $context $review $before.after $AuthenticatedControllerSha256 $pickVersion $pickSource $stillOwnsRoute $routeLock
         }elseif(-not $InspectOnly){
             $restoreTrial=New-CafeControllerAutoRestorationTrial $context $routeLock $before.after $AuthenticatedControllerSha256 $pickVersion $pickSource $stillOwnsRoute
+            if(-not $restoreTrial){
+                $restoreTrial=New-CafeControllerAutoDeferralTrial $context $routeLock $before.after $AuthenticatedControllerSha256 $pickVersion $pickSource $stillOwnsRoute $PairedUserSid
+            }
             if($restoreTrial){
                 $ready.UpdateTrial=$restoreTrial
                 $ready|Add-Member NoteProperty AutoRestoreReview $true
@@ -1001,6 +1004,41 @@ function New-CafeControllerAutoRestorationTrial($Context,[IO.FileStream]$Lock,[s
     }catch{return}
 }
 
+function New-CafeControllerAutoDeferralTrial($Context,[IO.FileStream]$Lock,[string]$Route,[string]$Controller,
+    [string]$Version,[string]$Source,[scriptblock]$StillOwns,[string]$Owner){
+    try{
+        $pair=Get-CafeControllerPairDigest $Context
+        $commands=Get-CafeControllerReviewCommands
+        $auto=Import-Module (Join-Path $PSScriptRoot '../../launcher/managed/CafeManagedHomeControllerAutoState.psm1') -PassThru -DisableNameChecking
+        $verify=& $auto {Get-Command Test-CafeControllerAutoDeferredReceipt -CommandType Function}
+        $proof=& $verify $Context.Root $Lock $Owner $pair $Controller $Route -AllowCommittedRecovery
+        if(-not $proof){return}
+        $finalizer=& $auto {Get-Command Complete-CafeControllerAutoDeferredHealth -CommandType Function}
+        $nonce=[guid]::NewGuid().ToString('N')+[guid]::NewGuid().ToString('N')
+        $start=[DateTime]::UtcNow.Ticks
+        $once=@{Confirmed=$false}
+        $diagnostic=@{Code='CallbackNotInvoked';Phase='NotStarted';ExceptionType='None';ExceptionCategory='None';AutoSelection='Pending'}
+        $health={
+            try{return ((& $commands.Gate $StillOwns) -and (& $commands.PairDigest $Context $commands) -ceq $pair)}
+            catch{return $false}
+        }.GetNewClosure()
+        $confirm={
+            param($v,$s,$n,[long]$t,[int]$p)
+            $now=[DateTime]::UtcNow.Ticks
+            if($once.Confirmed -or $v -cne $Version -or $s -cne $Source -or $n -cne $nonce -or
+               $p -ne $PID -or $t -lt $start -or $t -gt $now -or ($now-$t) -gt [TimeSpan]::FromSeconds(30).Ticks -or
+               -not (& $health)){return $false}
+            $once.Confirmed=$true
+            try{$diagnostic.AutoSelection=& $finalizer $Context.Root $Lock $Owner $pair $Controller $Route $proof.Id $health}
+            catch{$diagnostic.AutoSelection='AutoDeferralHealthRecoveryRequired'}
+            $diagnostic.Code='Confirmed';$diagnostic.Phase='DeferredHealth'
+            # Old runtime's exact authenticated health is still valid if the
+            # optional receipt cannot finish; the claim blocks further trials.
+            return $true
+        }.GetNewClosure()
+        return @{Nonce=$nonce;Confirm=$confirm;MaintenanceDiagnostic=$diagnostic}
+    }catch{return}
+}
 function Repair-CafeControllerAutoConfirmedArchive($Context,[IO.FileStream]$Lock,[string]$Route,[string]$Controller,[scriptblock]$StillOwns){
     try{
         $commands=Get-CafeControllerReviewCommands
@@ -2028,7 +2066,7 @@ function Invoke-CafeGitHubHomeTrayFromVerifiedBoot($Boot) {
         if($Boot.PSObject.Properties['UpdateTrial'] -and $Boot.UpdateTrial -is [hashtable] -and $Boot.UpdateTrial.ContainsKey('MaintenanceDiagnostic') -and $Boot.UpdateTrial.MaintenanceDiagnostic -and
            $Boot.UpdateTrial.MaintenanceDiagnostic.ContainsKey('AutoSelection')){
             $autoOutcome=$Boot.UpdateTrial.MaintenanceDiagnostic.AutoSelection
-            if($autoOutcome -cin @('AutoConfirmationCommitted','AutoRestorationCommitted','AutoConfirmationRecoveryRequired',
+            if($autoOutcome -cin @('AutoConfirmationCommitted','AutoRestorationCommitted','AutoDeferralCommitted','AutoDeferralHealthRecoveryRequired','AutoConfirmationRecoveryRequired',
                 'AutoConfirmationLockLost','AutoConfirmationReviewMismatch','AutoConfirmationArchiveMismatch','AutoConfirmationClaimMismatch',
                 'AutoConfirmationStageMismatch','AutoConfirmationSelectionMismatch','AutoConfirmationFinalGateRejected')){
                 Write-CafeHomeControllerMaintenanceDiagnostic $diagnosticContext HomeSignIn AutoSelection $autoOutcome
