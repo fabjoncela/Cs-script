@@ -4,16 +4,21 @@ param([Parameter(Mandatory)][string]$ApprovedSource,[Parameter(Mandatory)][strin
       [Parameter(Mandatory)][ValidatePattern('\A[a-f0-9]{40}\z')][string]$FirstSource,
       [Parameter(Mandatory)][ValidatePattern('\A\d{4}\.\d{2}\.\d{2}\.[1-9]\d{0,8}\z')][string]$FirstVersion,
       [ValidatePattern('\A\d{4}\.\d{2}\.\d{2}\.[1-9]\d{0,8}\z')][string]$NextVersion,
-      [ValidateSet('Setup','Update','Rollback','EntryMaintenance')][string]$Scenario='Setup',[string]$NextSource,[string]$NextSetupDirectory,[string]$NextRuntimeDirectory,[switch]$Published,
+      [ValidateSet('Setup','Update','Rollback','EntryMaintenance','BackgroundDecline','BackgroundAccept','BackgroundRollback')][string]$Scenario='Setup',[string]$NextSource,[string]$NextSetupDirectory,[string]$NextRuntimeDirectory,[switch]$Published,
       [string]$MaintenanceSource,[ValidatePattern('\A[a-f0-9]{64}\z')][string]$OldSetupSha256,[ValidatePattern('\A[a-f0-9]{64}\z')][string]$NewSetupSha256)
 Set-StrictMode -Version Latest
 $ErrorActionPreference='Stop'
-$workflow=if($Scenario -ceq 'EntryMaintenance'){'fabjoncela/Cs-script/.github/workflows/cafe-core-entry-maintenance-acceptance.yml@refs/heads/main'}else{'fabjoncela/Cs-script/.github/workflows/cafe-core-routine-pilot.yml@refs/heads/main'}
+$background=$Scenario -cin @('BackgroundDecline','BackgroundAccept','BackgroundRollback')
+$workflow=if($background){'fabjoncela/Cs-script/.github/workflows/cafe-core-background-offer-acceptance.yml@refs/heads/main'}elseif($Scenario -ceq 'EntryMaintenance'){'fabjoncela/Cs-script/.github/workflows/cafe-core-entry-maintenance-acceptance.yml@refs/heads/main'}else{'fabjoncela/Cs-script/.github/workflows/cafe-core-routine-pilot.yml@refs/heads/main'}
 if($env:GITHUB_ACTIONS -cne 'true' -or $env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or
    $env:GITHUB_EVENT_NAME -cne 'workflow_dispatch' -or $env:GITHUB_REPOSITORY -cne 'fabjoncela/Cs-script' -or
    $env:GITHUB_REF -cne 'refs/heads/main' -or $env:GITHUB_WORKFLOW_REF -cne $workflow -or
    $env:CAFE_HOSTED_TEST_INSTALL_APPROVED -cne 'true'){
     throw 'This test is restricted to the reviewed, disposable hosted Windows job.'
+}
+if($background -and (-not $Published -or $FirstVersion -cne '2026.12.24.6' -or $NextVersion -cne '2026.12.24.7' -or
+   $NextSource -cnotmatch '\A[a-f0-9]{40}\z' -or $NextSource -ceq $FirstSource -or -not $NextSetupDirectory -or -not $NextRuntimeDirectory)){
+    throw 'Expected exact independently approved background acceptance inputs.'
 }
 $id=[Security.Principal.WindowsIdentity]::GetCurrent()
 $p=[Diagnostics.Process]::GetCurrentProcess()
@@ -53,7 +58,7 @@ foreach($file in $sourceFiles){
 foreach($file in @('cafe-core-setup.zip','core-setup-proof.jsonl')){Copy-Item -LiteralPath (Join-Path $set $file) -Destination $setup}
 foreach($file in @('cafe-core-runtime.manifest.json','cafe-core-runtime.zip','runtime-proof.jsonl')){Copy-Item -LiteralPath (Join-Path $run $file) -Destination $runtime}
 
-if($Scenario -cin @('Update','Rollback')){
+if($Scenario -cin @('Update','Rollback') -or $background){
     if($NextSource -cnotmatch '\A[a-f0-9]{40}\z' -or -not $NextVersion -or [version]$NextVersion -le [version]$FirstVersion){
         throw 'Expected exact approved higher Core source.'
     }
@@ -68,7 +73,8 @@ if($Scenario -cin @('Update','Rollback')){
     $null=[IO.Directory]::CreateDirectory($outRun)
     foreach($file in @('cafe-core-setup.zip','core-setup-proof.jsonl')){Copy-Item -LiteralPath (Join-Path $nextSet $file) -Destination $outSet}
     foreach($file in @('cafe-core-runtime.manifest.json','cafe-core-runtime.zip','runtime-proof.jsonl')){Copy-Item -LiteralPath (Join-Path $nextRun $file) -Destination $outRun}
-    Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'Invoke-HostedCoreUpgradeTrial.ps1') -Destination $folder
+    $trial=if($background){'Invoke-HostedCoreBackgroundOfferTrial.ps1'}else{'Invoke-HostedCoreUpgradeTrial.ps1'}
+    Copy-Item -LiteralPath (Join-Path $PSScriptRoot $trial) -Destination $folder
 }
 
 if($Scenario -ceq 'EntryMaintenance'){
@@ -138,7 +144,7 @@ try{
     if($Published){$arg+= ' -Published'}
 
 
-    if($Scenario -cin @('Update','Rollback')){$arg+= ' -Scenario '+ $Scenario+' -NextSource '+$NextSource+' -NextVersion '+$NextVersion}
+    if($Scenario -cin @('Update','Rollback') -or $background){$arg+= ' -Scenario '+ $Scenario+' -NextSource '+$NextSource+' -NextVersion '+$NextVersion}
     if($Scenario -ceq 'EntryMaintenance'){$arg+=' -Scenario EntryMaintenance -NextSource '+$NextSource+' -NextVersion '+$NextVersion+' -OldSetupSha256 '+$OldSetupSha256+' -NewSetupSha256 '+$NewSetupSha256}
     $info=[Diagnostics.ProcessStartInfo]::new($ps,$arg)
     $info.UserName=$name
@@ -159,7 +165,7 @@ try{
         $safe=[Collections.Generic.List[string]]::new()
         $elapsed=[Diagnostics.Stopwatch]::StartNew()
         $line=$worker.StandardOutput.ReadLineAsync()
-        while($elapsed.Elapsed.TotalSeconds -lt $(if($Scenario -ceq 'EntryMaintenance'){600}else{420})){
+        while($elapsed.Elapsed.TotalSeconds -lt $(if($Scenario -ceq 'EntryMaintenance' -or $background){600}else{420})){
             if(-not $line.Wait(250)){
                 if($worker.HasExited){break}
                 continue
@@ -181,6 +187,9 @@ try{
         $extraReceipt=if($Scenario -ceq 'Update'){'PASS: genuine newer Core UI launched and confirmed with prior verified version retained.'}
             elseif($Scenario -ceq 'Rollback'){'PASS: genuine next Core failed its Windows launch and the prior verified UI reopened without retry.'}
             elseif($Scenario -ceq 'EntryMaintenance'){'PASS: exact attended Core stable entry upgrade and restore opened the existing verified runtime through its real shortcut.'}
+            elseif($Scenario -ceq 'BackgroundDecline'){'PASS: real verified background banner No kept the current UI and selection.'}
+            elseif($Scenario -ceq 'BackgroundAccept'){'PASS: real verified background banner Yes opened and committed the genuine higher UI.'}
+            elseif($Scenario -ceq 'BackgroundRollback'){'PASS: real background banner Yes failed its candidate launch and restored the verified prior UI.'}
 
 
             else{$null}

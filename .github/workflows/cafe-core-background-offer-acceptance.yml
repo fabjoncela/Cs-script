@@ -1,0 +1,222 @@
+name: Core real background offer acceptance
+run-name: Core 24.6 to 24.7 disposable background consent review
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/cafe-core-background-offer-acceptance.yml'
+      - 'launcher/managed/hosted-core-routine/**'
+  workflow_dispatch:
+    inputs:
+      baseline:
+        description: Independently approved public Core 24.6 source and five exact release asset SHA-256 pins (JSON)
+        required: true
+        type: string
+      candidate:
+        description: Independently approved Core 24.7 source, exact build run/attempt, both artifact IDs/digests and five file pins (JSON)
+        required: true
+        type: string
+permissions:
+  contents: read
+  actions: read
+jobs:
+  fixture:
+    if: github.repository == 'fabjoncela/Cs-script' && github.event_name == 'pull_request'
+    runs-on: windows-2025
+    timeout-minutes: 4
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Native observer and supervisor boundary fixtures only
+        shell: powershell
+        run: |
+          $ErrorActionPreference='Stop'
+          & ./launcher/managed/hosted-core-routine/Test-HostedCoreBackgroundOfferObserver.ps1
+          & ./launcher/managed/hosted-core-routine/Test-HostedCoreBackgroundSupervisorContract.ps1
+  prepare:
+    if: github.repository == 'fabjoncela/Cs-script' && github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      first_source: ${{ steps.exact.outputs.first_source }}
+      next_source: ${{ steps.exact.outputs.next_source }}
+      next_run: ${{ steps.exact.outputs.next_run }}
+      next_setup_artifact: ${{ steps.exact.outputs.next_setup_artifact }}
+      next_runtime_artifact: ${{ steps.exact.outputs.next_runtime_artifact }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Bind exact public baseline and unpublished reviewed artifact identities
+        id: exact
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BASELINE: ${{ inputs.baseline }}
+          CANDIDATE: ${{ inputs.candidate }}
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import json, os, re, subprocess
+          repo="fabjoncela/Cs-script"
+          core="cafe-github-core-v2026.12.24."
+          setup="cafe-github-core-setup-v2026.12.24."
+          file_pins={"manifestSha256","runtimeSha256","proofSha256","setupSha256","setupProofSha256"}
+          artifact_pins={"artifactSha256","setupArtifactSha256"}
+          int_keys={"runId","runAttempt","artifactId","setupArtifactId"}
+          def decode(name,expected):
+              def pairs(items):
+                  obj={}
+                  for k,v in items:
+                      if k in obj: raise ValueError("Duplicate receipt field")
+                      obj[k]=v
+                  return obj
+              obj=json.loads(os.environ[name],object_pairs_hook=pairs)
+              assert isinstance(obj,dict) and set(obj)==expected
+              assert isinstance(obj["source"],str) and re.fullmatch("[a-f0-9]{40}",obj["source"])
+              for k in expected & (file_pins|artifact_pins):
+                  assert isinstance(obj[k],str) and re.fullmatch("[a-f0-9]{64}",obj[k])
+              for k in expected & int_keys:
+                  assert type(obj[k]) is int and 0<obj[k]<2**63
+              return obj
+          old=decode("BASELINE",file_pins|{"source"})
+          new=decode("CANDIDATE",file_pins|artifact_pins|int_keys|{"source"})
+          assert old["source"]!=new["source"] and new["artifactId"]!=new["setupArtifactId"]
+          def git(*args):
+              return subprocess.check_output(["git",*args],text=True).strip()
+          for source in (old["source"],new["source"]):
+              subprocess.check_call(["git","merge-base","--is-ancestor",source,"HEAD"])
+          assert git("rev-parse","refs/tags/"+core+"6^{}")==old["source"]
+          assert git("rev-parse","refs/tags/"+setup+"6^{}")==old["source"]
+          assert git("rev-parse","refs/tags/"+core+"7^{}")==new["source"]
+          def api(path):
+              return json.loads(subprocess.check_output(["gh","api","--hostname","github.com",path],text=True))
+          for tag,mapping in (
+              (core+"6",{"cafe-core-runtime.manifest.json":"manifestSha256","cafe-core-runtime.zip":"runtimeSha256","runtime-proof.jsonl":"proofSha256"}),
+              (setup+"6",{"cafe-core-setup.zip":"setupSha256","core-setup-proof.jsonl":"setupProofSha256"})):
+              release=api(f"repos/{repo}/releases/tags/{tag}")
+              assert release["tag_name"]==tag and release["immutable"] is True and release["draft"] is False and release["prerelease"] is True and release["published_at"]
+              assert len(release["assets"])==len(mapping)
+              assert {a["name"] for a in release["assets"]}==set(mapping)
+              for a in release["assets"]:
+                  assert a["state"]=="uploaded" and a["digest"]=="sha256:"+old[mapping[a["name"]]]
+          for tag in (core+"7",setup+"7"):
+              response=subprocess.run(["gh","api","--include","--hostname","github.com",f"repos/{repo}/releases/tags/{tag}"],capture_output=True,text=True)
+              assert response.returncode!=0 and re.search(r"HTTP(?:/[^ ]+)?\s+404|\(HTTP 404\)",response.stdout+response.stderr), "Candidate must remain unpublished"
+          pages=json.loads(subprocess.check_output(["gh","api","--paginate","--slurp","--hostname","github.com",f"repos/{repo}/releases?per_page=100"],text=True))
+          for page in pages:
+              for release in page:
+                  m=re.fullmatch(r"cafe-github-core-v(\d{4})\.(\d{2})\.(\d{2})\.([1-9]\d{0,8})",release["tag_name"])
+                  if m and not release["draft"] and release["published_at"]:
+                      assert tuple(map(int,m.groups()))<=(2026,12,24,6), "A newer public Core release invalidates the test baseline"
+          run=api(f"repos/{repo}/actions/runs/{new['runId']}")
+          assert run["id"]==new["runId"] and run["run_attempt"]==new["runAttempt"]
+          assert run["repository"]["full_name"]==repo and run["head_repository"]["full_name"]==repo
+          assert run["head_sha"]==new["source"] and run["head_branch"]==core+"7"
+          assert run["event"]=="workflow_dispatch" and run["status"]=="completed" and run["conclusion"]=="success"
+          assert run["path"].split("@",1)[0]==".github/workflows/cafe-managed-github-release.yml"
+          data=api(f"repos/{repo}/actions/runs/{new['runId']}/artifacts?per_page=100")
+          assert data["total_count"]==len(data["artifacts"])
+          for name,id_key,sha_key in (
+              ("cafe-github-runtime-review-not-for-install","artifactId","artifactSha256"),
+              ("cafe-github-core-setup-not-activated","setupArtifactId","setupArtifactSha256")):
+              matches=[a for a in data["artifacts"] if a["name"]==name]
+              assert len(matches)==1
+              a=matches[0]
+              assert a["id"]==new[id_key] and a["expired"] is False and a["digest"]=="sha256:"+new[sha_key]
+          with open(os.environ["GITHUB_OUTPUT"],"a") as out:
+              for k,v in {"first_source":old["source"],"next_source":new["source"],"next_run":new["runId"],
+                          "next_setup_artifact":new["setupArtifactId"],"next_runtime_artifact":new["artifactId"]}.items():
+                  print(f"{k}={v}",file=out)
+          print("PASS: exact public immutable baseline and unpublished candidate artifact identity")
+          PY
+  standard-user:
+    needs: prepare
+    runs-on: windows-2025
+    timeout-minutes: 16
+    strategy:
+      fail-fast: false
+      matrix:
+        scenario: [BackgroundDecline, BackgroundAccept, BackgroundRollback]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          path: review
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ needs.prepare.outputs.first_source }}
+          path: approved-source
+          persist-credentials: false
+      - uses: actions/download-artifact@70fc10c6e5e1ce46ad2ea6f2b72d43f7d47b13c3
+        with:
+          github-token: ${{ github.token }}
+          repository: fabjoncela/Cs-script
+          run-id: ${{ needs.prepare.outputs.next_run }}
+          artifact-ids: ${{ needs.prepare.outputs.next_setup_artifact }}
+          path: next-setup-candidate
+          merge-multiple: true
+          digest-mismatch: error
+      - uses: actions/download-artifact@70fc10c6e5e1ce46ad2ea6f2b72d43f7d47b13c3
+        with:
+          github-token: ${{ github.token }}
+          repository: fabjoncela/Cs-script
+          run-id: ${{ needs.prepare.outputs.next_run }}
+          artifact-ids: ${{ needs.prepare.outputs.next_runtime_artifact }}
+          path: next-runtime-candidate
+          merge-multiple: true
+          digest-mismatch: error
+      - name: Verify exact public baseline and both reviewed candidate payload inventories
+        shell: powershell
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BASELINE: ${{ inputs.baseline }}
+          CANDIDATE: ${{ inputs.candidate }}
+        run: |
+          $ErrorActionPreference='Stop'
+          $old=$env:BASELINE|ConvertFrom-Json
+          $new=$env:CANDIDATE|ConvertFrom-Json
+          $base='https://github.com/fabjoncela/Cs-script/releases/download'
+          $batches=@(
+            @{Dir='setup-public';Tag='cafe-github-core-setup-v2026.12.24.6';Assets=@{'cafe-core-setup.zip'=@($old.setupSha256,2MB);'core-setup-proof.jsonl'=@($old.setupProofSha256,4MB)}},
+            @{Dir='runtime-public';Tag='cafe-github-core-v2026.12.24.6';Assets=@{'cafe-core-runtime.manifest.json'=@($old.manifestSha256,8KB);'cafe-core-runtime.zip'=@($old.runtimeSha256,16MB);'runtime-proof.jsonl'=@($old.proofSha256,4MB)}}
+          )
+          foreach($batch in $batches){
+            $raw=& gh api --hostname github.com "repos/fabjoncela/Cs-script/releases/tags/$($batch.Tag)"
+            if($LASTEXITCODE){throw 'Prior immutable release unavailable.'}
+            $record=$raw|ConvertFrom-Json
+            if($record.tag_name -cne $batch.Tag -or $record.immutable -isnot [bool] -or -not $record.immutable -or $record.draft -or -not $record.prerelease -or @($record.assets).Count -ne $batch.Assets.Count){throw 'Baseline release lock/inventory failed.'}
+            $null=New-Item -ItemType Directory -Path $batch.Dir
+            foreach($name in $batch.Assets.Keys){
+              $asset=@($record.assets|Where-Object {$_.name -ceq $name});$spec=$batch.Assets[$name];$path=Join-Path $batch.Dir $name
+              if($asset.Count -ne 1 -or $asset[0].digest -cne ('sha256:'+$spec[0]) -or $asset[0].state -cne 'uploaded' -or $asset[0].size -lt 1 -or $asset[0].size -gt $spec[1]){throw 'Baseline digest/asset mismatch.'}
+              & curl.exe --disable --silent --show-error --fail --location --max-redirs 3 --proto '=https' --proto-redir '=https' --max-time 60 --max-filesize $spec[1] --output $path "$base/$($batch.Tag)/$name"
+              if($LASTEXITCODE -or (Get-FileHash -LiteralPath $path).Hash.ToLowerInvariant() -cne $spec[0] -or ([IO.FileInfo]::new($path)).Length -ne $asset[0].size){throw 'Public baseline bytes changed.'}
+            }
+          }
+          $next=@{
+            'next-setup-candidate'=@{'cafe-core-setup.zip'=@($new.setupSha256,2MB);'core-setup-proof.jsonl'=@($new.setupProofSha256,4MB)}
+            'next-runtime-candidate'=@{'cafe-core-runtime.manifest.json'=@($new.manifestSha256,8KB);'cafe-core-runtime.zip'=@($new.runtimeSha256,16MB);'runtime-proof.jsonl'=@($new.proofSha256,4MB)}
+          }
+          foreach($dir in $next.Keys){
+            $entries=@(Get-ChildItem -LiteralPath $dir -Force)
+            if($entries.Count -ne $next[$dir].Count){throw 'Unexpected candidate inventory.'}
+            foreach($file in $entries){
+              if($file.PSIsContainer -or ($file.Attributes -band [IO.FileAttributes]::ReparsePoint) -or $file.Name -cnotin $next[$dir].Keys){throw 'Unexpected candidate entry.'}
+              $spec=$next[$dir][$file.Name]
+              if($file.Length -lt 1 -or $file.Length -gt $spec[1] -or (Get-FileHash -LiteralPath $file.FullName).Hash.ToLowerInvariant() -cne $spec[0]){throw 'Candidate digest/bound mismatch.'}
+            }
+          }
+          Write-Host 'PASS: exact public baseline and reviewed candidate file identities.'
+      - name: Real disposable standard-user background offer and consent
+        shell: powershell
+        env:
+          CAFE_HOSTED_TEST_INSTALL_APPROVED: 'true'
+          CAFE_TEST_CASE: ${{ matrix.scenario }}
+          OLD_SOURCE: ${{ needs.prepare.outputs.first_source }}
+          NEW_SOURCE: ${{ needs.prepare.outputs.next_source }}
+        run: |
+          $ErrorActionPreference='Stop'
+          & ./review/launcher/managed/hosted-core-routine/Test-CafeHostedCoreSetup.ps1 -ApprovedSource ./approved-source -SetupDirectory ./setup-public -RuntimeDirectory ./runtime-public -FirstSource $env:OLD_SOURCE -FirstVersion '2026.12.24.6' -Published -Scenario $env:CAFE_TEST_CASE -NextSource $env:NEW_SOURCE -NextVersion '2026.12.24.7' -NextSetupDirectory ./next-setup-candidate -NextRuntimeDirectory ./next-runtime-candidate

@@ -3,10 +3,11 @@
 param([Parameter(Mandatory)][ValidatePattern('\AS-1-5-21-(?:[0-9]+-){3}[0-9]+\z')][string]$ExpectedSid,[Parameter(Mandatory)][ValidatePattern('\A[a-f0-9]{40}\z')][string]$FirstSource,
       [Parameter(Mandatory)][ValidatePattern('\A\d{4}\.\d{2}\.\d{2}\.[1-9]\d{0,8}\z')][string]$FirstVersion,
       [ValidatePattern('\A\d{4}\.\d{2}\.\d{2}\.[1-9]\d{0,8}\z')][string]$NextVersion,
-      [ValidateSet('Setup','Update','Rollback','EntryMaintenance')][string]$Scenario='Setup',[string]$NextSource,[switch]$Published,
+      [ValidateSet('Setup','Update','Rollback','EntryMaintenance','BackgroundDecline','BackgroundAccept','BackgroundRollback')][string]$Scenario='Setup',[string]$NextSource,[switch]$Published,
       [ValidatePattern('\A[a-f0-9]{64}\z')][string]$OldSetupSha256,[ValidatePattern('\A[a-f0-9]{64}\z')][string]$NewSetupSha256)
 Set-StrictMode -Version Latest
 $ErrorActionPreference='Stop'
+$background=$Scenario -cin @('BackgroundDecline','BackgroundAccept','BackgroundRollback')
 function Start-HostedCoreWindowObserver([string]$ExpectedBat,[string]$OwnerSid) {
     Start-Job -ScriptBlock {
         param($expected,$sid)
@@ -53,6 +54,10 @@ try{
     $desktop=[Environment]::GetFolderPath([Environment+SpecialFolder]::DesktopDirectory)
     if(-not $local -or -not $desktop -or $local -notmatch '(?i)\\CafeCoreTest[a-f0-9]{8}\\AppData\\Local\z'){
         throw 'The standard user does not own a clean throwaway profile.'
+    }
+    if($background -and (-not $Published -or $FirstVersion -cne '2026.12.24.6' -or $NextVersion -cne '2026.12.24.7' -or
+       $NextSource -cnotmatch '\A[a-f0-9]{40}\z' -or $NextSource -ceq $FirstSource)){
+        throw 'Wrong background acceptance fixture versions or proof coordinates.'
     }
     $env:LOCALAPPDATA=$local
     if(-not [IO.Directory]::Exists($desktop)){$null=[IO.Directory]::CreateDirectory($desktop)}
@@ -144,6 +149,12 @@ try{
         . (Join-Path $PSScriptRoot 'Invoke-HostedCoreEntryMaintenanceTrial.ps1')
         $maintenance=Join-Path $PSScriptRoot 'trusted-maintenance\launcher\managed\CafeManagedCoreEntryMaintenance.psm1'
         Invoke-HostedCoreEntryMaintenanceTrial -OldSetup $old -NewSetup $next -TrustedMaintenanceModule $maintenance -EnrollmentVersion $version -MinimumVersion '2026.12.19.14' -EnrollmentSourceSha $source -ExpectedSid $ExpectedSid
+    }elseif($background){
+        $phase='genuine visible background Core offer trial'
+        . (Join-Path $PSScriptRoot 'Invoke-HostedCoreBackgroundOfferTrial.ps1')
+        $tp=@{VerifierPath=$inputs.VerifierPath;TrustedRootPath=$inputs.TrustedRootPath;
+            IndependentVerifierSha256=$inputs.IndependentVerifierSha256;IndependentRootSha256=$inputs.IndependentRootSha256}
+        Invoke-HostedCoreBackgroundOfferTrial $Scenario $version $source $NextVersion $NextSource $repo $PSScriptRoot $ExpectedSid $tp
     }elseif($Scenario -cne 'Setup'){
         $phase='genuine two-version Core trial'
         . (Join-Path $PSScriptRoot 'Invoke-HostedCoreUpgradeTrial.ps1')
