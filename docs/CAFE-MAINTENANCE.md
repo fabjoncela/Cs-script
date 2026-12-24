@@ -30,10 +30,23 @@ Start from the exact checked-out commit. Use the [generated component table](../
 
 ## December 24 evidence checkpoint
 
-- **Core:** 2026.12.24.2 runtime/setup published. The .24.2 first-enrollment companion passed actual standard-user No/Yes in [51644277154](https://github.com/fabjoncela/Cs-script/actions/runs/51644277154), then immutable promotion in [51646621944](https://github.com/fabjoncela/Cs-script/actions/runs/51646621944). This is not enrollment of each physical account. Core .24.3 runtime/setup passed build-only proof; [PR #248](https://github.com/fabjoncela/Cs-script/pull/248) is the disposable pilot track, not publication evidence.
+- **Core:** 2026.12.24.2 runtime/setup published. The .24.2 first-enrollment companion passed actual standard-user No/Yes in [51644277154](https://github.com/fabjoncela/Cs-script/actions/runs/51644277154), then immutable promotion in [51646621944](https://github.com/fabjoncela/Cs-script/actions/runs/51646621944). The published companion was independently downloaded anonymously and its offline proof verified; the [enrollment guide](../launcher/managed/CORE-FIRST-ENROLLMENT.md) records the exact route. This is not enrollment of each physical account. Core .24.3 runtime/setup passed build-only proof; [PR #248](https://github.com/fabjoncela/Cs-script/pull/248) is the disposable pilot track, not publication evidence.
 - **Home:** .24.12 runtime published immutable with verified proof. The paired PC instead retained .24.11 and checked in fresh after anonymous GitHub discovery returned HTTP 403 at 0/60, before the update/rollback dialog. No paired runtime rollback proof. Controller .24.13 verified in [51645135489](https://github.com/fabjoncela/Cs-script/actions/runs/51645135489) and locally installed on the paired PC with saved maintenance consent, graceful agent Quit, ControllerConfirmedHealthy and the .24.11 runtime retained. This does not make the controller a public release or demonstrate a general Home migration. Quota redaction/backoff is tracked separately in [PR #249](https://github.com/fabjoncela/Cs-script/pull/249), not a deployed fix at this checkpoint.
 - **Starter:** legacy same-login start was paired-tested; managed Starter .23.3 is a build-only artifact, not a new general install. Managed Starter removal/auto-update remain under separate implementation and acceptance checks; do not claim a paired removal or activation from this checkpoint.
 
 ## Future Cafe Control Center
 
 In development; not released. Consolidate local status and maintenance in one Windows view: current launch route, installed versus available versions, Home readiness, relevant permissions, safe update controls and recovery hints. Reuse existing verified Settings/setup/updater entry points and confirmations; do not create another updater or expose new remote permissions. Keep ordinary Core free of Home installation controls and distinguish Starter opt-in and Off/Remove from regular Home Agent startup. Test portable, Core and Managed Home separately and visibly distinguish checking, deferred, and recovery-needed states.
+
+
+## Deferred work from existing context
+
+Keep these older tasks visible; they are not part of the current release simply because they remain documented.
+
+- **Home controller:** automatic controller discovery/maintenance remains separate from already-proven Home runtime auto-update; preserve saved local consent, exact controller provenance, the idle gates and the previous verified controller.
+- **Backend/mirror:** deploy or verify the public profile mirror graphicsRevision regeneration and read-back from the authoritative backend; do not infer a deployed worker from source. Finish the explicitly authorized real-device acceptance checks for backend and paired control behavior.
+- **Mouse and graphics:** reconnect-triggered live DPI reapply only if explicitly requested (bounded event-driven retry); investigate ZOWIE DyAc Premium only with exact supported monitor and official profile support; optionally verify individual graphics selectors/preset application with real before/after captures. Investigate Superlight 1 fallback only if both current verified live-DPI approaches fail.
+- **Diagnostics:** reuse Steam library discovery within one PC diagnostics scan, then rediscover on later scans.
+- **Releases:** hands-off routine verified release publication remains a future plan independent of existing protected exact promotion workflows. Keep owner safety and release identity gates; do not weaken provenance or turn fixtures into field acceptance.
+
+See the detailed [deferred runtime notes](../context.md#runtime-behavior-and-safety-boundaries), [graphics follow-up](../context.md#potential-follow-up-verify-cs2-preset-application) and [hands-off publication plan](../context.md#future-plan-hands-off-managed-release-publishing).

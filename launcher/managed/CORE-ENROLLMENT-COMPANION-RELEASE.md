@@ -47,13 +47,39 @@ unchanged.
    download/hash. The user opens the independently authenticated companion
    and selects Yes once; no PowerShell paste or public certificate purchase.
 
-Release receipt: the exact companion passed the [hosted standard-user No/Yes
-smoke](https://github.com/fabjoncela/Cs-script/actions/runs/51644277154) at
-source `1661781fde207ddc0ca46a4fa1a742e08645dfc4`. The approved files were
-independently downloaded and verified. The first promotion attempt retained
-the exact two uploaded assets in draft release ID 496481597; a tag lookup
-returned 404 before publication. This is **not a published release**. Resume
-only the exact verified draft through the protected promotion workflow.
-Do not use a draft workflow artifact as enrollment authority. The new workflows
-operate only on the fixed .24.2 enrollment tag. A later companion version must
-review its pinned source and artifacts and use a new tag, not replace this one.
+## Verified public release receipt
+
+[Regular Managed Cafe enrollment companion 2026.12.24.2](https://github.com/fabjoncela/Cs-script/releases/tag/cafe-github-core-enrollment-v2026.12.24.2)
+is public, immutable, and a non-Latest prerelease, release ID 496481597.
+It contains only the exact tested companion and its GitHub proof.
+
+- Reviewed source: `1661781fde207ddc0ca46a4fa1a742e08645dfc4`.
+- [Hosted standard-user No/Yes smoke](https://github.com/fabjoncela/Cs-script/actions/runs/51644277154):
+  No made no changes; Yes opened the real verified Core .24.2 window, wrote
+  the owned Desktop shortcut and protected redirect receipt, and created
+  no Home task. Original artifact ID 17791518049, archive SHA-256
+  `180e3fadb22f6e39d2fd4427e6d5b4b26e2813cedd95cdc693a8870f933ceb0b`.
+- The first promotion attempt uploaded both approved assets but draft tag
+  lookup returned 404. The [protected ID-based recovery promotion](https://github.com/fabjoncela/Cs-script/actions/runs/51646621944)
+  verified the exact complete draft and published that same ID without
+  replacing assets.
+- [Setup-Managed-Cafe.cmd](https://github.com/fabjoncela/Cs-script/releases/download/cafe-github-core-enrollment-v2026.12.24.2/Setup-Managed-Cafe.cmd),
+  18,156 bytes, SHA-256
+  `6b4b21a8ebb571d2cd684151c5f8988f4cc10c4ab6a0463c87571544e4f5147e`.
+- [companion-proof.jsonl](https://github.com/fabjoncela/Cs-script/releases/download/cafe-github-core-enrollment-v2026.12.24.2/companion-proof.jsonl),
+  12,129 bytes, SHA-256
+  `72a71e3c2fbcaae92ba1ee882e19aadff2742cc7a4721b599020934789c5e6be`.
+
+After publication, both exact assets were anonymously downloaded, checked
+against the approved sizes and SHA-256 digests, and verified with the
+independently pinned Windows-signed GitHub CLI and pinned trusted root, without
+inheriting GitHub credentials for proof verification. The verified provenance
+binds the subject to the exact source, tag, repository and reviewed workflow.
+Web Runner Latest is still v0.7.15. The companion was not executed on the paired
+Home PC or any physical Cafe PC by this release check. The public artifact is
+not itself the owner's independent enrollment authorization; follow
+[the trusted handoff](CORE-FIRST-ENROLLMENT.md#switch-from-portable-cafe).
+
+These workflows operate only on the fixed .24.2 enrollment tag. A later
+companion version must review its pinned source and artifacts and use a new tag,
+not replace this one.
