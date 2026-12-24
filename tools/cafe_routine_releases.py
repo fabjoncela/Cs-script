@@ -70,7 +70,7 @@ def version_key(value):
     return tuple(map(int, value.split(".")))
 
 
-def route(api, family, version, source, ready):
+def route(api, family, version, source, ready, auto_core_publish=False):
     if family == "None":
         return "NoRoutineReleaseRequested"
     if family == "ControlCenter":
@@ -303,7 +303,8 @@ def main():
             raise ValueError("Plan differs from its reviewed first-parent source")
     api = GitHub(os.environ.get("GH_TOKEN"), head)
     api.assert_plan_current()
-    print(route(api, *parse_plan(raw), source, os.environ.get("CAFE_ROUTINE_PROMOTION_READY", "")))
+    print(route(api, *parse_plan(raw), source, os.environ.get("CAFE_ROUTINE_PROMOTION_READY", ""),
+                auto_core_publish=os.environ.get("CAFE_CORE_ROUTINE_PROMOTION_ENABLED") == "true"))
 
 
 if __name__ == "__main__":

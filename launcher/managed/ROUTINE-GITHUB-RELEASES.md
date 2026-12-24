@@ -6,7 +6,7 @@ The reviewed main version plan is **.github/cafe-routine-release.json**. It is i
 {"schema":1,"family":"Core","version":"2026.12.25.1"}
 ```
 
-The initial plan is None. Before enabling the repository variable CAFE_ROUTINE_RELEASES_ENABLED=true, configure the protected Core routine publishing policy if Core auto-publication is desired. Routine automation defaults off. Existing environment review settings remain as-is. No release, tag, test PC installation or new secret is created by merging these files alone.
+The initial plan is None. The repository variable CAFE_ROUTINE_RELEASES_ENABLED=true enables build and real pilot routing. For the first canary, leave CAFE_CORE_ROUTINE_PROMOTION_ENABLED unset so successful Core pilot evidence does not dispatch a promoter. After reviewing that pilot, the owner can enable CAFE_CORE_ROUTINE_PROMOTION_ENABLED=true and the separate protected Core environment policy CAFE_CORE_ROUTINE_PUBLISH_APPROVED=true once. Routine build and promotion routing both default off. Existing environment review settings remain as-is. No release, tag, test PC installation or new secret is created by merging these files alone.
 
 ## Family boundaries
 
