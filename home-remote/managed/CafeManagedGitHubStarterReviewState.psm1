@@ -234,7 +234,7 @@ function Get-CafeRetiredStarterInventory([string]$Root,[switch]$Released){
     # user files, reparse points and any executable/scoped credential stop it.
     $allowed=@('StarterOff','starter-enrollment.v1','starter-update-state.v1','starter-first-pending.v1','starter-heartbeat.v1',
         'starter-quit-lifecycle.v1','starter-activation.lock','starter-dispatch.lock','starter-lifecycle.lock','starter-loop.lock',
-        'starter-opt-in.lock','starter-quit-lifecycle.lock','starter-update.lock','starter-retired.v1','slots','UsedRequests','RunAttempts')
+        'starter-opt-in.lock','starter-quit-lifecycle.lock','starter-update.lock','starter-retired.v1','starter-retirement-scope.v1','slots','UsedRequests','RunAttempts')
     $proofNames=@('cafe-starter-runtime.manifest.json','cafe-starter-runtime.zip','runtime-proof.jsonl','starter-accepted.v1')
     $rows=[Collections.Generic.List[object]]::new()
     & $script:Core {param($r) Assert-CafeManagedPath $r -Directory} $Root
@@ -323,6 +323,8 @@ function Complete-CafeStarterRetirementArchive($Boot,[IO.FileStream]$Pair,$Enrol
            -not (& $Boot.StillOwnsRoute) -or -not (& $Quiescent)){return 'Incomplete'}
         $off=& $script:Provision {param($p) return ,(Read-Artifact $p 128)} (Join-Path $root 'StarterOff')
         if($script:Utf8.GetString($off) -cne 'Disabled locally.'){return 'Incomplete'}
+        $enrollHash=& $script:Provision {param($p) Get-ArtifactHash (Read-Artifact $p 12KB)} (Join-Path $root 'starter-enrollment.v1')
+        if((Resolve-CafeStarterRemoteRetirementReceipt $Enrollment $enrollHash '' {throw 'Archive must not contact remote.'}) -cne 'Acknowledged'){return 'Incomplete'}
         $rows=Get-CafeRetiredStarterInventory $root
         if(('slots/'+$Enrollment.Receipt.version+'/starter-accepted.v1') -cnotin @($rows|ForEach-Object {$_.name})){return 'Incomplete'}
         $record=[ordered]@{schema=1;scope='CafeGitHubHomeStarterRetired';owner=$owner;controller=$controller;pairTag=$tag;
@@ -427,6 +429,70 @@ function Test-CafeStarterRetirementHistory([string]$Managed,[string]$Owner){
         return $true
     }catch{return $false}
 }
+
+function Resolve-CafeStarterRemoteRetirementReceipt($Enrollment,[string]$EnrollmentHash,[string]$ScopedHash,[scriptblock]$Exchange){
+    # Called only after exact local receiver/task/executable removal, with
+    # the current full pairing, bound enrollment and durable Off still held.
+    try{
+        if($EnrollmentHash -cnotmatch '\A[a-f0-9]{64}\z' -or
+           ($ScopedHash -and $ScopedHash -cnotmatch '\A[a-f0-9]{64}\z')){return 'Unverified'}
+        $root=$Enrollment.Root
+        $owner=$Enrollment.Receipt.owner;$controller=$Enrollment.Receipt.controller;$pair=$Enrollment.Receipt.pairTag
+        $path=Join-Path $root 'starter-retirement-scope.v1'
+        & $script:Core {param($p) Assert-CafeManagedPath $p -MayBeMissing} $path
+        $off=& $script:Provision {param($p) ,(Read-Artifact $p 128)} (Join-Path $root 'StarterOff')
+        if($script:Utf8.GetString($off) -cne 'Disabled locally.'){return 'Unverified'}
+        $entropy=$script:Utf8.GetBytes(('CafeGithubStarterRemoteRetirement-v1|{0}|{1}|{2}|{3}' -f $root.ToUpperInvariant(),$owner,$controller,$pair))
+        $old=$null
+        if([IO.File]::Exists($path)){
+            $old=& $script:Provision {param($p) ,(Read-Artifact $p 12KB)} $path
+            $plain=[Security.Cryptography.ProtectedData]::Unprotect($old,$entropy,[Security.Cryptography.DataProtectionScope]::CurrentUser)
+            try{
+                $raw=$script:Utf8.GetString($plain)
+                $state=$raw|ConvertFrom-Json
+                if($state.status -cnotin @('Pending','Acknowledged') -or $state.scoped -cnotmatch '\A[a-f0-9]{64}\z' -or
+                   ($ScopedHash -and $state.scoped -cne $ScopedHash)){return 'Unverified'}
+                $record=[ordered]@{schema=1;scope='CafeGitHubStarterRemoteRetirement';owner=$owner;controller=$controller;pairTag=$pair;
+                    enrollment=$EnrollmentHash;scoped=$state.scoped;status=$state.status}
+                if((ConvertTo-Json -InputObject $record -Compress) -cne $raw){return 'Unverified'}
+                if($state.status -ceq 'Acknowledged'){return 'Acknowledged'}
+            }finally{[Array]::Clear($plain,0,$plain.Length)}
+        }else{
+            if(-not $ScopedHash){return 'Unverified'}
+            $record=[ordered]@{schema=1;scope='CafeGitHubStarterRemoteRetirement';owner=$owner;controller=$controller;pairTag=$pair;
+                enrollment=$EnrollmentHash;scoped=$ScopedHash;status='Pending'}
+        }
+        if(-not $ScopedHash){return 'Unverified'}
+        $write={
+            param($value,$replace)
+            $plain=$script:Utf8.GetBytes((ConvertTo-Json -InputObject $value -Compress))
+            try{$sealed=[Security.Cryptography.ProtectedData]::Protect($plain,$entropy,[Security.Cryptography.DataProtectionScope]::CurrentUser)}
+            finally{[Array]::Clear($plain,0,$plain.Length)}
+            $temp=Join-Path $root ('.starter-scope-retire-'+[guid]::NewGuid().ToString('N'))
+            $created=$false
+            try{
+                $f=[IO.FileStream]::new($temp,'CreateNew','Write','None');$created=$true
+                try{$f.Write($sealed,0,$sealed.Length);$f.Flush($true)}finally{$f.Dispose()}
+                if($replace){
+                    $now=& $script:Provision {param($p) ,(Read-Artifact $p 12KB)} $path
+                    if([Convert]::ToBase64String($now) -cne [Convert]::ToBase64String($replace)){throw 'Retirement receipt changed.'}
+                    [IO.File]::Replace($temp,$path,[NullString]::Value)
+                }else{[IO.File]::Move($temp,$path)}
+                $created=$false
+                return ,$sealed
+            }finally{if($created){[IO.File]::Delete($temp)}}
+        }
+        if(-not $old){$old=& $write $record $null}
+        # Use stable canonical Pending bytes for the remote correlation
+        # digest, not randomized DPAPI ciphertext. It conveys no token.
+        $digest=& $script:Core {param($b) Get-CafeManagedSHA $b} ($script:Utf8.GetBytes((ConvertTo-Json -InputObject $record -Compress)))
+        if((& $Exchange $digest) -cne 'Acknowledged'){return 'Unconfirmed'}
+        $record.status='Acknowledged'
+        $null=& $write $record $old
+        return 'Acknowledged'
+    }catch{return 'Unconfirmed'}
+}
+
 # No production export until the authenticated enrollment writer and native
 # owner/idle/retirement/health supervisor are implemented and reviewed.
 Export-ModuleMember -Function @()
