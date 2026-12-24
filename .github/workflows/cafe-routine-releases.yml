@@ -13,6 +13,12 @@ on:
       - 'tools/test_cafe_routine_releases.py'
       - 'tools/cafe_core_routine_pilot.py'
   workflow_dispatch:
+    inputs:
+      wait_run:
+        description: Exact preceding routine workflow run to await (optional)
+        required: false
+        type: string
+        default: ''
   workflow_run:
     workflows:
       - Cafe managed GitHub-verified release review
@@ -23,7 +29,7 @@ on:
       - Promote exact tested Cafe Home Starter artifact
     types: [completed]
   schedule:
-    - cron: '27 * * * *'
+    - cron: '7,17,27,37,47,57 * * * *'
 
 permissions:
   contents: read
@@ -75,4 +81,5 @@ jobs:
           CAFE_ROUTINE_RELEASES_ENABLED: ${{ vars.CAFE_ROUTINE_RELEASES_ENABLED }}
           CAFE_ROUTINE_PROMOTION_READY: ${{ vars.CAFE_ROUTINE_PROMOTION_READY }}
           CAFE_CORE_ROUTINE_PROMOTION_ENABLED: ${{ vars.CAFE_CORE_ROUTINE_PROMOTION_ENABLED }}
+          CAFE_ROUTINE_WAIT_RUN: ${{ inputs.wait_run }}
         run: python3 -B tools/cafe_routine_releases.py
