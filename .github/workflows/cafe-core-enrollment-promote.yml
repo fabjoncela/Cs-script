@@ -1,0 +1,50 @@
+name: Promote exact tested regular Cafe enrollment companion
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  read-release-lock:
+    if: github.repository == 'fabjoncela/Cs-script' && github.ref == 'refs/heads/main'
+    # Existing read-only release-lock check. Never checkout or share the credential.
+    environment: cafe-home-production
+    runs-on: windows-2025
+    timeout-minutes: 3
+    outputs:
+      checked-at: ${{ steps.lock.outputs.checked-at }}
+    steps:
+      - name: Confirm repository immutability
+        id: lock
+        shell: powershell
+        env:
+          GH_TOKEN: ${{ secrets.CAFE_IMMUTABILITY_READ_TOKEN }}
+        run: |
+          $ErrorActionPreference='Stop'
+          if(-not $env:GH_TOKEN){throw 'Release-policy read credential unavailable.'}
+          $policy=& gh api --hostname github.com --method GET 'repos/fabjoncela/Cs-script/immutable-releases' --jq '.enabled'
+          if($LASTEXITCODE -ne 0 -or $policy -cne 'true'){throw 'Immutability not confirmed.'}
+          $checked=[DateTimeOffset]::UtcNow.ToString('o',[Globalization.CultureInfo]::InvariantCulture)
+          [IO.File]::AppendAllText($env:GITHUB_OUTPUT,('checked-at='+$checked+[Environment]::NewLine),[Text.UTF8Encoding]::new($false))
+  promote:
+    needs: read-release-lock
+    if: github.repository == 'fabjoncela/Cs-script' && github.ref == 'refs/heads/main'
+    environment: cafe-core-production
+    concurrency:
+      group: cafe-core-production
+      cancel-in-progress: false
+    permissions:
+      contents: write
+      actions: read
+    runs-on: windows-2025
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Publish only the separately approved exact tested companion
+        shell: powershell
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CAFE_REPO_IMMUTABILITY_CHECK_AT: ${{ needs.read-release-lock.outputs.checked-at }}
+          APPROVED_CORE_ENROLLMENT: ${{ vars.CAFE_CORE_APPROVED_ENROLLMENT }}
+        run: ./launcher/managed/Publish-CafeCoreEnrollmentCompanion.ps1

@@ -30,6 +30,8 @@ The GitHub-verified Home update route is live on the paired pilot described belo
 - When running or testing a development checkout, use `cafe-test.bat`, not `cafe.bat`. The wrapper launches the adjacent `cafe.bat` from that checkout, disables automatic and manual launcher updates, and labels the window `TEST BUILD`. This does not change `CAFE_RELEASE`; use plain `cafe.bat` for normal launcher behavior.
 - The main CafeLauncher validation workflow watches changes to `cafe.bat`. On `main`, if a launcher change did not change `CAFE_RELEASE`, it increments the date-based release marker, refreshes `README.md` and `context.md`, validates them, and commits the update. It then publishes that exact resulting commit to Google Drive. If a change already includes a release bump, it preserves that version. The workflow uses serialized release updates so closely spaced merges do not race each other; the retry rebase sets the GitHub Actions bot identity before replaying its metadata commit.
 
+Core portable Settings opens the managed enrollment handoff, never an installer. A separately authenticated Core 2026.12.24.2 companion is the no-paste first-enrollment route; it reuses exact GitHub proofs and a single setup confirmation. Do not describe the companion as released until the approved artifact is actually published.
+
 ## Cafe spelling
 
 - Use the ASCII spelling **Cafe** (or **cafe** in running text) for product names, UI labels, docs, and generated messages. Keep the existing **CafeLauncher**, `cafe.bat`, and protocol identifiers unchanged. Do not introduce an accented form in source or rendered output.
