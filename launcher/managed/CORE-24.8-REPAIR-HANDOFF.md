@@ -55,9 +55,14 @@ have exactly one approved old setup/version, operation and fixed new setup.
 There are no user-supplied URLs, archive paths, trust pins or unrestricted
 commands. The handoff checks the already-installed verifier and trusted
 root against independent approved hashes and checks the verifier Windows
-signature. All seven operator module bytes are independently pinned to the
-exact reviewed .24.8 source, and both setup archives and proof bundles to
-the immutable public release bytes. It holds those exact verified inputs
+signature. All seven operator modules have separate independent pins for
+the exact reviewed .24.8 raw LF bytes and exact Windows CRLF checkout bytes
+used in the successful hosted acceptance. The handoff accepts only those
+raw hashes, deterministically converts them to CRLF, checks the exact
+independently approved Windows hashes, and holds both sets while importing
+only the approved Windows bytes. This is not a generic line-ending fallback.
+Both setup archives and proof bundles are pinned to the immutable public
+release bytes. It holds those exact verified inputs
 while calling the existing operator. No module is imported out of a
 downloaded setup archive before its independent proof is verified.
 
