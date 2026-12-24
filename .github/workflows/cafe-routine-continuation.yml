@@ -1,0 +1,32 @@
+name: Dispatch routine Cafe release continuation
+
+on:
+  workflow_call:
+
+permissions:
+  actions: write
+
+jobs:
+  dispatch:
+    if: github.repository == 'fabjoncela/Cs-script' && github.event_name == 'workflow_dispatch' && github.actor == 'github-actions[bot]' && vars.CAFE_ROUTINE_RELEASES_ENABLED == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    permissions:
+      actions: write
+    steps:
+      - name: Continue only through fixed reviewed main router
+        # No checkout, release permission, artifact execution or new secret.
+        # Explicit workflow_dispatch is the supported GITHUB_TOKEN exception.
+        # The router independently authenticates this run and waits for its
+        # terminal success. Failure here cannot invalidate a verified build;
+        # the periodic safe fallback will recheck.
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SOURCE_RUN: ${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          [[ "$SOURCE_RUN" =~ ^[1-9][0-9]{0,18}$ ]]
+          if ! printf '{"ref":"main","inputs":{"wait_run":"%s"}}' "$SOURCE_RUN" | gh api --hostname github.com --method POST 'repos/fabjoncela/Cs-script/actions/workflows/cafe-routine-releases.yml/dispatches' --input -; then
+            echo 'Continuation unavailable; scheduled fallback will recheck.'
+          fi

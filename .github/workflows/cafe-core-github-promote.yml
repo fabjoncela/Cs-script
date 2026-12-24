@@ -74,3 +74,12 @@ jobs:
           ROUTINE_PILOT_RUN: ${{ inputs.routine_pilot_run }}
           CAFE_CORE_ROUTINE_PUBLISH_APPROVED: ${{ vars.CAFE_CORE_ROUTINE_PUBLISH_APPROVED }}
         run: ./launcher/managed/Publish-CafeGitHubCoreRuntime.ps1 -Version $env:REQUESTED_CORE_VERSION -Package $env:REQUESTED_CORE_PACKAGE -RoutinePilotRunId $env:ROUTINE_PILOT_RUN
+
+  continue-routine:
+    # Only an automatic retained receipt Runtime promotion needs the next
+    # Setup stage. Existing explicit/manual promotion remains as before.
+    if: github.repository == 'fabjoncela/Cs-script' && github.ref == 'refs/heads/main' && github.actor == 'github-actions[bot]' && vars.CAFE_ROUTINE_RELEASES_ENABLED == 'true' && inputs.package == 'Runtime' && inputs.routine_pilot_run != ''
+    needs: promote
+    permissions:
+      actions: write
+    uses: ./.github/workflows/cafe-routine-continuation.yml

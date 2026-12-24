@@ -178,3 +178,10 @@ jobs:
           path: receipt/routine-core-receipt.json
           if-no-files-found: error
           retention-days: 7
+
+  continue-routine:
+    if: github.repository == 'fabjoncela/Cs-script' && github.ref == 'refs/heads/main' && github.actor == 'github-actions[bot]' && vars.CAFE_ROUTINE_RELEASES_ENABLED == 'true'
+    needs: receipt
+    permissions:
+      actions: write
+    uses: ./.github/workflows/cafe-routine-continuation.yml
