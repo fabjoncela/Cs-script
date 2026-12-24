@@ -14,14 +14,25 @@ param(
     [string]$ApprovedSourceSha,
     [string]$IndependentVerifierSha256,
     [string]$IndependentRootSha256,
+    [switch]$UseLocalMaintenanceConsent,
     [Parameter(Mandatory)][switch]$ExplicitConsent
 )
 Set-StrictMode -Version Latest
 $ErrorActionPreference='Stop'
 if(-not $ExplicitConsent -or $env:CAFE_LAUNCHER_TEST_MODE -ceq '1' -or -not [Environment]::UserInteractive){return 'NotAuthorized'}
-if($Operation -ceq 'StageAndCheck' -and [Console]::IsInputRedirected){return 'NotAuthorized'}
+if($Operation -ceq 'StageAndCheck' -and -not $UseLocalMaintenanceConsent -and [Console]::IsInputRedirected){return 'NotAuthorized'}
 $approval=if($Operation -ceq 'StageAndCheck'){'Stage verified controller, test startup, and restore previous if trial exits unconfirmed'}else{$Operation}
-if(-not $PSCmdlet.ShouldProcess('Paired Home controller',$approval)){return 'NotAuthorized'}
+if($UseLocalMaintenanceConsent){
+    # Only the combined exact verified transaction can use standing local
+    # consent. Never authorize arbitrary Stage/Restore or a WhatIf invocation.
+    if($Operation -cne 'StageAndCheck' -or $WhatIfPreference){return 'NotAuthorized'}
+    Import-Module (Join-Path $PSScriptRoot '../../home-remote/managed/CafeManagedGitHubHomeSignIn.psm1') -DisableNameChecking
+    if(-not (Test-CafeLocalControllerMaintenanceConsent -PairedUserSid $PairedUserSid -AuthenticatedControllerSha256 $PreviousControllerSha256)){
+        return 'LocalMaintenanceConsentRequired'
+    }
+    if($PSBoundParameters.ContainsKey('Confirm') -and $PSBoundParameters['Confirm'] -and
+       -not $PSCmdlet.ShouldProcess('Paired Home controller',$approval)){return 'NotAuthorized'}
+}elseif(-not $PSCmdlet.ShouldProcess('Paired Home controller',$approval)){return 'NotAuthorized'}
 $proof=$null
 if($Operation -cin @('Stage','StageAndCheck')){
     try{
@@ -76,6 +87,7 @@ if($before.State -ne 'Ready' -or (Get-Process -Name cs2,CafeManagedUpdateHost -E
 $tracking=@{StartedAt=[long]0;PriorRun=$null;RunningSeen=$false;StartError=$false}
 $rebind=Get-Command Invoke-CafePublishedHomeControllerRebind -CommandType Function
 $stage={
+    if($UseLocalMaintenanceConsent -and -not (Test-CafeLocalControllerMaintenanceConsent -PairedUserSid $PairedUserSid -AuthenticatedControllerSha256 $PreviousControllerSha256)){return 'LocalMaintenanceConsentRequired'}
     $argsForRebind.Operation='Stage'
     & $rebind @argsForRebind -ExplicitConsent -Confirm:$false
 }.GetNewClosure()

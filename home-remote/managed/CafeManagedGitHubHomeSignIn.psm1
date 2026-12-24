@@ -1757,6 +1757,82 @@ function Get-CafeControllerPairDigest($Context){
     } $remote
 }
 
+function Get-CafeLocalControllerConsentPath($Context){
+    $path=Join-Path $Context.Root 'github-home-controller-maintenance-consent.v1'
+    & $script:Core {param($p) Assert-CafeManagedPath $p -MayBeMissing} $path
+    $path
+}
+function New-CafeLocalControllerConsent($Context,[string]$Owner,[string]$Pair){
+    if($Owner -cnotmatch '\AS-1-5-21-(?:[0-9]+-){3}[0-9]+\z' -or $Pair -cnotmatch '\A[a-f0-9]{64}\z'){throw 'Invalid consent identity.'}
+    Add-Type -AssemblyName System.Security
+    $entropy=$script:Utf8.GetBytes('CafeHomeControllerMaintenanceConsent-v1|'+$Context.Root.ToUpperInvariant())
+    $row=[ordered]@{schema=1;owner=$Owner;pair=$Pair;scope='github-verified-home-controller-maintenance'}
+    ,([Security.Cryptography.ProtectedData]::Protect($script:Utf8.GetBytes((ConvertTo-Json $row -Compress)),$entropy,[Security.Cryptography.DataProtectionScope]::CurrentUser))
+}
+function Test-CafeLocalControllerConsentReceipt($Context,[string]$Owner,[string]$Pair){
+    try {
+        $path=Get-CafeLocalControllerConsentPath $Context
+        if(-not [IO.File]::Exists($path)){return $false}
+        $sealed=& $script:Core {param($p) ,(Read-CafeManagedBytes $p 8KB)} $path
+        Add-Type -AssemblyName System.Security
+        $entropy=$script:Utf8.GetBytes('CafeHomeControllerMaintenanceConsent-v1|'+$Context.Root.ToUpperInvariant())
+        $raw=$script:Utf8.GetString([Security.Cryptography.ProtectedData]::Unprotect($sealed,$entropy,[Security.Cryptography.DataProtectionScope]::CurrentUser))
+        $expected=[ordered]@{schema=1;owner=$Owner;pair=$Pair;scope='github-verified-home-controller-maintenance'}
+        return ((ConvertTo-Json $expected -Compress) -ceq $raw)
+    }catch{return $false}
+}
+function Get-CafeLocalControllerConsentIdentity([string]$Owner,[string]$Controller){
+    if(-not (Test-CafeHomeHandoffOwner $Owner) -or $env:CAFE_LAUNCHER_TEST_MODE -ceq '1'){throw 'Owner not verified.'}
+    $ctx=Get-CafeHomeSignInJournalContext
+    $installed=& $script:Core {param($p) Get-CafeManagedSHA (Read-CafeManagedBytes $p 8MB)} (Join-Path $ctx.Root 'entry\CafeManagedUpdateHost.exe')
+    if($installed -cne $Controller){throw 'Controller changed.'}
+    $rec=Read-CafeGitHubHomeBootReceipt $ctx $Owner $Controller
+    if($rec.schema -ne 3 -or -not $rec.autoUpdates){throw 'No verified Home enrollment.'}
+    $policy=@{Owner=$Owner;Version=$rec.version;Controller=$Controller;Legacy=$rec.legacy}
+    $journal=Read-CafeHomeSignInJournal $ctx $policy
+    $routes=New-CafeManagedHomeSignInTaskRoute -PairedUserSid $Owner -ApprovedLegacyArgumentsSha256 $rec.legacy -AuthenticatedControllerSha256 $Controller -ExplicitConsent
+    if((Get-CafeHomeSignInPosition $routes $journal) -cne 'Managed'){throw 'Startup route changed.'}
+    @{Context=$ctx;Pair=(Get-CafeControllerPairDigest $ctx)}
+}
+function Test-CafeLocalControllerMaintenanceConsent {
+    param([Parameter(Mandatory)][string]$PairedUserSid,[Parameter(Mandatory)][ValidatePattern('\A[a-f0-9]{64}\z')][string]$AuthenticatedControllerSha256)
+    try{
+        $id=Get-CafeLocalControllerConsentIdentity $PairedUserSid $AuthenticatedControllerSha256
+        return (Test-CafeLocalControllerConsentReceipt $id.Context $PairedUserSid $id.Pair)
+    }catch{return $false}
+}
+function Set-CafeLocalControllerMaintenanceConsent {
+    [CmdletBinding()]
+    param([Parameter(Mandatory)][ValidateSet('Enable','Disable')][string]$Mode,
+        [Parameter(Mandatory)][string]$PairedUserSid,[Parameter(Mandatory)][ValidatePattern('\A[a-f0-9]{64}\z')][string]$AuthenticatedControllerSha256)
+    $activity=$null
+    try{
+        $id=Get-CafeLocalControllerConsentIdentity $PairedUserSid $AuthenticatedControllerSha256
+        $path=Get-CafeLocalControllerConsentPath $id.Context
+        if($Mode -ceq 'Enable' -and (Test-CafeLocalControllerConsentReceipt $id.Context $PairedUserSid $id.Pair)){return 'AlreadyEnabled'}
+        if($Mode -ceq 'Disable' -and -not [IO.File]::Exists($path)){return 'AlreadyDisabled'}
+        Add-Type -AssemblyName System.Windows.Forms
+        $message=if($Mode -ceq 'Enable'){
+            'Allow future independently GitHub-verified Home controller maintenance on this paired Windows account without a separate confirmation for each maintenance operation? The installer still checks the exact release, idle PC, unchanged pairing and startup route, and automatically restores the previous controller if a trial fails. This does not allow arbitrary commands or new remote access.'
+        }else{'Turn off saved permission for Home controller maintenance? Normal Home Agent updates and pairing are unchanged.'}
+        $answer=[Windows.Forms.MessageBox]::Show($message,'Cafe Home controller maintenance',[Windows.Forms.MessageBoxButtons]::YesNo,[Windows.Forms.MessageBoxIcon]::Question,[Windows.Forms.MessageBoxDefaultButton]::Button2)
+        if($answer -ne [Windows.Forms.DialogResult]::Yes){return 'NotAuthorized'}
+        $activity=Enter-CafeManagedActivityFence -Root $id.Context.Root
+        if(-not $activity){return 'Deferred'}
+        $fresh=Get-CafeLocalControllerConsentIdentity $PairedUserSid $AuthenticatedControllerSha256
+        if($fresh.Pair -cne $id.Pair){return 'PairChanged'}
+        $path=Get-CafeLocalControllerConsentPath $fresh.Context
+        if($Mode -ceq 'Disable'){
+            if([IO.File]::Exists($path)){[IO.File]::Delete($path)}
+            return 'Disabled'
+        }
+        if([IO.File]::Exists($path)){return 'ExistingConsentNeedsDisable'}
+        Publish-CafeControllerRebindFile $path (New-CafeLocalControllerConsent $fresh.Context $PairedUserSid $fresh.Pair)
+        return 'Enabled'
+    }catch{return 'ConsentNotChanged'}
+    finally{if($activity){$activity.Dispose()}}
+}
+
 function Test-CafeControllerMaintenanceMatch($Context,$Review,[string]$ObservedRoute,[string]$Controller){
     if($Review.schema -ne 2 -or $Review.id -cnotmatch '\A[a-f0-9]{32}\z' -or
        $Review.items.Count -ne 4 -or $Review.route -cne $ObservedRoute -or
@@ -2261,4 +2337,4 @@ function Start-CafeCommittedGitHubStarter([string]$Owner,[string]$Controller,[sw
     finally{if($lock){$lock.Dispose()};if($pairFile){$pairFile.Dispose()};if($held){$held.Dispose()};if($dispatch){$dispatch.Dispose()}}
 }
 
-Export-ModuleMember -Function Invoke-CafePublishedHomeSwitchAfterLocalQuit,Invoke-CafeGitHubHomeSignInRoute,Connect-CafePublishedHomeSignIn,Invoke-CafePublishedHomeFirstSwitch,Invoke-CafeVerifiedHomeCheckInProbe,Open-CafeCommittedGitHubHomeAtSignIn,Invoke-CafeCommittedGitHubHomeAtSignIn,Invoke-CafePublishedHomeControllerRebind,Request-CafeLocalHomeRollbackTrial,Invoke-CafeCommittedGitHubHomeDesktop,Install-CafeCommittedGitHubHomeDesktopShortcut
+Export-ModuleMember -Function Invoke-CafePublishedHomeSwitchAfterLocalQuit,Invoke-CafeGitHubHomeSignInRoute,Connect-CafePublishedHomeSignIn,Invoke-CafePublishedHomeFirstSwitch,Invoke-CafeVerifiedHomeCheckInProbe,Open-CafeCommittedGitHubHomeAtSignIn,Invoke-CafeCommittedGitHubHomeAtSignIn,Invoke-CafePublishedHomeControllerRebind,Request-CafeLocalHomeRollbackTrial,Invoke-CafeCommittedGitHubHomeDesktop,Install-CafeCommittedGitHubHomeDesktopShortcut,Test-CafeLocalControllerMaintenanceConsent,Set-CafeLocalControllerMaintenanceConsent
