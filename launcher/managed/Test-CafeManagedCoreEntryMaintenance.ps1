@@ -206,6 +206,8 @@ try{
         IndependentVerifierSha256=$ghPin;IndependentRootSha256=$rootPin;ExplicitConsent=$true;Confirm=$false}
     $bad=$options.Clone();$bad.IndependentNewSetupSha256='0'*64
     Check ((Invoke-CafeVerifiedCoreEntryMaintenance @bad) -ceq 'EntryMaintenanceNotVerified') 'Wrong independent setup digest accepted.'
+    $bad=$options.Clone();$bad.NewSetupSourceSha='2'*40
+    Check ((Invoke-CafeVerifiedCoreEntryMaintenance @bad) -ceq 'EntryMaintenanceNotVerified') 'Wrong independently approved setup source accepted.'
     Check ((Invoke-CafeVerifiedCoreEntryMaintenance @options) -ceq 'CoreEntryUpgraded') 'Exact approved operator integration failed.'
     Check ((Get-FileHash -LiteralPath $ctx.State).Hash -ceq $before) 'Exported operator altered runtime state.'
     $options.Operation='Restore'
