@@ -10,7 +10,7 @@ function Start-HostedCoreBackgroundOfferObserver([string]$ExpectedBat,[string]$O
         $clock=[Diagnostics.Stopwatch]::StartNew()
         $trace=$flag+'.trace'
         function Record-ObserverPhase([string]$Phase){
-            if($Phase -cnotin @('ObserverStart','RootObserved','PendingSeen','OfferClickPosted','ConsentDialogSeen','YesPosted','NoPosted','ChildExit43','UnexpectedExit','ClosingRoot','RootClosed','ObserverTimeout','CleanupModalCancel','CleanupRootClose','CleanupUnconfirmed','CleanupExited')){throw 'Unexpected observer phase.'}
+            if($Phase -cnotin @('ObserverStart','RootObserved','PendingSeen','OfferClickPosted','ConsentDialogSeen','OwnedErrorDialogSeen','YesPosted','NoPosted','ChildExit43','UnexpectedExit','ClosingRoot','RootClosed','ObserverTimeout','CleanupModalCancel','CleanupRootClose','CleanupUnconfirmed','CleanupExited')){throw 'Unexpected observer phase.'}
             $attrs=[IO.File]::GetAttributes([IO.Path]::GetDirectoryName($trace))
             if($attrs -band [IO.FileAttributes]::ReparsePoint){throw 'Observer scratch redirected.'}
             if([IO.File]::Exists($trace)){
@@ -80,7 +80,7 @@ public static class CafeHostedBackgroundOfferUi {
     }
 }
 "@
-        $observed=$null;$rootHandle=[IntPtr]::Zero;$pending=$false;$clicked=$false;$consented=$false;$dialogSeen=$false
+        $observed=$null;$rootHandle=[IntPtr]::Zero;$pending=$false;$clicked=$false;$consented=$false;$dialogSeen=$false;$errorSeen=$false
         try{
             while($clock.Elapsed.TotalSeconds -lt 100){
                 if($observed -and $observed.HasExited){
@@ -104,6 +104,13 @@ public static class CafeHostedBackgroundOfferUi {
                 if(-not $observed){Start-Sleep -Milliseconds 100;continue}
                 $observed.Refresh()
                 $id=[uint32]$observed.Id
+                # Read only known same-process error-window categories. Do
+                # not inspect message content or click a different modal.
+                if(-not $errorSeen){
+                    foreach($caption in @('Microsoft .NET Framework','Windows PowerShell','CafeLauncher Startup Error')){
+                        if([CafeHostedBackgroundOfferUi]::FindDialog($id,$caption) -ne [IntPtr]::Zero){Record-ObserverPhase 'OwnedErrorDialogSeen';$errorSeen=$true;break}
+                    }
+                }
                 if($decision -ceq 'Close'){
                     Record-ObserverPhase 'ClosingRoot'
                     if([CafeHostedBackgroundOfferUi]::CloseOwnedWindow($rootHandle,$id,'CafeLauncher | CS2 Setup Center') -and $observed.WaitForExit(10000) -and $observed.ExitCode -eq 0){Record-ObserverPhase 'RootClosed';return 'ObservedExactBackgroundTrialWindow'}

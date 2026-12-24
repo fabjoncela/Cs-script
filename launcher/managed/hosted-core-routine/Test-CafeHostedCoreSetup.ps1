@@ -136,7 +136,7 @@ function Read-HostedBackgroundObserverPhase([string]$Name){
             $reader=[IO.StreamReader]::new($file,[Text.Encoding]::ASCII,$false,1024,$true)
             try{$rows=$reader.ReadToEnd() -split '\r?\n'}finally{$reader.Dispose()}
         }finally{$file.Dispose()}
-        $allowed=@('ObserverStart','RootObserved','PendingSeen','OfferClickPosted','ConsentDialogSeen','YesPosted','NoPosted','ChildExit43','UnexpectedExit','ClosingRoot','RootClosed','ObserverTimeout','CleanupModalCancel','CleanupRootClose','CleanupUnconfirmed','CleanupExited')
+        $allowed=@('ObserverStart','RootObserved','PendingSeen','OfferClickPosted','ConsentDialogSeen','OwnedErrorDialogSeen','YesPosted','NoPosted','ChildExit43','UnexpectedExit','ClosingRoot','RootClosed','ObserverTimeout','CleanupModalCancel','CleanupRootClose','CleanupUnconfirmed','CleanupExited')
         $last=@($rows|Where-Object {$_ -cin $allowed}|Select-Object -Last 4)
         if($last.Count){return ($last -join ',')}
     }catch{}
