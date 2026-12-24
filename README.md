@@ -5,7 +5,7 @@ CafeLauncher provides a Windows setup launcher for CS2 internet cafes, an offici
 [Technical architecture and maintenance notes](./context.md)
 
 <!-- BEGIN GENERATED LAUNCHER RELEASE -->
-> Portable launcher release: **2026.12.24.3**. Features depend on the PC's hardware, installed programs and user permissions.
+> Portable launcher release: **2026.12.24.4**. Features depend on the PC's hardware, installed programs and user permissions.
 <!-- END GENERATED LAUNCHER RELEASE -->
 
 ## Latest component versions
