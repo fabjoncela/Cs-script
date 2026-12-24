@@ -1385,6 +1385,21 @@ function Get-CafeGitHubHomeSettingsPair {
     }
 }
 
+function Enter-CafeDesktopActivityFence([string]$Root,[ValidateRange(0,3000)][int]$WaitMilliseconds=2500) {
+    # A tray poll may hold the same activity lock for a short interval.
+    # This is a bounded wait for permission to begin, not a job retry or
+    # a bypass. Every durable route/pair/CS2 check still runs after entry.
+    $clock=[Diagnostics.Stopwatch]::StartNew()
+    do{
+        if(-not (Test-CafeManagedCS2Idle)){return}
+        $fence=Enter-CafeManagedActivityFence -Root $Root
+        if($fence){return $fence}
+        $left=$WaitMilliseconds-$clock.ElapsedMilliseconds
+        if($left -le 0){return}
+        Start-Sleep -Milliseconds ([int][Math]::Min(125,$left))
+    }while($clock.ElapsedMilliseconds -lt $WaitMilliseconds)
+}
+
 function Invoke-CafeCommittedGitHubHomeDesktop {
     [CmdletBinding()]
     param([Parameter(Mandatory)][string]$PairedUserSid,
@@ -1401,8 +1416,12 @@ function Invoke-CafeCommittedGitHubHomeDesktop {
             if([IO.File]::Exists($context.File)){return 'RecoveryRequired'}
             return 'NoGitHubEnrollment'
         }
-        $activity=Enter-CafeManagedActivityFence -Root $root
-        if(-not $activity){return 'Busy'}
+        if(-not (Test-CafeManagedCS2Idle)){return 'CS2Running'}
+        $activity=Enter-CafeDesktopActivityFence -Root $root
+        if(-not $activity){
+            if(-not (Test-CafeManagedCS2Idle)){return 'CS2Running'}
+            return 'Busy'
+        }
         foreach($leaf in @('github-home-handoff.pending','github-home-controller-rebind.v2','desktop-handoff-in-doubt.json','desktop-local-in-doubt.lock')){
             $guard=Join-Path $root $leaf
             & $script:Core {param($p) Assert-CafeManagedPath $p -MayBeMissing} $guard

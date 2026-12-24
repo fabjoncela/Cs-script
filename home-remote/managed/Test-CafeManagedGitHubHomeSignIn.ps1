@@ -32,6 +32,25 @@ try{
                [IO.File]::Exists((Join-Path $folder 'controller-maintenance.log'))){throw 'Unsafe or missing maintenance diagnostic.'}
         }finally{[IO.File]::Delete($lockPath)}
 
+        # A real agent/desktop shared activity file can be occupied briefly.
+        # Hold a disposable test handle, then release it asynchronously without
+        # introducing a PowerShell runspace or an actual agent/job.
+        if(-not ('CafeDesktopFenceFixture' -as [type])){
+            Add-Type -TypeDefinition 'using System.IO; using System.Threading.Tasks; public static class CafeDesktopFenceFixture { public static Task Release(FileStream f) { return Task.Run(async () => { await Task.Delay(350); f.Dispose(); }); } }'
+        }
+        $activityPath=Join-Path $folder 'activity.lock'
+        $busy=[IO.FileStream]::new($activityPath,'OpenOrCreate','ReadWrite','None')
+        try{
+            $release=[CafeDesktopFenceFixture]::Release($busy)
+            $fence=Enter-CafeDesktopActivityFence $folder 2500
+            try{if(-not $fence -or -not $fence.CanWrite){throw 'Temporary activity lock was not retried.'}}
+            finally{if($fence){$fence.Dispose()}}
+            $release.Wait()
+        }finally{$busy.Dispose()}
+        $busy=[IO.FileStream]::new($activityPath,'Open','ReadWrite','None')
+        try{if(Enter-CafeDesktopActivityFence $folder 200){throw 'Activity timeout bypassed the held fence.'}}
+        finally{$busy.Dispose();[IO.File]::Delete($activityPath)}
+
         $journal=[ordered]@{schema=1;owner=$policy.Owner;version=$policy.Version;controller=$policy.Controller;
             legacy=$policy.Legacy;before='exact original task';after='exact replacement task'}
         Write-CafeHomeSignInJournal $context $journal

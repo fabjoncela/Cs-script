@@ -47,9 +47,14 @@ function Enter-CafeManagedStarterMaintenanceAuthority {
                     $p=& $script:Boot {param($root,$file) Resolve-Artifact (Join-Path $root $file) $false} $paths.Root $name
                     $proof=[IO.FileStream]::new($p,'Open','Read','Read')
                     $held.Add($proof)
+                }
+                # The pinned provision module initializes CafeBootstrapIdentity
+                # on its first Read-Artifact. Keep the proofs held before that
+                # verified read, then check every retained handle before use.
+                $policy=Read-CafeStarterSettingsPolicy $paths.Root $publisher $actor.Owner $agent
+                foreach($proof in $held){
                     if(-not [CafeBootstrapIdentity]::SingleRegular($proof.SafeFileHandle)){return}
                 }
-                $policy=Read-CafeStarterSettingsPolicy $paths.Root $publisher $actor.Owner $agent
                 $p=& $script:Boot {param($h) Resolve-Artifact (Join-Path $h 'Device.json') $false} $paths.Home
                 $pair=[IO.FileStream]::new($p,'Open','Read','Read')
                 $held.Add($pair)
