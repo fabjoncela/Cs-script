@@ -148,6 +148,33 @@ try{
                 }
             }finally{$busy.Dispose()}
         }finally{$read.Dispose()}
+        $manualBat=Join-Path $dir 'manual.bat'
+        $manualLines=@('@echo off','exit /b 64','# POWERSHELL_GUI',
+            'Add-Type -AssemblyName System.Windows.Forms',
+            '$b=[Windows.Forms.Button]::new()',
+            '$b.Add_SizeChanged({if(-not (Request-CafeGitHubCoreUpdateNow)){throw ''Manual check not available''}}.GetNewClosure())',
+            '$b.Width=$b.Width+9',
+            '$b.Dispose()')
+        [IO.File]::WriteAllText($manualBat,($manualLines -join [Environment]::NewLine),$encoding)
+        $manualRead=[IO.FileStream]::new($manualBat,'Open','Read','Read')
+        try{
+            $manualSlot=[pscustomobject]@{Status='RetainedProofVerifiedHeld';Family='Core';AgentPath=$null;
+                LauncherPath=$manualBat;LauncherSha256=(Get-FileHash -LiteralPath $manualBat -Algorithm SHA256).Hash.ToLowerInvariant();Handles=@($manualRead)}
+            $calls=@{Count=0}
+            Invoke-CoreManualRecheckLoop {
+                param($manual)
+                $calls.Count++
+                if($calls.Count -eq 1){
+                    if(-not (Invoke-CoreLauncherChild $manualSlot $window $manual) -or -not $manual.Requested){throw 'Verified Core child failed to request a fresh cycle.'}
+                }elseif(-not $manual.Repeat){throw 'The next cycle did not recognize explicit manual check.'}
+            } {$true}
+            if($calls.Count -ne 2){throw 'Manual check did not run exactly one fresh cycle.'}
+            $calls.Count=0
+            Invoke-CoreManualRecheckLoop {param($manual) $calls.Count++;$manual.Requested=$true} {$false}
+            if($calls.Count -ne 1){throw 'Manual check ignored a busy gate.'}
+            $refused=@{Allowed=$false;Requested=$false}
+            if((Invoke-CoreLauncherChild $manualSlot $window $refused) -or $refused.Requested){throw 'Disabled request advanced the Core cycle.'}
+        }finally{$manualRead.Dispose()}
     } $base
     'PASS: real isolated Windows PowerShell child runs only the held Core payload and respects the desktop lease.'
 }finally{
