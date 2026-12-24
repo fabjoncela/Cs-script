@@ -4,6 +4,7 @@ on:
     paths:
       - '.github/workflows/cafe-managed-github-release.yml'
       - '.github/workflows/cafe-core-github-promote.yml'
+      - '.github/workflows/cafe-core-routine-pilot.yml'
       - '.github/workflows/cafe-home-github-promote.yml'
       - 'launcher/managed/**'
       - 'home-remote/managed/**'
@@ -70,6 +71,7 @@ jobs:
           & ./launcher/managed/Test-CafePortableManagedRedirect.ps1
           & ./launcher/managed/Test-CafeManagedGitHubCoreSetup.ps1
           & ./launcher/managed/Test-CafeCorePromotionApproval.ps1
+          & ./launcher/managed/Test-CafeCoreRoutinePilotApproval.ps1
           & ./launcher/managed/Test-CafeCoreEnrollmentPromotion.ps1
 
   candidate:

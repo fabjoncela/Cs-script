@@ -11,11 +11,13 @@ on:
       - '.github/workflows/cafe-routine-releases.yml'
       - 'tools/cafe_routine_releases.py'
       - 'tools/test_cafe_routine_releases.py'
+      - 'tools/cafe_core_routine_pilot.py'
   workflow_dispatch:
   workflow_run:
     workflows:
       - Cafe managed GitHub-verified release review
       - Cafe Home Starter verified release
+      - Routine Core hosted standard-user pilot
       - Promote exact tested Cafe Core artifact
       - Promote exact tested Cafe Home runtime
     types: [completed]

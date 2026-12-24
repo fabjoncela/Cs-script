@@ -1,5 +1,5 @@
 #Requires -Version 5.1
-param([Parameter(Mandatory)][string]$Version,[ValidateSet('Runtime','Setup')][string]$Package='Runtime')
+param([Parameter(Mandatory)][string]$Version,[ValidateSet('Runtime','Setup')][string]$Package='Runtime',[string]$RoutinePilotRunId='')
 Set-StrictMode -Version Latest
 $ErrorActionPreference='Stop'
 $repo='fabjoncela/Cs-script'
@@ -9,7 +9,13 @@ if($env:GITHUB_ACTIONS -cne 'true' -or $env:GITHUB_EVENT_NAME -cne 'workflow_dis
     throw 'The exact Core source and files must match protected standard-user pilot approval on the main promotion workflow.'
 }
 Import-Module (Join-Path $PSScriptRoot 'CafeCorePromotionApproval.psm1') -Force -DisableNameChecking
-$approved=Get-CafeCorePromotionApproval $Version $env:APPROVED_CORE_PROMOTIONS $Package
+$receipt=$env:APPROVED_CORE_PROMOTIONS
+if($RoutinePilotRunId){
+    if($RoutinePilotRunId -cnotmatch '\A[1-9][0-9]{0,18}\z'){throw 'Invalid routine Core pilot run ID.'}
+    Import-Module (Join-Path $PSScriptRoot 'CafeCoreRoutinePilotApproval.psm1') -Force -DisableNameChecking
+    $receipt=Get-CafeCoreRoutinePilotReceipt $Version ([long]$RoutinePilotRunId) $env:GITHUB_SHA
+}
+$approved=Get-CafeCorePromotionApproval $Version $receipt $Package
 $setup=$Package -ceq 'Setup'
 $sourceRef="refs/tags/$($approved.tag)"
 $tag=if($setup){"cafe-github-core-setup-v$Version"}else{$approved.tag}

@@ -3,6 +3,7 @@ import json
 import unittest
 
 from cafe_routine_releases import parse_plan, route, REPO, FAMILIES
+from cafe_core_routine_pilot import prepare
 
 SOURCE = "a" * 40
 VERSION = "2026.12.24.99"
@@ -23,6 +24,7 @@ class Fixture:
         self.releases = []
         self.runs = []
         self.promotion_runs = []
+        self.pilot_runs = []
         self.posts = []
         self.checks = 0
         self.stale = False
@@ -43,6 +45,8 @@ class Fixture:
                               "repository": {"full_name": REPO}, "head_repository": {"full_name": REPO}})
 
     def get(self, path, missing=False):
+        if path == "actions/runs/" + str(RUN_ID):
+            return self.runs[0]
         key = path.removeprefix("git/ref/tags/")
         if key not in self.refs:
             if missing:
@@ -64,6 +68,8 @@ class Fixture:
             return self.artifacts
         if "head_sha" in query:
             return self.runs
+        if "cafe-core-routine-pilot.yml" in endpoint:
+            return self.pilot_runs
         return self.promotion_runs
 
     def assert_plan_current(self):
@@ -148,13 +154,52 @@ class TestRoutineRelease(unittest.TestCase):
             self.assertFalse(f.posts)
 
     def test_pilot_pointer_exact_and_controller_no_publish(self):
-        for family in ("Core","Home","Starter","Controller"):
+        for family in ("Home","Starter","Controller"):
             f=Fixture(family)
             expected="ControllerBuildOnlyAwaitingLocalPilot" if family=="Controller" else "AwaitingExactProtectedPilotReceipt"
             self.assertEqual(f.go(),expected)
             self.assertEqual(f.go(f.ready+"0"),expected)
             if family=="Controller": self.assertEqual(f.go(f.ready),expected)
             self.assertFalse(f.posts)
+
+    def test_core_automatic_pilot_without_manual_pointer(self):
+        f=Fixture("Core")
+        self.assertEqual(f.go(),"RoutineCorePilotDispatched")
+        self.assertEqual(f.posts[-1],("actions/workflows/cafe-core-routine-pilot.yml/dispatches",
+            {"ref":"main","inputs":{"version":VERSION,"source":SOURCE,"build_run":str(RUN_ID)}}))
+        run={"id":456,"display_title":f"Pilot Core {VERSION} {SOURCE} {RUN_ID}",
+             "event":"workflow_dispatch","repository":{"full_name":REPO},"head_repository":{"full_name":REPO},
+             "head_branch":"main","path":".github/workflows/cafe-core-routine-pilot.yml","status":"in_progress","conclusion":None}
+        f.pilot_runs.append(run)
+        self.assertEqual(f.go(),"RoutineCorePilotPending")
+        run.update(status="completed",conclusion="failure")
+        with self.assertRaises(ValueError):f.go()
+        run.update(conclusion="success")
+        self.assertEqual(f.go(),"ProtectedPromotionDispatched")
+        self.assertEqual(f.posts[-1][1]["inputs"],{"version":VERSION,"package":"Runtime","routine_pilot_run":"456"})
+        f.publish(f.tag)
+        self.assertEqual(f.go(),"ProtectedPromotionDispatched")
+        self.assertEqual(f.posts[-1][1]["inputs"]["package"],"Setup")
+
+    def test_prepare_actual_candidate_and_prior_pair(self):
+        f=Fixture()
+        old="2026.12.24.98";old_source="c"*40
+        for stem in ("core","core-setup"):
+            t=f"cafe-github-{stem}-v{old}"
+            f.publish(t);f.refs[t]=old_source
+        for index,a in enumerate(f.artifacts):
+            a.update(id=index+1,workflow_run={"id":RUN_ID,"head_sha":SOURCE})
+        info=prepare(f,VERSION,SOURCE,str(RUN_ID))
+        self.assertEqual(info["prior_version"],old)
+        self.assertEqual(info["prior_source"],old_source)
+        self.assertEqual(info["artifact_id"],"1")
+        self.assertEqual(info["setup_artifact_id"],"2")
+        f.refs["cafe-github-core-setup-v"+old]=SOURCE
+        with self.assertRaises(ValueError):prepare(f,VERSION,SOURCE,str(RUN_ID))
+        f.refs["cafe-github-core-setup-v"+old]=old_source
+        f.artifacts[0]["workflow_run"]["head_sha"]=old_source
+        with self.assertRaises(ValueError):prepare(f,VERSION,SOURCE,str(RUN_ID))
+        self.assertFalse(f.posts)
 
     def test_core_runtime_then_setup_and_no_republish(self):
         f=Fixture()

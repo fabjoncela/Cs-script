@@ -173,7 +173,32 @@ def route(api, family, version, source, ready):
     # or proof; the existing publisher enforces the real receipt, exact hashes
     # and immutability before publication.
     pointer = f"{family}|{version}|{source}|{run['id']}"
-    if ready != pointer:
+    core_pilot = None
+    if family == "Core" and ready != pointer:
+        # Ordinary Core has an independently enrolled previous public release
+        # and a repeatable real standard-user hosted pilot, so it can produce
+        # its own exact receipt. This does not enroll or touch an owner PC.
+        title = f"Pilot Core {version} {source} {run['id']}"
+        pilots = [r for r in api.pages("actions/workflows/cafe-core-routine-pilot.yml/runs", "workflow_runs", branch="main", event="workflow_dispatch")
+                  if r.get("display_title") == title]
+        if not pilots:
+            api.assert_plan_current()
+            api.post("actions/workflows/cafe-core-routine-pilot.yml/dispatches",
+                     {"ref":"main", "inputs":{"version":version,"source":source,"build_run":str(run["id"])}})
+            return "RoutineCorePilotDispatched"
+        if len(pilots) != 1:
+            raise ValueError("Ambiguous routine Core pilot runs")
+        pilot = pilots[0]
+        if pilot["event"] != "workflow_dispatch" or pilot["repository"]["full_name"] != REPO or pilot["head_repository"]["full_name"] != REPO or pilot["head_branch"] != "main" or pilot["path"] not in (".github/workflows/cafe-core-routine-pilot.yml",".github/workflows/cafe-core-routine-pilot.yml@refs/heads/main"):
+            raise ValueError("Unexpected routine Core pilot provenance")
+        if pilot["status"] != "completed":
+            return "RoutineCorePilotPending"
+        if pilot["conclusion"] != "success":
+            raise ValueError("Routine Core pilot failed; no publication")
+        core_pilot = str(pilot["id"])
+        if not re.fullmatch("[1-9][0-9]{0,18}", core_pilot):
+            raise ValueError("Invalid retained routine pilot ID")
+    elif ready != pointer:
         return "AwaitingExactProtectedPilotReceipt"
     if family == "Starter":
         # Starter publication dispatch is on the existing exact tag and reuses
@@ -186,6 +211,8 @@ def route(api, family, version, source, ready):
     else:
         package = "Setup" if tag in by_tag else "Runtime"
         promo_workflow, promo_ref, inputs = "cafe-core-github-promote.yml", "main", {"version": version, "package": package}
+        if core_pilot is not None:
+            inputs["routine_pilot_run"] = core_pilot
         title = f"Promote Cafe Core {package} {version}"
     already = [r for r in api.pages(f"actions/workflows/{promo_workflow}/runs", "workflow_runs", branch=promo_ref, event="workflow_dispatch")
                if r.get("display_title") == title]

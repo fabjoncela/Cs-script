@@ -1,0 +1,180 @@
+name: Routine Core hosted standard-user pilot
+run-name: Pilot Core ${{ inputs.version }} ${{ inputs.source }} ${{ inputs.build_run }}
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        required: true
+        type: string
+      source:
+        required: true
+        type: string
+      build_run:
+        required: true
+        type: string
+permissions:
+  contents: read
+  actions: read
+jobs:
+  prepare:
+    if: github.repository == 'fabjoncela/Cs-script' && github.ref == 'refs/heads/main' && vars.CAFE_ROUTINE_RELEASES_ENABLED == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      version: ${{ steps.plan.outputs.version }}
+      source: ${{ steps.plan.outputs.source }}
+      build_run: ${{ steps.plan.outputs.build_run }}
+      prior_version: ${{ steps.plan.outputs.prior_version }}
+      prior_source: ${{ steps.plan.outputs.prior_source }}
+      artifact_id: ${{ steps.plan.outputs.artifact_id }}
+      artifact_sha: ${{ steps.plan.outputs.artifact_sha }}
+      setup_artifact_id: ${{ steps.plan.outputs.setup_artifact_id }}
+      setup_artifact_sha: ${{ steps.plan.outputs.setup_artifact_sha }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - id: plan
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CAFE_ROUTINE_RELEASES_ENABLED: ${{ vars.CAFE_ROUTINE_RELEASES_ENABLED }}
+          CORE_VERSION: ${{ inputs.version }}
+          CORE_SOURCE: ${{ inputs.source }}
+          CORE_BUILD_RUN: ${{ inputs.build_run }}
+        run: python3 -B tools/cafe_core_routine_pilot.py
+
+  standard-user:
+    needs: prepare
+    runs-on: windows-2025
+    timeout-minutes: 14
+    strategy:
+      fail-fast: false
+      matrix:
+        scenario: [Setup, Update, Rollback]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          path: review
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ matrix.scenario == 'Setup' && needs.prepare.outputs.source || needs.prepare.outputs.prior_source }}
+          path: approved-source
+          persist-credentials: false
+      - uses: actions/download-artifact@70fc10c6e5e1ce46ad2ea6f2b72d43f7d47b13c3
+        with:
+          github-token: ${{ github.token }}
+          repository: fabjoncela/Cs-script
+          run-id: ${{ needs.prepare.outputs.build_run }}
+          name: cafe-github-core-setup-not-activated
+          path: next-setup-candidate
+          digest-mismatch: error
+      - uses: actions/download-artifact@70fc10c6e5e1ce46ad2ea6f2b72d43f7d47b13c3
+        with:
+          github-token: ${{ github.token }}
+          repository: fabjoncela/Cs-script
+          run-id: ${{ needs.prepare.outputs.build_run }}
+          name: cafe-github-runtime-review-not-for-install
+          path: next-runtime-candidate
+          digest-mismatch: error
+      - name: Validate prior immutable release assets
+        if: matrix.scenario != 'Setup'
+        shell: powershell
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PRIOR_VERSION: ${{ needs.prepare.outputs.prior_version }}
+        run: |
+          $ErrorActionPreference='Stop'
+          $repo='fabjoncela/Cs-script';$base="https://github.com/$repo/releases/download"
+          if($env:PRIOR_VERSION -cnotmatch '\A[0-9]{4}\.[0-9]{2}\.[0-9]{2}\.[1-9][0-9]{0,8}\z'){throw 'Invalid prior version'}
+          $v=$env:PRIOR_VERSION
+          $batches=@(
+            @{Dir='setup-public';Tag="cafe-github-core-setup-v$v";Assets=@{'cafe-core-setup.zip'=2MB;'core-setup-proof.jsonl'=4MB}},
+            @{Dir='runtime-public';Tag="cafe-github-core-v$v";Assets=@{'cafe-core-runtime.manifest.json'=8KB;'cafe-core-runtime.zip'=16MB;'runtime-proof.jsonl'=4MB}}
+          )
+          foreach($batch in $batches){
+            $raw=& gh api --hostname github.com "repos/$repo/releases/tags/$($batch.Tag)"
+            if($LASTEXITCODE){throw 'Could not confirm prior release'}
+            $record=$raw|ConvertFrom-Json
+            if($record.tag_name -cne $batch.Tag -or $record.immutable -isnot [bool] -or -not $record.immutable -or $record.draft -or -not $record.prerelease -or -not $record.published_at -or @($record.assets).Count -ne $batch.Assets.Count){throw 'Prior release inventory or lock failed'}
+            $null=New-Item -ItemType Directory -Path $batch.Dir
+            foreach($name in $batch.Assets.Keys){
+              $asset=@($record.assets|Where-Object {$_.name -ceq $name});$path=Join-Path $batch.Dir $name
+              if($asset.Count -ne 1 -or $asset[0].digest -cnotmatch '\Asha256:[a-f0-9]{64}\z' -or $asset[0].state -cne 'uploaded' -or $asset[0].size -lt 1 -or $asset[0].size -gt $batch.Assets[$name]){throw 'Unexpected prior asset'}
+              & curl.exe --disable --silent --show-error --fail --location --max-redirs 3 --proto '=https' --proto-redir '=https' --max-time 60 --max-filesize $batch.Assets[$name] --output $path "$base/$($batch.Tag)/$name"
+              if($LASTEXITCODE -or (Get-FileHash -LiteralPath $path).Hash.ToLowerInvariant() -cne $asset[0].digest.Substring(7) -or ([IO.FileInfo]::new($path)).Length -ne $asset[0].size){throw 'Prior public release asset verification failed'}
+            }
+          }
+      - name: Actual clean standard-user setup, update or rollback
+        shell: powershell
+        env:
+          CAFE_HOSTED_TEST_INSTALL_APPROVED: 'true'
+          CAFE_TEST_CASE: ${{ matrix.scenario }}
+          CORE_VERSION: ${{ needs.prepare.outputs.version }}
+          CORE_SOURCE: ${{ needs.prepare.outputs.source }}
+          CORE_BUILD_RUN: ${{ needs.prepare.outputs.build_run }}
+          PRIOR_VERSION: ${{ needs.prepare.outputs.prior_version }}
+          PRIOR_SOURCE: ${{ needs.prepare.outputs.prior_source }}
+          ARTIFACT_ID: ${{ needs.prepare.outputs.artifact_id }}
+          ARTIFACT_SHA: ${{ needs.prepare.outputs.artifact_sha }}
+          SETUP_ARTIFACT_ID: ${{ needs.prepare.outputs.setup_artifact_id }}
+          SETUP_ARTIFACT_SHA: ${{ needs.prepare.outputs.setup_artifact_sha }}
+        run: |
+          $ErrorActionPreference='Stop'
+          $params=@{ApprovedSource='./approved-source';FirstSource=$env:PRIOR_SOURCE;FirstVersion=$env:PRIOR_VERSION;
+            SetupDirectory='./setup-public';RuntimeDirectory='./runtime-public';Scenario=$env:CAFE_TEST_CASE;Published=$true;
+            NextSource=$env:CORE_SOURCE;NextVersion=$env:CORE_VERSION;NextSetupDirectory='./next-setup-candidate';NextRuntimeDirectory='./next-runtime-candidate'}
+          if($env:CAFE_TEST_CASE -ceq 'Setup'){
+            $params.FirstSource=$params.NextSource;$params.FirstVersion=$params.NextVersion
+            $params.SetupDirectory=$params.NextSetupDirectory;$params.RuntimeDirectory=$params.NextRuntimeDirectory
+            $params.Published=$false
+          }
+          & ./review/launcher/managed/hosted-core-routine/Test-CafeHostedCoreSetup.ps1 @params
+          function Hash([string]$File){(Get-FileHash -LiteralPath $File -Algorithm SHA256).Hash.ToLowerInvariant()}
+          $receipt=[ordered]@{
+            tag="cafe-github-core-v$env:CORE_VERSION";source=$env:CORE_SOURCE;runId=[long]$env:CORE_BUILD_RUN
+            artifactId=[long]$env:ARTIFACT_ID;artifactSha256=$env:ARTIFACT_SHA
+            manifestSha256=(Hash 'next-runtime-candidate/cafe-core-runtime.manifest.json')
+            runtimeSha256=(Hash 'next-runtime-candidate/cafe-core-runtime.zip')
+            proofSha256=(Hash 'next-runtime-candidate/runtime-proof.jsonl')
+            setupArtifactId=[long]$env:SETUP_ARTIFACT_ID;setupArtifactSha256=$env:SETUP_ARTIFACT_SHA
+            setupSha256=(Hash 'next-setup-candidate/cafe-core-setup.zip')
+            setupProofSha256=(Hash 'next-setup-candidate/core-setup-proof.jsonl')
+          }
+          [IO.File]::WriteAllText((Join-Path $env:RUNNER_TEMP 'routine-core-receipt.json'),($receipt|ConvertTo-Json -Compress),[Text.UTF8Encoding]::new($false))
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: routine-core-evidence-${{ matrix.scenario }}
+          path: ${{ runner.temp }}/routine-core-receipt.json
+          if-no-files-found: error
+          retention-days: 7
+
+  receipt:
+    needs: [prepare,standard-user]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/download-artifact@70fc10c6e5e1ce46ad2ea6f2b72d43f7d47b13c3
+        with:
+          pattern: routine-core-evidence-*
+          path: evidence
+          digest-mismatch: error
+      - name: Require the same exact candidate in every successful real pilot
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(find evidence -type f | wc -l)" -eq 3
+          for scenario in Setup Update Rollback; do
+            test -f "evidence/routine-core-evidence-$scenario/routine-core-receipt.json"
+          done
+          cmp evidence/routine-core-evidence-Setup/routine-core-receipt.json evidence/routine-core-evidence-Update/routine-core-receipt.json
+          cmp evidence/routine-core-evidence-Setup/routine-core-receipt.json evidence/routine-core-evidence-Rollback/routine-core-receipt.json
+          mkdir receipt
+          cp evidence/routine-core-evidence-Setup/routine-core-receipt.json receipt/
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: routine-core-pilot-receipt
+          path: receipt/routine-core-receipt.json
+          if-no-files-found: error
+          retention-days: 7
