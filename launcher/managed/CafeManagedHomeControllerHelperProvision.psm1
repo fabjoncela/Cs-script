@@ -398,4 +398,105 @@ function Find-CafeScheduledControllerReview($Policy){
         return @{Status='ControllerCandidateProofVerifiedNotActivated';Offer=$candidate.Offer;Directory=$candidate.Directory}
     }finally{if($held){$held.Dispose()}}
 }
+# Find the protected exact successful automatic attempt for the currently
+# selected controller. Restored, unconfirmed or unrelated/manual rebinds
+# cannot promote a helper. The caller still needs independent current proof.
+function Get-CafeConfirmedControllerHelperPromotion([string]$Root,[IO.FileStream]$Lock,$Boot,[scriptblock]$Gate){
+    try{
+        & $script:State {param($r,$l) Assert-CafeControllerStateLock $r $l} $Root $Lock
+        if($Boot.Status -cne 'BootRuntimeVerifiedHeld' -or $Boot.ControllerReview -or $Boot.UpdateTrial -or
+           -not (& $Boot.StillOwnsRoute)){return}
+        $ok=& $Gate
+        if($ok -isnot [bool] -or -not $ok){return}
+        $state=& $script:State {param($r,$l) Read-CafeControllerAutoSelection $r $l} $Root $Lock
+        if($state.Pending -or $state.Owner -cne $Boot.Record.owner -or $state.Digest -cne $Boot.Record.controller){return}
+        $bindingPath=Join-Path $Root 'github-home-controller-helper-binding.v1'
+        $binding=& $script:State {param($r,$p) Read-CafeControllerAutoRecord $r $p 'HelperBinding'} $Root $bindingPath
+        if($binding.Schema -ne 1 -or $binding.Owner -cne $state.Owner -or $binding.Pair -cne $state.Pair -or
+           $binding.ControllerSha -ceq $state.Digest -or [version]$binding.Version -ge [version]$state.Version){return}
+        $confirmedAttempts=@()
+        $archivePaths=@([IO.Directory]::EnumerateFiles($Root,'github-home-controller-attempt-*.v1',[IO.SearchOption]::TopDirectoryOnly)|Select-Object -First 129)
+        if($archivePaths.Count -gt 128){return}
+        foreach($path in $archivePaths){
+            $leaf=[IO.Path]::GetFileName($path)
+            if($leaf -cnotmatch '\Agithub-home-controller-attempt-[a-f0-9]{32}\.v1\z'){continue}
+            $claim=& $script:State {param($r,$p) Read-CafeControllerAutoRecord $r $p 'Intent'} $Root $path
+            if($claim.Schema -ne 1 -or $claim.Status -cne 'LocalHandoffPlanOnly' -or $leaf -cne ('github-home-controller-attempt-'+$claim.Id+'.v1') -or
+               $claim.Owner -cne $state.Owner -or $claim.Pair -cne $state.Pair -or $claim.CandidateSha -cne $state.Digest -or
+               $claim.CandidateVersion -cne $state.Version -or $claim.CandidateSource -cne $state.SourceSha -or
+               $claim.CurrentSha -cne $binding.ControllerSha -or $claim.CurrentVersion -cne $binding.Version -or $claim.CurrentSource -cne $binding.SourceSha){continue}
+            if($claim.Native.Schema -ne 1 -or $claim.Native.HelperSha -cne $binding.HelperSha -or $claim.Native.HelperProofSha -cne $binding.HelperProofSha){continue}
+            $ack=& $script:State {param($r,$id) Read-CafeControllerAutoRecord $r (Join-Path $r ('github-home-controller-ack-'+$id+'.v1')) 'MaintenanceAck'} $Root $claim.Id
+            $stage=& $script:State {param($r,$id) Read-CafeControllerAutoRecord $r (Join-Path $r ('github-home-controller-stage-used-'+$id+'.v1')) 'StageUsed'} $Root $claim.Id
+            if($ack.Schema -ne 1 -or $stage.Schema -ne 1 -or $ack.Id -cne $claim.Id -or $stage.Id -cne $claim.Id -or
+               $ack.Owner -cne $state.Owner -or $stage.Owner -cne $state.Owner -or $ack.Pair -cne $state.Pair -or $stage.Pair -cne $state.Pair -or
+               $ack.Controller -cne $binding.ControllerSha -or $stage.Previous -cne $binding.ControllerSha -or $ack.Candidate -cne $state.Digest -or
+               $stage.Candidate -cne $state.Digest -or $ack.Reason -cne 'ControllerMaintenance' -or $ack.Accepted -lt $claim.Issued -or
+               $stage.Started -lt $ack.Accepted -or $stage.Started -gt ($claim.Issued+[TimeSpan]::FromMinutes(5).Ticks)){continue}
+            $confirmedAttempts+=,$claim
+        }
+        if($confirmedAttempts.Count -ne 1){return}
+        return @{Status='ExactConfirmedAttemptLocated';Claim=$confirmedAttempts[0];Selection=$state;PreviousBinding=$binding}
+    }catch{return}
+}
+# Prepare an exact create-only current proof inventory for the new selected
+# image. No helper executable is installed or launched by this function;
+# all bytes still have to pass independently pinned current-image proof.
+function Copy-CafeConfirmedControllerHelperProofInventory([string]$Root,[IO.FileStream]$Lock,$Boot,[scriptblock]$Gate){
+    $stage=$null
+    try{
+        $promotion=Get-CafeConfirmedControllerHelperPromotion $Root $Lock $Boot $Gate
+        if(-not $promotion){return 'ConfirmedHelperPromotionUnavailable'}
+        $claim=$promotion.Claim;$version=$promotion.Selection.Version
+        $review=Join-Path $Root ('controller-maintenance-review\'+$version)
+        $parent=Join-Path $Root 'controller-maintenance-current'
+        $target=Join-Path $parent $version
+        $files=@{'controller-proof.jsonl'=4MB;'CafeHomeControllerMaintenanceHelper.exe'=8MB;'controller-maintenance-helper-proof.jsonl'=4MB}
+        $assets=@{};foreach($prop in $claim.Native.CandidateAssets.PSObject.Properties){$assets[$prop.Name]=$prop.Value}
+        if($assets.Count -ne 4 -or $assets['CafeManagedUpdateHost.exe'].Sha256 -cne $promotion.Selection.Digest){return 'ConfirmedHelperPromotionUnavailable'}
+        & $script:Core {param($r,$p,$t) Assert-CafeManagedPath $r -Directory;Assert-CafeManagedPath $p -Directory -MayBeMissing;Assert-CafeManagedPath $t -Directory -MayBeMissing} $review $parent $target
+        $source=@{}
+        foreach($name in $files.Keys){
+            $asset=$assets[$name]
+            if($asset.Sha256 -cnotmatch '\A[a-f0-9]{64}\z' -or $asset.Bytes -lt 1 -or $asset.Bytes -gt $files[$name]){return 'ConfirmedHelperPromotionUnavailable'}
+            $bytes=& $script:Core {param($p,$n) ,(Read-CafeManagedBytes $p $n)} (Join-Path $review $name) $files[$name]
+            if($bytes.Length -ne $asset.Bytes -or (& $script:Core {param($b) Get-CafeManagedSHA $b} $bytes) -cne $asset.Sha256){return 'ConfirmedHelperPromotionUnavailable'}
+            $source[$name]=$bytes
+        }
+        if(-not(Test-CafeControllerMaintenanceHelperActivationCapability $source['CafeHomeControllerMaintenanceHelper.exe'])){return 'ConfirmedHelperPromotionUnavailable'}
+        $ok=& $Gate
+        if($ok -isnot [bool] -or -not $ok -or -not (& $Boot.StillOwnsRoute)){return 'ConfirmedHelperPromotionUnavailable'}
+        if([IO.Directory]::Exists($target)){
+            $present=@([IO.Directory]::EnumerateFileSystemEntries($target)|ForEach-Object {[IO.Path]::GetFileName($_)})
+            if($present.Count -ne $files.Count -or @($present|Where-Object {$_ -cnotin $files.Keys}).Count){return 'ConfirmedHelperPromotionRecoveryRequired'}
+            foreach($name in $files.Keys){
+                if((& $script:Core {param($p,$n) Get-CafeManagedSHA (Read-CafeManagedBytes $p $n)} (Join-Path $target $name) $files[$name]) -cne $assets[$name].Sha256){return 'ConfirmedHelperPromotionRecoveryRequired'}
+            }
+            return 'CurrentHelperProofInventoryRetained'
+        }
+        $null=[IO.Directory]::CreateDirectory($parent)
+        & $script:Core {param($p) Assert-CafeManagedPath $p -Directory} $parent
+        $stage=Join-Path $parent ('.promotion-'+[guid]::NewGuid().ToString('N'))
+        $null=[IO.Directory]::CreateDirectory($stage)
+        foreach($name in $files.Keys){
+            $writer=[IO.FileStream]::new((Join-Path $stage $name),'CreateNew','Write','None')
+            try{$writer.Write($source[$name],0,$source[$name].Length);$writer.Flush($true)}finally{$writer.Dispose()}
+        }
+        $ok=& $Gate
+        if($ok -isnot [bool] -or -not $ok -or -not (& $Boot.StillOwnsRoute)){return 'ConfirmedHelperPromotionUnavailable'}
+        [IO.Directory]::Move($stage,$target)
+        $stage=$null
+        return 'CurrentHelperProofInventoryRetained'
+    }catch{return 'ConfirmedHelperPromotionRecoveryRequired'}
+    finally{
+        if($stage -and [IO.Directory]::Exists($stage) -and [IO.Path]::GetFileName($stage) -cmatch '\A\.promotion-[a-f0-9]{32}\z'){
+            # Only delete the three exact files created by this invocation.
+            foreach($name in @('controller-proof.jsonl','CafeHomeControllerMaintenanceHelper.exe','controller-maintenance-helper-proof.jsonl')){
+                $path=Join-Path $stage $name
+                if([IO.File]::Exists($path)){[IO.File]::Delete($path)}
+            }
+            [IO.Directory]::Delete($stage,$false)
+        }
+    }
+}
 Export-ModuleMember -Function @()

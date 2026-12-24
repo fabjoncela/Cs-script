@@ -501,3 +501,15 @@ helper, retained Home startup and expanded exact controller resource tests
 passed. This still deliberately does not connect the offer to a native
 process launch until binding migration, claim deferral and disposable
 end-to-end tests have been completed.
+
+Post-confirm inventory slice: protected committed selection and exact archived
+successful automatic attempt, maintenance-specific ACK and consumed stage
+receipt must match the prior helper binding and currently healthy selected
+controller. A restored controller, unrelated/manual update or changed gate
+does not qualify. Candidate three-file current proof inventory is prepared
+create-only via exact archived SHA/length and operational helper capability;
+it must still pass independent current-image attestation before helper
+binding migration. Native protected fixture locates exact attempt, rejects
+changed gate, restored selection, missing candidate assets. No swap of
+canonical helper bytes yet; that still needs separate crash-recoverable
+journal, exact prior executable archive, and no-running-helper gate.
