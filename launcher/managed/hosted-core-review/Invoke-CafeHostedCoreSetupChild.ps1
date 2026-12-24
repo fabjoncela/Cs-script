@@ -133,6 +133,27 @@ try{
     }
     if($Published){Write-Host 'PASS: public immutable Core release enrolled, Desktop shortcut created and verified Cafe window opened.'}
     else{Write-Host 'PASS: genuine Core setup, current-user Cafe shortcut and real managed Cafe window.'}
+    if($Scenario -ceq 'Setup' -and $version -ceq '2026.12.24.2'){
+        $phase='actual updated portable BAT redirect'
+        $portable=Join-Path $desktop 'updated-portable-cafe.bat'
+        Copy-Item -LiteralPath (Join-Path $repo 'cafe.bat') -Destination $portable
+        $watch=Start-HostedCoreWindowObserver $expectedBat $ExpectedSid
+        $proc=$null
+        try{
+            $info=[Diagnostics.ProcessStartInfo]::new($portable)
+            $info.UseShellExecute=$true
+            $info.WindowStyle=[Diagnostics.ProcessWindowStyle]::Hidden
+            $info.WorkingDirectory=$desktop
+            $proc=[Diagnostics.Process]::Start($info)
+            if($proc -and -not $proc.WaitForExit(105000)){throw 'Portable redirect did not finish.'}
+            $observation=Receive-Job -Job $watch -Wait
+            if(($proc -and $proc.ExitCode -ne 0) -or $observation -cne 'ObservedVerifiedCafeWindow'){throw 'Updated BAT did not open the verified managed Cafe window.'}
+        }finally{
+            if($proc){if(-not $proc.HasExited){$proc.Kill()};$proc.Dispose()}
+            Remove-Job -Job $watch -Force
+        }
+        Write-Host 'PASS: Updated standalone BAT redirected to the verified managed Cafe window.'
+    }
     if($Scenario -cne 'Setup'){
         $phase='genuine two-version Core trial'
         . (Join-Path $PSScriptRoot 'Invoke-HostedCoreUpgradeTrial.ps1')

@@ -33,6 +33,7 @@ $folder=Join-Path ([Environment]::GetFolderPath([Environment+SpecialFolder]::Com
 if([IO.Directory]::Exists($folder)){throw 'Unexpected existing fixture folder.'}
 $null=[IO.Directory]::CreateDirectory($folder)
 $sourceFiles=@(
+    'cafe.bat',
     'launcher\managed\CafeManagedGitHubCoreSetup.psm1','launcher\managed\CafeManagedInstallerAttestation.psm1',
     'launcher\managed\CafeManagedGitHubCoreFirstInstall.psm1','launcher\managed\CafeManagedGitHubRuntimeAttestation.psm1',
     'launcher\managed\CafeManagedGitHubReleaseLocator.psm1','launcher\managed\CafeManagedShortcut.psm1',
@@ -155,6 +156,7 @@ try{
             elseif($Scenario -ceq 'Rollback'){'PASS: genuine next Core failed its Windows launch and the prior verified UI reopened without retry.'}
             else{$null}
         if($extraReceipt -and $safe -cnotcontains $extraReceipt){throw 'Missing required genuine two-version observation.'}
+        if($Scenario -ceq 'Setup' -and $FirstVersion -ceq '2026.12.24.2' -and $safe -cnotcontains 'PASS: Updated standalone BAT redirected to the verified managed Cafe window.'){throw 'Missing real portable redirect observation.'}
     }finally{
         if(-not $worker.HasExited){$worker.Kill();$null=$worker.WaitForExit(3000)}
         $worker.Dispose()
