@@ -57,6 +57,7 @@ try{
         param($f,$healthSource)
         $script:UpdateFixture=$f
         . ([scriptblock]::Create($healthSource.Replace('function Confirm-HomeGitHubTrayUpdate(', 'function script:Confirm-HomeGitHubTrayUpdate(')))
+        function script:Write-HomeGitHubTrayTrialDiagnostic($Managed,$Step,$Code,$Failure){ }
         function script:Test-HomeGitHubAgentDispatch($Managed,[switch]$VerifyRelease){[bool]$VerifyRelease}
         function script:Test-HomeAgentCS2Session { -not $script:UpdateFixture.Idle }
         function script:Read-HomeConfig { @{Origin='mock-only';Token='fixture-only'} }

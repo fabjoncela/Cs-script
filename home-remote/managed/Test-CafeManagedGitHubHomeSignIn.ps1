@@ -396,6 +396,8 @@ try{
                 $health=$agentAst.Find({param($node) $node -is [Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -ceq 'Confirm-HomeGitHubTrayUpdate'},$true)
                 if($errors -or -not $health){throw 'Cannot load the exact tray confirmation test entry.'}
                 . ([scriptblock]::Create($health.Extent.Text))
+                $trialCodes=[Collections.Generic.List[string]]::new()
+                function Write-HomeGitHubTrayTrialDiagnostic($Managed,$Step,$Code,$Failure){$trialCodes.Add($Step+'/'+$Code)}
                 function Test-HomeGitHubAgentDispatch($Managed,[switch]$VerifyRelease){[bool]$VerifyRelease}
                 function Test-HomeAgentCS2Session {$false}
                 function Read-HomeConfig {@{Origin='simulated-dashboard';Token='inert'}}
@@ -410,12 +412,14 @@ try{
                 if((Confirm-HomeGitHubTrayUpdate $managedMock $null) -or [IO.File]::Exists($archive)){
                     throw 'A busy mock dashboard finalized maintenance.'
                 }
+                if('Poll/UnexpectedJob' -cnotin $trialCodes){throw 'Missing fixed busy health reason.'}
                 $script:MaintenanceFixtureJob=$null
                 if(-not (Confirm-HomeGitHubTrayUpdate $managedMock $null) -or
                    [IO.File]::Exists($v2) -or (Get-FileHash -LiteralPath $archive).Hash -cne $reviewHash -or
                    (& $trial.Confirm '2026.12.23.4' ('4'*40) $trial.Nonce ([DateTime]::UtcNow.Ticks) $PID)){
                     throw 'Valid paired trial did not finalize exactly once.'
                 }
+                if('Confirm/Confirmed' -cnotin $trialCodes){throw 'Missing fixed successful health reason.'}
                 [IO.File]::Delete($archive)
             }finally{
                 $lease.Dispose()

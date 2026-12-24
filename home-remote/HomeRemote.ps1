@@ -2458,22 +2458,67 @@ rkJggg==
     }finally{$stream.Dispose()}
 }
 
+function Write-HomeGitHubTrayTrialDiagnostic($Managed,[string]$Step,[string]$Code,$Failure=$null) {
+    # Fixed codes only, no request/response contents, credentials, raw stack
+    # traces, usernames, URLs or local file paths. Logging must not authorize.
+    try {
+        if($Step -cnotmatch '\A[A-Za-z]{1,32}\z' -or $Code -cnotmatch '\A[A-Za-z]{1,64}\z'){return}
+        $detail=''
+        if($Failure){
+            $type=$Failure.Exception.GetType().Name
+            $category=$Failure.CategoryInfo.Category.ToString()
+            if($type -cmatch '\A[A-Za-z0-9_.-]{1,100}\z'){$detail+=' exception='+$type}
+            if($category -cmatch '\A[A-Za-z]{1,40}\z'){$detail+=' category='+$category}
+        }
+        $root=Join-Path ([Environment]::GetFolderPath([Environment+SpecialFolder]::LocalApplicationData)) 'CafeLauncher\Managed'
+        if($env:CAFE_LAUNCHER_TEST_MODE -ceq '1' -or $Managed.Root -ine $root -or -not (Test-HomeManagedSafeItem $root -Directory)){return}
+        $path=Join-Path $root 'controller-maintenance.log'
+        if([IO.File]::Exists($path) -and -not (Test-HomeManagedSafeItem $path)){return}
+        $file=[IO.FileStream]::new($path,'OpenOrCreate','Write','Read')
+        try {
+            if($file.Length -gt 256KB){return}
+            $null=$file.Seek(0,[IO.SeekOrigin]::End)
+            $line=('{0:o} TrayTrial {1} {2}{3}' -f [DateTime]::UtcNow,$Step,$Code,$detail)+[Environment]::NewLine
+            $bytes=[Text.UTF8Encoding]::new($false).GetBytes($line)
+            $file.Write($bytes,0,$bytes.Length);$file.Flush()
+        }finally{$file.Dispose()}
+    }catch{}
+}
+
 function Confirm-HomeGitHubTrayUpdate($Managed,$Identity) {
     if(-not $Managed -or -not $Managed['GitHubStartupOnly'] -or
        -not $Managed.GitHubBoot.PSObject.Properties['UpdateTrial'] -or -not $Managed.GitHubBoot.UpdateTrial){return $true}
+    $step='Trial'
     try{
         $trial=$Managed.GitHubBoot.UpdateTrial
-        if($trial.Confirm -isnot [scriptblock] -or $trial.Nonce -cnotmatch '\A[a-f0-9]{64}\z' -or
-           -not (Test-HomeGitHubAgentDispatch $Managed -VerifyRelease) -or (Test-HomeAgentCS2Session)){return $false}
+        if($trial.Confirm -isnot [scriptblock] -or $trial.Nonce -cnotmatch '\A[a-f0-9]{64}\z'){
+            Write-HomeGitHubTrayTrialDiagnostic $Managed $step InvalidTrial;return $false
+        }
+        $step='BeforePoll'
+        if(-not (Test-HomeGitHubAgentDispatch $Managed -VerifyRelease)){
+            Write-HomeGitHubTrayTrialDiagnostic $Managed $step DispatchNotVerified;return $false
+        }
+        if(Test-HomeAgentCS2Session){Write-HomeGitHubTrayTrialDiagnostic $Managed $step CS2Running;return $false}
+        $step='Config'
         $paired=Read-HomeConfig
+        Write-HomeGitHubTrayTrialDiagnostic $Managed $step Ready
+        $step='Poll'
         $answer=Call-Home $paired.Origin $paired.Token '/device/v2/poll' @{ready=$false;allowed=@()}
-        if(-not $answer -or $null -ne $answer.job -or (Test-HomeAgentCS2Session) -or
-           -not (Test-HomeGitHubAgentDispatch $Managed -VerifyRelease)){return $false}
+        if(-not $answer){Write-HomeGitHubTrayTrialDiagnostic $Managed $step NoResponse;return $false}
+        if($null -ne $answer.job){Write-HomeGitHubTrayTrialDiagnostic $Managed $step UnexpectedJob;return $false}
+        Write-HomeGitHubTrayTrialDiagnostic $Managed $step NoJob
+        $step='AfterPoll'
+        if(Test-HomeAgentCS2Session){Write-HomeGitHubTrayTrialDiagnostic $Managed $step CS2Running;return $false}
+        if(-not (Test-HomeGitHubAgentDispatch $Managed -VerifyRelease)){
+            Write-HomeGitHubTrayTrialDiagnostic $Managed $step DispatchNotVerified;return $false
+        }
+        $step='Confirm'
         $result=& $trial.Confirm $Managed.Version $Managed.GitHubBoot.Slot.SourceSha $trial.Nonce ([DateTime]::UtcNow.Ticks) $PID
-        return ($result -is [bool] -and $result)
-    }catch{return $false}
+        $ok=($result -is [bool] -and $result)
+        Write-HomeGitHubTrayTrialDiagnostic $Managed $step $(if($ok){'Confirmed'}else{'Rejected'})
+        return $ok
+    }catch{Write-HomeGitHubTrayTrialDiagnostic $Managed $step Failed $_;return $false}
 }
-
 function Request-HomeGitHubIdleYield($Managed,$State,$View,$Wake,$Context) {
     if(-not $Managed -or -not $Managed['GitHubStartupOnly'] -or
        -not $Managed.GitHubBoot.PSObject.Properties['IdleUpdatePoll'] -or
