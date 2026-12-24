@@ -220,4 +220,65 @@ function Use-CafeControllerAutoClaimForStage([string]$Root,[IO.FileStream]$Lock,
     }catch{return $false}
 }
 # No public exported commands; native host integration is a distinct gate.
+# Safe pre-stage deferral is separate from a failed staged trial. The
+# installer must supply unchanged exact protected file observations and
+# re-authenticated local route; a plain Quit can never create this receipt.
+function New-CafeControllerAutoDeferredReceipt([string]$Root,[IO.FileStream]$Lock,[string]$Id,
+    [string]$Owner,[string]$Pair,[string]$Previous,[string]$Route,[string]$Version,[string]$Source,[string]$Candidate,[scriptblock]$Unchanged){
+    try{
+        if(-not(Test-CafeControllerAutoClaimForStage $Root $Lock $Id $Owner $Pair $Previous $Route $Version $Source $Candidate)){return 'AutoDeferralNotVerified'}
+        $ok=& $Unchanged
+        if($ok -isnot [bool] -or -not $ok){return 'AutoDeferralNotVerified'}
+        foreach($leaf in @('github-home-handoff.pending','github-home-controller-rebind.v2','github-home-controller-helper-migration.v1')){
+            $p=Join-Path $Root $leaf
+            & $script:Core {param($f) Assert-CafeManagedPath $f -MayBeMissing} $p
+            if([IO.File]::Exists($p)){return 'AutoDeferralNotVerified'}
+        }
+        $claim=Read-CafeControllerAutoRecord $Root (Get-CafeControllerClaimPath $Root) Intent
+        $hashes=@{}
+        foreach($leaf in @('entry\CafeManagedUpdateHost.exe','github-home-active.v1','github-home-signin-recovery.v1','github-home-update-state.v1')){
+            $p=Join-Path $Root $leaf
+            $hashes[$leaf]=& $script:Core {param($f) Get-CafeManagedSHA (Read-CafeManagedBytes $f 8MB)} $p
+        }
+        if($hashes['entry\CafeManagedUpdateHost.exe'] -cne $Previous -or $hashes['github-home-update-state.v1'] -cne $claim.Selection){return 'AutoDeferralNotVerified'}
+        $record=[ordered]@{Schema=1;Id=$Id;Owner=$Owner;Pair=$Pair;Prior=$Previous;Candidate=$Candidate;Route=$claim.Route;
+            Selection=$claim.Selection;Observed=[DateTime]::UtcNow.Ticks;Hashes=$hashes}
+        $path=Join-Path $Root ('github-home-controller-deferred-'+$Id+'.v1')
+        Publish-CafeControllerAutoRecord $Root $path Deferred $record
+        return 'AutoDeferralRecorded'
+    }catch{return 'AutoDeferralNotVerified'}
+}
+function Test-CafeControllerAutoDeferredReceipt([string]$Root,[IO.FileStream]$Lock,[string]$Owner,[string]$Pair,[string]$Previous,[string]$Route){
+    try{
+        Assert-CafeControllerStateLock $Root $Lock
+        $claim=Read-CafeControllerAutoRecord $Root (Get-CafeControllerClaimPath $Root) Intent
+        $state=Read-CafeControllerAutoSelection $Root $Lock
+        if($claim.Id -cnotmatch '\A[a-f0-9]{32}\z' -or $claim.Owner -cne $Owner -or $claim.Pair -cne $Pair -or
+           $claim.CurrentSha -cne $Previous -or $state.Owner -cne $Owner -or $state.Pair -cne $Pair -or
+           $state.Digest -cne $Previous -or $state.Version -cne $claim.CurrentVersion -or $state.SourceSha -cne $claim.CurrentSource -or
+           $state.High -cne $claim.CandidateVersion -or -not $state.Pending -or $state.Pending.Id -cne $claim.Id -or
+           $state.Pending.Digest -cne $claim.CandidateSha){return}
+        if((& $script:Core {param($r) Get-CafeManagedSHA ([Text.Encoding]::UTF8.GetBytes($r))} $Route) -cne $claim.Route){return}
+        $receipt=Read-CafeControllerAutoRecord $Root (Join-Path $Root ('github-home-controller-deferred-'+$claim.Id+'.v1')) Deferred
+        if($receipt.Schema -ne 1 -or $receipt.Id -cne $claim.Id -or $receipt.Owner -cne $Owner -or $receipt.Pair -cne $Pair -or
+           $receipt.Prior -cne $Previous -or $receipt.Candidate -cne $claim.CandidateSha -or $receipt.Route -cne $claim.Route -or
+           $receipt.Selection -cne $claim.Selection -or $receipt.Observed -lt $claim.Issued -or
+           $receipt.Observed -gt ($claim.Issued+[TimeSpan]::FromMinutes(5).Ticks)){return}
+        foreach($leaf in @('github-home-handoff.pending','github-home-controller-rebind.v2','github-home-controller-helper-migration.v1')){
+            $p=Join-Path $Root $leaf
+            & $script:Core {param($f) Assert-CafeManagedPath $f -MayBeMissing} $p
+            if([IO.File]::Exists($p)){return}
+        }
+        foreach($leaf in @('entry\CafeManagedUpdateHost.exe','github-home-active.v1','github-home-signin-recovery.v1','github-home-update-state.v1')){
+            $p=Join-Path $Root $leaf
+            $expected=$receipt.Hashes.PSObject.Properties[$leaf].Value
+            if(($expected -cnotmatch '\A[a-f0-9]{64}\z') -or (& $script:Core {param($f) Get-CafeManagedSHA (Read-CafeManagedBytes $f 8MB)} $p) -cne $expected){return}
+        }
+        $ack=Read-CafeControllerAutoRecord $Root (Join-Path $Root ('github-home-controller-ack-'+$claim.Id+'.v1')) MaintenanceAck
+        if($ack.Schema -ne 1 -or $ack.Id -cne $claim.Id -or $ack.Owner -cne $Owner -or $ack.Pair -cne $Pair -or
+           $ack.Controller -cne $Previous -or $ack.Candidate -cne $claim.CandidateSha -or $ack.Reason -cne 'ControllerMaintenance' -or
+           $ack.Accepted -lt $claim.Issued -or $ack.Accepted -gt $receipt.Observed){return}
+        return @{Id=$claim.Id;Candidate=$claim.CandidateSha}
+    }catch{return}
+}
 Export-ModuleMember -Function @()

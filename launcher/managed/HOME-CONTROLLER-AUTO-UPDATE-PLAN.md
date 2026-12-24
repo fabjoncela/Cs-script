@@ -528,3 +528,16 @@ already-verified capability boundary mocked) passed exact swap,
 idempotence, prior image retention, changed guard, and interrupted
 image-replaced/receipt-old recovery. Still not a live helper test or wired
 production activation; no operational capability marker is generated.
+
+Pre-stage deferral receipt slice: protected exact claim and distinct
+maintenance ACK, same owner/pair/route and controller floor, unchanged
+selected runtime and exact installed protected hashes are mandatory.
+A create-only DPAPI deferral receipt binds these observations; verification
+rejects changed pair, changed bytes or unresolved rebind/migration barrier.
+It never clears pending attempted controller selection or starts a task.
+Native receipt fixture passed explicit unchanged-gate refusal, exact receipt,
+replay refusal, changed pair/bytes refusal and preservation of pending state.
+The installer must still call this only after independently verifying all
+unchanged observations; a separate fresh-health callback must finalize the
+old controller and archive the pending claim. Until those adapters are
+fully tested, automatic deferral restart remains disabled.

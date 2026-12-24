@@ -95,6 +95,21 @@ try{
         Assert-Denied {Claim-CafeControllerAutoIntent $root $lock $park ([DateTime]::UtcNow.Ticks)}
         $pending=Read-CafeControllerAutoSelection $root $lock
         if($pending.High -cne $plan.CandidateVersion -or $pending.Pending.Id -cne $plan.Id){throw 'Pending floor not durable.'}
+        # Exact no-mutation deferral receipt does not restart the Agent or
+        # clear pending state. Fresh old-controller health is a separate gate.
+        foreach($leaf in @('github-home-active.v1','github-home-signin-recovery.v1')){[IO.File]::WriteAllText((Join-Path $root $leaf),'inert protected fixture')}
+        $defer=@{Root=$root;Lock=$lock;Id=$plan.Id;Owner=$plan.Owner;Pair=$pair;Previous=$digest;Route=$observedRoute;
+            Version=$plan.CandidateVersion;Source=$plan.CandidateSource;Candidate=$plan.CandidateSha}
+        if((New-CafeControllerAutoDeferredReceipt @defer -Unchanged {$false}) -cne 'AutoDeferralNotVerified'){throw 'Unchanged proof refused incorrectly.'}
+        if((New-CafeControllerAutoDeferredReceipt @defer -Unchanged {$true}) -cne 'AutoDeferralRecorded'){throw 'Exact deferred receipt not recorded.'}
+        if((New-CafeControllerAutoDeferredReceipt @defer -Unchanged {$true}) -cne 'AutoDeferralNotVerified'){throw 'Deferred receipt replay accepted.'}
+        if(-not(Test-CafeControllerAutoDeferredReceipt $root $lock $plan.Owner $pair $digest $observedRoute)){throw 'Exact deferred receipt verification failed.'}
+        if(Test-CafeControllerAutoDeferredReceipt $root $lock $plan.Owner ('0'*64) $digest $observedRoute){throw 'Changed pair allowed deferred recovery.'}
+        $leaf=Join-Path $root 'github-home-active.v1'
+        [IO.File]::AppendAllText($leaf,'changed')
+        if(Test-CafeControllerAutoDeferredReceipt $root $lock $plan.Owner $pair $digest $observedRoute){throw 'Changed protected bytes allowed deferred recovery.'}
+        [IO.File]::WriteAllText($leaf,'inert protected fixture')
+        if(-not (Read-CafeControllerAutoSelection $root $lock).Pending){throw 'Deferred receipt cleared unconfirmed pending state.'}
         if((Complete-CafeControllerAutoSelection $root $lock $plan.Id 'ControllerHealthCheckPending' $digest {$true}) -cne 'ControllerSelectionRecoveryRequired'){throw 'Uncertain trial was finalized.'}
         if((Complete-CafeControllerAutoSelection $root $lock $plan.Id 'PreviousControllerRestoredHealthy' $digest {$true}) -cne 'ControllerSelectionCommitted'){throw 'Exact restored state not finalized.'}
         $restored=Read-CafeControllerAutoSelection $root $lock
