@@ -115,7 +115,7 @@ try{
     'PASS: foreground No and Yes, second update, failed trial fallback, blocked repeat, offline prior slot fallback and altered selection.'
 
     & $m {
-        param($fixture)
+        param($fixture,$repo)
         $dir=Join-Path $fixture 'HeldCorePayload'
         $null=[IO.Directory]::CreateDirectory($dir)
         $bat=Join-Path $dir 'cafe.bat'
@@ -163,12 +163,40 @@ try{
             }finally{$busy.Dispose()}
         }finally{$read.Dispose()}
         $manualBat=Join-Path $dir 'manual.bat'
+        # Execute the real Settings callback inside the actual guarded child.
+        # Substitute only its dialog UI with an inert Yes/OK response and the
+        # process lookup with an empty disposable observation. No real Cafe
+        # window, process, profile or network is used. The native WinForms event,
+        # HOME automatic variable, callback scope and verified wrapper remain real.
+        $stock=[IO.File]::ReadAllText((Join-Path $repo 'cafe.bat'))
+        $marker='# POWERSHELL_GUI'+[Environment]::NewLine
+        $tokens=$null;$parseErrors=$null
+        $ast=[Management.Automation.Language.Parser]::ParseInput($stock.Substring($stock.IndexOf($marker)+$marker.Length),[ref]$tokens,[ref]$parseErrors)
+        if($parseErrors.Count){throw 'Real launcher GUI failed parsing.'}
+        $fn=@($ast.FindAll({param($node) $node -is [Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -ceq 'Request-CafeManagedUpdateNow'},$true))
+        if($fn.Count -ne 1){throw 'Actual managed-update callback could not be isolated.'}
+        $handler='$managedUpdateButton.Add_Click({Request-CafeManagedUpdateNow $form})'
+        if(-not $stock.Contains($handler)){throw 'Settings callback changed; update the fixture.'}
+        $callback=$fn[0].Extent.Text
+        if(([regex]::Matches($callback,'\[Windows\.Forms\.MessageBox\]::Show')).Count -ne 4){throw 'Dialog call boundary changed.'}
+        $callback=$callback.Replace('[Windows.Forms.MessageBox]','[CafeManualUpdateFixtureDialog]')
         $manualLines=@('@echo off','exit /b 64','# POWERSHELL_GUI',
             'Add-Type -AssemblyName System.Windows.Forms',
+            'class CafeManualUpdateFixtureDialog { static [string] Show([object]$form,[string]$msg,[string]$title,[string]$buttons,[string]$icon,[string]$default) { if($title -cne "Update Managed Cafe" -or $default -cne "Button2"){throw "Wrong consent dialog."};return "Yes" } static [string] Show([string]$msg,[string]$title) {return "OK"} }',
+            'function Get-Process { param($Name,$ErrorAction) if($Name -cne "cs2"){throw "Unexpected process lookup."} }',
+            'function Write-Log {param($message)}',
+            '$script:CafeLauncherTestMode=$false',
+            '$script:FaceitDeviceSettings=@{Environment="InternetCafe"}',
+            '$savedHome=$HOME',
+            '$form=[pscustomobject]@{IsDisposed=$false;Closed=$false}',
+            '$form|Add-Member ScriptMethod Close {$this.Closed=$true}',
+            $callback,
             '$b=[Windows.Forms.Button]::new()',
-            '$b.Add_SizeChanged({if(-not (Request-CafeGitHubCoreUpdateNow)){throw ''Manual check not available''}}.GetNewClosure())',
+            '$b.Add_SizeChanged({Request-CafeManagedUpdateNow $form})',
             '$b.Width=$b.Width+9',
-            '$b.Dispose()')
+            '$b.Dispose()',
+            'if($HOME -cne $savedHome){throw "Automatic HOME changed."}',
+            'if(-not $form.Closed){throw "Actual callback did not close after verified request."}')
         [IO.File]::WriteAllText($manualBat,($manualLines -join [Environment]::NewLine),$encoding)
         $manualRead=[IO.FileStream]::new($manualBat,'Open','Read','Read')
         try{
@@ -189,7 +217,7 @@ try{
             $refused=@{Allowed=$false;Requested=$false}
             if((Invoke-CoreLauncherChild $manualSlot $window $refused) -or $refused.Requested){throw 'Disabled request advanced the Core cycle.'}
         }finally{$manualRead.Dispose()}
-    } $base
+    } $base ([IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..\..')))
     'PASS: real isolated Windows PowerShell child runs only the held Core payload and respects the desktop lease.'
 }finally{
     $own=Get-Item -LiteralPath $base
