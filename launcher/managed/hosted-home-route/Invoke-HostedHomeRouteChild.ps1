@@ -1,4 +1,4 @@
-#Requires -Version 5.1
+﻿#Requires -Version 5.1
 param([Parameter(Mandatory)][ValidatePattern('\AS-1-5-21-(?:[0-9]+-){3}[0-9]+\z')][string]$ExpectedSid)
 Set-StrictMode -Version Latest
 $ErrorActionPreference='Stop'
@@ -21,7 +21,7 @@ try{
     if($marker -match "['\r\n]"){throw 'Unsafe fixture path.'}
     # Fixed inert witness only, no actual runtime/job/backend.
     $payload='$id=[Security.Principal.WindowsIdentity]::GetCurrent();try{if($id.User.Value -ceq '''+$ExpectedSid+'''){[IO.File]::WriteAllText('''+$marker+''','''+$nonce+''')}}finally{$id.Dispose()}'
-    $args='-NoProfile -STA -WindowStyle Hidden -EncodedCommand '+[Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($payload))
+    $legacyArguments='-NoProfile -STA -WindowStyle Hidden -EncodedCommand '+[Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($payload))
     $ps=Join-Path ([Environment]::SystemDirectory) 'WindowsPowerShell\v1.0\powershell.exe'
     $route=Import-Module (Join-Path $PSScriptRoot 'source\home-remote\managed\CafeManagedHomeSignInTaskRoute.psm1') -PassThru -DisableNameChecking
     $phase='native owner task create'
@@ -30,20 +30,20 @@ try{
     $definition=$service.NewTask(0);$definition.RegistrationInfo.URI='\CafeLauncherHomeRemote'
     $definition.Principal.UserId=$ExpectedSid;$definition.Principal.LogonType=3;$definition.Principal.RunLevel=0
     $trigger=$definition.Triggers.Create(9);$trigger.UserId=$ExpectedSid
-    $action=$definition.Actions.Create(0);$action.Path=$ps;$action.Arguments=$args
+    $action=$definition.Actions.Create(0);$action.Path=$ps;$action.Arguments=$legacyArguments
     $definition.Settings.StartWhenAvailable=$false;$definition.Settings.DisallowStartIfOnBatteries=$false
     $sddl='O:'+$ExpectedSid+'G:'+$ExpectedSid+'D:P(A;;FA;;;SY)(A;;FA;;;BA)(A;;FA;;;'+$ExpectedSid+')'
     $task=$folder.RegisterTaskDefinition('CafeLauncherHomeRemote',$definition,2,$ExpectedSid,$null,3,$sddl)
     $registered=$true
     $phase='native exact route verification'
     $accepted=& $route {
-        param($task,$sid,$ps,$args,$local)
+        param($task,$sid,$ps,$legacyArguments,$local)
         $snapshot=ConvertTo-CafeRouteSnapshot ([string]$task.Xml) ([string]$task.GetSecurityDescriptor(7))
-        $policy=@{OwnerSid=$sid;PowerShellPath=$ps;LegacyArgumentsSha256=(Get-CafeRouteDigest $script:Utf8.GetBytes($args));ControllerPath=(Join-Path $local 'CafeLauncher\Managed\entry\CafeManagedUpdateHost.exe')}
+        $policy=@{OwnerSid=$sid;PowerShellPath=$ps;LegacyArgumentsSha256=(Get-CafeRouteDigest $script:Utf8.GetBytes($legacyArguments));ControllerPath=(Join-Path $local 'CafeLauncher\Managed\entry\CafeManagedUpdateHost.exe')}
         $observed=@{Snapshot=$snapshot;RunLevel=[int]$task.Definition.Principal.RunLevel}
         $actual=Read-CafeRouteSnapshot $snapshot $policy $observed
         return ($actual.Mode -ceq 'Legacy' -and (Get-CafeApprovedLegacyArgumentsDigest $snapshot) -ceq $policy.LegacyArgumentsSha256)
-    } $task $ExpectedSid $ps $args $local
+    } $task $ExpectedSid $ps $legacyArguments $local
     if($accepted -ne $true){throw 'Exact native route not accepted.'}
     Write-Host 'PHASE: actual owner legacy task route accepted'
     $phase='actual InteractiveToken task run'
@@ -57,7 +57,24 @@ try{
     $folder.DeleteTask('CafeLauncherHomeRemote',0);$registered=$false
     if(@($folder.GetTasks(1)|Where-Object Name -ceq 'CafeLauncherHomeRemote').Count){throw 'Fixture route remained.'}
     Write-Host 'PASS: genuine disposable owner InteractiveToken task executed fixed witness and was removed.'
-}catch{Write-Host ('FAIL: '+$phase);exit 1}
+}catch{
+    $reason='UnhandledFixtureError'
+    switch -Exact ($_.Exception.Message){
+        'The sign-in task is not owned by the paired Windows account.' {$reason='NativeOwnerMismatch'}
+        'Unknown Home sign-in task shape.' {$reason='NativeTaskShape'}
+        'The sign-in task does not have verified least privilege.' {$reason='NativeRunLevel'}
+        'Unrecognized or differently owned Home sign-in route.' {$reason='NativeOwnerOrRoute'}
+        'The action is not the exact approved legacy or managed entry.' {$reason='NativeActionDigest'}
+        'Unexpected task value.' {$reason='NativeTaskValue'}
+        'Native privilege evidence does not match this exact task.' {$reason='NativePrivilegeEvidence'}
+        'Exact native route not accepted.' {$reason='NativeRouteRejected'}
+        'No actual owner witness.' {$reason='InteractiveTokenNotQualified'}
+        'Fixture task did not become ready.' {$reason='FixtureTaskNotIdle'}
+    }
+    if($reason -ceq 'UnhandledFixtureError' -and $_.Exception.HResult -eq -2147024891){$reason='AccessDenied'}
+    Write-Host ('FAIL: '+$phase+' ('+$reason+')')
+    exit 1
+}
 finally{
     if($registered -and $folder -and $task){try{if($task.State -eq 3){$folder.DeleteTask('CafeLauncherHomeRemote',0)}}catch{}}
     foreach($x in @($running,$task,$folder,$service)){if($x -and [Runtime.InteropServices.Marshal]::IsComObject($x)){[void][Runtime.InteropServices.Marshal]::ReleaseComObject($x)}}

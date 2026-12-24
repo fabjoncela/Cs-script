@@ -103,4 +103,17 @@ function Find-CafeGitHubStarterUpdate {
     param([Parameter(Mandatory)][string]$CurrentVersion)
     Find-CafeGitHubRuntimeUpdate -Family Starter -CurrentVersion $CurrentVersion
 }
-Export-ModuleMember -Function Resolve-CafeImmutableGitHubRuntime,Find-CafeGitHubHomeUpdate,Find-CafeGitHubCoreUpdate,Find-CafeGitHubStarterUpdate
+function Test-CafeUnpublishedStarterReviewTag([string]$Version){
+    # Explicit review only. A real 404 on the exact fixed GitHub release tag
+    # means unpublished; rate limits, timeouts, malformed replies and other
+    # errors never authorize a build-only trial.
+    try{
+        if((& $script:Core {param($v) Get-CafeManagedVersion $v} $Version) -le (& $script:Core {Get-CafeManagedVersion '2026.12.23.1'})){return $false}
+        $null=Get-CafeImmutableGitHubJson ('releases/tags/cafe-github-starter-v'+$Version)
+        return $false
+    }catch{
+        try{return ($_.Exception -is [Net.WebException] -and $_.Exception.Status -eq [Net.WebExceptionStatus]::ProtocolError -and
+            $_.Exception.Response -and $_.Exception.Response.StatusCode -eq [Net.HttpStatusCode]::NotFound)}catch{return $false}
+    }
+}
+Export-ModuleMember -Function Resolve-CafeImmutableGitHubRuntime,Find-CafeGitHubHomeUpdate,Find-CafeGitHubCoreUpdate,Find-CafeGitHubStarterUpdate,Test-CafeUnpublishedStarterReviewTag

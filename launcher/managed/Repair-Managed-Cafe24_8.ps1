@@ -33,6 +33,7 @@ function Get-RepairModulePins {
     }
 }
 function Show-RepairMessage([string]$Text){[void][Windows.Forms.MessageBox]::Show($Text,'Managed Cafe repair')}
+function Write-RepairPhase([string]$Phase){Write-Host ('REPAIR_PHASE: '+$Phase)}
 Add-Type -AssemblyName System.Windows.Forms
 $who=[Security.Principal.WindowsIdentity]::GetCurrent()
 $stage=$null;$module=$null
@@ -71,13 +72,15 @@ try{
     $operation=if($Restore){'Restore'}else{'Upgrade'}
     $question=if($Restore){'Restore the previous verified Cafe entry?'}else{'Repair the verified Cafe entry to enable background updates?'}
     $choice=[Windows.Forms.MessageBox]::Show(($question+"`n`nOriginal setup: "+$old.Version+"`nRepair setup: "+$new.Version+"`nClose Cafe first. Your current runtime, shortcut, settings and credentials are kept."),'Managed Cafe repair',[Windows.Forms.MessageBoxButtons]::YesNo,[Windows.Forms.MessageBoxIcon]::Question,[Windows.Forms.MessageBoxDefaultButton]::Button2)
-    if($choice -ne [Windows.Forms.DialogResult]::Yes){return}
+    if($choice -ne [Windows.Forms.DialogResult]::Yes){Write-RepairPhase 'Declined';return}
+    Write-RepairPhase 'ConsentAccepted'
     # Keep independently pinned local verifier/root held. This does not trust their current bytes without checking.
     $ghPin='0f91a3524706cd8dd4842ba269d972952683e5380dbf73c86330195e7a6e8cab';$rootPin='5c2561eca7f9788cc64936d823f42674c793ffabd41a345ef78dfad111881940'
     $gh=Hold-RepairFile (Join-Path $managed 'github-core\trust\gh.exe') $ghPin 42445624
     $root=Hold-RepairFile (Join-Path $managed 'github-core\trust\trusted-root.jsonl') $rootPin 39441
     Import-Module (Join-Path $PSHOME 'Modules\Microsoft.PowerShell.Security\Microsoft.PowerShell.Security.psd1') -ErrorAction Stop
     if((Get-AuthenticodeSignature -LiteralPath $gh).Status -ne 'Valid'){throw 'GitHub verifier Windows signature did not verify.'}
+    Write-RepairPhase 'TrustVerified'
     $stage=Join-Path ([IO.Path]::GetTempPath()) ('CafeCoreRepair-'+[guid]::NewGuid().ToString('N'))
     Assert-RepairPath ([IO.Path]::GetDirectoryName($stage)) $true
     if([IO.Directory]::Exists($stage)){throw 'Repair staging path already exists.'}
@@ -85,18 +88,23 @@ try{
     $raw='https://raw.githubusercontent.com/fabjoncela/Cs-script/'+$new.Source
     $pins=Get-RepairModulePins
     foreach($name in $pins.Keys){$null=Fetch-RepairFile "$raw/$name" $name $pins[$name] 256KB}
+    Write-RepairPhase 'OperatorFilesVerified'
     $downloads='https://github.com/fabjoncela/Cs-script/releases/download/cafe-github-core-setup-v'
     $oldArchive=Fetch-RepairFile ($downloads+$old.Version+'/cafe-core-setup.zip') 'old/cafe-core-setup.zip' $old.Archive 2MB
     $oldProof=Fetch-RepairFile ($downloads+$old.Version+'/core-setup-proof.jsonl') 'old/core-setup-proof.jsonl' $old.Proof 4MB
     $newArchive=Fetch-RepairFile ($downloads+$new.Version+'/cafe-core-setup.zip') 'new/cafe-core-setup.zip' $new.Archive 2MB
     $newProof=Fetch-RepairFile ($downloads+$new.Version+'/core-setup-proof.jsonl') 'new/core-setup-proof.jsonl' $new.Proof 4MB
+    Write-RepairPhase 'SetupFilesVerified'
     $modulePath=Join-Path $stage 'launcher/managed/CafeManagedCoreEntryMaintenance.psm1'
     $module=Import-Module -Name $modulePath -PassThru -ErrorAction Stop -DisableNameChecking
     if($module.Path -ine $modulePath.Replace('/','\')){throw 'Unexpected repair operator module path.'}
+    Write-RepairPhase 'OperatorImported'
     $args=@{Operation=$operation;OldSetupArchivePath=$oldArchive;OldSetupProofPath=$oldProof;OldSetupVersion=$old.Version;OldSetupSourceSha=$old.Source;IndependentOldSetupSha256=$old.Archive;
         NewSetupArchivePath=$newArchive;NewSetupProofPath=$newProof;NewSetupVersion=$new.Version;NewSetupSourceSha=$new.Source;IndependentNewSetupSha256=$new.Archive;
         EnrollmentVersion=$old.Version;EnrollmentSourceSha=$old.Source;MinimumVersion='2026.12.19.14';VerifierPath=$gh;TrustedRootPath=$root;IndependentVerifierSha256=$ghPin;IndependentRootSha256=$rootPin;ExplicitConsent=$true;Confirm=$false}
     $result=& $module {param($approved) Invoke-CafeVerifiedCoreEntryMaintenance @approved} $args
+    $knownResult=if($result -is [string] -and $result -cin @('CoreEntryUpgraded','PreviousEntryRestored','AlreadyCoreEntryUpgraded','AlreadyPreviousEntryRestored','ExistingEntryNotVerified','DeferredBusy','EntryMaintenanceNotVerified','RecoveryRequired','ActiveCoreNotVerified','SameEntry','NotAuthorized','NewEntryMaintenanceCapabilityMissing','SetupVersionNotNewer')){$result}else{'UnrecognizedResult'}
+    Write-RepairPhase ('TransactionReturned '+$knownResult)
     switch -CaseSensitive ($result){
         'CoreEntryUpgraded' {Show-RepairMessage 'The verified Cafe entry is ready. Open your existing Cafe shortcut.'}
         'PreviousEntryRestored' {Show-RepairMessage 'The previous verified Cafe entry was restored. Open your existing Cafe shortcut.'}
@@ -106,7 +114,7 @@ try{
         'DeferredBusy' {Show-RepairMessage 'Cafe or CS2 is busy. Close them normally before trying repair again.'}
         default {Show-RepairMessage ('Cafe repair did not finish: '+$result+'. Do not install a different copy. Use the approved recovery instructions.')}
     }
-}catch{Show-RepairMessage ('Cafe repair could not finish: '+$_.Exception.Message)}finally{
+}catch{Write-RepairPhase 'Failed';Show-RepairMessage ('Cafe repair could not finish: '+$_.Exception.Message)}finally{
     if($module){Remove-Module $module -ErrorAction SilentlyContinue}
     foreach($lease in $leases){$lease.Dispose()}
     foreach($file in $files){try{Assert-RepairPath $file $false;[IO.File]::Delete($file)}catch{}}

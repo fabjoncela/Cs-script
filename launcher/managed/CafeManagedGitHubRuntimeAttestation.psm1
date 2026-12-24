@@ -674,22 +674,29 @@ function Read-CafeGitHubUpdateAsset([uri]$Uri,[long]$Length,[ValidateSet('Core',
     throw 'Too many release asset redirects.'
 }
 
-function Save-CafeImmutableStarterFirstInputs($Boot,[string]$Scratch,[scriptblock]$Approved){
+function Save-CafeImmutableStarterFirstInputs($Boot,[string]$Scratch,[scriptblock]$Eligible){
+    # Preparation into a disposable empty scratch directory only; no enrollment or consent is created.
     $names=@('cafe-starter-runtime.manifest.json','cafe-starter-runtime.zip','runtime-proof.jsonl')
     & $script:CoreModule {param($p) Assert-CafeManagedPath $p -Directory} $Scratch
-    if(@([IO.Directory]::EnumerateFileSystemEntries($Scratch)|Select-Object -First 1).Count -or -not (& $Approved)){return}
+    if(@([IO.Directory]::EnumerateFileSystemEntries($Scratch)|Select-Object -First 1).Count -or -not (& $Eligible)){return}
     $offer=Find-CafeGitHubStarterUpdate -CurrentVersion '2026.12.23.1'
-    if(-not $offer -or -not (& $Approved)){return}
+    if(-not $offer -or -not (& $Eligible)){return}
     foreach($name in $names){
         $asset=$offer.Assets[$name]
         $bytes=Read-CafeGitHubUpdateAsset $asset.Uri $asset.Bytes Starter
         $sha=& $script:CoreModule {param($b) Get-CafeManagedSHA $b} $bytes
-        if($sha -cne $asset.Sha256 -or -not (& $Approved)){return}
+        if($sha -cne $asset.Sha256 -or -not (& $Eligible)){return}
         $stream=[IO.FileStream]::new((Join-Path $Scratch $name),'CreateNew','Write','None')
         try{$stream.Write($bytes,0,$bytes.Length);$stream.Flush($true)}finally{$stream.Dispose()}
     }
     $result=Open-CafeVerifiedImmutableStarterInputs -Version $offer.Version -MinimumVersion '2026.12.23.1' -ReleaseDirectory $Scratch -VerifierPath $Boot.verifierPath -TrustedRootPath $Boot.rootPath -IndependentVerifierSha256 $Boot.verifier -IndependentRootSha256 $Boot.root
-    if($result -and $result.SourceSha -ceq $offer.SourceSha -and (& $Approved)){return $result.Version}
+    if($result -and $result.SourceSha -ceq $offer.SourceSha -and (& $Eligible)){
+        return (& $script:CoreModule {
+            param($v)
+            [pscustomobject]@{Version=$v.Version;SourceSha=$v.SourceSha;ManifestSha=(Get-CafeManagedSHA $v.ManifestBytes);
+                PackageSha=(Get-CafeManagedSHA $v.PackageBytes);ProofSha=(Get-CafeManagedSHA $v.ProofBytes);SeedSha=(Get-CafeManagedSHA $v.Payload['CafeHomeStartBroker.exe'])}
+        } $result)
+    }
 }
 
 function Get-CafeStarterAcceptedEntropy([string]$Root,$Boot,[string]$Version){
