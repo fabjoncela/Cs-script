@@ -271,14 +271,14 @@ Confirm-HomeGitHubTrayUpdate @{GitHubStartupOnly=$true;GitHubBoot=$b;Version=$b.
        $lost.Active -cne '2026.12.23.7' -or $lost.High -cne '2026.12.23.8' -or $lost.Pending){
         throw 'Armed receipt loss during the checked trial silently promoted the candidate.'
     }
-    $loop=@{Opened=0;Closed=0;Yields=1;StartupChecks=0}
+    $loop=@{Opened=0;Closed=0;Yields=1;StartupChecks=0;Remote=$false;RestartId=$null;Handoff=$lock;Pair=''}
     & $controller {
         param($f)
         $script:IdleLoopFixture=$f
         function script:Open-CafeCommittedGitHubHomeAtSignIn {
             param($PairedUserSid,$AuthenticatedControllerSha256)
             $script:IdleLoopFixture.Opened++
-            $mock=[pscustomobject]@{UpdateState=@{Active='fixture'}}
+            $mock=[pscustomobject]@{UpdateState=@{Active='fixture'};HandoffLock=$script:IdleLoopFixture.Handoff}
             $mock|Add-Member -MemberType ScriptMethod -Name Dispose -Value {$script:IdleLoopFixture.Closed++}
             return $mock
         }
@@ -290,15 +290,39 @@ Confirm-HomeGitHubTrayUpdate @{GitHubStartupOnly=$true;GitHubBoot=$b;Version=$b.
             return 'StartupDisabled'
         }
         function script:Invoke-CafeGitHubHomeUpdateAtSignIn {
+            param($Boot)
+            if($script:IdleLoopFixture.Remote){
+                $Boot.RemoteCenter.Restart=@{Id='r'*32;Pair=$script:IdleLoopFixture.Pair;Result='center_deferred'}
+                return 'VerifiedTrayRestartRequested'
+            }
             if($script:IdleLoopFixture.Yields){
                 $script:IdleLoopFixture.Yields--
                 return 'VerifiedTrayYieldForUpdate'
             }
             return 'VerifiedTrayClosed'
         }
+        function script:Invoke-CafeGitHubHomeTrayFromVerifiedBoot {
+            param($Boot)
+            $restart=$Boot.RemoteCenter.ConfirmRestart
+            if($restart.Result -cne 'center_confirmed' -or $Boot.ControllerVersion -cne '2026.12.24.999'){
+                throw 'Restart evidence did not reach the new verified tray.'
+            }
+            $script:IdleLoopFixture.RestartId=$restart.Id
+            return 'VerifiedTrayClosed'
+        }
     } $loop
     $exit=Invoke-CafeCommittedGitHubHomeAtSignIn -PairedUserSid $enrollment.owner -AuthenticatedControllerSha256 $enrollment.controller
     if($exit -cne 'VerifiedTrayClosed' -or $loop.Opened -ne 2 -or $loop.Closed -ne 2 -or $loop.StartupChecks -ne 1){throw 'Idle handoff did not restart exactly once, or normal Quit restarted.'}
+    $loop.Opened=0;$loop.Closed=0;$loop.StartupChecks=0;$loop.Remote=$true
+    $loop.Pair=(Get-FileHash -LiteralPath $pairFile -Algorithm SHA256).Hash.ToLowerInvariant()
+    $exit=Invoke-CafeCommittedGitHubHomeAtSignIn -PairedUserSid $enrollment.owner -AuthenticatedControllerSha256 $enrollment.controller -ControllerVersion '2026.12.24.999'
+    if($exit -cne 'VerifiedTrayClosed' -or $loop.Opened -ne 2 -or $loop.Closed -ne 2 -or
+       $loop.StartupChecks -ne 1 -or $loop.RestartId -cne ('r'*32)){throw 'Remote restart did not enter a fresh verified tray once.'}
+    $loop.Opened=0;$loop.Closed=0;$loop.StartupChecks=0;$loop.RestartId=$null;$loop.Pair='0'*64
+    $exit=Invoke-CafeCommittedGitHubHomeAtSignIn -PairedUserSid $enrollment.owner -AuthenticatedControllerSha256 $enrollment.controller -ControllerVersion '2026.12.24.999'
+    if($exit -cne 'TrayExitUnconfirmed' -or $loop.Opened -ne 2 -or $loop.Closed -ne 2 -or $loop.RestartId){
+        throw 'Remote restart reached the tray after pairing changed.'
+    }
     $launcher.Dispose()
     $slot.Version='2026.12.23.9'
     Reject {Update-CafeGitHubHomeSelection @base -Operation Begin -Slot $slot -Nonce $nonce}

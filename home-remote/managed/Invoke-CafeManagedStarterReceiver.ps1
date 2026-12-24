@@ -186,7 +186,7 @@ function Invoke-CafeManagedStarterWorker {
         $fence=[IO.FileStream]::new($loopLock,'OpenOrCreate','ReadWrite','None')
         if(-not [CafeBootstrapIdentity]::SingleRegular($fence.SafeFileHandle)){return 65}
         $auth=@{Status='ManagedStarterLocalAuthorizationHeld';PairTag=$pair;Owner=$ctx.Owner;Controller=$controllerSha;
-            Origin=$selected.Credential.Origin;LoopFence=$fence}
+            Origin=$selected.Credential.Origin;Version=$ctx.Version;LoopFence=$fence}
         $fresh={
             try{
                 if($hostProcess.HasExited -or $hostProcess.StartTime.ToUniversalTime().Ticks -ne $started -or

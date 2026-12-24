@@ -175,6 +175,7 @@ jobs:
         run: |
           & "$env:GITHUB_WORKSPACE\home-remote\Test-HomeRemote.ps1"
           & "$env:GITHUB_WORKSPACE\home-remote\Test-HomeSessionControls.ps1"
+          & "$env:GITHUB_WORKSPACE\home-remote\Test-HomeLocalMaintenanceQuit.ps1"
           & "$env:GITHUB_WORKSPACE\home-remote\Test-HomeAgentVersion.ps1"
           & "$env:GITHUB_WORKSPACE\home-remote\Test-HomeAgentUpdateHandoff.ps1"
           & "$env:GITHUB_WORKSPACE\home-remote\Test-HomeOwnerAgentMutex.ps1"

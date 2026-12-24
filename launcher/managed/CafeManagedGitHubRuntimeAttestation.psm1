@@ -777,13 +777,17 @@ function Open-CafeCommittedStarterRuntimeSlot([string]$Root,[string]$Version,[st
     finally{if(-not $keep){foreach($h in $handles){$h.Dispose()}}}
 }
 
-function Save-CafeCommittedStarterUpdateCandidate([string]$Root,[string]$High,$Boot,[scriptblock]$Eligible){
+function Save-CafeCommittedStarterUpdateCandidate([string]$Root,[string]$High,$Boot,[scriptblock]$Eligible,[switch]$ReportNoCandidate){
     $local=[Environment]::GetFolderPath([Environment+SpecialFolder]::LocalApplicationData)
     if($Root -ine (Join-Path $local 'CafeLauncher\Managed\HomeStarter') -or -not (& $Eligible)){return}
     $slots=Join-Path $Root 'slots'
     & $script:CoreModule {param($p) Assert-CafeManagedPath $p -Directory} $slots
     $offer=Find-CafeGitHubStarterUpdate -CurrentVersion $High
-    if(-not $offer -or -not (& $Eligible)){return}
+    if(-not (& $Eligible)){return}
+    if(-not $offer){
+        if($ReportNoCandidate){return 'UpToDate'}
+        return
+    }
     $slot=Join-Path $slots $offer.Version
     & $script:CoreModule {param($p) Assert-CafeManagedPath $p -Directory -MayBeMissing} $slot
     if(-not [IO.Directory]::Exists($slot)){
