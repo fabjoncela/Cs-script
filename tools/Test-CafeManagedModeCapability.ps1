@@ -19,6 +19,8 @@ foreach($name in 'Update-FaceitSettingsPanel','Save-FaceitSettingsFromUi','Open-
 function Update-FaceitRuntimeStatus{}
 function Update-FaceitCredentialStatus{}
 function Test-CafeManagedStarterSettingsAvailable{return $false}
+$script:FixtureManagedHome=$false
+function Test-CafeManagedHomeLifecycleGuard{return $script:FixtureManagedHome}
 function Save-FaceitDeviceSettings{$script:Saves++}
 function Get-CafeHomeRemotePackageHash{throw 'Fixture reached legacy or verified package lookup'}
 $script:FaceitDeviceSettings=@{Environment='InternetCafe';HomeFeatures=@{FaceitAutomation=@{}}}
@@ -44,6 +46,10 @@ try{
     $env:CAFE_MANAGED_LAUNCH=$null
     try{Open-CafeHomeRemoteSettings;throw 'Unexpected legacy completion'}catch{Assert ($_.Exception.Message -eq 'Fixture reached legacy or verified package lookup') 'Legacy Home route refused'}
     $script:FaceitDeviceSettings.Environment='InternetCafe'
+    $script:FixtureManagedHome=$true
+    $script:FaceitEnvironmentCombo.SelectedIndex=1
+    Assert ($script:FaceitEnvironmentCombo.SelectedIndex -eq 0 -and $script:Refusals -eq 2 -and $script:Saves -eq 0) 'Portable launcher bypassed enrolled Home mode guard'
+    $script:FixtureManagedHome=$false
     $script:FaceitEnvironmentCombo.SelectedIndex=1
     Assert ($script:FaceitDeviceSettings.Environment -ceq 'HomePC' -and $script:Saves -eq 1 -and $script:CafeHomeRemoteButton.Enabled) 'Legacy mode selection no longer works'
     'PASS: exact extracted native mode event, guarded Home entry, legacy selection; no files/pairing/tasks changed.'
