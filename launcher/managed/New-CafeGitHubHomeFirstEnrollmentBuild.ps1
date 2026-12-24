@@ -27,8 +27,18 @@ foreach($name in $names){
     $entries[$name]=[IO.File]::ReadAllBytes($path)
     if($entries[$name].Length -gt 2MB){throw 'Operator leaf too large.'}
     $tokens=$null;$errors=$null
-    $null=[Management.Automation.Language.Parser]::ParseFile($path,[ref]$tokens,[ref]$errors)
+    $ast=[Management.Automation.Language.Parser]::ParseFile($path,[ref]$tokens,[ref]$errors)
     if($errors.Count){throw 'Operator source parse failure.'}
+    # Check all source-local literal module references that resolve in the
+    # checkout. Dynamic host/bootstrap imports remain separately verified at use.
+    foreach($node in $ast.FindAll({param($a) $a -is [Management.Automation.Language.StringConstantExpressionAst] -and $a.Value -match '\.psm1$'},$true)){
+        if($node.Value -notmatch '^Cafe.*\.psm1$|^\.\.[/\\].*\.psm1$'){continue}
+        $ref=[IO.Path]::GetFullPath((Join-Path ([IO.Path]::GetDirectoryName($path)) $node.Value))
+        if([IO.File]::Exists($ref) -and $ref.StartsWith(($repo+[IO.Path]::DirectorySeparatorChar),[StringComparison]::OrdinalIgnoreCase)){
+            $relative=$ref.Substring($repo.Length+1).Replace([char]92,[char]47)
+            if($relative -cnotin $names){throw 'Unreviewed operator module dependency.'}
+        }
+    }
 }
 $json=& $m {param($pl,$items) Get-CafeHomeEnrollmentManifest $pl $items} $plan $entries
 $target=[IO.Path]::GetFullPath($ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($OutputDirectory))

@@ -84,6 +84,7 @@ jobs:
         shell: powershell
         env:
           PROOF: ${{ steps.proof.outputs.bundle-path }}
+          GH_TOKEN: ${{ github.token }}
         run: |
           $ErrorActionPreference='Stop'
           $dir=Join-Path $env:RUNNER_TEMP 'CafeHomeFirstEnrollmentBuild'
@@ -108,6 +109,19 @@ jobs:
             ApprovedArchiveSha256=(Hash $asset);ApprovedProofSha256=(Hash $proof)}
           $checked=Test-CafeHomeFirstEnrollmentBuildProof @params
           if($checked.Status -cne 'HomeFirstEnrollmentBuildVerifiedNotAuthorized' -or $checked.ActivationAuthorized){throw 'Build-only proof rejected.'}
+          $badDir=Join-Path $env:RUNNER_TEMP 'CafeHomeEnrollmentTampered'
+          $null=New-Item -ItemType Directory -Path $badDir
+          $bad=Join-Path $badDir 'cafe-home-first-enrollment-build.zip'
+          Copy-Item -LiteralPath $asset -Destination $bad
+          [IO.File]::AppendAllText($bad,'changed')
+          $wrong=$params.Clone();$wrong.ArchivePath=$bad;$wrong.ApprovedArchiveSha256=Hash $bad
+          $rejected=$false
+          try{$null=Test-CafeHomeFirstEnrollmentBuildProof @wrong}catch{$rejected=$true}
+          if(-not $rejected){throw 'Changed archive verified with old proof.'}
+          $wrong=$params.Clone();$wrong.ApprovedWorkflowSha='0'*40
+          $rejected=$false
+          try{$null=Test-CafeHomeFirstEnrollmentBuildProof @wrong}catch{$rejected=$true}
+          if(-not $rejected){throw 'Wrong signer digest verified.'}
           $evidence=[ordered]@{activationAuthorized=$false;sourceSha=$env:GITHUB_SHA;workflowSha=$env:GITHUB_WORKFLOW_SHA
             archiveSha256=(Hash $asset);proofSha256=(Hash $proof);runtimeControllerProofIndependentlyVerified=$false;disposableActivationTested=$false}
           [IO.File]::WriteAllText((Join-Path $dir 'build-evidence.json'),(ConvertTo-Json -InputObject $evidence),[Text.UTF8Encoding]::new($false))
