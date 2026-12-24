@@ -77,7 +77,9 @@ function Get-CoreLauncherScript($Slot) {
     $errors=$null
     $null=[Management.Automation.Language.Parser]::ParseInput($code,[ref]$null,[ref]$errors)
     if($errors.Count){throw 'Invalid Cafe launcher syntax.'}
-    [scriptblock]::Create($code)
+    # ParseInput already rejected malformed source. Every consumer is a
+    # preflight (the returned value is not executed); do not parse 1MB twice.
+    return $code
 }
 
 function New-CoreEntryPlan([string]$Owner,[hashtable]$Enrollment) {

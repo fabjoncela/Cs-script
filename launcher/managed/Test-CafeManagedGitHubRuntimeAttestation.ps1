@@ -183,10 +183,14 @@ try{
         $trustModule=& $m {$script:TrustModule}
         & $trustModule {
             function script:Get-AuthenticodeSignature {param($LiteralPath) @{Status='Valid';SignatureType='Authenticode';SignerCertificate=$true}}
-            function script:Invoke-CafeAttestationVerifier {
-                param($Verifier,$Arguments,$Folder)
-                foreach($required in @('fabjoncela/Cs-script','fabjoncela/Cs-script/.github/workflows/cafe-managed-github-release.yml','--signer-digest','--source-digest','--deny-self-hosted-runners','https://token.actions.githubusercontent.com','https://slsa.dev/provenance/v1')){
-                    if($Arguments -cnotcontains $required){throw 'Missing proof argument.'}
+            function script:Invoke-CafeRuntimeAttestationVerifierPair {
+                param($Verifier,$Policy,$Manifest,$Package,$Root,$Proof,$Folder)
+                if($Manifest -ceq $Package){throw 'Runtime proof subjects must be separate.'}
+                foreach($subject in @($Manifest,$Package)){
+                    $arguments=Get-CafeAttestationArguments $Policy $subject $Root $Proof
+                    foreach($required in @('fabjoncela/Cs-script','fabjoncela/Cs-script/.github/workflows/cafe-managed-github-release.yml','--signer-digest','--source-digest','--deny-self-hosted-runners','https://token.actions.githubusercontent.com','https://slsa.dev/provenance/v1',('"'+$subject+'"'))){
+                        if($arguments -cnotcontains $required){throw 'Missing proof argument.'}
+                    }
                 }
                 return $true
             }
@@ -394,6 +398,14 @@ try{
             $launcherHash=(Get-FileHash -LiteralPath $heldSlot.LauncherPath -Algorithm SHA256).Hash.ToLowerInvariant()
             if($heldSlot.LauncherSha256 -cne $launcherHash){throw 'Retained slot returned an incorrect verified launcher pin.'}
             Reject {[IO.File]::AppendAllText($heldSlot.LauncherPath,'modified')} 'cannot modify held launcher'
+            $leaves=@('cafe-core-runtime.manifest.json','cafe-core-runtime.zip','runtime-proof.jsonl','cafe.bat')
+            if($heldSlot.Handles.Count -ne $leaves.Count){throw 'Wrong retained proof/payload lease count.'}
+            foreach($leaf in $leaves){
+                $path=Join-Path $intake.Directory $leaf
+                $lease=@($heldSlot.Handles|Where-Object {$_.Name -ieq $path})
+                if($lease.Count -ne 1 -or -not $lease[0].CanRead -or $lease[0].CanWrite -or $lease[0].Position -ne 0){throw 'Exact retained input is not held at start.'}
+                Reject {[IO.File]::AppendAllText($path,'modified')} ('cannot modify held '+$leaf)
+            }
         }finally{$heldSlot.Dispose()}
         [IO.File]::AppendAllText($heldSlot.LauncherPath,'modified')
         Reject {Open-CafePublishedGitHubRuntimeSlot @openArgs} 'retained proof does not approve changed extracted launcher'
@@ -516,7 +528,7 @@ try{
         [IO.File]::AppendAllText($exe,'modified')
         Reject {Test-CafeGitHubRuntimeRelease @args} 'modified verifier'
         [IO.File]::WriteAllText($exe,'inert unsigned fixture')
-        & $trustModule {function script:Invoke-CafeAttestationVerifier {return $false}}
+        & $trustModule {function script:Invoke-CafeRuntimeAttestationVerifierPair {return $false}}
         Reject {Test-CafeGitHubRuntimeRelease @args} 'invalid proof'
         'PASS: Windows native file/pin boundary with mocked proof success and failure (not a cryptographic proof).'
     }
