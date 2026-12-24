@@ -20,6 +20,149 @@ exit /b
 # CAFE_HOME_REMOTE_DO_ALL_V1
 # CAFE_WEB_DO_ALL_LOGFC_V1
 
+# BEGIN CAFE PORTABLE MANAGED REDIRECT
+# An ordinary BAT update grants no first-enrollment authority. Only a
+# pre-existing, current-user protected entry binding may redirect the desktop.
+function Assert-CafeRedirectPath([string]$Path,[bool]$Directory,[bool]$MissingAllowed=$false) {
+    if($Path -notmatch '^[A-Za-z]:\\[^:\r\n<>|*?"]+$' -or [IO.Path]::GetFullPath($Path) -ine $Path -or
+       ([IO.DriveInfo]::new([IO.Path]::GetPathRoot($Path))).DriveType -ne [IO.DriveType]::Fixed){
+        throw 'Cafe requires a fixed local path.'
+    }
+    for($part=$Path;$part;$part=[IO.Path]::GetDirectoryName($part)){
+        try{$attrs=[IO.File]::GetAttributes($part)}
+        catch [IO.FileNotFoundException]{if($MissingAllowed){continue};throw}
+        catch [IO.DirectoryNotFoundException]{if($MissingAllowed){continue};throw}
+        if(($attrs -band [IO.FileAttributes]::ReparsePoint) -or
+           [bool]($attrs -band [IO.FileAttributes]::Directory) -ne ($Directory -or $part -ine $Path)){
+            throw 'A Cafe path is redirected or has an unexpected kind.'
+        }
+    }
+}
+function Test-CafeRedirectMarker([string]$Path) {
+    try{$null=[IO.File]::GetAttributes($Path);Assert-CafeRedirectPath $Path $false;return $true}
+    catch [IO.FileNotFoundException]{return $false}
+    catch [IO.DirectoryNotFoundException]{return $false}
+}
+function Open-CafeRedirectReceipt([string]$Path,[string]$EntropyText){
+    Assert-CafeRedirectPath $Path $false
+    Add-Type -AssemblyName System.Security
+    $file=[IO.FileStream]::new($Path,'Open','Read','Read')
+    try{
+        if($file.Length -lt 1 -or $file.Length -gt 16KB){throw 'Invalid Cafe enrollment receipt length.'}
+        $bytes=[byte[]]::new([int]$file.Length)
+        $offset=0
+        while($offset -lt $bytes.Length){
+            $read=$file.Read($bytes,$offset,$bytes.Length-$offset)
+            if($read -le 0){throw 'Incomplete Cafe enrollment receipt.'}
+            $offset+=$read
+        }
+        if($file.ReadByte() -ne -1){throw 'Unexpected Cafe enrollment receipt length.'}
+        $utf8=[Text.UTF8Encoding]::new($false,$true)
+        $clear=[Security.Cryptography.ProtectedData]::Unprotect($bytes,$utf8.GetBytes($EntropyText),
+            [Security.Cryptography.DataProtectionScope]::CurrentUser)
+        $raw=$utf8.GetString($clear)
+        [pscustomobject]@{Raw=$raw;Record=(ConvertFrom-Json -InputObject $raw);Lease=$file}
+        $file=$null
+    }finally{if($file){$file.Dispose()}}
+}
+function Get-CafeInstalledRedirect([string]$Root,[string]$Owner){
+    # A receipt is written exclusively by the existing verified setup/
+    # maintenance transaction. Neither remote metadata nor the portable
+    # updater can create a receipt. The path and options are never taken from it.
+    $homeMarker=Join-Path $Root 'github-home-active.v1'
+    $core=Join-Path $Root 'github-core-portable-redirect.v1'
+    $coreState=Join-Path $Root 'github-core-state.v1'
+    $hasHome=Test-CafeRedirectMarker $homeMarker
+    $hasCore=Test-CafeRedirectMarker $core
+    if(-not $hasHome -and -not $hasCore){return}
+    if(($hasHome -and ($hasCore -or (Test-CafeRedirectMarker $coreState))) -or
+       ($hasCore -and -not (Test-CafeRedirectMarker $coreState))){throw 'Conflicting Cafe enrollments.'}
+    $receipt=$null;$entry=$null
+    try{
+        if($hasHome){
+            $receipt=Open-CafeRedirectReceipt $homeMarker ('CafeGithubHomeBoot-v1|'+$Root.ToUpperInvariant())
+            $r=$receipt.Record
+            # Match the same canonical protected Home boot binding used by
+            # the controller. It independently checks pairing, launch mode,
+            # active runtime proof, maintenance and desktop idle before UI.
+            $doc=[ordered]@{schema=2;owner=$Owner;controller=$r.controller;version=$r.version;
+                legacy=$r.legacy;minimumVersion=$r.minimumVersion;source=$r.source;verifierPath=$r.verifierPath;
+                rootPath=$r.rootPath;verifier=$r.verifier;root=$r.root}
+            if($r.schema -eq 3 -and $r.autoUpdates -is [bool] -and $r.autoUpdates){
+                $doc.schema=3;$doc.autoUpdates=$true
+            }
+            if((ConvertTo-Json -InputObject $doc -Compress) -cne $receipt.Raw){throw 'Invalid Home enrollment.'}
+            foreach($field in @('controller','legacy','verifier','root')){
+                if($r.$field -isnot [string] -or $r.$field -cnotmatch '\A[a-f0-9]{64}\z'){throw 'Invalid Home binding.'}
+            }
+            if($r.source -isnot [string] -or $r.source -cnotmatch '\A[a-f0-9]{40}\z' -or
+               $r.version -cnotmatch '\A[0-9]{4}\.[0-9]{2}\.[0-9]{2}\.[1-9][0-9]{0,8}\z' -or
+               $r.minimumVersion -cnotmatch '\A[0-9]{4}\.[0-9]{2}\.[0-9]{2}\.[1-9][0-9]{0,8}\z'){throw 'Invalid Home identity.'}
+            $trust=Join-Path ([IO.Path]::GetDirectoryName($Root)) 'GitHubTrust\Home'
+            if($r.verifierPath -ine (Join-Path $trust 'gh.exe') -or $r.rootPath -ine (Join-Path $trust 'trusted-root.jsonl')){
+                throw 'Home binding refers to unapproved trust paths.'
+            }
+            $path=Join-Path $Root 'entry\CafeManagedUpdateHost.exe'
+            $digest=$r.controller;$arguments='--home-desktop';$family='Home';$limit=8MB
+        }else{
+            $receipt=Open-CafeRedirectReceipt $core ('CafeGitHubCorePortableRedirect-v1|'+$Root.ToUpperInvariant())
+            $r=$receipt.Record
+            $doc=[ordered]@{schema=1;owner=$Owner;family='Core';entrySha256=$r.entrySha256}
+            if((ConvertTo-Json -InputObject $doc -Compress) -cne $receipt.Raw -or
+               $r.entrySha256 -isnot [string] -or $r.entrySha256 -cnotmatch '\A[a-f0-9]{64}\z'){throw 'Invalid Core entry binding.'}
+            $path=Join-Path $Root 'entry\cafe.bat'
+            $digest=$r.entrySha256;$arguments='';$family='Core';$limit=16KB
+        }
+        Assert-CafeRedirectPath $path $false
+        $entry=[IO.FileStream]::new($path,'Open','Read','Read')
+        if($entry.Length -lt 1 -or $entry.Length -gt $limit){throw 'Invalid Cafe entry length.'}
+        $hasher=[Security.Cryptography.SHA256]::Create()
+        try{$inUse=[BitConverter]::ToString($hasher.ComputeHash($entry)).Replace('-','').ToLowerInvariant()}finally{$hasher.Dispose()}
+        if($inUse -cne $digest){throw 'The enrolled Cafe desktop entry has changed.'}
+        # The entry and receipt cannot be replaced while the launched route
+        # is running. No command line, script or path is sourced from the receipt.
+        [pscustomobject]@{Family=$family;Path=$path;Arguments=$arguments;EntryLease=$entry;ReceiptLease=$receipt.Lease}
+        $entry=$null;$receipt=$null
+    }finally{if($entry){$entry.Dispose()};if($receipt){$receipt.Lease.Dispose()}}
+}
+function Start-CafeInstalledRedirectRoute($Route) {
+    # Launch the held managed entry, not a mutable .lnk, not a path selected
+    # by the phone, and not the old portable payload.
+    if($Route.Family -ceq 'Home'){
+        Start-Process -FilePath $Route.Path -ArgumentList '--home-desktop' -WorkingDirectory ([IO.Path]::GetDirectoryName($Route.Path)) -WindowStyle Normal -Wait -ErrorAction Stop
+    }elseif($Route.Family -ceq 'Core'){
+        Start-Process -FilePath $Route.Path -WorkingDirectory ([IO.Path]::GetDirectoryName($Route.Path)) -WindowStyle Hidden -Wait -ErrorAction Stop
+    }else{throw 'Unverified Cafe route family.'}
+}
+function Invoke-CafeInstalledRedirect {
+    if($env:CAFE_LAUNCHER_TEST_MODE -ceq '1' -or $env:CAFE_MANAGED_LAUNCH -ceq '1' -or
+       $env:CAFE_SHARED_VERIFIED_PAYLOAD -ceq '1' -or $env:CAFE_WEB_ACTION -or $env:CAFE_HOME_ACTION -or
+       $env:CAFE_HOME_PLAY_V2_ACTION -or -not [Environment]::UserInteractive){return $false}
+    $route=$null;$identity=$null
+    try{
+        $local=[Environment]::GetFolderPath([Environment+SpecialFolder]::LocalApplicationData)
+        if(-not $local -or $local -ine $env:LOCALAPPDATA){return $false}
+        $identity=[Security.Principal.WindowsIdentity]::GetCurrent()
+        if(-not $identity.IsAuthenticated -or $identity.IsSystem -or -not $identity.User){return $false}
+        $root=Join-Path $local 'CafeLauncher\Managed'
+        $route=Get-CafeInstalledRedirect $root $identity.User.Value
+        if(-not $route){return $false}
+        Start-CafeInstalledRedirectRoute $route
+        return $true
+    }catch{
+        # A binding was present but unreadable/mismatched: never open an
+        # unverified portable fallback on a managed account.
+        Add-Type -AssemblyName System.Windows.Forms
+        [void][Windows.Forms.MessageBox]::Show('Managed Cafe could not be opened from this BAT. Use your official Desktop Cafe shortcut or the approved repair. No portable copy was opened.','Cafe')
+        return $true
+    }finally{
+        if($route){$route.EntryLease.Dispose();$route.ReceiptLease.Dispose()}
+        if($identity){$identity.Dispose()}
+    }
+}
+# END CAFE PORTABLE MANAGED REDIRECT
+if(Invoke-CafeInstalledRedirect){return}
+
 Add-Type -AssemblyName System.Windows.Forms
 Add-Type -AssemblyName System.Drawing
 $script:CafeLauncherTestMode=([string]$env:CAFE_LAUNCHER_TEST_MODE -ceq '1')

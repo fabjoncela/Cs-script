@@ -38,6 +38,17 @@ try{
     try{if($route.TargetPath -ine $entry -or $route.Arguments){throw 'Cafe shortcut points outside its stable entry.'}}
     finally{[void][Runtime.InteropServices.Marshal]::ReleaseComObject($route);[void][Runtime.InteropServices.Marshal]::ReleaseComObject($shell)}
     if((Get-FileHash -LiteralPath $entry -Algorithm SHA256).Hash.ToLowerInvariant() -cne $plan.Digest){throw 'Published stable entry changed.'}
+    # The committed receipt must identify the exact same stable entry, and
+    # may not appear before a verified setup commits its root.
+    $redirect=Join-Path $profile 'github-core-portable-redirect.v1'
+    if(-not [IO.File]::Exists($redirect)){throw 'Committed Core redirect receipt missing.'}
+    Add-Type -AssemblyName System.Security
+    $utf8=[Text.UTF8Encoding]::new($false,$true)
+    $clear=[Security.Cryptography.ProtectedData]::Unprotect([IO.File]::ReadAllBytes($redirect),
+        $utf8.GetBytes('CafeGitHubCorePortableRedirect-v1|'+$profile.ToUpperInvariant()),[Security.Cryptography.DataProtectionScope]::CurrentUser)
+    $binding=ConvertFrom-Json -InputObject $utf8.GetString($clear)
+    if($binding.schema -ne 1 -or $binding.owner -cne 'S-1-5-21-1-2-3-1001' -or $binding.family -cne 'Core' -or
+       $binding.entrySha256 -cne $plan.Digest){throw 'Core receipt does not bind the staged stable entry.'}
     $again=& $m {param($r,$d,$p,$t,$a) Install-CoreRoutes $r $d 'S-1-5-21-1-2-3-1001' $p $t $a {throw 'Existing root must remain untouched.'}} $parent $desktop $localInstaller $trust $plan
     if($again.Status -cne 'AlreadyProvisioned'){throw 'Existing managed store was not preserved.'}
 

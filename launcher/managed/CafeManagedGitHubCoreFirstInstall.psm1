@@ -131,6 +131,18 @@ try{
     return @{Entry=$bytes;Files=$files;Pins=$pins;Digest=(Get-CoreHash $bytes)}
 }
 
+function Get-CorePortableRedirectReceipt([string]$Root,[string]$Owner,[string]$EntrySha) {
+    if($Owner -cnotmatch '\AS-1-5-21-(?:[0-9]+-){3}[0-9]+\z' -or $EntrySha -cnotmatch '\A[a-f0-9]{64}\z'){
+        throw 'Invalid managed Cafe entry identity.'
+    }
+    Add-Type -AssemblyName System.Security
+    $utf8=[Text.UTF8Encoding]::new($false,$true)
+    $doc=[ordered]@{schema=1;owner=$Owner;family='Core';entrySha256=$EntrySha}
+    $raw=$utf8.GetBytes((ConvertTo-Json -InputObject $doc -Compress))
+    return ,([Security.Cryptography.ProtectedData]::Protect($raw,$utf8.GetBytes('CafeGitHubCorePortableRedirect-v1|'+$Root.ToUpperInvariant()),
+        [Security.Cryptography.DataProtectionScope]::CurrentUser))
+}
+
 function Install-CoreRoutes([string]$CafeProfile,[string]$Desktop,[string]$Owner,$Policy,$Trust,$Plan,[scriptblock]$BeforeCommit) {
     $root=Join-Path $CafeProfile 'Managed'
     & $script:Core {param($p) Assert-CafeManagedPath $p -Directory -MayBeMissing} $root
@@ -147,6 +159,11 @@ function Install-CoreRoutes([string]$CafeProfile,[string]$Desktop,[string]$Owner
         $file=Join-Path $stage 'github-core-state.v1'
         Write-CoreNewFile $file (Get-CoreStateBytes $state (New-CoreInitialState $state))
         $leaves.Add($file)
+        # Bind the stable, independently assembled entry for future ordinary
+        # BAT updates to redirect. The receipt and entry become visible together.
+        $redirect=Join-Path $stage 'github-core-portable-redirect.v1'
+        Write-CoreNewFile $redirect (Get-CorePortableRedirectReceipt $root $Owner $Plan.Digest)
+        $leaves.Add($redirect)
         foreach($pair in @(
             @{Folder='entry';Files=@{'cafe.bat'=$Plan.Entry}},
             @{Folder='github-core\trust';Files=$Trust},

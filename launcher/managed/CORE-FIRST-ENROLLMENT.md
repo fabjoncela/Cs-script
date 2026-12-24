@@ -72,3 +72,25 @@ the old ProDesk signing step for this route; it does not turn the setup into
 an Authenticode-signed Windows executable. The trust pair comes from the exact
 pre-existing immutable .15 release; this does not download or run the old
 installer.
+
+## Compatible BAT redirects (review pending)
+
+The ordinary legacy BAT update still downloads and caches the full launcher
+(with the existing backup), so it works on PCs that have not enrolled. After
+verified managed setup has committed the protected stable entry binding, a BAT
+containing the new desktop redirect opens the same verified Managed Cafe entry
+instead of launching its embedded portable GUI. It never enrolls a Windows
+account or executes an arbitrary local shortcut as a result of legacy Update
+Yes. Older BATs gain the behavior only after updating to a compatible BAT.
+
+A future independently authenticated setup wrapper can also repair a regular
+Cafe installation enrolled before the new binding was added. Use the same
+independently approved original setup archive, proof, version, source SHA and
+verifier/root pins as the existing enrollment, and explicitly select
+-RepairPortableRedirect instead of -Install. The wrapper reconstructs the
+original stable entry and validates its installed files and active retained
+runtime before committing only the protected redirect record. It neither
+reinstalls nor changes the managed runtime. The exact old .22.5 wrapper above
+does not yet expose this option; it is not a published repair command until an
+updated wrapper is independently authenticated. Continue using the official
+Desktop Cafe shortcut on such PCs until approved repair.
