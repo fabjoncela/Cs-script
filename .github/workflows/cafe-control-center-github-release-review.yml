@@ -22,6 +22,7 @@ jobs:
         run: |
           $ErrorActionPreference='Stop'
           & ./launcher/control-center/Test-CafeControlCenterIndependentUpdate.ps1
+          & ./launcher/control-center/Test-CafeControlCenterLifecycleReview.ps1
           & ./launcher/control-center/Test-CafeControlCenterInstall.ps1
           & ./launcher/control-center/Test-CafeControlCenterBinding.ps1
   candidate:
