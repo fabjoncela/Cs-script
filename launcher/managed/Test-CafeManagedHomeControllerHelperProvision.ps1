@@ -38,8 +38,17 @@ try{
         $result=Start-CafeCurrentControllerMaintenanceHelper $r $lock $boot $review @{} @{} {$true}
         if($result -isnot [string] -or $result -ceq 'HelperLaunchRequestedNotAcknowledged' -or
            [IO.File]::Exists((Join-Path $r 'github-home-controller-intent.v1'))){throw 'Unbound helper launch requested.'}
+        # Exact worker's discovery guard must refuse the review marker
+        # before any network operation, despite a fabricated selected binding.
+        $dir=Join-Path $r 'controller-maintenance'
+        $null=[IO.Directory]::CreateDirectory($dir)
+        $path=Join-Path $dir 'CafeHomeControllerMaintenanceHelper.exe'
+        [IO.File]::WriteAllBytes($path,$bytes)
+        function Save-CafeControllerMaintenanceCandidateReview { throw 'Review-only helper initiated network discovery.' }
+        $result=Find-CafeScheduledControllerReview @{Root=$r;Current=@{HelperDigest=$helperSha};Paths=@{}}
+        if($result){throw 'Review-only helper generated scheduled offer.'}
     } $root $lock $image $helper $digest $owner $pair $bytes $build.Sha256
-    'PASS: native review-only helper has no activation capability; forged success cannot provision files or create launch intent. No real helper run.'
+    'PASS: native review-only helper has no activation capability; forged success cannot provision files or create launch intent. Scheduled network discovery refused before any request. No real helper run.'
 }finally{
     if($helper){$helper.Dispose()};if($image){$image.Dispose()};if($lock){$lock.Dispose()}
     $full=[IO.Path]::GetFullPath($area);$temp=[IO.Path]::GetFullPath([IO.Path]::GetTempPath()).TrimEnd('\')+'\'

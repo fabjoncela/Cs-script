@@ -484,3 +484,20 @@ and no replay. This does not activate the helper or implement post-claim
 deferral recovery. Initial/current proof intake, scheduled supplier,
 post-confirm helper binding migration and full disposable native transaction
 remain activation gates.
+
+Scheduled supplier slice (rebased current e1b31205): the existing four-hour
+idle worker now has a separate optional controller discovery policy, only
+when the exact committed controller selection/helper binding, owner/pair,
+standing maintenance consent, automatic sign-in enabled, and Starter
+preservation gate agree. It never runs on manual runtime check. The worker
+rechecks protected byte digests and barriers, validates the current helper
+activation marker before network activity, stages a candidate from the
+distinct immutable four-asset release family and independently verifies all
+four proof subjects. Candidate helper activation marker must also match.
+A separately typed ControllerOffer is retained, never reported as a runtime
+offer or allowed to yield the runtime tray. The current review-only helper
+cannot generate an offer or issue network requests. Native review-only
+helper, retained Home startup and expanded exact controller resource tests
+passed. This still deliberately does not connect the offer to a native
+process launch until binding migration, claim deferral and disposable
+end-to-end tests have been completed.

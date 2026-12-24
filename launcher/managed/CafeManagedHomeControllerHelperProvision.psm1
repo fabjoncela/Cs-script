@@ -358,4 +358,44 @@ function Archive-CafeUnacknowledgedControllerIntent([string]$Root,[IO.FileStream
         return $result
     }catch{return 'UnacknowledgedIntentRetained'}
 }
+# Runs only on the existing background idle worker. No task/launch/quit.
+# Candidate metadata is not trusted: compare every protected input again
+# before disclosure of a candidate, and verify all four exact subjects.
+function Find-CafeScheduledControllerReview($Policy){
+    $held=$null
+    try{
+        $core=$script:Core
+        $eligible={
+            try{
+                foreach($path in $Policy.Paths.Keys){
+                    if((& $core {param($p) Get-CafeManagedSHA (Read-CafeManagedBytes $p 64KB)} $path) -cne $Policy.Paths[$path]){return $false}
+                }
+                foreach($leaf in @('github-home-controller-intent.v1','github-home-controller-claim.v1','github-home-controller-rebind.v2','github-home-handoff.pending')){
+                    $path=Join-Path $Policy.Root $leaf
+                    & $core {param($p) Assert-CafeManagedPath $p -MayBeMissing} $path
+                    if([IO.File]::Exists($path)){return $false}
+                }
+                return $true
+            }catch{return $false}
+        }.GetNewClosure()
+        if(-not (& $eligible)){return}
+        $helperPath=Join-Path $Policy.Root 'controller-maintenance\CafeHomeControllerMaintenanceHelper.exe'
+        $bytes=& $core {param($p) ,(Read-CafeManagedBytes $p 8MB)} $helperPath
+        if((& $core {param($b) Get-CafeManagedSHA $b} $bytes) -cne $Policy.Current.HelperDigest -or
+           -not(Test-CafeControllerMaintenanceHelperActivationCapability $bytes)){return}
+        $candidate=Save-CafeControllerMaintenanceCandidateReview $Policy.Root $Policy.Current $eligible
+        if(-not $candidate -or -not (& $eligible)){return}
+        $reviewModule=Import-Module (Join-Path $PSScriptRoot 'CafeManagedHomeControllerHeldReview.psm1') -PassThru -DisableNameChecking
+        $held=& $reviewModule {
+            param($r,$t,$c,$o,$d) Open-CafeControllerMaintenanceHeldReview $r $t $c $o $d
+        } $Policy.Root $Policy.Trust $Policy.Current $candidate.Offer $candidate.Directory
+        if(-not $held -or $held.Status -cne 'ControllerMaintenanceInputsVerifiedHeldNotActivated' -or -not (& $eligible)){return}
+        $h=@($held.Handles|Where-Object {$_.Name -ieq (Join-Path $candidate.Directory 'CafeHomeControllerMaintenanceHelper.exe')})
+        if($h.Count -ne 1){return}
+        $h[0].Position=0
+        $nextBytes=& $core {param($f) ,(Read-CafeManagedExactStream $f ([int]$f.Length))} $h[0]
+        if(-not(Test-CafeControllerMaintenanceHelperActivationCapability $nextBytes)){return}
+        return @{Status='ControllerCandidateProofVerifiedNotActivated';Offer=$candidate.Offer;Directory=$candidate.Directory}
+    }finally{if($held){$held.Dispose()}}
+}
 Export-ModuleMember -Function @()

@@ -1142,6 +1142,49 @@ function Get-CafeHomeRemainingQuotaMilliseconds([long]$UntilUtcTicks,[long]$NowU
     # A positive sub-millisecond delay remains pending until its reset.
     return [long][Math]::Ceiling(([double]$ticks)/[TimeSpan]::TicksPerMillisecond)
 }
+# Optional controller discovery policy from committed local state only.
+# It is deliberately absent until a separately authenticated current helper
+# binding exists; ordinary runtime/Starter checks don't depend on this route.
+function Get-CafeControllerIdleMonitorPolicy($Boot){
+    try{
+        if($Boot.Status -cne 'BootRuntimeVerifiedHeld' -or $Boot.ControllerReview -or $Boot.UpdateTrial -or
+           -not (& $Boot.StillOwnsRoute) -or (Get-CafeHomeStartupPreferenceFromBoot $Boot Read) -cne 'Enabled'){return}
+        $root=[IO.Path]::GetDirectoryName($Boot.HandoffLock.Name)
+        $ctx=@{Root=$root}
+        foreach($leaf in @('github-home-controller-intent.v1','github-home-controller-claim.v1','github-home-controller-rebind.v2','github-home-handoff.pending')){
+            $path=Join-Path $root $leaf
+            & $script:Core {param($p) Assert-CafeManagedPath $p -MayBeMissing} $path
+            if([IO.File]::Exists($path)){return}
+        }
+        $pair=(Get-CafeGitHubHomeDesktopPair $ctx).PairTag
+        if(-not(Test-CafeLocalControllerConsentReceipt $ctx $Boot.Record.owner $pair) -or
+           -not(Test-CafeControllerReplacementPreservesStarter $root $Boot.Record.owner)){return}
+        $choice=Import-Module (Join-Path $PSScriptRoot '../../launcher/managed/CafeManagedHomeControllerAutoState.psm1') -PassThru -DisableNameChecking
+        $bindingPath=Join-Path $root 'github-home-controller-helper-binding.v1'
+        $snapshot=& $choice {
+            param($r,$l,$p)
+            $state=Read-CafeControllerAutoSelection $r $l
+            $binding=Read-CafeControllerAutoRecord $r $p 'HelperBinding'
+            @{State=$state;Binding=$binding}
+        } $root $Boot.HandoffLock $bindingPath
+        $state=$snapshot.State;$binding=$snapshot.Binding
+        if($state.Pending -or $state.Owner -cne $Boot.Record.owner -or $state.Pair -cne $pair -or $state.Digest -cne $Boot.Record.controller -or
+           $binding.Schema -ne 1 -or $binding.Owner -cne $state.Owner -or $binding.Pair -cne $pair -or
+           $binding.ControllerSha -cne $state.Digest -or $binding.Version -cne $state.Version -or $binding.SourceSha -cne $state.SourceSha -or
+           $binding.HelperSha -cnotmatch '\A[a-f0-9]{64}\z' -or $binding.HelperProofSha -cnotmatch '\A[a-f0-9]{64}\z'){return}
+        # Keep only bounded digests of protected records. Worker rechecks
+        # those exact bytes before any fetch or candidate proof admission.
+        $paths=@{}
+        foreach($path in @((Join-Path $root 'github-home-controller-selection.v1'),$bindingPath,
+            (Join-Path ([IO.Path]::GetDirectoryName($root)) 'HomeRemote\Device.json'),
+            (Join-Path $root 'github-home-controller-maintenance-consent.v1'))){
+            $paths[$path]=& $script:Core {param($p) Get-CafeManagedSHA (Read-CafeManagedBytes $p 64KB)} $path
+        }
+        $state|Add-Member NoteProperty HelperDigest $binding.HelperSha
+        $state|Add-Member NoteProperty HelperProofDigest $binding.HelperProofSha
+        return @{Root=$root;Current=$state;Paths=$paths;Trust=$Boot.Record;Module=(Join-Path $PSScriptRoot '../../launcher/managed/CafeManagedHomeControllerHelperProvision.psm1')}
+    }catch{return}
+}
 function New-CafeGitHubHomeIdleMonitor($Boot) {
     $root=[IO.Path]::GetDirectoryName($Boot.HandoffLock.Name)
     $selectionModule=Import-Module (Join-Path $PSScriptRoot 'CafeManagedGitHubHomeUpdateState.psm1') -DisableNameChecking -PassThru
@@ -1149,7 +1192,7 @@ function New-CafeGitHubHomeIdleMonitor($Boot) {
     $runtime=(Get-Command Save-CafeGitHubHomeUpdateCandidate -CommandType Function -ErrorAction Stop).Module.Path
     $clock=[Diagnostics.Stopwatch]::StartNew()
     $remaining=Get-CafeHomeRemainingQuotaMilliseconds $script:HomeGitHubQuotaBackoffUtcTicks ([DateTime]::UtcNow.Ticks)
-    $monitor=@{Next=[long][TimeSpan]::FromHours(4).TotalMilliseconds;QuotaUntil=$remaining;Worker=$null;Pending=$null;Offered='';Manual=$false}
+    $monitor=@{Next=[long][TimeSpan]::FromHours(4).TotalMilliseconds;QuotaUntil=$remaining;Worker=$null;Pending=$null;Offered='';ControllerOffer=$null;Manual=$false}
     $signal=$null
     try{$signal=New-CafeGitHubHomeManualUpdateSignal $Boot.Record (Get-CafeControllerPairDigest @{Root=$root}) $Boot.Slot}catch{}
     $checkDue=$ExecutionContext.InvokeCommand.GetCommand('Get-CafeGitHubHomeUpdateCheckDisposition',[Management.Automation.CommandTypes]::Function)
@@ -1157,7 +1200,7 @@ function New-CafeGitHubHomeIdleMonitor($Boot) {
     $failureCode=$ExecutionContext.InvokeCommand.GetCommand('Get-CafeHomeUpdateFailureCode',[Management.Automation.CommandTypes]::Function)
     $quotaBackoff=$ExecutionContext.InvokeCommand.GetCommand('Set-CafeHomeUpdateQuotaBackoff',[Management.Automation.CommandTypes]::Function)
     $entry=@'
-param($module,$policy,$starter)
+param($module,$policy,$starter,$controller)
 $ErrorActionPreference='Stop'
 $runtimeModule=Import-Module -Name $module -DisableNameChecking -PassThru -ErrorAction Stop
 $staged=$null
@@ -1191,9 +1234,15 @@ if($starter){
         try{return ('Starter:'+[string]$candidate.Version)}finally{$candidate.Dispose()}
     }
 }
+if($controller){
+    $controllerModule=Import-Module $controller.Module -DisableNameChecking -PassThru
+    $found=& $controllerModule {param($p) Find-CafeScheduledControllerReview $p} $controller
+    if($found){return $found}
+}
 '@
     $record=$Boot.Record
     $starterPolicy=$ExecutionContext.InvokeCommand.GetCommand('Get-CafeStarterIdleMonitorPolicy',[Management.Automation.CommandTypes]::Function)
+    $controllerPolicy=$ExecutionContext.InvokeCommand.GetCommand('Get-CafeControllerIdleMonitorPolicy',[Management.Automation.CommandTypes]::Function)
     $poll={
         try{
             if(-not $Boot.HandoffLock.CanWrite){return $false}
@@ -1204,6 +1253,10 @@ if($starter){
                     if(-not $monitor.Worker.HadErrors -and $captured.Count -eq 1 -and
                        [string]$captured[0] -cmatch '\A(?:Starter:)?\d{4}\.\d{2}\.\d{2}\.[1-9]\d{0,8}\z'){
                         $monitor.Offered=[string]$captured[0]
+                    }
+                    if(-not $monitor.Worker.HadErrors -and $captured.Count -eq 1 -and $captured[0] -is [hashtable] -and
+                       $captured[0].Status -ceq 'ControllerCandidateProofVerifiedNotActivated'){
+                        $monitor.ControllerOffer=$captured[0]
                     }
                     if($monitor.Manual){
                         $outcome=if($monitor.Worker.HadErrors){'CheckFailed'}elseif($monitor.Offered){'VerifiedCandidate'}else{'NoNewVerifiedCandidate'}
@@ -1236,7 +1289,8 @@ if($starter){
             $monitor.Worker=[PowerShell]::Create()
             # An early manual Cafe check does not accelerate the separate Starter schedule.
             $starter=if($disposition -ceq 'Scheduled'){& $starterPolicy $Boot}else{$null}
-            $null=$monitor.Worker.AddScript($entry).AddArgument($runtime).AddArgument($policy).AddArgument($starter)
+            $controller=if($disposition -ceq 'Scheduled'){& $controllerPolicy $Boot}else{$null}
+            $null=$monitor.Worker.AddScript($entry).AddArgument($runtime).AddArgument($policy).AddArgument($starter).AddArgument($controller)
             $monitor.Manual=($disposition -ceq 'Manual')
             $monitor.Pending=$monitor.Worker.BeginInvoke()
             if($monitor.Manual){& $diagnostic @{Root=$root} HomeManualUpdate Discovery Started}
@@ -1253,7 +1307,7 @@ if($starter){
             }
         }finally{if($signal){$signal.Dispose()}}
     }.GetNewClosure()
-    @{Poll=$poll;Close=$close}
+    @{Poll=$poll;Close=$close;ControllerOffer={return $monitor.ControllerOffer}.GetNewClosure()}
 }
 
 function Get-CafeStarterIdleMonitorPolicy($Boot){

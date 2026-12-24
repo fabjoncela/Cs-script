@@ -127,7 +127,7 @@ namespace CafeLauncher.HomeController {
 #if CAFE_CONTROLLER_MAINTENANCE_HELPER
             const int maximumResources = 50;
 #else
-            const int maximumResources = 44;
+            const int maximumResources = 47;
 #endif
             if (specs.Length < 2 || specs.Length > maximumResources || assembly.GetManifestResourceNames().Length != expectedResourceCount)
                 throw new InvalidDataException("Unexpected resource set.");
