@@ -35,20 +35,33 @@ if($original.Length -gt 64KB -or [Text.Encoding]::ASCII.GetString($original).Con
 $addition=[Text.Encoding]::ASCII.GetBytes(([char]13+[string][char]10)+'127.0.0.1 '+$fixtureHost+([char]13+[string][char]10))
 $updated=[byte[]]($original+$addition)
 $hostsChanged=$false
-$firewall=$null;$firewallRequested=$false;$firewallName="CafeHostedTlsFence-"+[guid]::NewGuid().ToString('N')
+$firewallNames=[Collections.Generic.List[string]]::new()
 $name='CafeHTls'+[guid]::NewGuid().ToString('N').Substring(0,8)
 $secret=ConvertTo-SecureString ('Cfe!'+[guid]::NewGuid().ToString('N')+'6Z') -AsPlainText -Force
 $child=$null;$worker=$null
 try{
     # This file exists only on the disposable hosted VM. Restore its exact original bytes.
     [IO.File]::WriteAllBytes($hosts,$updated);$hostsChanged=$true
-    # Only allow the disposable PowerShell child to contact 127.0.0.1;
-    # outside addresses are blocked even if fixture DNS changes mid-test.
+    # Block every non-loopback routable IPv4 unicast and native IPv6
+    # global/private/link-local/mapped/NAT64 destination. Separate CIDR
+    # families avoid the invalid mixed wildcard/range endpoint rule.
+    # The actual test still requires DNS exactly 127.0.0.1 and direct proxy.
     $psPath=Join-Path ([Environment]::SystemDirectory) 'WindowsPowerShell\v1.0\powershell.exe'
-    if(Get-NetFirewallRule -Name $firewallName -ErrorAction SilentlyContinue){throw 'Unexpected firewall identity collision.'}
-    $firewallRequested=$true
-    $firewall=New-NetFirewallRule -Name $firewallName -DisplayName $firewallName -Direction Outbound -Action Block -Program $psPath -RemoteAddress @('0.0.0.0-126.255.255.255','127.0.0.2-255.255.255.255','::/0') -Profile Any -Enabled True
-    if(-not $firewall -or $firewall.Name -cne $firewallName -or [string]$firewall.Enabled -cne 'True'){throw 'Disposable egress fence unavailable.'}
+    $v4=@('1.0.0.0/8','2.0.0.0/7','4.0.0.0/6','8.0.0.0/5','16.0.0.0/4','32.0.0.0/3','64.0.0.0/3','96.0.0.0/4','112.0.0.0/5','120.0.0.0/6','124.0.0.0/7','126.0.0.0/8','128.0.0.0/2','192.0.0.0/3')
+    $v6=@('2000::/3','fc00::/7','fe80::/10','64:ff9b::/96','::ffff:0:0/96')
+    if(@(Get-NetFirewallProfile -PolicyStore ActiveStore|Where-Object {$_.Enabled -ne 'True'}).Count){throw 'Disposable firewall disabled.'}
+    foreach($family in @('IPv4','IPv6')){
+        $prefix=if($family -ceq 'IPv4'){$v4}else{$v6}
+        $firewallName="CafeHostedTlsFence-"+[guid]::NewGuid().ToString('N')
+        if(Get-NetFirewallRule -Name $firewallName -ErrorAction SilentlyContinue){throw 'Unexpected firewall identity collision.'}
+        $firewallNames.Add($firewallName)
+        $firewall=New-NetFirewallRule -Name $firewallName -DisplayName $firewallName -Direction Outbound -Action Block -Program $psPath -RemoteAddress $prefix -Profile Any -Enabled True
+        $active=Get-NetFirewallRule -PolicyStore ActiveStore -Name $firewallName -ErrorAction Stop
+        if(-not $firewall -or $firewall.Name -cne $firewallName -or [string]$active.Enabled -cne 'True' -or
+           [string]$active.Direction -cne 'Outbound' -or [string]$active.Action -cne 'Block'){throw 'Disposable egress fence unavailable.'}
+        $address=@(($active|Get-NetFirewallAddressFilter).RemoteAddress)
+        if(-not $address.Count -or 'Any' -cin $address){throw 'Disposable egress address filter unavailable.'}
+    }
     Write-Host 'PHASE: disposable local account creation'
     $child=New-LocalUser -Name $name -Password $secret -Description 'Disposable hosted Cafe TLS test'
     Write-Host 'PHASE: disposable standard-user group check'
@@ -94,7 +107,7 @@ try{
     }finally{
         $secret.Dispose()
         try{
-            if($firewallRequested -and (Get-NetFirewallRule -Name $firewallName -ErrorAction SilentlyContinue)){Remove-NetFirewallRule -Name $firewallName -ErrorAction Stop}
+            foreach($firewallName in $firewallNames){if(Get-NetFirewallRule -Name $firewallName -ErrorAction SilentlyContinue){Remove-NetFirewallRule -Name $firewallName -ErrorAction Stop}}
         }finally{
             if($hostsChanged){
                 $current=[IO.File]::ReadAllBytes($hosts)
