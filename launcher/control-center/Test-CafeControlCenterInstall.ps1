@@ -56,13 +56,26 @@ try{
     [IO.File]::Delete($link)
     $resumed=& $m {param($r,$p,$b,$h) Install-CenterAt $r $p $b $h} $profile $programs $bytes $pin
     Check ($resumed -ceq 'Installed' -and [IO.File]::Exists($link)) 'Verified first-install recovery did not recreate the absent link.'
+    $v2=$utf.GetBytes($source+"# next version")
+    $pin2=& $m {param($b) Get-CenterInstallDigest $b} $v2
+    $switch=& $m {param($r,$p,$b,$h,$old,$oldHash) Switch-CenterAt $r $p $b $h $old $oldHash} $profile $programs $v2 $pin2 $bytes $pin
+    Check ($switch -ceq 'Selected') ('Proof-owned version transition failed: '+$switch)
+    if([Environment]::UserInteractive -and [Diagnostics.Process]::GetCurrentProcess().SessionId -ne 0){
+        Check ((Launch-FixtureShortcut $link) -eq 0 -and [IO.File]::ReadAllText($mark) -ceq '1|Managed Cafe') 'New version shortcut did not open native offline UI.'
+        [IO.File]::Delete($mark)
+    }
+    $again2=& $m {param($r,$p,$b,$h,$old,$oldHash) Switch-CenterAt $r $p $b $h $old $oldHash} $profile $programs $v2 $pin2 $bytes $pin
+    Check ($again2 -ceq 'AlreadySelected') 'Repeated verified selection not idempotent.'
+    $back=& $m {param($r,$p,$b,$h,$old,$oldHash) Switch-CenterAt $r $p $b $h $old $oldHash} $profile $programs $bytes $pin $v2 $pin2
+    Check ($back -ceq 'Selected') ('Previous verified version rollback failed: '+$back)
+    $target=Join-Path (Join-Path (Join-Path $profile 'ControlCenter\Slots') $pin) 'CafeControlCenter.ps1'
     if([Environment]::UserInteractive -and [Diagnostics.Process]::GetCurrentProcess().SessionId -ne 0){
         Check ((Launch-FixtureShortcut $link) -eq 0 -and [IO.File]::ReadAllText($mark) -ceq '1|Managed Cafe') 'Actual shortcut did not display the offline regular Cafe UI.'
         [IO.File]::Delete($mark)
         [IO.File]::AppendAllText($target,'# tampered')
         Check ((Launch-FixtureShortcut $link) -eq 3 -and -not [IO.File]::Exists($mark)) 'Shortcut executed a modified installed companion.'
         $repair=& $m {param($r,$p,$b,$h) Install-CenterAt $r $p $b $h} $profile $programs $bytes $pin
-        Check ($repair -ceq 'ExistingCompanionNeedsVerifiedReplacement') 'Installer silently replaced modified installed bytes.'
+        Check ($repair -ceq 'ShortcutConflict') 'Installer silently replaced modified installed bytes.'
     }
     Check (-not [IO.Directory]::Exists((Join-Path $profile 'HomeRemote')) -and
            -not [IO.Directory]::Exists((Join-Path $profile 'Managed'))) 'Standalone installer wrote a managed or Home component.'

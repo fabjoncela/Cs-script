@@ -109,6 +109,91 @@ function Install-CenterAt([string]$Root,[string]$Programs,[byte[]]$Bytes,[string
     }
 }
 
+
+function Get-CenterVersionTarget([string]$Directory,[string]$Digest) {
+    if($Digest -cnotmatch '\A[a-f0-9]{64}\z'){throw 'Invalid companion digest.'}
+    return (Join-Path (Join-Path (Join-Path $Directory 'Slots') $Digest) 'CafeControlCenter.ps1')
+}
+function Assert-CenterCurrentUser {
+    if(-not [Environment]::UserInteractive -or [Diagnostics.Process]::GetCurrentProcess().SessionId -eq 0 -or
+        $env:CAFE_LAUNCHER_TEST_MODE -ceq '1'){throw 'Not eligible.'}
+    $identity=[Security.Principal.WindowsIdentity]::GetCurrent()
+    try {
+        if($identity.IsSystem -or $identity.IsAnonymous -or -not $identity.IsAuthenticated -or
+            ([Security.Principal.WindowsPrincipal]::new($identity)).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)){throw 'Use a standard personal Windows session.'}
+    }finally{$identity.Dispose()}
+    $profile=[Environment]::GetFolderPath([Environment+SpecialFolder]::UserProfile)
+    $local=[Environment]::GetFolderPath([Environment+SpecialFolder]::LocalApplicationData)
+    $programs=[Environment]::GetFolderPath([Environment+SpecialFolder]::Programs)
+    Assert-CenterInstallPath $profile $true
+    foreach($item in @($local,$programs)){
+        Assert-CenterInstallPath $item $true
+        if(-not $item.StartsWith($profile.TrimEnd('\')+'\',[StringComparison]::OrdinalIgnoreCase)){throw 'Redirected shared profile paths are unsupported.'}
+    }
+    return @{Root=Join-Path $local 'CafeLauncher';Programs=$programs}
+}
+function Switch-CenterAt([string]$Root,[string]$Programs,[byte[]]$Bytes,[string]$Digest,[byte[]]$PreviousBytes,[string]$PreviousDigest){
+    if((Get-CenterInstallDigest $Bytes) -cne $Digest -or (Get-CenterInstallDigest $PreviousBytes) -cne $PreviousDigest -or $Digest -ceq $PreviousDigest){return 'CompanionRejected'}
+    Assert-CenterInstallPath $Root $true
+    Assert-CenterInstallPath $Programs $true
+    $directory=Join-Path $Root 'ControlCenter'
+    Assert-CenterInstallPath $directory $true
+    $target=Get-CenterVersionTarget $directory $Digest
+    $previous=Get-CenterVersionTarget $directory $PreviousDigest
+    $legacy=Join-Path $directory 'CafeControlCenter.ps1'
+    $link=Join-Path $Programs 'Cafe Control Center.lnk'
+    $powershell=Join-Path ([Environment]::SystemDirectory) 'WindowsPowerShell\v1.0\powershell.exe'
+    $args=New-CenterShortcutArguments $target $Digest
+    $gate=Join-Path $directory 'install.lock'
+    $lock=$null;$shell=$null;$pending=$null;$old=$null;$new=$null;$tmp=$null;$linkTmp=$null
+    try{
+        Assert-CenterInstallPath $gate $false -AllowMissing
+        $lock=[IO.FileStream]::new($gate,'OpenOrCreate','ReadWrite','None')
+        $shell=New-Object -ComObject WScript.Shell
+        $matched=$null
+        foreach($candidate in @($previous,$legacy)){
+            if(Test-CenterShortcut $shell $link $powershell (New-CenterShortcutArguments $candidate $PreviousDigest) $directory){$matched=$candidate;break}
+        }
+        if(-not $matched){
+            if(Test-CenterShortcut $shell $link $powershell $args $directory){
+                Assert-CenterInstallPath $target $false
+                $new=[IO.FileStream]::new($target,'Open','Read','Read')
+                if((Get-CenterInstallDigest (Read-CenterInstallHeld $new)) -ceq $Digest){return 'AlreadySelected'}
+            }
+            return 'PreviousSelectionRejected'
+        }
+        Assert-CenterInstallPath $matched $false
+        $old=[IO.FileStream]::new($matched,'Open','Read','Read')
+        if((Get-CenterInstallDigest (Read-CenterInstallHeld $old)) -cne $PreviousDigest){return 'PreviousSelectionRejected'}
+        Assert-CenterInstallPath $target $false -AllowMissing
+        $null=[IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($target))
+        Assert-CenterInstallPath $target $false -AllowMissing
+        if(-not (Test-CenterInstallExists $target)){
+            $tmp=$target+'.'+[Guid]::NewGuid().ToString('N')+'.tmp'
+            $stream=[IO.FileStream]::new($tmp,'CreateNew','Write','None')
+            try{$stream.Write($Bytes,0,$Bytes.Length);$stream.Flush($true)}finally{$stream.Dispose()}
+            [IO.File]::Move($tmp,$target);$tmp=$null
+        }
+        $new=[IO.FileStream]::new($target,'Open','Read','Read')
+        if((Get-CenterInstallDigest (Read-CenterInstallHeld $new)) -cne $Digest){return 'DestinationRejected'}
+        $linkTmp=Join-Path $Programs ('.CafeCenter-'+[guid]::NewGuid().ToString('N')+'.lnk')
+        $pending=$shell.CreateShortcut($linkTmp)
+        $pending.TargetPath=$powershell;$pending.Arguments=$args;$pending.WorkingDirectory=$directory
+        $pending.Description='Cafe Control Center (verified)';$pending.WindowStyle=1;$pending.Hotkey='';$pending.Save()
+        [void][Runtime.InteropServices.Marshal]::ReleaseComObject($pending);$pending=$null
+        if(-not(Test-CenterShortcut $shell $linkTmp $powershell $args $directory) -or
+            -not(Test-CenterShortcut $shell $link $powershell (New-CenterShortcutArguments $matched $PreviousDigest) $directory)){return 'ShortcutRejected'}
+        [IO.File]::Replace($linkTmp,$link,(Join-Path $directory ('previous-'+[Guid]::NewGuid().ToString('N')+'.lnk.bak')));$linkTmp=$null
+        if(-not(Test-CenterShortcut $shell $link $powershell $args $directory)){return 'SelectionUnconfirmed'}
+        return 'Selected'
+    }catch{return 'SwitchDeferredOrIncomplete'}
+    finally{
+        foreach($h in @($old,$new,$lock)){if($h){$h.Dispose()}}
+        foreach($scratch in @($tmp,$linkTmp)){if($scratch -and [IO.File]::Exists($scratch)){[IO.File]::Delete($scratch)}}
+        foreach($com in @($pending,$shell)){if($com -and [Runtime.InteropServices.Marshal]::IsComObject($com)){[void][Runtime.InteropServices.Marshal]::ReleaseComObject($com)}}
+    }
+}
+
 function Install-CafeVerifiedControlCenter {
     [CmdletBinding(SupportsShouldProcess,ConfirmImpact='High')]
     param([Parameter(Mandatory)][ValidateSet('Core','Home')][string]$Family,
@@ -120,12 +205,19 @@ function Install-CafeVerifiedControlCenter {
           [Parameter(Mandatory)][ValidatePattern('\A[a-f0-9]{64}\z')][string]$IndependentRootSha256)
     if(-not [Environment]::UserInteractive -or [Diagnostics.Process]::GetCurrentProcess().SessionId -eq 0 -or
        $env:CAFE_LAUNCHER_TEST_MODE -ceq '1'){return 'NotEligible'}
+    $paths=Assert-CenterCurrentUser
+    $bytes=Read-CenterVerifiedAsset $Family $Version $ApprovedSourceSha $CompanionPath $ProofPath $VerifierPath $TrustedRootPath $IndependentVerifierSha256 $IndependentRootSha256 $script:ExpectedCompanion
+        if(-not $PSCmdlet.ShouldProcess('Current Windows account','Install verified Cafe Control Center and Start menu shortcut')){return 'NotApproved'}
+        if(Get-Process -Name cs2 -ErrorAction SilentlyContinue){return 'DeferredBusy'}
+        return (Install-CenterAt $paths.Root $paths.Programs $bytes $script:ExpectedCompanion)
+}
+function Read-CenterVerifiedAsset([string]$Family,[string]$Version,[string]$ApprovedSourceSha,[string]$CompanionPath,[string]$ProofPath,[string]$VerifierPath,[string]$TrustedRootPath,[string]$IndependentVerifierSha256,[string]$IndependentRootSha256,[string]$Digest){
     $policy=[pscustomobject]@{repository='fabjoncela/Cs-script';workflow='.github/workflows/cafe-managed-github-release.yml';
         sourceRef=('refs/tags/cafe-github-'+$Family.ToLowerInvariant()+'-v'+$Version);sourceSha=$ApprovedSourceSha;signerSha=$ApprovedSourceSha}
     $files=[Collections.Generic.List[IO.FileStream]]::new()
     try{
         $proofInputs=@{Companion=$CompanionPath;Proof=$ProofPath;Verifier=$VerifierPath;Root=$TrustedRootPath;
-            VerifierPin=$IndependentVerifierSha256;RootPin=$IndependentRootSha256;CompanionPin=$script:ExpectedCompanion}
+            VerifierPin=$IndependentVerifierSha256;RootPin=$IndependentRootSha256;CompanionPin=$Digest}
         $asset=& $script:Trust {
             param($i,$p,$holds)
             $null=Hold-CafeAttestedInput $i.Verifier 'gh.exe' 128MB $i.VerifierPin $holds
@@ -139,12 +231,31 @@ function Install-CafeVerifiedControlCenter {
             if(-not (Invoke-CafeAttestationVerifier $i.Verifier (Get-CafeAttestationArguments $p $i.Companion $i.Root $i.Proof) ([IO.Path]::GetDirectoryName($i.Verifier)))){throw 'Companion proof rejected.'}
             return $file
         } $proofInputs $policy $files
-        $bytes=Read-CenterInstallHeld $asset
-        if(-not $PSCmdlet.ShouldProcess('Current Windows account','Install verified Cafe Control Center and Start menu shortcut')){return 'NotApproved'}
-        if(Get-Process -Name cs2 -ErrorAction SilentlyContinue){return 'DeferredBusy'}
-        $root=Join-Path ([Environment]::GetFolderPath([Environment+SpecialFolder]::LocalApplicationData)) 'CafeLauncher'
-        $programs=[Environment]::GetFolderPath([Environment+SpecialFolder]::Programs)
-        return (Install-CenterAt $root $programs $bytes $script:ExpectedCompanion)
+        return ,(Read-CenterInstallHeld $asset)
     }finally{foreach($file in $files){$file.Dispose()}}
 }
-Export-ModuleMember -Function Install-CafeVerifiedControlCenter
+
+
+function Switch-CafeVerifiedControlCenter {
+    [CmdletBinding(SupportsShouldProcess,ConfirmImpact='High')]
+    param([Parameter(Mandatory)][ValidateSet('Core','Home')][string]$Family,
+        [Parameter(Mandatory)][ValidatePattern('\A[0-9]{4}\.[0-9]{2}\.[0-9]{2}\.[1-9][0-9]{0,8}\z')][string]$Version,
+        [Parameter(Mandatory)][ValidatePattern('\A[0-9]{4}\.[0-9]{2}\.[0-9]{2}\.[1-9][0-9]{0,8}\z')][string]$PreviousVersion,
+        [Parameter(Mandatory)][ValidatePattern('\A[a-f0-9]{40}\z')][string]$ApprovedSourceSha,
+        [Parameter(Mandatory)][ValidatePattern('\A[a-f0-9]{40}\z')][string]$PreviousApprovedSourceSha,
+        [Parameter(Mandatory)][ValidatePattern('\A[a-f0-9]{64}\z')][string]$IndependentCompanionSha256,
+        [Parameter(Mandatory)][ValidatePattern('\A[a-f0-9]{64}\z')][string]$IndependentPreviousCompanionSha256,
+        [Parameter(Mandatory)][string]$CompanionPath,[Parameter(Mandatory)][string]$ProofPath,
+        [Parameter(Mandatory)][string]$PreviousCompanionPath,[Parameter(Mandatory)][string]$PreviousProofPath,
+        [Parameter(Mandatory)][string]$VerifierPath,[Parameter(Mandatory)][string]$TrustedRootPath,
+        [Parameter(Mandatory)][ValidatePattern('\A[a-f0-9]{64}\z')][string]$IndependentVerifierSha256,
+        [Parameter(Mandatory)][ValidatePattern('\A[a-f0-9]{64}\z')][string]$IndependentRootSha256,[switch]$Rollback)
+    $paths=Assert-CenterCurrentUser
+    if(([version]$Version -eq [version]$PreviousVersion) -or (([version]$Version -lt [version]$PreviousVersion) -ne [bool]$Rollback)){return 'VersionRejected'}
+    $bytes=Read-CenterVerifiedAsset $Family $Version $ApprovedSourceSha $CompanionPath $ProofPath $VerifierPath $TrustedRootPath $IndependentVerifierSha256 $IndependentRootSha256 $IndependentCompanionSha256
+    $oldBytes=Read-CenterVerifiedAsset $Family $PreviousVersion $PreviousApprovedSourceSha $PreviousCompanionPath $PreviousProofPath $VerifierPath $TrustedRootPath $IndependentVerifierSha256 $IndependentRootSha256 $IndependentPreviousCompanionSha256
+    if(-not $PSCmdlet.ShouldProcess('Current Windows account',('Select independently verified Control Center '+$Version))){return 'NotApproved'}
+    if(Get-Process -Name cs2 -ErrorAction SilentlyContinue){return 'DeferredBusy'}
+    return (Switch-CenterAt $paths.Root $paths.Programs $bytes $IndependentCompanionSha256 $oldBytes $IndependentPreviousCompanionSha256)
+}
+Export-ModuleMember -Function Install-CafeVerifiedControlCenter,Switch-CafeVerifiedControlCenter
