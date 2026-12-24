@@ -1241,6 +1241,24 @@ function Invoke-CafeGitHubHomeTrayFromVerifiedBoot($Boot) {
     }
     # The optional component uses its distinct proof and journal. Its failure
     # does not prevent normal Home Agent startup or reuse legacy enrollment.
+    # A completed opt-in Home enrollment provisions the stable Desktop link once.
+    # Never create it during a pending runtime/controller review or after removal.
+    if($Boot.PSObject.Properties['Record'] -and (-not $Boot.PSObject.Properties['ControllerReview'] -or -not $Boot.ControllerReview) -and (-not $Boot.PSObject.Properties['UpdateTrial'] -or -not $Boot.UpdateTrial)){
+        $null=Install-CafeCommittedGitHubHomeDesktopShortcut -PairedUserSid $Boot.Record.owner -AuthenticatedControllerSha256 $Boot.Record.controller -ExplicitConsent -Confirm:$false
+    }
+    if($Boot.PSObject.Properties['ControllerReview'] -and $Boot.ControllerReview -and $Boot.UpdateTrial){
+        $priorConfirm=$Boot.UpdateTrial.Confirm
+        $install=Get-Command Install-CafeCommittedGitHubHomeDesktopShortcut -CommandType Function
+        $owner=$Boot.Record.owner;$controller=$Boot.Record.controller
+        $Boot.UpdateTrial.Confirm={
+            param($version,$source,$nonce,$poll,$pidValue)
+            $accepted=& $priorConfirm $version $source $nonce $poll $pidValue
+            if($accepted -is [bool] -and $accepted){
+                try{$null=& $install -PairedUserSid $owner -AuthenticatedControllerSha256 $controller -ExplicitConsent -Confirm:$false}catch{}
+            }
+            return $accepted
+        }.GetNewClosure()
+    }
     $null=Invoke-CafeCommittedStarterMaintenance $Boot
     $setup=$ExecutionContext.InvokeCommand.GetCommand('Invoke-CafeManagedStarterFirstUseSettings',[Management.Automation.CommandTypes]::Function)
     $settingsEntry={param($parent) & $setup $Boot $parent}.GetNewClosure()
@@ -1268,6 +1286,146 @@ function Test-CafeGitHubHomeDesktopFree([string]$Root) {
         return $true
     }catch{return $false}
     finally{if($held){$held.Dispose()}}
+}
+
+function Get-CafeGitHubHomeDesktopPair($Context){
+    $area=[IO.Path]::GetDirectoryName($Context.Root)
+    $digest=Get-CafeControllerPairDigest $Context
+    $settings=Join-Path $area 'DeviceSettings.json'
+    $pairPath=Join-Path $area 'HomeRemote\Device.json'
+    $mode=& $script:Core {param($p) [Text.Encoding]::UTF8.GetString((Read-CafeManagedBytes $p 1MB))|ConvertFrom-Json} $settings
+    if($mode.Environment -cne 'HomePC'){throw 'Home Mode is not enabled.'}
+    $pair=& $script:Core {param($p) [Text.Encoding]::UTF8.GetString((Read-CafeManagedBytes $p 64KB))|ConvertFrom-Json} $pairPath
+    if([string]$pair.origin -cnotmatch '^https://[a-z0-9][a-z0-9.-]*\.ts\.net(?::[1-9][0-9]{0,4})?$'){throw 'Invalid private Home origin.'}; $origin=[uri]$pair.origin
+    if(-not $origin.IsAbsoluteUri -or $origin.Scheme -cne 'https' -or $origin.UserInfo -or
+       $origin.Query -or $origin.Fragment -or $origin.AbsolutePath -cne '/' -or
+       $digest -cne (Get-CafeControllerPairDigest $Context)){throw 'Invalid or changed Home pairing.'}
+    return @{PairTag=$digest;Origin=[string]$pair.origin}
+}
+
+function Read-CafeGitHubHomeDesktopPayload($Slot){
+    if($Slot.Status -cne 'RetainedProofVerifiedHeld' -or $Slot.Family -cne 'Home' -or
+       $Slot.LauncherSha256 -cnotmatch '\A[a-f0-9]{64}\z'){throw 'Home slot not verified.'}
+    $handles=@($Slot.Handles|Where-Object {$_ -is [IO.FileStream] -and $_.CanRead -and -not $_.CanWrite -and $_.Name -ieq $Slot.LauncherPath})
+    if($handles.Count -ne 1 -or $handles[0].Length -lt 1 -or $handles[0].Length -gt 4MB){throw 'Launcher not held.'}
+    $stream=$handles[0];$stream.Position=0
+    $bytes=& $script:Core {param($h) ,(Read-CafeManagedExactStream $h ([int]$h.Length))} $stream
+    if((& $script:Core {param($b) Get-CafeManagedSHA $b} $bytes) -cne $Slot.LauncherSha256){throw 'Launcher digest changed.'}
+    $lines=$script:Utf8.GetString($bytes) -split '\r\n'
+    $i=[Array]::IndexOf($lines,'# POWERSHELL_GUI')
+    if($i -lt 1 -or $i -ge 32 -or $i -ge $lines.Length-1 -or '# CAFE_MANAGED_LAUNCH_V1' -cnotin $lines[0..([Math]::Min(31,$lines.Length-1))]){throw 'Unsupported managed launcher payload.'}
+    return [scriptblock]::Create(($lines[($i+1)..($lines.Length-1)] -join [Environment]::NewLine))
+}
+
+function Invoke-CafeCommittedGitHubHomeDesktop {
+    [CmdletBinding()]
+    param([Parameter(Mandatory)][string]$PairedUserSid,
+          [Parameter(Mandatory)][ValidatePattern('\A[a-f0-9]{64}\z')][string]$AuthenticatedControllerSha256)
+    if(-not (Test-CafeHomeHandoffOwner $PairedUserSid) -or $env:CAFE_LAUNCHER_TEST_MODE -ceq '1' -or
+       [Threading.Thread]::CurrentThread.ApartmentState -ne 'STA'){return 'NotAuthorized'}
+    $activity=$null;$desktop=$null;$slot=$null
+    try{
+        $context=Get-CafeHomeSignInJournalContext
+        $root=$context.Root
+        $active=Join-Path $root 'github-home-active.v1'
+        & $script:Core {param($p) Assert-CafeManagedPath $p -MayBeMissing} $active
+        if(-not [IO.File]::Exists($active)){
+            if([IO.File]::Exists($context.File)){return 'RecoveryRequired'}
+            return 'NoGitHubEnrollment'
+        }
+        $activity=Enter-CafeManagedActivityFence -Root $root
+        if(-not $activity){return 'Busy'}
+        foreach($leaf in @('github-home-handoff.pending','github-home-controller-rebind.v2','desktop-handoff-in-doubt.json','desktop-local-in-doubt.lock')){
+            $guard=Join-Path $root $leaf
+            & $script:Core {param($p) Assert-CafeManagedPath $p -MayBeMissing} $guard
+            if([IO.File]::Exists($guard)){return 'RecoveryRequired'}
+        }
+        $lock=Join-Path $root 'desktop-session.lock'
+        & $script:Core {param($p) Assert-CafeManagedPath $p -MayBeMissing} $lock
+        try{$desktop=[IO.FileStream]::new($lock,'OpenOrCreate','ReadWrite','None')}catch{return 'DesktopBusy'}
+        if(-not (Test-CafeManagedCS2Idle)){return 'CS2Running'}
+        $sessions=Import-Module (Join-Path $PSScriptRoot 'CafeManagedHomeSessionObservation.psm1') -PassThru
+        if((& $sessions {Get-CafeObservedInteractiveSession}) -cne 'SingleObservedInteractiveSession'){return 'NotAuthorized'}
+        $record=Read-CafeGitHubHomeBootReceipt $context $PairedUserSid $AuthenticatedControllerSha256
+        $policy=@{Owner=$PairedUserSid;Version=$record.version;Controller=$AuthenticatedControllerSha256;Legacy=$record.legacy}
+        $journal=Read-CafeHomeSignInJournal $context $policy
+        $routes=New-CafeManagedHomeSignInTaskRoute -PairedUserSid $PairedUserSid -ApprovedLegacyArgumentsSha256 $record.legacy -AuthenticatedControllerSha256 $AuthenticatedControllerSha256 -ExplicitConsent
+        if((Get-CafeHomeSignInPosition $routes $journal) -cne 'Managed'){return 'StartupRouteChanged'}
+        $pair=Get-CafeGitHubHomeDesktopPair $context
+        $v=$record.version;$source=$record.source
+        if($record.Contains('autoUpdates') -and $record.autoUpdates){
+            $stateModule=Import-Module (Join-Path $PSScriptRoot 'CafeManagedGitHubHomeUpdateState.psm1') -DisableNameChecking -PassThru
+            $state=& $stateModule {param($r,$f,$e) Read-CafeGitHubHomeDesktopSelection $r $f $e} $root $activity $record
+            $v=$state.Active;$source=$state.Source
+        }
+        $trust=@{Family='Home';Version=$v;MinimumVersion=$record.minimumVersion;ApprovedSourceSha=$source;
+            VerifierPath=$record.verifierPath;TrustedRootPath=$record.rootPath;IndependentVerifierSha256=$record.verifier;IndependentRootSha256=$record.root}
+        $slot=Open-CafePublishedGitHubRuntimeSlot @trust
+        if($slot.Version -cne $v -or $slot.SourceSha -cne $source){return 'RuntimeNotVerified'}
+        $payload=Read-CafeGitHubHomeDesktopPayload $slot
+        $again=Get-CafeGitHubHomeDesktopPair $context
+        if($again.PairTag -cne $pair.PairTag -or $again.Origin -cne $pair.Origin -or
+           (Get-CafeHomeSignInPosition $routes $journal) -cne 'Managed' -or -not (Test-CafeManagedCS2Idle)){return 'Deferred'}
+        # The controller PowerShell process itself hosts the foreground GUI.
+        # Its verified held launcher and desktop lease live until the GUI exits.
+        # No child or arbitrary path is selected from arguments or the dashboard.
+        $path=$slot.LauncherPath
+        $launcher=@($slot.Handles|Where-Object {$_.Name -ieq $path})[0]
+        $settingsGate={
+            return ($launcher -is [IO.FileStream] -and $launcher.CanRead -and -not $launcher.CanWrite -and
+                $launcher.Name -ieq $path -and $desktop.CanWrite -and $desktop.Name -ieq $lock -and
+                $env:CAFE_SCRIPT -ieq $path -and $env:CAFE_MANAGED_LAUNCH -ceq '1' -and
+                [Environment]::UserInteractive -and [Threading.Thread]::CurrentThread.ApartmentState -eq 'STA')
+        }.GetNewClosure()
+        Set-Item -LiteralPath Function:Test-CafeGitHubHomeSettingsLaunch -Value $settingsGate
+        $pairGate={if(& $settingsGate){return $pair}}.GetNewClosure()
+        Set-Item -LiteralPath Function:Get-CafeGitHubHomeSettingsPair -Value $pairGate
+        $env:CAFE_SCRIPT=$path
+        $env:CAFE_MANAGED_LAUNCH='1'
+        $activity.Dispose();$activity=$null
+        & {param($code) Set-StrictMode -Off; & $code | Out-Null} $payload
+        return 'Closed'
+    }catch{return 'DesktopLaunchNotVerified'}
+    finally{if($slot){$slot.Dispose()};if($desktop){$desktop.Dispose()};if($activity){$activity.Dispose()}}
+}
+
+function Install-CafeCommittedGitHubHomeDesktopShortcut {
+    [CmdletBinding(SupportsShouldProcess,ConfirmImpact='High')]
+    param([Parameter(Mandatory)][string]$PairedUserSid,
+          [Parameter(Mandatory)][ValidatePattern('\A[a-f0-9]{64}\z')][string]$AuthenticatedControllerSha256,
+          [Parameter(Mandatory)][switch]$ExplicitConsent)
+    if(-not $ExplicitConsent -or -not (Test-CafeHomeHandoffOwner $PairedUserSid) -or
+       $env:CAFE_LAUNCHER_TEST_MODE -ceq '1'){return 'NotAuthorized'}
+    if(-not $PSCmdlet.ShouldProcess('Cafe.lnk on the paired Windows Desktop','Create the verified Home shortcut')){return 'NotAuthorized'}
+    $activity=$null
+    try{
+        $context=Get-CafeHomeSignInJournalContext
+        $activity=Enter-CafeManagedActivityFence -Root $context.Root
+        if(-not $activity -or -not (Test-CafeManagedCS2Idle) -or -not (Test-CafeGitHubHomeDesktopFree $context.Root)){return 'Deferred'}
+        foreach($leaf in @('github-home-handoff.pending','github-home-controller-rebind.v2')){
+            $guard=Join-Path $context.Root $leaf
+            & $script:Core {param($p) Assert-CafeManagedPath $p -MayBeMissing} $guard
+            if([IO.File]::Exists($guard)){return 'RecoveryRequired'}
+        }
+        $record=Read-CafeGitHubHomeBootReceipt $context $PairedUserSid $AuthenticatedControllerSha256
+        $policy=@{Owner=$PairedUserSid;Version=$record.version;Controller=$AuthenticatedControllerSha256;Legacy=$record.legacy}
+        $journal=Read-CafeHomeSignInJournal $context $policy
+        $routes=New-CafeManagedHomeSignInTaskRoute -PairedUserSid $PairedUserSid -ApprovedLegacyArgumentsSha256 $record.legacy -AuthenticatedControllerSha256 $AuthenticatedControllerSha256 -ExplicitConsent
+        if((Get-CafeHomeSignInPosition $routes $journal) -cne 'Managed'){return 'StartupRouteChanged'}
+        $null=Get-CafeGitHubHomeDesktopPair $context
+        $proof=Join-Path $context.Root 'setup-desktop-link.bin'
+        & $script:Core {param($p) Assert-CafeManagedPath $p -MayBeMissing} $proof
+        # A prior shortcut creation or removal is not permission to recreate it.
+        if([IO.File]::Exists($proof)){return 'ShortcutAlreadyHandled'}
+        $module=Import-Module (Join-Path $PSScriptRoot 'CafeManagedHomeDesktopShortcutRoute.psm1') -DisableNameChecking -PassThru
+        $route=& $module {param($s,$h) New-CafeManagedHomeDesktopShortcutRoute -PairedUserSid $s -AuthenticatedControllerSha256 $h -ExplicitConsent} $PairedUserSid $AuthenticatedControllerSha256
+        if($null -ne (& $route.ReadRoute 'Desktop')){return 'ExistingShortcutPreserved'}
+        $planned=& $route.PlanRoute 'Desktop' $null
+        if(-not $planned -or (Get-CafeHomeSignInPosition $routes $journal) -cne 'Managed'){return 'ShortcutNotCreated'}
+        if(& $route.CompareAndSetRoute 'Desktop' $null $planned){return 'ShortcutCreated'}
+        return 'ShortcutNotCreated'
+    }catch{return 'ShortcutNotCreated'}
+    finally{if($activity){$activity.Dispose()}}
 }
 
 function Get-CafeRollbackTrialPath([string]$Root) {
@@ -1813,7 +1971,7 @@ function Invoke-CafePublishedHomeControllerRebind {
         $idleCommand=$ExecutionContext.InvokeCommand.GetCommand('Test-CafeManagedCS2Idle',[Management.Automation.CommandTypes]::Function)
         $observed=& $route.ReadRoute 'SignIn'
         $gate={
-            if(-not (& $idleCommand) -or (& $sessions {Get-CafeObservedInteractiveSession}) -cne 'SingleObservedInteractiveSession'){return $false}
+            if(-not (& $idleCommand) -or -not (Test-CafeGitHubHomeDesktopFree $context.Root) -or (& $sessions {Get-CafeObservedInteractiveSession}) -cne 'SingleObservedInteractiveSession'){return $false}
             if((& $route.ReadRoute 'SignIn') -cne $observed){return $false}
             return [bool](& $life {param($sid) Test-CafeInitialOwnerAgentGates $sid} $PairedUserSid)
         }.GetNewClosure()
@@ -1985,4 +2143,4 @@ function Start-CafeCommittedGitHubStarter([string]$Owner,[string]$Controller,[sw
     finally{if($lock){$lock.Dispose()};if($pairFile){$pairFile.Dispose()};if($held){$held.Dispose()};if($dispatch){$dispatch.Dispose()}}
 }
 
-Export-ModuleMember -Function Invoke-CafePublishedHomeSwitchAfterLocalQuit,Invoke-CafeGitHubHomeSignInRoute,Connect-CafePublishedHomeSignIn,Invoke-CafePublishedHomeFirstSwitch,Invoke-CafeVerifiedHomeCheckInProbe,Open-CafeCommittedGitHubHomeAtSignIn,Invoke-CafeCommittedGitHubHomeAtSignIn,Invoke-CafePublishedHomeControllerRebind,Request-CafeLocalHomeRollbackTrial
+Export-ModuleMember -Function Invoke-CafePublishedHomeSwitchAfterLocalQuit,Invoke-CafeGitHubHomeSignInRoute,Connect-CafePublishedHomeSignIn,Invoke-CafePublishedHomeFirstSwitch,Invoke-CafeVerifiedHomeCheckInProbe,Open-CafeCommittedGitHubHomeAtSignIn,Invoke-CafeCommittedGitHubHomeAtSignIn,Invoke-CafePublishedHomeControllerRebind,Request-CafeLocalHomeRollbackTrial,Invoke-CafeCommittedGitHubHomeDesktop,Install-CafeCommittedGitHubHomeDesktopShortcut

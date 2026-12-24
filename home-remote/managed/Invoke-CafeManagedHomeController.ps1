@@ -21,7 +21,7 @@ try{
     $root=Join-Path $local 'CafeLauncher\Managed'
     $pin='150d98cfd26b6e5e0f99f8bb0bfebfcaf5b652620e41f1c741cc07f67cbeccba'
     $core=Import-Module (Join-Path $PSScriptRoot 'CafeManagedCore.psm1') -DisableNameChecking -PassThru
-    if($Operation -cin @('HomeSignIn','HomeStarter')){
+    if($Operation -cin @('HomeSignIn','HomeStarter','HomeDesktop')){
         # Internally chosen controller path only. The installed bytes must
         # match the controller independently approved by the startup receipt.
         $exe=Join-Path $root 'entry\CafeManagedUpdateHost.exe'
@@ -32,6 +32,16 @@ try{
             if($status -cin @('LaunchRequested','AlreadyRunning','NotEnrolledOrOff')){exit 0}
             exit 75
         }
+        if($Operation -ceq 'HomeDesktop'){
+            $status=& $gitHubSignIn {param($o,$h) Invoke-CafeCommittedGitHubHomeDesktop -PairedUserSid $o -AuthenticatedControllerSha256 $h} $sid $controllerHash
+            if($status -ceq 'Closed'){exit 0}
+            if($status -cne 'NoGitHubEnrollment'){
+                Add-Type -AssemblyName System.Windows.Forms
+                $message=if($status -ceq 'CS2Running'){'Close CS2 before opening managed Cafe.'}elseif($status -cin @('Busy','DesktopBusy')){'Cafe is already open or busy. Try again when it is idle.'}else{'The managed Home launcher could not be verified. No portable copy was opened.'}
+                $null=[Windows.Forms.MessageBox]::Show($message,'Cafe Home',[Windows.Forms.MessageBoxButtons]::OK,[Windows.Forms.MessageBoxIcon]::Information)
+                exit 75
+            }
+        }else{
         $boot=& $gitHubSignIn {
             param($owner,$hash)
             Invoke-CafeCommittedGitHubHomeAtSignIn -PairedUserSid $owner -AuthenticatedControllerSha256 $hash
@@ -40,6 +50,7 @@ try{
         # Never route an incomplete, changed or rejected GitHub enrollment to
         # the publisher-signed implementation. A prior legacy install can continue.
         if($boot -cne 'NoGitHubEnrollment'){exit 75}
+        }
     }
     $approval=Import-Module (Join-Path $PSScriptRoot 'CafeManagedHomeRouteFinalization.psm1') -DisableNameChecking -PassThru
     $migration=Import-Module (Join-Path $PSScriptRoot 'CafeManagedMigration.psm1') -DisableNameChecking -PassThru

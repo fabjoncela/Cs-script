@@ -194,6 +194,33 @@ try{
     $prior=[IO.File]::ReadAllBytes($stateFile)
     $before=(Get-FileHash -LiteralPath $stateFile -Algorithm SHA256).Hash.ToLowerInvariant()
     $rebindModule=Get-Module CafeManagedGitHubHomeUpdateState
+    # A desktop launch can examine a confirmed selection while the tray
+    # owns the handoff lease, but its activity fence never grants writes.
+    $desktopFence=[IO.FileStream]::new((Join-Path $root 'activity.lock'),'CreateNew','ReadWrite','None')
+    try{
+        $desktopState=& $rebindModule {param($r,$f,$e) Read-CafeGitHubHomeDesktopSelection $r $f $e} $root $desktopFence $enrollment
+        if(($desktopState|ConvertTo-Json -Compress) -cne ($floor|ConvertTo-Json -Compress)){throw 'Desktop did not follow current confirmed selection.'}
+        $wrongLock=$base.Clone();$wrongLock.Lock=$desktopFence
+        Reject {Update-CafeGitHubHomeSelection @wrongLock -Operation Read}
+        $slot.Version='2026.12.23.8'
+        $null=Update-CafeGitHubHomeSelection @base -Operation Begin -Slot $slot -Nonce $nonce
+        Reject {& $rebindModule {param($r,$f,$e) Read-CafeGitHubHomeDesktopSelection $r $f $e} $root $desktopFence $enrollment}
+        $null=Update-CafeGitHubHomeSelection @base -Operation Rollback -Nonce $nonce
+        [IO.File]::WriteAllBytes($stateFile,$prior)
+    }finally{$slot.Version='2026.12.23.7';$desktopFence.Dispose();[IO.File]::Delete((Join-Path $root 'activity.lock'))}
+    $desktopBat=Join-Path $root 'desktop-fixture.bat'
+    [IO.File]::WriteAllText($desktopBat,(@('@echo off','# POWERSHELL_GUI','# CAFE_MANAGED_LAUNCH_V1',"'fixture-only'") -join ([string][char]13+[char]10)),[Text.UTF8Encoding]::new($false))
+    $desktopFile=[IO.FileStream]::new($desktopBat,'Open','Read','Read')
+    try{
+        $desktopSlot=@{Status='RetainedProofVerifiedHeld';Family='Home';LauncherPath=$desktopBat;
+            LauncherSha256=(Get-FileHash -LiteralPath $desktopBat).Hash.ToLowerInvariant();Handles=@($desktopFile)}
+        $payload=& $controller {param($s) Read-CafeGitHubHomeDesktopPayload $s} $desktopSlot
+        if((& $payload) -cne 'fixture-only'){throw 'Held desktop payload did not match.'}
+        $desktopSlot.LauncherSha256='0'*64
+        Reject {& $controller {param($s) Read-CafeGitHubHomeDesktopPayload $s} $desktopSlot}
+        $desktopSlot.LauncherSha256=(Get-FileHash -LiteralPath $desktopBat).Hash.ToLowerInvariant();$desktopSlot.Handles=@()
+        Reject {& $controller {param($s) Read-CafeGitHubHomeDesktopPayload $s} $desktopSlot}
+    }finally{$desktopFile.Dispose();[IO.File]::Delete($desktopBat)}
     $plan=& $rebindModule {param($r,$l,$e,$n) New-CafeGitHubHomeUpdateControllerStatePlan $r $l $e $n} $root $lock $enrollment $newDigest
     if($plan.BeforeSha256 -cne $before -or $plan.High -cne $floor.High -or $plan.ActiveVersion -cne $floor.Active -or
        $plan.ActiveSource -cne $floor.Source -or (Get-FileHash -LiteralPath $stateFile -Algorithm SHA256).Hash.ToLowerInvariant() -cne $before){
