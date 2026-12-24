@@ -61,7 +61,13 @@ try{
     `$timer.Add_Tick({if([IO.File]::Exists('$close') -or `$clock.Elapsed.TotalSeconds -gt 15){`$view.Form.Close()}})
     `$timer.Start()
 "@
-    $candidateSource=$source.Replace($oldRoot,('    $root='''+$c.Profile+'''' )).Replace($oldEntry,($fixture+[Environment]::NewLine+$oldEntry))
+    # In the disposable child only, route unexpected native event exceptions
+    # into the failing child process rather than a modal JIT dialog on the desktop.
+    # Exact Shown witness is still required; no exception is treated as success.
+    $fixtureRoot="    Add-Type -AssemblyName System.Windows.Forms"+[Environment]::NewLine+
+        "    [Windows.Forms.Application]::SetUnhandledExceptionMode([Windows.Forms.UnhandledExceptionMode]::ThrowException)"+[Environment]::NewLine+
+        ('    $root='''+$c.Profile+'''' )
+    $candidateSource=$source.Replace($oldRoot,$fixtureRoot).Replace($oldEntry,($fixture+[Environment]::NewLine+$oldEntry))
     $candidate=Store '2026.12.25.1' 'ControlCenter' $candidateSource
     $baseBytes=[IO.File]::ReadAllBytes((Join-Path (Join-Path $c.Assets $old.companion) 'CafeControlCenter.ps1'))
     $install=& $m {$script:Install}

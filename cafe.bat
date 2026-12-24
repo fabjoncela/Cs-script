@@ -14412,7 +14412,7 @@ function Open-CafePinnedControlCenter($Actions){
 # END SHARED CONTROL CENTER HOST
 
 function Get-CafeHomeRemotePackageHash {
-    return '43ace5c16e27737f3cdc6f8e31feabee47393a90b6749732a4443b287de4e33e'
+    return '6dcf7277b5b091641643c6fbe87011b088095e04f84bd2eecc5b0c6f0adce2f2'
 }
 function Test-CafeManagedHomeLifecycleGuard {
     try{
