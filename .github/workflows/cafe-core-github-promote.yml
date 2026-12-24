@@ -1,4 +1,5 @@
 name: Promote exact tested Cafe Core artifact
+run-name: Promote Cafe Core ${{ inputs.package }} ${{ inputs.version }}
 on:
   workflow_dispatch:
     inputs:
@@ -13,6 +14,11 @@ on:
         options:
           - Runtime
           - Setup
+      routine_pilot_run:
+        description: Exact retained successful routine pilot; blank uses existing protected manual approval
+        required: false
+        type: string
+        default: ''
 permissions:
   contents: read
 jobs:
@@ -56,6 +62,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          fetch-depth: 0
       - name: Download and publish only the exact tested Core artifact
         shell: powershell
         env:
@@ -64,4 +71,6 @@ jobs:
           APPROVED_CORE_PROMOTIONS: ${{ vars.CAFE_CORE_APPROVED_PROMOTIONS }}
           REQUESTED_CORE_VERSION: ${{ inputs.version }}
           REQUESTED_CORE_PACKAGE: ${{ inputs.package }}
-        run: ./launcher/managed/Publish-CafeGitHubCoreRuntime.ps1 -Version $env:REQUESTED_CORE_VERSION -Package $env:REQUESTED_CORE_PACKAGE
+          ROUTINE_PILOT_RUN: ${{ inputs.routine_pilot_run }}
+          CAFE_CORE_ROUTINE_PUBLISH_APPROVED: ${{ vars.CAFE_CORE_ROUTINE_PUBLISH_APPROVED }}
+        run: ./launcher/managed/Publish-CafeGitHubCoreRuntime.ps1 -Version $env:REQUESTED_CORE_VERSION -Package $env:REQUESTED_CORE_PACKAGE -RoutinePilotRunId $env:ROUTINE_PILOT_RUN

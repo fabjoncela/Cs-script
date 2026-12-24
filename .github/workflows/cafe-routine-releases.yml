@@ -1,0 +1,78 @@
+name: Route reviewed routine Cafe releases
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - '.github/cafe-routine-release.json'
+  pull_request:
+    paths:
+      - '.github/cafe-routine-release.json'
+      - '.github/workflows/cafe-routine-releases.yml'
+      - 'tools/cafe_routine_releases.py'
+      - 'tools/test_cafe_routine_releases.py'
+      - 'tools/cafe_core_routine_pilot.py'
+  workflow_dispatch:
+  workflow_run:
+    workflows:
+      - Cafe managed GitHub-verified release review
+      - Cafe Home Starter verified release
+      - Routine Core hosted standard-user pilot
+      - Promote exact tested Cafe Core artifact
+      - Promote exact tested Cafe Home runtime
+      - Promote exact tested Cafe Home Starter artifact
+    types: [completed]
+  schedule:
+    - cron: '27 * * * *'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: cafe-routine-release-router
+  cancel-in-progress: false
+
+jobs:
+  fixture:
+    if: github.repository == 'fabjoncela/Cs-script' && github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 4
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - run: python3 -B -m unittest discover -s tools -p test_cafe_routine_releases.py
+
+  route:
+    # Never run triggering PR source with write permission. Only the fixed
+    # main plan and code are checked out. Default-off owner policy.
+    if: >-
+      github.repository == 'fabjoncela/Cs-script' &&
+      github.ref == 'refs/heads/main' &&
+      github.event_name != 'pull_request' &&
+      vars.CAFE_ROUTINE_RELEASES_ENABLED == 'true' &&
+      (github.event_name != 'workflow_run' ||
+       (github.event.workflow_run.event == 'workflow_dispatch' &&
+        github.event.workflow_run.conclusion == 'success' &&
+        github.event.workflow_run.repository.full_name == 'fabjoncela/Cs-script' &&
+        github.event.workflow_run.head_repository.full_name == 'fabjoncela/Cs-script'))
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    permissions:
+      contents: write
+      actions: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: main
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Verify router offline
+        run: python3 -B -m unittest discover -s tools -p test_cafe_routine_releases.py
+      - name: Route only the reviewed current plan
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CAFE_ROUTINE_RELEASES_ENABLED: ${{ vars.CAFE_ROUTINE_RELEASES_ENABLED }}
+          CAFE_ROUTINE_PROMOTION_READY: ${{ vars.CAFE_ROUTINE_PROMOTION_READY }}
+          CAFE_CORE_ROUTINE_PROMOTION_ENABLED: ${{ vars.CAFE_CORE_ROUTINE_PROMOTION_ENABLED }}
+        run: python3 -B tools/cafe_routine_releases.py
