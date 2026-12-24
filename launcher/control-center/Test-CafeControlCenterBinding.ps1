@@ -14,7 +14,7 @@ try{
     $src=Join-Path $root 'Fixture.cs'
     $mod=Join-Path $root 'CafeManagedGitHubHomeSignIn.psm1'
     $dep=Join-Path $root 'CafeFixture.psm1'
-    $exe=Join-Path $root 'CafeManagedUpdateHost.exe'
+    $exe=Join-Path $root ('CafeControlCenterBindingFixture-'+[Guid]::NewGuid().ToString('N')+'.exe')
     [IO.File]::WriteAllText($src,'public class Fixture { public static void Main(){ throw new System.Exception("Never execute image"); } }',$utf)
     $fixture=@"
 function Open-CafeCommittedGitHubHomeAtSignIn {

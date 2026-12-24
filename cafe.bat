@@ -15488,6 +15488,7 @@ $script:ManualDpiInput.Add_KeyDown({
 })
 $toolsFlow.Controls.Add($manualDpiPanel)
 Complete-CafeTimingOperation -Id $script:DashboardDpiControlsTimingId -Outcome 'Success'
+# New-Tile "Set DPI 800 (Onboard)" 19
 
 
 $script:DashboardLogControlsTimingId=Start-CafeTimingOperation -Type 'Local' -Name 'LIVE LOGS controls' -Group Startup
