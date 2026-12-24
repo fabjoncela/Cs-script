@@ -611,3 +611,42 @@ verified gate. Native exact review-helper negative test passed through actual
 bootstrap entry. No operational marker or positive installed task trial yet;
 existing Control Center binding deliberately blocks automatic activation
 until exact integrated rebind is implemented.
+
+Control Center/Starter ownership review and separate consent slice:
+integrated native dormant/unknown Starter directory guard (actual
+authenticated seed now blocks replacement). Explicit Center binding
+publication now obtains the same canonical Home handoff lock before
+Center install.lock, snapshots exact protected Home files and task XML
+before controller Inspect and rechecks under both locks after approval,
+refusing pending auto intent/claim/rebind/migration. Native real file-lock
+contention, changed task/boot and pending-claim fixture passed. Existing
+Center behavior remains default; optional explicit separate local
+ShouldContinue (before canonical locks) records protected schema-1
+same-capability auto-rebind consent bound to exact current schema-5
+binding digest, owner, pair, controller SHA and exact existing capabilities.
+No new capability, no automatic consent inferred from maintenance opt-in.
+Native DPAPI fixture refuses missing explicit approval/changed pair or
+capabilities. A stale receipt is not silently overwritten.
+
+Remaining exact transactional Center integration design: current auto
+guard continues to refuse any installed home-control.v1, even with this
+receipt. Independently reviewed candidate must prove exact same callable
+resource APIs (not merely MaintenanceV2), current companion remains held
+and identified, and the same-owner/pair existing consent is rechecked.
+Use a new explicit controller review journal version (v3 only) with six
+fixed target entries: existing four managed Home controller targets plus
+exact ControlCenter/home-control.v1 and home-auto-rebind-consent.v1.
+Under canonical Home handoff then Center install lock, compute new binding
+with only controller digest changed and new consent bound to its exact
+new protected bytes; preserve previous raw DPAPI bytes in review. No
+temporary authority expansion, no new capabilities, no hidden settings.
+Stage, match-review, health confirmation, restoration and recovery must
+verify/revert all six target digests together; old v2 four-target schema
+remains unchanged. A failed candidate must restore both exact old Center
+files before old health check, successful candidate retains validated
+same controls and new consent. Missing/corrupt/changed pair/owner/caps,
+busy Center, unknown review version or uncertain rollback must defer;
+never remove Center binding to make updater pass. Native disposable
+end-to-end (including interruption at each file replace, old/new real
+helper fixtures, owner Quit/Off) and independent review required before
+changing auto guard or adding operational marker. No live writes.
