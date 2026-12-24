@@ -1038,6 +1038,7 @@ function New-CafeCenterForm {
     $onActionClick={
         param($sender,$eventArgs)
         $binding=$sender.Tag;$actionForm=$binding.Form;$actionNotice=$binding.Notice
+        if($binding.UI.Job){return}
         $actionFinished=$false
         try{
             if($binding.CloseFirst){$actionForm.Close()}
@@ -1045,7 +1046,7 @@ function New-CafeCenterForm {
             $actionFinished=$true
             if($binding.Root){
                 $build='Not verified'
-                if($binding.UI.Async){foreach($row in $binding.UI.Rows){
+                if($binding.UI.Async -and -not $binding.UI.Stale){foreach($row in $binding.UI.Rows){
                     if($row.Id -ceq $binding.Id -and $row.PSObject.Properties['VersionState'] -and $row.VersionState -ceq 'VerifiedRuntime' -and (& $binding.UI.Freshness $row ([DateTime]::UtcNow.Ticks))){$build=$row.Version;break}
                 }}
                 try{$null=& $binding.WriteActivity -Root $binding.Root -Action $binding.Key -Outcome $outcome -Build $build}catch{}
@@ -1132,7 +1133,7 @@ function New-CafeCenterForm {
         $request={
             param([bool]$deep=$false)
             if($ui.Job -or $ui.Closing){return}
-            if(-not $ui.Actions.Count -and $ResolveStandaloneActions){
+            if($ResolveStandaloneActions -and -not $deep){
                 try{$ui.Actions=& $resolve $Root}catch{$ui.Actions=@{}}
             }
             $ui.Job=& $startJob -Root $Root -IncludeRetainedProof:$deep

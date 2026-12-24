@@ -45,6 +45,16 @@ try{
     Check ([object]::ReferenceEquals($initial,$view.Model.Job) -or -not $view.Model.Job) 'Cancellation overlapped replacement worker.'
     Drain-Status
     Check (@(Get-CafeCenterActivity -Root $root).Count -eq 1) 'Status refresh/cancel logged an action.'
+    # Test stale-but-recent synthetic proof only in this disposable UI fixture;
+    # a cancelled newer observation must not attribute a previously verified build.
+    $agentRow=$view.Model.Rows[1]
+    $agentRow.VersionState='VerifiedRuntime';$agentRow.Version='2026.12.24.17';$agentRow.CheckedUtc=[DateTime]::UtcNow.ToString('o')
+    $view.Model.Stale=$true
+    $null=$onClick.Invoke($view.Buttons.StartAgent,@([EventArgs]::Empty))
+    Drain-Status
+    $rows=@(Get-CafeCenterActivity -Root $root)
+    Check ($rows.Count -eq 2 -and $rows[0].Build -ceq 'Not verified') 'Cancelled stale observation attributed verified build.'
+
     Check ((Get-CafeCenterActivityResult RepairCoreShortcut CoreShortcutCreated).Outcome -ceq 'Confirmed') 'Verified create-only outcome not recorded.'
     Check ((Get-CafeCenterActivityResult RepairCoreShortcut CoreShortcutConflict).Outcome -ceq 'Blocked') 'Foreign shortcut outcome not blocked.'
     Check ((Get-CafeCenterActivityResult StartAgent CoreShortcutCreated).Outcome -ceq 'Unconfirmed') 'Mismatched action falsely confirmed.'
