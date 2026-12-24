@@ -181,7 +181,7 @@ public static class CafeHostedBackgroundOfferUi {
 function Invoke-HostedCoreBackgroundOfferTrial([ValidateSet('BackgroundDecline','BackgroundAccept','BackgroundRollback')][string]$Scenario,
     [string]$BeforeVersion,[string]$BeforeSource,[string]$NextVersion,[string]$NextSource,
     [string]$RepoPath,[string]$TestInputs,[string]$Owner,[hashtable]$TrustInputs){
-    if($BeforeVersion -cne '2026.12.24.6' -or $NextVersion -cne '2026.12.24.7' -or
+    if($BeforeVersion -cne '2026.12.24.6' -or $NextVersion -cne '2026.12.24.8' -or
        $BeforeSource -cnotmatch '\A[a-f0-9]{40}\z' -or $NextSource -cnotmatch '\A[a-f0-9]{40}\z' -or $BeforeSource -ceq $NextSource){throw 'Unapproved background trial coordinates.'}
     $local=[Environment]::GetFolderPath([Environment+SpecialFolder]::LocalApplicationData)
     $id=[Security.Principal.WindowsIdentity]::GetCurrent()
@@ -204,7 +204,9 @@ function Invoke-HostedCoreBackgroundOfferTrial([ValidateSet('BackgroundDecline',
     Write-Host 'PHASE: genuine next background candidate proof verified'
     $managed=Join-Path $local 'CafeLauncher\Managed'
     $entry=Join-Path $managed 'github-core'
-    $desk=Import-Module (Join-Path $entry 'launcher/managed/CafeManagedGitHubCoreFirstInstall.psm1') -DisableNameChecking -PassThru
+    $entryModule=Join-Path $entry 'launcher/managed/CafeManagedGitHubCoreFirstInstall.psm1'
+    $desk=Import-Module $entryModule -Force -DisableNameChecking -PassThru
+    if($desk.Path -ine $entryModule){throw 'Wrong installed corrected Core entry module.'}
     $runtime=Join-Path $entry 'launcher/managed/CafeManagedGitHubRuntimeAttestation.psm1'
     # Supervisor inputs are intentionally read-only to the disposable user.
     # Keep the test-only delivery module and marker in that user's own fresh

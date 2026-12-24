@@ -3,13 +3,13 @@
 param([Parameter(Mandatory)][ValidatePattern('\AS-1-5-21-(?:[0-9]+-){3}[0-9]+\z')][string]$ExpectedSid,[Parameter(Mandatory)][ValidatePattern('\A[a-f0-9]{40}\z')][string]$FirstSource,
       [Parameter(Mandatory)][ValidatePattern('\A\d{4}\.\d{2}\.\d{2}\.[1-9]\d{0,8}\z')][string]$FirstVersion,
       [ValidatePattern('\A\d{4}\.\d{2}\.\d{2}\.[1-9]\d{0,8}\z')][string]$NextVersion,
-      [ValidateSet('Setup','Update','Rollback','EntryMaintenance','BackgroundDecline','BackgroundAccept','BackgroundRollback','StatusAcceptance')][string]$Scenario='Setup',[string]$NextSource,[switch]$Published,
+      [ValidateSet('Setup','Update','Rollback','EntryMaintenance','BackgroundDecline','BackgroundAccept','BackgroundRollback','BackgroundRecoveryRestore','StatusAcceptance')][string]$Scenario='Setup',[string]$NextSource,[switch]$Published,
       [ValidatePattern('\A[a-f0-9]{64}\z')][string]$OldSetupSha256,[ValidatePattern('\A[a-f0-9]{64}\z')][string]$NewSetupSha256,
       [ValidatePattern('\A[a-f0-9]{40}\z')][string]$CompanionSource,[ValidatePattern('\A\d{4}\.\d{2}\.\d{2}\.[1-9]\d{0,8}\z')][string]$CompanionVersion,
       [ValidatePattern('\A[a-f0-9]{64}\z')][string]$CompanionSha256,[ValidatePattern('\A[a-f0-9]{64}\z')][string]$CompanionProofSha256)
 Set-StrictMode -Version Latest
 $ErrorActionPreference='Stop'
-$background=$Scenario -cin @('BackgroundDecline','BackgroundAccept','BackgroundRollback')
+$background=$Scenario -cin @('BackgroundDecline','BackgroundAccept','BackgroundRollback','BackgroundRecoveryRestore')
 function Start-HostedCoreWindowObserver([string]$ExpectedBat,[string]$OwnerSid) {
     Start-Job -ScriptBlock {
         param($expected,$sid)
@@ -57,8 +57,8 @@ try{
     if(-not $local -or -not $desktop -or $local -notmatch '(?i)\\CafeCoreTest[a-f0-9]{8}\\AppData\\Local\z'){
         throw 'The standard user does not own a clean throwaway profile.'
     }
-    if($background -and (-not $Published -or $FirstVersion -cne '2026.12.24.6' -or $NextVersion -cne '2026.12.24.7' -or
-       $NextSource -cnotmatch '\A[a-f0-9]{40}\z' -or $NextSource -ceq $FirstSource)){
+    if($background -and (-not $Published -or $FirstVersion -cne '2026.12.24.6' -or $NextVersion -cne '2026.12.24.8' -or
+       $NextSource -cnotmatch '\A[a-f0-9]{40}\z' -or $NextSource -ceq $FirstSource -or -not $OldSetupSha256 -or -not $NewSetupSha256)){
         throw 'Wrong background acceptance fixture versions or proof coordinates.'
     }
     if($Scenario -ceq 'StatusAcceptance' -and (-not $Published -or $FirstVersion -cne '2026.12.24.6' -or $FirstSource -cne 'd0f715540e22993ba20dcfc0cc760745d97ca7f1' -or
@@ -145,17 +145,18 @@ try{
     }
     if($Published){Write-Host 'PASS: public immutable Core release enrolled, Desktop shortcut created and verified Cafe window opened.'}
     else{Write-Host 'PASS: genuine Core setup, current-user Cafe shortcut and real managed Cafe window.'}
-    if($Scenario -ceq 'EntryMaintenance'){
+    if($Scenario -ceq 'EntryMaintenance' -or $background){
         $phase='genuine stable Core entry upgrade and restore'
-        if(-not $Published -or $version -cne '2026.12.24.5' -or $NextVersion -cne '2026.12.24.6'){throw 'Wrong stable-entry acceptance versions.'}
+        if(-not $Published -or (-not $background -and ($version -cne '2026.12.24.5' -or $NextVersion -cne '2026.12.24.6')) -or ($background -and ($version -cne '2026.12.24.6' -or $NextVersion -cne '2026.12.24.8'))){throw 'Wrong stable-entry acceptance versions.'}
         $old=$inputs.Clone();$old.IndependentArchiveSha256=$OldSetupSha256
         $next=$inputs.Clone();$next.Version=$NextVersion;$next.ApprovedSourceSha=$NextSource
         $next.ArchivePath=Join-Path $PSScriptRoot 'next-setup\cafe-core-setup.zip';$next.ProofPath=Join-Path $PSScriptRoot 'next-setup\core-setup-proof.jsonl'
         $next.IndependentArchiveSha256=$NewSetupSha256
         . (Join-Path $PSScriptRoot 'Invoke-HostedCoreEntryMaintenanceTrial.ps1')
         $maintenance=Join-Path $PSScriptRoot 'trusted-maintenance\launcher\managed\CafeManagedCoreEntryMaintenance.psm1'
-        Invoke-HostedCoreEntryMaintenanceTrial -OldSetup $old -NewSetup $next -TrustedMaintenanceModule $maintenance -EnrollmentVersion $version -MinimumVersion '2026.12.19.14' -EnrollmentSourceSha $source -ExpectedSid $ExpectedSid
-    }elseif($background){
+        Invoke-HostedCoreEntryMaintenanceTrial -OldSetup $old -NewSetup $next -TrustedMaintenanceModule $maintenance -EnrollmentVersion $version -MinimumVersion '2026.12.19.14' -EnrollmentSourceSha $source -ExpectedSid $ExpectedSid -RetainVerifiedUpgrade:($background -and $Scenario -cne 'BackgroundRecoveryRestore')
+    }
+    if($background -and $Scenario -cne 'BackgroundRecoveryRestore'){
         $phase='genuine visible background Core offer trial'
         . (Join-Path $PSScriptRoot 'Invoke-HostedCoreBackgroundOfferTrial.ps1')
         $tp=@{VerifierPath=$inputs.VerifierPath;TrustedRootPath=$inputs.TrustedRootPath;
@@ -165,7 +166,7 @@ try{
         $phase='genuine companion status and retained proof trial'
         . (Join-Path $PSScriptRoot 'Invoke-HostedCoreCompanionStatusTrial.ps1')
         Invoke-HostedCoreCompanionStatusTrial -ExpectedSid $ExpectedSid -FixtureRoot $PSScriptRoot -CompanionVersion $CompanionVersion -CompanionSource $CompanionSource -CompanionSha256 $CompanionSha256 -CompanionProofSha256 $CompanionProofSha256
-    }elseif($Scenario -cne 'Setup'){
+    }elseif($Scenario -cin @('Update','Rollback')){
         $phase='genuine two-version Core trial'
         . (Join-Path $PSScriptRoot 'Invoke-HostedCoreUpgradeTrial.ps1')
         $tp=@{VerifierPath=$inputs.VerifierPath;TrustedRootPath=$inputs.TrustedRootPath;
