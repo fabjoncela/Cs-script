@@ -261,6 +261,14 @@ $module=Import-Module (Join-Path $PSScriptRoot 'CafeManagedHomeSignInTaskRoute.p
     Assert-True (-not(Test-CafeExactLocalQuitObservation $quit 'abcdef123456' $now $false Quit)) 'Paused state still refuses maintenance Quit.'
     $quit.paused=$false
     Assert-True (Test-CafeExactLocalQuitObservation $quit 'abcdef123456' $now $false Pause) 'Offline idle agent may request pause.'
+
+    $beforeState=[pscustomobject]@{pid=42;started=$quit.started}
+    $quit.paused=$true;$quit.updated=$now
+    Assert-True (Test-CafeLocalPauseResumeAcknowledgement $beforeState $quit 'abcdef123456' ($now-10) $now $false Pause) 'Fresh exact same-process pause acknowledgement.'
+    Assert-True (-not(Test-CafeLocalPauseResumeAcknowledgement $beforeState $quit 'abcdef123456' $now $now $false Pause)) 'Pre-request snapshot cannot acknowledge.'
+    Assert-True (-not(Test-CafeLocalPauseResumeAcknowledgement $beforeState $quit 'abcdef123456' ($now-10) $now $false Resume)) 'Wrong requested target cannot acknowledge.'
+    $quit.pid=43
+    Assert-True (-not(Test-CafeLocalPauseResumeAcknowledgement $beforeState $quit 'abcdef123456' ($now-10) $now $false Pause)) 'Different worker cannot acknowledge.'
     Write-Output 'Home sign-in route fixture OK (preserve, apply/rollback, conflict and trust rejection). No task accessed.'
 }
 

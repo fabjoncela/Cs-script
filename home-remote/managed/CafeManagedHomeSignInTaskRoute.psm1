@@ -514,6 +514,14 @@ function Test-CafeExactLocalQuitObservation($Status,[string]$ExpectedAgentBuild,
     }catch{return $false}
 }
 
+function Test-CafeLocalPauseResumeAcknowledgement($Before,$Fresh,[string]$Build,[long]$Sent,[long]$Now,[bool]$CS2,[ValidateSet('Pause','Resume')][string]$Action){
+    try{
+        return ($Fresh.pid -eq $Before.pid -and $Fresh.started -eq $Before.started -and $Fresh.updated -gt $Sent -and
+            (Test-CafeExactLocalQuitObservation $Fresh $Build $Now $CS2 $Action) -and
+            $Fresh.paused -eq ($Action -ceq 'Pause'))
+    }catch{return $false}
+}
+
 # Same fixed local maintenance Quit helper used by the reviewed
 # standalone maintenance entry. No process kill or task state changes.
 function Request-CafeExactLocalHomeAgentQuit {
@@ -565,9 +573,7 @@ function Request-CafeExactLocalHomeAgentQuit {
             do{
                 if($worker.HasExited -or ($RecheckRoute -and -not (& $RecheckRoute))){return 'LocalControlNotConfirmed'}
                 $fresh=& $script:Core {param($p) [Text.UTF8Encoding]::new($false,$true).GetString((Read-CafeManagedBytes $p 4096))|ConvertFrom-Json} $status
-                if($fresh.pid -eq $s.pid -and $fresh.started -eq $s.started -and $fresh.updated -gt $sent -and
-                    (Test-CafeExactLocalQuitObservation $fresh $ExpectedAgentBuild ([DateTime]::UtcNow.Ticks) ([bool](Get-Process -Name cs2 -ErrorAction SilentlyContinue)) $Action) -and
-                    $fresh.paused -eq ($Action -ceq 'Pause')){
+                if(Test-CafeLocalPauseResumeAcknowledgement $s $fresh $ExpectedAgentBuild $sent ([DateTime]::UtcNow.Ticks) ([bool](Get-Process -Name cs2 -ErrorAction SilentlyContinue)) $Action){
                     if($Action -ceq 'Pause'){return 'AgentPausedConfirmed'}
                     return 'AgentResumedConfirmed'
                 }
