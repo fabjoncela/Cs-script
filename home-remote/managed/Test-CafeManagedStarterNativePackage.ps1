@@ -35,6 +35,61 @@ try{
         [IO.File]::WriteAllBytes((Join-Path $s 'runtime-proof.jsonl'),[byte[]](4,3,2))
         if(Open-CafePreviouslyAcceptedStarterInputs $r $f.Version $f.SourceSha $s $b){throw 'Modified retained proof was accepted offline.'}
     } $offline $offlineRoot $boot $fixtureOffline
+
+    # Invoke the actual production removal closure, with real protected accepted
+    # slot evidence and native exact-file deletion; only Task Scheduler/owner
+    # callbacks are substituted. No installed profile or real task is used.
+    $retirementFile=Join-Path $PSScriptRoot 'CafeManagedGitHubHomeSignIn.psm1'
+    $tokens=$null;$errors=$null
+    $tree=[Management.Automation.Language.Parser]::ParseFile($retirementFile,[ref]$tokens,[ref]$errors)
+    if($errors){throw 'Retirement source must parse.'}
+    $removal=@($tree.FindAll({param($n) $n -is [Management.Automation.Language.ScriptBlockExpressionAst] -and
+        $n.Extent.Text -match '^\{\s*param\(\$en\)\s*if\(-not \$quiescence\.Lease'},$true))
+    if($removal.Count -ne 1){throw 'Actual modern removal callback not found.'}
+    $syntax=$removal[0].Extent.Text
+    $remove=[scriptblock]::Create($syntax.Substring(1,$syntax.Length-2))
+    $deletion=Import-Module (Join-Path $PSScriptRoot 'CafeManagedHomeDesktopShortcutRoute.psm1') -PassThru -DisableNameChecking
+    & $deletion {Initialize-CafeDesktopNativeApi}
+    $runtime=$m
+    $core=Import-Module (Join-Path $PSScriptRoot 'CafeManagedCore.psm1') -PassThru -DisableNameChecking
+    $outerRoot=$root
+    $root=$offlineRoot
+    $bootRecord=$boot
+    $Boot=@{Record=$bootRecord}
+    $quiescence=@{Lease=[IO.MemoryStream]::new()}
+    $auth={$true}
+    $readTask={};$disableTask={};$deleteTask={};$matchesTask={}
+    $taskFixture=@{Removed=$false}
+    $taskRetire={
+        if($taskFixture.Removed){return 'AlreadyAbsent'}
+        $taskFixture.Removed=$true
+        return 'RemovedExact'
+    }.GetNewClosure()
+    $pairTag='e'*64
+    $en=@{Receipt=@{owner=$bootRecord.owner;controller=$bootRecord.controller;pairTag=$pairTag}}
+    $retainedExe=Join-Path $offline 'CafeHomeStartBroker.exe'
+    $cred=Join-Path $root 'starter-scoped.v1'
+    try{
+        [IO.File]::WriteAllBytes($retainedExe,$bundle['CafeHomeStartBroker.exe'])
+        $encoding=[Text.UTF8Encoding]::new($false,$true)
+        $plain=$encoding.GetBytes((ConvertTo-Json -InputObject ([ordered]@{schema=1;scope='CafeGitHubHomeStarterScoped';owner=$bootRecord.owner;controller=$bootRecord.controller;pairTag=$pairTag;origin='https://fixture.tail.test';token=('a'*43)}) -Compress))
+        $entropy=$encoding.GetBytes(('CafeGitHubStarterScoped-v1|{0}|{1}|{2}|{3}' -f $root.ToUpperInvariant(),$bootRecord.owner,$bootRecord.controller,$pairTag))
+        try{$sealed=[Security.Cryptography.ProtectedData]::Protect($plain,$entropy,[Security.Cryptography.DataProtectionScope]::CurrentUser)}
+        finally{[Array]::Clear($plain,0,$plain.Length)}
+        [IO.File]::WriteAllBytes($cred,$sealed)
+        if((& $remove $en) -cne 'Incomplete' -or $taskFixture.Removed -or -not [IO.File]::Exists($retainedExe)){throw 'Tampered retained proof permitted removal.'}
+        [IO.File]::WriteAllBytes((Join-Path $offline 'runtime-proof.jsonl'),$fixtureOffline.ProofBytes)
+        $lock=[IO.FileStream]::new($retainedExe,'Open','Read','Read')
+        try{if((& $remove $en) -cne 'Incomplete' -or -not [IO.File]::Exists($retainedExe)){throw 'Busy receiver was deleted.'}}
+        finally{$lock.Dispose()}
+        if((& $remove $en) -cne 'Removed' -or [IO.File]::Exists($retainedExe) -or [IO.File]::Exists($cred)){throw 'Exact accepted receiver or scoped token not removed.'}
+        if((& $remove $en) -cne 'AlreadyRemoved'){throw 'Exact modern removal could not be repeated.'}
+        foreach($name in $offlineNames){if(-not [IO.File]::Exists((Join-Path $offline $name))){throw 'Recovery evidence unexpectedly erased.'}}
+    }finally{
+        $quiescence.Lease.Dispose()
+        foreach($p in @($retainedExe,$cred)){if([IO.File]::Exists($p)){[IO.File]::Delete($p)}}
+        $root=$outerRoot
+    }
     [IO.File]::WriteAllBytes($exe,$bundle['CafeHomeStartBroker.exe'])
     foreach($case in @(@{Arg='--unknown';Exit=64},@{Arg='--prepare-check';Exit=65},@{Arg='--trial-check';Exit=65},@{Arg='--listen';Exit=65})){
         $s=[Diagnostics.ProcessStartInfo]::new()

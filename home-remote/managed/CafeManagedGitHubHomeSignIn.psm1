@@ -1293,6 +1293,166 @@ function New-CafeHomeStarterTrayLifecycle($Boot){
     }catch{return}
 }
 
+
+function Invoke-CafeManagedStarterRetirementSettings($Boot,$Parent,[ValidateSet('Off','Remove')][string]$Choice){
+    # Fixed local Settings callback, never a phone action.
+    $activity=$null;$fence=$null;$dispatch=$null;$pair=$null;$receipt=$null;$loop=$null;$controller=$null
+    $quiescence=@{Lease=$null}
+    try{
+        if(-not $Boot -or $Boot.Status -cne 'BootRuntimeVerifiedHeld' -or -not (& $Boot.StillOwnsRoute) -or
+           ($Boot.PSObject.Properties['UpdateTrial'] -and $Boot.UpdateTrial) -or
+           ($Boot.PSObject.Properties['ControllerReview'] -and $Boot.ControllerReview) -or
+           $env:CAFE_LAUNCHER_TEST_MODE -ceq '1'){return 'NotAuthorized'}
+        if(-not (Test-CafeHomeHandoffOwner $Boot.Record.owner)){return 'NotAuthorized'}
+        $home=[IO.Path]::GetDirectoryName($Boot.HandoffLock.Name)
+        $root=Join-Path $home 'HomeStarter'
+        $remote=Join-Path ([IO.Path]::GetDirectoryName($home)) 'HomeRemote'
+        $core=$script:Core;$runtime=$script:GitHubRuntime
+        $state=Import-Module (Join-Path $PSScriptRoot 'CafeManagedGitHubStarterReviewState.psm1') -PassThru -DisableNameChecking
+        $taskAdapter=Import-Module (Join-Path $PSScriptRoot 'CafeManagedGitHubStarterSignInTask.psm1') -PassThru -DisableNameChecking
+        $deletion=Import-Module (Join-Path $PSScriptRoot 'CafeManagedHomeDesktopShortcutRoute.psm1') -PassThru -DisableNameChecking
+        & $deletion {Initialize-CafeDesktopNativeApi}
+        $activity=Enter-CafeManagedActivityFence -Root $home
+        if(-not $activity){return 'DeferredBusy'}
+        $fencePath=Join-Path $root 'starter-update.lock'
+        $pairPath=Join-Path $remote 'Device.json'
+        $receiptPath=Join-Path $root 'starter-enrollment.v1'
+        $controllerPath=Join-Path $home 'entry\CafeManagedUpdateHost.exe'
+        & $core {param($a,$b,$c,$d) Assert-CafeManagedPath $a -MayBeMissing;Assert-CafeManagedPath $b;Assert-CafeManagedPath $c;Assert-CafeManagedPath $d} $fencePath $pairPath $receiptPath $controllerPath
+        $fence=[IO.FileStream]::new($fencePath,'OpenOrCreate','ReadWrite','None')
+        $dispatch=Enter-CafeStarterDispatchFence $root
+        if(-not $dispatch){return 'DeferredBusy'}
+        $pair=[IO.FileStream]::new($pairPath,'Open','Read','Read')
+        $receipt=[IO.FileStream]::new($receiptPath,'Open','Read','Read')
+        $controller=[IO.FileStream]::new($controllerPath,'Open','Read','Read')
+        if(-not [CafeBootstrapIdentity]::SingleRegular($controller.SafeFileHandle) -or
+           (& $state {param($c) Get-CafeStarterHeldSHA $c} $controller) -cne $Boot.Record.controller){return 'NotAuthorized'}
+        # Use the same fixed task identity as registration, never a task name
+        # supplied by Settings, the signed release or a remote request.
+        $service=New-Object -ComObject Schedule.Service
+        $service.Connect()
+        $folder=$service.GetFolder('\')
+        $readTask={
+            try{$folder.GetTask('\CafeLauncherManagedHomeStarter')}
+            catch [Runtime.InteropServices.COMException]{if(($_.Exception.HResult -band 65535) -eq 2){return};throw}
+        }.GetNewClosure()
+        $matchesTask={
+            param($t)
+            & $taskAdapter {param($x,$owner,$exe) Test-CafeStarterScheduledTask $x $owner $exe -AllowDisabled} $t $Boot.Record.owner $controllerPath
+        }.GetNewClosure()
+        $auth={
+            try{
+                return ((& $Boot.StillOwnsRoute) -and
+                    [IO.File]::Exists((Join-Path $root 'StarterOff')) -and
+                    -not [IO.File]::Exists((Join-Path $remote 'UnpairPending')))
+            }catch{return $false}
+        }.GetNewClosure()
+        $disableTask={param($t) $t.Enabled=$false}
+        $deleteTask={param($t) $folder.DeleteTask('CafeLauncherManagedHomeStarter',0)}.GetNewClosure()
+        $taskRetire=& $taskAdapter {Get-Command Invoke-CafeStarterScheduledRetire}
+        $confirm={
+            param($c)
+            $msg=if($c -ceq 'Remove'){'Remove the verified optional Home Starter from this PC? Phone Start Agent will be turned off first. Cafe, your current pairing, Home Agent and its normal Windows sign-in task are unchanged.'}
+                 else{'Turn off the optional Home Starter? Phone Start Agent will no longer work. Cafe and its normal Windows sign-in remain unchanged.'}
+            return ([Windows.Forms.MessageBox]::Show($Parent,$msg,'Home Starter Settings','YesNo','Question','Button2') -eq [Windows.Forms.DialogResult]::Yes)
+        }.GetNewClosure()
+        $quiesce={
+            param($en,$selected)
+            $disabled=& $taskRetire $auth $readTask $disableTask $deleteTask $matchesTask $false
+            if($disabled -cnotin @('DisabledExact','AlreadyAbsent')){return $false}
+            $wait=[Diagnostics.Stopwatch]::StartNew()
+            while($wait.ElapsedMilliseconds -lt 12000 -and (& $auth)){
+                $l=$null;$keep=$false
+                try{
+                    $p=Join-Path $root 'starter-loop.lock'
+                    & $core {param($x) Assert-CafeManagedPath $x -MayBeMissing} $p
+                    $l=[IO.FileStream]::new($p,'OpenOrCreate','ReadWrite','None')
+                    if(-not [CafeBootstrapIdentity]::SingleRegular($l.SafeFileHandle)){return $false}
+                    # Absence of the exclusive listener alone is insufficient:
+                    # a native process could have started but not yet acquired it.
+                    $processes=@([Diagnostics.Process]::GetProcessesByName('CafeHomeStartBroker'))
+                    try{
+                        if($processes.Count -eq 0){
+                            $quiescence.Lease=$l;$keep=$true
+                            return $true
+                        }
+                    }finally{foreach($process in $processes){$process.Dispose()}}
+                }catch [IO.IOException]{}
+                finally{if($l -and -not $keep){$l.Dispose()}}
+                Start-Sleep -Milliseconds 250
+            }
+            return $false
+        }.GetNewClosure()
+        $remove={
+            param($en)
+            if(-not $quiescence.Lease -or -not (& $auth)){return 'Incomplete'}
+            # Authenticate the full fixed slot inventory before any executable
+            # deletion. Accepted proof/ZIP/receipt are immutable retry evidence.
+            $slots=Join-Path $root 'slots'
+            $plan=New-Object 'System.Collections.Generic.List[object]'
+            if([IO.Directory]::Exists($slots)){
+                & $core {param($x) Assert-CafeManagedPath $x -Directory} $slots
+                $dirs=@([IO.Directory]::EnumerateFileSystemEntries($slots)|Select-Object -First 65)
+                if($dirs.Count -gt 64){return 'Incomplete'}
+                $known=@('cafe-starter-runtime.manifest.json','cafe-starter-runtime.zip','runtime-proof.jsonl','starter-accepted.v1','CafeHomeStartBroker.exe')
+                foreach($dir in $dirs){
+                    & $core {param($x) Assert-CafeManagedPath $x -Directory} $dir
+                    $v=[IO.Path]::GetFileName($dir)
+                    $null=& $core {param($x) Get-CafeManagedVersion $x} $v
+                    $names=@([IO.Directory]::EnumerateFileSystemEntries($dir)|Select-Object -First 6 | ForEach-Object {[IO.Path]::GetFileName($_)})
+                    if($names.Count -notin @(4,5) -or @($names|Where-Object {$_ -cnotin $known}).Count){return 'Incomplete'}
+                    foreach($name in $known[0..3]){if($name -cnotin $names){return 'Incomplete'}}
+                    $proof=& $runtime {
+                        param($r,$d,$version,$record)
+                        $bytes=& $script:CoreModule {param($x) ,(Read-CafeManagedBytes $x 12KB)} (Join-Path $d 'starter-accepted.v1')
+                        $clear=[Security.Cryptography.ProtectedData]::Unprotect($bytes,(Get-CafeStarterAcceptedEntropy $r $record $version),[Security.Cryptography.DataProtectionScope]::CurrentUser)
+                        try{$source=([Text.UTF8Encoding]::new($false,$true).GetString($clear)|ConvertFrom-Json).source}
+                        finally{[Array]::Clear($clear,0,$clear.Length)}
+                        Open-CafePreviouslyAcceptedStarterInputs $r $version $source $d $record
+                    } $root $dir $v $Boot.Record
+                    if(-not $proof -or $proof.Version -cne $v -or -not $proof.Payload['CafeHomeStartBroker.exe']){return 'Incomplete'}
+                    if($known[4] -cin $names){
+                        $exe=Join-Path $dir $known[4]
+                        & $core {param($x) Assert-CafeManagedPath $x} $exe
+                        $plan.Add(@{Path=$exe;Bytes=$proof.Payload['CafeHomeStartBroker.exe']})
+                    }
+                }
+            }
+            $retired=& $taskRetire $auth $readTask $disableTask $deleteTask $matchesTask $true
+            if($retired -cnotin @('RemovedExact','AlreadyAbsent')){return 'Incomplete'}
+            $removed=$retired -ceq 'RemovedExact'
+            foreach($item in $plan){
+                if(-not (& $auth) -or -not [CafeLauncher.ManagedHome.DesktopLinkFile]::DeleteExact($item.Path,$item.Bytes)){return 'Incomplete'}
+                $removed=$true
+            }
+            # Never decrypt or delete current pairing. Retire only the separately
+            # scoped Starter credential after verifying its bound envelope.
+            $cred=Join-Path $root 'starter-scoped.v1'
+            & $core {param($x) Assert-CafeManagedPath $x -MayBeMissing} $cred
+            if([IO.File]::Exists($cred)){
+                $sealed=& $core {param($p) ,(Read-CafeManagedBytes $p 12KB)} $cred
+                $entropy=[Text.UTF8Encoding]::new($false,$true).GetBytes(('CafeGitHubStarterScoped-v1|{0}|{1}|{2}|{3}' -f $root.ToUpperInvariant(),$en.Receipt.owner,$en.Receipt.controller,$en.Receipt.pairTag))
+                $clear=[Security.Cryptography.ProtectedData]::Unprotect($sealed,$entropy,[Security.Cryptography.DataProtectionScope]::CurrentUser)
+                try{
+                    $raw=[Text.UTF8Encoding]::new($false,$true).GetString($clear)
+                    $r=$raw|ConvertFrom-Json
+                    $expected=[ordered]@{schema=1;scope='CafeGitHubHomeStarterScoped';owner=$en.Receipt.owner;controller=$en.Receipt.controller;pairTag=$en.Receipt.pairTag;origin=$r.origin;token=$r.token}
+                    if((ConvertTo-Json -InputObject $expected -Compress) -cne $raw -or $r.token -cnotmatch '\A[A-Za-z0-9_-]{43}\z'){return 'Incomplete'}
+                }finally{[Array]::Clear($clear,0,$clear.Length)}
+                if(-not (& $auth) -or -not [CafeLauncher.ManagedHome.DesktopLinkFile]::DeleteExact($cred,$sealed)){return 'Incomplete'}
+                $removed=$true
+            }
+            if($removed){return 'Removed'}
+            return 'AlreadyRemoved'
+        }.GetNewClosure()
+        return (& $state {param($b,$f,$p,$r,$c,$ask,$q,$clean) Invoke-CafeStarterRetirementReview $b $f $p $r $c $ask $q $clean} $Boot $fence $pair $receipt $Choice $confirm $quiesce $remove)
+    }catch{return 'NotAuthorized'}
+    finally{
+        if($quiescence.Lease){$quiescence.Lease.Dispose()}
+        foreach($h in @($controller,$receipt,$pair,$dispatch,$fence,$activity)){if($h){$h.Dispose()}}
+    }
+}
+
 function Invoke-CafeGitHubHomeTrayFromVerifiedBoot($Boot) {
     if($Boot.Status -cne 'BootRuntimeVerifiedHeld' -or -not $Boot.Slot){return 'RuntimeNotVerified'}
     $slot=$Boot.Slot
@@ -1326,6 +1486,10 @@ function Invoke-CafeGitHubHomeTrayFromVerifiedBoot($Boot) {
     $pilotEntry={param($parent) & $setup $Boot $parent -PreparePilot}.GetNewClosure()
     if($Boot.PSObject.Properties['StarterPreparePilot']){$Boot.StarterPreparePilot=$pilotEntry}
     else{$Boot|Add-Member NoteProperty StarterPreparePilot $pilotEntry}
+    $retire=$ExecutionContext.InvokeCommand.GetCommand('Invoke-CafeManagedStarterRetirementSettings',[Management.Automation.CommandTypes]::Function)
+    $retirementEntry={param($parent,$choice) & $retire $Boot $parent $choice}.GetNewClosure()
+    if($Boot.PSObject.Properties['StarterRetirement']){$Boot.StarterRetirement=$retirementEntry}
+    else{$Boot|Add-Member NoteProperty StarterRetirement $retirementEntry}
     if($Boot.PSObject.Properties['StarterLifecycle']){$Boot.StarterLifecycle=New-CafeHomeStarterTrayLifecycle $Boot}
     else{$Boot|Add-Member NoteProperty StarterLifecycle (New-CafeHomeStarterTrayLifecycle $Boot)}
     # Keep the paired health callback unchanged. Shortcut provisioning happens

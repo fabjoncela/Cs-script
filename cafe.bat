@@ -14574,7 +14574,7 @@ if($script:GitHubRateLimitSnapshot){
 }
 
 function Get-CafeHomeRemotePackageHash {
-    return '6b062850a957f723f1d38ef04e95938be59003ecfde4f14e39501b304ef3dbcd'
+    return '21449de44d12c7f5c6539df6cc59e5c7de8e8fc36b058c887d5da561f91213cb'
 }
 
 function Open-CafeHomeRemoteSettings {

@@ -3456,6 +3456,37 @@ if($Managed -and $Managed['GitHubStartupOnly'] -and $Managed.GitHubBoot -and
             finally{$starterPilot.Enabled=$true;$starterButton.Enabled=$true}
         })
     }
+    if($Managed.GitHubBoot.PSObject.Properties['StarterRetirement'] -and $Managed.GitHubBoot.StarterRetirement -is [scriptblock]){
+        $form.ClientSize=New-Object Drawing.Size(540,821)
+        $starterOff=New-Object Windows.Forms.Button
+        $starterOff.Text='Turn off phone Start Agent'
+        $starterOff.SetBounds(15,765,244,32)
+        $starterRemove=New-Object Windows.Forms.Button
+        $starterRemove.Text='Remove Home Starter'
+        $starterRemove.SetBounds(266,765,256,32)
+        $form.Controls.AddRange(@($starterOff,$starterRemove))
+        $retirementAction={
+            param($choice)
+            $starterOff.Enabled=$false
+            $starterRemove.Enabled=$false
+            try{
+                $status=& $Managed.GitHubBoot.StarterRetirement $form $choice
+                $starterLabel.Text=switch -CaseSensitive ($status){
+                    'NotApproved' {'Nothing changed.'}
+                    'LocalOffRemoteUnconfirmed' {'Starter is off locally; remote revocation not confirmed.'}
+                    'LocalOffRemovedRemoteUnconfirmed' {'Optional Starter removed locally; remote revocation not confirmed.'}
+                    'LocalOffAlreadyRemovedRemoteUnconfirmed' {'Optional Starter already removed locally; remote revocation not confirmed.'}
+                    'LocalOffRemovalBusyRemoteUnconfirmed' {'Starter is off locally. Waiting for helper exit; retry removal later.'}
+                    'LocalOffRemovalIncompleteRemoteUnconfirmed' {'Starter is off locally. Removal incomplete; retry after review.'}
+                    'DeferredBusy' {'Wait until the current action finishes. Nothing was changed.'}
+                    default {'Starter ownership could not be verified. Your Home Agent and pairing were not changed.'}
+                }
+            }catch{$starterLabel.Text='Could not verify Starter retirement.'}
+            finally{$starterOff.Enabled=$true;$starterRemove.Enabled=$true}
+        }
+        $starterOff.Add_Click({& $retirementAction Off})
+        $starterRemove.Add_Click({& $retirementAction Remove})
+    }
 }
 
 $homeStatusTimer=[Windows.Forms.Timer]::new()
