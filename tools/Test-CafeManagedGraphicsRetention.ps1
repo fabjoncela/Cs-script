@@ -30,9 +30,9 @@ try{
     $previousCommit='8064cffece4765deaa087ae24f10f4b889cf6ae5'
     $previousPin='2c1839f936ec408ac7cd83246cf5511a472cddd6'
     $previous=$null
-    $hasPrevious=$false
-    try{& git -C $repo cat-file -e ($previousCommit+':graphics/ApplyGraphics.ps1') 2>$null;$hasPrevious=$LASTEXITCODE -eq 0}catch{}
-    if($hasPrevious){
+    $shallow=& git -C $repo rev-parse --is-shallow-repository
+    if($LASTEXITCODE -or $shallow -cnotin @('true','false')){throw 'Repository depth unavailable.'}
+    if($shallow -ceq 'false'){
         $archive=Join-Path $area 'prior.zip'
         & git -C $repo archive --format=zip ('--output='+$archive) $previousCommit -- graphics/ApplyGraphics.ps1
         if($LASTEXITCODE){throw 'Historical archive failed.'}
