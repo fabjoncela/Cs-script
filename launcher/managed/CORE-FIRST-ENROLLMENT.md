@@ -12,6 +12,12 @@ project channel, ask the owner for a separately confirmed copy or hashes before
 running the commands below. The expected hashes are independent of the setup
 archive. Do not execute source or trust files supplied by that archive.
 
+Already enrolled using the exact original .24.5 or .24.6 setup? The .24.8
+stable-entry repair is a separate attended maintenance operation; see the
+[repair handoff review](CORE-24.8-REPAIR-HANDOFF.md). The existing public setup
+does not install over a managed account, and current runtime version alone
+does not identify its original setup.
+
 ## Switch from portable Cafe
 
 **Settings > Switch to Managed Cafe** opens this handoff. No PowerShell paste

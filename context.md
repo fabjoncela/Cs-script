@@ -756,3 +756,19 @@ temporary Pause/Quit remain available. Ordinary verified legacy Home
 startup and cleanup are unchanged; unrecognized native/unknown tasks
 are not removed. No managed pairing/config migration is inferred from
 a stale downloaded BAT.
+
+Regular Core .24.8 stable-entry repair (source review): the immutable public
+.24.8 Runtime and Setup remain unchanged. A separately approved fixed local
+repair/restore handoff for exact original .24.5 or .24.6 enrollment (normal
+minimum floor .19.14) reuses the existing verified stable-entry transaction,
+with one default-No confirmation, independent operator-module and public
+setup/proof pins, and no change to current runtime selection or shortcut.
+An older .24.2 enrollment running a later runtime is not an eligible .24.5/.24.6
+original setup. Unknown, mixed, busy or Home accounts refuse rather than
+fall back. See `launcher/managed/CORE-24.8-REPAIR-HANDOFF.md` for owner handoff,
+separate build-only GitHub-provenance workflow and exact evidence. Native
+disposable exact public setup proof and file/DPAPI transaction tests passed;
+the real .24.6 entry and background consent/rollback already passed hosted
+run 51668862911, not the newer convenience wrapper. The new companion still
+requires reviewed build proof, separate approved handoff and wrapper smoke;
+it is not a released or installed .24.8 feature.
