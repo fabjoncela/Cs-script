@@ -20,8 +20,11 @@ function Get-CafeStarterSeedSHA([byte[]]$Bytes){
 function Assert-CafeStarterSeedPath([string]$Path,[switch]$Directory,[switch]$MayBeMissing){
     & $script:Core {param($p,$d,$a) Assert-CafeManagedPath $p -Directory:$d -MayBeMissing:$a} $Path $Directory.IsPresent $MayBeMissing.IsPresent
 }
-function Test-CafeStarterSeedVacant([string]$Managed,[string]$Remote){
+function Test-CafeStarterSeedVacant([string]$Managed,[string]$Remote,[string]$Owner){
     if(Test-CafeLegacyStarterBlocksNewSetup $Remote){return $false}
+    if(-not $Owner){$Owner=[Security.Principal.WindowsIdentity]::GetCurrent().User.Value}
+    $state=Import-Module (Join-Path $PSScriptRoot 'CafeManagedGitHubStarterReviewState.psm1') -PassThru -DisableNameChecking
+    if(-not (& $state {param($r,$o) Test-CafeStarterRetirementHistory $r $o} $Managed $Owner)){return $false}
     # Existing component, legacy inventory, Off or unpair always win. Do
     # not interpret historic consent or repair a recognized directory here.
     & $script:Core {

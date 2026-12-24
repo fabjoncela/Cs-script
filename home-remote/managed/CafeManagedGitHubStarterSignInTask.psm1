@@ -7,12 +7,12 @@ $script:Native=Import-Module (Join-Path $PSScriptRoot '../start-broker-review/Ca
 $script:Path='\CafeLauncherManagedHomeStarter'
 $script:Leaf='CafeLauncherManagedHomeStarter'
 
-function Test-CafeStarterScheduledTask($Task,[string]$Owner,[string]$ExpectedExe){
-    if(-not $Task -or $Task.Path -cne $script:Path -or -not $Task.Enabled){return $false}
+function Test-CafeStarterScheduledTask($Task,[string]$Owner,[string]$ExpectedExe,[switch]$AllowDisabled){
+    if(-not $Task -or $Task.Path -cne $script:Path -or (-not $AllowDisabled -and -not $Task.Enabled)){return $false}
     $d=$Task.Definition
     if(-not $d -or $d.Principal.UserId -cne $Owner -or [int]$d.Principal.LogonType -ne 3 -or
        [int]$d.Principal.RunLevel -ne 0 -or [int]$d.Settings.MultipleInstances -ne 2 -or
-       [int]$d.Settings.RestartCount -ne 0 -or -not $d.Settings.Enabled -or $d.Actions.Count -ne 1 -or $d.Triggers.Count -ne 1){return $false}
+       [int]$d.Settings.RestartCount -ne 0 -or (-not $AllowDisabled -and -not $d.Settings.Enabled) -or $d.Actions.Count -ne 1 -or $d.Triggers.Count -ne 1){return $false}
     $a=$d.Actions.Item(1)
     $t=$d.Triggers.Item(1)
     return ([int]$a.Type -eq 0 -and $a.Path -ine '' -and $a.Path -ieq $ExpectedExe -and
@@ -99,5 +99,31 @@ function Register-CafeManagedStarterSignIn($Enrollment,$Slot,[IO.FileStream]$Ver
         }
         return Invoke-CafeStarterScheduledCreateOnce $FreshActivation $read $create $verify
     }catch{return 'Unavailable'}
+}
+function Invoke-CafeStarterScheduledRetire([scriptblock]$Authorized,[scriptblock]$Read,[scriptblock]$Disable,[scriptblock]$Delete,[scriptblock]$Matches,[bool]$Remove){
+    try{
+        if(-not (& $Authorized)){return 'NotAuthorized'}
+        $task=& $Read
+        if(-not $task){return 'AlreadyAbsent'}
+        if(-not (& $Matches $task)){return 'ForeignTaskUntouched'}
+        if($task.Enabled){
+            if(-not (& $Authorized)){return 'NotAuthorized'}
+            try{$null=& $Disable $task}catch{return 'OutcomeUnknown'}
+        }
+        $task=& $Read
+        if(-not $task){return 'AlreadyAbsent'}
+        if(-not (& $Matches $task) -or $task.Enabled){return 'OutcomeUnknown'}
+        if(-not $Remove){return 'DisabledExact'}
+        # Do not stop a running task. The owner retirement coordinator must
+        # hold the receiver-loop fence and independently prove its process exit.
+        if([int]$task.State -eq 4){return 'DeferredRunning'}
+        if(-not (& $Authorized)){return 'NotAuthorized'}
+        $before=& $Read
+        if(-not $before){return 'AlreadyAbsent'}
+        if(-not (& $Matches $before) -or $before.Enabled -or [int]$before.State -eq 4){return 'OutcomeUnknown'}
+        try{$null=& $Delete $before}catch{return 'OutcomeUnknown'}
+        if(& $Read){return 'OutcomeUnknown'}
+        return 'RemovedExact'
+    }catch{return 'OutcomeUnknown'}
 }
 Export-ModuleMember -Function @()
