@@ -84,7 +84,7 @@ try{
     $same=[Text.UTF8Encoding]::new($false).GetBytes(([IO.File]::ReadAllText((Join-Path $PSScriptRoot 'CafeControlCenter.ps1'))).Replace(([string][char]13+[char]10),[string][char]10))
     $h=& $m {param($b) Get-CenterInstallDigest $b} $same
     Check ($h -ceq $originalPin) 'Trusted installer pin differs from exact build companion.'
-    'PASS: native disposable install, actual offline shortcut and tamper rejection, idempotence, fixed proof pin, no Home components.'
+    if([Environment]::UserInteractive -and $env:CAFE_CONTROL_CENTER_HEADLESS_FIXTURE -cne '1' -and [Diagnostics.Process]::GetCurrentProcess().SessionId -ne 0){'PASS: native disposable install, actual offline shortcut and tamper rejection, idempotence, fixed proof pin, no Home components.'}else{'PASS: headless native disposable install, versioned shortcut selection/rollback, idempotence, fixed proof pin, no Home components; actual GUI launch intentionally skipped.'}
 }finally{
     $item=Get-Item -LiteralPath $root -ErrorAction SilentlyContinue
     if($item -and $item.Name -ceq $name -and $item.Parent.FullName.TrimEnd('\') -ieq $base -and ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) -eq 0){
