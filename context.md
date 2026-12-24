@@ -150,7 +150,7 @@ Main project files:
 - `profiles/<ProfileName>.json` and `graphics/<ProfileName>.json` — retained profile/graphics files in this repository; the running launcher reads current cloud data from the backend API or its verified public mirror.
 - `graphics/ApplyGraphics.ps1` — validated CS2 video settings editor and backup/replace logic.
 - `tools/Test-*.ps1` — Windows PowerShell 5.1 tests, mostly fixture or mock based.
-- `tools/Publish-WebActionPackage.ps1` — validates the current launcher release and pinned graphics module, shows the backend version and hashes, prompts for upload confirmation, securely prompts for the publisher token if it is not already in the environment, and calls the sibling backend's verified immutable release publisher. Use `-PreflightOnly` to check without uploading.
+- `tools/Publish-WebActionPackage.ps1` — requires the exact independently approved clean source commit, launcher SHA-256, graphics Git blob and SHA-256, checks the launcher's graphics pin and compiles an inert checker from the exact approved Web Runner source for all seven named actions. Use `-OfflinePreflightOnly` for no network or token, or `-PreflightOnly` to read only the current backend manifest without upload. Actual publishing additionally requires an exact clean approved backend publisher source, the fixed backend origin, explicit PUBLISH confirmation and existing separate publisher token. Redirects are refused. This does not update the Web Runner binary, Latest, Core/Home artifacts or Drive.
 - `.github/workflows/cafe-syntax.yml` — Windows PowerShell validation in CI.
 
 ## Feature map
