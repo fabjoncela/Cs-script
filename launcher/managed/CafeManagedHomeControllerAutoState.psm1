@@ -173,5 +173,51 @@ function Claim-CafeControllerAutoIntentAfterExit([string]$Root,[IO.FileStream]$L
     if($ok -isnot [bool] -or -not $ok){throw 'Exact maintenance acknowledgment and original exits not verified.'}
     Claim-CafeControllerAutoIntent $Root $Lock $Parked $NowTicks
 }
+# Under the existing real rebind handoff lock, re-authenticate the single
+# claim immediately before staging. No caller-provided Boolean may replace
+# owner/pair, exact observed route, current installed selection or proof.
+function Test-CafeControllerAutoClaimForStage([string]$Root,[IO.FileStream]$Lock,[string]$Id,
+    [string]$Owner,[string]$Pair,[string]$PreviousSha,[string]$ObservedRoute,[string]$CandidateVersion,
+    [string]$CandidateSource,[string]$CandidateSha){
+    try{
+        Assert-CafeControllerStateLock $Root $Lock
+        if($Id -cnotmatch '\A[a-f0-9]{32}\z'){return $false}
+        $claim=Read-CafeControllerAutoRecord $Root (Get-CafeControllerClaimPath $Root) 'Intent'
+        $state=Read-CafeControllerAutoSelection $Root $Lock
+        $ackPath=Join-Path $Root ('github-home-controller-ack-'+$Id+'.v1')
+        $ack=Read-CafeControllerAutoRecord $Root $ackPath 'MaintenanceAck'
+        $now=[DateTime]::UtcNow.Ticks
+        if($claim.Schema -ne 1 -or $claim.Status -cne 'LocalHandoffPlanOnly' -or
+           $claim.Id -cne $Id -or $claim.Owner -cne $Owner -or $claim.Pair -cne $Pair -or
+           $claim.CurrentSha -cne $PreviousSha -or $claim.CandidateVersion -cne $CandidateVersion -or
+           $claim.CandidateSource -cne $CandidateSource -or $claim.CandidateSha -cne $CandidateSha -or
+           $claim.Issued -gt $now -or $claim.Issued -lt ($now-[TimeSpan]::FromMinutes(5).Ticks) -or
+           $state.Owner -cne $Owner -or $state.Pair -cne $Pair -or $state.Digest -cne $PreviousSha -or
+           $state.Version -cne $claim.CurrentVersion -or $state.SourceSha -cne $claim.CurrentSource -or
+           $state.High -cne $CandidateVersion -or -not $state.Pending -or $state.Pending.Id -cne $Id -or
+           $state.Pending.Source -cne $CandidateSource -or $state.Pending.Digest -cne $CandidateSha -or
+           $ack.Schema -ne 1 -or $ack.Id -cne $Id -or $ack.Owner -cne $Owner -or $ack.Pair -cne $Pair -or
+           $ack.Controller -cne $PreviousSha -or $ack.Candidate -cne $CandidateSha -or
+           $ack.Reason -cne 'ControllerMaintenance' -or $ack.Accepted -lt $claim.Issued -or $ack.Accepted -gt $now){return $false}
+        $routeDigest=& $script:Core {param($r) Get-CafeManagedSHA ([Text.Encoding]::UTF8.GetBytes($r))} $ObservedRoute
+        $selectionPath=Join-Path $Root 'github-home-update-state.v1'
+        $selectionDigest=& $script:Core {param($p) Get-CafeManagedSHA (Read-CafeManagedBytes $p 64KB)} $selectionPath
+        return ($routeDigest -ceq $claim.Route -and $selectionDigest -ceq $claim.Selection)
+    }catch{return $false}
+}
+function Use-CafeControllerAutoClaimForStage([string]$Root,[IO.FileStream]$Lock,[string]$Id,
+    [string]$Owner,[string]$Pair,[string]$PreviousSha,[string]$ObservedRoute,[string]$CandidateVersion,
+    [string]$CandidateSource,[string]$CandidateSha){
+    try{
+        if(-not(Test-CafeControllerAutoClaimForStage $Root $Lock $Id $Owner $Pair $PreviousSha $ObservedRoute $CandidateVersion $CandidateSource $CandidateSha)){return $false}
+        $path=Join-Path $Root ('github-home-controller-stage-used-'+$Id+'.v1')
+        $record=[ordered]@{Schema=1;Id=$Id;Owner=$Owner;Pair=$Pair;Previous=$PreviousSha;Candidate=$CandidateSha;Started=[DateTime]::UtcNow.Ticks}
+        # Claim already consumed; stage itself is also one-shot under the
+        # actual rebind lock. An exception after this marker is recovery, not
+        # another automatic stage of the same candidate.
+        Publish-CafeControllerAutoRecord $Root $path 'StageUsed' $record
+        return $true
+    }catch{return $false}
+}
 # No public exported commands; native host integration is a distinct gate.
 Export-ModuleMember -Function @()

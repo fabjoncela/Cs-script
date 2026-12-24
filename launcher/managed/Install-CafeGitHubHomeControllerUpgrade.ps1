@@ -15,10 +15,12 @@ param(
     [string]$IndependentVerifierSha256,
     [string]$IndependentRootSha256,
     [switch]$UseLocalMaintenanceConsent,
+    [ValidatePattern('\A[a-f0-9]{32}\z')][string]$AutomaticMaintenanceClaimId,
     [Parameter(Mandatory)][switch]$ExplicitConsent
 )
 Set-StrictMode -Version Latest
 $ErrorActionPreference='Stop'
+if($AutomaticMaintenanceClaimId -and ($Operation -cne 'StageAndCheck' -or -not $UseLocalMaintenanceConsent)){return 'NotAuthorized'}
 if(-not $ExplicitConsent -or $env:CAFE_LAUNCHER_TEST_MODE -ceq '1' -or -not [Environment]::UserInteractive){return 'NotAuthorized'}
 if($Operation -ceq 'StageAndCheck' -and -not $UseLocalMaintenanceConsent -and [Console]::IsInputRedirected){return 'NotAuthorized'}
 $approval=if($Operation -ceq 'StageAndCheck'){'Stage verified controller, test startup, and restore previous if trial exits unconfirmed'}else{$Operation}
@@ -54,8 +56,9 @@ Import-Module (Join-Path $PSScriptRoot '../../home-remote/managed/CafeManagedGit
 $argsForRebind=@{Operation=$Operation;PairedUserSid=$PairedUserSid;BaselineVersion=$BaselineVersion;BaselineSource=$BaselineSource
     PreviousControllerSha256=$PreviousControllerSha256;ApprovedLegacyArgumentsSha256=$ApprovedLegacyArgumentsSha256}
 if($proof){
-    $argsForRebind.VerifiedController=@{Status=$proof.Status;ControllerSha256=$proof.ControllerSha256;ImageBytes=[byte[]]$proof.ImageBytes;MaintenanceV2=$proof.MaintenanceV2}
+    $argsForRebind.VerifiedController=@{Status=$proof.Status;ControllerSha256=$proof.ControllerSha256;ImageBytes=[byte[]]$proof.ImageBytes;MaintenanceV2=$proof.MaintenanceV2;Version=$proof.Version;SourceSha=$proof.SourceSha}
 }
+if($AutomaticMaintenanceClaimId){$argsForRebind.AutomaticMaintenanceClaimId=$AutomaticMaintenanceClaimId}
 if($Operation -cne 'StageAndCheck'){
     return Invoke-CafePublishedHomeControllerRebind @argsForRebind -ExplicitConsent -Confirm:$false
 }
@@ -73,6 +76,10 @@ try {
     Import-Module CimCmdlets -ErrorAction Stop
 } finally { $ConfirmPreference=$priorConfirmPreference }
 $root=Join-Path ([Environment]::GetFolderPath([Environment+SpecialFolder]::LocalApplicationData)) 'CafeLauncher\Managed'
+$claimPath=Join-Path $root 'github-home-controller-claim.v1'
+# Manual maintenance must not race an already protected automatic claim.
+# Never silently restart an agent that was parked by a different operation.
+if((Test-Path -LiteralPath $claimPath) -and -not $AutomaticMaintenanceClaimId){return 'AutomaticMaintenancePending'}
 $entry=Join-Path $root 'entry\CafeManagedUpdateHost.exe'
 $review=Join-Path $root 'github-home-controller-rebind.v2'
 $archive=Join-Path $root ('github-home-controller-rebind-history-'+$proof.ControllerSha256+'.v2')
@@ -103,6 +110,11 @@ try{
 }catch{return 'ControllerMaintenanceSnapshotUnavailable'}
 $pendingBarrier=Join-Path $root 'github-home-handoff.pending'
 $canRestartUnchanged={
+    # Until the native automatic adapter can re-authenticate unchanged
+    # claim/route/pair after a deferral, fail closed rather than restart an
+    # owner-stopped agent. Exact successful Stage and normal Restore still
+    # use the existing verified transaction.
+    if($AutomaticMaintenanceClaimId){return $false}
     try{
         if((Test-Path -LiteralPath $review) -or (Test-Path -LiteralPath $pendingBarrier) -or
            (Get-Process -Name cs2,CafeManagedUpdateHost -ErrorAction SilentlyContinue)){return $false}
@@ -175,6 +187,7 @@ $observe={
 $restore={
     $argsForRebind.Operation='Restore'
     $null=$argsForRebind.Remove('VerifiedController')
+    $null=$argsForRebind.Remove('AutomaticMaintenanceClaimId')
     & $rebind @argsForRebind -ExplicitConsent -Confirm:$false
 }.GetNewClosure()
 Invoke-CafeControllerMaintenanceTransaction -Stage $stage -Observe $observe -Start $start -Restore $restore -CanRestartUnchanged $canRestartUnchanged

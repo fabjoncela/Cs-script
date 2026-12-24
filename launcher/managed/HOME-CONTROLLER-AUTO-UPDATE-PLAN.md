@@ -265,3 +265,63 @@ No code currently opens the helper's activation path: it deliberately
 returns 78. Do not claim real end-to-end scheduler success or rollout. No
 live consent, task, release channel, pairing, controller or agent is
 modified by these source increments.
+
+## Phase 5: exact native parent/child and guarded StageAndCheck adapter
+
+A private Windows witness reconstructs the actual existing process pair
+while both are alive: exact current fixed installed native path, system
+Windows PowerShell child path, actual OS handles, exact start ticks,
+session ID, same authenticated Windows owner SID for both, real CIM parent
+relationship and exact current executable bytes held read-only. It refuses
+PID reuse, altered start/session/owner/path, missing/uncertain process
+or image replacement. The actual disposable native test compiled an
+inert native parent in a unique temp root, spawned the fixed system
+PowerShell inert child, verified real parent and owner/session/start
+observations, verified held image and observed both natural exits. No real
+task, dashboard or running Cafe process is involved.
+
+The existing combined StageAndCheck source now recognizes an optional
+exact claimed maintenance ID only with its existing standing local
+maintenance consent. Standalone Stage/Restore via that adapter are
+rejected before touching installation. In the existing real rebind
+handoff/activity locks, before staging or starting any candidate, the
+automatic path authenticates the pending DPAPI claim and separate
+maintenance ACK, exact owner/pair/current/candidate identity/version/source,
+attempted high water, fresh validity and exact observed route digest and
+sealed selected runtime byte digest. Existing Starter preservation check
+remains authoritative. Manual Stage is rejected if another automatic claim
+is pending. The automatic stage itself consumes an additional create-only
+protected StageUsed marker under lock to prevent retries after exceptions,
+and standing consent is checked again after retained runtime proof. It
+cannot authorize an arbitrary version, pair, route or command and does
+not alter manual exact restoration. The automatic unchanged-restart branch
+is deliberately refused while exact re-authentication after an automatic
+deferral is missing; do not restart a possibly user-stopped agent.
+
+The disposable DPAPI test verifies all changed claim coordinates/refused
+selected bytes, and rejects reuse of the same exact stage marker.
+Separate adapter tests prove standalone Stage/Restore and missing local
+consent are refused before current installed state or task access. Existing
+controller StageAndCheck transaction and sign-in/native host tests
+continue to pass. The closed native controller resource build now includes
+exactly the three private auto-state/plan/witness modules with fixed import
+relocations and explicit count; normal attested source resource count is
+43 scripts plus one known maintenance marker, still digest/size checked.
+
+This phase supplies the protected Stage guard in actual maintenance source,
+not a complete automatic execution route. The distinct helper still denies
+activation until it can independently authenticate the current helper
+binding, actual prepared ACK and boot/process/task witness, invoke an
+embedded exact StageAndCheck dependency closure without arbitrary files,
+and safely release held current image/lock only after all checks are
+complete (the existing Stage reauthenticates everything). No scheduler
+guard is bypassed. A crucial finalization constraint: a confirmed live
+controller retains the handoff lock for its entire tray lifetime, so the
+one-shot helper cannot reacquire it immediately after successful
+StageAndCheck to commit the controller receipt. That finalization must be
+part of the candidate's authenticated fresh check-in callback under the
+held lock, with explicit crash recovery for archive/receipt ordering.
+Restoration needs the same authenticated old-controller confirmation path
+preserving attempted high-water. Do not use a second lock or mutate behind
+the running controller. This confirmation/recovery integration and the
+verified current-helper enrollment/publication remain outstanding.

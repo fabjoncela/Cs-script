@@ -31,9 +31,13 @@ $releaseDependencies = @{
     'CafeManagedGitHubRuntimeAttestation.psm1' = $true
     'CafeManagedGitHubReleaseLocator.psm1' = $true
     'CafeManagedInstallerAttestation.psm1' = $true
+    'CafeManagedHomeControllerAutoState.psm1' = $true
+    'CafeManagedHomeControllerAutoUpdatePlan.psm1' = $true
 }
 $importRelocations = @{
-    'CafeManagedGitHubHomeSignIn.psm1' = '../../launcher/managed/CafeManagedGitHubRuntimeAttestation.psm1'
+    'CafeManagedGitHubHomeSignIn.psm1' = @('../../launcher/managed/CafeManagedGitHubRuntimeAttestation.psm1','../../launcher/managed/CafeManagedHomeControllerAutoState.psm1')
+    'CafeManagedHomeControllerAutoState.psm1' = @('../../home-remote/managed/CafeManagedCore.psm1','../../home-remote/managed/native/CafeHomeControllerMaintenanceWitness.psm1')
+    'CafeManagedHomeControllerAutoUpdatePlan.psm1' = '../../home-remote/managed/CafeManagedCore.psm1'
     'CafeManagedGitHubRuntimeAttestation.psm1' = '../../home-remote/managed/CafeManagedCore.psm1'
     'CafeManagedGitHubReleaseLocator.psm1' = '../../home-remote/managed/CafeManagedCore.psm1'
     'CafeManagedGitHubStarterFirstEnrollment.psm1' = '../../launcher/managed/CafeManagedGitHubRuntimeAttestation.psm1'
@@ -44,6 +48,7 @@ if (-not $Fixture) {
     $releaseSource = Join-Path $managed '../../launcher/managed'
     $dependencyNames += @('CafeManagedGitHubHomeSignIn.psm1','CafeManagedGitHubHomeUpdateState.psm1','CafeManagedGitHubRuntimeAttestation.psm1',
         'CafeManagedGitHubReleaseLocator.psm1','CafeManagedInstallerAttestation.psm1',
+        'CafeManagedHomeControllerAutoState.psm1','CafeManagedHomeControllerAutoUpdatePlan.psm1','CafeHomeControllerMaintenanceWitness.psm1',
         'CafeManagedGitHubStarterQuitLifecycle.psm1','CafeManagedGitHubStarterHeartbeat.psm1','CafeHomeStarterNative.psm1',
         'CafeManagedGitHubStarterReviewState.psm1','CafeManagedGitHubStarterControllerTrial.psm1','CafeManagedGitHubStarterNativeProbe.psm1',
         'CafeManagedGitHubStarterFirstEnrollment.psm1','CafeManagedGitHubStarterActivation.psm1','CafeManagedGitHubStarterServeEnrollment.psm1',
@@ -81,6 +86,7 @@ try {
     $null = $declarations.Add('internal static readonly string[][] Files = new string[][] {')
     foreach ($name in (@($entry) + @($dependencyNames))) {
         $fixedSource = if (-not $Fixture -and $releaseDependencies.ContainsKey($name)) { $releaseSource } else { $source }
+        if(-not $Fixture -and $name -ceq 'CafeHomeControllerMaintenanceWitness.psm1'){$fixedSource=$PSScriptRoot}
         if(-not $Fixture -and $name -cin @('CafeHomeStarterNative.psm1','CafeHomeStartBrokerEnrollment.psm1')){$fixedSource=Join-Path $managed '../start-broker-review'}
         $item = Get-Item -LiteralPath (Join-Path $fixedSource $name)
         if ($item -isnot [IO.FileInfo] -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) -or
@@ -98,14 +104,18 @@ try {
             [IO.File]::WriteAllText($snapshot,$original,[Text.UTF8Encoding]::new($false))
         }
         if (-not $Fixture -and $importRelocations.ContainsKey($name)) {
-            $relativeImport = $importRelocations[$name]
-            $relativeLiteral = "'" + $relativeImport + "'"
             $original = [IO.File]::ReadAllText($snapshot)
-            if ([regex]::Matches($original,[regex]::Escape($relativeLiteral)).Count -ne 1) {
-                throw "Expected one reviewed proof dependency in $name."
+            foreach($relativeImport in @($importRelocations[$name])){
+                $relativeLiteral = "'" + $relativeImport + "'"
+                $expectedCount=if($name -ceq 'CafeManagedHomeControllerAutoState.psm1' -and
+                    $relativeImport -ceq '../../home-remote/managed/native/CafeHomeControllerMaintenanceWitness.psm1'){2}else{1}
+                if ([regex]::Matches($original,[regex]::Escape($relativeLiteral)).Count -ne $expectedCount) {
+                    throw "Unexpected reviewed proof dependency count in $name."
+                }
+                $flatLiteral = "'" + [IO.Path]::GetFileName($relativeImport) + "'"
+                $original=$original.Replace($relativeLiteral,$flatLiteral)
             }
-            $flatLiteral = "'" + [IO.Path]::GetFileName($relativeImport) + "'"
-            [IO.File]::WriteAllText($snapshot,$original.Replace($relativeLiteral,$flatLiteral),[Text.UTF8Encoding]::new($false))
+            [IO.File]::WriteAllText($snapshot,$original,[Text.UTF8Encoding]::new($false))
         }
         $size = ([IO.FileInfo]::new($snapshot)).Length
         $total += $size

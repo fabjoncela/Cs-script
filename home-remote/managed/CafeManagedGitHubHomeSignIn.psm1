@@ -3209,7 +3209,9 @@ function Invoke-CafePublishedHomeControllerRebind {
         [Parameter(Mandatory)][ValidatePattern('\A[a-f0-9]{64}\z')][string]$ApprovedLegacyArgumentsSha256,
         [Parameter(Mandatory)][string]$BaselineVersion,
         [Parameter(Mandatory)][ValidatePattern('\A[a-f0-9]{40}\z')][string]$BaselineSource,
-        [hashtable]$VerifiedController, [Parameter(Mandatory)][switch]$ExplicitConsent
+        [hashtable]$VerifiedController,
+        [ValidatePattern('\A[a-f0-9]{32}\z')][string]$AutomaticMaintenanceClaimId,
+        [Parameter(Mandatory)][switch]$ExplicitConsent
     )
     if(-not $ExplicitConsent -or $env:CAFE_LAUNCHER_TEST_MODE -ceq '1' -or
        -not (Test-CafeHomeHandoffOwner $PairedUserSid)){return 'NotAuthorized'}
@@ -3292,6 +3294,27 @@ function Invoke-CafePublishedHomeControllerRebind {
         Write-CafeHomeControllerMaintenanceDiagnostic $context $Operation $step 'Prepared'
         $selectedVersion=if($plan.Selection){$plan.Selection.ActiveVersion}else{$record.version}
         $selectedSource=if($plan.Selection){$plan.Selection.ActiveSource}else{$record.source}
+        # Existing task/physical session, Starter preservation, exact
+        # current retained runtime and pair guards remain authoritative.
+        # If an automatic claim exists, the independently verified helper
+        # must pass its exact protected ID; no ordinary Stage may consume it.
+        $step='AutomaticClaim'
+        $claimPath=Join-Path $context.Root 'github-home-controller-claim.v1'
+        & $script:Core {param($p) Assert-CafeManagedPath $p -MayBeMissing} $claimPath
+        if([IO.File]::Exists($claimPath) -or $AutomaticMaintenanceClaimId){
+            if(-not $AutomaticMaintenanceClaimId -or $record.schema -ne 3 -or -not $plan.Selection){
+                return 'AutomaticMaintenancePending'
+            }
+            if(-not (Test-CafeLocalControllerConsentReceipt $context $PairedUserSid $plan.PairDigest)){
+                return 'LocalMaintenanceConsentRequired'
+            }
+            $auto=Import-Module (Join-Path $PSScriptRoot '../../launcher/managed/CafeManagedHomeControllerAutoState.psm1') -DisableNameChecking -PassThru
+            $allowed=& $auto {
+                param($r,$l,$id,$o,$pair,$previous,$route,$candidate)
+                Use-CafeControllerAutoClaimForStage $r $l $id $o $pair $previous $route $candidate.Version $candidate.SourceSha $candidate.ControllerSha256
+            } $context.Root $handoff $AutomaticMaintenanceClaimId $PairedUserSid $plan.PairDigest $PreviousControllerSha256 $observed $VerifiedController
+            if($allowed -isnot [bool] -or -not $allowed){return 'AutomaticMaintenanceClaimRejected'}
+        }
         $step='RetainedRuntime'
         $trust=@{Family='Home';Version=$selectedVersion;MinimumVersion=$record.minimumVersion;ApprovedSourceSha=$selectedSource
             VerifierPath=$record.verifierPath;TrustedRootPath=$record.rootPath;IndependentVerifierSha256=$record.verifier;IndependentRootSha256=$record.root}
@@ -3301,6 +3324,9 @@ function Invoke-CafePublishedHomeControllerRebind {
         }
         Write-CafeHomeControllerMaintenanceDiagnostic $context $Operation $step 'Verified'
         $step='StageFileSet'
+        if($AutomaticMaintenanceClaimId -and -not (Test-CafeLocalControllerConsentReceipt $context $PairedUserSid $plan.PairDigest)){
+            return 'LocalMaintenanceConsentRequired'
+        }
         $result=Invoke-CafeControllerRebindFileSet $context $plan $VerifiedController.ImageBytes $PreviousControllerSha256 $VerifiedController.ControllerSha256 $gate $observed
         Write-CafeHomeControllerMaintenanceDiagnostic $context $Operation $step $result
         if($gateStatus.Reason -cne 'Ready'){Write-CafeHomeControllerMaintenanceDiagnostic $context $Operation 'IdleGate' $gateStatus.Reason $gateStatus.Failure}

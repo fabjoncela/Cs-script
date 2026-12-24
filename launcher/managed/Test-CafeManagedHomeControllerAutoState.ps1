@@ -22,8 +22,13 @@ try{
         $initial=Initialize-CafeControllerAutoSelection $root $lock $boot $pair $image $proof {$true}
         if($initial.Version -cne '2026.12.24.13' -or $initial.High -cne $initial.Version){throw 'Wrong bootstrap floor.'}
         Assert-Denied {Initialize-CafeControllerAutoSelection $root $lock $boot $pair $image $proof {$true}}
+        $observedRoute='fixture-exact-native-route'
+        $selectionPath=Join-Path $root 'github-home-update-state.v1'
+        [IO.File]::WriteAllText($selectionPath,'fixture exact sealed runtime selection')
+        $routeDigest=& $script:Core {param($r) Get-CafeManagedSHA ([Text.Encoding]::UTF8.GetBytes($r))} $observedRoute
+        $selectionDigest=(Get-FileHash -LiteralPath $selectionPath).Hash.ToLowerInvariant()
         $plan=@{Status='LocalHandoffPlanOnly';Schema=1;Id=[guid]::NewGuid().ToString('N');Owner=$boot.owner;Pair=$pair;CurrentSha=$digest;
-            CurrentVersion=$initial.Version;CurrentHigh=$initial.High;CurrentSource=$initial.SourceSha;SessionId=[int]1;Route=('c'*64);Selection=('d'*64);
+            CurrentVersion=$initial.Version;CurrentHigh=$initial.High;CurrentSource=$initial.SourceSha;SessionId=[int]1;Route=$routeDigest;Selection=$selectionDigest;
             CandidateVersion='2026.12.24.14';CandidateSource=('e'*40);CandidateSha=('f'*64);Issued=[DateTime]::UtcNow.Ticks}
         New-CafeControllerAutoIntent $root $lock $plan
         Assert-Denied {New-CafeControllerAutoIntent $root $lock $plan}
@@ -45,6 +50,17 @@ try{
         $original.Process.HasExited=$true;$worker.Process.HasExited=$true
         $claimed=Claim-CafeControllerAutoIntentAfterExit $root $lock $park $original $worker ([DateTime]::UtcNow.Ticks)
         if($claimed.Id -cne $plan.Id){throw 'Wrong intent claimed.'}
+        $stageArgs=@{Root=$root;Lock=$lock;Id=$plan.Id;Owner=$plan.Owner;Pair=$pair;PreviousSha=$digest;ObservedRoute=$observedRoute;
+            CandidateVersion=$plan.CandidateVersion;CandidateSource=$plan.CandidateSource;CandidateSha=$plan.CandidateSha}
+        if(-not(Test-CafeControllerAutoClaimForStage @stageArgs)){throw 'Exact pending claim did not authorize guarded Stage.'}
+        foreach($change in @(@('ObservedRoute','changed'),@('Pair',('0'*64)),@('CandidateSha',('0'*64)),@('Owner','changed'))){
+            $wrong=$stageArgs.Clone();$wrong[$change[0]]=$change[1]
+            if(Test-CafeControllerAutoClaimForStage @wrong){throw ('Changed stage gate accepted: '+$change[0])}
+        }
+        [IO.File]::AppendAllText($selectionPath,'changed')
+        if(Test-CafeControllerAutoClaimForStage @stageArgs){throw 'Changed selected runtime accepted.'}
+        [IO.File]::WriteAllText($selectionPath,'fixture exact sealed runtime selection')
+        if(-not(Use-CafeControllerAutoClaimForStage @stageArgs) -or (Use-CafeControllerAutoClaimForStage @stageArgs)){throw 'Exact one-use Stage replay guard failed.'}
         Assert-Denied {Claim-CafeControllerAutoIntent $root $lock $park ([DateTime]::UtcNow.Ticks)}
         $pending=Read-CafeControllerAutoSelection $root $lock
         if($pending.High -cne $plan.CandidateVersion -or $pending.Pending.Id -cne $plan.Id){throw 'Pending floor not durable.'}
