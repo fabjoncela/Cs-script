@@ -59,4 +59,3 @@ jobs:
             ${{ runner.temp }}/CafeCoreEnrollment/companion-proof.jsonl
           if-no-files-found: error
           retention-days: 7
-

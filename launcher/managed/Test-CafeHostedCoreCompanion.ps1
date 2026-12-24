@@ -118,4 +118,3 @@ try{
  try{if($link.TargetPath -ine $entry -or $link.Arguments){throw 'Wrong shortcut.'}}finally{[void][Runtime.InteropServices.Marshal]::ReleaseComObject($link);[void][Runtime.InteropServices.Marshal]::ReleaseComObject($shell)}
  Write-Host 'PASS: exact companion No and Yes opened verified Core and created owned shortcut.'
 }catch{Write-Host ('FAIL: '+$phase);exit 1}
-

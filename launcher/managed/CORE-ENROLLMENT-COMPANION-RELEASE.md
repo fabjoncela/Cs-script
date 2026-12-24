@@ -47,4 +47,3 @@ Release receipt: **not yet built, tested in the hosted profile, or published.**
 Do not use a draft workflow artifact as enrollment authority. The new workflows
 operate only on the fixed .24.2 enrollment tag. A later companion version must
 review its pinned source and artifacts and use a new tag, not replace this one.
-

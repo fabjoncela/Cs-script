@@ -48,4 +48,3 @@ jobs:
           CAFE_REPO_IMMUTABILITY_CHECK_AT: ${{ needs.read-release-lock.outputs.checked-at }}
           APPROVED_CORE_ENROLLMENT: ${{ vars.CAFE_CORE_APPROVED_ENROLLMENT }}
         run: ./launcher/managed/Publish-CafeCoreEnrollmentCompanion.ps1
-
