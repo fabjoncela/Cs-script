@@ -6,7 +6,6 @@ on:
       - 'launcher/control-center/**'
       - 'launcher/managed/CafeManagedInstallerAttestation.psm1'
       - 'home-remote/managed/CafeManagedCore.psm1'
-  workflow_dispatch:
 permissions:
   contents: read
 jobs:
@@ -28,7 +27,8 @@ jobs:
   candidate:
     # This is build-only. No release, tag, production environment, installation
     # or activation is created. A reviewed independent publisher is future work.
-    if: github.event_name == 'workflow_dispatch' && github.repository == 'fabjoncela/Cs-script' && startsWith(github.ref, 'refs/tags/cafe-github-control-center-v')
+    # Disarmed until independent publisher and local enrollment are reviewed.
+    if: ${{ false }}
     needs: fixtures
     runs-on: windows-2025
     timeout-minutes: 10

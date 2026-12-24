@@ -4,7 +4,7 @@ This is a source-only foundation for deferred TODO #19, not an installed updater
 
 ## Independent proof family
 
-- Exact tag `cafe-github-control-center-vYYYY.MM.DD.N`, source commit and dedicated build-only `cafe-control-center-github-release-review.yml` on reviewed main. The workflow cannot publish a release and never attests PR builds.
+- Exact tag `cafe-github-control-center-vYYYY.MM.DD.N`, source commit and dedicated disabled build-only `cafe-control-center-github-release-review.yml` on reviewed main. The candidate job is explicitly disabled, without a dispatch trigger. The workflow cannot publish a release and never attests PR builds.
 - A future protected publisher must preserve the exact retained artifact, make it immutable and a prerelease (never replace Web Runner Latest), and retain exactly `CafeControlCenter.ps1` and `control-center-proof.jsonl`. No companion assets are added to Home/Core/Starter runtime releases. Current Home/Core-tagged companion proofs remain the original exact baseline trust only, not proof for a new independent tag.
 - `CafeControlCenterIndependentProof.psm1` bounds discovery to a fixed anonymous GitHub metadata route and 25 entries, exact family, strict immutable prerelease, two exact uploaded asset identities/length/digest/URLs, and tag/commit identity. It checks the independently pinned verifier/root and Windows Authenticode; holds exact companion and proof files while verifying the dedicated repository/workflow/issuer/source reference/digest, then reads those held bytes, validates canonical UTF-8/LF and parses without executing. Published verification also requires the exact reviewed source and immutable asset sizes/digests. Review results expose metadata only, not an execution token.
 
