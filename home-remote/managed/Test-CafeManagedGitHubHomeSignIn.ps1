@@ -157,12 +157,17 @@ try{
         function script:Test-CafeManagedCS2Idle { $true }
 
         [IO.File]::WriteAllText($agent,'fixture - not launched')
-        $script:FixtureContext=@{Root=$folder;File=(Join-Path $folder 'fake-route-record')}
+        $script:FixtureContext=@{Root=$folder;File=(Join-Path $folder 'fake-route-record');Entropy=[Text.Encoding]::UTF8.GetBytes('fixture-only first-switch policy')}
         function script:Get-CafeHomeSignInJournalContext {return $script:FixtureContext}
         function script:Test-CafeHomeHandoffOwner([string]$Sid){return $true}
         $script:NativeFixture.Reads=0
         $script:NativeFixture.Drift=$false
         function script:Connect-CafePublishedHomeSignIn {
+            [CmdletBinding(SupportsShouldProcess)]
+            param($PairedUserSid,$Version,$MinimumVersion,$ApprovedSourceSha,$VerifierPath,$TrustedRootPath,$IndependentVerifierSha256,$IndependentRootSha256,$ApprovedLegacyArgumentsSha256,$AuthenticatedControllerSha256,$IsIdleAndOwnsRoutes,$ReadPairedHealth,$CandidateProcessId,$CandidateStartUtcTicks,$SwitchRequestedUtcTicks,[switch]$ExplicitConsent)
+            # Real route command has no receipt-only automatic-update parameter.
+            # Advanced binding rejects unknown keys instead of ignoring them.
+            $script:FixtureRouteCalls++
             $expect=$script:NativePolicy
             Write-CafeHomeSignInJournal $script:FixtureContext ([ordered]@{
                 schema=1;owner=$expect.Owner;version=$expect.Version;controller=$expect.Controller;legacy=$expect.Legacy;
@@ -173,6 +178,7 @@ try{
         function script:Invoke-CafeGitHubHomeSignInRoute {return 'LegacyRouteVerified'}
         $handoff=$link.Clone()
         foreach($k in @('IsIdleAndOwnsRoutes','ReadPairedHealth','CandidateProcessId','CandidateStartUtcTicks','SwitchRequestedUtcTicks','ExplicitConsent','Confirm')){$handoff.Remove($k)}
+        $script:FixtureRouteCalls=0
         $script:FixturePreflight='PersistentTrayProtocolMissing'
         function script:Test-CafeGitHubHomeInstallerPreflight {return $script:FixturePreflight}
         $counts=@{Restored=0;Parks=0;AllowStop=$true}
@@ -182,16 +188,45 @@ try{
             StopCandidate={$counts.AllowStop}.GetNewClosure()
             RestoreLegacy={$counts.Restored++;return $true}.GetNewClosure()}
         try{
+            foreach($flag in @($false,$true)){
+                $withFlag=$handoff.Clone();$withFlag.AllowAutomaticHomeUpdates=$flag
+                $routeOnly=Get-CafeHomeFirstSwitchRoutePolicy $withFlag
+                if($routeOnly.Count -ne 10 -or $routeOnly.ContainsKey('AllowAutomaticHomeUpdates') -or $withFlag.AllowAutomaticHomeUpdates -ne $flag){throw 'Receipt-only bool leaked into task policy.'}
+                if((Invoke-CafePublishedHomeFirstSwitch -Policy $withFlag -Local $adapter -ExplicitConsent -Confirm:$false) -cne 'PersistentTrayProtocolMissing' -or $counts.Parks){throw 'Valid automatic update bool failed first-switch schema or parked legacy.'}
+            }
+            foreach($bad in @(@{AllowAutomaticHomeUpdates='True'},@{Unexpected=$true},@{AllowAutomaticHomeUpdates=1})){
+                $wrong=$handoff.Clone();foreach($key in $bad.Keys){$wrong[$key]=$bad[$key]}
+                $denied=$false;try{$null=Invoke-CafePublishedHomeFirstSwitch -Policy $wrong -Local $adapter -ExplicitConsent -Confirm:$false}catch{$denied=$true}
+                if(-not $denied -or $counts.Parks){throw 'Invalid first-switch policy was not rejected before parking.'}
+            }
             if((Invoke-CafePublishedHomeFirstSwitch -Policy $handoff -Local $adapter -ExplicitConsent -Confirm:$false) -cne 'PersistentTrayProtocolMissing' -or
                $counts.Parks -ne 0 -or [IO.File]::Exists((Join-Path $folder 'github-home-handoff.pending'))){
                 throw 'Rejected installer preflight interrupted the existing Home Agent.'
             }
             $script:FixturePreflight='PreflightVerified'
-            if((Invoke-CafePublishedHomeFirstSwitch -Policy $handoff -Local $adapter -ExplicitConsent -Confirm:$false) -cne 'LegacyRestored' -or $counts.Restored -ne 1 -or [IO.File]::Exists($script:FixtureContext.File)){
+            $handoff.AllowAutomaticHomeUpdates=$true
+            if((Invoke-CafePublishedHomeFirstSwitch -Policy $handoff -Local $adapter -ExplicitConsent -Confirm:$false) -cne 'LegacyRestored' -or $counts.Restored -ne 1 -or $script:FixtureRouteCalls -ne 1 -or [IO.File]::Exists($script:FixtureContext.File)){
                 throw 'Verified rollback did not restart the old agent and clear the recovery record.'
             }
+            # Exercise the actual held-probe branch used by the public first
+            # switch operator. Only the candidate process/transport is inert.
+            function script:Invoke-CafeVerifiedHomeCheckInProbe {
+                param($HomeTrust,$PairedUserSid,$ConfirmExclusiveHandoff,$WhileCheckedIn,[switch]$ExplicitConsent,[switch]$Confirm)
+                if($HomeTrust.ContainsKey('AllowAutomaticHomeUpdates')){throw 'Receipt consent leaked into runtime proof parameters.'}
+                $p=[Diagnostics.Process]::GetCurrentProcess()
+                try{
+                    $held=[pscustomobject]@{Version=$HomeTrust.Version;SourceSha=$HomeTrust.ApprovedSourceSha}
+                    $pulse=@{ProcessId=$p.Id;ProcessStartedUtcTicks=$p.StartTime.ToUniversalTime().Ticks}
+                    $null=& $WhileCheckedIn $held $pulse $p
+                    return 'ProbeRejected'
+                }finally{$p.Dispose()}
+            }
+            $heldAdapter=@{IsIdleAndOwnsRoutes=$adapter.IsIdleAndOwnsRoutes;CaptureLegacy=$adapter.CaptureLegacy;ParkLegacy=$adapter.ParkLegacy;RestoreLegacy=$adapter.RestoreLegacy}
+            $heldResult=Invoke-CafePublishedHomeFirstSwitch -Policy $handoff -Local $heldAdapter -UseHeldCheckIn -ExplicitConsent -Confirm:$false
+            if($heldResult -cne 'LegacyRestored' -or
+               $counts.Restored -ne 2 -or $script:FixtureRouteCalls -ne 2 -or [IO.File]::Exists($script:FixtureContext.File)){throw ('Held-probe route: '+$heldResult+' restored='+$counts.Restored+' route='+$script:FixtureRouteCalls)}
             $counts.AllowStop=$false
-            if((Invoke-CafePublishedHomeFirstSwitch -Policy $handoff -Local $adapter -ExplicitConsent -Confirm:$false) -cne 'RecoveryRequired' -or $counts.Restored -ne 1){
+            if((Invoke-CafePublishedHomeFirstSwitch -Policy $handoff -Local $adapter -ExplicitConsent -Confirm:$false) -cne 'RecoveryRequired' -or $counts.Restored -ne 2){
                 throw 'Uncertain candidate exit started the old agent.'
             }
             if((Invoke-CafePublishedHomeFirstSwitch -Policy $handoff -Local $adapter -ExplicitConsent -Confirm:$false) -cne 'ExistingHandoffNeedsReview'){
@@ -246,6 +281,16 @@ try{
             try{Write-CafeGitHubHomeBootReceipt $context $approve $slot}catch{$rejected=$true}
             if(-not $rejected){throw 'Existing Home boot receipt was overwritten.'}
         }finally{[IO.File]::Delete($boot)}
+
+        foreach($flag in @($false,$true)){
+            $withFlag=$approve.Clone();$withFlag.AllowAutomaticHomeUpdates=$flag
+            try{
+                Write-CafeGitHubHomeBootReceipt $context $withFlag $slot
+                $saved=Read-CafeGitHubHomeBootReceipt $context $policy.Owner $policy.Controller
+                if($flag){if($saved.schema -ne 3 -or -not $saved.autoUpdates){throw 'Explicit automatic-update opt-in not retained.'}}
+                elseif($saved.schema -ne 2 -or $saved.Contains('autoUpdates')){throw 'False automatic-update consent enabled updates.'}
+            }finally{[IO.File]::Delete($boot)}
+        }
 
         $rebindContext=$context.Clone()
         $rebindContext.File=Join-Path $folder 'controller-rebind-test.v1'
