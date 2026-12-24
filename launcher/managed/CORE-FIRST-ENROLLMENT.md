@@ -12,9 +12,49 @@ project channel, ask the owner for a separately confirmed copy or hashes before
 running the commands below. The expected hashes are independent of the setup
 archive. Do not execute source or trust files supplied by that archive.
 
-After the [exact .24.2 Runtime](https://github.com/fabjoncela/Cs-script/releases/tag/cafe-github-core-v2026.12.24.2) and
-[exact .24.2 Setup](https://github.com/fabjoncela/Cs-script/releases/tag/cafe-github-core-setup-v2026.12.24.2)
-are published, close Cafe and CS2, open **Windows PowerShell** normally (not as
+## Switch from portable Cafe
+
+**Settings > Switch to Managed Cafe** opens this handoff. No PowerShell paste
+is required for the published companion.
+
+1. Obtain the owner-approved [Setup-Managed-Cafe.cmd](https://github.com/fabjoncela/Cs-script/releases/download/cafe-github-core-enrollment-v2026.12.24.2/Setup-Managed-Cafe.cmd)
+   from the [immutable regular Cafe 2026.12.24.2 enrollment release](https://github.com/fabjoncela/Cs-script/releases/tag/cafe-github-core-enrollment-v2026.12.24.2).
+   The owner must deliver the approved file or its independently confirmed
+   SHA-256 through a trusted project channel. A generic old BAT update,
+   this mutable guide alone, or a hash supplied only by the downloaded file
+   does not authorize enrollment.
+2. Close old Cafe and CS2. Double-click the independently verified companion
+   in your normal Windows account (not as administrator). Choose **Yes** once
+   in **Switch to Managed Cafe**. Do not bypass Windows security warnings or
+   change execution policy.
+3. The companion verifies the exact published Core setup and runtime using
+   GitHub proof, installs the official per-account managed copy, creates
+   the Desktop Cafe shortcut, and opens the verified copy. If it cannot
+   verify or install, it leaves the original BAT usable. It cannot enroll
+   Home, create background update tasks, or overwrite an unrelated shortcut.
+   Open the Desktop Cafe shortcut on subsequent launches. Updated portable
+   BATs redirect to the protected managed copy after enrollment.
+
+The separately approved companion SHA-256 is
+`6b4b21a8ebb571d2cd684151c5f8988f4cc10c4ab6a0463c87571544e4f5147e`
+(18,156 bytes). Its [GitHub provenance bundle](https://github.com/fabjoncela/Cs-script/releases/download/cafe-github-core-enrollment-v2026.12.24.2/companion-proof.jsonl)
+SHA-256 is `72a71e3c2fbcaae92ba1ee882e19aadff2742cc7a4721b599020934789c5e6be`
+(12,129 bytes). The immutable release points to approved source
+`1661781fde207ddc0ca46a4fa1a742e08645dfc4`. In the
+[hosted Windows standard-user smoke](https://github.com/fabjoncela/Cs-script/actions/runs/51644277154),
+No made no changes and Yes created the owned shortcut and opened the real
+verified Core UI; no Home task was installed. Both exact public assets were
+subsequently downloaded anonymously and their provenance verified again with
+the independently pinned verifier and trusted root. See
+[the release receipt](CORE-ENROLLMENT-COMPANION-RELEASE.md). This does not prove
+every physical Cafe PC is enrolled; each account uses the one-time setup.
+
+## Alternate operator enrollment (PowerShell)
+
+For an independently authenticated operator who prefers the manual verification
+route, both the [exact .24.2 Runtime](https://github.com/fabjoncela/Cs-script/releases/tag/cafe-github-core-v2026.12.24.2)
+and [exact .24.2 Setup](https://github.com/fabjoncela/Cs-script/releases/tag/cafe-github-core-setup-v2026.12.24.2)
+are published. Close Cafe and CS2, open Windows PowerShell normally (not as
 administrator), then paste this block. It stops on a download, hash or build
 proof failure; the final installation still asks for consent. Do not bypass a
 Windows security warning or change execution policy.
@@ -72,30 +112,6 @@ the old ProDesk signing step for this route; it does not turn the setup into
 an Authenticode-signed Windows executable. The trust pair comes from the exact
 pre-existing immutable .15 release; this does not download or run the old
 installer.
-
-## Switch from portable Cafe
-
-**Settings > Switch to Managed Cafe** opens this handoff. An updated portable
-BAT cannot independently authorize new enrollment. It does not download or
-execute an installer from Settings.
-
-For the no-paste path, obtain **Setup-Managed-Cafe.cmd** from the owner-approved
-distribution, check its digest against the independently delivered approval,
-close old Cafe and CS2, double-click the approved file and select **Yes** once.
-It verifies the pinned public .24.2 Setup and Runtime proofs, uses the existing
-regular-account installer, and opens the verified managed copy. Use the new
-Desktop Cafe shortcut on later launches; updated portable copies redirect after
-enrollment. Existing unrelated shortcuts are never overwritten. This setup
-does not enroll Home, add any tasks, or change Web Runner.
-
-The independently reviewed companion is built with
-`New-CafeCoreEnrollmentCompanion.ps1 -OutputPath <empty-folder>/Setup-Managed-Cafe.cmd`.
-The builder prints the digest of the exact generated bytes. Publish only an
-independently authenticated build of that file and distribute its exact approval
-through the trusted owner channel. If that file has not been separately
-delivered and approved, the companion path is not available yet. Do not use a
-mutable branch download or trust a hash supplied only by the download itself.
-See [the build and exact promotion gates](CORE-ENROLLMENT-COMPANION-RELEASE.md).
 
 ## Compatible BAT redirects
 
