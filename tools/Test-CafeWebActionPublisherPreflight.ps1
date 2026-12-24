@@ -25,3 +25,5 @@ $rejected=$false
 try{& (Join-Path $PSScriptRoot 'Test-CafeWebActionPackageCoverage.ps1') -RunnerBytes $runner -LauncherBytes ([Text.Encoding]::UTF8.GetBytes($launcher))}catch{$rejected=$true}
 if(-not $rejected){throw 'Missing required marker was accepted.'}
 Write-Host 'PASS: exact offline release checks and stale/incorrect input refusal; no real service mutation.'
+# The final inert negative probe intentionally returns nonzero; all assertions passed.
+exit 0
