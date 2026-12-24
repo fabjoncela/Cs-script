@@ -228,6 +228,205 @@ function Invoke-CafeStarterRetirementReview($Boot,[IO.FileStream]$StarterFence,[
     }catch{if($off){return 'LocalOffRemovalIncompleteRemoteUnconfirmed'};return 'NotAuthorized'}
     finally{if($barrier){$barrier.Dispose()}}
 }
+
+function Get-CafeRetiredStarterInventory([string]$Root,[switch]$Released){
+    # Only the closed optional component inventory is archivable. Unknown
+    # user files, reparse points and any executable/scoped credential stop it.
+    $allowed=@('StarterOff','starter-enrollment.v1','starter-update-state.v1','starter-first-pending.v1','starter-heartbeat.v1',
+        'starter-quit-lifecycle.v1','starter-activation.lock','starter-dispatch.lock','starter-lifecycle.lock','starter-loop.lock',
+        'starter-opt-in.lock','starter-quit-lifecycle.lock','starter-update.lock','starter-retired.v1','slots','UsedRequests','RunAttempts')
+    $proofNames=@('cafe-starter-runtime.manifest.json','cafe-starter-runtime.zip','runtime-proof.jsonl','starter-accepted.v1')
+    $rows=[Collections.Generic.List[object]]::new()
+    & $script:Core {param($r) Assert-CafeManagedPath $r -Directory} $Root
+    $top=@([IO.Directory]::EnumerateFileSystemEntries($Root)|Select-Object -First 33)
+    if($top.Count -gt 32){throw 'Unexpected Starter retirement inventory.'}
+    foreach($path in $top){
+        $name=[IO.Path]::GetFileName($path)
+        if($name -cnotin $allowed){throw 'Unexpected Starter retirement item.'}
+        if($name -cin @('UsedRequests','RunAttempts')){
+            & $script:Core {param($r) Assert-CafeManagedPath $r -Directory} $path
+            $entries=@([IO.Directory]::EnumerateFileSystemEntries($path)|Select-Object -First 4097)
+            if($entries.Count -gt 4096){throw 'Unexpected Starter request ledger size.'}
+            foreach($leaf in $entries){
+                $n=[IO.Path]::GetFileName($leaf)
+                $suffix=if($name -ceq 'UsedRequests'){'used'}else{'attempted'}
+                if($n -cnotmatch ('\A[A-Za-z0-9_-]{43}\.'+$suffix+'\z')){throw 'Unexpected request ledger entry.'}
+                & $script:Core {param($r) Assert-CafeManagedPath $r} $leaf
+                $f=[IO.FileStream]::new($leaf,'Open','Read','Read')
+                try{
+                    if(-not [CafeBootstrapIdentity]::SingleRegular($f.SafeFileHandle) -or $f.Length -gt 8){throw 'Unexpected request record.'}
+                    $contents=[byte[]]::new([int]$f.Length)
+                    if($f.Length -gt 0 -and $f.Read($contents,0,$contents.Length) -ne $contents.Length){throw 'Short request record.'}
+                    if(($name -ceq 'UsedRequests' -and $contents.Length -ne 0 -and $script:Utf8.GetString($contents) -cne 'consumed') -or
+                       ($name -ceq 'RunAttempts' -and $contents.Length -ne 0 -and ($contents.Length -ne 1 -or $contents[0] -ne 1))){throw 'Unexpected request record contents.'}
+                    $sha=[Security.Cryptography.SHA256]::Create()
+                    try{$hash=[BitConverter]::ToString($sha.ComputeHash($contents)).Replace('-','').ToLowerInvariant()}finally{$sha.Dispose()}
+                }finally{$f.Dispose()}
+                $rows.Add([ordered]@{name=($name+'/'+$n);sha256=$hash})
+            }
+            continue
+        }
+        if($name -ceq 'slots'){
+            & $script:Core {param($r) Assert-CafeManagedPath $r -Directory} $path
+            $dirs=@([IO.Directory]::EnumerateFileSystemEntries($path)|Select-Object -First 65)
+            if($dirs.Count -gt 64){throw 'Unexpected Starter slot inventory.'}
+            foreach($dir in $dirs){
+                & $script:Core {param($r) Assert-CafeManagedPath $r -Directory} $dir
+                $version=[IO.Path]::GetFileName($dir)
+                $null=& $script:HomeUpdate {param($v) Get-UpdateVersion $v} $version
+                $leaves=@([IO.Directory]::EnumerateFileSystemEntries($dir)|Select-Object -First 5)
+                if($leaves.Count -ne 4){throw 'Retired Starter still has an executable or missing proof.'}
+                foreach($leaf in $leaves){
+                    $n=[IO.Path]::GetFileName($leaf)
+                    if($n -cnotin $proofNames){throw 'Unexpected retained Starter file.'}
+                    $hash=& $script:Provision {param($x) Get-ArtifactHash (Read-Artifact $x 16MB)} $leaf
+                    $rows.Add([ordered]@{name=('slots/'+$version+'/'+$n);sha256=$hash})
+                }
+            }
+        }else{
+            & $script:Core {param($r) Assert-CafeManagedPath $r} $path
+            if($name.EndsWith('.lock',[StringComparison]::Ordinal)){
+                # No contents are expected in the native lock files; their
+                # access handles may still be held during the first snapshot.
+                if((Get-Item -LiteralPath $path).Length -ne 0){throw 'Unexpected Starter lock data.'}
+                if($Released){
+                    $file=[IO.FileStream]::new($path,'Open','Read','None')
+                    try{if(-not [CafeBootstrapIdentity]::SingleRegular($file.SafeFileHandle)){throw 'Linked Starter lock.'}}
+                    finally{$file.Dispose()}
+                }
+                continue
+            }
+            if($name -ceq 'starter-retired.v1'){continue}
+            $hash=& $script:Provision {param($x) Get-ArtifactHash (Read-Artifact $x 16KB)} $path
+            $rows.Add([ordered]@{name=$name;sha256=$hash})
+        }
+    }
+    if(-not @($rows|Where-Object {$_.name -cmatch '^slots/.+/starter-accepted\.v1$'}).Count -or
+       'StarterOff' -cnotin @($rows|ForEach-Object {$_.name}) -or
+       'starter-enrollment.v1' -cnotin @($rows|ForEach-Object {$_.name})){throw 'Missing verified retirement evidence.'}
+    return ,@($rows|Sort-Object -Property {$_['name']})
+}
+
+function Get-CafeStarterRetirementEntropy([string]$Root,[string]$Owner,[string]$Controller,[string]$PairTag){
+    return ,$script:Utf8.GetBytes(('CafeGithubStarterRetirement-v1|{0}|{1}' -f $Root.ToUpperInvariant(),$Owner))
+}
+
+function Complete-CafeStarterRetirementArchive($Boot,[IO.FileStream]$Pair,$Enrollment,[scriptblock]$ReleaseOwnedHandles,[scriptblock]$Quiescent){
+    # The caller has already performed real complete exact cleanup in the
+    # same held activity/handoff scope. We archive proof history atomically.
+    try{
+        $root=$Enrollment.Root
+        $home=[IO.Path]::GetDirectoryName($Boot.HandoffLock.Name)
+        $owner=$Enrollment.Receipt.owner;$controller=$Enrollment.Receipt.controller;$tag=$Enrollment.Receipt.pairTag
+        if($root -ine (Join-Path $home 'HomeStarter') -or $owner -cne $Boot.Record.owner -or $controller -cne $Boot.Record.controller -or
+           $Pair.Name -ine (Join-Path $Enrollment.Home 'Device.json') -or (Get-CafeStarterHeldSHA $Pair) -cne $tag -or
+           -not (& $Boot.StillOwnsRoute) -or -not (& $Quiescent)){return 'Incomplete'}
+        $off=& $script:Provision {param($p) return ,(Read-Artifact $p 128)} (Join-Path $root 'StarterOff')
+        if($script:Utf8.GetString($off) -cne 'Disabled locally.'){return 'Incomplete'}
+        $rows=Get-CafeRetiredStarterInventory $root
+        if(('slots/'+$Enrollment.Receipt.version+'/starter-accepted.v1') -cnotin @($rows|ForEach-Object {$_.name})){return 'Incomplete'}
+        $record=[ordered]@{schema=1;scope='CafeGitHubHomeStarterRetired';owner=$owner;controller=$controller;pairTag=$tag;
+            enrollment=($rows|Where-Object {$_.name -ceq 'starter-enrollment.v1'}).sha256;files=$rows}
+        $canonical=ConvertTo-Json -InputObject $record -Depth 5 -Compress
+        $entropy=Get-CafeStarterRetirementEntropy $root $owner $controller $tag
+        $receipt=Join-Path $root 'starter-retired.v1'
+        if(-not [IO.File]::Exists($receipt)){
+            $plain=$script:Utf8.GetBytes($canonical)
+            try{$sealed=[Security.Cryptography.ProtectedData]::Protect($plain,$entropy,[Security.Cryptography.DataProtectionScope]::CurrentUser)}
+            finally{[Array]::Clear($plain,0,$plain.Length)}
+            $temp=Join-Path $root ('.starter-retired-'+[guid]::NewGuid().ToString('N'))
+            $created=$false
+            try{
+                $file=[IO.FileStream]::new($temp,'CreateNew','Write','None')
+                $created=$true
+                try{$file.Write($sealed,0,$sealed.Length);$file.Flush($true)}finally{$file.Dispose()}
+                [IO.File]::Move($temp,$receipt)
+                $created=$false
+            }finally{if($created){[IO.File]::Delete($temp)}}
+        }
+        # Check existing receipt instead of replacing it after an interruption.
+        $sealed=& $script:Provision {param($p) ,$(Read-Artifact $p 2MB)} $receipt
+        $plain=[Security.Cryptography.ProtectedData]::Unprotect($sealed,$entropy,[Security.Cryptography.DataProtectionScope]::CurrentUser)
+        try{if($script:Utf8.GetString($plain) -cne $canonical){return 'Incomplete'}}
+        finally{[Array]::Clear($plain,0,$plain.Length)}
+        $released=& $ReleaseOwnedHandles
+        if($released -isnot [bool] -or -not $released -or -not (& $Boot.StillOwnsRoute) -or -not (& $Quiescent)){return 'Incomplete'}
+        if((Get-CafeStarterHeldSHA $Pair) -cne $tag -or
+           (ConvertTo-Json -InputObject (Get-CafeRetiredStarterInventory $root -Released) -Depth 4 -Compress) -cne (ConvertTo-Json -InputObject $rows -Depth 4 -Compress)){
+            return 'Incomplete'
+        }
+        # Off remains in the source until this same-volume atomic rename.
+        # The verified paired Home handoff/activity leases remain held.
+        $archive=Join-Path $home 'HomeStarterRetired'
+        & $script:Core {param($p) Assert-CafeManagedPath $p -Directory -MayBeMissing} $archive
+        [void][IO.Directory]::CreateDirectory($archive)
+        & $script:Core {param($p) Assert-CafeManagedPath $p -Directory} $archive
+        $target=Join-Path $archive ([guid]::NewGuid().ToString('N'))
+        [IO.Directory]::Move($root,$target)
+        return 'Archived'
+    }catch{return 'Incomplete'}
+}
+
+
+function Test-CafeCompletedStarterArchive($Boot,[IO.FileStream]$Pair){
+    try{
+        $home=[IO.Path]::GetDirectoryName($Boot.HandoffLock.Name)
+        $root=Join-Path $home 'HomeStarter'
+        $archive=Join-Path $home 'HomeStarterRetired'
+        if(-not (& $Boot.StillOwnsRoute) -or [IO.Directory]::Exists($root) -or -not [IO.Directory]::Exists($archive)){return $false}
+        & $script:Core {param($p) Assert-CafeManagedPath $p -Directory} $archive
+        $remote=Join-Path ([IO.Path]::GetDirectoryName($home)) 'HomeRemote'
+        if(-not (Test-CafeStarterHeldIdentity $Pair (Join-Path $remote 'Device.json')) -or
+           (& $script:Core {param($r) Test-CafeManagedExists (Join-Path $r 'UnpairPending')} $remote)){return $false}
+        $tag=Get-CafeStarterHeldSHA $Pair
+        $entropy=Get-CafeStarterRetirementEntropy $root $Boot.Record.owner $Boot.Record.controller $tag
+        $candidates=@([IO.Directory]::EnumerateFileSystemEntries($archive)|Select-Object -First 65)
+        if($candidates.Count -gt 64){return $false}
+        foreach($candidate in $candidates){
+            try{
+                if([IO.Path]::GetFileName($candidate) -cnotmatch '\A[a-f0-9]{32}\z'){continue}
+                $rows=Get-CafeRetiredStarterInventory $candidate -Released
+                $record=[ordered]@{schema=1;scope='CafeGitHubHomeStarterRetired';owner=$Boot.Record.owner;controller=$Boot.Record.controller;pairTag=$tag;
+                    enrollment=($rows|Where-Object {$_.name -ceq 'starter-enrollment.v1'}).sha256;files=$rows}
+                $sealed=& $script:Provision {param($p) ,$(Read-Artifact $p 2MB)} (Join-Path $candidate 'starter-retired.v1')
+                $clear=[Security.Cryptography.ProtectedData]::Unprotect($sealed,$entropy,[Security.Cryptography.DataProtectionScope]::CurrentUser)
+                try{if($script:Utf8.GetString($clear) -ceq (ConvertTo-Json -InputObject $record -Depth 5 -Compress)){return $true}}
+                finally{[Array]::Clear($clear,0,$clear.Length)}
+            }catch{}
+        }
+        return $false
+    }catch{return $false}
+}
+
+function Test-CafeStarterRetirementHistory([string]$Managed,[string]$Owner){
+    # An archived completion remains verifiable under this Windows owner
+    # after the controller changes; the receipt still records the exact old
+    # pairing and controller and cannot be used for new enrollment.
+    try{
+        $archive=Join-Path $Managed 'HomeStarterRetired'
+        & $script:Core {param($p) Assert-CafeManagedPath $p -Directory -MayBeMissing} $archive
+        if(-not [IO.Directory]::Exists($archive)){return $true}
+        if($Owner -cnotmatch '\AS-1-5-21-(?:[0-9]+-){3}[0-9]+\z'){return $false}
+        $candidates=@([IO.Directory]::EnumerateFileSystemEntries($archive)|Select-Object -First 65)
+        if($candidates.Count -gt 64){return $false}
+        $entropy=Get-CafeStarterRetirementEntropy (Join-Path $Managed 'HomeStarter') $Owner '' ''
+        foreach($dir in $candidates){
+            if([IO.Path]::GetFileName($dir) -cnotmatch '\A[a-f0-9]{32}\z'){return $false}
+            $rows=Get-CafeRetiredStarterInventory $dir -Released
+            $sealed=& $script:Provision {param($p) ,(Read-Artifact $p 2MB)} (Join-Path $dir 'starter-retired.v1')
+            $clear=[Security.Cryptography.ProtectedData]::Unprotect($sealed,$entropy,[Security.Cryptography.DataProtectionScope]::CurrentUser)
+            try{
+                $raw=$script:Utf8.GetString($clear)
+                $r=$raw|ConvertFrom-Json
+                if($r.controller -cnotmatch '\A[a-f0-9]{64}\z' -or $r.pairTag -cnotmatch '\A[a-f0-9]{64}\z'){return $false}
+                $expected=[ordered]@{schema=1;scope='CafeGitHubHomeStarterRetired';owner=$Owner;controller=$r.controller;pairTag=$r.pairTag;
+                    enrollment=($rows|Where-Object {$_.name -ceq 'starter-enrollment.v1'}).sha256;files=$rows}
+                if((ConvertTo-Json -InputObject $expected -Depth 5 -Compress) -cne $raw){return $false}
+            }finally{[Array]::Clear($clear,0,$clear.Length)}
+        }
+        return $true
+    }catch{return $false}
+}
 # No production export until the authenticated enrollment writer and native
 # owner/idle/retirement/health supervisor are implemented and reviewed.
 Export-ModuleMember -Function @()

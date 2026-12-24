@@ -169,6 +169,67 @@ try{
     Assert ((Operation $rec $next Recover $null '' $null $newPt) -ceq 'Unavailable') 'Stale pairing receipt reauthorized an update.'
     $next.Exe.Dispose()
     Assert ((Operation $rec $next Inspect $null '' $null $newPt) -ceq 'Unavailable') 'Stale pairing stopped failing closed after helper loss.'
+    # Archive after complete retirement only; a simulated earlier cleanup
+    # left the exact inert slot proofs. This tests the real DPAPI receipt and
+    # same-volume native directory rename.
+    $newPt.Dispose()
+    [IO.File]::WriteAllText($p,'fixture-pair-a',$utf)
+    $archivePair=Hold $p
+    $retained.Exe.Dispose()
+    $trial.Exe.Dispose()
+    foreach($slot in @($retained,$trial,$next)){
+        $dir=Join-Path $area ('slots\'+$slot.Version)
+        [IO.File]::Delete((Join-Path $dir 'CafeHomeStartBroker.exe'))
+        foreach($leaf in @('cafe-starter-runtime.manifest.json','cafe-starter-runtime.zip','runtime-proof.jsonl','starter-accepted.v1')){
+            [IO.File]::WriteAllText((Join-Path $dir $leaf),'retained proof fixture',$utf)
+        }
+    }
+    $used=Join-Path $area 'UsedRequests'
+    $attempted=Join-Path $area 'RunAttempts'
+    [void][IO.Directory]::CreateDirectory($used)
+    [void][IO.Directory]::CreateDirectory($attempted)
+    [IO.File]::WriteAllText((Join-Path $used (('a'*43)+'.used')),'consumed',$utf)
+    [IO.File]::WriteAllBytes((Join-Path $attempted (('a'*43)+'.attempted')),[byte[]]@(1))
+    [IO.File]::WriteAllBytes((Join-Path $used (('b'*43)+'.used')),[byte[]]@())
+    [IO.File]::WriteAllText($off,'Disabled locally.',$utf)
+    $en=& $review {param($b,$f,$p,$r) Open-CafeStarterUpdateEnrollment $b $f $p $r -ForRetirement} $boot $starterFence $archivePair $rec
+    Assert ([bool]$en) 'Retirement archive authority was not recognized.'
+    $unknown=Join-Path $area 'owner-file.txt'
+    [IO.File]::WriteAllText($unknown,'foreign',$utf)
+    $attempt=& $review {param($b,$p,$e) Complete-CafeStarterRetirementArchive $b $p $e {$false} {$true}} $boot $archivePair $en
+    Assert ($attempt -ceq 'Incomplete' -and [IO.File]::Exists($unknown) -and -not [IO.File]::Exists((Join-Path $area 'starter-retired.v1'))) 'Unexpected data was archived or deleted.'
+    [IO.File]::Delete($unknown)
+    $attempt=& $review {param($b,$p,$e) Complete-CafeStarterRetirementArchive $b $p $e {$false} {$true}} $boot $archivePair $en
+    Assert ($attempt -ceq 'Incomplete' -and [IO.File]::Exists((Join-Path $area 'starter-retired.v1')) -and [IO.Directory]::Exists($area)) 'Interrupted archive did not retain completion receipt and Off.'
+    $changed=Join-Path $area 'slots\2026.12.23.2\runtime-proof.jsonl'
+    $original=[IO.File]::ReadAllBytes($changed)
+    [IO.File]::AppendAllText($changed,'tamper',$utf)
+    $attempt=& $review {param($b,$p,$e) Complete-CafeStarterRetirementArchive $b $p $e {$true} {$true}} $boot $archivePair $en
+    Assert ($attempt -ceq 'Incomplete' -and [IO.Directory]::Exists($area)) 'Changed retirement inventory bypassed completion receipt.'
+    [IO.File]::WriteAllBytes($changed,$original)
+    $signIn=Import-Module (Join-Path $PSScriptRoot 'CafeManagedGitHubHomeSignIn.psm1') -PassThru -DisableNameChecking
+    Assert (-not (& $signIn {param($r,$o) Test-CafeControllerReplacementPreservesStarter $r $o} $managed $boot.Record.owner)) 'Incomplete retirement permitted controller replacement.'
+    $releaseArchive={$starterFence.Dispose();$rec.Dispose();return $true}.GetNewClosure()
+    $attempt=& $review {param($b,$p,$e,$release) Complete-CafeStarterRetirementArchive $b $p $e $release {$true}} $boot $archivePair $en $releaseArchive
+    Assert ($attempt -ceq 'Archived' -and -not [IO.Directory]::Exists($area)) ('Exact fully retired root not archived: '+$attempt)
+    Assert (& $signIn {param($r,$o) Test-CafeControllerReplacementPreservesStarter $r $o} $managed $boot.Record.owner) 'Completed archive still blocks verified controller replacement.'
+    Assert (& $review {param($b,$p) Test-CafeCompletedStarterArchive $b $p} $boot $archivePair) 'Repeated removal could not authenticate its archived completion receipt.'
+    Assert ((Hash $p) -ceq $beforePair) 'Archive altered the normal pairing.'
+    $seedModule=Import-Module (Join-Path $PSScriptRoot 'CafeManagedGitHubStarterFirstEnrollment.psm1') -PassThru -DisableNameChecking
+    Assert (& $seedModule {param($m,$r,$o) Test-CafeStarterSeedVacant $m $r $o} $managed $remote $boot.Record.owner) 'Completed archive blocks fresh explicit setup.'
+    Assert (-not (& $signIn {param($r,$o) Test-CafeControllerReplacementPreservesStarter $r $o} $managed 'S-1-5-21-1-2-3-555')) 'Foreign owner accepted archive.'
+    $archiveDir=@([IO.Directory]::EnumerateDirectories((Join-Path $managed 'HomeStarterRetired')))[0]
+    $archivePair.Dispose()
+    [IO.File]::WriteAllText($p,'fixture-pair-changed',$utf)
+    $changedArchivePair=Hold $p
+    Assert (-not (& $review {param($b,$p) Test-CafeCompletedStarterArchive $b $p} $boot $changedArchivePair)) 'Changed pairing claimed old retirement.'
+    $changedArchivePair.Dispose()
+    [IO.File]::WriteAllText($p,'fixture-pair-a',$utf)
+    $archivePair=Hold $p
+    [IO.File]::Delete((Join-Path $archiveDir 'starter-retired.v1'))
+    Assert (-not (& $review {param($b,$p) Test-CafeCompletedStarterArchive $b $p} $boot $archivePair)) 'Missing retirement receipt claimed previously removed.'
+    Assert (-not (& $signIn {param($r,$o) Test-CafeControllerReplacementPreservesStarter $r $o} $managed $boot.Record.owner)) 'Missing archive proof permitted controller replacement.'
+    Assert (-not (& $seedModule {param($m,$r,$o) Test-CafeStarterSeedVacant $m $r $o} $managed $remote $boot.Record.owner)) 'Missing archive proof permitted fresh enrollment.'
     'PASS: separate protected Starter enrollment, Off/unpair/busy/lost-route refusal, retained old bytes, exact synthetic readiness, monotonic rollback and stale-pair refusal. No process, task, live machine state or remote permission changed.'
 }finally{
     foreach($h in $handles){$h.Dispose()}

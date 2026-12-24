@@ -1318,6 +1318,14 @@ function Invoke-CafeManagedStarterRetirementSettings($Boot,$Parent,[ValidateSet(
         $pairPath=Join-Path $remote 'Device.json'
         $receiptPath=Join-Path $root 'starter-enrollment.v1'
         $controllerPath=Join-Path $home 'entry\CafeManagedUpdateHost.exe'
+        if(-not [IO.Directory]::Exists($root)){
+            & $core {param($p) Assert-CafeManagedPath $p} $pairPath
+            $pair=[IO.FileStream]::new($pairPath,'Open','Read','Read')
+            if(& $state {param($b,$p) Test-CafeCompletedStarterArchive $b $p} $Boot $pair){
+                return 'LocalOffAlreadyRemovedRemoteUnconfirmed'
+            }
+            return 'NotAuthorized'
+        }
         & $core {param($a,$b,$c,$d) Assert-CafeManagedPath $a -MayBeMissing;Assert-CafeManagedPath $b;Assert-CafeManagedPath $c;Assert-CafeManagedPath $d} $fencePath $pairPath $receiptPath $controllerPath
         $fence=[IO.FileStream]::new($fencePath,'OpenOrCreate','ReadWrite','None')
         $dispatch=Enter-CafeStarterDispatchFence $root
@@ -1445,7 +1453,28 @@ function Invoke-CafeManagedStarterRetirementSettings($Boot,$Parent,[ValidateSet(
             if($removed){return 'Removed'}
             return 'AlreadyRemoved'
         }.GetNewClosure()
-        return (& $state {param($b,$f,$p,$r,$c,$ask,$q,$clean) Invoke-CafeStarterRetirementReview $b $f $p $r $c $ask $q $clean} $Boot $fence $pair $receipt $Choice $confirm $quiesce $remove)
+        $result=& $state {param($b,$f,$p,$r,$c,$ask,$q,$clean) Invoke-CafeStarterRetirementReview $b $f $p $r $c $ask $q $clean} $Boot $fence $pair $receipt $Choice $confirm $quiesce $remove
+        if($Choice -cne 'Remove' -or $result -cnotin @('LocalOffRemovedRemoteUnconfirmed','LocalOffAlreadyRemovedRemoteUnconfirmed')){return $result}
+        $en=& $state {param($b,$f,$p,$r) Open-CafeStarterUpdateEnrollment $b $f $p $r -ForRetirement} $Boot $fence $pair $receipt
+        if(-not $en){return 'LocalOffRemovalIncompleteRemoteUnconfirmed'}
+        $releaseHandles={
+            if($quiescence.Lease){$quiescence.Lease.Dispose();$quiescence.Lease=$null}
+            $receipt.Dispose()
+            $dispatch.Dispose()
+            $fence.Dispose()
+            return $true
+        }.GetNewClosure()
+        $noReceiver={
+            try{
+                if(-not (& $auth) -or (& $readTask)){return $false}
+                $procs=@([Diagnostics.Process]::GetProcessesByName('CafeHomeStartBroker'))
+                try{return ($procs.Count -eq 0)}finally{foreach($p in $procs){$p.Dispose()}}
+            }catch{return $false}
+        }.GetNewClosure()
+        if((& $state {param($b,$p,$e,$release,$q) Complete-CafeStarterRetirementArchive $b $p $e $release $q} $Boot $pair $en $releaseHandles $noReceiver) -cne 'Archived'){
+            return 'LocalOffRemovalIncompleteRemoteUnconfirmed'
+        }
+        return 'LocalOffRemovedRemoteUnconfirmed'
     }catch{return 'NotAuthorized'}
     finally{
         if($quiescence.Lease){$quiescence.Lease.Dispose()}
@@ -2665,7 +2694,7 @@ function New-CafeHomeControllerRebindIdleGate($Context,$Route,[string]$Observed,
     }.GetNewClosure()
 }
 
-function Test-CafeControllerReplacementPreservesStarter([string]$Root){
+function Test-CafeControllerReplacementPreservesStarter([string]$Root,[string]$Owner){
     # The enrolled Starter receipt and journals include the exact controller
     # SHA. Until their own atomic rebind exists, preserve them and stop rather
     # than installing a new controller which cannot authenticate them.
@@ -2677,6 +2706,9 @@ function Test-CafeControllerReplacementPreservesStarter([string]$Root){
             if([IO.File]::Exists($file)){return $false}
         }catch{return $false}
     }
+    if(-not $Owner){$Owner=[Security.Principal.WindowsIdentity]::GetCurrent().User.Value}
+    $state=Import-Module (Join-Path $PSScriptRoot 'CafeManagedGitHubStarterReviewState.psm1') -PassThru -DisableNameChecking
+    if(-not (& $state {param($r,$o) Test-CafeStarterRetirementHistory $r $o} $Root $Owner)){return $false}
     return $true
 }
 function Invoke-CafePublishedHomeControllerRebind {
@@ -2729,7 +2761,7 @@ function Invoke-CafePublishedHomeControllerRebind {
             return $result
         }
         $step='StarterBinding'
-        if(-not (Test-CafeControllerReplacementPreservesStarter $context.Root)){
+        if(-not (Test-CafeControllerReplacementPreservesStarter $context.Root $PairedUserSid)){
             Write-CafeHomeControllerMaintenanceDiagnostic $context $Operation $step 'StarterRebindRequired'
             return 'StarterRebindRequired'
         }
