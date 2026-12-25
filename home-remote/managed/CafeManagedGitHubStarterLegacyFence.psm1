@@ -72,12 +72,11 @@ function Test-CafeStarterMigrationRetiredShape($Context){
         return 'HistoricalRetiredNeedsReview'
     }catch{return 'LegacyRemovalRequired'}
 }
-function Read-CafeStarterMigrationReceipt($Context,[string]$ProofDigest){
+function Test-CafeStarterMigrationSealedReceipt($Context,[string]$ProofDigest,[byte[]]$Sealed){
     try{
-        if((Test-CafeStarterMigrationRetiredShape $Context) -cne 'HistoricalRetiredNeedsReview' -or $ProofDigest -cnotmatch '\A[a-f0-9]{64}\z'){return $false}
-        $sealed=& $script:Core {param($p) ,(Read-CafeManagedBytes $p 8KB)} $Context.File
+        if($ProofDigest -cnotmatch '\A[a-f0-9]{64}\z' -or $Sealed.Length -lt 1 -or $Sealed.Length -gt 8KB){return $false}
         Add-Type -AssemblyName System.Security
-        $clear=[Security.Cryptography.ProtectedData]::Unprotect($sealed,$Context.Entropy,[Security.Cryptography.DataProtectionScope]::CurrentUser)
+        $clear=[Security.Cryptography.ProtectedData]::Unprotect($Sealed,$Context.Entropy,[Security.Cryptography.DataProtectionScope]::CurrentUser)
         try{
             $raw=$script:Utf8.GetString($clear)
             $canonical=[ordered]@{schema=1;scope='StarterLegacyRetirementReviewed';owner=$Context.Owner;pair=$Context.Pair;controller=$Context.Controller;proof=$ProofDigest}
@@ -85,7 +84,80 @@ function Read-CafeStarterMigrationReceipt($Context,[string]$ProofDigest){
         }finally{[Array]::Clear($clear,0,$clear.Length)}
     }catch{return $false}
 }
-function New-CafeStarterMigrationReceipt($Context,$Authority,[bool]$Approved,[scriptblock]$StillOwns,[scriptblock]$VerifyRetired,[IO.FileStream]$HeldActivity){
+function Read-CafeStarterMigrationReceipt($Context,[string]$ProofDigest){
+    try{
+        if((Test-CafeStarterMigrationRetiredShape $Context) -cne 'HistoricalRetiredNeedsReview'){return $false}
+        $sealed=& $script:Core {param($p) ,(Read-CafeManagedBytes $p 8KB)} $Context.File
+        return (Test-CafeStarterMigrationSealedReceipt $Context $ProofDigest $sealed)
+    }catch{return $false}
+}
+function Test-CafeStarterMigrationPriorReceipt($Context,[string]$ProofDigest,[byte[]]$Sealed,[string[]]$PriorControllers){
+    # PriorControllers is supplied only by the current held, verified Home
+    # controller's completed rebind history reader, never the UI or dashboard.
+    if(@($PriorControllers).Count -gt 8){return $false}
+    foreach($controller in $PriorControllers){
+        if($controller -cnotmatch '\A[a-f0-9]{64}\z' -or $controller -ceq $Context.Controller){return $false}
+    }
+    foreach($controller in $PriorControllers){
+        $prior=Get-CafeStarterMigrationIdentity $Context.Root $Context.Remote $Context.Owner $Context.Pair $controller
+        if(Test-CafeStarterMigrationSealedReceipt $prior $ProofDigest $Sealed){return $true}
+    }
+    return $false
+}
+function Write-CafeStarterMigrationReplacementFile([string]$Path,[byte[]]$Bytes){
+    & $script:Core {param($p) Assert-CafeManagedPath $p -MayBeMissing} $Path
+    $writer=[IO.FileStream]::new($Path,'CreateNew','Write','None')
+    $ok=$false
+    try{$writer.Write($Bytes,0,$Bytes.Length);$writer.Flush($true);$ok=$true}
+    finally{$writer.Dispose();if(-not $ok){[IO.File]::Delete($Path)}}
+}
+function Get-CafeStarterMigrationReceiptFileHash([string]$Path){
+    return (& $script:Core {param($p) Get-CafeManagedSHA (Read-CafeManagedBytes $p 8KB)} $Path)
+}
+function Invoke-CafeStarterMigrationReceiptRotation($Context,[byte[]]$Old,[byte[]]$Replacement,[scriptblock]$VerifyNew){
+    # Caller already holds the exclusive activity lease and real re-review
+    # authority. This fixed filesystem transaction neither issues consent nor
+    # decrypts arbitrary old bytes. Preserve exact old evidence atomically.
+    $oldHash=& $script:Core {param($b) Get-CafeManagedSHA $b} $Old
+    $nextHash=& $script:Core {param($b) Get-CafeManagedSHA $b} $Replacement
+    $id=[guid]::NewGuid().ToString('N')
+    $scratch=Join-Path $Context.Root ('.starter-legacy-review-'+$id)
+    $backup=Join-Path $Context.Root ('home-starter-legacy-migration-backup-'+$id+'.v1')
+    $restore=Join-Path $Context.Root ('.starter-legacy-restore-'+$id)
+    $failed=Join-Path $Context.Root ('home-starter-legacy-migration-failed-'+$id+'.v1')
+    $ownsScratch=$false;$ownsRestore=$false
+    try{
+        & $script:Core {param($a,$b,$c,$d) foreach($p in @($a,$b,$c,$d)){Assert-CafeManagedPath $p -MayBeMissing;if(Test-CafeManagedExists $p){throw 'Existing migration recovery evidence.'}}} $scratch $backup $restore $failed
+        if((Get-CafeStarterMigrationReceiptFileHash $Context.File) -cne $oldHash){return 'ExistingReviewNeedsRecovery'}
+        Write-CafeStarterMigrationReplacementFile $scratch $Replacement;$ownsScratch=$true
+        if((Get-CafeStarterMigrationReceiptFileHash $Context.File) -cne $oldHash){return 'ExistingReviewNeedsRecovery'}
+        [IO.File]::Replace($scratch,$Context.File,$backup);$ownsScratch=$false
+        if((Get-CafeStarterMigrationReceiptFileHash $backup) -cne $oldHash -or
+           (Get-CafeStarterMigrationReceiptFileHash $Context.File) -cne $nextHash){return 'ExistingReviewNeedsRecovery'}
+        $verified=$false
+        try{$result=& $VerifyNew;$verified=($result -is [bool] -and $result)}catch{}
+        if($verified){return 'ReReviewedNotEnrolled'}
+        # Roll back only the exact candidate we wrote, using the authenticated
+        # old bytes. Retain both the old backup and failed candidate.
+        if((Get-CafeStarterMigrationReceiptFileHash $backup) -cne $oldHash -or
+           (Get-CafeStarterMigrationReceiptFileHash $Context.File) -cne $nextHash){return 'ExistingReviewNeedsRecovery'}
+        Write-CafeStarterMigrationReplacementFile $restore $Old;$ownsRestore=$true
+        if((Get-CafeStarterMigrationReceiptFileHash $backup) -cne $oldHash -or
+           (Get-CafeStarterMigrationReceiptFileHash $Context.File) -cne $nextHash){return 'ExistingReviewNeedsRecovery'}
+        [IO.File]::Replace($restore,$Context.File,$failed);$ownsRestore=$false
+        if((Get-CafeStarterMigrationReceiptFileHash $Context.File) -cne $oldHash -or
+           (Get-CafeStarterMigrationReceiptFileHash $failed) -cne $nextHash){return 'ExistingReviewNeedsRecovery'}
+        return 'ReviewRolledBack'
+    }catch{return 'ExistingReviewNeedsRecovery'}
+    finally{
+        # Delete only our uniquely created scratch files, not any retained
+        # recovery copy (including an unexpected or partially replaced file).
+        foreach($p in @(@{Path=$scratch;Owned=$ownsScratch},@{Path=$restore;Owned=$ownsRestore})){
+            if($p.Owned -and [IO.File]::Exists($p.Path)){try{& $script:Core {param($x) Assert-CafeManagedPath $x} $p.Path;[IO.File]::Delete($p.Path)}catch{}}
+        }
+    }
+}
+function New-CafeStarterMigrationReceipt($Context,$Authority,[bool]$Approved,[scriptblock]$StillOwns,[scriptblock]$VerifyRetired,[IO.FileStream]$HeldActivity,[string[]]$PriorControllers=@()){
     # Trusted local host only: Approved must come from the existing explicit
     # Remove or new Starter Prepare/Setup consent, with migration text shown.
     # VerifyRetired is the existing exact historical proof inspection result,
@@ -117,14 +189,31 @@ function New-CafeStarterMigrationReceipt($Context,$Authority,[bool]$Approved,[sc
         $owns=& $StillOwns
         if($owns -isnot [bool] -or -not $owns -or (Test-CafeStarterMigrationRetiredShape $Context) -cne 'HistoricalRetiredNeedsReview' -or
            (& $VerifyRetired $Authority) -cne 'HistoricRemovedLocalOnly' -or (Get-CafeStarterMigrationHistoricalDigest $Context.Remote $Authority.Files) -cne $proof){return 'ReviewRequired'}
-        # Unknown receipt bytes are preserved; a new pairing/controller needs
-        # separately reviewed replacement logic, not blind overwrite.
+        # Require the exact prior receipt to authenticate against this owner,
+        # pairing and still-held retired proof, and an authenticated completed
+        # controller rebind identity. Arbitrary/tampered receipt bytes remain
+        # untouched, including those sealed under a different pairing.
         & $script:Core {param($p) Assert-CafeManagedPath $p -MayBeMissing} $Context.File
-        if([IO.File]::Exists($Context.File)){if(Read-CafeStarterMigrationReceipt $Context $proof){return 'AlreadyReviewed'};return 'ExistingReviewNeedsRecovery'}
+        $old=$null
+        if([IO.File]::Exists($Context.File)){
+            if(Read-CafeStarterMigrationReceipt $Context $proof){return 'AlreadyReviewed'}
+            $old=& $script:Core {param($p) ,(Read-CafeManagedBytes $p 8KB)} $Context.File
+            if(-not (Test-CafeStarterMigrationPriorReceipt $Context $proof $old $PriorControllers)){return 'ExistingReviewNeedsRecovery'}
+        }elseif(@([IO.Directory]::EnumerateFileSystemEntries($Context.Root,'home-starter-legacy-migration-backup-*.v1')|Select-Object -First 1).Count){
+            return 'ExistingReviewNeedsRecovery'
+        }
         $row=[ordered]@{schema=1;scope='StarterLegacyRetirementReviewed';owner=$Context.Owner;pair=$Context.Pair;controller=$Context.Controller;proof=$proof}
         Add-Type -AssemblyName System.Security
         $clear=$script:Utf8.GetBytes((ConvertTo-Json $row -Compress))
         try{$sealed=[Security.Cryptography.ProtectedData]::Protect($clear,$Context.Entropy,[Security.Cryptography.DataProtectionScope]::CurrentUser)}finally{[Array]::Clear($clear,0,$clear.Length)}
+        if($old){
+            return (Invoke-CafeStarterMigrationReceiptRotation $Context $old $sealed {
+                $owns=& $StillOwns
+                if($owns -isnot [bool] -or -not $owns -or (& $VerifyRetired $Authority) -cne 'HistoricRemovedLocalOnly' -or
+                   (Get-CafeStarterMigrationHistoricalDigest $Context.Remote $Authority.Files) -cne $proof){return $false}
+                return (Read-CafeStarterMigrationReceipt $Context $proof)
+            })
+        }
         $tmp=Join-Path $Context.Root ('.starter-legacy-review-'+[guid]::NewGuid().ToString('N'))
         $writer=[IO.FileStream]::new($tmp,'CreateNew','Write','None')
         try{$writer.Write($sealed,0,$sealed.Length);$writer.Flush($true)}finally{$writer.Dispose()}

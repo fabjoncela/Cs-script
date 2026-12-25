@@ -1623,10 +1623,53 @@ function Open-CafeVerifiedHistoricalStarterReviewFromBoot($Boot,$Context,$Pair){
 function Close-CafeVerifiedHistoricalStarterReview($Review){
     if($Review){foreach($h in $Review.Authority.Files){$h.Dispose()};foreach($h in $Review.Authority.Closure.Leases){$h.Dispose()};$Review.LegacyLease.Dispose()}
 }
-function Complete-CafeHistoricalStarterSetupConsent($Module,$Migration,$Review){
+function Get-CafeStarterHistoricalControllerFromRebind($History,[string]$Controller,[string]$Pair,[string]$Route){
+    try{
+        if($History.schema -ne 2 -or $History.id -cnotmatch '\A[a-f0-9]{32}\z' -or
+           $History.route -cne $Route -or -not $Route -or $History.pair -cne $Pair -or $History.items.Count -ne 4 -or
+           $History.items[0].after -cne $Controller -or $History.items[0].before -ceq $Controller){return ''}
+        foreach($item in $History.items){
+            if($item.before -cnotmatch '\A[a-f0-9]{64}\z' -or $item.after -cnotmatch '\A[a-f0-9]{64}\z'){return ''}
+            $bytes=[Convert]::FromBase64String($item.old)
+            if($bytes.Length -lt 1 -or $bytes.Length -gt 8MB -or (& $script:Core {param($b) Get-CafeManagedSHA $b} $bytes) -cne $item.before){return ''}
+        }
+        return [string]$History.items[0].before
+    }catch{return ''}
+}
+function Get-CafeVerifiedStarterMigrationPriorControllers($Boot,$Context,$Migration){
+    # The only prior controller authority is the authenticated completed rebind
+    # archive chain, tied to the exact current held boot, pair and managed task.
+    # Bound work; older or incomplete history requires separate recovery.
+    try{
+        if(-not $Boot -or $Boot.Status -cne 'BootRuntimeVerifiedHeld' -or $Boot.ControllerReview -or
+           -not $Boot.UpdateState -or $Boot.UpdateState.Pending -or
+           $Boot.Record.owner -cne $Migration.Owner -or $Boot.Record.controller -cne $Migration.Controller -or
+           $Context.Root -ine $Migration.Root -or -not (Test-CafeHomeHandoffOwner $Migration.Owner) -or
+           -not $Boot.HandoffLock.CanWrite -or $Boot.HandoffLock.Name -ine (Join-Path $Context.Root 'github-home-handoff.lock') -or
+           -not (Test-CafeHomeSignInGate $Boot.StillOwnsRoute) -or (Get-CafeControllerPairDigest $Context) -cne $Migration.Pair){return}
+        $record=Read-CafeGitHubHomeBootReceipt $Context $Migration.Owner $Migration.Controller
+        $policy=@{Owner=$Migration.Owner;Version=$record.version;Controller=$Migration.Controller;Legacy=$record.legacy}
+        $journal=Read-CafeHomeSignInJournal $Context $policy
+        $prior=[Collections.Generic.List[string]]::new();$cursor=$Migration.Controller
+        for($i=0;$i -lt 8;$i++){
+            $archive=Join-Path $Context.Root ('github-home-controller-rebind-history-'+$cursor+'.v2')
+            & $script:Core {param($p) Assert-CafeManagedPath $p -MayBeMissing} $archive
+            if(-not [IO.File]::Exists($archive)){break}
+            $history=Read-CafeControllerRebindRecovery $Context $archive
+            $before=Get-CafeStarterHistoricalControllerFromRebind $history $cursor $Migration.Pair $journal.after
+            if(-not $before -or $before -ceq $Migration.Controller -or $before -cin $prior){return}
+            $prior.Add($before);$cursor=$before
+        }
+        if(-not (Test-CafeHomeSignInGate $Boot.StillOwnsRoute) -or (Get-CafeControllerPairDigest $Context) -cne $Migration.Pair){return}
+        return $prior.ToArray()
+    }catch{return}
+}
+function Complete-CafeHistoricalStarterSetupConsent($Module,$Migration,$Review,$Boot,$Context){
     if(-not $Review){return $true}
-    $out=& $Module {param($c,$r) New-CafeStarterMigrationReceipt $c $r.Authority $true $r.Gate $r.Review} $Migration $Review
-    return ($out -cin @('ReviewedNotEnrolled','AlreadyReviewed'))
+    $prior=@()
+    if([IO.File]::Exists($Migration.File)){$prior=@(Get-CafeVerifiedStarterMigrationPriorControllers $Boot $Context $Migration)}
+    $out=& $Module {param($c,$r,$p) New-CafeStarterMigrationReceipt $c $r.Authority $true $r.Gate $r.Review -PriorControllers $p} $Migration $Review $prior
+    return ($out -cin @('ReviewedNotEnrolled','ReReviewedNotEnrolled','AlreadyReviewed'))
 }
 
 function New-CafeStarterFirstUseAuthorityGate($StartupRead,$StageModule,$Boot,$Context,$Record,[string]$Root,$Diagnostic){
@@ -1770,7 +1813,7 @@ function Invoke-CafeManagedStarterFirstUseSettings($Boot,$Parent,[switch]$Prepar
             $historicalReview=Open-CafeVerifiedHistoricalStarterReviewFromBoot $Boot $context $currentPair
             if(-not $historicalReview){Write-CafeHomeControllerMaintenanceDiagnostic $context $operation $phase 'LegacyMigrationReviewUnavailable';return 'LegacyMigrationReviewUnavailable'}
         }elseif($migrationState -cnotin @('NoLegacy','HistoricalRetiredReviewed')){Write-CafeHomeControllerMaintenanceDiagnostic $context $operation 'HistoricalMigrationReview' 'LegacyMigrationReviewUnavailable';return 'LegacyMigrationReviewUnavailable'}
-        $migrationNote=if($historicalReview){' This also records the already verified local retirement of the older Starter; its historical proofs and current pairing remain unchanged.'}else{''}
+        $migrationNote=if($historicalReview){' This also records the already verified local retirement of the older Starter for the current verified controller; if a prior controller receipt must be replaced, its exact old proof is preserved. Historical proofs and current pairing remain unchanged.'}else{''}
         $dormant=[bool][IO.Directory]::Exists($root)
         $phase='SeedAuthority'
         $eligibility=@{Reason='NotChecked';Failure=$null}
@@ -1797,7 +1840,7 @@ function Invoke-CafeManagedStarterFirstUseSettings($Boot,$Parent,[switch]$Prepar
             if([Windows.Forms.MessageBox]::Show($Parent,($message+$migrationNote),'Prepare exact Home Starter pilot','YesNo','Question','Button2') -ne [Windows.Forms.DialogResult]::Yes){return 'Declined'}
             if(-not (& $proofModule {param($v) Test-CafeUnpublishedStarterReviewTag $v} $pilot.Version)){return 'PilotApprovalInvalid'}
             if(-not (& $eligible)){Write-CafeHomeControllerMaintenanceDiagnostic $context $operation 'SeedAuthority' $eligibility.Reason $eligibility.Failure;return 'NotAuthorized'}
-            if(-not (Complete-CafeHistoricalStarterSetupConsent $migrationModule $migration $historicalReview)){Write-CafeHomeControllerMaintenanceDiagnostic $context $operation 'HistoricalMigrationReview' 'LegacyMigrationReviewUnavailable';return 'LegacyMigrationReviewUnavailable'}
+            if(-not (Complete-CafeHistoricalStarterSetupConsent $migrationModule $migration $historicalReview $Boot $context)){Write-CafeHomeControllerMaintenanceDiagnostic $context $operation 'HistoricalMigrationReview' 'LegacyMigrationReviewUnavailable';return 'LegacyMigrationReviewUnavailable'}
             Close-CafeVerifiedHistoricalStarterReview $historicalReview;$historicalReview=$null
             $phase='PreparePilot'
             $prepared=& $stageModule {
@@ -1848,7 +1891,7 @@ function Invoke-CafeManagedStarterFirstUseSettings($Boot,$Parent,[switch]$Prepar
             if([Windows.Forms.MessageBox]::Show($Parent,($prompt+$migrationNote),'Enable Home Starter','YesNo','Question','Button2') -ne [Windows.Forms.DialogResult]::Yes){return 'Declined'}
         }
         if(-not (& $eligible)){Write-CafeHomeControllerMaintenanceDiagnostic $context $operation 'SeedAuthority' $eligibility.Reason $eligibility.Failure;return 'NotAuthorized'}
-        if(-not (Complete-CafeHistoricalStarterSetupConsent $migrationModule $migration $historicalReview)){Write-CafeHomeControllerMaintenanceDiagnostic $context $operation 'HistoricalMigrationReview' 'LegacyMigrationReviewUnavailable';return 'LegacyMigrationReviewUnavailable'}
+        if(-not (Complete-CafeHistoricalStarterSetupConsent $migrationModule $migration $historicalReview $Boot $context)){Write-CafeHomeControllerMaintenanceDiagnostic $context $operation 'HistoricalMigrationReview' 'LegacyMigrationReviewUnavailable';return 'LegacyMigrationReviewUnavailable'}
         Close-CafeVerifiedHistoricalStarterReview $historicalReview;$historicalReview=$null
         if(-not $dormant){
             $phase='PrepareReleasedSeed'
