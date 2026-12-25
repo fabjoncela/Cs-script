@@ -1,0 +1,28 @@
+name: Core protected release lock fixture
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/cafe-core-*promote.yml'
+      - '.github/workflows/cafe-core-protected-lock*.yml'
+      - 'launcher/managed/*Core*ReleaseLock.py'
+      - 'launcher/managed/Publish-CafeGitHubCoreRuntime.ps1'
+      - 'tools/*cafe_routine_releases.py'
+permissions:
+  contents: read
+jobs:
+  fixture:
+    runs-on: windows-2025
+    timeout-minutes: 3
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - run: python launcher/managed/Test-CoreProtectedReleaseLock.py
+      - run: python -m unittest discover -s tools -p test_cafe_routine_releases.py
+      - shell: powershell
+        run: |
+          $errors=$null
+          $null=[Management.Automation.Language.Parser]::ParseFile("$pwd/launcher/managed/Publish-CafeGitHubCoreRuntime.ps1",[ref]$null,[ref]$errors)
+          if($errors){throw 'Core publisher syntax failed.'}
+          Import-Module ./launcher/managed/CafeCorePromotionApproval.psm1 -Force
+          Assert-CafeCoreRecentImmutabilityRead ([DateTimeOffset]::UtcNow.ToString('o')) ([DateTimeOffset]::UtcNow)
