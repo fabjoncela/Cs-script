@@ -290,8 +290,7 @@ function Invoke-CafeVerifiedCoreEntryMaintenance {
         $oldFiles=Get-VerifiedEntryMaintenanceSetup $oldInputs $IndependentOldSetupSha256
         $newFiles=Get-VerifiedEntryMaintenanceSetup $newInputs $IndependentNewSetupSha256
         $candidateText=$script:Utf8.GetString([byte[]]$newFiles['launcher/managed/CafeManagedGitHubCoreFirstInstall.psm1'])
-        if($candidateText -cnotmatch '(?m)^\s*# CAFE_CORE_ENTRY_MAINTENANCE_V1
-?$'){return 'NewEntryMaintenanceCapabilityMissing'}
+        if($candidateText -cnotmatch '(?m)^[ \t]*# CAFE_CORE_ENTRY_MAINTENANCE_V1\r?$'){return 'NewEntryMaintenanceCapabilityMissing'}
         # Stable source version is distinct from existing runtime enrollment.
         # Both reconstructed entries retain exactly the original baseline
         # and trust pins; active selection/high-water/previous are never changed.

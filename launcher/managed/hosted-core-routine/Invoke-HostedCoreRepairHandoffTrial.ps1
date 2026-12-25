@@ -36,6 +36,10 @@ using System.Runtime.InteropServices;
 public static class CafeRepairSmokeNative {
     [DllImport("user32.dll", SetLastError=true)] public static extern IntPtr SendMessageTimeout(IntPtr h, uint m, IntPtr w, IntPtr l, uint flags, uint timeout, out UIntPtr result);
     [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr h, out uint pid);
+    [DllImport("user32.dll")] public static extern IntPtr GetDlgItem(IntPtr h, int id);
+    [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr h);
+    [DllImport("user32.dll")] public static extern bool IsWindowEnabled(IntPtr h);
+    [DllImport("user32.dll")] public static extern bool PostMessage(IntPtr h, uint m, IntPtr w, IntPtr l);
 }
 '@
     function Find-RepairDialog($Launcher){
@@ -43,7 +47,7 @@ public static class CafeRepairSmokeNative {
             if((Invoke-CimMethod -InputObject $row -MethodName GetOwnerSid).Sid -cne $ExpectedSid){continue}
             $cond=[Windows.Automation.AndCondition]::new([Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::ProcessIdProperty,[int]$row.ProcessId),[Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::NameProperty,'Managed Cafe repair'))
             $win=[Windows.Automation.AutomationElement]::RootElement.FindFirst([Windows.Automation.TreeScope]::Children,$cond)
-            if($win){return $win}
+            if($win -and -not $win.Current.IsOffscreen){return $win}
         }
     }
     function Find-RepairButton($Window,[string]$Name,[string]$Id){
@@ -68,6 +72,12 @@ public static class CafeRepairSmokeNative {
             $Trace.Line=$Worker.StandardOutput.ReadLineAsync()
         }
     }
+    function Close-ExactRepairResult($Window){
+        $h=[IntPtr]$Window.Current.NativeWindowHandle;$ok=[CafeRepairSmokeNative]::GetDlgItem($h,1)
+        $pidWitness=[uint32]0;$null=[CafeRepairSmokeNative]::GetWindowThreadProcessId($ok,[ref]$pidWitness)
+        if($ok -eq [IntPtr]::Zero -or $pidWitness -ne $Window.Current.ProcessId -or -not [CafeRepairSmokeNative]::IsWindowVisible($ok) -or -not [CafeRepairSmokeNative]::IsWindowEnabled($ok)){return $false}
+        return [CafeRepairSmokeNative]::PostMessage($ok,0x00F5,[IntPtr]::Zero,[IntPtr]::Zero)
+    }
     function Run-RepairHandoff([string]$Path,[bool]$Accept,[bool]$Restore){
         $worker=$null
         $question=if($Restore){'Restore the previous verified Cafe entry?'}else{'Repair the verified Cafe entry to enable background updates?'}
@@ -87,18 +97,18 @@ public static class CafeRepairSmokeNative {
             $button=if($Accept){$yes}else{$no};$button.GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern).Invoke()
             if(-not $Accept){if(-not $worker.WaitForExit(10000) -or $worker.ExitCode -ne 0){throw 'Repair decline did not finish.'};Read-RepairSmokePhases $worker $trace;if($trace.Rows -cnotcontains 'Declined'){throw 'Exact decline diagnostic missing.'};return}
             $sw.Restart()
+            $expected=if($Restore){'TransactionReturned PreviousEntryRestored'}else{'TransactionReturned CoreEntryUpgraded'}
             while($sw.Elapsed.TotalSeconds -lt 150){
                 Read-RepairSmokePhases $worker $trace
+                $terminal=@($trace.Rows|Where-Object {$_ -clike 'TransactionReturned *' -or $_ -ceq 'Failed'})
+                if($terminal.Count -and $terminal[0] -cne $expected){throw 'Repair returned explicit failure.'}
                 if($worker.HasExited){throw 'Repair exited before success message.'}
                 $win=Find-RepairDialog $worker
-                if($win){$ok=Find-RepairButton $win 'OK' '1';if($ok -and $ok.Current.IsEnabled){
-                    $succeeded=Test-RepairDialogText $win $success
-                    $ok.GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern).Invoke()
-                    if(-not $worker.WaitForExit(10000) -or $worker.ExitCode -ne 0 -or -not $succeeded){throw 'Repair reported failure rather than exact success.'}
+                if($win -and (Test-RepairDialogText $win $success) -and (Close-ExactRepairResult $win)){
+                    if(-not $worker.WaitForExit(10000) -or $worker.ExitCode -ne 0){throw 'Repair reported failure rather than exact success.'}
                     Read-RepairSmokePhases $worker $trace
-                    $expected=if($Restore){'TransactionReturned PreviousEntryRestored'}else{'TransactionReturned CoreEntryUpgraded'}
                     if($trace.Rows -cnotcontains $expected){throw 'Exact successful transaction diagnostic missing.'};return
-                }}
+                }
                 Start-Sleep -Milliseconds 250
             }
             throw 'Repair result timed out.'
@@ -106,7 +116,7 @@ public static class CafeRepairSmokeNative {
             if($worker){
                 if(-not $worker.HasExited){
                     # Only the exact owned handoff dialog may be dismissed, never accept on timeout.
-                    try{$w=Find-RepairDialog $worker;if($w){$cancel=Find-RepairButton $w 'No' '7';if(-not $cancel){$cancel=Find-RepairButton $w 'OK' '1'};if($cancel -and $cancel.Current.IsEnabled){$cancel.GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern).Invoke()}}}catch{}
+                    try{$w=Find-RepairDialog $worker;if($w){$cancel=Find-RepairButton $w 'No' '7';if($cancel -and $cancel.Current.IsEnabled){$cancel.GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern).Invoke()}else{$null=Close-ExactRepairResult $w}}}catch{}
                     $null=$worker.WaitForExit(3000)
                 }
                 $worker.Dispose()
