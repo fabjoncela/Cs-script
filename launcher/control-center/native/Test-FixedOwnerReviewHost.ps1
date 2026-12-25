@@ -9,10 +9,20 @@ param(
     [Parameter(Mandatory)][string]$VerifierPath,
     [Parameter(Mandatory)][string]$TrustedRootPath,
     [switch]$HostedResult,
-    [string]$ExpectedOwnerSid
+    [string]$ExpectedOwnerSid,
+    [switch]$VerifyPreflightBundleFixture,
+    [switch]$RetainPreflightBuildOnly
 )
 Set-StrictMode -Version Latest
 $ErrorActionPreference='Stop'
+if(($VerifyPreflightBundleFixture -or $RetainPreflightBuildOnly) -and $HostedResult){throw 'Owner preflight build and acceptance receipt are separate.'}
+if($VerifyPreflightBundleFixture -and $RetainPreflightBuildOnly){throw 'Choose one owner preflight build mode.'}
+if($RetainPreflightBuildOnly){
+    if($env:GITHUB_ACTIONS -cne 'true' -or $env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or
+       $env:GITHUB_REPOSITORY -cne 'fabjoncela/Cs-script' -or $env:GITHUB_EVENT_NAME -cne 'workflow_dispatch' -or
+       $env:GITHUB_REF -cne 'refs/heads/main' -or $env:CAFE_CENTER_NATIVE_PREFLIGHT_BUILD -cne 'BUILD-OWNER-PREFLIGHT-NO-PUBLISH' -or
+       $env:APPROVED_SOURCE -cnotmatch '\A[a-f0-9]{40}\z' -or $env:GITHUB_SHA -cne $env:APPROVED_SOURCE){throw 'Exact reviewed hosted-main build only.'}
+}
 if($HostedResult){
     if($ExpectedOwnerSid -cnotmatch '\AS-1-5-21-[0-9]+-[0-9]+-[0-9]+-[0-9]+\z' -or $env:GH_TOKEN -or $env:GITHUB_TOKEN){throw 'Unexpected hosted fixture child inputs.'}
     $actor=[Security.Principal.WindowsIdentity]::GetCurrent()
@@ -60,6 +70,7 @@ $prior='0c022f57c7598df5461c7511c9d73e7341ff5330e5c76398214609085d1bb3db'
 $next='de2f417b89e373a6c4546c36b9f431b210edfd5351caa1ea30379d87a5eb1c3d'
 $verifier='0f91a3524706cd8dd4842ba269d972952683e5380dbf73c86330195e7a6e8cab'
 $root='5c2561eca7f9788cc64936d823f42674c793ffabd41a345ef78dfad111881940'
+$preflight=$null
 $out=Join-Path ([IO.Path]::GetFullPath([IO.Path]::GetTempPath())) ('CafeCenterFixedHostFixture-'+[guid]::NewGuid().ToString('N')+'.exe')
 try{
     $disarmed=Join-Path ([IO.Path]::GetFullPath([IO.Path]::GetTempPath())) ('CafeCenterFixedHostDisarmed-'+[guid]::NewGuid().ToString('N')+'.exe')
@@ -102,6 +113,39 @@ try{
     $null=& $out '--activate'
     if($LASTEXITCODE -ne 64){throw 'Unexpected native activation route.'}
     if((& $out '--fixture-journal-only') -cne 'DisposableJournalCommitAndRecoveryVerifiedNotActivated' -or $LASTEXITCODE -ne 0){throw 'Actual disposable journal fixture failed.'}
+    if($VerifyPreflightBundleFixture -or $RetainPreflightBuildOnly){
+        # Reuse only the genuine already checked fixed inputs. Compile one
+        # extra read-only host, with no production receipt or activation route.
+        $adapterRelative='launcher/control-center/native/NativeOwnerPreflightAdapter.ps1'
+        $adapter=Join-Path $repo $adapterRelative
+        Hold-Exact $adapter 2121 '6f93a438862de927589c4cfd3668b20a5f98f1ef21b2589ca71de837e3967491'
+        $preflight=Join-Path ([IO.Path]::GetFullPath([IO.Path]::GetTempPath())) ('CafeCenterOwnerPreflight-'+[guid]::NewGuid().ToString('N')+'.exe')
+        $preflightResources=$resources+@('/resource:'+$adapter+',CafeCenterOwnerReview.'+$adapterRelative.Replace('/','.')+',private')
+        $preflightSources=$sources+@((Join-Path $PSScriptRoot 'HeldReviewResources.cs'),(Join-Path $PSScriptRoot 'NativeOwnerPreflight.cs'))
+        & $csc /nologo /target:exe /define:CAFE_NATIVE_OWNER_PREFLIGHT /platform:x64 "/out:$preflight" @preflightResources @preflightSources
+        if($LASTEXITCODE){throw 'Fixed owner preflight compilation failed.'}
+        if((& $preflight '--verify-fixed-bundle') -cne 'FixedOwnerReviewBundleVerifiedNotActivated' -or $LASTEXITCODE -ne 0){throw 'Owner preflight exact bundle closure failed.'}
+        if((& $preflight '--review') -cne 'OwnerReviewDeferredDisarmed' -or $LASTEXITCODE -ne 67){throw 'Owner preflight review unexpectedly active.'}
+        foreach($operation in @('--fixture-journal-only','--activate','--consent','--publish')){
+            $null=& $preflight $operation
+            if($LASTEXITCODE -ne 64){throw 'Unexpected owner preflight operation.'}
+        }
+        $null=& $preflight '--verify-owner' 'unexpected'
+        if($LASTEXITCODE -ne 64){throw 'Owner preflight accepted a caller-selected argument.'}
+        # Do not execute --verify-owner on the build/test computer. It is a
+        # separate actual paired read-only operation after independent proof.
+        if($RetainPreflightBuildOnly){
+            if((& git -C $repo rev-parse HEAD) -cne $env:APPROVED_SOURCE -or @(git -C $repo status --porcelain).Count){throw 'Exact source checkout changed.'}
+            $retained=Join-Path ([IO.Path]::GetFullPath($env:RUNNER_TEMP)) 'CafeCenterNativeOwnerPreflight'
+            if(Test-Path -LiteralPath $retained){throw 'Unexpected retained output directory.'}
+            $null=[IO.Directory]::CreateDirectory($retained)
+            $asset=Join-Path $retained 'CafeControlCenterOwnerPreflight.exe'
+            $hash=(Get-FileHash -LiteralPath $preflight).Hash.ToLowerInvariant()
+            [IO.File]::Copy($preflight,$asset,$false)
+            if((Get-FileHash -LiteralPath $asset).Hash.ToLowerInvariant() -cne $hash -or (Get-Item -LiteralPath $asset).Length -ne (Get-Item -LiteralPath $preflight).Length){throw 'Retained native owner preflight changed.'}
+            Write-Host ('Build-only native owner preflight SHA256: '+$hash)
+        }else{'PASS: exact independently verified native owner preflight bundle, fixed read-only grammar, no owner action performed.'}
+    }
     if($HostedResult){
         [pscustomobject][ordered]@{
             Status='FixedNativeHostDisposableProofJournalVerified'
@@ -121,4 +165,5 @@ try{
     foreach($h in $held){$h.Dispose()}
     if([IO.File]::Exists($out)){[IO.File]::Delete($out)}
     if([IO.File]::Exists($disarmed)){[IO.File]::Delete($disarmed)}
+    if($preflight -and [IO.File]::Exists($preflight)){[IO.File]::Delete($preflight)}
 }

@@ -18,10 +18,17 @@ namespace CafeLauncher.CenterNative {
             new [] {"proof/HomeController20/controller-proof.jsonl", "11805", FirstAdoptionPlan.ControllerProof}
         };
 
-        internal static Dictionary<string, byte[]> Read(Assembly assembly) {
+        internal static string[][] AllRows() {
             var fixedRows = new List<string[]>(ReviewResourceClosure.Rows);
             fixedRows.AddRange(Rows);
-            return ReviewResourceClosure.ReadFixed(assembly, fixedRows.ToArray());
+#if CAFE_NATIVE_OWNER_PREFLIGHT
+            fixedRows.Add(NativeOwnerPreflight.AdapterRow);
+#endif
+            return fixedRows.ToArray();
+        }
+
+        internal static Dictionary<string, byte[]> Read(Assembly assembly) {
+            return ReviewResourceClosure.ReadFixed(assembly, AllRows());
         }
     }
 
@@ -47,6 +54,12 @@ namespace CafeLauncher.CenterNative {
                         Console.WriteLine("DisposableJournalCommitAndRecoveryVerifiedNotActivated");
                         return 0;
                     } catch { return 68; }
+#endif
+#if CAFE_NATIVE_OWNER_PREFLIGHT
+                // This independently attestable build-only host has a fixed,
+                // read-only operation. No consent or production write route.
+                case "--verify-owner":
+                    return NativeOwnerPreflight.Run(Assembly.GetExecutingAssembly());
 #endif
                 case "--review":
                     Console.WriteLine("OwnerReviewDeferredDisarmed");

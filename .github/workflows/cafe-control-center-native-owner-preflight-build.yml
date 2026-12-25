@@ -1,0 +1,104 @@
+name: Control Center native owner preflight build review
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/cafe-control-center-native-owner-preflight-build.yml'
+      - 'launcher/control-center/native/**'
+  workflow_dispatch:
+    inputs:
+      approved_source_sha:
+        description: Exact reviewed main commit for build-only read-only host
+        required: true
+        type: string
+      confirmation:
+        description: Type BUILD-OWNER-PREFLIGHT-NO-PUBLISH
+        required: true
+        type: string
+permissions:
+  contents: read
+jobs:
+  source-fixtures:
+    if: github.repository == 'fabjoncela/Cs-script'
+    runs-on: windows-2025
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Compile read-only owner preflight and refuse missing proof
+        shell: powershell
+        run: ./launcher/control-center/native/Test-NativeOwnerPreflightSource.ps1
+  candidate:
+    # Build-only read-only preflight, not the actual owner consent or production producer.
+    if: github.repository == 'fabjoncela/Cs-script' && github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && github.sha == inputs.approved_source_sha && inputs.confirmation == 'BUILD-OWNER-PREFLIGHT-NO-PUBLISH'
+    needs: source-fixtures
+    runs-on: windows-2025
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      actions: read
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Exact retained proof resources
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          APPROVED_SOURCE: ${{ inputs.approved_source_sha }}
+          CAFE_CENTER_HOSTED_ACCEPTANCE: DISPOSABLE-ONLY-NO-ACTIVATION
+          CAFE_CENTER_NATIVE_FIXED_HOST_TEST: FIXED-HOST-JOURNAL-ONLY
+        run: |
+          $ErrorActionPreference='Stop'
+          if($env:APPROVED_SOURCE -cnotmatch '\A[a-f0-9]{40}\z' -or $env:GITHUB_SHA -cne $env:APPROVED_SOURCE -or (git rev-parse HEAD) -cne $env:APPROVED_SOURCE -or @(git status --porcelain).Count){throw 'Exact approved source required.'}
+          ./launcher/control-center/native/Prepare-FixedOwnerReviewHostHostedFixture.ps1
+      - name: Build native owner preflight from exact verified resources
+        id: build
+        shell: powershell
+        env:
+          APPROVED_SOURCE: ${{ inputs.approved_source_sha }}
+          CAFE_CENTER_NATIVE_PREFLIGHT_BUILD: ${{ inputs.confirmation }}
+        run: |
+          $ErrorActionPreference='Stop'
+          $inputs=Join-Path $env:RUNNER_TEMP 'CafeCenterExactHostedInputs'
+          & ./launcher/control-center/native/Test-FixedOwnerReviewHost.ps1 -Scope DisposableOnly -RetainPreflightBuildOnly -LegacyHome17Artifact (Join-Path $inputs 'home17') -Home19Artifact (Join-Path $inputs 'home19') -Independent20Artifact (Join-Path $inputs 'independent20') -Home20ControllerArtifact (Join-Path $inputs 'controller20') -VerifierPath (Join-Path $inputs 'trust\gh.exe') -TrustedRootPath (Join-Path $inputs 'trust\trusted-root.jsonl')
+          $out=Join-Path $env:RUNNER_TEMP 'CafeCenterNativeOwnerPreflight'
+          $asset=Join-Path $out 'CafeControlCenterOwnerPreflight.exe'
+          if(@(Get-ChildItem -LiteralPath $out -Force).Count -ne 1 -or (Get-Item -LiteralPath $asset).Length -lt 1 -or (Get-Item -LiteralPath $asset).Length -gt 4MB){throw 'Unexpected build-only artifact.'}
+          [IO.File]::AppendAllText($env:GITHUB_OUTPUT,('sha256='+(Get-FileHash -LiteralPath $asset).Hash.ToLowerInvariant()+[char]10),[Text.UTF8Encoding]::new($false))
+      - name: Attest read-only native owner preflight subject
+        id: proof
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6
+        with:
+          subject-path: ${{ runner.temp }}/CafeCenterNativeOwnerPreflight/CafeControlCenterOwnerPreflight.exe
+      - name: Verify exact native owner preflight build proof
+        shell: powershell
+        env:
+          BUNDLE: ${{ steps.proof.outputs.bundle-path }}
+          APPROVED_HOST_HASH: ${{ steps.build.outputs.sha256 }}
+        run: |
+          $ErrorActionPreference='Stop'
+          $out=Join-Path $env:RUNNER_TEMP 'CafeCenterNativeOwnerPreflight'
+          $asset=Join-Path $out 'CafeControlCenterOwnerPreflight.exe'
+          $proof=Join-Path $out 'owner-preflight-proof.jsonl'
+          $trust=Join-Path $env:RUNNER_TEMP 'CafeCenterExactHostedInputs\trust'
+          $verifier=Join-Path $trust 'gh.exe';$root=Join-Path $trust 'trusted-root.jsonl'
+          if($env:APPROVED_HOST_HASH -cnotmatch '\A[a-f0-9]{64}\z' -or (Get-FileHash -LiteralPath $asset).Hash.ToLowerInvariant() -cne $env:APPROVED_HOST_HASH -or (Get-FileHash -LiteralPath $verifier).Hash.ToLowerInvariant() -cne '0f91a3524706cd8dd4842ba269d972952683e5380dbf73c86330195e7a6e8cab' -or (Get-FileHash -LiteralPath $root).Hash.ToLowerInvariant() -cne '5c2561eca7f9788cc64936d823f42674c793ffabd41a345ef78dfad111881940'){throw 'Exact host or independent trust bytes changed.'}
+          $signature=Get-AuthenticodeSignature -LiteralPath $verifier
+          if($signature.Status -ne 'Valid' -or $signature.SignatureType -ne 'Authenticode' -or -not $signature.SignerCertificate){throw 'Independent verifier signature rejected.'}
+          [IO.File]::Copy($env:BUNDLE,$proof,$false)
+          if((Get-Item -LiteralPath $proof).Length -lt 1 -or (Get-Item -LiteralPath $proof).Length -gt 4MB){throw 'Proof length rejected.'}
+          & $verifier attestation verify $asset --bundle $proof --custom-trusted-root $root --repo 'fabjoncela/Cs-script' --signer-workflow 'fabjoncela/Cs-script/.github/workflows/cafe-control-center-native-owner-preflight-build.yml' --signer-digest $env:GITHUB_SHA --source-ref 'refs/heads/main' --source-digest $env:GITHUB_SHA --cert-oidc-issuer 'https://token.actions.githubusercontent.com' --predicate-type 'https://slsa.dev/provenance/v1' --deny-self-hosted-runners --hostname github.com
+          if($LASTEXITCODE -or (Get-FileHash -LiteralPath $asset).Hash.ToLowerInvariant() -cne $env:APPROVED_HOST_HASH -or @(Get-ChildItem -LiteralPath $out -Force).Count -ne 2){throw 'Build-only native owner preflight proof rejected.'}
+          Write-Host ('Owner preflight build-only SHA256: '+$env:APPROVED_HOST_HASH)
+      - name: Retain build-only exact host and proof, no publication
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: cafe-control-center-native-owner-preflight-not-installed-${{ github.run_id }}
+          path: |
+            ${{ runner.temp }}/CafeCenterNativeOwnerPreflight/CafeControlCenterOwnerPreflight.exe
+            ${{ runner.temp }}/CafeCenterNativeOwnerPreflight/owner-preflight-proof.jsonl
+          overwrite: false
+          retention-days: 7
