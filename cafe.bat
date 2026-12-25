@@ -13087,21 +13087,23 @@ function Invoke-CafeWebApplyProfile {
         return (New-CafeWebProfileActionEnvelope -State $(if($unknown){'INTERRUPTED'}else{'FAILED'}) -Summary ('CafeLauncher could not confirm the complete '+$ProfileName+' profile apply. '+$_.Exception.Message) -Steps $steps -ExecutionOutcomeKnown:(-not $unknown))
     }
 }
-function Test-CafeGraphicsManaged{return ($env:CAFE_MANAGED_LAUNCH -eq '1' -or $env:CAFE_SHARED_VERIFIED_PAYLOAD -eq '1' -or $env:CAFE_HOME_MANAGED_VERSION)}
-function Get-CafeGraphicsOwnerPath{return [Environment]::GetFolderPath('LocalApplicationData')}
+function Test-CafeGraphicsManaged{($env:CAFE_MANAGED_LAUNCH -eq '1' -or $env:CAFE_SHARED_VERIFIED_PAYLOAD -eq '1' -or $env:CAFE_HOME_MANAGED_VERSION)}
+function Get-CafeGraphicsOwnerPath{[Environment]::GetFolderPath('LocalApplicationData')}
 function Get-CafeVerifiedGraphicsModulePath {
 param([switch]$ForExecution)
-$expected='4119dd3ef19f5964925a7085c4f819ffc105251d'
+$expected='4119dd3ef19f5964925a7085c4f819ffc105251d';$e=$expected
 $g=Test-CafeGraphicsManaged
 $s=Join-Path $env:LOCALAPPDATA 'CafeLauncher\graphics-module.ps1'
-$cache=$s
+$c=$s
 if($g){
 if((Get-CafeGraphicsOwnerPath) -ine $env:LOCALAPPDATA){throw 'Graphics owner path changed.'}
-$cache=Join-Path (Split-Path $s) ('graphics-module-'+$expected+'.ps1')
-$null=Assert-CafeSetupAssetPath $cache $false -Missing
+$c=Join-Path (Split-Path $s) ('graphics-module-'+$e+'.ps1')
+$null=Assert-CafeSetupAssetPath $c $false -Missing
 }
-$read={
+$r={
 param($p)
+$n=if($g -and $p -ieq $c){8}else{1}
+for($i=0;$i -lt $n;$i++){
 $h=$null
 try{
 if($g){$null=Assert-CafeSetupAssetPath $p $false}
@@ -13109,39 +13111,42 @@ $h=[IO.FileStream]::new($p,'Open','Read','Read')
 if($h.Length -lt 1 -or $h.Length -gt 8MB){return}
 $m=[IO.MemoryStream]::new()
 try{$h.CopyTo($m);$b=$m.ToArray()}finally{$m.Dispose()}
-if((Get-GitBlobSha -Bytes $b) -ceq $expected){return ,$b}
-}catch{}finally{if($h){$h.Dispose()}}
+if((Get-GitBlobSha $b) -ceq $e){return ,$b}
+return
+}catch [IO.IOException]{if($i+1 -ge $n -or ($_.Exception.GetBaseException().HResult -band 65535) -notin @(32,33)){return}}catch{return}finally{if($h){$h.Dispose()}}
+Start-Sleep -Milliseconds 40
 }
-$bytes=& $read $cache
-if(-not $bytes){
-foreach($p in @((Join-Path (Split-Path -Parent $env:CAFE_SCRIPT) 'graphics\ApplyGraphics.ps1'),$s)){
-$bytes=& $read $p;if($bytes){break}
 }
-$dir=Split-Path $cache
-$null=[IO.Directory]::CreateDirectory($dir)
-$temp=Join-Path $dir ('.graphics-'+[guid]::NewGuid().ToString('N')+'.tmp')
+$v=& $r $c
+if(!$v){
+foreach($p in @((Join-Path (Split-Path $env:CAFE_SCRIPT) 'graphics\ApplyGraphics.ps1'),$s)){
+$v=& $r $p;if($v){break}
+}
+$d=Split-Path $c
+$null=[IO.Directory]::CreateDirectory($d)
+$t=Join-Path $d ('.graphics-'+[guid]::NewGuid().ToString('N')+'.tmp')
 try{
-if(-not $bytes){
-if($g){$bytes=(Get-CafeHttpBytes 'https://raw.githubusercontent.com/fabjoncela/Cs-script/b0cc06a2ed4ef7421437b1413bd1a4c414a1a912/graphics/ApplyGraphics.ps1' 1MB).Bytes}
+if(!$v){
+if($g){$v=(Get-CafeHttpBytes 'https://raw.githubusercontent.com/fabjoncela/Cs-script/b0cc06a2ed4ef7421437b1413bd1a4c414a1a912/graphics/ApplyGraphics.ps1' 1MB).Bytes}
 else{
-$source=Add-CafeCacheBust -Uri 'https://raw.githubusercontent.com/fabjoncela/Cs-script/main/graphics/ApplyGraphics.ps1'
+$u=Add-CafeCacheBust -Uri 'https://raw.githubusercontent.com/fabjoncela/Cs-script/main/graphics/ApplyGraphics.ps1'
 [Net.ServicePointManager]::SecurityProtocol=[Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
-Invoke-WebRequest -Uri $source -OutFile $temp -UseBasicParsing -TimeoutSec 12 -ErrorAction Stop
-$bytes=& $read $temp
+Invoke-WebRequest -Uri $u -OutFile $t -UseBasicParsing -TimeoutSec 12 -ErrorAction Stop
+$v=& $r $t
 }
 }
-if(-not $bytes -or (Get-GitBlobSha -Bytes $bytes) -cne $expected){throw 'Graphics helper pin mismatch.'}
-$null=[scriptblock]::Create([Text.UTF8Encoding]::new($false,$true).GetString($bytes))
-if($g){$null=Assert-CafeSetupAssetPath $cache $false -Missing}
-[IO.File]::WriteAllBytes($temp,$bytes)
-try{if([IO.File]::Exists($cache)){[IO.File]::Replace($temp,$cache,[NullString]::Value)}else{[IO.File]::Move($temp,$cache)}}catch [IO.IOException]{if(-not (& $read $cache)){throw}}
-}finally{Remove-Item -LiteralPath $temp -Force -ErrorAction SilentlyContinue}
-$bytes=& $read $cache
+if(!$v -or (Get-GitBlobSha $v) -cne $e){throw 'Graphics helper pin mismatch.'}
+$null=[scriptblock]::Create([Text.UTF8Encoding]::new($false,$true).GetString($v))
+if($g){$null=Assert-CafeSetupAssetPath $c $false -Missing}
+[IO.File]::WriteAllBytes($t,$v)
+if(!$g -or !(& $r $c)){try{if([IO.File]::Exists($c)){[IO.File]::Replace($t,$c,[NullString]::Value)}else{[IO.File]::Move($t,$c)}}catch [IO.IOException]{if(!(& $r $c)){throw}}}
+}finally{Remove-Item -LiteralPath $t -Force -EA SilentlyContinue}
+$v=& $r $c
 }
-if(-not $bytes){throw 'Graphics helper not verified.'}
-$code=[scriptblock]::Create([Text.UTF8Encoding]::new($false,$true).GetString($bytes))
-if($ForExecution){return $code}
-return $cache
+if(!$v){throw 'Graphics helper not verified.'}
+$k=[scriptblock]::Create([Text.UTF8Encoding]::new($false,$true).GetString($v))
+if($ForExecution){return $k}
+$c
 }
 function Invoke-CafeGraphicsPresetCore {
 param([Parameter(Mandatory=$true)][string]$ModeName,[Parameter(Mandatory=$true)]$Preset,[switch]$WebAction,[string]$ModulePath='')
