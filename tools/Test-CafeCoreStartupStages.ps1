@@ -27,5 +27,8 @@ try{
     if($label.Text -cne 'unchanged' -or $label.AccessibleDescription -notmatch '^CafeStartupStagesV1 .*source=GitHubMirror$' -or $label.AccessibleDescription.Length -gt 400){throw 'Bounded diagnostic accessibility output failed'}
     $script:CafeCoreStageTicks.HostEntry=$now+1000*$hz
     if((Get-CafeCoreStartupTimingSummary 'LocalFallback') -notmatch 'hostBoot=-1.*source=LocalFallback$'){throw 'Unbounded duration falsely reported'}
+    Add-Type -AssemblyName System.Windows.Forms,Accessibility
+    $native=[Windows.Forms.Label]::new()
+    try{$native.Text='CAFE';Set-CafeCoreStartupTimingAccessible $native 'Backend';if($native.AccessibilityObject.Description -cne $native.AccessibleDescription -or $native.Text -cne 'CAFE' -or $native.AccessibleDescription -notmatch '^CafeStartupStagesV1 .*source=Backend$'){throw 'Native hidden label diagnostic accessibility mismatch'}}finally{$native.Dispose()}
     'PASS: exact numeric-only diagnostic seed, single stage marks, bounded durations, redacted source and no UI text or runtime state mutation.'
 }finally{[Environment]::SetEnvironmentVariable('CAFE_CORE_STARTUP_PROBE_V1',$old,'Process')}
