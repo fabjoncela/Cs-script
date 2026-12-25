@@ -16,7 +16,7 @@ $ErrorActionPreference='Stop'
 $background=$Scenario -cin @('BackgroundDecline','BackgroundAccept','BackgroundRollback','BackgroundRecoveryRestore')
 $statusAcceptance=$Scenario -ceq 'StatusAcceptance'
 $repairHandoff=$Scenario -ceq 'RepairHandoff'
-$workflow=if($repairHandoff){'fabjoncela/Cs-script/.github/workflows/cafe-core-repair-handoff-smoke.yml@refs/heads/main'}elseif($statusAcceptance){'fabjoncela/Cs-script/.github/workflows/cafe-control-center-status-acceptance.yml@refs/heads/main'}elseif($background){'fabjoncela/Cs-script/.github/workflows/cafe-core-background-offer-acceptance.yml@refs/heads/main'}elseif($Scenario -ceq 'EntryMaintenance'){'fabjoncela/Cs-script/.github/workflows/cafe-core-entry-maintenance-acceptance.yml@refs/heads/main'}else{'fabjoncela/Cs-script/.github/workflows/cafe-core-routine-pilot.yml@refs/heads/main'}
+$workflow=if($repairHandoff){if($FirstVersion -ceq '2026.12.24.5'){'fabjoncela/Cs-script/.github/workflows/cafe-core-repair5-handoff-smoke.yml@refs/heads/main'}else{'fabjoncela/Cs-script/.github/workflows/cafe-core-repair-handoff-smoke.yml@refs/heads/main'}}elseif($statusAcceptance){'fabjoncela/Cs-script/.github/workflows/cafe-control-center-status-acceptance.yml@refs/heads/main'}elseif($background){'fabjoncela/Cs-script/.github/workflows/cafe-core-background-offer-acceptance.yml@refs/heads/main'}elseif($Scenario -ceq 'EntryMaintenance'){'fabjoncela/Cs-script/.github/workflows/cafe-core-entry-maintenance-acceptance.yml@refs/heads/main'}else{'fabjoncela/Cs-script/.github/workflows/cafe-core-routine-pilot.yml@refs/heads/main'}
 if($env:GITHUB_ACTIONS -cne 'true' -or $env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or
    $env:GITHUB_EVENT_NAME -cne 'workflow_dispatch' -or $env:GITHUB_REPOSITORY -cne 'fabjoncela/Cs-script' -or
    $env:GITHUB_REF -cne 'refs/heads/main' -or $env:GITHUB_WORKFLOW_REF -cne $workflow -or
@@ -32,7 +32,7 @@ if($statusAcceptance -and (-not $Published -or $FirstVersion -cne '2026.12.24.6'
    -not $CompanionDirectory -or -not $CompanionSourceCheckout -or -not $CompanionSha256 -or -not $CompanionProofSha256)){
     throw 'Expected exact approved companion status acceptance inputs.'
 }
-if($repairHandoff -and (-not $Published -or $FirstVersion -cne '2026.12.24.6' -or $FirstSource -cne 'd0f715540e22993ba20dcfc0cc760745d97ca7f1' -or -not $RepairSource -or -not $RepairDirectory -or -not $RestoreDirectory -or -not $RepairSha256 -or -not $RepairProofSha256 -or -not $RestoreSha256 -or -not $RestoreProofSha256)){
+if($repairHandoff -and (-not $Published -or -not (($FirstVersion -ceq '2026.12.24.6' -and $FirstSource -ceq 'd0f715540e22993ba20dcfc0cc760745d97ca7f1') -or ($FirstVersion -ceq '2026.12.24.5' -and $FirstSource -ceq '9d8281df616ec13e469eecd5aeff0606e859205e')) -or -not $RepairSource -or -not $RepairDirectory -or -not $RestoreDirectory -or -not $RepairSha256 -or -not $RepairProofSha256 -or -not $RestoreSha256 -or -not $RestoreProofSha256)){
     throw 'Expected exact approved repair handoff acceptance inputs.'
 }
 $id=[Security.Principal.WindowsIdentity]::GetCurrent()
@@ -133,7 +133,7 @@ if($statusAcceptance){
 }
 
 if($repairHandoff){
-    foreach($item in @(@{Source=$RepairDirectory;Dir='repair';Name='Repair-Managed-Cafe-2026.12.24.6-to-2026.12.24.8.cmd';Sha=$RepairSha256;Proof=$RepairProofSha256},@{Source=$RestoreDirectory;Dir='restore';Name='Restore-Managed-Cafe-2026.12.24.6-to-2026.12.24.8.cmd';Sha=$RestoreSha256;Proof=$RestoreProofSha256})){
+    foreach($item in @(@{Source=$RepairDirectory;Dir='repair';Name=('Repair-Managed-Cafe-'+$FirstVersion+'-to-2026.12.24.8.cmd');Sha=$RepairSha256;Proof=$RepairProofSha256},@{Source=$RestoreDirectory;Dir='restore';Name=('Restore-Managed-Cafe-'+$FirstVersion+'-to-2026.12.24.8.cmd');Sha=$RestoreSha256;Proof=$RestoreProofSha256})){
         $inputDir=(Resolve-Path -LiteralPath $item.Source).ProviderPath
         if(@([IO.Directory]::EnumerateFileSystemEntries($inputDir)).Count -ne 2){throw 'Unexpected repair handoff input inventory.'}
         $out=Join-Path $folder $item.Dir;$null=[IO.Directory]::CreateDirectory($out)
