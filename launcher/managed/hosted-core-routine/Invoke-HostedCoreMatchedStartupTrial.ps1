@@ -35,7 +35,7 @@ public static class CafeHostedMatchedWindowNativeV1 {
         $iid=[Guid]'618736e0-3c3d-11cf-810c-00aa00389b71';$obj=$null
         try{
             if([CafeHostedMatchedWindowNativeV1]::AccessibleObjectFromWindow($hwnd,[uint32]4294967292,[ref]$iid,[ref]$obj) -eq 0 -and $obj){
-                return [string]([Accessibility.IAccessible]$obj).get_accDescription(0)
+                return [string]$obj.accDescription(0)
             }
         }catch{}finally{if($obj -and [Runtime.InteropServices.Marshal]::IsComObject($obj)){[void][Runtime.InteropServices.Marshal]::ReleaseComObject($obj)}}
         return ''
