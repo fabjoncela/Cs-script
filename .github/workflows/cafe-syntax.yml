@@ -167,6 +167,12 @@ jobs:
           & "$env:GITHUB_WORKSPACE\tools\Test-CafeStartupProfileRefresh.ps1"
           & powershell.exe -NoProfile -NonInteractive -STA -ExecutionPolicy Bypass -File "$env:GITHUB_WORKSPACE\tools\Test-CafeManagedStartupProfileWorker.ps1"
           if($LASTEXITCODE){throw 'Managed startup worker fixture failed.'}
+      - name: Test disposable startup TLS and proxy acceptance
+        if: github.event_name == 'pull_request' && runner.environment == 'github-hosted'
+        shell: powershell
+        run: |
+          & powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$env:GITHUB_WORKSPACE\tools\Test-CafeStartupTlsProxyAcceptance.ps1" -ManagedWorkerSource "$env:GITHUB_WORKSPACE\launcher\managed\CafeManagedStartupProfileWorker.ps1"
+          if($LASTEXITCODE){throw 'Disposable startup TLS/proxy fixture failed.'}
       - name: Test GitHub API remaining display without extra requests
         shell: powershell
         run: |
