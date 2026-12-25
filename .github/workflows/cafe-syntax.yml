@@ -9,6 +9,7 @@ on:
       - 'tools/Test-CafeLauncher.ps1'
       - 'tools/Test-CafeManagedModeCapability.ps1'
       - 'tools/Test-CafeManagedGraphicsRetention.ps1'
+      - 'tools/Test-CafeCoreDeferredNativeHelpers.ps1'
       - 'tools/Test-RdyRepeek.ps1'
       - 'home-remote/**'
       - 'launcher/managed/**'
@@ -65,6 +66,7 @@ on:
       - 'tools/Test-CafeLauncher.ps1'
       - 'tools/Test-CafeManagedModeCapability.ps1'
       - 'tools/Test-CafeManagedGraphicsRetention.ps1'
+      - 'tools/Test-CafeCoreDeferredNativeHelpers.ps1'
       - 'tools/Test-RdyRepeek.ps1'
       - 'home-remote/**'
       - 'launcher/managed/**'
@@ -161,6 +163,7 @@ jobs:
           & "$env:GITHUB_WORKSPACE\tools\Test-CafeLauncher.ps1"
           & "$env:GITHUB_WORKSPACE\tools\Test-CafeManagedModeCapability.ps1"
           & "$env:GITHUB_WORKSPACE\tools\Test-CafeManagedGraphicsRetention.ps1"
+          & "$env:GITHUB_WORKSPACE\tools\Test-CafeCoreDeferredNativeHelpers.ps1"
           & "$env:GITHUB_WORKSPACE\tools\Test-RdyRepeek.ps1"
           & "$env:GITHUB_WORKSPACE\launcher\managed\Test-CafeSharedEntry.ps1"
       - name: Test startup and API timing trace without network requests
