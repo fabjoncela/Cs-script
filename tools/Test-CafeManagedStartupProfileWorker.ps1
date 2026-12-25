@@ -15,7 +15,7 @@ try{
     foreach($family in @('home','core')){
         $root=Join-Path $dir $family
         $argsForBuild=@{SourceDirectory=$repo;OutputDirectory=$root;PrepareAttestation=$true}
-        if($family -ceq 'home'){$argsForBuild.HomePackageVersion='2026.12.24.99'}else{$argsForBuild.CoreOnly=$true;$argsForBuild.CorePackageVersion='2026.12.24.99'}
+        if($family -ceq 'home'){$argsForBuild.HomePackageVersion='2098.01.01.99'}else{$argsForBuild.CoreOnly=$true;$argsForBuild.CorePackageVersion='2098.01.01.99'}
         $built=& (Join-Path $repo 'home-remote\managed\Release-Package.ps1') @argsForBuild
         if($built.Status -cne 'NeedsGitHubAttestation'){throw 'Unexpected scratch package.'}
         $zipPath=Join-Path $root ('cafe-'+$family+'-runtime.zip')
