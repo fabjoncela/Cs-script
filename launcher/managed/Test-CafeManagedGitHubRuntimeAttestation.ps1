@@ -34,6 +34,15 @@ function Undo-ExactStartupWorker([string]$Text){
     $rewrites['function Start-CafeProcessInitialProfileRefresh {']='function Start-CafeInitialProfileRefresh {'
     $rewrites['function Complete-CafeProcessInitialProfileRefresh {']='function Complete-CafeInitialProfileRefresh {'
     $rewrites['if(Get-Variable StartupProfileJob -Scope Script -ErrorAction SilentlyContinue){$script:StartupProfileInvalid=$true;$script:StartupProfileTimer.Stop();$script:StartupProfileTimer.Dispose();Stop-CafeManagedStartupProfileWorker $script:StartupProfileJob;Remove-Variable StartupProfileJob -Scope Script}']='if(Get-Variable StartupProfileJob -Scope Script -ErrorAction SilentlyContinue){$script:StartupProfileTimer.Stop();$script:StartupProfileTimer.Dispose();Remove-Job $script:StartupProfileJob -Force}'
+    # Reverse only exact managed Core diagnostic hooks (the Home/portable
+    # package comparison must remain byte-for-byte outside its own inserts).
+    if($Text.Contains('Mark-CafeCoreStartupTiming ''PayloadEntry''')){
+        $rewrites['if(Test-Path Function:Mark-CafeCoreStartupTiming){Mark-CafeCoreStartupTiming ''PayloadEntry''}'+$lf+'# BEGIN CAFE PORTABLE MANAGED REDIRECT']='# BEGIN CAFE PORTABLE MANAGED REDIRECT'
+        $rewrites['$form.Add_Shown({'+$lf+'    if(Test-Path Function:Mark-CafeCoreStartupTiming){Mark-CafeCoreStartupTiming ''Shown''}'+$lf+'    Complete-CafeTimingOperation -Id $script:CafeLauncherInitializationTimingId -Outcome ''Success''']='$form.Add_Shown({'+$lf+'    Complete-CafeTimingOperation -Id $script:CafeLauncherInitializationTimingId -Outcome ''Success'''
+        $rewrites['$form.Add_Paint({if($null -eq [CafeTimingTrace]::DashboardReadyMs){if(Test-Path Function:Mark-CafeCoreStartupTiming){Mark-CafeCoreStartupTiming ''Paint''};[CafeTimingTrace]::MarkDashboardReady();$startupTimer.Start()}})']='$form.Add_Paint({if($null -eq [CafeTimingTrace]::DashboardReadyMs){[CafeTimingTrace]::MarkDashboardReady();$startupTimer.Start()}})'
+        $rewrites['function Complete-CafeStartupPart([bool]$Profile){'+$lf+'    if($Profile -and (Test-Path Function:Mark-CafeCoreStartupTiming)){Mark-CafeCoreStartupTiming ''ProfileSettled''}']='function Complete-CafeStartupPart([bool]$Profile){'
+        $rewrites['if([CafeTimingTrace]::StartupIsComplete -and $footer -and -not $footer.IsDisposed){$footer.Text=''  CAFE | Checks finished | %TEMP%\CafeLauncher.log'';if(Test-Path Function:Set-CafeCoreStartupTimingAccessible){Mark-CafeCoreStartupTiming ''ChecksSettled'';Set-CafeCoreStartupTimingAccessible $footer $script:CloudReadSource}}']='if([CafeTimingTrace]::StartupIsComplete -and $footer -and -not $footer.IsDisposed){$footer.Text=''  CAFE | Checks finished | %TEMP%\CafeLauncher.log''}'
+    }
     foreach($key in $rewrites.Keys){
         if([regex]::Matches($Text,[regex]::Escape($key)).Count -ne 1){throw 'Unexpected startup injection bytes or multiplicity.'}
         $Text=$Text.Replace($key,$rewrites[$key])

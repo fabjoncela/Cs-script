@@ -144,7 +144,7 @@ function Read-LauncherIdentity {
 }
 
 function Add-AttestedStartupProfileWorker {
-    param([byte[]]$Bat,[string]$Source)
+    param([byte[]]$Bat,[string]$Source,[switch]$CoreStageProbe)
     $marker='# CAFE_ATTESTED_STARTUP_READ_V1'
     $text=$script:ReleaseEncoding.GetString($Bat)
     $nl=[string][char]13+[string][char]10
@@ -189,6 +189,21 @@ function Add-AttestedStartupProfileWorker {
     $closing='if(Get-Variable StartupProfileJob -Scope Script -ErrorAction SilentlyContinue){$script:StartupProfileTimer.Stop();$script:StartupProfileTimer.Dispose();Remove-Job $script:StartupProfileJob -Force}'
     if([regex]::Matches($body,[regex]::Escape($closing)).Count -ne 1){throw 'Startup close route differs.'}
     $body=$body.Replace($closing,'if(Get-Variable StartupProfileJob -Scope Script -ErrorAction SilentlyContinue){$script:StartupProfileInvalid=$true;$script:StartupProfileTimer.Stop();$script:StartupProfileTimer.Dispose();Stop-CafeManagedStartupProfileWorker $script:StartupProfileJob;Remove-Variable StartupProfileJob -Scope Script}')
+    if($CoreStageProbe){
+        # Managed Core-only diagnostic hooks. Old verified entries simply do
+        # not expose the optional timing function; Home/portable remain unchanged.
+        $probeRewrites=[ordered]@{}
+        $probeRewrites['# BEGIN CAFE PORTABLE MANAGED REDIRECT']='if(Test-Path Function:Mark-CafeCoreStartupTiming){Mark-CafeCoreStartupTiming ''PayloadEntry''}'+$nl+'# BEGIN CAFE PORTABLE MANAGED REDIRECT'
+        $probeRewrites['$form.Add_Shown({'+$nl+'    Complete-CafeTimingOperation -Id $script:CafeLauncherInitializationTimingId -Outcome ''Success''']='$form.Add_Shown({'+$nl+'    if(Test-Path Function:Mark-CafeCoreStartupTiming){Mark-CafeCoreStartupTiming ''Shown''}'+$nl+'    Complete-CafeTimingOperation -Id $script:CafeLauncherInitializationTimingId -Outcome ''Success'''
+        $probeRewrites['$form.Add_Paint({if($null -eq [CafeTimingTrace]::DashboardReadyMs){[CafeTimingTrace]::MarkDashboardReady();$startupTimer.Start()}})']='$form.Add_Paint({if($null -eq [CafeTimingTrace]::DashboardReadyMs){if(Test-Path Function:Mark-CafeCoreStartupTiming){Mark-CafeCoreStartupTiming ''Paint''};[CafeTimingTrace]::MarkDashboardReady();$startupTimer.Start()}})'
+        $probeRewrites['function Complete-CafeStartupPart([bool]$Profile){']='function Complete-CafeStartupPart([bool]$Profile){'+$nl+'    if($Profile -and (Test-Path Function:Mark-CafeCoreStartupTiming)){Mark-CafeCoreStartupTiming ''ProfileSettled''}'
+        $foot='if([CafeTimingTrace]::StartupIsComplete -and $footer -and -not $footer.IsDisposed){$footer.Text=''  CAFE | Checks finished | %TEMP%\CafeLauncher.log''}'
+        $probeRewrites[$foot]='if([CafeTimingTrace]::StartupIsComplete -and $footer -and -not $footer.IsDisposed){$footer.Text=''  CAFE | Checks finished | %TEMP%\CafeLauncher.log'';if(Test-Path Function:Set-CafeCoreStartupTimingAccessible){Mark-CafeCoreStartupTiming ''ChecksSettled'';Set-CafeCoreStartupTimingAccessible $footer $script:CloudReadSource}}'
+        foreach($from in $probeRewrites.Keys){
+            if([regex]::Matches($body,[regex]::Escape($from)).Count -ne 1){throw 'Managed Core stage probe anchor differs.'}
+            $body=$body.Replace($from,$probeRewrites[$from])
+        }
+    }
     $null=[Management.Automation.Language.Parser]::ParseInput($body,[ref]$tokens,[ref]$errors)
     $bytes=$script:ReleaseEncoding.GetBytes($text.Substring(0,$begin)+$body)
     if($errors.Count -or $bytes.Length -gt 4MB){throw 'Invalid packaged managed Startup worker.'}
@@ -360,7 +375,7 @@ try {
         if($version -cne $CorePackageVersion){throw 'The Core package did not get the intended version.'}
     }
     if($attestation){
-        $payload['cafe.bat']=Add-AttestedStartupProfileWorker $payload['cafe.bat'] $source
+        $payload['cafe.bat']=Add-AttestedStartupProfileWorker $payload['cafe.bat'] $source -CoreStageProbe:$CoreOnly
         $null=Read-LauncherIdentity $payload['cafe.bat'] $payload['HomeRemote.ps1']
     }
     if($attestation -and -not $CoreOnly){
