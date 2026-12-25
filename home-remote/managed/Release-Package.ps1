@@ -210,6 +210,61 @@ function Add-AttestedStartupProfileWorker {
     return ,$bytes
 }
 
+# Core-only source transform: keep the exact hardware helper C# bodies and
+# original try/catch diagnostics, but compile only at their actual action use.
+function Add-AttestedCoreDeferredNativeHelpers {
+    param([byte[]]$Bat)
+    $text=$script:ReleaseEncoding.GetString($Bat)
+    $nl=[string][char]13+[string][char]10
+    $start='$script:NativeHelperInitializationTimingId=Start-CafeTimingOperation -Type ''Local'' -Name ''Display and NVIDIA helper initialization'' -Group Startup'
+    $end='Complete-CafeTimingOperation -Id $script:NativeHelperInitializationTimingId -Outcome ''Success'''
+    if([regex]::Matches($text,[regex]::Escape($start)).Count -ne 1 -or [regex]::Matches($text,[regex]::Escape($end)).Count -ne 1){throw 'Native helper startup region differs.'}
+    $at=$text.IndexOf($start,[StringComparison]::Ordinal);$finish=$text.IndexOf($end,$at,[StringComparison]::Ordinal)+$end.Length
+    if($finish -le $at){throw 'Native helper startup region missing.'}
+    $region=$text.Substring($at,$finish-$at)
+    $tokens=$null;$errors=$null;$ast=[Management.Automation.Language.Parser]::ParseInput($region,[ref]$tokens,[ref]$errors)
+    $stmts=@($ast.EndBlock.Statements)
+    if($errors.Count -or $stmts.Count -ne 5 -or $stmts[0].Extent.Text -cne $start -or $stmts[4].Extent.Text -cne $end){throw 'Unexpected native helper startup region syntax.'}
+    $names=@('Display','Color','NvApi');$types=@('FabDisplayNative','FabDisplayColorNative','FabNvApi')
+    $lines=[Collections.Generic.List[string]]::new()
+    $lines.Add('# CAFE_ATTESTED_CORE_LAZY_NATIVE_V1')
+    $lines.Add('$script:CafeDeferredNativeAttempts=@{}')
+    $lines.Add('function Initialize-CafeDeferredNativeHelper {')
+    $lines.Add('param([ValidateSet(''Display'',''Color'',''NvApi'')][string]$Kind)')
+    $lines.Add('if($script:CafeDeferredNativeAttempts.ContainsKey($Kind)){return}')
+    $lines.Add('$script:CafeDeferredNativeAttempts[$Kind]=$true')
+    $lines.Add('$timing=Start-CafeTimingOperation -Type ''Local'' -Name (''Native helper on demand: ''+$Kind) -Group Later')
+    $lines.Add('switch($Kind){')
+    for($i=0;$i -lt 3;$i++){
+        $statement=$stmts[$i+1]
+        if($statement -isnot [Management.Automation.Language.TryStatementAst] -or [regex]::Matches($statement.Extent.Text,[regex]::Escape('public static class '+$types[$i]+' {')).Count -ne 1){throw 'Unexpected exact native helper closure.'}
+        $lines.Add("'"+$names[$i]+"' {")
+        $lines.Add(($statement.Extent.Text -replace '\r?\n',$nl))
+        $lines.Add('}')
+    }
+    $lines.Add('}')
+    $lines.Add('$typeName=switch($Kind){''Display''{''FabDisplayNative''};''Color''{''FabDisplayColorNative''};''NvApi''{''FabNvApi''}}')
+    $lines.Add('Complete-CafeTimingOperation -Id $timing -Outcome $(if($typeName -as [type]){''Success''}else{''Failed''})')
+    $lines.Add('}')
+    $lines.Add('# END_CAFE_ATTESTED_CORE_LAZY_NATIVE_V1')
+    $text=$text.Replace($region,($lines -join $nl))
+    $callers=[ordered]@{}
+    $callers['function Start-ColorWatch {']='function Start-ColorWatch {'+$nl+'    Initialize-CafeDeferredNativeHelper NvApi'
+    $scan='function Get-NvidiaCompatibilityScan {'+$nl+'    param([int]$Width=1920,[int]$Height=1080,[int]$RefreshHz=360)'
+    $callers[$scan]=$scan+$nl+'    Initialize-CafeDeferredNativeHelper Display'+$nl+'    Initialize-CafeDeferredNativeHelper NvApi'
+    $callers['function Apply-NvidiaDesktopColorSettings {']='function Apply-NvidiaDesktopColorSettings {'+$nl+'    Initialize-CafeDeferredNativeHelper Color'
+    foreach($from in $callers.Keys){
+        if([regex]::Matches($text,[regex]::Escape($from)).Count -ne 1){throw 'Native helper action anchor differs.'}
+        $text=$text.Replace($from,$callers[$from])
+    }
+    $marker=$text.IndexOf('# POWERSHELL_GUI'+$nl,[StringComparison]::Ordinal)
+    if($marker -lt 0){throw 'Managed Core launcher marker missing.'}
+    $null=[Management.Automation.Language.Parser]::ParseInput($text.Substring($marker+('# POWERSHELL_GUI'+$nl).Length),[ref]$tokens,[ref]$errors)
+    $result=$script:ReleaseEncoding.GetBytes($text)
+    if($errors.Count -or $result.Length -gt 4MB){throw 'Invalid generated lazy native helpers.'}
+    return ,$result
+}
+
 function Add-AttestedHomeStarterSettings {
     param([byte[]]$Bat,[string]$Source)
     $marker='# CAFE_GITHUB_HOME_STARTER_SETTINGS_PAYLOAD'
@@ -376,6 +431,7 @@ try {
     }
     if($attestation){
         $payload['cafe.bat']=Add-AttestedStartupProfileWorker $payload['cafe.bat'] $source -CoreStageProbe:$CoreOnly
+        if($CoreOnly){$payload['cafe.bat']=Add-AttestedCoreDeferredNativeHelpers $payload['cafe.bat']}
         $null=Read-LauncherIdentity $payload['cafe.bat'] $payload['HomeRemote.ps1']
     }
     if($attestation -and -not $CoreOnly){
