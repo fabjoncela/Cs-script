@@ -167,3 +167,9 @@ sources, and accepts only normal line-ending checkout normalization. The
 future local Yes dialog also requires a matching non-elevated paired owner
 and independently supplied current owner/route/idle eligibility callback
 both before and after the dialog.
+
+The reviewer builder disables Git replacement objects for every source query,
+rejects repository/index/object/config redirection environment variables,
+checks the exact Git root, and recomputes each held ordinary blob SHA-1
+using the canonical Git object header and bytes before embedding it. Neither
+a replace ref nor a hidden worktree change can substitute reviewed source.

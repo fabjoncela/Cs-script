@@ -26,6 +26,21 @@ try{
     if(-not $assignment){throw 'Missing embedded review data.'}
     $json=$assignment.Right.Extent.Text.Trim("'")|ConvertFrom-Json
     if($json.activationAuthorized -isnot [bool] -or $json.activationAuthorized -or $json.scope -cne 'CafeHomeIndependentDeliveryReviewOnly' -or @($json.sourceLeaves).Count -ne 7){throw 'Generated data is not a closed disarmed review.'}
+    foreach($leaf in $json.sourceLeaves){
+        $tree=@(git --no-replace-objects -C $repo ls-tree $sha -- $leaf.name)
+        if($LASTEXITCODE -or $tree.Count -ne 1 -or $tree[0] -cnotmatch '\A100(?:644|755) blob ([a-f0-9]{40})\t'){throw 'Expected committed fixture leaf.'}
+        $expectedOid=$Matches[1]
+        $bytes=[Convert]::FromBase64String($leaf.base64)
+        $header=[Text.Encoding]::ASCII.GetBytes(('blob '+$bytes.Length.ToString([Globalization.CultureInfo]::InvariantCulture)+[char]0))
+        $hash=[Security.Cryptography.SHA1]::Create()
+        try{$actualOid=[BitConverter]::ToString($hash.ComputeHash([byte[]]($header+$bytes))).Replace('-','').ToLowerInvariant()}finally{$hash.Dispose()}
+        if($actualOid -cne $expectedOid){throw 'Generated embedded source does not match exact ordinary blob OID.'}
+    }
+    $prev=[Environment]::GetEnvironmentVariable('GIT_DIR','Process')
+    try{
+        [Environment]::SetEnvironmentVariable('GIT_DIR',(Join-Path $dir 'fake-git-dir'),'Process')
+        Reject {& $builder @params} 'redirected reviewer Git environment'
+    }finally{[Environment]::SetEnvironmentVariable('GIT_DIR',$prev,'Process')}
     $functions=@($ast.FindAll({param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst]},$true)|Where-Object Name -ceq 'Invoke-CafeHomeEnrollmentReviewCompanion')
     if($functions.Count -ne 1){throw 'Missing reviewed payload function.'}
     # Evaluate only the builder-generated function under controlled fixture

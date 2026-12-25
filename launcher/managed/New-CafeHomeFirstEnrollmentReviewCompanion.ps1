@@ -13,9 +13,18 @@ param([Parameter(Mandatory)][string]$OutputPath,
 Set-StrictMode -Version Latest
 $ErrorActionPreference='Stop'
 $repo=[IO.Path]::GetFullPath((Join-Path $PSScriptRoot '../..'))
-$sha=git -C $repo rev-parse HEAD
+# The independently supplied commit and ordinary blob identity must not be
+# resolved through an alternate repository, index, namespace or object store.
+$unsafe=@('GIT_DIR','GIT_WORK_TREE','GIT_INDEX_FILE','GIT_OBJECT_DIRECTORY','GIT_ALTERNATE_OBJECT_DIRECTORIES','GIT_COMMON_DIR','GIT_NAMESPACE','GIT_REPLACE_REF_BASE','GIT_SHALLOW_FILE','GIT_QUARANTINE_PATH','GIT_CEILING_DIRECTORIES','GIT_DISCOVERY_ACROSS_FILESYSTEM','GIT_PREFIX','GIT_INTERNAL_SUPER_PREFIX')
+foreach($variable in @(Get-ChildItem Env:)){
+    if($variable.Name -iin $unsafe -or $variable.Name -ilike 'GIT_CONFIG*'){throw 'Redirected Git repository or configuration environment is not accepted.'}
+}
+$git=(Get-Command git.exe -CommandType Application -ErrorAction Stop|Select-Object -First 1).Source
+$top=& $git --no-replace-objects -C $repo rev-parse --show-toplevel
+if($LASTEXITCODE -or [IO.Path]::GetFullPath($top) -ine $repo){throw 'Unexpected reviewer Git root.'}
+$sha=& $git --no-replace-objects -C $repo rev-parse HEAD
 if($LASTEXITCODE -or $sha -cne $ApprovedReviewerSourceSha){throw 'Expected separately approved reviewer source checkout.'}
-$dirty=@(git -C $repo status --porcelain)
+$dirty=@(& $git --no-replace-objects -C $repo status --porcelain)
 if($LASTEXITCODE -or $dirty.Count){throw 'Expected clean reviewed checkout.'}
 $fields=@('setupVersion','setupSourceSha','runtimeVersion','runtimeSourceSha','minimumRuntimeVersion','runtimeManifestSha256','runtimeZipSha256','runtimeProofSha256','controllerSha256','controllerProofSha256')
 if($ApprovedPlan.Count -ne $fields.Count){throw 'Invalid independent Home enrollment plan.'}
@@ -42,15 +51,14 @@ function Read-CafeReviewLeaf([string]$Name) {
     }
     # Resolve only an ordinary committed Git blob. Do not build from a
     # worktree that may conceal edits via skip-worktree, assume-unchanged or filters.
-    $record=@(git -C $repo ls-tree $sha -- $Name)
+    $record=@(& $git --no-replace-objects -C $repo ls-tree $sha -- $Name)
     if($LASTEXITCODE -or $record.Count -ne 1 -or $record[0] -cnotmatch ('\A100(?:644|755) blob ([a-f0-9]{40})\t'+[regex]::Escape($Name)+'\z')){throw 'Expected ordinary committed reviewer source blob.'}
     $object=$Matches[1]
-    $index=@(git -C $repo ls-files -v -- $Name)
+    $index=@(& $git --no-replace-objects -C $repo ls-files -v -- $Name)
     if($LASTEXITCODE -or $index.Count -ne 1 -or $index[0] -cne ('H '+$Name)){throw 'Reviewer source must not be hidden or assume-unchanged.'}
-    $attrs=@(git -C $repo check-attr filter working-tree-encoding -- $Name)
+    $attrs=@(& $git --no-replace-objects -C $repo check-attr filter working-tree-encoding -- $Name)
     if($LASTEXITCODE -or $attrs.Count -ne 2 -or @($attrs|Where-Object {$_ -cnotmatch ': (?:unspecified|unset)$'}).Count){throw 'Filtered reviewer source is not accepted.'}
-    $git=(Get-Command git.exe -CommandType Application -ErrorAction Stop|Select-Object -First 1).Source
-    $info=[Diagnostics.ProcessStartInfo]::new($git,('cat-file blob '+$object))
+    $info=[Diagnostics.ProcessStartInfo]::new($git,('--no-replace-objects cat-file blob '+$object))
     $info.WorkingDirectory=$repo;$info.UseShellExecute=$false;$info.CreateNoWindow=$true
     $info.RedirectStandardOutput=$true;$info.RedirectStandardError=$true
     $proc=[Diagnostics.Process]::Start($info)
@@ -69,6 +77,16 @@ function Read-CafeReviewLeaf([string]$Name) {
         $proc.Dispose();$buffer.Dispose()
     }
     if($bytes.Length -lt 1){throw 'Empty committed source.'}
+    # Recompute the Git object identity from the actual bytes (including
+    # the canonical blob header), independent of git cat-file's resolution.
+    $header=[Text.Encoding]::ASCII.GetBytes(('blob '+$bytes.Length.ToString([Globalization.CultureInfo]::InvariantCulture)+[char]0))
+    $oidHash=[Security.Cryptography.SHA1]::Create()
+    try{
+        $null=$oidHash.TransformBlock($header,0,$header.Length,$header,0)
+        $null=$oidHash.TransformFinalBlock($bytes,0,$bytes.Length)
+        $actualOid=[BitConverter]::ToString($oidHash.Hash).Replace('-','').ToLowerInvariant()
+    }finally{$oidHash.Dispose()}
+    if($actualOid -cne $object){throw 'Committed reviewer source does not match the ordinary Git blob identity.'}
     $utf8=[Text.UTF8Encoding]::new($false,$true)
     $sourceText=$utf8.GetString($bytes)
     $held=[IO.FileStream]::new($path,'Open','Read','Read')
