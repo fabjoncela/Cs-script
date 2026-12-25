@@ -792,7 +792,7 @@ it is not a released or installed .24.8 feature.
 
 All component families remain distinct. Public Web Runner is not changed by these source/test activities. Preserve ASCII Cafe spelling.
 
-### December 25 historical verified status
+### December 25 current verified status
 
 This historical snapshot superseded the December 24 checkpoint at the time; see the [December 26 current checkpoint](docs/VERIFIED-RELEASE-STATUS-2026-12-26.md) for later actual releases and paired acceptance. Distribution versions are independent; the [generated component table](README.md#latest-component-versions) still describes release/build evidence, not installations.
 
