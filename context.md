@@ -20,6 +20,8 @@ Start with [architecture and maintenance](docs/CAFE-MAINTENANCE.md) for ownershi
 
 [Component compatibility](launcher/managed/COMPONENT-COMPATIBILITY-PLAN.md) describes the Home V1 update gate and the optional Home runtime-only review build. Home feature builds can retain a compatible installed controller and Control Center. The Home archive still binds Cafe to the exact Agent bytes.
 
+**Current checkpoint:** [December 26 verified release and paired Home status](docs/VERIFIED-RELEASE-STATUS-2026-12-26.md) supersedes the historical December 24/25 release and installation snapshots below.
+
 **Evidence:** Source, verified build, published artifact, deploy, disposable Windows pilot and paired-PC acceptance are separate. Check origin/main, immutable assets and fresh endpoint or PC evidence as appropriate. Portable, Core, Home runtime, Home controller, Starter and Web Runner all have independent versions.
 
 ### Release trust going forward
@@ -792,7 +794,7 @@ All component families remain distinct. Public Web Runner is not changed by thes
 
 ### December 25 current verified status
 
-This supersedes the December 24 checkpoint above only for the current state. Distribution versions are independent; the [generated component table](README.md#latest-component-versions) still describes release/build evidence, not installations.
+This historical snapshot superseded the December 24 checkpoint at the time; see the [December 26 current checkpoint](docs/VERIFIED-RELEASE-STATUS-2026-12-26.md) for later actual releases and paired acceptance. Distribution versions are independent; the [generated component table](README.md#latest-component-versions) still describes release/build evidence, not installations.
 
 - **Regular Internet Cafe Core:** public immutable runtime and setup 2026.12.24.8 remain the latest verified releases at this checkpoint; .24.2 is historical. A clean standard-user setup, existing enrollment update and rollback were tested on hosted Windows. More recent Core repair and Activity acceptance used the actual disposable standard-user callback, with no Home state or controls created ([acceptance details](launcher/control-center/ACTIVITY-REVIEW.md#genuine-hosted-core-acceptance-2026-12-25)). No fleet migration is claimed.
 - **Managed Home:** the public immutable [runtime .24.18](https://github.com/fabjoncela/Cs-script/releases/tag/cafe-github-home-v2026.12.24.18) is retained and was observed running with a fresh Ready/Online paired check-in. The independently verified [controller .24.20](https://github.com/fabjoncela/Cs-script/actions/runs/51674327369) was locally installed on one paired pilot after a genuine normal tray Quit and approved exact maintenance transaction; ControllerConfirmedHealthy, one controller and unchanged pairing/sign-in route were confirmed. The prior runtime was retained. This controller is still a build-only distribution; no public .24.19/.24.20 Home runtime or controller release is implied. Automatic controller discovery/selection is not live; normal Agent runtime auto-update uses the existing separate verified route. Controller health or controller restore is not proof of runtime rollback.
