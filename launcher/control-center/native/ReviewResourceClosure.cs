@@ -23,11 +23,14 @@ namespace CafeLauncher.CenterNative {
         }
 
         internal static Dictionary<string, byte[]> Read(Assembly assembly) {
+            return ReadFixed(assembly, Rows);
+        }
+        internal static Dictionary<string, byte[]> ReadFixed(Assembly assembly, string[][] fixedRows) {
             // Check exact names and exact count, no extra resource executable.
             var names = new HashSet<string>(assembly.GetManifestResourceNames(), StringComparer.Ordinal);
-            if (names.Count != Rows.Length || assembly.GetManifestResourceNames().Length != Rows.Length) throw new InvalidDataException("Resource inventory mismatch.");
+            if (names.Count != fixedRows.Length || assembly.GetManifestResourceNames().Length != fixedRows.Length) throw new InvalidDataException("Resource inventory mismatch.");
             var result = new Dictionary<string, byte[]>(StringComparer.Ordinal);
-            foreach (string[] row in Rows) {
+            foreach (string[] row in fixedRows) {
                 string name = ResourceName(row[0]);
                 if (!names.Remove(name)) throw new InvalidDataException("Expected resource missing.");
                 int length = Int32.Parse(row[1], System.Globalization.CultureInfo.InvariantCulture);
