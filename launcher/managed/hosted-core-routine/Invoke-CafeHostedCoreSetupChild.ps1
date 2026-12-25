@@ -16,6 +16,22 @@ $background=$Scenario -cin @('BackgroundDecline','BackgroundAccept','BackgroundR
 function Start-HostedCoreWindowObserver([string]$ExpectedBat,[string]$OwnerSid) {
     Start-Job -ScriptBlock {
         param($expected,$sid)
+        # .5 had a genuine synchronous verified update offer before its launcher window.
+        # The test intentionally retains .5. Only an exact known default-No dialog
+        # belonging to the already verified disposable startup owner may be declined.
+        $legacyOffer=$expected -match '\\cafe-core-runtime-2026\.12\.24\.5\\cafe\.bat\z'
+        if($legacyOffer){
+            Add-Type -AssemblyName UIAutomationClient,UIAutomationTypes
+            Add-Type -TypeDefinition @"
+using System;
+using System.Runtime.InteropServices;
+public static class CafeRetainedFiveConsent {
+    [DllImport("user32.dll",SetLastError=true)] public static extern IntPtr SendMessageTimeout(IntPtr h,uint m,IntPtr w,IntPtr l,uint flags,uint timeout,out UIntPtr result);
+    [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr h,out uint pid);
+}
+"@
+        }
+        $declinedLegacy=$false
         $clock=[Diagnostics.Stopwatch]::StartNew()
         while($clock.Elapsed.TotalSeconds -lt 95){
             $all=@(Get-CimInstance Win32_Process -Filter "Name='powershell.exe'" -ErrorAction SilentlyContinue)
@@ -24,6 +40,26 @@ function Start-HostedCoreWindowObserver([string]$ExpectedBat,[string]$OwnerSid) 
                 try{$body=[Text.Encoding]::Unicode.GetString([Convert]::FromBase64String($Matches[1]))}catch{continue}
                 if($body.Contains('Start-CafeGitHubCoreDesktop') -and
                    (Invoke-CimMethod -InputObject $row -MethodName GetOwnerSid -ErrorAction SilentlyContinue).Sid -ceq $sid){
+                    if($legacyOffer -and -not $declinedLegacy){
+                        $filter=[Windows.Automation.AndCondition]::new([Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::ProcessIdProperty,[int]$row.ProcessId),[Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::NameProperty,'Verified Cafe Update'))
+                        $offer=[Windows.Automation.AutomationElement]::RootElement.FindFirst([Windows.Automation.TreeScope]::Children,$filter)
+                        if($offer -and -not $offer.Current.IsOffscreen){
+                            $expectedTexts=@(foreach($v in @('2026.12.24.6','2026.12.24.8')){"Update managed Cafe from 2026.12.24.5 to $v and open it? Choose No to open the current copy."})
+                            $items=@($offer.FindAll([Windows.Automation.TreeScope]::Descendants,[Windows.Automation.Condition]::TrueCondition))
+                            $textMatches=@($items|Where-Object {$_.Current.Name -cin $expectedTexts})
+                            $no=@($items|Where-Object {$_.Current.Name -ceq 'No' -and $_.Current.AutomationId -ceq '7' -and $_.Current.IsEnabled -and -not $_.Current.IsOffscreen})
+                            $yes=@($items|Where-Object {$_.Current.Name -ceq 'Yes' -and $_.Current.AutomationId -ceq '6' -and $_.Current.IsEnabled -and -not $_.Current.IsOffscreen})
+                            $handle=[IntPtr]$offer.Current.NativeWindowHandle;$pidWitness=[uint32]0;$default=[UIntPtr]::Zero
+                            $null=[CafeRetainedFiveConsent]::GetWindowThreadProcessId($handle,[ref]$pidWitness)
+                            $sent=[CafeRetainedFiveConsent]::SendMessageTimeout($handle,0x400,[IntPtr]::Zero,[IntPtr]::Zero,2,1000,[ref]$default)
+                            if($textMatches.Count -eq 1 -and $no.Count -eq 1 -and $yes.Count -eq 1 -and $pidWitness -eq $row.ProcessId -and $sent -ne [IntPtr]::Zero -and $default.ToUInt64() -eq 0x534B0007){
+                                $no[0].GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern).Invoke()
+                                $declinedLegacy=$true
+                                Write-Host 'PHASE: actual exact .5 legacy update offer declined'
+                            }
+                            continue
+                        }
+                    }
                     $startup=Get-Process -Id $row.ProcessId -ErrorAction SilentlyContinue
                     if($startup -and $startup.MainWindowTitle -ceq 'Cafe' -and $startup.CloseMainWindow()){
                         return 'CoreBootstrapErrorWindow'
