@@ -4,6 +4,7 @@ on:
     paths:
       - '.github/workflows/cafe-control-center-owner-review-source.yml'
       - 'launcher/control-center/*IndependentOwnerEnrollment*'
+      - 'launcher/control-center/*IndependentOwnerAdoptionProducer*'
 permissions:
   contents: read
 jobs:
@@ -18,3 +19,7 @@ jobs:
       - name: Review exact source and disposable protected receipt only
         shell: powershell
         run: ./launcher/control-center/Test-CafeCenterIndependentOwnerEnrollmentSource.ps1
+
+      - name: Review private owner adoption stage source only
+        shell: powershell
+        run: ./launcher/control-center/Test-CafeCenterIndependentOwnerAdoptionProducerSource.ps1
