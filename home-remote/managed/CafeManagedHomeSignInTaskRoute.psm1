@@ -500,18 +500,39 @@ function New-CafeManagedHomeSignInTaskRoute {
     }
 }
 
-function Test-CafeExactLocalQuitObservation($Status,[string]$ExpectedAgentBuild,[long]$Now,[bool]$CS2Running,[ValidateSet('Quit','Pause','Resume')][string]$Action='Quit'){
+# Fixed, non-sensitive diagnostic codes for the controller's pre-signal
+# observation, distinct from the Agent's later signal-refusal diagnostics.
+function Get-CafeExactLocalControlObservationReason($Status,[string]$ExpectedAgentBuild,[long]$Now,[bool]$CS2Running,[ValidateSet('Quit','Pause','Resume')][string]$Action='Quit'){
     try{
-        if($CS2Running -or $Status.version -ne 1 -or $Status.packageBuild -cne $ExpectedAgentBuild -or
-           $Status.ready -isnot [bool] -or $Status.paused -isnot [bool] -or
-           ($Action -ceq 'Quit' -and (-not $Status.ready -or $Status.paused)) -or
-           $Status.advancedBusy -isnot [bool] -or $Status.advancedBusy -or
-           ($Status.pid -isnot [int] -and $Status.pid -isnot [long]) -or $Status.pid -lt 1 -or $Status.pid -gt [int]::MaxValue -or
-           $Status.started -isnot [long] -or $Status.updated -isnot [long] -or $Status.started -le 0 -or
-           $Status.updated -lt $Status.started -or $Status.updated -gt $Now -or
-           ($Now-$Status.updated) -gt [TimeSpan]::FromSeconds(10).Ticks){return $false}
-        return $true
-    }catch{return $false}
+        if($CS2Running){return 'CS2Running'}
+        if($Status.version -ne 1){return 'StatusVersionMismatch'}
+        if($Status.packageBuild -cne $ExpectedAgentBuild){return 'AgentBuildMismatch'}
+        if($Status.ready -isnot [bool] -or $Status.paused -isnot [bool] -or $Status.advancedBusy -isnot [bool]){return 'StatusBooleanInvalid'}
+        if($Action -ceq 'Quit' -and -not $Status.ready){return 'AgentNotReady'}
+        if($Action -ceq 'Quit' -and $Status.paused){return 'AgentPaused'}
+        if($Status.advancedBusy){return 'AgentBusy'}
+        if(($Status.pid -isnot [int] -and $Status.pid -isnot [long]) -or $Status.pid -lt 1 -or $Status.pid -gt [int]::MaxValue){return 'WorkerPidInvalid'}
+        if($Status.started -isnot [long] -or $Status.updated -isnot [long] -or $Status.started -le 0 -or $Status.updated -lt $Status.started){return 'StatusTimeInvalid'}
+        if($Status.updated -gt $Now){return 'StatusFromFuture'}
+        if(($Now-$Status.updated) -gt [TimeSpan]::FromSeconds(10).Ticks){return 'StatusStale'}
+        return 'Ready'
+    }catch{return 'StatusMalformed'}
+}
+
+function Test-CafeExactLocalQuitObservation($Status,[string]$ExpectedAgentBuild,[long]$Now,[bool]$CS2Running,[ValidateSet('Quit','Pause','Resume')][string]$Action='Quit'){
+    return ((Get-CafeExactLocalControlObservationReason $Status $ExpectedAgentBuild $Now $CS2Running $Action) -ceq 'Ready')
+}
+
+function Get-CafeExactLocalControlRefreshReason($Before,$Fresh,[string]$ExpectedAgentBuild,[long]$Now,[bool]$CS2Running,[ValidateSet('Quit','Pause','Resume')][string]$Action='Quit'){
+    $reason=Get-CafeExactLocalControlObservationReason $Fresh $ExpectedAgentBuild $Now $CS2Running $Action
+    if($reason -cne 'Ready'){return $reason}
+    try{
+        # A fresh observation cannot substitute a different worker or rewind
+        # the status of the worker whose native process/owner was verified.
+        if($Fresh.pid -ne $Before.pid -or $Fresh.started -ne $Before.started){return 'WorkerIdentityChanged'}
+        if($Fresh.updated -lt $Before.updated){return 'StatusRewound'}
+        return 'Ready'
+    }catch{return 'StatusMalformed'}
 }
 
 function Test-CafeLocalPauseResumeAcknowledgement($Before,$Fresh,[string]$Build,[long]$Sent,[long]$Now,[bool]$CS2,[ValidateSet('Pause','Resume')][string]$Action){
@@ -528,7 +549,8 @@ function Request-CafeExactLocalHomeAgentQuit {
     [CmdletBinding()]
     param([Parameter(Mandatory)][ValidatePattern('\A[a-f0-9]{64}\z')][string]$ExpectedControllerSha256,
           [Parameter(Mandatory)][ValidatePattern('\A[a-f0-9]{12}\z')][string]$ExpectedAgentBuild,
-          [scriptblock]$RecheckRoute,[ValidateSet('Quit','Pause','Resume')][string]$Action='Quit')
+          [scriptblock]$RecheckRoute,[ValidateSet('Quit','Pause','Resume')][string]$Action='Quit',[ref]$ObservationRefusal)
+    if($null -ne $ObservationRefusal){$ObservationRefusal.Value=$null}
     if(-not [Environment]::UserInteractive -or [Diagnostics.Process]::GetCurrentProcess().SessionId -eq 0 -or $env:CAFE_LAUNCHER_TEST_MODE -ceq '1'){return 'NotInteractive'}
     $event=$null;$worker=$null;$controllers=@()
     try{
@@ -540,9 +562,18 @@ function Request-CafeExactLocalHomeAgentQuit {
         if((Get-Item -LiteralPath $status).Length -gt 4096 -or
            ((Get-Item -LiteralPath $status).Attributes -band [IO.FileAttributes]::ReparsePoint) -or
            (Get-FileHash -LiteralPath $entry).Hash.ToLowerInvariant() -cne $ExpectedControllerSha256){return 'IdentityNotVerified'}
-        $s=& $script:Core {param($p) [Text.UTF8Encoding]::new($false,$true).GetString((Read-CafeManagedBytes $p 4096))|ConvertFrom-Json} $status
+        try{
+            $s=& $script:Core {param($p) [Text.UTF8Encoding]::new($false,$true).GetString((Read-CafeManagedBytes $p 4096))|ConvertFrom-Json} $status
+        }catch{
+            if($null -ne $ObservationRefusal){$ObservationRefusal.Value='Initial.StatusUnreadable'}
+            return 'NotIdleOrStale'
+        }
         $now=[DateTime]::UtcNow.Ticks
-        if(-not (Test-CafeExactLocalQuitObservation $s $ExpectedAgentBuild $now ([bool](Get-Process -Name cs2 -ErrorAction SilentlyContinue)) $Action)){return 'NotIdleOrStale'}
+        $reason=Get-CafeExactLocalControlObservationReason $s $ExpectedAgentBuild $now ([bool](Get-Process -Name cs2 -ErrorAction SilentlyContinue)) $Action
+        if($reason -cne 'Ready'){
+            if($null -ne $ObservationRefusal){$ObservationRefusal.Value='Initial.'+$reason}
+            return 'NotIdleOrStale'
+        }
         $task=Get-ScheduledTask -TaskName CafeLauncherHomeRemote -TaskPath '\'
         if($task.State -ne 'Running' -or @($task.Actions).Count -ne 1 -or
            $task.Actions.Execute -ine $entry -or $task.Actions.Arguments -cne '--home-sign-in'){return 'StartupRouteChanged'}
@@ -555,11 +586,27 @@ function Request-CafeExactLocalHomeAgentQuit {
         $child=Get-CimInstance Win32_Process -Filter ('ProcessId='+[int]$s.pid)
         if($child.ParentProcessId -ne $controllers[0].Id -or
            (Invoke-CimMethod -InputObject $child -MethodName GetOwnerSid).Sid -cne $owner){return 'IdentityNotVerified'}
-        if(-not(Test-CafeExactLocalQuitObservation $s $ExpectedAgentBuild ([DateTime]::UtcNow.Ticks) ([bool](Get-Process -Name cs2 -ErrorAction SilentlyContinue)) $Action)){return 'NotIdleOrStale'}
         if($RecheckRoute){
             $same=& $RecheckRoute
             if($same -isnot [bool] -or -not $same){return 'StartupRouteChanged'}
         }
+        # Task/owner/CIM and route checks can consume part of the observation
+        # lifetime. Keep the 10-second limit, but validate a new status from
+        # the same native worker immediately before opening its exact signal.
+        # No waiting for an idle observation and never retry a sent signal.
+        if($worker.HasExited -or $controllers[0].HasExited){return 'IdentityNotVerified'}
+        try{
+            $fresh=& $script:Core {param($p) [Text.UTF8Encoding]::new($false,$true).GetString((Read-CafeManagedBytes $p 4096))|ConvertFrom-Json} $status
+        }catch{
+            if($null -ne $ObservationRefusal){$ObservationRefusal.Value='Final.StatusUnreadable'}
+            return 'NotIdleOrStale'
+        }
+        $reason=Get-CafeExactLocalControlRefreshReason $s $fresh $ExpectedAgentBuild ([DateTime]::UtcNow.Ticks) ([bool](Get-Process -Name cs2 -ErrorAction SilentlyContinue)) $Action
+        if($reason -cne 'Ready'){
+            if($null -ne $ObservationRefusal){$ObservationRefusal.Value='Final.'+$reason}
+            return 'NotIdleOrStale'
+        }
+        $s=$fresh
         if($Action -ceq 'Pause' -and $s.paused){return 'AgentAlreadyPaused'}
         if($Action -ceq 'Resume' -and -not $s.paused){return 'AgentAlreadyResumed'}
         $prefix=if($Action -ceq 'Quit'){'Local\CafeHomeMaintenanceQuit-'}else{'Local\CafeHomeLocal'+$Action+'-'}
