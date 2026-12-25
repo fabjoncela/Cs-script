@@ -40,6 +40,20 @@ try{
         $stream=$entry.Open();try{$stream.WriteByte(1)}finally{$stream.Dispose()}
     }finally{if($zip){$zip.Dispose()};$f.Dispose()}
     Reject {& $m {param($b,$p) Read-CafeHomeFirstEnrollmentArchive $b $p} ([IO.File]::ReadAllBytes($mutated)) $plan} 'redirected manifest entry'
+    # Read-only status wrapper refuses incomplete/mismatched external trust,
+    # without invoking a first-switch or showing a Windows confirmation.
+    $review=@{
+        ArchivePath=$built.ArchivePath;ProofPath=$mutated;ApprovedPlan=$plan;ApprovedWorkflowSha=('a'*40)
+        VerifierPath=(Join-Path $dir 'absent-gh.exe');TrustedRootPath=(Join-Path $dir 'absent-root.jsonl')
+        IndependentVerifierSha256=('1'*64);IndependentRootSha256=('2'*64)
+        ApprovedArchiveSha256=('3'*64);ApprovedProofSha256=('4'*64)
+    }
+    $reported=& (Join-Path $PSScriptRoot 'Show-CafeHomeFirstEnrollmentReview.ps1') @review
+    if($reported.Status -cne 'HomeSetupVerificationFailed' -or $reported.ProofVerified -or $reported.ActivationAuthorized -or
+        $reported.Message -notmatch 'Nothing was installed or changed' -or $reported.Message -match [regex]::Escape($dir)){
+        throw 'Read-only review reported success or exposed input details.'
+    }
+
     'PASS: closed build-only Home first enrollment archive, exact external artifact plan, unknown field, downgrade, changed operator and redirect rejected. No activation attempted.'
 }finally{
     if([IO.Directory]::Exists($dir) -and [IO.Path]::GetDirectoryName($dir) -ieq $base -and [IO.Path]::GetFileName($dir) -cmatch '\ACafeHomeFirstEnrollmentBuildFixture-[a-f0-9]{32}\z' -and ([IO.File]::GetAttributes($dir)-band [IO.FileAttributes]::ReparsePoint) -eq 0){
