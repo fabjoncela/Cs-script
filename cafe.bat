@@ -69,8 +69,8 @@ function Get-CafeInstalledRedirect([string]$Root,[string]$Owner){
     $homeMarker=Join-Path $Root 'github-home-active.v1'
     $core=Join-Path $Root 'github-core-portable-redirect.v1'
     $coreState=Join-Path $Root 'github-core-state.v1'
-    foreach($barrier in @('github-core-entry-maintenance.v1','github-home-handoff.pending','github-home-controller-rebind.v2','github-home-controller-rebind.v3','github-home-controller-rebind.v4','desktop-handoff-in-doubt.json','desktop-local-in-doubt.lock')){
-        if(Test-CafeRedirectMarker (Join-Path $Root $barrier)){throw 'Cafe managed maintenance or recovery is pending.'}
+foreach($b in @('github-core-entry-maintenance.v1','github-home-handoff.pending','desktop-handoff-in-doubt.json','desktop-local-in-doubt.lock';foreach($i in 2..4){"github-home-controller-rebind.v$i"})){
+    if(Test-CafeRedirectMarker (Join-Path $Root $b)){throw 'Cafe managed maintenance or recovery is pending.'}
     }
     $hasHome=Test-CafeRedirectMarker $homeMarker
     $hasCore=Test-CafeRedirectMarker $core
@@ -14445,8 +14445,8 @@ function Test-CafeManagedHomeLifecycleGuard {
     try{
         $l=[Environment]::GetFolderPath('LocalApplicationData');if(!$l -or $l -ine $env:LOCALAPPDATA){return $true}
         $r=Join-Path $l 'CafeLauncher\Managed'
-        foreach($n in 'github-home-active.v1','github-home-signin-recovery.v1','github-home-handoff.pending','github-home-controller-rebind.v2','github-home-controller-rebind.v3','github-home-controller-rebind.v4','migration.json','home-clean-enrolled.bin'){
-            try{$null=[IO.File]::GetAttributes((Join-Path $r $n));return $true}catch [IO.FileNotFoundException]{}catch [IO.DirectoryNotFoundException]{}
+    foreach($n in @('github-home-active.v1','github-home-signin-recovery.v1','github-home-handoff.pending','migration.json','home-clean-enrolled.bin';foreach($i in 2..4){"github-home-controller-rebind.v$i"})){
+        try{$null=[IO.File]::GetAttributes((Join-Path $r $n));return $true}catch [IO.FileNotFoundException]{}catch [IO.DirectoryNotFoundException]{}
         };return $false
     }catch{return $true}
 }
