@@ -121,3 +121,36 @@ pass the distinct delivery gate; new builds must use an independently approved
 minimum strictly below the candidate runtime, matching the existing runtime
 proof contract. Run 51783759948 used equal .24.20 values, so it remains a
 historical review, not a valid full-delivery candidate.
+
+## Review-only companion and single-consent contract
+
+`New-CafeHomeFirstEnrollmentReviewCompanion.ps1` builds only
+`Review-Managed-Home.cmd` from an independently authenticated clean reviewer
+checkout and separately approved plan/verifier/root/setup archive/proof pins.
+It embeds the closed seven-leaf trusted reviewer source closure and exact
+plan, not the setup operator from the downloaded archive. The generated
+companion is itself not a trust anchor: the project owner must independently
+authenticate and communicate its exact digest before it is used. No downloaded
+file or self-reported hash can establish that trust.
+
+Place the separately approved setup build/proof in a sibling `setup` folder,
+the three independently pinned immutable Home runtime files in `runtime`,
+the exact matching controller and its proof in `controller`, and pinned
+signed `gh.exe` / `trusted-root.jsonl` in `trust`. The review companion
+holds/rechecks the embedded source in a private temporary per-user folder,
+invokes only its authenticated reviewer, and reports either verified review
+or failure. It never executes any archive member, provisions enrollment trust,
+modifies a product folder or task, enables update/Starter/Agent, or shows an
+installation consent dialog. Do not deliver this as an install button.
+
+`CafeHomeFirstEnrollmentConsent.psm1` separately implements the future local
+single Yes/No dialog. No is the default; only exact native Yes enables the
+explicitly stated verified automatic Home update preference. Closing/canceling
+or a noninteractive session denies both fields. A future independently
+authenticated activation bootstrap must call it only after exact release,
+owner/route and idle prerequisites pass, then map its two typed fields into
+`Install-CafeGitHubHomeFirstSwitch.ps1`. A false decision must not call the
+transaction at all. The existing transaction fixture proves declined consent,
+preview and rollback invariants; current tests do not authorize actual
+activation. Production companion and setup release authority, held switch
+and newly started persistent check-in/rollback still remain separately gated.
