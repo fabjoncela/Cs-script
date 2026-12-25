@@ -21,6 +21,16 @@ try{
     Reject {& $m {param($b,$p) Read-CafeHomeFirstEnrollmentArchive $b $p} $bytes $wrong} 'extra plan field'
     $wrong=Copy-Plan;$wrong.minimumRuntimeVersion='2026.12.24.19'
     Reject {& $m {param($b,$p) Read-CafeHomeFirstEnrollmentArchive $b $p} $bytes $wrong} 'downgrade plan'
+    $wrong=Copy-Plan;$wrong.minimumRuntimeVersion=$wrong.runtimeVersion
+    Reject {& $m {param($p) Assert-CafeHomeEnrollmentActivationVersion $p} $wrong} 'equal high-water version'
+    $changed=$parsed.Clone()
+    $name='launcher/managed/Install-CafeGitHubHomeFirstSwitch.ps1'
+    $changed[$name]=[Text.Encoding]::UTF8.GetBytes('Import-Module (Join-Path $PSScriptRoot ''Unreviewed.psm1'')')
+    Reject {& $m {param($items) Assert-CafeHomeEnrollmentSourceClosure $items} $changed} 'missing source-relative dependency'
+    $changed[$name]=[Text.Encoding]::UTF8.GetBytes('Import-Module (Join-Path $PSScriptRoot ''../../../escape.psm1'')')
+    Reject {& $m {param($items) Assert-CafeHomeEnrollmentSourceClosure $items} $changed} 'escaped source dependency'
+    $changed[$name]=[Text.Encoding]::UTF8.GetBytes('function {')
+    Reject {& $m {param($items) Assert-CafeHomeEnrollmentSourceClosure $items} $changed} 'invalid source syntax'
     Add-Type -AssemblyName System.IO.Compression
     $mutated=Join-Path $dir 'invalid.zip'
     [IO.File]::WriteAllBytes($mutated,$bytes)
@@ -48,6 +58,8 @@ try{
         IndependentVerifierSha256=('1'*64);IndependentRootSha256=('2'*64)
         ApprovedArchiveSha256=('3'*64);ApprovedProofSha256=('4'*64)
     }
+    $partial=$review.Clone();$partial.RuntimeDirectory=$dir
+    Reject {Test-CafeHomeFirstEnrollmentBuildProof @partial} 'partial independent delivery inputs'
     $reported=& (Join-Path $PSScriptRoot 'Show-CafeHomeFirstEnrollmentReview.ps1') @review
     if($reported.Status -cne 'HomeSetupVerificationFailed' -or $reported.ProofVerified -or $reported.ActivationAuthorized -or
         $reported.Message -notmatch 'Nothing was installed or changed' -or $reported.Message -match [regex]::Escape($dir)){

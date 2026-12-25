@@ -57,6 +57,37 @@ function Get-CafeHomeEnrollmentManifest($Plan,[hashtable]$Contents){
     })
     return (ConvertTo-Json -InputObject $manifest -Depth 5 -Compress)
 }
+function Assert-CafeHomeEnrollmentSourceClosure([hashtable]$Contents) {
+    $inventory=@(Get-CafeHomeFirstEnrollmentInventory)
+    foreach($name in $inventory){
+        $raw=$script:Utf8.GetString($Contents[$name])
+        $tokens=$null;$errors=$null
+        $ast=[Management.Automation.Language.Parser]::ParseInput($raw,[ref]$tokens,[ref]$errors)
+        if($errors.Count){throw 'Invalid Home enrollment operator source.'}
+        # Every direct source-relative module reference must be present in the
+        # closed manifest. Do not treat host/retained-runtime paths as source.
+        foreach($node in $ast.FindAll({param($a) $a -is [Management.Automation.Language.CommandAst]},$true)){
+            if($node.GetCommandName() -ine 'Join-Path' -or $node.CommandElements.Count -ne 3){continue}
+            $base=$node.CommandElements[1];$leaf=$node.CommandElements[2]
+            if($base -isnot [Management.Automation.Language.VariableExpressionAst] -or $base.VariablePath.UserPath -ine 'PSScriptRoot' -or
+                $leaf -isnot [Management.Automation.Language.StringConstantExpressionAst] -or $leaf.Value -notmatch '\.psm1$'){continue}
+            $relative=$leaf.Value.Replace([char]92,[char]47)
+            if($relative.StartsWith('/') -or $relative.Contains(':')){throw 'Invalid source-relative Home module reference.'}
+            $parts=[Collections.Generic.List[string]]::new()
+            foreach($part in (($name.Substring(0,$name.LastIndexOf('/'))+'/'+$relative).Split('/'))){
+                if($part -ceq '..'){if($parts.Count -eq 0){throw 'Home module reference escaped the source closure.'};$parts.RemoveAt($parts.Count-1)}
+                elseif($part -cne '.'){if(-not $part){throw 'Invalid Home module reference.'};$parts.Add($part)}
+            }
+            $resolved=$parts -join '/'
+            if($name -ceq 'home-remote/managed/CafeManagedGitHubHomeSignIn.psm1' -and $resolved -ceq 'home-remote/managed/CafeHomeStarterNative.psm1'){
+                # This one controller-resource sibling is emitted by the native
+                # host from the separately attested start-broker-review leaf.
+                $resolved='home-remote/start-broker-review/CafeHomeStarterNative.psm1'
+            }
+            if($resolved -cnotin $inventory){throw ('Unreviewed source-relative Home module dependency: '+$resolved)}
+        }
+    }
+}
 function Read-CafeHomeFirstEnrollmentArchive([byte[]]$Bytes,$Plan){
     if($Bytes.Length -lt 1 -or $Bytes.Length -gt 16MB){throw 'Invalid Home enrollment archive length.'}
     $names=@(Get-CafeHomeFirstEnrollmentInventory)
@@ -78,8 +109,48 @@ function Read-CafeHomeFirstEnrollmentArchive([byte[]]$Bytes,$Plan){
         }
         $expected=Get-CafeHomeEnrollmentManifest $Plan $contents
         if($manifest -cne $expected){throw 'Home enrollment plan or source bytes differ.'}
+        Assert-CafeHomeEnrollmentSourceClosure $contents
         return $contents
     }finally{if($zip){$zip.Dispose()};$memory.Dispose()}
+}
+function Assert-CafeHomeEnrollmentActivationVersion($Plan) {
+    # Preserve read-only inspection of historical build-only plans, including
+    # equal-version floors. A new build/delivery must be usable by the existing
+    # first-install runtime verifier, which requires a strictly newer version.
+    if(([version]$Plan.runtimeVersion) -le ([version]$Plan.minimumRuntimeVersion)){throw 'Home delivery is not newer than the approved minimum.'}
+}
+function Hold-CafeHomeFirstEnrollmentDeliveryInputs($Plan,[string]$RuntimeDirectory,[string]$ControllerPath,[string]$ControllerProofPath,$Handles) {
+    Assert-CafeHomeEnrollmentActivationVersion $Plan
+    if(-not $RuntimeDirectory -or -not $ControllerPath -or -not $ControllerProofPath){throw 'Complete independent Home delivery inputs are required.'}
+    $manifest=Join-Path $RuntimeDirectory 'cafe-home-runtime.manifest.json'
+    $zip=Join-Path $RuntimeDirectory 'cafe-home-runtime.zip'
+    $runtimeProof=Join-Path $RuntimeDirectory 'runtime-proof.jsonl'
+    $null=& $script:Trust {
+        param($p,$manifest,$zip,$runtimeProof,$controller,$controllerProof,$held)
+        $null=Hold-CafeAttestedInput $manifest 'cafe-home-runtime.manifest.json' 8KB $p.runtimeManifestSha256 $held
+        $null=Hold-CafeAttestedInput $zip 'cafe-home-runtime.zip' 16MB $p.runtimeZipSha256 $held
+        $null=Hold-CafeAttestedInput $runtimeProof 'runtime-proof.jsonl' 4MB $p.runtimeProofSha256 $held
+        $null=Hold-CafeAttestedInput $controller 'CafeManagedUpdateHost.exe' 8MB $p.controllerSha256 $held
+        $null=Hold-CafeAttestedInput $controllerProof 'controller-proof.jsonl' 4MB $p.controllerProofSha256 $held
+    } $Plan $manifest $zip $runtimeProof $ControllerPath $ControllerProofPath $Handles
+}
+
+function Test-CafeHomeFirstEnrollmentHeldDelivery($Plan,[string]$RuntimeDirectory,[string]$ControllerPath,[string]$ControllerProofPath,
+    [string]$VerifierPath,[string]$TrustedRootPath,[string]$IndependentVerifierSha256,[string]$IndependentRootSha256){
+    # These are imports from the independently authenticated reviewer checkout,
+    # NOT from the downloaded or materialized build-only archive.
+    $runtime=Import-Module (Join-Path $PSScriptRoot 'CafeManagedGitHubRuntimeAttestation.psm1') -PassThru -DisableNameChecking
+    $controller=Import-Module (Join-Path $PSScriptRoot 'CafeManagedGitHubHomeControllerInstall.psm1') -PassThru -DisableNameChecking
+    $check=& $runtime {
+        param($p,$dir,$exe,$root,$exeSha,$rootSha)
+        Test-CafePublishedGitHubRuntime -Family Home -Version $p.runtimeVersion -MinimumVersion $p.minimumRuntimeVersion -ReleaseDirectory $dir -VerifierPath $exe -TrustedRootPath $root -IndependentVerifierSha256 $exeSha -IndependentRootSha256 $rootSha
+    } $Plan $RuntimeDirectory $VerifierPath $TrustedRootPath $IndependentVerifierSha256 $IndependentRootSha256
+    if($check.Status -cne 'PublishedProofVerifiedNotInstalled' -or $check.SourceSha -cne $Plan.runtimeSourceSha -or $check.Family -cne 'Home' -or $check.Version -cne $Plan.runtimeVersion){throw 'The immutable Home runtime is not the approved release.'}
+    $policy=& $controller {param($v,$source) Get-CafeHomeControllerProofPolicy $v $source} $Plan.runtimeVersion $Plan.runtimeSourceSha
+    $verified=& $script:Trust {param($exe,$pol,$image,$root,$proof)
+        Invoke-CafeAttestationVerifier $exe (Get-CafeAttestationArguments $pol $image $root $proof) ([IO.Path]::GetDirectoryName($exe))
+    } $VerifierPath $policy $ControllerPath $TrustedRootPath $ControllerProofPath
+    if($verified -isnot [bool] -or -not $verified){throw 'Independent matching Home controller proof rejected.'}
 }
 function Test-CafeHomeFirstEnrollmentBuildProof {
     [CmdletBinding()]
@@ -88,9 +159,12 @@ function Test-CafeHomeFirstEnrollmentBuildProof {
         [Parameter(Mandatory)][ValidatePattern('\A[a-f0-9]{40}\z')][string]$ApprovedWorkflowSha,
         [Parameter(Mandatory)][string]$VerifierPath,[Parameter(Mandatory)][string]$TrustedRootPath,
         [Parameter(Mandatory)][string]$IndependentVerifierSha256,[Parameter(Mandatory)][string]$IndependentRootSha256,
-        [Parameter(Mandatory)][string]$ApprovedArchiveSha256,[Parameter(Mandatory)][string]$ApprovedProofSha256)
+        [Parameter(Mandatory)][string]$ApprovedArchiveSha256,[Parameter(Mandatory)][string]$ApprovedProofSha256,
+        [string]$RuntimeDirectory,[string]$ControllerPath,[string]$ControllerProofPath)
     # Independent bootstrap supplies this verifier, root, plan and artifact pins.
     # Nothing from the archive may establish trust or be imported/executed.
+    $delivery=@(foreach($name in @('RuntimeDirectory','ControllerPath','ControllerProofPath')){if($PSBoundParameters.ContainsKey($name)){$name}})
+    if($delivery.Count -ne 0 -and $delivery.Count -ne 3){throw 'Supply all independent Home delivery inputs, or none.'}
     $handles=[Collections.Generic.List[IO.FileStream]]::new()
     try{
         $files=& $script:Trust {
@@ -111,6 +185,11 @@ function Test-CafeHomeFirstEnrollmentBuildProof {
         if(-not $ok){throw 'Home first-enrollment build proof rejected.'}
         $bytes=& $script:Core {param($s) ,(Read-CafeManagedExactStream $s ([int]$s.Length))} $files
         $contents=Read-CafeHomeFirstEnrollmentArchive $bytes $ApprovedPlan
+        if($delivery.Count){
+            Hold-CafeHomeFirstEnrollmentDeliveryInputs $ApprovedPlan $RuntimeDirectory $ControllerPath $ControllerProofPath $handles
+            Test-CafeHomeFirstEnrollmentHeldDelivery $ApprovedPlan $RuntimeDirectory $ControllerPath $ControllerProofPath $VerifierPath $TrustedRootPath $IndependentVerifierSha256 $IndependentRootSha256
+            return [pscustomobject]@{Status='HomeFirstEnrollmentDeliveryProofVerifiedNotAuthorized';ActivationAuthorized=$false;Files=$contents.Count;RuntimeControllerProofIndependentlyVerified=$true;DisposableActivationTested=$false}
+        }
         [pscustomobject]@{Status='HomeFirstEnrollmentBuildVerifiedNotAuthorized';ActivationAuthorized=$false;Files=$contents.Count}
     }finally{foreach($handle in $handles){$handle.Dispose()}}
 }
