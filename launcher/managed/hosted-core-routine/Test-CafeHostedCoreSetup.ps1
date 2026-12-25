@@ -1,4 +1,4 @@
-﻿#Requires -Version 5.1
+#Requires -Version 5.1
 [CmdletBinding()]
 param([Parameter(Mandatory)][string]$ApprovedSource,[Parameter(Mandatory)][string]$SetupDirectory,[Parameter(Mandatory)][string]$RuntimeDirectory,
       [Parameter(Mandatory)][ValidatePattern('\A[a-f0-9]{40}\z')][string]$FirstSource,
@@ -278,6 +278,7 @@ try{
 
             else{$null}
         if($statusAcceptance -and $safe -cnotcontains 'PASS: actual Core 24.6 fast entry, deep retained version, stale refusal and one Core row.'){throw 'Missing required fresh and stale status observation.'}
+        if($statusAcceptance -and $safe -cnotcontains 'PASS: actual disposable Core create-only repair callback, foreign conflict, Activity blocked and confirmed, no Home controls.'){throw 'Missing required actual Core repair and Activity observation.'}
         if($extraReceipt -and $safe -cnotcontains $extraReceipt){throw 'Missing required genuine two-version observation.'}
         if($background -and $Scenario -cne 'BackgroundRecoveryRestore' -and $safe -cnotcontains 'PASS: exact corrected Core stable entry upgraded while retaining its verified runtime and shortcut.'){throw 'Missing genuine corrected entry recovery observation.'}
     }finally{

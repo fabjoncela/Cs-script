@@ -1,4 +1,4 @@
-﻿#Requires -Version 5.1
+#Requires -Version 5.1
 Set-StrictMode -Version Latest
 $ErrorActionPreference='Stop'
 $supervisor=Join-Path $PSScriptRoot 'Test-CafeHostedCoreSetup.ps1';$child=Join-Path $PSScriptRoot 'Invoke-CafeHostedCoreSetupChild.ps1'
@@ -15,13 +15,13 @@ $observations=@($trialAst.FindAll({param($n) $n -is [Management.Automation.Langu
 $filtered=@($observations | Where-Object {$_ -cmatch $grammar[0].Value})
 if($observations.Count -lt 10 -or $filtered.Count -ne $observations.Count){throw 'A redacted trial observation cannot pass the actual supervisor filter.'}
 $receipts=@($observations | Where-Object {$_ -cmatch '^PASS: '})
-if($receipts.Count -ne 2){throw 'Expected exactly two status acceptance receipts.'}
+if($receipts.Count -ne 3){throw 'Expected exactly three status and repair/Activity acceptance receipts.'}
 $firstGate=@($superAst.FindAll({param($n) $n -is [Management.Automation.Language.IfStatementAst] -and $n.Extent.Text.StartsWith('if($statusAcceptance -and $safe -cnotcontains ')},$true))
 $finalGate=@($superAst.FindAll({param($n) $n -is [Management.Automation.Language.IfStatementAst] -and $n.Extent.Text.StartsWith('if($extraReceipt -and $safe -cnotcontains ')},$true))
-if($firstGate.Count -ne 1 -or $finalGate.Count -ne 1){throw 'Status receipt gates missing.'}
-$parentReceipt=@($superAst.FindAll({param($n) $n -is [Management.Automation.Language.StringConstantExpressionAst] -and $n.Value -ceq $receipts[1]},$true));if($parentReceipt.Count -ne 1){throw 'Parent and child final receipt differ.'}
+if($firstGate.Count -ne 2 -or $finalGate.Count -ne 1){throw 'Status receipt gates missing.'}
+$parentReceipt=@($superAst.FindAll({param($n) $n -is [Management.Automation.Language.StringConstantExpressionAst] -and $n.Value -ceq $receipts[2]},$true));if($parentReceipt.Count -ne 1){throw 'Parent and child final receipt differ.'}
 $extraReceipt=$parentReceipt[0].Value;$statusAcceptance=$true
-$verify=[scriptblock]::Create($firstGate[0].Extent.Text + [Environment]::NewLine + $finalGate[0].Extent.Text)
+$verify=[scriptblock]::Create((($firstGate | ForEach-Object {$_.Extent.Text}) -join [Environment]::NewLine) + [Environment]::NewLine + $finalGate[0].Extent.Text)
 $safe=$filtered;& $verify
 foreach($missing in $receipts){
     $safe=@($filtered|Where-Object {$_ -cne $missing})
