@@ -18,3 +18,7 @@ jobs:
       - name: Compile fixed nonauthorizing planning gate and run inert fixture
         shell: powershell
         run: ./launcher/control-center/native/Test-FirstAdoptionPlan.ps1
+
+      - name: Verify embedded exact owner-review resource closure without executing scripts
+        shell: powershell
+        run: ./launcher/control-center/native/Test-ReviewResourceClosure.ps1
