@@ -33,7 +33,7 @@ if(-not $local -or $local -ine $env:LOCALAPPDATA){return 'NotAuthorized'}
 $root=Join-Path $local 'CafeLauncher'
 $core=Import-Module (Join-Path $PSScriptRoot '../../home-remote/managed/CafeManagedCore.psm1') -PassThru -DisableNameChecking
 try{
-    $home=& $core {
+    $homeEligible=& $core {
         param($r)
         $null=Get-CafeManagedRoot $r
         $bytes=Read-CafeManagedBytes (Join-Path $r 'DeviceSettings.json') 64KB
@@ -45,7 +45,7 @@ try{
         Assert-CafeManagedPath $revoke -MayBeMissing
         return (-not [IO.File]::Exists($revoke))
     } $root
-    if($home -isnot [bool] -or -not $home){return 'NotEligible'}
+    if($homeEligible -isnot [bool] -or -not $homeEligible){return 'NotEligible'}
 }catch{return 'NotEligible'}
 $operation=if($ActivateAfterLocalQuit){'Verify and switch the paired Windows startup and set up the official Cafe Desktop shortcut'}else{'Stage verified Home setup only'}
 if(-not $PSCmdlet.ShouldProcess('The paired Windows account',$operation)){return 'NotAuthorized'}
