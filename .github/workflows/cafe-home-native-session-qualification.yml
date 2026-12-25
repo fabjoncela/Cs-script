@@ -1,0 +1,73 @@
+name: Retained Home controller native session qualification
+on:
+  push:
+    branches: [codex/home-runtime-disposable-trial]
+    paths:
+      - '.github/workflows/cafe-home-native-session-qualification.yml'
+permissions:
+  contents: read
+  actions: read
+jobs:
+  native-probe:
+    if: github.repository == 'fabjoncela/Cs-script'
+    runs-on: windows-2025
+    timeout-minutes: 4
+    steps:
+      - name: Verify and launch the retained controller from a disposable interactive task
+        shell: powershell
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $ErrorActionPreference='Stop'
+          if($env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or $env:GITHUB_REF -cne 'refs/heads/codex/home-runtime-disposable-trial'){throw 'Wrong environment.'}
+          $owner=[Security.Principal.WindowsIdentity]::GetCurrent()
+          if(-not [Environment]::UserInteractive -or (Get-Process -Id $PID).SessionId -eq 0){throw 'Disposable runner lacks an interactive session.'}
+          $local=[Environment]::GetFolderPath('LocalApplicationData')
+          $cafe=Join-Path $local 'CafeLauncher'
+          if(Test-Path -LiteralPath $cafe){throw 'Unexpected existing Cafe profile.'}
+          if(Get-ScheduledTask -TaskName 'CafeLauncherHomeRemote' -ErrorAction SilentlyContinue){throw 'Unexpected existing Home task.'}
+          $in=Join-Path $env:RUNNER_TEMP ('CafeProbe-'+[guid]::NewGuid().ToString('N'))
+          $null=New-Item -ItemType Directory $in
+          $zip=Join-Path $in 'controller.zip'
+          $api=@{Authorization=('Bearer '+$env:GH_TOKEN);Accept='application/vnd.github+json'}
+          Invoke-WebRequest -Headers $api -Uri 'https://api.github.com/repos/fabjoncela/Cs-script/actions/artifacts/17797587308/zip' -UseBasicParsing -OutFile $zip
+          Remove-Variable api
+          if((Get-FileHash $zip).Hash.ToLowerInvariant() -cne '29a7c91bcc4636afa7911d42c6d1e4f7c9d685ca4b97d4442b0c48340f3114b3'){throw 'Unexpected controller artifact.'}
+          Expand-Archive -LiteralPath $zip -DestinationPath $in
+          $controller=Join-Path $in 'CafeManagedUpdateHost.exe'
+          $proof=Join-Path $in 'controller-proof.jsonl'
+          $source='e1b31205b7c4f3648d8d0b21d524a42f2368a692'
+          $pin='14bc76aa9f9d8e717f46ae1a5d3572340b8910885d4218e5af939507cc74dd09'
+          if((Get-FileHash $controller).Hash.ToLowerInvariant() -cne $pin){throw 'Wrong retained controller pin.'}
+          & gh attestation verify $controller --bundle $proof --repo fabjoncela/Cs-script --signer-workflow 'fabjoncela/Cs-script/.github/workflows/cafe-managed-github-release.yml' --signer-digest $source --source-ref 'refs/tags/cafe-github-home-v2026.12.24.17' --source-digest $source --cert-oidc-issuer 'https://token.actions.githubusercontent.com' --predicate-type 'https://slsa.dev/provenance/v1' --deny-self-hosted-runners --hostname github.com
+          if($LASTEXITCODE){throw 'Retained controller proof failed.'}
+          Remove-Item Env:GH_TOKEN
+          $entry=Join-Path $cafe 'Managed\entry'
+          $null=New-Item -ItemType Directory $entry
+          $fixed=Join-Path $entry 'CafeManagedUpdateHost.exe'
+          [IO.File]::Copy($controller,$fixed,$false)
+          if((Get-FileHash $fixed).Hash.ToLowerInvariant() -cne $pin){throw 'Fixed entry digest changed.'}
+          $taskName='CafeHostedNativeProbe-'+[guid]::NewGuid().ToString('N')
+          $action=New-ScheduledTaskAction -Execute $fixed -Argument '--home-sign-in'
+          $principal=New-ScheduledTaskPrincipal -UserId $owner.Name -LogonType Interactive -RunLevel Limited
+          $trigger=New-ScheduledTaskTrigger -AtLogOn -User $owner.Name
+          $settings=New-ScheduledTaskSettingsSet -ExecutionTimeLimit ([TimeSpan]::FromSeconds(45))
+          $registered=Register-ScheduledTask -TaskName $taskName -Action $action -Principal $principal -Trigger $trigger -Settings $settings
+          if(-not $registered){throw 'Native task registration failed.'}
+          try{
+              $before=(Get-ScheduledTaskInfo -TaskName $taskName).LastRunTime
+              Start-ScheduledTask -TaskName $taskName
+              $clock=[Diagnostics.Stopwatch]::StartNew()
+              do {
+                  Start-Sleep -Milliseconds 250
+                  $info=Get-ScheduledTaskInfo -TaskName $taskName
+                  $task=Get-ScheduledTask -TaskName $taskName
+              }while($clock.Elapsed.TotalSeconds -lt 55 -and ($info.LastRunTime -eq $before -or $task.State -eq 'Running'))
+              if($info.LastRunTime -eq $before -or $task.State -ne 'Ready'){throw 'Native task execution not witnessed.'}
+              $code=[long]$info.LastTaskResult
+              Write-Host "Retained .17 native task exit: $code"
+              if($code -eq 65){throw 'Hosted least-privilege token failed the controller native session gate.'}
+              if($code -eq 66){throw 'Retained controller rejected its embedded resources.'}
+              if($code -notin @(75,77)){throw 'Unexpected result from the intentionally unenrolled native launch.'}
+              Write-Host 'PASS: scheduled task entered the exact native controller and refused the unenrolled disposable profile.'
+          }finally{Unregister-ScheduledTask -TaskName $taskName -Confirm:$false}
