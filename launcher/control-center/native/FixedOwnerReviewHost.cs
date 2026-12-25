@@ -40,6 +40,14 @@ namespace CafeLauncher.CenterNative {
                         Console.WriteLine("FixedOwnerReviewBundleVerifiedNotActivated");
                         return 0;
                     } catch { return 66; }
+#if CAFE_DISPOSABLE_JOURNAL
+                case "--fixture-journal-only":
+                    try {
+                        DisposableProofJournal.Run(FirstAdoptionProofResources.Read(Assembly.GetExecutingAssembly()));
+                        Console.WriteLine("DisposableJournalCommitAndRecoveryVerifiedNotActivated");
+                        return 0;
+                    } catch { return 68; }
+#endif
                 case "--review":
                     Console.WriteLine("OwnerReviewDeferredDisarmed");
                     return 67;

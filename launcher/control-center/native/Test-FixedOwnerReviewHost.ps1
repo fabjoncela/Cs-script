@@ -47,6 +47,7 @@ $verifier='0f91a3524706cd8dd4842ba269d972952683e5380dbf73c86330195e7a6e8cab'
 $root='5c2561eca7f9788cc64936d823f42674c793ffabd41a345ef78dfad111881940'
 $out=Join-Path ([IO.Path]::GetFullPath([IO.Path]::GetTempPath())) ('CafeCenterFixedHostFixture-'+[guid]::NewGuid().ToString('N')+'.exe')
 try{
+    $disarmed=Join-Path ([IO.Path]::GetFullPath([IO.Path]::GetTempPath())) ('CafeCenterFixedHostDisarmed-'+[guid]::NewGuid().ToString('N')+'.exe')
     Hold-Exact $VerifierPath 42445624 $verifier;Hold-Exact $TrustedRootPath 39441 $root
     foreach($row in $rows){Hold-Exact (Join-Path $repo $row[0]) $row[1] $row[2]}
     Hold-Exact $legacyAsset 35872 'c94221d89b90512656c1f5186cac31902266824f77160e8db7e81633fa05a103'
@@ -69,9 +70,15 @@ try{
     if((Test-CafeCenterIndependentReleaseProof @independentArguments).Status -cne 'IndependentControlCenterVerifiedReviewOnly'){throw 'Independent proof failed.'}
     $resources=@($rows|ForEach-Object {'/resource:'+(Join-Path $repo $_[0])+',CafeCenterOwnerReview.'+$_[0].Replace('/','.')+',private'})
     $resources+=@("/resource:$oldAsset,CafeCenterOwnerReview.proof.Companion.CafeControlCenter.ps1,private","/resource:$oldProof,CafeCenterOwnerReview.proof.Home19.control-center-proof.jsonl,private","/resource:$newProof,CafeCenterOwnerReview.proof.Independent20.control-center-proof.jsonl,private","/resource:$legacyProof,CafeCenterOwnerReview.proof.Home17.control-center-proof.jsonl,private","/resource:$controllerProof,CafeCenterOwnerReview.proof.HomeController20.controller-proof.jsonl,private")
-    $sources=@('FirstAdoptionPlan.cs','ReviewResourceClosure.cs','FixedOwnerReviewHost.cs')|ForEach-Object {Join-Path $PSScriptRoot $_}
+    $sources=@('FirstAdoptionPlan.cs','ReviewResourceClosure.cs','FixedOwnerReviewHost.cs','FirstAdoptionJournalPlan.cs','DisposableProofJournal.cs')|ForEach-Object {Join-Path $PSScriptRoot $_}
     $csc=Join-Path ([Environment]::GetFolderPath([Environment+SpecialFolder]::Windows)) 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
-    & $csc /nologo /target:exe "/out:$out" @resources @sources
+    & $csc /nologo /target:exe "/out:$disarmed" @resources @sources
+    if($LASTEXITCODE){throw 'Disarmed host compilation failed.'}
+    if((& $disarmed '--verify-fixed-bundle') -cne 'FixedOwnerReviewBundleVerifiedNotActivated' -or $LASTEXITCODE -ne 0){throw 'Disarmed host proof closure failed.'}
+    $null=& $disarmed '--fixture-journal-only'
+    if($LASTEXITCODE -ne 64){throw 'Disposable journal route escaped fixture build.'}
+    if((& $disarmed '--review') -cne 'OwnerReviewDeferredDisarmed' -or $LASTEXITCODE -ne 67){throw 'Disarmed host review unexpectedly active.'}
+    & $csc /nologo /target:exe /define:CAFE_DISPOSABLE_JOURNAL /reference:System.Security.dll "/out:$out" @resources @sources
     if($LASTEXITCODE){throw 'Fixed inert host compilation failed.'}
     if((& $out '--verify-fixed-bundle') -cne 'FixedOwnerReviewBundleVerifiedNotActivated' -or $LASTEXITCODE -ne 0){throw 'Fixed host resource verification failed.'}
     if((& $out '--review') -cne 'OwnerReviewDeferredDisarmed' -or $LASTEXITCODE -ne 67){throw 'Disarmed review route changed.'}
@@ -79,8 +86,10 @@ try{
     if($LASTEXITCODE -ne 64){throw 'Unexpected native argument acceptance.'}
     $null=& $out '--activate'
     if($LASTEXITCODE -ne 64){throw 'Unexpected native activation route.'}
+    if((& $out '--fixture-journal-only') -cne 'DisposableJournalCommitAndRecoveryVerifiedNotActivated' -or $LASTEXITCODE -ne 0){throw 'Actual disposable journal fixture failed.'}
     'PASS: actual exact original Home and independent proof reverified, fixed native bundle host closed and disarmed.'
 }finally{
     foreach($h in $held){$h.Dispose()}
     if([IO.File]::Exists($out)){[IO.File]::Delete($out)}
+    if([IO.File]::Exists($disarmed)){[IO.File]::Delete($disarmed)}
 }
