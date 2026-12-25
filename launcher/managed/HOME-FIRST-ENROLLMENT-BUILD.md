@@ -236,3 +236,16 @@ claim and refuses submission. A completed native receipt-retirement callback
 must be followed by a fresh native clock and new legacy health observation;
 expired health remains uncertain and unrepeatable. Tests cover changed pair
 after claim and expired health after retirement.
+
+The source-only coordinator samples its trusted native UTC clock only after
+taking the activity fence and again after every observation, never confirms
+from an old pre-fence timestamp, and uses that held fresh clock for the
+restore deadline. Native observations/submissions have bounded completion
+and reject late or backward timestamps. A scheduler request must report the
+actual native submission UTC tick within the observed before/after interval;
+the protected state distinguishes claimed, armed and submitted. No persistent
+health can be confirmed without the actual request receipt. A slow/unknown
+submission stays armed and can never be resent; bounded recovery still
+requires fresh exact absence and the protected marker. The fixture advances
+the clock inside both health observers and inside request/retirement callbacks
+to prove that stale evidence and delayed receipts are refused.

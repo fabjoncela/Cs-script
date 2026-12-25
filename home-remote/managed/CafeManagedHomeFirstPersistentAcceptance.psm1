@@ -81,16 +81,16 @@ function Advance-CafeHomeFirstPersistentAnchor($Context,$Prior,[int]$Sequence,[s
     }finally{if([IO.File]::Exists($path)){[IO.File]::Delete($path)}}
 }
 function Assert-CafeHomeFirstPersistentState($Context,$State){
-    $sequenceByPhase=@{Prepared=1;ManagedStartClaimed=2;ManagedConfirmed=3;RollbackClaimed=3;LegacyRouteRestored=4;LegacyStartClaimed=5;LegacyConfirmed=6;RetireClaimed=7;LegacyRestored=8}
-    $phases=@('Prepared','ManagedStartClaimed','ManagedConfirmed','RollbackClaimed','LegacyRouteRestored','LegacyStartClaimed','LegacyConfirmed','RetireClaimed','LegacyRestored')
+    $sequenceByPhase=@{Prepared=@(1);ManagedStartClaimed=@(2);ManagedStartArmed=@(3);ManagedStartSubmitted=@(4);ManagedConfirmed=@(5);RollbackClaimed=@(4,5);LegacyRouteRestored=@(5,6);LegacyStartClaimed=@(6,7);LegacyStartArmed=@(7,8);LegacyStartSubmitted=@(8,9);LegacyConfirmed=@(9,10);RetireClaimed=@(10,11);LegacyRestored=@(11,12)}
+    $phases=@('Prepared','ManagedStartClaimed','ManagedStartArmed','ManagedStartSubmitted','ManagedConfirmed','RollbackClaimed','LegacyRouteRestored','LegacyStartClaimed','LegacyStartArmed','LegacyStartSubmitted','LegacyConfirmed','RetireClaimed','LegacyRestored')
     if($State.schema -isnot [int] -or $State.schema -ne 1 -or $State.scope -cne 'CafeHomeFirstPersistentAcceptance' -or
-       $State.identity -cne $Context.IdentityDigest -or $State.nonce -cne $Context.Identity.acceptanceNonce -or $State.sequence -isnot [int] -or $State.sequence -lt 1 -or $State.phase -cnotin $phases -or $State.sequence -ne $sequenceByPhase[$State.phase]){throw 'Invalid first-persistent journal identity or phase.'}
+       $State.identity -cne $Context.IdentityDigest -or $State.nonce -cne $Context.Identity.acceptanceNonce -or $State.sequence -isnot [int] -or $State.sequence -lt 1 -or $State.phase -cnotin $phases -or $State.sequence -notin $sequenceByPhase[$State.phase]){throw 'Invalid first-persistent journal identity or phase.'}
     foreach($name in @('created','changed','managedRequest','legacyRequest')){if($State[$name] -isnot [long] -or $State[$name] -lt 0){throw 'Invalid first-persistent timestamp.'}}
     if($State.created -le 0 -or $State.changed -lt $State.created -or
-       ($State.phase -ceq 'Prepared' -and ($State.managedRequest -ne 0 -or $State.legacyRequest -ne 0)) -or
-       ($State.phase -cne 'Prepared' -and ($State.managedRequest -lt $State.created -or $State.managedRequest -gt $State.changed)) -or
-       ($State.phase -cin @('LegacyStartClaimed','LegacyConfirmed','RetireClaimed','LegacyRestored') -and ($State.legacyRequest -lt $State.managedRequest -or $State.legacyRequest -gt $State.changed)) -or
-       ($State.phase -cnotin @('LegacyStartClaimed','LegacyConfirmed','RetireClaimed','LegacyRestored') -and $State.legacyRequest -ne 0)){throw 'Inconsistent first-persistent journal chronology.'}
+       ($State.phase -cin @('Prepared','ManagedStartClaimed') -and ($State.managedRequest -ne 0 -or $State.legacyRequest -ne 0)) -or
+       ($State.phase -cnotin @('Prepared','ManagedStartClaimed') -and ($State.managedRequest -lt $State.created -or $State.managedRequest -gt $State.changed)) -or
+       ($State.phase -cin @('LegacyStartArmed','LegacyStartSubmitted','LegacyConfirmed','RetireClaimed','LegacyRestored') -and ($State.legacyRequest -lt $State.managedRequest -or $State.legacyRequest -gt $State.changed)) -or
+       ($State.phase -cnotin @('LegacyStartArmed','LegacyStartSubmitted','LegacyConfirmed','RetireClaimed','LegacyRestored') -and $State.legacyRequest -ne 0)){throw 'Inconsistent first-persistent journal chronology.'}
 }
 function Read-CafeHomeFirstPersistentJournal($Context){
     if(-not $Context.Lock.CanWrite -or $Context.Lock.SafeFileHandle.IsClosed){throw 'Lost first-persistent journal lease.'}
@@ -183,12 +183,20 @@ function Test-CafeHomeFirstPersistentIdleAbsent($Context,$Observed,[ValidateSet(
     return ((Test-CafeHomeFirstPersistentRoute $Context $Observed $Mode) -and $Observed.Idle -is [bool] -and $Observed.Idle -and
          $Observed.ManagedCandidateAbsent -is [bool] -and $Observed.ManagedCandidateAbsent -and $Observed.LegacyWorkerAbsent -is [bool] -and $Observed.LegacyWorkerAbsent)
 }
-function Set-CafeHomeFirstPersistentPhase($Context,$Current,[string]$Phase,[long]$Now){
+function Set-CafeHomeFirstPersistentPhase($Context,$Current,[string]$Phase,[long]$Now,[long]$ActualRequest=0){
     if($Now -lt $Current.State.changed){throw 'First-persistent clock moved backward.'}
     $s=[ordered]@{};foreach($key in $Current.State.Keys){$s[$key]=$Current.State[$key]}
     $s.phase=$Phase;$s.changed=[long]$Now;$s.sequence=[int]($s.sequence+1)
-    if($Phase -ceq 'ManagedStartClaimed'){$s.managedRequest=[long]$Now}
-    if($Phase -ceq 'LegacyStartClaimed'){$s.legacyRequest=[long]$Now}
+    if($Phase -ceq 'ManagedStartArmed'){$s.managedRequest=[long]$Now}
+    if($Phase -ceq 'LegacyStartArmed'){$s.legacyRequest=[long]$Now}
+    if($Phase -ceq 'ManagedStartSubmitted'){
+        if($ActualRequest -lt $s.managedRequest -or $ActualRequest -gt $Now){throw 'Invalid actual managed scheduler request timestamp.'}
+        $s.managedRequest=$ActualRequest
+    }
+    if($Phase -ceq 'LegacyStartSubmitted'){
+        if($ActualRequest -lt $s.legacyRequest -or $ActualRequest -gt $Now){throw 'Invalid actual legacy scheduler request timestamp.'}
+        $s.legacyRequest=$ActualRequest
+    }
     Write-CafeHomeFirstPersistentJournal $Context $s $Current.Digest
 }
 function Confirm-CafeHomeFirstPersistentClaim($Context,$Original,[string]$ExpectedPhase){
@@ -201,11 +209,34 @@ function Get-CafeFirstPersistentFreshClock($Local,[long]$Before){
     if($fresh -isnot [long] -or $fresh -lt $Before){throw 'Persistent acceptance clock was not fresh.'}
     return $fresh
 }
+function Read-CafeFirstPersistentTimedObservation($Local,[IO.FileStream]$Fence,[long]$Floor){
+    $before=Get-CafeFirstPersistentFreshClock $Local $Floor
+    $timer=[Diagnostics.Stopwatch]::StartNew()
+    $value=& $Local.Observe $Fence
+    $after=Get-CafeFirstPersistentFreshClock $Local $before
+    if($timer.Elapsed.TotalSeconds -gt 10 -or $after-$before -gt [TimeSpan]::FromSeconds(10).Ticks){throw 'Native observation exceeded its bound.'}
+    return [pscustomobject]@{Value=$value;Now=$after}
+}
+function Invoke-CafeFirstPersistentTimedSubmission($Local,[scriptblock]$Submit,[IO.FileStream]$Fence,$Identity,[long]$Floor){
+    # Native adapter is responsible for its own bounded request and reports
+    # the actual UTC tick at the scheduler submission (not a ready claim).
+    $before=Get-CafeFirstPersistentFreshClock $Local $Floor
+    $timer=[Diagnostics.Stopwatch]::StartNew()
+    $result=& $Submit $Fence $Identity $before
+    $after=Get-CafeFirstPersistentFreshClock $Local $before
+    if($timer.Elapsed.TotalSeconds -gt 15 -or $after-$before -gt [TimeSpan]::FromSeconds(15).Ticks){throw 'Native submission exceeded its bound.'}
+    return [pscustomobject]@{Result=$result;Before=$before;Now=$after}
+}
+function Test-CafeFirstPersistentRequestReceipt($Submission,[string]$ExpectedStatus){
+    try{
+        $r=$Submission.Result
+        return ($r.Status -ceq $ExpectedStatus -and $r.RequestedUtcTicks -is [long] -and
+                $r.RequestedUtcTicks -ge $Submission.Before -and $r.RequestedUtcTicks -le $Submission.Now)
+    }catch{return $false}
+}
 function Invoke-CafeHomeFirstPersistentStep($Context,[hashtable]$Local,[ValidateSet('Start','ObserveManaged','Restore','RestartLegacy','ObserveLegacy','Retire')][string]$Action,[long]$Now){
-    # The separate first-persistent lease serializes journal writers;
-    # all native observation, claims, rechecks and submission use the actual
-    # common Cafe activity fence. The future adapter MUST consume this held
-    # fence, not reacquire it, and return immediately after submission.
+    # Separate first-persistent lease serializes journal writers. All actual
+    # observations, claims, rechecks and submissions use the common Cafe fence.
     $fence=& $script:Supervisor {param($r) Enter-CafeManagedActivityFence -Root $r} $Context.Root
     if(-not $fence){return 'FirstPersistentDeferred'}
     try{return Invoke-CafeHomeFirstPersistentHeldStep $Context $Local $Action $Now $fence}
@@ -221,20 +252,34 @@ function Invoke-CafeHomeFirstPersistentHeldStep($Context,[hashtable]$Local,[stri
     $current=Read-CafeHomeFirstPersistentJournal $Context
     if(-not $current){return 'FirstPersistentJournalRequired'}
     $phase=$current.State.phase
-    $required=@{Start='Prepared';ObserveManaged='ManagedStartClaimed';Restore='ManagedStartClaimed';RestartLegacy='LegacyRouteRestored';ObserveLegacy='LegacyStartClaimed';Retire='LegacyConfirmed'}
-    if($phase -cne $required[$Action] -or $Now -lt $current.State.changed){return 'FirstPersistentNeedsReview'}
-    try{$obs=& $Local.Observe $Fence}catch{return 'FirstPersistentDeferred'}
+    $required=@{Start=@('Prepared');ObserveManaged=@('ManagedStartSubmitted');Restore=@('ManagedStartArmed','ManagedStartSubmitted');RestartLegacy=@('LegacyRouteRestored');ObserveLegacy=@('LegacyStartSubmitted');Retire=@('LegacyConfirmed')}
+    if($phase -cnotin $required[$Action]){return 'FirstPersistentNeedsReview'}
+    try{
+        # Never use a timestamp from before the activity fence or from before
+        # the health observation when checking a polling freshness or deadline.
+        $heldNow=Get-CafeFirstPersistentFreshClock $Local $Now
+        if($heldNow -lt $current.State.changed){return 'FirstPersistentNeedsReview'}
+        $sample=Read-CafeFirstPersistentTimedObservation $Local $Fence $heldNow
+        $obs=$sample.Value;$Now=$sample.Now
+    }catch{return 'FirstPersistentDeferred'}
     try{
         switch -CaseSensitive ($Action){
             'Start' {
                 if(-not (Test-CafeHomeFirstPersistentIdleAbsent $Context $obs Managed)){return 'FirstPersistentDeferred'}
                 Set-CafeHomeFirstPersistentPhase $Context $current 'ManagedStartClaimed' $Now
-                $again=& $Local.Observe $Fence
-                if(-not (Test-CafeHomeFirstPersistentIdleAbsent $Context $again Managed)){return 'FirstPersistentNeedsReview'}
-                $heldClaim=Read-CafeHomeFirstPersistentJournal $Context
-                if($heldClaim.State.phase -cne 'ManagedStartClaimed' -or $heldClaim.State.nonce -cne $current.State.nonce -or $heldClaim.State.sequence -ne $current.State.sequence+1 -or $heldClaim.State.managedRequest -ne $Now){return 'FirstPersistentNeedsReview'}
-                if((& $Local.StartManaged $Fence $Context.Identity) -ceq 'ManagedStartRequested'){return 'ManagedStartRequestedNotConfirmed'}
-                return 'ManagedStartUnconfirmed'
+                $again=Read-CafeFirstPersistentTimedObservation $Local $Fence $Now
+                if(-not (Test-CafeHomeFirstPersistentIdleAbsent $Context $again.Value Managed)){return 'FirstPersistentNeedsReview'}
+                $claim=Confirm-CafeHomeFirstPersistentClaim $Context $current 'ManagedStartClaimed'
+                Set-CafeHomeFirstPersistentPhase $Context $claim 'ManagedStartArmed' $again.Now
+                $armed=Read-CafeHomeFirstPersistentJournal $Context
+                if($armed.State.phase -cne 'ManagedStartArmed' -or $armed.State.nonce -cne $current.State.nonce -or $armed.State.sequence -ne $claim.State.sequence+1){return 'FirstPersistentNeedsReview'}
+                $last=Read-CafeFirstPersistentTimedObservation $Local $Fence $again.Now
+                if(-not (Test-CafeHomeFirstPersistentIdleAbsent $Context $last.Value Managed)){return 'FirstPersistentNeedsReview'}
+                $null=Confirm-CafeHomeFirstPersistentClaim $Context $armed 'ManagedStartArmed'
+                $submitted=Invoke-CafeFirstPersistentTimedSubmission $Local $Local.StartManaged $Fence $Context.Identity $last.Now
+                if(-not (Test-CafeFirstPersistentRequestReceipt $submitted 'ManagedStartRequested')){return 'ManagedStartUnconfirmed'}
+                Set-CafeHomeFirstPersistentPhase $Context (Confirm-CafeHomeFirstPersistentClaim $Context $armed 'ManagedStartArmed') 'ManagedStartSubmitted' $submitted.Now $submitted.Result.RequestedUtcTicks
+                return 'ManagedStartRequestedNotConfirmed'
             }
             'ObserveManaged' {
                 if(-not (Test-CafeHomeFirstPersistentService $Context $obs Managed $current.State.managedRequest $Now)){return 'PersistentCheckInPending'}
@@ -245,24 +290,32 @@ function Invoke-CafeHomeFirstPersistentHeldStep($Context,[hashtable]$Local,[stri
                 if($Now -lt ($current.State.managedRequest+[TimeSpan]::FromSeconds(30).Ticks) -or
                   -not (Test-CafeHomeFirstPersistentIdleAbsent $Context $obs Managed)){return 'RecoveryDeferred'}
                 Set-CafeHomeFirstPersistentPhase $Context $current 'RollbackClaimed' $Now
-                $again=& $Local.Observe $Fence
-                if(-not (Test-CafeHomeFirstPersistentIdleAbsent $Context $again Managed)){return 'RecoveryNeedsReview'}
+                $again=Read-CafeFirstPersistentTimedObservation $Local $Fence $Now
+                if(-not (Test-CafeHomeFirstPersistentIdleAbsent $Context $again.Value Managed)){return 'RecoveryNeedsReview'}
                 $null=Confirm-CafeHomeFirstPersistentClaim $Context $current 'RollbackClaimed'
-                if((& $Local.RestoreLegacyRoute $Fence $Context.Identity) -cne 'LegacyRouteVerified'){return 'RecoveryNeedsReview'}
-                $after=& $Local.Observe $Fence
-                if(-not (Test-CafeHomeFirstPersistentIdleAbsent $Context $after Legacy)){return 'RecoveryNeedsReview'}
-                Set-CafeHomeFirstPersistentPhase $Context (Confirm-CafeHomeFirstPersistentClaim $Context $current 'RollbackClaimed') 'LegacyRouteRestored' (Get-CafeFirstPersistentFreshClock $Local $Now)
+                $submitted=Invoke-CafeFirstPersistentTimedSubmission $Local $Local.RestoreLegacyRoute $Fence $Context.Identity $again.Now
+                if($submitted.Result -cne 'LegacyRouteVerified'){return 'RecoveryNeedsReview'}
+                $after=Read-CafeFirstPersistentTimedObservation $Local $Fence $submitted.Now
+                if(-not (Test-CafeHomeFirstPersistentIdleAbsent $Context $after.Value Legacy)){return 'RecoveryNeedsReview'}
+                Set-CafeHomeFirstPersistentPhase $Context (Confirm-CafeHomeFirstPersistentClaim $Context $current 'RollbackClaimed') 'LegacyRouteRestored' $after.Now
                 return 'LegacyRouteRestoredNotHealthy'
             }
             'RestartLegacy' {
                 if(-not (Test-CafeHomeFirstPersistentIdleAbsent $Context $obs Legacy)){return 'RecoveryDeferred'}
                 Set-CafeHomeFirstPersistentPhase $Context $current 'LegacyStartClaimed' $Now
-                $again=& $Local.Observe $Fence
-                if(-not (Test-CafeHomeFirstPersistentIdleAbsent $Context $again Legacy)){return 'RecoveryNeedsReview'}
-                $heldClaim=Read-CafeHomeFirstPersistentJournal $Context
-                if($heldClaim.State.phase -cne 'LegacyStartClaimed' -or $heldClaim.State.nonce -cne $current.State.nonce -or $heldClaim.State.sequence -ne $current.State.sequence+1 -or $heldClaim.State.legacyRequest -ne $Now){return 'FirstPersistentNeedsReview'}
-                if((& $Local.RequestLegacyRestart $Fence $Context.Identity) -ceq 'LegacyRestartRequested'){return 'LegacyRestartRequestedNotConfirmed'}
-                return 'LegacyRestartUnconfirmed'
+                $again=Read-CafeFirstPersistentTimedObservation $Local $Fence $Now
+                if(-not (Test-CafeHomeFirstPersistentIdleAbsent $Context $again.Value Legacy)){return 'RecoveryNeedsReview'}
+                $claim=Confirm-CafeHomeFirstPersistentClaim $Context $current 'LegacyStartClaimed'
+                Set-CafeHomeFirstPersistentPhase $Context $claim 'LegacyStartArmed' $again.Now
+                $armed=Read-CafeHomeFirstPersistentJournal $Context
+                if($armed.State.phase -cne 'LegacyStartArmed' -or $armed.State.nonce -cne $current.State.nonce -or $armed.State.sequence -ne $claim.State.sequence+1){return 'FirstPersistentNeedsReview'}
+                $last=Read-CafeFirstPersistentTimedObservation $Local $Fence $again.Now
+                if(-not (Test-CafeHomeFirstPersistentIdleAbsent $Context $last.Value Legacy)){return 'RecoveryNeedsReview'}
+                $null=Confirm-CafeHomeFirstPersistentClaim $Context $armed 'LegacyStartArmed'
+                $submitted=Invoke-CafeFirstPersistentTimedSubmission $Local $Local.RequestLegacyRestart $Fence $Context.Identity $last.Now
+                if(-not (Test-CafeFirstPersistentRequestReceipt $submitted 'LegacyRestartRequested')){return 'LegacyRestartUnconfirmed'}
+                Set-CafeHomeFirstPersistentPhase $Context (Confirm-CafeHomeFirstPersistentClaim $Context $armed 'LegacyStartArmed') 'LegacyStartSubmitted' $submitted.Now $submitted.Result.RequestedUtcTicks
+                return 'LegacyRestartRequestedNotConfirmed'
             }
             'ObserveLegacy' {
                 if(-not (Test-CafeHomeFirstPersistentService $Context $obs Legacy $current.State.legacyRequest $Now)){return 'LegacyCheckInPending'}
@@ -272,18 +325,15 @@ function Invoke-CafeHomeFirstPersistentHeldStep($Context,[hashtable]$Local,[stri
             'Retire' {
                 if($obs.Idle -isnot [bool] -or -not $obs.Idle -or -not (Test-CafeHomeFirstPersistentService $Context $obs Legacy $current.State.legacyRequest $Now)){return 'RecoveryDeferred'}
                 Set-CafeHomeFirstPersistentPhase $Context $current 'RetireClaimed' $Now
-                # Native adapter must move only authenticated active receipt
-                # and route journal into an independently verified retained
-                # recovery record; never erase or overwrite unknown files.
-                $again=& $Local.Observe $Fence
-                $beforeNative=Get-CafeFirstPersistentFreshClock $Local $Now
-                if($again.Idle -isnot [bool] -or -not $again.Idle -or -not (Test-CafeHomeFirstPersistentService $Context $again Legacy $current.State.legacyRequest $beforeNative)){return 'RecoveryNeedsReview'}
+                # Archive only exact held authenticated receipts, never unknown files.
+                $again=Read-CafeFirstPersistentTimedObservation $Local $Fence $Now
+                if($again.Value.Idle -isnot [bool] -or -not $again.Value.Idle -or -not (Test-CafeHomeFirstPersistentService $Context $again.Value Legacy $current.State.legacyRequest $again.Now)){return 'RecoveryNeedsReview'}
                 $null=Confirm-CafeHomeFirstPersistentClaim $Context $current 'RetireClaimed'
-                if((& $Local.RetireExactReceipt $Fence $Context.Identity) -cne 'ExactReceiptsRetained'){return 'RecoveryNeedsReview'}
-                $after=& $Local.Observe $Fence
-                $afterNative=Get-CafeFirstPersistentFreshClock $Local $beforeNative
-                if(-not (Test-CafeHomeFirstPersistentService $Context $after Legacy $current.State.legacyRequest $afterNative -Retired)){return 'RecoveryNeedsReview'}
-                Set-CafeHomeFirstPersistentPhase $Context (Confirm-CafeHomeFirstPersistentClaim $Context $current 'RetireClaimed') 'LegacyRestored' $afterNative
+                $submitted=Invoke-CafeFirstPersistentTimedSubmission $Local $Local.RetireExactReceipt $Fence $Context.Identity $again.Now
+                if($submitted.Result -cne 'ExactReceiptsRetained'){return 'RecoveryNeedsReview'}
+                $after=Read-CafeFirstPersistentTimedObservation $Local $Fence $submitted.Now
+                if(-not (Test-CafeHomeFirstPersistentService $Context $after.Value Legacy $current.State.legacyRequest $after.Now -Retired)){return 'RecoveryNeedsReview'}
+                Set-CafeHomeFirstPersistentPhase $Context (Confirm-CafeHomeFirstPersistentClaim $Context $current 'RetireClaimed') 'LegacyRestored' $after.Now
                 return 'PreviousHomeRouteRestoredHealthy'
             }
         }
