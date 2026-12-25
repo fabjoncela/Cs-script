@@ -68,6 +68,62 @@ try{
         if(-not $process.HasExited){$process.Kill();$null=$process.WaitForExit(3000)}
         $process.Dispose()
     }
+    # The direct CMD is deliberately inert. Exercise the exact independently
+    # authenticated outer script itself: wrong pin refuses before execution,
+    # correct pin with missing inputs reaches the fresh native child and fails.
+    $outer=Join-Path $PSScriptRoot 'Invoke-CafeVerifiedHomeReviewCompanion.ps1'
+    $rejected=& $outer -CompanionPath $companion -IndependentCompanionSha256 ('0'*64)
+    if($rejected.Status -cne 'HomeIndependentDeliveryReviewFailed' -or $rejected.ActivationAuthorized -or $rejected.Reason -cne 'CompanionProof'){throw 'Wrong external companion pin reached execution.'}
+    $failed=& $outer -CompanionPath $companion -IndependentCompanionSha256 $built.Sha256
+    if($failed.Status -cne 'HomeIndependentDeliveryReviewFailed' -or $failed.ActivationAuthorized -or $failed.Reason -cne 'NativeReview'){throw 'Valid pinned companion did not reach the bounded fresh native review child.'}
+
+    # Copy only the trusted outer source into the disposable fixture and inject
+    # deterministic collision paths. No production test override or alternate
+    # execution path is introduced. Existing empty directory and exact-byte
+    # file collision sentinels must both survive the failed create.
+    $outerText=[IO.File]::ReadAllText($outer)
+    function Replace-Unique([string]$Text,[string]$Needle,[string]$Replacement){
+        if(([regex]::Matches($Text,[regex]::Escape($Needle))).Count -ne 1){throw 'Outer collision injection point changed.'}
+        return $Text.Replace($Needle,$Replacement)
+    }
+    function Quote-Literal([string]$Value){return ("'"+$Value.Replace("'","''")+"'")}
+    $outerCopy=Join-Path $dir 'OuterCollisionFixture.ps1'
+    $directorySentinel=Join-Path $dir 'directory-sentinel'
+    $fileRoot=Join-Path $dir 'file-collision-root'
+    $fileSentinel=Join-Path $fileRoot 'Review-Exact.ps1'
+    $attPath=Join-Path $PSScriptRoot 'CafeManagedInstallerAttestation.psm1'
+    $corePath=[IO.Path]::GetFullPath((Join-Path $PSScriptRoot '../../home-remote/managed/CafeManagedCore.psm1'))
+    $redirected=Replace-Unique $outerText '(Join-Path $PSScriptRoot ''CafeManagedInstallerAttestation.psm1'')' (Quote-Literal $attPath)
+    $redirected=Replace-Unique $redirected '(Join-Path $PSScriptRoot ''../../home-remote/managed/CafeManagedCore.psm1'')' (Quote-Literal $corePath)
+    $workLine='$work=Join-Path $base (''CafeHomeReviewOuter-''+[Guid]::NewGuid().ToString(''N''))'
+    $fileLine='$f=[IO.FileStream]::new($target,''CreateNew'',''Write'',''None'')'
+    try{
+        $null=[IO.Directory]::CreateDirectory($directorySentinel)
+        $dirText=Replace-Unique $redirected $workLine ('$work='+(Quote-Literal $directorySentinel))
+        [IO.File]::WriteAllText($outerCopy,$dirText,[Text.UTF8Encoding]::new($false))
+        $collision=& $outerCopy -CompanionPath $companion -IndependentCompanionSha256 $built.Sha256
+        if($collision.Status -cne 'HomeIndependentDeliveryReviewFailed' -or $collision.Reason -cne 'Materialize' -or
+            -not [IO.Directory]::Exists($directorySentinel) -or @(Get-ChildItem -LiteralPath $directorySentinel -Force).Count){throw 'Pre-existing empty directory collision sentinel was not preserved.'}
+
+        $fileText=Replace-Unique $redirected $workLine ('$work='+(Quote-Literal $fileRoot))
+        $fileText=Replace-Unique $fileText $fileLine ('[IO.File]::WriteAllBytes($target,$payloadBytes)'+[Environment]::NewLine+'    '+$fileLine)
+        [IO.File]::WriteAllText($outerCopy,$fileText,[Text.UTF8Encoding]::new($false))
+        $collision=& $outerCopy -CompanionPath $companion -IndependentCompanionSha256 $built.Sha256
+        $raw=[IO.File]::ReadAllText($companion,[Text.Encoding]::ASCII)
+        $marker=[Environment]::NewLine+'# CAFE_HOME_REVIEW_PAYLOAD'+[Environment]::NewLine
+        $at=$raw.IndexOf($marker,[StringComparison]::Ordinal)
+        $payloadBytes=[Text.Encoding]::ASCII.GetBytes($raw.Substring($at+$marker.Length))
+        $hash=[Security.Cryptography.SHA256]::Create()
+        try{$sentinelDigest=[BitConverter]::ToString($hash.ComputeHash($payloadBytes)).Replace('-','')}finally{$hash.Dispose()}
+        if($collision.Status -cne 'HomeIndependentDeliveryReviewFailed' -or $collision.Reason -cne 'Materialize' -or
+            -not [IO.File]::Exists($fileSentinel) -or (Get-FileHash -LiteralPath $fileSentinel).Hash -cne $sentinelDigest){throw 'Pre-existing exact-file collision sentinel was not preserved.'}
+    }finally{
+        # The unique test owns only these deterministic fixture paths.
+        if([IO.File]::Exists($outerCopy)){[IO.File]::Delete($outerCopy)}
+        if([IO.File]::Exists($fileSentinel)){[IO.File]::Delete($fileSentinel)}
+        if([IO.Directory]::Exists($fileRoot)){[IO.Directory]::Delete($fileRoot,$false)}
+        if([IO.Directory]::Exists($directorySentinel)){[IO.Directory]::Delete($directorySentinel,$false)}
+    }
     $wrong=$params.Clone();$wrong.ApprovedReviewerSourceSha=('0'*40)
     Reject {& $builder @wrong} 'wrong reviewed source SHA'
     $wrong=$params.Clone();$wrong.ApprovedPlan=$plan.Clone();$wrong.ApprovedPlan.minimumRuntimeVersion=$plan.runtimeVersion
