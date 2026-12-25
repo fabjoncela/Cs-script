@@ -50,7 +50,7 @@ function Invoke-CafeManagedStarterOnePoll($Authority,[Security.SecureString]$Sco
     $task=$script:Task
     $transport={
         param($origin,$bearer,$ready)
-        & $protocol {param($o,$s,$b) Send-CafeStarterPoll $o $s $b} $origin $bearer $ready
+        & $protocol {param($o,$s,$b,$v) Send-CafeStarterPoll $o $s $b $v} $origin $bearer $ready $Authority['Version']
     }.GetNewClosure()
     $record={
         param($id)

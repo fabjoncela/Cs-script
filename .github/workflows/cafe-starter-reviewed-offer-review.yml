@@ -1,0 +1,25 @@
+name: Starter maintainer offer review fixtures
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/cafe-starter-reviewed-offer-review.yml'
+      - 'launcher/managed/hosted-starter-review/**'
+permissions:
+  contents: read
+jobs:
+  fixtures:
+    if: github.repository == 'fabjoncela/Cs-script' && github.event_name == 'pull_request'
+    runs-on: windows-2025
+    timeout-minutes: 4
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Native exact offer inputs and paired executor refusal only
+        shell: powershell
+        run: |
+          $ErrorActionPreference='Stop'
+          & ./launcher/managed/hosted-starter-review/Test-CafeHostedStarterMaintainerOffer.ps1
+          & ./launcher/managed/hosted-starter-review/Test-CafePairedStarterBaselineReview.ps1
+          python -B ./launcher/managed/hosted-starter-review/Test-ReviewedStarterMaintainerReceipt.py
+          if($LASTEXITCODE){throw 'Reviewed receipt fixture failed.'}

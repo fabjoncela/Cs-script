@@ -17,15 +17,22 @@ try{
     $scratch=Join-Path $local 'CafeTlsFixture'
     if(Test-Path -LiteralPath $scratch){throw 'Unexpected output.'}
     $null=[IO.Directory]::CreateDirectory($scratch)
-    $phase='local-only DNS and private fixture certificate'
+    $phase='child local-only DNS'
     $addresses=@([Net.Dns]::GetHostAddresses($FixtureHost))
     if(-not $addresses.Count -or @($addresses|Where-Object {$_.ToString() -cne '127.0.0.1'}).Count){throw 'Fixture not loopback.'}
+    Write-Host 'PHASE: child loopback DNS accepted'
+    $phase='ephemeral current-user certificate generation'
     # Ephemeral certificate only in disposable account. No system trust edits.
     $cert=New-SelfSignedCertificate -DnsName $FixtureHost -CertStoreLocation 'Cert:\CurrentUser\My' -KeyUsage DigitalSignature,KeyEncipherment -Type SSLServerAuthentication -NotAfter ([DateTime]::Now.AddHours(1))
+    Write-Host 'PHASE: ephemeral certificate generated'
+    $phase='ephemeral public certificate export'
     $public=Join-Path $scratch 'fixture-public.cer'
     $null=Export-Certificate -Cert $cert -FilePath $public
+    Write-Host 'PHASE: ephemeral public certificate exported'
+    $phase='current-user root trust import'
     $rootCert=Import-Certificate -FilePath $public -CertStoreLocation 'Cert:\CurrentUser\Root'
     if($rootCert.Thumbprint -cne $cert.Thumbprint){throw 'Fixture certificate mismatch.'}
+    Write-Host 'PHASE: current-user fixture trust imported'
     $phase='new isolated DPAPI token'
     $random=[Security.Cryptography.RandomNumberGenerator]::Create()
     try{$bytes=[byte[]]::new(32);$random.GetBytes($bytes);$token=[Convert]::ToBase64String($bytes).TrimEnd('=').Replace('+','-').Replace('/','_')}finally{$random.Dispose()}
@@ -61,7 +68,22 @@ try{
     try{$null=Call-Home $origin $bad '/device/v2/poll' @{ready=$false;allowed=@()}}catch{$denied=$_.Exception.Response -and [int]$_.Exception.Response.StatusCode -eq 403}
     if(-not $denied -or $listener.Accepted -ne 1 -or $listener.Rejected -lt 1){throw 'Wrong token not refused.'}
     Write-Host 'PASS: actual TLS hostname validation and synthetic DPAPI authenticated no-job poll. Wrong token refused.'
-}catch{Write-Host ('FAIL: '+$phase);exit 1}
+}catch{
+    $reason='UnhandledFixtureError'
+    switch -Exact ($_.Exception.Message){
+        'Fixture not loopback.' {$reason='DnsNotLoopback'}
+        'Fixture certificate mismatch.' {$reason='CertificateMismatch'}
+        'DPAPI roundtrip rejected.' {$reason='DpapiRejected'}
+        'Fixture proxy not direct.' {$reason='ProxyNotDirect'}
+        'Actual no-job poll unconfirmed.' {$reason='NoJobNotConfirmed'}
+        'Wrong token not refused.' {$reason='TokenRefusalMissing'}
+    }
+    if($_.Exception.HResult -eq -2147024891){$reason='AccessDenied'}
+    elseif($_.Exception.HResult -eq -2147024774){$reason='InvalidParameter'}
+    elseif($_.Exception -is [Net.Sockets.SocketException]){$reason='SocketFailure'}
+    elseif($_.Exception -is [Net.WebException]){$reason='WebTransportFailure'}
+    Write-Host ('FAIL: '+$phase+' ('+$reason+')');exit 1
+}
 finally{
     if($listener){$listener.Dispose()}
     if($rootCert -and $cert -and $rootCert.Thumbprint -ceq $cert.Thumbprint){Remove-Item -LiteralPath ('Cert:\CurrentUser\Root\'+$rootCert.Thumbprint) -Force}

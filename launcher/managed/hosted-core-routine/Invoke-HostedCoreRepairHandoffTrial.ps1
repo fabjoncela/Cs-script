@@ -33,6 +33,7 @@ function Invoke-HostedCoreRepairHandoffTrial {
     Add-Type -TypeDefinition @'
 using System;
 using System.Runtime.InteropServices;
+using System.Text;
 public static class CafeRepairSmokeNative {
     [DllImport("user32.dll", SetLastError=true)] public static extern IntPtr SendMessageTimeout(IntPtr h, uint m, IntPtr w, IntPtr l, uint flags, uint timeout, out UIntPtr result);
     [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr h, out uint pid);
@@ -40,6 +41,43 @@ public static class CafeRepairSmokeNative {
     [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr h);
     [DllImport("user32.dll")] public static extern bool IsWindowEnabled(IntPtr h);
     [DllImport("user32.dll")] public static extern bool PostMessage(IntPtr h, uint m, IntPtr w, IntPtr l);
+    private delegate bool EnumWindowProc(IntPtr hwnd, IntPtr state);
+    [DllImport("user32.dll")] private static extern bool EnumWindows(EnumWindowProc callback, IntPtr state);
+    [DllImport("user32.dll")] private static extern bool EnumChildWindows(IntPtr hwnd, EnumWindowProc callback, IntPtr state);
+    [DllImport("user32.dll", CharSet=CharSet.Unicode)] private static extern int GetClassName(IntPtr hwnd, StringBuilder text, int capacity);
+    [DllImport("user32.dll", CharSet=CharSet.Unicode)] private static extern IntPtr SendMessageTimeout(IntPtr h, uint m, IntPtr w, StringBuilder l, uint flags, uint timeout, out UIntPtr result);
+    private static string ReadText(IntPtr hwnd) {
+        var text = new StringBuilder(512); UIntPtr result;
+        return SendMessageTimeout(hwnd, 0x000D, (IntPtr)text.Capacity, text, 2, 200, out result) == IntPtr.Zero ? null : text.ToString();
+    }
+    // Exact process already witnessed at local default-No consent. Never accept another dialog.
+    public static string AcknowledgeExactResult(uint owner, string expected) {
+        if(owner == 0 || String.IsNullOrEmpty(expected)) return "InvalidResultIdentity";
+        string state = "NoOwnedResult";
+        EnumWindows(delegate(IntPtr hwnd, IntPtr unused) {
+            uint pid; GetWindowThreadProcessId(hwnd,out pid);
+            if(pid != owner || !IsWindowVisible(hwnd)) return true;
+            var klass = new StringBuilder(40); GetClassName(hwnd,klass,klass.Capacity);
+            if(klass.ToString() != "#32770" || ReadText(hwnd) != "Managed Cafe repair") return true;
+            state = "OwnedDialogWithoutExactText";
+            bool textMatches = false;
+            EnumChildWindows(hwnd,delegate(IntPtr child,IntPtr ignored) {
+                uint childPid; GetWindowThreadProcessId(child,out childPid);
+                var kind = new StringBuilder(40); GetClassName(child,kind,kind.Capacity);
+                if(childPid == owner && kind.ToString() == "Static" && ReadText(child) == expected) { textMatches = true; return false; }
+                return true;
+            },IntPtr.Zero);
+            if(!textMatches) return true;
+            // The success dialog is informational. Close only its exact full
+            // text, never a window with any visible consent button.
+            state = "ExactTextWithConsentControl";
+            var yes = GetDlgItem(hwnd,6); var no = GetDlgItem(hwnd,7);
+            if((yes != IntPtr.Zero && IsWindowVisible(yes)) || (no != IntPtr.Zero && IsWindowVisible(no))) return true;
+            state = PostMessage(hwnd,0x0010,IntPtr.Zero,IntPtr.Zero) ? "ExactResultAcknowledged" : "ExactResultNotificationFailed";
+            return false;
+        },IntPtr.Zero);
+        return state;
+    }
 }
 '@
     function Find-RepairDialog($Launcher){
@@ -81,7 +119,7 @@ public static class CafeRepairSmokeNative {
     function Run-RepairHandoff([string]$Path,[bool]$Accept,[bool]$Restore){
         $worker=$null
         $question=if($Restore){'Restore the previous verified Cafe entry?'}else{'Repair the verified Cafe entry to enable background updates?'}
-        $success=if($Restore){'The previous verified Cafe entry was restored.'}else{'The verified Cafe entry is ready.'}
+        $success=if($Restore){'The previous verified Cafe entry was restored. Open your existing Cafe shortcut.'}else{'The verified Cafe entry is ready. Open your existing Cafe shortcut.'}
         try{
             if($Path -match '[%!?^&"]'){throw 'Unexpected command path.'}
             $info=[Diagnostics.ProcessStartInfo]::new((Join-Path ([Environment]::SystemDirectory) 'cmd.exe'),('/d /c ""'+$Path+'""'));$info.UseShellExecute=$false;$info.WorkingDirectory=[IO.Path]::GetDirectoryName($Path)
@@ -94,17 +132,24 @@ public static class CafeRepairSmokeNative {
             $null=[CafeRepairSmokeNative]::GetWindowThreadProcessId($handle,[ref]$pidWitness)
             $sent=[CafeRepairSmokeNative]::SendMessageTimeout($handle,0x400,[IntPtr]::Zero,[IntPtr]::Zero,2,1000,[ref]$default)
             if(-not $no -or -not $yes -or -not $no.Current.IsEnabled -or -not $yes.Current.IsEnabled -or $pidWitness -ne $win.Current.ProcessId -or $sent -eq [IntPtr]::Zero -or $default.ToUInt64() -ne 0x534B0007){throw 'Default-No consent not observed.'}
+            $resultOwner=[uint32]$pidWitness
             $button=if($Accept){$yes}else{$no};$button.GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern).Invoke()
             if(-not $Accept){if(-not $worker.WaitForExit(10000) -or $worker.ExitCode -ne 0){throw 'Repair decline did not finish.'};Read-RepairSmokePhases $worker $trace;if($trace.Rows -cnotcontains 'Declined'){throw 'Exact decline diagnostic missing.'};return}
+
             $sw.Restart()
+            $reportedResultState=$null
             $expected=if($Restore){'TransactionReturned PreviousEntryRestored'}else{'TransactionReturned CoreEntryUpgraded'}
             while($sw.Elapsed.TotalSeconds -lt 150){
                 Read-RepairSmokePhases $worker $trace
                 $terminal=@($trace.Rows|Where-Object {$_ -clike 'TransactionReturned *' -or $_ -ceq 'Failed'})
                 if($terminal.Count -and $terminal[0] -cne $expected){throw 'Repair returned explicit failure.'}
                 if($worker.HasExited){throw 'Repair exited before success message.'}
-                $win=Find-RepairDialog $worker
-                if($win -and (Test-RepairDialogText $win $success) -and (Close-ExactRepairResult $win)){
+                $nativeResult=if($terminal.Count -eq 1 -and $terminal[0] -ceq $expected){[CafeRepairSmokeNative]::AcknowledgeExactResult($resultOwner,$success)}else{'AwaitExactTerminal'}
+                if($nativeResult -cne $reportedResultState){
+                    Write-Host ('PHASE:'+' repair result observer '+$nativeResult)
+                    $reportedResultState=$nativeResult
+                }
+                if($nativeResult -ceq 'ExactResultAcknowledged'){
                     if(-not $worker.WaitForExit(10000) -or $worker.ExitCode -ne 0){throw 'Repair reported failure rather than exact success.'}
                     Read-RepairSmokePhases $worker $trace
                     if($trace.Rows -cnotcontains $expected){throw 'Exact successful transaction diagnostic missing.'};return

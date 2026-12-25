@@ -27,8 +27,8 @@ function Get-CafeStarterEnrollmentEntropy([string]$Root,[string]$Owner,[string]$
     return ,$script:Utf8.GetBytes(('CafeGitHubStarterEnrollment-v1|{0}|{1}|{2}|{3}' -f $Root.ToUpperInvariant(),$Owner,$Controller,$PairTag))
 }
 
-function Test-CafeStarterLocalOff([string]$Root,[string]$Home){
-    if(Test-CafeLegacyStarterBlocksNewSetup $Home){return $true}
+function Test-CafeStarterLocalOff([string]$Root,[string]$managedHomePath){
+    if(Test-CafeLegacyStarterBlocksNewSetup $managedHomePath){return $true}
     & $script:Core {
         param($r,$h)
         foreach($p in @((Join-Path $r 'StarterOff'),(Join-Path $h 'UnpairPending'))){
@@ -36,7 +36,7 @@ function Test-CafeStarterLocalOff([string]$Root,[string]$Home){
             if(Test-CafeManagedExists $p){return $true}
         }
         return $false
-    } $Root $Home
+    } $Root $managedHomePath
 }
 
 function Open-CafeStarterUpdateEnrollment($Boot,[IO.FileStream]$StarterFence,[IO.FileStream]$Pair,[IO.FileStream]$Receipt,[switch]$ForRetirement) {
@@ -316,9 +316,9 @@ function Complete-CafeStarterRetirementArchive($Boot,[IO.FileStream]$Pair,$Enrol
     # same held activity/handoff scope. We archive proof history atomically.
     try{
         $root=$Enrollment.Root
-        $home=[IO.Path]::GetDirectoryName($Boot.HandoffLock.Name)
+        $managedHomePath=[IO.Path]::GetDirectoryName($Boot.HandoffLock.Name)
         $owner=$Enrollment.Receipt.owner;$controller=$Enrollment.Receipt.controller;$tag=$Enrollment.Receipt.pairTag
-        if($root -ine (Join-Path $home 'HomeStarter') -or $owner -cne $Boot.Record.owner -or $controller -cne $Boot.Record.controller -or
+        if($root -ine (Join-Path $managedHomePath 'HomeStarter') -or $owner -cne $Boot.Record.owner -or $controller -cne $Boot.Record.controller -or
            $Pair.Name -ine (Join-Path $Enrollment.Home 'Device.json') -or (Get-CafeStarterHeldSHA $Pair) -cne $tag -or
            -not (& $Boot.StillOwnsRoute) -or -not (& $Quiescent)){return 'Incomplete'}
         $off=& $script:Provision {param($p) return ,(Read-Artifact $p 128)} (Join-Path $root 'StarterOff')
@@ -359,7 +359,7 @@ function Complete-CafeStarterRetirementArchive($Boot,[IO.FileStream]$Pair,$Enrol
         }
         # Off remains in the source until this same-volume atomic rename.
         # The verified paired Home handoff/activity leases remain held.
-        $archive=Join-Path $home 'HomeStarterRetired'
+        $archive=Join-Path $managedHomePath 'HomeStarterRetired'
         & $script:Core {param($p) Assert-CafeManagedPath $p -Directory -MayBeMissing} $archive
         [void][IO.Directory]::CreateDirectory($archive)
         & $script:Core {param($p) Assert-CafeManagedPath $p -Directory} $archive
@@ -372,12 +372,12 @@ function Complete-CafeStarterRetirementArchive($Boot,[IO.FileStream]$Pair,$Enrol
 
 function Test-CafeCompletedStarterArchive($Boot,[IO.FileStream]$Pair){
     try{
-        $home=[IO.Path]::GetDirectoryName($Boot.HandoffLock.Name)
-        $root=Join-Path $home 'HomeStarter'
-        $archive=Join-Path $home 'HomeStarterRetired'
+        $managedHomePath=[IO.Path]::GetDirectoryName($Boot.HandoffLock.Name)
+        $root=Join-Path $managedHomePath 'HomeStarter'
+        $archive=Join-Path $managedHomePath 'HomeStarterRetired'
         if(-not (& $Boot.StillOwnsRoute) -or [IO.Directory]::Exists($root) -or -not [IO.Directory]::Exists($archive)){return $false}
         & $script:Core {param($p) Assert-CafeManagedPath $p -Directory} $archive
-        $remote=Join-Path ([IO.Path]::GetDirectoryName($home)) 'HomeRemote'
+        $remote=Join-Path ([IO.Path]::GetDirectoryName($managedHomePath)) 'HomeRemote'
         if(-not (Test-CafeStarterHeldIdentity $Pair (Join-Path $remote 'Device.json')) -or
            (& $script:Core {param($r) Test-CafeManagedExists (Join-Path $r 'UnpairPending')} $remote)){return $false}
         $tag=Get-CafeStarterHeldSHA $Pair

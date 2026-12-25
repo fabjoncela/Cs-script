@@ -695,6 +695,58 @@ function Call-Home($Origin,$Token,$Route,$Payload){
                 if(Open-CafeGitHubHomeManualUpdateSignal $different $owner){throw 'Changed pairing could reach stale event.'}
                 $manual=@{Next=14400000L;Pending=$null;Offered=''}
                 if((Get-CafeGitHubHomeUpdateCheckDisposition $manual 1 $signal) -cne 'Wait'){throw 'Unexpected early background check.'}
+                # Run the actual Settings action in a held Home desktop runspace.
+                $marker='# POWERSHELL_GUI'+[Environment]::NewLine
+                $tokens=$null;$parseErrors=$null
+                $ast=[Management.Automation.Language.Parser]::ParseInput($stock.Substring($stock.IndexOf($marker)+$marker.Length),[ref]$tokens,[ref]$parseErrors)
+                if($parseErrors.Count){throw 'Actual launcher GUI failed parsing.'}
+                $fn=@($ast.FindAll({param($node) $node -is [Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -ceq 'Request-CafeManagedUpdateNow'},$true))
+                if($fn.Count -ne 1 -or -not $stock.Contains('$managedUpdateButton.Add_Click({Request-CafeManagedUpdateNow $form})')){throw 'Actual Settings callback changed.'}
+                $callback=$fn[0].Extent.Text
+                if(([regex]::Matches($callback,'\[Windows\.Forms\.MessageBox\]::Show')).Count -ne 4){throw 'Dialog call boundary changed.'}
+                $callback=$callback.Replace('[Windows.Forms.MessageBox]','[CafeHomeManualFixtureDialog]')
+                $fixtureHeader=@'
+Add-Type -AssemblyName System.Windows.Forms
+class CafeHomeManualFixtureDialog {
+    static [string] $Answer='Yes'
+    static [int] $Prompts=0
+    static [string] Show([object]$form,[string]$msg,[string]$title,[string]$buttons,[string]$icon,[string]$default) {
+        if($title -cne 'Update Managed Cafe' -or $default -cne 'Button2' -or $msg -notmatch 'verified Home update'){throw 'Wrong Home consent dialog.'}
+        [CafeHomeManualFixtureDialog]::Prompts++
+        return [CafeHomeManualFixtureDialog]::Answer
+    }
+    static [string] Show([string]$msg,[string]$title) {return 'OK'}
+}
+function Get-Process {param($Name,$ErrorAction) if($Name -cne 'cs2'){throw 'Unexpected process lookup.'};if($script:FixtureCS2){return $true}}
+function Write-Log {param($message)}
+$script:CafeLauncherTestMode=$false
+$script:FaceitDeviceSettings=@{Environment='HomePC'}
+$script:FixtureCS2=$false
+'@
+                $fixtureFooter=@'
+$form=[pscustomobject]@{IsDisposed=$false;CloseCount=0}
+$form|Add-Member ScriptMethod Close {$this.CloseCount++}
+$b=[Windows.Forms.Button]::new()
+try{
+    $b.Add_SizeChanged({Request-CafeManagedUpdateNow $form})
+    $b.Width=$b.Width+9
+}finally{$b.Dispose()}
+if($form.CloseCount -ne $script:FixtureExpectedClose -or [CafeHomeManualFixtureDialog]::Prompts -ne $script:FixtureExpectedPrompts){throw 'Actual Home Settings action did not respect gate/consent/close.'}
+'@
+                $fixtureCases=@(
+                    @{Setup='$script:FixtureExpectedClose=1;$script:FixtureExpectedPrompts=1';Name=$name;Accepted=$true},
+                    @{Setup='[CafeHomeManualFixtureDialog]::Answer="No";$script:FixtureExpectedClose=0;$script:FixtureExpectedPrompts=1';Name=$name;Accepted=$false},
+                    @{Setup='$script:FixtureCS2=$true;$script:FixtureExpectedClose=0;$script:FixtureExpectedPrompts=0';Name=$name;Accepted=$false},
+                    @{Setup='$script:FixtureExpectedClose=0;$script:FixtureExpectedPrompts=1';Name=$different;Accepted=$false},
+                    @{Setup='function Request-CafeGitHubCoreUpdateNow {throw "Home must never dispatch Core"};$script:FixtureExpectedClose=0;$script:FixtureExpectedPrompts=0';Name=$name;Accepted=$false}
+                )
+                foreach($case in $fixtureCases){
+                    $fixturePayload=@($fixtureHeader,$callback,$case.Setup,$fixtureFooter) -join [Environment]::NewLine
+                    if((Invoke-CafeVerifiedDesktopRunspace $fixturePayload $heldLauncher $fakeLauncher $heldDesktop $fakeLease @{PairTag=$pair;Origin='inert'} -UpdateName $case.Name -UpdateOwner $owner) -cne 'Closed' -or
+                       $signal.WaitOne(0) -ne $case.Accepted -or $signal.WaitOne(0)){
+                        throw 'Actual Home Settings callback dispatched an unexpected or duplicate signal.'
+                    }
+                }
                 $payloadSignal={
                     $ErrorActionPreference='Stop'
                     Add-Type -AssemblyName System.Windows.Forms

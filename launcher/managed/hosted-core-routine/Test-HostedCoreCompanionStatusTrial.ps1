@@ -31,3 +31,20 @@ foreach($candidate in 'S-1-5-21-1-2-3-1001',$sid){
 'PASS: hosted status trial refuses ordinary/wrong Windows user before path/proof access; no desktop, account, task or installed state touched.'
 
 if($HOME -cne $priorHome){throw 'Native HOME changed.'}
+
+# The hosted-only extension must preserve real original/foreign shortcuts,
+# use provided exact Core callbacks and prove both outcomes through Activity.
+$source=[IO.File]::ReadAllText((Join-Path $PSScriptRoot 'Invoke-HostedCoreCompanionStatusTrial.ps1'))
+foreach($marker in @(
+    'Expected exact throwaway standard-user Windows profile.',
+    'Actual existing shortcut not recognized without mutation.',
+    '[IO.File]::Move($link,$backup)',
+    'Get-CafeCenterStandaloneActions $root',
+    '$view.Buttons.RepairCoreShortcut',
+    "Outcome -ceq 'Blocked'",
+    "Outcome -ceq 'Confirmed'",
+    'Unexpected disposable link; refusing replacement.',
+    'Original disposable shortcut restoration failed.'
+)){if(-not $source.Contains($marker)){throw 'Exact hosted repair/Activity safeguard missing.'}}
+if($source.IndexOf('Expected exact throwaway standard-user Windows profile.') -gt $source.IndexOf('[IO.File]::Move($link,$backup)')){throw 'Hosted profile gate applies too late.'}
+'PASS: guarded actual repair callback/Activity acceptance source; not a real hosted outcome.'

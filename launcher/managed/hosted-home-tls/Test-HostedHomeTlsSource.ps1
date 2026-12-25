@@ -43,6 +43,10 @@ foreach($range in $ranges){
 }
 if($next -ne 3758096384){throw 'IPv4 routable complement incomplete.'}
 if($s -match '127\.0\.0\.0/8|::/0'){throw 'Loopback or invalid wildcard accidentally included.'}
+foreach($phase in @('child local-only DNS','ephemeral current-user certificate generation','ephemeral public certificate export','current-user root trust import','DnsNotLoopback','AccessDenied')){
+    if(-not $c.Contains($phase)){throw 'Bounded isolated TLS diagnosis missing.'}
+}
+if(-not $s.Contains('Disposable supervisor fixture DNS not loopback.') -or ([regex]::Matches($s,'Clear-DnsClientCache').Count -ne 2)){throw 'Disposable exact hosts DNS preflight/restore missing.'}
 Add-Type -Path (Join-Path $PSScriptRoot 'NoJobTlsFixture.cs')
 $hostName='fixture.test:12345';$token='a'*43;$body='{"ready":false,"allowed":[]}'
 $crlf=[string][char]13+[char]10

@@ -31,7 +31,7 @@ if(@(Get-ScheduledTask|Where-Object {$_.TaskName -cin $protected}).Count){throw 
 $fixtureHost='cafe-hosted-fixture-'+[guid]::NewGuid().ToString('N')+'.invalid.ts.net'
 $hosts=Join-Path ([Environment]::SystemDirectory) 'drivers\etc\hosts'
 $original=[IO.File]::ReadAllBytes($hosts)
-if($original.Length -gt 64KB -or [Text.Encoding]::ASCII.GetString($original).Contains($fixtureHost)){throw 'Unexpected disposable hosts state.'}
+if($original.Length -gt 64KB -or ($original -contains 0) -or [Text.Encoding]::ASCII.GetString($original).Contains($fixtureHost)){throw 'Unexpected disposable hosts state.'}
 $addition=[Text.Encoding]::ASCII.GetBytes(([char]13+[string][char]10)+'127.0.0.1 '+$fixtureHost+([char]13+[string][char]10))
 $updated=[byte[]]($original+$addition)
 $hostsChanged=$false
@@ -42,6 +42,7 @@ $child=$null;$worker=$null
 try{
     # This file exists only on the disposable hosted VM. Restore its exact original bytes.
     [IO.File]::WriteAllBytes($hosts,$updated);$hostsChanged=$true
+    Clear-DnsClientCache -ErrorAction Stop
     # Block every non-loopback routable IPv4 unicast and native IPv6
     # global/private/link-local/mapped/NAT64 destination. Separate CIDR
     # families avoid the invalid mixed wildcard/range endpoint rule.
@@ -62,6 +63,9 @@ try{
         $address=@(($active|Get-NetFirewallAddressFilter).RemoteAddress)
         if(-not $address.Count -or 'Any' -cin $address){throw 'Disposable egress address filter unavailable.'}
     }
+    $resolved=@([Net.Dns]::GetHostAddresses($fixtureHost))
+    if(-not $resolved.Count -or @($resolved|Where-Object {$_.ToString() -cne '127.0.0.1'}).Count){throw 'Disposable supervisor fixture DNS not loopback.'}
+    Write-Host 'PHASE: isolated DNS and egress fences confirmed'
     Write-Host 'PHASE: disposable local account creation'
     $child=New-LocalUser -Name $name -Password $secret -Description 'Disposable hosted Cafe TLS test'
     Write-Host 'PHASE: disposable standard-user group check'
@@ -113,6 +117,7 @@ try{
                 $current=[IO.File]::ReadAllBytes($hosts)
                 if([Convert]::ToBase64String($current) -cne [Convert]::ToBase64String($updated)){throw 'Disposable hosts changed unexpectedly; do not overwrite unknown state.'}
                 [IO.File]::WriteAllBytes($hosts,$original)
+                Clear-DnsClientCache -ErrorAction Stop
                 if([Convert]::ToBase64String([IO.File]::ReadAllBytes($hosts)) -cne [Convert]::ToBase64String($original)){throw 'Disposable hosts restoration unconfirmed.'}
             }
         }

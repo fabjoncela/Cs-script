@@ -61,10 +61,12 @@ try{
                 exit 75
             }
         }else{
+        $version='CAFE_REVIEW_CONTROLLER_VERSION'
+        if($version -cnotmatch '\A[0-9]{4}\.[0-9]{2}\.[0-9]{2}\.[1-9][0-9]{0,8}\z'){$version=''}
         $boot=& $gitHubSignIn {
-            param($owner,$hash)
-            Invoke-CafeCommittedGitHubHomeAtSignIn -PairedUserSid $owner -AuthenticatedControllerSha256 $hash
-        } $sid $controllerHash
+            param($owner,$hash,$version)
+            Invoke-CafeCommittedGitHubHomeAtSignIn -PairedUserSid $owner -AuthenticatedControllerSha256 $hash -ControllerVersion $version
+        } $sid $controllerHash $version
         # The task itself has only an exit code; retain the exact safe boot result.
         try{& $gitHubSignIn {param($r,$status) Write-CafeHomeControllerMaintenanceDiagnostic @{Root=$r} HomeSignIn ControllerResult $status} $root $boot}catch{}
         if($boot -cin @('VerifiedTrayClosed','VerifiedTrayAlreadyRunning','StartupDisabled','VerifiedTrayControllerMaintenanceAcknowledged')){exit 0}

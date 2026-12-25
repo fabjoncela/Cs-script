@@ -9,6 +9,19 @@ $name='CafeStarterUpdateReview-'+[guid]::NewGuid().ToString('N')
 $fixture=Join-Path $parent $name
 $utf=[Text.UTF8Encoding]::new($false,$true)
 $handles=[Collections.Generic.List[IO.FileStream]]::new()
+# These private callback functions are also extracted into isolated native
+# runspaces by the reviewed controller. Never shadow readonly automatic HOME.
+foreach($sourceName in @('CafeManagedGitHubStarterReviewState.psm1','CafeManagedGitHubHomeSignIn.psm1')){
+    $tokens=$null;$parseErrors=$null
+    $ast=[Management.Automation.Language.Parser]::ParseFile((Join-Path $PSScriptRoot $sourceName),[ref]$tokens,[ref]$parseErrors)
+    if($parseErrors.Count){throw 'Starter callback source does not parse.'}
+    $functions=@($ast.FindAll({param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -in @('Test-CafeStarterLocalOff','Complete-CafeStarterRetirementArchive','Test-CafeCompletedStarterArchive','Invoke-CafeManagedStarterRetirementSettings')},$true))
+    if($functions.Count -ne $(if($sourceName -match 'ReviewState'){3}else{1})){throw 'Starter callback inventory changed.'}
+    foreach($f in $functions){
+        $bad=@($f.FindAll({param($n) $n -is [Management.Automation.Language.VariableExpressionAst] -and $n.VariablePath.UserPath -ieq 'HOME'},$true))
+        if($bad.Count){throw 'Starter callback references readonly automatic HOME.'}
+    }
+}
 function Assert([bool]$Ok,[string]$Message){if(-not $Ok){throw $Message}}
 function Hold([string]$Path,[bool]$Write=$false){
     $f=if($Write){[IO.FileStream]::new($Path,'CreateNew','ReadWrite','None')}else{[IO.FileStream]::new($Path,'Open','Read','Read')}

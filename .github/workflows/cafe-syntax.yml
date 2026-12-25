@@ -14,6 +14,8 @@ on:
       - 'launcher/managed/**'
       - 'tools/Test-StartupApiTimings.ps1'
       - 'tools/Test-CafeStartupProfileRefresh.ps1'
+      - 'tools/Test-CafeManagedStartupProfileWorker.ps1'
+      - 'tools/Test-CafeStartupCancellableTransportPrototype.ps1'
       - 'tools/Test-GitHubRateLimit.ps1'
       - 'tools/Test-ProfileSave.ps1'
       - 'tools/Test-ProfileHistory.ps1'
@@ -67,6 +69,8 @@ on:
       - 'launcher/managed/**'
       - 'tools/Test-StartupApiTimings.ps1'
       - 'tools/Test-CafeStartupProfileRefresh.ps1'
+      - 'tools/Test-CafeManagedStartupProfileWorker.ps1'
+      - 'tools/Test-CafeStartupCancellableTransportPrototype.ps1'
       - 'tools/Test-GitHubRateLimit.ps1'
       - 'tools/Test-ProfileSave.ps1'
       - 'tools/Test-ProfileHistory.ps1'
@@ -117,7 +121,7 @@ jobs:
   # must fail (never silently skip) if any family failed or was cancelled.
   core:
     name: Core validation (PowerShell 5.1)
-    needs: [core-launcher, core-home-worker, core-managed-lifecycle, core-managed-install]
+    needs: [core-launcher, core-managed-startup, core-home-worker, core-managed-lifecycle, core-managed-install]
     if: ${{ always() }}
     runs-on: ubuntu-latest
     timeout-minutes: 2
@@ -126,11 +130,12 @@ jobs:
         shell: bash
         env:
           LAUNCHER_RESULT: ${{ needs['core-launcher'].result }}
+          MANAGED_STARTUP_RESULT: ${{ needs['core-managed-startup'].result }}
           HOME_WORKER_RESULT: ${{ needs['core-home-worker'].result }}
           MANAGED_LIFECYCLE_RESULT: ${{ needs['core-managed-lifecycle'].result }}
           MANAGED_INSTALL_RESULT: ${{ needs['core-managed-install'].result }}
         run: |
-          for result in "$LAUNCHER_RESULT" "$HOME_WORKER_RESULT" "$MANAGED_LIFECYCLE_RESULT" "$MANAGED_INSTALL_RESULT"; do
+          for result in "$LAUNCHER_RESULT" "$MANAGED_STARTUP_RESULT" "$HOME_WORKER_RESULT" "$MANAGED_LIFECYCLE_RESULT" "$MANAGED_INSTALL_RESULT"; do
             if [ "$result" != success ]; then
               echo "A required Core fixture family did not succeed."
               exit 1
@@ -166,6 +171,25 @@ jobs:
         run: |
           & "$env:GITHUB_WORKSPACE\tools\Test-GitHubRateLimit.ps1"
 
+  core-managed-startup:
+    name: Core fixtures / managed startup transport (PowerShell 5.1)
+    runs-on: windows-latest
+    timeout-minutes: 5
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+      - name: Test exact generated managed startup worker
+        shell: powershell
+        run: |
+          & powershell.exe -NoProfile -NonInteractive -STA -ExecutionPolicy Bypass -File "$env:GITHUB_WORKSPACE\tools\Test-CafeManagedStartupProfileWorker.ps1"
+          if($LASTEXITCODE){throw 'Managed startup worker fixture failed.'}
+      - name: Test disposable startup TLS and proxy acceptance
+        if: github.event_name == 'pull_request' && runner.environment == 'github-hosted'
+        shell: powershell
+        run: |
+          & powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$env:GITHUB_WORKSPACE\tools\Test-CafeStartupTlsProxyAcceptance.ps1" -ManagedWorkerSource "$env:GITHUB_WORKSPACE\launcher\managed\CafeManagedStartupProfileWorker.ps1"
+          if($LASTEXITCODE){throw 'Disposable startup TLS/proxy fixture failed.'}
+
   core-home-worker:
     name: Core fixtures / Home worker (PowerShell 5.1)
     runs-on: windows-latest
@@ -178,6 +202,7 @@ jobs:
         run: |
           & "$env:GITHUB_WORKSPACE\home-remote\Test-HomeRemote.ps1"
           & "$env:GITHUB_WORKSPACE\home-remote\Test-HomeSessionControls.ps1"
+          & "$env:GITHUB_WORKSPACE\home-remote\Test-HomeLocalMaintenanceQuit.ps1"
           & "$env:GITHUB_WORKSPACE\home-remote\Test-HomeAgentVersion.ps1"
           & "$env:GITHUB_WORKSPACE\home-remote\Test-HomeAgentUpdateHandoff.ps1"
           & "$env:GITHUB_WORKSPACE\home-remote\Test-HomeOwnerAgentMutex.ps1"

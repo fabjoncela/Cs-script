@@ -24,3 +24,11 @@ $exe=Join-Path ([Environment]::SystemDirectory) 'WindowsPowerShell\v1.0\powershe
 $result=@(& $exe -NoProfile -NonInteractive -File $child -ExpectedSid 'S-1-5-21-1-2-3-1000' -FirstSource $p.FirstSource -FirstVersion $p.FirstVersion -Published -Scenario RepairHandoff -RepairSource $p.RepairSource -RepairSha256 $p.RepairSha256 -RepairProofSha256 $p.RepairProofSha256 -RestoreSha256 $p.RestoreSha256 -RestoreProofSha256 $p.RestoreProofSha256)
 if($LASTEXITCODE -eq 0 -or $result -cnotcontains 'FAIL: standard user identity'){throw 'Non-fixture owner reached repair path.'};$global:LASTEXITCODE=0
 'PASS: exact repair standalone workflow, default-No observer receipt grammar, absence rejection and wrong-owner guard.'
+
+# Compile the exact interop closure without creating any dialog or touching a real owner PC.
+$native=@($asts[2].FindAll({param($n)$n -is [Management.Automation.Language.StringConstantExpressionAst] -and $n.Value.Contains('public static class CafeRepairSmokeNative')},$true))
+if($native.Count -ne 1){throw 'Exact native result observer missing.'}
+Add-Type -TypeDefinition $native[0].Value
+if([CafeRepairSmokeNative]::AcknowledgeExactResult(0,'not an owner') -cne 'InvalidResultIdentity'){throw 'Invalid native result identity accepted.'}
+$trialText=[IO.File]::ReadAllText($trial)
+foreach($required in @('resultOwner=[uint32]$pidWitness','terminal.Count -eq 1 -and $terminal[0] -ceq $expected','ReadText(child) == expected','GetDlgItem(hwnd,6)','GetDlgItem(hwnd,7)','IsWindowVisible(yes)','IsWindowVisible(no)','PostMessage(hwnd,0x0010')){if(-not $trialText.Contains($required)){throw 'Exact result identity or consent boundary missing.'}}

@@ -12,7 +12,7 @@ exit /b
 
 # POWERSHELL_GUI
 # Notes: launcher/managed/PORTABLE-BAT-NOTES.md.
-# CAFE_RELEASE=2026.12.24.4
+# CAFE_RELEASE=2026.12.25.1
 # CAFE_HOME_REMOTE_V1
 # CAFE_MANAGED_LAUNCH_V1
 # CAFE_SHARED_MANAGED_V1
@@ -14439,7 +14439,7 @@ throw 'Center unavailable.'
 # END SHARED CONTROL CENTER HOST
 
 function Get-CafeHomeRemotePackageHash {
-    return '4cae7776c64268772401fadd39fadc96a9ebd7e91781343ae720fa3c6c63ccbb'
+    return '6b265419c6e4c0fbd00f9ffb1346226ba2649ae739299a9dc3a39476926743c5'
 }
 function Test-CafeManagedHomeLifecycleGuard {
     try{

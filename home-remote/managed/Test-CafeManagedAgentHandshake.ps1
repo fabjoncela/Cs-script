@@ -313,8 +313,10 @@ try{
         }
         # Idle update cannot stop a pending claim, an open game, or a paused tray.
         & {
-            $fn=$ast.Find({param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -ceq 'Request-HomeGitHubIdleYield'},$true)
-            . ([scriptblock]::Create($fn.Extent.Text))
+            foreach($name in @('Enter-HomeIdleDesktopFence','Request-HomeGitHubIdleYield')){
+                $fn=$ast.Find({param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -ceq $name},$true)
+                . ([scriptblock]::Create($fn.Extent.Text))
+            }
             $conditions=@{Game=$true;Polls=0;Exits=0;FenceChecks=0}
             $v=@{Enabled=$true}
             $w=[Threading.AutoResetEvent]::new($false)

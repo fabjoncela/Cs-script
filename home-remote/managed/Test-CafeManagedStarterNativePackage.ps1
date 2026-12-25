@@ -19,6 +19,17 @@ try{
        @([IO.Directory]::EnumerateFileSystemEntries($out)).Count -ne 2){throw 'Unexpected compiled package inventory.'}
     $m=Import-Module (Join-Path $repo 'launcher/managed/CafeManagedGitHubRuntimeAttestation.psm1') -PassThru -DisableNameChecking
     $bundle=& $m {param($a,$b) Read-CafeGitHubStarterCandidateInventory $a $b '2026.12.23.2'} ([IO.File]::ReadAllBytes($man)) ([IO.File]::ReadAllBytes($zip))
+    $managedImage=[Reflection.Assembly]::ReflectionOnlyLoad($bundle['CafeHomeStartBroker.exe'])
+    $transport=$managedImage.GetManifestResourceStream('CafeManagedStarter.home-remote.start-broker-review.CafeHomeStartBrokerIteration.psm1')
+    $reader=[IO.StreamReader]::new($transport)
+    try{
+        $syntax=$reader.ReadToEnd()
+        $tokens=$null;$errors=$null
+        $tree=[Management.Automation.Language.Parser]::ParseInput($syntax,[ref]$tokens,[ref]$errors)
+        $poll=$tree.Find({param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -ceq 'Send-CafeStarterPoll'},$true)
+        if($errors -or -not $poll -or 'VerifiedVersion' -cnotin @($poll.Parameters.Name.VariablePath.UserPath) -or
+           $poll.Extent.Text -cnotmatch 'X-Cafe-Starter-Version'){throw 'Native managed transport did not bind version telemetry.'}
+    }finally{$reader.Dispose()}
     $null=[IO.Directory]::CreateDirectory($offline)
     $boot=@{owner='S-1-5-21-1-2-3-1020';controller=('a'*64)}
     $fixtureOffline=@{Family='Starter';Version='2026.12.23.2';SourceSha=('b'*40);
