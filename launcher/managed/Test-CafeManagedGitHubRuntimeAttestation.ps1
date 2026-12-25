@@ -290,6 +290,7 @@ try{
         $null=[IO.Directory]::CreateDirectory((Join-Path $fakeSource 'home-remote'))
         Copy-Item -LiteralPath (Join-Path $repo 'home-remote/HomeRemote.ps1') -Destination (Join-Path $fakeSource 'home-remote/HomeRemote.ps1')
         foreach($leaf in @('home-remote/managed/CafeManagedHomeStarterSettings.ps1',
+                           'launcher/managed/CafeManagedStartupProfileWorker.ps1',
                            'home-remote/start-broker-review/Open-CafeHomeStarterPilotSettings.ps1')){
             $copy=Join-Path $fakeSource $leaf
             $null=[IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($copy))
