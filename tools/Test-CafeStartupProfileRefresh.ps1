@@ -1,12 +1,18 @@
 # Real isolated jobs plus mocked transport. No production files or network.
+[CmdletBinding()]
+param([string]$ManagedPayloadPath)
 Set-StrictMode -Version Latest
 $ErrorActionPreference='Stop'
-$src=[IO.File]::ReadAllLines((Join-Path (Split-Path -Parent $PSScriptRoot) 'cafe.bat'))
+$sourcePath=if($ManagedPayloadPath){$ManagedPayloadPath}else{Join-Path (Split-Path -Parent $PSScriptRoot) 'cafe.bat'}
+$src=[IO.File]::ReadAllLines($sourcePath)
 $marker=[Array]::IndexOf($src,'# POWERSHELL_GUI')
 $t=$null;$e=$null
 $ast=[Management.Automation.Language.Parser]::ParseInput(($src[($marker+1)..($src.Length-1)] -join [Environment]::NewLine),[ref]$t,[ref]$e)
 if($e.Count){throw $e[0]}
 $names=@('ConvertFrom-CafeCloudJson','Assert-CafeCloudSnapshot','ConvertTo-CafeGraphicsPreset','Get-CafeCS2CfgSensitivity','ConvertTo-CafeCS2Sensitivity','Get-CafeBackendSnapshotData','Get-CafeMirrorSnapshotData','Get-CafeBackendSnapshot','Get-CafeMirrorSnapshot','Assert-CafeMirrorRevision','Get-CafeCloudSnapshot','Refresh-ProfileFromBackend','Get-CafeStartupProfileToken','Start-CafeInitialProfileRefresh','Complete-CafeInitialProfileRefresh')
+if($ManagedPayloadPath){
+    $names+=@('Initialize-CafeManagedStartupReadType','Get-CafeManagedCancellableStartupHttpBytes','Stop-CafeManagedStartupProfileWorker','Start-CafeProcessInitialProfileRefresh','Complete-CafeProcessInitialProfileRefresh')
+}
 foreach($name in $names){
     $fn=$ast.FindAll({param($n)$n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq $name},$true)
     if($fn.Count -ne 1){throw ('Missing '+$name)}
@@ -37,6 +43,13 @@ function Get-CafeHttpBytes {
         default {throw 'Mock route invalid'}
     }
     [pscustomobject]@{Bytes=[Text.Encoding]::UTF8.GetBytes($payload);Headers=@{'X-Profile-Revision'='11'}}
+}
+$priorManaged=$env:CAFE_MANAGED_LAUNCH
+if($ManagedPayloadPath){
+    # Test-only transport substitution inside this disposable fixture.
+    # Use exactly the same inert transport function body in the candidate.
+    Set-Item -Path Function:Get-CafeManagedCancellableStartupHttpBytes -Value (Get-Command Get-CafeHttpBytes -CommandType Function).ScriptBlock
+    $env:CAFE_MANAGED_LAUNCH='1'
 }
 $script:SelectedProfile='FabMode'
 $script:GamingProfiles=@{FabMode=@{ConfigFile='fab.cfg';ScalingMode=2;LogitechDPI=800}}
@@ -77,6 +90,7 @@ try{
     $watch=[Diagnostics.Stopwatch]::StartNew()
     Start-CafeInitialProfileRefresh
     $dispatch=$watch.ElapsedMilliseconds
+    if($ManagedPayloadPath -and $script:StartupProfileJob.GetType().FullName -cne 'CafeManagedStartupReadWorkerV1'){throw 'Managed candidate silently used process fallback.'}
     if($script:StartupProfileJob.State -eq 'Completed' -or $script:Saved){throw 'Worker did not dispatch asynchronously'}
     Finish-Fixture
     if($script:Saved -ne 1 -or $script:GamingProfiles['FabMode'].LogitechDPI -ne 850 -or $script:BackendRevisions['FabMode'] -ne 11 -or $script:ReadSource -ne 'Backend'){throw ('Verified startup response was not applied: '+$script:ReadSource+' '+$script:Outcome)}
@@ -120,8 +134,34 @@ try{
     Start-CafeInitialProfileRefresh
     if((Get-Variable StartupProfileJob -Scope Script -ErrorAction SilentlyContinue) -or $script:ReadSource -ne 'LocalPending'){throw 'Pending local edits triggered a startup cloud request.'}
     if($script:ProfileTerminals -ne 9){throw 'Each profile attempt or intentional skip needs a terminal readiness state.'}
+    if($ManagedPayloadPath){
+        # Force timer construction failure after an actual managed worker
+        # dispatch. Its object must be canceled/released without UI wait,
+        # no overlapping fallback job or profile save.
+        $script:PendingSync['FabMode']=$false
+        $script:BackendBaseUrl='https://example.invalid'
+        $script:FailTimerFixture=$true
+        $script:FailedTimerWorker=$null
+        function New-Object {
+            param([Parameter(Position=0)][string]$TypeName,[object[]]$ArgumentList)
+            if($script:FailTimerFixture -and $TypeName -ceq 'System.Windows.Forms.Timer'){$script:FailedTimerWorker=$script:StartupProfileJob;throw 'Inert timer creation failure'}
+            Microsoft.PowerShell.Utility\New-Object @PSBoundParameters
+        }
+        $savedBefore=$script:Saved
+        Start-CafeInitialProfileRefresh
+        $script:FailTimerFixture=$false
+        if((Get-Variable StartupProfileJob -Scope Script -ErrorAction SilentlyContinue) -or -not $script:FailedTimerWorker -or
+            $script:FailedTimerWorker.GetType().FullName -cne 'CafeManagedStartupReadWorkerV1' -or $script:Saved -ne $savedBefore -or
+            $script:Outcome -cne 'Failed' -or $script:ProfileTerminals -ne 10){throw 'Failed timer did not terminally cancel the dispatched worker.'}
+        $until=[DateTime]::UtcNow.AddSeconds(5)
+        while(-not $script:FailedTimerWorker.Released -and [DateTime]::UtcNow -lt $until){Start-Sleep -Milliseconds 20}
+        if(-not $script:FailedTimerWorker.Released){throw 'Failed timer retained dispatched worker resources.'}
+    }
     Write-Host 'PASS: deferred worker, stale edit/request rejection, fallback retention, revision floor and independently verified actions.'
 }finally{
     [IO.File]::Delete($script:ProfileSettingsPath)
-    if(Get-Variable StartupProfileJob -Scope Script -ErrorAction SilentlyContinue){Remove-Job $script:StartupProfileJob -Force}
+    if(Get-Variable StartupProfileJob -Scope Script -ErrorAction SilentlyContinue){
+        if($ManagedPayloadPath){Stop-CafeManagedStartupProfileWorker $script:StartupProfileJob}else{Remove-Job $script:StartupProfileJob -Force}
+    }
+    $env:CAFE_MANAGED_LAUNCH=$priorManaged
 }
