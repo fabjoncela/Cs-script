@@ -121,3 +121,32 @@ explicit Boot-gate type check, borrowed fence, and same post-consent helper with
 no added confirmation, preserving historical and normal pairing bytes. Positive
 production-publisher integrated historical setup is not claimed until accepted
 on an independently verified candidate. No installed .18/.17 are affected.
+
+## Controller rotation re-review (source review)
+
+A legitimate verified controller change invalidates the older controller-bound
+retirement receipt, not the original retirement evidence or a currently
+enrolled Starter. The normal explicit local Prepare / Enable consent may
+record the proof again for the current controller only after the same
+authentic retirement inspection, held Home boot, current owner/pair/route,
+and a completed authenticated schema-2 controller-rebind archive establishes
+the former controller. The bounded chain looks back at most eight completed
+rebinds; no caller-supplied old digest, pending archive, other pair, unknown
+receipt, or altered historical proof can authorize replacement.
+
+The exclusive existing activity fence remains held. The old exact DPAPI
+receipt is atomically retained in a unique backup before the new exact
+receipt is accepted; if post-replace re-verification fails, only the exact
+new bytes are replaced with the exact old authenticated bytes. Backups and
+unconfirmed candidate evidence are preserved. An absent active receipt with
+existing backup evidence requires recovery, not a fresh silent record.
+The old controller's receipt never grants consent to the current controller.
+The same default-No existing local Setup / Prepare dialog explicitly covers
+this re-review. Decline, unavailable history, controller/pair/proof drift,
+and foreign or tampered receipts leave the previous record unchanged.
+
+Native DPAPI/atomic-file fixtures cover valid rotation, declined and foreign
+predecessor review, modified and foreign-pair protected receipts, failed
+post-replace verification and exact rollback, interrupted missing-active
+state, and existing operational legacy fences. This is not production
+Starter enrollment, publication, or paired-PC acceptance.

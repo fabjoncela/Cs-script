@@ -11,6 +11,18 @@ try{
         param($folder,$file)
         $context=@{Root=$folder;File=$file;Entropy=$script:Utf8.GetBytes('CafeGitHubHomeSignIn-v1|'+$folder)}
         $policy=@{Owner='S-1-5-21-111-222-333-1001';Version='2026.12.22.2';Controller=('1'*64);Legacy=('2'*64)}
+        # A predecessor is accepted only from the exact authenticated
+        # completed controller-rebind archive for the same pair and route.
+        $priorBytes=$script:Utf8.GetBytes('inert controller predecessor')
+        $oldHash=& $script:Core {param($b) Get-CafeManagedSHA $b} $priorBytes
+        $nextHash='a'*64;$historyPair='b'*64;$historyRoute='fixture-route'
+        $history=[pscustomobject]@{schema=2;id=('1'*32);pair=$historyPair;route=$historyRoute;items=@(for($i=0;$i -lt 4;$i++){[pscustomobject]@{old=[Convert]::ToBase64String($priorBytes);before=$oldHash;after=$nextHash}})}
+        if((Get-CafeStarterHistoricalControllerFromRebind $history $nextHash $historyPair $historyRoute) -cne $oldHash){throw 'Valid authenticated predecessor identity lost.'}
+        foreach($case in @(@{Controller=('c'*64);Pair=$historyPair;Route=$historyRoute},@{Controller=$nextHash;Pair=('d'*64);Route=$historyRoute},@{Controller=$nextHash;Pair=$historyPair;Route='changed-route'})){
+            if(Get-CafeStarterHistoricalControllerFromRebind $history $case.Controller $case.Pair $case.Route){throw 'Foreign controller, pair or route accepted.'}
+        }
+        $history.items[0].old=[Convert]::ToBase64String($script:Utf8.GetBytes('tampered inert bytes'))
+        if(Get-CafeStarterHistoricalControllerFromRebind $history $nextHash $historyPair $historyRoute){throw 'Tampered predecessor bytes accepted.'}
         # Reproduce the actual deferred gate while using disposable session
         # and task adapters. A private function name must survive closure scope.
         $sessions=New-Module -ScriptBlock {function Get-CafeObservedInteractiveSession {'SingleObservedInteractiveSession'}}
