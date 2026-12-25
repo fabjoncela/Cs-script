@@ -31,4 +31,4 @@ if($native.Count -ne 1){throw 'Exact native result observer missing.'}
 Add-Type -TypeDefinition $native[0].Value
 if([CafeRepairSmokeNative]::AcknowledgeExactResult(0,'not an owner') -cne 'InvalidResultIdentity'){throw 'Invalid native result identity accepted.'}
 $trialText=[IO.File]::ReadAllText($trial)
-foreach($required in @('resultOwner=[uint32]$pidWitness','terminal.Count -eq 1 -and $terminal[0] -ceq $expected','ReadText(child) == expected','ReadText(ok) != "OK"','GetDlgItem(hwnd,6) != IntPtr.Zero','GetDlgItem(hwnd,7) != IntPtr.Zero','PostMessage(hwnd,0x0111')){if(-not $trialText.Contains($required)){throw 'Exact result identity or consent boundary missing.'}}
+foreach($required in @('resultOwner=[uint32]$pidWitness','terminal.Count -eq 1 -and $terminal[0] -ceq $expected','ReadText(child) == expected','GetDlgItem(hwnd,6)','GetDlgItem(hwnd,7)','IsWindowVisible(yes)','IsWindowVisible(no)','PostMessage(hwnd,0x0010')){if(-not $trialText.Contains($required)){throw 'Exact result identity or consent boundary missing.'}}
