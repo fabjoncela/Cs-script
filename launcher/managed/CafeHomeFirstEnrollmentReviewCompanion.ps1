@@ -40,8 +40,9 @@ function Invoke-CafeHomeEnrollmentReviewCompanion($Plan,$Pins,$SourceLeaves,[str
     $written=[ordered]@{}
     $dirs=[Collections.Generic.List[string]]::new()
     try{
-        $null=[IO.Directory]::CreateDirectory($work,$acl)
+        $null=New-Item -ItemType Directory -Path $work -ErrorAction Stop
         $dirs.Add($work)
+        Set-Acl -LiteralPath $work -AclObject $acl -ErrorAction Stop
         foreach($name in $required){
             $target=Join-Path $work ($name.Replace([char]47,[char]92))
             $parent=[IO.Path]::GetDirectoryName($target)
@@ -49,7 +50,7 @@ function Invoke-CafeHomeEnrollmentReviewCompanion($Plan,$Pins,$SourceLeaves,[str
             for($p=$parent; -not [IO.Directory]::Exists($p);$p=[IO.Path]::GetDirectoryName($p)){
                 if(-not $p.StartsWith(($work+'\'),[StringComparison]::OrdinalIgnoreCase)){throw 'Review source escaped private scratch.'};$missing.Add($p)
             }
-            for($i=$missing.Count-1;$i -ge 0;$i--){$null=[IO.Directory]::CreateDirectory($missing[$i]);$dirs.Add($missing[$i])}
+            for($i=$missing.Count-1;$i -ge 0;$i--){$null=New-Item -ItemType Directory -Path $missing[$i] -ErrorAction Stop;$dirs.Add($missing[$i])}
             for($p=$parent;$p;$p=[IO.Path]::GetDirectoryName($p)){if([IO.File]::GetAttributes($p) -band [IO.FileAttributes]::ReparsePoint){throw 'Redirected review source.'}}
             $bytes=$source[$name]
             $f=[IO.FileStream]::new($target,'CreateNew','Write','None')

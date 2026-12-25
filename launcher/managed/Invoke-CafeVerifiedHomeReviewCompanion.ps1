@@ -9,7 +9,7 @@ $ErrorActionPreference='Stop'
 $attestation=Import-Module (Join-Path $PSScriptRoot 'CafeManagedInstallerAttestation.psm1') -PassThru -DisableNameChecking
 $core=Import-Module (Join-Path $PSScriptRoot '../../home-remote/managed/CafeManagedCore.psm1') -PassThru -DisableNameChecking
 $handles=[Collections.Generic.List[IO.FileStream]]::new()
-$work=$null;$target=$null;$expectedPayload=$null;$worker=$null;$stage='CompanionProof'
+$work=$null;$target=$null;$expectedPayload=$null;$worker=$null;$workOwned=$false;$targetOwned=$false;$stage='CompanionProof'
 try{
     $held=& $attestation {param($p,$sha,$h) Hold-CafeAttestedInput $p 'Review-Managed-Home.cmd' 8MB $sha $h} $CompanionPath $IndependentCompanionSha256 $handles
     $bytes=& $core {param($h) ,(Read-CafeManagedExactStream $h ([int]$h.Length))} $held
@@ -32,11 +32,17 @@ try{
     $sid=[Security.Principal.WindowsIdentity]::GetCurrent().User
     $acl=[Security.AccessControl.DirectorySecurity]::new();$acl.SetOwner($sid);$acl.SetAccessRuleProtection($true,$false)
     $acl.AddAccessRule([Security.AccessControl.FileSystemAccessRule]::new($sid,'FullControl','ContainerInherit,ObjectInherit','None','Allow'))
-    $null=[IO.Directory]::CreateDirectory($work,$acl)
+    # Reserve by create-only operation before assigning ownership. It
+    # contains no files until the private owner ACL is installed.
+    $null=New-Item -ItemType Directory -Path $work -ErrorAction Stop
+    $workOwned=$true
+    Set-Acl -LiteralPath $work -AclObject $acl -ErrorAction Stop
+    & $core {param($p) Assert-CafeManagedPath $p -Directory} $work
     $target=Join-Path $work 'Review-Exact.ps1'
     $payloadBytes=[Text.Encoding]::ASCII.GetBytes($payload)
     $expectedPayload=& $core {param($b) Get-CafeManagedSHA $b} $payloadBytes
     $f=[IO.FileStream]::new($target,'CreateNew','Write','None')
+    $targetOwned=$true
     try{$f.Write($payloadBytes,0,$payloadBytes.Length);$f.Flush($true)}finally{$f.Dispose()}
     $copy=[IO.FileStream]::new($target,'Open','Read','Read');$handles.Add($copy)
     $actual=& $core {param($h) Get-CafeManagedSHA (Read-CafeManagedExactStream $h ([int]$h.Length))} $copy
@@ -69,10 +75,10 @@ try{
 }finally{
     if($worker){if(-not $worker.HasExited){$worker.Kill();$null=$worker.WaitForExit(3000)};$worker.Dispose()}
     foreach($h in $handles){$h.Dispose()}
-    if($target -and $expectedPayload){
+    if($targetOwned -and $target -and $expectedPayload){
         try{
             & $core {param($p,$hash) Assert-CafeManagedPath $p;if((Get-CafeManagedSHA (Read-CafeManagedBytes $p 8MB)) -ceq $hash){[IO.File]::Delete($p)}} $target $expectedPayload
         }catch{}
     }
-    if($work){try{& $core {param($p) Assert-CafeManagedPath $p -Directory;[IO.Directory]::Delete($p,$false)} $work}catch{}}
+    if($workOwned -and $work){try{& $core {param($p) Assert-CafeManagedPath $p -Directory;[IO.Directory]::Delete($p,$false)} $work}catch{}}
 }
