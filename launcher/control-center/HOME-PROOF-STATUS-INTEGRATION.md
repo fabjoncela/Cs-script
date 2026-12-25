@@ -38,3 +38,40 @@ inert positive producer-result shape, wrong controller/version, mismatching
 reported Agent build, stale/future time, duplicate fields, oversized and
 unknown receipt input, and recovery all tested. No live Windows state read
 by this fixture, no publication, no new approved capability.
+
+## Review-only fixed transport
+
+The next source-only bridge uses a DPAPI-protected existing local binding
+and separately admitted exact controller capability/version. It retains a
+read-only controller handle and exact pair file lease, excludes Core or
+pending recovery, invokes only the fixed native status argument, captures at
+most 515 stdout characters and one stderr character with a single deadline,
+checks the process exit, rejects anything except the one canonical receipt
+line, revalidates the held digest and the owner/pair/mode after capture, and
+projects the receipt with a separate reported process/check-in observation.
+No arbitrary executable, caller-selected command, output file or raw error is
+permitted. Missing or changed evidence returns Unknown. The paired .20/.19
+selection is unchanged; no independent capability/version pin is admitted by
+this review. Do not compile or activate it until the exact separately
+reviewed companion host supplies true independent proof and the prescribed
+genuine hosted positive/negative acceptance passes.
+
+The source-only transport fixture tests closed output/newline rules, rejected
+stderr and exit code, oversized or extra output, wrong controller digest,
+test mode and a foreign held path. It does not launch a native producer or
+access the paired PC and does not establish that the native transport works
+on a real verified installation.
+
+The reviewed transport now verifies Home mode before probing any Home state,
+holds the exact DPAPI local-control binding bytes as well as controller and
+pairing, compares approved capability sets, and refuses all current controller
+rebind/intent/claim/helper-migration, independent enrollment, desktop recovery
+and unpair markers before and after capture. The caller's whole observation
+is dated from function entry, not receipt arrival; final UTC is read only
+after the local process observation. The native status host rejects any child
+stderr and budgets 11 seconds from native entry, refusing child launch after
+that bound. It owns its exact newly created read-only PowerShell child; the
+caller must not kill the wrapper before that cleanup. Whole descendant-tree
+containment (including a nested proof-verifier process in a timeout) still
+requires a separately reviewed native containment and hosted negative test
+before operational compilation/admission. No current UI integration.

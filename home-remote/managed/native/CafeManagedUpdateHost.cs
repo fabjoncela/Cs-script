@@ -73,24 +73,27 @@ namespace CafeLauncher.HomeController {
                  Regex.IsMatch(value, @"\A\{""schema"":1,""status"":""HomeRuntimeVerified"",""version"":""[0-9]{4}\.[0-9]{2}\.[0-9]{2}\.[1-9][0-9]{0,8}"",""agentDigest"":""[a-f0-9]{64}"",""launcherDigest"":""[a-f0-9]{64}"",""controllerDigest"":""[a-f0-9]{64}""\}\z"));
         }
 
-        private static int ReadStatusChild(Process child) {
-            var clock = Stopwatch.StartNew();
+        private const int StatusDeadlineMs = 11000;
+        private static int ReadStatusChild(Process child, Stopwatch clock) {
             var output = new System.Text.StringBuilder(513);
             char[] buffer = new char[513];
             try {
-                child.ErrorDataReceived += (sender, args) => { }; // discard only
-                child.BeginErrorReadLine();
+                // Bounded stderr read; any byte rejects the receipt, never forward it.
+                char[] errorBuffer = new char[1];
+                var errorRead = child.StandardError.ReadAsync(errorBuffer, 0, 1);
                 while (output.Length <= 512) {
                     int remaining = 513 - output.Length;
                     var read = child.StandardOutput.ReadAsync(buffer, 0, remaining);
-                    int delay = 10000 - (int)clock.ElapsedMilliseconds;
+                    int delay = StatusDeadlineMs - (int)clock.ElapsedMilliseconds;
                     if (delay <= 0 || !read.Wait(delay)) return 75;
                     int count = read.Result;
                     if (count == 0) break;
                     output.Append(buffer, 0, count);
                 }
-                int left = 10000 - (int)clock.ElapsedMilliseconds;
+                int left = StatusDeadlineMs - (int)clock.ElapsedMilliseconds;
                 if (left <= 0 || !child.WaitForExit(left) || child.ExitCode != 0) return 75;
+                left = StatusDeadlineMs - (int)clock.ElapsedMilliseconds;
+                if (left <= 0 || !errorRead.Wait(left) || errorRead.Result != 0) return 75;
                 string receipt = output.ToString();
                 if (receipt.EndsWith("\r\n", StringComparison.Ordinal)) receipt = receipt.Substring(0, receipt.Length - 2);
                 else if (receipt.EndsWith("\n", StringComparison.Ordinal)) receipt = receipt.Substring(0, receipt.Length - 1);
@@ -239,9 +242,12 @@ namespace CafeLauncher.HomeController {
                         Math.Min(60000L, resourcesMs).ToString(System.Globalization.CultureInfo.InvariantCulture) + "," +
                         Math.Min(60000L, stageMs).ToString(System.Globalization.CultureInfo.InvariantCulture);
                 }
+                // The HomeStatus budget includes materialization/preflight;
+                // do not launch a child after the read-only deadline.
+                if (operation == "HomeStatus" && bootClock.ElapsedMilliseconds >= StatusDeadlineMs) return 75;
                 using (Process child = Process.Start(start)) {
                     if (child == null) return 70;
-                    if (operation == "HomeStatus") return ReadStatusChild(child);
+                    if (operation == "HomeStatus") return ReadStatusChild(child, bootClock);
                     child.WaitForExit();
                     return child.ExitCode;
                 }
