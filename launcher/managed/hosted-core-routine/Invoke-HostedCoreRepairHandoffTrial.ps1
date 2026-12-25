@@ -68,10 +68,12 @@ public static class CafeRepairSmokeNative {
                 return true;
             },IntPtr.Zero);
             if(!textMatches) return true;
-            state = "ExactTextWithoutEnabledOk";
-            var ok = GetDlgItem(hwnd,1); uint okPid; GetWindowThreadProcessId(ok,out okPid);
-            if(ok == IntPtr.Zero || okPid != owner || !IsWindowVisible(ok) || !IsWindowEnabled(ok) || GetDlgItem(hwnd,6) != IntPtr.Zero || GetDlgItem(hwnd,7) != IntPtr.Zero || ReadText(ok) != "OK") return true;
-            state = PostMessage(hwnd,0x0111,(IntPtr)1,ok) ? "ExactResultAcknowledged" : "ExactResultNotificationFailed";
+            // The success dialog is informational. Close only its exact full
+            // text, never a window with any visible consent button.
+            state = "ExactTextWithConsentControl";
+            var yes = GetDlgItem(hwnd,6); var no = GetDlgItem(hwnd,7);
+            if((yes != IntPtr.Zero && IsWindowVisible(yes)) || (no != IntPtr.Zero && IsWindowVisible(no))) return true;
+            state = PostMessage(hwnd,0x0010,IntPtr.Zero,IntPtr.Zero) ? "ExactResultAcknowledged" : "ExactResultNotificationFailed";
             return false;
         },IntPtr.Zero);
         return state;
