@@ -81,3 +81,67 @@ string/numeric options are rejected before any legacy park/task action.
 The source-only policy bug fix does not create this setup family, bootstrap,
 release, consent or operational update. It does not alter the currently paired
 installation or unverified legacy Settings button.
+
+## Independent trust: current routes and exact delivery blocker
+
+This matrix separates what can independently authorize the first Home switch
+from what is merely a convenient place to find a download. A paired Home
+Agent authenticates the owner/session, not the publisher of arbitrary code.
+
+| Existing entry | Safe use today | Can introduce the first GitHub Managed Home bootstrap? |
+| --- | --- | --- |
+| Ordinary portable BAT / its normal Update Yes | Keep using the current portable copy | No. Matching mutable GitHub main, a downloaded hash or a self-contained proof is not independent enrollment authority. |
+| Legacy Home Remote Settings | Existing local publisher-pinned signed `--home-migrate` only; no new GitHub download | No. Its current fixed controller and signed local approval describe a different authority/lane. |
+| Independently attested portable .14→.15 pair | Exact portable transition evidence within its prior reviewed scope | No. Its proof does not grant the Home setup scope or independently pin a Home installer. |
+| Immutable regular Core .24.2 Setup-Managed-Cafe.cmd companion | First enrollment on a regular non-Home account | No. The companion has separate setup/receipt policy and must refuse paired Home; never reuse it by changing the mode flag. |
+| Already enrolled GitHub Managed Home | Existing Home trust and exact held controller can verify ordinary compatible updates | Not first enrollment. Reuse only its existing closed maintenance flows on an already enrolled account. |
+| Home immutable runtime (e.g. .18) | Exact runtime proof according to its Home release scope | No. Runtime release proof does not authorize creating the initial bootstrap, task or new trust root. |
+| Home first-enrollment build-only archive | Independently verify as review evidence | No. Its identity and manifest explicitly say activationAuthorized=false. |
+
+The public release inventory checked on 2026-12-25 contained regular Core
+enrollment .24.2 and immutable Home runtime releases through .24.18, but
+**no independently approved immutable Home-specific first-enrollment
+bootstrap/installer family**. New local controller or runtime trials cannot
+fill that missing first trust origin. The exact independently verified
+Home first-enrollment build-only run 51783759948 is not an installer.
+Neither the existing build-only proof nor the legacy popup can safely enable
+the missing capability.
+
+### Owner-approved delivery packet (future, not a published installer)
+
+Use the same safe user experience as the existing regular companion, but
+a distinct Home identity and approval. The project owner/reviewer must:
+
+1. Independently review a fixed Home-only bootstrap at exact Git commit,
+   build workflow/ref/signer digest, source closure and artifact SHA-256.
+   Retain the independently verified vendor GitHub CLI and trusted-root
+   digests, Home setup release/plan, runtime and controller pins and their
+   distinct proof policies. Deliver a separately authenticated instruction
+   pointing at the frozen exact bootstrap and its independently confirmed
+   digest or deliver the verified file directly. An archive may carry
+   provenance but cannot supply the authority that approves itself.
+2. The trusted bootstrap (not an untrusted old BAT) may fetch only the fixed
+   immutable Home artifacts named by that independent approval. A future
+   genuinely independently trusted portable entry could open this exact
+   approved bootstrap only if its own previously verified policy explicitly
+   delegates Home enrollment to that exact artifact. No such delegation
+   currently exists for ordinary legacy Home. Merely embedding the new
+   bootstrap digest in a newly downloaded BAT would be circular.
+3. Before importing setup code, hold the exact independently verified files,
+   reject changed/missing hashes, wrong workflow/ref/source/signer, unexpected
+   source leaves, and wrong setup generation. Independently verify actual
+   Home runtime and controller, then establish genuine existing paired owner,
+   idle Windows desktop and exact legacy route. Pairing alone is insufficient.
+4. Offer the one default-No local Windows consent already described in the
+   review. The owner is not asked to paste coordinates or pairing data into
+   the dialog; the trusted installer receives the approved bundle internally.
+   Where a legacy agent lacks an authenticated graceful exit, its one local
+   tray Quit is necessary before the switch. Preserve exact recovery bytes,
+   original task and pairing until real persistent no-job check-in and official
+   shortcut are verified; restore on failure.
+
+This is a one-time independent delivery step, not a recurring signing key
+or a ProDesk passphrase. A separate authorization of that verified Home
+bootstrap release and genuine acceptance test remains required. Do not
+substitute the build-only verification UI for enrollment or enable a new
+Settings download until then.
