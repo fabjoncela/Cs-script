@@ -2,7 +2,8 @@
 [CmdletBinding()]
 param(
     [Parameter(Mandatory)][string]$OutputDirectory,
-    [switch]$Fixture,[switch]$ControllerPreview,[switch]$ReleaseCandidate
+    [switch]$Fixture,[switch]$ControllerPreview,[switch]$ReleaseCandidate,
+    [ValidatePattern('\A(?:[0-9]{4}\.[0-9]{2}\.[0-9]{2}\.[1-9][0-9]{0,8})?\z')][string]$ControllerVersion=''
 )
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
@@ -88,6 +89,12 @@ try {
         $snapshot = Join-Path $stage $name
         $null = $stageFiles.Add($snapshot)
         [IO.File]::Copy($item.FullName, $snapshot, $false)
+        if($ReleaseCandidate -and $name -ceq $entry -and $ControllerVersion){
+            $original=[IO.File]::ReadAllText($snapshot)
+            $anchor='CAFE_REVIEW_CONTROLLER_VERSION'
+            if([regex]::Matches($original,$anchor).Count -ne 1){throw 'Expected exact controller version anchor.'}
+            [IO.File]::WriteAllText($snapshot,$original.Replace($anchor,$ControllerVersion),[Text.UTF8Encoding]::new($false))
+        }
         if(-not $Fixture -and $name -ceq 'CafeHomeStarterNative.psm1'){
             $original=[IO.File]::ReadAllText($snapshot)
             foreach($dependency in @('CafeManagedCore.psm1','CafeManagedBootstrapProvision.psm1')){

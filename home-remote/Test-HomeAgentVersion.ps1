@@ -15,11 +15,13 @@ class CafeAgentOldServerError : System.Exception {
 }
 $script:requests=[Collections.Generic.List[object]]::new()
 $script:legacy=$false
+$script:rejectCenter=$false
 function Get-HomeAdvertisedActions($Config,[bool]$Ready){return $Config.Allowed}
 function Invoke-RestMethod {
     param($Method,$Uri,$Headers,$ContentType,$Body,[switch]$UseBasicParsing,$MaximumRedirection,$TimeoutSec)
     $script:requests.Add(@{Path=([uri]$Uri).AbsolutePath;Headers=$Headers;Body=($Body | ConvertFrom-Json)})
-    if($script:legacy -and ([uri]$Uri).AbsolutePath -ceq '/device/v2/poll'){throw [CafeAgentOldServerError]::new()}
+    if(($script:legacy -or ($script:rejectCenter -and 'center' -cin ($Body | ConvertFrom-Json).PSObject.Properties.Name)) -and
+       ([uri]$Uri).AbsolutePath -ceq '/device/v2/poll'){throw [CafeAgentOldServerError]::new()}
     return [pscustomobject]@{job=$null}
 }
 $root=Join-Path ([IO.Path]::GetTempPath()) ('CafeAgentBuildFixture-'+[guid]::NewGuid().ToString('N'))
@@ -92,6 +94,18 @@ try{
     $null=Invoke-HomeAgentPoll $config $true ([ref]$retry)
     $headers=$script:requests[$script:requests.Count-1].Headers
     if($headers.Count -ne 2 -or $headers.ContainsKey('X-Cafe-Agent-Release')){throw 'Unverified release was forwarded.'}
+    $script:rejectCenter=$true
+    $agentPollIdentity.Center=$true
+    $retry=[long]0
+    $report=@{versions=@{agent=$release};updates=@{};starter_version=$null;allowed=@('pause-agent');receipt=$null}
+    $begin=$script:requests.Count
+    $answer=Invoke-HomeAgentPoll $config $true ([ref]$retry) -Center $report
+    if($answer.Version -ne 2 -or $script:requests.Count -ne ($begin+2) -or
+       $script:requests[$begin].Headers['X-Cafe-Control-Center'] -cne '1' -or
+       $script:requests[$begin].Body.center.allowed[0] -cne 'pause-agent' -or
+       'center' -cin $script:requests[$begin+1].Body.PSObject.Properties.Name){
+        throw 'The Center poll did not fall back safely when the server rejected its optional payload.'
+    }
     [IO.File]::WriteAllText($bat,$base+('# CAFE_RELEASE='+$release+$n))
     if((Get-HomeAgentPollIdentity $digest $bat '').Count -ne 1){throw 'An ambiguous release was reported.'}
 }finally{

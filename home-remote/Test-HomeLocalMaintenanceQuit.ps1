@@ -5,7 +5,10 @@ $path=Join-Path $PSScriptRoot 'HomeRemote.ps1'
 $errors=$null
 $ast=[Management.Automation.Language.Parser]::ParseFile($path,[ref]$null,[ref]$errors)
 if($errors){throw 'HomeRemote syntax failure.'}
-foreach($name in @('New-HomeLocalMaintenanceQuitSignal','Request-HomeGitHubIdleYield','Update-HomeLocalMaintenanceQuit','New-HomeLocalPauseResumeSignal','Update-HomeLocalPauseResume')){
+foreach($name in @('New-HomeLocalMaintenanceQuitSignal','Enter-HomeIdleDesktopFence','Request-HomeGitHubIdleYield',
+    'Update-HomeLocalMaintenanceQuit','New-HomeLocalPauseResumeSignal','Update-HomeLocalPauseResume',
+    'Invoke-HomeCenterRequest','Get-HomeCenterPoll','Test-HomeCenterJob','Test-HomeManagedSafeItem',
+    'Read-HomeManagedRecord','Get-HomeManagedFileDigest','Read-HomeCenterPermissions','Save-HomeCenterPermissions')){
     $def=$ast.Find({param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -ceq $name},$true)
     if(-not $def){throw "Missing $name"}
     . ([scriptblock]::Create($def.Extent.Text))
@@ -13,6 +16,8 @@ foreach($name in @('New-HomeLocalMaintenanceQuitSignal','Request-HomeGitHubIdleY
 function Test-HomeGitHubAgentDispatch($Managed){$true}
 function Test-HomeUnlockedDesktop {$true}
 function Test-HomeAgentCS2Session {$script:fixtureCs2}
+function Get-HomeShutdownCS2State {$script:gameState}
+function Read-HomeConfig {@{Origin='https://fixture.example.ts.net';Token='fixture';Allowed=@()}}
 function Test-HomeGitHubLauncherFence($Managed,$Activity){$true}
 function Enter-HomeManagedActivity($Managed){if($script:fixtureActivityBusy){return};[IO.FileStream]::new((Join-Path $Managed.Root 'activity.lock'),'OpenOrCreate','ReadWrite','None')}
 function Write-HomeGitHubTrayTrialDiagnostic($Managed,$Step,$Code){}
@@ -20,6 +25,8 @@ $sid=[Security.Principal.WindowsIdentity]::GetCurrent().User.Value
 $started=[DateTime]::UtcNow.Ticks
 $root=Join-Path ([IO.Path]::GetTempPath()) ('CafeLocalQuit-'+[guid]::NewGuid().ToString('N'))
 $null=[IO.Directory]::CreateDirectory($root)
+$configPath=Join-Path $root 'Device.json'
+$actionsCenter=@('pause-agent','resume-agent','restart-agent','check-updates')
 $script:fixtureActivityBusy=$false
 $script:fixtureCs2=$false
 $sig=$null;$client=$null;$wake=$null;$pauseSignal=$null;$resumeSignal=$null;$pauseClient=$null;$resumeClient=$null
@@ -87,8 +94,66 @@ $script:fixtureCs2=$false;$st.ManagedInFlight=$true
     if((Update-HomeLocalPauseResume $m $st $view $wake Resume) -cne 'Applied' -or $st.Paused -or $st.Ready -or -not $wake.WaitOne(0)){throw 'Resume claimed readiness or failed target state'}
     if((Update-HomeLocalPauseResume $m $st $view $wake Resume) -cne 'Already' -or $st.Paused){throw 'Duplicate resume toggled state'}
     'PASS: same-owner fixed one-shot Quit/Pause/Resume signals, collision refusal, target state idempotence, CS2/job/fence gates, graceful quit without auto-update yield.'
+
+    [IO.File]::WriteAllText($configPath,'fixture pair')
+    $pairBefore=Get-HomeManagedFileDigest $configPath
+    if(@(Read-HomeCenterPermissions).Count){throw 'Remote controls enabled by default'}
+    Save-HomeCenterPermissions $actionsCenter
+    if((Get-HomeManagedFileDigest $configPath) -cne $pairBefore){throw 'Saving consent changed the pairing'}
+    $st.CenterCheckReady=$true
+    $st.CenterChecking=$null
+    $st.CenterReceipt=$null
+    $st.CenterRestart=$false
+    $st.CenterUpdates=$null
+    $st.Ready=$true
+    $m.Version='2026.12.24.17'
+    $m.GitHubBoot=[pscustomobject]@{
+        RemoteCenter=@{Restart=$null;Check={param([switch]$RemoteRequest) $RemoteRequest.IsPresent}}
+        ControllerVersion='2026.12.24.18';StillOwnsRoute={$true}
+    }
+    $script:gameState='closed'
+    $cfg=Read-HomeConfig
+    $report=Get-HomeCenterPoll $m $st $cfg $true $true
+    if('pause-agent' -cnotin $report.allowed -or 'resume-agent' -cin $report.allowed -or
+       $report.versions.controller -cne '2026.12.24.18'){throw 'Incorrect ready capabilities or credentials'}
+    $claim=@{Id=('p'*32);Action='pause-agent';Origin=$cfg.Origin;Token=$cfg.Token;Clock=[Diagnostics.Stopwatch]::StartNew()}
+    if(-not (Test-HomeCenterJob @{id=$claim.Id;action=$claim.Action} $report) -or
+       (Test-HomeCenterJob @{id=$claim.Id;action=$claim.Action;args='anything'} $report)){throw 'Claim fields not constrained'}
+    $script:gameState='unknown'
+    Invoke-HomeCenterRequest $m $st $view $wake $ctx $claim
+    if($st.Paused -or $st.CenterReceipt.Result -cne 'center_deferred'){throw 'Unverified CS2 state did not block Pause'}
+    $script:gameState='closed'
+    Invoke-HomeCenterRequest $m $st $view $wake $ctx $claim
+    $paused=Get-HomeCenterPoll $m $st $cfg $true $false
+    if(-not $st.Paused -or $st.Ready -or $paused.receipt.result -cne 'center_confirmed' -or
+       ($paused.allowed -join ',') -cne 'resume-agent'){throw 'Paused receipt or active capability incorrect'}
+    $claim.Action='resume-agent'
+    Invoke-HomeCenterRequest $m $st $view $wake $ctx $claim
+    if($st.Paused -or (Get-HomeCenterPoll $m $st $cfg $true $false).receipt){throw 'Resume reported before readiness'}
+    $st.Ready=$true
+    if((Get-HomeCenterPoll $m $st $cfg $true $true).receipt.result -cne 'center_confirmed'){throw 'Missing ready Resume receipt'}
+    $claim.Action='check-updates'
+    Invoke-HomeCenterRequest $m $st $view $wake $ctx $claim
+    if(-not $st.CenterChecking -or $st.CenterUpdates.Updates.cafe -cne 'checking' -or
+       $st.Quitting){throw 'Check did not request discovery alone'}
+    $st.CenterChecking=$null
+
+    $claim.Action='restart-agent'
+    $ctx.Exited=$false
+    [IO.File]::WriteAllText($configPath,'fixture replacement pair')
+    Invoke-HomeCenterRequest $m $st $view $wake $ctx $claim
+    if($ctx.Exited -or $st.CenterReceipt.Result -cne 'center_deferred'){throw 'Stale consent survived changed pair bytes'}
+    Save-HomeCenterPermissions $actionsCenter
+    $st.ManagedInFlight=$true
+    Invoke-HomeCenterRequest $m $st $view $wake $ctx $claim
+    if($ctx.Exited){throw 'Restart accepted while busy'}
+    $st.ManagedInFlight=$false
+    Invoke-HomeCenterRequest $m $st $view $wake $ctx $claim
+    if(-not $ctx.Exited -or -not $st.CenterRestart -or -not $st.Quitting -or $st.YieldForUpdate -or
+       $m.GitHubBoot.RemoteCenter.Restart.Id -cne $claim.Id){throw 'Restart did not request a verified, separate tray reentry'}
+    'PASS: private Center consent, strict claims, protected lifecycle dispatch, fresh receipt and scoped discovery.'
 }finally{
     foreach($handle in @($client,$sig,$wake,$pauseSignal,$resumeSignal,$pauseClient,$resumeClient)){if($handle){$handle.Dispose()}}
-    foreach($leaf in @('activity.lock','desktop-session.lock')){[IO.File]::Delete((Join-Path $root $leaf))}
+    foreach($leaf in @('activity.lock','desktop-session.lock','Device.json','ControlCenter.json')){[IO.File]::Delete((Join-Path $root $leaf))}
     [IO.Directory]::Delete($root,$false)
 }
