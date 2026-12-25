@@ -158,7 +158,7 @@ function Invoke-HostedCoreCompanionStatusTrial {
         $rows=@(Get-CafeCenterActivity -Root $root)
         Assert-Status ($rows.Count -eq 2 -and $rows[0].Action -ceq 'RepairCoreShortcut' -and $rows[0].Outcome -ceq 'Confirmed' -and $rows[1].Outcome -ceq 'Blocked' -and $view.Notice.Text -match 'Missing Desktop Cafe shortcut created') 'Actual repaired shortcut and Activity outcome mismatch.'
         Assert-Status ((Digest $backup) -ceq $originalLink) 'Original link backup changed.'
-        Write-Host 'PASS: actual disposable Core restore/create-only shortcut callback, foreign conflict, Activity blocked/confirmed; no Home controls.'
+        Write-Host 'PASS: actual disposable Core create-only repair callback, foreign conflict, Activity blocked and confirmed, no Home controls.'
     }finally{
         if($view){
             $view.StatusTimer.Stop()
