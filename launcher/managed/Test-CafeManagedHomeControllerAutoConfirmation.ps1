@@ -88,7 +88,7 @@ try{
                 $selected=Protect-CafeCenterV4 $r $owner Selection $selection
                 [IO.File]::WriteAllBytes($targets[6],$selected)
                 $approval=[ordered]@{Status='IndependentControllerCompanionCompatibilityVerifiedHeld';Schema=2;owner=$owner;pair=$pair;previousController=$old;binding=$bindingHash;capabilities=$caps;
-                    controllerIdentity=$controller;selectedCompanion=$companion;selectionSha256=(Get-CafeCenterV3Digest $selected);legacyCanonicalSha256=$legacyHash}
+                    controllerIdentity=$controller;selectedCompanion=$companion;selectionSha256=(Get-CafeCenterV3Digest $selected);legacyCanonicalSha256=$legacyHash;routeSha256=(Get-CafeCenterV3Digest ($script:Utf8.GetBytes($route)))}
                 [IO.File]::WriteAllBytes($targets[7],(Protect-CafeCenterV4 $r $owner Approval $approval))
                 $before=@();$replacement=@(,([byte[]]$newBytes))
                 for($i=0;$i -lt 8;$i++){$before+=Get-CafeCenterV3Digest (Read-CafeCenterV3Bytes $targets[$i] (Get-CafeCenterV4Limit $i))}

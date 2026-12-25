@@ -495,9 +495,19 @@ function Test-CafeCenterV4Selection([string]$Root,$Selection,$Approved,[string]$
         return $true
     }catch{return $false}
 }
+# Independent selection enrollment owns the same pair/Center context.
+# Even exact controller recovery must not overwrite a pending enrollment.
+function Test-CafeCenterV4IndependentEnrollmentIdle([string]$Root){
+    try{
+        $marker=Join-Path ([IO.Path]::GetDirectoryName($Root)) 'ControlCenter\independent-enrollment.pending.v1'
+        & $script:Core {param($p) Assert-CafeManagedPath $p -MayBeMissing} $marker
+        return (-not [IO.File]::Exists($marker) -and -not [IO.Directory]::Exists($marker))
+    }catch{return $false}
+}
 function New-CafeCenterV4Plan([string]$Root,[IO.FileStream]$Handoff,[IO.FileStream]$Center,[string]$Owner,[string]$Pair,[string]$Route,
     [string]$Previous,$FourTargetPlan,$VerifiedCandidate,$VerifiedCompanion,[scriptblock]$Gate){
     try{
+        if(-not(Test-CafeCenterV4IndependentEnrollmentIdle $Root)){return}
         $six=New-CafeCenterV3Plan $Root $Handoff $Center $Owner $Pair $Route $Previous $FourTargetPlan $VerifiedCandidate $VerifiedCompanion $Gate
         if(-not $six -or -not $six.CompatibilityPersistenceRequired){return}
         $paths=Get-CafeCenterV4Targets $Root
@@ -506,10 +516,11 @@ function New-CafeCenterV4Plan([string]$Root,[IO.FileStream]$Handoff,[IO.FileStre
         $selection=Read-CafeCenterV4 $Root $Owner Selection $selectionBytes
         $approval=Read-CafeCenterV4 $Root $Owner Approval $approvalBytes
         $external=$VerifiedCompanion.Compatibility
-        if(-not(Test-CafeCenterV4Fields $approval @('Status','Schema','owner','pair','previousController','binding','capabilities','controllerIdentity','selectedCompanion','selectionSha256','legacyCanonicalSha256')) -or
+        if(-not(Test-CafeCenterV4Fields $approval @('Status','Schema','owner','pair','previousController','binding','capabilities','controllerIdentity','selectedCompanion','selectionSha256','legacyCanonicalSha256','routeSha256')) -or
            $approval.Status -cne 'IndependentControllerCompanionCompatibilityVerifiedHeld' -or $approval.Schema -ne 2 -or
            $approval.owner -cne $Owner -or $approval.pair -cne $Pair -or $approval.previousController -cne $Previous -or
            $approval.binding -cne $six.Before[4] -or $approval.capabilities -cne $six.Capabilities -or $approval.selectionSha256 -cne $selectionHash -or
+           $approval.routeSha256 -cne (Get-CafeCenterV3Digest ($script:Utf8.GetBytes($Route))) -or
            $approval.legacyCanonicalSha256 -cnotmatch '\A[a-f0-9]{64}\z' -or
            -not(Test-CafeCenterV4Fields $approval.controllerIdentity @('version','source','sha256','proofSha256','inventoryProfile','inventorySha256')) -or
            -not(Test-CafeCenterV4Fields $approval.selectedCompanion @('family','version','source','sha256','proofSha256'))){return}
@@ -575,6 +586,7 @@ function Test-CafeCenterV4Gate([string]$Root,$Review,[string]$Owner,[string]$Pai
     try{
         $ok=& $Gate
         if($ok -isnot [bool] -or -not $ok -or $Review.owner -cne $Owner -or $Review.pair -cne $Pair -or $Review.route -cne $Route){return $false}
+        if(-not(Test-CafeCenterV4IndependentEnrollmentIdle $Root)){return $false}
         $area=[IO.Path]::GetDirectoryName($Root);$c=$Review.compatibility
         $revoke=Join-Path $area 'HomeRemote\UnpairPending'
         & $script:Core {param($f) Assert-CafeManagedPath $f -MayBeMissing} $revoke
@@ -598,9 +610,11 @@ function Test-CafeCenterV4Records([string]$Root,$Review,[byte[]]$NewSelection,[b
         $oldApproval=Read-CafeCenterV4 $Root $owner Approval ([Convert]::FromBase64String($Review.items[7].old))
         $newSelectionValue=Read-CafeCenterV4 $Root $owner Selection $NewSelection
         $newApprovalValue=Read-CafeCenterV4 $Root $owner Approval $NewApproval
-        if($oldApproval.Status -cne 'IndependentControllerCompanionCompatibilityVerifiedHeld' -or $oldApproval.Schema -ne 2 -or
+        if(-not(Test-CafeCenterV4Fields $oldApproval @('Status','Schema','owner','pair','previousController','binding','capabilities','controllerIdentity','selectedCompanion','selectionSha256','legacyCanonicalSha256','routeSha256')) -or
+           $oldApproval.Status -cne 'IndependentControllerCompanionCompatibilityVerifiedHeld' -or $oldApproval.Schema -ne 2 -or
            $oldApproval.owner -cne $owner -or $oldApproval.pair -cne $Review.pair -or $oldApproval.previousController -cne $Review.items[0].before -or
            $oldApproval.binding -cne $Review.items[4].before -or $oldApproval.capabilities -cne $Review.capabilities -or
+           $oldApproval.routeSha256 -cne (Get-CafeCenterV3Digest ($script:Utf8.GetBytes($Review.route))) -or
            $oldApproval.legacyCanonicalSha256 -cne $compat.legacy -or $oldApproval.selectionSha256 -cne $Review.items[6].before -or
            (Get-CafeCenterV3Digest $NewSelection) -cne $Review.items[6].after -or (Get-CafeCenterV3Digest $NewApproval) -cne $Review.items[7].after -or
            -not(Test-CafeCenterV4Selection $Root $oldSelection $oldApproval $owner $Review.items[4].before) -or

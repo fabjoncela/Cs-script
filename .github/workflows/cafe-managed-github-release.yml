@@ -72,7 +72,7 @@ jobs:
           & ./launcher/managed/Test-CafeManagedHomeControllerHelperProvision.ps1
           # V4 remains review-only. Isolate native fixtures from other
           # imported private modules; no live controller, task or consent.
-          foreach($fixture in @('Test-CafeManagedHomeControllerCenterRebind.ps1','Test-CafeControllerV4NativeReviewGuard.ps1','Test-CafeV4PortableMarkerBudget.ps1','Test-ReviewOnlyPairIdentityDomain.ps1')){
+          foreach($fixture in @('Test-CafeManagedHomeControllerCenterRebind.ps1','Test-CafeControllerV4NativeReviewGuard.ps1','Test-CafeV4PortableMarkerBudget.ps1','Test-ReviewOnlyPairIdentityDomain.ps1','Test-CafeControllerCompatibilityReview.ps1')){
             & (Join-Path $PSHOME 'powershell.exe') -NoProfile -NonInteractive -File (Join-Path (Get-Location).Path ('launcher/managed/'+$fixture))
             if($LASTEXITCODE -ne 0){throw ('Native V4 review fixture failed: '+$fixture)}
           }

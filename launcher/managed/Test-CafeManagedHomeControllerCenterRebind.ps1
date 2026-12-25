@@ -195,12 +195,18 @@ try{
             if(-not(Test-CafeCenterV4Selection $r $selection $approval $owner $selection.binding)){throw 'Exact restored same-byte evidence refused.'}
             $selectedBytes=Protect-CafeCenterV4 $r $owner Selection $selection
             [IO.File]::WriteAllBytes($v4Targets[6],$selectedBytes)
-            $approval.selectionSha256=Get-CafeCenterV3Digest $selectedBytes;$approval.legacyCanonicalSha256=$legacyDigest
+            $approval.selectionSha256=Get-CafeCenterV3Digest $selectedBytes;$approval.legacyCanonicalSha256=$legacyDigest;$approval.routeSha256=Get-CafeCenterV3Digest ($script:Utf8.GetBytes('fixture route'))
             $approvalBytes=Protect-CafeCenterV4 $r $owner Approval $approval
             [IO.File]::WriteAllBytes($v4Targets[7],$approvalBytes)
             $cc.CompatibilityReceiptSha256=Get-CafeCenterV3Digest $approvalBytes;$cc.SelectionReceiptSha256=$approval.selectionSha256
             $v4=New-CafeCenterV4Plan $r $h $c $owner $pair 'fixture route' $previous $four $cv $cc {$true}
             if(-not $v4 -or @($v4.Replacement).Count -ne 8){throw 'Expected strict atomic review plan with eight fixed targets.'}
+            if(New-CafeCenterV4Plan $r $h $c $owner $pair 'changed fixture route' $previous $four $cv $cc {$true}){throw 'Exact owner approval reused with changed route.'}
+            $enrollmentMarker=Join-Path (Join-Path $area 'ControlCenter') 'independent-enrollment.pending.v1'
+            [IO.File]::WriteAllText($enrollmentMarker,'inert enrollment marker')
+            if(New-CafeCenterV4Plan $r $h $c $owner $pair 'fixture route' $previous $four $cv $cc {$true}){throw 'Concurrent independent enrollment accepted plan.'}
+            if((Stage-CafeCenterV4Review $r $h $c $v4 {$true}) -cne 'V4Deferred'){throw 'Concurrent independent enrollment accepted stage.'}
+            [IO.File]::Delete($enrollmentMarker)
             $v4Archive=Join-Path $r ('github-home-controller-restored-'+$nextHash+'.v4')
             # Every known interruption point, including before first and
             # after last write, restores exact prior eight records. Move
@@ -214,6 +220,10 @@ try{
                 [IO.File]::Move($v4Archive,(Join-Path $r ('fixture-v4-restored-'+$boundary+'.v4')))
             }
             if((Stage-CafeCenterV4Review $r $h $c $v4 {$true}) -cne 'V4StagedAwaitingVerifiedTrial'){throw 'Strict full staging failed.'}
+            [IO.File]::WriteAllText($enrollmentMarker,'inert concurrent enrollment')
+            if((Restore-CafeCenterV4Review $r $h $c $owner $pair 'fixture route' $previous {$true}) -cne 'V4RecoveryRequired'){throw 'Foreign pending enrollment modified by restore.'}
+            if(Test-CafeCenterV4BootReview $r $h $c $owner $pair 'fixture route' $nextHash {$true}){throw 'Concurrent independent enrollment allowed trial.'}
+            [IO.File]::Delete($enrollmentMarker)
             if(-not(Test-CafeCenterV4BootReview $r $h $c $owner $pair 'fixture route' $nextHash {$true})){throw 'Strict candidate boot review failed.'}
             $newSelection=Read-CafeCenterV4 $r $owner Selection (Read-CafeCenterV3Bytes $v4Targets[6] 64KB)
             $consumed=Read-CafeCenterV4 $r $owner Approval (Read-CafeCenterV3Bytes $v4Targets[7] 64KB)
