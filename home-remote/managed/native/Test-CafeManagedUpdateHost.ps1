@@ -91,7 +91,18 @@ try {
     foreach($bad in @($positive.Replace('2026.12.24.19','unknown'),$positive.Replace('"version"','"owner"'),($positive+' extra'),('{"schema":1,"status":"HomeStatusUnavailable","path":"private"}'),('x'*513))){
         if($valid.Invoke($null,@($bad))){throw 'Native status grammar admitted a private or malformed value.'}
     }
-    Write-Output 'PASS: inert native status pipe, stderr suppression and exact closed positive/negative receipt grammar.'
+    # Exact receipt on stdout plus any child stderr must be refused, rather
+    # than allowing valid-looking status to conceal a failed verification.
+    $reader=$assembly.GetType('CafeLauncher.HomeController.Program',$true).GetMethod('ReadStatusChild',[Reflection.BindingFlags]'NonPublic,Static')
+    $scriptText="[Console]::Out.WriteLine('"+$positive+"');[Console]::Error.Write('inert diagnostic')"
+    $encoded=[Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($scriptText))
+    $stderrStart=[Diagnostics.ProcessStartInfo]::new((Join-Path ([Environment]::SystemDirectory) 'WindowsPowerShell\v1.0\powershell.exe'),('-NoProfile -NonInteractive -EncodedCommand '+$encoded))
+    $stderrStart.UseShellExecute=$false;$stderrStart.CreateNoWindow=$true;$stderrStart.RedirectStandardOutput=$true;$stderrStart.RedirectStandardError=$true
+    $stderrChild=[Diagnostics.Process]::Start($stderrStart)
+    try{
+        if($reader.Invoke($null,@($stderrChild,[Diagnostics.Stopwatch]::StartNew())) -ne 75){throw 'Native status admitted child stderr.'}
+    }finally{if(-not $stderrChild.HasExited){$stderrChild.Kill()};$stderrChild.Dispose()}
+    Write-Output 'PASS: inert native status pipe, child stderr refusal and exact closed positive/negative receipt grammar.'
     # Mutate one inert resource byte without changing PE size or the recorded digest.
     $bytes = [IO.File]::ReadAllBytes($build.Executable)
     $contents = [Text.Encoding]::GetEncoding(28591).GetString($bytes)

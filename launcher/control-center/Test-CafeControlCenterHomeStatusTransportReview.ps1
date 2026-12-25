@@ -24,6 +24,22 @@ if(ConvertFrom-CafeCenterHomeTransportOutput ($wire+"`n") $true 0 $controller){t
 if(ConvertFrom-CafeCenterHomeTransportOutput ($wire+"`n") $false 75 $controller){throw 'Nonzero process exit accepted.'}
 $recovery=ConvertTo-CafeHomeControllerStatusReceipt 'HomeRecoveryRequired' $controller
 if((ConvertFrom-CafeCenterHomeTransportOutput ($recovery+"`r`n") $false 0 $controller) -cne $recovery){throw 'Closed recovery unavailable signal refused.'}
+# Inert filesystem adapter mocks: mode must be checked before touching Home
+# paths; every known recovery marker must block both observations.
+$script:mode='InternetCafe';$script:marker='';$script:probes=0
+function Read-CafeCenterJson($Path,$Limit){[pscustomobject]@{Environment=$script:mode}}
+function Get-CafeCenterField($Object,$Name){$Object.$Name}
+function Test-CafeCenterFile($Path){$script:probes++;return $true}
+function Test-CafeCenterLocalPathPresent($Path){$script:probes++;return ($script:marker -and $Path.EndsWith($script:marker,[StringComparison]::OrdinalIgnoreCase))}
+if((Test-CafeCenterHomeTransportMode 'C:\inert') -or $script:probes){throw 'Non-Home mode touched Home paths.'}
+$script:mode='HomePC'
+if(-not (Test-CafeCenterHomeTransportMode 'C:\inert')){throw 'Inert clean Home mode gate rejected.'}
+foreach($script:marker in @('UnpairPending','independent-enrollment.pending.v1','github-core-state.v1',
+    'github-home-handoff.pending','github-home-controller-rebind.v2','github-home-controller-rebind.v3','github-home-controller-rebind.v4',
+    'github-home-controller-intent.v1','github-home-controller-claim.v1','github-home-controller-helper-migration.v1',
+    'desktop-handoff-in-doubt.json','desktop-local-in-doubt.lock')){
+    if(Test-CafeCenterHomeTransportMode 'C:\inert'){throw 'Recovery marker admitted.'}
+}
 # No actual PC action: test mode and foreign paths must refuse before binding
 # or launch. A temporary fake executable path is never accepted even held.
 $prior=$env:CAFE_LAUNCHER_TEST_MODE

@@ -61,3 +61,17 @@ stderr and exit code, oversized or extra output, wrong controller digest,
 test mode and a foreign held path. It does not launch a native producer or
 access the paired PC and does not establish that the native transport works
 on a real verified installation.
+
+The reviewed transport now verifies Home mode before probing any Home state,
+holds the exact DPAPI local-control binding bytes as well as controller and
+pairing, compares approved capability sets, and refuses all current controller
+rebind/intent/claim/helper-migration, independent enrollment, desktop recovery
+and unpair markers before and after capture. The caller's whole observation
+is dated from function entry, not receipt arrival; final UTC is read only
+after the local process observation. The native status host rejects any child
+stderr and budgets 11 seconds from native entry, refusing child launch after
+that bound. It owns its exact newly created read-only PowerShell child; the
+caller must not kill the wrapper before that cleanup. Whole descendant-tree
+containment (including a nested proof-verifier process in a timeout) still
+requires a separately reviewed native containment and hosted negative test
+before operational compilation/admission. No current UI integration.
