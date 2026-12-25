@@ -70,18 +70,6 @@ jobs:
           & ./launcher/managed/Test-CafeHomeControllerAutomaticStageGuard.ps1
           & ./launcher/managed/Test-CafeManagedHomeControllerHeldReview.ps1
           & ./launcher/managed/Test-CafeManagedHomeControllerHelperProvision.ps1
-          # V4 remains review-only. Isolate native fixtures from other
-          # imported private modules; no live controller, task or consent.
-          foreach($fixture in @('Test-CafeManagedHomeControllerCenterRebind.ps1','Test-CafeControllerV4NativeReviewGuard.ps1','Test-CafeV4PortableMarkerBudget.ps1','Test-ReviewOnlyPairIdentityDomain.ps1','Test-CafeControllerCompatibilityReview.ps1')){
-            & (Join-Path $PSHOME 'powershell.exe') -NoProfile -NonInteractive -File (Join-Path (Get-Location).Path ('launcher/managed/'+$fixture))
-            if($LASTEXITCODE -ne 0){throw ('Native V4 review fixture failed: '+$fixture)}
-          }
-          $inventoryFixture=& ./home-remote/managed/native/Build-CafeManagedUpdateHost.ps1 -OutputDirectory (Join-Path $env:RUNNER_TEMP 'CafeAuto49InventoryFixture') -ReleaseCandidate
-          if($inventoryFixture.Status -cne 'UnsignedReleaseCandidate'){throw 'Unexpected unsigned Auto49 fixture result.'}
-          $inventoryHash=(Get-FileHash -LiteralPath $inventoryFixture.Executable).Hash.ToLowerInvariant()
-          # The just-built unsigned image is a reflection fixture only.
-          & (Join-Path $PSHOME 'powershell.exe') -NoProfile -NonInteractive -File ./launcher/managed/Test-CafeCenterResourceContractReview.ps1 -ImagePath $inventoryFixture.Executable -Contract Auto49 -ExpectedSha256 $inventoryHash -ExpectedSource $env:GITHUB_SHA -Version '2026.12.24.20'
-          if($LASTEXITCODE -ne 0){throw 'Native Auto49 reflection fixture failed.'}
           # The native helper process test requires an ordinary interactive
           # non-elevated Windows session; hosted default runner is not proof.
           $helperFixture=& ./home-remote/managed/native/Build-CafeHomeControllerMaintenanceHelper.ps1 -OutputDirectory (Join-Path $env:RUNNER_TEMP 'CafeHelperCompileFixture') -Fixture
@@ -106,6 +94,24 @@ jobs:
           & ./home-remote/managed/Test-CafeManagedGitHubHomeSettingsHandoff.ps1
           & ./home-remote/start-broker-review/Test-CafeHomeStarterRemoval.ps1
 
+      - name: Native V4 prerequisites before a deliberately dispatched release review
+        if: github.event_name == 'workflow_dispatch'
+        shell: powershell
+        run: |
+          $ErrorActionPreference='Stop'
+          # V4 remains review-only. Isolate native fixtures from other
+          # imported private modules; no live controller, task or consent.
+          foreach($fixture in @('Test-CafeManagedHomeControllerCenterRebind.ps1','Test-CafeControllerV4NativeReviewGuard.ps1','Test-CafeV4PortableMarkerBudget.ps1','Test-ReviewOnlyPairIdentityDomain.ps1','Test-CafeControllerCompatibilityReview.ps1')){
+            & (Join-Path $PSHOME 'powershell.exe') -NoProfile -NonInteractive -File (Join-Path (Get-Location).Path ('launcher/managed/'+$fixture))
+            if($LASTEXITCODE -ne 0){throw ('Native V4 review fixture failed: '+$fixture)}
+          }
+          $inventoryFixture=& ./home-remote/managed/native/Build-CafeManagedUpdateHost.ps1 -OutputDirectory (Join-Path $env:RUNNER_TEMP 'CafeAuto49InventoryFixture') -ReleaseCandidate
+          if($inventoryFixture.Status -cne 'UnsignedReleaseCandidate'){throw 'Unexpected unsigned Auto49 fixture result.'}
+          $inventoryHash=(Get-FileHash -LiteralPath $inventoryFixture.Executable).Hash.ToLowerInvariant()
+          # The just-built unsigned image is a reflection fixture only.
+          & (Join-Path $PSHOME 'powershell.exe') -NoProfile -NonInteractive -File ./launcher/managed/Test-CafeCenterResourceContractReview.ps1 -ImagePath $inventoryFixture.Executable -Contract Auto49 -ExpectedSha256 $inventoryHash -ExpectedSource $env:GITHUB_SHA -Version '2026.12.24.20'
+          if($LASTEXITCODE -ne 0){throw 'Native Auto49 reflection fixture failed.'}
+
       - name: Review only Internet Cafe setup, foreground update and release separation
         if: github.event_name == 'pull_request' || startsWith(github.ref, 'refs/tags/cafe-github-core-v')
         shell: powershell
@@ -123,6 +129,40 @@ jobs:
           & powershell.exe -NoProfile -ExecutionPolicy Bypass -File ./launcher/managed/Test-CafeManagedCoreEntryMaintenance.ps1
           if($LASTEXITCODE){throw 'Core stable entry maintenance fixture failed.'}
 
+  v4-native-review:
+    # PR-only reflection and scratch-state native tests. No attestation,
+    # artifact upload, release credentials or installation.
+    if: github.event_name == 'pull_request' && github.repository == 'fabjoncela/Cs-script'
+    permissions:
+      contents: read
+      actions: read
+    runs-on: windows-2025
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Native V4 exact closed contract, compatibility and recovery
+        shell: powershell
+        run: |
+          $ErrorActionPreference='Stop'
+          $native=Join-Path $PSHOME 'powershell.exe'
+          foreach($fixture in @('Test-CafeManagedHomeControllerCenterRebind.ps1','Test-CafeControllerV4NativeReviewGuard.ps1','Test-CafeV4PortableMarkerBudget.ps1','Test-ReviewOnlyPairIdentityDomain.ps1','Test-CafeControllerCompatibilityReview.ps1','Test-CafeManagedHomeControllerAutoConfirmation.ps1','Test-CafeHomeControllerAutomaticStageGuard.ps1','Test-CafeManagedTransitionRelease.ps1')){
+            & $native -NoProfile -NonInteractive -File (Join-Path (Get-Location).Path ('launcher/managed/'+$fixture))
+            if($LASTEXITCODE -ne 0){throw ('Native V4 review fixture failed: '+$fixture)}
+          }
+          $inventoryFixture=& ./home-remote/managed/native/Build-CafeManagedUpdateHost.ps1 -OutputDirectory (Join-Path $env:RUNNER_TEMP 'CafeAuto49InventoryFixture') -ReleaseCandidate -ControllerVersion '2026.12.25.1'
+          if($inventoryFixture.Status -cne 'UnsignedReleaseCandidate'){throw 'Unexpected unsigned Auto49 fixture result.'}
+          $inventoryHash=(Get-FileHash -LiteralPath $inventoryFixture.Executable).Hash.ToLowerInvariant()
+          & $native -NoProfile -NonInteractive -File ./launcher/managed/Test-CafeCenterResourceContractReview.ps1 -ImagePath $inventoryFixture.Executable -Contract Auto49 -ExpectedSha256 $inventoryHash -ExpectedSource $env:GITHUB_SHA -Version '2026.12.25.1'
+          if($LASTEXITCODE -ne 0){throw 'Native Auto49 reflection fixture failed.'}
+      - name: Historical exact previous Legacy41 proof and reflection
+        if: github.head_ref == 'review/home-controller-v4-disarmed'
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          ./launcher/managed/Test-CafeHostedV4Legacy41.ps1
   candidate:
     # Never attest PR builds. A fixed family/version tag on reviewed main
     # must be deliberately dispatched; this job cannot publish a release.
