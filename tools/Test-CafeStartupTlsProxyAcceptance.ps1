@@ -9,6 +9,14 @@ if($env:GITHUB_ACTIONS -cne 'true' -or $env:RUNNER_ENVIRONMENT -cne 'github-host
     $env:GITHUB_REPOSITORY -cne 'fabjoncela/Cs-script' -or $env:RUNNER_OS -cne 'Windows' -or -not $env:RUNNER_TEMP){
     throw 'TLS trust fixture requires a disposable GitHub-hosted Windows runner.'
 }
+# The job is disposable and administrator-owned. Use the temporary machine
+# Root store to avoid Windows' interactive CurrentUser root trust warning;
+# a unique certificate's public bytes only, removed in finally.
+$identity=[Security.Principal.WindowsIdentity]::GetCurrent()
+try{
+    $principal=[Security.Principal.WindowsPrincipal]::new($identity)
+    if(-not $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)){throw 'Disposable fixture requires its administrator runner account.'}
+}finally{$identity.Dispose()}
 Add-Type -AssemblyName System.Net.Http
 Add-Type -TypeDefinition @'
 using System;
@@ -100,18 +108,21 @@ if($start -lt 0){throw 'Exact production transport body absent.'}
 $body=($parts[$start..($parts.Length-1)]|ForEach-Object {$_.Extent.Text})-join [Environment]::NewLine
 $transport=[scriptblock]::Create('param([uri]$parsed,[int]$MaxBytes,[Threading.CancellationToken]$token); $script:CafeStartupReadCancel=$token;'+$body)
 $priorProxy=[Net.WebRequest]::DefaultWebProxy;$priorTls=[Net.ServicePointManager]::SecurityProtocol
-$cert=$null;$store=$null;$added=$false
+$cert=$null;$publicCert=$null;$store=$null;$added=$false
 try{
     # Disposable hosted account only, unique short-lived fixture certificate.
     $fixtureName='CafeStartupTlsFixture-'+[guid]::NewGuid().ToString('N')
     $cert=New-SelfSignedCertificate -DnsName 'localhost' -CertStoreLocation 'Cert:\CurrentUser\My' -FriendlyName $fixtureName -NotAfter ([datetime]::Now.AddHours(1)) -KeyAlgorithm RSA -KeyLength 2048 -HashAlgorithm SHA256 -Type SSLServerAuthentication
     if(-not $cert -or -not $cert.HasPrivateKey){throw 'Hosted fixture certificate unavailable.'}
-    $store=[Security.Cryptography.X509Certificates.X509Store]::new('Root','CurrentUser')
+    Write-Output 'TLS fixture ephemeral certificate generated.'
+    $publicCert=[Security.Cryptography.X509Certificates.X509Certificate2]::new($cert.Export([Security.Cryptography.X509Certificates.X509ContentType]::Cert))
+    $store=[Security.Cryptography.X509Certificates.X509Store]::new('Root','LocalMachine')
     $store.Open([Security.Cryptography.X509Certificates.OpenFlags]::ReadWrite)
     if(@($store.Certificates|Where-Object Thumbprint -CEQ $cert.Thumbprint).Count){throw 'Unexpected pre-existing fixture trust.'}
     [Net.WebRequest]::DefaultWebProxy=[Net.WebProxy]::new()
     foreach($mode in @('untrusted','trusted','mismatch','tls-stall','proxy')){
-        if($mode -ceq 'trusted'){$store.Add($cert);$added=$true}
+        Write-Output ('TLS fixture starting '+$mode)
+        if($mode -ceq 'trusted'){$store.Add($publicCert);$added=$true;Write-Output 'TLS fixture temporary public root installed.'}
         $kind=if($mode -ceq 'proxy'){'proxy'}elseif($mode -ceq 'tls-stall'){'tls-stall'}else{'tls'}
         $server=[CafeStartupTlsFixture]::new($kind,$cert);$cts=[Threading.CancellationTokenSource]::new()
         try{
@@ -144,7 +155,8 @@ try{
     'PASS: genuine disposable trusted HTTPS only, untrusted and mismatched certificate rejected, stalled handshake cancellation, default proxy 407 no ambient auth or retry; global TLS/proxy policy unchanged.'
 }finally{
     [Net.WebRequest]::DefaultWebProxy=$priorProxy
-    if($store){try{if($added -and $cert){$store.Remove($cert)}}finally{$store.Close();$store.Dispose()}}
+    if($store){try{if($added -and $publicCert){$store.Remove($publicCert)}}finally{$store.Close();$store.Dispose()}}
+    if($publicCert){$publicCert.Dispose()}
     if($cert){
         $thumb=$cert.Thumbprint
         if($thumb -cmatch '\A[A-F0-9]{40}\z'){
