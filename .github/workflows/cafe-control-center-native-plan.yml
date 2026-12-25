@@ -1,0 +1,20 @@
+name: Control Center native first-adoption plan
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/cafe-control-center-native-plan.yml'
+      - 'launcher/control-center/native/**'
+permissions:
+  contents: read
+jobs:
+  native-plan:
+    if: github.repository == 'fabjoncela/Cs-script'
+    runs-on: windows-2025
+    timeout-minutes: 4
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Compile fixed nonauthorizing planning gate and run inert fixture
+        shell: powershell
+        run: ./launcher/control-center/native/Test-FirstAdoptionPlan.ps1
