@@ -256,6 +256,37 @@ $module=Import-Module (Join-Path $PSScriptRoot 'CafeManagedHomeSignInTaskRoute.p
     $quit.ready=$true;$quit.updated=$now-[TimeSpan]::FromSeconds(11).Ticks
     Assert-True (-not(Test-CafeExactLocalQuitObservation $quit 'abcdef123456' $now $false)) 'Stale status refused.'
 
+    # Native identity/route verification may outlive the first observation.
+    # The second snapshot must stay recent and belong to that exact worker.
+    $first=[pscustomobject]@{version=1;packageBuild='abcdef123456';ready=$true;paused=$false;advancedBusy=$false;pid=42;started=($now-[TimeSpan]::FromSeconds(30).Ticks);updated=($now-[TimeSpan]::FromSeconds(11).Ticks)}
+    $fresh=[pscustomobject]@{version=1;packageBuild='abcdef123456';ready=$true;paused=$false;advancedBusy=$false;pid=42;started=$first.started;updated=$now}
+    Assert-True ((Get-CafeExactLocalControlObservationReason $first 'abcdef123456' ($now-[TimeSpan]::FromSeconds(11).Ticks) $false) -ceq 'Ready') 'The initial observation was fresh before identity checks.'
+    Assert-True ((Get-CafeExactLocalControlObservationReason $first 'abcdef123456' $now $false) -ceq 'StatusStale') 'An aged original observation is still stale.'
+    Assert-True ((Get-CafeExactLocalControlRefreshReason $first $fresh 'abcdef123456' $now $false) -ceq 'Ready') 'A fresh same-worker status after native checks resolves a transient stale snapshot.'
+    Assert-True ((Get-CafeExactLocalControlRefreshReason $first $fresh 'abcdef123456' $now $true) -ceq 'CS2Running') 'The final observation must still be game-idle.'
+    $fresh.pid=43
+    Assert-True ((Get-CafeExactLocalControlRefreshReason $first $fresh 'abcdef123456' $now $false) -ceq 'WorkerIdentityChanged') 'A new worker PID cannot replace the verified worker.'
+    $fresh.pid=42;$fresh.started=$first.started+1
+    Assert-True ((Get-CafeExactLocalControlRefreshReason $first $fresh 'abcdef123456' $now $false) -ceq 'WorkerIdentityChanged') 'A recycled worker PID cannot replace the verified process.'
+    $fresh.started=$first.started;$fresh.packageBuild='000000000000'
+    Assert-True ((Get-CafeExactLocalControlRefreshReason $first $fresh 'abcdef123456' $now $false) -ceq 'AgentBuildMismatch') 'Foreign runtime rejected even after successful earlier identity checks.'
+    $fresh.packageBuild='abcdef123456';$fresh.updated=$now-[TimeSpan]::FromSeconds(12).Ticks
+    Assert-True ((Get-CafeExactLocalControlRefreshReason $first $fresh 'abcdef123456' $now $false) -ceq 'StatusStale') 'Final stale status must never authorize a signal.'
+    $first.updated=$now;$fresh.updated=$now-1
+    Assert-True ((Get-CafeExactLocalControlRefreshReason $first $fresh 'abcdef123456' $now $false) -ceq 'StatusRewound') 'A still-fresh but backwards status cannot authorize a signal.'
+    $fresh.updated=$now+1
+    Assert-True ((Get-CafeExactLocalControlRefreshReason $first $fresh 'abcdef123456' $now $false) -ceq 'StatusFromFuture') 'Future heartbeat rejected.'
+    $fresh.updated=$now;$fresh.advancedBusy=$true
+    Assert-True ((Get-CafeExactLocalControlRefreshReason $first $fresh 'abcdef123456' $now $false) -ceq 'AgentBusy') 'Active work beginning before signal remains blocked.'
+    $fresh.advancedBusy=$false;$fresh.paused=$true
+    Assert-True ((Get-CafeExactLocalControlRefreshReason $first $fresh 'abcdef123456' $now $false) -ceq 'AgentPaused') 'Paused agent cannot be quit by maintenance.'
+    $fresh.paused=$false;$fresh.ready=$false
+    Assert-True ((Get-CafeExactLocalControlRefreshReason $first $fresh 'abcdef123456' $now $false) -ceq 'AgentNotReady') 'Unready agent cannot be quit by maintenance.'
+    $fresh.ready='true'
+    Assert-True ((Get-CafeExactLocalControlRefreshReason $first $fresh 'abcdef123456' $now $false) -ceq 'StatusBooleanInvalid') 'Malformed typed status rejected with stable diagnostic.'
+    $fresh.ready=$true;$fresh.updated=[string]$now
+    Assert-True ((Get-CafeExactLocalControlRefreshReason $first $fresh 'abcdef123456' $now $false) -ceq 'StatusTimeInvalid') 'Malformed timestamp cannot pass final validation.'
+
     $quit.updated=$now;$quit.ready=$false;$quit.paused=$true
     Assert-True (Test-CafeExactLocalQuitObservation $quit 'abcdef123456' $now $false Resume) 'Paused agent may request local resume without claiming readiness.'
     Assert-True (-not(Test-CafeExactLocalQuitObservation $quit 'abcdef123456' $now $false Quit)) 'Paused state still refuses maintenance Quit.'
@@ -276,6 +307,8 @@ $module=Import-Module (Join-Path $PSScriptRoot 'CafeManagedHomeSignInTaskRoute.p
 $prior=$env:CAFE_LAUNCHER_TEST_MODE
 try{
     $env:CAFE_LAUNCHER_TEST_MODE='1'
+    $observationRefusal='PriorDiagnostic'
+    if((Request-CafeExactLocalHomeAgentQuit -ExpectedControllerSha256 ('0'*64) -ExpectedAgentBuild ('0'*12) -ObservationRefusal ([ref]$observationRefusal)) -cne 'NotInteractive' -or $null -ne $observationRefusal){throw 'Test launch must not deliver a local signal or preserve an old refusal.'}
     $adapter=New-CafeManagedHomeSignInTaskRoute -PairedUserSid 'S-1-5-21-1-2-3-1001' -ApprovedLegacyArgumentsSha256 ('1'*64) -AuthenticatedControllerSha256 ('2'*64) -ExplicitConsent
     $blocked=$false
     try{$null=& $adapter.ReadRoute SignIn}catch{$blocked=$_.Exception.Message -like '*Test launch cannot access*'}

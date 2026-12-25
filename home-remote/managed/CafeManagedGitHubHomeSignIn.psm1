@@ -891,7 +891,9 @@ function Request-CafeCommittedGitHubHomeLocalControl {
     try{
         $ctx=Get-CafeHomeSignInJournalContext
         $activity=Enter-CafeManagedActivityFence -Root $ctx.Root
-        if(-not $activity -or -not (Test-CafeManagedCS2Idle) -or -not (Test-CafeGitHubHomeDesktopFree $ctx.Root)){return 'LocalQuitDeferred'}
+        if(-not $activity){Write-CafeHomeControllerMaintenanceDiagnostic $ctx ('HomeLocal'+$Action) 'IdleGate' 'ActivityFenceBusy';return 'LocalQuitDeferred'}
+        if(-not (Test-CafeManagedCS2Idle)){Write-CafeHomeControllerMaintenanceDiagnostic $ctx ('HomeLocal'+$Action) 'IdleGate' 'CS2Running';return 'LocalQuitDeferred'}
+        if(-not (Test-CafeGitHubHomeDesktopFree $ctx.Root)){Write-CafeHomeControllerMaintenanceDiagnostic $ctx ('HomeLocal'+$Action) 'IdleGate' 'DesktopBusyOrRecoveryPending';return 'LocalQuitDeferred'}
         foreach($leaf in @('github-home-handoff.pending','github-home-controller-rebind.v2','desktop-handoff-in-doubt.json','desktop-local-in-doubt.lock')){
             $guard=Join-Path $ctx.Root $leaf
             & $script:Core {param($p) Assert-CafeManagedPath $p -MayBeMissing} $guard
@@ -942,7 +944,12 @@ function Request-CafeCommittedGitHubHomeLocalControl {
             if($signal -isnot [Threading.EventWaitHandle]){return 'ManualUpdateNotAvailable'}
             try{if($signal.Set()){return 'ManualUpdateRequested'};return 'ManualUpdateNotConfirmed'}finally{$signal.Dispose()}
         }
-        return Request-CafeExactLocalHomeAgentQuit -ExpectedControllerSha256 $AuthenticatedControllerSha256 -ExpectedAgentBuild ($tray.AgentSha256.Substring(0,12)) -RecheckRoute $gate -Action $Action
+        $observationRefusal=$null
+        $result=Request-CafeExactLocalHomeAgentQuit -ExpectedControllerSha256 $AuthenticatedControllerSha256 -ExpectedAgentBuild ($tray.AgentSha256.Substring(0,12)) -RecheckRoute $gate -Action $Action -ObservationRefusal ([ref]$observationRefusal)
+        if($result -ceq 'NotIdleOrStale' -and $observationRefusal){
+            Write-CafeHomeControllerMaintenanceDiagnostic $ctx ('HomeLocal'+$Action) 'StatusObservation' $observationRefusal
+        }
+        return $result
     }catch{return 'LocalQuitNotConfirmed'}
     finally{
         if($slot -and $slot -isnot [string]){$slot.Dispose()}
