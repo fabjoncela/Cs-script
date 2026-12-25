@@ -56,6 +56,38 @@ function Assert-CafeTag([string]$ExpectedTag) {
     }
     if($target.type -cne 'commit' -or $target.sha -cne $approved.source){throw 'Core tag does not point to the approved source.'}
 }
+function Assert-CafeDestinationInventory([long]$ExpectedId=0){
+    # Authenticated paginated inventory includes drafts even if the tag
+    # endpoint excludes them. A partial/ambiguous read cannot grant writes.
+    $rows=@(& $gh api --hostname github.com --paginate "repos/$repo/releases" --jq '.[] | [.tag_name, (.id|tostring)] | @tsv')
+    Assert-CafeCoreReleaseInventory $tag $LASTEXITCODE $rows $ExpectedId
+}
+function Assert-CafeDestinationAbsent {
+    $destination=& {
+        $ErrorActionPreference='Continue'
+        $reply=@(& $gh api --hostname github.com --include "repos/$repo/releases/tags/$tag" 2>&1)
+        Get-CafeCoreSetupDestinationProbe $LASTEXITCODE $reply
+    }
+    if($destination -cne 'Missing'){throw 'A Core release destination already exists; inspect before promotion.'}
+    Assert-CafeDestinationInventory
+}
+function Assert-CafeCreatedDraft([long]$Id,[bool]$Empty){
+    Assert-CafeDestinationInventory $Id
+    $draftById=Read-CafeApi "releases/$Id"
+    if($draftById.id -ne $Id -or $draftById.tag_name -cne $tag -or
+       $draftById.draft -isnot [bool] -or -not $draftById.draft -or
+       $draftById.prerelease -isnot [bool] -or -not $draftById.prerelease){throw 'Exact created Core draft changed.'}
+    if($Empty -and @($draftById.assets).Count){throw 'New Core draft is no longer empty.'}
+    if(-not $Empty){Assert-CafeAssets $draftById $true}
+    # gh release upload resolves by tag. Independently resolve it with the
+    # same CLI immediately before use and require the exact newly created ID.
+    $view=& $gh release view $tag --repo "github.com/$repo" --json databaseId,isDraft,isPrerelease,tagName
+    if($LASTEXITCODE -ne 0){throw 'Core draft tag resolution is uncertain.'}
+    $resolved=$view|ConvertFrom-Json -ErrorAction Stop
+    if($resolved.databaseId -ne $Id -or $resolved.tagName -cne $tag -or
+       $resolved.isDraft -isnot [bool] -or -not $resolved.isDraft -or
+       $resolved.isPrerelease -isnot [bool] -or -not $resolved.isPrerelease){throw 'Core draft tag does not resolve to the exact created release.'}
+}
 function Assert-CafePublishPolicy {
     Assert-CafeCoreRecentImmutabilityRead $env:CAFE_REPO_IMMUTABILITY_CHECK_AT ([DateTimeOffset]::UtcNow)
     Assert-CafeTag $approved.tag
@@ -122,19 +154,11 @@ try{
         if($LASTEXITCODE -ne 0){throw 'Internet Cafe Core package attestation rejected.'}
     }
     Assert-CafePublishPolicy
+    Assert-CafeDestinationAbsent
     if($VerifyOnly){
         # Verify both archives before the first release is created. No writes
         # are permitted on this path, including tag creation. The real Setup
         # publication rechecks the exact immutable runtime before any writes.
-        $destination=& {
-            $ErrorActionPreference='Continue'
-            $reply=@(& $gh api --hostname github.com --include "repos/$repo/releases/tags/$tag" 2>&1)
-            Get-CafeCoreSetupDestinationProbe $LASTEXITCODE $reply
-        }
-        if($destination -cne 'Missing'){throw 'A Core release destination already exists; inspect before attempting a combined promotion.'}
-        # Also include draft releases not returned by tag lookup.
-        $existing=@(& $gh api --hostname github.com --paginate "repos/$repo/releases" --jq '.[].tag_name')
-        if($LASTEXITCODE -ne 0 -or $tag -cin $existing){throw 'Core release inventory is uncertain or already occupied.'}
         if($setup){
             $tagState=& {
                 $ErrorActionPreference='Continue'
@@ -158,6 +182,7 @@ try{
             Get-CafeCoreSetupDestinationProbe $LASTEXITCODE $reply
         }
         if($probe -ceq 'Missing'){
+            Assert-CafeDestinationAbsent
             $null=& $gh api --hostname github.com --method POST "repos/$repo/git/refs" -f "ref=refs/tags/$tag" -f "sha=$($approved.source)"
             if($LASTEXITCODE -ne 0){throw 'Could not validate or create the exact Core setup tag.'}
         }
@@ -167,17 +192,21 @@ try{
     $create=@('api','--hostname','github.com','--method','POST',"repos/$repo/releases",'-f',"tag_name=$tag",
       '-f',"target_commitish=$($approved.source)",'-f',"name=Cafe Internet Cafe core $kind $version",'-f',"body=GitHub-verified Cafe Internet Cafe core $kind. First enrollment guide: https://github.com/fabjoncela/Cs-script/blob/main/launcher/managed/CORE-FIRST-ENROLLMENT.md",
       '-F','draft=true','-F','prerelease=true','-f','make_latest=false')
+    Assert-CafePublishPolicy
+    Assert-CafeDestinationAbsent
     $created=& $gh @create
     if($LASTEXITCODE -ne 0){throw 'No new Core draft created; existing releases are never replaced.'}
     $draft=$created|ConvertFrom-Json -ErrorAction Stop
     if(($draft.id -isnot [int] -and $draft.id -isnot [long]) -or $draft.id -lt 1 -or $draft.tag_name -cne $tag -or
        $draft.draft -isnot [bool] -or -not $draft.draft -or @($draft.assets).Count){throw 'Unexpected Core draft.'}
     $paths=@(foreach($name in $names){$files[$name].Path})
+    Assert-CafeCreatedDraft $draft.id $true
     & $gh release upload $tag @paths --repo "github.com/$repo"
     if($LASTEXITCODE -ne 0){throw 'Core upload failed; release remains a draft.'}
     Assert-CafeAssets (Read-CafeApi "releases/$($draft.id)") $true
     Assert-CafePublishPolicy
     if($setup){Assert-CafeTag $tag}
+    Assert-CafeCreatedDraft $draft.id $false
     $null=& $gh api --hostname github.com --method PATCH "repos/$repo/releases/$($draft.id)" -F 'draft=false' -F 'prerelease=true' -f 'make_latest=false'
     if($LASTEXITCODE -ne 0){throw 'Core publication not confirmed; inspect GitHub before retrying.'}
     if($setup){Assert-CafeTag $tag}
