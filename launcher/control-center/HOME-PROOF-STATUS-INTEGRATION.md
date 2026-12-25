@@ -16,3 +16,25 @@ Native PS5.1 tests verify wrong-owner and pending/changed Boot refusal, readonly
 3. Run genuine standalone status with closed native capture (when idle). Assert exact runtime version/digests, correct owner/controller and selection, no extra output or status writes, no extra task/worker. Hold activity fence to verify timely unavailable; release, verify again. Corrupt only disposable materialized payload, stale selection or test receipt, assert no verified version. Restore exact bytes/route and independently recheck. Test wrong owner/controller, replaced route and pending journal. Prove unchanged pairing/task/payload hash for read-only operation. Offline retained proof uses pinned local trust root, not public network.
 4. In the actual trusted Home agent process, exercise the fixed same-process callback only after held route and genuine synthetic Starter opt-in. Check exact seed and updated Starter versions, wrong pair/controller/slot, Off, pending transaction, wrong session/logon/boot, stale heartbeat and process mismatch. No generic callback over IPC; when no trusted held callback is available the companion shows unknown. Freshness is a snapshot, never a remote Start permission. Keep the UI nonfunctional until the genuine callback and future approved local consumer are proven.
 5. Verify public Web Runner and regular Core route remain independent. Use the existing .24.6 Core genuine status result (run 51670142072) as previous evidence only. New producer versions and actual paired behavior need their own acceptance, release proof and explicit approval.
+
+## Review-only closed consumer projection
+
+`CafeControlCenterHomeStatusConsumerReview.ps1` is the matching strict native
+receipt parser and display projection. It is not compiled into the .19
+companion. The future independently verified host must capture the fixed
+operation from the exact approved controller and supply the fresh observation
+time, bound digest, and separately attested controller version (if available).
+The consumer rejects duplicate, malformed, additional, unbound and stale
+receipt data; closed unavailable and recovery reasons keep all versions
+unknown. The proved runtime supplies installed Cafe and Agent versions,
+but process and check-in observations remain separate. The standalone
+producer lacks Starter proof and verified update discovery; those remain
+Unknown / Not checked. Never treat the version input or the parser alone as
+authority; actual held native proof capture and hosted positive acceptance
+remain mandatory before connecting this reviewed consumer to the UI.
+
+Run `Test-CafeControlCenterHomeStatusConsumerReview.ps1` in native PS5.1:
+inert positive producer-result shape, wrong controller/version, mismatching
+reported Agent build, stale/future time, duplicate fields, oversized and
+unknown receipt input, and recovery all tested. No live Windows state read
+by this fixture, no publication, no new approved capability.
