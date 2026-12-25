@@ -22,7 +22,8 @@ $text=$ast.Extent.Text
 if($text -notmatch '(?s)\$startupTimer\.Add_Tick\(\{.*?Start-CafeInitialProfileRefresh.*?\}\).*?\$form\.Add_Paint\(\{.*?MarkDashboardReady\(\).*?\$startupTimer\.Start\(\)'){throw 'Startup network dispatch must follow window readiness.'}
 Add-Type -AssemblyName System.Windows.Forms
 function Get-CafeHttpBytes {
-    param([string]$Uri,[int]$MaxBytes=1048576)
+    param([string]$Uri,[int]$MaxBytes=1048576,[string[]]$BatchUris)
+    if($BatchUris){foreach($value in $BatchUris){Get-CafeHttpBytes -Uri $value -MaxBytes $MaxBytes};return}
     Start-Sleep -Milliseconds 400
     if($Uri -match 'fail'){throw 'Mock network outage'}
     $route=([Uri]$Uri).AbsolutePath
@@ -42,7 +43,7 @@ function Get-CafeHttpBytes {
         }
         default {throw 'Mock route invalid'}
     }
-    [pscustomobject]@{Bytes=[Text.Encoding]::UTF8.GetBytes($payload);Headers=@{'X-Profile-Revision'='11'}}
+    [pscustomobject]@{Bytes=[Text.Encoding]::UTF8.GetBytes($payload);Headers=@{'X-Profile-Revision'=$(if($Uri -match 'revision-mismatch' -and $route -like '*/cfg/*'){'12'}else{'11'})}}
 }
 $priorManaged=$env:CAFE_MANAGED_LAUNCH
 if($ManagedPayloadPath){
@@ -95,6 +96,11 @@ try{
     Finish-Fixture
     if($script:Saved -ne 1 -or $script:GamingProfiles['FabMode'].LogitechDPI -ne 850 -or $script:BackendRevisions['FabMode'] -ne 11 -or $script:ReadSource -ne 'Backend'){throw ('Verified startup response was not applied: '+$script:ReadSource+' '+$script:Outcome)}
     Write-Host ('Mock network 3x400ms dispatched in '+$dispatch+'ms; result committed at '+$watch.ElapsedMilliseconds+'ms, on UI thread.')
+    $script:BackendBaseUrl='https://revision-mismatch.invalid'
+    Start-CafeInitialProfileRefresh
+    Finish-Fixture
+    if($script:Saved -ne 1 -or $script:BackendRevisions['FabMode'] -ne 11 -or $script:ReadSource -ne 'LocalFallback'){throw 'Mixed backend revisions changed the saved profile.'}
+    $script:BackendBaseUrl='https://example.invalid'
     Start-CafeInitialProfileRefresh
     $script:GamingProfiles['FabMode'].LogitechDPI=925
     Finish-Fixture
@@ -133,7 +139,7 @@ try{
     $script:PendingSync['FabMode']=$true
     Start-CafeInitialProfileRefresh
     if((Get-Variable StartupProfileJob -Scope Script -ErrorAction SilentlyContinue) -or $script:ReadSource -ne 'LocalPending'){throw 'Pending local edits triggered a startup cloud request.'}
-    if($script:ProfileTerminals -ne 9){throw 'Each profile attempt or intentional skip needs a terminal readiness state.'}
+    if($script:ProfileTerminals -ne 10){throw 'Each profile attempt or intentional skip needs a terminal readiness state.'}
     if($ManagedPayloadPath){
         # Force timer construction failure after an actual managed worker
         # dispatch. Its object must be canceled/released without UI wait,
@@ -152,7 +158,7 @@ try{
         $script:FailTimerFixture=$false
         if((Get-Variable StartupProfileJob -Scope Script -ErrorAction SilentlyContinue) -or -not $script:FailedTimerWorker -or
             $script:FailedTimerWorker.GetType().FullName -cne 'CafeManagedStartupReadWorkerV1' -or $script:Saved -ne $savedBefore -or
-            $script:Outcome -cne 'Failed' -or $script:ProfileTerminals -ne 10){throw 'Failed timer did not terminally cancel the dispatched worker.'}
+            $script:Outcome -cne 'Failed' -or $script:ProfileTerminals -ne 11){throw 'Failed timer did not terminally cancel the dispatched worker.'}
         $until=[DateTime]::UtcNow.AddSeconds(5)
         while(-not $script:FailedTimerWorker.Released -and [DateTime]::UtcNow -lt $until){Start-Sleep -Milliseconds 20}
         if(-not $script:FailedTimerWorker.Released){throw 'Failed timer retained dispatched worker resources.'}

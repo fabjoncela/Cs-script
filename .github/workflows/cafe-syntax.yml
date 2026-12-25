@@ -16,6 +16,7 @@ on:
       - 'tools/Test-StartupApiTimings.ps1'
       - 'tools/Test-CafeStartupProfileRefresh.ps1'
       - 'tools/Test-CafeManagedStartupProfileWorker.ps1'
+      - 'tools/Test-CafeStartupParallelBackend.ps1'
       - 'tools/Test-CafeCoreStartupStages.ps1'
       - 'tools/Test-CafeStartupCancellableTransportPrototype.ps1'
       - 'tools/Test-GitHubRateLimit.ps1'
@@ -73,6 +74,7 @@ on:
       - 'tools/Test-StartupApiTimings.ps1'
       - 'tools/Test-CafeStartupProfileRefresh.ps1'
       - 'tools/Test-CafeManagedStartupProfileWorker.ps1'
+      - 'tools/Test-CafeStartupParallelBackend.ps1'
       - 'tools/Test-CafeCoreStartupStages.ps1'
       - 'tools/Test-CafeStartupCancellableTransportPrototype.ps1'
       - 'tools/Test-GitHubRateLimit.ps1'
@@ -188,6 +190,8 @@ jobs:
         run: |
           & powershell.exe -NoProfile -NonInteractive -STA -ExecutionPolicy Bypass -File "$env:GITHUB_WORKSPACE\tools\Test-CafeManagedStartupProfileWorker.ps1"
           if($LASTEXITCODE){throw 'Managed startup worker fixture failed.'}
+          & powershell.exe -NoProfile -NonInteractive -STA -ExecutionPolicy Bypass -File "$env:GITHUB_WORKSPACE\tools\Test-CafeStartupParallelBackend.ps1"
+          if($LASTEXITCODE){throw 'Managed startup parallel backend fixture failed.'}
           & powershell.exe -NoProfile -NonInteractive -STA -ExecutionPolicy Bypass -File "$env:GITHUB_WORKSPACE\tools\Test-CafeCoreStartupStages.ps1"
           if($LASTEXITCODE){throw 'Core startup stage diagnostic fixture failed.'}
       - name: Test disposable startup TLS and proxy acceptance
