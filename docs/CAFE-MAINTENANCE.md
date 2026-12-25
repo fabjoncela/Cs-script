@@ -1,6 +1,6 @@
 # Cafe architecture and maintenance
 
-Start from the exact checked-out commit. Use the [generated component table](../README.md#latest-component-versions) for build/publication status, not installation state. [Context](../context.md#maintainer-quick-index) retains behavior and historical checkpoints.
+Start from the exact checked-out commit. Use the [generated component table](../README.md#latest-component-versions) for build/publication status, not installation state. [Context](../context.md#maintainer-quick-index) retains behavior and historical checkpoints. See the [December 25 verified status](../context.md#december-25-current-verified-status) for the newer paired Home controller/runtime, Control Center preview, regular Core and mode-isolation findings; the December 24 evidence below is historical.
 
 ## Surfaces and trust boundaries
 
