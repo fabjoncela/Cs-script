@@ -1,5 +1,5 @@
 #Requires -Version 5.1
-param([Parameter(Mandatory)][string]$Version,[ValidateSet('Runtime','Setup')][string]$Package='Runtime',[string]$RoutinePilotRunId='')
+param([Parameter(Mandatory)][string]$Version,[ValidateSet('Runtime','Setup')][string]$Package='Runtime',[string]$RoutinePilotRunId='',[switch]$VerifyOnly)
 Set-StrictMode -Version Latest
 $ErrorActionPreference='Stop'
 $repo='fabjoncela/Cs-script'
@@ -59,7 +59,7 @@ function Assert-CafeTag([string]$ExpectedTag) {
 function Assert-CafePublishPolicy {
     Assert-CafeCoreRecentImmutabilityRead $env:CAFE_REPO_IMMUTABILITY_CHECK_AT ([DateTimeOffset]::UtcNow)
     Assert-CafeTag $approved.tag
-    if($setup) {
+    if($setup -and -not $VerifyOnly) {
         $runtime=Read-CafeApi "releases/tags/$($approved.tag)"
         if($runtime.tag_name -cne $approved.tag -or $runtime.draft -isnot [bool] -or $runtime.draft -or
            $runtime.immutable -isnot [bool] -or -not $runtime.immutable -or -not $runtime.published_at){
@@ -122,6 +122,30 @@ try{
         if($LASTEXITCODE -ne 0){throw 'Internet Cafe Core package attestation rejected.'}
     }
     Assert-CafePublishPolicy
+    if($VerifyOnly){
+        # Verify both archives before the first release is created. No writes
+        # are permitted on this path, including tag creation. The real Setup
+        # publication rechecks the exact immutable runtime before any writes.
+        $destination=& {
+            $ErrorActionPreference='Continue'
+            $reply=@(& $gh api --hostname github.com --include "repos/$repo/releases/tags/$tag" 2>&1)
+            Get-CafeCoreSetupDestinationProbe $LASTEXITCODE $reply
+        }
+        if($destination -cne 'Missing'){throw 'A Core release destination already exists; inspect before attempting a combined promotion.'}
+        # Also include draft releases not returned by tag lookup.
+        $existing=@(& $gh api --hostname github.com --paginate "repos/$repo/releases" --jq '.[].tag_name')
+        if($LASTEXITCODE -ne 0 -or $tag -cin $existing){throw 'Core release inventory is uncertain or already occupied.'}
+        if($setup){
+            $tagState=& {
+                $ErrorActionPreference='Continue'
+                $reply=@(& $gh api --hostname github.com --include "repos/$repo/git/ref/tags/$tag" 2>&1)
+                Get-CafeCoreSetupDestinationProbe $LASTEXITCODE $reply
+            }
+            if($tagState -ceq 'Present'){Assert-CafeTag $tag}
+        }
+        "Verified exact Core $Package candidate without publishing."
+        return
+    }
     if($setup){
         # No replacement or shared tag namespace. Create this exact setup tag
         # if absent; a prior tag is accepted only if it already matches.
