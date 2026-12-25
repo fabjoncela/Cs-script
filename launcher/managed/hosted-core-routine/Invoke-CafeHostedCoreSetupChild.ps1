@@ -9,13 +9,13 @@ param([Parameter(Mandatory)][ValidatePattern('\AS-1-5-21-(?:[0-9]+-){3}[0-9]+\z'
       [ValidatePattern('\A[a-f0-9]{64}\z')][string]$CompanionSha256,[ValidatePattern('\A[a-f0-9]{64}\z')][string]$CompanionProofSha256,
       [ValidatePattern('\A[a-f0-9]{40}\z')][string]$RepairSource,[ValidatePattern('\A[a-f0-9]{64}\z')][string]$RepairSha256,
       [ValidatePattern('\A[a-f0-9]{64}\z')][string]$RepairProofSha256,[ValidatePattern('\A[a-f0-9]{64}\z')][string]$RestoreSha256,
-      [ValidatePattern('\A[a-f0-9]{64}\z')][string]$RestoreProofSha256)
+      [ValidatePattern('\A[a-f0-9]{64}\z')][string]$RestoreProofSha256,[switch]$IndependentStartupReview)
 Set-StrictMode -Version Latest
 $ErrorActionPreference='Stop'
 $background=$Scenario -cin @('BackgroundDecline','BackgroundAccept','BackgroundRollback','BackgroundRecoveryRestore')
-function Start-HostedCoreWindowObserver([string]$ExpectedBat,[string]$OwnerSid) {
+function Start-HostedCoreWindowObserver([string]$ExpectedBat,[string]$OwnerSid,[string]$TimingStamp) {
     Start-Job -ScriptBlock {
-        param($expected,$sid)
+        param($expected,$sid,$timing)
         # .5 had a genuine synchronous verified update offer before its launcher window.
         # The test intentionally retains .5. Only an exact known default-No dialog
         # belonging to the already verified disposable startup owner may be declined.
@@ -68,13 +68,22 @@ public static class CafeRetainedFiveConsent {
                 if(-not $body.Contains($expected) -or -not $body.Contains('$env:CAFE_MANAGED_LAUNCH=')){continue}
                 if((Invoke-CimMethod -InputObject $row -MethodName GetOwnerSid -ErrorAction SilentlyContinue).Sid -cne $sid){continue}
                 $gui=Get-Process -Id $row.ProcessId -ErrorAction SilentlyContinue
-                if($gui -and $gui.MainWindowTitle -ceq 'CafeLauncher | CS2 Setup Center' -and $gui.CloseMainWindow()){
-                    return 'ObservedVerifiedCafeWindow'
+                if($gui -and $gui.MainWindowTitle -ceq 'CafeLauncher | CS2 Setup Center' -and $gui.MainWindowHandle){
+                    $visibleTime=[Diagnostics.Stopwatch]::GetTimestamp()
+                    if($gui.CloseMainWindow()){
+                        if($timing){
+                            $start=[long][IO.File]::ReadAllText($timing)
+                            $milliseconds=[long](($visibleTime-$start)*1000/[Diagnostics.Stopwatch]::Frequency)
+                            if($start -le 0 -or $milliseconds -lt 0 -or $milliseconds -gt 95000){throw 'Invalid bounded window timing'}
+                            return [pscustomobject]@{Status='ObservedVerifiedCafeWindow';Milliseconds=$milliseconds}
+                        }
+                        return 'ObservedVerifiedCafeWindow'
+                    }
                 }
             }
             Start-Sleep -Milliseconds 200
         }
-    } -ArgumentList $ExpectedBat,$OwnerSid
+    } -ArgumentList $ExpectedBat,$OwnerSid,$TimingStamp
 }
 $phase='standard user identity'
 try{
@@ -159,7 +168,8 @@ try{
     finally{[void][Runtime.InteropServices.Marshal]::ReleaseComObject($shortcut);[void][Runtime.InteropServices.Marshal]::ReleaseComObject($shell)}
     Write-Host 'PHASE: verified installer wrote actual Cafe shortcut'
     $phase='real Core desktop startup'
-    $watch=Start-HostedCoreWindowObserver $expectedBat $ExpectedSid
+    $timingStamp=if($IndependentStartupReview){Join-Path $local ("CafeFirstWindow-"+[guid]::NewGuid().ToString("N")+".stamp")}else{$null}
+    $watch=Start-HostedCoreWindowObserver $expectedBat $ExpectedSid $timingStamp
     $proc=$null
     try{
         if($link -match '[%!?^&"]'){throw 'Unsafe fixture shortcut path.'}
@@ -169,9 +179,16 @@ try{
         $info.WorkingDirectory=[IO.Path]::GetDirectoryName($link)
         # Use the actual installed .lnk, not a private shortcut to the
         # controller. Windows must resolve the stored target as it normally does.
+        if($timingStamp){[IO.File]::WriteAllText($timingStamp,[string][Diagnostics.Stopwatch]::GetTimestamp())}
         $proc=[Diagnostics.Process]::Start($info)
         if($proc -and -not $proc.WaitForExit(105000)){throw 'Managed desktop did not finish.'}
         $observation=Receive-Job -Job $watch -Wait
+        if($timingStamp -and $observation -and $observation.PSObject.Properties['Status'] -and $observation.Status -ceq 'ObservedVerifiedCafeWindow'){
+            $ms=[long]$observation.Milliseconds
+            if($ms -lt 0 -or $ms -gt 95000){throw 'Invalid observed first-window timing'}
+            Write-Host ('PHASE: exact first visible window '+$version+' observed in '+$ms+' ms')
+            $observation=$observation.Status
+        }
         if($observation -ceq 'CoreBootstrapErrorWindow'){
             $phase='verified desktop bootstrap displayed its error'
             . (Join-Path $PSScriptRoot 'Get-HostedCoreBootstrapDiagnostic.ps1')
@@ -184,6 +201,7 @@ try{
     }finally{
         if($proc){if(-not $proc.HasExited){$proc.Kill()};$proc.Dispose()}
         Remove-Job -Job $watch -Force
+        if($timingStamp -and [IO.File]::Exists($timingStamp)){[IO.File]::Delete($timingStamp)}
     }
     if($Published){Write-Host 'PASS: public immutable Core release enrolled, Desktop shortcut created and verified Cafe window opened.'}
     else{Write-Host 'PASS: genuine Core setup, current-user Cafe shortcut and real managed Cafe window.'}

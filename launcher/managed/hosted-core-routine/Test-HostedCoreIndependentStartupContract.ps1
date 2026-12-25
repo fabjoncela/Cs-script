@@ -1,0 +1,18 @@
+# Requires ordinary Windows PowerShell only. All negative cases refuse before identity or file work.
+$ErrorActionPreference='Stop'
+$review=Join-Path $PSScriptRoot 'Test-CafeHostedCoreSetup.ps1'
+$common=@{ApprovedSource='NOT-A-PATH';SetupDirectory='NOT-A-PATH';RuntimeDirectory='NOT-A-PATH';FirstVersion='2026.12.25.1';FirstSource='2073358624a6a95c0b1f8de0da93d0ad3519f7ec';IndependentStartupReview=$true}
+function Check([string]$reason,[hashtable]$args2){
+    try{& $review @args2;throw 'Unexpected pass'}catch{if($_.Exception.Message -cne $reason){throw}}
+}
+$envs=@{GITHUB_ACTIONS='true';RUNNER_ENVIRONMENT='github-hosted';GITHUB_EVENT_NAME='workflow_dispatch';GITHUB_REPOSITORY='fabjoncela/Cs-script';GITHUB_REF='refs/heads/main';GITHUB_WORKFLOW_REF='fabjoncela/Cs-script/.github/workflows/cafe-core-independent-startup-review.yml@refs/heads/main';GITHUB_ACTOR='fabjoncela';CAFE_HOSTED_TEST_INSTALL_APPROVED='true'}
+$old=@{};foreach($k in $envs.Keys){$old[$k]=[Environment]::GetEnvironmentVariable($k,'Process')}
+try{
+    $env:GITHUB_ACTIONS='false';Check 'This test is restricted to the reviewed, disposable hosted Windows job.' $common
+    foreach($k in $envs.Keys){[Environment]::SetEnvironmentVariable($k,$envs[$k],'Process')}
+    $env:GITHUB_ACTOR='github-actions[bot]';Check 'Wrong independently reviewed Core startup candidate.' $common
+    $env:GITHUB_ACTOR='fabjoncela';$bad=$common.Clone();$bad.FirstSource='0'*40;Check 'Wrong independently reviewed Core startup candidate.' $bad
+    $bad=$common.Clone();$bad.Scenario='RepairHandoff';Check 'Wrong independently reviewed Core startup candidate.' $bad
+    $env:GITHUB_WORKFLOW_REF='fabjoncela/Cs-script/.github/workflows/cafe-core-routine-pilot.yml@refs/heads/main';Check 'This test is restricted to the reviewed, disposable hosted Windows job.' $common
+}finally{foreach($k in $old.Keys){[Environment]::SetEnvironmentVariable($k,$old[$k],'Process')}}
+'PASS: exact independent startup hosted workflow, owner, version, scenario and source refusals before any file or account work.'
