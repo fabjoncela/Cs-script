@@ -18,6 +18,8 @@ Start with [architecture and maintenance](docs/CAFE-MAINTENANCE.md) for ownershi
 | Home Agent, controller, Starter or dashboard | [Home Remote](#private-home-pc-remote-control), [runtime/controller pilot](#github-attested-managed-runtime-and-home-pilot), [Starter maintenance](#managed-home-starter-settings), [backend deployment](https://github.com/fabjoncela/cafelauncher-backend/blob/main/context.md#private-prodesk-home-remote-dashboard). |
 | Packaging, provenance, releases or CI | [GitHub runtime and setup](launcher/managed/GITHUB-RUNTIME-RELEASE-REVIEW.md), [exact Home promotion](launcher/managed/HOME-EXACT-PROMOTION.md), [verification](#verification), [generated component versions](README.md#latest-component-versions). |
 
+[Component compatibility](launcher/managed/COMPONENT-COMPATIBILITY-PLAN.md) describes the Home V1 update gate and the optional Home runtime-only review build. Home feature builds can retain a compatible installed controller and Control Center. The Home archive still binds Cafe to the exact Agent bytes.
+
 **Evidence:** Source, verified build, published artifact, deploy, disposable Windows pilot and paired-PC acceptance are separate. Check origin/main, immutable assets and fresh endpoint or PC evidence as appropriate. Portable, Core, Home runtime, Home controller, Starter and Web Runner all have independent versions.
 
 ### Release trust going forward

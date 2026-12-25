@@ -982,6 +982,17 @@ function Read-CafeVerifiedGitHubHomeTray($slot,[string]$ExpectedDirectory) {
         SupportsIdleUpdate=($script:Utf8.GetString($bytes) -cmatch '(?m)^# CAFE_GITHUB_MANAGED_HOME_IDLE_UPDATE_V1\r?$'); SupportsLocalPause=($script:Utf8.GetString($bytes) -cmatch '(?m)^# CAFE_GITHUB_MANAGED_HOME_LOCAL_PAUSE_V1\r?$'); SupportsSettingsHandoff=($script:Utf8.GetString($bytes) -cmatch '(?m)^# CAFE_GITHUB_MANAGED_HOME_SETTINGS_HANDOFF_V1\r?$')}
 }
 
+function Test-CafeVerifiedGitHubHomeRuntimeUpdateContract($Slot) {
+    # V1's two endpoints must work together. The slot is supplied only by the
+    # retained-proof reader. Versions order releases and never negotiate V1.
+    try{
+        $tray=Read-CafeVerifiedGitHubHomeTray $Slot ([IO.Path]::GetDirectoryName($Slot.AgentPath))
+        if($tray -is [string] -or -not $tray.SupportsUpdateTrial){return $false}
+        $null=Read-CafeGitHubHomeDesktopPayload $Slot
+        return $true
+    }catch{return $false}
+}
+
 function Test-CafeGitHubHomeInstallerPreflight($Policy,$Slot) {
     $local=[Environment]::GetFolderPath([Environment+SpecialFolder]::LocalApplicationData)
     if(-not $local -or $env:LOCALAPPDATA -ine $local){return 'NotAuthorized'}
@@ -1232,16 +1243,15 @@ function New-CafeGitHubHomeIdleMonitor($Boot) {
     $failureCode=$ExecutionContext.InvokeCommand.GetCommand('Get-CafeHomeUpdateFailureCode',[Management.Automation.CommandTypes]::Function)
     $quotaBackoff=$ExecutionContext.InvokeCommand.GetCommand('Set-CafeHomeUpdateQuotaBackoff',[Management.Automation.CommandTypes]::Function)
     $entry=@'
-param($module,$policy,$starter)
+param($module,$policy,$starter,$signInPath)
 $ErrorActionPreference='Stop'
 $runtimeModule=Import-Module -Name $module -DisableNameChecking -PassThru -ErrorAction Stop
 $staged=$null
 try{$staged=Save-CafeGitHubHomeUpdateCandidate @policy}catch{if(-not $starter){throw}}
 if($staged -and $staged -isnot [string]){
     try{
-        if($staged.Status -ceq 'RetainedProofVerifiedHeld' -and
-           (Get-Item -LiteralPath $staged.AgentPath).Length -le 2MB -and
-           [IO.File]::ReadAllText($staged.AgentPath,[Text.UTF8Encoding]::new($false,$true)) -cmatch '(?m)^# CAFE_GITHUB_MANAGED_HOME_TRIAL_V1\r?$'){
+        $signIn=Import-Module -Name $signInPath -DisableNameChecking -PassThru -ErrorAction Stop
+        if(& $signIn {param($slot) Test-CafeVerifiedGitHubHomeRuntimeUpdateContract $slot} $staged){
             return [string]$staged.Version
         }
     }finally{$staged.Dispose()}
@@ -1268,6 +1278,7 @@ if($starter){
 }
 '@
     $record=$Boot.Record
+    $signInPath=Join-Path $PSScriptRoot 'CafeManagedGitHubHomeSignIn.psm1'
     $starterPolicy=$ExecutionContext.InvokeCommand.GetCommand('Get-CafeStarterIdleMonitorPolicy',[Management.Automation.CommandTypes]::Function)
     $poll={
         try{
@@ -1311,7 +1322,7 @@ if($starter){
             $monitor.Worker=[PowerShell]::Create()
             # An early manual Cafe check does not accelerate the separate Starter schedule.
             $starter=if($disposition -ceq 'Scheduled'){& $starterPolicy $Boot}else{$null}
-            $null=$monitor.Worker.AddScript($entry).AddArgument($runtime).AddArgument($policy).AddArgument($starter)
+            $null=$monitor.Worker.AddScript($entry).AddArgument($runtime).AddArgument($policy).AddArgument($starter).AddArgument($signInPath)
             $monitor.Manual=($disposition -ceq 'Manual')
             $monitor.Pending=$monitor.Worker.BeginInvoke()
             if($monitor.Manual){& $diagnostic @{Root=$root} HomeManualUpdate Discovery Started}
@@ -2985,8 +2996,7 @@ function Request-CafeLocalHomeRollbackTrial {
             return 'ExactVerifiedCandidateUnavailable'
         }
         $step='CandidateCapabilities'
-        $review=Read-CafeVerifiedGitHubHomeTray $slot ([IO.Path]::GetDirectoryName($slot.AgentPath))
-        if($review -is [string] -or -not $review.SupportsUpdateTrial){return 'TrialNotSupported'}
+        if(-not (Test-CafeVerifiedGitHubHomeRuntimeUpdateContract $slot)){return 'TrialNotSupported'}
         $step='PairIdentity'
         $pair=Get-CafeControllerPairDigest @{Root=$root}
         $path=Get-CafeRollbackTrialPath $root
@@ -3055,8 +3065,11 @@ function Invoke-CafeGitHubHomeUpdateAtSignIn($Boot) {
         $candidate=Save-CafeGitHubHomeUpdateCandidate -CurrentVersion $Boot.UpdateState.High -VerifierPath $record.verifierPath -TrustedRootPath $record.rootPath -IndependentVerifierSha256 $record.verifier -IndependentRootSha256 $record.root
         if($candidate -is [string]){return Invoke-CafeGitHubHomeTrayAfterUnlock $Boot ([ref]$activity)}
         $step='CandidateCapabilities'
-        $review=Read-CafeVerifiedGitHubHomeTray $candidate ([IO.Path]::GetDirectoryName($candidate.AgentPath))
-        if($review -is [string] -or -not $review.SupportsUpdateTrial -or -not (Test-CafeManagedCS2Idle) -or
+        if(-not (Test-CafeVerifiedGitHubHomeRuntimeUpdateContract $candidate)){
+            Write-CafeHomeControllerMaintenanceDiagnostic @{Root=$root} HomeRuntimeUpdate $step IncompatibleRuntime
+            return Invoke-CafeGitHubHomeTrayAfterUnlock $Boot ([ref]$activity)
+        }
+        if(-not (Test-CafeManagedCS2Idle) -or
            -not (Test-CafeGitHubHomeDesktopFree $root) -or -not (& $Boot.StillOwnsRoute)){
             return Invoke-CafeGitHubHomeTrayAfterUnlock $Boot ([ref]$activity)
         }
