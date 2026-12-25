@@ -13,7 +13,9 @@ namespace CafeLauncher.CenterNative {
         internal static readonly string[][] Rows = {
             new [] {SelectedCompanion, "89357", FirstAdoptionPlan.Companion},
             new [] {HomeProof, "11828", FirstAdoptionPlan.PriorProof},
-            new [] {IndependentProof, "12402", FirstAdoptionPlan.NextProof}
+            new [] {IndependentProof, "12402", FirstAdoptionPlan.NextProof},
+            new [] {"proof/Home17/control-center-proof.jsonl", "11989", "f1bebd44053290b04f3b2938d6ea9f2c643cb0eceeb50973064f6759e07d90fa"},
+            new [] {"proof/HomeController20/controller-proof.jsonl", "11805", FirstAdoptionPlan.ControllerProof}
         };
 
         internal static Dictionary<string, byte[]> Read(Assembly assembly) {

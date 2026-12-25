@@ -2,6 +2,8 @@
 [CmdletBinding()]
 param(
     [Parameter(Mandatory)][ValidateSet('DisposableOnly')][string]$Scope,
+    [Parameter(Mandatory)][string]$LegacyHome17Artifact,
+    [Parameter(Mandatory)][string]$Home20ControllerArtifact,
     [Parameter(Mandatory)][string]$Home19Artifact,
     [Parameter(Mandatory)][string]$Independent20Artifact,
     [Parameter(Mandatory)][string]$VerifierPath,
@@ -30,6 +32,10 @@ $rows=@(
     @('launcher/managed/CafeManagedInstallerAttestation.psm1',10120,'1e0b2bd23f0902f8651e91b5721f0a718fbe57837f410bba2bc268d30b3ca178'),
     @('home-remote/managed/CafeManagedCore.psm1',25939,'a63567d7d3806f7d860381a56b9db6512dc4695371ca14ae7cdb70f343346c0e')
 )
+$legacyAsset=Join-Path $LegacyHome17Artifact 'CafeControlCenter.ps1'
+$legacyProof=Join-Path $LegacyHome17Artifact 'control-center-proof.jsonl'
+$controllerAsset=Join-Path $Home20ControllerArtifact 'CafeManagedUpdateHost.exe'
+$controllerProof=Join-Path $Home20ControllerArtifact 'controller-proof.jsonl'
 $oldAsset=Join-Path $Home19Artifact 'CafeControlCenter.ps1'
 $oldProof=Join-Path $Home19Artifact 'control-center-proof.jsonl'
 $newAsset=Join-Path $Independent20Artifact 'CafeControlCenter.ps1'
@@ -42,6 +48,10 @@ $root='5c2561eca7f9788cc64936d823f42674c793ffabd41a345ef78dfad111881940'
 $out=Join-Path ([IO.Path]::GetFullPath([IO.Path]::GetTempPath())) ('CafeCenterFixedHostFixture-'+[guid]::NewGuid().ToString('N')+'.exe')
 try{
     foreach($row in $rows){Hold-Exact (Join-Path $repo $row[0]) $row[1] $row[2]}
+    Hold-Exact $legacyAsset 35872 'c94221d89b90512656c1f5186cac31902266824f77160e8db7e81633fa05a103'
+    Hold-Exact $legacyProof 11989 'f1bebd44053290b04f3b2938d6ea9f2c643cb0eceeb50973064f6759e07d90fa'
+    Hold-Exact $controllerAsset 962048 '22321657d01ba731c5543786e7ab84b884ac9c0e5021c3561bd302fa66df97fb'
+    Hold-Exact $controllerProof 11805 'ba2692c3a5adfa59a74988b7bc21dd4e8aca9850d09d09373288169223feb6dc'
     Hold-Exact $oldAsset 89357 $companion;Hold-Exact $newAsset 89357 $companion
     Hold-Exact $oldProof 11828 $prior;Hold-Exact $newProof 12402 $next
     $install=Import-Module (Join-Path $repo $rows[1][0]) -PassThru -DisableNameChecking
@@ -49,10 +59,15 @@ try{
     # Real offline cryptographic verification in both exact source families.
     $old=& $install {param($a,$b,$v,$r,$vh,$rh,$h) ,(Read-CenterVerifiedAsset Home '2026.12.24.19' 'a3323f66df81db23c45a3857ba7a2725e009bb72' $a $b $v $r $vh $rh $h)} $oldAsset $oldProof $VerifierPath $TrustedRootPath $verifier $root $companion
     if((& $install {param($b) Get-CenterInstallDigest $b} $old) -cne $companion){throw 'Original Home proof failed.'}
+    $legacy=& $install {param($a,$b,$v,$r,$vh,$rh) ,(Read-CenterVerifiedAsset Home '2026.12.24.17' 'e1b31205b7c4f3648d8d0b21d524a42f2368a692' $a $b $v $r $vh $rh 'c94221d89b90512656c1f5186cac31902266824f77160e8db7e81633fa05a103')} $legacyAsset $legacyProof $VerifierPath $TrustedRootPath $verifier $root
+    if((& $install {param($b) Get-CenterInstallDigest $b} $legacy) -cne 'c94221d89b90512656c1f5186cac31902266824f77160e8db7e81633fa05a103'){throw 'Legacy original proof failed.'}
+    $trust=& $install {$script:Trust}
+    $policy=[pscustomobject]@{repository='fabjoncela/Cs-script';workflow='.github/workflows/cafe-managed-github-release.yml';sourceRef='refs/tags/cafe-github-home-v2026.12.24.20';sourceSha='d908da6dbeb9c962c2d1527775086029d020bd01';signerSha='d908da6dbeb9c962c2d1527775086029d020bd01'}
+    if(-not (& $trust {param($v,$r,$e,$b,$p) Invoke-CafeAttestationVerifier $v (Get-CafeAttestationArguments $p $e $r $b) ([IO.Path]::GetDirectoryName($v))} $VerifierPath $TrustedRootPath $controllerAsset $controllerProof $policy)){throw 'Exact controller proof failed.'}
     $args=@{Version='2026.12.24.20';MinimumVersion='2026.12.24.19';ApprovedSourceSha='0795b7cd9282787942d2544cf980adb0000d6f00';CompanionPath=$oldAsset;ProofPath=$newProof;VerifierPath=$VerifierPath;TrustedRootPath=$TrustedRootPath;IndependentVerifierSha256=$verifier;IndependentRootSha256=$root;ApprovedCompanionSha256=$companion;ApprovedProofSha256=$next}
     if((Test-CafeCenterIndependentReleaseProof @args).Status -cne 'IndependentControlCenterVerifiedReviewOnly'){throw 'Independent proof failed.'}
     $resources=@($rows|ForEach-Object {'/resource:'+(Join-Path $repo $_[0])+',CafeCenterOwnerReview.'+$_[0].Replace('/','.')+',private'})
-    $resources+=@("/resource:$oldAsset,CafeCenterOwnerReview.proof.Companion.CafeControlCenter.ps1,private","/resource:$oldProof,CafeCenterOwnerReview.proof.Home19.control-center-proof.jsonl,private","/resource:$newProof,CafeCenterOwnerReview.proof.Independent20.control-center-proof.jsonl,private")
+    $resources+=@("/resource:$oldAsset,CafeCenterOwnerReview.proof.Companion.CafeControlCenter.ps1,private","/resource:$oldProof,CafeCenterOwnerReview.proof.Home19.control-center-proof.jsonl,private","/resource:$newProof,CafeCenterOwnerReview.proof.Independent20.control-center-proof.jsonl,private","/resource:$legacyProof,CafeCenterOwnerReview.proof.Home17.control-center-proof.jsonl,private","/resource:$controllerProof,CafeCenterOwnerReview.proof.HomeController20.controller-proof.jsonl,private")
     $sources=@('FirstAdoptionPlan.cs','ReviewResourceClosure.cs','FixedOwnerReviewHost.cs')|ForEach-Object {Join-Path $PSScriptRoot $_}
     $csc=Join-Path ([Environment]::GetFolderPath([Environment+SpecialFolder]::Windows)) 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
     & $csc /nologo /target:exe "/out:$out" @resources @sources
