@@ -20,6 +20,24 @@ namespace CafeLauncher.CenterNative {
             try { ReviewResourceClosure.Read(typeof(string).Assembly); }
             catch (InvalidDataException) { rejected = true; }
             if (!rejected) throw new Exception("Foreign resource inventory accepted.");
+            string root;
+            using (var scratch = new HeldReviewResources(Assembly.GetExecutingAssembly())) {
+                root = scratch.Root;
+                foreach (var row in ReviewResourceClosure.Rows) {
+                    string leaf = Path.Combine(root, row[0].Replace('/', Path.DirectorySeparatorChar));
+                    if (!ReviewResourceClosure.ExactBytes(File.ReadAllBytes(leaf), Int32.Parse(row[1]), row[2]))
+                        throw new Exception("Invalid held scratch copy.");
+                    bool denied = false;
+                    try { using (new FileStream(leaf, FileMode.Open, FileAccess.Write, FileShare.ReadWrite)) {} }
+                    catch (IOException) { denied = true; }
+                    if (!denied) throw new Exception("Scratch mutation not denied while held.");
+                    denied = false;
+                    try { File.Move(leaf, leaf + ".unexpected"); }
+                    catch (IOException) { denied = true; }
+                    if (!denied) throw new Exception("Scratch rename not denied while held.");
+                }
+            }
+            if (Directory.Exists(root)) throw new Exception("Expected only owned scratch files and directories cleaned.");
             Console.WriteLine("PASS: exact five embedded reviewed proof sources; mutation and foreign inventory refused. No source execution.");
             return 0;
         }

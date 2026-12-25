@@ -15,7 +15,7 @@ $paths=@(
  'home-remote/managed/CafeManagedCore.psm1'
 )
 $resources=@($paths|ForEach-Object { '/resource:'+(Join-Path $repo $_)+',CafeCenterOwnerReview.'+$_.Replace('/','.')+',private' })
-$sources=@('FirstAdoptionPlan.cs','ReviewResourceClosure.cs','TestReviewResourceClosure.cs')|ForEach-Object {Join-Path $PSScriptRoot $_}
+$sources=@('FirstAdoptionPlan.cs','ReviewResourceClosure.cs','HeldReviewResources.cs','TestReviewResourceClosure.cs')|ForEach-Object {Join-Path $PSScriptRoot $_}
 try{
     & $csc /nologo /target:exe "/out:$output" @resources @sources
     if($LASTEXITCODE){throw 'Native resource fixture compilation failed.'}
