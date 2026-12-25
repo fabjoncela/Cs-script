@@ -115,3 +115,9 @@ operator, provisions local trust, enables a route, requests consent, or installs
 The production authenticated delivery identity, one default-No local consent,
 genuine persistent check-in and rollback tests remain separate required gates;
 a build/review receipt cannot authorize them.
+
+Historical equal-version build-only plans can still be inspected, but cannot
+pass the distinct delivery gate; new builds must use an independently approved
+minimum strictly below the candidate runtime, matching the existing runtime
+proof contract. Run 51783759948 used equal .24.20 values, so it remains a
+historical review, not a valid full-delivery candidate.

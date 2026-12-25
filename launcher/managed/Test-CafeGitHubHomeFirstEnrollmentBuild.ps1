@@ -22,7 +22,7 @@ try{
     $wrong=Copy-Plan;$wrong.minimumRuntimeVersion='2026.12.24.19'
     Reject {& $m {param($b,$p) Read-CafeHomeFirstEnrollmentArchive $b $p} $bytes $wrong} 'downgrade plan'
     $wrong=Copy-Plan;$wrong.minimumRuntimeVersion=$wrong.runtimeVersion
-    Reject {& $m {param($b,$p) Read-CafeHomeFirstEnrollmentArchive $b $p} $bytes $wrong} 'equal high-water version'
+    Reject {& $m {param($p) Assert-CafeHomeEnrollmentActivationVersion $p} $wrong} 'equal high-water version'
     $changed=$parsed.Clone()
     $name='launcher/managed/Install-CafeGitHubHomeFirstSwitch.ps1'
     $changed[$name]=[Text.Encoding]::UTF8.GetBytes('Import-Module (Join-Path $PSScriptRoot ''Unreviewed.psm1'')')

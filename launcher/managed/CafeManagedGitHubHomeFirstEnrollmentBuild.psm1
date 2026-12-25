@@ -40,7 +40,7 @@ function Get-CafeHomeEnrollmentManifest($Plan,[hashtable]$Contents){
     foreach($field in @('setupVersion','runtimeVersion','minimumRuntimeVersion')){
         $null=& $script:Core {param($v) Get-CafeManagedVersion $v} $Plan[$field]
     }
-    if(([version]$Plan.runtimeVersion) -le ([version]$Plan.minimumRuntimeVersion)){throw 'Runtime is not newer than the approved minimum.'}
+    if(([version]$Plan.runtimeVersion) -lt ([version]$Plan.minimumRuntimeVersion)){throw 'Runtime is below the approved minimum.'}
     foreach($field in @('setupSourceSha','runtimeSourceSha')){
         if($Plan[$field] -cnotmatch '\A[a-f0-9]{40}\z'){throw 'Expected immutable source identity.'}
     }
@@ -113,7 +113,14 @@ function Read-CafeHomeFirstEnrollmentArchive([byte[]]$Bytes,$Plan){
         return $contents
     }finally{if($zip){$zip.Dispose()};$memory.Dispose()}
 }
+function Assert-CafeHomeEnrollmentActivationVersion($Plan) {
+    # Preserve read-only inspection of historical build-only plans, including
+    # equal-version floors. A new build/delivery must be usable by the existing
+    # first-install runtime verifier, which requires a strictly newer version.
+    if(([version]$Plan.runtimeVersion) -le ([version]$Plan.minimumRuntimeVersion)){throw 'Home delivery is not newer than the approved minimum.'}
+}
 function Hold-CafeHomeFirstEnrollmentDeliveryInputs($Plan,[string]$RuntimeDirectory,[string]$ControllerPath,[string]$ControllerProofPath,$Handles) {
+    Assert-CafeHomeEnrollmentActivationVersion $Plan
     if(-not $RuntimeDirectory -or -not $ControllerPath -or -not $ControllerProofPath){throw 'Complete independent Home delivery inputs are required.'}
     $manifest=Join-Path $RuntimeDirectory 'cafe-home-runtime.manifest.json'
     $zip=Join-Path $RuntimeDirectory 'cafe-home-runtime.zip'

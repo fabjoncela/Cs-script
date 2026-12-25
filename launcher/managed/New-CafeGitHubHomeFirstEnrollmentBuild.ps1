@@ -16,6 +16,7 @@ $plan=[ordered]@{setupVersion=$marker[0].Groups[1].Value;setupSourceSha=$sha;run
     minimumRuntimeVersion=$MinimumRuntimeVersion;runtimeManifestSha256=$RuntimeManifestSha256;runtimeZipSha256=$RuntimeZipSha256
     runtimeProofSha256=$RuntimeProofSha256;controllerSha256=$ControllerSha256;controllerProofSha256=$ControllerProofSha256}
 $m=Import-Module (Join-Path $PSScriptRoot 'CafeManagedGitHubHomeFirstEnrollmentBuild.psm1') -PassThru -DisableNameChecking
+& $m {param($p) Assert-CafeHomeEnrollmentActivationVersion $p} $plan
 $names=@(& $m {Get-CafeHomeFirstEnrollmentInventory})
 $entries=@{}
 foreach($name in $names){
