@@ -13,6 +13,33 @@ function Reject([scriptblock]$Action,[string]$Label){
     try{$null=& $Action}catch{$failed=$true}
     if(-not $failed){throw "Accepted invalid fixture: $Label"}
 }
+# Strip only the independently reconstructed exact startup worker insertion.
+# Keep all existing version, Home Settings and raw-byte isolation assertions.
+function Undo-ExactStartupWorker([string]$Text){
+    $lf=[string][char]13+[string][char]10
+    $tokens=$null;$errs=$null
+    $ast=[Management.Automation.Language.Parser]::ParseFile((Join-Path $repo 'launcher\managed\CafeManagedStartupProfileWorker.ps1'),[ref]$tokens,[ref]$errs)
+    if($errs.Count){throw 'Startup worker fixture parse failed.'}
+    $names=@('Initialize-CafeManagedStartupReadType','Get-CafeManagedCancellableStartupHttpBytes','Stop-CafeManagedStartupProfileWorker','Start-CafeInitialProfileRefresh','Complete-CafeInitialProfileRefresh')
+    $defs=@($ast.EndBlock.Statements)
+    if($defs.Count -ne $names.Count){throw 'Unexpected startup worker fixture inventory.'}
+    $pieces=foreach($name in $names){
+        $found=@($defs|Where-Object {$_ -is [Management.Automation.Language.FunctionDefinitionAst] -and $_.Name -ceq $name})
+        if($found.Count -ne 1){throw 'Missing startup worker fixture definition.'}
+        $found[0].Extent.Text -replace '\r?\n',$lf
+    }
+    $block='# CAFE_ATTESTED_STARTUP_READ_V1'+$lf+($pieces -join ($lf+$lf))+$lf+'# END_CAFE_ATTESTED_STARTUP_READ_V1'+$lf
+    $rewrites=[ordered]@{}
+    $rewrites[$block]=''
+    $rewrites['function Start-CafeProcessInitialProfileRefresh {']='function Start-CafeInitialProfileRefresh {'
+    $rewrites['function Complete-CafeProcessInitialProfileRefresh {']='function Complete-CafeInitialProfileRefresh {'
+    $rewrites['if(Get-Variable StartupProfileJob -Scope Script -ErrorAction SilentlyContinue){$script:StartupProfileInvalid=$true;$script:StartupProfileTimer.Stop();$script:StartupProfileTimer.Dispose();Stop-CafeManagedStartupProfileWorker $script:StartupProfileJob;Remove-Variable StartupProfileJob -Scope Script}']='if(Get-Variable StartupProfileJob -Scope Script -ErrorAction SilentlyContinue){$script:StartupProfileTimer.Stop();$script:StartupProfileTimer.Dispose();Remove-Job $script:StartupProfileJob -Force}'
+    foreach($key in $rewrites.Keys){
+        if([regex]::Matches($Text,[regex]::Escape($key)).Count -ne 1){throw 'Unexpected startup injection bytes or multiplicity.'}
+        $Text=$Text.Replace($key,$rewrites[$key])
+    }
+    $Text
+}
 try{
     $fixtures=@{}
     foreach($family in @('Core','Home')){
@@ -58,7 +85,7 @@ try{
     $newCorePolicy=& $m {param($v,$floor) Get-CafeGitHubRuntimePolicy 'Core' $v $floor ('1'*40)} $coreNext $baseVersion
     $newCore=& $m {param($a,$b,$p,$v) Assert-CafeRuntimeInventory $a $b $p $v} $newCoreManifest $newCoreZip $newCorePolicy $coreNext
     $marker='# CAFE_RELEASE='+$coreNext
-    $newCoreText=[Text.Encoding]::UTF8.GetString($newCore['cafe.bat'])
+    $newCoreText=Undo-ExactStartupWorker ([Text.Encoding]::UTF8.GetString($newCore['cafe.bat']))
     if($newCore.Count -ne 1 -or $newCoreText.Replace($marker,('# CAFE_RELEASE='+$baseVersion)) -cne [IO.File]::ReadAllText($sourceBat)){
         throw 'A separate Core package version changed unrelated launcher bytes.'
     }
@@ -79,7 +106,7 @@ try{
     $built=& $m {param($a,$b,$p,$v) Assert-CafeRuntimeInventory $a $b $p $v} $manifest $zip $policy $next
     $candidateBat=[Text.Encoding]::UTF8.GetString($built['cafe.bat'])
     $sourceText=[IO.File]::ReadAllText($sourceBat)
-    $restored=$candidateBat.Replace('# CAFE_RELEASE='+$next,('# CAFE_RELEASE='+$fixtures.Home.Version))
+    $restored=(Undo-ExactStartupWorker $candidateBat).Replace('# CAFE_RELEASE='+$next,('# CAFE_RELEASE='+$fixtures.Home.Version))
     $begin='# CAFE_GITHUB_HOME_STARTER_SETTINGS_PAYLOAD'
     $end='# END_CAFE_GITHUB_HOME_STARTER_SETTINGS_PAYLOAD'
     $strip='(?ms)'+[regex]::Escape($begin)+'\r\n.*?^'+[regex]::Escape($end)+'\r\n'
@@ -94,7 +121,7 @@ try{
     if($candidateBat -cmatch '(?m)^function Open-CafeHomeStarterPilotControl\b'){throw 'Packaged the legacy Settings enrollment entry.'}
     $coreFixture=$fixtures.Core
     $coreFiles=& $m {param($a,$b,$p,$v) Assert-CafeRuntimeInventory $a $b $p $v} $coreFixture.Manifest $coreFixture.Package $coreFixture.Policy $coreFixture.Version
-    if([Text.Encoding]::UTF8.GetString($coreFiles['cafe.bat']) -cne $sourceText){throw 'Core build changed its source or gained Home-only Settings.'}
+    if((Undo-ExactStartupWorker ([Text.Encoding]::UTF8.GetString($coreFiles['cafe.bat']))) -cne $sourceText){throw 'Core build changed its source or gained Home-only Settings.'}
     & {
         $tokens=$null;$errs=$null
         $payload=$candidateBat.Substring([regex]::Match($candidateBat,'(?m)^# POWERSHELL_GUI\r?$').Index)
