@@ -1,6 +1,6 @@
 # Disposable exact-profile only. No production files, profile actions or proof shortcuts.
 function Measure-HostedCoreMatchedWindow([string]$Link,[string]$ExpectedBat,[string]$OwnerSid,[string]$Version,[int]$Trial,[switch]$RequireStages) {
-    if(($RequireStages -and ($Version -cne '2026.12.25.2' -or $Trial -notin 1,2,3)) -or (-not $RequireStages -and $Version -cnotin @('2026.12.24.8','2026.12.25.1')) -or $Trial -notin 1,2,3,4 -or
+    if(($RequireStages -and ($Version -cnotin @('2026.12.25.2','2026.12.25.3') -or $Trial -notin 1,2,3)) -or (-not $RequireStages -and $Version -cnotin @('2026.12.24.8','2026.12.25.1')) -or $Trial -notin 1,2,3,4 -or
        $Link -notmatch '\\CafeCoreTest[a-f0-9]{8}\\Desktop\\Cafe\.lnk\z' -or
        $ExpectedBat -notmatch ('\\CafeCoreTest[a-f0-9]{8}\\AppData\\Local\\CafeLauncher\\GitHubRuntimeIntake\\Core\\cafe-core-runtime-'+[regex]::Escape($Version)+'\\cafe\.bat\z')){throw 'Wrong disposable matched startup route'}
     $my=[Security.Principal.WindowsIdentity]::GetCurrent()

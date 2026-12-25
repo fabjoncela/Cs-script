@@ -1,7 +1,7 @@
 import json
 import unittest
 from unittest.mock import patch
-from cafe_core_independent_pilot import BASE_PINS, BASE_SOURCE, BASE_VERSION, decode_receipt, prepare_review
+from cafe_core_independent_pilot import BASE_PINS, BASE_SOURCE, BASE_VERSION, COMPARISON_BASELINE, COMPARISON_VERSION, COMPARISON_SOURCE, decode_receipt, prepare_review
 
 SOURCE="2073358624a6a95c0b1f8de0da93d0ad3519f7ec"
 VERSION="2026.12.25.1"
@@ -30,6 +30,19 @@ class ReviewTests(unittest.TestCase):
             self.assertEqual(prepare_review(Fake(),version,source,RUN,r,True),INFO)
             with self.assertRaises(ValueError): prepare_review(Fake(),version,source,RUN,r,False)
             with self.assertRaises(ValueError): prepare_review(Fake(),VERSION,SOURCE,RUN,R,True)
+    def test_same_host_comparison_is_exact_and_separate(self):
+        candidate={**R,"tag":"cafe-github-core-v"+COMPARISON_VERSION,"source":COMPARISON_SOURCE}
+        with patch("cafe_core_independent_pilot.prepare",return_value=INFO):
+            self.assertEqual(prepare_review(Fake(),COMPARISON_VERSION,COMPARISON_SOURCE,RUN,candidate,True,True),INFO)
+            for flags in ((True,False),(False,True)):
+                with self.assertRaises(ValueError):
+                    prepare_review(Fake(),COMPARISON_VERSION,COMPARISON_SOURCE,RUN,candidate,*flags)
+            with self.assertRaises(ValueError):
+                prepare_review(Fake(),"2026.12.25.2",COMPARISON_BASELINE["source"],RUN,{**R,"tag":COMPARISON_BASELINE["tag"],"source":COMPARISON_BASELINE["source"]},True,True)
+        self.assertEqual(decode_receipt(json.dumps(COMPARISON_BASELINE)),COMPARISON_BASELINE)
+        self.assertEqual(COMPARISON_BASELINE["runId"],51791598700)
+        self.assertEqual(COMPARISON_BASELINE["artifactId"],17850413052)
+        self.assertEqual(COMPARISON_BASELINE["setupArtifactId"],17851445312)
     def test_independent_baseline_and_candidate(self):
         with patch("cafe_core_independent_pilot.prepare",return_value=INFO):
             self.assertEqual(prepare_review(Fake(),VERSION,SOURCE,RUN,R),INFO)
