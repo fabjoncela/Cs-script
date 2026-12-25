@@ -173,3 +173,79 @@ rejects repository/index/object/config redirection environment variables,
 checks the exact Git root, and recomputes each held ordinary blob SHA-1
 using the canonical Git object header and bytes before embedding it. Neither
 a replace ref nor a hidden worktree change can substitute reviewed source.
+
+## Post-commit persistent acceptance (source review only)
+
+The first-switch transaction currently returns SwitchStagedForNextSignIn and
+commits a protected active boot receipt. Its existing legacy-restart cleanup
+correctly REFUSES to remove an active receipt, so the initial held no-job
+probe alone cannot prove later persistent startup or authorize post-commit
+rollback. `CafeManagedHomeFirstPersistentAcceptance.psm1` introduces a
+separate, private first-persistent journal under a distinct exclusive
+coordinator lease. It is bound by CurrentUser DPAPI to the exact owner,
+session, pair, controller, agent/legacy-agent hashes, candidate version/source,
+managed/legacy route identities and committed boot/route journal hashes.
+
+Each native action receives a durable claim before submission. A scheduler
+request is not success: native observations must bind a fresh after-request
+ready, online, non-paused/non-busy persistent agent to the expected held
+runtime, exact task/pair, controller and parent process identity and verified
+official Desktop shortcut. A pre-existing/stale or mismatched process never
+qualifies. Failure does not permit process killing or blind retry. Recovery
+can claim a single exact legacy-route restore only after the bounded managed
+startup interval, with fresh native proof that both workers are absent,
+idle safety, unchanged authenticated pairing/route and exact committed receipt.
+The old route must then be observed, submitted once, and independently
+prove fresh exact legacy health; only then may a future authenticated native
+adapter archive the original exact committed boot and route journal bytes in
+retained recovery records. Final restoration requires both archives and the
+proven live legacy route. Interrupted claims remain for explicit review and
+are never replayed.
+
+The fixture uses real Windows DPAPI and an exclusive scratch lease with
+mock native adapter results. It does not register or start a task or modify
+an enrolled account. No functions are exported and no production entrypoint
+uses it. For production acceptance, compose the existing genuine
+`hosted-home-route` InteractiveToken account/task test with
+`hosted-home-tls` no-job HTTPS/DPAPI harness, independently approved immutable
+Home setup/runtime/controller proofs and real native adapter observations.
+The native post-commit rollback/receipt retention adapter and protected
+production delivery authority are still required; this journal does not
+supply those permissions or a claim of a real successful switch.
+
+The ordinary journal initializer cannot create its own authority. The future
+trusted first-switch commit must independently bind a single random acceptance
+nonce into its authenticated committed-boot receipt and create its dedicated
+one-time anchor. The source-only journal requires that preexisting, DPAPI-bound
+anchor for the exact committed boot and independently increments its sequence
+and exact ciphertext digest after every journal transition. Missing initialized
+journal/anchor, stale authenticated journal or anchor snapshots, and any crash
+between the two compare-and-set writes fail closed without replay. Tests
+exercise those interrupted/replayed individual records. A same-account
+rollback of both protected records together is not detectable by DPAPI alone;
+the eventual genuine native commit/recovery path must retain the separate
+trusted committed-boot one-time authority and not recreate it, and must not
+treat a restored pair of files as permission to replay.
+
+Each observation, durable claim, final exact recheck and bounded native
+submission holds the existing shared Cafe activity fence. Future native
+adapters must accept that existing fence and exact expected identity for the
+route/process operation, not reacquire it or use an untrusted callback.
+An owner/pair/route/idle/absence change between claim and action retains the
+claim and refuses submission. A completed native receipt-retirement callback
+must be followed by a fresh native clock and new legacy health observation;
+expired health remains uncertain and unrepeatable. Tests cover changed pair
+after claim and expired health after retirement.
+
+The source-only coordinator samples its trusted native UTC clock only after
+taking the activity fence and again after every observation, never confirms
+from an old pre-fence timestamp, and uses that held fresh clock for the
+restore deadline. Native observations/submissions have bounded completion
+and reject late or backward timestamps. A scheduler request must report the
+actual native submission UTC tick within the observed before/after interval;
+the protected state distinguishes claimed, armed and submitted. No persistent
+health can be confirmed without the actual request receipt. A slow/unknown
+submission stays armed and can never be resent; bounded recovery still
+requires fresh exact absence and the protected marker. The fixture advances
+the clock inside both health observers and inside request/retirement callbacks
+to prove that stale evidence and delayed receipts are refused.
