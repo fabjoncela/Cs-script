@@ -2011,20 +2011,20 @@ function Invoke-CafeManagedStarterRetirementSettings($Boot,$Parent,[ValidateSet(
            ($Boot.PSObject.Properties['ControllerReview'] -and $Boot.ControllerReview) -or
            $env:CAFE_LAUNCHER_TEST_MODE -ceq '1'){return 'NotAuthorized'}
         if(-not (Test-CafeHomeHandoffOwner $Boot.Record.owner)){return 'NotAuthorized'}
-        $home=[IO.Path]::GetDirectoryName($Boot.HandoffLock.Name)
-        $root=Join-Path $home 'HomeStarter'
-        $remote=Join-Path ([IO.Path]::GetDirectoryName($home)) 'HomeRemote'
+        $managedHomePath=[IO.Path]::GetDirectoryName($Boot.HandoffLock.Name)
+        $root=Join-Path $managedHomePath 'HomeStarter'
+        $remote=Join-Path ([IO.Path]::GetDirectoryName($managedHomePath)) 'HomeRemote'
         $core=$script:Core;$runtime=$script:GitHubRuntime
         $state=Import-Module (Join-Path $PSScriptRoot 'CafeManagedGitHubStarterReviewState.psm1') -PassThru -DisableNameChecking
         $taskAdapter=Import-Module (Join-Path $PSScriptRoot 'CafeManagedGitHubStarterSignInTask.psm1') -PassThru -DisableNameChecking
         $deletion=Import-Module (Join-Path $PSScriptRoot 'CafeManagedHomeDesktopShortcutRoute.psm1') -PassThru -DisableNameChecking
         & $deletion {Initialize-CafeDesktopNativeApi}
-        $activity=Enter-CafeManagedActivityFence -Root $home
+        $activity=Enter-CafeManagedActivityFence -Root $managedHomePath
         if(-not $activity){return 'DeferredBusy'}
         $fencePath=Join-Path $root 'starter-update.lock'
         $pairPath=Join-Path $remote 'Device.json'
         $receiptPath=Join-Path $root 'starter-enrollment.v1'
-        $controllerPath=Join-Path $home 'entry\CafeManagedUpdateHost.exe'
+        $controllerPath=Join-Path $managedHomePath 'entry\CafeManagedUpdateHost.exe'
         if(-not [IO.Directory]::Exists($root)){
             & $core {param($p) Assert-CafeManagedPath $p} $pairPath
             $pair=[IO.FileStream]::new($pairPath,'Open','Read','Read')
