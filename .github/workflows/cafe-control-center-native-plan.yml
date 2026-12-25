@@ -26,3 +26,7 @@ jobs:
       - name: Compile disarmed native host and refuse missing proof and activation routes
         shell: powershell
         run: ./launcher/control-center/native/Test-DisarmedHostSource.ps1
+
+      - name: Validate separate manual hosted fixed-host proof fixture source
+        shell: powershell
+        run: ./launcher/control-center/native/Test-FixedOwnerReviewHostHostedSource.ps1

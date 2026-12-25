@@ -7,10 +7,25 @@ param(
     [Parameter(Mandatory)][string]$Home19Artifact,
     [Parameter(Mandatory)][string]$Independent20Artifact,
     [Parameter(Mandatory)][string]$VerifierPath,
-    [Parameter(Mandatory)][string]$TrustedRootPath
+    [Parameter(Mandatory)][string]$TrustedRootPath,
+    [switch]$HostedResult,
+    [string]$ExpectedOwnerSid
 )
 Set-StrictMode -Version Latest
 $ErrorActionPreference='Stop'
+if($HostedResult){
+    if($ExpectedOwnerSid -cnotmatch '\AS-1-5-21-[0-9]+-[0-9]+-[0-9]+-[0-9]+\z' -or $env:GH_TOKEN -or $env:GITHUB_TOKEN){throw 'Unexpected hosted fixture child inputs.'}
+    $actor=[Security.Principal.WindowsIdentity]::GetCurrent()
+    try{
+        $principal=[Security.Principal.WindowsPrincipal]::new($actor)
+        if(-not $actor.IsAuthenticated -or $actor.IsSystem -or $actor.User.Value -cne $ExpectedOwnerSid -or
+           $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)){throw 'Exact hosted standard-user fixture account required.'}
+        $profile=[Environment]::GetFolderPath([Environment+SpecialFolder]::UserProfile)
+        $local=[Environment]::GetFolderPath([Environment+SpecialFolder]::LocalApplicationData)
+        if([IO.Path]::GetFullPath($profile) -ine $profile -or -not $local.StartsWith($profile+'\',[StringComparison]::OrdinalIgnoreCase) -or
+           [IO.Path]::GetFileName($profile) -cnotmatch '\ACafeCCFixed[0-9a-f]{8}\z'){throw 'Exact isolated native fixture profile required.'}
+    }finally{$actor.Dispose()}
+}elseif($ExpectedOwnerSid){throw 'Hosted owner SID requires hosted fixture result mode.'}
 $repo=[IO.Path]::GetFullPath((Join-Path $PSScriptRoot '../../..'))
 $held=[Collections.Generic.List[IO.FileStream]]::new()
 function Hold-Exact([string]$Path,[long]$Length,[string]$Hash){
@@ -87,7 +102,21 @@ try{
     $null=& $out '--activate'
     if($LASTEXITCODE -ne 64){throw 'Unexpected native activation route.'}
     if((& $out '--fixture-journal-only') -cne 'DisposableJournalCommitAndRecoveryVerifiedNotActivated' -or $LASTEXITCODE -ne 0){throw 'Actual disposable journal fixture failed.'}
-    'PASS: actual exact original Home and independent proof reverified, fixed native bundle host closed and disarmed.'
+    if($HostedResult){
+        [pscustomobject][ordered]@{
+            Status='FixedNativeHostDisposableProofJournalVerified'
+            HostedStandardUserVerified=$true
+            Home19ProofSha256=$prior
+            Independent20ProofSha256=$next
+            Controller20ProofSha256='ba2692c3a5adfa59a74988b7bc21dd4e8aca9850d09d09373288169223feb6dc'
+            FixedBundleVerified=$true
+            DisarmedHostVerified=$true
+            DisposableJournalRecoveryVerified=$true
+            ActualPairedAcceptance=$false
+            ActualOwnerConsent=$false
+            ProductionActivation=$false
+        }|ConvertTo-Json -Compress
+    }else{'PASS: actual exact original Home and independent proof reverified, fixed native bundle host closed and disarmed.'}
 }finally{
     foreach($h in $held){$h.Dispose()}
     if([IO.File]::Exists($out)){[IO.File]::Delete($out)}
