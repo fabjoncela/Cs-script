@@ -8,8 +8,8 @@ $source=Join-Path $PSScriptRoot 'Repair-Managed-Cafe24_8.ps1'
 $err=$null;$ast=[Management.Automation.Language.Parser]::ParseFile($source,[ref]$null,[ref]$err)
 Check (-not $err.Count) 'Repair handoff syntax failed.'
 # Parse definitions only, never execute the top-level attended repair in a fixture.
-$definitions=$ast.FindAll({param($a)$a -is [Management.Automation.Language.FunctionDefinitionAst] -and $a.Name -in @('Get-RepairCoordinates','Get-RepairModulePins')},$false)
-Check ($definitions.Count -eq 2) 'Expected closed repair catalog.'
+$definitions=$ast.FindAll({param($a)$a -is [Management.Automation.Language.FunctionDefinitionAst] -and $a.Name -in @('Get-RepairCoordinates','Get-RepairModulePins','Get-RepairWindowsModulePins','Convert-RepairPinnedWindowsModule')},$false)
+Check ($definitions.Count -eq 4) 'Expected closed repair catalog and exact conversion.'
 foreach($d in $definitions){. ([scriptblock]::Create($d.Extent.Text))}
 $old5=Get-RepairCoordinates '2026.12.24.5';$old6=Get-RepairCoordinates '2026.12.24.6';$new=Get-RepairCoordinates '2026.12.24.8'
 Check ($old5.Source -cne $old6.Source -and $new.Source -ceq '8a22583c9fc90ba2295300de1d1a23c18636175c') 'Wrong approved versions.'
@@ -21,8 +21,24 @@ Check ($text.IndexOf('if($choice -ne [Windows.Forms.DialogResult]::Yes){return}'
 Check ($text.Contains('ExplicitConsent=$true;Confirm=$false')  -and $text.Contains(".Status -ne 'Valid'")) 'Explicit consent or trust changed.'
 Check ($text.Contains('EnrollmentVersion=$old.Version;EnrollmentSourceSha=$old.Source;MinimumVersion=') -and $text.Contains('ExistingEntryNotVerified') -and $text.Contains('DeferredBusy')) 'Missing exact original enrollment or refusal status.'
 Check ($text -notmatch 'ExecutionPolicy|runas|Start-Process|Start-Service|Remove-Item|Invoke-Expression|Invoke-WebRequest') 'Unexpected alternate execution or mutation.'
-Check ((Get-RepairModulePins).Count -eq 7) 'Operator closure file set changed.'
+Check ((Get-RepairModulePins).Count -eq 7 -and (Get-RepairWindowsModulePins).Count -eq 7 -and -not @(Compare-Object ((Get-RepairModulePins).Keys|Sort-Object) ((Get-RepairWindowsModulePins).Keys|Sort-Object)).Count) 'Operator closure file set changed.'
+$rejected=$false;try{$null=Convert-RepairPinnedWindowsModule ([byte[]]@(65,10)) 'launcher/managed/CafeManagedCoreEntryMaintenance.psm1'}catch{$rejected=$true};Check $rejected 'Unknown raw bytes accepted.'
+$rejected=$false;try{$null=Convert-RepairPinnedWindowsModule ([byte[]]@(65,10)) 'unknown.psm1'}catch{$rejected=$true};Check $rejected 'Unknown module accepted.'
+function Get-ExactMarkerPattern([string]$Text){
+    $errors=$null;$a=[Management.Automation.Language.Parser]::ParseInput($Text,[ref]$null,[ref]$errors)
+    if($errors.Count){throw 'Operator parse failed.'}
+    $rows=@($a.FindAll({param($n)$n -is [Management.Automation.Language.StringConstantExpressionAst] -and $n.Value.StartsWith('(?m)^') -and $n.Value.Contains('CAFE_CORE_ENTRY_MAINTENANCE_V1')},$true))
+    if($rows.Count -ne 1){throw 'Expected exact marker regex.'};return $rows[0].Value
+}
+$markerSource=[IO.File]::ReadAllText((Join-Path $PSScriptRoot 'CafeManagedCoreEntryMaintenance.psm1')).Replace("`r`n","`n")
+$lfPattern=Get-ExactMarkerPattern $markerSource;$crlfPattern=Get-ExactMarkerPattern ($markerSource.Replace("`n","`r`n"))
+Check ($lfPattern -ceq $crlfPattern) 'Current operator marker pattern changes with source line endings.'
+foreach($p in @($lfPattern,$crlfPattern)){
+    foreach($eol in @("`n","`r`n")){Check (("before"+$eol+'        # CAFE_CORE_ENTRY_MAINTENANCE_V1'+$eol+'after') -cmatch $p) 'Exact marker should verify for both line endings.'}
+    foreach($bad in @('prefix # CAFE_CORE_ENTRY_MAINTENANCE_V1','# CAFE_CORE_ENTRY_MAINTENANCE_V1_unapproved','# cafe_core_entry_maintenance_v1')){Check ($bad -cnotmatch $p) 'Unapproved marker accepted.'}
+}
 'PASS: fixed .5/.6 original coordinates, unpublished/unknown rejection, exact pins, one default-No consent, no execution prior to proof.'
+'PASS: fixed marker pattern accepts exact CRLF and LF lines, rejects prefix/suffix/case impostors, and is source-line-ending invariant.'
 $build=Join-Path ([IO.Path]::GetTempPath()) ('CafeRepairBuild-'+[guid]::NewGuid().ToString('N'))
 $null=[IO.Directory]::CreateDirectory($build)
 try{
@@ -57,12 +73,23 @@ $m=$null
 try{
     $current=Join-Path $ExactReviewRoot 'Cafe-Core24.8-IndependentReview-2026.12.24'
     $pins=Get-RepairModulePins
+    $probe=Join-Path $ExactReviewRoot 'Cafe-CoreRepair24.8-CompanionReview/raw-download-probe'
+    $oldRawOperator=$null;$oldWindowsOperator=$null
     foreach($n in $pins.Keys){
         $from=Join-Path (Join-Path $current 'source') $n;$to=Join-Path $operator $n
         $null=[IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($to))
-        [IO.File]::WriteAllText($to,[IO.File]::ReadAllText($from).Replace("`r`n","`n"),$utf)
-        Check ((Get-FileHash -LiteralPath $to).Hash.ToLowerInvariant() -ceq $pins[$n]) 'Exact operator source bytes differ.'
+        $downloaded=Join-Path $probe $n
+        $raw=if([IO.File]::Exists($downloaded)){[IO.File]::ReadAllBytes($downloaded)}else{$utf.GetBytes([IO.File]::ReadAllText($from).Replace("`r`n","`n"))}
+        $bytes=Convert-RepairPinnedWindowsModule $raw $n
+        [IO.File]::WriteAllBytes($to,$bytes)
+        Check ((Get-FileHash -LiteralPath $to).Hash.ToLowerInvariant() -ceq (Get-RepairWindowsModulePins)[$n] -and (Get-FileHash -LiteralPath $from).Hash -ceq (Get-FileHash -LiteralPath $to).Hash) 'Exact previously tested Windows operator bytes differ.'
+        if($n -ceq 'launcher/managed/CafeManagedCoreEntryMaintenance.psm1'){$oldRawOperator=$utf.GetString($raw);$oldWindowsOperator=$utf.GetString($bytes)}
     }
+    Add-Type -AssemblyName System.IO.Compression.FileSystem
+    $archive=[IO.Compression.ZipFile]::OpenRead((Join-Path $current 'PublicSetup/cafe-core-setup.zip'))
+    try{$reader=[IO.StreamReader]::new($archive.GetEntry('launcher/managed/CafeManagedGitHubCoreFirstInstall.psm1').Open());try{$candidate=$reader.ReadToEnd()}finally{$reader.Dispose()}}finally{$archive.Dispose()}
+    Check ($candidate -cnotmatch (Get-ExactMarkerPattern $oldRawOperator) -and $candidate -cmatch (Get-ExactMarkerPattern $oldWindowsOperator) -and $candidate -cmatch $lfPattern -and $candidate -cmatch $crlfPattern) 'Expected original raw refusal and exact Windows/fixed marker acceptance not reproduced.'
+    'PASS: genuine .24.8 raw LF marker refusal reproduced; independently exact Windows bytes and new explicit pattern accept actual .24.8 CRLF setup marker.'
     $m=Import-Module (Join-Path $operator 'launcher/managed/CafeManagedCoreEntryMaintenance.psm1') -Force -PassThru -DisableNameChecking
     $gh=Join-Path $current 'trust/gh.exe';$tr=Join-Path $current 'trust/trusted-root.jsonl'
     $trust=@{VerifierPath=$gh;TrustedRootPath=$tr;IndependentVerifierSha256='0f91a3524706cd8dd4842ba269d972952683e5380dbf73c86330195e7a6e8cab';IndependentRootSha256='5c2561eca7f9788cc64936d823f42674c793ffabd41a345ef78dfad111881940'}

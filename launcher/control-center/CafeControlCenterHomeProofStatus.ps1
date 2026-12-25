@@ -13,34 +13,49 @@ function Get-CafeHomeHeldComponentStatus($Boot){
         $root=[IO.Path]::GetDirectoryName($Boot.HandoffLock.Name)
         $local=[Environment]::GetFolderPath([Environment+SpecialFolder]::LocalApplicationData)
         if($root -ine (Join-Path $local 'CafeLauncher\Managed') -or $Boot.HandoffLock -isnot [IO.FileStream] -or -not $Boot.HandoffLock.CanWrite){return 'HomeStatusUnavailable'}
+        if($Boot.HandoffLock.Name -ine (Join-Path $root 'github-home-handoff.lock') -or -not $Boot.Record -or -not (Test-CafeHomeHandoffOwner $Boot.Record.owner)){return 'HomeStatusUnavailable'}
+        $ctx=Get-CafeHomeSignInJournalContext
+        $record=Read-CafeGitHubHomeBootReceipt $ctx $Boot.Record.owner $Boot.Record.controller
+        if((ConvertTo-Json $record -Compress) -cne (ConvertTo-Json $Boot.Record -Compress)){return 'HomeStatusUnavailable'}
         $homeRemote=Join-Path ([IO.Path]::GetDirectoryName($root)) 'HomeRemote'
+        $pairPath=Join-Path $homeRemote 'Device.json'
+        & $script:Core {param($p) Assert-CafeManagedPath $p} $pairPath
+        $pair=[IO.FileStream]::new($pairPath,'Open','Read','Read')
+        $paired=Get-CafeGitHubHomeDesktopPair $ctx
+        if((Get-CafeControllerPairDigest $ctx) -cne $paired.PairTag){return 'HomeStatusUnavailable'}
+        function Complete-HeldStatus($Agent,$Starter){
+            $fresh=Read-CafeGitHubHomeBootReceipt $ctx $record.owner $record.controller
+            if(-not (& $Boot.StillOwnsRoute) -or (ConvertTo-Json $record -Compress) -cne (ConvertTo-Json $fresh -Compress) -or
+               (Get-CafeControllerPairDigest $ctx) -cne $paired.PairTag){return 'HomeStatusUnavailable'}
+            return [pscustomobject]@{Status='HomeComponentsObserved';Runtime=$Agent;Starter=$Starter}
+        }
         $expected=Join-Path $local ('CafeLauncher\GitHubRuntimeIntake\Home\cafe-home-runtime-'+$held.Version)
         $tray=Read-CafeVerifiedGitHubHomeTray $held $expected
         if($tray -is [string] -or $tray.Status -cne 'VerifiedPersistentTray'){return 'HomeStatusUnavailable'}
-        $agent=[pscustomobject]@{Status='HomeRuntimeHeldVerified';Version=$held.Version;AgentDigest=$tray.AgentSha256;LauncherDigest=$held.LauncherSha256}
+        $agent=[pscustomobject]@{Status='HomeRuntimeHeldVerified';Version=$held.Version;AgentDigest=$tray.AgentSha256;LauncherDigest=$held.LauncherSha256;ControllerDigest=$record.controller}
         $starter=[pscustomobject]@{Status='StarterProofUnavailable';Version='';Digest='';Receiver='NotConfirmed'}
         $starterRoot=Join-Path $root 'HomeStarter'
-        $lockPath=Join-Path $starterRoot 'starter-update.lock';$pairPath=Join-Path $homeRemote 'Device.json';$approved=Join-Path $starterRoot 'starter-enrollment.v1'
-        if(-not [IO.File]::Exists($approved)){return [pscustomobject]@{Status='HomeComponentsObserved';Runtime=$agent;Starter=$starter}}
+        $lockPath=Join-Path $starterRoot 'starter-update.lock';$approved=Join-Path $starterRoot 'starter-enrollment.v1'
+        if(-not [IO.File]::Exists($approved)){return (Complete-HeldStatus $agent $starter)}
         $stateModule=Import-Module (Join-Path $PSScriptRoot 'CafeManagedGitHubStarterReviewState.psm1') -PassThru -DisableNameChecking
         $core=$script:Core
         if(& $stateModule {param($r,$h) Test-CafeStarterLocalOff $r $h} $starterRoot $homeRemote){
             $starter.Status='StarterOffOrLegacyBlocked'
-            return [pscustomobject]@{Status='HomeComponentsObserved';Runtime=$agent;Starter=$starter}
+            return (Complete-HeldStatus $agent $starter)
         }
         try{
             & $core {param($l,$p,$a) Assert-CafeManagedPath $l;Assert-CafeManagedPath $p;Assert-CafeManagedPath $a} $lockPath $pairPath $approved
             # Existing lock only. This read must never create component state.
             $fence=[IO.FileStream]::new($lockPath,'Open','ReadWrite','None')
-            $pair=[IO.FileStream]::new($pairPath,'Open','Read','Read');$receipt=[IO.FileStream]::new($approved,'Open','Read','Read')
+            $receipt=[IO.FileStream]::new($approved,'Open','Read','Read')
             $en=& $stateModule {param($b,$f,$p,$r) Open-CafeStarterUpdateEnrollment $b $f $p $r} $Boot $fence $pair $receipt
-            if(-not $en){return [pscustomobject]@{Status='HomeComponentsObserved';Runtime=$agent;Starter=$starter}}
+            if(-not $en){return (Complete-HeldStatus $agent $starter)}
             $selection=& $stateModule {param($e) & $script:HomeUpdate {param($c) Invoke-UpdateTransition $c Read '' '' ''} $e.State} $en
-            if($selection.Pending){$starter.Status='StarterRecoveryRequired';return [pscustomobject]@{Status='HomeComponentsObserved';Runtime=$agent;Starter=$starter}}
+            if($selection.Pending){$starter.Status='StarterRecoveryRequired';return (Complete-HeldStatus $agent $starter)}
             $slot=& $script:GitHubRuntime {param($r,$v,$b,$s) Open-CafeCommittedStarterRuntimeSlot $r $v '2026.12.23.1' $b $s} $starterRoot $selection.Active $Boot.Record $selection.Source
             if(-not $slot -or $slot.Version -cne $selection.Active -or $slot.SourceSha -cne $selection.Source -or
                -not (& $stateModule {param($s,$r) Test-CafeHeldStarterSlot $s $r} $slot $starterRoot) -or
-               ($slot.Version -ceq $en.Receipt.version -and $slot.ExeSha -cne $en.Receipt.seedSha)){return [pscustomobject]@{Status='HomeComponentsObserved';Runtime=$agent;Starter=$starter}}
+               ($slot.Version -ceq $en.Receipt.version -and $slot.ExeSha -cne $en.Receipt.seedSha)){return (Complete-HeldStatus $agent $starter)}
             if(-not (& $Boot.StillOwnsRoute) -or (& $stateModule {param($r,$h) Test-CafeStarterLocalOff $r $h} $starterRoot $homeRemote)){return 'HomeStatusUnavailable'}
             $starter.Status='StarterRuntimeHeldVerified';$starter.Version=$slot.Version;$starter.Digest=$slot.ExeSha
             # Use existing same-logon/boot/native-process/digest heartbeat verifier.
@@ -53,7 +68,10 @@ function Get-CafeHomeHeldComponentStatus($Boot){
             }
         }catch{$starter.Receiver='NotConfirmed'}
         if(-not (& $Boot.StillOwnsRoute)){return 'HomeStatusUnavailable'}
-        return [pscustomobject]@{Status='HomeComponentsObserved';Runtime=$agent;Starter=$starter}
+        if($starter.Status -ceq 'StarterRuntimeHeldVerified' -and (& $stateModule {param($r,$h) Test-CafeStarterLocalOff $r $h} $starterRoot $homeRemote)){
+            $starter=[pscustomobject]@{Status='StarterOffOrLegacyBlocked';Version='';Digest='';Receiver='NotConfirmed'}
+        }
+        return (Complete-HeldStatus $agent $starter)
     }catch{return 'HomeStatusUnavailable'}
     finally{if($slot){$slot.Dispose()};foreach($h in @($receipt,$pair,$fence)){if($h){$h.Dispose()}}}
 }
@@ -118,4 +136,26 @@ function Get-CafeHomeControllerReadOnlyStatus([string]$Owner,[string]$Controller
         return [pscustomobject]@{Status='HomeRuntimeVerified';Version=$slot.Version;AgentDigest=$tray.AgentSha256;LauncherDigest=$slot.LauncherSha256;ControllerDigest=$Controller}
     }catch{return 'HomeStatusUnavailable'}
     finally{if($slot){$slot.Dispose()};foreach($h in @($pairFile,$activity)){if($h){$h.Dispose()}}}
+}
+
+
+# The only interprocess read-only receipt. No owner, origin, route, pairing,
+# path, raw exception, process id, credential, or controller semantic version.
+function ConvertTo-CafeHomeControllerStatusReceipt($Result,[string]$ExpectedController){
+    $closed=@('HomeStatusUnavailable','HomeRecoveryRequired','HomeRouteChanged','HomeStateChanged')
+    $safe=[ordered]@{schema=1;status='HomeStatusUnavailable'}
+    if($Result -is [string] -and $Result -cin $closed){$safe.status=$Result}
+    elseif($Result -is [pscustomobject]){
+        $keys=@($Result.PSObject.Properties.Name|Sort-Object)
+        if(($keys -join ',') -ceq 'AgentDigest,ControllerDigest,LauncherDigest,Status,Version' -and
+           $Result.Status -ceq 'HomeRuntimeVerified' -and $Result.Version -is [string] -and
+           $Result.Version -cmatch '\A[0-9]{4}\.[0-9]{2}\.[0-9]{2}\.[1-9][0-9]{0,8}\z' -and
+           $ExpectedController -cmatch '\A[a-f0-9]{64}\z' -and $Result.ControllerDigest -ceq $ExpectedController -and
+           $Result.AgentDigest -is [string] -and $Result.AgentDigest -cmatch '\A[a-f0-9]{64}\z' -and
+           $Result.LauncherDigest -is [string] -and $Result.LauncherDigest -cmatch '\A[a-f0-9]{64}\z'){
+            $safe.status='HomeRuntimeVerified';$safe.version=$Result.Version;$safe.agentDigest=$Result.AgentDigest
+            $safe.launcherDigest=$Result.LauncherDigest;$safe.controllerDigest=$ExpectedController
+        }
+    }
+    return (ConvertTo-Json -InputObject $safe -Compress)
 }

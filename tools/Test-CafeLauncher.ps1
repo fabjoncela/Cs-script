@@ -369,7 +369,7 @@ if($webGraphicsDispatchAt -lt 0 -or $graphicsLoader[0].Extent.StartOffset -ge $w
     throw 'The verified graphics helper must be defined before the top-level web action dispatch can invoke it.'
 }
 $graphicsLoaderBody=$graphicsLoader[0].Extent.Text
-$cacheValidationAt=$graphicsLoaderBody.IndexOf('Get-GitBlobSha -Bytes ([IO.File]::ReadAllBytes($cache))',[StringComparison]::Ordinal)
+$cacheValidationAt=$graphicsLoaderBody.IndexOf('$bytes=& $read $cache',[StringComparison]::Ordinal)
 $networkFetchAt=$graphicsLoaderBody.IndexOf('Invoke-WebRequest -Uri $source',[StringComparison]::Ordinal)
 if($cacheValidationAt -lt 0 -or $networkFetchAt -le $cacheValidationAt){throw 'A valid cached graphics module must be reused before any network fetch.'}
 $webGraphics=@($psAst.FindAll({param($node) $node -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -eq 'Invoke-CafeWebApplyGraphics'},$true))

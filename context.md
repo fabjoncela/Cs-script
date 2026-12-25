@@ -3,7 +3,7 @@
 This file gives Codex and maintainers the operational context needed to work safely in this repository. **Always follow the checked-out source tree.** The generated state block below reports the launcher release marker, not whether that code has shipped to `main`.
 
 <!-- BEGIN GENERATED LAUNCHER STATE -->
-- Launcher release: `2026.12.24.2`
+- Launcher release: `2026.12.24.4`
 - Generated from the unique `# CAFE_RELEASE` marker in `cafe.bat` by `tools/Update-Context.ps1`.
 <!-- END GENERATED LAUNCHER STATE -->
 
@@ -17,6 +17,8 @@ Start with [architecture and maintenance](docs/CAFE-MAINTENANCE.md) for ownershi
 | Regular setup, Desktop redirect or updates | [Core first enrollment](launcher/managed/CORE-FIRST-ENROLLMENT.md), [Core entry updater](launcher/managed/CORE-LAUNCH-UPDATE.md), [exact companion promotion](launcher/managed/CORE-ENROLLMENT-COMPANION-RELEASE.md). |
 | Home Agent, controller, Starter or dashboard | [Home Remote](#private-home-pc-remote-control), [runtime/controller pilot](#github-attested-managed-runtime-and-home-pilot), [Starter maintenance](#managed-home-starter-settings), [backend deployment](https://github.com/fabjoncela/cafelauncher-backend/blob/main/context.md#private-prodesk-home-remote-dashboard). |
 | Packaging, provenance, releases or CI | [GitHub runtime and setup](launcher/managed/GITHUB-RUNTIME-RELEASE-REVIEW.md), [exact Home promotion](launcher/managed/HOME-EXACT-PROMOTION.md), [verification](#verification), [generated component versions](README.md#latest-component-versions). |
+
+[Component compatibility](launcher/managed/COMPONENT-COMPATIBILITY-PLAN.md) describes the Home V1 update gate and the optional Home runtime-only review build. Home feature builds can retain a compatible installed controller and Control Center. The Home archive still binds Cafe to the exact Agent bytes.
 
 **Evidence:** Source, verified build, published artifact, deploy, disposable Windows pilot and paired-PC acceptance are separate. Check origin/main, immutable assets and fresh endpoint or PC evidence as appropriate. Portable, Core, Home runtime, Home controller, Starter and Web Runner all have independent versions.
 
@@ -783,3 +785,21 @@ it is not a released or installed .24.8 feature.
 - **Startup performance:** [Managed Home .18 read-only checkpoint](launcher/managed/HOME-18-STARTUP-CHECKPOINT.md) records current fresh Agent, previous native dispatch stage values and an optional first-paint/profile-freshness measurement plan. There is no measured actual .18 UI first-paint or wall-clock startup yet. Keep proof/security before dispatch, pending edits safe and future pure-read worker optimization separate from release/maintenance changes.
 
 All component families remain distinct. Public Web Runner is not changed by these source/test activities. Preserve ASCII Cafe spelling.
+
+## Managed graphics helper retention
+
+The verified Core/Home launcher pins the graphics helper Git blob and the
+immutable source commit containing that exact helper. Its per-user cache is
+digest-scoped (`graphics-module-<Git blob SHA>.ps1`); the old shared public Web
+Runner warmup cache can seed a scope only when its held bytes match the exact
+pin. A retained runtime never fetches its helper from mutable main. A cold
+scope uses the fixed immutable source, existing bounded HTTPS reader, exact
+pin, syntax validation and atomic replacement. At managed action execution
+the helper is read under a shared-read-only file lease and parsed from the
+exact verified bytes, rather than executing a later pathname selection.
+Current public Web Runner updater, legacy warmup path/literal and portable
+action dispatch are not changed. Old immutable releases cannot retroactively
+receive this correction; their old helper may still need the exact shared
+cache. Native historical/current isolated fixture covers parallel scopes and
+same-digest acquisition, offline rollback, owner mismatch, tamper refusal and
+exact immutable repair without sending real commands or network requests.

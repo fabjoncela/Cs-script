@@ -18,6 +18,10 @@ on:
         description: Publish the exact Home tag after paired pilot approval
         type: boolean
         default: false
+      home_runtime_only:
+        description: Build only the Home runtime and its proof (skip controller and Control Center)
+        type: boolean
+        default: false
 permissions:
   contents: read
 
@@ -126,11 +130,14 @@ jobs:
       - name: Build exact family and version from reviewed source
         id: build
         shell: powershell
+        env:
+          HOME_RUNTIME_ONLY: ${{ inputs.home_runtime_only }}
         run: |
           $ErrorActionPreference='Stop'
           if($env:GITHUB_REF -cnotmatch '\Arefs/tags/cafe-github-(core|home)-v(\d{4}\.\d{2}\.\d{2}\.[1-9]\d{0,8})\z'){throw 'Expected exact family and version tag.'}
           $family=$Matches[1]
           $version=$Matches[2]
+          if ($env:HOME_RUNTIME_ONLY -eq 'true' -and $family -cne 'home') {throw 'Home runtime-only is available only on Home tags.'}
           & git merge-base --is-ancestor $env:GITHUB_SHA refs/remotes/origin/main
           if($LASTEXITCODE -ne 0){throw 'Tagged source must be on reviewed main.'}
           $dir=Join-Path $env:RUNNER_TEMP 'CafeGitHubRuntime'
@@ -264,7 +271,7 @@ jobs:
           retention-days: 7
           if-no-files-found: error
       - name: Build the native Home controller from the same source
-        if: steps.build.outputs.stem == 'cafe-home-runtime'
+        if: steps.build.outputs.stem == 'cafe-home-runtime' && !inputs.home_runtime_only
         shell: powershell
         run: |
           $ErrorActionPreference='Stop'
@@ -274,13 +281,13 @@ jobs:
             throw 'Unexpected Home controller build.'
           }
       - name: Attest the exact Home controller separately from the runtime
-        if: steps.build.outputs.stem == 'cafe-home-runtime'
+        if: steps.build.outputs.stem == 'cafe-home-runtime' && !inputs.home_runtime_only
         id: home-controller-proof
         uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
         with:
           subject-path: ${{ runner.temp }}/CafeGitHubHomeController/CafeManagedUpdateHost.exe
       - name: Verify controller build proof
-        if: steps.build.outputs.stem == 'cafe-home-runtime'
+        if: steps.build.outputs.stem == 'cafe-home-runtime' && !inputs.home_runtime_only
         shell: powershell
         env:
           GH_TOKEN: ${{ github.token }}
@@ -294,7 +301,7 @@ jobs:
           & gh attestation verify $exe --bundle $proof --repo fabjoncela/Cs-script --signer-workflow 'fabjoncela/Cs-script/.github/workflows/cafe-managed-github-release.yml' --signer-digest $env:GITHUB_SHA --source-ref $env:GITHUB_REF --source-digest $env:GITHUB_SHA --cert-oidc-issuer 'https://token.actions.githubusercontent.com' --predicate-type 'https://slsa.dev/provenance/v1' --deny-self-hosted-runners --hostname github.com
           if($LASTEXITCODE){throw 'Windows Home controller attestation rejected.'}
       - name: Retain independently verified Home controller for pilot review
-        if: steps.build.outputs.stem == 'cafe-home-runtime'
+        if: steps.build.outputs.stem == 'cafe-home-runtime' && !inputs.home_runtime_only
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: cafe-github-home-controller-not-activated
@@ -302,6 +309,7 @@ jobs:
           retention-days: 7
           if-no-files-found: error
       - name: Build exact Control Center companion from reviewed source
+        if: ${{ !inputs.home_runtime_only }}
         shell: powershell
         run: |
           $ErrorActionPreference='Stop'
@@ -309,11 +317,13 @@ jobs:
           $candidate=& ./launcher/control-center/New-CafeControlCenterCandidate.ps1 -OutputDirectory $out
           if($candidate.Status -cne 'NeedsGitHubAttestation'){throw 'Unexpected Control Center candidate.'}
       - name: Attest exact Control Center companion
+        if: ${{ !inputs.home_runtime_only }}
         id: center-proof
         uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
         with:
           subject-path: ${{ runner.temp }}/CafeControlCenter/CafeControlCenter.ps1
       - name: Verify exact companion proof
+        if: ${{ !inputs.home_runtime_only }}
         shell: powershell
         env:
           GH_TOKEN: ${{ github.token }}
@@ -327,6 +337,7 @@ jobs:
           & gh attestation verify $asset --bundle $proof --repo 'fabjoncela/Cs-script' --signer-workflow 'fabjoncela/Cs-script/.github/workflows/cafe-managed-github-release.yml' --signer-digest $env:GITHUB_SHA --source-ref $env:GITHUB_REF --source-digest $env:GITHUB_SHA --cert-oidc-issuer 'https://token.actions.githubusercontent.com' --predicate-type 'https://slsa.dev/provenance/v1' --deny-self-hosted-runners --hostname github.com
           if($LASTEXITCODE){throw 'Control Center proof rejected.'}
       - name: Retain verified Control Center candidate separately
+        if: ${{ !inputs.home_runtime_only }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: cafe-control-center-review-not-installed

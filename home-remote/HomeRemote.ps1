@@ -3725,58 +3725,41 @@ if($Managed -and $Managed['GitHubStartupOnly'] -and $Managed.GitHubBoot -and
    $Managed.GitHubBoot.PSObject.Properties['StarterSetup'] -and $Managed.GitHubBoot.StarterSetup -is [scriptblock]){
     $form.ClientSize=New-Object Drawing.Size(540,775)
     $starterButton=New-Object Windows.Forms.Button
-    $starterButton.Text='Set up Home Starter'
+    $starterButton.Text='Enable Home Starter'
     $starterButton.SetBounds(15,678,203,32)
     $starterLabel=New-Object Windows.Forms.Label
     $starterLabel.AccessibleName='Home Starter setup status'
     $starterLabel.SetBounds(230,675,292,74)
-    $starterLabel.Text='Optional. Lets the private dashboard start the tray after a deliberate Quit.'
+    $starterLabel.Text='Optional. Start the Agent from your private dashboard after a deliberate Quit. Uses your existing pairing.'
     $form.Controls.AddRange(@($starterButton,$starterLabel))
     $starterButton.Add_Click({
         $starterButton.Enabled=$false
+        $starterLabel.Text='Checking for a verified published Starter release...'
+        $starterLabel.Refresh()
+        $form.UseWaitCursor=$true
         try{
             $outcome=& $Managed.GitHubBoot.StarterSetup $form
             $starterLabel.Text=switch -CaseSensitive ($outcome){
                 'Declined' {'Nothing changed.'}
                 'LegacyStarterSeparate' {'An older Starter is still present. Use the separate Home Starter removal controls; setup did not touch it.'}
                 'LegacyMigrationReviewUnavailable' {'The older Starter retirement proof could not be verified for this setup. Nothing was enabled; keep historical files and check the local Starter settings.'}
-                'VerifiedReleaseUnavailable' {'No compatible verified Starter release was found. Nothing was enabled.'}
+                'VerifiedReleaseUnavailable' {'A compatible published Starter could not be verified. Nothing was enabled. Try again when a verified release is available.'}
                 'PrivateServeProofRequired' {'The current pairing could not verify the private dashboard. Nothing was enabled.'}
                 'AlreadyExistsOrOff' {'Starter is already installed, turned off, or needs local recovery. Setup will not overwrite it.'}
                 'RegisteredStartRequested' {'Starter installed. Close Settings, quit the Agent normally, then Start Home Agent locally. After restart, wait for Quit and allow Start agent.'}
                 'RegisteredStartNotVerified' {'Starter installed; listener not confirmed. Restart the Agent normally using local Start Home Agent, then check status. Do not run setup again.'}
-                'UnusedRegistrationRetired' {'Unused registration cleared. Choose Set up Home Starter again to continue.'}
+                'UnusedRegistrationRetired' {'Unused registration cleared. Choose Enable Home Starter again to continue.'}
                 'EnrollmentUnknownReviewRequired' {'Setup could not confirm private dashboard registration. It will not retry automatically.'}
                 'LiveReceiverNotVerified' {'The trial did not check in. Starter remains off; existing Home controls were not changed.'}
-                'DeferredBusy' {'Setup is waiting for an idle desktop. No startup task was changed.'}
+                'DeferredBusy' {'Wait until the current action finishes and close CS2. No startup task was changed.'}
+                'NotAuthorized' {'Setup could not verify the local Home Agent and pairing. Keep your current pairing; nothing was enabled.'}
+                'StartupDisabled' {'Enable the Home Agent startup option first, then try again.'}
                 default {'Setup could not finish. Your Home Agent and pairing were not changed.'}
             }
         }catch{$starterLabel.Text='Setup could not finish. Your Home Agent and pairing were not changed.'}
-        finally{$starterButton.Enabled=$true}
+        finally{$form.UseWaitCursor=$false;$starterButton.Enabled=$true}
     })
-    if($Managed.GitHubBoot.PSObject.Properties['StarterPreparePilot'] -and $Managed.GitHubBoot.StarterPreparePilot -is [scriptblock]){
-        $starterPilot=New-Object Windows.Forms.Button
-        $starterPilot.Text='Prepare Starter pilot'
-        $starterPilot.SetBounds(15,719,203,32)
-        $form.Controls.Add($starterPilot)
-        $starterPilot.Add_Click({
-            $starterPilot.Enabled=$false
-            $starterButton.Enabled=$false
-            try{
-                $pilotOutcome=& $Managed.GitHubBoot.StarterPreparePilot $form
-                $starterLabel.Text=switch -CaseSensitive ($pilotOutcome){
-                    'Declined' {'Nothing changed.'}
-                    'PilotPreparedNotEnabled' {'Verified pilot staged only. Choose Set up Home Starter if you want to enable it.'}
-                    'LegacyStarterSeparate' {'Older Starter must be retired separately. It was not changed.'}
-                    'LegacyMigrationReviewUnavailable' {'The older Starter retirement proof could not be verified for this setup. Nothing was enabled; keep historical files and check the local Starter settings.'}
-                    'AlreadyExistsOrOff' {'A Starter is already staged, installed, or turned off. Nothing was overwritten.'}
-                    'PilotApprovalInvalid' {'The independent pilot coordinates are not valid.'}
-                    default {'Pilot preparation did not finish. Nothing was enabled.'}
-                }
-            }catch{$starterLabel.Text='Pilot preparation did not finish. Nothing was enabled.'}
-            finally{$starterPilot.Enabled=$true;$starterButton.Enabled=$true}
-        })
-    }
+    # Advanced build-only pilot preparation remains a controller review route, not a production Settings button.
     if($Managed.GitHubBoot.PSObject.Properties['StarterRetirement'] -and $Managed.GitHubBoot.StarterRetirement -is [scriptblock]){
         $form.ClientSize=New-Object Drawing.Size(540,821)
         $starterOff=New-Object Windows.Forms.Button
