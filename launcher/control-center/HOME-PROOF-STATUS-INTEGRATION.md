@@ -75,3 +75,27 @@ caller must not kill the wrapper before that cleanup. Whole descendant-tree
 containment (including a nested proof-verifier process in a timeout) still
 requires a separately reviewed native containment and hosted negative test
 before operational compilation/admission. No current UI integration.
+
+## Separate native process-tree containment review
+
+The fixed read-only --home-status route now admits its own current native
+wrapper into a new unnamed, non-inheritable Windows Job Object with
+KILL_ON_JOB_CLOSE before reading resources or launching any child. Failure
+to establish containment (including a host whose existing job disallows a
+nested job) fails closed with no child launched. The job does not permit
+breakaway and its only handle is retained until wrapper process exit, so
+PowerShell and any nested proof verifier inherit containment atomically at
+process creation. There is no process enumeration, caller PID, or attachment
+to another process. All other native routes avoid the job. The native
+11-second whole-operation deadline and read-only capture remain unchanged.
+
+The same existing inert native fixture now tests the real Windows job
+behavior with a test-only PowerShell root, child and grandchild using the
+exact compiled fixture's containment implementation. Both normal root exit
+and exact test root termination leave child and grandchild exited. The
+fixture also runs the fixed native closed stdout/strict stderr tests. It
+does not access or change the paired PC, publish, grant independent
+capability authority, compile a live companion or prove genuine hosted
+retained Home/Starter acceptance. Independent source review and actual
+disposable positive/negative host acceptance remain required before
+connecting the transport to the UI.
