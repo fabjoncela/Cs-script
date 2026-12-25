@@ -488,7 +488,9 @@ function Test-CafeCenterV4Selection([string]$Root,$Selection,$Approved,[string]$
             if(-not(Test-CafeCenterV4Fields $old @('family','version','source','companion','proof')) -or $old.family -cnotin @('Home','ControlCenter') -or
                $old.source -cnotmatch '\A[a-f0-9]{40}\z' -or $old.companion -cnotmatch '\A[a-f0-9]{64}\z' -or $old.proof -cnotmatch '\A[a-f0-9]{64}\z' -or
                [version]$old.version -gt [version]$Selection.high -or $Selection.previousShortcut -cnotmatch '\A[a-f0-9]{64}\z'){return $false}
-            if($Selection.previousShortcut -ceq $Selection.shortcut -and -not(Test-CafeCenterV4SameByteAdoption $Root $Selection)){return $false}
+            if($old.companion -ceq $a.companion){
+                if(-not(Test-CafeCenterV4SameByteAdoption $Root $Selection)){return $false}
+            }elseif($Selection.previousShortcut -ceq $Selection.shortcut){return $false}
         }elseif($Selection.previousShortcut){return $false}
         return $true
     }catch{return $false}
