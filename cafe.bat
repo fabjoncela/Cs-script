@@ -15560,7 +15560,6 @@ Complete-CafeTimingOperation -Id $script:DashboardLogControlsTimingId -Outcome '
 Write-Log ('CafeLauncher dashboard ready. Log file: '+$script:LogPath)
 $script:ProfileRefreshStatus['FabMode']='Checking'
 Update-SelectedProfileCard -Name 'FabMode'
-# CAFE_ATTESTED_STARTUP_READ_V1
 function Start-CafeInitialProfileRefresh {
     $script:InitialProfileRefreshTimingId=Start-CafeTimingOperation -Type 'Local' -Name 'Initial selected profile refresh' -Group Startup
     if($script:PendingSync['FabMode']){Set-CafeCloudReadSourceDisplay LocalPending;Complete-CafeTimingOperation $script:InitialProfileRefreshTimingId;Complete-CafeStartupPart $true;return}
