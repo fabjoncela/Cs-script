@@ -47,6 +47,7 @@ $verifier='0f91a3524706cd8dd4842ba269d972952683e5380dbf73c86330195e7a6e8cab'
 $root='5c2561eca7f9788cc64936d823f42674c793ffabd41a345ef78dfad111881940'
 $out=Join-Path ([IO.Path]::GetFullPath([IO.Path]::GetTempPath())) ('CafeCenterFixedHostFixture-'+[guid]::NewGuid().ToString('N')+'.exe')
 try{
+    Hold-Exact $VerifierPath 42445624 $verifier;Hold-Exact $TrustedRootPath 39441 $root
     foreach($row in $rows){Hold-Exact (Join-Path $repo $row[0]) $row[1] $row[2]}
     Hold-Exact $legacyAsset 35872 'c94221d89b90512656c1f5186cac31902266824f77160e8db7e81633fa05a103'
     Hold-Exact $legacyProof 11989 'f1bebd44053290b04f3b2938d6ea9f2c643cb0eceeb50973064f6759e07d90fa'
@@ -64,8 +65,8 @@ try{
     $trust=& $install {$script:Trust}
     $policy=[pscustomobject]@{repository='fabjoncela/Cs-script';workflow='.github/workflows/cafe-managed-github-release.yml';sourceRef='refs/tags/cafe-github-home-v2026.12.24.20';sourceSha='d908da6dbeb9c962c2d1527775086029d020bd01';signerSha='d908da6dbeb9c962c2d1527775086029d020bd01'}
     if(-not (& $trust {param($v,$r,$e,$b,$p) Invoke-CafeAttestationVerifier $v (Get-CafeAttestationArguments $p $e $r $b) ([IO.Path]::GetDirectoryName($v))} $VerifierPath $TrustedRootPath $controllerAsset $controllerProof $policy)){throw 'Exact controller proof failed.'}
-    $args=@{Version='2026.12.24.20';MinimumVersion='2026.12.24.19';ApprovedSourceSha='0795b7cd9282787942d2544cf980adb0000d6f00';CompanionPath=$oldAsset;ProofPath=$newProof;VerifierPath=$VerifierPath;TrustedRootPath=$TrustedRootPath;IndependentVerifierSha256=$verifier;IndependentRootSha256=$root;ApprovedCompanionSha256=$companion;ApprovedProofSha256=$next}
-    if((Test-CafeCenterIndependentReleaseProof @args).Status -cne 'IndependentControlCenterVerifiedReviewOnly'){throw 'Independent proof failed.'}
+    $independentArguments=@{Version='2026.12.24.20';MinimumVersion='2026.12.24.19';ApprovedSourceSha='0795b7cd9282787942d2544cf980adb0000d6f00';CompanionPath=$oldAsset;ProofPath=$newProof;VerifierPath=$VerifierPath;TrustedRootPath=$TrustedRootPath;IndependentVerifierSha256=$verifier;IndependentRootSha256=$root;ApprovedCompanionSha256=$companion;ApprovedProofSha256=$next}
+    if((Test-CafeCenterIndependentReleaseProof @independentArguments).Status -cne 'IndependentControlCenterVerifiedReviewOnly'){throw 'Independent proof failed.'}
     $resources=@($rows|ForEach-Object {'/resource:'+(Join-Path $repo $_[0])+',CafeCenterOwnerReview.'+$_[0].Replace('/','.')+',private'})
     $resources+=@("/resource:$oldAsset,CafeCenterOwnerReview.proof.Companion.CafeControlCenter.ps1,private","/resource:$oldProof,CafeCenterOwnerReview.proof.Home19.control-center-proof.jsonl,private","/resource:$newProof,CafeCenterOwnerReview.proof.Independent20.control-center-proof.jsonl,private","/resource:$legacyProof,CafeCenterOwnerReview.proof.Home17.control-center-proof.jsonl,private","/resource:$controllerProof,CafeCenterOwnerReview.proof.HomeController20.controller-proof.jsonl,private")
     $sources=@('FirstAdoptionPlan.cs','ReviewResourceClosure.cs','FixedOwnerReviewHost.cs')|ForEach-Object {Join-Path $PSScriptRoot $_}
