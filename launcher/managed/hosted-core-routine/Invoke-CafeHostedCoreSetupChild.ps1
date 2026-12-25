@@ -205,11 +205,11 @@ try{
                     'ExpectedRetainedPayloadSeen','ActualMainWindowSeen','ObserverDeadlineReached')
                 foreach($entry in @($watch.ChildJobs[0].Information)){
                     $message=[string]$entry.MessageData.Message
-                    if($message.StartsWith('LEGACY-STARTUP: ') -and $message.Substring(16) -cin $allowed){Write-Host $message}
+                    if($message.StartsWith('LEGACY-STARTUP: ') -and $message.Substring(16) -cin $allowed){Write-Host ('PHASE: legacy startup '+$message.Substring(16))}
                 }
                 $state=[string]$watch.State
-                if($state -cin @('Running','Completed','Failed','Stopped','Blocked','NotStarted','Disconnected','Suspended','Suspending','Stopping')){Write-Host ('LEGACY-STARTUP: ObserverState '+$state)}
-                if(@($watch.ChildJobs[0].Error).Count -gt 0){Write-Host 'LEGACY-STARTUP: ObserverErrorPresent'}
+                if($state -cin @('Running','Completed','Failed','Stopped','Blocked','NotStarted','Disconnected','Suspended','Suspending','Stopping')){Write-Host ('PHASE: legacy startup ObserverState '+$state)}
+                if(@($watch.ChildJobs[0].Error).Count -gt 0){Write-Host 'PHASE: legacy startup ObserverErrorPresent'}
             }
             throw 'Managed desktop did not finish.'
         }
