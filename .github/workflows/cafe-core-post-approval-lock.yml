@@ -1,0 +1,45 @@
+name: Read fresh Core release lock after approval
+run-name: Core lock ${{ inputs.parent_run_id }} ${{ inputs.parent_attempt }} ${{ inputs.nonce }}
+on:
+  workflow_dispatch:
+    inputs:
+      parent_run_id:
+        required: true
+        type: string
+      parent_attempt:
+        required: true
+        type: string
+      parent_sha:
+        required: true
+        type: string
+      nonce:
+        required: true
+        type: string
+permissions:
+  contents: read
+  actions: read
+jobs:
+  read:
+    if: github.repository == 'fabjoncela/Cs-script' && github.ref == 'refs/heads/main' && github.actor == 'github-actions[bot]'
+    environment: cafe-home-production
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Read only the repository immutability policy
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CAFE_IMMUTABILITY_READ_TOKEN: ${{ secrets.CAFE_IMMUTABILITY_READ_TOKEN }}
+          PARENT_RUN: ${{ inputs.parent_run_id }}
+          PARENT_ATTEMPT: ${{ inputs.parent_attempt }}
+          PARENT_SHA: ${{ inputs.parent_sha }}
+          NONCE: ${{ inputs.nonce }}
+        run: python3 launcher/managed/CorePostApprovalLock.py child "$PARENT_RUN" "$PARENT_ATTEMPT" "$PARENT_SHA" "$NONCE"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: core-post-approval-lock
+          path: ${{ runner.temp }}/lock-receipt.json
+          if-no-files-found: error
+          retention-days: 1

@@ -1,0 +1,23 @@
+name: Core post-approval lock contract fixtures
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/cafe-core-post-approval-lock*.yml'
+      - '.github/workflows/cafe-core-github-promote.yml'
+      - '.github/workflows/cafe-core-repair6-promote.yml'
+      - 'launcher/managed/CorePostApprovalLock.py'
+      - 'launcher/managed/Test-CorePostApprovalLock.py'
+      - 'launcher/managed/Test-CorePostApprovalWorkflows.ps1'
+permissions:
+  contents: read
+jobs:
+  fixture:
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - run: python3 launcher/managed/Test-CorePostApprovalLock.py
+      - shell: pwsh
+        run: ./launcher/managed/Test-CorePostApprovalWorkflows.ps1

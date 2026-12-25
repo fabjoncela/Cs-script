@@ -27,3 +27,25 @@ The initial plan is None. The repository variable CAFE_ROUTINE_RELEASES_ENABLED=
 5. Existing publishers still verify exact assets, proof, repository release lock and published immutable state. Web Runner remains Latest. Existing README component metadata updates show build-only versus published versions.
 
 The router never initiates a paired pilot, changes trusted-root or signing policy, or treats a bare build/CI pass as permission to publish. Core routine receipts come only from its actual disposable Windows pilot, under the owner-approved protected policy. Automating Home/Starter paired evidence requires a separate supported deployment/test authority. The existing GitHub immutability read credential and protected environment configuration remain unchanged; no new secret, purchased Windows certificate, ProDesk private key or passphrase is needed. The owner can leave the feature off or choose a None plan at any time.
+
+## Fresh lock after protected review
+
+The Core promoter still requires the existing Core production reviewer and exact
+manual/routine approval. Its first post-approval step requests a fixed read-only
+main workflow in the existing Home production environment; only that workflow can
+read the existing immutable-policy credential. The reader checks the active exact
+parent promote job and approval history, binds a single receipt to the parent run,
+attempt, main source and random request nonce, and never receives release write
+permission. The protected publisher independently verifies the exact successful
+child run, unique retained archive digest, receipt identity and ten-minute
+freshness before its unchanged publisher checks. It uses actions:write strictly
+for this fixed dispatch. No external environment rule or secret is changed.
+
+This avoids expiring the proof while the owner is deciding whether to approve.
+Runtime and Setup still publish in dependency order, and the existing routine
+router chains them automatically when its reviewed opt-in is enabled. Required
+reviewer approvals are never simulated; the read-only child cannot publish.
+If main moves, the child fails closed; re-review and use a fresh normal run.
+Older runs with a pre-approval lock more than ten minutes old cannot safely
+publish; cancel only exact stale queued runs (never active release writes), then
+dispatch a fresh version once the owner is available for the genuine review.

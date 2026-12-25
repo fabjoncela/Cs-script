@@ -22,52 +22,32 @@ on:
 permissions:
   contents: read
 jobs:
-  read-release-lock:
-    if: github.repository == 'fabjoncela/Cs-script' && github.ref == 'refs/heads/main'
-    # Reuse existing permission for this exact read only. No checkout, builds,
-    # user input, write permission or secret output in the Home environment.
-    environment: cafe-home-production
-    runs-on: windows-2025
-    timeout-minutes: 3
-    permissions:
-      contents: read
-    outputs:
-      checked-at: ${{ steps.lock.outputs.checked-at }}
-    steps:
-      - name: Check only whether repository release locking is enabled
-        id: lock
-        shell: powershell
-        env:
-          GH_TOKEN: ${{ secrets.CAFE_IMMUTABILITY_READ_TOKEN }}
-        run: |
-          $ErrorActionPreference='Stop'
-          if(-not $env:GH_TOKEN){throw 'The existing release-policy read credential is unavailable.'}
-          $policy=& gh api --hostname github.com --method GET 'repos/fabjoncela/Cs-script/immutable-releases' --jq '.enabled'
-          if($LASTEXITCODE -ne 0 -or $policy -cne 'true'){throw 'Repository release immutability is not confirmed.'}
-          $checked=[DateTimeOffset]::UtcNow.ToString('o',[Globalization.CultureInfo]::InvariantCulture)
-          [IO.File]::AppendAllText($env:GITHUB_OUTPUT,('checked-at='+$checked+[Environment]::NewLine),[Text.UTF8Encoding]::new($false))
   promote:
-    needs: read-release-lock
     if: github.repository == 'fabjoncela/Cs-script' && github.ref == 'refs/heads/main'
     environment: cafe-core-production
     concurrency:
       group: cafe-core-production
       cancel-in-progress: false
     runs-on: windows-2025
-    timeout-minutes: 10
+    timeout-minutes: 14
     permissions:
       contents: write
-      actions: read
+      actions: write
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
           fetch-depth: 0
+      - name: Verify repository immutability after required reviewer approval
+        id: fresh-lock
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python launcher/managed/CorePostApprovalLock.py parent
       - name: Download and publish only the exact tested Core artifact
         shell: powershell
         env:
           GH_TOKEN: ${{ github.token }}
-          CAFE_REPO_IMMUTABILITY_CHECK_AT: ${{ needs.read-release-lock.outputs.checked-at }}
+          CAFE_REPO_IMMUTABILITY_CHECK_AT: ${{ steps.fresh-lock.outputs.checked-at }}
           APPROVED_CORE_PROMOTIONS: ${{ vars.CAFE_CORE_APPROVED_PROMOTIONS }}
           REQUESTED_CORE_VERSION: ${{ inputs.version }}
           REQUESTED_CORE_PACKAGE: ${{ inputs.package }}
