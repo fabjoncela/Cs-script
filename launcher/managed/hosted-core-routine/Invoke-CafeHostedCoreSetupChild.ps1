@@ -20,7 +20,12 @@ function Start-HostedCoreWindowObserver([string]$ExpectedBat,[string]$OwnerSid,[
         # The test intentionally retains .5. Only an exact known default-No dialog
         # belonging to the already verified disposable startup owner may be declined.
         $legacyOffer=$expected -match '\\cafe-core-runtime-2026\.12\.24\.5\\cafe\.bat\z'
+        $observed=[Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+        function Write-LegacyPhase([string]$name){
+            if($legacyOffer -and $observed.Add($name)){Write-Host ('LEGACY-STARTUP: '+$name)}
+        }
         if($legacyOffer){
+            Write-LegacyPhase 'ObserverEntered'
             Add-Type -AssemblyName UIAutomationClient,UIAutomationTypes
             Add-Type -TypeDefinition @"
 using System;
@@ -30,6 +35,7 @@ public static class CafeRetainedFiveConsent {
     [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr h,out uint pid);
 }
 "@
+            Write-LegacyPhase 'UIAutomationLoaded'
         }
         $declinedLegacy=$false
         $clock=[Diagnostics.Stopwatch]::StartNew()
@@ -40,10 +46,12 @@ public static class CafeRetainedFiveConsent {
                 try{$body=[Text.Encoding]::Unicode.GetString([Convert]::FromBase64String($Matches[1]))}catch{continue}
                 if($body.Contains('Start-CafeGitHubCoreDesktop') -and
                    (Invoke-CimMethod -InputObject $row -MethodName GetOwnerSid -ErrorAction SilentlyContinue).Sid -ceq $sid){
+                    Write-LegacyPhase 'ExpectedStartupOwnerSeen'
                     if($legacyOffer -and -not $declinedLegacy){
                         $filter=[Windows.Automation.AndCondition]::new([Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::ProcessIdProperty,[int]$row.ProcessId),[Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::NameProperty,'Verified Cafe Update'))
                         $offer=[Windows.Automation.AutomationElement]::RootElement.FindFirst([Windows.Automation.TreeScope]::Children,$filter)
                         if($offer -and -not $offer.Current.IsOffscreen){
+                            Write-LegacyPhase 'KnownOfferWindowSeen'
                             $expectedTexts=@(foreach($v in @('2026.12.24.6','2026.12.24.8')){"Update managed Cafe from 2026.12.24.5 to $v and open it? Choose No to open the current copy."})
                             $items=@($offer.FindAll([Windows.Automation.TreeScope]::Descendants,[Windows.Automation.Condition]::TrueCondition))
                             $textMatches=@($items|Where-Object {$_.Current.Name -cin $expectedTexts})
@@ -52,9 +60,12 @@ public static class CafeRetainedFiveConsent {
                             $handle=[IntPtr]$offer.Current.NativeWindowHandle;$pidWitness=[uint32]0;$default=[UIntPtr]::Zero
                             $null=[CafeRetainedFiveConsent]::GetWindowThreadProcessId($handle,[ref]$pidWitness)
                             $sent=[CafeRetainedFiveConsent]::SendMessageTimeout($handle,0x400,[IntPtr]::Zero,[IntPtr]::Zero,2,1000,[ref]$default)
+                            if($textMatches.Count -eq 1 -and $no.Count -eq 1 -and $yes.Count -eq 1){Write-LegacyPhase 'ExactOfferTextAndControlsSeen'}
+                            if($pidWitness -eq $row.ProcessId -and $sent -ne [IntPtr]::Zero -and $default.ToUInt64() -eq 0x534B0007){Write-LegacyPhase 'OwnerAndDefaultNoConfirmed'}
                             if($textMatches.Count -eq 1 -and $no.Count -eq 1 -and $yes.Count -eq 1 -and $pidWitness -eq $row.ProcessId -and $sent -ne [IntPtr]::Zero -and $default.ToUInt64() -eq 0x534B0007){
                                 $no[0].GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern).Invoke()
                                 $declinedLegacy=$true
+                                Write-LegacyPhase 'ExactNoInvoked'
                                 Write-Host 'PHASE: actual exact .5 legacy update offer declined'
                             }
                             continue
@@ -67,8 +78,10 @@ public static class CafeRetainedFiveConsent {
                 }
                 if(-not $body.Contains($expected) -or -not $body.Contains('$env:CAFE_MANAGED_LAUNCH=')){continue}
                 if((Invoke-CimMethod -InputObject $row -MethodName GetOwnerSid -ErrorAction SilentlyContinue).Sid -cne $sid){continue}
+                Write-LegacyPhase 'ExpectedRetainedPayloadSeen'
                 $gui=Get-Process -Id $row.ProcessId -ErrorAction SilentlyContinue
                 if($gui -and $gui.MainWindowTitle -ceq 'CafeLauncher | CS2 Setup Center' -and $gui.MainWindowHandle){
+                    Write-LegacyPhase 'ActualMainWindowSeen'
                     $visibleTime=[Diagnostics.Stopwatch]::GetTimestamp()
                     if($gui.CloseMainWindow()){
                         if($timing){
@@ -83,6 +96,7 @@ public static class CafeRetainedFiveConsent {
             }
             Start-Sleep -Milliseconds 200
         }
+        Write-LegacyPhase 'ObserverDeadlineReached'
     } -ArgumentList $ExpectedBat,$OwnerSid,$TimingStamp
 }
 $phase='standard user identity'
@@ -181,7 +195,23 @@ try{
         # controller. Windows must resolve the stored target as it normally does.
         if($timingStamp){[IO.File]::WriteAllText($timingStamp,[string][Diagnostics.Stopwatch]::GetTimestamp())}
         $proc=[Diagnostics.Process]::Start($info)
-        if($proc -and -not $proc.WaitForExit(105000)){throw 'Managed desktop did not finish.'}
+        if($proc -and -not $proc.WaitForExit(105000)){
+            if($version -ceq '2026.12.24.5' -and $Scenario -ceq 'RepairHandoff'){
+                # Do not print unknown job output or process commands. Only typed,
+                # bounded milestones from the disposable observer are diagnostic.
+                $allowed=@('ObserverEntered','UIAutomationLoaded','ExpectedStartupOwnerSeen','KnownOfferWindowSeen',
+                    'ExactOfferTextAndControlsSeen','OwnerAndDefaultNoConfirmed','ExactNoInvoked',
+                    'ExpectedRetainedPayloadSeen','ActualMainWindowSeen','ObserverDeadlineReached')
+                foreach($entry in @($watch.ChildJobs[0].Information)){
+                    $message=[string]$entry.MessageData.Message
+                    if($message.StartsWith('LEGACY-STARTUP: ') -and $message.Substring(16) -cin $allowed){Write-Host $message}
+                }
+                $state=[string]$watch.State
+                if($state -cin @('Running','Completed','Failed','Stopped','Blocked','NotStarted','Disconnected','Suspended','Suspending','Stopping')){Write-Host ('LEGACY-STARTUP: ObserverState '+$state)}
+                if(@($watch.ChildJobs[0].Error).Count -gt 0){Write-Host 'LEGACY-STARTUP: ObserverErrorPresent'}
+            }
+            throw 'Managed desktop did not finish.'
+        }
         $observation=Receive-Job -Job $watch -Wait
         if($timingStamp -and $observation -and $observation.PSObject.Properties['Status'] -and $observation.Status -ceq 'ObservedVerifiedCafeWindow'){
             $ms=[long]$observation.Milliseconds
