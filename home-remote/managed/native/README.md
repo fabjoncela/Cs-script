@@ -18,3 +18,10 @@ The builder compiles a closed set of reviewed entry and module snapshots as priv
 Future composition must implement consent, paired Home ownership, trust checks, slot/route recovery and update throttling itself. The native launcher is only dispatch and transport. Review any change to the builder's closed dependency names. The build checks literal sibling imports in each embedded PowerShell snapshot, including transitive dependencies, and rejects unbundled imports before compiling. This is a packaging check, not evidence that the controller or its route proofs are ready. Use the separately authenticated setup and the [detached controller release preparation](../HOME-SETUP-CONTROLLER-PACKAGE.md) for production approval; the embedded digests detect byte inconsistency, not publisher identity. The user's PowerShell policy may block some scripts; do not weaken it. Any necessary independent code signing is a release concern.
 
 In ordinary non-elevated Windows PowerShell 5.1, run **Test-CafeManagedUpdateHost.ps1**. It compiles only **CafeManagedUpdateHost.Fixture.exe** to a disposable location, exercises each fixed dispatch and rejects extra arguments and a modified resource. The fixture entry/dependency return fixed exit codes only. No real route, installer, credentials, schedule, update, or deployment is involved.
+
+The inert native status fixture also exercises an unnamed, kill-on-close job
+for the dedicated read-only status wrapper only. Test-CafeHomeStatusJobProcessFixture.ps1
+runs a test-only root/child/grandchild chain and verifies normal completion
+and forced termination of that exact test root both remove its descendants.
+Other controller routes do not enter this job. No paired PC task, process,
+or real status is read by these tests.

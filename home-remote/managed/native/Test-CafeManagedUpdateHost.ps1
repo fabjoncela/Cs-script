@@ -103,6 +103,7 @@ try {
         if($reader.Invoke($null,@($stderrChild,[Diagnostics.Stopwatch]::StartNew())) -ne 75){throw 'Native status admitted child stderr.'}
     }finally{if(-not $stderrChild.HasExited){$stderrChild.Kill()};$stderrChild.Dispose()}
     Write-Output 'PASS: inert native status pipe, child stderr refusal and exact closed positive/negative receipt grammar.'
+    & (Join-Path $PSScriptRoot 'Test-CafeHomeStatusJobProcessFixture.ps1') -FixtureExe $build.Executable
     # Mutate one inert resource byte without changing PE size or the recorded digest.
     $bytes = [IO.File]::ReadAllBytes($build.Executable)
     $contents = [Text.Encoding]::GetEncoding(28591).GetString($bytes)
