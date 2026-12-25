@@ -1,4 +1,4 @@
-﻿#Requires -Version 5.1
+#Requires -Version 5.1
 # Called only after genuine Core .24.6 setup by a reviewed hosted standard-user supervisor.
 # Never run against the installed user's profile. No task/command or Home credential is invoked.
 function Invoke-HostedCoreCompanionStatusTrial {
@@ -102,6 +102,85 @@ function Invoke-HostedCoreCompanionStatusTrial {
     }finally{[IO.File]::WriteAllBytes($bat,$original)}
     $restored=Read-JobResult -Deep
     Assert-Status ($restored.Version -ceq '2026.12.24.6' -and $restored.VersionState -ceq 'VerifiedRuntime') 'Exact restored retained payload failed.'
+    # A genuine installed Core route, not merely the synthetic protected fixture,
+    # must support the exact independently proved companion's repair callback.
+    # The standard-user/profile guards above run before this disposable link test.
+    $desktop=[Environment]::GetFolderPath([Environment+SpecialFolder]::DesktopDirectory)
+    $profile=[Environment]::GetFolderPath([Environment+SpecialFolder]::UserProfile)
+    Assert-Status ($desktop -and $profile -and [IO.Path]::GetFullPath($desktop).StartsWith($profile.TrimEnd('\')+'\',[StringComparison]::OrdinalIgnoreCase)) 'Disposable Desktop identity unavailable.'
+    Assert-TestPath $desktop -Directory
+    $link=Join-Path $desktop 'Cafe.lnk'
+    $backup=Join-Path $desktop 'Cafe.review-original.lnk'
+    Assert-TestPath $link
+    Assert-Status (-not [IO.File]::Exists($backup) -and -not [IO.Directory]::Exists($backup)) 'Unexpected disposable backup.'
+    $originalLink=Digest $link
+    Assert-Status ((Invoke-CafeCenterCoreShortcutRepair $root) -ceq 'CoreShortcutAlreadyCurrent' -and (Digest $link) -ceq $originalLink) 'Actual existing shortcut not recognized without mutation.'
+    $centerDir=Join-Path $root 'ControlCenter'
+    if(-not [IO.Directory]::Exists($centerDir)){$null=[IO.Directory]::CreateDirectory($centerDir)}
+    Assert-TestPath $centerDir -Directory
+    Assert-Status (@(Get-CafeCenterActivity -Root $root).Count -eq 0) 'Unexpected preexisting Activity in disposable profile.'
+    $actions=Get-CafeCenterStandaloneActions $root
+    Assert-Status ($actions.Count -eq 2 -and $actions.ContainsKey('CoreOpen') -and $actions.ContainsKey('RepairCoreShortcut')) 'Exact Core action authority unavailable.'
+    $view=$null;$foreignHash=$null;$recreatedHash=$null
+    [IO.File]::Move($link,$backup)
+    try{
+        $foreign=[Text.UTF8Encoding]::new($false).GetBytes('Disposable foreign shortcut witness')
+        $handle=[IO.FileStream]::new($link,'CreateNew','Write','None')
+        try{$handle.Write($foreign,0,$foreign.Length);$handle.Flush($true)}finally{$handle.Dispose()}
+        $foreignHash=Digest $link
+        $view=New-CafeCenterForm -Root $root -Actions $actions
+        $flags=[Reflection.BindingFlags]'Instance,NonPublic'
+        $onShown=[Windows.Forms.Form].GetMethod('OnShown',$flags)
+        $onTick=[Windows.Forms.Timer].GetMethod('OnTick',$flags)
+        $onClick=[Windows.Forms.Control].GetMethod('OnClick',$flags)
+        function Drain-RepairActivityStatus{
+            $deadline=[Diagnostics.Stopwatch]::StartNew()
+            while($view.Model.Job -and $deadline.ElapsedMilliseconds -lt 8000){
+                Start-Sleep -Milliseconds 50
+                $null=$onTick.Invoke($view.StatusTimer,@([EventArgs]::Empty))
+            }
+            Assert-Status (-not $view.Model.Job) 'Repair Activity status worker did not drain.'
+        }
+        $view.Form.CreateControl()
+        $null=$onShown.Invoke($view.Form,@([EventArgs]::Empty))
+        Drain-RepairActivityStatus
+        Assert-Status ($view.Buttons.ContainsKey('RepairCoreShortcut') -and -not $view.Buttons.ContainsKey('StartAgent')) 'Incorrect Core-only action visibility.'
+        $null=$onClick.Invoke($view.Buttons.RepairCoreShortcut,@([EventArgs]::Empty))
+        Drain-RepairActivityStatus
+        $rows=@(Get-CafeCenterActivity -Root $root)
+        Assert-Status ((Digest $link) -ceq $foreignHash -and $rows.Count -eq 1 -and $rows[0].Action -ceq 'RepairCoreShortcut' -and $rows[0].Outcome -ceq 'Blocked' -and $view.Notice.Text -match 'Existing Desktop shortcut preserved') 'Foreign link or actual blocked Activity changed.'
+        [IO.File]::Delete($link)
+        $null=$onClick.Invoke($view.Buttons.RepairCoreShortcut,@([EventArgs]::Empty))
+        Drain-RepairActivityStatus
+        Assert-TestPath $link
+        Assert-Status ((Invoke-CafeCenterCoreShortcutRepair $root) -ceq 'CoreShortcutAlreadyCurrent') 'Actual recreated link not recognized by exact publisher.'
+        $recreatedHash=Digest $link
+        $rows=@(Get-CafeCenterActivity -Root $root)
+        Assert-Status ($rows.Count -eq 2 -and $rows[0].Action -ceq 'RepairCoreShortcut' -and $rows[0].Outcome -ceq 'Confirmed' -and $rows[1].Outcome -ceq 'Blocked' -and $view.Notice.Text -match 'Missing Desktop Cafe shortcut created') 'Actual repaired shortcut and Activity outcome mismatch.'
+        Assert-Status ((Digest $backup) -ceq $originalLink) 'Original link backup changed.'
+        Write-Host 'PASS: actual disposable Core restore/create-only shortcut callback, foreign conflict, Activity blocked/confirmed; no Home controls.'
+    }finally{
+        if($view){
+            $view.StatusTimer.Stop()
+            if($view.Model.Job){
+                $null=Read-CafeCenterStatusJob $view.Model.Job -Cancel
+                $watch=[Diagnostics.Stopwatch]::StartNew()
+                while(-not $view.Model.Job.Finished -and $watch.ElapsedMilliseconds -lt 6000){Start-Sleep -Milliseconds 50;$null=Read-CafeCenterStatusJob $view.Model.Job -Cancel}
+            }
+            $view.StatusTimer.Dispose();$view.Form.Dispose()
+        }
+        # Restore only the exact original owned disposable link, never replace
+        # arbitrary bytes. The hosted supervisor cleans the throwaway profile.
+        if([IO.File]::Exists($link)){
+            $h=Digest $link
+            if($h -cne $foreignHash -and $h -cne $recreatedHash){throw 'Unexpected disposable link; refusing replacement.'}
+            [IO.File]::Delete($link)
+        }
+        Assert-Status ((Digest $backup) -ceq $originalLink) 'Original disposable link unavailable.'
+        [IO.File]::Move($backup,$link)
+    }
+    Assert-Status ((Digest $link) -ceq $originalLink) 'Original disposable shortcut restoration failed.'
+
     foreach($p in $before.Keys){Assert-Status ((Digest $p) -ceq $before[$p]) 'Status fixture changed the original route/proof/payload.'}
     Assert-Status (-not [IO.Directory]::Exists($homeDirectory) -and -not [IO.File]::Exists((Join-Path $managed 'github-home-active.v1'))) 'Status fixture created Home state.'
     Write-Host 'PASS: offline retained proof, tampered payload refusal, exact restoration and no Home state creation.'
