@@ -8,6 +8,7 @@ namespace CafeLauncher.CenterNative {
     }
 
     internal static class FirstAdoptionJournalPlan {
+        internal const string JournalLeaf = "independent-enrollment.pending.v1";
         // "present" must be determined from actual no-reparse read handles.
         // A protected journal is validated by the host, not this pure helper.
         // Foreign occupancy, including an original Home proof at the
