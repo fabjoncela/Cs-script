@@ -33,6 +33,18 @@ namespace CafeLauncher.CenterNative {
             Need(FirstAdoptionPlan.StableOwner(owner, owner, a, a, a, a, a, a, a, a, owner, "Core"), false, "mode");
             Need(FirstAdoptionPlan.PriorProofRelativePath == @"Slots\" + FirstAdoptionPlan.Companion + @"\HomeBaseline\2026.12.24.19\control-center-proof.jsonl", true, "previous anchor");
             Need(FirstAdoptionPlan.IndependentProofRelativePath != FirstAdoptionPlan.PriorProofRelativePath, true, "distinct proof files");
+            var gate = typeof(FirstAdoptionPlan).GetMethod("ExactDigests", System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.NonPublic);
+            object[] exact = {"Home", FirstAdoptionPlan.PriorVersion, FirstAdoptionPlan.PriorSource, FirstAdoptionPlan.PriorProof,
+                "ControlCenter", FirstAdoptionPlan.NextVersion, FirstAdoptionPlan.NextSource, FirstAdoptionPlan.NextProof,
+                FirstAdoptionPlan.Companion, FirstAdoptionPlan.Companion, FirstAdoptionPlan.Legacy, a, a,
+                FirstAdoptionPlan.Controller, FirstAdoptionPlan.ControllerProof, FirstAdoptionPlan.Agent, FirstAdoptionPlan.Launcher,
+                FirstAdoptionPlan.Capabilities};
+            Need((bool)gate.Invoke(null, exact), true, "exact complete coordinate list");
+            for (int i = 0; i < exact.Length; i++) {
+                object[] mutated = (object[])exact.Clone();
+                mutated[i] = ((string)mutated[i]) + "x";
+                Need((bool)gate.Invoke(null, mutated), false, "mutated coordinate " + i);
+            }
             Console.WriteLine("PASS: closed exact same-byte native plan and owner scope comparisons. No receipt, authority or activation.");
             return 0;
         }
