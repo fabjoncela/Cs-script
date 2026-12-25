@@ -206,4 +206,3 @@ jobs:
           path: receipt/independent-core-review-receipt.json
           if-no-files-found: error
           retention-days: 7
-
