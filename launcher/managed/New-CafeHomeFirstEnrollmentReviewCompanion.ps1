@@ -49,7 +49,7 @@ function Read-CafeReviewLeaf([string]$Name) {
     if($LASTEXITCODE -or $index.Count -ne 1 -or $index[0] -cne ('H '+$Name)){throw 'Reviewer source must not be hidden or assume-unchanged.'}
     $attrs=@(git -C $repo check-attr filter working-tree-encoding -- $Name)
     if($LASTEXITCODE -or $attrs.Count -ne 2 -or @($attrs|Where-Object {$_ -cnotmatch ': (?:unspecified|unset)$'}).Count){throw 'Filtered reviewer source is not accepted.'}
-    $git=(Get-Command git.exe -CommandType Application -ErrorAction Stop).Source
+    $git=(Get-Command git.exe -CommandType Application -ErrorAction Stop|Select-Object -First 1).Source
     $info=[Diagnostics.ProcessStartInfo]::new($git,('cat-file blob '+$object))
     $info.WorkingDirectory=$repo;$info.UseShellExecute=$false;$info.CreateNoWindow=$true
     $info.RedirectStandardOutput=$true;$info.RedirectStandardError=$true
