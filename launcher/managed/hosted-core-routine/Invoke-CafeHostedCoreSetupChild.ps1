@@ -68,7 +68,7 @@ try{
        -not $CompanionVersion -or [version]$CompanionVersion -le [version]'2026.12.24.18' -or -not $CompanionSource -or $CompanionSource -ceq $FirstSource -or -not $CompanionSha256 -or -not $CompanionProofSha256)){
         throw 'Wrong companion status fixture proof coordinates.'
     }
-    if($Scenario -ceq 'RepairHandoff' -and (-not $Published -or $FirstVersion -cne '2026.12.24.6' -or $FirstSource -cne 'd0f715540e22993ba20dcfc0cc760745d97ca7f1' -or -not $RepairSource -or -not $RepairSha256 -or -not $RepairProofSha256 -or -not $RestoreSha256 -or -not $RestoreProofSha256)){
+    if($Scenario -ceq 'RepairHandoff' -and (-not $Published -or -not (($FirstVersion -ceq '2026.12.24.6' -and $FirstSource -ceq 'd0f715540e22993ba20dcfc0cc760745d97ca7f1') -or ($FirstVersion -ceq '2026.12.24.5' -and $FirstSource -ceq '9d8281df616ec13e469eecd5aeff0606e859205e')) -or -not $RepairSource -or -not $RepairSha256 -or -not $RepairProofSha256 -or -not $RestoreSha256 -or -not $RestoreProofSha256)){
         throw 'Wrong repair handoff fixture proof coordinates.'
     }
     $env:LOCALAPPDATA=$local
@@ -171,7 +171,7 @@ try{
     }elseif($Scenario -ceq 'RepairHandoff'){
         $phase='genuine attended repair handoff trial'
         . (Join-Path $PSScriptRoot 'Invoke-HostedCoreRepairHandoffTrial.ps1')
-        Invoke-HostedCoreRepairHandoffTrial -ExpectedSid $ExpectedSid -FixtureRoot $PSScriptRoot -ApprovedSource $RepairSource -RepairSha256 $RepairSha256 -RepairProofSha256 $RepairProofSha256 -RestoreSha256 $RestoreSha256 -RestoreProofSha256 $RestoreProofSha256
+        Invoke-HostedCoreRepairHandoffTrial -OriginalSetup $FirstVersion -ExpectedSid $ExpectedSid -FixtureRoot $PSScriptRoot -ApprovedSource $RepairSource -RepairSha256 $RepairSha256 -RepairProofSha256 $RepairProofSha256 -RestoreSha256 $RestoreSha256 -RestoreProofSha256 $RestoreProofSha256
     }elseif($Scenario -ceq 'StatusAcceptance'){
         $phase='genuine companion status and retained proof trial'
         . (Join-Path $PSScriptRoot 'Invoke-HostedCoreCompanionStatusTrial.ps1')

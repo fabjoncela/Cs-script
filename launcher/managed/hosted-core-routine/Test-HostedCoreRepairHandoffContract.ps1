@@ -19,6 +19,12 @@ try{
     foreach($bad in @(@{Published=$false},@{FirstVersion='2026.12.24.2'},@{FirstSource=('f'*40)},@{RepairDirectory=''},@{RestoreDirectory=''})){
         $q=$p.Clone();foreach($k in $bad.Keys){$q[$k]=$bad[$k]};$failed=$false;try{& $supervisor @q}catch{$failed=$_.Exception.Message -match 'exact approved repair handoff acceptance inputs'};if(-not $failed){throw 'Wrong fixture coordinates reached work boundary.'}
     }
+    $env:GITHUB_WORKFLOW_REF='fabjoncela/Cs-script/.github/workflows/cafe-core-repair5-handoff-smoke.yml@refs/heads/main'
+    $five=$p.Clone();$five.FirstVersion='2026.12.24.5';$five.FirstSource='9d8281df616ec13e469eecd5aeff0606e859205e'
+    foreach($bad in @(@{FirstSource=$p.FirstSource},@{Published=$false},@{RepairDirectory=''})){
+        $q=$five.Clone();foreach($k in $bad.Keys){$q[$k]=$bad[$k]};$failed=$false;try{& $supervisor @q}catch{$failed=$_.Exception.Message -match 'exact approved repair handoff acceptance inputs'};if(-not $failed){throw 'Wrong .5 source reached work boundary.'}
+    }
+    $failed=$false;try{& $supervisor @p}catch{$failed=$_.Exception.Message -match 'restricted to the reviewed, disposable hosted Windows job'};if(-not $failed){throw 'Cross-version workflow accepted.'}
 }finally{foreach($k in $saved.Keys){[Environment]::SetEnvironmentVariable($k,$saved[$k],'Process')}}
 $exe=Join-Path ([Environment]::SystemDirectory) 'WindowsPowerShell\v1.0\powershell.exe'
 $result=@(& $exe -NoProfile -NonInteractive -File $child -ExpectedSid 'S-1-5-21-1-2-3-1000' -FirstSource $p.FirstSource -FirstVersion $p.FirstVersion -Published -Scenario RepairHandoff -RepairSource $p.RepairSource -RepairSha256 $p.RepairSha256 -RepairProofSha256 $p.RepairProofSha256 -RestoreSha256 $p.RestoreSha256 -RestoreProofSha256 $p.RestoreProofSha256)

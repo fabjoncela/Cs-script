@@ -2,7 +2,7 @@
 # Disposable standard-user acceptance only, never a production operator.
 function Invoke-HostedCoreRepairHandoffTrial {
     [CmdletBinding()]
-    param([Parameter(Mandatory)][ValidatePattern('\AS-1-5-21-(?:[0-9]+-){3}[0-9]+\z')][string]$ExpectedSid,
+    param([Parameter(Mandatory)][ValidateSet('2026.12.24.5','2026.12.24.6')][string]$OriginalSetup,[Parameter(Mandatory)][ValidatePattern('\AS-1-5-21-(?:[0-9]+-){3}[0-9]+\z')][string]$ExpectedSid,
           [Parameter(Mandatory)][string]$FixtureRoot,[Parameter(Mandatory)][ValidatePattern('\A[a-f0-9]{40}\z')][string]$ApprovedSource,
           [Parameter(Mandatory)][ValidatePattern('\A[a-f0-9]{64}\z')][string]$RepairSha256,[Parameter(Mandatory)][ValidatePattern('\A[a-f0-9]{64}\z')][string]$RepairProofSha256,
           [Parameter(Mandatory)][ValidatePattern('\A[a-f0-9]{64}\z')][string]$RestoreSha256,[Parameter(Mandatory)][ValidatePattern('\A[a-f0-9]{64}\z')][string]$RestoreProofSha256)
@@ -16,11 +16,11 @@ function Invoke-HostedCoreRepairHandoffTrial {
     $env:TEMP=Join-Path $local 'Temp';$env:TMP=$env:TEMP;$null=[IO.Directory]::CreateDirectory($env:TEMP)
     $parent=Join-Path $local 'CafeLauncher';$root=Join-Path $parent 'Managed';$link=Join-Path $desktop 'Cafe.lnk'
     $state=Join-Path $root 'github-core-state.v1';$receipt=Join-Path $root 'github-core-portable-redirect.v1';$entry=Join-Path $root 'entry\cafe.bat'
-    $expectedBat=Join-Path $parent 'GitHubRuntimeIntake\Core\cafe-core-runtime-2026.12.24.6\cafe.bat'
+    $expectedBat=Join-Path $parent ('GitHubRuntimeIntake\Core\cafe-core-runtime-'+$OriginalSetup+'\cafe.bat')
     $gh=Join-Path $root 'github-core\trust\gh.exe';$trust=Join-Path $root 'github-core\trust\trusted-root.jsonl'
     if((Get-FileHash -LiteralPath $gh).Hash.ToLowerInvariant() -cne '0f91a3524706cd8dd4842ba269d972952683e5380dbf73c86330195e7a6e8cab' -or (Get-FileHash -LiteralPath $trust).Hash.ToLowerInvariant() -cne '5c2561eca7f9788cc64936d823f42674c793ffabd41a345ef78dfad111881940' -or (Get-AuthenticodeSignature -LiteralPath $gh).Status -ne 'Valid'){throw 'Independent installed verifier pins failed.'}
-    $repair=Join-Path $FixtureRoot 'repair\Repair-Managed-Cafe-2026.12.24.6-to-2026.12.24.8.cmd'
-    $restore=Join-Path $FixtureRoot 'restore\Restore-Managed-Cafe-2026.12.24.6-to-2026.12.24.8.cmd'
+    $repair=Join-Path $FixtureRoot ('repair\Repair-Managed-Cafe-'+$OriginalSetup+'-to-2026.12.24.8.cmd')
+    $restore=Join-Path $FixtureRoot ('restore\Restore-Managed-Cafe-'+$OriginalSetup+'-to-2026.12.24.8.cmd')
     foreach($item in @(@($repair,$RepairSha256,$RepairProofSha256),@($restore,$RestoreSha256,$RestoreProofSha256))){
         $proof=Join-Path ([IO.Path]::GetDirectoryName($item[0])) 'repair-companion-proof.jsonl'
         if((Get-FileHash -LiteralPath $item[0]).Hash.ToLowerInvariant() -cne $item[1] -or (Get-FileHash -LiteralPath $proof).Hash.ToLowerInvariant() -cne $item[2]){throw 'Exact handoff bytes changed.'}
@@ -126,7 +126,7 @@ public static class CafeRepairSmokeNative {
             $info.RedirectStandardOutput=$true;$info.RedirectStandardError=$true
             $worker=[Diagnostics.Process]::Start($info);$worker.BeginErrorReadLine();$trace=@{Line=$worker.StandardOutput.ReadLineAsync();Rows=[Collections.Generic.List[string]]::new()};$sw=[Diagnostics.Stopwatch]::StartNew();$win=$null
             while($sw.Elapsed.TotalSeconds -lt 30){Read-RepairSmokePhases $worker $trace;$win=Find-RepairDialog $worker;if($win){break};if($worker.HasExited){throw 'No exact repair dialog.'};Start-Sleep -Milliseconds 200}
-            if(-not $win -or -not (Test-RepairDialogText $win $question) -or -not (Test-RepairDialogText $win 'Original setup: 2026.12.24.6')){throw 'Exact repair question not observed.'}
+            if(-not $win -or -not (Test-RepairDialogText $win $question) -or -not (Test-RepairDialogText $win ('Original setup: '+$OriginalSetup))){throw 'Exact repair question not observed.'}
             $no=Find-RepairButton $win 'No' '7';$yes=Find-RepairButton $win 'Yes' '6'
             $handle=[IntPtr]$win.Current.NativeWindowHandle;$pidWitness=[uint32]0;$default=[UIntPtr]::Zero
             $null=[CafeRepairSmokeNative]::GetWindowThreadProcessId($handle,[ref]$pidWitness)
