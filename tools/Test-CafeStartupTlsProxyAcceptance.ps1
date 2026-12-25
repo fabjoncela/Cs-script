@@ -135,9 +135,9 @@ try{
                 $uri=[uri]'https://cafe-startup-test.invalid/fixture'
             }else{
                 [Net.WebRequest]::DefaultWebProxy=[Net.WebProxy]::new()
-                $hostName=if($mode -ceq 'mismatch'){'127.0.0.1'}else{'localhost'}
+                $hostName=if($mode -cin @('mismatch','tls-stall')){'127.0.0.1'}else{'localhost'}
                 $uri=[uri]("https://${hostName}:$($server.Port)/fixture")
-                if($mode -ceq 'tls-stall'){$cts.CancelAfter(400)}
+                if($mode -ceq 'tls-stall'){$cts.CancelAfter(1000)}
             }
             $proxyAtEntry=[Net.WebRequest]::DefaultWebProxy
             $watch=[Diagnostics.Stopwatch]::StartNew();$failed=$false;$value=$null
@@ -148,7 +148,7 @@ try{
             if($mode -ceq 'tls-stall' -and $watch.ElapsedMilliseconds -gt 3000){throw 'TLS stall cancellation was not bounded.'}
             if(-not [object]::ReferenceEquals($proxyAtEntry,[Net.WebRequest]::DefaultWebProxy) -or [Net.ServicePointManager]::SecurityProtocol -ne $priorTls){throw 'Transport mutated global proxy/TLS policy.'}
             if($mode -ceq 'proxy'){Start-Sleep -Milliseconds 850}
-            if($server.Accepted -ne 1 -or $server.LeakedHeader){throw 'Missing fixed loopback connection, credential/header leak, or unwanted retry.'}
+            if($server.Accepted -ne 1 -or $server.LeakedHeader){throw ('TLS fixture '+$mode+' accepted='+$server.Accepted+' headerLeak='+$server.LeakedHeader+'; expected exactly one loopback connection and no credential headers.')}
             Write-Output ('Actual TLS/proxy '+$mode+' = '+$(if($failed){'Refused'}else{'Verified'})+', no partial payload/credentials, elapsed '+$watch.ElapsedMilliseconds+'ms')
         }finally{$cts.Dispose();$server.Dispose()}
     }
