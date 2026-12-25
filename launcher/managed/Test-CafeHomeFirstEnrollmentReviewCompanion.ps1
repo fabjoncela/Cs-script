@@ -38,6 +38,21 @@ try{
     Reject {Invoke-CafeHomeEnrollmentReviewCompanion $plan $json.pins $json.sourceLeaves $dir} 'changed embedded reviewer leaf'
     $bad.sha256=$original
     Reject {Invoke-CafeHomeEnrollmentReviewCompanion $plan $json.pins $json.sourceLeaves $dir} 'missing trusted verifier or delivery files'
+    # Also exercise the real generated CMD entry in a fresh native PowerShell
+    # process without any delivery assets. It must fail before any action and
+    # return a bounded generic review error, not display an install prompt.
+    $info=[Diagnostics.ProcessStartInfo]::new((Join-Path $env:WINDIR 'System32\cmd.exe'),('/d /c ""'+$companion+'""'))
+    $info.UseShellExecute=$false;$info.CreateNoWindow=$true
+    $info.RedirectStandardOutput=$true;$info.RedirectStandardError=$true
+    $process=[Diagnostics.Process]::Start($info)
+    try{
+        $out=$process.StandardOutput.ReadToEndAsync();$err=$process.StandardError.ReadToEndAsync()
+        if(-not $process.WaitForExit(30000) -or -not $out.Wait(1000) -or -not $err.Wait(1000)){throw 'Review companion did not terminate.'}
+        if($process.ExitCode -eq 0 -or $err.Result -notmatch 'Home delivery verification failed' -or $out.Result -notmatch 'cannot install or activate'){throw 'Generated companion did not fail closed.'}
+    }finally{
+        if(-not $process.HasExited){$process.Kill();$null=$process.WaitForExit(3000)}
+        $process.Dispose()
+    }
     $wrong=$params.Clone();$wrong.ApprovedReviewerSourceSha=('0'*40)
     Reject {& $builder @wrong} 'wrong reviewed source SHA'
     $wrong=$params.Clone();$wrong.ApprovedPlan=$plan.Clone();$wrong.ApprovedPlan.minimumRuntimeVersion=$plan.runtimeVersion
