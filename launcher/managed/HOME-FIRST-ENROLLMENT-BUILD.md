@@ -56,3 +56,46 @@ no release publication or activation capability.
    trial. Only after that and explicit separate approval can a distinct
    frozen setup family be considered for publication and connecting
    Home Settings. Until then no UI button/download or automatic activation.
+
+## Delivery and verification (until an authorized Home bootstrap exists)
+
+There is no installable Home first-enrollment download yet. Build proof alone
+cannot introduce the first independent trust anchor. Do not use the regular
+Core companion or a build-only Home ZIP as a replacement, and do not run an
+entry advertised by a mutable BAT, ZIP or self-described hash.
+
+For an existing paired Home PC, a future project-owner-approved delivery
+must provide the independently authenticated Home-specific bootstrap in a
+trusted project channel (for example a separately approved immutable release
+and independently communicated exact bootstrap SHA-256). The bootstrap must
+already know or independently acquire the approved verifier/root and exact
+Home setup artifact/plan pins; it cannot rely on the installer to vouch for
+itself. It must not ask the Windows user to paste artifact coordinates.
+
+Until then a reviewer with independently sourced exact inputs may run the
+read-only `Show-CafeHomeFirstEnrollmentReview.ps1` from independently reviewed
+source, using the same ten named inputs as `Test-CafeHomeFirstEnrollmentBuildProof`.
+Add `-ShowWindow` only in an attended desktop session. No input boxes, downloads,
+activation or local setup are performed. It distinguishes:
+
+- **Build proof verified, not installable:** existing Cafe is unchanged; wait
+  for the separately authorized Home installer.
+- **Verification failed:** do not run files from the download; obtain a new
+  independently verified delivery from the project owner.
+
+The eventual installer needs a distinct approved/released setup identity and
+an independently accepted activation policy, not an alteration of
+`activationAuthorized:false` in the existing build. After validating the
+existing genuine pairing, owner, legacy startup route and idle state, it should
+ask a single default-No question: “Set up the official managed Cafe and Home
+Agent for this Windows account? Your existing pairing is preserved. If the
+switch fails, the previous working route is restored.” Closing the dialog or
+choosing No must make no changes. Automatic updates must be stated explicitly
+in the approved choice. Older agents without authenticated graceful quit
+support may still require a local tray Quit before switching. A successful
+screen should follow only a verified persistent check-in and shortcut, not
+merely an installer start or staging message.
+
+Do not connect Home Settings to a build-only verification window as if it
+were the finished switch. No new public asset, live owner approval, first
+switch or startup change is authorized by this review.
