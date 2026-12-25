@@ -10,7 +10,11 @@ permissions:
 jobs:
   native-probe:
     if: github.repository == 'fabjoncela/Cs-script'
-    runs-on: windows-2025
+    strategy:
+      fail-fast: false
+      matrix:
+        image: [windows-2022, windows-2025]
+    runs-on: ${{ matrix.image }}
     timeout-minutes: 4
     steps:
       - name: Verify and launch the retained controller from a disposable interactive task
@@ -47,11 +51,44 @@ jobs:
           $fixed=Join-Path $entry 'CafeManagedUpdateHost.exe'
           [IO.File]::Copy($controller,$fixed,$false)
           if((Get-FileHash $fixed).Hash.ToLowerInvariant() -cne $pin){throw 'Fixed entry digest changed.'}
+          $witness=Join-Path $in 'session.json'
+          if($witness.Contains("'")){throw 'Unsafe witness path.'}
+          $probeScript=@'
+          $id=[Security.Principal.WindowsIdentity]::GetCurrent()
+          $proc=[Diagnostics.Process]::GetCurrentProcess()
+          try{
+              $e=[Environment]::GetFolderPath('LocalApplicationData')
+              $payload=[ordered]@{
+                  Interactive=[Environment]::UserInteractive
+                  SessionZero=($proc.SessionId -eq 0)
+                  Administrator=([Security.Principal.WindowsPrincipal]::new($id)).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
+                  ExpectedOwner=($id.User.Value -ceq 'OWNER_FIXTURE')
+                  FixedEntryPresent=[IO.File]::Exists((Join-Path $e 'CafeLauncher\Managed\entry\CafeManagedUpdateHost.exe'))
+              }
+              [IO.File]::WriteAllText('WITNESS_FIXTURE',($payload|ConvertTo-Json -Compress))
+          }finally{$proc.Dispose();$id.Dispose()}
+          '@
+          $encoded=[Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($probeScript.Replace('OWNER_FIXTURE',$owner.User.Value).Replace('WITNESS_FIXTURE',$witness)))
+          $ps=Join-Path ([Environment]::SystemDirectory) 'WindowsPowerShell\v1.0\powershell.exe'
+          $witnessAction=New-ScheduledTaskAction -Execute $ps -Argument ('-NoProfile -NonInteractive -EncodedCommand '+$encoded)
           $taskName='CafeHostedNativeProbe-'+[guid]::NewGuid().ToString('N')
           $action=New-ScheduledTaskAction -Execute $fixed -Argument '--home-sign-in'
           $principal=New-ScheduledTaskPrincipal -UserId $owner.Name -LogonType Interactive -RunLevel Limited
           $trigger=New-ScheduledTaskTrigger -AtLogOn -User $owner.Name
           $settings=New-ScheduledTaskSettingsSet -ExecutionTimeLimit ([TimeSpan]::FromSeconds(45))
+          $witnessTask=$taskName+'-Session'
+          $null=Register-ScheduledTask -TaskName $witnessTask -Action $witnessAction -Principal $principal -Trigger $trigger -Settings $settings
+          try {
+              Start-ScheduledTask -TaskName $witnessTask
+              $clock=[Diagnostics.Stopwatch]::StartNew()
+              while($clock.Elapsed.TotalSeconds -lt 20 -and -not [IO.File]::Exists($witness)){Start-Sleep -Milliseconds 250}
+              if(-not [IO.File]::Exists($witness)){throw 'No least-privilege session witness.'}
+              $qualified=Get-Content -LiteralPath $witness -Raw|ConvertFrom-Json
+              Write-Host ('Native task session witness '+($qualified|ConvertTo-Json -Compress))
+              if(-not $qualified.Interactive -or $qualified.SessionZero -or $qualified.Administrator -or -not $qualified.ExpectedOwner -or -not $qualified.FixedEntryPresent){
+                  throw 'Native controller session prerequisites failed.'
+              }
+          } finally {Unregister-ScheduledTask -TaskName $witnessTask -Confirm:$false}
           $registered=Register-ScheduledTask -TaskName $taskName -Action $action -Principal $principal -Trigger $trigger -Settings $settings
           if(-not $registered){throw 'Native task registration failed.'}
           try{
