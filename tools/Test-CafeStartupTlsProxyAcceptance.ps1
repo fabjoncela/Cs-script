@@ -119,6 +119,8 @@ try{
                 # Disposable process only; default proxy should be consulted
                 # without credentials. Reserve .invalid, no live user host.
                 [Net.WebRequest]::DefaultWebProxy=[Net.WebProxy]::new(('http://127.0.0.1:'+$server.Port),$false)
+                # Inert fixture-only credentials prove ambient proxy authentication is not reused.
+                [Net.WebRequest]::DefaultWebProxy.Credentials=[Net.NetworkCredential]::new('fixture-user','non-secret-fixture-value')
                 $uri=[uri]'https://cafe-startup-test.invalid/fixture'
             }else{
                 [Net.WebRequest]::DefaultWebProxy=[Net.WebProxy]::new()
