@@ -7,6 +7,7 @@ Set-StrictMode -Version Latest
 $ErrorActionPreference='Stop'
 $script:Core=Import-Module (Join-Path $PSScriptRoot 'CafeManagedCore.psm1') -PassThru -DisableNameChecking
 $script:Utf8=[Text.UTF8Encoding]::new($false,$true)
+$script:Supervisor=Import-Module (Join-Path $PSScriptRoot 'CafeManagedSupervisor.psm1') -PassThru -DisableNameChecking
 
 function New-CafeHomeFirstPersistentContext([string]$Root,[IO.FileStream]$Lock,[Collections.IDictionary]$Identity){
     $r=& $script:Core {param($p) Get-CafeManagedRoot $p} $Root
@@ -17,12 +18,12 @@ function New-CafeHomeFirstPersistentContext([string]$Root,[IO.FileStream]$Lock,[
         $other=[IO.FileStream]::new($lockPath,'Open','Read','ReadWrite')
         $other.Dispose();throw 'First-persistent journal lock is not exclusive.'
     }catch [IO.IOException]{if(($_.Exception.HResult -band 65535) -ne 32){throw}}
-    $fields=@('owner','version','source','pairSha256','controllerSha256','agentSha256','legacyAgentSha256','legacyRouteSha256','managedRouteSha256','committedBootSha256','routeJournalSha256','session')
+    $fields=@('owner','version','source','pairSha256','controllerSha256','agentSha256','legacyAgentSha256','legacyRouteSha256','managedRouteSha256','committedBootSha256','routeJournalSha256','acceptanceNonce','session')
     if($Identity.Count -ne $fields.Count){throw 'Unknown first-persistent identity fields.'}
     foreach($field in $fields){if($field -cnotin @($Identity.Keys)){throw 'Incomplete first-persistent identity.'}}
     if($Identity.owner -isnot [string] -or $Identity.owner -cnotmatch '\AS-1-5-21-(?:[0-9]+-){3}[0-9]+\z' -or
        $Identity.source -isnot [string] -or $Identity.source -cnotmatch '\A[a-f0-9]{40}\z' -or
-       $Identity.version -isnot [string] -or $Identity.session -isnot [int] -or $Identity.session -le 0){throw 'Invalid owner/version/session identity.'}
+       $Identity.acceptanceNonce -isnot [string] -or $Identity.acceptanceNonce -cnotmatch '\A[a-f0-9]{64}\z' -or $Identity.version -isnot [string] -or $Identity.session -isnot [int] -or $Identity.session -le 0){throw 'Invalid owner/version/session identity.'}
     $null=& $script:Core {param($v) Get-CafeManagedVersion $v} $Identity.version
     foreach($field in @($fields|Where-Object {$_ -clike '*Sha256'})){
         if($Identity[$field] -isnot [string] -or $Identity[$field] -cnotmatch '\A[a-f0-9]{64}\z'){throw 'Missing exact first-persistent identity digest.'}
@@ -32,12 +33,58 @@ function New-CafeHomeFirstPersistentContext([string]$Root,[IO.FileStream]$Lock,[
     $digest=& $script:Core {param($b) Get-CafeManagedSHA $b} ($script:Utf8.GetBytes((ConvertTo-Json -InputObject $canonical -Compress)))
     $file=Join-Path $r 'github-home-first-persistent.v1'
     & $script:Core {param($p) Assert-CafeManagedPath $p -MayBeMissing} $file
-    @{Root=$r;File=$file;Lock=$Lock;Identity=$canonical;IdentityDigest=$digest;Entropy=$script:Utf8.GetBytes('CafeHomeFirstPersistent-v1|'+$r.ToUpperInvariant()+'|'+$digest)}
+    $anchorFile=Join-Path $r 'github-home-first-persistent.anchor.v1'
+    & $script:Core {param($p) Assert-CafeManagedPath $p -MayBeMissing} $anchorFile
+    @{Root=$r;File=$file;AnchorFile=$anchorFile;AnchorEntropy=$script:Utf8.GetBytes('CafeHomeFirstPersistentAnchor-v1|'+$r.ToUpperInvariant()+'|'+$digest);Lock=$Lock;Identity=$canonical;IdentityDigest=$digest;Entropy=$script:Utf8.GetBytes('CafeHomeFirstPersistent-v1|'+$r.ToUpperInvariant()+'|'+$digest)}
+}
+function New-CafeHomeFirstPersistentAnchorSeed($Context){
+    # Only the future independently authenticated first-switch commit may
+    # materialize this one-time seed alongside its exact committed boot receipt.
+    # Ordinary initialization never creates or recreates it.
+    if([IO.File]::Exists($Context.AnchorFile) -or [IO.File]::Exists($Context.File)){throw 'First-persistent seed is create-only.'}
+    $s=[ordered]@{schema=1;scope='CafeHomeFirstPersistentAnchor';identity=$Context.IdentityDigest;nonce=$Context.Identity.acceptanceNonce;sequence=0;journalDigest=''}
+    return ,(Protect-CafeHomeFirstPersistentAnchor $Context $s)
+}
+function Protect-CafeHomeFirstPersistentAnchor($Context,$State){
+    Add-Type -AssemblyName System.Security
+    $clear=$script:Utf8.GetBytes((ConvertTo-Json -InputObject $State -Compress))
+    try{return ,([Security.Cryptography.ProtectedData]::Protect($clear,$Context.AnchorEntropy,[Security.Cryptography.DataProtectionScope]::CurrentUser))}
+    finally{[Array]::Clear($clear,0,$clear.Length)}
+}
+function Read-CafeHomeFirstPersistentAnchor($Context){
+    if(-not $Context.Lock.CanWrite -or $Context.Lock.SafeFileHandle.IsClosed){throw 'Lost first-persistent journal lease.'}
+    if(-not [IO.File]::Exists($Context.AnchorFile)){throw 'Committed boot acceptance marker is missing; explicit recovery required.'}
+    Add-Type -AssemblyName System.Security
+    $bytes=& $script:Core {param($p) ,(Read-CafeManagedBytes $p 12KB)} $Context.AnchorFile
+    $clear=[Security.Cryptography.ProtectedData]::Unprotect($bytes,$Context.AnchorEntropy,[Security.Cryptography.DataProtectionScope]::CurrentUser)
+    try{
+        $raw=$script:Utf8.GetString($clear);$d=$raw|ConvertFrom-Json
+        $s=[ordered]@{schema=1;scope='CafeHomeFirstPersistentAnchor';identity=[string]$d.identity;nonce=[string]$d.nonce;sequence=[int]$d.sequence;journalDigest=[string]$d.journalDigest}
+        if((ConvertTo-Json -InputObject $s -Compress) -cne $raw -or $s.identity -cne $Context.IdentityDigest -or $s.nonce -cne $Context.Identity.acceptanceNonce -or $s.sequence -lt 0 -or
+           ($s.sequence -eq 0 -and $s.journalDigest) -or ($s.sequence -gt 0 -and $s.journalDigest -cnotmatch '\A[a-f0-9]{64}\z')){throw 'Invalid committed first-persistent monotonic marker.'}
+        [pscustomobject]@{State=$s;Digest=(& $script:Core {param($b) Get-CafeManagedSHA $b} $bytes)}
+    }finally{[Array]::Clear($clear,0,$clear.Length)}
+}
+function Advance-CafeHomeFirstPersistentAnchor($Context,$Prior,[int]$Sequence,[string]$Digest){
+    if($Sequence -ne $Prior.State.sequence+1 -or $Digest -cnotmatch '\A[a-f0-9]{64}\z'){throw 'First-persistent sequence is not monotonic.'}
+    $after=Read-CafeHomeFirstPersistentAnchor $Context
+    if($after.Digest -cne $Prior.Digest){throw 'Monotonic marker changed.'}
+    $next=[ordered]@{schema=1;scope='CafeHomeFirstPersistentAnchor';identity=$Context.IdentityDigest;nonce=$Context.Identity.acceptanceNonce;sequence=$Sequence;journalDigest=$Digest}
+    $sealed=Protect-CafeHomeFirstPersistentAnchor $Context $next
+    $path=Join-Path $Context.Root ('.home-first-anchor-'+[Guid]::NewGuid().ToString('N'))
+    $f=[IO.FileStream]::new($path,'CreateNew','Write','None')
+    try{
+        try{$f.Write($sealed,0,$sealed.Length);$f.Flush($true)}finally{$f.Dispose()}
+        & $script:Core {param($p) Assert-CafeManagedPath $p} $Context.AnchorFile
+        if((Read-CafeHomeFirstPersistentAnchor $Context).Digest -cne $Prior.Digest){throw 'Monotonic marker CAS failed.'}
+        [IO.File]::Replace($path,$Context.AnchorFile,[NullString]::Value)
+    }finally{if([IO.File]::Exists($path)){[IO.File]::Delete($path)}}
 }
 function Assert-CafeHomeFirstPersistentState($Context,$State){
+    $sequenceByPhase=@{Prepared=1;ManagedStartClaimed=2;ManagedConfirmed=3;RollbackClaimed=3;LegacyRouteRestored=4;LegacyStartClaimed=5;LegacyConfirmed=6;RetireClaimed=7;LegacyRestored=8}
     $phases=@('Prepared','ManagedStartClaimed','ManagedConfirmed','RollbackClaimed','LegacyRouteRestored','LegacyStartClaimed','LegacyConfirmed','RetireClaimed','LegacyRestored')
     if($State.schema -isnot [int] -or $State.schema -ne 1 -or $State.scope -cne 'CafeHomeFirstPersistentAcceptance' -or
-       $State.identity -cne $Context.IdentityDigest -or $State.nonce -cnotmatch '\A[a-f0-9]{64}\z' -or $State.phase -cnotin $phases){throw 'Invalid first-persistent journal identity or phase.'}
+       $State.identity -cne $Context.IdentityDigest -or $State.nonce -cne $Context.Identity.acceptanceNonce -or $State.sequence -isnot [int] -or $State.sequence -lt 1 -or $State.phase -cnotin $phases -or $State.sequence -ne $sequenceByPhase[$State.phase]){throw 'Invalid first-persistent journal identity or phase.'}
     foreach($name in @('created','changed','managedRequest','legacyRequest')){if($State[$name] -isnot [long] -or $State[$name] -lt 0){throw 'Invalid first-persistent timestamp.'}}
     if($State.created -le 0 -or $State.changed -lt $State.created -or
        ($State.phase -ceq 'Prepared' -and ($State.managedRequest -ne 0 -or $State.legacyRequest -ne 0)) -or
@@ -47,17 +94,23 @@ function Assert-CafeHomeFirstPersistentState($Context,$State){
 }
 function Read-CafeHomeFirstPersistentJournal($Context){
     if(-not $Context.Lock.CanWrite -or $Context.Lock.SafeFileHandle.IsClosed){throw 'Lost first-persistent journal lease.'}
-    if(-not [IO.File]::Exists($Context.File)){return}
+    $anchor=Read-CafeHomeFirstPersistentAnchor $Context
+    if(-not [IO.File]::Exists($Context.File)){
+        if($anchor.State.sequence -ne 0){throw 'Initialized first-persistent journal missing; explicit recovery required.'}
+        return
+    }
     Add-Type -AssemblyName System.Security
     $sealed=& $script:Core {param($p) ,(Read-CafeManagedBytes $p 12KB)} $Context.File
     $clear=[Security.Cryptography.ProtectedData]::Unprotect($sealed,$Context.Entropy,[Security.Cryptography.DataProtectionScope]::CurrentUser)
     try{
         $raw=$script:Utf8.GetString($clear);$d=$raw|ConvertFrom-Json
-        $s=[ordered]@{schema=1;scope='CafeHomeFirstPersistentAcceptance';identity=[string]$d.identity;nonce=[string]$d.nonce;phase=[string]$d.phase
+        $s=[ordered]@{schema=1;scope='CafeHomeFirstPersistentAcceptance';identity=[string]$d.identity;nonce=[string]$d.nonce;phase=[string]$d.phase;sequence=[int]$d.sequence
           created=[long]$d.created;changed=[long]$d.changed;managedRequest=[long]$d.managedRequest;legacyRequest=[long]$d.legacyRequest}
         if((ConvertTo-Json -InputObject $s -Compress) -cne $raw){throw 'Noncanonical first-persistent journal.'}
         Assert-CafeHomeFirstPersistentState $Context $s
-        [pscustomobject]@{State=$s;Digest=(& $script:Core {param($b) Get-CafeManagedSHA $b} $sealed)}
+        $digest=& $script:Core {param($b) Get-CafeManagedSHA $b} $sealed
+        if($anchor.State.sequence -ne $s.sequence -or $anchor.State.journalDigest -cne $digest){throw 'First-persistent journal and committed monotonic marker disagree; explicit recovery required.'}
+        [pscustomobject]@{State=$s;Digest=$digest}
     }finally{[Array]::Clear($clear,0,$clear.Length)}
 }
 function Write-CafeHomeFirstPersistentJournal($Context,$State,[string]$ExpectedBeforeDigest){
@@ -65,6 +118,8 @@ function Write-CafeHomeFirstPersistentJournal($Context,$State,[string]$ExpectedB
     Assert-CafeHomeFirstPersistentState $Context $State
     Add-Type -AssemblyName System.Security
     $current=Read-CafeHomeFirstPersistentJournal $Context
+    $priorAnchor=Read-CafeHomeFirstPersistentAnchor $Context
+    if($State.sequence -ne $priorAnchor.State.sequence+1){throw 'First-persistent transition is not monotonic.'}
     if(($current -and $current.Digest -cne $ExpectedBeforeDigest) -or (-not $current -and $ExpectedBeforeDigest)){throw 'First-persistent journal changed; refuse replay.'}
     $clear=$script:Utf8.GetBytes((ConvertTo-Json -InputObject $State -Compress))
     try{$sealed=[Security.Cryptography.ProtectedData]::Protect($clear,$Context.Entropy,[Security.Cryptography.DataProtectionScope]::CurrentUser)}
@@ -80,18 +135,21 @@ function Write-CafeHomeFirstPersistentJournal($Context,$State,[string]$ExpectedB
         if(($again -and $again.Digest -cne $ExpectedBeforeDigest) -or (-not $again -and $ExpectedBeforeDigest)){throw 'Journal compare-and-set failed.'}
         if($ExpectedBeforeDigest){[IO.File]::Replace($temp,$Context.File,[NullString]::Value)}
         else{[IO.File]::Move($temp,$Context.File)}
+        $newDigest=& $script:Core {param($b) Get-CafeManagedSHA $b} $sealed
+        Advance-CafeHomeFirstPersistentAnchor $Context $priorAnchor $State.sequence $newDigest
+        $null=Read-CafeHomeFirstPersistentJournal $Context
     }finally{if([IO.File]::Exists($temp)){[IO.File]::Delete($temp)}}
 }
 function Initialize-CafeHomeFirstPersistentJournal($Context,[long]$Now){
     if($Now -le 0 -or (Read-CafeHomeFirstPersistentJournal $Context)){throw 'Existing first-persistent acceptance needs review; never retry blindly.'}
-    $s=[ordered]@{schema=1;scope='CafeHomeFirstPersistentAcceptance';identity=$Context.IdentityDigest;nonce=([Guid]::NewGuid().ToString('N')+[Guid]::NewGuid().ToString('N'));phase='Prepared'
+    $s=[ordered]@{schema=1;scope='CafeHomeFirstPersistentAcceptance';identity=$Context.IdentityDigest;nonce=$Context.Identity.acceptanceNonce;phase='Prepared';sequence=1
         created=[long]$Now;changed=[long]$Now;managedRequest=[long]0;legacyRequest=[long]0}
     Write-CafeHomeFirstPersistentJournal $Context $s ''
 }
 function Test-CafeHomeFirstPersistentRoute($Context,$Observed,[ValidateSet('Managed','Legacy')][string]$Mode,[switch]$Retired){
     try{
         $id=$Context.Identity
-        if($Observed.PairSha256 -cne $id.pairSha256 -or $Observed.OwnerSid -cne $id.owner -or $Observed.Session -isnot [int] -or $Observed.Session -ne $id.session -or
+        if($Observed.AcceptanceNonce -cne $id.acceptanceNonce -or $Observed.PairSha256 -cne $id.pairSha256 -or $Observed.OwnerSid -cne $id.owner -or $Observed.Session -isnot [int] -or $Observed.Session -ne $id.session -or
            $Observed.ControllerSha256 -cne $id.controllerSha256 -or $Observed.RouteSha256 -cne $(if($Mode -ceq 'Managed'){$id.managedRouteSha256}else{$id.legacyRouteSha256}) -or
            $Observed.ExactRouteVerified -isnot [bool] -or -not $Observed.ExactRouteVerified -or
            $Observed.LegacyRestoreAvailable -isnot [bool] -or -not $Observed.LegacyRestoreAvailable){return $false}
@@ -128,7 +186,7 @@ function Test-CafeHomeFirstPersistentIdleAbsent($Context,$Observed,[ValidateSet(
 function Set-CafeHomeFirstPersistentPhase($Context,$Current,[string]$Phase,[long]$Now){
     if($Now -lt $Current.State.changed){throw 'First-persistent clock moved backward.'}
     $s=[ordered]@{};foreach($key in $Current.State.Keys){$s[$key]=$Current.State[$key]}
-    $s.phase=$Phase;$s.changed=[long]$Now
+    $s.phase=$Phase;$s.changed=[long]$Now;$s.sequence=[int]($s.sequence+1)
     if($Phase -ceq 'ManagedStartClaimed'){$s.managedRequest=[long]$Now}
     if($Phase -ceq 'LegacyStartClaimed'){$s.legacyRequest=[long]$Now}
     Write-CafeHomeFirstPersistentJournal $Context $s $Current.Digest
@@ -138,11 +196,26 @@ function Confirm-CafeHomeFirstPersistentClaim($Context,$Original,[string]$Expect
     if(-not $claimed -or $claimed.State.phase -cne $ExpectedPhase -or $claimed.State.nonce -cne $Original.State.nonce -or $claimed.State.managedRequest -ne $Original.State.managedRequest -or $claimed.State.legacyRequest -ne $Original.State.legacyRequest){throw 'First-persistent claim changed during native action.'}
     return $claimed
 }
+function Get-CafeFirstPersistentFreshClock($Local,[long]$Before){
+    $fresh=& $Local.Clock
+    if($fresh -isnot [long] -or $fresh -lt $Before){throw 'Persistent acceptance clock was not fresh.'}
+    return $fresh
+}
 function Invoke-CafeHomeFirstPersistentStep($Context,[hashtable]$Local,[ValidateSet('Start','ObserveManaged','Restore','RestartLegacy','ObserveLegacy','Retire')][string]$Action,[long]$Now){
+    # The separate first-persistent lease serializes journal writers;
+    # all native observation, claims, rechecks and submission use the actual
+    # common Cafe activity fence. The future adapter MUST consume this held
+    # fence, not reacquire it, and return immediately after submission.
+    $fence=& $script:Supervisor {param($r) Enter-CafeManagedActivityFence -Root $r} $Context.Root
+    if(-not $fence){return 'FirstPersistentDeferred'}
+    try{return Invoke-CafeHomeFirstPersistentHeldStep $Context $Local $Action $Now $fence}
+    finally{$fence.Dispose()}
+}
+function Invoke-CafeHomeFirstPersistentHeldStep($Context,[hashtable]$Local,[string]$Action,[long]$Now,[IO.FileStream]$Fence){
     # Private trusted-adapter contract only. No network/download-provided
     # callbacks, process evidence or claims. Durable claim PRECEDES each native
     # side effect; interrupted/uncertain claims are not replayable.
-    $keys=@('Observe','StartManaged','RestoreLegacyRoute','RequestLegacyRestart','RetireExactReceipt')
+    $keys=@('Observe','Clock','StartManaged','RestoreLegacyRoute','RequestLegacyRestart','RetireExactReceipt')
     if($Local.Count -ne $keys.Count){throw 'Invalid first-persistent native adapter.'}
     foreach($key in $keys){if($key -cnotin @($Local.Keys) -or $Local[$key] -isnot [scriptblock]){throw 'Incomplete native adapter.'}}
     $current=Read-CafeHomeFirstPersistentJournal $Context
@@ -150,13 +223,17 @@ function Invoke-CafeHomeFirstPersistentStep($Context,[hashtable]$Local,[Validate
     $phase=$current.State.phase
     $required=@{Start='Prepared';ObserveManaged='ManagedStartClaimed';Restore='ManagedStartClaimed';RestartLegacy='LegacyRouteRestored';ObserveLegacy='LegacyStartClaimed';Retire='LegacyConfirmed'}
     if($phase -cne $required[$Action] -or $Now -lt $current.State.changed){return 'FirstPersistentNeedsReview'}
-    try{$obs=& $Local.Observe}catch{return 'FirstPersistentDeferred'}
+    try{$obs=& $Local.Observe $Fence}catch{return 'FirstPersistentDeferred'}
     try{
         switch -CaseSensitive ($Action){
             'Start' {
                 if(-not (Test-CafeHomeFirstPersistentIdleAbsent $Context $obs Managed)){return 'FirstPersistentDeferred'}
                 Set-CafeHomeFirstPersistentPhase $Context $current 'ManagedStartClaimed' $Now
-                if((& $Local.StartManaged) -ceq 'ManagedStartRequested'){return 'ManagedStartRequestedNotConfirmed'}
+                $again=& $Local.Observe $Fence
+                if(-not (Test-CafeHomeFirstPersistentIdleAbsent $Context $again Managed)){return 'FirstPersistentNeedsReview'}
+                $heldClaim=Read-CafeHomeFirstPersistentJournal $Context
+                if($heldClaim.State.phase -cne 'ManagedStartClaimed' -or $heldClaim.State.nonce -cne $current.State.nonce -or $heldClaim.State.sequence -ne $current.State.sequence+1 -or $heldClaim.State.managedRequest -ne $Now){return 'FirstPersistentNeedsReview'}
+                if((& $Local.StartManaged $Fence $Context.Identity) -ceq 'ManagedStartRequested'){return 'ManagedStartRequestedNotConfirmed'}
                 return 'ManagedStartUnconfirmed'
             }
             'ObserveManaged' {
@@ -168,16 +245,23 @@ function Invoke-CafeHomeFirstPersistentStep($Context,[hashtable]$Local,[Validate
                 if($Now -lt ($current.State.managedRequest+[TimeSpan]::FromSeconds(30).Ticks) -or
                   -not (Test-CafeHomeFirstPersistentIdleAbsent $Context $obs Managed)){return 'RecoveryDeferred'}
                 Set-CafeHomeFirstPersistentPhase $Context $current 'RollbackClaimed' $Now
-                if((& $Local.RestoreLegacyRoute) -cne 'LegacyRouteVerified'){return 'RecoveryNeedsReview'}
-                $after=& $Local.Observe
+                $again=& $Local.Observe $Fence
+                if(-not (Test-CafeHomeFirstPersistentIdleAbsent $Context $again Managed)){return 'RecoveryNeedsReview'}
+                $null=Confirm-CafeHomeFirstPersistentClaim $Context $current 'RollbackClaimed'
+                if((& $Local.RestoreLegacyRoute $Fence $Context.Identity) -cne 'LegacyRouteVerified'){return 'RecoveryNeedsReview'}
+                $after=& $Local.Observe $Fence
                 if(-not (Test-CafeHomeFirstPersistentIdleAbsent $Context $after Legacy)){return 'RecoveryNeedsReview'}
-                Set-CafeHomeFirstPersistentPhase $Context (Confirm-CafeHomeFirstPersistentClaim $Context $current 'RollbackClaimed') 'LegacyRouteRestored' $Now
+                Set-CafeHomeFirstPersistentPhase $Context (Confirm-CafeHomeFirstPersistentClaim $Context $current 'RollbackClaimed') 'LegacyRouteRestored' (Get-CafeFirstPersistentFreshClock $Local $Now)
                 return 'LegacyRouteRestoredNotHealthy'
             }
             'RestartLegacy' {
                 if(-not (Test-CafeHomeFirstPersistentIdleAbsent $Context $obs Legacy)){return 'RecoveryDeferred'}
                 Set-CafeHomeFirstPersistentPhase $Context $current 'LegacyStartClaimed' $Now
-                if((& $Local.RequestLegacyRestart) -ceq 'LegacyRestartRequested'){return 'LegacyRestartRequestedNotConfirmed'}
+                $again=& $Local.Observe $Fence
+                if(-not (Test-CafeHomeFirstPersistentIdleAbsent $Context $again Legacy)){return 'RecoveryNeedsReview'}
+                $heldClaim=Read-CafeHomeFirstPersistentJournal $Context
+                if($heldClaim.State.phase -cne 'LegacyStartClaimed' -or $heldClaim.State.nonce -cne $current.State.nonce -or $heldClaim.State.sequence -ne $current.State.sequence+1 -or $heldClaim.State.legacyRequest -ne $Now){return 'FirstPersistentNeedsReview'}
+                if((& $Local.RequestLegacyRestart $Fence $Context.Identity) -ceq 'LegacyRestartRequested'){return 'LegacyRestartRequestedNotConfirmed'}
                 return 'LegacyRestartUnconfirmed'
             }
             'ObserveLegacy' {
@@ -191,10 +275,15 @@ function Invoke-CafeHomeFirstPersistentStep($Context,[hashtable]$Local,[Validate
                 # Native adapter must move only authenticated active receipt
                 # and route journal into an independently verified retained
                 # recovery record; never erase or overwrite unknown files.
-                if((& $Local.RetireExactReceipt) -cne 'ExactReceiptsRetained'){return 'RecoveryNeedsReview'}
-                $after=& $Local.Observe
-                if(-not (Test-CafeHomeFirstPersistentService $Context $after Legacy $current.State.legacyRequest $Now -Retired)){return 'RecoveryNeedsReview'}
-                Set-CafeHomeFirstPersistentPhase $Context (Confirm-CafeHomeFirstPersistentClaim $Context $current 'RetireClaimed') 'LegacyRestored' $Now
+                $again=& $Local.Observe $Fence
+                $beforeNative=Get-CafeFirstPersistentFreshClock $Local $Now
+                if($again.Idle -isnot [bool] -or -not $again.Idle -or -not (Test-CafeHomeFirstPersistentService $Context $again Legacy $current.State.legacyRequest $beforeNative)){return 'RecoveryNeedsReview'}
+                $null=Confirm-CafeHomeFirstPersistentClaim $Context $current 'RetireClaimed'
+                if((& $Local.RetireExactReceipt $Fence $Context.Identity) -cne 'ExactReceiptsRetained'){return 'RecoveryNeedsReview'}
+                $after=& $Local.Observe $Fence
+                $afterNative=Get-CafeFirstPersistentFreshClock $Local $beforeNative
+                if(-not (Test-CafeHomeFirstPersistentService $Context $after Legacy $current.State.legacyRequest $afterNative -Retired)){return 'RecoveryNeedsReview'}
+                Set-CafeHomeFirstPersistentPhase $Context (Confirm-CafeHomeFirstPersistentClaim $Context $current 'RetireClaimed') 'LegacyRestored' $afterNative
                 return 'PreviousHomeRouteRestoredHealthy'
             }
         }

@@ -212,3 +212,27 @@ Home setup/runtime/controller proofs and real native adapter observations.
 The native post-commit rollback/receipt retention adapter and protected
 production delivery authority are still required; this journal does not
 supply those permissions or a claim of a real successful switch.
+
+The ordinary journal initializer cannot create its own authority. The future
+trusted first-switch commit must independently bind a single random acceptance
+nonce into its authenticated committed-boot receipt and create its dedicated
+one-time anchor. The source-only journal requires that preexisting, DPAPI-bound
+anchor for the exact committed boot and independently increments its sequence
+and exact ciphertext digest after every journal transition. Missing initialized
+journal/anchor, stale authenticated journal or anchor snapshots, and any crash
+between the two compare-and-set writes fail closed without replay. Tests
+exercise those interrupted/replayed individual records. A same-account
+rollback of both protected records together is not detectable by DPAPI alone;
+the eventual genuine native commit/recovery path must retain the separate
+trusted committed-boot one-time authority and not recreate it, and must not
+treat a restored pair of files as permission to replay.
+
+Each observation, durable claim, final exact recheck and bounded native
+submission holds the existing shared Cafe activity fence. Future native
+adapters must accept that existing fence and exact expected identity for the
+route/process operation, not reacquire it or use an untrusted callback.
+An owner/pair/route/idle/absence change between claim and action retains the
+claim and refuses submission. A completed native receipt-retirement callback
+must be followed by a fresh native clock and new legacy health observation;
+expired health remains uncertain and unrepeatable. Tests cover changed pair
+after claim and expired health after retirement.
