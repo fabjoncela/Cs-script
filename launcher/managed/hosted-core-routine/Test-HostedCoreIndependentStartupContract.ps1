@@ -13,6 +13,9 @@ try{
     $env:GITHUB_ACTOR='github-actions[bot]';Check 'Wrong independently reviewed Core startup candidate.' $common
     $env:GITHUB_ACTOR='fabjoncela';$bad=$common.Clone();$bad.FirstSource='0'*40;Check 'Wrong independently reviewed Core startup candidate.' $bad
     $bad=$common.Clone();$bad.Scenario='RepairHandoff';Check 'Wrong independently reviewed Core startup candidate.' $bad
+    $bad=$common.Clone();$bad.MatchedStartupReview=$true;Check 'Matched startup must use exact independent Update review.' $bad
     $env:GITHUB_WORKFLOW_REF='fabjoncela/Cs-script/.github/workflows/cafe-core-routine-pilot.yml@refs/heads/main';Check 'This test is restricted to the reviewed, disposable hosted Windows job.' $common
 }finally{foreach($k in $old.Keys){[Environment]::SetEnvironmentVariable($k,$old[$k],'Process')}}
-'PASS: exact independent startup hosted workflow, owner, version, scenario and source refusals before any file or account work.'
+ . (Join-Path $PSScriptRoot 'Invoke-HostedCoreMatchedStartupTrial.ps1')
+try{Measure-HostedCoreMatchedWindow 'INVALID' 'INVALID' 'S-1-5-18' '2026.12.25.1' 1;throw 'Unexpected pass'}catch{if($_.Exception.Message -cne 'Wrong disposable matched startup route'){throw}}
+'PASS: exact independent and matched startup hosted workflow, owner, version, scenario and source refusals before any file or account work.'

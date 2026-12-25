@@ -9,6 +9,7 @@ on:
       - launcher/managed/hosted-core-routine/Test-HostedCoreIndependentStartupContract.ps1
       - launcher/managed/hosted-core-routine/Test-CafeHostedCoreSetup.ps1
       - launcher/managed/hosted-core-routine/Invoke-CafeHostedCoreSetupChild.ps1
+      - launcher/managed/hosted-core-routine/Invoke-HostedCoreMatchedStartupTrial.ps1
   workflow_dispatch:
     inputs:
       version:
@@ -20,6 +21,10 @@ on:
       build_run:
         required: true
         type: string
+      matched_startup:
+        description: Three actual shortcut starts for each version on one disposable host, then retained-slot rollback
+        type: boolean
+        default: false
       receipt:
         description: Exact independently reviewed candidate run, archive and file pins (JSON)
         required: true
@@ -70,11 +75,11 @@ jobs:
   standard-user:
     needs: prepare
     runs-on: windows-2025
-    timeout-minutes: 14
+    timeout-minutes: 18
     strategy:
       fail-fast: false
       matrix:
-        scenario: [Setup, Update, Rollback]
+        scenario: ${{ fromJSON(inputs.matched_startup && '["Update"]' || '["Setup","Update","Rollback"]') }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -140,6 +145,7 @@ jobs:
           PRIOR_VERSION: ${{ needs.prepare.outputs.prior_version }}
           PRIOR_SOURCE: ${{ needs.prepare.outputs.prior_source }}
           CORE_REVIEW_RECEIPT: ${{ inputs.receipt }}
+          MATCHED_STARTUP_REVIEW: ${{ inputs.matched_startup }}
           ARTIFACT_ID: ${{ needs.prepare.outputs.artifact_id }}
           ARTIFACT_SHA: ${{ needs.prepare.outputs.artifact_sha }}
           SETUP_ARTIFACT_ID: ${{ needs.prepare.outputs.setup_artifact_id }}
@@ -157,10 +163,10 @@ jobs:
           $receipt=$env:CORE_REVIEW_RECEIPT|ConvertFrom-Json
           $filePins=@{'next-runtime-candidate/cafe-core-runtime.manifest.json'=$receipt.manifestSha256;'next-runtime-candidate/cafe-core-runtime.zip'=$receipt.runtimeSha256;'next-runtime-candidate/runtime-proof.jsonl'=$receipt.proofSha256;'next-setup-candidate/cafe-core-setup.zip'=$receipt.setupSha256;'next-setup-candidate/core-setup-proof.jsonl'=$receipt.setupProofSha256}
           foreach($path in $filePins.Keys){if((Get-FileHash -LiteralPath $path).Hash.ToLowerInvariant() -cne $filePins[$path]){throw 'Exact independently reviewed candidate file changed'}}
-          & ./review/launcher/managed/hosted-core-routine/Test-CafeHostedCoreSetup.ps1 @params -IndependentStartupReview
+          & ./review/launcher/managed/hosted-core-routine/Test-CafeHostedCoreSetup.ps1 @params -IndependentStartupReview -MatchedStartupReview:($env:MATCHED_STARTUP_REVIEW -ceq 'true')
           function Hash([string]$File){(Get-FileHash -LiteralPath $File -Algorithm SHA256).Hash.ToLowerInvariant()}
           $receipt=[ordered]@{
-            kind='IndependentStartupReviewOnly';published=$false;runAttempt=[long]$receipt.runAttempt
+            kind=$(if($env:MATCHED_STARTUP_REVIEW -ceq 'true'){'IndependentMatchedStartupReviewOnly'}else{'IndependentStartupReviewOnly'});published=$false;runAttempt=[long]$receipt.runAttempt
             tag="cafe-github-core-v$env:CORE_VERSION";source=$env:CORE_SOURCE;runId=[long]$env:CORE_BUILD_RUN
             artifactId=[long]$env:ARTIFACT_ID;artifactSha256=$env:ARTIFACT_SHA
             manifestSha256=(Hash 'next-runtime-candidate/cafe-core-runtime.manifest.json')
@@ -190,8 +196,16 @@ jobs:
           digest-mismatch: error
       - name: Require the same exact candidate in every successful real pilot
         shell: bash
+        env:
+          MATCHED_STARTUP_REVIEW: ${{ inputs.matched_startup }}
         run: |
           set -euo pipefail
+          if [ "$MATCHED_STARTUP_REVIEW" = true ]; then
+            test "$(find evidence -type f | wc -l)" -eq 1
+            mkdir receipt
+            cp evidence/independent-core-review-evidence-Update/independent-core-review-receipt.json receipt/
+            exit 0
+          fi
           test "$(find evidence -type f | wc -l)" -eq 3
           for scenario in Setup Update Rollback; do
             test -f "evidence/independent-core-review-evidence-$scenario/independent-core-review-receipt.json"

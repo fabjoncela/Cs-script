@@ -9,7 +9,7 @@ param([Parameter(Mandatory)][ValidatePattern('\AS-1-5-21-(?:[0-9]+-){3}[0-9]+\z'
       [ValidatePattern('\A[a-f0-9]{64}\z')][string]$CompanionSha256,[ValidatePattern('\A[a-f0-9]{64}\z')][string]$CompanionProofSha256,
       [ValidatePattern('\A[a-f0-9]{40}\z')][string]$RepairSource,[ValidatePattern('\A[a-f0-9]{64}\z')][string]$RepairSha256,
       [ValidatePattern('\A[a-f0-9]{64}\z')][string]$RepairProofSha256,[ValidatePattern('\A[a-f0-9]{64}\z')][string]$RestoreSha256,
-      [ValidatePattern('\A[a-f0-9]{64}\z')][string]$RestoreProofSha256,[switch]$IndependentStartupReview)
+      [ValidatePattern('\A[a-f0-9]{64}\z')][string]$RestoreProofSha256,[switch]$IndependentStartupReview,[switch]$MatchedStartupReview)
 Set-StrictMode -Version Latest
 $ErrorActionPreference='Stop'
 $background=$Scenario -cin @('BackgroundDecline','BackgroundAccept','BackgroundRollback','BackgroundRecoveryRestore')
@@ -105,6 +105,7 @@ try{
     if(-not $local -or -not $desktop -or $local -notmatch '(?i)\\CafeCoreTest[a-f0-9]{8}\\AppData\\Local\z'){
         throw 'The standard user does not own a clean throwaway profile.'
     }
+    if($MatchedStartupReview -and (-not $IndependentStartupReview -or $Scenario -cne 'Update' -or -not $Published -or $FirstVersion -cne '2026.12.24.8' -or $FirstSource -cne '8a22583c9fc90ba2295300de1d1a23c18636175c' -or $NextVersion -cne '2026.12.25.1' -or $NextSource -cne '2073358624a6a95c0b1f8de0da93d0ad3519f7ec')){throw 'Wrong exact matched startup reviewer'}
     if($background -and (-not $Published -or $FirstVersion -cne '2026.12.24.6' -or $NextVersion -cne '2026.12.24.8' -or
        $NextSource -cnotmatch '\A[a-f0-9]{40}\z' -or $NextSource -ceq $FirstSource -or -not $OldSetupSha256 -or -not $NewSetupSha256)){
         throw 'Wrong background acceptance fixture versions or proof coordinates.'
@@ -235,7 +236,28 @@ try{
         . (Join-Path $PSScriptRoot 'Invoke-HostedCoreUpgradeTrial.ps1')
         $tp=@{VerifierPath=$inputs.VerifierPath;TrustedRootPath=$inputs.TrustedRootPath;
             IndependentVerifierSha256=$inputs.IndependentVerifierSha256;IndependentRootSha256=$inputs.IndependentRootSha256}
+        if($MatchedStartupReview){
+            . (Join-Path $PSScriptRoot 'Invoke-HostedCoreMatchedStartupTrial.ps1')
+            foreach($i in 1,2,3){Measure-HostedCoreMatchedWindow $link $expectedBat $ExpectedSid $version $i}
+        }
         Invoke-HostedCoreUpgradeTrial $Scenario $version $source $NextVersion $NextSource $repo $PSScriptRoot $ExpectedSid $tp
+        if($MatchedStartupReview){
+            $nextBat=Join-Path $parent ('GitHubRuntimeIntake\Core\cafe-core-runtime-'+$NextVersion+'\cafe.bat')
+            foreach($i in 1,2,3){Measure-HostedCoreMatchedWindow $link $nextBat $ExpectedSid $NextVersion $i}
+            # Hold the exact retained candidate file read-only and exclusively. The actual
+            # installed shortcut must refuse unavailable active proof and reopen independently
+            # verified previous bytes; no runtime, proof or state is edited by the fixture.
+            $candidateDigest=(Get-FileHash -Algorithm SHA256 -LiteralPath $nextBat).Hash
+            $held=[IO.FileStream]::new($nextBat,'Open','Read','None')
+            try{Measure-HostedCoreMatchedWindow $link $expectedBat $ExpectedSid $version 4}finally{$held.Dispose()}
+            if((Get-FileHash -Algorithm SHA256 -LiteralPath $nextBat).Hash -cne $candidateDigest){throw 'Matched rollback modified candidate bytes'}
+            $desk=Import-Module -Name (Join-Path $managed 'github-core\launcher\managed\CafeManagedGitHubCoreFirstInstall.psm1') -DisableNameChecking -PassThru
+            $ipath=Join-Path $managed 'github-core\trust'
+            $policy=@{Family='Core';Version=$version;MinimumVersion='2026.12.19.14';ApprovedSourceSha=$source;VerifierPath=(Join-Path $ipath 'gh.exe');TrustedRootPath=(Join-Path $ipath 'trusted-root.jsonl');IndependentVerifierSha256=$tp.IndependentVerifierSha256;IndependentRootSha256=$tp.IndependentRootSha256}
+            $state=& $desk {param($store,$policy,$owner) Read-CoreState (New-CoreStateContext $store $policy $owner)} $managed $policy $ExpectedSid
+            if($state.Active -cne $version -or $state.Source -cne $source -or $state.High -cne $NextVersion -or $state.Previous){throw 'Matched rollback state did not retain prior exact source or attempted floor'}
+            Write-Host 'PASS: exact matched verified active slot unavailable and retained baseline reopened without retry.'
+        }
     }
 }catch{
     Write-Host ('FAIL: '+$phase)
