@@ -12,14 +12,21 @@ $pairFile=Join-Path $pairRoot 'Device.json'
 $lock=[IO.FileStream]::new((Join-Path $root 'github-home-handoff.lock'),'CreateNew','ReadWrite','None')
 $agentPath=Join-Path $root 'HomeRemote.ps1'
 $launcherPath=Join-Path $root 'cafe.bat'
-[IO.File]::WriteAllText($agentPath,'inert fixture')
-[IO.File]::WriteAllText($launcherPath,'inert fixture')
+[IO.File]::WriteAllLines($agentPath,@(
+    '# CAFE_GITHUB_MANAGED_HOME_TRAY_V1'
+    '# CAFE_GITHUB_MANAGED_HOME_TRIAL_V1'
+    '# CAFE_GITHUB_MANAGED_HOME_SETTINGS_HANDOFF_V1'
+))
+# A Cafe UI-only change leaves the controller-facing desktop entry intact.
+$feature='New Cafe profile display'
+[IO.File]::WriteAllLines($launcherPath,@('@echo off','# CAFE_MANAGED_LAUNCH_V1','# POWERSHELL_GUI',("'"+$feature+"'")))
+$launcherSha=(Get-FileHash -LiteralPath $launcherPath).Hash.ToLowerInvariant()
 $agent=[IO.FileStream]::new($agentPath,'Open','Read','Read')
 $launcher=[IO.FileStream]::new($launcherPath,'Open','Read','Read')
 $enrollment=@{owner='S-1-5-21-1-2-3-1001';controller='a'*64;version='2026.12.23.1';source='b'*40}
 $base=@{Root=$root;Lock=$lock;Enrollment=$enrollment}
 $slot=@{Status='RetainedProofVerifiedHeld';Family='Home';Version='2026.12.23.2';SourceSha='c'*40;
-        AgentPath=$agentPath;LauncherPath=$launcherPath;Handles=@($agent,$launcher)}
+        AgentPath=$agentPath;LauncherPath=$launcherPath;LauncherSha256=$launcherSha;Handles=@($agent,$launcher)}
 $nonce='e'*64
 $pilotUsed=$null
 function Reject([scriptblock]$Case){
@@ -50,7 +57,7 @@ try{
     # Drive the real controller transaction with inert tray callbacks. No
     # Windows task, live agent, or dashboard is touched by this fixture.
     $controller=Import-Module (Join-Path $PSScriptRoot 'CafeManagedGitHubHomeSignIn.psm1') -PassThru -DisableNameChecking
-    $fixture=[pscustomobject]@{Root=$root;Slot=$slot.Clone();Outcome='fail';Polls=0;Declines=0;Calls=[Collections.Generic.List[string]]::new();Idle=$true;Payload=$null;ReceiptPath=$null}
+    $fixture=[pscustomobject]@{Root=$root;Slot=$slot.Clone();Outcome='fail';Proof=$true;Polls=0;Declines=0;Calls=[Collections.Generic.List[string]]::new();Idle=$true;Payload=$null;ReceiptPath=$null}
     $fixture.Slot.Version='2026.12.23.4'
     $fixture.Slot.SourceSha='4'*40
     $fixture.Slot|Add-Member -MemberType ScriptMethod -Name Dispose -Value {} -Force
@@ -88,10 +95,10 @@ Confirm-HomeGitHubTrayUpdate @{GitHubStartupOnly=$true;GitHubBoot=$b;Version=$b.
         }
         function script:Save-CafeGitHubHomeUpdateCandidate {
             param($CurrentVersion,$VerifierPath,$TrustedRootPath,$IndependentVerifierSha256,$IndependentRootSha256)
+            if(-not $script:UpdateFixture.Proof){throw 'Rejected candidate build proof.'}
             if([version]$script:UpdateFixture.Slot.Version -le [version]$CurrentVersion){return 'UpToDate'}
             return $script:UpdateFixture.Slot
         }
-        function script:Read-CafeVerifiedGitHubHomeTray { @{SupportsUpdateTrial=$true} }
         function script:Invoke-CafeGitHubHomeTrayFromVerifiedBoot($Boot) {
             $script:UpdateFixture.Calls.Add($Boot.Slot.Version)
             if($Boot.UpdateTrial){
@@ -117,6 +124,20 @@ Confirm-HomeGitHubTrayUpdate @{GitHubStartupOnly=$true;GitHubBoot=$b;Version=$b.
     $record=$enrollment.Clone()
     $record.verifierPath='fixture';$record.rootPath='fixture';$record.verifier='1'*64;$record.root='2'*64
     $boot=[pscustomobject]@{Slot=$slot;HandoffLock=$lock;Record=$record;UpdateState=$next;StillOwnsRoute={$true};UpdateTrial=$null}
+    foreach($incompatible in @('Proof','Digest','Mode','MissingHeldPayload')){
+        $fixture.Proof=($incompatible -cne 'Proof')
+        $fixture.Slot.LauncherSha256=if($incompatible -ceq 'Digest'){'0'*64}else{$launcherSha}
+        $fixture.Slot.Family=if($incompatible -ceq 'Mode'){'Core'}else{'Home'}
+        $fixture.Slot.Handles=if($incompatible -ceq 'MissingHeldPayload'){@($agent)}else{@($agent,$launcher)}
+        $exit=& $controller {param($b) Invoke-CafeGitHubHomeUpdateAtSignIn $b} $boot
+        $state=Update-CafeGitHubHomeSelection @base -Operation Read
+        if($exit -cne 'VerifiedTrayClosed' -or ($fixture.Calls -join ',') -cne $next.Active -or
+           $state.Active -cne $next.Active -or $state.High -cne $next.High -or $state.Pending -or $fixture.Polls){
+            throw "Rejected candidate reached trial or changed selection ($incompatible)."
+        }
+        $fixture.Calls.Clear()
+    }
+    $fixture.Slot.Handles=@($agent,$launcher)
     $exit=& $controller {param($b) Invoke-CafeGitHubHomeUpdateAtSignIn $b} $boot
     $rolled=Update-CafeGitHubHomeSelection @base -Operation Read
     if($exit -cne 'VerifiedTrayClosed' -or ($fixture.Calls -join ',') -cne '2026.12.23.4,2026.12.23.3' -or $rolled.Active -cne '2026.12.23.3'){
@@ -129,6 +150,10 @@ Confirm-HomeGitHubTrayUpdate @{GitHubStartupOnly=$true;GitHubBoot=$b;Version=$b.
     $good=Update-CafeGitHubHomeSelection @base -Operation Read
     if($exit -cne 'VerifiedTrayClosed' -or ($fixture.Calls -join ',') -cne '2026.12.23.5' -or $good.Active -cne '2026.12.23.5'){
         throw 'A fresh tray check-in did not commit the trial. '+$exit
+    }
+    $payload=& $controller {param($candidate) Read-CafeGitHubHomeDesktopPayload $candidate} $fixture.Slot
+    if((& ([scriptblock]::Create($payload))) -cne $feature -or $boot.Record.controller -cne $enrollment.controller){
+        throw 'The retained controller did not accept the Cafe-only feature or preserve its route binding.'
     }
     $fixture.Idle=$false;$fixture.Calls.Clear();$boot.UpdateState=$good;$boot.Slot=$fixture.Slot
     $exit=& $controller {param($b) Invoke-CafeGitHubHomeUpdateAtSignIn $b} $boot
