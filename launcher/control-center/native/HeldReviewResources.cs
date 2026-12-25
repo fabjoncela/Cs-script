@@ -11,7 +11,7 @@ namespace CafeLauncher.CenterNative {
     // Never use a caller-supplied source dictionary or installed root.
     internal sealed class HeldReviewResources : IDisposable {
         readonly List<FileStream> holds = new List<FileStream>();
-        readonly List<string> files = new List<string>();
+        readonly Dictionary<string, string[]> files = new Dictionary<string, string[]>(StringComparer.Ordinal);
         readonly List<string> directories = new List<string>();
         internal string Root { get; private set; }
 
@@ -65,7 +65,7 @@ namespace CafeLauncher.CenterNative {
                         ValidateDirectory(directory);
                         byte[] bytes = resources[row[0]];
                         using (var file = new FileStream(path, FileMode.CreateNew, FileAccess.Write, FileShare.None)) {
-                            files.Add(path);
+                            files.Add(path, row);
                             file.Write(bytes, 0, bytes.Length);
                             file.Flush(true);
                         }
@@ -93,16 +93,22 @@ namespace CafeLauncher.CenterNative {
             holds.Clear();
             // Cleanup only generated, exact owned paths, without recursive
             // removal. Leave unknown files/directories alone.
-            foreach (string path in files) {
+            foreach (var file in files) {
+                string path = file.Key;
                 try {
-                    if ((File.GetAttributes(path) & (FileAttributes.Directory | FileAttributes.ReparsePoint)) == 0) File.Delete(path);
+                    ValidateDirectory(Path.GetDirectoryName(path));
+                    if ((File.GetAttributes(path) & (FileAttributes.Directory | FileAttributes.ReparsePoint)) != 0) continue;
+                    int length = Int32.Parse(file.Value[1]);
+                    if (new FileInfo(path).Length != length) continue;
+                    if (ReviewResourceClosure.ExactBytes(File.ReadAllBytes(path), length, file.Value[2])) File.Delete(path);
                 } catch (IOException) { } catch (UnauthorizedAccessException) { }
             }
             files.Clear();
             for (int i = directories.Count - 1; i >= 0; i--) {
                 string path = directories[i];
                 try {
-                    if ((File.GetAttributes(path) & FileAttributes.ReparsePoint) == 0) Directory.Delete(path, false);
+                    ValidateDirectory(path);
+                    Directory.Delete(path, false);
                 } catch (IOException) { } catch (UnauthorizedAccessException) { }
             }
             directories.Clear();
