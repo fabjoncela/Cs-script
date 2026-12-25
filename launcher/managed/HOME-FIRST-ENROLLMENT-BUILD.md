@@ -99,3 +99,19 @@ merely an installer start or staging message.
 Do not connect Home Settings to a build-only verification window as if it
 were the finished switch. No new public asset, live owner approval, first
 switch or startup change is authorized by this review.
+
+## Independent delivery review (still no activation)
+
+From an independently authenticated reviewer checkout, the build proof API
+accepts the optional set `-RuntimeDirectory`, `-ControllerPath` and
+`-ControllerProofPath` together. It checks the closed source syntax and direct
+repository-relative module dependencies, validates the strict runtime version
+floor, holds all five exact separately pinned runtime/controller files, and
+uses the existing immutable published Home runtime and matching tagged
+controller provenance policies. It returns
+`HomeFirstEnrollmentDeliveryProofVerifiedNotAuthorized` only when both checks
+succeed. It never imports anything from the archive, extracts or executes the
+operator, provisions local trust, enables a route, requests consent, or installs.
+The production authenticated delivery identity, one default-No local consent,
+genuine persistent check-in and rollback tests remain separate required gates;
+a build/review receipt cannot authorize them.
