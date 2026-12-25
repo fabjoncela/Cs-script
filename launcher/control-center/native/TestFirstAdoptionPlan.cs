@@ -45,6 +45,25 @@ namespace CafeLauncher.CenterNative {
                 mutated[i] = ((string)mutated[i]) + "x";
                 Need((bool)gate.Invoke(null, mutated), false, "mutated coordinate " + i);
             }
+            Action<FirstAdoptionAction,FirstAdoptionAction,string> action = (actual, expected, label) => Need(actual == expected, true, label);
+            var prior = FirstAdoptionPlan.PriorProof;
+            var candidate = FirstAdoptionPlan.NextProof;
+            action(FirstAdoptionJournalPlan.Next(false, false, null, null, null, a, true, true, false), FirstAdoptionAction.CreateJournal, "plan journal first");
+            action(FirstAdoptionJournalPlan.Next(true, true, null, null, null, a, true, true, true), FirstAdoptionAction.CreatePriorAnchor, "prior anchor first");
+            action(FirstAdoptionJournalPlan.Next(true, true, prior, null, null, a, true, true, true), FirstAdoptionAction.CreateIndependentProof, "independent proof second");
+            action(FirstAdoptionJournalPlan.Next(true, true, prior, candidate, null, a, true, true, true), FirstAdoptionAction.CreateProtectedSelection, "selection last");
+            action(FirstAdoptionJournalPlan.Next(true, true, prior, candidate, a, a, true, true, true), FirstAdoptionAction.VerifyAndClearJournal, "verify receipt then journal");
+            action(FirstAdoptionJournalPlan.Next(false, false, prior, candidate, a, a, false, true, false), FirstAdoptionAction.AlreadyCurrent, "exact already current");
+            action(FirstAdoptionJournalPlan.Next(true, true, prior, null, null, a, false, true, true), FirstAdoptionAction.RecoverExactOwnedJournal, "interrupted no replay");
+            action(FirstAdoptionJournalPlan.Next(true, false, prior, null, null, a, true, true, true), FirstAdoptionAction.Refuse, "foreign journal");
+            action(FirstAdoptionJournalPlan.Next(true, true, prior, null, null, a, true, true, false), FirstAdoptionAction.Refuse, "unknown file ownership");
+            action(FirstAdoptionJournalPlan.Next(false, false, prior, null, null, a, true, true, true), FirstAdoptionAction.Refuse, "unjournaled partial adoption");
+            action(FirstAdoptionJournalPlan.Next(true, true, prior, prior, null, a, true, true, true), FirstAdoptionAction.Refuse, "prior Home proof occupies independent leaf");
+            action(FirstAdoptionJournalPlan.Next(true, true, null, candidate, null, a, true, true, true), FirstAdoptionAction.Refuse, "out of order proof");
+            action(FirstAdoptionJournalPlan.Next(true, true, prior, null, a, a, true, true, true), FirstAdoptionAction.Refuse, "out of order selection");
+            action(FirstAdoptionJournalPlan.Next(true, true, prior, candidate, b, a, true, true, true), FirstAdoptionAction.Refuse, "foreign selection");
+            action(FirstAdoptionJournalPlan.Next(false, false, null, null, null, a, false, true, false), FirstAdoptionAction.Refuse, "no fresh consent");
+            action(FirstAdoptionJournalPlan.Next(true, true, prior, candidate, null, a, true, false, true), FirstAdoptionAction.Refuse, "changed authority");
             Console.WriteLine("PASS: closed exact same-byte native plan and owner scope comparisons. No receipt, authority or activation.");
             return 0;
         }
