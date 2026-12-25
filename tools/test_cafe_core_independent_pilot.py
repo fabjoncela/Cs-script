@@ -23,6 +23,13 @@ class ReviewTests(unittest.TestCase):
         self.assertEqual(decode_receipt(json.dumps(R)),R)
         for raw in (json.dumps({**R,"extra":True}),json.dumps({**R,"runAttempt":True}),json.dumps({**R,"proofSha256":"bad"}),json.dumps(R)[:-1]+',"source":"'+SOURCE+'"}'):
             with self.assertRaises(ValueError): decode_receipt(raw)
+    def test_diagnostic_exact_separate_candidate(self):
+        version="2026.12.25.2"; source="f895bb77a3779f3283b8db49dcd044bd4a76672d"
+        r={**R,"tag":"cafe-github-core-v"+version,"source":source}
+        with patch("cafe_core_independent_pilot.prepare",return_value=INFO):
+            self.assertEqual(prepare_review(Fake(),version,source,RUN,r,True),INFO)
+            with self.assertRaises(ValueError): prepare_review(Fake(),version,source,RUN,r,False)
+            with self.assertRaises(ValueError): prepare_review(Fake(),VERSION,SOURCE,RUN,R,True)
     def test_independent_baseline_and_candidate(self):
         with patch("cafe_core_independent_pilot.prepare",return_value=INFO):
             self.assertEqual(prepare_review(Fake(),VERSION,SOURCE,RUN,R),INFO)

@@ -37,8 +37,9 @@ def decode_receipt(raw):
     return r
 
 
-def prepare_review(api,version,source,run_id,r):
-    if version!="2026.12.25.1" or source!="2073358624a6a95c0b1f8de0da93d0ad3519f7ec" or (r["tag"],r["source"],str(r["runId"]))!=("cafe-github-core-v"+version,source,run_id):
+def prepare_review(api,version,source,run_id,r,diagnostic=False):
+    expected=("2026.12.25.2","f895bb77a3779f3283b8db49dcd044bd4a76672d") if diagnostic else ("2026.12.25.1","2073358624a6a95c0b1f8de0da93d0ad3519f7ec")
+    if (version,source)!=expected or (r["tag"],r["source"],str(r["runId"]))!=("cafe-github-core-v"+version,source,run_id):
         raise ValueError("Unexpected reviewed Core startup candidate")
     info=prepare(api,version,source,run_id)
     if (info["prior_version"],info["prior_source"])!=(BASE_VERSION,BASE_SOURCE):
@@ -65,7 +66,10 @@ def main():
     head=subprocess.check_output(["git","rev-parse","HEAD"],text=True).strip()
     api=GitHub(os.environ.get("GH_TOKEN"),head)
     r=decode_receipt(os.environ["CORE_REVIEW_RECEIPT"])
-    result=prepare_review(api,os.environ["CORE_VERSION"],os.environ["CORE_SOURCE"],os.environ["CORE_BUILD_RUN"],r)
+    matched=os.environ.get("MATCHED_STARTUP_REVIEW")=="true"
+    diagnostic=os.environ.get("DIAGNOSTIC_STAGE_REVIEW")=="true"
+    if matched and diagnostic: raise ValueError("Conflicting independent review modes")
+    result=prepare_review(api,os.environ["CORE_VERSION"],os.environ["CORE_SOURCE"],os.environ["CORE_BUILD_RUN"],r,diagnostic)
     for source in (result["source"],result["prior_source"]):
         subprocess.run(["git","merge-base","--is-ancestor",source,head],check=True)
     with open(os.environ["GITHUB_OUTPUT"],"a",encoding="utf-8") as handle:
