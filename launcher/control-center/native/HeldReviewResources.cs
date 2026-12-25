@@ -34,8 +34,12 @@ namespace CafeLauncher.CenterNative {
             return acl;
         }
 
-        internal HeldReviewResources(Assembly assembly) {
-            var resources = ReviewResourceClosure.Read(assembly);
+        internal HeldReviewResources(Assembly assembly) : this(assembly, ReviewResourceClosure.Rows) {}
+
+        // Caller is a fixed native operation, not a command-line selected
+        // source or proof policy. Exact resource inventory is rechecked.
+        internal HeldReviewResources(Assembly assembly, string[][] fixedRows) {
+            var resources = ReviewResourceClosure.ReadFixed(assembly, fixedRows);
             using (var actor = WindowsIdentity.GetCurrent()) {
                 if (!actor.IsAuthenticated || actor.User == null || actor.IsSystem) throw new InvalidDataException("Invalid native review owner.");
                 string parent = Path.GetFullPath(Path.GetTempPath()).TrimEnd(Path.DirectorySeparatorChar);
@@ -47,7 +51,7 @@ namespace CafeLauncher.CenterNative {
                 directories.Add(root);
                 try {
                     ValidateDirectory(root);
-                    foreach (string[] row in ReviewResourceClosure.Rows) {
+                    foreach (string[] row in fixedRows) {
                         string path = Path.Combine(root, row[0].Replace('/', Path.DirectorySeparatorChar));
                         if (!path.StartsWith(root + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase)) throw new InvalidDataException("Resource escaped scratch.");
                         string directory = Path.GetDirectoryName(path);

@@ -6,3 +6,6 @@
 home-remote/HomeRemote.ps1 text eol=lf
 # Independently signed review-only Home Starter agent; preserve exact checkout bytes.
 home-remote/start-broker-review/pilot-agent/HomeRemote.ps1 text eol=lf
+
+# Exact embedded native Control Center review adapter.
+launcher/control-center/native/NativeOwnerPreflightAdapter.ps1 text eol=lf
