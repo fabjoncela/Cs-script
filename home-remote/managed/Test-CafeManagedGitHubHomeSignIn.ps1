@@ -188,6 +188,15 @@ try{
             StopCandidate={$counts.AllowStop}.GetNewClosure()
             RestoreLegacy={$counts.Restored++;return $true}.GetNewClosure()}
         try{
+            # Closing/declining the future setup approval must never enter
+            # the transaction. WhatIf also must not park/start or write a route.
+            $beforeRouteCalls=$script:FixtureRouteCalls
+            if((Invoke-CafePublishedHomeFirstSwitch -Policy $handoff -Local $adapter -ExplicitConsent:$false -Confirm:$false) -cne 'NotAuthorized' -or
+               (Invoke-CafePublishedHomeFirstSwitch -Policy $handoff -Local $adapter -ExplicitConsent -WhatIf) -cne 'NotAuthorized' -or
+               $counts.Parks -ne 0 -or $counts.Restored -ne 0 -or $script:FixtureRouteCalls -ne $beforeRouteCalls -or
+               [IO.File]::Exists((Join-Path $folder 'github-home-handoff.pending')) -or [IO.File]::Exists($script:FixtureContext.File)){
+                throw 'Declined setup or preview reached the Home first-switch transaction.'
+            }
             foreach($flag in @($false,$true)){
                 $withFlag=$handoff.Clone();$withFlag.AllowAutomaticHomeUpdates=$flag
                 $routeOnly=Get-CafeHomeFirstSwitchRoutePolicy $withFlag
