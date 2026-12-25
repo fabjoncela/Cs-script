@@ -70,6 +70,18 @@ jobs:
           & ./launcher/managed/Test-CafeHomeControllerAutomaticStageGuard.ps1
           & ./launcher/managed/Test-CafeManagedHomeControllerHeldReview.ps1
           & ./launcher/managed/Test-CafeManagedHomeControllerHelperProvision.ps1
+          # V4 remains review-only. Isolate native fixtures from other
+          # imported private modules; no live controller, task or consent.
+          foreach($fixture in @('Test-CafeManagedHomeControllerCenterRebind.ps1','Test-CafeControllerV4NativeReviewGuard.ps1','Test-CafeV4PortableMarkerBudget.ps1','Test-ReviewOnlyPairIdentityDomain.ps1')){
+            & (Join-Path $PSHOME 'powershell.exe') -NoProfile -NonInteractive -File (Join-Path (Get-Location).Path ('launcher/managed/'+$fixture))
+            if($LASTEXITCODE -ne 0){throw ('Native V4 review fixture failed: '+$fixture)}
+          }
+          $inventoryFixture=& ./home-remote/managed/native/Build-CafeManagedUpdateHost.ps1 -OutputDirectory (Join-Path $env:RUNNER_TEMP 'CafeAuto49InventoryFixture') -ReleaseCandidate
+          if($inventoryFixture.Status -cne 'UnsignedReleaseCandidate'){throw 'Unexpected unsigned Auto49 fixture result.'}
+          $inventoryHash=(Get-FileHash -LiteralPath $inventoryFixture.Executable).Hash.ToLowerInvariant()
+          # The just-built unsigned image is a reflection fixture only.
+          & (Join-Path $PSHOME 'powershell.exe') -NoProfile -NonInteractive -File ./launcher/managed/Test-CafeCenterResourceContractReview.ps1 -ImagePath $inventoryFixture.Executable -Contract Auto49 -ExpectedSha256 $inventoryHash -ExpectedSource $env:GITHUB_SHA -Version '2026.12.24.20'
+          if($LASTEXITCODE -ne 0){throw 'Native Auto49 reflection fixture failed.'}
           # The native helper process test requires an ordinary interactive
           # non-elevated Windows session; hosted default runner is not proof.
           $helperFixture=& ./home-remote/managed/native/Build-CafeHomeControllerMaintenanceHelper.ps1 -OutputDirectory (Join-Path $env:RUNNER_TEMP 'CafeHelperCompileFixture') -Fixture
