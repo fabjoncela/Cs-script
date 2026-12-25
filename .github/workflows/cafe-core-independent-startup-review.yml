@@ -203,7 +203,13 @@ jobs:
           if [ "$MATCHED_STARTUP_REVIEW" = true ]; then
             test "$(find evidence -type f | wc -l)" -eq 1
             mkdir receipt
-            cp evidence/independent-core-review-evidence-Update/independent-core-review-receipt.json receipt/
+            # A single matched artifact extracts directly into evidence/.
+            # Accept only its exact expected name and count, not other files.
+            if [ -f evidence/independent-core-review-receipt.json ]; then
+              cp evidence/independent-core-review-receipt.json receipt/
+            else
+              cp evidence/independent-core-review-evidence-Update/independent-core-review-receipt.json receipt/
+            fi
             exit 0
           fi
           test "$(find evidence -type f | wc -l)" -eq 3
