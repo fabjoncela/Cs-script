@@ -1,17 +1,18 @@
 # Disposable exact-profile only. No production files, profile actions or proof shortcuts.
-function Measure-HostedCoreMatchedWindow([string]$Link,[string]$ExpectedBat,[string]$OwnerSid,[string]$Version,[int]$Trial) {
-    if($Version -cnotin @('2026.12.24.8','2026.12.25.1') -or $Trial -notin 1,2,3,4 -or
+function Measure-HostedCoreMatchedWindow([string]$Link,[string]$ExpectedBat,[string]$OwnerSid,[string]$Version,[int]$Trial,[switch]$RequireStages) {
+    if(($RequireStages -and ($Version -cne '2026.12.25.2' -or $Trial -notin 1,2,3)) -or (-not $RequireStages -and $Version -cnotin @('2026.12.24.8','2026.12.25.1')) -or $Trial -notin 1,2,3,4 -or
        $Link -notmatch '\\CafeCoreTest[a-f0-9]{8}\\Desktop\\Cafe\.lnk\z' -or
        $ExpectedBat -notmatch ('\\CafeCoreTest[a-f0-9]{8}\\AppData\\Local\\CafeLauncher\\GitHubRuntimeIntake\\Core\\cafe-core-runtime-'+[regex]::Escape($Version)+'\\cafe\.bat\z')){throw 'Wrong disposable matched startup route'}
     $my=[Security.Principal.WindowsIdentity]::GetCurrent()
     try{if($my.User.Value -cne $OwnerSid -or ([Security.Principal.WindowsPrincipal]::new($my)).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)){throw 'Wrong disposable matched startup owner'}}finally{$my.Dispose()}
-    Add-Type -AssemblyName UIAutomationClient,UIAutomationTypes
+    Add-Type -AssemblyName UIAutomationClient,UIAutomationTypes,Accessibility
     if(-not ('CafeHostedMatchedWindowNativeV1' -as [type])){Add-Type -TypeDefinition @"
 using System;
 using System.Runtime.InteropServices;
 public static class CafeHostedMatchedWindowNativeV1 {
     [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr h,out uint pid);
     [DllImport("user32.dll",SetLastError=true)] public static extern bool PostMessage(IntPtr h,uint m,IntPtr w,IntPtr l);
+    [DllImport("oleacc.dll")] public static extern int AccessibleObjectFromWindow(IntPtr h,uint objectId,ref Guid iid,[MarshalAs(UnmanagedType.Interface)] out object obj);
 }
 "@}
     function Send-ExactMatchedMessage([IntPtr]$Handle,[uint32]$PidWitness,[uint32]$Message){
@@ -22,9 +23,26 @@ public static class CafeHostedMatchedWindowNativeV1 {
         $c=[Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::NameProperty,$Name)
         @($Element.FindAll([Windows.Automation.TreeScope]::Descendants,$c)|Where-Object {-not $_.Current.IsOffscreen})
     }
+    function Read-ExactStageDescription($Element,[uint32]$PidWitness){
+        if(-not $Element -or $Element.Current.ProcessId -ne $PidWitness){return ''}
+        $help='';try{$help=[string]$Element.Current.HelpText}catch{}
+        if($help.StartsWith('CafeStartupStagesV1 ',[StringComparison]::Ordinal)){return $help}
+        # WinForms MSAA may expose AccessibleDescription instead of UIA HelpText.
+        # Read only the exact footer's native HWND and never another window.
+        $hwnd=[IntPtr]$Element.Current.NativeWindowHandle;$actual=[uint32]0
+        $null=[CafeHostedMatchedWindowNativeV1]::GetWindowThreadProcessId($hwnd,[ref]$actual)
+        if($hwnd -eq [IntPtr]::Zero -or $actual -ne $PidWitness){return ''}
+        $iid=[Guid]'618736e0-3c3d-11cf-810c-00aa00389b71';$obj=$null
+        try{
+            if([CafeHostedMatchedWindowNativeV1]::AccessibleObjectFromWindow($hwnd,[uint32]4294967292,[ref]$iid,[ref]$obj) -eq 0 -and $obj){
+                return [string]$obj.accDescription(0)
+            }
+        }catch{}finally{if($obj -and [Runtime.InteropServices.Marshal]::IsComObject($obj)){[void][Runtime.InteropServices.Marshal]::ReleaseComObject($obj)}}
+        return ''
+    }
     $info=[Diagnostics.ProcessStartInfo]::new($Link);$info.UseShellExecute=$true;$info.WindowStyle=[Diagnostics.ProcessWindowStyle]::Hidden;$info.WorkingDirectory=[IO.Path]::GetDirectoryName($Link)
     $clock=[Diagnostics.Stopwatch]::StartNew();$proc=$null;$gui=$null;$window=$null;$handle=[IntPtr]::Zero;$dialogHandle=[IntPtr]::Zero;$pidWitness=[uint32]0
-    $visible=-1L;$settled=-1L;$source='Unavailable';$appPaint=-1L;$appChecks=-1L
+    $visible=-1L;$settled=-1L;$source='Unavailable';$appPaint=-1L;$appChecks=-1L;$stageText=''
     try{
         $proc=[Diagnostics.Process]::Start($info)
         while($clock.ElapsedMilliseconds -lt 30000 -and -not $gui){
@@ -49,15 +67,28 @@ public static class CafeHostedMatchedWindowNativeV1 {
             if(-not $footer.Count){$footer=@(Find-ExactMatchedChildren $window 'CAFE | Checks finished | %TEMP%\CafeLauncher.log')}
             if($footer.Count -eq 1){
                 $sources=@(foreach($pair in @(@('Read source: Backend API','Backend'),@('Read source: GitHub fallback','Mirror'),@('Read source: Local data','LocalFallback'),@('Read source: Local pending edits','LocalPending'))){if(@(Find-ExactMatchedChildren $window $pair[0]).Count -eq 1){$pair[1]}})
-                if($sources.Count -eq 1){$source=$sources[0];$settled=$clock.ElapsedMilliseconds;break}
+                if($sources.Count -eq 1){
+                    $source=$sources[0]
+                    if($RequireStages){$stageText=Read-ExactStageDescription $footer[0] $pidWitness;if(-not $stageText.StartsWith('CafeStartupStagesV1 ',[StringComparison]::Ordinal)){Start-Sleep -Milliseconds 100;continue}}
+                    $settled=$clock.ElapsedMilliseconds;break
+                }
             }
             Start-Sleep -Milliseconds 100
         }
-        if($settled -lt $visible){throw 'Startup checks or source label did not settle'}
+        if($settled -lt $visible){if($RequireStages){Write-Host 'FAIL: exact diagnostic stage footer or source did not settle'};throw 'Startup checks or source label did not settle'}
+        if($RequireStages){
+            if($stageText -cnotmatch '^CafeStartupStagesV1 entryBeforeProof=([0-9]{1,6}) proof=([0-9]{1,6}) proofToPreflight=([0-9]{1,6}) preflight=([0-9]{1,6}) spawnPrep=([0-9]{1,6}) hostBoot=([0-9]{1,6}) childReverify=([0-9]{1,6}) payloadPrep=([0-9]{1,6}) payloadParse=([0-9]{1,6}) uiShown=([0-9]{1,6}) uiPaint=([0-9]{1,6}) profileSettled=([0-9]{1,6}) checksSettled=([0-9]{1,6}) source=(Backend|GitHubMirror|LocalFallback|LocalPending)$'){
+                Write-Host 'FAIL: missing or incomplete bounded diagnostic stage description';throw 'Missing exact numeric stage evidence'
+            }
+            $values=@(1..13|ForEach-Object {[long]$Matches[$_]});$stageSource=$Matches[14]
+            if(@($values|Where-Object {$_ -gt 120000}).Count -or $stageSource -cne $(if($source -ceq 'Mirror'){'GitHubMirror'}else{$source})){throw 'Inconsistent bounded diagnostic stages or source'}
+            Write-Host ("PHASE: stages $Trial entry "+$values[0]+" proof "+$values[1]+" gap "+$values[2]+" preflight "+$values[3]+" spawn "+$values[4]+" host "+$values[5]+" reverify "+$values[6])
+            Write-Host ("PHASE: stages $Trial prep "+$values[7]+" parse "+$values[8]+" shown "+$values[9]+" paint "+$values[10]+" profile "+$values[11]+" checks "+$values[12]+" source "+$stageSource)
+        }
         # A read-only diagnostic window reports app-internal timing. Only the
         # exact two numeric timing fields leave the disposable profile.
         $buttons=@(Find-ExactMatchedChildren $window 'Startup & API Timings')
-        if($buttons.Count -eq 1 -and $buttons[0].Current.ControlType -eq [Windows.Automation.ControlType]::Button -and $buttons[0].Current.IsEnabled){
+        if(-not $RequireStages -and $buttons.Count -eq 1 -and $buttons[0].Current.ControlType -eq [Windows.Automation.ControlType]::Button -and $buttons[0].Current.IsEnabled){
             $button=[IntPtr]$buttons[0].Current.NativeWindowHandle
             if($button -ne [IntPtr]::Zero){
                 Send-ExactMatchedMessage $button $pidWitness 0x00F5

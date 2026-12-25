@@ -10,7 +10,7 @@ param([Parameter(Mandatory)][string]$ApprovedSource,[Parameter(Mandatory)][strin
       [ValidatePattern('\A[a-f0-9]{64}\z')][string]$CompanionSha256,[ValidatePattern('\A[a-f0-9]{64}\z')][string]$CompanionProofSha256,
       [string]$RepairDirectory,[string]$RestoreDirectory,[ValidatePattern('\A[a-f0-9]{40}\z')][string]$RepairSource,
       [ValidatePattern('\A[a-f0-9]{64}\z')][string]$RepairSha256,[ValidatePattern('\A[a-f0-9]{64}\z')][string]$RepairProofSha256,
-      [ValidatePattern('\A[a-f0-9]{64}\z')][string]$RestoreSha256,[ValidatePattern('\A[a-f0-9]{64}\z')][string]$RestoreProofSha256,[switch]$IndependentStartupReview,[switch]$MatchedStartupReview)
+      [ValidatePattern('\A[a-f0-9]{64}\z')][string]$RestoreSha256,[ValidatePattern('\A[a-f0-9]{64}\z')][string]$RestoreProofSha256,[switch]$IndependentStartupReview,[switch]$MatchedStartupReview,[switch]$DiagnosticStagesReview)
 Set-StrictMode -Version Latest
 $ErrorActionPreference='Stop'
 $background=$Scenario -cin @('BackgroundDecline','BackgroundAccept','BackgroundRollback','BackgroundRecoveryRestore')
@@ -24,7 +24,8 @@ if($env:GITHUB_ACTIONS -cne 'true' -or $env:RUNNER_ENVIRONMENT -cne 'github-host
     throw 'This test is restricted to the reviewed, disposable hosted Windows job.'
 }
 if($MatchedStartupReview -and (-not $IndependentStartupReview -or $Scenario -cne 'Update')){throw 'Matched startup must use exact independent Update review.'}
-if($IndependentStartupReview -and ($env:GITHUB_ACTOR -cne 'fabjoncela' -or $Scenario -cnotin @('Setup','Update','Rollback') -or
+if($DiagnosticStagesReview -and (-not $IndependentStartupReview -or $MatchedStartupReview -or $env:GITHUB_ACTOR -cne 'fabjoncela' -or $Scenario -cne 'Setup' -or $Published -or $FirstVersion -cne '2026.12.25.2' -or $FirstSource -cne 'f895bb77a3779f3283b8db49dcd044bd4a76672d')){throw 'Wrong exact diagnostic-stage Setup reviewer.'}
+if($IndependentStartupReview -and -not $DiagnosticStagesReview -and ($env:GITHUB_ACTOR -cne 'fabjoncela' -or $Scenario -cnotin @('Setup','Update','Rollback') -or
     ($Scenario -ceq 'Setup' -and ($Published -or $FirstVersion -cne '2026.12.25.1' -or $FirstSource -cne '2073358624a6a95c0b1f8de0da93d0ad3519f7ec')) -or
     ($Scenario -cne 'Setup' -and (-not $Published -or $FirstVersion -cne '2026.12.24.8' -or $FirstSource -cne '8a22583c9fc90ba2295300de1d1a23c18636175c' -or $NextVersion -cne '2026.12.25.1' -or $NextSource -cne '2073358624a6a95c0b1f8de0da93d0ad3519f7ec')))){
     throw 'Wrong independently reviewed Core startup candidate.'
@@ -166,6 +167,7 @@ foreach($file in $known.Keys){
         throw 'Independent GitHub verifier/root pins did not match.'
     }
 }
+if($DiagnosticStagesReview){Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'Invoke-HostedCoreMatchedStartupTrial.ps1') -Destination $folder}
 $childScript=Join-Path $folder 'Invoke-CafeHostedCoreSetupChild.ps1'
 Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'Invoke-CafeHostedCoreSetupChild.ps1') -Destination $childScript
 Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'Get-HostedCoreBootstrapDiagnostic.ps1') -Destination $folder
@@ -224,6 +226,7 @@ try{
     if($Published){$arg+= ' -Published'}
     if($IndependentStartupReview){$arg+= ' -IndependentStartupReview'}
     if($MatchedStartupReview){$arg+= ' -MatchedStartupReview'}
+    if($DiagnosticStagesReview){$arg+= ' -DiagnosticStagesReview'}
 
 
     if($Scenario -cin @('Update','Rollback') -or $background){$arg+= ' -Scenario '+ $Scenario+' -NextSource '+$NextSource+' -NextVersion '+$NextVersion}
@@ -251,7 +254,7 @@ try{
         $elapsed=[Diagnostics.Stopwatch]::StartNew()
         $line=$worker.StandardOutput.ReadLineAsync()
         $traceClock=[Diagnostics.Stopwatch]::StartNew();$lastTrace=''
-        while($elapsed.Elapsed.TotalSeconds -lt $(if($Scenario -ceq 'EntryMaintenance' -or $background -or $statusAcceptance -or $repairHandoff -or $MatchedStartupReview){720}else{420})){
+        while($elapsed.Elapsed.TotalSeconds -lt $(if($Scenario -ceq 'EntryMaintenance' -or $background -or $statusAcceptance -or $repairHandoff -or $MatchedStartupReview -or $DiagnosticStagesReview){720}else{420})){
             if($background -and $traceClock.ElapsedMilliseconds -ge 3000){
                 $traceClock.Restart()
                 $phase=Read-HostedBackgroundObserverPhase $name
@@ -289,6 +292,13 @@ try{
         if($statusAcceptance -and $safe -cnotcontains 'PASS: actual Core 24.6 fast entry, deep retained version, stale refusal and one Core row.'){throw 'Missing required fresh and stale status observation.'}
         if($statusAcceptance -and $safe -cnotcontains 'PASS: actual disposable Core create-only repair callback, foreign conflict, Activity blocked and confirmed, no Home controls.'){throw 'Missing required actual Core repair and Activity observation.'}
         if($IndependentStartupReview -and @($safe|Where-Object {$_ -cmatch ('^PHASE: exact first visible window '+[regex]::Escape($FirstVersion)+' observed in [0-9]{1,5} ms$')}).Count -ne 1){throw 'Missing bounded exact first-window observation'}
+        if($DiagnosticStagesReview){
+            foreach($i in 1,2,3){
+                if(@($safe|Where-Object {$_ -cmatch ('^PHASE: stages '+$i+' entry [0-9]+ proof [0-9]+ gap [0-9]+ preflight [0-9]+ spawn [0-9]+ host [0-9]+ reverify [0-9]+$')}).Count -ne 1 -or
+                   @($safe|Where-Object {$_ -cmatch ('^PHASE: stages '+$i+' prep [0-9]+ parse [0-9]+ shown [0-9]+ paint [0-9]+ profile [0-9]+ checks [0-9]+ source (Backend|GitHubMirror|LocalFallback|LocalPending)$')}).Count -ne 1 -or
+                   @($safe|Where-Object {$_ -cmatch ('^PHASE: matched 2026\.12\.25\.2 run '+$i+' visible [0-9]+ settled [0-9]+ source (Backend|Mirror|LocalFallback|LocalPending) appPaint -?[0-9]+ appChecks -?[0-9]+$')}).Count -ne 1){throw 'Missing exact bounded diagnostic stage observation'}
+            }
+        }
         if($MatchedStartupReview){
             foreach($v in '2026.12.24.8','2026.12.25.1'){
                 foreach($i in 1,2,3){
