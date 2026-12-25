@@ -1,0 +1,49 @@
+name: Attested Home runtime disposable trial
+on:
+  push:
+    branches: [codex/home-runtime-disposable-trial]
+    paths:
+      - '.github/workflows/cafe-home-runtime-disposable-trial.yml'
+      - 'launcher/managed/hosted-home-runtime/**'
+permissions:
+  contents: read
+  actions: read
+jobs:
+  artifact-trial:
+    if: github.repository == 'fabjoncela/Cs-script'
+    runs-on: windows-2025
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Verify exact input archives and run retained controller transaction
+        shell: powershell
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $ErrorActionPreference='Stop'
+          $root=Join-Path $env:RUNNER_TEMP ('CafeHomeRuntimeTrial-'+[guid]::NewGuid().ToString('N'))
+          $null=New-Item -ItemType Directory $root
+          $api=@{Authorization=('Bearer '+$env:GH_TOKEN);Accept='application/vnd.github+json'}
+          function Get-Archive([long]$Id,[string]$Expected,[string]$Name){
+              $file=Join-Path $root ($Name+'.zip')
+              Invoke-WebRequest -Headers $api -Uri "https://api.github.com/repos/fabjoncela/Cs-script/actions/artifacts/$Id/zip" -UseBasicParsing -OutFile $file
+              if((Get-FileHash -LiteralPath $file).Hash.ToLowerInvariant() -cne $Expected){throw "Unexpected GitHub artifact archive: $Name"}
+              Expand-Archive -LiteralPath $file -DestinationPath (Join-Path $root $Name)
+          }
+          Get-Archive 17797587308 '29a7c91bcc4636afa7911d42c6d1e4f7c9d685ca4b97d4442b0c48340f3114b3' controller
+          Get-Archive 17821660785 'fcc3dc49ba91ba9864c93cd88cc7142aefe6adb39b720f29ecef61fe4433915f' candidate
+          $files=@{
+              CAFE_TRIAL_MANIFEST='cafe-home-runtime.manifest.json'
+              CAFE_TRIAL_ZIP='cafe-home-runtime.zip'
+              CAFE_TRIAL_PROOF='runtime-proof.jsonl'
+          }
+          foreach($key in $files.Keys){
+              $path=Join-Path $root ('candidate/'+$files[$key])
+              $hash=(Get-FileHash -LiteralPath $path).Hash.ToLowerInvariant()
+              [Environment]::SetEnvironmentVariable($key,$hash,'Process')
+              Write-Host ($files[$key]+' SHA-256 '+$hash)
+          }
+          Remove-Variable api
+          & ./launcher/managed/hosted-home-runtime/Test-HostedRetainedHomeRuntime.ps1 -FixtureRoot $root
