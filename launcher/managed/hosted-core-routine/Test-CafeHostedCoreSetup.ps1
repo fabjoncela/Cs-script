@@ -10,7 +10,7 @@ param([Parameter(Mandatory)][string]$ApprovedSource,[Parameter(Mandatory)][strin
       [ValidatePattern('\A[a-f0-9]{64}\z')][string]$CompanionSha256,[ValidatePattern('\A[a-f0-9]{64}\z')][string]$CompanionProofSha256,
       [string]$RepairDirectory,[string]$RestoreDirectory,[ValidatePattern('\A[a-f0-9]{40}\z')][string]$RepairSource,
       [ValidatePattern('\A[a-f0-9]{64}\z')][string]$RepairSha256,[ValidatePattern('\A[a-f0-9]{64}\z')][string]$RepairProofSha256,
-      [ValidatePattern('\A[a-f0-9]{64}\z')][string]$RestoreSha256,[ValidatePattern('\A[a-f0-9]{64}\z')][string]$RestoreProofSha256,[switch]$IndependentStartupReview,[switch]$MatchedStartupReview,[switch]$DiagnosticStagesReview,[switch]$RequireFreshBackend)
+      [ValidatePattern('\A[a-f0-9]{64}\z')][string]$RestoreSha256,[ValidatePattern('\A[a-f0-9]{64}\z')][string]$RestoreProofSha256,[switch]$IndependentStartupReview,[switch]$MatchedStartupReview,[switch]$DiagnosticStagesReview,[switch]$RequireFreshBackend,[switch]$CombinedFunctionalReview)
 Set-StrictMode -Version Latest
 $ErrorActionPreference='Stop'
 $background=$Scenario -cin @('BackgroundDecline','BackgroundAccept','BackgroundRollback','BackgroundRecoveryRestore')
@@ -24,9 +24,10 @@ if($env:GITHUB_ACTIONS -cne 'true' -or $env:RUNNER_ENVIRONMENT -cne 'github-host
     throw 'This test is restricted to the reviewed, disposable hosted Windows job.'
 }
 if($RequireFreshBackend -and -not $DiagnosticStagesReview){throw 'Fresh Backend comparison requires exact diagnostic Setup review.'}
+if($CombinedFunctionalReview -and (-not $IndependentStartupReview -or $MatchedStartupReview -or $DiagnosticStagesReview -or $env:GITHUB_ACTOR -cne 'fabjoncela' -or $Scenario -cnotin @('Update','Rollback') -or -not $Published -or $FirstVersion -cne '2026.12.24.8' -or $FirstSource -cne '8a22583c9fc90ba2295300de1d1a23c18636175c' -or $NextVersion -cne '2026.12.25.3' -or $NextSource -cne 'e2f6603aa53de71f3bdcd5db4e2a8c3ad24ac5ea')){throw 'Wrong exact combined Core functional reviewer.'}
 if($MatchedStartupReview -and (-not $IndependentStartupReview -or $Scenario -cne 'Update')){throw 'Matched startup must use exact independent Update review.'}
 if($DiagnosticStagesReview -and (-not $IndependentStartupReview -or $MatchedStartupReview -or $env:GITHUB_ACTOR -cne 'fabjoncela' -or $Scenario -cne 'Setup' -or $Published -or -not (($FirstVersion -ceq '2026.12.25.2' -and $FirstSource -ceq 'f895bb77a3779f3283b8db49dcd044bd4a76672d') -or ($FirstVersion -ceq '2026.12.25.3' -and $FirstSource -ceq 'e2f6603aa53de71f3bdcd5db4e2a8c3ad24ac5ea')))){throw 'Wrong exact diagnostic-stage Setup reviewer.'}
-if($IndependentStartupReview -and -not $DiagnosticStagesReview -and ($env:GITHUB_ACTOR -cne 'fabjoncela' -or $Scenario -cnotin @('Setup','Update','Rollback') -or
+if($IndependentStartupReview -and -not $DiagnosticStagesReview -and -not $CombinedFunctionalReview -and ($env:GITHUB_ACTOR -cne 'fabjoncela' -or $Scenario -cnotin @('Setup','Update','Rollback') -or
     ($Scenario -ceq 'Setup' -and ($Published -or $FirstVersion -cne '2026.12.25.1' -or $FirstSource -cne '2073358624a6a95c0b1f8de0da93d0ad3519f7ec')) -or
     ($Scenario -cne 'Setup' -and (-not $Published -or $FirstVersion -cne '2026.12.24.8' -or $FirstSource -cne '8a22583c9fc90ba2295300de1d1a23c18636175c' -or $NextVersion -cne '2026.12.25.1' -or $NextSource -cne '2073358624a6a95c0b1f8de0da93d0ad3519f7ec')))){
     throw 'Wrong independently reviewed Core startup candidate.'
@@ -228,6 +229,7 @@ try{
     if($IndependentStartupReview){$arg+= ' -IndependentStartupReview'}
     if($MatchedStartupReview){$arg+= ' -MatchedStartupReview'}
     if($DiagnosticStagesReview){$arg+= ' -DiagnosticStagesReview'}
+    if($CombinedFunctionalReview){$arg+= ' -CombinedFunctionalReview'}
 
 
     if($Scenario -cin @('Update','Rollback') -or $background){$arg+= ' -Scenario '+ $Scenario+' -NextSource '+$NextSource+' -NextVersion '+$NextVersion}

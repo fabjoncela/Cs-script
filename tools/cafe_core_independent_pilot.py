@@ -40,10 +40,13 @@ def decode_receipt(raw):
     return r
 
 
-def prepare_review(api,version,source,run_id,r,diagnostic=False,comparison=False):
+def prepare_review(api,version,source,run_id,r,diagnostic=False,comparison=False,functional=False):
     expected=("2026.12.25.2","f895bb77a3779f3283b8db49dcd044bd4a76672d") if diagnostic else ("2026.12.25.1","2073358624a6a95c0b1f8de0da93d0ad3519f7ec")
     if comparison:
         if not diagnostic: raise ValueError("Comparison requires diagnostic stages")
+        expected=(COMPARISON_VERSION,COMPARISON_SOURCE)
+    if functional:
+        if diagnostic or comparison: raise ValueError("Functional combined review must be separate")
         expected=(COMPARISON_VERSION,COMPARISON_SOURCE)
     if (version,source)!=expected or (r["tag"],r["source"],str(r["runId"]))!=("cafe-github-core-v"+version,source,run_id):
         raise ValueError("Unexpected reviewed Core startup candidate")
@@ -77,7 +80,9 @@ def main():
     if matched and diagnostic: raise ValueError("Conflicting independent review modes")
     comparison=os.environ.get("COMPARISON_STAGE_REVIEW")=="true"
     if comparison and (not diagnostic or matched): raise ValueError("Comparison requires diagnostic Setup review")
-    result=prepare_review(api,os.environ["CORE_VERSION"],os.environ["CORE_SOURCE"],os.environ["CORE_BUILD_RUN"],r,diagnostic,comparison)
+    functional=os.environ.get("COMBINED_FUNCTIONAL_REVIEW")=="true"
+    if functional and (matched or diagnostic or comparison): raise ValueError("Combined functional review must be independent Update and Rollback")
+    result=prepare_review(api,os.environ["CORE_VERSION"],os.environ["CORE_SOURCE"],os.environ["CORE_BUILD_RUN"],r,diagnostic,comparison,functional)
     if comparison:
         baseline=COMPARISON_BASELINE
         old=prepare_review(api,"2026.12.25.2",baseline["source"],str(baseline["runId"]),baseline,True)

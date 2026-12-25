@@ -43,6 +43,14 @@ class ReviewTests(unittest.TestCase):
         self.assertEqual(COMPARISON_BASELINE["runId"],51791598700)
         self.assertEqual(COMPARISON_BASELINE["artifactId"],17850413052)
         self.assertEqual(COMPARISON_BASELINE["setupArtifactId"],17851445312)
+    def test_combined_functional_requires_exact_separate_pair(self):
+        candidate={**R,"tag":"cafe-github-core-v"+COMPARISON_VERSION,"source":COMPARISON_SOURCE}
+        with patch("cafe_core_independent_pilot.prepare",return_value=INFO):
+            self.assertEqual(prepare_review(Fake(),COMPARISON_VERSION,COMPARISON_SOURCE,RUN,candidate,False,False,True),INFO)
+            for flags in ((True,False,True),(True,True,True),(False,False,False)):
+                with self.assertRaises(ValueError):
+                    prepare_review(Fake(),COMPARISON_VERSION,COMPARISON_SOURCE,RUN,candidate,*flags)
+            with self.assertRaises(ValueError): prepare_review(Fake(),VERSION,SOURCE,RUN,R,False,False,True)
     def test_independent_baseline_and_candidate(self):
         with patch("cafe_core_independent_pilot.prepare",return_value=INFO):
             self.assertEqual(prepare_review(Fake(),VERSION,SOURCE,RUN,R),INFO)

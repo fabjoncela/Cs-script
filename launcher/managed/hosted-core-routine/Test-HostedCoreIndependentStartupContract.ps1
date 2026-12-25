@@ -16,6 +16,7 @@ try{
     $bad=$common.Clone();$bad.MatchedStartupReview=$true;Check 'Matched startup must use exact independent Update review.' $bad
     $bad=$common.Clone();$bad.DiagnosticStagesReview=$true;Check 'Wrong exact diagnostic-stage Setup reviewer.' $bad
     $bad=$common.Clone();$bad.RequireFreshBackend=$true;Check 'Fresh Backend comparison requires exact diagnostic Setup review.' $bad
+    $bad=$common.Clone();$bad.CombinedFunctionalReview=$true;Check 'Wrong exact combined Core functional reviewer.' $bad
     $env:GITHUB_WORKFLOW_REF='fabjoncela/Cs-script/.github/workflows/cafe-core-routine-pilot.yml@refs/heads/main';Check 'This test is restricted to the reviewed, disposable hosted Windows job.' $common
 }finally{foreach($k in $old.Keys){[Environment]::SetEnvironmentVariable($k,$old[$k],'Process')}}
  . (Join-Path $PSScriptRoot 'Invoke-HostedCoreMatchedStartupTrial.ps1')
