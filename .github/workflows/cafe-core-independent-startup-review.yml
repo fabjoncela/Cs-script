@@ -29,6 +29,10 @@ on:
         description: Exact Core25.2 diagnostic setup and three native stage observations only
         type: boolean
         default: false
+      comparison_stage:
+        description: Same disposable host, exact unpublished 25.2 baseline then 25.3 candidate, each three fresh Backend diagnostic starts
+        type: boolean
+        default: false
       receipt:
         description: Exact independently reviewed candidate run, archive and file pins (JSON)
         required: true
@@ -62,6 +66,7 @@ jobs:
       artifact_sha: ${{ steps.plan.outputs.artifact_sha }}
       setup_artifact_id: ${{ steps.plan.outputs.setup_artifact_id }}
       setup_artifact_sha: ${{ steps.plan.outputs.setup_artifact_sha }}
+      comparison_receipt: ${{ steps.plan.outputs.comparison_receipt }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -73,6 +78,7 @@ jobs:
           CORE_REVIEW_RECEIPT: ${{ inputs.receipt }}
           MATCHED_STARTUP_REVIEW: ${{ inputs.matched_startup }}
           DIAGNOSTIC_STAGE_REVIEW: ${{ inputs.diagnostic_stage }}
+          COMPARISON_STAGE_REVIEW: ${{ inputs.comparison_stage }}
           CORE_VERSION: ${{ inputs.version }}
           CORE_SOURCE: ${{ inputs.source }}
           CORE_BUILD_RUN: ${{ inputs.build_run }}
@@ -81,7 +87,7 @@ jobs:
   standard-user:
     needs: prepare
     runs-on: windows-2025
-    timeout-minutes: 18
+    timeout-minutes: 25
     strategy:
       fail-fast: false
       matrix:
@@ -111,6 +117,30 @@ jobs:
           run-id: ${{ needs.prepare.outputs.build_run }}
           name: cafe-github-runtime-review-not-for-install
           path: next-runtime-candidate
+          digest-mismatch: error
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        if: inputs.comparison_stage
+        with:
+          ref: f895bb77a3779f3283b8db49dcd044bd4a76672d
+          path: comparison-source
+          persist-credentials: false
+      - uses: actions/download-artifact@70fc10c6e5e1ce46ad2ea6f2b72d43f7d47b13c3
+        if: inputs.comparison_stage
+        with:
+          github-token: ${{ github.token }}
+          repository: fabjoncela/Cs-script
+          run-id: '51791598700'
+          name: cafe-github-core-setup-not-activated
+          path: comparison-setup
+          digest-mismatch: error
+      - uses: actions/download-artifact@70fc10c6e5e1ce46ad2ea6f2b72d43f7d47b13c3
+        if: inputs.comparison_stage
+        with:
+          github-token: ${{ github.token }}
+          repository: fabjoncela/Cs-script
+          run-id: '51791598700'
+          name: cafe-github-runtime-review-not-for-install
+          path: comparison-runtime
           digest-mismatch: error
       - name: Validate prior immutable release assets
         if: matrix.scenario != 'Setup'
@@ -151,8 +181,10 @@ jobs:
           PRIOR_VERSION: ${{ needs.prepare.outputs.prior_version }}
           PRIOR_SOURCE: ${{ needs.prepare.outputs.prior_source }}
           CORE_REVIEW_RECEIPT: ${{ inputs.receipt }}
+          COMPARISON_RECEIPT: ${{ needs.prepare.outputs.comparison_receipt }}
           MATCHED_STARTUP_REVIEW: ${{ inputs.matched_startup }}
           DIAGNOSTIC_STAGE_REVIEW: ${{ inputs.diagnostic_stage }}
+          COMPARISON_STAGE_REVIEW: ${{ inputs.comparison_stage }}
           ARTIFACT_ID: ${{ needs.prepare.outputs.artifact_id }}
           ARTIFACT_SHA: ${{ needs.prepare.outputs.artifact_sha }}
           SETUP_ARTIFACT_ID: ${{ needs.prepare.outputs.setup_artifact_id }}
@@ -170,10 +202,19 @@ jobs:
           $receipt=$env:CORE_REVIEW_RECEIPT|ConvertFrom-Json
           $filePins=@{'next-runtime-candidate/cafe-core-runtime.manifest.json'=$receipt.manifestSha256;'next-runtime-candidate/cafe-core-runtime.zip'=$receipt.runtimeSha256;'next-runtime-candidate/runtime-proof.jsonl'=$receipt.proofSha256;'next-setup-candidate/cafe-core-setup.zip'=$receipt.setupSha256;'next-setup-candidate/core-setup-proof.jsonl'=$receipt.setupProofSha256}
           foreach($path in $filePins.Keys){if((Get-FileHash -LiteralPath $path).Hash.ToLowerInvariant() -cne $filePins[$path]){throw 'Exact independently reviewed candidate file changed'}}
-          & ./review/launcher/managed/hosted-core-routine/Test-CafeHostedCoreSetup.ps1 @params -IndependentStartupReview -MatchedStartupReview:($env:MATCHED_STARTUP_REVIEW -ceq 'true') -DiagnosticStagesReview:($env:DIAGNOSTIC_STAGE_REVIEW -ceq 'true')
+          if($env:COMPARISON_STAGE_REVIEW -ceq 'true'){
+            if($env:DIAGNOSTIC_STAGE_REVIEW -cne 'true' -or $env:MATCHED_STARTUP_REVIEW -ceq 'true' -or $env:CAFE_TEST_CASE -cne 'Setup'){throw 'Wrong same-host diagnostic comparison mode'}
+            $baseline=$env:COMPARISON_RECEIPT|ConvertFrom-Json
+            $oldPins=@{'comparison-runtime/cafe-core-runtime.manifest.json'=$baseline.manifestSha256;'comparison-runtime/cafe-core-runtime.zip'=$baseline.runtimeSha256;'comparison-runtime/runtime-proof.jsonl'=$baseline.proofSha256;'comparison-setup/cafe-core-setup.zip'=$baseline.setupSha256;'comparison-setup/core-setup-proof.jsonl'=$baseline.setupProofSha256}
+            foreach($path in $oldPins.Keys){if((Get-FileHash -LiteralPath $path).Hash.ToLowerInvariant() -cne $oldPins[$path]){throw 'Exact independently reviewed comparison file changed'}}
+            Write-Host 'SAME-HOST BASELINE: 2026.12.25.2, fresh standard-user setup and three starts'
+            & ./review/launcher/managed/hosted-core-routine/Test-CafeHostedCoreSetup.ps1 -ApprovedSource './comparison-source' -FirstSource $baseline.source -FirstVersion '2026.12.25.2' -SetupDirectory './comparison-setup' -RuntimeDirectory './comparison-runtime' -Scenario Setup -IndependentStartupReview -DiagnosticStagesReview -RequireFreshBackend
+            Write-Host 'SAME-HOST CANDIDATE: 2026.12.25.3, fresh standard-user setup and three starts'
+          }
+          & ./review/launcher/managed/hosted-core-routine/Test-CafeHostedCoreSetup.ps1 @params -IndependentStartupReview -MatchedStartupReview:($env:MATCHED_STARTUP_REVIEW -ceq 'true') -DiagnosticStagesReview:($env:DIAGNOSTIC_STAGE_REVIEW -ceq 'true') -RequireFreshBackend:($env:COMPARISON_STAGE_REVIEW -ceq 'true')
           function Hash([string]$File){(Get-FileHash -LiteralPath $File -Algorithm SHA256).Hash.ToLowerInvariant()}
           $receipt=[ordered]@{
-            kind=$(if($env:DIAGNOSTIC_STAGE_REVIEW -ceq 'true'){'IndependentDiagnosticStagesReviewOnly'}elseif($env:MATCHED_STARTUP_REVIEW -ceq 'true'){'IndependentMatchedStartupReviewOnly'}else{'IndependentStartupReviewOnly'});published=$false;runAttempt=[long]$receipt.runAttempt
+            kind=$(if($env:COMPARISON_STAGE_REVIEW -ceq 'true'){'IndependentSameHostDiagnosticComparisonReviewOnly'}elseif($env:DIAGNOSTIC_STAGE_REVIEW -ceq 'true'){'IndependentDiagnosticStagesReviewOnly'}elseif($env:MATCHED_STARTUP_REVIEW -ceq 'true'){'IndependentMatchedStartupReviewOnly'}else{'IndependentStartupReviewOnly'});published=$false;runAttempt=[long]$receipt.runAttempt
             tag="cafe-github-core-v$env:CORE_VERSION";source=$env:CORE_SOURCE;runId=[long]$env:CORE_BUILD_RUN
             artifactId=[long]$env:ARTIFACT_ID;artifactSha256=$env:ARTIFACT_SHA
             manifestSha256=(Hash 'next-runtime-candidate/cafe-core-runtime.manifest.json')
@@ -183,7 +224,17 @@ jobs:
             setupSha256=(Hash 'next-setup-candidate/cafe-core-setup.zip')
             setupProofSha256=(Hash 'next-setup-candidate/core-setup-proof.jsonl')
           }
-          [IO.File]::WriteAllText((Join-Path $env:RUNNER_TEMP 'independent-core-review-receipt.json'),($receipt|ConvertTo-Json -Compress),[Text.UTF8Encoding]::new($false))
+          if($env:COMPARISON_STAGE_REVIEW -ceq 'true'){
+            $receipt['comparisonBaseline']=$baseline
+            $observed=@(foreach($v in '2026.12.25.2','2026.12.25.3'){
+              $row=[IO.File]::ReadAllText((Join-Path $env:RUNNER_TEMP ('same-host-core-stages-'+$v+'.json')))|ConvertFrom-Json
+              $expectedSource=if($v -ceq '2026.12.25.2'){$baseline.source}else{$receipt.source}
+              if($row.version -cne $v -or $row.source -cne $expectedSource -or @($row.observations).Count -ne 9){throw 'Missing exact same-host comparison observations'}
+              $row
+            })
+            $receipt['comparisonObservations']=$observed
+          }
+          [IO.File]::WriteAllText((Join-Path $env:RUNNER_TEMP 'independent-core-review-receipt.json'),($receipt|ConvertTo-Json -Depth 6 -Compress),[Text.UTF8Encoding]::new($false))
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: independent-core-review-evidence-${{ matrix.scenario }}
@@ -206,6 +257,7 @@ jobs:
         env:
           MATCHED_STARTUP_REVIEW: ${{ inputs.matched_startup }}
           DIAGNOSTIC_STAGE_REVIEW: ${{ inputs.diagnostic_stage }}
+          COMPARISON_STAGE_REVIEW: ${{ inputs.comparison_stage }}
         run: |
           set -euo pipefail
           if [ "$MATCHED_STARTUP_REVIEW" = true ] || [ "$DIAGNOSTIC_STAGE_REVIEW" = true ]; then

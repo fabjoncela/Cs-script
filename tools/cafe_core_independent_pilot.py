@@ -16,6 +16,9 @@ BASE_PINS={
 HEX64=re.compile(r"[a-f0-9]{64}")
 PINS={"artifactSha256","setupArtifactSha256","manifestSha256","runtimeSha256","proofSha256","setupSha256","setupProofSha256"}
 IDS={"artifactId","setupArtifactId","runId","runAttempt"}
+COMPARISON_VERSION="2026.12.25.3"
+COMPARISON_SOURCE="e2f6603aa53de71f3bdcd5db4e2a8c3ad24ac5ea"
+COMPARISON_BASELINE={'tag': 'cafe-github-core-v2026.12.25.2', 'source': 'f895bb77a3779f3283b8db49dcd044bd4a76672d', 'runId': 51791598700, 'runAttempt': 1, 'artifactId': 17850413052, 'artifactSha256': '3172e258720047664548f231be1fc88422fda75efe815c60a41c32722d3a9cec', 'setupArtifactId': 17851445312, 'setupArtifactSha256': '9fbc74f338697216f6a24bef928aaedcb3dbe930ebb1865a1c522292434bc2e1', 'manifestSha256': '42461e4d97f8fae7ac1ed861952a3d710024b7d9596b5d0919c430cce967846a', 'runtimeSha256': '8136f083d55f750eb30ff837f2a2661b264cb8aa0d7120d17a45f59cdf9a0108', 'proofSha256': '4d6c8aa1803042660d56ce209be7aabb313f534cbeaa37741ae2a0e962eda0e4', 'setupSha256': '131ac5238c4a9d9f4ead3fd2acec45363bcd9a1be96d1ffdc03c597a0ec9f489', 'setupProofSha256': 'eeea765017bd40bd9c9e9de0c25701297ff7a8df5d06375285843cca8bb2bc32'}
 
 
 def decode_receipt(raw):
@@ -37,8 +40,11 @@ def decode_receipt(raw):
     return r
 
 
-def prepare_review(api,version,source,run_id,r,diagnostic=False):
+def prepare_review(api,version,source,run_id,r,diagnostic=False,comparison=False):
     expected=("2026.12.25.2","f895bb77a3779f3283b8db49dcd044bd4a76672d") if diagnostic else ("2026.12.25.1","2073358624a6a95c0b1f8de0da93d0ad3519f7ec")
+    if comparison:
+        if not diagnostic: raise ValueError("Comparison requires diagnostic stages")
+        expected=(COMPARISON_VERSION,COMPARISON_SOURCE)
     if (version,source)!=expected or (r["tag"],r["source"],str(r["runId"]))!=("cafe-github-core-v"+version,source,run_id):
         raise ValueError("Unexpected reviewed Core startup candidate")
     info=prepare(api,version,source,run_id)
@@ -69,7 +75,14 @@ def main():
     matched=os.environ.get("MATCHED_STARTUP_REVIEW")=="true"
     diagnostic=os.environ.get("DIAGNOSTIC_STAGE_REVIEW")=="true"
     if matched and diagnostic: raise ValueError("Conflicting independent review modes")
-    result=prepare_review(api,os.environ["CORE_VERSION"],os.environ["CORE_SOURCE"],os.environ["CORE_BUILD_RUN"],r,diagnostic)
+    comparison=os.environ.get("COMPARISON_STAGE_REVIEW")=="true"
+    if comparison and (not diagnostic or matched): raise ValueError("Comparison requires diagnostic Setup review")
+    result=prepare_review(api,os.environ["CORE_VERSION"],os.environ["CORE_SOURCE"],os.environ["CORE_BUILD_RUN"],r,diagnostic,comparison)
+    if comparison:
+        baseline=COMPARISON_BASELINE
+        old=prepare_review(api,"2026.12.25.2",baseline["source"],str(baseline["runId"]),baseline,True)
+        subprocess.run(["git","merge-base","--is-ancestor",old["source"],head],check=True)
+        result["comparison_receipt"]=json.dumps(baseline,separators=(",",":"))
     for source in (result["source"],result["prior_source"]):
         subprocess.run(["git","merge-base","--is-ancestor",source,head],check=True)
     with open(os.environ["GITHUB_OUTPUT"],"a",encoding="utf-8") as handle:

@@ -119,7 +119,7 @@ try{
     if(-not $local -or -not $desktop -or $local -notmatch '(?i)\\CafeCoreTest[a-f0-9]{8}\\AppData\\Local\z'){
         throw 'The standard user does not own a clean throwaway profile.'
     }
-    if($DiagnosticStagesReview -and (-not $IndependentStartupReview -or $MatchedStartupReview -or $Scenario -cne 'Setup' -or $Published -or $FirstVersion -cne '2026.12.25.2' -or $FirstSource -cne 'f895bb77a3779f3283b8db49dcd044bd4a76672d')){throw 'Wrong exact diagnostic-stage Setup reviewer'}
+    if($DiagnosticStagesReview -and (-not $IndependentStartupReview -or $MatchedStartupReview -or $Scenario -cne 'Setup' -or $Published -or -not (($FirstVersion -ceq '2026.12.25.2' -and $FirstSource -ceq 'f895bb77a3779f3283b8db49dcd044bd4a76672d') -or ($FirstVersion -ceq '2026.12.25.3' -and $FirstSource -ceq 'e2f6603aa53de71f3bdcd5db4e2a8c3ad24ac5ea')))){throw 'Wrong exact diagnostic-stage Setup reviewer'}
     if($MatchedStartupReview -and (-not $IndependentStartupReview -or $Scenario -cne 'Update' -or -not $Published -or $FirstVersion -cne '2026.12.24.8' -or $FirstSource -cne '8a22583c9fc90ba2295300de1d1a23c18636175c' -or $NextVersion -cne '2026.12.25.1' -or $NextSource -cne '2073358624a6a95c0b1f8de0da93d0ad3519f7ec')){throw 'Wrong exact matched startup reviewer'}
     if($background -and (-not $Published -or $FirstVersion -cne '2026.12.24.6' -or $NextVersion -cne '2026.12.24.8' -or
        $NextSource -cnotmatch '\A[a-f0-9]{40}\z' -or $NextSource -ceq $FirstSource -or -not $OldSetupSha256 -or -not $NewSetupSha256)){
