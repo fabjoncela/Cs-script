@@ -2749,12 +2749,17 @@ function Enter-HomeIdleDesktopFence($Managed) {
 
 function Request-HomeGitHubIdleYield($Managed,$State,$View,$Wake,$Context,[switch]$LocalQuit,[hashtable]$LocalQuitResult,$RemoteRestart=$null) {
     if($LocalQuitResult){$LocalQuitResult.Code='Refused'}
-    if(-not $Managed -or -not $Managed['GitHubStartupOnly'] -or
-       (-not $LocalQuit -and -not $RemoteRestart -and (-not $Managed.GitHubBoot.PSObject.Properties['IdleUpdatePoll'] -or
-       $Managed.GitHubBoot.IdleUpdatePoll -isnot [scriptblock])) -or
-       $State.Paused -or $State.Quitting -or -not $State.Ready -or
-       $State.ManagedInFlight -or $State.AdvancedBusy -or -not $View.Enabled -or
-       -not (Test-HomeUnlockedDesktop) -or (Test-HomeAgentCS2Session)){return}
+    # Fixed redacted refusal codes distinguish existing guards without changing authority.
+    if(-not $Managed -or -not $Managed['GitHubStartupOnly']){if($LocalQuitResult){$LocalQuitResult.Code='ManagedUnavailable'};return}
+    if(-not $LocalQuit -and -not $RemoteRestart -and (-not $Managed.GitHubBoot.PSObject.Properties['IdleUpdatePoll'] -or $Managed.GitHubBoot.IdleUpdatePoll -isnot [scriptblock])){return}
+    if($State.Paused){if($LocalQuitResult){$LocalQuitResult.Code='Paused'};return}
+    if($State.Quitting){if($LocalQuitResult){$LocalQuitResult.Code='Quitting'};return}
+    if(-not $State.Ready){if($LocalQuitResult){$LocalQuitResult.Code='NotReady'};return}
+    if($State.ManagedInFlight){if($LocalQuitResult){$LocalQuitResult.Code='ManagedJobBusy'};return}
+    if($State.AdvancedBusy){if($LocalQuitResult){$LocalQuitResult.Code='AdvancedBusy'};return}
+    if(-not $View.Enabled){if($LocalQuitResult){$LocalQuitResult.Code='SettingsBusy'};return}
+    if(-not (Test-HomeUnlockedDesktop)){if($LocalQuitResult){$LocalQuitResult.Code='DesktopLocked'};return}
+    if(Test-HomeAgentCS2Session){if($LocalQuitResult){$LocalQuitResult.Code='GameBusy'};return}
     $activity=$null
     $desktop=$null
     try{
@@ -2765,13 +2770,14 @@ function Request-HomeGitHubIdleYield($Managed,$State,$View,$Wake,$Context,[switc
         $activity=Enter-HomeManagedActivity $Managed
         if(-not $activity){if($LocalQuitResult){$LocalQuitResult.Code='ActivityBusy'};return}
         $desktop=Enter-HomeIdleDesktopFence $Managed
-        if(-not $desktop){return}
-        if(-not (Test-HomeGitHubLauncherFence $Managed $activity) -or
-           -not (Test-HomeUnlockedDesktop) -or (Test-HomeAgentCS2Session)){return}
+        if(-not $desktop){if($LocalQuitResult){$LocalQuitResult.Code='DesktopFenceUnavailable'};return}
+        if(-not (Test-HomeGitHubLauncherFence $Managed $activity)){if($LocalQuitResult){$LocalQuitResult.Code='LauncherFenceRejected'};return}
+        if(-not (Test-HomeUnlockedDesktop)){if($LocalQuitResult){$LocalQuitResult.Code='DesktopChanged'};return}
+        if(Test-HomeAgentCS2Session){if($LocalQuitResult){$LocalQuitResult.Code='GameChanged'};return}
         [Threading.Monitor]::Enter($State.SyncRoot)
         try{
             if($State.Paused -or $State.Quitting -or -not $State.Ready -or $State.ManagedInFlight -or
-               $State.AdvancedBusy -or -not $View.Enabled){return}
+               $State.AdvancedBusy -or -not $View.Enabled){if($LocalQuitResult){$LocalQuitResult.Code='StateChanged'};return}
             # The worker cannot claim work while we hold activity.lock. It
             # sees Quitting before either lock is released.
             if($RemoteRestart){

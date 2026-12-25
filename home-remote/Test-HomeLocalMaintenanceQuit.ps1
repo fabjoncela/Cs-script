@@ -42,12 +42,17 @@ try{
     $wake=[Threading.AutoResetEvent]::new($false)
     $ctx=[pscustomobject]@{Exited=$false};$ctx|Add-Member ScriptMethod ExitThread {$this.Exited=$true}
     $script:fixtureCs2=$true
-    Request-HomeGitHubIdleYield $m $st $view $wake $ctx -LocalQuit
-    if($st.Quitting -or $ctx.Exited){throw 'CS2 blocked request not respected'}
+    $reason=@{Code=''}
+    Request-HomeGitHubIdleYield $m $st $view $wake $ctx -LocalQuit -LocalQuitResult $reason
+    if($st.Quitting -or $ctx.Exited -or $reason.Code -cne 'GameBusy'){throw 'CS2 blocked request not respected or diagnostic missing'}
     $script:fixtureActivityBusy=$false
 $script:fixtureCs2=$false;$st.ManagedInFlight=$true
-    Request-HomeGitHubIdleYield $m $st $view $wake $ctx -LocalQuit
-    if($st.Quitting -or $ctx.Exited){throw 'Active job blocked request not respected'}
+    Request-HomeGitHubIdleYield $m $st $view $wake $ctx -LocalQuit -LocalQuitResult $reason
+    if($st.Quitting -or $ctx.Exited -or $reason.Code -cne 'ManagedJobBusy'){throw 'Active job blocked request not respected or diagnostic missing'}
+    $st.ManagedInFlight=$false;$view.Enabled=$false
+    Request-HomeGitHubIdleYield $m $st $view $wake $ctx -LocalQuit -LocalQuitResult $reason
+    if($st.Quitting -or $ctx.Exited -or $reason.Code -cne 'SettingsBusy'){throw 'Settings gate blocked request not respected or diagnostic missing'}
+    $view.Enabled=$true
     $st.ManagedInFlight=$false
     Request-HomeGitHubIdleYield $m $st $view $wake $ctx -LocalQuit
     if(-not $st.Quitting -or $st.Ready -or $st.YieldForUpdate -or -not $ctx.Exited -or -not $wake.WaitOne(0)){
