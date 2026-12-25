@@ -154,3 +154,16 @@ transaction at all. The existing transaction fixture proves declined consent,
 preview and rollback invariants; current tests do not authorize actual
 activation. Production companion and setup release authority, held switch
 and newly started persistent check-in/rollback still remain separately gated.
+
+The generated CMD is intentionally inert when double-clicked. The separately
+authenticated `Invoke-CafeVerifiedHomeReviewCompanion.ps1` outer reviewer
+must receive an independent expected companion SHA-256, hold those exact
+bytes, materialize only the reviewed body in private scratch and retain
+the verified source handle through its fixed native Windows PowerShell
+child. Direct execution or a wrong external digest cannot initiate review.
+The child inherits no arbitrary environment or credentials. The generator
+uses ordinary committed Git blobs, rejects hidden or filtered worktree
+sources, and accepts only normal line-ending checkout normalization. The
+future local Yes dialog also requires a matching non-elevated paired owner
+and independently supplied current owner/route/idle eligibility callback
+both before and after the dialog.

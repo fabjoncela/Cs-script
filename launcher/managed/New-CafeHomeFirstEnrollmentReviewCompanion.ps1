@@ -40,15 +40,57 @@ function Read-CafeReviewLeaf([string]$Name) {
         $a=[IO.File]::GetAttributes($p)
         if(($a -band [IO.FileAttributes]::ReparsePoint) -or [bool]($a -band [IO.FileAttributes]::Directory) -ne ($p -ine $path)){throw 'Unsafe reviewed source leaf.'}
     }
-    $bytes=[IO.File]::ReadAllBytes($path)
-    if($bytes.Length -lt 1 -or $bytes.Length -gt 2MB){throw 'Unexpected source size.'}
+    # Resolve only an ordinary committed Git blob. Do not build from a
+    # worktree that may conceal edits via skip-worktree, assume-unchanged or filters.
+    $record=@(git -C $repo ls-tree $sha -- $Name)
+    if($LASTEXITCODE -or $record.Count -ne 1 -or $record[0] -cnotmatch ('\A100(?:644|755) blob ([a-f0-9]{40})\t'+[regex]::Escape($Name)+'\z')){throw 'Expected ordinary committed reviewer source blob.'}
+    $object=$Matches[1]
+    $index=@(git -C $repo ls-files -v -- $Name)
+    if($LASTEXITCODE -or $index.Count -ne 1 -or $index[0] -cne ('H '+$Name)){throw 'Reviewer source must not be hidden or assume-unchanged.'}
+    $attrs=@(git -C $repo check-attr filter working-tree-encoding -- $Name)
+    if($LASTEXITCODE -or $attrs.Count -ne 2 -or @($attrs|Where-Object {$_ -cnotmatch ': (?:unspecified|unset)$'}).Count){throw 'Filtered reviewer source is not accepted.'}
+    $git=(Get-Command git.exe -CommandType Application -ErrorAction Stop).Source
+    $info=[Diagnostics.ProcessStartInfo]::new($git,('cat-file blob '+$object))
+    $info.WorkingDirectory=$repo;$info.UseShellExecute=$false;$info.CreateNoWindow=$true
+    $info.RedirectStandardOutput=$true;$info.RedirectStandardError=$true
+    $proc=[Diagnostics.Process]::Start($info)
+    $buffer=[IO.MemoryStream]::new()
+    try{
+        $err=$proc.StandardError.ReadToEndAsync()
+        $chunk=[byte[]]::new(8192)
+        while(($n=$proc.StandardOutput.BaseStream.Read($chunk,0,$chunk.Length)) -gt 0){
+            if($buffer.Length+$n -gt 2MB){throw 'Committed reviewer source too large.'}
+            $buffer.Write($chunk,0,$n)
+        }
+        if(-not $proc.WaitForExit(5000) -or $proc.ExitCode -ne 0 -or -not $err.Wait(1000) -or $err.Result){throw 'Unable to obtain exact committed reviewer blob.'}
+        $bytes=$buffer.ToArray()
+    }finally{
+        if(-not $proc.HasExited){$proc.Kill();$null=$proc.WaitForExit(3000)}
+        $proc.Dispose();$buffer.Dispose()
+    }
+    if($bytes.Length -lt 1){throw 'Empty committed source.'}
+    $utf8=[Text.UTF8Encoding]::new($false,$true)
+    $sourceText=$utf8.GetString($bytes)
+    $held=[IO.FileStream]::new($path,'Open','Read','Read')
+    try{
+        if($held.Length -lt 1 -or $held.Length -gt 2MB){throw 'Unexpected worktree source length.'}
+        $local=[byte[]]::new([int]$held.Length);$offset=0
+        while($offset -lt $local.Length){$n=$held.Read($local,$offset,$local.Length-$offset);if($n -le 0){throw 'Truncated worktree source.'};$offset+=$n}
+        if($held.ReadByte() -ne -1){throw 'Worktree source exceeds declared size.'}
+        # Only CRLF checkout normalization is tolerated. Generated code
+        # always uses the raw committed blob, not worktree bytes.
+        $localText=$utf8.GetString($local)
+        $crlf=[string][char]13+[char]10;$lf=[string][char]10
+        if($localText -cne $sourceText -and $localText.Replace($crlf,$lf) -cne $sourceText){throw 'Working source differs from committed reviewer blob.'}
+    }finally{$held.Dispose()}
     $tokens=$null;$errors=$null
-    $null=[Management.Automation.Language.Parser]::ParseInput([Text.UTF8Encoding]::new($false,$true).GetString($bytes),[ref]$tokens,[ref]$errors)
+    $null=[Management.Automation.Language.Parser]::ParseInput($sourceText,[ref]$tokens,[ref]$errors)
     if($errors.Count){throw 'Invalid trusted reviewer source.'}
     $hash=[Security.Cryptography.SHA256]::Create()
     try{$digest=[BitConverter]::ToString($hash.ComputeHash($bytes)).Replace('-','').ToLowerInvariant()}finally{$hash.Dispose()}
     [ordered]@{name=$Name;sha256=$digest;base64=[Convert]::ToBase64String($bytes)}
 }
+$null=Read-CafeReviewLeaf 'launcher/managed/New-CafeHomeFirstEnrollmentReviewCompanion.ps1'
 $leaves=@(foreach($name in @(
     'launcher/managed/CafeManagedGitHubHomeFirstEnrollmentBuild.psm1',
     'launcher/managed/CafeManagedInstallerAttestation.psm1',
@@ -84,10 +126,8 @@ if($errors.Count -or $body -match '[^\x09\x0a\x0d\x20-\x7e]'){throw 'Invalid Hom
 $head=@'
 @echo off
 setlocal
-set "CAFE_HOME_ENROLLMENT_REVIEW=%~f0"
-echo Managed Home independent review only. It cannot install or activate.
-"%SystemRoot%\System32\WindowsPowerShell\v1.0\powershell.exe" -NoLogo -NoProfile -STA -Command "$ErrorActionPreference='Stop'; $l=[IO.File]::ReadAllLines($env:CAFE_HOME_ENROLLMENT_REVIEW); $i=[Array]::IndexOf($l,'# CAFE_HOME_REVIEW_PAYLOAD'); if($i -lt 0){throw 'Home review payload missing.'}; & ([scriptblock]::Create(($l[($i+1)..($l.Length-1)] -join [Environment]::NewLine)))"
-exit /b %errorlevel%
+echo Review only. It cannot install or activate. Use the independently authenticated Home reviewer with the approved companion SHA-256.
+exit /b 1
 # CAFE_HOME_REVIEW_PAYLOAD
 '@
 $lf=[string][char]10;$crlf=[string][char]13+[char]10

@@ -37,7 +37,7 @@ function Invoke-CafeHomeEnrollmentReviewCompanion($Plan,$Pins,$SourceLeaves,[str
     $rule=[Security.AccessControl.FileSystemAccessRule]::new($sid,'FullControl',('ContainerInherit, ObjectInherit'),'None','Allow')
     $acl.AddAccessRule($rule)
     $handles=[Collections.Generic.List[IO.FileStream]]::new()
-    $written=[Collections.Generic.List[string]]::new()
+    $written=[ordered]@{}
     $dirs=[Collections.Generic.List[string]]::new()
     try{
         $null=[IO.Directory]::CreateDirectory($work,$acl)
@@ -53,7 +53,7 @@ function Invoke-CafeHomeEnrollmentReviewCompanion($Plan,$Pins,$SourceLeaves,[str
             for($p=$parent;$p;$p=[IO.Path]::GetDirectoryName($p)){if([IO.File]::GetAttributes($p) -band [IO.FileAttributes]::ReparsePoint){throw 'Redirected review source.'}}
             $bytes=$source[$name]
             $f=[IO.FileStream]::new($target,'CreateNew','Write','None')
-            $written.Add($target)
+            $written[$target]=Hash $bytes
             try{$f.Write($bytes,0,$bytes.Length);$f.Flush($true)}finally{$f.Dispose()}
             $held=[IO.FileStream]::new($target,'Open','Read','Read');$handles.Add($held)
             $copy=[byte[]]::new([int]$held.Length);$offset=0
@@ -90,8 +90,8 @@ function Invoke-CafeHomeEnrollmentReviewCompanion($Plan,$Pins,$SourceLeaves,[str
             }
             return $true
         }
-        foreach($path in $written){
-            try{if(Test-PrivateReviewPath $path){[IO.File]::Delete($path)}}catch{}
+        foreach($path in @($written.Keys)){
+            try{if((Test-PrivateReviewPath $path) -and (Hash ([IO.File]::ReadAllBytes($path))) -ceq $written[$path]){[IO.File]::Delete($path)}}catch{}
         }
         for($i=$dirs.Count-1;$i -ge 0;$i--){try{if(Test-PrivateReviewPath $dirs[$i]){[IO.Directory]::Delete($dirs[$i],$false)}}catch{}}
     }

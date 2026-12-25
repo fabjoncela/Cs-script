@@ -48,7 +48,7 @@ try{
     try{
         $out=$process.StandardOutput.ReadToEndAsync();$err=$process.StandardError.ReadToEndAsync()
         if(-not $process.WaitForExit(30000) -or -not $out.Wait(1000) -or -not $err.Wait(1000)){throw 'Review companion did not terminate.'}
-        if($process.ExitCode -eq 0 -or $err.Result -notmatch 'Home delivery verification failed' -or $out.Result -notmatch 'cannot install or activate'){throw 'Generated companion did not fail closed.'}
+        if($process.ExitCode -eq 0 -or $out.Result -notmatch 'cannot install or activate'){throw 'Generated companion did not fail closed.'}
     }finally{
         if(-not $process.HasExited){$process.Kill();$null=$process.WaitForExit(3000)}
         $process.Dispose()
@@ -67,6 +67,8 @@ try{
     }
     $decision=& $consent {Convert-CafeHomeFirstSwitchDecision ([Windows.Forms.DialogResult]::Yes)}
     if(-not $decision.ExplicitConsent -or -not $decision.AllowAutomaticHomeUpdates){throw 'Exact native Yes did not enable the described preference.'}
+    $blocked=Request-CafeHomeFirstSwitchConsent -PairedOwnerSid 'S-1-5-21-1-2-3-1001' -RecheckEligibility {throw 'wrong owner reached gate'}
+    if($blocked.ExplicitConsent -or $blocked.AllowAutomaticHomeUpdates){throw 'Wrong owner granted setup consent.'}
     $consentScript=[IO.File]::ReadAllText((Join-Path $PSScriptRoot 'CafeHomeFirstEnrollmentConsent.psm1'))
     if($consentScript -notmatch '\[Windows.Forms.MessageBoxDefaultButton\]::Button2'){throw 'Local confirmation is not default-No.'}
     'PASS: closed independent Home review companion, malformed inputs refused, default-No typed consent contract. No setup or activation attempted.'
