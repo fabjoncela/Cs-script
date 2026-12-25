@@ -60,7 +60,7 @@ jobs:
           & ./home-remote/managed/Test-CafeManagedGitHubStarterQuitLifecycle.ps1
           & ./launcher/managed/Test-CafeManagedGitHubRuntimeAttestation.ps1
           & ./launcher/managed/Test-CafeGitHubHomeSetupReview.ps1
-          & ./launcher/managed/Test-CafeGitHubHomeFirstEnrollmentBuild.ps1
+          & ./launcher/managed/Test-CafeGitHubHomeFirstEnrollmentBuild.ps1 -FutureAuto49Review
           & ./launcher/managed/Test-CafeManagedGitHubHomeControllerInstall.ps1
           & ./launcher/managed/Test-CafeHomeControllerMaintenanceTransaction.ps1
           & ./launcher/managed/Test-CafeManagedHomeControllerAutoUpdatePlan.ps1

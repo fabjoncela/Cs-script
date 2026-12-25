@@ -67,3 +67,12 @@ native compatibility host and exact DPAPI issuance/recovery protocol, real
 receipt and genuine candidate/companion proof fixture, hosted Windows CI,
 fresh explicit owner approval and separately authorized paired pilot. Keep
 public behavior disarmed until those are proven.
+
+Hosted first-enrollment source closure: the historical schema-1 Legacy42 list,
+basename and proof reader remain unchanged. The eight exact new dormant
+controller dependencies belong only to an explicit FutureAuto49Review
+schema-2 / 50-leaf local source archive with a distinct Auto49-review
+basename and no attestation workflow or activation authority. The ordinary
+builder on this future source fails closed unless explicitly asked for this
+review archive; the legacy archive reader rejects the separate future format.
+This lane is not the current first-enrollment delivery or an installable build.
