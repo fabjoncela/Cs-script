@@ -22,3 +22,5 @@ try{
 }finally{
     if([IO.File]::Exists($output)){[IO.File]::Delete($output)}
 }
+# Expected negative native exits have all been asserted; signal fixture success to CI.
+exit 0
