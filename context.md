@@ -3,7 +3,7 @@
 This file gives Codex and maintainers the operational context needed to work safely in this repository. **Always follow the checked-out source tree.** The generated state block below reports the launcher release marker, not whether that code has shipped to `main`.
 
 <!-- BEGIN GENERATED LAUNCHER STATE -->
-- Launcher release: `2026.12.24.2`
+- Launcher release: `2026.12.24.4`
 - Generated from the unique `# CAFE_RELEASE` marker in `cafe.bat` by `tools/Update-Context.ps1`.
 <!-- END GENERATED LAUNCHER STATE -->
 
@@ -776,3 +776,32 @@ the real .24.6 entry and background consent/rollback already passed hosted
 run 51668862911, not the newer convenience wrapper. The new companion still
 requires reviewed build proof, separate approved handoff and wrapper smoke;
 it is not a released or installed .24.8 feature.
+
+
+### December 24 current verified / review-only checkpoint
+
+- **Regular Internet Cafe Core:** immutable public [Runtime 2026.12.24.8](https://github.com/fabjoncela/Cs-script/releases/tag/cafe-github-core-v2026.12.24.8) and [Setup 2026.12.24.8](https://github.com/fabjoncela/Cs-script/releases/tag/cafe-github-core-setup-v2026.12.24.8) are published, with verified hosted normal first setup and genuine stable-entry maintenance/update/rollback evidence. The exact corrected public .8 entry passed hosted run 51668862911 for original .6 enrollment, background No/Yes and rollback. Later [PR302](https://github.com/fabjoncela/Cs-script/pull/302) is source-only for separate regular Core .5/.6 repair/restore companion; see [repair handoff](launcher/managed/CORE-24.8-REPAIR-HANDOFF.md). All four fixed repair/restore companion build proofs were independently verified. The genuine wrapper smoke source merged PR305 (30608192); hosted smoke run 51672230676 is pending at this checkpoint. Owner-reviewed distribution/selection is still separate; public .8 assets unchanged. Original enrollment, not current runtime version, determines eligible repair. No Home components in regular Core.
+- **Managed Home:** published immutable [Home runtime .18](https://github.com/fabjoncela/Cs-script/releases/tag/cafe-github-home-v2026.12.24.18) is the paired-PC selected running Agent observed matching retained .18 payload and fresh Ready/Online status. Its working .17 native controller is separately versioned. [Home .19 candidate](https://github.com/fabjoncela/Cs-script/actions/runs/51666517423) remains a build-only preview; no public .19 or .20 Home runtime release at this checkpoint. New .20 manual controller/runtime compatibility is held pending exact companion slot binding source review and independent prequalification; do not confuse scope with #9 auto-controller updates or publish/activate based on a build-only proof.
+- **Independent Control Center preview:** canonical .19 companion passed actual hosted standalone [Switch/rollback 51670780800](https://github.com/fabjoncela/Cs-script/actions/runs/51670780800) and [Core status 51670142072](https://github.com/fabjoncela/Cs-script/actions/runs/51670142072). Hosted standalone Switch does not create a paired owner/controller binding. The owner separately approved and completed local .19 standalone Switch at 22:39 local: the exact new Start-menu digest slot selected; old canonical .17, all five .18 runtime files, pairing, exact route/task XML, existing native controller and protected binding stayed unchanged; no pending recovery. Actual new UI painting was not observed. Tray/Settings still use older existing integration, and same-scope binding to the selected .19 slot remains deferred until reviewed compatible controller binding + .20 integration. Preserve exact previously proven .17 slot and task/Agent. Do not infer active Home/Starter from companion GUI status or registration. Trusted Home/Starter status producer, automatic companion refresh and #9 automatic controller selection are separate future reviewed work, not active. Controller replacement is manually reviewed with saved maintenance consent, exact pending recovery, and fresh check-in; confirmed postcommit downgrade is not the pending rollback path.
+- **Starter/first Home enrollment:** historical Starter retirement safeguards and owner-bound Desktop-to-tray handoff are merged source-only ([PR288](https://github.com/fabjoncela/Cs-script/pull/288)); bounded first-use diagnostic source merged [PR299](https://github.com/fabjoncela/Cs-script/pull/299). Current .18 Settings pilot preparation reported generic failure before coordinates input, no Starter enabled and no root cause verified; do not retry or bypass exact Boot authority. Future production Enable should discover only the independently verified immutable Starter release and use the existing owner/pair + one local consent, no paste-a-key, second pairing or ProDesk passphrase; advanced build-only pilot coordinates remain distinct. This is not live and does not enable phone Start Agent. PR297's typed optional first-switch consent fix and PR300's closed [Home first-enrollment build-only archive](launcher/managed/HOME-FIRST-ENROLLMENT-BUILD.md) are source-only review; no activation authorization, public Home setup or install by those merges. Exact independent proof and genuine disposable standard-user paired setup/rollback still required.
+- **Startup performance:** [Managed Home .18 read-only checkpoint](launcher/managed/HOME-18-STARTUP-CHECKPOINT.md) records current fresh Agent, previous native dispatch stage values and an optional first-paint/profile-freshness measurement plan. There is no measured actual .18 UI first-paint or wall-clock startup yet. Keep proof/security before dispatch, pending edits safe and future pure-read worker optimization separate from release/maintenance changes.
+
+All component families remain distinct. Public Web Runner is not changed by these source/test activities. Preserve ASCII Cafe spelling.
+
+## Managed graphics helper retention
+
+The verified Core/Home launcher pins the graphics helper Git blob and the
+immutable source commit containing that exact helper. Its per-user cache is
+digest-scoped (`graphics-module-<Git blob SHA>.ps1`); the old shared public Web
+Runner warmup cache can seed a scope only when its held bytes match the exact
+pin. A retained runtime never fetches its helper from mutable main. A cold
+scope uses the fixed immutable source, existing bounded HTTPS reader, exact
+pin, syntax validation and atomic replacement. At managed action execution
+the helper is read under a shared-read-only file lease and parsed from the
+exact verified bytes, rather than executing a later pathname selection.
+Current public Web Runner updater, legacy warmup path/literal and portable
+action dispatch are not changed. Old immutable releases cannot retroactively
+receive this correction; their old helper may still need the exact shared
+cache. Native historical/current isolated fixture covers parallel scopes and
+same-digest acquisition, offline rollback, owner mismatch, tamper refusal and
+exact immutable repair without sending real commands or network requests.

@@ -1,12 +1,12 @@
 #Requires -Version 5.1
 [CmdletBinding()]
-param([Parameter(Mandatory)][ValidateSet('HomeMigrate','HomeSignIn','HomeDesktop','HomeStarter','Scheduled')][string]$Operation)
+param([Parameter(Mandatory)][ValidateSet('HomeMigrate','HomeSignIn','HomeDesktop','HomeStarter','HomeStatus','Scheduled')][string]$Operation)
 Set-StrictMode -Version Latest
 $ErrorActionPreference='Stop'
 $desktopBootstrapClock=if($Operation -ceq 'HomeDesktop'){[Diagnostics.Stopwatch]::StartNew()}else{$null}
 
 # Setup is intentionally unavailable in this preview.
-if($Operation -cnotin @('Scheduled','HomeSignIn','HomeDesktop','HomeStarter')){exit 78}
+if($Operation -cnotin @('Scheduled','HomeSignIn','HomeDesktop','HomeStarter','HomeStatus')){exit 78}
 if($env:CAFE_LAUNCHER_TEST_MODE -ceq '1' -or -not [Environment]::UserInteractive){exit 77}
 try{
     $actor=[Security.Principal.WindowsIdentity]::GetCurrent()
@@ -22,12 +22,26 @@ try{
     $root=Join-Path $local 'CafeLauncher\Managed'
     $pin='150d98cfd26b6e5e0f99f8bb0bfebfcaf5b652620e41f1c741cc07f67cbeccba'
     $core=Import-Module (Join-Path $PSScriptRoot 'CafeManagedCore.psm1') -DisableNameChecking -PassThru
-    if($Operation -cin @('HomeSignIn','HomeStarter','HomeDesktop')){
+    if($Operation -cin @('HomeSignIn','HomeStarter','HomeDesktop','HomeStatus')){
         # Internally chosen controller path only. The installed bytes must
         # match the controller independently approved by the startup receipt.
         $exe=Join-Path $root 'entry\CafeManagedUpdateHost.exe'
         $controllerHash=& $core {param($e) Get-CafeManagedSHA (Read-CafeManagedBytes $e 32MB)} $exe
         $gitHubSignIn=Import-Module (Join-Path $PSScriptRoot 'CafeManagedGitHubHomeSignIn.psm1') -DisableNameChecking -PassThru
+        if($Operation -ceq 'HomeStatus'){
+            # Fixed native read-only operation, no legacy fallback or status file.
+            # The parent retains the verified script/resources and the fixed image
+            # is held while the module revalidates the actual protected receipt.
+            $lease=$null
+            try{
+                & $core {param($p) Assert-CafeManagedPath $p} $exe
+                $lease=[IO.FileStream]::new($exe,'Open','Read','Read')
+                $result=& $gitHubSignIn {param($o,$h,$f) Get-CafeHomeControllerReadOnlyStatus $o $h $f} $sid $controllerHash $lease
+                $response=& $gitHubSignIn {param($r,$h) ConvertTo-CafeHomeControllerStatusReceipt $r $h} $result $controllerHash
+                [Console]::WriteLine($response)
+                exit 0
+            }finally{if($lease){$lease.Dispose()}}
+        }
         if($Operation -ceq 'HomeStarter'){
             $status=& $gitHubSignIn {param($o,$h) Start-CafeCommittedGitHubStarter $o $h} $sid $controllerHash
             if($status -cin @('LaunchRequested','AlreadyRunning','NotEnrolledOrOff')){exit 0}

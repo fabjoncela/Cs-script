@@ -114,6 +114,16 @@ try {
             $flatLiteral = "'" + [IO.Path]::GetFileName($relativeImport) + "'"
             [IO.File]::WriteAllText($snapshot,$original.Replace($relativeLiteral,$flatLiteral),[Text.UTF8Encoding]::new($false))
         }
+        if(-not $Fixture -and $name -ceq 'CafeManagedGitHubHomeSignIn.psm1'){
+            # Fixed reviewed controller-only producer. Append into the private
+            # SignIn module snapshot before parser/dependency/hash admission,
+            # retaining the old exact resource inventory (no extra loose module).
+            $statusSource=Get-Item -LiteralPath (Join-Path $releaseSource '../control-center/CafeControlCenterHomeProofStatus.ps1')
+            if($statusSource -isnot [IO.FileInfo] -or ($statusSource.Attributes -band [IO.FileAttributes]::ReparsePoint) -or
+               $statusSource.Length -lt 1 -or $statusSource.Length -gt 64KB){throw 'Invalid fixed Home status producer.'}
+            $statusText=[IO.File]::ReadAllText($statusSource.FullName,[Text.UTF8Encoding]::new($false,$true))
+            [IO.File]::AppendAllText($snapshot,[Environment]::NewLine+$statusText+[Environment]::NewLine,[Text.UTF8Encoding]::new($false))
+        }
         $size = ([IO.FileInfo]::new($snapshot)).Length
         $total += $size
         if ($size -lt 1 -or $size -gt 2MB -or $total -gt 8MB) { throw 'Controller source bundle exceeds the fixed input limits.' }

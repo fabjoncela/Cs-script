@@ -1,0 +1,48 @@
+name: Review exact independent Control Center promotion
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/cafe-control-center-github-promote.yml'
+      - 'launcher/control-center/CafeControlCenterPromotionApproval.psm1'
+      - 'launcher/control-center/Publish-CafeControlCenterIndependentCompanion.ps1'
+      - 'launcher/control-center/Test-CafeControlCenterPromotionApproval.ps1'
+permissions:
+  contents: read
+jobs:
+  fixtures:
+    runs-on: windows-2025
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Test exact promotion gates without GitHub writes
+        shell: powershell
+        run: ./launcher/control-center/Test-CafeControlCenterPromotionApproval.ps1
+  promote:
+    # Deliberately disarmed: separate verified native/paired acceptance
+    # producer, protected independent owner enrollment, protected environment
+    # and exact owner approval must exist before adding manual dispatch.
+    if: ${{ false }}
+    environment: cafe-control-center-production
+    concurrency:
+      group: cafe-control-center-production
+      cancel-in-progress: false
+    runs-on: windows-2025
+    timeout-minutes: 10
+    permissions:
+      contents: write
+      actions: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Publish only the exact retained independently accepted companion
+        shell: powershell
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CAFE_IMMUTABILITY_READ_TOKEN: ${{ secrets.CAFE_IMMUTABILITY_READ_TOKEN }}
+          APPROVED_CENTER_PROMOTIONS: ${{ vars.CAFE_CENTER_APPROVED_PROMOTIONS }}
+          CAFE_CENTER_PROMOTION_CONFIRMATION: ''
+          REQUESTED_CENTER_VERSION: ''
+        run: ./launcher/control-center/Publish-CafeControlCenterIndependentCompanion.ps1 -ExactArtifactVersion $env:REQUESTED_CENTER_VERSION
