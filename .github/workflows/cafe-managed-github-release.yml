@@ -72,6 +72,7 @@ jobs:
           & ./launcher/managed/Test-CafeManagedFirstInstall.ps1
           & ./home-remote/managed/Test-CafeManagedSupervisor.ps1
           & ./home-remote/managed/Test-CafeManagedGitHubHomeSignIn.ps1
+          & ./home-remote/managed/Test-CafeManagedHomeFirstPersistentAcceptance.ps1
           & ./home-remote/managed/Test-CafeHomeIdleMonitorStartup.ps1
           & ./home-remote/Test-HomeLocalMaintenanceQuit.ps1
           & ./home-remote/managed/Test-CafeLocalControllerMaintenanceConsent.ps1

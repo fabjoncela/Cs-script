@@ -173,3 +173,42 @@ rejects repository/index/object/config redirection environment variables,
 checks the exact Git root, and recomputes each held ordinary blob SHA-1
 using the canonical Git object header and bytes before embedding it. Neither
 a replace ref nor a hidden worktree change can substitute reviewed source.
+
+## Post-commit persistent acceptance (source review only)
+
+The first-switch transaction currently returns SwitchStagedForNextSignIn and
+commits a protected active boot receipt. Its existing legacy-restart cleanup
+correctly REFUSES to remove an active receipt, so the initial held no-job
+probe alone cannot prove later persistent startup or authorize post-commit
+rollback. `CafeManagedHomeFirstPersistentAcceptance.psm1` introduces a
+separate, private first-persistent journal under a distinct exclusive
+coordinator lease. It is bound by CurrentUser DPAPI to the exact owner,
+session, pair, controller, agent/legacy-agent hashes, candidate version/source,
+managed/legacy route identities and committed boot/route journal hashes.
+
+Each native action receives a durable claim before submission. A scheduler
+request is not success: native observations must bind a fresh after-request
+ready, online, non-paused/non-busy persistent agent to the expected held
+runtime, exact task/pair, controller and parent process identity and verified
+official Desktop shortcut. A pre-existing/stale or mismatched process never
+qualifies. Failure does not permit process killing or blind retry. Recovery
+can claim a single exact legacy-route restore only after the bounded managed
+startup interval, with fresh native proof that both workers are absent,
+idle safety, unchanged authenticated pairing/route and exact committed receipt.
+The old route must then be observed, submitted once, and independently
+prove fresh exact legacy health; only then may a future authenticated native
+adapter archive the original exact committed boot and route journal bytes in
+retained recovery records. Final restoration requires both archives and the
+proven live legacy route. Interrupted claims remain for explicit review and
+are never replayed.
+
+The fixture uses real Windows DPAPI and an exclusive scratch lease with
+mock native adapter results. It does not register or start a task or modify
+an enrolled account. No functions are exported and no production entrypoint
+uses it. For production acceptance, compose the existing genuine
+`hosted-home-route` InteractiveToken account/task test with
+`hosted-home-tls` no-job HTTPS/DPAPI harness, independently approved immutable
+Home setup/runtime/controller proofs and real native adapter observations.
+The native post-commit rollback/receipt retention adapter and protected
+production delivery authority are still required; this journal does not
+supply those permissions or a claim of a real successful switch.

@@ -96,10 +96,10 @@ function Test-CafeHomeFirstPersistentRoute($Context,$Observed,[ValidateSet('Mana
            $Observed.ExactRouteVerified -isnot [bool] -or -not $Observed.ExactRouteVerified -or
            $Observed.LegacyRestoreAvailable -isnot [bool] -or -not $Observed.LegacyRestoreAvailable){return $false}
         if($Retired){
-            return ($Observed.ActiveReceiptPresent -is [bool] -and -not $Observed.ActiveReceiptPresent -and
+            return ($Observed.ActiveReceiptPresent -is [bool] -and -not $Observed.ActiveReceiptPresent -and $Observed.RouteJournalPresent -is [bool] -and -not $Observed.RouteJournalPresent -and
                $Observed.RetainedBootSha256 -ceq $id.committedBootSha256 -and $Observed.RetainedRouteJournalSha256 -ceq $id.routeJournalSha256)
         }
-        return ($Observed.ActiveReceiptPresent -is [bool] -and $Observed.ActiveReceiptPresent -and $Observed.ActiveReceiptSha256 -ceq $id.committedBootSha256 -and
+        return ($Observed.ActiveReceiptPresent -is [bool] -and $Observed.ActiveReceiptPresent -and $Observed.RouteJournalPresent -is [bool] -and $Observed.RouteJournalPresent -and $Observed.ActiveReceiptSha256 -ceq $id.committedBootSha256 -and
             $Observed.RouteJournalSha256 -ceq $id.routeJournalSha256)
     }catch{return $false}
 }
@@ -111,12 +111,12 @@ function Test-CafeHomeFirstPersistentService($Context,$Observed,[ValidateSet('Ma
            $s.pid -isnot [int] -or $s.pid -le 0 -or $s.started -isnot [long] -or $s.lastPoll -isnot [long] -or $s.updated -isnot [long] -or
            $s.started -lt $Requested -or $s.lastPoll -lt $s.started -or $s.updated -lt $s.lastPoll -or $s.updated -gt $Now -or
            $s.lastPoll -lt ($Now-[TimeSpan]::FromSeconds(12).Ticks) -or $s.updated -lt ($Now-[TimeSpan]::FromSeconds(8).Ticks) -or
-           $Observed.AgentOwnerSid -cne $id.owner -or $Observed.AgentSession -ne $id.session -or $Observed.AgentPid -ne $s.pid -or $Observed.AgentStarted -ne $s.started -or
+           $Observed.AgentOwnerSid -cne $id.owner -or $Observed.AgentSession -isnot [int] -or $Observed.AgentSession -ne $id.session -or $Observed.AgentPid -isnot [int] -or $Observed.AgentPid -ne $s.pid -or $Observed.AgentStarted -isnot [long] -or $Observed.AgentStarted -ne $s.started -or
            $Observed.NativeProcessVerified -isnot [bool] -or -not $Observed.NativeProcessVerified){return $false}
         if($Mode -ceq 'Managed'){
-            return ($Observed.ManagedSlotVerified -is [bool] -and $Observed.ManagedSlotVerified -and $Observed.AgentSha256 -ceq $id.agentSha256 -and
-                    $s.packageBuild -ceq $id.agentSha256.Substring(0,12) -and $Observed.ControllerPid -is [int] -and $Observed.ControllerPid -gt 0 -and
-                    $Observed.ManagedControllerCount -eq 1 -and $Observed.AgentParentPid -eq $Observed.ControllerPid)
+            return ($Observed.ManagedSlotVerified -is [bool] -and $Observed.ManagedSlotVerified -and $Observed.ManagedShortcutVerified -is [bool] -and $Observed.ManagedShortcutVerified -and $Observed.AgentSha256 -ceq $id.agentSha256 -and
+                    $s.packageBuild -ceq $id.agentSha256.Substring(0,12) -and $s.paused -is [bool] -and -not $s.paused -and $s.advancedBusy -is [bool] -and -not $s.advancedBusy -and $Observed.ControllerPid -is [int] -and $Observed.ControllerPid -gt 0 -and
+                    $Observed.ManagedControllerCount -is [int] -and $Observed.ManagedControllerCount -eq 1 -and $Observed.AgentParentPid -is [int] -and $Observed.AgentParentPid -eq $Observed.ControllerPid)
         }
         return ($Observed.AgentSha256 -ceq $id.legacyAgentSha256 -and $Observed.ManagedCandidateAbsent -is [bool] -and $Observed.ManagedCandidateAbsent)
     }catch{return $false}
@@ -127,11 +127,16 @@ function Test-CafeHomeFirstPersistentIdleAbsent($Context,$Observed,[ValidateSet(
 }
 function Set-CafeHomeFirstPersistentPhase($Context,$Current,[string]$Phase,[long]$Now){
     if($Now -lt $Current.State.changed){throw 'First-persistent clock moved backward.'}
-    $s=$Current.State.Clone()
+    $s=[ordered]@{};foreach($key in $Current.State.Keys){$s[$key]=$Current.State[$key]}
     $s.phase=$Phase;$s.changed=[long]$Now
     if($Phase -ceq 'ManagedStartClaimed'){$s.managedRequest=[long]$Now}
     if($Phase -ceq 'LegacyStartClaimed'){$s.legacyRequest=[long]$Now}
     Write-CafeHomeFirstPersistentJournal $Context $s $Current.Digest
+}
+function Confirm-CafeHomeFirstPersistentClaim($Context,$Original,[string]$ExpectedPhase){
+    $claimed=Read-CafeHomeFirstPersistentJournal $Context
+    if(-not $claimed -or $claimed.State.phase -cne $ExpectedPhase -or $claimed.State.nonce -cne $Original.State.nonce -or $claimed.State.managedRequest -ne $Original.State.managedRequest -or $claimed.State.legacyRequest -ne $Original.State.legacyRequest){throw 'First-persistent claim changed during native action.'}
+    return $claimed
 }
 function Invoke-CafeHomeFirstPersistentStep($Context,[hashtable]$Local,[ValidateSet('Start','ObserveManaged','Restore','RestartLegacy','ObserveLegacy','Retire')][string]$Action,[long]$Now){
     # Private trusted-adapter contract only. No network/download-provided
@@ -166,7 +171,7 @@ function Invoke-CafeHomeFirstPersistentStep($Context,[hashtable]$Local,[Validate
                 if((& $Local.RestoreLegacyRoute) -cne 'LegacyRouteVerified'){return 'RecoveryNeedsReview'}
                 $after=& $Local.Observe
                 if(-not (Test-CafeHomeFirstPersistentIdleAbsent $Context $after Legacy)){return 'RecoveryNeedsReview'}
-                Set-CafeHomeFirstPersistentPhase $Context (Read-CafeHomeFirstPersistentJournal $Context) 'LegacyRouteRestored' $Now
+                Set-CafeHomeFirstPersistentPhase $Context (Confirm-CafeHomeFirstPersistentClaim $Context $current 'RollbackClaimed') 'LegacyRouteRestored' $Now
                 return 'LegacyRouteRestoredNotHealthy'
             }
             'RestartLegacy' {
@@ -189,7 +194,7 @@ function Invoke-CafeHomeFirstPersistentStep($Context,[hashtable]$Local,[Validate
                 if((& $Local.RetireExactReceipt) -cne 'ExactReceiptsRetained'){return 'RecoveryNeedsReview'}
                 $after=& $Local.Observe
                 if(-not (Test-CafeHomeFirstPersistentService $Context $after Legacy $current.State.legacyRequest $Now -Retired)){return 'RecoveryNeedsReview'}
-                Set-CafeHomeFirstPersistentPhase $Context (Read-CafeHomeFirstPersistentJournal $Context) 'LegacyRestored' $Now
+                Set-CafeHomeFirstPersistentPhase $Context (Confirm-CafeHomeFirstPersistentClaim $Context $current 'RetireClaimed') 'LegacyRestored' $Now
                 return 'PreviousHomeRouteRestoredHealthy'
             }
         }
