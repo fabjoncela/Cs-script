@@ -8,12 +8,13 @@ on:
         required: true
         type: string
       package:
-        description: Which exact artifact to promote (runtime must be published before setup)
+        description: Which exact approved package(s) to promote (Both verifies both, then publishes Runtime before Setup)
         type: choice
         default: Runtime
         options:
           - Runtime
           - Setup
+          - Both
       routine_pilot_run:
         description: Exact retained successful routine pilot; blank uses existing protected manual approval
         required: false
@@ -22,32 +23,7 @@ on:
 permissions:
   contents: read
 jobs:
-  read-release-lock:
-    if: github.repository == 'fabjoncela/Cs-script' && github.ref == 'refs/heads/main'
-    # Reuse existing permission for this exact read only. No checkout, builds,
-    # user input, write permission or secret output in the Home environment.
-    environment: cafe-home-production
-    runs-on: windows-2025
-    timeout-minutes: 3
-    permissions:
-      contents: read
-    outputs:
-      checked-at: ${{ steps.lock.outputs.checked-at }}
-    steps:
-      - name: Check only whether repository release locking is enabled
-        id: lock
-        shell: powershell
-        env:
-          GH_TOKEN: ${{ secrets.CAFE_IMMUTABILITY_READ_TOKEN }}
-        run: |
-          $ErrorActionPreference='Stop'
-          if(-not $env:GH_TOKEN){throw 'The existing release-policy read credential is unavailable.'}
-          $policy=& gh api --hostname github.com --method GET 'repos/fabjoncela/Cs-script/immutable-releases' --jq '.enabled'
-          if($LASTEXITCODE -ne 0 -or $policy -cne 'true'){throw 'Repository release immutability is not confirmed.'}
-          $checked=[DateTimeOffset]::UtcNow.ToString('o',[Globalization.CultureInfo]::InvariantCulture)
-          [IO.File]::AppendAllText($env:GITHUB_OUTPUT,('checked-at='+$checked+[Environment]::NewLine),[Text.UTF8Encoding]::new($false))
   promote:
-    needs: read-release-lock
     if: github.repository == 'fabjoncela/Cs-script' && github.ref == 'refs/heads/main'
     environment: cafe-core-production
     concurrency:
@@ -63,17 +39,37 @@ jobs:
         with:
           persist-credentials: false
           fetch-depth: 0
+      - name: Verify repository release immutability after protected approval
+        id: lock
+        shell: powershell
+        env:
+          GH_TOKEN: ${{ secrets.CAFE_CORE_IMMUTABILITY_READ_TOKEN }}
+        run: python launcher/managed/Read-CoreProtectedReleaseLock.py
       - name: Download and publish only the exact tested Core artifact
         shell: powershell
         env:
           GH_TOKEN: ${{ github.token }}
-          CAFE_REPO_IMMUTABILITY_CHECK_AT: ${{ needs.read-release-lock.outputs.checked-at }}
+          CAFE_REPO_IMMUTABILITY_CHECK_AT: ${{ steps.lock.outputs.iso }}
           APPROVED_CORE_PROMOTIONS: ${{ vars.CAFE_CORE_APPROVED_PROMOTIONS }}
           REQUESTED_CORE_VERSION: ${{ inputs.version }}
           REQUESTED_CORE_PACKAGE: ${{ inputs.package }}
           ROUTINE_PILOT_RUN: ${{ inputs.routine_pilot_run }}
           CAFE_CORE_ROUTINE_PUBLISH_APPROVED: ${{ vars.CAFE_CORE_ROUTINE_PUBLISH_APPROVED }}
-        run: ./launcher/managed/Publish-CafeGitHubCoreRuntime.ps1 -Version $env:REQUESTED_CORE_VERSION -Package $env:REQUESTED_CORE_PACKAGE -RoutinePilotRunId $env:ROUTINE_PILOT_RUN
+        run: |
+          $ErrorActionPreference='Stop'
+          $common=@{Version=$env:REQUESTED_CORE_VERSION;RoutinePilotRunId=$env:ROUTINE_PILOT_RUN}
+          if($env:REQUESTED_CORE_PACKAGE -ceq 'Both'){
+            foreach($kind in 'Runtime','Setup'){
+              ./launcher/managed/Publish-CafeGitHubCoreRuntime.ps1 @common -Package $kind -VerifyOnly
+            }
+            # Once either publication fails, stop. Never replace a release
+            # or continue to Setup unless exact Runtime publication succeeds.
+            foreach($kind in 'Runtime','Setup'){
+              ./launcher/managed/Publish-CafeGitHubCoreRuntime.ps1 @common -Package $kind
+            }
+          } else{
+            ./launcher/managed/Publish-CafeGitHubCoreRuntime.ps1 @common -Package $env:REQUESTED_CORE_PACKAGE
+          }
 
   continue-routine:
     # Only an automatic retained receipt Runtime promotion needs the next
