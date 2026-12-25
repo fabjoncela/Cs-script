@@ -90,6 +90,21 @@ function Get-CafeManagedCancellableStartupHttpBytes {
     try{
         $handler.AllowAutoRedirect=$false;$handler.UseCookies=$false;$handler.UseDefaultCredentials=$false
         $handler.Credentials=$null;$handler.DefaultProxyCredentials=$null
+        # Use the configured routing decision, not its credential-bearing IWebProxy.
+        # .NET Framework may otherwise retry CONNECT using ambient proxy credentials
+        # even when DefaultProxyCredentials is explicitly null.
+        $configuredProxy=[Net.WebRequest]::DefaultWebProxy
+        if($null -eq $configuredProxy -or $configuredProxy.IsBypassed($parsed)){
+            $handler.UseProxy=$false
+        }else{
+            $proxyRoute=$configuredProxy.GetProxy($parsed)
+            if($null -eq $proxyRoute -or $proxyRoute -eq $parsed){throw 'Startup proxy routing unavailable.'}
+            if(-not $proxyRoute.IsAbsoluteUri -or $proxyRoute.Scheme -notin @('http','https') -or $proxyRoute.UserInfo){throw 'Unexpected startup proxy route.'}
+            $handler.Proxy=[Net.WebProxy]::new($proxyRoute,$false)
+            $handler.Proxy.Credentials=$null
+            $handler.UseProxy=$true
+        }
+        $script:CafeStartupReadCancel.ThrowIfCancellationRequested()
         $handler.SslProtocols=[Security.Authentication.SslProtocols](([int][Net.ServicePointManager]::SecurityProtocol) -bor [int][Security.Authentication.SslProtocols]::Tls12)
         $client=[Net.Http.HttpClient]::new($handler)
         $client.MaxResponseContentBufferSize=$MaxBytes;$client.Timeout=[TimeSpan]::FromSeconds(12)

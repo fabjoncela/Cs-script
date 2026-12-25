@@ -29,6 +29,13 @@ using System.Security.Cryptography.X509Certificates;
 using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
+public sealed class CafeStartupInvalidProxyFixture : IWebProxy {
+    readonly Uri route;
+    public CafeStartupInvalidProxyFixture(Uri value) { route=value; }
+    public ICredentials Credentials { get; set; }
+    public Uri GetProxy(Uri destination) { return route; }
+    public bool IsBypassed(Uri destination) { return false; }
+}
 public sealed class CafeStartupTlsFixture : IDisposable {
     readonly TcpListener listener;
     readonly Task worker;
@@ -140,17 +147,28 @@ try{
                 if($mode -ceq 'tls-stall'){$cts.CancelAfter(1000)}
             }
             $proxyAtEntry=[Net.WebRequest]::DefaultWebProxy
+            $proxyCredentialAtEntry=if($proxyAtEntry){$proxyAtEntry.Credentials}else{$null}
             $watch=[Diagnostics.Stopwatch]::StartNew();$failed=$false;$value=$null
             try{$value=& $transport $uri 512 $cts.Token}catch{$failed=$true}
             if($mode -ceq 'trusted'){
                 if($failed -or [Text.Encoding]::UTF8.GetString($value.Bytes) -cne '{}' -or $value.Headers['X-Profile-Revision'] -cne '11'){throw 'Trusted local TLS server rejected.'}
             }elseif(-not $failed -or $null -ne $value){throw ('Unexpected TLS/proxy acceptance: '+$mode)}
             if($mode -ceq 'tls-stall' -and $watch.ElapsedMilliseconds -gt 3000){throw 'TLS stall cancellation was not bounded.'}
-            if(-not [object]::ReferenceEquals($proxyAtEntry,[Net.WebRequest]::DefaultWebProxy) -or [Net.ServicePointManager]::SecurityProtocol -ne $priorTls){throw 'Transport mutated global proxy/TLS policy.'}
+            if(-not [object]::ReferenceEquals($proxyAtEntry,[Net.WebRequest]::DefaultWebProxy) -or -not [object]::ReferenceEquals($proxyCredentialAtEntry,$proxyAtEntry.Credentials) -or [Net.ServicePointManager]::SecurityProtocol -ne $priorTls){throw 'Transport mutated global proxy/TLS policy.'}
             if($mode -ceq 'proxy'){Start-Sleep -Milliseconds 850}
             if($server.Accepted -ne 1 -or $server.LeakedHeader){throw ('TLS fixture '+$mode+' accepted='+$server.Accepted+' headerLeak='+$server.LeakedHeader+'; expected exactly one loopback connection and no credential headers.')}
             Write-Output ('Actual TLS/proxy '+$mode+' = '+$(if($failed){'Refused'}else{'Verified'})+', no partial payload/credentials, elapsed '+$watch.ElapsedMilliseconds+'ms')
         }finally{$cts.Dispose();$server.Dispose()}
+    }
+    foreach($route in @($null,[uri]'http://fixture-user:inert@127.0.0.1:1')){
+        [Net.WebRequest]::DefaultWebProxy=[CafeStartupInvalidProxyFixture]::new($route)
+        $cts=[Threading.CancellationTokenSource]::new()
+        try{
+            $refused=$false
+            try{$null=& $transport ([uri]'https://cafe-startup-test.invalid/fixture') 512 $cts.Token}
+            catch{$refused=$_.Exception.Message -cin @('Startup proxy routing unavailable.','Unexpected startup proxy route.')}
+            if(-not $refused){throw 'Invalid configured proxy route did not fail closed before transport.'}
+        }finally{$cts.Dispose()}
     }
     'PASS: genuine disposable trusted HTTPS only, untrusted and mismatched certificate rejected, stalled handshake cancellation, default proxy 407 no ambient auth or retry; global TLS/proxy policy unchanged.'
 }finally{
