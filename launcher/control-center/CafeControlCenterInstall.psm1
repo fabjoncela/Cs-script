@@ -3,7 +3,7 @@ Set-StrictMode -Version Latest
 $ErrorActionPreference='Stop'
 $script:Trust=Import-Module (Join-Path $PSScriptRoot '../managed/CafeManagedInstallerAttestation.psm1') -PassThru -DisableNameChecking
 $script:Utf8=[Text.UTF8Encoding]::new($false,$true)
-$script:ExpectedCompanion='362244c3f5ee7b4d4c5432bdcb377d335bbcbd05e4de36e88e06fefdc2fb16be'
+$script:ExpectedCompanion='44cea8dada56dcafabb2e2b7fd285b878c1fbd619147ce51f21fc7767c9d48e1'
 
 function Assert-CenterInstallPath([string]$Path,[bool]$Directory,[switch]$AllowMissing){
     if($Path -cnotmatch '\A[A-Za-z]:\\[^:\r\n<>|*?"]+\z' -or [IO.Path]::GetFullPath($Path) -ine $Path -or
@@ -330,6 +330,69 @@ function Open-CafeCenterBindingCommitHandoff([string]$Root){
     Assert-CenterInstallPath $path $false
     return [IO.FileStream]::new($path,'Open','ReadWrite','None')
 }
+# Intentional separate consent for future exact same-capability rebinds.
+# This receipt by itself never authorizes a controller replacement; the
+# native controller transaction must also verify and journal both bindings.
+function Read-CafeCenterAutoRebindBinding([string]$Root,[string]$Owner,[string]$Pair,[string]$Controller){
+    try{
+        $path=Join-Path $Root 'ControlCenter\home-control.v1'
+        Assert-CenterInstallPath $path $false
+        $f=[IO.FileStream]::new($path,'Open','Read','Read')
+        try{if($f.Length -lt 1 -or $f.Length -gt 8192){return};$bytes=Read-CenterInstallHeld $f}finally{$f.Dispose()}
+        Add-Type -AssemblyName System.Security
+        $entropy=$script:Utf8.GetBytes('CafeControlCenterHomeBinding-v1|'+$Root.ToUpperInvariant())
+        $plain=[Security.Cryptography.ProtectedData]::Unprotect($bytes,$entropy,[Security.Cryptography.DataProtectionScope]::CurrentUser)
+        $row=ConvertFrom-Json -InputObject ($script:Utf8.GetString($plain))
+        $fixed='Open,Start,Quit,Pause,Resume,MaintenanceEnable,MaintenanceDisable,StartupEnable,StartupDisable,CheckUpdate'
+        if($row.schema -ne 5 -or @($row.PSObject.Properties).Count -ne 6 -or $row.owner -cne $Owner -or $row.pair -cne $Pair -or
+           $row.controller -cne $Controller -or $row.scope -cne 'verified-local-home-controls' -or $row.capabilities -cne $fixed){return}
+        return @{Record=$row;Digest=(Get-CenterInstallDigest $bytes)}
+    }catch{return}
+}
+function Read-CafeCenterAutoRebindConsent([string]$Root,[string]$Owner,[string]$Pair,[string]$Controller){
+    try{
+        $binding=Read-CafeCenterAutoRebindBinding $Root $Owner $Pair $Controller
+        if(-not $binding){return}
+        $path=Join-Path $Root 'ControlCenter\home-auto-rebind-consent.v1'
+        Assert-CenterInstallPath $path $false
+        $file=[IO.FileStream]::new($path,'Open','Read','Read')
+        try{if($file.Length -lt 1 -or $file.Length -gt 8192){return};$bytes=Read-CenterInstallHeld $file}finally{$file.Dispose()}
+        $entropy=$script:Utf8.GetBytes('CafeControlCenterAutoRebindConsent-v1|'+$Root.ToUpperInvariant())
+        $row=ConvertFrom-Json -InputObject ($script:Utf8.GetString([Security.Cryptography.ProtectedData]::Unprotect($bytes,$entropy,[Security.Cryptography.DataProtectionScope]::CurrentUser)))
+        if($row.schema -ne 1 -or @($row.PSObject.Properties).Count -ne 7 -or $row.owner -cne $Owner -or $row.pair -cne $Pair -or
+           $row.controller -cne $Controller -or $row.binding -cne $binding.Digest -or
+           $row.scope -cne 'same-capability-verified-controller-rebind' -or $row.capabilities -cne $binding.Record.capabilities){return}
+        return @{Status='ExactLocalAutoRebindConsentVerified';Binding=$binding;Consent=$row;ConsentDigest=(Get-CenterInstallDigest $bytes)}
+    }catch{return}
+}
+function Publish-CafeCenterAutoRebindConsent([string]$Root,[IO.FileStream]$Handoff,[IO.FileStream]$CenterLock,
+    [string]$Owner,[string]$Pair,[string]$Controller,[bool]$ExplicitLocalConsent){
+    $temp=$null
+    try{
+        if(-not $ExplicitLocalConsent -or -not $Handoff.CanWrite -or -not $CenterLock.CanWrite -or
+           $Handoff.Name -ine (Join-Path $Root 'Managed\github-home-handoff.lock') -or
+           $CenterLock.Name -ine (Join-Path $Root 'ControlCenter\install.lock')){return 'AutoRebindNotAuthorized'}
+        $binding=Read-CafeCenterAutoRebindBinding $Root $Owner $Pair $Controller
+        if(-not $binding){return 'AutoRebindNotAuthorized'}
+        if(Read-CafeCenterAutoRebindConsent $Root $Owner $Pair $Controller){return 'AutoRebindConsentRecorded'}
+        $path=Join-Path $Root 'ControlCenter\home-auto-rebind-consent.v1'
+        Assert-CenterInstallPath $path $false -AllowMissing
+        # A changed or stale receipt needs distinct reviewed recovery, not a
+        # silent overwrite. Ordinary manual bindings already invalidate it.
+        if(Test-CenterInstallExists $path){return 'AutoRebindConsentNeedsReview'}
+        $row=[ordered]@{schema=1;owner=$Owner;pair=$Pair;controller=$Controller;binding=$binding.Digest;
+            scope='same-capability-verified-controller-rebind';capabilities=$binding.Record.capabilities}
+        $entropy=$script:Utf8.GetBytes('CafeControlCenterAutoRebindConsent-v1|'+$Root.ToUpperInvariant())
+        $sealed=[Security.Cryptography.ProtectedData]::Protect($script:Utf8.GetBytes((ConvertTo-Json $row -Compress)),$entropy,[Security.Cryptography.DataProtectionScope]::CurrentUser)
+        $temp=Join-Path ([IO.Path]::GetDirectoryName($path)) ('.rebind-consent-'+[guid]::NewGuid().ToString('N'))
+        $writer=[IO.FileStream]::new($temp,'CreateNew','Write','None')
+        try{$writer.Write($sealed,0,$sealed.Length);$writer.Flush($true)}finally{$writer.Dispose()}
+        [IO.File]::Move($temp,$path);$temp=$null
+        return 'AutoRebindConsentRecorded'
+    }catch{return 'AutoRebindNotAuthorized'}
+    finally{if($temp -and [IO.File]::Exists($temp)){[IO.File]::Delete($temp)}}
+}
+
 
 function Read-CafeCenterBindingTaskRoute {
     $service=$null;$folder=$null;$task=$null

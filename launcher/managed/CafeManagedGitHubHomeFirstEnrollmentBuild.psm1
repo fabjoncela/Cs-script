@@ -4,7 +4,7 @@ $ErrorActionPreference='Stop'
 $script:Core=Import-Module (Join-Path $PSScriptRoot '../../home-remote/managed/CafeManagedCore.psm1') -PassThru -DisableNameChecking
 $script:Trust=Import-Module (Join-Path $PSScriptRoot 'CafeManagedInstallerAttestation.psm1') -PassThru -DisableNameChecking
 $script:Utf8=[Text.UTF8Encoding]::new($false,$true)
-function Get-CafeHomeFirstEnrollmentInventory {
+function Get-CafeHomeFirstEnrollmentInventory([switch]$FutureAuto49Review) {
     # Closed source layout, because the first-switch operator uses exact
     # repository-relative imports. No trust root, verifier, pair, task or payload.
     foreach($name in @('Install-CafeGitHubHomeFirstSwitch.ps1','CafeManagedGitHubHomeControllerInstall.psm1',
@@ -26,12 +26,22 @@ function Get-CafeHomeFirstEnrollmentInventory {
     }
     'home-remote/start-broker-review/CafeHomeStarterNative.psm1'
     'home-remote/start-broker-review/CafeHomeStartBrokerEnrollment.psm1'
+    if($FutureAuto49Review){
+        # Separate future build-only closure. Legacy42 stays byte-exact.
+        foreach($name in @('CafeManagedHomeControllerCenterRebind.psm1','CafeManagedHomeControllerAutoConfirmation.psm1',
+            'CafeManagedHomeControllerAutoState.psm1','CafeManagedHomeControllerHelperProvision.psm1',
+            'CafeManagedHomeControllerAutoUpdatePlan.psm1','CafeManagedHomeControllerHeldReview.psm1')){
+            'launcher/managed/'+$name
+        }
+        'home-remote/managed/native/CafeHomeControllerMaintenanceWitness.psm1'
+        'home-remote/managed/native/CafeHomeControllerMaintenanceNativeAdapter.psm1'
+    }
 }
 function Get-CafeHomeEnrollmentDigest([byte[]]$Bytes){
     $sha=[Security.Cryptography.SHA256]::Create()
     try{[BitConverter]::ToString($sha.ComputeHash($Bytes)).Replace('-','').ToLowerInvariant()}finally{$sha.Dispose()}
 }
-function Get-CafeHomeEnrollmentManifest($Plan,[hashtable]$Contents){
+function Get-CafeHomeEnrollmentManifest($Plan,[hashtable]$Contents,[switch]$FutureAuto49Review){
     $fields=@('setupVersion','setupSourceSha','runtimeVersion','runtimeSourceSha','minimumRuntimeVersion','runtimeManifestSha256','runtimeZipSha256','runtimeProofSha256','controllerSha256','controllerProofSha256')
     if($Plan -isnot [Collections.IDictionary] -or $Plan.Count -ne $fields.Count){throw 'Invalid closed Home enrollment plan.'}
     foreach($field in $fields){
@@ -47,9 +57,10 @@ function Get-CafeHomeEnrollmentManifest($Plan,[hashtable]$Contents){
     foreach($field in @('runtimeManifestSha256','runtimeZipSha256','runtimeProofSha256','controllerSha256','controllerProofSha256')){
         if($Plan[$field] -cnotmatch '\A[a-f0-9]{64}\z'){throw 'Expected exact external artifact digest.'}
     }
-    $names=@(Get-CafeHomeFirstEnrollmentInventory)
+    $names=@(Get-CafeHomeFirstEnrollmentInventory -FutureAuto49Review:$FutureAuto49Review)
     if($Contents.Count -ne $names.Count){throw 'Unexpected source inventory.'}
     $manifest=[ordered]@{schema=1;scope='CafeGitHubHomeFirstEnrollmentBuildOnly';activationAuthorized=$false}
+    if($FutureAuto49Review){$manifest.schema=2;$manifest.scope='CafeGitHubHomeFirstEnrollmentAuto49ReviewOnly'}
     foreach($field in $fields){$manifest[$field]=$Plan[$field]}
     $manifest.files=@(foreach($name in $names){
         if($name -cnotin @($Contents.Keys) -or $Contents[$name] -isnot [byte[]] -or $Contents[$name].Length -lt 1 -or $Contents[$name].Length -gt 2MB){throw 'Missing or invalid operator leaf.'}
@@ -57,9 +68,9 @@ function Get-CafeHomeEnrollmentManifest($Plan,[hashtable]$Contents){
     })
     return (ConvertTo-Json -InputObject $manifest -Depth 5 -Compress)
 }
-function Read-CafeHomeFirstEnrollmentArchive([byte[]]$Bytes,$Plan){
+function Read-CafeHomeFirstEnrollmentArchive([byte[]]$Bytes,$Plan,[switch]$FutureAuto49Review){
     if($Bytes.Length -lt 1 -or $Bytes.Length -gt 16MB){throw 'Invalid Home enrollment archive length.'}
-    $names=@(Get-CafeHomeFirstEnrollmentInventory)
+    $names=@(Get-CafeHomeFirstEnrollmentInventory -FutureAuto49Review:$FutureAuto49Review)
     Add-Type -AssemblyName System.IO.Compression
     $memory=[IO.MemoryStream]::new($Bytes,$false);$zip=$null
     try{
@@ -76,7 +87,7 @@ function Read-CafeHomeFirstEnrollmentArchive([byte[]]$Bytes,$Plan){
             try{$item=& $script:Core {param($s,$n) ,(Read-CafeManagedExactStream $s $n)} $stream ([int]$entry.Length)}finally{$stream.Dispose()}
             if($name -ceq 'home-enrollment.json'){$manifest=$script:Utf8.GetString($item)}else{$contents[$name]=$item}
         }
-        $expected=Get-CafeHomeEnrollmentManifest $Plan $contents
+        $expected=Get-CafeHomeEnrollmentManifest $Plan $contents -FutureAuto49Review:$FutureAuto49Review
         if($manifest -cne $expected){throw 'Home enrollment plan or source bytes differ.'}
         return $contents
     }finally{if($zip){$zip.Dispose()};$memory.Dispose()}

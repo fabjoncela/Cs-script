@@ -101,6 +101,14 @@ try{
     $doc=$utf.GetString($raw)|ConvertFrom-Json
     Assert ($doc.scope -ceq 'CafeGitHubHomeStarterDormantSeed' -and $doc.owner -ceq $record.owner -and
         $doc.pairTag -ceq $before -and $doc.seedSha -ceq (Hash (Join-Path $leaf 'CafeHomeStartBroker.exe'))) 'Dormant receipt does not bind exact current install.'
+    # Real dormant seed has an authenticated controller-bound receipt, not
+    # just a placeholder file. Controller replacement must defer without
+    # altering that proof, pairing or the dormant payload before enrollment.
+    Assert ($doc.controller -ceq $record.controller) 'Dormant controller identity was not bound.'
+    $signIn=Import-Module (Join-Path $PSScriptRoot 'CafeManagedGitHubHomeSignIn.psm1') -DisableNameChecking -PassThru
+    $pendingBefore=Hash $pendingPath
+    Assert (-not (& $signIn {param($r,$o) Test-CafeControllerReplacementPreservesStarter $r $o} $managed $record.owner)) 'Controller replacement accepted a real verified dormant seed.'
+    Assert ((Hash $pendingPath) -ceq $pendingBefore -and (Hash $p) -ceq $before) 'Controller guard changed the dormant proof or pair.'
     $badEntropy=& $m {param($d,$o,$c,$p) ,(Get-CafeStarterSeedPendingEntropy $d $o $c $p)} $target $record.owner $record.controller ('0'*64)
     $denied=$false
     try{$null=[Security.Cryptography.ProtectedData]::Unprotect($pending,$badEntropy,[Security.Cryptography.DataProtectionScope]::CurrentUser)}

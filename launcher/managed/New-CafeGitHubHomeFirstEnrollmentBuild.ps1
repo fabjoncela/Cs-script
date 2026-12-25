@@ -2,7 +2,7 @@
 [CmdletBinding()]
 param([Parameter(Mandatory)][string]$OutputDirectory,[Parameter(Mandatory)][string]$RuntimeVersion,[Parameter(Mandatory)][string]$RuntimeSourceSha,
     [Parameter(Mandatory)][string]$MinimumRuntimeVersion,[Parameter(Mandatory)][string]$RuntimeManifestSha256,[Parameter(Mandatory)][string]$RuntimeZipSha256,
-    [Parameter(Mandatory)][string]$RuntimeProofSha256,[Parameter(Mandatory)][string]$ControllerSha256,[Parameter(Mandatory)][string]$ControllerProofSha256)
+    [Parameter(Mandatory)][string]$RuntimeProofSha256,[Parameter(Mandatory)][string]$ControllerSha256,[Parameter(Mandatory)][string]$ControllerProofSha256,[switch]$FutureAuto49Review)
 Set-StrictMode -Version Latest
 $ErrorActionPreference='Stop'
 $repo=[IO.Path]::GetFullPath((Join-Path $PSScriptRoot '../..'))
@@ -16,7 +16,7 @@ $plan=[ordered]@{setupVersion=$marker[0].Groups[1].Value;setupSourceSha=$sha;run
     minimumRuntimeVersion=$MinimumRuntimeVersion;runtimeManifestSha256=$RuntimeManifestSha256;runtimeZipSha256=$RuntimeZipSha256
     runtimeProofSha256=$RuntimeProofSha256;controllerSha256=$ControllerSha256;controllerProofSha256=$ControllerProofSha256}
 $m=Import-Module (Join-Path $PSScriptRoot 'CafeManagedGitHubHomeFirstEnrollmentBuild.psm1') -PassThru -DisableNameChecking
-$names=@(& $m {Get-CafeHomeFirstEnrollmentInventory})
+$names=@(& $m {param($future) Get-CafeHomeFirstEnrollmentInventory -FutureAuto49Review:$future} ([bool]$FutureAuto49Review))
 $entries=@{}
 foreach($name in $names){
     $path=Join-Path $repo $name
@@ -40,7 +40,7 @@ foreach($name in $names){
         }
     }
 }
-$json=& $m {param($pl,$items) Get-CafeHomeEnrollmentManifest $pl $items} $plan $entries
+$json=& $m {param($pl,$items,$future) Get-CafeHomeEnrollmentManifest $pl $items -FutureAuto49Review:$future} $plan $entries ([bool]$FutureAuto49Review)
 $target=[IO.Path]::GetFullPath($ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($OutputDirectory))
 if(Test-Path -LiteralPath $target){throw 'Output already exists.'}
 for($p=[IO.Path]::GetDirectoryName($target);$p;$p=[IO.Path]::GetDirectoryName($p)){
@@ -48,7 +48,7 @@ for($p=[IO.Path]::GetDirectoryName($target);$p;$p=[IO.Path]::GetDirectoryName($p
     if(($a -band [IO.FileAttributes]::ReparsePoint) -or -not ($a -band [IO.FileAttributes]::Directory)){throw 'Unsafe output parent.'}
 }
 $null=[IO.Directory]::CreateDirectory($target)
-$out=Join-Path $target 'cafe-home-first-enrollment-build.zip'
+$out=Join-Path $target $(if($FutureAuto49Review){'cafe-home-first-enrollment-auto49-review.zip'}else{'cafe-home-first-enrollment-build.zip'})
 $entries['home-enrollment.json']=[Text.UTF8Encoding]::new($false,$true).GetBytes($json)
 Add-Type -AssemblyName System.IO.Compression
 $f=[IO.FileStream]::new($out,'CreateNew','ReadWrite','None');$zip=$null
@@ -60,5 +60,5 @@ try{
         try{$bytes=$entries[$name];$stream.Write($bytes,0,$bytes.Length)}finally{$stream.Dispose()}
     }
 }finally{if($zip){$zip.Dispose()};$f.Dispose()}
-$parsed=& $m {param($bytes,$pl) Read-CafeHomeFirstEnrollmentArchive $bytes $pl} ([IO.File]::ReadAllBytes($out)) $plan
-[pscustomobject]@{Status='HomeFirstEnrollmentBuildNeedsAttestation';ActivationAuthorized=$false;ArchivePath=$out;Plan=$plan;Files=$parsed.Count}
+$parsed=& $m {param($bytes,$pl,$future) Read-CafeHomeFirstEnrollmentArchive $bytes $pl -FutureAuto49Review:$future} ([IO.File]::ReadAllBytes($out)) $plan ([bool]$FutureAuto49Review)
+[pscustomobject]@{Status=if($FutureAuto49Review){'HomeFirstEnrollmentAuto49ReviewOnly'}else{'HomeFirstEnrollmentBuildNeedsAttestation'};ActivationAuthorized=$false;ArchivePath=$out;Plan=$plan;Files=$parsed.Count}

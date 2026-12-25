@@ -122,7 +122,7 @@ function Install-CafeGitHubHomeController {
         $bytes=& $script:Core {param($h) ,(Read-CafeManagedExactStream $h ([int]$h.Length))} $image
         if($VerifyOnly){
             $hash=& $script:Core {param($b) Get-CafeManagedSHA $b} $bytes
-            return [pscustomobject]@{Status='HomeControllerProofVerified';ControllerSha256=$hash;ImageBytes=[byte[]]$bytes;MaintenanceV2=(Test-CafeControllerMaintenanceV2 $bytes)}
+            return [pscustomobject]@{Status='HomeControllerProofVerified';Version=$Version;SourceSha=$ApprovedSourceSha;ControllerSha256=$hash;ImageBytes=[byte[]]$bytes;MaintenanceV2=(Test-CafeControllerMaintenanceV2 $bytes)}
         }
         return Install-CafeVerifiedHomeControllerBytes $entry $bytes
     }finally{foreach($handle in $handles){$handle.Dispose()}}

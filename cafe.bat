@@ -69,8 +69,8 @@ function Get-CafeInstalledRedirect([string]$Root,[string]$Owner){
     $homeMarker=Join-Path $Root 'github-home-active.v1'
     $core=Join-Path $Root 'github-core-portable-redirect.v1'
     $coreState=Join-Path $Root 'github-core-state.v1'
-    foreach($barrier in @('github-core-entry-maintenance.v1','github-home-handoff.pending','github-home-controller-rebind.v2','desktop-handoff-in-doubt.json','desktop-local-in-doubt.lock')){
-        if(Test-CafeRedirectMarker (Join-Path $Root $barrier)){throw 'Cafe managed maintenance or recovery is pending.'}
+foreach($b in @('github-core-entry-maintenance.v1','github-home-handoff.pending','desktop-handoff-in-doubt.json','desktop-local-in-doubt.lock';foreach($i in 2..4){"github-home-controller-rebind.v$i"})){
+    if(Test-CafeRedirectMarker (Join-Path $Root $b)){throw 'Cafe managed maintenance or recovery is pending.'}
     }
     $hasHome=Test-CafeRedirectMarker $homeMarker
     $hasCore=Test-CafeRedirectMarker $core
@@ -14413,7 +14413,7 @@ if($script:GitHubRateLimitSnapshot){
 
 # BEGIN SHARED CONTROL CENTER HOST
 function Open-CafePinnedControlCenter($Actions){
-$k='362244c3f5ee7b4d4c5432bdcb377d335bbcbd05e4de36e88e06fefdc2fb16be';$l=[Environment]::GetFolderPath('LocalApplicationData')
+$k='44cea8dada56dcafabb2e2b7fd285b878c1fbd619147ce51f21fc7767c9d48e1';$l=[Environment]::GetFolderPath('LocalApplicationData')
 if(!$l -or [IO.Path]::GetFullPath($l) -ine $l -or !$l.StartsWith(([Environment]::GetFolderPath('UserProfile')+'\'),[StringComparison]::OrdinalIgnoreCase) -or [IO.DriveInfo]::new([IO.Path]::GetPathRoot($l)).DriveType -ne 'Fixed'){throw 'Unsafe Center.'}
 $d=Join-Path $l 'CafeLauncher\ControlCenter'
 foreach($p in "$d\Slots\$k\CafeControlCenter.ps1","$d\CafeControlCenter.ps1"){
@@ -14439,14 +14439,14 @@ throw 'Center unavailable.'
 # END SHARED CONTROL CENTER HOST
 
 function Get-CafeHomeRemotePackageHash {
-    return '030f257bbc4f9cd33520690912ac42bec27d6d2d58a9abfa0c75111848338744'
+    return '6b265419c6e4c0fbd00f9ffb1346226ba2649ae739299a9dc3a39476926743c5'
 }
 function Test-CafeManagedHomeLifecycleGuard {
     try{
         $l=[Environment]::GetFolderPath('LocalApplicationData');if(!$l -or $l -ine $env:LOCALAPPDATA){return $true}
         $r=Join-Path $l 'CafeLauncher\Managed'
-        foreach($n in 'github-home-active.v1','github-home-signin-recovery.v1','github-home-handoff.pending','github-home-controller-rebind.v2','migration.json','home-clean-enrolled.bin'){
-            try{$null=[IO.File]::GetAttributes((Join-Path $r $n));return $true}catch [IO.FileNotFoundException]{}catch [IO.DirectoryNotFoundException]{}
+    foreach($n in @('github-home-active.v1','github-home-signin-recovery.v1','github-home-handoff.pending','migration.json','home-clean-enrolled.bin';foreach($i in 2..4){"github-home-controller-rebind.v$i"})){
+        try{$null=[IO.File]::GetAttributes((Join-Path $r $n));return $true}catch [IO.FileNotFoundException]{}catch [IO.DirectoryNotFoundException]{}
         };return $false
     }catch{return $true}
 }

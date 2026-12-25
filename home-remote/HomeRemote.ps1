@@ -5,6 +5,7 @@
 # CAFE_GITHUB_MANAGED_HOME_LOCAL_PAUSE_V1
 # CAFE_GITHUB_MANAGED_HOME_TRIAL_V1
 # CAFE_GITHUB_MANAGED_HOME_IDLE_UPDATE_V1
+# CAFE_GITHUB_MANAGED_HOME_CONTROLLER_MAINTENANCE_V1
 # CAFE_GITHUB_MANAGED_HOME_SETTINGS_HANDOFF_V1
 param(
     [ValidateSet('Configure','Agent','Disable')][string]$Mode = 'Configure',
@@ -462,7 +463,7 @@ function Test-HomeManagedEnrollmentGuard([string]$ManagedPath=''){
             catch [IO.FileNotFoundException]{}catch [IO.DirectoryNotFoundException]{}
         }
         foreach($leaf in @('github-home-active.v1','github-home-signin-recovery.v1','github-home-handoff.pending',
-            'github-home-controller-rebind.v2','migration.json','home-clean-enrolled.bin')){
+            'github-home-controller-rebind.v2','github-home-controller-rebind.v3','github-home-controller-rebind.v4','migration.json','home-clean-enrolled.bin')){
             try{$null=[IO.File]::GetAttributes((Join-Path $ManagedPath $leaf));return $true}
             catch [IO.FileNotFoundException]{}catch [IO.DirectoryNotFoundException]{}
         }
@@ -2747,11 +2748,22 @@ function Enter-HomeIdleDesktopFence($Managed) {
     finally{if($desktop){$desktop.Dispose()}}
 }
 
-function Request-HomeGitHubIdleYield($Managed,$State,$View,$Wake,$Context,[switch]$LocalQuit,[hashtable]$LocalQuitResult,$RemoteRestart=$null) {
+function Request-HomeGitHubIdleYield($Managed,$State,$View,$Wake,$Context,[switch]$LocalQuit,[hashtable]$LocalQuitResult,$RemoteRestart=$null,[switch]$ControllerMaintenance) {
     if($LocalQuitResult){$LocalQuitResult.Code='Refused'}
+    if(($ControllerMaintenance -and ($LocalQuit -or $RemoteRestart)) -or ($LocalQuit -and $RemoteRestart)){return}
+    $controllerRoute=$null
+    if($ControllerMaintenance){
+        if(-not $Managed -or -not $Managed['GitHubStartupOnly'] -or
+           -not $Managed.GitHubBoot.PSObject.Properties['ControllerMaintenance']){return}
+        if(($Managed.GitHubBoot.PSObject.Properties['UpdateTrial'] -and $Managed.GitHubBoot.UpdateTrial) -or
+           ($Managed.GitHubBoot.PSObject.Properties['ControllerReview'] -and $Managed.GitHubBoot.ControllerReview)){return}
+        $controllerRoute=$Managed.GitHubBoot.ControllerMaintenance
+        if($controllerRoute -isnot [hashtable] -or $controllerRoute.Prepare -isnot [scriptblock] -or
+           $controllerRoute.Commit -isnot [scriptblock]){return}
+    }
     # Fixed redacted refusal codes distinguish existing guards without changing authority.
     if(-not $Managed -or -not $Managed['GitHubStartupOnly']){if($LocalQuitResult){$LocalQuitResult.Code='ManagedUnavailable'};return}
-    if(-not $LocalQuit -and -not $RemoteRestart -and (-not $Managed.GitHubBoot.PSObject.Properties['IdleUpdatePoll'] -or $Managed.GitHubBoot.IdleUpdatePoll -isnot [scriptblock])){return}
+    if(-not $LocalQuit -and -not $RemoteRestart -and -not $ControllerMaintenance -and (-not $Managed.GitHubBoot.PSObject.Properties['IdleUpdatePoll'] -or $Managed.GitHubBoot.IdleUpdatePoll -isnot [scriptblock])){return}
     if($State.Paused){if($LocalQuitResult){$LocalQuitResult.Code='Paused'};return}
     if($State.Quitting){if($LocalQuitResult){$LocalQuitResult.Code='Quitting'};return}
     if(-not $State.Ready){if($LocalQuitResult){$LocalQuitResult.Code='NotReady'};return}
@@ -2763,7 +2775,7 @@ function Request-HomeGitHubIdleYield($Managed,$State,$View,$Wake,$Context,[switc
     $activity=$null
     $desktop=$null
     try{
-        if(-not $LocalQuit -and -not $RemoteRestart){
+        if(-not $LocalQuit -and -not $RemoteRestart -and -not $ControllerMaintenance){
             $available=& $Managed.GitHubBoot.IdleUpdatePoll
             if($available -isnot [bool] -or -not $available){return}
         }
@@ -2780,6 +2792,14 @@ function Request-HomeGitHubIdleYield($Managed,$State,$View,$Wake,$Context,[switc
                $State.AdvancedBusy -or -not $View.Enabled){if($LocalQuitResult){$LocalQuitResult.Code='StateChanged'};return}
             # The worker cannot claim work while we hold activity.lock. It
             # sees Quitting before either lock is released.
+            if($ControllerMaintenance){
+                # Only the verified controller may prepare one exact intent
+                # while the actual tray holds both idle fences. No caller or
+                # ordinary local Quit event can supply a maintenance ticket.
+                $ticket=& $controllerRoute.Prepare
+                if($ticket -isnot [string] -or $ticket -cnotmatch '\A[a-f0-9]{32}\z'){return}
+                $State.ControllerMaintenanceTicket=$ticket
+            }
             if($RemoteRestart){
                 if((Get-HomeShutdownCS2State) -cne 'closed' -or -not (& $Managed.GitHubBoot.StillOwnsRoute)){return}
                 $RemoteRestart.Pair=Get-HomeManagedFileDigest $configPath
@@ -2787,7 +2807,7 @@ function Request-HomeGitHubIdleYield($Managed,$State,$View,$Wake,$Context,[switc
                 $Managed.GitHubBoot.RemoteCenter.Restart=$RemoteRestart
                 $State.CenterRestart=$true
             }
-            $State.Quitting=$true;$State.Ready=$false;$State.YieldForUpdate=(-not $LocalQuit -and -not $RemoteRestart)
+            $State.Quitting=$true;$State.Ready=$false;$State.YieldForUpdate=(-not $LocalQuit -and -not $RemoteRestart -and -not $ControllerMaintenance)
         }finally{[Threading.Monitor]::Exit($State.SyncRoot)}
         if($LocalQuitResult){$LocalQuitResult.Code='Accepted'}
         if($LocalQuit){Write-HomeGitHubTrayTrialDiagnostic $Managed LocalQuit Accepted}
@@ -2862,6 +2882,28 @@ function Update-HomeLocalMaintenanceQuit($Managed,$State,$View,$Wake,$Context,[h
     if($outcome.Code -ceq 'ActivityBusy'){return}
     $Request.Pending=$false
     if($outcome.Code -cne 'Accepted'){Write-HomeGitHubTrayTrialDiagnostic $Managed LocalQuit $outcome.Code}
+}
+
+function Complete-HomeControllerMaintenanceYield($Managed,$State,[bool]$Drained,[bool]$GateHeld){
+    if(-not $State.ContainsKey('ControllerMaintenanceTicket') -or -not $State.ControllerMaintenanceTicket){return}
+    if(-not $Managed -or -not $Managed['GitHubStartupOnly'] -or
+       -not $Managed.GitHubBoot.PSObject.Properties['ControllerMaintenance'] -or
+       $State.ControllerMaintenanceTicket -cnotmatch '\A[a-f0-9]{32}\z'){return 'VerifiedTrayControllerMaintenanceUnconfirmed'}
+    if(-not $Drained -or -not $GateHeld -or -not $State.Quitting -or $State.Paused -or
+       $State.StarterQuitRequested -or $State.YieldForUpdate -or $State.ManagedInFlight -or $State.AdvancedBusy -or
+       -not (Test-HomeUnlockedDesktop) -or (Test-HomeAgentCS2Session)){return 'VerifiedTrayControllerMaintenanceUnconfirmed'}
+    $route=$Managed.GitHubBoot.ControllerMaintenance
+    if($route -isnot [hashtable] -or $route.Commit -isnot [scriptblock]){return 'VerifiedTrayControllerMaintenanceUnconfirmed'}
+    try{
+        $evidence=@{Reason='ControllerMaintenance';WorkerDrained=$true;OwnerGateHeld=$true;JobIdle=$true}
+        $ticket=$State.ControllerMaintenanceTicket
+        # No repeated attempt if callback is rejected or throws. The durable
+        # protected acknowledgment bridge independently consumes once.
+        $State.ControllerMaintenanceTicket=$null
+        $ok=& $route.Commit $ticket $evidence
+        if($ok -is [bool] -and $ok){return 'VerifiedTrayControllerMaintenanceAcknowledged'}
+    }catch{}
+    return 'VerifiedTrayControllerMaintenanceUnconfirmed'
 }
 
 function Invoke-HomeVerifiedTraySettingsHandoff($Managed,$State,$SettingsItem,[string]$Sid){
@@ -2947,7 +2989,7 @@ function Complete-HomeManagedStarterQuit($Route,$Ticket,[hashtable]$State,[bool]
 
 # BEGIN SHARED CONTROL CENTER HOST
 function Open-CafePinnedControlCenter($Actions){
-$k='362244c3f5ee7b4d4c5432bdcb377d335bbcbd05e4de36e88e06fefdc2fb16be';$l=[Environment]::GetFolderPath('LocalApplicationData')
+$k='44cea8dada56dcafabb2e2b7fd285b878c1fbd619147ce51f21fc7767c9d48e1';$l=[Environment]::GetFolderPath('LocalApplicationData')
 if(!$l -or [IO.Path]::GetFullPath($l) -ine $l -or !$l.StartsWith(([Environment]::GetFolderPath('UserProfile')+'\'),[StringComparison]::OrdinalIgnoreCase) -or [IO.DriveInfo]::new([IO.Path]::GetPathRoot($l)).DriveType -ne 'Fixed'){throw 'Unsafe Center.'}
 $d=Join-Path $l 'CafeLauncher\ControlCenter'
 foreach($p in "$d\Slots\$k\CafeControlCenter.ps1","$d\CafeControlCenter.ps1"){
@@ -2992,7 +3034,8 @@ function Show-HomeAgentTray($Managed) {
     $starterUI=@{Ticket=$null;Ready=$false}
     $armStarterItem=$null
     $localQuitSignal=$null;$localPauseSignal=$null;$localResumeSignal=$null
-    $state=[hashtable]::Synchronized(@{CenterRequest=$null;CenterReceipt=$null;CenterRestart=$false;CenterChecking=$null;CenterUpdates=$null;CenterCheckReady=$false;Paused=$false;Quitting=$false;Ready=$false;LastPoll=[long]0;Connection='starting';LastWake=$null;AdvancedBusy=$false;ManagedInFlight=$false;ReportableError=$null;ErrorDedupKey=$null;YieldForUpdate=$false;StarterQuitRequested=$false})
+    $controllerMaintenanceResult=$null
+    $state=[hashtable]::Synchronized(@{CenterRequest=$null;CenterReceipt=$null;CenterRestart=$false;CenterChecking=$null;CenterUpdates=$null;CenterCheckReady=$false;Paused=$false;Quitting=$false;Ready=$false;LastPoll=[long]0;Connection='starting';LastWake=$null;AdvancedBusy=$false;ManagedInFlight=$false;ReportableError=$null;ErrorDedupKey=$null;YieldForUpdate=$false;StarterQuitRequested=$false;ControllerMaintenanceTicket=$null})
     try{
         $ownerGate=Enter-HomeOwnerAgentMutex $sid
         if(-not $ownerGate){
@@ -3262,7 +3305,13 @@ Invoke-HomeAgentWork $shared $signal $managedWorker
             }
             if($Managed -and $Managed['GitHubStartupOnly'] -and $idleUpdateClock.ElapsedMilliseconds -ge 15000){
                 $idleUpdateClock.Restart()
-                Request-HomeGitHubIdleYield $Managed $state $settingsItem $wake $context
+                # A prepared verified controller route is independent of
+                # ordinary runtime update polling. Older controllers do not
+                # supply it. The route must be nonblocking when unarmed.
+                if($Managed.GitHubBoot.PSObject.Properties['ControllerMaintenance'] -and $Managed.GitHubBoot.ControllerMaintenance){
+                    Request-HomeGitHubIdleYield $Managed $state $settingsItem $wake $context -ControllerMaintenance
+                }
+                if(-not $state.Quitting){Request-HomeGitHubIdleYield $Managed $state $settingsItem $wake $context}
             }
         })
         # A candidate cannot dispatch while its update is unconfirmed.
@@ -3308,6 +3357,7 @@ Invoke-HomeAgentWork $shared $signal $managedWorker
             if($worker){$worker.Dispose()}
             if($runspace){$runspace.Dispose()}
             if($wake){$wake.Dispose()}
+            $controllerMaintenanceResult=Complete-HomeControllerMaintenanceYield $Managed $state $workerDrained ([bool]$ownerGate)
             Complete-HomeManagedStarterQuit $starterRoute $starterUI.Ticket $state $workerDrained ([bool]$ownerGate)
         }
         # Runspace disposal above must finish before giving another session
@@ -3316,6 +3366,7 @@ Invoke-HomeAgentWork $shared $signal $managedWorker
         $mutex.Dispose()
         if($ownerGate){try{$ownerGate.ReleaseMutex()}finally{$ownerGate.Dispose()}}
     }
+    if($controllerMaintenanceResult){return $controllerMaintenanceResult}
 }
 
 function Save-HomeCenterPermissions($Selected) {
@@ -4168,7 +4219,7 @@ if($PSBoundParameters.ContainsKey('VerifiedGitHubBoot')){
     $context=New-HomeGitHubStartupContext $VerifiedGitHubBoot $PackageHash
     if(-not $context){throw 'A committed GitHub Home boot with held verified files is required.'}
     $result=Show-HomeAgentTray $context
-    if($result -cin @('VerifiedTrayAlreadyRunning','VerifiedTrayTrialFailed','VerifiedTrayYieldForUpdate','VerifiedTrayRestartRequested')){return $result}
+    if($result -cin @('VerifiedTrayAlreadyRunning','VerifiedTrayTrialFailed','VerifiedTrayYieldForUpdate','VerifiedTrayRestartRequested','VerifiedTrayControllerMaintenanceAcknowledged','VerifiedTrayControllerMaintenanceUnconfirmed')){return $result}
     return 'VerifiedTrayClosed'
 }
 if($PSBoundParameters.ContainsKey('GitHubProbeNonce')){

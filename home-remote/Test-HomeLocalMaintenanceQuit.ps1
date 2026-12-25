@@ -8,7 +8,7 @@ if($errors){throw 'HomeRemote syntax failure.'}
 foreach($name in @('New-HomeLocalMaintenanceQuitSignal','Enter-HomeIdleDesktopFence','Request-HomeGitHubIdleYield',
     'Update-HomeLocalMaintenanceQuit','New-HomeLocalPauseResumeSignal','Update-HomeLocalPauseResume',
     'Invoke-HomeCenterRequest','Get-HomeCenterPoll','Test-HomeCenterJob','Test-HomeManagedSafeItem',
-    'Read-HomeManagedRecord','Get-HomeManagedFileDigest','Read-HomeCenterPermissions','Save-HomeCenterPermissions')){
+    'Read-HomeManagedRecord','Get-HomeManagedFileDigest','Read-HomeCenterPermissions','Save-HomeCenterPermissions','Complete-HomeControllerMaintenanceYield')){
     $def=$ast.Find({param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -ceq $name},$true)
     if(-not $def){throw "Missing $name"}
     . ([scriptblock]::Create($def.Extent.Text))
@@ -99,6 +99,58 @@ $script:fixtureCs2=$false;$st.ManagedInFlight=$true
     if((Update-HomeLocalPauseResume $m $st $view $wake Resume) -cne 'Applied' -or $st.Paused -or $st.Ready -or -not $wake.WaitOne(0)){throw 'Resume claimed readiness or failed target state'}
     if((Update-HomeLocalPauseResume $m $st $view $wake Resume) -cne 'Already' -or $st.Paused){throw 'Duplicate resume toggled state'}
     'PASS: same-owner fixed one-shot Quit/Pause/Resume signals, collision refusal, target state idempotence, CS2/job/fence gates, graceful quit without auto-update yield.'
+    # Real tray transition functions with inert exact verified controller
+    # callbacks. Normal event remains entirely separate from maintenance.
+    $script:fixtureActivityBusy=$false
+    $calls=@{Prepare=0;Commit=0}
+    $ticket='a'*32
+    $prepare={
+        $calls.Prepare++
+        # Both actual idle locks must still be held by the tray.
+        foreach($name in @('activity.lock','desktop-session.lock')){
+            $denied=$false
+            try{$probe=[IO.FileStream]::new((Join-Path $root $name),'Open','ReadWrite','None');$probe.Dispose()}catch [IO.IOException]{$denied=$true}
+            if(-not $denied){throw 'Maintenance prepare ran outside idle fence.'}
+        }
+        return $ticket
+    }.GetNewClosure()
+    $commit={
+        param($id,$evidence)
+        $calls.Commit++
+        return ($id -ceq $ticket -and $evidence.Reason -ceq 'ControllerMaintenance' -and
+            $evidence.WorkerDrained -and $evidence.OwnerGateHeld -and $evidence.JobIdle)
+    }.GetNewClosure()
+    $m.GitHubBoot|Add-Member NoteProperty ControllerMaintenance @{Prepare=$prepare;Commit=$commit}
+    $st.ControllerMaintenanceTicket=$null;$st.StarterQuitRequested=$false
+    $st.Quitting=$false;$st.Ready=$true;$st.YieldForUpdate=$false;$ctx.Exited=$false
+    Request-HomeGitHubIdleYield $m $st $view $wake $ctx -LocalQuit -ControllerMaintenance
+    if($calls.Prepare -ne 0 -or $st.Quitting){throw 'Combined ordinary and maintenance request accepted.'}
+    Request-HomeGitHubIdleYield $m $st $view $wake $ctx -RemoteRestart @{Id=('b'*32)} -ControllerMaintenance
+    if($calls.Prepare -ne 0 -or $st.Quitting){throw 'Combined remote restart and maintenance accepted.'}
+    Request-HomeGitHubIdleYield $m $st $view $wake $ctx -LocalQuit
+    if($calls.Prepare -ne 0 -or $st.ControllerMaintenanceTicket){throw 'Local Quit requested maintenance.'}
+    $st.Quitting=$false;$st.Ready=$true;$ctx.Exited=$false
+    $script:fixtureCs2=$true
+    Request-HomeGitHubIdleYield $m $st $view $wake $ctx -ControllerMaintenance
+    if($calls.Prepare -ne 0 -or $ctx.Exited){throw 'CS2 allowed maintenance preparation.'}
+    $script:fixtureCs2=$false;$st.ManagedInFlight=$true
+    Request-HomeGitHubIdleYield $m $st $view $wake $ctx -ControllerMaintenance
+    if($calls.Prepare -ne 0 -or $ctx.Exited){throw 'Job allowed maintenance preparation.'}
+    $st.ManagedInFlight=$false
+    Request-HomeGitHubIdleYield $m $st $view $wake $ctx -ControllerMaintenance
+    if($calls.Prepare -ne 1 -or $calls.Commit -ne 0 -or $st.ControllerMaintenanceTicket -cne $ticket -or
+       -not $ctx.Exited -or $st.YieldForUpdate){throw 'Maintenance did not enter its own exact quiesce path.'}
+    if((Complete-HomeControllerMaintenanceYield $m $st $false $true) -cne 'VerifiedTrayControllerMaintenanceUnconfirmed'){throw 'Undrained worker was acknowledged.'}
+    $st.StarterQuitRequested=$true
+    if((Complete-HomeControllerMaintenanceYield $m $st $true $true) -cne 'VerifiedTrayControllerMaintenanceUnconfirmed'){throw 'Ordinary quit/off race was acknowledged.'}
+    $st.StarterQuitRequested=$false
+    if($calls.Commit -ne 0){throw 'Rejected transition committed.'}
+    if((Complete-HomeControllerMaintenanceYield $m $st $true $true) -cne 'VerifiedTrayControllerMaintenanceAcknowledged' -or $calls.Commit -ne 1){
+        throw 'Maintenance drain did not acknowledge exact preparation.'
+    }
+    if((Complete-HomeControllerMaintenanceYield $m $st $true $true) -or $calls.Commit -ne 1){throw 'Maintenance acknowledgement callback replayed.'}
+    'PASS: same-owner ordinary quit, bounded retries and distinct exact controller preparation/drain acknowledgement under real idle file fences.'
+    $st.Quitting=$false;$st.Ready=$true;$st.YieldForUpdate=$false;$st.ControllerMaintenanceTicket=$null;$ctx.Exited=$false
 
     [IO.File]::WriteAllText($configPath,'fixture pair')
     $pairBefore=Get-HomeManagedFileDigest $configPath

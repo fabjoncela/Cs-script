@@ -12,12 +12,20 @@ using System.Text.RegularExpressions;
 namespace CafeLauncher.HomeController {
     internal static class Program {
         private const string ResourcePrefix = "CafeHomeController.";
+#if CAFE_CONTROLLER_MAINTENANCE_HELPER
+        internal const string ScriptName = "Invoke-CafeHomeControllerMaintenanceHelper.ps1";
+#else
         internal const string ScriptName = "Invoke-CafeManagedHomeController.ps1";
+#endif
 
         [STAThread]
         private static int Main(string[] args) {
             if (args.Length != 1) return 64;
             string operation;
+#if CAFE_CONTROLLER_MAINTENANCE_HELPER
+            if (args[0] != "--controller-maintenance") return 64;
+            operation = "ControllerMaintenance";
+#else
             switch (args[0]) {
                 case "--home-migrate": operation = "HomeMigrate"; break;
                 case "--home-sign-in": operation = "HomeSignIn"; break;
@@ -28,6 +36,7 @@ namespace CafeLauncher.HomeController {
                 default: return 64;
             }
 
+#endif
             Stopwatch bootClock = Stopwatch.StartNew();
             WindowsIdentity identity;
             string local;
@@ -44,7 +53,11 @@ namespace CafeLauncher.HomeController {
                 local = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
                 ValidateExistingPath(local, true);
 #if !CAFE_FIXTURE
+#if CAFE_CONTROLLER_MAINTENANCE_HELPER
+                string expected = Path.Combine(local, @"CafeLauncher\Managed\controller-maintenance\CafeHomeControllerMaintenanceHelper.exe");
+#else
                 string expected = Path.Combine(local, @"CafeLauncher\Managed\entry\CafeManagedUpdateHost.exe");
+#endif
                 using (var self = Process.GetCurrentProcess()) {
                     if (!String.Equals(self.MainModule.FileName, expected, StringComparison.OrdinalIgnoreCase)) {
                         identity.Dispose();
@@ -152,13 +165,23 @@ namespace CafeLauncher.HomeController {
                     throw new InvalidDataException("Unexpected maintenance resource.");
             }
 #endif
-            if (specs.Length < 2 || specs.Length > 40 || assembly.GetManifestResourceNames().Length != expectedResourceCount)
+            // Exact closed source lists are separately bounded; the distinct
+            // helper includes the fixed existing maintenance installer.
+#if CAFE_CONTROLLER_MAINTENANCE_HELPER
+            const int maximumResources = 51;
+#else
+            const int maximumResources = 48;
+#endif
+            if (specs.Length < 2 || specs.Length > maximumResources || assembly.GetManifestResourceNames().Length != expectedResourceCount)
                 throw new InvalidDataException("Unexpected resource set.");
             var files = new Dictionary<string, byte[]>(StringComparer.OrdinalIgnoreCase);
             int total = 0;
             foreach (string[] spec in specs) {
                 string name = spec[0];
                 if (!String.Equals(name, ScriptName, StringComparison.Ordinal) &&
+#if CAFE_CONTROLLER_MAINTENANCE_HELPER
+                    !String.Equals(name, "Install-CafeGitHubHomeControllerUpgrade.ps1", StringComparison.Ordinal) &&
+#endif
                     !Regex.IsMatch(name, @"\ACafe[A-Za-z0-9]+\.psm1\z"))
                     throw new InvalidDataException("Unexpected resource name.");
                 using (Stream resource = assembly.GetManifestResourceStream(ResourcePrefix + name)) {

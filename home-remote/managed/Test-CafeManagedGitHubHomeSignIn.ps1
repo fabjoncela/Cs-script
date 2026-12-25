@@ -378,12 +378,20 @@ try{
             $starterFixture=Join-Path $folder 'HomeStarter'
             $null=[IO.Directory]::CreateDirectory($starterFixture)
             try{
-                foreach($leaf in @('starter-enrollment.v1','starter-update-state.v1','starter-scoped.v1')){
+                foreach($leaf in @('starter-enrollment.v1','starter-update-state.v1','starter-scoped.v1',
+                    'starter-first-pending.v1','StarterOff','starter-retirement-scope.v1','unrecognized.pending')){
                     $item=Join-Path $starterFixture $leaf
                     [IO.File]::WriteAllText($item,'inert')
                     try{
                         if(Test-CafeControllerReplacementPreservesStarter $folder){throw 'Controller replacement would strand Starter.'}
                     }finally{[IO.File]::Delete($item)}
+                }
+                foreach($leaf in @('slots','UsedRequests','unknown-recovery-directory')){
+                    $item=Join-Path $starterFixture $leaf
+                    $null=[IO.Directory]::CreateDirectory($item)
+                    try{
+                        if(Test-CafeControllerReplacementPreservesStarter $folder){throw 'Controller replacement accepted unretired or unknown Starter directory.'}
+                    }finally{[IO.Directory]::Delete($item,$false)}
                 }
                 if(-not (Test-CafeControllerReplacementPreservesStarter $folder)){throw 'Empty Starter fixture blocked maintenance.'}
             }finally{[IO.Directory]::Delete($starterFixture,$false)}

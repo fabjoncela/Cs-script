@@ -15,7 +15,7 @@ $null=[IO.Directory]::CreateDirectory($rootFixture)
 try{
     if(Test-HomeManagedEnrollmentGuard $rootFixture){throw 'Empty portable root classified managed'}
     foreach($leaf in @('github-home-active.v1','github-home-signin-recovery.v1','github-home-handoff.pending',
-        'github-home-controller-rebind.v2','migration.json','home-clean-enrolled.bin')){
+        'github-home-controller-rebind.v2','github-home-controller-rebind.v3','github-home-controller-rebind.v4','migration.json','home-clean-enrolled.bin')){
         $path=Join-Path $rootFixture $leaf
         [IO.File]::WriteAllText($path,'opaque fixture marker')
         if(-not(Test-HomeManagedEnrollmentGuard $rootFixture)){throw ('Marker ignored: '+$leaf)}

@@ -5,7 +5,7 @@ param([Parameter(Mandatory)][string]$Home17ArtifactDirectory,
       [Parameter(Mandatory)][string]$Independent20ArtifactDirectory,
       [Parameter(Mandatory)][string]$VerifierPath,
       [Parameter(Mandatory)][string]$TrustedRootPath,
-      [Parameter(Mandatory)][ValidateSet('DisposableOnly')][string]$Scope,[string]$ExpectedOwnerSid,[switch]$ResultJson)
+      [Parameter(Mandatory)][ValidateSet('DisposableOnly')][string]$Scope,[string]$ExpectedOwnerSid,[switch]$ResultJson,[string]$Auto49ReviewExecutable,[string]$HistoricalReviewSource,[string]$Auto49ReviewSha256)
 Set-StrictMode -Version Latest
 $ErrorActionPreference='Stop'
 if($ExpectedOwnerSid){
@@ -86,6 +86,20 @@ function Invoke-DisposableNativeConsent([bool]$ClickYes){
 try{
     $null=Hold-Exact $VerifierPath 'gh.exe' 128MB $verifierSha
     $null=Hold-Exact $TrustedRootPath 'trusted-root.jsonl' 2MB $rootSha
+    if($Auto49ReviewExecutable){
+        # The future controller source pins a different companion. Use the
+        # exact reviewed historical d908da native binding reader that
+        # originally selected .19. Hold both module source leaves; do not
+        # replace or loosen the future compiled pin.
+        $oldRoot=[IO.Path]::GetFullPath($HistoricalReviewSource)
+        $tempBase=[IO.Path]::GetFullPath([IO.Path]::GetTempPath()).TrimEnd('\')+'\'
+        Check ($oldRoot -ieq $HistoricalReviewSource -and $oldRoot.StartsWith($tempBase,[StringComparison]::OrdinalIgnoreCase)) 'Historical source must be isolated under temporary root.'
+        $oldInstaller=Join-Path $oldRoot 'launcher\control-center\CafeControlCenterInstall.psm1'
+        $oldAttestation=Join-Path $oldRoot 'launcher\managed\CafeManagedInstallerAttestation.psm1'
+        $null=Hold-Exact $oldInstaller 'CafeControlCenterInstall.psm1' 128KB 'cc68377284079a25fba8819ed9e793bfc85a60c464a43249cd56953202266aec'
+        $null=Hold-Exact $oldAttestation 'CafeManagedInstallerAttestation.psm1' 128KB 'b23fc6b24f8ba09b7ea4bc27f3f09e281ffd4a4216803d3d54c7135df096417c'
+        $install=Import-Module $oldInstaller -DisableNameChecking -PassThru
+    }elseif($HistoricalReviewSource -or $Auto49ReviewSha256){throw 'Historical source and unsigned executable pin only for explicit V4 interoperability review.'}
     $assets17=Open-FamilyAssets $Home17ArtifactDirectory $legacy
     $assets19=Open-FamilyAssets $Home19ArtifactDirectory $home19
     $assets20=Open-FamilyAssets $Independent20ArtifactDirectory $independent
@@ -154,6 +168,66 @@ try{
         (Get-FileHash -LiteralPath $base).Hash.ToLowerInvariant() -ceq $legacy.companion -and
         (Get-FileHash -LiteralPath (Join-Path $history ($home19.version+'\control-center-proof.jsonl'))).Hash.ToLowerInvariant() -ceq $home19.proof) 'Original base, selected link/payload or original proof changed.'
     Check (-not [IO.Directory]::Exists((Join-Path $profile 'Managed')) -and -not [IO.Directory]::Exists((Join-Path $profile 'HomeRemote'))) 'Unexpected actual Home state touched.'
+    # Isolated optional interoperability exercise: the existing disposable
+    # proof/selection test above is complete. The producer model consumes its
+    # actual held bytes and native fixture consent, not real owner authority.
+    if($Auto49ReviewExecutable){
+        $v4=Import-Module (Join-Path $PSScriptRoot '../managed/CafeManagedHomeControllerCenterRebind.psm1') -DisableNameChecking -PassThru
+        $inventory=Import-Module (Join-Path $PSScriptRoot '../managed/CafeCenterResourceContractReview.psm1') -DisableNameChecking -PassThru
+        $exeFull=[IO.Path]::GetFullPath($Auto49ReviewExecutable)
+        $tempBase=[IO.Path]::GetFullPath([IO.Path]::GetTempPath()).TrimEnd('\')+'\'
+        Check ($exeFull -ieq $Auto49ReviewExecutable -and $exeFull.StartsWith($tempBase,[StringComparison]::OrdinalIgnoreCase) -and [IO.Path]::GetFileName($exeFull) -ceq 'CafeManagedUpdateHost.exe') 'Review executable must be isolated and fixed-name.'
+        $null=Hold-Exact $exeFull 'CafeManagedUpdateHost.exe' 8MB $Auto49ReviewSha256
+        $assembly=[Reflection.Assembly]::ReflectionOnlyLoadFrom($exeFull)
+        Check (& $inventory {param($names) Test-CafeCenterReviewedControllerInventory Auto49 $names} $assembly.GetManifestResourceNames()) 'Exact closed Auto49 inventory required.'
+        # Retain the verified prior Home family proof at the V4 fixed location.
+        # The actual slot/proof/shortcut were independently held above.
+        $slot=Split-Path -Parent $owned.Path
+        $historyDir=Join-Path $slot ('HomeBaseline\'+$home19.version)
+        $null=[IO.Directory]::CreateDirectory($historyDir)
+        $historyFile=Join-Path $historyDir 'control-center-proof.jsonl'
+        [IO.File]::Copy($retainedHomeProof,$historyFile,$false)
+        $null=Hold-Exact $historyFile 'control-center-proof.jsonl' 4MB $home19.proof
+        $heldPrior=& $install {param($i,$p,$b,$v,$r,$vh,$rh) ,(Read-CenterVerifiedAsset Home $i.version $i.source $p $b $v $r $vh $rh $i.companion)} $home19 $owned.Path $historyFile $VerifierPath $TrustedRootPath $verifierSha $rootSha
+        Check ((& $install {param($b) Get-CenterInstallDigest $b} $heldPrior) -ceq $slotHash) 'Fixed retained Home baseline proof did not verify.'
+        $managedFixture=Join-Path $profile 'Managed'
+        $null=[IO.Directory]::CreateDirectory($managedFixture)
+        $actorSid=$c.Owner
+        $preview=[ordered]@{schema=1;scope='CafeControlCenterIndependentSelection';owner=$actorSid;mode='Home';verifier=$verifierSha;root=$rootSha;
+            active=$adopt.State.active;previous=$anchor.baseline;previousShortcut=$shortHash;high=$adopt.State.high;binding=$anchor.binding;shortcut=$shortHash;pending=$null}
+        $approvalModel=@{selectedCompanion=@{family=$independent.family;version=$independent.version;source=$independent.source;sha256=$slotHash;proofSha256=$independent.proof}}
+        # The production path getter refuses disposable roots. Test only the
+        # private reader, substituting the exact held fixture shortcut path
+        # under a fresh module instance; no installed path getter is changed.
+        Check (-not (& $v4 {param($r,$s,$a,$o,$b) Test-CafeCenterV4Selection $r $s $a $o $b} $managedFixture $preview $approvalModel $actorSid $anchor.binding)) 'Production route getter accepted a fixture root.'
+        & $v4 {param($r,$p) $script:fixtureRoot=$r;$script:fixtureLink=$p
+            function script:Get-CafeCenterV4ShortcutPath([string]$Root){if($Root -ceq $script:fixtureRoot){return $script:fixtureLink}}
+        } $managedFixture $owned.LinkHeld.Name
+        $fixtureFile=Join-Path $root 'v4-interoperability-disposable-selection.bin'
+        $sealed=& $v4 {param($r,$o,$s) ,(Protect-CafeCenterV4 $r $o Selection $s)} $managedFixture $actorSid $preview
+        [IO.File]::WriteAllBytes($fixtureFile,$sealed)
+        $fh=[IO.FileStream]::new($fixtureFile,'Open','Read','Read')
+        try{
+            $readback=& $v4 {param($r,$o,$f) $s=[byte[]]::new([int]$f.Length);if($f.Read($s,0,$s.Length) -ne $s.Length){throw 'Truncated fixture receipt'};Read-CafeCenterV4 $r $o Selection $s} $managedFixture $actorSid $fh
+            Check (& $v4 {param($r,$s,$a,$o,$b) Test-CafeCenterV4Selection $r $s $a $o $b} $managedFixture $readback $approvalModel $actorSid $anchor.binding) 'Real-proof protected same-byte selection was rejected by V4 reader.'
+        }finally{$fh.Dispose()}
+        $foreign=$false;try{$null=& $v4 {param($r,$o,$x) Read-CafeCenterV4 $r $o Selection $x} $managedFixture ($actorSid+'9') $sealed}catch{$foreign=$true}
+        Check $foreign 'Protected selection accepted wrong owner entropy.'
+        foreach($field in @('owner','binding','shortcut','previousShortcut','high')){
+            $modified=ConvertFrom-Json (ConvertTo-Json $readback -Compress -Depth 12)
+            $modified.$field=if($field -ceq 'high'){$home19.version}else{'0'*64}
+            Check (-not(& $v4 {param($r,$s,$a,$o,$b) Test-CafeCenterV4Selection $r $s $a $o $b} $managedFixture $modified $approvalModel $actorSid $anchor.binding)) ('Changed selection '+$field+' accepted.')
+        }
+        foreach($field in @('family','proof','source','companion')){
+            $modified=ConvertFrom-Json (ConvertTo-Json $readback -Compress -Depth 12)
+            $modified.previous.$field=if($field -ceq 'companion'){'0'*64}else{$modified.active.$field}
+            Check (-not(& $v4 {param($r,$s,$a,$o,$b) Test-CafeCenterV4Selection $r $s $a $o $b} $managedFixture $modified $approvalModel $actorSid $anchor.binding)) ('Changed previous '+$field+' accepted.')
+        }
+        Check (-not [IO.File]::Exists((Join-Path $center 'independent-selection.v1')) -and -not [IO.File]::Exists((Join-Path $center 'home-auto-compatibility.v2'))) 'Fixture incorrectly created operational receipt.'
+        Remove-Module $v4 -Force
+        [IO.Directory]::Delete($managedFixture)
+        Write-Host 'PASS: genuine exact dual-family proofs + native disposable consent + protected same-byte selection interoperates with exact Auto49 V4 reader; no real owner consent or production activation.'
+    }
     $result=[pscustomobject]@{Status='NativeSameBytesDisposableReviewVerified';OriginalHomeSource=$home19.source;IndependentSource=$independent.source;CompanionSha256=$slotHash;OriginalProofSha256=$home19.proof;IndependentProofSha256=$independent.proof;NativeDefaultNoVerified=$true;ProtectedFixtureReceiptVerified=$true;ActualPairedAcceptance=$false;ActualOwnerConsent=$false;ProductionActivation=$false;HostedStandardUserVerified=[bool]$ExpectedOwnerSid}
     if($ResultJson){ConvertTo-Json $result -Compress}else{$result}
 }finally{
