@@ -387,8 +387,13 @@ function Invoke-CoreDesktopSelection($Context,$Policy,[scriptblock]$Open,[script
         catch{
             if(-not $s.Previous){throw}
             $current=& $Open $Policy $s.Previous $s.PreviousSource
+            # Existing exact prior-slot recovery occurs before any dispatch.
+            # Do not commit its selection until that verified child succeeds.
+            if((& $Idle) -ne $true){return 'PreviousKeptNoReopen'}
+            if((& $Launch $current) -ne $true){throw 'The previous verified Cafe could not start.'}
             $s.Active=$s.Previous;$s.Source=$s.PreviousSource;$s.Previous='';$s.PreviousSource=''
             Write-CoreState $Context $s
+            return 'Closed'
         }
         if((& $Idle) -eq $true){
             # Discovery or proof failure is not an instruction to replace the
@@ -402,17 +407,18 @@ function Invoke-CoreDesktopSelection($Context,$Policy,[scriptblock]$Open,[script
                 # the original remains active; the high-water floor prevents a loop.
                 $s.High=$candidate.Version
                 Write-CoreState $Context $s
-                $success=$false
-                try{$success=((& $Launch $candidate) -eq $true)}catch{}
+                $success=$false;$dispatch='Unknown'
+                try{$success=((& $Launch $candidate ([ref]$dispatch)) -eq $true)}catch{}
                 if($success){
                     $s.Previous=$s.Active;$s.PreviousSource=$s.Source
                     $s.Active=$candidate.Version;$s.Source=$candidate.SourceSha
                     Write-CoreState $Context $s
                     return 'Updated'
                 }
-                # Actions already taken by the user are not replayed. Fallback
-                # means opening the separately verified prior Cafe UI only.
-                if((& $Idle) -ne $true){return 'PreviousKept'}
+                # A failed or uncertain dispatched child could have shown the
+                # UI or taken actions. Never reopen another window in that case.
+                # Only a trusted pre-Start failure may use the held prior UI.
+                if($dispatch -isnot [string] -or $dispatch -cne 'KnownPreDispatchFailure' -or (& $Idle) -ne $true){return 'PreviousKeptNoReopen'}
                 if((& $Launch $current) -ne $true){throw 'The previous verified Cafe could not start.'}
                 return 'PreviousKept'
             }
@@ -502,12 +508,17 @@ function Open-CoreAcceptedBackgroundCandidate($Approved,$Policy,[string]$Floor,[
     }finally{if(-not $success -and $candidate -and $candidate.PSObject.Methods['Dispose']){$candidate.Dispose()}}
 }
 
-function Invoke-CoreLauncherChild($Slot,[string]$WindowLock,$Manual=$null,$Background=$null) {
+function Invoke-CoreLauncherChild($Slot,[string]$WindowLock,$Manual=$null,$Background=$null,[ref]$DispatchOutcome) {
+    if($DispatchOutcome){$DispatchOutcome.Value='Unknown'}
     # The caller keeps the exact slot/proof handles open through the child.
     # A clean child exit is required before promoting a candidate; its process
     # cannot leave partially loaded GUI types in the fallback's new process.
     $preflightStart=[Diagnostics.Stopwatch]::GetTimestamp()
     $null=Get-CoreLauncherScript $Slot
+    # Current held payload was independently verified. Failures during host
+    # preparation cannot have dispatched the child; proof failures above cannot
+    # produce this witness. Reset before the first actual Process.Start attempt.
+    if($DispatchOutcome){$DispatchOutcome.Value='KnownPreDispatchFailure'}
     $preflightEnd=[Diagnostics.Stopwatch]::GetTimestamp()
     $pipe=$null;$pipeHandle=''
     if($Background -and $Manual -and $Manual.Allowed){
@@ -698,8 +709,10 @@ try{
                 if($p -and $p.Count -eq 2){$info.EnvironmentVariables['CAFE_CORE_STARTUP_PROBE_V1']=(@($script:CoreStartupProbe.Entry,$p[0],$p[1],$preflightStart,$preflightEnd,[Diagnostics.Stopwatch]::GetTimestamp()) -join ',')}
             }
         }catch{}
+        if($DispatchOutcome){$DispatchOutcome.Value='Unknown'}
         $child=[Diagnostics.Process]::Start($info)
         if(-not $child){return $false}
+        if($DispatchOutcome){$DispatchOutcome.Value='Dispatched'}
         if($pipe){
             $pipe.DisposeLocalCopyOfClientHandle()
             $idleClock=[Diagnostics.Stopwatch]::StartNew()
@@ -806,7 +819,7 @@ function Start-CafeGitHubCoreDesktop {
         $context=New-CoreStateContext $managed $policy $Owner
         Invoke-CoreManualRecheckLoop {
             param($manual)
-            $null=Invoke-CoreDesktopSelection $context $policy {
+            $cycleResult=Invoke-CoreDesktopSelection $context $policy {
             param($policy,$version,$source)
             Open-CoreDesktopSlot $policy $version $source
         } {
@@ -839,7 +852,7 @@ function Start-CafeGitHubCoreDesktop {
                 [Windows.Forms.MessageBoxDefaultButton]::Button2)
             return ($answer -eq [Windows.Forms.DialogResult]::Yes)
         } {
-            param($selected)
+            param($selected,[ref]$dispatchOutcome)
             Assert-CoreMode $account.Parent
             if(Get-Process -Name cs2 -ErrorAction SilentlyContinue){throw 'Close CS2 before opening managed Cafe.'}
             if($manual.Repeat -and $manual.Result -cin @('NoNewer','Unavailable')){
@@ -864,10 +877,15 @@ function Start-CafeGitHubCoreDesktop {
                     }
                 }
             }
-            Invoke-CoreLauncherChild $selected $windowLock $manual $background
+            Invoke-CoreLauncherChild $selected $windowLock $manual $background $dispatchOutcome
             } {
                 Assert-CoreMode $account.Parent
                 return (-not [bool](Get-Process -Name cs2 -ErrorAction SilentlyContinue))
+            }
+            if($cycleResult -ceq 'PreviousKeptNoReopen'){
+                $manual.Requested=$false;$manual.Accepted=$null
+                Add-Type -AssemblyName System.Windows.Forms
+                [void][Windows.Forms.MessageBox]::Show('Cafe could not confirm a safe startup. The previous verified release is retained. Open Cafe again when ready.','Managed Cafe recovery')
             }
         } {
             Assert-CoreMode $account.Parent
