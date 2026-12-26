@@ -292,7 +292,13 @@ namespace CafeLauncher.HomeController {
                     "\" -Operation " + operation);
                 start.UseShellExecute = false;
                 start.CreateNoWindow = true;
-                if (operation == "HomeStatus") { start.RedirectStandardOutput = true; start.RedirectStandardError = true; }
+                if (operation == "HomeStatus") {
+                    // A GUI host can inherit an open/non-console input handle. The
+                    // fixed read-only child never consumes input; give it explicit EOF.
+                    start.RedirectStandardInput = true;
+                    start.RedirectStandardOutput = true;
+                    start.RedirectStandardError = true;
+                }
                 start.WorkingDirectory = stage;
                 StringDictionary environment = start.EnvironmentVariables;
                 var remove = new List<string>();
@@ -316,7 +322,10 @@ namespace CafeLauncher.HomeController {
                 if (operation == "HomeStatus" && bootClock.ElapsedMilliseconds >= StatusDeadlineMs) return 75;
                 using (Process child = Process.Start(start)) {
                     if (child == null) return 70;
-                    if (operation == "HomeStatus") return ReadStatusChild(child, bootClock);
+                    if (operation == "HomeStatus") {
+                        child.StandardInput.Close();
+                        return ReadStatusChild(child, bootClock);
+                    }
                     child.WaitForExit();
                     return child.ExitCode;
                 }

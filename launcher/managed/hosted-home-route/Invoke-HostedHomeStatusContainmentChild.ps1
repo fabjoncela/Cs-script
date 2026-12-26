@@ -31,7 +31,8 @@ try{
     $rows=@(& $fixture -FixtureExe $exe -FixtureSha256 $FixtureSha256)
     $expected=@(
         'PASS: inert native status pipe, child stderr refusal and exact closed positive/negative receipt grammar.',
-        'PASS: inert native process tree exits on normal completion and exact wrapper termination; child and grandchild both confirmed gone.'
+        'PASS: inert native process tree exits on normal completion and exact wrapper termination; child and grandchild both confirmed gone.',
+        'PASS: inert nested native process tree exits on normal completion and exact wrapper termination.'
     )
     foreach($line in $expected){if($line -cnotin $rows){throw 'Native containment fixture receipt missing.'}}
     Write-Output 'PASS: native status fixture and descendant containment completed in disposable standard user.'

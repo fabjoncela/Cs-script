@@ -42,3 +42,12 @@ assertions; the hosted prebuilt status test does not claim these ran.
 No release candidate, actual Home enrollment or genuine retained runtime
 status receipt is produced. A passing fixture is not paired Home
 compatibility, activation or release proof.
+
+The read-only native HomeStatus child has its own explicitly redirected and
+immediately closed standard input. It never consumes caller input; GUI-hosted
+standard-user launches had stalled with an inherited open input handle. The
+11-second launch-inclusive native deadline, held resource verification,
+execution policy, stdout receipt grammar and any-stderr refusal are unchanged.
+The disposable test requires the first cold invocation to pass and also tests
+nested job descendant cleanup on normal and terminated wrapper exits. There is
+no retry, alternate input mode, actual controller admission or release proof.

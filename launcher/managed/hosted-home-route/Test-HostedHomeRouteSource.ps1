@@ -101,3 +101,15 @@ if(-not $baseText.Contains("'Test-CafeManagedUpdateHostStatusFixture.ps1') -Fixt
     throw 'Hosted inert prebuilt fixture contract differs.'
 }
 'PASS: exact inert build-only supervisor; shared held native status and descendant fixture invoked only as standard user.'
+
+# The real fixed read-only launch closes its own input pipe, not its caller's.
+# The cold fixture must run once, without the diagnostic-only alternate switch.
+$native=[IO.File]::ReadAllText((Join-Path $nativeDir 'CafeManagedUpdateHost.cs'))
+if($native -notmatch 'if \(operation == "HomeStatus"\) \{[^}]*start\.RedirectStandardInput = true;[^}]*start\.RedirectStandardOutput = true;[^}]*start\.RedirectStandardError = true;[^}]*\}' -or
+   $native -notmatch 'if \(operation == "HomeStatus"\) \{\s*child\.StandardInput\.Close\(\);\s*return ReadStatusChild\(child, bootClock\);\s*\}' -or
+   $native -notmatch 'StatusDeadlineMs = 11000;' -or
+   ([regex]::Matches($native,'RedirectStandardInput = true;')).Count -ne 1 -or
+   $native.Contains('CAFE_FIXTURE_CLOSE_STATUS_STDIN') -or $c.Contains('CAFE_FIXTURE_CLOSE_STATUS_STDIN') -or
+   ([regex]::Matches($c,'& \$fixture -FixtureExe')).Count -ne 1 -or
+   -not $splitText.Contains('-NestedOnly')){throw 'Closed input or original cold status contract differs.'}
+'PASS: fixed HomeStatus input EOF, unchanged native deadline and single cold status test with nested descendants.'
