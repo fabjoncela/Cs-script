@@ -423,12 +423,18 @@ try{
             $starterFixture=Join-Path $folder 'HomeStarter'
             $null=[IO.Directory]::CreateDirectory($starterFixture)
             try{
-                foreach($leaf in @('starter-enrollment.v1','starter-update-state.v1','starter-scoped.v1')){
+                foreach($leaf in @('starter-first-pending.v1','starter-enrollment.v1','starter-update-state.v1','starter-scoped.v1')){
                     $item=Join-Path $starterFixture $leaf
                     [IO.File]::WriteAllText($item,'inert')
                     try{
                         if(Test-CafeControllerReplacementPreservesStarter $folder){throw 'Controller replacement would strand Starter.'}
+                        if([IO.File]::ReadAllText($item) -cne 'inert'){throw 'Guard modified retained Starter receipt.'}
                     }finally{[IO.File]::Delete($item)}
+                    $null=[IO.Directory]::CreateDirectory($item)
+                    try{
+                        if(Test-CafeControllerReplacementPreservesStarter $folder){throw 'Malformed Starter record permitted controller replacement.'}
+                        if(-not [IO.Directory]::Exists($item)){throw 'Guard modified malformed Starter record.'}
+                    }finally{[IO.Directory]::Delete($item,$false)}
                 }
                 if(-not (Test-CafeControllerReplacementPreservesStarter $folder)){throw 'Empty Starter fixture blocked maintenance.'}
             }finally{[IO.Directory]::Delete($starterFixture,$false)}

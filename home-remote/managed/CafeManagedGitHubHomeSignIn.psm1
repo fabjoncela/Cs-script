@@ -3959,15 +3959,15 @@ function New-CafeHomeControllerRebindIdleGate($Context,$Route,[string]$Observed,
 }
 
 function Test-CafeControllerReplacementPreservesStarter([string]$Root,[string]$Owner){
-    # The enrolled Starter receipt and journals include the exact controller
-    # SHA. Until their own atomic rebind exists, preserve them and stop rather
-    # than installing a new controller which cannot authenticate them.
+    # Dormant pending and accepted receipts, as well as enrolled Starter
+    # journals, include the exact controller SHA. Until their own atomic
+    # rebind exists, preserve them rather than stranding authenticated state.
     $starterRoot=Join-Path $Root 'HomeStarter'
-    foreach($leaf in @('starter-enrollment.v1','starter-update-state.v1','starter-scoped.v1')){
+    foreach($leaf in @('starter-first-pending.v1','starter-enrollment.v1','starter-update-state.v1','starter-scoped.v1')){
         $file=Join-Path $starterRoot $leaf
         try{
             & $script:Core {param($p) Assert-CafeManagedPath $p -MayBeMissing} $file
-            if([IO.File]::Exists($file)){return $false}
+            if(& $script:Core {param($p) Test-CafeManagedExists $p} $file){return $false}
         }catch{return $false}
     }
     if(-not $Owner){$Owner=[Security.Principal.WindowsIdentity]::GetCurrent().User.Value}
