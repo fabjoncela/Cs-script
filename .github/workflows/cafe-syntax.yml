@@ -165,7 +165,10 @@ jobs:
           & "$env:GITHUB_WORKSPACE\tools\Test-CafeLauncher.ps1"
           & "$env:GITHUB_WORKSPACE\tools\Test-CafeManagedModeCapability.ps1"
           & "$env:GITHUB_WORKSPACE\tools\Test-CafeManagedGraphicsRetention.ps1"
-          & "$env:GITHUB_WORKSPACE\tools\Test-CafeCoreDeferredNativeHelpers.ps1"
+          # Earlier launcher fixtures compile original editor types; use a fresh PS 5.1 process
+          # so first-use assertions observe only this candidate, not loaded assemblies.
+          & (Join-Path $PSHOME 'powershell.exe') -NoProfile -NonInteractive -File "$env:GITHUB_WORKSPACE\tools\Test-CafeCoreDeferredNativeHelpers.ps1"
+          if ($LASTEXITCODE -ne 0) { throw 'Deferred native helper fixture failed.' }
           & "$env:GITHUB_WORKSPACE\tools\Test-RdyRepeek.ps1"
           & "$env:GITHUB_WORKSPACE\launcher\managed\Test-CafeSharedEntry.ps1"
       - name: Test startup and API timing trace without network requests

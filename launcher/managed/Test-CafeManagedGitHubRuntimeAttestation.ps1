@@ -43,7 +43,8 @@ function Undo-ExactStartupWorker([string]$Text){
         $rewrites['function Complete-CafeStartupPart([bool]$Profile){'+$lf+'    if($Profile -and (Test-Path Function:Mark-CafeCoreStartupTiming)){Mark-CafeCoreStartupTiming ''ProfileSettled''}']='function Complete-CafeStartupPart([bool]$Profile){'
         $rewrites['if([CafeTimingTrace]::StartupIsComplete -and $footer -and -not $footer.IsDisposed){$footer.Text=''  CAFE | Checks finished | %TEMP%\CafeLauncher.log'';if(Test-Path Function:Set-CafeCoreStartupTimingAccessible){Mark-CafeCoreStartupTiming ''ChecksSettled'';Set-CafeCoreStartupTimingAccessible $footer $script:CloudReadSource}}']='if([CafeTimingTrace]::StartupIsComplete -and $footer -and -not $footer.IsDisposed){$footer.Text=''  CAFE | Checks finished | %TEMP%\CafeLauncher.log''}'
     }
-    if($Text.Contains('# CAFE_ATTESTED_CORE_LAZY_NATIVE_V1')){
+    if(-not $Text.Contains('# CAFE_ATTESTED_MANAGED_LAZY_NATIVE_V1') -or -not $Text.Contains('# CAFE_ATTESTED_MANAGED_LAZY_EDITOR_V1')){throw 'Managed deferred native/editor insertions missing.'}
+    if($Text.Contains('# CAFE_ATTESTED_MANAGED_LAZY_NATIVE_V1')){
         $raw=[IO.File]::ReadAllText((Join-Path $repo 'cafe.bat'))
         $start='$script:NativeHelperInitializationTimingId=Start-CafeTimingOperation -Type ''Local'' -Name ''Display and NVIDIA helper initialization'' -Group Startup'
         $end='Complete-CafeTimingOperation -Id $script:NativeHelperInitializationTimingId -Outcome ''Success'''
@@ -52,18 +53,53 @@ function Undo-ExactStartupWorker([string]$Text){
         $original=$raw.Substring($at,$finish-$at)
         $a=[Management.Automation.Language.Parser]::ParseInput($original,[ref]$tokens,[ref]$errs);$stmts=@($a.EndBlock.Statements)
         if($errs.Count -or $stmts.Count -ne 5){throw 'Unexpected native helper fixture syntax.'}
-        $expected=@('# CAFE_ATTESTED_CORE_LAZY_NATIVE_V1','$script:CafeDeferredNativeAttempts=@{}','function Initialize-CafeDeferredNativeHelper {','param([ValidateSet(''Display'',''Color'',''NvApi'')][string]$Kind)','if($script:CafeDeferredNativeAttempts.ContainsKey($Kind)){return}','$script:CafeDeferredNativeAttempts[$Kind]=$true','$timing=Start-CafeTimingOperation -Type ''Local'' -Name (''Native helper on demand: ''+$Kind) -Group Later','switch($Kind){')
+        $expected=@('# CAFE_ATTESTED_MANAGED_LAZY_NATIVE_V1','$script:CafeDeferredNativeAttempts=@{}','function Initialize-CafeDeferredNativeHelper {','param([ValidateSet(''Display'',''Color'',''NvApi'')][string]$Kind)','if($script:CafeDeferredNativeAttempts.ContainsKey($Kind)){return}','$script:CafeDeferredNativeAttempts[$Kind]=$true','$timing=Start-CafeTimingOperation -Type ''Local'' -Name (''Native helper on demand: ''+$Kind) -Group Later','switch($Kind){')
         $names=@('Display','Color','NvApi')
         foreach($i in 0..2){
             if($stmts[$i+1] -isnot [Management.Automation.Language.TryStatementAst]){throw 'Native fixture missing exact original try block.'}
             $expected+=@(("'"+$names[$i]+"' {"),($stmts[$i+1].Extent.Text -replace '\r?\n',$lf),'}')
         }
-        $expected+=@('}','$typeName=switch($Kind){''Display''{''FabDisplayNative''};''Color''{''FabDisplayColorNative''};''NvApi''{''FabNvApi''}}','Complete-CafeTimingOperation -Id $timing -Outcome $(if($typeName -as [type]){''Success''}else{''Failed''})','}','# END_CAFE_ATTESTED_CORE_LAZY_NATIVE_V1')
+        $expected+=@('}','$typeName=switch($Kind){''Display''{''FabDisplayNative''};''Color''{''FabDisplayColorNative''};''NvApi''{''FabNvApi''}}','Complete-CafeTimingOperation -Id $timing -Outcome $(if($typeName -as [type]){''Success''}else{''Failed''})','}','# END_CAFE_ATTESTED_MANAGED_LAZY_NATIVE_V1')
         $rewrites[($expected -join $lf)]=$original
         $rewrites['function Start-ColorWatch {'+$lf+'    Initialize-CafeDeferredNativeHelper NvApi']='function Start-ColorWatch {'
         $scan='function Get-NvidiaCompatibilityScan {'+$lf+'    param([int]$Width=1920,[int]$Height=1080,[int]$RefreshHz=360)'
         $rewrites[$scan+$lf+'    Initialize-CafeDeferredNativeHelper Display'+$lf+'    Initialize-CafeDeferredNativeHelper NvApi']=$scan
         $rewrites['function Apply-NvidiaDesktopColorSettings {'+$lf+'    Initialize-CafeDeferredNativeHelper Color']='function Apply-NvidiaDesktopColorSettings {'
+    }
+    if($Text.Contains('# CAFE_ATTESTED_MANAGED_LAZY_EDITOR_V1')){
+        $raw=[IO.File]::ReadAllText((Join-Path $repo 'cafe.bat'))
+        $marker='# POWERSHELL_GUI'+$lf
+        $at=$raw.IndexOf($marker,[StringComparison]::Ordinal)
+        if($at -lt 0){throw 'Missing raw launcher marker.'}
+        $a=[Management.Automation.Language.Parser]::ParseInput($raw.Substring($at+$marker.Length),[ref]$tokens,[ref]$errs)
+        $nodes=@($a.EndBlock.Statements|Where-Object {$_ -is [Management.Automation.Language.IfStatementAst] -and
+            $_.Extent.Text.StartsWith("if (-not ('CafeEditorScrollComboBox' -as [type])) {",[StringComparison]::Ordinal)})
+        if($errs.Count -or $nodes.Count -ne 1 -or $nodes[0].Clauses.Count -ne 1 -or $nodes[0].ElseClause){throw 'Exact raw editor block unavailable.'}
+        $original=$nodes[0].Extent.Text
+        $expected=@(
+            '# CAFE_ATTESTED_MANAGED_LAZY_EDITOR_V1',
+            '$script:CafeDeferredEditorAttempted=$false',
+            'function Initialize-CafeDeferredEditorHelper {',
+            '$typeNames=@(''CafeEditorScrollComboBox'',''CafeEditorScrollNumericUpDown'',''CafeEditorScrollTextBox'',''CafeEditorWheelScroll'',''CafeProfileEditorWheelMessageFilter'')',
+            'if(-not @($typeNames|Where-Object {-not ($_ -as [type])}).Count){return}',
+            'if($script:CafeDeferredEditorAttempted){throw ''Profile editor UI helper is unavailable. Restart Cafe to retry.''}',
+            '$script:CafeDeferredEditorAttempted=$true',
+            '$timing=Start-CafeTimingOperation -Type ''Local'' -Name ''Profile editor UI helper on demand'' -Group Later',
+            'try{',
+            $original,
+            'if(@($typeNames|Where-Object {-not ($_ -as [type])}).Count){throw ''Editor helper types missing.''}',
+            'Complete-CafeTimingOperation -Id $timing -Outcome ''Success''',
+            '}catch{',
+            'Complete-CafeTimingOperation -Id $timing -Outcome ''Failed''',
+            'Write-Log (''Profile editor UI helper initialization failed: ''+$_.Exception.Message) ''ERROR''',
+            'throw ''Profile editor UI helper is unavailable. Restart Cafe to retry.''',
+            '}',
+            '}',
+            '# END CAFE_ATTESTED_MANAGED_LAZY_EDITOR_V1'
+        )
+        $rewrites[($expected -join $lf)]=$original
+        $caller='function Show-ProfileEditor {'+$lf+'    param([Parameter(Mandatory=$true)][string]$ProfileName,[switch]$CaptureOnOpen)'+$lf+'    if(-not $script:GamingProfiles.Contains($ProfileName)){throw "Unknown profile: $ProfileName"}'
+        $rewrites[$caller+$lf+'    Initialize-CafeDeferredEditorHelper']=$caller
     }
     foreach($key in $rewrites.Keys){
         if([regex]::Matches($Text,[regex]::Escape($key)).Count -ne 1){throw 'Unexpected startup injection bytes or multiplicity.'}

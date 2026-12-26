@@ -210,9 +210,9 @@ function Add-AttestedStartupProfileWorker {
     return ,$bytes
 }
 
-# Core-only source transform: keep the exact hardware helper C# bodies and
+# Attested managed-runtime source transform (Core and Home): keep the exact hardware helper C# bodies and
 # original try/catch diagnostics, but compile only at their actual action use.
-function Add-AttestedCoreDeferredNativeHelpers {
+function Add-AttestedManagedDeferredNativeHelpers {
     param([byte[]]$Bat)
     $text=$script:ReleaseEncoding.GetString($Bat)
     $nl=[string][char]13+[string][char]10
@@ -227,7 +227,7 @@ function Add-AttestedCoreDeferredNativeHelpers {
     if($errors.Count -or $stmts.Count -ne 5 -or $stmts[0].Extent.Text -cne $start -or $stmts[4].Extent.Text -cne $end){throw 'Unexpected native helper startup region syntax.'}
     $names=@('Display','Color','NvApi');$types=@('FabDisplayNative','FabDisplayColorNative','FabNvApi')
     $lines=[Collections.Generic.List[string]]::new()
-    $lines.Add('# CAFE_ATTESTED_CORE_LAZY_NATIVE_V1')
+    $lines.Add('# CAFE_ATTESTED_MANAGED_LAZY_NATIVE_V1')
     $lines.Add('$script:CafeDeferredNativeAttempts=@{}')
     $lines.Add('function Initialize-CafeDeferredNativeHelper {')
     $lines.Add('param([ValidateSet(''Display'',''Color'',''NvApi'')][string]$Kind)')
@@ -246,7 +246,7 @@ function Add-AttestedCoreDeferredNativeHelpers {
     $lines.Add('$typeName=switch($Kind){''Display''{''FabDisplayNative''};''Color''{''FabDisplayColorNative''};''NvApi''{''FabNvApi''}}')
     $lines.Add('Complete-CafeTimingOperation -Id $timing -Outcome $(if($typeName -as [type]){''Success''}else{''Failed''})')
     $lines.Add('}')
-    $lines.Add('# END_CAFE_ATTESTED_CORE_LAZY_NATIVE_V1')
+    $lines.Add('# END_CAFE_ATTESTED_MANAGED_LAZY_NATIVE_V1')
     $text=$text.Replace($region,($lines -join $nl))
     $callers=[ordered]@{}
     $callers['function Start-ColorWatch {']='function Start-ColorWatch {'+$nl+'    Initialize-CafeDeferredNativeHelper NvApi'
@@ -258,10 +258,65 @@ function Add-AttestedCoreDeferredNativeHelpers {
         $text=$text.Replace($from,$callers[$from])
     }
     $marker=$text.IndexOf('# POWERSHELL_GUI'+$nl,[StringComparison]::Ordinal)
-    if($marker -lt 0){throw 'Managed Core launcher marker missing.'}
+    if($marker -lt 0){throw 'Managed launcher marker missing.'}
     $null=[Management.Automation.Language.Parser]::ParseInput($text.Substring($marker+('# POWERSHELL_GUI'+$nl).Length),[ref]$tokens,[ref]$errors)
     $result=$script:ReleaseEncoding.GetBytes($text)
     if($errors.Count -or $result.Length -gt 4MB){throw 'Invalid generated lazy native helpers.'}
+    return ,$result
+}
+
+# Only managed runtime payloads receive this independent UI transform.
+# Preserve the original editor C# block and wheel behavior byte for byte;
+# initializing an editor type is not required for dashboard first paint.
+function Add-AttestedManagedDeferredEditorHelper {
+    param([byte[]]$Bat)
+    $text=$script:ReleaseEncoding.GetString($Bat)
+    $nl=[string][char]13+[string][char]10
+    $marker='# POWERSHELL_GUI'+$nl
+    $offset=$text.IndexOf($marker,[StringComparison]::Ordinal)
+    if($offset -lt 0){throw 'Managed launcher marker missing.'}
+    $tokens=$null;$errors=$null
+    $ast=[Management.Automation.Language.Parser]::ParseInput($text.Substring($offset+$marker.Length),[ref]$tokens,[ref]$errors)
+    if($errors.Count){throw 'Unexpected editor source syntax.'}
+    $nodes=@($ast.EndBlock.Statements|Where-Object {
+        $_ -is [Management.Automation.Language.IfStatementAst] -and
+        $_.Extent.Text.StartsWith("if (-not ('CafeEditorScrollComboBox' -as [type])) {",[StringComparison]::Ordinal)
+    })
+    if($nodes.Count -ne 1 -or $nodes[0].Clauses.Count -ne 1 -or $nodes[0].ElseClause){throw 'Exact editor helper source differs.'}
+    $region=$nodes[0].Extent.Text
+    $types=@('CafeEditorScrollComboBox','CafeEditorScrollNumericUpDown','CafeEditorScrollTextBox','CafeEditorWheelScroll','CafeProfileEditorWheelMessageFilter')
+    foreach($name in $types){if([regex]::Matches($region,[regex]::Escape('class '+$name+' ')).Count -ne 1){throw 'Editor type inventory differs.'}}
+    $compile=@($nodes[0].FindAll({param($n) $n -is [Management.Automation.Language.CommandAst] -and $n.GetCommandName() -ceq 'Add-Type'},$true))
+    if($compile.Count -ne 1 -or [regex]::Matches($text,[regex]::Escape($region)).Count -ne 1){throw 'Unexpected editor compiler closure.'}
+    $lines=@(
+        '# CAFE_ATTESTED_MANAGED_LAZY_EDITOR_V1',
+        '$script:CafeDeferredEditorAttempted=$false',
+        'function Initialize-CafeDeferredEditorHelper {',
+        '$typeNames=@(''CafeEditorScrollComboBox'',''CafeEditorScrollNumericUpDown'',''CafeEditorScrollTextBox'',''CafeEditorWheelScroll'',''CafeProfileEditorWheelMessageFilter'')',
+        'if(-not @($typeNames|Where-Object {-not ($_ -as [type])}).Count){return}',
+        'if($script:CafeDeferredEditorAttempted){throw ''Profile editor UI helper is unavailable. Restart Cafe to retry.''}',
+        '$script:CafeDeferredEditorAttempted=$true',
+        '$timing=Start-CafeTimingOperation -Type ''Local'' -Name ''Profile editor UI helper on demand'' -Group Later',
+        'try{',
+        $region,
+        'if(@($typeNames|Where-Object {-not ($_ -as [type])}).Count){throw ''Editor helper types missing.''}',
+        'Complete-CafeTimingOperation -Id $timing -Outcome ''Success''',
+        '}catch{',
+        'Complete-CafeTimingOperation -Id $timing -Outcome ''Failed''',
+        'Write-Log (''Profile editor UI helper initialization failed: ''+$_.Exception.Message) ''ERROR''',
+        'throw ''Profile editor UI helper is unavailable. Restart Cafe to retry.''',
+        '}',
+        '}',
+        '# END CAFE_ATTESTED_MANAGED_LAZY_EDITOR_V1'
+    )
+    $text=$text.Replace($region,($lines -join $nl))
+    $caller='function Show-ProfileEditor {'+$nl+'    param([Parameter(Mandatory=$true)][string]$ProfileName,[switch]$CaptureOnOpen)'+$nl+'    if(-not $script:GamingProfiles.Contains($ProfileName)){throw "Unknown profile: $ProfileName"}'
+    if([regex]::Matches($text,[regex]::Escape($caller)).Count -ne 1){throw 'Exact editor first-action anchor differs.'}
+    $text=$text.Replace($caller,$caller+$nl+'    Initialize-CafeDeferredEditorHelper')
+    $offset=$text.IndexOf($marker,[StringComparison]::Ordinal)
+    $null=[Management.Automation.Language.Parser]::ParseInput($text.Substring($offset+$marker.Length),[ref]$tokens,[ref]$errors)
+    $result=$script:ReleaseEncoding.GetBytes($text)
+    if($errors.Count -or $result.Length -gt 4MB){throw 'Invalid generated lazy editor helper.'}
     return ,$result
 }
 
@@ -431,7 +486,8 @@ try {
     }
     if($attestation){
         $payload['cafe.bat']=Add-AttestedStartupProfileWorker $payload['cafe.bat'] $source -CoreStageProbe:$CoreOnly
-        if($CoreOnly){$payload['cafe.bat']=Add-AttestedCoreDeferredNativeHelpers $payload['cafe.bat']}
+        $payload['cafe.bat']=Add-AttestedManagedDeferredNativeHelpers $payload['cafe.bat']
+        $payload['cafe.bat']=Add-AttestedManagedDeferredEditorHelper $payload['cafe.bat']
         $null=Read-LauncherIdentity $payload['cafe.bat'] $payload['HomeRemote.ps1']
     }
     if($attestation -and -not $CoreOnly){
