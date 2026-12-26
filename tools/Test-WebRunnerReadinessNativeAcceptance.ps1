@@ -51,9 +51,25 @@ try{
     & $compiler /nologo /target:exe /optimize+ "/out:$exe" /reference:System.dll /reference:System.Core.dll /reference:System.Web.Extensions.dll (Join-Path $PSScriptRoot 'WebRunnerReadinessNativeAcceptance.cs')
     if($LASTEXITCODE -ne 0){throw 'Fixture compile failed.'}
     Write-Output 'Fixture native harness compiled.'
-    $process=Start-Process -FilePath $exe -ArgumentList @('"'+$runner+'"',$cert.Thumbprint,$authority,$version) -NoNewWindow -PassThru
-    if(!$process.WaitForExit(45000)){$fixtureTimedOut=$true;$process.Kill();throw 'Disposable native harness timed out; firewall retained until hosted VM disposal.'}
-    if($process.ExitCode -ne 0){throw 'Exact native disposable ACK fixture failed.'}
+    # Retain the actual native process object/handle rather than PowerShell
+    # Start-Process -PassThru, whose ExitCode was not reliably observed after
+    # the short-lived harness printed its PASS and exited.
+    $start=New-Object Diagnostics.ProcessStartInfo
+    $start.FileName=$exe
+    $start.Arguments=('"'+$runner+'" '+$cert.Thumbprint+' '+$authority+' '+$version)
+    $start.UseShellExecute=$false
+    $start.CreateNoWindow=$true
+    $process=[Diagnostics.Process]::Start($start)
+    if(!$process){throw 'Disposable native harness process did not start.'}
+    try{
+        $heldHandle=$process.Handle
+        if(!$process.WaitForExit(45000)){$fixtureTimedOut=$true;$process.Kill();throw 'Disposable native harness timed out; firewall retained until hosted VM disposal.'}
+        $process.WaitForExit()
+        $exitCode=$process.ExitCode
+        if($null -eq $exitCode){throw 'Disposable native harness exit code unavailable.'}
+        Write-Output ('Fixture native harness exit code: '+[int]$exitCode)
+        if($exitCode -ne 0){throw 'Exact native disposable ACK fixture failed.'}
+    }finally{$process.Dispose()}
     if((Get-FileHash -LiteralPath $runner -Algorithm SHA256).Hash -cne $hash){throw 'Exact native binary changed.'}
 }finally{
     if(!$fixtureTimedOut -and $firewall -and $firewall.Name -ceq $ruleName){Remove-NetFirewallRule -Name $ruleName}
