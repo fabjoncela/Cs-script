@@ -274,6 +274,57 @@ function Add-AttestedManagedDeferredNativeHelpers {
     return ,$result
 }
 
+# Core-only on-first-Select UI construction. Keep the portable and Home
+# launchers and the visible/pairing/profile paths unchanged.
+function Add-AttestedCoreLazyToolsTab {
+    param([byte[]]$Bat,[string]$Source)
+    $text=$script:ReleaseEncoding.GetString($Bat)
+    $nl=[string][char]13+[string][char]10
+    function Get-ExactToolsRegion([string]$Start,[string]$End){
+        if([regex]::Matches($text,[regex]::Escape($Start)).Count -ne 1 -or [regex]::Matches($text,[regex]::Escape($End)).Count -ne 1){throw 'Core Tools region anchors differ.'}
+        $at=$text.IndexOf($Start,[StringComparison]::Ordinal);$finish=$text.IndexOf($End,[StringComparison]::Ordinal)+$End.Length
+        if($finish -le $at -or $finish -gt $text.Length){throw 'Core Tools region order differs.'}
+        return $text.Substring($at,$finish-$at)
+    }
+    $g=Get-ExactToolsRegion '$toolsGrid=New-Object System.Windows.Forms.TableLayoutPanel' '$toolsGrid.Controls.Add($toolsFlow,0,1)'
+    $a=Get-ExactToolsRegion '$script:DashboardActionTilesTimingId=Start-CafeTimingOperation -Type ''Local'' -Name ''Dashboard action tiles'' -Group Startup' 'Complete-CafeTimingOperation -Id $script:DashboardActionTilesTimingId -Outcome ''Success'''
+    $t=Get-ExactToolsRegion '$script:DashboardToolsTilesTimingId=Start-CafeTimingOperation -Type ''Local'' -Name ''Tools & Apps tiles'' -Group Startup' 'Complete-CafeTimingOperation -Id $script:DashboardDpiControlsTimingId -Outcome ''Success'''
+    if([regex]::Matches($a,'(?m)^New-Tile ').Count -ne 7 -or [regex]::Matches($t,'(?m)^New-Tile ').Count -ne 6){throw 'Unexpected Core Tools action inventory.'}
+    $attach='$utilities.Controls.Add($toolsGrid)'+$nl
+    $header='$toolsGrid.Controls.Add((New-CafeLabel -Text ''TOOLS & APPLICATIONS   |   Separate from profiles'' -FontSize 13 -Strong),0,0)'
+    if([regex]::Matches($g,[regex]::Escape($attach)).Count -ne 1 -or [regex]::Matches($g,[regex]::Escape($header)).Count -ne 1){throw 'Unexpected Core Tools attachment or heading.'}
+    $grid=$g.Replace($attach,'').Replace($header,('$toolsHeader=New-CafeLabel -Text ''TOOLS & APPLICATIONS   |   Separate from profiles'' -FontSize 13 -Strong'+$nl+'$script:CafeCoreToolsOwned.Add($toolsHeader)'+$nl+'$toolsGrid.Controls.Add($toolsHeader,0,0)'))
+    foreach($line in '$toolsGrid=New-Object System.Windows.Forms.TableLayoutPanel','$toolsFlow=New-Object System.Windows.Forms.FlowLayoutPanel'){
+        if([regex]::Matches($grid,[regex]::Escape($line)).Count -ne 1){throw 'Unexpected Core Tools grid.'}
+        $variable=$line.Split('=')[0];$grid=$grid.Replace($line,$line+$nl+'$script:CafeCoreToolsOwned.Add('+$variable+')')
+    }
+    $actions=$a.Replace('-Group Startup','-Group Later')
+    $tools=$t.Replace('-Group Startup','-Group Later')
+    foreach($id in 'DashboardActionTilesTimingId','DashboardToolsTilesTimingId','DashboardDpiControlsTimingId'){
+        $end='Complete-CafeTimingOperation -Id $script:'+$id+' -Outcome ''Success'''
+        if($id -ceq 'DashboardActionTilesTimingId'){$actions=$actions.Replace($end,$end+$nl+'$script:'+$id+'=0')}
+        else{$tools=$tools.Replace($end,$end+$nl+'$script:'+$id+'=0')}
+    }
+    foreach($line in '$manualDpiPanel=New-Object System.Windows.Forms.Panel','$manualDpiLabel=New-Object System.Windows.Forms.Label','$script:ManualDpiInput=New-Object System.Windows.Forms.TextBox','$script:ManualDpiChangeButton=New-Object System.Windows.Forms.Button'){
+        if([regex]::Matches($tools,[regex]::Escape($line)).Count -ne 1){throw 'Unexpected Core manual DPI controls.'}
+        $variable=$line.Split('=')[0];$tools=$tools.Replace($line,$line+$nl+'$script:CafeCoreToolsOwned.Add('+$variable+')')
+    }
+    $template=[IO.File]::ReadAllText((Join-Path $Source 'launcher/managed/CafeCoreLazyToolsTemplate.txt'),$script:ReleaseEncoding).TrimEnd([char]13,[char]10) -replace '\r?\n',$nl
+    foreach($key in '@@GRID@@','@@ACTIONS@@','@@TOOLS@@'){if([regex]::Matches($template,[regex]::Escape($key)).Count -ne 1){throw 'Core Tools template missing marker.'}}
+    $body=$template.Replace('@@GRID@@',$grid).Replace('@@ACTIONS@@',$actions).Replace('@@TOOLS@@',$tools)
+    $button='function New-Tile {'+$nl+"`tparam([string]`$Text,[int]`$Index,[scriptblock]`$Action,[switch]`$Primary,[string]`$EditProfile='')"+$nl+"`t`$button=New-Object System.Windows.Forms.Button"
+    if([regex]::Matches($text,[regex]::Escape($button)).Count -ne 1){throw 'Unexpected New-Tile button construction.'}
+    $state=@('# CAFE_ATTESTED_CORE_TOOLS_STATE_V1','$script:CafeCoreToolsReady=$false;$script:CafeCoreToolsBuilding=$false;$script:CafeCoreToolsCleanupFailed=$false','$script:CafeCoreToolsOwned=$null;$script:toolsFlow=$null;$script:ManualDpiInput=$null;$script:ManualDpiChangeButton=$null','# END_CAFE_ATTESTED_CORE_TOOLS_STATE_V1') -join $nl
+    $text=$text.Replace($g,$state).Replace($a,$body).Replace($t,'# Core Tools controls constructed on first tab selection.').Replace($button,$button+$nl+"`tif(`$script:CafeCoreToolsBuilding -and -not `$EditProfile){`$script:CafeCoreToolsOwned.Add(`$button)}")
+    $marker='# POWERSHELL_GUI'+$nl;$offset=$text.IndexOf($marker,[StringComparison]::Ordinal)
+    $tokens=$null;$errors=$null
+    if($offset -lt 0){throw 'Core Tools launcher marker missing.'}
+    $null=[Management.Automation.Language.Parser]::ParseInput($text.Substring($offset+$marker.Length),[ref]$tokens,[ref]$errors)
+    $bytes=$script:ReleaseEncoding.GetBytes($text)
+    if($errors.Count -or $bytes.Length -gt 4MB){throw 'Invalid Core lazy Tools payload.'}
+    return ,$bytes
+}
+
 # Only managed runtime payloads receive this independent UI transform.
 # Preserve the original editor C# block and wheel behavior byte for byte;
 # initializing an editor type is not required for dashboard first paint.
@@ -497,6 +548,7 @@ try {
         $payload['cafe.bat']=Add-AttestedStartupProfileWorker $payload['cafe.bat'] $source -CoreStageProbe:$CoreOnly
         $payload['cafe.bat']=Add-AttestedManagedDeferredNativeHelpers $payload['cafe.bat']
         $payload['cafe.bat']=Add-AttestedManagedDeferredEditorHelper $payload['cafe.bat']
+        if($CoreOnly){$payload['cafe.bat']=Add-AttestedCoreLazyToolsTab $payload['cafe.bat'] $source}
         $null=Read-LauncherIdentity $payload['cafe.bat'] $payload['HomeRemote.ps1']
     }
     if($attestation -and -not $CoreOnly){

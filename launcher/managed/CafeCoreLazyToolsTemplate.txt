@@ -1,0 +1,40 @@
+# CAFE_ATTESTED_CORE_LAZY_TOOLS_V1
+function Initialize-CafeCoreToolsTab {
+    if($script:CafeCoreToolsReady){return (-not $utilities.IsDisposed -and $utilities.Controls.Count -eq 1)}
+    if($script:CafeCoreToolsBuilding -or $script:CafeCoreToolsCleanupFailed -or $utilities.IsDisposed -or $utilities.Controls.Count){return $false}
+    $ErrorActionPreference='Stop'
+    $script:CafeCoreToolsBuilding=$true
+    $script:CafeCoreToolsOwned=[Collections.Generic.List[System.Windows.Forms.Control]]::new()
+    $script:DashboardActionTilesTimingId=0;$script:DashboardToolsTilesTimingId=0;$script:DashboardDpiControlsTimingId=0
+    try{
+@@GRID@@
+        $script:toolsFlow=$toolsFlow
+@@ACTIONS@@
+@@TOOLS@@
+        if($toolsFlow.Controls.Count -ne 14 -or $toolsGrid.Controls.Count -ne 2 -or $utilities.Controls.Count -ne 0){throw 'Unexpected Tools controls.'}
+        $utilities.Controls.Add($toolsGrid)
+        $script:CafeCoreToolsReady=$true
+        return $true
+    }catch{
+        foreach($id in @($script:DashboardActionTilesTimingId,$script:DashboardToolsTilesTimingId,$script:DashboardDpiControlsTimingId)){
+            if($id){try{Complete-CafeTimingOperation -Id $id -Outcome 'Failed'}catch{}}
+        }
+        # Only the controls created by this attempt; never clear unrelated UI.
+        for($i=$script:CafeCoreToolsOwned.Count-1;$i -ge 0;$i--){
+            try{if(-not $script:CafeCoreToolsOwned[$i].IsDisposed){$script:CafeCoreToolsOwned[$i].Dispose()}}catch{$script:CafeCoreToolsCleanupFailed=$true}
+        }
+        if(@($script:CafeCoreToolsOwned|Where-Object {-not $_.IsDisposed}).Count -or $utilities.Controls.Count){$script:CafeCoreToolsCleanupFailed=$true}
+        $script:toolsFlow=$null;$script:ManualDpiInput=$null;$script:ManualDpiChangeButton=$null
+        try{Write-Log 'Tools & Apps could not be initialized. Select the tab again to retry, or restart Cafe.' 'WARN'}catch{}
+        return $false
+    }finally{
+        $script:CafeCoreToolsOwned=$null;$script:CafeCoreToolsBuilding=$false
+    }
+}
+$tabs.Add_Selecting({param($sender,$eventArgs)
+    if($eventArgs.TabPage -eq $utilities){
+        $eventArgs.Cancel=$true
+        if(Initialize-CafeCoreToolsTab){$eventArgs.Cancel=$false}
+    }
+})
+# END_CAFE_ATTESTED_CORE_LAZY_TOOLS_V1
