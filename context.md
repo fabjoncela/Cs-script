@@ -829,6 +829,33 @@ This historical snapshot superseded the December 24 checkpoint at the time; see 
 - **Update Managed Cafe:** [PR #333](https://github.com/fabjoncela/Cs-script/pull/333), hosted [syntax validation](https://github.com/fabjoncela/Cs-script/actions/runs/51784902534) and [managed fixtures](https://github.com/fabjoncela/Cs-script/actions/runs/51784902557), execute the actual Settings callback in the retained Home desktop bridge. Yes signals exactly once and requests closure; No, CS2 busy, missing listener or mixed Home/Core bridge refuse without closing or signaling. The installed .18 launcher callback and verified .20 controller manual-update functions match the tested source; no actual manual update click or new publication is claimed. Core retains its separate one-cycle foreground recheck.
 - **Cross-mode compatibility:** native mode-capability tests reject switching an enrolled Core into Home without an approved package, guard Home settings against missing proof, and retain ordinary legacy mode selection where allowed. Core's first enrollment rejects Home state and HomePC mode; held Core runtime cannot include an Agent. Home startup, manual discovery, Starter and recovery require separately verified Home family, owner/pair and exact local gates. Web Runner retains its independent fixed-ticket/action and release route (Latest 0.7.15); no Home receiver, pairing or updater is introduced. The prior portable-path audit and these source/fixture results are not universal real-device acceptance. The new Starter's one-confirmation activation and auto-update still need separately verified paired acceptance.
 
+## Shared profile / CS2 editor contract (review branch)
+
+`shared-features/ProfileEditorContractV1.json` is the language-neutral
+contract for the existing Cafe profile, graphics, CFG, history and Web Runner
+boundaries. The backend `validation.py` remains the normalization authority;
+Windows Cafe continues to use its existing `Show-ProfileEditor`,
+`Sync-ProfileToBackend`, graphics history and `Invoke-CafeWebApply*` functions.
+The browser editor reads the same viewer schema and backend revisions instead
+of copying those functions or introducing a second profile format.
+
+The private backend editor is intentionally separate from the public viewer
+and public Web Runner session. It is default-off, owner-authenticated with a
+separate short-lived session, and saves only through the backend's append-only
+profile revision transaction. It sends exact base revision and bundle digest,
+refuses stale saves, and returns an idempotent receipt for an exact retry.
+History restore remains a local draft operation. Apply Profile and Apply CS2
+Graphics use the existing fixed Web Runner action tickets, after explicit
+confirmation; the Windows runner retains Steam/account/path, graphics module,
+CS2-closed, and safe-write checks. No credentials, sync token, Steam ID, local
+path or arbitrary CFG command enters the browser.
+
+The route is not enabled, published, or accepted on a live service by this
+checkout. The separate component-decoupling assignment and Home Agent,
+Controller and Starter release paths are unchanged. Required follow-up is a
+private HTTPS/Tailscale deployment review, owner-auth bridge acceptance, and a
+disposable browser-to-runner test; public writes must remain unauthorized.
+
 ## Managed graphics helper retention
 
 The verified Core/Home launcher pins the graphics helper Git blob and the
