@@ -26,10 +26,39 @@ try{
     $start.UseShellExecute=$false;$start.CreateNoWindow=$true;$start.RedirectStandardOutput=$true;$start.RedirectStandardError=$true
     $statusProcess=[Diagnostics.Process]::Start($start)
     try{
-        $stdout=$statusProcess.StandardOutput.ReadToEnd();$stderr=$statusProcess.StandardError.ReadToEnd()
-        if(-not $statusProcess.WaitForExit(12000) -or $statusProcess.ExitCode -ne 0 -or $stderr -or
-           $stdout.Trim() -cne '{"schema":1,"status":"HomeStatusUnavailable"}') {throw 'Native closed status transport failed.'}
-    }finally{if(-not $statusProcess.HasExited){$statusProcess.Kill()};$statusProcess.Dispose()}
+        # Drain bounded buffers concurrently. Never print raw output or exception text.
+        $clock=[Diagnostics.Stopwatch]::StartNew()
+        $outBuffer=[char[]]::new(514);$errBuffer=[char[]]::new(129)
+        $outRead=$statusProcess.StandardOutput.ReadAsync($outBuffer,0,$outBuffer.Length)
+        $errRead=$statusProcess.StandardError.ReadAsync($errBuffer,0,$errBuffer.Length)
+        $outCount=0;$errCount=0;$timedOut=$false
+        while($true){
+            if($clock.ElapsedMilliseconds -ge 12000){$timedOut=$true;break}
+            $outDone=$null -eq $outRead;$errDone=$null -eq $errRead
+            if($outDone -and $errDone){break}
+            if(-not $outDone -and $outRead.Wait(20)){
+                if($outRead.Result -eq 0){$outRead=$null}
+                else{$outCount+=$outRead.Result;if($outCount -ge $outBuffer.Length){break};$outRead=$statusProcess.StandardOutput.ReadAsync($outBuffer,$outCount,$outBuffer.Length-$outCount)}
+            }
+            if(-not $errDone -and $errRead.Wait(20)){
+                if($errRead.Result -eq 0){$errRead=$null}
+                else{$errCount+=$errRead.Result;if($errCount -ge $errBuffer.Length){break};$errRead=$statusProcess.StandardError.ReadAsync($errBuffer,$errCount,$errBuffer.Length-$errCount)}
+            }
+        }
+        $left=12000-[int]$clock.ElapsedMilliseconds
+        $exited=$left -gt 0 -and $statusProcess.WaitForExit($left)
+        $stdout=[string]::new($outBuffer,0,$outCount);$stderr=[string]::new($errBuffer,0,$errCount)
+        $receipt='{"schema":1,"status":"HomeStatusUnavailable"}'
+        $closed=($stdout -ceq ($receipt+"`r`n") -or $stdout -ceq ($receipt+"`n"))
+        if($timedOut -or -not $exited -or $statusProcess.ExitCode -ne 0 -or $errCount -ne 0 -or -not $closed -or $null -ne $outRead -or $null -ne $errRead){
+            $exitClass=if(-not $exited){'Timeout'}elseif($statusProcess.ExitCode -cin @(0,65,66,70,75)){[string]$statusProcess.ExitCode}else{'Other'}
+            $outClass=if($closed){'Closed'}elseif($outCount -eq 0){'Empty'}elseif($outCount -ge $outBuffer.Length){'Oversize'}else{'Other'}
+            $errClass=if($errCount -eq 0){'Empty'}elseif($stderr.TrimEnd("`r","`n") -cmatch '\ACAFE_FIXTURE_STATUS_(JobAdmission|ReadDeadline|ChildExit|ExitDeadline|ChildStderrOrDeadline|ReceiptInvalid|CaptureException|StageException)\z'){$Matches[1]}elseif($errCount -ge $errBuffer.Length){'Oversize'}else{'Other'}
+            $policy=[string](Get-ExecutionPolicy)
+            if($policy -cnotin @('Restricted','AllSigned','RemoteSigned','Unrestricted','Bypass','Undefined','Default')){$policy='Other'}
+            throw ('NativeStatusFailure '+$exitClass+' '+$outClass+' '+$errClass+' '+$policy)
+        }
+    }finally{if(-not $statusProcess.HasExited){$statusProcess.Kill();$null=$statusProcess.WaitForExit(1000)};$statusProcess.Dispose()}
     $assembly=[Reflection.Assembly]::Load([IO.File]::ReadAllBytes($FixtureExe))
     $valid=$assembly.GetType('CafeLauncher.HomeController.Program',$true).GetMethod('IsStatusReceipt',[Reflection.BindingFlags]'NonPublic,Static')
     $positive='{"schema":1,"status":"HomeRuntimeVerified","version":"2026.12.24.19","agentDigest":"'+('a'*64)+'","launcherDigest":"'+('b'*64)+'","controllerDigest":"'+('c'*64)+'"}'
@@ -46,7 +75,8 @@ try{
     $stderrStart.UseShellExecute=$false;$stderrStart.CreateNoWindow=$true;$stderrStart.RedirectStandardOutput=$true;$stderrStart.RedirectStandardError=$true
     $stderrChild=[Diagnostics.Process]::Start($stderrStart)
     try{
-        if($reader.Invoke($null,@($stderrChild,[Diagnostics.Stopwatch]::StartNew())) -ne 75){throw 'Native status admitted child stderr.'}
+        $previousError=[Console]::Error;$testError=[IO.StringWriter]::new()
+        try{[Console]::SetError($testError);if($reader.Invoke($null,@($stderrChild,[Diagnostics.Stopwatch]::StartNew())) -ne 75){throw 'Native status admitted child stderr.'}}finally{[Console]::SetError($previousError);$testError.Dispose()}
     }finally{if(-not $stderrChild.HasExited){$stderrChild.Kill()};$stderrChild.Dispose()}
     Write-Output 'PASS: inert native status pipe, child stderr refusal and exact closed positive/negative receipt grammar.'
     & (Join-Path $PSScriptRoot 'Test-CafeHomeStatusJobProcessFixture.ps1') -FixtureExe $FixtureExe

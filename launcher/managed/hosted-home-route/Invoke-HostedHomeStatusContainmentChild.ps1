@@ -38,6 +38,10 @@ try{
 }catch{
     $type=$_.Exception.GetType().Name
     # Enumerated, non-secret reason labels only. No arbitrary exception text.
+    $message=$_.Exception.Message
+    if($message -cmatch '\ANativeStatusFailure (0|65|66|70|75|Timeout|Other) (Closed|Empty|Oversize|Other) (Empty|JobAdmission|ReadDeadline|ChildExit|ExitDeadline|ChildStderrOrDeadline|ReceiptInvalid|CaptureException|StageException|Oversize|Other) (Restricted|AllSigned|RemoteSigned|Unrestricted|Bypass|Undefined|Default|Other)\z'){
+        Write-Output ('FAIL: '+$message+'.')
+    }
     $reason=switch -Exact ($_.Exception.Message){
         'Native Home controller compilation failed.' {'CompilerFailed'}
         'The fixed x64 Windows .NET Framework compiler is unavailable.' {'CompilerUnavailable'}
@@ -45,6 +49,7 @@ try{
         'Controller source bundle exceeds the fixed input limits.' {'BundleBounds'}
         'Use a new output directory with an existing parent.' {'OutputScope'}
         'Native containment fixture receipt missing.' {'ReceiptMissing'}
+        'Native closed status transport failed.' {'ClosedStatusTransport'}
         default {'Other'}
     }
     Write-Output ('FAIL: native fixture reason '+$reason+'.')
