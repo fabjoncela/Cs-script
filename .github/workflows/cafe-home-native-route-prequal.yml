@@ -83,7 +83,10 @@ jobs:
           try {
             & ./launcher/managed/hosted-home-route/Test-HostedHomeStatusContainment.ps1 -InitializedProfileDiagnostic -DiagnosticAccountWitness ([ref]$initialized)
             $initializedPassed=$true
-          } catch { Write-Host 'DIAGNOSTIC: initialized ordinary profile comparison failed.' }
+                    } catch {
+            $safeReason=if($_.Exception.Message -cin @('Profile diagnostic readiness unavailable.','Independent profile readiness unavailable.','Hosted inert status containment not qualified.','Profile diagnostic logon closure failed.','Profile diagnostic logon unavailable.','Unexpected Home task after containment fixture.')){$_.Exception.Message}else{'Other'}
+            Write-Host ('DIAGNOSTIC: initialized ordinary profile comparison failed '+$safeReason)
+          }
           if($cold -cnotmatch '\AS-1-5-21-(?:[0-9]+-){3}[0-9]+\z' -or $initialized -cnotmatch '\AS-1-5-21-(?:[0-9]+-){3}[0-9]+\z' -or $cold -ceq $initialized){throw 'Distinct disposable Windows accounts not verified.'}
           Write-Host ('DIAGNOSTIC: distinct account witnesses verified. ColdPassed='+$coldPassed+' InitializedProfilePassed='+$initializedPassed)
           # A positive warmed/initialized comparison cannot qualify a cold failure.

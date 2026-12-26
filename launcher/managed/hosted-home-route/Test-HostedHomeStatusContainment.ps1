@@ -144,9 +144,21 @@ try{
     if(-not $worker.HasExited -and -not $worker.WaitForExit(1000)){throw 'Hosted standard-user containment fixture timed out.'}
     if($worker.ExitCode -ne 0 -or $safe -cnotcontains 'PASS: native status fixture and descendant containment completed in disposable standard user.'){throw 'Hosted inert status containment not qualified.'}
     if($InitializedProfileDiagnostic){
-        if($readiness.HasExited){throw 'Profile diagnostic logon exited prematurely.'}
-        $readiness.StandardInput.Close()
-        if(-not $readiness.WaitForExit(5000) -or $readiness.ExitCode -ne 0 -or -not $profileError.Wait(1000) -or $null -ne $profileError.Result){throw 'Profile diagnostic logon closure failed.'}
+        Write-Host 'DIAGNOSTIC: initialized distinct profile first native exact status and descendants passed before diagnostic-only closure.'
+        $closure='Ready'
+        if($readiness.HasExited){$closure='PrematureExit'}else{
+            try{$readiness.StandardInput.Close()}catch{$closure='PipeCloseFailed'}
+            if($closure -ceq 'Ready'){
+                if(-not $readiness.WaitForExit(5000)){$closure='ExitTimeout'}elseif($readiness.ExitCode -ne 0){$closure='NonzeroExit'}
+                elseif(-not $profileError.Wait(1000)){$closure='StderrDeadline'}elseif($null -ne $profileError.Result){$closure='StderrUnexpected'}
+            }
+        }
+        if($closure -cne 'Ready'){
+            if($profileError.IsCompleted -and $profileError.Result -cmatch '\ADisposableProfileRefused (ProfileIdentity|ProfileFolders|ProfileHive|UnexpectedProfileInput|Other)\z'){$closure+=' '+$Matches[1]}
+            Write-Host ('DIAGNOSTIC: profile helper closure refused '+$closure+'.')
+            throw 'Profile diagnostic logon closure failed.'
+        }
+        Write-Host 'DIAGNOSTIC: profile helper closed normally.'
     }
     if(@(Get-ScheduledTask|Where-Object {$_.TaskName -cin $protected}).Count){throw 'Unexpected Home task after containment fixture.'}
 }finally{
