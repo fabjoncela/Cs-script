@@ -531,13 +531,21 @@ try{
     }
 }catch{}
 function Mark-CafeCoreStartupTiming([string]$Phase){
-    if($Phase -cin @('ReverifyStart','ReverifyEnd','PayloadInvoke','PayloadEntry','Shown','Paint','ProfileSettled','ChecksSettled') -and -not $script:CafeCoreStageTicks.ContainsKey($Phase)){$script:CafeCoreStageTicks[$Phase]=[Diagnostics.Stopwatch]::GetTimestamp()}
+    if($Phase -cin @('ReverifyStart','ReverifyEnd','PayloadInvoke','PayloadEntry','Shown','Paint','ProfileSettled','ChecksSettled','StartupCompileStart','StartupCompileEnd','DashboardLayoutStart','DashboardLayoutEnd') -and -not $script:CafeCoreStageTicks.ContainsKey($Phase)){$script:CafeCoreStageTicks[$Phase]=[Diagnostics.Stopwatch]::GetTimestamp()}
 }
 function Get-CafeCoreStartupTimingSummary([string]$Source){
     # Only fixed stage labels and bounded milliseconds; no paths, account,
     # profile names, revision data, URLs or credentials are ever emitted.
     if($Source -cnotin @('Backend','GitHubMirror','LocalFallback','LocalPending','Checking')){$Source='Unknown'}
     $pairs=[ordered]@{entryBeforeProof=@('Entry','ProofStart');proof=@('ProofStart','ProofEnd');proofToPreflight=@('ProofEnd','PreflightStart');preflight=@('PreflightStart','PreflightEnd');spawnPrep=@('PreflightEnd','Spawn');hostBoot=@('Spawn','HostEntry');childReverify=@('ReverifyStart','ReverifyEnd');payloadPrep=@('ReverifyEnd','PayloadInvoke');payloadParse=@('PayloadInvoke','PayloadEntry');uiShown=@('PayloadEntry','Shown');uiPaint=@('PayloadEntry','Paint');profileSettled=@('Paint','ProfileSettled');checksSettled=@('Paint','ChecksSettled')}
+    $format='CafeStartupStagesV1'
+    # A new Core runtime supplies these optional diagnostic marks. Older
+    # runtimes retain their exact V1 string; partial V2 evidence is explicit.
+    $detail=@('StartupCompileStart','StartupCompileEnd','DashboardLayoutStart','DashboardLayoutEnd')
+    if(@($detail|Where-Object {$script:CafeCoreStageTicks.ContainsKey($_)}).Count){
+        $format='CafeStartupStagesV2'
+        $pairs['startupCompile']=@($detail[0],$detail[1]);$pairs['dashboardLayout']=@($detail[2],$detail[3])
+    }
     $rows=@(foreach($key in $pairs.Keys){
         $p=$pairs[$key];$ms=-1
         if($script:CafeCoreStageTicks.ContainsKey($p[0]) -and $script:CafeCoreStageTicks.ContainsKey($p[1])){
@@ -546,7 +554,7 @@ function Get-CafeCoreStartupTimingSummary([string]$Source){
         }
         "$key=$ms"
     })
-    return ('CafeStartupStagesV1 '+($rows -join ' ')+' source='+$Source)
+    return ($format+' '+($rows -join ' ')+' source='+$Source)
 }
 function Set-CafeCoreStartupTimingAccessible($Control,[string]$Source){
     try{if($Control -and -not $Control.IsDisposed){$Control.AccessibleDescription=Get-CafeCoreStartupTimingSummary $Source}}catch{}

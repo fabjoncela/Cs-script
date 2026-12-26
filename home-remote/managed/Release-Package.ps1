@@ -193,6 +193,15 @@ function Add-AttestedStartupProfileWorker {
         # Managed Core-only diagnostic hooks. Old verified entries simply do
         # not expose the optional timing function; Home/portable remain unchanged.
         $probeRewrites=[ordered]@{}
+        # Exact compile and layout boundaries, not a precompiled binary or cache.
+        $compile="Add-Type -Language CSharp -TypeDefinition @'"+$nl+'using System;'+$nl+'using System.Collections.Concurrent;'
+        $probeRewrites[$compile]='if(Test-Path Function:Mark-CafeCoreStartupTiming){Mark-CafeCoreStartupTiming ''StartupCompileStart''}'+$nl+$compile
+        $compileEnd="'@"+$nl+'[System.Windows.Forms.Application]::EnableVisualStyles()'
+        $probeRewrites[$compileEnd]="'@"+$nl+'if(Test-Path Function:Mark-CafeCoreStartupTiming){Mark-CafeCoreStartupTiming ''StartupCompileEnd''}'+$nl+'[System.Windows.Forms.Application]::EnableVisualStyles()'
+        $layout='$script:DashboardLayoutTimingId=Start-CafeTimingOperation -Type ''Local'' -Name ''Dashboard layout'' -Group Startup'
+        $probeRewrites[$layout]=$layout+$nl+'if(Test-Path Function:Mark-CafeCoreStartupTiming){Mark-CafeCoreStartupTiming ''DashboardLayoutStart''}'
+        $layoutEnd='Complete-CafeTimingOperation -Id $script:DashboardLayoutTimingId -Outcome ''Success'''
+        $probeRewrites[$layoutEnd]='if(Test-Path Function:Mark-CafeCoreStartupTiming){Mark-CafeCoreStartupTiming ''DashboardLayoutEnd''}'+$nl+$layoutEnd
         $probeRewrites['# BEGIN CAFE PORTABLE MANAGED REDIRECT']='if(Test-Path Function:Mark-CafeCoreStartupTiming){Mark-CafeCoreStartupTiming ''PayloadEntry''}'+$nl+'# BEGIN CAFE PORTABLE MANAGED REDIRECT'
         $probeRewrites['$form.Add_Shown({'+$nl+'    Complete-CafeTimingOperation -Id $script:CafeLauncherInitializationTimingId -Outcome ''Success''']='$form.Add_Shown({'+$nl+'    if(Test-Path Function:Mark-CafeCoreStartupTiming){Mark-CafeCoreStartupTiming ''Shown''}'+$nl+'    Complete-CafeTimingOperation -Id $script:CafeLauncherInitializationTimingId -Outcome ''Success'''
         $probeRewrites['$form.Add_Paint({if($null -eq [CafeTimingTrace]::DashboardReadyMs){[CafeTimingTrace]::MarkDashboardReady();$startupTimer.Start()}})']='$form.Add_Paint({if($null -eq [CafeTimingTrace]::DashboardReadyMs){if(Test-Path Function:Mark-CafeCoreStartupTiming){Mark-CafeCoreStartupTiming ''Paint''};[CafeTimingTrace]::MarkDashboardReady();$startupTimer.Start()}})'

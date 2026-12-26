@@ -32,7 +32,7 @@ try{
            (Get-FileHash -LiteralPath $rawPath).Hash -cne $rawDigest){throw 'Managed injection missing or source changed.'}
         $probe=(Select-String -LiteralPath $payload -SimpleMatch 'Mark-CafeCoreStartupTiming' -Quiet)
         if($probe -ne ($family -ceq 'core')){throw 'Core diagnostic hook leaked into Home or went missing.'}
-        if($probe){foreach($phase in 'PayloadEntry','Shown','Paint','ProfileSettled','ChecksSettled'){
+        if($probe){foreach($phase in 'PayloadEntry','Shown','Paint','ProfileSettled','ChecksSettled','StartupCompileStart','StartupCompileEnd','DashboardLayoutStart','DashboardLayoutEnd'){
             if(@(Select-String -LiteralPath $payload -SimpleMatch ("Mark-CafeCoreStartupTiming '"+$phase+"'")).Count -ne 1){throw 'Missing exact managed Core timing hook.'}
         }}
         & powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File (Join-Path $PSScriptRoot 'Test-CafeStartupProfileRefresh.ps1') -ManagedPayloadPath $payload
