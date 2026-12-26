@@ -38,6 +38,13 @@ jobs:
           if ($runtime.Count -ne 1 -or [Diagnostics.FileVersionInfo]::GetVersionInfo($runtime[0].FullName).ProductVersion -notmatch '^2\.0\.31(?:\.|$)') {
             throw 'Pinned fixture runtime is missing or has the wrong version.'
           }
-          ./tools/Test-FaceitButtonDiagnostic.ps1 -RuntimePath $runtime[0].FullName -RunDisposableUia
-          ./tools/Test-FaceitAutomation.ps1
-          ./tools/Test-RdyRepeek.ps1
+          # Each script owns its native exit status. The credential fixture
+          # intentionally performs a failing local Git lookup as a negative
+          # assertion; don't carry that expected native exit into later tests.
+          $native = Join-Path $PSHOME 'powershell.exe'
+          & $native -NoProfile -NonInteractive -File ./tools/Test-FaceitButtonDiagnostic.ps1 -RuntimePath $runtime[0].FullName -RunDisposableUia
+          if ($LASTEXITCODE -ne 0) { throw 'Disposable diagnostic fixture failed.' }
+          & $native -NoProfile -NonInteractive -File ./tools/Test-FaceitAutomation.ps1
+          if ($LASTEXITCODE -ne 0) { throw 'Credential storage fixture failed.' }
+          & $native -NoProfile -NonInteractive -File ./tools/Test-RdyRepeek.ps1
+          if ($LASTEXITCODE -ne 0) { throw 'Repeek source fixture failed.' }
