@@ -1,0 +1,24 @@
+name: Home desktop native staging inert review
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/cafe-home-desktop-staging-fixture.yml'
+      - 'home-remote/managed/native/**'
+permissions:
+  contents: read
+jobs:
+  inert-standard-user:
+    if: github.repository == 'fabjoncela/Cs-script' && github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: windows-2025
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Check exact source and run four inert worker fixtures
+        env:
+          CAFE_DESKTOP_STAGING_HOSTED_FIXTURE: INERT-REVIEW-ONLY
+        shell: powershell
+        run: |
+          $ErrorActionPreference='Stop'
+          & ./home-remote/managed/native/Test-CafeHomeDesktopStagingHosted.ps1
