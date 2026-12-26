@@ -73,7 +73,7 @@ namespace CafeLauncher.CenterNative {
     }
     internal static class NativeOwner263Preflight {
         internal static readonly string[][] Rows = {
-            new [] {"launcher/control-center/native/NativeOwner263Adapter.ps1", "20021", "fc7fa89495d0a24dbe23d9c6110e479cdef3a2fe307b33ccfbbd7abd748ee741"},
+            new [] {"launcher/control-center/native/NativeOwner263Adapter.ps1", "20261", "d3d1305da7803599a15d9a6737e254764f247ed23087b224775c7152a5e37271"},
             new [] {"launcher/control-center/CafeControlCenterInstall.psm1", "31497", "4c0f74be6d71e2bc1e9cad4eeca56479b28237dc708cdfa712a53f8cbb894be9"},
             new [] {"launcher/control-center/CafeControlCenterIndependentProof.psm1", "11023", "9ddea40ced3b4cc4eda9ee0ffdc84504ffe17f10c9208a246c721ea3ca796386"},
             new [] {"launcher/control-center/CafeCenterOwner26_3NativeObservationReview.psm1", "3847", "8fdfbfeb98e0d8983313e8f4fad35095ae89ed83c66919bf576e2395e215dae0"},
