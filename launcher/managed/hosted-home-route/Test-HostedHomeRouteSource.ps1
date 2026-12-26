@@ -55,3 +55,31 @@ foreach($v in @(@('Name',$expectedName),@('Description',$description))){
 }
 if('C:\Users\CafeHStatus1234abcd\AppData\Local' -cnotmatch '(?i)\\CafeHStatus[a-f0-9]{8}\\AppData\\Local\z'){throw 'Disposable child path pattern mismatch.'}
 'PASS: closed hosted inert containment source and denied non-hosted entry. No local user, task, native fixture launch or Home proof.'
+
+# Exercise the exact supervisor helper without launching or creating accounts.
+$ast=[Management.Automation.Language.Parser]::ParseFile($statusSuper,[ref]$null,[ref]$null)
+foreach($fn in @('Test-HostedStatusSourcePath','Set-HostedStatusChildEnvironment')){
+    $def=@($ast.FindAll({param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -ceq $fn},$true))
+    if($def.Count -ne 1){throw 'Missing exact fixture helper.'}
+    . ([scriptblock]::Create($def[0].Extent.Text))
+}
+if(-not (Test-HostedStatusSourcePath 'home-remote/managed/native/CafeManagedUpdateHost.manifest') -or
+   (Test-HostedStatusSourcePath 'home-remote/managed/native/Other.manifest') -or
+   (Test-HostedStatusSourcePath 'home-remote/managed/../outside.ps1') -or
+   -not (Test-HostedStatusSourcePath 'home-remote/managed/native/Test-CafeManagedUpdateHost.ps1')){
+    throw 'Unexpected sealed source closure.'
+}
+$info=[Diagnostics.ProcessStartInfo]::new()
+foreach($key in @('UNEXPECTED_FIXTURE_SECRET','GITHUB_TOKEN','USERPROFILE','TEMP','PSModulePath','CAFE_FIXTURE_TEST','PATH')){
+    $info.EnvironmentVariables[$key]='supervisor-only-sentinel'
+}
+Set-HostedStatusChildEnvironment $info
+foreach($key in @('UNEXPECTED_FIXTURE_SECRET','GITHUB_TOKEN','USERPROFILE','TEMP','PSModulePath','CAFE_FIXTURE_TEST')){
+    if($info.EnvironmentVariables.ContainsKey($key)){throw 'Supervisor environment leaked.'}
+}
+if($info.EnvironmentVariables['PATH'] -cne ([Environment]::SystemDirectory+';'+[IO.Path]::GetDirectoryName([Environment]::SystemDirectory)) -or
+   $info.EnvironmentVariables.Keys.Count -gt 14){throw 'Not a closed OS-only launch environment.'}
+if($s.IndexOf('Set-HostedStatusChildEnvironment $info') -lt 0 -or $s.IndexOf('Set-HostedStatusChildEnvironment $info') -gt $s.IndexOf('[Diagnostics.Process]::Start($info)')){
+    throw 'Child environment not sanitized before process creation.'
+}
+'PASS: exact native manifest and closed OS-only child launch environment; no process started.'

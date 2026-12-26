@@ -3,6 +3,20 @@
 # No real Home setup, pairing, status proof, production executable launch or publication.
 Set-StrictMode -Version Latest
 $ErrorActionPreference='Stop'
+function Test-HostedStatusSourcePath([string]$Relative){
+    $Relative -ceq 'home-remote/managed/native/CafeManagedUpdateHost.manifest' -or (
+        $Relative -cmatch '\A(?:home-remote/(?:managed|start-broker-review)|launcher/(?:managed|control-center))/(?:[A-Za-z0-9_.-]+/)*[A-Za-z0-9_.-]+\.(?:ps1|psm1|cs)\z' -and
+        $Relative -notmatch '(?:^|/)\.\.(?:/|$)')
+}
+function Set-HostedStatusChildEnvironment([Diagnostics.ProcessStartInfo]$Info){
+    $Info.EnvironmentVariables.Clear()
+    foreach($key in @('SystemRoot','windir','SystemDrive','ComSpec','OS','ProgramFiles','ProgramFiles(x86)','ProgramW6432','ProgramData','ALLUSERSPROFILE','COMPUTERNAME','PROCESSOR_ARCHITECTURE','NUMBER_OF_PROCESSORS')){
+        $value=[Environment]::GetEnvironmentVariable($key,'Process')
+        if(-not [string]::IsNullOrEmpty($value)){$Info.EnvironmentVariables[$key]=$value}
+    }
+    # Fixed OS paths only; do not inherit a caller-controlled executable search path.
+    $Info.EnvironmentVariables['PATH']=[Environment]::SystemDirectory+';'+[IO.Path]::GetDirectoryName([Environment]::SystemDirectory)
+}
 $manual=$env:GITHUB_EVENT_NAME -ceq 'workflow_dispatch' -and $env:GITHUB_REF -ceq 'refs/heads/main'
 $pr=$env:GITHUB_EVENT_NAME -ceq 'pull_request' -and $env:GITHUB_REF -cmatch '\Arefs/pull/[1-9][0-9]*/merge\z'
 if($env:GITHUB_ACTIONS -cne 'true' -or $env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or
@@ -29,12 +43,12 @@ try{
     # Fixed tracked source closure, never caller paths or an installed profile.
     $head=& git -C $repo rev-parse HEAD
     if($LASTEXITCODE -ne 0 -or $head -cne $env:GITHUB_SHA -or @(git -C $repo status --porcelain).Count){throw 'Exact clean hosted checkout required.'}
-    $tracked=@(& git -C $repo ls-files -- $sourceDirs | Where-Object {$_ -cmatch '\.(ps1|psm1|cs)$'})
-    if($LASTEXITCODE -ne 0 -or $tracked.Count -lt 50 -or $tracked.Count -gt 600){throw 'Unexpected fixed source inventory.'}
+    $tracked=@(& git -C $repo ls-files -- $sourceDirs | Where-Object {Test-HostedStatusSourcePath $_})
+    if($LASTEXITCODE -ne 0 -or $tracked.Count -lt 50 -or $tracked.Count -gt 600 -or $tracked -cnotcontains 'home-remote/managed/native/CafeManagedUpdateHost.manifest'){throw 'Unexpected fixed source inventory.'}
     $dest=Join-Path $folder 'source'
     $null=[IO.Directory]::CreateDirectory($dest)
     foreach($relative in $tracked){
-        if($relative -cnotmatch '\A(?:home-remote/(?:managed|start-broker-review)|launcher/(?:managed|control-center))/(?:[A-Za-z0-9_.-]+/)*[A-Za-z0-9_.-]+\.(?:ps1|psm1|cs)\z' -or $relative -match '(?:^|/)\.\.(?:/|$)'){throw 'Unexpected source path.'}
+        if(-not (Test-HostedStatusSourcePath $relative)){throw 'Unexpected source path.'}
         $from=Join-Path $repo $relative;$to=Join-Path $dest $relative
         $file=Get-Item -LiteralPath $from
         if($file.PSIsContainer -or ($file.Attributes -band [IO.FileAttributes]::ReparsePoint) -or $file.Length -lt 1 -or $file.Length -gt 2MB){throw 'Unsafe source asset.'}
@@ -67,6 +81,7 @@ try{
     $info.UserName=$name;$info.Domain=$env:COMPUTERNAME;$info.Password=$secret;$info.LoadUserProfile=$true
     $info.WorkingDirectory=$folder;$info.UseShellExecute=$false;$info.CreateNoWindow=$true
     $info.RedirectStandardOutput=$true;$info.RedirectStandardError=$true
+    Set-HostedStatusChildEnvironment $info
     $worker=[Diagnostics.Process]::Start($info)
     if(-not $worker){throw 'Disposable standard-user status child did not start.'}
     $worker.BeginErrorReadLine()
