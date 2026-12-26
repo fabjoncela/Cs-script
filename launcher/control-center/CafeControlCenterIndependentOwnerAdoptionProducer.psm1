@@ -69,6 +69,9 @@ $legacy=[ordered]@{family='Home';version='2026.12.24.17';source='e1b31205b7c4f36
 $old=[ordered]@{family='Home';version='2026.12.24.19';source='a3323f66df81db23c45a3857ba7a2725e009bb72';companion='362244c3f5ee7b4d4c5432bdcb377d335bbcbd05e4de36e88e06fefdc2fb16be';proof='0c022f57c7598df5461c7511c9d73e7341ff5330e5c76398214609085d1bb3db'}
 $new=[ordered]@{family='ControlCenter';version='2026.12.24.20';source='0795b7cd9282787942d2544cf980adb0000d6f00';companion=$old.companion;proof='de2f417b89e373a6c4546c36b9f431b210edfd5351caa1ea30379d87a5eb1c3d'}
 $controllerVersion='2026.12.24.20';$controllerSource='d908da6dbeb9c962c2d1527775086029d020bd01'
+# Historical .20 producer pins. Runtime version is independently specified;
+# the controller-source proof must not supply the selected runtime version.
+$runtimeVersion='2026.12.24.20'
 $verifierPin='0f91a3524706cd8dd4842ba269d972952683e5380dbf73c86330195e7a6e8cab';$rootPin='5c2561eca7f9788cc64936d823f42674c793ffabd41a345ef78dfad111881940'
 $legacyInventoryPin='782ff8488096a288de4ccdaf4135ab2a235254200120ef72e842793e6e8cfd25'
 $paths=& $install {Assert-CenterCurrentUser}
@@ -104,7 +107,7 @@ function Read-ExactHomeStatus([string]$Controller){
         if(-not $p.WaitForExit(30000) -or $p.ExitCode -ne 0 -or -not $out.Wait(5000) -or -not $err.Wait(5000) -or $err.Result.Length -or $out.Result.Length -gt 2048){return}
         $status=ConvertFrom-Json $out.Result -ErrorAction Stop
         if(@($status.PSObject.Properties.Name).Count -ne 6 -or $status.schema -ne 1 -or $status.status -cne 'HomeRuntimeVerified' -or
-           $status.version -cne $controllerVersion -or $status.controllerDigest -cne $ApprovedControllerSha256 -or
+           $status.version -cne $runtimeVersion -or $status.controllerDigest -cne $ApprovedControllerSha256 -or
            $status.agentDigest -cne $ApprovedRuntimeAgentSha256 -or $status.launcherDigest -cne $ApprovedRuntimeLauncherSha256){return}
         return $status
     }finally{$p.Dispose()}
