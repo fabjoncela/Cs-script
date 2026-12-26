@@ -249,3 +249,29 @@ submission stays armed and can never be resent; bounded recovery still
 requires fresh exact absence and the protected marker. The fixture advances
 the clock inside both health observers and inside request/retirement callbacks
 to prove that stale evidence and delayed receipts are refused.
+
+### Private native scheduler submission receipt bridge
+
+The existing native sign-in task route has two additional **private**, unwired
+first-enrollment receipt modes. They do not replace or extend the exported
+normal Start/Restart/Control Center routes. The future independently authorized
+first-use coordinator must pass its already-held shared activity fence, exact
+original authenticated owner/action/route and controller policy, a fresh
+committed nonce/pair/idle/worker-absence verifier, and the bounded submission
+floor. The native adapter repeats these checks against the existing registered
+task and refuses unknown, changed, non-Ready or busy state. Managed start keeps
+the exact approved controller file held. The legacy route remains the exact
+original task and does not depend on a failed managed executable. Immediately
+before the single native scheduler Run call, it captures actual UTC ticks;
+only a genuine scheduler instance GUID mints the typed request receipt, not a
+readiness claim. Missing, malformed or uncertain acknowledgement is not retried.
+
+The native PowerShell fixture covers actual clock capture using a disposable
+COM-shaped task mock, exact managed and legacy snapshots, missing/changed
+guards, non-Ready and changed registration, wrong fence, future/expired
+request floor and ambiguous responses. It does not access or start a real task.
+No new permission, consent, production wiring, trust seed, publication or
+paired installation is granted. The missing production prerequisite remains
+an independently authenticated Home first-enrollment delivery/commit authority
+able to bind the one-time anchor and provide the genuine native observation,
+safe rollback and exact receipt-retention adapter for hosted acceptance.

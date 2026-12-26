@@ -304,6 +304,89 @@ function Request-CafeExactManagedSignInStart($Policy,[string]$Expected,[scriptbl
     }catch{return 'ManagedStartUnconfirmed'}
 }
 
+# Private first-enrollment receipt bridge. This is not exported through
+# New-CafeManagedHomeSignInTaskRoute and must remain unwired until the distinct
+# independently authenticated first-enrollment coordinator exists.
+function Test-CafeFirstHomeReceiptFence($Policy,[IO.FileStream]$Fence){
+    try{
+        if(-not $Fence -or -not $Fence.CanWrite -or $Fence.SafeFileHandle.IsClosed){return $false}
+        $root=[IO.Path]::GetDirectoryName([IO.Path]::GetDirectoryName($Policy.ControllerPath))
+        if([IO.Path]::GetFileName($root) -ine 'Managed' -or
+           $Policy.ControllerPath -ine (Join-Path $root 'entry\CafeManagedUpdateHost.exe')){return $false}
+        $root=& $script:Core {param($r) Get-CafeManagedRoot $r} $root
+        $path=Join-Path $root 'activity.lock'
+        & $script:Core {param($p) Assert-CafeManagedPath $p} $path
+        if($Fence.Name -ine $path){return $false}
+        try{
+            $other=[IO.FileStream]::new($path,'Open','Read','ReadWrite')
+            $other.Dispose();return $false
+        }catch [IO.IOException]{return (($_.Exception.HResult -band 65535) -eq 32)}
+    }catch{return $false}
+}
+
+function Invoke-CafeExactHomeFirstTaskRunReceipt($Entry,[string]$Expected,[ValidateSet('Managed','Legacy')][string]$Mode,[long]$MinimumRequestUtcTicks){
+    # Exact COM registration and final state are checked again immediately
+    # before its one Run call. Record the real clock at this boundary; no
+    # scheduler submission receipt asserts readiness or fresh check-in.
+    $unconfirmed=if($Mode -ceq 'Managed'){'ManagedStartUnconfirmed'}else{'LegacyRestartUnconfirmed'}
+    try{
+        if(-not $Entry -or [int]$Entry.State -ne 3 -or
+           (ConvertTo-CafeRouteSnapshot ([string]$Entry.Xml) ([string]$Entry.GetSecurityDescriptor(7))) -cne $Expected){return $unconfirmed}
+        $requested=[DateTime]::UtcNow.Ticks
+        if($MinimumRequestUtcTicks -le 0 -or $requested -lt $MinimumRequestUtcTicks -or
+           $requested-$MinimumRequestUtcTicks -gt [TimeSpan]::FromSeconds(15).Ticks){return $unconfirmed}
+        $instance=$Entry.Run($null)
+        if($null -eq $instance){return $unconfirmed}
+        # IRunningTask supplies an actual instance GUID. An arbitrary
+        # non-null scalar or malformed response is not a native receipt.
+        $instanceGuid=[Guid]::Empty
+        if($instance.InstanceGuid -isnot [string] -or -not [Guid]::TryParse($instance.InstanceGuid,[ref]$instanceGuid) -or $instanceGuid -eq [Guid]::Empty){return $unconfirmed}
+        $status=if($Mode -ceq 'Managed'){'ManagedStartRequested'}else{'LegacyRestartRequested'}
+        return [pscustomobject]@{Status=$status;RequestedUtcTicks=[long]$requested;SchedulerInstanceGuid=$instanceGuid.ToString('D')}
+    }catch{return $unconfirmed}
+}
+
+function Request-CafeExactHomeFirstSignInReceipt($Policy,[ValidateSet('Managed','Legacy')][string]$Mode,[string]$Expected,
+    [IO.FileStream]$Fence,[scriptblock]$ProveExactCommittedPairRouteIdleAndAbsence,[long]$MinimumRequestUtcTicks,
+    [scriptblock]$Observe,[scriptblock]$ReadEntry,[scriptblock]$IsIdle){
+    # The trusted future coordinator must supply its independently verified
+    # committed nonce, pair, route, held artifact, and native process absence
+    # gate under this existing shared Cafe activity fence. Never accept an
+    # externally sourced callback, unverified arguments or alternate task.
+    $unconfirmed=if($Mode -ceq 'Managed'){'ManagedStartUnconfirmed'}else{'LegacyRestartUnconfirmed'}
+    $notAuthorized=if($Mode -ceq 'Managed'){'ManagedStartNotAuthorized'}else{'LegacyRestartNotAuthorized'}
+    $routeConflict=if($Mode -ceq 'Managed'){'ManagedStartRouteConflict'}else{'LegacyRouteConflict'}
+    try{
+        if(-not $Expected -or -not $ProveExactCommittedPairRouteIdleAndAbsence -or
+           -not (Test-CafeFirstHomeReceiptFence $Policy $Fence) -or
+           $MinimumRequestUtcTicks -le 0 -or $MinimumRequestUtcTicks -gt [DateTime]::UtcNow.Ticks){return $notAuthorized}
+        $idle=& $IsIdle
+        if($idle -isnot [bool] -or -not $idle){return $notAuthorized}
+        $approved=& $ProveExactCommittedPairRouteIdleAndAbsence $Fence $Policy.OwnerSid $Policy.LegacyArgumentsSha256 $Policy.ControllerSha256 $Expected $Mode
+        if($approved -isnot [bool] -or -not $approved){return $notAuthorized}
+        $first=& $Observe
+        if(-not $first -or $first.Snapshot -cne $Expected -or $first.State -ne 3){return $routeConflict}
+        if((Read-CafeRouteSnapshot $Expected $Policy $first).Mode -cne $Mode){return $routeConflict}
+        # Revalidate protected commitment and native task after initial
+        # observation. Any change or busy process prevents the single Run.
+        $approved=& $ProveExactCommittedPairRouteIdleAndAbsence $Fence $Policy.OwnerSid $Policy.LegacyArgumentsSha256 $Policy.ControllerSha256 $Expected $Mode
+        $idle=& $IsIdle
+        if($approved -isnot [bool] -or -not $approved -or $idle -isnot [bool] -or -not $idle -or
+           -not (Test-CafeFirstHomeReceiptFence $Policy $Fence)){return $notAuthorized}
+        $second=& $Observe
+        if(-not $second -or $second.Snapshot -cne $Expected -or $second.State -ne 3 -or
+           (Read-CafeRouteSnapshot $Expected $Policy $second).Mode -cne $Mode){return $routeConflict}
+        $entry=& $ReadEntry
+        # The task cannot be constructed from untrusted XML: this is the
+        # native fixed registered task returned by the existing local adapter.
+        $approved=& $ProveExactCommittedPairRouteIdleAndAbsence $Fence $Policy.OwnerSid $Policy.LegacyArgumentsSha256 $Policy.ControllerSha256 $Expected $Mode
+        $idle=& $IsIdle
+        if($approved -isnot [bool] -or -not $approved -or $idle -isnot [bool] -or -not $idle -or
+           -not (Test-CafeFirstHomeReceiptFence $Policy $Fence)){return $notAuthorized}
+        return Invoke-CafeExactHomeFirstTaskRunReceipt $entry $Expected $Mode $MinimumRequestUtcTicks
+    }catch{return $unconfirmed}
+}
+
 function Test-CafeFreshLegacyRestart($Policy,$Task,$Signal,[long]$Requested,[long]$Now,[int]$Session,[scriptblock]$ObserveProcess) {
     # A task start receipt or an old AgentStatus file is not restored service.
     try{
@@ -356,7 +439,7 @@ function Wait-CafeNativeLegacyRestart($Policy,[string]$Expected,[long]$RequestTi
     return 'LegacyRestartUnconfirmed'
 }
 
-function Invoke-CafeNativeSignInRoute($Policy,[string]$Mode,[string]$Expected,[string]$Replacement) {
+function Invoke-CafeNativeSignInRoute($Policy,[string]$Mode,[string]$Expected,[string]$Replacement,[IO.FileStream]$FirstReceiptFence,[scriptblock]$FirstReceiptGuard,[long]$FirstReceiptFloor) {
     if($env:CAFE_LAUNCHER_TEST_MODE -ceq '1'){throw 'Test launch cannot access the real sign-in route.'}
     $identity=[Security.Principal.WindowsIdentity]::GetCurrent()
     $self=[Diagnostics.Process]::GetCurrentProcess()
@@ -379,6 +462,30 @@ function Invoke-CafeNativeSignInRoute($Policy,[string]$Mode,[string]$Expected,[s
             return [string]$definition.XmlText
         }.GetNewClosure()
         if($Mode -ceq 'Read'){return Read-CafeNativeSignInTask $folder $Policy $normalize}
+        if($Mode -cin @('StartManagedFirstReceipt','RestartLegacyFirstReceipt')){
+            # Source-only private bridge for the authenticated future
+            # first-install coordinator. No exported or production route calls
+            # these modes. Existing normal start/restart behavior is unchanged.
+            $kind=if($Mode -ceq 'StartManagedFirstReceipt'){'Managed'}else{'Legacy'}
+            if(-not $FirstReceiptGuard -or -not (Test-CafeFirstHomeReceiptFence $Policy $FirstReceiptFence)){
+                if($kind -ceq 'Managed'){return 'ManagedStartNotAuthorized'}
+                return 'LegacyRestartNotAuthorized'
+            }
+            if($kind -ceq 'Managed'){
+                & $script:Core {param($f) Assert-CafeManagedPath (Get-CafeManagedLocalPath $f)} $Policy.ControllerPath
+                $held=[IO.FileStream]::new($Policy.ControllerPath,'Open','Read','Read')
+                if($held.Length -lt 1 -or $held.Length -gt 32MB){return 'ManagedStartRouteConflict'}
+                $sha=[Security.Cryptography.SHA256]::Create()
+                try{$hash=[BitConverter]::ToString($sha.ComputeHash($held)).Replace('-','').ToLowerInvariant()}
+                finally{$sha.Dispose()}
+                if($hash -cne $Policy.ControllerSha256){return 'ManagedStartRouteConflict'}
+            }
+            $observe={Get-CafeNativeSignInObservation $folder $Policy $normalize}
+            $entryRead={Get-CafeNativeSignInTask $folder}
+            $idle={-not (Get-Process -Name cs2,CafeManagedUpdateHost -ErrorAction SilentlyContinue)}
+            return Request-CafeExactHomeFirstSignInReceipt $Policy $kind $Expected $FirstReceiptFence $FirstReceiptGuard $FirstReceiptFloor $observe $entryRead $idle
+        }
+
         if($Mode -ceq 'StartManaged'){
             & $script:Core {param($f) Assert-CafeManagedPath (Get-CafeManagedLocalPath $f)} $Policy.ControllerPath
             $held=[IO.FileStream]::new($Policy.ControllerPath,'Open','Read','Read')
