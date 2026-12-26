@@ -35,9 +35,16 @@ function Test-CafeCenterCore46RepairPlan($Plan,[string]$Owner) {
         return $true
     }catch{return $false}
 }
+function Test-CafeCenterCore46RepairCmdLiteral([string]$Path) {
+    # cmd.exe expands %VAR% even inside quotes. Never hand it a path
+    # containing expansion/control characters, unquoted or quoted. Also
+    # refuse non-ASCII here rather than guessing a CMD code-page path.
+    return ($Path -cmatch '\A[A-Za-z]:\\[ -~]+\z' -and
+        $Path -cnotmatch '[%!\^&()<>|*?"'']' -and $Path.Substring(2) -cnotmatch ':')
+}
 function Test-CafeCenterCore46RepairDirectory([string]$Path) {
     try{
-        if(-not $Path -or [IO.Path]::GetFullPath($Path) -ine $Path -or $Path -notmatch '^[A-Za-z]:\\[^:\r\n<>|*?"]+$' -or
+        if(-not(Test-CafeCenterCore46RepairCmdLiteral $Path) -or [IO.Path]::GetFullPath($Path) -ine $Path -or $Path -notmatch '^[A-Za-z]:\\[^:\r\n<>|*?"]+$' -or
             ([IO.DriveInfo]::new([IO.Path]::GetPathRoot($Path))).DriveType -ne [IO.DriveType]::Fixed){return $false}
         for($d=$Path;$d;$d=[IO.Path]::GetDirectoryName($d)){
             $a=[IO.File]::GetAttributes($d)
@@ -196,8 +203,8 @@ function Invoke-CafeCenterCore46RepairHandoff([string]$Root) {
         $eligible=Get-CafeCenterCore46RepairEligibility $Root
         if($eligible -cne 'Core46RepairEligible'){return $eligible}
         if(-not(Test-CafeCenterCore46RepairIdle $Root)){return 'CoreEntryRepairDeferred'}
-        if(-not(Test-CafeCenterCore46RepairDirectory $stage) -or -not(Test-CafeCenterFile $cmd)){return 'CoreEntryRepairUnconfirmed'}
-        $psi=[Diagnostics.ProcessStartInfo]::new((Join-Path ([Environment]::SystemDirectory) 'cmd.exe'),('/d /s /c ""'+$cmd+'""'))
+        if(-not(Test-CafeCenterCore46RepairDirectory $stage) -or -not(Test-CafeCenterFile $cmd) -or -not(Test-CafeCenterCore46RepairCmdLiteral $cmd)){return 'CoreEntryRepairUnconfirmed'}
+        $psi=[Diagnostics.ProcessStartInfo]::new((Join-Path ([Environment]::SystemDirectory) 'cmd.exe'),('/d /v:off /s /c ""'+$cmd+'""'))
         $psi.UseShellExecute=$false;$psi.CreateNoWindow=$true;$psi.RedirectStandardOutput=$true;$psi.WorkingDirectory=$stage
         # This is the only execution, of the exact held approved CMD. Do not
         # force-stop a child after consent; do not retry following uncertainty.

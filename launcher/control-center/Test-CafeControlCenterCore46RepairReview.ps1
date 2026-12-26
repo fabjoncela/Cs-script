@@ -9,6 +9,10 @@ $tokens=$null;$errors=$null;$ast=[Management.Automation.Language.Parser]::ParseF
 Check ($errors.Count -eq 0) 'Repair source parse failed'
 Check (@($ast.EndBlock.Statements|Where-Object {$_ -isnot [Management.Automation.Language.FunctionDefinitionAst]}).Count -eq 0) 'Unexpected top-level repair execution'
 . $source
+Check (Test-CafeCenterCore46RepairCmdLiteral 'C:\Users\Normal Name\AppData\Local\Temp\Repair.cmd') 'Ordinary literal CMD path rejected'
+foreach($evil in @('C:\Users\%TEMP%\Repair.cmd','C:\Users\!TEMP!\Repair.cmd','C:\Users\a&b\Repair.cmd','C:\Users\a^b\Repair.cmd','C:\Users\a(b)\Repair.cmd','C:\Users\a|b\Repair.cmd','C:\Users\a"b\Repair.cmd','C:\Users\name:stream\Repair.cmd')){
+    Check (-not(Test-CafeCenterCore46RepairCmdLiteral $evil)) 'Expanded or interpreted CMD path accepted'
+}
 $c=Get-CafeCenterCore46RepairCatalog
 $owner='S-1-5-21-1-2-3-1001'
 $plan=@{Owner=$owner;Version=$c.Version;Source=$c.Source;Minimum=$c.Minimum;GhPin=$c.GhPin;RootPin=$c.RootPin;Pins=$c.Pins.Clone()}
@@ -75,6 +79,7 @@ $invoke=@($ast.EndBlock.Statements|Where-Object {$_.Name -ceq 'Invoke-CafeCenter
 Check ($invoke.IndexOf('Get-CafeCenterCore46RepairEligibility') -lt $invoke.IndexOf('Receive-CafeCenterCore46RepairAsset') -and
        $invoke.IndexOf('attestation verify') -lt $invoke.LastIndexOf('Get-CafeCenterCore46RepairEligibility') -and
        $invoke.LastIndexOf('Get-CafeCenterCore46RepairEligibility') -lt $invoke.IndexOf('[Diagnostics.Process]::Start')) 'Consent handoff proof/eligibility ordering changed'
+Check ($invoke.Contains('/d /v:off /s /c') -and $invoke.IndexOf('Test-CafeCenterCore46RepairCmdLiteral $cmd') -lt $invoke.IndexOf('[Diagnostics.Process]::Start')) 'Literal CMD check/delayed expansion refusal missing'
 Check ($invoke -notmatch 'Confirm\s*=|Confirm:\$false|runas|SendKeys|Invoke-Expression|ExecutionPolicy|\.Kill\(') 'Forbidden native consent bypass or forced operator stop'
 Check ($c.Tag -ceq 'cafe-github-core-entry-repair-v2026.12.24.6-to-2026.12.24.8' -and $c.CmdSha -ceq '644e821e943cc3d02c260f2a1f57a593f62d71a9b6e9f943f607193e2027735e' -and $c.ProofSha -ceq '4204f59ba85db4fba6daf9a30b0fa273715c3be50f5359107b2da3bbf5737713') 'Exact public companion pins changed'
 'PASS: exact original Core .24.6 closure eligibility, foreign owner/root, repaired closure refusal, held file refusal, fixed asset route, precise native result and source-only consent ordering; no repair launched.'
