@@ -50,9 +50,11 @@ canonical managed image must be held and matched to the fixed version's
 immutable GitHub release asset size and SHA-256. An existing previous owned
 check-only route is changed only after the previous canonical image also
 passes the same independent proof. The caller's `--after-update` flag is not
-evidence. A normal verified updater can create an absent check route after
-rechecking its held downloaded image, but leaves previous-route migration to
-the independently verified child. An unavailable API, missing proof, or
+evidence. The updater parent does not register the check-only route from its
+latest manifest alone: the new child independently verifies its exact immutable
+release after warmup or after the claimed action completes. Thus optional proof
+lookups cannot delay ticket claims or execution, and cannot change the action
+result. An unavailable API, missing proof, or
 partial/foreign registration, or a previous image that is no longer available
 for verification, leaves connection checking unconfirmed, without
 blocking ordinary Runner actions. No browser or operating-system permission

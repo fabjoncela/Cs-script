@@ -5,14 +5,28 @@ $repoRoot = Split-Path -Parent $PSScriptRoot
 $runnerCode = [IO.File]::ReadAllText((Join-Path $repoRoot 'web-runner\CafeLauncherWebRunner.cs'))
 $readinessBranch = [regex]::Match($runnerCode, '(?s)if \(args != null && args.Length > 0 && args\[0\] != null &&\s*args\[0\]\.StartsWith\("cafelauncher-check:".*?bool warmupRequested')
 if (-not $readinessBranch.Success -or $readinessBranch.Value -notmatch 'AcknowledgeReadiness\(capability\)' -or
-    $readinessBranch.Value -match 'RegisterProtocol|TryReconcileReadinessProtocol|TryUpdateRunner|ClaimWithRetry|ExecuteClaimedAction|MessageBox|WarmupRunner') {
+    $readinessBranch.Value -match 'RegisterProtocol|TryReconcileReadinessProtocol|FinishNormalEntry|TryUpdateRunner|ClaimWithRetry|ExecuteClaimedAction|MessageBox|WarmupRunner') {
     throw 'Readiness check must dispatch separately before the legacy action and warmup path.'
 }
-$repairCall='TryReconcileReadinessProtocol(Process.GetCurrentProcess().MainModule.FileName);'
-$repairAt=$runnerCode.IndexOf($repairCall,[StringComparison]::Ordinal)
-$normalAt=$runnerCode.IndexOf('string requestId = warmupRequested ? null : ParseRequestUri(args[0]);',[StringComparison]::Ordinal)
-$warmAt=$runnerCode.IndexOf('WarmupRunner();',[StringComparison]::Ordinal)
-if($normalAt -lt 0 -or $repairAt -le $normalAt -or $warmAt -le $repairAt -or [regex]::Matches($runnerCode,[regex]::Escape($repairCall)).Count -ne 1){throw 'Owned readiness repair must follow validated normal entry, before warmup, without caller registration authority.'}
+$normalSource=[regex]::Match($runnerCode,'(?s)private static int Main\(string\[\] args\).*?private static int FinishNormalEntry\(int result\)')
+if(-not $normalSource.Success){throw 'Normal entry source not found.'}
+$normal=$normalSource.Value
+$normalAt=$normal.IndexOf('string requestId = warmupRequested ? null : ParseRequestUri(args[0]);',[StringComparison]::Ordinal)
+$warmAt=$normal.IndexOf('WarmupRunner();',[StringComparison]::Ordinal)
+$warmFinishAt=$normal.IndexOf('return FinishNormalEntry(0);',[StringComparison]::Ordinal)
+$claimAt=$normal.IndexOf('Dictionary<string, object> ticket = ClaimWithRetry(requestId, claimBody);',[StringComparison]::Ordinal)
+$executeAt=$normal.IndexOf('int actionResult = ExecuteClaimedAction(requestId, action, profile, profileRevision, claimCapability, startedAfterUpdate || profileResetPending);',[StringComparison]::Ordinal)
+$actionFinishAt=$normal.IndexOf('return FinishNormalEntry(actionResult);',[StringComparison]::Ordinal)
+if($normalAt -lt 0 -or $warmAt -le $normalAt -or $warmFinishAt -le $warmAt -or $claimAt -le $warmFinishAt -or $executeAt -le $claimAt -or $actionFinishAt -le $executeAt -or
+   $normal -notmatch 'if \(warmupRequested\)\s*\{\s*WarmupRunner\(\);\s*return FinishNormalEntry\(0\);\s*\}' -or
+   [regex]::Matches($normal,'return FinishNormalEntry\(').Count -ne 2 -or $normal -match 'TryReconcileReadinessProtocol|HoldIndependentlyVerifiedReadinessImage|ReadImmutableRunnerRelease'){
+    throw 'Optional readiness proof must follow completed warmup or action result, never delay ticket claim/execution.'
+}
+$finishSource=[regex]::Match($runnerCode,'(?s)private static int FinishNormalEntry\(int result\)\s*\{\s*try \{ TryReconcileReadinessProtocol\(Process.GetCurrentProcess\(\).MainModule.FileName\); \}\s*catch \{ /\* Preserve the already-established normal entry result\. \*/ \}\s*return result;\s*\}')
+if(-not $finishSource.Success){throw 'Optional repair may not replace the previously determined result.'}
+$updateSource=[regex]::Match($runnerCode,'(?s)private static string TryUpdateRunner\(\).*?private static [^\r\n]+\(')
+if(-not $updateSource.Success -or $updateSource.Value -notmatch 'WriteProtocolRegistration\(destination, false\);' -or
+   $updateSource.Value -match 'TryRegisterReadinessProtocol|TryReconcileReadinessProtocol|FinishNormalEntry\('){throw 'Updater parent must not register check-only route from a latest manifest.'}
 $repairSource=[regex]::Match($runnerCode,'(?s)private static void TryReconcileReadinessProtocol\(string executable\).*?private static void RemoveReadinessProtocolRegistration')
 if(-not $repairSource.Success -or $repairSource.Value -match 'args\[|startedAfterUpdate|WriteProtocolRegistration\(' -or
    $repairSource.Value -notmatch 'HoldIndependentlyVerifiedReadinessImage\(executable, root, RunnerVersion\)' -or

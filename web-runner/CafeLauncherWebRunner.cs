@@ -83,16 +83,10 @@ internal static class CafeLauncherWebRunner
                 }
             }
 
-            // An older updater may have installed this release and registered
-            // only the original action scheme. Independently reconcile the
-            // optional check scheme on a legitimate normal entry. The caller's
-            // --after-update argument conveys no registration authority.
-            TryReconcileReadinessProtocol(Process.GetCurrentProcess().MainModule.FileName);
-
             if (warmupRequested)
             {
                 WarmupRunner();
-                return 0;
+                return FinishNormalEntry(0);
             }
 
             failedStage = "claim-ticket";
@@ -131,7 +125,8 @@ internal static class CafeLauncherWebRunner
                 }
             }
             failedStage = "execute-ticket";
-            return ExecuteClaimedAction(requestId, action, profile, profileRevision, claimCapability, startedAfterUpdate || profileResetPending);
+            int actionResult = ExecuteClaimedAction(requestId, action, profile, profileRevision, claimCapability, startedAfterUpdate || profileResetPending);
+            return FinishNormalEntry(actionResult);
         }
         catch (Exception error)
         {
@@ -140,6 +135,17 @@ internal static class CafeLauncherWebRunner
             if (!warmupRequested) MessageBox.Show(SafeMessage(error), "CafeLauncher", MessageBoxButtons.OK, MessageBoxIcon.Warning);
             return 1;
         }
+    }
+
+    // An older updater may register only the original action route. After
+    // warmup or the claimed action has completed, independently reconcile the
+    // optional check route. No network repair can consume a pending ticket's
+    // claim/execution budget; the caller's --after-update conveys no authority.
+    private static int FinishNormalEntry(int result)
+    {
+        try { TryReconcileReadinessProtocol(Process.GetCurrentProcess().MainModule.FileName); }
+        catch { /* Preserve the already-established normal entry result. */ }
+        return result;
     }
 
     internal static bool TryParseReadinessUri(string raw, out string capability)
@@ -931,22 +937,9 @@ internal static class CafeLauncherWebRunner
             finally { if (File.Exists(temporary)) File.Delete(temporary); }
         }
         WriteProtocolRegistration(destination, false);
-        // This parent has already validated the new release bytes. Register
-        // only an absent/exact current check route with a held, rechecked
-        // destination. Migration of a previous owned check is left to the
-        // new child's independent current+prior immutable release proof.
-        try
-        {
-            string expectedCommand = "\"" + destination + "\" \"%1\"";
-            if (IsExactManagedReadinessPath(destination, runnerRoot, version) && IsNonRedirectedReadinessFile(destination))
-            using (FileStream held = new FileStream(destination, FileMode.Open, FileAccess.Read, FileShare.Read))
-            {
-                if (ReadinessImageMatches(held, (string)metadata["sha256"], (int)metadata["size"]) &&
-                    IsNonRedirectedReadinessFile(destination) && LegacyRegistryMatches(expectedCommand))
-                    TryRegisterReadinessProtocol(destination, null);
-            }
-        }
-        catch { /* A check-only route must not block the verified normal update. */ }
+        // Do not register the check route from the parent updater's latest
+        // manifest alone. The new child's normal completion independently
+        // proves its exact immutable release and any previous owned image.
         WriteUninstallRegistration(destination);
         string resetMarker = PendingProfileResetPath();
         string resetTemporary = resetMarker + "." + Guid.NewGuid().ToString("N") + ".tmp";
