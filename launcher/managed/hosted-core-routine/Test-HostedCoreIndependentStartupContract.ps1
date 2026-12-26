@@ -89,3 +89,79 @@ foreach($bad in @($v2.Replace('V2','V1'),$v1.Replace('V1','V2'),$v2.Replace('das
     if(-not $rejected){throw 'Invalid diagnostic version, missing stage, overlap, source or bound accepted'}
 }
 'PASS: exact independent and matched startup hosted workflow, owner, version, scenario and source refusals before any file or account work.'
+
+# Exact manual test-mode guards, extracted only; no hosted identity/account/file actions.
+foreach($leaf in 'Test-CafeHostedCoreSetup.ps1','Invoke-CafeHostedCoreSetupChild.ps1'){
+    $errors=$null;$tokens=$null;$ast=[Management.Automation.Language.Parser]::ParseFile((Join-Path $PSScriptRoot $leaf),[ref]$tokens,[ref]$errors)
+    if($errors.Count){throw 'Manual Core review source parse failed'}
+    $guard=@($ast.FindAll({param($n) $n -is [Management.Automation.Language.IfStatementAst] -and $n.Extent.Text.StartsWith('if($Manual265Review -and')},$true))
+    if($guard.Count -ne 1){throw 'Exact manual review gate missing or ambiguous'}
+    $block=[scriptblock]::Create($guard[0].Extent.Text)
+    $save=@{};foreach($k in 'GITHUB_ACTOR','GITHUB_TRIGGERING_ACTOR','CORE_MANUAL_REVIEW'){$save[$k]=[Environment]::GetEnvironmentVariable($k,'Process')}
+    try{
+        $env:GITHUB_ACTOR='fabjoncela';$env:GITHUB_TRIGGERING_ACTOR='fabjoncela';$env:CORE_MANUAL_REVIEW='true'
+        $Manual265Review=$true;$IndependentStartupReview=$false;$MatchedStartupReview=$false;$DiagnosticStagesReview=$false;$CombinedFunctionalReview=$false;$Post370ComparisonReview=$false;$RequireFreshBackend=$false
+        $NextVersion='2026.12.26.5';$NextSource='da2ab2d4aa14ed4b8a744c86ca7be1a1e4b08f07'
+        $FirstVersion=$NextVersion;$FirstSource=$NextSource;$Scenario='Setup';$Published=$false;& $block
+        $FirstVersion='2026.12.26.4';$FirstSource='f5965f5388204b7ad6e7909cc6d5fa71f897e79b';$Published=$true;$Scenario='Update';& $block;$Scenario='Rollback';& $block
+        function Expect-ManualRefusal {try{& $block;throw 'Unexpected manual pass'}catch{if($_.Exception.Message -cne 'Wrong exact manual Core 26.5 review inputs.'){throw}}}
+        $badNext=$NextSource;$NextSource='0'*40;Expect-ManualRefusal;$NextSource=$badNext
+        $Published=$false;Expect-ManualRefusal;$Published=$true
+        $Scenario='RepairHandoff';Expect-ManualRefusal;$Scenario='Update'
+        $IndependentStartupReview=$true;Expect-ManualRefusal;$IndependentStartupReview=$false
+        if($leaf -ceq 'Test-CafeHostedCoreSetup.ps1'){
+            $env:GITHUB_ACTOR='github-actions[bot]';Expect-ManualRefusal;$env:GITHUB_ACTOR='fabjoncela'
+            $env:GITHUB_TRIGGERING_ACTOR='other';Expect-ManualRefusal;$env:GITHUB_TRIGGERING_ACTOR='fabjoncela'
+            $env:CORE_MANUAL_REVIEW='false';Expect-ManualRefusal
+        }
+        $Manual265Review=$false;& $block
+    }finally{foreach($k in $save.Keys){[Environment]::SetEnvironmentVariable($k,$save[$k],'Process')}}
+}
+'PASS: closed manual retained Core review positive exact routes and negative owner/version/mode gates, without invoking them.'
+
+# Run only the exact Windows prior-download validation body with local inert transport.
+# Synthetic bytes exercise API pin comparison before download and byte pin after.
+$workflow=Join-Path (Split-Path -Parent (Split-Path -Parent (Split-Path -Parent $PSScriptRoot))) '.github\workflows\cafe-core-routine-pilot.yml'
+$raw=[IO.File]::ReadAllText($workflow)
+$m=[regex]::Match($raw,'(?ms)^      - name: Validate prior immutable release assets\r?\n.*?^        run: \|\r?\n(.*?)^      - name: Actual clean standard-user setup, update or rollback')
+if(-not $m.Success){throw 'Exact Windows prior validation body missing'}
+$body=[scriptblock]::Create($m.Groups[1].Value)
+$save=@{};foreach($k in 'PRIOR_VERSION','CORE_MANUAL_REVIEW','EXPECTED_PRIOR'){$save[$k]=[Environment]::GetEnvironmentVariable($k,'Process')}
+$utf=[Text.UTF8Encoding]::new($false)
+$sha=[Security.Cryptography.SHA256]::Create()
+try{$good=([BitConverter]::ToString($sha.ComputeHash($utf.GetBytes('local mock bytes')))).Replace('-','').ToLowerInvariant()}finally{$sha.Dispose()}
+$pins=@{'cafe-github-core-setup-v2026.12.26.4'=@{'cafe-core-setup.zip'=$good;'core-setup-proof.jsonl'=$good};'cafe-github-core-v2026.12.26.4'=@{'cafe-core-runtime.manifest.json'=$good;'cafe-core-runtime.zip'=$good;'runtime-proof.jsonl'=$good}}
+$root=[IO.Path]::Combine([IO.Path]::GetTempPath(),('CafePriorPinFixture-'+[guid]::NewGuid().ToString('N')))
+$null=[IO.Directory]::CreateDirectory($root)
+try{
+    $env:PRIOR_VERSION='2026.12.26.4';$env:CORE_MANUAL_REVIEW='true';$env:EXPECTED_PRIOR=$pins|ConvertTo-Json -Compress -Depth 5
+    foreach($case in 'Good','WrongApi','WrongBytes'){
+        $caseDir=Join-Path $root $case;$null=[IO.Directory]::CreateDirectory($caseDir)
+        $working=[Environment]::CurrentDirectory
+        [Environment]::CurrentDirectory=$caseDir
+        Push-Location $caseDir
+        try{
+            & {
+                $calls=[Collections.Generic.List[string]]::new()
+                function gh {
+                    $tag=([string]$args[-1]).Split('/')[-1]
+                    $assets=@(foreach($name in $pins[$tag].Keys){@{name=$name;digest=('sha256:'+$(if($case -ceq 'WrongApi'){'f'*64}else{$good}));state='uploaded';size=16}})
+                    $global:LASTEXITCODE=0
+                    @{tag_name=$tag;immutable=$true;draft=$false;prerelease=$true;published_at='today';assets=$assets}|ConvertTo-Json -Compress -Depth 5
+                }
+                function curl.exe {
+                    $path=$args[[Array]::IndexOf($args,'--output')+1]
+                    $calls.Add($path)
+                    [IO.File]::WriteAllText((Join-Path (Get-Location).Path $path),$(if($case -ceq 'WrongBytes'){'bad'}else{'local mock bytes'}),$utf)
+                    $global:LASTEXITCODE=0
+                }
+                $errorText=''
+                try{& $body}catch{$errorText=$_.Exception.Message}
+                if($case -ceq 'Good'){if($errorText -or $calls.Count -ne 5){throw ('Prior pin fixture success failed: '+$errorText)}}
+                if($case -ceq 'WrongApi'){if($errorText -cne 'Manual reviewed prior asset API digest changed' -or $calls.Count){throw 'Wrong prior API digest was not blocked before download'}}
+                if($case -ceq 'WrongBytes'){if($errorText -cne 'Prior public release asset verification failed' -or $calls.Count -ne 1){throw 'Wrong downloaded prior bytes did not fail closed'}}
+            }
+        }finally{Pop-Location;[Environment]::CurrentDirectory=$working}
+    }
+}finally{foreach($k in $save.Keys){[Environment]::SetEnvironmentVariable($k,$save[$k],'Process')}}
+'PASS: exact Windows prior API digest/bytes gate rejects mismatch before or after inert download.'

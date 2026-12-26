@@ -60,16 +60,65 @@ def prepare(api, version, source, build_id):
     }
 
 
+# Fixed retained build review, not publication authority.
+MANUAL_RECEIPT={"tag":"cafe-github-core-v2026.12.26.5","source":"da2ab2d4aa14ed4b8a744c86ca7be1a1e4b08f07","runId":51992345575,"artifactId":17929881252,"artifactSha256":"11ab3477acde022f9f478f7c213289262030a7568a486228c549c898c55c18b0","manifestSha256":"2a29b094ce05c79fbe254f917a42007204b8fd078e80e8e2396f0b368377baa0","runtimeSha256":"84d47c0cc43325923d056e21ab4637ba2fc87274cb978edcce4ebaa86a31e584","proofSha256":"3981f9bcfd03f498f47e199421abf69f9922856d0ebde2d4cf8ef13262efd219","setupArtifactId":17930085176,"setupArtifactSha256":"6108a43b4026db4cc86a2521ff4750f78c38c40fd120a873faa80fb61fdeb77d","setupSha256":"b8d962ad400a09d7fc6d83e920d9935e195d56788d1f12fdd4c68c997b1b8062","setupProofSha256":"e193e20c1fefb9c934de05c26f26efca6f6ec9b3d312270c8ccedff98f7fd85a"}
+MANUAL_PRIOR_SOURCE="f5965f5388204b7ad6e7909cc6d5fa71f897e79b"
+MANUAL_PRIOR_PINS={
+    "cafe-github-core-v2026.12.26.4": {
+        "cafe-core-runtime.manifest.json":"75c28fc4112efbc705f329f0e2cac8f91e2a995e1b394113d6be75a88be22d35",
+        "cafe-core-runtime.zip":"d0b85a851c5b688f665053b7d4fd7e1ad2701df4ba174136e4ddcc351370de36",
+        "runtime-proof.jsonl":"7e6124542ca7a4b0657b8389b64e06af51682791d2bc9dc79297a65a47c215cd"},
+    "cafe-github-core-setup-v2026.12.26.4": {
+        "cafe-core-setup.zip":"c4c3ec90e78ac960c1b04f4b3689a996bee6661bf9c91a4b6e17ee680ce33114",
+        "core-setup-proof.jsonl":"8fd3904a435fa27103b559123e09536ad351789e4dbb625861fdb6f48954b59d"}}
+
+def validate_manual_selection(env):
+    if (env.get("GITHUB_ACTOR")!="fabjoncela" or env.get("GITHUB_TRIGGERING_ACTOR")!="fabjoncela" or
+            (env.get("CORE_VERSION"),env.get("CORE_SOURCE"),env.get("CORE_BUILD_RUN"))!=
+            ("2026.12.26.5",MANUAL_RECEIPT["source"],str(MANUAL_RECEIPT["runId"]))):
+        raise ValueError("Only exact owner-selected retained Core review is admitted")
+
+def prepare_manual(api, env):
+    validate_manual_selection(env)
+    info=prepare(api,env["CORE_VERSION"],env["CORE_SOURCE"],env["CORE_BUILD_RUN"])
+    expected={"version":"2026.12.26.5","source":MANUAL_RECEIPT["source"],"build_run":str(MANUAL_RECEIPT["runId"]),
+        "prior_version":"2026.12.26.4","prior_source":MANUAL_PRIOR_SOURCE,
+        "artifact_id":str(MANUAL_RECEIPT["artifactId"]),"artifact_sha":MANUAL_RECEIPT["artifactSha256"],
+        "setup_artifact_id":str(MANUAL_RECEIPT["setupArtifactId"]),"setup_artifact_sha":MANUAL_RECEIPT["setupArtifactSha256"]}
+    if info!=expected: raise ValueError("Manual review artifact or prior identity changed")
+    run=api.get("actions/runs/"+info["build_run"])
+    if run.get("run_attempt")!=1 or run.get("actor",{}).get("login")!="fabjoncela" or run.get("triggering_actor",{}).get("login")!="fabjoncela":
+        raise ValueError("Manual review retained build attempt or owner changed")
+    for tag,pins in MANUAL_PRIOR_PINS.items():
+        release=api.get("releases/tags/"+tag)
+        safe_release(release,tag)
+        if {a["name"]:a["digest"] for a in release["assets"]}!={name:"sha256:"+digest for name,digest in pins.items()}:
+            raise ValueError("Manual review prior immutable asset changed")
+    tags={MANUAL_RECEIPT["tag"],"cafe-github-core-setup-v2026.12.26.5"}
+    if any(release["tag_name"] in tags for release in api.pages("releases",None)):
+        raise ValueError("Manual review candidate release already exists")
+    return {**info,"manual_review":"true","expected_receipt":json.dumps(MANUAL_RECEIPT,separators=(",",":")),"expected_prior":json.dumps(MANUAL_PRIOR_PINS,separators=(",",":"))}
+
+
 def main():
-    if os.environ.get("GITHUB_ACTIONS")!="true" or os.environ.get("GITHUB_REPOSITORY")!=REPO or os.environ.get("GITHUB_EVENT_NAME")!="workflow_dispatch" or os.environ.get("GITHUB_REF")!="refs/heads/main" or os.environ.get("GITHUB_WORKFLOW_REF")!=REPO+"/.github/workflows/cafe-core-routine-pilot.yml@refs/heads/main" or os.environ.get("CAFE_ROUTINE_RELEASES_ENABLED")!="true":
+    if os.environ.get("GITHUB_ACTIONS")!="true" or os.environ.get("GITHUB_REPOSITORY")!=REPO or os.environ.get("GITHUB_EVENT_NAME")!="workflow_dispatch" or os.environ.get("GITHUB_REF")!="refs/heads/main" or os.environ.get("GITHUB_WORKFLOW_REF")!=REPO+"/.github/workflows/cafe-core-routine-pilot.yml@refs/heads/main":
         raise ValueError("Only trusted enabled main pilot may prepare")
     head=subprocess.check_output(["git","rev-parse","HEAD"],text=True).strip()
     api=GitHub(os.environ.get("GH_TOKEN"),head)
-    plan_source=subprocess.check_output(["git","log","--first-parent","--full-history","-1","--format=%H","--",PLAN],text=True).strip()
-    with open(PLAN,encoding="utf-8") as handle:
-        if parse_plan(handle.read()) != ("Core",os.environ["CORE_VERSION"]) or plan_source != os.environ["CORE_SOURCE"]:
-            raise ValueError("Routine pilot does not match reviewed Core version plan")
-    info=prepare(api,os.environ["CORE_VERSION"],os.environ["CORE_SOURCE"],os.environ["CORE_BUILD_RUN"])
+    manual=os.environ.get("CORE_MANUAL_REVIEW","false")
+    if manual=="true":
+        info=prepare_manual(api,os.environ)
+    elif manual=="false":
+        if os.environ.get("CAFE_ROUTINE_RELEASES_ENABLED")!="true":
+            raise ValueError("Only trusted enabled main pilot may prepare")
+        plan_source=subprocess.check_output(["git","log","--first-parent","--full-history","-1","--format=%H","--",PLAN],text=True).strip()
+        with open(PLAN,encoding="utf-8") as handle:
+            if parse_plan(handle.read()) != ("Core",os.environ["CORE_VERSION"]) or plan_source != os.environ["CORE_SOURCE"]:
+                raise ValueError("Routine pilot does not match reviewed Core version plan")
+        info=prepare(api,os.environ["CORE_VERSION"],os.environ["CORE_SOURCE"],os.environ["CORE_BUILD_RUN"])
+        info.update(manual_review="false",expected_receipt="",expected_prior="")
+    else:
+        raise ValueError("Unknown Core pilot mode")
     for source in (info["source"],info["prior_source"]):
         subprocess.run(["git","merge-base","--is-ancestor",source,head],check=True)
     with open(os.environ["GITHUB_OUTPUT"],"a",encoding="utf-8") as handle:
