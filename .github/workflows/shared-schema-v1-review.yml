@@ -7,6 +7,8 @@ on:
       - 'tools/fixtures/shared-schema-v1.json'
       - 'tools/Observe-SharedSchemaV1Legacy.ps1'
       - 'tools/test_shared_schema_v1_review.py'
+      - 'tools/strict_shared_draft_review.py'
+      - 'tools/test_strict_shared_draft_review.py'
       - '.github/workflows/shared-schema-v1-review.yml'
   workflow_dispatch:
 
@@ -32,3 +34,4 @@ jobs:
         with:
           python-version: '3.10'
       - run: python tools/test_shared_schema_v1_review.py --backend-checkout backend
+      - run: python tools/test_strict_shared_draft_review.py --backend-checkout backend
