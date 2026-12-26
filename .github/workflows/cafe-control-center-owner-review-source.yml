@@ -5,6 +5,7 @@ on:
       - '.github/workflows/cafe-control-center-owner-review-source.yml'
       - 'launcher/control-center/*IndependentOwnerEnrollment*'
       - 'launcher/control-center/*IndependentOwnerAdoptionProducer*'
+      - 'launcher/control-center/*IndependentOwner26IdentityReview*'
 permissions:
   contents: read
 jobs:
@@ -23,3 +24,7 @@ jobs:
       - name: Review private owner adoption stage source only
         shell: powershell
         run: ./launcher/control-center/Test-CafeCenterIndependentOwnerAdoptionProducerSource.ps1
+
+      - name: Review separate .26.2 identities without authorization
+        shell: powershell
+        run: ./launcher/control-center/Test-CafeCenterIndependentOwner26IdentityReview.ps1
