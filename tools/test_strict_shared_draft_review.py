@@ -163,6 +163,8 @@ def main():
         ('{"x":Infinity}', "invalid-json"),
         ('{"x":1e9999}', "invalid-json"),
         ('{"x":-1e9999}', "invalid-json"),
+        ('{"x":9007199254740992}', "invalid-json"),
+        ('{"x":-9007199254740992}', "invalid-json"),
         ('{"x":' + "9" * 5000 + '}', "invalid-json"),
         (r'{"x":"\ud800"}', "invalid-json"),
         ('{"x":' + "[" * 65 + "0" + "]" * 65 + '}', "invalid-json"),

@@ -38,6 +38,14 @@ def strict_json(text):
             obj[key] = value
         return obj
 
+    def safe_integer(value):
+        if len(value.lstrip("-")) > 16:
+            refuse("invalid-json")
+        number = int(value)
+        if abs(number) > (1 << 53) - 1:
+            refuse("invalid-json")
+        return number
+
     def finite_float(value):
         number = float(value)
         if not math.isfinite(number):
@@ -59,7 +67,7 @@ def strict_json(text):
 
     try:
         result = json.loads(
-            text, object_pairs_hook=pairs, parse_float=finite_float,
+            text, object_pairs_hook=pairs, parse_float=finite_float, parse_int=safe_integer,
             parse_constant=lambda _: refuse("invalid-json")
         )
         valid_unicode(result)

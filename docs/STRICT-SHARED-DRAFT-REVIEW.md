@@ -49,7 +49,7 @@ Run the review fixtures:
 python tools/test_strict_shared_draft_review.py --backend-checkout C:\path\to\cafelauncher-backend
 ```
 
-The exact 43 existing canonical backend golden cases and 54 typed-draft
+The exact 43 existing canonical backend golden cases and 56 typed-draft
 scenarios pass locally. Tests use all six default profiles, preserve Hue=-1
 unless explicitly changed, verify strict numeric/boolean/enum and profile
 identity failures, stale revision/hash, malformed/duplicate/non-finite JSON,
