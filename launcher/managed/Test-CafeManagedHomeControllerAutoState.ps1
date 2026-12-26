@@ -13,13 +13,15 @@ try{
     $lockHash=(Get-FileHash -LiteralPath $lockPath).Hash
     $digest=(Get-FileHash -LiteralPath $entry).Hash.ToLowerInvariant()
     $mod=Import-Module (Join-Path $PSScriptRoot 'CafeManagedHomeControllerAutoState.psm1') -Force -PassThru -DisableNameChecking
-    # Correct path and writable handle are not sufficient. Both competing
-    # read and write must be denied by an actual sharing violation.
-    foreach($share in @([IO.FileShare]::Read,[IO.FileShare]::Write,[IO.FileShare]::ReadWrite)){
+    # Correct path and writable handle are not sufficient. Competing
+    # read, write and delete must be denied by actual sharing violations.
+    foreach($share in @([IO.FileShare]::Read,[IO.FileShare]::Write,[IO.FileShare]::ReadWrite,[IO.FileShare]::Delete,([IO.FileShare]::Read -bor [IO.FileShare]::Delete),([IO.FileShare]::Write -bor [IO.FileShare]::Delete))){
         $shared=[IO.FileStream]::new($lockPath,'Open','ReadWrite',$share)
         try{
             $denied=$false
-            try{& $mod {param($r,$h) Assert-CafeControllerStateLock $r $h} $root $shared}catch{$denied=$true}
+            try{& $mod {param($r,$h) Assert-CafeControllerStateLock $r $h} $root $shared}catch{$denied=$true
+                if($share -eq [IO.FileShare]::Delete -and $_.Exception.Message -cne 'Controller state handoff delete sharing unverified.'){throw 'DELETE witness did not independently reject delete sharing.'}
+            }
             if(-not $denied){throw ('Shared handoff accepted: '+$share)}
             $boot=@{owner='S-1-5-21-1-2-3-1001';controller=$digest;version='2026.12.20.1'}
             $proof=@{Status='HomeControllerProofVerified';MaintenanceV2=$true;ControllerSha256=$digest;Version='2026.12.24.13';SourceSha=('b'*40)}
@@ -28,7 +30,26 @@ try{
             if(-not $denied -or (Test-Path -LiteralPath (Join-Path $root 'github-home-controller-selection.v1'))){throw 'Shared handoff created state.'}
         }finally{$shared.Dispose()}
     }
-    if((Get-FileHash -LiteralPath $lockPath).Hash -cne $lockHash){throw 'Read/write witness changed lock bytes.'}
+    # A delete-share handle can survive a rename while its Name is unchanged.
+    # Deliberately replace only this disposable fixture path with a different
+    # exclusive file; the old handle must not authenticate the replacement.
+    $moved=Join-Path $root 'inert-moved-handoff.lock'
+    $oldHandle=[IO.FileStream]::new($lockPath,'Open','ReadWrite','Delete')
+    $replacementHandle=$null
+    try{
+        [IO.File]::Move($lockPath,$moved)
+        [IO.File]::WriteAllText($lockPath,'different inert file')
+        $replacementHandle=[IO.FileStream]::new($lockPath,'Open','ReadWrite','None')
+        $denied=$false
+        try{& $mod {param($r,$h) Assert-CafeControllerStateLock $r $h} $root $oldHandle}catch{$denied=$true
+            if($_.Exception.Message -cne 'Controller state lock file identity changed.'){throw 'Renamed lock did not fail on file identity.'}
+        }
+        if(-not $denied){throw 'Renamed old handle authenticated a different path file.'}
+    }finally{
+        if($replacementHandle){$replacementHandle.Dispose()};$oldHandle.Dispose()
+        if([IO.File]::Exists($moved)){if([IO.File]::Exists($lockPath)){[IO.File]::Delete($lockPath)};[IO.File]::Move($moved,$lockPath)}
+    }
+    if((Get-FileHash -LiteralPath $lockPath).Hash -cne $lockHash){throw 'Sharing/identity witness changed original lock bytes.'}
     $lock=[IO.FileStream]::new($lockPath,'Open','ReadWrite','None')
     & $mod {
         param($root,$lock,$image,$digest)

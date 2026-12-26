@@ -7,14 +7,79 @@ $ErrorActionPreference='Stop'
 $script:Core=Import-Module (Join-Path $PSScriptRoot '../../home-remote/managed/CafeManagedCore.psm1') -PassThru -DisableNameChecking
 $script:Utf8=[Text.UTF8Encoding]::new($false,$true)
 Add-Type -AssemblyName System.Security
+# Windows fixed-file sharing witness only. No rename/delete/disposition,
+# content write, arbitrary PID, or authority issuance. The metadata handle
+# asks for zero data access; the DELETE probe only attempts to open access.
+# The actual native owner route still must hold FileShare.None.
+if(-not ('CafeLauncher.ControllerAutoReview.LockSharingWitness' -as [type])){
+    Add-Type -TypeDefinition @"
+using System;
+using System.Runtime.InteropServices;
+using Microsoft.Win32.SafeHandles;
+namespace CafeLauncher.ControllerAutoReview {
+    public static class LockSharingWitness {
+        const uint SHARE_ALL = 7, OPEN_EXISTING = 3, OPEN_REPARSE_POINT = 0x00200000;
+        const uint DELETE_ACCESS = 0x00010000, ATTR_DIRECTORY = 0x10, ATTR_REPARSE_POINT = 0x400;
+        const int ERROR_SHARING_VIOLATION = 32, FILE_ID_INFO_CLASS = 18;
+        [StructLayout(LayoutKind.Sequential)]
+        struct FileInfo {
+            public uint Attributes;
+            public System.Runtime.InteropServices.ComTypes.FILETIME CreationTime, LastAccessTime, LastWriteTime;
+            public uint VolumeSerialNumber, FileSizeHigh, FileSizeLow, NumberOfLinks, FileIndexHigh, FileIndexLow;
+        }
+        // FILE_ID_INFO uses the full 128-bit identifier, not the potentially
+        // insufficient legacy 64-bit file index on some Windows file systems.
+        [StructLayout(LayoutKind.Sequential)]
+        struct FileIdInfo {
+            public ulong VolumeSerialNumber, FileIdPart0, FileIdPart1;
+        }
+        [DllImport("kernel32.dll", CharSet=CharSet.Unicode, ExactSpelling=true, SetLastError=true)]
+        static extern SafeFileHandle CreateFileW(string name, uint desiredAccess, uint shareMode, IntPtr security,
+            uint creationDisposition, uint flags, IntPtr template);
+        [DllImport("kernel32.dll", SetLastError=true)]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        static extern bool GetFileInformationByHandle(SafeFileHandle file, out FileInfo info);
+        [DllImport("kernel32.dll", SetLastError=true)]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        static extern bool GetFileInformationByHandleEx(SafeFileHandle file, int infoClass, out FileIdInfo info, uint size);
+        static bool ReadRegularId(SafeFileHandle file, out FileIdInfo id) {
+            id = new FileIdInfo();
+            FileInfo basic;
+            return GetFileInformationByHandle(file,out basic) &&
+                (basic.Attributes & (ATTR_DIRECTORY | ATTR_REPARSE_POINT)) == 0 &&
+                GetFileInformationByHandleEx(file,FILE_ID_INFO_CLASS,out id,(uint)Marshal.SizeOf(typeof(FileIdInfo))) &&
+                (id.FileIdPart0 != 0 || id.FileIdPart1 != 0);
+        }
+        public static bool MatchesPath(SafeFileHandle held, string path) {
+            if (held == null || held.IsInvalid || held.IsClosed) return false;
+            FileIdInfo expected, actual;
+            if (!ReadRegularId(held,out expected)) return false;
+            using (var query=CreateFileW(path,0,SHARE_ALL,IntPtr.Zero,OPEN_EXISTING,OPEN_REPARSE_POINT,IntPtr.Zero)) {
+                if (query.IsInvalid || !ReadRegularId(query,out actual)) return false;
+                return expected.VolumeSerialNumber == actual.VolumeSerialNumber &&
+                    expected.FileIdPart0 == actual.FileIdPart0 && expected.FileIdPart1 == actual.FileIdPart1;
+            }
+        }
+        public static bool DeleteSharingDenied(string path) {
+            using (var probe=CreateFileW(path,DELETE_ACCESS,SHARE_ALL,IntPtr.Zero,OPEN_EXISTING,OPEN_REPARSE_POINT,IntPtr.Zero)) {
+                // No FILE_FLAG_DELETE_ON_CLOSE; close without modifying the file.
+                int error=Marshal.GetLastWin32Error();
+                return probe.IsInvalid && error == ERROR_SHARING_VIOLATION;
+            }
+        }
+    }
+}
+"@
+}
 function Assert-CafeControllerStateLock([string]$Root,[IO.FileStream]$Lock){
     & $script:Core {param($r) Assert-CafeManagedPath $r -Directory} $Root
     $path=Join-Path $Root 'github-home-handoff.lock'
     if(-not $Lock -or -not $Lock.CanRead -or -not $Lock.CanWrite -or
        $Lock.Name -ine $path){throw 'Controller state handoff not held.'}
     & $script:Core {param($p) Assert-CafeManagedPath $p} $path
+    if(-not [CafeLauncher.ControllerAutoReview.LockSharingWitness]::MatchesPath($Lock.SafeFileHandle,$path)){throw 'Controller state lock file identity changed.'}
     # A writable stream with the right name is not proof of exclusivity.
-    # Reject independent read OR write access while the exact caller handle
+    # Reject independent read, write OR delete access while the exact caller handle
     # is held. Open-existing probes never alter bytes; only sharing-violation
     # evidence counts (access denied, missing/moved path, other I/O fail shut).
     # The authenticated native caller still must acquire FileShare.None.
@@ -27,6 +92,8 @@ function Assert-CafeControllerStateLock([string]$Root,[IO.FileStream]$Lock){
             if(($_.Exception.HResult -band 65535) -ne 32){throw 'Controller state handoff exclusivity unverified.'}
         }finally{if($probe){$probe.Dispose()}}
     }
+    if(-not [CafeLauncher.ControllerAutoReview.LockSharingWitness]::DeleteSharingDenied($path)){throw 'Controller state handoff delete sharing unverified.'}
+    if(-not [CafeLauncher.ControllerAutoReview.LockSharingWitness]::MatchesPath($Lock.SafeFileHandle,$path)){throw 'Controller state lock identity changed during witness.'}
 }
 function Get-CafeControllerStatePath([string]$Root){Join-Path $Root 'github-home-controller-selection.v1'}
 function Get-CafeControllerClaimPath([string]$Root){Join-Path $Root 'github-home-controller-claim.v1'}
