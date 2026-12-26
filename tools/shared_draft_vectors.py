@@ -112,6 +112,26 @@ def main():
             record_stage(v,snapshot,request)
         except DraftRefusal:
             pass
+    # Ordinal identity/field-name witnesses: culture-sensitive native string
+    # comparisons can ignore these characters, but Python contract does not.
+    for kind, value in (("profileId","Fab\u00adMode"),("ProfileName","Fab\u0000Mode"),
+                        ("CfgDownloadUrl","/v1/cfg/fa\u00adb.cfg"),("RefreshPolicy","Highe\u00adst"),
+                        ("patchField","Logi\u00adtechDPI")):
+        snapshot={"revision":7,"profile":copy.deepcopy(lookup["profile-defaults-FabMode"]["expected"]["value"]),
+                  "graphics":copy.deepcopy(lookup["graphics-defaults-FabMode"]["expected"]["value"]),
+                  "cfg":'sensitivity "1.25"\n'}
+        request={"contractVersion":1,"profileId":"FabMode","baseRevision":7,"baseHashes":bundle_hashes(snapshot),"patch":{}}
+        if kind=="profileId":
+            request["profileId"]=value
+        elif kind=="patchField":
+            request["patch"]={"profile":{value:1600}}
+        else:
+            snapshot["graphics" if kind=="RefreshPolicy" else "profile"][kind]=value
+            request["baseHashes"]=bundle_hashes(snapshot)
+        try:
+            record_stage(v,snapshot,request)
+        except DraftRefusal:
+            pass
     print(encode({"contractVersion":1,"backendSource":BACKEND,"catalogue":fixture["catalogue"],
                   "cases":cases,"transportCases":transport}))
 
