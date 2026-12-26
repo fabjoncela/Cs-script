@@ -12099,14 +12099,15 @@ function Complete-CafeWebRunnerProfileReset {
     }
 }
 function Invoke-CafeWebApplyProfile {
-    param([Parameter(Mandatory=$true)][string]$ProfileName)
+    param([Parameter(Mandatory=$true)][string]$ProfileName,[int]$LocalDashboardRevision=0)
     $run=$ProfileName
     try{
         Start-CafeWebProgressStage -Name 'Check profile state and refresh verified snapshot' -Detail 'Checking pending edits and reading the selected profile from the backend.'
         $pinnedRevision=0
-        $revisionText=if($script:CafeHomePlayV2){$env:CAFE_HOME_PLAY_V2_REVISION}else{$env:CAFE_WEB_PROFILE_REVISION}
+        if($LocalDashboardRevision -gt 0 -and ($script:CafeHomePlayV2 -or $env:CAFE_WEB_ACTION)){throw 'Local dashboard revision cannot authorize a remote action.'}
+        $revisionText=if($LocalDashboardRevision -gt 0){$LocalDashboardRevision}elseif($script:CafeHomePlayV2){$env:CAFE_HOME_PLAY_V2_REVISION}else{$env:CAFE_WEB_PROFILE_REVISION}
         if(-not [int]::TryParse([string]$revisionText,[ref]$pinnedRevision) -or $pinnedRevision -lt 1){throw 'The runner did not provide a valid backend-pinned profile revision.'}
-        $snapshot=Reset-CafeWebPendingEditsAfterRunnerUpdate -ProfileName $ProfileName -PinnedRevision $pinnedRevision
+        $snapshot=if($LocalDashboardRevision -le 0){Reset-CafeWebPendingEditsAfterRunnerUpdate -ProfileName $ProfileName -PinnedRevision $pinnedRevision}
         $pending=Get-CafeWebPendingReason -ProfileName $ProfileName
         if($pending){Complete-CafeWebProgressStage -Name 'Check profile state and refresh verified snapshot' -Status 'SKIPPED' -Detail $pending;return (New-CafeWebProfileActionEnvelope -State 'SKIPPED' -Summary $pending -Steps @([ordered]@{name='Profile state';status='SKIPPED';detail=$pending}))}
         if(-not $snapshot){$snapshot=Get-CafeWebActionSnapshot -ProfileName $ProfileName -Revision $pinnedRevision}
@@ -12214,14 +12215,15 @@ if($WebAction){return (Apply-CS2ModeGraphics -ModeName $ModeName -Preset $Preset
 return (Apply-CS2ModeGraphics -ModeName $ModeName -Preset $Preset)
 }
 function Invoke-CafeWebApplyGraphics {
-    param([Parameter(Mandatory=$true)][string]$ProfileName)
+    param([Parameter(Mandatory=$true)][string]$ProfileName,[int]$LocalDashboardRevision=0)
     $mayHaveChanged=$false
     try{
         Start-CafeWebProgressStage -Name 'Check graphics profile state and refresh snapshot' -Detail 'Checking pending edits and reading the selected graphics preset from the backend.'
         $pinnedRevision=0
-        $revisionText=if($script:CafeHomePlayV2){$env:CAFE_HOME_PLAY_V2_REVISION}else{$env:CAFE_WEB_PROFILE_REVISION}
+        if($LocalDashboardRevision -gt 0 -and ($script:CafeHomePlayV2 -or $env:CAFE_WEB_ACTION)){throw 'Local dashboard revision cannot authorize a remote action.'}
+        $revisionText=if($LocalDashboardRevision -gt 0){$LocalDashboardRevision}elseif($script:CafeHomePlayV2){$env:CAFE_HOME_PLAY_V2_REVISION}else{$env:CAFE_WEB_PROFILE_REVISION}
         if(-not [int]::TryParse([string]$revisionText,[ref]$pinnedRevision) -or $pinnedRevision -lt 1){throw 'The runner did not provide a valid backend-pinned profile revision.'}
-        $snapshot=Reset-CafeWebPendingEditsAfterRunnerUpdate -ProfileName $ProfileName -PinnedRevision $pinnedRevision
+        $snapshot=if($LocalDashboardRevision -le 0){Reset-CafeWebPendingEditsAfterRunnerUpdate -ProfileName $ProfileName -PinnedRevision $pinnedRevision}
         $pending=Get-CafeWebPendingReason -ProfileName $ProfileName
         if($pending){Complete-CafeWebProgressStage -Name 'Check graphics profile state and refresh snapshot' -Status 'SKIPPED' -Detail $pending;return (New-CafeWebProfileActionEnvelope -State 'SKIPPED' -Summary $pending -Steps @([ordered]@{name='Profile state';status='SKIPPED';detail=$pending}))}
         if(-not $snapshot){$snapshot=Get-CafeWebActionSnapshot -ProfileName $ProfileName -Revision $pinnedRevision}
@@ -12444,7 +12446,7 @@ function Complete-CafeWebProgressStage {
     Write-CafeWebProgress -Name $Name -Status $Status -Detail $timedDetail
 }
 function Invoke-CafeWebPlayExec {
-    param([Parameter(Mandatory=$true)][string]$ProfileName,[ValidateRange(1,110)][int]$Cs2StartTimeoutSeconds=60)
+    param([Parameter(Mandatory=$true)][string]$ProfileName,[int]$LocalDashboardRevision=0,[ValidateRange(1,110)][int]$Cs2StartTimeoutSeconds=60)
     $steps=New-Object 'System.Collections.Generic.List[object]'
     $cfgName=''
     $cs2Running=$false
@@ -12459,9 +12461,10 @@ function Invoke-CafeWebPlayExec {
 
         Start-CafeWebProgressStage -Name 'Check pending profile changes and Steam/CS2 session' -Detail 'Checking local profile edits, Steam login, and a unique CS2 config target.'
         $pinnedRevision=0
-        $revisionText=if($script:CafeHomePlayV2){$env:CAFE_HOME_PLAY_V2_REVISION}else{$env:CAFE_WEB_PROFILE_REVISION}
+        if($LocalDashboardRevision -gt 0 -and ($script:CafeHomePlayV2 -or $env:CAFE_WEB_ACTION)){throw 'Local dashboard revision cannot authorize a remote action.'}
+        $revisionText=if($LocalDashboardRevision -gt 0){$LocalDashboardRevision}elseif($script:CafeHomePlayV2){$env:CAFE_HOME_PLAY_V2_REVISION}else{$env:CAFE_WEB_PROFILE_REVISION}
         if(-not [int]::TryParse([string]$revisionText,[ref]$pinnedRevision) -or $pinnedRevision -lt 1){throw 'The runner did not provide a valid backend-pinned profile revision.'}
-        $updatedSnapshot=Reset-CafeWebPendingEditsAfterRunnerUpdate -ProfileName $ProfileName -PinnedRevision $pinnedRevision
+        $updatedSnapshot=if($LocalDashboardRevision -le 0){Reset-CafeWebPendingEditsAfterRunnerUpdate -ProfileName $ProfileName -PinnedRevision $pinnedRevision}
         $queuePath=Get-CafeBackendQueuePath -ProfileName $ProfileName
         if($script:PendingSync[$ProfileName] -or $script:PendingTarget[$ProfileName] -eq 'GitHubLegacy' -or
            (Test-Path -LiteralPath $queuePath -PathType Leaf) -or
@@ -12812,7 +12815,7 @@ function Get-CafeWebDoAllCredentialPresence([string]$ProfileName) {
     }catch{return 'unverified'}
 }
 function Invoke-CafeWebDoAll {
-    param([Parameter(Mandatory=$true)][string]$ProfileName,[switch]$PublicWebRunner)
+    param([Parameter(Mandatory=$true)][string]$ProfileName,[switch]$PublicWebRunner,[int]$LocalDashboardRevision=0)
     $steps=New-Object 'System.Collections.Generic.List[object]'
     $startedActions=0
     $confirmedSteps=0
@@ -12821,6 +12824,7 @@ function Invoke-CafeWebDoAll {
     Write-CafeHomeDoAllOutcome 0
     $faceitAttempted=$false
     try{
+        if($LocalDashboardRevision -gt 0 -and ($script:CafeHomePlayV2 -or $PublicWebRunner -or $env:CAFE_WEB_ACTION)){throw 'Local dashboard Do All cannot authorize a remote action.'}
         Start-CafeWebProgressStage -Name 'Check Steam session' -Detail 'Checking for an active signed-in Steam account before changing profile settings.'
         $steamSession=Wait-CafeDoAllSteamSession
         $initialSteamUser=$steamSession.UserId
@@ -12865,10 +12869,12 @@ function Invoke-CafeWebDoAll {
             Confirm-CafeHomePlayLocalGate
             [IO.File]::WriteAllText($script:CafeHomeDoAllStage,'1')
         }
-        $credentialPresence=if($PublicWebRunner -and -not $script:CafeHomePlayV2 -and (Test-CafeWebDoAllOptionalFaceitEnabled)){Get-CafeWebDoAllCredentialPresence $ProfileName}else{'required'}
-        $skipFaceit=$credentialPresence -ceq 'missing'
+        $credentialPresence=if($LocalDashboardRevision -gt 0 -and -not (Test-FaceitAutomationEnabled)){'disabled'}
+            elseif(($PublicWebRunner -or $LocalDashboardRevision -gt 0) -and -not $script:CafeHomePlayV2 -and (Test-CafeWebDoAllOptionalFaceitEnabled)){Get-CafeWebDoAllCredentialPresence $ProfileName}else{'required'}
+        $skipFaceit=$credentialPresence -cin @('missing','disabled')
         if($skipFaceit){
-            $faceitDetail='Skipped logFc: no FACEIT credentials are saved for this profile on this PC. FACEIT and Anti-Cheat readiness were not verified.'
+            $faceitDetail=if($credentialPresence -ceq 'disabled'){'Skipped logFc: FACEIT assistance is disabled in this PC mode. FACEIT and Anti-Cheat readiness were not verified.'}
+                else{'Skipped logFc: no FACEIT credentials are saved for this profile on this PC. FACEIT and Anti-Cheat readiness were not verified.'}
             Start-CafeWebProgressStage -Name 'Verify FACEIT session' -Detail 'Checking whether the selected profile has saved FACEIT credentials.'
             Complete-CafeWebProgressStage -Name 'Verify FACEIT session' -Status 'SKIPPED' -Detail $faceitDetail
             [void]$steps.Add([ordered]@{name='FACEIT verification';status='SKIPPED';detail=$faceitDetail})
@@ -12900,9 +12906,9 @@ function Invoke-CafeWebDoAll {
             [void]$steps.Add([ordered]@{name='FACEIT verification';status='SUCCESS';detail=$faceitDetail})
         }
         foreach($action in @(
-            [pscustomobject]@{Name='Apply Profile';Call={Invoke-CafeWebApplyProfile -ProfileName $ProfileName}},
-            [pscustomobject]@{Name='Game Graphics';Call={Invoke-CafeWebApplyGraphics -ProfileName $ProfileName}},
-            [pscustomobject]@{Name='Play + Settings';Call={Invoke-CafeWebPlayExec -ProfileName $ProfileName}}
+            [pscustomobject]@{Name='Apply Profile';Call={if($LocalDashboardRevision -gt 0){Invoke-CafeWebApplyProfile -ProfileName $ProfileName -LocalDashboardRevision $LocalDashboardRevision}else{Invoke-CafeWebApplyProfile -ProfileName $ProfileName}}},
+            [pscustomobject]@{Name='Game Graphics';Call={if($LocalDashboardRevision -gt 0){Invoke-CafeWebApplyGraphics -ProfileName $ProfileName -LocalDashboardRevision $LocalDashboardRevision}else{Invoke-CafeWebApplyGraphics -ProfileName $ProfileName}}},
+            [pscustomobject]@{Name='Play + Settings';Call={if($LocalDashboardRevision -gt 0){Invoke-CafeWebPlayExec -ProfileName $ProfileName -LocalDashboardRevision $LocalDashboardRevision}else{Invoke-CafeWebPlayExec -ProfileName $ProfileName}}}
         )){
             if((Get-CafeWebActiveSteamUserId) -ne $initialSteamUser -or (Test-CafeHomeCS2Session)){
                 $detail='The Steam account changed or CS2 started during Do All. No later steps were run.'
@@ -12952,7 +12958,7 @@ function Invoke-CafeWebDoAll {
                 $confirmedSteps=$confirmedSteps -bor (1 -shl ($startedActions-1))
                 Write-CafeHomeDoAllOutcome $confirmedSteps
             }
-            if($resultState -notin @('COMPLETED','PARTIAL') -or -not $known){
+            if($resultState -notin @('COMPLETED','PARTIAL') -or -not $known -or ($LocalDashboardRevision -gt 0 -and $resultState -ceq 'PARTIAL')){
                 $stopState=if($resultState -eq 'INTERRUPTED' -or -not $known){'INTERRUPTED'}elseif($startedActions -gt 0){'PARTIAL'}else{$resultState}
                 if($stopState -eq 'FAILED' -and $startedActions -gt 0){$stopState='PARTIAL'}
                 return (New-CafeWebProfileActionEnvelope -State $stopState -Summary ('Do All stopped at '+$action.Name+'. Later steps were not run.') -Steps $steps.ToArray() -ExecutionOutcomeKnown $known)
@@ -13261,6 +13267,8 @@ $script:SelectedProfile='FabMode'
 $script:SelectedProfileTitle=$null
 $script:SelectedProfileDetails=$null
 $script:SelectedProfileHint=$null
+$script:ProfileSelector=$null
+$script:ProfileDashboardBusy=$false
 function New-CafeLabel {
     param([string]$Text,[int]$FontSize=10,[switch]$Strong)
     $label=New-Object System.Windows.Forms.Label
@@ -13381,6 +13389,7 @@ function Update-SelectedProfileCard {
     if(-not $script:GamingProfiles.Contains($Name)){return}
     if(Get-Variable StartupProfileJob -Scope Script -ErrorAction SilentlyContinue){$script:StartupProfileInvalid=$true}
     $script:SelectedProfile=$Name
+    if($script:ProfileSelector -and $script:ProfileSelector.SelectedItem -cne $Name){$script:ProfileSelector.SelectedItem=$Name}
     $p=$script:GamingProfiles[$Name]
     $cs2Preset=$null
     if($script:GraphicsPresets.Contains($Name)){$cs2Preset=$script:GraphicsPresets[$Name]}
@@ -14031,77 +14040,55 @@ $tabs.Add_Selecting({param($s,$e)if($e.TabPage -eq $script:FaceitSettingsTab){$e
 $dashGrid=New-Object System.Windows.Forms.TableLayoutPanel
 $dashGrid.Dock='Fill'
 $dashGrid.BackColor=$script:DashboardPalette.Background
-$dashGrid.ColumnCount=2
-$dashGrid.Padding=New-Object System.Windows.Forms.Padding(8)
-[void]$dashGrid.ColumnStyles.Add((New-Object System.Windows.Forms.ColumnStyle('Percent',57)))
-[void]$dashGrid.ColumnStyles.Add((New-Object System.Windows.Forms.ColumnStyle('Percent',43)))
+$dashGrid.ColumnCount=1
+$dashGrid.Padding=New-Object System.Windows.Forms.Padding(14)
 $dashboard.Controls.Add($dashGrid)
 $profilesGrid=New-Object System.Windows.Forms.TableLayoutPanel
 $profilesGrid.Dock='Fill'
-$profilesGrid.BackColor=$script:DashboardPalette.Background
-$profilesGrid.RowCount=7
 $profilesGrid.ColumnCount=1
-[void]$profilesGrid.RowStyles.Add((New-Object System.Windows.Forms.RowStyle('Absolute',45)))
-for($i=1;$i -le 5;$i++){[void]$profilesGrid.RowStyles.Add((New-Object System.Windows.Forms.RowStyle('Percent',20)))}
-[void]$profilesGrid.RowStyles.Add((New-Object System.Windows.Forms.RowStyle('Absolute',42)))
-$script:ProfileDashboardPageSize=5
-$script:ProfileDashboardPage=0
-$script:ProfileDashboardCards=[ordered]@{}
-$script:ProfileDashboardTimers=@{}
-$script:ProfileDashboardHeading=New-CafeLabel -Text 'NEW? Capture CS2 settings into a profile  |  Apply, Play, Graphics, Edit' -Strong
-$script:ProfileDashboardHeading.ForeColor=$script:DashboardPalette.Text
-$profilesGrid.Controls.Add($script:ProfileDashboardHeading,0,0)
-$script:ProfileDashboardPager=New-Object System.Windows.Forms.TableLayoutPanel
-$script:ProfileDashboardPager.Dock='Fill'
-$script:ProfileDashboardPager.ColumnCount=3
-$script:ProfileDashboardPager.RowCount=1
-[void]$script:ProfileDashboardPager.ColumnStyles.Add((New-Object System.Windows.Forms.ColumnStyle('Absolute',92)))
-[void]$script:ProfileDashboardPager.ColumnStyles.Add((New-Object System.Windows.Forms.ColumnStyle('Percent',100)))
-[void]$script:ProfileDashboardPager.ColumnStyles.Add((New-Object System.Windows.Forms.ColumnStyle('Absolute',92)))
-$script:ProfileDashboardPrevious=New-Object System.Windows.Forms.Button
-$script:ProfileDashboardPrevious.Text='Previous'
-Style-CafeDashboardButton -Button $script:ProfileDashboardPrevious
-$script:ProfileDashboardPrevious.Dock='Fill'
-$script:ProfileDashboardPrevious.Add_Click({Set-ProfileDashboardPage -PageIndex ($script:ProfileDashboardPage-1)})
-$script:ProfileDashboardPageLabel=New-CafeLabel -Text 'Page 1 of 1' -FontSize 9
-$script:ProfileDashboardPageLabel.TextAlign='MiddleCenter'
-$script:ProfileDashboardNext=New-Object System.Windows.Forms.Button
-$script:ProfileDashboardNext.Text='Next'
-Style-CafeDashboardButton -Button $script:ProfileDashboardNext
-$script:ProfileDashboardNext.Dock='Fill'
-$script:ProfileDashboardNext.Add_Click({Set-ProfileDashboardPage -PageIndex ($script:ProfileDashboardPage+1)})
-$script:ProfileDashboardPager.Controls.Add($script:ProfileDashboardPrevious,0,0)
-$script:ProfileDashboardPager.Controls.Add($script:ProfileDashboardPageLabel,1,0)
-$script:ProfileDashboardPager.Controls.Add($script:ProfileDashboardNext,2,0)
-$profilesGrid.Controls.Add($script:ProfileDashboardPager,0,6)
+$profilesGrid.RowCount=7
+$profilesGrid.BackColor=$script:DashboardPalette.Background
+foreach($size in @(34,54,76,32,48,42)){[void]$profilesGrid.RowStyles.Add((New-Object System.Windows.Forms.RowStyle('Absolute',$size)))}
+[void]$profilesGrid.RowStyles.Add((New-Object System.Windows.Forms.RowStyle('Percent',100)))
 $dashGrid.Controls.Add($profilesGrid,0,0)
-
-$rightGrid=New-Object System.Windows.Forms.TableLayoutPanel
-$rightGrid.Dock='Fill'
-$rightGrid.BackColor=$script:DashboardPalette.Background
-$rightGrid.ColumnCount=1
-$rightGrid.RowCount=5
-$rightGrid.Padding=New-Object System.Windows.Forms.Padding(10)
-foreach($size in @(38,48,130,55)){
-    [void]$rightGrid.RowStyles.Add((New-Object System.Windows.Forms.RowStyle('Absolute',$size)))
-}
-[void]$rightGrid.RowStyles.Add((New-Object System.Windows.Forms.RowStyle('Percent',100)))
-$dashGrid.Controls.Add($rightGrid,1,0)
-$rightGrid.Controls.Add((New-CafeLabel -Text 'SELECTED PROFILE' -Strong),0,0)
-$script:SelectedProfileTitle=New-CafeLabel -Text 'FabMode' -FontSize 22 -Strong
+$profilesGrid.Controls.Add((New-CafeLabel -Text 'SELECT PROFILE' -Strong),0,0)
+$script:ProfileTopRow=New-Object System.Windows.Forms.TableLayoutPanel
+$script:ProfileTopRow.Dock='Fill'
+$script:ProfileTopRow.ColumnCount=3
+$script:ProfileTopRow.RowCount=1
+foreach($pct in @(40,30,30)){[void]$script:ProfileTopRow.ColumnStyles.Add((New-Object System.Windows.Forms.ColumnStyle('Percent',$pct)))}
+$profilesGrid.Controls.Add($script:ProfileTopRow,0,1)
+$script:ProfileMainRow=New-Object System.Windows.Forms.TableLayoutPanel
+$script:ProfileMainRow.Dock='Fill'
+$script:ProfileMainRow.ColumnCount=3
+$script:ProfileMainRow.RowCount=1
+foreach($pct in @(34,33,33)){[void]$script:ProfileMainRow.ColumnStyles.Add((New-Object System.Windows.Forms.ColumnStyle('Percent',$pct)))}
+$profilesGrid.Controls.Add($script:ProfileMainRow,0,2)
+$profilesGrid.Controls.Add((New-CafeLabel -Text 'QUICK ACTIONS' -Strong),0,3)
+$script:ProfileQuickRow=New-Object System.Windows.Forms.TableLayoutPanel
+$script:ProfileQuickRow.Dock='Fill'
+$script:ProfileQuickRow.ColumnCount=3
+$script:ProfileQuickRow.RowCount=1
+foreach($pct in @(34,33,33)){[void]$script:ProfileQuickRow.ColumnStyles.Add((New-Object System.Windows.Forms.ColumnStyle('Percent',$pct)))}
+$profilesGrid.Controls.Add($script:ProfileQuickRow,0,4)
+$script:SelectedProfileTitle=New-CafeLabel -Text 'FabMode' -FontSize 15 -Strong
 $script:SelectedProfileTitle.ForeColor=$script:DashboardPalette.Text
-$rightGrid.Controls.Add($script:SelectedProfileTitle,0,1)
+$profilesGrid.Controls.Add($script:SelectedProfileTitle,0,5)
+$detailGrid=New-Object System.Windows.Forms.TableLayoutPanel
+$detailGrid.Dock='Fill'
+$detailGrid.ColumnCount=1
+$detailGrid.RowCount=2
+[void]$detailGrid.RowStyles.Add((New-Object System.Windows.Forms.RowStyle('Percent',100)))
+[void]$detailGrid.RowStyles.Add((New-Object System.Windows.Forms.RowStyle('Absolute',32)))
+$profilesGrid.Controls.Add($detailGrid,0,6)
 $script:SelectedProfileDetails=New-CafeLabel -Text '' -FontSize 11
 $script:SelectedProfileDetails.ForeColor=$script:DashboardPalette.Text
 $script:SelectedProfileDetails.BackColor=$script:DashboardPalette.Surface
 $script:SelectedProfileDetails.Padding=New-Object System.Windows.Forms.Padding(14)
-$selectedDetailsControl=$script:SelectedProfileDetails
-$script:SelectedProfileDetails.Add_SizeChanged({Update-CafeDashboardRoundedRegion -Control $selectedDetailsControl -Radius 9}.GetNewClosure())
-$script:SelectedProfileDetails.BorderStyle='None'
-$rightGrid.Controls.Add($script:SelectedProfileDetails,0,2)
-$script:SelectedProfileHint=New-CafeLabel -Text 'Graphics is separate from profile Apply.' -FontSize 9
+$detailGrid.Controls.Add($script:SelectedProfileDetails,0,0)
+$script:SelectedProfileHint=New-CafeLabel -Text 'Select a profile to view its current values.' -FontSize 9
 $script:SelectedProfileHint.ForeColor=$script:DashboardPalette.Muted
-$rightGrid.Controls.Add($script:SelectedProfileHint,0,3)
+$detailGrid.Controls.Add($script:SelectedProfileHint,0,1)
 
 $toolsGrid=New-Object System.Windows.Forms.TableLayoutPanel
 $toolsGrid.Dock='Fill'
@@ -14123,98 +14110,11 @@ $script:DashboardHelpersTimingId=Start-CafeTimingOperation -Type 'Local' -Name '
 function New-Tile {
 	param([string]$Text,[int]$Index,[scriptblock]$Action,[switch]$Primary,[string]$EditProfile='')
 	$button=New-Object System.Windows.Forms.Button
-	$button.Text=if($EditProfile){"1.Apply $Text"}else{$Text}
-	Style-CafeButton -Button $button -Primary:$Primary
-	$actionToRun=$Action
-	if($EditProfile){
-		$selectedProfile=$EditProfile
-		$card=New-Object System.Windows.Forms.TableLayoutPanel
-		$card.Dock='Fill'
-		$card.ColumnCount=7
-		$card.RowCount=1
-		$profileColor=$script:DashboardPalette.RowBorder
-		$card.BackColor=$profileColor
-		$card.Padding=New-Object System.Windows.Forms.Padding(2)
-		$card.Tag=$selectedProfile
-		$card.Margin=New-Object System.Windows.Forms.Padding(3)
-		$roundedCard=$card
-		$card.Add_SizeChanged({Update-CafeDashboardRoundedRegion -Control $roundedCard -Radius 9}.GetNewClosure())
-		foreach($pct in @(24,20,20)){[void]$card.ColumnStyles.Add((New-Object System.Windows.Forms.ColumnStyle('Percent',$pct)))}
-		[void]$card.ColumnStyles.Add((New-Object System.Windows.Forms.ColumnStyle('Absolute',12)))
-		foreach($pct in @(14,22)){[void]$card.ColumnStyles.Add((New-Object System.Windows.Forms.ColumnStyle('Percent',$pct)))}
-		[void]$card.ColumnStyles.Add((New-Object System.Windows.Forms.ColumnStyle('Absolute',106)))
-		$button.Dock='Fill'
-		Style-CafeDashboardButton -Button $button -Primary
-		$button.Add_Click({
-			Update-SelectedProfileCard -Name $selectedProfile
-			Write-Log ('Clicked: Apply '+$selectedProfile)
-			try { & $actionToRun; Update-SelectedProfileCard -Name $selectedProfile }
-			catch { Write-Log ('Profile '+$selectedProfile+' failed: '+$_.Exception.Message) 'ERROR' }
-		}.GetNewClosure())
-		$card.Controls.Add($button,0,0)
-		$play=New-Object System.Windows.Forms.Button
-		$play.Text='3.Play + Settings'
-		Style-CafeDashboardButton -Button $play
-		$play.Dock='Fill'
-		$play.Add_Click({
-			Update-SelectedProfileCard -Name $selectedProfile
-			try { Start-CS2WithProfileCfg -ProfileName $selectedProfile; Update-SelectedProfileCard -Name $selectedProfile }
-			catch{Write-Log ('Play + Exec failed for '+$selectedProfile+': '+$_.Exception.Message) 'ERROR'}
-		}.GetNewClosure())
-		$card.Controls.Add($play,2,0)
-		$graphics=New-Object System.Windows.Forms.Button
-		$graphics.Text='2.Game Graphics'
-		Style-CafeDashboardButton -Button $graphics
-		$graphics.Dock='Fill'
-		$graphics.Add_Click({
-			Update-SelectedProfileCard -Name $selectedProfile
-			try { [void](Refresh-SelectedProfileCard -Name $selectedProfile); Invoke-GraphicsOnly -ModeName $selectedProfile }
-			catch{Write-Log ('Graphics failed for '+$selectedProfile+': '+$_.Exception.Message) 'ERROR'}
-		}.GetNewClosure())
-		$card.Controls.Add($graphics,1,0)
-		$edit=New-Object System.Windows.Forms.Button
-		$edit.Text=[string]([char]0x2699)+' Edit '+$selectedProfile
-		Style-CafeDashboardButton -Button $edit
-		$edit.Dock='Fill'
-		$edit.Add_Click({
-			Update-SelectedProfileCard -Name $selectedProfile
-			try{
-				Show-ProfileEditor -ProfileName $selectedProfile
-				Update-SelectedProfileCard -Name $selectedProfile
-			}catch{Write-Log ('Editor failed: '+$_.Exception.Message) 'ERROR'}
-		}.GetNewClosure())
-		$card.Controls.Add($edit,4,0)
-		$capture=New-Object System.Windows.Forms.Button
-		$capture.Text='Capture CS2'
-		Style-CafeDashboardButton -Button $capture
-		$capture.Dock='Fill'
-		$capture.Add_Click({
-			try{
-				Show-ProfileEditor -ProfileName $selectedProfile -CaptureOnOpen
-				Update-SelectedProfileCard -Name $selectedProfile
-			}catch{Write-Log ('Capture shortcut failed for '+$selectedProfile+': '+$_.Exception.Message) 'ERROR'}
-		}.GetNewClosure())
-		$card.Controls.Add($capture,5,0)
-		$logfc=New-Object System.Windows.Forms.Button
-		$logfc.Text='logfc'
-		$logfc.Tag=$selectedProfile
-		Style-CafeDashboardButton -Button $logfc
-		$logfc.Dock='Fill'
-		$logfc.Add_Click({param($sender,$eventArgs) Start-FaceitLogfc -ProfileName ([string]$sender.Tag) -Button $sender})
-		$card.Controls.Add($logfc,6,0)
-		$rowHover=New-Object System.Windows.Forms.Timer
-		$rowHover.Interval=80
-		$rowHover.Add_Tick({
-			if($card.IsDisposed){$rowHover.Stop();$rowHover.Dispose();return}
-			$pointer=$card.PointToClient([System.Windows.Forms.Cursor]::Position)
-			$inside=$card.ClientRectangle.Contains($pointer)
-			$dashboardInteractive=$script:DashboardWindowActive -and $form.Visible -and ($tabs.SelectedTab -eq $dashboard)
-			$desired=if($dashboardInteractive -and $inside){$script:DashboardPalette.RowBorderHover}else{$profileColor}
-			if($card.BackColor.ToArgb() -ne $desired.ToArgb()){$card.BackColor=$desired}
-		}.GetNewClosure())
-		$script:ProfileDashboardTimers[$selectedProfile]=$rowHover
-		$script:ProfileDashboardCards[$selectedProfile]=$card
-	}else{
+    # Retain the closed Core package-builder allocation anchor; profile actions use their own controls.
+    if($EditProfile){throw 'Profile tiles use the selected-profile controls.'}
+    $button.Text=$Text
+    Style-CafeButton -Button $button -Primary:$Primary
+    $actionToRun=$Action
 		$button.Add_Click({
 			Write-Log ('Clicked: '+$this.Text)
 			try { & $actionToRun }
@@ -14225,32 +14125,59 @@ function New-Tile {
 		}.GetNewClosure())
 		$button.Size=New-Object System.Drawing.Size(198,58)
 		$toolsFlow.Controls.Add($button)
-	}
 }
-function Set-ProfileDashboardPage {
-    param([int]$PageIndex)
-    $profileNames=@($script:ProfileDashboardCards.Keys)
-    $pageCount=[math]::Max(1,[int][math]::Ceiling($profileNames.Count/[double]$script:ProfileDashboardPageSize))
-    $lastPage=$pageCount-1
-    $PageIndex=[math]::Max(0,[math]::Min($PageIndex,$lastPage))
-    $script:ProfileDashboardPage=$PageIndex
-    $firstIndex=$PageIndex*$script:ProfileDashboardPageSize
-    $profilesGrid.SuspendLayout()
+function Show-CafeProfileActionResult($Result){
+    if(-not $Result -or $Result.schemaVersion -ne 1){throw 'No confirmed action result was returned.'}
+    $message=[string]$Result.result.summary
+    Write-Log ($Result.state+': '+$message)
+    foreach($step in @($Result.result.steps)){if($step -and $step.name -and $step.status){Write-Log ([string]$step.name+': '+[string]$step.status+' - '+[string]$step.detail)}}
+    [void][System.Windows.Forms.MessageBox]::Show($message,'CafeLauncher','OK','Information')
+}
+function Invoke-CafeDashboardDoAll([string]$Name){
+    if($env:CAFE_WEB_ACTION -or $script:CafeHomePlayV2){throw 'This button is available only in the local Cafe dashboard.'}
+    $pending=Get-CafeWebPendingReason -ProfileName $Name
+    if($pending){throw 'Resolve the selected profile pending changes before Do All.'}
+    $snapshot=Get-CafeWebActionSnapshot -ProfileName $Name -NoCache
+    if($snapshot.Source -cne 'Backend' -or [int]$snapshot.Revision -lt 1){throw 'Could not verify the latest backend revision.'}
+    Show-CafeProfileActionResult (Invoke-CafeWebDoAll -ProfileName $Name -LocalDashboardRevision ([int]$snapshot.Revision))
+}
+function Invoke-CafeProfileDashboardAction($Button){
+    if($script:ProfileDashboardBusy){return}
+    $selectedProfile=[string]$script:ProfileSelector.SelectedItem
+    if(-not $script:GamingProfiles.Contains($selectedProfile)){return}
+    $script:ProfileDashboardBusy=$true
+    $controls=@($script:ProfileSelector)+@($script:ProfileDashboardButtons.Values)
+    $prior=@($controls|ForEach-Object {$_.Enabled})
+    $oldText=$Button.Text
     try{
-        foreach($timer in $script:ProfileDashboardTimers.Values){$timer.Stop()}
-        $profilesGrid.Controls.Clear()
-        $profilesGrid.Controls.Add($script:ProfileDashboardHeading,0,0)
-        $profilesGrid.Controls.Add($script:ProfileDashboardPager,0,6)
-        $visibleCount=[math]::Min($script:ProfileDashboardPageSize,[math]::Max(0,$profileNames.Count-$firstIndex))
-        for($offset=0;$offset -lt $visibleCount;$offset++){
-            $name=[string]$profileNames[$firstIndex+$offset]
-            $profilesGrid.Controls.Add($script:ProfileDashboardCards[$name],0,($offset+1))
-            if($script:ProfileDashboardTimers.ContainsKey($name)){$script:ProfileDashboardTimers[$name].Start()}
+        foreach($control in $controls){$control.Enabled=$false}
+        if($Button.Tag -cin @('DoAll','Repeek')){$Button.Text='Working...';$Button.Refresh()}
+        Update-SelectedProfileCard -Name $selectedProfile
+        switch -CaseSensitive ($Button.Tag){
+            'Apply' {Invoke-GamingProfile -ProfileName $selectedProfile}
+            'Graphics' {[void](Refresh-SelectedProfileCard -Name $selectedProfile);Invoke-GraphicsOnly -ModeName $selectedProfile}
+            'Play' {Start-CS2WithProfileCfg -ProfileName $selectedProfile}
+            'Edit' {Show-ProfileEditor -ProfileName $selectedProfile}
+            'Capture' {Show-ProfileEditor -ProfileName $selectedProfile -CaptureOnOpen}
+            'LogFc' {Start-FaceitLogfc -ProfileName $selectedProfile -Button $Button}
+            'Repeek' {Show-CafeProfileActionResult (Invoke-CafeWebRdyRepeek)}
+            'DoAll' {Invoke-CafeDashboardDoAll $selectedProfile}
         }
-        $script:ProfileDashboardPageLabel.Text=('Page '+($PageIndex+1)+' of '+$pageCount)
-        $script:ProfileDashboardPrevious.Enabled=($PageIndex -gt 0)
-        $script:ProfileDashboardNext.Enabled=($PageIndex -lt $lastPage)
-    }finally{$profilesGrid.ResumeLayout($true)}
+        Update-SelectedProfileCard -Name $selectedProfile
+    }catch{Write-Log ('Profile action failed: '+$_.Exception.Message) 'ERROR';[void][System.Windows.Forms.MessageBox]::Show($_.Exception.Message,'CafeLauncher','OK','Warning')}
+    finally{
+        if(-not $Button.IsDisposed){$Button.Text=$oldText}
+        for($i=0;$i -lt $controls.Count;$i++){if(-not $controls[$i].IsDisposed){$controls[$i].Enabled=$prior[$i]}}
+        $script:ProfileDashboardBusy=$false
+    }
+}
+function New-CafeProfileDashboardButton($Parent,[int]$Column,[string]$Text,[string]$Action,[switch]$Primary){
+    $button=New-Object System.Windows.Forms.Button
+    $button.Text=$Text;$button.Tag=$Action;$button.Dock='Fill';$button.TabIndex=$Column
+    Style-CafeDashboardButton -Button $button -Primary:$Primary
+    $button.Add_Click({param($sender,$eventArgs)Invoke-CafeProfileDashboardAction $sender})
+    $Parent.Controls.Add($button,$Column,0)
+    $script:ProfileDashboardButtons[$Action]=$button
 }
 function Show-CafeStartupApiTimings {
 	$dialog=New-Object System.Windows.Forms.Form
@@ -14338,27 +14265,47 @@ New-Tile "Logitech G HUB" 5 { Open-GHub }
 Complete-CafeTimingOperation -Id $script:DashboardActionTilesTimingId -Outcome 'Success'
 
 $script:DashboardProfileCardsTimingId=Start-CafeTimingOperation -Type 'Local' -Name 'Profile card creation' -Group Startup
-$profileTileIndex=6
-foreach($profileName in @($script:GamingProfiles.Keys)){
-    $profileForAction=[string]$profileName
-    $profileAction={Invoke-GamingProfile -ProfileName $profileForAction}.GetNewClosure()
-    New-Tile $profileForAction $profileTileIndex $profileAction -Primary -EditProfile $profileForAction
-    $profileTileIndex++
-}
-Set-ProfileDashboardPage -PageIndex $script:ProfileDashboardPage
-Complete-CafeTimingOperation -Id $script:DashboardProfileCardsTimingId -Outcome 'Success'
-
-$script:DashboardWindowActive=$true
-$form.Add_Deactivate({
-    $script:DashboardWindowActive=$false
-    foreach($profileName in $script:ProfileDashboardCards.Keys){
-        $card=$script:ProfileDashboardCards[$profileName]
-        if(-not $card.IsDisposed){
-            $card.BackColor=$script:DashboardPalette.RowBorder
-        }
+$script:ProfileDashboardButtons=[ordered]@{}
+$script:ProfileSelector=New-Object System.Windows.Forms.ComboBox
+$script:ProfileSelector.DropDownStyle='DropDownList'
+$script:ProfileSelector.DrawMode='OwnerDrawFixed'
+$script:ProfileSelector.ItemHeight=28
+$script:ProfileSelector.Dock='Fill'
+$script:ProfileSelector.TabIndex=0
+$script:ProfileSelector.TabStop=$true
+$script:ProfileSelector.BackColor=$script:DashboardPalette.Surface
+$script:ProfileSelector.ForeColor=$script:DashboardPalette.Text
+foreach($profileName in @($script:GamingProfiles.Keys)){[void]$script:ProfileSelector.Items.Add([string]$profileName)}
+$script:ProfileSelector.SelectedItem=$script:SelectedProfile
+$script:ProfileSelector.Add_DrawItem({
+    param($sender,$e)
+    if($e.Index -lt 0){return}
+    $name=[string]$sender.Items[$e.Index]
+    $color=$script:ProfileAccentColors[$name]
+    $label=if($name -ceq 'FabMode'){$name}else{$name -replace '(?i)mode$',''}
+    $e.DrawBackground()
+    $selected=($e.State -band [Windows.Forms.DrawItemState]::Selected) -ne 0
+    $textColor=if($selected){[Drawing.SystemColors]::HighlightText}elseif([Windows.Forms.SystemInformation]::HighContrast){[Drawing.SystemColors]::WindowText}else{$sender.ForeColor}
+    $bounds=$e.Bounds
+    if(-not [Windows.Forms.SystemInformation]::HighContrast){
+        $swatch=[Drawing.SolidBrush]::new($color)
+        try{$e.Graphics.FillRectangle($swatch,$bounds.X+5,$bounds.Y+5,10,[Math]::Max(1,$bounds.Height-10))}finally{$swatch.Dispose()}
+        $bounds.X+=20;$bounds.Width=[Math]::Max(1,$bounds.Width-20)
     }
+    [Windows.Forms.TextRenderer]::DrawText($e.Graphics,$label,$e.Font,$bounds,$textColor,([Windows.Forms.TextFormatFlags]::VerticalCenter -bor [Windows.Forms.TextFormatFlags]::NoPrefix))
+    $e.DrawFocusRectangle()
 })
-$form.Add_Activated({$script:DashboardWindowActive=$true})
+$script:ProfileSelector.Add_SelectedIndexChanged({param($sender,$e)if(-not $script:ProfileDashboardBusy){Update-SelectedProfileCard -Name ([string]$sender.SelectedItem)}})
+$script:ProfileTopRow.Controls.Add($script:ProfileSelector,0,0)
+New-CafeProfileDashboardButton $script:ProfileTopRow 1 'Edit profile' Edit
+New-CafeProfileDashboardButton $script:ProfileTopRow 2 'Do All' DoAll -Primary
+New-CafeProfileDashboardButton $script:ProfileMainRow 0 'Apply profile' Apply -Primary
+New-CafeProfileDashboardButton $script:ProfileMainRow 1 'Game graphics' Graphics -Primary
+New-CafeProfileDashboardButton $script:ProfileMainRow 2 'Play + Exec' Play -Primary
+New-CafeProfileDashboardButton $script:ProfileQuickRow 0 'logFc' LogFc
+New-CafeProfileDashboardButton $script:ProfileQuickRow 1 'rdyrepeek' Repeek
+New-CafeProfileDashboardButton $script:ProfileQuickRow 2 'Capture CS2 settings' Capture
+Complete-CafeTimingOperation -Id $script:DashboardProfileCardsTimingId -Outcome 'Success'
 
 $script:DashboardToolsTilesTimingId=Start-CafeTimingOperation -Type 'Local' -Name 'Tools & Apps tiles' -Group Startup
 New-Tile "Mouse Pointer Options" 11 { Open-MousePointerOptions }
