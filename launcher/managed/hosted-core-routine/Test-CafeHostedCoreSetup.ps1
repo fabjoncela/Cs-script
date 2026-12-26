@@ -26,9 +26,11 @@ if($env:GITHUB_ACTIONS -cne 'true' -or $env:RUNNER_ENVIRONMENT -cne 'github-host
 if($RequireFreshBackend -and -not $DiagnosticStagesReview){throw 'Fresh Backend comparison requires exact diagnostic Setup review.'}
 if($CombinedFunctionalReview -and (-not $IndependentStartupReview -or $MatchedStartupReview -or $DiagnosticStagesReview -or $env:GITHUB_ACTOR -cne 'fabjoncela' -or $Scenario -cnotin @('Update','Rollback') -or -not $Published -or $FirstVersion -cne '2026.12.24.8' -or $FirstSource -cne '8a22583c9fc90ba2295300de1d1a23c18636175c' -or $NextVersion -cne '2026.12.25.3' -or $NextSource -cne 'e2f6603aa53de71f3bdcd5db4e2a8c3ad24ac5ea')){throw 'Wrong exact combined Core functional reviewer.'}
 if($MatchedStartupReview -and (-not $IndependentStartupReview -or $Scenario -cne 'Update')){throw 'Matched startup must use exact independent Update review.'}
+$lazyToolsReview=$FirstVersion -ceq '2026.12.26.3' -and $FirstSource -ceq '8c127422582ccfcbebfbd13122978ac5445adf22'
+if($lazyToolsReview -and (-not $IndependentStartupReview -or -not $DiagnosticStagesReview -or -not $Post370ComparisonReview -or $MatchedStartupReview -or $CombinedFunctionalReview -or $Scenario -cne 'Setup' -or $Published -or -not $RequireFreshBackend -or $env:GITHUB_ACTOR -cne 'fabjoncela')){throw 'Wrong exact lazy Tools comparison reviewer.'}
 if($Post370ComparisonReview -and (-not $IndependentStartupReview -or -not $DiagnosticStagesReview -or $MatchedStartupReview -or $CombinedFunctionalReview -or $Scenario -cne 'Setup' -or -not $RequireFreshBackend -or $env:GITHUB_ACTOR -cne 'fabjoncela' -or
        -not (($Published -and $FirstVersion -ceq '2026.12.25.3' -and $FirstSource -ceq 'e2f6603aa53de71f3bdcd5db4e2a8c3ad24ac5ea') -or
-             (-not $Published -and $FirstVersion -ceq '2026.12.26.1' -and $FirstSource -ceq '2a20e9f41fdb992a6cea383fd09bf736663f08a9')))){throw 'Wrong exact Post370 comparison reviewer.'}
+             (-not $Published -and (($FirstVersion -ceq '2026.12.26.1' -and $FirstSource -ceq '2a20e9f41fdb992a6cea383fd09bf736663f08a9') -or $lazyToolsReview))))){throw 'Wrong exact Post370 comparison reviewer.'}
 $compileLayoutReview=$FirstVersion -ceq '2026.12.26.2' -and $FirstSource -ceq 'c097715a23a9bccab2628000fdd68d9982bd74cf'
 if($compileLayoutReview -and (-not $IndependentStartupReview -or -not $DiagnosticStagesReview -or $Post370ComparisonReview -or $MatchedStartupReview -or $CombinedFunctionalReview -or $Scenario -cne 'Setup' -or $Published -or -not $RequireFreshBackend -or $env:GITHUB_ACTOR -cne 'fabjoncela')){throw 'Wrong exact compile/layout diagnostic Setup reviewer.'}
 if($DiagnosticStagesReview -and -not $Post370ComparisonReview -and -not $compileLayoutReview -and (-not $IndependentStartupReview -or $MatchedStartupReview -or $env:GITHUB_ACTOR -cne 'fabjoncela' -or $Scenario -cne 'Setup' -or $Published -or -not (($FirstVersion -ceq '2026.12.25.2' -and $FirstSource -ceq 'f895bb77a3779f3283b8db49dcd044bd4a76672d') -or ($FirstVersion -ceq '2026.12.25.3' -and $FirstSource -ceq 'e2f6603aa53de71f3bdcd5db4e2a8c3ad24ac5ea')))){throw 'Wrong exact diagnostic-stage Setup reviewer.'}
@@ -316,7 +318,7 @@ try{
             if($observed.Count -ne 9){throw 'Unexpected comparison observation count.'}
             $evidence=[ordered]@{version=$FirstVersion;source=$FirstSource;observations=$observed}
             $detail=@($safe|Where-Object {$_ -cmatch '^PHASE: compile-layout [123] compile [0-9]{1,6} layout [0-9]{1,6}$'})
-            if($compileLayoutReview -and $detail.Count -ne 3){throw 'Exact V2 compile/layout evidence is required.'}
+            if(($compileLayoutReview -or $lazyToolsReview) -and $detail.Count -ne 3){throw 'Exact V2 compile/layout evidence is required.'}
             if($detail.Count){
                 if($detail.Count -ne 3){throw 'Missing one or more exact compile/layout details'}
                 foreach($i in 1,2,3){if(@($detail|Where-Object {$_ -cmatch ('^PHASE: compile-layout '+$i+' compile [0-9]{1,6} layout [0-9]{1,6}$')}).Count -ne 1){throw 'Duplicate or missing compile/layout detail'}}

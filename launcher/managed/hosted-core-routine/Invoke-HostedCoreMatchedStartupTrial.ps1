@@ -15,8 +15,8 @@ function Read-CafeHostedCoreNumericStages([string]$stageText,[string]$source){
     return [pscustomobject]@{Values=$values;Source=$stageSource;HasDetail=$hasDetail;Compile=$compile;Layout=$layout}
 }
 function Measure-HostedCoreMatchedWindow([string]$Link,[string]$ExpectedBat,[string]$OwnerSid,[string]$Version,[int]$Trial,[switch]$RequireStages,[switch]$Post370Comparison,[switch]$RequireCompileLayout) {
-    $stageVersions=if($RequireCompileLayout){@('2026.12.26.2')}elseif($Post370Comparison){@('2026.12.25.3','2026.12.26.1')}else{@('2026.12.25.2','2026.12.25.3')}
-    if(($RequireCompileLayout -and (-not $RequireStages -or $Post370Comparison)) -or ($Post370Comparison -and -not $RequireStages) -or ($RequireStages -and ($Version -cnotin $stageVersions -or $Trial -notin 1,2,3)) -or (-not $RequireStages -and $Version -cnotin @('2026.12.24.8','2026.12.25.1')) -or $Trial -notin 1,2,3,4 -or
+    $stageVersions=if($RequireCompileLayout){if($Post370Comparison){@('2026.12.26.3')}else{@('2026.12.26.2')}}elseif($Post370Comparison){@('2026.12.25.3','2026.12.26.1')}else{@('2026.12.25.2','2026.12.25.3')}
+    if(($RequireCompileLayout -and -not $RequireStages) -or ($Post370Comparison -and -not $RequireStages) -or ($RequireStages -and ($Version -cnotin $stageVersions -or $Trial -notin 1,2,3)) -or (-not $RequireStages -and $Version -cnotin @('2026.12.24.8','2026.12.25.1')) -or $Trial -notin 1,2,3,4 -or
        $Link -notmatch '\\CafeCoreTest[a-f0-9]{8}\\Desktop\\Cafe\.lnk\z' -or
        $ExpectedBat -notmatch ('\\CafeCoreTest[a-f0-9]{8}\\AppData\\Local\\CafeLauncher\\GitHubRuntimeIntake\\Core\\cafe-core-runtime-'+[regex]::Escape($Version)+'\\cafe\.bat\z')){throw 'Wrong disposable matched startup route'}
     $my=[Security.Principal.WindowsIdentity]::GetCurrent()
