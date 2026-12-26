@@ -112,7 +112,22 @@ function Test-CafeStarterControlHeaders($Headers,[uri]$Endpoint) {
             $Headers.ContentLength -ne 0 -and $Headers.ContentLength -le $script:MaxReply -and -not $Headers.ContentEncoding -and
             $Headers.ContentType -match '\Aapplication/json(?:[ \t]*;[ \t]*charset=(?:"utf-8"|utf-8))?[ \t]*\z')
 }
-function Send-CafeStarterControlExchange($Exchange,[Security.SecureString]$Credential) {
+function Get-CafeStarterDiagnosticHttpClass([int]$Status){
+    switch($Status){
+        200{return 'Http200'}
+        401{return 'Http401'}
+        403{return 'Http403'}
+        409{return 'Http409'}
+    }
+    if($Status -ge 300 -and $Status -lt 400){return 'Http3xx'}
+    if($Status -ge 400 -and $Status -lt 500){return 'Http4xx'}
+    if($Status -ge 500 -and $Status -lt 600){return 'Http5xx'}
+    return 'HttpOther'
+}
+function Send-CafeStarterControlExchange($Exchange,[Security.SecureString]$Credential,[hashtable]$Trace){
+    # Caller-owned optional diagnostics contain only fixed codes. Never copy
+    # request/response text, headers, credentials, paths or exception messages.
+    if($null -ne $Trace){$Trace.Transport='RequestSetup';$Trace.HttpClass='NotObserved'}
     $request=New-CafeStarterControlRequest $Exchange.Endpoint $Exchange.Body.Length
     $timer=[Diagnostics.Stopwatch]::StartNew()
     $reply=$null;$writer=$null;$reader=$null
@@ -124,17 +139,25 @@ function Send-CafeStarterControlExchange($Exchange,[Security.SecureString]$Crede
             # holds it; it is never returned, logged or used for another URL.
             $request.Headers['Authorization']='Bearer '+[Runtime.InteropServices.Marshal]::PtrToStringBSTR($literal)
         }
+        if($null -ne $Trace){$Trace.Transport='RequestStream'}
         $pending=$request.BeginGetRequestStream($null,$null)
         Wait-CafeStarterControlIO $pending $timer
         $writer=$request.EndGetRequestStream($pending)
+        if($null -ne $Trace){$Trace.Transport='RequestWrite'}
         $pending=$writer.BeginWrite($Exchange.Body,0,$Exchange.Body.Length,$null,$null)
         Wait-CafeStarterControlIO $pending $timer
         $writer.EndWrite($pending)
         $writer.Dispose();$writer=$null
+        if($null -ne $Trace){$Trace.Transport='ResponseWait'}
         $pending=$request.BeginGetResponse($null,$null)
         Wait-CafeStarterControlIO $pending $timer
         $reply=[Net.HttpWebResponse]$request.EndGetResponse($pending)
+        if($null -ne $Trace){
+            $Trace.Transport='ResponseHeaders'
+            $Trace.HttpClass=Get-CafeStarterDiagnosticHttpClass ([int]$reply.StatusCode)
+        }
         if(-not (Test-CafeStarterControlHeaders $reply $Exchange.Endpoint)){throw 'Unexpected Home Starter response.'}
+        if($null -ne $Trace){$Trace.Transport='ResponseRead'}
         $reader=$reply.GetResponseStream()
         $used=0
         while($used -lt $buffer.Length){
@@ -148,10 +171,18 @@ function Send-CafeStarterControlExchange($Exchange,[Security.SecureString]$Crede
            ($reply.ContentLength -ge 0 -and $reply.ContentLength -ne $used)){throw 'Invalid Home Starter response length.'}
         $bytes=[byte[]]::new($used)
         [Array]::Copy($buffer,$bytes,$used)
+        if($null -ne $Trace){$Trace.Transport='ResponseComplete'}
         return ,$bytes
     }catch{
         for($e=$_.Exception;$e;$e=$e.InnerException){
-            if($e -is [Net.WebException] -and $e.Response){try{$e.Response.Dispose()}catch{};break}
+            if($e -is [Net.WebException]){
+                if($null -ne $Trace -and $e.Response -is [Net.HttpWebResponse]){
+                    $Trace.HttpClass=Get-CafeStarterDiagnosticHttpClass ([int]$e.Response.StatusCode)
+                }elseif($null -ne $Trace -and $e.Status -eq [Net.WebExceptionStatus]::Timeout){
+                    $Trace.HttpClass='Timeout'
+                }
+                if($e.Response){try{$e.Response.Dispose()}catch{};break}
+            }
         }
         throw 'Home Starter transport unavailable.'
     }finally{

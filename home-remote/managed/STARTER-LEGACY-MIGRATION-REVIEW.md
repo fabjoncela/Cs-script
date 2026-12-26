@@ -164,3 +164,23 @@ deletion or enrollment is introduced. The disposable signed historical
 fixture exercises this actual captured closure (including malformed Off,
 residue, lost gate and wrong helper rejection) and receipt write only after
 the existing authorized procedure. No live Starter state changed.
+
+
+## Private enrollment failure diagnostics (source review)
+
+A failed native Serve challenge or enrollment commit can return
+`EnrollmentUnknownReviewRequired`. This does not prove whether the server
+created a registration. The controller now records only two bounded fixed-code
+diagnostic lines for an unsuccessful enrollment: enrollment phase/reason and
+transport phase/HTTP status class (including separate 401, 403, 409 and
+transport timeout). The response payload, URL, owner/pair/nonce, credentials,
+headers, paths and exception messages are not logged. The trace is not an
+authorization, does not infer that a denied/lost reply permits a retry, and
+does not change the independently required private Serve checks or native
+owner consent. A previously prepared dormant seed remains protected; an
+uncertain server registration requires owner-only read-only classification
+and a separately approved recovery, never automatic deletion or replay.
+
+These diagnostics are source-only until a new independently verified controller
+is intentionally installed. No claim is made about the exact historical
+HTTP result of a prior trial whose native transport did not emit a reason.

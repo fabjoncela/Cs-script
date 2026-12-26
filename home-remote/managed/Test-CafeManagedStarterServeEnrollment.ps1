@@ -40,6 +40,43 @@ try{
             }
         }finally{if($answer -and $answer.ScopedToken){$answer.ScopedToken.Dispose()}}
     }
+    # Diagnostics are optional, private fixed-code metadata only; neither
+    # the request/response token nor an arbitrary exception may escape.
+    $legacy=Import-Module (Join-Path $PSScriptRoot '../start-broker-review/CafeHomeStartBrokerEnrollment.psm1') -PassThru -DisableNameChecking
+    foreach($pair in @(@(200,'Http200'),@(302,'Http3xx'),@(401,'Http401'),@(403,'Http403'),@(409,'Http409'),@(418,'Http4xx'),@(503,'Http5xx'),@(0,'HttpOther'))){
+        if((& $legacy {param($code) Get-CafeStarterDiagnosticHttpClass $code} $pair[0]) -cne $pair[1]){throw 'HTTP diagnostic class not bounded.'}
+    }
+    foreach($case in @('ChallengeForbidden','WrongProof','CommitConflict','LostCommit','Allowed')){
+        $trace=@{};$c=@{Calls=0;Commits=0;Nonce=''}
+        $send={
+            param($e,$credential,$diag)
+            $c.Calls++
+            if($e.Endpoint.AbsoluteUri -ceq ($origin+'/device/starter/serve-check')){
+                $data=[Text.Encoding]::ASCII.GetString($e.Body)|ConvertFrom-Json
+                $c.Nonce=$data.nonce
+                if($case -ceq 'ChallengeForbidden'){$diag.Transport='ResponseWait';$diag.HttpClass='Http403';throw 'PRIVATE-SENTINEL-HTTP-BODY'}
+                $diag.Transport='ResponseComplete';$diag.HttpClass='Http200'
+                return ,[Text.Encoding]::UTF8.GetBytes((ConvertTo-Json @{nonce=$c.Nonce;origin=$origin;private_serve=($case -cne 'WrongProof')} -Compress))
+            }
+            $c.Commits++
+            if($case -ceq 'CommitConflict'){$diag.Transport='ResponseWait';$diag.HttpClass='Http409';throw 'PRIVATE-SENTINEL-HTTP-BODY'}
+            if($case -ceq 'LostCommit'){$diag.Transport='ResponseWait';$diag.HttpClass='Timeout';throw 'PRIVATE-SENTINEL-HTTP-BODY'}
+            $diag.Transport='ResponseComplete';$diag.HttpClass='Http200'
+            return ,[Text.Encoding]::ASCII.GetBytes(('{"token":"'+('T'*43)+'"}'))
+        }.GetNewClosure()
+        $answer=& $setup $origin 'S-1-5-21-1-2-3-1001' $token {$true} $send -Trace $trace
+        try{
+            $expected=@{
+                ChallengeForbidden=@('ChallengeTransport','TransportUnavailable','ResponseWait','Http403',1,0)
+                WrongProof=@('ChallengeProof','FreshPrivateProofRejected','ResponseComplete','Http200',1,0)
+                CommitConflict=@('CommitTransport','TransportUnavailable','ResponseWait','Http409',2,1)
+                LostCommit=@('CommitTransport','TransportUnavailable','ResponseWait','Timeout',2,1)
+                Allowed=@('CommitReply','Accepted','ResponseComplete','Http200',2,1)
+            }[$case]
+            if(($trace.Phase,$trace.Reason,$trace.Transport,$trace.HttpClass,$c.Calls,$c.Commits -join '|') -cne ($expected -join '|') -or
+               [bool]$answer -ne ($case -ceq 'Allowed') -or (ConvertTo-Json $trace -Compress).Contains('PRIVATE-SENTINEL')){throw ('Unsafe or incorrect bounded enrollment trace: '+$case)}
+        }finally{if($answer -and $answer.ScopedToken){$answer.ScopedToken.Dispose()}}
+    }
     foreach($case in @('OwnerDeclined','WrongProofIntent','WrongOrigin','PairChanged','LostRetirementReply','Allowed')){
         $c=@{Checks=0;Calls=0;Retires=0;Nonce=''}
         $fresh={$c.Checks++;return ($case -cne 'OwnerDeclined' -and -not ($case -ceq 'PairChanged' -and $c.Checks -gt 1))}.GetNewClosure()
@@ -69,6 +106,25 @@ try{
         }
     }
 
+    # Execute the exact production logger declarations with an inert sink,
+    # never the real on-disk context. Only canonical fixed literals escape.
+    $astTokens=$null;$astErrors=$null
+    $ast=[Management.Automation.Language.Parser]::ParseFile((Join-Path $PSScriptRoot 'CafeManagedGitHubHomeSignIn.psm1'),[ref]$astTokens,[ref]$astErrors)
+    if($astErrors.Count){throw 'Production trace source did not parse.'}
+    $decl=@(foreach($name in @('Select-CafeStarterEnrollmentTraceCode','Write-CafeStarterEnrollmentTrace')){
+        $defs=@($ast.EndBlock.Statements|Where-Object {$_ -is [Management.Automation.Language.FunctionDefinitionAst] -and $_.Name -ceq $name})
+        if($defs.Count -ne 1){throw 'Trace declaration not exact'}
+        $defs[0].Extent.Text
+    })
+    $traceModule=New-Module -ArgumentList (,$decl) -ScriptBlock {
+        param($defs)
+        function Write-CafeHomeControllerMaintenanceDiagnostic($Context,$Operation,$Step,$Code){return ($Step+'|'+$Code)}
+        foreach($def in $defs){. ([scriptblock]::Create($def))}
+    }
+    $good=@(& $traceModule {Write-CafeStarterEnrollmentTrace @{} 'StarterTrial' @{Phase='ChallengeTransport';Reason='TransportUnavailable';Transport='ResponseWait';HttpClass='Http403'}})
+    if(($good -join ',') -cne 'EnrollmentChallengeTransport|TransportUnavailable,EnrollmentResponseWait|Http403'){throw 'Fixed trace was not emitted exactly.'}
+    $bad=@(& $traceModule {Write-CafeStarterEnrollmentTrace @{} 'StarterTrial' @{Phase='Challenge'+[char]0xAD+'Transport';Reason='private token SENTINEL';Transport=@('ResponseWait');HttpClass='Http403'+[char]0}})
+    if(($bad -join ',') -cne 'EnrollmentUnclassified|Unclassified,EnrollmentUnclassified|Unclassified'){throw 'Nonliteral or hostile trace field escaped.'}
     $modern=& $m {Get-Command Invoke-CafeManagedStarterRetirementExchange}
     $scoped=[Security.SecureString]::new()
     foreach($ch in ('S'*43).ToCharArray()){$scoped.AppendChar($ch)}
