@@ -161,7 +161,7 @@ namespace CafeLauncher.HomeController {
                     int delay = StatusDeadlineMs - (int)clock.ElapsedMilliseconds;
                     if (delay <= 0 || !read.Wait(delay)) {
 #if CAFE_FIXTURE
-                        Console.Error.WriteLine("CAFE_FIXTURE_STATUS_ReadDeadline");
+                        Console.Error.WriteLine("CAFE_FIXTURE_STATUS_ReadDeadline " + (output.Length == 0 ? "NoBytes" : "SomeBytes") + " " + (child.HasExited ? "Exited" : "Running"));
 #endif
                         return 75;
                     }

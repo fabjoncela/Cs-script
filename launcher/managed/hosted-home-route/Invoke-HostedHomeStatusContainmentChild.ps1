@@ -39,8 +39,29 @@ try{
     $type=$_.Exception.GetType().Name
     # Enumerated, non-secret reason labels only. No arbitrary exception text.
     $message=$_.Exception.Message
-    if($message -cmatch '\ANativeStatusFailure (0|65|66|70|75|Timeout|Other) (Closed|Empty|Oversize|Other) (Empty|JobAdmission|ReadDeadline|ChildExit|ExitDeadline|ChildStderrOrDeadline|ReceiptInvalid|CaptureException|StageException|Oversize|Other) (Restricted|AllSigned|RemoteSigned|Unrestricted|Bypass|Undefined|Default|Other)\z'){
+    if($message -cmatch '\ANativeStatusFailure (0|65|66|70|75|Timeout|Other) (Closed|Empty|Oversize|Other) (Empty|JobAdmission|ReadDeadline(?:NoBytes|SomeBytes)(?:Exited|Running)|ReadDeadline|ChildExit|ExitDeadline|ChildStderrOrDeadline|ReceiptInvalid|CaptureException|StageException|Oversize|Other) (Restricted|AllSigned|RemoteSigned|Unrestricted|Bypass|Undefined|Default|Other)\z'){
         Write-Output ('FAIL: '+$message+'.')
+        # The first real fixture already failed. Measure a separate inert
+        # shell startup without changing execution policy or retrying the
+        # failed status request. A diagnostic cannot turn failure into PASS.
+        try{
+            $candidate=[Diagnostics.ProcessStartInfo]::new((Join-Path ([Environment]::SystemDirectory) 'WindowsPowerShell\v1.0\powershell.exe'),'-NoLogo -NoProfile -NonInteractive -STA -Command "[Console]::WriteLine(''InertShellReady'')"')
+            $candidate.UseShellExecute=$false;$candidate.CreateNoWindow=$true;$candidate.RedirectStandardOutput=$true;$candidate.RedirectStandardError=$true
+            $clock=[Diagnostics.Stopwatch]::StartNew();$shell=[Diagnostics.Process]::Start($candidate)
+            try{
+                $out=[char[]]::new(32);$err=[char[]]::new(1)
+                $o=$shell.StandardOutput.ReadAsync($out,0,$out.Length);$e=$shell.StandardError.ReadAsync($err,0,1)
+                $left=30000-[int]$clock.ElapsedMilliseconds
+                $good=$left -gt 0 -and $shell.WaitForExit($left) -and $shell.ExitCode -eq 0
+                $left=30000-[int]$clock.ElapsedMilliseconds
+                if($good -and $left -gt 0 -and $o.Wait($left)){
+                    $left=30000-[int]$clock.ElapsedMilliseconds;$good=$left -gt 0 -and $e.Wait($left) -and $e.Result -eq 0 -and ([string]::new($out,0,$o.Result)).TrimEnd("`r","`n") -ceq 'InertShellReady'
+                }else{$good=$false}
+                $label=if($good){'Ready'}else{'Unavailable'}
+                Write-Output ('FAIL: inert shell diagnostic '+$label+' '+[Math]::Min(31000,[int]$clock.ElapsedMilliseconds)+'ms.')
+            }finally{if(-not $shell.HasExited){$shell.Kill();$null=$shell.WaitForExit(1000)};$shell.Dispose()}
+        }catch{Write-Output 'FAIL: inert shell diagnostic unavailable.'}
+
     }
     $reason=switch -Exact ($_.Exception.Message){
         'Native Home controller compilation failed.' {'CompilerFailed'}

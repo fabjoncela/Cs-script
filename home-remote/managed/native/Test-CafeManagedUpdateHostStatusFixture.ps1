@@ -53,7 +53,7 @@ try{
         if($timedOut -or -not $exited -or $statusProcess.ExitCode -ne 0 -or $errCount -ne 0 -or -not $closed -or $null -ne $outRead -or $null -ne $errRead){
             $exitClass=if(-not $exited){'Timeout'}elseif($statusProcess.ExitCode -cin @(0,65,66,70,75)){[string]$statusProcess.ExitCode}else{'Other'}
             $outClass=if($closed){'Closed'}elseif($outCount -eq 0){'Empty'}elseif($outCount -ge $outBuffer.Length){'Oversize'}else{'Other'}
-            $errClass=if($errCount -eq 0){'Empty'}elseif($stderr.TrimEnd("`r","`n") -cmatch '\ACAFE_FIXTURE_STATUS_(JobAdmission|ReadDeadline|ChildExit|ExitDeadline|ChildStderrOrDeadline|ReceiptInvalid|CaptureException|StageException)\z'){$Matches[1]}elseif($errCount -ge $errBuffer.Length){'Oversize'}else{'Other'}
+            $errClass=if($errCount -eq 0){'Empty'}elseif($stderr.TrimEnd("`r","`n") -cmatch '\ACAFE_FIXTURE_STATUS_(ReadDeadline) (NoBytes|SomeBytes) (Exited|Running)\z'){$Matches[1]+$Matches[2]+$Matches[3]}elseif($stderr.TrimEnd("`r","`n") -cmatch '\ACAFE_FIXTURE_STATUS_(JobAdmission|ReadDeadline|ChildExit|ExitDeadline|ChildStderrOrDeadline|ReceiptInvalid|CaptureException|StageException)\z'){$Matches[1]}elseif($errCount -ge $errBuffer.Length){'Oversize'}else{'Other'}
             $policy=[string](Get-ExecutionPolicy)
             if($policy -cnotin @('Restricted','AllSigned','RemoteSigned','Unrestricted','Bypass','Undefined','Default')){$policy='Other'}
             throw ('NativeStatusFailure '+$exitClass+' '+$outClass+' '+$errClass+' '+$policy)
