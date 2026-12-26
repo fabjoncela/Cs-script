@@ -9,6 +9,9 @@ using System.Security.AccessControl;
 using System.Security.Cryptography;
 using System.Security.Principal;
 using System.Text.RegularExpressions;
+#if CAFE_DESKTOP_STAGING_FIXTURE
+using System.Threading.Tasks;
+#endif
 
 namespace CafeLauncher.HomeController {
     // Dedicated read-only host lifetime. Assign this exact current wrapper
@@ -248,6 +251,39 @@ namespace CafeLauncher.HomeController {
             return files;
         }
 
+#if CAFE_DESKTOP_STAGING_FIXTURE
+        // The benchmark uses the production bundle plus an inert entry. Each
+        // worker owns one index. Parallel.For joins all started workers before
+        // cleanup or child creation, including when a resource fails validation.
+        private static void StageDesktopFixtureResources(Dictionary<string, byte[]> files, string stage,
+                                                         List<FileStream> handles, List<string> ownedFiles) {
+            var resources = new List<KeyValuePair<string, byte[]>>(files);
+            var stagedHandles = new FileStream[resources.Count];
+            var stagedPaths = new string[resources.Count];
+            try {
+                Parallel.For(0, resources.Count,
+                    new ParallelOptions { MaxDegreeOfParallelism = ControllerBundle.DesktopStagingWorkers },
+                    i => {
+                        var resource = resources[i];
+                        string path = Path.Combine(stage, resource.Key);
+                        using (var writer = new FileStream(path, FileMode.CreateNew, FileAccess.Write, FileShare.None)) {
+                            stagedPaths[i] = path;
+                            writer.Write(resource.Value, 0, resource.Value.Length);
+                        }
+                        ValidateExistingPath(path, false);
+                        var pinned = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read);
+                        stagedHandles[i] = pinned;
+                        if (!String.Equals(Digest(ReadLimited(pinned, resource.Value.Length)), Digest(resource.Value),
+                                           StringComparison.Ordinal))
+                            throw new IOException("Staged controller resource did not match.");
+                    });
+            } finally {
+                foreach (var handle in stagedHandles) if (handle != null) handles.Add(handle);
+                foreach (var path in stagedPaths) if (path != null) ownedFiles.Add(path);
+            }
+        }
+#endif
+
         private static int RunVerified(Dictionary<string, byte[]> files, string operation, string local,
                                        SecurityIdentifier owner, Stopwatch bootClock, long preflightMs, long resourcesMs) {
             var handles = new List<FileStream>();
@@ -269,6 +305,11 @@ namespace CafeLauncher.HomeController {
                 stage = target;
                 ValidateExistingPath(stage, true);
 
+#if CAFE_DESKTOP_STAGING_FIXTURE
+                if (operation == "HomeDesktop" && ControllerBundle.DesktopStagingWorkers > 1)
+                    StageDesktopFixtureResources(files, stage, handles, ownedFiles);
+                else
+#endif
                 foreach (KeyValuePair<string, byte[]> pair in files) {
                     string file = Path.Combine(stage, pair.Key);
                     using (var writer = new FileStream(file, FileMode.CreateNew, FileAccess.Write, FileShare.None)) {
@@ -306,6 +347,9 @@ namespace CafeLauncher.HomeController {
                     // Telemetry only. Caller-supplied CAFE_* values were removed.
                     // No trust, identity, file path or operation data is passed.
                     long stageMs = bootClock.ElapsedMilliseconds - preflightMs - resourcesMs;
+#if CAFE_DESKTOP_STAGING_FIXTURE
+                    Console.WriteLine("CAFE_FIXTURE_STAGE_MS=" + stageMs.ToString(System.Globalization.CultureInfo.InvariantCulture));
+#endif
                     environment["CAFE_HOME_DESKTOP_NATIVE_TIMINGS"] =
                         Math.Min(60000L, preflightMs).ToString(System.Globalization.CultureInfo.InvariantCulture) + "," +
                         Math.Min(60000L, resourcesMs).ToString(System.Globalization.CultureInfo.InvariantCulture) + "," +

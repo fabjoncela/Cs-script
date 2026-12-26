@@ -25,3 +25,29 @@ runs a test-only root/child/grandchild chain and verifies normal completion
 and forced termination of that exact test root both remove its descendants.
 Other controller routes do not enter this job. No paired PC task, process,
 or real status is read by these tests.
+
+## Disposable Home Desktop staging comparison
+
+In Windows PowerShell 5.1, build the full-bundle benchmark with
+`-Fixture -DesktopStagingFixture -DesktopStagingWorkers 1`, then build it
+with 2, 4 or 8 workers into separate new output directories. This mode
+replaces only the embedded controller entry with a fixed inert PowerShell
+script and retains the 39 original controller modules. The script checks
+that all 40 staged files deny write access when the child starts.
+It does not import the real controller or open a runtime.
+
+Run each `CafeManagedUpdateHost.Fixture.exe --home-desktop` in the same
+ordinary Windows session with standard output redirected. A successful
+sample reports the bounded native stage duration as
+`CAFE_FIXTURE_STAGE_MS=<integer>` and exits 23 after the inert child
+confirms the held files. Use an outer stopwatch only for host-to-fixture
+exit timing. Rotate launch order across worker counts and run a separate
+warm-up for each build. These measurements cover the native stage and inert
+child; they do not measure enrolled Home startup or first Dashboard paint.
+
+The parallel path exists only in the benchmark executable. It runs the
+same path validation, exact resource comparison, and read-only sharing
+checks for every resource. It joins the workers before starting the
+child or disposing any held files, even on failure. The benchmark output
+has no controller maintenance capability and cannot be promoted as a
+controller.
