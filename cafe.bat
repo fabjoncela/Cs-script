@@ -12752,7 +12752,7 @@ function Confirm-CafeDoAllFaceit([string]$ProfileName,[long]$SteamUserId,[switch
         $runtime=Get-FaceitPortableRuntimePath
         if(-not $runtime -or -not (Test-Path -LiteralPath $runtime -PathType Leaf)){throw 'FACEIT runtime unavailable.'}
         $setupReason='faceit_setup_anticheat'
-        $client=Find-App -Paths @("$env:ProgramFiles\FACEIT ACaceitclient.exe","${env:ProgramFiles(x86)}\FACEIT ACaceitclient.exe")
+        $client=Find-App -Paths @("$env:ProgramFiles\FACEIT AC\faceitclient.exe","${env:ProgramFiles(x86)}\FACEIT AC\faceitclient.exe")
         if(-not $client){throw 'Anti-Cheat unavailable.'}
         $setupReason='faceit_setup_probe'
         $helper=Get-FaceitLoginHelperPath -ReadOnlyProbe

@@ -5,6 +5,7 @@ $script:CafeHomeDoAllOutcomesV1=$false # Public Web Runner has no private agent 
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
 $source = [IO.File]::ReadAllText((Join-Path $root 'cafe.bat'))
+if($source.IndexOf([char]12) -ge 0){throw 'Unexpected form-feed byte in launcher source.'}
 $marker = [regex]::Match($source, '(?m)^# POWERSHELL_GUI\r?\n')
 if(-not $marker.Success){throw 'Missing embedded PowerShell marker.'}
 $tokens=$null;$errors=$null
@@ -288,6 +289,47 @@ function New-DoAllMockResult {
 function Invoke-CafeWebApplyProfile { param([string]$ProfileName,[int]$LocalDashboardRevision);$script:DoAllPins.Add($ProfileName+'|'+$LocalDashboardRevision);$script:DoAllOrder.Add('Apply Profile');return (New-DoAllMockResult 'Apply Profile') }
 function Invoke-CafeWebApplyGraphics { param([string]$ProfileName,[int]$LocalDashboardRevision);$script:DoAllPins.Add($ProfileName+'|'+$LocalDashboardRevision);$script:DoAllOrder.Add('Game Graphics');return (New-DoAllMockResult 'Game Graphics') }
 function Invoke-CafeWebPlayExec { param([string]$ProfileName,[int]$LocalDashboardRevision);$script:DoAllPins.Add($ProfileName+'|'+$LocalDashboardRevision);$script:DoAllOrder.Add('Play + Settings');return (New-DoAllMockResult 'Play + Settings') }
+
+# Use the real Find-App/Test-Path implementation against disposable standard
+# install directory shapes. The old shared preflight used a form feed here;
+# native WinPS rejected the path before any helper or account verification.
+$fixture=Join-Path ([IO.Path]::GetTempPath()) ('CafeFaceitPath-'+[guid]::NewGuid().ToString('N'))
+$savedProgramFiles=$env:ProgramFiles
+$savedProgramFilesX86=${env:ProgramFiles(x86)}
+$mockFindApp=(Get-Command Find-App).ScriptBlock
+$realFindApp=@($ast.FindAll({param($node) $node -is [System.Management.Automation.Language.FunctionDefinitionAst]},$true)|Where-Object{$_.Name -ceq 'Find-App'})
+if($realFindApp.Count -ne 1){throw 'Expected exact Find-App definition.'}
+try{
+    Invoke-Expression $realFindApp[0].Extent.Text
+    $env:ProgramFiles=Join-Path $fixture 'Program Files'
+    ${env:ProgramFiles(x86)}=Join-Path $fixture 'Program Files (x86)'
+    $dir64=Join-Path $env:ProgramFiles 'FACEIT AC'
+    $dir32=Join-Path ${env:ProgramFiles(x86)} 'FACEIT AC'
+    [void][IO.Directory]::CreateDirectory($dir64)
+    [void][IO.Directory]::CreateDirectory($dir32)
+    $file64=Join-Path $dir64 'faceitclient.exe'
+    $file32=Join-Path $dir32 'faceitclient.exe'
+    Reset-DoAllTest
+    $missing=Confirm-CafeDoAllFaceit -ProfileName FabMode -SteamUserId 123456 -LocalDashboard
+    if($missing.Status -cne 'faceit_setup_anticheat' -or $script:LogfcInvocations){throw 'Missing native AC path was not blocked.'}
+    [IO.File]::WriteAllText($file32,'inert')
+    Reset-DoAllTest
+    $ready=Confirm-CafeDoAllFaceit -ProfileName FabMode -SteamUserId 123456 -LocalDashboard
+    if($ready.Status -cne 'ready' -or $ready.Context.Client -cne $file32 -or $script:LogfcInvocations){throw 'Native x86 AC path was not accepted.'}
+    [IO.File]::WriteAllText($file64,'inert')
+    Reset-DoAllTest
+    $ready=Confirm-CafeDoAllFaceit -ProfileName FabMode -SteamUserId 123456
+    if($ready.Status -cne 'ready' -or $ready.Context.Client -cne $file64 -or $script:LogfcInvocations){throw 'Native ordinary AC path was not accepted.'}
+    # Native malformed historical path is rejected, not sanitized by Find-App.
+    $rejected=$false
+    try{[void](Find-App -Paths @($dir64+[char]12+'aceitclient.exe'))}catch{$rejected=$true}
+    if(-not $rejected){throw 'Historical malformed AC path did not reproduce failure.'}
+}finally{
+    $env:ProgramFiles=$savedProgramFiles
+    ${env:ProgramFiles(x86)}=$savedProgramFilesX86
+    Set-Item Function:Find-App -Value $mockFindApp
+    if([IO.Directory]::Exists($fixture)){[IO.Directory]::Delete($fixture,$true)}
+}
 
 Reset-DoAllTest
 $result=Invoke-CafeWebDoAll -ProfileName FabMode
