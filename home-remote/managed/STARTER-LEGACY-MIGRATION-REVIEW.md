@@ -150,3 +150,17 @@ predecessor review, modified and foreign-pair protected receipts, failed
 post-replace verification and exact rollback, interrupted missing-active
 state, and existing operational legacy fences. This is not production
 Starter enrollment, publication, or paired-PC acceptance.
+## Post-consent retained function closure correction (source review)
+
+The verified historical authority can pass the earlier direct removal probe
+but fail when the migration receipt repeats the same review after explicit
+owner confirmation. FunctionInfo.Definition is only the function body; dot
+sourcing it executes with missing Boot/path arguments rather than defining
+the two reviewed inspection helpers. The controller now captures their
+exact full FunctionDefinitionAst.Extent.Text from the already verified
+retained payload before closing the scope, then defines and invokes them
+with the real held authority. No new trust source, receipt synthesis,
+deletion or enrollment is introduced. The disposable signed historical
+fixture exercises this actual captured closure (including malformed Off,
+residue, lost gate and wrong helper rejection) and receipt write only after
+the existing authorized procedure. No live Starter state changed.

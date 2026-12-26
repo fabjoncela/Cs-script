@@ -1645,6 +1645,32 @@ function Invoke-CafeCommittedStarterMaintenance($Boot){
     }
 }
 
+function New-CafeHistoricalStarterRetirementReview([scriptblock]$Gate,[Management.Automation.FunctionInfo]$Read,[Management.Automation.FunctionInfo]$Inspect,$Pins){
+    # These two FunctionInfo objects are resolved from the exact retained
+    # payload declarations above. Definition contains only the BODY; dot-
+    # sourcing it would execute without the required Boot/path arguments.
+    # Capture the complete reviewed declarations before closing the scope.
+    $readAst=$Read.ScriptBlock.Ast
+    $inspectAst=$Inspect.ScriptBlock.Ast
+    if($readAst -isnot [Management.Automation.Language.FunctionDefinitionAst] -or $readAst.Name -cne 'Read-CafePilotRemovalFile' -or
+       $inspectAst -isnot [Management.Automation.Language.FunctionDefinitionAst] -or $inspectAst.Name -cne 'Invoke-CafePilotRemovalFiles'){return}
+    $readDeclaration=$readAst.Extent.Text
+    $inspectDeclaration=$inspectAst.Extent.Text
+    return {param($a)
+        # Same actual read-only native removal inspection as the historical
+        # Settings probe. No delete callback or old remote registration.
+        try{
+            $owns=& $Gate
+            if($owns -isnot [bool] -or -not $owns -or -not $a.Historical){return 'ApprovalUnavailable'}
+            . ([scriptblock]::Create($readDeclaration))
+            . ([scriptblock]::Create($inspectDeclaration))
+            $barrier=Read-CafePilotRemovalFile $a.Boot (Join-Path $a.Root 'StarterOff') 128
+            if(-not $barrier -or [Text.Encoding]::UTF8.GetString($barrier) -cne 'Disabled locally.'){return 'ApprovalUnavailable'}
+            if((Invoke-CafePilotRemovalFiles $a.Boot $a.Root $a.ExePin $Pins -InspectOnly) -ceq 'AlreadyRemoved'){return 'HistoricRemovedLocalOnly'}
+            return 'HistoricOffRemovalPending'
+        }catch{return 'ApprovalUnavailable'}
+    }.GetNewClosure()
+}
 function Open-CafeVerifiedHistoricalStarterReviewFromBoot($Boot,$Context,$Pair){
     # Fixed, attested historical authority definitions from the current held
     # runtime and exact pinned old package. No raw portable script execution,
@@ -1696,17 +1722,8 @@ function Open-CafeVerifiedHistoricalStarterReviewFromBoot($Boot,$Context,$Pair){
         $probe=Get-Command Get-CafeManagedStarterMaintenanceProbe -CommandType Function
         $read=Get-Command Read-CafePilotRemovalFile -CommandType Function
         $inspect=Get-Command Invoke-CafePilotRemovalFiles -CommandType Function
-        $review={param($a)
-            # Same actual read-only native removal inspection as the historical
-            # Settings probe. No delete callback or old remote registration.
-            if(-not (& $gate) -or -not $a.Historical){return 'ApprovalUnavailable'}
-            . ([scriptblock]::Create($read.Definition))
-            . ([scriptblock]::Create($inspect.Definition))
-            $barrier=Read-CafePilotRemovalFile $a.Boot (Join-Path $a.Root 'StarterOff') 128
-            if(-not $barrier -or [Text.Encoding]::UTF8.GetString($barrier) -cne 'Disabled locally.'){return 'ApprovalUnavailable'}
-            if((Invoke-CafePilotRemovalFiles $a.Boot $a.Root $a.ExePin $pins -InspectOnly) -ceq 'AlreadyRemoved'){return 'HistoricRemovedLocalOnly'}
-            return 'HistoricOffRemovalPending'
-        }.GetNewClosure()
+        $review=New-CafeHistoricalStarterRetirementReview $gate $read $inspect $pins
+        if($review -isnot [scriptblock]){return}
         if((& $probe $authority $pins) -cne 'HistoricRemovedLocalOnly'){return}
         $keep=$true
         return @{Authority=$authority;Gate=$gate;Review=$review;LegacyLease=$old}
