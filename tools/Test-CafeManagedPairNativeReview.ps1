@@ -69,6 +69,11 @@ if($ColdMode -ne 'None'){
     [pscustomobject]@{Mode=$ColdMode;DllLoadMs=$load;FirstCallMs=$first;TotalMs=$load+$first}|ConvertTo-Json -Compress
     exit 0
 }
+function Test-ReviewCleanupFile([string]$Path,[string]$ExpectedSha){
+    if($ExpectedSha -cnotmatch '\A[a-f0-9]{64}\z' -or -not (Test-Path -LiteralPath $Path -PathType Leaf)){return $false}
+    $file=Get-Item -LiteralPath $Path -Force
+    return (-not $file.PSIsContainer -and -not ($file.Attributes -band [IO.FileAttributes]::ReparsePoint) -and $file.Length -le 8MB -and (Get-ReviewSha ([IO.File]::ReadAllBytes($Path))) -ceq $ExpectedSha)
+}
 function New-ReviewScratchDirectory([string]$Path){
     $absolute=[IO.Path]::GetFullPath($Path)
     $parent=[IO.Path]::GetDirectoryName($absolute)
@@ -83,7 +88,7 @@ $compiler=Join-Path $env:WINDIR 'Microsoft.NET/Framework64/v4.0.30319/csc.exe'
 $source=Join-Path $repo 'launcher/managed/review/CafeManagedPairNativeReview.cs'
 $scratchRoot=[IO.Path]::GetFullPath([IO.Path]::GetTempPath())
 $scratch=Join-Path $scratchRoot ('CafePairReview-'+[guid]::NewGuid().ToString('N'))
-$dll=Join-Path $scratch 'PairReview.dll';$marker=Join-Path $scratch 'owner.lock';$owned=$false;$owner=$null;$reserved=$false
+$dll=Join-Path $scratch 'PairReview.dll';$marker=Join-Path $scratch 'owner.lock';$owned=$false;$owner=$null;$reserved=$false;$cleanupSha=$null
 try{
     $null=New-ReviewScratchDirectory $scratch
     $owned=$true
@@ -93,9 +98,14 @@ try{
     if(-not $collisionRefused -or -not (Test-Path -LiteralPath $marker -PathType Leaf)){throw 'Existing scratch collision was adopted or removed.'}
     $reservation=[IO.FileStream]::new($dll,[IO.FileMode]::CreateNew,[IO.FileAccess]::Write,[IO.FileShare]::None)
     $reserved=$true;$reservation.Dispose()
+    $cleanupSha=Get-ReviewSha ([byte[]]@()) # exact owned empty reservation
     & $compiler /nologo /target:library /optimize+ "/out:$dll" /reference:System.dll /reference:System.Core.dll $source
     if($LASTEXITCODE -ne 0){throw 'Native pair review compilation failed.'}
-    [void][Reflection.Assembly]::Load([IO.File]::ReadAllBytes($dll))
+    $generated=Get-Item -LiteralPath $dll -Force
+    if($generated.PSIsContainer -or ($generated.Attributes -band [IO.FileAttributes]::ReparsePoint) -or $generated.Length -lt 1 -or $generated.Length -gt 8MB){throw 'Unexpected compiled review DLL.'}
+    $compiledBytes=[IO.File]::ReadAllBytes($dll);$cleanupSha=Get-ReviewSha $compiledBytes
+    if(-not (Test-ReviewCleanupFile $dll $cleanupSha) -or (Test-ReviewCleanupFile $dll ('0'*64)) -or (Test-ReviewCleanupFile (Join-Path $scratch 'missing.dll') $cleanupSha)){throw 'Exact cleanup digest fixture failed.'}
+    [void][Reflection.Assembly]::Load($compiledBytes)
     $v='2026.12.26.8';$agent=$utf.GetBytes('synthetic agent payload');$agentHash=Get-ReviewSha $agent
     $head="@echo off`r`n# POWERSHELL_GUI`r`n# CAFE_HOME_REMOTE_V1`r`n# CAFE_SHARED_MANAGED_V1`r`n# CAFE_RELEASE=$v`r`n"
     $pin="function Get-CafeHomeRemotePackageHash {`r`n    return '$agentHash'`r`n}`r`n"
@@ -137,12 +147,31 @@ try{
         [pscustomobject]@{Kind='PairStageReviewOnly';Family=$Family;Version=$case.Meta.Version;ManifestSha256=$ExpectedManifestSha;ZipSha256=$ExpectedZipSha;Cold=$cold;WarmBaselineMs=$warmBase;WarmNativeMs=$warmNative}|ConvertTo-Json -Depth 5 -Compress
     }
 }finally{
-    # Never remove a collision. Only the exact, acquired scratch directory
-    # and files reserved by this run are eligible; no recursive cleanup.
-    if($owner){$owner.Dispose()}
-    if($owned -and $owner -and (Test-Path -LiteralPath $scratch -PathType Container) -and -not ((Get-Item -LiteralPath $scratch -Force).Attributes -band [IO.FileAttributes]::ReparsePoint)){
-        if($reserved -and (Test-Path -LiteralPath $dll -PathType Leaf) -and -not ((Get-Item -LiteralPath $dll -Force).Attributes -band [IO.FileAttributes]::ReparsePoint)){Remove-Item -LiteralPath $dll -Force}
-        if((Test-Path -LiteralPath $marker -PathType Leaf) -and -not ((Get-Item -LiteralPath $marker -Force).Attributes -band [IO.FileAttributes]::ReparsePoint)){Remove-Item -LiteralPath $marker -Force}
-        if((Test-Path -LiteralPath $scratch -PathType Container) -and -not ((Get-Item -LiteralPath $scratch -Force).Attributes -band [IO.FileAttributes]::ReparsePoint) -and @(Get-ChildItem -LiteralPath $scratch -Force).Count -eq 0){Remove-Item -LiteralPath $scratch -Force}
+    # Retain the owner handle while checking and deleting the exact known DLL.
+    # A failed compiler with changed bytes, foreign replacement, reparse,
+    # unexpected inventory or inaccessible file leaves scratch intact.
+    $clean=$false
+    try{
+        if($owned -and $owner -and (Test-Path -LiteralPath $scratch -PathType Container) -and -not ((Get-Item -LiteralPath $scratch -Force).Attributes -band [IO.FileAttributes]::ReparsePoint)){
+            $inventory=@(Get-ChildItem -LiteralPath $scratch -Force)
+            $allowed=@('owner.lock');if($reserved){$allowed+='PairReview.dll'}
+            $markerFile=Get-Item -LiteralPath $marker -Force
+            if(@($inventory|Where-Object {$_.Name -cnotin $allowed -or $_.PSIsContainer -or ($_.Attributes -band [IO.FileAttributes]::ReparsePoint)}).Count -eq 0 -and
+               -not $markerFile.PSIsContainer -and -not ($markerFile.Attributes -band [IO.FileAttributes]::ReparsePoint) -and $markerFile.Length -eq 0 -and $owner.Length -eq 0){
+                if($reserved -and (Test-Path -LiteralPath $dll -PathType Leaf)){
+                    if(Test-ReviewCleanupFile $dll $cleanupSha){
+                        Remove-Item -LiteralPath $dll -Force;$clean=$true
+                    }
+                }elseif(-not $reserved -and -not (Test-Path -LiteralPath $dll)){$clean=$true}
+            }
+        }
+    }catch{Write-Warning 'Review scratch cleanup could not prove exact ownership; retained.'}
+    finally{if($owner){$owner.Dispose()}}
+    if($clean -and (Test-Path -LiteralPath $scratch -PathType Container) -and -not ((Get-Item -LiteralPath $scratch -Force).Attributes -band [IO.FileAttributes]::ReparsePoint)){
+        $remaining=@(Get-ChildItem -LiteralPath $scratch -Force)
+        if($remaining.Count -eq 1 -and $remaining[0].Name -ceq 'owner.lock' -and -not $remaining[0].PSIsContainer -and -not ($remaining[0].Attributes -band [IO.FileAttributes]::ReparsePoint) -and $remaining[0].Length -eq 0){
+            Remove-Item -LiteralPath $marker -Force
+            if(@(Get-ChildItem -LiteralPath $scratch -Force).Count -eq 0){Remove-Item -LiteralPath $scratch -Force}
+        }
     }
 }
