@@ -1,0 +1,23 @@
+name: Review managed native pair validation
+on:
+  pull_request:
+    paths:
+      - 'launcher/managed/review/CafeManagedPairNativeReview.cs'
+      - 'tools/Test-CafeManagedPairNativeReview.ps1'
+      - 'home-remote/managed/CafeManagedCore.psm1'
+      - '.github/workflows/cafe-managed-pair-native-review.yml'
+permissions:
+  contents: read
+jobs:
+  differential:
+    runs-on: windows-2025
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Compare precompiled native review helper and exact legacy pair validator
+        shell: powershell
+        run: |
+          ./tools/Test-CafeManagedPairNativeReview.ps1
+          if($LASTEXITCODE -ne 0){throw 'Managed native pair review failed.'}
