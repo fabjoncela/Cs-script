@@ -7,8 +7,9 @@ Those are candidates to move out of the first-paint path, not proof of a
 measured speedup. The independent Home status admission remains deliberately
 empty: no claimed version from a stale or unadmitted local report.
 
-This separate generator composes the existing exact combined review, retains
-only its fixed status-worker function closure and adds a small native
+This separate generator composes the exact pinned canonical source and
+existing reviewed Home-status pieces in memory, retains only the fixed
+status-worker function closure and adds a small native
 qualification shell. It refuses normal launch; the old action form and
 installer functions are not emitted. It never changes the canonical
 companion, retained pins, trusted host, updater, local state, capabilities or
@@ -27,15 +28,19 @@ button is always disabled, even with a positive synthetic evidence vector.
   containment and 11s/13s deadlines are unchanged.
 * Existing read-only held Core/Home authority verification runs in the same
   fixed status worker. Capability observations contain only exact closed
-  names, not controller paths, hashes, handles, credentials, callbacks or a
-  grant. Home is separated from Core, and stale/invalid/mismatched row sets
+  names (ordinal equality of each exact list element and count), not paths,
+  hashes, handles, credentials, callbacks or a grant. Home is separated from Core, and stale/invalid/mismatched row sets
   refuse. This does not replace exact action-time checks; later production
   integration must construct only the existing fixed callback mapping and
   revalidate the actual owner/pair/held bytes and authorization on click.
 * Native PS5.1 disposable fixture exercises a reflection-raised Paint event
   (not a measured visible launch), one asynchronous runspace, cancellation
   before it can invoke, expired observation, closed synthetic capability
-  vector, unbound Home and regular Core separation. No real user profile,
+  vector including concatenated/non-string/null/case-altered refusals,
+  unbound Home and regular Core separation. Scratch directories/files use
+  exclusive creation, recorded ownership, verified digests and closed
+  nonrecursive inventory cleanup. Existing-root/file and foreign-entry
+  collision sentinels are preserved. No real user profile,
   live PC or native status process is launched.
 
 Next: independently review and time real same-host visible cold/warm UI

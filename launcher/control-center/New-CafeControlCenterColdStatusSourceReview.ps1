@@ -1,10 +1,8 @@
 #Requires -Version 5.1
 param([Parameter(Mandatory)][string]$OutputDirectory)
 $ErrorActionPreference='Stop';Set-StrictMode -Version Latest
-# Generate a separate inert qualification from the exact reviewed combined
-# source. No normal launch, canonical pin change, or installation.
-$parent=[IO.Path]::GetFullPath([IO.Path]::GetTempPath()).TrimEnd('\')
-$temp=Join-Path $parent ('CafeCenterColdSource-'+[guid]::NewGuid().ToString('N'))
+# Generate a separate inert qualification from the exact retained canonical
+# source and reviewed Home status closure. No normal launch or pin change.
 $target=[IO.Path]::GetFullPath($OutputDirectory)
 if(Test-Path -LiteralPath $target){throw 'Review output must be new'}
 function Replace-ColdOne([string]$s,[string]$old,[string]$next){
@@ -13,11 +11,34 @@ function Replace-ColdOne([string]$s,[string]$old,[string]$next){
     $s.Substring(0,$i)+$next+$s.Substring($i+$old.Length)
 }
 function Normalize-Cold([string]$s){$s.Replace([string][char]13+[char]10,[string][char]10)}
-try{
-    $b=& (Join-Path $PSScriptRoot 'New-CafeControlCenterCombinedSourceReview.ps1') -OutputDirectory $temp
-    if($b.Status -cne 'SourceReviewOnlyNoAdmission'){throw 'Unexpected combined review admission'}
-    $path=Join-Path $temp 'CafeControlCenterCombined-ReviewOnly.ps1'
-    $s=Normalize-Cold ([IO.File]::ReadAllText($path))
+function Read-Cold([string]$leaf){
+    $bytes=[IO.File]::ReadAllBytes((Join-Path $PSScriptRoot $leaf))
+    $raw=[Text.UTF8Encoding]::new($false,$true).GetString($bytes)
+    if(-not $raw -or $raw[0] -eq [char]0xfeff -or $raw -match '\r(?!\n)'){throw 'Noncanonical review source'}
+    Normalize-Cold $raw
+}
+function Hash-Cold([string]$raw){
+    $sha=[Security.Cryptography.SHA256]::Create()
+    try{[BitConverter]::ToString($sha.ComputeHash([Text.UTF8Encoding]::new($false).GetBytes($raw))).Replace('-','').ToLowerInvariant()}finally{$sha.Dispose()}
+}
+# Compose the same bounded status pieces exclusively in memory. Do not
+# invoke an older generator that owns a separate recursively cleaned temp.
+& {
+    $s=Read-Cold 'CafeControlCenter.ps1'
+    if((Hash-Cold $s) -cne '362244c3f5ee7b4d4c5432bdcb377d335bbcbd05e4de36e88e06fefdc2fb16be'){throw 'Canonical retained Center changed'}
+    $worker=Read-Cold 'CafeControlCenterStatusWorker.ps1'
+    $next=Replace-ColdOne $worker "'Get-CafeCenterVerifiedCoreRuntimeStatus')" "'Get-CafeCenterVerifiedCoreRuntimeStatus','Get-CafeCenterStatusFreshness','ConvertFrom-CafeCenterHomeStatusReceipt','Get-CafeCenterHomeStatusReviewProjection','ConvertFrom-CafeCenterHomeTransportOutput','Read-CafeCenterFixedHomeStatusProcess','Test-CafeCenterHomeTransportMode','Get-CafeCenterHeldHomeStatusReview','Get-CafeCenterIndependentHomeStatusAdmissionReview','Test-CafeCenterIndependentHomeStatusAdmissionReview','Set-CafeCenterRetainedHomeStatusReview','Test-CafeCenterColdOrdinalList','Test-CafeCenterColdRowList','Test-CafeCenterColdHomeCapabilityList','Get-CafeCenterColdCapabilityReview','Test-CafeCenterColdCapabilityReview')"
+    $old=@'
+            $rows=@(Get-CafeCenterVerifiedStatus -Root $root -Now $time)
+'@
+    $nextRows=@'
+            $started=[DateTime]::UtcNow.Ticks
+            $rows=@(Get-CafeCenterVerifiedStatus -Root $root -Now $time)
+            if($deep){Set-CafeCenterRetainedHomeStatusReview $rows $root $started}
+'@
+    $next=Replace-ColdOne $next (Normalize-Cold $old) (Normalize-Cold $nextRows)
+    $pieces=@((Read-Cold 'CafeControlCenterHomeStatusConsumerReview.ps1'),(Read-Cold 'CafeControlCenterHomeStatusTransportReview.ps1'),(Read-Cold 'CafeControlCenterHomeStatusWorkerReview.ps1'),$next)
+    $s=Replace-ColdOne $s $worker ($pieces -join [char]10)
     $helper=Normalize-Cold ([IO.File]::ReadAllText((Join-Path $PSScriptRoot 'CafeControlCenterColdCapabilityReview.ps1')))
     $s=Replace-ColdOne $s 'function Start-CafeCenterStatusJob(' ($helper+[char]10+'function Start-CafeCenterStatusJob(')
     $old=@'
@@ -30,7 +51,6 @@ try{
     try{
 '@
     $s=Replace-ColdOne $s (Normalize-Cold $old) (Normalize-Cold $next)
-    $s=Replace-ColdOne $s "'Get-CafeCenterCore46RepairEligibility')" "'Get-CafeCenterCore46RepairEligibility','Get-CafeCenterColdCapabilityReview','Test-CafeCenterColdCapabilityReview')"
     $s=Replace-ColdOne $s '        $runspace.Open()' '        # Status polling admits invocation after asynchronous opening.'
     $old=@'
             $rows
@@ -79,7 +99,7 @@ try{
     $next=@'
         $result=@($Job.Power.EndInvoke($Job.Invocation))
         if($Job.Power.HadErrors -or $result.Count -ne 1 -or $Job.Watch.ElapsedMilliseconds -gt 15000){return [pscustomobject]@{Status='Unavailable';Rows=@()}}
-        $rows=@($result[0].Rows);$caps=@($result[0].Capabilities)
+        $rows=$result[0].Rows;$caps=$result[0].Capabilities
         if(-not(Test-CafeCenterColdCapabilityReview $caps $rows ([DateTime]::UtcNow.Ticks)) -or $Job.Watch.ElapsedMilliseconds -gt 15000){return [pscustomobject]@{Status='Unavailable';Rows=@()}}
         return [pscustomobject]@{Status='Checked';Rows=$rows;Capabilities=$caps}
 '@
@@ -88,8 +108,7 @@ try{
     # installer callbacks or any operational Action function. This output
     # cannot be used to call the former full form even with -NoShow.
     $shell=Normalize-Cold ([IO.File]::ReadAllText((Join-Path $PSScriptRoot 'CafeControlCenterColdStatusShellReview.ps1')))
-    if(-not $s.Contains('Review-only Center source is not installable.')){throw 'Missing review-only launch guard'}
-    $names=@('Test-CafeCenterFile','Read-CafeCenterJson','Get-CafeCenterField','Test-CafeCenterLiveAgent','Get-CafeCenterExactDigest','Get-CafeCenterPairTag','Get-CafeCenterBindingEntropy','Get-CafeCenterBoundHomeTrust','Test-CafeCenterLocalPathPresent','Get-CafeCenterCoreEntryTrust','New-CafeCenterStatusRow','Get-CafeCenterStatusAgent','Get-CafeCenterVerifiedStatus','Read-CafeCenterCoreEntryPlan','Get-CafeCenterStateFileDigest','Get-CafeCenterVerifiedCoreRuntimeStatus','Get-CafeCenterStatusFreshness','ConvertFrom-CafeCenterHomeStatusReceipt','Get-CafeCenterHomeStatusReviewProjection','ConvertFrom-CafeCenterHomeTransportOutput','Read-CafeCenterFixedHomeStatusProcess','Test-CafeCenterHomeTransportMode','Get-CafeCenterHeldHomeStatusReview','Get-CafeCenterIndependentHomeStatusAdmissionReview','Test-CafeCenterIndependentHomeStatusAdmissionReview','Set-CafeCenterRetainedHomeStatusReview','Get-CafeCenterCore46RepairCatalog','Test-CafeCenterCore46RepairPlan','Test-CafeCenterCore46RepairCmdLiteral','Test-CafeCenterCore46RepairDirectory','Get-CafeCenterCore46RepairEligibility','Get-CafeCenterColdCapabilityReview','Test-CafeCenterColdCapabilityReview')
+    $names=@('Test-CafeCenterFile','Read-CafeCenterJson','Get-CafeCenterField','Test-CafeCenterLiveAgent','Get-CafeCenterExactDigest','Get-CafeCenterPairTag','Get-CafeCenterBindingEntropy','Get-CafeCenterBoundHomeTrust','Test-CafeCenterLocalPathPresent','Get-CafeCenterCoreEntryTrust','New-CafeCenterStatusRow','Get-CafeCenterStatusAgent','Get-CafeCenterVerifiedStatus','Read-CafeCenterCoreEntryPlan','Get-CafeCenterStateFileDigest','Get-CafeCenterVerifiedCoreRuntimeStatus','Get-CafeCenterStatusFreshness','ConvertFrom-CafeCenterHomeStatusReceipt','Get-CafeCenterHomeStatusReviewProjection','ConvertFrom-CafeCenterHomeTransportOutput','Read-CafeCenterFixedHomeStatusProcess','Test-CafeCenterHomeTransportMode','Get-CafeCenterHeldHomeStatusReview','Get-CafeCenterIndependentHomeStatusAdmissionReview','Test-CafeCenterIndependentHomeStatusAdmissionReview','Set-CafeCenterRetainedHomeStatusReview','Test-CafeCenterColdOrdinalList','Test-CafeCenterColdRowList','Test-CafeCenterColdHomeCapabilityList','Get-CafeCenterColdCapabilityReview','Test-CafeCenterColdCapabilityReview')
     $whitelist='        $functions=@('+ (($names|ForEach-Object {"'$_'"}) -join ',') +')'
     if(-not $s.Contains($whitelist)){throw 'Fixed worker function closure changed'}
     $tokens=$null;$errors=$null;$ast=[Management.Automation.Language.Parser]::ParseInput($s,[ref]$tokens,[ref]$errors)
@@ -109,11 +128,11 @@ if(-not $NoShow){throw 'Review-only Center source is not installable.'}
     if($bytes.Length -gt 128KB){throw 'Cold review exceeds existing companion ceiling'}
     $tokens=$null;$errors=$null;$null=[Management.Automation.Language.Parser]::ParseInput($s,[ref]$tokens,[ref]$errors)
     if($errors.Count){throw ('Cold review parse failed: '+$errors[0].Message)}
-    $null=[IO.Directory]::CreateDirectory($target)
+    if($target -match '[\[\]*?]'){throw 'Review output path refused'}
+    # Exclusive directory/file creation. On any failure preserve the output;
+    # no cleanup of a caller-selected or collided destination is attempted.
+    $null=New-Item -Path $target -ItemType Directory -ErrorAction Stop
     $file=[IO.FileStream]::new((Join-Path $target 'CafeControlCenterCold-ReviewOnly.ps1'),'CreateNew','Write','None')
     try{$file.Write($bytes,0,$bytes.Length);$file.Flush($true)}finally{$file.Dispose()}
-    [pscustomobject]@{Status='SourceReviewOnlyNoAdmission';Bytes=$bytes.Length}
-}finally{
-    $item=Get-Item -LiteralPath $temp -ErrorAction SilentlyContinue
-    if($item -and $item.Parent.FullName.TrimEnd('\') -ieq $parent -and $item.Name -match '^CafeCenterColdSource-[a-f0-9]{32}$' -and ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) -eq 0){Remove-Item -LiteralPath $temp -Recurse -Force}
+    [pscustomobject]@{Status='SourceReviewOnlyNoAdmission';Bytes=$bytes.Length;Digest=(Hash-Cold $s)}
 }

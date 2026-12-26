@@ -6,7 +6,11 @@ on:
       - 'launcher/control-center/CafeControlCenterColdStatusShellReview.ps1'
       - 'launcher/control-center/New-CafeControlCenterColdStatusSourceReview.ps1'
       - 'launcher/control-center/Test-CafeControlCenterColdStatusSourceReview.ps1'
-      - 'launcher/control-center/New-CafeControlCenterCombinedSourceReview.ps1'
+      - 'launcher/control-center/CafeControlCenter.ps1'
+      - 'launcher/control-center/CafeControlCenterStatusWorker.ps1'
+      - 'launcher/control-center/CafeControlCenterHomeStatusConsumerReview.ps1'
+      - 'launcher/control-center/CafeControlCenterHomeStatusTransportReview.ps1'
+      - 'launcher/control-center/CafeControlCenterHomeStatusWorkerReview.ps1'
       - '.github/workflows/cafe-control-center-cold-status-review.yml'
 permissions:
   contents: read
