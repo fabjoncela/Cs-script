@@ -3889,7 +3889,7 @@ function Write-CafeStarterEnrollmentTrace($Context,[string]$Operation,[hashtable
     # Authorization, response body, URL, owner/pair/nonce or receipt can enter logs.
     if($null -eq $Trace){return}
     $phase=Select-CafeStarterEnrollmentTraceCode $Trace.Phase @('LocalGate','TransportModule','OwnerGate','PairGate','Endpoint','ChallengeTransport','ChallengeProof','CommitTransport','CommitReply','NativeActivation','TaskRegistration')
-    $reason=Select-CafeStarterEnrollmentTraceCode $Trace.Reason @('LocalAuthorityRejected','TransportUnavailable','OwnerUnavailable','PairUnavailable','OriginRejected','ReplyBoundsOrDeadline','InvalidProofShape','FreshPrivateProofRejected','CommitReplyUnconfirmed','ActivationUnconfirmed','RegistrationUnconfirmed','Accepted')
+    $reason=Select-CafeStarterEnrollmentTraceCode $Trace.Reason @('LocalAuthorityRejected','TransportUnavailable','OwnerUnavailable','PairUnavailable','OriginRejected','ReplyBoundsOrDeadline','InvalidProofShape','FreshPrivateProofRejected','CommitReplyUnconfirmed','ActivationUnconfirmed','RegistrationUnconfirmed','Accepted','challenge_shape','challenge_owner_route','challenge_topology','commit_shape','commit_owner_route','commit_approval','commit_topology','commit_registration')
     $transport=Select-CafeStarterEnrollmentTraceCode $Trace.Transport @('NotStarted','RequestSetup','RequestStream','RequestWrite','ResponseWait','ResponseHeaders','ResponseRead','ResponseComplete')
     $http=Select-CafeStarterEnrollmentTraceCode $Trace.HttpClass @('NotObserved','Timeout','Http200','Http401','Http403','Http409','Http3xx','Http4xx','Http5xx','HttpOther')
     Write-CafeHomeControllerMaintenanceDiagnostic $Context $Operation ('Enrollment'+$phase) $reason

@@ -29,6 +29,23 @@ function Get-CafeStarterDiagnosticHttpClass([int]$Status){
     if($Status -ge 500 -and $Status -lt 600){return 'Http5xx'}
     return 'HttpOther'
 }
+function Get-CafeStarterDiagnosticRejection([string]$Phase,[int]$Status,[Net.WebHeaderCollection]$Headers){
+    # A response hint only, never proof of rejection or permission to retry.
+    # Match the exact backend enrollment-only phase/status/category triples.
+    if($null -eq $Headers){return}
+    $values=$Headers.GetValues('X-Cafe-Starter-Rejection')
+    if($null -eq $values -or $values.Length -ne 1){return}
+    $code=$values[0]
+    if([string]::Equals($Phase,'ChallengeTransport',[StringComparison]::Ordinal)){
+        $allowed=switch($Status){400{'challenge_shape'} 403{'challenge_owner_route'} 409{'challenge_topology'}}
+    }elseif([string]::Equals($Phase,'CommitTransport',[StringComparison]::Ordinal)){
+        $allowed=switch($Status){400{'commit_shape'} 403{'commit_owner_route'} 409{'commit_approval';'commit_topology';'commit_registration'}}
+    }else{return}
+    foreach($literal in $allowed){
+        if([string]::Equals($code,$literal,[StringComparison]::Ordinal)){return $literal}
+    }
+}
+
 function Send-CafeManagedStarterEnrollmentExchange($Exchange,[Security.SecureString]$Credential,[hashtable]$Trace){
     # Caller-owned optional diagnostics contain only fixed codes. Never copy
     # request/response text, headers, credentials, paths or exception messages.
@@ -84,6 +101,17 @@ function Send-CafeManagedStarterEnrollmentExchange($Exchange,[Security.SecureStr
             if($e -is [Net.WebException]){
                 if($null -ne $Trace -and $e.Response -is [Net.HttpWebResponse]){
                     $Trace.HttpClass=Get-CafeStarterDiagnosticHttpClass ([int]$e.Response.StatusCode)
+                    # Only a failing exact managed enrollment endpoint is
+                    # eligible. Diagnostics must never alter transport failure.
+                    try{
+                        if($Exchange.PSObject.Properties['EnrollmentDiagnosticPhase'] -and
+                           [string]::Equals($Exchange.EnrollmentDiagnosticPhase,$Trace.Phase,[StringComparison]::Ordinal) -and
+                           $e.Response.ResponseUri -and
+                           [string]::Equals($e.Response.ResponseUri.AbsoluteUri,$Exchange.Endpoint.AbsoluteUri,[StringComparison]::Ordinal)){
+                            $reason=Get-CafeStarterDiagnosticRejection $Exchange.EnrollmentDiagnosticPhase ([int]$e.Response.StatusCode) $e.Response.Headers
+                            if($reason){$Trace.Reason=$reason}
+                        }
+                    }catch{}
                 }elseif($null -ne $Trace -and $e.Status -eq [Net.WebExceptionStatus]::Timeout){
                     $Trace.HttpClass='Timeout'
                 }
@@ -114,6 +142,7 @@ function Invoke-CafeManagedStarterServeExchange([string]$Origin,[string]$Owner,[
         $requestFields=if($RetireUnclaimed){'{"nonce":"'+$nonce+'","intent":"retire-unclaimed"}'}else{'{"nonce":"'+$nonce+'"}'}
         $challenge=[pscustomobject]@{Endpoint=[uri]::new($allowed.Endpoint,'/device/starter/serve-check');
             Body=[Text.Encoding]::ASCII.GetBytes($requestFields)}
+        if(-not $RetireUnclaimed){$challenge|Add-Member -NotePropertyName EnrollmentDiagnosticPhase -NotePropertyValue 'ChallengeTransport'}
         $Trace.Phase='ChallengeTransport';$Trace.Reason='TransportUnavailable'
         $body=& $Send $challenge $Pairing $Trace
         $Trace.Phase='ChallengeProof';$Trace.Reason='ReplyBoundsOrDeadline'
@@ -135,6 +164,7 @@ function Invoke-CafeManagedStarterServeExchange([string]$Origin,[string]$Owner,[
         }else{
             $commit=[pscustomobject]@{Endpoint=$allowed.Endpoint;Body=[Text.Encoding]::ASCII.GetBytes(('{"opt_in":true,"private_nonce":"'+$nonce+'"}'))}
         }
+        if(-not $RetireUnclaimed){$commit|Add-Member -NotePropertyName EnrollmentDiagnosticPhase -NotePropertyValue 'CommitTransport'}
         $Trace.Phase='CommitTransport';$Trace.Reason='TransportUnavailable';$Trace.Transport='NotStarted';$Trace.HttpClass='NotObserved'
         $reply=& $Send $commit $Pairing $Trace
         $Trace.Phase='CommitReply';$Trace.Reason='CommitReplyUnconfirmed'
