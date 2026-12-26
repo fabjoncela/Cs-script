@@ -968,9 +968,9 @@ Write-Log "Launcher starting."
 function Find-App {
     param([string[]]$Paths)
     foreach ($path in $Paths) {
-        if ($path -and (Test-Path -LiteralPath $path)) {
-            return $path
-        }
+        if(-not $path){continue}
+        # Optional app candidates must not leave an error in the desktop runspace.
+        try{if((Test-Path -LiteralPath $path -PathType Leaf -ErrorAction Stop) -and [IO.File]::Exists($path)){return $path}}catch{}
     }
     return $null
 }
