@@ -27,6 +27,9 @@ if(-not $finishSource.Success){throw 'Optional repair may not replace the previo
 $updateSource=[regex]::Match($runnerCode,'(?s)private static string TryUpdateRunner\(\).*?private static [^\r\n]+\(')
 if(-not $updateSource.Success -or $updateSource.Value -notmatch 'WriteProtocolRegistration\(destination, false\);' -or
    $updateSource.Value -match 'TryRegisterReadinessProtocol|TryReconcileReadinessProtocol|FinishNormalEntry\('){throw 'Updater parent must not register check-only route from a latest manifest.'}
+$registrationSource=[regex]::Match($runnerCode,'(?s)private static int WriteProtocolRegistration\(string executable, bool showMessage\).*?private const string ReadinessProtocolRegistryPath')
+if(-not $registrationSource.Success -or $registrationSource.Value -notmatch 'if \(showMessage\)\s*\{\s*TryReconcileReadinessProtocol\(executable\);\s*MessageBox.Show\(' -or
+   [regex]::Matches($registrationSource.Value,'TryReconcileReadinessProtocol\(').Count -ne 1){throw 'Only deliberate setup/registration may repair before its result; background updater false must not repair.'}
 $repairSource=[regex]::Match($runnerCode,'(?s)private static void TryReconcileReadinessProtocol\(string executable\).*?private static void RemoveReadinessProtocolRegistration')
 if(-not $repairSource.Success -or $repairSource.Value -match 'args\[|startedAfterUpdate|WriteProtocolRegistration\(' -or
    $repairSource.Value -notmatch 'HoldIndependentlyVerifiedReadinessImage\(executable, root, RunnerVersion\)' -or

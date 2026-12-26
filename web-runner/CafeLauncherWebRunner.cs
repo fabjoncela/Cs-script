@@ -464,8 +464,11 @@ internal static class CafeLauncherWebRunner
         // The original action scheme retains its setup compatibility. A new
         // optional check registration never inherits the broad legacy path
         // predicate: the current version must independently prove its bytes.
-        TryReconcileReadinessProtocol(executable);
-        if (showMessage) MessageBox.Show("CafeLauncher web links are registered for this Windows user.", "CafeLauncher", MessageBoxButtons.OK, MessageBoxIcon.Information);
+        if (showMessage)
+        {
+            TryReconcileReadinessProtocol(executable);
+            MessageBox.Show("CafeLauncher web links are registered for this Windows user.", "CafeLauncher", MessageBoxButtons.OK, MessageBoxIcon.Information);
+        }
         return 0;
     }
 
