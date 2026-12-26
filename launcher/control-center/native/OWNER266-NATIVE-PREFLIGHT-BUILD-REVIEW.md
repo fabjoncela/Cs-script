@@ -63,7 +63,7 @@ proof bytes were refused. This checks only resource hashes and native
 source closure, not actual owner proof or execution of the complete
 VerifyOnly path. No installed device was observed or operated.
 
-The separate hosted exact-main workflow is owner-only and explicitly
+The separate hosted exact-main workflow requires both original and triggering owner actor, attempt 1, and explicitly
 requires BUILD-OWNER266-PREFLIGHT-NO-PUBLISH and exact reviewed commit.
 It downloads only exact retained assets, verifies current immutable
 runtime and build-only controller metadata, independently verifies all

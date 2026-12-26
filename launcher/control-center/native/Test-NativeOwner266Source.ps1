@@ -4,6 +4,39 @@ param([string]$DisposableProofRoot)
 Set-StrictMode -Version Latest
 $ErrorActionPreference='Stop'
 $root=[IO.Path]::GetFullPath((Join-Path $PSScriptRoot '../../..'))
+# Inspect the actual first script guard; evaluate only its fixed
+# actor/attempt comparisons, never execute the hosted preparation/build.
+$expectedGuards=@(
+    @{Name='GITHUB_ACTOR';Expected='fabjoncela';Bad=@($null,'foreign','FABJONCELA')},
+    @{Name='GITHUB_TRIGGERING_ACTOR';Expected='fabjoncela';Bad=@($null,'foreign','FABJONCELA')},
+    @{Name='GITHUB_RUN_ATTEMPT';Expected='1';Bad=@($null,'2','01','0')}
+)
+foreach($file in 'Prepare-NativeOwner266ProofFixture.ps1','Build-NativeOwner266ReadOnly.ps1'){
+    $t=$null;$e=$null;$guardAst=[Management.Automation.Language.Parser]::ParseFile((Join-Path $PSScriptRoot $file),[ref]$t,[ref]$e)
+    $first=@($guardAst.EndBlock.Statements|Where-Object {$_ -is [Management.Automation.Language.IfStatementAst]})[0]
+    if($e.Count -or -not $first -or $first.Clauses.Count -ne 1 -or $first.Clauses[0].Item2.Extent.Text -cnotmatch "throw 'Exact reviewed hosted-main owner266 build only.'"){throw 'Hosted guard source changed.'}
+    $condition=$first.Clauses[0].Item1
+    foreach($g in $expectedGuards){
+        $fragment='$env:'+$g.Name+" -cne '"+$g.Expected+"'"
+        $matches=@($condition.FindAll({param($n) $n -is [Management.Automation.Language.BinaryExpressionAst] -and $n.Extent.Text -ceq $fragment},$true))
+        if($matches.Count -ne 1){throw 'Fixed original/triggering owner and attempt guard missing.'}
+        # Every comparison must be an OR conjunct of the refusal guard,
+        # not a nested expression which could weaken it.
+        $node=$matches[0]
+        for($parent=$node.Parent;$parent -and $parent -ne $condition;$parent=$parent.Parent){
+            if($parent -is [Management.Automation.Language.BinaryExpressionAst] -and $parent.Operator -ne [Management.Automation.Language.TokenKind]::Or){throw 'Unexpected hosted guard composition.'}
+        }
+        $saved=[Environment]::GetEnvironmentVariable($g.Name,'Process')
+        try{
+            $probe=[scriptblock]::Create($fragment)
+            [Environment]::SetEnvironmentVariable($g.Name,$g.Expected,'Process')
+            if(& $probe){throw 'Exact owner/first attempt refused.'}
+            foreach($bad in $g.Bad){[Environment]::SetEnvironmentVariable($g.Name,$bad,'Process');if(-not (& $probe)){throw 'Foreign actor or non-first attempt accepted.'}}
+        }finally{[Environment]::SetEnvironmentVariable($g.Name,$saved,'Process')}
+    }
+}
+$workflow=Get-Content -LiteralPath (Join-Path $root '.github/workflows/cafe-control-center-native-owner266-preflight-build.yml') -Raw
+if($workflow -cnotmatch "github\.actor == 'fabjoncela' && github\.triggering_actor == 'fabjoncela' && github\.run_attempt == '1' && github\.event_name"){throw 'Exact workflow owner/attempt conjunction missing.'}
 $csc=Join-Path ([Environment]::GetFolderPath([Environment+SpecialFolder]::Windows)) 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
 $sources=@('FirstAdoptionPlan.cs','ReviewResourceClosure.cs','HeldReviewResources.cs','NativeOwner266Preflight.cs')|ForEach-Object {Join-Path $PSScriptRoot $_}
 $native=[IO.File]::ReadAllText($sources[-1]);$matches=[regex]::Matches($native,'new \[\] \{"([a-zA-Z0-9._/-]+)", "([0-9]+)", "([a-f0-9]{64})"\}')

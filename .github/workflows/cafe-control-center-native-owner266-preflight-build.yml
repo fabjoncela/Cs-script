@@ -59,7 +59,7 @@ jobs:
           }
   candidate:
     # Separate read-only host; never runs --verify-owner or publishes.
-    if: github.repository == 'fabjoncela/Cs-script' && github.actor == 'fabjoncela' && github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && github.sha == inputs.approved_source_sha && inputs.confirmation == 'BUILD-OWNER266-PREFLIGHT-NO-PUBLISH'
+    if: github.repository == 'fabjoncela/Cs-script' && github.actor == 'fabjoncela' && github.triggering_actor == 'fabjoncela' && github.run_attempt == '1' && github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && github.sha == inputs.approved_source_sha && inputs.confirmation == 'BUILD-OWNER266-PREFLIGHT-NO-PUBLISH'
     needs: source-fixtures
     runs-on: windows-2025
     timeout-minutes: 15
