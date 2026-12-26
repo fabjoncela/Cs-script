@@ -50,9 +50,9 @@ try{
   for(const button of nodes().filter(n=>n.tagName==='button'))assert.equal(button.type,'button');
   let accepted=0;
   for(const c of fixture.cases){
-    const req=panel.beginRead(c.profileId);assert(previewButton().disabled);assert.equal(nodes().filter(n=>n.tagName==='input').length,0);
+    const req=panel.beginRead(c.profileId);assert.equal(status(),'Loading selected profile...');assert(previewButton().disabled);assert.equal(nodes().filter(n=>n.tagName==='input').length,0);
     const ready=await panel.completeRead(req,JSON.stringify(c.envelope));
-    assert.equal(ready.baseRevision,c.expected.revision);assert.match(status(),/Preview only/);assert(!previewButton().disabled);
+    assert.equal(ready.baseRevision,c.expected.revision);assert.equal(status(),'Profile '+c.profileId+' - revision '+c.expected.revision+' loaded. Preview only.');assert(!previewButton().disabled);
     const inputs=nodes().filter(n=>n.tagName==='input');assert.equal(inputs.length,12);
     for(const input of inputs){assert.equal(input.parentNode.tagName,'label');assert(input.parentNode._text.length>2);assert(['checkbox','text'].includes(input.type));}
     for(const name of ['LaunchWebsiteUrl','VoicePushToTalkKey','CfgDownloadUrl','ProfileName','Sensitivity'])assert(!inputs.some(n=>n.name===name));

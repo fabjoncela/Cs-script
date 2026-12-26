@@ -48,7 +48,7 @@ export function mountProfileEditorPanelReview(root,{catalogue:reviewCatalogue,cr
     for(const [name,label] of Object.entries(NUMERIC))addField(name,label,'number',baseline[name]);
     for(const [name,label] of Object.entries(BOOLEAN))addField(name,label,'boolean',baseline[name]);
     fields.disabled=false;previewButton.disabled=false;discardButton.disabled=false;
-    setStatus('Profile '+ready.profileId+' Â· revision '+ready.baseRevision+' loaded. Preview only.');
+    setStatus('Profile '+ready.profileId+' - revision '+ready.baseRevision+' loaded. Preview only.');
   }
   function rows(){
     const out=[];
@@ -62,7 +62,7 @@ export function mountProfileEditorPanelReview(root,{catalogue:reviewCatalogue,cr
   async function preview(){
     if(disposed||phase!=='Ready'||!baseline)fail('not-ready');
     const r=request,t=previewToken=Object.freeze({}),edited=rows();
-    changes.replaceChildren();result.hidden=true;setStatus('Checking draftâ€¦');
+    changes.replaceChildren();result.hidden=true;setStatus('Checking draft...');
     try{
       const staged=await editor.stageForm(r.ticket,JSON.stringify(edited));
       if(!current(r)||previewToken!==t)fail('stale-preview');
@@ -91,7 +91,7 @@ export function mountProfileEditorPanelReview(root,{catalogue:reviewCatalogue,cr
   return Object.freeze({
     beginRead(profileId){
       if(disposed)fail('disposed-panel');close();
-      const ticket=editor.beginLoad(profileId);request=Object.freeze({profileId,ticket});phase='Loading';setBusy(true);setStatus('Loading selected profileâ€¦');return request;
+      const ticket=editor.beginLoad(profileId);request=Object.freeze({profileId,ticket});phase='Loading';setBusy(true);setStatus('Loading selected profile...');return request;
     },
     async completeRead(r,envelopeText){
       requireCurrent(r);if(phase!=='Loading')fail('not-loading');phase='Reading';
