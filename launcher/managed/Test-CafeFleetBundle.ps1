@@ -9,7 +9,7 @@ $name='CafeFleetBundleFixture-'+[guid]::NewGuid().ToString('N')
 $root=Join-Path $temp $name
 [void][IO.Directory]::CreateDirectory($root)
 $utf8=[Text.UTF8Encoding]::new($false)
-function Assert($test,[string]$error){if(-not $test){throw $error}}
+function Assert($test,[string]$failureMessage){if(-not $test){throw $failureMessage}}
 try{
     $secret=Join-Path $root 'fixture-signing.xml'
     $public=Join-Path $root 'fixture-publisher.xml'

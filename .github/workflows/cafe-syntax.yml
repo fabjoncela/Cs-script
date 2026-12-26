@@ -4,6 +4,9 @@ on:
   pull_request:
     paths:
       - 'cafe.bat'
+      - '**/*.ps1'
+      - '**/*.psm1'
+      - '**/*.psd1'
       - '*.cfg'
       - 'profiles/*.json'
       - 'tools/Test-CafeLauncher.ps1'
@@ -131,7 +134,7 @@ jobs:
   # must fail (never silently skip) if any family failed or was cancelled.
   core:
     name: Core validation (PowerShell 5.1)
-    needs: [core-launcher, core-managed-startup, core-home-worker, core-managed-lifecycle, core-managed-install]
+    needs: [powershell-source, core-launcher, core-managed-startup, core-home-worker, core-managed-lifecycle, core-managed-install]
     if: ${{ always() }}
     runs-on: ubuntu-latest
     timeout-minutes: 2
@@ -139,18 +142,30 @@ jobs:
       - name: Require all Core fixtures to succeed
         shell: bash
         env:
+          SOURCE_RESULT: ${{ needs['powershell-source'].result }}
           LAUNCHER_RESULT: ${{ needs['core-launcher'].result }}
           MANAGED_STARTUP_RESULT: ${{ needs['core-managed-startup'].result }}
           HOME_WORKER_RESULT: ${{ needs['core-home-worker'].result }}
           MANAGED_LIFECYCLE_RESULT: ${{ needs['core-managed-lifecycle'].result }}
           MANAGED_INSTALL_RESULT: ${{ needs['core-managed-install'].result }}
         run: |
-          for result in "$LAUNCHER_RESULT" "$MANAGED_STARTUP_RESULT" "$HOME_WORKER_RESULT" "$MANAGED_LIFECYCLE_RESULT" "$MANAGED_INSTALL_RESULT"; do
+          for result in "$SOURCE_RESULT" "$LAUNCHER_RESULT" "$MANAGED_STARTUP_RESULT" "$HOME_WORKER_RESULT" "$MANAGED_LIFECYCLE_RESULT" "$MANAGED_INSTALL_RESULT"; do
             if [ "$result" != success ]; then
               echo "A required Core fixture family did not succeed."
               exit 1
             fi
           done
+
+  powershell-source:
+    name: PowerShell source validation (PowerShell 5.1)
+    runs-on: windows-latest
+    timeout-minutes: 3
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+      - name: Reject writes to reserved PowerShell variables
+        shell: powershell
+        run: '& ./tools/Test-CafePowerShellReservedWrites.ps1'
 
   core-launcher:
     name: Core fixtures / launcher and timing (PowerShell 5.1)
