@@ -1,5 +1,5 @@
 name: Routine Core hosted standard-user pilot
-run-name: Pilot Core ${{ inputs.version }} ${{ inputs.source }} ${{ inputs.build_run }}
+run-name: ${{ inputs.manual_review && format('Manual Core review only {0} {1} {2}', inputs.version, inputs.source, inputs.build_run) || format('Pilot Core {0} {1} {2}', inputs.version, inputs.source, inputs.build_run) }}
 on:
   workflow_dispatch:
     inputs:
@@ -12,12 +12,16 @@ on:
       build_run:
         required: true
         type: string
+      manual_review:
+        description: Exact owner-selected retained Core 26.5 test only; no publication authority
+        type: boolean
+        default: false
 permissions:
   contents: read
   actions: read
 jobs:
   prepare:
-    if: github.repository == 'fabjoncela/Cs-script' && github.ref == 'refs/heads/main' && vars.CAFE_ROUTINE_RELEASES_ENABLED == 'true'
+    if: github.repository == 'fabjoncela/Cs-script' && github.ref == 'refs/heads/main' && ((!inputs.manual_review && vars.CAFE_ROUTINE_RELEASES_ENABLED == 'true') || (inputs.manual_review && github.actor == 'fabjoncela' && github.triggering_actor == 'fabjoncela'))
     runs-on: ubuntu-latest
     timeout-minutes: 5
     outputs:
@@ -30,6 +34,8 @@ jobs:
       artifact_sha: ${{ steps.plan.outputs.artifact_sha }}
       setup_artifact_id: ${{ steps.plan.outputs.setup_artifact_id }}
       setup_artifact_sha: ${{ steps.plan.outputs.setup_artifact_sha }}
+      manual_review: ${{ steps.plan.outputs.manual_review }}
+      expected_receipt: ${{ steps.plan.outputs.expected_receipt }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -42,6 +48,7 @@ jobs:
           CORE_VERSION: ${{ inputs.version }}
           CORE_SOURCE: ${{ inputs.source }}
           CORE_BUILD_RUN: ${{ inputs.build_run }}
+          CORE_MANUAL_REVIEW: ${{ inputs.manual_review }}
         run: python3 -B tools/cafe_core_routine_pilot.py
 
   standard-user:
@@ -120,6 +127,8 @@ jobs:
           ARTIFACT_SHA: ${{ needs.prepare.outputs.artifact_sha }}
           SETUP_ARTIFACT_ID: ${{ needs.prepare.outputs.setup_artifact_id }}
           SETUP_ARTIFACT_SHA: ${{ needs.prepare.outputs.setup_artifact_sha }}
+          CORE_MANUAL_REVIEW: ${{ needs.prepare.outputs.manual_review }}
+          EXPECTED_RECEIPT: ${{ needs.prepare.outputs.expected_receipt }}
         run: |
           $ErrorActionPreference='Stop'
           $params=@{ApprovedSource='./approved-source';FirstSource=$env:PRIOR_SOURCE;FirstVersion=$env:PRIOR_VERSION;
@@ -130,7 +139,6 @@ jobs:
             $params.SetupDirectory=$params.NextSetupDirectory;$params.RuntimeDirectory=$params.NextRuntimeDirectory
             $params.Published=$false
           }
-          & ./review/launcher/managed/hosted-core-routine/Test-CafeHostedCoreSetup.ps1 @params
           function Hash([string]$File){(Get-FileHash -LiteralPath $File -Algorithm SHA256).Hash.ToLowerInvariant()}
           $receipt=[ordered]@{
             tag="cafe-github-core-v$env:CORE_VERSION";source=$env:CORE_SOURCE;runId=[long]$env:CORE_BUILD_RUN
@@ -142,10 +150,23 @@ jobs:
             setupSha256=(Hash 'next-setup-candidate/cafe-core-setup.zip')
             setupProofSha256=(Hash 'next-setup-candidate/core-setup-proof.jsonl')
           }
+          if($env:CORE_MANUAL_REVIEW -ceq 'true'){
+            $expected=ConvertFrom-Json -InputObject $env:EXPECTED_RECEIPT
+            if(@($expected.PSObject.Properties).Count -ne $receipt.Count){throw 'Manual receipt shape changed'}
+            foreach($key in $receipt.Keys){if($receipt[$key] -cne $expected.$key){throw 'Manual reviewed candidate files changed before setup'}}
+            $params.Manual265Review=$true
+          }
+          & ./review/launcher/managed/hosted-core-routine/Test-CafeHostedCoreSetup.ps1 @params
+          # Even a successful disposable pilot cannot authorize altered bytes.
+          if($receipt.manifestSha256 -cne (Hash 'next-runtime-candidate/cafe-core-runtime.manifest.json') -or
+             $receipt.runtimeSha256 -cne (Hash 'next-runtime-candidate/cafe-core-runtime.zip') -or
+             $receipt.proofSha256 -cne (Hash 'next-runtime-candidate/runtime-proof.jsonl') -or
+             $receipt.setupSha256 -cne (Hash 'next-setup-candidate/cafe-core-setup.zip') -or
+             $receipt.setupProofSha256 -cne (Hash 'next-setup-candidate/core-setup-proof.jsonl')){throw 'Candidate files changed during disposable pilot'}
           [IO.File]::WriteAllText((Join-Path $env:RUNNER_TEMP 'routine-core-receipt.json'),($receipt|ConvertTo-Json -Compress),[Text.UTF8Encoding]::new($false))
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
-          name: routine-core-evidence-${{ matrix.scenario }}
+          name: ${{ inputs.manual_review && format('manual-core-265-evidence-{0}', matrix.scenario) || format('routine-core-evidence-{0}', matrix.scenario) }}
           path: ${{ runner.temp }}/routine-core-receipt.json
           if-no-files-found: error
           retention-days: 7
@@ -157,30 +178,32 @@ jobs:
     steps:
       - uses: actions/download-artifact@70fc10c6e5e1ce46ad2ea6f2b72d43f7d47b13c3
         with:
-          pattern: routine-core-evidence-*
+          pattern: ${{ inputs.manual_review && 'manual-core-265-evidence-*' || 'routine-core-evidence-*' }}
           path: evidence
           digest-mismatch: error
       - name: Require the same exact candidate in every successful real pilot
         shell: bash
+        env:
+          EVIDENCE_PREFIX: ${{ inputs.manual_review && 'manual-core-265-evidence' || 'routine-core-evidence' }}
         run: |
           set -euo pipefail
           test "$(find evidence -type f | wc -l)" -eq 3
           for scenario in Setup Update Rollback; do
-            test -f "evidence/routine-core-evidence-$scenario/routine-core-receipt.json"
+            test -f "evidence/$EVIDENCE_PREFIX-$scenario/routine-core-receipt.json"
           done
-          cmp evidence/routine-core-evidence-Setup/routine-core-receipt.json evidence/routine-core-evidence-Update/routine-core-receipt.json
-          cmp evidence/routine-core-evidence-Setup/routine-core-receipt.json evidence/routine-core-evidence-Rollback/routine-core-receipt.json
+          cmp evidence/$EVIDENCE_PREFIX-Setup/routine-core-receipt.json evidence/$EVIDENCE_PREFIX-Update/routine-core-receipt.json
+          cmp evidence/$EVIDENCE_PREFIX-Setup/routine-core-receipt.json evidence/$EVIDENCE_PREFIX-Rollback/routine-core-receipt.json
           mkdir receipt
-          cp evidence/routine-core-evidence-Setup/routine-core-receipt.json receipt/
+          cp evidence/$EVIDENCE_PREFIX-Setup/routine-core-receipt.json receipt/
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
-          name: routine-core-pilot-receipt
+          name: ${{ inputs.manual_review && 'manual-core-265-pilot-review-not-authorized' || 'routine-core-pilot-receipt' }}
           path: receipt/routine-core-receipt.json
           if-no-files-found: error
           retention-days: 7
 
   continue-routine:
-    if: github.repository == 'fabjoncela/Cs-script' && github.ref == 'refs/heads/main' && github.actor == 'github-actions[bot]' && vars.CAFE_ROUTINE_RELEASES_ENABLED == 'true'
+    if: github.repository == 'fabjoncela/Cs-script' && github.ref == 'refs/heads/main' && !inputs.manual_review && github.actor == 'github-actions[bot]' && vars.CAFE_ROUTINE_RELEASES_ENABLED == 'true'
     needs: receipt
     permissions:
       actions: write

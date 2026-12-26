@@ -89,3 +89,32 @@ foreach($bad in @($v2.Replace('V2','V1'),$v1.Replace('V1','V2'),$v2.Replace('das
     if(-not $rejected){throw 'Invalid diagnostic version, missing stage, overlap, source or bound accepted'}
 }
 'PASS: exact independent and matched startup hosted workflow, owner, version, scenario and source refusals before any file or account work.'
+
+# Exact manual test-mode guards, extracted only; no hosted identity/account/file actions.
+foreach($leaf in 'Test-CafeHostedCoreSetup.ps1','Invoke-CafeHostedCoreSetupChild.ps1'){
+    $errors=$null;$tokens=$null;$ast=[Management.Automation.Language.Parser]::ParseFile((Join-Path $PSScriptRoot $leaf),[ref]$tokens,[ref]$errors)
+    if($errors.Count){throw 'Manual Core review source parse failed'}
+    $guard=@($ast.FindAll({param($n) $n -is [Management.Automation.Language.IfStatementAst] -and $n.Extent.Text.StartsWith('if($Manual265Review -and')},$true))
+    if($guard.Count -ne 1){throw 'Exact manual review gate missing or ambiguous'}
+    $block=[scriptblock]::Create($guard[0].Extent.Text)
+    $save=@{};foreach($k in 'GITHUB_ACTOR','GITHUB_TRIGGERING_ACTOR','CORE_MANUAL_REVIEW'){$save[$k]=[Environment]::GetEnvironmentVariable($k,'Process')}
+    try{
+        $env:GITHUB_ACTOR='fabjoncela';$env:GITHUB_TRIGGERING_ACTOR='fabjoncela';$env:CORE_MANUAL_REVIEW='true'
+        $Manual265Review=$true;$IndependentStartupReview=$false;$MatchedStartupReview=$false;$DiagnosticStagesReview=$false;$CombinedFunctionalReview=$false;$Post370ComparisonReview=$false;$RequireFreshBackend=$false
+        $NextVersion='2026.12.26.5';$NextSource='da2ab2d4aa14ed4b8a744c86ca7be1a1e4b08f07'
+        $FirstVersion=$NextVersion;$FirstSource=$NextSource;$Scenario='Setup';$Published=$false;& $block
+        $FirstVersion='2026.12.26.4';$FirstSource='f5965f5388204b7ad6e7909cc6d5fa71f897e79b';$Published=$true;$Scenario='Update';& $block;$Scenario='Rollback';& $block
+        function Expect-ManualRefusal {try{& $block;throw 'Unexpected manual pass'}catch{if($_.Exception.Message -cne 'Wrong exact manual Core 26.5 review inputs.'){throw}}}
+        $badNext=$NextSource;$NextSource='0'*40;Expect-ManualRefusal;$NextSource=$badNext
+        $Published=$false;Expect-ManualRefusal;$Published=$true
+        $Scenario='RepairHandoff';Expect-ManualRefusal;$Scenario='Update'
+        $IndependentStartupReview=$true;Expect-ManualRefusal;$IndependentStartupReview=$false
+        if($leaf -ceq 'Test-CafeHostedCoreSetup.ps1'){
+            $env:GITHUB_ACTOR='github-actions[bot]';Expect-ManualRefusal;$env:GITHUB_ACTOR='fabjoncela'
+            $env:GITHUB_TRIGGERING_ACTOR='other';Expect-ManualRefusal;$env:GITHUB_TRIGGERING_ACTOR='fabjoncela'
+            $env:CORE_MANUAL_REVIEW='false';Expect-ManualRefusal
+        }
+        $Manual265Review=$false;& $block
+    }finally{foreach($k in $save.Keys){[Environment]::SetEnvironmentVariable($k,$save[$k],'Process')}}
+}
+'PASS: closed manual retained Core review positive exact routes and negative owner/version/mode gates, without invoking them.'
