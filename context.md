@@ -763,7 +763,7 @@ Test interrupted update/repair/migration, stale/missing inventory, failed launch
 
 ### TODO #26-32: shared Cafe / Web Runner feature parity and separate Home Starter setup
 
-Owner-requested queue, in the exact order below. Plan only; none of these new tasks is implemented or deployed by this note. Reuse the existing verified feature owners, public profile/API and fixed Windows action routes rather than duplicate logic or introduce a new updater. Do not duplicate the separate component-decoupling architecture assignment already handed to Codex.
+Owner-requested queue, in the exact order below. The audit and isolated source contracts #26–27 are reviewed/merged; actual browser editor/save/CS2 Settings, expanded action/parity acceptance and Home Starter completion remain unfinished. See the [current checkpoint and active unfinished queue](docs/VERIFIED-RELEASE-STATUS-2026-12-26.md#later-december-26-checkpoint-and-active-unfinished-queue) for verified status. Reuse the existing verified feature owners, public profile/API and fixed Windows action routes rather than duplicate logic or introduce a new updater. Do not duplicate the separate component-decoupling architecture assignment already handed to Codex.
 
 1. **#26 - Audit both versions:** inventory Windows Cafe versus the public Web Runner, identify missing Web Runner features and find the existing reusable implementation, public API or schema for each. Separate web editing and server-side work from actions that genuinely require the local Windows PC.
 2. **#27 - Shared feature contracts:** define/reuse common schemas, validation, defaults and feature logic across Windows Cafe and Web Runner so they interpret the same inputs consistently, without relaxing proof, access or freshness gates.
