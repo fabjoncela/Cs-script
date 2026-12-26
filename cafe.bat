@@ -14283,11 +14283,12 @@ $script:ProfileSelector.Add_DrawItem({
     $name=[string]$sender.Items[$e.Index]
     $color=$script:ProfileAccentColors[$name]
     $label=if($name -ceq 'FabMode'){$name}else{$name -replace '(?i)mode$',''}
-    $e.DrawBackground()
     $selected=($e.State -band [Windows.Forms.DrawItemState]::Selected) -ne 0
-    $textColor=if($selected){[Drawing.SystemColors]::HighlightText}elseif([Windows.Forms.SystemInformation]::HighContrast){[Drawing.SystemColors]::WindowText}else{$sender.ForeColor}
+    $contrast=[Windows.Forms.SystemInformation]::HighContrast
+    if($contrast){$e.Graphics.FillRectangle($(if($selected){[Drawing.SystemBrushes]::Highlight}else{[Drawing.SystemBrushes]::Window}),$e.Bounds)}else{$e.DrawBackground()}
+    $textColor=if($selected){[Drawing.SystemColors]::HighlightText}elseif($contrast){[Drawing.SystemColors]::WindowText}else{$sender.ForeColor}
     $bounds=$e.Bounds
-    if(-not [Windows.Forms.SystemInformation]::HighContrast){
+    if(-not $contrast){
         $swatch=[Drawing.SolidBrush]::new($color)
         try{$e.Graphics.FillRectangle($swatch,$bounds.X+5,$bounds.Y+5,10,[Math]::Max(1,$bounds.Height-10))}finally{$swatch.Dispose()}
         $bounds.X+=20;$bounds.Width=[Math]::Max(1,$bounds.Width-20)
