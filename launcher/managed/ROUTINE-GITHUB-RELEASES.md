@@ -44,3 +44,34 @@ The owner asked to eliminate the routine installer pilot version-plan mismatch. 
 - Revalidate the generated plan, immutable prior, exact pilot receipt and candidate before the existing protected publication route; keep the final genuine independent reviewer, default-off routine controls, read-only immutability checks and Runtime-before-Setup unchanged. No new credential, approval bypass, arbitrary override, live Windows/fleet install, Home/Controller/Starter/Web Runner release or Latest change. Add targeted missing/stale/conflicting-version and concurrent plan-change refusal tests before enabling this automation.
 
 Implementation and actual routine acceptance remain queued.
+
+### Source-only synchronization review increment
+
+The Core .26.5 manually selected pilot later passed all three actual hosted
+standard-user scenarios and the owner separately approved immutable Runtime
+and Setup publication. This does not make the stale routine plan valid.
+`tools/cafe_core_plan_sync_review.py` now provides two deliberately disconnected
+read-only functions for a future reviewed plan generator:
+
+- Before a managed Core bump, `initial_plan_proposal` produces canonical
+  schema-1 plan bytes for the **same intended source PR**, after verifying an
+  explicit managed Core version, current reviewed main base, absent target tags,
+  and latest complete immutable prior Runtime/Setup pair/source/asset hashes.
+  It does not write a plan, commit, tag, dispatch a workflow, or infer managed
+  family/version from the portable BAT, README, or Home runtime.
+- After that source PR is reviewed and merged, `bound_build_review` rechecks
+  the proposal's exact prior snapshot and reviewed first-parent ancestry,
+  confirms that the plan-changing source is the exact tagged build source,
+  unique successful first-attempt run, both retained artifact IDs/digests and
+  exact named proof/fixture steps. A later docs-only commit does not move the
+  plan source. Stale/changed plan, prior pair, source, tag, failed or missing
+  proof step, duplicate/expired artifact or build attempt fail closed. The
+  result is a separate schema-2 review-only object explicitly requiring
+  independent actual artifact proof/bytes and the real standard-user pilot;
+  the existing router rejects it as an active plan or promotion receipt.
+
+The isolated PR workflow runs offline fixtures only. It has contents:read and
+no workflow_dispatch, publication, tag or production environment. Actual plan
+creation/synchronization still requires the separately reviewed explicit owner
+release-intent path; after that, the existing protected real Setup/Update/Rollback
+and promotion chain must remain intact. No old plan or production flag changed.

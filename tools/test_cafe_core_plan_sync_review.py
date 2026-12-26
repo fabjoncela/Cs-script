@@ -1,0 +1,145 @@
+import copy
+import json
+import pathlib
+import subprocess
+import tempfile
+import unittest
+
+from cafe_core_plan_sync_review import (BUILD, CORE, SETUP, REQUIRED_STEPS,
+    initial_plan_proposal, bound_build_review, verify_reviewed_plan_source)
+from cafe_routine_releases import PLAN, REPO, parse_plan
+
+V = "2027.01.02.2"
+OLD = "2027.01.02.1"
+SOURCE = "a" * 40
+PRIOR = "b" * 40
+HEAD = "c" * 40
+BASE = "9" * 40
+RUN = "123"
+
+
+class ReadOnlyFixture:
+    def __init__(self, head=HEAD):
+        self.head = head
+        self.expected_head = head
+        self.refs = {CORE + OLD: PRIOR, SETUP + OLD: PRIOR}
+        self.tags = {CORE + OLD: self.release(CORE + OLD, 1, ["cafe-core-runtime.manifest.json", "cafe-core-runtime.zip", "runtime-proof.jsonl"]),
+                    SETUP + OLD: self.release(SETUP + OLD, 2, ["cafe-core-setup.zip", "core-setup-proof.jsonl"])}
+        self.run = {"id": int(RUN), "head_branch": CORE + V, "head_sha": SOURCE, "event": "workflow_dispatch", "status": "completed", "conclusion": "success", "run_attempt": 1, "path": ".github/workflows/" + BUILD, "repository": {"full_name": REPO}, "head_repository": {"full_name": REPO}}
+        self.runs = [self.run]
+        self.jobs = [{"name": n, "conclusion": "success", "run_attempt": 1, "steps": [{"name": s, "conclusion": "success"} for s in steps]} for n, steps in REQUIRED_STEPS.items()] + [{"name": "publish-home", "conclusion": "skipped"}]
+        self.artifacts = [{"id": i, "name": n, "expired": False, "digest": "sha256:" + (d * 64), "workflow_run": {"id": int(RUN), "head_sha": SOURCE}} for i, n, d in [(5,"cafe-github-runtime-review-not-for-install","d"), (6,"cafe-github-core-setup-not-activated","e")]]
+        self.checks = 0
+
+    def release(self, tag, i, names):
+        return {"tag_name": tag, "id": i, "immutable": True, "draft": False, "prerelease": True, "published_at": "today", "assets": [{"name": n, "digest": "sha256:" + ("f" * 64), "size": 123, "state": "uploaded"} for n in names]}
+
+    def get(self, path, missing=False):
+        if path.startswith("git/ref/tags/"):
+            tag = path.removeprefix("git/ref/tags/")
+            if tag in self.refs: return {"ref": "refs/tags/" + tag, "object": {"type": "commit", "sha": self.refs[tag]}}
+            if missing: return None
+            raise ValueError("Missing tag")
+        if path.startswith("releases/tags/"):
+            return copy.deepcopy(self.tags[path.removeprefix("releases/tags/")])
+        if path == "actions/runs/" + RUN: return self.run
+        raise AssertionError("Unexpected read")
+
+    def pages(self, path, field, **query):
+        if path == "releases": return copy.deepcopy(list(self.tags.values()))
+        if path.endswith("/jobs"): return self.jobs
+        if path.endswith("/artifacts"): return self.artifacts
+        if path.endswith("/runs"): return self.runs
+        raise AssertionError("Unexpected inventory read")
+
+    def assert_plan_current(self):
+        self.checks += 1
+        if self.head != self.expected_head: raise ValueError("Main moved")
+
+    def post(self, *a, **k):
+        raise AssertionError("Read-only review must never write or dispatch")
+
+    def bound(self, verify=lambda *_: True, proposal=None):
+        proposal = proposal or initial_plan_proposal(ReadOnlyFixture(BASE), V, BASE)
+        self.refs[CORE + V] = SOURCE
+        return bound_build_review(self, V, SOURCE, RUN, HEAD, proposal, verify)
+
+
+class CorePlanSyncReviewTests(unittest.TestCase):
+    def test_prebuild_proposal_not_authority(self):
+        f = ReadOnlyFixture()
+        p = initial_plan_proposal(f, V, HEAD)
+        self.assertEqual(p["plan"], {"schema": 1, "family": "Core", "version": V})
+        self.assertEqual(p["prior"]["source"], PRIOR)
+        self.assertEqual(p["status"], "CorePlanProposalReviewOnly")
+        with self.assertRaises(ValueError): parse_plan(json.dumps(p))
+        self.assertEqual(f.checks, 2)
+        with self.assertRaises(ValueError): initial_plan_proposal(f, V, BASE)
+        f.refs[CORE + V] = SOURCE
+        with self.assertRaises(ValueError): initial_plan_proposal(f, V, HEAD)
+
+    def test_prior_pair_missing_partial_stale_or_conflicting(self):
+        for change in (lambda f: f.tags.clear(), lambda f: f.tags.pop(SETUP + OLD),
+                       lambda f: f.refs.update({SETUP + OLD: SOURCE}),
+                       lambda f: f.tags[CORE + OLD].update(immutable=False),
+                       lambda f: f.tags[CORE + OLD]["assets"].pop(),
+                       lambda f: f.tags.update({CORE + V: f.release(CORE + V, 3, [])}),
+                       lambda f: setattr(f, 'head', SOURCE)):
+            f = ReadOnlyFixture(); change(f)
+            with self.assertRaises(ValueError): initial_plan_proposal(f, V, HEAD)
+        with self.assertRaises(ValueError): initial_plan_proposal(ReadOnlyFixture(), "2027.02.31.1", HEAD)
+
+    def test_bound_exact_build_and_not_publisher_receipt(self):
+        f = ReadOnlyFixture(); calls = []
+        p = f.bound(lambda *a: calls.append(a) or True)
+        self.assertEqual(calls, [(SOURCE, V, HEAD, BASE)] * 2)
+        self.assertEqual(p["status"], "CorePlanBuildReviewOnlyNeedsIndependentProofAndPilot")
+        self.assertEqual(p["artifacts"], {"runtime": {"id": 5, "sha256": "d"*64}, "setup": {"id": 6, "sha256": "e"*64}})
+        self.assertEqual(p["prior"]["releases"][CORE+OLD]["assets"]["runtime-proof.jsonl"]["sha256"], "f"*64)
+        with self.assertRaises(ValueError): parse_plan(json.dumps(p))
+
+    def test_bound_stale_build_missing_proof_and_ambiguous_runs(self):
+        for change in (lambda f: f.run.update(run_attempt=2),
+                       lambda f: f.run.update(head_sha=PRIOR),
+                       lambda f: f.refs.update({SETUP+V:SOURCE}),
+                       lambda f: f.runs.append(copy.deepcopy(f.run)),
+                       lambda f: f.artifacts[0].update(expired=True),
+                       lambda f: f.artifacts.pop(),
+                       lambda f: f.artifacts.append(copy.deepcopy(f.artifacts[0])),
+                       lambda f: f.jobs[1]["steps"].pop(),
+                       lambda f: f.jobs[1]["steps"][0].update(conclusion="skipped"),
+                       lambda f: f.jobs[-1].update(conclusion="success"),
+                       lambda f: f.tags[SETUP+OLD]["assets"].pop()):
+            f = ReadOnlyFixture(); change(f)
+            with self.assertRaises(ValueError): f.bound()
+        with self.assertRaises(ValueError): ReadOnlyFixture().bound(lambda *_: False)
+        proposal=initial_plan_proposal(ReadOnlyFixture(BASE),V,BASE)
+        proposal["prior"]["releases"][CORE+OLD]["assets"]["runtime-proof.jsonl"]["sha256"]="0"*64
+        with self.assertRaises(ValueError): ReadOnlyFixture().bound(proposal=proposal)
+        calls = []
+        with self.assertRaises(ValueError): ReadOnlyFixture().bound(lambda *_: not calls.append(1) and len(calls) == 1)
+
+    def test_real_first_parent_source_and_docs_only_later_commit(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = pathlib.Path(d)
+            def git(*args):
+                return subprocess.check_output(["git", "-C", d, *args], text=True, stderr=subprocess.DEVNULL).strip()
+            git("init"); git("config", "user.name", "Fixture"); git("config", "user.email", "fixture@example.invalid")
+            plan = root / PLAN; plan.parent.mkdir()
+            def commit(version):
+                plan.write_text(json.dumps({"schema": 1, "family": "Core", "version": version}))
+                git("add", PLAN); git("commit", "-m", "reviewed plan")
+                return git("rev-parse", "HEAD")
+            old = commit(OLD); source = commit(V)
+            (root/"README.md").write_text("docs only")
+            git("add", "README.md"); git("commit", "-m", "docs only")
+            head = git("rev-parse", "HEAD")
+            self.assertTrue(verify_reviewed_plan_source(root, source, V, head, old))
+            for wrong_source, wrong_version, wrong_head in [(old,V,head),(head,V,head),(source,OLD,head),(source,V,source)]:
+                with self.assertRaises(ValueError): verify_reviewed_plan_source(root, wrong_source, wrong_version, wrong_head, old)
+            new_head = commit("2027.01.02.3")
+            with self.assertRaises(ValueError): verify_reviewed_plan_source(root, source, V, new_head, old)
+
+
+if __name__ == "__main__":
+    unittest.main()
