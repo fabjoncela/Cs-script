@@ -16,7 +16,7 @@ $authority=$dns+':'+$hostMatch.Groups[2].Value
 $version=[regex]::Match($code,'private const string RunnerVersion = "([0-9.]+)";').Groups[1].Value
 if($version -cne '0.7.16'){throw 'Fixture admits the approved Runner 0.7.16 source only.'}
 [void](New-Item -ItemType Directory -Path $root)
-$cert=$null;$trust=$null;$firewall=$null;$fixtureTimedOut=$false
+$cert=$null;$trust=$null;$firewall=$null;$fixtureTimedOut=$false;$trustWasAbsent=$false
 try{
     $runner=Join-Path $managedRoot 'Runner\CafeLauncherWebRunner.exe'
     [void](New-Item -ItemType Directory -Path (Split-Path -Parent $runner))
@@ -36,7 +36,14 @@ try{
     $public=Join-Path $root 'fixture.cer'
     [void](Export-Certificate -Cert $cert -FilePath $public)
     Write-Output 'Fixture certificate issued.'
-    $trust=Import-Certificate -FilePath $public -CertStoreLocation Cert:\CurrentUser\Root
+    # The hosted VM's CurrentUser root import requires an interactive confirmation
+    # unavailable to CI. Its disposable admin-controlled LocalMachine trust store
+    # admits this exact temporary certificate only, while production TLS validation
+    # remains enabled. Never run on an owner PC.
+    $rootCertPath='Cert:\LocalMachine\Root\'+$cert.Thumbprint
+    if(Test-Path -LiteralPath $rootCertPath){throw 'Unexpected preexisting fixture thumbprint.'}
+    $trustWasAbsent=$true
+    $trust=Import-Certificate -FilePath $public -CertStoreLocation Cert:\LocalMachine\Root
     if($trust.Thumbprint -cne $cert.Thumbprint){throw 'Fixture-only certificate trust mismatch.'}
     Write-Output 'Fixture root trust accepted.'
     $compiler=Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
@@ -50,7 +57,7 @@ try{
     if((Get-FileHash -LiteralPath $runner -Algorithm SHA256).Hash -cne $hash){throw 'Exact native binary changed.'}
 }finally{
     if(!$fixtureTimedOut -and $firewall -and $firewall.Name -ceq $ruleName){Remove-NetFirewallRule -Name $ruleName}
-    if($trust -and $trust.Thumbprint -ceq $cert.Thumbprint){Remove-Item -LiteralPath ('Cert:\CurrentUser\Root\'+$trust.Thumbprint) -Force}
+    if($trustWasAbsent -and $cert -and (Test-Path -LiteralPath $rootCertPath)){Remove-Item -LiteralPath $rootCertPath -Force}
     if($cert){Remove-Item -LiteralPath ('Cert:\CurrentUser\My\'+$cert.Thumbprint) -Force}
     # Only the exact initially absent keys may have been created by this fixture.
     foreach($name in @('cafelauncher-check','cafelauncher')){
