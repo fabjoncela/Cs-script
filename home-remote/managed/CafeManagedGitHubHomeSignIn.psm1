@@ -1255,17 +1255,18 @@ $ErrorActionPreference='Stop'
 $runtimeModule=Import-Module -Name $module -DisableNameChecking -PassThru -ErrorAction Stop
 $staged=$null
 try{$staged=Save-CafeGitHubHomeUpdateCandidate @policy}catch{if($remoteCheck -or -not $starter){throw}}
-$home=if($staged -ceq 'UpToDate'){'no_candidate'}else{'failed'}
+# Windows PowerShell reserves $HOME case-insensitively in new runspaces.
+$homeUpdateStatus=if($staged -ceq 'UpToDate'){'no_candidate'}else{'failed'}
 if($staged -and $staged -isnot [string]){
     try{
         $signIn=Import-Module -Name $signInPath -DisableNameChecking -PassThru -ErrorAction Stop
         if(& $signIn {param($slot) Test-CafeVerifiedGitHubHomeRuntimeUpdateContract $slot} $staged){
             if(-not $remoteCheck){return [string]$staged.Version}
-            $home='available'
+            $homeUpdateStatus='available'
         }
     }finally{$staged.Dispose()}
 }
-$status=@{cafe=$home;agent=$home}
+$status=@{cafe=$homeUpdateStatus;agent=$homeUpdateStatus}
 if($starter){
     $candidate=& $runtimeModule {
         param($b,$remoteCheck)
