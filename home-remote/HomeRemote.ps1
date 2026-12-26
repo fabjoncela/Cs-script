@@ -1915,6 +1915,7 @@ function Invoke-HomeAgentPoll($Config,[bool]$Ready,[ref]$RetryV2After,[bool]$Pau
                               [ref]$SessionNegotiated,[ref]$ShutdownNegotiated,$Center=$null) {
     $reportPause=$Paused -and -not $Ready
     $now=[DateTime]::UtcNow.Ticks
+    $centerRejection=''
     if($now -ge $RetryV2After.Value){
         try{
             $playBlocker=if($LauncherMissing -and -not $reportPause){'launcher_missing'}else{''}
@@ -1942,6 +1943,43 @@ function Invoke-HomeAgentPoll($Config,[bool]$Ready,[ref]$RetryV2After,[bool]$Pau
             }catch{
                 $response=$_.Exception.Response
                 if((-not $sessionAllowed.Count -and -not $Center) -or -not $response -or [int]$response.StatusCode -ne 400){throw}
+                if($Center){
+                    # The authenticated v2 endpoint may provide one fixed
+                    # rejection reason. Never copy raw header/body text into
+                    # diagnostics, and never let it change negotiation/retry.
+                    $centerRejection='PollRejectedUnknown'
+                    try{
+                        if($response.Headers -is [Net.WebHeaderCollection]){
+                            $values=@($response.Headers.GetValues('X-Cafe-Poll-Rejection'))
+                            if($values.Count -eq 1 -and $values[0] -is [string]){
+                                $mapped=switch -CaseSensitive ($values[0]){
+                                    'center_shape' {'PollRejectedCenterShape'}
+                                    'versions_shape' {'PollRejectedVersionsShape'}
+                                    'versions_value' {'PollRejectedVersionsValue'}
+                                    'updates_shape' {'PollRejectedUpdatesShape'}
+                                    'updates_value' {'PollRejectedUpdatesValue'}
+                                    'starter_version_required' {'PollRejectedStarterVersionRequired'}
+                                    'starter_version_unexpected' {'PollRejectedStarterVersionUnexpected'}
+                                    'allowed_shape' {'PollRejectedCenterAllowedShape'}
+                                    'allowed_value' {'PollRejectedCenterAllowedValue'}
+                                    'allowed_duplicate' {'PollRejectedCenterAllowedDuplicate'}
+                                    'receipt_shape' {'PollRejectedReceiptShape'}
+                                    'receipt_id' {'PollRejectedReceiptId'}
+                                    'receipt_result' {'PollRejectedReceiptResult'}
+                                    'poll_content_type' {'PollRejectedContentType'}
+                                    'poll_body' {'PollRejectedBody'}
+                                    'poll_shape' {'PollRejectedShape'}
+                                    'poll_ready' {'PollRejectedReady'}
+                                    'poll_allowed_shape' {'PollRejectedAllowedShape'}
+                                    'poll_allowed_value' {'PollRejectedAllowedValue'}
+                                    'poll_allowed_duplicate' {'PollRejectedAllowedDuplicate'}
+                                    'poll_processing' {'PollRejectedProcessing'}
+                                }
+                                if($mapped -is [string]){$centerRejection=$mapped}
+                            }
+                        }
+                    }catch{} # Diagnostics must not interfere with fallback.
+                }
                 # Rollback to an older v2 backend may reject these action names.
                 # Retry the negotiation once, without sending session permissions.
                 if($SessionNegotiated){$SessionNegotiated.Value=$false}
@@ -1962,7 +2000,7 @@ function Invoke-HomeAgentPoll($Config,[bool]$Ready,[ref]$RetryV2After,[bool]$Pau
                 $ShutdownNegotiated.Value=$feature -is [bool] -and $feature
                 if(-not $ShutdownNegotiated.Value){$sessionAllowed=@($sessionAllowed | Where-Object {$_ -cne 'shutdown-pc'})}
             }
-            return @{Version=2;Answer=$answer;Allowed=($available+$sessionAllowed);CenterSent=$sentCenter}
+            return @{Version=2;Answer=$answer;Allowed=($available+$sessionAllowed);CenterSent=$sentCenter;CenterRejection=$centerRejection}
         }catch{
             # Legacy dashboards return 400 for unknown device paths. This fallback
             # sends only basic permissions. Never downgrade a rejected pairing.
@@ -1975,7 +2013,7 @@ function Invoke-HomeAgentPoll($Config,[bool]$Ready,[ref]$RetryV2After,[bool]$Pau
     }
     $basic=@($Config.Allowed | Where-Object {$_ -cin $actionsBasic})
     $answer=Call-Home $Config.Origin $Config.Token '/device/poll' @{ready=$Ready;allowed=$basic} $reportPause
-    return @{Version=1;Answer=$answer;Allowed=$basic}
+    return @{Version=1;Answer=$answer;Allowed=$basic;CenterRejection=$centerRejection}
 }
 
 function Test-HomeV2JobFields($Job) {
@@ -2261,6 +2299,7 @@ function Invoke-HomeAgentWork($State,$Wake,$Managed) {
             }elseif($receipt -and $receipt.Action -ceq 'check-updates' -and $center -and $center.receipt -and -not $receipt['DiagnosticNotAccepted']){
                 $receipt.DiagnosticNotAccepted=$true
                 Write-HomeGitHubTrayTrialDiagnostic $Managed RemoteCheck ReceiptPollNotAccepted
+                if($poll['CenterRejection']){Write-HomeGitHubTrayTrialDiagnostic $Managed RemoteCheck $poll['CenterRejection']}
             }
             $State.LastWake=ConvertTo-HomeWakeSummary $answer.last_wake ([DateTimeOffset]::UtcNow.ToUnixTimeSeconds())
             $State.LastPoll=[DateTime]::UtcNow.Ticks
