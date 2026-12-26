@@ -29,11 +29,16 @@ or real status is read by these tests.
 
 The existing Home native route prequalification workflow also runs the exact
 inert native status/descendant fixture under a separate disposable
-non-elevated interactive Windows account. It seals only tracked reviewed
-source in a read-only fixture tree, runs Test-CafeManagedUpdateHost.ps1
-(which invokes Test-CafeHomeStatusJobProcessFixture.ps1), and requires the
-native closed positive/negative grammar, stderr rejection, actual child and
-grandchild termination, embedded dependency closure and wrong-owner
-refusal. It does not enroll an actual Home runtime or produce a genuine
-retained runtime status receipt. A passing fixture is not paired Home
+non-elevated interactive Windows account. The trusted hosted supervisor
+compiles only the inert fixture from exact tracked sealed source, never
+executes it, and grants the new standard user read/execute-only access to
+the bounded output. The child verifies its exact digest and inert resource
+shape before invoking Test-CafeManagedUpdateHostStatusFixture.ps1, also
+used by the ordinary native fixture, which calls the actual descendant
+test. It requires the closed native positive/negative grammar, stderr
+rejection and actual child/grandchild termination. The ordinary full native
+fixture retains its separate dispatch, embedded dependency and wrong-owner
+assertions; the hosted prebuilt status test does not claim these ran.
+No release candidate, actual Home enrollment or genuine retained runtime
+status receipt is produced. A passing fixture is not paired Home
 compatibility, activation or release proof.

@@ -56,6 +56,18 @@ try{
         [IO.File]::Copy($from,$to,$false)
         if((Get-FileHash -LiteralPath $from).Hash -cne (Get-FileHash -LiteralPath $to).Hash){throw 'Sealed source mismatch.'}
     }
+    # Compile only the exact inert fixture under the trusted disposable
+    # supervisor before the standard-user account exists. No release or
+    # production candidate, no execution under supervisor privileges.
+    $bin=Join-Path $folder 'inert'
+    $build=& (Join-Path $dest 'home-remote\managed\native\Build-CafeManagedUpdateHost.ps1') -OutputDirectory $bin -Fixture
+    $exe=Join-Path $bin 'CafeManagedUpdateHost.Fixture.exe'
+    if($build.Status -cne 'InertFixture' -or $build.Executable -ine $exe -or $build.Sha256 -cnotmatch '\A[a-f0-9]{64}\z' -or
+       @(Get-ChildItem -LiteralPath $bin -Force).Count -ne 1){throw 'Exact inert supervisor build unavailable.'}
+    $asset=Get-Item -LiteralPath $exe
+    if($asset.PSIsContainer -or ($asset.Attributes -band [IO.FileAttributes]::ReparsePoint) -or $asset.Length -lt 1 -or $asset.Length -gt 2MB -or
+       (Get-FileHash -LiteralPath $exe).Hash.ToLowerInvariant() -cne $build.Sha256){throw 'Inert fixture digest or size differs.'}
+    $fixtureSha=$build.Sha256
     $entry=Join-Path $folder 'Invoke-HostedHomeStatusContainmentChild.ps1'
     [IO.File]::Copy((Join-Path $PSScriptRoot 'Invoke-HostedHomeStatusContainmentChild.ps1'),$entry,$false)
     if((Get-FileHash -LiteralPath $entry).Hash -cne (Get-FileHash -LiteralPath (Join-Path $PSScriptRoot 'Invoke-HostedHomeStatusContainmentChild.ps1')).Hash){throw 'Sealed child mismatch.'}
@@ -76,7 +88,7 @@ try{
     $acl.AddAccessRule([Security.AccessControl.FileSystemAccessRule]::new($user.SID,[Security.AccessControl.FileSystemRights]::ReadAndExecute,'ContainerInherit, ObjectInherit','None','Allow'))
     Set-Acl -LiteralPath $folder -AclObject $acl
     $ps=Join-Path ([Environment]::SystemDirectory) 'WindowsPowerShell\v1.0\powershell.exe'
-    $arg='-NoLogo -NoProfile -NonInteractive -STA -File "'+$entry+'" -ExpectedSid '+$sid
+    $arg='-NoLogo -NoProfile -NonInteractive -STA -File "'+$entry+'" -ExpectedSid '+$sid+' -FixtureSha256 '+$fixtureSha
     $info=[Diagnostics.ProcessStartInfo]::new($ps,$arg)
     $info.UserName=$name;$info.Domain=$env:COMPUTERNAME;$info.Password=$secret;$info.LoadUserProfile=$true
     $info.WorkingDirectory=$folder;$info.UseShellExecute=$false;$info.CreateNoWindow=$true
