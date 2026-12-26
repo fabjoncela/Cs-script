@@ -83,6 +83,12 @@ internal static class CafeLauncherWebRunner
                 }
             }
 
+            // An older updater may have installed this release and registered
+            // only the original action scheme. Independently reconcile the
+            // optional check scheme on a legitimate normal entry. The caller's
+            // --after-update argument conveys no registration authority.
+            TryReconcileReadinessProtocol(Process.GetCurrentProcess().MainModule.FileName);
+
             if (warmupRequested)
             {
                 WarmupRunner();
@@ -431,11 +437,9 @@ internal static class CafeLauncherWebRunner
     {
         executable = Path.GetFullPath(executable);
         string expectedCommand = "\"" + executable + "\" \"%1\"";
-        string previousCommand = null;
         using (RegistryKey existing = Registry.CurrentUser.OpenSubKey(@"Software\Classes\cafelauncher\shell\open\command", false))
         {
             string registeredCommand = existing == null ? null : existing.GetValue(null) as string;
-            if (IsManagedRunnerCommand(registeredCommand)) previousCommand = registeredCommand;
             if (registeredCommand != null && !String.Equals(registeredCommand, expectedCommand, StringComparison.OrdinalIgnoreCase) &&
                 !IsManagedRunnerCommand(registeredCommand))
                 throw new InvalidOperationException("Another CafeLauncher protocol handler is already registered for this Windows user. Remove or update that registration before installing this runner.");
@@ -451,7 +455,10 @@ internal static class CafeLauncherWebRunner
                 command.SetValue(null, expectedCommand);
             }
         }
-        if (IsManagedRunnerExecutable(executable)) TryRegisterReadinessProtocol(executable, previousCommand);
+        // The original action scheme retains its setup compatibility. A new
+        // optional check registration never inherits the broad legacy path
+        // predicate: the current version must independently prove its bytes.
+        TryReconcileReadinessProtocol(executable);
         if (showMessage) MessageBox.Show("CafeLauncher web links are registered for this Windows user.", "CafeLauncher", MessageBoxButtons.OK, MessageBoxIcon.Information);
         return 0;
     }
@@ -481,10 +488,16 @@ internal static class CafeLauncherWebRunner
 
     internal static string ReadOwnedReadinessCommand(RegistryKey protocol)
     {
-        if (!ExactRegistryNames(protocol, new string[] { "", "URL Protocol", ReadinessOwnerName }, new string[] { "shell" }) ||
-            !ExactStringValue(protocol, "", ReadinessProtocolDescription) ||
+        return ReadClosedProtocolCommand(protocol, true);
+    }
+
+    private static string ReadClosedProtocolCommand(RegistryKey protocol, bool readiness)
+    {
+        string[] values = readiness ? new string[] { "", "URL Protocol", ReadinessOwnerName } : new string[] { "", "URL Protocol" };
+        if (!ExactRegistryNames(protocol, values, new string[] { "shell" }) ||
+            !ExactStringValue(protocol, "", readiness ? ReadinessProtocolDescription : "URL:CafeLauncher Protocol") ||
             !ExactStringValue(protocol, "URL Protocol", "") ||
-            !ExactStringValue(protocol, ReadinessOwnerName, "1"))
+            (readiness && !ExactStringValue(protocol, ReadinessOwnerName, "1")))
             return null;
         using (RegistryKey shell = protocol.OpenSubKey("shell", false))
         {
@@ -500,6 +513,54 @@ internal static class CafeLauncherWebRunner
                 }
             }
         }
+    }
+
+    // Old bootstraps wrote this exact legacy action registration, without a
+    // check-only ownership marker. It is evidence only if both RegistryViews
+    // and the effective HKCR view agree, with no machine-wide collision.
+    internal static bool LegacyRegistryViewMatches(RegistryKey user, RegistryKey machine, RegistryKey merged, string expectedCommand)
+    {
+        return expectedCommand != null && machine == null &&
+            String.Equals(ReadClosedProtocolCommand(user, false), expectedCommand, StringComparison.Ordinal) &&
+            String.Equals(ReadClosedProtocolCommand(merged, false), expectedCommand, StringComparison.Ordinal);
+    }
+
+    private static bool LegacyRegistryMatches(string expectedCommand)
+    {
+        foreach (RegistryView view in new RegistryView[] { RegistryView.Registry32, RegistryView.Registry64 })
+        using (RegistryKey userBase = RegistryKey.OpenBaseKey(RegistryHive.CurrentUser, view))
+        using (RegistryKey machineBase = RegistryKey.OpenBaseKey(RegistryHive.LocalMachine, view))
+        using (RegistryKey mergedBase = RegistryKey.OpenBaseKey(RegistryHive.ClassesRoot, view))
+        using (RegistryKey user = userBase.OpenSubKey(@"Software\Classes\cafelauncher", false))
+        using (RegistryKey machine = machineBase.OpenSubKey(@"Software\Classes\cafelauncher", false))
+        using (RegistryKey merged = mergedBase.OpenSubKey("cafelauncher", false))
+            if (!LegacyRegistryViewMatches(user, machine, merged, expectedCommand)) return false;
+        return true;
+    }
+
+    // Discover only a complete, consistent owned check registration (or
+    // absence). This does not grant authority to its command: a previous
+    // image must subsequently pass independent immutable-release verification.
+    private static bool ReadConsistentReadinessCommand(out string command)
+    {
+        command = null;
+        bool first = true;
+        foreach (RegistryView view in new RegistryView[] { RegistryView.Registry32, RegistryView.Registry64 })
+        using (RegistryKey userBase = RegistryKey.OpenBaseKey(RegistryHive.CurrentUser, view))
+        using (RegistryKey machineBase = RegistryKey.OpenBaseKey(RegistryHive.LocalMachine, view))
+        using (RegistryKey mergedBase = RegistryKey.OpenBaseKey(RegistryHive.ClassesRoot, view))
+        using (RegistryKey user = userBase.OpenSubKey(ReadinessProtocolRegistryPath, false))
+        using (RegistryKey machine = machineBase.OpenSubKey(ReadinessProtocolRegistryPath, false))
+        using (RegistryKey merged = mergedBase.OpenSubKey(ReadinessProtocolName, false))
+        {
+            if (machine != null || (user == null) != (merged == null)) return false;
+            string observed = ReadOwnedReadinessCommand(user);
+            if (user != null && (observed == null || !String.Equals(observed, ReadOwnedReadinessCommand(merged), StringComparison.Ordinal))) return false;
+            if (!first && !String.Equals(command, observed, StringComparison.Ordinal)) return false;
+            command = observed;
+            first = false;
+        }
+        return true;
     }
 
     internal static bool ReadinessRegistryViewAllows(RegistryKey user, RegistryKey machine, RegistryKey merged,
@@ -598,6 +659,185 @@ internal static class CafeLauncherWebRunner
         catch { /* Optional connection evidence cannot block normal Runner use. */ }
     }
 
+    internal static bool IsCanonicalRunnerReleaseVersion(string version)
+    {
+        Version parsed;
+        return version != null && version.Length <= 32 && Regex.IsMatch(version, @"\A(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\z", RegexOptions.CultureInvariant) &&
+            Version.TryParse(version, out parsed) && parsed.Revision == -1 && parsed.ToString(3) == version;
+    }
+
+    internal static bool IsExactManagedReadinessPath(string path, string root, string version)
+    {
+        string versionHint;
+        return IsCanonicalRunnerReleaseVersion(version) && TryGetManagedReadinessPathVersion(path, root, out versionHint) &&
+            (versionHint == null || String.Equals(versionHint, version, StringComparison.Ordinal));
+    }
+
+    // Pure lexical scope check: reject a foreign/UNC/extra-nested command
+    // before touching its file attributes, version, or contents.
+    internal static bool TryGetManagedReadinessPathVersion(string path, string root, out string versionHint)
+    {
+        versionHint = null;
+        if (String.IsNullOrEmpty(path) || path.Length > 1024 || String.IsNullOrEmpty(root)) return false;
+        try
+        {
+            if (!Path.IsPathRooted(path) || !Path.IsPathRooted(root) || !Regex.IsMatch(Path.GetPathRoot(root), @"\A[A-Za-z]:\\\z", RegexOptions.CultureInvariant)) return false;
+            string canonical = Path.GetFullPath(path);
+            if (!String.Equals(path, canonical, StringComparison.OrdinalIgnoreCase)) return false;
+            root = Path.GetFullPath(root);
+            if (String.Equals(canonical, Path.Combine(root, "CafeLauncherWebRunner.exe"), StringComparison.OrdinalIgnoreCase)) return true;
+            string parent = Path.GetDirectoryName(canonical);
+            string candidate = Path.GetFileName(parent);
+            if (!IsCanonicalRunnerReleaseVersion(candidate) || !String.Equals(canonical,
+                Path.Combine(root, "releases", candidate, "CafeLauncherWebRunner.exe"), StringComparison.OrdinalIgnoreCase)) return false;
+            versionHint = candidate; return true;
+        }
+        catch { return false; }
+    }
+
+    private static bool IsNonRedirectedReadinessFile(string path)
+    {
+        try
+        {
+            for (string part = path; !String.IsNullOrEmpty(part); part = Path.GetDirectoryName(part))
+            {
+                FileAttributes attributes = File.GetAttributes(part);
+                if ((attributes & FileAttributes.ReparsePoint) != 0 || (part == path) == ((attributes & FileAttributes.Directory) != 0)) return false;
+            }
+            return true;
+        }
+        catch { return false; }
+    }
+
+    internal static bool TryReadImmutableRunnerAsset(Dictionary<string, object> metadata, string version, out string sha256, out int size)
+    {
+        sha256 = null; size = 0;
+        if (!IsCanonicalRunnerReleaseVersion(version) || metadata == null) return false;
+        object tag, immutable, draft, prerelease, assets;
+        if (!metadata.TryGetValue("tag_name", out tag) || !String.Equals(tag as string, "cafelauncher-web-runner-v" + version, StringComparison.Ordinal) ||
+            !metadata.TryGetValue("immutable", out immutable) || !(immutable is bool) || !(bool)immutable ||
+            !metadata.TryGetValue("draft", out draft) || !(draft is bool) || (bool)draft ||
+            !metadata.TryGetValue("prerelease", out prerelease) || !(prerelease is bool) || (bool)prerelease ||
+            !metadata.TryGetValue("assets", out assets) || !(assets is IList)) return false;
+        IList inventory = (IList)assets;
+        if (inventory.Count == 0 || inventory.Count > 32) return false;
+        int matches = 0;
+        foreach (object item in inventory)
+        {
+            Dictionary<string, object> asset = item as Dictionary<string, object>;
+            object name, digest, bytes, url, state;
+            if (asset == null || !asset.TryGetValue("name", out name) || !(name is string)) return false;
+            if (!String.Equals((string)name, "CafeLauncherWebRunner.exe", StringComparison.Ordinal)) continue;
+            if (++matches != 1 || !asset.TryGetValue("digest", out digest) || !(digest is string) ||
+                !Regex.IsMatch((string)digest, @"\Asha256:[a-f0-9]{64}\z", RegexOptions.CultureInvariant) ||
+                !asset.TryGetValue("size", out bytes) || !(bytes is int) || (int)bytes < 10000 || (int)bytes > MaxRunnerBytes ||
+                !asset.TryGetValue("state", out state) || !String.Equals(state as string, "uploaded", StringComparison.Ordinal) ||
+                !asset.TryGetValue("browser_download_url", out url) || !String.Equals(url as string,
+                    "https://github.com/fabjoncela/Cs-script/releases/download/cafelauncher-web-runner-v" + version + "/CafeLauncherWebRunner.exe", StringComparison.Ordinal)) return false;
+            sha256 = ((string)digest).Substring(7); size = (int)bytes;
+        }
+        return matches == 1;
+    }
+
+    private static Dictionary<string, object> ReadImmutableRunnerRelease(string version)
+    {
+        if (!IsCanonicalRunnerReleaseVersion(version)) return null;
+        Uri uri = new Uri("https://api.github.com/repos/fabjoncela/Cs-script/releases/tags/cafelauncher-web-runner-v" + version);
+        HttpWebRequest request = (HttpWebRequest)WebRequest.Create(uri);
+        request.Method = "GET";
+        request.UserAgent = "CafeLauncher-WebRunner/" + RunnerVersion;
+        request.Accept = "application/vnd.github+json";
+        request.AllowAutoRedirect = false;
+        request.Timeout = 3500; request.ReadWriteTimeout = 3500;
+        request.MaximumResponseHeadersLength = 32;
+        Stopwatch deadline = Stopwatch.StartNew();
+        using (HttpWebResponse response = (HttpWebResponse)request.GetResponse())
+        using (Stream stream = response.GetResponseStream())
+        using (MemoryStream memory = new MemoryStream())
+        {
+            if (response.StatusCode != HttpStatusCode.OK || response.ResponseUri != uri || response.ContentLength > 65536 || stream == null || !stream.CanTimeout) return null;
+            byte[] buffer = new byte[8192];
+            while (true)
+            {
+                long remaining = 3500 - deadline.ElapsedMilliseconds;
+                if (remaining <= 0) return null;
+                stream.ReadTimeout = (int)remaining;
+                int read = stream.Read(buffer, 0, buffer.Length);
+                if (deadline.ElapsedMilliseconds >= 3500) return null;
+                if (read == 0) break;
+                if (memory.Length + read > 65536) return null;
+                memory.Write(buffer, 0, read);
+            }
+            return ParseJson(new UTF8Encoding(false, true).GetString(memory.ToArray()));
+        }
+    }
+
+    internal static bool ReadinessImageMatches(Stream image, string sha256, int size)
+    {
+        if (image == null || !image.CanRead || !image.CanSeek || size < 10000 || size > MaxRunnerBytes ||
+            image.Length != size || sha256 == null || !Regex.IsMatch(sha256, @"\A[a-f0-9]{64}\z", RegexOptions.CultureInvariant)) return false;
+        image.Position = 0;
+        using (SHA256 digest = SHA256.Create())
+            return String.Equals(BitConverter.ToString(digest.ComputeHash(image)).Replace("-", "").ToLowerInvariant(), sha256, StringComparison.Ordinal);
+    }
+
+    private static FileStream HoldIndependentlyVerifiedReadinessImage(string path, string root, string version)
+    {
+        if (!IsExactManagedReadinessPath(path, root, version) || !IsNonRedirectedReadinessFile(path)) return null;
+        FileStream held = null;
+        try
+        {
+            held = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read);
+            if (!IsNonRedirectedReadinessFile(path) || !String.Equals(FileVersionInfo.GetVersionInfo(path).FileVersion, version + ".0", StringComparison.Ordinal)) return null;
+            string sha256; int size;
+            if (!TryReadImmutableRunnerAsset(ReadImmutableRunnerRelease(version), version, out sha256, out size) ||
+                !ReadinessImageMatches(held, sha256, size) || !IsNonRedirectedReadinessFile(path)) return null;
+            FileStream result = held; held = null; return result;
+        }
+        finally { if (held != null) held.Dispose(); }
+    }
+
+    private static void TryReconcileReadinessProtocol(string executable)
+    {
+        // This route is strictly optional, independent of launch arguments,
+        // and never creates/replaces the original action registration.
+        try
+        {
+            string root = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "CafeLauncher", "Runner");
+            if (!IsExactManagedReadinessPath(executable, root, RunnerVersion)) return;
+            string expected = "\"" + executable + "\" \"%1\"";
+            string previous;
+            if (!LegacyRegistryMatches(expected) || !ReadConsistentReadinessCommand(out previous) || String.Equals(previous, expected, StringComparison.Ordinal)) return;
+            string previousPath = null, previousVersion = null;
+            if (previous != null)
+            {
+                Match parsed = Regex.Match(previous, "\\A\"([^\"]+)\" \"%1\"\\z", RegexOptions.CultureInvariant);
+                if (!parsed.Success) return;
+                previousPath = parsed.Groups[1].Value;
+                string versionHint;
+                if (!TryGetManagedReadinessPathVersion(previousPath, root, out versionHint) || !IsNonRedirectedReadinessFile(previousPath)) return;
+                string fileVersion = FileVersionInfo.GetVersionInfo(previousPath).FileVersion;
+                if (String.IsNullOrEmpty(fileVersion) || !fileVersion.EndsWith(".0", StringComparison.Ordinal)) return;
+                previousVersion = fileVersion.Substring(0, fileVersion.Length - 2);
+                if ((versionHint != null && !String.Equals(versionHint, previousVersion, StringComparison.Ordinal)) ||
+                    !IsExactManagedReadinessPath(previousPath, root, previousVersion) ||
+                    (!String.Equals(RunnerVersion, previousVersion, StringComparison.Ordinal) && !IsRunnerVersionNewer(RunnerVersion, previousVersion))) return;
+            }
+            using (FileStream current = HoldIndependentlyVerifiedReadinessImage(executable, root, RunnerVersion))
+            {
+                if (current == null) return;
+                using (FileStream prior = previousPath == null ? null : HoldIndependentlyVerifiedReadinessImage(previousPath, root, previousVersion))
+                {
+                    if (previousPath != null && prior == null) return;
+                    string observed;
+                    if (!LegacyRegistryMatches(expected) || !ReadConsistentReadinessCommand(out observed) || !String.Equals(previous, observed, StringComparison.Ordinal)) return;
+                    TryRegisterReadinessProtocol(executable, previous);
+                }
+            }
+        }
+        catch { /* No optional repair failure may change the action or update route. */ }
+    }
+
     private static void RemoveReadinessProtocolRegistration(string exactCommand)
     {
         try
@@ -691,6 +931,22 @@ internal static class CafeLauncherWebRunner
             finally { if (File.Exists(temporary)) File.Delete(temporary); }
         }
         WriteProtocolRegistration(destination, false);
+        // This parent has already validated the new release bytes. Register
+        // only an absent/exact current check route with a held, rechecked
+        // destination. Migration of a previous owned check is left to the
+        // new child's independent current+prior immutable release proof.
+        try
+        {
+            string expectedCommand = "\"" + destination + "\" \"%1\"";
+            if (IsExactManagedReadinessPath(destination, runnerRoot, version) && IsNonRedirectedReadinessFile(destination))
+            using (FileStream held = new FileStream(destination, FileMode.Open, FileAccess.Read, FileShare.Read))
+            {
+                if (ReadinessImageMatches(held, (string)metadata["sha256"], (int)metadata["size"]) &&
+                    IsNonRedirectedReadinessFile(destination) && LegacyRegistryMatches(expectedCommand))
+                    TryRegisterReadinessProtocol(destination, null);
+            }
+        }
+        catch { /* A check-only route must not block the verified normal update. */ }
         WriteUninstallRegistration(destination);
         string resetMarker = PendingProfileResetPath();
         string resetTemporary = resetMarker + "." + Guid.NewGuid().ToString("N") + ".tmp";

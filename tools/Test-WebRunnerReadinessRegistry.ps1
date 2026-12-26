@@ -9,6 +9,9 @@ try{
     $test=Join-Path $root 'RegistryTests.cs'
     @'
 using System;
+using System.IO;
+using System.Collections.Generic;
+using System.Security.Cryptography;
 using Microsoft.Win32;
 
 internal static class RegistryTests
@@ -22,10 +25,19 @@ internal static class RegistryTests
         bool exists;
         return CafeLauncherWebRunner.ReadinessRegistryViewAllows(user, machine, merged, expected, previous, out exists);
     }
+    private static void WriteOldLegacy(RegistryKey root, string command)
+    {
+        root.SetValue(null, "URL:CafeLauncher Protocol", RegistryValueKind.String);
+        root.SetValue("URL Protocol", "", RegistryValueKind.String);
+        using (RegistryKey open = root.CreateSubKey(@"shell\open\command"))
+            open.SetValue(null, command, RegistryValueKind.String);
+    }
     private static int Main()
     {
-        const string expected = "\"C:\\Fixture\\Runner.exe\" \"%1\"";
-        const string previous = "\"C:\\Fixture\\Previous.exe\" \"%1\"";
+        const string expectedPath = @"C:\Fixture\Runner\releases\0.7.16\CafeLauncherWebRunner.exe";
+        const string previousPath = @"C:\Fixture\Runner\releases\0.7.15\CafeLauncherWebRunner.exe";
+        const string expected = "\"" + expectedPath + "\" \"%1\"";
+        const string previous = "\"" + previousPath + "\" \"%1\"";
         const string prefix = @"Software\CafeLauncherReadinessFixture-";
         string path = prefix + Guid.NewGuid().ToString("N");
         try
@@ -33,6 +45,55 @@ internal static class RegistryTests
             using (RegistryKey root = Registry.CurrentUser.CreateSubKey(path))
             {
                 Check(Allowed(null, null, null, expected), "Absent registration denied.");
+                // Simulate the old updater's exact original scheme registration
+                // pointing at the newly verified image, with no check scheme.
+                // Only these private fixture keys are touched, never HKCR.
+                using (RegistryKey legacy = root.CreateSubKey("Legacy"))
+                using (RegistryKey effective = root.CreateSubKey("LegacyMerged"))
+                using (RegistryKey collision = root.CreateSubKey("LegacyMachine"))
+                {
+                    WriteOldLegacy(legacy, expected); WriteOldLegacy(effective, expected);
+                    Check(CafeLauncherWebRunner.LegacyRegistryViewMatches(legacy, null, effective, expected) && Allowed(null, null, null, expected), "Exact old-bootstrap upgrade with missing check route denied.");
+                    Check(!CafeLauncherWebRunner.LegacyRegistryViewMatches(legacy, collision, effective, expected), "Foreign machine legacy route admitted.");
+                    Check(!CafeLauncherWebRunner.LegacyRegistryViewMatches(legacy, null, null, expected), "Missing effective legacy route admitted.");
+                    Check(!CafeLauncherWebRunner.LegacyRegistryViewMatches(legacy, null, effective, previous), "Previous legacy action target treated as current.");
+                    legacy.SetValue("Extra", "foreign", RegistryValueKind.String);
+                    Check(!CafeLauncherWebRunner.LegacyRegistryViewMatches(legacy, null, effective, expected), "Foreign legacy metadata admitted."); legacy.DeleteValue("Extra");
+                    using (RegistryKey command = effective.OpenSubKey(@"shell\open\command", true))
+                    {
+                        command.SetValue("DelegateExecute", "foreign", RegistryValueKind.String);
+                        Check(!CafeLauncherWebRunner.LegacyRegistryViewMatches(legacy, null, effective, expected), "Foreign delegate admitted."); command.DeleteValue("DelegateExecute");
+                        command.SetValue(null, previous, RegistryValueKind.String);
+                        Check(!CafeLauncherWebRunner.LegacyRegistryViewMatches(legacy, null, effective, expected), "Different effective action command admitted."); command.SetValue(null, expected, RegistryValueKind.String);
+                    }
+                    legacy.DeleteValue("URL Protocol");
+                    Check(!CafeLauncherWebRunner.LegacyRegistryViewMatches(legacy, null, effective, expected), "Partial legacy route admitted.");
+                    legacy.SetValue("URL Protocol", "", RegistryValueKind.String);
+                    Check(CafeLauncherWebRunner.LegacyRegistryViewMatches(legacy, null, effective, expected), "Restored exact legacy route refused.");
+                    // Compose exact old route, immutable-proven synthetic
+                    // bytes, and missing check registration. This uses the
+                    // production proof/registry helpers, not the real registry
+                    // or a GitHub network call. A wrong digest must remain absent.
+                    byte[] image = new byte[12000]; image[0] = 41;
+                    string digest; using (SHA256 sha = SHA256.Create()) digest = BitConverter.ToString(sha.ComputeHash(image)).Replace("-", "").ToLowerInvariant();
+                    var asset = new Dictionary<string,object> { {"name","CafeLauncherWebRunner.exe"}, {"digest","sha256:"+digest}, {"size",image.Length}, {"state","uploaded"},
+                        {"browser_download_url","https://github.com/fabjoncela/Cs-script/releases/download/cafelauncher-web-runner-v0.7.16/CafeLauncherWebRunner.exe"} };
+                    var release = new Dictionary<string,object> { {"tag_name","cafelauncher-web-runner-v0.7.16"}, {"immutable",true}, {"draft",false}, {"prerelease",false}, {"assets",new object[]{asset}} };
+                    string pin; int size;
+                    Check(CafeLauncherWebRunner.TryReadImmutableRunnerAsset(release, "0.7.16", out pin, out size), "Synthetic immutable current proof rejected.");
+                    Check(CafeLauncherWebRunner.IsExactManagedReadinessPath(expectedPath, @"C:\Fixture\Runner", "0.7.16"), "Exact old-bootstrap destination denied.");
+                    image[0] = 42;
+                    using (var held = new MemoryStream(image, false)) Check(!CafeLauncherWebRunner.ReadinessImageMatches(held, pin, size), "Wrong candidate bytes admitted.");
+                    using (RegistryKey missing = root.OpenSubKey("Repaired")) Check(missing == null, "Unverified image created a check route.");
+                    image[0] = 41;
+                    using (var held = new MemoryStream(image, false))
+                    {
+                        Check(CafeLauncherWebRunner.ReadinessImageMatches(held, pin, size), "Exact synthetic current bytes refused.");
+                        Check(CafeLauncherWebRunner.LegacyRegistryViewMatches(legacy, null, effective, expected) && Allowed(null, null, null, expected), "Owned reconciliation changed before creation.");
+                        Check(CafeLauncherWebRunner.CreateReadinessRegistrationIfAbsent(root, "Repaired", expected), "Owned missing check route did not reconcile.");
+                    }
+                    using (RegistryKey repaired = root.OpenSubKey("Repaired")) Check(CafeLauncherWebRunner.ReadOwnedReadinessCommand(repaired) == expected, "Repaired check command differs from verified current image.");
+                }
                 Check(CafeLauncherWebRunner.CreateReadinessRegistrationIfAbsent(root, "User", expected), "New key was not created.");
                 Check(!CafeLauncherWebRunner.CreateReadinessRegistrationIfAbsent(root, "User", previous), "Existing key was overwritten.");
                 using (RegistryKey user = root.OpenSubKey("User", true))

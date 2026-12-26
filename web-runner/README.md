@@ -40,6 +40,24 @@ The app cannot be installed silently by a browser. After setup, the page attempt
 
 ### Check-only connection protocol (review only)
 
+Future owned-registration reconciliation is source review only. An original
+Runner updater may install a compatible binary but create only the original
+`cafelauncher` action registration. A valid normal entry can independently
+repair a missing check-only handler without a new setup prompt: both registry
+views must show the exact complete legacy current-user action registration,
+there must be no machine or foreign effective registration, and the current
+canonical managed image must be held and matched to the fixed version's
+immutable GitHub release asset size and SHA-256. An existing previous owned
+check-only route is changed only after the previous canonical image also
+passes the same independent proof. The caller's `--after-update` flag is not
+evidence. A normal verified updater can create an absent check route after
+rechecking its held downloaded image, but leaves previous-route migration to
+the independently verified child. An unavailable API, missing proof, or
+partial/foreign registration, or a previous image that is no longer available
+for verification, leaves connection checking unconfirmed, without
+blocking ordinary Runner actions. No browser or operating-system permission
+prompt is bypassed, and this review does not publish a new Runner version.
+
 The proposed `cafelauncher-check://v1/check/<43-character-capability>` handler is
 separate from the existing action and warmup scheme. Its only operation is a
 one-use acknowledgement to the fixed HTTPS backend, with protocol and Runner
