@@ -39,6 +39,8 @@ unsigned or hash-only silent updates, and leave Web Runner updates unchanged.
 
 The GitHub-verified Home update route is live on the paired pilot described below. The regular Cafe GitHub setup/update route is published separately; physical PCs do not self-enroll from legacy portable BATs.
 
+The automatically generated README version table reports the independent Cafe Control Center family separately from the Home runtime/controller and the local preview. Its latest verified build-only evidence is not installation, publication or activation; automatic discovery and updates for the independent companion remain disarmed until the independently authenticated companion, trusted host and genuine local native/paired enrollment and acceptance are available. See [independent promotion review](launcher/control-center/INDEPENDENT-PROMOTION-REVIEW.md).
+
 ## Branch and shipping rules
 
 - Continue work on the currently checked-out branch by default. Do not create a new branch for each task or change; create a branch only when the user explicitly asks for one. A branch is a line of development, not a substitute for a commit: keep related edits together on the current branch and make commits only when requested.

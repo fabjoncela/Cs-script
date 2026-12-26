@@ -100,6 +100,7 @@ class ReleasePolicy:
     assets: frozenset[str]
     immutable: bool = True
     web: bool = False
+    prerelease_only: bool = False
 
 
 CORE = ReleasePolicy("Managed Cafe runtime (regular PCs)", "cafe-github-core-v",
@@ -110,6 +111,9 @@ HOME = ReleasePolicy("Managed Home runtime / Home Agent", "cafe-github-home-v",
                      frozenset({"cafe-home-runtime.manifest.json", "cafe-home-runtime.zip", "runtime-proof.jsonl"}))
 STARTER = ReleasePolicy("Home Starter", "cafe-github-starter-v",
                         frozenset({"cafe-starter-runtime.manifest.json", "cafe-starter-runtime.zip", "runtime-proof.jsonl"}))
+CENTER = ReleasePolicy("Cafe Control Center", "cafe-github-control-center-v",
+                       frozenset({"CafeControlCenter.ps1", "control-center-proof.jsonl"}),
+                       prerelease_only=True)
 WEB = ReleasePolicy("Web Runner", "cafelauncher-web-runner-v",
                     frozenset({"CafeLauncherWebRunner.exe", "CafeLauncherWebRunner.exe.sha256",
                                "CafeLauncherWebRunner.release.json"}), immutable=False, web=True)
@@ -133,6 +137,8 @@ def release_row(releases: list[dict], policy: ReleasePolicy) -> Row | None:
         if policy.immutable and release.get("immutable") is not True:
             continue
         if policy.web and release.get("prerelease") is not False:
+            continue
+        if policy.prerelease_only and release.get("prerelease") is not True:
             continue
         assets = release.get("assets")
         if not isinstance(assets, list) or len(assets) != len(policy.assets):
@@ -159,6 +165,8 @@ class BuildPolicy:
     artifact: str
     required_steps: tuple[str, ...]
     fixture_step: str
+    preflight_step: str = ""
+    run_scoped_artifact: bool = False
 
 
 CONTROLLER = BuildPolicy(
@@ -176,6 +184,18 @@ STARTER_BUILD = BuildPolicy(
     ("Produce the exact native Starter payload from reviewed main",
      "Verify genuine proof and modified package rejection"),
     "Run Windows Starter policy fixtures",
+)
+
+CENTER_BUILD = BuildPolicy(
+    CENTER.component, CENTER.prefix, "cafe-control-center-github-release-review.yml",
+    "cafe-control-center-independent-review-not-installed",
+    ("Build exact independent companion from reviewed tag",
+     "Attest the exact independent Control Center subject",
+     "Verify fixed independent family proof",
+     "Retain exact build-only independent companion proof"),
+    "Test independent proof and disposable selection review",
+    preflight_step="Validate approved tag and committed companion",
+    run_scoped_artifact=True,
 )
 
 
@@ -230,7 +250,8 @@ def successful_job(jobs: list[dict], name: str, required_steps: tuple[str, ...])
 
 
 def verified_artifact(artifacts: list[dict], run: dict, policy: BuildPolicy) -> dict | None:
-    matches = [a for a in artifacts if a.get("name") == policy.artifact]
+    name = f"{policy.artifact}-{run['id']}" if policy.run_scoped_artifact else policy.artifact
+    matches = [a for a in artifacts if a.get("name") == name]
     if len(matches) != 1:
         return None
     artifact = matches[0]
@@ -270,6 +291,8 @@ def build_row(api: Any, policy: BuildPolicy) -> Row | None:
         jobs = paginate(api, f"actions/runs/{run['id']}/attempts/{run['run_attempt']}/jobs", "jobs")
         if not successful_job(jobs, "fixtures", (policy.fixture_step,)):
             continue
+        if policy.preflight_step and not successful_job(jobs, "preflight", (policy.preflight_step,)):
+            continue
         if not successful_job(jobs, "candidate", policy.required_steps):
             continue
         artifacts = paginate(api, f"actions/runs/{run['id']}/artifacts", "artifacts")
@@ -290,6 +313,8 @@ def collect_rows(api: Any) -> list[Row]:
     rows.append(build_row(api, CONTROLLER) or Row(CONTROLLER.component, "—", "No verified artifact-backed build found"))
     starter = release_row(releases, STARTER)
     rows.append(starter or build_row(api, STARTER_BUILD) or Row(STARTER.component, "—", "No verified release or artifact-backed build found"))
+    center = release_row(releases, CENTER)
+    rows.append(center or build_row(api, CENTER_BUILD) or Row(CENTER.component, "—", "No verified release or artifact-backed build found"))
     rows.append(release_row(releases, WEB) or Row(WEB.component, "—", "No matching complete published release"))
     return rows
 

@@ -6,7 +6,7 @@ from subprocess import CompletedProcess
 from pathlib import Path
 
 from update_component_versions import (
-    BEGIN, END, CORE, SETUP, HOME, WEB, STARTER, CONTROLLER, STARTER_BUILD,
+    BEGIN, END, CORE, SETUP, HOME, WEB, STARTER, CONTROLLER, STARTER_BUILD, CENTER, CENTER_BUILD,
     REPOSITORY, Row, GitHub, build_row, collect_rows, paginate, release_row, replace_block,
     version_key,
 )
@@ -79,13 +79,15 @@ def set_run_evidence(api, policy, r, *, wrong_tag=False, off_main=False, failed_
         {"name": "fixtures", "status": "completed", "conclusion": "success",
          "steps": [{"name": policy.fixture_step, "conclusion": "success"}]},
         {"name": "candidate", "status": "completed", "conclusion": "success", "steps": required},
-    ], "jobs")
+    ] + ([{"name": "preflight", "status": "completed", "conclusion": "success",
+           "steps": [{"name": policy.preflight_step, "conclusion": "success"}]}]
+          if policy.preflight_step else []), "jobs")
     binding = {"id": run_id, "head_sha": sha, "head_branch": tag,
                "repository_id": REPO["id"], "head_repository_id": REPO["id"]}
     if wrong_binding:
         binding["head_repository_id"] = 999
     api.page(f"actions/runs/{run_id}/artifacts", [] if missing_artifact else [{
-        "id": run_id + 100, "name": policy.artifact, "size_in_bytes": 123,
+        "id": run_id + 100, "name": f"{policy.artifact}-{run_id}" if policy.run_scoped_artifact else policy.artifact, "size_in_bytes": 123,
         "digest": DIGEST, "expired": expired, "workflow_run": binding,
     }], "artifacts")
 
@@ -148,11 +150,12 @@ class Versions(unittest.TestCase):
         starter = run(STARTER_BUILD, "2026.12.23.3", 101)
         set_run_list(api, CONTROLLER, [controller])
         set_run_list(api, STARTER_BUILD, [starter])
+        set_run_list(api, CENTER_BUILD, [])
         set_run_evidence(api, CONTROLLER, controller)
         set_run_evidence(api, STARTER_BUILD, starter, expired=True)
         rows = collect_rows(api)
         self.assertEqual([r.version for r in rows], [
-            "2026.12.22.5", "2026.12.22.4", "2026.12.24.9", "2026.12.24.10", "2026.12.23.3", "0.7.15"])
+            "2026.12.22.5", "2026.12.22.4", "2026.12.24.9", "2026.12.24.10", "2026.12.23.3", "—", "0.7.15"])
         self.assertEqual(rows[4].status, "Verified build-only; artifact expired")
         api.page("releases", [release(STARTER, "2026.12.23.4")])
         api.calls.clear()
@@ -161,11 +164,62 @@ class Versions(unittest.TestCase):
         self.assertEqual(rows[4].version, "2026.12.23.4")
         self.assertFalse(any(STARTER_BUILD.workflow in p for p in api.calls))
 
+    def test_control_center_exact_build_and_refusals(self):
+        api = FakeAPI()
+        good = run(CENTER_BUILD, "2026.12.24.20", 51668786514)
+        set_run_list(api, CENTER_BUILD, [good])
+        set_run_evidence(api, CENTER_BUILD, good)
+        selected = build_row(api, CENTER_BUILD)
+        self.assertEqual(selected.version, "2026.12.24.20")
+        self.assertEqual(selected.status, "Verified build-only")
+        self.assertTrue(selected.url.endswith("/51668786514"))
+        jobs = f"actions/runs/{good['id']}/attempts/1/jobs?per_page=100&page=1"
+        artifacts = f"actions/runs/{good['id']}/artifacts?per_page=100&page=1"
+        for defect in ("missing-preflight", "proof-skipped", "missing-artifact", "wrong-digest",
+                       "wrong-run-name", "wrong-source", "duplicate-artifact"):
+            with self.subTest(defect=defect):
+                set_run_evidence(api, CENTER_BUILD, good)
+                if defect == "missing-preflight":
+                    api.data[jobs]["jobs"].pop()
+                elif defect == "proof-skipped":
+                    api.data[jobs]["jobs"][1]["steps"][2]["conclusion"] = "skipped"
+                elif defect == "missing-artifact":
+                    api.data[artifacts]["artifacts"].clear()
+                elif defect == "wrong-digest":
+                    api.data[artifacts]["artifacts"][0]["digest"] = ""
+                elif defect == "wrong-run-name":
+                    api.data[artifacts]["artifacts"][0]["name"] += "0"
+                elif defect == "wrong-source":
+                    api.data[artifacts]["artifacts"][0]["workflow_run"]["head_sha"] = "9" * 40
+                else:
+                    api.data[artifacts]["artifacts"].append(api.data[artifacts]["artifacts"][0])
+                self.assertIsNone(build_row(api, CENTER_BUILD))
+        set_run_evidence(api, CENTER_BUILD, good, expired=True)
+        self.assertEqual(build_row(api, CENTER_BUILD).status, "Verified build-only; artifact expired")
+
+    def test_control_center_release_requires_complete_immutable_independent_pair(self):
+        good = release(CENTER, "2026.12.24.20")
+        invalid = [release(CENTER, "2026.12.24.21", immutable=False),
+                   release(CENTER, "2026.12.24.22", prerelease=False),
+                   release(CENTER, "2026.12.24.23", draft=True),
+                   release(HOME, "2026.12.24.24"),
+                   release(CENTER, "2026.12.24.25", assets=good["assets"][:1])]
+        self.assertIsNone(release_row(invalid, CENTER))
+        self.assertEqual(release_row(invalid + [good], CENTER).version, "2026.12.24.20")
+        api = FakeAPI()
+        api.page("releases", [good])
+        set_run_list(api, CONTROLLER, [])
+        set_run_list(api, STARTER_BUILD, [])
+        rows = collect_rows(api)
+        self.assertEqual(rows[5].status, "Published immutable release")
+        self.assertFalse(any(CENTER_BUILD.workflow in p for p in api.calls))
+
     def test_no_metadata_is_not_a_claim_of_publication(self):
         api = FakeAPI()
         api.page("releases", [])
         set_run_list(api, CONTROLLER, [])
         set_run_list(api, STARTER_BUILD, [])
+        set_run_list(api, CENTER_BUILD, [])
         self.assertTrue(all(r.version == "—" and not r.url for r in collect_rows(api)))
 
     def test_api_errors_fail_closed_except_deleted_tag(self):
@@ -208,9 +262,15 @@ class Versions(unittest.TestCase):
     def test_sync_workflow_is_main_only_and_docs_only(self):
         workflow = (Path(__file__).resolve().parent.parent / ".github/workflows/sync-component-versions.yml").read_text(encoding="utf-8")
         self.assertIn("workflow_run:", workflow)
+        self.assertIn("github.event_name != 'pull_request'", workflow)
+        self.assertIn("if: github.event_name == 'pull_request'", workflow)
+        self.assertIn("persist-credentials: false", workflow)
         self.assertIn("github.event.workflow_run.conclusion == 'success'", workflow)
         self.assertIn("github.event.workflow_run.head_repository.full_name == 'fabjoncela/Cs-script'", workflow)
         self.assertIn("ref: main", workflow)
+        self.assertIn("Cafe independent Control Center release review", workflow)
+        self.assertIn("Review exact independent Control Center promotion", workflow)
+        self.assertIn("cafe-github-control-center-v", workflow)
         self.assertIn("git add -- README.md", workflow)
         self.assertIn("[cafe-code-only]", workflow)
         self.assertNotIn("download-artifact", workflow)
