@@ -46,6 +46,28 @@ try{
     foreach($pair in @(@(200,'Http200'),@(302,'Http3xx'),@(401,'Http401'),@(403,'Http403'),@(409,'Http409'),@(418,'Http4xx'),@(503,'Http5xx'),@(0,'HttpOther'))){
         if((& $legacy {param($code) Get-CafeStarterDiagnosticHttpClass $code} $pair[0]) -cne $pair[1]){throw 'HTTP diagnostic class not bounded.'}
     }
+    # Exercise the actual legacy Wait-CafeStarterControlIO deadline branch,
+    # not just a fake sender that reports Timeout. This disposable module
+    # instance changes only its fixture-local budget; no network is opened.
+    $expired=& $legacy {
+        $before=$script:Budget;$trace=@{HttpClass='NotObserved'};$threw=$false
+        try{
+            $script:Budget=0
+            try{Wait-CafeStarterControlIO $null ([Diagnostics.Stopwatch]::StartNew()) $trace}catch{$threw=$true}
+            return ($threw -and $trace.HttpClass -ceq 'Timeout')
+        }finally{$script:Budget=$before}
+    }
+    if($expired -isnot [bool] -or -not $expired){throw 'Actual expired I/O deadline did not report Timeout.'}
+    $pendingTimeout=& $legacy {
+        $before=$script:Budget;$trace=@{HttpClass='NotObserved'};$threw=$false
+        $pending=[Threading.Tasks.TaskCompletionSource[object]]::new()
+        try{
+            $script:Budget=5
+            try{Wait-CafeStarterControlIO $pending.Task ([Diagnostics.Stopwatch]::StartNew()) $trace}catch{$threw=$true}
+            return ($threw -and $trace.HttpClass -ceq 'Timeout')
+        }finally{$script:Budget=$before;$null=$pending.TrySetCanceled()}
+    }
+    if($pendingTimeout -isnot [bool] -or -not $pendingTimeout){throw 'Actual pending I/O deadline did not report Timeout.'}
     foreach($case in @('ChallengeForbidden','WrongProof','CommitConflict','LostCommit','Allowed')){
         $trace=@{};$c=@{Calls=0;Commits=0;Nonce=''}
         $send={

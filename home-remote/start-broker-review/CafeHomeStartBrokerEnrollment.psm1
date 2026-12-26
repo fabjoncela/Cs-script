@@ -103,9 +103,12 @@ function New-CafeStarterControlRequest([uri]$Endpoint,[int]$BodyLength) {
     $request.ContentLength=$BodyLength
     return $request
 }
-function Wait-CafeStarterControlIO([IAsyncResult]$Pending,[Diagnostics.Stopwatch]$Timer) {
+function Wait-CafeStarterControlIO([IAsyncResult]$Pending,[Diagnostics.Stopwatch]$Timer,[hashtable]$Trace) {
     $remaining=$script:Budget-$Timer.ElapsedMilliseconds
-    if($remaining -le 0 -or -not $Pending.AsyncWaitHandle.WaitOne([int]$remaining)){throw 'Home Starter transport timed out.'}
+    if($remaining -le 0 -or -not $Pending.AsyncWaitHandle.WaitOne([int]$remaining)){
+        if($null -ne $Trace){$Trace.HttpClass='Timeout'}
+        throw 'Home Starter transport timed out.'
+    }
 }
 function Test-CafeStarterControlHeaders($Headers,[uri]$Endpoint) {
     return ([int]$Headers.StatusCode -eq 200 -and $Headers.ResponseUri.AbsoluteUri -ceq $Endpoint.AbsoluteUri -and
@@ -141,16 +144,16 @@ function Send-CafeStarterControlExchange($Exchange,[Security.SecureString]$Crede
         }
         if($null -ne $Trace){$Trace.Transport='RequestStream'}
         $pending=$request.BeginGetRequestStream($null,$null)
-        Wait-CafeStarterControlIO $pending $timer
+        Wait-CafeStarterControlIO $pending $timer $Trace
         $writer=$request.EndGetRequestStream($pending)
         if($null -ne $Trace){$Trace.Transport='RequestWrite'}
         $pending=$writer.BeginWrite($Exchange.Body,0,$Exchange.Body.Length,$null,$null)
-        Wait-CafeStarterControlIO $pending $timer
+        Wait-CafeStarterControlIO $pending $timer $Trace
         $writer.EndWrite($pending)
         $writer.Dispose();$writer=$null
         if($null -ne $Trace){$Trace.Transport='ResponseWait'}
         $pending=$request.BeginGetResponse($null,$null)
-        Wait-CafeStarterControlIO $pending $timer
+        Wait-CafeStarterControlIO $pending $timer $Trace
         $reply=[Net.HttpWebResponse]$request.EndGetResponse($pending)
         if($null -ne $Trace){
             $Trace.Transport='ResponseHeaders'
@@ -162,7 +165,7 @@ function Send-CafeStarterControlExchange($Exchange,[Security.SecureString]$Crede
         $used=0
         while($used -lt $buffer.Length){
             $pending=$reader.BeginRead($buffer,$used,$buffer.Length-$used,$null,$null)
-            Wait-CafeStarterControlIO $pending $timer
+            Wait-CafeStarterControlIO $pending $timer $Trace
             $count=$reader.EndRead($pending)
             if($count -eq 0){break}
             $used+=$count
