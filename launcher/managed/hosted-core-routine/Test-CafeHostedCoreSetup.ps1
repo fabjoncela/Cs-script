@@ -313,6 +313,12 @@ try{
             $observed=@($safe|Where-Object {$_ -cmatch '^PHASE: (stages|matched) '})
             if($observed.Count -ne 9){throw 'Unexpected comparison observation count.'}
             $evidence=[ordered]@{version=$FirstVersion;source=$FirstSource;observations=$observed}
+            $detail=@($safe|Where-Object {$_ -cmatch '^PHASE: compile-layout [123] compile [0-9]{1,6} layout [0-9]{1,6}$'})
+            if($detail.Count){
+                if($detail.Count -ne 3){throw 'Missing one or more exact compile/layout details'}
+                foreach($i in 1,2,3){if(@($detail|Where-Object {$_ -cmatch ('^PHASE: compile-layout '+$i+' compile [0-9]{1,6} layout [0-9]{1,6}$')}).Count -ne 1){throw 'Duplicate or missing compile/layout detail'}}
+                $evidence['compileLayoutObservations']=$detail
+            }
             $out=Join-Path $env:RUNNER_TEMP ('same-host-core-stages-'+$FirstVersion+'.json')
             [IO.File]::WriteAllText($out,($evidence|ConvertTo-Json -Compress),[Text.UTF8Encoding]::new($false))
         }

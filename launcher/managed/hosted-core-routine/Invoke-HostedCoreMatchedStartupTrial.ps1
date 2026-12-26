@@ -1,4 +1,19 @@
 # Disposable exact-profile only. No production files, profile actions or proof shortcuts.
+function Read-CafeHostedCoreNumericStages([string]$stageText,[string]$source){
+    $compile=$null;$layout=$null
+    if($stageText.Length -gt 450 -or $stageText -cnotmatch '\ACafeStartupStagesV[12] entryBeforeProof=([0-9]{1,6}) proof=([0-9]{1,6}) proofToPreflight=([0-9]{1,6}) preflight=([0-9]{1,6}) spawnPrep=([0-9]{1,6}) hostBoot=([0-9]{1,6}) childReverify=([0-9]{1,6}) payloadPrep=([0-9]{1,6}) payloadParse=([0-9]{1,6}) uiShown=([0-9]{1,6}) uiPaint=([0-9]{1,6}) profileSettled=([0-9]{1,6}) checksSettled=([0-9]{1,6})(?: startupCompile=([0-9]{1,6}) dashboardLayout=([0-9]{1,6}))? source=(Backend|GitHubMirror|LocalFallback|LocalPending)\z'){
+        throw 'Missing exact numeric stage evidence'
+    }
+    $values=@(1..13|ForEach-Object {[long]$Matches[$_]});$stageSource=$Matches[16]
+    $hasDetail=$Matches.ContainsKey(14) -and $Matches.ContainsKey(15)
+    if($hasDetail -ne $stageText.StartsWith('CafeStartupStagesV2 ',[StringComparison]::Ordinal)){throw 'Diagnostic stage version and detail mismatch'}
+    if($hasDetail){
+        $compile=[long]$Matches[14];$layout=[long]$Matches[15]
+        if($compile -gt 120000 -or $layout -gt 120000 -or $compile+$layout -gt ($values[10]+2)){throw 'Inconsistent nonoverlapping compile/layout stages'}
+    }
+    if(@($values|Where-Object {$_ -gt 120000}).Count -or $stageSource -cne $(if($source -ceq 'Mirror'){'GitHubMirror'}else{$source})){throw 'Inconsistent bounded diagnostic stages or source'}
+    return [pscustomobject]@{Values=$values;Source=$stageSource;HasDetail=$hasDetail;Compile=$compile;Layout=$layout}
+}
 function Measure-HostedCoreMatchedWindow([string]$Link,[string]$ExpectedBat,[string]$OwnerSid,[string]$Version,[int]$Trial,[switch]$RequireStages,[switch]$Post370Comparison) {
     $stageVersions=if($Post370Comparison){@('2026.12.25.3','2026.12.26.1')}else{@('2026.12.25.2','2026.12.25.3')}
     if(($Post370Comparison -and -not $RequireStages) -or ($RequireStages -and ($Version -cnotin $stageVersions -or $Trial -notin 1,2,3)) -or (-not $RequireStages -and $Version -cnotin @('2026.12.24.8','2026.12.25.1')) -or $Trial -notin 1,2,3,4 -or
@@ -27,7 +42,7 @@ public static class CafeHostedMatchedWindowNativeV1 {
     function Read-ExactStageDescription($Element,[uint32]$PidWitness){
         if(-not $Element -or $Element.Current.ProcessId -ne $PidWitness){return ''}
         $help='';try{$help=[string]$Element.Current.HelpText}catch{}
-        if($help.StartsWith('CafeStartupStagesV1 ',[StringComparison]::Ordinal)){return $help}
+        if($help -cmatch '^CafeStartupStagesV[12] '){return $help}
         # WinForms MSAA may expose AccessibleDescription instead of UIA HelpText.
         # Read only the exact footer's native HWND and never another window.
         $hwnd=[IntPtr]$Element.Current.NativeWindowHandle;$actual=[uint32]0
@@ -70,7 +85,7 @@ public static class CafeHostedMatchedWindowNativeV1 {
                 $sources=@(foreach($pair in @(@('Read source: Backend API','Backend'),@('Read source: GitHub fallback','Mirror'),@('Read source: Local data','LocalFallback'),@('Read source: Local pending edits','LocalPending'))){if(@(Find-ExactMatchedChildren $window $pair[0]).Count -eq 1){$pair[1]}})
                 if($sources.Count -eq 1){
                     $source=$sources[0]
-                    if($RequireStages){$stageText=Read-ExactStageDescription $footer[0] $pidWitness;if(-not $stageText.StartsWith('CafeStartupStagesV1 ',[StringComparison]::Ordinal)){Start-Sleep -Milliseconds 100;continue}}
+                    if($RequireStages){$stageText=Read-ExactStageDescription $footer[0] $pidWitness;if($stageText -cnotmatch '^CafeStartupStagesV[12] '){Start-Sleep -Milliseconds 100;continue}}
                     $settled=$clock.ElapsedMilliseconds;break
                 }
             }
@@ -78,11 +93,9 @@ public static class CafeHostedMatchedWindowNativeV1 {
         }
         if($settled -lt $visible){if($RequireStages){Write-Host 'FAIL: exact diagnostic stage footer or source did not settle'};throw 'Startup checks or source label did not settle'}
         if($RequireStages){
-            if($stageText -cnotmatch '^CafeStartupStagesV1 entryBeforeProof=([0-9]{1,6}) proof=([0-9]{1,6}) proofToPreflight=([0-9]{1,6}) preflight=([0-9]{1,6}) spawnPrep=([0-9]{1,6}) hostBoot=([0-9]{1,6}) childReverify=([0-9]{1,6}) payloadPrep=([0-9]{1,6}) payloadParse=([0-9]{1,6}) uiShown=([0-9]{1,6}) uiPaint=([0-9]{1,6}) profileSettled=([0-9]{1,6}) checksSettled=([0-9]{1,6}) source=(Backend|GitHubMirror|LocalFallback|LocalPending)$'){
-                Write-Host 'FAIL: missing or incomplete bounded diagnostic stage description';throw 'Missing exact numeric stage evidence'
-            }
-            $values=@(1..13|ForEach-Object {[long]$Matches[$_]});$stageSource=$Matches[14]
-            if(@($values|Where-Object {$_ -gt 120000}).Count -or $stageSource -cne $(if($source -ceq 'Mirror'){'GitHubMirror'}else{$source})){throw 'Inconsistent bounded diagnostic stages or source'}
+            $stages=Read-CafeHostedCoreNumericStages $stageText $source
+            $values=$stages.Values;$stageSource=$stages.Source
+            if($stages.HasDetail){Write-Host ("PHASE: compile-layout $Trial compile "+$stages.Compile+" layout "+$stages.Layout)}
             Write-Host ("PHASE: stages $Trial entry "+$values[0]+" proof "+$values[1]+" gap "+$values[2]+" preflight "+$values[3]+" spawn "+$values[4]+" host "+$values[5]+" reverify "+$values[6])
             Write-Host ("PHASE: stages $Trial prep "+$values[7]+" parse "+$values[8]+" shown "+$values[9]+" paint "+$values[10]+" profile "+$values[11]+" checks "+$values[12]+" source "+$stageSource)
         }

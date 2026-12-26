@@ -46,5 +46,19 @@ try{
     if([CafeHostedMatchedWindowNativeV1]::AccessibleObjectFromWindow($h,[uint32]4294967292,[ref]$iid,[ref]$obj) -ne 0 -or -not $obj -or [string]$obj.accDescription(0) -cne $label.AccessibleDescription){throw 'Exact hidden native MSAA description unavailable'}
     $element=[Windows.Automation.AutomationElement]::FromHandle($h)
     if((Read-ExactStageDescription $element ([uint32]$PID)) -cne $label.AccessibleDescription -or (Read-ExactStageDescription $element ([uint32]($PID+1)))){throw 'Exact footer diagnostic read or wrong-owner refusal failed'}
+    $label.AccessibleDescription='CafeStartupStagesV2 proof=230 startupCompile=120 dashboardLayout=400 source=Backend'
+    if((Read-ExactStageDescription $element ([uint32]$PID)) -cne $label.AccessibleDescription){throw 'Exact V2 native footer diagnostic read failed'}
 }finally{if($obj -and [Runtime.InteropServices.Marshal]::IsComObject($obj)){[void][Runtime.InteropServices.Marshal]::ReleaseComObject($obj)};$label.Dispose();$form.Dispose()}
+# Exercise the exact numeric intake used by the real observer, not a copy.
+$numbers='entryBeforeProof=10 proof=20 proofToPreflight=30 preflight=40 spawnPrep=50 hostBoot=60 childReverify=70 payloadPrep=80 payloadParse=90 uiShown=100 uiPaint=110 profileSettled=120 checksSettled=130'
+$v1='CafeStartupStagesV1 '+$numbers+' source=Backend'
+$v2='CafeStartupStagesV2 '+$numbers+' startupCompile=40 dashboardLayout=60 source=Backend'
+$parsed=Read-CafeHostedCoreNumericStages $v1 Backend
+if($parsed.HasDetail -or $parsed.Values.Count -ne 13 -or $parsed.Values[10] -ne 110){throw 'Exact V1 parser compatibility failed'}
+$parsed=Read-CafeHostedCoreNumericStages $v2 Backend
+if(-not $parsed.HasDetail -or $parsed.Compile -ne 40 -or $parsed.Layout -ne 60){throw 'Exact V2 parser failed'}
+foreach($bad in @($v2.Replace('V2','V1'),$v1.Replace('V1','V2'),$v2.Replace('dashboardLayout=60','dashboardLayout=-1'),$v2.Replace('dashboardLayout=60','dashboardLayout=100'),$v2.Replace('source=Backend','source=GitHubMirror'),$v2.Replace('proof=20','proof=120001'),($v2.Replace('uiPaint=110','uiPaint=120000').Replace('startupCompile=40','startupCompile=120001').Replace('dashboardLayout=60','dashboardLayout=0')),($v2+[char]10))){
+    $rejected=$false;try{$null=Read-CafeHostedCoreNumericStages $bad Backend}catch{$rejected=$true}
+    if(-not $rejected){throw 'Invalid diagnostic version, missing stage, overlap, source or bound accepted'}
+}
 'PASS: exact independent and matched startup hosted workflow, owner, version, scenario and source refusals before any file or account work.'
