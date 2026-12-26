@@ -352,10 +352,26 @@ try{
     Reset-DoAllTest
     $ready=Confirm-CafeDoAllFaceit -ProfileName FabMode -SteamUserId 123456
     if($ready.Status -cne 'ready' -or $ready.Context.Client -cne $file64 -or $script:LogfcInvocations){throw 'Native ordinary AC path was not accepted.'}
-    # Native malformed historical path is rejected, not sanitized by Find-App.
+    # The previous launcher body threw under this native terminating-error
+    # fixture; keep that historical reproduction independent of current Find-App.
+    function Find-AppHistorical {
+        param([string[]]$Paths)
+        foreach ($path in $Paths) {
+            if ($path -and (Test-Path -LiteralPath $path)) {
+                return $path
+            }
+        }
+        return $null
+    }
+    $badPath=$dir64+[char]12+'aceitclient.exe'
     $rejected=$false
-    try{[void](Find-App -Paths @($dir64+[char]12+'aceitclient.exe'))}catch{$rejected=$true}
+    try{[void](Find-AppHistorical -Paths @($badPath))}catch{$rejected=($_.Exception -is [ArgumentException] -and $_.CategoryInfo.Category -eq 'InvalidArgument')}
     if(-not $rejected){throw 'Historical malformed AC path did not reproduce failure.'}
+    # The actual new native helper must skip that same malformed candidate,
+    # emit no ErrorRecord and still return the later exact executable leaf.
+    $onlyBad=@(Find-App -Paths @($badPath) 2>&1 | Where-Object {$null -ne $_})
+    $later=@(Find-App -Paths @($badPath,$file64) 2>&1 | Where-Object {$null -ne $_})
+    if($onlyBad.Count -ne 0 -or $later.Count -ne 1 -or $later[0] -isnot [string] -or $later[0] -cne $file64){throw 'Corrected native malformed path probe escaped an error or lost the later valid leaf.'}
 }finally{
     $env:ProgramFiles=$savedProgramFiles
     ${env:ProgramFiles(x86)}=$savedProgramFilesX86
