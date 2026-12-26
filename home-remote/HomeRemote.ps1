@@ -2151,7 +2151,20 @@ function Get-HomeCenterPoll($Managed,$State,$Config,$Lease,[bool]$Ready) {
     if($status -and $status.Clock.ElapsedMilliseconds -lt 300000 -and
        $status.Origin -ceq $Config.Origin -and $status.Token -ceq $Config.Token){
         $updates=$status.Updates
-        $starterVersion=$status['StarterVersion']
+        # A no-output conditional in a different PowerShell runspace can
+        # arrive as AutomationNull and serialize as {}, not JSON null.
+        # Only an exact typed Starter version with matching status is evidence.
+        if($updates -is [Collections.IDictionary] -and $updates.Contains('starter')){
+            $candidate=$status['StarterVersion']
+            if($candidate -is [string] -and $candidate -cmatch '\A[0-9]{4}\.[0-9]{1,2}\.[0-9]{1,2}\.[1-9][0-9]{0,8}\z'){
+                $starterVersion=[string]$candidate
+            }else{
+                # Preserve the shared status and reporting for Cafe/Agent;
+                # unavailable Starter evidence remains Unknown.
+                $copy=@{};foreach($name in $updates.Keys){if($name -cne 'starter'){$copy[$name]=$updates[$name]}}
+                $updates=$copy
+            }
+        }
     }
     $receipt=$State.CenterReceipt
     $wireReceipt=$null

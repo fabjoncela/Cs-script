@@ -1359,7 +1359,7 @@ if($starter){
         }finally{$candidate.Dispose()}
     }
 }
-if($remoteCheck){return @{Updates=$status;StarterVersion=if($status.Contains('starter')){$starter.Active}}}
+if($remoteCheck){return @{Updates=$status;StarterVersion=if($status.Contains('starter')){$starter.Active}else{$null}}}
 '@
     $record=$Boot.Record
     $signInPath=Join-Path $PSScriptRoot 'CafeManagedGitHubHomeSignIn.psm1'
