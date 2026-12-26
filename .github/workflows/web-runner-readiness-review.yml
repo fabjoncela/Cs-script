@@ -6,6 +6,8 @@ on:
       - 'tools/Test-WebRunnerCompatibility.ps1'
       - 'tools/Test-WebRunnerInstall.ps1'
       - 'tools/Test-WebRunnerReadinessRegistry.ps1'
+      - 'tools/Test-WebRunnerReadinessNativeAcceptance.ps1'
+      - 'tools/WebRunnerReadinessNativeAcceptance.cs'
       - '.github/workflows/web-runner-readiness-review.yml'
 permissions:
   contents: read
@@ -21,3 +23,7 @@ jobs:
           ./tools/Test-WebRunnerCompatibility.ps1
           ./tools/Test-WebRunnerReadinessRegistry.ps1
           ./web-runner/Build-WebRunner.ps1 -OutputPath "$env:RUNNER_TEMP/CafeLauncherWebRunner-review.exe"
+
+      - name: Exact disposable Windows protocol and native HTTPS ACK fixture
+        shell: powershell
+        run: ./tools/Test-WebRunnerReadinessNativeAcceptance.ps1
