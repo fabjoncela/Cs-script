@@ -1,6 +1,6 @@
 # Cafe architecture and maintenance
 
-Start from the exact checked-out commit. Use the [generated component table](../README.md#latest-component-versions) for build/publication status, not installation state. [Context](../context.md#maintainer-quick-index) retains behavior and historical checkpoints. See the [December 26 verified release and paired Home checkpoint](VERIFIED-RELEASE-STATUS-2026-12-26.md) for the latest evidenced regular Core .25.3 public releases, actual Home .24.20 runtime/Agent installation, separately installed controller, and pending build-only/source-only work. The December 24/25 checkpoint evidence is historical.
+Start from the exact checked-out commit. Use the [generated component table](../README.md#latest-component-versions) for build/publication status, not installation state. [Context](../context.md#maintainer-quick-index) retains behavior and historical checkpoints. See the [December 26 verified release and paired Home checkpoint](VERIFIED-RELEASE-STATUS-2026-12-26.md) for the latest evidenced regular Core .25.3 public releases, actual Home .26.2 published and automatically installed runtime/Agent, separately installed healthy .26.2 controller, verified local graceful Quit/Start, and pending build-only/source-only work. The December 24/25 checkpoint evidence is historical.
 
 ## Surfaces and trust boundaries
 
