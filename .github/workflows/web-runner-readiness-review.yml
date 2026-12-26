@@ -5,6 +5,7 @@ on:
       - 'web-runner/**'
       - 'tools/Test-WebRunnerCompatibility.ps1'
       - 'tools/Test-WebRunnerInstall.ps1'
+      - 'tools/Test-WebRunnerReadinessRegistry.ps1'
       - '.github/workflows/web-runner-readiness-review.yml'
 permissions:
   contents: read
@@ -13,9 +14,10 @@ jobs:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
-      - name: Test and compile without registration or publication
+      - name: Test and compile without live protocol registration or publication
         shell: powershell
         run: |
           ./tools/Test-WebRunnerInstall.ps1
           ./tools/Test-WebRunnerCompatibility.ps1
+          ./tools/Test-WebRunnerReadinessRegistry.ps1
           ./web-runner/Build-WebRunner.ps1 -OutputPath "$env:RUNNER_TEMP/CafeLauncherWebRunner-review.exe"

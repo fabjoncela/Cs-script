@@ -101,6 +101,12 @@ internal static class CompatibilityTests
             throw new Exception("Web action capability detection failed.");
         byte[] logfcLauncher = Encoding.UTF8.GetBytes(source +
             "'logfc'{\r\n    $env:CAFE_LOGFC_HOST_PID=[string]$PID\r\n    Start-FaceitLogfc -ProfileName $webProfile -WebAction\r\n}\r\n");
+        byte[] exactLfMarker = Encoding.UTF8.GetBytes(Encoding.UTF8.GetString(validated).Replace("\r\n", "\n"));
+        if (!CafeLauncherWebRunner.LauncherSupportsAction(exactLfMarker, "do-all"))
+            throw new Exception("Exact LF Do All marker must retain the same compatibility as CRLF.");
+        byte[] nearLfMarker = Encoding.UTF8.GetBytes(Encoding.UTF8.GetString(exactLfMarker).Replace("# CAFE_WEB_DO_ALL_LOGFC_V1", "# CAFE_WEB_DO_ALL_LOGFC_V1_extra"));
+        if (CafeLauncherWebRunner.LauncherSupportsAction(nearLfMarker, "do-all"))
+            throw new Exception("Near-match LF Do All marker must not authorize the action.");
         var oldDoAllLauncher = Encoding.UTF8.GetBytes(Encoding.UTF8.GetString(validated).Replace("# CAFE_WEB_DO_ALL_LOGFC_V1", "# older launcher"));
     if (CafeLauncherWebRunner.LauncherSupportsAction(oldDoAllLauncher, "do-all") ||
         !CafeLauncherWebRunner.LauncherSupportsAction(oldDoAllLauncher, "apply-profile"))

@@ -9,6 +9,8 @@ using System.IO;
 using System.Globalization;
 using System.Net;
 using System.Reflection;
+using System.Runtime.InteropServices;
+using Microsoft.Win32.SafeHandles;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.RegularExpressions;
@@ -68,8 +70,6 @@ internal static class CafeLauncherWebRunner
             WriteRunnerLog("Accepted a CafeLauncher web action link.");
             failedStage = "runner-registration";
             bool startedAfterUpdate = args.Length == 2;
-            if (startedAfterUpdate && IsManagedRunnerExecutable(Process.GetCurrentProcess().MainModule.FileName))
-                TryRegisterReadinessProtocol(Process.GetCurrentProcess().MainModule.FileName);
             WriteUninstallRegistrationIfInstalled(Process.GetCurrentProcess().MainModule.FileName);
             bool profileResetPending = File.Exists(PendingProfileResetPath());
             if (!startedAfterUpdate)
@@ -338,8 +338,8 @@ internal static class CafeLauncherWebRunner
 
         ScheduleRunnerRemoval(executable);
 
-        RemoveManagedProtocolRegistration();
         RemoveReadinessProtocolRegistration(null);
+        RemoveManagedProtocolRegistration();
         Registry.CurrentUser.DeleteSubKeyTree(RunnerUninstallKey, false);
         MessageBox.Show("CafeLauncher was removed for this Windows account.", "CafeLauncher removed", MessageBoxButtons.OK, MessageBoxIcon.Information);
         return 0;
@@ -431,9 +431,11 @@ internal static class CafeLauncherWebRunner
     {
         executable = Path.GetFullPath(executable);
         string expectedCommand = "\"" + executable + "\" \"%1\"";
+        string previousCommand = null;
         using (RegistryKey existing = Registry.CurrentUser.OpenSubKey(@"Software\Classes\cafelauncher\shell\open\command", false))
         {
             string registeredCommand = existing == null ? null : existing.GetValue(null) as string;
+            if (IsManagedRunnerCommand(registeredCommand)) previousCommand = registeredCommand;
             if (registeredCommand != null && !String.Equals(registeredCommand, expectedCommand, StringComparison.OrdinalIgnoreCase) &&
                 !IsManagedRunnerCommand(registeredCommand))
                 throw new InvalidOperationException("Another CafeLauncher protocol handler is already registered for this Windows user. Remove or update that registration before installing this runner.");
@@ -449,42 +451,149 @@ internal static class CafeLauncherWebRunner
                 command.SetValue(null, expectedCommand);
             }
         }
-        if (IsManagedRunnerExecutable(executable)) TryRegisterReadinessProtocol(executable);
+        if (IsManagedRunnerExecutable(executable)) TryRegisterReadinessProtocol(executable, previousCommand);
         if (showMessage) MessageBox.Show("CafeLauncher web links are registered for this Windows user.", "CafeLauncher", MessageBoxButtons.OK, MessageBoxIcon.Information);
         return 0;
     }
 
     private const string ReadinessProtocolRegistryPath = @"Software\Classes\cafelauncher-check";
+    private const string ReadinessProtocolName = "cafelauncher-check";
+    private const string ReadinessProtocolDescription = "URL:CafeLauncher Connection Check";
+    private const string ReadinessOwnerName = "CafeLauncherReadinessProtocol";
 
-    private static void TryRegisterReadinessProtocol(string executable)
+    [DllImport("advapi32.dll", CharSet = CharSet.Unicode)]
+    private static extern int RegCreateKeyEx(SafeRegistryHandle key, string subKey, int reserved,
+        string keyClass, int options, int access, IntPtr securityAttributes,
+        out SafeRegistryHandle result, out int disposition);
+
+    private static bool ExactRegistryNames(RegistryKey key, string[] values, string[] children)
     {
-        // Optional check-only registration. Never replace a foreign or partial
-        // registration, and don't interrupt the established action handler.
+        return key != null &&
+            new HashSet<string>(key.GetValueNames(), StringComparer.OrdinalIgnoreCase).SetEquals(values) &&
+            new HashSet<string>(key.GetSubKeyNames(), StringComparer.OrdinalIgnoreCase).SetEquals(children);
+    }
+
+    private static bool ExactStringValue(RegistryKey key, string name, string expected)
+    {
+        return key.GetValueKind(name) == RegistryValueKind.String &&
+            String.Equals(key.GetValue(name, null, RegistryValueOptions.DoNotExpandEnvironmentNames) as string, expected, StringComparison.Ordinal);
+    }
+
+    internal static string ReadOwnedReadinessCommand(RegistryKey protocol)
+    {
+        if (!ExactRegistryNames(protocol, new string[] { "", "URL Protocol", ReadinessOwnerName }, new string[] { "shell" }) ||
+            !ExactStringValue(protocol, "", ReadinessProtocolDescription) ||
+            !ExactStringValue(protocol, "URL Protocol", "") ||
+            !ExactStringValue(protocol, ReadinessOwnerName, "1"))
+            return null;
+        using (RegistryKey shell = protocol.OpenSubKey("shell", false))
+        {
+            if (!ExactRegistryNames(shell, new string[0], new string[] { "open" })) return null;
+            using (RegistryKey open = shell.OpenSubKey("open", false))
+            {
+                if (!ExactRegistryNames(open, new string[0], new string[] { "command" })) return null;
+                using (RegistryKey command = open.OpenSubKey("command", false))
+                {
+                    if (!ExactRegistryNames(command, new string[] { "" }, new string[0]) ||
+                        command.GetValueKind("") != RegistryValueKind.String) return null;
+                    return command.GetValue("", null, RegistryValueOptions.DoNotExpandEnvironmentNames) as string;
+                }
+            }
+        }
+    }
+
+    internal static bool ReadinessRegistryViewAllows(RegistryKey user, RegistryKey machine, RegistryKey merged,
+        string expectedCommand, string previousCommand, out bool exists)
+    {
+        exists = user != null;
+        // Never shadow a machine-wide key, even if it resembles ours. Require
+        // the merged view to agree exactly with the complete per-user record.
+        if (machine != null) return false;
+        if (user == null) return merged == null;
+        string local = ReadOwnedReadinessCommand(user);
+        string effective = ReadOwnedReadinessCommand(merged);
+        return local != null && String.Equals(local, effective, StringComparison.Ordinal) &&
+            (String.Equals(local, expectedCommand, StringComparison.Ordinal) ||
+             (previousCommand != null && String.Equals(local, previousCommand, StringComparison.Ordinal)));
+    }
+
+    private static bool ReadinessRegistryAllows(string expectedCommand, string previousCommand, out bool exists)
+    {
+        exists = false;
+        bool? seen = null;
+        foreach (RegistryView view in new RegistryView[] { RegistryView.Registry32, RegistryView.Registry64 })
+        using (RegistryKey userBase = RegistryKey.OpenBaseKey(RegistryHive.CurrentUser, view))
+        using (RegistryKey machineBase = RegistryKey.OpenBaseKey(RegistryHive.LocalMachine, view))
+        using (RegistryKey mergedBase = RegistryKey.OpenBaseKey(RegistryHive.ClassesRoot, view))
+        using (RegistryKey user = userBase.OpenSubKey(ReadinessProtocolRegistryPath, false))
+        using (RegistryKey machine = machineBase.OpenSubKey(ReadinessProtocolRegistryPath, false))
+        using (RegistryKey merged = mergedBase.OpenSubKey(ReadinessProtocolName, false))
+        {
+            bool thisView;
+            if (!ReadinessRegistryViewAllows(user, machine, merged, expectedCommand, previousCommand, out thisView) ||
+                (seen.HasValue && seen.Value != thisView)) return false;
+            seen = thisView;
+        }
+        exists = seen == true;
+        return true;
+    }
+
+    internal static void WriteNewReadinessRegistration(RegistryKey protocol, string expectedCommand)
+    {
+        protocol.SetValue(null, ReadinessProtocolDescription, RegistryValueKind.String);
+        protocol.SetValue("URL Protocol", String.Empty, RegistryValueKind.String);
+        protocol.SetValue(ReadinessOwnerName, "1", RegistryValueKind.String);
+        using (RegistryKey command = protocol.CreateSubKey(@"shell\open\command"))
+        {
+            if (command == null) throw new InvalidOperationException("Could not create check-only registration.");
+            command.SetValue(null, expectedCommand, RegistryValueKind.String);
+        }
+    }
+
+    internal static bool CreateReadinessRegistrationIfAbsent(RegistryKey parent, string subKey, string expectedCommand)
+    {
+        // Disposition distinguishes a truly new root from one another writer
+        // created after the prior read-only check.
+        SafeRegistryHandle handle;
+        int disposition;
+        int result = RegCreateKeyEx(parent.Handle, subKey, 0, null, 0,
+            0x2001f, IntPtr.Zero, out handle, out disposition);
+        if (result != 0) { if (handle != null) handle.Dispose(); return false; }
+        using (handle)
+        {
+            if (disposition != 1) return false;
+            using (RegistryKey protocol = RegistryKey.FromHandle(handle))
+                WriteNewReadinessRegistration(protocol, expectedCommand);
+        }
+        return true;
+    }
+
+    private static void TryRegisterReadinessProtocol(string executable, string previousCommand)
+    {
+        // Optional check-only registration, only from established managed
+        // install/update code. Never let caller-supplied launch flags register it.
         try
         {
             string expectedCommand = "\"" + executable + "\" \"%1\"";
-            using (RegistryKey existing = Registry.CurrentUser.OpenSubKey(ReadinessProtocolRegistryPath, false))
+            bool exists;
+            if (!ReadinessRegistryAllows(expectedCommand, previousCommand, out exists)) return;
+            if (exists)
             {
-                if (existing != null)
+                using (RegistryKey root = Registry.CurrentUser.OpenSubKey(ReadinessProtocolRegistryPath, true))
                 {
-                    using (RegistryKey command = existing.OpenSubKey(@"shell\open\command", false))
+                    string current = ReadOwnedReadinessCommand(root);
+                    if (current == null || (!String.Equals(current, expectedCommand, StringComparison.Ordinal) &&
+                        (previousCommand == null || !String.Equals(current, previousCommand, StringComparison.Ordinal)))) return;
+                    if (String.Equals(current, expectedCommand, StringComparison.Ordinal)) return;
+                    using (RegistryKey command = root.OpenSubKey(@"shell\open\command", true))
                     {
-                        string registered = command == null ? null : command.GetValue(null) as string;
-                        if (!String.Equals(registered, expectedCommand, StringComparison.OrdinalIgnoreCase) &&
-                            !IsManagedRunnerCommand(registered)) return;
+                        if (command == null || !String.Equals(command.GetValue(null) as string, current, StringComparison.Ordinal)) return;
+                        command.SetValue(null, expectedCommand, RegistryValueKind.String);
                     }
                 }
+                return;
             }
-            using (RegistryKey protocol = Registry.CurrentUser.CreateSubKey(ReadinessProtocolRegistryPath))
-            {
-                if (protocol == null) return;
-                protocol.SetValue(null, "URL:CafeLauncher Connection Check");
-                protocol.SetValue("URL Protocol", String.Empty);
-                using (RegistryKey command = protocol.CreateSubKey(@"shell\open\command"))
-                {
-                    if (command != null) command.SetValue(null, expectedCommand);
-                }
-            }
+            CreateReadinessRegistrationIfAbsent(Registry.CurrentUser, ReadinessProtocolRegistryPath, expectedCommand);
         }
         catch { /* Optional connection evidence cannot block normal Runner use. */ }
     }
@@ -493,13 +602,19 @@ internal static class CafeLauncherWebRunner
     {
         try
         {
-            using (RegistryKey existing = Registry.CurrentUser.OpenSubKey(ReadinessProtocolRegistryPath + @"\shell\open\command", false))
+            if (exactCommand == null)
             {
-                string registered = existing == null ? null : existing.GetValue(null) as string;
-                bool owned = exactCommand == null ? IsManagedRunnerCommand(registered) :
-                    String.Equals(registered, exactCommand, StringComparison.OrdinalIgnoreCase);
-                if (owned) Registry.CurrentUser.DeleteSubKeyTree(ReadinessProtocolRegistryPath, false);
+                using (RegistryKey existing = Registry.CurrentUser.OpenSubKey(@"Software\Classes\cafelauncher\shell\open\command", false))
+                {
+                    exactCommand = existing == null ? null : existing.GetValue(null) as string;
+                    if (!IsManagedRunnerCommand(exactCommand)) return;
+                }
             }
+            bool exists;
+            if (!ReadinessRegistryAllows(exactCommand, null, out exists) || !exists) return;
+            using (RegistryKey root = Registry.CurrentUser.OpenSubKey(ReadinessProtocolRegistryPath, false))
+                if (!String.Equals(ReadOwnedReadinessCommand(root), exactCommand, StringComparison.Ordinal)) return;
+            Registry.CurrentUser.DeleteSubKeyTree(ReadinessProtocolRegistryPath, false);
         }
         catch { /* Do not remove foreign handlers or interfere with normal uninstall. */ }
     }
@@ -1155,8 +1270,7 @@ internal static class CafeLauncherWebRunner
         if (bytes == null || !IsSupportedAction(action)) return false;
         string source = Encoding.UTF8.GetString(bytes);
         string branch = @"(?m)^\s*if\s*\(\$env:CAFE_WEB_ACTION\s+-ceq\s+'" + Regex.Escape(action) + @"'\)\s*\{";
-        if (action == "do-all" && !Regex.IsMatch(source, @"(?m)^# CAFE_WEB_DO_ALL_LOGFC_V1
-?$", RegexOptions.CultureInvariant))
+        if (action == "do-all" && !Regex.IsMatch(source, @"(?m)^# CAFE_WEB_DO_ALL_LOGFC_V1\r?$", RegexOptions.CultureInvariant))
             return false;
         if (Regex.IsMatch(source, branch, RegexOptions.CultureInvariant)) return true;
         if (action == "rdyrepeek")

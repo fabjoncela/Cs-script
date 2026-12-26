@@ -46,7 +46,13 @@ one-use acknowledgement to the fixed HTTPS backend, with protocol and Runner
 version. It does not claim or execute actions, prepare downloads, update the
 Runner, inspect the PC, launch applications, log the nonce, or request admin
 rights. The optional current-user handler is registered only by the established
-managed installer/update route and must not overwrite foreign registrations.
+managed installer/update route and must not overwrite foreign/partial
+registrations or shadow machine-wide registrations. Both registry views and
+the merged view must agree with exact owned metadata and the current or
+previous managed action command. A caller-controlled post-update flag is not
+registration authority. An older runner that updates before this new code is
+active cannot register the new scheme itself; deliberate compatible installer
+setup (or a subsequent verified update by the new Runner) remains necessary.
 The browser must use explicit initial connection setup (or confirmed prior
 support); unknown/legacy Runner never receives a new URI through its action
 handler. Browsers may still ask permission to open a separate external app.
