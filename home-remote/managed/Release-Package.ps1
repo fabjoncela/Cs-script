@@ -336,6 +336,62 @@ function Add-AttestedCoreLazyToolsTab {
     return ,$bytes
 }
 
+
+# Core-only lazy Settings UI, leaving actual device/profile startup state
+# and all portable/Home paths unchanged.
+function Add-AttestedCoreLazySettingsTab {
+    param([byte[]]$Bat,[string]$Source)
+    $text=$script:ReleaseEncoding.GetString($Bat);$nl=[string][char]13+[string][char]10
+    $start='$settingsLayout=New-Object System.Windows.Forms.TableLayoutPanel'
+    $end='$tabs.Add_Selecting({param($s,$e)if($e.TabPage -eq $script:FaceitSettingsTab){$e.Cancel=$true;try{Update-FaceitSettingsPanel;$e.Cancel=$false}catch{Write-Log ''Settings check failed.'' ''WARN''}}})'
+    foreach($anchor in $start,$end){if([regex]::Matches($text,[regex]::Escape($anchor)).Count -ne 1){throw 'Core Settings anchors differ.'}}
+    $at=$text.IndexOf($start,[StringComparison]::Ordinal);$finish=$text.IndexOf($end,[StringComparison]::Ordinal)
+    if($finish -le $at){throw 'Core Settings region order differs.'}
+    $original=$text.Substring($at,$finish+$end.Length-$at)
+    $controls=$text.Substring($at,$finish-$at).TrimEnd([char]13,[char]10)
+    $attach='$script:FaceitSettingsTab.Controls.Add($settingsLayout)'+$nl
+    $closure='  if($managedUpdateButton.Visible){$a.UpdateCafe={$managedUpdateButton.PerformClick()}.GetNewClosure()}'
+    foreach($anchor in $attach,$closure){if([regex]::Matches($controls,[regex]::Escape($anchor)).Count -ne 1){throw 'Core Settings attachment or closure differs.'}}
+    # Callback originally resolved the eager top-level local button. Resolve
+    # the exact now-lazy script-owned button before capturing its closure.
+    $controls=$controls.Replace($attach,'').Replace($closure,'  $managedUpdateButton=$script:CafeCoreSettingsManagedUpdateButton'+$nl+$closure)
+    # Native attach/disposal can raise change notifications. Never save or
+    # refresh a half-constructed/disposing control set.
+    $save='{Save-FaceitSettingsFromUi}'
+    $profile='$script:FaceitCredentialProfileCombo.Add_SelectedIndexChanged({'
+    if([regex]::Matches($controls,[regex]::Escape($save)).Count -ne 4 -or [regex]::Matches($controls,[regex]::Escape($profile)).Count -ne 1){throw 'Settings save handler inventory differs.'}
+    $controls=$controls.Replace($save,'{if(-not $script:CafeCoreSettingsBuilding){Save-FaceitSettingsFromUi}}').Replace($profile,$profile+$nl+'    if($script:CafeCoreSettingsBuilding){return}')
+    $rx=[regex]'(?m)^(\$(?:script:)?[A-Za-z][A-Za-z0-9]*)=(?:New-Object System\.Windows\.Forms\.[A-Za-z]+|\[Windows\.Forms\.Button\]::new\(\)|New-CafeLabel[^\r\n]+)(?=\r?$)'
+    $alloc=$rx.Matches($controls)
+    if($alloc.Count -ne 33 -or @($alloc|Where-Object Value -match '=New-CafeLabel').Count -ne 9){throw 'Unexpected Settings allocation inventory.'}
+    $names=@($alloc|ForEach-Object {$_.Groups[1].Value}|Where-Object {$_ -clike '$script:*'}|ForEach-Object {"'"+$_.Substring(8)+"'"})
+    if($names.Count -ne 18 -or @($names|Select-Object -Unique).Count -ne $names.Count){throw 'Unexpected Settings script-owned controls.'}
+    $controls=$rx.Replace($controls,[Text.RegularExpressions.MatchEvaluator]{
+        param($m)
+        $variable=$m.Groups[1].Value
+        if($m.Value.Contains('=New-CafeLabel')){return $m.Value.Replace('=New-CafeLabel','=New-CafeCoreSettingsLabel')}
+        $line=$m.Value+$nl+'$script:CafeCoreSettingsOwned.Add('+$variable+')'
+        if($variable -ceq '$managedUpdateButton'){$line+=$nl+'$script:CafeCoreSettingsManagedUpdateButton=$managedUpdateButton'}
+        return $line
+    })
+    $marker='# POWERSHELL_GUI'+$nl;$offset=$text.IndexOf($marker,[StringComparison]::Ordinal)
+    if($offset -lt 0){throw 'Core Settings label marker missing.'}
+    $tokens=$null;$errors=$null;$ast=[Management.Automation.Language.Parser]::ParseInput($text.Substring($offset+$marker.Length),[ref]$tokens,[ref]$errors)
+    $labels=@($ast.EndBlock.Statements|Where-Object {$_ -is [Management.Automation.Language.FunctionDefinitionAst] -and $_.Name -ceq 'New-CafeLabel'})
+    if($errors.Count -or $labels.Count -ne 1){throw 'Exact Settings label helper missing.'}
+    $label=$labels[0].Extent.Text;$line='$label=New-Object System.Windows.Forms.Label'
+    if([regex]::Matches($label,[regex]::Escape($line)).Count -ne 1){throw 'Settings label allocation differs.'}
+    $label=$label.Replace('function New-CafeLabel {','function New-CafeCoreSettingsLabel {').Replace($line,$line+$nl+'    $script:CafeCoreSettingsOwned.Add($label)')
+    $template=[IO.File]::ReadAllText((Join-Path $Source 'launcher/managed/CafeCoreLazySettingsTemplate.txt'),$script:ReleaseEncoding).TrimEnd([char]13,[char]10) -replace '\r?\n',$nl
+    foreach($key in '@@LABEL@@','@@CONTROLS@@','@@NAMES@@'){if([regex]::Matches($template,[regex]::Escape($key)).Count -ne 1){throw 'Settings template marker missing.'}}
+    $replacement=$template.Replace('@@LABEL@@',$label).Replace('@@CONTROLS@@',$controls).Replace('@@NAMES@@',($names -join ','))
+    $text=$text.Replace($original,$replacement)
+    $tokens=$null;$errors=$null
+    $null=[Management.Automation.Language.Parser]::ParseInput($text.Substring($offset+$marker.Length),[ref]$tokens,[ref]$errors)
+    $bytes=$script:ReleaseEncoding.GetBytes($text)
+    if($errors.Count -or $bytes.Length -gt 4MB){throw 'Invalid Core lazy Settings payload.'}
+    return ,$bytes
+}
 # Only managed runtime payloads receive this independent UI transform.
 # Preserve the original editor C# block and wheel behavior byte for byte;
 # initializing an editor type is not required for dashboard first paint.
@@ -559,7 +615,7 @@ try {
         $payload['cafe.bat']=Add-AttestedStartupProfileWorker $payload['cafe.bat'] $source -CoreStageProbe:$CoreOnly
         $payload['cafe.bat']=Add-AttestedManagedDeferredNativeHelpers $payload['cafe.bat']
         $payload['cafe.bat']=Add-AttestedManagedDeferredEditorHelper $payload['cafe.bat']
-        if($CoreOnly){$payload['cafe.bat']=Add-AttestedCoreLazyToolsTab $payload['cafe.bat'] $source}
+        if($CoreOnly){$payload['cafe.bat']=Add-AttestedCoreLazyToolsTab $payload['cafe.bat'] $source;$payload['cafe.bat']=Add-AttestedCoreLazySettingsTab $payload['cafe.bat'] $source}
         $null=Read-LauncherIdentity $payload['cafe.bat'] $payload['HomeRemote.ps1']
     }
     if($attestation -and -not $CoreOnly){
