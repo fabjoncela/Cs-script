@@ -59,7 +59,15 @@ try {
         [IO.Directory]::Delete($probeFixture, $false)
         [IO.Directory]::Delete($probeSource, $false)
     }
-    $build = & $builder -OutputDirectory $fixture -Fixture
+    # Do not leak native source paths or compiler text in hosted failure output.
+    # Preserve the fixture assertion while surfacing only bounded compiler codes.
+    $build = & $builder -OutputDirectory $fixture -Fixture | ForEach-Object {
+        if($_ -is [string]){
+            $codes=@([regex]::Matches($_,'\b(?:error|warning) (CS[0-9]{4})\b') | ForEach-Object {$_.Groups[1].Value} | Select-Object -Unique -First 3)
+            foreach($code in $codes){Write-Host ('FAIL: fixture compiler '+$code+'.')}
+        }
+        $_
+    }
     if ($build.Status -cne 'InertFixture' -or [IO.Path]::GetFileName($build.Executable) -cne 'CafeManagedUpdateHost.Fixture.exe') {
         throw 'Fixture was not labelled inert and distinct from production.'
     }

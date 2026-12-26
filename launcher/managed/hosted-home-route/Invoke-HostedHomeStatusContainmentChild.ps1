@@ -35,6 +35,17 @@ try{
     Write-Output 'PASS: native status fixture and descendant containment completed in disposable standard user.'
 }catch{
     $type=$_.Exception.GetType().Name
+    # Enumerated, non-secret reason labels only. No arbitrary exception text.
+    $reason=switch -Exact ($_.Exception.Message){
+        'Native Home controller compilation failed.' {'CompilerFailed'}
+        'The fixed x64 Windows .NET Framework compiler is unavailable.' {'CompilerUnavailable'}
+        'The fixed inert Home controller fixture entry is missing.' {'FixtureEntryMissing'}
+        'Controller source bundle exceeds the fixed input limits.' {'BundleBounds'}
+        'Use a new output directory with an existing parent.' {'OutputScope'}
+        'Native containment fixture receipt missing.' {'ReceiptMissing'}
+        default {'Other'}
+    }
+    Write-Output ('FAIL: native fixture reason '+$reason+'.')
     $line=[int]$_.InvocationInfo.ScriptLineNumber
     if($type -cmatch '\A[A-Za-z0-9]{1,80}\z' -and $line -gt 0){Write-Output ('FAIL: native fixture '+$type+' line '+$line+'.')}
     else{Write-Output 'FAIL: disposable status fixture did not complete.'}
