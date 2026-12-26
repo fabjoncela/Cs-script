@@ -757,6 +757,18 @@ Queue after #18 (private Home Remote mini Control Center). Plan only; do not sta
 
 Test interrupted update/repair/migration, stale/missing inventory, failed launch/rollback, lost retirement acknowledgment, log bounds/redaction and UI behavior using disposable fixtures before any approved paired acceptance.
 
+### TODO #26-32: shared Cafe / Web Runner feature parity and separate Home Starter setup
+
+Owner-requested queue, in the exact order below. Plan only; none of these new tasks is implemented or deployed by this note. Reuse the existing verified feature owners, public profile/API and fixed Windows action routes rather than duplicate logic or introduce a new updater. Do not duplicate the separate component-decoupling architecture assignment already handed to Codex.
+
+1. **#26 - Audit both versions:** inventory Windows Cafe versus the public Web Runner, identify missing Web Runner features and find the existing reusable implementation, public API or schema for each. Separate web editing and server-side work from actions that genuinely require the local Windows PC.
+2. **#27 - Shared feature contracts:** define/reuse common schemas, validation, defaults and feature logic across Windows Cafe and Web Runner so they interpret the same inputs consistently, without relaxing proof, access or freshness gates.
+3. **#28 - Edit Profile in the web app:** add the missing profile editor using the existing authoritative profile API, current revision/history semantics, validation and explicit save; reuse existing fields rather than introduce an incompatible second profile format.
+4. **#29 - CS2 Settings in the web app:** add the graphics/config editor and history through the matching existing APIs; for changes that must reach local CS2, invoke only the verified Windows apply route with the existing Steam/account/path, revision and safe-write checks. Editing is not applying.
+5. **#30 - Remaining Windows features:** add the other explicitly scoped, reusable Web Runner actions incrementally after the audit, reusing their existing feature implementation and safe action contracts. Do not introduce arbitrary commands or private Home-only actions.
+6. **#31 - Parity tests:** test identical inputs and expected outputs across portable BAT, Managed Cafe and Web Runner, including failure, stale/missing input and mode-boundary cases. Preserve the working versions and independent release routes. Home Agent, Home Controller and Home Starter remain separate; ordinary features should not require updating them, except when their own verified capability contract actually changes. The broader component decoupling remains the separate Codex assignment. Run the final cross-mode audit in #25 after these applicable features as well.
+7. **#32 - Separate Home Starter setup:** add a bounded setup flow that briefly uses the verified automatic normal tray Quit and Start controls where that setup needs an idle agent, so the owner does not normally have to quit it manually. Reuse the exact bound, graceful, one-shot controls, existing pair/idle/CS2/job/desktop checks and fresh ready check-in; require genuine local owner consent where missing, preserve normal Quit/Off meaning, and stop on uncertain/failing outcomes rather than force-close or replay. This belongs in the Home queue, not the public Web Runner; no new Starter enrollment or authority is implied.
+
 Managed Home lifecycle / portable compatibility (source review): a managed
 or unresolved enrollment is an exclusion fence, never authority from a
 portable launcher path. The Settings Start Agent button must not stage a
