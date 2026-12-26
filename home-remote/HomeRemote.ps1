@@ -2233,13 +2233,21 @@ function Invoke-HomeAgentWork($State,$Wake,$Managed) {
             $diagnosticClock.Restart()
             $center=if($centerNegotiated -and $Managed){Get-HomeCenterPoll $Managed $State $cfg $lease $isReady}
             $receipt=$State['CenterReceipt']
+            if($receipt -and $receipt.Action -ceq 'check-updates' -and $center -and $center.receipt -and -not $receipt['DiagnosticOffered']){
+                $receipt.DiagnosticOffered=$true
+                Write-HomeGitHubTrayTrialDiagnostic $Managed RemoteCheck ReceiptOffered
+            }
             $poll=Invoke-HomeAgentPoll $cfg $isReady ([ref]$retryV2After) ($State.Paused -and -not $State.Quitting) $launcherMissing ([ref]$sessionNegotiated) ([ref]$shutdownNegotiated) $center
             $answer=$poll.Answer
             $centerFeature=if($answer -is [Collections.IDictionary]){$answer['control_center_v1']}
                            elseif($answer -and $answer.PSObject.Properties['control_center_v1']){$answer.control_center_v1}
             $centerNegotiated=($poll.Version -eq 2 -and $centerFeature -is [bool] -and $centerFeature)
             if($centerNegotiated -and $poll.CenterSent -and $center -and $center.receipt -and $State.CenterReceipt -eq $receipt){
+                if($receipt -and $receipt.Action -ceq 'check-updates'){Write-HomeGitHubTrayTrialDiagnostic $Managed RemoteCheck ReceiptPollSucceeded}
                 $State.CenterReceipt=$null
+            }elseif($receipt -and $receipt.Action -ceq 'check-updates' -and $center -and $center.receipt -and -not $receipt['DiagnosticNotAccepted']){
+                $receipt.DiagnosticNotAccepted=$true
+                Write-HomeGitHubTrayTrialDiagnostic $Managed RemoteCheck ReceiptPollNotAccepted
             }
             $State.LastWake=ConvertTo-HomeWakeSummary $answer.last_wake ([DateTimeOffset]::UtcNow.ToUnixTimeSeconds())
             $State.LastPoll=[DateTime]::UtcNow.Ticks
@@ -2251,6 +2259,7 @@ function Invoke-HomeAgentWork($State,$Wake,$Managed) {
                 if($poll.CenterSent -and (Test-HomeCenterJob $job $center)){
                     if($lease){$lease.Dispose();$lease=$null}
                     $State.CenterRequest=@{Id=$job.id;Action=$job.action;Origin=$cfg.Origin;Token=$cfg.Token;Clock=$diagnosticClock}
+                    if($job.action -ceq 'check-updates'){Write-HomeGitHubTrayTrialDiagnostic $Managed RemoteCheck Claimed}
                 }
             }elseif($null -ne $answer.job){
                 if($Managed -and $isReady){$State.ManagedInFlight=$true}
@@ -2827,6 +2836,7 @@ function Invoke-HomeCenterRequest($Managed,$State,$View,$Wake,$Context,$Request)
             $bridge=$Managed.GitHubBoot.RemoteCenter
             if($bridge.Check -and (& $bridge.Check -RemoteRequest)){
                 $State.CenterChecking=$receipt
+                Write-HomeGitHubTrayTrialDiagnostic $Managed RemoteCheck DiscoveryAccepted
                 $State.CenterUpdates=@{Origin=$Request.Origin;Token=$Request.Token;Clock=[Diagnostics.Stopwatch]::StartNew();
                                        Updates=@{cafe='checking';agent='checking'}}
                 $receipt=$null
@@ -2837,7 +2847,10 @@ function Invoke-HomeCenterRequest($Managed,$State,$View,$Wake,$Context,$Request)
         if($desktop){$desktop.Dispose()}
         if($activity){$activity.Dispose()}
         if($pair){$pair.Dispose()}
-        if($receipt -and -not $State.CenterRestart){$State.CenterReceipt=$receipt}
+        if($receipt -and -not $State.CenterRestart){
+            if($receipt.Action -ceq 'check-updates'){Write-HomeGitHubTrayTrialDiagnostic $Managed RemoteCheck Deferred}
+            $State.CenterReceipt=$receipt
+        }
         $State.CenterRequest=$null
         [void]$Wake.Set()
     }
@@ -3053,7 +3066,7 @@ function Show-HomeAgentTray($Managed) {
             $functions+=@('Test-HomeManagedSafeItem','Read-HomeManagedRecord','Get-HomeManagedFileDigest','Get-HomeManagedBootstrap',
                           'Test-HomeManagedRecordIdentity','Test-HomeManagedLaunch','Test-HomeManagedStop','Confirm-HomeManagedStop',
                           'Enter-HomeManagedActivity','Test-HomeManagedDispatch','Test-HomeGitHubAgentDispatch','Set-HomeManagedWorkerEnvironment',
-                          'Read-HomeCenterPermissions','Get-HomeManagedOpenCafeBootstrap','Start-HomeManagedOpenCafe','Start-HomeVerifiedNvidiaPanel','Test-HomeGitHubLauncherFence','Start-HomeGitHubOpenCafe')
+                          'Read-HomeCenterPermissions','Write-HomeGitHubTrayTrialDiagnostic','Get-HomeManagedOpenCafeBootstrap','Start-HomeManagedOpenCafe','Start-HomeVerifiedNvidiaPanel','Test-HomeGitHubLauncherFence','Start-HomeGitHubOpenCafe')
         }
         $definitions=foreach($name in $functions){
             "function $name {"+[Environment]::NewLine+(Get-Command -Name $name -CommandType Function).Definition+[Environment]::NewLine+'}'
@@ -3253,6 +3266,7 @@ Invoke-HomeAgentWork $shared $signal $managedWorker
                 $receipt=$state.CenterChecking
                 $outcome=$centerBridge.Outcome
                 $receipt.Result=if($outcome.Updates.cafe -ceq 'failed'){'center_failed'}else{'center_checked'}
+                Write-HomeGitHubTrayTrialDiagnostic $Managed RemoteCheck $(if($receipt.Result -ceq 'center_failed'){'DiscoveryFailed'}else{'DiscoveryCompleted'})
                 $state.CenterUpdates=@{Origin=$receipt.Origin;Token=$receipt.Token;Clock=[Diagnostics.Stopwatch]::StartNew();
                                        Updates=$outcome.Updates;StarterVersion=$outcome.StarterVersion}
                 $centerBridge.Outcome=$null

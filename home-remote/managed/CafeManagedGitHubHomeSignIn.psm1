@@ -1290,6 +1290,12 @@ function Get-CafeHomeRemainingQuotaMilliseconds([long]$UntilUtcTicks,[long]$NowU
     # A positive sub-millisecond delay remains pending until its reset.
     return [long][Math]::Ceiling(([double]$ticks)/[TimeSpan]::TicksPerMillisecond)
 }
+function Get-CafeRemoteDiscoveryDeadlineDisposition([bool]$Remote,[bool]$Expired,[long]$Deadline,[long]$Elapsed){
+    if(-not $Remote){return 'Ordinary'}
+    if($Expired){return 'DiscardLate'}
+    if($Deadline -le 0 -or $Elapsed -ge $Deadline){return 'Expire'}
+    return 'RemotePending'
+}
 function New-CafeGitHubHomeIdleMonitor($Boot) {
     $root=[IO.Path]::GetDirectoryName($Boot.HandoffLock.Name)
     $selectionModule=Import-Module (Join-Path $PSScriptRoot 'CafeManagedGitHubHomeUpdateState.psm1') -DisableNameChecking -PassThru
@@ -1297,13 +1303,14 @@ function New-CafeGitHubHomeIdleMonitor($Boot) {
     $runtime=(Get-Command Save-CafeGitHubHomeUpdateCandidate -CommandType Function -ErrorAction Stop).Module.Path
     $clock=[Diagnostics.Stopwatch]::StartNew()
     $remaining=Get-CafeHomeRemainingQuotaMilliseconds $script:HomeGitHubQuotaBackoffUtcTicks ([DateTime]::UtcNow.Ticks)
-    $monitor=@{Remote=$false;Next=[long][TimeSpan]::FromHours(4).TotalMilliseconds;QuotaUntil=$remaining;Worker=$null;Pending=$null;Offered='';Manual=$false}
+    $monitor=@{Remote=$false;RemoteExpired=$false;RemoteDeadline=[long]0;Next=[long][TimeSpan]::FromHours(4).TotalMilliseconds;QuotaUntil=$remaining;Worker=$null;Pending=$null;Offered='';Manual=$false}
     $signal=$null
     try{$signal=New-CafeGitHubHomeManualUpdateSignal $Boot.Record (Get-CafeControllerPairDigest @{Root=$root}) $Boot.Slot}catch{}
     $checkDue=$ExecutionContext.InvokeCommand.GetCommand('Get-CafeGitHubHomeUpdateCheckDisposition',[Management.Automation.CommandTypes]::Function)
     $diagnostic=$ExecutionContext.InvokeCommand.GetCommand('Write-CafeHomeControllerMaintenanceDiagnostic',[Management.Automation.CommandTypes]::Function)
     $failureCode=$ExecutionContext.InvokeCommand.GetCommand('Get-CafeHomeUpdateFailureCode',[Management.Automation.CommandTypes]::Function)
     $quotaBackoff=$ExecutionContext.InvokeCommand.GetCommand('Set-CafeHomeUpdateQuotaBackoff',[Management.Automation.CommandTypes]::Function)
+    $deadlineDisposition=$ExecutionContext.InvokeCommand.GetCommand('Get-CafeRemoteDiscoveryDeadlineDisposition',[Management.Automation.CommandTypes]::Function)
     $entry=@'
 param($module,$policy,$starter,$signInPath,$remoteCheck)
 $ErrorActionPreference='Stop'
@@ -1353,18 +1360,34 @@ if($remoteCheck){return @{Updates=$status;StarterVersion=if($status.Contains('st
     $starterPolicy=$ExecutionContext.InvokeCommand.GetCommand('Get-CafeStarterIdleMonitorPolicy',[Management.Automation.CommandTypes]::Function)
     $poll={
         param([switch]$RemoteRequest,[switch]$CollectRemote)
+        $requestStarted=$clock.ElapsedMilliseconds
         try{
             if($RemoteRequest -and ($monitor.Pending -or $monitor.Offered -or
                $clock.ElapsedMilliseconds -lt $monitor.QuotaUntil -or
                ($monitor.Contains('RemoteNext') -and $clock.ElapsedMilliseconds -lt $monitor.RemoteNext))){return $false}
             if(-not $Boot.HandoffLock.CanWrite){return $false}
             if($monitor.Pending){
+                # A remote discovery receipt must precede the backend's 120-second
+                # claim lease, allowing 12 seconds for tray dispatch and margin for
+                # delivery. This is a monotonic admission deadline, not an OS-level
+                # interrupt. Drain late work without publishing its result or offer.
+                $limit=& $deadlineDisposition $monitor.Remote $monitor.RemoteExpired $monitor.RemoteDeadline $clock.ElapsedMilliseconds
+                if($limit -ceq 'Expire'){
+                    $monitor.RemoteExpired=$true
+                    $Boot.RemoteCenter.Outcome=@{Updates=@{cafe='failed';agent='failed'};StarterVersion=$null}
+                    & $diagnostic @{Root=$root} HomeRemoteUpdate Discovery DeadlineExpired
+                }
                 if(-not $monitor.Pending.IsCompleted){return $false}
                 try{
                     $captured=@($monitor.Worker.EndInvoke($monitor.Pending))
                     if($monitor.Remote){
-                        $Boot.RemoteCenter.Outcome=if(-not $monitor.Worker.HadErrors -and $captured.Count -eq 1 -and
-                            $captured[0] -is [hashtable]){$captured[0]}else{@{Updates=@{cafe='failed';agent='failed'};StarterVersion=$null}}
+                        if($monitor.RemoteExpired){& $diagnostic @{Root=$root} HomeRemoteUpdate Discovery LateResultDiscarded}
+                        else{
+                            $Boot.RemoteCenter.Outcome=if(-not $monitor.Worker.HadErrors -and $captured.Count -eq 1 -and
+                                $captured[0] -is [hashtable]){$captured[0]}else{@{Updates=@{cafe='failed';agent='failed'};StarterVersion=$null}}
+                            $outcome=if($Boot.RemoteCenter.Outcome.Updates.cafe -ceq 'failed'){'CheckFailed'}else{'CheckCompleted'}
+                            & $diagnostic @{Root=$root} HomeRemoteUpdate Discovery $outcome
+                        }
                     }elseif(-not $monitor.Worker.HadErrors -and $captured.Count -eq 1 -and
                        [string]$captured[0] -cmatch '\A(?:Starter:)?\d{4}\.\d{2}\.\d{2}\.[1-9]\d{0,8}\z'){
                         $monitor.Offered=[string]$captured[0]
@@ -1374,18 +1397,21 @@ if($remoteCheck){return @{Updates=$status;StarterVersion=if($status.Contains('st
                         & $diagnostic @{Root=$root} HomeManualUpdate Discovery $outcome
                     }
                 }catch{
-                    if($monitor.Remote){$Boot.RemoteCenter.Outcome=@{Updates=@{cafe='failed';agent='failed'};StarterVersion=$null}}
+                    if($monitor.Remote){
+                        if($monitor.RemoteExpired){& $diagnostic @{Root=$root} HomeRemoteUpdate Discovery LateFailureDiscarded}
+                        else{$Boot.RemoteCenter.Outcome=@{Updates=@{cafe='failed';agent='failed'};StarterVersion=$null}}
+                    }
                     $failure=$_
                     if($monitor.Worker.Streams.Error.Count){$failure=$monitor.Worker.Streams.Error[0]}
                     $code=& $failureCode $failure
                     if($code -ceq 'GitHubApiRateLimited'){
                         $monitor.QuotaUntil=$clock.ElapsedMilliseconds+(& $quotaBackoff $failure)
                     }
-                    $operation=if($monitor.Manual){'HomeManualUpdate'}else{'HomeRuntimeUpdate'}
+                    $operation=if($monitor.Remote){'HomeRemoteUpdate'}elseif($monitor.Manual){'HomeManualUpdate'}else{'HomeRuntimeUpdate'}
                     & $diagnostic @{Root=$root} $operation Discovery $code
                     throw
                 }finally{
-                    $monitor.Worker.Dispose();$monitor.Worker=$null;$monitor.Pending=$null;$monitor.Manual=$false;$monitor.Remote=$false
+                    $monitor.Worker.Dispose();$monitor.Worker=$null;$monitor.Pending=$null;$monitor.Manual=$false;$monitor.Remote=$false;$monitor.RemoteExpired=$false;$monitor.RemoteDeadline=[long]0
                 }
             }
             if($CollectRemote){return $false}
@@ -1409,6 +1435,9 @@ if($remoteCheck){return @{Updates=$status;StarterVersion=if($status.Contains('st
             $monitor.Remote=$RemoteRequest.IsPresent
             if($RemoteRequest){
                 $monitor.RemoteNext=$clock.ElapsedMilliseconds+60000
+                $monitor.RemoteDeadline=$requestStarted+75000
+                $monitor.RemoteExpired=$false
+                & $diagnostic @{Root=$root} HomeRemoteUpdate Discovery Started
                 return $true
             }
             if($monitor.Manual){& $diagnostic @{Root=$root} HomeManualUpdate Discovery Started}
