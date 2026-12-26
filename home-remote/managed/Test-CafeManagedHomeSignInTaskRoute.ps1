@@ -381,6 +381,46 @@ $module=Import-Module (Join-Path $PSScriptRoot 'CafeManagedHomeSignInTaskRoute.p
     $quit.paused=$false
     Assert-True (Test-CafeExactLocalQuitObservation $quit 'abcdef123456' $now $false Pause) 'Offline idle agent may request pause.'
 
+    # Native disposable event and pre-signal observations: waiting is not
+    # dispatch. No worker, task, real named event or real profile is touched.
+    $now=[DateTime]::UtcNow.Ticks;$released=$now-[TimeSpan]::FromSeconds(1).Ticks
+    $old=[pscustomobject]@{version=1;packageBuild='abcdef123456';ready=$false;paused=$false;advancedBusy=$false;connection='online';pid=42;started=($now-[TimeSpan]::FromSeconds(30).Ticks);updated=$now;lastPoll=($released-10)}
+    $ready=[pscustomobject]@{version=1;packageBuild='abcdef123456';ready=$true;paused=$false;advancedBusy=$false;connection='online';pid=42;started=$old.started;updated=$now;lastPoll=($released+10)}
+    Assert-True ((Get-CafeQuitPostReleaseObservationReason $old $old 'abcdef123456' $now $released $false) -ceq 'WaitingForFreshReadyPoll') 'Unready pre-release status may wait, not signal.'
+    Assert-True ((Get-CafeQuitPostReleaseObservationReason $old $ready 'abcdef123456' $now $released $false) -ceq 'Ready') 'Fresh same-worker post-release ready poll required.'
+    $newest=$ready.PSObject.Copy();$newest.lastPoll=$released
+    Assert-True ((Get-CafeQuitPostReleaseObservationReason $old $newest 'abcdef123456' $now $released $false) -ceq 'WaitingForFreshReadyPoll') 'Same timestamp as release is not new proof.'
+    foreach($case in @(@{Field='pid';Value=43;Reason='WorkerIdentityChanged'},@{Field='started';Value=($old.started+1);Reason='WorkerIdentityChanged'},@{Field='paused';Value=$true;Reason='AgentPaused'},@{Field='advancedBusy';Value=$true;Reason='AgentBusy'},@{Field='packageBuild';Value=('0'*12);Reason='AgentBuildMismatch'},@{Field='connection';Value='unreachable';Reason='AgentNotOnline'},@{Field='lastPoll';Value=($now+1);Reason='PollTimeInvalid'},@{Field='lastPoll';Value=($old.lastPoll-1);Reason='PollRewound'},@{Field='updated';Value=($now+1);Reason='StatusFromFuture'})){
+        $bad=$ready.PSObject.Copy();$bad.($case.Field)=$case.Value
+        Assert-True ((Get-CafeQuitPostReleaseObservationReason $old $bad 'abcdef123456' $now $released $false) -ceq $case.Reason) ('Pre-signal observation accepted '+$case.Field)
+    }
+    Assert-True ((Get-CafeQuitPostReleaseObservationReason $old $ready 'abcdef123456' $now $released $true) -ceq 'CS2Running') 'CS2 remains terminal.'
+    $event=[Threading.EventWaitHandle]::new($false,[Threading.EventResetMode]::AutoReset)
+    try{
+        $q=[Collections.Generic.Queue[object]]::new();$q.Enqueue($old);$q.Enqueue($ready);$q.Enqueue($ready)
+        $result=Wait-CafeQuitPostReleaseReady $old 'abcdef123456' $released ({$q.Dequeue()}.GetNewClosure()) {$true} {}
+        Assert-True ($result.Reason -ceq 'Ready' -and $q.Count -eq 0 -and -not $event.WaitOne(0)) 'Bounded observation itself must not send.'
+        Assert-True (Send-CafeExactLocalControlSignalOnce $event) 'Single disposable native signal.'
+        Assert-True ($event.WaitOne(0) -and -not $event.WaitOne(0)) 'One signal; no replay on absent acknowledgement.'
+        $reads=@{Count=0}
+        $result=Wait-CafeQuitPostReleaseReady $old 'abcdef123456' $released ({$reads.Count++;$old}.GetNewClosure()) {$true} {}
+        Assert-True ($result.Reason -ceq 'FreshReadyPollTimeout' -and $reads.Count -eq 33 -and -not $event.WaitOne(0)) 'No fresh poll is bounded and zero signals.'
+        $q=[Collections.Generic.Queue[object]]::new();$q.Enqueue($ready);$bad=$ready.PSObject.Copy();$bad.ready=$false;$bad.advancedBusy=$true;$q.Enqueue($bad)
+        $result=Wait-CafeQuitPostReleaseReady $old 'abcdef123456' $released ({$q.Dequeue()}.GetNewClosure()) {$true} {}
+        Assert-True ($result.Reason -ceq 'AgentBusy' -and -not $event.WaitOne(0)) 'Changed state after final route gate cannot signal.'
+        $calls=@{Count=0};$result=Wait-CafeQuitPostReleaseReady $old 'abcdef123456' $released ({$ready}.GetNewClosure()) ({$calls.Count++;$calls.Count -eq 1}.GetNewClosure()) {}
+        Assert-True ($result.Reason -ceq 'PreSignalGuardChanged' -and -not $event.WaitOne(0)) 'Route/desktop/owner guard change cannot signal.'
+    }finally{$event.Dispose()}
+    # Source contract: one send site in native action, outside any loop; no
+    # event acquisition or send inside pre-signal wait. Actual production
+    # native identity and route checks remain separately exercised above.
+    $native=(Get-Command Request-CafeExactLocalHomeAgentQuit -CommandType Function).ScriptBlock.Ast
+    $sites=@($native.FindAll({param($a) $a -is [Management.Automation.Language.CommandAst] -and $a.GetCommandName() -ceq 'Send-CafeExactLocalControlSignalOnce'},$true))
+    Assert-True ($sites.Count -eq 1) 'Native action must have exactly one signal call.'
+    for($node=$sites[0].Parent;$node;$node=$node.Parent){Assert-True ($node -isnot [Management.Automation.Language.LoopStatementAst]) 'Native signal cannot be in a retry loop.'}
+    $waiting=(Get-Command Wait-CafeQuitPostReleaseReady -CommandType Function).ScriptBlock.ToString()
+    Assert-True ($waiting -notmatch 'EventWaitHandle|Send-CafeExactLocalControlSignalOnce|\.Set\(') 'Wait helper cannot access a signal.'
+
     $beforeState=[pscustomobject]@{pid=42;started=$quit.started}
     $quit.paused=$true;$quit.updated=$now
     Assert-True (Test-CafeLocalPauseResumeAcknowledgement $beforeState $quit 'abcdef123456' ($now-10) $now $false Pause) 'Fresh exact same-process pause acknowledgement.'

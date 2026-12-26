@@ -9,6 +9,30 @@ $file=Join-Path $tmp 'github-home-signin-recovery.v1'
 try{
     & $m {
         param($folder,$file)
+        # Real disposable FileShare.None contention: only acquisition waits;
+        # no command can be replayed because this helper accepts no signal.
+        $stateFile=Join-Path $folder 'github-home-update-state.v1'
+        if((Get-CafeLocalQuitUpdateStateIdentity $folder) -cne 'Absent'){throw 'Absent selection witness differs.'}
+        [IO.File]::WriteAllBytes($stateFile,[byte[]](1,2,3))
+        $witness=Get-CafeLocalQuitUpdateStateIdentity $folder
+        [IO.File]::WriteAllBytes($stateFile,[byte[]](1,2,4))
+        if($witness -ceq (Get-CafeLocalQuitUpdateStateIdentity $folder)){throw 'Changed protected selection bytes missed.'}
+        [IO.File]::Delete($stateFile)
+        $lockFile=Join-Path $folder 'quit-presignal-fixture.lock'
+        $state=@{Held=[IO.FileStream]::new($lockFile,'CreateNew','ReadWrite','None');Attempts=0}
+        $open={ $state.Attempts++;try{[IO.FileStream]::new($lockFile,'Open','ReadWrite','None')}catch [IO.IOException]{return} }.GetNewClosure()
+        try{
+            $acquired=Wait-CafeLocalQuitActivityFence $open {$true} ({$state.Held.Dispose()}.GetNewClosure())
+            if(-not $acquired -or $state.Attempts -ne 2){throw 'Bounded acquisition did not wait for real exclusive lease release.'}
+            $acquired.Dispose()
+            $state.Attempts=0;$g=@{Count=0}
+            $acquired=Wait-CafeLocalQuitActivityFence $open ({$g.Count++;$g.Count -eq 1}.GetNewClosure()) {}
+            if($acquired -or $state.Attempts -ne 1){throw 'Changed pre-signal guard admitted lease.'}
+            $probe=[IO.FileStream]::new($lockFile,'Open','ReadWrite','None');$probe.Dispose()
+            $state.Attempts=0;$state.Held=[IO.FileStream]::new($lockFile,'Open','ReadWrite','None')
+            $acquired=Wait-CafeLocalQuitActivityFence $open {$true} {}
+            if($acquired -or $state.Attempts -ne 21){throw 'Busy acquisition is not attempt bounded.'}
+        }finally{if($state.Held){$state.Held.Dispose()};[IO.File]::Delete($lockFile)}
         $context=@{Root=$folder;File=$file;Entropy=$script:Utf8.GetBytes('CafeGitHubHomeSignIn-v1|'+$folder)}
         $policy=@{Owner='S-1-5-21-111-222-333-1001';Version='2026.12.22.2';Controller=('1'*64);Legacy=('2'*64)}
         # A predecessor is accepted only from the exact authenticated
