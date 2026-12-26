@@ -11,6 +11,8 @@ This file gives Codex and maintainers the operational context needed to work saf
 
 Start with [architecture and maintenance](docs/CAFE-MAINTENANCE.md) for ownership, operations, tests and the proposed Control Center. The sections below retain implementation detail and historical checkpoints.
 
+**Queued TODO - Faster Cafe startup and verification in C# (owner request, plan only):** after measuring the actual critical path, move suitable deterministic startup/verification work into precompiled, independently verified native C# using the existing managed entry/host boundary. Keep all mandatory proof, held-file, revision, pairing, rollback and permission gates before executing a candidate; no trust-cache bypass or stale data. Preserve Portable/Core/Home/Web Runner separation and Windows PowerShell fallback. See the phased [C# startup and verification migration TODO](docs/CSHARP-MIGRATION.md#queued-todo-faster-startup-and-verification-in-c). No implementation, release or installation is included in this note.
+
 | If changing... | Start here |
 | --- | --- |
 | Portable launcher, profiles, graphics, credentials or startup | [Feature map](#feature-map), [profile persistence](#local-persistence-and-backend-sync), [FACEIT assistance](#home-pc-faceit-login-assistance), [startup](#cafe-window-startup-and-deferred-profile-refresh). |
