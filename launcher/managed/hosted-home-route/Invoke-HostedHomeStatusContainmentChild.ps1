@@ -108,6 +108,21 @@ try{
             if($nestedRows -cnotcontains 'PASS: inert nested native process tree exits on normal completion and exact wrapper termination.'){throw 'Nested diagnostic receipt missing.'}
             Write-Output 'FAIL: inert nested job diagnostic passed.'
         }catch{Write-Output 'FAIL: inert nested job diagnostic unavailable.'}
+        try{
+            $heldRows=@(& $nested -FixtureExe $exe -HeldStatusOnly)
+            if($heldRows -cnotcontains 'PASS: exact held owner-only inert status job diagnostic.'){throw 'Held job diagnostic receipt missing.'}
+            Write-Output 'FAIL: inert held owner-only job diagnostic passed.'
+        }catch{Write-Output 'FAIL: inert held owner-only job diagnostic unavailable.'}
+        # One alternate inert-only input-handle experiment. The native
+        # production code never recognizes this compiled-out fixture switch.
+        # Regardless of outcome the original cold status remains failed.
+        $env:CAFE_FIXTURE_CLOSE_STATUS_STDIN='1'
+        try{
+            $alternate=@(& $fixture -FixtureExe $exe -FixtureSha256 $FixtureSha256)
+            if($alternate -cnotcontains 'PASS: inert native status pipe, child stderr refusal and exact closed positive/negative receipt grammar.'){throw 'Closed input diagnostic missing.'}
+            Write-Output 'FAIL: inert closed input diagnostic passed.'
+        }catch{Write-Output 'FAIL: inert closed input diagnostic unavailable.'}
+        finally{Remove-Item Env:CAFE_FIXTURE_CLOSE_STATUS_STDIN -ErrorAction SilentlyContinue}
 
     }
     $reason=switch -Exact ($_.Exception.Message){

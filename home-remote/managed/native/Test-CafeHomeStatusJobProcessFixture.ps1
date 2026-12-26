@@ -1,8 +1,8 @@
 #Requires -Version 5.1
 param(
     [Parameter(Mandatory)][string]$FixtureExe,
-    [ValidateSet('Supervisor','Tree','Branch','Leaf')][string]$Mode='Supervisor',
-    [ValidateSet('Normal','Killed','NestedNormal','NestedKilled')][string]$ExitMode='Normal',[switch]$NestedOnly
+    [ValidateSet('Supervisor','Tree','Branch','Leaf','HeldStatus')][string]$Mode='Supervisor',
+    [ValidateSet('Normal','Killed','NestedNormal','NestedKilled')][string]$ExitMode='Normal',[switch]$NestedOnly,[switch]$HeldStatusOnly
 )
 $ErrorActionPreference='Stop';Set-StrictMode -Version Latest
 # Test-only descendant chain. The native installed controller cannot invoke
@@ -12,7 +12,8 @@ if([IO.Path]::GetFileName($FixtureExe) -cne 'CafeManagedUpdateHost.Fixture.exe' 
 }
 function Start-Child([string]$Operation){
     $engine=Join-Path ([Environment]::SystemDirectory) 'WindowsPowerShell\v1.0\powershell.exe'
-    $argument='-NoProfile -NonInteractive -ExecutionPolicy Bypass -File "'+$PSCommandPath+'" -FixtureExe "'+$FixtureExe+'" -Mode '+$Operation+' -ExitMode '+$ExitMode
+    $policy=if($Operation -ceq 'HeldStatus'){''}else{' -ExecutionPolicy Bypass'}
+    $argument='-NoProfile -NonInteractive'+$policy+' -File "'+$PSCommandPath+'" -FixtureExe "'+$FixtureExe+'" -Mode '+$Operation+' -ExitMode '+$ExitMode
     $info=[Diagnostics.ProcessStartInfo]::new($engine,$argument)
     $info.UseShellExecute=$false;$info.CreateNoWindow=$true;$info.RedirectStandardOutput=$true;$info.RedirectStandardError=$true
     return [Diagnostics.Process]::Start($info)
@@ -30,6 +31,45 @@ function Exact-Child([string]$Value){
     $p=[Diagnostics.Process]::GetProcessById($id)
     if($p.ProcessName -ine 'powershell' -or $p.StartTime.ToUniversalTime().Ticks -ne $time){$p.Dispose();throw 'Test-created process identity changed.'}
     return $p
+}
+if($Mode -ceq 'HeldStatus'){
+    # Isolate the same C# job/read method, exact held fixture resources,
+    # owner-only ACL and environment without running the installed controller.
+    $clock=[Diagnostics.Stopwatch]::StartNew();$hostAssembly=[Reflection.Assembly]::Load([IO.File]::ReadAllBytes($FixtureExe))
+    $class=$hostAssembly.GetType('CafeLauncher.HomeController.HomeStatusProcessTree',$true)
+    if(-not $class.GetMethod('TryEnter',[Reflection.BindingFlags]'NonPublic,Static').Invoke($null,@())){throw 'Held diagnostic job admission unavailable.'}
+    $stage=$null;$resources=[Collections.Generic.List[IO.FileStream]]::new();$files=[Collections.Generic.List[string]]::new();$child=$null
+    try{
+        $local=[Environment]::GetFolderPath([Environment+SpecialFolder]::LocalApplicationData)
+        $stage=Join-Path $local ('.cafe-home-controller-diagnostic-'+[guid]::NewGuid().ToString('N'))
+        $owner=[Security.Principal.WindowsIdentity]::GetCurrent()
+        try{$acl=[Security.AccessControl.DirectorySecurity]::new();$acl.SetAccessRuleProtection($true,$false);$acl.AddAccessRule([Security.AccessControl.FileSystemAccessRule]::new($owner.User,'FullControl','ContainerInherit,ObjectInherit','None','Allow'));$null=[IO.Directory]::CreateDirectory($stage,$acl)}finally{$owner.Dispose()}
+        foreach($name in 'Invoke-CafeManagedHomeController.ps1','CafeHomeControllerFixture.psm1'){
+            $file=Join-Path $stage $name;$stream=$hostAssembly.GetManifestResourceStream('CafeHomeController.'+$name)
+            try{$memory=[IO.MemoryStream]::new();$stream.CopyTo($memory);$data=$memory.ToArray()}finally{$stream.Dispose();if($memory){$memory.Dispose()}}
+            $write=[IO.FileStream]::new($file,'CreateNew','Write','None');$files.Add($file)
+            try{$write.Write($data,0,$data.Length)}finally{$write.Dispose()}
+            $resources.Add([IO.FileStream]::new($file,'Open','Read','Read'))
+        }
+        $system=[Environment]::SystemDirectory;$ps=Join-Path $system 'WindowsPowerShell\v1.0\powershell.exe'
+        $info=[Diagnostics.ProcessStartInfo]::new($ps,('-NoLogo -NoProfile -NonInteractive -STA -File "'+(Join-Path $stage 'Invoke-CafeManagedHomeController.ps1')+'" -Operation HomeStatus'))
+        $info.UseShellExecute=$false;$info.CreateNoWindow=$true;$info.RedirectStandardOutput=$true;$info.RedirectStandardError=$true;$info.WorkingDirectory=$stage
+        foreach($key in @($info.EnvironmentVariables.Keys)){if($key.StartsWith('CAFE_',[StringComparison]::OrdinalIgnoreCase)){$info.EnvironmentVariables.Remove($key)}}
+        $info.EnvironmentVariables['LOCALAPPDATA']=$local;$info.EnvironmentVariables['PSModulePath']=Join-Path (Split-Path $ps -Parent) 'Modules';$info.EnvironmentVariables['PATH']=$system+';'+(Split-Path $ps -Parent)
+        $child=[Diagnostics.Process]::Start($info)
+        $reader=$hostAssembly.GetType('CafeLauncher.HomeController.Program',$true).GetMethod('ReadStatusChild',[Reflection.BindingFlags]'NonPublic,Static')
+        if($reader.Invoke($null,@($child,$clock)) -ne 0){throw 'Held native diagnostic did not pass.'}
+        [Console]::Out.WriteLine('HeldStatusDiagnosticReady');[Console]::Out.Flush()
+    }finally{if($child){$child.Dispose()};foreach($h in $resources){$h.Dispose()};foreach($f in $files){[IO.File]::Delete($f)};if($stage){[IO.Directory]::Delete($stage,$false)}}
+    exit 0
+}
+if($HeldStatusOnly){
+    $probe=Start-Child 'HeldStatus'
+    try{
+        $receipt=Read-Line $probe;$ready=Read-Line $probe
+        if(-not $probe.WaitForExit(12000) -or $probe.ExitCode -ne 0 -or $receipt -cne '{"schema":1,"status":"HomeStatusUnavailable"}' -or $ready -cne 'HeldStatusDiagnosticReady' -or $probe.StandardError.ReadToEnd()){throw 'Held status diagnostic failed.'}
+    }finally{if(-not $probe.HasExited){$probe.Kill();$null=$probe.WaitForExit(1000)};$probe.Dispose()}
+    'PASS: exact held owner-only inert status job diagnostic.';exit 0
 }
 if($Mode -ceq 'Leaf'){
     [Threading.Thread]::Sleep(30000)

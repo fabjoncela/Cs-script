@@ -323,6 +323,11 @@ namespace CafeLauncher.HomeController {
                 start.UseShellExecute = false;
                 start.CreateNoWindow = true;
                 if (operation == "HomeStatus") { start.RedirectStandardOutput = true; start.RedirectStandardError = true; }
+#if CAFE_FIXTURE
+                // Alternate inert-only diagnostic, never a production switch.
+                bool closeFixtureStatusInput = operation == "HomeStatus" && Environment.GetEnvironmentVariable("CAFE_FIXTURE_CLOSE_STATUS_STDIN") == "1";
+                if (closeFixtureStatusInput) start.RedirectStandardInput = true;
+#endif
                 start.WorkingDirectory = stage;
                 StringDictionary environment = start.EnvironmentVariables;
                 var remove = new List<string>();
@@ -346,6 +351,9 @@ namespace CafeLauncher.HomeController {
                 if (operation == "HomeStatus" && bootClock.ElapsedMilliseconds >= StatusDeadlineMs) return 75;
                 using (Process child = Process.Start(start)) {
                     if (child == null) return 70;
+#if CAFE_FIXTURE
+                    if (closeFixtureStatusInput) child.StandardInput.Close();
+#endif
                     if (operation == "HomeStatus") return ReadStatusChild(child, bootClock);
                     child.WaitForExit();
                     return child.ExitCode;
