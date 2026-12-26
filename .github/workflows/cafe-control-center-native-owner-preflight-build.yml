@@ -27,7 +27,9 @@ jobs:
           persist-credentials: false
       - name: Compile read-only owner preflight and refuse missing proof
         shell: powershell
-        run: ./launcher/control-center/native/Test-NativeOwnerPreflightSource.ps1
+        run: |
+          ./launcher/control-center/native/Test-NativeOwnerPreflightSource.ps1
+          ./launcher/control-center/native/Test-NativeOwner263Source.ps1
   candidate:
     # Build-only read-only preflight, not the actual owner consent or production producer.
     if: github.repository == 'fabjoncela/Cs-script' && github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && github.sha == inputs.approved_source_sha && inputs.confirmation == 'BUILD-OWNER-PREFLIGHT-NO-PUBLISH'
