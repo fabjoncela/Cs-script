@@ -124,7 +124,12 @@ namespace CafeLauncher.HomeController {
             using (identity) {
                 // Only this dedicated read-only wrapper enters an unnamed
                 // job before any child can exist. Other routes are unchanged.
-                if (operation == "HomeStatus" && !HomeStatusProcessTree.TryEnter()) return 75;
+                if (operation == "HomeStatus" && !HomeStatusProcessTree.TryEnter()) {
+#if CAFE_FIXTURE
+                    Console.Error.WriteLine("CAFE_FIXTURE_STATUS_JobAdmission");
+#endif
+                    return 75;
+                }
                 long preflightMs = bootClock.ElapsedMilliseconds;
                 Dictionary<string, byte[]> files;
                 try { files = ReadResources(); }
@@ -154,24 +159,49 @@ namespace CafeLauncher.HomeController {
                     int remaining = 513 - output.Length;
                     var read = child.StandardOutput.ReadAsync(buffer, 0, remaining);
                     int delay = StatusDeadlineMs - (int)clock.ElapsedMilliseconds;
-                    if (delay <= 0 || !read.Wait(delay)) return 75;
+                    if (delay <= 0 || !read.Wait(delay)) {
+#if CAFE_FIXTURE
+                        Console.Error.WriteLine("CAFE_FIXTURE_STATUS_ReadDeadline " + (output.Length == 0 ? "NoBytes" : "SomeBytes") + " " + (child.HasExited ? "Exited" : "Running"));
+#endif
+                        return 75;
+                    }
                     int count = read.Result;
                     if (count == 0) break;
                     output.Append(buffer, 0, count);
                 }
                 int left = StatusDeadlineMs - (int)clock.ElapsedMilliseconds;
-                if (left <= 0 || !child.WaitForExit(left) || child.ExitCode != 0) return 75;
+                if (left <= 0 || !child.WaitForExit(left) || child.ExitCode != 0) {
+#if CAFE_FIXTURE
+                    Console.Error.WriteLine(child.HasExited && child.ExitCode != 0 ? "CAFE_FIXTURE_STATUS_ChildExit" : "CAFE_FIXTURE_STATUS_ExitDeadline");
+#endif
+                    return 75;
+                }
                 left = StatusDeadlineMs - (int)clock.ElapsedMilliseconds;
-                if (left <= 0 || !errorRead.Wait(left) || errorRead.Result != 0) return 75;
+                if (left <= 0 || !errorRead.Wait(left) || errorRead.Result != 0) {
+#if CAFE_FIXTURE
+                    Console.Error.WriteLine("CAFE_FIXTURE_STATUS_ChildStderrOrDeadline");
+#endif
+                    return 75;
+                }
                 string receipt = output.ToString();
                 if (receipt.EndsWith("\r\n", StringComparison.Ordinal)) receipt = receipt.Substring(0, receipt.Length - 2);
                 else if (receipt.EndsWith("\n", StringComparison.Ordinal)) receipt = receipt.Substring(0, receipt.Length - 1);
-                if (!IsStatusReceipt(receipt)) return 75;
+                if (!IsStatusReceipt(receipt)) {
+#if CAFE_FIXTURE
+                    Console.Error.WriteLine("CAFE_FIXTURE_STATUS_ReceiptInvalid");
+#endif
+                    return 75;
+                }
                 // This path is useful only to a capturing local caller. No
                 // on-disk result or dashboard command is created.
                 Console.Out.WriteLine(receipt);
                 return 0;
-            } catch { return 75; }
+            } catch {
+#if CAFE_FIXTURE
+                Console.Error.WriteLine("CAFE_FIXTURE_STATUS_CaptureException");
+#endif
+                return 75;
+            }
             finally {
                 // A timed-out read-only child is this exact newly spawned
                 // process, never the independently running Home Agent.
@@ -293,6 +323,11 @@ namespace CafeLauncher.HomeController {
                 start.UseShellExecute = false;
                 start.CreateNoWindow = true;
                 if (operation == "HomeStatus") { start.RedirectStandardOutput = true; start.RedirectStandardError = true; }
+#if CAFE_FIXTURE
+                // Alternate inert-only diagnostic, never a production switch.
+                bool closeFixtureStatusInput = operation == "HomeStatus" && Environment.GetEnvironmentVariable("CAFE_FIXTURE_CLOSE_STATUS_STDIN") == "1";
+                if (closeFixtureStatusInput) start.RedirectStandardInput = true;
+#endif
                 start.WorkingDirectory = stage;
                 StringDictionary environment = start.EnvironmentVariables;
                 var remove = new List<string>();
@@ -316,11 +351,19 @@ namespace CafeLauncher.HomeController {
                 if (operation == "HomeStatus" && bootClock.ElapsedMilliseconds >= StatusDeadlineMs) return 75;
                 using (Process child = Process.Start(start)) {
                     if (child == null) return 70;
+#if CAFE_FIXTURE
+                    if (closeFixtureStatusInput) child.StandardInput.Close();
+#endif
                     if (operation == "HomeStatus") return ReadStatusChild(child, bootClock);
                     child.WaitForExit();
                     return child.ExitCode;
                 }
-            } catch { return 70; }
+            } catch {
+#if CAFE_FIXTURE
+                if (operation == "HomeStatus") Console.Error.WriteLine("CAFE_FIXTURE_STATUS_StageException");
+#endif
+                return 70;
+            }
             finally {
                 foreach (FileStream handle in handles) handle.Dispose();
                 foreach (string file in ownedFiles) {
