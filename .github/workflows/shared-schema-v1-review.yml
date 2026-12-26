@@ -12,6 +12,8 @@ on:
       - 'tools/shared_draft_vectors.py'
       - 'tools/browser_strict_shared_draft_review.mjs'
       - 'tools/test_browser_strict_shared_draft_review.mjs'
+      - 'tools/browser_edit_profile_draft_review.mjs'
+      - 'tools/test_browser_edit_profile_draft_review.mjs'
       - '.github/workflows/shared-schema-v1-review.yml'
   workflow_dispatch:
 
@@ -39,3 +41,4 @@ jobs:
       - run: python tools/test_shared_schema_v1_review.py --backend-checkout backend
       - run: python tools/test_strict_shared_draft_review.py --backend-checkout backend
       - run: python -B tools/shared_draft_vectors.py --backend-checkout backend | node tools/test_browser_strict_shared_draft_review.mjs
+      - run: python -B tools/shared_draft_vectors.py --backend-checkout backend | node tools/test_browser_edit_profile_draft_review.mjs
