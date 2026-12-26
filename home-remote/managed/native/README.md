@@ -65,3 +65,15 @@ release job still requires `UnsignedReleaseCandidate` and does not enable
 the review switch. The executable keeps the normal installed path and
 owner requirements and the controller keeps the runtime proof and launch
 gates. This local build mode does not confer attestation or enrollment.
+
+The separate `cafe-home-desktop-staging-fixture.yml` PR-only workflow compiles
+only the four inert fixture bundles in sealed disposable scratch and runs
+those exact digests under an independently verified ordinary loaded Windows
+profile. Each worker setting 1, 2, 4, and 8 must produce exit 23 with an
+exact bounded stage timing after all 40 file write-sharing checks. It also
+requires unique embedded-resource tamper refusal (exit 66, no stage/child
+boundary), exact helper collision ownership preserving the foreign sentinel,
+and the actual native RunVerified exception cleanup without child launch.
+The held-file and cleanup assertions are not bypassed to collect timing.
+This is a disposable inert staging test, not an enrolled Home Explorer A/B,
+not an attestation, and not permission to publish or deploy the review mode.
