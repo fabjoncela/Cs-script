@@ -4,6 +4,101 @@ $ErrorActionPreference='Stop'
 $script:Legacy=Import-Module (Join-Path $PSScriptRoot '../start-broker-review/CafeHomeStartBrokerEnrollment.psm1') -PassThru -DisableNameChecking
 $script:Core=Import-Module (Join-Path $PSScriptRoot 'CafeManagedCore.psm1') -PassThru -DisableNameChecking
 
+# Managed enrollment transport trace only. Historical legacy module bytes
+# remain fixed authority for old Settings proof; reuse its exact HTTPS
+# request policy, bearer grammar, and response-header validator unchanged.
+$script:EnrollmentTransportBudget=4500
+$script:EnrollmentTransportMaxReply=512
+
+function Wait-CafeManagedStarterEnrollmentIO([IAsyncResult]$Pending,[Diagnostics.Stopwatch]$Timer,[hashtable]$Trace) {
+    $remaining=$script:EnrollmentTransportBudget-$Timer.ElapsedMilliseconds
+    if($remaining -le 0 -or -not $Pending.AsyncWaitHandle.WaitOne([int]$remaining)){
+        if($null -ne $Trace){$Trace.HttpClass='Timeout'}
+        throw 'Home Starter transport timed out.'
+    }
+}
+function Get-CafeStarterDiagnosticHttpClass([int]$Status){
+    switch($Status){
+        200{return 'Http200'}
+        401{return 'Http401'}
+        403{return 'Http403'}
+        409{return 'Http409'}
+    }
+    if($Status -ge 300 -and $Status -lt 400){return 'Http3xx'}
+    if($Status -ge 400 -and $Status -lt 500){return 'Http4xx'}
+    if($Status -ge 500 -and $Status -lt 600){return 'Http5xx'}
+    return 'HttpOther'
+}
+function Send-CafeManagedStarterEnrollmentExchange($Exchange,[Security.SecureString]$Credential,[hashtable]$Trace){
+    # Caller-owned optional diagnostics contain only fixed codes. Never copy
+    # request/response text, headers, credentials, paths or exception messages.
+    if($null -ne $Trace){$Trace.Transport='RequestSetup';$Trace.HttpClass='NotObserved'}
+    $request=& $script:Legacy {param($endpoint,$length) New-CafeStarterControlRequest $endpoint $length} $Exchange.Endpoint $Exchange.Body.Length
+    $timer=[Diagnostics.Stopwatch]::StartNew()
+    $reply=$null;$writer=$null;$reader=$null
+    $buffer=[byte[]]::new($script:EnrollmentTransportMaxReply+1)
+    try{
+        # Reuse exact historical credential grammar without modifying or
+        # repinning its protected Settings proof source.
+        $setBearer={
+            param($literal)
+            $request.Headers['Authorization']='Bearer '+[Runtime.InteropServices.Marshal]::PtrToStringBSTR($literal)
+        }.GetNewClosure()
+        & $script:Legacy {param($credential,$use) Use-CafeStarterControlBearer $credential $use} $Credential $setBearer
+        if($null -ne $Trace){$Trace.Transport='RequestStream'}
+        $pending=$request.BeginGetRequestStream($null,$null)
+        Wait-CafeManagedStarterEnrollmentIO $pending $timer $Trace
+        $writer=$request.EndGetRequestStream($pending)
+        if($null -ne $Trace){$Trace.Transport='RequestWrite'}
+        $pending=$writer.BeginWrite($Exchange.Body,0,$Exchange.Body.Length,$null,$null)
+        Wait-CafeManagedStarterEnrollmentIO $pending $timer $Trace
+        $writer.EndWrite($pending)
+        $writer.Dispose();$writer=$null
+        if($null -ne $Trace){$Trace.Transport='ResponseWait'}
+        $pending=$request.BeginGetResponse($null,$null)
+        Wait-CafeManagedStarterEnrollmentIO $pending $timer $Trace
+        $reply=[Net.HttpWebResponse]$request.EndGetResponse($pending)
+        if($null -ne $Trace){
+            $Trace.Transport='ResponseHeaders'
+            $Trace.HttpClass=Get-CafeStarterDiagnosticHttpClass ([int]$reply.StatusCode)
+        }
+        if(-not (& $script:Legacy {param($headers,$endpoint) Test-CafeStarterControlHeaders $headers $endpoint} $reply $Exchange.Endpoint)){throw 'Unexpected Home Starter response.'}
+        if($null -ne $Trace){$Trace.Transport='ResponseRead'}
+        $reader=$reply.GetResponseStream()
+        $used=0
+        while($used -lt $buffer.Length){
+            $pending=$reader.BeginRead($buffer,$used,$buffer.Length-$used,$null,$null)
+            Wait-CafeManagedStarterEnrollmentIO $pending $timer $Trace
+            $count=$reader.EndRead($pending)
+            if($count -eq 0){break}
+            $used+=$count
+        }
+        if($used -lt 1 -or $used -gt $script:EnrollmentTransportMaxReply -or $timer.ElapsedMilliseconds -ge $script:EnrollmentTransportBudget -or
+           ($reply.ContentLength -ge 0 -and $reply.ContentLength -ne $used)){throw 'Invalid Home Starter response length.'}
+        $bytes=[byte[]]::new($used)
+        [Array]::Copy($buffer,$bytes,$used)
+        if($null -ne $Trace){$Trace.Transport='ResponseComplete'}
+        return ,$bytes
+    }catch{
+        for($e=$_.Exception;$e;$e=$e.InnerException){
+            if($e -is [Net.WebException]){
+                if($null -ne $Trace -and $e.Response -is [Net.HttpWebResponse]){
+                    $Trace.HttpClass=Get-CafeStarterDiagnosticHttpClass ([int]$e.Response.StatusCode)
+                }elseif($null -ne $Trace -and $e.Status -eq [Net.WebExceptionStatus]::Timeout){
+                    $Trace.HttpClass='Timeout'
+                }
+                if($e.Response){try{$e.Response.Dispose()}catch{};break}
+            }
+        }
+        throw 'Home Starter transport unavailable.'
+    }finally{
+        try{$request.Abort()}catch{}
+        if($writer){try{$writer.Dispose()}catch{}}
+        if($reader){try{$reader.Dispose()}catch{}}
+        if($reply){try{$reply.Dispose()}catch{}}
+        [Array]::Clear($buffer,0,$buffer.Length)
+    }
+}
 function Invoke-CafeManagedStarterServeExchange([string]$Origin,[string]$Owner,[Security.SecureString]$Pairing,
     [scriptblock]$FreshPair,[scriptblock]$Send,[switch]$RetireUnclaimed,[hashtable]$Trace){
     if($null -eq $Trace){$Trace=@{}}
@@ -66,7 +161,7 @@ function Request-CafeManagedStarterEnrollmentByServe($Authority,[Security.Secure
     if($null -ne $Trace){$Trace.Phase='OwnerGate';$Trace.Reason='OwnerUnavailable';$Trace.Transport='NotStarted';$Trace.HttpClass='NotObserved'}
     $legacy=$script:Legacy
     if(-not (& $legacy {param($o) Test-CafeStarterControlLocalOwner $o} $Authority.Owner)){return}
-    $send=& $legacy {Get-Command Send-CafeStarterControlExchange}
+    $send=Get-Command Send-CafeManagedStarterEnrollmentExchange -CommandType Function
     return Invoke-CafeManagedStarterServeExchange $Authority.Origin $Authority.Owner $Pairing $FreshPair $send -RetireUnclaimed:$RetireUnclaimed -Trace $Trace
 }
 

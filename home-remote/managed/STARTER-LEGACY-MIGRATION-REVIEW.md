@@ -181,6 +181,9 @@ owner consent. A previously prepared dormant seed remains protected; an
 uncertain server registration requires owner-only read-only classification
 and a separately approved recovery, never automatic deletion or replay.
 
+The managed enrollment transport preserves the historical legacy module
+byte-for-byte, and reuses its original request, bearer and header checks.
+
 These diagnostics are source-only until a new independently verified controller
 is intentionally installed. No claim is made about the exact historical
 HTTP result of a prior trial whose native transport did not emit a reason.

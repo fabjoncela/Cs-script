@@ -42,30 +42,29 @@ try{
     }
     # Diagnostics are optional, private fixed-code metadata only; neither
     # the request/response token nor an arbitrary exception may escape.
-    $legacy=Import-Module (Join-Path $PSScriptRoot '../start-broker-review/CafeHomeStartBrokerEnrollment.psm1') -PassThru -DisableNameChecking
     foreach($pair in @(@(200,'Http200'),@(302,'Http3xx'),@(401,'Http401'),@(403,'Http403'),@(409,'Http409'),@(418,'Http4xx'),@(503,'Http5xx'),@(0,'HttpOther'))){
-        if((& $legacy {param($code) Get-CafeStarterDiagnosticHttpClass $code} $pair[0]) -cne $pair[1]){throw 'HTTP diagnostic class not bounded.'}
+        if((& $m {param($code) Get-CafeStarterDiagnosticHttpClass $code} $pair[0]) -cne $pair[1]){throw 'HTTP diagnostic class not bounded.'}
     }
-    # Exercise the actual legacy Wait-CafeStarterControlIO deadline branch,
+    # Exercise the actual managed Wait-CafeManagedStarterEnrollmentIO deadline branch,
     # not just a fake sender that reports Timeout. This disposable module
     # instance changes only its fixture-local budget; no network is opened.
-    $expired=& $legacy {
-        $before=$script:Budget;$trace=@{HttpClass='NotObserved'};$threw=$false
+    $expired=& $m {
+        $before=$script:EnrollmentTransportBudget;$trace=@{HttpClass='NotObserved'};$threw=$false
         try{
-            $script:Budget=0
-            try{Wait-CafeStarterControlIO $null ([Diagnostics.Stopwatch]::StartNew()) $trace}catch{$threw=$true}
+            $script:EnrollmentTransportBudget=0
+            try{Wait-CafeManagedStarterEnrollmentIO $null ([Diagnostics.Stopwatch]::StartNew()) $trace}catch{$threw=$true}
             return ($threw -and $trace.HttpClass -ceq 'Timeout')
-        }finally{$script:Budget=$before}
+        }finally{$script:EnrollmentTransportBudget=$before}
     }
     if($expired -isnot [bool] -or -not $expired){throw 'Actual expired I/O deadline did not report Timeout.'}
-    $pendingTimeout=& $legacy {
-        $before=$script:Budget;$trace=@{HttpClass='NotObserved'};$threw=$false
+    $pendingTimeout=& $m {
+        $before=$script:EnrollmentTransportBudget;$trace=@{HttpClass='NotObserved'};$threw=$false
         $pending=[Threading.Tasks.TaskCompletionSource[object]]::new()
         try{
-            $script:Budget=5
-            try{Wait-CafeStarterControlIO $pending.Task ([Diagnostics.Stopwatch]::StartNew()) $trace}catch{$threw=$true}
+            $script:EnrollmentTransportBudget=5
+            try{Wait-CafeManagedStarterEnrollmentIO $pending.Task ([Diagnostics.Stopwatch]::StartNew()) $trace}catch{$threw=$true}
             return ($threw -and $trace.HttpClass -ceq 'Timeout')
-        }finally{$script:Budget=$before;$null=$pending.TrySetCanceled()}
+        }finally{$script:EnrollmentTransportBudget=$before;$null=$pending.TrySetCanceled()}
     }
     if($pendingTimeout -isnot [bool] -or -not $pendingTimeout){throw 'Actual pending I/O deadline did not report Timeout.'}
     foreach($case in @('ChallengeForbidden','WrongProof','CommitConflict','LostCommit','Allowed')){
