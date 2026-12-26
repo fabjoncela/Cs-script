@@ -4,6 +4,10 @@ on:
     paths:
       - '.github/workflows/cafe-home-native-route-prequal.yml'
       - 'launcher/managed/hosted-home-route/**'
+      - 'home-remote/managed/native/**'
+      - 'launcher/control-center/CafeControlCenterHomeProofStatus.ps1'
+      - 'launcher/control-center/CafeControlCenterHomeStatusTransportReview.ps1'
+      - 'launcher/control-center/CafeControlCenterHomeStatusConsumerReview.ps1'
   workflow_dispatch:
 permissions:
   contents: read
@@ -36,3 +40,21 @@ jobs:
         run: |
           $ErrorActionPreference='Stop'
           & ./launcher/managed/hosted-home-route/Test-HostedHomeRoute.ps1
+
+
+  native-status-containment:
+    # Existing hosted disposable route workflow, no publish or deployment.
+    if: github.repository == 'fabjoncela/Cs-script' && ((github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository) || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'))
+    runs-on: windows-2025
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Native closed status and descendant containment under disposable standard user
+        env:
+          CAFE_HOSTED_STATUS_FIXTURE: DISPOSABLE-CONTAINMENT-ONLY
+        shell: powershell
+        run: |
+          $ErrorActionPreference='Stop'
+          & ./launcher/managed/hosted-home-route/Test-HostedHomeStatusContainment.ps1
