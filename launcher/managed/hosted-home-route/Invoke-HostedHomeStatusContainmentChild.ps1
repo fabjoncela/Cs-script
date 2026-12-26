@@ -102,6 +102,12 @@ try{
                 if([IO.Directory]::Exists($diagnosticDir)){[IO.Directory]::Delete($diagnosticDir,$false)}
             }
         }
+        try{
+            $nested=Join-Path $PSScriptRoot 'source\home-remote\managed\native\Test-CafeHomeStatusJobProcessFixture.ps1'
+            $nestedRows=@(& $nested -FixtureExe $exe -NestedOnly)
+            if($nestedRows -cnotcontains 'PASS: inert nested native process tree exits on normal completion and exact wrapper termination.'){throw 'Nested diagnostic receipt missing.'}
+            Write-Output 'FAIL: inert nested job diagnostic passed.'
+        }catch{Write-Output 'FAIL: inert nested job diagnostic unavailable.'}
 
     }
     $reason=switch -Exact ($_.Exception.Message){

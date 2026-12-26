@@ -2,7 +2,7 @@
 param(
     [Parameter(Mandatory)][string]$FixtureExe,
     [ValidateSet('Supervisor','Tree','Branch','Leaf')][string]$Mode='Supervisor',
-    [ValidateSet('Normal','Killed')][string]$ExitMode='Normal'
+    [ValidateSet('Normal','Killed','NestedNormal','NestedKilled')][string]$ExitMode='Normal',[switch]$NestedOnly
 )
 $ErrorActionPreference='Stop';Set-StrictMode -Version Latest
 # Test-only descendant chain. The native installed controller cannot invoke
@@ -36,6 +36,13 @@ if($Mode -ceq 'Leaf'){
     exit 0
 }
 if($Mode -ceq 'Branch'){
+    if($ExitMode -cin @('NestedNormal','NestedKilled')){
+        # The branch already inherits the outer job. Enter a second unnamed
+        # contained job before creating its own test-only grandchild.
+        $innerAssembly=[Reflection.Assembly]::Load([IO.File]::ReadAllBytes($FixtureExe))
+        $inner=$innerAssembly.GetType('CafeLauncher.HomeController.HomeStatusProcessTree',$true).GetMethod('TryEnter',[Reflection.BindingFlags]'NonPublic,Static')
+        if(-not $inner.Invoke($null,@())){throw 'Nested process-tree admission unavailable; no inner child started.'}
+    }
     $leaf=Start-Child 'Leaf'
     try{
         [Console]::Out.WriteLine((Identity $leaf));[Console]::Out.Flush()
@@ -51,11 +58,11 @@ if($Mode -ceq 'Tree'){
     try{
         $leafIdentity=Read-Line $branch
         [Console]::Out.WriteLine((Identity $branch)+','+$leafIdentity);[Console]::Out.Flush()
-        if($ExitMode -ceq 'Normal'){[Threading.Thread]::Sleep(3000)}else{[Threading.Thread]::Sleep(30000)}
+        if($ExitMode -cin @('Normal','NestedNormal')){[Threading.Thread]::Sleep(3000)}else{[Threading.Thread]::Sleep(30000)}
     }finally{$branch.Dispose()}
     exit 0
 }
-foreach($case in @('Normal','Killed')){
+foreach($case in $(if($NestedOnly){@('NestedNormal','NestedKilled')}else{@('Normal','Killed')})){
     $ExitMode=$case
     $root=$null;$branch=$null;$leaf=$null
     try{
@@ -64,9 +71,9 @@ foreach($case in @('Normal','Killed')){
         if($parts.Count -ne 2){throw 'Expected exact branch and grandchild test identities.'}
         $branch=Exact-Child $parts[0];$leaf=Exact-Child $parts[1]
         if($root.HasExited -or $branch.HasExited -or $leaf.HasExited){throw 'Inert process tree not alive before exit.'}
-        if($case -ceq 'Killed'){$root.Kill()}
+        if($case -cin @('Killed','NestedKilled')){$root.Kill()}
         if(-not $root.WaitForExit(5000)){throw 'Test root did not exit.'}
-        if($case -ceq 'Normal' -and $root.ExitCode -ne 0){throw 'Normal wrapper exit code changed.'}
+        if($case -cin @('Normal','NestedNormal') -and $root.ExitCode -ne 0){throw 'Normal wrapper exit code changed.'}
         if(-not $branch.WaitForExit(5000) -or -not $leaf.WaitForExit(5000)){throw 'Read-only job left a descendant running.'}
     }finally{
         # Only these exact test-created process objects, never a name-based
@@ -76,4 +83,4 @@ foreach($case in @('Normal','Killed')){
         }
     }
 }
-'PASS: inert native process tree exits on normal completion and exact wrapper termination; child and grandchild both confirmed gone.'
+if($NestedOnly){'PASS: inert nested native process tree exits on normal completion and exact wrapper termination.'}else{'PASS: inert native process tree exits on normal completion and exact wrapper termination; child and grandchild both confirmed gone.'}
