@@ -1,4 +1,5 @@
 #Requires -Version 5.1
+param([switch]$InitializedProfileDiagnostic,[ref]$DiagnosticAccountWitness)
 # GitHub-hosted, disposable standard-user native containment/grammar fixture.
 # No real Home setup, pairing, status proof, production executable launch or publication.
 Set-StrictMode -Version Latest
@@ -25,6 +26,7 @@ if($env:GITHUB_ACTIONS -cne 'true' -or $env:RUNNER_ENVIRONMENT -cne 'github-host
    $env:CAFE_HOSTED_STATUS_FIXTURE -cne 'DISPOSABLE-CONTAINMENT-ONLY'){
     throw 'Expected explicitly scoped hosted containment fixture.'
 }
+if(($InitializedProfileDiagnostic -or $PSBoundParameters.ContainsKey('DiagnosticAccountWitness')) -and (-not $pr -or $env:CAFE_HOSTED_PROFILE_DIAGNOSTIC -cne 'DISTINCT-ACCOUNT-COMPARISON-ONLY')){throw 'Expected explicitly scoped profile initialization diagnostic.'}
 $id=[Security.Principal.WindowsIdentity]::GetCurrent();$self=[Diagnostics.Process]::GetCurrentProcess()
 try{
     if(-not [Environment]::UserInteractive -or $self.SessionId -eq 0 -or
@@ -38,7 +40,7 @@ if(Test-Path -LiteralPath $folder){throw 'Unexpected existing hosted fixture fol
 $null=[IO.Directory]::CreateDirectory($folder)
 $repo=[IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..\..\..'))
 $sourceDirs=@('home-remote/managed','home-remote/start-broker-review','launcher/managed','launcher/control-center')
-$user=$null;$worker=$null;$secret=$null
+$user=$null;$worker=$null;$secret=$null;$readiness=$null
 try{
     # Fixed tracked source closure, never caller paths or an installed profile.
     $head=& git -C $repo rev-parse HEAD
@@ -71,12 +73,19 @@ try{
     $entry=Join-Path $folder 'Invoke-HostedHomeStatusContainmentChild.ps1'
     [IO.File]::Copy((Join-Path $PSScriptRoot 'Invoke-HostedHomeStatusContainmentChild.ps1'),$entry,$false)
     if((Get-FileHash -LiteralPath $entry).Hash -cne (Get-FileHash -LiteralPath (Join-Path $PSScriptRoot 'Invoke-HostedHomeStatusContainmentChild.ps1')).Hash){throw 'Sealed child mismatch.'}
+    if($InitializedProfileDiagnostic){
+        $profileEntry=Join-Path $folder 'Invoke-HostedHomeStatusProfileReady.ps1'
+        $profileSource=Join-Path $PSScriptRoot 'Invoke-HostedHomeStatusProfileReady.ps1'
+        [IO.File]::Copy($profileSource,$profileEntry,$false)
+        if((Get-FileHash -LiteralPath $profileSource).Hash -cne (Get-FileHash -LiteralPath $profileEntry).Hash){throw 'Sealed profile diagnostic differs.'}
+    }
     $protected=@('CafeLauncherHomeRemote','CafeLauncherHomeManagedUpdate','CafeLauncherManagedHomeStarter')
     if(@(Get-ScheduledTask|Where-Object {$_.TaskName -cin $protected}).Count){throw 'Unexpected Home task in disposable VM.'}
     $name='CafeHStatus'+[guid]::NewGuid().ToString('N').Substring(0,8)
     $secret=ConvertTo-SecureString ('Cfe!'+[guid]::NewGuid().ToString('N')+'6Z') -AsPlainText -Force
     $user=New-LocalUser -Name $name -Password $secret -Description 'Disposable hosted Cafe status containment test'
     $sid=$user.SID.Value
+    if($PSBoundParameters.ContainsKey('DiagnosticAccountWitness')){$DiagnosticAccountWitness.Value=$sid}
     if($sid -cin @(Get-LocalGroupMember -SID 'S-1-5-32-544'|ForEach-Object {$_.SID.Value})){throw 'Unexpected administrator test user.'}
     if($sid -cnotin @(Get-LocalGroupMember -SID 'S-1-5-32-545'|ForEach-Object {$_.SID.Value})){Add-LocalGroupMember -SID 'S-1-5-32-545' -Member $user}
     $acl=Get-Acl -LiteralPath $folder
@@ -88,6 +97,31 @@ try{
     $acl.AddAccessRule([Security.AccessControl.FileSystemAccessRule]::new($user.SID,[Security.AccessControl.FileSystemRights]::ReadAndExecute,'ContainerInherit, ObjectInherit','None','Allow'))
     Set-Acl -LiteralPath $folder -AclObject $acl
     $ps=Join-Path ([Environment]::SystemDirectory) 'WindowsPowerShell\v1.0\powershell.exe'
+    if($InitializedProfileDiagnostic){
+        # A distinct fresh account from the cold fixture, normal secondary
+        # logon with profile loaded. No native status process has run for it.
+        $profileArg='-NoLogo -NoProfile -NonInteractive -STA -File "'+$profileEntry+'" -ExpectedSid '+$sid
+        $profileInfo=[Diagnostics.ProcessStartInfo]::new($ps,$profileArg)
+        $profileInfo.UserName=$name;$profileInfo.Domain=$env:COMPUTERNAME;$profileInfo.Password=$secret;$profileInfo.LoadUserProfile=$true
+        $profileInfo.WorkingDirectory=$folder;$profileInfo.UseShellExecute=$false;$profileInfo.CreateNoWindow=$true
+        $profileInfo.RedirectStandardInput=$true;$profileInfo.RedirectStandardOutput=$true;$profileInfo.RedirectStandardError=$true
+        Set-HostedStatusChildEnvironment $profileInfo
+        $readiness=[Diagnostics.Process]::Start($profileInfo)
+        if(-not $readiness){throw 'Profile diagnostic logon unavailable.'}
+        $profileOut=$readiness.StandardOutput.ReadLineAsync();$profileError=$readiness.StandardError.ReadLineAsync()
+        if(-not $profileOut.Wait(30000) -or $profileOut.Result -cne 'DisposableProfileReady' -or $readiness.HasExited){
+            $label='NoReadyReceipt'
+            if($profileError.IsCompleted -and $profileError.Result -cmatch '\ADisposableProfileRefused (ProfileIdentity|ProfileFolders|ProfileHive|UnexpectedProfileInput|Other)\z'){$label=$Matches[1]}
+            Write-Host ('DIAGNOSTIC: ordinary profile readiness refused '+$label+'.')
+            throw 'Profile diagnostic readiness unavailable.'
+        }
+        # Independently verify the actual loaded nonspecial profile from
+        # supervisor CIM, not a self-reported status; never print identity.
+        $profiles=@(Get-CimInstance -ClassName Win32_UserProfile -Filter ("SID='"+$sid+"'"))
+        $profileReason=if($profiles.Count -ne 1){'Missing'}elseif(-not $profiles[0].Loaded){'NotLoaded'}elseif($profiles[0].Special){'Special'}elseif($profiles[0].LocalPath -cnotmatch '(?i)\\CafeHStatus[a-f0-9]{8}\z'){'PathMismatch'}elseif($profiles[0].SID -cne $sid){'SidMismatch'}else{'Ready'}
+        if($profileReason -cne 'Ready'){Write-Host ('DIAGNOSTIC: independent profile readiness refused '+$profileReason+'.');throw 'Independent profile readiness unavailable.'}
+        Write-Host 'DIAGNOSTIC: actual ordinary secondary logon and loaded profile verified independently; no desktop sign-in claimed.'
+    }
     $arg='-NoLogo -NoProfile -NonInteractive -STA -File "'+$entry+'" -ExpectedSid '+$sid+' -FixtureSha256 '+$fixtureSha
     $info=[Diagnostics.ProcessStartInfo]::new($ps,$arg)
     $info.UserName=$name;$info.Domain=$env:COMPUTERNAME;$info.Password=$secret;$info.LoadUserProfile=$true
@@ -109,9 +143,27 @@ try{
     }
     if(-not $worker.HasExited -and -not $worker.WaitForExit(1000)){throw 'Hosted standard-user containment fixture timed out.'}
     if($worker.ExitCode -ne 0 -or $safe -cnotcontains 'PASS: native status fixture and descendant containment completed in disposable standard user.'){throw 'Hosted inert status containment not qualified.'}
+    if($InitializedProfileDiagnostic){
+        Write-Host 'DIAGNOSTIC: initialized distinct profile first native exact status and descendants passed before diagnostic-only closure.'
+        $closure='Ready'
+        if($readiness.HasExited){$closure='PrematureExit'}else{
+            try{$readiness.StandardInput.WriteLine('DisposableProfileDone');$readiness.StandardInput.Close()}catch{$closure='PipeCloseFailed'}
+            if($closure -ceq 'Ready'){
+                if(-not $readiness.WaitForExit(5000)){$closure='ExitTimeout'}elseif($readiness.ExitCode -ne 0){$closure='NonzeroExit'}
+                elseif(-not $profileError.Wait(1000)){$closure='StderrDeadline'}elseif($null -ne $profileError.Result){$closure='StderrUnexpected'}
+            }
+        }
+        if($closure -cne 'Ready'){
+            if($profileError.IsCompleted -and $profileError.Result -cmatch '\ADisposableProfileRefused (ProfileIdentity|ProfileFolders|ProfileHive|UnexpectedProfileInput|Other)\z'){$closure+=' '+$Matches[1]}
+            Write-Host ('DIAGNOSTIC: profile helper closure refused '+$closure+'.')
+            throw 'Profile diagnostic logon closure failed.'
+        }
+        Write-Host 'DIAGNOSTIC: profile helper closed normally.'
+    }
     if(@(Get-ScheduledTask|Where-Object {$_.TaskName -cin $protected}).Count){throw 'Unexpected Home task after containment fixture.'}
 }finally{
     if($worker){if(-not $worker.HasExited){$worker.Kill();$null=$worker.WaitForExit(3000)};$worker.Dispose()}
+    if($readiness){if(-not $readiness.HasExited){try{$readiness.StandardInput.WriteLine('DisposableProfileDone');$readiness.StandardInput.Close()}catch{};if(-not $readiness.WaitForExit(3000)){$readiness.Kill();$null=$readiness.WaitForExit(3000)}};$readiness.Dispose()}
     if($user){Remove-LocalUser -SID $user.SID}
     if($secret){$secret.Dispose()}
     $owned=Get-Item -LiteralPath $folder -ErrorAction SilentlyContinue

@@ -58,3 +58,37 @@ jobs:
         run: |
           $ErrorActionPreference='Stop'
           & ./launcher/managed/hosted-home-route/Test-HostedHomeStatusContainment.ps1
+
+  native-status-profile-diagnostic:
+    # Separate source-only comparison, never an acceptance or release job.
+    if: github.repository == 'fabjoncela/Cs-script' && github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: windows-2025
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Compare first native launch in distinct disposable standard accounts
+        env:
+          CAFE_HOSTED_STATUS_FIXTURE: DISPOSABLE-CONTAINMENT-ONLY
+          CAFE_HOSTED_PROFILE_DIAGNOSTIC: DISTINCT-ACCOUNT-COMPARISON-ONLY
+        shell: powershell
+        run: |
+          $ErrorActionPreference='Stop'
+          $cold=$null;$initialized=$null;$coldPassed=$false;$initializedPassed=$false
+          try {
+            & ./launcher/managed/hosted-home-route/Test-HostedHomeStatusContainment.ps1 -DiagnosticAccountWitness ([ref]$cold)
+            $coldPassed=$true
+          } catch { Write-Host 'DIAGNOSTIC: cold first invocation failed; original assertion retained.' }
+          try {
+            & ./launcher/managed/hosted-home-route/Test-HostedHomeStatusContainment.ps1 -InitializedProfileDiagnostic -DiagnosticAccountWitness ([ref]$initialized)
+            $initializedPassed=$true
+                    } catch {
+            $safeReason=if($_.Exception.Message -cin @('Profile diagnostic readiness unavailable.','Independent profile readiness unavailable.','Hosted inert status containment not qualified.','Profile diagnostic logon closure failed.','Profile diagnostic logon unavailable.','Unexpected Home task after containment fixture.')){$_.Exception.Message}else{'Other'}
+            Write-Host ('DIAGNOSTIC: initialized ordinary profile comparison failed '+$safeReason)
+          }
+          if($cold -cnotmatch '\AS-1-5-21-(?:[0-9]+-){3}[0-9]+\z' -or $initialized -cnotmatch '\AS-1-5-21-(?:[0-9]+-){3}[0-9]+\z' -or $cold -ceq $initialized){throw 'Distinct disposable Windows accounts not verified.'}
+          Write-Host ('DIAGNOSTIC: distinct account witnesses verified. ColdPassed='+$coldPassed+' InitializedProfilePassed='+$initializedPassed)
+          # A positive warmed/initialized comparison cannot qualify a cold failure.
+          if(-not $coldPassed){throw 'Original cold first invocation failed; no acceptance.'}
+          if(-not $initializedPassed){throw 'Initialized profile comparison did not complete.'}
