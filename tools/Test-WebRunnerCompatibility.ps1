@@ -86,27 +86,27 @@ internal static class CompatibilityTests
 {
     private static void Check(bool value, string message) { if (!value) throw new Exception(message); }
 
-    private static Dictionary<string,object> ImmutableFixture(string digest, int size)
+    private static Dictionary<string,object> ImmutableFixture(string digest, int size, string version = "0.7.17")
     {
         // Same JSON data types as the real fixed GitHub public release API.
-        string json = "{\"tag_name\":\"cafelauncher-web-runner-v0.7.16\",\"immutable\":true,\"draft\":false,\"prerelease\":false,\"assets\":[{\"name\":\"CafeLauncherWebRunner.exe\",\"state\":\"uploaded\",\"digest\":\"sha256:" + digest + "\",\"size\":" + size + ",\"browser_download_url\":\"https://github.com/fabjoncela/Cs-script/releases/download/cafelauncher-web-runner-v0.7.16/CafeLauncherWebRunner.exe\"}]}";
+        string json = "{\"tag_name\":\"cafelauncher-web-runner-v" + version + "\",\"immutable\":true,\"draft\":false,\"prerelease\":false,\"assets\":[{\"name\":\"CafeLauncherWebRunner.exe\",\"state\":\"uploaded\",\"digest\":\"sha256:" + digest + "\",\"size\":" + size + ",\"browser_download_url\":\"https://github.com/fabjoncela/Cs-script/releases/download/cafelauncher-web-runner-v" + version + "/CafeLauncherWebRunner.exe\"}]}";
         return new JavaScriptSerializer().Deserialize<Dictionary<string,object>>(json);
     }
 
     private static void OwnedRepairProofFixture()
     {
-        const string version = "0.7.16";
+        const string version = "0.7.17";
         const string root = @"C:\CafeFixture\Runner";
-        const string current = @"C:\CafeFixture\Runner\releases\0.7.16\CafeLauncherWebRunner.exe";
-        const string prior = @"C:\CafeFixture\Runner\releases\0.7.15\CafeLauncherWebRunner.exe";
+        const string current = @"C:\CafeFixture\Runner\releases\0.7.17\CafeLauncherWebRunner.exe";
+        const string prior = @"C:\CafeFixture\Runner\releases\0.7.16\CafeLauncherWebRunner.exe";
         string hint;
         Check(CafeLauncherWebRunner.IsExactManagedReadinessPath(current, root, version), "Exact upgraded image path rejected.");
         Check(CafeLauncherWebRunner.IsExactManagedReadinessPath(@"C:\CafeFixture\Runner\CafeLauncherWebRunner.exe", root, version), "Exact first setup path rejected.");
-        Check(CafeLauncherWebRunner.TryGetManagedReadinessPathVersion(prior, root, out hint) && hint == "0.7.15", "Exact prior route not identified.");
+        Check(CafeLauncherWebRunner.TryGetManagedReadinessPathVersion(prior, root, out hint) && hint == "0.7.16", "Exact prior route not identified.");
         Check(!CafeLauncherWebRunner.IsExactManagedReadinessPath(prior, root, version), "Prior image accepted as current.");
         Check(!CafeLauncherWebRunner.TryGetManagedReadinessPathVersion(current, "relative", out hint), "Relative managed root admitted.");
         Check(!CafeLauncherWebRunner.TryGetManagedReadinessPathVersion(@"\\foreign\share\Runner\CafeLauncherWebRunner.exe", @"\\foreign\share\Runner", out hint), "Network root admitted.");
-        foreach (string bad in new string[] { @"C:\CafeFixture\Runner\releases\0.7.16\nested\CafeLauncherWebRunner.exe", @"C:\CafeFixture\RunnerOther\CafeLauncherWebRunner.exe", @"C:\CafeFixture\Runner\releases\0.7.15\..\0.7.16\CafeLauncherWebRunner.exe", @"\\foreign\share\CafeLauncherWebRunner.exe", @"C:\CafeFixture\Runner\releases\00.7.16\CafeLauncherWebRunner.exe" })
+        foreach (string bad in new string[] { @"C:\CafeFixture\Runner\releases\0.7.17\nested\CafeLauncherWebRunner.exe", @"C:\CafeFixture\RunnerOther\CafeLauncherWebRunner.exe", @"C:\CafeFixture\Runner\releases\0.7.16\..\0.7.17\CafeLauncherWebRunner.exe", @"\\foreign\share\CafeLauncherWebRunner.exe", @"C:\CafeFixture\Runner\releases\00.7.17\CafeLauncherWebRunner.exe" })
             Check(!CafeLauncherWebRunner.TryGetManagedReadinessPathVersion(bad, root, out hint), "Foreign/noncanonical repair path accepted.");
         byte[] image = new byte[12000]; image[0] = 1;
         string digest;
@@ -116,6 +116,18 @@ internal static class CompatibilityTests
         Check(CafeLauncherWebRunner.TryReadImmutableRunnerAsset(fixture, version, out pin, out size) && pin == digest && size == image.Length, "Immutable release API proof rejected.");
         using (var held = new MemoryStream(image, false)) Check(CafeLauncherWebRunner.ReadinessImageMatches(held, pin, size), "Verified held image rejected.");
         using (var held = new MemoryStream(image, false)) Check(!CafeLauncherWebRunner.ReadinessImageMatches(held, pin, size + 1), "Wrong-size held image accepted.");
+        // A previous 0.7.16 registration requires separate exact immutable
+        // proof for its own image, never the current 0.7.17 digest or metadata.
+        byte[] previousImage = (byte[])image.Clone(); previousImage[0] = 16;
+        string previousDigest;
+        using (SHA256 hash = SHA256.Create()) previousDigest = BitConverter.ToString(hash.ComputeHash(previousImage)).Replace("-", "").ToLowerInvariant();
+        string priorPin; int priorSize;
+        var priorFixture = ImmutableFixture(previousDigest, previousImage.Length, "0.7.16");
+        Check(CafeLauncherWebRunner.TryReadImmutableRunnerAsset(priorFixture, "0.7.16", out priorPin, out priorSize), "Prior immutable release proof rejected.");
+        using (var held = new MemoryStream(previousImage, false)) Check(CafeLauncherWebRunner.ReadinessImageMatches(held, priorPin, priorSize), "Prior exact independent image rejected.");
+        using (var held = new MemoryStream(previousImage, false)) Check(!CafeLauncherWebRunner.ReadinessImageMatches(held, pin, size), "Prior image matched current proof.");
+        using (var held = new MemoryStream(image, false)) Check(!CafeLauncherWebRunner.ReadinessImageMatches(held, priorPin, priorSize), "Current image matched prior proof.");
+        Check(!CafeLauncherWebRunner.TryReadImmutableRunnerAsset(priorFixture, version, out priorPin, out priorSize), "Prior proof accepted for current release.");
         Check(!CafeLauncherWebRunner.TryReadImmutableRunnerAsset(null, version, out pin, out size), "Unavailable release metadata admitted.");
         pin = digest; size = image.Length;
         image[0] = 2;
@@ -134,7 +146,7 @@ internal static class CompatibilityTests
         fixture = ImmutableFixture(digest, image.Length); fixture["prerelease"] = true;
         Check(!CafeLauncherWebRunner.TryReadImmutableRunnerAsset(fixture, version, out pin, out size), "Prerelease accepted.");
         fixture = ImmutableFixture(digest, image.Length);
-        Check(!CafeLauncherWebRunner.TryReadImmutableRunnerAsset(fixture, "0.7.15", out pin, out size), "Different version proof accepted.");
+        Check(!CafeLauncherWebRunner.TryReadImmutableRunnerAsset(fixture, "0.7.16", out pin, out size), "Different version proof accepted.");
         var asset = (Dictionary<string,object>)((System.Collections.IList)fixture["assets"])[0];
         foreach (string field in new string[] { "digest", "size", "state", "browser_download_url" })
         {

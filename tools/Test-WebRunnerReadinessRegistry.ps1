@@ -34,8 +34,8 @@ internal static class RegistryTests
     }
     private static int Main()
     {
-        const string expectedPath = @"C:\Fixture\Runner\releases\0.7.16\CafeLauncherWebRunner.exe";
-        const string previousPath = @"C:\Fixture\Runner\releases\0.7.15\CafeLauncherWebRunner.exe";
+        const string expectedPath = @"C:\Fixture\Runner\releases\0.7.17\CafeLauncherWebRunner.exe";
+        const string previousPath = @"C:\Fixture\Runner\releases\0.7.16\CafeLauncherWebRunner.exe";
         const string expected = "\"" + expectedPath + "\" \"%1\"";
         const string previous = "\"" + previousPath + "\" \"%1\"";
         const string prefix = @"Software\CafeLauncherReadinessFixture-";
@@ -77,11 +77,11 @@ internal static class RegistryTests
                     byte[] image = new byte[12000]; image[0] = 41;
                     string digest; using (SHA256 sha = SHA256.Create()) digest = BitConverter.ToString(sha.ComputeHash(image)).Replace("-", "").ToLowerInvariant();
                     var asset = new Dictionary<string,object> { {"name","CafeLauncherWebRunner.exe"}, {"digest","sha256:"+digest}, {"size",image.Length}, {"state","uploaded"},
-                        {"browser_download_url","https://github.com/fabjoncela/Cs-script/releases/download/cafelauncher-web-runner-v0.7.16/CafeLauncherWebRunner.exe"} };
-                    var release = new Dictionary<string,object> { {"tag_name","cafelauncher-web-runner-v0.7.16"}, {"immutable",true}, {"draft",false}, {"prerelease",false}, {"assets",new object[]{asset}} };
+                        {"browser_download_url","https://github.com/fabjoncela/Cs-script/releases/download/cafelauncher-web-runner-v0.7.17/CafeLauncherWebRunner.exe"} };
+                    var release = new Dictionary<string,object> { {"tag_name","cafelauncher-web-runner-v0.7.17"}, {"immutable",true}, {"draft",false}, {"prerelease",false}, {"assets",new object[]{asset}} };
                     string pin; int size;
-                    Check(CafeLauncherWebRunner.TryReadImmutableRunnerAsset(release, "0.7.16", out pin, out size), "Synthetic immutable current proof rejected.");
-                    Check(CafeLauncherWebRunner.IsExactManagedReadinessPath(expectedPath, @"C:\Fixture\Runner", "0.7.16"), "Exact old-bootstrap destination denied.");
+                    Check(CafeLauncherWebRunner.TryReadImmutableRunnerAsset(release, "0.7.17", out pin, out size), "Synthetic immutable current proof rejected.");
+                    Check(CafeLauncherWebRunner.IsExactManagedReadinessPath(expectedPath, @"C:\Fixture\Runner", "0.7.17"), "Exact old-bootstrap destination denied.");
                     image[0] = 42;
                     using (var held = new MemoryStream(image, false)) Check(!CafeLauncherWebRunner.ReadinessImageMatches(held, pin, size), "Wrong candidate bytes admitted.");
                     using (RegistryKey missing = root.OpenSubKey("Repaired")) Check(missing == null, "Unverified image created a check route.");

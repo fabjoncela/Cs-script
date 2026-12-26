@@ -71,8 +71,10 @@ registrations or shadow machine-wide registrations. Both registry views and
 the merged view must agree with exact owned metadata and the current or
 previous managed action command. A caller-controlled post-update flag is not
 registration authority. An older runner that updates before this new code is
-active cannot register the new scheme itself; deliberate compatible installer
-setup (or a subsequent verified update by the new Runner) remains necessary.
+active cannot register the new scheme itself; a future compatible Runner may
+reconcile its strictly owned route after completing normal work, or deliberate
+compatible installer setup can do so. No registry change occurs without the
+independent exact immutable release proof.
 The browser must use explicit initial connection setup (or confirmed prior
 support); unknown/legacy Runner never receives a new URI through its action
 handler. Browsers may still ask permission to open a separate external app.
