@@ -8,12 +8,13 @@ on:
         required: true
         type: string
       package:
-        description: Which exact artifact to promote (runtime must be published before setup)
+        description: Which exact artifact to promote (Both is separately admitted and owner-only)
         type: choice
         default: Runtime
         options:
           - Runtime
           - Setup
+          - Both
       routine_pilot_run:
         description: Exact retained successful routine pilot; blank uses existing protected manual approval
         required: false
@@ -23,7 +24,7 @@ permissions:
   contents: read
 jobs:
   read-release-lock:
-    if: github.repository == 'fabjoncela/Cs-script' && github.ref == 'refs/heads/main'
+    if: github.repository == 'fabjoncela/Cs-script' && github.ref == 'refs/heads/main' && inputs.package != 'Both'
     # Reuse existing permission for this exact read only. No checkout, builds,
     # user input, write permission or secret output in the Home environment.
     environment: cafe-home-production
@@ -48,7 +49,7 @@ jobs:
           [IO.File]::AppendAllText($env:GITHUB_OUTPUT,('checked-at='+$checked+[Environment]::NewLine),[Text.UTF8Encoding]::new($false))
   promote:
     needs: read-release-lock
-    if: github.repository == 'fabjoncela/Cs-script' && github.ref == 'refs/heads/main'
+    if: github.repository == 'fabjoncela/Cs-script' && github.ref == 'refs/heads/main' && inputs.package != 'Both'
     environment: cafe-core-production
     concurrency:
       group: cafe-core-production
@@ -74,6 +75,73 @@ jobs:
           ROUTINE_PILOT_RUN: ${{ inputs.routine_pilot_run }}
           CAFE_CORE_ROUTINE_PUBLISH_APPROVED: ${{ vars.CAFE_CORE_ROUTINE_PUBLISH_APPROVED }}
         run: ./launcher/managed/Publish-CafeGitHubCoreRuntime.ps1 -Version $env:REQUESTED_CORE_VERSION -Package $env:REQUESTED_CORE_PACKAGE -RoutinePilotRunId $env:ROUTINE_PILOT_RUN
+
+  paired-admission:
+    if: github.repository == 'fabjoncela/Cs-script' && github.ref == 'refs/heads/main' && inputs.package == 'Both'
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    permissions:
+      contents: read
+    steps:
+      - name: Confirm explicit default-off owner admission, without publishing
+        shell: bash
+        env:
+          ENABLED: ${{ vars.CAFE_CORE_PAIRED_PROMOTION_ENABLED }}
+          ROUTINE: ${{ inputs.routine_pilot_run }}
+        run: |
+          set -euo pipefail
+          test "$ENABLED" = true
+          test "$GITHUB_ACTOR" = fabjoncela
+          test "$GITHUB_TRIGGERING_ACTOR" = fabjoncela
+          test "$GITHUB_RUN_ATTEMPT" = 1
+          test -z "$ROUTINE"
+
+  publish-pair:
+    needs: paired-admission
+    if: github.repository == 'fabjoncela/Cs-script' && github.ref == 'refs/heads/main' && inputs.package == 'Both'
+    # One genuine existing independent reviewer gates the same exact pair.
+    # The fresh read-only repository policy check is INSIDE this job, after approval.
+    environment: cafe-core-production
+    concurrency:
+      group: cafe-core-production
+      cancel-in-progress: false
+    runs-on: windows-2025
+    timeout-minutes: 10
+    permissions:
+      contents: write
+      actions: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Freeze exactly one complete protected Core pair approval
+        id: pair-approval
+        shell: powershell
+        env:
+          CAFE_CORE_PAIRED_PROMOTION_ENABLED: ${{ vars.CAFE_CORE_PAIRED_PROMOTION_ENABLED }}
+          APPROVED_CORE_PROMOTIONS: ${{ vars.CAFE_CORE_APPROVED_PROMOTIONS }}
+          REQUESTED_CORE_PACKAGE: ${{ inputs.package }}
+          REQUESTED_CORE_VERSION: ${{ inputs.version }}
+          ROUTINE_PILOT_RUN: ${{ inputs.routine_pilot_run }}
+        run: python launcher/managed/Read-CorePairedApproval.py
+      - name: Verify repository release immutability after protected approval
+        id: pair-lock
+        shell: powershell
+        env:
+          GH_TOKEN: ${{ secrets.CAFE_CORE_IMMUTABILITY_READ_TOKEN }}
+        run: python launcher/managed/Read-CoreProtectedReleaseLock.py
+      - name: Verify both exact artifacts before publishing Runtime then Setup
+        shell: powershell
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CAFE_REPO_IMMUTABILITY_CHECK_AT: ${{ steps.pair-lock.outputs.iso }}
+          CAFE_CORE_PAIRED_PROMOTION_ENABLED: ${{ vars.CAFE_CORE_PAIRED_PROMOTION_ENABLED }}
+          APPROVED_CORE_PROMOTIONS: ${{ steps.pair-approval.outputs.receipt }}
+          REQUESTED_CORE_PACKAGE: ${{ inputs.package }}
+          REQUESTED_CORE_VERSION: ${{ inputs.version }}
+          ROUTINE_PILOT_RUN: ${{ inputs.routine_pilot_run }}
+        run: ./launcher/managed/Invoke-CafeCorePairedPromotion.ps1 -Version $env:REQUESTED_CORE_VERSION
 
   continue-routine:
     # Only an automatic retained receipt Runtime promotion needs the next

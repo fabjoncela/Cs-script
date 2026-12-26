@@ -87,4 +87,72 @@ foreach($status in @(401,403,429,500,502)){
 Assert-Rejected {Get-CafeCoreSetupDestinationProbe 1 @('gh: timed out while resolving a reported 404')} 'transport failure as missing tag'
 Assert-Rejected {Get-CafeCoreSetupDestinationProbe 0 @('HTTP/2.0 404 Not Found')} 'mismatched native status'
 Assert-Rejected {Get-CafeCoreSetupDestinationProbe 1 @('HTTP/2.0 403 Forbidden','HTTP/2.0 404 Not Found')} 'ambiguous HTTP response'
+$tag='cafe-github-core-setup-v2026.12.22.4'
+Assert-CafeCoreReleaseInventory $tag 0 @("unrelated-tag`t42")
+Assert-CafeCoreReleaseInventory $tag 0 @("$tag`t123") 123
+Assert-Rejected {Assert-CafeCoreReleaseInventory $tag 0 @("$tag`t123")} 'existing hidden setup draft'
+Assert-Rejected {Assert-CafeCoreReleaseInventory $tag 0 @("$tag`t123","$tag`t124") 123} 'duplicate draft on later page'
+Assert-Rejected {Assert-CafeCoreReleaseInventory $tag 0 @("$tag`t124") 123} 'draft ID changed'
+Assert-Rejected {Assert-CafeCoreReleaseInventory $tag 1 @("other-tag`t42")} 'partial release inventory'
+Assert-Rejected {Assert-CafeCoreReleaseInventory $tag 0 @('malformed row')} 'malformed release inventory'
+Assert-Rejected {Assert-CafeCoreReleaseInventory $tag 0 @("other-tag`t42") 123} 'created draft disappeared'
 'PASS: exact pilot approval, hosted build-only run, original artifact and all three file digests; different sources and rebuilt or cross-family bytes rejected.'
+
+# The same protected manual pilot approval must supply the whole pair before
+# either archive is written; no retry or Setup after a failed Runtime.
+$frozen=Get-CafeCorePairedPromotionReceipt '2026.12.22.4' $receipt
+if(@(ConvertFrom-Json $frozen).Count -ne 1 -or (Get-CafeCorePromotionApproval '2026.12.22.4' $frozen Runtime).artifactId -ne $first.artifactId -or (Get-CafeCorePromotionApproval '2026.12.22.4' $frozen Setup).setupArtifactId -ne $first.setupArtifactId){throw 'Paired approval did not freeze exactly the complete row.'}
+Assert-Rejected {Get-CafeCorePairedPromotionReceipt '2026.12.22.5' $receipt} 'missing Setup approval in pair'
+Assert-Rejected {Get-CafeCorePairedPromotionReceipt '2026.12.22.4' (ConvertTo-Json -InputObject @($first,$first) -Compress)} 'duplicate pair approval'
+$aliased=[ordered]@{};foreach($k in $first.Keys){$aliased[$k]=$first[$k]};$aliased.setupArtifactId=$first.artifactId
+Assert-Rejected {Get-CafeCorePairedPromotionReceipt '2026.12.22.4' (ConvertTo-Json -InputObject @($aliased) -Compress)} 'aliased paired archives'
+$extra=[ordered]@{};foreach($k in $first.Keys){$extra[$k]=$first[$k]};$extra.unexpected='extra'
+Assert-Rejected {Get-CafeCorePairedPromotionReceipt '2026.12.22.4' (ConvertTo-Json -InputObject @($extra) -Compress)} 'unexpected pair field'
+foreach($stopAt in @('','Runtime:True','Setup:True','Runtime:False','Setup:False')){
+    $trace=New-Object 'System.Collections.Generic.List[string]'
+    $publisher={param($package,$verifyOnly,$row)
+        if($row -cne $frozen){throw 'Protected pair row drifted across stages.'}
+        $step="$package`:$verifyOnly";$trace.Add($step)
+        if($step -ceq $stopAt){throw 'Synthetic publisher refusal; no actual action'}
+    }.GetNewClosure()
+    $failed=$false
+    try{Invoke-CafeCorePairedPromotion '2026.12.22.4' $receipt $publisher}catch{$failed=$true}
+    $expected=@('Runtime:True','Setup:True','Runtime:False','Setup:False')
+    if($stopAt){$expected=@($expected[0..([array]::IndexOf($expected,$stopAt))])}
+    if($failed -ne [bool]$stopAt -or ($trace -join ',') -cne ($expected -join ',')){throw 'Paired sequence failed to stop at first refusal.'}
+}
+'PASS: exact frozen paired approval, both preflights before any publication, stop at first failure, no retries.'
+
+# Run the actual wrapper with a disposable fixed sibling publisher, never the
+# real publisher or a GitHub request. Confirm the scope/environment binding.
+$nativeRoot=Join-Path ([IO.Path]::GetTempPath()) ('CafePairFixture-'+[guid]::NewGuid().ToString('N'))
+$null=[IO.Directory]::CreateDirectory($nativeRoot)
+$fixtureEnvironment=@{GITHUB_ACTIONS='true';GITHUB_EVENT_NAME='workflow_dispatch';GITHUB_REPOSITORY='fabjoncela/Cs-script';GITHUB_REF='refs/heads/main';GITHUB_WORKFLOW_REF='fabjoncela/Cs-script/.github/workflows/cafe-core-github-promote.yml@refs/heads/main';GITHUB_ACTOR='fabjoncela';GITHUB_TRIGGERING_ACTOR='fabjoncela';GITHUB_RUN_ATTEMPT='1';CAFE_CORE_PAIRED_PROMOTION_ENABLED='true';REQUESTED_CORE_PACKAGE='Both';ROUTINE_PILOT_RUN='';GH_TOKEN='fixture-not-a-token';APPROVED_CORE_PROMOTIONS=$receipt}
+$priorEnvironment=@{}
+try{
+    foreach($name in $fixtureEnvironment.Keys){$priorEnvironment[$name]=[Environment]::GetEnvironmentVariable($name,'Process');[Environment]::SetEnvironmentVariable($name,$fixtureEnvironment[$name],'Process')}
+    foreach($file in 'CafeCorePromotionApproval.psm1','Invoke-CafeCorePairedPromotion.ps1'){Copy-Item -LiteralPath (Join-Path $PSScriptRoot $file) -Destination $nativeRoot}
+    $stub=@"
+param([string]`$Version,[string]`$Package,[switch]`$VerifyOnly)
+if(`$Version -cne '2026.12.22.4'){throw 'Unexpected fixture version'}
+`$row=ConvertFrom-Json -InputObject `$env:APPROVED_CORE_PROMOTIONS
+if(@(`$row).Count -ne 1 -or `$row.tag -cne 'cafe-github-core-v2026.12.22.4'){throw 'Fixture approval not frozen'}
+[IO.File]::AppendAllText((Join-Path `$PSScriptRoot 'trace.txt'),(`$Package+':'+`$VerifyOnly.IsPresent+[Environment]::NewLine))
+"@
+    [IO.File]::WriteAllText((Join-Path $nativeRoot 'Publish-CafeGitHubCoreRuntime.ps1'),$stub,[Text.UTF8Encoding]::new($false))
+    $wrapper=Join-Path $nativeRoot 'Invoke-CafeCorePairedPromotion.ps1'
+    foreach($invalid in @(@{Key='GITHUB_ACTOR';Value='other'},@{Key='GITHUB_TRIGGERING_ACTOR';Value='other'},@{Key='GITHUB_RUN_ATTEMPT';Value='2'},@{Key='CAFE_CORE_PAIRED_PROMOTION_ENABLED';Value='false'},@{Key='ROUTINE_PILOT_RUN';Value='123'},@{Key='REQUESTED_CORE_PACKAGE';Value='Setup'})){
+        [Environment]::SetEnvironmentVariable($invalid.Key,$invalid.Value,'Process')
+        Assert-Rejected {& $wrapper -Version '2026.12.22.4'} ('invalid pair scope '+$invalid.Key)
+        [Environment]::SetEnvironmentVariable($invalid.Key,$fixtureEnvironment[$invalid.Key],'Process')
+    }
+    if(Test-Path -LiteralPath (Join-Path $nativeRoot 'trace.txt')){throw 'Refused pair scope invoked publisher.'}
+    & $wrapper -Version '2026.12.22.4'
+    if(([IO.File]::ReadAllLines((Join-Path $nativeRoot 'trace.txt')) -join ',') -cne 'Runtime:True,Setup:True,Runtime:False,Setup:False' -or $env:APPROVED_CORE_PROMOTIONS -cne $receipt){throw 'Native paired wrapper order or scope restoration failed.'}
+}finally{
+    foreach($name in $priorEnvironment.Keys){[Environment]::SetEnvironmentVariable($name,$priorEnvironment[$name],'Process')}
+    $temp=[IO.Path]::GetFullPath([IO.Path]::GetTempPath()).TrimEnd('\')+'\'
+    $resolved=[IO.Path]::GetFullPath($nativeRoot)
+    if($resolved.StartsWith($temp,[StringComparison]::OrdinalIgnoreCase) -and (Split-Path -Leaf $resolved) -cmatch '^CafePairFixture-[a-f0-9]{32}$' -and -not ((Get-Item -LiteralPath $resolved).Attributes -band [IO.FileAttributes]::ReparsePoint)){Remove-Item -LiteralPath $resolved -Recurse -Force}
+}
+'PASS: actual paired wrapper rejects unadmitted/nonowner/rerun/routine modes; inert sibling only receives one exact frozen row, four ordered calls.'

@@ -101,6 +101,8 @@ jobs:
           & ./launcher/managed/Test-CafePortableManagedRedirect.ps1
           & ./launcher/managed/Test-CafeManagedGitHubCoreSetup.ps1
           & ./launcher/managed/Test-CafeCorePromotionApproval.ps1
+          & python -B ./launcher/managed/Test-CorePairedApproval.py
+          if($LASTEXITCODE){throw 'Core paired approval fixture failed.'}
           & ./launcher/managed/Test-CafeCoreRoutinePilotApproval.ps1
           & ./launcher/managed/Test-CafeCoreEnrollmentPromotion.ps1
           & ./launcher/managed/Test-CafeCoreRepairHandoff24_8.ps1
