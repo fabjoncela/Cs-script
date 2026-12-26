@@ -39,12 +39,12 @@ try{
         if($LASTEXITCODE){throw 'Generated managed startup fixture failed.'}
         & powershell.exe -NoProfile -NonInteractive -STA -ExecutionPolicy Bypass -File (Join-Path $PSScriptRoot 'Test-GraphicsHistory.ps1') -ManagedPayloadPath $payload
         if($LASTEXITCODE){throw 'Generated managed graphics history fixture failed.'}
-        $lazyTools=Select-String -LiteralPath $payload -SimpleMatch '# CAFE_ATTESTED_CORE_LAZY_TOOLS_V1' -Quiet
-        if($lazyTools -ne ($family -ceq 'core')){throw 'Core Tools lazy construction leaked into Home or is missing.'}
-        if($lazyTools){
-            & powershell.exe -NoProfile -NonInteractive -STA -ExecutionPolicy Bypass -File (Join-Path $PSScriptRoot 'Test-CafeCoreLazyToolsTab.ps1') -ManagedPayloadPath $payload
-            if($LASTEXITCODE){throw 'Generated Core Tools fixture failed.'}
-        }
+        $coreTools=Select-String -LiteralPath $payload -SimpleMatch '# CAFE_ATTESTED_CORE_LAZY_TOOLS_V1' -Quiet
+        $homeTools=Select-String -LiteralPath $payload -SimpleMatch '# CAFE_ATTESTED_HOME_LAZY_TOOLS_V1' -Quiet
+        $starterSettings=Select-String -LiteralPath $payload -SimpleMatch '# END_CAFE_GITHUB_HOME_STARTER_SETTINGS_PAYLOAD' -Quiet
+        if($coreTools -ne ($family -ceq 'core') -or $homeTools -ne ($family -ceq 'home') -or $starterSettings -ne ($family -ceq 'home')){throw 'Wrong managed family Tools/Starter markers.'}
+        & powershell.exe -NoProfile -NonInteractive -STA -ExecutionPolicy Bypass -File (Join-Path $PSScriptRoot 'Test-CafeCoreLazyToolsTab.ps1') -ManagedPayloadPath $payload -Family $family
+        if($LASTEXITCODE){throw 'Generated managed Tools fixture failed.'}
         $lazySettings=Select-String -LiteralPath $payload -SimpleMatch '# CAFE_ATTESTED_CORE_LAZY_SETTINGS_V1' -Quiet
         if($lazySettings -ne ($family -ceq 'core')){throw 'Core Settings lazy construction leaked into Home or is missing.'}
         if($lazySettings){

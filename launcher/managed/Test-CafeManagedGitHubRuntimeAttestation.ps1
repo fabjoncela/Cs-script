@@ -13,10 +13,10 @@ function Reject([scriptblock]$Action,[string]$Label){
     try{$null=& $Action}catch{$failed=$true}
     if(-not $failed){throw "Accepted invalid fixture: $Label"}
 }
-# Reverse the Core-only lazy Tools transform using raw source regions and
+# Reverse either independently marked managed lazy Tools transform using raw source regions and
 # the checked-in template. Reject missing/extra transformed evidence; every
 # other original byte must survive the existing raw reconstruction below.
-function Undo-ExactCoreLazyTools([string]$Text){
+function Undo-ExactCoreLazyTools([string]$Text,[switch]$HomeTools){
     $raw=[IO.File]::ReadAllText((Join-Path $repo 'cafe.bat'));$lf=[string][char]13+[string][char]10
     function Raw-Region([string]$start,[string]$end){
         $at=$raw.IndexOf($start,[StringComparison]::Ordinal);$last=$raw.IndexOf($end,[StringComparison]::Ordinal)+$end.Length
@@ -54,7 +54,13 @@ function Undo-ExactCoreLazyTools([string]$Text){
     }
     $expect=$template.Replace('@@LABEL@@',($labelRows -join $lf)).Replace('@@GRID@@',($gridRows -join $lf)).Replace('@@ACTIONS@@',(Later-Rows $actionOriginal)).Replace('@@TOOLS@@',(Later-Rows $toolsOriginal))
     $state=@('# CAFE_ATTESTED_CORE_TOOLS_STATE_V1','$script:CafeCoreToolsReady=$false;$script:CafeCoreToolsBuilding=$false;$script:CafeCoreToolsCleanupFailed=$false','$script:CafeCoreToolsOwned=$null;$script:toolsFlow=$null;$script:ManualDpiInput=$null;$script:ManualDpiChangeButton=$null','# END_CAFE_ATTESTED_CORE_TOOLS_STATE_V1') -join $lf
-    $remove=[ordered]@{};$remove[$expect]=$actionOriginal;$remove[$state]=$gridOriginal;$remove['# Core Tools controls constructed on first tab selection.']=$toolsOriginal
+    $note='# Core Tools controls constructed on first tab selection.'
+    if($HomeTools){
+        $state=$state.Replace('CAFE_ATTESTED_CORE_TOOLS_STATE_V1','CAFE_ATTESTED_HOME_TOOLS_STATE_V1')
+        $expect=$expect.Replace('CAFE_ATTESTED_CORE_LAZY_TOOLS_V1','CAFE_ATTESTED_HOME_LAZY_TOOLS_V1')
+        $note='# Home Tools controls constructed on first tab selection.'
+    }
+    $remove=[ordered]@{};$remove[$expect]=$actionOriginal;$remove[$state]=$gridOriginal;$remove[$note]=$toolsOriginal
     $remove[$lf+"`tif(`$script:CafeCoreToolsBuilding -and -not `$EditProfile){`$script:CafeCoreToolsOwned.Add(`$button)}"]=''
     foreach($key in $remove.Keys){if([regex]::Matches($Text,[regex]::Escape($key)).Count -ne 1){throw 'Exact Core lazy Tools bytes or multiplicity differs.'};$Text=$Text.Replace($key,$remove[$key])}
     return $Text
@@ -104,8 +110,13 @@ function Undo-ExactCoreLazySettings([string]$Text){
 # Strip only the independently reconstructed exact startup worker insertion.
 # Keep all existing version, Home Settings and raw-byte isolation assertions.
 function Undo-ExactStartupWorker([string]$Text){
-    if($Text.Contains('Mark-CafeCoreStartupTiming ''PayloadEntry''')){$Text=Undo-ExactCoreLazySettings $Text;$Text=Undo-ExactCoreLazyTools $Text}
-    elseif($Text.Contains('# CAFE_ATTESTED_CORE_LAZY_TOOLS_V1') -or $Text.Contains('# CAFE_ATTESTED_CORE_LAZY_SETTINGS_V1')){throw 'Core-only Tools probe leaked into Home.'}
+    if($Text.Contains('Mark-CafeCoreStartupTiming ''PayloadEntry''')){
+        if($Text.Contains('# CAFE_ATTESTED_HOME_LAZY_TOOLS_V1')){throw 'Home Tools marker leaked into Core.'}
+        $Text=Undo-ExactCoreLazySettings $Text;$Text=Undo-ExactCoreLazyTools $Text
+    }else{
+        if($Text.Contains('# CAFE_ATTESTED_CORE_LAZY_TOOLS_V1') -or $Text.Contains('# CAFE_ATTESTED_CORE_LAZY_SETTINGS_V1')){throw 'Core-only UI marker leaked into Home.'}
+        $Text=Undo-ExactCoreLazyTools $Text -HomeTools
+    }
     $lf=[string][char]13+[string][char]10
     $tokens=$null;$errs=$null
     $ast=[Management.Automation.Language.Parser]::ParseFile((Join-Path $repo 'launcher\managed\CafeManagedStartupProfileWorker.ps1'),[ref]$tokens,[ref]$errs)
@@ -456,6 +467,7 @@ try{
         Copy-Item -LiteralPath (Join-Path $repo 'home-remote/HomeRemote.ps1') -Destination (Join-Path $fakeSource 'home-remote/HomeRemote.ps1')
         foreach($leaf in @('home-remote/managed/CafeManagedHomeStarterSettings.ps1',
                            'launcher/managed/CafeManagedStartupProfileWorker.ps1',
+                           'launcher/managed/CafeCoreLazyToolsTemplate.txt',
                            'home-remote/start-broker-review/Open-CafeHomeStarterPilotSettings.ps1')){
             $copy=Join-Path $fakeSource $leaf
             $null=[IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($copy))

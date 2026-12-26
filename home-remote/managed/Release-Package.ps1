@@ -274,10 +274,10 @@ function Add-AttestedManagedDeferredNativeHelpers {
     return ,$result
 }
 
-# Core-only on-first-Select UI construction. Keep the portable and Home
-# launchers and the visible/pairing/profile paths unchanged.
+# Managed on-first-Select Tools UI construction. Keep the portable launcher
+# and visible/pairing/profile paths unchanged; Core and Home markers differ.
 function Add-AttestedCoreLazyToolsTab {
-    param([byte[]]$Bat,[string]$Source)
+    param([byte[]]$Bat,[string]$Source,[switch]$HomeTools)
     $text=$script:ReleaseEncoding.GetString($Bat)
     $nl=[string][char]13+[string][char]10
     function Get-ExactToolsRegion([string]$Start,[string]$End){
@@ -326,7 +326,15 @@ function Add-AttestedCoreLazyToolsTab {
     $button='function New-Tile {'+$nl+"`tparam([string]`$Text,[int]`$Index,[scriptblock]`$Action,[switch]`$Primary,[string]`$EditProfile='')"+$nl+"`t`$button=New-Object System.Windows.Forms.Button"
     if([regex]::Matches($text,[regex]::Escape($button)).Count -ne 1){throw 'Unexpected New-Tile button construction.'}
     $state=@('# CAFE_ATTESTED_CORE_TOOLS_STATE_V1','$script:CafeCoreToolsReady=$false;$script:CafeCoreToolsBuilding=$false;$script:CafeCoreToolsCleanupFailed=$false','$script:CafeCoreToolsOwned=$null;$script:toolsFlow=$null;$script:ManualDpiInput=$null;$script:ManualDpiChangeButton=$null','# END_CAFE_ATTESTED_CORE_TOOLS_STATE_V1') -join $nl
-    $text=$text.Replace($g,$state).Replace($a,$body).Replace($t,'# Core Tools controls constructed on first tab selection.').Replace($button,$button+$nl+"`tif(`$script:CafeCoreToolsBuilding -and -not `$EditProfile){`$script:CafeCoreToolsOwned.Add(`$button)}")
+    # Same independently reconstructed UI transformation; family markers are
+    # explicit so Home never gains Core timing or lazy Settings authority.
+    $note='# Core Tools controls constructed on first tab selection.'
+    if($HomeTools){
+        $state=$state.Replace('CAFE_ATTESTED_CORE_TOOLS_STATE_V1','CAFE_ATTESTED_HOME_TOOLS_STATE_V1')
+        $body=$body.Replace('CAFE_ATTESTED_CORE_LAZY_TOOLS_V1','CAFE_ATTESTED_HOME_LAZY_TOOLS_V1')
+        $note='# Home Tools controls constructed on first tab selection.'
+    }
+    $text=$text.Replace($g,$state).Replace($a,$body).Replace($t,$note).Replace($button,$button+$nl+"`tif(`$script:CafeCoreToolsBuilding -and -not `$EditProfile){`$script:CafeCoreToolsOwned.Add(`$button)}")
     $marker='# POWERSHELL_GUI'+$nl;$offset=$text.IndexOf($marker,[StringComparison]::Ordinal)
     $tokens=$null;$errors=$null
     if($offset -lt 0){throw 'Core Tools launcher marker missing.'}
@@ -615,7 +623,8 @@ try {
         $payload['cafe.bat']=Add-AttestedStartupProfileWorker $payload['cafe.bat'] $source -CoreStageProbe:$CoreOnly
         $payload['cafe.bat']=Add-AttestedManagedDeferredNativeHelpers $payload['cafe.bat']
         $payload['cafe.bat']=Add-AttestedManagedDeferredEditorHelper $payload['cafe.bat']
-        if($CoreOnly){$payload['cafe.bat']=Add-AttestedCoreLazyToolsTab $payload['cafe.bat'] $source;$payload['cafe.bat']=Add-AttestedCoreLazySettingsTab $payload['cafe.bat'] $source}
+        $payload['cafe.bat']=Add-AttestedCoreLazyToolsTab $payload['cafe.bat'] $source -HomeTools:(-not $CoreOnly)
+        if($CoreOnly){$payload['cafe.bat']=Add-AttestedCoreLazySettingsTab $payload['cafe.bat'] $source}
         $null=Read-LauncherIdentity $payload['cafe.bat'] $payload['HomeRemote.ps1']
     }
     if($attestation -and -not $CoreOnly){
