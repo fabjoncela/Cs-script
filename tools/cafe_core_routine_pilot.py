@@ -61,31 +61,31 @@ def prepare(api, version, source, build_id):
 
 
 # Fixed retained build review, not publication authority.
-MANUAL_RECEIPT={"tag":"cafe-github-core-v2026.12.26.6","source":"acfe56a3e125648884865758f8805f37050a1c89","runId":52000475676,"artifactId":17932357724,"artifactSha256":"de9f849edd85ed4b93467daad1306a3b7c70ed0e2c627e25731b2efc0e0468bc","manifestSha256":"9349a3407045a7756a28b2bebba1ce01cf5ed83a2975282cfa5543ff0abe7a05","runtimeSha256":"c4c8516eefb362463ace817ef7c51694bbc5c69502d893751d115bd5a87e3fbe","proofSha256":"e200c803f5f6e437e5f40f3f04ec038476fb536372d49d0ef19648dd92d4ff1b","setupArtifactId":17932956002,"setupArtifactSha256":"56d22be8bc071609c6500f98fa01a38b3810ef453f06090efa7b9c1a55211d42","setupSha256":"5ab2666a94cac53ef5eb1127d5c237f928d81504e28f17910b0d306dde00fd89","setupProofSha256":"d7d498e60aca51c4e2dc83434b7516ccda9ae349ad57850f1f4ed297b4e95b41"}
-MANUAL_PRIOR_SOURCE="da2ab2d4aa14ed4b8a744c86ca7be1a1e4b08f07"
+MANUAL_RECEIPT={"tag":"cafe-github-core-v2026.12.26.8","source":"f5d23f0eeb2f4033e01aafaebd042ee256ee72ee","runId":52007287757,"artifactId":17935600542,"artifactSha256":"24108a8848ee0a0d149589c83e6f7c0ed5bcb618234ceae5def424f1737c4753","manifestSha256":"69f99575cfd503023737dd010d079c3adfc57fb5dd1d9ef2f2b8c0ba97bf6fee","runtimeSha256":"b0bae5be043472c3be98cff0f91acba5402f02708b70c6a4bd615a6aad47538e","proofSha256":"2f3f5ca5eab597b2e14a894e4b871bda56177ea6305059e8b0f8b20e7d82637c","setupArtifactId":17934593021,"setupArtifactSha256":"74492dbcf698e47f0e2c954aa3484f215e3bb208e102f3a7e3fe3ac6942ad3f5","setupSha256":"bd5d5cb66912cccdf4c2f5bd3966fff25aed39329e757f667c2cb97d1a2f3800","setupProofSha256":"fd903fa8857007faf8f41821aac27ad28df0c5a87b8ba90ff64fd7b63d67233b"}
+MANUAL_PRIOR_SOURCE="acfe56a3e125648884865758f8805f37050a1c89"
 MANUAL_PRIOR_PINS={
-    "cafe-github-core-v2026.12.26.5": {
-        "cafe-core-runtime.manifest.json": "2a29b094ce05c79fbe254f917a42007204b8fd078e80e8e2396f0b368377baa0",
-        "cafe-core-runtime.zip": "84d47c0cc43325923d056e21ab4637ba2fc87274cb978edcce4ebaa86a31e584",
-        "runtime-proof.jsonl": "3981f9bcfd03f498f47e199421abf69f9922856d0ebde2d4cf8ef13262efd219"
+    "cafe-github-core-v2026.12.26.6": {
+        "cafe-core-runtime.manifest.json": "9349a3407045a7756a28b2bebba1ce01cf5ed83a2975282cfa5543ff0abe7a05",
+        "cafe-core-runtime.zip": "c4c8516eefb362463ace817ef7c51694bbc5c69502d893751d115bd5a87e3fbe",
+        "runtime-proof.jsonl": "e200c803f5f6e437e5f40f3f04ec038476fb536372d49d0ef19648dd92d4ff1b"
     },
-    "cafe-github-core-setup-v2026.12.26.5": {
-        "cafe-core-setup.zip": "b8d962ad400a09d7fc6d83e920d9935e195d56788d1f12fdd4c68c997b1b8062",
-        "core-setup-proof.jsonl": "e193e20c1fefb9c934de05c26f26efca6f6ec9b3d312270c8ccedff98f7fd85a"
+    "cafe-github-core-setup-v2026.12.26.6": {
+        "cafe-core-setup.zip": "5ab2666a94cac53ef5eb1127d5c237f928d81504e28f17910b0d306dde00fd89",
+        "core-setup-proof.jsonl": "d7d498e60aca51c4e2dc83434b7516ccda9ae349ad57850f1f4ed297b4e95b41"
     }
 }
 
 def validate_manual_selection(env):
     if (env.get("GITHUB_ACTOR")!="fabjoncela" or env.get("GITHUB_TRIGGERING_ACTOR")!="fabjoncela" or
             (env.get("CORE_VERSION"),env.get("CORE_SOURCE"),env.get("CORE_BUILD_RUN"))!=
-            ("2026.12.26.6",MANUAL_RECEIPT["source"],str(MANUAL_RECEIPT["runId"]))):
+            ("2026.12.26.8",MANUAL_RECEIPT["source"],str(MANUAL_RECEIPT["runId"]))):
         raise ValueError("Only exact owner-selected retained Core review is admitted")
 
 def prepare_manual(api, env):
     validate_manual_selection(env)
     info=prepare(api,env["CORE_VERSION"],env["CORE_SOURCE"],env["CORE_BUILD_RUN"])
-    expected={"version":"2026.12.26.6","source":MANUAL_RECEIPT["source"],"build_run":str(MANUAL_RECEIPT["runId"]),
-        "prior_version":"2026.12.26.5","prior_source":MANUAL_PRIOR_SOURCE,
+    expected={"version":"2026.12.26.8","source":MANUAL_RECEIPT["source"],"build_run":str(MANUAL_RECEIPT["runId"]),
+        "prior_version":"2026.12.26.6","prior_source":MANUAL_PRIOR_SOURCE,
         "artifact_id":str(MANUAL_RECEIPT["artifactId"]),"artifact_sha":MANUAL_RECEIPT["artifactSha256"],
         "setup_artifact_id":str(MANUAL_RECEIPT["setupArtifactId"]),"setup_artifact_sha":MANUAL_RECEIPT["setupArtifactSha256"]}
     if info!=expected: raise ValueError("Manual review artifact or prior identity changed")
@@ -97,7 +97,7 @@ def prepare_manual(api, env):
         safe_release(release,tag)
         if {a["name"]:a["digest"] for a in release["assets"]}!={name:"sha256:"+digest for name,digest in pins.items()}:
             raise ValueError("Manual review prior immutable asset changed")
-    tags={MANUAL_RECEIPT["tag"],"cafe-github-core-setup-v2026.12.26.6"}
+    tags={MANUAL_RECEIPT["tag"],"cafe-github-core-setup-v2026.12.26.8"}
     if any(release["tag_name"] in tags for release in api.pages("releases",None)):
         raise ValueError("Manual review candidate release already exists")
     return {**info,"manual_review":"true","expected_receipt":json.dumps(MANUAL_RECEIPT,separators=(",",":")),"expected_prior":json.dumps(MANUAL_PRIOR_PINS,separators=(",",":"))}
