@@ -300,8 +300,8 @@ class TestRoutineRelease(unittest.TestCase):
 class TestExactManualCoreReview(unittest.TestCase):
     def test_manual_review_closed_owner_and_exact_inventory(self):
         r=MANUAL_RECEIPT
-        env={"GITHUB_ACTOR":"fabjoncela","GITHUB_TRIGGERING_ACTOR":"fabjoncela","CORE_VERSION":"2026.12.26.5","CORE_SOURCE":r["source"],"CORE_BUILD_RUN":str(r["runId"])}
-        expected={"version":env["CORE_VERSION"],"source":r["source"],"build_run":str(r["runId"]),"prior_version":"2026.12.26.4","prior_source":MANUAL_PRIOR_SOURCE,"artifact_id":str(r["artifactId"]),"artifact_sha":r["artifactSha256"],"setup_artifact_id":str(r["setupArtifactId"]),"setup_artifact_sha":r["setupArtifactSha256"]}
+        env={"GITHUB_ACTOR":"fabjoncela","GITHUB_TRIGGERING_ACTOR":"fabjoncela","CORE_VERSION":"2026.12.26.6","CORE_SOURCE":r["source"],"CORE_BUILD_RUN":str(r["runId"])}
+        expected={"version":env["CORE_VERSION"],"source":r["source"],"build_run":str(r["runId"]),"prior_version":"2026.12.26.5","prior_source":MANUAL_PRIOR_SOURCE,"artifact_id":str(r["artifactId"]),"artifact_sha":r["artifactSha256"],"setup_artifact_id":str(r["setupArtifactId"]),"setup_artifact_sha":r["setupArtifactSha256"]}
         class ReadOnly:
             def __init__(self):
                 self.run={"run_attempt":1,"actor":{"login":"fabjoncela"},"triggering_actor":{"login":"fabjoncela"}}
