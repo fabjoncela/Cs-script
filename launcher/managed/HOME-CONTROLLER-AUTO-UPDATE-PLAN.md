@@ -945,3 +945,31 @@ proof/shortcut files under a disposable root, exercises exact same-byte
 acceptance and negative family/version/source/subject/proof/owner/actual
 shortcut mutations, changed retained proof, stage/restore and fresh
 confirmation. No real proof enrollment, task or activation marker.
+
+## Separate candidate capability preflight (stacked disarmed review)
+
+Before an idle-discovery offer can reach the one-use planner, the exact held
+candidate must have all four independently verified controller/helper subject and
+proof assets, bounded lengths and exact matching digests. The candidate must be
+strictly above the protected controller floor and contain different controller
+bytes; higher Home runtime versions alone or an identical controller image do
+not authorize replacement. Reflection-only inspection requires the complete
+existing Auto49 resource inventory and exact MaintenanceV2 marker bytes, with
+bounded individual/aggregate resource lengths; the native helper repeats this
+check after its own held proof admission. This is only a structural rejection
+gate, not production compatibility/consent issuance, and does not modify the
+current disarmed helper or independent Center producer requirements.
+
+Native disposable fixtures combine inert controller-family release discovery,
+mocked independent attestation, exact held controller/helper bytes, real DPAPI
+controller selection under the #376 exclusive handoff identity, and a read-only
+plan. A newer runtime-only release does not change the controller floor. They
+reject missing/substituted helper proof, unverified inventory, identical
+controller image, malformed and Legacy41 resource inventories, and changed
+marker bytes even with the same assembly identity. Separate actual dormant
+Starter and existing bound Center gates refuse replacement without mutation.
+No plan creates a protected intent, real task, owner approval or install.
+The actual independent compatibility producer, operational helper provenance,
+protected Starter migration and hosted real paired health/rollback acceptance
+remain prerequisites for automatic controller updates. Do not activate or merge
+these stacked review changes as a completed feature.

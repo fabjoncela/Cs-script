@@ -19,6 +19,26 @@ try{
     $helper=[IO.FileStream]::new($build.Executable,'Open','Read','Read')
     $bytes=[IO.File]::ReadAllBytes($build.Executable)
     $mod=Import-Module (Join-Path $PSScriptRoot 'CafeManagedHomeControllerHelperProvision.psm1') -Force -PassThru -DisableNameChecking
+    # Actual reflection-only native resource contracts, inert unique fixture images.
+    $contract=Import-Module (Join-Path $PSScriptRoot 'CafeCenterResourceContractReview.psm1') -PassThru -DisableNameChecking
+    $inventory=@(& $contract {Get-CafeCenterReviewedControllerResources Auto49})
+    $legacy=@(& $contract {Get-CafeCenterReviewedControllerResources Legacy41})
+    $csc=Join-Path ([Environment]::GetFolderPath([Environment+SpecialFolder]::Windows)) 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
+    $dummy=Join-Path $area 'inert.txt';[IO.File]::WriteAllText($dummy,'inert')
+    $marker=Join-Path $area 'marker.txt';$badMarker=Join-Path $area 'bad-marker.txt'
+    [IO.File]::WriteAllText($marker,'CafeHomeControllerMaintenanceV2');[IO.File]::WriteAllText($badMarker,'CafeHomeControllerMaintenanceV1')
+    $fixtureCs=Join-Path $area 'Inert.cs';[IO.File]::WriteAllText($fixtureCs,'public static class Inert { public static int Main(){return 97;} }')
+    foreach($case in 'Auto49','Legacy41','WrongMarker','Extra','Missing'){
+        $names=if($case -ceq 'Legacy41'){$legacy}elseif($case -ceq 'Extra'){@($inventory)+@('unexpected.resource')}elseif($case -ceq 'Missing'){@($inventory|Select-Object -Skip 1)}else{$inventory}
+        $caseRoot=Join-Path $area $case;$null=[IO.Directory]::CreateDirectory($caseRoot)
+        $fixtureExe=Join-Path $caseRoot 'InertController.exe'
+        $resources=@(foreach($name in $names){$f=if($name -ceq 'CafeHomeController.Maintenance.v2'){if($case -ceq 'WrongMarker'){$badMarker}else{$marker}}else{$dummy};'/resource:'+$f+','+$name})
+        $null=& $csc /nologo /target:exe ("/out:"+$fixtureExe) @resources $fixtureCs
+        if($LASTEXITCODE){throw 'Inert controller inventory compile failed'}
+        $fixtureBytes=[IO.File]::ReadAllBytes($fixtureExe)
+        $accepted=& $mod {param($b) Test-CafeControllerCandidateAuto49Capability $b} $fixtureBytes
+        if($accepted -ne ($case -ceq 'Auto49')){throw ('Unexpected candidate capability: '+$case)}
+    }
     & $mod {
         param($r,$lock,$image,$helper,$digest,$owner,$pair,$bytes,$helperSha)
         if(Test-CafeControllerMaintenanceHelperActivationCapability $bytes){throw 'Review-only helper gained activation authority.'}
@@ -135,6 +155,11 @@ try{
     $null=[IO.Directory]::CreateDirectory($center)
     [IO.File]::WriteAllText((Join-Path $center 'home-control.v1'),'inert binding fixture')
     if(& $signIn {param($r) Test-CafeControllerAutoPreservesControlCenter $r} $root){throw 'Existing Control Center binding accepted automatic controller rebind.'}
+    $dormant=Join-Path $root 'HomeStarter';$null=[IO.Directory]::CreateDirectory($dormant)
+    [IO.File]::WriteAllText((Join-Path $dormant 'starter-first-pending.v1'),'inert dormant receipt bytes')
+    if(& $signIn {param($r,$o) Test-CafeControllerReplacementPreservesStarter $r $o} $root $owner){throw 'Dormant Starter incorrectly allowed controller replacement.'}
+    if(-not [IO.File]::Exists((Join-Path $dormant 'starter-first-pending.v1'))){throw 'Dormant Starter was modified by review.'}
+
     $badMigration=@{Root=$root;Paths=@{(Join-Path $root 'entry\CafeManagedUpdateHost.exe')=('0'*64)}}
     if(& $mod {param($p) Find-CafeScheduledControllerMigrationReview $p} $badMigration){throw 'Changed protected digest admitted background migration proof.'}
     # FileStreams transferred through an actual asynchronous PowerShell

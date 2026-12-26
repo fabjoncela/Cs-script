@@ -24,6 +24,35 @@ function Test-CafeControllerMaintenanceHelperActivationCapability([byte[]]$Bytes
         }finally{$stream.Dispose()}
     }catch{return $false}
 }
+# Independent compatibility and selection still require their real producer.
+# This structural check can only *reject* incompatible candidate bytes; it
+# cannot issue approval, create a marker, or choose a controller from runtime.
+function Test-CafeControllerCandidateAuto49Capability([byte[]]$Bytes){
+    try{
+        if($Bytes.Length -lt 1 -or $Bytes.Length -gt 8MB){return $false}
+        $assembly=[Reflection.Assembly]::ReflectionOnlyLoad($Bytes)
+        $center=Import-Module (Join-Path $PSScriptRoot 'CafeManagedHomeControllerCenterRebind.psm1') -PassThru -DisableNameChecking
+        $names=@($assembly.GetManifestResourceNames())
+        if(-not (& $center {param($n) Test-CafeCenterReviewedControllerInventory Auto49 $n} $names)){return $false}
+        $total=0L
+        foreach($name in $names){
+            $stream=$assembly.GetManifestResourceStream($name)
+            if(-not $stream){return $false}
+            try{
+                if($stream.Length -lt 1 -or $stream.Length -gt 2MB){return $false}
+                $total+=$stream.Length;if($total -gt 8MB){return $false}
+                if($name -ceq 'CafeHomeController.Maintenance.v2'){
+                    $expected=[Text.Encoding]::UTF8.GetBytes('CafeHomeControllerMaintenanceV2')
+                    if($stream.Length -ne $expected.Length){return $false}
+                    $actual=[byte[]]::new($expected.Length)
+                    for($i=0;$i -lt $actual.Length;$i+=$n){$n=$stream.Read($actual,$i,$actual.Length-$i);if($n -lt 1){return $false}}
+                    if([Convert]::ToBase64String($actual) -cne [Convert]::ToBase64String($expected)){return $false}
+                }
+            }finally{$stream.Dispose()}
+        }
+        return $true
+    }catch{return $false}
+}
 function Open-CafeCurrentControllerHelperProof([string]$Root,[IO.FileStream]$Lock,$Boot,[string]$Pair,[string]$Version,[string]$Source,[string]$IndependentDirectory='', [hashtable]$IndependentPins){
     $handles=[Collections.Generic.List[IO.FileStream]]::new()
     $keep=$false
@@ -415,8 +444,8 @@ function Find-CafeScheduledControllerReview($Policy){
         $controller[0].Position=0
         $controllerBytes=& $core {param($f) ,(Read-CafeManagedExactStream $f ([int]$f.Length))} $controller[0]
         $controller[0].Position=0
-        $assembly=[Reflection.Assembly]::ReflectionOnlyLoad($controllerBytes)
-        if(@($assembly.GetManifestResourceNames()|Where-Object {$_ -ceq 'CafeHomeController.Maintenance.v2'}).Count -ne 1){return}
+        if(-not(Test-CafeControllerCandidateAuto49Capability $controllerBytes)){return}
+        [void]($held|Add-Member NoteProperty Auto49CapabilityVerified $true)
         [void]($held|Add-Member NoteProperty VerifiedUtc ([DateTime]::UtcNow.Ticks))
         $retain=$true
         return @{Status='ControllerCandidateProofVerifiedNotActivated';Offer=$candidate.Offer;Directory=$candidate.Directory;Review=$held;Current=$Policy.Current}

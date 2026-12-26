@@ -207,6 +207,12 @@ function Invoke-CafeNativeControllerMaintenanceHelperFromIntent {
         $nextBytes=& $core {param($s) ,(Read-CafeManagedExactStream $s ([int]$s.Length))} $candidateHelper[0]
         $candidateHelper[0].Position=0
         if(-not (& $provision {param($b) Test-CafeControllerMaintenanceHelperActivationCapability $b} $nextBytes)){return 'CandidateHelperCapabilityMissing'}
+        $candidateController=@($review.Handles|Where-Object {$_.Name -ieq (Join-Path $review.Directory 'CafeManagedUpdateHost.exe')})
+        if($candidateController.Count -ne 1){return 'NativeHelperProofRejected'}
+        $candidateController[0].Position=0
+        $candidateBytes=& $core {param($f) ,(Read-CafeManagedExactStream $f ([int]$f.Length))} $candidateController[0]
+        $candidateController[0].Position=0
+        if(-not (& $provision {param($b) Test-CafeControllerCandidateAuto49Capability $b} $candidateBytes)){return 'CandidateControllerCapabilityMissing'}
         $review.Status='ControllerMaintenanceInputsVerifiedHeld'
         if(-not (Publish-CafeControllerHelperReady $root $claim $pairWitness $helper $helperSha $commands)){return 'NativeHelperReadyRejected'}
         # Wait only for exact observed original processes; no force stop and
