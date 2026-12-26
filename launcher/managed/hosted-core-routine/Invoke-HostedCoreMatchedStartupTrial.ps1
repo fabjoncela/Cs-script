@@ -1,7 +1,7 @@
 # Disposable exact-profile only. No production files, profile actions or proof shortcuts.
 function Read-CafeHostedCoreNumericStages([string]$stageText,[string]$source){
     $compile=$null;$layout=$null
-    if($stageText -cnotmatch '^CafeStartupStagesV[12] entryBeforeProof=([0-9]{1,6}) proof=([0-9]{1,6}) proofToPreflight=([0-9]{1,6}) preflight=([0-9]{1,6}) spawnPrep=([0-9]{1,6}) hostBoot=([0-9]{1,6}) childReverify=([0-9]{1,6}) payloadPrep=([0-9]{1,6}) payloadParse=([0-9]{1,6}) uiShown=([0-9]{1,6}) uiPaint=([0-9]{1,6}) profileSettled=([0-9]{1,6}) checksSettled=([0-9]{1,6})(?: startupCompile=([0-9]{1,6}) dashboardLayout=([0-9]{1,6}))? source=(Backend|GitHubMirror|LocalFallback|LocalPending)$'){
+    if($stageText.Length -gt 450 -or $stageText -cnotmatch '\ACafeStartupStagesV[12] entryBeforeProof=([0-9]{1,6}) proof=([0-9]{1,6}) proofToPreflight=([0-9]{1,6}) preflight=([0-9]{1,6}) spawnPrep=([0-9]{1,6}) hostBoot=([0-9]{1,6}) childReverify=([0-9]{1,6}) payloadPrep=([0-9]{1,6}) payloadParse=([0-9]{1,6}) uiShown=([0-9]{1,6}) uiPaint=([0-9]{1,6}) profileSettled=([0-9]{1,6}) checksSettled=([0-9]{1,6})(?: startupCompile=([0-9]{1,6}) dashboardLayout=([0-9]{1,6}))? source=(Backend|GitHubMirror|LocalFallback|LocalPending)\z'){
         throw 'Missing exact numeric stage evidence'
     }
     $values=@(1..13|ForEach-Object {[long]$Matches[$_]});$stageSource=$Matches[16]

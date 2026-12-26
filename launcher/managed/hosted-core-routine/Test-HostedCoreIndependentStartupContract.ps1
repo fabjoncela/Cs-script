@@ -57,7 +57,7 @@ $parsed=Read-CafeHostedCoreNumericStages $v1 Backend
 if($parsed.HasDetail -or $parsed.Values.Count -ne 13 -or $parsed.Values[10] -ne 110){throw 'Exact V1 parser compatibility failed'}
 $parsed=Read-CafeHostedCoreNumericStages $v2 Backend
 if(-not $parsed.HasDetail -or $parsed.Compile -ne 40 -or $parsed.Layout -ne 60){throw 'Exact V2 parser failed'}
-foreach($bad in @($v2.Replace('V2','V1'),$v1.Replace('V1','V2'),$v2.Replace('dashboardLayout=60','dashboardLayout=-1'),$v2.Replace('dashboardLayout=60','dashboardLayout=100'),$v2.Replace('source=Backend','source=GitHubMirror'),$v2.Replace('proof=20','proof=120001'))){
+foreach($bad in @($v2.Replace('V2','V1'),$v1.Replace('V1','V2'),$v2.Replace('dashboardLayout=60','dashboardLayout=-1'),$v2.Replace('dashboardLayout=60','dashboardLayout=100'),$v2.Replace('source=Backend','source=GitHubMirror'),$v2.Replace('proof=20','proof=120001'),($v2.Replace('uiPaint=110','uiPaint=120000').Replace('startupCompile=40','startupCompile=120001').Replace('dashboardLayout=60','dashboardLayout=0')),($v2+[char]10))){
     $rejected=$false;try{$null=Read-CafeHostedCoreNumericStages $bad Backend}catch{$rejected=$true}
     if(-not $rejected){throw 'Invalid diagnostic version, missing stage, overlap, source or bound accepted'}
 }
