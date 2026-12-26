@@ -36,9 +36,18 @@ try{
     $aged=$good.Clone();$aged.Utc=$old
     $badComponent=$good.Clone();$badComponent.Component='TOKEN-FIXTURE'
     $extra=$good.Clone();$extra.Extra='secret'
-    [IO.File]::WriteAllText($path,(@{Schema=1;Records=@($aged,$badComponent,$extra,$good)}|ConvertTo-Json -Depth 4))
+    $wrongConfirm=$good.Clone();$wrongConfirm.Action='CheckAgentUpdate';$wrongConfirm.Component='Home Agent'
+    $wrongStage=$good.Clone();$wrongStage.Stage='Awaiting verification'
+    $wrongRequest=$good.Clone();$wrongRequest.Action='StartAgent';$wrongRequest.Component='Home Agent';$wrongRequest.Outcome='Requested'
+    $wrongDeferred=$good.Clone();$wrongDeferred.Outcome='Deferred'
+    $lowercase=[ordered]@{utc=$new;Component='Managed Cafe';Action='OpenCafe';Outcome='Confirmed';Stage='Local result';Build='Not verified'}
+    [IO.File]::WriteAllText($path,(@{Schema=1;Records=@($aged,$badComponent,$extra,$wrongConfirm,$wrongStage,$wrongRequest,$wrongDeferred,$lowercase,$good)}|ConvertTo-Json -Depth 4))
     $rows=@(Get-CafeCenterActivity -Root $root)
     Assert ($rows.Count -eq 1 -and $rows[0].Action -ceq 'OpenCafe') 'Malformed or aged row returned'
+    [IO.File]::WriteAllText($path,(@{Schema='1';Records=@($good)}|ConvertTo-Json -Depth 4))
+    Assert (@(Get-CafeCenterActivity -Root $root).Count -eq 0) 'String schema accepted'
+    [IO.File]::WriteAllText($path,(@{schema=1;Records=@($good)}|ConvertTo-Json -Depth 4))
+    Assert (@(Get-CafeCenterActivity -Root $root).Count -eq 0) 'Case-shifted schema accepted'
     [IO.File]::WriteAllText($path,('x'*50000))
     Assert (@(Get-CafeCenterActivity -Root $root).Count -eq 0) 'Oversized history returned'
     Assert (Write-CafeCenterActivity -Root $root -Action 'Refresh' -Outcome $null) 'Malformed history recovery failed'
