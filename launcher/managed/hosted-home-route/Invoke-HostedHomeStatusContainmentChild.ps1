@@ -61,6 +61,47 @@ try{
                 Write-Output ('FAIL: inert shell diagnostic '+$label+' '+[Math]::Min(31000,[int]$clock.ElapsedMilliseconds)+'ms.')
             }finally{if(-not $shell.HasExited){$shell.Kill();$null=$shell.WaitForExit(1000)};$shell.Dispose()}
         }catch{Write-Output 'FAIL: inert shell diagnostic unavailable.'}
+        # Reconstruct the exact inert embedded script (not an installed
+        # script) and hold it as the native wrapper does. No job assignment
+        # or status admission in this separate post-failure diagnostic.
+        $diagnosticDir=$null;$held=$null;$probe=$null
+        try{
+            $assembly=[Reflection.Assembly]::ReflectionOnlyLoad([IO.File]::ReadAllBytes($exe))
+            $res=$assembly.GetManifestResourceStream('CafeHomeController.Invoke-CafeManagedHomeController.ps1')
+            if(-not $res -or $res.Length -lt 1 -or $res.Length -gt 65536){throw 'Missing inert diagnostic resource.'}
+            try{$mem=[IO.MemoryStream]::new();$res.CopyTo($mem);$bytes=$mem.ToArray()}finally{$res.Dispose();if($mem){$mem.Dispose()}}
+            $diagnosticDir=Join-Path $local ('.cafe-inert-status-diagnostic-'+[guid]::NewGuid().ToString('N'))
+            $null=[IO.Directory]::CreateDirectory($diagnosticDir)
+            $file=Join-Path $diagnosticDir 'Invoke-CafeManagedHomeController.ps1'
+            $write=[IO.FileStream]::new($file,'CreateNew','Write','None')
+            try{$write.Write($bytes,0,$bytes.Length);$write.Flush($true)}finally{$write.Dispose()}
+            $held=[IO.FileStream]::new($file,'Open','Read','Read')
+            $info=[Diagnostics.ProcessStartInfo]::new((Join-Path ([Environment]::SystemDirectory) 'WindowsPowerShell\v1.0\powershell.exe'),('-NoLogo -NoProfile -NonInteractive -STA -File "'+$file+'" -Operation HomeStatus'))
+            $info.UseShellExecute=$false;$info.CreateNoWindow=$true;$info.RedirectStandardOutput=$true;$info.RedirectStandardError=$true;$info.WorkingDirectory=$diagnosticDir
+            $info.EnvironmentVariables['LOCALAPPDATA']=$local
+            $info.EnvironmentVariables['PSModulePath']=Join-Path $native 'Modules'
+            $info.EnvironmentVariables['PATH']=[Environment]::SystemDirectory+';'+$native
+            $clock=[Diagnostics.Stopwatch]::StartNew();$probe=[Diagnostics.Process]::Start($info)
+            $buf=[char[]]::new(128);$ebuf=[char[]]::new(1)
+            $read=$probe.StandardOutput.ReadAsync($buf,0,$buf.Length);$errorRead=$probe.StandardError.ReadAsync($ebuf,0,1)
+            $left=15000-[int]$clock.ElapsedMilliseconds;$ok=$left -gt 0 -and $probe.WaitForExit($left) -and $probe.ExitCode -eq 0
+            $left=15000-[int]$clock.ElapsedMilliseconds
+            if($ok -and $left -gt 0 -and $read.Wait($left)){
+                $left=15000-[int]$clock.ElapsedMilliseconds
+                $ok=$left -gt 0 -and $errorRead.Wait($left) -and $errorRead.Result -eq 0 -and ([string]::new($buf,0,$read.Result)).TrimEnd("`r","`n") -ceq '{"schema":1,"status":"HomeStatusUnavailable"}'
+            }else{$ok=$false}
+            $label=if($ok){'Ready'}else{'Unavailable'}
+            Write-Output ('FAIL: inert held file diagnostic '+$label+' '+[Math]::Min(16000,[int]$clock.ElapsedMilliseconds)+'ms.')
+        }catch{Write-Output 'FAIL: inert held file diagnostic unavailable.'}
+        finally{
+            if($probe){if(-not $probe.HasExited){$probe.Kill();$null=$probe.WaitForExit(1000)};$probe.Dispose()}
+            if($held){$held.Dispose()}
+            if($diagnosticDir){
+                $f=Join-Path $diagnosticDir 'Invoke-CafeManagedHomeController.ps1'
+                if([IO.File]::Exists($f)){[IO.File]::Delete($f)}
+                if([IO.Directory]::Exists($diagnosticDir)){[IO.Directory]::Delete($diagnosticDir,$false)}
+            }
+        }
 
     }
     $reason=switch -Exact ($_.Exception.Message){
