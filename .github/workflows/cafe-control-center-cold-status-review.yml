@@ -1,0 +1,26 @@
+name: Control Center cold status source qualification
+on:
+  pull_request:
+    paths:
+      - 'launcher/control-center/CafeControlCenterColdCapabilityReview.ps1'
+      - 'launcher/control-center/CafeControlCenterColdStatusShellReview.ps1'
+      - 'launcher/control-center/New-CafeControlCenterColdStatusSourceReview.ps1'
+      - 'launcher/control-center/Test-CafeControlCenterColdStatusSourceReview.ps1'
+      - 'launcher/control-center/New-CafeControlCenterCombinedSourceReview.ps1'
+      - '.github/workflows/cafe-control-center-cold-status-review.yml'
+permissions:
+  contents: read
+jobs:
+  inert-native:
+    if: github.repository == 'fabjoncela/Cs-script' && github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: windows-2025
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Qualify inert native first-paint and bounded worker behavior
+        shell: powershell
+        run: |
+          $ErrorActionPreference='Stop'
+          & ./launcher/control-center/Test-CafeControlCenterColdStatusSourceReview.ps1
