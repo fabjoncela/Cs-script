@@ -673,14 +673,20 @@ function Get-CafeQuitPostReleaseObservationReason($Before,$Fresh,[string]$Build,
 # game, paused/busy/ineligible state, or missed deadline; no sent-command retry.
 function Wait-CafeQuitPostReleaseReady($Before,[string]$Build,[long]$ReleasedAt,[scriptblock]$ReadObservation,[scriptblock]$StillAllowed,[scriptblock]$Delay={Start-Sleep -Milliseconds 250}){
     $clock=[Diagnostics.Stopwatch]::StartNew()
+    # Carry forward every structurally valid same-worker observation, even
+    # an unready one. A later Ready cannot rewind past an intervening state.
+    $last=$Before
     for($i=0;$i -lt 33 -and $clock.ElapsedMilliseconds -lt 8000;$i++){
         try{
             $safe=& $StillAllowed
             if($safe -isnot [bool] -or -not $safe){return @{Reason='PreSignalGuardChanged'}}
+            if($clock.ElapsedMilliseconds -ge 8000){break}
             $fresh=& $ReadObservation
             if($null -eq $fresh){return @{Reason='StatusUnreadable'}}
-            $reason=Get-CafeQuitPostReleaseObservationReason $Before $fresh $Build ([DateTime]::UtcNow.Ticks) $ReleasedAt $false
+            $reason=Get-CafeQuitPostReleaseObservationReason $last $fresh $Build ([DateTime]::UtcNow.Ticks) $ReleasedAt $false
             if($clock.ElapsedMilliseconds -ge 8000){break}
+            if($reason -cnotin @('Ready','WaitingForFreshReadyPoll')){return @{Reason=$reason}}
+            $last=$fresh
             if($reason -ceq 'Ready'){
                 $safe=& $StillAllowed
                 if($safe -isnot [bool] -or -not $safe){return @{Reason='PreSignalGuardChanged'}}
@@ -690,9 +696,11 @@ function Wait-CafeQuitPostReleaseReady($Before,[string]$Build,[long]$ReleasedAt,
                 # cached snapshot, and refuse rewound/foreign evidence.
                 $again=& $ReadObservation
                 if($null -eq $again){return @{Reason='StatusUnreadable'}}
-                $reason=Get-CafeQuitPostReleaseObservationReason $fresh $again $Build ([DateTime]::UtcNow.Ticks) $ReleasedAt $false
+                $reason=Get-CafeQuitPostReleaseObservationReason $last $again $Build ([DateTime]::UtcNow.Ticks) $ReleasedAt $false
                 if($clock.ElapsedMilliseconds -ge 8000){break}
-                if($reason -ceq 'Ready'){return @{Reason='Ready';Status=$again}}
+                if($reason -cnotin @('Ready','WaitingForFreshReadyPoll')){return @{Reason=$reason}}
+                $last=$again
+                if($reason -ceq 'Ready'){return @{Reason='Ready';Status=$again;WaitClock=$clock}}
             }
             if($reason -cne 'WaitingForFreshReadyPoll'){return @{Reason=$reason}}
         }catch{return @{Reason='PreSignalObservationFailed'}}
@@ -703,8 +711,12 @@ function Wait-CafeQuitPostReleaseReady($Before,[string]$Build,[long]$ReleasedAt,
 
 # The only send point. The native waiter owns acknowledgement handling and
 # never calls this again, including after ambiguous/lost acknowledgement.
-function Send-CafeExactLocalControlSignalOnce([Threading.EventWaitHandle]$Signal){
-    return $Signal.Set()
+function Send-CafeExactLocalControlSignalOnce([Threading.EventWaitHandle]$Signal,[Diagnostics.Stopwatch]$ReadyClock=$null){
+    # Last admission check at the one native send site. A blocking caller
+    # cannot use an expired pre-signal readiness witness.
+    if($ReadyClock -and $ReadyClock.ElapsedMilliseconds -ge 8000){return 'DeadlineExpired'}
+    if($Signal.Set()){return 'Sent'}
+    return 'Rejected'
 }
 
 # Same fixed local maintenance Quit helper used by the reviewed
@@ -763,6 +775,7 @@ function Request-CafeExactLocalHomeAgentQuit {
         # Only the local Quit path with a genuine released-fence threshold
         # may wait for a fresh poll. No signal has been opened or sent yet.
         if($worker.HasExited -or $controllers[0].HasExited){return 'IdentityNotVerified'}
+        $readyClock=$null
         if($RequirePollAfterUtcTicks){
             $observed=Wait-CafeQuitPostReleaseReady $s $ExpectedAgentBuild $RequirePollAfterUtcTicks {
                 & $script:Core {param($p) [Text.UTF8Encoding]::new($false,$true).GetString((Read-CafeManagedBytes $p 4096))|ConvertFrom-Json} $status
@@ -776,6 +789,11 @@ function Request-CafeExactLocalHomeAgentQuit {
                 return 'NotIdleOrStale'
             }
             $fresh=$observed.Status
+            $readyClock=$observed.WaitClock
+            if($readyClock -isnot [Diagnostics.Stopwatch] -or $readyClock.ElapsedMilliseconds -ge 8000){
+                if($null -ne $ObservationRefusal){$ObservationRefusal.Value='PreSignal.FreshReadyPollTimeout'}
+                return 'NotIdleOrStale'
+            }
         }else{
             try{
                 $fresh=& $script:Core {param($p) [Text.UTF8Encoding]::new($false,$true).GetString((Read-CafeManagedBytes $p 4096))|ConvertFrom-Json} $status
@@ -796,8 +814,19 @@ function Request-CafeExactLocalHomeAgentQuit {
         $name=$prefix+$owner+'-'+[int]$s.pid+'-'+[long]$s.started
         try{$event=[Threading.EventWaitHandle]::OpenExisting($name,[Security.AccessControl.EventWaitHandleRights]::Modify)}
         catch [Threading.WaitHandleCannotBeOpenedException]{if($Action -ceq 'Quit'){return 'LocalQuitNotSupported'};return 'LocalControlNotSupported'}
+        # Even opening the native signal may block. No send is attempted if
+        # the monotonic pre-signal ready deadline expired in the meantime.
+        if($readyClock -and $readyClock.ElapsedMilliseconds -ge 8000){
+            if($null -ne $ObservationRefusal){$ObservationRefusal.Value='PreSignal.FreshReadyPollTimeout'}
+            return 'NotIdleOrStale'
+        }
         $sent=[DateTime]::UtcNow.Ticks
-        if(-not (Send-CafeExactLocalControlSignalOnce $event)){if($Action -ceq 'Quit'){return 'QuitRequestFailed'};return 'LocalControlRequestFailed'}
+        $sendResult=Send-CafeExactLocalControlSignalOnce $event $readyClock
+        if($sendResult -ceq 'DeadlineExpired'){
+            if($null -ne $ObservationRefusal){$ObservationRefusal.Value='PreSignal.FreshReadyPollTimeout'}
+            return 'NotIdleOrStale'
+        }
+        if($sendResult -cne 'Sent'){if($Action -ceq 'Quit'){return 'QuitRequestFailed'};return 'LocalControlRequestFailed'}
         if($Action -cne 'Quit'){
             $limit=[DateTime]::UtcNow.AddSeconds(8)
             do{

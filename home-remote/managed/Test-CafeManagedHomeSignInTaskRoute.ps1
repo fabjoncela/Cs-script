@@ -399,8 +399,9 @@ $module=Import-Module (Join-Path $PSScriptRoot 'CafeManagedHomeSignInTaskRoute.p
     try{
         $q=[Collections.Generic.Queue[object]]::new();$q.Enqueue($old);$q.Enqueue($ready);$q.Enqueue($ready)
         $result=Wait-CafeQuitPostReleaseReady $old 'abcdef123456' $released ({$q.Dequeue()}.GetNewClosure()) {$true} {}
-        Assert-True ($result.Reason -ceq 'Ready' -and $q.Count -eq 0 -and -not $event.WaitOne(0)) 'Bounded observation itself must not send.'
-        Assert-True (Send-CafeExactLocalControlSignalOnce $event) 'Single disposable native signal.'
+        Assert-True ($result.Reason -ceq 'Ready' -and $result.WaitClock -is [Diagnostics.Stopwatch] -and $q.Count -eq 0 -and -not $event.WaitOne(0)) 'Bounded observation itself must not send.'
+        $deadlineClock=$result.WaitClock
+        Assert-True ((Send-CafeExactLocalControlSignalOnce $event $deadlineClock) -ceq 'Sent') 'Single disposable native signal.'
         Assert-True ($event.WaitOne(0) -and -not $event.WaitOne(0)) 'One signal; no replay on absent acknowledgement.'
         $reads=@{Count=0}
         $result=Wait-CafeQuitPostReleaseReady $old 'abcdef123456' $released ({$reads.Count++;$old}.GetNewClosure()) {$true} {}
@@ -408,8 +409,29 @@ $module=Import-Module (Join-Path $PSScriptRoot 'CafeManagedHomeSignInTaskRoute.p
         $q=[Collections.Generic.Queue[object]]::new();$q.Enqueue($ready);$bad=$ready.PSObject.Copy();$bad.ready=$false;$bad.advancedBusy=$true;$q.Enqueue($bad)
         $result=Wait-CafeQuitPostReleaseReady $old 'abcdef123456' $released ({$q.Dequeue()}.GetNewClosure()) {$true} {}
         Assert-True ($result.Reason -ceq 'AgentBusy' -and -not $event.WaitOne(0)) 'Changed state after final route gate cannot signal.'
+        # A -> later unready B -> earlier Ready C (but still after A):
+        # neither a loop iteration nor the final re-read may forget B.
+        $initial=$old.PSObject.Copy();$initial.updated=$now-3000
+        $unready=$ready.PSObject.Copy();$unready.ready=$false;$unready.updated=$now-1000;$unready.lastPoll=$released+30
+        $rewind=$ready.PSObject.Copy();$rewind.updated=$now-2000;$rewind.lastPoll=$released+20
+        $q=[Collections.Generic.Queue[object]]::new();$q.Enqueue($unready);$q.Enqueue($rewind)
+        $result=Wait-CafeQuitPostReleaseReady $initial 'abcdef123456' $released ({$q.Dequeue()}.GetNewClosure()) {$true} {}
+        Assert-True ($result.Reason -ceq 'StatusRewound' -and -not $event.WaitOne(0)) 'A later unready observation may not be rewound to earlier Ready.'
+        $firstReady=$ready.PSObject.Copy();$firstReady.updated=$now-2500;$firstReady.lastPoll=$released+15
+        $q=[Collections.Generic.Queue[object]]::new();$q.Enqueue($firstReady);$q.Enqueue($unready);$q.Enqueue($rewind)
+        $result=Wait-CafeQuitPostReleaseReady $initial 'abcdef123456' $released ({$q.Dequeue()}.GetNewClosure()) {$true} {}
+        Assert-True ($result.Reason -ceq 'StatusRewound' -and -not $event.WaitOne(0)) 'Final unready re-read must advance the next loop witness.'
+        $rewind.updated=$now;$q=[Collections.Generic.Queue[object]]::new();$q.Enqueue($unready);$q.Enqueue($rewind)
+        $result=Wait-CafeQuitPostReleaseReady $initial 'abcdef123456' $released ({$q.Dequeue()}.GetNewClosure()) {$true} {}
+        Assert-True ($result.Reason -ceq 'PollRewound' -and -not $event.WaitOne(0)) 'Later timestamp may not rewind the latest observed poll.'
         $calls=@{Count=0};$result=Wait-CafeQuitPostReleaseReady $old 'abcdef123456' $released ({$ready}.GetNewClosure()) ({$calls.Count++;$calls.Count -eq 1}.GetNewClosure()) {}
         Assert-True ($result.Reason -ceq 'PreSignalGuardChanged' -and -not $event.WaitOne(0)) 'Route/desktop/owner guard change cannot signal.'
+        # Native callbacks are not forcibly interrupted. If a gate blocks
+        # beyond the budget, no further read or event send may be admitted.
+        $reads=@{Count=0}
+        $result=Wait-CafeQuitPostReleaseReady $old 'abcdef123456' $released ({$reads.Count++;$ready}.GetNewClosure()) {Start-Sleep -Milliseconds 8100;$true} {}
+        Assert-True ($result.Reason -ceq 'FreshReadyPollTimeout' -and $reads.Count -eq 0 -and -not $event.WaitOne(0)) 'Overrunning gate cannot read or signal after deadline.'
+        Assert-True ((Send-CafeExactLocalControlSignalOnce $event $deadlineClock) -ceq 'DeadlineExpired' -and -not $event.WaitOne(0)) 'Expired readiness clock cannot send at native call site.'
     }finally{$event.Dispose()}
     # Source contract: one send site in native action, outside any loop; no
     # event acquisition or send inside pre-signal wait. Actual production

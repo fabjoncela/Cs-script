@@ -898,7 +898,7 @@ function Wait-CafeLocalQuitActivityFence([scriptblock]$TryEnter,[scriptblock]$St
         $held=$null
         try{
             $safe=& $StillIdle
-            if($safe -isnot [bool] -or -not $safe){return}
+            if($safe -isnot [bool] -or -not $safe -or $clock.ElapsedMilliseconds -ge 5000){return}
             $held=& $TryEnter
             if($held){
                 $safe=& $StillIdle
