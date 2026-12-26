@@ -9,8 +9,7 @@ function Read-CafeHostedCoreNumericStages([string]$stageText,[string]$source){
     if($hasDetail -ne $stageText.StartsWith('CafeStartupStagesV2 ',[StringComparison]::Ordinal)){throw 'Diagnostic stage version and detail mismatch'}
     if($hasDetail){
         $compile=[long]$Matches[14];$layout=[long]$Matches[15]
-        if($compile+$layout -gt ($values[10]+2)){throw 'Inconsistent nonoverlapping compile/layout stages'}
-
+        if($compile -gt 120000 -or $layout -gt 120000 -or $compile+$layout -gt ($values[10]+2)){throw 'Inconsistent nonoverlapping compile/layout stages'}
     }
     if(@($values|Where-Object {$_ -gt 120000}).Count -or $stageSource -cne $(if($source -ceq 'Mirror'){'GitHubMirror'}else{$source})){throw 'Inconsistent bounded diagnostic stages or source'}
     return [pscustomobject]@{Values=$values;Source=$stageSource;HasDetail=$hasDetail;Compile=$compile;Layout=$layout}
