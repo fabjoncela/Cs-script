@@ -293,7 +293,18 @@ function Add-AttestedCoreLazyToolsTab {
     $attach='$utilities.Controls.Add($toolsGrid)'+$nl
     $header='$toolsGrid.Controls.Add((New-CafeLabel -Text ''TOOLS & APPLICATIONS   |   Separate from profiles'' -FontSize 13 -Strong),0,0)'
     if([regex]::Matches($g,[regex]::Escape($attach)).Count -ne 1 -or [regex]::Matches($g,[regex]::Escape($header)).Count -ne 1){throw 'Unexpected Core Tools attachment or heading.'}
-    $grid=$g.Replace($attach,'').Replace($header,('$toolsHeader=New-CafeLabel -Text ''TOOLS & APPLICATIONS   |   Separate from profiles'' -FontSize 13 -Strong'+$nl+'$script:CafeCoreToolsOwned.Add($toolsHeader)'+$nl+'$toolsGrid.Controls.Add($toolsHeader,0,0)'))
+    $grid=$g.Replace($attach,'').Replace($header,$header.Replace('New-CafeLabel','New-CafeCoreToolsLabel'))
+    # Reuse the exact existing label helper body only inside the lazy initializer;
+    # track immediately after allocation and before any font/style assignment.
+    # Leave the visible dashboard's original New-CafeLabel unchanged.
+    $marker='# POWERSHELL_GUI'+$nl;$offset=$text.IndexOf($marker,[StringComparison]::Ordinal)
+    if($offset -lt 0){throw 'Core Tools label marker missing.'}
+    $tokens=$null;$errors=$null;$ast=[Management.Automation.Language.Parser]::ParseInput($text.Substring($offset+$marker.Length),[ref]$tokens,[ref]$errors)
+    $labels=@($ast.EndBlock.Statements|Where-Object {$_ -is [Management.Automation.Language.FunctionDefinitionAst] -and $_.Name -ceq 'New-CafeLabel'})
+    if($errors.Count -or $labels.Count -ne 1){throw 'Exact Core Tools label helper missing.'}
+    $labelHelper=$labels[0].Extent.Text;$alloc='$label=New-Object System.Windows.Forms.Label'
+    if([regex]::Matches($labelHelper,[regex]::Escape($alloc)).Count -ne 1){throw 'Exact Core Tools label allocation differs.'}
+    $labelHelper=$labelHelper.Replace('function New-CafeLabel {','function New-CafeCoreToolsLabel {').Replace($alloc,$alloc+$nl+'    $script:CafeCoreToolsOwned.Add($label)')
     foreach($line in '$toolsGrid=New-Object System.Windows.Forms.TableLayoutPanel','$toolsFlow=New-Object System.Windows.Forms.FlowLayoutPanel'){
         if([regex]::Matches($grid,[regex]::Escape($line)).Count -ne 1){throw 'Unexpected Core Tools grid.'}
         $variable=$line.Split('=')[0];$grid=$grid.Replace($line,$line+$nl+'$script:CafeCoreToolsOwned.Add('+$variable+')')
@@ -310,8 +321,8 @@ function Add-AttestedCoreLazyToolsTab {
         $variable=$line.Split('=')[0];$tools=$tools.Replace($line,$line+$nl+'$script:CafeCoreToolsOwned.Add('+$variable+')')
     }
     $template=[IO.File]::ReadAllText((Join-Path $Source 'launcher/managed/CafeCoreLazyToolsTemplate.txt'),$script:ReleaseEncoding).TrimEnd([char]13,[char]10) -replace '\r?\n',$nl
-    foreach($key in '@@GRID@@','@@ACTIONS@@','@@TOOLS@@'){if([regex]::Matches($template,[regex]::Escape($key)).Count -ne 1){throw 'Core Tools template missing marker.'}}
-    $body=$template.Replace('@@GRID@@',$grid).Replace('@@ACTIONS@@',$actions).Replace('@@TOOLS@@',$tools)
+    foreach($key in '@@LABEL@@','@@GRID@@','@@ACTIONS@@','@@TOOLS@@'){if([regex]::Matches($template,[regex]::Escape($key)).Count -ne 1){throw 'Core Tools template missing marker.'}}
+    $body=$template.Replace('@@LABEL@@',$labelHelper).Replace('@@GRID@@',$grid).Replace('@@ACTIONS@@',$actions).Replace('@@TOOLS@@',$tools)
     $button='function New-Tile {'+$nl+"`tparam([string]`$Text,[int]`$Index,[scriptblock]`$Action,[switch]`$Primary,[string]`$EditProfile='')"+$nl+"`t`$button=New-Object System.Windows.Forms.Button"
     if([regex]::Matches($text,[regex]::Escape($button)).Count -ne 1){throw 'Unexpected New-Tile button construction.'}
     $state=@('# CAFE_ATTESTED_CORE_TOOLS_STATE_V1','$script:CafeCoreToolsReady=$false;$script:CafeCoreToolsBuilding=$false;$script:CafeCoreToolsCleanupFailed=$false','$script:CafeCoreToolsOwned=$null;$script:toolsFlow=$null;$script:ManualDpiInput=$null;$script:ManualDpiChangeButton=$null','# END_CAFE_ATTESTED_CORE_TOOLS_STATE_V1') -join $nl

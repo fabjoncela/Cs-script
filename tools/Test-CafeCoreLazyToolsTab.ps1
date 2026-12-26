@@ -64,6 +64,16 @@ $f=New-FixtureForm;$form=$f.Form;$tabs=$f.Tabs;$dashboard=$f.Dashboard;$utilitie
 try{
     . $state;. $selecting
     if($tabs.SelectedTab -ne $dashboard -or $utilities.Controls.Count -or $script:ManualDpiInput -or $script:FixtureTiming.Count){throw 'Hidden Tools eagerly constructed.'}
+    # Force the exact nested label helper to fail after allocating the header
+    # but before attachment. Witness the real Label from a temporary native
+    # New-Object forwarding shim, never replacing production construction.
+    $script:HeaderWitness=$null;$priorWhite=$WHITE;$WHITE='not-a-color'
+    function New-Object {
+        $o=Microsoft.PowerShell.Utility\New-Object @args
+        if($o -is [Windows.Forms.Label]){$script:HeaderWitness=$o};return $o
+    }
+    try{$tabs.SelectedTab=$utilities}finally{Remove-Item Function:\New-Object -ErrorAction Stop;$WHITE=$priorWhite}
+    if($tabs.SelectedTab -ne $dashboard -or $utilities.Controls.Count -or -not $script:HeaderWitness -or -not $script:HeaderWitness.IsDisposed -or $script:CafeCoreToolsCleanupFailed -or $script:FixtureTiming.Count){throw 'Allocated unparented Tools header was not tracked and disposed.'}
     $tabs.SelectedTab=$utilities
     if($tabs.SelectedTab -ne $dashboard -or $utilities.Controls.Count -or $script:ManualDpiInput -or -not $script:FailedButton.IsDisposed -or $script:CafeCoreToolsCleanupFailed -or $script:CafeCoreToolsBuilding -or $script:CafeCoreToolsReady){throw 'Partial initialization did not cleanly cancel.'}
     if(@($script:FixtureTiming.Values|Where-Object {$_ -ceq 'Pending'}).Count){throw 'Failed Tools timing retained pending status.'}

@@ -29,8 +29,7 @@ function Undo-ExactCoreLazyTools([string]$Text){
         $line=$row.TrimEnd([char]13)
         if($line -ceq '$utilities.Controls.Add($toolsGrid)'){continue}
         if($line -ceq '$toolsGrid.Controls.Add((New-CafeLabel -Text ''TOOLS & APPLICATIONS   |   Separate from profiles'' -FontSize 13 -Strong),0,0)'){
-            '$toolsHeader=New-CafeLabel -Text ''TOOLS & APPLICATIONS   |   Separate from profiles'' -FontSize 13 -Strong'
-            '$script:CafeCoreToolsOwned.Add($toolsHeader)';'$toolsGrid.Controls.Add($toolsHeader,0,0)';continue
+            $line.Replace('New-CafeLabel','New-CafeCoreToolsLabel');continue
         }
         $line
         if($line -cmatch '^\$(toolsGrid|toolsFlow)=New-Object '){'$script:CafeCoreToolsOwned.Add($'+$Matches[1]+')'}
@@ -43,7 +42,17 @@ function Undo-ExactCoreLazyTools([string]$Text){
         }) -join $lf
     }
     $template=([IO.File]::ReadAllText((Join-Path $repo 'launcher/managed/CafeCoreLazyToolsTemplate.txt')).TrimEnd([char]13,[char]10) -replace '\r?\n',$lf)
-    $expect=$template.Replace('@@GRID@@',($gridRows -join $lf)).Replace('@@ACTIONS@@',(Later-Rows $actionOriginal)).Replace('@@TOOLS@@',(Later-Rows $toolsOriginal))
+    $marker='# POWERSHELL_GUI'+$lf;$at=$raw.IndexOf($marker,[StringComparison]::Ordinal)
+    if($at -lt 0){throw 'Raw Tools helper marker missing.'}
+    $tokens=$null;$errors=$null;$ast=[Management.Automation.Language.Parser]::ParseInput($raw.Substring($at+$marker.Length),[ref]$tokens,[ref]$errors)
+    $label=@($ast.EndBlock.Statements|Where-Object {$_ -is [Management.Automation.Language.FunctionDefinitionAst] -and $_.Name -ceq 'New-CafeLabel'})
+    if($errors.Count -or $label.Count -ne 1){throw 'Raw Tools label helper differs.'}
+    $labelRows=foreach($row in $label[0].Extent.Text.Split("`n")){
+        $line=$row.TrimEnd([char]13)
+        if($line -ceq 'function New-CafeLabel {'){'function New-CafeCoreToolsLabel {';continue}
+        $line;if($line.Trim() -ceq '$label=New-Object System.Windows.Forms.Label'){'    $script:CafeCoreToolsOwned.Add($label)'}
+    }
+    $expect=$template.Replace('@@LABEL@@',($labelRows -join $lf)).Replace('@@GRID@@',($gridRows -join $lf)).Replace('@@ACTIONS@@',(Later-Rows $actionOriginal)).Replace('@@TOOLS@@',(Later-Rows $toolsOriginal))
     $state=@('# CAFE_ATTESTED_CORE_TOOLS_STATE_V1','$script:CafeCoreToolsReady=$false;$script:CafeCoreToolsBuilding=$false;$script:CafeCoreToolsCleanupFailed=$false','$script:CafeCoreToolsOwned=$null;$script:toolsFlow=$null;$script:ManualDpiInput=$null;$script:ManualDpiChangeButton=$null','# END_CAFE_ATTESTED_CORE_TOOLS_STATE_V1') -join $lf
     $remove=[ordered]@{};$remove[$expect]=$actionOriginal;$remove[$state]=$gridOriginal;$remove['# Core Tools controls constructed on first tab selection.']=$toolsOriginal
     $remove[$lf+"`tif(`$script:CafeCoreToolsBuilding -and -not `$EditProfile){`$script:CafeCoreToolsOwned.Add(`$button)}"]=''
