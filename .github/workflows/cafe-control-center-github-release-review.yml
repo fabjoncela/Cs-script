@@ -43,6 +43,7 @@ jobs:
           & ./launcher/control-center/Test-CafeControlCenterBinding.ps1
           & ./launcher/control-center/Test-CafeControlCenterCore46RepairReview.ps1
           & ./launcher/control-center/Test-CafeControlCenterCombinedSourceReview.ps1
+          & ./launcher/control-center/Test-CafeCenterCombinedQualificationReview.ps1
   preflight:
     # Read-only independent approval/committed-byte preflight, before any
     # attestation job is scheduled. Repeat in the fresh build checkout.
