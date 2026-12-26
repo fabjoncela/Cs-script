@@ -85,16 +85,31 @@ function validateWebsite(s){
   let u;try{u=new URL(s);}catch{refuse("invalid-draft");}
   if(!["http:","https:"].includes(u.protocol)||u.username||u.password||!u.hostname)refuse("invalid-draft");
   if(u.href!==s)refuse("invalid-snapshot");
+  // Python urllib.quote's exact safe ASCII alphabets differ from WHATWG href
+  // (e.g. query ^, braces, pipe, backtick). Never stage a noncanonical URL.
+  const parts=/^https?:\/\/([^/?#]+)(\/[^?#]*)(?:\?([^#]*))?(?:#(.*))?$/.exec(s);
+  const pathChars=/^[A-Za-z0-9/%:@._~!$&'()*+,;=\-]*$/;
+  const queryChars=/^[A-Za-z0-9/?%:@._~!$&'()*+,;=\-]*$/;
+  if(!parts||parts[0].length!==s.length||!full(pathChars,parts[2])||
+     (parts[3]!==undefined&&(!parts[3]||!full(queryChars,parts[3])))||
+     (parts[4]!==undefined&&(!parts[4]||!full(queryChars,parts[4]))))refuse("invalid-snapshot");
 }
 
 function sensitivityValue(s){return full(/^[0-9]+(?:\.[0-9]+)?$/,s)&&s.length<=32&&Number(s)>0&&Number(s)<=20&&Number.isFinite(Number(s));}
+// Python re.IGNORECASE on ASCII letters also matches long-s and both
+// dotted/dotless I. Spell those variants explicitly and implement its Unicode
+// word-boundary rule; JS /i alone would miss an additional active command.
+const SENSITIVITY_KEY = "[sS\u017f][eE][nN][sS\u017f][iI\u0130\u0131][tT][iI\u0130\u0131][vV][iI\u0130\u0131][tT][yY]";
+const commandLine = new RegExp("^[ \t]*"+SENSITIVITY_KEY+"(?![\\p{L}\\p{N}_])","u");
+const commandValue = new RegExp("^[ \t]*"+SENSITIVITY_KEY+String.raw`[ \t]+(?:"([^"\r\n]+)"|([^ \t\r\n]+))[ \t]*(?://[^\r\n]*)?$`,"u");
 function validCfg(cfg){
   if(typeof cfg!=="string"||!unicode(cfg)||cfg.includes("\0")||encoder.encode(cfg).length>2*1024*1024)return false;
-  const lines=cfg.split(/\r\n|[\r\n\v\f\x1c-\x1e\x85\u2028\u2029]/u).filter(l=>/^[ \t]*sensitivity\b/i.test(l));
+  const lines=cfg.split(/\r\n|[\r\n\v\f\x1c-\x1e\x85\u2028\u2029]/u).filter(l=>commandLine.test(l));
   if(lines.length!==1)return false;
-  const m=/^[ \t]*sensitivity[ \t]+(?:"([^"\r\n]+)"|([^ \t\r\n]+))[ \t]*(?:\/\/[^\r\n]*)?$/i.exec(lines[0]);
+  const m=commandValue.exec(lines[0]);
   return !!m&&sensitivityValue(m[1]??m[2]);
 }
+
 function validateBundle(cat,name,b){
   const p=b.profile,g=b.graphics;
   if(!obj(p)||p.SchemaVersion!==1||p.ProfileName!==name||Object.keys(p).some(k=>!cat.profileFields.includes(k)))refuse("invalid-draft");
@@ -125,14 +140,17 @@ function validateBundle(cat,name,b){
 }
 function stageSensitivity(cfg,value){
   if(!sensitivityValue(value))refuse("invalid-draft");
-  const re=/^[ \t]*sensitivity[ \t]+("[^"\r\n]*"|[0-9]+(?:\.[0-9]+)?)[ \t]*(?:\/\/[^\r\n]*)?(?=\r?$)/gim;
+  // Python multiline ^/$ only use LF, unlike JS /m. Capture the exact prefix
+  // and token so Unicode spelling, indentation and CRLF remain unchanged.
+  const re=new RegExp("(^|\\n)([ \t]*"+SENSITIVITY_KEY+String.raw`[ \t]+)("[^"\r\n]*"|[0-9]+(?:\.[0-9]+)?)[ \t]*(?://[^\r\n]*)?(?=\r?(?:\n|$))`,"gu");
   const matches=[...cfg.matchAll(re)];if(matches.length!==1)refuse("invalid-snapshot");
-  const m=matches[0],old=m[1],start=m.index+m[0].indexOf(old, m[0].toLowerCase().indexOf("sensitivity")+11);
+  const m=matches[0],old=m[3],start=m.index+m[1].length+m[2].length;
   const replacement=old.startsWith('"')?'"'+value+'"':value;
   const result=cfg.slice(0,start)+replacement+cfg.slice(start+old.length);
   if(!validCfg(result))refuse("invalid-draft");
   return result;
 }
+
 async function hexHash(text){
   const digest=await globalThis.crypto.subtle.digest("SHA-256",encoder.encode(text));
   return Array.from(new Uint8Array(digest),n=>n.toString(16).padStart(2,"0")).join("");
