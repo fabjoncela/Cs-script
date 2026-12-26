@@ -879,6 +879,38 @@ function Request-CafeCommittedGitHubHomeLocalQuit {
     return Request-CafeCommittedGitHubHomeLocalControl -PairedUserSid $PairedUserSid -AuthenticatedControllerSha256 $AuthenticatedControllerSha256 -ExplicitConsent:$ExplicitConsent -Action Quit -Confirm:$false
 }
 
+# A bounded pre-signal acquisition wait for an explicitly requested local Quit.
+# Never hold the lock while sleeping, never wait for a busy desktop/game, and
+# never invoke the signal from this helper. Other control actions are unchanged.
+function Get-CafeLocalQuitUpdateStateIdentity([string]$Root){
+    return & $script:Core {
+        param($r)
+        $p=Join-Path $r 'github-home-update-state.v1'
+        Assert-CafeManagedPath $p -MayBeMissing
+        if(-not [IO.File]::Exists($p)){return 'Absent'}
+        return (Get-CafeManagedSHA (Read-CafeManagedBytes $p 12KB))
+    } $Root
+}
+
+function Wait-CafeLocalQuitActivityFence([scriptblock]$TryEnter,[scriptblock]$StillIdle,[scriptblock]$Delay={Start-Sleep -Milliseconds 250}){
+    $clock=[Diagnostics.Stopwatch]::StartNew()
+    for($i=0;$i -lt 21 -and $clock.ElapsedMilliseconds -lt 5000;$i++){
+        $held=$null
+        try{
+            $safe=& $StillIdle
+            if($safe -isnot [bool] -or -not $safe -or $clock.ElapsedMilliseconds -ge 5000){return}
+            $held=& $TryEnter
+            if($held){
+                $safe=& $StillIdle
+                if($held -isnot [IO.FileStream] -or $safe -isnot [bool] -or -not $safe -or $clock.ElapsedMilliseconds -ge 5000){return}
+                $result=$held;$held=$null;return $result
+            }
+        }catch{return}
+        finally{if($held -is [IDisposable]){$held.Dispose()}}
+        if($i -lt 20 -and $clock.ElapsedMilliseconds -lt 5000){$null=& $Delay}
+    }
+}
+
 function Request-CafeCommittedGitHubHomeLocalControl {
     [CmdletBinding(SupportsShouldProcess,ConfirmImpact='Medium')]
     param([Parameter(Mandatory)][string]$PairedUserSid,
@@ -890,7 +922,20 @@ function Request-CafeCommittedGitHubHomeLocalControl {
     $activity=$null;$controller=$null;$slot=$null
     try{
         $ctx=Get-CafeHomeSignInJournalContext
+        $waitingPair=$null
         $activity=Enter-CafeManagedActivityFence -Root $ctx.Root
+        if(-not $activity -and $Action -ceq 'Quit'){
+            Write-CafeHomeControllerMaintenanceDiagnostic $ctx 'HomeLocalQuit' 'IdleGate' 'ActivityFenceWaitStarted'
+            $waitingPair=Get-CafeGitHubHomeDesktopPair $ctx
+            $activity=Wait-CafeLocalQuitActivityFence {Enter-CafeManagedActivityFence -Root $ctx.Root} {
+                try{
+                    $freshPair=Get-CafeGitHubHomeDesktopPair $ctx
+                    return ((Test-CafeHomeHandoffOwner $PairedUserSid) -and (Test-CafeManagedCS2Idle) -and (Test-CafeGitHubHomeDesktopFree $ctx.Root) -and
+                        $freshPair.PairTag -ceq $waitingPair.PairTag -and $freshPair.Origin -ceq $waitingPair.Origin)
+                }catch{return $false}
+            }
+            if($activity){Write-CafeHomeControllerMaintenanceDiagnostic $ctx 'HomeLocalQuit' 'IdleGate' 'ActivityFenceWaitAcquired'}
+        }
         if(-not $activity){Write-CafeHomeControllerMaintenanceDiagnostic $ctx ('HomeLocal'+$Action) 'IdleGate' 'ActivityFenceBusy';return 'LocalQuitDeferred'}
         if(-not (Test-CafeManagedCS2Idle)){Write-CafeHomeControllerMaintenanceDiagnostic $ctx ('HomeLocal'+$Action) 'IdleGate' 'CS2Running';return 'LocalQuitDeferred'}
         if(-not (Test-CafeGitHubHomeDesktopFree $ctx.Root)){Write-CafeHomeControllerMaintenanceDiagnostic $ctx ('HomeLocal'+$Action) 'IdleGate' 'DesktopBusyOrRecoveryPending';return 'LocalQuitDeferred'}
@@ -900,6 +945,7 @@ function Request-CafeCommittedGitHubHomeLocalControl {
             if([IO.File]::Exists($guard)){return 'RecoveryRequired'}
         }
         $pair=Get-CafeGitHubHomeDesktopPair $ctx
+        if($waitingPair -and ($pair.PairTag -cne $waitingPair.PairTag -or $pair.Origin -cne $waitingPair.Origin)){return 'StartupRouteChanged'}
         $entry=Join-Path $ctx.Root 'entry\CafeManagedUpdateHost.exe'
         & $script:Core {param($p) Assert-CafeManagedPath $p} $entry
         $controller=[IO.FileStream]::new($entry,'Open','Read','Read')
@@ -929,12 +975,21 @@ function Request-CafeCommittedGitHubHomeLocalControl {
         if($again.PairTag -cne $pair.PairTag -or $again.Origin -cne $pair.Origin -or (Get-CafeHomeSignInPosition $routes $journal) -cne 'Managed'){return 'StartupRouteChanged'}
         # The existing Agent's own activity lock must be free to accept the
         # graceful Quit signal. Keep exact slot and controller held instead.
+        # Compare the authenticated selected-state bytes during the bounded
+        # ready wait, without acquiring activity again (which could defeat
+        # the next poll). A changed update selection is terminal.
+        $selectionWitness=if($Action -ceq 'Quit' -and $record.Contains('autoUpdates') -and $record.autoUpdates){Get-CafeLocalQuitUpdateStateIdentity $ctx.Root}else{$null}
         $activity.Dispose();$activity=$null
+        # Require a heartbeat after our own activity lease was released.
+        # A prior Ready snapshot may predate a failed worker lease acquisition.
+        $releasedAt=if($Action -ceq 'Quit'){[DateTime]::UtcNow.Ticks}else{0L}
         $gate={
             try{
                 $fresh=Get-CafeGitHubHomeDesktopPair $ctx
                 return ($fresh.PairTag -ceq $pair.PairTag -and $fresh.Origin -ceq $pair.Origin -and
-                    (Get-CafeHomeSignInPosition $routes $journal) -ceq 'Managed' -and (Test-CafeManagedCS2Idle))
+                    (Get-CafeHomeSignInPosition $routes $journal) -ceq 'Managed' -and (Test-CafeManagedCS2Idle) -and
+                    ($Action -cne 'Quit' -or ((Test-CafeHomeHandoffOwner $PairedUserSid) -and (Test-CafeGitHubHomeDesktopFree $ctx.Root) -and
+                        ($null -eq $selectionWitness -or (Get-CafeLocalQuitUpdateStateIdentity $ctx.Root) -ceq $selectionWitness))))
             }catch{return $false}
         }
         if($Action -ceq 'CheckUpdate'){
@@ -945,7 +1000,7 @@ function Request-CafeCommittedGitHubHomeLocalControl {
             try{if($signal.Set()){return 'ManualUpdateRequested'};return 'ManualUpdateNotConfirmed'}finally{$signal.Dispose()}
         }
         $observationRefusal=$null
-        $result=Request-CafeExactLocalHomeAgentQuit -ExpectedControllerSha256 $AuthenticatedControllerSha256 -ExpectedAgentBuild ($tray.AgentSha256.Substring(0,12)) -RecheckRoute $gate -Action $Action -ObservationRefusal ([ref]$observationRefusal)
+        $result=Request-CafeExactLocalHomeAgentQuit -ExpectedControllerSha256 $AuthenticatedControllerSha256 -ExpectedAgentBuild ($tray.AgentSha256.Substring(0,12)) -RecheckRoute $gate -Action $Action -ObservationRefusal ([ref]$observationRefusal) -RequirePollAfterUtcTicks $releasedAt
         if($result -ceq 'NotIdleOrStale' -and $observationRefusal){
             Write-CafeHomeControllerMaintenanceDiagnostic $ctx ('HomeLocal'+$Action) 'StatusObservation' $observationRefusal
         }

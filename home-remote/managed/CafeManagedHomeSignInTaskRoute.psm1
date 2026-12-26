@@ -650,15 +650,85 @@ function Test-CafeLocalPauseResumeAcknowledgement($Before,$Fresh,[string]$Build,
     }catch{return $false}
 }
 
+# Only an observation for the bounded, pre-signal local Quit path. A
+# waiting status never grants permission to signal. Pause validation checks
+# the existing typed identity/timestamp/busy guards without requiring Ready;
+# explicitly reject Paused and require a real, fresh, online post-release poll.
+function Get-CafeQuitPostReleaseObservationReason($Before,$Fresh,[string]$Build,[long]$Now,[long]$ReleasedAt,[bool]$CS2Running){
+    $reason=Get-CafeExactLocalControlRefreshReason $Before $Fresh $Build $Now $CS2Running Pause
+    if($reason -cne 'Ready'){return $reason}
+    try{
+        if($Fresh.paused){return 'AgentPaused'}
+        if($Fresh.connection -cne 'online'){return 'AgentNotOnline'}
+        if($ReleasedAt -le 0 -or $ReleasedAt -gt $Now -or $Fresh.lastPoll -isnot [long] -or $Before.lastPoll -isnot [long] -or
+           $Fresh.lastPoll -lt $Fresh.started -or $Fresh.lastPoll -gt $Fresh.updated -or $Fresh.lastPoll -gt $Now){return 'PollTimeInvalid'}
+        if($Fresh.lastPoll -lt $Before.lastPoll){return 'PollRewound'}
+        if(($Now-$Fresh.lastPoll) -gt [TimeSpan]::FromSeconds(15).Ticks){return 'PollStale'}
+        if($Fresh.lastPoll -le $ReleasedAt -or -not $Fresh.ready){return 'WaitingForFreshReadyPoll'}
+        return (Get-CafeExactLocalControlRefreshReason $Before $Fresh $Build $Now $CS2Running Quit)
+    }catch{return 'StatusMalformed'}
+}
+
+# No signal object/callback is accepted here. Stop on changed identity, route,
+# game, paused/busy/ineligible state, or missed deadline; no sent-command retry.
+function Wait-CafeQuitPostReleaseReady($Before,[string]$Build,[long]$ReleasedAt,[scriptblock]$ReadObservation,[scriptblock]$StillAllowed,[scriptblock]$Delay={Start-Sleep -Milliseconds 250}){
+    $clock=[Diagnostics.Stopwatch]::StartNew()
+    # Carry forward every structurally valid same-worker observation, even
+    # an unready one. A later Ready cannot rewind past an intervening state.
+    $last=$Before
+    for($i=0;$i -lt 33 -and $clock.ElapsedMilliseconds -lt 8000;$i++){
+        try{
+            $safe=& $StillAllowed
+            if($safe -isnot [bool] -or -not $safe){return @{Reason='PreSignalGuardChanged'}}
+            if($clock.ElapsedMilliseconds -ge 8000){break}
+            $fresh=& $ReadObservation
+            if($null -eq $fresh){return @{Reason='StatusUnreadable'}}
+            $reason=Get-CafeQuitPostReleaseObservationReason $last $fresh $Build ([DateTime]::UtcNow.Ticks) $ReleasedAt $false
+            if($clock.ElapsedMilliseconds -ge 8000){break}
+            if($reason -cnotin @('Ready','WaitingForFreshReadyPoll')){return @{Reason=$reason}}
+            $last=$fresh
+            if($reason -ceq 'Ready'){
+                $safe=& $StillAllowed
+                if($safe -isnot [bool] -or -not $safe){return @{Reason='PreSignalGuardChanged'}}
+                if($clock.ElapsedMilliseconds -ge 8000){break}
+                # Gate work may have consumed freshness or changed the
+                # worker state. Re-read immediately after it, not just the
+                # cached snapshot, and refuse rewound/foreign evidence.
+                $again=& $ReadObservation
+                if($null -eq $again){return @{Reason='StatusUnreadable'}}
+                $reason=Get-CafeQuitPostReleaseObservationReason $last $again $Build ([DateTime]::UtcNow.Ticks) $ReleasedAt $false
+                if($clock.ElapsedMilliseconds -ge 8000){break}
+                if($reason -cnotin @('Ready','WaitingForFreshReadyPoll')){return @{Reason=$reason}}
+                $last=$again
+                if($reason -ceq 'Ready'){return @{Reason='Ready';Status=$again;WaitClock=$clock}}
+            }
+            if($reason -cne 'WaitingForFreshReadyPoll'){return @{Reason=$reason}}
+        }catch{return @{Reason='PreSignalObservationFailed'}}
+        if($i -lt 32 -and $clock.ElapsedMilliseconds -lt 8000){$null=& $Delay}
+    }
+    return @{Reason='FreshReadyPollTimeout'}
+}
+
+# The only send point. The native waiter owns acknowledgement handling and
+# never calls this again, including after ambiguous/lost acknowledgement.
+function Send-CafeExactLocalControlSignalOnce([Threading.EventWaitHandle]$Signal,[Diagnostics.Stopwatch]$ReadyClock=$null){
+    # Last admission check at the one native send site. A blocking caller
+    # cannot use an expired pre-signal readiness witness.
+    if($ReadyClock -and $ReadyClock.ElapsedMilliseconds -ge 8000){return 'DeadlineExpired'}
+    if($Signal.Set()){return 'Sent'}
+    return 'Rejected'
+}
+
 # Same fixed local maintenance Quit helper used by the reviewed
 # standalone maintenance entry. No process kill or task state changes.
 function Request-CafeExactLocalHomeAgentQuit {
     [CmdletBinding()]
     param([Parameter(Mandatory)][ValidatePattern('\A[a-f0-9]{64}\z')][string]$ExpectedControllerSha256,
           [Parameter(Mandatory)][ValidatePattern('\A[a-f0-9]{12}\z')][string]$ExpectedAgentBuild,
-          [scriptblock]$RecheckRoute,[ValidateSet('Quit','Pause','Resume')][string]$Action='Quit',[ref]$ObservationRefusal)
+          [scriptblock]$RecheckRoute,[ValidateSet('Quit','Pause','Resume')][string]$Action='Quit',[ref]$ObservationRefusal,[long]$RequirePollAfterUtcTicks=0)
     if($null -ne $ObservationRefusal){$ObservationRefusal.Value=$null}
     if(-not [Environment]::UserInteractive -or [Diagnostics.Process]::GetCurrentProcess().SessionId -eq 0 -or $env:CAFE_LAUNCHER_TEST_MODE -ceq '1'){return 'NotInteractive'}
+    if($RequirePollAfterUtcTicks -ne 0 -and ($RequirePollAfterUtcTicks -lt 0 -or $Action -cne 'Quit' -or -not $RecheckRoute)){return 'NotIdleOrStale'}
     $event=$null;$worker=$null;$controllers=@()
     try{
         $owner=[Security.Principal.WindowsIdentity]::GetCurrent().User.Value
@@ -676,8 +746,10 @@ function Request-CafeExactLocalHomeAgentQuit {
             return 'NotIdleOrStale'
         }
         $now=[DateTime]::UtcNow.Ticks
-        $reason=Get-CafeExactLocalControlObservationReason $s $ExpectedAgentBuild $now ([bool](Get-Process -Name cs2 -ErrorAction SilentlyContinue)) $Action
-        if($reason -cne 'Ready'){
+        $game=[bool](Get-Process -Name cs2 -ErrorAction SilentlyContinue)
+        $reason=if($RequirePollAfterUtcTicks){Get-CafeQuitPostReleaseObservationReason $s $s $ExpectedAgentBuild $now $RequirePollAfterUtcTicks $game}
+                else{Get-CafeExactLocalControlObservationReason $s $ExpectedAgentBuild $now $game $Action}
+        if($reason -cne 'Ready' -and -not ($RequirePollAfterUtcTicks -and $reason -ceq 'WaitingForFreshReadyPoll')){
             if($null -ne $ObservationRefusal){$ObservationRefusal.Value='Initial.'+$reason}
             return 'NotIdleOrStale'
         }
@@ -700,13 +772,35 @@ function Request-CafeExactLocalHomeAgentQuit {
         # Task/owner/CIM and route checks can consume part of the observation
         # lifetime. Keep the 10-second limit, but validate a new status from
         # the same native worker immediately before opening its exact signal.
-        # No waiting for an idle observation and never retry a sent signal.
+        # Only the local Quit path with a genuine released-fence threshold
+        # may wait for a fresh poll. No signal has been opened or sent yet.
         if($worker.HasExited -or $controllers[0].HasExited){return 'IdentityNotVerified'}
-        try{
-            $fresh=& $script:Core {param($p) [Text.UTF8Encoding]::new($false,$true).GetString((Read-CafeManagedBytes $p 4096))|ConvertFrom-Json} $status
-        }catch{
-            if($null -ne $ObservationRefusal){$ObservationRefusal.Value='Final.StatusUnreadable'}
-            return 'NotIdleOrStale'
+        $readyClock=$null
+        if($RequirePollAfterUtcTicks){
+            $observed=Wait-CafeQuitPostReleaseReady $s $ExpectedAgentBuild $RequirePollAfterUtcTicks {
+                & $script:Core {param($p) [Text.UTF8Encoding]::new($false,$true).GetString((Read-CafeManagedBytes $p 4096))|ConvertFrom-Json} $status
+            } {
+                if($worker.HasExited -or $controllers[0].HasExited -or (Get-Process -Name cs2 -ErrorAction SilentlyContinue)){return $false}
+                $same=& $RecheckRoute
+                return ($same -is [bool] -and $same)
+            }
+            if($observed.Reason -cne 'Ready'){
+                if($null -ne $ObservationRefusal){$ObservationRefusal.Value='PreSignal.'+$observed.Reason}
+                return 'NotIdleOrStale'
+            }
+            $fresh=$observed.Status
+            $readyClock=$observed.WaitClock
+            if($readyClock -isnot [Diagnostics.Stopwatch] -or $readyClock.ElapsedMilliseconds -ge 8000){
+                if($null -ne $ObservationRefusal){$ObservationRefusal.Value='PreSignal.FreshReadyPollTimeout'}
+                return 'NotIdleOrStale'
+            }
+        }else{
+            try{
+                $fresh=& $script:Core {param($p) [Text.UTF8Encoding]::new($false,$true).GetString((Read-CafeManagedBytes $p 4096))|ConvertFrom-Json} $status
+            }catch{
+                if($null -ne $ObservationRefusal){$ObservationRefusal.Value='Final.StatusUnreadable'}
+                return 'NotIdleOrStale'
+            }
         }
         $reason=Get-CafeExactLocalControlRefreshReason $s $fresh $ExpectedAgentBuild ([DateTime]::UtcNow.Ticks) ([bool](Get-Process -Name cs2 -ErrorAction SilentlyContinue)) $Action
         if($reason -cne 'Ready'){
@@ -720,8 +814,19 @@ function Request-CafeExactLocalHomeAgentQuit {
         $name=$prefix+$owner+'-'+[int]$s.pid+'-'+[long]$s.started
         try{$event=[Threading.EventWaitHandle]::OpenExisting($name,[Security.AccessControl.EventWaitHandleRights]::Modify)}
         catch [Threading.WaitHandleCannotBeOpenedException]{if($Action -ceq 'Quit'){return 'LocalQuitNotSupported'};return 'LocalControlNotSupported'}
+        # Even opening the native signal may block. No send is attempted if
+        # the monotonic pre-signal ready deadline expired in the meantime.
+        if($readyClock -and $readyClock.ElapsedMilliseconds -ge 8000){
+            if($null -ne $ObservationRefusal){$ObservationRefusal.Value='PreSignal.FreshReadyPollTimeout'}
+            return 'NotIdleOrStale'
+        }
         $sent=[DateTime]::UtcNow.Ticks
-        if(-not $event.Set()){if($Action -ceq 'Quit'){return 'QuitRequestFailed'};return 'LocalControlRequestFailed'}
+        $sendResult=Send-CafeExactLocalControlSignalOnce $event $readyClock
+        if($sendResult -ceq 'DeadlineExpired'){
+            if($null -ne $ObservationRefusal){$ObservationRefusal.Value='PreSignal.FreshReadyPollTimeout'}
+            return 'NotIdleOrStale'
+        }
+        if($sendResult -cne 'Sent'){if($Action -ceq 'Quit'){return 'QuitRequestFailed'};return 'LocalControlRequestFailed'}
         if($Action -cne 'Quit'){
             $limit=[DateTime]::UtcNow.AddSeconds(8)
             do{
