@@ -114,12 +114,20 @@ if((Get-CafeRemoteDiscoveryDeadlineDisposition $true $false 75000 74999) -cne 'R
    (Get-CafeRemoteDiscoveryDeadlineDisposition $true $false 75000 75000) -cne 'Expire' -or
    (Get-CafeRemoteDiscoveryDeadlineDisposition $true $true 75000 76000) -cne 'DiscardLate' -or
    (Get-CafeRemoteDiscoveryDeadlineDisposition $false $false 0 90000) -cne 'Ordinary'){throw 'Remote deadline boundary or scheduled isolation changed.'}
+$expiry=$ast.Find({param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -ceq 'Set-CafeRemoteDiscoveryExpired'},$true)
+if(-not $expiry){throw 'Missing actual idempotent expiry helper.'}
+. ([scriptblock]::Create($expiry.Extent.Text))
+# Simulate elapsed time advancing across IsCompleted/EndInvoke collection.
+$boundaryMonitor=@{Remote=$true;RemoteExpired=$false;RemoteDeadline=[long]75000};$boundaryBoot=@{RemoteCenter=@{Outcome=$null}}
+if((Set-CafeRemoteDiscoveryExpired $boundaryMonitor $boundaryBoot 74999) -or $boundaryBoot.RemoteCenter.Outcome){throw 'Pre-collection gate expired too early.'}
+if(-not (Set-CafeRemoteDiscoveryExpired $boundaryMonitor $boundaryBoot 75000) -or $boundaryBoot.RemoteCenter.Outcome.Updates.cafe -cne 'failed'){throw 'Post-collection boundary failed to expire.'}
+$boundaryBoot.RemoteCenter.Outcome=$null
+if((Set-CafeRemoteDiscoveryExpired $boundaryMonitor $boundaryBoot 75001) -or $boundaryBoot.RemoteCenter.Outcome){throw 'Expiry republished the consumed receipt.'}
 $bridgeRoot=Join-Path ([IO.Path]::GetTempPath()) ('CafeHomeBridgeFixture-'+[guid]::NewGuid().ToString('N'))
 [void][IO.Directory]::CreateDirectory($bridgeRoot)
 $bridgeSource=$monitor.Extent.Text
 if(([regex]::Matches($bridgeSource,'\$requestStarted\+75000')).Count -ne 1){throw 'Exact production deadline missing.'}
-$bridgeSource=$bridgeSource.Replace('$PSScriptRoot',([string][char]39+$bridgeRoot+[char]39)).Replace('$requestStarted+75000','$requestStarted+100')
-. ([scriptblock]::Create($bridgeSource))
+$bridgeSource=$bridgeSource.Replace('$PSScriptRoot',([string][char]39+$bridgeRoot+[char]39))
 $script:HomeGitHubQuotaBackoffUtcTicks=[long]0
 $script:fixtureDisposition='Wait'
 $script:fixtureDiagnostics=[Collections.Generic.List[string]]::new()
@@ -150,6 +158,10 @@ function Save-CafeGitHubHomeUpdateCandidate{
 '@,$encoding)
     Import-Module $bridgeRuntime -Force
     foreach($case in 'ok','fail','slow','slowfail','scheduled'){
+        # Timely success and failure retain production budget, so their actual
+        # outcomes cannot be silently accepted as timeouts on a busy runner.
+        $caseSource=if($case -cin @('slow','slowfail')){$bridgeSource.Replace('$requestStarted+75000','$requestStarted+100')}else{$bridgeSource}
+        . ([scriptblock]::Create($caseSource))
         $script:fixtureDiagnostics.Clear();$script:fixtureDisposition=if($case -ceq 'scheduled'){'Scheduled'}else{'Wait'}
         $lock=[IO.FileStream]::new($lockPath,'CreateNew','ReadWrite','None');$boot=[pscustomobject]@{HandoffLock=$lock;Record=@{owner='fixture';verifierPath=$case;rootPath='fixture';verifier='a'*64;root='b'*64};Slot=@{};RemoteCenter=@{Outcome=$null};StillOwnsRoute={$true}};$m=$null
         try{
@@ -165,9 +177,7 @@ function Save-CafeGitHubHomeUpdateCandidate{
             while(-not $boot.RemoteCenter.Outcome -and $sw.ElapsedMilliseconds -lt 5000){$null=& $m.Poll -CollectRemote;Start-Sleep -Milliseconds 10}
             if(-not $boot.RemoteCenter.Outcome){throw 'No terminal outcome.'}
             $wanted=if($case -ceq 'ok'){'no_candidate'}else{'failed'}
-            # Runner startup can exceed the deliberately short fixture budget.
-            # Independent exact worker assertions above test no-candidate.
-            if($case -ceq 'ok' -and $script:fixtureDiagnostics.Contains('HomeRemoteUpdate Discovery DeadlineExpired')){$wanted='failed'}
+            if($case -cin @('ok','fail') -and $script:fixtureDiagnostics.Contains('HomeRemoteUpdate Discovery DeadlineExpired')){throw 'Timely fixture unexpectedly expired.'}
             if($boot.RemoteCenter.Outcome.Updates.cafe -cne $wanted -or $boot.RemoteCenter.Outcome.Updates.agent -cne $wanted){throw 'Wrong terminal status.'}
             if($case -cin @('slow','slowfail')){
                 $lateCode=if($case -ceq 'slow'){'HomeRemoteUpdate Discovery LateResultDiscarded'}else{'HomeRemoteUpdate Discovery LateFailureDiscarded'}
