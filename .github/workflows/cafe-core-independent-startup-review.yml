@@ -33,6 +33,10 @@ on:
         description: Same disposable host, exact unpublished 25.2 baseline then 25.3 candidate, each three fresh Backend diagnostic starts
         type: boolean
         default: false
+      post370_comparison:
+        description: Exact immutable Core25.3 versus unpublished Core26.1 on one disposable host; diagnostic_stage must be true
+        type: boolean
+        default: false
       combined_functional:
         description: Exact public Core 24.8 to unpublished 25.3 verified update and actual failed-launch rollback on disposable standard users
         type: boolean
@@ -84,6 +88,7 @@ jobs:
           DIAGNOSTIC_STAGE_REVIEW: ${{ inputs.diagnostic_stage }}
           COMPARISON_STAGE_REVIEW: ${{ inputs.comparison_stage }}
           COMBINED_FUNCTIONAL_REVIEW: ${{ inputs.combined_functional }}
+          POST370_COMPARISON_REVIEW: ${{ inputs.post370_comparison }}
           CORE_VERSION: ${{ inputs.version }}
           CORE_SOURCE: ${{ inputs.source }}
           CORE_BUILD_RUN: ${{ inputs.build_run }}
@@ -147,8 +152,14 @@ jobs:
           name: cafe-github-runtime-review-not-for-install
           path: comparison-runtime
           digest-mismatch: error
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        if: inputs.post370_comparison
+        with:
+          ref: ${{ needs.prepare.outputs.prior_source }}
+          path: post370-baseline-source
+          persist-credentials: false
       - name: Validate prior immutable release assets
-        if: matrix.scenario != 'Setup'
+        if: matrix.scenario != 'Setup' || inputs.post370_comparison
         shell: powershell
         env:
           GH_TOKEN: ${{ github.token }}
@@ -191,6 +202,7 @@ jobs:
           DIAGNOSTIC_STAGE_REVIEW: ${{ inputs.diagnostic_stage }}
           COMPARISON_STAGE_REVIEW: ${{ inputs.comparison_stage }}
           COMBINED_FUNCTIONAL_REVIEW: ${{ inputs.combined_functional }}
+          POST370_COMPARISON_REVIEW: ${{ inputs.post370_comparison }}
           ARTIFACT_ID: ${{ needs.prepare.outputs.artifact_id }}
           ARTIFACT_SHA: ${{ needs.prepare.outputs.artifact_sha }}
           SETUP_ARTIFACT_ID: ${{ needs.prepare.outputs.setup_artifact_id }}
@@ -217,10 +229,30 @@ jobs:
             & ./review/launcher/managed/hosted-core-routine/Test-CafeHostedCoreSetup.ps1 -ApprovedSource './comparison-source' -FirstSource $baseline.source -FirstVersion '2026.12.25.2' -SetupDirectory './comparison-setup' -RuntimeDirectory './comparison-runtime' -Scenario Setup -IndependentStartupReview -DiagnosticStagesReview -RequireFreshBackend
             Write-Host 'SAME-HOST CANDIDATE: 2026.12.25.3, fresh standard-user setup and three starts'
           }
-          & ./review/launcher/managed/hosted-core-routine/Test-CafeHostedCoreSetup.ps1 @params -IndependentStartupReview -MatchedStartupReview:($env:MATCHED_STARTUP_REVIEW -ceq 'true') -DiagnosticStagesReview:($env:DIAGNOSTIC_STAGE_REVIEW -ceq 'true') -RequireFreshBackend:($env:COMPARISON_STAGE_REVIEW -ceq 'true') -CombinedFunctionalReview:($env:COMBINED_FUNCTIONAL_REVIEW -ceq 'true')
+          if($env:POST370_COMPARISON_REVIEW -ceq 'true'){
+            if($env:DIAGNOSTIC_STAGE_REVIEW -cne 'true' -or $env:MATCHED_STARTUP_REVIEW -ceq 'true' -or $env:COMPARISON_STAGE_REVIEW -ceq 'true' -or $env:COMBINED_FUNCTIONAL_REVIEW -ceq 'true' -or $env:CAFE_TEST_CASE -cne 'Setup'){throw 'Wrong exact Post370 diagnostic mode'}
+            $baseline=$env:COMPARISON_RECEIPT|ConvertFrom-Json
+            if($baseline.version -cne '2026.12.25.3' -or $baseline.source -cne 'e2f6603aa53de71f3bdcd5db4e2a8c3ad24ac5ea' -or @($baseline.assets.PSObject.Properties).Count -ne 2){throw 'Wrong exact published Post370 baseline'}
+            $batches=@(
+              @{dir='runtime-public';tag='cafe-github-core-v2026.12.25.3';names=@('cafe-core-runtime.manifest.json','cafe-core-runtime.zip','runtime-proof.jsonl')},
+              @{dir='setup-public';tag='cafe-github-core-setup-v2026.12.25.3';names=@('cafe-core-setup.zip','core-setup-proof.jsonl')}
+            )
+            foreach($batch in $batches){
+              $assetPins=$baseline.assets.($batch.tag)
+              if(@($assetPins.PSObject.Properties).Count -ne $batch.names.Count){throw 'Wrong exact baseline inventory'}
+              foreach($name in $batch.names){
+                $expected=$assetPins.$name
+                if($expected -cnotmatch '\A[a-f0-9]{64}\z' -or (Get-FileHash -LiteralPath (Join-Path $batch.dir $name)).Hash.ToLowerInvariant() -cne $expected){throw 'Pinned public baseline asset differs'}
+              }
+            }
+            Write-Host 'POST370 BASELINE: 2026.12.25.3, exact public setup and three fresh starts'
+            & ./review/launcher/managed/hosted-core-routine/Test-CafeHostedCoreSetup.ps1 -ApprovedSource './post370-baseline-source' -FirstSource $baseline.source -FirstVersion $baseline.version -SetupDirectory './setup-public' -RuntimeDirectory './runtime-public' -Scenario Setup -Published -IndependentStartupReview -DiagnosticStagesReview -RequireFreshBackend -Post370ComparisonReview
+            Write-Host 'POST370 CANDIDATE: 2026.12.26.1, unpublished exact setup and three fresh starts'
+          }
+          & ./review/launcher/managed/hosted-core-routine/Test-CafeHostedCoreSetup.ps1 @params -IndependentStartupReview -MatchedStartupReview:($env:MATCHED_STARTUP_REVIEW -ceq 'true') -DiagnosticStagesReview:($env:DIAGNOSTIC_STAGE_REVIEW -ceq 'true') -RequireFreshBackend:($env:COMPARISON_STAGE_REVIEW -ceq 'true' -or $env:POST370_COMPARISON_REVIEW -ceq 'true') -CombinedFunctionalReview:($env:COMBINED_FUNCTIONAL_REVIEW -ceq 'true') -Post370ComparisonReview:($env:POST370_COMPARISON_REVIEW -ceq 'true')
           function Hash([string]$File){(Get-FileHash -LiteralPath $File -Algorithm SHA256).Hash.ToLowerInvariant()}
           $receipt=[ordered]@{
-            kind=$(if($env:COMBINED_FUNCTIONAL_REVIEW -ceq 'true'){'IndependentCombinedCoreFunctionalReviewOnly'}elseif($env:COMPARISON_STAGE_REVIEW -ceq 'true'){'IndependentSameHostDiagnosticComparisonReviewOnly'}elseif($env:DIAGNOSTIC_STAGE_REVIEW -ceq 'true'){'IndependentDiagnosticStagesReviewOnly'}elseif($env:MATCHED_STARTUP_REVIEW -ceq 'true'){'IndependentMatchedStartupReviewOnly'}else{'IndependentStartupReviewOnly'});published=$false;runAttempt=[long]$receipt.runAttempt
+            kind=$(if($env:POST370_COMPARISON_REVIEW -ceq 'true'){'IndependentPost370DiagnosticComparisonReviewOnly'}elseif($env:COMBINED_FUNCTIONAL_REVIEW -ceq 'true'){'IndependentCombinedCoreFunctionalReviewOnly'}elseif($env:COMPARISON_STAGE_REVIEW -ceq 'true'){'IndependentSameHostDiagnosticComparisonReviewOnly'}elseif($env:DIAGNOSTIC_STAGE_REVIEW -ceq 'true'){'IndependentDiagnosticStagesReviewOnly'}elseif($env:MATCHED_STARTUP_REVIEW -ceq 'true'){'IndependentMatchedStartupReviewOnly'}else{'IndependentStartupReviewOnly'});published=$false;runAttempt=[long]$receipt.runAttempt
             tag="cafe-github-core-v$env:CORE_VERSION";source=$env:CORE_SOURCE;runId=[long]$env:CORE_BUILD_RUN
             artifactId=[long]$env:ARTIFACT_ID;artifactSha256=$env:ARTIFACT_SHA
             manifestSha256=(Hash 'next-runtime-candidate/cafe-core-runtime.manifest.json')
@@ -236,6 +268,16 @@ jobs:
               $row=[IO.File]::ReadAllText((Join-Path $env:RUNNER_TEMP ('same-host-core-stages-'+$v+'.json')))|ConvertFrom-Json
               $expectedSource=if($v -ceq '2026.12.25.2'){$baseline.source}else{$receipt.source}
               if($row.version -cne $v -or $row.source -cne $expectedSource -or @($row.observations).Count -ne 9){throw 'Missing exact same-host comparison observations'}
+              $row
+            })
+            $receipt['comparisonObservations']=$observed
+          }
+          if($env:POST370_COMPARISON_REVIEW -ceq 'true'){
+            $receipt['comparisonBaseline']=$baseline
+            $observed=@(foreach($v in '2026.12.25.3','2026.12.26.1'){
+              $row=[IO.File]::ReadAllText((Join-Path $env:RUNNER_TEMP ('same-host-core-stages-'+$v+'.json')))|ConvertFrom-Json
+              $expectedSource=if($v -ceq '2026.12.25.3'){$baseline.source}else{$receipt.source}
+              if($row.version -cne $v -or $row.source -cne $expectedSource -or @($row.observations).Count -ne 9){throw 'Missing exact Post370 comparison observations'}
               $row
             })
             $receipt['comparisonObservations']=$observed
@@ -265,6 +307,7 @@ jobs:
           DIAGNOSTIC_STAGE_REVIEW: ${{ inputs.diagnostic_stage }}
           COMPARISON_STAGE_REVIEW: ${{ inputs.comparison_stage }}
           COMBINED_FUNCTIONAL_REVIEW: ${{ inputs.combined_functional }}
+          POST370_COMPARISON_REVIEW: ${{ inputs.post370_comparison }}
         run: |
           set -euo pipefail
           if [ "$MATCHED_STARTUP_REVIEW" = true ] || [ "$DIAGNOSTIC_STAGE_REVIEW" = true ]; then
