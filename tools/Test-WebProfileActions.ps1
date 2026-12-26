@@ -271,7 +271,7 @@ function Reset-DoAllTest {
     $script:DoAllActualApplyFixture=$null
     $script:DoAllFaceitAllowed=$true
     $script:DoAllSetupCase=''
-    $script:DoAllSteamUserId=123456
+    $script:DoAllSteamUserId=123456;$script:DoAllCs2=$false;$script:DoAllWebsiteChangeSteam=$false;$script:DoAllWebsiteStartCs2=$false;$script:DoAllProofRefCalls=0
     $script:DoAllAC=@('ready','ready')
     $script:DoAllWebsite=@(0)
     $script:LogfcInvocations=0
@@ -283,7 +283,7 @@ function Reset-DoAllTest {
     $script:DoAllStates=@{'Apply Profile'='COMPLETED';'Game Graphics'='COMPLETED';'Play + Settings'='COMPLETED'}
     $script:CafeWebCurrentProgressStage=$null
 }
-function Test-CafeHomeCS2Session { return $false }
+function Test-CafeHomeCS2Session { return $script:DoAllCs2 }
 function Get-CafeWebActiveSteamUserId { return [long]$script:DoAllSteamUserId }
 function Wait-CafeDoAllSteamSession {
     @{Status=$(if($script:DoAllSteamUserId){'ready'}else{'waiting-for-sign-in'});UserId=$script:DoAllSteamUserId}
@@ -301,15 +301,21 @@ function Find-App { if($script:DoAllSetupCase -eq 'anticheat'){return}; 'fixture
 function Get-FaceitWebsiteSessionResult {
     param($Runtime,$Helper,$Chrome,$Excluded,$Expected,$WaitMs,[switch]$ExistingOnly,[switch]$DistinguishWorkerTimeout)
     if(-not $ExistingOnly -or $Expected -cne 'FixtureFab'){throw 'Wrong website verification scope.'}
-    $value=$script:DoAllWebsite[0];$script:DoAllWebsite=@($script:DoAllWebsite | Select-Object -Skip 1);return $value
+    $value=$script:DoAllWebsite[0];$script:DoAllWebsite=@($script:DoAllWebsite | Select-Object -Skip 1)
+    if($script:DoAllWebsiteChangeSteam){$script:DoAllSteamUserId=999}
+    if($script:DoAllWebsiteStartCs2){$script:DoAllCs2=$true}
+    return $value
 }
 function Write-CafeHomeDoAllDetail {}
 function Start-FaceitLogfc {
     param($ProfileName,[switch]$WebAction,[ref]$DoAllReason,[ref]$DoAllWebsiteProof,[long]$DoAllSteamUserId)
     $script:LogfcInvocations++
     $DoAllReason.Value=$script:DoAllLoginReason
-    $DoAllWebsiteProof.Value=$script:DoAllLoginProof
-    if($DoAllSteamUserId -ne $script:DoAllSteamUserId){throw "Wrong Steam witness scope"}
+    if($DoAllWebsiteProof){
+        $script:DoAllProofRefCalls++
+        $DoAllWebsiteProof.Value=$script:DoAllLoginProof
+        if($DoAllSteamUserId -ne $script:DoAllSteamUserId){throw "Wrong Steam witness scope"}
+    }
     $steps=@();if($script:DoAllLoginWebsiteStep){$steps=@(@{name='FACEIT website';status='SUCCESS';detail='fixture'})}
     New-CafeWebProfileActionEnvelope -State $script:DoAllLoginState -Summary 'fixture' -Steps $steps
 }
@@ -379,6 +385,9 @@ foreach($case in @(
     @{Code=20;Proof='foreign';Expected='faceit_website_unverified';AC='ready'},
     @{Code=20;Proof='future';Expected='faceit_website_unverified';AC='ready'},
     @{Code=20;Proof='steam';Expected='faceit_website_unverified';AC='ready'},
+    @{Code=20;Proof='ignored';Expected='faceit_website_unverified';AC='ready'},
+    @{Code=20;Proof='changed-steam';Expected='faceit_website_unverified';AC='ready'},
+    @{Code=20;Proof='started-cs2';Expected='faceit_website_unverified';AC='ready'},
     @{Code=20;Proof='fresh';Expected='faceit_ac_unverified';AC='faceit_ac_unverified'},
     @{Code=20;Proof='fresh';Expected='faceit_ac_not_connected';AC='faceit_ac_not_connected'}
 )){
@@ -391,6 +400,9 @@ foreach($case in @(
         'foreign' {$proof.Expected='OtherFixture'}
         'future' {$proof.Tick+=[long](61L*[Diagnostics.Stopwatch]::Frequency)}
         'steam' {$proof.Steam=999L}
+        'ignored' {$proof.Expected='Fixture'+[char]0xad+'Fab'}
+        'changed-steam' {$script:DoAllWebsiteChangeSteam=$true}
+        'started-cs2' {$script:DoAllWebsiteStartCs2=$true}
     }
     if((Get-CafeDoAllFaceitSession $ctx $proof) -cne $case.Expected){throw ('Incorrect same-run proof classification: '+$case.Proof+'/'+$case.Code)}
 }
@@ -549,7 +561,7 @@ try{
     $script:DoAllWebsite=@(20,21)
     $script:DoAllLoginProof=New-DoAllProofFixture;$script:DoAllLoginWebsiteStep=$true
     $result=Invoke-CafeWebDoAll -ProfileName FabMode
-    if($result.state -cne 'FAILED' -or $script:DoAllOrder.Count -or $script:CafeDoAllBlocker -cne 'faceit_wrong_account'){throw 'Remote unexpectedly inherited the local witness route.'}
+    if($result.state -cne 'FAILED' -or $script:DoAllOrder.Count -or $script:DoAllProofRefCalls -or $script:CafeDoAllBlocker -cne 'faceit_wrong_account'){throw 'Remote unexpectedly inherited the local witness route.'}
     foreach($case in @(
         @{Name='expected';Text='expected FACEIT name'},
         @{Name='chrome';Text='find or verify Chrome'},
@@ -709,10 +721,11 @@ function Start-FaceitAntiCheatForSelectedProfile {
     param($ProfileName,[switch]$FromLogfc,[switch]$WebAction,[ref]$LogfcDetail)
     if(-not $FromLogfc -or -not $WebAction){throw 'Expected web logFc mode'}
     $script:LogfcCalls.Add("AntiCheat:$ProfileName")
-    return $true
+    return $script:LogfcAntiCheatReady
 }
 foreach($fixture in @(
     @{Checks=@(0); State='COMPLETED'; Calls='Chrome,Check:4500,AntiCheat:BrileMode'},
+    @{Checks=@(0); State='FAILED'; AcFails=$true; Calls='Chrome,Check:4500,AntiCheat:BrileMode'},
     @{Checks=@(20,0); State='COMPLETED'; Calls='Chrome,Check:4500,Credentials:BrileMode,Submit,Check:90000,AntiCheat:BrileMode'},
     @{Checks=@(21); State='FAILED'; Calls='Chrome,Check:4500'},
     @{Checks=@(20,20); State='FAILED'; Calls='Chrome,Check:4500,Credentials:BrileMode,Submit,Check:90000'}
@@ -720,9 +733,9 @@ foreach($fixture in @(
     $script:LogfcBrowserResults=$fixture.Checks
     $script:LogfcCalls.Clear()
     $proof=$null
-    $script:DoAllSteamUserId=123456
+    $script:DoAllSteamUserId=123456;$script:DoAllCs2=$false;$script:LogfcAntiCheatReady=-not ($fixture.ContainsKey('AcFails') -and [bool]$fixture.AcFails)
     $outcome=Start-FaceitLogfc -ProfileName 'BrileMode' -WebAction -DoAllWebsiteProof ([ref]$proof) -DoAllSteamUserId 123456
-    if(($fixture.State -ceq 'COMPLETED') -ne [bool](Test-CafeDoAllWebsiteProof @{Profile='BrileMode';Expected='FixtureBrile';Steam=123456L} $proof)){throw 'Producer issued wrong same-run website proof.'}
+    if(($fixture.Checks[-1] -eq 0) -ne [bool](Test-CafeDoAllWebsiteProof @{Profile='BrileMode';Expected='FixtureBrile';Steam=123456L} $proof)){throw 'Producer issued wrong same-run website proof.'}
     if($outcome.state -cne $fixture.State -or ($script:LogfcCalls -join ',') -cne $fixture.Calls){
         throw ('Unexpected web logFc result: '+$outcome.state+' '+($script:LogfcCalls -join ','))
     }

@@ -12545,9 +12545,12 @@ function Get-CafeDoAllAntiCheatState($Context) {
     finally{if($worker){$worker.Dispose()}}
 }
 function Test-CafeDoAllWebsiteProof($Context,$Proof) {
-    if($Proof -isnot [hashtable] -or $Proof.Count -ne 4 -or $Proof.Profile -isnot [string] -or
-       $Proof.Expected -isnot [string] -or $Proof.Tick -isnot [long] -or $Proof.Profile -cne $Context.Profile -or
-       $Proof.Expected -cne $Context.Expected -or $Proof.Steam -isnot [long] -or $Proof.Steam -le 0 -or $Proof.Steam -ne $Context.Steam -or
+    if($Proof -isnot [hashtable] -or $Proof.Count -ne 4 -or -not $Proof.ContainsKey('Profile') -or -not $Proof.ContainsKey('Expected') -or
+       -not $Proof.ContainsKey('Tick') -or -not $Proof.ContainsKey('Steam') -or $Context -isnot [hashtable] -or -not $Context.ContainsKey('Profile') -or
+       -not $Context.ContainsKey('Expected') -or -not $Context.ContainsKey('Steam') -or $Proof.Profile -isnot [string] -or
+       $Proof.Expected -isnot [string] -or $Proof.Tick -isnot [long] -or $Context.Profile -isnot [string] -or
+       $Context.Expected -isnot [string] -or -not [string]::Equals($Proof.Profile,$Context.Profile,[StringComparison]::Ordinal) -or
+       -not [string]::Equals($Proof.Expected,$Context.Expected,[StringComparison]::Ordinal) -or $Proof.Steam -isnot [long] -or $Proof.Steam -le 0 -or $Proof.Steam -ne $Context.Steam -or
        (Get-CafeWebActiveSteamUserId) -ne $Proof.Steam -or (Test-CafeHomeCS2Session)){return $false}
     $now=[Diagnostics.Stopwatch]::GetTimestamp()
     return ($Proof.Tick -ge 0 -and $Proof.Tick -le $now -and ($now-$Proof.Tick) -lt (60L*[Diagnostics.Stopwatch]::Frequency))
@@ -12600,7 +12603,8 @@ function Confirm-CafeDoAllFaceit([string]$ProfileName,[long]$SteamUserId,[switch
         $script:CafeHomeDoAllChangesMayExist=$true
     }
     $env:CAFE_LOGFC_HOST_PID=[string]$PID
-    $login=Start-FaceitLogfc -ProfileName $ProfileName -WebAction -DoAllReason ([ref]$loginReason) -DoAllWebsiteProof ([ref]$websiteProof) -DoAllSteamUserId $SteamUserId
+    $login=if($LocalDashboard){Start-FaceitLogfc -ProfileName $ProfileName -WebAction -DoAllReason ([ref]$loginReason) -DoAllWebsiteProof ([ref]$websiteProof) -DoAllSteamUserId $SteamUserId}
+           else{Start-FaceitLogfc -ProfileName $ProfileName -WebAction -DoAllReason ([ref]$loginReason)}
     if(-not $login -or -not $login.result -or -not $login.result.data -or $login.result.data.executionOutcomeKnown -ne $true){
         return @{Status='unknown'}
     }
