@@ -1,12 +1,14 @@
 #Requires -Version 5.1
-# Exact generated Core UI source, hidden native WinForms fixture only.
-param([Parameter(Mandatory)][string]$ManagedPayloadPath)
+# Exact generated managed UI source, hidden native WinForms fixture only.
+param([Parameter(Mandatory)][string]$ManagedPayloadPath,[ValidateSet('core','home')][string]$Family='core',[string]$BaselinePayloadPath)
 Set-StrictMode -Version Latest
 $ErrorActionPreference='Stop'
 Add-Type -AssemblyName System.Windows.Forms,System.Drawing
 $raw=[IO.File]::ReadAllText($ManagedPayloadPath)
 $marker='# POWERSHELL_GUI'+[char]13+[char]10;$at=$raw.IndexOf($marker,[StringComparison]::Ordinal)
-if($at -lt 0 -or -not $raw.Contains('# CAFE_ATTESTED_CORE_LAZY_TOOLS_V1')){throw 'Not an exact generated Core payload.'}
+$familyMark=$Family.ToUpperInvariant()
+$otherMark=if($Family -ceq 'home'){'CORE'}else{'HOME'}
+if($at -lt 0 -or -not $raw.Contains("# CAFE_ATTESTED_${familyMark}_LAZY_TOOLS_V1") -or $raw.Contains("# CAFE_ATTESTED_${otherMark}_LAZY_TOOLS_V1")){throw 'Not an exact generated managed family payload.'}
 $tokens=$null;$errs=$null;$ast=[Management.Automation.Language.Parser]::ParseInput($raw.Substring($at+$marker.Length),[ref]$tokens,[ref]$errs)
 if($errs.Count){throw 'Generated Core Tools source parse failed.'}
 $defs=@('New-CafeLabel','Style-CafeButton','New-Tile','Initialize-CafeCoreToolsTab')
@@ -17,15 +19,15 @@ foreach($name in $defs){
     if($name -ceq 'Style-CafeButton'){$text=$text.Replace('function Style-CafeButton {','function Style-CafeButtonOriginal {')}
     . ([scriptblock]::Create($text))
 }
-$stateStart='# CAFE_ATTESTED_CORE_TOOLS_STATE_V1'+[Environment]::NewLine
-$stateEnd='# END_CAFE_ATTESTED_CORE_TOOLS_STATE_V1';$a=$raw.IndexOf($stateStart,[StringComparison]::Ordinal);$b=$raw.IndexOf($stateEnd,[StringComparison]::Ordinal)
+$stateStart="# CAFE_ATTESTED_${familyMark}_TOOLS_STATE_V1"+[Environment]::NewLine
+$stateEnd="# END_CAFE_ATTESTED_${familyMark}_TOOLS_STATE_V1";$a=$raw.IndexOf($stateStart,[StringComparison]::Ordinal);$b=$raw.IndexOf($stateEnd,[StringComparison]::Ordinal)
 if($a -lt 0 -or $b -le $a){throw 'Missing exact deferred Tools state.'}
 $state=[scriptblock]::Create($raw.Substring($a+$stateStart.Length,$b-$a-$stateStart.Length))
 $event=@($ast.EndBlock.Statements|Where-Object {$_.Extent.Text.StartsWith('$tabs.Add_Selecting(', [StringComparison]::Ordinal) -and $_.Extent.Text.Contains('Initialize-CafeCoreToolsTab')})
 if($event.Count -ne 1 -or @($ast.EndBlock.Statements|Where-Object {$_ -is [Management.Automation.Language.PipelineAst] -and $_.Extent.Text -match '^New-Tile '}).Count){throw 'Tools buttons remain eager or first selection handler missing.'}
 $selecting=[scriptblock]::Create($event[0].Extent.Text)
 $WHITE=[Drawing.Color]::White;$MUTED=[Drawing.Color]::Gray;$BLUE=[Drawing.Color]::Blue;$PANEL=[Drawing.Color]::DarkGray;$BG=[Drawing.Color]::Black
-$script:FixtureButtonCount=0;$script:FixtureFailAt=3;$script:FailedButton=$null;$script:FixtureTiming=@{};$script:FixtureTimingId=0
+$script:FixtureButtonCount=0;$script:FixtureFailAt=3;$script:FailedButton=$null;$script:FixtureTiming=@{};$script:FixtureTimingId=0;$script:FixtureMeasureBaseline=$false
 $global:CafeLazyToolsFixtureCalls=[Collections.Generic.List[string]]::new();$global:CafeLazyToolsFixtureForm=$null
 function Write-Log($Message,$Level){if($Level -ceq 'ERROR'){throw ('Fixture callback error: '+$Message)}}
 function Style-CafeButton($Button,[switch]$Primary){
@@ -34,7 +36,8 @@ function Style-CafeButton($Button,[switch]$Primary){
     Style-CafeButtonOriginal -Button $Button -Primary:$Primary
 }
 function Start-CafeTimingOperation($Type,$Name,$Group){
-    if($Type -cne 'Local' -or $Group -cne 'Later'){throw 'Unexpected eager timing operation.'}
+    $expectedGroup=if($script:FixtureMeasureBaseline){'Startup'}else{'Later'}
+    if($Type -cne 'Local' -or $Group -cne $expectedGroup){throw 'Unexpected Tools timing operation.'}
     $script:FixtureTimingId++;$script:FixtureTiming[$script:FixtureTimingId]='Pending';return $script:FixtureTimingId
 }
 function Complete-CafeTimingOperation($Id,$Outcome){
@@ -57,13 +60,17 @@ function ConvertTo-ManualLogitechDPI($Text){if($Text -cne '800'){throw 'Unexpect
 function Invoke-LogitechDpiButton($DPI){$global:CafeLazyToolsFixtureCalls.Add(('DPI '+$DPI))}
 function New-FixtureForm {
     $f=[Windows.Forms.Form]::new();$t=[Windows.Forms.TabControl]::new();$d=[Windows.Forms.TabPage]::new('Dashboard');$u=[Windows.Forms.TabPage]::new('Tools & Apps')
-    $t.TabPages.Add($d);$t.TabPages.Add($u);$f.Controls.Add($t);$null=$t.Handle
-    [pscustomobject]@{Form=$f;Tabs=$t;Dashboard=$d;Tools=$u}
+    $settings=[Windows.Forms.TabPage]::new('Settings');$sentinel=[Windows.Forms.Label]::new();$sentinel.Text='Inert Settings/Starter sentinel';$settings.Controls.Add($sentinel)
+    $t.TabPages.Add($d);$t.TabPages.Add($u);$t.TabPages.Add($settings);$f.Controls.Add($t);$null=$t.Handle
+    [pscustomobject]@{Form=$f;Tabs=$t;Dashboard=$d;Tools=$u;Settings=$settings;Sentinel=$sentinel}
 }
 $f=New-FixtureForm;$form=$f.Form;$tabs=$f.Tabs;$dashboard=$f.Dashboard;$utilities=$f.Tools;$global:CafeLazyToolsFixtureForm=$form
 try{
     . $state;. $selecting
     if($tabs.SelectedTab -ne $dashboard -or $utilities.Controls.Count -or $script:ManualDpiInput -or $script:FixtureTiming.Count){throw 'Hidden Tools eagerly constructed.'}
+    $tabs.SelectedTab=$f.Settings
+    if($tabs.SelectedTab -ne $f.Settings -or $f.Settings.Controls.Count -ne 1 -or $f.Settings.Controls[0] -ne $f.Sentinel -or $utilities.Controls.Count -or $script:FixtureTiming.Count){throw 'Selecting Settings interfered with deferred Tools.'}
+    $tabs.SelectedTab=$dashboard
     # Force the exact nested label helper to fail after allocating the header
     # but before attachment. Witness the real Label from a temporary native
     # New-Object forwarding shim, never replacing production construction.
@@ -82,6 +89,7 @@ try{
     if($tabs.SelectedTab -ne $dashboard -or $utilities.Controls.Count -or $script:ManualDpiInput -or -not $script:FailedButton.IsDisposed -or $script:CafeCoreToolsCleanupFailed -or $script:CafeCoreToolsBuilding -or $script:CafeCoreToolsReady -or @($script:FixtureTiming.Values|Where-Object {$_ -ceq 'Pending'}).Count){throw 'Late partial initialization did not cleanly cancel.'}
     $script:FixtureFailAt=0;$tabs.SelectedTab=$utilities
     if($tabs.SelectedTab -ne $utilities -or -not $script:CafeCoreToolsReady -or $utilities.Controls.Count -ne 1 -or $global:CafeLazyToolsFixtureCalls.Count){throw 'First selecting did not synchronously build exact controls or invoked an action.'}
+    if($f.Settings.Controls.Count -ne 1 -or $f.Settings.Controls[0] -ne $f.Sentinel -or $f.Sentinel.IsDisposed){throw 'Tools construction touched unrelated Settings.'}
     $flow=$script:toolsFlow;$labels=@($flow.Controls|Where-Object {$_ -is [Windows.Forms.Button]}|ForEach-Object Text)
     $expected=@('LAUNCH ALL','Steam','Workshop Cleanup','FACEIT Anti-Cheat','FACEIT Matchmaking','Spotify','Logitech G HUB','Mouse Pointer Options','NVIDIA Control Panel','Detect PC','Check for Updates','Exit','Startup & API Timings')
     if(($labels -join '|') -cne ($expected -join '|') -or $flow.Controls.Count -ne 14 -or $flow.Controls[13] -isnot [Windows.Forms.Panel] -or $script:ManualDpiInput.Parent -ne $flow.Controls[13] -or $script:ManualDpiChangeButton.Parent -ne $flow.Controls[13]){throw 'Tools order or manual DPI panel changed.'}
@@ -103,5 +111,54 @@ try{
 }finally{if(-not $form.IsDisposed){$form.Dispose()}}
 $before=$script:FixtureTiming.Count;$f=New-FixtureForm;$form=$f.Form;$tabs=$f.Tabs;$dashboard=$f.Dashboard;$utilities=$f.Tools
 try{. $state;. $selecting;$form.Dispose();if(Initialize-CafeCoreToolsTab){throw 'Disposed hidden form initialized Tools.'};if($script:FixtureTiming.Count -ne $before){throw 'Disposed form started Tools work.'}}
-finally{if(-not $form.IsDisposed){$form.Dispose()};Remove-Variable CafeLazyToolsFixtureCalls,CafeLazyToolsFixtureForm -Scope Global -ErrorAction SilentlyContinue}
-'PASS: hidden Core Tools first selecting, exact original action order/callbacks/manual DPI, cleanup/retry and closed form; no window or external action.'
+finally{if(-not $form.IsDisposed){$form.Dispose()}}
+
+# Optional local, hidden construction-only timing against exact generated Home
+# before this transform. Never executes the full launcher or opens any window.
+if($BaselinePayloadPath){
+    if($Family -cne 'home'){throw 'Timing reference is Home only.'}
+    $baseRaw=[IO.File]::ReadAllText($BaselinePayloadPath)
+    if($baseRaw.Contains('# CAFE_ATTESTED_HOME_LAZY_TOOLS_V1') -or $baseRaw.Contains('# CAFE_ATTESTED_CORE_LAZY_TOOLS_V1') -or -not $baseRaw.Contains('# END_CAFE_GITHUB_HOME_STARTER_SETTINGS_PAYLOAD')){throw 'Reference is not eager generated Home.'}
+    $baseAt=$baseRaw.IndexOf($marker,[StringComparison]::Ordinal)
+    $baseTokens=$null;$baseErrors=$null;$baseAst=[Management.Automation.Language.Parser]::ParseInput($baseRaw.Substring($baseAt+$marker.Length),[ref]$baseTokens,[ref]$baseErrors)
+    $baseTile=@($baseAst.EndBlock.Statements|Where-Object {$_ -is [Management.Automation.Language.FunctionDefinitionAst] -and $_.Name -ceq 'New-Tile'})
+    if($baseErrors.Count -or $baseTile.Count -ne 1){throw 'Eager reference definition missing.'}
+    $baseTileBlock=[scriptblock]::Create($baseTile[0].Extent.Text)
+    function Get-BaseRegion($Start,$End){
+        if([regex]::Matches($baseRaw,[regex]::Escape($Start)).Count -ne 1 -or [regex]::Matches($baseRaw,[regex]::Escape($End)).Count -ne 1){throw 'Ambiguous eager reference region.'}
+        $startIndex=$baseRaw.IndexOf($Start,[StringComparison]::Ordinal);$endIndex=$baseRaw.IndexOf($End,[StringComparison]::Ordinal)+$End.Length
+        if($endIndex -le $startIndex){throw 'Invalid eager reference region.'}
+        [scriptblock]::Create($baseRaw.Substring($startIndex,$endIndex-$startIndex))
+    }
+    $baseGrid=Get-BaseRegion '$toolsGrid=New-Object System.Windows.Forms.TableLayoutPanel' '$toolsGrid.Controls.Add($toolsFlow,0,1)'
+    $baseActions=Get-BaseRegion '$script:DashboardActionTilesTimingId=Start-CafeTimingOperation -Type ''Local'' -Name ''Dashboard action tiles'' -Group Startup' 'Complete-CafeTimingOperation -Id $script:DashboardActionTilesTimingId -Outcome ''Success'''
+    $baseTools=Get-BaseRegion '$script:DashboardToolsTilesTimingId=Start-CafeTimingOperation -Type ''Local'' -Name ''Tools & Apps tiles'' -Group Startup' 'Complete-CafeTimingOperation -Id $script:DashboardDpiControlsTimingId -Outcome ''Success'''
+    function Measure-HiddenTools([bool]$Eager){
+        $f=New-FixtureForm;$form=$f.Form;$tabs=$f.Tabs;$dashboard=$f.Dashboard;$utilities=$f.Tools;$global:CafeLazyToolsFixtureForm=$form
+        $script:FixtureTiming=@{};$script:FixtureTimingId=0;$script:FixtureFailAt=0;$script:FixtureMeasureBaseline=$Eager;$global:CafeLazyToolsFixtureCalls.Clear()
+        try{
+            if($Eager){
+                . $baseTileBlock
+                $watch=[Diagnostics.Stopwatch]::StartNew();. $baseGrid;. $baseActions;. $baseTools;$startup=$watch.Elapsed.TotalMilliseconds
+                if($utilities.Controls.Count -ne 1 -or $toolsFlow.Controls.Count -ne 14){throw 'Eager reference did not construct exact Tools.'}
+                $first=$null
+            }else{
+                $watch=[Diagnostics.Stopwatch]::StartNew();. $state;. $selecting;$startup=$watch.Elapsed.TotalMilliseconds
+                if($utilities.Controls.Count){throw 'Candidate eagerly constructed Tools.'}
+                $watch.Restart();$tabs.SelectedTab=$utilities;$first=$watch.Elapsed.TotalMilliseconds
+                if($tabs.SelectedTab -ne $utilities -or $script:toolsFlow.Controls.Count -ne 14){throw 'Candidate first selection did not construct exact Tools.'}
+            }
+            if($global:CafeLazyToolsFixtureCalls.Count -or $f.Settings.Controls.Count -ne 1){throw 'Timing fixture invoked unrelated control/action.'}
+            [pscustomobject]@{Startup=$startup;First=$first}
+        }finally{$form.Dispose();$script:FixtureMeasureBaseline=$false}
+    }
+    $eager=@();$lazy=@();$first=@()
+    for($i=0;$i -lt 5;$i++){
+        if($i%2 -eq 0){$a=Measure-HiddenTools $true;$b=Measure-HiddenTools $false}else{$b=Measure-HiddenTools $false;$a=Measure-HiddenTools $true}
+        $eager+=[Math]::Round($a.Startup,2);$lazy+=[Math]::Round($b.Startup,2);$first+=[Math]::Round($b.First,2)
+    }
+    $eagerMedian=@($eager|Sort-Object)[2];$lazyMedian=@($lazy|Sort-Object)[2];$firstMedian=@($first|Sort-Object)[2]
+    Write-Output ('TIMING hidden Tools only ms: eager='+($eager -join ',')+'; lazy-registration='+($lazy -join ',')+'; first-select='+($first -join ',')+'; medians='+$eagerMedian+','+$lazyMedian+','+$firstMedian)
+}
+Remove-Variable CafeLazyToolsFixtureCalls,CafeLazyToolsFixtureForm -Scope Global -ErrorAction SilentlyContinue
+('PASS: hidden '+$Family+' Tools first selecting, exact original action order/callbacks/manual DPI, cleanup/retry and closed form; no window or external action.')
