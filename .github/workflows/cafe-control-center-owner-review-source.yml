@@ -6,6 +6,7 @@ on:
       - 'launcher/control-center/*IndependentOwnerEnrollment*'
       - 'launcher/control-center/*IndependentOwnerAdoptionProducer*'
       - 'launcher/control-center/*IndependentOwner26IdentityReview*'
+      - 'launcher/control-center/*IndependentOwnerPendingJournalReview*'
 permissions:
   contents: read
 jobs:
@@ -28,3 +29,7 @@ jobs:
       - name: Review separate .26.2 identities without authorization
         shell: powershell
         run: ./launcher/control-center/Test-CafeCenterIndependentOwner26IdentityReview.ps1
+
+      - name: Reopen fixture-only protected pending journal
+        shell: powershell
+        run: ./launcher/control-center/Test-CafeCenterIndependentOwnerPendingJournalReview.ps1

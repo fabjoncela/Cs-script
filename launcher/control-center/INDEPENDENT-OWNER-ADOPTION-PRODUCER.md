@@ -12,3 +12,6 @@ This source intentionally never deletes or finalizes the journal, creates an ind
 
 
 For the later frozen Home .26.2 controller/runtime, see [the disarmed, separate identity review](OWNER26-IDENTITY-REVIEW.md). The historical .20 host cannot be repinned; native process-tree containment is an additional exact compatibility blocker.
+
+
+The private [pending journal reader review](PENDING-OWNER-JOURNAL-READ-REVIEW.md) separates closed DPAPI journal/selection inspection from finalization. It does not admit an owner, write or remove evidence, or activate independent updates.
