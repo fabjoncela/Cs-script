@@ -150,7 +150,11 @@ try {
                 try { $resource.CopyTo($file) } finally { $file.Dispose() }
             } finally { $resource.Dispose() }
         }
-        $proof = Import-Module (Join-Path $flatDir 'CafeManagedGitHubHomeSignIn.psm1') -PassThru -Force -DisableNameChecking
+        $sourceCheck = Join-Path $PSScriptRoot '../../../tools/Test-CafePowerShellReservedWrites.ps1'
+        & $sourceCheck -ExtractedScript $extracted.ToArray()
+        $signIn = Join-Path $flatDir 'CafeManagedGitHubHomeSignIn.psm1'
+        & (Join-Path $PSScriptRoot '../Test-CafeHomeRemoteUpdateDiscovery.ps1') -Source $signIn
+        $proof = Import-Module $signIn -PassThru -Force -DisableNameChecking
         if ('Open-CafeCommittedGitHubHomeAtSignIn' -cnotin $proof.ExportedFunctions.Keys) {
             throw 'The native Home candidate is missing its committed release verifier.'
         }

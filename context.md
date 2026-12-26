@@ -372,9 +372,15 @@ Repository workflow, protected file requirements, and documentation maintenance 
 
 ## Verification
 
+**Home controller update discovery:** Before [PR #398](https://github.com/fabjoncela/Cs-script/pull/398), the isolated worker assigned to Windows PowerShell's read-only `$HOME`. The PowerShell 5.1 fixture extracts the exact worker and exercises empty, accepted, rejected and malformed results plus network and proof exceptions. It checks that staged candidates are disposed and that a remote check returns discovery status without offering a version for application. The controller requires a separately verified build and paired maintenance check before the fix can be reported as installed.
+
+**PowerShell source validation:** The Core CI gate waits for a separate Windows PowerShell 5.1 AST check. It scans tracked scripts, modules and manifests, the PowerShell payload in `cafe.bat` and embedded here-string templates. The native controller packaging fixture runs the same check on extracted controller resources and runs the discovery fixture against the packaged worker. The baseline has one legacy HOME write, tied to the exact canonical bytes pinned by the Home Agent and legacy installers. Fixing that write requires a separate review of those pins and release routes. Reads and ordinary `$null` output sinks are allowed. The scanner does not execute templates or evaluate dynamic code generation.
+
 Run from the repository root in Windows PowerShell 5.1:
 
 ```powershell
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\tools\Test-CafePowerShellReservedWrites.ps1
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\home-remote\managed\Test-CafeHomeRemoteUpdateDiscovery.ps1
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\tools\Test-CafeLauncher.ps1
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\tools\Test-StartupApiTimings.ps1
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\tools\Test-ContextFreshness.ps1
