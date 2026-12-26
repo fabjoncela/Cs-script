@@ -5,9 +5,38 @@ $repoRoot = Split-Path -Parent $PSScriptRoot
 $runnerCode = [IO.File]::ReadAllText((Join-Path $repoRoot 'web-runner\CafeLauncherWebRunner.cs'))
 $readinessBranch = [regex]::Match($runnerCode, '(?s)if \(args != null && args.Length > 0 && args\[0\] != null &&\s*args\[0\]\.StartsWith\("cafelauncher-check:".*?bool warmupRequested')
 if (-not $readinessBranch.Success -or $readinessBranch.Value -notmatch 'AcknowledgeReadiness\(capability\)' -or
-    $readinessBranch.Value -match 'RegisterProtocol|TryUpdateRunner|ClaimWithRetry|ExecuteClaimedAction|MessageBox|WarmupRunner') {
+    $readinessBranch.Value -match 'RegisterProtocol|TryReconcileReadinessProtocol|FinishNormalEntry|TryUpdateRunner|ClaimWithRetry|ExecuteClaimedAction|MessageBox|WarmupRunner') {
     throw 'Readiness check must dispatch separately before the legacy action and warmup path.'
 }
+$normalSource=[regex]::Match($runnerCode,'(?s)private static int Main\(string\[\] args\).*?private static int FinishNormalEntry\(int result\)')
+if(-not $normalSource.Success){throw 'Normal entry source not found.'}
+$normal=$normalSource.Value
+$normalAt=$normal.IndexOf('string requestId = warmupRequested ? null : ParseRequestUri(args[0]);',[StringComparison]::Ordinal)
+$warmAt=$normal.IndexOf('WarmupRunner();',[StringComparison]::Ordinal)
+$warmFinishAt=$normal.IndexOf('return FinishNormalEntry(0);',[StringComparison]::Ordinal)
+$claimAt=$normal.IndexOf('Dictionary<string, object> ticket = ClaimWithRetry(requestId, claimBody);',[StringComparison]::Ordinal)
+$executeAt=$normal.IndexOf('int actionResult = ExecuteClaimedAction(requestId, action, profile, profileRevision, claimCapability, startedAfterUpdate || profileResetPending);',[StringComparison]::Ordinal)
+$actionFinishAt=$normal.IndexOf('return FinishNormalEntry(actionResult);',[StringComparison]::Ordinal)
+if($normalAt -lt 0 -or $warmAt -le $normalAt -or $warmFinishAt -le $warmAt -or $claimAt -le $warmFinishAt -or $executeAt -le $claimAt -or $actionFinishAt -le $executeAt -or
+   $normal -notmatch 'if \(warmupRequested\)\s*\{\s*WarmupRunner\(\);\s*return FinishNormalEntry\(0\);\s*\}' -or
+   [regex]::Matches($normal,'return FinishNormalEntry\(').Count -ne 2 -or $normal -match 'TryReconcileReadinessProtocol|HoldIndependentlyVerifiedReadinessImage|ReadImmutableRunnerRelease'){
+    throw 'Optional readiness proof must follow completed warmup or action result, never delay ticket claim/execution.'
+}
+$finishSource=[regex]::Match($runnerCode,'(?s)private static int FinishNormalEntry\(int result\)\s*\{\s*try \{ TryReconcileReadinessProtocol\(Process.GetCurrentProcess\(\).MainModule.FileName\); \}\s*catch \{ /\* Preserve the already-established normal entry result\. \*/ \}\s*return result;\s*\}')
+if(-not $finishSource.Success){throw 'Optional repair may not replace the previously determined result.'}
+$updateSource=[regex]::Match($runnerCode,'(?s)private static string TryUpdateRunner\(\).*?private static [^\r\n]+\(')
+if(-not $updateSource.Success -or $updateSource.Value -notmatch 'WriteProtocolRegistration\(destination, false\);' -or
+   $updateSource.Value -match 'TryRegisterReadinessProtocol|TryReconcileReadinessProtocol|FinishNormalEntry\('){throw 'Updater parent must not register check-only route from a latest manifest.'}
+$registrationSource=[regex]::Match($runnerCode,'(?s)private static int WriteProtocolRegistration\(string executable, bool showMessage\).*?private const string ReadinessProtocolRegistryPath')
+if(-not $registrationSource.Success -or $registrationSource.Value -notmatch 'if \(showMessage\)\s*\{\s*TryReconcileReadinessProtocol\(executable\);\s*MessageBox.Show\(' -or
+   [regex]::Matches($registrationSource.Value,'TryReconcileReadinessProtocol\(').Count -ne 1){throw 'Only deliberate setup/registration may repair before its result; background updater false must not repair.'}
+$repairSource=[regex]::Match($runnerCode,'(?s)private static void TryReconcileReadinessProtocol\(string executable\).*?private static void RemoveReadinessProtocolRegistration')
+if(-not $repairSource.Success -or $repairSource.Value -match 'args\[|startedAfterUpdate|WriteProtocolRegistration\(' -or
+   $repairSource.Value -notmatch 'HoldIndependentlyVerifiedReadinessImage\(executable, root, RunnerVersion\)' -or
+   $repairSource.Value -notmatch 'HoldIndependentlyVerifiedReadinessImage\(previousPath, root, previousVersion\)' -or
+   $repairSource.Value -notmatch 'previousPath != null && prior == null\) return;' -or
+   $repairSource.Value -notmatch 'catch \{ /\* No optional repair failure may change the action or update route\.' -or
+   $repairSource.Value -notmatch 'TryRegisterReadinessProtocol\(executable, previous\)'){throw 'Repair route lost independent image/owned protocol scope.'}
 $launcherCode = [IO.File]::ReadAllText((Join-Path $repoRoot 'cafe.bat'))
 $manifestPath = Join-Path $repoRoot 'web-runner\CafeLauncherWebRunner.manifest'
 $buildScript = [IO.File]::ReadAllText((Join-Path $repoRoot 'web-runner\Build-WebRunner.ps1'))
@@ -48,11 +77,87 @@ using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
 using System.Reflection;
+using System.Security.Cryptography;
 using System.Text;
 using System.Threading;
+using System.Web.Script.Serialization;
 
 internal static class CompatibilityTests
 {
+    private static void Check(bool value, string message) { if (!value) throw new Exception(message); }
+
+    private static Dictionary<string,object> ImmutableFixture(string digest, int size, string version = "0.7.17")
+    {
+        // Same JSON data types as the real fixed GitHub public release API.
+        string json = "{\"tag_name\":\"cafelauncher-web-runner-v" + version + "\",\"immutable\":true,\"draft\":false,\"prerelease\":false,\"assets\":[{\"name\":\"CafeLauncherWebRunner.exe\",\"state\":\"uploaded\",\"digest\":\"sha256:" + digest + "\",\"size\":" + size + ",\"browser_download_url\":\"https://github.com/fabjoncela/Cs-script/releases/download/cafelauncher-web-runner-v" + version + "/CafeLauncherWebRunner.exe\"}]}";
+        return new JavaScriptSerializer().Deserialize<Dictionary<string,object>>(json);
+    }
+
+    private static void OwnedRepairProofFixture()
+    {
+        const string version = "0.7.17";
+        const string root = @"C:\CafeFixture\Runner";
+        const string current = @"C:\CafeFixture\Runner\releases\0.7.17\CafeLauncherWebRunner.exe";
+        const string prior = @"C:\CafeFixture\Runner\releases\0.7.16\CafeLauncherWebRunner.exe";
+        string hint;
+        Check(CafeLauncherWebRunner.IsExactManagedReadinessPath(current, root, version), "Exact upgraded image path rejected.");
+        Check(CafeLauncherWebRunner.IsExactManagedReadinessPath(@"C:\CafeFixture\Runner\CafeLauncherWebRunner.exe", root, version), "Exact first setup path rejected.");
+        Check(CafeLauncherWebRunner.TryGetManagedReadinessPathVersion(prior, root, out hint) && hint == "0.7.16", "Exact prior route not identified.");
+        Check(!CafeLauncherWebRunner.IsExactManagedReadinessPath(prior, root, version), "Prior image accepted as current.");
+        Check(!CafeLauncherWebRunner.TryGetManagedReadinessPathVersion(current, "relative", out hint), "Relative managed root admitted.");
+        Check(!CafeLauncherWebRunner.TryGetManagedReadinessPathVersion(@"\\foreign\share\Runner\CafeLauncherWebRunner.exe", @"\\foreign\share\Runner", out hint), "Network root admitted.");
+        foreach (string bad in new string[] { @"C:\CafeFixture\Runner\releases\0.7.17\nested\CafeLauncherWebRunner.exe", @"C:\CafeFixture\RunnerOther\CafeLauncherWebRunner.exe", @"C:\CafeFixture\Runner\releases\0.7.16\..\0.7.17\CafeLauncherWebRunner.exe", @"\\foreign\share\CafeLauncherWebRunner.exe", @"C:\CafeFixture\Runner\releases\00.7.17\CafeLauncherWebRunner.exe" })
+            Check(!CafeLauncherWebRunner.TryGetManagedReadinessPathVersion(bad, root, out hint), "Foreign/noncanonical repair path accepted.");
+        byte[] image = new byte[12000]; image[0] = 1;
+        string digest;
+        using (SHA256 hash = SHA256.Create()) digest = BitConverter.ToString(hash.ComputeHash(image)).Replace("-", "").ToLowerInvariant();
+        string pin; int size;
+        var fixture = ImmutableFixture(digest, image.Length);
+        Check(CafeLauncherWebRunner.TryReadImmutableRunnerAsset(fixture, version, out pin, out size) && pin == digest && size == image.Length, "Immutable release API proof rejected.");
+        using (var held = new MemoryStream(image, false)) Check(CafeLauncherWebRunner.ReadinessImageMatches(held, pin, size), "Verified held image rejected.");
+        using (var held = new MemoryStream(image, false)) Check(!CafeLauncherWebRunner.ReadinessImageMatches(held, pin, size + 1), "Wrong-size held image accepted.");
+        // A previous 0.7.16 registration requires separate exact immutable
+        // proof for its own image, never the current 0.7.17 digest or metadata.
+        byte[] previousImage = (byte[])image.Clone(); previousImage[0] = 16;
+        string previousDigest;
+        using (SHA256 hash = SHA256.Create()) previousDigest = BitConverter.ToString(hash.ComputeHash(previousImage)).Replace("-", "").ToLowerInvariant();
+        string priorPin; int priorSize;
+        var priorFixture = ImmutableFixture(previousDigest, previousImage.Length, "0.7.16");
+        Check(CafeLauncherWebRunner.TryReadImmutableRunnerAsset(priorFixture, "0.7.16", out priorPin, out priorSize), "Prior immutable release proof rejected.");
+        using (var held = new MemoryStream(previousImage, false)) Check(CafeLauncherWebRunner.ReadinessImageMatches(held, priorPin, priorSize), "Prior exact independent image rejected.");
+        using (var held = new MemoryStream(previousImage, false)) Check(!CafeLauncherWebRunner.ReadinessImageMatches(held, pin, size), "Prior image matched current proof.");
+        using (var held = new MemoryStream(image, false)) Check(!CafeLauncherWebRunner.ReadinessImageMatches(held, priorPin, priorSize), "Current image matched prior proof.");
+        Check(!CafeLauncherWebRunner.TryReadImmutableRunnerAsset(priorFixture, version, out priorPin, out priorSize), "Prior proof accepted for current release.");
+        Check(!CafeLauncherWebRunner.TryReadImmutableRunnerAsset(null, version, out pin, out size), "Unavailable release metadata admitted.");
+        pin = digest; size = image.Length;
+        image[0] = 2;
+        using (var tampered = new MemoryStream(image, false)) Check(!CafeLauncherWebRunner.ReadinessImageMatches(tampered, pin, size), "Tampered held image accepted.");
+        foreach (string key in new string[] { "immutable", "draft", "prerelease", "tag_name", "assets" })
+        {
+            fixture = ImmutableFixture(digest, image.Length); fixture.Remove(key);
+            Check(!CafeLauncherWebRunner.TryReadImmutableRunnerAsset(fixture, version, out pin, out size), "Missing release proof field accepted.");
+        }
+        fixture = ImmutableFixture(digest, image.Length); fixture["immutable"] = false;
+        Check(!CafeLauncherWebRunner.TryReadImmutableRunnerAsset(fixture, version, out pin, out size), "Mutable release accepted.");
+        fixture = ImmutableFixture(digest, image.Length); fixture["immutable"] = "true";
+        Check(!CafeLauncherWebRunner.TryReadImmutableRunnerAsset(fixture, version, out pin, out size), "Coerced immutable claim accepted.");
+        fixture = ImmutableFixture(digest, image.Length); fixture["draft"] = true;
+        Check(!CafeLauncherWebRunner.TryReadImmutableRunnerAsset(fixture, version, out pin, out size), "Draft accepted.");
+        fixture = ImmutableFixture(digest, image.Length); fixture["prerelease"] = true;
+        Check(!CafeLauncherWebRunner.TryReadImmutableRunnerAsset(fixture, version, out pin, out size), "Prerelease accepted.");
+        fixture = ImmutableFixture(digest, image.Length);
+        Check(!CafeLauncherWebRunner.TryReadImmutableRunnerAsset(fixture, "0.7.16", out pin, out size), "Different version proof accepted.");
+        var asset = (Dictionary<string,object>)((System.Collections.IList)fixture["assets"])[0];
+        foreach (string field in new string[] { "digest", "size", "state", "browser_download_url" })
+        {
+            fixture = ImmutableFixture(digest, image.Length); asset = (Dictionary<string,object>)((System.Collections.IList)fixture["assets"])[0]; asset[field] = "wrong";
+            Check(!CafeLauncherWebRunner.TryReadImmutableRunnerAsset(fixture, version, out pin, out size), "Invalid asset proof accepted.");
+        }
+        fixture = ImmutableFixture(digest, image.Length); asset = (Dictionary<string,object>)((System.Collections.IList)fixture["assets"])[0]; fixture["assets"] = new object[] { asset, asset };
+        Check(!CafeLauncherWebRunner.TryReadImmutableRunnerAsset(fixture, version, out pin, out size), "Duplicate executable proof accepted.");
+        Console.WriteLine("PASS: immutable exact release proof, held image digest, canonical old/current managed paths and invalid metadata rejection.");
+    }
+
     private static int Main(string[] args)
     {
         if (args.Length == 2 && args[0] == "--linger")
@@ -61,6 +166,8 @@ internal static class CompatibilityTests
             Thread.Sleep(30000);
             return 0;
         }
+
+        OwnedRepairProofFixture();
 
         string source = "@echo off\r\n# CAFE_RELEASE=2026.11.12.1\r\n# POWERSHELL_GUI\r\n" +
             "if($env:CAFE_WEB_ACTION -ceq 'detect-pc'){ exit 0 }\r\n" +
