@@ -1,0 +1,42 @@
+name: Cafe dormant atomic migration synthetic review
+
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/cafe-dormant-atomic-fixture-review.yml'
+      - 'tools/CafeDormantMigrationSixItemFixturePrototype.psm1'
+      - 'tools/CafeDormantMigrationProtectedFixturePrototype.psm1'
+      - 'tools/Test-CafeDormantMigrationAtomicFixture.ps1'
+      - 'tools/Test-CafeDormantMigrationOldReaderRefusal.ps1'
+
+permissions:
+  contents: read
+
+jobs:
+  synthetic-atomic:
+    runs-on: windows-2025
+    timeout-minutes: 4
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Disposable protected six-item atomic replacement and recovery (PowerShell 5.1)
+        shell: powershell
+        run: |
+          $ErrorActionPreference='Stop'
+          if($PSVersionTable.PSVersion.Major -ne 5 -or $PSVersionTable.PSVersion.Minor -ne 1){throw 'Native PowerShell 5.1 required.'}
+          & ./tools/Test-CafeDormantMigrationAtomicFixture.ps1
+  old-reader-refusal:
+    runs-on: windows-2025
+    timeout-minutes: 4
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Exact historical reader refuses incompatible transaction (PowerShell 5.1)
+        shell: powershell
+        run: |
+          $ErrorActionPreference='Stop'
+          if($PSVersionTable.PSVersion.Major -ne 5 -or $PSVersionTable.PSVersion.Minor -ne 1){throw 'Native PowerShell 5.1 required.'}
+          & ./tools/Test-CafeDormantMigrationOldReaderRefusal.ps1
