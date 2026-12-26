@@ -82,36 +82,7 @@ try {
         if ($code -ne $case[1]) { throw "Unexpected result for '$($case[0])': $code; expected $($case[1])." }
     }
 
-    # Native status fixture is exact, captures only the closed receipt and
-    # never launches a Home Agent or inspects an installed account.
-    $start=[Diagnostics.ProcessStartInfo]::new($build.Executable,'--home-status')
-    $start.UseShellExecute=$false;$start.CreateNoWindow=$true;$start.RedirectStandardOutput=$true;$start.RedirectStandardError=$true
-    $statusProcess=[Diagnostics.Process]::Start($start)
-    try{
-        $stdout=$statusProcess.StandardOutput.ReadToEnd();$stderr=$statusProcess.StandardError.ReadToEnd()
-        if(-not $statusProcess.WaitForExit(12000) -or $statusProcess.ExitCode -ne 0 -or $stderr -or
-           $stdout.Trim() -cne '{"schema":1,"status":"HomeStatusUnavailable"}') {throw 'Native closed status transport failed.'}
-    }finally{if(-not $statusProcess.HasExited){$statusProcess.Kill()};$statusProcess.Dispose()}
-    $assembly=[Reflection.Assembly]::Load([IO.File]::ReadAllBytes($build.Executable))
-    $valid=$assembly.GetType('CafeLauncher.HomeController.Program',$true).GetMethod('IsStatusReceipt',[Reflection.BindingFlags]'NonPublic,Static')
-    $positive='{"schema":1,"status":"HomeRuntimeVerified","version":"2026.12.24.19","agentDigest":"'+('a'*64)+'","launcherDigest":"'+('b'*64)+'","controllerDigest":"'+('c'*64)+'"}'
-    if(-not $valid.Invoke($null,@($positive))){throw 'Native status grammar rejected an exact positive fixture.'}
-    foreach($bad in @($positive.Replace('2026.12.24.19','unknown'),$positive.Replace('"version"','"owner"'),($positive+' extra'),('{"schema":1,"status":"HomeStatusUnavailable","path":"private"}'),('x'*513))){
-        if($valid.Invoke($null,@($bad))){throw 'Native status grammar admitted a private or malformed value.'}
-    }
-    # Exact receipt on stdout plus any child stderr must be refused, rather
-    # than allowing valid-looking status to conceal a failed verification.
-    $reader=$assembly.GetType('CafeLauncher.HomeController.Program',$true).GetMethod('ReadStatusChild',[Reflection.BindingFlags]'NonPublic,Static')
-    $scriptText="[Console]::Out.WriteLine('"+$positive+"');[Console]::Error.Write('inert diagnostic')"
-    $encoded=[Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($scriptText))
-    $stderrStart=[Diagnostics.ProcessStartInfo]::new((Join-Path ([Environment]::SystemDirectory) 'WindowsPowerShell\v1.0\powershell.exe'),('-NoProfile -NonInteractive -EncodedCommand '+$encoded))
-    $stderrStart.UseShellExecute=$false;$stderrStart.CreateNoWindow=$true;$stderrStart.RedirectStandardOutput=$true;$stderrStart.RedirectStandardError=$true
-    $stderrChild=[Diagnostics.Process]::Start($stderrStart)
-    try{
-        if($reader.Invoke($null,@($stderrChild,[Diagnostics.Stopwatch]::StartNew())) -ne 75){throw 'Native status admitted child stderr.'}
-    }finally{if(-not $stderrChild.HasExited){$stderrChild.Kill()};$stderrChild.Dispose()}
-    Write-Output 'PASS: inert native status pipe, child stderr refusal and exact closed positive/negative receipt grammar.'
-    & (Join-Path $PSScriptRoot 'Test-CafeHomeStatusJobProcessFixture.ps1') -FixtureExe $build.Executable
+    & (Join-Path $PSScriptRoot 'Test-CafeManagedUpdateHostStatusFixture.ps1') -FixtureExe $build.Executable -FixtureSha256 $build.Sha256
     # Mutate one inert resource byte without changing PE size or the recorded digest.
     $bytes = [IO.File]::ReadAllBytes($build.Executable)
     $contents = [Text.Encoding]::GetEncoding(28591).GetString($bytes)

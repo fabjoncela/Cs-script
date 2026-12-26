@@ -1,4 +1,4 @@
-﻿#Requires -Version 5.1
+#Requires -Version 5.1
 Set-StrictMode -Version Latest
 $ErrorActionPreference='Stop'
 $super=Join-Path $PSScriptRoot 'Test-HostedHomeRoute.ps1';$child=Join-Path $PSScriptRoot 'Invoke-HostedHomeRouteChild.ps1'
@@ -41,7 +41,7 @@ $s=[IO.File]::ReadAllText($statusSuper);$c=[IO.File]::ReadAllText($statusChild)
 foreach($needle in @('DISPOSABLE-CONTAINMENT-ONLY','git -C $repo ls-files','git -C $repo rev-parse HEAD','Get-ScheduledTask','CafeHStatus','ReadAndExecute','LoadUserProfile=$true','Remove-LocalUser -SID $user.SID')){
     if(-not $s.Contains($needle)){throw 'Closed hosted containment supervisor contract missing.'}
 }
-foreach($needle in @('Not disposable standard owner.','Wrong disposable scope.','CAFE_.*','Test-CafeManagedUpdateHost.ps1','native process tree exits on normal completion','native status pipe, child stderr refusal','embedded GitHub Home verifier loads')){
+foreach($needle in @('Not disposable standard owner.','Wrong disposable scope.','CAFE_.*','Test-CafeManagedUpdateHostStatusFixture.ps1','native process tree exits on normal completion','native status pipe, child stderr refusal','FixtureSha256')){
     if(-not $c.Contains($needle)){throw 'Closed hosted containment child contract missing.'}
 }
 if($s -match 'RegisterTaskDefinition|Start-ScheduledTask|Invoke-RestMethod|Start-CafeManagedHomeController' -or $c -match 'RegisterTaskDefinition|Start-ScheduledTask|Invoke-RestMethod|Set-CafeVerifiedControlCenterHomeBinding|Device\.json'){
@@ -83,3 +83,21 @@ if($s.IndexOf('Set-HostedStatusChildEnvironment $info') -lt 0 -or $s.IndexOf('Se
     throw 'Child environment not sanitized before process creation.'
 }
 'PASS: exact native manifest and closed OS-only child launch environment; no process started.'
+
+# The hosted supervisor compiles the inert fixture only, never executes it.
+# Both original local native fixture and hosted standard-user path share
+# the exact extracted positive/negative status and descendant assertions.
+$nativeDir=Join-Path $PSScriptRoot '..\..\..\home-remote\managed\native'
+$split=Join-Path $nativeDir 'Test-CafeManagedUpdateHostStatusFixture.ps1'
+$base=Join-Path $nativeDir 'Test-CafeManagedUpdateHost.ps1'
+foreach($f in @($split,$base)){$e=$null;$null=[Management.Automation.Language.Parser]::ParseFile($f,[ref]$null,[ref]$e);if($e.Count){throw 'Native status fixture syntax failed.'}}
+$splitText=[IO.File]::ReadAllText($split);$baseText=[IO.File]::ReadAllText($base)
+if(-not $baseText.Contains("'Test-CafeManagedUpdateHostStatusFixture.ps1') -FixtureExe") -or
+   -not $splitText.Contains('Test-CafeHomeStatusJobProcessFixture.ps1') -or
+   -not $splitText.Contains('Get-FileHash -InputStream $held') -or
+   -not $splitText.Contains('Not the exact inert fixture resource shape.') -or
+   -not $s.Contains("-OutputDirectory "+'$bin'+" -Fixture") -or
+   $s.Contains('-ReleaseCandidate') -or $c.Contains('Build-CafeManagedUpdateHost.ps1')){
+    throw 'Hosted inert prebuilt fixture contract differs.'
+}
+'PASS: exact inert build-only supervisor; shared held native status and descendant fixture invoked only as standard user.'

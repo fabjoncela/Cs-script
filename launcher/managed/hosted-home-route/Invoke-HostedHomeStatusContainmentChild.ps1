@@ -1,5 +1,5 @@
 #Requires -Version 5.1
-param([Parameter(Mandatory)][ValidatePattern('\AS-1-5-21-(?:[0-9]+-){3}[0-9]+\z')][string]$ExpectedSid)
+param([Parameter(Mandatory)][ValidatePattern('\AS-1-5-21-(?:[0-9]+-){3}[0-9]+\z')][string]$ExpectedSid,[Parameter(Mandatory)][ValidatePattern('\A[a-f0-9]{64}\z')][string]$FixtureSha256)
 Set-StrictMode -Version Latest
 $ErrorActionPreference='Stop'
 try{
@@ -23,13 +23,15 @@ try{
     $env:APPDATA=[Environment]::GetFolderPath([Environment+SpecialFolder]::ApplicationData)
     $native=Join-Path ([Environment]::SystemDirectory) 'WindowsPowerShell\v1.0'
     $env:PSModulePath=(Join-Path $native 'Modules')+';'+(Join-Path $env:ProgramFiles 'WindowsPowerShell\Modules')
-    $fixture=Join-Path $PSScriptRoot 'source\home-remote\managed\native\Test-CafeManagedUpdateHost.ps1'
-    $rows=@(& $fixture)
+    $fixture=Join-Path $PSScriptRoot 'source\home-remote\managed\native\Test-CafeManagedUpdateHostStatusFixture.ps1'
+    $exe=Join-Path $PSScriptRoot 'inert\CafeManagedUpdateHost.Fixture.exe'
+    $writable=$false;$writeProbe=$null
+    try{$writeProbe=[IO.FileStream]::new($exe,'Open','Write','ReadWrite');$writable=$true}catch [UnauthorizedAccessException]{}finally{if($writeProbe){$writeProbe.Dispose()}}
+    if($writable){throw 'Disposable user could write sealed inert fixture.'}
+    $rows=@(& $fixture -FixtureExe $exe -FixtureSha256 $FixtureSha256)
     $expected=@(
         'PASS: inert native status pipe, child stderr refusal and exact closed positive/negative receipt grammar.',
-        'PASS: inert native process tree exits on normal completion and exact wrapper termination; child and grandchild both confirmed gone.',
-        'PASS: fixed native Home operation dispatch, clean child environment, and embedded digest rejection.',
-        'PASS: embedded GitHub Home verifier loads its complete dependency stack and rejects a different owner.'
+        'PASS: inert native process tree exits on normal completion and exact wrapper termination; child and grandchild both confirmed gone.'
     )
     foreach($line in $expected){if($line -cnotin $rows){throw 'Native containment fixture receipt missing.'}}
     Write-Output 'PASS: native status fixture and descendant containment completed in disposable standard user.'
