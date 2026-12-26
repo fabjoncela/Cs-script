@@ -81,6 +81,37 @@ def main():
             continue  # not a canonical complete snapshot for this typed draft contract
         cases.append({"id":"canonical-"+case["id"], "snapshotJson":encode(snapshot),
                       "requestJson":encode(request), "expected":{"status":"accept", "value":result}})
+    # Cross-language boundary witnesses: Python IGNORECASE also recognizes
+    # long-s/dotted/dotless I. Its quote-safe URL sets are not WHATWG's href.
+    # These vectors use actual reference outcomes, not adapter expectations.
+    for cfg in (
+        'sensitivity "1"\n\u017fensitivity "2"\n',
+        'sensitivity "1"\nsens\u0131tivity "2"\n',
+        'sensitivity "1"\nsens\u0130tivity "2"\n',
+        '  \u017fens\u0131tivity "1.25"  // retain\r\n',
+        '// before\u2028sensitivity "1.25"\n',
+        '// before\rsensitivity "1.25"\n',
+    ):
+        snapshot={"revision":7,"profile":copy.deepcopy(lookup["profile-defaults-FabMode"]["expected"]["value"]),
+                  "graphics":copy.deepcopy(lookup["graphics-defaults-FabMode"]["expected"]["value"]),"cfg":cfg}
+        request={"contractVersion":1,"profileId":"FabMode","baseRevision":7,"baseHashes":bundle_hashes(snapshot),
+                 "patch":{"cfg":{"Sensitivity":"2.5"}}}
+        try:
+            record_stage(v,snapshot,request)
+        except DraftRefusal:
+            pass
+    for url in ("https://example.com/?q=^","https://example.com/?q=`","https://example.com/?q={",
+                "https://example.com/?q=|","https://example.com/#a|b","https://example.com/?",
+                "https://example.com/?q=%5E","https://example.com/#a%7Cb"):
+        snapshot={"revision":7,"profile":copy.deepcopy(lookup["profile-defaults-FabMode"]["expected"]["value"]),
+                  "graphics":copy.deepcopy(lookup["graphics-defaults-FabMode"]["expected"]["value"]),
+                  "cfg":'sensitivity "1.25"\n'}
+        snapshot["profile"]["LaunchWebsiteUrl"]=url
+        request={"contractVersion":1,"profileId":"FabMode","baseRevision":7,"baseHashes":bundle_hashes(snapshot),"patch":{}}
+        try:
+            record_stage(v,snapshot,request)
+        except DraftRefusal:
+            pass
     print(encode({"contractVersion":1,"backendSource":BACKEND,"catalogue":fixture["catalogue"],
                   "cases":cases,"transportCases":transport}))
 
