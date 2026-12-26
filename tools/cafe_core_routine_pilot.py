@@ -97,7 +97,7 @@ def prepare_manual(api, env):
     tags={MANUAL_RECEIPT["tag"],"cafe-github-core-setup-v2026.12.26.5"}
     if any(release["tag_name"] in tags for release in api.pages("releases",None)):
         raise ValueError("Manual review candidate release already exists")
-    return {**info,"manual_review":"true","expected_receipt":json.dumps(MANUAL_RECEIPT,separators=(",",":"))}
+    return {**info,"manual_review":"true","expected_receipt":json.dumps(MANUAL_RECEIPT,separators=(",",":")),"expected_prior":json.dumps(MANUAL_PRIOR_PINS,separators=(",",":"))}
 
 
 def main():
@@ -116,7 +116,7 @@ def main():
             if parse_plan(handle.read()) != ("Core",os.environ["CORE_VERSION"]) or plan_source != os.environ["CORE_SOURCE"]:
                 raise ValueError("Routine pilot does not match reviewed Core version plan")
         info=prepare(api,os.environ["CORE_VERSION"],os.environ["CORE_SOURCE"],os.environ["CORE_BUILD_RUN"])
-        info.update(manual_review="false",expected_receipt="")
+        info.update(manual_review="false",expected_receipt="",expected_prior="")
     else:
         raise ValueError("Unknown Core pilot mode")
     for source in (info["source"],info["prior_source"]):

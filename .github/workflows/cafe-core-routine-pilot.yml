@@ -36,6 +36,7 @@ jobs:
       setup_artifact_sha: ${{ steps.plan.outputs.setup_artifact_sha }}
       manual_review: ${{ steps.plan.outputs.manual_review }}
       expected_receipt: ${{ steps.plan.outputs.expected_receipt }}
+      expected_prior: ${{ steps.plan.outputs.expected_prior }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -91,6 +92,8 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           PRIOR_VERSION: ${{ needs.prepare.outputs.prior_version }}
+          CORE_MANUAL_REVIEW: ${{ needs.prepare.outputs.manual_review }}
+          EXPECTED_PRIOR: ${{ needs.prepare.outputs.expected_prior }}
         run: |
           $ErrorActionPreference='Stop'
           $repo='fabjoncela/Cs-script';$base="https://github.com/$repo/releases/download"
@@ -100,7 +103,18 @@ jobs:
             @{Dir='setup-public';Tag="cafe-github-core-setup-v$v";Assets=@{'cafe-core-setup.zip'=2MB;'core-setup-proof.jsonl'=4MB}},
             @{Dir='runtime-public';Tag="cafe-github-core-v$v";Assets=@{'cafe-core-runtime.manifest.json'=8KB;'cafe-core-runtime.zip'=16MB;'runtime-proof.jsonl'=4MB}}
           )
+          $priorPins=$null
+          if($env:CORE_MANUAL_REVIEW -ceq 'true'){
+            $priorPins=ConvertFrom-Json -InputObject $env:EXPECTED_PRIOR
+            if(@($priorPins.PSObject.Properties).Count -ne $batches.Count){throw 'Manual reviewed prior inventory changed'}
+          }
           foreach($batch in $batches){
+            $batchPins=$null
+            if($priorPins){
+              $pinned=$priorPins.PSObject.Properties[$batch.Tag]
+              if(-not $pinned -or @($pinned.Value.PSObject.Properties).Count -ne $batch.Assets.Count){throw 'Manual reviewed prior release inventory changed'}
+              $batchPins=$pinned.Value
+            }
             $raw=& gh api --hostname github.com "repos/$repo/releases/tags/$($batch.Tag)"
             if($LASTEXITCODE){throw 'Could not confirm prior release'}
             $record=$raw|ConvertFrom-Json
@@ -109,8 +123,14 @@ jobs:
             foreach($name in $batch.Assets.Keys){
               $asset=@($record.assets|Where-Object {$_.name -ceq $name});$path=Join-Path $batch.Dir $name
               if($asset.Count -ne 1 -or $asset[0].digest -cnotmatch '\Asha256:[a-f0-9]{64}\z' -or $asset[0].state -cne 'uploaded' -or $asset[0].size -lt 1 -or $asset[0].size -gt $batch.Assets[$name]){throw 'Unexpected prior asset'}
+              $expectedHash=$asset[0].digest.Substring(7)
+              if($batchPins){
+                $pinProperty=$batchPins.PSObject.Properties[$name]
+                if(-not $pinProperty -or $pinProperty.Value -cnotmatch '\A[a-f0-9]{64}\z' -or $expectedHash -cne $pinProperty.Value){throw 'Manual reviewed prior asset API digest changed'}
+                $expectedHash=$pinProperty.Value
+              }
               & curl.exe --disable --silent --show-error --fail --location --max-redirs 3 --proto '=https' --proto-redir '=https' --max-time 60 --max-filesize $batch.Assets[$name] --output $path "$base/$($batch.Tag)/$name"
-              if($LASTEXITCODE -or (Get-FileHash -LiteralPath $path).Hash.ToLowerInvariant() -cne $asset[0].digest.Substring(7) -or ([IO.FileInfo]::new($path)).Length -ne $asset[0].size){throw 'Prior public release asset verification failed'}
+              if($LASTEXITCODE -or (Get-FileHash -LiteralPath $path).Hash.ToLowerInvariant() -cne $expectedHash -or ([IO.FileInfo]::new($path)).Length -ne $asset[0].size){throw 'Prior public release asset verification failed'}
             }
           }
       - name: Actual clean standard-user setup, update or rollback

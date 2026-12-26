@@ -317,6 +317,7 @@ class TestExactManualCoreReview(unittest.TestCase):
             info=prepare_manual(api,env)
             self.assertEqual(info["manual_review"],"true")
             self.assertEqual(json.loads(info["expected_receipt"]),r)
+            self.assertEqual(json.loads(info["expected_prior"]),MANUAL_PRIOR_PINS)
             for field in env:
                 with self.assertRaises(ValueError):prepare_manual(api,{**env,field:"wrong"})
             self.assertEqual(common.call_count,1)
