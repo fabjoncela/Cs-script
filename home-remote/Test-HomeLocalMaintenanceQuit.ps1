@@ -1,7 +1,9 @@
 #Requires -Version 5.1
+param([string]$AgentSource=(Join-Path $PSScriptRoot 'HomeRemote.ps1'),
+      [ValidateSet('All','ReplacementDuringSnapshot','ReplacementDuringSend','UnexpectedSameId')][string]$ReceiptRaceCase='All')
 $ErrorActionPreference='Stop'
 Set-StrictMode -Version Latest
-$path=Join-Path $PSScriptRoot 'HomeRemote.ps1'
+$path=$AgentSource
 $errors=$null
 $ast=[Management.Automation.Language.Parser]::ParseFile($path,[ref]$null,[ref]$errors)
 if($errors){throw 'HomeRemote syntax failure.'}
@@ -128,35 +130,86 @@ $script:fixtureCs2=$false;$st.ManagedInFlight=$true
     Invoke-HomeCenterRequest $m $st $view $wake $ctx $claim
     if($st.Paused -or $st.CenterReceipt.Result -cne 'center_deferred'){throw 'Unverified CS2 state did not block Pause'}
     $script:gameState='closed'
+    $claim.Id=('q'*32);$claim.Clock.Restart()
     Invoke-HomeCenterRequest $m $st $view $wake $ctx $claim
     $paused=Get-HomeCenterPoll $m $st $cfg $true $false
     if(-not $st.Paused -or $st.Ready -or $paused.receipt.result -cne 'center_confirmed' -or
        ($paused.allowed -join ',') -cne 'resume-agent'){throw 'Paused receipt or active capability incorrect'}
-    $claim.Action='resume-agent'
+    $claim.Action='resume-agent';$claim.Id=('r'*32);$claim.Clock.Restart()
     Invoke-HomeCenterRequest $m $st $view $wake $ctx $claim
     if($st.Paused -or (Get-HomeCenterPoll $m $st $cfg $true $false).receipt){throw 'Resume reported before readiness'}
     $st.Ready=$true
     if((Get-HomeCenterPoll $m $st $cfg $true $true).receipt.result -cne 'center_confirmed'){throw 'Missing ready Resume receipt'}
-    $claim.Action='check-updates'
+    $claim.Action='check-updates';$claim.Id=('c'*32);$claim.Clock.Restart()
     Invoke-HomeCenterRequest $m $st $view $wake $ctx $claim
     if(-not $st.CenterChecking -or $st.CenterUpdates.Updates.cafe -cne 'checking' -or
        $st.Quitting){throw 'Check did not request discovery alone'}
     $st.CenterChecking=$null
 
-    $claim.Action='restart-agent'
+    $claim.Action='restart-agent';$claim.Id=('s'*32);$claim.Clock.Restart()
     $ctx.Exited=$false
     [IO.File]::WriteAllText($configPath,'fixture replacement pair')
     Invoke-HomeCenterRequest $m $st $view $wake $ctx $claim
     if($ctx.Exited -or $st.CenterReceipt.Result -cne 'center_deferred'){throw 'Stale consent survived changed pair bytes'}
     Save-HomeCenterPermissions $actionsCenter
     $st.ManagedInFlight=$true
+    $claim.Id=('t'*32);$claim.Clock.Restart()
     Invoke-HomeCenterRequest $m $st $view $wake $ctx $claim
     if($ctx.Exited){throw 'Restart accepted while busy'}
     $st.ManagedInFlight=$false
+    $claim.Id=('u'*32);$claim.Clock.Restart()
     Invoke-HomeCenterRequest $m $st $view $wake $ctx $claim
     if(-not $ctx.Exited -or -not $st.CenterRestart -or -not $st.Quitting -or $st.YieldForUpdate -or
        $m.GitHubBoot.RemoteCenter.Restart.Id -cne $claim.Id){throw 'Restart did not request a verified, separate tray reentry'}
     'PASS: private Center consent, strict claims, protected lifecycle dispatch, fresh receipt and scoped discovery.'
+
+    # Execute the actual worker's poll/receipt/next claim block with a
+    # deterministic synthetic STA handoff interleaving. A successful v2 poll
+    # can ignore an expired receipt and return a distinct newly claimed job;
+    # this is transport evidence, not a server terminal acknowledgment.
+    $worker=$ast.Find({param($n)$n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -ceq 'Invoke-HomeAgentWork'},$true)
+    $body=$worker.Extent.Text
+    $begin=$body.IndexOf("            `$diagnosticStep='poll'",[StringComparison]::Ordinal)
+    $end=$body.IndexOf('            }elseif($null -ne $answer.job)',[StringComparison]::Ordinal)
+    if($begin -lt 0 -or $end -le $begin){throw 'Actual Center worker poll block missing.'}
+    $pollBlock=[scriptblock]::Create($body.Substring($begin,$end-$begin)+'}')
+    $realCenter=(Get-Command Get-HomeCenterPoll -CommandType Function).ScriptBlock
+    function Get-HomeCenterPoll($Managed,$State,$Config,$Lease,[bool]$Ready){
+        $wire=& $realCenter $Managed $State $Config $Lease $Ready
+        if($case.ReplaceAt -ceq 'Snapshot'){$State.CenterReceipt=$replacement}
+        return $wire
+    }
+    function Invoke-HomeAgentPoll($Config,$Ready,$RetryV2After,$Paused,$LauncherMissing,$SessionNegotiated,$ShutdownNegotiated,$Center){
+        if($case.ReplaceAt -ceq 'Send'){$State.CenterReceipt=$replacement}
+        if($Center.receipt.id -cne $old.Id){throw 'Actual outgoing wire receipt ID changed.'}
+        return @{Version=2;CenterSent=$case.Sent;Answer=@{control_center_v1=$true;last_wake=$null;job=@{id=$case.Next;action='resume-agent'}}}
+    }
+    function ConvertTo-HomeWakeSummary {}
+    foreach($case in @(
+        @{Name='DistinctAfterTransport';ReplaceAt='';Sent=$true;Next=('b'*32);ExpectedReceipt='None';ExpectedJob=('b'*32)},
+        @{Name='FallbackNoClaim';ReplaceAt='';Sent=$false;Next=('b'*32);ExpectedReceipt='Old';ExpectedJob=''},
+        @{Name='ReplacementDuringSnapshot';ReplaceAt='Snapshot';Sent=$true;Next=('b'*32);ExpectedReceipt='New';ExpectedJob=''},
+        @{Name='ReplacementDuringSend';ReplaceAt='Send';Sent=$true;Next=('b'*32);ExpectedReceipt='New';ExpectedJob=''},
+        @{Name='UnexpectedSameId';ReplaceAt='';Sent=$true;Next=('a'*32);ExpectedReceipt='None';ExpectedJob=''}
+    )){
+        if($ReceiptRaceCase -cne 'All' -and $case.Name -cne $ReceiptRaceCase){continue}
+        $cfg=Read-HomeConfig
+        $old=@{Id=('a'*32);Action='pause-agent';Origin=$cfg.Origin;Token=$cfg.Token;Result='center_confirmed'}
+        $replacement=@{Id=('n'*32);Action='check-updates';Origin=$cfg.Origin;Token=$cfg.Token;Result='center_checked'}
+        $State=[hashtable]::Synchronized(@{Paused=$true;Quitting=$false;ManagedInFlight=$false;AdvancedBusy=$false;Ready=$false;CenterRequest=$null;
+            CenterReceipt=$old;CenterChecking=$null;CenterUpdates=$null;CenterCheckReady=$true;LastWake=$null;LastPoll=[long]0;Connection='online'})
+        $Managed=$m;$isReady=$false;$lease=[IO.MemoryStream]::new();$centerNegotiated=$true;$retryV2After=[long]0;$launcherMissing=$false;$sessionNegotiated=$false;$shutdownNegotiated=$false
+        $diagnosticClock=[Diagnostics.Stopwatch]::StartNew()
+        try{
+            . $pollBlock
+            $expectedReceipt=if($case.ExpectedReceipt -ceq 'Old'){$old}elseif($case.ExpectedReceipt -ceq 'New'){$replacement}else{$null}
+            $expectedId=if($expectedReceipt){$expectedReceipt.Id}else{''}
+            $actualId=if($State.CenterReceipt){$State.CenterReceipt.Id}else{''}
+            $actualJob=if($State.CenterRequest){$State.CenterRequest.Id}else{''}
+            if($actualId -cne $expectedId -or $actualJob -cne $case.ExpectedJob){throw "Receipt/next-claim race failed: $($case.Name)."}
+        }finally{if($lease){$lease.Dispose()}}
+    }
+    'PASS: exact worker correlated receipt transport, distinct next claim, no old-ID replay, new completion preserved on snapshot/send race, and fallback refusal.'
 }finally{
     foreach($handle in @($client,$sig,$wake,$pauseSignal,$resumeSignal,$pauseClient,$resumeClient)){if($handle){$handle.Dispose()}}
     foreach($leaf in @('activity.lock','desktop-session.lock','Device.json','ControlCenter.json')){[IO.File]::Delete((Join-Path $root $leaf))}

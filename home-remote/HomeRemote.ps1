@@ -2282,9 +2282,14 @@ function Invoke-HomeAgentWork($State,$Wake,$Managed) {
             }
             $diagnosticStep='poll'
             $diagnosticClock.Restart()
-            $center=if($centerNegotiated -and $Managed){Get-HomeCenterPoll $Managed $State $cfg $lease $isReady}
             $receipt=$State['CenterReceipt']
-            if($receipt -and $receipt.Action -ceq 'check-updates' -and $center -and $center.receipt -and -not $receipt['DiagnosticOffered']){
+            $center=if($centerNegotiated -and $Managed){Get-HomeCenterPoll $Managed $State $cfg $lease $isReady}
+            # The STA can publish a new completion while the worker snapshots
+            # or sends a poll. Only a wire receipt matching this exact captured
+            # completion can be retired after successful transport.
+            $matchedReceipt=($receipt -and $center -and $center.receipt -and
+                $center.receipt.id -ceq $receipt.Id -and $center.receipt.result -ceq $receipt.Result)
+            if($matchedReceipt -and $receipt.Action -ceq 'check-updates' -and -not $receipt['DiagnosticOffered']){
                 $receipt.DiagnosticOffered=$true
                 Write-HomeGitHubTrayTrialDiagnostic $Managed RemoteCheck ReceiptOffered
             }
@@ -2293,10 +2298,18 @@ function Invoke-HomeAgentWork($State,$Wake,$Managed) {
             $centerFeature=if($answer -is [Collections.IDictionary]){$answer['control_center_v1']}
                            elseif($answer -and $answer.PSObject.Properties['control_center_v1']){$answer.control_center_v1}
             $centerNegotiated=($poll.Version -eq 2 -and $centerFeature -is [bool] -and $centerFeature)
-            if($centerNegotiated -and $poll.CenterSent -and $center -and $center.receipt -and $State.CenterReceipt -eq $receipt){
-                if($receipt -and $receipt.Action -ceq 'check-updates'){Write-HomeGitHubTrayTrialDiagnostic $Managed RemoteCheck ReceiptPollSucceeded}
-                $State.CenterReceipt=$null
-            }elseif($receipt -and $receipt.Action -ceq 'check-updates' -and $center -and $center.receipt -and -not $receipt['DiagnosticNotAccepted']){
+            $retiredReceipt=$false
+            if($centerNegotiated -and $poll.CenterSent -and $matchedReceipt){
+                [Threading.Monitor]::Enter($State.SyncRoot)
+                try{
+                    if([object]::ReferenceEquals($State['CenterReceipt'],$receipt)){
+                        $State.CenterReceipt=$null;$retiredReceipt=$true
+                    }
+                }finally{[Threading.Monitor]::Exit($State.SyncRoot)}
+            }
+            if($retiredReceipt){
+                if($receipt.Action -ceq 'check-updates'){Write-HomeGitHubTrayTrialDiagnostic $Managed RemoteCheck ReceiptPollSucceeded}
+            }elseif($matchedReceipt -and $receipt.Action -ceq 'check-updates' -and -not $receipt['DiagnosticNotAccepted']){
                 $receipt.DiagnosticNotAccepted=$true
                 Write-HomeGitHubTrayTrialDiagnostic $Managed RemoteCheck ReceiptPollNotAccepted
                 if($poll['CenterRejection']){Write-HomeGitHubTrayTrialDiagnostic $Managed RemoteCheck $poll['CenterRejection']}
@@ -2309,9 +2322,22 @@ function Invoke-HomeAgentWork($State,$Wake,$Managed) {
             if($centerNegotiated -and $null -ne $answer.job -and $answer.job.action -cin $actionsCenter){
                 $job=$answer.job
                 if($poll.CenterSent -and (Test-HomeCenterJob $job $center)){
-                    if($lease){$lease.Dispose();$lease=$null}
-                    $State.CenterRequest=@{Id=$job.id;Action=$job.action;Origin=$cfg.Origin;Token=$cfg.Token;Clock=$diagnosticClock}
-                    if($job.action -ceq 'check-updates'){Write-HomeGitHubTrayTrialDiagnostic $Managed RemoteCheck Claimed}
+                    $claimed=$false
+                    [Threading.Monitor]::Enter($State.SyncRoot)
+                    try{
+                        $currentReceipt=$State['CenterReceipt']
+                        # A response may carry a new distinct claim after the
+                        # prior receipt was ignored/expired server-side. Never
+                        # replay the captured ID or overwrite a newer local
+                        # completion that appeared during this poll.
+                        if((-not $receipt -or $job.id -cne $receipt.Id) -and
+                           (-not $currentReceipt -or [object]::ReferenceEquals($currentReceipt,$receipt))){
+                            if($lease){$lease.Dispose();$lease=$null}
+                            $State.CenterRequest=@{Id=$job.id;Action=$job.action;Origin=$cfg.Origin;Token=$cfg.Token;Clock=$diagnosticClock}
+                            $claimed=$true
+                        }
+                    }finally{[Threading.Monitor]::Exit($State.SyncRoot)}
+                    if($claimed -and $job.action -ceq 'check-updates'){Write-HomeGitHubTrayTrialDiagnostic $Managed RemoteCheck Claimed}
                 }
             }elseif($null -ne $answer.job){
                 if($Managed -and $isReady){$State.ManagedInFlight=$true}
