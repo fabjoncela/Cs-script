@@ -859,6 +859,9 @@ $script:CloudReadSourceLabel=$null
 $paletteMatch=[regex]::Match($psSource,'(?ms)^\$script:DashboardPalette\s*=\s*@\{.*?^\}')
 if(-not $paletteMatch.Success){throw 'Production dashboard palette missing.'}
 Invoke-Expression $paletteMatch.Value
+$accentMatch=[regex]::Match($psSource,'(?ms)^\$script:ProfileAccentColors\s*=\s*@\{.*?^\}')
+if(-not $accentMatch.Success){throw 'Production profile accent palette missing.'}
+Invoke-Expression $accentMatch.Value
 foreach($faceitDashboardHelper in @('Get-FaceitAutomationSettings','Get-FaceitExpectedAccount','Test-FaceitAutomationEnabled','Save-FaceitDeviceSettings','Save-FaceitSettingsFromUi','Get-FaceitPortableRuntimePath','Get-FaceitCredentialCacheFile','Get-FaceitCredentialDeleteMarker','Get-FaceitCredentialFileFingerprint','Update-FaceitCredentialStatus','Update-FaceitRuntimeStatus','Update-FaceitSettingsPanel')){
     if(-not $definitions.ContainsKey($faceitDashboardHelper)){throw ('FACEIT Settings helper is missing: '+$faceitDashboardHelper)}
     Invoke-Expression $definitions[$faceitDashboardHelper]
@@ -912,6 +915,60 @@ try {
     }
     foreach($action in @('Apply','Graphics','Play','LogFc','Repeek','Capture','Edit','DoAll')){
         if($script:ProfileDashboardButtons[$action].Tag -cne $action){throw 'Profile action identity changed.'}
+    }
+    # Profile-only visual hierarchy is native, accessible and static (no
+    # new per-resize drawing work, network or device actions).
+    function Get-ContrastRatio([Drawing.Color]$Foreground,[Drawing.Color]$Background){
+        function Get-Luminance([Drawing.Color]$C){
+            $x=@($C.R,$C.G,$C.B)|ForEach-Object{$v=[double]$_/255;if($v -le 0.04045){$v/12.92}else{[Math]::Pow(($v+0.055)/1.055,2.4)}}
+            return (0.2126*$x[0]+0.7152*$x[1]+0.0722*$x[2])
+        }
+        $a=Get-Luminance $Foreground;$b=Get-Luminance $Background
+        return (([Math]::Max($a,$b)+0.05)/([Math]::Min($a,$b)+0.05))
+    }
+    $palette=$script:DashboardPalette
+    foreach($role in @('DoAll','Apply','Graphics','Play','Edit','LogFc','Repeek','Capture')){
+        $button=$script:ProfileDashboardButtons[$role]
+        if(-not $button.TabStop -or $button.AccessibleName -cne $button.Text){throw 'Accessible profile action identity lost.'}
+        # Exercise both style states without changing system accessibility settings.
+        $fixtureButton=[Windows.Forms.Button]::new()
+        try{
+            $fixtureButton.Tag=$role;$fixtureButton.Text=$button.Text
+            Style-CafeProfileDashboardButton $fixtureButton -HighContrast:$false
+            $main=$role -cin @('Apply','Graphics','Play')
+            $expectedBack=if($role -ceq 'DoAll'){$palette.ProfileAction}elseif($main){$palette.ProfileMain}else{$palette.ProfileQuick}
+            if($fixtureButton.BackColor -ne $expectedBack -or $fixtureButton.Region -or $fixtureButton.FlatStyle -ne 'Flat'){throw 'Profile visual roles or native layout changed.'}
+            foreach($bgColor in @($fixtureButton.BackColor,$fixtureButton.FlatAppearance.MouseOverBackColor,$fixtureButton.FlatAppearance.MouseDownBackColor)){
+                if((Get-ContrastRatio $fixtureButton.ForeColor $bgColor) -lt 4.5){throw 'Profile button state has low text contrast.'}
+            }
+            Style-CafeProfileDashboardButton $fixtureButton -HighContrast:$true
+            if($fixtureButton.FlatStyle -ne 'System' -or $fixtureButton.ForeColor -ne [Drawing.SystemColors]::ControlText -or $fixtureButton.BackColor -ne [Drawing.SystemColors]::Control -or -not $fixtureButton.UseVisualStyleBackColor){throw 'High-contrast action must use the native system style.'}
+        }finally{$fixtureButton.Dispose()}
+    }
+    if($script:ProfileSelector.AccessibleName -cne 'Choose profile' -or $script:ProfileSelector.TabIndex -ne 0){throw 'Accessible profile selector lost.'}
+    $keyboardRows=@($script:ProfileTopRow,$script:ProfileMainRow,$script:ProfileQuickRow)
+    for($i=0;$i -lt $keyboardRows.Count;$i++){
+        $row=$keyboardRows[$i]
+        if($row.TabIndex -ne $i){throw 'Profile row keyboard order changed.'}
+        $current=$null
+        for($j=0;$j -lt 3;$j++){
+            $current=$row.GetNextControl($current,$true)
+            if($current -ne $row.GetControlFromPosition($j,0) -or -not $current.TabStop){throw 'Native profile tab order changed.'}
+        }
+    }
+    # Render the actual ComboBox owner-draw event to an offscreen bitmap.
+    $bitmap=[Drawing.Bitmap]::new(320,40);$graphics=[Drawing.Graphics]::FromImage($bitmap)
+    try{
+        $drawMethod=[Windows.Forms.ComboBox].GetMethod('OnDrawItem',[Reflection.BindingFlags]'Instance,NonPublic')
+        foreach($index in 0..5){
+            foreach($state in @([Windows.Forms.DrawItemState]::None,[Windows.Forms.DrawItemState]::Selected,[Windows.Forms.DrawItemState]::Focus)){
+                $drawArgs=[Windows.Forms.DrawItemEventArgs]::new($graphics,$script:ProfileSelector.Font,[Drawing.Rectangle]::new(0,0,320,40),$index,$state,$script:ProfileSelector.ForeColor,$script:ProfileSelector.BackColor)
+                $null=$drawMethod.Invoke($script:ProfileSelector,@($drawArgs))
+            }
+        }
+    }finally{$graphics.Dispose();$bitmap.Dispose()}
+    foreach($fg in @($palette.Text,$palette.ProfileStatusWarning,$palette.ProfileStatusVerified,$palette.Muted)){
+        if((Get-ContrastRatio $fg $palette.Background) -lt 4.5){throw 'Profile status text has low contrast.'}
     }
     if($script:FaceitCredentialStatusLabel.Text -or $script:FaceitRuntimeStatusLabel.Text){
         throw 'Hidden Settings status must not be inspected at dashboard construction.'
@@ -1018,6 +1075,7 @@ try {
     if($script:SelectedProfileHint.Text -ne 'Showing local values; changes are pending sync.'){
         throw 'Dashboard must identify selected-profile values with pending local changes.'
     }
+    if(-not [Windows.Forms.SystemInformation]::HighContrast -and $script:SelectedProfileHint.ForeColor -ne $palette.ProfileStatusWarning){throw 'Pending sync must use a warning status style.'}
     $script:PendingSync['FabMode']=$false
     $script:ProfileRefreshStatus['FabMode']='LocalFallback'
     Set-CafeCloudReadSourceDisplay -Source 'LocalFallback'
@@ -1025,6 +1083,7 @@ try {
     if($script:SelectedProfileHint.Text -ne 'Backend and mirror unavailable; showing local values.'){
         throw 'Dashboard must identify local values shown after backend and mirror reads fail.'
     }
+    if(-not [Windows.Forms.SystemInformation]::HighContrast -and $script:SelectedProfileHint.ForeColor -ne $palette.ProfileStatusWarning){throw 'Local fallback must not look verified.'}
     if(-not $script:CloudReadSourceLabel -or $script:CloudReadSourceLabel.Text -ne 'Read source: Local data' -or
        -not $script:GitHubRateLimitLabel -or $script:GitHubRateLimitLabel.Visible){
         throw 'Dashboard must identify local read fallback and hide GitHub API quota unless the mirror is active.'
@@ -1091,6 +1150,7 @@ try {
            $script:SelectedProfileHint.Height -lt $script:SelectedProfileHint.Font.Height){throw "Clipped profile summary at $Width x $Height"}
     }
     foreach($width in @(960,1080,1280)){Assert-DashboardLayoutWidth $width 825}
+    Assert-DashboardLayoutWidth 960 745
     if($root.RowStyles[2].Height -ne 44){
         throw 'LIVE LOGS must start collapsed.'
     }

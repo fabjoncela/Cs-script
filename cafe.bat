@@ -13083,6 +13083,20 @@ $script:DashboardPalette=@{
     Accent=[System.Drawing.Color]::FromArgb(35,190,218)
     LogBackground=[System.Drawing.Color]::FromArgb(10,14,20)
     LogText=[System.Drawing.Color]::FromArgb(196,214,226)
+    ProfileCard=[Drawing.Color]::FromArgb(24,32,44)
+    ProfileMain=[Drawing.Color]::FromArgb(37,50,67)
+    ProfileMainHover=[Drawing.Color]::FromArgb(49,67,86)
+    ProfileMainPressed=[Drawing.Color]::FromArgb(31,43,58)
+    ProfileOutline=[Drawing.Color]::FromArgb(102,143,180)
+    ProfileQuick=[Drawing.Color]::FromArgb(22,30,41)
+    ProfileQuickHover=[Drawing.Color]::FromArgb(35,48,63)
+    ProfileQuickPressed=[Drawing.Color]::FromArgb(17,24,34)
+    ProfileAction=[Drawing.Color]::FromArgb(91,211,214)
+    ProfileActionHover=[Drawing.Color]::FromArgb(124,229,231)
+    ProfileActionPressed=[Drawing.Color]::FromArgb(65,185,192)
+    ProfileActionText=[Drawing.Color]::FromArgb(12,31,39)
+    ProfileStatusVerified=[Drawing.Color]::FromArgb(133,212,175)
+    ProfileStatusWarning=[Drawing.Color]::FromArgb(239,194,113)
 }
 # Modern CafeLauncher dashboard.
 $script:DashboardConstructionTimingId=Start-CafeTimingOperation -Type 'Local' -Name 'Dashboard construction' -Group Startup
@@ -13173,6 +13187,37 @@ function Style-CafeDashboardButton {
     $Button.Add_SizeChanged({Update-CafeDashboardRoundedRegion -Control $roundedButton -Radius 8}.GetNewClosure())
     Update-CafeDashboardRoundedRegion -Control $Button -Radius 8
 }
+# Main profile actions use simple native flat controls: no rounded region,
+# custom paint or resize allocations. Keep native tab and focus handling.
+function Style-CafeProfileDashboardButton($Button,[bool]$HighContrast=[Windows.Forms.SystemInformation]::HighContrast){
+    $p=$script:DashboardPalette
+    $Button.Font=[Drawing.Font]::new('Segoe UI',$(if($Button.Tag -cin @('Apply','Graphics','Play','DoAll')){12}else{10}),[Drawing.FontStyle]::Bold)
+    $Button.Margin=[Windows.Forms.Padding]::new(5,4,5,4)
+    $Button.AccessibleName=$Button.Text
+    $Button.TabStop=$true
+    if($HighContrast){
+        $Button.FlatStyle='System'
+        $Button.ForeColor=[Drawing.SystemColors]::ControlText
+        $Button.BackColor=[Drawing.SystemColors]::Control;$Button.UseVisualStyleBackColor=$true
+        return
+    }
+    $Button.FlatStyle='Flat';$Button.UseVisualStyleBackColor=$false
+    $Button.FlatAppearance.BorderSize=1;$Button.ForeColor=$p.Text
+    if($Button.Tag -ceq 'DoAll'){
+        $Button.BackColor=$p.ProfileAction;$Button.ForeColor=$p.ProfileActionText
+        $Button.FlatAppearance.BorderColor=$p.ProfileAction
+        $Button.FlatAppearance.MouseOverBackColor=$p.ProfileActionHover
+        $Button.FlatAppearance.MouseDownBackColor=$p.ProfileActionPressed
+    }elseif($Button.Tag -cin @('Apply','Graphics','Play')){
+        $Button.BackColor=$p.ProfileMain;$Button.FlatAppearance.BorderColor=$p.ProfileOutline
+        $Button.FlatAppearance.MouseOverBackColor=$p.ProfileMainHover
+        $Button.FlatAppearance.MouseDownBackColor=$p.ProfileMainPressed
+    }else{
+        $Button.BackColor=$p.ProfileQuick;$Button.FlatAppearance.BorderColor=$p.Border
+        $Button.FlatAppearance.MouseOverBackColor=$p.ProfileQuickHover
+        $Button.FlatAppearance.MouseDownBackColor=$p.ProfileQuickPressed
+    }
+}
 function Get-CafePointerSpeedLevelLabel {
     param([int]$Value)
     $values=@(1,2,4,6,8,10,12,14,16,18,20)
@@ -13252,6 +13297,10 @@ function Update-SelectedProfileCard {
                 default {$script:SelectedProfileHint.Text='Profile values have not been refreshed from the backend yet.'}
             }
         }
+        $script:SelectedProfileHint.ForeColor=if([Windows.Forms.SystemInformation]::HighContrast){[Drawing.SystemColors]::WindowText}
+        elseif($script:PendingSync[$Name] -or $refreshStatus -cin @('LocalPending','LocalFallback')){$script:DashboardPalette.ProfileStatusWarning}
+        elseif($refreshStatus -cin @('Backend','GitHubMirror')){$script:DashboardPalette.ProfileStatusVerified}
+        else{$script:DashboardPalette.Muted}
     }
 }
 function Refresh-SelectedProfileCard {
@@ -13273,13 +13322,13 @@ $header=New-Object System.Windows.Forms.Panel
 $header.Dock='Fill'
 $header.BackColor=$script:DashboardPalette.Header
 $root.Controls.Add($header,0,0)
-$title=New-CafeLabel -Text 'CAFE  LAUNCHER' -FontSize 22 -Strong
+$title=New-CafeLabel -Text 'CafeLauncher' -FontSize 20 -Strong
 $title.ForeColor=$script:DashboardPalette.Text
 $title.Dock='None'
 $title.Location=New-Object System.Drawing.Point(24,8)
 $title.Size=New-Object System.Drawing.Size(450,39)
 $header.Controls.Add($title)
-$subtitle=New-CafeLabel -Text 'CS2 Setup Center   |   Profiles / Graphics / DPI' -FontSize 9
+$subtitle=New-CafeLabel -Text 'CS2 setup center  |  Profiles, graphics and DPI' -FontSize 10
 $subtitle.ForeColor=$script:DashboardPalette.Muted
 $subtitle.Dock='None'
 $subtitle.Location=New-Object System.Drawing.Point(28,49)
@@ -13580,6 +13629,13 @@ $tabs.Add_DrawItem({
     param($sender,$e)
     if($e.Index -lt 0 -or $e.Index -ge $sender.TabPages.Count){return}
     $isSelected=($e.Index -eq $sender.SelectedIndex)
+    if([Windows.Forms.SystemInformation]::HighContrast){
+        $e.Graphics.FillRectangle($(if($isSelected){[Drawing.SystemBrushes]::Highlight}else{[Drawing.SystemBrushes]::Window}),$e.Bounds)
+        $tabTextColor=if($isSelected){[Drawing.SystemColors]::HighlightText}else{[Drawing.SystemColors]::WindowText}
+        [Windows.Forms.TextRenderer]::DrawText($e.Graphics,[string]$sender.TabPages[$e.Index].Text,$e.Font,$e.Bounds,$tabTextColor,([Windows.Forms.TextFormatFlags]::HorizontalCenter -bor [Windows.Forms.TextFormatFlags]::VerticalCenter -bor [Windows.Forms.TextFormatFlags]::NoPrefix))
+        $e.DrawFocusRectangle()
+        return
+    }
     $tabBounds=New-Object System.Drawing.Rectangle(($e.Bounds.X+2),($e.Bounds.Y+2),([math]::Max(1,$e.Bounds.Width-4)),([math]::Max(1,$e.Bounds.Height-2)))
     $path=New-CafeRoundedPath -Bounds $tabBounds -Radius 7
     $fillColor=if($isSelected){$script:DashboardPalette.Surface}else{$script:DashboardPalette.Header}
@@ -13875,54 +13931,79 @@ $dashGrid=New-Object System.Windows.Forms.TableLayoutPanel
 $dashGrid.Dock='Fill'
 $dashGrid.BackColor=$script:DashboardPalette.Background
 $dashGrid.ColumnCount=1
-$dashGrid.Padding=New-Object System.Windows.Forms.Padding(14)
+$dashGrid.Padding=New-Object System.Windows.Forms.Padding(18,12,18,12)
 $dashboard.Controls.Add($dashGrid)
 $profilesGrid=New-Object System.Windows.Forms.TableLayoutPanel
 $profilesGrid.Dock='Fill'
 $profilesGrid.ColumnCount=1
 $profilesGrid.RowCount=7
 $profilesGrid.BackColor=$script:DashboardPalette.Background
-foreach($size in @(34,54,76,32,48,42)){[void]$profilesGrid.RowStyles.Add((New-Object System.Windows.Forms.RowStyle('Absolute',$size)))}
+foreach($size in @(30,58,72,34,48,42)){[void]$profilesGrid.RowStyles.Add((New-Object System.Windows.Forms.RowStyle('Absolute',$size)))}
 [void]$profilesGrid.RowStyles.Add((New-Object System.Windows.Forms.RowStyle('Percent',100)))
 $dashGrid.Controls.Add($profilesGrid,0,0)
-$profilesGrid.Controls.Add((New-CafeLabel -Text 'SELECT PROFILE' -Strong),0,0)
+$profileHeading=New-CafeLabel -Text 'Choose profile' -FontSize 10 -Strong
+$profileHeading.ForeColor=$script:DashboardPalette.Muted
+$profileHeading.Margin=[Windows.Forms.Padding]::new(7,2,5,0)
+$profilesGrid.Controls.Add($profileHeading,0,0)
 $script:ProfileTopRow=New-Object System.Windows.Forms.TableLayoutPanel
 $script:ProfileTopRow.Dock='Fill'
 $script:ProfileTopRow.ColumnCount=3
 $script:ProfileTopRow.RowCount=1
+$script:ProfileTopRow.TabIndex=0
+$script:ProfileTopRow.Margin=[Windows.Forms.Padding]::new(0)
 foreach($pct in @(40,30,30)){[void]$script:ProfileTopRow.ColumnStyles.Add((New-Object System.Windows.Forms.ColumnStyle('Percent',$pct)))}
 $profilesGrid.Controls.Add($script:ProfileTopRow,0,1)
 $script:ProfileMainRow=New-Object System.Windows.Forms.TableLayoutPanel
 $script:ProfileMainRow.Dock='Fill'
 $script:ProfileMainRow.ColumnCount=3
 $script:ProfileMainRow.RowCount=1
+$script:ProfileMainRow.TabIndex=1
+$script:ProfileMainRow.Margin=[Windows.Forms.Padding]::new(0)
 foreach($pct in @(34,33,33)){[void]$script:ProfileMainRow.ColumnStyles.Add((New-Object System.Windows.Forms.ColumnStyle('Percent',$pct)))}
 $profilesGrid.Controls.Add($script:ProfileMainRow,0,2)
-$profilesGrid.Controls.Add((New-CafeLabel -Text 'QUICK ACTIONS' -Strong),0,3)
+$quickHeading=New-CafeLabel -Text 'Quick actions' -FontSize 10 -Strong
+$quickHeading.ForeColor=$script:DashboardPalette.Muted
+$quickHeading.Margin=[Windows.Forms.Padding]::new(7,8,5,0)
+$profilesGrid.Controls.Add($quickHeading,0,3)
 $script:ProfileQuickRow=New-Object System.Windows.Forms.TableLayoutPanel
 $script:ProfileQuickRow.Dock='Fill'
 $script:ProfileQuickRow.ColumnCount=3
 $script:ProfileQuickRow.RowCount=1
+$script:ProfileQuickRow.TabIndex=2
+$script:ProfileQuickRow.Margin=[Windows.Forms.Padding]::new(0)
 foreach($pct in @(34,33,33)){[void]$script:ProfileQuickRow.ColumnStyles.Add((New-Object System.Windows.Forms.ColumnStyle('Percent',$pct)))}
 $profilesGrid.Controls.Add($script:ProfileQuickRow,0,4)
-$script:SelectedProfileTitle=New-CafeLabel -Text 'FabMode' -FontSize 15 -Strong
+$script:SelectedProfileTitle=New-CafeLabel -Text 'FabMode' -FontSize 16 -Strong
 $script:SelectedProfileTitle.ForeColor=$script:DashboardPalette.Text
+$script:SelectedProfileTitle.Margin=[Windows.Forms.Padding]::new(7,6,5,0)
 $profilesGrid.Controls.Add($script:SelectedProfileTitle,0,5)
 $detailGrid=New-Object System.Windows.Forms.TableLayoutPanel
 $detailGrid.Dock='Fill'
 $detailGrid.ColumnCount=1
 $detailGrid.RowCount=2
+$detailGrid.Margin=[Windows.Forms.Padding]::new(5,0,5,0)
 [void]$detailGrid.RowStyles.Add((New-Object System.Windows.Forms.RowStyle('Percent',100)))
 [void]$detailGrid.RowStyles.Add((New-Object System.Windows.Forms.RowStyle('Absolute',32)))
 $profilesGrid.Controls.Add($detailGrid,0,6)
 $script:SelectedProfileDetails=New-CafeLabel -Text '' -FontSize 11
 $script:SelectedProfileDetails.ForeColor=$script:DashboardPalette.Text
-$script:SelectedProfileDetails.BackColor=$script:DashboardPalette.Surface
-$script:SelectedProfileDetails.Padding=New-Object System.Windows.Forms.Padding(14)
+$script:SelectedProfileDetails.BackColor=$script:DashboardPalette.ProfileCard
+$script:SelectedProfileDetails.Padding=[Windows.Forms.Padding]::new(16,10,16,10)
+$script:SelectedProfileDetails.Margin=[Windows.Forms.Padding]::new(0,0,0,4)
+$script:SelectedProfileDetails.TextAlign='MiddleLeft'
 $detailGrid.Controls.Add($script:SelectedProfileDetails,0,0)
 $script:SelectedProfileHint=New-CafeLabel -Text 'Select a profile to view its current values.' -FontSize 9
 $script:SelectedProfileHint.ForeColor=$script:DashboardPalette.Muted
+$script:SelectedProfileHint.Margin=[Windows.Forms.Padding]::new(4,0,4,0)
 $detailGrid.Controls.Add($script:SelectedProfileHint,0,1)
+if([Windows.Forms.SystemInformation]::HighContrast){
+    foreach($panel in @($dashboard,$dashGrid,$profilesGrid,$script:ProfileTopRow,$script:ProfileMainRow,$script:ProfileQuickRow,$detailGrid)){
+        $panel.BackColor=[Drawing.SystemColors]::Window
+    }
+    foreach($label in @($profileHeading,$quickHeading,$script:SelectedProfileTitle,$script:SelectedProfileDetails,$script:SelectedProfileHint)){
+        $label.ForeColor=[Drawing.SystemColors]::WindowText;$label.BackColor=[Drawing.SystemColors]::Window
+    }
+}
 
 $toolsGrid=New-Object System.Windows.Forms.TableLayoutPanel
 $toolsGrid.Dock='Fill'
@@ -14008,7 +14089,7 @@ function Invoke-CafeProfileDashboardAction($Button){
 function New-CafeProfileDashboardButton($Parent,[int]$Column,[string]$Text,[string]$Action,[switch]$Primary){
     $button=New-Object System.Windows.Forms.Button
     $button.Text=$Text;$button.Tag=$Action;$button.Dock='Fill';$button.TabIndex=$Column
-    Style-CafeDashboardButton -Button $button -Primary:$Primary
+    Style-CafeProfileDashboardButton $button
     $button.Add_Click({param($sender,$eventArgs)Invoke-CafeProfileDashboardAction $sender})
     $Parent.Controls.Add($button,$Column,0)
     $script:ProfileDashboardButtons[$Action]=$button
@@ -14103,12 +14184,19 @@ $script:ProfileDashboardButtons=[ordered]@{}
 $script:ProfileSelector=New-Object System.Windows.Forms.ComboBox
 $script:ProfileSelector.DropDownStyle='DropDownList'
 $script:ProfileSelector.DrawMode='OwnerDrawFixed'
-$script:ProfileSelector.ItemHeight=28
+$script:ProfileSelector.ItemHeight=32
+$script:ProfileSelector.Font=[Drawing.Font]::new('Segoe UI',12,[Drawing.FontStyle]::Bold)
+$script:ProfileSelector.Margin=[Windows.Forms.Padding]::new(5,8,5,4)
+$script:ProfileSelector.AccessibleName='Choose profile'
 $script:ProfileSelector.Dock='Fill'
 $script:ProfileSelector.TabIndex=0
 $script:ProfileSelector.TabStop=$true
-$script:ProfileSelector.BackColor=$script:DashboardPalette.Surface
+$script:ProfileSelector.BackColor=$script:DashboardPalette.ProfileCard
 $script:ProfileSelector.ForeColor=$script:DashboardPalette.Text
+if([Windows.Forms.SystemInformation]::HighContrast){
+    $script:ProfileSelector.BackColor=[Drawing.SystemColors]::Window
+    $script:ProfileSelector.ForeColor=[Drawing.SystemColors]::WindowText
+}
 foreach($profileName in @($script:GamingProfiles.Keys)){[void]$script:ProfileSelector.Items.Add([string]$profileName)}
 $script:ProfileSelector.SelectedItem=$script:SelectedProfile
 $script:ProfileSelector.Add_DrawItem({
@@ -14124,7 +14212,7 @@ $script:ProfileSelector.Add_DrawItem({
     $bounds=$e.Bounds
     if(-not $contrast){
         $swatch=[Drawing.SolidBrush]::new($color)
-        try{$e.Graphics.FillRectangle($swatch,$bounds.X+5,$bounds.Y+5,10,[Math]::Max(1,$bounds.Height-10))}finally{$swatch.Dispose()}
+        try{$e.Graphics.FillRectangle($swatch,$bounds.X+6,$bounds.Y+6,5,[Math]::Max(1,$bounds.Height-12))}finally{$swatch.Dispose()}
         $bounds.X+=20;$bounds.Width=[Math]::Max(1,$bounds.Width-20)
     }
     [Windows.Forms.TextRenderer]::DrawText($e.Graphics,$label,$e.Font,$bounds,$textColor,([Windows.Forms.TextFormatFlags]::VerticalCenter -bor [Windows.Forms.TextFormatFlags]::NoPrefix))
