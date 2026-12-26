@@ -48,7 +48,7 @@ try{
         try{
             $diagnostic=@(& $fixture -FixtureExe $exe -FixtureSha256 $FixtureSha256)
             if($diagnostic -cnotcontains 'PASS: inert native status pipe, child stderr refusal and exact closed positive/negative receipt grammar.'){throw 'Diagnostic receipt missing.'}
-            Write-Output 'FAIL: second native wrapper diagnostic passed; cold invocation failed.'
+            Write-Output 'FAIL: second native wrapper diagnostic passed, cold invocation failed.'
         }catch{
             $second=$_.Exception.Message
             if($second -cmatch '\ANativeStatusFailure (0|65|66|70|75|Timeout|Other) (Closed|Empty|Oversize|Other) (Empty|ReadDeadline(?:NoBytes|SomeBytes)(?:Exited|Running)(?:Absent|Entered|Written)?|(?:ReadDeadline|ChildExit|ExitDeadline|ChildStderrOrDeadline|ReceiptInvalid|CaptureException)(?:Absent|Entered|Written)?|Oversize|Other) (Restricted|AllSigned|RemoteSigned|Unrestricted|Bypass|Undefined|Default|Other)\z'){
