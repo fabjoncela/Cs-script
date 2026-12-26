@@ -1,11 +1,18 @@
 #Requires -Version 5.1
 param([string]$Source = (Join-Path $PSScriptRoot 'CafeManagedGitHubHomeSignIn.psm1'),
-      [string]$AgentSource = (Join-Path $PSScriptRoot '..\HomeRemote.ps1'))
+      [string]$AgentSource = (Join-Path $PSScriptRoot '..\HomeRemote.ps1'),
+      [switch]$RetainedController266Review)
 
 Set-StrictMode -Version Latest
 $ErrorActionPreference='Stop'
 if ($PSVersionTable.PSEdition -ne 'Desktop' -or $PSVersionTable.PSVersion.Major -ne 5 -or $PSVersionTable.PSVersion.Minor -ne 1) {
     throw 'Run this fixture in Windows PowerShell 5.1.'
+}
+if($RetainedController266Review){
+    # Exact published-source counterpart to held .26.6 controller resource,
+    # and exact combined #424/#427/#433 runtime consumer byte pin. No caller-selected source.
+    if((Get-FileHash -LiteralPath $Source).Hash.ToLowerInvariant() -cne '1885ceaf5447e7d4884f3a68f1b3b2a96d5e6849aa5cc8db52d3d5762690af14' -or
+       (Get-FileHash -LiteralPath $AgentSource).Hash.ToLowerInvariant() -cne 'ec9f66bda7ac9de315b3d377f35a48973c66b71151fcfe00594ee16c5b043c98'){throw 'Retained .26.6 or candidate agent source digest changed.'}
 }
 # Execute the exact remote discovery worker string from the actual controller
 # source under a separate native runspace. Only inert fixture modules supply
@@ -28,14 +35,14 @@ $wireDeclarations=@(foreach($name in 'Call-Home','Get-HomeCenterPoll','Invoke-Ho
     $defs=@($agentAst.FindAll({param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -ceq $name},$true))
     if($defs.Count -ne 1){throw "Wire source missing or ambiguous: $name"};$defs[0].Extent.Text
 })
-function Assert-RemoteCheckWire($Outcome,[string]$ExpectedHome,[string]$ExpectedStarter,[switch]$AssertProducerNull){
+function Assert-RemoteCheckWire($Outcome,[string]$ExpectedHome,[string]$ExpectedStarter,[switch]$AssertProducerNull,[switch]$AssertOldProducerObject){
     $cfg=@{Origin='https://fixture.invalid';Token=('a'*43);Allowed=@('open-steam')}
-    $managed=@{GitHubStartupOnly=$true;Version='2026.12.26.6';GitHubBoot=[pscustomobject]@{ControllerVersion='2026.12.26.6';RemoteCenter=@{}}}
+    $managed=@{GitHubStartupOnly=$true;Version='2026.12.26.7';GitHubBoot=[pscustomobject]@{ControllerVersion='2026.12.26.6';RemoteCenter=@{}}}
     $state=[hashtable]::Synchronized(@{CenterUpdates=@{Origin=$cfg.Origin;Token=$cfg.Token;Clock=[Diagnostics.Stopwatch]::StartNew();Updates=$Outcome.Updates;StarterVersion=$Outcome.StarterVersion};
         CenterReceipt=@{Origin=$cfg.Origin;Token=$cfg.Token;Action='check-updates';Id=('a'*32);Result='center_checked'};CenterChecking=$null;Quitting=$false;ManagedInFlight=$false;AdvancedBusy=$false;Paused=$false;CenterCheckReady=$true})
     $rs=[runspacefactory]::CreateRunspace();$rs.Open();$ps=[PowerShell]::Create();$ps.Runspace=$rs
     try{
-        $rs.SessionStateProxy.SetVariable('State',$state);$rs.SessionStateProxy.SetVariable('Config',$cfg);$rs.SessionStateProxy.SetVariable('Managed',$managed);$rs.SessionStateProxy.SetVariable('Decl',$wireDeclarations)
+        $rs.SessionStateProxy.SetVariable('State',$state);$rs.SessionStateProxy.SetVariable('Config',$cfg);$rs.SessionStateProxy.SetVariable('Managed',$managed);$rs.SessionStateProxy.SetVariable('Decl',$wireDeclarations);$rs.SessionStateProxy.SetVariable('ExpectedBuild',(Get-FileHash -LiteralPath $AgentSource).Hash.ToLowerInvariant().Substring(0,12))
         $null=$ps.AddScript(@'
 foreach($d in $Decl){. ([scriptblock]::Create($d))}
 function Test-Origin {return $true}
@@ -46,17 +53,28 @@ function Read-HomeCenterPermissions {return @('pause-agent','restart-agent','che
 function Get-HomeAdvertisedActions {return @('open-steam')}
 function Invoke-RestMethod {
     param($Method,$Uri,$Headers,$ContentType,$Body,[switch]$UseBasicParsing,$MaximumRedirection,$TimeoutSec)
-    if($Uri -cne 'https://fixture.invalid/device/v2/poll' -or $Method -cne 'Post'){throw 'Unexpected fixture transport.'}
+    if($Uri -cne 'https://fixture.invalid/device/v2/poll' -or $Method -cne 'Post' -or
+       $Headers.Authorization -cne ('Bearer '+$Config.Token) -or $Headers['X-Cafe-Control-Center'] -cne '1' -or
+       $Headers['X-Cafe-Agent-Build'] -cne $ExpectedBuild -or $Headers['X-Cafe-Agent-Release'] -cne '2026.12.26.7'){throw 'Unexpected fixture transport, pairing or version identity.'}
     $script:Wire=$Body;return @{control_center_v1=$true;session_controls_v1=$true;shutdown_v1=$true;job=$null}
 }
-$agentPollIdentity=@{Build='15045c638798';Release='2026.12.26.6';Center=$true};$actionsSession=@();$actionsBasic=@('open-steam');$retry=[long]0;$sn=$true;$sd=$true
+$agentPollIdentity=@{Build=$ExpectedBuild;Release=$Managed.Version;Center=$true};$actionsSession=@();$actionsBasic=@('open-steam');$retry=[long]0;$sn=$true;$sd=$true
 $center=Get-HomeCenterPoll $Managed $State $Config $true $true
 $poll=Invoke-HomeAgentPoll $Config $true ([ref]$retry) $false $false ([ref]$sn) ([ref]$sd) $center
-if($poll.Version -ne 2 -or -not $poll.CenterSent){throw 'Wire fixture did not preserve v2 Center.'}
-@{Wire=$script:Wire;ProducerNullWire=(ConvertTo-Json -InputObject @{center=@{starter_version=$State.CenterUpdates.StarterVersion}} -Compress)}
+if($poll.Version -ne 2 -or -not $poll.CenterSent -or $poll.CenterRejection -cne ''){throw 'Wire fixture did not preserve successful v2 Center.'}
+$wire=$script:Wire
+$producerWire=ConvertTo-Json -InputObject @{center=@{starter_version=$State.CenterUpdates.StarterVersion}} -Compress
+# Same native consumer must discard both stale pairing evidence and receipts.
+$State.CenterUpdates.Token=('b'*43);$State.CenterReceipt.Token=('b'*43)
+$stale=Get-HomeCenterPoll $Managed $State $Config $true $true
+if($stale.updates.Count -ne 0 -or $null -ne $stale.starter_version -or $null -ne $stale.receipt){throw 'Old pairing evidence escaped.'}
+$State.CenterUpdates.Token=$Config.Token;$State.CenterReceipt.Token=$Config.Token
+@{Wire=$wire;ProducerNullWire=$producerWire}
 '@)
         $wire=@($ps.Invoke());if($ps.HadErrors -or $wire.Count -ne 1){throw 'Cross-runspace wire fixture failed.'}
         $json=$wire[0].Wire|ConvertFrom-Json
+        if($json.center.versions.cafe -cne '2026.12.26.7' -or $json.center.versions.agent -cne '2026.12.26.7' -or
+           $json.center.versions.controller -cne '2026.12.26.6'){throw 'Mixed retained controller/runtime versions changed.'}
         if($json.center.receipt.id -cne ('a'*32) -or $json.center.receipt.result -cne 'center_checked' -or
            $json.center.updates.cafe -cne $ExpectedHome -or $json.center.updates.agent -cne $ExpectedHome){throw 'Receipt or verified Home statuses changed.'}
         if($ExpectedStarter){
@@ -65,6 +83,7 @@ if($poll.Version -ne 2 -or -not $poll.CenterSent){throw 'Wire fixture did not pr
             if($wire[0].Wire -cnotmatch '"starter_version":null' -or $json.center.updates.PSObject.Properties['starter']){throw 'Unverified Starter must be omitted and JSON null, not object or string.'}
         }
         if($AssertProducerNull -and $wire[0].ProducerNullWire -cnotmatch '"starter_version":null'){throw 'Actual remote producer still emits non-null JSON on cross-runspace transfer.'}
+        if($AssertOldProducerObject -and $wire[0].ProducerNullWire -cnotmatch '"starter_version":\{\}'){throw 'Exact retained producer did not reproduce the old wire defect.'}
         if($Outcome.Updates.Contains('starter') -and -not $state.CenterUpdates.Updates.Contains('starter')){throw 'Shared status was mutated.'}
     }finally{$ps.Dispose();$rs.Dispose()}
 }
@@ -131,7 +150,7 @@ function Test-CafeVerifiedGitHubHomeRuntimeUpdateContract($Slot){
                    $result.Updates.cafe -cne $case.Status -or $result.Updates.agent -cne $case.Status -or $null -ne $result.StarterVersion){
                     throw "Remote discovery status mismatch for $($case.Name)."
                 }
-                Assert-RemoteCheckWire $result $case.Status '' -AssertProducerNull
+                Assert-RemoteCheckWire $result $case.Status '' -AssertProducerNull:(-not $RetainedController266Review) -AssertOldProducerObject:$RetainedController266Review
             }
             if([IO.File]::Exists($marker) -ne $case.Disposed){throw 'Unexpected fixture candidate lifetime.'}
             if($case.Disposed -and [IO.File]::ReadAllText($marker) -cne 'disposed'){throw 'Candidate was not disposed.'}
