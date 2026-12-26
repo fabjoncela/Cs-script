@@ -8,8 +8,11 @@ try{
     $result=& $module {param($r) New-CafeCenterCombinedQualificationReview -OutputDirectory $r} $root
     if($result.Status -cne 'CombinedSourceReconstructedReviewOnly' -or $result.OperationalBuildAllowed -or
        $result.ControllerAdmission -cne 'NotAdmitted' -or $result.OwnerAuthority -cne 'NotEstablished' -or
-       $result.ExpectedControllerBuild.Version -cne '2026.12.26.3' -or $result.CurrentRuntime.Version -cne '2026.12.26.2' -or
-       $result.ExpectedControllerBuild.Source -ceq $result.CurrentRuntime.Source){throw 'Source-only qualification confused separate authorities.'}
+       $result.RecordedControllerBuild.Version -cne '2026.12.26.3' -or $result.CurrentRuntime.Version -cne '2026.12.26.2' -or
+       $result.RecordedControllerBuild.Source -ceq $result.CurrentRuntime.Source -or
+       $result.RecordedControllerBuild.ImageSha256 -cne 'ee496d54748296aaf55105c086ead79b3b7cad27e50abe0306cb70857c9fc539' -or
+       $result.RecordedControllerBuild.ProofSha256 -cne 'd66f8032e26eb7e9dba75246a05c62988bba1b7dddf0fa60685564f7e5c14c99' -or
+       $result.RecordedHomeFamilyCenterBuild.Family -cne 'Home' -or $result.RecordedHomeFamilyCenterBuild.CompanionSha256 -ceq $result.SubjectSha256){throw 'Source-only qualification confused separate authorities.'}
     $path=Join-Path $root 'CafeControlCenterCombined-ReviewOnly.ps1'
     $bytes=[IO.File]::ReadAllBytes($path)
     if(-not (& $module {param($b) Test-CafeCenterCombinedReviewSubject $b} $bytes)){throw 'Exact review subject denied.'}
@@ -20,7 +23,7 @@ try{
     if(& $module {param($b) Test-CafeCenterCombinedReviewSubject $b} $old){throw 'Historical canonical bytes accepted as new review subject.'}
     $denied=$false;try{& $path}catch{$denied=$_.Exception.Message -ceq 'Review-only Center source is not installable.'}
     if(-not $denied){throw 'Review subject allowed normal execution.'}
-    'PASS: exact combined source reconstructed with distinct expected controller build/current runtime; tamper, truncation, old source rejected; no attestation or admission.'
+    'PASS: exact combined source reconstructed with distinct recorded build-only controller/current runtime; tamper, truncation, old source rejected; no attestation or admission.'
 }finally{
     Remove-Module $module
     $item=Get-Item -LiteralPath $root -ErrorAction SilentlyContinue

@@ -10,11 +10,24 @@ function Get-CafeCenterCombinedQualificationPlanReview {
         ReviewSubject='CafeControlCenterCombined-ReviewOnly.ps1'
         ReviewSha256='0cf5af629c0f2ef86026ef1f8b8956891e5b02030fb105ecc6b6b867d4e5d015'
         ReviewBytes=113945
-        ExpectedControllerBuild=[ordered]@{
+        RecordedControllerBuild=[ordered]@{
             Family='Home';Version='2026.12.26.3';Source='8c127422582ccfcbebfbd13122978ac5445adf22'
             Workflow='.github/workflows/cafe-managed-github-release.yml';RunId=51952853681
             SourceRef='refs/tags/cafe-github-home-v2026.12.26.3';InventoryProfile='Legacy41'
+            ArtifactId=17914207369;ArchiveBytes=224666;ArchiveSha256='96222137a7483c7732c9ea7b5b4d0e65a8eeaea5e9b17d95a7843eaa6a86eced'
+            ImageBytes=990208;ImageSha256='ee496d54748296aaf55105c086ead79b3b7cad27e50abe0306cb70857c9fc539'
+            ProofBytes=11761;ProofSha256='d66f8032e26eb7e9dba75246a05c62988bba1b7dddf0fa60685564f7e5c14c99'
+            SortedResourceNamesLfSha256='7f4a42042cc44eedf402575345b4cc3adb8e0e53d5f93839cddb3193d5d09307'
+            ResourceCount=41;MaintenanceV2Metadata=$true;ContainedNativeMetadata=$true
+            Evidence='RetainedBuildOnlyProofAndLegacy41MetadataVerified'
             RequiredCapability='HeldReadOnlyHomeStatusContainedV1'
+        }
+        RecordedHomeFamilyCenterBuild=[ordered]@{
+            Family='Home';Version='2026.12.26.3';Source='8c127422582ccfcbebfbd13122978ac5445adf22'
+            ArtifactId=17913558945;ArchiveBytes=29455;ArchiveSha256='20bab8cf1beb34520cb23201592a8ee4d434ae49ac063e5aff5ed76136c1d52c'
+            CompanionBytes=89357;CompanionSha256='362244c3f5ee7b4d4c5432bdcb377d335bbcbd05e4de36e88e06fefdc2fb16be'
+            ProofBytes=11894;ProofSha256='febfa19a0e4c7def72c3bab331e6313abcadf0a20e322cd31f46ab3fc5160bde'
+            Evidence='HistoricalCanonicalBytesHomeFamilyBuildOnly'
         }
         CurrentRuntime=[ordered]@{
             Family='Home';Version='2026.12.26.2';Source='27cc506015b2625515b95ec8c9daf097b43bb4f7'
@@ -51,12 +64,12 @@ function New-CafeCenterCombinedQualificationReview {
         while($offset -lt $bytes.Length){$n=$held.Read($bytes,$offset,$bytes.Length-$offset);if($n -le 0){throw 'Combined review subject truncated.'};$offset+=$n}
         if(-not(Test-CafeCenterCombinedReviewSubject $bytes)){throw 'Combined review subject digest differs.'}
         # This is only fixed source reconstruction metadata, never a proof
-        # or authorized controller capability. Actual retained artifact and
+        # or authorized controller capability. Recorded retained build-only evidence is not reverified here; actual native acceptance and
         # separate genuine owner consent are mandatory future inputs.
         return [pscustomobject]@{
             Status='CombinedSourceReconstructedReviewOnly'
             Source=$plan.Source;SubjectSha256=$plan.ReviewSha256;SubjectBytes=$plan.ReviewBytes
-            ExpectedControllerBuild=$plan.ExpectedControllerBuild;CurrentRuntime=$plan.CurrentRuntime
+            RecordedControllerBuild=$plan.RecordedControllerBuild;RecordedHomeFamilyCenterBuild=$plan.RecordedHomeFamilyCenterBuild;CurrentRuntime=$plan.CurrentRuntime
             ControllerAdmission=$plan.ControllerAdmission;OwnerAuthority=$plan.OwnerAuthority
             OperationalBuildAllowed=$false
         }

@@ -25,19 +25,41 @@ enrollment. Do not substitute that result for either step below.
 
 1. Home controller build-only
    [run 51952853681](https://github.com/fabjoncela/Cs-script/actions/runs/51952853681)
-   is for the exact Home tag `cafe-github-home-v2026.12.26.3`, source
-   `8c127422582ccfcbebfbd13122978ac5445adf22`. Its tag was checked at this
-   source; the run was still in progress at this checkpoint. The previous
-   working runtime remains .26.2 (separate immutable source
-   `27cc506015b2625515b95ec8c9daf097b43bb4f7`). A controller-only qualification
-   must not assume its runtime was updated or derive either semantic
-   version from the other. The future controller must separately pass
-   exact retained archive, subject, proof, hosted signer/source-ref/source
-   digest and independent verifier/root checks, exact Legacy41 named
-   resource closure, MaintenanceV2 and actual native `--home-status`
-   containment positive/negative evidence. Artifact ID, executable hash,
-   proof hash and inventory hash are intentionally absent until verified.
-   Frozen .26.2 lacks the containment source and is never eligible.
+   succeeded for the exact Home tag `cafe-github-home-v2026.12.26.3`, source
+   `8c127422582ccfcbebfbd13122978ac5445adf22`. Separate native read-only
+   verification checked held pinned verifier/root and valid Windows
+   Authenticode, offline GitHub attestation with exact hosted signer/source
+   ref/digest, artifact digest and exact archive entries. Controller
+   artifact 17914207369 is 224666 bytes, archive SHA-256
+   `96222137a7483c7732c9ea7b5b4d0e65a8eeaea5e9b17d95a7843eaa6a86eced`.
+   Its 990208-byte image SHA-256 is
+   `ee496d54748296aaf55105c086ead79b3b7cad27e50abe0306cb70857c9fc539`;
+   its 11761-byte proof SHA-256 is
+   `d66f8032e26eb7e9dba75246a05c62988bba1b7dddf0fa60685564f7e5c14c99`.
+   Reflection-only inspection found the same 41 exact resource names as
+   retained .26.2, including MaintenanceV2. SHA-256 of the sorted names
+   joined with LF, no trailing LF:
+   `7f4a42042cc44eedf402575345b4cc3adb8e0e53d5f93839cddb3193d5d09307`.
+   The #365 native job class/methods and KillOnClose=0x2000 metadata are
+   present; the candidate was not executed. Genuine contained native
+   positive/negative and held Home status acceptance remain necessary.
+   Frozen .26.2 lacks containment source and is never eligible.
+
+   Separately, Home-family Center artifact 17913558945 is 29455 bytes,
+   archive SHA-256
+   `20bab8cf1beb34520cb23201592a8ee4d434ae49ac063e5aff5ed76136c1d52c`.
+   The 89357-byte subject is the historical canonical SHA
+   `362244c3f5ee7b4d4c5432bdcb377d335bbcbd05e4de36e88e06fefdc2fb16be`,
+   and its 11894-byte Home-family proof SHA-256 is
+   `febfa19a0e4c7def72c3bab331e6313abcadf0a20e322cd31f46ab3fc5160bde`.
+   This exact proof verified, but it does not attest the new combined
+   source or independent Center family. The previous working runtime
+   remains .26.2 (separate immutable source
+   `27cc506015b2625515b95ec8c9daf097b43bb4f7`). Controller qualification
+   must not assume its runtime was updated or derive versions from each
+   other. The private plan records build-only evidence, not a new
+   verification operation, controller admission, owner approval, or
+   operational proof.
 2. In a separate approved review, preserve the existing paired owner's
    current stable task, pairing, local settings, original .17/.19
    companion and independently retained exact .20 same-byte proof. The
@@ -80,6 +102,6 @@ enrollment. Do not substitute that result for either step below.
    Web Runner and Home Starter authority stay distinct. No generic repair
    or new remote action is introduced.
 
-The fixture stops before step 1's artifact admission; matching source
+The artifact proof and reflection metadata are recorded, but the fixture stops before operational admission; matching source
 reconstruction, a successful build run, or matching metadata alone cannot
 cross that boundary.
