@@ -275,7 +275,7 @@ function Reset-DoAllTest {
     $script:DoAllAC=@('ready','ready')
     $script:DoAllWebsite=@(0)
     $script:LogfcInvocations=0
-    $script:DoAllLoginState='FAILED'
+    $script:DoAllLoginState='FAILED';$script:DoAllLoginKnown=$true
     $script:DoAllLoginProof=$null;$script:DoAllLoginWebsiteStep=$false
     $script:DoAllLoginReason='faceit_ac_unverified'
     $script:DoAllOrder=New-Object 'System.Collections.Generic.List[string]'
@@ -317,7 +317,7 @@ function Start-FaceitLogfc {
         if($DoAllSteamUserId -ne $script:DoAllSteamUserId){throw "Wrong Steam witness scope"}
     }
     $steps=@();if($script:DoAllLoginWebsiteStep){$steps=@(@{name='FACEIT website';status='SUCCESS';detail='fixture'})}
-    New-CafeWebProfileActionEnvelope -State $script:DoAllLoginState -Summary 'fixture' -Steps $steps
+    New-CafeWebProfileActionEnvelope -State $script:DoAllLoginState -Summary 'fixture' -Steps $steps -ExecutionOutcomeKnown:$script:DoAllLoginKnown
 }
 function New-DoAllMockResult {
     param([string]$Name)
@@ -469,7 +469,7 @@ Reset-DoAllTest
 $script:DoAllAC=@('faceit_ac_unverified','ready')
 $script:DoAllLoginState='COMPLETED'
 $result=Invoke-CafeWebDoAll -ProfileName FabMode
-if($result.state -cne 'COMPLETED' -or $script:LogfcInvocations -ne 1){throw 'Expected a single logFc fallback.'}
+if($result.state -cne 'COMPLETED' -or $script:LogfcInvocations -ne 1 -or $script:DoAllWebsite.Count -ne 1){throw 'Expected a single completed logFc, with final AC read and no extra website probe.'}
 
 Reset-DoAllTest
 $script:DoAllAC=@('faceit_ac_unverified','ready','ready')
@@ -578,6 +578,16 @@ try{
     $script:DoAllLoginProof=New-DoAllProofFixture;$script:DoAllLoginWebsiteStep=$true
     $result=Invoke-CafeWebDoAll -ProfileName FabMode
     if($result.state -cne 'FAILED' -or $script:DoAllOrder.Count -or $script:DoAllProofRefCalls -or $script:CafeDoAllBlocker -cne 'faceit_wrong_account'){throw 'Remote unexpectedly inherited the local witness route.'}
+    # Explicit AC mismatch or unknown source result cannot be reclassified as later success.
+    foreach($reason in @('faceit_wrong_account','unknown')){
+        Reset-DoAllTest
+        $script:DoAllAC=@('faceit_ac_unverified','ready','ready')
+        $script:DoAllWebsite=@(0)
+        $script:DoAllLoginProof=New-DoAllProofFixture;$script:DoAllLoginWebsiteStep=$true
+        $script:DoAllLoginReason=$reason;$script:DoAllLoginKnown=($reason -ceq 'faceit_wrong_account')
+        $result=Invoke-CafeWebDoAll -ProfileName FabMode -LocalDashboardRevision 19
+        if($script:LogfcInvocations -ne 1 -or $script:DoAllOrder.Count -or $script:CafeDoAllBlocker -cne $reason -or $result.state -cne $(if($reason -ceq 'unknown'){'INTERRUPTED'}else{'FAILED'})){throw 'Explicit AC mismatch or unknown must not proceed.'}
+    }
     foreach($case in @(
         @{Name='expected';Text='expected FACEIT name'},
         @{Name='chrome';Text='find or verify Chrome'},
@@ -734,14 +744,27 @@ function Get-FaceitWebsiteSessionResult {
 function Get-FaceitCredentialRecord { param($ProfileName); $script:LogfcCalls.Add("Credentials:$ProfileName"); [pscustomobject]@{Login='fake';Password='fake'} }
 function Invoke-FaceitCredentialTyping { param($Credential,$Purpose,$Stage,$LogfcChrome,$LogfcExcluded,[switch]$WebAction); if(-not $WebAction){throw 'Expected no dialogs'}; $script:LogfcCalls.Add('Submit'); $true }
 function Start-FaceitAntiCheatForSelectedProfile {
-    param($ProfileName,[switch]$FromLogfc,[switch]$WebAction,[ref]$LogfcDetail)
+    param($ProfileName,[switch]$FromLogfc,[switch]$WebAction,[ref]$LogfcDetail,[ref]$LogfcAntiCheatExit)
     if(-not $FromLogfc -or -not $WebAction){throw 'Expected web logFc mode'}
     $script:LogfcCalls.Add("AntiCheat:$ProfileName")
-    return $script:LogfcAntiCheatReady
+    if($script:LogfcAntiCheatExit -ceq 'throw'){throw 'Fixture AC exception'}
+    if($script:LogfcAntiCheatExit -cne 'omit'){$LogfcAntiCheatExit.Value=$script:LogfcAntiCheatExit}
+    return ($script:LogfcAntiCheatExit -is [int] -and $script:LogfcAntiCheatExit -eq 22)
 }
 foreach($fixture in @(
     @{Checks=@(0); State='COMPLETED'; Calls='Chrome,Check:4500,AntiCheat:BrileMode'},
-    @{Checks=@(0); State='FAILED'; AcFails=$true; Calls='Chrome,Check:4500,AntiCheat:BrileMode'},
+    @{Checks=@(0); State='FAILED'; AcExit=24; Calls='Chrome,Check:4500,AntiCheat:BrileMode'},
+    @{Checks=@(0); State='FAILED'; AcExit=21; Calls='Chrome,Check:4500,AntiCheat:BrileMode'},
+    @{Checks=@(0); State='FAILED'; AcExit=-1; Calls='Chrome,Check:4500,AntiCheat:BrileMode'},
+    @{Checks=@(0); State='FAILED'; AcExit=-2; Calls='Chrome,Check:4500,AntiCheat:BrileMode'},
+    @{Checks=@(0); State='FAILED'; AcExit=0; Calls='Chrome,Check:4500,AntiCheat:BrileMode'},
+    @{Checks=@(0); State='FAILED'; AcExit=99; Calls='Chrome,Check:4500,AntiCheat:BrileMode'},
+    @{Checks=@(0); State='FAILED'; AcExit='22'; Calls='Chrome,Check:4500,AntiCheat:BrileMode'},
+    @{Checks=@(0); State='FAILED'; AcExit=$null; Calls='Chrome,Check:4500,AntiCheat:BrileMode'},
+    @{Checks=@(0); State='FAILED'; AcExit='omit'; Calls='Chrome,Check:4500,AntiCheat:BrileMode'},
+    @{Checks=@(0); State='FAILED'; AcExit='throw'; Calls='Chrome,Check:4500,AntiCheat:BrileMode'},
+    @{Checks=@(-1); State='FAILED'; Calls='Chrome,Check:4500'},
+    @{Checks=@(-2); State='FAILED'; Calls='Chrome,Check:4500'},
     @{Checks=@(20,0); State='COMPLETED'; Calls='Chrome,Check:4500,Credentials:BrileMode,Submit,Check:90000,AntiCheat:BrileMode'},
     @{Checks=@(21); State='FAILED'; Calls='Chrome,Check:4500'},
     @{Checks=@(20,20); State='FAILED'; Calls='Chrome,Check:4500,Credentials:BrileMode,Submit,Check:90000'}
@@ -749,8 +772,10 @@ foreach($fixture in @(
     $script:LogfcBrowserResults=$fixture.Checks
     $script:LogfcCalls.Clear()
     $proof=$null
-    $script:DoAllSteamUserId=123456;$script:DoAllCs2=$false;$script:LogfcAntiCheatReady=-not ($fixture.ContainsKey('AcFails') -and [bool]$fixture.AcFails)
-    $outcome=Start-FaceitLogfc -ProfileName 'BrileMode' -WebAction -DoAllWebsiteProof ([ref]$proof) -DoAllSteamUserId 123456
+    $script:DoAllSteamUserId=123456;$script:DoAllCs2=$false;$script:LogfcAntiCheatExit=if($fixture.ContainsKey('AcExit')){$fixture.AcExit}else{22};$reason=''
+    $outcome=Start-FaceitLogfc -ProfileName 'BrileMode' -WebAction -DoAllReason ([ref]$reason) -DoAllWebsiteProof ([ref]$proof) -DoAllSteamUserId 123456
+    if($fixture.ContainsKey('AcExit') -and $fixture.AcExit -eq 21 -and $reason -cne 'faceit_wrong_account'){throw 'Actual logFc lost explicit AC wrong-account.'}
+    if($fixture.Checks[-1] -eq 0 -and ($script:LogfcAntiCheatExit -isnot [int] -or $script:LogfcAntiCheatExit -notin @(16,17,20,21,22,23,24)) -and $outcome.result.data.executionOutcomeKnown){throw 'Unknown AC outcome reported as known.'}
     if(($fixture.Checks[-1] -eq 0) -ne [bool](Test-CafeDoAllWebsiteProof @{Profile='BrileMode';Expected='FixtureBrile';Steam=123456L} $proof)){throw 'Producer issued wrong same-run website proof.'}
     if($outcome.state -cne $fixture.State -or ($script:LogfcCalls -join ',') -cne $fixture.Calls){
         throw ('Unexpected web logFc result: '+$outcome.state+' '+($script:LogfcCalls -join ','))

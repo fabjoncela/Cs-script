@@ -6,7 +6,7 @@ $source=($raw -split '(?m)^# POWERSHELL_GUI\r?\n',2)[1]
 $tokens=$null;$errors=$null
 $ast=[Management.Automation.Language.Parser]::ParseInput($source,[ref]$tokens,[ref]$errors)
 if($errors.Count){throw 'Launcher PowerShell parse failed.'}
-foreach($name in @('Read-FaceitButtonDiagnostic','Write-FaceitButtonDiagnostic','Get-FaceitPortableRuntimePath','Install-FaceitPortableRuntime','Get-FaceitLoginHelperPath')){
+foreach($name in @('Read-FaceitButtonDiagnostic','Invoke-CafeFaceitHelperExit','Get-FaceitWebsiteSessionResult','Get-CafeDoAllAntiCheatState','Write-FaceitButtonDiagnostic','Get-FaceitPortableRuntimePath','Install-FaceitPortableRuntime','Get-FaceitLoginHelperPath')){
     $definition=$ast.Find({param($n)$n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -ceq $name},$false)
     if(-not $definition){throw ('Missing '+$name)}
     . ([ScriptBlock]::Create($definition.Extent.Text))
@@ -29,6 +29,81 @@ Assert-True ($script:FaceitButtonDiagnostics.Count -eq 2) 'Result history exceed
 Assert-True ($script:FaceitButtonDiagnostics[0].status -ceq 'FAILED' -and $script:FaceitButtonDiagnostics[1].status -ceq 'SUCCESS') 'Result steps do not distinguish helper outcomes.'
 Assert-True (($script:Logs -join ' ') -notmatch 'Private|SECRET|example\.invalid') 'Sensitive raw output was logged.'
 Assert-True (($script:Logs -join ' ') -match 'surface=web purpose=anticheat helper_sha256=[a-f0-9]{64} exit=16') 'Safe surface/digest/exit classification missing.'
+$script:FaceitButtonDiagnostics.Clear()
+$null=Write-FaceitButtonDiagnostic -Output $valid -Helper $helper -Purpose anticheat -ExitCode $null
+$null=Write-FaceitButtonDiagnostic -Output $valid -Helper $helper -Purpose anticheat -ExitCode (-1)
+Assert-True ($script:FaceitButtonDiagnostics[0].status -ceq 'FAILED' -and $script:FaceitButtonDiagnostics[0].detail -match 'exit=-2 ' -and $script:FaceitButtonDiagnostics[1].status -ceq 'FAILED' -and $script:FaceitButtonDiagnostics[1].detail -match 'exit=-1 ') 'Null/timeouts must never report exit zero.'
+$script:FaceitButtonDiagnostics.Clear()
+$null=Write-FaceitButtonDiagnostic -Output $valid -Helper $helper -Purpose anticheat -ContinueAccount -ExitCode 0
+$null=Write-FaceitButtonDiagnostic -Output $valid -Helper $helper -Purpose anticheat -ContinueAccount -ExitCode 22
+Assert-True ($script:FaceitButtonDiagnostics[0].status -ceq 'FAILED' -and $script:FaceitButtonDiagnostics[1].status -ceq 'SUCCESS') 'Continue AC must distinguish zero from exact readiness.'
+# Exact production launcher on harmless native children; no browser, game, or AC.
+$runtimeExe=Join-Path $PSHOME 'powershell.exe'
+$fixtureOut=[IO.Path]::GetTempFileName()
+try{
+    foreach($code in 0,22,21,23,24){
+        $argsLine='-NoProfile -NonInteractive -Command '+[char]34+"Write-Output 'inert'; exit $code"+[char]34
+        foreach($capture in @($true,$false)){
+            $result=Invoke-CafeFaceitHelperExit -Runtime $runtimeExe -Arguments $argsLine -TimeoutMs 10000 -OutputFile $(if($capture){$fixtureOut})
+            Assert-True ($result.Status -ceq 'Exited' -and $result.ExitCode -is [int] -and $result.ExitCode -eq $code) ('Native exit not retained: '+$code)
+        }
+    }
+    $argsLine='-NoProfile -NonInteractive -Command '+[char]34+'Start-Sleep -Seconds 4; exit 22'+[char]34
+    $result=Invoke-CafeFaceitHelperExit -Runtime $runtimeExe -Arguments $argsLine -TimeoutMs 100 -OutputFile $fixtureOut
+    Assert-True ($result.Status -ceq 'Timeout' -and $result.ExitCode -eq -1) 'Late exit must not become success.'
+    $result=Invoke-CafeFaceitHelperExit -Runtime ($fixtureOut+'.missing') -Arguments 'inert' -TimeoutMs 100
+    Assert-True ($result.Status -ceq 'Unavailable' -and $result.ExitCode -eq -2) 'Unavailable executable must not become success.'
+    & {
+        function Start-Process {
+            $fake=[pscustomobject]@{Handle=[IntPtr]123;ExitCode=$null}
+            $fake|Add-Member ScriptMethod WaitForExit {param($ms) $true}
+            $fake|Add-Member ScriptMethod Dispose {}
+            return $fake
+        }
+        $result=Invoke-CafeFaceitHelperExit -Runtime 'inert' -Arguments 'inert' -TimeoutMs 100
+        Assert-True ($result.Status -ceq 'Unavailable' -and $result.ExitCode -eq -2) 'Null exit must remain unavailable.'
+    }
+    & {
+        $script:CleanupCalls=0
+        function Start-Process {
+            $fake=[pscustomobject]@{Handle=[IntPtr]123;ExitCode=22;HasExited=$false}
+            $fake|Add-Member ScriptMethod WaitForExit {param($ms) if($ms -eq 100){throw 'Fixture wait failure'}; return $true}
+            $fake|Add-Member ScriptMethod Kill {$script:CleanupCalls++}
+            $fake|Add-Member ScriptMethod Dispose {}
+            return $fake
+        }
+        $result=Invoke-CafeFaceitHelperExit -Runtime 'inert' -Arguments 'inert' -TimeoutMs 100
+        Assert-True ($result.Status -ceq 'Unavailable' -and $result.ExitCode -eq -2 -and $script:CleanupCalls -eq 1) 'Wait exception did not clean exact owned process and preserve unknown.'
+        $script:CleanupCalls=0
+        function Start-Process {
+            $fake=[pscustomobject]@{ExitCode=22;HasExited=$false}
+            $fake|Add-Member ScriptProperty Handle {throw 'Fixture handle failure'}
+            $fake|Add-Member ScriptMethod WaitForExit {param($ms) if($ms -eq 100){throw 'Wait must not complete'}; return $true}
+            $fake|Add-Member ScriptMethod Kill {$script:CleanupCalls++}
+            $fake|Add-Member ScriptMethod Dispose {}
+            return $fake
+        }
+        $result=Invoke-CafeFaceitHelperExit -Runtime 'inert' -Arguments 'inert' -TimeoutMs 100
+        Assert-True ($result.Status -ceq 'Unavailable' -and $result.ExitCode -eq -2 -and $script:CleanupCalls -eq 1) 'Handle exception did not clean exact owned process and preserve unknown.'
+    }
+    & {
+        function Invoke-CafeFaceitHelperExit {return $script:ProbeResult}
+        $ctx=@{Runtime='inert';Helper='inert';Client='inert';Expected='fixture'}
+        foreach($test in @(
+            @{Status='Exited';ExitCode=22;AC='ready'},
+            @{Status='Exited';ExitCode=21;AC='faceit_ac_unverified'},
+            @{Status='Exited';ExitCode=23;AC='faceit_ac_unverified'},
+            @{Status='Exited';ExitCode=24;AC='faceit_ac_not_connected'},
+            @{Status='Timeout';ExitCode=-1;AC='faceit_ac_unverified'},
+            @{Status='Unavailable';ExitCode=-2;AC='faceit_ac_unverified'}
+        )){
+            $script:ProbeResult=@{Status=$test.Status;ExitCode=[int]$test.ExitCode}
+            Assert-True ((Get-CafeDoAllAntiCheatState $ctx) -ceq $test.AC) 'AC readiness code mapping changed.'
+            Assert-True ((Get-FaceitWebsiteSessionResult -Runtime inert -Helper inert -Chrome inert -Excluded existing -Expected fixture -WaitMs 100) -eq $test.ExitCode) 'Website transport timeout/unavailable collapsed to ordinary helper code.'
+        }
+    }
+}finally{Remove-Item -LiteralPath $fixtureOut -Force -ErrorAction SilentlyContinue}
+Write-Output 'PASS: native owned helper exit 0/22/21/23/24 with/without redirect, timeout, missing executable, null result, read-only AC and website mapping.'
 $canonical=[IO.File]::ReadAllText($helper)
 $packed=[regex]::Match($source,'(?m)^    \$packed=''([A-Za-z0-9+/=]+)'' # FACEIT_HELPER_GZIP_V1')
 Assert-True $packed.Success 'Packed helper missing.'

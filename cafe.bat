@@ -4877,7 +4877,7 @@ function Start-CafeFaceitAntiCheatTile {
     Start-FaceitAntiCheatForSelectedProfile -ProfileName $profileName
 }
 function Start-FaceitAntiCheatForSelectedProfile {
-    param([string]$ProfileName=[string]$script:SelectedProfile,[switch]$FromLogfc,[switch]$WebAction,[ref]$LogfcDetail)
+    param([string]$ProfileName=[string]$script:SelectedProfile,[switch]$FromLogfc,[switch]$WebAction,[ref]$LogfcDetail,[ref]$LogfcAntiCheatExit)
     if($script:FaceitLogfcRunning -and -not $FromLogfc){return}
     if(-not $script:GamingProfiles.Contains($profileName)){
         if($FromLogfc){throw 'Unknown CafeLauncher profile.'}
@@ -4904,6 +4904,7 @@ function Start-FaceitAntiCheatForSelectedProfile {
     if(-not(Test-FaceitAutomationEnabled) -or -not [bool]$settings.AntiCheatAutoLogin){return}
     $loginParams=@{ProfileName=$profileName;Purpose="anticheat";AntiCheatPath=$faceitPath;WebAction=$WebAction}
     if($PSBoundParameters.ContainsKey("LogfcDetail")){$loginParams.LogfcDetail=$LogfcDetail}
+    if($PSBoundParameters.ContainsKey("LogfcAntiCheatExit")){$loginParams.LogfcAntiCheatExit=$LogfcAntiCheatExit}
     $continued=Invoke-FaceitProfileLogin @loginParams
     if($FromLogfc){return [bool]$continued}
 }
@@ -7789,9 +7790,34 @@ function Read-FaceitButtonDiagnostic {
     if($matches.Count -ne 1){return $null}
     return $matches[0].Value.TrimEnd([char]13)
 }
-function Write-FaceitButtonDiagnostic {
-    param([string]$Output,[string]$Helper,[string]$Purpose,[switch]$WebAction,[int]$ExitCode=-1)
+function Invoke-CafeFaceitHelperExit {
+    param([string]$Runtime,[string]$Arguments,[int]$TimeoutMs,[string]$OutputFile)
+    $worker=$null
     try{
+        $start=@{FilePath=$Runtime;ArgumentList=$Arguments;WindowStyle='Hidden';PassThru=$true;ErrorAction='Stop'}
+        if($OutputFile){$start.RedirectStandardOutput=$OutputFile}
+        $worker=Start-Process @start
+        # Windows PowerShell can lose ExitCode after WaitForExit unless the
+        # exact Process object's native handle is retained before waiting.
+        $heldHandle=$worker.Handle
+        if($heldHandle -isnot [IntPtr] -or $heldHandle -eq [IntPtr]::Zero){throw 'Helper process handle unavailable.'}
+        if(-not $worker.WaitForExit($TimeoutMs)){
+            try{$worker.Kill();[void]$worker.WaitForExit(1000)}catch{}
+            return @{Status='Timeout';ExitCode=-1}
+        }
+        $code=$worker.ExitCode
+        if($code -isnot [int]){return @{Status='Unavailable';ExitCode=-2}}
+        return @{Status='Exited';ExitCode=$code}
+    }catch{
+        if($worker){try{if(-not $worker.HasExited){$worker.Kill();[void]$worker.WaitForExit(1000)}}catch{}}
+        return @{Status='Unavailable';ExitCode=-2}
+    }
+    finally{if($worker){$worker.Dispose()}}
+}
+function Write-FaceitButtonDiagnostic {
+    param([string]$Output,[string]$Helper,[string]$Purpose,[switch]$WebAction,[switch]$ContinueAccount,$ExitCode=-2)
+    try{
+        if($ExitCode -isnot [int]){$ExitCode=-2}
         $line=Read-FaceitButtonDiagnostic $Output
         $digest='unknown'
         try{$hash=(Get-FileHash -LiteralPath $Helper -Algorithm SHA256 -ErrorAction Stop).Hash
@@ -7802,7 +7828,7 @@ function Write-FaceitButtonDiagnostic {
         $safe='surface='+$surface+' purpose='+$kind+' helper_sha256='+$digest+' exit='+$ExitCode+' '+$(if($line){$line}else{'FACEIT_BUTTON_V1 unavailable'})
         Write-Log ('FACEIT button diagnostic: '+$safe)
         if($null -ne $script:FaceitButtonDiagnostics -and $script:FaceitButtonDiagnostics.Count -lt 2){
-            $stepStatus=if($ExitCode -in @(0,22)){'SUCCESS'}else{'FAILED'}
+            $stepStatus=if(($ContinueAccount -and $ExitCode -eq 22) -or (-not $ContinueAccount -and $ExitCode -eq 0)){'SUCCESS'}else{'FAILED'}
             $script:FaceitButtonDiagnostics.Add(@{name='FACEIT button diagnostic';status=$stepStatus;detail=$safe})
         }
         return $line
@@ -7810,7 +7836,7 @@ function Write-FaceitButtonDiagnostic {
 }
 $script:FaceitButtonDiagnostics=$null
 function Invoke-FaceitCredentialTyping {
-    param($Credential,[string]$Purpose='website',[Parameter(Mandatory=$true)][ref]$Stage,[string]$AntiCheatPath,[string]$ExpectedAccount,[string]$LogfcChrome,[string]$LogfcExcluded,[string]$ExpectedWebsiteAccount,[switch]$WebAction,[ref]$LogfcDetail)
+    param($Credential,[string]$Purpose='website',[Parameter(Mandatory=$true)][ref]$Stage,[string]$AntiCheatPath,[string]$ExpectedAccount,[string]$LogfcChrome,[string]$LogfcExcluded,[string]$ExpectedWebsiteAccount,[switch]$WebAction,[ref]$LogfcDetail,[ref]$LogfcAntiCheatExit)
     $Stage.Value='runtime_check'
     $runtime=Get-FaceitPortableRuntimePath
     if(-not(Test-Path -LiteralPath $runtime -PathType Leaf)){
@@ -7868,15 +7894,14 @@ function Invoke-FaceitCredentialTyping {
         }
         $buttonOutputFile=$null
         try{$buttonOutputFile=[IO.Path]::GetTempFileName()}catch{}
-        $opening=$null
         try{
-            $openArgs=@{FilePath=$runtime;ArgumentList=$arguments;WindowStyle='Hidden';PassThru=$true;ErrorAction='Stop'}
-            if($buttonOutputFile){$openArgs.RedirectStandardOutput=$buttonOutputFile}
-            $opening=Start-Process @openArgs
-            if($opening.WaitForExit($(if($continueAccount){35000}else{10000}))){
-                $opened=if($continueAccount){$opening.ExitCode -eq 22}else{$opening.ExitCode -eq 0}
-                $result=switch($opening.ExitCode){
-                    0 {if($continueAccount){'clicked Continue as expected profile account'}else{'invoked the official button'}}
+            $opening=Invoke-CafeFaceitHelperExit -Runtime $runtime -Arguments $arguments -TimeoutMs $(if($continueAccount){35000}else{10000}) -OutputFile $buttonOutputFile
+            $exit=$opening.ExitCode
+            if($continueAccount -and $LogfcAntiCheatExit){$LogfcAntiCheatExit.Value=$exit}
+            if($opening.Status -ceq 'Exited'){
+                $opened=if($continueAccount){$exit -eq 22}else{$exit -eq 0}
+                $result=switch($exit){
+                    0 {if($continueAccount){'returned an unexpected exit without account verification'}else{'invoked the official button'}}
                     16 {'could not find one visible, usable button'}
                     17 {'could not initialize Windows UI Automation'}
                     20 {'could not verify a fresh account chooser with the expected account'}
@@ -7888,24 +7913,24 @@ function Invoke-FaceitCredentialTyping {
                 }
                 $buttonOutput=''
                 try{if($buttonOutputFile -and (Get-Item -LiteralPath $buttonOutputFile).Length -le 8192){$buttonOutput=[IO.File]::ReadAllText($buttonOutputFile)}}catch{}
-                $null=Write-FaceitButtonDiagnostic -Output $buttonOutput -Helper $helper -Purpose $Purpose -WebAction:$WebAction -ExitCode $opening.ExitCode
-                Write-Log ("FACEIT {0}: {1} (button helper exit {2})." -f $Purpose,$result,$opening.ExitCode)
+                $null=Write-FaceitButtonDiagnostic -Output $buttonOutput -Helper $helper -Purpose $Purpose -WebAction:$WebAction -ContinueAccount:$continueAccount -ExitCode $exit
+                Write-Log ("FACEIT {0}: {1} (button helper exit {2})." -f $Purpose,$result,$exit)
                 if($LogfcDetail -and $continueAccount){
                     $LogfcDetail.Value="FACEIT Anti-Cheat: $result."
                 }
-                if(-not $WebAction -and $continueAccount -and $opening.ExitCode -eq 21){
+                if(-not $WebAction -and $continueAccount -and $exit -eq 21){
                     [void][System.Windows.Forms.MessageBox]::Show("FACEIT is offering a different account. The selected profile expects $ExpectedAccount. Anti-Cheat sign-in stopped.",'FACEIT account mismatch','OK','Warning')
                 }
-                if(-not $WebAction -and $continueAccount -and $opening.ExitCode -eq 23){
+                if(-not $WebAction -and $continueAccount -and $exit -eq 23){
                     [void][System.Windows.Forms.MessageBox]::Show("FACEIT Anti-Cheat is already signed in, but CafeLauncher could not verify $ExpectedAccount. Check the account in Anti-Cheat.",'FACEIT account unverified','OK','Warning')
                 }
             }else{
-                $opening.Kill()
-                $null=Write-FaceitButtonDiagnostic -Output '' -Helper $helper -Purpose $Purpose -WebAction:$WebAction -ExitCode -1
-                Write-Log ("FACEIT {0} login button helper timed out." -f $Purpose) 'WARN'
+                $null=Write-FaceitButtonDiagnostic -Output '' -Helper $helper -Purpose $Purpose -WebAction:$WebAction -ContinueAccount:$continueAccount -ExitCode $exit
+                $result=if($opening.Status -ceq 'Timeout'){'login button helper timed out'}else{'login button helper exit code unavailable'}
+                Write-Log ("FACEIT {0}: {1}." -f $Purpose,$result) 'WARN'
+                if($LogfcDetail -and $continueAccount){$LogfcDetail.Value="FACEIT Anti-Cheat: $result. Check the current account before retrying."}
             }
         }finally{
-            if($opening){$opening.Dispose()}
             if($buttonOutputFile){Remove-Item -LiteralPath $buttonOutputFile -Force -ErrorAction SilentlyContinue}
         }
     }elseif(-not $automaticWebsite){
@@ -7942,6 +7967,7 @@ function Invoke-FaceitCredentialTyping {
     try{
         $Stage.Value='start_helper'
         if(-not $process.Start()){throw 'AutoHotkey helper did not start.'}
+        $null=$process.Handle
         $stdoutTask=$process.StandardOutput.ReadToEndAsync()
         $stderrTask=$process.StandardError.ReadToEndAsync()
         $inputStream=$process.StandardInput.BaseStream
@@ -7953,12 +7979,14 @@ function Invoke-FaceitCredentialTyping {
         $inputStream.Close()
         $Stage.Value='wait_helper'
         if(-not $process.WaitForExit(25000)){$process.Kill();$Stage.Value='helper_timeout';throw 'FACEIT login helper timed out.'}
+        $exit=$process.ExitCode
+        if($exit -isnot [int]){$Stage.Value='helper_internal_error';throw 'FACEIT login helper exit code unavailable.'}
         $helperOutput=''
         try{if($stdoutTask.Wait(250)){$helperOutput=[string]$stdoutTask.Result}}catch{}
         $buttonLine=$null
-        if($automaticWebsite){$buttonLine=Write-FaceitButtonDiagnostic -Output $helperOutput -Helper $helper -Purpose $Purpose -WebAction:$WebAction -ExitCode $process.ExitCode}
-        if($process.ExitCode -ne 0){
-            if($process.ExitCode -eq 16 -and $automaticWebsite -and $ExpectedWebsiteAccount){
+        if($automaticWebsite){$buttonLine=Write-FaceitButtonDiagnostic -Output $helperOutput -Helper $helper -Purpose $Purpose -WebAction:$WebAction -ContinueAccount:$continueAccount -ExitCode $exit}
+        if($exit -ne 0){
+            if($exit -eq 16 -and $automaticWebsite -and $ExpectedWebsiteAccount){
                 $sessionResult=Get-FaceitWebsiteSessionResult -Runtime $runtime -Helper $helper -Chrome $targetPath -Excluded $existingChromeWindows -Expected $ExpectedWebsiteAccount -WaitMs 2500
                 if($sessionResult -eq 0){
                     Write-Log 'FACEIT website: already signed in as the expected profile account.'
@@ -7971,7 +7999,7 @@ function Invoke-FaceitCredentialTyping {
             }
             $helperErrorStage=$helperOutput
             if($buttonLine){$helperErrorStage=$helperErrorStage.Replace($buttonLine,'').Trim()}
-            $stageCode=switch([int]$process.ExitCode){
+            $stageCode=switch([int]$exit){
                 10 {'helper_stdin_unavailable'}
                 11 {'helper_credentials_empty'}
                 12 {'faceit_tab_not_active'}
@@ -7982,7 +8010,7 @@ function Invoke-FaceitCredentialTyping {
                 19 {'website_submit_unavailable'}
                 default {'helper_failed'}
             }
-            if([int]$process.ExitCode -eq 14 -and $helperErrorStage -match '^(read_input|wait_for_faceit_window|type_login|submit_login|submit_website)$'){$stageCode='helper_internal_error_'+$helperErrorStage}
+            if([int]$exit -eq 14 -and $helperErrorStage -match '^(read_input|wait_for_faceit_window|type_login|submit_login|submit_website)$'){$stageCode='helper_internal_error_'+$helperErrorStage}
             $Stage.Value=$stageCode
             throw 'The FACEIT page did not pass the helper safety checks.'
         }
@@ -7998,7 +8026,7 @@ function Invoke-FaceitCredentialTyping {
     }
 }
 function Invoke-FaceitProfileLogin {
-    param([Parameter(Mandatory=$true)][string]$ProfileName,[ValidateSet('website','anticheat')][string]$Purpose='website',[string]$AntiCheatPath,[switch]$WebAction,[ref]$LogfcDetail)
+    param([Parameter(Mandatory=$true)][string]$ProfileName,[ValidateSet('website','anticheat')][string]$Purpose='website',[string]$AntiCheatPath,[switch]$WebAction,[ref]$LogfcDetail,[ref]$LogfcAntiCheatExit)
     if(-not(Test-FaceitAutomationEnabled)){return $false}
     $settings=Get-FaceitAutomationSettings
     if(($Purpose -eq 'website' -and -not [bool]$settings.WebsiteAutoLogin) -or ($Purpose -eq 'anticheat' -and -not [bool]$settings.AntiCheatAutoLogin)){return $false}
@@ -8013,6 +8041,7 @@ function Invoke-FaceitProfileLogin {
             }
             $typingParams=@{Purpose=$Purpose;Stage=([ref]$stage);AntiCheatPath=$AntiCheatPath;ExpectedAccount=$expected;WebAction=$WebAction}
             if($PSBoundParameters.ContainsKey("LogfcDetail")){$typingParams.LogfcDetail=$LogfcDetail}
+            if($PSBoundParameters.ContainsKey("LogfcAntiCheatExit")){$typingParams.LogfcAntiCheatExit=$LogfcAntiCheatExit}
             return (Invoke-FaceitCredentialTyping @typingParams)
         }
         $credential=Get-FaceitCredentialRecord -ProfileName $ProfileName
@@ -8066,21 +8095,15 @@ function Get-FaceitWebsiteSessionResult {
     param([string]$Runtime,[string]$Helper,[string]$Chrome,[string]$Excluded,[string]$Expected,[int]$WaitMs,[switch]$ExistingOnly,[switch]$DistinguishWorkerTimeout)
     $mode=if($ExistingOnly){'verify_existing_website'}else{'verify_website'}
     $arguments='/ErrorStdOut "'+$Helper+'" '+$mode+' "'+$Chrome+'" "'+$Excluded+'" "'+$Expected+'" '+$WaitMs
-    $worker=Start-Process -FilePath $Runtime -ArgumentList $arguments -WindowStyle Hidden -PassThru -ErrorAction Stop
-    try{
-        if(-not $worker.WaitForExit($WaitMs+5000)){
-            $worker.Kill()
-            if($DistinguishWorkerTimeout){return -1}
-            return 20
-        }
-        return $worker.ExitCode
-    }finally{$worker.Dispose()}
+    $worker=Invoke-CafeFaceitHelperExit -Runtime $Runtime -Arguments $arguments -TimeoutMs ($WaitMs+5000)
+    # Transport timeout/unavailable (-1/-2) is not the completed helper code 20.
+    return $worker.ExitCode
 }
 function Start-FaceitLogfc {
     param([string]$ProfileName,[System.Windows.Forms.Button]$Button,[switch]$WebAction,[ref]$DoAllReason,[ref]$DoAllWebsiteProof,[long]$DoAllSteamUserId=0)
     if($DoAllWebsiteProof){$DoAllWebsiteProof.Value=$null}
     if($DoAllReason){$DoAllReason.Value='faceit_setup'}
-    $status='FAILED'
+    $status='FAILED';$outcomeKnown=$true
     $result='Another logFc run is active.'
     if($script:FaceitLogfcRunning){
         if($WebAction){return (New-CafeWebProfileActionEnvelope -State 'SKIPPED' -Summary $result -Steps @())}
@@ -8158,13 +8181,17 @@ function Start-FaceitLogfc {
             $result='Could not verify the account and connection in FACEIT Anti-Cheat.'
             if($script:CafeHomePlayV2){Confirm-CafeHomePlayLocalGate -ChangesMayExist}
             if($DoAllReason){Write-CafeHomeDoAllDetail 'waiting_faceit_ac'}
-            $continued=Start-FaceitAntiCheatForSelectedProfile -ProfileName $ProfileName -FromLogfc -WebAction:$WebAction -LogfcDetail ([ref]$result)
-            if($continued){
+            $acExit=$null
+            $continued=Start-FaceitAntiCheatForSelectedProfile -ProfileName $ProfileName -FromLogfc -WebAction:$WebAction -LogfcDetail ([ref]$result) -LogfcAntiCheatExit ([ref]$acExit)
+            if($acExit -is [int] -and $acExit -eq 21 -and $DoAllReason){$DoAllReason.Value='faceit_wrong_account'}
+            if($acExit -isnot [int] -or $acExit -notin @(16,17,20,21,22,23,24)){$outcomeKnown=$false}
+            if($continued -and $acExit -is [int] -and $acExit -eq 22){
                 $status='COMPLETED'
                 $result='Anti-Cheat connected as the expected profile account.'
             }
         }
     }catch{
+        if($stage -eq 'anticheat'){$outcomeKnown=$false}
         $result=if($stage -eq 'setup'){$_.Exception.Message}else{'logFc stopped. Check Chrome or FACEIT Anti-Cheat on this PC.'}
         Write-Log ("logfc {0}: stopped at {1} ({2})." -f $ProfileName,$stage,$_.Exception.GetType().Name) 'WARN'
     }finally{
@@ -8186,7 +8213,7 @@ function Start-FaceitLogfc {
         [void]$steps.Add(@{name=$stepName;status=$stepStatus;detail=$result})
         foreach($diagnostic in $diagnostics){[void]$steps.Add($diagnostic)}
         Complete-CafeWebProgressStage -Name $stepName -Status $stepStatus -Detail $result
-        return (New-CafeWebProfileActionEnvelope -State $status -Summary $result -Steps $steps.ToArray())
+        return (New-CafeWebProfileActionEnvelope -State $status -Summary $result -Steps $steps.ToArray() -ExecutionOutcomeKnown:$outcomeKnown)
     }
 }
 function Load-FaceitDeviceSettingsAtStartup {
@@ -12528,21 +12555,16 @@ function Get-CafeDoAllFaceitBlockerText([string]$Reason) {
     }
 }
 function Get-CafeDoAllAntiCheatState($Context) {
-    $worker=$null
     try{
         $arguments='/ErrorStdOut "'+$Context.Helper+'" verify_anticheat "'+$Context.Client+'" "'+$Context.Expected+'"'
-        $worker=Start-Process -FilePath $Context.Runtime -ArgumentList $arguments -WindowStyle Hidden -PassThru -ErrorAction Stop
-        if(-not $worker.WaitForExit(3500)){
-            try{$worker.Kill()}catch{}
-            return 'faceit_ac_unverified'
-        }
+        $worker=Invoke-CafeFaceitHelperExit -Runtime $Context.Runtime -Arguments $arguments -TimeoutMs 3500
+        if($worker.Status -cne 'Exited'){return 'faceit_ac_unverified'}
         switch($worker.ExitCode){
             22 {return 'ready'}
             24 {return 'faceit_ac_not_connected'}
             default {return 'faceit_ac_unverified'}
         }
     }catch{return 'faceit_ac_unverified'}
-    finally{if($worker){$worker.Dispose()}}
 }
 function Test-CafeDoAllWebsiteProof($Context,$Proof) {
     if($Proof -isnot [hashtable] -or $Proof.Count -ne 4 -or -not $Proof.ContainsKey('Profile') -or -not $Proof.ContainsKey('Expected') -or

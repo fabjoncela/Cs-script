@@ -31,11 +31,12 @@ function Start-Process {
 }
 function Write-Log { throw 'Unexpected logged failure.' }
 function Invoke-FaceitCredentialTyping {
-    param([string]$Purpose,[ref]$Stage,[string]$AntiCheatPath,[string]$ExpectedAccount,[switch]$WebAction,[ref]$LogfcDetail)
+    param([string]$Purpose,[ref]$Stage,[string]$AntiCheatPath,[string]$ExpectedAccount,[switch]$WebAction,[ref]$LogfcDetail,[ref]$LogfcAntiCheatExit)
     if($Purpose -cne 'anticheat' -or $AntiCheatPath -cne 'fixture:faceitclient.exe' -or
        $ExpectedAccount -cne 'fixture' -or $Stage.Value -cne 'load_credential'){throw 'Unexpected sign-in parameters.'}
     $script:typing+=@(@{HasDetail=$PSBoundParameters.ContainsKey('LogfcDetail');Web=[bool]$WebAction})
     if($LogfcDetail){$LogfcDetail.Value='fixture result'}
+    if($LogfcAntiCheatExit){$LogfcAntiCheatExit.Value=22}
     return $true
 }
 # The Tools & Apps tile calls this without any reference argument.
@@ -43,9 +44,9 @@ Start-FaceitAntiCheatForSelectedProfile
 if($script:launches -ne 1 -or $script:typing.Count -ne 1 -or $script:typing[0].HasDetail -or $script:typing[0].Web){
     throw 'Desktop FACEIT button did not continue without a detail reference.'
 }
-$note='not written'
-$result=Start-FaceitAntiCheatForSelectedProfile -FromLogfc -WebAction -LogfcDetail ([ref]$note)
-if(-not $result -or $note -cne 'fixture result' -or $script:launches -ne 2 -or
+$note='not written';$acExit=$null
+$result=Start-FaceitAntiCheatForSelectedProfile -FromLogfc -WebAction -LogfcDetail ([ref]$note) -LogfcAntiCheatExit ([ref]$acExit)
+if(-not $result -or $acExit -isnot [int] -or $acExit -ne 22 -or $note -cne 'fixture result' -or $script:launches -ne 2 -or
    $script:typing.Count -ne 2 -or -not $script:typing[1].HasDetail -or -not $script:typing[1].Web){
     throw 'logFc lost its original result reference or WebAction argument.'
 }
