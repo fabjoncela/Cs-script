@@ -244,6 +244,94 @@ $module=Import-Module (Join-Path $PSScriptRoot 'CafeManagedHomeSignInTaskRoute.p
     Assert-True ((Request-CafeExactManagedSignInStart $policy $before $observe $run {$true}) -ceq 'ManagedStartRouteConflict') 'Legacy task refused.'
     Assert-True ($calls.Count -eq 1) 'No request on rejected state.'
 
+    Assert-True ('Request-CafeExactHomeFirstSignInReceipt' -cnotin @(Get-Module CafeManagedHomeSignInTaskRoute).ExportedFunctions.Keys -and
+                 'Invoke-CafeNativeSignInRoute' -cnotin @(Get-Module CafeManagedHomeSignInTaskRoute).ExportedFunctions.Keys) 'First-use receipt modes must not be exported.'
+    # Private first-enrollment receipt mode: disposable exact scheduler
+    # registration and actual native UTC timestamps, no real Windows task.
+    $testBase=[IO.Path]::GetFullPath([IO.Path]::GetTempPath()).TrimEnd('\')
+    $testRoot=Join-Path $testBase ('CafeHomeFirstSchedulerReceipt-'+[Guid]::NewGuid().ToString('N'))
+    $null=[IO.Directory]::CreateDirectory($testRoot)
+    $managedRoot=Join-Path $testRoot 'Managed';$null=[IO.Directory]::CreateDirectory($managedRoot)
+    $fencePath=Join-Path $managedRoot 'activity.lock'
+    $fence=[IO.FileStream]::new($fencePath,'CreateNew','ReadWrite','None')
+    $wrongFencePath=Join-Path $managedRoot 'other.lock'
+    $wrongFence=[IO.FileStream]::new($wrongFencePath,'CreateNew','ReadWrite','None')
+    try{
+        $receiptPolicy=$policy.Clone();$receiptPolicy.ControllerPath=Join-Path $managedRoot 'entry\CafeManagedUpdateHost.exe'
+        $managedSnapshot=Get-CafePlannedSignInRoute $receiptPolicy $before
+        $managedRecord=Read-CafeRouteSnapshot $managedSnapshot $receiptPolicy
+        $receiptEntry=[pscustomobject]@{Xml=$managedRecord.Document.OuterXml;Security=$sddl;State=3;Requests=0;LastRunUtc=[long]0;Accepted=$true;BadGuid=$false}
+        $receiptEntry | Add-Member ScriptMethod GetSecurityDescriptor {param($parts) if($parts -ne 7){throw 'wrong SD flags'};return $this.Security}
+        $receiptEntry | Add-Member ScriptMethod Run {
+            param($empty)
+            if($null -ne $empty){throw 'Scheduler request must retain the exact existing action.'}
+            $this.Requests++;$this.LastRunUtc=[DateTime]::UtcNow.Ticks
+            if($this.Accepted){return [pscustomobject]@{InstanceGuid=$(if($this.BadGuid){'invalid'}else{'{f8371e35-ec30-4e85-bec4-95990e115ee0}'})}}
+            return
+        }
+        $observedState=@{Snapshot=$managedSnapshot;RunLevel=0;State=3;GateCalls=0;RejectAt=0;Idle=$true}
+        $receiptObserve={
+            return [pscustomobject]@{Snapshot=$observedState.Snapshot;RunLevel=$observedState.RunLevel;State=$observedState.State}
+        }.GetNewClosure()
+        $receiptEntryRead={$receiptEntry}.GetNewClosure()
+        $receiptIdle={$observedState.Idle}.GetNewClosure()
+        $receiptGuard={
+            param($held,$expectedOwner,$legacyDigest,$controllerDigest,$exact,$mode)
+            if($held.Name -ine $fencePath -or $expectedOwner -cne $sid -or $legacyDigest -cne $receiptPolicy.LegacyArgumentsSha256 -or $controllerDigest -cne $receiptPolicy.ControllerSha256 -or $exact -cne $observedState.Snapshot -or $mode -cnotin @('Managed','Legacy')){
+                throw 'Receipt guard received a different owner/route/fence.'
+            }
+            $observedState.GateCalls++
+            return ($observedState.RejectAt -eq 0 -or $observedState.GateCalls -lt $observedState.RejectAt)
+        }.GetNewClosure()
+        $floor=[DateTime]::UtcNow.Ticks
+        $receipt=Request-CafeExactHomeFirstSignInReceipt $receiptPolicy Managed $managedSnapshot $fence $receiptGuard $floor $receiptObserve $receiptEntryRead $receiptIdle
+        Assert-True ($receipt.Status -ceq 'ManagedStartRequested' -and $receipt.RequestedUtcTicks -is [long] -and
+           $receipt.RequestedUtcTicks -ge $floor -and $receipt.RequestedUtcTicks -le $receiptEntry.LastRunUtc -and $receiptEntry.Requests -eq 1) 'Actual managed request tick must be sampled at exact Run boundary, not a readiness claim.'
+        $observedState.GateCalls=0;$observedState.RejectAt=3
+        Assert-True ((Request-CafeExactHomeFirstSignInReceipt $receiptPolicy Managed $managedSnapshot $fence $receiptGuard ([DateTime]::UtcNow.Ticks) $receiptObserve $receiptEntryRead $receiptIdle) -ceq 'ManagedStartNotAuthorized' -and
+           $receiptEntry.Requests -eq 1) 'Final changed committed gate must refuse before scheduler.'
+        $observedState.RejectAt=0;$observedState.Idle=$false
+        Assert-True ((Request-CafeExactHomeFirstSignInReceipt $receiptPolicy Managed $managedSnapshot $fence $receiptGuard ([DateTime]::UtcNow.Ticks) $receiptObserve $receiptEntryRead $receiptIdle) -ceq 'ManagedStartNotAuthorized' -and
+           $receiptEntry.Requests -eq 1) 'Busy desktop cannot request managed task.'
+        $observedState.Idle=$true
+        Assert-True ((Request-CafeExactHomeFirstSignInReceipt $receiptPolicy Managed $managedSnapshot $wrongFence $receiptGuard ([DateTime]::UtcNow.Ticks) $receiptObserve $receiptEntryRead $receiptIdle) -ceq 'ManagedStartNotAuthorized' -and
+           $receiptEntry.Requests -eq 1) 'Wrong shared activity fence refused.'
+        $observedState.State=4
+        Assert-True ((Request-CafeExactHomeFirstSignInReceipt $receiptPolicy Managed $managedSnapshot $fence $receiptGuard ([DateTime]::UtcNow.Ticks) $receiptObserve $receiptEntryRead $receiptIdle) -ceq 'ManagedStartRouteConflict' -and
+           $receiptEntry.Requests -eq 1) 'Non-ready native task cannot receive first-use request.'
+        $observedState.State=3;$receiptEntry.State=4
+        Assert-True ((Request-CafeExactHomeFirstSignInReceipt $receiptPolicy Managed $managedSnapshot $fence $receiptGuard ([DateTime]::UtcNow.Ticks) $receiptObserve $receiptEntryRead $receiptIdle) -ceq 'ManagedStartUnconfirmed' -and
+           $receiptEntry.Requests -eq 1) 'Final registration must be Ready at Run boundary.'
+        $receiptEntry.State=3
+        $receiptEntry.Xml=$xml
+        Assert-True ((Request-CafeExactHomeFirstSignInReceipt $receiptPolicy Managed $managedSnapshot $fence $receiptGuard ([DateTime]::UtcNow.Ticks) $receiptObserve $receiptEntryRead $receiptIdle) -ceq 'ManagedStartUnconfirmed' -and
+           $receiptEntry.Requests -eq 1) 'Final changed exact registration refused.'
+        $receiptEntry.Xml=$managedRecord.Document.OuterXml
+        Assert-True ((Request-CafeExactHomeFirstSignInReceipt $receiptPolicy Managed $managedSnapshot $fence $receiptGuard ([DateTime]::UtcNow.Ticks+[TimeSpan]::FromSeconds(30).Ticks) $receiptObserve $receiptEntryRead $receiptIdle) -ceq 'ManagedStartNotAuthorized' -and
+           $receiptEntry.Requests -eq 1) 'Future scheduler floor cannot submit.'
+        Assert-True ((Request-CafeExactHomeFirstSignInReceipt $receiptPolicy Managed $managedSnapshot $fence $receiptGuard ([DateTime]::UtcNow.Ticks-[TimeSpan]::FromSeconds(30).Ticks) $receiptObserve $receiptEntryRead $receiptIdle) -ceq 'ManagedStartUnconfirmed' -and
+           $receiptEntry.Requests -eq 1) 'Expired scheduler window cannot submit.'
+        $observedState.Snapshot=$before;$receiptEntry.Xml=$xml
+        $floor=[DateTime]::UtcNow.Ticks
+        $receipt=Request-CafeExactHomeFirstSignInReceipt $receiptPolicy Legacy $before $fence $receiptGuard $floor $receiptObserve $receiptEntryRead $receiptIdle
+        Assert-True ($receipt.Status -ceq 'LegacyRestartRequested' -and $receipt.RequestedUtcTicks -is [long] -and
+           $receipt.RequestedUtcTicks -ge $floor -and $receipt.RequestedUtcTicks -le $receiptEntry.LastRunUtc -and $receiptEntry.Requests -eq 2) 'Legacy route submission returns actual request tick only.'
+        $receiptEntry.BadGuid=$true
+        Assert-True ((Request-CafeExactHomeFirstSignInReceipt $receiptPolicy Legacy $before $fence $receiptGuard ([DateTime]::UtcNow.Ticks) $receiptObserve $receiptEntryRead $receiptIdle) -ceq 'LegacyRestartUnconfirmed' -and
+           $receiptEntry.Requests -eq 3) 'Malformed non-null native instance does not mint a request receipt or retry.'
+        $receiptEntry.BadGuid=$false
+        $receiptEntry.Accepted=$false
+        Assert-True ((Request-CafeExactHomeFirstSignInReceipt $receiptPolicy Legacy $before $fence $receiptGuard ([DateTime]::UtcNow.Ticks) $receiptObserve $receiptEntryRead $receiptIdle) -ceq 'LegacyRestartUnconfirmed' -and
+           $receiptEntry.Requests -eq 4) 'Lost scheduler acknowledgement does not mint receipt or retry.'
+    }finally{
+        $fence.Dispose();$wrongFence.Dispose()
+        if([IO.Path]::GetDirectoryName($testRoot) -ieq $testBase -and [IO.Path]::GetFileName($testRoot) -cmatch '\ACafeHomeFirstSchedulerReceipt-[a-f0-9]{32}\z' -and
+           ([IO.File]::GetAttributes($testRoot)-band [IO.FileAttributes]::ReparsePoint) -eq 0 -and ([IO.File]::GetAttributes($managedRoot)-band [IO.FileAttributes]::ReparsePoint) -eq 0){
+            [IO.File]::Delete($fencePath);[IO.File]::Delete($wrongFencePath);[IO.Directory]::Delete($managedRoot,$false);[IO.Directory]::Delete($testRoot,$false)
+        }
+    }
+
+
     $now=[DateTime]::UtcNow.Ticks
     $quit=[pscustomobject]@{version=1;packageBuild='abcdef123456';ready=$true;paused=$false;advancedBusy=$false;pid=42;started=($now-10000000);updated=$now}
     Assert-True (Test-CafeExactLocalQuitObservation $quit 'abcdef123456' $now $false) 'Fresh exact idle quit observation.'
