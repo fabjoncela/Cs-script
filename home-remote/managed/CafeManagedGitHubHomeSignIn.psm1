@@ -2096,10 +2096,14 @@ function Invoke-CafeManagedStarterFirstUseSettings($Boot,$Parent,[switch]$Prepar
             $message='The private dashboard could not confirm setup. Retire only an unused Home Starter registration from an interrupted setup? This cannot change your Home Agent or pairing.'+$recoveryNext
             return ([Windows.Forms.MessageBox]::Show($Parent,$message,'Recover interrupted Home Starter setup','YesNo','Question','Button2') -eq [Windows.Forms.DialogResult]::Yes)
         }.GetNewClosure()
+        $enrollmentTrace=@{}
         $activated=& $activation {
-            param($a,$seed,$c,$verify,$open,$recover)
-            Invoke-CafeManagedStarterLocalSetup $a $seed $c {$true} $verify $open $recover
-        } $authority $seed $held $currentPair $openPair $retireUnused
+            param($a,$seed,$c,$verify,$open,$recover,$trace)
+            Invoke-CafeManagedStarterLocalSetup $a $seed $c {$true} $verify $open $recover $trace
+        } $authority $seed $held $currentPair $openPair $retireUnused $enrollmentTrace
+        if($activated -cnotin @('RegisteredExact','AlreadyRegisteredExact')){
+            Write-CafeStarterEnrollmentTrace $context $operation $enrollmentTrace
+        }
         if($activated -cin @('RegisteredExact','AlreadyRegisteredExact')){
             $launch=Start-CafeCommittedGitHubStarter $record.owner $record.controller
             if($launch -cin @('LaunchRequested','AlreadyRunning')){return 'RegisteredStartRequested'}
@@ -3874,6 +3878,23 @@ function Read-CafeGitHubHomeBootReceipt($Context,[string]$Owner,[string]$Control
     return $canonical
 }
 
+function Select-CafeStarterEnrollmentTraceCode($Value,[string[]]$Allowed){
+    if($Value -is [string]){
+        foreach($literal in $Allowed){if([string]::Equals($Value,$literal,[StringComparison]::Ordinal)){return $literal}}
+    }
+    return 'Unclassified'
+}
+function Write-CafeStarterEnrollmentTrace($Context,[string]$Operation,[hashtable]$Trace){
+    # Deliberately allowlist each field, not just its grammar. No raw exception,
+    # Authorization, response body, URL, owner/pair/nonce or receipt can enter logs.
+    if($null -eq $Trace){return}
+    $phase=Select-CafeStarterEnrollmentTraceCode $Trace.Phase @('LocalGate','TransportModule','OwnerGate','PairGate','Endpoint','ChallengeTransport','ChallengeProof','CommitTransport','CommitReply','NativeActivation','TaskRegistration')
+    $reason=Select-CafeStarterEnrollmentTraceCode $Trace.Reason @('LocalAuthorityRejected','TransportUnavailable','OwnerUnavailable','PairUnavailable','OriginRejected','ReplyBoundsOrDeadline','InvalidProofShape','FreshPrivateProofRejected','CommitReplyUnconfirmed','ActivationUnconfirmed','RegistrationUnconfirmed','Accepted')
+    $transport=Select-CafeStarterEnrollmentTraceCode $Trace.Transport @('NotStarted','RequestSetup','RequestStream','RequestWrite','ResponseWait','ResponseHeaders','ResponseRead','ResponseComplete')
+    $http=Select-CafeStarterEnrollmentTraceCode $Trace.HttpClass @('NotObserved','Timeout','Http200','Http401','Http403','Http409','Http3xx','Http4xx','Http5xx','HttpOther')
+    Write-CafeHomeControllerMaintenanceDiagnostic $Context $Operation ('Enrollment'+$phase) $reason
+    Write-CafeHomeControllerMaintenanceDiagnostic $Context $Operation ('Enrollment'+$transport) $http
+}
 function Write-CafeHomeControllerMaintenanceDiagnostic($Context,[string]$Operation,[string]$Step,[string]$Code,$Failure=$null,[string]$PhaseFunction=''){
     # Only fixed stage/reason codes, never exception text, arguments, tokens,
     # protected receipts, pairing contents, URLs or command lines.

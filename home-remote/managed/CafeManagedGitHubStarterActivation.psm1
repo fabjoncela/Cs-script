@@ -91,9 +91,11 @@ function Invoke-CafeManagedStarterActivationFromVerifiedLocalConsent($Authority,
     return Initialize-CafeManagedStarterProofEnrollment $Authority $Seed $NewScopedToken $StillOwnsVerifiedLocalConsent $native
 }
 function Invoke-CafeManagedStarterLocalSetup($Authority,$Seed,[IO.FileStream]$VerifiedController,
-    [scriptblock]$ConfirmLocal,[scriptblock]$VerifyCurrentPair,[scriptblock]$OpenCurrentPairSecret,[scriptblock]$ConfirmRetireUnused){
+    [scriptblock]$ConfirmLocal,[scriptblock]$VerifyCurrentPair,[scriptblock]$OpenCurrentPairSecret,[scriptblock]$ConfirmRetireUnused,[hashtable]$Trace){
     # Invoked by the verified local Home settings coordinator only. This is
     # never part of auto-update, basic controller startup, or an HTTP action.
+    if($null -eq $Trace){$Trace=@{}}
+    $Trace.Phase='LocalGate';$Trace.Reason='LocalAuthorityRejected';$Trace.Transport='NotStarted';$Trace.HttpClass='NotObserved'
     $full=$null;$scoped=$null;$setupLock=$null;$serverMayHaveEnrolled=$false
     try{
         if(-not $Authority -or $Authority.Status -cne 'VerifiedLocalStarterEnrollmentAuthorized' -or
@@ -129,13 +131,14 @@ function Invoke-CafeManagedStarterLocalSetup($Authority,$Seed,[IO.FileStream]$Ve
         if(-not (& $vacant)){return 'AlreadyExistsOrOff'}
         $full=& $OpenCurrentPairSecret
         if($full -isnot [Security.SecureString] -or -not $full.IsReadOnly() -or -not (& $vacant)){return 'NotAuthorized'}
+        $Trace.Phase='TransportModule';$Trace.Reason='TransportUnavailable'
         $transport=Import-Module (Join-Path $PSScriptRoot 'CafeManagedGitHubStarterServeEnrollment.psm1') -PassThru -DisableNameChecking
         $serverMayHaveEnrolled=$true
         try{
             $reply=& $transport {
-                param($a,$t,$f)
-                Request-CafeManagedStarterEnrollmentByServe $a $t $f
-            } $Authority $full $vacant
+                param($a,$t,$f,$trace)
+                Request-CafeManagedStarterEnrollmentByServe $a $t $f -Trace $trace
+            } $Authority $full $vacant $Trace
             if(-not $reply -or $reply.Status -cne 'Enrolled' -or $reply.ScopedToken -isnot [Security.SecureString]){
                 if($ConfirmRetireUnused -and (& $vacant)){
                     $confirmed=& $ConfirmRetireUnused
@@ -150,9 +153,11 @@ function Invoke-CafeManagedStarterLocalSetup($Authority,$Seed,[IO.FileStream]$Ve
                 return 'EnrollmentUnknownReviewRequired'
             }
         }finally{$full.Dispose();$full=$null}
+        $Trace.Phase='NativeActivation';$Trace.Reason='ActivationUnconfirmed'
         $scoped=$reply.ScopedToken
         $active=Invoke-CafeManagedStarterActivationFromVerifiedLocalConsent $Authority $Seed $scoped $fresh
         if($active -cne 'ProtectedStarterEnrollmentCommitted'){return $active}
+        $Trace.Phase='TaskRegistration';$Trace.Reason='RegistrationUnconfirmed'
         $task=Import-Module (Join-Path $PSScriptRoot 'CafeManagedGitHubStarterSignInTask.psm1') -PassThru -DisableNameChecking
         $slot=$Seed.PSObject.Copy()
         $slot.Status='RetainedStarterProofVerifiedHeld'
