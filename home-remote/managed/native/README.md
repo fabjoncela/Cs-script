@@ -45,9 +45,23 @@ exit timing. Rotate launch order across worker counts and run a separate
 warm-up for each build. These measurements cover the native stage and inert
 child; they do not measure enrolled Home startup or first Dashboard paint.
 
-The parallel path exists only in the benchmark executable. It runs the
+The parallel path is opt-in for benchmark and review executables. It runs the
 same path validation, exact resource comparison, and read-only sharing
 checks for every resource. It joins the workers before starting the
 child or disposing any held files, even on failure. The benchmark output
 has no controller maintenance capability and cannot be promoted as a
 controller.
+
+
+### Real controller entry review pair
+
+A local sequential reference uses the standard builder with
+`-ReleaseCandidate -ControllerVersion <test-version>`. Add
+`-DesktopStagingReview` for the eight-worker Home Desktop variant. Use the
+same source, explicit version, and fresh output directories. Both variants
+embed the real controller and the same 41-resource inventory. The review
+variant has a distinct `UnsignedDesktopStagingReview` result. The standard
+release job still requires `UnsignedReleaseCandidate` and does not enable
+the review switch. The executable keeps the normal installed path and
+owner requirements and the controller keeps the runtime proof and launch
+gates. This local build mode does not confer attestation or enrollment.

@@ -9,7 +9,7 @@ using System.Security.AccessControl;
 using System.Security.Cryptography;
 using System.Security.Principal;
 using System.Text.RegularExpressions;
-#if CAFE_DESKTOP_STAGING_FIXTURE
+#if CAFE_DESKTOP_STAGING_FIXTURE || CAFE_DESKTOP_STAGING_REVIEW
 using System.Threading.Tasks;
 #endif
 
@@ -251,19 +251,18 @@ namespace CafeLauncher.HomeController {
             return files;
         }
 
-#if CAFE_DESKTOP_STAGING_FIXTURE
-        // The benchmark uses the production bundle plus an inert entry. Each
-        // worker owns one index. Parallel.For joins all started workers before
-        // cleanup or child creation, including when a resource fails validation.
-        private static void StageDesktopFixtureResources(Dictionary<string, byte[]> files, string stage,
-                                                         List<FileStream> handles, List<string> ownedFiles) {
+#if CAFE_DESKTOP_STAGING_FIXTURE || CAFE_DESKTOP_STAGING_REVIEW
+        // Each worker owns one index. Parallel.For joins all started workers
+        // before cleanup or child creation, even when validation fails.
+        private static bool StageDesktopResources(Dictionary<string, byte[]> files, string stage,
+                                                  List<FileStream> handles, List<string> ownedFiles) {
             var resources = new List<KeyValuePair<string, byte[]>>(files);
             var stagedHandles = new FileStream[resources.Count];
             var stagedPaths = new string[resources.Count];
             try {
-                Parallel.For(0, resources.Count,
+                var result = Parallel.For(0, resources.Count,
                     new ParallelOptions { MaxDegreeOfParallelism = ControllerBundle.DesktopStagingWorkers },
-                    i => {
+                    (i, state) => {
                         var resource = resources[i];
                         string path = Path.Combine(stage, resource.Key);
                         using (var writer = new FileStream(path, FileMode.CreateNew, FileAccess.Write, FileShare.None)) {
@@ -275,8 +274,9 @@ namespace CafeLauncher.HomeController {
                         stagedHandles[i] = pinned;
                         if (!String.Equals(Digest(ReadLimited(pinned, resource.Value.Length)), Digest(resource.Value),
                                            StringComparison.Ordinal))
-                            throw new IOException("Staged controller resource did not match.");
+                            state.Stop();
                     });
+                return result.IsCompleted;
             } finally {
                 foreach (var handle in stagedHandles) if (handle != null) handles.Add(handle);
                 foreach (var path in stagedPaths) if (path != null) ownedFiles.Add(path);
@@ -305,10 +305,10 @@ namespace CafeLauncher.HomeController {
                 stage = target;
                 ValidateExistingPath(stage, true);
 
-#if CAFE_DESKTOP_STAGING_FIXTURE
-                if (operation == "HomeDesktop" && ControllerBundle.DesktopStagingWorkers > 1)
-                    StageDesktopFixtureResources(files, stage, handles, ownedFiles);
-                else
+#if CAFE_DESKTOP_STAGING_FIXTURE || CAFE_DESKTOP_STAGING_REVIEW
+                if (operation == "HomeDesktop" && ControllerBundle.DesktopStagingWorkers > 1) {
+                    if (!StageDesktopResources(files, stage, handles, ownedFiles)) return 66;
+                } else
 #endif
                 foreach (KeyValuePair<string, byte[]> pair in files) {
                     string file = Path.Combine(stage, pair.Key);

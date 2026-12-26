@@ -3,7 +3,7 @@
 param(
     [Parameter(Mandatory)][string]$OutputDirectory,
     [switch]$Fixture,[switch]$ControllerPreview,[switch]$ReleaseCandidate,
-    [switch]$DesktopStagingFixture,
+    [switch]$DesktopStagingFixture,[switch]$DesktopStagingReview,
     [ValidateSet(1,2,4,8)][int]$DesktopStagingWorkers=1,
     [ValidatePattern('\A(?:[0-9]{4}\.[0-9]{2}\.[0-9]{2}\.[1-9][0-9]{0,8})?\z')][string]$ControllerVersion=''
 )
@@ -20,6 +20,10 @@ if ($DesktopStagingFixture -and -not $Fixture) {
 }
 if ($DesktopStagingWorkers -ne 1 -and -not $DesktopStagingFixture) {
     throw 'Parallel Desktop staging is limited to the inert benchmark.'
+}
+
+if ($DesktopStagingReview -and (-not $ReleaseCandidate -or -not $ControllerVersion)) {
+    throw 'Real-entry Desktop staging review requires ReleaseCandidate and an explicit controller version.'
 }
 
 $entry = 'Invoke-CafeManagedHomeController.ps1'
@@ -177,8 +181,9 @@ try {
         $null = $resourceArgs.Add(('/resource:{0},CafeHomeController.{1},private' -f $snapshot,$name))
     }
     $null = $declarations.Add('};')
-    if ($DesktopStagingFixture) {
-        $null = $declarations.Add(('internal static readonly int DesktopStagingWorkers = {0};' -f $DesktopStagingWorkers))
+    if ($DesktopStagingFixture -or $DesktopStagingReview) {
+        $workerCount = if ($DesktopStagingReview) { 8 } else { $DesktopStagingWorkers }
+        $null = $declarations.Add(('internal static readonly int DesktopStagingWorkers = {0};' -f $workerCount))
     }
     $null = $declarations.Add('} }')
     $generated = Join-Path $stage 'ControllerBundle.g.cs'
@@ -189,6 +194,7 @@ try {
         ('/win32manifest:' + (Join-Path $PSScriptRoot 'CafeManagedUpdateHost.manifest')))
     if ($Fixture) { $compileArgs += '/define:CAFE_FIXTURE' }
     if ($DesktopStagingFixture) { $compileArgs += '/define:CAFE_DESKTOP_STAGING_FIXTURE' }
+    if ($DesktopStagingReview) { $compileArgs += '/define:CAFE_DESKTOP_STAGING_REVIEW' }
     if($ReleaseCandidate){
         # Fixed capability in the exact GitHub-attested release executable.
         $capability=Join-Path $stage 'controller-maintenance-v2'
@@ -201,7 +207,10 @@ try {
     if ($LASTEXITCODE -ne 0 -or -not [IO.File]::Exists($exe)) { throw 'Native Home controller compilation failed.' }
     [IO.Directory]::Move($publicStage, $output)
     [pscustomobject]@{
-        Status = if ($Fixture) { 'InertFixture' } elseif ($ReleaseCandidate) { 'UnsignedReleaseCandidate' } else { 'ControllerPreviewNotInstallable' }
+        Status = if ($Fixture) { 'InertFixture' }
+            elseif ($DesktopStagingReview) { 'UnsignedDesktopStagingReview' }
+            elseif ($ReleaseCandidate) { 'UnsignedReleaseCandidate' }
+            else { 'ControllerPreviewNotInstallable' }
         Executable = Join-Path $output $exeName
         Sha256 = (Get-FileHash -LiteralPath (Join-Path $output $exeName) -Algorithm SHA256).Hash.ToLowerInvariant()
     }
