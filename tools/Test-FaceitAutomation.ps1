@@ -23,8 +23,16 @@ if((Get-FaceitLoginStartUri -Purpose website) -cne 'https://www.faceit.com/en' -
    $null -ne (Get-FaceitLoginStartUri -Purpose anticheat)){
     throw 'Website assistance must open the current landing page, and Anti-Cheat assistance must preserve its own OAuth page.'
 }
-if($functionMap['Get-FaceitLoginHelperPath'] -notmatch 'WinWaitActive\("FACEIT"' -or
-   $functionMap['Get-FaceitLoginHelperPath'] -notmatch 'Login with Faceit'){
+$packed=[regex]::Match($functionMap['Get-FaceitLoginHelperPath'],"(?m)^    \`$packed='([A-Za-z0-9+/=]+)' # FACEIT_HELPER_GZIP_V1")
+if(-not $packed.Success){throw 'Missing exact packed FACEIT helper.'}
+$ms=[IO.MemoryStream]::new([Convert]::FromBase64String($packed.Groups[1].Value))
+$gz=[IO.Compression.GZipStream]::new($ms,[IO.Compression.CompressionMode]::Decompress)
+$reader=[IO.StreamReader]::new($gz,[Text.Encoding]::UTF8)
+try{$helperSource=$reader.ReadToEnd()}finally{$reader.Dispose();$gz.Dispose();$ms.Dispose()}
+$canonical=[IO.File]::ReadAllText((Join-Path (Split-Path -Parent $PSScriptRoot) 'faceit-helper/FaceitLogin.ahk'))
+if($helperSource -cne $canonical){throw 'Packed helper source differs from canonical reviewed bytes.'}
+if($helperSource -notmatch 'WinWaitActive\("FACEIT"' -or
+   $helperSource -notmatch 'Login with Faceit'){
     throw 'The FACEIT login helper must support the official FACEIT tab in the system browser, not only Chrome.'
 }
 if($functionMap['Invoke-FaceitCredentialTyping'] -notmatch 'click its Log in button' -or
