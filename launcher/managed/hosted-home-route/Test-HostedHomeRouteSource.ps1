@@ -118,7 +118,7 @@ $parseErrors=$null;$null=[Management.Automation.Language.Parser]::ParseFile($rea
 if($parseErrors.Count){throw 'Diagnostic profile readiness syntax differed.'}
 $r=[IO.File]::ReadAllText($readyScript)
 $workflow=[IO.File]::ReadAllText((Join-Path $PSScriptRoot '..\..\..\.github\workflows\cafe-home-native-route-prequal.yml'))
-foreach($needle in @('CurrentUser.OpenSubKey','Registry]::Users.OpenSubKey','NTUSER.DAT','DisposableProfileReady','Console]::In.ReadLine')){if(-not $r.Contains($needle)){throw 'Profile diagnostic closed readiness missing.'}}
+foreach($needle in @('CurrentUser.OpenSubKey','Registry]::Users.OpenSubKey','NTUSER.DAT','DisposableProfileReady','DisposableProfileDone','Console]::In.ReadLine')){if(-not $r.Contains($needle)){throw 'Profile diagnostic closed readiness missing.'}}
 foreach($needle in @('DISTINCT-ACCOUNT-COMPARISON-ONLY','Get-CimInstance -ClassName Win32_UserProfile','profileInfo.LoadUserProfile=$true','DiagnosticAccountWitness.Value=$sid')){if(-not $s.Contains($needle)){throw 'Profile diagnostic supervisor guard missing.'}}
 foreach($needle in @('ColdPassed=','InitializedProfilePassed=','Original cold first invocation failed; no acceptance','-InitializedProfileDiagnostic','Distinct disposable Windows accounts not verified')){if(-not $workflow.Contains($needle)){throw 'Distinct account comparison workflow guard missing.'}}
 if($r -match 'Start-Process|Process\]::Start|Invoke-RestMethod|Device\.json|Register-ScheduledTask|Start-ScheduledTask|CafeManagedUpdateHost\.exe'){throw 'Profile readiness diagnostic must not launch native status or access Home.'}

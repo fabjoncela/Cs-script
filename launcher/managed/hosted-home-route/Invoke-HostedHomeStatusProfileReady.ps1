@@ -21,8 +21,12 @@ try{
     $hive=[Microsoft.Win32.Registry]::Users.OpenSubKey($ExpectedSid+'\Software',$false)
     if($null -eq $current -or $null -eq $hive -or -not [IO.File]::Exists((Join-Path $profile 'NTUSER.DAT'))){throw 'ProfileHive'}
     [Console]::Out.WriteLine('DisposableProfileReady');[Console]::Out.Flush()
-    # The supervisor closes the dedicated redirected input on completion.
-    # No arbitrary command or arguments can be accepted from the pipe.
+    # Exact diagnostic-only completion label, followed by EOF. Some
+    # redirected Framework writers emit a single UTF-8 BOM on first write.
+    # No arbitrary command or arguments are accepted from the pipe.
+    [Console]::InputEncoding=[Text.UTF8Encoding]::new($false)
+    $closing=[Console]::In.ReadLine()
+    if($closing -cne 'DisposableProfileDone' -and $closing -cne (([string][char]0xfeff)+'DisposableProfileDone')){throw 'UnexpectedProfileInput'}
     if($null -ne [Console]::In.ReadLine()){throw 'UnexpectedProfileInput'}
     exit 0
 }catch{

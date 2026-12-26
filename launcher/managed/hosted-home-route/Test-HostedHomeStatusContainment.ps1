@@ -147,7 +147,7 @@ try{
         Write-Host 'DIAGNOSTIC: initialized distinct profile first native exact status and descendants passed before diagnostic-only closure.'
         $closure='Ready'
         if($readiness.HasExited){$closure='PrematureExit'}else{
-            try{$readiness.StandardInput.Close()}catch{$closure='PipeCloseFailed'}
+            try{$readiness.StandardInput.WriteLine('DisposableProfileDone');$readiness.StandardInput.Close()}catch{$closure='PipeCloseFailed'}
             if($closure -ceq 'Ready'){
                 if(-not $readiness.WaitForExit(5000)){$closure='ExitTimeout'}elseif($readiness.ExitCode -ne 0){$closure='NonzeroExit'}
                 elseif(-not $profileError.Wait(1000)){$closure='StderrDeadline'}elseif($null -ne $profileError.Result){$closure='StderrUnexpected'}
@@ -163,7 +163,7 @@ try{
     if(@(Get-ScheduledTask|Where-Object {$_.TaskName -cin $protected}).Count){throw 'Unexpected Home task after containment fixture.'}
 }finally{
     if($worker){if(-not $worker.HasExited){$worker.Kill();$null=$worker.WaitForExit(3000)};$worker.Dispose()}
-    if($readiness){if(-not $readiness.HasExited){$readiness.StandardInput.Close();if(-not $readiness.WaitForExit(3000)){$readiness.Kill();$null=$readiness.WaitForExit(3000)}};$readiness.Dispose()}
+    if($readiness){if(-not $readiness.HasExited){try{$readiness.StandardInput.WriteLine('DisposableProfileDone');$readiness.StandardInput.Close()}catch{};if(-not $readiness.WaitForExit(3000)){$readiness.Kill();$null=$readiness.WaitForExit(3000)}};$readiness.Dispose()}
     if($user){Remove-LocalUser -SID $user.SID}
     if($secret){$secret.Dispose()}
     $owned=Get-Item -LiteralPath $folder -ErrorAction SilentlyContinue
