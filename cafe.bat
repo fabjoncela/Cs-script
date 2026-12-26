@@ -5171,54 +5171,14 @@ Complete-CafeTimingOperation -Id $script:ProfileDefinitionsTimingId -Outcome 'Su
 
 function ConvertTo-CafeGraphicsPreset {
     param([string]$ProfileName,$Preset)
-    if(-not $script:GamingProfiles.Contains($ProfileName) -or $null -eq $Preset -or $null -eq $Preset.Settings){
-        throw 'Graphics preset profile/settings are missing.'
+    $validator='Cafe.SharedFeatures.GraphicsPresetV1' -as [type]
+    if(-not (Get-Variable CafeGraphicsPresetAdapter -Scope Script -ErrorAction SilentlyContinue)){
+        $adapter,$source=(Expand-CafeFeatureSource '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').Split([char[]]@([char]0),2)
+        $script:CafeGraphicsPresetAdapter=[scriptblock]::Create($adapter)
+        if(-not $validator){try{Add-Type -ErrorAction Stop -TypeDefinition $source}catch{}}
+        $validator='Cafe.SharedFeatures.GraphicsPresetV1' -as [type]
     }
-    if($Preset.ProfileName -and $Preset.ProfileName -cne $ProfileName){throw 'Graphics preset profile name mismatch.'}
-    $rules=[ordered]@{
-        Width=@{Min=640;Max=7680};Height=@{Min=480;Max=4320};RefreshHz=@{Min=24;Max=600}
-        AspectRatioMode=@{Allowed=@(0,1,2)};Fullscreen=@{Allowed=@(0,1)};MSAASamples=@{Allowed=@(0,2,4,8,16)}
-        ShadowQuality=@{Allowed=@(0,1,2,3)};DynamicShadows=@{Allowed=@(0,1)};TextureDetail=@{Allowed=@(0,1,2,3)}
-        ShaderQuality=@{Allowed=@(0,1,2)};ParticleDetail=@{Allowed=@(0,1,2,3)};AmbientOcclusion=@{Allowed=@(0,1,2,3)}
-        HDRDetail=@{Allowed=@(-1,0,1,2,3)};NvidiaReflex=@{Allowed=@(0,1,2)};TextureFiltering=@{Allowed=@(0,1,2,3,4,5)}
-        FSRDetail=@{Allowed=@(0,1,2,3,4)};VSync=@{Allowed=@(0,1)};CMAA=@{Allowed=@(0,1)}
-    }
-    $settings=[ordered]@{}
-    $settingsSource=$Preset.Settings
-    foreach($field in $rules.Keys){
-        if($settingsSource -is [System.Collections.IDictionary]){
-            if(-not $settingsSource.Contains($field)){continue}
-            $rawValue=$settingsSource[$field]
-        }else{
-            $property=$settingsSource.PSObject.Properties[$field]
-            if(-not $property){continue}
-            $rawValue=$property.Value
-        }
-        if($null -eq $rawValue){continue}
-        $value=0
-        if(-not [int]::TryParse([string]$rawValue,[ref]$value)){throw ('Invalid graphics value: '+$field)}
-        $rule=$rules[$field]
-        if(($rule.ContainsKey('Allowed') -and $value -notin $rule.Allowed) -or
-           ($rule.ContainsKey('Min') -and $value -lt $rule.Min) -or
-           ($rule.ContainsKey('Max') -and $value -gt $rule.Max)){throw ('Out-of-range graphics value: '+$field)}
-        $settings[$field]=$value
-    }
-    if($settings.Contains('Width') -xor $settings.Contains('Height')){
-        throw 'Graphics preset must specify both Width and Height, or neither.'
-    }
-    if(-not $settings.Contains('Width')){
-        $settings['Width']=if($ProfileName -eq 'BrileMode'){1920}else{1280}
-        $settings['Height']=if($ProfileName -eq 'BrileMode'){1080}else{960}
-    }
-    foreach($field in @('AspectRatioMode','Fullscreen','MSAASamples','ShadowQuality','DynamicShadows','TextureDetail','ShaderQuality','ParticleDetail','AmbientOcclusion','HDRDetail','NvidiaReflex','TextureFiltering','FSRDetail','VSync','CMAA')){
-        if(-not $settings.Contains($field)){throw ('Graphics preset is missing '+$field+'.')}
-    }
-    $refreshPolicy=if($Preset.PSObject.Properties['RefreshPolicy'] -and $Preset.RefreshPolicy){[string]$Preset.RefreshPolicy}else{'Highest'}
-    if($refreshPolicy -notin @('Highest','Exact')){throw 'RefreshPolicy must be Highest or Exact.'}
-    if($refreshPolicy -eq 'Exact' -and -not $settings.Contains('RefreshHz')){throw 'Exact refresh policy requires RefreshHz.'}
-    $scaling=if($Preset.PSObject.Properties['ScalingMode'] -and $null -ne $Preset.ScalingMode){[int]$Preset.ScalingMode}else{[int]$script:GamingProfiles[$ProfileName].ScalingMode}
-    if($scaling -notin @(2,3,5)){throw 'ScalingMode must be 2, 3, or 5.'}
-    return [pscustomobject]@{SchemaVersion=1;ProfileName=$ProfileName;DisplayPolicy='ApplyPreset';RefreshPolicy=$refreshPolicy;ScalingMode=$scaling;Settings=$settings}
+    & $script:CafeGraphicsPresetAdapter $ProfileName $Preset $validator
 }
 function Get-CafeActiveSteamVideoFile {
     try{$active=Get-ItemProperty -LiteralPath 'HKCU:\Software\Valve\Steam\ActiveProcess' -ErrorAction Stop}
@@ -7191,30 +7151,19 @@ function Get-CafeMirrorGraphicsHistoryJson {
     }
     return $json
 }
+function Initialize-CafeGraphicsHistoryValidation {
+    if(Get-Variable CafeGraphicsHistoryAdapter -Scope Script -ErrorAction SilentlyContinue){return}
+    $list,$pinned,$source=(Expand-CafeFeatureSource 'H4sIAAAAAAACCp1XW1PbOBTus3+FppNp4gEHmLIPm9TdAi3QznIZAt2HDDMr7JNEu7blSjJtNpv/vkeyLNu5AF0eIJHO9TvnfEfkVNC0N5ZKsGx637kWfMISuKQp7LrDG5A5zyR8kTzbHat5DvedrzRhMVVc+J7HJs7AYPBZXhZJciX+mDEFo5xG0GsZ8P2Fmgn+nXTPBM1nLJJkxiQamhNhxQiTBNJczfvdpdepTsMTnj2CUKeCp4G2RILPWV6oq4e/IFKk5YQEn4Tg4ihSDL+MFM+bQTqT/bxMlwRRBqSZ/PYgK5WUyZSqaGZjfGQSXcnwQ6+27k59r/Oo8TrhRaZCjKQB36L+PBicU2m+/Y7ORuwf6NWW+0bZX0IiYbF6TIIpkAMS0Cwm63cY7S/7S41AkHFEqo7lqVqURkiCB7ogLDNqJl0sQ5ntJXwPLP7d0VwqSNFnkoDBXfbPIAPBor5OZ8yN3H3X6+TaOC9kOGaZwpa5oD8w6wK8CRe9Dsti+BHuD8sPGL1aS8ne7ez4C4/gTwdbLQ1rqXF5f28uV+A2Z0apEg+bFbimQsJVEoO4sdd122gvrqi7Lg3fmCwLs8H6vjurCmDTvhVz422bg7GAyb2z45OAi9qsqXgdwqLhb1nG45KvVRDKg+dLLgkVUNWboFNeKMIn+AlR0fU3+bkiOvtPo40HcKeiFtinXOAMnQjAuxgvV5CI3MVmiLXJcPwRf9+yFK4mEwmmnVhWttOab80Ba+JbylA7t4XQRpC8zN/+Lb/LmB4DmmhjPR9PRka91+Vdf6UE5djZKLYXQAusjFoFNYZa8d8tD07oBCrta3NJggZ5tZhM3xiJMq2pVXPFslM2VWTf8kc13Y4+FHnbrKS7P4rj3jiXUYHhp3a8Pyxu3FhVjTH8WNXeQjC8ACnpFMJe95hGfwN6dU3a3albflglGVoMlrYRvKUnQBUiI8i3Lp5bfiQEnfd8/1X+xFrT09e5cVO2cZ+VFZORYLkanNEUrVgbGpZMUZbJXmthlON5s3nWrOA6u64QayFYWHm1yBxTCXci2enuPR7s2eUj97o74zvBsHs/yYjmgABT236toFDLukQNF1xjp56BMt10rlR+PFcgSYB2iQ6EBMjL5dnhwa+Hb/cPkbnpPOE0bq1irX6S8CIuF2+pUS9B8117jAAHJi45vzLkyM7rmGUK0nXPE1vyohS9ZlkGsaNp52LXJVpvy/KGBPCtrlFjI644d3Wru1M3GxqgJGaTCQjAwci3FFVXchMN/iQFVhA1WbDBgC9iv59lvnWf/4v8Gsiukt7qJGzgvI7MaC5nXIVHUmKX1R02shdPs13pwOXi3niOb91VRYbkT4NWcDKZkg1gTKY43W6yGzM+4oWIwLVJtw79X+TG4ALSBxAkuOQKMKwcc5mbIOtyty9N4RxmFcU5o68KiYGR8qE19LwMbUn9wiYaof5ohns7PkXTBU6fV7ZJXjwkLCJSUYV/ooRKSSogzssafD0wkjXDt3UeOE/I2sMUp5hE5gnp1GoD+scGb2TI+xBfp2/e2G/vQnyPDp300tviWfvY8B4r60MeNVi7Rqj9EluPRcu4ZbQpShTou2mwhvWrp358YfCOtN/jqmx+f+cCIL/VpwPykhwNupsJrYzacprN4VsBWPz4GdAd34VhrfOCYCyya5zURHyb6za7mLneCHVbbiPqhmwQyufI5jV/7SPMGf6/2UzOvhD+A4R7/qnaDgAA').Split([char[]]@([char]0),3)
+    $script:CafePinnedHistoryAdapter=[scriptblock]::Create($pinned)
+    $script:CafeGraphicsHistoryAdapter=[scriptblock]::Create($list)
+    if(-not ('Cafe.SharedFeatures.GraphicsHistoryV1' -as [type])){
+        try{Add-Type -ErrorAction Stop -TypeDefinition $source}catch{}
+    }
+}
 function ConvertFrom-CafeBackendGraphicsHistory {
     param([Parameter(Mandatory=$true)][string]$ProfileName,[Parameter(Mandatory=$true)][string]$ResponseJson)
-    if([string]::IsNullOrWhiteSpace($ResponseJson)){throw 'Graphics history response is empty.'}
-    $response=ConvertFrom-Json -InputObject $ResponseJson -ErrorAction Stop
-    if([string]$response.profile -cne $ProfileName){throw 'Graphics history profile mismatch.'}
-    $revisions=@($response.revisions)
-    if($revisions.Count -lt 1 -or $revisions.Count -gt 50){throw 'Graphics history revision list is invalid.'}
-    $versions=New-Object 'System.Collections.Generic.List[object]'
-    $previous=[int]::MaxValue
-    for($index=0;$index -lt $revisions.Count;$index++){
-        $item=$revisions[$index]
-        $revision=0
-        if(-not [int]::TryParse([string]$item.revision,[ref]$revision) -or $revision -lt 1 -or $revision -ge $previous){
-            throw 'Graphics history revisions are invalid or out of order.'
-        }
-        $previous=$revision
-        $date=[DateTimeOffset]::MinValue
-        if(-not [DateTimeOffset]::TryParse([string]$item.createdUtc,[ref]$date)){throw 'Graphics history date is invalid.'}
-        $preset=ConvertTo-CafeGraphicsPreset -ProfileName $ProfileName -Preset $item.graphics
-        if($index -gt 0 -and $versions.Count -lt 3){
-            $versions.Add([pscustomobject]@{Revision=$revision;DateUtc=$date.ToUniversalTime().ToString('o');Message=('Backend revision '+$revision);Graphics=$preset})
-        }
-    }
-    return @($versions.ToArray())
+    Initialize-CafeGraphicsHistoryValidation
+    & $script:CafeGraphicsHistoryAdapter $ProfileName $ResponseJson ('Cafe.SharedFeatures.GraphicsHistoryV1' -as [type])
 }
 function ConvertFrom-CafeBackendProfileHistory {
     param([Parameter(Mandatory=$true)][string]$ProfileName,[Parameter(Mandatory=$true)][string]$ResponseJson)
@@ -7244,17 +7193,8 @@ function ConvertFrom-CafeBackendProfileHistory {
 }
 function Get-CafeBackendProfileHistoryRevision {
     param([Parameter(Mandatory=$true)][string]$ProfileName,[Parameter(Mandatory=$true)][int]$Revision)
-    if(-not $script:GamingProfiles.Contains($ProfileName) -or $Revision -lt 1){throw 'Profile history revision is invalid.'}
-    $uri=$script:BackendBaseUrl+'/v1/profiles/'+[Uri]::EscapeDataString($ProfileName)+'/history/'+$Revision
-    $response=Get-CafeHttpBytes -Uri $uri -MaxBytes 4194304
-    $payload=ConvertFrom-CafeCloudJson -Bytes $response.Bytes
-    if([int]$payload.revision -ne $Revision){throw 'Backend returned a different profile history revision.'}
-    $date=[DateTimeOffset]::MinValue
-    if(-not [DateTimeOffset]::TryParse([string]$payload.createdUtc,[ref]$date)){throw 'Profile history date is invalid.'}
-    $snapshot=Assert-CafeCloudSnapshot -ProfileName $ProfileName -Profile $payload.profile -Graphics $payload.graphics `
-        -Cfg ([string]$payload.cfg) -Revision $Revision -Source 'Backend'
-    $snapshot|Add-Member -NotePropertyName CreatedUtc -NotePropertyValue $date.ToUniversalTime().ToString('o')
-    return $snapshot
+    Initialize-CafeGraphicsHistoryValidation
+    & $script:CafePinnedHistoryAdapter $ProfileName $Revision ('Cafe.SharedFeatures.GraphicsHistoryV1' -as [type])
 }
 function Get-CafeGraphicsHistoryPreset {
     param([Parameter(Mandatory=$true)][string]$ProfileName,[Parameter(Mandatory=$true)]$Version)
@@ -7413,120 +7353,21 @@ function Set-CafeProfileHistoryUi {
     $status.ForeColor=[System.Drawing.Color]::FromArgb(255,190,105)
     $load.Text='Refresh history';$load.Enabled=$true
 }
+function Expand-CafeFeatureSource([string]$Encoded) {
+    $memory=[IO.MemoryStream]::new([Convert]::FromBase64String($Encoded))
+    $reader=[IO.StreamReader]::new([IO.Compression.GZipStream]::new($memory,[IO.Compression.CompressionMode]::Decompress))
+    try{return $reader.ReadToEnd()}finally{$reader.Dispose()}
+}
 function New-CafeGraphicsHistoryWorker {
     if(-not ('CafeGraphicsHistoryBackgroundWorker' -as [type])){
-        Add-Type -Language CSharp -TypeDefinition @'
-using System;
-using System.ComponentModel;
-using System.IO;
-using System.Net;
-using System.Text;
-
-public sealed class CafeGraphicsHistoryBackgroundWorker : BackgroundWorker {
-    public string WorkerName { get { return "GraphicsHistory"; } }
-    public string ResultText { get; private set; }
-    public string ErrorText { get; private set; }
-    public string RequestUri { get; private set; }
-    public int HttpStatusCode { get; private set; }
-    public object RequestContext { get; set; }
-    public string RateLimitRemaining { get; private set; }
-    public string RateLimitLimit { get; private set; }
-    public int WorkerThreadId { get; private set; }
-    private readonly Func<string, string, string, long> timingStart;
-    private readonly Action<long, string, int> timingComplete;
-    private void CaptureRateLimit(HttpWebResponse response) {
-        RateLimitRemaining = response.Headers["X-RateLimit-Remaining"];
-        RateLimitLimit = response.Headers["X-RateLimit-Limit"];
-    }
-    public CafeGraphicsHistoryBackgroundWorker(Func<string, string, string, long> timingStart, Action<long, string, int> timingComplete) {
-        this.timingStart = timingStart;
-        this.timingComplete = timingComplete;
-        DoWork += delegate(object sender, DoWorkEventArgs e) {
-            WorkerThreadId = System.Threading.Thread.CurrentThread.ManagedThreadId;
-            RequestUri = e.Argument as string;
-            if (String.IsNullOrWhiteSpace(RequestUri)) throw new ArgumentException("Graphics history request URL is missing.");
-            long timingId = timingStart("HTTP", "GitHub graphics history", RequestUri);
-            int httpStatus = 0;
-            try {
-                var request = (HttpWebRequest)WebRequest.Create(RequestUri);
-                request.Method = "GET";
-                request.UserAgent = "CafeLauncher-Graphics-History";
-                request.Accept = "application/vnd.github+json";
-                request.Timeout = 12000;
-                request.ReadWriteTimeout = 12000;
-                request.Headers[HttpRequestHeader.CacheControl] = "no-cache";
-                using (var response = (HttpWebResponse)request.GetResponse())
-                using (var reader = new StreamReader(response.GetResponseStream(), Encoding.UTF8)) {
-                    httpStatus = (int)response.StatusCode;
-                    HttpStatusCode = httpStatus;
-                    CaptureRateLimit(response);
-                    ResultText = reader.ReadToEnd();
-                }
-                timingComplete(timingId, "Success", httpStatus);
-            } catch (Exception error) {
-                var webError = error as WebException;
-                var response = webError == null ? null : webError.Response as HttpWebResponse;
-                if (response != null) {
-                    using (response) { httpStatus = (int)response.StatusCode; HttpStatusCode = httpStatus; CaptureRateLimit(response); }
-                }
-                timingComplete(timingId, "Failed", httpStatus);
-                ErrorText = error.Message;
-            }
-        };
-    }
-}
-'@
+        Add-Type -Language CSharp -TypeDefinition (Expand-CafeFeatureSource 'H4sIAAAAAAACCpVW3W/bNhB/z19x05OE2lq2p6GuO2SeEwdI0sF2kAJDH2j5KrGVSY2knAaF//cd9UFLsuw4fNDH8e7H4/3ujsw1FzEsXrTBzegib/yFE7nJpEBh7uUa087k7aeO4AFNR7LEHyS6yPJVyiPQyFJcQ5QyrWHCvuKNYlnCIz3j2kj18heLvsdK5mL9JNV3VPAeDkQ/L4BGDWiUXaycemAbhJ8Qo6GnQpMrAV5nBW8EO9j1QMxR56mx7pYQI8gU3zKD5DT99JlMlZLqTRZz/C9HbR4Vf92ECwMzY7KFYSbXEwr/6zZy9Q0jUy8zkcI0vDvuFYHd8Q03c9wwLqzo7A3VpsXjvE2VZC0ThWx9uz5lU4msohTpC1znIvpQrjyA7juVIv4IhvwQMcVMUdr1glxFhkvxwarvjcmv2tZmfIoG2+ZbydeUsRklFbpN+5afJ1xR7lCRaLtI+RFUWWpHT3THTjGckVuo9L/e56FTHDpN78voEKcM9WsYxbO2b3FwRt35b4v04OygNgNjEq7DBgpt6YC9jl4N41TbZNnxt7RbgHdjoH6FMcXDr6pCo6AwDSqN6Zaa2pWKNbScsqOToGPXywoJrVp9hZNcKUKp/u6ZYDGua7tRC7NR+WPAkBbON2QKTFfhaqvzr+AvCnl4qx/yNP2knhJucJGxCP09WBBQeJR8BoHPUINOf0SYWT581/0gKYmmpClM4XF+B1zDhmvbrUMvaK9viaxCXESgQYzvzZbLf7wBtVZuZvkK4s4aNNVwsLMv2nLimhoBX7bnDbnYJsOOLVPO8THsq66QBPvPcEKhN634jA7AKqDwHk0i7d68m+nSO673qFFdxZYrUrW1c8eoOBJUwzq4Q3e2HAW5iiwlFoFlGRUhs/T8uhXrMOYmyVfvvmkpTtgv+QZlbgF++/3y8vK44pxy70lRppxtUXcPG9UqcKUonDDapj1ElEy/WN+FHEZW1uNoeej7JVNVN2xSVfXFetEbNLXMD4LTaNYXwrIZTiWBbDMvRL7rfw2wUsEPBjAVkSxq9XF5/UcQ9GSVHa1c9Ck7A4e6P3dHvaads3ncwOo3ODg93GnRr9+4kYyrMBT0LuVUrP0eo92BpN0k/bqgqXYXOWWk1lSre7c7kDugNI0S8F0/AbQ3nuBIhT7jqrgR2QZXvKm3EffOenSkrl227AGIbep58Gf5eu9mQnfSEnYntw7hbRN18L+UmMcSocq4xgF+Zm6czINTnPfQ9RYCrxmnq/Qp/uzYX1ErUqjtaU3HVIdq97erLwy7/wHv+XQ2FQwAAA==')
     }
     $timing=Get-CafeTimingDelegates
     return (New-Object CafeGraphicsHistoryBackgroundWorker($timing.Start,$timing.Complete))
 }
 function New-CafeProfileHistoryWorker {
     if(-not ('CafeProfileHistoryBackgroundWorker' -as [type])){
-        Add-Type -Language CSharp -TypeDefinition @'
-using System;
-using System.ComponentModel;
-using System.IO;
-using System.Net;
-using System.Text;
-public sealed class CafeProfileHistoryBackgroundWorker : BackgroundWorker {
-    public string ResultText { get; private set; }
-    public string ErrorText { get; private set; }
-    public string RequestUri { get; private set; }
-    public int HttpStatusCode { get; private set; }
-    public object RequestContext { get; set; }
-    private readonly Func<string, string, string, long> timingStart;
-    private readonly Action<long, string, int> timingComplete;
-    public CafeProfileHistoryBackgroundWorker(Func<string, string, string, long> start, Action<long, string, int> complete) {
-        timingStart=start; timingComplete=complete;
-        DoWork += delegate(object sender, DoWorkEventArgs e) {
-            RequestUri=e.Argument as string;
-            if(String.IsNullOrWhiteSpace(RequestUri)) throw new ArgumentException("Profile history URL is missing.");
-            long id=timingStart("HTTP","Backend profile history",RequestUri); int status=0;
-            try {
-                var request=(HttpWebRequest)WebRequest.Create(RequestUri); request.Method="GET";
-                request.UserAgent="CafeLauncher-ProfileHistory"; request.Accept="application/json";
-                request.Timeout=15000; request.ReadWriteTimeout=15000;
-                request.Headers[HttpRequestHeader.CacheControl]="no-cache";
-                using(var response=(HttpWebResponse)request.GetResponse())
-                using(var stream=response.GetResponseStream())
-                using(var memory=new MemoryStream()) {
-                    status=(int)response.StatusCode; HttpStatusCode=status; byte[] buffer=new byte[8192]; int read;
-                    while((read=stream.Read(buffer,0,buffer.Length))>0) {
-                        if(memory.Length+read>1048576) throw new InvalidDataException("Profile history exceeds the response size limit.");
-                        memory.Write(buffer,0,read);
-                    }
-                    ResultText=new UTF8Encoding(false,true).GetString(memory.ToArray());
-                }
-                timingComplete(id,"Success",status);
-            } catch(Exception error) {
-                var web=error as WebException; var response=web==null?null:web.Response as HttpWebResponse;
-                if(response!=null) using(response) { status=(int)response.StatusCode; HttpStatusCode=status; }
-                timingComplete(id,"Failed",status); ErrorText=error.Message;
-            }
-        };
-    }
-}
-'@
+        Add-Type -Language CSharp -TypeDefinition (Expand-CafeFeatureSource 'H4sIAAAAAAACCp1W23LTMBB971cIP9mDMSnDpWBUJoSUdqYFpkmnD0wfFHvjCGwpSHJLYPLvrHyJL0lTQA9tvN49uzp7dpNcc5GQyUobyMKDvPUUjGS2lAKEuZAxpL2XZ597hk9gepYp/ETTMp+lPCIaWAoxiVKmNRmxOXxRcs5TOOXaSLV6z6LviZK5iK+l+g6KvCFbpt8HBE+NZ5RNdQk6T43NRH6TBEsgS8VvmQFMiA/rHSFjpaT6p4hL+JGDNleKPxzChSGnxiwnhplcj5C5h2Pk7BtEpk4zksK0qmu7VwgKWCxFuiInuYjelkX6pP8/lSI5JoZn+ITVKOzFTpBhZLgUb617E4zXqGOtDFIwELZLfriD7l8Up21Z/p4Koiq3VzXfntaNaAEQ9gqlUadiez5IWxR5TAkqGRK8v1uRrkHEoPzKY3yLch+qRJNOSnsaEVAI0CXP0JUwXRUcdpz53J0U5uBMf8rT9LO6XnADkyWLwG2QPI+YhZJ3RMAdqTHHPyNYWkJcp2KYLEqKydXlOeGaZFzbOQscr5vVEkh4TFsMuc7pdPrF8R3bHrwqtr8D6fitasJCvbpQLh10sQ2m7xJizy1TKKQCgLpW9tcwqwC95mMwQrGZzsXDOiy4ALOQMXU+jqdOuJWg9rrSoIYJskMdK71zhuJagHrS1aDTwA4jyyJ12HKJemWWz6fftBR7ckx5BjI39PDFYDBokC5xUK4Vdq/7/l6YU/QHpb9aOqobl6ZgxLBmO95KpjfUEfJJZC07Sir2qFuyq3EJa2jRWxq8Ot9HMLXN9bw9UChUYBmtEduBk+LV/vAMMqSYWqleFB83QTuEYU8lJBdF5W2SNnsx7O1JWvqHZLYy8PWGzPL5HFSRr7AcHb5+dlNK1O6ucGfOuwWqwXWtAy3vW/TPLcH8gV9+CM5BJGbheceD+6qvxri8deX/2OIeHw6eH7149bI9u2filqU8/sAM2zO+gK8g1hgHm74SzX8BSXFizdY8t09VRyHE5ja2nnuC1jutzfdlQezV9ORoLCIZ2ybPWarBNyoHz2qjXGA1AVM5VIqtsNvb6bZTdReyy2PfmeQ4kVo7ftnmHsya4IxGC3fDHgH7Ne3ds3PuYEYLB7uAcSg2YSHpDI31owIX8Dv75w0+BrXkbWRvpLZvhgKosR4VOF41ELUVC/xvnf8VbScMFRQ3rDU/X0oCcH9qzZJe7Q30unyxPlj/AXxVLUTqCQAA')
     }
     $timing=Get-CafeTimingDelegates
     return (New-Object CafeProfileHistoryBackgroundWorker($timing.Start,$timing.Complete))
@@ -10418,6 +10259,27 @@ function ConvertTo-CafeCS2Sensitivity {
 }
 function Get-CafeCS2CfgSensitivity {
     param([Parameter(Mandatory=$true)][string]$Content)
+    $parser = 'Cafe.SharedFeatures.CfgSensitivityV1' -as [type]
+    if (-not $parser -and -not (Get-Variable -Name CafeCfgSensitivityCompilerUnavailable -Scope Script -ValueOnly -ErrorAction SilentlyContinue)) {
+        try {
+            Add-Type -Language CSharp -ErrorAction Stop -TypeDefinition (Expand-CafeFeatureSource 'H4sIAAAAAAACCq1WW0/bMBR+768w2R4SyEJhexmllKkDhDS6iSJeWpBMeiiWHCeznY5y+e87sZ22SbOtk/BDVZ/rdz6fYydXTEzJcK40JJ1WvrKLznh6Rzl7opqloqa7gkcdXcI051SePGYSlEIj1Wm1BE1AZTQG0qf3EA0fqITJKVCdo1HruUVwZfkdZzEBkSekfz8dglBMsxnT8xMpU2lsrGWxBqkA0iXtcCG5YKoA00+ThIoJ6vZWdDnXLOPglAq1+0vtuZhhSZOl58c13TXleZHvk1G8tlYRK6AcJiTmVKka8ktQmLkG3bk11Ejs7zOZgu6QTLIZ1YDxcfNad1daFtQPUpkU5wEO4ka+TGjiqu2nOW6avRZuaA9SUN5Ynd9UCBS/oUkUryQKS9iiBrtLRM55sMi4ZKtYNmbXRu1UVIP1QFVJ1bxSdbeCbWn42nTIGjs+bjzk6736ATsaY2x+TXAg4PF7VsyLKvOX225FG51PETz0qQLyUtX0kWiclaIbJaMF2LVsDqEEOkkFn1v/MuE3ZsZFwC8r9yusHHu3IzLWN9tqWdX4bnQ7lmNxs+2Fddg1cGa6OGYI/hfW4sw2x2UEO37vwPP83uHPPNUwORrdep4BuxN43gvKM06ZQDEaO3lgI6Hj7m5ZWdB774VN/eEq27yerxAz7Lr1eo698ZdR+8NnA3kc2b9Bb/zkVYJXmqxpysgPKhX4bnywszQI/ad5uaA6fiibG+GsNEFkdL4LQHo9N5HRSZLpeVCdFnZP/C0XJhrmcYw3elCxKJYEbE1hat70foiql3VI2qtslKnLzAN8Vyzs4I1R1J6FcJ0pUCVXQWSuiTpQy/XMHfxqXy+otlUYWRPBxvdtC6u+aCHZq6M+k2meETs9CNtCMEI18qzYu6lida2n8TDQw7dGJWzSc8FsmeSgFtLMo3fjSIiuJEv8GheTFIcA8B1I7kA20LQ6YtG5suQWaALy8rLG2pYNh5nmdnIKy5AMTPShnnNQ0SlPKcoWd+t9Gi0uWCcMSZprh6kxj1WRQ/wUQXW5PSL77Tc9SVN1wzn+K+QahqYcxbcUxg4d+ugqHZqz9r129A6X93eOgmD96Xz9DRs1GvxDCgAA')
+        } catch {
+            $script:CafeCfgSensitivityCompilerUnavailable = $true
+        }
+        $parser = 'Cafe.SharedFeatures.CfgSensitivityV1' -as [type]
+    }
+    if ($parser) {
+        $parsed = $parser::Parse($Content)
+        switch ([string]$parsed.Error) {
+            'None' { return $parsed.NormalizedValue }
+            { $_ -in 'MissingCommand','MultipleCommands' } {
+                throw ('CFG must contain exactly one active sensitivity command; found '+$parsed.CommandCount+'.')
+            }
+            'InvalidCommand' { throw 'CFG sensitivity command has an invalid format.' }
+            'InvalidValue' { throw 'CS2 sensitivity must be a number greater than 0 and at most 20.' }
+            default { throw 'Unknown CFG sensitivity result.' }
+        }
+    }
     $commands=[regex]::Matches($Content,'(?im)^[ \t]*sensitivity\b[^\r\n]*')
     if($commands.Count -ne 1){throw ('CFG must contain exactly one active sensitivity command; found '+$commands.Count+'.')}
     $valueMatch=[regex]::Match([string]$commands[0].Value,'(?i)^[ \t]*sensitivity[ \t]+(?:"(?<quoted>[^"\r\n]+)"|(?<plain>[^ \t\r\n]+))[ \t]*(?://[^\r\n]*)?$')
@@ -15571,7 +15433,7 @@ function Start-CafeInitialProfileRefresh {
     $script:StartupProfileToken=Get-CafeStartupProfileToken
     $script:StartupProfileInvalid=$false
     try{
-        $definitions=$(foreach($name in @('Get-CafeHttpBytes','ConvertFrom-CafeCloudJson','Assert-CafeCloudSnapshot','ConvertTo-CafeGraphicsPreset','Get-CafeCS2CfgSensitivity','ConvertTo-CafeCS2Sensitivity','Get-CafeBackendSnapshotData','Get-CafeMirrorSnapshotData')){
+        $definitions=$(foreach($name in @('Get-CafeHttpBytes','ConvertFrom-CafeCloudJson','Assert-CafeCloudSnapshot','ConvertTo-CafeGraphicsPreset','Expand-CafeFeatureSource','Get-CafeCS2CfgSensitivity','ConvertTo-CafeCS2Sensitivity','Get-CafeBackendSnapshotData','Get-CafeMirrorSnapshotData')){
             'function '+$name+' {'+(Get-Command $name -CommandType Function).Definition+'}'
         }) -join [Environment]::NewLine
         $script:StartupProfileJob=Start-Job -ScriptBlock {

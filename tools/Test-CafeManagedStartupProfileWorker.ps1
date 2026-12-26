@@ -37,6 +37,8 @@ try{
         }}
         & powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File (Join-Path $PSScriptRoot 'Test-CafeStartupProfileRefresh.ps1') -ManagedPayloadPath $payload
         if($LASTEXITCODE){throw 'Generated managed startup fixture failed.'}
+        & powershell.exe -NoProfile -NonInteractive -STA -ExecutionPolicy Bypass -File (Join-Path $PSScriptRoot 'Test-GraphicsHistory.ps1') -ManagedPayloadPath $payload
+        if($LASTEXITCODE){throw 'Generated managed graphics history fixture failed.'}
         $lazyTools=Select-String -LiteralPath $payload -SimpleMatch '# CAFE_ATTESTED_CORE_LAZY_TOOLS_V1' -Quiet
         if($lazyTools -ne ($family -ceq 'core')){throw 'Core Tools lazy construction leaked into Home or is missing.'}
         if($lazyTools){

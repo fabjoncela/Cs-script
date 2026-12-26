@@ -11,6 +11,9 @@ $code=[string]::Join([Environment]::NewLine,[string[]]$lines[($marker+1)..($line
 $tokens=$null;$errors=$null
 $ast=[Management.Automation.Language.Parser]::ParseInput($code,[ref]$tokens,[ref]$errors)
 if(@($errors).Count){throw 'Launcher syntax invalid.'}
+$packed=@($ast.FindAll({param($n)$n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -ceq 'Expand-CafeFeatureSource'},$true))
+if($packed.Count -gt 1){throw 'Duplicate packed feature decoder.'}
+if($packed.Count -eq 1){. ([scriptblock]::Create($packed[0].Extent.Text))}
 foreach($name in @('ConvertTo-CafeGraphicsPreset','ConvertTo-CafeCS2Sensitivity','Get-CafeCS2CfgSensitivity')){
     $nodes=@($ast.FindAll({param($n)$n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -ceq $name},$true))
     if($nodes.Count -ne 1){throw ('Missing or duplicate pure observer function: '+$name)}

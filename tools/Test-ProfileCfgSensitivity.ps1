@@ -9,10 +9,30 @@ $source=[string]::Join([Environment]::NewLine,[string[]]$lines[($marker+1)..($li
 $tokens=$null;$errors=$null
 $ast=[Management.Automation.Language.Parser]::ParseInput($source,[ref]$tokens,[ref]$errors)
 if(@($errors).Count){throw ('Launcher syntax failed: '+$errors[0].Message)}
-foreach($name in @('ConvertTo-CafeCS2Sensitivity','Get-CafeCS2CfgSensitivity')){
+foreach($name in @('Expand-CafeFeatureSource','ConvertTo-CafeCS2Sensitivity','Get-CafeCS2CfgSensitivity')){
     $functions=@($ast.FindAll({param($node) $node -is [Management.Automation.Language.FunctionDefinitionAst]},$true)|Where-Object {$_.Name -eq $name})
     if($functions.Count -ne 1){throw ('Missing or duplicate CFG sensitivity function: '+$name)}
     Invoke-Expression $functions[0].Extent.Text
+}
+foreach($feature in @(
+    @{Function='ConvertTo-CafeGraphicsPreset'; Sources=@('Invoke-GraphicsPresetValidation.ps1','GraphicsPresetV1.cs')}
+    @{Function='Initialize-CafeGraphicsHistoryValidation'; Sources=@('Invoke-GraphicsHistoryValidation.ps1','Get-PinnedProfileRevision.ps1','GraphicsHistoryV1.cs')}
+    @{Function='Get-CafeCS2CfgSensitivity'; Sources=@('CfgSensitivityV1.cs')}
+    @{Function='New-CafeGraphicsHistoryWorker'; Sources=@('GraphicsHistoryBackgroundWorker.cs')}
+    @{Function='New-CafeProfileHistoryWorker'; Sources=@('ProfileHistoryBackgroundWorker.cs')}
+)){
+    $factory=$ast.Find({param($node) $node -is [Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -eq $feature.Function},$true)
+    if(-not $factory){throw ('Missing embedded source factory: '+$feature.Function)}
+    $embedded=[regex]::Matches($factory.Extent.Text,"Expand-CafeFeatureSource '([A-Za-z0-9+/=]+)'")
+    if($embedded.Count -ne 1){throw ('Expected one embedded source payload: '+$feature.Function)}
+    $canonical=$(foreach($filename in $feature.Sources){
+        $file=[IO.File]::ReadAllText((Join-Path (Join-Path $root 'shared-features') $filename))
+        ($file -replace '\r\n',"`n").TrimEnd()
+    }) -join [char]0
+    $decoded=Expand-CafeFeatureSource $embedded[0].Groups[1].Value
+    if($decoded -cne $canonical){
+        throw ('Refresh the embedded sources with shared-features/pack_sources.py: '+$feature.Function)
+    }
 }
 function Assert-True {param([bool]$Value,[string]$Message);if(-not $Value){throw $Message}}
 
@@ -23,6 +43,7 @@ foreach($cfgFile in $cfgFiles){
     $sensitivity=Get-CafeCS2CfgSensitivity -Content $content
     Assert-True (-not [string]::IsNullOrWhiteSpace($sensitivity)) ($cfgFile.Name+' has no valid sensitivity.')
 }
+if(-not ('Cafe.SharedFeatures.CfgSensitivityV1' -as [type])){throw 'The embedded C# parser did not load in this test host.'}
 foreach($invalid in @('', ('bind "r" "+reload"'+"`n"), ('sensitivity "1"'+"`n"+'sensitivity "2"'+"`n"), ('sensitivity "0"'+"`n"), ('sensitivity "20.1"'+"`n"), ('sensitivity'+"`n"), ('sensitivity nope'+"`n"))){
     $failed=$false
     try{[void](Get-CafeCS2CfgSensitivity -Content $invalid)}catch{$failed=$true}

@@ -17,6 +17,9 @@ Add-Type -Language CSharp -TypeDefinition $traceMatch.Groups[1].Value
 $timingHelper=$ast.Find({param($n)$n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq 'Get-CafeTimingDelegates'},$true)
 if(-not $timingHelper){throw 'Timing delegate factory was not found.'}
 . ([scriptblock]::Create($timingHelper.Extent.Text))
+$expandSource=$ast.Find({param($n)$n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq 'Expand-CafeFeatureSource'},$true)
+if(-not $expandSource){throw 'Embedded C# source reader was not found.'}
+. ([scriptblock]::Create($expandSource.Extent.Text))
 $workerFunction=$ast.Find({param($n)$n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq 'New-CafeGraphicsHistoryWorker'},$true)
 if(-not $workerFunction){throw 'Compiled graphics history worker factory not found.'}
 Invoke-Expression $workerFunction.Extent.Text
