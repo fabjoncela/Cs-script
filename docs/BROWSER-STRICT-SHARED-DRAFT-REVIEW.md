@@ -24,7 +24,7 @@ The shared vector generator runs the exact pinned backend/reference fixture
 suite, records raw JSON transport and reference expected outcomes, then adds
 accepted canonical golden values as exact no-op bases. The Node-only driver
 compares exact results, typed refusal reasons, revision and hash identity,
-and exercises duplicate/prototype/trailing-newline checks. The shared vectors also cover Python Unicode case-insensitive sensitivity spellings (long-s and dotted/dotless I), Python LF-only replacement boundaries, and exact backend URL quote-safe ASCII alphabets; browser normalization cannot silently admit those noncanonical bases. All 85 shared
+and exercises duplicate/prototype/trailing-newline checks. The shared vectors also cover Python Unicode case-insensitive sensitivity spellings (long-s and dotted/dotless I), Python LF-only replacement boundaries, and exact backend URL quote-safe ASCII alphabets; browser normalization cannot silently admit those noncanonical bases. Ordinal identity and field-name vectors also reject embedded NUL and soft hyphen rather than treating them as equivalent. All 90 shared
 typed/transport/canonical-base cases pass locally. This is bounded test parity,
 not a full backend reimplementation: browser URL interpretation may reject
 exotic legacy Python-canonical URLs rather than silently remap them; future
