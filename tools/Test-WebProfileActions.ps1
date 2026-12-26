@@ -747,8 +747,9 @@ function Start-FaceitAntiCheatForSelectedProfile {
     param($ProfileName,[switch]$FromLogfc,[switch]$WebAction,[ref]$LogfcDetail,[ref]$LogfcAntiCheatExit)
     if(-not $FromLogfc -or -not $WebAction){throw 'Expected web logFc mode'}
     $script:LogfcCalls.Add("AntiCheat:$ProfileName")
-    $LogfcAntiCheatExit.Value=[int]$script:LogfcAntiCheatExit
-    return ($script:LogfcAntiCheatExit -eq 22)
+    if($script:LogfcAntiCheatExit -ceq 'throw'){throw 'Fixture AC exception'}
+    if($script:LogfcAntiCheatExit -cne 'omit'){$LogfcAntiCheatExit.Value=$script:LogfcAntiCheatExit}
+    return ($script:LogfcAntiCheatExit -is [int] -and $script:LogfcAntiCheatExit -eq 22)
 }
 foreach($fixture in @(
     @{Checks=@(0); State='COMPLETED'; Calls='Chrome,Check:4500,AntiCheat:BrileMode'},
@@ -756,6 +757,12 @@ foreach($fixture in @(
     @{Checks=@(0); State='FAILED'; AcExit=21; Calls='Chrome,Check:4500,AntiCheat:BrileMode'},
     @{Checks=@(0); State='FAILED'; AcExit=-1; Calls='Chrome,Check:4500,AntiCheat:BrileMode'},
     @{Checks=@(0); State='FAILED'; AcExit=-2; Calls='Chrome,Check:4500,AntiCheat:BrileMode'},
+    @{Checks=@(0); State='FAILED'; AcExit=0; Calls='Chrome,Check:4500,AntiCheat:BrileMode'},
+    @{Checks=@(0); State='FAILED'; AcExit=99; Calls='Chrome,Check:4500,AntiCheat:BrileMode'},
+    @{Checks=@(0); State='FAILED'; AcExit='22'; Calls='Chrome,Check:4500,AntiCheat:BrileMode'},
+    @{Checks=@(0); State='FAILED'; AcExit=$null; Calls='Chrome,Check:4500,AntiCheat:BrileMode'},
+    @{Checks=@(0); State='FAILED'; AcExit='omit'; Calls='Chrome,Check:4500,AntiCheat:BrileMode'},
+    @{Checks=@(0); State='FAILED'; AcExit='throw'; Calls='Chrome,Check:4500,AntiCheat:BrileMode'},
     @{Checks=@(-1); State='FAILED'; Calls='Chrome,Check:4500'},
     @{Checks=@(-2); State='FAILED'; Calls='Chrome,Check:4500'},
     @{Checks=@(20,0); State='COMPLETED'; Calls='Chrome,Check:4500,Credentials:BrileMode,Submit,Check:90000,AntiCheat:BrileMode'},
@@ -765,10 +772,10 @@ foreach($fixture in @(
     $script:LogfcBrowserResults=$fixture.Checks
     $script:LogfcCalls.Clear()
     $proof=$null
-    $script:DoAllSteamUserId=123456;$script:DoAllCs2=$false;$script:LogfcAntiCheatExit=if($fixture.ContainsKey('AcExit')){[int]$fixture.AcExit}else{22};$reason=''
+    $script:DoAllSteamUserId=123456;$script:DoAllCs2=$false;$script:LogfcAntiCheatExit=if($fixture.ContainsKey('AcExit')){$fixture.AcExit}else{22};$reason=''
     $outcome=Start-FaceitLogfc -ProfileName 'BrileMode' -WebAction -DoAllReason ([ref]$reason) -DoAllWebsiteProof ([ref]$proof) -DoAllSteamUserId 123456
     if($fixture.ContainsKey('AcExit') -and $fixture.AcExit -eq 21 -and $reason -cne 'faceit_wrong_account'){throw 'Actual logFc lost explicit AC wrong-account.'}
-    if($fixture.Checks[-1] -eq 0 -and $script:LogfcAntiCheatExit -in @(-1,-2) -and $outcome.result.data.executionOutcomeKnown){throw 'Unknown AC outcome reported as known.'}
+    if($fixture.Checks[-1] -eq 0 -and ($script:LogfcAntiCheatExit -isnot [int] -or $script:LogfcAntiCheatExit -notin @(16,17,20,21,22,23,24)) -and $outcome.result.data.executionOutcomeKnown){throw 'Unknown AC outcome reported as known.'}
     if(($fixture.Checks[-1] -eq 0) -ne [bool](Test-CafeDoAllWebsiteProof @{Profile='BrileMode';Expected='FixtureBrile';Steam=123456L} $proof)){throw 'Producer issued wrong same-run website proof.'}
     if($outcome.state -cne $fixture.State -or ($script:LogfcCalls -join ',') -cne $fixture.Calls){
         throw ('Unexpected web logFc result: '+$outcome.state+' '+($script:LogfcCalls -join ','))

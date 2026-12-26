@@ -33,6 +33,10 @@ $script:FaceitButtonDiagnostics.Clear()
 $null=Write-FaceitButtonDiagnostic -Output $valid -Helper $helper -Purpose anticheat -ExitCode $null
 $null=Write-FaceitButtonDiagnostic -Output $valid -Helper $helper -Purpose anticheat -ExitCode (-1)
 Assert-True ($script:FaceitButtonDiagnostics[0].status -ceq 'FAILED' -and $script:FaceitButtonDiagnostics[0].detail -match 'exit=-2 ' -and $script:FaceitButtonDiagnostics[1].status -ceq 'FAILED' -and $script:FaceitButtonDiagnostics[1].detail -match 'exit=-1 ') 'Null/timeouts must never report exit zero.'
+$script:FaceitButtonDiagnostics.Clear()
+$null=Write-FaceitButtonDiagnostic -Output $valid -Helper $helper -Purpose anticheat -ContinueAccount -ExitCode 0
+$null=Write-FaceitButtonDiagnostic -Output $valid -Helper $helper -Purpose anticheat -ContinueAccount -ExitCode 22
+Assert-True ($script:FaceitButtonDiagnostics[0].status -ceq 'FAILED' -and $script:FaceitButtonDiagnostics[1].status -ceq 'SUCCESS') 'Continue AC must distinguish zero from exact readiness.'
 # Exact production launcher on harmless native children; no browser, game, or AC.
 $runtimeExe=Join-Path $PSHOME 'powershell.exe'
 $fixtureOut=[IO.Path]::GetTempFileName()
@@ -51,13 +55,36 @@ try{
     Assert-True ($result.Status -ceq 'Unavailable' -and $result.ExitCode -eq -2) 'Unavailable executable must not become success.'
     & {
         function Start-Process {
-            $fake=[pscustomobject]@{Handle=123;ExitCode=$null}
+            $fake=[pscustomobject]@{Handle=[IntPtr]123;ExitCode=$null}
             $fake|Add-Member ScriptMethod WaitForExit {param($ms) $true}
             $fake|Add-Member ScriptMethod Dispose {}
             return $fake
         }
         $result=Invoke-CafeFaceitHelperExit -Runtime 'inert' -Arguments 'inert' -TimeoutMs 100
         Assert-True ($result.Status -ceq 'Unavailable' -and $result.ExitCode -eq -2) 'Null exit must remain unavailable.'
+    }
+    & {
+        $script:CleanupCalls=0
+        function Start-Process {
+            $fake=[pscustomobject]@{Handle=[IntPtr]123;ExitCode=22;HasExited=$false}
+            $fake|Add-Member ScriptMethod WaitForExit {param($ms) if($ms -eq 100){throw 'Fixture wait failure'}; return $true}
+            $fake|Add-Member ScriptMethod Kill {$script:CleanupCalls++}
+            $fake|Add-Member ScriptMethod Dispose {}
+            return $fake
+        }
+        $result=Invoke-CafeFaceitHelperExit -Runtime 'inert' -Arguments 'inert' -TimeoutMs 100
+        Assert-True ($result.Status -ceq 'Unavailable' -and $result.ExitCode -eq -2 -and $script:CleanupCalls -eq 1) 'Wait exception did not clean exact owned process and preserve unknown.'
+        $script:CleanupCalls=0
+        function Start-Process {
+            $fake=[pscustomobject]@{ExitCode=22;HasExited=$false}
+            $fake|Add-Member ScriptProperty Handle {throw 'Fixture handle failure'}
+            $fake|Add-Member ScriptMethod WaitForExit {param($ms) if($ms -eq 100){throw 'Wait must not complete'}; return $true}
+            $fake|Add-Member ScriptMethod Kill {$script:CleanupCalls++}
+            $fake|Add-Member ScriptMethod Dispose {}
+            return $fake
+        }
+        $result=Invoke-CafeFaceitHelperExit -Runtime 'inert' -Arguments 'inert' -TimeoutMs 100
+        Assert-True ($result.Status -ceq 'Unavailable' -and $result.ExitCode -eq -2 -and $script:CleanupCalls -eq 1) 'Handle exception did not clean exact owned process and preserve unknown.'
     }
     & {
         function Invoke-CafeFaceitHelperExit {return $script:ProbeResult}
