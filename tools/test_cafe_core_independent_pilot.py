@@ -1,7 +1,7 @@
 import json
 import unittest
 from unittest.mock import patch
-from cafe_core_independent_pilot import BASE_PINS, BASE_SOURCE, BASE_VERSION, COMPARISON_BASELINE, COMPARISON_VERSION, COMPARISON_SOURCE, POST370_VERSION, POST370_SOURCE, POST370_BASE_PINS, COMPILE_LAYOUT_VERSION, COMPILE_LAYOUT_SOURCE, decode_receipt, prepare_review
+from cafe_core_independent_pilot import BASE_PINS, BASE_SOURCE, BASE_VERSION, COMPARISON_BASELINE, COMPARISON_VERSION, COMPARISON_SOURCE, POST370_VERSION, POST370_SOURCE, POST370_BASE_PINS, COMPILE_LAYOUT_VERSION, COMPILE_LAYOUT_SOURCE, LAZY_TOOLS_VERSION, LAZY_TOOLS_SOURCE, decode_receipt, prepare_review
 
 SOURCE="2073358624a6a95c0b1f8de0da93d0ad3519f7ec"
 VERSION="2026.12.25.1"
@@ -102,6 +102,26 @@ class ReviewTests(unittest.TestCase):
             with self.assertRaises(ValueError): prepare_review(f,version,source,RUN,candidate,True)
             f=fresh();f.release_list=[{"tag_name":candidate["tag"],"draft":True}]
             with self.assertRaises(ValueError): prepare_review(f,version,source,RUN,candidate,True)
+    def test_lazy_tools_exact_ab_build_only(self):
+        version,source=LAZY_TOOLS_VERSION,LAZY_TOOLS_SOURCE
+        candidate={**R,"tag":"cafe-github-core-v"+version,"source":source}
+        info={**INFO,"prior_version":COMPARISON_VERSION,"prior_source":COMPARISON_SOURCE}
+        def fresh():
+            f=Fake(post370=True)
+            f.extra_jobs=[{"name":name,"conclusion":"skipped","run_attempt":1} for name in ("publish-home","continue-routine")]
+            return f
+        with patch("cafe_core_independent_pilot.prepare",return_value=info):
+            self.assertEqual(prepare_review(fresh(),version,source,RUN,candidate,True,False,False,True),info)
+            for flags in ((True,False,False,False),(False,False,False,True),(True,True,False,True),(True,False,True,True)):
+                with self.assertRaises(ValueError): prepare_review(fresh(),version,source,RUN,candidate,*flags)
+            with self.assertRaises(ValueError): prepare_review(fresh(),version,"0"*40,RUN,candidate,True,False,False,True)
+            for name in ("publish-home","continue-routine"):
+                f=fresh();next(j for j in f.extra_jobs if j["name"]==name)["conclusion"]="success"
+                with self.assertRaises(ValueError): prepare_review(f,version,source,RUN,candidate,True,False,False,True)
+            f=fresh();f.release_list=[{"tag_name":"cafe-github-core-setup-v"+version,"draft":True}]
+            with self.assertRaises(ValueError): prepare_review(f,version,source,RUN,candidate,True,False,False,True)
+            f=fresh();f.rows["releases/tags/cafe-github-core-v"+COMPARISON_VERSION]["immutable"]=False
+            with self.assertRaises(ValueError): prepare_review(f,version,source,RUN,candidate,True,False,False,True)
     def test_independent_baseline_and_candidate(self):
         with patch("cafe_core_independent_pilot.prepare",return_value=INFO):
             self.assertEqual(prepare_review(Fake(),VERSION,SOURCE,RUN,R),INFO)

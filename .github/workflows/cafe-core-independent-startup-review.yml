@@ -34,7 +34,7 @@ on:
         type: boolean
         default: false
       post370_comparison:
-        description: Exact immutable Core25.3 versus unpublished Core26.1 on one disposable host; diagnostic_stage must be true
+        description: Exact immutable Core25.3 versus unpublished Core26.1 or Core26.3 on one disposable host; diagnostic_stage must be true
         type: boolean
         default: false
       combined_functional:
@@ -217,6 +217,8 @@ jobs:
             $params.SetupDirectory=$params.NextSetupDirectory;$params.RuntimeDirectory=$params.NextRuntimeDirectory
             $params.Published=$false
           }
+          $lazyTools=$env:CORE_VERSION -ceq '2026.12.26.3' -and $env:CORE_SOURCE -ceq '8c127422582ccfcbebfbd13122978ac5445adf22'
+          if($lazyTools -and ($env:DIAGNOSTIC_STAGE_REVIEW -cne 'true' -or $env:POST370_COMPARISON_REVIEW -cne 'true' -or $env:MATCHED_STARTUP_REVIEW -ceq 'true' -or $env:COMPARISON_STAGE_REVIEW -ceq 'true' -or $env:COMBINED_FUNCTIONAL_REVIEW -ceq 'true' -or $env:CAFE_TEST_CASE -cne 'Setup')){throw 'Wrong exact lazy Tools comparison mode'}
           $compileLayout=$env:CORE_VERSION -ceq '2026.12.26.2' -and $env:CORE_SOURCE -ceq 'c097715a23a9bccab2628000fdd68d9982bd74cf'
           if($compileLayout -and ($env:DIAGNOSTIC_STAGE_REVIEW -cne 'true' -or $env:MATCHED_STARTUP_REVIEW -ceq 'true' -or $env:COMPARISON_STAGE_REVIEW -ceq 'true' -or $env:POST370_COMPARISON_REVIEW -ceq 'true' -or $env:COMBINED_FUNCTIONAL_REVIEW -ceq 'true' -or $env:CAFE_TEST_CASE -cne 'Setup')){throw 'Wrong exact compile/layout diagnostic mode'}
           $receipt=$env:CORE_REVIEW_RECEIPT|ConvertFrom-Json
@@ -249,12 +251,12 @@ jobs:
             }
             Write-Host 'POST370 BASELINE: 2026.12.25.3, exact public setup and three fresh starts'
             & ./review/launcher/managed/hosted-core-routine/Test-CafeHostedCoreSetup.ps1 -ApprovedSource './post370-baseline-source' -FirstSource $baseline.source -FirstVersion $baseline.version -SetupDirectory './setup-public' -RuntimeDirectory './runtime-public' -Scenario Setup -Published -IndependentStartupReview -DiagnosticStagesReview -RequireFreshBackend -Post370ComparisonReview
-            Write-Host 'POST370 CANDIDATE: 2026.12.26.1, unpublished exact setup and three fresh starts'
+            Write-Host ('POST370 CANDIDATE: '+$env:CORE_VERSION+', unpublished exact setup and three fresh starts')
           }
           & ./review/launcher/managed/hosted-core-routine/Test-CafeHostedCoreSetup.ps1 @params -IndependentStartupReview -MatchedStartupReview:($env:MATCHED_STARTUP_REVIEW -ceq 'true') -DiagnosticStagesReview:($env:DIAGNOSTIC_STAGE_REVIEW -ceq 'true') -RequireFreshBackend:($env:COMPARISON_STAGE_REVIEW -ceq 'true' -or $env:POST370_COMPARISON_REVIEW -ceq 'true' -or $compileLayout) -CombinedFunctionalReview:($env:COMBINED_FUNCTIONAL_REVIEW -ceq 'true') -Post370ComparisonReview:($env:POST370_COMPARISON_REVIEW -ceq 'true')
           function Hash([string]$File){(Get-FileHash -LiteralPath $File -Algorithm SHA256).Hash.ToLowerInvariant()}
           $receipt=[ordered]@{
-            kind=$(if($compileLayout){'IndependentCoreCompileLayoutReviewOnly'}elseif($env:POST370_COMPARISON_REVIEW -ceq 'true'){'IndependentPost370DiagnosticComparisonReviewOnly'}elseif($env:COMBINED_FUNCTIONAL_REVIEW -ceq 'true'){'IndependentCombinedCoreFunctionalReviewOnly'}elseif($env:COMPARISON_STAGE_REVIEW -ceq 'true'){'IndependentSameHostDiagnosticComparisonReviewOnly'}elseif($env:DIAGNOSTIC_STAGE_REVIEW -ceq 'true'){'IndependentDiagnosticStagesReviewOnly'}elseif($env:MATCHED_STARTUP_REVIEW -ceq 'true'){'IndependentMatchedStartupReviewOnly'}else{'IndependentStartupReviewOnly'});published=$false;runAttempt=[long]$receipt.runAttempt
+            kind=$(if($lazyTools){'IndependentCoreLazyToolsComparisonReviewOnly'}elseif($compileLayout){'IndependentCoreCompileLayoutReviewOnly'}elseif($env:POST370_COMPARISON_REVIEW -ceq 'true'){'IndependentPost370DiagnosticComparisonReviewOnly'}elseif($env:COMBINED_FUNCTIONAL_REVIEW -ceq 'true'){'IndependentCombinedCoreFunctionalReviewOnly'}elseif($env:COMPARISON_STAGE_REVIEW -ceq 'true'){'IndependentSameHostDiagnosticComparisonReviewOnly'}elseif($env:DIAGNOSTIC_STAGE_REVIEW -ceq 'true'){'IndependentDiagnosticStagesReviewOnly'}elseif($env:MATCHED_STARTUP_REVIEW -ceq 'true'){'IndependentMatchedStartupReviewOnly'}else{'IndependentStartupReviewOnly'});published=$false;runAttempt=[long]$receipt.runAttempt
             tag="cafe-github-core-v$env:CORE_VERSION";source=$env:CORE_SOURCE;runId=[long]$env:CORE_BUILD_RUN
             artifactId=[long]$env:ARTIFACT_ID;artifactSha256=$env:ARTIFACT_SHA
             manifestSha256=(Hash 'next-runtime-candidate/cafe-core-runtime.manifest.json')
@@ -276,10 +278,12 @@ jobs:
           }
           if($env:POST370_COMPARISON_REVIEW -ceq 'true'){
             $receipt['comparisonBaseline']=$baseline
-            $observed=@(foreach($v in '2026.12.25.3','2026.12.26.1'){
+            $candidateVersion=if($lazyTools){'2026.12.26.3'}else{'2026.12.26.1'}
+            $observed=@(foreach($v in '2026.12.25.3',$candidateVersion){
               $row=[IO.File]::ReadAllText((Join-Path $env:RUNNER_TEMP ('same-host-core-stages-'+$v+'.json')))|ConvertFrom-Json
               $expectedSource=if($v -ceq '2026.12.25.3'){$baseline.source}else{$receipt.source}
               if($row.version -cne $v -or $row.source -cne $expectedSource -or @($row.observations).Count -ne 9){throw 'Missing exact Post370 comparison observations'}
+              if($lazyTools -and $v -ceq $candidateVersion -and @($row.compileLayoutObservations).Count -ne 3){throw 'Missing exact lazy Tools V2 measurements'}
               $row
             })
             $receipt['comparisonObservations']=$observed

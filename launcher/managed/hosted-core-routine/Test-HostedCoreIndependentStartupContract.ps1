@@ -36,6 +36,14 @@ try{
     $bad=$compile.Clone();$bad.FirstSource='0'*40;Check 'Wrong exact diagnostic-stage Setup reviewer.' $bad
     $bad=$compile.Clone();$bad.Post370ComparisonReview=$true;Check 'Wrong exact Post370 comparison reviewer.' $bad
     $env:GITHUB_ACTOR='github-actions[bot]';Check 'Wrong exact compile/layout diagnostic Setup reviewer.' $compile;$env:GITHUB_ACTOR='fabjoncela'
+    $lazy=$post.Clone();$lazy.FirstVersion='2026.12.26.3';$lazy.FirstSource='8c127422582ccfcbebfbd13122978ac5445adf22'
+    foreach($key in 'Published','Post370ComparisonReview','RequireFreshBackend'){
+        $bad=$lazy.Clone();$bad[$key]=($key -ceq 'Published')
+        Check 'Wrong exact lazy Tools comparison reviewer.' $bad
+    }
+    $bad=$lazy.Clone();$bad.FirstSource='0'*40;Check 'Wrong exact Post370 comparison reviewer.' $bad
+    $bad=$lazy.Clone();$bad.Scenario='Rollback';Check 'Wrong exact lazy Tools comparison reviewer.' $bad
+    $env:GITHUB_ACTOR='github-actions[bot]';Check 'Wrong exact lazy Tools comparison reviewer.' $lazy;$env:GITHUB_ACTOR='fabjoncela'
     $env:GITHUB_WORKFLOW_REF='fabjoncela/Cs-script/.github/workflows/cafe-core-routine-pilot.yml@refs/heads/main';Check 'This test is restricted to the reviewed, disposable hosted Windows job.' $common
 }finally{foreach($k in $old.Keys){[Environment]::SetEnvironmentVariable($k,$old[$k],'Process')}}
  . (Join-Path $PSScriptRoot 'Invoke-HostedCoreMatchedStartupTrial.ps1')
