@@ -5,6 +5,7 @@ $script:CafeHomeDoAllOutcomesV1=$false # Public Web Runner has no private agent 
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
 $source = [IO.File]::ReadAllText((Join-Path $root 'cafe.bat'))
+if($source.IndexOf([char]12) -ge 0){throw 'Unexpected form-feed byte in launcher source.'}
 $marker = [regex]::Match($source, '(?m)^# POWERSHELL_GUI\r?\n')
 if(-not $marker.Success){throw 'Missing embedded PowerShell marker.'}
 $tokens=$null;$errors=$null
@@ -29,7 +30,7 @@ $stageOffsets=@($resultStages|ForEach-Object{$source.IndexOf("-Name '$_'",[Strin
 if(@($stageOffsets|Where-Object{$_ -lt 0}).Count -or $stageOffsets[0] -ge $stageOffsets[1] -or $stageOffsets[1] -ge $stageOffsets[2]){
     throw 'Web profile actions must report result construction, serialization, and result-file writing in order.'
 }
-foreach($name in @('Test-CafeWebPinnedActionTarget','New-CafeWebProfileActionEnvelope','Get-CafeWebPendingReason','Reset-CafeWebPendingEditsAfterRunnerUpdate','Complete-CafeWebRunnerProfileReset','Request-LogitechLiveDPI','Write-CafeWebProgress','Start-CafeWebProgressStage','Complete-CafeWebProgressStage','Get-CafeFaceitAcLoginStatus','Open-CafeFaceitAcClient','Wait-CafeFaceitAcLogin','Invoke-CafeWebApplyProfile','Invoke-CafeWebApplyGraphics','Get-CafeDoAllFaceitBlockerText','Get-CafeDoAllFaceitSession','Confirm-CafeDoAllFaceit','Write-CafeHomeDoAllOutcome','Get-FaceitCredentialCacheFile','Get-FaceitCredentialDeleteMarker','Test-CafeWebDoAllOptionalFaceitEnabled','Get-CafeWebDoAllCredentialPresence','Invoke-CafeWebDoAll')){
+foreach($name in @('Test-CafeWebPinnedActionTarget','New-CafeWebProfileActionEnvelope','Get-CafeWebPendingReason','Reset-CafeWebPendingEditsAfterRunnerUpdate','Complete-CafeWebRunnerProfileReset','Request-LogitechLiveDPI','Write-CafeWebProgress','Start-CafeWebProgressStage','Complete-CafeWebProgressStage','Get-CafeFaceitAcLoginStatus','Open-CafeFaceitAcClient','Wait-CafeFaceitAcLogin','Test-CafeNonblockingProfileSkip','Invoke-CafeWebApplyProfile','Invoke-CafeWebApplyGraphics','Get-CafeDoAllFaceitBlockerText','Get-CafeDoAllFaceitSession','Confirm-CafeDoAllFaceit','Write-CafeHomeDoAllOutcome','Get-FaceitCredentialCacheFile','Get-FaceitCredentialDeleteMarker','Test-CafeWebDoAllOptionalFaceitEnabled','Get-CafeWebDoAllCredentialPresence','Invoke-CafeWebDoAll')){
     $definition=@($ast.FindAll({param($node) $node -is [System.Management.Automation.Language.FunctionDefinitionAst]},$true)|Where-Object{$_.Name -eq $name})
     if($definition.Count -ne 1){throw ('Expected one definition for '+$name)}
     Invoke-Expression $definition[0].Extent.Text
@@ -58,7 +59,7 @@ function Reset-ProfileActionTest {
     $script:CapturedCS2Convars=@{};$script:CapturedCS2Binds=@{}
     $script:StepResults=New-Object 'System.Collections.Generic.List[object]'
     $script:RunOutcomes=New-Object 'System.Collections.Generic.List[object]'
-    $script:SnapshotCalls=0;$script:SnapshotRequestedRevisions=New-Object 'System.Collections.Generic.List[int]';$script:ApplyCalls=0;$script:SteamUser=76561198000000000L
+    $script:FixtureOptionalProfileSkips=$false;$script:FixtureCriticalOutcome='';$script:FixtureCriticalReason='';$script:SnapshotCalls=0;$script:SnapshotRequestedRevisions=New-Object 'System.Collections.Generic.List[int]';$script:ApplyCalls=0;$script:SteamUser=76561198000000000L
     $script:SteamAvailable=$true;$script:Cs2Available=$true;$script:ThrowSnapshot=$false
     $script:SteamPath=Join-Path $script:TargetRoot 'steam.exe';$script:CfgPath=Join-Path $script:TargetRoot 'game\csgo\cfg'
     $script:QueueClearCalls=0;$script:SaveSettingsCalls=0;$script:ResetMarkerCompleteCalls=0;$script:SnapshotImportCalls=0
@@ -100,6 +101,15 @@ function Invoke-GamingProfile {
     $script:ApplyCalls++
     $script:StepResults.Add([pscustomobject]@{Run=$ProfileName;Step='Windows mouse settings';Status='SUCCESS';Detail='Read-back verified.'})
     $script:RunOutcomes.Add([pscustomobject]@{Run=$ProfileName;Setting='Logitech live DPI';Status='APPLIED';Detail='Synchronous read-back verified.';Actual='800';Requested='800';Target='mouse'})
+    if($script:FixtureOptionalProfileSkips){
+        # Optional effects are deliberately beyond the former eight-row cap.
+        foreach($i in 1..12){$script:RunOutcomes.Add([pscustomobject]@{Run=$ProfileName;Setting="Fixture applied $i";Status='APPLIED';Detail='Fixture';Actual='ok';Requested='fixture';Target='fixture'})}
+        $script:RunOutcomes.Add([pscustomobject]@{Run=$ProfileName;Setting='PhysX processor';Status='SKIPPED';Reason='PhysXAutomationDisabled';Detail='Current setting unchanged';Actual='';Requested='Auto-select';Target='NVIDIA'})
+        $script:RunOutcomes.Add([pscustomobject]@{Run=$ProfileName;Setting='Scaling override checkbox';Status='SKIPPED';Reason='ScalingOverrideManualOnly';Detail='Manual';Actual='';Requested='Enabled';Target='NVIDIA'})
+    }
+    if($script:FixtureCriticalOutcome){
+        $script:RunOutcomes.Add([pscustomobject]@{Run=$ProfileName;Setting='Windows display mode';Status=$script:FixtureCriticalOutcome;Reason=$script:FixtureCriticalReason;Detail='Critical effect fixture';Actual='';Requested='fixture';Target='display'})
+    }
 }
 function Set-StepResult { param($Run,$Step,$Status,$Detail);$script:StepResults.Add([pscustomobject]@{Run=$Run;Step=$Step;Status=$Status;Detail=$Detail}) }
 function Set-RunOutcome { param($Run,$Setting,$Status,$Detail,$Actual,$Requested,$Target);$script:RunOutcomes.Add([pscustomobject]@{Run=$Run;Setting=$Setting;Status=$Status;Detail=$Detail;Actual=$Actual;Requested=$Requested;Target=$Target}) }
@@ -221,6 +231,27 @@ try{
     if(Test-Path -LiteralPath $progressTestDirectory){Remove-Item -LiteralPath $progressTestDirectory -Recurse -Force}
 }
 
+# Disabled PhysX and manual-only scaling remain visible but nonblocking;
+# every other skipped, failed, pending, fallback or unverified effect blocks.
+Reset-ProfileActionTest
+$script:FixtureOptionalProfileSkips=$true
+$result=Invoke-CafeWebApplyProfile -ProfileName FabMode -LocalDashboardRevision 19
+if($result.state -cne 'COMPLETED' -or $result.result.summary -notmatch 'current setting was left unchanged' -or
+   @($result.result.steps|Where-Object{$_.status -ceq 'SKIPPED' -and $_.name -cin @('PhysX processor','Scaling override checkbox')}).Count -ne 2){
+    throw 'Disabled optional NVIDIA effects must remain explicit and nonblocking.'
+}
+$script:PhysxOptionalEnvelope=$result
+foreach($status in @('FAILED','PENDING','UNVERIFIED','FALLBACK','SKIPPED')){
+    Reset-ProfileActionTest
+    $script:FixtureOptionalProfileSkips=$true;$script:FixtureCriticalOutcome=$status
+    # Even a known code on a different setting cannot authorize continuation.
+    $script:FixtureCriticalReason='PhysXAutomationDisabled'
+    $result=Invoke-CafeWebApplyProfile -ProfileName FabMode -LocalDashboardRevision 19
+    if($result.state -cne 'PARTIAL'){throw ('Critical effect was obscured: '+$status)}
+    $script:PhysxCriticalEnvelope=$result
+}
+if(Test-CafeNonblockingProfileSkip ([pscustomobject]@{Setting='PhysX processor';Status='UNVERIFIED';Reason='PhysXAutomationDisabled'})){throw 'Unverified PhysX must not be treated as disabled skip.'}
+if(Test-CafeNonblockingProfileSkip ([pscustomobject]@{Setting='PhysX processor';Status='SKIPPED';Reason='PhysXAutomation'+[char]0xad+'Disabled'})){throw 'Near-match optional reason was accepted.'}
 # The GUI-specific pin must not read a stale Runner revision or consume a
 # Runner reset marker. Remote callers cannot supply the local pin.
 Reset-ProfileActionTest
@@ -237,7 +268,9 @@ if($result.state -cne 'FAILED' -or $script:ApplyCalls -or $script:SnapshotCalls)
 $script:CafeHomePlayV2=$false
 function Test-FaceitAutomationEnabled {return $script:DoAllFaceitAllowed}
 function Reset-DoAllTest {
+    $script:DoAllActualApplyFixture=$null
     $script:DoAllFaceitAllowed=$true
+    $script:DoAllSetupCase=''
     $script:DoAllSteamUserId=123456
     $script:DoAllAC=@('ready','ready')
     $script:DoAllWebsite=@(0)
@@ -259,11 +292,11 @@ function Get-CafeDoAllAntiCheatState {
     if($Context.Expected -cne 'FixtureFab'){throw 'Different profile passed to AC verifier.'}
     $value=$script:DoAllAC[0];$script:DoAllAC=@($script:DoAllAC | Select-Object -Skip 1);return $value
 }
-function Get-FaceitExpectedAccount { param($ProfileName); if($ProfileName -cne 'FabMode'){throw 'Unexpected profile'}; 'FixtureFab' }
-function Get-ChromePath { 'fixture-chrome.exe' }
-function Get-FaceitPortableRuntimePath { $PSCommandPath }
-function Get-FaceitLoginHelperPath { 'fixture-helper.ahk' }
-function Find-App { 'fixture-client.exe' }
+function Get-FaceitExpectedAccount { param($ProfileName); if($ProfileName -cne 'FabMode'){throw 'Unexpected profile'}; if($script:DoAllSetupCase -eq 'expected'){return ''}; 'FixtureFab' }
+function Get-ChromePath { if($script:DoAllSetupCase -eq 'chrome'){return}; 'fixture-chrome.exe' }
+function Get-FaceitPortableRuntimePath { if($script:DoAllSetupCase -eq 'runtime'){return}; $PSCommandPath }
+function Get-FaceitLoginHelperPath { param([switch]$ReadOnlyProbe); if(-not $ReadOnlyProbe){throw 'Probe scope lost'}; if($script:DoAllSetupCase -eq 'probe'){throw 'fixture sensitive path should never be reported'}; 'fixture-helper.ahk' }
+function Find-App { if($script:DoAllSetupCase -eq 'anticheat'){return}; 'fixture-client.exe' }
 function Get-FaceitWebsiteSessionResult {
     param($Runtime,$Helper,$Chrome,$Excluded,$Expected,$WaitMs,[switch]$ExistingOnly)
     if(-not $ExistingOnly -or $Expected -cne 'FixtureFab'){throw 'Wrong website verification scope.'}
@@ -278,6 +311,7 @@ function Start-FaceitLogfc {
 }
 function New-DoAllMockResult {
     param([string]$Name)
+    if($Name -ceq 'Apply Profile' -and $script:DoAllActualApplyFixture){return $script:DoAllActualApplyFixture}
     $steps=@()
     if($Name -eq 'Apply Profile' -and $script:DoAllStates[$Name] -eq 'PARTIAL'){
         $steps=@([ordered]@{name='NVIDIA PhysX';status='PARTIAL';detail='Selection requires manual verification.'})
@@ -287,6 +321,47 @@ function New-DoAllMockResult {
 function Invoke-CafeWebApplyProfile { param([string]$ProfileName,[int]$LocalDashboardRevision);$script:DoAllPins.Add($ProfileName+'|'+$LocalDashboardRevision);$script:DoAllOrder.Add('Apply Profile');return (New-DoAllMockResult 'Apply Profile') }
 function Invoke-CafeWebApplyGraphics { param([string]$ProfileName,[int]$LocalDashboardRevision);$script:DoAllPins.Add($ProfileName+'|'+$LocalDashboardRevision);$script:DoAllOrder.Add('Game Graphics');return (New-DoAllMockResult 'Game Graphics') }
 function Invoke-CafeWebPlayExec { param([string]$ProfileName,[int]$LocalDashboardRevision);$script:DoAllPins.Add($ProfileName+'|'+$LocalDashboardRevision);$script:DoAllOrder.Add('Play + Settings');return (New-DoAllMockResult 'Play + Settings') }
+
+# Use the real Find-App/Test-Path implementation against disposable standard
+# install directory shapes. The old shared preflight used a form feed here;
+# native WinPS rejected the path before any helper or account verification.
+$fixture=Join-Path ([IO.Path]::GetTempPath()) ('CafeFaceitPath-'+[guid]::NewGuid().ToString('N'))
+$savedProgramFiles=$env:ProgramFiles
+$savedProgramFilesX86=${env:ProgramFiles(x86)}
+$mockFindApp=(Get-Command Find-App).ScriptBlock
+$realFindApp=@($ast.FindAll({param($node) $node -is [System.Management.Automation.Language.FunctionDefinitionAst]},$true)|Where-Object{$_.Name -ceq 'Find-App'})
+if($realFindApp.Count -ne 1){throw 'Expected exact Find-App definition.'}
+try{
+    Invoke-Expression $realFindApp[0].Extent.Text
+    $env:ProgramFiles=Join-Path $fixture 'Program Files'
+    ${env:ProgramFiles(x86)}=Join-Path $fixture 'Program Files (x86)'
+    $dir64=Join-Path $env:ProgramFiles 'FACEIT AC'
+    $dir32=Join-Path ${env:ProgramFiles(x86)} 'FACEIT AC'
+    [void][IO.Directory]::CreateDirectory($dir64)
+    [void][IO.Directory]::CreateDirectory($dir32)
+    $file64=Join-Path $dir64 'faceitclient.exe'
+    $file32=Join-Path $dir32 'faceitclient.exe'
+    Reset-DoAllTest
+    $missing=Confirm-CafeDoAllFaceit -ProfileName FabMode -SteamUserId 123456 -LocalDashboard
+    if($missing.Status -cne 'faceit_setup_anticheat' -or $script:LogfcInvocations){throw 'Missing native AC path was not blocked.'}
+    [IO.File]::WriteAllText($file32,'inert')
+    Reset-DoAllTest
+    $ready=Confirm-CafeDoAllFaceit -ProfileName FabMode -SteamUserId 123456 -LocalDashboard
+    if($ready.Status -cne 'ready' -or $ready.Context.Client -cne $file32 -or $script:LogfcInvocations){throw 'Native x86 AC path was not accepted.'}
+    [IO.File]::WriteAllText($file64,'inert')
+    Reset-DoAllTest
+    $ready=Confirm-CafeDoAllFaceit -ProfileName FabMode -SteamUserId 123456
+    if($ready.Status -cne 'ready' -or $ready.Context.Client -cne $file64 -or $script:LogfcInvocations){throw 'Native ordinary AC path was not accepted.'}
+    # Native malformed historical path is rejected, not sanitized by Find-App.
+    $rejected=$false
+    try{[void](Find-App -Paths @($dir64+[char]12+'aceitclient.exe'))}catch{$rejected=$true}
+    if(-not $rejected){throw 'Historical malformed AC path did not reproduce failure.'}
+}finally{
+    $env:ProgramFiles=$savedProgramFiles
+    ${env:ProgramFiles(x86)}=$savedProgramFilesX86
+    Set-Item Function:Find-App -Value $mockFindApp
+    if([IO.Directory]::Exists($fixture)){[IO.Directory]::Delete($fixture,$true)}
+}
 
 Reset-DoAllTest
 $result=Invoke-CafeWebDoAll -ProfileName FabMode
@@ -396,6 +471,18 @@ try{
     if($result.state -cne 'COMPLETED' -or ($script:DoAllPins -join ',') -cne 'FabMode|19,FabMode|19,FabMode|19' -or
        $script:LogfcInvocations -ne 0 -or $result.result.steps[1].status -cne 'SKIPPED'){throw 'Local Do All lost selected profile or exact revision.'}
     Reset-DoAllTest
+    $script:DoAllActualApplyFixture=$script:PhysxOptionalEnvelope
+    $result=Invoke-CafeWebDoAll -ProfileName FabMode -LocalDashboardRevision 19
+    if($result.state -cne 'COMPLETED' -or $script:DoAllOrder.Count -ne 3 -or $script:LogfcInvocations -ne 0 -or
+       $result.result.summary -notmatch 'PhysX selection was skipped; the current setting was left unchanged' -or
+       $result.result.steps[2].status -cne 'SUCCESS' -or $result.result.steps[2].detail -notmatch 'PhysX selection was skipped'){
+        throw 'Local Do All stopped or concealed explicit disabled PhysX skip.'
+    }
+    Reset-DoAllTest
+    $script:DoAllActualApplyFixture=$script:PhysxCriticalEnvelope
+    $result=Invoke-CafeWebDoAll -ProfileName FabMode -LocalDashboardRevision 19
+    if($result.state -cne 'PARTIAL' -or $script:DoAllOrder.Count -ne 1){throw 'Local Do All continued after an unverified critical effect.'}
+    Reset-DoAllTest
     $script:DoAllStates['Apply Profile']='PARTIAL'
     $result=Invoke-CafeWebDoAll -ProfileName FabMode -LocalDashboardRevision 19
     if($result.state -cne 'PARTIAL' -or $script:DoAllOrder.Count -ne 1){throw 'Local Do All continued after partial action.'}
@@ -405,6 +492,26 @@ try{
 
     $cache=Get-FaceitCredentialCacheFile -ProfileName FabMode
     [IO.File]::WriteAllText($cache,'inert saved Home-only credential')
+    foreach($case in @(
+        @{Name='expected';Text='expected FACEIT name'},
+        @{Name='chrome';Text='find or verify Chrome'},
+        @{Name='runtime';Text='Portable AutoHotkey runtime'},
+        @{Name='anticheat';Text='Anti-Cheat executable'},
+        @{Name='probe';Text='session-check helper'}
+    )){
+        Reset-DoAllTest;$script:DoAllSetupCase=$case.Name
+        $result=Invoke-CafeWebDoAll -ProfileName FabMode -LocalDashboardRevision 19
+        if($result.state -cne 'FAILED' -or $result.result.data.executionOutcomeKnown -ne $true -or $script:DoAllOrder.Count -or $script:LogfcInvocations -or
+           $script:CafeDoAllBlocker -cne ('faceit_setup_'+$case.Name) -or $result.result.summary -notmatch [regex]::Escape($case.Text) -or
+           $result.result.summary -match 'fixture sensitive path'){throw ('Wrong local setup diagnosis: '+$case.Name)}
+        Reset-DoAllTest;$script:DoAllSetupCase=$case.Name
+        $result=Invoke-CafeWebDoAll -ProfileName FabMode -PublicWebRunner
+        if($result.state -cne 'FAILED' -or $script:CafeDoAllBlocker -cne 'faceit_setup' -or $script:DoAllOrder.Count -or $script:LogfcInvocations){throw 'Remote setup reason contract changed.'}
+    }
+    Reset-DoAllTest;$script:DoAllAC=@('faceit_ac_unverified');$script:DoAllLoginReason='faceit_setup'
+    $result=Invoke-CafeWebDoAll -ProfileName FabMode -LocalDashboardRevision 19
+    if($result.state -cne 'FAILED' -or $script:DoAllOrder.Count -or $script:LogfcInvocations -ne 1 -or
+       $script:CafeDoAllBlocker -cne 'faceit_setup_login' -or $result.result.summary -notmatch 'could not start logFc'){throw 'Local login setup failure was not distinguished.'}
     Reset-DoAllTest
     $script:DoAllFaceitAllowed=$false
     $result=Invoke-CafeWebDoAll -ProfileName FabMode -LocalDashboardRevision 19

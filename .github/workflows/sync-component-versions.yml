@@ -1,12 +1,19 @@
 name: Sync README component versions
 
 on:
+  pull_request:
+    paths:
+      - '.github/workflows/sync-component-versions.yml'
+      - 'tools/update_component_versions.py'
+      - 'tools/test_component_versions.py'
   workflow_run:
     workflows:
       - Cafe managed GitHub-verified release review
       - Promote exact tested Cafe Core artifact
       - Promote exact tested Cafe Home runtime
       - Cafe Home Starter verified release
+      - Cafe independent Control Center release review
+      - Review exact independent Control Center promotion
       - Publish CafeLauncher web runner
     types: [completed]
   workflow_dispatch:
@@ -18,15 +25,27 @@ permissions:
   actions: read
 
 concurrency:
-  group: cafe-readme-component-versions
+  group: cafe-readme-component-versions-${{ github.event_name == 'pull_request' && github.event.pull_request.number || 'main' }}
   cancel-in-progress: false
 
 jobs:
+  metadata-fixtures:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: python3 -B -m unittest discover -s tools -p test_component_versions.py
   sync:
     # workflow_run can carry elevated permissions, so never check out its
     # triggering source or process downloaded artifacts. Only reviewed main
     # and fixed-repository metadata are used.
     if: >-
+      github.event_name != 'pull_request' &&
       github.repository == 'fabjoncela/Cs-script' &&
       github.ref == 'refs/heads/main' &&
       (github.event_name != 'workflow_run' ||
@@ -38,7 +57,8 @@ jobs:
          (github.event.workflow_run.head_branch == 'main' ||
           startsWith(github.event.workflow_run.head_branch, 'cafe-github-home-v') ||
           startsWith(github.event.workflow_run.head_branch, 'cafe-github-core-v') ||
-          startsWith(github.event.workflow_run.head_branch, 'cafe-github-starter-v'))))
+          startsWith(github.event.workflow_run.head_branch, 'cafe-github-starter-v') ||
+          startsWith(github.event.workflow_run.head_branch, 'cafe-github-control-center-v'))))
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
