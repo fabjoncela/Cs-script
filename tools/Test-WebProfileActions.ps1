@@ -30,7 +30,7 @@ $stageOffsets=@($resultStages|ForEach-Object{$source.IndexOf("-Name '$_'",[Strin
 if(@($stageOffsets|Where-Object{$_ -lt 0}).Count -or $stageOffsets[0] -ge $stageOffsets[1] -or $stageOffsets[1] -ge $stageOffsets[2]){
     throw 'Web profile actions must report result construction, serialization, and result-file writing in order.'
 }
-foreach($name in @('Test-CafeWebPinnedActionTarget','New-CafeWebProfileActionEnvelope','Get-CafeWebPendingReason','Reset-CafeWebPendingEditsAfterRunnerUpdate','Complete-CafeWebRunnerProfileReset','Request-LogitechLiveDPI','Write-CafeWebProgress','Start-CafeWebProgressStage','Complete-CafeWebProgressStage','Get-CafeFaceitAcLoginStatus','Open-CafeFaceitAcClient','Wait-CafeFaceitAcLogin','Invoke-CafeWebApplyProfile','Invoke-CafeWebApplyGraphics','Get-CafeDoAllFaceitBlockerText','Get-CafeDoAllFaceitSession','Confirm-CafeDoAllFaceit','Write-CafeHomeDoAllOutcome','Get-FaceitCredentialCacheFile','Get-FaceitCredentialDeleteMarker','Test-CafeWebDoAllOptionalFaceitEnabled','Get-CafeWebDoAllCredentialPresence','Invoke-CafeWebDoAll')){
+foreach($name in @('Test-CafeWebPinnedActionTarget','New-CafeWebProfileActionEnvelope','Get-CafeWebPendingReason','Reset-CafeWebPendingEditsAfterRunnerUpdate','Complete-CafeWebRunnerProfileReset','Request-LogitechLiveDPI','Write-CafeWebProgress','Start-CafeWebProgressStage','Complete-CafeWebProgressStage','Get-CafeFaceitAcLoginStatus','Open-CafeFaceitAcClient','Wait-CafeFaceitAcLogin','Test-CafeNonblockingProfileSkip','Invoke-CafeWebApplyProfile','Invoke-CafeWebApplyGraphics','Get-CafeDoAllFaceitBlockerText','Get-CafeDoAllFaceitSession','Confirm-CafeDoAllFaceit','Write-CafeHomeDoAllOutcome','Get-FaceitCredentialCacheFile','Get-FaceitCredentialDeleteMarker','Test-CafeWebDoAllOptionalFaceitEnabled','Get-CafeWebDoAllCredentialPresence','Invoke-CafeWebDoAll')){
     $definition=@($ast.FindAll({param($node) $node -is [System.Management.Automation.Language.FunctionDefinitionAst]},$true)|Where-Object{$_.Name -eq $name})
     if($definition.Count -ne 1){throw ('Expected one definition for '+$name)}
     Invoke-Expression $definition[0].Extent.Text
@@ -59,7 +59,7 @@ function Reset-ProfileActionTest {
     $script:CapturedCS2Convars=@{};$script:CapturedCS2Binds=@{}
     $script:StepResults=New-Object 'System.Collections.Generic.List[object]'
     $script:RunOutcomes=New-Object 'System.Collections.Generic.List[object]'
-    $script:SnapshotCalls=0;$script:SnapshotRequestedRevisions=New-Object 'System.Collections.Generic.List[int]';$script:ApplyCalls=0;$script:SteamUser=76561198000000000L
+    $script:FixtureOptionalProfileSkips=$false;$script:FixtureCriticalOutcome='';$script:FixtureCriticalReason='';$script:SnapshotCalls=0;$script:SnapshotRequestedRevisions=New-Object 'System.Collections.Generic.List[int]';$script:ApplyCalls=0;$script:SteamUser=76561198000000000L
     $script:SteamAvailable=$true;$script:Cs2Available=$true;$script:ThrowSnapshot=$false
     $script:SteamPath=Join-Path $script:TargetRoot 'steam.exe';$script:CfgPath=Join-Path $script:TargetRoot 'game\csgo\cfg'
     $script:QueueClearCalls=0;$script:SaveSettingsCalls=0;$script:ResetMarkerCompleteCalls=0;$script:SnapshotImportCalls=0
@@ -101,6 +101,15 @@ function Invoke-GamingProfile {
     $script:ApplyCalls++
     $script:StepResults.Add([pscustomobject]@{Run=$ProfileName;Step='Windows mouse settings';Status='SUCCESS';Detail='Read-back verified.'})
     $script:RunOutcomes.Add([pscustomobject]@{Run=$ProfileName;Setting='Logitech live DPI';Status='APPLIED';Detail='Synchronous read-back verified.';Actual='800';Requested='800';Target='mouse'})
+    if($script:FixtureOptionalProfileSkips){
+        # Optional effects are deliberately beyond the former eight-row cap.
+        foreach($i in 1..12){$script:RunOutcomes.Add([pscustomobject]@{Run=$ProfileName;Setting="Fixture applied $i";Status='APPLIED';Detail='Fixture';Actual='ok';Requested='fixture';Target='fixture'})}
+        $script:RunOutcomes.Add([pscustomobject]@{Run=$ProfileName;Setting='PhysX processor';Status='SKIPPED';Reason='PhysXAutomationDisabled';Detail='Current setting unchanged';Actual='';Requested='Auto-select';Target='NVIDIA'})
+        $script:RunOutcomes.Add([pscustomobject]@{Run=$ProfileName;Setting='Scaling override checkbox';Status='SKIPPED';Reason='ScalingOverrideManualOnly';Detail='Manual';Actual='';Requested='Enabled';Target='NVIDIA'})
+    }
+    if($script:FixtureCriticalOutcome){
+        $script:RunOutcomes.Add([pscustomobject]@{Run=$ProfileName;Setting='Windows display mode';Status=$script:FixtureCriticalOutcome;Reason=$script:FixtureCriticalReason;Detail='Critical effect fixture';Actual='';Requested='fixture';Target='display'})
+    }
 }
 function Set-StepResult { param($Run,$Step,$Status,$Detail);$script:StepResults.Add([pscustomobject]@{Run=$Run;Step=$Step;Status=$Status;Detail=$Detail}) }
 function Set-RunOutcome { param($Run,$Setting,$Status,$Detail,$Actual,$Requested,$Target);$script:RunOutcomes.Add([pscustomobject]@{Run=$Run;Setting=$Setting;Status=$Status;Detail=$Detail;Actual=$Actual;Requested=$Requested;Target=$Target}) }
@@ -222,6 +231,27 @@ try{
     if(Test-Path -LiteralPath $progressTestDirectory){Remove-Item -LiteralPath $progressTestDirectory -Recurse -Force}
 }
 
+# Disabled PhysX and manual-only scaling remain visible but nonblocking;
+# every other skipped, failed, pending, fallback or unverified effect blocks.
+Reset-ProfileActionTest
+$script:FixtureOptionalProfileSkips=$true
+$result=Invoke-CafeWebApplyProfile -ProfileName FabMode -LocalDashboardRevision 19
+if($result.state -cne 'COMPLETED' -or $result.result.summary -notmatch 'current setting was left unchanged' -or
+   @($result.result.steps|Where-Object{$_.status -ceq 'SKIPPED' -and $_.name -cin @('PhysX processor','Scaling override checkbox')}).Count -ne 2){
+    throw 'Disabled optional NVIDIA effects must remain explicit and nonblocking.'
+}
+$script:PhysxOptionalEnvelope=$result
+foreach($status in @('FAILED','PENDING','UNVERIFIED','FALLBACK','SKIPPED')){
+    Reset-ProfileActionTest
+    $script:FixtureOptionalProfileSkips=$true;$script:FixtureCriticalOutcome=$status
+    # Even a known code on a different setting cannot authorize continuation.
+    $script:FixtureCriticalReason='PhysXAutomationDisabled'
+    $result=Invoke-CafeWebApplyProfile -ProfileName FabMode -LocalDashboardRevision 19
+    if($result.state -cne 'PARTIAL'){throw ('Critical effect was obscured: '+$status)}
+    $script:PhysxCriticalEnvelope=$result
+}
+if(Test-CafeNonblockingProfileSkip ([pscustomobject]@{Setting='PhysX processor';Status='UNVERIFIED';Reason='PhysXAutomationDisabled'})){throw 'Unverified PhysX must not be treated as disabled skip.'}
+if(Test-CafeNonblockingProfileSkip ([pscustomobject]@{Setting='PhysX processor';Status='SKIPPED';Reason='PhysXAutomation'+[char]0xad+'Disabled'})){throw 'Near-match optional reason was accepted.'}
 # The GUI-specific pin must not read a stale Runner revision or consume a
 # Runner reset marker. Remote callers cannot supply the local pin.
 Reset-ProfileActionTest
@@ -238,6 +268,7 @@ if($result.state -cne 'FAILED' -or $script:ApplyCalls -or $script:SnapshotCalls)
 $script:CafeHomePlayV2=$false
 function Test-FaceitAutomationEnabled {return $script:DoAllFaceitAllowed}
 function Reset-DoAllTest {
+    $script:DoAllActualApplyFixture=$null
     $script:DoAllFaceitAllowed=$true
     $script:DoAllSetupCase=''
     $script:DoAllSteamUserId=123456
@@ -280,6 +311,7 @@ function Start-FaceitLogfc {
 }
 function New-DoAllMockResult {
     param([string]$Name)
+    if($Name -ceq 'Apply Profile' -and $script:DoAllActualApplyFixture){return $script:DoAllActualApplyFixture}
     $steps=@()
     if($Name -eq 'Apply Profile' -and $script:DoAllStates[$Name] -eq 'PARTIAL'){
         $steps=@([ordered]@{name='NVIDIA PhysX';status='PARTIAL';detail='Selection requires manual verification.'})
@@ -438,6 +470,18 @@ try{
     $result=Invoke-CafeWebDoAll -ProfileName FabMode -LocalDashboardRevision 19
     if($result.state -cne 'COMPLETED' -or ($script:DoAllPins -join ',') -cne 'FabMode|19,FabMode|19,FabMode|19' -or
        $script:LogfcInvocations -ne 0 -or $result.result.steps[1].status -cne 'SKIPPED'){throw 'Local Do All lost selected profile or exact revision.'}
+    Reset-DoAllTest
+    $script:DoAllActualApplyFixture=$script:PhysxOptionalEnvelope
+    $result=Invoke-CafeWebDoAll -ProfileName FabMode -LocalDashboardRevision 19
+    if($result.state -cne 'COMPLETED' -or $script:DoAllOrder.Count -ne 3 -or $script:LogfcInvocations -ne 0 -or
+       $result.result.summary -notmatch 'PhysX selection was skipped; the current setting was left unchanged' -or
+       $result.result.steps[2].status -cne 'SUCCESS' -or $result.result.steps[2].detail -notmatch 'PhysX selection was skipped'){
+        throw 'Local Do All stopped or concealed explicit disabled PhysX skip.'
+    }
+    Reset-DoAllTest
+    $script:DoAllActualApplyFixture=$script:PhysxCriticalEnvelope
+    $result=Invoke-CafeWebDoAll -ProfileName FabMode -LocalDashboardRevision 19
+    if($result.state -cne 'PARTIAL' -or $script:DoAllOrder.Count -ne 1){throw 'Local Do All continued after an unverified critical effect.'}
     Reset-DoAllTest
     $script:DoAllStates['Apply Profile']='PARTIAL'
     $result=Invoke-CafeWebDoAll -ProfileName FabMode -LocalDashboardRevision 19

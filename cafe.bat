@@ -871,13 +871,13 @@ $script:ActiveRunName=''
 function Set-RunOutcome {
     param([string]$Run,[string]$Setting,[string]$Requested,[string]$Target,
           [ValidateSet('APPLIED','FALLBACK','UNVERIFIED','SKIPPED','FAILED','PENDING')][string]$Status,
-          [string]$Actual='',[string]$Detail='')
+          [string]$Actual='',[string]$Detail='',[ValidateSet('','PhysXAutomationDisabled','ScalingOverrideManualOnly')][string]$Reason='')
     if([string]::IsNullOrWhiteSpace($Run)){ $Run='Manual action' }
     foreach($old in @($script:RunOutcomes | Where-Object {$_.Run -eq $Run -and $_.Setting -eq $Setting})){
         [void]$script:RunOutcomes.Remove($old)
     }
     $script:RunOutcomes.Add([pscustomobject]@{
-        Run=$Run;Setting=$Setting;Requested=$Requested;Target=$Target;Status=$Status;Actual=$Actual;Detail=$Detail
+        Run=$Run;Setting=$Setting;Requested=$Requested;Target=$Target;Status=$Status;Actual=$Actual;Detail=$Detail;Reason=$Reason
     })
 }
 function Clear-RunOutcomes {
@@ -3044,208 +3044,6 @@ public static class CafeLowLatencyNvApi {
         Remove-Item -LiteralPath $helperPath,$resultPath -Force -ErrorAction SilentlyContinue
     }
 }
-function Set-CafePhysxAutoSelect {
-    $suffix=[Guid]::NewGuid().ToString('N')
-    $helperPath=Join-Path $env:TEMP ('CafePhysxAuto-'+$suffix+'.ps1')
-    $resultPath=Join-Path $env:TEMP ('CafePhysxAuto-'+$suffix+'.result')
-    $helper=@'
-param([Parameter(Mandatory=$true)][string]$ResultPath)
-$ErrorActionPreference='Stop'
-try {
-    Add-Type -TypeDefinition @"
-using System;
-using System.Runtime.InteropServices;
-
-public static class CafePhysxNvApi {
-    [DllImport("nvapi64.dll", EntryPoint="nvapi_QueryInterface", CallingConvention=CallingConvention.Cdecl)]
-    private static extern IntPtr QueryInterface(uint id);
-    [UnmanagedFunctionPointer(CallingConvention.Cdecl)] private delegate int InitializeFn();
-    [UnmanagedFunctionPointer(CallingConvention.Cdecl)] private delegate int UnloadFn();
-    [UnmanagedFunctionPointer(CallingConvention.Cdecl)] private delegate int EnumComputeGpusFn(IntPtr topology);
-    [UnmanagedFunctionPointer(CallingConvention.Cdecl)] private delegate int GetGpuIdFn(IntPtr physicalGpu, out uint gpuId);
-
-    private static T Resolve<T>(uint id) where T:class {
-        IntPtr p=QueryInterface(id);
-        if(p==IntPtr.Zero) throw new Exception("NVAPI function 0x"+id.ToString("X8")+" is unavailable.");
-        return (T)(object)Marshal.GetDelegateForFunctionPointer(p,typeof(T));
-    }
-
-    public static uint GetRecommendedPhysxGpuId(out string report) {
-        InitializeFn initialize=Resolve<InitializeFn>(0x0150E828);
-        UnloadFn unload=Resolve<UnloadFn>(0xD22BDD7E);
-        int initStatus=initialize();
-        if(initStatus!=0) throw new Exception("NvAPI_Initialize returned status "+initStatus+".");
-        try {
-            // NVIDIA's public topology enumeration is deprecated but still present in current drivers.
-            // Fail closed if it is removed, ambiguous, or returns no recommended PhysX GPU.
-            EnumComputeGpusFn enumerate=Resolve<EnumComputeGpusFn>(0x5786CC6E);
-            int entrySize=IntPtr.Size+8;
-            int countMax=8;
-            int size=8+(entrySize*countMax);
-            IntPtr topology=Marshal.AllocHGlobal(size);
-            try {
-                for(int i=0;i<size;i++) Marshal.WriteByte(topology,i,0);
-                Marshal.WriteInt32(topology,0,size | (1<<16));
-                int status=enumerate(topology);
-                if(status!=0) throw new Exception("NvAPI_GPU_CudaEnumComputeCapableGpus returned status "+status+".");
-                int count=Marshal.ReadInt32(topology,4);
-                if(count<1 || count>countMax) throw new Exception("NVAPI returned an invalid PhysX GPU count: "+count+".");
-                GetGpuIdFn getGpuId=Resolve<GetGpuIdFn>(0x6533EA3E);
-                uint recommendedId=0;
-                int recommendedCount=0;
-                for(int i=0;i<count;i++) {
-                    int offset=8+(i*entrySize);
-                    IntPtr physicalGpu=Marshal.ReadIntPtr(topology,offset);
-                    uint flags=unchecked((uint)Marshal.ReadInt32(topology,offset+IntPtr.Size));
-                    if((flags & 0x8)==0) continue;
-                    uint gpuId;
-                    int idStatus=getGpuId(physicalGpu,out gpuId);
-                    if(idStatus!=0) throw new Exception("NvAPI_GetGPUIDfromPhysicalGPU returned status "+idStatus+".");
-                    if(gpuId==0) throw new Exception("NVAPI returned GPU ID 0 for the recommended PhysX GPU.");
-                    recommendedId=gpuId;
-                    recommendedCount++;
-                }
-                if(recommendedCount!=1) throw new Exception("NVAPI identified "+recommendedCount+" recommended PhysX GPUs; refusing to guess.");
-                report="NVAPI recommended PhysX GPU ID="+recommendedId+" (topology flags)";
-                return recommendedId;
-            } finally { Marshal.FreeHGlobal(topology); }
-        } finally { unload(); }
-    }
-}
-"@ -ErrorAction Stop
-    $families=@(
-        [pscustomobject]@{Nvtweak='SYSTEM\CurrentControlSet\Services\nvlddmkm\Global\NVTweak'; Nvapi='SYSTEM\CurrentControlSet\Services\nvlddmkm\NVAPI'},
-        [pscustomobject]@{Nvtweak='SYSTEM\CurrentControlSet\Services\nvlddmkm\Parameters\Global\NVTweak'; Nvapi='SYSTEM\CurrentControlSet\Services\nvlddmkm\Parameters\NVAPI'}
-    )
-    $targetFamilies=@()
-    $existingIds=@()
-    foreach($family in $families){
-        $nvapiKey=$null
-        try {
-            $nvapiKey=[Microsoft.Win32.Registry]::LocalMachine.OpenSubKey($family.Nvapi,$false)
-            $hasNvtweak=Test-Path -LiteralPath ('Registry::HKEY_LOCAL_MACHINE\'+$family.Nvtweak)
-            $hasGpuId=$nvapiKey -and @($nvapiKey.GetValueNames()) -contains 'physxGpuId'
-            if($hasNvtweak -or $hasGpuId){
-                $targetFamilies+=,$family
-                if($hasGpuId){
-                    if($nvapiKey.GetValueKind('physxGpuId') -ne [Microsoft.Win32.RegistryValueKind]::Binary){throw ('Existing NVIDIA PhysX GPU ID has an unexpected type at '+$family.Nvapi)}
-                    $idBytes=$nvapiKey.GetValue('physxGpuId',$null,[Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames)
-                    if($idBytes -isnot [byte[]] -or $idBytes.Length -ne 4){throw ('Existing NVIDIA PhysX GPU ID has an unexpected size at '+$family.Nvapi)}
-                    $id=[BitConverter]::ToUInt32($idBytes,0)
-                    if($id -eq 0){throw ('Existing NVIDIA PhysX GPU ID is zero at '+$family.Nvapi)}
-                    $existingIds+=,$id
-                }
-            }
-        } finally { if($nvapiKey){$nvapiKey.Dispose()} }
-    }
-    if($targetFamilies.Count -eq 0){throw 'No supported NVIDIA PhysX registry family was found.'}
-    $nvapiReport=''
-    $nvapiRoute='recommended GPU'
-    try {
-        $recommendedGpuId=[CafePhysxNvApi]::GetRecommendedPhysxGpuId([ref]$nvapiReport)
-        $gpuIdBytes=[BitConverter]::GetBytes([uint32]$recommendedGpuId)
-    } catch {
-        $lookupError=$_.Exception.Message
-        if($lookupError -match 'refusing to guess|invalid PhysX GPU count|GPU ID 0') { throw }
-        if($existingIds.Count -eq 0){throw ('NVAPI could not identify the recommended PhysX GPU and no existing nonzero GPU ID is available; refusing to guess. '+$lookupError)}
-        $uniqueExistingIds=@($existingIds | Select-Object -Unique)
-        if($uniqueExistingIds.Count -ne 1){throw ('NVAPI lookup is unavailable and NVIDIA PhysX registry families disagree on the selected GPU ID; refusing to guess. '+$lookupError)}
-        $existingGpuId=[uint32]$uniqueExistingIds[0]
-        $recommendedGpuId=$existingGpuId
-        $gpuIdBytes=[BitConverter]::GetBytes([uint32]$existingGpuId)
-        $nvapiRoute='existing GPU ID fallback'
-        $nvapiReport='NVAPI recommended-GPU lookup unavailable; retaining existing nonzero GPU ID='+$existingGpuId+'. '+$lookupError
-    }
-    $snapshots=@()
-    foreach($family in $targetFamilies){
-        $nvapiKey=$null;$nvtweakKey=$null
-        try {
-            $nvapiKey=[Microsoft.Win32.Registry]::LocalMachine.OpenSubKey($family.Nvapi,$false)
-            $nvtweakKey=[Microsoft.Win32.Registry]::LocalMachine.OpenSubKey($family.Nvtweak,$false)
-            $hasGpuId=$nvapiKey -and @($nvapiKey.GetValueNames()) -contains 'physxGpuId'
-            $hasAuto=$nvtweakKey -and @($nvtweakKey.GetValueNames()) -contains 'NvCplPhysxAuto'
-            $snapshots+=,[pscustomobject]@{
-                Family=$family; HadNvapiKey=($null -ne $nvapiKey); HadNvtweakKey=($null -ne $nvtweakKey)
-                HadGpuId=$hasGpuId; PreviousGpuId=if($hasGpuId){$nvapiKey.GetValue('physxGpuId',$null,[Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames)}else{$null}
-                PreviousGpuKind=if($hasGpuId){$nvapiKey.GetValueKind('physxGpuId')}else{$null}
-                HadAuto=$hasAuto; PreviousAuto=if($hasAuto){$nvtweakKey.GetValue('NvCplPhysxAuto',$null,[Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames)}else{$null}
-                PreviousAutoKind=if($hasAuto){$nvtweakKey.GetValueKind('NvCplPhysxAuto')}else{$null}
-            }
-        } finally { if($nvapiKey){$nvapiKey.Dispose()};if($nvtweakKey){$nvtweakKey.Dispose()} }
-    }
-    try {
-            foreach($snapshot in $snapshots){
-                $family=$snapshot.Family
-                $nvapiWriteKey=$null;$nvtweakWriteKey=$null
-                try {
-                    $nvapiWriteKey=[Microsoft.Win32.Registry]::LocalMachine.CreateSubKey($family.Nvapi,$true)
-                    $nvtweakWriteKey=[Microsoft.Win32.Registry]::LocalMachine.CreateSubKey($family.Nvtweak,$true)
-                    if($null -eq $nvapiWriteKey -or $null -eq $nvtweakWriteKey){throw ('Could not open NVIDIA PhysX registry family for writing: '+$family.Nvtweak)}
-                    $nvapiWriteKey.SetValue('physxGpuId',$gpuIdBytes,[Microsoft.Win32.RegistryValueKind]::Binary)
-                    $nvtweakWriteKey.SetValue('NvCplPhysxAuto',[int]1,[Microsoft.Win32.RegistryValueKind]::DWord)
-                    $nvapiWriteKey.Flush();$nvtweakWriteKey.Flush()
-                    $actualGpuId=$nvapiWriteKey.GetValue('physxGpuId',$null,[Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames)
-                    $actualAuto=$nvtweakWriteKey.GetValue('NvCplPhysxAuto',$null,[Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames)
-                    if($actualGpuId -isnot [byte[]] -or $actualGpuId.Length -ne 4 -or [BitConverter]::ToUInt32($actualGpuId,0) -ne $recommendedGpuId){throw ('NVIDIA PhysX GPU ID did not match the requested GPU ID after write at '+$family.Nvapi)}
-                    if($actualAuto -ne 1){throw ('NVIDIA PhysX Auto-select flag did not read back as 1 at '+$family.Nvtweak)}
-                } finally {$nvapiWriteKey.Dispose();$nvtweakWriteKey.Dispose()}
-            }
-        } catch {
-            $writeFailure=$_.Exception.Message
-            $rollbackErrors=@()
-            foreach($snapshot in $snapshots){
-                $family=$snapshot.Family
-                $nvapiWriteKey=$null;$nvtweakWriteKey=$null
-                try {
-                    $nvapiWriteKey=[Microsoft.Win32.Registry]::LocalMachine.OpenSubKey($family.Nvapi,$true)
-                    $nvtweakWriteKey=[Microsoft.Win32.Registry]::LocalMachine.OpenSubKey($family.Nvtweak,$true)
-                    try {
-                        if($nvapiWriteKey){if($snapshot.HadGpuId){$nvapiWriteKey.SetValue('physxGpuId',$snapshot.PreviousGpuId,$snapshot.PreviousGpuKind)}else{$nvapiWriteKey.DeleteValue('physxGpuId',$false)};$nvapiWriteKey.Flush()}
-                        if($nvtweakWriteKey){if($snapshot.HadAuto){$nvtweakWriteKey.SetValue('NvCplPhysxAuto',$snapshot.PreviousAuto,$snapshot.PreviousAutoKind)}else{$nvtweakWriteKey.DeleteValue('NvCplPhysxAuto',$false)};$nvtweakWriteKey.Flush()}
-                    } finally {if($nvapiWriteKey){$nvapiWriteKey.Dispose()};if($nvtweakWriteKey){$nvtweakWriteKey.Dispose()}}
-                    if(-not $snapshot.HadNvapiKey){[Microsoft.Win32.Registry]::LocalMachine.DeleteSubKey($family.Nvapi,$false)}
-                    if(-not $snapshot.HadNvtweakKey){[Microsoft.Win32.Registry]::LocalMachine.DeleteSubKey($family.Nvtweak,$false)}
-                } catch {$rollbackErrors+=,($family.Nvtweak+': '+$_.Exception.Message)}
-            }
-            if($rollbackErrors.Count -gt 0){
-                throw ('PhysX registry update failed: '+$writeFailure+' Rollback errors: '+($rollbackErrors -join '; '))
-            }
-            throw ('PhysX registry update failed; original values were restored: '+$writeFailure)
-        }
-        $verifiedPaths=@($snapshots | ForEach-Object {$_.Family.Nvapi+'\physxGpuId and '+$_.Family.Nvtweak+'\NvCplPhysxAuto'}) -join '; '
-        $message='PhysX GPU ID='+$recommendedGpuId+' and Auto-select flag=1 written and read back across NVIDIA registry families via '+$nvapiRoute+': '+$verifiedPaths+'. '+$nvapiReport
-    [IO.File]::WriteAllText($ResultPath,"APPLIED`r`n$message",[Text.Encoding]::UTF8)
-    exit 0
-} catch {
-    [IO.File]::WriteAllText($ResultPath,"FAILED`r`n$($_.Exception.Message)",[Text.Encoding]::UTF8)
-    exit 1
-}
-'@
-    try {
-        [IO.File]::WriteAllText($helperPath,$helper,[Text.Encoding]::UTF8)
-        $arguments='-NoProfile -ExecutionPolicy Bypass -File "'+$helperPath+'" -ResultPath "'+$resultPath+'"'
-        $isAdmin=([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
-        $start=@{FilePath='powershell.exe';ArgumentList=$arguments;PassThru=$true;WindowStyle='Hidden';ErrorAction='Stop'}
-        if(-not $isAdmin){$start.Verb='RunAs'}
-        $process=Start-Process @start
-        if(-not $process.WaitForExit(30000)){
-            try{$process.Kill()}catch{}
-            throw 'The elevated NVIDIA PhysX helper timed out after 30 seconds.'
-        }
-        if(-not (Test-Path -LiteralPath $resultPath -PathType Leaf)){
-            throw "The NVIDIA PhysX helper exited with code $($process.ExitCode) without a result."
-        }
-        $result=[IO.File]::ReadAllText($resultPath,[Text.Encoding]::UTF8).Trim()
-        if($result -notmatch '^APPLIED\r?\n'){
-            throw (($result -replace '^FAILED\r?\n','') -replace '\s+$','')
-        }
-        return $result -replace '^APPLIED\r?\n',''
-    } catch {
-        throw ('NVIDIA PhysX Auto-select was not applied: '+$_.Exception.Message)
-    } finally {
-        Remove-Item -LiteralPath $helperPath,$resultPath -Force -ErrorAction SilentlyContinue
-    }
-}
 function Apply-NvidiaDesktopColorSettings {
     $runName=if($script:StepScope){$script:StepScope.Run}elseif($script:ActiveRunName){$script:ActiveRunName}else{'Manual desktop color'}
     if ("FabDisplayColorNative" -as [type]) {
@@ -3449,18 +3247,12 @@ function Apply-NvidiaGamingSettings {
     }
 
     Write-Log "NVIDIA Performance-equivalent values were requested through the global driver profile; select the actual preview slider manually if the radio control must also show Performance."
-    try {
-        $physxReport=Set-CafePhysxAutoSelect
-        $physxDetail=$physxReport+' Registry read-back confirms the request was written, but does not confirm the active NVIDIA Control Panel selection.'
-        Write-Log ("NVIDIA PhysX | profile=$runName | requested=Auto-select | target=NVIDIA Control Panel > Configure Surround, PhysX | status=UNVERIFIED | result=$physxDetail") 'WARN'
-        Set-RunOutcome -Run $runName -Setting 'PhysX processor' -Requested 'Auto-select (recommended)' -Target 'NVIDIA Control Panel > Configure Surround, PhysX' -Status UNVERIFIED -Actual 'PhysX GPU ID and Auto-select flag read back; active selection unknown' -Detail $physxDetail
-    } catch {
-        $physxDetail=$_.Exception.Message
-        Write-Log ("NVIDIA PhysX | profile=$runName | requested=Auto-select | target=NVIDIA driver PhysX configuration | status=FAILED | detail=$physxDetail") 'WARN'
-        Set-RunOutcome -Run $runName -Setting 'PhysX processor' -Requested 'Auto-select (recommended)' -Target 'NVIDIA Control Panel > Configure Surround, PhysX' -Status FAILED -Detail $physxDetail
-    }
+    # Temporarily disabled until active NVIDIA selection can be verified.
+    # No PhysX registry writes, helper elevation, GPU lookup or UI action.
+    Write-Log 'NVIDIA PhysX automation is temporarily disabled. Current PhysX setting was left unchanged.' 'INFO'
+    Set-RunOutcome -Run $runName -Setting 'PhysX processor' -Requested 'Auto-select (recommended)' -Target 'NVIDIA Control Panel > Configure Surround, PhysX' -Status SKIPPED -Reason PhysXAutomationDisabled -Detail 'Automatic PhysX selection is temporarily disabled; the current setting was left unchanged.'
     Write-Log "Still manual: Adjust desktop size and position -> enable override scaling mode set by games and programs."
-    Set-RunOutcome -Run $runName -Setting 'Scaling override checkbox' -Requested 'Enabled' -Target 'NVIDIA Control Panel > Adjust desktop size and position' -Status SKIPPED -Detail 'No reliable supported launcher setter; manual change remains required.'
+    Set-RunOutcome -Run $runName -Setting 'Scaling override checkbox' -Requested 'Enabled' -Target 'NVIDIA Control Panel > Adjust desktop size and position' -Status SKIPPED -Reason ScalingOverrideManualOnly -Detail 'No reliable supported launcher setter; manual change remains required.'
     if($gSyncFeatureVerified){
         Write-Log "G-SYNC is Off in the NVIDIA driver profile and its saved value was verified."
         Set-RunOutcome -Run $runName -Setting 'G-SYNC Control Panel checkbox' -Requested 'Off' -Target 'NVIDIA Control Panel > Set up G-SYNC' -Status APPLIED -Actual 'Off; global G-SYNC feature flag persisted and verified' -Detail 'The driver flag was read back Off; on this workstation that controls the Control Panel G-SYNC state. The checkbox UI is not automated.'
@@ -3468,7 +3260,7 @@ function Apply-NvidiaGamingSettings {
         Write-Log "G-SYNC global driver-profile feature was not verified Off; the Control Panel checkbox state is unknown." "WARN"
         Set-RunOutcome -Run $runName -Setting 'G-SYNC Control Panel checkbox' -Requested 'Off' -Target 'NVIDIA Control Panel > Set up G-SYNC' -Status SKIPPED -Detail 'The global G-SYNC feature flag did not read back as Off; Control Panel state was not confirmed.'
     }
-    Write-Log "Opening NVIDIA Control Panel. Confirm the PhysX processor dropdown shows Auto-select; the launcher cannot verify that selection. Also check the scaling override checkbox manually." "INFO"
+    Write-Log "Opening NVIDIA Control Panel. Check the scaling override checkbox manually if needed. PhysX was left unchanged." "INFO"
     Open-NvidiaControlPanel
 }
 function Open-GHub {
@@ -12098,6 +11890,18 @@ function Complete-CafeWebRunnerProfileReset {
         catch{Write-Log ('Could not clear the one-time runner-update profile reset marker: '+$_.Exception.Message) 'WARN'}
     }
 }
+function Test-CafeNonblockingProfileSkip($Outcome){
+    # Only these two exact per-effect producer codes can exempt a SKIPPED
+    # setting from profile partial status. Never use detail text or warnings.
+    if(-not $Outcome -or -not $Outcome.PSObject.Properties['Reason'] -or $Outcome.Reason -isnot [string] -or $Outcome.Setting -isnot [string] -or $Outcome.Status -isnot [string] -or
+       -not [string]::Equals([string]$Outcome.Status,'SKIPPED',[StringComparison]::Ordinal)){return $false}
+    return (
+        ([string]::Equals([string]$Outcome.Setting,'PhysX processor',[StringComparison]::Ordinal) -and
+         [string]::Equals([string]$Outcome.Reason,'PhysXAutomationDisabled',[StringComparison]::Ordinal)) -or
+        ([string]::Equals([string]$Outcome.Setting,'Scaling override checkbox',[StringComparison]::Ordinal) -and
+         [string]::Equals([string]$Outcome.Reason,'ScalingOverrideManualOnly',[StringComparison]::Ordinal))
+    )
+}
 function Invoke-CafeWebApplyProfile {
     param([Parameter(Mandatory=$true)][string]$ProfileName,[int]$LocalDashboardRevision=0)
     $run=$ProfileName
@@ -12127,16 +11931,24 @@ function Invoke-CafeWebApplyProfile {
         Invoke-GamingProfile -ProfileName $ProfileName -WebAction -WebSnapshot $snapshot -WebSteamUserId $steamUser -WebCfgDirectory $cfgPath -WebSteamPath $steamPath
         $items=@($script:StepResults|Where-Object{$_.Run -eq $run})
         $steps=@($items|Select-Object -First 24|ForEach-Object{[ordered]@{name=[string]$_.Step;status=[string]$_.Status;detail=[string]$_.Detail}})
-        foreach($outcome in @($script:RunOutcomes|Where-Object{$_.Run -eq $run}|Select-Object -First 8)){
+        $outcomes=@($script:RunOutcomes|Where-Object{$_.Run -eq $run})
+        # Keep warnings/skips visible even if after the former eight-row cap.
+        $displayOutcomes=@(@($outcomes|Where-Object{$_.Status -cne 'APPLIED'})+@($outcomes|Where-Object{$_.Status -ceq 'APPLIED'})|Select-Object -First 8)
+        foreach($outcome in $displayOutcomes){
             $status=switch([string]$outcome.Status){'APPLIED'{'SUCCESS'}'FALLBACK'{'PARTIAL'}'UNVERIFIED'{'PARTIAL'}'SKIPPED'{'SKIPPED'}'FAILED'{'FAILED'}'PENDING'{'PENDING'}default{'PARTIAL'}}
             $detail=[string]$outcome.Detail
             if(-not $detail){$detail=[string]$outcome.Actual}
             $steps+=,[ordered]@{name=[string]$outcome.Setting;status=$status;detail=$detail}
         }
         if(-not $steps.Count){$steps=@([ordered]@{name='Apply profile';status='FAILED';detail='CafeLauncher did not report profile steps.'})}
-        $partial=@($steps|Where-Object{$_.status -in @('PARTIAL','SKIPPED','FAILED','PENDING')}).Count -gt 0
-        $state=if(@($steps|Where-Object{$_.status -eq 'SUCCESS'}).Count -eq 0 -and @($steps|Where-Object{$_.status -eq 'FAILED'}).Count){'FAILED'}elseif($partial){'PARTIAL'}else{'COMPLETED'}
+        # Full internal evidence, never only the bounded display rows.
+        $partial=(@($items|Where-Object{$_.Status -cne 'SUCCESS'}).Count -gt 0 -or
+                  @($outcomes|Where-Object{$_.Status -cne 'APPLIED' -and -not (Test-CafeNonblockingProfileSkip $_)}).Count -gt 0)
+        $successCount=@($steps|Where-Object{$_.status -ceq 'SUCCESS'}).Count
+        $state=if($successCount -eq 0 -and @($steps|Where-Object{$_.status -ceq 'FAILED'}).Count){'FAILED'}elseif($partial -or $successCount -eq 0){'PARTIAL'}else{'COMPLETED'}
         $summary=$ProfileName+' profile apply finished. Review each reported setting, including any unsupported or still-pending device action.'
+        if(@($outcomes|Where-Object{(Test-CafeNonblockingProfileSkip $_) -and $_.Reason -ceq 'PhysXAutomationDisabled'}).Count){$summary+=' Automatic PhysX selection was skipped; the current setting was left unchanged.'}
+        if(@($outcomes|Where-Object{(Test-CafeNonblockingProfileSkip $_) -and $_.Reason -ceq 'ScalingOverrideManualOnly'}).Count){$summary+=' Scaling override remains manual.'}
         return (New-CafeWebProfileActionEnvelope -State $state -Summary $summary -Steps $steps)
     }catch{
         $activeProgressStage=Get-Variable -Name CafeWebCurrentProgressStage -Scope Script -ValueOnly -ErrorAction SilentlyContinue
@@ -12837,7 +12649,7 @@ function Invoke-CafeWebDoAll {
     $steps=New-Object 'System.Collections.Generic.List[object]'
     $startedActions=0
     $confirmedSteps=0
-    $hadPartial=$false
+    $hadPartial=$false;$physxSkipped=$false
     $script:CafeDoAllBlocker=''
     Write-CafeHomeDoAllOutcome 0
     $faceitAttempted=$false
@@ -12957,6 +12769,9 @@ function Invoke-CafeWebDoAll {
             $startedActions++
             $result=& $action.Call
             $resultState=[string]$result.state
+            if($action.Name -ceq 'Apply Profile' -and $resultState -ceq 'COMPLETED'){
+                $physxSkipped=@($result.result.steps|Where-Object{$_.name -ceq 'PhysX processor' -and $_.status -ceq 'SKIPPED'}).Count -eq 1
+            }
             $known=$true
             if($result.result -and $result.result.data -and $null -ne $result.result.data.executionOutcomeKnown){$known=[bool]$result.result.data.executionOutcomeKnown}
             $stepStatus=switch($resultState){'COMPLETED'{'SUCCESS'}'PARTIAL'{'PARTIAL'}'SKIPPED'{'SKIPPED'}'FAILED'{'FAILED'}'INTERRUPTED'{'PARTIAL'}default{'FAILED'}}
@@ -12984,6 +12799,7 @@ function Invoke-CafeWebDoAll {
         }
         $finalState=if($hadPartial){'PARTIAL'}else{'COMPLETED'}
         $summary=if($hadPartial){'All three Do All actions ran in order. One or more reported partial results; review the marked steps.'}else{'Do All completed in order: Apply Profile, Game Graphics, then Play + Settings.'}
+        if($physxSkipped){$summary+=' Automatic PhysX selection was skipped; the current setting was left unchanged.'}
         if($skipFaceit){$summary+=' FACEIT sign-in was skipped; Anti-Cheat readiness was not verified.'}
         return (New-CafeWebProfileActionEnvelope -State $finalState -Summary $summary -Steps $steps.ToArray())
     }catch{
