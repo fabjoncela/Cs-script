@@ -8,9 +8,28 @@ try{
     $entry=Join-Path $root 'entry\CafeManagedUpdateHost.exe'
     [IO.File]::WriteAllBytes($entry,[byte[]](0..255)) # inert bytes, never executed
     $image=[IO.FileStream]::new($entry,'Open','Read','Read')
-    $lock=[IO.FileStream]::new((Join-Path $root 'github-home-handoff.lock'),'CreateNew','ReadWrite','None')
+    $lockPath=Join-Path $root 'github-home-handoff.lock'
+    [IO.File]::WriteAllText($lockPath,'inert exclusive handoff fixture')
+    $lockHash=(Get-FileHash -LiteralPath $lockPath).Hash
     $digest=(Get-FileHash -LiteralPath $entry).Hash.ToLowerInvariant()
     $mod=Import-Module (Join-Path $PSScriptRoot 'CafeManagedHomeControllerAutoState.psm1') -Force -PassThru -DisableNameChecking
+    # Correct path and writable handle are not sufficient. Both competing
+    # read and write must be denied by an actual sharing violation.
+    foreach($share in @([IO.FileShare]::Read,[IO.FileShare]::Write,[IO.FileShare]::ReadWrite)){
+        $shared=[IO.FileStream]::new($lockPath,'Open','ReadWrite',$share)
+        try{
+            $denied=$false
+            try{& $mod {param($r,$h) Assert-CafeControllerStateLock $r $h} $root $shared}catch{$denied=$true}
+            if(-not $denied){throw ('Shared handoff accepted: '+$share)}
+            $boot=@{owner='S-1-5-21-1-2-3-1001';controller=$digest;version='2026.12.20.1'}
+            $proof=@{Status='HomeControllerProofVerified';MaintenanceV2=$true;ControllerSha256=$digest;Version='2026.12.24.13';SourceSha=('b'*40)}
+            $denied=$false
+            try{& $mod {param($r,$h,$b,$i,$p) Initialize-CafeControllerAutoSelection $r $h $b ('a'*64) $i $p {$true}} $root $shared $boot $image $proof|Out-Null}catch{$denied=$true}
+            if(-not $denied -or (Test-Path -LiteralPath (Join-Path $root 'github-home-controller-selection.v1'))){throw 'Shared handoff created state.'}
+        }finally{$shared.Dispose()}
+    }
+    if((Get-FileHash -LiteralPath $lockPath).Hash -cne $lockHash){throw 'Read/write witness changed lock bytes.'}
+    $lock=[IO.FileStream]::new($lockPath,'Open','ReadWrite','None')
     & $mod {
         param($root,$lock,$image,$digest)
         $boot=@{owner='S-1-5-21-1-2-3-1001';controller=$digest;version='2026.12.20.1'}

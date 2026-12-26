@@ -9,8 +9,24 @@ $script:Utf8=[Text.UTF8Encoding]::new($false,$true)
 Add-Type -AssemblyName System.Security
 function Assert-CafeControllerStateLock([string]$Root,[IO.FileStream]$Lock){
     & $script:Core {param($r) Assert-CafeManagedPath $r -Directory} $Root
-    if(-not $Lock -or -not $Lock.CanWrite -or
-       $Lock.Name -ine (Join-Path $Root 'github-home-handoff.lock')){throw 'Controller state handoff not held.'}
+    $path=Join-Path $Root 'github-home-handoff.lock'
+    if(-not $Lock -or -not $Lock.CanRead -or -not $Lock.CanWrite -or
+       $Lock.Name -ine $path){throw 'Controller state handoff not held.'}
+    & $script:Core {param($p) Assert-CafeManagedPath $p} $path
+    # A writable stream with the right name is not proof of exclusivity.
+    # Reject independent read OR write access while the exact caller handle
+    # is held. Open-existing probes never alter bytes; only sharing-violation
+    # evidence counts (access denied, missing/moved path, other I/O fail shut).
+    # The authenticated native caller still must acquire FileShare.None.
+    foreach($access in @([IO.FileAccess]::Read,[IO.FileAccess]::Write)){
+        $probe=$null
+        try{
+            $probe=[IO.FileStream]::new($path,[IO.FileMode]::Open,$access,[IO.FileShare]::ReadWrite)
+            throw 'Controller state handoff is shared.'
+        }catch [IO.IOException]{
+            if(($_.Exception.HResult -band 65535) -ne 32){throw 'Controller state handoff exclusivity unverified.'}
+        }finally{if($probe){$probe.Dispose()}}
+    }
 }
 function Get-CafeControllerStatePath([string]$Root){Join-Path $Root 'github-home-controller-selection.v1'}
 function Get-CafeControllerClaimPath([string]$Root){Join-Path $Root 'github-home-controller-claim.v1'}
