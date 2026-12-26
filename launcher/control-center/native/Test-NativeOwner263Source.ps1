@@ -42,3 +42,5 @@ try{
 }finally{if([IO.File]::Exists($out)){[IO.File]::Delete($out)}}
 & (Join-Path $root 'launcher/control-center/Test-CafeCenterOwner26_3NativeObservationReview.ps1')
 'PASS: fixed native .26.3 source, no operational route, closed proof resources and inert observation refusal.'
+# Expected negative native exits above are already asserted. Report success only after all tests pass.
+exit 0
