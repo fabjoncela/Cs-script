@@ -1,4 +1,4 @@
-# Disarmed synthetic atomic migration integration fixture
+﻿# Disarmed synthetic atomic migration integration fixture
 
 This disposable test integrates the synthetic six-item planning and CurrentUser
 DPAPI serialization fixtures. It has no production imports or entry point, no
@@ -21,6 +21,7 @@ in-memory progress cursor, restoration of all exact old bytes, resume of known
 forward bytes, actual damaged persisted envelopes, wrong pair/anchor, unknown
 bytes and non-prefix state, actual sharing-conflict failure and no forced close.
 The protected journal/marker stay unchanged during success and refusal.
+Scratch root and temporary files are exclusively created, with ownership recorded only after successful creation. Existing-root and temporary-leaf collision sentinels remain untouched. Cleanup validates closed owned regular inventory and exact known bytes before deleting individual leaves, never recursively; a foreign entry or unknown bytes preserve the directory for review.
 
 These are simulated interruption boundaries, not a real process kill or physical
 power-loss/disk-durability test. The separate anchor is in memory, not a genuine

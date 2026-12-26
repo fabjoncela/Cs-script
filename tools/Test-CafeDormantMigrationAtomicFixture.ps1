@@ -14,8 +14,17 @@ function SHA([byte[]]$Bytes){
 function Exact($A,$B){return ($A -is [string] -and $B -is [string] -and [string]::Equals($A,$B,[StringComparison]::Ordinal))}
 $parent=[IO.Path]::GetFullPath([IO.Path]::GetTempPath())
 $root=Join-Path $parent ('CafeSyntheticAtomicSix-'+[guid]::NewGuid().ToString('N'))
-$null=[IO.Directory]::CreateDirectory($root)
 $root=[IO.Path]::GetFullPath($root)
+$rootOwned=$false
+$ownedLeaves=[Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+function New-OwnedDirectory([string]$Path,[ref]$Created){
+    # New-Item without Force fails on an existing directory; only a
+    # successful exclusive creation may establish cleanup ownership.
+    if($Path -match '[\[\]*?]'){throw 'Synthetic creation path refused'}
+    $null=New-Item -Path $Path -ItemType Directory -ErrorAction Stop
+    $Created.Value=$true
+}
+New-OwnedDirectory $root ([ref]$rootOwned)
 function Assert-Root{
     if(-not $root.StartsWith($parent,[StringComparison]::OrdinalIgnoreCase) -or [IO.Path]::GetFileName($root) -cnotmatch '\ACafeSyntheticAtomicSix-[0-9a-f]{32}\z'){throw 'Synthetic root refused'}
     for($p=$root;$p;$p=[IO.Path]::GetDirectoryName($p)){
@@ -49,30 +58,34 @@ function Snapshot(){
     $o=Observe
     return (($ids|ForEach-Object {$o[$_]}) -join '|')
 }
-function Write-NewExact([string]$Path,[byte[]]$Bytes){
+function Write-NewExact([string]$Path,[byte[]]$Bytes,[ref]$Created){
     Assert-Root
     if(-not [string]::Equals([IO.Path]::GetDirectoryName($Path),$root,[StringComparison]::OrdinalIgnoreCase)){throw 'Synthetic write path refused'}
     $h=[IO.File]::Open($Path,'CreateNew','Write','None')
+    $Created.Value=$true
     try{$h.Write($Bytes,0,$Bytes.Length);$h.Flush($true)}finally{$h.Dispose()}
     Assert (Exact (SHA (Read-Regular $Path 16384)) (SHA $Bytes)) 'Synthetic write readback differs'
 }
-function Atomic-Step($Step,$Bytes){
+function Atomic-Step($Step,$Bytes,[string]$FixtureTempLeaf=''){
     # Fixed fabricated IDs only. Readback and same-directory replace.
     $dest=Target $Step.Id
     if($Bytes -isnot [byte[]] -or -not (Exact (SHA $Bytes) $Step.Target)){throw 'Synthetic target bytes refused'}
     if(-not (Exact (SHA (Read-Regular $dest 128)) $Step.Expected)){throw 'Synthetic source changed'}
-    $temp=Join-Path $root ('replace-'+[guid]::NewGuid().ToString('N')+'.fixture.tmp')
+    if(-not $FixtureTempLeaf){$FixtureTempLeaf='replace-'+[guid]::NewGuid().ToString('N')+'.fixture.tmp'}
+    if($FixtureTempLeaf -cnotmatch '\Areplace-[0-9a-f]{32}\.fixture\.tmp\z'){throw 'Synthetic temp leaf refused'}
+    $temp=Join-Path $root $FixtureTempLeaf;$tempOwned=$false
     try{
-        Write-NewExact $temp $Bytes
+        Write-NewExact $temp $Bytes ([ref]$tempOwned)
         if(-not (Exact (SHA (Read-Regular $dest 128)) $Step.Expected)){throw 'Synthetic source changed before replace'}
         [IO.File]::Replace($temp,$dest,[NullString]::Value)
         if(-not (Exact (SHA (Read-Regular $dest 128)) $Step.Target)){throw 'Synthetic replacement readback differs'}
     }finally{
         # Only the newly allocated private synthetic temp leaf, not a real
         # recovery file, can be cleaned here.
-        if([IO.File]::Exists($temp)){
+        if($tempOwned -and [IO.File]::Exists($temp)){
             Assert-Root
             if([IO.Path]::GetFileName($temp) -cnotmatch '\Areplace-[0-9a-f]{32}\.fixture\.tmp\z' -or ([IO.File]::GetAttributes($temp) -band ([IO.FileAttributes]::ReparsePoint -bor [IO.FileAttributes]::Directory))){throw 'Synthetic temp refused'}
+            if(-not (Exact (SHA (Read-Regular $temp 128)) (SHA $Bytes))){throw 'Unknown synthetic temp preserved'}
             [IO.File]::Delete($temp)
         }
     }
@@ -128,7 +141,9 @@ function Reset-Targets([int]$Prefix){
     for($i=0;$i -lt 6;$i++){
         $id=$ids[$i];$bytes=if($i -lt $Prefix){,$new[$id]}else{,$old[$id]}
         # Deliberately fabricated test setup, never a transaction recovery.
-        [IO.File]::WriteAllBytes((Target $id),$bytes)
+        $target=Target $id;$leaf=[IO.Path]::GetFileName($target)
+        if(-not $ownedLeaves.Contains($leaf)){$made=$false;try{Write-NewExact $target $bytes ([ref]$made)}finally{if($made){[void]$ownedLeaves.Add($leaf)}}}
+        else{[void](Read-Regular $target 128);[IO.File]::WriteAllBytes($target,$bytes)}
     }
 }
 function Assert-Refused($ExpectedBinding,[string]$ExpectedAnchor,[string]$Intent){
@@ -136,13 +151,45 @@ function Assert-Refused($ExpectedBinding,[string]$ExpectedAnchor,[string]$Intent
     $r=Execute-Synthetic $ExpectedBinding $ExpectedAnchor $Intent
     Assert ($r.Status -ceq 'Refused' -and $r.Writes -eq 0 -and (Exact (Snapshot) $before)) 'Unknown state was changed'
 }
+function Assert-ClosedOwnedInventory{
+    Assert-Root
+        $inventory=@(Get-ChildItem -LiteralPath $root -Force)
+        foreach($item in $inventory){
+            if(-not $ownedLeaves.Contains($item.Name) -or $item.PSIsContainer -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)){throw 'Unknown synthetic inventory preserved; no cleanup'}
+            $bytes=Read-Regular $item.FullName 16384
+            $hash=SHA $bytes
+            if($item.Name -ceq [IO.Path]::GetFileName($journalFile)){$known=Exact $hash (SHA $created.Envelope.Journal)}
+            elseif($item.Name -ceq [IO.Path]::GetFileName($markerFile)){$known=Exact $hash (SHA $created.Envelope.Marker)}
+            else{
+                $id=$item.Name -replace '\.fixture\.bin$',''
+                $known=$id -cin $ids -and ((Exact $hash (SHA $old[$id])) -or (Exact $hash (SHA $new[$id])))
+            }
+            if(-not $known){throw 'Unknown synthetic bytes preserved; no cleanup'}
+        }
+    return @($inventory)
+}
 try{
     Reset-Targets 0
+    # Existing root detection must not claim cleanup ownership or alter sentinels.
+    $before=Snapshot;$claimed=$false;$collisionRefused=$false
+    try{New-OwnedDirectory $root ([ref]$claimed)}catch{$collisionRefused=$true}
+    Assert ($collisionRefused -and -not $claimed -and (Exact (Snapshot) $before)) 'Existing root collision claimed or changed'
+    # Existing temp leaf must not be deleted by a failed exclusive CreateNew.
+    $collisionLeaf='replace-'+[guid]::NewGuid().ToString('N')+'.fixture.tmp'
+    $collisionPath=Join-Path $root $collisionLeaf;$sentinel=[Text.Encoding]::ASCII.GetBytes('owned synthetic collision sentinel')
+    $made=$false;Write-NewExact $collisionPath $sentinel ([ref]$made)
+    Assert $made 'Could not create collision sentinel'
+    $collisionRefused=$false
+    try{Atomic-Step @{Id='controller';Expected=(SHA $old.controller);Target=(SHA $new.controller)} $new.controller $collisionLeaf}catch{$collisionRefused=$true}
+    Assert ($collisionRefused -and (Exact (SHA (Read-Regular $collisionPath 128)) (SHA $sentinel)) -and (Exact (Snapshot) $before)) 'Temp collision sentinel not preserved'
+    # The fixture originally created this known sentinel; never clean from
+    # the failed colliding invocation.
+    if($made -and (Exact (SHA (Read-Regular $collisionPath 128)) (SHA $sentinel))){[IO.File]::Delete($collisionPath)}
     # Missing marker/journal or marker not yet persisted cannot write targets.
     Assert-Refused $binding $anchor Commit
-    Write-NewExact $journalFile $created.Envelope.Journal
+    $made=$false;try{Write-NewExact $journalFile $created.Envelope.Journal ([ref]$made)}finally{if($made){[void]$ownedLeaves.Add([IO.Path]::GetFileName($journalFile))}}
     Assert-Refused $binding $anchor Commit
-    Write-NewExact $markerFile $created.Envelope.Marker
+    $made=$false;try{Write-NewExact $markerFile $created.Envelope.Marker ([ref]$made)}finally{if($made){[void]$ownedLeaves.Add([IO.Path]::GetFileName($markerFile))}}
     $savedMarker=SHA (Read-Regular $markerFile 16384);$savedJournal=SHA (Read-Regular $journalFile 16384)
     Assert (Exact $savedMarker $anchor) 'Marker anchor differs'
     for($boundary=0;$boundary -le 6;$boundary++){
@@ -198,12 +245,28 @@ try{
     }finally{$lease.Dispose()}
     $restored=Execute-Synthetic $binding $anchor Restore
     Assert ($restored.Status -ceq 'Terminal' -and $restored.Prefix -eq 0) 'Restore after known no-write interruption failed'
+    # A foreign entry in the otherwise owned root refuses all cleanup validation.
+    $foreign=Join-Path $root 'foreign-collision.fixture.bin';$foreignBytes=[Text.Encoding]::ASCII.GetBytes('synthetic unowned inventory sentinel')
+    $made=$false;Write-NewExact $foreign $foreignBytes ([ref]$made)
+    $before=Snapshot;$refused=$false
+    try{$null=Assert-ClosedOwnedInventory}catch{$refused=$true}
+    Assert ($refused -and (Exact (Snapshot) $before) -and (Exact (SHA (Read-Regular $foreign 128)) (SHA $foreignBytes))) 'Foreign inventory was changed'
+    if($made -and (Exact (SHA (Read-Regular $foreign 128)) (SHA $foreignBytes))){[IO.File]::Delete($foreign)}
     # Protected marker/journal are never removed by success or failure here.
     Assert ((Exact (SHA (Read-Regular $markerFile 16384)) $savedMarker) -and (Exact (SHA (Read-Regular $journalFile 16384)) $savedJournal)) 'Synthetic journal changed'
     Write-Output 'PASS: protected six-item atomic replacement, before/after every boundary, exact recovery, wrong pair/anchor/unknown/sharing refusal. Synthetic only.'
 }finally{
-    Assert-Root
-    $resolved=[IO.Path]::GetFullPath($root)
-    if(-not [string]::Equals($resolved,$root,[StringComparison]::OrdinalIgnoreCase)){throw 'Cleanup root changed'}
-    Remove-Item -LiteralPath $resolved -Recurse -Force
+    if($rootOwned){
+        Assert-Root
+        $resolved=[IO.Path]::GetFullPath($root)
+        if(-not [string]::Equals($resolved,$root,[StringComparison]::OrdinalIgnoreCase)){throw 'Cleanup root changed'}
+        $inventory=@(Assert-ClosedOwnedInventory)
+        foreach($item in $inventory){
+            # Revalidate all remaining owned leaves before each removal.
+            $current=@(Assert-ClosedOwnedInventory)
+            if(@($current|Where-Object {Exact $_.Name $item.Name}).Count -ne 1){throw 'Cleanup inventory changed'}
+            [IO.File]::Delete($item.FullName)
+        }
+        [IO.Directory]::Delete($resolved,$false)
+    }
 }
