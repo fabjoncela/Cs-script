@@ -74,7 +74,7 @@ def main():
                 raise AssertionError((reason, str(e))) from e
         else:
             raise AssertionError("Expected refusal: " + reason)
-        if snapshot != old or req != saved:
+        if not same(snapshot, old) or not same(req, saved):
             raise AssertionError("Refused input modified")
         passed += 1
 
@@ -150,6 +150,9 @@ def main():
     altered = base("FabMode")
     altered["profile"]["Hue"] = "359"
     deny(altered, request(altered, {}), "invalid-draft")
+    oversized = base("FabMode")
+    oversized["revision"] = 1 << 53
+    deny(oversized, request(oversized, {}), "invalid-snapshot")
     historical = base("FabMode")
     del historical["graphics"]["Settings"]["Width"]
     del historical["graphics"]["Settings"]["Height"]
@@ -158,6 +161,11 @@ def main():
         ('{"patch":{"profile":{"Hue":1,"Hue":2}}}', "duplicate-field"),
         ('{"x":NaN}', "invalid-json"),
         ('{"x":Infinity}', "invalid-json"),
+        ('{"x":1e9999}', "invalid-json"),
+        ('{"x":-1e9999}', "invalid-json"),
+        ('{"x":' + "9" * 5000 + '}', "invalid-json"),
+        (r'{"x":"\ud800"}', "invalid-json"),
+        ('{"x":' + "[" * 65 + "0" + "]" * 65 + '}', "invalid-json"),
         ('{"x":', "invalid-json"),
     ]:
         try:

@@ -6,7 +6,7 @@ browser editor, Windows adapter, API, or authorization route. It calls only
 the exact reviewed backend pure validation functions supplied by the test.
 
 The reference takes one existing canonical profile/graphics/CFG snapshot
-and positive revision, plus a closed request containing contract version,
+and positive safely representable revision (1 through 2^53-1 in this prototype; broader backend SQLite revisions are not rounded), plus a closed request containing contract version,
 profile ID, exact base revision, three base hashes and a typed patch. The
 hashes match the backend canonical JSON/CFG digest convention, but are only
 an equality witness; the module cannot authenticate a snapshot or person.
@@ -16,7 +16,7 @@ the separately authorized editor identity before any actual write.
 
 Only a matching canonical base is staged. Missing metadata, stale revision
 or hash, wrong profile identity, malformed transport and duplicate JSON
-fields, invalid typed/ranged values and unknown patch keys refuse.
+fields, invalid typed/ranged values, exponent overflow, malformed Unicode, oversized integer or deeply nested JSON and unknown patch keys refuse.
 Normalization uses existing canonical backend semantics, preserving
 historical or opaque fields unless the specific supported field is edited.
 Legacy Windows import behavior is **unchanged**; a local/historical invalid
@@ -49,7 +49,7 @@ Run the review fixtures:
 python tools/test_strict_shared_draft_review.py --backend-checkout C:\path\to\cafelauncher-backend
 ```
 
-The exact 43 existing canonical backend golden cases and 48 typed-draft
+The exact 43 existing canonical backend golden cases and 54 typed-draft
 scenarios pass locally. Tests use all six default profiles, preserve Hue=-1
 unless explicitly changed, verify strict numeric/boolean/enum and profile
 identity failures, stale revision/hash, malformed/duplicate/non-finite JSON,

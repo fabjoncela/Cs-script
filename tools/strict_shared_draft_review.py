@@ -8,6 +8,7 @@ from __future__ import annotations
 import copy
 import hashlib
 import json
+import math
 import re
 
 
@@ -37,12 +38,35 @@ def strict_json(text):
             obj[key] = value
         return obj
 
+    def finite_float(value):
+        number = float(value)
+        if not math.isfinite(number):
+            refuse("invalid-json")
+        return number
+
+    def valid_unicode(value, depth=0):
+        if depth > 64:
+            refuse("invalid-json")
+        if isinstance(value, str):
+            value.encode("utf-8")
+        elif isinstance(value, dict):
+            for key, item in value.items():
+                key.encode("utf-8")
+                valid_unicode(item, depth + 1)
+        elif isinstance(value, list):
+            for item in value:
+                valid_unicode(item, depth + 1)
+
     try:
-        return json.loads(
-            text, object_pairs_hook=pairs,
+        result = json.loads(
+            text, object_pairs_hook=pairs, parse_float=finite_float,
             parse_constant=lambda _: refuse("invalid-json")
         )
-    except (json.JSONDecodeError, RecursionError):
+        valid_unicode(result)
+        return result
+    except DraftRefusal:
+        raise
+    except (ValueError, UnicodeError, RecursionError, OverflowError):
         refuse("invalid-json")
 
 
@@ -132,7 +156,7 @@ def stage_draft(validation, snapshot, request):
     name = request["profileId"]
     if type(name) is not str or name not in validation.PROFILE_CFG_FILES:
         refuse("invalid-profile")
-    if type(snapshot["revision"]) is not int or not 1 <= snapshot["revision"] <= (1 << 63) - 1:
+    if type(snapshot["revision"]) is not int or not 1 <= snapshot["revision"] <= (1 << 53) - 1:
         refuse("invalid-snapshot")
     if type(request["baseRevision"]) is not int or request["baseRevision"] != snapshot["revision"]:
         refuse("stale-base")
