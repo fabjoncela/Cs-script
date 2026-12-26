@@ -534,6 +534,7 @@ $historyLoadStart=$editorSource.IndexOf('$loadHistory.Add_Click({',[StringCompar
 $historyLoadEnd=$editorSource.IndexOf('}.GetNewClosure())',$historyLoadStart,[StringComparison]::Ordinal)
 if($historyLoadStart -lt 0 -or $historyLoadEnd -le $historyLoadStart){throw 'Cannot identify graphics history load handler.'}
 $historyLoadBody=$editorSource.Substring($historyLoadStart,$historyLoadEnd-$historyLoadStart)
+$historyWorkerSource=[IO.File]::ReadAllText((Join-Path $repoRoot 'shared-features\GraphicsHistoryBackgroundWorker.cs'))
 if(-not $editorSource.Contains('$worker.Add_RunWorkerCompleted({') -or
    $editorSource -notmatch '\$worker\.RunWorkerAsync\(\$historyUri\)' -or
    $historyLoadBody -notmatch '/v1/graphics/.*/history\?limit=4' -or
@@ -542,8 +543,8 @@ if(-not $editorSource.Contains('$worker.Add_RunWorkerCompleted({') -or
    $editorSource -notmatch 'Set-CafeGraphicsHistoryUi -Context \$request -ErrorMessage \$message' -or
    $editorSource -notmatch '\$historyState\.Worker\.IsBusy' -or
    $editorSource -match 'PollTimer' -or
-   $definitions['New-CafeGraphicsHistoryWorker'] -notmatch 'class CafeGraphicsHistoryBackgroundWorker : BackgroundWorker' -or
-   $definitions['New-CafeGraphicsHistoryWorker'] -notmatch 'public object RequestContext \{ get; set; \}'){
+   $historyWorkerSource -notmatch 'class CafeGraphicsHistoryBackgroundWorker : BackgroundWorker' -or
+   $historyWorkerSource -notmatch 'public object RequestContext \{ get; set; \}'){
     throw 'Graphics history must load in the background without blocking its button handler.'
 }
 if($editorSource -notmatch 'You can continue using the editor' -or

@@ -1,0 +1,39 @@
+name: Native strict draft review vectors
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - 'tools/CafeStrictDraftReview.psm1'
+      - 'tools/Observe-StrictSharedDraftWindows.ps1'
+      - 'tools/test_strict_shared_draft_windows.py'
+      - 'tools/shared_draft_vectors.py'
+      - 'tools/strict_shared_draft_review.py'
+      - 'tools/test_strict_shared_draft_review.py'
+      - 'tools/test_shared_schema_v1_review.py'
+      - 'tools/fixtures/shared-schema-v1.json'
+      - '.github/workflows/native-strict-draft-review.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  native-typed-draft:
+    name: Read-only native strict draft observations (PowerShell 5.1)
+    runs-on: windows-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v7
+        with:
+          repository: fabjoncela/cafelauncher-backend
+          ref: 5141f649bdf00789d9bf5d8ea76e31d2e6d6fd96
+          path: backend
+          persist-credentials: false
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.10'
+      - run: python -B tools/test_strict_shared_draft_windows.py --backend-checkout backend
