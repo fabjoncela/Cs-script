@@ -9,7 +9,7 @@ param([Parameter(Mandatory)][ValidatePattern('\AS-1-5-21-(?:[0-9]+-){3}[0-9]+\z'
       [ValidatePattern('\A[a-f0-9]{64}\z')][string]$CompanionSha256,[ValidatePattern('\A[a-f0-9]{64}\z')][string]$CompanionProofSha256,
       [ValidatePattern('\A[a-f0-9]{40}\z')][string]$RepairSource,[ValidatePattern('\A[a-f0-9]{64}\z')][string]$RepairSha256,
       [ValidatePattern('\A[a-f0-9]{64}\z')][string]$RepairProofSha256,[ValidatePattern('\A[a-f0-9]{64}\z')][string]$RestoreSha256,
-      [ValidatePattern('\A[a-f0-9]{64}\z')][string]$RestoreProofSha256,[switch]$IndependentStartupReview,[switch]$MatchedStartupReview,[switch]$DiagnosticStagesReview,[switch]$CombinedFunctionalReview)
+      [ValidatePattern('\A[a-f0-9]{64}\z')][string]$RestoreProofSha256,[switch]$IndependentStartupReview,[switch]$MatchedStartupReview,[switch]$DiagnosticStagesReview,[switch]$CombinedFunctionalReview,[switch]$Post370ComparisonReview)
 Set-StrictMode -Version Latest
 $ErrorActionPreference='Stop'
 $background=$Scenario -cin @('BackgroundDecline','BackgroundAccept','BackgroundRollback','BackgroundRecoveryRestore')
@@ -120,7 +120,10 @@ try{
         throw 'The standard user does not own a clean throwaway profile.'
     }
     if($CombinedFunctionalReview -and (-not $IndependentStartupReview -or $MatchedStartupReview -or $DiagnosticStagesReview -or $Scenario -cnotin @('Update','Rollback') -or -not $Published -or $FirstVersion -cne '2026.12.24.8' -or $FirstSource -cne '8a22583c9fc90ba2295300de1d1a23c18636175c' -or $NextVersion -cne '2026.12.25.3' -or $NextSource -cne 'e2f6603aa53de71f3bdcd5db4e2a8c3ad24ac5ea')){throw 'Wrong exact combined Core functional reviewer'}
-    if($DiagnosticStagesReview -and (-not $IndependentStartupReview -or $MatchedStartupReview -or $Scenario -cne 'Setup' -or $Published -or -not (($FirstVersion -ceq '2026.12.25.2' -and $FirstSource -ceq 'f895bb77a3779f3283b8db49dcd044bd4a76672d') -or ($FirstVersion -ceq '2026.12.25.3' -and $FirstSource -ceq 'e2f6603aa53de71f3bdcd5db4e2a8c3ad24ac5ea')))){throw 'Wrong exact diagnostic-stage Setup reviewer'}
+    if($Post370ComparisonReview -and (-not $IndependentStartupReview -or -not $DiagnosticStagesReview -or $MatchedStartupReview -or $CombinedFunctionalReview -or $Scenario -cne 'Setup' -or
+       -not (($Published -and $FirstVersion -ceq '2026.12.25.3' -and $FirstSource -ceq 'e2f6603aa53de71f3bdcd5db4e2a8c3ad24ac5ea') -or
+             (-not $Published -and $FirstVersion -ceq '2026.12.26.1' -and $FirstSource -ceq '2a20e9f41fdb992a6cea383fd09bf736663f08a9')))){throw 'Wrong exact Post370 comparison reviewer.'}
+    if($DiagnosticStagesReview -and -not $Post370ComparisonReview -and (-not $IndependentStartupReview -or $MatchedStartupReview -or $Scenario -cne 'Setup' -or $Published -or -not (($FirstVersion -ceq '2026.12.25.2' -and $FirstSource -ceq 'f895bb77a3779f3283b8db49dcd044bd4a76672d') -or ($FirstVersion -ceq '2026.12.25.3' -and $FirstSource -ceq 'e2f6603aa53de71f3bdcd5db4e2a8c3ad24ac5ea')))){throw 'Wrong exact diagnostic-stage Setup reviewer'}
     if($MatchedStartupReview -and (-not $IndependentStartupReview -or $Scenario -cne 'Update' -or -not $Published -or $FirstVersion -cne '2026.12.24.8' -or $FirstSource -cne '8a22583c9fc90ba2295300de1d1a23c18636175c' -or $NextVersion -cne '2026.12.25.1' -or $NextSource -cne '2073358624a6a95c0b1f8de0da93d0ad3519f7ec')){throw 'Wrong exact matched startup reviewer'}
     if($background -and (-not $Published -or $FirstVersion -cne '2026.12.24.6' -or $NextVersion -cne '2026.12.24.8' -or
        $NextSource -cnotmatch '\A[a-f0-9]{40}\z' -or $NextSource -ceq $FirstSource -or -not $OldSetupSha256 -or -not $NewSetupSha256)){
@@ -241,7 +244,7 @@ try{
     if($DiagnosticStagesReview){
         $phase='exact diagnostic stage measurement'
         . (Join-Path $PSScriptRoot 'Invoke-HostedCoreMatchedStartupTrial.ps1')
-        foreach($i in 1,2,3){Measure-HostedCoreMatchedWindow $link $expectedBat $ExpectedSid $version $i -RequireStages}
+        foreach($i in 1,2,3){Measure-HostedCoreMatchedWindow $link $expectedBat $ExpectedSid $version $i -RequireStages -Post370Comparison:$Post370ComparisonReview}
     }
 
     if($Scenario -ceq 'EntryMaintenance' -or $background){

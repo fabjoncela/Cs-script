@@ -17,3 +17,42 @@ After both repeated measurements, the fixture holds the exact candidate BAT read
 `diagnostic_stage=true` accepts only `cafe-github-core-v2026.12.25.2` at the reviewed stage-diagnostics source `f895bb77a3779f3283b8db49dcd044bd4a76672d`, with an independently pinned successful owner build-only attempt, runtime/setup artifacts and file hashes. It cannot be combined with matched startup review. It creates a fresh standard user on one hosted Windows VM, independently verifies and installs the matching unpublished setup/runtime, then warms up and measures three actual Desktop shortcut launches. No baseline or production install is replaced. The previous matched 24.8/25.1 receipt stays separate.
 
 The observer reads only the exact verified owner's footer after checks settle. It accepts a bounded `CafeStartupStagesV1` accessibility description via UIA HelpText or exact-owner native WinForms MSAA footer description, validates all thirteen numerical fields and the matching source enum, and prints two fixed redacted numeric lines per trial. No UI actions for diagnostics, no other accessible fields or profile content, no raw logs or external write. Missing stages, undocumented values, wrong source or impossible bounds fail the test rather than reporting guessed results. Result receipt kind is `IndependentDiagnosticStagesReviewOnly`; it is not a publishing or routine authorization.
+
+## Post370 exact public Core 25.3 versus proposed Core 26.1 (review only)
+
+The earlier startup measurements do not include PR #370. This distinct mode
+uses the actual immutable public Core 2026.12.25.3 baseline (source
+e2f6603aa53de71f3bdcd5db4e2a8c3ad24ac5ea and all five exact public asset
+digests) and a single proposed unpublished Core 2026.12.26.1 candidate from
+reviewed main 2a20e9f41fdb992a6cea383fd09bf736663f08a9, which includes #370.
+No candidate tag/build is created by this source review.
+
+After independent source review and Windows fixture CI pass, verify the
+candidate coordinates again and obtain the unique retained owner-dispatched
+build-only archive pair from the existing tagged builder with publication
+disabled. Verify both archive identities, exact attempt and all five file
+hashes and GitHub attestations independently. Then dispatch the protected
+read-only independent startup reviewer on main with diagnostic_stage=true,
+post370_comparison=true, all other review flags false, and the exact closed
+candidate receipt. The public baseline is freshly downloaded from its
+immutable releases, with API inventory, known SHA-256 pins and real setup
+proof all checked. Do not use a mutable main artifact, repeat a candidate
+build in place of retained bytes, or allow a candidate release/draft.
+
+The reviewed native harness runs the exact installed Desktop shortcut on the
+same disposable Windows VM in two fresh, separate standard-user profiles:
+the public baseline first and the unpublished candidate second, each normal
+initial startup plus three timed starts. The observer validates the exact
+owner, BAT, first visible native window and bounded stage descriptions.
+All timed starts must settle with a fresh Backend source (stricter than
+accepting Mirror; no stale/fallback/pending reads count). Report first
+visible window, payload/UI first paint, fresh profile and settled latency,
+stage breakdown, individual runs and medians. Fixed ordering, observer
+polling and VM/network variation limit the result; it is not a stopwatch
+measurement of the owner's PC or a guarantee of sub-second startup.
+
+The sole receipt kind IndependentPost370DiagnosticComparisonReviewOnly has
+published=false and carries both source identities and nine bounded
+observations per version. It is not a routine release/promotion receipt.
+No live PC, pairing, Home, Web Runner or release policy is changed; actual
+update/rollback is separate.

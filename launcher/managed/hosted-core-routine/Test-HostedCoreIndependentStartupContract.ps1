@@ -17,6 +17,14 @@ try{
     $bad=$common.Clone();$bad.DiagnosticStagesReview=$true;Check 'Wrong exact diagnostic-stage Setup reviewer.' $bad
     $bad=$common.Clone();$bad.RequireFreshBackend=$true;Check 'Fresh Backend comparison requires exact diagnostic Setup review.' $bad
     $bad=$common.Clone();$bad.CombinedFunctionalReview=$true;Check 'Wrong exact combined Core functional reviewer.' $bad
+    $post=$common.Clone();$post.Post370ComparisonReview=$true;$post.DiagnosticStagesReview=$true;$post.RequireFreshBackend=$true
+    $post.FirstVersion='2026.12.26.1';$post.FirstSource='2a20e9f41fdb992a6cea383fd09bf736663f08a9'
+    $bad=$post.Clone();$bad.Published=$true;Check 'Wrong exact Post370 comparison reviewer.' $bad
+    $bad=$post.Clone();$bad.FirstSource='0'*40;Check 'Wrong exact Post370 comparison reviewer.' $bad
+    $bad=$post.Clone();$bad.RequireFreshBackend=$false;Check 'Wrong exact Post370 comparison reviewer.' $bad
+    $bad=$post.Clone();$bad.FirstVersion='2026.12.25.3';$bad.FirstSource='e2f6603aa53de71f3bdcd5db4e2a8c3ad24ac5ea';Check 'Wrong exact Post370 comparison reviewer.' $bad
+    $bad=$post.Clone();$bad.Scenario='Rollback';Check 'Wrong exact Post370 comparison reviewer.' $bad
+    $env:GITHUB_ACTOR='github-actions[bot]';Check 'Wrong exact Post370 comparison reviewer.' $post;$env:GITHUB_ACTOR='fabjoncela'
     $env:GITHUB_WORKFLOW_REF='fabjoncela/Cs-script/.github/workflows/cafe-core-routine-pilot.yml@refs/heads/main';Check 'This test is restricted to the reviewed, disposable hosted Windows job.' $common
 }finally{foreach($k in $old.Keys){[Environment]::SetEnvironmentVariable($k,$old[$k],'Process')}}
  . (Join-Path $PSScriptRoot 'Invoke-HostedCoreMatchedStartupTrial.ps1')

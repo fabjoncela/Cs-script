@@ -1,7 +1,7 @@
 import json
 import unittest
 from unittest.mock import patch
-from cafe_core_independent_pilot import BASE_PINS, BASE_SOURCE, BASE_VERSION, COMPARISON_BASELINE, COMPARISON_VERSION, COMPARISON_SOURCE, decode_receipt, prepare_review
+from cafe_core_independent_pilot import BASE_PINS, BASE_SOURCE, BASE_VERSION, COMPARISON_BASELINE, COMPARISON_VERSION, COMPARISON_SOURCE, POST370_VERSION, POST370_SOURCE, POST370_BASE_PINS, decode_receipt, prepare_review
 
 SOURCE="2073358624a6a95c0b1f8de0da93d0ad3519f7ec"
 VERSION="2026.12.25.1"
@@ -12,9 +12,15 @@ R={"tag":"cafe-github-core-v"+VERSION,"source":SOURCE,"runId":int(RUN),"runAttem
 INFO={"prior_version":BASE_VERSION,"prior_source":BASE_SOURCE,"artifact_id":"20","artifact_sha":"a"*64,"setup_artifact_id":"21","setup_artifact_sha":"b"*64}
 
 class Fake:
-    def __init__(self):
+    def __init__(self,post370=False):
         self.rows={"actions/runs/"+RUN:{"run_attempt":1,"actor":{"login":"fabjoncela"}},
-                   **{"releases/tags/"+tag:{"immutable":True,"assets":[{"name":name,"digest":"sha256:"+sha} for name,sha in pins.items()]} for tag,pins in BASE_PINS.items()}}
+                   **{"releases/tags/"+tag:{"immutable":True,"assets":[{"name":name,"digest":"sha256:"+sha} for name,sha in pins.items()]} for tag,pins in (POST370_BASE_PINS if post370 else BASE_PINS).items()}}
+        self.release_list=[]
+    def pages(self, endpoint, field):
+        if endpoint.endswith("/jobs"):
+            return [{"name":"fixtures","conclusion":"success","run_attempt":1},{"name":"candidate","conclusion":"success","run_attempt":1}]
+        if endpoint!="releases": raise ValueError("Unexpected fixture endpoint")
+        return self.release_list
     def get(self,endpoint,missing=False):
         return self.rows.get(endpoint) if missing else self.rows[endpoint]
 
@@ -51,6 +57,30 @@ class ReviewTests(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     prepare_review(Fake(),COMPARISON_VERSION,COMPARISON_SOURCE,RUN,candidate,*flags)
             with self.assertRaises(ValueError): prepare_review(Fake(),VERSION,SOURCE,RUN,R,False,False,True)
+    def test_post370_requires_exact_published_baseline_and_unpublished_candidate(self):
+        candidate={**R,"tag":"cafe-github-core-v"+POST370_VERSION,"source":POST370_SOURCE}
+        info={**INFO,"prior_version":COMPARISON_VERSION,"prior_source":COMPARISON_SOURCE}
+        with patch("cafe_core_independent_pilot.prepare",return_value=info):
+            self.assertEqual(prepare_review(Fake(post370=True),POST370_VERSION,POST370_SOURCE,RUN,candidate,True,False,False,True),info)
+            for flags in ((False,False,False,True),(True,True,False,True),(True,False,True,True),(True,False,False,False)):
+                with self.assertRaises(ValueError):
+                    prepare_review(Fake(post370=True),POST370_VERSION,POST370_SOURCE,RUN,candidate,*flags)
+            with self.assertRaises(ValueError):
+                prepare_review(Fake(post370=True),POST370_VERSION,"0"*40,RUN,candidate,True,False,False,True)
+            for tag in (candidate["tag"],"cafe-github-core-setup-v"+POST370_VERSION):
+                f=Fake(post370=True);f.release_list=[{"tag_name":tag,"draft":True}]
+                with self.assertRaises(ValueError):
+                    prepare_review(f,POST370_VERSION,POST370_SOURCE,RUN,candidate,True,False,False,True)
+            f=Fake(post370=True);f.rows["releases/tags/cafe-github-core-v"+COMPARISON_VERSION]["assets"][0]["digest"]="sha256:"+"0"*64
+            with self.assertRaises(ValueError):
+                prepare_review(f,POST370_VERSION,POST370_SOURCE,RUN,candidate,True,False,False,True)
+            f=Fake(post370=True);f.rows["releases/tags/cafe-github-core-setup-v"+COMPARISON_VERSION]["immutable"]=False
+            with self.assertRaises(ValueError):
+                prepare_review(f,POST370_VERSION,POST370_SOURCE,RUN,candidate,True,False,False,True)
+        with patch("cafe_core_independent_pilot.prepare",return_value=INFO):
+            with self.assertRaises(ValueError):
+                prepare_review(Fake(post370=True),POST370_VERSION,POST370_SOURCE,RUN,candidate,True,False,False,True)
+
     def test_independent_baseline_and_candidate(self):
         with patch("cafe_core_independent_pilot.prepare",return_value=INFO):
             self.assertEqual(prepare_review(Fake(),VERSION,SOURCE,RUN,R),INFO)
