@@ -436,6 +436,24 @@ try{
                         if(-not [IO.Directory]::Exists($item)){throw 'Guard modified malformed Starter record.'}
                     }finally{[IO.Directory]::Delete($item,$false)}
                 }
+                $slotRoot=Join-Path $starterFixture 'slots'
+                $slot=Join-Path $slotRoot '2026.12.23.3'
+                $null=[IO.Directory]::CreateDirectory($slot)
+                $accepted=Join-Path $slot 'starter-accepted.v1'
+                [IO.File]::WriteAllText($accepted,'orphan-proof')
+                try{
+                    if(Test-CafeControllerReplacementPreservesStarter $folder){throw 'Orphan accepted slot permitted controller replacement.'}
+                    if([IO.File]::ReadAllText($accepted) -cne 'orphan-proof'){throw 'Guard modified orphan receipt.'}
+                }finally{[IO.File]::Delete($accepted);[IO.Directory]::Delete($slot,$false)}
+                try{if(Test-CafeControllerReplacementPreservesStarter $folder){throw 'Empty slots directory treated as vacant Starter.'}}finally{[IO.Directory]::Delete($slotRoot,$false)}
+                foreach($leaf in @('slots','StarterOff','unknown-file')){
+                    $unknown=Join-Path $starterFixture $leaf
+                    [IO.File]::WriteAllText($unknown,'untouched')
+                    try{
+                        if(Test-CafeControllerReplacementPreservesStarter $folder){throw 'Unknown/partial Starter inventory permitted controller replacement.'}
+                        if([IO.File]::ReadAllText($unknown) -cne 'untouched'){throw 'Guard modified partial Starter inventory.'}
+                    }finally{[IO.File]::Delete($unknown)}
+                }
                 if(-not (Test-CafeControllerReplacementPreservesStarter $folder)){throw 'Empty Starter fixture blocked maintenance.'}
             }finally{[IO.Directory]::Delete($starterFixture,$false)}
             # Verify the actual pair digest reader and revocation barrier
