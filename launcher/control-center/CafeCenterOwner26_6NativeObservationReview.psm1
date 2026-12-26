@@ -1,6 +1,6 @@
 #Requires -Version 5.1
 # Private, source-only exact observation seam for the separately verified
-# .26.6 controller and retained .26.8 runtime. Never import on a live host:
+# .26.6 controller and retained .26.10 runtime. Never import on a live host:
 # a future independently attested native host must embed the reviewed closed
 # consumer/transport and hold/revalidate the actual scope before calling.
 Set-StrictMode -Version Latest
@@ -40,9 +40,9 @@ function Get-CafeCenterOwner26_6NativeObservationReview(
     if(-not $status -or $status.Status -cne 'HomeRuntimeVerified'){return 'NativeReceiptUnavailableReviewOnly'}
     # The receipt version is the retained runtime version, never the new
     # controller version. Check exact Agent and launcher subject digests too.
-    if($status.Version -cne '2026.12.26.8' -or
+    if($status.Version -cne '2026.12.26.10' -or
        $status.AgentDigest -cne 'ec9f66bda7ac9de315b3d377f35a48973c66b71151fcfe00594ee16c5b043c98' -or
-       $status.LauncherDigest -cne '8b78f1a72bb70375748a9e0a1b90a93b2d0ea56521f8e78b55111b995b9a2554'){
+       $status.LauncherDigest -cne '887bb2600dc0e2835ca17746bf83eecc07b7f0885cced21026fb95be90c467da'){
         return 'DistinctRuntimeIdentityMismatchReviewOnly'
     }
     # This exact structural observation is not a proof, consent, health

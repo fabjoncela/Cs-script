@@ -62,12 +62,12 @@ try{
     foreach($name in 'TryEnter','CreateJobObject','SetInformationJobObject','AssignProcessToJobObject','GetCurrentProcess'){if(-not $tree.GetMethod($name,$flags)){throw 'Native containment metadata missing.'}}
     if([int]$tree.GetField('KillOnClose',$flags).GetRawConstantValue() -ne 0x2000){throw 'Native containment limit differs.'}
     $dest=Join-Path $proofRoot 'HomeController266';$null=[IO.Directory]::CreateDirectory($dest);[IO.File]::Copy($controllerProof,(Join-Path $dest 'controller-proof.jsonl'),$false)
-    $runtime=Join-Path $inputs 'runtime268';$dest=Join-Path $proofRoot 'HomeRuntime268';$null=[IO.Directory]::CreateDirectory($dest)
-    $runtimePins=[ordered]@{'cafe-home-runtime.manifest.json'=@(382,'33b0f48ccb2ca16e6c0111047e07d4e9b832044611dc9f9cd6ae4f59fd2a17db');'cafe-home-runtime.zip'=@(305740,'9559078fffad16941d15f058bc0910851f6bee93dbdac5ed30dd2c412d0a7866');'runtime-proof.jsonl'=@(11898,'14f94c280de2d89248ae6dfa2caee7b3fda338175607e0c1d237131b1b2c2d1d')}
+    $runtime=Join-Path $inputs 'runtime2610';$dest=Join-Path $proofRoot 'HomeRuntime2610';$null=[IO.Directory]::CreateDirectory($dest)
+    $runtimePins=[ordered]@{'cafe-home-runtime.manifest.json'=@(383,'fbad5290de12d67ba1c8a198d05712c1c8c06a69d8357e24c6eddf69d32016b8');'cafe-home-runtime.zip'=@(308412,'c60f1cfc8cba702792c3314187218ddb7dfe56243358020ecb3cfd391d72466f');'runtime-proof.jsonl'=@(11863,'3dae864b8438072f5a8f401eee3e3414f034ba96010ff2cb144db1ad5b276d55')}
     foreach($name in $runtimePins.Keys){$p=Join-Path $runtime $name;Hold-Exact $p $runtimePins[$name][0] $runtimePins[$name][1]}
     $null=Import-Module (Join-Path $repo 'launcher/managed/CafeManagedGitHubRuntimeAttestation.psm1') -DisableNameChecking
-    $verified=Test-CafeGitHubRuntimeRelease -Family Home -Version '2026.12.26.8' -MinimumVersion '2026.12.26.7' -SourceSha 'acfe56a3e125648884865758f8805f37050a1c89' -ReleaseDirectory $runtime -VerifierPath $verifier -TrustedRootPath $root -IndependentVerifierSha256 $verifierPin -IndependentRootSha256 $rootPin
-    if($verified.Status -cne 'VerifiedReviewOnly' -or $verified.Version -cne '2026.12.26.8' -or $verified.SourceSha -cne 'acfe56a3e125648884865758f8805f37050a1c89'){throw 'Separate retained runtime proof rejected.'}
+    $verified=Test-CafeGitHubRuntimeRelease -Family Home -Version '2026.12.26.10' -MinimumVersion '2026.12.26.9' -SourceSha 'd02cce218c6dd93d3a8d885b1a891c10ec77b261' -ReleaseDirectory $runtime -VerifierPath $verifier -TrustedRootPath $root -IndependentVerifierSha256 $verifierPin -IndependentRootSha256 $rootPin
+    if($verified.Status -cne 'VerifiedReviewOnly' -or $verified.Version -cne '2026.12.26.10' -or $verified.SourceSha -cne 'd02cce218c6dd93d3a8d885b1a891c10ec77b261'){throw 'Separate retained runtime proof rejected.'}
     foreach($name in $runtimePins.Keys){[IO.File]::Copy((Join-Path $runtime $name),(Join-Path $dest $name),$false)}
     # Full source/bundle fixture never runs --verify-owner on complete input.
     & "$PSHOME\powershell.exe" -NoProfile -NonInteractive -File (Join-Path $PSScriptRoot 'Test-NativeOwner266Source.ps1') -DisposableProofRoot $inputs
@@ -95,5 +95,5 @@ try{
     if($LASTEXITCODE -or (& $exe '--verify-fixed-bundle') -cne 'NativeOwner266BundleVerifiedNotActivated' -or $LASTEXITCODE){throw 'Final exact owner266 bundle rejected.'}
     if((Get-Item -LiteralPath $exe).Length -lt 1 -or (Get-Item -LiteralPath $exe).Length -gt 4MB -or @(Get-ChildItem -LiteralPath $out -Force).Count -ne 1){throw 'Unexpected build-only output.'}
     [IO.File]::AppendAllText($env:GITHUB_OUTPUT,('sha256='+(Get-FileHash -LiteralPath $exe).Hash.ToLowerInvariant()+[char]10),[Text.UTF8Encoding]::new($false))
-    'PASS: exact original proofs, retained Home268 and separate Home266 controller proof/closure verified; build-only native owner266 artifact; no owner execution.'
+    'PASS: exact original proofs, retained Home2610 and separate Home266 controller proof/closure verified; build-only native owner266 artifact; no owner execution.'
 }finally{foreach($f in $leases){$f.Dispose()}}

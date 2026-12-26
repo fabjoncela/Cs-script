@@ -56,13 +56,13 @@ try{
     }
 }finally{$z.Dispose()}
 # Retained runtime is a separate immutable public subject, not .26.6 build.
-$runtimeSource='acfe56a3e125648884865758f8805f37050a1c89';$runtimeTag='cafe-github-home-v2026.12.26.8'
+$runtimeSource='d02cce218c6dd93d3a8d885b1a891c10ec77b261';$runtimeTag='cafe-github-home-v2026.12.26.10'
 $release=Read-Api "releases/tags/$runtimeTag";$runtimeRef=Read-Api "git/ref/tags/$runtimeTag"
-$runtimePins=[ordered]@{'cafe-home-runtime.manifest.json'=@(382,'33b0f48ccb2ca16e6c0111047e07d4e9b832044611dc9f9cd6ae4f59fd2a17db');'cafe-home-runtime.zip'=@(305740,'9559078fffad16941d15f058bc0910851f6bee93dbdac5ed30dd2c412d0a7866');'runtime-proof.jsonl'=@(11898,'14f94c280de2d89248ae6dfa2caee7b3fda338175607e0c1d237131b1b2c2d1d')}
+$runtimePins=[ordered]@{'cafe-home-runtime.manifest.json'=@(383,'fbad5290de12d67ba1c8a198d05712c1c8c06a69d8357e24c6eddf69d32016b8');'cafe-home-runtime.zip'=@(308412,'c60f1cfc8cba702792c3314187218ddb7dfe56243358020ecb3cfd391d72466f');'runtime-proof.jsonl'=@(11863,'3dae864b8438072f5a8f401eee3e3414f034ba96010ff2cb144db1ad5b276d55')}
 if($release.tag_name -cne $runtimeTag -or $release.immutable -isnot [bool] -or -not $release.immutable -or $release.draft -isnot [bool] -or $release.draft -or
    $release.prerelease -isnot [bool] -or -not $release.prerelease -or -not $release.published_at -or @($release.assets).Count -ne 3 -or
    $runtimeRef.ref -cne ('refs/tags/'+$runtimeTag) -or $runtimeRef.object.type -cne 'commit' -or $runtimeRef.object.sha -cne $runtimeSource){throw 'Exact immutable retained runtime required.'}
-$runtime=Join-Path $folder 'runtime268';$null=[IO.Directory]::CreateDirectory($runtime)
+$runtime=Join-Path $folder 'runtime2610';$null=[IO.Directory]::CreateDirectory($runtime)
 $curl=Join-Path ([Environment]::SystemDirectory) 'curl.exe'
 foreach($name in $runtimePins.Keys){
     $asset=@($release.assets|Where-Object name -ceq $name)
@@ -72,4 +72,4 @@ foreach($name in $runtimePins.Keys){
     & $curl --disable --fail --silent --show-error --location --max-redirs 3 --proto '=https' --proto-redir '=https' --connect-timeout 15 --max-time 180 --max-filesize $pin[0] --output $path $url
     if($LASTEXITCODE -or (Get-Item -LiteralPath $path).Length -ne $pin[0] -or (Get-FileHash -LiteralPath $path).Hash.ToLowerInvariant() -cne $pin[1]){throw 'Retained runtime downloaded bytes differ.'}
 }
-'PASS: exact historic proof inputs, .26.6 controller artifact, immutable .26.8 runtime inputs prepared; no publication or installation.'
+'PASS: exact historic proof inputs, .26.6 controller artifact, immutable .26.10 runtime inputs prepared; no publication or installation.'

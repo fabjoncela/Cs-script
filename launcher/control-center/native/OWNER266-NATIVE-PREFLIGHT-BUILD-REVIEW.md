@@ -1,12 +1,17 @@
-# Separate native owner266 / runtime268 read-only preflight build
+# Separate native owner266 / runtime2610 read-only preflight build
 
 This is a separate source-only review and build-only path for the exact
-retained Home Controller 26.6 and immutable Home runtime 26.8. Historical
+retained Home Controller 26.6 and immutable Home runtime 26.10. Historical
 owner20/263/265 hosts, proof closures, selected .19 companion, original .17
 base and independent .20 same-byte build-only proof are unchanged. The new
 host has no writer, enrollment, consent, finalizer, launch or release route.
 A newer runtime, Controller, proof family, shortcut or scope is not an
 input parameter: it needs its own reviewed pins.
+
+The unmerged runtime268 proposal was superseded by the separately verified
+immutable 26.10 runtime from build 52015441503. The historical 26.8 and
+26.9 sources and released assets remain unchanged; neither is admitted by
+this successor. The 26.6 Controller and all historical proof pins are untouched.
 
 ## Exact independent inputs
 
@@ -25,18 +30,18 @@ The independently archived image was reflection-only checked to have
 The hosted build requires actual MaintenanceV2 and contained native
 process-tree metadata in addition to exact held offline attestation.
 
-Retained runtime 26.8 comes separately from immutable public Home tag
-cafe-github-home-v2026.12.26.8, source
-acfe56a3e125648884865758f8805f37050a1c89. Its exact three assets:
+Retained runtime 26.10 comes separately from immutable public Home tag
+cafe-github-home-v2026.12.26.10, source
+d02cce218c6dd93d3a8d885b1a891c10ec77b261. Its exact three assets:
 
 | Asset | Bytes | SHA-256 |
 |---|---:|---|
-| Manifest | 382 | 33b0f48ccb2ca16e6c0111047e07d4e9b832044611dc9f9cd6ae4f59fd2a17db |
-| ZIP | 305740 | 9559078fffad16941d15f058bc0910851f6bee93dbdac5ed30dd2c412d0a7866 |
-| Runtime proof | 11898 | 14f94c280de2d89248ae6dfa2caee7b3fda338175607e0c1d237131b1b2c2d1d |
+| Manifest | 383 | fbad5290de12d67ba1c8a198d05712c1c8c06a69d8357e24c6eddf69d32016b8 |
+| ZIP | 308412 | c60f1cfc8cba702792c3314187218ddb7dfe56243358020ecb3cfd391d72466f |
+| Runtime proof | 11863 | 3dae864b8438072f5a8f401eee3e3414f034ba96010ff2cb144db1ad5b276d55 |
 
 The released manifest declares exact Cafe subject
-8b78f1a72bb70375748a9e0a1b90a93b2d0ea56521f8e78b55111b995b9a2554
+887bb2600dc0e2835ca17746bf83eecc07b7f0885cced21026fb95be90c467da
 and Agent subject
 ec9f66bda7ac9de315b3d377f35a48973c66b71151fcfe00594ee16c5b043c98.
 The controller version is never derived from this runtime version.
@@ -76,7 +81,7 @@ then complete genuine standard-user disposable held positive/negative
 owner/scope/status and nested containment qualification, including the
 actual retained runtime and safe timeout. Only then separately approve
 one real read-only VerifyOnly observation on the exact same-pair PC.
-A changed runtime (including 26.9) must defer rather than re-use this
+Prior 26.8/26.9 and any changed future runtime must defer rather than re-use this
 host. A distinct operational combined Center candidate, independently
 admitted writer/finalizer, durable recovery, genuine typed owner consent
 and actual paired acceptance still precede independent publication and

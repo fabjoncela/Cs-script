@@ -73,10 +73,10 @@ namespace CafeLauncher.CenterNative {
     }
     internal static class NativeOwner266Preflight {
         internal static readonly string[][] Rows = {
-            new [] {"launcher/control-center/native/NativeOwner266Adapter.ps1", "22206", "5313d44fba6f65d3abaef3755797d57d55f306058551e5ccc56600ae83a69b0b"},
+            new [] {"launcher/control-center/native/NativeOwner266Adapter.ps1", "22209", "a75cd7e3539617d779dfe5195c72cf185f2e966f8bdfd03d05a43a3183c38720"},
             new [] {"launcher/control-center/CafeControlCenterInstall.psm1", "31497", "4c0f74be6d71e2bc1e9cad4eeca56479b28237dc708cdfa712a53f8cbb894be9"},
             new [] {"launcher/control-center/CafeControlCenterIndependentProof.psm1", "11023", "9ddea40ced3b4cc4eda9ee0ffdc84504ffe17f10c9208a246c721ea3ca796386"},
-            new [] {"launcher/control-center/CafeCenterOwner26_6NativeObservationReview.psm1", "4134", "046debe23623208daedae529c49e543b49e8df145680c8ac26422ac40f4deacd"},
+            new [] {"launcher/control-center/CafeCenterOwner26_6NativeObservationReview.psm1", "4136", "cf32d592b7b903e80d4e64e236555f99cfa1124b0346de94ec775a2c93e8dc52"},
             new [] {"launcher/control-center/CafeControlCenterHomeStatusConsumerReview.ps1", "3504", "ffd7d6b0f01bfb3cddcb581bd92f5bd574660f546010b9fb3b8d89f0e197b619"},
             new [] {"launcher/control-center/CafeControlCenterHomeStatusTransportReview.ps1", "8431", "2d32973629e1124b04cedd0204f4364b1961f3dc668c2860212b64e816b47bbf"},
             new [] {"launcher/managed/CafeManagedInstallerAttestation.psm1", "10120", "1e0b2bd23f0902f8651e91b5721f0a718fbe57837f410bba2bc268d30b3ca178"},
@@ -88,9 +88,9 @@ namespace CafeLauncher.CenterNative {
             new [] {"proof/Home19/control-center-proof.jsonl", "11828", "0c022f57c7598df5461c7511c9d73e7341ff5330e5c76398214609085d1bb3db"},
             new [] {"proof/Independent20/control-center-proof.jsonl", "12402", "de2f417b89e373a6c4546c36b9f431b210edfd5351caa1ea30379d87a5eb1c3d"},
             new [] {"proof/HomeController266/controller-proof.jsonl", "11683", "2722d3046e5923d9e67416b72df392c14c9512dea2ea185e6c140a79ca2813c1"},
-            new [] {"proof/HomeRuntime268/cafe-home-runtime.manifest.json", "382", "33b0f48ccb2ca16e6c0111047e07d4e9b832044611dc9f9cd6ae4f59fd2a17db"},
-            new [] {"proof/HomeRuntime268/cafe-home-runtime.zip", "305740", "9559078fffad16941d15f058bc0910851f6bee93dbdac5ed30dd2c412d0a7866"},
-            new [] {"proof/HomeRuntime268/runtime-proof.jsonl", "11898", "14f94c280de2d89248ae6dfa2caee7b3fda338175607e0c1d237131b1b2c2d1d"},
+            new [] {"proof/HomeRuntime2610/cafe-home-runtime.manifest.json", "383", "fbad5290de12d67ba1c8a198d05712c1c8c06a69d8357e24c6eddf69d32016b8"},
+            new [] {"proof/HomeRuntime2610/cafe-home-runtime.zip", "308412", "c60f1cfc8cba702792c3314187218ddb7dfe56243358020ecb3cfd391d72466f"},
+            new [] {"proof/HomeRuntime2610/runtime-proof.jsonl", "11863", "3dae864b8438072f5a8f401eee3e3414f034ba96010ff2cb144db1ad5b276d55"},
         };
         private static string AdapterPath = "launcher/control-center/native/NativeOwner266Adapter.ps1";
         [STAThread]

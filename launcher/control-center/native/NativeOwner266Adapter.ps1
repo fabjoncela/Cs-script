@@ -45,7 +45,7 @@ $legacy=[ordered]@{family='Home';version='2026.12.24.17';source='e1b31205b7c4f36
 $old=[ordered]@{family='Home';version='2026.12.24.19';source='a3323f66df81db23c45a3857ba7a2725e009bb72';companion='362244c3f5ee7b4d4c5432bdcb377d335bbcbd05e4de36e88e06fefdc2fb16be';proof='0c022f57c7598df5461c7511c9d73e7341ff5330e5c76398214609085d1bb3db'}
 $new=[ordered]@{family='ControlCenter';version='2026.12.24.20';source='0795b7cd9282787942d2544cf980adb0000d6f00';companion=$old.companion;proof='de2f417b89e373a6c4546c36b9f431b210edfd5351caa1ea30379d87a5eb1c3d'}
 $controllerVersion='2026.12.26.6';$controllerSource='555e0cb0227683f16892f19279eb5c94f964e2f0'
-$runtimeVersion='2026.12.26.8';$runtimeSource='acfe56a3e125648884865758f8805f37050a1c89'
+$runtimeVersion='2026.12.26.10';$runtimeSource='d02cce218c6dd93d3a8d885b1a891c10ec77b261'
 $verifierPin='0f91a3524706cd8dd4842ba269d972952683e5380dbf73c86330195e7a6e8cab';$rootPin='5c2561eca7f9788cc64936d823f42674c793ffabd41a345ef78dfad111881940'
 $legacyInventoryPin='782ff8488096a288de4ccdaf4135ab2a235254200120ef72e842793e6e8cfd25'
 $paths=& $install {Assert-CenterCurrentUser}
@@ -204,14 +204,14 @@ try{
     $verifiedController=& $trustModule {param($v,$r,$e,$b,$p) Invoke-CafeAttestationVerifier $v (Get-CafeAttestationArguments $p $e $r $b) ([IO.Path]::GetDirectoryName($v))} $verifier $trustedRoot $entry $Home266ControllerProofPath $policy
     if($verifiedController -isnot [bool] -or -not $verifiedController){return 'NativeOwner266DeferredNotActivated'}
     $inventory=Get-LegacyInventory $controllerLease
-    $runtimeDir=Join-Path $bundleRoot 'proof/HomeRuntime268'
-    $runtimePins=[ordered]@{'cafe-home-runtime.manifest.json'='33b0f48ccb2ca16e6c0111047e07d4e9b832044611dc9f9cd6ae4f59fd2a17db';'cafe-home-runtime.zip'='9559078fffad16941d15f058bc0910851f6bee93dbdac5ed30dd2c412d0a7866';'runtime-proof.jsonl'='14f94c280de2d89248ae6dfa2caee7b3fda338175607e0c1d237131b1b2c2d1d'}
-    $verifiedRuntime=Test-CafeGitHubRuntimeRelease -Family Home -Version $runtimeVersion -MinimumVersion '2026.12.26.7' -SourceSha $runtimeSource -ReleaseDirectory $runtimeDir -VerifierPath $verifier -TrustedRootPath $trustedRoot -IndependentVerifierSha256 $verifierPin -IndependentRootSha256 $rootPin
+    $runtimeDir=Join-Path $bundleRoot 'proof/HomeRuntime2610'
+    $runtimePins=[ordered]@{'cafe-home-runtime.manifest.json'='fbad5290de12d67ba1c8a198d05712c1c8c06a69d8357e24c6eddf69d32016b8';'cafe-home-runtime.zip'='c60f1cfc8cba702792c3314187218ddb7dfe56243358020ecb3cfd391d72466f';'runtime-proof.jsonl'='3dae864b8438072f5a8f401eee3e3414f034ba96010ff2cb144db1ad5b276d55'}
+    $verifiedRuntime=Test-CafeGitHubRuntimeRelease -Family Home -Version $runtimeVersion -MinimumVersion '2026.12.26.9' -SourceSha $runtimeSource -ReleaseDirectory $runtimeDir -VerifierPath $verifier -TrustedRootPath $trustedRoot -IndependentVerifierSha256 $verifierPin -IndependentRootSha256 $rootPin
     if($verifiedRuntime.Status -cne 'VerifiedReviewOnly'){return 'NativeOwner266DeferredNotActivated'}
-    $retained=Join-Path $root 'GitHubRuntimeIntake\Home\cafe-home-runtime-2026.12.26.8'
+    $retained=Join-Path $root 'GitHubRuntimeIntake\Home\cafe-home-runtime-2026.12.26.10'
     foreach($leaf in $runtimePins.Keys){$null=Hold-Exact (Join-Path $retained $leaf) $leaf 2MB $runtimePins[$leaf]}
     $null=Hold-Exact (Join-Path $retained 'HomeRemote.ps1') 'HomeRemote.ps1' 2MB 'ec9f66bda7ac9de315b3d377f35a48973c66b71151fcfe00594ee16c5b043c98'
-    $null=Hold-Exact (Join-Path $retained 'cafe.bat') 'cafe.bat' 2MB '8b78f1a72bb70375748a9e0a1b90a93b2d0ea56521f8e78b55111b995b9a2554'
+    $null=Hold-Exact (Join-Path $retained 'cafe.bat') 'cafe.bat' 2MB '887bb2600dc0e2835ca17746bf83eecc07b7f0885cced21026fb95be90c467da'
     $stage='BoundScope'
     $binding=Hold-Local (Join-Path $center 'home-control.v1') 8KB
     $pair=Hold-Local (Join-Path $root 'HomeRemote\Device.json') 64KB
