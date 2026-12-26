@@ -205,6 +205,8 @@ function Start-CafeInitialProfileRefresh {
     try{
         Initialize-CafeManagedStartupReadType
         $defs=@('function Get-CafeHttpBytes {'+(Get-Command Get-CafeManagedCancellableStartupHttpBytes -CommandType Function).Definition+'}')
+        $featureSource=Get-Command Expand-CafeFeatureSource -CommandType Function -ErrorAction SilentlyContinue
+        if($featureSource){$defs+=('function Expand-CafeFeatureSource {'+$featureSource.Definition+'}')}
         foreach($name in @('ConvertFrom-CafeCloudJson','Assert-CafeCloudSnapshot','ConvertTo-CafeGraphicsPreset','Get-CafeCS2CfgSensitivity','ConvertTo-CafeCS2Sensitivity','Get-CafeBackendSnapshotData','Get-CafeMirrorSnapshotData')){
             $definition=(Get-Command $name -CommandType Function).Definition
             if($name -ceq 'Get-CafeBackendSnapshotData'){

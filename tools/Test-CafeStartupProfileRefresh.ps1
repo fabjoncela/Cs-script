@@ -10,6 +10,7 @@ $t=$null;$e=$null
 $ast=[Management.Automation.Language.Parser]::ParseInput(($src[($marker+1)..($src.Length-1)] -join [Environment]::NewLine),[ref]$t,[ref]$e)
 if($e.Count){throw $e[0]}
 $names=@('ConvertFrom-CafeCloudJson','Assert-CafeCloudSnapshot','ConvertTo-CafeGraphicsPreset','Get-CafeCS2CfgSensitivity','ConvertTo-CafeCS2Sensitivity','Get-CafeBackendSnapshotData','Get-CafeMirrorSnapshotData','Get-CafeBackendSnapshot','Get-CafeMirrorSnapshot','Assert-CafeMirrorRevision','Get-CafeCloudSnapshot','Refresh-ProfileFromBackend','Get-CafeStartupProfileToken','Start-CafeInitialProfileRefresh','Complete-CafeInitialProfileRefresh')
+if($ast.Find({param($n)$n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq 'Expand-CafeFeatureSource'},$true)){$names+='Expand-CafeFeatureSource'}
 if($ManagedPayloadPath){
     $names+=@('Initialize-CafeManagedStartupReadType','Get-CafeManagedCancellableStartupHttpBytes','Stop-CafeManagedStartupProfileWorker','Start-CafeProcessInitialProfileRefresh','Complete-CafeProcessInitialProfileRefresh')
 }
@@ -95,6 +96,9 @@ try{
     if($script:StartupProfileJob.State -eq 'Completed' -or $script:Saved){throw 'Worker did not dispatch asynchronously'}
     Finish-Fixture
     if($script:Saved -ne 1 -or $script:GamingProfiles['FabMode'].LogitechDPI -ne 850 -or $script:BackendRevisions['FabMode'] -ne 11 -or $script:ReadSource -ne 'Backend'){throw ('Verified startup response was not applied: '+$script:ReadSource+' '+$script:Outcome)}
+    if($ManagedPayloadPath -and $text.Contains('Cafe.SharedFeatures.GraphicsPresetV1') -and -not ('Cafe.SharedFeatures.GraphicsPresetV1' -as [type])){
+        throw 'The managed startup runspace did not load the shared graphics validator.'
+    }
     Write-Host ('Mock network 3x400ms dispatched in '+$dispatch+'ms; result committed at '+$watch.ElapsedMilliseconds+'ms, on UI thread.')
     $script:BackendBaseUrl='https://revision-mismatch.invalid'
     Start-CafeInitialProfileRefresh

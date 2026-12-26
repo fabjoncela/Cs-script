@@ -14,6 +14,7 @@ $uiFunction=$ast.Find({param($n)$n -is [Management.Automation.Language.FunctionD
 $editorFunction=$ast.Find({param($n)$n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq 'Show-ProfileEditor'},$true)
 $workerFunction=$ast.Find({param($n)$n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq 'New-CafeGraphicsHistoryWorker'},$true)
 if(-not $uiFunction -or -not $editorFunction -or -not $workerFunction){throw 'Graphics history UI, editor, or background worker source was not found.'}
+$workerSource=[IO.File]::ReadAllText((Join-Path $root 'shared-features\GraphicsHistoryBackgroundWorker.cs'))
 Invoke-Expression $uiFunction.Extent.Text
 $editorSource=$editorFunction.Extent.Text
 foreach($required in @(
@@ -40,9 +41,9 @@ if($completionSource -match '\.GetNewClosure\(\)'){
 }
 if($editorSource -notmatch 'httpStatus=''\+\[string\]\$sender\.HttpStatusCode' -or
    $editorSource -notmatch 'uri=''\+\[string\]\$sender\.RequestUri' -or
-   $workerFunction.Extent.Text -notmatch 'public object RequestContext \{ get; set; \}' -or
-   $workerFunction.Extent.Text -notmatch 'public int HttpStatusCode \{ get; private set; \}' -or
-   $workerFunction.Extent.Text -notmatch 'public string RequestUri \{ get; private set; \}'){
+   $workerSource -notmatch 'public object RequestContext \{ get; set; \}' -or
+   $workerSource -notmatch 'public int HttpStatusCode \{ get; private set; \}' -or
+   $workerSource -notmatch 'public string RequestUri \{ get; private set; \}'){
     throw 'The history worker must retain request context, URL, and HTTP status.'
 }
 
