@@ -4,6 +4,8 @@ Set-StrictMode -Version Latest
 $ErrorActionPreference='Stop'
 
 function Stop-CafeReviewDraft([string]$Reason){throw [ArgumentException]::new($Reason)}
+function Test-CafeReviewOrdinal($Left,$Right){return ($Left -is [string] -and $Right -is [string] -and [string]::Equals($Left,$Right,[StringComparison]::Ordinal))}
+function Test-CafeReviewOrdinalMember($Value,$Fields){foreach($field in $Fields){if(Test-CafeReviewOrdinal $Value $field){return $true}};return $false}
 function Test-CafeReviewInteger($Value){return ($Value -is [int] -or $Value -is [long])}
 function ConvertTo-CafeReviewDraftMap($Value){
     if($Value -isnot [System.Collections.IDictionary] -and $Value -isnot [pscustomobject]){Stop-CafeReviewDraft 'invalid-request'}
@@ -31,7 +33,7 @@ function Copy-CafeReviewDraftObject($Value){
 }
 function Assert-CafeReviewFields($Value,[string[]]$Fields,[string]$Reason,[switch]$Subset){
     if($Value -isnot [System.Collections.IDictionary]){Stop-CafeReviewDraft $Reason}
-    foreach($key in $Value.Keys){if($key -cnotin $Fields){Stop-CafeReviewDraft $Reason}}
+    foreach($key in $Value.Keys){if(-not (Test-CafeReviewOrdinalMember $key $Fields)){Stop-CafeReviewDraft $Reason}}
     if(-not $Subset -and $Value.Count -ne $Fields.Count){Stop-CafeReviewDraft $Reason}
 }
 function ConvertTo-CafeReviewJsonString([string]$Value){
@@ -85,35 +87,45 @@ function Assert-CafeReviewNumber($Value,$Rule,[switch]$Enum){
 }
 function Assert-CafeReviewProfile($Profile,[string]$Name,$Catalogue){
     Assert-CafeReviewFields $Profile $Catalogue.profileFields 'invalid-draft'
-    if(-not (Test-CafeReviewInteger $Profile.SchemaVersion) -or $Profile.SchemaVersion -ne 1 -or $Profile.ProfileName -isnot [string] -or $Profile.ProfileName -cne $Name){Stop-CafeReviewDraft 'invalid-draft'}
+    if(-not (Test-CafeReviewInteger $Profile.SchemaVersion) -or $Profile.SchemaVersion -ne 1 -or $Profile.ProfileName -isnot [string] -or -not (Test-CafeReviewOrdinal $Profile.ProfileName $Name)){Stop-CafeReviewDraft 'invalid-draft'}
     $rules=ConvertTo-CafeReviewDraftMap $Catalogue.profileNumericRules
-    foreach($key in $rules.Keys){Assert-CafeReviewNumber $Profile[$key] $rules[$key] -Enum:($key -ceq 'ScalingMode')}
+    foreach($key in $rules.Keys){Assert-CafeReviewNumber $Profile[$key] $rules[$key] -Enum:(Test-CafeReviewOrdinal $key 'ScalingMode')}
     foreach($key in $Catalogue.profileBooleanFields){if($Profile[$key] -isnot [bool]){Stop-CafeReviewDraft 'invalid-draft'}}
     if($Profile.VoicePushToTalkKey -isnot [string] -or ($Profile.VoicePushToTalkKey -and $Profile.VoicePushToTalkKey -cnotmatch '\A(?:[A-Z]|[0-9]|F(?:[1-9]|1[0-2])|MOUSE[1-5]|CAPSLOCK|ALT|SHIFT|CTRL|SPACE|TAB)\z')){Stop-CafeReviewDraft 'invalid-draft'}
     $names=ConvertTo-CafeReviewDraftMap $Catalogue.profileCfgFiles
-    if($Profile.CfgDownloadUrl -isnot [string] -or $Profile.CfgDownloadUrl -cne ('/v1/cfg/'+$names[$Name])){Stop-CafeReviewDraft 'invalid-snapshot'}
+    if($Profile.CfgDownloadUrl -isnot [string] -or -not (Test-CafeReviewOrdinal $Profile.CfgDownloadUrl ('/v1/cfg/'+$names[$Name]))){Stop-CafeReviewDraft 'invalid-draft'}
     # Website URL is opaque and uneditable. Native prototype admits only the
     # exact canonical subset also recognized by .NET; no URL is opened.
     $u=$Profile.LaunchWebsiteUrl;$uri=$null
-    if($u -isnot [string] -or $u.Length -gt 2048 -or $u -match '[\x00-\x20\x7f]' -or -not [Uri]::TryCreate($u,[UriKind]::Absolute,[ref]$uri) -or $uri.Scheme -cnotin @('https','http') -or $uri.UserInfo -or $u -match '\Ahttps?://[^/?#]*@' -or -not $uri.Host -or $uri.AbsoluteUri -cne $u){Stop-CafeReviewDraft 'invalid-snapshot'}
+    # Backend canonical quote-safe URL bytes are ASCII. Reject raw controls,
+    # non-ASCII/ignorable characters, unsafe punctuation and empty delimiters.
+    if($u -isnot [string] -or $u.Length -gt 2048 -or $u -match '[^\x21-\x7e]'){Stop-CafeReviewDraft 'invalid-snapshot'}
+    $parts=[regex]::Match($u,'\A(?<scheme>https?)://(?<authority>[^/?#]+)(?<path>/[^?#]*)(?:\?(?<query>[^#]*))?(?:#(?<fragment>.*))?\z')
+    if(-not $parts.Success -or $parts.Groups['authority'].Value.Contains('@')){Stop-CafeReviewDraft 'invalid-snapshot'}
+    if($parts.Groups['path'].Value -cnotmatch '\A[A-Za-z0-9/%:@\-._~!$&''()*+,;=]*\z'){Stop-CafeReviewDraft 'invalid-snapshot'}
+    foreach($part in @('query','fragment')){
+        $group=$parts.Groups[$part]
+        if($group.Success -and ($group.Value.Length -eq 0 -or $group.Value -cnotmatch '\A[A-Za-z0-9/?%:@\-._~!$&''()*+,;=]*\z')){Stop-CafeReviewDraft 'invalid-snapshot'}
+    }
+    if(-not [Uri]::TryCreate($u,[UriKind]::Absolute,[ref]$uri) -or -not (Test-CafeReviewOrdinalMember $uri.Scheme @('https','http')) -or $uri.UserInfo -or -not $uri.Host -or -not (Test-CafeReviewOrdinal $uri.AbsoluteUri $u)){Stop-CafeReviewDraft 'invalid-snapshot'}
 }
 function Assert-CafeReviewGraphics($Graphics,[string]$Name,$Catalogue){
     Assert-CafeReviewFields $Graphics @('SchemaVersion','ProfileName','DisplayPolicy','RefreshPolicy','ScalingMode','Settings') 'invalid-draft'
-    if(-not (Test-CafeReviewInteger $Graphics.SchemaVersion) -or $Graphics.SchemaVersion -ne 1 -or $Graphics.ProfileName -isnot [string] -or $Graphics.ProfileName -cne $Name){Stop-CafeReviewDraft 'invalid-draft'}
-    if($Graphics.DisplayPolicy -isnot [string] -or $Graphics.DisplayPolicy -cne 'ApplyPreset'){Stop-CafeReviewDraft 'invalid-snapshot'}
-    if($Graphics.RefreshPolicy -isnot [string] -or $Graphics.RefreshPolicy -cnotin @('Highest','Exact')){Stop-CafeReviewDraft 'invalid-draft'}
+    if(-not (Test-CafeReviewInteger $Graphics.SchemaVersion) -or $Graphics.SchemaVersion -ne 1 -or $Graphics.ProfileName -isnot [string] -or -not (Test-CafeReviewOrdinal $Graphics.ProfileName $Name)){Stop-CafeReviewDraft 'invalid-draft'}
+    if($Graphics.DisplayPolicy -isnot [string] -or -not (Test-CafeReviewOrdinal $Graphics.DisplayPolicy 'ApplyPreset')){Stop-CafeReviewDraft 'invalid-snapshot'}
+    if($Graphics.RefreshPolicy -isnot [string] -or -not (Test-CafeReviewOrdinalMember $Graphics.RefreshPolicy @('Highest','Exact'))){Stop-CafeReviewDraft 'invalid-draft'}
     Assert-CafeReviewNumber $Graphics.ScalingMode @(2,3,5) -Enum
     $rules=ConvertTo-CafeReviewDraftMap $Catalogue.graphicsRules
     Assert-CafeReviewFields $Graphics.Settings @($rules.Keys) 'invalid-draft' -Subset
     foreach($key in @($Graphics.Settings.Keys)){
         $rule=$rules[$key]
-        if($rule[0] -ceq 'enum'){Assert-CafeReviewNumber $Graphics.Settings[$key] $rule[1] -Enum}
+        if((Test-CafeReviewOrdinal $rule[0] 'enum')){Assert-CafeReviewNumber $Graphics.Settings[$key] $rule[1] -Enum}
         else{Assert-CafeReviewNumber $Graphics.Settings[$key] @($rule[1],$rule[2])}
     }
     foreach($key in @($Catalogue.requiredGraphicsSettings)){if(-not $Graphics.Settings.Contains($key)){Stop-CafeReviewDraft 'invalid-draft'}}
     if($Graphics.Settings.Contains('Width') -xor $Graphics.Settings.Contains('Height')){Stop-CafeReviewDraft 'invalid-draft'}
     if(-not $Graphics.Settings.Contains('Width')){Stop-CafeReviewDraft 'invalid-snapshot'}
-    if($Graphics.RefreshPolicy -ceq 'Exact' -and -not $Graphics.Settings.Contains('RefreshHz')){Stop-CafeReviewDraft 'invalid-draft'}
+    if((Test-CafeReviewOrdinal $Graphics.RefreshPolicy 'Exact') -and -not $Graphics.Settings.Contains('RefreshHz')){Stop-CafeReviewDraft 'invalid-draft'}
 }
 function Assert-CafeReviewSensitivity([string]$Value){
     if($Value.Length -gt 32 -or $Value -cnotmatch '\A[0-9]+(?:\.[0-9]+)?\z'){Stop-CafeReviewDraft 'invalid-draft'}
@@ -126,9 +138,10 @@ function Get-CafeReviewSensitivityMatch($Cfg){
     if($len -gt 2MB){Stop-CafeReviewDraft 'invalid-draft'}
     # Closed native prototype is CRLF/LF only, never rewrites unusual files.
     if($Cfg -match '\r(?!\n)|[\x0b\x0c\x1c-\x1e\x85\u2028\u2029]'){Stop-CafeReviewDraft 'invalid-snapshot'}
-    $lines=[regex]::Matches($Cfg,'(?im)^[ \t]*sensitivity\b[^\r\n]*')
+    $keyword='[sS\u017f][eE][nN][sS\u017f][iI\u0130\u0131][tT][iI\u0130\u0131][vV][iI\u0130\u0131][tT][yY]'
+    $lines=[regex]::Matches($Cfg,('(?m)^[ \t]*'+$keyword+'(?![\p{L}\p{N}_])[^\r\n]*'))
     if($lines.Count -ne 1){Stop-CafeReviewDraft 'invalid-draft'}
-    $pattern='(?im)^[ \t]*sensitivity[ \t]+(?<value>"[^"\r\n]*"|[0-9]+(?:\.[0-9]+)?)[ \t]*(?://[^\r\n]*)?(?=\r?$)'
+    $pattern='(?m)^[ \t]*'+$keyword+'[ \t]+(?<value>"[^"\r\n]*"|[0-9]+(?:\.[0-9]+)?)[ \t]*(?://[^\r\n]*)?(?=\r?$)'
     $matches=[regex]::Matches($Cfg,$pattern)
     if($matches.Count -ne 1){Stop-CafeReviewDraft 'invalid-draft'}
     $value=$matches[0].Groups['value'].Value
@@ -157,12 +170,12 @@ function Invoke-CafeStrictDraftReview {
     $actual=Get-CafeReviewBundleHashes $base
     foreach($key in $actual.Keys){
         if($q.baseHashes[$key] -isnot [string] -or $q.baseHashes[$key] -cnotmatch '\A[0-9a-f]{64}\z'){Stop-CafeReviewDraft 'invalid-request'}
-        if($q.baseHashes[$key] -cne $actual[$key]){Stop-CafeReviewDraft 'stale-base'}
+        if(-not (Test-CafeReviewOrdinal $q.baseHashes[$key] $actual[$key])){Stop-CafeReviewDraft 'stale-base'}
     }
     $candidate=Copy-CafeReviewDraftObject $base
     Assert-CafeReviewFields $q.patch @('profile','graphics','cfg') 'unsupported-patch' -Subset
     if($q.patch.Contains('profile')){
-        $allowed=@($Catalogue.profileFields|Where-Object{$_ -cnotin @('SchemaVersion','ProfileName','CfgDownloadUrl','VoicePushToTalkKey','LaunchWebsiteUrl')})
+        $allowed=@($Catalogue.profileFields|Where-Object{-not (Test-CafeReviewOrdinalMember $_ @('SchemaVersion','ProfileName','CfgDownloadUrl','VoicePushToTalkKey','LaunchWebsiteUrl'))})
         Assert-CafeReviewFields $q.patch.profile $allowed 'unsupported-patch' -Subset
         foreach($key in $q.patch.profile.Keys){$candidate.profile[$key]=$q.patch.profile[$key]}
     }
@@ -192,6 +205,6 @@ function Invoke-CafeStrictDraftReview {
     Assert-CafeReviewProfile $candidate.profile $name $Catalogue
     Assert-CafeReviewGraphics $candidate.graphics $name $Catalogue
     [void](Get-CafeReviewSensitivityMatch $candidate.cfg)
-    [ordered]@{reviewOnly=$true;status='DraftStaged';baseRevision=$s.revision;changed=((ConvertTo-CafeReviewCanonicalJson $base) -cne (ConvertTo-CafeReviewCanonicalJson $candidate));draft=$candidate}
+    [ordered]@{reviewOnly=$true;status='DraftStaged';baseRevision=$s.revision;changed=(-not (Test-CafeReviewOrdinal (ConvertTo-CafeReviewCanonicalJson $base) (ConvertTo-CafeReviewCanonicalJson $candidate)));draft=$candidate}
 }
 Export-ModuleMember -Function Invoke-CafeStrictDraftReview,Get-CafeReviewBundleHashes,ConvertTo-CafeReviewCanonicalJson,Copy-CafeReviewDraftObject

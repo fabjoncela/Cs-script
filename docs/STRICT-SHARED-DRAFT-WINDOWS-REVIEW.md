@@ -37,15 +37,15 @@ adds accepted canonical golden bases. Native test command:
 python -B tools/test_strict_shared_draft_windows.py --backend-checkout C:\path\to\cafelauncher-backend
 ```
 
-Local result: **60 actual PowerShell 5.1 typed draft cases matched** the
+Local result: **79 actual PowerShell 5.1 typed draft cases matched** the
 reference's exact structured results and bounded refusal reasons, including
 all six profile defaults, exact revision/hash rejection, native numeric
 type/bool/range/unknown/identity refusals, unchanged and changed patch
-outputs, immutable caller objects, and opaque sensitivity edits/CRLF.
+outputs, immutable caller objects, and opaque sensitivity edits/CRLF, explicit Python-compatible long-s/dotted/dotless-I sensitivity matching, duplicate Unicode command refusal, ordinal field/identity comparison rejecting ignorable soft-hyphen/NUL, and canonical URL quote-safe boundary cases.
 Eleven raw transport vectors are intentionally excluded from the typed
 prototype, while the unsafe oversized revision is supplied directly as
 a typed native number and refused. This is not raw transport parity.
-The browser adapter is separate; both use the same reference vector source.
+The browser adapter is separate; both use the same reference vector source. The native workflow also triggers when the shared generator, fixtures or reference tests change.
 
 No operational shared adapter, real snapshot verification, browser Save,
 native UI or release acceptance is claimed. Next: close native transport,

@@ -7,6 +7,11 @@ on:
       - 'tools/CafeStrictDraftReview.psm1'
       - 'tools/Observe-StrictSharedDraftWindows.ps1'
       - 'tools/test_strict_shared_draft_windows.py'
+      - 'tools/shared_draft_vectors.py'
+      - 'tools/strict_shared_draft_review.py'
+      - 'tools/test_strict_shared_draft_review.py'
+      - 'tools/test_shared_schema_v1_review.py'
+      - 'tools/fixtures/shared-schema-v1.json'
       - '.github/workflows/native-strict-draft-review.yml'
   workflow_dispatch:
 

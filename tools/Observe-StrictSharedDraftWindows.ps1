@@ -18,7 +18,7 @@ foreach($case in $vectors.cases){
     }catch [ArgumentException]{
         $observed=[ordered]@{status='reject';reason=$_.Exception.Message}
     }
-    if($before -cne (ConvertTo-Json -InputObject $snapshot -Depth 50 -Compress) -or $beforeRequest -cne (ConvertTo-Json -InputObject $request -Depth 50 -Compress)){throw ('Mutated input: '+$case.id)}
+    if(-not [string]::Equals($before,(ConvertTo-Json -InputObject $snapshot -Depth 50 -Compress),[StringComparison]::Ordinal) -or -not [string]::Equals($beforeRequest,(ConvertTo-Json -InputObject $request -Depth 50 -Compress),[StringComparison]::Ordinal)){throw ('Mutated input: '+$case.id)}
     $results.Add([ordered]@{id=$case.id;observed=$observed})
 }
 [Console]::OutputEncoding=[Text.UTF8Encoding]::new($false)
