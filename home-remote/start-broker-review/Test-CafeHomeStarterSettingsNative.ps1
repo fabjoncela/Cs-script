@@ -139,7 +139,7 @@ try{
         $firstUse=($signInAst.Find({param($n)$n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -ceq 'Invoke-CafeManagedStarterFirstUseSettings'},$true)).Extent.Text
         Assert-True ($firstUse.IndexOf('starter-enrollment.v1') -lt $firstUse.IndexOf('Get-CafeStarterMigrationEnrollmentGate') -and $firstUse.IndexOf('Prepare exact Home Starter pilot') -lt $firstUse.IndexOf('Complete-CafeHistoricalStarterSetupConsent') -and $firstUse.IndexOf('Enable Home Starter') -lt $firstUse.LastIndexOf('Complete-CafeHistoricalStarterSetupConsent')) 'Existing active Starter or declined setup must never enter migration review.'
         & $module {
-            param($starter,$home,$assert,$reject,$authoritySource,$disposableModule,$statusSources,$migrationPath,$consentSource)
+            param($starter,$homeRoot,$assert,$reject,$authoritySource,$disposableModule,$statusSources,$migrationPath,$consentSource)
             foreach($definition in $statusSources){. ([scriptblock]::Create($definition))}
             $lifecyclePins=@(foreach($name in @('broker\CafeHomeStartBrokerApproval.psm1','broker\CafeHomeStarterLifecycle.psm1',
                   'broker\CafeHomeStarterNative.psm1','managed\CafeManagedCore.psm1','managed\CafeManagedBootstrapProvision.psm1')){
@@ -148,10 +148,10 @@ try{
             $options=New-Object Security.Cryptography.CspParameters(24)
             $options.Flags=[Security.Cryptography.CspProviderFlags]::CreateEphemeralKey
             $rsa=New-Object Security.Cryptography.RSACryptoServiceProvider(3072,$options)
-            $svc=@{Root=$starter;Home=$home}
+            $svc=@{Root=$starter;Home=$homeRoot}
             $sid='S-1-5-21-1-2-3-1001'
             $origin='https://fixture.fixture-tailnet.ts.net:9443'
-            $route=Join-Path $home 'Device.json'
+            $route=Join-Path $homeRoot 'Device.json'
             $full=ConvertTo-SecureString ('p'*43) -AsPlainText -Force
             try{$saved=ConvertFrom-SecureString $full}finally{$full.Dispose()}
             $body=(@{origin=$origin;secret=$saved;launcher='C:\fixture\cafe.bat';allowed=@('open-cafe')}|ConvertTo-Json -Compress)
@@ -288,10 +288,10 @@ try{
                 # (including current pair) now supplies the exact existing
                 # local inspection to the migration receipt under a held fence.
                 $migration=Import-Module $migrationPath -PassThru -DisableNameChecking
-                $managed=Join-Path ([IO.Path]::GetDirectoryName($home)) 'Managed'
+                $managed=Join-Path ([IO.Path]::GetDirectoryName($homeRoot)) 'Managed'
                 $null=[IO.Directory]::CreateDirectory($managed)
                 $lock=Join-Path $managed 'activity.lock';[IO.File]::WriteAllText($lock,'')
-                $ctx=& $migration {param($m,$r,$o,$p) Get-CafeStarterMigrationIdentity $m $r $o $p ('b'*64)} $managed $home $sid $live.PairTag
+                $ctx=& $migration {param($m,$r,$o,$p) Get-CafeStarterMigrationIdentity $m $r $o $p ('b'*64)} $managed $homeRoot $sid $live.PairTag
                 $probeCommand=Get-Command Get-CafeManagedStarterMaintenanceProbe -CommandType Function
                 $review={param($a)& $probeCommand $a $lifecyclePins}.GetNewClosure()
                 $shared=[IO.FileStream]::new($lock,'Open','ReadWrite','ReadWrite')
@@ -319,9 +319,9 @@ try{
             }
             finally{if($adopt){foreach($held in $adopt.Files){$held.Dispose()}}}
             [IO.File]::WriteAllText($route,$body,$script:Utf8)
-            [IO.File]::WriteAllText((Join-Path $home 'UnpairPending'),'fixture',$script:Utf8)
+            [IO.File]::WriteAllText((Join-Path $homeRoot 'UnpairPending'),'fixture',$script:Utf8)
             & $assert ($null -eq (Enter-CafeManagedStarterMaintenanceAuthority $pin ('a'*64))) 'Managed Settings acted during pending unpair.'
-            [IO.File]::Delete((Join-Path $home 'UnpairPending'))
+            [IO.File]::Delete((Join-Path $homeRoot 'UnpairPending'))
             [IO.File]::AppendAllText((Join-Path $starter 'starter-settings.json'),' ')
             & $reject {Read-CafeStarterSettingsPolicy $starter $pin $sid ('a'*64)} 'Changed signed policy byte accepted.'
         } $starter $root ${function:Assert-True} ${function:Assert-Rejected} $managedAuthority[0].Extent.Text $module (, $statusFunctions) $migrationPath $consentSource
