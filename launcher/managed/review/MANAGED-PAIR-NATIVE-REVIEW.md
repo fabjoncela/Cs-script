@@ -10,13 +10,18 @@ not deployed or loaded by Cafe, and never authorizes any payload or command.
 The old stage validates every declared payload's exact byte size and SHA-256,
 strict UTF-8, launcher CRLF, first 32 header lines, exactly one release marker,
 Core marker or Home's exact single Agent pin. The native candidate retains
-these checks and refusal categories, but scans CRLF in native code and reads
+these checks and refusal categories for canonical input, but scans CRLF in native code and reads
 only the first 32 lines instead of splitting the full >1 MB launcher before
 selecting 32 lines. Complete release/pin regex scans still occur; an otherwise
 good header cannot hide a duplicate later. Core's adapter passes no Agent;
 Home requires exact declared Agent bytes. Only already validated typed metadata
 and in-memory payload bytes are inputs; no path, IO, cache, tag, owner, or
-proof authority is introduced. The candidate is not a substitute for manifest
+proof authority is introduced. One documented compatibility difference: Windows PowerShell's culture-based
+case-sensitive header comparisons can consider an embedded soft hyphen
+equivalent to an ASCII spelling; the native candidate uses strict ordinal
+matching and rejects these four tested noncanonical header/marker forms.
+This is intentionally fail-closed review behavior, not full legacy parity or
+approval to replace the existing validator. The candidate is not a substitute for manifest
 or ZIP validation, independent verifier/root, Authenticode, GitHub attestation,
 held-file lease, materialized byte comparisons, current authority or launch
 fencing. All those production requirements remain unchanged.
@@ -58,10 +63,11 @@ remain larger measured costs. Do not add stage numbers from different hosts.
 ## Qualification
 
 `tools/Test-CafeManagedPairNativeReview.ps1` compiles the inert review DLL
-once, checks 19 synthetic native/legacy differential inputs (valid Core/Home,
+once, checks 19 matching synthetic native/legacy differential inputs (valid Core/Home,
 case-sensitive headers, duplicate/wrong/late release marker, bare CR/LF,
 missing Core marker, duplicate/wrong Agent pin, tampered declared hash/length,
-invalid UTF-8 and legacy accepted unusual characters) and can repeat the
+invalid UTF-8 and legacy accepted unusual characters), plus four explicit
+legacy-accepted/native-rejected soft-hyphen divergences, and can repeat the
 archive-only stage measurement using independent exact manifest/ZIP pins. The
 PR-only hosted job exercises only synthetic differential data. No payload is
 executed; local native tests and both real archived byte measurements passed.

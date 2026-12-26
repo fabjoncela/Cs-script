@@ -69,10 +69,30 @@ if($ColdMode -ne 'None'){
     [pscustomobject]@{Mode=$ColdMode;DllLoadMs=$load;FirstCallMs=$first;TotalMs=$load+$first}|ConvertTo-Json -Compress
     exit 0
 }
+function New-ReviewScratchDirectory([string]$Path){
+    $absolute=[IO.Path]::GetFullPath($Path)
+    $parent=[IO.Path]::GetDirectoryName($absolute)
+    $temp=[IO.Path]::GetFullPath([IO.Path]::GetTempPath()).TrimEnd([char]92,[char]47)
+    if($parent -cne $temp -or [IO.Path]::GetFileName($absolute) -cnotmatch '\ACafePairReview-[a-f0-9]{32}\z'){throw 'Invalid scratch fixture path.'}
+    # No -Force: an existing directory is never adopted.
+    $created=New-Item -Path $absolute -ItemType Directory -ErrorAction Stop
+    if($created.FullName -cne $absolute -or ($created.Attributes -band [IO.FileAttributes]::ReparsePoint)){throw 'Unexpected scratch route.'}
+    return $created
+}
 $compiler=Join-Path $env:WINDIR 'Microsoft.NET/Framework64/v4.0.30319/csc.exe'
 $source=Join-Path $repo 'launcher/managed/review/CafeManagedPairNativeReview.cs'
-$dll=Join-Path ([IO.Path]::GetTempPath()) ('CafePairReview-'+[guid]::NewGuid().ToString('N')+'.dll')
+$scratchRoot=[IO.Path]::GetFullPath([IO.Path]::GetTempPath())
+$scratch=Join-Path $scratchRoot ('CafePairReview-'+[guid]::NewGuid().ToString('N'))
+$dll=Join-Path $scratch 'PairReview.dll';$marker=Join-Path $scratch 'owner.lock';$owned=$false;$owner=$null;$reserved=$false
 try{
+    $null=New-ReviewScratchDirectory $scratch
+    $owned=$true
+    $owner=[IO.FileStream]::new($marker,[IO.FileMode]::CreateNew,[IO.FileAccess]::Write,[IO.FileShare]::None)
+    $collisionRefused=$false
+    try{$null=New-ReviewScratchDirectory $scratch}catch{$collisionRefused=$true}
+    if(-not $collisionRefused -or -not (Test-Path -LiteralPath $marker -PathType Leaf)){throw 'Existing scratch collision was adopted or removed.'}
+    $reservation=[IO.FileStream]::new($dll,[IO.FileMode]::CreateNew,[IO.FileAccess]::Write,[IO.FileShare]::None)
+    $reserved=$true;$reservation.Dispose()
     & $compiler /nologo /target:library /optimize+ "/out:$dll" /reference:System.dll /reference:System.Core.dll $source
     if($LASTEXITCODE -ne 0){throw 'Native pair review compilation failed.'}
     [void][Reflection.Assembly]::Load([IO.File]::ReadAllBytes($dll))
@@ -93,7 +113,18 @@ try{
     # Include an embedded NUL, unusual Unicode and additional blank lines: the
     # legacy pair check accepts these exact bytes after metadata hash validation.
     Assert-Differential (New-ReviewCase $v $false ($utf.GetBytes($valid+"`r`n# unicode "+[char]0x2603+[char]0)) $agent) 'Accepted'
-    Write-Host 'PASS: exact native/PowerShell pair-validation differential (19 synthetic cases); no admission or payload execution.'
+    Write-Host 'PASS: native/PowerShell pair-validation differential (19 matching synthetic cases); no admission or payload execution.'
+    # Windows PowerShell's case-sensitive comparisons can still ignore a soft
+    # hyphen under its culture-based comparison. Native review deliberately
+    # rejects these noncanonical spellings; do not claim general parity.
+    foreach($bad in @($valid.Replace('@echo off',('@echo of'+[char]0x00ad+'f')),$valid.Replace('# POWERSHELL_GUI',('# POWERSHELL'+[char]0x00ad+'_GUI')),$valid.Replace('# CAFE_HOME_REMOTE_V1',('# CAFE_HOME'+[char]0x00ad+'_REMOTE_V1')))){
+        $case=New-ReviewCase $v $false ($utf.GetBytes($bad)) $agent
+        $legacy=Get-Result {Invoke-Baseline $case};$strict=Get-Result {Invoke-Native $case}
+        if($legacy -cne 'Accepted' -or $strict -cne 'Unexpected managed launcher header.'){throw 'Unexpected cultural-header divergence.'}
+    }
+    $case=New-ReviewCase $v $true ($utf.GetBytes(($head+$tail).Replace('# CAFE_SHARED_MANAGED_V1',('# CAFE_SHARED'+[char]0x00ad+'_MANAGED_V1')))) $null
+    if((Get-Result {Invoke-Baseline $case}) -cne 'Accepted' -or (Get-Result {Invoke-Native $case}) -cne 'Core launcher lacks the managed entry.'){throw 'Unexpected cultural-Core-marker divergence.'}
+    Write-Host 'PASS: 4 documented legacy-accepted soft-hyphen spellings rejected by strict ordinal native review.'
     if($ReleaseDirectory){
         $case=Read-ExactReviewArchive;Assert-Differential $case 'Accepted'
         $native=Join-Path ([Environment]::SystemDirectory) 'WindowsPowerShell/v1.0/powershell.exe';$cold=@()
@@ -105,4 +136,13 @@ try{
         foreach($iteration in 1..20){if($iteration%2){$warmBase+=Measure-Call {Invoke-Baseline $case};$warmNative+=Measure-Call {Invoke-Native $case}}else{$warmNative+=Measure-Call {Invoke-Native $case};$warmBase+=Measure-Call {Invoke-Baseline $case}}}
         [pscustomobject]@{Kind='PairStageReviewOnly';Family=$Family;Version=$case.Meta.Version;ManifestSha256=$ExpectedManifestSha;ZipSha256=$ExpectedZipSha;Cold=$cold;WarmBaselineMs=$warmBase;WarmNativeMs=$warmNative}|ConvertTo-Json -Depth 5 -Compress
     }
-}finally{if(Test-Path -LiteralPath $dll -PathType Leaf){Remove-Item -LiteralPath $dll -Force}}
+}finally{
+    # Never remove a collision. Only the exact, acquired scratch directory
+    # and files reserved by this run are eligible; no recursive cleanup.
+    if($owner){$owner.Dispose()}
+    if($owned -and $owner -and (Test-Path -LiteralPath $scratch -PathType Container) -and -not ((Get-Item -LiteralPath $scratch -Force).Attributes -band [IO.FileAttributes]::ReparsePoint)){
+        if($reserved -and (Test-Path -LiteralPath $dll -PathType Leaf) -and -not ((Get-Item -LiteralPath $dll -Force).Attributes -band [IO.FileAttributes]::ReparsePoint)){Remove-Item -LiteralPath $dll -Force}
+        if((Test-Path -LiteralPath $marker -PathType Leaf) -and -not ((Get-Item -LiteralPath $marker -Force).Attributes -band [IO.FileAttributes]::ReparsePoint)){Remove-Item -LiteralPath $marker -Force}
+        if((Test-Path -LiteralPath $scratch -PathType Container) -and -not ((Get-Item -LiteralPath $scratch -Force).Attributes -band [IO.FileAttributes]::ReparsePoint) -and @(Get-ChildItem -LiteralPath $scratch -Force).Count -eq 0){Remove-Item -LiteralPath $scratch -Force}
+    }
+}
