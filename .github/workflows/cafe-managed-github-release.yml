@@ -43,6 +43,7 @@ jobs:
           & ./launcher/control-center/Test-CafeControlCenterIntegrated.ps1
           & ./launcher/control-center/Test-CafeControlCenterHostSlots.ps1
           & ./launcher/control-center/Test-CafeControlCenterActivity.ps1
+          & ./launcher/control-center/Test-CafeControlCenterActivity.ps1 -ReviewOnly
           & ./launcher/control-center/Test-CafeControlCenterStatusProvider.ps1
           & ./launcher/control-center/Test-CafeControlCenterStatusWorker.ps1
           & ./launcher/control-center/Test-CafeControlCenterCoreProofStatus.ps1

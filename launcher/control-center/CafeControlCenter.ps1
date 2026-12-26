@@ -650,39 +650,22 @@ function Get-CafeCenterActivityDirectory([string]$Root){
 function Test-CafeCenterActivityBuild($Build){
     return ($Build -is [string] -and ($Build -ceq 'Not verified' -or $Build -cmatch '\A(?:[0-9]{4}\.[0-9]{2}\.[0-9]{2}\.[1-9][0-9]{0,8}|Build [a-f0-9]{12})\z'))
 }
-function Test-CafeCenterActivityProjection([string]$Action,[string]$Outcome,[string]$Stage){
-    # The on-disk record is diagnostic, never authority. Recheck its closed
-    # writer projection rather than allowing arbitrary valid column values
-    # to combine into a misleading confirmed result.
-    switch -CaseSensitive ($Outcome){
-        'Confirmed' {return ($Stage -ceq 'Local result' -and $Action -cin @('CoreOpen','OpenCafe','MaintenanceEnable','MaintenanceDisable','PauseAgent','ResumeAgent','StartupEnable','StartupDisable','QuitAgent','RepairCoreShortcut'))}
-        'Requested' {return ($Stage -ceq 'Awaiting verification' -and $Action -cin @('CheckAgentUpdate','StartAgent'))}
-        'Deferred' {return ($Stage -ceq 'Local safeguard')}
-        'Blocked' {return ($Stage -ceq 'Verification or permission')}
-        'Failed' {return ($Stage -cin @('Local request','Local result'))}
-        'Unconfirmed' {return ($Stage -cin @('Local request','Awaiting verification'))}
-        default {return $false}
-    }
-}
 function Get-CafeCenterActivity {
     param([Parameter(Mandatory)][string]$Root)
     $dir=Get-CafeCenterActivityDirectory $Root
     if(-not $dir){return}
     $data=Read-CafeCenterJson (Join-Path $dir 'activity.v1.json') 48KB
-    if(-not $data -or @($data.PSObject.Properties.Name).Count -ne 2 -or @($data.PSObject.Properties.Name|Where-Object {$_ -cnotin @('Schema','Records')}).Count){return}
-    $schema=Get-CafeCenterField $data 'Schema'
-    if(($schema -isnot [int] -and $schema -isnot [long]) -or $schema -ne 1){return}
+    if(-not $data -or (Get-CafeCenterField $data 'Schema') -ne 1 -or @($data.PSObject.Properties.Name).Count -ne 2){return}
     $recordProperty=$data.PSObject.Properties['Records'];if(-not $recordProperty){return};$rows=$recordProperty.Value
     if($rows -isnot [array] -or $rows.Count -gt 60){return}
     $culture=[Globalization.CultureInfo]::InvariantCulture
     $now=[DateTime]::UtcNow
     foreach($r in $rows){
-        if(-not $r -or @($r.PSObject.Properties.Name).Count -ne 6 -or @($r.PSObject.Properties.Name|Where-Object {$_ -cnotin @('Utc','Component','Action','Outcome','Stage','Build')}).Count){continue}
+        if(-not $r -or @($r.PSObject.Properties.Name).Count -ne 6){continue}
         $date=Get-CafeCenterField $r 'Utc';$action=Get-CafeCenterField $r 'Action';$component=Get-CafeCenterField $r 'Component'
         $outcome=Get-CafeCenterField $r 'Outcome';$stage=Get-CafeCenterField $r 'Stage';$build=Get-CafeCenterField $r 'Build'
         if($date -isnot [string] -or $action -isnot [string] -or $component -isnot [string] -or $outcome -isnot [string] -or $stage -isnot [string] -or -not(Test-CafeCenterActivityBuild $build)){continue}
-        $expectedComponent=Get-CafeCenterActivityComponent $action
-        if(-not $expectedComponent -or $component -cne $expectedComponent -or -not(Test-CafeCenterActivityProjection $action $outcome $stage)){continue}
+        if($component -cne (Get-CafeCenterActivityComponent $action) -or $outcome -cnotin @('Confirmed','Requested','Deferred','Blocked','Failed','Unconfirmed') -or $stage -cnotin @('Local request','Local result','Awaiting verification','Local safeguard','Verification or permission')){continue}
         $utc=[DateTime]::MinValue
         if(-not [DateTime]::TryParseExact($date,'yyyy-MM-ddTHH:mm:ssZ',$culture,[Globalization.DateTimeStyles]::AdjustToUniversal,[ref]$utc) -or $utc -gt $now.AddSeconds(1) -or $utc -lt $now.AddDays(-30)){continue}
         [pscustomobject]@{Utc=$date;Component=$component;Action=$action;Outcome=$outcome;Stage=$stage;Build=$build}
@@ -704,7 +687,6 @@ function Write-CafeCenterActivity {
         $exists=Test-Path -LiteralPath $path
         if($exists -and -not(Test-CafeCenterFile $path)){return $false}
         $result=Get-CafeCenterActivityResult $Action $Outcome -Failed:$Failed
-        if(-not (Test-CafeCenterActivityProjection $Action $result.Outcome $result.Stage)){return $false}
         $row=[ordered]@{Utc=[DateTime]::UtcNow.ToString('yyyy-MM-ddTHH:mm:ssZ',[Globalization.CultureInfo]::InvariantCulture);Component=$component;Action=$Action;Outcome=$result.Outcome;Stage=$result.Stage;Build=$Build}
         $records=@($row)+@(Get-CafeCenterActivity -Root $Root | Select-Object -First 59)
         $bytes=[Text.UTF8Encoding]::new($false).GetBytes((@{Schema=1;Records=$records}|ConvertTo-Json -Depth 4 -Compress))
