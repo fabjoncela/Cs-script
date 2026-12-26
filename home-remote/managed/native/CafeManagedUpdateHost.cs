@@ -349,7 +349,17 @@ namespace CafeLauncher.HomeController {
                     if (child == null) return 70;
                     if (operation == "HomeStatus") {
                         child.StandardInput.Close();
+                        #if CAFE_FIXTURE
+                        int result = ReadStatusChild(child, bootClock);
+                        string entered = Path.Combine(stage, "CafeFixtureStatusEntered.marker");
+                        string written = Path.Combine(stage, "CafeFixtureStatusWritten.marker");
+                        if (File.Exists(entered)) ownedFiles.Add(entered);
+                        if (File.Exists(written)) ownedFiles.Add(written);
+                        if (result != 0) Console.Error.WriteLine(File.Exists(written) ? "CAFE_FIXTURE_STATUS_MarkerWritten" : (File.Exists(entered) ? "CAFE_FIXTURE_STATUS_MarkerEntered" : "CAFE_FIXTURE_STATUS_MarkerAbsent"));
+                        return result;
+#else
                         return ReadStatusChild(child, bootClock);
+#endif
                     }
                     child.WaitForExit();
                     return child.ExitCode;

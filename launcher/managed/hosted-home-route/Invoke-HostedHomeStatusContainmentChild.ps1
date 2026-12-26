@@ -40,8 +40,21 @@ try{
     $type=$_.Exception.GetType().Name
     # Enumerated, non-secret reason labels only. No arbitrary exception text.
     $message=$_.Exception.Message
-    if($message -cmatch '\ANativeStatusFailure (0|65|66|70|75|Timeout|Other) (Closed|Empty|Oversize|Other) (Empty|ReadDeadline(?:NoBytes|SomeBytes)(?:Exited|Running)|ReadDeadline|ChildExit|ExitDeadline|ChildStderrOrDeadline|ReceiptInvalid|CaptureException|Oversize|Other) (Restricted|AllSigned|RemoteSigned|Unrestricted|Bypass|Undefined|Default|Other)\z'){
+    if($message -cmatch '\ANativeStatusFailure (0|65|66|70|75|Timeout|Other) (Closed|Empty|Oversize|Other) (Empty|ReadDeadline(?:NoBytes|SomeBytes)(?:Exited|Running)(?:Absent|Entered|Written)?|(?:ReadDeadline|ChildExit|ExitDeadline|ChildStderrOrDeadline|ReceiptInvalid|CaptureException)(?:Absent|Entered|Written)?|Oversize|Other) (Restricted|AllSigned|RemoteSigned|Unrestricted|Bypass|Undefined|Default|Other)\z'){
         Write-Output ('FAIL: '+$message+'.')
+        # The original cold native invocation has failed, and this remains
+        # an unconditional failed test. A second inert fresh native wrapper
+        # only distinguishes a warmed account from the first caller.
+        try{
+            $diagnostic=@(& $fixture -FixtureExe $exe -FixtureSha256 $FixtureSha256)
+            if($diagnostic -cnotcontains 'PASS: inert native status pipe, child stderr refusal and exact closed positive/negative receipt grammar.'){throw 'Diagnostic receipt missing.'}
+            Write-Output 'FAIL: second native wrapper diagnostic passed; cold invocation failed.'
+        }catch{
+            $second=$_.Exception.Message
+            if($second -cmatch '\ANativeStatusFailure (0|65|66|70|75|Timeout|Other) (Closed|Empty|Oversize|Other) (Empty|ReadDeadline(?:NoBytes|SomeBytes)(?:Exited|Running)(?:Absent|Entered|Written)?|(?:ReadDeadline|ChildExit|ExitDeadline|ChildStderrOrDeadline|ReceiptInvalid|CaptureException)(?:Absent|Entered|Written)?|Oversize|Other) (Restricted|AllSigned|RemoteSigned|Unrestricted|Bypass|Undefined|Default|Other)\z'){
+                Write-Output ('FAIL: second native wrapper '+$second+'.')
+            }else{Write-Output 'FAIL: second native wrapper diagnostic unavailable.'}
+        }
     }
     $reason=switch -Exact ($_.Exception.Message){
         'Native Home controller compilation failed.' {'CompilerFailed'}
