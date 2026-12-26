@@ -1622,7 +1622,8 @@ function New-CafeHistoricalStarterRetirementReview([scriptblock]$Gate,[Managemen
         # Same actual read-only native removal inspection as the historical
         # Settings probe. No delete callback or old remote registration.
         try{
-            if(-not (& $Gate) -or -not $a.Historical){return 'ApprovalUnavailable'}
+            $owns=& $Gate
+            if($owns -isnot [bool] -or -not $owns -or -not $a.Historical){return 'ApprovalUnavailable'}
             . ([scriptblock]::Create($readDeclaration))
             . ([scriptblock]::Create($inspectDeclaration))
             $barrier=Read-CafePilotRemovalFile $a.Boot (Join-Path $a.Root 'StarterOff') 128

@@ -305,6 +305,8 @@ try{
                 & $assert ($null -eq $wrongReview) 'Historical review accepted the wrong helper declarations.'
                 $denied=New-CafeHistoricalStarterRetirementReview {$false} $read $inspect $lifecyclePins
                 & $assert ((& $denied $adopt) -ceq 'ApprovalUnavailable') 'Lost held Boot gate admitted retired proof.'
+                $notBool=New-CafeHistoricalStarterRetirementReview {'true'} $read $inspect $lifecyclePins
+                & $assert ((& $notBool $adopt) -ceq 'ApprovalUnavailable') 'Nonboolean held Boot gate admitted retired proof.'
                 $foreign=$adopt.Clone();$foreign.Historical=$false
                 & $assert ((& $review $foreign) -ceq 'ApprovalUnavailable') 'Nonhistorical authority admitted retired proof.'
                 [IO.File]::WriteAllText($barrierPath,'not a completed Off marker')
