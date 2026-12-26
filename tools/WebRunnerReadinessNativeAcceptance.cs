@@ -79,7 +79,7 @@ internal static class WebRunnerReadinessNativeAcceptance
         using (Process process = Process.Start(new ProcessStartInfo(uri) { UseShellExecute = true }))
         {
             Check(process != null, "ShellExecute did not return the native process.");
-            if (!process.WaitForExit(12000)) { process.Kill(); throw new Exception("Native check timeout."); }
+            if (!process.WaitForExit(12000)) { process.Kill(); process.WaitForExit(3000); throw new Exception("Native check timeout."); }
             return process.ExitCode;
         }
     }
@@ -97,6 +97,7 @@ internal static class WebRunnerReadinessNativeAcceptance
             var type = Assembly.Load(File.ReadAllBytes(runner)).GetType("CafeLauncherWebRunner", true);
             var register = type.GetMethod("WriteProtocolRegistration", BindingFlags.NonPublic | BindingFlags.Static);
             Check(register != null && (int)register.Invoke(null, new object[] { runner, false }) == 0, "Native registration failed.");
+            Console.WriteLine("Fixture native registration returned.");
             using (RegistryKey key = Registry.ClassesRoot.OpenSubKey(@"cafelauncher-check\shell\open\command"))
                 Check(key != null && (string)key.GetValue(null) == "\"" + runner + "\" \"%1\"", "Exact Windows protocol not registered.");
             using (var store = new X509Store(StoreName.My, StoreLocation.CurrentUser))
@@ -106,13 +107,16 @@ internal static class WebRunnerReadinessNativeAcceptance
                 Check(matches.Count == 1 && matches[0].HasPrivateKey, "Missing temporary fixture TLS certificate.");
                 string capability = new string('A', 43);
                 string uri = "cafelauncher-check://v1/check/" + capability;
+                Console.WriteLine("Fixture starting first OS protocol launch.");
                 Task first = Task.Factory.StartNew(() => Observe(listener, matches[0], authority, capability, version, true));
                 Check(Launch(uri) == 0, "Native check did not acknowledge.");
                 Check(first.Wait(10000), "First ACK not observed.");
+                Console.WriteLine("Fixture first ACK observed.");
                 Task second = Task.Factory.StartNew(() => Observe(listener, matches[0], authority, capability, version, false));
                 Check(Launch(uri) == 1, "Rejected/replayed ACK incorrectly succeeded.");
                 Check(second.Wait(10000), "Rejected ACK not observed.");
                 Check(!listener.Pending(), "Unexpected native network retry.");
+                Console.WriteLine("Fixture second ACK rejected.");
                 Check(Launch(uri + "?bad=1") == 1 && !listener.Pending(), "Malformed check URI performed a request.");
             }
             Console.WriteLine("PASS: exact native registration, Windows ShellExecute, fixed TLS POST/closed ACK body, 204 success, rejected ACK and malformed URI fail closed.");

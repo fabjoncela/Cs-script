@@ -16,31 +16,40 @@ $authority=$dns+':'+$hostMatch.Groups[2].Value
 $version=[regex]::Match($code,'private const string RunnerVersion = "([0-9.]+)";').Groups[1].Value
 if($version -cne '0.7.16'){throw 'Fixture admits the approved Runner 0.7.16 source only.'}
 [void](New-Item -ItemType Directory -Path $root)
-$cert=$null;$trust=$null;$firewall=$null
+$cert=$null;$trust=$null;$firewall=$null;$fixtureTimedOut=$false
 try{
     $runner=Join-Path $managedRoot 'Runner\CafeLauncherWebRunner.exe'
-    & (Join-Path $repo 'web-runner\Build-WebRunner.ps1') -OutputPath $runner
+    [void](New-Item -ItemType Directory -Path (Split-Path -Parent $runner))
+    $releaseUrl='https://github.com/fabjoncela/Cs-script/releases/download/cafelauncher-web-runner-v0.7.16/CafeLauncherWebRunner.exe'
+    Invoke-WebRequest -Uri $releaseUrl -UseBasicParsing -OutFile $runner -TimeoutSec 30
+    if((Get-Item -LiteralPath $runner).Length -ne 67584 -or (Get-FileHash -LiteralPath $runner -Algorithm SHA256).Hash -cne 'AAE14D467116E01F6DEDFAE169763C1F05B6BB7CE23ACC73EB6A4648BCBFBFA3' -or (Get-Item -LiteralPath $runner).VersionInfo.FileVersion -ne '0.7.16.0'){throw 'Immutable released binary identity failed.'}
+    Write-Output 'Fixture artifact pinned.'
     $hash=(Get-FileHash -LiteralPath $runner -Algorithm SHA256).Hash
-    # Fail closed before any child network activity: this exact fixture path may
+    # Fail closed before any child network activity: this exact fixture path
     # cannot contact a remote IP even if its per-process proxy configuration fails. Windows local loopback remains the fixture path.
     if(@(Get-NetFirewallProfile|Where-Object {$_.Enabled -ne $true}).Count){throw 'Disposable outbound firewall is not enabled.'}
     $ruleName='CafeRunnerAckFixture-'+[guid]::NewGuid().ToString('N')
     $firewall=New-NetFirewallRule -Name $ruleName -DisplayName $ruleName -Direction Outbound -Action Block -Enabled True -Profile Any -Program $runner -RemoteAddress Any
     if(!$firewall -or $firewall.Name -cne $ruleName -or $firewall.Action -ne 'Block'){throw 'Cannot establish disposable native outbound containment.'}
+    Write-Output 'Fixture outbound firewall active.'
     $cert=New-SelfSignedCertificate -DnsName $dns -CertStoreLocation Cert:\CurrentUser\My -NotAfter (Get-Date).AddHours(1) -Type SSLServerAuthentication
     $public=Join-Path $root 'fixture.cer'
     [void](Export-Certificate -Cert $cert -FilePath $public)
+    Write-Output 'Fixture certificate issued.'
     $trust=Import-Certificate -FilePath $public -CertStoreLocation Cert:\CurrentUser\Root
     if($trust.Thumbprint -cne $cert.Thumbprint){throw 'Fixture-only certificate trust mismatch.'}
+    Write-Output 'Fixture root trust accepted.'
     $compiler=Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
     $exe=Join-Path $root 'Fixture.exe'
     & $compiler /nologo /target:exe /optimize+ "/out:$exe" /reference:System.dll /reference:System.Core.dll /reference:System.Web.Extensions.dll (Join-Path $PSScriptRoot 'WebRunnerReadinessNativeAcceptance.cs')
     if($LASTEXITCODE -ne 0){throw 'Fixture compile failed.'}
-    & $exe $runner $cert.Thumbprint $authority $version
-    if($LASTEXITCODE -ne 0){throw 'Exact native disposable ACK fixture failed.'}
+    Write-Output 'Fixture native harness compiled.'
+    $process=Start-Process -FilePath $exe -ArgumentList @('"'+$runner+'"',$cert.Thumbprint,$authority,$version) -NoNewWindow -PassThru
+    if(!$process.WaitForExit(45000)){$fixtureTimedOut=$true;$process.Kill();throw 'Disposable native harness timed out; firewall retained until hosted VM disposal.'}
+    if($process.ExitCode -ne 0){throw 'Exact native disposable ACK fixture failed.'}
     if((Get-FileHash -LiteralPath $runner -Algorithm SHA256).Hash -cne $hash){throw 'Exact native binary changed.'}
 }finally{
-    if($firewall -and $firewall.Name -ceq $ruleName){Remove-NetFirewallRule -Name $ruleName}
+    if(!$fixtureTimedOut -and $firewall -and $firewall.Name -ceq $ruleName){Remove-NetFirewallRule -Name $ruleName}
     if($trust -and $trust.Thumbprint -ceq $cert.Thumbprint){Remove-Item -LiteralPath ('Cert:\CurrentUser\Root\'+$trust.Thumbprint) -Force}
     if($cert){Remove-Item -LiteralPath ('Cert:\CurrentUser\My\'+$cert.Thumbprint) -Force}
     # Only the exact initially absent keys may have been created by this fixture.
