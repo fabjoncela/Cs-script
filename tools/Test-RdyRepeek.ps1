@@ -13,7 +13,13 @@ if(-not $function){throw 'Missing Repeek web action.'}
 . ([ScriptBlock]::Create($function.Extent.Text))
 function Assert-True($Condition,[string]$Message){if(-not $Condition){throw $Message}}
 
-$ahk=([regex]::Match($source,'(?ms)^function Get-FaceitLoginHelperPath \{.*?^''@')).Value
+$packed=[regex]::Match($source,"(?m)^    \`$packed='([A-Za-z0-9+/=]+)' # FACEIT_HELPER_GZIP_V1")
+if(-not $packed.Success){throw 'Missing exact packed FACEIT helper.'}
+$ms=[IO.MemoryStream]::new([Convert]::FromBase64String($packed.Groups[1].Value))
+$gz=[IO.Compression.GZipStream]::new($ms,[IO.Compression.CompressionMode]::Decompress)
+$reader=[IO.StreamReader]::new($gz,[Text.Encoding]::UTF8)
+try{$ahk=$reader.ReadToEnd()}finally{$reader.Dispose();$gz.Dispose();$ms.Dispose()}
+Assert-True ($ahk -ceq [IO.File]::ReadAllText((Join-Path $base 'faceit-helper/FaceitLogin.ahk'))) 'Packed helper source must equal reviewed canonical source.'
 $install=([regex]::Match($ahk,'(?ms)^WaitForRepeekInstallation\(.*?(?=^OpenRepeekSettingsTab\()')).Value
 $configure=([regex]::Match($ahk,'(?ms)^ConfigureRepeek\(.*?(?=^WatchWebLogfcHost\(\)\s*$)')).Value
 $close=([regex]::Match($ahk,'(?ms)^CloseVerifiedRepeekSettingsTab\(.*?(?=^ConfigureRepeek\()')).Value

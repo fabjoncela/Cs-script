@@ -7974,862 +7974,10 @@ function Get-FaceitLoginHelperPath {
     $dir=Join-Path $env:LOCALAPPDATA 'CafeLauncher\FaceitAutomation'
     if(-not(Test-Path -LiteralPath $dir -PathType Container)){New-Item -ItemType Directory -Path $dir -Force -ErrorAction Stop | Out-Null}
     $path=Join-Path $dir $(if($ReadOnlyProbe){'FaceitSessionProbe.ahk'}else{'FaceitLogin.ahk'})
-    $source=@'
-#Requires AutoHotkey v2.0
-#SingleInstance Force
-#Warn
-FindVisibleControl(root, automation, label, controlType, requireEnabled := true, substring := false, accept := 0) {
-    ; UI Automation NameProperty (30005), with a VT_BSTR condition.
-    variant := Buffer(24, 0)
-    name := 0
-    propertyId := 30005
-    if label = "" {
-        propertyId := 30003 ; ControlTypeProperty, VT_I4
-        NumPut("ushort", 3, variant)
-        NumPut("int", controlType, variant, 8)
-    } else {
-        name := DllCall("OleAut32\SysAllocString", "wstr", label, "ptr")
-        NumPut("ushort", 8, variant)
-        NumPut("ptr", name, variant, 8)
-    }
-    try {
-        if substring
-            ComCall(24, automation, "int", 30005, "ptr", variant, "int", 2, "ptr*", &condition := 0)
-        else
-            ComCall(23, automation, "int", propertyId, "ptr", variant, "ptr*", &condition := 0)
-    }
-    finally DllCall("OleAut32\SysFreeString", "ptr", name)
-    filter := ComValue(13, condition, 1)
-    ComCall(6, root, "int", 4, "ptr", filter, "ptr*", &results := 0) ; FindAll descendants
-    elements := ComValue(13, results, 1)
-    ComCall(3, elements, "int*", &count := 0)
-    match := 0
-    Loop count {
-        ComCall(4, elements, "int", A_Index - 1, "ptr*", &item := 0)
-        element := ComValue(13, item, 1)
-        ComCall(21, element, "int*", &kind := 0)
-        ComCall(28, element, "int*", &enabled := 0)
-        ComCall(38, element, "int*", &offscreen := 0)
-        if kind = controlType && (enabled || !requireEnabled) && !offscreen {
-            if accept && !accept.Call(element)
-                continue
-            if match
-                return 0
-            match := element
-        }
-    }
-    return match
-}
-
-ReadSidebarAccount(root, automation) {
-    documentRect := Buffer(16, 0)
-    ComCall(43, root, "ptr", documentRect)
-    left := NumGet(documentRect, 0, "int")
-    bottom := NumGet(documentRect, 12, "int")
-    for presenceText in ["Online", "Offline", "Away", "Do not disturb", "Invisible"] {
-        control := FindVisibleControl(root, automation, "", 50000, true, false,
-            IsSidebarAccountControl.Bind(left, bottom, presenceText))
-        if !control
-            continue
-        ComCall(23, control, "ptr*", &namePtr := 0)
-        if !namePtr
-            continue
-        try label := StrGet(namePtr, "UTF-16")
-        finally DllCall("OleAut32\SysFreeString", "ptr", namePtr)
-        if RegExMatch(label, "^([A-Za-z0-9_-]{1,32}) " presenceText "$", &account)
-            return account[1]
-    }
-    return ""
-}
-
-IsSidebarAccountControl(left, bottom, presence, element) {
-    rect := Buffer(16, 0)
-    ComCall(43, element, "ptr", rect)
-    x := NumGet(rect, 0, "int")
-    y := NumGet(rect, 12, "int")
-    if x < left || x > left + 240 || y < bottom - 120 || y > bottom
-        return false
-    ComCall(23, element, "ptr*", &namePtr := 0)
-    if !namePtr
-        return false
-    try return RegExMatch(StrGet(namePtr, "UTF-16"), "^[A-Za-z0-9_-]{1,32} " presence "$") > 0
-    finally DllCall("OleAut32\SysFreeString", "ptr", namePtr)
-}
-
-WaitForWebsiteAccount(chromePath, excluded, username, waitMs, existing := false) {
-    automation := ComObject("{FF48DBA4-60EF-4201-AA87-54103EEF594E}", "{30CBE57D-D9D0-452A-AB13-7AC5AC4825EE}")
-    deadline := A_TickCount + waitMs
-    while A_TickCount < deadline {
-        matched := false
-        for windowId in WinGetList("ahk_exe chrome.exe") {
-            if InStr("," excluded ",", "," windowId ",") || StrLower(WinGetProcessPath(windowId)) != StrLower(chromePath)
-                continue
-            try {
-                ComCall(6, automation, "ptr", windowId, "ptr*", &rootPtr := 0)
-                root := ComValue(13, rootPtr, 1)
-                address := ReadAddress(root, automation)
-                if !RegExMatch(address, "i)^(?:https://)?(?:www\.)?faceit\.com(?:/|$)")
-                    continue
-                account := ReadSidebarAccount(root, automation)
-                if account != "" && ReadAddress(root, automation) == address {
-                    if !existing || account != username
-                        return account == username ? 0 : 21
-                    matched := true
-                }
-            } catch {
-                ; The browser may be replacing its accessibility tree.
-            }
-        }
-        if matched
-            return 0
-        Sleep(250)
-    }
-    return 20
-}
-
-ReadAddress(root, automation) {
-    address := FindVisibleControl(root, automation, "Address and search bar", 50004)
-    if !address
-        return ""
-    ComCall(16, address, "int", 10002, "ptr*", &valuePattern := 0)
-    if !valuePattern
-        return ""
-    pattern := ComValue(13, valuePattern, 1)
-    ComCall(4, pattern, "ptr*", &value := 0)
-    if !value
-        return ""
-    try return StrGet(value, "UTF-16")
-    finally DllCall("OleAut32\SysFreeString", "ptr", value)
-}
-
-SetFormValue(field, value) {
-    ComCall(16, field, "int", 10002, "ptr*", &pattern := 0)
-    if !pattern
-        throw Error("The form field cannot be set.")
-    ComCall(3, ComValue(13, pattern, 1), "wstr", value)
-}
-
-SubmitWebsiteForm(targetPath, existingWindows, login, password) {
-    automation := ComObject("{FF48DBA4-60EF-4201-AA87-54103EEF594E}", "{30CBE57D-D9D0-452A-AB13-7AC5AC4825EE}")
-    deadline := A_TickCount + 8500
-    origin := "i)^(?:https://)?accounts\.faceit\.com/login(?:[?#]|$)"
-    while A_TickCount < deadline {
-        matches := []
-        for hwnd in WinGetList("FACEIT Connect ahk_exe chrome.exe") {
-            if InStr("," existingWindows ",", "," hwnd ",") || StrLower(WinGetProcessPath(hwnd)) != StrLower(targetPath)
-                continue
-            ComCall(6, automation, "ptr", hwnd, "ptr*", &rootPtr := 0)
-            root := ComValue(13, rootPtr, 1)
-            if RegExMatch(ReadAddress(root, automation), origin)
-                matches.Push({hwnd: hwnd, root: root})
-        }
-        if matches.Length = 1 {
-            window := matches[1]
-            form := FindVisibleControl(window.root, automation, "FACEIT Connect", 50030)
-            if form {
-                email := FindVisibleControl(form, automation, "Email address", 50004)
-                secret := FindVisibleControl(form, automation, "Password", 50004)
-                button := FindVisibleControl(form, automation, "LOG IN", 50000, false)
-                if email && secret && button {
-                    ComCall(35, secret, "int*", &isPassword := 0)
-                    if !isPassword
-                        return 18
-                    WinActivate(window.hwnd)
-                    if !RegExMatch(ReadAddress(window.root, automation), origin)
-                        return 18
-                    SetFormValue(email, login)
-                    SetFormValue(secret, password)
-                    Loop 10 {
-                        if !RegExMatch(ReadAddress(window.root, automation), origin)
-                            return 19
-                        button := FindVisibleControl(form, automation, "LOG IN", 50000)
-                        if button {
-                            ComCall(16, button, "int", 10000, "ptr*", &invoke := 0)
-                            if !invoke
-                                return 19
-                            ComCall(3, ComValue(13, invoke, 1))
-                            return 0
-                        }
-                        Sleep(100)
-                    }
-                    return 19
-                }
-            }
-        }
-        Sleep(250)
-    }
-    return 18
-}
-
-OpenOfficialSignIn(purpose, targetPath, probe := false, existingWindows := "") {
-    automation := ComObject("{FF48DBA4-60EF-4201-AA87-54103EEF594E}", "{30CBE57D-D9D0-452A-AB13-7AC5AC4825EE}")
-    deadline := A_TickCount + 7000
-    selector := purpose = "website" ? "ahk_exe chrome.exe" : "FACEIT Anti-cheat ahk_exe faceitclient.exe"
-    label := purpose = "website" ? "Log in" : "Login with Faceit"
-    while A_TickCount < deadline {
-        for hwnd in WinGetList(selector) {
-            try {
-                if InStr("," existingWindows ",", "," hwnd ",")
-                    continue
-                if StrLower(WinGetProcessPath(hwnd)) != StrLower(targetPath)
-                    continue
-                ComCall(6, automation, "ptr", hwnd, "ptr*", &rootPtr := 0)
-                root := ComValue(13, rootPtr, 1)
-                if purpose = "website" && !RegExMatch(ReadAddress(root, automation), "i)^(?:https://)?(?:www\.)?faceit\.com/en/?$")
-                    continue
-                button := FindVisibleControl(root, automation, label, 50000)
-                if !button && purpose = "website"
-                    button := FindVisibleControl(root, automation, "LOG IN", 50000)
-                if !button
-                    continue
-                ComCall(16, button, "int", 10000, "ptr*", &invoke := 0)
-                if invoke {
-                    if !probe
-                        ComCall(3, ComValue(13, invoke, 1))
-                    else
-                        ObjRelease(invoke)
-                    return true
-                }
-                ComCall(16, button, "int", 10018, "ptr*", &legacy := 0)
-                if legacy {
-                    if !probe
-                        ComCall(4, ComValue(13, legacy, 1))
-                    else
-                        ObjRelease(legacy)
-                    return true
-                }
-            } catch {
-                ; The window can close or rerender while the control is loading.
-            }
-        }
-        Sleep(250)
-    }
-    return false
-}
-
-ReadAntiCheatSession(clientPath, username) {
-    automation := ComObject("{FF48DBA4-60EF-4201-AA87-54103EEF594E}", "{30CBE57D-D9D0-452A-AB13-7AC5AC4825EE}")
-    for clientWindow in WinGetList("FACEIT Anti-cheat ahk_exe faceitclient.exe") {
-        try {
-            if StrLower(WinGetProcessPath(clientWindow)) != StrLower(clientPath)
-                continue
-            ComCall(6, automation, "ptr", clientWindow, "ptr*", &rootPtr := 0)
-            root := ComValue(13, rootPtr, 1)
-            if FindVisibleControl(root, automation, "Logout", 50000, false) {
-                if !FindVisibleControl(root, automation, username, 50020, false)
-                    return 23
-                return FindVisibleControl(root, automation, "Connected", 50020, false) ? 22 : 24
-            }
-        } catch {
-            ; The app may be opening or rebuilding its controls.
-        }
-    }
-    return 16
-}
-
-WaitForAntiCheatConnection(clientPath, username, initialState := 24) {
-    deadline := A_TickCount + 15000
-    blocker := initialState
-    while A_TickCount < deadline {
-        state := ReadAntiCheatSession(clientPath, username)
-        if state = 22
-            return 22
-        ; Logout can be visible before the exact account name has rendered.
-        ; Wait for the verified window to expose all three controls together.
-        if state = 23 || state = 24
-            blocker := state
-        Sleep(350)
-    }
-    return blocker
-}
-
-ContinueAntiCheat(clientPath, chromePath, username) {
-    session := ReadAntiCheatSession(clientPath, username)
-    if session = 23 || session = 24
-        return WaitForAntiCheatConnection(clientPath, username, session)
-    if session != 16
-        return session
-    automation := ComObject("{FF48DBA4-60EF-4201-AA87-54103EEF594E}", "{30CBE57D-D9D0-452A-AB13-7AC5AC4825EE}")
-    oldPages := Map()
-    for windowId in WinGetList("ahk_exe chrome.exe") {
-        if StrLower(WinGetProcessPath(windowId)) != StrLower(chromePath)
-            continue
-        ComCall(6, automation, "ptr", windowId, "ptr*", &rootPtr := 0)
-        oldPages[windowId] := ReadAddress(ComValue(13, rootPtr, 1), automation)
-    }
-    if !OpenOfficialSignIn("anticheat", clientPath) {
-        session := ReadAntiCheatSession(clientPath, username)
-        return (session = 23 || session = 24) ? WaitForAntiCheatConnection(clientPath, username, session) : session
-    }
-    deadline := A_TickCount + 8500
-    while A_TickCount < deadline {
-        matches := []
-        for windowId in WinGetList("FACEIT Connect ahk_exe chrome.exe") {
-            if StrLower(WinGetProcessPath(windowId)) != StrLower(chromePath)
-                continue
-            ComCall(6, automation, "ptr", windowId, "ptr*", &rootPtr := 0)
-            root := ComValue(13, rootPtr, 1)
-            address := ReadAddress(root, automation)
-            if !RegExMatch(address, "iD)^(?:https://)?accounts\.faceit\.com/(?:accounts|login)\?[^#]+$")
-                continue
-            ; Accept only the official Anti-Cheat OAuth client and a fresh page.
-            if !RegExMatch(address, "i)[?&]client_id=9f08f5e5-1b73-45d5-87ef-b1749ce0ee4f(?:&|$)")
-                continue
-            if oldPages.Has(windowId) && oldPages[windowId] == address
-                continue
-            matches.Push({root: root, address: address})
-        }
-        if matches.Length = 1 {
-            match := matches[1]
-            if !(ReadAddress(match.root, automation) == match.address)
-                return 20
-            form := FindVisibleControl(match.root, automation, "FACEIT Connect", 50030)
-            if form {
-                button := FindVisibleControl(form, automation, "Continue as " username, 50000)
-                if button {
-                    ComCall(16, button, "int", 10000, "ptr*", &invoke := 0)
-                    if !invoke
-                        return 20
-                    ComCall(3, ComValue(13, invoke, 1))
-                    return WaitForAntiCheatConnection(clientPath, username)
-                }
-                ; UIA's substring condition narrows the search. Check the prefix
-                ; explicitly before reporting a different account.
-                choice := FindVisibleControl(form, automation, "Continue as ", 50000, true, true)
-                if choice {
-                    ComCall(23, choice, "ptr*", &namePtr := 0)
-                    if namePtr {
-                        try label := StrGet(namePtr, "UTF-16")
-                        finally DllCall("OleAut32\SysFreeString", "ptr", namePtr)
-                        if RegExMatch(label, "^Continue as .+$") && !(label == "Continue as " username)
-                            return 21
-                    }
-                }
-            }
-        }
-        Sleep(250)
-    }
-    return 20
-}
-
-WatchWebLogfcHost() {
-    parentPid := EnvGet("CAFE_LOGFC_HOST_PID")
-    if !RegExMatch(parentPid, "^[1-9][0-9]*$")
-        return
-    handle := DllCall("OpenProcess", "uint", 0x100000, "int", false, "uint", Integer(parentPid), "ptr")
-    if !handle
-        ExitApp(25)
-    SetTimer(() => CheckWebLogfcHost(handle), 200)
-    OnExit((*) => CloseWebLogfcHostHandle(handle))
-}
-
-CheckWebLogfcHost(handle) {
-    if DllCall("WaitForSingleObject", "ptr", handle, "uint", 0, "uint") != 258
-        ExitApp(25)
-}
-
-CloseWebLogfcHostHandle(handle) {
-    DllCall("CloseHandle", "ptr", handle)
-}
-
-InvokeRepeekControl(control) {
-    if !control
-        return false
-    ComCall(16, control, "int", 10000, "ptr*", &pattern := 0)
-    if !pattern
-        return false
-    ComCall(3, ComValue(13, pattern, 1))
-    return true
-}
-
-RepeekDocumentUrl(element) {
-    ComCall(16, element, "int", 10002, "ptr*", &pattern := 0)
-    if !pattern
-        return ""
-    ComCall(4, ComValue(13, pattern, 1), "ptr*", &url := 0)
-    if !url
-        return ""
-    try return StrGet(url, "UTF-16")
-    finally DllCall("OleAut32\SysFreeString", "ptr", url)
-}
-
-IsRepeekDocument(element) {
-    return RegExMatch(RepeekDocumentUrl(element), "^chrome-extension://mokknliiomknodkdmpcellamkopbdmao/popup/index\.html(?:[?#].*)?$") > 0
-}
-
-IsRepeekFaceitLauncher(pageRect, element) {
-    bounds := Buffer(16, 0)
-    ComCall(43, element, "ptr", bounds)
-    rightGap := NumGet(pageRect, 8, "int") - NumGet(bounds, 8, "int")
-    bottomGap := NumGet(pageRect, 12, "int") - NumGet(bounds, 12, "int")
-    width := NumGet(bounds, 8, "int") - NumGet(bounds, 0, "int")
-    height := NumGet(bounds, 12, "int") - NumGet(bounds, 4, "int")
-    ComCall(23, element, "ptr*", &label := 0)
-    try name := label ? StrGet(label, "UTF-16") : ""
-    finally DllCall("OleAut32\SysFreeString", "ptr", label)
-    return name = "" && width >= 35 && width <= 70 && Abs(width - height) <= 2
-        && rightGap >= 0 && rightGap <= 24 && bottomGap >= 0 && bottomGap <= 24
-}
-
-ReadRepeekToggle(control) {
-    if !control
-        return -1
-    ComCall(16, control, "int", 10015, "ptr*", &pattern := 0)
-    if !pattern
-        return -1
-    ComCall(4, ComValue(13, pattern, 1), "int*", &toggleState := 0)
-    return toggleState
-}
-
-TurnOnRepeekToggle(control) {
-    if ReadRepeekToggle(control) != 0
-        return false
-    ComCall(16, control, "int", 10015, "ptr*", &pattern := 0)
-    if !pattern
-        return false
-    ComCall(3, ComValue(13, pattern, 1))
-    return true
-}
-
-GetRepeekPopup(target, automation) {
-    return FindVisibleControl(target.root, automation, "Repeek (formerly FACEIT Enhancer)", 50030, false, false, IsRepeekDocument)
-}
-
-WaitForRepeekPopup(target, automation, budget, requireGeneral := false) {
-    deadline := A_TickCount + budget
-    loop {
-        if !WinActive(target.id)
-            return 0
-        try {
-            popup := GetRepeekPopup(target, automation)
-            if popup && (!requireGeneral || FindVisibleControl(popup, automation, "General", 50000))
-                return popup
-        }
-        if A_TickCount >= deadline
-            return 0
-        Sleep(90)
-    }
-}
-
-SameRepeekElement(automation, first, second) {
-    if !first || !second
-        return false
-    try {
-        ComCall(3, automation, "ptr", first, "ptr", second, "int*", &same := 0)
-        return !!same
-    } catch {
-        return false
-    }
-}
-
-IsSelectedRepeekBrowserTab(rootTop, element) {
-    bounds := Buffer(16, 0)
-    ComCall(43, element, "ptr", bounds)
-    if NumGet(bounds, 4, "int") < rootTop || NumGet(bounds, 4, "int") - rootTop > 85
-        return false
-    ComCall(16, element, "int", 10010, "ptr*", &selection := 0)
-    if !selection
-        return false
-    ComCall(6, ComValue(13, selection, 1), "int*", &selected := 0)
-    return !!selected
-}
-
-SelectedRepeekBrowserTab(target, automation) {
-    if !WinActive(target.id)
-        return 0
-    try {
-        bounds := Buffer(16, 0)
-        ComCall(43, target.root, "ptr", bounds)
-        return FindVisibleControl(target.root, automation, "", 50019, false, false,
-            IsSelectedRepeekBrowserTab.Bind(NumGet(bounds, 4, "int")))
-    } catch {
-        return 0
-    }
-}
-
-OwnsSelectedRepeekTab(target, automation, tab) {
-    return SameRepeekElement(automation, tab, SelectedRepeekBrowserTab(target, automation))
-}
-
-OpenRepeekWorkTab(target, automation) {
-    oldTab := SelectedRepeekBrowserTab(target, automation)
-    if !oldTab
-        return 0
-    Send("^t")
-    deadline := A_TickCount + 850
-    while A_TickCount < deadline {
-        if !WinActive(target.id)
-            return 0
-        tab := SelectedRepeekBrowserTab(target, automation)
-        if tab && !SameRepeekElement(automation, oldTab, tab) {
-            address := ReadAddress(target.root, automation)
-            if address = "" || address == "chrome://newtab" || address == "chrome://newtab/"
-                return tab
-            return 0
-        }
-        Sleep(70)
-    }
-    return 0
-}
-
-NavigateRepeekWorkTab(target, automation, tab, url) {
-    if !OwnsSelectedRepeekTab(target, automation, tab)
-        return false
-    Send("^l")
-    if !OwnsSelectedRepeekTab(target, automation, tab)
-        return false
-    SendText(url)
-    Send("{Enter}")
-    return true
-}
-
-EnsureRepeekSection(target, automation, section, description, readOnly) {
-    popup := GetRepeekPopup(target, automation)
-    if !popup || !WinActive(target.id)
-        return 0
-    if !FindVisibleControl(popup, automation, description, 50020, false) {
-        if !InvokeRepeekControl(FindVisibleControl(popup, automation, section, 50000))
-            return 0
-    }
-    changed := false
-    deadline := A_TickCount + 2200
-    loop {
-        if !WinActive(target.id)
-            return 0
-        try {
-            popup := GetRepeekPopup(target, automation)
-            if popup && FindVisibleControl(popup, automation, description, 50020, false) {
-                control := FindVisibleControl(popup, automation, "Enabled", 50000)
-                state := ReadRepeekToggle(control)
-                if state = 1
-                    return changed ? 2 : 1
-                if state = 0 && readOnly
-                    return 3
-                if state = 0 && !changed {
-                    if !TurnOnRepeekToggle(control)
-                        return 0
-                    changed := true
-                }
-            }
-        }
-        if A_TickCount >= deadline
-            return 0
-        Sleep(90)
-    }
-}
-
-IsRepeekEnableSwitch(element) {
-    ComCall(29, element, "ptr*", &propertyText := 0) ; CurrentAutomationId
-    if !propertyText
-        return false
-    try return StrGet(propertyText, "UTF-16") == "enableToggle"
-    finally DllCall("OleAut32\SysFreeString", "ptr", propertyText)
-}
-
-EnableRepeekInChrome(target, automation, tab) {
-    detailUrl := "chrome://extensions/?id=mokknliiomknodkdmpcellamkopbdmao"
-    if !NavigateRepeekWorkTab(target, automation, tab, detailUrl)
-        return 36
-    changed := false
-    deadline := A_TickCount + 3600
-    loop {
-        if !OwnsSelectedRepeekTab(target, automation, tab)
-            return 36
-        try {
-            address := ReadAddress(target.root, automation)
-            if address == "chrome://extensions" || address == "chrome://extensions/" {
-                ; The exact details URL redirects here when the extension is absent.
-                if !changed && FindVisibleControl(target.root, automation, "Extensions", 50020, false)
-                    return 31
-            }
-            if address == detailUrl && FindVisibleControl(target.root, automation, "Repeek (formerly FACEIT Enhancer)", 50020, false) {
-                control := FindVisibleControl(target.root, automation, "", 50000, true, false, IsRepeekEnableSwitch)
-                state := ReadRepeekToggle(control)
-                if state = 1
-                    return 0
-                if state = 0 && !changed {
-                    if !TurnOnRepeekToggle(control)
-                        return 36
-                    changed := true
-                }
-            }
-        }
-        if A_TickCount >= deadline
-            return changed ? 36 : 31
-        Sleep(110)
-    }
-}
-
-WaitForRepeekInstallation(target, automation, tab, stageFile) {
-    storePath := "chromewebstore.google.com/detail/repeek-formerly-faceit-en/mokknliiomknodkdmpcellamkopbdmao"
-    if !NavigateRepeekWorkTab(target, automation, tab, "https://" storePath)
-        return 38
-    if stageFile != ""
-        try FileAppend("waiting_for_chrome_approval", stageFile, "UTF-8-RAW")
-    ; Installation approval is manual. No simulated clicks or keystrokes at the
-    ; browser permission prompt, and no settings changes merely because it vanished.
-    deadline := A_TickCount + 55000
-    clicked := false
-    listingSeen := false
-    while A_TickCount < deadline {
-        try {
-            if OwnsSelectedRepeekTab(target, automation, tab) {
-                address := ReadAddress(target.root, automation)
-                if address == storePath || address == "https://" storePath {
-                    listingSeen := true
-                    if FindVisibleControl(target.root, automation, "Remove from Chrome", 50000, false)
-                        return 0
-                    if !clicked {
-                        add := FindVisibleControl(target.root, automation, "Add to Chrome", 50000)
-                        if add && ReadAddress(target.root, automation) == address && OwnsSelectedRepeekTab(target, automation, tab)
-                            clicked := InvokeRepeekControl(add)
-                    }
-                }
-            }
-        } catch {
-            ; Chrome can briefly replace its accessibility tree during installation.
-        }
-        Sleep(220)
-    }
-    return listingSeen ? 37 : 38
-}
-
-OpenRepeekSettingsTab(target, automation, tab, budget := 2400) {
-    settingsUrl := "chrome-extension://mokknliiomknodkdmpcellamkopbdmao/popup/index.html"
-    if !NavigateRepeekWorkTab(target, automation, tab, settingsUrl)
-        return 0
-    popup := WaitForRepeekPopup(target, automation, budget, true)
-    return popup && OwnsSelectedRepeekTab(target, automation, tab)
-        && ReadAddress(target.root, automation) == settingsUrl ? popup : 0
-}
-
-RepeekTabStillPresent(target, automation, tab) {
-    ; After Ctrl+W, verify that the original tab item is gone, not just unselected.
-    ; Use all tab items, including those scrolled off the tab strip.
-    conditionValue := Buffer(24, 0)
-    NumPut("ushort", 3, conditionValue)
-    NumPut("int", 50019, conditionValue, 8)
-    ComCall(23, automation, "int", 30003, "ptr", conditionValue, "ptr*", &condition := 0)
-    ComCall(6, target.root, "int", 4, "ptr", ComValue(13, condition, 1), "ptr*", &matches := 0)
-    elements := ComValue(13, matches, 1)
-    ComCall(3, elements, "int*", &count := 0)
-    if count = 0
-        return true
-    Loop count {
-        ComCall(4, elements, "int", A_Index - 1, "ptr*", &candidate := 0)
-        if SameRepeekElement(automation, tab, ComValue(13, candidate, 1))
-            return true
-    }
-    return false
-}
-
-CloseVerifiedRepeekSettingsTab(target, automation, tab, document) {
-    url := "chrome-extension://mokknliiomknodkdmpcellamkopbdmao/popup/index.html"
-    try {
-        if !OwnsSelectedRepeekTab(target, automation, tab) || ReadAddress(target.root, automation) != url
-            return false
-        if !SameRepeekElement(automation, document, GetRepeekPopup(target, automation))
-            return false
-        if !OwnsSelectedRepeekTab(target, automation, tab) || ReadAddress(target.root, automation) != url
-            return false
-        Send("^w")
-        deadline := A_TickCount + 950
-        while A_TickCount < deadline {
-            if !WinActive(target.id)
-                return false
-            selected := SelectedRepeekBrowserTab(target, automation)
-            if selected && !SameRepeekElement(automation, tab, selected) && ReadAddress(target.root, automation) != url
-                && !RepeekTabStillPresent(target, automation, tab)
-                return true
-            Sleep(90)
-        }
-    }
-    return false
-}
-
-ConfigureRepeek(chromePath, probe := false, stageFile := "") {
-    automation := ComObject("{FF48DBA4-60EF-4201-AA87-54103EEF594E}", "{30CBE57D-D9D0-452A-AB13-7AC5AC4825EE}")
-    deadline := A_TickCount + 9500
-    openedFaceit := false
-    while A_TickCount < deadline {
-        candidates := []
-        chromeWindows := []
-        for windowId in WinGetList("ahk_exe chrome.exe") {
-            if StrLower(WinGetProcessPath(windowId)) != StrLower(chromePath)
-                continue
-            ComCall(6, automation, "ptr", windowId, "ptr*", &rootPtr := 0)
-            root := ComValue(13, rootPtr, 1)
-            chromeWindows.Push({id: windowId, root: root})
-            if RegExMatch(ReadAddress(root, automation), "i)^(?:https://)?(?:www\.)?faceit\.com(?:/|$)")
-                candidates.Push({id: windowId, root: root})
-        }
-        if candidates.Length > 1
-            return 35
-        if candidates.Length = 1
-            break
-        if chromeWindows.Length = 1 && !probe {
-            candidates := chromeWindows
-            break
-        }
-        if chromeWindows.Length > 1
-            return 35
-        if !openedFaceit && !probe {
-            Run('"' chromePath '" "https://www.faceit.com/en/matchmaking"')
-            openedFaceit := true
-        }
-        Sleep(250)
-    }
-    if candidates.Length != 1
-        return 35
-    target := candidates[1]
-    WinActivate(target.id)
-    if !WinWaitActive(target.id,, 2)
-        return 35
-    root := target.root
-    popupName := "Repeek (formerly FACEIT Enhancer)"
-    openedSettings := 0
-    workTab := 0
-    verifiedPopup := GetRepeekPopup(target, automation)
-    if !verifiedPopup {
-        launcher := FindVisibleControl(root, automation, popupName, 50000, true, true)
-        if !launcher && InvokeRepeekControl(FindVisibleControl(root, automation, "Extensions", 50000)) {
-            menuDeadline := A_TickCount + 420
-            while !launcher && WinActive(target.id) && A_TickCount < menuDeadline {
-                launcher := FindVisibleControl(root, automation, popupName, 50000, true, true)
-                if !launcher
-                    Sleep(75)
-            }
-        }
-        if launcher && InvokeRepeekControl(launcher)
-            verifiedPopup := WaitForRepeekPopup(target, automation, 1050)
-    }
-    if !verifiedPopup && RegExMatch(ReadAddress(root, automation), "i)^(?:https://)?(?:www\.)?faceit\.com(?:/|$)") {
-        pageRect := Buffer(16, 0)
-        ComCall(43, root, "ptr", pageRect)
-        if InvokeRepeekControl(FindVisibleControl(root, automation, "", 50000, true, false, IsRepeekFaceitLauncher.Bind(pageRect)))
-            verifiedPopup := WaitForRepeekPopup(target, automation, 1050)
-    }
-    if !verifiedPopup {
-        if probe
-            return 31
-        workTab := OpenRepeekWorkTab(target, automation)
-        if !workTab
-            return 36
-        openedSettings := OpenRepeekSettingsTab(target, automation, workTab)
-        if !openedSettings {
-            enabled := EnableRepeekInChrome(target, automation, workTab)
-            if enabled = 31 {
-                installed := WaitForRepeekInstallation(target, automation, workTab, stageFile)
-                if installed != 0
-                    return installed
-            } else if enabled != 0 {
-                return enabled
-            }
-            openedSettings := OpenRepeekSettingsTab(target, automation, workTab, 5000)
-            if !openedSettings
-                return 39
-        }
-    }
-    general := EnsureRepeekSection(target, automation, "General", "Enable or disable the extension.", probe)
-    if !general
-        return 32
-    matchReady := EnsureRepeekSection(target, automation, "Match Ready", "Automatically accept match ready dialogs.", probe)
-    if !matchReady
-        return 33
-    if !probe && (general = 2 || matchReady = 2) {
-        ; If a write occurred, read both back without toggling anything again.
-        if EnsureRepeekSection(target, automation, "General", "Enable or disable the extension.", true) != 1
-            return 32
-        if EnsureRepeekSection(target, automation, "Match Ready", "Automatically accept match ready dialogs.", true) != 1
-            return 33
-    }
-    if openedSettings
-        return CloseVerifiedRepeekSettingsTab(target, automation, workTab, openedSettings) ? 41 : 40
-    return 0
-}
-
-WatchWebLogfcHost()
-
-if A_Args.Length >= 2 && A_Args[1] = "rdyrepeek" {
-    try ExitApp(ConfigureRepeek(A_Args[2], A_Args.Length = 3 && A_Args[3] = "probe", A_Args.Length = 3 && A_Args[3] != "probe" ? A_Args[3] : ""))
-    catch
-        ExitApp(34)
-}
-
-if A_Args.Length = 3 && A_Args[1] = "verify_anticheat" {
-    try ExitApp(ReadAntiCheatSession(A_Args[2], A_Args[3]))
-    catch
-        ExitApp(17)
-}
-
-if A_Args.Length = 5 && (A_Args[1] = "verify_website" || A_Args[1] = "verify_existing_website") {
-    try ExitApp(WaitForWebsiteAccount(A_Args[2], A_Args[3], A_Args[4], Integer(A_Args[5]), A_Args[1] = "verify_existing_website"))
-    catch
-        ExitApp(17)
-}
-
-if A_Args.Length = 4 && A_Args[1] = "continue_anticheat" {
-    try ExitApp(ContinueAntiCheat(A_Args[2], A_Args[3], A_Args[4]))
-    catch
-        ExitApp(17)
-}
-
-if A_Args.Length >= 3 && (A_Args[1] = "open" || A_Args[1] = "probe") {
-    try ExitApp(OpenOfficialSignIn(A_Args[2], A_Args[3], A_Args[1] = "probe") ? 0 : 16)
-    catch
-        ExitApp(17)
-}
-
-stage := "read_input"
-try {
-    input := FileOpen("*", "r", "UTF-8")
-    if !IsObject(input)
-        ExitApp(10)
-    login := RTrim(input.ReadLine(), "`r`n")
-    password := RTrim(input.ReadLine(), "`r`n")
-    input.Close()
-    if (login = "" || password = "")
-        ExitApp(11)
-    if A_Args.Length = 3 && A_Args[1] = "submit_website" {
-        stage := "submit_website"
-        excluded := A_Args[3]
-        for existingLoginWindow in WinGetList("FACEIT Connect ahk_exe chrome.exe")
-            excluded .= "," existingLoginWindow
-        if !OpenOfficialSignIn("website", A_Args[2], false, excluded)
-            ExitApp(16)
-        ExitApp(SubmitWebsiteForm(A_Args[2], excluded, login, password))
-    }
-    stage := "wait_for_faceit_window"
-    if !WinWaitActive("FACEIT",, 20)
-        ExitApp(12)
-    title := WinGetTitle("A")
-    if !InStr(title, "FACEIT", false)
-        ExitApp(13)
-    Sleep(300)
-    stage := "type_login"
-    Send("^a")
-    SendText(login)
-    Send("{Tab}")
-    Sleep(120)
-    Send("^a")
-    SendText(password)
-    Sleep(120)
-    stage := "submit_login"
-    Send("{Enter}")
-    login := ""
-    password := ""
-    ExitApp(0)
-} catch {
-    try {
-        status := FileOpen("*", "w", "UTF-8")
-        if IsObject(status) {
-            status.Write(stage)
-            status.Close()
-        }
-    }
-    ExitApp(14)
-}
-'@
+    $packed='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' # FACEIT_HELPER_GZIP_V1
+    $ms=[IO.MemoryStream]::new([Convert]::FromBase64String($packed));$gz=[IO.Compression.GZipStream]::new($ms,[IO.Compression.CompressionMode]::Decompress)
+    $reader=[IO.StreamReader]::new($gz,[Text.Encoding]::UTF8)
+    try{$source=$reader.ReadToEnd()}finally{$reader.Dispose();$gz.Dispose();$ms.Dispose()}
     if($ReadOnlyProbe){
         $source=$source.Replace('#SingleInstance Force','#SingleInstance Off')
     }
@@ -8841,6 +7989,34 @@ function Get-FaceitLoginStartUri {
     if($Purpose -eq 'website'){return 'https://www.faceit.com/en'}
     return $null
 }
+function Read-FaceitButtonDiagnostic {
+    param([string]$Output)
+    if([string]::IsNullOrEmpty($Output) -or $Output.Length -gt 4096){return $null}
+    $pattern='(?m)^FACEIT_BUTTON_V1 route=(?:search|existing) process=[01] selector=[01] path=[01] origin=[01] helper=(?:unknown|low|medium|high|system) target=(?:unknown|low|medium|high|system) visible=[0-9]{1,2} enabled=[0-9]{1,2} invoke=[01] legacy=[01] attempts=[0-9]{1,3} elapsed_ms=[0-9]{1,5} exception=(?:none|os|other) code=[A-F0-9]{8}\r?$'
+    $matches=[regex]::Matches($Output,$pattern)
+    if($matches.Count -ne 1){return $null}
+    return $matches[0].Value.TrimEnd([char]13)
+}
+function Write-FaceitButtonDiagnostic {
+    param([string]$Output,[string]$Helper,[string]$Purpose,[switch]$WebAction,[int]$ExitCode=-1)
+    try{
+        $line=Read-FaceitButtonDiagnostic $Output
+        $digest='unknown'
+        try{$hash=(Get-FileHash -LiteralPath $Helper -Algorithm SHA256 -ErrorAction Stop).Hash
+            if($hash -cmatch '^[A-F0-9]{64}$'){$digest=$hash.ToLowerInvariant()}
+        }catch{}
+        $surface=if($WebAction){'web'}else{'desktop'}
+        $kind=if($Purpose -ceq 'anticheat'){'anticheat'}else{'website'}
+        $safe='surface='+$surface+' purpose='+$kind+' helper_sha256='+$digest+' exit='+$ExitCode+' '+$(if($line){$line}else{'FACEIT_BUTTON_V1 unavailable'})
+        Write-Log ('FACEIT button diagnostic: '+$safe)
+        if($null -ne $script:FaceitButtonDiagnostics -and $script:FaceitButtonDiagnostics.Count -lt 2){
+            $stepStatus=if($ExitCode -in @(0,22)){'SUCCESS'}else{'FAILED'}
+            $script:FaceitButtonDiagnostics.Add(@{name='FACEIT button diagnostic';status=$stepStatus;detail=$safe})
+        }
+        return $line
+    }catch{return $null}
+}
+$script:FaceitButtonDiagnostics=$null
 function Invoke-FaceitCredentialTyping {
     param($Credential,[string]$Purpose='website',[Parameter(Mandatory=$true)][ref]$Stage,[string]$AntiCheatPath,[string]$ExpectedAccount,[string]$LogfcChrome,[string]$LogfcExcluded,[string]$ExpectedWebsiteAccount,[switch]$WebAction,[ref]$LogfcDetail)
     $Stage.Value='runtime_check'
@@ -8898,12 +8074,17 @@ function Invoke-FaceitCredentialTyping {
         if($continueAccount){
             $arguments='/ErrorStdOut "'+$helper+'" continue_anticheat "'+$targetPath+'" "'+$accountChrome+'" "'+$ExpectedAccount+'"'
         }
-        $opening=Start-Process -FilePath $runtime -ArgumentList $arguments -WindowStyle Hidden -PassThru -ErrorAction Stop
+        $buttonOutputFile=$null
+        try{$buttonOutputFile=[IO.Path]::GetTempFileName()}catch{}
+        $opening=$null
         try{
+            $openArgs=@{FilePath=$runtime;ArgumentList=$arguments;WindowStyle='Hidden';PassThru=$true;ErrorAction='Stop'}
+            if($buttonOutputFile){$openArgs.RedirectStandardOutput=$buttonOutputFile}
+            $opening=Start-Process @openArgs
             if($opening.WaitForExit($(if($continueAccount){35000}else{10000}))){
                 $opened=if($continueAccount){$opening.ExitCode -eq 22}else{$opening.ExitCode -eq 0}
                 $result=switch($opening.ExitCode){
-                    0 {if($continueAccount){'clicked Continue as '+$ExpectedAccount}else{'invoked the official button'}}
+                    0 {if($continueAccount){'clicked Continue as expected profile account'}else{'invoked the official button'}}
                     16 {'could not find one visible, usable button'}
                     17 {'could not initialize Windows UI Automation'}
                     20 {'could not verify a fresh account chooser with the expected account'}
@@ -8913,6 +8094,9 @@ function Invoke-FaceitCredentialTyping {
                     24 {'could not confirm Connected for the expected profile account'}
                     default {'stopped unexpectedly'}
                 }
+                $buttonOutput=''
+                try{if($buttonOutputFile -and (Get-Item -LiteralPath $buttonOutputFile).Length -le 8192){$buttonOutput=[IO.File]::ReadAllText($buttonOutputFile)}}catch{}
+                $null=Write-FaceitButtonDiagnostic -Output $buttonOutput -Helper $helper -Purpose $Purpose -WebAction:$WebAction -ExitCode $opening.ExitCode
                 Write-Log ("FACEIT {0}: {1} (button helper exit {2})." -f $Purpose,$result,$opening.ExitCode)
                 if($LogfcDetail -and $continueAccount){
                     $LogfcDetail.Value="FACEIT Anti-Cheat: $result."
@@ -8925,9 +8109,13 @@ function Invoke-FaceitCredentialTyping {
                 }
             }else{
                 $opening.Kill()
+                $null=Write-FaceitButtonDiagnostic -Output '' -Helper $helper -Purpose $Purpose -WebAction:$WebAction -ExitCode -1
                 Write-Log ("FACEIT {0} login button helper timed out." -f $Purpose) 'WARN'
             }
-        }finally{$opening.Dispose()}
+        }finally{
+            if($opening){$opening.Dispose()}
+            if($buttonOutputFile){Remove-Item -LiteralPath $buttonOutputFile -Force -ErrorAction SilentlyContinue}
+        }
     }elseif(-not $automaticWebsite){
         Write-Log ("FACEIT {0} login button helper has no supported target." -f $Purpose)
     }
@@ -8973,6 +8161,10 @@ function Invoke-FaceitCredentialTyping {
         $inputStream.Close()
         $Stage.Value='wait_helper'
         if(-not $process.WaitForExit(25000)){$process.Kill();$Stage.Value='helper_timeout';throw 'FACEIT login helper timed out.'}
+        $helperOutput=''
+        try{if($stdoutTask.Wait(250)){$helperOutput=[string]$stdoutTask.Result}}catch{}
+        $buttonLine=$null
+        if($automaticWebsite){$buttonLine=Write-FaceitButtonDiagnostic -Output $helperOutput -Helper $helper -Purpose $Purpose -WebAction:$WebAction -ExitCode $process.ExitCode}
         if($process.ExitCode -ne 0){
             if($process.ExitCode -eq 16 -and $automaticWebsite -and $ExpectedWebsiteAccount){
                 $sessionResult=Get-FaceitWebsiteSessionResult -Runtime $runtime -Helper $helper -Chrome $targetPath -Excluded $existingChromeWindows -Expected $ExpectedWebsiteAccount -WaitMs 2500
@@ -8985,7 +8177,8 @@ function Invoke-FaceitCredentialTyping {
                     throw 'FACEIT is signed in as a different account.'
                 }
             }
-            $helperErrorStage=[string]$stdoutTask.Result
+            $helperErrorStage=$helperOutput
+            if($buttonLine){$helperErrorStage=$helperErrorStage.Replace($buttonLine,'').Trim()}
             $stageCode=switch([int]$process.ExitCode){
                 10 {'helper_stdin_unavailable'}
                 11 {'helper_credentials_empty'}
@@ -9107,6 +8300,8 @@ function Start-FaceitLogfc {
         return
     }
     $script:FaceitLogfcRunning=$true
+    $diagnostics=New-Object 'System.Collections.Generic.List[object]'
+    $script:FaceitButtonDiagnostics=$diagnostics
     $credential=$null
     $result='Stopped'
     $stage='setup'
@@ -9185,6 +8380,7 @@ function Start-FaceitLogfc {
             $script:SelectedProfileHint.Text="$ProfileName logfc: $result"
         }
         Write-Log ("logfc {0}: {1}." -f $ProfileName,$result)
+        $script:FaceitButtonDiagnostics=$null
         $script:FaceitLogfcRunning=$false
         $lock.ReleaseMutex()
         $lock.Dispose()
@@ -9193,6 +8389,7 @@ function Start-FaceitLogfc {
         $stepName=switch($stage){'setup' {'Check local FACEIT settings'} 'anticheat' {'FACEIT Anti-Cheat'} default {'FACEIT website'}}
         $stepStatus=if($status -eq 'COMPLETED'){'SUCCESS'}else{'FAILED'}
         [void]$steps.Add(@{name=$stepName;status=$stepStatus;detail=$result})
+        foreach($diagnostic in $diagnostics){[void]$steps.Add($diagnostic)}
         Complete-CafeWebProgressStage -Name $stepName -Status $stepStatus -Detail $result
         return (New-CafeWebProfileActionEnvelope -State $status -Summary $result -Steps $steps.ToArray())
     }
