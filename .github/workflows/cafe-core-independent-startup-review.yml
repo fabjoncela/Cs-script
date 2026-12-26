@@ -26,7 +26,7 @@ on:
         type: boolean
         default: false
       diagnostic_stage:
-        description: Exact Core25.2 diagnostic setup and three native stage observations only
+        description: Exact Core25.2 or Core26.2 diagnostic setup and three native stage observations only
         type: boolean
         default: false
       comparison_stage:
@@ -217,6 +217,8 @@ jobs:
             $params.SetupDirectory=$params.NextSetupDirectory;$params.RuntimeDirectory=$params.NextRuntimeDirectory
             $params.Published=$false
           }
+          $compileLayout=$env:CORE_VERSION -ceq '2026.12.26.2' -and $env:CORE_SOURCE -ceq 'c097715a23a9bccab2628000fdd68d9982bd74cf'
+          if($compileLayout -and ($env:DIAGNOSTIC_STAGE_REVIEW -cne 'true' -or $env:MATCHED_STARTUP_REVIEW -ceq 'true' -or $env:COMPARISON_STAGE_REVIEW -ceq 'true' -or $env:POST370_COMPARISON_REVIEW -ceq 'true' -or $env:COMBINED_FUNCTIONAL_REVIEW -ceq 'true' -or $env:CAFE_TEST_CASE -cne 'Setup')){throw 'Wrong exact compile/layout diagnostic mode'}
           $receipt=$env:CORE_REVIEW_RECEIPT|ConvertFrom-Json
           $filePins=@{'next-runtime-candidate/cafe-core-runtime.manifest.json'=$receipt.manifestSha256;'next-runtime-candidate/cafe-core-runtime.zip'=$receipt.runtimeSha256;'next-runtime-candidate/runtime-proof.jsonl'=$receipt.proofSha256;'next-setup-candidate/cafe-core-setup.zip'=$receipt.setupSha256;'next-setup-candidate/core-setup-proof.jsonl'=$receipt.setupProofSha256}
           foreach($path in $filePins.Keys){if((Get-FileHash -LiteralPath $path).Hash.ToLowerInvariant() -cne $filePins[$path]){throw 'Exact independently reviewed candidate file changed'}}
@@ -249,10 +251,10 @@ jobs:
             & ./review/launcher/managed/hosted-core-routine/Test-CafeHostedCoreSetup.ps1 -ApprovedSource './post370-baseline-source' -FirstSource $baseline.source -FirstVersion $baseline.version -SetupDirectory './setup-public' -RuntimeDirectory './runtime-public' -Scenario Setup -Published -IndependentStartupReview -DiagnosticStagesReview -RequireFreshBackend -Post370ComparisonReview
             Write-Host 'POST370 CANDIDATE: 2026.12.26.1, unpublished exact setup and three fresh starts'
           }
-          & ./review/launcher/managed/hosted-core-routine/Test-CafeHostedCoreSetup.ps1 @params -IndependentStartupReview -MatchedStartupReview:($env:MATCHED_STARTUP_REVIEW -ceq 'true') -DiagnosticStagesReview:($env:DIAGNOSTIC_STAGE_REVIEW -ceq 'true') -RequireFreshBackend:($env:COMPARISON_STAGE_REVIEW -ceq 'true' -or $env:POST370_COMPARISON_REVIEW -ceq 'true') -CombinedFunctionalReview:($env:COMBINED_FUNCTIONAL_REVIEW -ceq 'true') -Post370ComparisonReview:($env:POST370_COMPARISON_REVIEW -ceq 'true')
+          & ./review/launcher/managed/hosted-core-routine/Test-CafeHostedCoreSetup.ps1 @params -IndependentStartupReview -MatchedStartupReview:($env:MATCHED_STARTUP_REVIEW -ceq 'true') -DiagnosticStagesReview:($env:DIAGNOSTIC_STAGE_REVIEW -ceq 'true') -RequireFreshBackend:($env:COMPARISON_STAGE_REVIEW -ceq 'true' -or $env:POST370_COMPARISON_REVIEW -ceq 'true' -or $compileLayout) -CombinedFunctionalReview:($env:COMBINED_FUNCTIONAL_REVIEW -ceq 'true') -Post370ComparisonReview:($env:POST370_COMPARISON_REVIEW -ceq 'true')
           function Hash([string]$File){(Get-FileHash -LiteralPath $File -Algorithm SHA256).Hash.ToLowerInvariant()}
           $receipt=[ordered]@{
-            kind=$(if($env:POST370_COMPARISON_REVIEW -ceq 'true'){'IndependentPost370DiagnosticComparisonReviewOnly'}elseif($env:COMBINED_FUNCTIONAL_REVIEW -ceq 'true'){'IndependentCombinedCoreFunctionalReviewOnly'}elseif($env:COMPARISON_STAGE_REVIEW -ceq 'true'){'IndependentSameHostDiagnosticComparisonReviewOnly'}elseif($env:DIAGNOSTIC_STAGE_REVIEW -ceq 'true'){'IndependentDiagnosticStagesReviewOnly'}elseif($env:MATCHED_STARTUP_REVIEW -ceq 'true'){'IndependentMatchedStartupReviewOnly'}else{'IndependentStartupReviewOnly'});published=$false;runAttempt=[long]$receipt.runAttempt
+            kind=$(if($compileLayout){'IndependentCoreCompileLayoutReviewOnly'}elseif($env:POST370_COMPARISON_REVIEW -ceq 'true'){'IndependentPost370DiagnosticComparisonReviewOnly'}elseif($env:COMBINED_FUNCTIONAL_REVIEW -ceq 'true'){'IndependentCombinedCoreFunctionalReviewOnly'}elseif($env:COMPARISON_STAGE_REVIEW -ceq 'true'){'IndependentSameHostDiagnosticComparisonReviewOnly'}elseif($env:DIAGNOSTIC_STAGE_REVIEW -ceq 'true'){'IndependentDiagnosticStagesReviewOnly'}elseif($env:MATCHED_STARTUP_REVIEW -ceq 'true'){'IndependentMatchedStartupReviewOnly'}else{'IndependentStartupReviewOnly'});published=$false;runAttempt=[long]$receipt.runAttempt
             tag="cafe-github-core-v$env:CORE_VERSION";source=$env:CORE_SOURCE;runId=[long]$env:CORE_BUILD_RUN
             artifactId=[long]$env:ARTIFACT_ID;artifactSha256=$env:ARTIFACT_SHA
             manifestSha256=(Hash 'next-runtime-candidate/cafe-core-runtime.manifest.json')
@@ -281,6 +283,14 @@ jobs:
               $row
             })
             $receipt['comparisonObservations']=$observed
+          }
+          if($compileLayout){
+            $baseline=$env:COMPARISON_RECEIPT|ConvertFrom-Json
+            if($baseline.version -cne '2026.12.25.3' -or $baseline.source -cne 'e2f6603aa53de71f3bdcd5db4e2a8c3ad24ac5ea' -or @($baseline.assets.PSObject.Properties).Count -ne 2){throw 'Wrong exact compile/layout reference baseline'}
+            $row=[IO.File]::ReadAllText((Join-Path $env:RUNNER_TEMP 'same-host-core-stages-2026.12.26.2.json'))|ConvertFrom-Json
+            if($row.version -cne $env:CORE_VERSION -or $row.source -cne $env:CORE_SOURCE -or @($row.observations).Count -ne 9 -or @($row.compileLayoutObservations).Count -ne 3){throw 'Missing exact V2 compile/layout observations'}
+            $receipt['referenceBaseline']=$baseline
+            $receipt['candidateObservations']=$row
           }
           [IO.File]::WriteAllText((Join-Path $env:RUNNER_TEMP 'independent-core-review-receipt.json'),($receipt|ConvertTo-Json -Depth 6 -Compress),[Text.UTF8Encoding]::new($false))
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9

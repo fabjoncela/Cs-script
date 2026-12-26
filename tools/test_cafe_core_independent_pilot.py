@@ -1,7 +1,7 @@
 import json
 import unittest
 from unittest.mock import patch
-from cafe_core_independent_pilot import BASE_PINS, BASE_SOURCE, BASE_VERSION, COMPARISON_BASELINE, COMPARISON_VERSION, COMPARISON_SOURCE, POST370_VERSION, POST370_SOURCE, POST370_BASE_PINS, decode_receipt, prepare_review
+from cafe_core_independent_pilot import BASE_PINS, BASE_SOURCE, BASE_VERSION, COMPARISON_BASELINE, COMPARISON_VERSION, COMPARISON_SOURCE, POST370_VERSION, POST370_SOURCE, POST370_BASE_PINS, COMPILE_LAYOUT_VERSION, COMPILE_LAYOUT_SOURCE, decode_receipt, prepare_review
 
 SOURCE="2073358624a6a95c0b1f8de0da93d0ad3519f7ec"
 VERSION="2026.12.25.1"
@@ -16,9 +16,10 @@ class Fake:
         self.rows={"actions/runs/"+RUN:{"run_attempt":1,"actor":{"login":"fabjoncela"}},
                    **{"releases/tags/"+tag:{"immutable":True,"assets":[{"name":name,"digest":"sha256:"+sha} for name,sha in pins.items()]} for tag,pins in (POST370_BASE_PINS if post370 else BASE_PINS).items()}}
         self.release_list=[]
+        self.extra_jobs=[]
     def pages(self, endpoint, field):
         if endpoint.endswith("/jobs"):
-            return [{"name":"fixtures","conclusion":"success","run_attempt":1},{"name":"candidate","conclusion":"success","run_attempt":1}]
+            return [{"name":"fixtures","conclusion":"success","run_attempt":1},{"name":"candidate","conclusion":"success","run_attempt":1}]+self.extra_jobs
         if endpoint!="releases": raise ValueError("Unexpected fixture endpoint")
         return self.release_list
     def get(self,endpoint,missing=False):
@@ -81,6 +82,26 @@ class ReviewTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 prepare_review(Fake(post370=True),POST370_VERSION,POST370_SOURCE,RUN,candidate,True,False,False,True)
 
+    def test_compile_layout_exact_build_only_and_separate(self):
+        version,source=COMPILE_LAYOUT_VERSION,COMPILE_LAYOUT_SOURCE
+        candidate={**R,"tag":"cafe-github-core-v"+version,"source":source}
+        info={**INFO,"prior_version":COMPARISON_VERSION,"prior_source":COMPARISON_SOURCE}
+        def fresh():
+            f=Fake(post370=True)
+            f.extra_jobs=[{"name":name,"conclusion":"skipped","run_attempt":1} for name in ("publish-home","continue-routine")]
+            return f
+        with patch("cafe_core_independent_pilot.prepare",return_value=info):
+            self.assertEqual(prepare_review(fresh(),version,source,RUN,candidate,True),info)
+            for flags in ((False,False,False,False),(True,True,False,False),(True,False,True,False),(True,False,False,True)):
+                with self.assertRaises(ValueError): prepare_review(fresh(),version,source,RUN,candidate,*flags)
+            with self.assertRaises(ValueError): prepare_review(fresh(),version,"0"*40,RUN,candidate,True)
+            for name in ("publish-home","continue-routine"):
+                f=fresh(); next(j for j in f.extra_jobs if j["name"]==name)["conclusion"]="success"
+                with self.assertRaises(ValueError): prepare_review(f,version,source,RUN,candidate,True)
+            f=fresh();f.extra_jobs=[]
+            with self.assertRaises(ValueError): prepare_review(f,version,source,RUN,candidate,True)
+            f=fresh();f.release_list=[{"tag_name":candidate["tag"],"draft":True}]
+            with self.assertRaises(ValueError): prepare_review(f,version,source,RUN,candidate,True)
     def test_independent_baseline_and_candidate(self):
         with patch("cafe_core_independent_pilot.prepare",return_value=INFO):
             self.assertEqual(prepare_review(Fake(),VERSION,SOURCE,RUN,R),INFO)

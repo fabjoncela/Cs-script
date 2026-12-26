@@ -56,3 +56,7 @@ published=false and carries both source identities and nine bounded
 observations per version. It is not a routine release/promotion receipt.
 No live PC, pairing, Home, Web Runner or release policy is changed; actual
 update/rollback is separate.
+
+### Exact V2 compile/layout measurement
+
+The isolated diagnostic_stage mode additionally accepts only Core 2026.12.26.2 from c097715a23a9bccab2628000fdd68d9982bd74cf, which includes merged #380. It requires the exact independently verified build-only receipt, the immutable 25.3 reference metadata, successful fixture/candidate jobs, explicitly skipped publication/routine jobs and an empty candidate release/draft inventory. It runs only one clean hosted Setup and three fresh Backend starts. Every start must supply V2 compile/layout detail, and all three are retained separately in an IndependentCoreCompileLayoutReviewOnly receipt. No prior build is reinstalled or compared on this host; previous 25.3/26.1 observations remain historical reference only. No publication route, generic candidate acceptance or approval weakening is introduced.

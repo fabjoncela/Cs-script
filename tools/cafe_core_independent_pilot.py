@@ -20,6 +20,8 @@ COMPARISON_VERSION="2026.12.25.3"
 COMPARISON_SOURCE="e2f6603aa53de71f3bdcd5db4e2a8c3ad24ac5ea"
 POST370_VERSION="2026.12.26.1"
 POST370_SOURCE="2a20e9f41fdb992a6cea383fd09bf736663f08a9"
+COMPILE_LAYOUT_VERSION="2026.12.26.2"
+COMPILE_LAYOUT_SOURCE="c097715a23a9bccab2628000fdd68d9982bd74cf"
 POST370_BASE_PINS={
     "cafe-github-core-v"+COMPARISON_VERSION:{"cafe-core-runtime.manifest.json":"0ec4c87a0906516b45c70d2fc83ab6bb4939d9a640330c6ace0f25c9a8c84e22","cafe-core-runtime.zip":"7ae7409f23b784632155fa98ab50187c05c9a6529ee56a6e1cdb5a6df5736939","runtime-proof.jsonl":"0c056ec85ba16f91379e6ed0a48be02ccf1d04f961cf6a59313fdebb82a0fe28"},
     "cafe-github-core-setup-v"+COMPARISON_VERSION:{"cafe-core-setup.zip":"7f19f20263635214239315d827a580d12bda6ef24229c3cd95f26ba2d6173db5","core-setup-proof.jsonl":"c42b125a7096f85ddffb7354ef912dcf7082cb2e5af5848209f91dde8805e94f"},
@@ -47,6 +49,9 @@ def decode_receipt(raw):
 
 
 def prepare_review(api,version,source,run_id,r,diagnostic=False,comparison=False,functional=False,post370=False):
+    compile_layout=(version,source)==(COMPILE_LAYOUT_VERSION,COMPILE_LAYOUT_SOURCE)
+    if compile_layout and (not diagnostic or comparison or functional or post370):
+        raise ValueError("Compile/layout review requires its separate diagnostic Setup mode")
     expected=("2026.12.25.2","f895bb77a3779f3283b8db49dcd044bd4a76672d") if diagnostic else ("2026.12.25.1","2073358624a6a95c0b1f8de0da93d0ad3519f7ec")
     if comparison:
         if not diagnostic: raise ValueError("Comparison requires diagnostic stages")
@@ -58,10 +63,12 @@ def prepare_review(api,version,source,run_id,r,diagnostic=False,comparison=False
         if not diagnostic or comparison or functional:
             raise ValueError("Post370 review requires its separate diagnostic Setup mode")
         expected=(POST370_VERSION,POST370_SOURCE)
+    if compile_layout:
+        expected=(COMPILE_LAYOUT_VERSION,COMPILE_LAYOUT_SOURCE)
     if (version,source)!=expected or (r["tag"],r["source"],str(r["runId"]))!=("cafe-github-core-v"+version,source,run_id):
         raise ValueError("Unexpected reviewed Core startup candidate")
     info=prepare(api,version,source,run_id)
-    baseline=(COMPARISON_VERSION,COMPARISON_SOURCE) if post370 else (BASE_VERSION,BASE_SOURCE)
+    baseline=(COMPARISON_VERSION,COMPARISON_SOURCE) if post370 or compile_layout else (BASE_VERSION,BASE_SOURCE)
     if (info["prior_version"],info["prior_source"])!=baseline:
         raise ValueError("Expected exact immutable Core baseline")
     if (info["artifact_id"],info["artifact_sha"],info["setup_artifact_id"],info["setup_artifact_sha"])!=(str(r["artifactId"]),r["artifactSha256"],str(r["setupArtifactId"]),r["setupArtifactSha256"]):
@@ -71,17 +78,22 @@ def prepare_review(api,version,source,run_id,r,diagnostic=False,comparison=False
         raise ValueError("Candidate attempt or dispatch identity changed")
     if api.get("releases/tags/"+r["tag"],missing=True) is not None or api.get("releases/tags/cafe-github-core-setup-v"+version,missing=True) is not None:
         raise ValueError("Independent review requires an unpublished candidate")
-    if post370:
+    if post370 or compile_layout:
         jobs=api.pages("actions/runs/"+run_id+"/jobs","jobs")
         for name in ("fixtures","candidate"):
             found=[j for j in jobs if j["name"]==name]
             if len(found)!=1 or found[0].get("run_attempt")!=r["runAttempt"] or found[0].get("conclusion")!="success":
                 raise ValueError("Post370 build attempt evidence changed")
+        if compile_layout:
+            for name in ("publish-home","continue-routine"):
+                found=[j for j in jobs if j["name"]==name]
+                if len(found)!=1 or found[0].get("run_attempt")!=r["runAttempt"] or found[0].get("conclusion")!="skipped":
+                    raise ValueError("Compile/layout candidate must be build-only")
         # Authenticated inventory includes drafts that tag lookup can omit.
         occupied={r["tag"],"cafe-github-core-setup-v"+version}
         if any(item["tag_name"] in occupied for item in api.pages("releases",None)):
             raise ValueError("Post370 candidate release destination is occupied")
-    for tag,pins in (POST370_BASE_PINS if post370 else BASE_PINS).items():
+    for tag,pins in (POST370_BASE_PINS if post370 or compile_layout else BASE_PINS).items():
         public=api.get("releases/tags/"+tag)
         actual={a["name"]:a["digest"] for a in public["assets"]}
         if len(public["assets"])!=len(pins) or public.get("immutable") is not True or actual!={k:"sha256:"+v for k,v in pins.items()}:
@@ -107,7 +119,7 @@ def main():
     if post370 and (not diagnostic or matched or comparison or functional):
         raise ValueError("Post370 comparison requires its separate diagnostic Setup review")
     result=prepare_review(api,os.environ["CORE_VERSION"],os.environ["CORE_SOURCE"],os.environ["CORE_BUILD_RUN"],r,diagnostic,comparison,functional,post370)
-    if post370:
+    if post370 or (result["version"],result["source"])==(COMPILE_LAYOUT_VERSION,COMPILE_LAYOUT_SOURCE):
         result["comparison_receipt"]=json.dumps({"version":COMPARISON_VERSION,"source":COMPARISON_SOURCE,"assets":POST370_BASE_PINS},separators=(",",":"))
     if comparison:
         baseline=COMPARISON_BASELINE
