@@ -18,5 +18,7 @@ jobs:
       - name: Test numeric projection and timing-only source split without launch
         shell: powershell
         run: |
-          ./tools/Test-CafeStartupResidualReview.ps1
-          if($LASTEXITCODE -ne 0){throw 'Startup residual review failed.'}
+          $native=Join-Path ([Environment]::SystemDirectory) 'WindowsPowerShell/v1.0/powershell.exe'
+          & $native -NoProfile -NonInteractive -File ./tools/Test-CafeStartupResidualReview.ps1
+          $childExit=$LASTEXITCODE
+          if($childExit -ne 0){throw ('Startup residual review child failed: '+$childExit)}
