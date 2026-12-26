@@ -25,3 +25,33 @@ if($text -match '(?i)\$args\b'){throw 'Automatic variable would lose the native 
 if(-not $text.Contains('param($task,$sid,$ps,$legacyArguments,$local)') -or -not $text.Contains('NativeActionDigest')){throw 'Explicit legacy argument or bounded native refusal diagnostics missing.'}
 if($text -match 'Device\.json|HomeRemote\.ps1|Invoke-RestMethod|Start-CafeManagedHomeController|Set-CafeVerifiedControlCenterHomeBinding'){throw 'Route prequalification must not create genuine pairing/runtime or call backend.'}
 'PASS: native syntax, account metadata, fixed disposable route contract, missing host guard. No local user/task created.'
+
+
+$statusSuper=Join-Path $PSScriptRoot 'Test-HostedHomeStatusContainment.ps1'
+$statusChild=Join-Path $PSScriptRoot 'Invoke-HostedHomeStatusContainmentChild.ps1'
+foreach($p in @($statusSuper,$statusChild)){$errors=$null;$null=[Management.Automation.Language.Parser]::ParseFile($p,[ref]$null,[ref]$errors);if($errors.Count){throw 'Containment fixture syntax failed.'}}
+$savedStatus=$env:CAFE_HOSTED_STATUS_FIXTURE
+try{
+    $env:CAFE_HOSTED_STATUS_FIXTURE='not-approved'
+    $denied=$false
+    try{& $statusSuper}catch{$denied=$_.Exception.Message -ceq 'Expected explicitly scoped hosted containment fixture.'}
+    if(-not $denied){throw 'Unapproved containment fixture did not stop before account creation.'}
+}finally{$env:CAFE_HOSTED_STATUS_FIXTURE=$savedStatus}
+$s=[IO.File]::ReadAllText($statusSuper);$c=[IO.File]::ReadAllText($statusChild)
+foreach($needle in @('DISPOSABLE-CONTAINMENT-ONLY','git -C $repo ls-files','git -C $repo rev-parse HEAD','Get-ScheduledTask','CafeHStatus','ReadAndExecute','LoadUserProfile=$true','Remove-LocalUser -SID $user.SID')){
+    if(-not $s.Contains($needle)){throw 'Closed hosted containment supervisor contract missing.'}
+}
+foreach($needle in @('Not disposable standard owner.','Wrong disposable scope.','CAFE_.*','Test-CafeManagedUpdateHost.ps1','native process tree exits on normal completion','native status pipe, child stderr refusal','embedded GitHub Home verifier loads')){
+    if(-not $c.Contains($needle)){throw 'Closed hosted containment child contract missing.'}
+}
+if($s -match 'RegisterTaskDefinition|Start-ScheduledTask|Invoke-RestMethod|Start-CafeManagedHomeController' -or $c -match 'RegisterTaskDefinition|Start-ScheduledTask|Invoke-RestMethod|Set-CafeVerifiedControlCenterHomeBinding|Device\.json'){
+    throw 'Inert containment fixture must not install a real Home route or call backend.'
+}
+$expectedName='CafeHStatus'+('f'*8)
+$description='Disposable hosted Cafe status containment test'
+foreach($v in @(@('Name',$expectedName),@('Description',$description))){
+    $a=@((Get-Command New-LocalUser).Parameters[$v[0]].Attributes|Where-Object {$_ -is [Management.Automation.ValidateLengthAttribute]})
+    if($a.Count -ne 1 -or $v[1].Length -lt $a[0].MinLength -or $v[1].Length -gt $a[0].MaxLength){throw 'Hosted containment account parameter invalid.'}
+}
+if('C:\Users\CafeHStatus1234abcd\AppData\Local' -cnotmatch '(?i)\\CafeHStatus[a-f0-9]{8}\\AppData\\Local\z'){throw 'Disposable child path pattern mismatch.'}
+'PASS: closed hosted inert containment source and denied non-hosted entry. No local user, task, native fixture launch or Home proof.'

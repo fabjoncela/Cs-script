@@ -1,0 +1,95 @@
+#Requires -Version 5.1
+# GitHub-hosted, disposable standard-user native containment/grammar fixture.
+# No real Home setup, pairing, status proof, production executable launch or publication.
+Set-StrictMode -Version Latest
+$ErrorActionPreference='Stop'
+$manual=$env:GITHUB_EVENT_NAME -ceq 'workflow_dispatch' -and $env:GITHUB_REF -ceq 'refs/heads/main'
+$pr=$env:GITHUB_EVENT_NAME -ceq 'pull_request' -and $env:GITHUB_REF -cmatch '\Arefs/pull/[1-9][0-9]*/merge\z'
+if($env:GITHUB_ACTIONS -cne 'true' -or $env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or
+   $env:GITHUB_REPOSITORY -cne 'fabjoncela/Cs-script' -or (-not $manual -and -not $pr) -or
+   $env:GITHUB_WORKFLOW_REF -cne ('fabjoncela/Cs-script/.github/workflows/cafe-home-native-route-prequal.yml@'+$env:GITHUB_REF) -or
+   $env:CAFE_HOSTED_STATUS_FIXTURE -cne 'DISPOSABLE-CONTAINMENT-ONLY'){
+    throw 'Expected explicitly scoped hosted containment fixture.'
+}
+$id=[Security.Principal.WindowsIdentity]::GetCurrent();$self=[Diagnostics.Process]::GetCurrentProcess()
+try{
+    if(-not [Environment]::UserInteractive -or $self.SessionId -eq 0 -or
+       -not ([Security.Principal.WindowsPrincipal]::new($id)).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)){
+        throw 'Hosted supervisor lacks interactive standard-user test host.'
+    }
+}finally{$self.Dispose();$id.Dispose()}
+$programData=[Environment]::GetFolderPath([Environment+SpecialFolder]::CommonApplicationData)
+$folder=Join-Path $programData ('CafeHomeHostedStatus-'+[guid]::NewGuid().ToString('N'))
+if(Test-Path -LiteralPath $folder){throw 'Unexpected existing hosted fixture folder.'}
+$null=[IO.Directory]::CreateDirectory($folder)
+$repo=[IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..\..\..'))
+$sourceDirs=@('home-remote/managed','home-remote/start-broker-review','launcher/managed','launcher/control-center')
+$user=$null;$worker=$null;$secret=$null
+try{
+    # Fixed tracked source closure, never caller paths or an installed profile.
+    $head=& git -C $repo rev-parse HEAD
+    if($LASTEXITCODE -ne 0 -or $head -cne $env:GITHUB_SHA -or @(git -C $repo status --porcelain).Count){throw 'Exact clean hosted checkout required.'}
+    $tracked=@(& git -C $repo ls-files -- $sourceDirs | Where-Object {$_ -cmatch '\.(ps1|psm1|cs)$'})
+    if($LASTEXITCODE -ne 0 -or $tracked.Count -lt 50 -or $tracked.Count -gt 600){throw 'Unexpected fixed source inventory.'}
+    $dest=Join-Path $folder 'source'
+    $null=[IO.Directory]::CreateDirectory($dest)
+    foreach($relative in $tracked){
+        if($relative -cnotmatch '\A(?:home-remote/(?:managed|start-broker-review)|launcher/(?:managed|control-center))/(?:[A-Za-z0-9_.-]+/)*[A-Za-z0-9_.-]+\.(?:ps1|psm1|cs)\z' -or $relative -match '(?:^|/)\.\.(?:/|$)'){throw 'Unexpected source path.'}
+        $from=Join-Path $repo $relative;$to=Join-Path $dest $relative
+        $file=Get-Item -LiteralPath $from
+        if($file.PSIsContainer -or ($file.Attributes -band [IO.FileAttributes]::ReparsePoint) -or $file.Length -lt 1 -or $file.Length -gt 2MB){throw 'Unsafe source asset.'}
+        $null=[IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($to))
+        [IO.File]::Copy($from,$to,$false)
+        if((Get-FileHash -LiteralPath $from).Hash -cne (Get-FileHash -LiteralPath $to).Hash){throw 'Sealed source mismatch.'}
+    }
+    $entry=Join-Path $folder 'Invoke-HostedHomeStatusContainmentChild.ps1'
+    [IO.File]::Copy((Join-Path $PSScriptRoot 'Invoke-HostedHomeStatusContainmentChild.ps1'),$entry,$false)
+    if((Get-FileHash -LiteralPath $entry).Hash -cne (Get-FileHash -LiteralPath (Join-Path $PSScriptRoot 'Invoke-HostedHomeStatusContainmentChild.ps1')).Hash){throw 'Sealed child mismatch.'}
+    $protected=@('CafeLauncherHomeRemote','CafeLauncherHomeManagedUpdate','CafeLauncherManagedHomeStarter')
+    if(@(Get-ScheduledTask|Where-Object {$_.TaskName -cin $protected}).Count){throw 'Unexpected Home task in disposable VM.'}
+    $name='CafeHStatus'+[guid]::NewGuid().ToString('N').Substring(0,8)
+    $secret=ConvertTo-SecureString ('Cfe!'+[guid]::NewGuid().ToString('N')+'6Z') -AsPlainText -Force
+    $user=New-LocalUser -Name $name -Password $secret -Description 'Disposable hosted Cafe status containment test'
+    $sid=$user.SID.Value
+    if($sid -cin @(Get-LocalGroupMember -SID 'S-1-5-32-544'|ForEach-Object {$_.SID.Value})){throw 'Unexpected administrator test user.'}
+    if($sid -cnotin @(Get-LocalGroupMember -SID 'S-1-5-32-545'|ForEach-Object {$_.SID.Value})){Add-LocalGroupMember -SID 'S-1-5-32-545' -Member $user}
+    $acl=Get-Acl -LiteralPath $folder
+    $acl.SetAccessRuleProtection($true,$false)
+    foreach($adminSid in @('S-1-5-18','S-1-5-32-544')){
+        $acl.AddAccessRule([Security.AccessControl.FileSystemAccessRule]::new(([Security.Principal.SecurityIdentifier]::new($adminSid)),
+            [Security.AccessControl.FileSystemRights]::FullControl,'ContainerInherit, ObjectInherit','None','Allow'))
+    }
+    $acl.AddAccessRule([Security.AccessControl.FileSystemAccessRule]::new($user.SID,[Security.AccessControl.FileSystemRights]::ReadAndExecute,'ContainerInherit, ObjectInherit','None','Allow'))
+    Set-Acl -LiteralPath $folder -AclObject $acl
+    $ps=Join-Path ([Environment]::SystemDirectory) 'WindowsPowerShell\v1.0\powershell.exe'
+    $arg='-NoLogo -NoProfile -NonInteractive -STA -File "'+$entry+'" -ExpectedSid '+$sid
+    $info=[Diagnostics.ProcessStartInfo]::new($ps,$arg)
+    $info.UserName=$name;$info.Domain=$env:COMPUTERNAME;$info.Password=$secret;$info.LoadUserProfile=$true
+    $info.WorkingDirectory=$folder;$info.UseShellExecute=$false;$info.CreateNoWindow=$true
+    $info.RedirectStandardOutput=$true;$info.RedirectStandardError=$true
+    $worker=[Diagnostics.Process]::Start($info)
+    if(-not $worker){throw 'Disposable standard-user status child did not start.'}
+    $worker.BeginErrorReadLine()
+    $safe=[Collections.Generic.List[string]]::new();$clock=[Diagnostics.Stopwatch]::StartNew();$line=$worker.StandardOutput.ReadLineAsync()
+    while($clock.Elapsed.TotalSeconds -lt 150){
+        if(-not $line.Wait(250)){if($worker.HasExited){break};continue}
+        if($null -eq $line.Result){break}
+        if($line.Result -cmatch '^(?:PASS|FAIL): [A-Za-z0-9 .,:()_-]{1,180}$'){
+            if($safe.Count -ge 10){throw 'Unexpected excess fixture output.'}
+            $safe.Add($line.Result);Write-Host $line.Result
+        }
+        $line=$worker.StandardOutput.ReadLineAsync()
+    }
+    if(-not $worker.HasExited -and -not $worker.WaitForExit(1000)){throw 'Hosted standard-user containment fixture timed out.'}
+    if($worker.ExitCode -ne 0 -or $safe -cnotcontains 'PASS: native status fixture and descendant containment completed in disposable standard user.'){throw 'Hosted inert status containment not qualified.'}
+    if(@(Get-ScheduledTask|Where-Object {$_.TaskName -cin $protected}).Count){throw 'Unexpected Home task after containment fixture.'}
+}finally{
+    if($worker){if(-not $worker.HasExited){$worker.Kill();$null=$worker.WaitForExit(3000)};$worker.Dispose()}
+    if($user){Remove-LocalUser -SID $user.SID}
+    if($secret){$secret.Dispose()}
+    $owned=Get-Item -LiteralPath $folder -ErrorAction SilentlyContinue
+    if($owned -and $owned.Parent.FullName -ieq $programData -and $owned.Name -cmatch '\ACafeHomeHostedStatus-[a-f0-9]{32}\z' -and -not ($owned.Attributes -band [IO.FileAttributes]::ReparsePoint)){
+        # Child has read-only source access; this is the exact supervisor-created scratch.
+        Remove-Item -LiteralPath $owned.FullName -Recurse -Force
+    }
+}

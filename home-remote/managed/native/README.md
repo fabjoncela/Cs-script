@@ -25,3 +25,15 @@ runs a test-only root/child/grandchild chain and verifies normal completion
 and forced termination of that exact test root both remove its descendants.
 Other controller routes do not enter this job. No paired PC task, process,
 or real status is read by these tests.
+
+
+The existing Home native route prequalification workflow also runs the exact
+inert native status/descendant fixture under a separate disposable
+non-elevated interactive Windows account. It seals only tracked reviewed
+source in a read-only fixture tree, runs Test-CafeManagedUpdateHost.ps1
+(which invokes Test-CafeHomeStatusJobProcessFixture.ps1), and requires the
+native closed positive/negative grammar, stderr rejection, actual child and
+grandchild termination, embedded dependency closure and wrong-owner
+refusal. It does not enroll an actual Home runtime or produce a genuine
+retained runtime status receipt. A passing fixture is not paired Home
+compatibility, activation or release proof.
