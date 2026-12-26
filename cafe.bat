@@ -8063,20 +8063,22 @@ function Invoke-FaceitProfileLogin {
 $script:FaceitLogfcRunning=$false
 
 function Get-FaceitWebsiteSessionResult {
-    param([string]$Runtime,[string]$Helper,[string]$Chrome,[string]$Excluded,[string]$Expected,[int]$WaitMs,[switch]$ExistingOnly)
+    param([string]$Runtime,[string]$Helper,[string]$Chrome,[string]$Excluded,[string]$Expected,[int]$WaitMs,[switch]$ExistingOnly,[switch]$DistinguishWorkerTimeout)
     $mode=if($ExistingOnly){'verify_existing_website'}else{'verify_website'}
     $arguments='/ErrorStdOut "'+$Helper+'" '+$mode+' "'+$Chrome+'" "'+$Excluded+'" "'+$Expected+'" '+$WaitMs
     $worker=Start-Process -FilePath $Runtime -ArgumentList $arguments -WindowStyle Hidden -PassThru -ErrorAction Stop
     try{
         if(-not $worker.WaitForExit($WaitMs+5000)){
             $worker.Kill()
+            if($DistinguishWorkerTimeout){return -1}
             return 20
         }
         return $worker.ExitCode
     }finally{$worker.Dispose()}
 }
 function Start-FaceitLogfc {
-    param([string]$ProfileName,[System.Windows.Forms.Button]$Button,[switch]$WebAction,[ref]$DoAllReason)
+    param([string]$ProfileName,[System.Windows.Forms.Button]$Button,[switch]$WebAction,[ref]$DoAllReason,[ref]$DoAllWebsiteProof,[long]$DoAllSteamUserId=0)
+    if($DoAllWebsiteProof){$DoAllWebsiteProof.Value=$null}
     if($DoAllReason){$DoAllReason.Value='faceit_setup'}
     $status='FAILED'
     $result='Another logFc run is active.'
@@ -8144,6 +8146,7 @@ function Start-FaceitLogfc {
         }elseif($check -ne 0){
             $result='Could not verify the expected account in Chrome. Anti-Cheat was not opened.'
         }else{
+            if($DoAllWebsiteProof -and $DoAllSteamUserId -gt 0 -and (Get-CafeWebActiveSteamUserId) -eq $DoAllSteamUserId -and -not (Test-CafeHomeCS2Session)){$DoAllWebsiteProof.Value=@{Profile=$ProfileName;Expected=$expected;Steam=$DoAllSteamUserId;Tick=[Diagnostics.Stopwatch]::GetTimestamp()}}
             $detail='Verified the expected account in the bottom-left FACEIT sidebar.'
             [void]$steps.Add(@{name='FACEIT website';status='SUCCESS';detail=$detail})
             if($WebAction){Complete-CafeWebProgressStage -Name 'FACEIT website' -Status 'SUCCESS' -Detail $detail}
@@ -12541,13 +12544,28 @@ function Get-CafeDoAllAntiCheatState($Context) {
     }catch{return 'faceit_ac_unverified'}
     finally{if($worker){$worker.Dispose()}}
 }
-function Get-CafeDoAllFaceitSession($Context) {
+function Test-CafeDoAllWebsiteProof($Context,$Proof) {
+    if($Proof -isnot [hashtable] -or $Proof.Count -ne 4 -or -not $Proof.ContainsKey('Profile') -or -not $Proof.ContainsKey('Expected') -or
+       -not $Proof.ContainsKey('Tick') -or -not $Proof.ContainsKey('Steam') -or $Context -isnot [hashtable] -or -not $Context.ContainsKey('Profile') -or
+       -not $Context.ContainsKey('Expected') -or -not $Context.ContainsKey('Steam') -or $Proof.Profile -isnot [string] -or
+       $Proof.Expected -isnot [string] -or $Proof.Tick -isnot [long] -or $Context.Profile -isnot [string] -or
+       $Context.Expected -isnot [string] -or -not [string]::Equals($Proof.Profile,$Context.Profile,[StringComparison]::Ordinal) -or
+       -not [string]::Equals($Proof.Expected,$Context.Expected,[StringComparison]::Ordinal) -or $Proof.Steam -isnot [long] -or $Proof.Steam -le 0 -or $Proof.Steam -ne $Context.Steam -or
+       (Get-CafeWebActiveSteamUserId) -ne $Proof.Steam -or (Test-CafeHomeCS2Session)){return $false}
+    $now=[Diagnostics.Stopwatch]::GetTimestamp()
+    return ($Proof.Tick -ge 0 -and $Proof.Tick -le $now -and ($now-$Proof.Tick) -lt (60L*[Diagnostics.Stopwatch]::Frequency))
+}
+function Get-CafeDoAllFaceitSession($Context,$WebsiteProof=$null) {
     $ac=Get-CafeDoAllAntiCheatState $Context
     if($ac -cne 'ready'){return $ac}
     try{
-        $website=Get-FaceitWebsiteSessionResult -Runtime $Context.Runtime -Helper $Context.Helper -Chrome $Context.Chrome -Excluded 'existing' -Expected $Context.Expected -WaitMs 1200 -ExistingOnly
+        $freshProof=Test-CafeDoAllWebsiteProof $Context $WebsiteProof
+        $website=Get-FaceitWebsiteSessionResult -Runtime $Context.Runtime -Helper $Context.Helper -Chrome $Context.Chrome -Excluded 'existing' -Expected $Context.Expected -WaitMs 1200 -ExistingOnly -DistinguishWorkerTimeout:$freshProof
         if($website -eq 0){return 'ready'}
         if($website -eq 21){return 'faceit_wrong_account'}
+        # A completed read-only probe can lose the active website tab after
+        # OAuth. Fresh exact proof from this invocation is not a cached login.
+        if($website -is [int] -and $website -eq 20 -and $freshProof -and (Test-CafeDoAllWebsiteProof $Context $WebsiteProof)){return 'ready'}
     }catch{}
     return 'faceit_website_unverified'
 }
@@ -12569,7 +12587,7 @@ function Confirm-CafeDoAllFaceit([string]$ProfileName,[long]$SteamUserId,[switch
         $setupReason='faceit_setup_probe'
         $helper=Get-FaceitLoginHelperPath -ReadOnlyProbe
         if(-not $helper){throw 'Session-check helper unavailable.'}
-        $ctx=@{Expected=$expected;Chrome=$chrome;Client=$client;Runtime=$runtime;Helper=$helper}
+        $ctx=@{Profile=$ProfileName;Expected=$expected;Steam=$SteamUserId;Chrome=$chrome;Client=$client;Runtime=$runtime;Helper=$helper}
     }catch{
         # Only local Do All gains specific bounded text; existing remote reason
         # contract remains closed. Never emit exception paths/account names.
@@ -12579,26 +12597,32 @@ function Confirm-CafeDoAllFaceit([string]$ProfileName,[long]$SteamUserId,[switch
     if($reason -ceq 'ready'){return @{Status='ready';Context=$ctx;Reused=$true}}
     if($reason -ceq 'faceit_wrong_account'){return @{Status=$reason}}
     if((Get-CafeWebActiveSteamUserId) -ne $SteamUserId -or (Test-CafeHomeCS2Session)){return @{Status='desktop-changed'}}
-    $loginReason=''
+    $loginReason='';$websiteProof=$null
     if($script:CafeHomePlayV2){
         Confirm-CafeHomePlayLocalGate
         $script:CafeHomeDoAllChangesMayExist=$true
     }
     $env:CAFE_LOGFC_HOST_PID=[string]$PID
-    $login=Start-FaceitLogfc -ProfileName $ProfileName -WebAction -DoAllReason ([ref]$loginReason)
+    $login=if($LocalDashboard){Start-FaceitLogfc -ProfileName $ProfileName -WebAction -DoAllReason ([ref]$loginReason) -DoAllWebsiteProof ([ref]$websiteProof) -DoAllSteamUserId $SteamUserId}
+           else{Start-FaceitLogfc -ProfileName $ProfileName -WebAction -DoAllReason ([ref]$loginReason)}
     if(-not $login -or -not $login.result -or -not $login.result.data -or $login.result.data.executionOutcomeKnown -ne $true){
         return @{Status='unknown'}
     }
     if($login.state -ceq 'COMPLETED'){return @{Status='ready';Context=$ctx;Reused=$false}}
     if($loginReason -ceq 'faceit_wrong_account'){return @{Status=$loginReason}}
     if($loginReason -ceq 'faceit_setup'){return @{Status=$(if($LocalDashboard){'faceit_setup_login'}else{$loginReason})}}
+    # Only the local GUI can carry same-run exact website evidence into its
+    # bounded manual wait. Remote/public behavior remains unchanged.
+    if(-not $LocalDashboard -or $loginReason -cne 'faceit_ac_unverified' -or
+       @($login.result.steps|Where-Object{$null -ne $_ -and $_.name -ceq 'FACEIT website' -and $_.status -ceq 'SUCCESS'}).Count -ne 1 -or
+       -not (Test-CafeDoAllWebsiteProof $ctx $websiteProof)){$websiteProof=$null}
     Write-CafeHomeDoAllDetail 'waiting_faceit'
     Start-CafeWebProgressStage -Name 'Finish FACEIT sign-in' -Detail 'Complete any prompts in Chrome and open FACEIT Anti-Cheat on the PC. Cafe will recheck for 30 seconds.'
     $clock=[Diagnostics.Stopwatch]::StartNew()
     do{
         if($script:CafeHomePlayV2){Confirm-CafeHomePlayLocalGate}
         if((Get-CafeWebActiveSteamUserId) -ne $SteamUserId -or (Test-CafeHomeCS2Session)){return @{Status='desktop-changed'}}
-        $reason=Get-CafeDoAllFaceitSession $ctx
+        $reason=Get-CafeDoAllFaceitSession $ctx $websiteProof
         if($reason -ceq 'ready'){return @{Status='ready';Context=$ctx;Reused=$false}}
         if($reason -ceq 'faceit_wrong_account'){return @{Status=$reason}}
         if($reason -cin @('faceit_ac_unverified','faceit_ac_not_connected')){Write-CafeHomeDoAllDetail 'waiting_faceit_ac'}

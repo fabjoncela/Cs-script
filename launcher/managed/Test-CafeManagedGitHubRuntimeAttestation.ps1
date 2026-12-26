@@ -495,16 +495,29 @@ try{
         Reject {Update-CafeGitHubPilotSelection @selectArgs -Operation Begin -Version $versions[1]} 'retry below high-water mark'
         $null=Update-CafeGitHubPilotSelection @selectArgs -Operation Begin -Version $versions[2]
         if(-not $RuntimeIntakeOnly){
-            $case=@{Child=$null;Mode='stale';Reads=0;Digest='';Started=0L}
+            $case=@{Child=$null;Mode='stale';Reads=0;Digest='';Started=0L;Requested=0L;TicketUtc=0L;TicketReady=$false}
             $exe51=Join-Path $env:SystemRoot 'System32/WindowsPowerShell/v1.0/powershell.exe'
             $restart={
                 param($release,$requested)
+                $case.Requested=$requested;$case.TicketReady=$false;$case.TicketUtc=0L
                 $case.Digest=(Get-FileHash -LiteralPath $release.AgentPath).Hash.ToLowerInvariant()
                 # The fixture uses native Windows creation ticks, which can
                 # round down relative to the supervisor's request timestamp.
                 Start-Sleep -Milliseconds 50
                 $case.Child=Start-Process -FilePath $exe51 -ArgumentList '-NoProfile -NonInteractive -Command "Start-Sleep -Seconds 20"' -WindowStyle Hidden -PassThru
                 $case.Started=$case.Child.StartTime.ToUniversalTime().Ticks
+                # Native Process.StartTime can briefly be a few milliseconds
+                # ahead of UtcNow on the hosted clock. Wait for genuine UTC to
+                # catch up (plus a small sampling margin), never alter ticks.
+                $clock=[Diagnostics.Stopwatch]::StartNew()
+                do{
+                    $case.TicketUtc=[datetime]::UtcNow.Ticks
+                    if($case.TicketUtc -ge ($case.Started+[TimeSpan]::FromMilliseconds(50).Ticks)){break}
+                    if($case.Child.HasExited -or $clock.Elapsed.TotalSeconds -ge 2){break}
+                    Start-Sleep -Milliseconds 10
+                }while($true)
+                $case.TicketReady=($case.Started -ge $requested -and $case.TicketUtc -ge ($case.Started+[TimeSpan]::FromMilliseconds(50).Ticks) -and -not $case.Child.HasExited)
+                if(-not $case.TicketReady){throw 'Native fixture process clock did not settle before ticket return.'}
                 [pscustomobject]@{ProcessId=$case.Child.Id;ProcessStartedUtcTicks=$case.Started}
             }.GetNewClosure()
             $health={
@@ -523,6 +536,7 @@ try{
             $adapter=@{RestartExpected=$restart;ReadHealth=$health}
             try{
                 Reject {Update-CafeGitHubPilotSelection @selectArgs -Operation ConfirmFixture -Version $versions[2] -FixtureLifecycle $adapter} 'stale check-in'
+                if(-not $case.TicketReady -or $case.Reads -lt 1){throw ('Stale fixture did not reach native health validation. Ready={0}; reads={1}; creationMinusRequestTicks={2}; ticketUtcMinusCreationTicks={3}' -f $case.TicketReady,$case.Reads,($case.Started-$case.Requested),($case.TicketUtc-$case.Started))}
                 $still=Update-CafeGitHubPilotSelection @selectArgs -Operation Read
                 if($still.Confirmed -cne $versions[0] -or $still.Pending -cne $versions[2]){throw 'Failed health prematurely committed the upgrade.'}
             }finally{
@@ -531,7 +545,8 @@ try{
             $case.Mode='healthy'
             $case.Reads=0
             try{
-                $confirmed=Update-CafeGitHubPilotSelection @selectArgs -Operation ConfirmFixture -Version $versions[2] -FixtureLifecycle $adapter
+                try{$confirmed=Update-CafeGitHubPilotSelection @selectArgs -Operation ConfirmFixture -Version $versions[2] -FixtureLifecycle $adapter}
+                catch{throw ('Healthy fixture confirmation refused. Ready={0}; reads={1}; creationMinusRequestTicks={2}; ticketUtcMinusCreationTicks={3}' -f $case.TicketReady,$case.Reads,($case.Started-$case.Requested),($case.TicketUtc-$case.Started))}
                 if($case.Reads -lt 4 -or $confirmed.Confirmed -cne $versions[2] -or $confirmed.Pending -or $confirmed.HighWater -cne $versions[2]){throw 'Confirmation ignored process identity or fresh check-in.'}
             }finally{
                 if($case.Child){try{if(-not $case.Child.HasExited){$case.Child.Kill()};$null=$case.Child.WaitForExit(5000)}finally{$case.Child.Dispose();$case.Child=$null}}
