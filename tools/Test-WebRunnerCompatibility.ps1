@@ -3,6 +3,11 @@ $compiler = Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
 if (-not (Test-Path -LiteralPath $compiler -PathType Leaf)) { throw 'The .NET Framework C# compiler was not found.' }
 $repoRoot = Split-Path -Parent $PSScriptRoot
 $runnerCode = [IO.File]::ReadAllText((Join-Path $repoRoot 'web-runner\CafeLauncherWebRunner.cs'))
+$readinessBranch = [regex]::Match($runnerCode, '(?s)if \(args != null && args.Length > 0 && args\[0\] != null &&\s*args\[0\]\.StartsWith\("cafelauncher-check:".*?bool warmupRequested')
+if (-not $readinessBranch.Success -or $readinessBranch.Value -notmatch 'AcknowledgeReadiness\(capability\)' -or
+    $readinessBranch.Value -match 'RegisterProtocol|TryUpdateRunner|ClaimWithRetry|ExecuteClaimedAction|MessageBox|WarmupRunner') {
+    throw 'Readiness check must dispatch separately before the legacy action and warmup path.'
+}
 $launcherCode = [IO.File]::ReadAllText((Join-Path $repoRoot 'cafe.bat'))
 $manifestPath = Join-Path $repoRoot 'web-runner\CafeLauncherWebRunner.manifest'
 $buildScript = [IO.File]::ReadAllText((Join-Path $repoRoot 'web-runner\Build-WebRunner.ps1'))
@@ -67,6 +72,23 @@ internal static class CompatibilityTests
             CafeLauncherWebRunner.IsWarmupUri("cafelauncher://v1/warmup?run=anything") ||
             CafeLauncherWebRunner.IsWarmupUri("https://v1/warmup"))
             throw new Exception("Background warm-up protocol URI validation accepted an invalid link or rejected the valid one.");
+        string challenge = new string('A', 43), actual;
+        string checkUri = "cafelauncher-check://v1/check/" + challenge;
+        if (!CafeLauncherWebRunner.TryParseReadinessUri(checkUri, out actual) || actual != challenge ||
+            CafeLauncherWebRunner.IsWarmupUri(checkUri))
+            throw new Exception("Check-only URI is not independent of the old action/warmup scheme.");
+        foreach (string invalid in new string[] {
+            "cafelauncher://v1/check/" + challenge, "cafelauncher-check://v1/run/" + challenge,
+            checkUri + "\n", checkUri + "?", checkUri + "#", checkUri + "/",
+            "cafelauncher-check://other/check/" + challenge,
+            "cafelauncher-check://user@v1/check/" + challenge,
+            "cafelauncher-check://v1:80/check/" + challenge,
+            "cafelauncher-check://v1/check/%41" + challenge.Substring(1),
+            "cafelauncher-check://v1/check/" + challenge.Substring(1),
+            "cafelauncher-check://v1/../check/" + challenge,
+        })
+            if (CafeLauncherWebRunner.TryParseReadinessUri(invalid, out actual) || actual != null)
+                throw new Exception("Invalid readiness URI passed the exact raw grammar.");
         Dictionary<string, object> metadata = Payload(bytes);
         byte[] validated = CafeLauncherWebRunner.ValidateGithubLauncherPayload(metadata);
         if (validated.Length != bytes.Length || CafeLauncherWebRunner.GitBlobSha(validated) != CafeLauncherWebRunner.GitBlobSha(bytes))

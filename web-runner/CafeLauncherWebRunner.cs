@@ -43,6 +43,15 @@ internal static class CafeLauncherWebRunner
     {
         var startupTiming = Stopwatch.StartNew();
         string failedStage = "entry-point";
+        // Separate check-only scheme: never route unknown readiness links through
+        // older cafelauncher:// handlers, and never enter the action/update path.
+        if (args != null && args.Length > 0 && args[0] != null &&
+            args[0].StartsWith("cafelauncher-check:", StringComparison.OrdinalIgnoreCase))
+        {
+            string capability;
+            if (args.Length != 1 || !TryParseReadinessUri(args[0], out capability)) return 1;
+            return AcknowledgeReadiness(capability) ? 0 : 1;
+        }
         bool warmupRequested = args != null && args.Length > 0 && IsWarmupUri(args[0]);
         try
         {
@@ -59,6 +68,8 @@ internal static class CafeLauncherWebRunner
             WriteRunnerLog("Accepted a CafeLauncher web action link.");
             failedStage = "runner-registration";
             bool startedAfterUpdate = args.Length == 2;
+            if (startedAfterUpdate && IsManagedRunnerExecutable(Process.GetCurrentProcess().MainModule.FileName))
+                TryRegisterReadinessProtocol(Process.GetCurrentProcess().MainModule.FileName);
             WriteUninstallRegistrationIfInstalled(Process.GetCurrentProcess().MainModule.FileName);
             bool profileResetPending = File.Exists(PendingProfileResetPath());
             if (!startedAfterUpdate)
@@ -123,6 +134,40 @@ internal static class CafeLauncherWebRunner
             if (!warmupRequested) MessageBox.Show(SafeMessage(error), "CafeLauncher", MessageBoxButtons.OK, MessageBoxIcon.Warning);
             return 1;
         }
+    }
+
+    internal static bool TryParseReadinessUri(string raw, out string capability)
+    {
+        capability = null;
+        if (raw == null || raw.Length > 128) return false;
+        // Match raw text, not URI-normalized paths: no aliases, escaped token,
+        // query, fragment, host/userinfo, additional arguments or whitespace.
+        Match match = Regex.Match(raw, @"\Acafelauncher-check://v1/check/([A-Za-z0-9_-]{43})\z", RegexOptions.CultureInvariant);
+        if (!match.Success) return false;
+        capability = match.Groups[1].Value;
+        return true;
+    }
+
+    private static bool AcknowledgeReadiness(string capability)
+    {
+        try
+        {
+            ServicePointManager.SecurityProtocol |= SecurityProtocolType.Tls12;
+            HttpWebRequest request = CreateRequest(new Uri(BackendOrigin + "/v1/actions/readiness/ack"), "POST");
+            request.Timeout = 5000;
+            request.ReadWriteTimeout = 5000;
+            request.ContentType = "application/json; charset=utf-8";
+            request.Headers[HttpRequestHeader.Authorization] = "Bearer " + capability;
+            byte[] body = Encoding.UTF8.GetBytes(Json.Serialize(new Dictionary<string, object>
+            {
+                { "protocolVersion", 1 }, { "runnerVersion", RunnerVersion }
+            }));
+            request.ContentLength = body.Length;
+            using (Stream stream = request.GetRequestStream()) stream.Write(body, 0, body.Length);
+            using (HttpWebResponse response = (HttpWebResponse)request.GetResponse())
+                return response.StatusCode == HttpStatusCode.NoContent;
+        }
+        catch { return false; } // No UI, retry, log, cache or action on this path.
     }
 
     internal static bool IsWarmupUri(string raw)
@@ -294,6 +339,7 @@ internal static class CafeLauncherWebRunner
         ScheduleRunnerRemoval(executable);
 
         RemoveManagedProtocolRegistration();
+        RemoveReadinessProtocolRegistration(null);
         Registry.CurrentUser.DeleteSubKeyTree(RunnerUninstallKey, false);
         MessageBox.Show("CafeLauncher was removed for this Windows account.", "CafeLauncher removed", MessageBoxButtons.OK, MessageBoxIcon.Information);
         return 0;
@@ -403,8 +449,59 @@ internal static class CafeLauncherWebRunner
                 command.SetValue(null, expectedCommand);
             }
         }
+        if (IsManagedRunnerExecutable(executable)) TryRegisterReadinessProtocol(executable);
         if (showMessage) MessageBox.Show("CafeLauncher web links are registered for this Windows user.", "CafeLauncher", MessageBoxButtons.OK, MessageBoxIcon.Information);
         return 0;
+    }
+
+    private const string ReadinessProtocolRegistryPath = @"Software\Classes\cafelauncher-check";
+
+    private static void TryRegisterReadinessProtocol(string executable)
+    {
+        // Optional check-only registration. Never replace a foreign or partial
+        // registration, and don't interrupt the established action handler.
+        try
+        {
+            string expectedCommand = "\"" + executable + "\" \"%1\"";
+            using (RegistryKey existing = Registry.CurrentUser.OpenSubKey(ReadinessProtocolRegistryPath, false))
+            {
+                if (existing != null)
+                {
+                    using (RegistryKey command = existing.OpenSubKey(@"shell\open\command", false))
+                    {
+                        string registered = command == null ? null : command.GetValue(null) as string;
+                        if (!String.Equals(registered, expectedCommand, StringComparison.OrdinalIgnoreCase) &&
+                            !IsManagedRunnerCommand(registered)) return;
+                    }
+                }
+            }
+            using (RegistryKey protocol = Registry.CurrentUser.CreateSubKey(ReadinessProtocolRegistryPath))
+            {
+                if (protocol == null) return;
+                protocol.SetValue(null, "URL:CafeLauncher Connection Check");
+                protocol.SetValue("URL Protocol", String.Empty);
+                using (RegistryKey command = protocol.CreateSubKey(@"shell\open\command"))
+                {
+                    if (command != null) command.SetValue(null, expectedCommand);
+                }
+            }
+        }
+        catch { /* Optional connection evidence cannot block normal Runner use. */ }
+    }
+
+    private static void RemoveReadinessProtocolRegistration(string exactCommand)
+    {
+        try
+        {
+            using (RegistryKey existing = Registry.CurrentUser.OpenSubKey(ReadinessProtocolRegistryPath + @"\shell\open\command", false))
+            {
+                string registered = existing == null ? null : existing.GetValue(null) as string;
+                bool owned = exactCommand == null ? IsManagedRunnerCommand(registered) :
+                    String.Equals(registered, exactCommand, StringComparison.OrdinalIgnoreCase);
+                if (owned) Registry.CurrentUser.DeleteSubKeyTree(ReadinessProtocolRegistryPath, false);
+            }
+        }
+        catch { /* Do not remove foreign handlers or interfere with normal uninstall. */ }
     }
 
     private static bool IsManagedRunnerCommand(string command)
@@ -624,6 +721,7 @@ internal static class CafeLauncherWebRunner
             if (registeredCommand != null && String.Equals(registeredCommand, expectedCommand, StringComparison.OrdinalIgnoreCase))
                 Registry.CurrentUser.DeleteSubKeyTree(@"Software\Classes\cafelauncher", false);
         }
+        RemoveReadinessProtocolRegistration(expectedCommand);
         MessageBox.Show("This runner's CafeLauncher web-link registration was removed if it matched this executable.", "CafeLauncher", MessageBoxButtons.OK, MessageBoxIcon.Information);
         return 0;
     }
@@ -1057,7 +1155,8 @@ internal static class CafeLauncherWebRunner
         if (bytes == null || !IsSupportedAction(action)) return false;
         string source = Encoding.UTF8.GetString(bytes);
         string branch = @"(?m)^\s*if\s*\(\$env:CAFE_WEB_ACTION\s+-ceq\s+'" + Regex.Escape(action) + @"'\)\s*\{";
-        if (action == "do-all" && !Regex.IsMatch(source, @"(?m)^# CAFE_WEB_DO_ALL_LOGFC_V1?$", RegexOptions.CultureInvariant))
+        if (action == "do-all" && !Regex.IsMatch(source, @"(?m)^# CAFE_WEB_DO_ALL_LOGFC_V1
+?$", RegexOptions.CultureInvariant))
             return false;
         if (Regex.IsMatch(source, branch, RegexOptions.CultureInvariant)) return true;
         if (action == "rdyrepeek")
