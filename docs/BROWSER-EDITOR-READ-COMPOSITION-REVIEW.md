@@ -1,0 +1,21 @@
+# Browser Edit Profile read-to-draft composition review (test only)
+
+No real browser UI, API call, Save, token, permission, release or deployment. This fixture combines the two independently reviewed source proposals at exact immutable Git commits: [typed editor lifecycle #423](https://github.com/fabjoncela/Cs-script/pull/423) `ce3486fc36c6e1643e014c066341cb45bdc75545` and [public bundle read projection #426](https://github.com/fabjoncela/Cs-script/pull/426) `22f1474e7b605a00032b941dc3badd3fff2ae3ad`. They are review-only and not yet integrated into the runtime. This branch does not duplicate or merge their source, and no dependency approval is inferred by a fixture pass. If either exact source changes after review, update the pins and repeat.
+
+The test verifies both checkout HEADs, reads exact Git committed module blobs without replacement objects, requires the identical shared strict draft module on both branches, and imports the three exact files in fresh isolated scratch. It consumes the actual pinned backend `444b087fff698a17124ffcbd60d43efef8a08e9b` loopback fixture from #426: six synthetic coherent public bundle GETs plus actual 304/404. No live API request or product code is run. The temporary DB and module scratch are fixture-only and cleaned after use.
+
+## Required future UI composition
+
+1. An explicit profile selection or reload creates a unique local correlation object and clears the old bundle/preview. The actual future HTTP adapter must fetch the fixed canonical same-origin public GET with `cache: no-store`, `credentials: omit`, `redirect: error`, bounded response, and independently observe the final response; the review projection's caller-observed header/route evidence is not real network-origin proof. No cached summary, conditional 304 body, mirror fallback or stale read is an editing base.
+2. Await the reviewed projection which checks selected identity, exact status/route/headers/revision/typed coherent body. Before handing the internal snapshot to the editor, confirm the request identity is still current. The editor separately validates the canonical base, local observed revision floor and same-revision hashes. ETag/hash/creation metadata never establish authority or readiness.
+3. A failed **current** read discards the editor base and previous preview, with bounded ReadRefused UI. An older request, whether success or error, must not close or update a newer selection. Consume only one response for that load. A closed editor or failed read cannot stage; duplicate completion cannot reuse a prior snapshot. A current invalid typed edit similarly discards its old preview, rather than keeping an actionable stale result.
+4. Stage explicit typed allowlisted fields using the existing shared strict adapter; display only bounded immutable editable fields and clearly requested/previewed changes. Raw CFG, opaque URL/voice/identity, request, hashes and internal snapshot do not reach preview/logs/storage. This is not Saved or Applied. Keep current creation timestamp separate from freshness, and do not auto-reapply on conflict/reload.
+5. Only after independent actual browser rendering and read-path integration review, design separate authenticated short-lived per-profile edit authority, server-side exact expected-revision transaction and conflict handling. The public action session and read identity do not confer Save. Keep local verified CS2 Apply and Home permissions separate. No new generic whole-bundle write, arbitrary command or independent release route is required by this source-only fixture.
+
+## Running the independent fixture
+
+```
+python -B <read-checkout>/tools/observe_public_bundle_read_fixture.py --backend-checkout <exact-backend> | node tools/test_browser_editor_read_composition_review.mjs <editor-checkout> <read-checkout>
+```
+
+Local checks passed six actual synthetic backend GET-to-typed-stage previews against the exact shared reference, current refused 304/404, wrong route and stale selection (older error cannot close newer state), lower and conflicting same-revision valid responses, duplicate response, closed editor/late read, unsupported edit clearing preview, and opaque data/absence of Save/Apply. It explicitly does not claim actual browser network-origin authentication, live editor, persistence or owner authorization.

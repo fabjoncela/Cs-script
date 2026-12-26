@@ -1,0 +1,42 @@
+name: Browser profile editor read composition review
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - 'tools/test_browser_editor_read_composition_review.mjs'
+      - '.github/workflows/browser-editor-read-composition-review.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  independent-composition:
+    name: Exact reviewed read and typed editor composition fixtures
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v7
+        with:
+          ref: ce3486fc36c6e1643e014c066341cb45bdc75545
+          path: editor-review
+          persist-credentials: false
+      - uses: actions/checkout@v7
+        with:
+          ref: 22f1474e7b605a00032b941dc3badd3fff2ae3ad
+          path: read-review
+          persist-credentials: false
+      - uses: actions/checkout@v7
+        with:
+          repository: fabjoncela/cafelauncher-backend
+          ref: 444b087fff698a17124ffcbd60d43efef8a08e9b
+          path: backend
+          persist-credentials: false
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.10'
+      - name: Exercise actual disposable GET and exact source composition
+        run: python -B read-review/tools/observe_public_bundle_read_fixture.py --backend-checkout backend | node tools/test_browser_editor_read_composition_review.mjs editor-review read-review
