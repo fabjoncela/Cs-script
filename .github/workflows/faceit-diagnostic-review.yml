@@ -1,0 +1,24 @@
+name: Review FACEIT button diagnostics
+on:
+  pull_request:
+    paths:
+      - 'cafe.bat'
+      - 'faceit-helper/**'
+      - 'tools/pack_faceit_helper.py'
+      - 'tools/Test-FaceitButtonDiagnostic.ps1'
+      - '.github/workflows/faceit-diagnostic-review.yml'
+permissions:
+  contents: read
+jobs:
+  diagnostic-fixtures:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Verify embedded helper and portable budget
+        run: python tools/pack_faceit_helper.py --check
+      - name: Run native read-only diagnostic fixture on a disposable UI
+        shell: powershell
+        run: |
+          ./tools/Test-FaceitButtonDiagnostic.ps1 -DownloadPortableAutoHotkey -RunDisposableUia
+          ./tools/Test-FaceitAutomation.ps1
+          ./tools/Test-RdyRepeek.ps1

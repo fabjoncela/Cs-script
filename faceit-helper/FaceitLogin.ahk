@@ -1,7 +1,7 @@
 #Requires AutoHotkey v2.0
 #SingleInstance Force
 #Warn
-FindVisibleControl(root, automation, label, controlType, requireEnabled := true, substring := false, accept := 0) {
+FindVisibleControl(root, automation, label, controlType, requireEnabled := true, substring := false, accept := 0, diagnostic := 0) {
     ; UI Automation NameProperty (30005), with a VT_BSTR condition.
     variant := Buffer(24, 0)
     name := 0
@@ -27,12 +27,20 @@ FindVisibleControl(root, automation, label, controlType, requireEnabled := true,
     elements := ComValue(13, results, 1)
     ComCall(3, elements, "int*", &count := 0)
     match := 0
+    visibleCount := 0, enabledCount := 0
     Loop count {
         ComCall(4, elements, "int", A_Index - 1, "ptr*", &item := 0)
         element := ComValue(13, item, 1)
         ComCall(21, element, "int*", &kind := 0)
         ComCall(28, element, "int*", &enabled := 0)
         ComCall(38, element, "int*", &offscreen := 0)
+        if diagnostic && kind = controlType && !offscreen {
+            visibleCount += 1
+            if enabled
+                enabledCount += 1
+            diagnostic.visible := Max(diagnostic.visible, Min(99, visibleCount))
+            diagnostic.enabled := Max(diagnostic.enabled, Min(99, enabledCount))
+        }
         if kind = controlType && (enabled || !requireEnabled) && !offscreen {
             if accept && !accept.Call(element)
                 continue
@@ -184,29 +192,101 @@ SubmitWebsiteForm(targetPath, existingWindows, login, password) {
     return 18
 }
 
+ ; Diagnostic token reads are optional, read-only and never used to select a target.
+; No PID, window name, executable path or UIA property text is emitted.
+FaceitIntegrity(pid) {
+    process := 0, token := 0
+    try {
+        process := DllCall("OpenProcess", "uint", 0x1000, "int", 0, "uint", pid, "ptr")
+        if !process || !DllCall("Advapi32\OpenProcessToken", "ptr", process, "uint", 8, "ptr*", &token, "int")
+            return "unknown"
+        DllCall("Advapi32\GetTokenInformation", "ptr", token, "int", 25, "ptr", 0, "uint", 0, "uint*", &needed := 0, "int")
+        if needed < A_PtrSize || needed > 4096
+            return "unknown"
+        info := Buffer(needed, 0)
+        if !DllCall("Advapi32\GetTokenInformation", "ptr", token, "int", 25, "ptr", info, "uint", needed, "uint*", &needed, "int")
+            return "unknown"
+        sid := NumGet(info, 0, "ptr")
+        if !sid || !DllCall("Advapi32\IsValidSid", "ptr", sid, "int")
+            return "unknown"
+        countPtr := DllCall("Advapi32\GetSidSubAuthorityCount", "ptr", sid, "ptr")
+        if !countPtr || !NumGet(countPtr, 0, "uchar")
+            return "unknown"
+        ridPtr := DllCall("Advapi32\GetSidSubAuthority", "ptr", sid, "uint", NumGet(countPtr, 0, "uchar") - 1, "ptr")
+        if !ridPtr
+            return "unknown"
+        rid := NumGet(ridPtr, 0, "uint")
+        return rid < 0x2000 ? "low" : rid < 0x3000 ? "medium" : rid < 0x4000 ? "high" : "system"
+    } catch {
+        return "unknown"
+    } finally {
+        if token
+            DllCall("CloseHandle", "ptr", token)
+        if process
+            DllCall("CloseHandle", "ptr", process)
+    }
+}
+
+MakeFaceitButtonDiagnostic() {
+    return {route: "search", process: 0, selector: 0, path: 0, origin: 0, targetRead: false, visible: 0, enabled: 0, invoke: 0, legacy: 0,
+        retries: 0, category: "none", code: "00000000", helper: "unknown", target: "unknown"}
+}
+
+RecordFaceitButtonException(diagnostic, caughtError) {
+    try {
+        diagnostic.category := caughtError is OSError ? "os" : "other"
+        diagnostic.code := caughtError is OSError ? Format("{:08X}", caughtError.Number & 0xffffffff) : "00000000"
+    }
+}
+
+EmitFaceitButtonDiagnostic(diagnostic, elapsed) {
+    try {
+        ; Only fixed categories and bounded numeric counters enter this line.
+        text := "FACEIT_BUTTON_V1 route=" diagnostic.route " process=" diagnostic.process " selector=" diagnostic.selector " path=" diagnostic.path " origin=" diagnostic.origin
+            . " helper=" diagnostic.helper " target=" diagnostic.target " visible=" diagnostic.visible " enabled=" diagnostic.enabled
+            . " invoke=" diagnostic.invoke " legacy=" diagnostic.legacy " attempts=" Min(999, diagnostic.retries)
+            . " elapsed_ms=" Min(99999, Max(0, elapsed)) " exception=" diagnostic.category " code=" diagnostic.code
+        FileAppend(text Chr(10), "*", "UTF-8")
+    }
+}
+
 OpenOfficialSignIn(purpose, targetPath, probe := false, existingWindows := "") {
+    began := A_TickCount
+    diagnostic := MakeFaceitButtonDiagnostic()
+    try diagnostic.helper := FaceitIntegrity(DllCall("GetCurrentProcessId", "uint"))
+    try {
     automation := ComObject("{FF48DBA4-60EF-4201-AA87-54103EEF594E}", "{30CBE57D-D9D0-452A-AB13-7AC5AC4825EE}")
     deadline := A_TickCount + 7000
     selector := purpose = "website" ? "ahk_exe chrome.exe" : "FACEIT Anti-cheat ahk_exe faceitclient.exe"
     label := purpose = "website" ? "Log in" : "Login with Faceit"
     while A_TickCount < deadline {
+        diagnostic.retries += 1
         for hwnd in WinGetList(selector) {
+            diagnostic.process := 1
+            diagnostic.selector := 1
             try {
                 if InStr("," existingWindows ",", "," hwnd ",")
                     continue
                 if StrLower(WinGetProcessPath(hwnd)) != StrLower(targetPath)
                     continue
+                diagnostic.path := 1
+                if !diagnostic.targetRead {
+                    diagnostic.targetRead := true
+                    try diagnostic.target := FaceitIntegrity(WinGetPID(hwnd))
+                }
                 ComCall(6, automation, "ptr", hwnd, "ptr*", &rootPtr := 0)
                 root := ComValue(13, rootPtr, 1)
                 if purpose = "website" && !RegExMatch(ReadAddress(root, automation), "i)^(?:https://)?(?:www\.)?faceit\.com/en/?$")
                     continue
-                button := FindVisibleControl(root, automation, label, 50000)
+                diagnostic.origin := 1
+                button := FindVisibleControl(root, automation, label, 50000, true, false, 0, diagnostic)
                 if !button && purpose = "website"
-                    button := FindVisibleControl(root, automation, "LOG IN", 50000)
+                    button := FindVisibleControl(root, automation, "LOG IN", 50000, true, false, 0, diagnostic)
                 if !button
                     continue
                 ComCall(16, button, "int", 10000, "ptr*", &invoke := 0)
                 if invoke {
+                    diagnostic.invoke := 1
                     if !probe
                         ComCall(3, ComValue(13, invoke, 1))
                     else
@@ -215,19 +295,41 @@ OpenOfficialSignIn(purpose, targetPath, probe := false, existingWindows := "") {
                 }
                 ComCall(16, button, "int", 10018, "ptr*", &legacy := 0)
                 if legacy {
+                    diagnostic.legacy := 1
                     if !probe
                         ComCall(4, ComValue(13, legacy, 1))
                     else
                         ObjRelease(legacy)
                     return true
                 }
-            } catch {
+            } catch as caughtError {
+                RecordFaceitButtonException(diagnostic, caughtError)
                 ; The window can close or rerender while the control is loading.
             }
         }
         Sleep(250)
     }
     return false
+    } catch as caughtError {
+        RecordFaceitButtonException(diagnostic, caughtError)
+        throw caughtError
+    } finally {
+        ; When the actual selector found no usable path, observe the fixed
+        ; executable's window list once *after* the decision. Never invoke it.
+        if !diagnostic.path {
+            try {
+                for hwnd in WinGetList(purpose = "website" ? "ahk_exe chrome.exe" : "ahk_exe faceitclient.exe") {
+                    diagnostic.process := 1
+                    if StrLower(WinGetProcessPath(hwnd)) = StrLower(targetPath) {
+                        diagnostic.path := 1
+                        try diagnostic.target := FaceitIntegrity(WinGetPID(hwnd))
+                        break
+                    }
+                }
+            }
+        }
+        EmitFaceitButtonDiagnostic(diagnostic, A_TickCount - began)
+    }
 }
 
 ReadAntiCheatSession(clientPath, username) {
@@ -268,10 +370,15 @@ WaitForAntiCheatConnection(clientPath, username, initialState := 24) {
 
 ContinueAntiCheat(clientPath, chromePath, username) {
     session := ReadAntiCheatSession(clientPath, username)
-    if session = 23 || session = 24
-        return WaitForAntiCheatConnection(clientPath, username, session)
-    if session != 16
+    if session != 16 {
+        diagnostic := MakeFaceitButtonDiagnostic()
+        diagnostic.route := "existing"
+        try diagnostic.helper := FaceitIntegrity(DllCall("GetCurrentProcessId", "uint"))
+        EmitFaceitButtonDiagnostic(diagnostic, 0)
+        if session = 23 || session = 24
+            return WaitForAntiCheatConnection(clientPath, username, session)
         return session
+    }
     automation := ComObject("{FF48DBA4-60EF-4201-AA87-54103EEF594E}", "{30CBE57D-D9D0-452A-AB13-7AC5AC4825EE}")
     oldPages := Map()
     for windowId in WinGetList("ahk_exe chrome.exe") {
