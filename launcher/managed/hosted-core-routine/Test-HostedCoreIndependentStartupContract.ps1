@@ -39,11 +39,19 @@ try{
     $lazy=$post.Clone();$lazy.FirstVersion='2026.12.26.3';$lazy.FirstSource='8c127422582ccfcbebfbd13122978ac5445adf22'
     foreach($key in 'Published','Post370ComparisonReview','RequireFreshBackend'){
         $bad=$lazy.Clone();$bad[$key]=($key -ceq 'Published')
-        Check 'Wrong exact lazy Tools comparison reviewer.' $bad
+        Check 'Wrong exact lazy tab comparison reviewer.' $bad
     }
     $bad=$lazy.Clone();$bad.FirstSource='0'*40;Check 'Wrong exact Post370 comparison reviewer.' $bad
-    $bad=$lazy.Clone();$bad.Scenario='Rollback';Check 'Wrong exact lazy Tools comparison reviewer.' $bad
-    $env:GITHUB_ACTOR='github-actions[bot]';Check 'Wrong exact lazy Tools comparison reviewer.' $lazy;$env:GITHUB_ACTOR='fabjoncela'
+    $bad=$lazy.Clone();$bad.Scenario='Rollback';Check 'Wrong exact lazy tab comparison reviewer.' $bad
+    $env:GITHUB_ACTOR='github-actions[bot]';Check 'Wrong exact lazy tab comparison reviewer.' $lazy;$env:GITHUB_ACTOR='fabjoncela'
+    $settings=$post.Clone();$settings.FirstVersion='2026.12.26.4';$settings.FirstSource='f5965f5388204b7ad6e7909cc6d5fa71f897e79b'
+    foreach($key in 'Published','Post370ComparisonReview','RequireFreshBackend'){
+        $bad=$settings.Clone();$bad[$key]=($key -ceq 'Published')
+        Check 'Wrong exact lazy tab comparison reviewer.' $bad
+    }
+    $bad=$settings.Clone();$bad.FirstSource='0'*40;Check 'Wrong exact Post370 comparison reviewer.' $bad
+    $bad=$settings.Clone();$bad.Scenario='Rollback';Check 'Wrong exact lazy tab comparison reviewer.' $bad
+    $env:GITHUB_ACTOR='github-actions[bot]';Check 'Wrong exact lazy tab comparison reviewer.' $settings;$env:GITHUB_ACTOR='fabjoncela'
     $env:GITHUB_WORKFLOW_REF='fabjoncela/Cs-script/.github/workflows/cafe-core-routine-pilot.yml@refs/heads/main';Check 'This test is restricted to the reviewed, disposable hosted Windows job.' $common
 }finally{foreach($k in $old.Keys){[Environment]::SetEnvironmentVariable($k,$old[$k],'Process')}}
  . (Join-Path $PSScriptRoot 'Invoke-HostedCoreMatchedStartupTrial.ps1')
