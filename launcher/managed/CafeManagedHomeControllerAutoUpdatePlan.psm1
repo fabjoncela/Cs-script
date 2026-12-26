@@ -43,8 +43,18 @@ function New-CafeHomeControllerAutoPlan {
         }
         $next=& $script:Core {param($v) Get-CafeManagedVersion $v} $Candidate.Version
         if($next -le $high){return @{Status='ControllerAlreadyAttempted'}}
+        $expected=@{'CafeManagedUpdateHost.exe'=8MB;'controller-proof.jsonl'=4MB;'CafeHomeControllerMaintenanceHelper.exe'=8MB;'controller-maintenance-helper-proof.jsonl'=4MB}
+        if($Candidate.Assets.Count -ne $expected.Count -or @($Candidate.Assets.Keys|Where-Object {$_ -cnotin $expected.Keys}).Count){return @{Status='ControllerCandidateRejected'}}
+        foreach($name in $expected.Keys){
+            $asset=$Candidate.Assets[$name]
+            if(-not $asset -or $asset.Sha256 -cnotmatch '\A[a-f0-9]{64}\z' -or ($asset.Bytes -isnot [int] -and $asset.Bytes -isnot [long]) -or $asset.Bytes -lt 1 -or $asset.Bytes -gt $expected[$name]){return @{Status='ControllerCandidateRejected'}}
+        }
         $image=$Candidate.Assets['CafeManagedUpdateHost.exe']
         if($Proof.Status -cne 'HomeControllerProofVerified' -or ($Proof.MaintenanceV2 -isnot [bool] -or -not $Proof.MaintenanceV2) -or
+           $Proof.Auto49CapabilityVerified -isnot [bool] -or -not $Proof.Auto49CapabilityVerified -or
+           $Proof.ControllerProofSha256 -cne $Candidate.Assets['controller-proof.jsonl'].Sha256 -or
+           $Proof.HelperSha256 -cne $Candidate.Assets['CafeHomeControllerMaintenanceHelper.exe'].Sha256 -or
+           $Proof.HelperProofSha256 -cne $Candidate.Assets['controller-maintenance-helper-proof.jsonl'].Sha256 -or
            $Proof.Version -cne $Candidate.Version -or $Proof.SourceSha -cne $Candidate.SourceSha -or
            $Proof.ControllerSha256 -cnotmatch '\A[a-f0-9]{64}\z' -or $Proof.ControllerSha256 -cne $image.Sha256 -or
            $Proof.ControllerSha256 -ceq $Snapshot.ControllerSha){return @{Status='ControllerProofRequired'}}

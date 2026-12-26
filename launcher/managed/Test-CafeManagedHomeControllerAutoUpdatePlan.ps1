@@ -63,11 +63,25 @@ foreach($guard in @('OwnerAndPairVerified','StandingConsentVerified','RouteVerif
 $selection=@{Authenticated=$true;Schema=1;Pending='';Owner=$owner;Pair=$pair;Digest=$image;Version='2026.12.24.13';SourceSha=$source;High='2026.12.24.14'}
 $candidate=@{Status='ControllerReleaseLocatedNotVerified';Family='HomeController';Version='2026.12.24.15';
     Tag='cafe-github-home-controller-v2026.12.24.15';BuildRef='refs/tags/cafe-github-home-v2026.12.24.15';SourceSha=$nextSource;
-    Assets=@{'CafeManagedUpdateHost.exe'=@{Sha256=$nextImage}}}
-$proof=@{Status='HomeControllerProofVerified';MaintenanceV2=$true;Version=$candidate.Version;SourceSha=$nextSource;ControllerSha256=$nextImage}
+    Assets=@{'CafeManagedUpdateHost.exe'=@{Sha256=$nextImage;Bytes=[long]128};'controller-proof.jsonl'=@{Sha256=('1'*64);Bytes=[long]64};'CafeHomeControllerMaintenanceHelper.exe'=@{Sha256=('2'*64);Bytes=[long]128};'controller-maintenance-helper-proof.jsonl'=@{Sha256=('3'*64);Bytes=[long]64}}}
+$proof=@{Status='HomeControllerProofVerified';MaintenanceV2=$true;Auto49CapabilityVerified=$true;Version=$candidate.Version;SourceSha=$nextSource;ControllerSha256=$nextImage;ControllerProofSha256=('1'*64);HelperSha256=('2'*64);HelperProofSha256=('3'*64)}
 $clock=[DateTime]::UtcNow.Ticks
 $plan=New-CafeHomeControllerAutoPlan $snapshot $selection $candidate $proof $clock
 if($plan.Status -cne 'LocalHandoffPlanOnly'){throw 'Exact pure plan did not validate.'}
+# Higher runtime metadata is irrelevant to the independently protected controller floor.
+$snapshot.RuntimeVersion='2026.12.26.99';$snapshot.RuntimeHigh='2026.12.26.100'
+if((New-CafeHomeControllerAutoPlan $snapshot $selection $candidate $proof $clock).Status -cne 'LocalHandoffPlanOnly'){throw 'Runtime floor substituted for controller floor.'}
+$wrong=$candidate.Clone();$wrong.Family='Home';if((New-CafeHomeControllerAutoPlan $snapshot $selection $wrong $proof $clock).Status -cne 'ControllerCandidateRejected'){throw 'Home runtime admitted as controller.'}
+$wrong=$candidate.Clone();$wrong.Assets=$candidate.Assets.Clone();$wrong.Assets.Remove('controller-maintenance-helper-proof.jsonl')
+if((New-CafeHomeControllerAutoPlan $snapshot $selection $wrong $proof $clock).Status -cne 'ControllerCandidateRejected'){throw 'Incomplete helper inventory admitted.'}
+foreach($name in 'ControllerProofSha256','HelperSha256','HelperProofSha256','Auto49CapabilityVerified'){
+    $wrong=$proof.Clone();$wrong[$name]=if($name -ceq 'Auto49CapabilityVerified'){$false}else{'0'*64}
+    if((New-CafeHomeControllerAutoPlan $snapshot $selection $candidate $wrong $clock).Status -cne 'ControllerProofRequired'){throw ('Unverified exact candidate input admitted: '+$name)}
+}
+$equal=$candidate.Clone();$equal.Assets=$candidate.Assets.Clone();$equal.Assets['CafeManagedUpdateHost.exe']=@{Sha256=$image;Bytes=[long]128}
+$equalProof=$proof.Clone();$equalProof.ControllerSha256=$image
+if((New-CafeHomeControllerAutoPlan $snapshot $selection $equal $equalProof $clock).Status -cne 'ControllerProofRequired'){throw 'Higher distribution with identical installed controller bytes caused unnecessary swap.'}
+
 foreach($guard in @('StandingConsentVerified','OwnerAndPairVerified','RouteVerified','JobIdle','DesktopIdle','CS2Idle','NoRetirementOrOffPending','NoRecoveryPending')){
     $bad=$snapshot.Clone();$bad[$guard]=$false
     if((New-CafeHomeControllerAutoPlan $bad $selection $candidate $proof $clock).Status -ceq 'LocalHandoffPlanOnly'){throw ('Ignored gate '+$guard)}

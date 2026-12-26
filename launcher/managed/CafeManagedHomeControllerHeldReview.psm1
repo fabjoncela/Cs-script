@@ -89,6 +89,7 @@ function Open-CafeControllerMaintenanceHeldReview([string]$Root,$Record,$Current
         if($proofs -isnot [bool] -or -not $proofs){throw 'Held controller proof unavailable.'}
         $result=[pscustomobject]@{Status='ControllerMaintenanceInputsVerifiedHeldNotActivated';Version=$Candidate.Version;SourceSha=$Candidate.SourceSha;
             ControllerSha=$Candidate.Assets['CafeManagedUpdateHost.exe'].Sha256;ControllerProofSha256=$Candidate.Assets['controller-proof.jsonl'].Sha256;HelperSha=$Candidate.Assets['CafeHomeControllerMaintenanceHelper.exe'].Sha256;
+            HelperProofSha256=$Candidate.Assets['controller-maintenance-helper-proof.jsonl'].Sha256;
             CurrentSha=$Current.Digest;CurrentHelperSha=$Current.HelperDigest;CurrentHelperPath=$currentHelper;Directory=$Directory;Handles=$held}
         $result|Add-Member ScriptMethod Dispose {foreach($h in $this.Handles){$h.Dispose()}}
         $keep=$true

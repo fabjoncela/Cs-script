@@ -2642,7 +2642,9 @@ function New-CafeControllerIdleMaintenanceSupplier($Boot,$Monitor){
                 'DesktopIdle','CS2Idle','NoRetirementOrOffPending','NoRecoveryPending')){$snapshot[$g]=$true}
             $choice=$policy.Current
             $choice|Add-Member NoteProperty Authenticated $true
-            $proof=@{Status='HomeControllerProofVerified';MaintenanceV2=$true;Version=$review.Version;SourceSha=$review.SourceSha;ControllerSha256=$review.ControllerSha}
+            if($review.Auto49CapabilityVerified -isnot [bool] -or -not $review.Auto49CapabilityVerified){return}
+            $proof=@{Status='HomeControllerProofVerified';MaintenanceV2=$true;Auto49CapabilityVerified=$true;Version=$review.Version;SourceSha=$review.SourceSha;
+                ControllerSha256=$review.ControllerSha;ControllerProofSha256=$review.ControllerProofSha256;HelperSha256=$review.HelperSha;HelperProofSha256=$review.HelperProofSha256}
             $plan=& $planner {param($s,$c,$o,$p) New-CafeHomeControllerAutoPlan $s $c $o $p ([DateTime]::UtcNow.Ticks)} $snapshot $choice $offer.Offer $proof
             if($plan.Status -cne 'LocalHandoffPlanOnly'){return}
             $plan['CandidateAssets']=$offer.Offer.Assets
