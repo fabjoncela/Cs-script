@@ -22,10 +22,10 @@ try{
     & (Join-Path $repo 'web-runner\Build-WebRunner.ps1') -OutputPath $runner
     $hash=(Get-FileHash -LiteralPath $runner -Algorithm SHA256).Hash
     # Fail closed before any child network activity: this exact fixture path may
-    # contact only IPv4 loopback, even if its per-process proxy configuration fails.
+    # cannot contact a remote IP even if its per-process proxy configuration fails. Windows local loopback remains the fixture path.
     if(@(Get-NetFirewallProfile|Where-Object {$_.Enabled -ne $true}).Count){throw 'Disposable outbound firewall is not enabled.'}
     $ruleName='CafeRunnerAckFixture-'+[guid]::NewGuid().ToString('N')
-    $firewall=New-NetFirewallRule -Name $ruleName -DisplayName $ruleName -Direction Outbound -Action Block -Enabled True -Profile Any -Program $runner -RemoteAddress @('0.0.0.0-127.0.0.0','127.0.0.2-255.255.255.255','::/0')
+    $firewall=New-NetFirewallRule -Name $ruleName -DisplayName $ruleName -Direction Outbound -Action Block -Enabled True -Profile Any -Program $runner -RemoteAddress Any
     if(!$firewall -or $firewall.Name -cne $ruleName -or $firewall.Action -ne 'Block'){throw 'Cannot establish disposable native outbound containment.'}
     $cert=New-SelfSignedCertificate -DnsName $dns -CertStoreLocation Cert:\CurrentUser\My -NotAfter (Get-Date).AddHours(1) -Type SSLServerAuthentication
     $public=Join-Path $root 'fixture.cer'
