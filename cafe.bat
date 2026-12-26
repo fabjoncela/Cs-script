@@ -12698,6 +12698,12 @@ function Wait-CafeDoAllSteamSession {
 function Get-CafeDoAllFaceitBlockerText([string]$Reason) {
     switch -CaseSensitive ($Reason){
         'faceit_setup' {'Check the selected profile FACEIT name, Chrome, Anti-Cheat and the verified helper in Cafe Settings.'}
+        'faceit_setup_expected' {'Cafe could not verify the expected FACEIT name for this profile. Save its correct name in Cafe Settings.'}
+        'faceit_setup_chrome' {'Cafe could not find or verify Chrome. Check the Chrome installation.'}
+        'faceit_setup_runtime' {'Cafe could not find or verify the Portable AutoHotkey runtime. Check Cafe FACEIT Settings.'}
+        'faceit_setup_anticheat' {'Cafe could not find or verify the FACEIT Anti-Cheat executable. Check its installation.'}
+        'faceit_setup_probe' {'Cafe could not prepare the FACEIT session-check helper. Check the helper/runtime in Cafe FACEIT Settings.'}
+        'faceit_setup_login' {'Cafe could not start logFc after the session check. Check its login settings and whether another logFc run is active.'}
         'faceit_website_unverified' {'Cafe could not verify the selected account on the FACEIT website. Open FACEIT in Chrome and check the account.'}
         'faceit_wrong_account' {'FACEIT showed a different account. Switch to the account for this Cafe profile before retrying.'}
         'faceit_ac_unverified' {'Cafe could not verify the selected account in FACEIT Anti-Cheat. Open its window and check the account.'}
@@ -12733,18 +12739,30 @@ function Get-CafeDoAllFaceitSession($Context) {
     }catch{}
     return 'faceit_website_unverified'
 }
-function Confirm-CafeDoAllFaceit([string]$ProfileName,[long]$SteamUserId) {
+function Confirm-CafeDoAllFaceit([string]$ProfileName,[long]$SteamUserId,[switch]$LocalDashboard) {
     $ctx=$null
+    $setupReason='faceit_setup_expected'
     try{
         $expected=Get-FaceitExpectedAccount -ProfileName $ProfileName
+        if($expected -cnotmatch '^[A-Za-z0-9_-]{1,32}$'){throw 'Invalid selected profile FACEIT name.'}
+        $setupReason='faceit_setup_chrome'
         $chrome=Get-ChromePath
+        if(-not $chrome){throw 'Chrome unavailable.'}
+        $setupReason='faceit_setup_runtime'
         $runtime=Get-FaceitPortableRuntimePath
+        if(-not $runtime -or -not (Test-Path -LiteralPath $runtime -PathType Leaf)){throw 'FACEIT runtime unavailable.'}
+        $setupReason='faceit_setup_anticheat'
         $client=Find-App -Paths @("$env:ProgramFiles\FACEIT ACaceitclient.exe","${env:ProgramFiles(x86)}\FACEIT ACaceitclient.exe")
-        if($expected -cnotmatch '^[A-Za-z0-9_-]{1,32}$' -or -not $chrome -or -not $client -or -not (Test-Path -LiteralPath $runtime -PathType Leaf)){
-            return @{Status='faceit_setup'}
-        }
-        $ctx=@{Expected=$expected;Chrome=$chrome;Client=$client;Runtime=$runtime;Helper=(Get-FaceitLoginHelperPath -ReadOnlyProbe)}
-    }catch{return @{Status='faceit_setup'}}
+        if(-not $client){throw 'Anti-Cheat unavailable.'}
+        $setupReason='faceit_setup_probe'
+        $helper=Get-FaceitLoginHelperPath -ReadOnlyProbe
+        if(-not $helper){throw 'Session-check helper unavailable.'}
+        $ctx=@{Expected=$expected;Chrome=$chrome;Client=$client;Runtime=$runtime;Helper=$helper}
+    }catch{
+        # Only local Do All gains specific bounded text; existing remote reason
+        # contract remains closed. Never emit exception paths/account names.
+        return @{Status=$(if($LocalDashboard){$setupReason}else{'faceit_setup'})}
+    }
     $reason=Get-CafeDoAllFaceitSession $ctx
     if($reason -ceq 'ready'){return @{Status='ready';Context=$ctx;Reused=$true}}
     if($reason -ceq 'faceit_wrong_account'){return @{Status=$reason}}
@@ -12761,7 +12779,7 @@ function Confirm-CafeDoAllFaceit([string]$ProfileName,[long]$SteamUserId) {
     }
     if($login.state -ceq 'COMPLETED'){return @{Status='ready';Context=$ctx;Reused=$false}}
     if($loginReason -ceq 'faceit_wrong_account'){return @{Status=$loginReason}}
-    if($loginReason -ceq 'faceit_setup'){return @{Status=$loginReason}}
+    if($loginReason -ceq 'faceit_setup'){return @{Status=$(if($LocalDashboard){'faceit_setup_login'}else{$loginReason})}}
     Write-CafeHomeDoAllDetail 'waiting_faceit'
     Start-CafeWebProgressStage -Name 'Finish FACEIT sign-in' -Detail 'Complete any prompts in Chrome and open FACEIT Anti-Cheat on the PC. Cafe will recheck for 30 seconds.'
     $clock=[Diagnostics.Stopwatch]::StartNew()
@@ -12887,7 +12905,7 @@ function Invoke-CafeWebDoAll {
         }else{
             Start-CafeWebProgressStage -Name 'Verify FACEIT session' -Detail 'Checking for the selected account before using logFc.'
             $faceitAttempted=$true
-            $faceit=Confirm-CafeDoAllFaceit -ProfileName $ProfileName -SteamUserId $initialSteamUser
+            $faceit=Confirm-CafeDoAllFaceit -ProfileName $ProfileName -SteamUserId $initialSteamUser -LocalDashboard:($LocalDashboardRevision -gt 0)
             if($faceit.Status -cne 'ready'){
                 $script:CafeDoAllBlocker=[string]$faceit.Status
                 $known=$faceit.Status -cne 'unknown'

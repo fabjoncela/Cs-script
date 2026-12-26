@@ -238,6 +238,7 @@ $script:CafeHomePlayV2=$false
 function Test-FaceitAutomationEnabled {return $script:DoAllFaceitAllowed}
 function Reset-DoAllTest {
     $script:DoAllFaceitAllowed=$true
+    $script:DoAllSetupCase=''
     $script:DoAllSteamUserId=123456
     $script:DoAllAC=@('ready','ready')
     $script:DoAllWebsite=@(0)
@@ -259,11 +260,11 @@ function Get-CafeDoAllAntiCheatState {
     if($Context.Expected -cne 'FixtureFab'){throw 'Different profile passed to AC verifier.'}
     $value=$script:DoAllAC[0];$script:DoAllAC=@($script:DoAllAC | Select-Object -Skip 1);return $value
 }
-function Get-FaceitExpectedAccount { param($ProfileName); if($ProfileName -cne 'FabMode'){throw 'Unexpected profile'}; 'FixtureFab' }
-function Get-ChromePath { 'fixture-chrome.exe' }
-function Get-FaceitPortableRuntimePath { $PSCommandPath }
-function Get-FaceitLoginHelperPath { 'fixture-helper.ahk' }
-function Find-App { 'fixture-client.exe' }
+function Get-FaceitExpectedAccount { param($ProfileName); if($ProfileName -cne 'FabMode'){throw 'Unexpected profile'}; if($script:DoAllSetupCase -eq 'expected'){return ''}; 'FixtureFab' }
+function Get-ChromePath { if($script:DoAllSetupCase -eq 'chrome'){return}; 'fixture-chrome.exe' }
+function Get-FaceitPortableRuntimePath { if($script:DoAllSetupCase -eq 'runtime'){return}; $PSCommandPath }
+function Get-FaceitLoginHelperPath { param([switch]$ReadOnlyProbe); if(-not $ReadOnlyProbe){throw 'Probe scope lost'}; if($script:DoAllSetupCase -eq 'probe'){throw 'fixture sensitive path should never be reported'}; 'fixture-helper.ahk' }
+function Find-App { if($script:DoAllSetupCase -eq 'anticheat'){return}; 'fixture-client.exe' }
 function Get-FaceitWebsiteSessionResult {
     param($Runtime,$Helper,$Chrome,$Excluded,$Expected,$WaitMs,[switch]$ExistingOnly)
     if(-not $ExistingOnly -or $Expected -cne 'FixtureFab'){throw 'Wrong website verification scope.'}
@@ -405,6 +406,26 @@ try{
 
     $cache=Get-FaceitCredentialCacheFile -ProfileName FabMode
     [IO.File]::WriteAllText($cache,'inert saved Home-only credential')
+    foreach($case in @(
+        @{Name='expected';Text='expected FACEIT name'},
+        @{Name='chrome';Text='find or verify Chrome'},
+        @{Name='runtime';Text='Portable AutoHotkey runtime'},
+        @{Name='anticheat';Text='Anti-Cheat executable'},
+        @{Name='probe';Text='session-check helper'}
+    )){
+        Reset-DoAllTest;$script:DoAllSetupCase=$case.Name
+        $result=Invoke-CafeWebDoAll -ProfileName FabMode -LocalDashboardRevision 19
+        if($result.state -cne 'FAILED' -or $result.result.data.executionOutcomeKnown -ne $true -or $script:DoAllOrder.Count -or $script:LogfcInvocations -or
+           $script:CafeDoAllBlocker -cne ('faceit_setup_'+$case.Name) -or $result.result.summary -notmatch [regex]::Escape($case.Text) -or
+           $result.result.summary -match 'fixture sensitive path'){throw ('Wrong local setup diagnosis: '+$case.Name)}
+        Reset-DoAllTest;$script:DoAllSetupCase=$case.Name
+        $result=Invoke-CafeWebDoAll -ProfileName FabMode -PublicWebRunner
+        if($result.state -cne 'FAILED' -or $script:CafeDoAllBlocker -cne 'faceit_setup' -or $script:DoAllOrder.Count -or $script:LogfcInvocations){throw 'Remote setup reason contract changed.'}
+    }
+    Reset-DoAllTest;$script:DoAllAC=@('faceit_ac_unverified');$script:DoAllLoginReason='faceit_setup'
+    $result=Invoke-CafeWebDoAll -ProfileName FabMode -LocalDashboardRevision 19
+    if($result.state -cne 'FAILED' -or $script:DoAllOrder.Count -or $script:LogfcInvocations -ne 1 -or
+       $script:CafeDoAllBlocker -cne 'faceit_setup_login' -or $result.result.summary -notmatch 'could not start logFc'){throw 'Local login setup failure was not distinguished.'}
     Reset-DoAllTest
     $script:DoAllFaceitAllowed=$false
     $result=Invoke-CafeWebDoAll -ProfileName FabMode -LocalDashboardRevision 19
