@@ -136,10 +136,11 @@ try{
         $migrationPath=Join-Path $homeSource 'managed/CafeManagedGitHubStarterLegacyFence.psm1'
         $signInAst=[Management.Automation.Language.Parser]::ParseFile((Join-Path $homeSource 'managed/CafeManagedGitHubHomeSignIn.psm1'),[ref]$null,[ref]$null)
         $consentSource=($signInAst.Find({param($n)$n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -ceq 'Complete-CafeHistoricalStarterSetupConsent'},$true)).Extent.Text
+        $reviewSource=($signInAst.Find({param($n)$n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -ceq 'New-CafeHistoricalStarterRetirementReview'},$true)).Extent.Text
         $firstUse=($signInAst.Find({param($n)$n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -ceq 'Invoke-CafeManagedStarterFirstUseSettings'},$true)).Extent.Text
         Assert-True ($firstUse.IndexOf('starter-enrollment.v1') -lt $firstUse.IndexOf('Get-CafeStarterMigrationEnrollmentGate') -and $firstUse.IndexOf('Prepare exact Home Starter pilot') -lt $firstUse.IndexOf('Complete-CafeHistoricalStarterSetupConsent') -and $firstUse.IndexOf('Enable Home Starter') -lt $firstUse.LastIndexOf('Complete-CafeHistoricalStarterSetupConsent')) 'Existing active Starter or declined setup must never enter migration review.'
         & $module {
-            param($starter,$homeRoot,$assert,$reject,$authoritySource,$disposableModule,$statusSources,$migrationPath,$consentSource)
+            param($starter,$homeRoot,$assert,$reject,$authoritySource,$disposableModule,$statusSources,$migrationPath,$consentSource,$reviewSource)
             foreach($definition in $statusSources){. ([scriptblock]::Create($definition))}
             $lifecyclePins=@(foreach($name in @('broker\CafeHomeStartBrokerApproval.psm1','broker\CafeHomeStarterLifecycle.psm1',
                   'broker\CafeHomeStarterNative.psm1','managed\CafeManagedCore.psm1','managed\CafeManagedBootstrapProvision.psm1')){
@@ -292,8 +293,26 @@ try{
                 $null=[IO.Directory]::CreateDirectory($managed)
                 $lock=Join-Path $managed 'activity.lock';[IO.File]::WriteAllText($lock,'')
                 $ctx=& $migration {param($m,$r,$o,$p) Get-CafeStarterMigrationIdentity $m $r $o $p ('b'*64)} $managed $homeRoot $sid $live.PairTag
-                $probeCommand=Get-Command Get-CafeManagedStarterMaintenanceProbe -CommandType Function
-                $review={param($a)& $probeCommand $a $lifecyclePins}.GetNewClosure()
+                # Exercise the actual captured controller review closure, not
+                # a separate direct probe. The signed/held borrowed Boot above
+                # belongs only to this disposable fixture.
+                . ([scriptblock]::Create($reviewSource))
+                $read=Get-Command Read-CafePilotRemovalFile -CommandType Function
+                $inspect=Get-Command Invoke-CafePilotRemovalFiles -CommandType Function
+                $review=New-CafeHistoricalStarterRetirementReview {$true} $read $inspect $lifecyclePins
+                & $assert ($review -is [scriptblock] -and (& $review $adopt) -ceq 'HistoricRemovedLocalOnly') 'Actual closed post-consent review did not replay exact held native inspection.'
+                $wrongReview=New-CafeHistoricalStarterRetirementReview {$true} $inspect $read $lifecyclePins
+                & $assert ($null -eq $wrongReview) 'Historical review accepted the wrong helper declarations.'
+                $denied=New-CafeHistoricalStarterRetirementReview {$false} $read $inspect $lifecyclePins
+                & $assert ((& $denied $adopt) -ceq 'ApprovalUnavailable') 'Lost held Boot gate admitted retired proof.'
+                $foreign=$adopt.Clone();$foreign.Historical=$false
+                & $assert ((& $review $foreign) -ceq 'ApprovalUnavailable') 'Nonhistorical authority admitted retired proof.'
+                [IO.File]::WriteAllText($barrierPath,'not a completed Off marker')
+                try{& $assert ((& $review $adopt) -ceq 'ApprovalUnavailable') 'Actual closure accepted malformed historical Off proof.'}
+                finally{[IO.File]::WriteAllBytes($barrierPath,$savedBarrier)}
+                [IO.File]::WriteAllText($residue,'inert')
+                try{& $assert ((& $review $adopt) -ceq 'HistoricOffRemovalPending' -and [IO.File]::Exists($residue)) 'Actual closure bypassed pending residue or removed it.'}
+                finally{[IO.File]::Delete($residue)}
                 $shared=[IO.FileStream]::new($lock,'Open','ReadWrite','ReadWrite')
                 try{
                     $rejected=& $migration {param($c,$a,$q,$f) New-CafeStarterMigrationReceipt $c $a $true {$true} $q $f} $ctx $adopt $review $shared
@@ -309,6 +328,8 @@ try{
                 # helper invoked after the existing single Prepare/Setup Yes.
                 [IO.File]::Delete($ctx.File)
                 . ([scriptblock]::Create($consentSource))
+                $badContext=@{Authority=$adopt;Gate={$true};Review=$denied}
+                & $assert (-not (Complete-CafeHistoricalStarterSetupConsent $migration $ctx $badContext) -and -not [IO.File]::Exists($ctx.File)) 'Lost actual historical review gate wrote migration receipt.'
                 $reviewContext=@{Authority=$adopt;Gate={$true};Review=$review}
                 & $assert ((Complete-CafeHistoricalStarterSetupConsent $migration $ctx $reviewContext) -and [IO.File]::Exists($ctx.File)) 'Existing setup consent did not record signed historical retirement.'
                 & $assert ((& $migration {param($c) Get-CafeStarterMigrationEnrollmentGate $c} $ctx) -ceq 'HistoricalRetiredReviewed') 'Existing setup consent receipt not usable.'
@@ -324,7 +345,7 @@ try{
             [IO.File]::Delete((Join-Path $homeRoot 'UnpairPending'))
             [IO.File]::AppendAllText((Join-Path $starter 'starter-settings.json'),' ')
             & $reject {Read-CafeStarterSettingsPolicy $starter $pin $sid ('a'*64)} 'Changed signed policy byte accepted.'
-        } $starter $root ${function:Assert-True} ${function:Assert-Rejected} $managedAuthority[0].Extent.Text $module (, $statusFunctions) $migrationPath $consentSource
+        } $starter $root ${function:Assert-True} ${function:Assert-Rejected} $managedAuthority[0].Extent.Text $module (, $statusFunctions) $migrationPath $consentSource $reviewSource
     }finally{foreach($handle in $closure.Leases){$handle.Dispose()}}
     [IO.File]::AppendAllText((Join-Path $bundle 'broker\CafeHomeStarterSettingsSequence.psm1'),'# tamper')
     Assert-True ((Get-HomeStarterSettingsOffer) -ceq 'Unavailable') 'Damaged closure must not enter actual installed Settings.'
