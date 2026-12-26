@@ -3916,11 +3916,15 @@ if($Managed -and $Managed['GitHubStartupOnly'] -and $Managed.GitHubBoot -and
                 'VerifiedReleaseUnavailable' {'A compatible published Starter could not be verified. Nothing was enabled. Try again when a verified release is available.'}
                 'PrivateServeProofRequired' {'The current pairing could not verify the private dashboard. Nothing was enabled.'}
                 'AlreadyExistsOrOff' {'Starter is already installed, turned off, or needs local recovery. Setup will not overwrite it.'}
+                'PartialStarterRecoveryRequired' {'An interrupted setup retained a local receipt. Do not retry, delete files or unpair. Separate verified recovery is required.'}
+                'PartialStarterStateUnverified' {'Starter records cannot be verified. Keep existing files and pairing; no setup was attempted.'}
                 'RegisteredStartRequested' {'Starter installed. Close Settings, quit the Agent normally, then Start Home Agent locally. After restart, wait for Quit and allow Start agent.'}
                 'RegisteredStartNotVerified' {'Starter installed; listener not confirmed. Restart the Agent normally using local Start Home Agent, then check status. Do not run setup again.'}
                 'UnusedRegistrationRetired' {'Unused registration cleared. Choose Enable Home Starter again to continue.'}
                 'EnrollmentUnknownReviewRequired' {'Setup could not confirm private dashboard registration. It will not retry automatically.'}
-                'LiveReceiverNotVerified' {'The trial did not check in. Starter remains off; existing Home controls were not changed.'}
+                'LiveReceiverNotVerified' {'The trial did not check in. A local receipt may remain. Do not retry setup; separate recovery is required.'}
+                'ScopedReceiptInert' {'Setup left an inactive local receipt. Do not retry or remove files; verified recovery is required.'}
+                'EnrollmentUnconfirmed' {'Setup could not confirm enrollment. Keep existing files and pairing; do not retry automatically.'}
                 'DeferredBusy' {'Wait until the current action finishes and close CS2. No startup task was changed.'}
                 'NotAuthorized' {'Setup could not verify the local Home Agent and pairing. Keep your current pairing; nothing was enabled.'}
                 'StartupDisabled' {'Enable the Home Agent startup option first, then try again.'}
@@ -3947,6 +3951,8 @@ if($Managed -and $Managed['GitHubStartupOnly'] -and $Managed.GitHubBoot -and
                 $status=& $Managed.GitHubBoot.StarterRetirement $form $choice
                 $starterLabel.Text=switch -CaseSensitive ($status){
                     'NotApproved' {'Nothing changed.'}
+                    'PartialStarterRecoveryRequired' {'Interrupted setup is not an active enrollment. Normal Remove cannot recover it; keep the files and pairing.'}
+                    'PartialStarterStateUnverified' {'Starter records cannot be verified. No removal was attempted.'}
                     'LocalOffRemoteUnconfirmed' {'Starter is off locally; remote revocation not confirmed.'}
                     'LocalOffRemovedRemoteConfirmed' {'Optional Starter removed and its dashboard registration retired.'}
                     'LocalOffAlreadyRemovedRemoteConfirmed' {'Optional Starter already removed; dashboard registration retired.'}

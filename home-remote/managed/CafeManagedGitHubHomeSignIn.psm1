@@ -1772,6 +1772,24 @@ function New-CafeReviewedStarterDormantVerifier($ProofModule,[string]$Root,$Reco
         } $Root $v $p $Record $s $Approval
     }.GetNewClosure()
 }
+function Get-CafeStarterPartialScopedClassification([string]$Root){
+    # Presence only, never enrollment/retirement authority. The scoped
+    # receipt can survive a failed nonce trial without an active receipt.
+    # Do not decrypt it or synthesize the missing active enrollment.
+    try{
+        if([IO.Path]::GetFileName($Root) -cne 'HomeStarter'){return 'PartialStarterStateUnverified'}
+        return (& $script:Core {
+            param($r)
+            Assert-CafeManagedPath $r -Directory -MayBeMissing
+            if(-not (Test-CafeManagedExists $r)){return 'NoPartialScopedMarker'}
+            $scoped=Join-Path $r 'starter-scoped.v1';$active=Join-Path $r 'starter-enrollment.v1'
+            Assert-CafeManagedPath $scoped -MayBeMissing
+            Assert-CafeManagedPath $active -MayBeMissing
+            if((Test-CafeManagedExists $scoped) -and -not (Test-CafeManagedExists $active)){return 'PartialStarterRecoveryRequired'}
+            return 'NoPartialScopedMarker'
+        } $Root)
+    }catch{return 'PartialStarterStateUnverified'}
+}
 function Invoke-CafeManagedStarterFirstUseSettings($Boot,$Parent,[switch]$PreparePilot,[switch]$ReviewedPilotTrial,[string]$ReviewedCoordinates,[string]$ReviewedDirectory){
     $held=$null;$pair=$null;$seed=$null;$activity=$null;$scratch=$null;$historicalReview=$null;$migration=$null;$migrationModule=$null
     $context=$null;$diagnosticContext=$null;$phase='BootGate';$operation=if($PreparePilot){'StarterPreparePilot'}elseif($ReviewedPilotTrial){'StarterReviewedPilotTrial'}else{'StarterSetup'}
@@ -1794,6 +1812,8 @@ function Invoke-CafeManagedStarterFirstUseSettings($Boot,$Parent,[switch]$Prepar
         # A legacy Off path or residual files remain protected. Setup cannot
         # retire the old helper, erase its Tombstone, or rotate its credential.
         if(Test-CafeLegacyStarterBlocksNewSetup $remote){Write-CafeHomeControllerMaintenanceDiagnostic $context $operation $phase 'LegacyStarterSeparate';return 'LegacyStarterSeparate'}
+        $partial=Get-CafeStarterPartialScopedClassification $root
+        if($partial -cne 'NoPartialScopedMarker'){Write-CafeHomeControllerMaintenanceDiagnostic $context $operation 'PartialScopedState' $partial;return $partial}
         foreach($item in @('StarterOff','starter-scoped.v1','starter-enrollment.v1')){
             if(& $script:Core {param($p) Test-CafeManagedExists $p} (Join-Path $root $item)){Write-CafeHomeControllerMaintenanceDiagnostic $context $operation $phase 'AlreadyExistsOrOff';return 'AlreadyExistsOrOff'}
         }
@@ -2087,6 +2107,11 @@ function Invoke-CafeManagedStarterRetirementSettings($Boot,$Parent,[ValidateSet(
         $managedHomePath=[IO.Path]::GetDirectoryName($Boot.HandoffLock.Name)
         $root=Join-Path $managedHomePath 'HomeStarter'
         $remote=Join-Path ([IO.Path]::GetDirectoryName($managedHomePath)) 'HomeRemote'
+        # A scoped-only receipt is not an active enrollment. Existing normal
+        # retirement requires that active receipt and cannot safely archive it.
+        # Report before acquiring or creating any component mutation fence.
+        $partial=Get-CafeStarterPartialScopedClassification $root
+        if($partial -cne 'NoPartialScopedMarker'){return $partial}
         $core=$script:Core;$runtime=$script:GitHubRuntime
         $state=Import-Module (Join-Path $PSScriptRoot 'CafeManagedGitHubStarterReviewState.psm1') -PassThru -DisableNameChecking
         $taskAdapter=Import-Module (Join-Path $PSScriptRoot 'CafeManagedGitHubStarterSignInTask.psm1') -PassThru -DisableNameChecking
