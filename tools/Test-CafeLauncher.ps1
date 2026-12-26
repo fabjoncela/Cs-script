@@ -900,14 +900,18 @@ try {
             throw 'Rounded dashboard geometry must produce a nonempty GraphicsPath.'
         }
     }finally{$roundingPath.Dispose()}
-    if($tabs.TabPages.Count -ne 3 -or $profilesGrid.Controls.Count -ne 7){
-        throw 'Dashboard must construct three tabs and exactly six profile cards.'
+    if($tabs.TabPages.Count -ne 3 -or $script:ProfileSelector.Items.Count -ne 6 -or
+       ($script:ProfileSelector.Items -join '|') -cne ($script:GamingProfiles.Keys -join '|') -or
+       $script:ProfileDashboardButtons.Count -ne 8 -or $script:ProfileSelector.DropDownStyle -ne 'DropDownList'){
+        throw 'Dashboard must construct one selector covering all six profiles and eight independent actions.'
     }
-    foreach($profileKey in $script:ProfileDashboardCards.Keys){
-        $logfcButton=$script:ProfileDashboardCards[$profileKey].GetControlFromPosition(6,0)
-        if($logfcButton -isnot [System.Windows.Forms.Button] -or $logfcButton.Text -cne 'logfc' -or $logfcButton.Tag -cne $profileKey){
-            throw "The logfc button must be at the end of the $profileKey row and target that profile."
-        }
+    if($script:ProfileTopRow.GetControlFromPosition(0,0) -ne $script:ProfileSelector -or
+       $script:ProfileTopRow.GetControlFromPosition(1,0) -ne $script:ProfileDashboardButtons.Edit -or
+       $script:ProfileTopRow.GetControlFromPosition(2,0) -ne $script:ProfileDashboardButtons.DoAll){
+        throw 'Top profile controls are not in selector/Edit/Do All order.'
+    }
+    foreach($action in @('Apply','Graphics','Play','LogFc','Repeek','Capture','Edit','DoAll')){
+        if($script:ProfileDashboardButtons[$action].Tag -cne $action){throw 'Profile action identity changed.'}
     }
     if($script:FaceitCredentialStatusLabel.Text -or $script:FaceitRuntimeStatusLabel.Text){
         throw 'Hidden Settings status must not be inspected at dashboard construction.'
@@ -987,31 +991,19 @@ try {
     $script:FaceitAntiCheatAutoLoginCheck.Checked=$false
     $script:FaceitEnvironmentCombo.SelectedItem=$script:FaceitEnvironmentCombo.Items[0]
     if(Test-FaceitAutomationEnabled){throw 'FACEIT automation remained active after resetting the test controls.'}
-    $pageOneProfiles=@(for($row=1;$row -le 5;$row++){
-        $card=$profilesGrid.GetControlFromPosition(0,$row)
-        if($card -and $card.Tag){[string]$card.Tag}
-    })
-    if($script:ProfileDashboardPageLabel.Text -ne 'Page 1 of 2' -or
-       -not $script:ProfileDashboardNext.Enabled -or
-       $script:ProfileDashboardPrevious.Enabled -or
-       $pageOneProfiles.Count -ne 5 -or
-       $pageOneProfiles -contains 'Provmode'){
-        throw 'Dashboard page 1 must show five profiles and leave Provmode for page 2.'
+    # Selection remains display-only; no action or synchronous network refresh.
+    if(-not $script:ProfileSelector.TabStop -or $script:ProfileSelector.TabIndex -ne 0){throw 'Profile selection must support normal keyboard/tab access.'}
+    $script:StartupProfileJob='inert pending FabMode result'
+    $script:StartupProfileInvalid=$false
+    foreach($profileKey in $script:GamingProfiles.Keys){
+        $script:ProfileSelector.SelectedIndex=$script:ProfileSelector.Items.IndexOf($profileKey)
+        if($script:SelectedProfile -cne $profileKey -or $script:SelectedProfileTitle.Text -cne $profileKey -or $script:ProfileRefreshCalls.Count){
+            throw 'Selecting one profile must not invoke an action or refresh a different profile.'
+        }
     }
-    Set-ProfileDashboardPage -PageIndex 1
-    $pageTwoProfiles=@(for($row=1;$row -le 5;$row++){
-        $card=$profilesGrid.GetControlFromPosition(0,$row)
-        if($card -and $card.Tag){[string]$card.Tag}
-    })
-    if($script:ProfileDashboardPageLabel.Text -ne 'Page 2 of 2' -or
-       $script:ProfileDashboardNext.Enabled -or
-       -not $script:ProfileDashboardPrevious.Enabled -or
-       $pageTwoProfiles.Count -ne 1 -or
-       $pageTwoProfiles[0] -cne 'Provmode' -or
-       $script:ProfileRefreshCalls.Count -ne 0){
-        throw 'Dashboard page 2 must show only Provmode without refreshing profile data.'
-    }
-    Set-ProfileDashboardPage -PageIndex 0
+    if(-not $script:StartupProfileInvalid){throw 'Changing profile failed to invalidate old startup result.'}
+    Remove-Variable StartupProfileJob -Scope Script
+    $script:ProfileSelector.SelectedItem='FabMode'
     if($script:SelectedProfileTitle.Text -ne 'FabMode' -or
        $script:ManualDpiInput.Text -ne '' -or
        $toolsFlow.Controls.Count -lt 9){
@@ -1057,9 +1049,57 @@ try {
     if($script:CloudReadSourceLabel.Text -ne 'Read source: Backend API' -or $script:GitHubRateLimitLabel.Visible){
         throw 'Dashboard must identify backend reads and hide the GitHub API quota status.'
     }
+    # Actual hidden native controls: every button snapshots the chosen profile,
+    # including Provmode; inert callbacks never touch Steam, drivers or credentials.
+    $script:DashboardCalls=[Collections.Generic.List[string]]::new()
+    function Invoke-GamingProfile {
+        param($ProfileName)
+        if(-not $script:ProfileDashboardBusy -or $script:ProfileSelector.Enabled -or @($script:ProfileDashboardButtons.Values|Where-Object Enabled).Count){throw 'Profile actions were not disabled while active.'}
+        Invoke-CafeProfileDashboardAction $script:ProfileDashboardButtons.Play
+        $script:DashboardCalls.Add('Apply|'+$ProfileName)
+    }
+    function Invoke-GraphicsOnly {param($ModeName)$script:DashboardCalls.Add('Graphics|'+$ModeName)}
+    function Start-CS2WithProfileCfg {param($ProfileName)$script:DashboardCalls.Add('Play|'+$ProfileName)}
+    function Show-ProfileEditor {param($ProfileName,[switch]$CaptureOnOpen)$script:DashboardCalls.Add($(if($CaptureOnOpen){'Capture|'}else{'Edit|'})+$ProfileName)}
+    function Start-FaceitLogfc {param($ProfileName,$Button)$script:DashboardCalls.Add('LogFc|'+$ProfileName)}
+    function Invoke-CafeWebRdyRepeek {$script:DashboardCalls.Add('Repeek|');return @{}}
+    function Invoke-CafeDashboardDoAll {param($Name)$script:DashboardCalls.Add('DoAll|'+$Name)}
+    function Show-CafeProfileActionResult($Result){}
+    $click=[Windows.Forms.Control].GetMethod('OnClick',[Reflection.BindingFlags]'Instance,NonPublic')
+    foreach($name in $script:GamingProfiles.Keys){
+        $script:ProfileSelector.SelectedItem=$name
+        foreach($action in $script:ProfileDashboardButtons.Keys){
+            $before=$script:DashboardCalls.Count
+            $null=$click.Invoke($script:ProfileDashboardButtons[$action],@([EventArgs]::Empty))
+            $expected=$action+'|'+$(if($action -cne 'Repeek'){$name}else{''})
+            if($script:DashboardCalls.Count -ne $before+1 -or $script:DashboardCalls[$before] -cne $expected -or
+               $script:ProfileDashboardBusy -or -not $script:ProfileSelector.Enabled){throw "Wrong native click routing: $expected"}
+        }
+    }
+    $tabs.SelectedTab=$dashboard
+    function Assert-DashboardLayoutWidth([int]$Width,[int]$Height){
+        $form.ClientSize=[Drawing.Size]::new($Width,$Height);$form.PerformLayout();$tabs.PerformLayout();$profilesGrid.PerformLayout()
+        foreach($row in @($script:ProfileTopRow,$script:ProfileMainRow,$script:ProfileQuickRow)){
+            $row.PerformLayout()
+            foreach($c in $row.Controls){
+                if($c.Width -lt 60 -or $c.Height -lt 22 -or $c.Right -gt $row.ClientSize.Width -or $c.Bottom -gt $row.ClientSize.Height){throw "Clipped profile control at client width $Width"}
+            }
+        }
+        $summary=$script:SelectedProfileDetails
+        $lines=@($summary.Text -split '\r?\n').Count
+        if($lines -ne 5 -or $summary.Height -lt ($lines*$summary.Font.Height+$summary.Padding.Vertical) -or
+           $script:SelectedProfileHint.Height -lt $script:SelectedProfileHint.Font.Height){throw "Clipped profile summary at $Width x $Height"}
+    }
+    foreach($width in @(960,1080,1280)){Assert-DashboardLayoutWidth $width 825}
     if($root.RowStyles[2].Height -ne 44){
         throw 'LIVE LOGS must start collapsed.'
     }
+    # Actual native WinForms font/layout scaling simulation, not changing the
+    # desktop monitor or claiming an observed physical DPI.
+    $form.Scale([Drawing.SizeF]::new(1.25,1.25))
+    Assert-DashboardLayoutWidth 1200 1031
+    $form.Scale([Drawing.SizeF]::new(1.2,1.2))
+    Assert-DashboardLayoutWidth 1440 1238
 } finally {
     if($form){$form.Dispose()}
     Remove-Item -LiteralPath $script:LogPath -Force -ErrorAction SilentlyContinue

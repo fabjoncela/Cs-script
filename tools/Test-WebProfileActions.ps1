@@ -221,7 +221,23 @@ try{
     if(Test-Path -LiteralPath $progressTestDirectory){Remove-Item -LiteralPath $progressTestDirectory -Recurse -Force}
 }
 
+# The GUI-specific pin must not read a stale Runner revision or consume a
+# Runner reset marker. Remote callers cannot supply the local pin.
+Reset-ProfileActionTest
+$env:CAFE_WEB_RUNNER_UPDATED='1'
+$result=Invoke-CafeWebApplyProfile -ProfileName FabMode -LocalDashboardRevision 19
+if($result.state -cne 'COMPLETED' -or $script:SnapshotRequestedRevisions[0] -ne 19 -or $script:ResetMarkerCompleteCalls){throw 'Local profile pin inherited Runner reset or revision.'}
+Reset-ProfileActionTest
+$result=Invoke-CafeWebApplyGraphics -ProfileName FabMode -LocalDashboardRevision 19
+if($result.state -cne 'COMPLETED' -or $script:GraphicsPresetRevision -ne 19){throw 'Local graphics did not use exact pin.'}
+Reset-ProfileActionTest
+$script:CafeHomePlayV2=$true
+$result=Invoke-CafeWebApplyProfile -ProfileName FabMode -LocalDashboardRevision 19
+if($result.state -cne 'FAILED' -or $script:ApplyCalls -or $script:SnapshotCalls){throw 'Remote route accepted local pin.'}
+$script:CafeHomePlayV2=$false
+function Test-FaceitAutomationEnabled {return $script:DoAllFaceitAllowed}
 function Reset-DoAllTest {
+    $script:DoAllFaceitAllowed=$true
     $script:DoAllSteamUserId=123456
     $script:DoAllAC=@('ready','ready')
     $script:DoAllWebsite=@(0)
@@ -229,6 +245,7 @@ function Reset-DoAllTest {
     $script:DoAllLoginState='FAILED'
     $script:DoAllLoginReason='faceit_ac_unverified'
     $script:DoAllOrder=New-Object 'System.Collections.Generic.List[string]'
+    $script:DoAllPins=New-Object 'System.Collections.Generic.List[string]'
     $script:DoAllStates=@{'Apply Profile'='COMPLETED';'Game Graphics'='COMPLETED';'Play + Settings'='COMPLETED'}
     $script:CafeWebCurrentProgressStage=$null
 }
@@ -267,9 +284,9 @@ function New-DoAllMockResult {
     }
     return [pscustomobject]@{state=$script:DoAllStates[$Name];result=[ordered]@{summary=($Name+' mock result');steps=$steps;data=[ordered]@{executionOutcomeKnown=$true}}}
 }
-function Invoke-CafeWebApplyProfile { param([string]$ProfileName);$script:DoAllOrder.Add('Apply Profile');return (New-DoAllMockResult 'Apply Profile') }
-function Invoke-CafeWebApplyGraphics { param([string]$ProfileName);$script:DoAllOrder.Add('Game Graphics');return (New-DoAllMockResult 'Game Graphics') }
-function Invoke-CafeWebPlayExec { param([string]$ProfileName);$script:DoAllOrder.Add('Play + Settings');return (New-DoAllMockResult 'Play + Settings') }
+function Invoke-CafeWebApplyProfile { param([string]$ProfileName,[int]$LocalDashboardRevision);$script:DoAllPins.Add($ProfileName+'|'+$LocalDashboardRevision);$script:DoAllOrder.Add('Apply Profile');return (New-DoAllMockResult 'Apply Profile') }
+function Invoke-CafeWebApplyGraphics { param([string]$ProfileName,[int]$LocalDashboardRevision);$script:DoAllPins.Add($ProfileName+'|'+$LocalDashboardRevision);$script:DoAllOrder.Add('Game Graphics');return (New-DoAllMockResult 'Game Graphics') }
+function Invoke-CafeWebPlayExec { param([string]$ProfileName,[int]$LocalDashboardRevision);$script:DoAllPins.Add($ProfileName+'|'+$LocalDashboardRevision);$script:DoAllOrder.Add('Play + Settings');return (New-DoAllMockResult 'Play + Settings') }
 
 Reset-DoAllTest
 $result=Invoke-CafeWebDoAll -ProfileName FabMode
@@ -372,6 +389,30 @@ try{
         throw 'FACEIT skip must not cover up a partial profile result.'
     }
 
+    # Local dashboard reuses optional skip, same immutable revision and
+    # stop-on-partial rather than advancing after an uncertain local action.
+    Reset-DoAllTest
+    $result=Invoke-CafeWebDoAll -ProfileName FabMode -LocalDashboardRevision 19
+    if($result.state -cne 'COMPLETED' -or ($script:DoAllPins -join ',') -cne 'FabMode|19,FabMode|19,FabMode|19' -or
+       $script:LogfcInvocations -ne 0 -or $result.result.steps[1].status -cne 'SKIPPED'){throw 'Local Do All lost selected profile or exact revision.'}
+    Reset-DoAllTest
+    $script:DoAllStates['Apply Profile']='PARTIAL'
+    $result=Invoke-CafeWebDoAll -ProfileName FabMode -LocalDashboardRevision 19
+    if($result.state -cne 'PARTIAL' -or $script:DoAllOrder.Count -ne 1){throw 'Local Do All continued after partial action.'}
+    Reset-DoAllTest
+    $result=Invoke-CafeWebDoAll -ProfileName FabMode -LocalDashboardRevision 19 -PublicWebRunner
+    if($result.state -cne 'FAILED' -or $script:DoAllOrder.Count){throw 'Public route accepted local Do All pin.'}
+
+    $cache=Get-FaceitCredentialCacheFile -ProfileName FabMode
+    [IO.File]::WriteAllText($cache,'inert saved Home-only credential')
+    Reset-DoAllTest
+    $script:DoAllFaceitAllowed=$false
+    $result=Invoke-CafeWebDoAll -ProfileName FabMode -LocalDashboardRevision 19
+    if($result.state -cne 'COMPLETED' -or $script:LogfcInvocations -ne 0 -or $result.result.steps[1].detail -notmatch 'disabled in this PC mode'){
+        throw 'Internet Cafe mode must not use saved Home FACEIT credentials.'
+    }
+    [IO.File]::Delete($cache)
+
     # The same missing profile does not opt a private/Home caller into a skip.
     Reset-DoAllTest
     $script:DoAllWebsite=@(21)
@@ -425,6 +466,37 @@ try{
     }
 }
 
+# Exercise actual local dashboard Do All entry separately: one no-cache
+# verified revision, pending rejection and no remote authority.
+$localDefs=@($ast.FindAll({param($node) $node -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -ceq 'Invoke-CafeDashboardDoAll'},$true))
+if($localDefs.Count -ne 1){throw 'Local dashboard Do All entry missing.'}
+$localFixture=New-Module -ArgumentList $localDefs[0].Extent.Text -ScriptBlock {
+    param($definition)
+    $script:CafeHomePlayV2=$false
+    $script:pending=$false;$script:source='Backend';$script:revision=19;$script:calls=@();$script:seen=$null
+    function Get-CafeWebPendingReason {param($ProfileName)if($script:pending){'pending'}}
+    function Get-CafeWebActionSnapshot {param($ProfileName,[switch]$NoCache)
+        if(-not $NoCache){throw 'Cached snapshot could be reused.'}
+        $script:calls+=('snapshot|'+$ProfileName)
+        @{Source=$script:source;Revision=$script:revision}
+    }
+    function Invoke-CafeWebDoAll {param($ProfileName,[int]$LocalDashboardRevision)
+        $script:calls+=('doall|'+$ProfileName+'|'+$LocalDashboardRevision)
+        @{state='COMPLETED'}
+    }
+    function Show-CafeProfileActionResult($Result){$script:seen=$Result.state}
+    . ([scriptblock]::Create($definition))
+}
+& $localFixture {
+    Invoke-CafeDashboardDoAll 'Provmode'
+    if(($script:calls -join ',') -cne 'snapshot|Provmode,doall|Provmode|19' -or $script:seen -cne 'COMPLETED'){throw 'Local entry did not pin the selected profile.'}
+    foreach($case in 'pending','mirror','invalid','remote'){
+        $script:calls=@();$script:pending=$case -eq 'pending';$script:source=if($case -eq 'mirror'){'GitHubMirror'}else{'Backend'}
+        $script:revision=if($case -eq 'invalid'){0}else{19};$script:CafeHomePlayV2=$case -eq 'remote'
+        $blocked=$false;try{Invoke-CafeDashboardDoAll 'Provmode'}catch{$blocked=$true}
+        if(-not $blocked -or @($script:calls|Where-Object {$_ -like 'doall|*'}).Count){throw "Local entry accepted $case"}
+    }
+}
 $script:FaceitWaitRead=0
 $script:FaceitLaunchCalls=0
 $script:FaceitSleepSeconds=0
