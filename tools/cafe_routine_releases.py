@@ -250,13 +250,20 @@ def route(api, family, version, source, ready, auto_core_publish=False):
         promo_workflow, promo_ref, inputs = "cafe-home-github-promote.yml", "main", {"version": version}
         title = f"Promote Cafe Home {version}"
     else:
-        package = "Setup" if tag in by_tag else "Runtime"
+        package = "Setup" if tag in by_tag else "Both"
         promo_workflow, promo_ref, inputs = "cafe-core-github-promote.yml", "main", {"version": version, "package": package}
         if core_pilot is not None:
             inputs["routine_pilot_run"] = core_pilot
         title = f"Promote Cafe Core {package} {version}"
+    titles = {title}
+    if family == "Core":
+        # A failed or partially successful combined promotion is never
+        # retried by scheduling a different Runtime/Setup workflow.
+        titles.add(f"Promote Cafe Core Both {version}")
+        if tag not in by_tag:
+            titles.update((f"Promote Cafe Core Runtime {version}", f"Promote Cafe Core Setup {version}"))
     already = [r for r in api.pages(f"actions/workflows/{promo_workflow}/runs", "workflow_runs", branch=promo_ref, event="workflow_dispatch")
-               if r.get("display_title") == title]
+               if r.get("display_title") in titles]
     if already:
         if any(r["status"] != "completed" for r in already):
             return "ProtectedPromotionPending"

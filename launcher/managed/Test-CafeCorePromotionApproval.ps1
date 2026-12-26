@@ -87,4 +87,13 @@ foreach($status in @(401,403,429,500,502)){
 Assert-Rejected {Get-CafeCoreSetupDestinationProbe 1 @('gh: timed out while resolving a reported 404')} 'transport failure as missing tag'
 Assert-Rejected {Get-CafeCoreSetupDestinationProbe 0 @('HTTP/2.0 404 Not Found')} 'mismatched native status'
 Assert-Rejected {Get-CafeCoreSetupDestinationProbe 1 @('HTTP/2.0 403 Forbidden','HTTP/2.0 404 Not Found')} 'ambiguous HTTP response'
+$tag='cafe-github-core-setup-v2026.12.22.4'
+Assert-CafeCoreReleaseInventory $tag 0 @("unrelated-tag`t42")
+Assert-CafeCoreReleaseInventory $tag 0 @("$tag`t123") 123
+Assert-Rejected {Assert-CafeCoreReleaseInventory $tag 0 @("$tag`t123")} 'existing hidden setup draft'
+Assert-Rejected {Assert-CafeCoreReleaseInventory $tag 0 @("$tag`t123","$tag`t124") 123} 'duplicate draft on later page'
+Assert-Rejected {Assert-CafeCoreReleaseInventory $tag 0 @("$tag`t124") 123} 'draft ID changed'
+Assert-Rejected {Assert-CafeCoreReleaseInventory $tag 1 @("other-tag`t42")} 'partial release inventory'
+Assert-Rejected {Assert-CafeCoreReleaseInventory $tag 0 @('malformed row')} 'malformed release inventory'
+Assert-Rejected {Assert-CafeCoreReleaseInventory $tag 0 @("other-tag`t42") 123} 'created draft disappeared'
 'PASS: exact pilot approval, hosted build-only run, original artifact and all three file digests; different sources and rebuilt or cross-family bytes rejected.'

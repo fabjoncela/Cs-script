@@ -230,7 +230,7 @@ class TestRoutineRelease(unittest.TestCase):
         self.assertEqual(f.go(),"RoutineCorePilotVerifiedAwaitingOwnerPolicy")
         self.assertEqual(len(f.posts),count)
         self.assertEqual(f.go(auto_core_publish=True),"ProtectedPromotionDispatched")
-        self.assertEqual(f.posts[-1][1]["inputs"],{"version":VERSION,"package":"Runtime","routine_pilot_run":"456"})
+        self.assertEqual(f.posts[-1][1]["inputs"],{"version":VERSION,"package":"Both","routine_pilot_run":"456"})
         f.publish(f.tag)
         count=len(f.posts)
         self.assertEqual(f.go(),"RoutineCorePilotVerifiedAwaitingOwnerPolicy")
@@ -262,13 +262,23 @@ class TestRoutineRelease(unittest.TestCase):
         f=Fixture()
         self.assertEqual(f.go(f.ready),"ProtectedPromotionDispatched")
         self.assertEqual(f.posts[-1],("actions/workflows/cafe-core-github-promote.yml/dispatches",
-                                     {"ref":"main","inputs":{"version":VERSION,"package":"Runtime"}}))
+                                     {"ref":"main","inputs":{"version":VERSION,"package":"Both"}}))
         f.publish(f.tag)
         self.assertEqual(f.go(f.ready),"ProtectedPromotionDispatched")
         self.assertEqual(f.posts[-1][1]["inputs"]["package"],"Setup")
         f.publish("cafe-github-core-setup-v"+VERSION)
         self.assertEqual(f.go(f.ready),"ExistingImmutableReleaseNotRepublished")
         self.assertEqual(len(f.posts),2)
+
+    def test_combined_partial_does_not_dispatch_setup(self):
+        f=Fixture()
+        f.publish(f.tag)
+        f.promotion_runs=[{"display_title":f"Promote Cafe Core Both {VERSION}","status":"in_progress"}]
+        self.assertEqual(f.go(f.ready),"ProtectedPromotionPending")
+        f.promotion_runs[0].update(status="completed",conclusion="failure")
+        with self.assertRaisesRegex(ValueError,"Prior promotion attempt"):
+            f.go(f.ready)
+        self.assertFalse(f.posts)
 
     def test_separate_home_and_starter_publish(self):
         for family,wf,ref,inputs in (

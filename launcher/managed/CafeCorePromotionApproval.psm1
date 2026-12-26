@@ -85,4 +85,17 @@ function Get-CafeCoreSetupDestinationProbe([int]$ExitCode,[object[]]$Response) {
     if($ExitCode -ne 0 -and $statuses[0] -cmatch '\AHTTP/[0-9]+(?:\.[0-9]+)? 404(?: |$)'){return 'Missing'}
     throw 'Setup tag request failed; refusing to create a tag.'
 }
-Export-ModuleMember -Function Get-CafeCorePromotionApproval,Assert-CafeCorePromotionRun,Assert-CafeCorePromotionFileHashes,Assert-CafeCoreRecentImmutabilityRead,Get-CafeCoreSetupDestinationProbe
+function Assert-CafeCoreReleaseInventory([string]$Tag,[int]$ExitCode,[object[]]$Rows,[long]$ExpectedReleaseId=0) {
+    if($Tag -cnotmatch '\Acafe-github-core(?:-setup)?-v[0-9]{4}\.[0-9]{2}\.[0-9]{2}\.[1-9][0-9]{0,8}\z' -or $ExitCode -ne 0 -or $ExpectedReleaseId -lt 0){throw 'Core release inventory could not be verified.'}
+    $matching=@()
+    foreach($row in $Rows){
+        if([string]$row -cnotmatch '\A([^\s]+)\t([1-9][0-9]{0,18})\z'){throw 'Malformed Core release inventory response.'}
+        $rowTag=$Matches[1];$rowId=[long]$Matches[2]
+        if($rowTag -ceq $Tag){$matching+=@($rowId)}
+    }
+    if(($ExpectedReleaseId -eq 0 -and $matching.Count -ne 0) -or
+       ($ExpectedReleaseId -ne 0 -and ($matching.Count -ne 1 -or $matching[0] -ne $ExpectedReleaseId))){
+        throw 'Core release destination is occupied, changed or ambiguous; inspect before continuing.'
+    }
+}
+Export-ModuleMember -Function Get-CafeCorePromotionApproval,Assert-CafeCorePromotionRun,Assert-CafeCorePromotionFileHashes,Assert-CafeCoreRecentImmutabilityRead,Get-CafeCoreSetupDestinationProbe,Assert-CafeCoreReleaseInventory
