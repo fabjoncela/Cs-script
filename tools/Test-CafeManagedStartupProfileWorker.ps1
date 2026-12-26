@@ -43,6 +43,12 @@ try{
             & powershell.exe -NoProfile -NonInteractive -STA -ExecutionPolicy Bypass -File (Join-Path $PSScriptRoot 'Test-CafeCoreLazyToolsTab.ps1') -ManagedPayloadPath $payload
             if($LASTEXITCODE){throw 'Generated Core Tools fixture failed.'}
         }
+        $lazySettings=Select-String -LiteralPath $payload -SimpleMatch '# CAFE_ATTESTED_CORE_LAZY_SETTINGS_V1' -Quiet
+        if($lazySettings -ne ($family -ceq 'core')){throw 'Core Settings lazy construction leaked into Home or is missing.'}
+        if($lazySettings){
+            & powershell.exe -NoProfile -NonInteractive -STA -ExecutionPolicy Bypass -File (Join-Path $PSScriptRoot 'Test-CafeCoreLazySettingsTab.ps1') -ManagedPayloadPath $payload
+            if($LASTEXITCODE){throw 'Generated Core Settings fixture failed.'}
+        }
     }
     # Native hidden form's actual generated cleanup condition. No window shown.
     $lines=[IO.File]::ReadAllLines((Join-Path $dir 'home\cafe.bat'))

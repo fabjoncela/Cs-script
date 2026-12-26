@@ -59,11 +59,53 @@ function Undo-ExactCoreLazyTools([string]$Text){
     foreach($key in $remove.Keys){if([regex]::Matches($Text,[regex]::Escape($key)).Count -ne 1){throw 'Exact Core lazy Tools bytes or multiplicity differs.'};$Text=$Text.Replace($key,$remove[$key])}
     return $Text
 }
+# Independently reconstruct exact Core Settings transform. This reverses
+# only the known hidden UI region; all other managed/raw comparisons remain.
+function Undo-ExactCoreLazySettings([string]$Text){
+    $raw=[IO.File]::ReadAllText((Join-Path $repo 'cafe.bat'));$nl=[string][char]13+[string][char]10
+    $start='$settingsLayout=New-Object System.Windows.Forms.TableLayoutPanel'
+    $end='$tabs.Add_Selecting({param($s,$e)if($e.TabPage -eq $script:FaceitSettingsTab){$e.Cancel=$true;try{Update-FaceitSettingsPanel;$e.Cancel=$false}catch{Write-Log ''Settings check failed.'' ''WARN''}}})'
+    $at=$raw.IndexOf($start,[StringComparison]::Ordinal);$last=$raw.IndexOf($end,[StringComparison]::Ordinal)
+    if($at -lt 0 -or $last -le $at){throw 'Raw Settings region missing.'}
+    $original=$raw.Substring($at,$last+$end.Length-$at)
+    $region=$raw.Substring($at,$last-$at).TrimEnd([char]13,[char]10)
+    $names=[Collections.Generic.List[string]]::new();$count=0
+    $rows=foreach($r in $region.Split([char]10)){
+        $line=$r.TrimEnd([char]13)
+        if($line -ceq '$script:FaceitSettingsTab.Controls.Add($settingsLayout)'){continue}
+        if($line.EndsWith('{Save-FaceitSettingsFromUi})',[StringComparison]::Ordinal)){$line.Replace('{Save-FaceitSettingsFromUi}','{if(-not $script:CafeCoreSettingsBuilding){Save-FaceitSettingsFromUi}}');continue}
+        if($line -ceq '$script:FaceitCredentialProfileCombo.Add_SelectedIndexChanged({'){$line;'    if($script:CafeCoreSettingsBuilding){return}';continue}
+        if($line -ceq '  if($managedUpdateButton.Visible){$a.UpdateCafe={$managedUpdateButton.PerformClick()}.GetNewClosure()}'){
+            '  $managedUpdateButton=$script:CafeCoreSettingsManagedUpdateButton';$line;continue
+        }
+        if($line -cmatch '^(\$(?:script:)?[A-Za-z][A-Za-z0-9]*)=(New-Object System\.Windows\.Forms\.[A-Za-z]+|\[Windows\.Forms\.Button\]::new\(\)|New-CafeLabel.*)$'){
+            $var=$Matches[1];$count++
+            if($var.StartsWith('$script:',[StringComparison]::Ordinal)){$names.Add("'"+$var.Substring(8)+"'")}
+            if($Matches[2].StartsWith('New-CafeLabel',[StringComparison]::Ordinal)){$line.Replace('=New-CafeLabel','=New-CafeCoreSettingsLabel');continue}
+            $line;'$script:CafeCoreSettingsOwned.Add('+$var+')'
+            if($var -ceq '$managedUpdateButton'){'$script:CafeCoreSettingsManagedUpdateButton=$managedUpdateButton'}
+        }else{$line}
+    }
+    if($count -ne 33 -or $names.Count -ne 18){throw 'Raw Settings allocation inventory differs.'}
+    $marker='# POWERSHELL_GUI'+$nl;$offset=$raw.IndexOf($marker,[StringComparison]::Ordinal)
+    $tokens=$null;$errors=$null;$ast=[Management.Automation.Language.Parser]::ParseInput($raw.Substring($offset+$marker.Length),[ref]$tokens,[ref]$errors)
+    $labels=@($ast.EndBlock.Statements|Where-Object {$_ -is [Management.Automation.Language.FunctionDefinitionAst] -and $_.Name -ceq 'New-CafeLabel'})
+    if($errors.Count -or $labels.Count -ne 1){throw 'Raw Settings label helper differs.'}
+    $labelRows=foreach($r in $labels[0].Extent.Text.Split([char]10)){
+        $line=$r.TrimEnd([char]13)
+        if($line -ceq 'function New-CafeLabel {'){'function New-CafeCoreSettingsLabel {';continue}
+        $line;if($line.Trim() -ceq '$label=New-Object System.Windows.Forms.Label'){'    $script:CafeCoreSettingsOwned.Add($label)'}
+    }
+    $template=([IO.File]::ReadAllText((Join-Path $repo 'launcher/managed/CafeCoreLazySettingsTemplate.txt')).TrimEnd([char]13,[char]10) -replace '\r?\n',$nl)
+    $expect=$template.Replace('@@LABEL@@',($labelRows -join $nl)).Replace('@@CONTROLS@@',($rows -join $nl)).Replace('@@NAMES@@',($names -join ','))
+    if([regex]::Matches($Text,[regex]::Escape($expect)).Count -ne 1){throw 'Exact Core Settings source or multiplicity differs.'}
+    return $Text.Replace($expect,$original)
+}
 # Strip only the independently reconstructed exact startup worker insertion.
 # Keep all existing version, Home Settings and raw-byte isolation assertions.
 function Undo-ExactStartupWorker([string]$Text){
-    if($Text.Contains('Mark-CafeCoreStartupTiming ''PayloadEntry''')){$Text=Undo-ExactCoreLazyTools $Text}
-    elseif($Text.Contains('# CAFE_ATTESTED_CORE_LAZY_TOOLS_V1')){throw 'Core-only Tools probe leaked into Home.'}
+    if($Text.Contains('Mark-CafeCoreStartupTiming ''PayloadEntry''')){$Text=Undo-ExactCoreLazySettings $Text;$Text=Undo-ExactCoreLazyTools $Text}
+    elseif($Text.Contains('# CAFE_ATTESTED_CORE_LAZY_TOOLS_V1') -or $Text.Contains('# CAFE_ATTESTED_CORE_LAZY_SETTINGS_V1')){throw 'Core-only Tools probe leaked into Home.'}
     $lf=[string][char]13+[string][char]10
     $tokens=$null;$errs=$null
     $ast=[Management.Automation.Language.Parser]::ParseFile((Join-Path $repo 'launcher\managed\CafeManagedStartupProfileWorker.ps1'),[ref]$tokens,[ref]$errs)
