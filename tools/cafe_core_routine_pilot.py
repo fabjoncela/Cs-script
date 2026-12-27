@@ -25,7 +25,35 @@ def verify_build_tag(api, tag, source, exact_annotation=None):
         raise ValueError("Manual build annotation differs from exact review")
 
 
-def prepare(api, version, source, build_id, exact_annotation=None):
+def immutable_prior_tag_identity(api,release,*,allow_annotation=False):
+    """Exact already-immutable prior tag; never an exception for a candidate."""
+    tag=release.get("tag_name")
+    match=re.fullmatch(r"cafe-github-core(?:-setup)?-v(.+)",tag or "")
+    if type(allow_annotation) is not bool or not match or not VERSION.fullmatch(match[1]):
+        raise ValueError("Invalid immutable Core prior tag")
+    # Existing release/closed asset validation is mandatory before peeling.
+    safe_release(release,tag)
+    expected="refs/tags/"+tag
+    ref=api.get("git/ref/tags/"+tag)
+    obj=ref.get("object",{})
+    kind=obj.get("type");object_sha=obj.get("sha")
+    if ref.get("ref")!=expected or not isinstance(object_sha,str) or not SHA.fullmatch(object_sha):
+        raise ValueError("Immutable Core prior tag reference differs")
+    if kind=="commit":
+        source=object_sha
+    elif kind=="tag" and allow_annotation:
+        annotation=api.get("git/tags/"+object_sha)
+        peeled=annotation.get("object",{})
+        source=peeled.get("sha")
+        if (annotation.get("sha")!=object_sha or annotation.get("tag")!=tag
+                or peeled.get("type")!="commit" or not isinstance(source,str) or not SHA.fullmatch(source)):
+            raise ValueError("Immutable Core prior annotation is not an exact one-hop commit")
+    else:
+        raise ValueError("Immutable Core prior tag has an unexpected object type")
+    return {"ref":expected,"type":kind,"objectSha":object_sha,"source":source}
+
+
+def prepare(api, version, source, build_id, exact_annotation=None, *, allow_prior_annotation=False):
     if not VERSION.fullmatch(version) or not SHA.fullmatch(source) or not re.fullmatch(r"[1-9][0-9]{0,18}", build_id):
         raise ValueError("Unexpected exact Core build coordinates")
     tag = "cafe-github-core-v" + version
@@ -61,14 +89,28 @@ def prepare(api, version, source, build_id, exact_annotation=None):
                     if v in table:
                         raise ValueError("Ambiguous prior release")
                     table[v]=release
-    if not (runtime.keys() & setup.keys()):
-        raise ValueError("No existing paired immutable Core setup/runtime for routine trial")
-    prior=max(runtime.keys() & setup.keys(),key=version_key)
+    if type(allow_prior_annotation) is not bool:
+        raise ValueError("Invalid immutable prior mode")
+    if allow_prior_annotation:
+        # Future routine mode must not silently skip a newer unpaired
+        # runtime/setup, even if an older complete immutable pair exists.
+        versions=set(runtime)|set(setup)
+        if not versions:
+            raise ValueError("No existing paired immutable Core setup/runtime for routine trial")
+        prior=max(versions,key=version_key)
+        if prior not in runtime or prior not in setup:
+            raise ValueError("Latest Core release pair is partial")
+    else:
+        # Preserve exact existing manual/independent historical selection.
+        if not (runtime.keys() & setup.keys()):
+            raise ValueError("No existing paired immutable Core setup/runtime for routine trial")
+        prior=max(runtime.keys() & setup.keys(),key=version_key)
     old_run=runtime[prior];old_setup=setup[prior]
     safe_release(old_run,old_run["tag_name"]);safe_release(old_setup,old_setup["tag_name"])
-    refs=[api.get("git/ref/tags/"+release["tag_name"]) for release in (old_run,old_setup)]
-    prior_source=refs[0]["object"]["sha"]
-    if not SHA.fullmatch(prior_source) or any(r["object"]["type"]!="commit" or r["object"]["sha"]!=prior_source for r in refs):
+    identities=[immutable_prior_tag_identity(api,release,allow_annotation=allow_prior_annotation)
+                for release in (old_run,old_setup)]
+    prior_source=identities[0]["source"]
+    if any(row["source"]!=prior_source for row in identities):
         raise ValueError("Prior runtime/setup do not point to same reviewed source")
     return {
         "version":version,"source":source,"build_run":build_id,"prior_version":prior,"prior_source":prior_source,
@@ -136,7 +178,9 @@ def main():
         with open(PLAN,encoding="utf-8") as handle:
             if parse_plan(handle.read()) != ("Core",os.environ["CORE_VERSION"]) or plan_source != os.environ["CORE_SOURCE"]:
                 raise ValueError("Routine pilot does not match reviewed Core version plan")
-        info=prepare(api,os.environ["CORE_VERSION"],os.environ["CORE_SOURCE"],os.environ["CORE_BUILD_RUN"])
+        # New routine candidates still require a lightweight source tag;
+        # only a previously published immutable pair may have a one-hop tag.
+        info=prepare(api,os.environ["CORE_VERSION"],os.environ["CORE_SOURCE"],os.environ["CORE_BUILD_RUN"],allow_prior_annotation=True)
         info.update(manual_review="false",expected_receipt="",expected_prior="")
     else:
         raise ValueError("Unknown Core pilot mode")

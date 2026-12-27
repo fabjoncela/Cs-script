@@ -17,7 +17,14 @@ PR using the actual owner merge commit (two parents, not a squash/rebase).
 Both files must be introduced/changed in that exact first-parent source
 commit, matching their exact reviewed PR-head bytes. The new owner-intent file
 contains no secrets: the full version/base and exact prior immutable release
-IDs, digests and sizes. Real owner identity is obtained from GitHub merge
+IDs, digests and sizes, plus exact prior tag reference object type, object SHA
+and peeled commit. Regenerate the prebuild intent if it was prepared before
+these fields were added. An already-published immutable prior may use a
+single exact tag annotation (including a previous manually reviewed Core
+release), but its Runtime and Setup must peel directly to the same commit.
+Nested/foreign annotations and any draft or partial prior remain refused.
+New routine candidate tags remain lightweight; artifact proof validation
+is unchanged. Real owner identity is obtained from GitHub merge
 metadata at the time of admission, not text in the file. A moved, missing,
 foreign or partially published prior fails closed.
 
