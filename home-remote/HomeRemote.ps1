@@ -530,6 +530,7 @@ function Write-HomeRemoteLog([string]$Action,[string]$Result,[long]$ElapsedMs=0)
         'end-cs2' {'End CS2 task'}
         'shutdown-pc' {'Shut down gaming PC'}
         'tray-settings' {'Tray Settings'}
+        'tray-open-cafe' {'Tray Open Cafe'}
         default {return}
     }
     $outcome=switch -CaseSensitive ($Result) {
@@ -3063,6 +3064,45 @@ throw 'Center unavailable.'
 }
 # END SHARED CONTROL CENTER HOST
 
+function Get-HomeTrayOpenCafeAvailability($Managed,$State,[bool]$SettingsEnabled) {
+    # This is a local entry into the existing verified Open Cafe route, not
+    # a new remote job. Respect its current owner permission and held proofs.
+    try{
+        if(-not $Managed -or -not $Managed['GitHubStartupOnly']){return 'route_unavailable'}
+        # The worker transfers a claimed Control Center request while
+        # releasing its activity lease under this same synchronized state.
+        # Capture the entire idle snapshot atomically, then release before
+        # proof/desktop queries or launch. The caller rechecks after fencing.
+        [Threading.Monitor]::Enter($State.SyncRoot)
+        try{
+            if(-not $SettingsEnabled -or $State.Quitting -or $State.ManagedInFlight -or $State.AdvancedBusy -or
+               $State.CenterRequest -or $State.CenterChecking -or $State.CenterReceipt -or $State.CenterRestart){return 'busy'}
+            if($State.Paused){return 'paused'}
+        }finally{[Threading.Monitor]::Exit($State.SyncRoot)}
+        if(-not (Test-HomeManagedDispatch $Managed) -or -not (Test-HomeUnlockedDesktop)){return 'not_ready'}
+        if(Test-HomeAgentCS2Session){return 'blocked_cs2'}
+        $config=Read-HomeConfig
+        if('open-cafe' -cnotin $config.Allowed){return 'permission_missing'}
+        return 'available'
+    }catch{return 'not_ready'}
+}
+
+function Invoke-HomeTrayOpenCafe($Managed,$State,[bool]$SettingsEnabled) {
+    $activity=$null
+    try{
+        $availability=Get-HomeTrayOpenCafeAvailability $Managed $State $SettingsEnabled
+        if($availability -cne 'available'){return $availability}
+        $activity=Enter-HomeManagedActivity $Managed
+        if(-not $activity){return 'busy'}
+        $availability=Get-HomeTrayOpenCafeAvailability $Managed $State $SettingsEnabled
+        if($availability -cne 'available'){return $availability}
+        # Same existing route and permission recheck, no synthetic job ID,
+        # raw BAT, portable fallback, permission write or automatic retry.
+        return (Start-HomeGitHubOpenCafe $Managed $activity)
+    }catch{return 'not_ready'}
+    finally{if($activity){$activity.Dispose()}}
+}
+
 function Show-HomeAgentTray($Managed) {
     if(-not [Environment]::UserInteractive -or [Diagnostics.Process]::GetCurrentProcess().SessionId -eq 0){return}
     if(-not (Test-HomeMode) -or -not (Test-Path -LiteralPath $configPath -PathType Leaf)){return}
@@ -3190,9 +3230,11 @@ Invoke-HomeAgentWork $shared $signal $managedWorker
         }
         $trayStatusItem=$menu.Items.Add('Agent starting')
         $trayStatusItem.Enabled=$false
+        $openCafeItem=$menu.Items.Add('Open Cafe')
+        $openCafeItem.Enabled=$false
         $pause=$menu.Items.Add('Pause')
         $settingsItem=$menu.Items.Add('Settings...')
-        $controlCenterItem=$menu.Items.Add('Control Center')
+        $controlCenterItem=$menu.Items.Add('Open Control Center')
         $openDashboard=$menu.Items.Add('Open dashboard')
         $openLogs=$menu.Items.Add('Open logs')
         $sendErrorReport=$menu.Items.Add('Send error report...')
@@ -3249,6 +3291,35 @@ Invoke-HomeAgentWork $shared $signal $managedWorker
                 $settingsItem.Enabled=$true
                 $quit.Enabled=$true
                 if($armStarterItem){$armStarterItem.Enabled=($starterUI.Ready -and -not $state.Paused)}
+            }
+        })
+        $menu.Add_Opening({
+            $availability=Get-HomeTrayOpenCafeAvailability $Managed $state $settingsItem.Enabled
+            $openCafeItem.Enabled=($availability -ceq 'available')
+            $openCafeItem.Text=switch -CaseSensitive ($availability){
+                'available' {'Open Cafe'}
+                'permission_missing' {'Open Cafe (enable Open Cafe in Settings)'}
+                'busy' {'Open Cafe (busy)'}
+                'paused' {'Open Cafe (resume Agent first)'}
+                'blocked_cs2' {'Open Cafe (CS2 running)'}
+                default {'Open Cafe (verified route unavailable)'}
+            }
+        })
+        $openCafeItem.Add_Click({
+            $openCafeItem.Enabled=$false
+            $clock=[Diagnostics.Stopwatch]::StartNew()
+            $result=Invoke-HomeTrayOpenCafe $Managed $state $settingsItem.Enabled
+            $logResult=if($result -cin @('launch_requested','blocked_cs2','failed')){$result}else{'not_ready'}
+            Write-HomeRemoteLog 'tray-open-cafe' $logResult $clock.ElapsedMilliseconds
+            if($result -cne 'launch_requested'){
+                $message=switch -CaseSensitive ($result){
+                    'blocked_cs2' {'Close CS2 before opening Cafe from the tray.'}
+                    'permission_missing' {'The verified Open Cafe route requires Open Cafe to be allowed in Home Remote Settings.'}
+                    'busy' {'Wait for the current Cafe or Home Agent action to finish.'}
+                    'paused' {'Resume the Home Agent before opening Cafe from this tray route.'}
+                    default {'Cafe launch was not confirmed. Check the PC before trying again. No other launcher was opened.'}
+                }
+                [void][Windows.Forms.MessageBox]::Show($message,'Cafe Home Remote')
             }
         })
         $controlCenterItem.Add_Click({
