@@ -17,9 +17,16 @@ on ephemeral Windows, not an admitted production helper:
    commit once. Verify peer visibility before commit, rollback, commit, and
    actual competing nontransacted value/name-replacement/subkey cases. The
    fixture retains exact Win32/NT/commit results, intermediate deletion/creation
-   and bounded elapsed time, verifies actual terminal registry state even when
-   both actors refuse, and treats unknown errors, partial replacement or
-   inconclusive deadline as failure rather than success. If
+   and bounded elapsed time. A private fixture-only split injects writes and
+   name replacement after the final exact compare, and writes after native
+   staging but before commit, without a second compare to conceal a broken
+   native fence. It verifies actual terminal registry state even when
+   both actors refuse, and treats unknown competing external result, partial replacement or
+   inconclusive deadline as failure rather than success. Native stage/commit
+   codes are reported; a dual refusal with an exactly preserved original
+   state establishes only terminal safety, not operational progress or
+   support for a positive removal. An unclassified internal refusal remains
+   an operational blocker even if the exact poststate is preserved. If
    the platform does not provide the required semantics, block the production
    route: no name-based, recursive or nontransactional delete fallback.
    Microsoft documents that a regular registry key cannot be locked during a

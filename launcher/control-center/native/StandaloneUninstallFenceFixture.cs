@@ -87,6 +87,13 @@ internal static class StandaloneUninstallFenceFixture {
         }
         internal bool Stage(){
             if(staged||!Exact(key))return false;
+            return StageHeldAfterCheckForFixture();
+        }
+        // Test-only split exposes the otherwise immediate compare/delete
+        // boundary inside this private fixture class, never a real helper.
+        internal bool CheckExactForFixture(){return !staged&&Exact(key);}
+        internal bool StageHeldAfterCheckForFixture(){
+            if(staged)return false;
             try{
                 // Delete only the actual read/fenced handle, not whichever
                 // other leaf might now happen to have the same name.
@@ -136,6 +143,69 @@ internal static class StandaloneUninstallFenceFixture {
     static void ReportRace(string label,int external,int stage,int commit,long ms){
         Console.WriteLine(label+": externalWin32="+external+" stageNt=0x"+unchecked((uint)stage).ToString("x8")+" commitWin32="+commit+" elapsedMs="+ms);
     }
+    // A positive native test of the final check/deletion and staged-delete
+    // commit gaps, where no second Exact() can hide a broken native identity
+    // fence. This routine is reachable only from the random inert fixture.
+    static void FinalWriterBoundary(RegistryKey parent,bool afterStage){
+        Reset(parent);
+        int code,stage,commit;long elapsed;bool deleted;
+        using(var writer=parent.OpenSubKey(Leaf,true))
+        using(var tx=new Tx(parent)){
+            Need(writer!=null&&tx.Fence()&&tx.CheckExactForFixture(),"Final boundary setup failed.");
+            if(afterStage)Need(tx.StageHeldAfterCheckForFixture(),"Could not stage exact held deletion before competing write.");
+            var clock=Stopwatch.StartNew();
+            code=SetForeignValue(writer.Handle,"foreign-final-boundary");
+            // Deliberately DO NOT re-read after the external attempt.
+            deleted=(afterStage||tx.StageHeldAfterCheckForFixture())&&tx.Commit();
+            stage=tx.StageStatus;commit=tx.CommitError;elapsed=clock.ElapsedMilliseconds;
+        }
+        ReportRace(afterStage?"Post-stage before-commit writer":"Post-compare before-delete writer",code,stage,commit,elapsed);
+        Need(elapsed<6000,"Final boundary deadline inconclusive.");
+        if(code==0){
+            Need(!deleted,"Foreign final-boundary value deleted.");
+            using(var key=parent.OpenSubKey(Leaf,false))Need(ExactValues(key,"foreign-final-boundary",0),"Exact foreign final-boundary state not preserved.");
+        }else{
+            Need(ExpectedConflict(code),"Unknown final-boundary competing writer result.");
+            if(deleted)Need(!Exists(parent),"Own final-boundary commit did not remove exact original.");
+            else Need(IsExact(parent),"Final-boundary refusal changed original metadata.");
+        }
+        Console.WriteLine("PASS: final native boundary exact state ("+(afterStage?"post-stage":"post-compare")+").");
+    }
+
+    static void FinalReplacementBoundary(RegistryKey parent){
+        Reset(parent);
+        int external,create=Int32.MinValue,write=Int32.MinValue,disposition=0,stage,commit;
+        long elapsed;bool deleted;
+        using(var tx=new Tx(parent)){
+            Need(tx.Fence()&&tx.CheckExactForFixture(),"Final replacement boundary setup failed.");
+            var clock=Stopwatch.StartNew();
+            external=RegDeleteKeyEx(parent.Handle,Leaf,0x0100,0);
+            if(external==0){
+                SafeRegistryHandle replacement;
+                create=RegCreateKeyEx(parent.Handle,Leaf,0,null,0,0x2011F,IntPtr.Zero,out replacement,out disposition);
+                if(create==0&&replacement!=null&&!replacement.IsInvalid){
+                    using(replacement){if(disposition==1)write=SetForeignValue(replacement,"foreign-final-name");}
+                }else if(replacement!=null)replacement.Dispose();
+            }
+            // No second read: exact previously checked key handle is the
+            // only target, so a new leaf at the old name cannot be removed.
+            deleted=tx.StageHeldAfterCheckForFixture()&&tx.Commit();
+            stage=tx.StageStatus;commit=tx.CommitError;elapsed=clock.ElapsedMilliseconds;
+        }
+        ReportRace("Post-compare before-delete replacement",external,stage,commit,elapsed);
+        Console.WriteLine("Final name replacement: createWin32="+create+" disposition="+disposition+" writeWin32="+write);
+        Need(elapsed<6000,"Final name replacement deadline inconclusive.");
+        if(external==0){
+            Need(!deleted&&create==0&&disposition==1&&write==0,"Final name replacement partial or original transaction committed.");
+            using(var key=parent.OpenSubKey(Leaf,false))Need(key!=null&&key.SubKeyCount==0&&key.ValueCount==1&&key.GetValueNames()[0]==Receipt&&key.GetValueKind(Receipt)==RegistryValueKind.String&&Object.Equals(key.GetValue(Receipt),"foreign-final-name"),"Exact foreign final name not preserved.");
+        }else{
+            Need(ExpectedConflict(external)&&create==Int32.MinValue&&write==Int32.MinValue,"Unknown final name conflict.");
+            if(deleted)Need(!Exists(parent),"Final name original commit unconfirmed.");
+            else Need(IsExact(parent),"Final name refusal changed original.");
+        }
+        Console.WriteLine("PASS: final name-boundary exact held identity.");
+    }
+
     static void RegistryFixture(string name){
         using(var hkcu=RegistryKey.OpenBaseKey(RegistryHive.CurrentUser,RegistryView.Registry64))
         using(var software=hkcu.OpenSubKey("Software",true)){
@@ -248,6 +318,10 @@ internal static class StandaloneUninstallFenceFixture {
                         else Need(IsExact(parent),"Competing subkey refusal changed registry.");
                     }
                     Console.WriteLine("PASS: foreign subkey race exact outcome characterized.");
+
+                    FinalWriterBoundary(parent,false);
+                    FinalReplacementBoundary(parent);
+                    FinalWriterBoundary(parent,true);
 
                     Reset(parent);
                     using(var key=parent.OpenSubKey(Leaf,true))
