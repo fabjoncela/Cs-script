@@ -196,7 +196,7 @@ function Undo-ExactStartupWorker([string]$Text){
             '# END CAFE_ATTESTED_MANAGED_LAZY_EDITOR_V1'
         )
         $rewrites[($expected -join $lf)]=$original
-        $caller='function Show-ProfileEditor {'+$lf+'    param([Parameter(Mandatory=$true)][string]$ProfileName,[switch]$CaptureOnOpen)'+$lf+'    if(-not $script:GamingProfiles.Contains($ProfileName)){throw "Unknown profile: $ProfileName"}'
+        $caller='function Show-ProfileEditor {'+$lf+'    param([Parameter(Mandatory=$true)][string]$ProfileName,[switch]$CaptureOnOpen,[scriptblock]$DashboardObserver)'+$lf+'    if(-not $script:GamingProfiles.Contains($ProfileName)){throw "Unknown profile: $ProfileName"}'
         $rewrites[$caller+$lf+'    Initialize-CafeDeferredEditorHelper']=$caller
     }
     foreach($key in $rewrites.Keys){

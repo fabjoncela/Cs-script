@@ -250,7 +250,7 @@ if($buttonWiring.Count -ne 1 -or $actionStart -lt 0 -or $buttonStart -le $action
 $actionSource=$batText.Substring($actionStart,$buttonStart-$actionStart)
 $buttonSource=$batText.Substring($buttonStart,$buttonEnd-$buttonStart)
 if($actionSource -notmatch '\$selectedProfile=\[string\]\$script:ProfileSelector.SelectedItem' -or
-   $actionSource -notmatch '''Graphics'' \{\[void\]\(Refresh-SelectedProfileCard -Name \$selectedProfile\);Invoke-GraphicsOnly -ModeName \$selectedProfile\}' -or
+   $actionSource -notmatch '''Graphics'' \{\[void\]\(Refresh-SelectedProfileCard -Name \$selectedProfile\);Invoke-GraphicsOnly -ModeName \$selectedProfile -DashboardObserver \$cardObserver\}' -or
    $buttonSource -notmatch '\$button.Tag=\$Action' -or
    $buttonSource -notmatch '\$button.Add_Click\(\{param\(\$sender,\$eventArgs\)Invoke-CafeProfileDashboardAction \$sender\}\)'){
     throw 'Graphics button does not dispatch the independently selected profile.'
