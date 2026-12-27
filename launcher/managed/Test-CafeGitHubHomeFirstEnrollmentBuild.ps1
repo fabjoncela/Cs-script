@@ -38,6 +38,12 @@ try{
     Reject {& $m {param($items,$future) Assert-CafeHomeEnrollmentSourceClosure $items -FutureAuto49Review:$future} $changed ([bool]$FutureAuto49Review)} 'escaped source dependency'
     $changed[$name]=[Text.Encoding]::UTF8.GetBytes('function {')
     Reject {& $m {param($items,$future) Assert-CafeHomeEnrollmentSourceClosure $items -FutureAuto49Review:$future} $changed ([bool]$FutureAuto49Review)} 'invalid source syntax'
+    if($FutureAuto49Review){
+        $changed=$parsed.Clone()
+        $name='home-remote/managed/native/CafeHomeControllerMaintenanceNativeAdapter.psm1'
+        $changed[$name]=[Text.Encoding]::UTF8.GetBytes('Import-Module (Join-Path $PSScriptRoot ''UnexpectedNativeModule.psm1'')')
+        Reject {& $m {param($items) Assert-CafeHomeEnrollmentSourceClosure $items -FutureAuto49Review} $changed} 'unlisted flat native adapter dependency'
+    }
     Add-Type -AssemblyName System.IO.Compression
     $mutated=Join-Path $dir 'invalid.zip'
     [IO.File]::WriteAllBytes($mutated,$bytes)
