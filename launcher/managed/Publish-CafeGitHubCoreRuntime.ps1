@@ -18,6 +18,7 @@ if($RoutinePilotRunId){
 $approved=Get-CafeCorePromotionApproval $Version $receipt $Package
 $setup=$Package -ceq 'Setup'
 $paired=$env:REQUESTED_CORE_PACKAGE -ceq 'Both'
+if($paired){Import-Module (Join-Path $PSScriptRoot 'CafeCoreExactAssetUpload.psm1') -Force -DisableNameChecking}
 $sourceRef="refs/tags/$($approved.tag)"
 $tag=if($setup){"cafe-github-core-setup-v$Version"}else{$approved.tag}
 if(-not $env:GH_TOKEN){throw 'A Core release credential is required.'}
@@ -121,7 +122,6 @@ function Assert-CafePairLatest {
 function Send-CafeExactDraftAsset([long]$Id,[string]$Name){
     if($Id -lt 1 -or $Name -cnotin $names){throw 'Invalid exact Core upload destination.'}
     # The original verified read handle stays held through the complete pair publication.
-    Import-Module (Join-Path $PSScriptRoot 'CafeCoreExactAssetUpload.psm1') -Force -DisableNameChecking
     Invoke-CafeCoreExactAssetUpload $Id $Name $files[$Name] $env:GH_TOKEN
 }
 function Assert-CafePublishPolicy {
