@@ -852,10 +852,12 @@ Windows runner retains Steam/account/path, graphics module,
 CS2-closed, and safe-write checks. No credentials, sync token, Steam ID, local
 path or arbitrary CFG command enters the browser.
 
-Production approval still requires a private HTTPS/Tailscale owner-auth bridge,
-bounded failed-auth handling and redacted audit retention. A separately hosted
-editor cannot Apply through the public action cookie; co-hosting at one exact
-origin or a separately reviewed private bridge is required.
+Production approval now requires deployment of the reviewed private
+HTTPS/Tailscale owner-auth bridge contract: exact identity, signed
+method/path/origin assertions, key rotation/revocation, bounded failed-auth
+handling and redacted audit retention. A separately hosted editor cannot Apply
+through the public action cookie; co-hosting at one exact origin or a separately
+reviewed private action bridge is required.
 
 The route is not enabled, published, or accepted on a live service by this
 checkout. The separate component-decoupling assignment and Home Agent,
