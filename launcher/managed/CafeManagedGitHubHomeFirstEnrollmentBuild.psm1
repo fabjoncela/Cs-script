@@ -95,6 +95,24 @@ function Assert-CafeHomeEnrollmentSourceClosure([hashtable]$Contents,[switch]$Fu
                 # host from the separately attested start-broker-review leaf.
                 $resolved='home-remote/start-broker-review/CafeHomeStarterNative.psm1'
             }
+            if($FutureAuto49Review -and $name -ceq 'home-remote/managed/native/CafeHomeControllerMaintenanceNativeAdapter.psm1'){
+                # The native host extracts this exact closed set into one flat
+                # resource directory. Map each fixed flat import back to its
+                # source leaf; an unlisted import still fails the inventory.
+                $flat=@{
+                    'Install-CafeGitHubHomeControllerUpgrade.ps1'='launcher/managed/Install-CafeGitHubHomeControllerUpgrade.ps1'
+                    'CafeManagedCore.psm1'='home-remote/managed/CafeManagedCore.psm1'
+                    'CafeManagedHomeControllerHelperProvision.psm1'='launcher/managed/CafeManagedHomeControllerHelperProvision.psm1'
+                    'CafeManagedHomeControllerAutoState.psm1'='launcher/managed/CafeManagedHomeControllerAutoState.psm1'
+                    'CafeHomeControllerMaintenanceWitness.psm1'='home-remote/managed/native/CafeHomeControllerMaintenanceWitness.psm1'
+                    'CafeManagedGitHubHomeSignIn.psm1'='home-remote/managed/CafeManagedGitHubHomeSignIn.psm1'
+                    'CafeManagedHomeControllerHeldReview.psm1'='launcher/managed/CafeManagedHomeControllerHeldReview.psm1'
+                    'CafeManagedHomeSessionObservation.psm1'='home-remote/managed/CafeManagedHomeSessionObservation.psm1'
+                    'CafeManagedWindowsLifecycle.psm1'='home-remote/managed/CafeManagedWindowsLifecycle.psm1'
+                }
+                if($leaf.Value -cnotin @($flat.Keys)){throw 'Unreviewed flat native adapter dependency.'}
+                $resolved=$flat[$leaf.Value]
+            }
             if($resolved -cnotin $inventory){throw ('Unreviewed source-relative Home module dependency: '+$resolved)}
         }
     }
