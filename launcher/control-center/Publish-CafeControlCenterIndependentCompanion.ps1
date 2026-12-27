@@ -76,6 +76,12 @@ function Expand-CenterExactArchive([string]$Archive,[string]$Directory,[hashtabl
         foreach($e in $zip.Entries){[IO.Compression.ZipFileExtensions]::ExtractToFile($e,(Join-Path $Directory $e.FullName),$false)}
     }finally{$zip.Dispose()}
 }
+function Assert-CenterInventory([long]$ExpectedId=0){
+    # Authenticated pagination includes private drafts hidden by the by-tag read.
+    # Partial/error/ambiguous rows fail closed; never adopt or repair a draft.
+    $rows=@(& $gh api --hostname github.com --paginate "repos/$repo/releases" --jq '.[] | [.tag_name, (.id|tostring)] | @tsv')
+    Assert-CafeCenterDestinationInventory $tag $LASTEXITCODE $rows $ExpectedId
+}
 function Assert-CenterReleaseAbsent{
     # Explicit 404 only. Never upload into an existing draft/release and
     # never repair/retry uncertain writes. POST duplicate is also rejected.
@@ -83,6 +89,7 @@ function Assert-CenterReleaseAbsent{
     try{$ErrorActionPreference='Continue';$result=@(& $gh api --hostname github.com "repos/$repo/releases/tags/$tag" 2>&1);$exitCode=$LASTEXITCODE}
     finally{$ErrorActionPreference=$savedPreference}
     if($exitCode -eq 0 -or -not (($result|Out-String) -match 'HTTP 404')){throw 'Existing or uncertain independent release; no overwrite.'}
+    Assert-CenterInventory
 }
 Assert-CenterPolicy
 $run=Read-CenterApi "actions/runs/$($a.runId)";$artifact=Read-CenterApi "actions/artifacts/$($a.artifactId)"
@@ -113,7 +120,7 @@ try{
         $f=[IO.FileStream]::new($path,'Open','Read','Read');$held.Add($f)
         $h=[Security.Cryptography.SHA256]::Create()
         try{$digest=[BitConverter]::ToString($h.ComputeHash($f)).Replace('-','').ToLowerInvariant()}finally{$h.Dispose()}
-        $files[$name]=@{Path=$path;Size=$f.Length;Hash=$digest}
+        $files[$name]=@{Path=$path;Stream=$f;Size=$f.Length;Hash=$digest}
     }
     Assert-CafeCenterPromotionFiles $a $files
     $args=@('attestation','verify',$files[$names[0]].Path,'--bundle',$files[$names[1]].Path,'--repo',$repo,
@@ -123,22 +130,46 @@ try{
     if($LASTEXITCODE -ne 0){throw 'Independent companion attestation rejected.'}
     Assert-CenterPolicy
     Assert-CenterReleaseAbsent
-    $latest=(Read-CenterApi 'releases/latest').tag_name
-    if($latest -cnotmatch '\Acafelauncher-web-runner-v[0-9.]+\z'){throw 'Unexpected public Latest release; refuse independent promotion.'}
+    $latest=Get-CafeCenterLatestIdentity (Read-CenterApi 'releases/latest')
+    function Assert-CenterLatest {if((Get-CafeCenterLatestIdentity (Read-CenterApi 'releases/latest')) -cne $latest){throw 'Public Latest changed; inspect before further promotion.'}}
+    Import-Module (Join-Path $PSScriptRoot 'CafeCenterExactAssetUpload.psm1') -Force
+    $observedIds=@{}
+    function Assert-CenterDestination([long]$Id,[bool]$IsDraft,[string[]]$ExpectedNames,[switch]$ByTag){
+        Assert-CenterInventory $Id
+        $endpoint=if($ByTag){'releases/tags/'+$tag}else{'releases/'+$Id}
+        $release=Read-CenterApi $endpoint
+        Assert-CafeCenterPromotionRelease $a $release $files $IsDraft $Id $ExpectedNames
+        foreach($asset in $release.assets){
+            if($observedIds.ContainsKey($asset.name) -and $observedIds[$asset.name] -ne $asset.id){throw 'Exact Center asset ID changed; inspect before further promotion.'}
+            $observedIds[$asset.name]=$asset.id
+        }
+    }
+    Assert-CenterLatest
+    Assert-CenterReleaseAbsent
     # All publication work below is separately protected and initially
     # disarmed in the workflow. No implicit tag creation or clobber.
     $created=& $gh api --hostname github.com --method POST "repos/$repo/releases" -f "tag_name=$tag" -f "target_commitish=$source" -f "name=Cafe Control Center $ExactArtifactVersion" -f 'body=GitHub-verified independent Cafe Control Center companion. Local activation requires separate verified enrollment.' -F 'draft=true' -F 'prerelease=true' -f 'make_latest=false'
     if($LASTEXITCODE -ne 0){throw 'No new independent release draft created.'}
     $draft=$created|ConvertFrom-Json -ErrorAction Stop
     if(($draft.id -isnot [int] -and $draft.id -isnot [long]) -or $draft.id -lt 1 -or $draft.tag_name -cne $tag -or $draft.draft -isnot [bool] -or -not $draft.draft -or @($draft.assets).Count){throw 'Unexpected independent draft.'}
-    $paths=@(foreach($name in $names){$files[$name].Path})
-    & $gh release upload $tag @paths --repo "github.com/$repo"
-    if($LASTEXITCODE -ne 0){throw 'Independent upload failed; inspect exact draft, never overwrite.'}
-    Assert-CafeCenterPromotionRelease $a (Read-CenterApi "releases/$($draft.id)") $files $true
+    $uploaded=@()
+    Assert-CenterDestination $draft.id $true $uploaded
+    foreach($name in $names){
+        Assert-CenterLatest
+        Assert-CenterPolicy
+        Assert-CenterDestination $draft.id $true $uploaded
+        Invoke-CafeCenterExactAssetUpload $draft.id $name $files[$name] $env:GH_TOKEN
+        $uploaded+=@($name)
+        Assert-CenterDestination $draft.id $true $uploaded
+    }
     Assert-CenterPolicy
+    Assert-CenterLatest
+    Assert-CenterDestination $draft.id $true $names
     $null=& $gh api --hostname github.com --method PATCH "repos/$repo/releases/$($draft.id)" -F 'draft=false' -F 'prerelease=true' -f 'make_latest=false'
     if($LASTEXITCODE -ne 0){throw 'Independent publication uncertain; inspect before any further action.'}
-    Assert-CafeCenterPromotionRelease $a (Read-CenterApi "releases/$($draft.id)") $files $false
-    if((Read-CenterApi 'releases/latest').tag_name -cne $latest){throw 'Public Latest changed; inspect before further promotion.'}
+    Assert-CenterDestination $draft.id $false $names
+    Assert-CenterDestination $draft.id $false $names -ByTag
+    Assert-CenterPolicy
+    Assert-CenterLatest
     "Published immutable independent companion: https://github.com/$repo/releases/tag/$tag (no local activation)"
 }finally{foreach($f in $held){$f.Dispose()}}

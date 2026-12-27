@@ -6,6 +6,8 @@ on:
       - 'launcher/control-center/CafeControlCenterPromotionApproval.psm1'
       - 'launcher/control-center/Publish-CafeControlCenterIndependentCompanion.ps1'
       - 'launcher/control-center/Test-CafeControlCenterPromotionApproval.ps1'
+      - 'launcher/control-center/CafeCenterExactAssetUpload.psm1'
+      - 'launcher/control-center/Test-CafeCenterExactAssetUpload.ps1'
 permissions:
   contents: read
 jobs:
@@ -18,7 +20,9 @@ jobs:
           persist-credentials: false
       - name: Test exact promotion gates without GitHub writes
         shell: powershell
-        run: ./launcher/control-center/Test-CafeControlCenterPromotionApproval.ps1
+        run: |
+          ./launcher/control-center/Test-CafeControlCenterPromotionApproval.ps1
+          ./launcher/control-center/Test-CafeCenterExactAssetUpload.ps1
   promote:
     # Deliberately disarmed: separate verified native/paired acceptance
     # producer, protected independent owner enrollment, protected environment
