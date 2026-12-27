@@ -1,0 +1,34 @@
+name: Disconnected unknown Starter held archive characterization
+on:
+  pull_request:
+    branches: ['review/dormant-starter-native-pr-only']
+    paths:
+      - '.github/workflows/cafe-starter-unknown-archive-characterization.yml'
+      - 'home-remote/managed/LEGACY-DORMANT-UNKNOWN-PRESERVATION-REVIEW.md'
+      - 'home-remote/managed/Test-CafeLegacyDormantUnknownArchiveCharacterization.ps1'
+      - 'home-remote/managed/Test-CafeLegacyDormantUnknownLeafArchiveCharacterization.ps1'
+permissions:
+  contents: read
+jobs:
+  native-characterization:
+    if: github.repository == 'fabjoncela/Cs-script' && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.base.sha == 'a362f41aa9afad739b88a1e3c1cb93735c85ada5'
+    runs-on: windows-2025
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Held native directory rename characterization (blocker is not authority)
+        shell: powershell
+        run: |
+          $ErrorActionPreference='Stop'
+          $ps=Join-Path ([Environment]::SystemDirectory) 'WindowsPowerShell\v1.0\powershell.exe'
+          & $ps -NoLogo -NoProfile -NonInteractive -File ./home-remote/managed/Test-CafeLegacyDormantUnknownArchiveCharacterization.ps1
+          if($LASTEXITCODE){throw 'Inert held archive characterization failed.'}
+      - name: Held native individual leaf characterization (partial and full inverse; no authority)
+        shell: powershell
+        run: |
+          $ErrorActionPreference='Stop'
+          $ps=Join-Path ([Environment]::SystemDirectory) 'WindowsPowerShell\v1.0\powershell.exe'
+          & $ps -NoLogo -NoProfile -NonInteractive -File ./home-remote/managed/Test-CafeLegacyDormantUnknownLeafArchiveCharacterization.ps1
+          if($LASTEXITCODE){throw 'Inert held leaf archive characterization failed.'}
