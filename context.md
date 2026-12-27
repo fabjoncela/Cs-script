@@ -831,6 +831,43 @@ This historical snapshot superseded the December 24 checkpoint at the time; see 
 - **Update Managed Cafe:** [PR #333](https://github.com/fabjoncela/Cs-script/pull/333), hosted [syntax validation](https://github.com/fabjoncela/Cs-script/actions/runs/51784902534) and [managed fixtures](https://github.com/fabjoncela/Cs-script/actions/runs/51784902557), execute the actual Settings callback in the retained Home desktop bridge. Yes signals exactly once and requests closure; No, CS2 busy, missing listener or mixed Home/Core bridge refuse without closing or signaling. The installed .18 launcher callback and verified .20 controller manual-update functions match the tested source; no actual manual update click or new publication is claimed. Core retains its separate one-cycle foreground recheck.
 - **Cross-mode compatibility:** native mode-capability tests reject switching an enrolled Core into Home without an approved package, guard Home settings against missing proof, and retain ordinary legacy mode selection where allowed. Core's first enrollment rejects Home state and HomePC mode; held Core runtime cannot include an Agent. Home startup, manual discovery, Starter and recovery require separately verified Home family, owner/pair and exact local gates. Web Runner retains its independent fixed-ticket/action and release route (Latest 0.7.15); no Home receiver, pairing or updater is introduced. The prior portable-path audit and these source/fixture results are not universal real-device acceptance. The new Starter's one-confirmation activation and auto-update still need separately verified paired acceptance.
 
+## Shared profile / CS2 editor contract (review branch)
+
+`shared-features/ProfileEditorContractV1.json` is the language-neutral
+contract for existing Cafe profile, graphics, CFG, history and Web Runner
+boundaries. The backend `validation.py` remains the normalization authority;
+Windows Cafe continues using its existing profile editor, sync, graphics
+history and fixed Web Runner apply functions. DisplayPolicy is canonical,
+read-only `ApplyPreset`: both Windows and backend normalize every accepted
+preset to that value. Do not offer PreserveCurrent as a persistable edit.
+Graphics RefreshPolicy and exact settings remain editable.
+
+The public HTTPS editor is default-off and uses the separately scoped
+`profile-password-v1` model. A profile editor password creates a short-lived
+cookie scoped to exactly one canonical profile and credential generation.
+Existing public reads remain read-only, and ordinary public Web Runner actions
+remain passwordless. The editor preserves revision/base-digest CAS, route-bound
+idempotent receipts, history restore as a local draft, and opaque CFG. Apply
+requires a fresh scoped editor session, saved revision, explicit confirmation
+and matching editor/Runner origins; local Windows gates remain authoritative.
+
+Only the independently authorized private owner-admin dashboard may issue or
+revoke a short-lived one-use, profile-bound password reset grant. The public
+`/profile-reset` page can redeem the grant via exact-origin HTTPS, without
+exposing private Home admin routes. Passwords use memory-hard salted verifiers;
+a successful atomic reset consumes the grant, advances credential generation
+and invalidates previous sessions for that profile only. FACEIT/Steam
+credentials, sync/publish tokens, local paths and arbitrary commands never
+enter the editor. Existing Home pairing, Controller, Agent, Starter, public
+actions and legacy sync/publish authorities remain unchanged.
+
+See `shared-features/ProfileEditorPerProfileAuthPlan.md` for scope and
+acceptance. This is review-only, not proof of deployment. Production admission
+requires an independently reviewed private admin bridge, public HTTPS/reset
+ingress and abuse controls, disposable acceptance of authentication,
+cross-profile refusal, revocation, stale saves, history and Apply, and
+explicit approval of the exact commits.
+
 ## Managed graphics helper retention
 
 The verified Core/Home launcher pins the graphics helper Git blob and the
