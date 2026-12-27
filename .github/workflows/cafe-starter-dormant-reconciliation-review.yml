@@ -1,0 +1,28 @@
+name: Disconnected dormant Starter reconciliation review
+on:
+  pull_request:
+    branches:
+      - 'review/home-controller-future-auto49-delivery'
+    paths:
+      - '.github/workflows/cafe-starter-dormant-reconciliation-review.yml'
+      - 'home-remote/managed/CafeDormantStarterReconciliationReview.psm1'
+      - 'home-remote/managed/Test-CafeDormantStarterReconciliationReview.ps1'
+      - 'home-remote/managed/DORMANT-STARTER-RECONCILIATION-REVIEW.md'
+permissions:
+  contents: read
+jobs:
+  native-fixture:
+    if: github.repository == 'fabjoncela/Cs-script' && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.base.sha == '2e8f83a454ca40e7d518a249723cd3180157abbd'
+    runs-on: windows-2025
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Disposable held-evidence fixture only
+        shell: powershell
+        run: |
+          $ErrorActionPreference='Stop'
+          $ps = Join-Path ([Environment]::SystemDirectory) 'WindowsPowerShell\v1.0\powershell.exe'
+          & $ps -NoLogo -NoProfile -NonInteractive -File ./home-remote/managed/Test-CafeDormantStarterReconciliationReview.ps1
+          if($LASTEXITCODE){throw 'Dormant Starter disconnected fixture failed.'}
