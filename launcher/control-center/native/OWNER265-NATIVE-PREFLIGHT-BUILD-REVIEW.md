@@ -1,5 +1,7 @@
 # Separate native owner265 read-only preflight build review
 
+Historical qualification plan. The current [owner266 read-only owner admission policy](OWNER266-NATIVE-PREFLIGHT-BUILD-REVIEW.md#read-only-owner-admission-policy) supersedes the disposable-first prerequisite for owner preflight observation only; do not apply this older requirement to a future read-only host. Mutating production acceptance remains separate.
+
 This version-specific source leaves the historical .20 and .26.3
 preflight hosts and all prior proof/selection/consent unchanged. It
 requalifies only the separately verified .26.5 controller and retains

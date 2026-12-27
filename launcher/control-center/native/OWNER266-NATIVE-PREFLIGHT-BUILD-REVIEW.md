@@ -76,14 +76,47 @@ subject attestations, holds exact source/resources and creates a distinct
 attested native host artifact. No release/tag publication, installation,
 owner invocation or authority. Do not dispatch until separately approved.
 
-Next: independently review the exact candidate host proof after build,
-then complete genuine standard-user disposable held positive/negative
-owner/scope/status and nested containment qualification, including the
-actual retained runtime and safe timeout. Only then separately approve
-one real read-only VerifyOnly observation on the exact same-pair PC.
+## Read-only owner admission policy
+
+For this exact build-only owner266 host, a disposable Windows VM, account,
+paired fixture, or hosted qualification is **not a prerequisite** to one
+explicitly owner-authorized, read-only `--verify-owner` observation on the
+actual eligible same-pair PC. Do not start a disposable Windows environment
+merely to qualify this read-only operation. The historical owner263/265
+disposable-first instructions are superseded for read-only owner preflight
+admission only.
+
+Before the single invocation, independently verify the retained archive's
+closed two-file inventory, ZIP/EXE/proof lengths and hashes, native GitHub
+attestation, exact source/workflow/runner identity, and pinned verifier/root.
+Review the fixed route and resource closure; it must expose no writer,
+consent, activation, installation, publication or alternate operation.
+Using read-only inspection under the existing Windows owner account,
+establish the exact retained 26.10 runtime and Agent, 26.6 Controller,
+existing pair/binding and protected selection, only active unlocked owner
+desktop, no CS2/Cafe or active remote job, and no pending or uncertain
+maintenance/independent state. Stop before execution if any check differs,
+cannot be established, or races. Do not create a test pairing, fake receipt,
+or change a trust setting to make the check pass.
+
+Capture the paired state before and after: pairing and binding digests,
+protected selection, startup task/route, permissions, installed file hashes,
+Controller/Agent/Starter state and any pending state. Invoke only the
+documented `--verify-owner` route once. Treat timeout, uncertain exit or
+changed scope as a refusal; do not rerun automatically. Report the closed
+eligible/deferred/refused result, actual verified component statuses,
+diagnostics and Unknown fields. A clean preflight is evidence for a later
+separately approved installation plan, not an installation or activation.
+
+The existing native source fixtures remain development evidence; do not
+schedule a disposable Windows test for read-only preflight admission.
+Mutating enrollment, writer/finalizer, recovery, installation, publication
+and automatic updates keep their separate exact proof, consent, rollback,
+native and paired acceptance requirements.
+
 Prior 26.8/26.9 and any changed future runtime must defer rather than re-use this
 host. A distinct operational combined Center candidate, independently
 admitted writer/finalizer, durable recovery, genuine typed owner consent
 and actual paired acceptance still precede independent publication and
 automatic updates. No tray quit or pairing change is required merely to
-build or qualify this read-only host.
+build or observe this read-only host.
