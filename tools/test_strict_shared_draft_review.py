@@ -91,6 +91,30 @@ def main():
     assert d["profile"]["Hue"] == 359 and d["graphics"]["Settings"]["MSAASamples"] == 16
     d = accept(s, {"graphics": {"RefreshPolicy": "Exact", "Settings": {"Width": 1920, "Height": 1080, "RefreshHz": 360}}})
     assert d["graphics"]["RefreshPolicy"] == "Exact" and d["graphics"]["Settings"]["Height"] == 1080
+    # A saved CS2 refresh and the profile's Windows refresh are separate fields.
+    # Highest preserves a saved Hz hint; it does not mean the saved number is
+    # the monitor's measured highest refresh. These drafts never apply hardware.
+    prov = base("Provmode")
+    # Synthetic complete base with a different display refresh from CS2.
+    prov["profile"]["RefreshHz"] = 360
+    expected = {k: copy.deepcopy(prov[k]) for k in ("profile", "graphics", "cfg")}
+    expected["graphics"]["RefreshPolicy"] = "Exact"
+    expected["graphics"]["Settings"]["RefreshHz"] = 300
+    d = accept(prov, {"graphics": {"RefreshPolicy": "Exact", "Settings": {"RefreshHz": 300}}}, expected)
+    assert d["profile"]["RefreshHz"] == 360 and d["graphics"]["Settings"]["RefreshHz"] == 300
+    exact = {"revision": prov["revision"], **copy.deepcopy(d)}
+    expected_highest = copy.deepcopy(d)
+    expected_highest["graphics"]["RefreshPolicy"] = "Highest"
+    accept(exact, {"graphics": {"RefreshPolicy": "Highest"}}, expected_highest)
+    highest = {"revision": prov["revision"], **copy.deepcopy(expected_highest)}
+    accept(highest, {"graphics": {"RefreshPolicy": "Exact"}}, d)
+    deny(highest, request(highest, {"graphics": {"Settings": {"RefreshHz": 601}}}), "invalid-draft")
+    # Equal revision does not imply equal graphics content: retain the original
+    # base hash and reject a policy/Hertz change before staging anything else.
+    deny(highest, request(exact, {"profile": {"LogitechDPI": 1600}}), "stale-base")
+    altered_refresh = copy.deepcopy(exact)
+    altered_refresh["graphics"]["Settings"]["RefreshHz"] = 360
+    deny(altered_refresh, request(exact, {"profile": {"LogitechDPI": 1600}}), "stale-base")
     d = accept(s, {"cfg": {"Sensitivity": "2.5"}})
     assert d["cfg"] == s["cfg"].replace("Sensitivity 1.25", "Sensitivity 2.5")
     accept(s, {"cfg": {"Sensitivity": "1.25"}}, changed=False)
