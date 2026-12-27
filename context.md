@@ -917,3 +917,5 @@ job. Paired uploads target the exact newly created release ID with closed names,
 no redirects, and incremental inventory checks; both tag sources and Latest
 are rechecked. Separate operational authorization and protected admission remain
 required; source tests alone do not enable the route.
+
+**Installed-only Control Center proof candidate (source review):** Home27.1/Controller26.6 was independently observed after the approved runtime update. The separate fixed [installed-only native capture review](launcher/control-center/native/INSTALLED271-NATIVE-CAPTURE-REVIEW.md) uses the existing controller status proof route and does not open the lifetime handoff lock, change enrollment, or grant operations. Exact receipt versions may only populate a future separately attested installed-only display; live lease, health, Starter and controls remain Unknown/disabled. The operational preflight and existing deployed UI stay unchanged. No compiled native artifact or UI admission yet.

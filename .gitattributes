@@ -11,3 +11,8 @@ home-remote/start-broker-review/pilot-agent/HomeRemote.ps1 text eol=lf
 launcher/control-center/native/NativeOwnerPreflightAdapter.ps1 text eol=lf
 # Canonical helper is embedded byte-for-byte in the portable BAT, including CRLF.
 faceit-helper/FaceitLogin.ahk -text
+
+# Exact embedded installed-only review adapter/manifest and receipt fixture source.
+launcher/control-center/native/NativeInstalled271Adapter.ps1 text eol=lf
+launcher/control-center/native/installed-proof-271.review.json text eol=lf
+launcher/control-center/CafeCenterInstalled271ReceiptReview.psm1 text eol=lf
