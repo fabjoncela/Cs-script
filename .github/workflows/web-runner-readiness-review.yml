@@ -21,3 +21,6 @@ jobs:
           ./tools/Test-WebRunnerCompatibility.ps1
           ./tools/Test-WebRunnerReadinessRegistry.ps1
           ./web-runner/Build-WebRunner.ps1 -OutputPath "$env:RUNNER_TEMP/CafeLauncherWebRunner-review.exe"
+      - name: Test published 0.7.16 to 0.7.17 on disposable Windows
+        shell: powershell
+        run: ./tools/Test-WebRunnerPublishedUpdate.ps1

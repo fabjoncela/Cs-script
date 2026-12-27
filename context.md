@@ -65,6 +65,18 @@ CafeLauncher combines a Windows desktop launcher, a separate browser-to-Windows 
 | --- | --- | --- |
 | **Cafe desktop** | [`cafe.bat`](cafe.bat) runs local Steam/CS2, profiles, graphics, CFG and Home-only FACEIT assistance on the signed-in Windows PC. [`graphics/ApplyGraphics.ps1`](graphics/ApplyGraphics.ps1) is separately hash-pinned. | Portable updates come from Cs-script; validated BAT releases are also copied to Drive. The independently verified `.14` enrollment seed offered managed setup only on the exact historical `.15` transition. Older pin-free copies remain portable. |
 | **Public Cafe web actions** | [`web-runner/`](web-runner/) is a separately installed Windows protocol handler on the PC opening the browser. It runs fixed, backend-ticketed launcher actions on that local PC. | Separate runner release and package validation. It is not the Home Agent and does not wake or control the gaming PC from a phone. |
+
+**Web Runner connection review:** Published 0.7.17 and the backend's merged
+check-only nonce route are separate from the source-only future action-scheme
+registration guard. That guard refuses foreign, partial, machine-wide or
+cross-view-conflicting entries and requires immutable old-image proof before
+replacing a different canonical managed command. The check-only route's
+existing independent post-entry reconciliation remains optional and cannot
+delay a pending action claim. The public page cannot silently prove a first
+installation through a custom protocol without a possible browser consent
+prompt; its review branch uses passive fresh same-session contact after paint
+and a deliberate check-only button. No live PC, backend flag, release artifact,
+deployment or Home control is changed by this source review.
 | **Private Cafe Home Remote** | Phone/laptop browser → private Tailscale Serve dashboard on ProDesk → one paired [`HomeRemote.ps1`](home-remote/HomeRemote.ps1) in the gaming PC's signed-in session. ProDesk, not the Windows agent, sends the local Wake-on-LAN packet. | Private dashboard and normal Home Agent path are shipping. The dashboard uses one PC pairing shared by owner devices; Windows still checks local action permissions. Full-shutdown wake over cellular was verified by the owner. A deployed dashboard or fresh repo commit does not prove the paired PC has the matching running agent. |
 | **Managed Cafe** | [`launcher/managed/`](launcher/managed/) owns core-only setup, the stable launcher entry and one-use update consent; [`home-remote/managed/`](home-remote/managed/) owns Home packages, migration and rollback. | Regular Cafe 2026.12.24.8 setup/runtime use separate immutable GitHub-verified releases; see the current generated versions table for later publications. Independent one-time per-user setup creates the Desktop shortcut and portable redirect binding without a Home startup task. See the [generated component table](README.md#latest-component-versions) for publication/build evidence and the [current verification checkpoint](#december-25-current-verified-status) for paired observations. Do not infer installed status from a build or release. This is not general Home enrollment. |
 
