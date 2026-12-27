@@ -36,11 +36,17 @@ function Observe-Case($case){
     }catch{$preview=[ordered]@{status='unavailable';reason=$_.Exception.Message}}
     return [ordered]@{id=$case.id;status='accept';value=[ordered]@{reviewOnly=$true;decoded=$projection;preview=$preview}}
 }
-$cases=@([IO.File]::ReadAllText($FixturePath)|ConvertFrom-Json)
+$inputDoc=[IO.File]::ReadAllText($FixturePath)|ConvertFrom-Json
+if($inputDoc -isnot [pscustomobject] -or @($inputDoc.PSObject.Properties.Name).Count -ne 2 -or $inputDoc.schema -isnot [int] -or $inputDoc.schema -ne 1 -or $inputDoc.cases -isnot [array]){throw 'Invalid synthetic fixture envelope.'}
+$cases=$inputDoc.cases
 if($cases.Count -lt 1 -or $cases.Count -gt 64){throw 'Unexpected fixture corpus size.'}
 $ids=@{}
+$index=0
 foreach($case in $cases){
-    if(@($case.PSObject.Properties.Name).Count -ne 2 -or $case.id -isnot [string] -or $case.id -cnotmatch '\A[a-z0-9-]{1,80}\z' -or $ids.ContainsKey($case.id) -or $case.code -isnot [string] -or $case.code.Length -gt 128){throw 'Invalid synthetic case.'}
+    $index++
+    if($case -isnot [pscustomobject] -or @($case.PSObject.Properties.Name).Count -ne 2){throw ('Invalid synthetic case shape: '+$index)}
+    if($case.id -isnot [string] -or $case.id -cnotmatch '\A[a-z0-9-]{1,80}\z' -or $ids.ContainsKey($case.id)){throw ('Invalid synthetic case identity: '+$index)}
+    if($case.code -isnot [string] -or $case.code.Length -gt 128){throw ('Invalid synthetic case input: '+$index)}
     $ids[$case.id]=$true
 }
 $saved=[Threading.Thread]::CurrentThread.CurrentCulture

@@ -72,7 +72,7 @@ assert.throws(()=>decodeCrosshairReview({toString:()=>basic}),/Enter/);
 assert.equal(Object.keys(b).sort().join(','),'decoded,preview,reviewOnly');
 assert.equal(b.reviewOnly,true);
 if(process.argv[2]==='--emit'){
-    console.log(JSON.stringify(cases));
+    console.log(JSON.stringify({schema:1,cases}).replace(/[^\x00-\x7f]/g,c=>'\\u'+c.charCodeAt(0).toString(16).padStart(4,'0')));
 }else if(process.argv[2]==='--native'){
     const actual=JSON.parse(readFileSync(process.argv[3],'utf8').replace(/^\uFEFF/,''));
     assert(Array.isArray(actual));
