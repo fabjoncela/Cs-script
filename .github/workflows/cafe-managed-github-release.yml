@@ -43,10 +43,14 @@ jobs:
           & ./launcher/control-center/Test-CafeControlCenterIntegrated.ps1
           & ./launcher/control-center/Test-CafeControlCenterHostSlots.ps1
           & ./launcher/control-center/Test-CafeControlCenterActivity.ps1
+          & ./launcher/control-center/Test-CafeControlCenterActivity.ps1 -ReviewOnly
           & ./launcher/control-center/Test-CafeControlCenterStatusProvider.ps1
           & ./launcher/control-center/Test-CafeControlCenterStatusWorker.ps1
           & ./launcher/control-center/Test-CafeControlCenterCoreProofStatus.ps1
           & ./launcher/control-center/Test-CafeControlCenterHomeProofStatus.ps1
+          & ./launcher/control-center/Test-CafeControlCenterHomeStatusConsumerReview.ps1
+          & ./launcher/control-center/Test-CafeControlCenterHomeStatusTransportReview.ps1
+          & ./launcher/control-center/Test-CafeControlCenterHomeStatusSourceReview.ps1
           & ./launcher/managed/Test-CafeManagedGitHubReleaseLocator.ps1
           & ./launcher/managed/Test-CafeHomePromotionApproval.ps1
           & ./launcher/managed/Test-CafeHomePromotionPublisher.ps1
@@ -61,6 +65,8 @@ jobs:
           & ./launcher/managed/Test-CafeManagedGitHubRuntimeAttestation.ps1
           & ./launcher/managed/Test-CafeGitHubHomeSetupReview.ps1
           & ./launcher/managed/Test-CafeGitHubHomeFirstEnrollmentBuild.ps1 -FutureAuto49Review
+          & ./launcher/managed/Test-CafeGitHubHomeFirstEnrollmentBuild.ps1
+          & ./launcher/managed/Test-CafeHomeFirstEnrollmentReviewCompanion.ps1
           & ./launcher/managed/Test-CafeManagedGitHubHomeControllerInstall.ps1
           & ./launcher/managed/Test-CafeHomeControllerMaintenanceTransaction.ps1
           & ./launcher/managed/Test-CafeManagedHomeControllerAutoUpdatePlan.ps1
@@ -81,7 +87,9 @@ jobs:
           & ./launcher/managed/Test-CafeManagedFirstInstall.ps1
           & ./home-remote/managed/Test-CafeManagedSupervisor.ps1
           & ./home-remote/managed/Test-CafeManagedGitHubHomeSignIn.ps1
+          & ./home-remote/managed/Test-CafeManagedHomeFirstPersistentAcceptance.ps1
           & ./home-remote/managed/Test-CafeHomeIdleMonitorStartup.ps1
+          & ./home-remote/managed/Test-CafeHomeRemoteUpdateDiscovery.ps1
           & ./home-remote/Test-HomeLocalMaintenanceQuit.ps1
           & ./home-remote/managed/Test-CafeLocalControllerMaintenanceConsent.ps1
           & ./home-remote/managed/Test-CafeManagedGitHubHomeUpdateState.ps1
@@ -123,6 +131,8 @@ jobs:
           & ./launcher/managed/Test-CafePortableManagedRedirect.ps1
           & ./launcher/managed/Test-CafeManagedGitHubCoreSetup.ps1
           & ./launcher/managed/Test-CafeCorePromotionApproval.ps1
+          & python -B ./launcher/managed/Test-CorePairedApproval.py
+          if($LASTEXITCODE){throw 'Core paired approval fixture failed.'}
           & ./launcher/managed/Test-CafeCoreRoutinePilotApproval.ps1
           & ./launcher/managed/Test-CafeCoreEnrollmentPromotion.ps1
           & ./launcher/managed/Test-CafeCoreRepairHandoff24_8.ps1

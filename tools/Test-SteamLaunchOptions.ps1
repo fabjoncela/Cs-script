@@ -38,10 +38,11 @@ if($applyText -notmatch 'Install-ProfileCfg' -or $applyText -match '(?i)-applaun
     throw 'Normal profile application must only install the CFG, not modify Steam launch options.'
 }
 if($source -notmatch '\$script:GamingProfiles\s*=\s*\[ordered\]@\{' -or
-   $source -notmatch '(?s)foreach\(\$profileName in @\(\$script:GamingProfiles\.Keys\)\)\s*\{.*?New-Tile \$profileForAction.*?Set-ProfileDashboardPage'){
-    throw 'Dashboard profile tiles must be generated from the ordered profile registry.'
+   $source -notmatch 'foreach\(\$profileName in @\(\$script:GamingProfiles\.Keys\)\)\{\[void\]\$script:ProfileSelector.Items.Add'){
+    throw 'Dashboard selector must be generated from the ordered profile registry.'
 }
-if($source -notmatch '\$play\.Add_Click' -or $source -notmatch 'Start-CS2WithProfileCfg -ProfileName \$selectedProfile'){
+if($source -notmatch 'New-CafeProfileDashboardButton \$script:ProfileMainRow 2 ''Play \+ Exec'' Play' -or
+   $source -notmatch 'Start-CS2WithProfileCfg -ProfileName \$selectedProfile'){
     throw 'Missing independent Play + Exec profile button handler.'
 }
 $script:GamingProfiles=[ordered]@{

@@ -72,6 +72,45 @@ try{
     $state=Join-Path $area 'starter-update-state.v1'
     Assert ((Operation $null $retained Begin $trial ('a'*64) $null) -ceq 'NotEnrolledOrOff') 'An existing file without independently approved enrollment was adopted.'
     Assert (-not [IO.File]::Exists($state)) 'State was created without enrollment.'
+    # Exact actual presence-only classifier, no mock active enrollment and no
+    # native/remote calls. A scoped-only protected record is not retirement.
+    $signInAst=[Management.Automation.Language.Parser]::ParseFile((Join-Path $PSScriptRoot 'CafeManagedGitHubHomeSignIn.psm1'),[ref]$null,[ref]$null)
+    $partialDefs=@($signInAst.FindAll({param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -ceq 'Get-CafeStarterPartialScopedClassification'},$true))
+    Assert ($partialDefs.Count -eq 1) 'Partial scoped classifier inventory changed.'
+    $partialBody=$partialDefs[0].Extent.Text
+    function PartialClassification {
+        & $review {param($body,$path) . ([scriptblock]::Create($body));Get-CafeStarterPartialScopedClassification $path} $partialBody $area
+    }
+    Assert ((PartialClassification) -ceq 'NoPartialScopedMarker') 'Dormant seed falsely treated as partial scoped enrollment.'
+    $scopedPath=Join-Path $area 'starter-scoped.v1'
+    # Authentic DPAPI envelope in a disposable fixture, not an active receipt.
+    $scopedValue=[ordered]@{schema=1;scope='CafeGitHubHomeStarterScoped';owner=$boot.Record.owner;controller=$boot.Record.controller;
+        pairTag=$pairTag;origin='https://fixture.fixture-tailnet.ts.net';token=('T'*43)}
+    $scopedEntropy=$utf.GetBytes(('CafeGitHubStarterScoped-v1|{0}|{1}|{2}|{3}' -f $area.ToUpperInvariant(),$boot.Record.owner,$boot.Record.controller,$pairTag))
+    $rawScoped=$utf.GetBytes((ConvertTo-Json -InputObject $scopedValue -Compress))
+    try{[IO.File]::WriteAllBytes($scopedPath,[Security.Cryptography.ProtectedData]::Protect($rawScoped,$scopedEntropy,[Security.Cryptography.DataProtectionScope]::CurrentUser))}
+    finally{[Array]::Clear($rawScoped,0,$rawScoped.Length);$scopedValue=$null}
+    $scopedBefore=Hash $scopedPath
+    Assert ((PartialClassification) -ceq 'PartialStarterRecoveryRequired') 'Interrupted scoped-only setup was not distinguished.'
+    Assert ((Operation $null $retained Begin $trial ('a'*64) $null) -ceq 'NotEnrolledOrOff') 'Partial scope adopted as active updater authority.'
+    $out=& $review {param($b,$f,$p)
+        Invoke-CafeStarterRetirementReview $b $f $p $null Remove {throw 'Unexpected consent'} {throw 'Unexpected receiver change'} {throw 'Unexpected removal'}
+    } $boot $starterFence $pt
+    Assert ($out -ceq 'NotAuthorized') 'Normal retirement accepted a partial scoped record.'
+    # Even an explicit fixture Off marker and shaped metadata cannot supply
+    # the missing active receipt demanded by the existing archive.
+    $offPartial=Join-Path $area 'StarterOff'
+    [IO.File]::WriteAllText($offPartial,'Disabled locally.',$utf)
+    $shape=@{Root=$area;Home=$remote;Receipt=@{owner=$boot.Record.owner;controller=$boot.Record.controller;pairTag=$pairTag;version=$oldVersion}}
+    $archive=& $review {param($b,$p,$e) Complete-CafeStarterRetirementArchive $b $p $e {throw 'Unexpected archive release'} {$true}} $boot $pt $shape
+    Assert ($archive -ceq 'Incomplete') 'Normal archive accepted absent active enrollment.'
+    Assert ((Hash $scopedPath) -ceq $scopedBefore -and -not [IO.File]::Exists($receiptPath) -and -not [IO.File]::Exists($state) -and -not [IO.Directory]::Exists((Join-Path $managed 'HomeStarterRetired'))) 'Partial scope recovery mutated/archived protected evidence.'
+    [IO.File]::Delete($offPartial)
+    [IO.File]::Delete($scopedPath) # only the fixture-owned test record
+    $null=[IO.Directory]::CreateDirectory($scopedPath)
+    Assert ((PartialClassification) -ceq 'PartialStarterStateUnverified') 'Malformed scoped path was treated as absent.'
+    [IO.Directory]::Delete($scopedPath,$false)
+    Assert ((PartialClassification) -ceq 'NoPartialScopedMarker') 'Disposable test reset falsely reported partial state.'
     $data=[ordered]@{schema=1;scope='CafeGitHubHomeStarterEnrollment';owner=$boot.Record.owner;controller=$boot.Record.controller;
         pairTag=$pairTag;protocol='VerifiedHomeStarterHostV1';version=$oldVersion;source=$retained.SourceSha;seedSha=$retained.ExeSha}
     $entropy=& $review {param($path,$owner,$controller,$pair) ,(Get-CafeStarterEnrollmentEntropy $path $owner $controller $pair)} $area $boot.Record.owner $boot.Record.controller $pairTag

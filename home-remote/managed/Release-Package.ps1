@@ -144,7 +144,7 @@ function Read-LauncherIdentity {
 }
 
 function Add-AttestedStartupProfileWorker {
-    param([byte[]]$Bat,[string]$Source)
+    param([byte[]]$Bat,[string]$Source,[switch]$CoreStageProbe)
     $marker='# CAFE_ATTESTED_STARTUP_READ_V1'
     $text=$script:ReleaseEncoding.GetString($Bat)
     $nl=[string][char]13+[string][char]10
@@ -189,10 +189,262 @@ function Add-AttestedStartupProfileWorker {
     $closing='if(Get-Variable StartupProfileJob -Scope Script -ErrorAction SilentlyContinue){$script:StartupProfileTimer.Stop();$script:StartupProfileTimer.Dispose();Remove-Job $script:StartupProfileJob -Force}'
     if([regex]::Matches($body,[regex]::Escape($closing)).Count -ne 1){throw 'Startup close route differs.'}
     $body=$body.Replace($closing,'if(Get-Variable StartupProfileJob -Scope Script -ErrorAction SilentlyContinue){$script:StartupProfileInvalid=$true;$script:StartupProfileTimer.Stop();$script:StartupProfileTimer.Dispose();Stop-CafeManagedStartupProfileWorker $script:StartupProfileJob;Remove-Variable StartupProfileJob -Scope Script}')
+    if($CoreStageProbe){
+        # Managed Core-only diagnostic hooks. Old verified entries simply do
+        # not expose the optional timing function; Home/portable remain unchanged.
+        $probeRewrites=[ordered]@{}
+        # Exact compile and layout boundaries, not a precompiled binary or cache.
+        $compile="Add-Type -Language CSharp -TypeDefinition @'"+$nl+'using System;'+$nl+'using System.Collections.Concurrent;'
+        $probeRewrites[$compile]='if(Test-Path Function:Mark-CafeCoreStartupTiming){Mark-CafeCoreStartupTiming ''StartupCompileStart''}'+$nl+$compile
+        $compileEnd="'@"+$nl+'[System.Windows.Forms.Application]::EnableVisualStyles()'
+        $probeRewrites[$compileEnd]="'@"+$nl+'if(Test-Path Function:Mark-CafeCoreStartupTiming){Mark-CafeCoreStartupTiming ''StartupCompileEnd''}'+$nl+'[System.Windows.Forms.Application]::EnableVisualStyles()'
+        $layout='$script:DashboardLayoutTimingId=Start-CafeTimingOperation -Type ''Local'' -Name ''Dashboard layout'' -Group Startup'
+        $probeRewrites[$layout]=$layout+$nl+'if(Test-Path Function:Mark-CafeCoreStartupTiming){Mark-CafeCoreStartupTiming ''DashboardLayoutStart''}'
+        $layoutEnd='Complete-CafeTimingOperation -Id $script:DashboardLayoutTimingId -Outcome ''Success'''
+        $probeRewrites[$layoutEnd]='if(Test-Path Function:Mark-CafeCoreStartupTiming){Mark-CafeCoreStartupTiming ''DashboardLayoutEnd''}'+$nl+$layoutEnd
+        $probeRewrites['# BEGIN CAFE PORTABLE MANAGED REDIRECT']='if(Test-Path Function:Mark-CafeCoreStartupTiming){Mark-CafeCoreStartupTiming ''PayloadEntry''}'+$nl+'# BEGIN CAFE PORTABLE MANAGED REDIRECT'
+        $probeRewrites['$form.Add_Shown({'+$nl+'    Complete-CafeTimingOperation -Id $script:CafeLauncherInitializationTimingId -Outcome ''Success''']='$form.Add_Shown({'+$nl+'    if(Test-Path Function:Mark-CafeCoreStartupTiming){Mark-CafeCoreStartupTiming ''Shown''}'+$nl+'    Complete-CafeTimingOperation -Id $script:CafeLauncherInitializationTimingId -Outcome ''Success'''
+        $probeRewrites['$form.Add_Paint({if($null -eq [CafeTimingTrace]::DashboardReadyMs){[CafeTimingTrace]::MarkDashboardReady();$startupTimer.Start()}})']='$form.Add_Paint({if($null -eq [CafeTimingTrace]::DashboardReadyMs){if(Test-Path Function:Mark-CafeCoreStartupTiming){Mark-CafeCoreStartupTiming ''Paint''};[CafeTimingTrace]::MarkDashboardReady();$startupTimer.Start()}})'
+        $probeRewrites['function Complete-CafeStartupPart([bool]$Profile){']='function Complete-CafeStartupPart([bool]$Profile){'+$nl+'    if($Profile -and (Test-Path Function:Mark-CafeCoreStartupTiming)){Mark-CafeCoreStartupTiming ''ProfileSettled''}'
+        $foot='if([CafeTimingTrace]::StartupIsComplete -and $footer -and -not $footer.IsDisposed){$footer.Text=''  CAFE | Checks finished | %TEMP%\CafeLauncher.log''}'
+        $probeRewrites[$foot]='if([CafeTimingTrace]::StartupIsComplete -and $footer -and -not $footer.IsDisposed){$footer.Text=''  CAFE | Checks finished | %TEMP%\CafeLauncher.log'';if(Test-Path Function:Set-CafeCoreStartupTimingAccessible){Mark-CafeCoreStartupTiming ''ChecksSettled'';Set-CafeCoreStartupTimingAccessible $footer $script:CloudReadSource}}'
+        foreach($from in $probeRewrites.Keys){
+            if([regex]::Matches($body,[regex]::Escape($from)).Count -ne 1){throw 'Managed Core stage probe anchor differs.'}
+            $body=$body.Replace($from,$probeRewrites[$from])
+        }
+    }
     $null=[Management.Automation.Language.Parser]::ParseInput($body,[ref]$tokens,[ref]$errors)
     $bytes=$script:ReleaseEncoding.GetBytes($text.Substring(0,$begin)+$body)
     if($errors.Count -or $bytes.Length -gt 4MB){throw 'Invalid packaged managed Startup worker.'}
     return ,$bytes
+}
+
+# Attested managed-runtime source transform (Core and Home): keep the exact hardware helper C# bodies and
+# original try/catch diagnostics, but compile only at their actual action use.
+function Add-AttestedManagedDeferredNativeHelpers {
+    param([byte[]]$Bat)
+    $text=$script:ReleaseEncoding.GetString($Bat)
+    $nl=[string][char]13+[string][char]10
+    $start='$script:NativeHelperInitializationTimingId=Start-CafeTimingOperation -Type ''Local'' -Name ''Display and NVIDIA helper initialization'' -Group Startup'
+    $end='Complete-CafeTimingOperation -Id $script:NativeHelperInitializationTimingId -Outcome ''Success'''
+    if([regex]::Matches($text,[regex]::Escape($start)).Count -ne 1 -or [regex]::Matches($text,[regex]::Escape($end)).Count -ne 1){throw 'Native helper startup region differs.'}
+    $at=$text.IndexOf($start,[StringComparison]::Ordinal);$finish=$text.IndexOf($end,$at,[StringComparison]::Ordinal)+$end.Length
+    if($finish -le $at){throw 'Native helper startup region missing.'}
+    $region=$text.Substring($at,$finish-$at)
+    $tokens=$null;$errors=$null;$ast=[Management.Automation.Language.Parser]::ParseInput($region,[ref]$tokens,[ref]$errors)
+    $stmts=@($ast.EndBlock.Statements)
+    if($errors.Count -or $stmts.Count -ne 5 -or $stmts[0].Extent.Text -cne $start -or $stmts[4].Extent.Text -cne $end){throw 'Unexpected native helper startup region syntax.'}
+    $names=@('Display','Color','NvApi');$types=@('FabDisplayNative','FabDisplayColorNative','FabNvApi')
+    $lines=[Collections.Generic.List[string]]::new()
+    $lines.Add('# CAFE_ATTESTED_MANAGED_LAZY_NATIVE_V1')
+    $lines.Add('$script:CafeDeferredNativeAttempts=@{}')
+    $lines.Add('function Initialize-CafeDeferredNativeHelper {')
+    $lines.Add('param([ValidateSet(''Display'',''Color'',''NvApi'')][string]$Kind)')
+    $lines.Add('if($script:CafeDeferredNativeAttempts.ContainsKey($Kind)){return}')
+    $lines.Add('$script:CafeDeferredNativeAttempts[$Kind]=$true')
+    $lines.Add('$timing=Start-CafeTimingOperation -Type ''Local'' -Name (''Native helper on demand: ''+$Kind) -Group Later')
+    $lines.Add('switch($Kind){')
+    for($i=0;$i -lt 3;$i++){
+        $statement=$stmts[$i+1]
+        if($statement -isnot [Management.Automation.Language.TryStatementAst] -or [regex]::Matches($statement.Extent.Text,[regex]::Escape('public static class '+$types[$i]+' {')).Count -ne 1){throw 'Unexpected exact native helper closure.'}
+        $lines.Add("'"+$names[$i]+"' {")
+        $lines.Add(($statement.Extent.Text -replace '\r?\n',$nl))
+        $lines.Add('}')
+    }
+    $lines.Add('}')
+    $lines.Add('$typeName=switch($Kind){''Display''{''FabDisplayNative''};''Color''{''FabDisplayColorNative''};''NvApi''{''FabNvApi''}}')
+    $lines.Add('Complete-CafeTimingOperation -Id $timing -Outcome $(if($typeName -as [type]){''Success''}else{''Failed''})')
+    $lines.Add('}')
+    $lines.Add('# END_CAFE_ATTESTED_MANAGED_LAZY_NATIVE_V1')
+    $text=$text.Replace($region,($lines -join $nl))
+    $callers=[ordered]@{}
+    $callers['function Start-ColorWatch {']='function Start-ColorWatch {'+$nl+'    Initialize-CafeDeferredNativeHelper NvApi'
+    $scan='function Get-NvidiaCompatibilityScan {'+$nl+'    param([int]$Width=1920,[int]$Height=1080,[int]$RefreshHz=360)'
+    $callers[$scan]=$scan+$nl+'    Initialize-CafeDeferredNativeHelper Display'+$nl+'    Initialize-CafeDeferredNativeHelper NvApi'
+    $callers['function Apply-NvidiaDesktopColorSettings {']='function Apply-NvidiaDesktopColorSettings {'+$nl+'    Initialize-CafeDeferredNativeHelper Color'
+    foreach($from in $callers.Keys){
+        if([regex]::Matches($text,[regex]::Escape($from)).Count -ne 1){throw 'Native helper action anchor differs.'}
+        $text=$text.Replace($from,$callers[$from])
+    }
+    $marker=$text.IndexOf('# POWERSHELL_GUI'+$nl,[StringComparison]::Ordinal)
+    if($marker -lt 0){throw 'Managed launcher marker missing.'}
+    $null=[Management.Automation.Language.Parser]::ParseInput($text.Substring($marker+('# POWERSHELL_GUI'+$nl).Length),[ref]$tokens,[ref]$errors)
+    $result=$script:ReleaseEncoding.GetBytes($text)
+    if($errors.Count -or $result.Length -gt 4MB){throw 'Invalid generated lazy native helpers.'}
+    return ,$result
+}
+
+# Core-only on-first-Select UI construction. Keep the portable and Home
+# launchers and the visible/pairing/profile paths unchanged.
+function Add-AttestedCoreLazyToolsTab {
+    param([byte[]]$Bat,[string]$Source)
+    $text=$script:ReleaseEncoding.GetString($Bat)
+    $nl=[string][char]13+[string][char]10
+    function Get-ExactToolsRegion([string]$Start,[string]$End){
+        if([regex]::Matches($text,[regex]::Escape($Start)).Count -ne 1 -or [regex]::Matches($text,[regex]::Escape($End)).Count -ne 1){throw 'Core Tools region anchors differ.'}
+        $at=$text.IndexOf($Start,[StringComparison]::Ordinal);$finish=$text.IndexOf($End,[StringComparison]::Ordinal)+$End.Length
+        if($finish -le $at -or $finish -gt $text.Length){throw 'Core Tools region order differs.'}
+        return $text.Substring($at,$finish-$at)
+    }
+    $g=Get-ExactToolsRegion '$toolsGrid=New-Object System.Windows.Forms.TableLayoutPanel' '$toolsGrid.Controls.Add($toolsFlow,0,1)'
+    $a=Get-ExactToolsRegion '$script:DashboardActionTilesTimingId=Start-CafeTimingOperation -Type ''Local'' -Name ''Dashboard action tiles'' -Group Startup' 'Complete-CafeTimingOperation -Id $script:DashboardActionTilesTimingId -Outcome ''Success'''
+    $t=Get-ExactToolsRegion '$script:DashboardToolsTilesTimingId=Start-CafeTimingOperation -Type ''Local'' -Name ''Tools & Apps tiles'' -Group Startup' 'Complete-CafeTimingOperation -Id $script:DashboardDpiControlsTimingId -Outcome ''Success'''
+    if([regex]::Matches($a,'(?m)^New-Tile ').Count -ne 7 -or [regex]::Matches($t,'(?m)^New-Tile ').Count -ne 6){throw 'Unexpected Core Tools action inventory.'}
+    $attach='$utilities.Controls.Add($toolsGrid)'+$nl
+    $header='$toolsGrid.Controls.Add((New-CafeLabel -Text ''TOOLS & APPLICATIONS   |   Separate from profiles'' -FontSize 13 -Strong),0,0)'
+    if([regex]::Matches($g,[regex]::Escape($attach)).Count -ne 1 -or [regex]::Matches($g,[regex]::Escape($header)).Count -ne 1){throw 'Unexpected Core Tools attachment or heading.'}
+    $grid=$g.Replace($attach,'').Replace($header,$header.Replace('New-CafeLabel','New-CafeCoreToolsLabel'))
+    # Reuse the exact existing label helper body only inside the lazy initializer;
+    # track immediately after allocation and before any font/style assignment.
+    # Leave the visible dashboard's original New-CafeLabel unchanged.
+    $marker='# POWERSHELL_GUI'+$nl;$offset=$text.IndexOf($marker,[StringComparison]::Ordinal)
+    if($offset -lt 0){throw 'Core Tools label marker missing.'}
+    $tokens=$null;$errors=$null;$ast=[Management.Automation.Language.Parser]::ParseInput($text.Substring($offset+$marker.Length),[ref]$tokens,[ref]$errors)
+    $labels=@($ast.EndBlock.Statements|Where-Object {$_ -is [Management.Automation.Language.FunctionDefinitionAst] -and $_.Name -ceq 'New-CafeLabel'})
+    if($errors.Count -or $labels.Count -ne 1){throw 'Exact Core Tools label helper missing.'}
+    $labelHelper=$labels[0].Extent.Text;$alloc='$label=New-Object System.Windows.Forms.Label'
+    if([regex]::Matches($labelHelper,[regex]::Escape($alloc)).Count -ne 1){throw 'Exact Core Tools label allocation differs.'}
+    $labelHelper=$labelHelper.Replace('function New-CafeLabel {','function New-CafeCoreToolsLabel {').Replace($alloc,$alloc+$nl+'    $script:CafeCoreToolsOwned.Add($label)')
+    foreach($line in '$toolsGrid=New-Object System.Windows.Forms.TableLayoutPanel','$toolsFlow=New-Object System.Windows.Forms.FlowLayoutPanel'){
+        if([regex]::Matches($grid,[regex]::Escape($line)).Count -ne 1){throw 'Unexpected Core Tools grid.'}
+        $variable=$line.Split('=')[0];$grid=$grid.Replace($line,$line+$nl+'$script:CafeCoreToolsOwned.Add('+$variable+')')
+    }
+    $actions=$a.Replace('-Group Startup','-Group Later')
+    $tools=$t.Replace('-Group Startup','-Group Later')
+    foreach($id in 'DashboardActionTilesTimingId','DashboardToolsTilesTimingId','DashboardDpiControlsTimingId'){
+        $end='Complete-CafeTimingOperation -Id $script:'+$id+' -Outcome ''Success'''
+        if($id -ceq 'DashboardActionTilesTimingId'){$actions=$actions.Replace($end,$end+$nl+'$script:'+$id+'=0')}
+        else{$tools=$tools.Replace($end,$end+$nl+'$script:'+$id+'=0')}
+    }
+    foreach($line in '$manualDpiPanel=New-Object System.Windows.Forms.Panel','$manualDpiLabel=New-Object System.Windows.Forms.Label','$script:ManualDpiInput=New-Object System.Windows.Forms.TextBox','$script:ManualDpiChangeButton=New-Object System.Windows.Forms.Button'){
+        if([regex]::Matches($tools,[regex]::Escape($line)).Count -ne 1){throw 'Unexpected Core manual DPI controls.'}
+        $variable=$line.Split('=')[0];$tools=$tools.Replace($line,$line+$nl+'$script:CafeCoreToolsOwned.Add('+$variable+')')
+    }
+    $template=[IO.File]::ReadAllText((Join-Path $Source 'launcher/managed/CafeCoreLazyToolsTemplate.txt'),$script:ReleaseEncoding).TrimEnd([char]13,[char]10) -replace '\r?\n',$nl
+    foreach($key in '@@LABEL@@','@@GRID@@','@@ACTIONS@@','@@TOOLS@@'){if([regex]::Matches($template,[regex]::Escape($key)).Count -ne 1){throw 'Core Tools template missing marker.'}}
+    $body=$template.Replace('@@LABEL@@',$labelHelper).Replace('@@GRID@@',$grid).Replace('@@ACTIONS@@',$actions).Replace('@@TOOLS@@',$tools)
+    $button='function New-Tile {'+$nl+"`tparam([string]`$Text,[int]`$Index,[scriptblock]`$Action,[switch]`$Primary,[string]`$EditProfile='')"+$nl+"`t`$button=New-Object System.Windows.Forms.Button"
+    if([regex]::Matches($text,[regex]::Escape($button)).Count -ne 1){throw 'Unexpected New-Tile button construction.'}
+    $state=@('# CAFE_ATTESTED_CORE_TOOLS_STATE_V1','$script:CafeCoreToolsReady=$false;$script:CafeCoreToolsBuilding=$false;$script:CafeCoreToolsCleanupFailed=$false','$script:CafeCoreToolsOwned=$null;$script:toolsFlow=$null;$script:ManualDpiInput=$null;$script:ManualDpiChangeButton=$null','# END_CAFE_ATTESTED_CORE_TOOLS_STATE_V1') -join $nl
+    $text=$text.Replace($g,$state).Replace($a,$body).Replace($t,'# Core Tools controls constructed on first tab selection.').Replace($button,$button+$nl+"`tif(`$script:CafeCoreToolsBuilding -and -not `$EditProfile){`$script:CafeCoreToolsOwned.Add(`$button)}")
+    $marker='# POWERSHELL_GUI'+$nl;$offset=$text.IndexOf($marker,[StringComparison]::Ordinal)
+    $tokens=$null;$errors=$null
+    if($offset -lt 0){throw 'Core Tools launcher marker missing.'}
+    $null=[Management.Automation.Language.Parser]::ParseInput($text.Substring($offset+$marker.Length),[ref]$tokens,[ref]$errors)
+    $bytes=$script:ReleaseEncoding.GetBytes($text)
+    if($errors.Count -or $bytes.Length -gt 4MB){throw 'Invalid Core lazy Tools payload.'}
+    return ,$bytes
+}
+
+
+# Core-only lazy Settings UI, leaving actual device/profile startup state
+# and all portable/Home paths unchanged.
+function Add-AttestedCoreLazySettingsTab {
+    param([byte[]]$Bat,[string]$Source)
+    $text=$script:ReleaseEncoding.GetString($Bat);$nl=[string][char]13+[string][char]10
+    $start='$settingsLayout=New-Object System.Windows.Forms.TableLayoutPanel'
+    $end='$tabs.Add_Selecting({param($s,$e)if($e.TabPage -eq $script:FaceitSettingsTab){$e.Cancel=$true;try{Update-FaceitSettingsPanel;$e.Cancel=$false}catch{Write-Log ''Settings check failed.'' ''WARN''}}})'
+    foreach($anchor in $start,$end){if([regex]::Matches($text,[regex]::Escape($anchor)).Count -ne 1){throw 'Core Settings anchors differ.'}}
+    $at=$text.IndexOf($start,[StringComparison]::Ordinal);$finish=$text.IndexOf($end,[StringComparison]::Ordinal)
+    if($finish -le $at){throw 'Core Settings region order differs.'}
+    $original=$text.Substring($at,$finish+$end.Length-$at)
+    $controls=$text.Substring($at,$finish-$at).TrimEnd([char]13,[char]10)
+    $attach='$script:FaceitSettingsTab.Controls.Add($settingsLayout)'+$nl
+    $closure='  if($managedUpdateButton.Visible){$a.UpdateCafe={$managedUpdateButton.PerformClick()}.GetNewClosure()}'
+    foreach($anchor in $attach,$closure){if([regex]::Matches($controls,[regex]::Escape($anchor)).Count -ne 1){throw 'Core Settings attachment or closure differs.'}}
+    # Callback originally resolved the eager top-level local button. Resolve
+    # the exact now-lazy script-owned button before capturing its closure.
+    $controls=$controls.Replace($attach,'').Replace($closure,'  $managedUpdateButton=$script:CafeCoreSettingsManagedUpdateButton'+$nl+$closure)
+    # Native attach/disposal can raise change notifications. Never save or
+    # refresh a half-constructed/disposing control set.
+    $save='{Save-FaceitSettingsFromUi}'
+    $profile='$script:FaceitCredentialProfileCombo.Add_SelectedIndexChanged({'
+    if([regex]::Matches($controls,[regex]::Escape($save)).Count -ne 4 -or [regex]::Matches($controls,[regex]::Escape($profile)).Count -ne 1){throw 'Settings save handler inventory differs.'}
+    $controls=$controls.Replace($save,'{if(-not $script:CafeCoreSettingsBuilding){Save-FaceitSettingsFromUi}}').Replace($profile,$profile+$nl+'    if($script:CafeCoreSettingsBuilding){return}')
+    $rx=[regex]'(?m)^(\$(?:script:)?[A-Za-z][A-Za-z0-9]*)=(?:New-Object System\.Windows\.Forms\.[A-Za-z]+|\[Windows\.Forms\.Button\]::new\(\)|New-CafeLabel[^\r\n]+)(?=\r?$)'
+    $alloc=$rx.Matches($controls)
+    if($alloc.Count -ne 33 -or @($alloc|Where-Object Value -match '=New-CafeLabel').Count -ne 9){throw 'Unexpected Settings allocation inventory.'}
+    $names=@($alloc|ForEach-Object {$_.Groups[1].Value}|Where-Object {$_ -clike '$script:*'}|ForEach-Object {"'"+$_.Substring(8)+"'"})
+    if($names.Count -ne 18 -or @($names|Select-Object -Unique).Count -ne $names.Count){throw 'Unexpected Settings script-owned controls.'}
+    $controls=$rx.Replace($controls,[Text.RegularExpressions.MatchEvaluator]{
+        param($m)
+        $variable=$m.Groups[1].Value
+        if($m.Value.Contains('=New-CafeLabel')){return $m.Value.Replace('=New-CafeLabel','=New-CafeCoreSettingsLabel')}
+        $line=$m.Value+$nl+'$script:CafeCoreSettingsOwned.Add('+$variable+')'
+        if($variable -ceq '$managedUpdateButton'){$line+=$nl+'$script:CafeCoreSettingsManagedUpdateButton=$managedUpdateButton'}
+        return $line
+    })
+    $marker='# POWERSHELL_GUI'+$nl;$offset=$text.IndexOf($marker,[StringComparison]::Ordinal)
+    if($offset -lt 0){throw 'Core Settings label marker missing.'}
+    $tokens=$null;$errors=$null;$ast=[Management.Automation.Language.Parser]::ParseInput($text.Substring($offset+$marker.Length),[ref]$tokens,[ref]$errors)
+    $labels=@($ast.EndBlock.Statements|Where-Object {$_ -is [Management.Automation.Language.FunctionDefinitionAst] -and $_.Name -ceq 'New-CafeLabel'})
+    if($errors.Count -or $labels.Count -ne 1){throw 'Exact Settings label helper missing.'}
+    $label=$labels[0].Extent.Text;$line='$label=New-Object System.Windows.Forms.Label'
+    if([regex]::Matches($label,[regex]::Escape($line)).Count -ne 1){throw 'Settings label allocation differs.'}
+    $label=$label.Replace('function New-CafeLabel {','function New-CafeCoreSettingsLabel {').Replace($line,$line+$nl+'    $script:CafeCoreSettingsOwned.Add($label)')
+    $template=[IO.File]::ReadAllText((Join-Path $Source 'launcher/managed/CafeCoreLazySettingsTemplate.txt'),$script:ReleaseEncoding).TrimEnd([char]13,[char]10) -replace '\r?\n',$nl
+    foreach($key in '@@LABEL@@','@@CONTROLS@@','@@NAMES@@'){if([regex]::Matches($template,[regex]::Escape($key)).Count -ne 1){throw 'Settings template marker missing.'}}
+    $replacement=$template.Replace('@@LABEL@@',$label).Replace('@@CONTROLS@@',$controls).Replace('@@NAMES@@',($names -join ','))
+    $text=$text.Replace($original,$replacement)
+    $tokens=$null;$errors=$null
+    $null=[Management.Automation.Language.Parser]::ParseInput($text.Substring($offset+$marker.Length),[ref]$tokens,[ref]$errors)
+    $bytes=$script:ReleaseEncoding.GetBytes($text)
+    if($errors.Count -or $bytes.Length -gt 4MB){throw 'Invalid Core lazy Settings payload.'}
+    return ,$bytes
+}
+# Only managed runtime payloads receive this independent UI transform.
+# Preserve the original editor C# block and wheel behavior byte for byte;
+# initializing an editor type is not required for dashboard first paint.
+function Add-AttestedManagedDeferredEditorHelper {
+    param([byte[]]$Bat)
+    $text=$script:ReleaseEncoding.GetString($Bat)
+    $nl=[string][char]13+[string][char]10
+    $marker='# POWERSHELL_GUI'+$nl
+    $offset=$text.IndexOf($marker,[StringComparison]::Ordinal)
+    if($offset -lt 0){throw 'Managed launcher marker missing.'}
+    $tokens=$null;$errors=$null
+    $ast=[Management.Automation.Language.Parser]::ParseInput($text.Substring($offset+$marker.Length),[ref]$tokens,[ref]$errors)
+    if($errors.Count){throw 'Unexpected editor source syntax.'}
+    $nodes=@($ast.EndBlock.Statements|Where-Object {
+        $_ -is [Management.Automation.Language.IfStatementAst] -and
+        $_.Extent.Text.StartsWith("if (-not ('CafeEditorScrollComboBox' -as [type])) {",[StringComparison]::Ordinal)
+    })
+    if($nodes.Count -ne 1 -or $nodes[0].Clauses.Count -ne 1 -or $nodes[0].ElseClause){throw 'Exact editor helper source differs.'}
+    $region=$nodes[0].Extent.Text
+    $types=@('CafeEditorScrollComboBox','CafeEditorScrollNumericUpDown','CafeEditorScrollTextBox','CafeEditorWheelScroll','CafeProfileEditorWheelMessageFilter')
+    foreach($name in $types){if([regex]::Matches($region,[regex]::Escape('class '+$name+' ')).Count -ne 1){throw 'Editor type inventory differs.'}}
+    $compile=@($nodes[0].FindAll({param($n) $n -is [Management.Automation.Language.CommandAst] -and $n.GetCommandName() -ceq 'Add-Type'},$true))
+    if($compile.Count -ne 1 -or [regex]::Matches($text,[regex]::Escape($region)).Count -ne 1){throw 'Unexpected editor compiler closure.'}
+    $lines=@(
+        '# CAFE_ATTESTED_MANAGED_LAZY_EDITOR_V1',
+        '$script:CafeDeferredEditorAttempted=$false',
+        'function Initialize-CafeDeferredEditorHelper {',
+        '$typeNames=@(''CafeEditorScrollComboBox'',''CafeEditorScrollNumericUpDown'',''CafeEditorScrollTextBox'',''CafeEditorWheelScroll'',''CafeProfileEditorWheelMessageFilter'')',
+        'if(-not @($typeNames|Where-Object {-not ($_ -as [type])}).Count){return}',
+        'if($script:CafeDeferredEditorAttempted){throw ''Profile editor UI helper is unavailable. Restart Cafe to retry.''}',
+        '$script:CafeDeferredEditorAttempted=$true',
+        '$timing=Start-CafeTimingOperation -Type ''Local'' -Name ''Profile editor UI helper on demand'' -Group Later',
+        'try{',
+        $region,
+        'if(@($typeNames|Where-Object {-not ($_ -as [type])}).Count){throw ''Editor helper types missing.''}',
+        'Complete-CafeTimingOperation -Id $timing -Outcome ''Success''',
+        '}catch{',
+        'Complete-CafeTimingOperation -Id $timing -Outcome ''Failed''',
+        'Write-Log (''Profile editor UI helper initialization failed: ''+$_.Exception.Message) ''ERROR''',
+        'throw ''Profile editor UI helper is unavailable. Restart Cafe to retry.''',
+        '}',
+        '}',
+        '# END CAFE_ATTESTED_MANAGED_LAZY_EDITOR_V1'
+    )
+    $text=$text.Replace($region,($lines -join $nl))
+    $caller='function Show-ProfileEditor {'+$nl+'    param([Parameter(Mandatory=$true)][string]$ProfileName,[switch]$CaptureOnOpen)'+$nl+'    if(-not $script:GamingProfiles.Contains($ProfileName)){throw "Unknown profile: $ProfileName"}'
+    if([regex]::Matches($text,[regex]::Escape($caller)).Count -ne 1){throw 'Exact editor first-action anchor differs.'}
+    $text=$text.Replace($caller,$caller+$nl+'    Initialize-CafeDeferredEditorHelper')
+    $offset=$text.IndexOf($marker,[StringComparison]::Ordinal)
+    $null=[Management.Automation.Language.Parser]::ParseInput($text.Substring($offset+$marker.Length),[ref]$tokens,[ref]$errors)
+    $result=$script:ReleaseEncoding.GetBytes($text)
+    if($errors.Count -or $result.Length -gt 4MB){throw 'Invalid generated lazy editor helper.'}
+    return ,$result
 }
 
 function Add-AttestedHomeStarterSettings {
@@ -360,7 +612,10 @@ try {
         if($version -cne $CorePackageVersion){throw 'The Core package did not get the intended version.'}
     }
     if($attestation){
-        $payload['cafe.bat']=Add-AttestedStartupProfileWorker $payload['cafe.bat'] $source
+        $payload['cafe.bat']=Add-AttestedStartupProfileWorker $payload['cafe.bat'] $source -CoreStageProbe:$CoreOnly
+        $payload['cafe.bat']=Add-AttestedManagedDeferredNativeHelpers $payload['cafe.bat']
+        $payload['cafe.bat']=Add-AttestedManagedDeferredEditorHelper $payload['cafe.bat']
+        if($CoreOnly){$payload['cafe.bat']=Add-AttestedCoreLazyToolsTab $payload['cafe.bat'] $source;$payload['cafe.bat']=Add-AttestedCoreLazySettingsTab $payload['cafe.bat'] $source}
         $null=Read-LauncherIdentity $payload['cafe.bat'] $payload['HomeRemote.ps1']
     }
     if($attestation -and -not $CoreOnly){

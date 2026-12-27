@@ -1,0 +1,28 @@
+name: Core routine version-plan synchronization review
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/cafe-core-plan-sync-review.yml'
+      - 'tools/cafe_core_plan_sync_review.py'
+      - 'tools/test_cafe_core_plan_sync_review.py'
+      - 'tools/cafe_core_manual_pilot_receipt_review.py'
+      - 'tools/test_cafe_core_manual_pilot_receipt_review.py'
+      - 'tools/cafe_core_manual_archive_review.py'
+      - 'tools/test_cafe_core_manual_archive_review.py'
+      - 'tools/cafe_core_routine_pilot.py'
+      - 'tools/cafe_routine_releases.py'
+permissions:
+  contents: read
+jobs:
+  offline-plan-review:
+    if: github.repository == 'fabjoncela/Cs-script' && github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - run: python3 -B -m unittest discover -s tools -p test_cafe_core_plan_sync_review.py
+      - run: python3 -B -m unittest discover -s tools -p test_cafe_core_manual_pilot_receipt_review.py
+      - run: python3 -B -m unittest discover -s tools -p test_cafe_core_manual_archive_review.py
+      - run: python3 -B -m unittest discover -s tools -p test_cafe_routine_releases.py

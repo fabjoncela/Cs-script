@@ -1,0 +1,46 @@
+name: Promote accepted Core 24.6 entry repair companions
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+jobs:
+  read-release-lock:
+    if: github.repository == 'fabjoncela/Cs-script' && github.ref == 'refs/heads/main'
+    environment: cafe-home-production
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    outputs:
+      checked-at: ${{ steps.lock.outputs.checked-at }}
+    steps:
+      - id: lock
+        env:
+          GH_TOKEN: ${{ secrets.CAFE_IMMUTABILITY_READ_TOKEN }}
+        run: |
+          set -euo pipefail
+          test "$(gh api --hostname github.com repos/fabjoncela/Cs-script/immutable-releases --jq .enabled)" = true
+          echo "checked-at=$(date -u +%s)" >> "$GITHUB_OUTPUT"
+  promote:
+    needs: read-release-lock
+    if: github.repository == 'fabjoncela/Cs-script' && github.ref == 'refs/heads/main'
+    environment: cafe-core-production
+    concurrency:
+      group: cafe-core-production
+      cancel-in-progress: false
+    permissions:
+      contents: write
+      actions: read
+      attestations: read
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Publish only the separately approved exact accepted .6 repair and Restore
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CAFE_REPO_IMMUTABILITY_CHECK_AT: ${{ needs.read-release-lock.outputs.checked-at }}
+          CAFE_CORE_REPAIR6_APPROVED: ${{ vars.CAFE_CORE_REPAIR6_APPROVED }}
+        run: python3 launcher/managed/Publish-CafeCoreRepair6Companions.py

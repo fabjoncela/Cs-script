@@ -91,7 +91,19 @@ try {
     foreach($bad in @($positive.Replace('2026.12.24.19','unknown'),$positive.Replace('"version"','"owner"'),($positive+' extra'),('{"schema":1,"status":"HomeStatusUnavailable","path":"private"}'),('x'*513))){
         if($valid.Invoke($null,@($bad))){throw 'Native status grammar admitted a private or malformed value.'}
     }
-    Write-Output 'PASS: inert native status pipe, stderr suppression and exact closed positive/negative receipt grammar.'
+    # Exact receipt on stdout plus any child stderr must be refused, rather
+    # than allowing valid-looking status to conceal a failed verification.
+    $reader=$assembly.GetType('CafeLauncher.HomeController.Program',$true).GetMethod('ReadStatusChild',[Reflection.BindingFlags]'NonPublic,Static')
+    $scriptText="[Console]::Out.WriteLine('"+$positive+"');[Console]::Error.Write('inert diagnostic')"
+    $encoded=[Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($scriptText))
+    $stderrStart=[Diagnostics.ProcessStartInfo]::new((Join-Path ([Environment]::SystemDirectory) 'WindowsPowerShell\v1.0\powershell.exe'),('-NoProfile -NonInteractive -EncodedCommand '+$encoded))
+    $stderrStart.UseShellExecute=$false;$stderrStart.CreateNoWindow=$true;$stderrStart.RedirectStandardOutput=$true;$stderrStart.RedirectStandardError=$true
+    $stderrChild=[Diagnostics.Process]::Start($stderrStart)
+    try{
+        if($reader.Invoke($null,@($stderrChild,[Diagnostics.Stopwatch]::StartNew())) -ne 75){throw 'Native status admitted child stderr.'}
+    }finally{if(-not $stderrChild.HasExited){$stderrChild.Kill()};$stderrChild.Dispose()}
+    Write-Output 'PASS: inert native status pipe, child stderr refusal and exact closed positive/negative receipt grammar.'
+    & (Join-Path $PSScriptRoot 'Test-CafeHomeStatusJobProcessFixture.ps1') -FixtureExe $build.Executable
     # Mutate one inert resource byte without changing PE size or the recorded digest.
     $bytes = [IO.File]::ReadAllBytes($build.Executable)
     $contents = [Text.Encoding]::GetEncoding(28591).GetString($bytes)
@@ -138,7 +150,11 @@ try {
                 try { $resource.CopyTo($file) } finally { $file.Dispose() }
             } finally { $resource.Dispose() }
         }
-        $proof = Import-Module (Join-Path $flatDir 'CafeManagedGitHubHomeSignIn.psm1') -PassThru -Force -DisableNameChecking
+        $sourceCheck = Join-Path $PSScriptRoot '../../../tools/Test-CafePowerShellReservedWrites.ps1'
+        & $sourceCheck -ExtractedScript $extracted.ToArray()
+        $signIn = Join-Path $flatDir 'CafeManagedGitHubHomeSignIn.psm1'
+        & (Join-Path $PSScriptRoot '../Test-CafeHomeRemoteUpdateDiscovery.ps1') -Source $signIn
+        $proof = Import-Module $signIn -PassThru -Force -DisableNameChecking
         if ('Open-CafeCommittedGitHubHomeAtSignIn' -cnotin $proof.ExportedFunctions.Keys) {
             throw 'The native Home candidate is missing its committed release verifier.'
         }

@@ -1,0 +1,39 @@
+function New-CafeCenterActivityDialogReview([string]$Root){
+    $dialog=[Windows.Forms.Form]::new();$dialog.Text='Cafe local Activity';$dialog.Size=[Drawing.Size]::new(760,420);$dialog.MinimumSize=[Drawing.Size]::new(560,300)
+    $dialog.StartPosition='CenterParent';$label=$null;$list=$null
+    try{
+        $rows=@(Get-CafeCenterActivity -Root $Root)
+        $label=[Windows.Forms.Label]::new();$label.Dock='Top';$label.Height=88
+        $heading='Only actions taken through this Control Center are recorded here. Tray and private dashboard activity are separate. Requested is not confirmed.'
+        if(-not $rows.Count){
+            $dir=Get-CafeCenterActivityDirectory $Root
+            $empty=if(-not $dir){'Local history is unavailable.'}
+            elseif(Test-CafeCenterLocalPathPresent (Join-Path $dir 'activity.v1.json')){
+                $data=Read-CafeCenterJson (Join-Path $dir 'activity.v1.json') 48KB
+                $schema=Get-CafeCenterField $data 'Schema'
+                $records=if($data){$data.PSObject.Properties['Records']}else{$null}
+                if(-not $data -or @($data.PSObject.Properties.Name).Count -ne 2 -or @($data.PSObject.Properties.Name|Where-Object {$_ -cnotin @('Schema','Records')}).Count -or
+                   ($schema -isnot [int] -and $schema -isnot [long]) -or $schema -ne 1 -or -not $records -or $records.Value -isnot [array] -or $records.Value.Count -gt 60){
+                    'Local history is unavailable or unreadable.'
+                }else{'No recent valid local actions. Expired or invalid records are not shown.'}
+            }
+            elseif(Test-CafeCenterLocalPathPresent (Join-Path $dir 'activity.v1.lock')){'No saved local actions. A previous history write may not have completed.'}
+            else{'No saved local Control Center actions yet.'}
+            $label.Text=$empty+[Environment]::NewLine+$heading
+        }else{$label.Text=$heading}
+        $label.AccessibleName=$label.Text
+        $list=[Windows.Forms.ListView]::new();$list.Dock='Fill';$list.View='Details';$list.FullRowSelect=$true;$list.AccessibleName='Recent local Control Center action results'
+        foreach($col in @(@('UTC',155),@('Component',120),@('Action',135),@('Outcome',90),@('Stage',140),@('Build',116))){[void]$list.Columns.Add($col[0],$col[1])}
+        foreach($r in $rows){
+            $item=[Windows.Forms.ListViewItem]::new($r.Utc)
+            foreach($name in @('Component','Action','Outcome','Stage','Build')){[void]$item.SubItems.Add([string]$r.$name)}
+            [void]$list.Items.Add($item)
+        }
+        $dialog.Controls.Add($list);$dialog.Controls.Add($label)
+        return [pscustomobject]@{Form=$dialog;Label=$label;List=$list}
+    }catch{if($list -and -not $list.IsDisposed){$list.Dispose()};if($label -and -not $label.IsDisposed){$label.Dispose()};$dialog.Dispose();throw}
+}
+function Show-CafeCenterActivity([string]$Root){
+    $view=New-CafeCenterActivityDialogReview $Root
+    try{[void]$view.Form.ShowDialog()}finally{$view.Form.Dispose()}
+}

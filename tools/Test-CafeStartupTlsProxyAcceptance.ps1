@@ -107,13 +107,17 @@ public sealed class CafeStartupTlsFixture : IDisposable {
 $tokens=$null;$errors=$null
 $ast=[Management.Automation.Language.Parser]::ParseFile($ManagedWorkerSource,[ref]$tokens,[ref]$errors)
 if($errors.Count){throw 'Startup worker source parse failed.'}
+$workerType=@($ast.EndBlock.Statements|Where-Object {$_ -is [Management.Automation.Language.FunctionDefinitionAst] -and $_.Name -ceq 'Initialize-CafeManagedStartupReadType'})
+if($workerType.Count -ne 1){throw 'Managed transport cleanup unavailable.'}
+. ([scriptblock]::Create($workerType[0].Extent.Text))
+Initialize-CafeManagedStartupReadType
 $fn=@($ast.EndBlock.Statements|Where-Object {$_ -is [Management.Automation.Language.FunctionDefinitionAst] -and $_.Name -ceq 'Get-CafeManagedCancellableStartupHttpBytes'})
 if($fn.Count -ne 1){throw 'Production transport function not unique.'}
 $parts=@($fn[0].Body.EndBlock.Statements);$start=-1
 for($i=0;$i -lt $parts.Count;$i++){if($parts[$i].Extent.Text -ceq 'Add-Type -AssemblyName System.Net.Http'){$start=$i;break}}
 if($start -lt 0){throw 'Exact production transport body absent.'}
 $body=($parts[$start..($parts.Length-1)]|ForEach-Object {$_.Extent.Text})-join [Environment]::NewLine
-$transport=[scriptblock]::Create('param([uri]$parsed,[int]$MaxBytes,[Threading.CancellationToken]$token); $script:CafeStartupReadCancel=$token;'+$body)
+$transport=[scriptblock]::Create('param([uri]$parsed,[int]$MaxBytes,[Threading.CancellationToken]$token); $script:CafeStartupReadCancel=$token;$parsedUris=@($parsed);'+$body)
 $priorProxy=[Net.WebRequest]::DefaultWebProxy;$priorTls=[Net.ServicePointManager]::SecurityProtocol
 $cert=$null;$publicCert=$null;$store=$null;$added=$false
 try{

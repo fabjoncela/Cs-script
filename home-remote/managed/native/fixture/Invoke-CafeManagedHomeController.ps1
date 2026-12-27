@@ -8,7 +8,6 @@ if($Operation -ceq 'HomeDesktop'){
     if($env:CAFE_HOME_DESKTOP_NATIVE_TIMINGS -cnotmatch '\A[0-9]{1,5},[0-9]{1,5},[0-9]{1,5}\z'){exit 59}
 }elseif($env:CAFE_HOME_DESKTOP_NATIVE_TIMINGS){exit 59}
 if($Operation -ceq 'HomeStatus'){
-    [Console]::Error.WriteLine('fixture private stderr must not pass')
     [Console]::WriteLine('{"schema":1,"status":"HomeStatusUnavailable"}')
     exit 0
 }

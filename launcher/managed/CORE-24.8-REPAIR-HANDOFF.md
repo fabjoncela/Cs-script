@@ -8,7 +8,9 @@ genuine .24.6 enrollment, explicit No and Yes, and candidate launch failure
 with rollback in [hosted Windows run 51668862911](https://github.com/fabjoncela/Cs-script/actions/runs/51668862911).
 The .24.7 runtime/setup were never published.
 
-## One-time repair (planned handoff, not currently a public download)
+## One-time repair (exact .24.6 companions published)
+
+The independently reviewed .24.6→.24.8 [Repair companion](https://github.com/fabjoncela/Cs-script/releases/tag/cafe-github-core-entry-repair-v2026.12.24.6-to-2026.12.24.8) and [Restore companion](https://github.com/fabjoncela/Cs-script/releases/tag/cafe-github-core-entry-restore-v2026.12.24.6-to-2026.12.24.8) were published as immutable prereleases in successful protected promotion [51864027619](https://github.com/fabjoncela/Cs-script/actions/runs/51864027619). The exact owner-approved original .24.6 enrollment is still required; this does not publish the .24.5 variant, authorize other original setups or newer runtime versions as substitutes, or provide a generic repair. The independently approved companion hash and local consent below remain required.
 
 1. Confirm which setup originally enrolled the regular Windows account. If it
    originally used the exact .24.5 or .24.6 setup, with the normal minimum

@@ -1916,6 +1916,7 @@ function Invoke-HomeAgentPoll($Config,[bool]$Ready,[ref]$RetryV2After,[bool]$Pau
                               [ref]$SessionNegotiated,[ref]$ShutdownNegotiated,$Center=$null) {
     $reportPause=$Paused -and -not $Ready
     $now=[DateTime]::UtcNow.Ticks
+    $centerRejection=''
     if($now -ge $RetryV2After.Value){
         try{
             $playBlocker=if($LauncherMissing -and -not $reportPause){'launcher_missing'}else{''}
@@ -1943,6 +1944,43 @@ function Invoke-HomeAgentPoll($Config,[bool]$Ready,[ref]$RetryV2After,[bool]$Pau
             }catch{
                 $response=$_.Exception.Response
                 if((-not $sessionAllowed.Count -and -not $Center) -or -not $response -or [int]$response.StatusCode -ne 400){throw}
+                if($Center){
+                    # The authenticated v2 endpoint may provide one fixed
+                    # rejection reason. Never copy raw header/body text into
+                    # diagnostics, and never let it change negotiation/retry.
+                    $centerRejection='PollRejectedUnknown'
+                    try{
+                        if($response.Headers -is [Net.WebHeaderCollection]){
+                            $values=@($response.Headers.GetValues('X-Cafe-Poll-Rejection'))
+                            if($values.Count -eq 1 -and $values[0] -is [string]){
+                                $mapped=switch -CaseSensitive ($values[0]){
+                                    'center_shape' {'PollRejectedCenterShape'}
+                                    'versions_shape' {'PollRejectedVersionsShape'}
+                                    'versions_value' {'PollRejectedVersionsValue'}
+                                    'updates_shape' {'PollRejectedUpdatesShape'}
+                                    'updates_value' {'PollRejectedUpdatesValue'}
+                                    'starter_version_required' {'PollRejectedStarterVersionRequired'}
+                                    'starter_version_unexpected' {'PollRejectedStarterVersionUnexpected'}
+                                    'allowed_shape' {'PollRejectedCenterAllowedShape'}
+                                    'allowed_value' {'PollRejectedCenterAllowedValue'}
+                                    'allowed_duplicate' {'PollRejectedCenterAllowedDuplicate'}
+                                    'receipt_shape' {'PollRejectedReceiptShape'}
+                                    'receipt_id' {'PollRejectedReceiptId'}
+                                    'receipt_result' {'PollRejectedReceiptResult'}
+                                    'poll_content_type' {'PollRejectedContentType'}
+                                    'poll_body' {'PollRejectedBody'}
+                                    'poll_shape' {'PollRejectedShape'}
+                                    'poll_ready' {'PollRejectedReady'}
+                                    'poll_allowed_shape' {'PollRejectedAllowedShape'}
+                                    'poll_allowed_value' {'PollRejectedAllowedValue'}
+                                    'poll_allowed_duplicate' {'PollRejectedAllowedDuplicate'}
+                                    'poll_processing' {'PollRejectedProcessing'}
+                                }
+                                if($mapped -is [string]){$centerRejection=$mapped}
+                            }
+                        }
+                    }catch{} # Diagnostics must not interfere with fallback.
+                }
                 # Rollback to an older v2 backend may reject these action names.
                 # Retry the negotiation once, without sending session permissions.
                 if($SessionNegotiated){$SessionNegotiated.Value=$false}
@@ -1963,7 +2001,7 @@ function Invoke-HomeAgentPoll($Config,[bool]$Ready,[ref]$RetryV2After,[bool]$Pau
                 $ShutdownNegotiated.Value=$feature -is [bool] -and $feature
                 if(-not $ShutdownNegotiated.Value){$sessionAllowed=@($sessionAllowed | Where-Object {$_ -cne 'shutdown-pc'})}
             }
-            return @{Version=2;Answer=$answer;Allowed=($available+$sessionAllowed);CenterSent=$sentCenter}
+            return @{Version=2;Answer=$answer;Allowed=($available+$sessionAllowed);CenterSent=$sentCenter;CenterRejection=$centerRejection}
         }catch{
             # Legacy dashboards return 400 for unknown device paths. This fallback
             # sends only basic permissions. Never downgrade a rejected pairing.
@@ -1976,7 +2014,7 @@ function Invoke-HomeAgentPoll($Config,[bool]$Ready,[ref]$RetryV2After,[bool]$Pau
     }
     $basic=@($Config.Allowed | Where-Object {$_ -cin $actionsBasic})
     $answer=Call-Home $Config.Origin $Config.Token '/device/poll' @{ready=$Ready;allowed=$basic} $reportPause
-    return @{Version=1;Answer=$answer;Allowed=$basic}
+    return @{Version=1;Answer=$answer;Allowed=$basic;CenterRejection=$centerRejection}
 }
 
 function Test-HomeV2JobFields($Job) {
@@ -2152,7 +2190,20 @@ function Get-HomeCenterPoll($Managed,$State,$Config,$Lease,[bool]$Ready) {
     if($status -and $status.Clock.ElapsedMilliseconds -lt 300000 -and
        $status.Origin -ceq $Config.Origin -and $status.Token -ceq $Config.Token){
         $updates=$status.Updates
-        $starterVersion=$status['StarterVersion']
+        # A no-output conditional in a different PowerShell runspace can
+        # arrive as AutomationNull and serialize as {}, not JSON null.
+        # Only an exact typed Starter version with matching status is evidence.
+        if($updates -is [Collections.IDictionary] -and $updates.Contains('starter')){
+            $candidate=$status['StarterVersion']
+            if($candidate -is [string] -and $candidate -cmatch '\A[0-9]{4}\.[0-9]{1,2}\.[0-9]{1,2}\.[1-9][0-9]{0,8}\z'){
+                $starterVersion=[string]$candidate
+            }else{
+                # Preserve the shared status and reporting for Cafe/Agent;
+                # unavailable Starter evidence remains Unknown.
+                $copy=@{};foreach($name in $updates.Keys){if($name -cne 'starter'){$copy[$name]=$updates[$name]}}
+                $updates=$copy
+            }
+        }
     }
     $receipt=$State.CenterReceipt
     $wireReceipt=$null
@@ -2232,15 +2283,37 @@ function Invoke-HomeAgentWork($State,$Wake,$Managed) {
             }
             $diagnosticStep='poll'
             $diagnosticClock.Restart()
-            $center=if($centerNegotiated -and $Managed){Get-HomeCenterPoll $Managed $State $cfg $lease $isReady}
             $receipt=$State['CenterReceipt']
+            $center=if($centerNegotiated -and $Managed){Get-HomeCenterPoll $Managed $State $cfg $lease $isReady}
+            # The STA can publish a new completion while the worker snapshots
+            # or sends a poll. Only a wire receipt matching this exact captured
+            # completion can be retired after successful transport.
+            $matchedReceipt=($receipt -and $center -and $center.receipt -and
+                $center.receipt.id -ceq $receipt.Id -and $center.receipt.result -ceq $receipt.Result)
+            if($matchedReceipt -and $receipt.Action -ceq 'check-updates' -and -not $receipt['DiagnosticOffered']){
+                $receipt.DiagnosticOffered=$true
+                Write-HomeGitHubTrayTrialDiagnostic $Managed RemoteCheck ReceiptOffered
+            }
             $poll=Invoke-HomeAgentPoll $cfg $isReady ([ref]$retryV2After) ($State.Paused -and -not $State.Quitting) $launcherMissing ([ref]$sessionNegotiated) ([ref]$shutdownNegotiated) $center
             $answer=$poll.Answer
             $centerFeature=if($answer -is [Collections.IDictionary]){$answer['control_center_v1']}
                            elseif($answer -and $answer.PSObject.Properties['control_center_v1']){$answer.control_center_v1}
             $centerNegotiated=($poll.Version -eq 2 -and $centerFeature -is [bool] -and $centerFeature)
-            if($centerNegotiated -and $poll.CenterSent -and $center -and $center.receipt -and $State.CenterReceipt -eq $receipt){
-                $State.CenterReceipt=$null
+            $retiredReceipt=$false
+            if($centerNegotiated -and $poll.CenterSent -and $matchedReceipt){
+                [Threading.Monitor]::Enter($State.SyncRoot)
+                try{
+                    if([object]::ReferenceEquals($State['CenterReceipt'],$receipt)){
+                        $State.CenterReceipt=$null;$retiredReceipt=$true
+                    }
+                }finally{[Threading.Monitor]::Exit($State.SyncRoot)}
+            }
+            if($retiredReceipt){
+                if($receipt.Action -ceq 'check-updates'){Write-HomeGitHubTrayTrialDiagnostic $Managed RemoteCheck ReceiptPollSucceeded}
+            }elseif($matchedReceipt -and $receipt.Action -ceq 'check-updates' -and -not $receipt['DiagnosticNotAccepted']){
+                $receipt.DiagnosticNotAccepted=$true
+                Write-HomeGitHubTrayTrialDiagnostic $Managed RemoteCheck ReceiptPollNotAccepted
+                if($poll['CenterRejection']){Write-HomeGitHubTrayTrialDiagnostic $Managed RemoteCheck $poll['CenterRejection']}
             }
             $State.LastWake=ConvertTo-HomeWakeSummary $answer.last_wake ([DateTimeOffset]::UtcNow.ToUnixTimeSeconds())
             $State.LastPoll=[DateTime]::UtcNow.Ticks
@@ -2250,8 +2323,22 @@ function Invoke-HomeAgentWork($State,$Wake,$Managed) {
             if($centerNegotiated -and $null -ne $answer.job -and $answer.job.action -cin $actionsCenter){
                 $job=$answer.job
                 if($poll.CenterSent -and (Test-HomeCenterJob $job $center)){
-                    if($lease){$lease.Dispose();$lease=$null}
-                    $State.CenterRequest=@{Id=$job.id;Action=$job.action;Origin=$cfg.Origin;Token=$cfg.Token;Clock=$diagnosticClock}
+                    $claimed=$false
+                    [Threading.Monitor]::Enter($State.SyncRoot)
+                    try{
+                        $currentReceipt=$State['CenterReceipt']
+                        # A response may carry a new distinct claim after the
+                        # prior receipt was ignored/expired server-side. Never
+                        # replay the captured ID or overwrite a newer local
+                        # completion that appeared during this poll.
+                        if((-not $receipt -or $job.id -cne $receipt.Id) -and
+                           (-not $currentReceipt -or [object]::ReferenceEquals($currentReceipt,$receipt))){
+                            if($lease){$lease.Dispose();$lease=$null}
+                            $State.CenterRequest=@{Id=$job.id;Action=$job.action;Origin=$cfg.Origin;Token=$cfg.Token;Clock=$diagnosticClock}
+                            $claimed=$true
+                        }
+                    }finally{[Threading.Monitor]::Exit($State.SyncRoot)}
+                    if($claimed -and $job.action -ceq 'check-updates'){Write-HomeGitHubTrayTrialDiagnostic $Managed RemoteCheck Claimed}
                 }
             }elseif($null -ne $answer.job){
                 if($Managed -and $isReady){$State.ManagedInFlight=$true}
@@ -2847,6 +2934,7 @@ function Invoke-HomeCenterRequest($Managed,$State,$View,$Wake,$Context,$Request)
             $bridge=$Managed.GitHubBoot.RemoteCenter
             if($bridge.Check -and (& $bridge.Check -RemoteRequest)){
                 $State.CenterChecking=$receipt
+                Write-HomeGitHubTrayTrialDiagnostic $Managed RemoteCheck DiscoveryAccepted
                 $State.CenterUpdates=@{Origin=$Request.Origin;Token=$Request.Token;Clock=[Diagnostics.Stopwatch]::StartNew();
                                        Updates=@{cafe='checking';agent='checking'}}
                 $receipt=$null
@@ -2857,7 +2945,10 @@ function Invoke-HomeCenterRequest($Managed,$State,$View,$Wake,$Context,$Request)
         if($desktop){$desktop.Dispose()}
         if($activity){$activity.Dispose()}
         if($pair){$pair.Dispose()}
-        if($receipt -and -not $State.CenterRestart){$State.CenterReceipt=$receipt}
+        if($receipt -and -not $State.CenterRestart){
+            if($receipt.Action -ceq 'check-updates'){Write-HomeGitHubTrayTrialDiagnostic $Managed RemoteCheck Deferred}
+            $State.CenterReceipt=$receipt
+        }
         $State.CenterRequest=$null
         [void]$Wake.Set()
     }
@@ -3096,7 +3187,7 @@ function Show-HomeAgentTray($Managed) {
             $functions+=@('Test-HomeManagedSafeItem','Read-HomeManagedRecord','Get-HomeManagedFileDigest','Get-HomeManagedBootstrap',
                           'Test-HomeManagedRecordIdentity','Test-HomeManagedLaunch','Test-HomeManagedStop','Confirm-HomeManagedStop',
                           'Enter-HomeManagedActivity','Test-HomeManagedDispatch','Test-HomeGitHubAgentDispatch','Set-HomeManagedWorkerEnvironment',
-                          'Read-HomeCenterPermissions','Get-HomeManagedOpenCafeBootstrap','Start-HomeManagedOpenCafe','Start-HomeVerifiedNvidiaPanel','Test-HomeGitHubLauncherFence','Start-HomeGitHubOpenCafe')
+                          'Read-HomeCenterPermissions','Write-HomeGitHubTrayTrialDiagnostic','Get-HomeManagedOpenCafeBootstrap','Start-HomeManagedOpenCafe','Start-HomeVerifiedNvidiaPanel','Test-HomeGitHubLauncherFence','Start-HomeGitHubOpenCafe')
         }
         $definitions=foreach($name in $functions){
             "function $name {"+[Environment]::NewLine+(Get-Command -Name $name -CommandType Function).Definition+[Environment]::NewLine+'}'
@@ -3296,6 +3387,7 @@ Invoke-HomeAgentWork $shared $signal $managedWorker
                 $receipt=$state.CenterChecking
                 $outcome=$centerBridge.Outcome
                 $receipt.Result=if($outcome.Updates.cafe -ceq 'failed'){'center_failed'}else{'center_checked'}
+                Write-HomeGitHubTrayTrialDiagnostic $Managed RemoteCheck $(if($receipt.Result -ceq 'center_failed'){'DiscoveryFailed'}else{'DiscoveryCompleted'})
                 $state.CenterUpdates=@{Origin=$receipt.Origin;Token=$receipt.Token;Clock=[Diagnostics.Stopwatch]::StartNew();
                                        Updates=$outcome.Updates;StarterVersion=$outcome.StarterVersion}
                 $centerBridge.Outcome=$null
@@ -3967,11 +4059,15 @@ if($Managed -and $Managed['GitHubStartupOnly'] -and $Managed.GitHubBoot -and
                 'VerifiedReleaseUnavailable' {'A compatible published Starter could not be verified. Nothing was enabled. Try again when a verified release is available.'}
                 'PrivateServeProofRequired' {'The current pairing could not verify the private dashboard. Nothing was enabled.'}
                 'AlreadyExistsOrOff' {'Starter is already installed, turned off, or needs local recovery. Setup will not overwrite it.'}
+                'PartialStarterRecoveryRequired' {'An interrupted setup retained a local receipt. Do not retry, delete files or unpair. Separate verified recovery is required.'}
+                'PartialStarterStateUnverified' {'Starter records cannot be verified. Keep existing files and pairing; no setup was attempted.'}
                 'RegisteredStartRequested' {'Starter installed. Close Settings, quit the Agent normally, then Start Home Agent locally. After restart, wait for Quit and allow Start agent.'}
                 'RegisteredStartNotVerified' {'Starter installed; listener not confirmed. Restart the Agent normally using local Start Home Agent, then check status. Do not run setup again.'}
                 'UnusedRegistrationRetired' {'Unused registration cleared. Choose Enable Home Starter again to continue.'}
                 'EnrollmentUnknownReviewRequired' {'Setup could not confirm private dashboard registration. It will not retry automatically.'}
-                'LiveReceiverNotVerified' {'The trial did not check in. Starter remains off; existing Home controls were not changed.'}
+                'LiveReceiverNotVerified' {'The trial did not check in. A local receipt may remain. Do not retry setup; separate recovery is required.'}
+                'ScopedReceiptInert' {'Setup left an inactive local receipt. Do not retry or remove files; verified recovery is required.'}
+                'EnrollmentUnconfirmed' {'Setup could not confirm enrollment. Keep existing files and pairing; do not retry automatically.'}
                 'DeferredBusy' {'Wait until the current action finishes and close CS2. No startup task was changed.'}
                 'NotAuthorized' {'Setup could not verify the local Home Agent and pairing. Keep your current pairing; nothing was enabled.'}
                 'StartupDisabled' {'Enable the Home Agent startup option first, then try again.'}
@@ -3998,6 +4094,8 @@ if($Managed -and $Managed['GitHubStartupOnly'] -and $Managed.GitHubBoot -and
                 $status=& $Managed.GitHubBoot.StarterRetirement $form $choice
                 $starterLabel.Text=switch -CaseSensitive ($status){
                     'NotApproved' {'Nothing changed.'}
+                    'PartialStarterRecoveryRequired' {'Interrupted setup is not an active enrollment. Normal Remove cannot recover it; keep the files and pairing.'}
+                    'PartialStarterStateUnverified' {'Starter records cannot be verified. No removal was attempted.'}
                     'LocalOffRemoteUnconfirmed' {'Starter is off locally; remote revocation not confirmed.'}
                     'LocalOffRemovedRemoteConfirmed' {'Optional Starter removed and its dashboard registration retired.'}
                     'LocalOffAlreadyRemovedRemoteConfirmed' {'Optional Starter already removed; dashboard registration retired.'}

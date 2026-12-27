@@ -9,8 +9,44 @@ $file=Join-Path $tmp 'github-home-signin-recovery.v1'
 try{
     & $m {
         param($folder,$file)
+        # Real disposable FileShare.None contention: only acquisition waits;
+        # no command can be replayed because this helper accepts no signal.
+        $stateFile=Join-Path $folder 'github-home-update-state.v1'
+        if((Get-CafeLocalQuitUpdateStateIdentity $folder) -cne 'Absent'){throw 'Absent selection witness differs.'}
+        [IO.File]::WriteAllBytes($stateFile,[byte[]](1,2,3))
+        $witness=Get-CafeLocalQuitUpdateStateIdentity $folder
+        [IO.File]::WriteAllBytes($stateFile,[byte[]](1,2,4))
+        if($witness -ceq (Get-CafeLocalQuitUpdateStateIdentity $folder)){throw 'Changed protected selection bytes missed.'}
+        [IO.File]::Delete($stateFile)
+        $lockFile=Join-Path $folder 'quit-presignal-fixture.lock'
+        $state=@{Held=[IO.FileStream]::new($lockFile,'CreateNew','ReadWrite','None');Attempts=0}
+        $open={ $state.Attempts++;try{[IO.FileStream]::new($lockFile,'Open','ReadWrite','None')}catch [IO.IOException]{return} }.GetNewClosure()
+        try{
+            $acquired=Wait-CafeLocalQuitActivityFence $open {$true} ({$state.Held.Dispose()}.GetNewClosure())
+            if(-not $acquired -or $state.Attempts -ne 2){throw 'Bounded acquisition did not wait for real exclusive lease release.'}
+            $acquired.Dispose()
+            $state.Attempts=0;$g=@{Count=0}
+            $acquired=Wait-CafeLocalQuitActivityFence $open ({$g.Count++;$g.Count -eq 1}.GetNewClosure()) {}
+            if($acquired -or $state.Attempts -ne 1){throw 'Changed pre-signal guard admitted lease.'}
+            $probe=[IO.FileStream]::new($lockFile,'Open','ReadWrite','None');$probe.Dispose()
+            $state.Attempts=0;$state.Held=[IO.FileStream]::new($lockFile,'Open','ReadWrite','None')
+            $acquired=Wait-CafeLocalQuitActivityFence $open {$true} {}
+            if($acquired -or $state.Attempts -ne 21){throw 'Busy acquisition is not attempt bounded.'}
+        }finally{if($state.Held){$state.Held.Dispose()};[IO.File]::Delete($lockFile)}
         $context=@{Root=$folder;File=$file;Entropy=$script:Utf8.GetBytes('CafeGitHubHomeSignIn-v1|'+$folder)}
         $policy=@{Owner='S-1-5-21-111-222-333-1001';Version='2026.12.22.2';Controller=('1'*64);Legacy=('2'*64)}
+        # A predecessor is accepted only from the exact authenticated
+        # completed controller-rebind archive for the same pair and route.
+        $priorBytes=$script:Utf8.GetBytes('inert controller predecessor')
+        $oldHash=& $script:Core {param($b) Get-CafeManagedSHA $b} $priorBytes
+        $nextHash='a'*64;$historyPair='b'*64;$historyRoute='fixture-route'
+        $history=[pscustomobject]@{schema=2;id=('1'*32);pair=$historyPair;route=$historyRoute;items=@(for($i=0;$i -lt 4;$i++){[pscustomobject]@{old=[Convert]::ToBase64String($priorBytes);before=$oldHash;after=$nextHash}})}
+        if((Get-CafeStarterHistoricalControllerFromRebind $history $nextHash $historyPair $historyRoute) -cne $oldHash){throw 'Valid authenticated predecessor identity lost.'}
+        foreach($case in @(@{Controller=('c'*64);Pair=$historyPair;Route=$historyRoute},@{Controller=$nextHash;Pair=('d'*64);Route=$historyRoute},@{Controller=$nextHash;Pair=$historyPair;Route='changed-route'})){
+            if(Get-CafeStarterHistoricalControllerFromRebind $history $case.Controller $case.Pair $case.Route){throw 'Foreign controller, pair or route accepted.'}
+        }
+        $history.items[0].old=[Convert]::ToBase64String($script:Utf8.GetBytes('tampered inert bytes'))
+        if(Get-CafeStarterHistoricalControllerFromRebind $history $nextHash $historyPair $historyRoute){throw 'Tampered predecessor bytes accepted.'}
         # Reproduce the actual deferred gate while using disposable session
         # and task adapters. A private function name must survive closure scope.
         $sessions=New-Module -ScriptBlock {function Get-CafeObservedInteractiveSession {'SingleObservedInteractiveSession'}}
@@ -188,6 +224,15 @@ try{
             StopCandidate={$counts.AllowStop}.GetNewClosure()
             RestoreLegacy={$counts.Restored++;return $true}.GetNewClosure()}
         try{
+            # Closing/declining the future setup approval must never enter
+            # the transaction. WhatIf also must not park/start or write a route.
+            $beforeRouteCalls=$script:FixtureRouteCalls
+            if((Invoke-CafePublishedHomeFirstSwitch -Policy $handoff -Local $adapter -ExplicitConsent:$false -Confirm:$false) -cne 'NotAuthorized' -or
+               (Invoke-CafePublishedHomeFirstSwitch -Policy $handoff -Local $adapter -ExplicitConsent -WhatIf) -cne 'NotAuthorized' -or
+               $counts.Parks -ne 0 -or $counts.Restored -ne 0 -or $script:FixtureRouteCalls -ne $beforeRouteCalls -or
+               [IO.File]::Exists((Join-Path $folder 'github-home-handoff.pending')) -or [IO.File]::Exists($script:FixtureContext.File)){
+                throw 'Declined setup or preview reached the Home first-switch transaction.'
+            }
             foreach($flag in @($false,$true)){
                 $withFlag=$handoff.Clone();$withFlag.AllowAutomaticHomeUpdates=$flag
                 $routeOnly=Get-CafeHomeFirstSwitchRoutePolicy $withFlag
@@ -384,7 +429,31 @@ try{
                     [IO.File]::WriteAllText($item,'inert')
                     try{
                         if(Test-CafeControllerReplacementPreservesStarter $folder){throw 'Controller replacement would strand Starter.'}
+                        if([IO.File]::ReadAllText($item) -cne 'inert'){throw 'Guard modified retained Starter receipt.'}
                     }finally{[IO.File]::Delete($item)}
+                    $null=[IO.Directory]::CreateDirectory($item)
+                    try{
+                        if(Test-CafeControllerReplacementPreservesStarter $folder){throw 'Malformed Starter record permitted controller replacement.'}
+                        if(-not [IO.Directory]::Exists($item)){throw 'Guard modified malformed Starter record.'}
+                    }finally{[IO.Directory]::Delete($item,$false)}
+                }
+                $slotRoot=Join-Path $starterFixture 'slots'
+                $slot=Join-Path $slotRoot '2026.12.23.3'
+                $null=[IO.Directory]::CreateDirectory($slot)
+                $accepted=Join-Path $slot 'starter-accepted.v1'
+                [IO.File]::WriteAllText($accepted,'orphan-proof')
+                try{
+                    if(Test-CafeControllerReplacementPreservesStarter $folder){throw 'Orphan accepted slot permitted controller replacement.'}
+                    if([IO.File]::ReadAllText($accepted) -cne 'orphan-proof'){throw 'Guard modified orphan receipt.'}
+                }finally{[IO.File]::Delete($accepted);[IO.Directory]::Delete($slot,$false)}
+                try{if(Test-CafeControllerReplacementPreservesStarter $folder){throw 'Empty slots directory treated as vacant Starter.'}}finally{[IO.Directory]::Delete($slotRoot,$false)}
+                foreach($leaf in @('slots','StarterOff','unknown-file')){
+                    $unknown=Join-Path $starterFixture $leaf
+                    [IO.File]::WriteAllText($unknown,'untouched')
+                    try{
+                        if(Test-CafeControllerReplacementPreservesStarter $folder){throw 'Unknown/partial Starter inventory permitted controller replacement.'}
+                        if([IO.File]::ReadAllText($unknown) -cne 'untouched'){throw 'Guard modified partial Starter inventory.'}
+                    }finally{[IO.File]::Delete($unknown)}
                 }
                 foreach($leaf in @('slots','UsedRequests','unknown-recovery-directory')){
                     $item=Join-Path $starterFixture $leaf

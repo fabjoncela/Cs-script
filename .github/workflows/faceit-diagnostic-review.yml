@@ -1,0 +1,50 @@
+name: Review FACEIT button diagnostics
+on:
+  pull_request:
+    paths:
+      - 'cafe.bat'
+      - 'faceit-helper/**'
+      - 'tools/pack_faceit_helper.py'
+      - 'tools/Test-FaceitButtonDiagnostic.ps1'
+      - '.github/workflows/faceit-diagnostic-review.yml'
+permissions:
+  contents: read
+jobs:
+  diagnostic-fixtures:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Verify embedded helper and portable budget
+        run: python tools/pack_faceit_helper.py --check
+      - name: Run native read-only diagnostic fixture on a disposable UI
+        shell: powershell
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          # The official download host denies GitHub hosted runners (HTTP 403).
+          # Use the same version's official GitHub release, exact reviewed ZIP
+          # digest, without installing or modifying the production downloader.
+          $root = Join-Path $env:RUNNER_TEMP ('CafeFaceitFixtureAhk-' + [guid]::NewGuid().ToString('N'))
+          New-Item -ItemType Directory -Path $root | Out-Null
+          gh release download v2.0.31 --repo AutoHotkey/AutoHotkey --pattern AutoHotkey_2.0.31.zip --dir $root
+          if ($LASTEXITCODE -ne 0) { throw 'Could not download the pinned official fixture runtime.' }
+          $archive = Join-Path $root 'AutoHotkey_2.0.31.zip'
+          if ((Get-Item -LiteralPath $archive).Length -ne 3160453 -or
+              (Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash.ToLowerInvariant() -cne 'ca1a595aca4528755d8d4cd7fed23d497a37bd9a0b6892072612d68dee1bd00a') {
+            throw 'Official fixture runtime archive size or SHA-256 mismatch.'
+          }
+          Expand-Archive -LiteralPath $archive -DestinationPath (Join-Path $root 'extracted') -ErrorAction Stop
+          $runtime = @(Get-ChildItem -LiteralPath (Join-Path $root 'extracted') -Filter AutoHotkey64.exe -File -Recurse)
+          if ($runtime.Count -ne 1 -or [Diagnostics.FileVersionInfo]::GetVersionInfo($runtime[0].FullName).ProductVersion -notmatch '^2\.0\.31(?:\.|$)') {
+            throw 'Pinned fixture runtime is missing or has the wrong version.'
+          }
+          # Each script owns its native exit status. The credential fixture
+          # intentionally performs a failing local Git lookup as a negative
+          # assertion; don't carry that expected native exit into later tests.
+          $native = Join-Path $PSHOME 'powershell.exe'
+          & $native -NoProfile -NonInteractive -File ./tools/Test-FaceitButtonDiagnostic.ps1 -RuntimePath $runtime[0].FullName -RunDisposableUia
+          if ($LASTEXITCODE -ne 0) { throw 'Disposable diagnostic fixture failed.' }
+          & $native -NoProfile -NonInteractive -File ./tools/Test-FaceitAutomation.ps1
+          if ($LASTEXITCODE -ne 0) { throw 'Credential storage fixture failed.' }
+          & $native -NoProfile -NonInteractive -File ./tools/Test-RdyRepeek.ps1
+          if ($LASTEXITCODE -ne 0) { throw 'Repeek source fixture failed.' }

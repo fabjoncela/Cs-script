@@ -1,0 +1,23 @@
+name: Home retained controller scheduled rollback review
+on:
+  pull_request:
+    paths:
+      - 'tools/Test-CafeRetained266ScheduledRollbackIntegration.ps1'
+      - '.github/workflows/cafe-home-scheduled-rollback-review.yml'
+permissions:
+  contents: read
+jobs:
+  scheduled-rollback-fixture:
+    if: github.repository == 'fabjoncela/Cs-script' && github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: windows-2025
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Run exact retained native scheduled rollback integration fixture
+        shell: powershell
+        run: |
+          $ErrorActionPreference='Stop'
+          & ./tools/Test-CafeRetained266ScheduledRollbackIntegration.ps1

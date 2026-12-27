@@ -145,3 +145,111 @@ or a ProDesk passphrase. A separate authorization of that verified Home
 bootstrap release and genuine acceptance test remains required. Do not
 substitute the build-only verification UI for enrollment or enable a new
 Settings download until then.
+
+## Minimal owner handoff checklist (planning only, 2026-12-26)
+
+This checkpoint is for an existing **legacy paired Home** Windows account, not the already switched .26.2 gaming PC and not a regular Cafe PC. The source is reviewed through the private scheduler receipt bridge (#371); nothing in this checklist delegates installation authority or publishes an installer. The already-managed PC does not need first enrollment again.
+
+| Step | Reuse, exact evidence, and remaining work |
+| --- | --- |
+| 1. Freeze Home-only build inputs | Use `cafe-home-first-enrollment-build.yml` on reviewed main for a build-only closed archive + its GitHub provenance. Independently select the immutable `cafe-github-home-v<runtime>` manifest, ZIP and proof, all exact SHA-256, source and strict lower minimum version; verify the matching independently attested controller EXE and proof under its distinct existing policy. The public .26.2 runtime and retained controller build 51865078136 are useful review inputs, not a published setup distribution nor a promise later source is installed. |
+| 2. Establish verifier separately | The independently reviewed Core handoff already uses the exact Windows Authenticode-verified GitHub CLI (`gh.exe`, SHA-256 `0f91a3524706cd8dd4842ba269d972952683e5380dbf73c86330195e7a6e8cab`) and trusted-root SHA-256 `5c2561eca7f9788cc64936d823f42674c793ffabd41a345ef78dfad111881940`, from the existing immutable .15 trust-asset release. A Home reviewer may reuse these public bytes/pins only after independent approval and fresh verification, with fixed per-account `GitHubTrust/Home` and no trust inferred from Core's installation, a Home ZIP, or the legacy ProDesk RSA route. Preserve the existing Home-only provenance/workflow/ref/source/signer checks. |
+| 3. Close the real setup gap | Use the existing closed source verifier, `Review-Managed-Home.cmd` exact-blob generator and `Invoke-CafeVerifiedHomeReviewCompanion.ps1` as a disarmed review foundation. They are not an installable bootstrap. A distinct immutable Home setup identity must bind independently approved setup archive/proof, actual matching controller EXE/proof, frozen runtime assets, verifier/root pins, and exact activation policy. The normal `Write/Read-CafeGitHubHomeBootReceipt` schema 2/3 lacks first-acceptance nonce binding: an independently approved versioned commit/reader must anchor the one-time nonce with the exact committed boot and route journal. Wire the native persistent observation, bounded scheduler receipt (#371), protected transaction journal (#367), exact restore and retained receipt reconciliation under the existing activity fence; no synthetic authority or generic delete/retry. |
+| 4. Prove native acceptance before publication | Combine the existing hosted `cafe-home-native-route-prequal.yml` InteractiveToken standard-user route harness and `cafe-home-hosted-tls-prequal.yml` genuine no-job HTTPS/DPAPI harness with the exact attested setup/runtime/controller. Exercise default-No (unchanged), Yes, wrong proof, busy/changed route, interrupted before/after commit, real scheduler startup and fresh persistent paired check-in, verified Desktop shortcut and actual rollback with retained exact records. No personal credentials; source/mock CI alone is not acceptance. |
+| 5. One independent owner delivery | After build and disposable acceptance pass, the project owner/release reviewer must approve the exact Home-specific immutable setup/companion and provide its independently confirmed SHA-256 or exact verified file through an authenticated project channel. Existing protected promotion approval and independently verified Core enrollment workflow can inform the release procedure; neither approves Home first setup. No separate paid signing certificate or ProDesk passphrase is required. Do not send raw download execution instructions or a self-described digest as that approval. |
+| 6. One local Windows consent | On an eligible legacy paired account, the independently verified Home companion first checks genuine owner, exact legacy task action, pairing, idle desktop and proof. The owner clicks **Yes once** in a default-No local dialog that explains official managed copy, startup, retained pairing, rollback and automatic updates. No pasted coordinates/keys. Existing old agent may need one graceful local Quit if it cannot authenticate that operation; do not force-kill it. The installer must only declare success after exact persistent ready/online check-in and shortcut; otherwise restore the proven old route. A truly unpaired PC must use explicit private-dashboard pairing first. |
+
+The one-time project release approval/delivery and the one-time Windows-account consent are different trust decisions. They cannot be collapsed into approval of a mutable download. For the currently already-managed remote gaming PC, neither first-use prompt is needed; ordinary verified runtime updates continue through its existing consent. No new setup approval, owner credentials, production anchor or publication is supplied by this document.
+
+## Exact next disposable native qualification (planned, 2026-12-26)
+
+At reviewed main `d14cd5aafbd65c5095bf8498b4e6835dd2778a14`, no published
+Home-first setup family or independently authorized bootstrap delivery was
+present. The latest matched runtime/controller pair available for an **isolated
+qualification only** was Home `2026.12.26.6`. Later .26.7 through .26.10 builds
+were runtime-only. The current first-enrollment delivery verifier explicitly
+requires its controller's version/source/ref to match the immutable runtime;
+never substitute a .26.6 controller for a .26.10 first-enrollment package simply
+because an already enrolled PC can update its runtime separately.
+
+The following exact review inputs were independently downloaded and verified
+with the existing separately pinned, Windows-signed GitHub CLI/root. All three
+subjects passed the genuine GitHub-hosted provenance policy for workflow
+`fabjoncela/Cs-script/.github/workflows/cafe-managed-github-release.yml`, source
+`555e0cb0227683f16892f19279eb5c94f964e2f0`, ref
+`refs/tags/cafe-github-home-v2026.12.26.6`. The runtime release was an immutable,
+non-draft public prerelease (ID `498651717`); the matching controller was retained
+review-only artifact `17924325385` of successful run `51978252869` (outer archive
+SHA-256 `f51b3e58d755fd68a4bb45d61900f368bfb8fb765dc2afef2ec270661ccf0951`).
+Recheck its retention, all hashes and proofs before any future test; do not
+replace an expired artifact or recreate an unknown trust origin.
+
+| Exact file | Bytes | SHA-256 |
+| --- | ---: | --- |
+| `cafe-home-runtime.manifest.json` | 382 | `2eb4fd44bb5736a6da12dcf0d67472ed2fafd0194a63a3d2c235c2b8ba8e84a3` |
+| `cafe-home-runtime.zip` | 295532 | `4f7355353a15ebd430b02520d65622823ed15e5d0fe939051d4f02b77fe1d8d4` |
+| `runtime-proof.jsonl` | 11980 | `5280f3a2805896d52807644cd5f15cefbd32e8bfcd00903119c391a1b0d26017` |
+| `CafeManagedUpdateHost.exe` | 1005568 | `93de6e284b72ee3408f48f8bd6f4da2307a0202f936b3f3a22d974108238d894` |
+| `controller-proof.jsonl` | 11683 | `2722d3046e5923d9e67416b72df392c14c9512dea2ea185e6c140a79ca2813c1` |
+
+The minimum runtime version for this proposed fixture may be the exact reviewed
+strict lower bound `2026.12.26.5`, after owner review; this is not a claim about
+an installed account or permission to downgrade. The first-enrollment build
+workflow also needs its independent exact reviewed setup source/workflow, and
+its produced build-only archive/proof hashes must be independently approved.
+No current build-only archive is a trust seed, and the comparison above is not
+an activation receipt.
+
+**Smallest real next step (not implemented):** connect the first-switch commit
+and persistent observation adapters to one genuine disposable standard-user
+qualification, rather than adding another mock acceptance harness. The current
+`Install-CafeGitHubHomeFirstSwitch.ps1`/`Invoke-CafePublishedHomeSwitchAfterLocalQuit`
+path returns `SwitchStagedForNextSignIn` after `ManagedRouteVerified`, not
+persistent startup. The #367 journal initializer requires a pre-existing
+one-time anchor bound to the independently authenticated committed boot, and
+#371's private scheduler receipt modes require that same held owner/route/fence
+and actual scheduler acknowledgement. Neither can mint the missing first-use
+commit authority itself. Wire the exact native committed-boot nonce/anchor,
+held managed and legacy observations, and exact rollback/receipt retention
+adapter before declaring the qualification runnable. The existing ordinary
+controller/agent permissions and the already-managed PC are not that authority.
+
+Reuse the existing hosted supervisor/account creation and cleanup, do not
+create an unrelated test workflow or widen its host admission. Under an
+independently approved, exact fixed review closure, compose the genuine
+`hosted-home-route/Invoke-HostedHomeRouteChild.ps1` owner InteractiveToken route
+and `hosted-home-tls/Invoke-HostedHomeTlsChild.ps1` private local HTTPS/DPAPI
+no-job harness in **the same disposable standard-user account**. They currently
+prove an isolated fixed witness task and a separate no-job request; neither
+proves an actual persistent Home Agent. Use a genuine independently verified
+legacy route/agent and pair receipt in that same test account, not the fixed
+witness as a replacement for the legacy agent. Keep its disposable synthetic
+pair token and test-only local certificate private, with no actual owner
+credentials, production services or remote commands. The real staged Home
+runtime must be the matched verified input above, not downloaded code whose
+own metadata is treated as permission.
+
+Qualification evidence must be exact and ordered:
+
+1. Verify the independent review source closure, distinct build-only setup
+   proof, immutable runtime, matching controller, native owner/route and genuine
+   idle/absence gates. A declined default-No confirmation, wrong proof, changed
+   route/pair, CS2/busy desktop and unsupported owner must preserve the original
+   task, pair, launch path, shortcut and trust state.
+2. Accept once in the standard-user account, stage the exact candidate, commit
+   the verified managed route and one-time nonce/anchor while the shared activity
+   fence is held. The native scheduler request receipt is a claim, not success;
+   require the actual matching process identity, parent/task ownership, fresh
+   persistent Agent ready/online no-job check-in, and verified Desktop shortcut.
+3. Exercise interrupted before/after commit and managed startup failure with
+   exact saved legacy bytes/route. Under the same shared fence, prove both
+   workers absent and genuine idle safety before one bounded legacy restart.
+   Confirm fresh persistent legacy health and exact retained boot/route records.
+   A missing/replayed/uncertain claim or missing fresh health remains blocked;
+   do not retry, force-kill, recreate a deleted anchor or silently report success.
+4. Report actual native observations, old/new identity and safe cleanup only
+   for the disposable account. Build-only proof success, a fixed witness task,
+   a staged switch or mocked poll alone is not this acceptance. After passing,
+   separately authorize a proper Home-specific immutable delivery for a fresh
+   matched runtime/controller build and a paired pilot. No production setup,
+   activation, publication, or owner approval is supplied by this plan.

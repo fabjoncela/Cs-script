@@ -4,17 +4,25 @@ on:
   pull_request:
     paths:
       - 'cafe.bat'
+      - '**/*.ps1'
+      - '**/*.psm1'
+      - '**/*.psd1'
       - '*.cfg'
       - 'profiles/*.json'
       - 'tools/Test-CafeLauncher.ps1'
       - 'tools/Test-CafeManagedModeCapability.ps1'
       - 'tools/Test-CafeManagedGraphicsRetention.ps1'
+      - 'tools/Test-CafeCoreDeferredNativeHelpers.ps1'
       - 'tools/Test-RdyRepeek.ps1'
       - 'home-remote/**'
       - 'launcher/managed/**'
       - 'tools/Test-StartupApiTimings.ps1'
       - 'tools/Test-CafeStartupProfileRefresh.ps1'
       - 'tools/Test-CafeManagedStartupProfileWorker.ps1'
+      - 'tools/Test-CafeCoreLazyToolsTab.ps1'
+      - 'tools/Test-CafeCoreLazySettingsTab.ps1'
+      - 'tools/Test-CafeStartupParallelBackend.ps1'
+      - 'tools/Test-CafeCoreStartupStages.ps1'
       - 'tools/Test-CafeStartupCancellableTransportPrototype.ps1'
       - 'tools/Test-GitHubRateLimit.ps1'
       - 'tools/Test-ProfileSave.ps1'
@@ -27,6 +35,7 @@ on:
       - 'tools/Test-SteamLaunchOptions.ps1'
       - 'tools/Test-DoAllSteamPreflight.ps1'
       - 'tools/Test-WebProfileActions.ps1'
+      - 'tools/Test-CafeFindAppProbe.ps1'
       - 'tools/Test-ProfileCfgInstall.ps1'
       - 'tools/Test-CS2GraphicsCapture.ps1'
       - 'tools/Test-CrosshairShareCode.ps1'
@@ -64,12 +73,17 @@ on:
       - 'tools/Test-CafeLauncher.ps1'
       - 'tools/Test-CafeManagedModeCapability.ps1'
       - 'tools/Test-CafeManagedGraphicsRetention.ps1'
+      - 'tools/Test-CafeCoreDeferredNativeHelpers.ps1'
       - 'tools/Test-RdyRepeek.ps1'
       - 'home-remote/**'
       - 'launcher/managed/**'
       - 'tools/Test-StartupApiTimings.ps1'
       - 'tools/Test-CafeStartupProfileRefresh.ps1'
       - 'tools/Test-CafeManagedStartupProfileWorker.ps1'
+      - 'tools/Test-CafeCoreLazyToolsTab.ps1'
+      - 'tools/Test-CafeCoreLazySettingsTab.ps1'
+      - 'tools/Test-CafeStartupParallelBackend.ps1'
+      - 'tools/Test-CafeCoreStartupStages.ps1'
       - 'tools/Test-CafeStartupCancellableTransportPrototype.ps1'
       - 'tools/Test-GitHubRateLimit.ps1'
       - 'tools/Test-ProfileSave.ps1'
@@ -82,6 +96,7 @@ on:
       - 'tools/Test-SteamLaunchOptions.ps1'
       - 'tools/Test-DoAllSteamPreflight.ps1'
       - 'tools/Test-WebProfileActions.ps1'
+      - 'tools/Test-CafeFindAppProbe.ps1'
       - 'tools/Test-ProfileCfgInstall.ps1'
       - 'tools/Test-CS2GraphicsCapture.ps1'
       - 'tools/Test-CrosshairShareCode.ps1'
@@ -121,7 +136,7 @@ jobs:
   # must fail (never silently skip) if any family failed or was cancelled.
   core:
     name: Core validation (PowerShell 5.1)
-    needs: [core-launcher, core-managed-startup, core-home-worker, core-managed-lifecycle, core-managed-install]
+    needs: [powershell-source, core-launcher, core-managed-startup, core-home-worker, core-managed-lifecycle, core-managed-install]
     if: ${{ always() }}
     runs-on: ubuntu-latest
     timeout-minutes: 2
@@ -129,18 +144,30 @@ jobs:
       - name: Require all Core fixtures to succeed
         shell: bash
         env:
+          SOURCE_RESULT: ${{ needs['powershell-source'].result }}
           LAUNCHER_RESULT: ${{ needs['core-launcher'].result }}
           MANAGED_STARTUP_RESULT: ${{ needs['core-managed-startup'].result }}
           HOME_WORKER_RESULT: ${{ needs['core-home-worker'].result }}
           MANAGED_LIFECYCLE_RESULT: ${{ needs['core-managed-lifecycle'].result }}
           MANAGED_INSTALL_RESULT: ${{ needs['core-managed-install'].result }}
         run: |
-          for result in "$LAUNCHER_RESULT" "$MANAGED_STARTUP_RESULT" "$HOME_WORKER_RESULT" "$MANAGED_LIFECYCLE_RESULT" "$MANAGED_INSTALL_RESULT"; do
+          for result in "$SOURCE_RESULT" "$LAUNCHER_RESULT" "$MANAGED_STARTUP_RESULT" "$HOME_WORKER_RESULT" "$MANAGED_LIFECYCLE_RESULT" "$MANAGED_INSTALL_RESULT"; do
             if [ "$result" != success ]; then
               echo "A required Core fixture family did not succeed."
               exit 1
             fi
           done
+
+  powershell-source:
+    name: PowerShell source validation (PowerShell 5.1)
+    runs-on: windows-latest
+    timeout-minutes: 3
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+      - name: Reject writes to reserved PowerShell variables
+        shell: powershell
+        run: '& ./tools/Test-CafePowerShellReservedWrites.ps1'
 
   core-launcher:
     name: Core fixtures / launcher and timing (PowerShell 5.1)
@@ -159,6 +186,10 @@ jobs:
           & "$env:GITHUB_WORKSPACE\tools\Test-CafeLauncher.ps1"
           & "$env:GITHUB_WORKSPACE\tools\Test-CafeManagedModeCapability.ps1"
           & "$env:GITHUB_WORKSPACE\tools\Test-CafeManagedGraphicsRetention.ps1"
+          # Earlier launcher fixtures compile original editor types; use a fresh PS 5.1 process
+          # so first-use assertions observe only this candidate, not loaded assemblies.
+          & (Join-Path $PSHOME 'powershell.exe') -NoProfile -NonInteractive -File "$env:GITHUB_WORKSPACE\tools\Test-CafeCoreDeferredNativeHelpers.ps1"
+          if ($LASTEXITCODE -ne 0) { throw 'Deferred native helper fixture failed.' }
           & "$env:GITHUB_WORKSPACE\tools\Test-RdyRepeek.ps1"
           & "$env:GITHUB_WORKSPACE\launcher\managed\Test-CafeSharedEntry.ps1"
       - name: Test startup and API timing trace without network requests
@@ -183,6 +214,10 @@ jobs:
         run: |
           & powershell.exe -NoProfile -NonInteractive -STA -ExecutionPolicy Bypass -File "$env:GITHUB_WORKSPACE\tools\Test-CafeManagedStartupProfileWorker.ps1"
           if($LASTEXITCODE){throw 'Managed startup worker fixture failed.'}
+          & powershell.exe -NoProfile -NonInteractive -STA -ExecutionPolicy Bypass -File "$env:GITHUB_WORKSPACE\tools\Test-CafeStartupParallelBackend.ps1"
+          if($LASTEXITCODE){throw 'Managed startup parallel backend fixture failed.'}
+          & powershell.exe -NoProfile -NonInteractive -STA -ExecutionPolicy Bypass -File "$env:GITHUB_WORKSPACE\tools\Test-CafeCoreStartupStages.ps1"
+          if($LASTEXITCODE){throw 'Core startup stage diagnostic fixture failed.'}
       - name: Test disposable startup TLS and proxy acceptance
         if: github.event_name == 'pull_request' && runner.environment == 'github-hosted'
         shell: powershell
@@ -214,6 +249,7 @@ jobs:
           & "$env:GITHUB_WORKSPACE\home-remote\Test-HomeManagedLifecyclePortableFence.ps1"
           & "$env:GITHUB_WORKSPACE\tools\Test-DoAllSteamPreflight.ps1"
           & "$env:GITHUB_WORKSPACE\tools\Test-WebProfileActions.ps1"
+          & "$env:GITHUB_WORKSPACE\tools\Test-CafeFindAppProbe.ps1"
 
   core-managed-lifecycle:
     name: Core fixtures / managed lifecycle (PowerShell 5.1)

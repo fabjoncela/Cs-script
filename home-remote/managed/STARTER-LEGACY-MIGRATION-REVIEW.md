@@ -121,3 +121,69 @@ explicit Boot-gate type check, borrowed fence, and same post-consent helper with
 no added confirmation, preserving historical and normal pairing bytes. Positive
 production-publisher integrated historical setup is not claimed until accepted
 on an independently verified candidate. No installed .18/.17 are affected.
+
+## Controller rotation re-review (source review)
+
+A legitimate verified controller change invalidates the older controller-bound
+retirement receipt, not the original retirement evidence or a currently
+enrolled Starter. The normal explicit local Prepare / Enable consent may
+record the proof again for the current controller only after the same
+authentic retirement inspection, held Home boot, current owner/pair/route,
+and a completed authenticated schema-2 controller-rebind archive establishes
+the former controller. The bounded chain looks back at most eight completed
+rebinds; no caller-supplied old digest, pending archive, other pair, unknown
+receipt, or altered historical proof can authorize replacement.
+
+The exclusive existing activity fence remains held. The old exact DPAPI
+receipt is atomically retained in a unique backup before the new exact
+receipt is accepted; if post-replace re-verification fails, only the exact
+new bytes are replaced with the exact old authenticated bytes. Backups and
+unconfirmed candidate evidence are preserved. An absent active receipt with
+existing backup evidence requires recovery, not a fresh silent record.
+The old controller's receipt never grants consent to the current controller.
+The same default-No existing local Setup / Prepare dialog explicitly covers
+this re-review. Decline, unavailable history, controller/pair/proof drift,
+and foreign or tampered receipts leave the previous record unchanged.
+
+Native DPAPI/atomic-file fixtures cover valid rotation, declined and foreign
+predecessor review, modified and foreign-pair protected receipts, failed
+post-replace verification and exact rollback, interrupted missing-active
+state, and existing operational legacy fences. This is not production
+Starter enrollment, publication, or paired-PC acceptance.
+## Post-consent retained function closure correction (source review)
+
+The verified historical authority can pass the earlier direct removal probe
+but fail when the migration receipt repeats the same review after explicit
+owner confirmation. FunctionInfo.Definition is only the function body; dot
+sourcing it executes with missing Boot/path arguments rather than defining
+the two reviewed inspection helpers. The controller now captures their
+exact full FunctionDefinitionAst.Extent.Text from the already verified
+retained payload before closing the scope, then defines and invokes them
+with the real held authority. No new trust source, receipt synthesis,
+deletion or enrollment is introduced. The disposable signed historical
+fixture exercises this actual captured closure (including malformed Off,
+residue, lost gate and wrong helper rejection) and receipt write only after
+the existing authorized procedure. No live Starter state changed.
+
+
+## Private enrollment failure diagnostics (source review)
+
+A failed native Serve challenge or enrollment commit can return
+`EnrollmentUnknownReviewRequired`. This does not prove whether the server
+created a registration. The controller now records only two bounded fixed-code
+diagnostic lines for an unsuccessful enrollment: enrollment phase/reason and
+transport phase/HTTP status class (including separate 401, 403, 409 and
+transport timeout). The response payload, URL, owner/pair/nonce, credentials,
+headers, paths and exception messages are not logged. The trace is not an
+authorization, does not infer that a denied/lost reply permits a retry, and
+does not change the independently required private Serve checks or native
+owner consent. A previously prepared dormant seed remains protected; an
+uncertain server registration requires owner-only read-only classification
+and a separately approved recovery, never automatic deletion or replay.
+
+The managed enrollment transport preserves the historical legacy module
+byte-for-byte, and reuses its original request, bearer and header checks.
+
+These diagnostics are source-only until a new independently verified controller
+is intentionally installed. No claim is made about the exact historical
+HTTP result of a prior trial whose native transport did not emit a reason.

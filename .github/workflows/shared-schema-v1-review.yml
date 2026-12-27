@@ -1,0 +1,44 @@
+name: Shared schema v1 review fixtures
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - 'tools/fixtures/shared-schema-v1.json'
+      - 'tools/Observe-SharedSchemaV1Legacy.ps1'
+      - 'tools/test_shared_schema_v1_review.py'
+      - 'tools/strict_shared_draft_review.py'
+      - 'tools/test_strict_shared_draft_review.py'
+      - 'tools/shared_draft_vectors.py'
+      - 'tools/browser_strict_shared_draft_review.mjs'
+      - 'tools/test_browser_strict_shared_draft_review.mjs'
+      - 'tools/browser_edit_profile_draft_review.mjs'
+      - 'tools/test_browser_edit_profile_draft_review.mjs'
+      - '.github/workflows/shared-schema-v1-review.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  review-contract:
+    name: Read-only backend and legacy Windows observations
+    runs-on: windows-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v7
+        with:
+          repository: fabjoncela/cafelauncher-backend
+          ref: 5141f649bdf00789d9bf5d8ea76e31d2e6d6fd96
+          path: backend
+          persist-credentials: false
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.10'
+      - run: python tools/test_shared_schema_v1_review.py --backend-checkout backend
+      - run: python tools/test_strict_shared_draft_review.py --backend-checkout backend
+      - run: python -B tools/shared_draft_vectors.py --backend-checkout backend | node tools/test_browser_strict_shared_draft_review.mjs
+      - run: python -B tools/shared_draft_vectors.py --backend-checkout backend | node tools/test_browser_edit_profile_draft_review.mjs

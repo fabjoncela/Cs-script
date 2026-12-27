@@ -1,0 +1,167 @@
+# Requires ordinary Windows PowerShell only. All negative cases refuse before identity or file work.
+$ErrorActionPreference='Stop'
+$review=Join-Path $PSScriptRoot 'Test-CafeHostedCoreSetup.ps1'
+$common=@{ApprovedSource='NOT-A-PATH';SetupDirectory='NOT-A-PATH';RuntimeDirectory='NOT-A-PATH';FirstVersion='2026.12.25.1';FirstSource='2073358624a6a95c0b1f8de0da93d0ad3519f7ec';IndependentStartupReview=$true}
+function Check([string]$reason,[hashtable]$args2){
+    try{& $review @args2;throw 'Unexpected pass'}catch{if($_.Exception.Message -cne $reason){throw}}
+}
+$envs=@{GITHUB_ACTIONS='true';RUNNER_ENVIRONMENT='github-hosted';GITHUB_EVENT_NAME='workflow_dispatch';GITHUB_REPOSITORY='fabjoncela/Cs-script';GITHUB_REF='refs/heads/main';GITHUB_WORKFLOW_REF='fabjoncela/Cs-script/.github/workflows/cafe-core-independent-startup-review.yml@refs/heads/main';GITHUB_ACTOR='fabjoncela';CAFE_HOSTED_TEST_INSTALL_APPROVED='true'}
+$old=@{};foreach($k in $envs.Keys){$old[$k]=[Environment]::GetEnvironmentVariable($k,'Process')}
+try{
+    $env:GITHUB_ACTIONS='false';Check 'This test is restricted to the reviewed, disposable hosted Windows job.' $common
+    foreach($k in $envs.Keys){[Environment]::SetEnvironmentVariable($k,$envs[$k],'Process')}
+    $env:GITHUB_ACTOR='github-actions[bot]';Check 'Wrong independently reviewed Core startup candidate.' $common
+    $env:GITHUB_ACTOR='fabjoncela';$bad=$common.Clone();$bad.FirstSource='0'*40;Check 'Wrong independently reviewed Core startup candidate.' $bad
+    $bad=$common.Clone();$bad.Scenario='RepairHandoff';Check 'Wrong independently reviewed Core startup candidate.' $bad
+    $bad=$common.Clone();$bad.MatchedStartupReview=$true;Check 'Matched startup must use exact independent Update review.' $bad
+    $bad=$common.Clone();$bad.DiagnosticStagesReview=$true;Check 'Wrong exact diagnostic-stage Setup reviewer.' $bad
+    $bad=$common.Clone();$bad.RequireFreshBackend=$true;Check 'Fresh Backend comparison requires exact diagnostic Setup review.' $bad
+    $bad=$common.Clone();$bad.CombinedFunctionalReview=$true;Check 'Wrong exact combined Core functional reviewer.' $bad
+    $post=$common.Clone();$post.Post370ComparisonReview=$true;$post.DiagnosticStagesReview=$true;$post.RequireFreshBackend=$true
+    $post.FirstVersion='2026.12.26.1';$post.FirstSource='2a20e9f41fdb992a6cea383fd09bf736663f08a9'
+    $bad=$post.Clone();$bad.Published=$true;Check 'Wrong exact Post370 comparison reviewer.' $bad
+    $bad=$post.Clone();$bad.FirstSource='0'*40;Check 'Wrong exact Post370 comparison reviewer.' $bad
+    $bad=$post.Clone();$bad.RequireFreshBackend=$false;Check 'Wrong exact Post370 comparison reviewer.' $bad
+    $bad=$post.Clone();$bad.FirstVersion='2026.12.25.3';$bad.FirstSource='e2f6603aa53de71f3bdcd5db4e2a8c3ad24ac5ea';Check 'Wrong exact Post370 comparison reviewer.' $bad
+    $bad=$post.Clone();$bad.Scenario='Rollback';Check 'Wrong exact Post370 comparison reviewer.' $bad
+    $env:GITHUB_ACTOR='github-actions[bot]';Check 'Wrong exact Post370 comparison reviewer.' $post;$env:GITHUB_ACTOR='fabjoncela'
+    $compile=$common.Clone();$compile.DiagnosticStagesReview=$true;$compile.RequireFreshBackend=$true
+    $compile.FirstVersion='2026.12.26.2';$compile.FirstSource='c097715a23a9bccab2628000fdd68d9982bd74cf'
+    foreach($key in 'Published','MatchedStartupReview','CombinedFunctionalReview'){
+        $bad=$compile.Clone();$bad[$key]=$true
+        $expected=switch($key){'MatchedStartupReview'{'Matched startup must use exact independent Update review.'};'CombinedFunctionalReview'{'Wrong exact combined Core functional reviewer.'};default{'Wrong exact compile/layout diagnostic Setup reviewer.'}}
+        Check $expected $bad
+    }
+    $bad=$compile.Clone();$bad.RequireFreshBackend=$false;Check 'Wrong exact compile/layout diagnostic Setup reviewer.' $bad
+    $bad=$compile.Clone();$bad.FirstSource='0'*40;Check 'Wrong exact diagnostic-stage Setup reviewer.' $bad
+    $bad=$compile.Clone();$bad.Post370ComparisonReview=$true;Check 'Wrong exact Post370 comparison reviewer.' $bad
+    $env:GITHUB_ACTOR='github-actions[bot]';Check 'Wrong exact compile/layout diagnostic Setup reviewer.' $compile;$env:GITHUB_ACTOR='fabjoncela'
+    $lazy=$post.Clone();$lazy.FirstVersion='2026.12.26.3';$lazy.FirstSource='8c127422582ccfcbebfbd13122978ac5445adf22'
+    foreach($key in 'Published','Post370ComparisonReview','RequireFreshBackend'){
+        $bad=$lazy.Clone();$bad[$key]=($key -ceq 'Published')
+        Check 'Wrong exact lazy tab comparison reviewer.' $bad
+    }
+    $bad=$lazy.Clone();$bad.FirstSource='0'*40;Check 'Wrong exact Post370 comparison reviewer.' $bad
+    $bad=$lazy.Clone();$bad.Scenario='Rollback';Check 'Wrong exact lazy tab comparison reviewer.' $bad
+    $env:GITHUB_ACTOR='github-actions[bot]';Check 'Wrong exact lazy tab comparison reviewer.' $lazy;$env:GITHUB_ACTOR='fabjoncela'
+    $settings=$post.Clone();$settings.FirstVersion='2026.12.26.4';$settings.FirstSource='f5965f5388204b7ad6e7909cc6d5fa71f897e79b'
+    foreach($key in 'Published','Post370ComparisonReview','RequireFreshBackend'){
+        $bad=$settings.Clone();$bad[$key]=($key -ceq 'Published')
+        Check 'Wrong exact lazy tab comparison reviewer.' $bad
+    }
+    $bad=$settings.Clone();$bad.FirstSource='0'*40;Check 'Wrong exact Post370 comparison reviewer.' $bad
+    $bad=$settings.Clone();$bad.Scenario='Rollback';Check 'Wrong exact lazy tab comparison reviewer.' $bad
+    $env:GITHUB_ACTOR='github-actions[bot]';Check 'Wrong exact lazy tab comparison reviewer.' $settings;$env:GITHUB_ACTOR='fabjoncela'
+    $env:GITHUB_WORKFLOW_REF='fabjoncela/Cs-script/.github/workflows/cafe-core-routine-pilot.yml@refs/heads/main';Check 'This test is restricted to the reviewed, disposable hosted Windows job.' $common
+}finally{foreach($k in $old.Keys){[Environment]::SetEnvironmentVariable($k,$old[$k],'Process')}}
+ . (Join-Path $PSScriptRoot 'Invoke-HostedCoreMatchedStartupTrial.ps1')
+try{Measure-HostedCoreMatchedWindow 'INVALID' 'INVALID' 'S-1-5-18' '2026.12.25.1' 1;throw 'Unexpected pass'}catch{if($_.Exception.Message -cne 'Wrong disposable matched startup route'){throw}}
+# Native hidden Label: exercise the exact observer's MSAA declaration and
+# read function. No UI is shown or actual launcher/setup action invoked.
+Add-Type -AssemblyName System.Windows.Forms,Accessibility,UIAutomationClient,UIAutomationTypes
+$tokens=$null;$errs=$null;$ast=[Management.Automation.Language.Parser]::ParseFile((Join-Path $PSScriptRoot 'Invoke-HostedCoreMatchedStartupTrial.ps1'),[ref]$tokens,[ref]$errs)
+if($errs.Count){throw 'Diagnostic observer source invalid'}
+$def=$ast.Find({param($n)$n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -ceq 'Read-ExactStageDescription'},$true)
+$native=$ast.Find({param($n)$n -is [Management.Automation.Language.StringConstantExpressionAst] -and $n.Value -match '^using System;' -and $n.Value -match 'public static class CafeHostedMatchedWindowNativeV1'},$true)
+if(-not $def -or -not $native){throw 'Missing exact diagnostic observer definitions'}
+if(-not ('CafeHostedMatchedWindowNativeV1' -as [type])){Add-Type -TypeDefinition $native.Value}
+. ([scriptblock]::Create($def.Extent.Text))
+$form=[Windows.Forms.Form]::new();$label=[Windows.Forms.Label]::new();$obj=$null
+try{
+    $label.Text='CAFE';$label.AccessibleDescription='CafeStartupStagesV1 proof=230 source=Backend';$form.Controls.Add($label)
+    $null=$form.Handle;$h=$label.Handle;$iid=[Guid]'618736e0-3c3d-11cf-810c-00aa00389b71'
+    if([CafeHostedMatchedWindowNativeV1]::AccessibleObjectFromWindow($h,[uint32]4294967292,[ref]$iid,[ref]$obj) -ne 0 -or -not $obj -or [string]$obj.accDescription(0) -cne $label.AccessibleDescription){throw 'Exact hidden native MSAA description unavailable'}
+    $element=[Windows.Automation.AutomationElement]::FromHandle($h)
+    if((Read-ExactStageDescription $element ([uint32]$PID)) -cne $label.AccessibleDescription -or (Read-ExactStageDescription $element ([uint32]($PID+1)))){throw 'Exact footer diagnostic read or wrong-owner refusal failed'}
+    $label.AccessibleDescription='CafeStartupStagesV2 proof=230 startupCompile=120 dashboardLayout=400 source=Backend'
+    if((Read-ExactStageDescription $element ([uint32]$PID)) -cne $label.AccessibleDescription){throw 'Exact V2 native footer diagnostic read failed'}
+}finally{if($obj -and [Runtime.InteropServices.Marshal]::IsComObject($obj)){[void][Runtime.InteropServices.Marshal]::ReleaseComObject($obj)};$label.Dispose();$form.Dispose()}
+# Exercise the exact numeric intake used by the real observer, not a copy.
+$numbers='entryBeforeProof=10 proof=20 proofToPreflight=30 preflight=40 spawnPrep=50 hostBoot=60 childReverify=70 payloadPrep=80 payloadParse=90 uiShown=100 uiPaint=110 profileSettled=120 checksSettled=130'
+$v1='CafeStartupStagesV1 '+$numbers+' source=Backend'
+$v2='CafeStartupStagesV2 '+$numbers+' startupCompile=40 dashboardLayout=60 source=Backend'
+$parsed=Read-CafeHostedCoreNumericStages $v1 Backend
+if($parsed.HasDetail -or $parsed.Values.Count -ne 13 -or $parsed.Values[10] -ne 110){throw 'Exact V1 parser compatibility failed'}
+$parsed=Read-CafeHostedCoreNumericStages $v2 Backend
+if(-not $parsed.HasDetail -or $parsed.Compile -ne 40 -or $parsed.Layout -ne 60){throw 'Exact V2 parser failed'}
+foreach($bad in @($v2.Replace('V2','V1'),$v1.Replace('V1','V2'),$v2.Replace('dashboardLayout=60','dashboardLayout=-1'),$v2.Replace('dashboardLayout=60','dashboardLayout=100'),$v2.Replace('source=Backend','source=GitHubMirror'),$v2.Replace('proof=20','proof=120001'),($v2.Replace('uiPaint=110','uiPaint=120000').Replace('startupCompile=40','startupCompile=120001').Replace('dashboardLayout=60','dashboardLayout=0')),($v2+[char]10))){
+    $rejected=$false;try{$null=Read-CafeHostedCoreNumericStages $bad Backend}catch{$rejected=$true}
+    if(-not $rejected){throw 'Invalid diagnostic version, missing stage, overlap, source or bound accepted'}
+}
+'PASS: exact independent and matched startup hosted workflow, owner, version, scenario and source refusals before any file or account work.'
+
+# Exact manual test-mode guards, extracted only; no hosted identity/account/file actions.
+foreach($leaf in 'Test-CafeHostedCoreSetup.ps1','Invoke-CafeHostedCoreSetupChild.ps1'){
+    $errors=$null;$tokens=$null;$ast=[Management.Automation.Language.Parser]::ParseFile((Join-Path $PSScriptRoot $leaf),[ref]$tokens,[ref]$errors)
+    if($errors.Count){throw 'Manual Core review source parse failed'}
+    $guard=@($ast.FindAll({param($n) $n -is [Management.Automation.Language.IfStatementAst] -and $n.Extent.Text.StartsWith('if($Manual2610Review -and')},$true))
+    if($guard.Count -ne 1){throw 'Exact manual review gate missing or ambiguous'}
+    $block=[scriptblock]::Create($guard[0].Extent.Text)
+    $save=@{};foreach($k in 'GITHUB_ACTOR','GITHUB_TRIGGERING_ACTOR','CORE_MANUAL_REVIEW'){$save[$k]=[Environment]::GetEnvironmentVariable($k,'Process')}
+    try{
+        $env:GITHUB_ACTOR='fabjoncela';$env:GITHUB_TRIGGERING_ACTOR='fabjoncela';$env:CORE_MANUAL_REVIEW='true'
+        $Manual2610Review=$true;$IndependentStartupReview=$false;$MatchedStartupReview=$false;$DiagnosticStagesReview=$false;$CombinedFunctionalReview=$false;$Post370ComparisonReview=$false;$RequireFreshBackend=$false
+        $NextVersion='2026.12.26.10';$NextSource='d02cce218c6dd93d3a8d885b1a891c10ec77b261'
+        $FirstVersion=$NextVersion;$FirstSource=$NextSource;$Scenario='Setup';$Published=$false;& $block
+        $FirstVersion='2026.12.26.8';$FirstSource='f5d23f0eeb2f4033e01aafaebd042ee256ee72ee';$Published=$true;$Scenario='Update';& $block;$Scenario='Rollback';& $block
+        function Expect-ManualRefusal {try{& $block;throw 'Unexpected manual pass'}catch{if($_.Exception.Message -cne 'Wrong exact manual Core 26.10 review inputs.'){throw}}}
+        $badNext=$NextSource;$NextSource='0'*40;Expect-ManualRefusal;$NextSource=$badNext
+        $Published=$false;Expect-ManualRefusal;$Published=$true
+        $Scenario='RepairHandoff';Expect-ManualRefusal;$Scenario='Update'
+        $IndependentStartupReview=$true;Expect-ManualRefusal;$IndependentStartupReview=$false
+        if($leaf -ceq 'Test-CafeHostedCoreSetup.ps1'){
+            $env:GITHUB_ACTOR='github-actions[bot]';Expect-ManualRefusal;$env:GITHUB_ACTOR='fabjoncela'
+            $env:GITHUB_TRIGGERING_ACTOR='other';Expect-ManualRefusal;$env:GITHUB_TRIGGERING_ACTOR='fabjoncela'
+            $env:CORE_MANUAL_REVIEW='false';Expect-ManualRefusal
+        }
+        $Manual2610Review=$false;& $block
+    }finally{foreach($k in $save.Keys){[Environment]::SetEnvironmentVariable($k,$save[$k],'Process')}}
+}
+'PASS: closed manual retained Core review positive exact routes and negative owner/version/mode gates, without invoking them.'
+
+# Run only the exact Windows prior-download validation body with local inert transport.
+# Synthetic bytes exercise API pin comparison before download and byte pin after.
+$workflow=Join-Path (Split-Path -Parent (Split-Path -Parent (Split-Path -Parent $PSScriptRoot))) '.github\workflows\cafe-core-routine-pilot.yml'
+$raw=[IO.File]::ReadAllText($workflow)
+$m=[regex]::Match($raw,'(?ms)^      - name: Validate prior immutable release assets\r?\n.*?^        run: \|\r?\n(.*?)^      - name: Actual clean standard-user setup, update or rollback')
+if(-not $m.Success){throw 'Exact Windows prior validation body missing'}
+$body=[scriptblock]::Create($m.Groups[1].Value)
+$save=@{};foreach($k in 'PRIOR_VERSION','CORE_MANUAL_REVIEW','EXPECTED_PRIOR'){$save[$k]=[Environment]::GetEnvironmentVariable($k,'Process')}
+$utf=[Text.UTF8Encoding]::new($false)
+$sha=[Security.Cryptography.SHA256]::Create()
+try{$good=([BitConverter]::ToString($sha.ComputeHash($utf.GetBytes('local mock bytes')))).Replace('-','').ToLowerInvariant()}finally{$sha.Dispose()}
+$pins=@{'cafe-github-core-setup-v2026.12.26.8'=@{'cafe-core-setup.zip'=$good;'core-setup-proof.jsonl'=$good};'cafe-github-core-v2026.12.26.8'=@{'cafe-core-runtime.manifest.json'=$good;'cafe-core-runtime.zip'=$good;'runtime-proof.jsonl'=$good}}
+$root=[IO.Path]::Combine([IO.Path]::GetTempPath(),('CafePriorPinFixture-'+[guid]::NewGuid().ToString('N')))
+$null=[IO.Directory]::CreateDirectory($root)
+try{
+    $env:PRIOR_VERSION='2026.12.26.8';$env:CORE_MANUAL_REVIEW='true';$env:EXPECTED_PRIOR=$pins|ConvertTo-Json -Compress -Depth 5
+    foreach($case in 'Good','WrongApi','WrongBytes'){
+        $caseDir=Join-Path $root $case;$null=[IO.Directory]::CreateDirectory($caseDir)
+        $working=[Environment]::CurrentDirectory
+        [Environment]::CurrentDirectory=$caseDir
+        Push-Location $caseDir
+        try{
+            & {
+                $calls=[Collections.Generic.List[string]]::new()
+                function gh {
+                    $tag=([string]$args[-1]).Split('/')[-1]
+                    $assets=@(foreach($name in $pins[$tag].Keys){@{name=$name;digest=('sha256:'+$(if($case -ceq 'WrongApi'){'f'*64}else{$good}));state='uploaded';size=16}})
+                    $global:LASTEXITCODE=0
+                    @{tag_name=$tag;immutable=$true;draft=$false;prerelease=$true;published_at='today';assets=$assets}|ConvertTo-Json -Compress -Depth 5
+                }
+                function curl.exe {
+                    $path=$args[[Array]::IndexOf($args,'--output')+1]
+                    $calls.Add($path)
+                    [IO.File]::WriteAllText((Join-Path (Get-Location).Path $path),$(if($case -ceq 'WrongBytes'){'bad'}else{'local mock bytes'}),$utf)
+                    $global:LASTEXITCODE=0
+                }
+                $errorText=''
+                try{& $body}catch{$errorText=$_.Exception.Message}
+                if($case -ceq 'Good'){if($errorText -or $calls.Count -ne 5){throw ('Prior pin fixture success failed: '+$errorText)}}
+                if($case -ceq 'WrongApi'){if($errorText -cne 'Manual reviewed prior asset API digest changed' -or $calls.Count){throw 'Wrong prior API digest was not blocked before download'}}
+                if($case -ceq 'WrongBytes'){if($errorText -cne 'Prior public release asset verification failed' -or $calls.Count -ne 1){throw 'Wrong downloaded prior bytes did not fail closed'}}
+            }
+        }finally{Pop-Location;[Environment]::CurrentDirectory=$working}
+    }
+}finally{foreach($k in $save.Keys){[Environment]::SetEnvironmentVariable($k,$save[$k],'Process')}}
+'PASS: exact Windows prior API digest/bytes gate rejects mismatch before or after inert download.'

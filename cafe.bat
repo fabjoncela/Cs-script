@@ -12,7 +12,7 @@ exit /b
 
 # POWERSHELL_GUI
 # Notes: launcher/managed/PORTABLE-BAT-NOTES.md.
-# CAFE_RELEASE=2026.12.25.1
+# CAFE_RELEASE=2026.12.26.10
 # CAFE_HOME_REMOTE_V1
 # CAFE_MANAGED_LAUNCH_V1
 # CAFE_SHARED_MANAGED_V1
@@ -69,8 +69,8 @@ function Get-CafeInstalledRedirect([string]$Root,[string]$Owner){
     $homeMarker=Join-Path $Root 'github-home-active.v1'
     $core=Join-Path $Root 'github-core-portable-redirect.v1'
     $coreState=Join-Path $Root 'github-core-state.v1'
-foreach($b in @('github-core-entry-maintenance.v1','github-home-handoff.pending','desktop-handoff-in-doubt.json','desktop-local-in-doubt.lock';foreach($i in 2..4){"github-home-controller-rebind.v$i"})){
-    if(Test-CafeRedirectMarker (Join-Path $Root $b)){throw 'Cafe managed maintenance or recovery is pending.'}
+    foreach($barrier in @('github-core-entry-maintenance.v1','github-home-handoff.pending','github-home-controller-rebind.v2','desktop-handoff-in-doubt.json','desktop-local-in-doubt.lock')){
+        if(Test-CafeRedirectMarker (Join-Path $Root $barrier)){throw 'Cafe managed maintenance or recovery is pending.'}
     }
     $hasHome=Test-CafeRedirectMarker $homeMarker
     $hasCore=Test-CafeRedirectMarker $core
@@ -871,13 +871,13 @@ $script:ActiveRunName=''
 function Set-RunOutcome {
     param([string]$Run,[string]$Setting,[string]$Requested,[string]$Target,
           [ValidateSet('APPLIED','FALLBACK','UNVERIFIED','SKIPPED','FAILED','PENDING')][string]$Status,
-          [string]$Actual='',[string]$Detail='')
+          [string]$Actual='',[string]$Detail='',[ValidateSet('','PhysXAutomationDisabled','ScalingOverrideManualOnly')][string]$Reason='')
     if([string]::IsNullOrWhiteSpace($Run)){ $Run='Manual action' }
     foreach($old in @($script:RunOutcomes | Where-Object {$_.Run -eq $Run -and $_.Setting -eq $Setting})){
         [void]$script:RunOutcomes.Remove($old)
     }
     $script:RunOutcomes.Add([pscustomobject]@{
-        Run=$Run;Setting=$Setting;Requested=$Requested;Target=$Target;Status=$Status;Actual=$Actual;Detail=$Detail
+        Run=$Run;Setting=$Setting;Requested=$Requested;Target=$Target;Status=$Status;Actual=$Actual;Detail=$Detail;Reason=$Reason
     })
 }
 function Clear-RunOutcomes {
@@ -968,9 +968,9 @@ Write-Log "Launcher starting."
 function Find-App {
     param([string[]]$Paths)
     foreach ($path in $Paths) {
-        if ($path -and (Test-Path -LiteralPath $path)) {
-            return $path
-        }
+        if(-not $path){continue}
+        # Optional app candidates must not leave an error in the desktop runspace.
+        try{if((Test-Path -LiteralPath $path -PathType Leaf -ErrorAction Stop) -and [IO.File]::Exists($path)){return $path}}catch{}
     }
     return $null
 }
@@ -3044,208 +3044,6 @@ public static class CafeLowLatencyNvApi {
         Remove-Item -LiteralPath $helperPath,$resultPath -Force -ErrorAction SilentlyContinue
     }
 }
-function Set-CafePhysxAutoSelect {
-    $suffix=[Guid]::NewGuid().ToString('N')
-    $helperPath=Join-Path $env:TEMP ('CafePhysxAuto-'+$suffix+'.ps1')
-    $resultPath=Join-Path $env:TEMP ('CafePhysxAuto-'+$suffix+'.result')
-    $helper=@'
-param([Parameter(Mandatory=$true)][string]$ResultPath)
-$ErrorActionPreference='Stop'
-try {
-    Add-Type -TypeDefinition @"
-using System;
-using System.Runtime.InteropServices;
-
-public static class CafePhysxNvApi {
-    [DllImport("nvapi64.dll", EntryPoint="nvapi_QueryInterface", CallingConvention=CallingConvention.Cdecl)]
-    private static extern IntPtr QueryInterface(uint id);
-    [UnmanagedFunctionPointer(CallingConvention.Cdecl)] private delegate int InitializeFn();
-    [UnmanagedFunctionPointer(CallingConvention.Cdecl)] private delegate int UnloadFn();
-    [UnmanagedFunctionPointer(CallingConvention.Cdecl)] private delegate int EnumComputeGpusFn(IntPtr topology);
-    [UnmanagedFunctionPointer(CallingConvention.Cdecl)] private delegate int GetGpuIdFn(IntPtr physicalGpu, out uint gpuId);
-
-    private static T Resolve<T>(uint id) where T:class {
-        IntPtr p=QueryInterface(id);
-        if(p==IntPtr.Zero) throw new Exception("NVAPI function 0x"+id.ToString("X8")+" is unavailable.");
-        return (T)(object)Marshal.GetDelegateForFunctionPointer(p,typeof(T));
-    }
-
-    public static uint GetRecommendedPhysxGpuId(out string report) {
-        InitializeFn initialize=Resolve<InitializeFn>(0x0150E828);
-        UnloadFn unload=Resolve<UnloadFn>(0xD22BDD7E);
-        int initStatus=initialize();
-        if(initStatus!=0) throw new Exception("NvAPI_Initialize returned status "+initStatus+".");
-        try {
-            // NVIDIA's public topology enumeration is deprecated but still present in current drivers.
-            // Fail closed if it is removed, ambiguous, or returns no recommended PhysX GPU.
-            EnumComputeGpusFn enumerate=Resolve<EnumComputeGpusFn>(0x5786CC6E);
-            int entrySize=IntPtr.Size+8;
-            int countMax=8;
-            int size=8+(entrySize*countMax);
-            IntPtr topology=Marshal.AllocHGlobal(size);
-            try {
-                for(int i=0;i<size;i++) Marshal.WriteByte(topology,i,0);
-                Marshal.WriteInt32(topology,0,size | (1<<16));
-                int status=enumerate(topology);
-                if(status!=0) throw new Exception("NvAPI_GPU_CudaEnumComputeCapableGpus returned status "+status+".");
-                int count=Marshal.ReadInt32(topology,4);
-                if(count<1 || count>countMax) throw new Exception("NVAPI returned an invalid PhysX GPU count: "+count+".");
-                GetGpuIdFn getGpuId=Resolve<GetGpuIdFn>(0x6533EA3E);
-                uint recommendedId=0;
-                int recommendedCount=0;
-                for(int i=0;i<count;i++) {
-                    int offset=8+(i*entrySize);
-                    IntPtr physicalGpu=Marshal.ReadIntPtr(topology,offset);
-                    uint flags=unchecked((uint)Marshal.ReadInt32(topology,offset+IntPtr.Size));
-                    if((flags & 0x8)==0) continue;
-                    uint gpuId;
-                    int idStatus=getGpuId(physicalGpu,out gpuId);
-                    if(idStatus!=0) throw new Exception("NvAPI_GetGPUIDfromPhysicalGPU returned status "+idStatus+".");
-                    if(gpuId==0) throw new Exception("NVAPI returned GPU ID 0 for the recommended PhysX GPU.");
-                    recommendedId=gpuId;
-                    recommendedCount++;
-                }
-                if(recommendedCount!=1) throw new Exception("NVAPI identified "+recommendedCount+" recommended PhysX GPUs; refusing to guess.");
-                report="NVAPI recommended PhysX GPU ID="+recommendedId+" (topology flags)";
-                return recommendedId;
-            } finally { Marshal.FreeHGlobal(topology); }
-        } finally { unload(); }
-    }
-}
-"@ -ErrorAction Stop
-    $families=@(
-        [pscustomobject]@{Nvtweak='SYSTEM\CurrentControlSet\Services\nvlddmkm\Global\NVTweak'; Nvapi='SYSTEM\CurrentControlSet\Services\nvlddmkm\NVAPI'},
-        [pscustomobject]@{Nvtweak='SYSTEM\CurrentControlSet\Services\nvlddmkm\Parameters\Global\NVTweak'; Nvapi='SYSTEM\CurrentControlSet\Services\nvlddmkm\Parameters\NVAPI'}
-    )
-    $targetFamilies=@()
-    $existingIds=@()
-    foreach($family in $families){
-        $nvapiKey=$null
-        try {
-            $nvapiKey=[Microsoft.Win32.Registry]::LocalMachine.OpenSubKey($family.Nvapi,$false)
-            $hasNvtweak=Test-Path -LiteralPath ('Registry::HKEY_LOCAL_MACHINE\'+$family.Nvtweak)
-            $hasGpuId=$nvapiKey -and @($nvapiKey.GetValueNames()) -contains 'physxGpuId'
-            if($hasNvtweak -or $hasGpuId){
-                $targetFamilies+=,$family
-                if($hasGpuId){
-                    if($nvapiKey.GetValueKind('physxGpuId') -ne [Microsoft.Win32.RegistryValueKind]::Binary){throw ('Existing NVIDIA PhysX GPU ID has an unexpected type at '+$family.Nvapi)}
-                    $idBytes=$nvapiKey.GetValue('physxGpuId',$null,[Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames)
-                    if($idBytes -isnot [byte[]] -or $idBytes.Length -ne 4){throw ('Existing NVIDIA PhysX GPU ID has an unexpected size at '+$family.Nvapi)}
-                    $id=[BitConverter]::ToUInt32($idBytes,0)
-                    if($id -eq 0){throw ('Existing NVIDIA PhysX GPU ID is zero at '+$family.Nvapi)}
-                    $existingIds+=,$id
-                }
-            }
-        } finally { if($nvapiKey){$nvapiKey.Dispose()} }
-    }
-    if($targetFamilies.Count -eq 0){throw 'No supported NVIDIA PhysX registry family was found.'}
-    $nvapiReport=''
-    $nvapiRoute='recommended GPU'
-    try {
-        $recommendedGpuId=[CafePhysxNvApi]::GetRecommendedPhysxGpuId([ref]$nvapiReport)
-        $gpuIdBytes=[BitConverter]::GetBytes([uint32]$recommendedGpuId)
-    } catch {
-        $lookupError=$_.Exception.Message
-        if($lookupError -match 'refusing to guess|invalid PhysX GPU count|GPU ID 0') { throw }
-        if($existingIds.Count -eq 0){throw ('NVAPI could not identify the recommended PhysX GPU and no existing nonzero GPU ID is available; refusing to guess. '+$lookupError)}
-        $uniqueExistingIds=@($existingIds | Select-Object -Unique)
-        if($uniqueExistingIds.Count -ne 1){throw ('NVAPI lookup is unavailable and NVIDIA PhysX registry families disagree on the selected GPU ID; refusing to guess. '+$lookupError)}
-        $existingGpuId=[uint32]$uniqueExistingIds[0]
-        $recommendedGpuId=$existingGpuId
-        $gpuIdBytes=[BitConverter]::GetBytes([uint32]$existingGpuId)
-        $nvapiRoute='existing GPU ID fallback'
-        $nvapiReport='NVAPI recommended-GPU lookup unavailable; retaining existing nonzero GPU ID='+$existingGpuId+'. '+$lookupError
-    }
-    $snapshots=@()
-    foreach($family in $targetFamilies){
-        $nvapiKey=$null;$nvtweakKey=$null
-        try {
-            $nvapiKey=[Microsoft.Win32.Registry]::LocalMachine.OpenSubKey($family.Nvapi,$false)
-            $nvtweakKey=[Microsoft.Win32.Registry]::LocalMachine.OpenSubKey($family.Nvtweak,$false)
-            $hasGpuId=$nvapiKey -and @($nvapiKey.GetValueNames()) -contains 'physxGpuId'
-            $hasAuto=$nvtweakKey -and @($nvtweakKey.GetValueNames()) -contains 'NvCplPhysxAuto'
-            $snapshots+=,[pscustomobject]@{
-                Family=$family; HadNvapiKey=($null -ne $nvapiKey); HadNvtweakKey=($null -ne $nvtweakKey)
-                HadGpuId=$hasGpuId; PreviousGpuId=if($hasGpuId){$nvapiKey.GetValue('physxGpuId',$null,[Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames)}else{$null}
-                PreviousGpuKind=if($hasGpuId){$nvapiKey.GetValueKind('physxGpuId')}else{$null}
-                HadAuto=$hasAuto; PreviousAuto=if($hasAuto){$nvtweakKey.GetValue('NvCplPhysxAuto',$null,[Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames)}else{$null}
-                PreviousAutoKind=if($hasAuto){$nvtweakKey.GetValueKind('NvCplPhysxAuto')}else{$null}
-            }
-        } finally { if($nvapiKey){$nvapiKey.Dispose()};if($nvtweakKey){$nvtweakKey.Dispose()} }
-    }
-    try {
-            foreach($snapshot in $snapshots){
-                $family=$snapshot.Family
-                $nvapiWriteKey=$null;$nvtweakWriteKey=$null
-                try {
-                    $nvapiWriteKey=[Microsoft.Win32.Registry]::LocalMachine.CreateSubKey($family.Nvapi,$true)
-                    $nvtweakWriteKey=[Microsoft.Win32.Registry]::LocalMachine.CreateSubKey($family.Nvtweak,$true)
-                    if($null -eq $nvapiWriteKey -or $null -eq $nvtweakWriteKey){throw ('Could not open NVIDIA PhysX registry family for writing: '+$family.Nvtweak)}
-                    $nvapiWriteKey.SetValue('physxGpuId',$gpuIdBytes,[Microsoft.Win32.RegistryValueKind]::Binary)
-                    $nvtweakWriteKey.SetValue('NvCplPhysxAuto',[int]1,[Microsoft.Win32.RegistryValueKind]::DWord)
-                    $nvapiWriteKey.Flush();$nvtweakWriteKey.Flush()
-                    $actualGpuId=$nvapiWriteKey.GetValue('physxGpuId',$null,[Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames)
-                    $actualAuto=$nvtweakWriteKey.GetValue('NvCplPhysxAuto',$null,[Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames)
-                    if($actualGpuId -isnot [byte[]] -or $actualGpuId.Length -ne 4 -or [BitConverter]::ToUInt32($actualGpuId,0) -ne $recommendedGpuId){throw ('NVIDIA PhysX GPU ID did not match the requested GPU ID after write at '+$family.Nvapi)}
-                    if($actualAuto -ne 1){throw ('NVIDIA PhysX Auto-select flag did not read back as 1 at '+$family.Nvtweak)}
-                } finally {$nvapiWriteKey.Dispose();$nvtweakWriteKey.Dispose()}
-            }
-        } catch {
-            $writeFailure=$_.Exception.Message
-            $rollbackErrors=@()
-            foreach($snapshot in $snapshots){
-                $family=$snapshot.Family
-                $nvapiWriteKey=$null;$nvtweakWriteKey=$null
-                try {
-                    $nvapiWriteKey=[Microsoft.Win32.Registry]::LocalMachine.OpenSubKey($family.Nvapi,$true)
-                    $nvtweakWriteKey=[Microsoft.Win32.Registry]::LocalMachine.OpenSubKey($family.Nvtweak,$true)
-                    try {
-                        if($nvapiWriteKey){if($snapshot.HadGpuId){$nvapiWriteKey.SetValue('physxGpuId',$snapshot.PreviousGpuId,$snapshot.PreviousGpuKind)}else{$nvapiWriteKey.DeleteValue('physxGpuId',$false)};$nvapiWriteKey.Flush()}
-                        if($nvtweakWriteKey){if($snapshot.HadAuto){$nvtweakWriteKey.SetValue('NvCplPhysxAuto',$snapshot.PreviousAuto,$snapshot.PreviousAutoKind)}else{$nvtweakWriteKey.DeleteValue('NvCplPhysxAuto',$false)};$nvtweakWriteKey.Flush()}
-                    } finally {if($nvapiWriteKey){$nvapiWriteKey.Dispose()};if($nvtweakWriteKey){$nvtweakWriteKey.Dispose()}}
-                    if(-not $snapshot.HadNvapiKey){[Microsoft.Win32.Registry]::LocalMachine.DeleteSubKey($family.Nvapi,$false)}
-                    if(-not $snapshot.HadNvtweakKey){[Microsoft.Win32.Registry]::LocalMachine.DeleteSubKey($family.Nvtweak,$false)}
-                } catch {$rollbackErrors+=,($family.Nvtweak+': '+$_.Exception.Message)}
-            }
-            if($rollbackErrors.Count -gt 0){
-                throw ('PhysX registry update failed: '+$writeFailure+' Rollback errors: '+($rollbackErrors -join '; '))
-            }
-            throw ('PhysX registry update failed; original values were restored: '+$writeFailure)
-        }
-        $verifiedPaths=@($snapshots | ForEach-Object {$_.Family.Nvapi+'\physxGpuId and '+$_.Family.Nvtweak+'\NvCplPhysxAuto'}) -join '; '
-        $message='PhysX GPU ID='+$recommendedGpuId+' and Auto-select flag=1 written and read back across NVIDIA registry families via '+$nvapiRoute+': '+$verifiedPaths+'. '+$nvapiReport
-    [IO.File]::WriteAllText($ResultPath,"APPLIED`r`n$message",[Text.Encoding]::UTF8)
-    exit 0
-} catch {
-    [IO.File]::WriteAllText($ResultPath,"FAILED`r`n$($_.Exception.Message)",[Text.Encoding]::UTF8)
-    exit 1
-}
-'@
-    try {
-        [IO.File]::WriteAllText($helperPath,$helper,[Text.Encoding]::UTF8)
-        $arguments='-NoProfile -ExecutionPolicy Bypass -File "'+$helperPath+'" -ResultPath "'+$resultPath+'"'
-        $isAdmin=([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
-        $start=@{FilePath='powershell.exe';ArgumentList=$arguments;PassThru=$true;WindowStyle='Hidden';ErrorAction='Stop'}
-        if(-not $isAdmin){$start.Verb='RunAs'}
-        $process=Start-Process @start
-        if(-not $process.WaitForExit(30000)){
-            try{$process.Kill()}catch{}
-            throw 'The elevated NVIDIA PhysX helper timed out after 30 seconds.'
-        }
-        if(-not (Test-Path -LiteralPath $resultPath -PathType Leaf)){
-            throw "The NVIDIA PhysX helper exited with code $($process.ExitCode) without a result."
-        }
-        $result=[IO.File]::ReadAllText($resultPath,[Text.Encoding]::UTF8).Trim()
-        if($result -notmatch '^APPLIED\r?\n'){
-            throw (($result -replace '^FAILED\r?\n','') -replace '\s+$','')
-        }
-        return $result -replace '^APPLIED\r?\n',''
-    } catch {
-        throw ('NVIDIA PhysX Auto-select was not applied: '+$_.Exception.Message)
-    } finally {
-        Remove-Item -LiteralPath $helperPath,$resultPath -Force -ErrorAction SilentlyContinue
-    }
-}
 function Apply-NvidiaDesktopColorSettings {
     $runName=if($script:StepScope){$script:StepScope.Run}elseif($script:ActiveRunName){$script:ActiveRunName}else{'Manual desktop color'}
     if ("FabDisplayColorNative" -as [type]) {
@@ -3449,18 +3247,12 @@ function Apply-NvidiaGamingSettings {
     }
 
     Write-Log "NVIDIA Performance-equivalent values were requested through the global driver profile; select the actual preview slider manually if the radio control must also show Performance."
-    try {
-        $physxReport=Set-CafePhysxAutoSelect
-        $physxDetail=$physxReport+' Registry read-back confirms the request was written, but does not confirm the active NVIDIA Control Panel selection.'
-        Write-Log ("NVIDIA PhysX | profile=$runName | requested=Auto-select | target=NVIDIA Control Panel > Configure Surround, PhysX | status=UNVERIFIED | result=$physxDetail") 'WARN'
-        Set-RunOutcome -Run $runName -Setting 'PhysX processor' -Requested 'Auto-select (recommended)' -Target 'NVIDIA Control Panel > Configure Surround, PhysX' -Status UNVERIFIED -Actual 'PhysX GPU ID and Auto-select flag read back; active selection unknown' -Detail $physxDetail
-    } catch {
-        $physxDetail=$_.Exception.Message
-        Write-Log ("NVIDIA PhysX | profile=$runName | requested=Auto-select | target=NVIDIA driver PhysX configuration | status=FAILED | detail=$physxDetail") 'WARN'
-        Set-RunOutcome -Run $runName -Setting 'PhysX processor' -Requested 'Auto-select (recommended)' -Target 'NVIDIA Control Panel > Configure Surround, PhysX' -Status FAILED -Detail $physxDetail
-    }
+    # Temporarily disabled until active NVIDIA selection can be verified.
+    # No PhysX registry writes, helper elevation, GPU lookup or UI action.
+    Write-Log 'NVIDIA PhysX automation is temporarily disabled. Current PhysX setting was left unchanged.' 'INFO'
+    Set-RunOutcome -Run $runName -Setting 'PhysX processor' -Requested 'Auto-select (recommended)' -Target 'NVIDIA Control Panel > Configure Surround, PhysX' -Status SKIPPED -Reason PhysXAutomationDisabled -Detail 'Automatic PhysX selection is temporarily disabled; the current setting was left unchanged.'
     Write-Log "Still manual: Adjust desktop size and position -> enable override scaling mode set by games and programs."
-    Set-RunOutcome -Run $runName -Setting 'Scaling override checkbox' -Requested 'Enabled' -Target 'NVIDIA Control Panel > Adjust desktop size and position' -Status SKIPPED -Detail 'No reliable supported launcher setter; manual change remains required.'
+    Set-RunOutcome -Run $runName -Setting 'Scaling override checkbox' -Requested 'Enabled' -Target 'NVIDIA Control Panel > Adjust desktop size and position' -Status SKIPPED -Reason ScalingOverrideManualOnly -Detail 'No reliable supported launcher setter; manual change remains required.'
     if($gSyncFeatureVerified){
         Write-Log "G-SYNC is Off in the NVIDIA driver profile and its saved value was verified."
         Set-RunOutcome -Run $runName -Setting 'G-SYNC Control Panel checkbox' -Requested 'Off' -Target 'NVIDIA Control Panel > Set up G-SYNC' -Status APPLIED -Actual 'Off; global G-SYNC feature flag persisted and verified' -Detail 'The driver flag was read back Off; on this workstation that controls the Control Panel G-SYNC state. The checkbox UI is not automated.'
@@ -3468,7 +3260,7 @@ function Apply-NvidiaGamingSettings {
         Write-Log "G-SYNC global driver-profile feature was not verified Off; the Control Panel checkbox state is unknown." "WARN"
         Set-RunOutcome -Run $runName -Setting 'G-SYNC Control Panel checkbox' -Requested 'Off' -Target 'NVIDIA Control Panel > Set up G-SYNC' -Status SKIPPED -Detail 'The global G-SYNC feature flag did not read back as Off; Control Panel state was not confirmed.'
     }
-    Write-Log "Opening NVIDIA Control Panel. Confirm the PhysX processor dropdown shows Auto-select; the launcher cannot verify that selection. Also check the scaling override checkbox manually." "INFO"
+    Write-Log "Opening NVIDIA Control Panel. Check the scaling override checkbox manually if needed. PhysX was left unchanged." "INFO"
     Open-NvidiaControlPanel
 }
 function Open-GHub {
@@ -5085,7 +4877,7 @@ function Start-CafeFaceitAntiCheatTile {
     Start-FaceitAntiCheatForSelectedProfile -ProfileName $profileName
 }
 function Start-FaceitAntiCheatForSelectedProfile {
-    param([string]$ProfileName=[string]$script:SelectedProfile,[switch]$FromLogfc,[switch]$WebAction,[ref]$LogfcDetail)
+    param([string]$ProfileName=[string]$script:SelectedProfile,[switch]$FromLogfc,[switch]$WebAction,[ref]$LogfcDetail,[ref]$LogfcAntiCheatExit)
     if($script:FaceitLogfcRunning -and -not $FromLogfc){return}
     if(-not $script:GamingProfiles.Contains($profileName)){
         if($FromLogfc){throw 'Unknown CafeLauncher profile.'}
@@ -5112,6 +4904,7 @@ function Start-FaceitAntiCheatForSelectedProfile {
     if(-not(Test-FaceitAutomationEnabled) -or -not [bool]$settings.AntiCheatAutoLogin){return}
     $loginParams=@{ProfileName=$profileName;Purpose="anticheat";AntiCheatPath=$faceitPath;WebAction=$WebAction}
     if($PSBoundParameters.ContainsKey("LogfcDetail")){$loginParams.LogfcDetail=$LogfcDetail}
+    if($PSBoundParameters.ContainsKey("LogfcAntiCheatExit")){$loginParams.LogfcAntiCheatExit=$LogfcAntiCheatExit}
     $continued=Invoke-FaceitProfileLogin @loginParams
     if($FromLogfc){return [bool]$continued}
 }
@@ -5171,54 +4964,14 @@ Complete-CafeTimingOperation -Id $script:ProfileDefinitionsTimingId -Outcome 'Su
 
 function ConvertTo-CafeGraphicsPreset {
     param([string]$ProfileName,$Preset)
-    if(-not $script:GamingProfiles.Contains($ProfileName) -or $null -eq $Preset -or $null -eq $Preset.Settings){
-        throw 'Graphics preset profile/settings are missing.'
+    $validator='Cafe.SharedFeatures.GraphicsPresetV1' -as [type]
+    if(-not (Get-Variable CafeGraphicsPresetAdapter -Scope Script -ErrorAction SilentlyContinue)){
+        $adapter,$source=(Expand-CafeFeatureSource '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').Split([char[]]@([char]0),2)
+        $script:CafeGraphicsPresetAdapter=[scriptblock]::Create($adapter)
+        if(-not $validator){try{Add-Type -ErrorAction Stop -TypeDefinition $source}catch{}}
+        $validator='Cafe.SharedFeatures.GraphicsPresetV1' -as [type]
     }
-    if($Preset.ProfileName -and $Preset.ProfileName -cne $ProfileName){throw 'Graphics preset profile name mismatch.'}
-    $rules=[ordered]@{
-        Width=@{Min=640;Max=7680};Height=@{Min=480;Max=4320};RefreshHz=@{Min=24;Max=600}
-        AspectRatioMode=@{Allowed=@(0,1,2)};Fullscreen=@{Allowed=@(0,1)};MSAASamples=@{Allowed=@(0,2,4,8,16)}
-        ShadowQuality=@{Allowed=@(0,1,2,3)};DynamicShadows=@{Allowed=@(0,1)};TextureDetail=@{Allowed=@(0,1,2,3)}
-        ShaderQuality=@{Allowed=@(0,1,2)};ParticleDetail=@{Allowed=@(0,1,2,3)};AmbientOcclusion=@{Allowed=@(0,1,2,3)}
-        HDRDetail=@{Allowed=@(-1,0,1,2,3)};NvidiaReflex=@{Allowed=@(0,1,2)};TextureFiltering=@{Allowed=@(0,1,2,3,4,5)}
-        FSRDetail=@{Allowed=@(0,1,2,3,4)};VSync=@{Allowed=@(0,1)};CMAA=@{Allowed=@(0,1)}
-    }
-    $settings=[ordered]@{}
-    $settingsSource=$Preset.Settings
-    foreach($field in $rules.Keys){
-        if($settingsSource -is [System.Collections.IDictionary]){
-            if(-not $settingsSource.Contains($field)){continue}
-            $rawValue=$settingsSource[$field]
-        }else{
-            $property=$settingsSource.PSObject.Properties[$field]
-            if(-not $property){continue}
-            $rawValue=$property.Value
-        }
-        if($null -eq $rawValue){continue}
-        $value=0
-        if(-not [int]::TryParse([string]$rawValue,[ref]$value)){throw ('Invalid graphics value: '+$field)}
-        $rule=$rules[$field]
-        if(($rule.ContainsKey('Allowed') -and $value -notin $rule.Allowed) -or
-           ($rule.ContainsKey('Min') -and $value -lt $rule.Min) -or
-           ($rule.ContainsKey('Max') -and $value -gt $rule.Max)){throw ('Out-of-range graphics value: '+$field)}
-        $settings[$field]=$value
-    }
-    if($settings.Contains('Width') -xor $settings.Contains('Height')){
-        throw 'Graphics preset must specify both Width and Height, or neither.'
-    }
-    if(-not $settings.Contains('Width')){
-        $settings['Width']=if($ProfileName -eq 'BrileMode'){1920}else{1280}
-        $settings['Height']=if($ProfileName -eq 'BrileMode'){1080}else{960}
-    }
-    foreach($field in @('AspectRatioMode','Fullscreen','MSAASamples','ShadowQuality','DynamicShadows','TextureDetail','ShaderQuality','ParticleDetail','AmbientOcclusion','HDRDetail','NvidiaReflex','TextureFiltering','FSRDetail','VSync','CMAA')){
-        if(-not $settings.Contains($field)){throw ('Graphics preset is missing '+$field+'.')}
-    }
-    $refreshPolicy=if($Preset.PSObject.Properties['RefreshPolicy'] -and $Preset.RefreshPolicy){[string]$Preset.RefreshPolicy}else{'Highest'}
-    if($refreshPolicy -notin @('Highest','Exact')){throw 'RefreshPolicy must be Highest or Exact.'}
-    if($refreshPolicy -eq 'Exact' -and -not $settings.Contains('RefreshHz')){throw 'Exact refresh policy requires RefreshHz.'}
-    $scaling=if($Preset.PSObject.Properties['ScalingMode'] -and $null -ne $Preset.ScalingMode){[int]$Preset.ScalingMode}else{[int]$script:GamingProfiles[$ProfileName].ScalingMode}
-    if($scaling -notin @(2,3,5)){throw 'ScalingMode must be 2, 3, or 5.'}
-    return [pscustomobject]@{SchemaVersion=1;ProfileName=$ProfileName;DisplayPolicy='ApplyPreset';RefreshPolicy=$refreshPolicy;ScalingMode=$scaling;Settings=$settings}
+    & $script:CafeGraphicsPresetAdapter $ProfileName $Preset $validator
 }
 function Get-CafeActiveSteamVideoFile {
     try{$active=Get-ItemProperty -LiteralPath 'HKCU:\Software\Valve\Steam\ActiveProcess' -ErrorAction Stop}
@@ -7191,30 +6944,19 @@ function Get-CafeMirrorGraphicsHistoryJson {
     }
     return $json
 }
+function Initialize-CafeGraphicsHistoryValidation {
+    if(Get-Variable CafeGraphicsHistoryAdapter -Scope Script -ErrorAction SilentlyContinue){return}
+    $list,$pinned,$source=(Expand-CafeFeatureSource 'H4sIAAAAAAACCp1XW1PbOBTus3+FppNp4gEHmLIPm9TdAi3QznIZAt2HDDMr7JNEu7blSjJtNpv/vkeyLNu5AF0eIJHO9TvnfEfkVNC0N5ZKsGx637kWfMISuKQp7LrDG5A5zyR8kTzbHat5DvedrzRhMVVc+J7HJs7AYPBZXhZJciX+mDEFo5xG0GsZ8P2Fmgn+nXTPBM1nLJJkxiQamhNhxQiTBNJczfvdpdepTsMTnj2CUKeCp4G2RILPWV6oq4e/IFKk5YQEn4Tg4ihSDL+MFM+bQTqT/bxMlwRRBqSZ/PYgK5WUyZSqaGZjfGQSXcnwQ6+27k59r/Oo8TrhRaZCjKQB36L+PBicU2m+/Y7ORuwf6NWW+0bZX0IiYbF6TIIpkAMS0Cwm63cY7S/7S41AkHFEqo7lqVqURkiCB7ogLDNqJl0sQ5ntJXwPLP7d0VwqSNFnkoDBXfbPIAPBor5OZ8yN3H3X6+TaOC9kOGaZwpa5oD8w6wK8CRe9Dsti+BHuD8sPGL1aS8ne7ez4C4/gTwdbLQ1rqXF5f28uV+A2Z0apEg+bFbimQsJVEoO4sdd122gvrqi7Lg3fmCwLs8H6vjurCmDTvhVz422bg7GAyb2z45OAi9qsqXgdwqLhb1nG45KvVRDKg+dLLgkVUNWboFNeKMIn+AlR0fU3+bkiOvtPo40HcKeiFtinXOAMnQjAuxgvV5CI3MVmiLXJcPwRf9+yFK4mEwmmnVhWttOab80Ba+JbylA7t4XQRpC8zN/+Lb/LmB4DmmhjPR9PRka91+Vdf6UE5djZKLYXQAusjFoFNYZa8d8tD07oBCrta3NJggZ5tZhM3xiJMq2pVXPFslM2VWTf8kc13Y4+FHnbrKS7P4rj3jiXUYHhp3a8Pyxu3FhVjTH8WNXeQjC8ACnpFMJe95hGfwN6dU3a3albflglGVoMlrYRvKUnQBUiI8i3Lp5bfiQEnfd8/1X+xFrT09e5cVO2cZ+VFZORYLkanNEUrVgbGpZMUZbJXmthlON5s3nWrOA6u64QayFYWHm1yBxTCXci2enuPR7s2eUj97o74zvBsHs/yYjmgABT236toFDLukQNF1xjp56BMt10rlR+PFcgSYB2iQ6EBMjL5dnhwa+Hb/cPkbnpPOE0bq1irX6S8CIuF2+pUS9B8117jAAHJi45vzLkyM7rmGUK0nXPE1vyohS9ZlkGsaNp52LXJVpvy/KGBPCtrlFjI644d3Wru1M3GxqgJGaTCQjAwci3FFVXchMN/iQFVhA1WbDBgC9iv59lvnWf/4v8Gsiukt7qJGzgvI7MaC5nXIVHUmKX1R02shdPs13pwOXi3niOb91VRYbkT4NWcDKZkg1gTKY43W6yGzM+4oWIwLVJtw79X+TG4ALSBxAkuOQKMKwcc5mbIOtyty9N4RxmFcU5o68KiYGR8qE19LwMbUn9wiYaof5ohns7PkXTBU6fV7ZJXjwkLCJSUYV/ooRKSSogzssafD0wkjXDt3UeOE/I2sMUp5hE5gnp1GoD+scGb2TI+xBfp2/e2G/vQnyPDp300tviWfvY8B4r60MeNVi7Rqj9EluPRcu4ZbQpShTou2mwhvWrp358YfCOtN/jqmx+f+cCIL/VpwPykhwNupsJrYzacprN4VsBWPz4GdAd34VhrfOCYCyya5zURHyb6za7mLneCHVbbiPqhmwQyufI5jV/7SPMGf6/2UzOvhD+A4R7/qnaDgAA').Split([char[]]@([char]0),3)
+    $script:CafePinnedHistoryAdapter=[scriptblock]::Create($pinned)
+    $script:CafeGraphicsHistoryAdapter=[scriptblock]::Create($list)
+    if(-not ('Cafe.SharedFeatures.GraphicsHistoryV1' -as [type])){
+        try{Add-Type -ErrorAction Stop -TypeDefinition $source}catch{}
+    }
+}
 function ConvertFrom-CafeBackendGraphicsHistory {
     param([Parameter(Mandatory=$true)][string]$ProfileName,[Parameter(Mandatory=$true)][string]$ResponseJson)
-    if([string]::IsNullOrWhiteSpace($ResponseJson)){throw 'Graphics history response is empty.'}
-    $response=ConvertFrom-Json -InputObject $ResponseJson -ErrorAction Stop
-    if([string]$response.profile -cne $ProfileName){throw 'Graphics history profile mismatch.'}
-    $revisions=@($response.revisions)
-    if($revisions.Count -lt 1 -or $revisions.Count -gt 50){throw 'Graphics history revision list is invalid.'}
-    $versions=New-Object 'System.Collections.Generic.List[object]'
-    $previous=[int]::MaxValue
-    for($index=0;$index -lt $revisions.Count;$index++){
-        $item=$revisions[$index]
-        $revision=0
-        if(-not [int]::TryParse([string]$item.revision,[ref]$revision) -or $revision -lt 1 -or $revision -ge $previous){
-            throw 'Graphics history revisions are invalid or out of order.'
-        }
-        $previous=$revision
-        $date=[DateTimeOffset]::MinValue
-        if(-not [DateTimeOffset]::TryParse([string]$item.createdUtc,[ref]$date)){throw 'Graphics history date is invalid.'}
-        $preset=ConvertTo-CafeGraphicsPreset -ProfileName $ProfileName -Preset $item.graphics
-        if($index -gt 0 -and $versions.Count -lt 3){
-            $versions.Add([pscustomobject]@{Revision=$revision;DateUtc=$date.ToUniversalTime().ToString('o');Message=('Backend revision '+$revision);Graphics=$preset})
-        }
-    }
-    return @($versions.ToArray())
+    Initialize-CafeGraphicsHistoryValidation
+    & $script:CafeGraphicsHistoryAdapter $ProfileName $ResponseJson ('Cafe.SharedFeatures.GraphicsHistoryV1' -as [type])
 }
 function ConvertFrom-CafeBackendProfileHistory {
     param([Parameter(Mandatory=$true)][string]$ProfileName,[Parameter(Mandatory=$true)][string]$ResponseJson)
@@ -7244,17 +6986,8 @@ function ConvertFrom-CafeBackendProfileHistory {
 }
 function Get-CafeBackendProfileHistoryRevision {
     param([Parameter(Mandatory=$true)][string]$ProfileName,[Parameter(Mandatory=$true)][int]$Revision)
-    if(-not $script:GamingProfiles.Contains($ProfileName) -or $Revision -lt 1){throw 'Profile history revision is invalid.'}
-    $uri=$script:BackendBaseUrl+'/v1/profiles/'+[Uri]::EscapeDataString($ProfileName)+'/history/'+$Revision
-    $response=Get-CafeHttpBytes -Uri $uri -MaxBytes 4194304
-    $payload=ConvertFrom-CafeCloudJson -Bytes $response.Bytes
-    if([int]$payload.revision -ne $Revision){throw 'Backend returned a different profile history revision.'}
-    $date=[DateTimeOffset]::MinValue
-    if(-not [DateTimeOffset]::TryParse([string]$payload.createdUtc,[ref]$date)){throw 'Profile history date is invalid.'}
-    $snapshot=Assert-CafeCloudSnapshot -ProfileName $ProfileName -Profile $payload.profile -Graphics $payload.graphics `
-        -Cfg ([string]$payload.cfg) -Revision $Revision -Source 'Backend'
-    $snapshot|Add-Member -NotePropertyName CreatedUtc -NotePropertyValue $date.ToUniversalTime().ToString('o')
-    return $snapshot
+    Initialize-CafeGraphicsHistoryValidation
+    & $script:CafePinnedHistoryAdapter $ProfileName $Revision ('Cafe.SharedFeatures.GraphicsHistoryV1' -as [type])
 }
 function Get-CafeGraphicsHistoryPreset {
     param([Parameter(Mandatory=$true)][string]$ProfileName,[Parameter(Mandatory=$true)]$Version)
@@ -7413,120 +7146,21 @@ function Set-CafeProfileHistoryUi {
     $status.ForeColor=[System.Drawing.Color]::FromArgb(255,190,105)
     $load.Text='Refresh history';$load.Enabled=$true
 }
+function Expand-CafeFeatureSource([string]$Encoded) {
+    $memory=[IO.MemoryStream]::new([Convert]::FromBase64String($Encoded))
+    $reader=[IO.StreamReader]::new([IO.Compression.GZipStream]::new($memory,[IO.Compression.CompressionMode]::Decompress))
+    try{return $reader.ReadToEnd()}finally{$reader.Dispose()}
+}
 function New-CafeGraphicsHistoryWorker {
     if(-not ('CafeGraphicsHistoryBackgroundWorker' -as [type])){
-        Add-Type -Language CSharp -TypeDefinition @'
-using System;
-using System.ComponentModel;
-using System.IO;
-using System.Net;
-using System.Text;
-
-public sealed class CafeGraphicsHistoryBackgroundWorker : BackgroundWorker {
-    public string WorkerName { get { return "GraphicsHistory"; } }
-    public string ResultText { get; private set; }
-    public string ErrorText { get; private set; }
-    public string RequestUri { get; private set; }
-    public int HttpStatusCode { get; private set; }
-    public object RequestContext { get; set; }
-    public string RateLimitRemaining { get; private set; }
-    public string RateLimitLimit { get; private set; }
-    public int WorkerThreadId { get; private set; }
-    private readonly Func<string, string, string, long> timingStart;
-    private readonly Action<long, string, int> timingComplete;
-    private void CaptureRateLimit(HttpWebResponse response) {
-        RateLimitRemaining = response.Headers["X-RateLimit-Remaining"];
-        RateLimitLimit = response.Headers["X-RateLimit-Limit"];
-    }
-    public CafeGraphicsHistoryBackgroundWorker(Func<string, string, string, long> timingStart, Action<long, string, int> timingComplete) {
-        this.timingStart = timingStart;
-        this.timingComplete = timingComplete;
-        DoWork += delegate(object sender, DoWorkEventArgs e) {
-            WorkerThreadId = System.Threading.Thread.CurrentThread.ManagedThreadId;
-            RequestUri = e.Argument as string;
-            if (String.IsNullOrWhiteSpace(RequestUri)) throw new ArgumentException("Graphics history request URL is missing.");
-            long timingId = timingStart("HTTP", "GitHub graphics history", RequestUri);
-            int httpStatus = 0;
-            try {
-                var request = (HttpWebRequest)WebRequest.Create(RequestUri);
-                request.Method = "GET";
-                request.UserAgent = "CafeLauncher-Graphics-History";
-                request.Accept = "application/vnd.github+json";
-                request.Timeout = 12000;
-                request.ReadWriteTimeout = 12000;
-                request.Headers[HttpRequestHeader.CacheControl] = "no-cache";
-                using (var response = (HttpWebResponse)request.GetResponse())
-                using (var reader = new StreamReader(response.GetResponseStream(), Encoding.UTF8)) {
-                    httpStatus = (int)response.StatusCode;
-                    HttpStatusCode = httpStatus;
-                    CaptureRateLimit(response);
-                    ResultText = reader.ReadToEnd();
-                }
-                timingComplete(timingId, "Success", httpStatus);
-            } catch (Exception error) {
-                var webError = error as WebException;
-                var response = webError == null ? null : webError.Response as HttpWebResponse;
-                if (response != null) {
-                    using (response) { httpStatus = (int)response.StatusCode; HttpStatusCode = httpStatus; CaptureRateLimit(response); }
-                }
-                timingComplete(timingId, "Failed", httpStatus);
-                ErrorText = error.Message;
-            }
-        };
-    }
-}
-'@
+        Add-Type -Language CSharp -TypeDefinition (Expand-CafeFeatureSource 'H4sIAAAAAAACCpVW3W/bNhB/z19x05OE2lq2p6GuO2SeEwdI0sF2kAJDH2j5KrGVSY2knAaF//cd9UFLsuw4fNDH8e7H4/3ujsw1FzEsXrTBzegib/yFE7nJpEBh7uUa087k7aeO4AFNR7LEHyS6yPJVyiPQyFJcQ5QyrWHCvuKNYlnCIz3j2kj18heLvsdK5mL9JNV3VPAeDkQ/L4BGDWiUXaycemAbhJ8Qo6GnQpMrAV5nBW8EO9j1QMxR56mx7pYQI8gU3zKD5DT99JlMlZLqTRZz/C9HbR4Vf92ECwMzY7KFYSbXEwr/6zZy9Q0jUy8zkcI0vDvuFYHd8Q03c9wwLqzo7A3VpsXjvE2VZC0ThWx9uz5lU4msohTpC1znIvpQrjyA7juVIv4IhvwQMcVMUdr1glxFhkvxwarvjcmv2tZmfIoG2+ZbydeUsRklFbpN+5afJ1xR7lCRaLtI+RFUWWpHT3THTjGckVuo9L/e56FTHDpN78voEKcM9WsYxbO2b3FwRt35b4v04OygNgNjEq7DBgpt6YC9jl4N41TbZNnxt7RbgHdjoH6FMcXDr6pCo6AwDSqN6Zaa2pWKNbScsqOToGPXywoJrVp9hZNcKUKp/u6ZYDGua7tRC7NR+WPAkBbON2QKTFfhaqvzr+AvCnl4qx/yNP2knhJucJGxCP09WBBQeJR8BoHPUINOf0SYWT581/0gKYmmpClM4XF+B1zDhmvbrUMvaK9viaxCXESgQYzvzZbLf7wBtVZuZvkK4s4aNNVwsLMv2nLimhoBX7bnDbnYJsOOLVPO8THsq66QBPvPcEKhN634jA7AKqDwHk0i7d68m+nSO673qFFdxZYrUrW1c8eoOBJUwzq4Q3e2HAW5iiwlFoFlGRUhs/T8uhXrMOYmyVfvvmkpTtgv+QZlbgF++/3y8vK44pxy70lRppxtUXcPG9UqcKUonDDapj1ElEy/WN+FHEZW1uNoeej7JVNVN2xSVfXFetEbNLXMD4LTaNYXwrIZTiWBbDMvRL7rfw2wUsEPBjAVkSxq9XF5/UcQ9GSVHa1c9Ck7A4e6P3dHvaads3ncwOo3ODg93GnRr9+4kYyrMBT0LuVUrP0eo92BpN0k/bqgqXYXOWWk1lSre7c7kDugNI0S8F0/AbQ3nuBIhT7jqrgR2QZXvKm3EffOenSkrl227AGIbep58Gf5eu9mQnfSEnYntw7hbRN18L+UmMcSocq4xgF+Zm6czINTnPfQ9RYCrxmnq/Qp/uzYX1ErUqjtaU3HVIdq97erLwy7/wHv+XQ2FQwAAA==')
     }
     $timing=Get-CafeTimingDelegates
     return (New-Object CafeGraphicsHistoryBackgroundWorker($timing.Start,$timing.Complete))
 }
 function New-CafeProfileHistoryWorker {
     if(-not ('CafeProfileHistoryBackgroundWorker' -as [type])){
-        Add-Type -Language CSharp -TypeDefinition @'
-using System;
-using System.ComponentModel;
-using System.IO;
-using System.Net;
-using System.Text;
-public sealed class CafeProfileHistoryBackgroundWorker : BackgroundWorker {
-    public string ResultText { get; private set; }
-    public string ErrorText { get; private set; }
-    public string RequestUri { get; private set; }
-    public int HttpStatusCode { get; private set; }
-    public object RequestContext { get; set; }
-    private readonly Func<string, string, string, long> timingStart;
-    private readonly Action<long, string, int> timingComplete;
-    public CafeProfileHistoryBackgroundWorker(Func<string, string, string, long> start, Action<long, string, int> complete) {
-        timingStart=start; timingComplete=complete;
-        DoWork += delegate(object sender, DoWorkEventArgs e) {
-            RequestUri=e.Argument as string;
-            if(String.IsNullOrWhiteSpace(RequestUri)) throw new ArgumentException("Profile history URL is missing.");
-            long id=timingStart("HTTP","Backend profile history",RequestUri); int status=0;
-            try {
-                var request=(HttpWebRequest)WebRequest.Create(RequestUri); request.Method="GET";
-                request.UserAgent="CafeLauncher-ProfileHistory"; request.Accept="application/json";
-                request.Timeout=15000; request.ReadWriteTimeout=15000;
-                request.Headers[HttpRequestHeader.CacheControl]="no-cache";
-                using(var response=(HttpWebResponse)request.GetResponse())
-                using(var stream=response.GetResponseStream())
-                using(var memory=new MemoryStream()) {
-                    status=(int)response.StatusCode; HttpStatusCode=status; byte[] buffer=new byte[8192]; int read;
-                    while((read=stream.Read(buffer,0,buffer.Length))>0) {
-                        if(memory.Length+read>1048576) throw new InvalidDataException("Profile history exceeds the response size limit.");
-                        memory.Write(buffer,0,read);
-                    }
-                    ResultText=new UTF8Encoding(false,true).GetString(memory.ToArray());
-                }
-                timingComplete(id,"Success",status);
-            } catch(Exception error) {
-                var web=error as WebException; var response=web==null?null:web.Response as HttpWebResponse;
-                if(response!=null) using(response) { status=(int)response.StatusCode; HttpStatusCode=status; }
-                timingComplete(id,"Failed",status); ErrorText=error.Message;
-            }
-        };
-    }
-}
-'@
+        Add-Type -Language CSharp -TypeDefinition (Expand-CafeFeatureSource 'H4sIAAAAAAACCp1W23LTMBB971cIP9mDMSnDpWBUJoSUdqYFpkmnD0wfFHvjCGwpSHJLYPLvrHyJL0lTQA9tvN49uzp7dpNcc5GQyUobyMKDvPUUjGS2lAKEuZAxpL2XZ597hk9gepYp/ETTMp+lPCIaWAoxiVKmNRmxOXxRcs5TOOXaSLV6z6LviZK5iK+l+g6KvCFbpt8HBE+NZ5RNdQk6T43NRH6TBEsgS8VvmQFMiA/rHSFjpaT6p4hL+JGDNleKPxzChSGnxiwnhplcj5C5h2Pk7BtEpk4zksK0qmu7VwgKWCxFuiInuYjelkX6pP8/lSI5JoZn+ITVKOzFTpBhZLgUb617E4zXqGOtDFIwELZLfriD7l8Up21Z/p4Koiq3VzXfntaNaAEQ9gqlUadiez5IWxR5TAkqGRK8v1uRrkHEoPzKY3yLch+qRJNOSnsaEVAI0CXP0JUwXRUcdpz53J0U5uBMf8rT9LO6XnADkyWLwG2QPI+YhZJ3RMAdqTHHPyNYWkJcp2KYLEqKydXlOeGaZFzbOQscr5vVEkh4TFsMuc7pdPrF8R3bHrwqtr8D6fitasJCvbpQLh10sQ2m7xJizy1TKKQCgLpW9tcwqwC95mMwQrGZzsXDOiy4ALOQMXU+jqdOuJWg9rrSoIYJskMdK71zhuJagHrS1aDTwA4jyyJ12HKJemWWz6fftBR7ckx5BjI39PDFYDBokC5xUK4Vdq/7/l6YU/QHpb9aOqobl6ZgxLBmO95KpjfUEfJJZC07Sir2qFuyq3EJa2jRWxq8Ot9HMLXN9bw9UChUYBmtEduBk+LV/vAMMqSYWqleFB83QTuEYU8lJBdF5W2SNnsx7O1JWvqHZLYy8PWGzPL5HFSRr7AcHb5+dlNK1O6ucGfOuwWqwXWtAy3vW/TPLcH8gV9+CM5BJGbheceD+6qvxri8deX/2OIeHw6eH7149bI9u2filqU8/sAM2zO+gK8g1hgHm74SzX8BSXFizdY8t09VRyHE5ja2nnuC1jutzfdlQezV9ORoLCIZ2ybPWarBNyoHz2qjXGA1AVM5VIqtsNvb6bZTdReyy2PfmeQ4kVo7ftnmHsya4IxGC3fDHgH7Ne3ds3PuYEYLB7uAcSg2YSHpDI31owIX8Dv75w0+BrXkbWRvpLZvhgKosR4VOF41ELUVC/xvnf8VbScMFRQ3rDU/X0oCcH9qzZJe7Q30unyxPlj/AXxVLUTqCQAA')
     }
     $timing=Get-CafeTimingDelegates
     return (New-Object CafeProfileHistoryBackgroundWorker($timing.Start,$timing.Complete))
@@ -8133,862 +7767,10 @@ function Get-FaceitLoginHelperPath {
     $dir=Join-Path $env:LOCALAPPDATA 'CafeLauncher\FaceitAutomation'
     if(-not(Test-Path -LiteralPath $dir -PathType Container)){New-Item -ItemType Directory -Path $dir -Force -ErrorAction Stop | Out-Null}
     $path=Join-Path $dir $(if($ReadOnlyProbe){'FaceitSessionProbe.ahk'}else{'FaceitLogin.ahk'})
-    $source=@'
-#Requires AutoHotkey v2.0
-#SingleInstance Force
-#Warn
-FindVisibleControl(root, automation, label, controlType, requireEnabled := true, substring := false, accept := 0) {
-    ; UI Automation NameProperty (30005), with a VT_BSTR condition.
-    variant := Buffer(24, 0)
-    name := 0
-    propertyId := 30005
-    if label = "" {
-        propertyId := 30003 ; ControlTypeProperty, VT_I4
-        NumPut("ushort", 3, variant)
-        NumPut("int", controlType, variant, 8)
-    } else {
-        name := DllCall("OleAut32\SysAllocString", "wstr", label, "ptr")
-        NumPut("ushort", 8, variant)
-        NumPut("ptr", name, variant, 8)
-    }
-    try {
-        if substring
-            ComCall(24, automation, "int", 30005, "ptr", variant, "int", 2, "ptr*", &condition := 0)
-        else
-            ComCall(23, automation, "int", propertyId, "ptr", variant, "ptr*", &condition := 0)
-    }
-    finally DllCall("OleAut32\SysFreeString", "ptr", name)
-    filter := ComValue(13, condition, 1)
-    ComCall(6, root, "int", 4, "ptr", filter, "ptr*", &results := 0) ; FindAll descendants
-    elements := ComValue(13, results, 1)
-    ComCall(3, elements, "int*", &count := 0)
-    match := 0
-    Loop count {
-        ComCall(4, elements, "int", A_Index - 1, "ptr*", &item := 0)
-        element := ComValue(13, item, 1)
-        ComCall(21, element, "int*", &kind := 0)
-        ComCall(28, element, "int*", &enabled := 0)
-        ComCall(38, element, "int*", &offscreen := 0)
-        if kind = controlType && (enabled || !requireEnabled) && !offscreen {
-            if accept && !accept.Call(element)
-                continue
-            if match
-                return 0
-            match := element
-        }
-    }
-    return match
-}
-
-ReadSidebarAccount(root, automation) {
-    documentRect := Buffer(16, 0)
-    ComCall(43, root, "ptr", documentRect)
-    left := NumGet(documentRect, 0, "int")
-    bottom := NumGet(documentRect, 12, "int")
-    for presenceText in ["Online", "Offline", "Away", "Do not disturb", "Invisible"] {
-        control := FindVisibleControl(root, automation, "", 50000, true, false,
-            IsSidebarAccountControl.Bind(left, bottom, presenceText))
-        if !control
-            continue
-        ComCall(23, control, "ptr*", &namePtr := 0)
-        if !namePtr
-            continue
-        try label := StrGet(namePtr, "UTF-16")
-        finally DllCall("OleAut32\SysFreeString", "ptr", namePtr)
-        if RegExMatch(label, "^([A-Za-z0-9_-]{1,32}) " presenceText "$", &account)
-            return account[1]
-    }
-    return ""
-}
-
-IsSidebarAccountControl(left, bottom, presence, element) {
-    rect := Buffer(16, 0)
-    ComCall(43, element, "ptr", rect)
-    x := NumGet(rect, 0, "int")
-    y := NumGet(rect, 12, "int")
-    if x < left || x > left + 240 || y < bottom - 120 || y > bottom
-        return false
-    ComCall(23, element, "ptr*", &namePtr := 0)
-    if !namePtr
-        return false
-    try return RegExMatch(StrGet(namePtr, "UTF-16"), "^[A-Za-z0-9_-]{1,32} " presence "$") > 0
-    finally DllCall("OleAut32\SysFreeString", "ptr", namePtr)
-}
-
-WaitForWebsiteAccount(chromePath, excluded, username, waitMs, existing := false) {
-    automation := ComObject("{FF48DBA4-60EF-4201-AA87-54103EEF594E}", "{30CBE57D-D9D0-452A-AB13-7AC5AC4825EE}")
-    deadline := A_TickCount + waitMs
-    while A_TickCount < deadline {
-        matched := false
-        for windowId in WinGetList("ahk_exe chrome.exe") {
-            if InStr("," excluded ",", "," windowId ",") || StrLower(WinGetProcessPath(windowId)) != StrLower(chromePath)
-                continue
-            try {
-                ComCall(6, automation, "ptr", windowId, "ptr*", &rootPtr := 0)
-                root := ComValue(13, rootPtr, 1)
-                address := ReadAddress(root, automation)
-                if !RegExMatch(address, "i)^(?:https://)?(?:www\.)?faceit\.com(?:/|$)")
-                    continue
-                account := ReadSidebarAccount(root, automation)
-                if account != "" && ReadAddress(root, automation) == address {
-                    if !existing || account != username
-                        return account == username ? 0 : 21
-                    matched := true
-                }
-            } catch {
-                ; The browser may be replacing its accessibility tree.
-            }
-        }
-        if matched
-            return 0
-        Sleep(250)
-    }
-    return 20
-}
-
-ReadAddress(root, automation) {
-    address := FindVisibleControl(root, automation, "Address and search bar", 50004)
-    if !address
-        return ""
-    ComCall(16, address, "int", 10002, "ptr*", &valuePattern := 0)
-    if !valuePattern
-        return ""
-    pattern := ComValue(13, valuePattern, 1)
-    ComCall(4, pattern, "ptr*", &value := 0)
-    if !value
-        return ""
-    try return StrGet(value, "UTF-16")
-    finally DllCall("OleAut32\SysFreeString", "ptr", value)
-}
-
-SetFormValue(field, value) {
-    ComCall(16, field, "int", 10002, "ptr*", &pattern := 0)
-    if !pattern
-        throw Error("The form field cannot be set.")
-    ComCall(3, ComValue(13, pattern, 1), "wstr", value)
-}
-
-SubmitWebsiteForm(targetPath, existingWindows, login, password) {
-    automation := ComObject("{FF48DBA4-60EF-4201-AA87-54103EEF594E}", "{30CBE57D-D9D0-452A-AB13-7AC5AC4825EE}")
-    deadline := A_TickCount + 8500
-    origin := "i)^(?:https://)?accounts\.faceit\.com/login(?:[?#]|$)"
-    while A_TickCount < deadline {
-        matches := []
-        for hwnd in WinGetList("FACEIT Connect ahk_exe chrome.exe") {
-            if InStr("," existingWindows ",", "," hwnd ",") || StrLower(WinGetProcessPath(hwnd)) != StrLower(targetPath)
-                continue
-            ComCall(6, automation, "ptr", hwnd, "ptr*", &rootPtr := 0)
-            root := ComValue(13, rootPtr, 1)
-            if RegExMatch(ReadAddress(root, automation), origin)
-                matches.Push({hwnd: hwnd, root: root})
-        }
-        if matches.Length = 1 {
-            window := matches[1]
-            form := FindVisibleControl(window.root, automation, "FACEIT Connect", 50030)
-            if form {
-                email := FindVisibleControl(form, automation, "Email address", 50004)
-                secret := FindVisibleControl(form, automation, "Password", 50004)
-                button := FindVisibleControl(form, automation, "LOG IN", 50000, false)
-                if email && secret && button {
-                    ComCall(35, secret, "int*", &isPassword := 0)
-                    if !isPassword
-                        return 18
-                    WinActivate(window.hwnd)
-                    if !RegExMatch(ReadAddress(window.root, automation), origin)
-                        return 18
-                    SetFormValue(email, login)
-                    SetFormValue(secret, password)
-                    Loop 10 {
-                        if !RegExMatch(ReadAddress(window.root, automation), origin)
-                            return 19
-                        button := FindVisibleControl(form, automation, "LOG IN", 50000)
-                        if button {
-                            ComCall(16, button, "int", 10000, "ptr*", &invoke := 0)
-                            if !invoke
-                                return 19
-                            ComCall(3, ComValue(13, invoke, 1))
-                            return 0
-                        }
-                        Sleep(100)
-                    }
-                    return 19
-                }
-            }
-        }
-        Sleep(250)
-    }
-    return 18
-}
-
-OpenOfficialSignIn(purpose, targetPath, probe := false, existingWindows := "") {
-    automation := ComObject("{FF48DBA4-60EF-4201-AA87-54103EEF594E}", "{30CBE57D-D9D0-452A-AB13-7AC5AC4825EE}")
-    deadline := A_TickCount + 7000
-    selector := purpose = "website" ? "ahk_exe chrome.exe" : "FACEIT Anti-cheat ahk_exe faceitclient.exe"
-    label := purpose = "website" ? "Log in" : "Login with Faceit"
-    while A_TickCount < deadline {
-        for hwnd in WinGetList(selector) {
-            try {
-                if InStr("," existingWindows ",", "," hwnd ",")
-                    continue
-                if StrLower(WinGetProcessPath(hwnd)) != StrLower(targetPath)
-                    continue
-                ComCall(6, automation, "ptr", hwnd, "ptr*", &rootPtr := 0)
-                root := ComValue(13, rootPtr, 1)
-                if purpose = "website" && !RegExMatch(ReadAddress(root, automation), "i)^(?:https://)?(?:www\.)?faceit\.com/en/?$")
-                    continue
-                button := FindVisibleControl(root, automation, label, 50000)
-                if !button && purpose = "website"
-                    button := FindVisibleControl(root, automation, "LOG IN", 50000)
-                if !button
-                    continue
-                ComCall(16, button, "int", 10000, "ptr*", &invoke := 0)
-                if invoke {
-                    if !probe
-                        ComCall(3, ComValue(13, invoke, 1))
-                    else
-                        ObjRelease(invoke)
-                    return true
-                }
-                ComCall(16, button, "int", 10018, "ptr*", &legacy := 0)
-                if legacy {
-                    if !probe
-                        ComCall(4, ComValue(13, legacy, 1))
-                    else
-                        ObjRelease(legacy)
-                    return true
-                }
-            } catch {
-                ; The window can close or rerender while the control is loading.
-            }
-        }
-        Sleep(250)
-    }
-    return false
-}
-
-ReadAntiCheatSession(clientPath, username) {
-    automation := ComObject("{FF48DBA4-60EF-4201-AA87-54103EEF594E}", "{30CBE57D-D9D0-452A-AB13-7AC5AC4825EE}")
-    for clientWindow in WinGetList("FACEIT Anti-cheat ahk_exe faceitclient.exe") {
-        try {
-            if StrLower(WinGetProcessPath(clientWindow)) != StrLower(clientPath)
-                continue
-            ComCall(6, automation, "ptr", clientWindow, "ptr*", &rootPtr := 0)
-            root := ComValue(13, rootPtr, 1)
-            if FindVisibleControl(root, automation, "Logout", 50000, false) {
-                if !FindVisibleControl(root, automation, username, 50020, false)
-                    return 23
-                return FindVisibleControl(root, automation, "Connected", 50020, false) ? 22 : 24
-            }
-        } catch {
-            ; The app may be opening or rebuilding its controls.
-        }
-    }
-    return 16
-}
-
-WaitForAntiCheatConnection(clientPath, username, initialState := 24) {
-    deadline := A_TickCount + 15000
-    blocker := initialState
-    while A_TickCount < deadline {
-        state := ReadAntiCheatSession(clientPath, username)
-        if state = 22
-            return 22
-        ; Logout can be visible before the exact account name has rendered.
-        ; Wait for the verified window to expose all three controls together.
-        if state = 23 || state = 24
-            blocker := state
-        Sleep(350)
-    }
-    return blocker
-}
-
-ContinueAntiCheat(clientPath, chromePath, username) {
-    session := ReadAntiCheatSession(clientPath, username)
-    if session = 23 || session = 24
-        return WaitForAntiCheatConnection(clientPath, username, session)
-    if session != 16
-        return session
-    automation := ComObject("{FF48DBA4-60EF-4201-AA87-54103EEF594E}", "{30CBE57D-D9D0-452A-AB13-7AC5AC4825EE}")
-    oldPages := Map()
-    for windowId in WinGetList("ahk_exe chrome.exe") {
-        if StrLower(WinGetProcessPath(windowId)) != StrLower(chromePath)
-            continue
-        ComCall(6, automation, "ptr", windowId, "ptr*", &rootPtr := 0)
-        oldPages[windowId] := ReadAddress(ComValue(13, rootPtr, 1), automation)
-    }
-    if !OpenOfficialSignIn("anticheat", clientPath) {
-        session := ReadAntiCheatSession(clientPath, username)
-        return (session = 23 || session = 24) ? WaitForAntiCheatConnection(clientPath, username, session) : session
-    }
-    deadline := A_TickCount + 8500
-    while A_TickCount < deadline {
-        matches := []
-        for windowId in WinGetList("FACEIT Connect ahk_exe chrome.exe") {
-            if StrLower(WinGetProcessPath(windowId)) != StrLower(chromePath)
-                continue
-            ComCall(6, automation, "ptr", windowId, "ptr*", &rootPtr := 0)
-            root := ComValue(13, rootPtr, 1)
-            address := ReadAddress(root, automation)
-            if !RegExMatch(address, "iD)^(?:https://)?accounts\.faceit\.com/(?:accounts|login)\?[^#]+$")
-                continue
-            ; Accept only the official Anti-Cheat OAuth client and a fresh page.
-            if !RegExMatch(address, "i)[?&]client_id=9f08f5e5-1b73-45d5-87ef-b1749ce0ee4f(?:&|$)")
-                continue
-            if oldPages.Has(windowId) && oldPages[windowId] == address
-                continue
-            matches.Push({root: root, address: address})
-        }
-        if matches.Length = 1 {
-            match := matches[1]
-            if !(ReadAddress(match.root, automation) == match.address)
-                return 20
-            form := FindVisibleControl(match.root, automation, "FACEIT Connect", 50030)
-            if form {
-                button := FindVisibleControl(form, automation, "Continue as " username, 50000)
-                if button {
-                    ComCall(16, button, "int", 10000, "ptr*", &invoke := 0)
-                    if !invoke
-                        return 20
-                    ComCall(3, ComValue(13, invoke, 1))
-                    return WaitForAntiCheatConnection(clientPath, username)
-                }
-                ; UIA's substring condition narrows the search. Check the prefix
-                ; explicitly before reporting a different account.
-                choice := FindVisibleControl(form, automation, "Continue as ", 50000, true, true)
-                if choice {
-                    ComCall(23, choice, "ptr*", &namePtr := 0)
-                    if namePtr {
-                        try label := StrGet(namePtr, "UTF-16")
-                        finally DllCall("OleAut32\SysFreeString", "ptr", namePtr)
-                        if RegExMatch(label, "^Continue as .+$") && !(label == "Continue as " username)
-                            return 21
-                    }
-                }
-            }
-        }
-        Sleep(250)
-    }
-    return 20
-}
-
-WatchWebLogfcHost() {
-    parentPid := EnvGet("CAFE_LOGFC_HOST_PID")
-    if !RegExMatch(parentPid, "^[1-9][0-9]*$")
-        return
-    handle := DllCall("OpenProcess", "uint", 0x100000, "int", false, "uint", Integer(parentPid), "ptr")
-    if !handle
-        ExitApp(25)
-    SetTimer(() => CheckWebLogfcHost(handle), 200)
-    OnExit((*) => CloseWebLogfcHostHandle(handle))
-}
-
-CheckWebLogfcHost(handle) {
-    if DllCall("WaitForSingleObject", "ptr", handle, "uint", 0, "uint") != 258
-        ExitApp(25)
-}
-
-CloseWebLogfcHostHandle(handle) {
-    DllCall("CloseHandle", "ptr", handle)
-}
-
-InvokeRepeekControl(control) {
-    if !control
-        return false
-    ComCall(16, control, "int", 10000, "ptr*", &pattern := 0)
-    if !pattern
-        return false
-    ComCall(3, ComValue(13, pattern, 1))
-    return true
-}
-
-RepeekDocumentUrl(element) {
-    ComCall(16, element, "int", 10002, "ptr*", &pattern := 0)
-    if !pattern
-        return ""
-    ComCall(4, ComValue(13, pattern, 1), "ptr*", &url := 0)
-    if !url
-        return ""
-    try return StrGet(url, "UTF-16")
-    finally DllCall("OleAut32\SysFreeString", "ptr", url)
-}
-
-IsRepeekDocument(element) {
-    return RegExMatch(RepeekDocumentUrl(element), "^chrome-extension://mokknliiomknodkdmpcellamkopbdmao/popup/index\.html(?:[?#].*)?$") > 0
-}
-
-IsRepeekFaceitLauncher(pageRect, element) {
-    bounds := Buffer(16, 0)
-    ComCall(43, element, "ptr", bounds)
-    rightGap := NumGet(pageRect, 8, "int") - NumGet(bounds, 8, "int")
-    bottomGap := NumGet(pageRect, 12, "int") - NumGet(bounds, 12, "int")
-    width := NumGet(bounds, 8, "int") - NumGet(bounds, 0, "int")
-    height := NumGet(bounds, 12, "int") - NumGet(bounds, 4, "int")
-    ComCall(23, element, "ptr*", &label := 0)
-    try name := label ? StrGet(label, "UTF-16") : ""
-    finally DllCall("OleAut32\SysFreeString", "ptr", label)
-    return name = "" && width >= 35 && width <= 70 && Abs(width - height) <= 2
-        && rightGap >= 0 && rightGap <= 24 && bottomGap >= 0 && bottomGap <= 24
-}
-
-ReadRepeekToggle(control) {
-    if !control
-        return -1
-    ComCall(16, control, "int", 10015, "ptr*", &pattern := 0)
-    if !pattern
-        return -1
-    ComCall(4, ComValue(13, pattern, 1), "int*", &toggleState := 0)
-    return toggleState
-}
-
-TurnOnRepeekToggle(control) {
-    if ReadRepeekToggle(control) != 0
-        return false
-    ComCall(16, control, "int", 10015, "ptr*", &pattern := 0)
-    if !pattern
-        return false
-    ComCall(3, ComValue(13, pattern, 1))
-    return true
-}
-
-GetRepeekPopup(target, automation) {
-    return FindVisibleControl(target.root, automation, "Repeek (formerly FACEIT Enhancer)", 50030, false, false, IsRepeekDocument)
-}
-
-WaitForRepeekPopup(target, automation, budget, requireGeneral := false) {
-    deadline := A_TickCount + budget
-    loop {
-        if !WinActive(target.id)
-            return 0
-        try {
-            popup := GetRepeekPopup(target, automation)
-            if popup && (!requireGeneral || FindVisibleControl(popup, automation, "General", 50000))
-                return popup
-        }
-        if A_TickCount >= deadline
-            return 0
-        Sleep(90)
-    }
-}
-
-SameRepeekElement(automation, first, second) {
-    if !first || !second
-        return false
-    try {
-        ComCall(3, automation, "ptr", first, "ptr", second, "int*", &same := 0)
-        return !!same
-    } catch {
-        return false
-    }
-}
-
-IsSelectedRepeekBrowserTab(rootTop, element) {
-    bounds := Buffer(16, 0)
-    ComCall(43, element, "ptr", bounds)
-    if NumGet(bounds, 4, "int") < rootTop || NumGet(bounds, 4, "int") - rootTop > 85
-        return false
-    ComCall(16, element, "int", 10010, "ptr*", &selection := 0)
-    if !selection
-        return false
-    ComCall(6, ComValue(13, selection, 1), "int*", &selected := 0)
-    return !!selected
-}
-
-SelectedRepeekBrowserTab(target, automation) {
-    if !WinActive(target.id)
-        return 0
-    try {
-        bounds := Buffer(16, 0)
-        ComCall(43, target.root, "ptr", bounds)
-        return FindVisibleControl(target.root, automation, "", 50019, false, false,
-            IsSelectedRepeekBrowserTab.Bind(NumGet(bounds, 4, "int")))
-    } catch {
-        return 0
-    }
-}
-
-OwnsSelectedRepeekTab(target, automation, tab) {
-    return SameRepeekElement(automation, tab, SelectedRepeekBrowserTab(target, automation))
-}
-
-OpenRepeekWorkTab(target, automation) {
-    oldTab := SelectedRepeekBrowserTab(target, automation)
-    if !oldTab
-        return 0
-    Send("^t")
-    deadline := A_TickCount + 850
-    while A_TickCount < deadline {
-        if !WinActive(target.id)
-            return 0
-        tab := SelectedRepeekBrowserTab(target, automation)
-        if tab && !SameRepeekElement(automation, oldTab, tab) {
-            address := ReadAddress(target.root, automation)
-            if address = "" || address == "chrome://newtab" || address == "chrome://newtab/"
-                return tab
-            return 0
-        }
-        Sleep(70)
-    }
-    return 0
-}
-
-NavigateRepeekWorkTab(target, automation, tab, url) {
-    if !OwnsSelectedRepeekTab(target, automation, tab)
-        return false
-    Send("^l")
-    if !OwnsSelectedRepeekTab(target, automation, tab)
-        return false
-    SendText(url)
-    Send("{Enter}")
-    return true
-}
-
-EnsureRepeekSection(target, automation, section, description, readOnly) {
-    popup := GetRepeekPopup(target, automation)
-    if !popup || !WinActive(target.id)
-        return 0
-    if !FindVisibleControl(popup, automation, description, 50020, false) {
-        if !InvokeRepeekControl(FindVisibleControl(popup, automation, section, 50000))
-            return 0
-    }
-    changed := false
-    deadline := A_TickCount + 2200
-    loop {
-        if !WinActive(target.id)
-            return 0
-        try {
-            popup := GetRepeekPopup(target, automation)
-            if popup && FindVisibleControl(popup, automation, description, 50020, false) {
-                control := FindVisibleControl(popup, automation, "Enabled", 50000)
-                state := ReadRepeekToggle(control)
-                if state = 1
-                    return changed ? 2 : 1
-                if state = 0 && readOnly
-                    return 3
-                if state = 0 && !changed {
-                    if !TurnOnRepeekToggle(control)
-                        return 0
-                    changed := true
-                }
-            }
-        }
-        if A_TickCount >= deadline
-            return 0
-        Sleep(90)
-    }
-}
-
-IsRepeekEnableSwitch(element) {
-    ComCall(29, element, "ptr*", &propertyText := 0) ; CurrentAutomationId
-    if !propertyText
-        return false
-    try return StrGet(propertyText, "UTF-16") == "enableToggle"
-    finally DllCall("OleAut32\SysFreeString", "ptr", propertyText)
-}
-
-EnableRepeekInChrome(target, automation, tab) {
-    detailUrl := "chrome://extensions/?id=mokknliiomknodkdmpcellamkopbdmao"
-    if !NavigateRepeekWorkTab(target, automation, tab, detailUrl)
-        return 36
-    changed := false
-    deadline := A_TickCount + 3600
-    loop {
-        if !OwnsSelectedRepeekTab(target, automation, tab)
-            return 36
-        try {
-            address := ReadAddress(target.root, automation)
-            if address == "chrome://extensions" || address == "chrome://extensions/" {
-                ; The exact details URL redirects here when the extension is absent.
-                if !changed && FindVisibleControl(target.root, automation, "Extensions", 50020, false)
-                    return 31
-            }
-            if address == detailUrl && FindVisibleControl(target.root, automation, "Repeek (formerly FACEIT Enhancer)", 50020, false) {
-                control := FindVisibleControl(target.root, automation, "", 50000, true, false, IsRepeekEnableSwitch)
-                state := ReadRepeekToggle(control)
-                if state = 1
-                    return 0
-                if state = 0 && !changed {
-                    if !TurnOnRepeekToggle(control)
-                        return 36
-                    changed := true
-                }
-            }
-        }
-        if A_TickCount >= deadline
-            return changed ? 36 : 31
-        Sleep(110)
-    }
-}
-
-WaitForRepeekInstallation(target, automation, tab, stageFile) {
-    storePath := "chromewebstore.google.com/detail/repeek-formerly-faceit-en/mokknliiomknodkdmpcellamkopbdmao"
-    if !NavigateRepeekWorkTab(target, automation, tab, "https://" storePath)
-        return 38
-    if stageFile != ""
-        try FileAppend("waiting_for_chrome_approval", stageFile, "UTF-8-RAW")
-    ; Installation approval is manual. No simulated clicks or keystrokes at the
-    ; browser permission prompt, and no settings changes merely because it vanished.
-    deadline := A_TickCount + 55000
-    clicked := false
-    listingSeen := false
-    while A_TickCount < deadline {
-        try {
-            if OwnsSelectedRepeekTab(target, automation, tab) {
-                address := ReadAddress(target.root, automation)
-                if address == storePath || address == "https://" storePath {
-                    listingSeen := true
-                    if FindVisibleControl(target.root, automation, "Remove from Chrome", 50000, false)
-                        return 0
-                    if !clicked {
-                        add := FindVisibleControl(target.root, automation, "Add to Chrome", 50000)
-                        if add && ReadAddress(target.root, automation) == address && OwnsSelectedRepeekTab(target, automation, tab)
-                            clicked := InvokeRepeekControl(add)
-                    }
-                }
-            }
-        } catch {
-            ; Chrome can briefly replace its accessibility tree during installation.
-        }
-        Sleep(220)
-    }
-    return listingSeen ? 37 : 38
-}
-
-OpenRepeekSettingsTab(target, automation, tab, budget := 2400) {
-    settingsUrl := "chrome-extension://mokknliiomknodkdmpcellamkopbdmao/popup/index.html"
-    if !NavigateRepeekWorkTab(target, automation, tab, settingsUrl)
-        return 0
-    popup := WaitForRepeekPopup(target, automation, budget, true)
-    return popup && OwnsSelectedRepeekTab(target, automation, tab)
-        && ReadAddress(target.root, automation) == settingsUrl ? popup : 0
-}
-
-RepeekTabStillPresent(target, automation, tab) {
-    ; After Ctrl+W, verify that the original tab item is gone, not just unselected.
-    ; Use all tab items, including those scrolled off the tab strip.
-    conditionValue := Buffer(24, 0)
-    NumPut("ushort", 3, conditionValue)
-    NumPut("int", 50019, conditionValue, 8)
-    ComCall(23, automation, "int", 30003, "ptr", conditionValue, "ptr*", &condition := 0)
-    ComCall(6, target.root, "int", 4, "ptr", ComValue(13, condition, 1), "ptr*", &matches := 0)
-    elements := ComValue(13, matches, 1)
-    ComCall(3, elements, "int*", &count := 0)
-    if count = 0
-        return true
-    Loop count {
-        ComCall(4, elements, "int", A_Index - 1, "ptr*", &candidate := 0)
-        if SameRepeekElement(automation, tab, ComValue(13, candidate, 1))
-            return true
-    }
-    return false
-}
-
-CloseVerifiedRepeekSettingsTab(target, automation, tab, document) {
-    url := "chrome-extension://mokknliiomknodkdmpcellamkopbdmao/popup/index.html"
-    try {
-        if !OwnsSelectedRepeekTab(target, automation, tab) || ReadAddress(target.root, automation) != url
-            return false
-        if !SameRepeekElement(automation, document, GetRepeekPopup(target, automation))
-            return false
-        if !OwnsSelectedRepeekTab(target, automation, tab) || ReadAddress(target.root, automation) != url
-            return false
-        Send("^w")
-        deadline := A_TickCount + 950
-        while A_TickCount < deadline {
-            if !WinActive(target.id)
-                return false
-            selected := SelectedRepeekBrowserTab(target, automation)
-            if selected && !SameRepeekElement(automation, tab, selected) && ReadAddress(target.root, automation) != url
-                && !RepeekTabStillPresent(target, automation, tab)
-                return true
-            Sleep(90)
-        }
-    }
-    return false
-}
-
-ConfigureRepeek(chromePath, probe := false, stageFile := "") {
-    automation := ComObject("{FF48DBA4-60EF-4201-AA87-54103EEF594E}", "{30CBE57D-D9D0-452A-AB13-7AC5AC4825EE}")
-    deadline := A_TickCount + 9500
-    openedFaceit := false
-    while A_TickCount < deadline {
-        candidates := []
-        chromeWindows := []
-        for windowId in WinGetList("ahk_exe chrome.exe") {
-            if StrLower(WinGetProcessPath(windowId)) != StrLower(chromePath)
-                continue
-            ComCall(6, automation, "ptr", windowId, "ptr*", &rootPtr := 0)
-            root := ComValue(13, rootPtr, 1)
-            chromeWindows.Push({id: windowId, root: root})
-            if RegExMatch(ReadAddress(root, automation), "i)^(?:https://)?(?:www\.)?faceit\.com(?:/|$)")
-                candidates.Push({id: windowId, root: root})
-        }
-        if candidates.Length > 1
-            return 35
-        if candidates.Length = 1
-            break
-        if chromeWindows.Length = 1 && !probe {
-            candidates := chromeWindows
-            break
-        }
-        if chromeWindows.Length > 1
-            return 35
-        if !openedFaceit && !probe {
-            Run('"' chromePath '" "https://www.faceit.com/en/matchmaking"')
-            openedFaceit := true
-        }
-        Sleep(250)
-    }
-    if candidates.Length != 1
-        return 35
-    target := candidates[1]
-    WinActivate(target.id)
-    if !WinWaitActive(target.id,, 2)
-        return 35
-    root := target.root
-    popupName := "Repeek (formerly FACEIT Enhancer)"
-    openedSettings := 0
-    workTab := 0
-    verifiedPopup := GetRepeekPopup(target, automation)
-    if !verifiedPopup {
-        launcher := FindVisibleControl(root, automation, popupName, 50000, true, true)
-        if !launcher && InvokeRepeekControl(FindVisibleControl(root, automation, "Extensions", 50000)) {
-            menuDeadline := A_TickCount + 420
-            while !launcher && WinActive(target.id) && A_TickCount < menuDeadline {
-                launcher := FindVisibleControl(root, automation, popupName, 50000, true, true)
-                if !launcher
-                    Sleep(75)
-            }
-        }
-        if launcher && InvokeRepeekControl(launcher)
-            verifiedPopup := WaitForRepeekPopup(target, automation, 1050)
-    }
-    if !verifiedPopup && RegExMatch(ReadAddress(root, automation), "i)^(?:https://)?(?:www\.)?faceit\.com(?:/|$)") {
-        pageRect := Buffer(16, 0)
-        ComCall(43, root, "ptr", pageRect)
-        if InvokeRepeekControl(FindVisibleControl(root, automation, "", 50000, true, false, IsRepeekFaceitLauncher.Bind(pageRect)))
-            verifiedPopup := WaitForRepeekPopup(target, automation, 1050)
-    }
-    if !verifiedPopup {
-        if probe
-            return 31
-        workTab := OpenRepeekWorkTab(target, automation)
-        if !workTab
-            return 36
-        openedSettings := OpenRepeekSettingsTab(target, automation, workTab)
-        if !openedSettings {
-            enabled := EnableRepeekInChrome(target, automation, workTab)
-            if enabled = 31 {
-                installed := WaitForRepeekInstallation(target, automation, workTab, stageFile)
-                if installed != 0
-                    return installed
-            } else if enabled != 0 {
-                return enabled
-            }
-            openedSettings := OpenRepeekSettingsTab(target, automation, workTab, 5000)
-            if !openedSettings
-                return 39
-        }
-    }
-    general := EnsureRepeekSection(target, automation, "General", "Enable or disable the extension.", probe)
-    if !general
-        return 32
-    matchReady := EnsureRepeekSection(target, automation, "Match Ready", "Automatically accept match ready dialogs.", probe)
-    if !matchReady
-        return 33
-    if !probe && (general = 2 || matchReady = 2) {
-        ; If a write occurred, read both back without toggling anything again.
-        if EnsureRepeekSection(target, automation, "General", "Enable or disable the extension.", true) != 1
-            return 32
-        if EnsureRepeekSection(target, automation, "Match Ready", "Automatically accept match ready dialogs.", true) != 1
-            return 33
-    }
-    if openedSettings
-        return CloseVerifiedRepeekSettingsTab(target, automation, workTab, openedSettings) ? 41 : 40
-    return 0
-}
-
-WatchWebLogfcHost()
-
-if A_Args.Length >= 2 && A_Args[1] = "rdyrepeek" {
-    try ExitApp(ConfigureRepeek(A_Args[2], A_Args.Length = 3 && A_Args[3] = "probe", A_Args.Length = 3 && A_Args[3] != "probe" ? A_Args[3] : ""))
-    catch
-        ExitApp(34)
-}
-
-if A_Args.Length = 3 && A_Args[1] = "verify_anticheat" {
-    try ExitApp(ReadAntiCheatSession(A_Args[2], A_Args[3]))
-    catch
-        ExitApp(17)
-}
-
-if A_Args.Length = 5 && (A_Args[1] = "verify_website" || A_Args[1] = "verify_existing_website") {
-    try ExitApp(WaitForWebsiteAccount(A_Args[2], A_Args[3], A_Args[4], Integer(A_Args[5]), A_Args[1] = "verify_existing_website"))
-    catch
-        ExitApp(17)
-}
-
-if A_Args.Length = 4 && A_Args[1] = "continue_anticheat" {
-    try ExitApp(ContinueAntiCheat(A_Args[2], A_Args[3], A_Args[4]))
-    catch
-        ExitApp(17)
-}
-
-if A_Args.Length >= 3 && (A_Args[1] = "open" || A_Args[1] = "probe") {
-    try ExitApp(OpenOfficialSignIn(A_Args[2], A_Args[3], A_Args[1] = "probe") ? 0 : 16)
-    catch
-        ExitApp(17)
-}
-
-stage := "read_input"
-try {
-    input := FileOpen("*", "r", "UTF-8")
-    if !IsObject(input)
-        ExitApp(10)
-    login := RTrim(input.ReadLine(), "`r`n")
-    password := RTrim(input.ReadLine(), "`r`n")
-    input.Close()
-    if (login = "" || password = "")
-        ExitApp(11)
-    if A_Args.Length = 3 && A_Args[1] = "submit_website" {
-        stage := "submit_website"
-        excluded := A_Args[3]
-        for existingLoginWindow in WinGetList("FACEIT Connect ahk_exe chrome.exe")
-            excluded .= "," existingLoginWindow
-        if !OpenOfficialSignIn("website", A_Args[2], false, excluded)
-            ExitApp(16)
-        ExitApp(SubmitWebsiteForm(A_Args[2], excluded, login, password))
-    }
-    stage := "wait_for_faceit_window"
-    if !WinWaitActive("FACEIT",, 20)
-        ExitApp(12)
-    title := WinGetTitle("A")
-    if !InStr(title, "FACEIT", false)
-        ExitApp(13)
-    Sleep(300)
-    stage := "type_login"
-    Send("^a")
-    SendText(login)
-    Send("{Tab}")
-    Sleep(120)
-    Send("^a")
-    SendText(password)
-    Sleep(120)
-    stage := "submit_login"
-    Send("{Enter}")
-    login := ""
-    password := ""
-    ExitApp(0)
-} catch {
-    try {
-        status := FileOpen("*", "w", "UTF-8")
-        if IsObject(status) {
-            status.Write(stage)
-            status.Close()
-        }
-    }
-    ExitApp(14)
-}
-'@
+    $packed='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' # FACEIT_HELPER_GZIP_V1
+    $ms=[IO.MemoryStream]::new([Convert]::FromBase64String($packed));$gz=[IO.Compression.GZipStream]::new($ms,[IO.Compression.CompressionMode]::Decompress)
+    $reader=[IO.StreamReader]::new($gz,[Text.Encoding]::UTF8)
+    try{$source=$reader.ReadToEnd()}finally{$reader.Dispose();$gz.Dispose();$ms.Dispose()}
     if($ReadOnlyProbe){
         $source=$source.Replace('#SingleInstance Force','#SingleInstance Off')
     }
@@ -9000,8 +7782,61 @@ function Get-FaceitLoginStartUri {
     if($Purpose -eq 'website'){return 'https://www.faceit.com/en'}
     return $null
 }
+function Read-FaceitButtonDiagnostic {
+    param([string]$Output)
+    if([string]::IsNullOrEmpty($Output) -or $Output.Length -gt 4096){return $null}
+    $pattern='(?m)^FACEIT_BUTTON_V1 route=(?:search|existing) process=[01] selector=[01] path=[01] origin=[01] helper=(?:unknown|low|medium|high|system) target=(?:unknown|low|medium|high|system) visible=[0-9]{1,2} enabled=[0-9]{1,2} invoke=[01] legacy=[01] attempts=[0-9]{1,3} elapsed_ms=[0-9]{1,5} exception=(?:none|os|other) code=[A-F0-9]{8}\r?$'
+    $matches=[regex]::Matches($Output,$pattern)
+    if($matches.Count -ne 1){return $null}
+    return $matches[0].Value.TrimEnd([char]13)
+}
+function Invoke-CafeFaceitHelperExit {
+    param([string]$Runtime,[string]$Arguments,[int]$TimeoutMs,[string]$OutputFile)
+    $worker=$null
+    try{
+        $start=@{FilePath=$Runtime;ArgumentList=$Arguments;WindowStyle='Hidden';PassThru=$true;ErrorAction='Stop'}
+        if($OutputFile){$start.RedirectStandardOutput=$OutputFile}
+        $worker=Start-Process @start
+        # Windows PowerShell can lose ExitCode after WaitForExit unless the
+        # exact Process object's native handle is retained before waiting.
+        $heldHandle=$worker.Handle
+        if($heldHandle -isnot [IntPtr] -or $heldHandle -eq [IntPtr]::Zero){throw 'Helper process handle unavailable.'}
+        if(-not $worker.WaitForExit($TimeoutMs)){
+            try{$worker.Kill();[void]$worker.WaitForExit(1000)}catch{}
+            return @{Status='Timeout';ExitCode=-1}
+        }
+        $code=$worker.ExitCode
+        if($code -isnot [int]){return @{Status='Unavailable';ExitCode=-2}}
+        return @{Status='Exited';ExitCode=$code}
+    }catch{
+        if($worker){try{if(-not $worker.HasExited){$worker.Kill();[void]$worker.WaitForExit(1000)}}catch{}}
+        return @{Status='Unavailable';ExitCode=-2}
+    }
+    finally{if($worker){$worker.Dispose()}}
+}
+function Write-FaceitButtonDiagnostic {
+    param([string]$Output,[string]$Helper,[string]$Purpose,[switch]$WebAction,[switch]$ContinueAccount,$ExitCode=-2)
+    try{
+        if($ExitCode -isnot [int]){$ExitCode=-2}
+        $line=Read-FaceitButtonDiagnostic $Output
+        $digest='unknown'
+        try{$hash=(Get-FileHash -LiteralPath $Helper -Algorithm SHA256 -ErrorAction Stop).Hash
+            if($hash -cmatch '^[A-F0-9]{64}$'){$digest=$hash.ToLowerInvariant()}
+        }catch{}
+        $surface=if($WebAction){'web'}else{'desktop'}
+        $kind=if($Purpose -ceq 'anticheat'){'anticheat'}else{'website'}
+        $safe='surface='+$surface+' purpose='+$kind+' helper_sha256='+$digest+' exit='+$ExitCode+' '+$(if($line){$line}else{'FACEIT_BUTTON_V1 unavailable'})
+        Write-Log ('FACEIT button diagnostic: '+$safe)
+        if($null -ne $script:FaceitButtonDiagnostics -and $script:FaceitButtonDiagnostics.Count -lt 2){
+            $stepStatus=if(($ContinueAccount -and $ExitCode -eq 22) -or (-not $ContinueAccount -and $ExitCode -eq 0)){'SUCCESS'}else{'FAILED'}
+            $script:FaceitButtonDiagnostics.Add(@{name='FACEIT button diagnostic';status=$stepStatus;detail=$safe})
+        }
+        return $line
+    }catch{return $null}
+}
+$script:FaceitButtonDiagnostics=$null
 function Invoke-FaceitCredentialTyping {
-    param($Credential,[string]$Purpose='website',[Parameter(Mandatory=$true)][ref]$Stage,[string]$AntiCheatPath,[string]$ExpectedAccount,[string]$LogfcChrome,[string]$LogfcExcluded,[string]$ExpectedWebsiteAccount,[switch]$WebAction,[ref]$LogfcDetail)
+    param($Credential,[string]$Purpose='website',[Parameter(Mandatory=$true)][ref]$Stage,[string]$AntiCheatPath,[string]$ExpectedAccount,[string]$LogfcChrome,[string]$LogfcExcluded,[string]$ExpectedWebsiteAccount,[switch]$WebAction,[ref]$LogfcDetail,[ref]$LogfcAntiCheatExit)
     $Stage.Value='runtime_check'
     $runtime=Get-FaceitPortableRuntimePath
     if(-not(Test-Path -LiteralPath $runtime -PathType Leaf)){
@@ -9057,12 +7892,16 @@ function Invoke-FaceitCredentialTyping {
         if($continueAccount){
             $arguments='/ErrorStdOut "'+$helper+'" continue_anticheat "'+$targetPath+'" "'+$accountChrome+'" "'+$ExpectedAccount+'"'
         }
-        $opening=Start-Process -FilePath $runtime -ArgumentList $arguments -WindowStyle Hidden -PassThru -ErrorAction Stop
+        $buttonOutputFile=$null
+        try{$buttonOutputFile=[IO.Path]::GetTempFileName()}catch{}
         try{
-            if($opening.WaitForExit($(if($continueAccount){35000}else{10000}))){
-                $opened=if($continueAccount){$opening.ExitCode -eq 22}else{$opening.ExitCode -eq 0}
-                $result=switch($opening.ExitCode){
-                    0 {if($continueAccount){'clicked Continue as '+$ExpectedAccount}else{'invoked the official button'}}
+            $opening=Invoke-CafeFaceitHelperExit -Runtime $runtime -Arguments $arguments -TimeoutMs $(if($continueAccount){35000}else{10000}) -OutputFile $buttonOutputFile
+            $exit=$opening.ExitCode
+            if($continueAccount -and $LogfcAntiCheatExit){$LogfcAntiCheatExit.Value=$exit}
+            if($opening.Status -ceq 'Exited'){
+                $opened=if($continueAccount){$exit -eq 22}else{$exit -eq 0}
+                $result=switch($exit){
+                    0 {if($continueAccount){'returned an unexpected exit without account verification'}else{'invoked the official button'}}
                     16 {'could not find one visible, usable button'}
                     17 {'could not initialize Windows UI Automation'}
                     20 {'could not verify a fresh account chooser with the expected account'}
@@ -9072,21 +7911,28 @@ function Invoke-FaceitCredentialTyping {
                     24 {'could not confirm Connected for the expected profile account'}
                     default {'stopped unexpectedly'}
                 }
-                Write-Log ("FACEIT {0}: {1} (button helper exit {2})." -f $Purpose,$result,$opening.ExitCode)
+                $buttonOutput=''
+                try{if($buttonOutputFile -and (Get-Item -LiteralPath $buttonOutputFile).Length -le 8192){$buttonOutput=[IO.File]::ReadAllText($buttonOutputFile)}}catch{}
+                $null=Write-FaceitButtonDiagnostic -Output $buttonOutput -Helper $helper -Purpose $Purpose -WebAction:$WebAction -ContinueAccount:$continueAccount -ExitCode $exit
+                Write-Log ("FACEIT {0}: {1} (button helper exit {2})." -f $Purpose,$result,$exit)
                 if($LogfcDetail -and $continueAccount){
                     $LogfcDetail.Value="FACEIT Anti-Cheat: $result."
                 }
-                if(-not $WebAction -and $continueAccount -and $opening.ExitCode -eq 21){
+                if(-not $WebAction -and $continueAccount -and $exit -eq 21){
                     [void][System.Windows.Forms.MessageBox]::Show("FACEIT is offering a different account. The selected profile expects $ExpectedAccount. Anti-Cheat sign-in stopped.",'FACEIT account mismatch','OK','Warning')
                 }
-                if(-not $WebAction -and $continueAccount -and $opening.ExitCode -eq 23){
+                if(-not $WebAction -and $continueAccount -and $exit -eq 23){
                     [void][System.Windows.Forms.MessageBox]::Show("FACEIT Anti-Cheat is already signed in, but CafeLauncher could not verify $ExpectedAccount. Check the account in Anti-Cheat.",'FACEIT account unverified','OK','Warning')
                 }
             }else{
-                $opening.Kill()
-                Write-Log ("FACEIT {0} login button helper timed out." -f $Purpose) 'WARN'
+                $null=Write-FaceitButtonDiagnostic -Output '' -Helper $helper -Purpose $Purpose -WebAction:$WebAction -ContinueAccount:$continueAccount -ExitCode $exit
+                $result=if($opening.Status -ceq 'Timeout'){'login button helper timed out'}else{'login button helper exit code unavailable'}
+                Write-Log ("FACEIT {0}: {1}." -f $Purpose,$result) 'WARN'
+                if($LogfcDetail -and $continueAccount){$LogfcDetail.Value="FACEIT Anti-Cheat: $result. Check the current account before retrying."}
             }
-        }finally{$opening.Dispose()}
+        }finally{
+            if($buttonOutputFile){Remove-Item -LiteralPath $buttonOutputFile -Force -ErrorAction SilentlyContinue}
+        }
     }elseif(-not $automaticWebsite){
         Write-Log ("FACEIT {0} login button helper has no supported target." -f $Purpose)
     }
@@ -9121,6 +7967,7 @@ function Invoke-FaceitCredentialTyping {
     try{
         $Stage.Value='start_helper'
         if(-not $process.Start()){throw 'AutoHotkey helper did not start.'}
+        $null=$process.Handle
         $stdoutTask=$process.StandardOutput.ReadToEndAsync()
         $stderrTask=$process.StandardError.ReadToEndAsync()
         $inputStream=$process.StandardInput.BaseStream
@@ -9132,8 +7979,14 @@ function Invoke-FaceitCredentialTyping {
         $inputStream.Close()
         $Stage.Value='wait_helper'
         if(-not $process.WaitForExit(25000)){$process.Kill();$Stage.Value='helper_timeout';throw 'FACEIT login helper timed out.'}
-        if($process.ExitCode -ne 0){
-            if($process.ExitCode -eq 16 -and $automaticWebsite -and $ExpectedWebsiteAccount){
+        $exit=$process.ExitCode
+        if($exit -isnot [int]){$Stage.Value='helper_internal_error';throw 'FACEIT login helper exit code unavailable.'}
+        $helperOutput=''
+        try{if($stdoutTask.Wait(250)){$helperOutput=[string]$stdoutTask.Result}}catch{}
+        $buttonLine=$null
+        if($automaticWebsite){$buttonLine=Write-FaceitButtonDiagnostic -Output $helperOutput -Helper $helper -Purpose $Purpose -WebAction:$WebAction -ContinueAccount:$continueAccount -ExitCode $exit}
+        if($exit -ne 0){
+            if($exit -eq 16 -and $automaticWebsite -and $ExpectedWebsiteAccount){
                 $sessionResult=Get-FaceitWebsiteSessionResult -Runtime $runtime -Helper $helper -Chrome $targetPath -Excluded $existingChromeWindows -Expected $ExpectedWebsiteAccount -WaitMs 2500
                 if($sessionResult -eq 0){
                     Write-Log 'FACEIT website: already signed in as the expected profile account.'
@@ -9144,8 +7997,9 @@ function Invoke-FaceitCredentialTyping {
                     throw 'FACEIT is signed in as a different account.'
                 }
             }
-            $helperErrorStage=[string]$stdoutTask.Result
-            $stageCode=switch([int]$process.ExitCode){
+            $helperErrorStage=$helperOutput
+            if($buttonLine){$helperErrorStage=$helperErrorStage.Replace($buttonLine,'').Trim()}
+            $stageCode=switch([int]$exit){
                 10 {'helper_stdin_unavailable'}
                 11 {'helper_credentials_empty'}
                 12 {'faceit_tab_not_active'}
@@ -9156,7 +8010,7 @@ function Invoke-FaceitCredentialTyping {
                 19 {'website_submit_unavailable'}
                 default {'helper_failed'}
             }
-            if([int]$process.ExitCode -eq 14 -and $helperErrorStage -match '^(read_input|wait_for_faceit_window|type_login|submit_login|submit_website)$'){$stageCode='helper_internal_error_'+$helperErrorStage}
+            if([int]$exit -eq 14 -and $helperErrorStage -match '^(read_input|wait_for_faceit_window|type_login|submit_login|submit_website)$'){$stageCode='helper_internal_error_'+$helperErrorStage}
             $Stage.Value=$stageCode
             throw 'The FACEIT page did not pass the helper safety checks.'
         }
@@ -9172,7 +8026,7 @@ function Invoke-FaceitCredentialTyping {
     }
 }
 function Invoke-FaceitProfileLogin {
-    param([Parameter(Mandatory=$true)][string]$ProfileName,[ValidateSet('website','anticheat')][string]$Purpose='website',[string]$AntiCheatPath,[switch]$WebAction,[ref]$LogfcDetail)
+    param([Parameter(Mandatory=$true)][string]$ProfileName,[ValidateSet('website','anticheat')][string]$Purpose='website',[string]$AntiCheatPath,[switch]$WebAction,[ref]$LogfcDetail,[ref]$LogfcAntiCheatExit)
     if(-not(Test-FaceitAutomationEnabled)){return $false}
     $settings=Get-FaceitAutomationSettings
     if(($Purpose -eq 'website' -and -not [bool]$settings.WebsiteAutoLogin) -or ($Purpose -eq 'anticheat' -and -not [bool]$settings.AntiCheatAutoLogin)){return $false}
@@ -9187,6 +8041,7 @@ function Invoke-FaceitProfileLogin {
             }
             $typingParams=@{Purpose=$Purpose;Stage=([ref]$stage);AntiCheatPath=$AntiCheatPath;ExpectedAccount=$expected;WebAction=$WebAction}
             if($PSBoundParameters.ContainsKey("LogfcDetail")){$typingParams.LogfcDetail=$LogfcDetail}
+            if($PSBoundParameters.ContainsKey("LogfcAntiCheatExit")){$typingParams.LogfcAntiCheatExit=$LogfcAntiCheatExit}
             return (Invoke-FaceitCredentialTyping @typingParams)
         }
         $credential=Get-FaceitCredentialRecord -ProfileName $ProfileName
@@ -9237,22 +8092,18 @@ function Invoke-FaceitProfileLogin {
 $script:FaceitLogfcRunning=$false
 
 function Get-FaceitWebsiteSessionResult {
-    param([string]$Runtime,[string]$Helper,[string]$Chrome,[string]$Excluded,[string]$Expected,[int]$WaitMs,[switch]$ExistingOnly)
+    param([string]$Runtime,[string]$Helper,[string]$Chrome,[string]$Excluded,[string]$Expected,[int]$WaitMs,[switch]$ExistingOnly,[switch]$DistinguishWorkerTimeout)
     $mode=if($ExistingOnly){'verify_existing_website'}else{'verify_website'}
     $arguments='/ErrorStdOut "'+$Helper+'" '+$mode+' "'+$Chrome+'" "'+$Excluded+'" "'+$Expected+'" '+$WaitMs
-    $worker=Start-Process -FilePath $Runtime -ArgumentList $arguments -WindowStyle Hidden -PassThru -ErrorAction Stop
-    try{
-        if(-not $worker.WaitForExit($WaitMs+5000)){
-            $worker.Kill()
-            return 20
-        }
-        return $worker.ExitCode
-    }finally{$worker.Dispose()}
+    $worker=Invoke-CafeFaceitHelperExit -Runtime $Runtime -Arguments $arguments -TimeoutMs ($WaitMs+5000)
+    # Transport timeout/unavailable (-1/-2) is not the completed helper code 20.
+    return $worker.ExitCode
 }
 function Start-FaceitLogfc {
-    param([string]$ProfileName,[System.Windows.Forms.Button]$Button,[switch]$WebAction,[ref]$DoAllReason)
+    param([string]$ProfileName,[System.Windows.Forms.Button]$Button,[switch]$WebAction,[ref]$DoAllReason,[ref]$DoAllWebsiteProof,[long]$DoAllSteamUserId=0)
+    if($DoAllWebsiteProof){$DoAllWebsiteProof.Value=$null}
     if($DoAllReason){$DoAllReason.Value='faceit_setup'}
-    $status='FAILED'
+    $status='FAILED';$outcomeKnown=$true
     $result='Another logFc run is active.'
     if($script:FaceitLogfcRunning){
         if($WebAction){return (New-CafeWebProfileActionEnvelope -State 'SKIPPED' -Summary $result -Steps @())}
@@ -9266,6 +8117,8 @@ function Start-FaceitLogfc {
         return
     }
     $script:FaceitLogfcRunning=$true
+    $diagnostics=New-Object 'System.Collections.Generic.List[object]'
+    $script:FaceitButtonDiagnostics=$diagnostics
     $credential=$null
     $result='Stopped'
     $stage='setup'
@@ -9316,6 +8169,7 @@ function Start-FaceitLogfc {
         }elseif($check -ne 0){
             $result='Could not verify the expected account in Chrome. Anti-Cheat was not opened.'
         }else{
+            if($DoAllWebsiteProof -and $DoAllSteamUserId -gt 0 -and (Get-CafeWebActiveSteamUserId) -eq $DoAllSteamUserId -and -not (Test-CafeHomeCS2Session)){$DoAllWebsiteProof.Value=@{Profile=$ProfileName;Expected=$expected;Steam=$DoAllSteamUserId;Tick=[Diagnostics.Stopwatch]::GetTimestamp()}}
             $detail='Verified the expected account in the bottom-left FACEIT sidebar.'
             [void]$steps.Add(@{name='FACEIT website';status='SUCCESS';detail=$detail})
             if($WebAction){Complete-CafeWebProgressStage -Name 'FACEIT website' -Status 'SUCCESS' -Detail $detail}
@@ -9327,13 +8181,17 @@ function Start-FaceitLogfc {
             $result='Could not verify the account and connection in FACEIT Anti-Cheat.'
             if($script:CafeHomePlayV2){Confirm-CafeHomePlayLocalGate -ChangesMayExist}
             if($DoAllReason){Write-CafeHomeDoAllDetail 'waiting_faceit_ac'}
-            $continued=Start-FaceitAntiCheatForSelectedProfile -ProfileName $ProfileName -FromLogfc -WebAction:$WebAction -LogfcDetail ([ref]$result)
-            if($continued){
+            $acExit=$null
+            $continued=Start-FaceitAntiCheatForSelectedProfile -ProfileName $ProfileName -FromLogfc -WebAction:$WebAction -LogfcDetail ([ref]$result) -LogfcAntiCheatExit ([ref]$acExit)
+            if($acExit -is [int] -and $acExit -eq 21 -and $DoAllReason){$DoAllReason.Value='faceit_wrong_account'}
+            if($acExit -isnot [int] -or $acExit -notin @(16,17,20,21,22,23,24)){$outcomeKnown=$false}
+            if($continued -and $acExit -is [int] -and $acExit -eq 22){
                 $status='COMPLETED'
                 $result='Anti-Cheat connected as the expected profile account.'
             }
         }
     }catch{
+        if($stage -eq 'anticheat'){$outcomeKnown=$false}
         $result=if($stage -eq 'setup'){$_.Exception.Message}else{'logFc stopped. Check Chrome or FACEIT Anti-Cheat on this PC.'}
         Write-Log ("logfc {0}: stopped at {1} ({2})." -f $ProfileName,$stage,$_.Exception.GetType().Name) 'WARN'
     }finally{
@@ -9344,6 +8202,7 @@ function Start-FaceitLogfc {
             $script:SelectedProfileHint.Text="$ProfileName logfc: $result"
         }
         Write-Log ("logfc {0}: {1}." -f $ProfileName,$result)
+        $script:FaceitButtonDiagnostics=$null
         $script:FaceitLogfcRunning=$false
         $lock.ReleaseMutex()
         $lock.Dispose()
@@ -9352,8 +8211,9 @@ function Start-FaceitLogfc {
         $stepName=switch($stage){'setup' {'Check local FACEIT settings'} 'anticheat' {'FACEIT Anti-Cheat'} default {'FACEIT website'}}
         $stepStatus=if($status -eq 'COMPLETED'){'SUCCESS'}else{'FAILED'}
         [void]$steps.Add(@{name=$stepName;status=$stepStatus;detail=$result})
+        foreach($diagnostic in $diagnostics){[void]$steps.Add($diagnostic)}
         Complete-CafeWebProgressStage -Name $stepName -Status $stepStatus -Detail $result
-        return (New-CafeWebProfileActionEnvelope -State $status -Summary $result -Steps $steps.ToArray())
+        return (New-CafeWebProfileActionEnvelope -State $status -Summary $result -Steps $steps.ToArray() -ExecutionOutcomeKnown:$outcomeKnown)
     }
 }
 function Load-FaceitDeviceSettingsAtStartup {
@@ -10418,6 +9278,27 @@ function ConvertTo-CafeCS2Sensitivity {
 }
 function Get-CafeCS2CfgSensitivity {
     param([Parameter(Mandatory=$true)][string]$Content)
+    $parser = 'Cafe.SharedFeatures.CfgSensitivityV1' -as [type]
+    if (-not $parser -and -not (Get-Variable -Name CafeCfgSensitivityCompilerUnavailable -Scope Script -ValueOnly -ErrorAction SilentlyContinue)) {
+        try {
+            Add-Type -Language CSharp -ErrorAction Stop -TypeDefinition (Expand-CafeFeatureSource 'H4sIAAAAAAACCq1WW0/bMBR+768w2R4SyEJhexmllKkDhDS6iSJeWpBMeiiWHCeznY5y+e87sZ22SbOtk/BDVZ/rdz6fYydXTEzJcK40JJ1WvrKLznh6Rzl7opqloqa7gkcdXcI051SePGYSlEIj1Wm1BE1AZTQG0qf3EA0fqITJKVCdo1HruUVwZfkdZzEBkSekfz8dglBMsxnT8xMpU2lsrGWxBqkA0iXtcCG5YKoA00+ThIoJ6vZWdDnXLOPglAq1+0vtuZhhSZOl58c13TXleZHvk1G8tlYRK6AcJiTmVKka8ktQmLkG3bk11Ejs7zOZgu6QTLIZ1YDxcfNad1daFtQPUpkU5wEO4ka+TGjiqu2nOW6avRZuaA9SUN5Ynd9UCBS/oUkUryQKS9iiBrtLRM55sMi4ZKtYNmbXRu1UVIP1QFVJ1bxSdbeCbWn42nTIGjs+bjzk6736ATsaY2x+TXAg4PF7VsyLKvOX225FG51PETz0qQLyUtX0kWiclaIbJaMF2LVsDqEEOkkFn1v/MuE3ZsZFwC8r9yusHHu3IzLWN9tqWdX4bnQ7lmNxs+2Fddg1cGa6OGYI/hfW4sw2x2UEO37vwPP83uHPPNUwORrdep4BuxN43gvKM06ZQDEaO3lgI6Hj7m5ZWdB774VN/eEq27yerxAz7Lr1eo698ZdR+8NnA3kc2b9Bb/zkVYJXmqxpysgPKhX4bnywszQI/ad5uaA6fiibG+GsNEFkdL4LQHo9N5HRSZLpeVCdFnZP/C0XJhrmcYw3elCxKJYEbE1hat70foiql3VI2qtslKnLzAN8Vyzs4I1R1J6FcJ0pUCVXQWSuiTpQy/XMHfxqXy+otlUYWRPBxvdtC6u+aCHZq6M+k2meETs9CNtCMEI18qzYu6lida2n8TDQw7dGJWzSc8FsmeSgFtLMo3fjSIiuJEv8GheTFIcA8B1I7kA20LQ6YtG5suQWaALy8rLG2pYNh5nmdnIKy5AMTPShnnNQ0SlPKcoWd+t9Gi0uWCcMSZprh6kxj1WRQ/wUQXW5PSL77Tc9SVN1wzn+K+QahqYcxbcUxg4d+ugqHZqz9r129A6X93eOgmD96Xz9DRs1GvxDCgAA')
+        } catch {
+            $script:CafeCfgSensitivityCompilerUnavailable = $true
+        }
+        $parser = 'Cafe.SharedFeatures.CfgSensitivityV1' -as [type]
+    }
+    if ($parser) {
+        $parsed = $parser::Parse($Content)
+        switch ([string]$parsed.Error) {
+            'None' { return $parsed.NormalizedValue }
+            { $_ -in 'MissingCommand','MultipleCommands' } {
+                throw ('CFG must contain exactly one active sensitivity command; found '+$parsed.CommandCount+'.')
+            }
+            'InvalidCommand' { throw 'CFG sensitivity command has an invalid format.' }
+            'InvalidValue' { throw 'CS2 sensitivity must be a number greater than 0 and at most 20.' }
+            default { throw 'Unknown CFG sensitivity result.' }
+        }
+    }
     $commands=[regex]::Matches($Content,'(?im)^[ \t]*sensitivity\b[^\r\n]*')
     if($commands.Count -ne 1){throw ('CFG must contain exactly one active sensitivity command; found '+$commands.Count+'.')}
     $valueMatch=[regex]::Match([string]$commands[0].Value,'(?i)^[ \t]*sensitivity[ \t]+(?:"(?<quoted>[^"\r\n]+)"|(?<plain>[^ \t\r\n]+))[ \t]*(?://[^\r\n]*)?$')
@@ -13039,15 +11920,28 @@ function Complete-CafeWebRunnerProfileReset {
         catch{Write-Log ('Could not clear the one-time runner-update profile reset marker: '+$_.Exception.Message) 'WARN'}
     }
 }
+function Test-CafeNonblockingProfileSkip($Outcome){
+    # Only these two exact per-effect producer codes can exempt a SKIPPED
+    # setting from profile partial status. Never use detail text or warnings.
+    if(-not $Outcome -or -not $Outcome.PSObject.Properties['Reason'] -or $Outcome.Reason -isnot [string] -or $Outcome.Setting -isnot [string] -or $Outcome.Status -isnot [string] -or
+       -not [string]::Equals([string]$Outcome.Status,'SKIPPED',[StringComparison]::Ordinal)){return $false}
+    return (
+        ([string]::Equals([string]$Outcome.Setting,'PhysX processor',[StringComparison]::Ordinal) -and
+         [string]::Equals([string]$Outcome.Reason,'PhysXAutomationDisabled',[StringComparison]::Ordinal)) -or
+        ([string]::Equals([string]$Outcome.Setting,'Scaling override checkbox',[StringComparison]::Ordinal) -and
+         [string]::Equals([string]$Outcome.Reason,'ScalingOverrideManualOnly',[StringComparison]::Ordinal))
+    )
+}
 function Invoke-CafeWebApplyProfile {
-    param([Parameter(Mandatory=$true)][string]$ProfileName)
+    param([Parameter(Mandatory=$true)][string]$ProfileName,[int]$LocalDashboardRevision=0)
     $run=$ProfileName
     try{
         Start-CafeWebProgressStage -Name 'Check profile state and refresh verified snapshot' -Detail 'Checking pending edits and reading the selected profile from the backend.'
         $pinnedRevision=0
-        $revisionText=if($script:CafeHomePlayV2){$env:CAFE_HOME_PLAY_V2_REVISION}else{$env:CAFE_WEB_PROFILE_REVISION}
+        if($LocalDashboardRevision -gt 0 -and ($script:CafeHomePlayV2 -or $env:CAFE_WEB_ACTION)){throw 'Local dashboard revision cannot authorize a remote action.'}
+        $revisionText=if($LocalDashboardRevision -gt 0){$LocalDashboardRevision}elseif($script:CafeHomePlayV2){$env:CAFE_HOME_PLAY_V2_REVISION}else{$env:CAFE_WEB_PROFILE_REVISION}
         if(-not [int]::TryParse([string]$revisionText,[ref]$pinnedRevision) -or $pinnedRevision -lt 1){throw 'The runner did not provide a valid backend-pinned profile revision.'}
-        $snapshot=Reset-CafeWebPendingEditsAfterRunnerUpdate -ProfileName $ProfileName -PinnedRevision $pinnedRevision
+        $snapshot=if($LocalDashboardRevision -le 0){Reset-CafeWebPendingEditsAfterRunnerUpdate -ProfileName $ProfileName -PinnedRevision $pinnedRevision}
         $pending=Get-CafeWebPendingReason -ProfileName $ProfileName
         if($pending){Complete-CafeWebProgressStage -Name 'Check profile state and refresh verified snapshot' -Status 'SKIPPED' -Detail $pending;return (New-CafeWebProfileActionEnvelope -State 'SKIPPED' -Summary $pending -Steps @([ordered]@{name='Profile state';status='SKIPPED';detail=$pending}))}
         if(-not $snapshot){$snapshot=Get-CafeWebActionSnapshot -ProfileName $ProfileName -Revision $pinnedRevision}
@@ -13067,16 +11961,24 @@ function Invoke-CafeWebApplyProfile {
         Invoke-GamingProfile -ProfileName $ProfileName -WebAction -WebSnapshot $snapshot -WebSteamUserId $steamUser -WebCfgDirectory $cfgPath -WebSteamPath $steamPath
         $items=@($script:StepResults|Where-Object{$_.Run -eq $run})
         $steps=@($items|Select-Object -First 24|ForEach-Object{[ordered]@{name=[string]$_.Step;status=[string]$_.Status;detail=[string]$_.Detail}})
-        foreach($outcome in @($script:RunOutcomes|Where-Object{$_.Run -eq $run}|Select-Object -First 8)){
+        $outcomes=@($script:RunOutcomes|Where-Object{$_.Run -eq $run})
+        # Keep warnings/skips visible even if after the former eight-row cap.
+        $displayOutcomes=@(@($outcomes|Where-Object{$_.Status -cne 'APPLIED'})+@($outcomes|Where-Object{$_.Status -ceq 'APPLIED'})|Select-Object -First 8)
+        foreach($outcome in $displayOutcomes){
             $status=switch([string]$outcome.Status){'APPLIED'{'SUCCESS'}'FALLBACK'{'PARTIAL'}'UNVERIFIED'{'PARTIAL'}'SKIPPED'{'SKIPPED'}'FAILED'{'FAILED'}'PENDING'{'PENDING'}default{'PARTIAL'}}
             $detail=[string]$outcome.Detail
             if(-not $detail){$detail=[string]$outcome.Actual}
             $steps+=,[ordered]@{name=[string]$outcome.Setting;status=$status;detail=$detail}
         }
         if(-not $steps.Count){$steps=@([ordered]@{name='Apply profile';status='FAILED';detail='CafeLauncher did not report profile steps.'})}
-        $partial=@($steps|Where-Object{$_.status -in @('PARTIAL','SKIPPED','FAILED','PENDING')}).Count -gt 0
-        $state=if(@($steps|Where-Object{$_.status -eq 'SUCCESS'}).Count -eq 0 -and @($steps|Where-Object{$_.status -eq 'FAILED'}).Count){'FAILED'}elseif($partial){'PARTIAL'}else{'COMPLETED'}
+        # Full internal evidence, never only the bounded display rows.
+        $partial=(@($items|Where-Object{$_.Status -cne 'SUCCESS'}).Count -gt 0 -or
+                  @($outcomes|Where-Object{$_.Status -cne 'APPLIED' -and -not (Test-CafeNonblockingProfileSkip $_)}).Count -gt 0)
+        $successCount=@($steps|Where-Object{$_.status -ceq 'SUCCESS'}).Count
+        $state=if($successCount -eq 0 -and @($steps|Where-Object{$_.status -ceq 'FAILED'}).Count){'FAILED'}elseif($partial -or $successCount -eq 0){'PARTIAL'}else{'COMPLETED'}
         $summary=$ProfileName+' profile apply finished. Review each reported setting, including any unsupported or still-pending device action.'
+        if(@($outcomes|Where-Object{(Test-CafeNonblockingProfileSkip $_) -and $_.Reason -ceq 'PhysXAutomationDisabled'}).Count){$summary+=' Automatic PhysX selection was skipped; the current setting was left unchanged.'}
+        if(@($outcomes|Where-Object{(Test-CafeNonblockingProfileSkip $_) -and $_.Reason -ceq 'ScalingOverrideManualOnly'}).Count){$summary+=' Scaling override remains manual.'}
         return (New-CafeWebProfileActionEnvelope -State $state -Summary $summary -Steps $steps)
     }catch{
         $activeProgressStage=Get-Variable -Name CafeWebCurrentProgressStage -Scope Script -ValueOnly -ErrorAction SilentlyContinue
@@ -13087,21 +11989,23 @@ function Invoke-CafeWebApplyProfile {
         return (New-CafeWebProfileActionEnvelope -State $(if($unknown){'INTERRUPTED'}else{'FAILED'}) -Summary ('CafeLauncher could not confirm the complete '+$ProfileName+' profile apply. '+$_.Exception.Message) -Steps $steps -ExecutionOutcomeKnown:(-not $unknown))
     }
 }
-function Test-CafeGraphicsManaged{return ($env:CAFE_MANAGED_LAUNCH -eq '1' -or $env:CAFE_SHARED_VERIFIED_PAYLOAD -eq '1' -or $env:CAFE_HOME_MANAGED_VERSION)}
-function Get-CafeGraphicsOwnerPath{return [Environment]::GetFolderPath('LocalApplicationData')}
+function Test-CafeGraphicsManaged{($env:CAFE_MANAGED_LAUNCH -eq '1' -or $env:CAFE_SHARED_VERIFIED_PAYLOAD -eq '1' -or $env:CAFE_HOME_MANAGED_VERSION)}
+function Get-CafeGraphicsOwnerPath{[Environment]::GetFolderPath('LocalApplicationData')}
 function Get-CafeVerifiedGraphicsModulePath {
 param([switch]$ForExecution)
-$expected='4119dd3ef19f5964925a7085c4f819ffc105251d'
+$expected='4119dd3ef19f5964925a7085c4f819ffc105251d';$e=$expected
 $g=Test-CafeGraphicsManaged
 $s=Join-Path $env:LOCALAPPDATA 'CafeLauncher\graphics-module.ps1'
-$cache=$s
+$c=$s
 if($g){
 if((Get-CafeGraphicsOwnerPath) -ine $env:LOCALAPPDATA){throw 'Graphics owner path changed.'}
-$cache=Join-Path (Split-Path $s) ('graphics-module-'+$expected+'.ps1')
-$null=Assert-CafeSetupAssetPath $cache $false -Missing
+$c=Join-Path (Split-Path $s) ('graphics-module-'+$e+'.ps1')
+$null=Assert-CafeSetupAssetPath $c $false -Missing
 }
-$read={
+$r={
 param($p)
+$n=if($g -and $p -ieq $c){8}else{1}
+for($i=0;$i -lt $n;$i++){
 $h=$null
 try{
 if($g){$null=Assert-CafeSetupAssetPath $p $false}
@@ -13109,39 +12013,42 @@ $h=[IO.FileStream]::new($p,'Open','Read','Read')
 if($h.Length -lt 1 -or $h.Length -gt 8MB){return}
 $m=[IO.MemoryStream]::new()
 try{$h.CopyTo($m);$b=$m.ToArray()}finally{$m.Dispose()}
-if((Get-GitBlobSha -Bytes $b) -ceq $expected){return ,$b}
-}catch{}finally{if($h){$h.Dispose()}}
+if((Get-GitBlobSha $b) -ceq $e){return ,$b}
+return
+}catch [IO.IOException]{if($i+1 -ge $n -or ($_.Exception.GetBaseException().HResult -band 65535) -notin @(32,33)){return}}catch{return}finally{if($h){$h.Dispose()}}
+Start-Sleep -Milliseconds 40
 }
-$bytes=& $read $cache
-if(-not $bytes){
-foreach($p in @((Join-Path (Split-Path -Parent $env:CAFE_SCRIPT) 'graphics\ApplyGraphics.ps1'),$s)){
-$bytes=& $read $p;if($bytes){break}
 }
-$dir=Split-Path $cache
-$null=[IO.Directory]::CreateDirectory($dir)
-$temp=Join-Path $dir ('.graphics-'+[guid]::NewGuid().ToString('N')+'.tmp')
+$v=& $r $c
+if(!$v){
+foreach($p in @((Join-Path (Split-Path $env:CAFE_SCRIPT) 'graphics\ApplyGraphics.ps1'),$s)){
+$v=& $r $p;if($v){break}
+}
+$d=Split-Path $c
+$null=[IO.Directory]::CreateDirectory($d)
+$t=Join-Path $d ('.graphics-'+[guid]::NewGuid().ToString('N')+'.tmp')
 try{
-if(-not $bytes){
-if($g){$bytes=(Get-CafeHttpBytes 'https://raw.githubusercontent.com/fabjoncela/Cs-script/b0cc06a2ed4ef7421437b1413bd1a4c414a1a912/graphics/ApplyGraphics.ps1' 1MB).Bytes}
+if(!$v){
+if($g){$v=(Get-CafeHttpBytes 'https://raw.githubusercontent.com/fabjoncela/Cs-script/b0cc06a2ed4ef7421437b1413bd1a4c414a1a912/graphics/ApplyGraphics.ps1' 1MB).Bytes}
 else{
-$source=Add-CafeCacheBust -Uri 'https://raw.githubusercontent.com/fabjoncela/Cs-script/main/graphics/ApplyGraphics.ps1'
+$u=Add-CafeCacheBust -Uri 'https://raw.githubusercontent.com/fabjoncela/Cs-script/main/graphics/ApplyGraphics.ps1'
 [Net.ServicePointManager]::SecurityProtocol=[Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
-Invoke-WebRequest -Uri $source -OutFile $temp -UseBasicParsing -TimeoutSec 12 -ErrorAction Stop
-$bytes=& $read $temp
+Invoke-WebRequest -Uri $u -OutFile $t -UseBasicParsing -TimeoutSec 12 -ErrorAction Stop
+$v=& $r $t
 }
 }
-if(-not $bytes -or (Get-GitBlobSha -Bytes $bytes) -cne $expected){throw 'Graphics helper pin mismatch.'}
-$null=[scriptblock]::Create([Text.UTF8Encoding]::new($false,$true).GetString($bytes))
-if($g){$null=Assert-CafeSetupAssetPath $cache $false -Missing}
-[IO.File]::WriteAllBytes($temp,$bytes)
-try{if([IO.File]::Exists($cache)){[IO.File]::Replace($temp,$cache,[NullString]::Value)}else{[IO.File]::Move($temp,$cache)}}catch [IO.IOException]{if(-not (& $read $cache)){throw}}
-}finally{Remove-Item -LiteralPath $temp -Force -ErrorAction SilentlyContinue}
-$bytes=& $read $cache
+if(!$v -or (Get-GitBlobSha $v) -cne $e){throw 'Graphics helper pin mismatch.'}
+$null=[scriptblock]::Create([Text.UTF8Encoding]::new($false,$true).GetString($v))
+if($g){$null=Assert-CafeSetupAssetPath $c $false -Missing}
+[IO.File]::WriteAllBytes($t,$v)
+if(!$g -or !(& $r $c)){try{if([IO.File]::Exists($c)){[IO.File]::Replace($t,$c,[NullString]::Value)}else{[IO.File]::Move($t,$c)}}catch [IO.IOException]{if(!(& $r $c)){throw}}}
+}finally{Remove-Item -LiteralPath $t -Force -EA SilentlyContinue}
+$v=& $r $c
 }
-if(-not $bytes){throw 'Graphics helper not verified.'}
-$code=[scriptblock]::Create([Text.UTF8Encoding]::new($false,$true).GetString($bytes))
-if($ForExecution){return $code}
-return $cache
+if(!$v){throw 'Graphics helper not verified.'}
+$k=[scriptblock]::Create([Text.UTF8Encoding]::new($false,$true).GetString($v))
+if($ForExecution){return $k}
+$c
 }
 function Invoke-CafeGraphicsPresetCore {
 param([Parameter(Mandatory=$true)][string]$ModeName,[Parameter(Mandatory=$true)]$Preset,[switch]$WebAction,[string]$ModulePath='')
@@ -13150,14 +12057,15 @@ if($WebAction){return (Apply-CS2ModeGraphics -ModeName $ModeName -Preset $Preset
 return (Apply-CS2ModeGraphics -ModeName $ModeName -Preset $Preset)
 }
 function Invoke-CafeWebApplyGraphics {
-    param([Parameter(Mandatory=$true)][string]$ProfileName)
+    param([Parameter(Mandatory=$true)][string]$ProfileName,[int]$LocalDashboardRevision=0)
     $mayHaveChanged=$false
     try{
         Start-CafeWebProgressStage -Name 'Check graphics profile state and refresh snapshot' -Detail 'Checking pending edits and reading the selected graphics preset from the backend.'
         $pinnedRevision=0
-        $revisionText=if($script:CafeHomePlayV2){$env:CAFE_HOME_PLAY_V2_REVISION}else{$env:CAFE_WEB_PROFILE_REVISION}
+        if($LocalDashboardRevision -gt 0 -and ($script:CafeHomePlayV2 -or $env:CAFE_WEB_ACTION)){throw 'Local dashboard revision cannot authorize a remote action.'}
+        $revisionText=if($LocalDashboardRevision -gt 0){$LocalDashboardRevision}elseif($script:CafeHomePlayV2){$env:CAFE_HOME_PLAY_V2_REVISION}else{$env:CAFE_WEB_PROFILE_REVISION}
         if(-not [int]::TryParse([string]$revisionText,[ref]$pinnedRevision) -or $pinnedRevision -lt 1){throw 'The runner did not provide a valid backend-pinned profile revision.'}
-        $snapshot=Reset-CafeWebPendingEditsAfterRunnerUpdate -ProfileName $ProfileName -PinnedRevision $pinnedRevision
+        $snapshot=if($LocalDashboardRevision -le 0){Reset-CafeWebPendingEditsAfterRunnerUpdate -ProfileName $ProfileName -PinnedRevision $pinnedRevision}
         $pending=Get-CafeWebPendingReason -ProfileName $ProfileName
         if($pending){Complete-CafeWebProgressStage -Name 'Check graphics profile state and refresh snapshot' -Status 'SKIPPED' -Detail $pending;return (New-CafeWebProfileActionEnvelope -State 'SKIPPED' -Summary $pending -Steps @([ordered]@{name='Profile state';status='SKIPPED';detail=$pending}))}
         if(-not $snapshot){$snapshot=Get-CafeWebActionSnapshot -ProfileName $ProfileName -Revision $pinnedRevision}
@@ -13380,7 +12288,7 @@ function Complete-CafeWebProgressStage {
     Write-CafeWebProgress -Name $Name -Status $Status -Detail $timedDetail
 }
 function Invoke-CafeWebPlayExec {
-    param([Parameter(Mandatory=$true)][string]$ProfileName,[ValidateRange(1,110)][int]$Cs2StartTimeoutSeconds=60)
+    param([Parameter(Mandatory=$true)][string]$ProfileName,[int]$LocalDashboardRevision=0,[ValidateRange(1,110)][int]$Cs2StartTimeoutSeconds=60)
     $steps=New-Object 'System.Collections.Generic.List[object]'
     $cfgName=''
     $cs2Running=$false
@@ -13395,9 +12303,10 @@ function Invoke-CafeWebPlayExec {
 
         Start-CafeWebProgressStage -Name 'Check pending profile changes and Steam/CS2 session' -Detail 'Checking local profile edits, Steam login, and a unique CS2 config target.'
         $pinnedRevision=0
-        $revisionText=if($script:CafeHomePlayV2){$env:CAFE_HOME_PLAY_V2_REVISION}else{$env:CAFE_WEB_PROFILE_REVISION}
+        if($LocalDashboardRevision -gt 0 -and ($script:CafeHomePlayV2 -or $env:CAFE_WEB_ACTION)){throw 'Local dashboard revision cannot authorize a remote action.'}
+        $revisionText=if($LocalDashboardRevision -gt 0){$LocalDashboardRevision}elseif($script:CafeHomePlayV2){$env:CAFE_HOME_PLAY_V2_REVISION}else{$env:CAFE_WEB_PROFILE_REVISION}
         if(-not [int]::TryParse([string]$revisionText,[ref]$pinnedRevision) -or $pinnedRevision -lt 1){throw 'The runner did not provide a valid backend-pinned profile revision.'}
-        $updatedSnapshot=Reset-CafeWebPendingEditsAfterRunnerUpdate -ProfileName $ProfileName -PinnedRevision $pinnedRevision
+        $updatedSnapshot=if($LocalDashboardRevision -le 0){Reset-CafeWebPendingEditsAfterRunnerUpdate -ProfileName $ProfileName -PinnedRevision $pinnedRevision}
         $queuePath=Get-CafeBackendQueuePath -ProfileName $ProfileName
         if($script:PendingSync[$ProfileName] -or $script:PendingTarget[$ProfileName] -eq 'GitHubLegacy' -or
            (Test-Path -LiteralPath $queuePath -PathType Leaf) -or
@@ -13631,6 +12540,12 @@ function Wait-CafeDoAllSteamSession {
 function Get-CafeDoAllFaceitBlockerText([string]$Reason) {
     switch -CaseSensitive ($Reason){
         'faceit_setup' {'Check the selected profile FACEIT name, Chrome, Anti-Cheat and the verified helper in Cafe Settings.'}
+        'faceit_setup_expected' {'Cafe could not verify the expected FACEIT name for this profile. Save its correct name in Cafe Settings.'}
+        'faceit_setup_chrome' {'Cafe could not find or verify Chrome. Check the Chrome installation.'}
+        'faceit_setup_runtime' {'Cafe could not find or verify the Portable AutoHotkey runtime. Check Cafe FACEIT Settings.'}
+        'faceit_setup_anticheat' {'Cafe could not find or verify the FACEIT Anti-Cheat executable. Check its installation.'}
+        'faceit_setup_probe' {'Cafe could not prepare the FACEIT session-check helper. Check the helper/runtime in Cafe FACEIT Settings.'}
+        'faceit_setup_login' {'Cafe could not start logFc after the session check. Check its login settings and whether another logFc run is active.'}
         'faceit_website_unverified' {'Cafe could not verify the selected account on the FACEIT website. Open FACEIT in Chrome and check the account.'}
         'faceit_wrong_account' {'FACEIT showed a different account. Switch to the account for this Cafe profile before retrying.'}
         'faceit_ac_unverified' {'Cafe could not verify the selected account in FACEIT Anti-Cheat. Open its window and check the account.'}
@@ -13640,68 +12555,96 @@ function Get-CafeDoAllFaceitBlockerText([string]$Reason) {
     }
 }
 function Get-CafeDoAllAntiCheatState($Context) {
-    $worker=$null
     try{
         $arguments='/ErrorStdOut "'+$Context.Helper+'" verify_anticheat "'+$Context.Client+'" "'+$Context.Expected+'"'
-        $worker=Start-Process -FilePath $Context.Runtime -ArgumentList $arguments -WindowStyle Hidden -PassThru -ErrorAction Stop
-        if(-not $worker.WaitForExit(3500)){
-            try{$worker.Kill()}catch{}
-            return 'faceit_ac_unverified'
-        }
+        $worker=Invoke-CafeFaceitHelperExit -Runtime $Context.Runtime -Arguments $arguments -TimeoutMs 3500
+        if($worker.Status -cne 'Exited'){return 'faceit_ac_unverified'}
         switch($worker.ExitCode){
             22 {return 'ready'}
             24 {return 'faceit_ac_not_connected'}
             default {return 'faceit_ac_unverified'}
         }
     }catch{return 'faceit_ac_unverified'}
-    finally{if($worker){$worker.Dispose()}}
 }
-function Get-CafeDoAllFaceitSession($Context) {
+function Test-CafeDoAllWebsiteProof($Context,$Proof) {
+    if($Proof -isnot [hashtable] -or $Proof.Count -ne 4 -or -not $Proof.ContainsKey('Profile') -or -not $Proof.ContainsKey('Expected') -or
+       -not $Proof.ContainsKey('Tick') -or -not $Proof.ContainsKey('Steam') -or $Context -isnot [hashtable] -or -not $Context.ContainsKey('Profile') -or
+       -not $Context.ContainsKey('Expected') -or -not $Context.ContainsKey('Steam') -or $Proof.Profile -isnot [string] -or
+       $Proof.Expected -isnot [string] -or $Proof.Tick -isnot [long] -or $Context.Profile -isnot [string] -or
+       $Context.Expected -isnot [string] -or -not [string]::Equals($Proof.Profile,$Context.Profile,[StringComparison]::Ordinal) -or
+       -not [string]::Equals($Proof.Expected,$Context.Expected,[StringComparison]::Ordinal) -or $Proof.Steam -isnot [long] -or $Proof.Steam -le 0 -or $Proof.Steam -ne $Context.Steam -or
+       (Get-CafeWebActiveSteamUserId) -ne $Proof.Steam -or (Test-CafeHomeCS2Session)){return $false}
+    $now=[Diagnostics.Stopwatch]::GetTimestamp()
+    return ($Proof.Tick -ge 0 -and $Proof.Tick -le $now -and ($now-$Proof.Tick) -lt (60L*[Diagnostics.Stopwatch]::Frequency))
+}
+function Get-CafeDoAllFaceitSession($Context,$WebsiteProof=$null) {
     $ac=Get-CafeDoAllAntiCheatState $Context
     if($ac -cne 'ready'){return $ac}
     try{
-        $website=Get-FaceitWebsiteSessionResult -Runtime $Context.Runtime -Helper $Context.Helper -Chrome $Context.Chrome -Excluded 'existing' -Expected $Context.Expected -WaitMs 1200 -ExistingOnly
+        $freshProof=Test-CafeDoAllWebsiteProof $Context $WebsiteProof
+        $website=Get-FaceitWebsiteSessionResult -Runtime $Context.Runtime -Helper $Context.Helper -Chrome $Context.Chrome -Excluded 'existing' -Expected $Context.Expected -WaitMs 1200 -ExistingOnly -DistinguishWorkerTimeout:$freshProof
         if($website -eq 0){return 'ready'}
         if($website -eq 21){return 'faceit_wrong_account'}
+        # A completed read-only probe can lose the active website tab after
+        # OAuth. Fresh exact proof from this invocation is not a cached login.
+        if($website -is [int] -and $website -eq 20 -and $freshProof -and (Test-CafeDoAllWebsiteProof $Context $WebsiteProof)){return 'ready'}
     }catch{}
     return 'faceit_website_unverified'
 }
-function Confirm-CafeDoAllFaceit([string]$ProfileName,[long]$SteamUserId) {
+function Confirm-CafeDoAllFaceit([string]$ProfileName,[long]$SteamUserId,[switch]$LocalDashboard) {
     $ctx=$null
+    $setupReason='faceit_setup_expected'
     try{
         $expected=Get-FaceitExpectedAccount -ProfileName $ProfileName
+        if($expected -cnotmatch '^[A-Za-z0-9_-]{1,32}$'){throw 'Invalid selected profile FACEIT name.'}
+        $setupReason='faceit_setup_chrome'
         $chrome=Get-ChromePath
+        if(-not $chrome){throw 'Chrome unavailable.'}
+        $setupReason='faceit_setup_runtime'
         $runtime=Get-FaceitPortableRuntimePath
-        $client=Find-App -Paths @("$env:ProgramFiles\FACEIT ACaceitclient.exe","${env:ProgramFiles(x86)}\FACEIT ACaceitclient.exe")
-        if($expected -cnotmatch '^[A-Za-z0-9_-]{1,32}$' -or -not $chrome -or -not $client -or -not (Test-Path -LiteralPath $runtime -PathType Leaf)){
-            return @{Status='faceit_setup'}
-        }
-        $ctx=@{Expected=$expected;Chrome=$chrome;Client=$client;Runtime=$runtime;Helper=(Get-FaceitLoginHelperPath -ReadOnlyProbe)}
-    }catch{return @{Status='faceit_setup'}}
+        if(-not $runtime -or -not (Test-Path -LiteralPath $runtime -PathType Leaf)){throw 'FACEIT runtime unavailable.'}
+        $setupReason='faceit_setup_anticheat'
+        $client=Find-App -Paths @("$env:ProgramFiles\FACEIT AC\faceitclient.exe","${env:ProgramFiles(x86)}\FACEIT AC\faceitclient.exe")
+        if(-not $client){throw 'Anti-Cheat unavailable.'}
+        $setupReason='faceit_setup_probe'
+        $helper=Get-FaceitLoginHelperPath -ReadOnlyProbe
+        if(-not $helper){throw 'Session-check helper unavailable.'}
+        $ctx=@{Profile=$ProfileName;Expected=$expected;Steam=$SteamUserId;Chrome=$chrome;Client=$client;Runtime=$runtime;Helper=$helper}
+    }catch{
+        # Only local Do All gains specific bounded text; existing remote reason
+        # contract remains closed. Never emit exception paths/account names.
+        return @{Status=$(if($LocalDashboard){$setupReason}else{'faceit_setup'})}
+    }
     $reason=Get-CafeDoAllFaceitSession $ctx
     if($reason -ceq 'ready'){return @{Status='ready';Context=$ctx;Reused=$true}}
     if($reason -ceq 'faceit_wrong_account'){return @{Status=$reason}}
     if((Get-CafeWebActiveSteamUserId) -ne $SteamUserId -or (Test-CafeHomeCS2Session)){return @{Status='desktop-changed'}}
-    $loginReason=''
+    $loginReason='';$websiteProof=$null
     if($script:CafeHomePlayV2){
         Confirm-CafeHomePlayLocalGate
         $script:CafeHomeDoAllChangesMayExist=$true
     }
     $env:CAFE_LOGFC_HOST_PID=[string]$PID
-    $login=Start-FaceitLogfc -ProfileName $ProfileName -WebAction -DoAllReason ([ref]$loginReason)
+    $login=if($LocalDashboard){Start-FaceitLogfc -ProfileName $ProfileName -WebAction -DoAllReason ([ref]$loginReason) -DoAllWebsiteProof ([ref]$websiteProof) -DoAllSteamUserId $SteamUserId}
+           else{Start-FaceitLogfc -ProfileName $ProfileName -WebAction -DoAllReason ([ref]$loginReason)}
     if(-not $login -or -not $login.result -or -not $login.result.data -or $login.result.data.executionOutcomeKnown -ne $true){
         return @{Status='unknown'}
     }
     if($login.state -ceq 'COMPLETED'){return @{Status='ready';Context=$ctx;Reused=$false}}
     if($loginReason -ceq 'faceit_wrong_account'){return @{Status=$loginReason}}
-    if($loginReason -ceq 'faceit_setup'){return @{Status=$loginReason}}
+    if($loginReason -ceq 'faceit_setup'){return @{Status=$(if($LocalDashboard){'faceit_setup_login'}else{$loginReason})}}
+    # Only the local GUI can carry same-run exact website evidence into its
+    # bounded manual wait. Remote/public behavior remains unchanged.
+    if(-not $LocalDashboard -or $loginReason -cne 'faceit_ac_unverified' -or
+       @($login.result.steps|Where-Object{$null -ne $_ -and $_.name -ceq 'FACEIT website' -and $_.status -ceq 'SUCCESS'}).Count -ne 1 -or
+       -not (Test-CafeDoAllWebsiteProof $ctx $websiteProof)){$websiteProof=$null}
     Write-CafeHomeDoAllDetail 'waiting_faceit'
     Start-CafeWebProgressStage -Name 'Finish FACEIT sign-in' -Detail 'Complete any prompts in Chrome and open FACEIT Anti-Cheat on the PC. Cafe will recheck for 30 seconds.'
     $clock=[Diagnostics.Stopwatch]::StartNew()
     do{
         if($script:CafeHomePlayV2){Confirm-CafeHomePlayLocalGate}
         if((Get-CafeWebActiveSteamUserId) -ne $SteamUserId -or (Test-CafeHomeCS2Session)){return @{Status='desktop-changed'}}
-        $reason=Get-CafeDoAllFaceitSession $ctx
+        $reason=Get-CafeDoAllFaceitSession $ctx $websiteProof
         if($reason -ceq 'ready'){return @{Status='ready';Context=$ctx;Reused=$false}}
         if($reason -ceq 'faceit_wrong_account'){return @{Status=$reason}}
         if($reason -cin @('faceit_ac_unverified','faceit_ac_not_connected')){Write-CafeHomeDoAllDetail 'waiting_faceit_ac'}
@@ -13748,15 +12691,16 @@ function Get-CafeWebDoAllCredentialPresence([string]$ProfileName) {
     }catch{return 'unverified'}
 }
 function Invoke-CafeWebDoAll {
-    param([Parameter(Mandatory=$true)][string]$ProfileName,[switch]$PublicWebRunner)
+    param([Parameter(Mandatory=$true)][string]$ProfileName,[switch]$PublicWebRunner,[int]$LocalDashboardRevision=0)
     $steps=New-Object 'System.Collections.Generic.List[object]'
     $startedActions=0
     $confirmedSteps=0
-    $hadPartial=$false
+    $hadPartial=$false;$physxSkipped=$false
     $script:CafeDoAllBlocker=''
     Write-CafeHomeDoAllOutcome 0
     $faceitAttempted=$false
     try{
+        if($LocalDashboardRevision -gt 0 -and ($script:CafeHomePlayV2 -or $PublicWebRunner -or $env:CAFE_WEB_ACTION)){throw 'Local dashboard Do All cannot authorize a remote action.'}
         Start-CafeWebProgressStage -Name 'Check Steam session' -Detail 'Checking for an active signed-in Steam account before changing profile settings.'
         $steamSession=Wait-CafeDoAllSteamSession
         $initialSteamUser=$steamSession.UserId
@@ -13801,10 +12745,12 @@ function Invoke-CafeWebDoAll {
             Confirm-CafeHomePlayLocalGate
             [IO.File]::WriteAllText($script:CafeHomeDoAllStage,'1')
         }
-        $credentialPresence=if($PublicWebRunner -and -not $script:CafeHomePlayV2 -and (Test-CafeWebDoAllOptionalFaceitEnabled)){Get-CafeWebDoAllCredentialPresence $ProfileName}else{'required'}
-        $skipFaceit=$credentialPresence -ceq 'missing'
+        $credentialPresence=if($LocalDashboardRevision -gt 0 -and -not (Test-FaceitAutomationEnabled)){'disabled'}
+            elseif(($PublicWebRunner -or $LocalDashboardRevision -gt 0) -and -not $script:CafeHomePlayV2 -and (Test-CafeWebDoAllOptionalFaceitEnabled)){Get-CafeWebDoAllCredentialPresence $ProfileName}else{'required'}
+        $skipFaceit=$credentialPresence -cin @('missing','disabled')
         if($skipFaceit){
-            $faceitDetail='Skipped logFc: no FACEIT credentials are saved for this profile on this PC. FACEIT and Anti-Cheat readiness were not verified.'
+            $faceitDetail=if($credentialPresence -ceq 'disabled'){'Skipped logFc: FACEIT assistance is disabled in this PC mode. FACEIT and Anti-Cheat readiness were not verified.'}
+                else{'Skipped logFc: no FACEIT credentials are saved for this profile on this PC. FACEIT and Anti-Cheat readiness were not verified.'}
             Start-CafeWebProgressStage -Name 'Verify FACEIT session' -Detail 'Checking whether the selected profile has saved FACEIT credentials.'
             Complete-CafeWebProgressStage -Name 'Verify FACEIT session' -Status 'SKIPPED' -Detail $faceitDetail
             [void]$steps.Add([ordered]@{name='FACEIT verification';status='SKIPPED';detail=$faceitDetail})
@@ -13817,7 +12763,7 @@ function Invoke-CafeWebDoAll {
         }else{
             Start-CafeWebProgressStage -Name 'Verify FACEIT session' -Detail 'Checking for the selected account before using logFc.'
             $faceitAttempted=$true
-            $faceit=Confirm-CafeDoAllFaceit -ProfileName $ProfileName -SteamUserId $initialSteamUser
+            $faceit=Confirm-CafeDoAllFaceit -ProfileName $ProfileName -SteamUserId $initialSteamUser -LocalDashboard:($LocalDashboardRevision -gt 0)
             if($faceit.Status -cne 'ready'){
                 $script:CafeDoAllBlocker=[string]$faceit.Status
                 $known=$faceit.Status -cne 'unknown'
@@ -13836,9 +12782,9 @@ function Invoke-CafeWebDoAll {
             [void]$steps.Add([ordered]@{name='FACEIT verification';status='SUCCESS';detail=$faceitDetail})
         }
         foreach($action in @(
-            [pscustomobject]@{Name='Apply Profile';Call={Invoke-CafeWebApplyProfile -ProfileName $ProfileName}},
-            [pscustomobject]@{Name='Game Graphics';Call={Invoke-CafeWebApplyGraphics -ProfileName $ProfileName}},
-            [pscustomobject]@{Name='Play + Settings';Call={Invoke-CafeWebPlayExec -ProfileName $ProfileName}}
+            [pscustomobject]@{Name='Apply Profile';Call={if($LocalDashboardRevision -gt 0){Invoke-CafeWebApplyProfile -ProfileName $ProfileName -LocalDashboardRevision $LocalDashboardRevision}else{Invoke-CafeWebApplyProfile -ProfileName $ProfileName}}},
+            [pscustomobject]@{Name='Game Graphics';Call={if($LocalDashboardRevision -gt 0){Invoke-CafeWebApplyGraphics -ProfileName $ProfileName -LocalDashboardRevision $LocalDashboardRevision}else{Invoke-CafeWebApplyGraphics -ProfileName $ProfileName}}},
+            [pscustomobject]@{Name='Play + Settings';Call={if($LocalDashboardRevision -gt 0){Invoke-CafeWebPlayExec -ProfileName $ProfileName -LocalDashboardRevision $LocalDashboardRevision}else{Invoke-CafeWebPlayExec -ProfileName $ProfileName}}}
         )){
             if((Get-CafeWebActiveSteamUserId) -ne $initialSteamUser -or (Test-CafeHomeCS2Session)){
                 $detail='The Steam account changed or CS2 started during Do All. No later steps were run.'
@@ -13869,6 +12815,9 @@ function Invoke-CafeWebDoAll {
             $startedActions++
             $result=& $action.Call
             $resultState=[string]$result.state
+            if($action.Name -ceq 'Apply Profile' -and $resultState -ceq 'COMPLETED'){
+                $physxSkipped=@($result.result.steps|Where-Object{$_.name -ceq 'PhysX processor' -and $_.status -ceq 'SKIPPED'}).Count -eq 1
+            }
             $known=$true
             if($result.result -and $result.result.data -and $null -ne $result.result.data.executionOutcomeKnown){$known=[bool]$result.result.data.executionOutcomeKnown}
             $stepStatus=switch($resultState){'COMPLETED'{'SUCCESS'}'PARTIAL'{'PARTIAL'}'SKIPPED'{'SKIPPED'}'FAILED'{'FAILED'}'INTERRUPTED'{'PARTIAL'}default{'FAILED'}}
@@ -13888,7 +12837,7 @@ function Invoke-CafeWebDoAll {
                 $confirmedSteps=$confirmedSteps -bor (1 -shl ($startedActions-1))
                 Write-CafeHomeDoAllOutcome $confirmedSteps
             }
-            if($resultState -notin @('COMPLETED','PARTIAL') -or -not $known){
+            if($resultState -notin @('COMPLETED','PARTIAL') -or -not $known -or ($LocalDashboardRevision -gt 0 -and $resultState -ceq 'PARTIAL')){
                 $stopState=if($resultState -eq 'INTERRUPTED' -or -not $known){'INTERRUPTED'}elseif($startedActions -gt 0){'PARTIAL'}else{$resultState}
                 if($stopState -eq 'FAILED' -and $startedActions -gt 0){$stopState='PARTIAL'}
                 return (New-CafeWebProfileActionEnvelope -State $stopState -Summary ('Do All stopped at '+$action.Name+'. Later steps were not run.') -Steps $steps.ToArray() -ExecutionOutcomeKnown $known)
@@ -13896,6 +12845,7 @@ function Invoke-CafeWebDoAll {
         }
         $finalState=if($hadPartial){'PARTIAL'}else{'COMPLETED'}
         $summary=if($hadPartial){'All three Do All actions ran in order. One or more reported partial results; review the marked steps.'}else{'Do All completed in order: Apply Profile, Game Graphics, then Play + Settings.'}
+        if($physxSkipped){$summary+=' Automatic PhysX selection was skipped; the current setting was left unchanged.'}
         if($skipFaceit){$summary+=' FACEIT sign-in was skipped; Anti-Cheat readiness was not verified.'}
         return (New-CafeWebProfileActionEnvelope -State $finalState -Summary $summary -Steps $steps.ToArray())
     }catch{
@@ -14179,6 +13129,20 @@ $script:DashboardPalette=@{
     Accent=[System.Drawing.Color]::FromArgb(35,190,218)
     LogBackground=[System.Drawing.Color]::FromArgb(10,14,20)
     LogText=[System.Drawing.Color]::FromArgb(196,214,226)
+    ProfileCard=[Drawing.Color]::FromArgb(24,32,44)
+    ProfileMain=[Drawing.Color]::FromArgb(37,50,67)
+    ProfileMainHover=[Drawing.Color]::FromArgb(49,67,86)
+    ProfileMainPressed=[Drawing.Color]::FromArgb(31,43,58)
+    ProfileOutline=[Drawing.Color]::FromArgb(102,143,180)
+    ProfileQuick=[Drawing.Color]::FromArgb(22,30,41)
+    ProfileQuickHover=[Drawing.Color]::FromArgb(35,48,63)
+    ProfileQuickPressed=[Drawing.Color]::FromArgb(17,24,34)
+    ProfileAction=[Drawing.Color]::FromArgb(91,211,214)
+    ProfileActionHover=[Drawing.Color]::FromArgb(124,229,231)
+    ProfileActionPressed=[Drawing.Color]::FromArgb(65,185,192)
+    ProfileActionText=[Drawing.Color]::FromArgb(12,31,39)
+    ProfileStatusVerified=[Drawing.Color]::FromArgb(133,212,175)
+    ProfileStatusWarning=[Drawing.Color]::FromArgb(239,194,113)
 }
 # Modern CafeLauncher dashboard.
 $script:DashboardConstructionTimingId=Start-CafeTimingOperation -Type 'Local' -Name 'Dashboard construction' -Group Startup
@@ -14197,6 +13161,8 @@ $script:SelectedProfile='FabMode'
 $script:SelectedProfileTitle=$null
 $script:SelectedProfileDetails=$null
 $script:SelectedProfileHint=$null
+$script:ProfileSelector=$null
+$script:ProfileDashboardBusy=$false
 function New-CafeLabel {
     param([string]$Text,[int]$FontSize=10,[switch]$Strong)
     $label=New-Object System.Windows.Forms.Label
@@ -14267,6 +13233,37 @@ function Style-CafeDashboardButton {
     $Button.Add_SizeChanged({Update-CafeDashboardRoundedRegion -Control $roundedButton -Radius 8}.GetNewClosure())
     Update-CafeDashboardRoundedRegion -Control $Button -Radius 8
 }
+# Main profile actions use simple native flat controls: no rounded region,
+# custom paint or resize allocations. Keep native tab and focus handling.
+function Style-CafeProfileDashboardButton($Button,[bool]$HighContrast=[Windows.Forms.SystemInformation]::HighContrast){
+    $p=$script:DashboardPalette
+    $Button.Font=[Drawing.Font]::new('Segoe UI',$(if($Button.Tag -cin @('Apply','Graphics','Play','DoAll')){12}else{10}),[Drawing.FontStyle]::Bold)
+    $Button.Margin=[Windows.Forms.Padding]::new(5,4,5,4)
+    $Button.AccessibleName=$Button.Text
+    $Button.TabStop=$true
+    if($HighContrast){
+        $Button.FlatStyle='System'
+        $Button.ForeColor=[Drawing.SystemColors]::ControlText
+        $Button.BackColor=[Drawing.SystemColors]::Control;$Button.UseVisualStyleBackColor=$true
+        return
+    }
+    $Button.FlatStyle='Flat';$Button.UseVisualStyleBackColor=$false
+    $Button.FlatAppearance.BorderSize=1;$Button.ForeColor=$p.Text
+    if($Button.Tag -ceq 'DoAll'){
+        $Button.BackColor=$p.ProfileAction;$Button.ForeColor=$p.ProfileActionText
+        $Button.FlatAppearance.BorderColor=$p.ProfileAction
+        $Button.FlatAppearance.MouseOverBackColor=$p.ProfileActionHover
+        $Button.FlatAppearance.MouseDownBackColor=$p.ProfileActionPressed
+    }elseif($Button.Tag -cin @('Apply','Graphics','Play')){
+        $Button.BackColor=$p.ProfileMain;$Button.FlatAppearance.BorderColor=$p.ProfileOutline
+        $Button.FlatAppearance.MouseOverBackColor=$p.ProfileMainHover
+        $Button.FlatAppearance.MouseDownBackColor=$p.ProfileMainPressed
+    }else{
+        $Button.BackColor=$p.ProfileQuick;$Button.FlatAppearance.BorderColor=$p.Border
+        $Button.FlatAppearance.MouseOverBackColor=$p.ProfileQuickHover
+        $Button.FlatAppearance.MouseDownBackColor=$p.ProfileQuickPressed
+    }
+}
 function Get-CafePointerSpeedLevelLabel {
     param([int]$Value)
     $values=@(1,2,4,6,8,10,12,14,16,18,20)
@@ -14317,6 +13314,7 @@ function Update-SelectedProfileCard {
     if(-not $script:GamingProfiles.Contains($Name)){return}
     if(Get-Variable StartupProfileJob -Scope Script -ErrorAction SilentlyContinue){$script:StartupProfileInvalid=$true}
     $script:SelectedProfile=$Name
+    if($script:ProfileSelector -and $script:ProfileSelector.SelectedItem -cne $Name){$script:ProfileSelector.SelectedItem=$Name}
     $p=$script:GamingProfiles[$Name]
     $cs2Preset=$null
     if($script:GraphicsPresets.Contains($Name)){$cs2Preset=$script:GraphicsPresets[$Name]}
@@ -14345,6 +13343,10 @@ function Update-SelectedProfileCard {
                 default {$script:SelectedProfileHint.Text='Profile values have not been refreshed from the backend yet.'}
             }
         }
+        $script:SelectedProfileHint.ForeColor=if([Windows.Forms.SystemInformation]::HighContrast){[Drawing.SystemColors]::WindowText}
+        elseif($script:PendingSync[$Name] -or $refreshStatus -cin @('LocalPending','LocalFallback')){$script:DashboardPalette.ProfileStatusWarning}
+        elseif($refreshStatus -cin @('Backend','GitHubMirror')){$script:DashboardPalette.ProfileStatusVerified}
+        else{$script:DashboardPalette.Muted}
     }
 }
 function Refresh-SelectedProfileCard {
@@ -14366,13 +13368,13 @@ $header=New-Object System.Windows.Forms.Panel
 $header.Dock='Fill'
 $header.BackColor=$script:DashboardPalette.Header
 $root.Controls.Add($header,0,0)
-$title=New-CafeLabel -Text 'CAFE  LAUNCHER' -FontSize 22 -Strong
+$title=New-CafeLabel -Text 'CafeLauncher' -FontSize 20 -Strong
 $title.ForeColor=$script:DashboardPalette.Text
 $title.Dock='None'
 $title.Location=New-Object System.Drawing.Point(24,8)
 $title.Size=New-Object System.Drawing.Size(450,39)
 $header.Controls.Add($title)
-$subtitle=New-CafeLabel -Text 'CS2 Setup Center   |   Profiles / Graphics / DPI' -FontSize 9
+$subtitle=New-CafeLabel -Text 'CS2 setup center  |  Profiles, graphics and DPI' -FontSize 10
 $subtitle.ForeColor=$script:DashboardPalette.Muted
 $subtitle.Dock='None'
 $subtitle.Location=New-Object System.Drawing.Point(28,49)
@@ -14413,7 +13415,7 @@ if($script:GitHubRateLimitSnapshot){
 
 # BEGIN SHARED CONTROL CENTER HOST
 function Open-CafePinnedControlCenter($Actions){
-$k='44cea8dada56dcafabb2e2b7fd285b878c1fbd619147ce51f21fc7767c9d48e1';$l=[Environment]::GetFolderPath('LocalApplicationData')
+$k='362244c3f5ee7b4d4c5432bdcb377d335bbcbd05e4de36e88e06fefdc2fb16be';$l=[Environment]::GetFolderPath('LocalApplicationData')
 if(!$l -or [IO.Path]::GetFullPath($l) -ine $l -or !$l.StartsWith(([Environment]::GetFolderPath('UserProfile')+'\'),[StringComparison]::OrdinalIgnoreCase) -or [IO.DriveInfo]::new([IO.Path]::GetPathRoot($l)).DriveType -ne 'Fixed'){throw 'Unsafe Center.'}
 $d=Join-Path $l 'CafeLauncher\ControlCenter'
 foreach($p in "$d\Slots\$k\CafeControlCenter.ps1","$d\CafeControlCenter.ps1"){
@@ -14439,14 +13441,14 @@ throw 'Center unavailable.'
 # END SHARED CONTROL CENTER HOST
 
 function Get-CafeHomeRemotePackageHash {
-    return '6b265419c6e4c0fbd00f9ffb1346226ba2649ae739299a9dc3a39476926743c5'
+    return 'ec9f66bda7ac9de315b3d377f35a48973c66b71151fcfe00594ee16c5b043c98'
 }
 function Test-CafeManagedHomeLifecycleGuard {
     try{
         $l=[Environment]::GetFolderPath('LocalApplicationData');if(!$l -or $l -ine $env:LOCALAPPDATA){return $true}
         $r=Join-Path $l 'CafeLauncher\Managed'
-    foreach($n in @('github-home-active.v1','github-home-signin-recovery.v1','github-home-handoff.pending','migration.json','home-clean-enrolled.bin';foreach($i in 2..4){"github-home-controller-rebind.v$i"})){
-        try{$null=[IO.File]::GetAttributes((Join-Path $r $n));return $true}catch [IO.FileNotFoundException]{}catch [IO.DirectoryNotFoundException]{}
+        foreach($n in 'github-home-active.v1','github-home-signin-recovery.v1','github-home-handoff.pending','github-home-controller-rebind.v2','migration.json','home-clean-enrolled.bin'){
+            try{$null=[IO.File]::GetAttributes((Join-Path $r $n));return $true}catch [IO.FileNotFoundException]{}catch [IO.DirectoryNotFoundException]{}
         };return $false
     }catch{return $true}
 }
@@ -14673,6 +13675,13 @@ $tabs.Add_DrawItem({
     param($sender,$e)
     if($e.Index -lt 0 -or $e.Index -ge $sender.TabPages.Count){return}
     $isSelected=($e.Index -eq $sender.SelectedIndex)
+    if([Windows.Forms.SystemInformation]::HighContrast){
+        $e.Graphics.FillRectangle($(if($isSelected){[Drawing.SystemBrushes]::Highlight}else{[Drawing.SystemBrushes]::Window}),$e.Bounds)
+        $tabTextColor=if($isSelected){[Drawing.SystemColors]::HighlightText}else{[Drawing.SystemColors]::WindowText}
+        [Windows.Forms.TextRenderer]::DrawText($e.Graphics,[string]$sender.TabPages[$e.Index].Text,$e.Font,$e.Bounds,$tabTextColor,([Windows.Forms.TextFormatFlags]::HorizontalCenter -bor [Windows.Forms.TextFormatFlags]::VerticalCenter -bor [Windows.Forms.TextFormatFlags]::NoPrefix))
+        $e.DrawFocusRectangle()
+        return
+    }
     $tabBounds=New-Object System.Drawing.Rectangle(($e.Bounds.X+2),($e.Bounds.Y+2),([math]::Max(1,$e.Bounds.Width-4)),([math]::Max(1,$e.Bounds.Height-2)))
     $path=New-CafeRoundedPath -Bounds $tabBounds -Radius 7
     $fillColor=if($isSelected){$script:DashboardPalette.Surface}else{$script:DashboardPalette.Header}
@@ -14967,77 +13976,80 @@ $tabs.Add_Selecting({param($s,$e)if($e.TabPage -eq $script:FaceitSettingsTab){$e
 $dashGrid=New-Object System.Windows.Forms.TableLayoutPanel
 $dashGrid.Dock='Fill'
 $dashGrid.BackColor=$script:DashboardPalette.Background
-$dashGrid.ColumnCount=2
-$dashGrid.Padding=New-Object System.Windows.Forms.Padding(8)
-[void]$dashGrid.ColumnStyles.Add((New-Object System.Windows.Forms.ColumnStyle('Percent',57)))
-[void]$dashGrid.ColumnStyles.Add((New-Object System.Windows.Forms.ColumnStyle('Percent',43)))
+$dashGrid.ColumnCount=1
+$dashGrid.Padding=New-Object System.Windows.Forms.Padding(18,12,18,12)
 $dashboard.Controls.Add($dashGrid)
 $profilesGrid=New-Object System.Windows.Forms.TableLayoutPanel
 $profilesGrid.Dock='Fill'
-$profilesGrid.BackColor=$script:DashboardPalette.Background
-$profilesGrid.RowCount=7
 $profilesGrid.ColumnCount=1
-[void]$profilesGrid.RowStyles.Add((New-Object System.Windows.Forms.RowStyle('Absolute',45)))
-for($i=1;$i -le 5;$i++){[void]$profilesGrid.RowStyles.Add((New-Object System.Windows.Forms.RowStyle('Percent',20)))}
-[void]$profilesGrid.RowStyles.Add((New-Object System.Windows.Forms.RowStyle('Absolute',42)))
-$script:ProfileDashboardPageSize=5
-$script:ProfileDashboardPage=0
-$script:ProfileDashboardCards=[ordered]@{}
-$script:ProfileDashboardTimers=@{}
-$script:ProfileDashboardHeading=New-CafeLabel -Text 'NEW? Capture CS2 settings into a profile  |  Apply, Play, Graphics, Edit' -Strong
-$script:ProfileDashboardHeading.ForeColor=$script:DashboardPalette.Text
-$profilesGrid.Controls.Add($script:ProfileDashboardHeading,0,0)
-$script:ProfileDashboardPager=New-Object System.Windows.Forms.TableLayoutPanel
-$script:ProfileDashboardPager.Dock='Fill'
-$script:ProfileDashboardPager.ColumnCount=3
-$script:ProfileDashboardPager.RowCount=1
-[void]$script:ProfileDashboardPager.ColumnStyles.Add((New-Object System.Windows.Forms.ColumnStyle('Absolute',92)))
-[void]$script:ProfileDashboardPager.ColumnStyles.Add((New-Object System.Windows.Forms.ColumnStyle('Percent',100)))
-[void]$script:ProfileDashboardPager.ColumnStyles.Add((New-Object System.Windows.Forms.ColumnStyle('Absolute',92)))
-$script:ProfileDashboardPrevious=New-Object System.Windows.Forms.Button
-$script:ProfileDashboardPrevious.Text='Previous'
-Style-CafeDashboardButton -Button $script:ProfileDashboardPrevious
-$script:ProfileDashboardPrevious.Dock='Fill'
-$script:ProfileDashboardPrevious.Add_Click({Set-ProfileDashboardPage -PageIndex ($script:ProfileDashboardPage-1)})
-$script:ProfileDashboardPageLabel=New-CafeLabel -Text 'Page 1 of 1' -FontSize 9
-$script:ProfileDashboardPageLabel.TextAlign='MiddleCenter'
-$script:ProfileDashboardNext=New-Object System.Windows.Forms.Button
-$script:ProfileDashboardNext.Text='Next'
-Style-CafeDashboardButton -Button $script:ProfileDashboardNext
-$script:ProfileDashboardNext.Dock='Fill'
-$script:ProfileDashboardNext.Add_Click({Set-ProfileDashboardPage -PageIndex ($script:ProfileDashboardPage+1)})
-$script:ProfileDashboardPager.Controls.Add($script:ProfileDashboardPrevious,0,0)
-$script:ProfileDashboardPager.Controls.Add($script:ProfileDashboardPageLabel,1,0)
-$script:ProfileDashboardPager.Controls.Add($script:ProfileDashboardNext,2,0)
-$profilesGrid.Controls.Add($script:ProfileDashboardPager,0,6)
+$profilesGrid.RowCount=7
+$profilesGrid.BackColor=$script:DashboardPalette.Background
+foreach($size in @(30,58,72,34,48,42)){[void]$profilesGrid.RowStyles.Add((New-Object System.Windows.Forms.RowStyle('Absolute',$size)))}
+[void]$profilesGrid.RowStyles.Add((New-Object System.Windows.Forms.RowStyle('Percent',100)))
 $dashGrid.Controls.Add($profilesGrid,0,0)
-
-$rightGrid=New-Object System.Windows.Forms.TableLayoutPanel
-$rightGrid.Dock='Fill'
-$rightGrid.BackColor=$script:DashboardPalette.Background
-$rightGrid.ColumnCount=1
-$rightGrid.RowCount=5
-$rightGrid.Padding=New-Object System.Windows.Forms.Padding(10)
-foreach($size in @(38,48,130,55)){
-    [void]$rightGrid.RowStyles.Add((New-Object System.Windows.Forms.RowStyle('Absolute',$size)))
-}
-[void]$rightGrid.RowStyles.Add((New-Object System.Windows.Forms.RowStyle('Percent',100)))
-$dashGrid.Controls.Add($rightGrid,1,0)
-$rightGrid.Controls.Add((New-CafeLabel -Text 'SELECTED PROFILE' -Strong),0,0)
-$script:SelectedProfileTitle=New-CafeLabel -Text 'FabMode' -FontSize 22 -Strong
+$profileHeading=New-CafeLabel -Text 'Choose profile' -FontSize 10 -Strong
+$profileHeading.ForeColor=$script:DashboardPalette.Muted
+$profileHeading.Margin=[Windows.Forms.Padding]::new(7,2,5,0)
+$profilesGrid.Controls.Add($profileHeading,0,0)
+$script:ProfileTopRow=New-Object System.Windows.Forms.TableLayoutPanel
+$script:ProfileTopRow.Dock='Fill'
+$script:ProfileTopRow.ColumnCount=3
+$script:ProfileTopRow.RowCount=1
+$script:ProfileTopRow.TabIndex=0
+$script:ProfileTopRow.Margin=[Windows.Forms.Padding]::new(0)
+foreach($pct in @(40,30,30)){[void]$script:ProfileTopRow.ColumnStyles.Add((New-Object System.Windows.Forms.ColumnStyle('Percent',$pct)))}
+$profilesGrid.Controls.Add($script:ProfileTopRow,0,1)
+$script:ProfileMainRow=New-Object System.Windows.Forms.TableLayoutPanel
+$script:ProfileMainRow.Dock='Fill'
+$script:ProfileMainRow.ColumnCount=3
+$script:ProfileMainRow.RowCount=1
+$script:ProfileMainRow.TabIndex=1
+$script:ProfileMainRow.Margin=[Windows.Forms.Padding]::new(0)
+foreach($pct in @(34,33,33)){[void]$script:ProfileMainRow.ColumnStyles.Add((New-Object System.Windows.Forms.ColumnStyle('Percent',$pct)))}
+$profilesGrid.Controls.Add($script:ProfileMainRow,0,2)
+$quickHeading=New-CafeLabel -Text 'Quick actions' -FontSize 10 -Strong
+$quickHeading.ForeColor=$script:DashboardPalette.Muted
+$quickHeading.Margin=[Windows.Forms.Padding]::new(7,8,5,0)
+$profilesGrid.Controls.Add($quickHeading,0,3)
+$script:ProfileQuickRow=New-Object System.Windows.Forms.TableLayoutPanel
+$script:ProfileQuickRow.Dock='Fill'
+$script:ProfileQuickRow.ColumnCount=3
+$script:ProfileQuickRow.RowCount=1
+$script:ProfileQuickRow.TabIndex=2
+$script:ProfileQuickRow.Margin=[Windows.Forms.Padding]::new(0)
+foreach($pct in @(34,33,33)){[void]$script:ProfileQuickRow.ColumnStyles.Add((New-Object System.Windows.Forms.ColumnStyle('Percent',$pct)))}
+$profilesGrid.Controls.Add($script:ProfileQuickRow,0,4)
+$script:SelectedProfileTitle=New-CafeLabel -Text 'FabMode' -FontSize 16 -Strong
 $script:SelectedProfileTitle.ForeColor=$script:DashboardPalette.Text
-$rightGrid.Controls.Add($script:SelectedProfileTitle,0,1)
+$script:SelectedProfileTitle.Margin=[Windows.Forms.Padding]::new(7,6,5,0)
+$profilesGrid.Controls.Add($script:SelectedProfileTitle,0,5)
+$detailGrid=New-Object System.Windows.Forms.TableLayoutPanel
+$detailGrid.Dock='Fill'
+$detailGrid.ColumnCount=1
+$detailGrid.RowCount=2
+$detailGrid.Margin=[Windows.Forms.Padding]::new(5,0,5,0)
+[void]$detailGrid.RowStyles.Add((New-Object System.Windows.Forms.RowStyle('Percent',100)))
+[void]$detailGrid.RowStyles.Add((New-Object System.Windows.Forms.RowStyle('Absolute',32)))
+$profilesGrid.Controls.Add($detailGrid,0,6)
 $script:SelectedProfileDetails=New-CafeLabel -Text '' -FontSize 11
 $script:SelectedProfileDetails.ForeColor=$script:DashboardPalette.Text
-$script:SelectedProfileDetails.BackColor=$script:DashboardPalette.Surface
-$script:SelectedProfileDetails.Padding=New-Object System.Windows.Forms.Padding(14)
-$selectedDetailsControl=$script:SelectedProfileDetails
-$script:SelectedProfileDetails.Add_SizeChanged({Update-CafeDashboardRoundedRegion -Control $selectedDetailsControl -Radius 9}.GetNewClosure())
-$script:SelectedProfileDetails.BorderStyle='None'
-$rightGrid.Controls.Add($script:SelectedProfileDetails,0,2)
-$script:SelectedProfileHint=New-CafeLabel -Text 'Graphics is separate from profile Apply.' -FontSize 9
+$script:SelectedProfileDetails.BackColor=$script:DashboardPalette.ProfileCard
+$script:SelectedProfileDetails.Padding=[Windows.Forms.Padding]::new(16,10,16,10)
+$script:SelectedProfileDetails.Margin=[Windows.Forms.Padding]::new(0,0,0,4)
+$script:SelectedProfileDetails.TextAlign='MiddleLeft'
+$detailGrid.Controls.Add($script:SelectedProfileDetails,0,0)
+$script:SelectedProfileHint=New-CafeLabel -Text 'Select a profile to view its current values.' -FontSize 9
 $script:SelectedProfileHint.ForeColor=$script:DashboardPalette.Muted
-$rightGrid.Controls.Add($script:SelectedProfileHint,0,3)
+$script:SelectedProfileHint.Margin=[Windows.Forms.Padding]::new(4,0,4,0)
+$detailGrid.Controls.Add($script:SelectedProfileHint,0,1)
+if([Windows.Forms.SystemInformation]::HighContrast){
+    foreach($panel in @($dashboard,$dashGrid,$profilesGrid,$script:ProfileTopRow,$script:ProfileMainRow,$script:ProfileQuickRow,$detailGrid)){
+        $panel.BackColor=[Drawing.SystemColors]::Window
+    }
+    foreach($label in @($profileHeading,$quickHeading,$script:SelectedProfileTitle,$script:SelectedProfileDetails,$script:SelectedProfileHint)){
+        $label.ForeColor=[Drawing.SystemColors]::WindowText;$label.BackColor=[Drawing.SystemColors]::Window
+    }
+}
 
 $toolsGrid=New-Object System.Windows.Forms.TableLayoutPanel
 $toolsGrid.Dock='Fill'
@@ -15059,98 +14071,11 @@ $script:DashboardHelpersTimingId=Start-CafeTimingOperation -Type 'Local' -Name '
 function New-Tile {
 	param([string]$Text,[int]$Index,[scriptblock]$Action,[switch]$Primary,[string]$EditProfile='')
 	$button=New-Object System.Windows.Forms.Button
-	$button.Text=if($EditProfile){"1.Apply $Text"}else{$Text}
-	Style-CafeButton -Button $button -Primary:$Primary
-	$actionToRun=$Action
-	if($EditProfile){
-		$selectedProfile=$EditProfile
-		$card=New-Object System.Windows.Forms.TableLayoutPanel
-		$card.Dock='Fill'
-		$card.ColumnCount=7
-		$card.RowCount=1
-		$profileColor=$script:DashboardPalette.RowBorder
-		$card.BackColor=$profileColor
-		$card.Padding=New-Object System.Windows.Forms.Padding(2)
-		$card.Tag=$selectedProfile
-		$card.Margin=New-Object System.Windows.Forms.Padding(3)
-		$roundedCard=$card
-		$card.Add_SizeChanged({Update-CafeDashboardRoundedRegion -Control $roundedCard -Radius 9}.GetNewClosure())
-		foreach($pct in @(24,20,20)){[void]$card.ColumnStyles.Add((New-Object System.Windows.Forms.ColumnStyle('Percent',$pct)))}
-		[void]$card.ColumnStyles.Add((New-Object System.Windows.Forms.ColumnStyle('Absolute',12)))
-		foreach($pct in @(14,22)){[void]$card.ColumnStyles.Add((New-Object System.Windows.Forms.ColumnStyle('Percent',$pct)))}
-		[void]$card.ColumnStyles.Add((New-Object System.Windows.Forms.ColumnStyle('Absolute',106)))
-		$button.Dock='Fill'
-		Style-CafeDashboardButton -Button $button -Primary
-		$button.Add_Click({
-			Update-SelectedProfileCard -Name $selectedProfile
-			Write-Log ('Clicked: Apply '+$selectedProfile)
-			try { & $actionToRun; Update-SelectedProfileCard -Name $selectedProfile }
-			catch { Write-Log ('Profile '+$selectedProfile+' failed: '+$_.Exception.Message) 'ERROR' }
-		}.GetNewClosure())
-		$card.Controls.Add($button,0,0)
-		$play=New-Object System.Windows.Forms.Button
-		$play.Text='3.Play + Settings'
-		Style-CafeDashboardButton -Button $play
-		$play.Dock='Fill'
-		$play.Add_Click({
-			Update-SelectedProfileCard -Name $selectedProfile
-			try { Start-CS2WithProfileCfg -ProfileName $selectedProfile; Update-SelectedProfileCard -Name $selectedProfile }
-			catch{Write-Log ('Play + Exec failed for '+$selectedProfile+': '+$_.Exception.Message) 'ERROR'}
-		}.GetNewClosure())
-		$card.Controls.Add($play,2,0)
-		$graphics=New-Object System.Windows.Forms.Button
-		$graphics.Text='2.Game Graphics'
-		Style-CafeDashboardButton -Button $graphics
-		$graphics.Dock='Fill'
-		$graphics.Add_Click({
-			Update-SelectedProfileCard -Name $selectedProfile
-			try { [void](Refresh-SelectedProfileCard -Name $selectedProfile); Invoke-GraphicsOnly -ModeName $selectedProfile }
-			catch{Write-Log ('Graphics failed for '+$selectedProfile+': '+$_.Exception.Message) 'ERROR'}
-		}.GetNewClosure())
-		$card.Controls.Add($graphics,1,0)
-		$edit=New-Object System.Windows.Forms.Button
-		$edit.Text=[string]([char]0x2699)+' Edit '+$selectedProfile
-		Style-CafeDashboardButton -Button $edit
-		$edit.Dock='Fill'
-		$edit.Add_Click({
-			Update-SelectedProfileCard -Name $selectedProfile
-			try{
-				Show-ProfileEditor -ProfileName $selectedProfile
-				Update-SelectedProfileCard -Name $selectedProfile
-			}catch{Write-Log ('Editor failed: '+$_.Exception.Message) 'ERROR'}
-		}.GetNewClosure())
-		$card.Controls.Add($edit,4,0)
-		$capture=New-Object System.Windows.Forms.Button
-		$capture.Text='Capture CS2'
-		Style-CafeDashboardButton -Button $capture
-		$capture.Dock='Fill'
-		$capture.Add_Click({
-			try{
-				Show-ProfileEditor -ProfileName $selectedProfile -CaptureOnOpen
-				Update-SelectedProfileCard -Name $selectedProfile
-			}catch{Write-Log ('Capture shortcut failed for '+$selectedProfile+': '+$_.Exception.Message) 'ERROR'}
-		}.GetNewClosure())
-		$card.Controls.Add($capture,5,0)
-		$logfc=New-Object System.Windows.Forms.Button
-		$logfc.Text='logfc'
-		$logfc.Tag=$selectedProfile
-		Style-CafeDashboardButton -Button $logfc
-		$logfc.Dock='Fill'
-		$logfc.Add_Click({param($sender,$eventArgs) Start-FaceitLogfc -ProfileName ([string]$sender.Tag) -Button $sender})
-		$card.Controls.Add($logfc,6,0)
-		$rowHover=New-Object System.Windows.Forms.Timer
-		$rowHover.Interval=80
-		$rowHover.Add_Tick({
-			if($card.IsDisposed){$rowHover.Stop();$rowHover.Dispose();return}
-			$pointer=$card.PointToClient([System.Windows.Forms.Cursor]::Position)
-			$inside=$card.ClientRectangle.Contains($pointer)
-			$dashboardInteractive=$script:DashboardWindowActive -and $form.Visible -and ($tabs.SelectedTab -eq $dashboard)
-			$desired=if($dashboardInteractive -and $inside){$script:DashboardPalette.RowBorderHover}else{$profileColor}
-			if($card.BackColor.ToArgb() -ne $desired.ToArgb()){$card.BackColor=$desired}
-		}.GetNewClosure())
-		$script:ProfileDashboardTimers[$selectedProfile]=$rowHover
-		$script:ProfileDashboardCards[$selectedProfile]=$card
-	}else{
+    # Retain the closed Core package-builder allocation anchor; profile actions use their own controls.
+    if($EditProfile){throw 'Profile tiles use the selected-profile controls.'}
+    $button.Text=$Text
+    Style-CafeButton -Button $button -Primary:$Primary
+    $actionToRun=$Action
 		$button.Add_Click({
 			Write-Log ('Clicked: '+$this.Text)
 			try { & $actionToRun }
@@ -15161,32 +14086,59 @@ function New-Tile {
 		}.GetNewClosure())
 		$button.Size=New-Object System.Drawing.Size(198,58)
 		$toolsFlow.Controls.Add($button)
-	}
 }
-function Set-ProfileDashboardPage {
-    param([int]$PageIndex)
-    $profileNames=@($script:ProfileDashboardCards.Keys)
-    $pageCount=[math]::Max(1,[int][math]::Ceiling($profileNames.Count/[double]$script:ProfileDashboardPageSize))
-    $lastPage=$pageCount-1
-    $PageIndex=[math]::Max(0,[math]::Min($PageIndex,$lastPage))
-    $script:ProfileDashboardPage=$PageIndex
-    $firstIndex=$PageIndex*$script:ProfileDashboardPageSize
-    $profilesGrid.SuspendLayout()
+function Show-CafeProfileActionResult($Result){
+    if(-not $Result -or $Result.schemaVersion -ne 1){throw 'No confirmed action result was returned.'}
+    $message=[string]$Result.result.summary
+    Write-Log ($Result.state+': '+$message)
+    foreach($step in @($Result.result.steps)){if($step -and $step.name -and $step.status){Write-Log ([string]$step.name+': '+[string]$step.status+' - '+[string]$step.detail)}}
+    [void][System.Windows.Forms.MessageBox]::Show($message,'CafeLauncher','OK','Information')
+}
+function Invoke-CafeDashboardDoAll([string]$Name){
+    if($env:CAFE_WEB_ACTION -or $script:CafeHomePlayV2){throw 'This button is available only in the local Cafe dashboard.'}
+    $pending=Get-CafeWebPendingReason -ProfileName $Name
+    if($pending){throw 'Resolve the selected profile pending changes before Do All.'}
+    $snapshot=Get-CafeWebActionSnapshot -ProfileName $Name -NoCache
+    if($snapshot.Source -cne 'Backend' -or [int]$snapshot.Revision -lt 1){throw 'Could not verify the latest backend revision.'}
+    Show-CafeProfileActionResult (Invoke-CafeWebDoAll -ProfileName $Name -LocalDashboardRevision ([int]$snapshot.Revision))
+}
+function Invoke-CafeProfileDashboardAction($Button){
+    if($script:ProfileDashboardBusy){return}
+    $selectedProfile=[string]$script:ProfileSelector.SelectedItem
+    if(-not $script:GamingProfiles.Contains($selectedProfile)){return}
+    $script:ProfileDashboardBusy=$true
+    $controls=@($script:ProfileSelector)+@($script:ProfileDashboardButtons.Values)
+    $prior=@($controls|ForEach-Object {$_.Enabled})
+    $oldText=$Button.Text
     try{
-        foreach($timer in $script:ProfileDashboardTimers.Values){$timer.Stop()}
-        $profilesGrid.Controls.Clear()
-        $profilesGrid.Controls.Add($script:ProfileDashboardHeading,0,0)
-        $profilesGrid.Controls.Add($script:ProfileDashboardPager,0,6)
-        $visibleCount=[math]::Min($script:ProfileDashboardPageSize,[math]::Max(0,$profileNames.Count-$firstIndex))
-        for($offset=0;$offset -lt $visibleCount;$offset++){
-            $name=[string]$profileNames[$firstIndex+$offset]
-            $profilesGrid.Controls.Add($script:ProfileDashboardCards[$name],0,($offset+1))
-            if($script:ProfileDashboardTimers.ContainsKey($name)){$script:ProfileDashboardTimers[$name].Start()}
+        foreach($control in $controls){$control.Enabled=$false}
+        if($Button.Tag -cin @('DoAll','Repeek')){$Button.Text='Working...';$Button.Refresh()}
+        Update-SelectedProfileCard -Name $selectedProfile
+        switch -CaseSensitive ($Button.Tag){
+            'Apply' {Invoke-GamingProfile -ProfileName $selectedProfile}
+            'Graphics' {[void](Refresh-SelectedProfileCard -Name $selectedProfile);Invoke-GraphicsOnly -ModeName $selectedProfile}
+            'Play' {Start-CS2WithProfileCfg -ProfileName $selectedProfile}
+            'Edit' {Show-ProfileEditor -ProfileName $selectedProfile}
+            'Capture' {Show-ProfileEditor -ProfileName $selectedProfile -CaptureOnOpen}
+            'LogFc' {Start-FaceitLogfc -ProfileName $selectedProfile -Button $Button}
+            'Repeek' {Show-CafeProfileActionResult (Invoke-CafeWebRdyRepeek)}
+            'DoAll' {Invoke-CafeDashboardDoAll $selectedProfile}
         }
-        $script:ProfileDashboardPageLabel.Text=('Page '+($PageIndex+1)+' of '+$pageCount)
-        $script:ProfileDashboardPrevious.Enabled=($PageIndex -gt 0)
-        $script:ProfileDashboardNext.Enabled=($PageIndex -lt $lastPage)
-    }finally{$profilesGrid.ResumeLayout($true)}
+        Update-SelectedProfileCard -Name $selectedProfile
+    }catch{Write-Log ('Profile action failed: '+$_.Exception.Message) 'ERROR';[void][System.Windows.Forms.MessageBox]::Show($_.Exception.Message,'CafeLauncher','OK','Warning')}
+    finally{
+        if(-not $Button.IsDisposed){$Button.Text=$oldText}
+        for($i=0;$i -lt $controls.Count;$i++){if(-not $controls[$i].IsDisposed){$controls[$i].Enabled=$prior[$i]}}
+        $script:ProfileDashboardBusy=$false
+    }
+}
+function New-CafeProfileDashboardButton($Parent,[int]$Column,[string]$Text,[string]$Action,[switch]$Primary){
+    $button=New-Object System.Windows.Forms.Button
+    $button.Text=$Text;$button.Tag=$Action;$button.Dock='Fill';$button.TabIndex=$Column
+    Style-CafeProfileDashboardButton $button
+    $button.Add_Click({param($sender,$eventArgs)Invoke-CafeProfileDashboardAction $sender})
+    $Parent.Controls.Add($button,$Column,0)
+    $script:ProfileDashboardButtons[$Action]=$button
 }
 function Show-CafeStartupApiTimings {
 	$dialog=New-Object System.Windows.Forms.Form
@@ -15274,27 +14226,55 @@ New-Tile "Logitech G HUB" 5 { Open-GHub }
 Complete-CafeTimingOperation -Id $script:DashboardActionTilesTimingId -Outcome 'Success'
 
 $script:DashboardProfileCardsTimingId=Start-CafeTimingOperation -Type 'Local' -Name 'Profile card creation' -Group Startup
-$profileTileIndex=6
-foreach($profileName in @($script:GamingProfiles.Keys)){
-    $profileForAction=[string]$profileName
-    $profileAction={Invoke-GamingProfile -ProfileName $profileForAction}.GetNewClosure()
-    New-Tile $profileForAction $profileTileIndex $profileAction -Primary -EditProfile $profileForAction
-    $profileTileIndex++
+$script:ProfileDashboardButtons=[ordered]@{}
+$script:ProfileSelector=New-Object System.Windows.Forms.ComboBox
+$script:ProfileSelector.DropDownStyle='DropDownList'
+$script:ProfileSelector.DrawMode='OwnerDrawFixed'
+$script:ProfileSelector.ItemHeight=32
+$script:ProfileSelector.Font=[Drawing.Font]::new('Segoe UI',12,[Drawing.FontStyle]::Bold)
+$script:ProfileSelector.Margin=[Windows.Forms.Padding]::new(5,8,5,4)
+$script:ProfileSelector.AccessibleName='Choose profile'
+$script:ProfileSelector.Dock='Fill'
+$script:ProfileSelector.TabIndex=0
+$script:ProfileSelector.TabStop=$true
+$script:ProfileSelector.BackColor=$script:DashboardPalette.ProfileCard
+$script:ProfileSelector.ForeColor=$script:DashboardPalette.Text
+if([Windows.Forms.SystemInformation]::HighContrast){
+    $script:ProfileSelector.BackColor=[Drawing.SystemColors]::Window
+    $script:ProfileSelector.ForeColor=[Drawing.SystemColors]::WindowText
 }
-Set-ProfileDashboardPage -PageIndex $script:ProfileDashboardPage
-Complete-CafeTimingOperation -Id $script:DashboardProfileCardsTimingId -Outcome 'Success'
-
-$script:DashboardWindowActive=$true
-$form.Add_Deactivate({
-    $script:DashboardWindowActive=$false
-    foreach($profileName in $script:ProfileDashboardCards.Keys){
-        $card=$script:ProfileDashboardCards[$profileName]
-        if(-not $card.IsDisposed){
-            $card.BackColor=$script:DashboardPalette.RowBorder
-        }
+foreach($profileName in @($script:GamingProfiles.Keys)){[void]$script:ProfileSelector.Items.Add([string]$profileName)}
+$script:ProfileSelector.SelectedItem=$script:SelectedProfile
+$script:ProfileSelector.Add_DrawItem({
+    param($sender,$e)
+    if($e.Index -lt 0){return}
+    $name=[string]$sender.Items[$e.Index]
+    $color=$script:ProfileAccentColors[$name]
+    $label=if($name -ceq 'FabMode'){$name}else{$name -replace '(?i)mode$',''}
+    $selected=($e.State -band [Windows.Forms.DrawItemState]::Selected) -ne 0
+    $contrast=[Windows.Forms.SystemInformation]::HighContrast
+    if($contrast){$e.Graphics.FillRectangle($(if($selected){[Drawing.SystemBrushes]::Highlight}else{[Drawing.SystemBrushes]::Window}),$e.Bounds)}else{$e.DrawBackground()}
+    $textColor=if($selected){[Drawing.SystemColors]::HighlightText}elseif($contrast){[Drawing.SystemColors]::WindowText}else{$sender.ForeColor}
+    $bounds=$e.Bounds
+    if(-not $contrast){
+        $swatch=[Drawing.SolidBrush]::new($color)
+        try{$e.Graphics.FillRectangle($swatch,$bounds.X+6,$bounds.Y+6,5,[Math]::Max(1,$bounds.Height-12))}finally{$swatch.Dispose()}
+        $bounds.X+=20;$bounds.Width=[Math]::Max(1,$bounds.Width-20)
     }
+    [Windows.Forms.TextRenderer]::DrawText($e.Graphics,$label,$e.Font,$bounds,$textColor,([Windows.Forms.TextFormatFlags]::VerticalCenter -bor [Windows.Forms.TextFormatFlags]::NoPrefix))
+    $e.DrawFocusRectangle()
 })
-$form.Add_Activated({$script:DashboardWindowActive=$true})
+$script:ProfileSelector.Add_SelectedIndexChanged({param($sender,$e)if(-not $script:ProfileDashboardBusy){Update-SelectedProfileCard -Name ([string]$sender.SelectedItem)}})
+$script:ProfileTopRow.Controls.Add($script:ProfileSelector,0,0)
+New-CafeProfileDashboardButton $script:ProfileTopRow 1 'Edit profile' Edit
+New-CafeProfileDashboardButton $script:ProfileTopRow 2 'Do All' DoAll -Primary
+New-CafeProfileDashboardButton $script:ProfileMainRow 0 'Apply profile' Apply -Primary
+New-CafeProfileDashboardButton $script:ProfileMainRow 1 'Game graphics' Graphics -Primary
+New-CafeProfileDashboardButton $script:ProfileMainRow 2 'Play + Exec' Play -Primary
+New-CafeProfileDashboardButton $script:ProfileQuickRow 0 'logFc' LogFc
+New-CafeProfileDashboardButton $script:ProfileQuickRow 1 'rdyrepeek' Repeek
+New-CafeProfileDashboardButton $script:ProfileQuickRow 2 'Capture CS2 settings' Capture
+Complete-CafeTimingOperation -Id $script:DashboardProfileCardsTimingId -Outcome 'Success'
 
 $script:DashboardToolsTilesTimingId=Start-CafeTimingOperation -Type 'Local' -Name 'Tools & Apps tiles' -Group Startup
 New-Tile "Mouse Pointer Options" 11 { Open-MousePointerOptions }
@@ -15566,7 +14546,7 @@ function Start-CafeInitialProfileRefresh {
     $script:StartupProfileToken=Get-CafeStartupProfileToken
     $script:StartupProfileInvalid=$false
     try{
-        $definitions=$(foreach($name in @('Get-CafeHttpBytes','ConvertFrom-CafeCloudJson','Assert-CafeCloudSnapshot','ConvertTo-CafeGraphicsPreset','Get-CafeCS2CfgSensitivity','ConvertTo-CafeCS2Sensitivity','Get-CafeBackendSnapshotData','Get-CafeMirrorSnapshotData')){
+        $definitions=$(foreach($name in @('Get-CafeHttpBytes','ConvertFrom-CafeCloudJson','Assert-CafeCloudSnapshot','ConvertTo-CafeGraphicsPreset','Expand-CafeFeatureSource','Get-CafeCS2CfgSensitivity','ConvertTo-CafeCS2Sensitivity','Get-CafeBackendSnapshotData','Get-CafeMirrorSnapshotData')){
             'function '+$name+' {'+(Get-Command $name -CommandType Function).Definition+'}'
         }) -join [Environment]::NewLine
         $script:StartupProfileJob=Start-Job -ScriptBlock {

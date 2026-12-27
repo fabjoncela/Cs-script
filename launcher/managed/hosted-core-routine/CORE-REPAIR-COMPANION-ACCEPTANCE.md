@@ -24,3 +24,11 @@ The immutable regular Core runtime/setup .24.8 remain unchanged. This distinct a
 5. Users of an exact affected old enrollment need the matching Repair command, as a local attended action. Offer corresponding Restore separately. Public .24.8 first enrollment already has the corrected entry; do not offer this repair to a new account, Home Mode, unrecognized enrollment, or different old setup. No automated raw command execution or release promotion by this documentation.
 
 Archive artifacts expire Dec 31, 2026 at approximately 22:07 UTC. Until delivery is independently verified, this table is evidence for review only, not a public installation instruction.
+
+## Protected .24.6 only promotion implementation (source review)
+
+The dispatch-only `cafe-core-repair6-promote.yml` is built specifically for accepted .24.6. It cannot publish .24.5. It uses the existing protected read-only immutable-policy check, then the protected Core production environment and explicit exact-pair variable approval:
+
+`CAFE_CORE_REPAIR6_APPROVED=publish-core-24.6-repair-and-restore:ad7327355cc9477966617d6fa0c154fe4a3ab6bd:51675387056:51784643086`
+
+Do not set this variable or dispatch until the owner approves the two exact attended companions above. There is no automatic continuation. Restore is published first; Repair remains unpublished if Restore verification fails. Existing tags/releases are rejected, never overwritten. Both exact drafts must be independently downloaded and proof-verified before public promotion. A partial publication or draft failure requires maintainer review rather than automatic cleanup or overwrite. Public immutable assets and unchanged baseline release inventory and Web Runner Latest are rechecked. Nothing in this source change installs, updates, enrolls or modifies a PC.

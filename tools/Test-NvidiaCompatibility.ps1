@@ -12,7 +12,7 @@ $functions=@{}
 foreach($f in $ast.FindAll({param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst]},$true)){
     $functions[$f.Name]=$f.Extent.Text
 }
-foreach($name in @('Set-CafeStartupStatus','Get-NvidiaCompatibilityScan','Write-NvidiaCompatibilityScan','Apply-NvidiaGamingSettings','Set-CafePhysxAutoSelect','Get-PCDiagnostics','Invoke-GamingProfile','Import-ProfileValues')){
+foreach($name in @('Set-CafeStartupStatus','Get-NvidiaCompatibilityScan','Write-NvidiaCompatibilityScan','Apply-NvidiaGamingSettings','Get-PCDiagnostics','Invoke-GamingProfile','Import-ProfileValues')){
     if(-not $functions.ContainsKey($name)){throw ('Missing '+$name)}
 }
 $scanCode=$functions['Get-NvidiaCompatibilityScan']
@@ -104,51 +104,14 @@ if(-not $apply.Contains('$gSyncFeatureVerified=$performanceReport -match') -or
    -not $apply.Contains("-Status SKIPPED -Detail 'The global G-SYNC feature flag did not read back as Off")){
     throw 'G-SYNC result must report APPLIED after persisted read-back, and SKIPPED when unverified.'
 }
-if($functions['Set-CafePhysxAutoSelect'] -notmatch 'NvCplPhysxAuto' -or
-   $functions['Set-CafePhysxAutoSelect'] -notmatch 'RegistryValueKind\]::DWord' -or
-   $functions['Set-CafePhysxAutoSelect'] -notmatch "SetValue\('NvCplPhysxAuto',\[int\]1" -or
-   $functions['Set-CafePhysxAutoSelect'] -notmatch "GetValue\('NvCplPhysxAuto'" -or
-   $functions['Set-CafePhysxAutoSelect'] -notmatch 'RunAs' -or
-   $functions['Set-CafePhysxAutoSelect'] -notmatch 'GetRecommendedPhysxGpuId' -or
-   $functions['Set-CafePhysxAutoSelect'] -notmatch 'NvAPI_GPU_CudaEnumComputeCapableGpus' -or
-   $functions['Set-CafePhysxAutoSelect'] -notmatch 'NvAPI_GetGPUIDfromPhysicalGPU' -or
-   $functions['Set-CafePhysxAutoSelect'] -notmatch 'recommendedCount!=1' -or
-   $functions['Set-CafePhysxAutoSelect'] -notmatch 'SetValue\(''physxGpuId''' -or
-   $functions['Set-CafePhysxAutoSelect'] -notmatch 'actualGpuId.*recommendedGpuId' -or
-   $functions['Set-CafePhysxAutoSelect'] -notmatch 'existing GPU ID fallback' -or
-   $functions['Set-CafePhysxAutoSelect'] -notmatch '\$uniqueExistingIds\.Count -ne 1' -or
-   $functions['Set-CafePhysxAutoSelect'] -notmatch 'if\(\$existingIds\.Count -eq 0\)' -or
-   $functions['Set-CafePhysxAutoSelect'] -notmatch '\$lookupError -match .*refusing to guess' -or
-   $functions['Set-CafePhysxAutoSelect'] -notmatch 'SetValue\(''physxGpuId'',\$gpuIdBytes' -or
-   $functions['Set-CafePhysxAutoSelect'] -notmatch 'refusing to guess'){
-    throw 'PhysX Auto-select must prefer the recommended NVAPI GPU, safely retain only a valid nonzero existing ID when lookup is unavailable, reject ambiguous data, and verify both registry values.'
+if($functions.ContainsKey('Set-CafePhysxAutoSelect') -or $cafeSource -match 'physxGpuId|NvCplPhysxAuto|GetRecommendedPhysxGpuId|NvAPI_GPU_CudaEnumComputeCapableGpus'){
+    throw 'Automatic PhysX setter must be absent from the shared launcher payload.'
 }
-$physxHelperCode=$functions['Set-CafePhysxAutoSelect']
-if($physxHelperCode -notmatch '\$families=@\(' -or
-   $physxHelperCode -notmatch 'Nvapi=''SYSTEM\\CurrentControlSet\\Services\\nvlddmkm\\Parameters\\NVAPI''' -or
-   $physxHelperCode -notmatch '\$nvapiKey\.GetValueNames\(\).*physxGpuId' -or
-   $physxHelperCode -notmatch '\$targetFamilies\+=,\$family' -or
-   $physxHelperCode -notmatch 'CreateSubKey\(\$family\.Nvapi' -or
-   $physxHelperCode -notmatch 'CreateSubKey\(\$family\.Nvtweak' -or
-   $physxHelperCode -notmatch '\$verifiedPaths=' -or
-   $physxHelperCode -notmatch 'DeleteSubKey\(\$family\.Nvapi' -or
-   $physxHelperCode -notmatch 'DeleteSubKey\(\$family\.Nvtweak'){
-    throw 'PhysX Auto-select must synchronize and verify both supported registry families, with rollback for newly created keys.'
-}
-$helperMatch=[regex]::Match($functions['Set-CafePhysxAutoSelect'], '(?s)\$helper=@''\r?\n(?<script>.*?)\r?\n''@')
-if(-not $helperMatch.Success){throw 'PhysX helper script could not be extracted for syntax validation.'}
-$helperTokens=$null;$helperErrors=$null
-[void][Management.Automation.Language.Parser]::ParseInput($helperMatch.Groups['script'].Value,[ref]$helperTokens,[ref]$helperErrors)
-if(@($helperErrors).Count){throw 'PhysX elevated helper script has PowerShell syntax errors.'}
-if($apply -notmatch 'Set-CafePhysxAutoSelect' -or
-   $apply -notmatch "-Setting 'PhysX processor'.*-Requested 'Auto-select \(recommended\)'.*-Status UNVERIFIED" -or
-   $apply -notmatch "-Setting 'PhysX processor'.*-Status FAILED" -or
-   $apply -match "-Setting 'PhysX processor'.*-Status SKIPPED"){
-    throw 'Profile Apply must report the registry write as UNVERIFIED for the active Control Panel selection, or FAILED when the registry write itself fails.'
-}
-if($apply -notmatch 'Opening NVIDIA Control Panel.*Confirm the PhysX processor dropdown shows Auto-select' -or
-   $apply -notmatch 'active NVIDIA Control Panel selection'){
-    throw 'PhysX Apply must explain the verification limit and open NVIDIA Control Panel for a manual selection check.'
+if($apply -notmatch "-Setting 'PhysX processor'.*-Status SKIPPED -Reason PhysXAutomationDisabled" -or
+   $apply -match "-Setting 'PhysX processor'.*-Status (UNVERIFIED|FAILED|APPLIED)" -or
+   $apply -notmatch 'current setting was left unchanged' -or
+   $apply -notmatch "-Setting 'Scaling override checkbox'.*-Status SKIPPED -Reason ScalingOverrideManualOnly"){
+    throw 'Profile Apply must explicitly skip disabled PhysX and preserve the manual-only scaling override.'
 }
 if($apply -notmatch 'Write-NvidiaCompatibilityScan' -or
    $apply -notmatch '\$compat\.DisplayHelper' -or
@@ -197,4 +160,21 @@ foreach($key in @('NVAPI','DisplayHelper','ExactMode','Vibrance','Hue','DriverPr
     if($null -eq $scan.$key){throw ('Missing compatibility field: '+$key)}
 }
 if(@($scan.Report).Count -lt 2){throw 'NVIDIA preflight did not record capability diagnostics.'}
+# Execute the actual shared routine with all hardware capabilities unavailable
+# and every external side effect stubbed. No real registry, NVAPI or UI write.
+$script:StepScope=$null;$script:ActiveRunName='PhysX disabled fixture'
+$script:PhysxOutcomes=@();$script:PhysxLogs=@();$script:PhysxSetterInvoked=$false;$script:PanelCalls=0
+function Write-NvidiaCompatibilityScan {param($Width,$Height,$RefreshHz);return $null}
+function Write-Log {param($Message,$Level='INFO');$script:PhysxLogs+=@{Message=[string]$Message;Level=[string]$Level}}
+function Set-RunOutcome {param($Run,$Setting,$Requested,$Target,$Status,$Actual,$Detail,$Reason);$script:PhysxOutcomes+=@{Setting=$Setting;Status=$Status;Detail=$Detail;Reason=$Reason}}
+function Set-CafePhysxAutoSelect {$script:PhysxSetterInvoked=$true;throw 'Disabled setter invoked.'}
+function Open-NvidiaControlPanel {$script:PanelCalls++}
+Invoke-Expression $apply
+Apply-NvidiaGamingSettings -Width 1280 -Height 960 -RefreshHz 360
+$physx=@($script:PhysxOutcomes|Where-Object{$_.Setting -ceq 'PhysX processor'})
+if($script:PhysxSetterInvoked -or $physx.Count -ne 1 -or $physx[0].Status -cne 'SKIPPED' -or $physx[0].Reason -cne 'PhysXAutomationDisabled' -or
+   $physx[0].Detail -notmatch 'current setting was left unchanged' -or
+   @($script:PhysxLogs|Where-Object{$_.Message -match 'PhysX' -and $_.Level -in @('WARN','ERROR')}).Count -or $script:PanelCalls -ne 1){
+    throw 'Shared NVIDIA routine did not preserve explicit disabled PhysX skip.'
+}
 Write-Host ('PASS: profile-triggered max-refresh action, no startup display changes, NVIDIA compatibility inventory, read-only runtime scan and diagnostics; '+@($scan.Report).Count+' lines.')

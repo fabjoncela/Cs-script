@@ -106,6 +106,10 @@ if($ManagedWorkerSource){
     $tokens=$null;$errors=$null
     $ast=[Management.Automation.Language.Parser]::ParseFile($ManagedWorkerSource,[ref]$tokens,[ref]$errors)
     if($errors.Count){throw 'Production worker resource did not parse.'}
+    $workerType=@($ast.EndBlock.Statements|Where-Object {$_ -is [Management.Automation.Language.FunctionDefinitionAst] -and $_.Name -ceq 'Initialize-CafeManagedStartupReadType'})
+    if($workerType.Count -ne 1){throw 'Managed transport cleanup unavailable.'}
+    . ([scriptblock]::Create($workerType[0].Extent.Text))
+    Initialize-CafeManagedStartupReadType
     $fn=@($ast.EndBlock.Statements|Where-Object {$_ -is [Management.Automation.Language.FunctionDefinitionAst] -and $_.Name -ceq 'Get-CafeManagedCancellableStartupHttpBytes'})
     if($fn.Count -ne 1){throw 'Production transport function not unique.'}
     . ([scriptblock]::Create($fn[0].Extent.Text))
@@ -122,7 +126,7 @@ if($ManagedWorkerSource){
     for($i=0;$i -lt $statements.Count;$i++){if($statements[$i].Extent.Text -ceq 'Add-Type -AssemblyName System.Net.Http'){$start=$i;break}}
     if($start -lt 0){throw 'Production transport body anchor absent.'}
     $body=($statements[$start..($statements.Count-1)]|ForEach-Object {$_.Extent.Text}) -join [Environment]::NewLine
-    $actualTransport=[scriptblock]::Create('param([uri]$parsed,[int]$MaxBytes,[Threading.CancellationToken]$token); $script:CafeStartupReadCancel=$token;'+$body)
+    $actualTransport=[scriptblock]::Create('param([uri]$parsed,[int]$MaxBytes,[Threading.CancellationToken]$token); $script:CafeStartupReadCancel=$token;$parsedUris=@($parsed);'+$body)
     # Set only this disposable test process to no proxy so the ephemeral
     # loopback test cannot accidentally send a request outside the PC.
     [Net.WebRequest]::DefaultWebProxy=[Net.WebProxy]::new()

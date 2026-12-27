@@ -244,6 +244,94 @@ $module=Import-Module (Join-Path $PSScriptRoot 'CafeManagedHomeSignInTaskRoute.p
     Assert-True ((Request-CafeExactManagedSignInStart $policy $before $observe $run {$true}) -ceq 'ManagedStartRouteConflict') 'Legacy task refused.'
     Assert-True ($calls.Count -eq 1) 'No request on rejected state.'
 
+    Assert-True ('Request-CafeExactHomeFirstSignInReceipt' -cnotin @(Get-Module CafeManagedHomeSignInTaskRoute).ExportedFunctions.Keys -and
+                 'Invoke-CafeNativeSignInRoute' -cnotin @(Get-Module CafeManagedHomeSignInTaskRoute).ExportedFunctions.Keys) 'First-use receipt modes must not be exported.'
+    # Private first-enrollment receipt mode: disposable exact scheduler
+    # registration and actual native UTC timestamps, no real Windows task.
+    $testBase=[IO.Path]::GetFullPath([IO.Path]::GetTempPath()).TrimEnd('\')
+    $testRoot=Join-Path $testBase ('CafeHomeFirstSchedulerReceipt-'+[Guid]::NewGuid().ToString('N'))
+    $null=[IO.Directory]::CreateDirectory($testRoot)
+    $managedRoot=Join-Path $testRoot 'Managed';$null=[IO.Directory]::CreateDirectory($managedRoot)
+    $fencePath=Join-Path $managedRoot 'activity.lock'
+    $fence=[IO.FileStream]::new($fencePath,'CreateNew','ReadWrite','None')
+    $wrongFencePath=Join-Path $managedRoot 'other.lock'
+    $wrongFence=[IO.FileStream]::new($wrongFencePath,'CreateNew','ReadWrite','None')
+    try{
+        $receiptPolicy=$policy.Clone();$receiptPolicy.ControllerPath=Join-Path $managedRoot 'entry\CafeManagedUpdateHost.exe'
+        $managedSnapshot=Get-CafePlannedSignInRoute $receiptPolicy $before
+        $managedRecord=Read-CafeRouteSnapshot $managedSnapshot $receiptPolicy
+        $receiptEntry=[pscustomobject]@{Xml=$managedRecord.Document.OuterXml;Security=$sddl;State=3;Requests=0;LastRunUtc=[long]0;Accepted=$true;BadGuid=$false}
+        $receiptEntry | Add-Member ScriptMethod GetSecurityDescriptor {param($parts) if($parts -ne 7){throw 'wrong SD flags'};return $this.Security}
+        $receiptEntry | Add-Member ScriptMethod Run {
+            param($empty)
+            if($null -ne $empty){throw 'Scheduler request must retain the exact existing action.'}
+            $this.Requests++;$this.LastRunUtc=[DateTime]::UtcNow.Ticks
+            if($this.Accepted){return [pscustomobject]@{InstanceGuid=$(if($this.BadGuid){'invalid'}else{'{f8371e35-ec30-4e85-bec4-95990e115ee0}'})}}
+            return
+        }
+        $observedState=@{Snapshot=$managedSnapshot;RunLevel=0;State=3;GateCalls=0;RejectAt=0;Idle=$true}
+        $receiptObserve={
+            return [pscustomobject]@{Snapshot=$observedState.Snapshot;RunLevel=$observedState.RunLevel;State=$observedState.State}
+        }.GetNewClosure()
+        $receiptEntryRead={$receiptEntry}.GetNewClosure()
+        $receiptIdle={$observedState.Idle}.GetNewClosure()
+        $receiptGuard={
+            param($held,$expectedOwner,$legacyDigest,$controllerDigest,$exact,$mode)
+            if($held.Name -ine $fencePath -or $expectedOwner -cne $sid -or $legacyDigest -cne $receiptPolicy.LegacyArgumentsSha256 -or $controllerDigest -cne $receiptPolicy.ControllerSha256 -or $exact -cne $observedState.Snapshot -or $mode -cnotin @('Managed','Legacy')){
+                throw 'Receipt guard received a different owner/route/fence.'
+            }
+            $observedState.GateCalls++
+            return ($observedState.RejectAt -eq 0 -or $observedState.GateCalls -lt $observedState.RejectAt)
+        }.GetNewClosure()
+        $floor=[DateTime]::UtcNow.Ticks
+        $receipt=Request-CafeExactHomeFirstSignInReceipt $receiptPolicy Managed $managedSnapshot $fence $receiptGuard $floor $receiptObserve $receiptEntryRead $receiptIdle
+        Assert-True ($receipt.Status -ceq 'ManagedStartRequested' -and $receipt.RequestedUtcTicks -is [long] -and
+           $receipt.RequestedUtcTicks -ge $floor -and $receipt.RequestedUtcTicks -le $receiptEntry.LastRunUtc -and $receiptEntry.Requests -eq 1) 'Actual managed request tick must be sampled at exact Run boundary, not a readiness claim.'
+        $observedState.GateCalls=0;$observedState.RejectAt=3
+        Assert-True ((Request-CafeExactHomeFirstSignInReceipt $receiptPolicy Managed $managedSnapshot $fence $receiptGuard ([DateTime]::UtcNow.Ticks) $receiptObserve $receiptEntryRead $receiptIdle) -ceq 'ManagedStartNotAuthorized' -and
+           $receiptEntry.Requests -eq 1) 'Final changed committed gate must refuse before scheduler.'
+        $observedState.RejectAt=0;$observedState.Idle=$false
+        Assert-True ((Request-CafeExactHomeFirstSignInReceipt $receiptPolicy Managed $managedSnapshot $fence $receiptGuard ([DateTime]::UtcNow.Ticks) $receiptObserve $receiptEntryRead $receiptIdle) -ceq 'ManagedStartNotAuthorized' -and
+           $receiptEntry.Requests -eq 1) 'Busy desktop cannot request managed task.'
+        $observedState.Idle=$true
+        Assert-True ((Request-CafeExactHomeFirstSignInReceipt $receiptPolicy Managed $managedSnapshot $wrongFence $receiptGuard ([DateTime]::UtcNow.Ticks) $receiptObserve $receiptEntryRead $receiptIdle) -ceq 'ManagedStartNotAuthorized' -and
+           $receiptEntry.Requests -eq 1) 'Wrong shared activity fence refused.'
+        $observedState.State=4
+        Assert-True ((Request-CafeExactHomeFirstSignInReceipt $receiptPolicy Managed $managedSnapshot $fence $receiptGuard ([DateTime]::UtcNow.Ticks) $receiptObserve $receiptEntryRead $receiptIdle) -ceq 'ManagedStartRouteConflict' -and
+           $receiptEntry.Requests -eq 1) 'Non-ready native task cannot receive first-use request.'
+        $observedState.State=3;$receiptEntry.State=4
+        Assert-True ((Request-CafeExactHomeFirstSignInReceipt $receiptPolicy Managed $managedSnapshot $fence $receiptGuard ([DateTime]::UtcNow.Ticks) $receiptObserve $receiptEntryRead $receiptIdle) -ceq 'ManagedStartUnconfirmed' -and
+           $receiptEntry.Requests -eq 1) 'Final registration must be Ready at Run boundary.'
+        $receiptEntry.State=3
+        $receiptEntry.Xml=$xml
+        Assert-True ((Request-CafeExactHomeFirstSignInReceipt $receiptPolicy Managed $managedSnapshot $fence $receiptGuard ([DateTime]::UtcNow.Ticks) $receiptObserve $receiptEntryRead $receiptIdle) -ceq 'ManagedStartUnconfirmed' -and
+           $receiptEntry.Requests -eq 1) 'Final changed exact registration refused.'
+        $receiptEntry.Xml=$managedRecord.Document.OuterXml
+        Assert-True ((Request-CafeExactHomeFirstSignInReceipt $receiptPolicy Managed $managedSnapshot $fence $receiptGuard ([DateTime]::UtcNow.Ticks+[TimeSpan]::FromSeconds(30).Ticks) $receiptObserve $receiptEntryRead $receiptIdle) -ceq 'ManagedStartNotAuthorized' -and
+           $receiptEntry.Requests -eq 1) 'Future scheduler floor cannot submit.'
+        Assert-True ((Request-CafeExactHomeFirstSignInReceipt $receiptPolicy Managed $managedSnapshot $fence $receiptGuard ([DateTime]::UtcNow.Ticks-[TimeSpan]::FromSeconds(30).Ticks) $receiptObserve $receiptEntryRead $receiptIdle) -ceq 'ManagedStartUnconfirmed' -and
+           $receiptEntry.Requests -eq 1) 'Expired scheduler window cannot submit.'
+        $observedState.Snapshot=$before;$receiptEntry.Xml=$xml
+        $floor=[DateTime]::UtcNow.Ticks
+        $receipt=Request-CafeExactHomeFirstSignInReceipt $receiptPolicy Legacy $before $fence $receiptGuard $floor $receiptObserve $receiptEntryRead $receiptIdle
+        Assert-True ($receipt.Status -ceq 'LegacyRestartRequested' -and $receipt.RequestedUtcTicks -is [long] -and
+           $receipt.RequestedUtcTicks -ge $floor -and $receipt.RequestedUtcTicks -le $receiptEntry.LastRunUtc -and $receiptEntry.Requests -eq 2) 'Legacy route submission returns actual request tick only.'
+        $receiptEntry.BadGuid=$true
+        Assert-True ((Request-CafeExactHomeFirstSignInReceipt $receiptPolicy Legacy $before $fence $receiptGuard ([DateTime]::UtcNow.Ticks) $receiptObserve $receiptEntryRead $receiptIdle) -ceq 'LegacyRestartUnconfirmed' -and
+           $receiptEntry.Requests -eq 3) 'Malformed non-null native instance does not mint a request receipt or retry.'
+        $receiptEntry.BadGuid=$false
+        $receiptEntry.Accepted=$false
+        Assert-True ((Request-CafeExactHomeFirstSignInReceipt $receiptPolicy Legacy $before $fence $receiptGuard ([DateTime]::UtcNow.Ticks) $receiptObserve $receiptEntryRead $receiptIdle) -ceq 'LegacyRestartUnconfirmed' -and
+           $receiptEntry.Requests -eq 4) 'Lost scheduler acknowledgement does not mint receipt or retry.'
+    }finally{
+        $fence.Dispose();$wrongFence.Dispose()
+        if([IO.Path]::GetDirectoryName($testRoot) -ieq $testBase -and [IO.Path]::GetFileName($testRoot) -cmatch '\ACafeHomeFirstSchedulerReceipt-[a-f0-9]{32}\z' -and
+           ([IO.File]::GetAttributes($testRoot)-band [IO.FileAttributes]::ReparsePoint) -eq 0 -and ([IO.File]::GetAttributes($managedRoot)-band [IO.FileAttributes]::ReparsePoint) -eq 0){
+            [IO.File]::Delete($fencePath);[IO.File]::Delete($wrongFencePath);[IO.Directory]::Delete($managedRoot,$false);[IO.Directory]::Delete($testRoot,$false)
+        }
+    }
+
+
     $now=[DateTime]::UtcNow.Ticks
     $quit=[pscustomobject]@{version=1;packageBuild='abcdef123456';ready=$true;paused=$false;advancedBusy=$false;pid=42;started=($now-10000000);updated=$now}
     Assert-True (Test-CafeExactLocalQuitObservation $quit 'abcdef123456' $now $false) 'Fresh exact idle quit observation.'
@@ -256,11 +344,104 @@ $module=Import-Module (Join-Path $PSScriptRoot 'CafeManagedHomeSignInTaskRoute.p
     $quit.ready=$true;$quit.updated=$now-[TimeSpan]::FromSeconds(11).Ticks
     Assert-True (-not(Test-CafeExactLocalQuitObservation $quit 'abcdef123456' $now $false)) 'Stale status refused.'
 
+    # Native identity/route verification may outlive the first observation.
+    # The second snapshot must stay recent and belong to that exact worker.
+    $first=[pscustomobject]@{version=1;packageBuild='abcdef123456';ready=$true;paused=$false;advancedBusy=$false;pid=42;started=($now-[TimeSpan]::FromSeconds(30).Ticks);updated=($now-[TimeSpan]::FromSeconds(11).Ticks)}
+    $fresh=[pscustomobject]@{version=1;packageBuild='abcdef123456';ready=$true;paused=$false;advancedBusy=$false;pid=42;started=$first.started;updated=$now}
+    Assert-True ((Get-CafeExactLocalControlObservationReason $first 'abcdef123456' ($now-[TimeSpan]::FromSeconds(11).Ticks) $false) -ceq 'Ready') 'The initial observation was fresh before identity checks.'
+    Assert-True ((Get-CafeExactLocalControlObservationReason $first 'abcdef123456' $now $false) -ceq 'StatusStale') 'An aged original observation is still stale.'
+    Assert-True ((Get-CafeExactLocalControlRefreshReason $first $fresh 'abcdef123456' $now $false) -ceq 'Ready') 'A fresh same-worker status after native checks resolves a transient stale snapshot.'
+    Assert-True ((Get-CafeExactLocalControlRefreshReason $first $fresh 'abcdef123456' $now $true) -ceq 'CS2Running') 'The final observation must still be game-idle.'
+    $fresh.pid=43
+    Assert-True ((Get-CafeExactLocalControlRefreshReason $first $fresh 'abcdef123456' $now $false) -ceq 'WorkerIdentityChanged') 'A new worker PID cannot replace the verified worker.'
+    $fresh.pid=42;$fresh.started=$first.started+1
+    Assert-True ((Get-CafeExactLocalControlRefreshReason $first $fresh 'abcdef123456' $now $false) -ceq 'WorkerIdentityChanged') 'A recycled worker PID cannot replace the verified process.'
+    $fresh.started=$first.started;$fresh.packageBuild='000000000000'
+    Assert-True ((Get-CafeExactLocalControlRefreshReason $first $fresh 'abcdef123456' $now $false) -ceq 'AgentBuildMismatch') 'Foreign runtime rejected even after successful earlier identity checks.'
+    $fresh.packageBuild='abcdef123456';$fresh.updated=$now-[TimeSpan]::FromSeconds(12).Ticks
+    Assert-True ((Get-CafeExactLocalControlRefreshReason $first $fresh 'abcdef123456' $now $false) -ceq 'StatusStale') 'Final stale status must never authorize a signal.'
+    $first.updated=$now;$fresh.updated=$now-1
+    Assert-True ((Get-CafeExactLocalControlRefreshReason $first $fresh 'abcdef123456' $now $false) -ceq 'StatusRewound') 'A still-fresh but backwards status cannot authorize a signal.'
+    $fresh.updated=$now+1
+    Assert-True ((Get-CafeExactLocalControlRefreshReason $first $fresh 'abcdef123456' $now $false) -ceq 'StatusFromFuture') 'Future heartbeat rejected.'
+    $fresh.updated=$now;$fresh.advancedBusy=$true
+    Assert-True ((Get-CafeExactLocalControlRefreshReason $first $fresh 'abcdef123456' $now $false) -ceq 'AgentBusy') 'Active work beginning before signal remains blocked.'
+    $fresh.advancedBusy=$false;$fresh.paused=$true
+    Assert-True ((Get-CafeExactLocalControlRefreshReason $first $fresh 'abcdef123456' $now $false) -ceq 'AgentPaused') 'Paused agent cannot be quit by maintenance.'
+    $fresh.paused=$false;$fresh.ready=$false
+    Assert-True ((Get-CafeExactLocalControlRefreshReason $first $fresh 'abcdef123456' $now $false) -ceq 'AgentNotReady') 'Unready agent cannot be quit by maintenance.'
+    $fresh.ready='true'
+    Assert-True ((Get-CafeExactLocalControlRefreshReason $first $fresh 'abcdef123456' $now $false) -ceq 'StatusBooleanInvalid') 'Malformed typed status rejected with stable diagnostic.'
+    $fresh.ready=$true;$fresh.updated=[string]$now
+    Assert-True ((Get-CafeExactLocalControlRefreshReason $first $fresh 'abcdef123456' $now $false) -ceq 'StatusTimeInvalid') 'Malformed timestamp cannot pass final validation.'
+
     $quit.updated=$now;$quit.ready=$false;$quit.paused=$true
     Assert-True (Test-CafeExactLocalQuitObservation $quit 'abcdef123456' $now $false Resume) 'Paused agent may request local resume without claiming readiness.'
     Assert-True (-not(Test-CafeExactLocalQuitObservation $quit 'abcdef123456' $now $false Quit)) 'Paused state still refuses maintenance Quit.'
     $quit.paused=$false
     Assert-True (Test-CafeExactLocalQuitObservation $quit 'abcdef123456' $now $false Pause) 'Offline idle agent may request pause.'
+
+    # Native disposable event and pre-signal observations: waiting is not
+    # dispatch. No worker, task, real named event or real profile is touched.
+    $now=[DateTime]::UtcNow.Ticks;$released=$now-[TimeSpan]::FromSeconds(1).Ticks
+    $old=[pscustomobject]@{version=1;packageBuild='abcdef123456';ready=$false;paused=$false;advancedBusy=$false;connection='online';pid=42;started=($now-[TimeSpan]::FromSeconds(30).Ticks);updated=$now;lastPoll=($released-10)}
+    $ready=[pscustomobject]@{version=1;packageBuild='abcdef123456';ready=$true;paused=$false;advancedBusy=$false;connection='online';pid=42;started=$old.started;updated=$now;lastPoll=($released+10)}
+    Assert-True ((Get-CafeQuitPostReleaseObservationReason $old $old 'abcdef123456' $now $released $false) -ceq 'WaitingForFreshReadyPoll') 'Unready pre-release status may wait, not signal.'
+    Assert-True ((Get-CafeQuitPostReleaseObservationReason $old $ready 'abcdef123456' $now $released $false) -ceq 'Ready') 'Fresh same-worker post-release ready poll required.'
+    $newest=$ready.PSObject.Copy();$newest.lastPoll=$released
+    Assert-True ((Get-CafeQuitPostReleaseObservationReason $old $newest 'abcdef123456' $now $released $false) -ceq 'WaitingForFreshReadyPoll') 'Same timestamp as release is not new proof.'
+    foreach($case in @(@{Field='pid';Value=43;Reason='WorkerIdentityChanged'},@{Field='started';Value=($old.started+1);Reason='WorkerIdentityChanged'},@{Field='paused';Value=$true;Reason='AgentPaused'},@{Field='advancedBusy';Value=$true;Reason='AgentBusy'},@{Field='packageBuild';Value=('0'*12);Reason='AgentBuildMismatch'},@{Field='connection';Value='unreachable';Reason='AgentNotOnline'},@{Field='lastPoll';Value=($now+1);Reason='PollTimeInvalid'},@{Field='lastPoll';Value=($old.lastPoll-1);Reason='PollRewound'},@{Field='updated';Value=($now+1);Reason='StatusFromFuture'})){
+        $bad=$ready.PSObject.Copy();$bad.($case.Field)=$case.Value
+        Assert-True ((Get-CafeQuitPostReleaseObservationReason $old $bad 'abcdef123456' $now $released $false) -ceq $case.Reason) ('Pre-signal observation accepted '+$case.Field)
+    }
+    Assert-True ((Get-CafeQuitPostReleaseObservationReason $old $ready 'abcdef123456' $now $released $true) -ceq 'CS2Running') 'CS2 remains terminal.'
+    $event=[Threading.EventWaitHandle]::new($false,[Threading.EventResetMode]::AutoReset)
+    try{
+        $q=[Collections.Generic.Queue[object]]::new();$q.Enqueue($old);$q.Enqueue($ready);$q.Enqueue($ready)
+        $result=Wait-CafeQuitPostReleaseReady $old 'abcdef123456' $released ({$q.Dequeue()}.GetNewClosure()) {$true} {}
+        Assert-True ($result.Reason -ceq 'Ready' -and $result.WaitClock -is [Diagnostics.Stopwatch] -and $q.Count -eq 0 -and -not $event.WaitOne(0)) 'Bounded observation itself must not send.'
+        $deadlineClock=$result.WaitClock
+        Assert-True ((Send-CafeExactLocalControlSignalOnce $event $deadlineClock) -ceq 'Sent') 'Single disposable native signal.'
+        Assert-True ($event.WaitOne(0) -and -not $event.WaitOne(0)) 'One signal; no replay on absent acknowledgement.'
+        $reads=@{Count=0}
+        $result=Wait-CafeQuitPostReleaseReady $old 'abcdef123456' $released ({$reads.Count++;$old}.GetNewClosure()) {$true} {}
+        Assert-True ($result.Reason -ceq 'FreshReadyPollTimeout' -and $reads.Count -eq 33 -and -not $event.WaitOne(0)) 'No fresh poll is bounded and zero signals.'
+        $q=[Collections.Generic.Queue[object]]::new();$q.Enqueue($ready);$bad=$ready.PSObject.Copy();$bad.ready=$false;$bad.advancedBusy=$true;$q.Enqueue($bad)
+        $result=Wait-CafeQuitPostReleaseReady $old 'abcdef123456' $released ({$q.Dequeue()}.GetNewClosure()) {$true} {}
+        Assert-True ($result.Reason -ceq 'AgentBusy' -and -not $event.WaitOne(0)) 'Changed state after final route gate cannot signal.'
+        # A -> later unready B -> earlier Ready C (but still after A):
+        # neither a loop iteration nor the final re-read may forget B.
+        $initial=$old.PSObject.Copy();$initial.updated=$now-3000
+        $unready=$ready.PSObject.Copy();$unready.ready=$false;$unready.updated=$now-1000;$unready.lastPoll=$released+30
+        $rewind=$ready.PSObject.Copy();$rewind.updated=$now-2000;$rewind.lastPoll=$released+20
+        $q=[Collections.Generic.Queue[object]]::new();$q.Enqueue($unready);$q.Enqueue($rewind)
+        $result=Wait-CafeQuitPostReleaseReady $initial 'abcdef123456' $released ({$q.Dequeue()}.GetNewClosure()) {$true} {}
+        Assert-True ($result.Reason -ceq 'StatusRewound' -and -not $event.WaitOne(0)) 'A later unready observation may not be rewound to earlier Ready.'
+        $firstReady=$ready.PSObject.Copy();$firstReady.updated=$now-2500;$firstReady.lastPoll=$released+15
+        $q=[Collections.Generic.Queue[object]]::new();$q.Enqueue($firstReady);$q.Enqueue($unready);$q.Enqueue($rewind)
+        $result=Wait-CafeQuitPostReleaseReady $initial 'abcdef123456' $released ({$q.Dequeue()}.GetNewClosure()) {$true} {}
+        Assert-True ($result.Reason -ceq 'StatusRewound' -and -not $event.WaitOne(0)) 'Final unready re-read must advance the next loop witness.'
+        $rewind.updated=$now;$q=[Collections.Generic.Queue[object]]::new();$q.Enqueue($unready);$q.Enqueue($rewind)
+        $result=Wait-CafeQuitPostReleaseReady $initial 'abcdef123456' $released ({$q.Dequeue()}.GetNewClosure()) {$true} {}
+        Assert-True ($result.Reason -ceq 'PollRewound' -and -not $event.WaitOne(0)) 'Later timestamp may not rewind the latest observed poll.'
+        $calls=@{Count=0};$result=Wait-CafeQuitPostReleaseReady $old 'abcdef123456' $released ({$ready}.GetNewClosure()) ({$calls.Count++;$calls.Count -eq 1}.GetNewClosure()) {}
+        Assert-True ($result.Reason -ceq 'PreSignalGuardChanged' -and -not $event.WaitOne(0)) 'Route/desktop/owner guard change cannot signal.'
+        # Native callbacks are not forcibly interrupted. If a gate blocks
+        # beyond the budget, no further read or event send may be admitted.
+        $reads=@{Count=0}
+        $result=Wait-CafeQuitPostReleaseReady $old 'abcdef123456' $released ({$reads.Count++;$ready}.GetNewClosure()) {Start-Sleep -Milliseconds 8100;$true} {}
+        Assert-True ($result.Reason -ceq 'FreshReadyPollTimeout' -and $reads.Count -eq 0 -and -not $event.WaitOne(0)) 'Overrunning gate cannot read or signal after deadline.'
+        Assert-True ((Send-CafeExactLocalControlSignalOnce $event $deadlineClock) -ceq 'DeadlineExpired' -and -not $event.WaitOne(0)) 'Expired readiness clock cannot send at native call site.'
+    }finally{$event.Dispose()}
+    # Source contract: one send site in native action, outside any loop; no
+    # event acquisition or send inside pre-signal wait. Actual production
+    # native identity and route checks remain separately exercised above.
+    $native=(Get-Command Request-CafeExactLocalHomeAgentQuit -CommandType Function).ScriptBlock.Ast
+    $sites=@($native.FindAll({param($a) $a -is [Management.Automation.Language.CommandAst] -and $a.GetCommandName() -ceq 'Send-CafeExactLocalControlSignalOnce'},$true))
+    Assert-True ($sites.Count -eq 1) 'Native action must have exactly one signal call.'
+    for($node=$sites[0].Parent;$node;$node=$node.Parent){Assert-True ($node -isnot [Management.Automation.Language.LoopStatementAst]) 'Native signal cannot be in a retry loop.'}
+    $waiting=(Get-Command Wait-CafeQuitPostReleaseReady -CommandType Function).ScriptBlock.ToString()
+    Assert-True ($waiting -notmatch 'EventWaitHandle|Send-CafeExactLocalControlSignalOnce|\.Set\(') 'Wait helper cannot access a signal.'
 
     $beforeState=[pscustomobject]@{pid=42;started=$quit.started}
     $quit.paused=$true;$quit.updated=$now
@@ -276,6 +457,8 @@ $module=Import-Module (Join-Path $PSScriptRoot 'CafeManagedHomeSignInTaskRoute.p
 $prior=$env:CAFE_LAUNCHER_TEST_MODE
 try{
     $env:CAFE_LAUNCHER_TEST_MODE='1'
+    $observationRefusal='PriorDiagnostic'
+    if((Request-CafeExactLocalHomeAgentQuit -ExpectedControllerSha256 ('0'*64) -ExpectedAgentBuild ('0'*12) -ObservationRefusal ([ref]$observationRefusal)) -cne 'NotInteractive' -or $null -ne $observationRefusal){throw 'Test launch must not deliver a local signal or preserve an old refusal.'}
     $adapter=New-CafeManagedHomeSignInTaskRoute -PairedUserSid 'S-1-5-21-1-2-3-1001' -ApprovedLegacyArgumentsSha256 ('1'*64) -AuthenticatedControllerSha256 ('2'*64) -ExplicitConsent
     $blocked=$false
     try{$null=& $adapter.ReadRoute SignIn}catch{$blocked=$_.Exception.Message -like '*Test launch cannot access*'}

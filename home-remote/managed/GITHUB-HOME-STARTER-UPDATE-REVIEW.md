@@ -170,3 +170,37 @@ Use the separate [protected main exact Starter promotion](../../launcher/managed
 - **Two-version Windows pilot:** First pass disposable native removal (interrupted/repeated cases), controller trials, protected selection, optional task, package/retained-proof and release locator fixtures. Use the approved current controller and paired private Serve proof route. Use the separately approved advanced review harness for an exact build-only candidate; ordinary **Enable Home Starter** is exclusively for independently verified immutable public releases. A build-only trial must not be silently activated from that normal UI. Confirm idle and signed-in conditions, exact native receiver health, single explicit Quit/start attempt, unchanged ordinary task and pairing, and normal sign-in. Existing merely Off or historical receivers must not become the seed.
 - **Immutable publication only after acceptance:** Use a fresh `cafe-github-starter-vYYYY.MM.DD.N` tag on reviewed main and dispatch the tag workflow with `publish_starter=false` to build only. Verify the exact Actions run and retained artifact, not just tag existence. Follow the separate [protected main exact promotion](../../launcher/managed/STARTER-EXACT-PROMOTION.md): retain an owner-reviewed PairedBaseline receipt with the actual paired first-use trial evidence; only a successful exact build-only artifact may be promoted from the protected main-only environment. The original read-only immutability credential stays in its existing environment. Never dispatch the historical tag publish option, rebuild, or replace unknown bytes under an existing tag.
 - **Update acceptance:** Review the next exact independently verified artifact in an isolated/disposable candidate trial. A higher DisposableUpdate approval requires the retained paired-baseline approval and its genuine immutable public release; publish that higher exact candidate only after the separate owner review. Then test real paired idle-only automatic update, fresh protected heartbeat, candidate crash, Off/unpair racing the last idle check, and offline retained startup. A definite known-exit failure may restore the earlier verified receiver without lowering the version floor. Unknown occupancy, Off, missing enrollment, or mismatched pairing must not start or restore any receiver. Verify separate normal Home Agent and Web Runner behavior throughout.
+
+
+### Interrupted first enrollment with a scoped receipt only
+
+A native false-ready trial can fail after the server issued the scoped
+credential and Windows wrote its owner/controller/pair-bound DPAPI
+`starter-scoped.v1`, but before `starter-enrollment.v1` exists. This is
+**not an active enrollment** and has no ordinary update or Remove authority.
+The early fixed-path classifier reports PartialStarterRecoveryRequired
+without reading or decrypting that receipt; an unsafe path reports
+PartialStarterStateUnverified. Enable/Prepare/Trial and normal Off/Remove
+still stop. Settings distinguishes this interrupted case, advises keeping
+the files and current pairing, and does not offer another setup attempt as
+a recovery method.
+
+The existing scoped server retirement route can authenticate the current
+paired credential and exact scoped token and acknowledge exact evidence.
+However the native active retirement scope/acknowledgement and completed
+archive require the real active enrollment receipt/hash and closed active
+inventory; the absent receipt cannot be replaced with dormant metadata.
+Unused-registration recovery also refuses a receiver that has already
+polled. Therefore no supported partial-specific local recovery/retirement
+or archival authority exists yet. Do not delete or rename the inert root,
+replace the credential, unpair, fabricate an active receipt, or attempt
+remote retirement alone to force re-enrollment. A future reviewed recovery
+requires genuine default-No owner consent, held verified dormant proof and
+exact DPAPI scoped envelope, same current pair/controller, exact receiver
+and optional-task absence under activity/dispatch/loop fences, a separate
+durable partial-retirement acknowledgement bound to the existing server
+scope, and a closed partial archive preserving all evidence. Until then
+stop and report the block. Disposable fixtures verify that scoped-only
+metadata cannot enter update, normal retirement or active archive and that
+all protected evidence is preserved. This source change grants no new
+recovery action, backend approval or deployment.

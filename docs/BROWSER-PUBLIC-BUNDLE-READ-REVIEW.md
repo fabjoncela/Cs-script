@@ -1,0 +1,24 @@
+# Public profile bundle read projection (review only)
+
+This separate inert helper is the proposed read boundary for a future browser Edit Profile. No production app import, new endpoint, user permission, browser transport, Save, profile/CFG mutation or Windows action is added. Keep it separate from [strict shared browser draft](BROWSER-STRICT-SHARED-DRAFT-REVIEW.md) and the proposed editor draft lifecycle. The UI may show only its own bounded field projection, not the raw internal snapshot.
+
+## Actual backend contract observed
+
+The exact backend `444b087fff698a17124ffcbd60d43efef8a08e9b` [`server.py`](https://github.com/fabjoncela/cafelauncher-backend/blob/444b087fff698a17124ffcbd60d43efef8a08e9b/server.py) route `GET /v1/profiles/{name}/bundle` selects the greatest stored profile revision from SQLite and returns one coherent `profile`, `graphics`, `cfg`, positive integer `revision` and `createdUtc`. It sends `X-Profile-Revision`, an exact strong `ETag: "{name}-{revision}"`, `Content-Type: application/json; charset=utf-8`, and `Cache-Control: no-cache`. A matching conditional request produces 304 with no new bundle; an unpublished valid name produces 404. `createdUtc` is creation metadata, not freshness, not an identity or Save grant.
+
+The current browser `refreshSelectedProfileSummary()` in [`web/app.js`](https://github.com/fabjoncela/cafelauncher-backend/blob/444b087fff698a17124ffcbd60d43efef8a08e9b/web/app.js) already uses a fixed same-origin profile path, `cache: "no-store"` and selection/request-counter protection, but general JSON parsing is suitable only for summary display. Do not reuse a cached summary or a lossy parsed object as a strict editor base.
+
+## Proposed read projection
+
+- A future actual read adapter must enforce same-origin fixed canonical profile GET, `cache: "no-store"`, `credentials: "omit"` for the existing public read, `redirect: "error"`, no conditional cache fallback, body-size limits, final same-origin path and current selection ticket. The review adapter consumes **caller-observed** envelope values only; they are not independently authenticated HTTP evidence or proof of freshness. No actual fetch is implemented here.
+- Require HTTP 200, exact known route, nonredirected response, canonical JSON media type and no-cache/no-store response metadata, exact five response fields, positive safe-integer revision, valid UTC creation metadata, and matching revision header/ETag. Reject non-200 (including 304/404), missing or contradictory evidence, duplicate/unknown raw JSON fields, invalid type and profile/graphics identity. Check through the existing strict raw parser and its canonical hash rules before serialization; a lexical float such as `800.0` cannot become accepted integer `800`. The existing strict no-op draft validator proves that the selected complete snapshot is already canonical. No lenient normalizing import or duplicate validation implementation.
+- Project the exact four-field internal snapshot (`revision`, `profile`, `graphics`, `cfg`) for the future in-memory draft lifecycle; keep creation metadata separate. This is not a Safe/Ready/Saved/Applied status. Do not log or persist the raw CFG/snapshot, expose opaque fields in preview, silently accept a lower or conflicting observed revision, or treat computed hashes/headers as authentication. The new read-only UI must discard stale selection/load work and retain no actionable preview after a refusal; a same-profile lower/contradictory follow-up base remains a separate lifecycle check.
+- A future real Save requires independent authenticated, narrow per-profile authority (not the public read route, anonymous action-session cookie/CSRF or local hashes), explicit expected revision, full server revalidation, atomic transaction, bounded receipt, opaque CFG preservation and conflict reload. No ordinary runner or Home-only permissions are involved.
+
+## Fixtures
+
+```
+python -B tools/observe_public_bundle_read_fixture.py --backend-checkout <exact-444b087-backend> | node tools/test_browser_public_bundle_read_review.mjs
+```
+
+The fixture verifies the exact clean tracked backend source before import, clears inherited service credentials/proxy variables, seeds only its own temporary SQLite with six synthetic canonical profiles and two stored revisions each, runs the actual backend HTTP server on temporary loopback, and obtains real GET responses without any API write or external network. It verifies all six latest revision responses and actual conditional 304 / valid-name 404. The Node test checks exact projected values/sensitivity-only preview and 28 refusal cases including changed route/method, status, headers, duplicates, float lexemes, metadata, identity and CFG. All passed locally. The fixture is not a browser network-origin/authentication test or evidence that any live profile changed.

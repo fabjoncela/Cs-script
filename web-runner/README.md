@@ -37,3 +37,48 @@ The app cannot be installed silently by a browser. After setup, the page attempt
 - Play + Exec requires an active Steam session, a uniquely detected CS2 CFG path, no unresolved local profile edits, and a current primary-backend profile/graphics/CFG history bundle. It fails closed on a backend rollback or unavailable snapshot and does not silently use mirror or local fallback data.
 - CFG writes use the detected path pinned at the start of the action, revalidated immediately before each install. If a write or Steam launch may have happened but no complete result is available, the runner reports `INTERRUPTED`; the web page stays locked until the player confirms they checked the PC.
 - Deep Freeze persistence, protocol activation, real Steam/CS2 discovery, Logitech device behavior, and the web result round trip remain unverified on a cafe PC. Automated checks use mocks and synthetic release metadata; they do not claim physical device verification.
+
+### Check-only connection protocol (review only)
+
+Future owned-registration reconciliation is source review only. An original
+Runner updater may install a compatible binary but create only the original
+`cafelauncher` action registration. A valid normal entry can independently
+repair a missing check-only handler without a new setup prompt: both registry
+views must show the exact complete legacy current-user action registration,
+there must be no machine or foreign effective registration, and the current
+canonical managed image must be held and matched to the fixed version's
+immutable GitHub release asset size and SHA-256. An existing previous owned
+check-only route is changed only after the previous canonical image also
+passes the same independent proof. The caller's `--after-update` flag is not
+evidence. The updater parent does not register the check-only route from its
+latest manifest alone: the new child independently verifies its exact immutable
+release after warmup or after the claimed action completes. Thus optional proof
+lookups cannot delay ticket claims or execution, and cannot change the action
+result. An unavailable API, missing proof, or
+partial/foreign registration, or a previous image that is no longer available
+for verification, leaves connection checking unconfirmed, without
+blocking ordinary Runner actions. No browser or operating-system permission
+prompt is bypassed, and this review does not publish a new Runner version.
+
+The proposed `cafelauncher-check://v1/check/<43-character-capability>` handler is
+separate from the existing action and warmup scheme. Its only operation is a
+one-use acknowledgement to the fixed HTTPS backend, with protocol and Runner
+version. It does not claim or execute actions, prepare downloads, update the
+Runner, inspect the PC, launch applications, log the nonce, or request admin
+rights. The optional current-user handler is registered only by the established
+managed installer/update route and must not overwrite foreign/partial
+registrations or shadow machine-wide registrations. Both registry views and
+the merged view must agree with exact owned metadata and the current or
+previous managed action command. A caller-controlled post-update flag is not
+registration authority. An older runner that updates before this new code is
+active cannot register the new scheme itself; a future compatible Runner may
+reconcile its strictly owned route after completing normal work, or deliberate
+compatible installer setup can do so. No registry change occurs without the
+independent exact immutable release proof.
+The browser must use explicit initial connection setup (or confirmed prior
+support); unknown/legacy Runner never receives a new URI through its action
+handler. Browsers may still ask permission to open a separate external app.
+
+This source is not a released capability. Before merging/publishing, coordinate
+the backend opt-in protocol, independent hosted acceptance and new version/manifest
+under the existing release workflow. Keep old warmup behavior unchanged.

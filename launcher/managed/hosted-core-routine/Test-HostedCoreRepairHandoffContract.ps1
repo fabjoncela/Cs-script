@@ -38,3 +38,14 @@ Add-Type -TypeDefinition $native[0].Value
 if([CafeRepairSmokeNative]::AcknowledgeExactResult(0,'not an owner') -cne 'InvalidResultIdentity'){throw 'Invalid native result identity accepted.'}
 $trialText=[IO.File]::ReadAllText($trial)
 foreach($required in @('resultOwner=[uint32]$pidWitness','terminal.Count -eq 1 -and $terminal[0] -ceq $expected','ReadText(child) == expected','GetDlgItem(hwnd,6)','GetDlgItem(hwnd,7)','IsWindowVisible(yes)','IsWindowVisible(no)','PostMessage(hwnd,0x0010')){if(-not $trialText.Contains($required)){throw 'Exact result identity or consent boundary missing.'}}
+# The .5 predecessor uses a blocking verified update dialog before opening.
+# Preserve that real consent: narrowly decline only exact known current
+# release offers in the disposable verified old owner startup process.
+$oldOfferNative=@($asts[1].FindAll({param($n)($n -is [Management.Automation.Language.ExpandableStringExpressionAst] -or $n -is [Management.Automation.Language.StringConstantExpressionAst]) -and $n.Value.Contains('public static class CafeRetainedFiveConsent')},$true))
+if($oldOfferNative.Count -ne 1){throw 'Exact old offer native observer missing.'}
+Add-Type -TypeDefinition $oldOfferNative[0].Value
+$childText=[IO.File]::ReadAllText($child)
+foreach($required in @("cafe-core-runtime-2026\.12\.24\.5","Verified Cafe Update","Choose No to open the current copy.","0x534B0007",'$no[0].GetCurrentPattern','-and $pidWitness -eq $row.ProcessId')){
+    if(-not $childText.Contains($required)){throw 'Old retained offer consent boundary missing.'}
+}
+if($childText.Contains('$yes[0].GetCurrentPattern')){throw 'Old update Yes automation forbidden.'}

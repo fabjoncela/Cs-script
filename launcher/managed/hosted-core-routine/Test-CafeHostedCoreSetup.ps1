@@ -10,18 +10,41 @@ param([Parameter(Mandatory)][string]$ApprovedSource,[Parameter(Mandatory)][strin
       [ValidatePattern('\A[a-f0-9]{64}\z')][string]$CompanionSha256,[ValidatePattern('\A[a-f0-9]{64}\z')][string]$CompanionProofSha256,
       [string]$RepairDirectory,[string]$RestoreDirectory,[ValidatePattern('\A[a-f0-9]{40}\z')][string]$RepairSource,
       [ValidatePattern('\A[a-f0-9]{64}\z')][string]$RepairSha256,[ValidatePattern('\A[a-f0-9]{64}\z')][string]$RepairProofSha256,
-      [ValidatePattern('\A[a-f0-9]{64}\z')][string]$RestoreSha256,[ValidatePattern('\A[a-f0-9]{64}\z')][string]$RestoreProofSha256)
+      [ValidatePattern('\A[a-f0-9]{64}\z')][string]$RestoreSha256,[ValidatePattern('\A[a-f0-9]{64}\z')][string]$RestoreProofSha256,[switch]$IndependentStartupReview,[switch]$MatchedStartupReview,[switch]$DiagnosticStagesReview,[switch]$RequireFreshBackend,[switch]$CombinedFunctionalReview,[switch]$Post370ComparisonReview,[switch]$Manual2610Review)
 Set-StrictMode -Version Latest
 $ErrorActionPreference='Stop'
 $background=$Scenario -cin @('BackgroundDecline','BackgroundAccept','BackgroundRollback','BackgroundRecoveryRestore')
 $statusAcceptance=$Scenario -ceq 'StatusAcceptance'
 $repairHandoff=$Scenario -ceq 'RepairHandoff'
-$workflow=if($repairHandoff){if($FirstVersion -ceq '2026.12.24.5'){'fabjoncela/Cs-script/.github/workflows/cafe-core-repair5-handoff-smoke.yml@refs/heads/main'}else{'fabjoncela/Cs-script/.github/workflows/cafe-core-repair-handoff-smoke.yml@refs/heads/main'}}elseif($statusAcceptance){'fabjoncela/Cs-script/.github/workflows/cafe-control-center-status-acceptance.yml@refs/heads/main'}elseif($background){'fabjoncela/Cs-script/.github/workflows/cafe-core-background-offer-acceptance.yml@refs/heads/main'}elseif($Scenario -ceq 'EntryMaintenance'){'fabjoncela/Cs-script/.github/workflows/cafe-core-entry-maintenance-acceptance.yml@refs/heads/main'}else{'fabjoncela/Cs-script/.github/workflows/cafe-core-routine-pilot.yml@refs/heads/main'}
+$workflow=if($IndependentStartupReview){'fabjoncela/Cs-script/.github/workflows/cafe-core-independent-startup-review.yml@refs/heads/main'}elseif($repairHandoff){if($FirstVersion -ceq '2026.12.24.5'){'fabjoncela/Cs-script/.github/workflows/cafe-core-repair5-handoff-smoke.yml@refs/heads/main'}else{'fabjoncela/Cs-script/.github/workflows/cafe-core-repair-handoff-smoke.yml@refs/heads/main'}}elseif($statusAcceptance){'fabjoncela/Cs-script/.github/workflows/cafe-control-center-status-acceptance.yml@refs/heads/main'}elseif($background){'fabjoncela/Cs-script/.github/workflows/cafe-core-background-offer-acceptance.yml@refs/heads/main'}elseif($Scenario -ceq 'EntryMaintenance'){'fabjoncela/Cs-script/.github/workflows/cafe-core-entry-maintenance-acceptance.yml@refs/heads/main'}else{'fabjoncela/Cs-script/.github/workflows/cafe-core-routine-pilot.yml@refs/heads/main'}
 if($env:GITHUB_ACTIONS -cne 'true' -or $env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or
    $env:GITHUB_EVENT_NAME -cne 'workflow_dispatch' -or $env:GITHUB_REPOSITORY -cne 'fabjoncela/Cs-script' -or
    $env:GITHUB_REF -cne 'refs/heads/main' -or $env:GITHUB_WORKFLOW_REF -cne $workflow -or
    $env:CAFE_HOSTED_TEST_INSTALL_APPROVED -cne 'true'){
     throw 'This test is restricted to the reviewed, disposable hosted Windows job.'
+}
+if($RequireFreshBackend -and -not $DiagnosticStagesReview){throw 'Fresh Backend comparison requires exact diagnostic Setup review.'}
+if($CombinedFunctionalReview -and (-not $IndependentStartupReview -or $MatchedStartupReview -or $DiagnosticStagesReview -or $env:GITHUB_ACTOR -cne 'fabjoncela' -or $Scenario -cnotin @('Update','Rollback') -or -not $Published -or $FirstVersion -cne '2026.12.24.8' -or $FirstSource -cne '8a22583c9fc90ba2295300de1d1a23c18636175c' -or $NextVersion -cne '2026.12.25.3' -or $NextSource -cne 'e2f6603aa53de71f3bdcd5db4e2a8c3ad24ac5ea')){throw 'Wrong exact combined Core functional reviewer.'}
+if($MatchedStartupReview -and (-not $IndependentStartupReview -or $Scenario -cne 'Update')){throw 'Matched startup must use exact independent Update review.'}
+$lazyToolsReview=$FirstVersion -ceq '2026.12.26.3' -and $FirstSource -ceq '8c127422582ccfcbebfbd13122978ac5445adf22'
+$lazySettingsReview=$FirstVersion -ceq '2026.12.26.4' -and $FirstSource -ceq 'f5965f5388204b7ad6e7909cc6d5fa71f897e79b'
+if($Manual2610Review -and ($env:GITHUB_ACTOR -cne 'fabjoncela' -or $env:GITHUB_TRIGGERING_ACTOR -cne 'fabjoncela' -or $env:CORE_MANUAL_REVIEW -cne 'true' -or $RequireFreshBackend -or $IndependentStartupReview -or $MatchedStartupReview -or $DiagnosticStagesReview -or $CombinedFunctionalReview -or $Post370ComparisonReview -or
+   $Scenario -cnotin @('Setup','Update','Rollback') -or
+   ($Scenario -ceq 'Setup' -and ($Published -or $FirstVersion -cne '2026.12.26.10' -or $FirstSource -cne 'd02cce218c6dd93d3a8d885b1a891c10ec77b261')) -or
+   ($Scenario -cne 'Setup' -and (-not $Published -or $FirstVersion -cne '2026.12.26.8' -or $FirstSource -cne 'f5d23f0eeb2f4033e01aafaebd042ee256ee72ee' -or $NextVersion -cne '2026.12.26.10' -or $NextSource -cne 'd02cce218c6dd93d3a8d885b1a891c10ec77b261')))){
+    throw 'Wrong exact manual Core 26.10 review inputs.'
+}
+if(($lazyToolsReview -or ($lazySettingsReview -and -not $Manual2610Review)) -and (-not $IndependentStartupReview -or -not $DiagnosticStagesReview -or -not $Post370ComparisonReview -or $MatchedStartupReview -or $CombinedFunctionalReview -or $Scenario -cne 'Setup' -or $Published -or -not $RequireFreshBackend -or $env:GITHUB_ACTOR -cne 'fabjoncela')){throw 'Wrong exact lazy tab comparison reviewer.'}
+if($Post370ComparisonReview -and (-not $IndependentStartupReview -or -not $DiagnosticStagesReview -or $MatchedStartupReview -or $CombinedFunctionalReview -or $Scenario -cne 'Setup' -or -not $RequireFreshBackend -or $env:GITHUB_ACTOR -cne 'fabjoncela' -or
+       -not (($Published -and $FirstVersion -ceq '2026.12.25.3' -and $FirstSource -ceq 'e2f6603aa53de71f3bdcd5db4e2a8c3ad24ac5ea') -or
+             (-not $Published -and (($FirstVersion -ceq '2026.12.26.1' -and $FirstSource -ceq '2a20e9f41fdb992a6cea383fd09bf736663f08a9') -or $lazyToolsReview -or $lazySettingsReview))))){throw 'Wrong exact Post370 comparison reviewer.'}
+$compileLayoutReview=$FirstVersion -ceq '2026.12.26.2' -and $FirstSource -ceq 'c097715a23a9bccab2628000fdd68d9982bd74cf'
+if($compileLayoutReview -and (-not $IndependentStartupReview -or -not $DiagnosticStagesReview -or $Post370ComparisonReview -or $MatchedStartupReview -or $CombinedFunctionalReview -or $Scenario -cne 'Setup' -or $Published -or -not $RequireFreshBackend -or $env:GITHUB_ACTOR -cne 'fabjoncela')){throw 'Wrong exact compile/layout diagnostic Setup reviewer.'}
+if($DiagnosticStagesReview -and -not $Post370ComparisonReview -and -not $compileLayoutReview -and (-not $IndependentStartupReview -or $MatchedStartupReview -or $env:GITHUB_ACTOR -cne 'fabjoncela' -or $Scenario -cne 'Setup' -or $Published -or -not (($FirstVersion -ceq '2026.12.25.2' -and $FirstSource -ceq 'f895bb77a3779f3283b8db49dcd044bd4a76672d') -or ($FirstVersion -ceq '2026.12.25.3' -and $FirstSource -ceq 'e2f6603aa53de71f3bdcd5db4e2a8c3ad24ac5ea')))){throw 'Wrong exact diagnostic-stage Setup reviewer.'}
+if($IndependentStartupReview -and -not $DiagnosticStagesReview -and -not $CombinedFunctionalReview -and ($env:GITHUB_ACTOR -cne 'fabjoncela' -or $Scenario -cnotin @('Setup','Update','Rollback') -or
+    ($Scenario -ceq 'Setup' -and ($Published -or $FirstVersion -cne '2026.12.25.1' -or $FirstSource -cne '2073358624a6a95c0b1f8de0da93d0ad3519f7ec')) -or
+    ($Scenario -cne 'Setup' -and (-not $Published -or $FirstVersion -cne '2026.12.24.8' -or $FirstSource -cne '8a22583c9fc90ba2295300de1d1a23c18636175c' -or $NextVersion -cne '2026.12.25.1' -or $NextSource -cne '2073358624a6a95c0b1f8de0da93d0ad3519f7ec')))){
+    throw 'Wrong independently reviewed Core startup candidate.'
 }
 if($background -and (-not $Published -or $FirstVersion -cne '2026.12.24.6' -or $NextVersion -cne '2026.12.24.8' -or
    $NextSource -cnotmatch '\A[a-f0-9]{40}\z' -or $NextSource -ceq $FirstSource -or -not $NextSetupDirectory -or -not $NextRuntimeDirectory -or -not $MaintenanceSource -or -not $OldSetupSha256 -or -not $NewSetupSha256)){
@@ -90,6 +113,7 @@ if($Scenario -cin @('Update','Rollback') -or $background){
     foreach($file in @('cafe-core-runtime.manifest.json','cafe-core-runtime.zip','runtime-proof.jsonl')){Copy-Item -LiteralPath (Join-Path $nextRun $file) -Destination $outRun}
     $trial=if($background){'Invoke-HostedCoreBackgroundOfferTrial.ps1'}else{'Invoke-HostedCoreUpgradeTrial.ps1'}
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot $trial) -Destination $folder
+    if($MatchedStartupReview){Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'Invoke-HostedCoreMatchedStartupTrial.ps1') -Destination $folder}
 }
 
 if($Scenario -ceq 'EntryMaintenance' -or $background){
@@ -159,6 +183,7 @@ foreach($file in $known.Keys){
         throw 'Independent GitHub verifier/root pins did not match.'
     }
 }
+if($DiagnosticStagesReview){Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'Invoke-HostedCoreMatchedStartupTrial.ps1') -Destination $folder}
 $childScript=Join-Path $folder 'Invoke-CafeHostedCoreSetupChild.ps1'
 Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'Invoke-CafeHostedCoreSetupChild.ps1') -Destination $childScript
 Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'Get-HostedCoreBootstrapDiagnostic.ps1') -Destination $folder
@@ -215,6 +240,12 @@ try{
     $ps=Join-Path ([Environment]::SystemDirectory) 'WindowsPowerShell\v1.0\powershell.exe'
     $arg='-NoLogo -NoProfile -NonInteractive -STA -File "'+$childScript+'" -ExpectedSid '+$sid+' -FirstSource '+$FirstSource+' -FirstVersion '+$FirstVersion
     if($Published){$arg+= ' -Published'}
+    if($IndependentStartupReview){$arg+= ' -IndependentStartupReview'}
+    if($MatchedStartupReview){$arg+= ' -MatchedStartupReview'}
+    if($DiagnosticStagesReview){$arg+= ' -DiagnosticStagesReview'}
+    if($Post370ComparisonReview){$arg+= ' -Post370ComparisonReview'}
+    if($CombinedFunctionalReview){$arg+= ' -CombinedFunctionalReview'}
+    if($Manual2610Review){$arg+= ' -Manual2610Review'}
 
 
     if($Scenario -cin @('Update','Rollback') -or $background){$arg+= ' -Scenario '+ $Scenario+' -NextSource '+$NextSource+' -NextVersion '+$NextVersion}
@@ -242,7 +273,7 @@ try{
         $elapsed=[Diagnostics.Stopwatch]::StartNew()
         $line=$worker.StandardOutput.ReadLineAsync()
         $traceClock=[Diagnostics.Stopwatch]::StartNew();$lastTrace=''
-        while($elapsed.Elapsed.TotalSeconds -lt $(if($Scenario -ceq 'EntryMaintenance' -or $background -or $statusAcceptance -or $repairHandoff){600}else{420})){
+        while($elapsed.Elapsed.TotalSeconds -lt $(if($Scenario -ceq 'EntryMaintenance' -or $background -or $statusAcceptance -or $repairHandoff -or $MatchedStartupReview -or $DiagnosticStagesReview){720}else{420})){
             if($background -and $traceClock.ElapsedMilliseconds -ge 3000){
                 $traceClock.Restart()
                 $phase=Read-HostedBackgroundObserverPhase $name
@@ -279,6 +310,39 @@ try{
             else{$null}
         if($statusAcceptance -and $safe -cnotcontains 'PASS: actual Core 24.6 fast entry, deep retained version, stale refusal and one Core row.'){throw 'Missing required fresh and stale status observation.'}
         if($statusAcceptance -and $safe -cnotcontains 'PASS: actual disposable Core create-only repair callback, foreign conflict, Activity blocked and confirmed, no Home controls.'){throw 'Missing required actual Core repair and Activity observation.'}
+        if($IndependentStartupReview -and @($safe|Where-Object {$_ -cmatch ('^PHASE: exact first visible window '+[regex]::Escape($FirstVersion)+' observed in [0-9]{1,5} ms$')}).Count -ne 1){throw 'Missing bounded exact first-window observation'}
+        if($DiagnosticStagesReview){
+            if($RequireFreshBackend -and @($safe|Where-Object {$_ -cmatch '^PHASE: stages [123] prep [0-9]+ parse [0-9]+ shown [0-9]+ paint [0-9]+ profile [0-9]+ checks [0-9]+ source Backend$'}).Count -ne 3){throw 'Matched diagnostic comparison requires three fresh Backend results.'}
+            foreach($i in 1,2,3){
+                if(@($safe|Where-Object {$_ -cmatch ('^PHASE: stages '+$i+' entry [0-9]+ proof [0-9]+ gap [0-9]+ preflight [0-9]+ spawn [0-9]+ host [0-9]+ reverify [0-9]+$')}).Count -ne 1 -or
+                   @($safe|Where-Object {$_ -cmatch ('^PHASE: stages '+$i+' prep [0-9]+ parse [0-9]+ shown [0-9]+ paint [0-9]+ profile [0-9]+ checks [0-9]+ source (Backend|GitHubMirror|LocalFallback|LocalPending)$')}).Count -ne 1 -or
+                   @($safe|Where-Object {$_ -cmatch ('^PHASE: matched '+[regex]::Escape($FirstVersion)+' run '+$i+' visible [0-9]+ settled [0-9]+ source (Backend|Mirror|LocalFallback|LocalPending) appPaint -?[0-9]+ appChecks -?[0-9]+$')}).Count -ne 1){throw 'Missing exact bounded diagnostic stage observation'}
+            }
+        }
+        if($RequireFreshBackend){
+            # Existing exact per-trial validators ran above. Export only the
+            # nine bounded numeric stage/window lines, tied to this source.
+            $observed=@($safe|Where-Object {$_ -cmatch '^PHASE: (stages|matched) '})
+            if($observed.Count -ne 9){throw 'Unexpected comparison observation count.'}
+            $evidence=[ordered]@{version=$FirstVersion;source=$FirstSource;observations=$observed}
+            $detail=@($safe|Where-Object {$_ -cmatch '^PHASE: compile-layout [123] compile [0-9]{1,6} layout [0-9]{1,6}$'})
+            if(($compileLayoutReview -or $lazyToolsReview -or $lazySettingsReview) -and $detail.Count -ne 3){throw 'Exact V2 compile/layout evidence is required.'}
+            if($detail.Count){
+                if($detail.Count -ne 3){throw 'Missing one or more exact compile/layout details'}
+                foreach($i in 1,2,3){if(@($detail|Where-Object {$_ -cmatch ('^PHASE: compile-layout '+$i+' compile [0-9]{1,6} layout [0-9]{1,6}$')}).Count -ne 1){throw 'Duplicate or missing compile/layout detail'}}
+                $evidence['compileLayoutObservations']=$detail
+            }
+            $out=Join-Path $env:RUNNER_TEMP ('same-host-core-stages-'+$FirstVersion+'.json')
+            [IO.File]::WriteAllText($out,($evidence|ConvertTo-Json -Compress),[Text.UTF8Encoding]::new($false))
+        }
+        if($MatchedStartupReview){
+            foreach($v in '2026.12.24.8','2026.12.25.1'){
+                foreach($i in 1,2,3){
+                    if(@($safe|Where-Object {$_ -cmatch ('^PHASE: matched '+[regex]::Escape($v)+' run '+$i+' visible [0-9]+ settled [0-9]+ source (Backend|Mirror|LocalFallback|LocalPending) appPaint -?[0-9]+ appChecks -?[0-9]+$')}).Count -ne 1){throw 'Missing matched startup observation'}
+                }
+            }
+            if(@($safe|Where-Object {$_ -cmatch '^PHASE: matched 2026\.12\.24\.8 run 4 visible [0-9]+ settled [0-9]+ source (Backend|Mirror|LocalFallback|LocalPending) appPaint -?[0-9]+ appChecks -?[0-9]+$'}).Count -ne 1 -or $safe -cnotcontains 'PASS: exact matched verified active slot unavailable and retained baseline reopened without retry.'){throw 'Missing actual matched rollback'}
+        }
         if($extraReceipt -and $safe -cnotcontains $extraReceipt){throw 'Missing required genuine two-version observation.'}
         if($background -and $Scenario -cne 'BackgroundRecoveryRestore' -and $safe -cnotcontains 'PASS: exact corrected Core stable entry upgraded while retaining its verified runtime and shortcut.'){throw 'Missing genuine corrected entry recovery observation.'}
     }finally{

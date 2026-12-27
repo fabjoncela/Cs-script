@@ -4,12 +4,78 @@ using System.Collections.Specialized;
 using System.Diagnostics;
 using System.IO;
 using System.Reflection;
+using System.Runtime.InteropServices;
 using System.Security.AccessControl;
 using System.Security.Cryptography;
 using System.Security.Principal;
 using System.Text.RegularExpressions;
 
 namespace CafeLauncher.HomeController {
+    // Dedicated read-only host lifetime. Assign this exact current wrapper
+    // to an unnamed non-inheritable job *before* any child is started. All
+    // subsequent children/grandchildren inherit the job at creation, so no
+    // race to attach a running process and no arbitrary process ID exists.
+    internal static class HomeStatusProcessTree {
+        private const uint KillOnClose = 0x00002000;
+        private const int ExtendedLimitInformation = 9;
+        // Deliberately retained as a raw handle for process lifetime. Closing
+        // a kill-on-close job from within its own member could terminate
+        // the wrapper before it reports its exit. OS closes it on exit.
+        private static IntPtr lifetimeJob;
+
+        [StructLayout(LayoutKind.Sequential)]
+        private struct BasicLimits {
+            internal long PerProcessUserTimeLimit, PerJobUserTimeLimit;
+            internal uint LimitFlags;
+            internal UIntPtr MinimumWorkingSetSize, MaximumWorkingSetSize;
+            internal uint ActiveProcessLimit;
+            internal UIntPtr Affinity;
+            internal uint PriorityClass, SchedulingClass;
+        }
+        [StructLayout(LayoutKind.Sequential)]
+        private struct IoCounters {
+            internal ulong ReadOperationCount, WriteOperationCount, OtherOperationCount;
+            internal ulong ReadTransferCount, WriteTransferCount, OtherTransferCount;
+        }
+        [StructLayout(LayoutKind.Sequential)]
+        private struct ExtendedLimits {
+            internal BasicLimits BasicLimitInformation;
+            internal IoCounters IoInfo;
+            internal UIntPtr ProcessMemoryLimit, JobMemoryLimit, PeakProcessMemoryUsed, PeakJobMemoryUsed;
+        }
+
+        [DllImport("kernel32.dll", CharSet=CharSet.Unicode, SetLastError=true)]
+        private static extern IntPtr CreateJobObject(IntPtr attributes, string name);
+        [DllImport("kernel32.dll", SetLastError=true)]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        private static extern bool SetInformationJobObject(IntPtr job, int informationClass, ref ExtendedLimits info, uint length);
+        [DllImport("kernel32.dll", SetLastError=true)]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        private static extern bool AssignProcessToJobObject(IntPtr job, IntPtr process);
+        [DllImport("kernel32.dll")]
+        private static extern IntPtr GetCurrentProcess();
+        [DllImport("kernel32.dll", SetLastError=true)]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        private static extern bool CloseHandle(IntPtr handle);
+
+        internal static bool TryEnter() {
+            if (lifetimeJob != IntPtr.Zero) return false;
+            IntPtr job = IntPtr.Zero;
+            try {
+                job = CreateJobObject(IntPtr.Zero, null); // default non-inheritable handle
+                if (job == IntPtr.Zero) return false;
+                ExtendedLimits limits = new ExtendedLimits();
+                // No BREAKAWAY_OK or SILENT_BREAKAWAY_OK.
+                limits.BasicLimitInformation.LimitFlags = KillOnClose;
+                if (!SetInformationJobObject(job, ExtendedLimitInformation, ref limits, (uint)Marshal.SizeOf(typeof(ExtendedLimits))) ||
+                    !AssignProcessToJobObject(job, GetCurrentProcess())) return false;
+                lifetimeJob = job;
+                job = IntPtr.Zero;
+                return true;
+            } catch { return false; }
+            finally { if (job != IntPtr.Zero) CloseHandle(job); }
+        }
+    }
     internal static class Program {
         private const string ResourcePrefix = "CafeHomeController.";
 #if CAFE_CONTROLLER_MAINTENANCE_HELPER
@@ -69,6 +135,9 @@ namespace CafeLauncher.HomeController {
             } catch { return 65; }
 
             using (identity) {
+                // Only this dedicated read-only wrapper enters an unnamed
+                // job before any child can exist. Other routes are unchanged.
+                if (operation == "HomeStatus" && !HomeStatusProcessTree.TryEnter()) return 75;
                 long preflightMs = bootClock.ElapsedMilliseconds;
                 Dictionary<string, byte[]> files;
                 try { files = ReadResources(); }
@@ -86,24 +155,27 @@ namespace CafeLauncher.HomeController {
                  Regex.IsMatch(value, @"\A\{""schema"":1,""status"":""HomeRuntimeVerified"",""version"":""[0-9]{4}\.[0-9]{2}\.[0-9]{2}\.[1-9][0-9]{0,8}"",""agentDigest"":""[a-f0-9]{64}"",""launcherDigest"":""[a-f0-9]{64}"",""controllerDigest"":""[a-f0-9]{64}""\}\z"));
         }
 
-        private static int ReadStatusChild(Process child) {
-            var clock = Stopwatch.StartNew();
+        private const int StatusDeadlineMs = 11000;
+        private static int ReadStatusChild(Process child, Stopwatch clock) {
             var output = new System.Text.StringBuilder(513);
             char[] buffer = new char[513];
             try {
-                child.ErrorDataReceived += (sender, args) => { }; // discard only
-                child.BeginErrorReadLine();
+                // Bounded stderr read; any byte rejects the receipt, never forward it.
+                char[] errorBuffer = new char[1];
+                var errorRead = child.StandardError.ReadAsync(errorBuffer, 0, 1);
                 while (output.Length <= 512) {
                     int remaining = 513 - output.Length;
                     var read = child.StandardOutput.ReadAsync(buffer, 0, remaining);
-                    int delay = 10000 - (int)clock.ElapsedMilliseconds;
+                    int delay = StatusDeadlineMs - (int)clock.ElapsedMilliseconds;
                     if (delay <= 0 || !read.Wait(delay)) return 75;
                     int count = read.Result;
                     if (count == 0) break;
                     output.Append(buffer, 0, count);
                 }
-                int left = 10000 - (int)clock.ElapsedMilliseconds;
+                int left = StatusDeadlineMs - (int)clock.ElapsedMilliseconds;
                 if (left <= 0 || !child.WaitForExit(left) || child.ExitCode != 0) return 75;
+                left = StatusDeadlineMs - (int)clock.ElapsedMilliseconds;
+                if (left <= 0 || !errorRead.Wait(left) || errorRead.Result != 0) return 75;
                 string receipt = output.ToString();
                 if (receipt.EndsWith("\r\n", StringComparison.Ordinal)) receipt = receipt.Substring(0, receipt.Length - 2);
                 else if (receipt.EndsWith("\n", StringComparison.Ordinal)) receipt = receipt.Substring(0, receipt.Length - 1);
@@ -262,9 +334,12 @@ namespace CafeLauncher.HomeController {
                         Math.Min(60000L, resourcesMs).ToString(System.Globalization.CultureInfo.InvariantCulture) + "," +
                         Math.Min(60000L, stageMs).ToString(System.Globalization.CultureInfo.InvariantCulture);
                 }
+                // The HomeStatus budget includes materialization/preflight;
+                // do not launch a child after the read-only deadline.
+                if (operation == "HomeStatus" && bootClock.ElapsedMilliseconds >= StatusDeadlineMs) return 75;
                 using (Process child = Process.Start(start)) {
                     if (child == null) return 70;
-                    if (operation == "HomeStatus") return ReadStatusChild(child);
+                    if (operation == "HomeStatus") return ReadStatusChild(child, bootClock);
                     child.WaitForExit();
                     return child.ExitCode;
                 }

@@ -1,0 +1,24 @@
+name: Review startup residual diagnostics
+on:
+  pull_request:
+    paths:
+      - 'launcher/managed/review/CafeStartupResidualReview.psm1'
+      - 'tools/Test-CafeStartupResidualReview.ps1'
+      - '.github/workflows/cafe-startup-residual-review.yml'
+permissions:
+  contents: read
+jobs:
+  fixture:
+    runs-on: windows-2025
+    timeout-minutes: 6
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Test numeric projection and timing-only source split without launch
+        shell: powershell
+        run: |
+          $native=Join-Path ([Environment]::SystemDirectory) 'WindowsPowerShell/v1.0/powershell.exe'
+          & $native -NoProfile -NonInteractive -File ./tools/Test-CafeStartupResidualReview.ps1
+          $childExit=$LASTEXITCODE
+          if($childExit -ne 0){throw ('Startup residual review child failed: '+$childExit)}

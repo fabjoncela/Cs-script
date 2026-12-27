@@ -1,0 +1,40 @@
+name: Browser CS2 graphics editor panel review
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - 'tools/browser_cs2_graphics_panel_review.mjs'
+      - 'tools/test_browser_cs2_graphics_panel_review.mjs'
+      - 'tools/browser_edit_profile_draft_review.mjs'
+      - 'tools/browser_public_bundle_read_review.mjs'
+      - 'tools/browser_strict_shared_draft_review.mjs'
+      - '.github/workflows/browser-cs2-graphics-panel-review.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  cs2-panel-review:
+    name: Inert CS2 editor and exact history panel parity fixtures
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v7
+        with:
+          ref: c3b950e1b182197ba0c990d30d361de5456f0d81
+          path: history-review
+          persist-credentials: false
+      - uses: actions/checkout@v7
+        with:
+          repository: fabjoncela/cafelauncher-backend
+          ref: 87ba72bc17bf553a5f7708685bb30fefd53815d4
+          path: backend
+          persist-credentials: false
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.10'
+      - run: python -B history-review/tools/observe_cs2_graphics_history_read_fixture.py --backend-checkout backend | node tools/test_browser_cs2_graphics_panel_review.mjs history-review

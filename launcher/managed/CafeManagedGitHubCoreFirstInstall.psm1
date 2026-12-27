@@ -5,6 +5,7 @@ Set-StrictMode -Version Latest
 $ErrorActionPreference='Stop'
 $script:Core=Import-Module (Join-Path $PSScriptRoot '../../home-remote/managed/CafeManagedCore.psm1') -PassThru -DisableNameChecking
 $script:Runtime=Import-Module (Join-Path $PSScriptRoot 'CafeManagedGitHubRuntimeAttestation.psm1') -PassThru -DisableNameChecking
+$script:CoreStartupProbe=$null
 $script:CoreEntryFiles=@(
     'launcher\managed\CafeManagedGitHubCoreFirstInstall.psm1',
     'launcher\managed\CafeManagedGitHubRuntimeAttestation.psm1',
@@ -349,7 +350,12 @@ function Open-CoreDesktopSlot($Policy,[string]$Version,[string]$Source) {
     $request=$Policy.Clone()
     $request.Version=$Version
     $request.ApprovedSourceSha=$Source
-    Open-CafePublishedGitHubRuntimeSlot @request
+    $proofStart=[Diagnostics.Stopwatch]::GetTimestamp()
+    $slot=Open-CafePublishedGitHubRuntimeSlot @request
+    if($script:CoreStartupProbe){
+        try{if($script:CoreStartupProbe.Slots.Count -ge 8){$script:CoreStartupProbe.Slots.Clear()};$script:CoreStartupProbe.Slots[$Version+':'+$Source]=@($proofStart,[Diagnostics.Stopwatch]::GetTimestamp())}catch{}
+    }
+    return $slot
 }
 function Test-CoreBackgroundUpdateCapability($Slot){
     # Compatibility gate: an older retained runtime has no banner hook, so
@@ -381,8 +387,13 @@ function Invoke-CoreDesktopSelection($Context,$Policy,[scriptblock]$Open,[script
         catch{
             if(-not $s.Previous){throw}
             $current=& $Open $Policy $s.Previous $s.PreviousSource
+            # Existing exact prior-slot recovery occurs before any dispatch.
+            # Do not commit its selection until that verified child succeeds.
+            if((& $Idle) -ne $true){return 'PreviousKeptNoReopen'}
+            if((& $Launch $current) -ne $true){throw 'The previous verified Cafe could not start.'}
             $s.Active=$s.Previous;$s.Source=$s.PreviousSource;$s.Previous='';$s.PreviousSource=''
             Write-CoreState $Context $s
+            return 'Closed'
         }
         if((& $Idle) -eq $true){
             # Discovery or proof failure is not an instruction to replace the
@@ -396,17 +407,18 @@ function Invoke-CoreDesktopSelection($Context,$Policy,[scriptblock]$Open,[script
                 # the original remains active; the high-water floor prevents a loop.
                 $s.High=$candidate.Version
                 Write-CoreState $Context $s
-                $success=$false
-                try{$success=((& $Launch $candidate) -eq $true)}catch{}
+                $success=$false;$dispatch='Unknown'
+                try{$success=((& $Launch $candidate ([ref]$dispatch)) -eq $true)}catch{}
                 if($success){
                     $s.Previous=$s.Active;$s.PreviousSource=$s.Source
                     $s.Active=$candidate.Version;$s.Source=$candidate.SourceSha
                     Write-CoreState $Context $s
                     return 'Updated'
                 }
-                # Actions already taken by the user are not replayed. Fallback
-                # means opening the separately verified prior Cafe UI only.
-                if((& $Idle) -ne $true){return 'PreviousKept'}
+                # A failed or uncertain dispatched child could have shown the
+                # UI or taken actions. Never reopen another window in that case.
+                # Only a trusted pre-Start failure may use the held prior UI.
+                if($dispatch -isnot [string] -or $dispatch -cne 'KnownPreDispatchFailure' -or (& $Idle) -ne $true){return 'PreviousKeptNoReopen'}
                 if((& $Launch $current) -ne $true){throw 'The previous verified Cafe could not start.'}
                 return 'PreviousKept'
             }
@@ -496,11 +508,18 @@ function Open-CoreAcceptedBackgroundCandidate($Approved,$Policy,[string]$Floor,[
     }finally{if(-not $success -and $candidate -and $candidate.PSObject.Methods['Dispose']){$candidate.Dispose()}}
 }
 
-function Invoke-CoreLauncherChild($Slot,[string]$WindowLock,$Manual=$null,$Background=$null) {
+function Invoke-CoreLauncherChild($Slot,[string]$WindowLock,$Manual=$null,$Background=$null,[ref]$DispatchOutcome) {
+    if($DispatchOutcome){$DispatchOutcome.Value='Unknown'}
     # The caller keeps the exact slot/proof handles open through the child.
     # A clean child exit is required before promoting a candidate; its process
     # cannot leave partially loaded GUI types in the fallback's new process.
+    $preflightStart=[Diagnostics.Stopwatch]::GetTimestamp()
     $null=Get-CoreLauncherScript $Slot
+    # Current held payload was independently verified. Failures during host
+    # preparation cannot have dispatched the child; proof failures above cannot
+    # produce this witness. Reset before the first actual Process.Start attempt.
+    if($DispatchOutcome){$DispatchOutcome.Value='KnownPreDispatchFailure'}
+    $preflightEnd=[Diagnostics.Stopwatch]::GetTimestamp()
     $pipe=$null;$pipeHandle=''
     if($Background -and $Manual -and $Manual.Allowed){
         try{
@@ -510,8 +529,50 @@ function Invoke-CoreLauncherChild($Slot,[string]$WindowLock,$Manual=$null,$Backg
     }
     $runner=@'
 $ErrorActionPreference='Stop'
+# Diagnostics are monotonic, numeric-only and never authorize or select anything.
+$script:CafeCoreStageTicks=@{HostEntry=[Diagnostics.Stopwatch]::GetTimestamp()}
+try{
+    $seed=$env:CAFE_CORE_STARTUP_PROBE_V1
+    [Environment]::SetEnvironmentVariable('CAFE_CORE_STARTUP_PROBE_V1',$null,'Process')
+    if($seed -cmatch '\A[0-9]{1,19}(,[0-9]{1,19}){5}\z'){
+        $parts=@($seed.Split(',')|ForEach-Object {[long]$_})
+        if($parts.Count -eq 6 -and $parts[0] -gt 0 -and $parts[0] -le $parts[1] -and $parts[1] -le $parts[2] -and $parts[2] -le $parts[3] -and $parts[3] -le $parts[4] -and $parts[4] -le $parts[5] -and $parts[5] -le $script:CafeCoreStageTicks.HostEntry){
+            $i=0;foreach($name in 'Entry','ProofStart','ProofEnd','PreflightStart','PreflightEnd','Spawn'){$script:CafeCoreStageTicks[$name]=$parts[$i];$i++}
+        }
+    }
+}catch{}
+function Mark-CafeCoreStartupTiming([string]$Phase){
+    if($Phase -cin @('ReverifyStart','ReverifyEnd','PayloadInvoke','PayloadEntry','Shown','Paint','ProfileSettled','ChecksSettled','StartupCompileStart','StartupCompileEnd','DashboardLayoutStart','DashboardLayoutEnd') -and -not $script:CafeCoreStageTicks.ContainsKey($Phase)){$script:CafeCoreStageTicks[$Phase]=[Diagnostics.Stopwatch]::GetTimestamp()}
+}
+function Get-CafeCoreStartupTimingSummary([string]$Source){
+    # Only fixed stage labels and bounded milliseconds; no paths, account,
+    # profile names, revision data, URLs or credentials are ever emitted.
+    if($Source -cnotin @('Backend','GitHubMirror','LocalFallback','LocalPending','Checking')){$Source='Unknown'}
+    $pairs=[ordered]@{entryBeforeProof=@('Entry','ProofStart');proof=@('ProofStart','ProofEnd');proofToPreflight=@('ProofEnd','PreflightStart');preflight=@('PreflightStart','PreflightEnd');spawnPrep=@('PreflightEnd','Spawn');hostBoot=@('Spawn','HostEntry');childReverify=@('ReverifyStart','ReverifyEnd');payloadPrep=@('ReverifyEnd','PayloadInvoke');payloadParse=@('PayloadInvoke','PayloadEntry');uiShown=@('PayloadEntry','Shown');uiPaint=@('PayloadEntry','Paint');profileSettled=@('Paint','ProfileSettled');checksSettled=@('Paint','ChecksSettled')}
+    $format='CafeStartupStagesV1'
+    # A new Core runtime supplies these optional diagnostic marks. Older
+    # runtimes retain their exact V1 string; partial V2 evidence is explicit.
+    $detail=@('StartupCompileStart','StartupCompileEnd','DashboardLayoutStart','DashboardLayoutEnd')
+    if(@($detail|Where-Object {$script:CafeCoreStageTicks.ContainsKey($_)}).Count){
+        $format='CafeStartupStagesV2'
+        $pairs['startupCompile']=@($detail[0],$detail[1]);$pairs['dashboardLayout']=@($detail[2],$detail[3])
+    }
+    $rows=@(foreach($key in $pairs.Keys){
+        $p=$pairs[$key];$ms=-1
+        if($script:CafeCoreStageTicks.ContainsKey($p[0]) -and $script:CafeCoreStageTicks.ContainsKey($p[1])){
+            $d=$script:CafeCoreStageTicks[$p[1]]-$script:CafeCoreStageTicks[$p[0]]
+            if($d -ge 0 -and $d -le 120*[Diagnostics.Stopwatch]::Frequency){$ms=[long]($d*1000/[Diagnostics.Stopwatch]::Frequency)}
+        }
+        "$key=$ms"
+    })
+    return ($format+' '+($rows -join ' ')+' source='+$Source)
+}
+function Set-CafeCoreStartupTimingAccessible($Control,[string]$Source){
+    try{if($Control -and -not $Control.IsDisposed){$Control.AccessibleDescription=Get-CafeCoreStartupTimingSummary $Source}}catch{}
+}
 $lease=$null
 try{
+    Mark-CafeCoreStartupTiming 'ReverifyStart'
     $path='__CAFE_PAYLOAD__'
     $lock='__WINDOW_LOCK__'
     foreach($file in @($path,$lock)){
@@ -538,6 +599,7 @@ try{
         $lines=[Text.UTF8Encoding]::new($false,$true).GetString($body) -split '\r\n'
         $i=[Array]::IndexOf($lines,'# POWERSHELL_GUI')
         if($i -lt 1 -or $i -ge 32 -or $i -eq $lines.Length-1){throw 'Invalid launcher payload.'}
+        Mark-CafeCoreStartupTiming 'ReverifyEnd'
         $env:CAFE_MANAGED_LAUNCH='1'
         $env:CAFE_SCRIPT=$path
         $script:CafeCoreManualUpdateRequested=$false
@@ -618,6 +680,7 @@ try{
         # verification. WinForms GetNewClosure handlers must be able to
         # resolve helpers defined by the payload in this child script scope.
         $code=$lines[($i+1)..($lines.Length-1)] -join ([string][char]13+[char]10)
+        Mark-CafeCoreStartupTiming 'PayloadInvoke'
         $null=Invoke-Expression $code
     }finally{if($script:CafeCoreBackgroundReader){$script:CafeCoreBackgroundReader.Dispose()};$file.Dispose()}
     if($script:CafeCoreBackgroundAccepted){exit 43}
@@ -640,8 +703,16 @@ try{
     }
     $child=$null;$work=$null;$candidate=$null;$sent=$false
     try{
+        try{
+            if($script:CoreStartupProbe){
+                $p=$script:CoreStartupProbe.Slots[$Slot.Version+':'+$Slot.SourceSha]
+                if($p -and $p.Count -eq 2){$info.EnvironmentVariables['CAFE_CORE_STARTUP_PROBE_V1']=(@($script:CoreStartupProbe.Entry,$p[0],$p[1],$preflightStart,$preflightEnd,[Diagnostics.Stopwatch]::GetTimestamp()) -join ',')}
+            }
+        }catch{}
+        if($DispatchOutcome){$DispatchOutcome.Value='Unknown'}
         $child=[Diagnostics.Process]::Start($info)
         if(-not $child){return $false}
+        if($DispatchOutcome){$DispatchOutcome.Value='Dispatched'}
         if($pipe){
             $pipe.DisposeLocalCopyOfClientHandle()
             $idleClock=[Diagnostics.Stopwatch]::StartNew()
@@ -720,6 +791,7 @@ function Start-CafeGitHubCoreDesktop {
         [Parameter(Mandatory)][string]$Version,[Parameter(Mandatory)][string]$MinimumVersion,
         [Parameter(Mandatory)][string]$Source,[Parameter(Mandatory)][string]$GhPin,[Parameter(Mandatory)][string]$RootPin
     )
+    $entryTick=[Diagnostics.Stopwatch]::GetTimestamp()
     $account=Get-CoreProfile
     if($account.Owner -cne $Owner){throw 'This managed Cafe desktop belongs to a different Windows account.'}
     Assert-CoreMode $account.Parent
@@ -728,6 +800,7 @@ function Start-CafeGitHubCoreDesktop {
     $leasePath=Join-Path $managed 'github-core-desktop.lock'
     & $script:Core {param($p) Assert-CafeManagedPath $p -MayBeMissing} $leasePath
     $lease=[IO.FileStream]::new($leasePath,'OpenOrCreate','ReadWrite','None')
+    $script:CoreStartupProbe=@{Entry=$entryTick;Slots=@{}}
     try{
         # CAFE_CORE_ENTRY_MAINTENANCE_V1
         $maintenance=Join-Path $managed 'github-core-entry-maintenance.v1'
@@ -746,7 +819,7 @@ function Start-CafeGitHubCoreDesktop {
         $context=New-CoreStateContext $managed $policy $Owner
         Invoke-CoreManualRecheckLoop {
             param($manual)
-            $null=Invoke-CoreDesktopSelection $context $policy {
+            $cycleResult=Invoke-CoreDesktopSelection $context $policy {
             param($policy,$version,$source)
             Open-CoreDesktopSlot $policy $version $source
         } {
@@ -779,7 +852,7 @@ function Start-CafeGitHubCoreDesktop {
                 [Windows.Forms.MessageBoxDefaultButton]::Button2)
             return ($answer -eq [Windows.Forms.DialogResult]::Yes)
         } {
-            param($selected)
+            param($selected,[ref]$dispatchOutcome)
             Assert-CoreMode $account.Parent
             if(Get-Process -Name cs2 -ErrorAction SilentlyContinue){throw 'Close CS2 before opening managed Cafe.'}
             if($manual.Repeat -and $manual.Result -cin @('NoNewer','Unavailable')){
@@ -804,15 +877,20 @@ function Start-CafeGitHubCoreDesktop {
                     }
                 }
             }
-            Invoke-CoreLauncherChild $selected $windowLock $manual $background
+            Invoke-CoreLauncherChild $selected $windowLock $manual $background $dispatchOutcome
             } {
                 Assert-CoreMode $account.Parent
                 return (-not [bool](Get-Process -Name cs2 -ErrorAction SilentlyContinue))
+            }
+            if($cycleResult -ceq 'PreviousKeptNoReopen'){
+                $manual.Requested=$false;$manual.Accepted=$null
+                Add-Type -AssemblyName System.Windows.Forms
+                [void][Windows.Forms.MessageBox]::Show('Cafe could not confirm a safe startup. The previous verified release is retained. Open Cafe again when ready.','Managed Cafe recovery')
             }
         } {
             Assert-CoreMode $account.Parent
             return (-not [bool](Get-Process -Name cs2 -ErrorAction SilentlyContinue))
         }
-    }finally{$lease.Dispose()}
+    }finally{$script:CoreStartupProbe=$null;$lease.Dispose()}
 }
 Export-ModuleMember -Function Install-CafeGitHubCoreFirst,Start-CafeGitHubCoreDesktop

@@ -30,8 +30,27 @@ try{
         }finally{if($zip){$zip.Dispose()};$f.Dispose()}
         if((-not (Select-String -LiteralPath $payload -SimpleMatch '# END_CAFE_ATTESTED_STARTUP_READ_V1' -Quiet)) -or
            (Get-FileHash -LiteralPath $rawPath).Hash -cne $rawDigest){throw 'Managed injection missing or source changed.'}
+        $probe=(Select-String -LiteralPath $payload -SimpleMatch 'Mark-CafeCoreStartupTiming' -Quiet)
+        if($probe -ne ($family -ceq 'core')){throw 'Core diagnostic hook leaked into Home or went missing.'}
+        if($probe){foreach($phase in 'PayloadEntry','Shown','Paint','ProfileSettled','ChecksSettled','StartupCompileStart','StartupCompileEnd','DashboardLayoutStart','DashboardLayoutEnd'){
+            if(@(Select-String -LiteralPath $payload -SimpleMatch ("Mark-CafeCoreStartupTiming '"+$phase+"'")).Count -ne 1){throw 'Missing exact managed Core timing hook.'}
+        }}
         & powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File (Join-Path $PSScriptRoot 'Test-CafeStartupProfileRefresh.ps1') -ManagedPayloadPath $payload
         if($LASTEXITCODE){throw 'Generated managed startup fixture failed.'}
+        & powershell.exe -NoProfile -NonInteractive -STA -ExecutionPolicy Bypass -File (Join-Path $PSScriptRoot 'Test-GraphicsHistory.ps1') -ManagedPayloadPath $payload
+        if($LASTEXITCODE){throw 'Generated managed graphics history fixture failed.'}
+        $lazyTools=Select-String -LiteralPath $payload -SimpleMatch '# CAFE_ATTESTED_CORE_LAZY_TOOLS_V1' -Quiet
+        if($lazyTools -ne ($family -ceq 'core')){throw 'Core Tools lazy construction leaked into Home or is missing.'}
+        if($lazyTools){
+            & powershell.exe -NoProfile -NonInteractive -STA -ExecutionPolicy Bypass -File (Join-Path $PSScriptRoot 'Test-CafeCoreLazyToolsTab.ps1') -ManagedPayloadPath $payload
+            if($LASTEXITCODE){throw 'Generated Core Tools fixture failed.'}
+        }
+        $lazySettings=Select-String -LiteralPath $payload -SimpleMatch '# CAFE_ATTESTED_CORE_LAZY_SETTINGS_V1' -Quiet
+        if($lazySettings -ne ($family -ceq 'core')){throw 'Core Settings lazy construction leaked into Home or is missing.'}
+        if($lazySettings){
+            & powershell.exe -NoProfile -NonInteractive -STA -ExecutionPolicy Bypass -File (Join-Path $PSScriptRoot 'Test-CafeCoreLazySettingsTab.ps1') -ManagedPayloadPath $payload
+            if($LASTEXITCODE){throw 'Generated Core Settings fixture failed.'}
+        }
     }
     # Native hidden form's actual generated cleanup condition. No window shown.
     $lines=[IO.File]::ReadAllLines((Join-Path $dir 'home\cafe.bat'))

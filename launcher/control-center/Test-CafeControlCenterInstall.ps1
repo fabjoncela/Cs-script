@@ -147,7 +147,7 @@ try{
         $read={$route.Value}.GetNewClosure()
         $baseline=Get-CafeCenterBindingCommitSnapshot $r $read
         if(-not $baseline){throw 'Synthetic binding commit snapshot missing.'}
-        $home=Open-CafeCenterBindingCommitHandoff $r
+        $homeHandoff=Open-CafeCenterBindingCommitHandoff $r
         $center=$null
         try{
             $contended=$false
@@ -174,7 +174,7 @@ try{
                 [IO.File]::Delete($p)
             }
             if((Get-CafeCenterBindingCommitSnapshot $r $read) -cne $baseline){throw 'Restored protected snapshot mismatched.'}
-        }finally{if($center){$center.Dispose()};$home.Dispose()}
+        }finally{if($center){$center.Dispose()};$homeHandoff.Dispose()}
     } $bindingRoot
     $bindingSource=(Get-Command -Name Set-CafeVerifiedControlCenterHomeBinding -Module CafeControlCenterInstall).Definition
     $inspectAt=$bindingSource.IndexOf('Invoke-CafeCenterControllerModules ')
