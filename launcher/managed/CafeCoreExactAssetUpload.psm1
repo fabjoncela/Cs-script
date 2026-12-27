@@ -29,8 +29,14 @@ function Get-CafeCoreUploadErrorKind([Exception]$Exception){
 function Invoke-CafeCoreUploadWithClient([long]$Id,[string]$Name,[hashtable]$File,[string]$Token,[Net.Http.HttpClient]$Client){
     $limits=@{'cafe-core-runtime.manifest.json'=8KB;'cafe-core-runtime.zip'=16MB;'runtime-proof.jsonl'=4MB;
               'cafe-core-setup.zip'=2MB;'core-setup-proof.jsonl'=4MB}
-    if($Id -lt 1 -or $Name -cnotin @($limits.Keys) -or $Token -cnotmatch '\A[A-Za-z0-9_-]{1,2048}\z'){
-        throw 'Invalid exact Core upload destination or credential.'
+    if($Id -lt 1 -or $Name -cnotin @($limits.Keys)){
+        throw 'Invalid exact Core upload destination.'
+    }
+    # RFC 6750 b64token: credentials remain opaque, bounded, ASCII-only, with
+    # optional trailing padding. Never inspect or echo the actual credential.
+    if([string]::IsNullOrEmpty($Token) -or $Token.Length -gt 2048 -or
+       $Token -cnotmatch '\A[A-Za-z0-9._~+/-]+=*\z'){
+        throw 'Invalid exact Core upload credential.'
     }
     if($File.Stream -isnot [IO.FileStream] -or $File.Hash -cnotmatch '\A[a-f0-9]{64}\z' -or
        ($File.Size -isnot [int] -and $File.Size -isnot [long]) -or $File.Size -lt 1 -or $File.Size -gt $limits[$Name]){
