@@ -6,6 +6,7 @@ on:
       - 'launcher/control-center/Test-CafeCenterStandaloneRemovalOwnerAnchorReview.ps1'
       - 'launcher/control-center/native/StandaloneRemovalOwnerAnchorFixture.cs'
       - 'launcher/control-center/native/StandaloneRemovalCore.cs'
+      - 'launcher/control-center/native/StandaloneRemovalOwnerAnchorCore.cs'
 permissions:
   contents: read
 jobs:

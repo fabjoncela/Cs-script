@@ -75,3 +75,24 @@ and exact original file ID, protect the existing install.lock, use fresh
 idle/session gates, and prove shared base/slot/rollback/pair/task unchanged.
 Do not activate real registration or removal until qualified and separately
 owner approved.
+
+
+## Shared native core extraction
+
+The exact native TxR/presence primitives are now a shared disarmed build-source
+component, not a separate speculative test implementation. The same owner-anchor
+fixture compiles it and the native helper build manifest binds its exact source.
+The retained anchor/phase keys have no delete path: only the exact held
+uninstall leaf can be staged, with the same held anchor and Removing phase,
+and only once. The core refuses mixed parent handles, partial/unpopulated/mixed
+create commits, duplicate phase creation and failed staged-delete commit. It
+does not resolve a real HKCU owner root or create an actual admission. The
+permanently disarmed native helper still refuses before owner/registry.
+
+Genuine production owner registration binding is still the gating dependency:
+an independently attested installer/selected companion and helper artifact,
+actual canonical personal root and COM shortcut proof, and explicit owner
+consent must create the exact durable retained registration/phase authority.
+Neither the shared native mechanics nor fixture-supplied identities can
+construct that binding. Do not expose production registration/removal until
+that separate authority is independently qualified.
