@@ -43,9 +43,13 @@ try{
     $fixtureVerify={param($v,$d,$s) if($v -ceq $version -and $d -ieq $slot -and $s -ceq $source){return $candidate}}.GetNewClosure()
     $fixtureObserve={@{owner=$fixtureRecord.owner;controller=$fixtureRecord.controller;pairSha=$pairSha;registration='Absent';
         receiverAbsent=$true;optionalTaskAbsent=$true;routeVerified=$true;fencesHeld=$true;observedUtc=[DateTimeOffset]::UtcNow}}.GetNewClosure()
+    $script:FixtureCheckNo=0
     function Check($Wanted,$Observation=$fixtureObserve,$Proof=$fixtureVerify,$Recheck={$true},$Record=$fixtureRecord,[switch]$NoReview){
+        $script:FixtureCheckNo++
         $r=& $review {param($m,$h,$b,$p,$c,$v,$g,$o,$ok) Get-CafeDormantStarterReconciliationReview -Managed $m -Remote $h -Record $b -Pair $p -OldController $c -Verify $v -Recheck $g -Observe $o -DisposableReview:$ok} $managed $remote $Record $pair $old $Proof $Recheck $Observation (-not $NoReview)
-        Assert ($r.Status -ceq $Wanted -and $r.ReviewOnly -and -not $r.ReconciliationAuthorized -and -not $r.ActivationAuthorized) ('Wrong classification: '+$Wanted)
+        $case='Fixture check {0}: expected={1}; actual={2}' -f $script:FixtureCheckNo,$Wanted,$r.Status
+        Write-Host $case
+        Assert ($r.Status -ceq $Wanted -and $r.ReviewOnly -and -not $r.ReconciliationAuthorized -and -not $r.ActivationAuthorized) $case
     }
     function Inventory {
         @(Get-ChildItem -LiteralPath $fixture -File -Recurse|ForEach-Object{($_.FullName.Substring($fixture.Length))+'|'+(Hash ([IO.File]::ReadAllBytes($_.FullName)))}|Sort-Object) -join ';'
