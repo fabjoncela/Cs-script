@@ -208,6 +208,10 @@ The four web actions use one immutable primary-backend profile/graphics/CFG hist
 
 Use this map to locate the implementation and focused test. The full verification command list is below.
 
+## Managed Cafe local action status card (review source)
+
+The existing managed-only Dashboard profile details area reserves a right-hand 36% column for the action status card, without covering the version/source header or changing profile selection, button layout or permissions. The card consumes in-memory local step/effect evidence and existing Do All/Repeek structured results; it does not read logs from disk, start a worker, or open another window. RUNNING is yellow, FAILED red, confirmed COMPLETED green, and PARTIAL/unknown amber (system text colors in high contrast). The last result remains visible while another action is running. A return without evidence never becomes COMPLETED: native Play + Exec distinguishes a Steam launch request from confirmed game startup, pending Logitech work remains partial, and Capture only reports staged editor values, not a save. Existing action dialogs, Live Logs, safety checks and remote Runner behavior remain unchanged. The disposable native UI fixture tests layout at the minimum usable profile pane, evidence and mode isolation; no actual gaming action or live installation is performed.
+
 ## Profile editor and CS2 graphics UI
 
 `Show-ProfileEditor` contains one tab control. The **Mouse** tab contains Windows mouse controls and the per-profile **CS2 sensitivity** field, labeled separately from Windows pointer speed. Windows pointer speed choices display only their position from `1/11` through `11/11`; the underlying Windows speed values and apply behavior are unchanged. The selected profile's CFG is the only saved source of truth: Edit reads its `sensitivity` command from the backend or verified mirror, and Apply installs that CFG without a JSON override. Legacy `CS2Sensitivity` values in older profile JSON are ignored; exports omit the field. Every profile CFG must contain exactly one valid sensitivity command, checked on read, before Apply, and in CI.

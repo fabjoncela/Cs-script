@@ -50,6 +50,7 @@ on:
       - 'tools/Test-NvidiaDvcFallback.ps1'
       - 'tools/Test-SuperlightDevice.ps1'
       - 'tools/Test-StepResults.ps1'
+      - 'tools/Test-CafeDashboardActionStatusCard.ps1'
       - 'tools/Test-LogitechDPI.ps1'
       - 'tools/Test-EditorComboWheel.ps1'
       - 'tools/Update-Context.ps1'
@@ -111,6 +112,7 @@ on:
       - 'tools/Test-NvidiaDvcFallback.ps1'
       - 'tools/Test-SuperlightDevice.ps1'
       - 'tools/Test-StepResults.ps1'
+      - 'tools/Test-CafeDashboardActionStatusCard.ps1'
       - 'tools/Test-LogitechDPI.ps1'
       - 'tools/Test-EditorComboWheel.ps1'
       - 'tools/Update-Context.ps1'
@@ -427,6 +429,10 @@ jobs:
         shell: powershell
         run: |
           & "$env:GITHUB_WORKSPACE\tools\Test-StepResults.ps1"
+      - name: Test managed dashboard action card
+        shell: powershell
+        run: |
+          & "$env:GITHUB_WORKSPACE\tools\Test-CafeDashboardActionStatusCard.ps1"
   release-bump:
     name: Auto-bump launcher release
     runs-on: windows-latest
