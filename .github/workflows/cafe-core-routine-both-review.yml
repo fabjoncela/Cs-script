@@ -1,0 +1,20 @@
+name: Disarmed Core routine pair admission review
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/cafe-core-routine-both-review.yml'
+      - 'tools/cafe_core_routine_both_review.py'
+      - 'tools/test_cafe_core_routine_both_review.py'
+      - 'tools/CORE-ROUTINE-BOTH-REVIEW.md'
+permissions:
+  contents: read
+jobs:
+  offline-review:
+    if: github.repository == 'fabjoncela/Cs-script' && github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - run: python3 -B -m unittest discover -s tools -p test_cafe_core_routine_both_review.py
