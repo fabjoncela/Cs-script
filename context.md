@@ -839,8 +839,8 @@ Windows Cafe continues to use its existing `Show-ProfileEditor`,
 The browser editor reads the same viewer schema and backend revisions instead
 of copying those functions or introducing a second profile format.
 
-The private backend editor is intentionally separate from the public viewer
-and public Web Runner session. It is default-off, owner-authenticated with a
+The public owner-token backend editor is intentionally separate from the public
+viewer and public Web Runner session. It is default-off, owner-authenticated with a
 separate short-lived session, and saves only through the backend's append-only
 profile revision transaction. It sends exact base revision and bundle digest,
 refuses stale saves, and returns an idempotent receipt for an exact retry.
@@ -852,12 +852,13 @@ Windows runner retains Steam/account/path, graphics module,
 CS2-closed, and safe-write checks. No credentials, sync token, Steam ID, local
 path or arbitrary CFG command enters the browser.
 
-Production approval now requires deployment of the reviewed private
-HTTPS/Tailscale owner-auth bridge contract: exact identity, signed
-method/path/origin assertions, key rotation/revocation, bounded failed-auth
-handling and redacted audit retention. A separately hosted editor cannot Apply
-through the public action cookie; co-hosting at one exact origin or a separately
-reviewed private action bridge is required.
+Production approval now requires deployment of the reviewed public HTTPS
+owner-token contract: a separately scoped bearer token (never the sync or
+publish token), key rotation/revocation, bounded failed-auth handling and
+redacted audit retention. The optional signed bridge remains supported but
+Tailscale membership is not required for the public dashboard. A separately
+hosted editor cannot Apply through the public action cookie; co-hosting at one
+exact origin is required.
 
 The route is not enabled, published, or accepted on a live service by this
 checkout. The separate component-decoupling assignment and Home Agent,
