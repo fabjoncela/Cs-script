@@ -312,6 +312,8 @@ jobs:
           & "$env:GITHUB_WORKSPACE\home-remote\managed\Test-CafeManagedMigration.ps1"
           & "$env:GITHUB_WORKSPACE\home-remote\managed\Test-CafeManagedDesktop.ps1"
           & "$env:GITHUB_WORKSPACE\home-remote\managed\Test-CafeManagedAgentHandshake.ps1"
+          & $nativePowerShell -NoLogo -NoProfile -NonInteractive -File "$env:GITHUB_WORKSPACE\home-remote\managed\native\Test-CafeHomeNegativeParentRuntimeObservation.ps1"
+          if ($LASTEXITCODE -ne 0) { throw "Negative parent runtime fixture failed ($LASTEXITCODE)." }
   profiles:
     name: Profiles validation (PowerShell 5.1)
     runs-on: windows-latest
