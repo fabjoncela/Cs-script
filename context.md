@@ -832,41 +832,39 @@ This historical snapshot superseded the December 24 checkpoint at the time; see 
 ## Shared profile / CS2 editor contract (review branch)
 
 `shared-features/ProfileEditorContractV1.json` is the language-neutral
-contract for the existing Cafe profile, graphics, CFG, history and Web Runner
+contract for existing Cafe profile, graphics, CFG, history and Web Runner
 boundaries. The backend `validation.py` remains the normalization authority;
-Windows Cafe continues to use its existing `Show-ProfileEditor`,
-`Sync-ProfileToBackend`, graphics history and `Invoke-CafeWebApply*` functions.
-The browser editor reads the same viewer schema and backend revisions instead
-of copying those functions or introducing a second profile format.
+Windows Cafe continues using its existing profile editor, sync, graphics
+history and fixed Web Runner apply functions. DisplayPolicy is canonical,
+read-only `ApplyPreset`: both Windows and backend normalize every accepted
+preset to that value. Do not offer PreserveCurrent as a persistable edit.
+Graphics RefreshPolicy and exact settings remain editable.
 
-The public owner-token backend editor is intentionally separate from the public
-viewer and public Web Runner session. It is default-off, owner-authenticated with a
-separate short-lived session, and saves only through the backend's append-only
-profile revision transaction. It sends exact base revision and bundle digest,
-refuses stale saves, and returns an idempotent receipt for an exact retry.
-History restore remains a local draft operation, with separate profile and
-graphics-only history. Apply Profile and Apply CS2 Graphics use the existing
-fixed Web Runner action tickets only when the editor and Runner origins
-match, after explicit confirmation; otherwise the buttons remain disabled. The
-Windows runner retains Steam/account/path, graphics module,
-CS2-closed, and safe-write checks. No credentials, sync token, Steam ID, local
-path or arbitrary CFG command enters the browser.
+The public HTTPS editor is default-off and uses the separately scoped
+`profile-password-v1` model. A profile editor password creates a short-lived
+cookie scoped to exactly one canonical profile and credential generation.
+Existing public reads remain read-only, and ordinary public Web Runner actions
+remain passwordless. The editor preserves revision/base-digest CAS, route-bound
+idempotent receipts, history restore as a local draft, and opaque CFG. Apply
+requires a fresh scoped editor session, saved revision, explicit confirmation
+and matching editor/Runner origins; local Windows gates remain authoritative.
 
-Production approval now requires deployment of the reviewed public HTTPS
-owner-token contract: a separately scoped bearer token (never the sync or
-publish token), plaintext kept only in the approved secret manager, and only
-the token hash stored in a protected out-of-repository key file. Require key
-rotation/revocation, bounded failed-auth handling and redacted audit retention. The optional signed bridge remains supported but
-Tailscale membership is not required for the public dashboard. A separately
-hosted editor cannot Apply through the public action cookie; co-hosting at one
-exact origin is required.
+Only the independently authorized private owner-admin dashboard may issue or
+revoke a short-lived one-use, profile-bound password reset grant. The public
+`/profile-reset` page can redeem the grant via exact-origin HTTPS, without
+exposing private Home admin routes. Passwords use memory-hard salted verifiers;
+a successful atomic reset consumes the grant, advances credential generation
+and invalidates previous sessions for that profile only. FACEIT/Steam
+credentials, sync/publish tokens, local paths and arbitrary commands never
+enter the editor. Existing Home pairing, Controller, Agent, Starter, public
+actions and legacy sync/publish authorities remain unchanged.
 
-The route is not enabled, published, or accepted on a live service by this
-checkout. The separate component-decoupling assignment and Home Agent,
-Controller and Starter release paths are unchanged. Required follow-up is a
-public HTTPS deployment review, scoped owner-token acceptance, and a disposable
-browser-to-runner test; unauthenticated public writes must remain unauthorized.
-No Tailscale membership is required for the public dashboard or editor.
+See `shared-features/ProfileEditorPerProfileAuthPlan.md` for scope and
+acceptance. This is review-only, not proof of deployment. Production admission
+requires an independently reviewed private admin bridge, public HTTPS/reset
+ingress and abuse controls, disposable acceptance of authentication,
+cross-profile refusal, revocation, stale saves, history and Apply, and
+explicit approval of the exact commits.
 
 ## Managed graphics helper retention
 
