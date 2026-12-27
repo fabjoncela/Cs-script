@@ -1,0 +1,24 @@
+name: Home native parent lifetime disposable review
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/cafe-home-parent-lifetime-review.yml'
+      - 'home-remote/managed/native/CafeHomeNativeParentLifetimeReview.psm1'
+      - 'home-remote/managed/native/Test-CafeHomeNativeParentLifetimeReview.ps1'
+      - 'home-remote/managed/native/HOME-PARENT-LIFETIME-REVIEW.md'
+permissions:
+  contents: read
+jobs:
+  native-parent-lifetime:
+    if: github.repository == 'fabjoncela/Cs-script' && github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: windows-2025
+    timeout-minutes: 4
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Native PS5.1 inert process lifetime observation
+        shell: powershell
+        run: |
+          $ErrorActionPreference='Stop'
+          & ./home-remote/managed/native/Test-CafeHomeNativeParentLifetimeReview.ps1
