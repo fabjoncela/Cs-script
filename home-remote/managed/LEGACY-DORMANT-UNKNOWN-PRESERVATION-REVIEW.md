@@ -194,3 +194,31 @@ Handle and prove empty directories separately without deleting unknown data.
 The old Controller does not know this new marker: do not implement or run this
 alternative against it until an independent native coordinator can genuinely
 park/exclude all old consumers and qualify the complete recoverable protocol.
+
+
+### Native held individual-leaf characterization
+
+The isolated held-directory native run 52143870332 returned
+`NativeHeldDirectoryRenameUnavailableReviewOnly|AccessDenied|Unknown|NoAuthority`.
+This is not a recovery route. A second independent fixture
+`Test-CafeLegacyDormantUnknownLeafArchiveCharacterization.ps1` holds six
+synthetic leaves with generic read+DELETE access and no write sharing, and
+checks exact handle volume, file identity, link count and SHA-256 before and
+after exact no-replace individual native renames. It uses create-only flushed
+intent/outcome records and checks the entire synthetic source, archive and
+journal inventory. It deliberately simulates interruption following three
+moves and performs the exact inverse in reverse order, then tests all six
+moves and inverse, retaining all original leaf handles throughout. This is
+not an actual crash/restart or durable recovery demonstration. A refused
+rename is characterized only after unchanged proof and inverse of known
+completed moves; an uncertain state is retained without generic cleanup.
+No evidence move is a copy or deletion. Cleanup only removes the exact
+fresh synthetic fixture files on an established original state.
+
+An actual successful leaf rename would prove mechanics only: the real
+partially moved legacy root must remain unreadable to all old consumers by
+an independently established genuine native old-controller quiescence fence
+and fresh explicit owner consent. A protected durable journal and reboot/
+process-crash recovery, exact directory/ACL/namespace ownership and absence
+on both real private owner observations remain prerequisites. No live
+consumer, production adapter or new authority is supplied.

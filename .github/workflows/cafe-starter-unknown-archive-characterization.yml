@@ -6,6 +6,7 @@ on:
       - '.github/workflows/cafe-starter-unknown-archive-characterization.yml'
       - 'home-remote/managed/LEGACY-DORMANT-UNKNOWN-PRESERVATION-REVIEW.md'
       - 'home-remote/managed/Test-CafeLegacyDormantUnknownArchiveCharacterization.ps1'
+      - 'home-remote/managed/Test-CafeLegacyDormantUnknownLeafArchiveCharacterization.ps1'
 permissions:
   contents: read
 jobs:
@@ -24,3 +25,10 @@ jobs:
           $ps=Join-Path ([Environment]::SystemDirectory) 'WindowsPowerShell\v1.0\powershell.exe'
           & $ps -NoLogo -NoProfile -NonInteractive -File ./home-remote/managed/Test-CafeLegacyDormantUnknownArchiveCharacterization.ps1
           if($LASTEXITCODE){throw 'Inert held archive characterization failed.'}
+      - name: Held native individual leaf characterization (partial and full inverse; no authority)
+        shell: powershell
+        run: |
+          $ErrorActionPreference='Stop'
+          $ps=Join-Path ([Environment]::SystemDirectory) 'WindowsPowerShell\v1.0\powershell.exe'
+          & $ps -NoLogo -NoProfile -NonInteractive -File ./home-remote/managed/Test-CafeLegacyDormantUnknownLeafArchiveCharacterization.ps1
+          if($LASTEXITCODE){throw 'Inert held leaf archive characterization failed.'}
