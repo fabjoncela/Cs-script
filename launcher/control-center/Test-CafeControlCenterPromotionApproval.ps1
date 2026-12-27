@@ -51,14 +51,68 @@ Reject {Assert-CafeCenterPromotionEnvironment $policy $branches ([pscustomobject
 $files=@{'CafeControlCenter.ps1'=@{Hash=$a.companionSha256;Size=$a.companionBytes};'control-center-proof.jsonl'=@{Hash=$a.proofSha256;Size=$a.proofBytes}}
 Assert-CafeCenterPromotionFiles $a $files
 $bad=$files.Clone();$bad['control-center-proof.jsonl']=@{Hash=('0'*64);Size=$a.proofBytes};Reject {Assert-CafeCenterPromotionFiles $a $bad} 'changed proof bytes'
-$release=[pscustomobject]@{tag_name=$a.tag;draft=$false;prerelease=$true;immutable=$true;published_at='2026-12-24T21:00:00Z';assets=@(foreach($n in $files.Keys){[pscustomobject]@{name=$n;size=$files[$n].Size;digest=('sha256:'+$files[$n].Hash);state='uploaded'}})}
-Assert-CafeCenterPromotionRelease $a $release $files $false
-$bad=Clone-Model $release;$bad.immutable=$false;Reject {Assert-CafeCenterPromotionRelease $a $bad $files $false} 'mutable published release'
-$bad=Clone-Model $release;$bad.prerelease=$false;Reject {Assert-CafeCenterPromotionRelease $a $bad $files $false} 'Latest-capable release'
-$bad=Clone-Model $release;$bad.assets[0].digest='sha256:'+('0'*64);Reject {Assert-CafeCenterPromotionRelease $a $bad $files $false} 'changed released asset'
+$assetId=100
+$release=[pscustomobject]@{id=55L;tag_name=$a.tag;draft=$false;prerelease=$true;immutable=$true;published_at='2026-12-24T21:00:00Z';assets=@(foreach($n in $files.Keys){[pscustomobject]@{id=(++$assetId);name=$n;size=$files[$n].Size;digest=('sha256:'+$files[$n].Hash);state='uploaded'}})}
+Assert-CafeCenterPromotionRelease $a $release $files $false 55
+$bad=Clone-Model $release;$bad.immutable=$false;Reject {Assert-CafeCenterPromotionRelease $a $bad $files $false 55} 'mutable published release'
+$bad=Clone-Model $release;$bad.prerelease=$false;Reject {Assert-CafeCenterPromotionRelease $a $bad $files $false 55} 'Latest-capable release'
+$bad=Clone-Model $release;$bad.assets[0].digest='sha256:'+('0'*64);Reject {Assert-CafeCenterPromotionRelease $a $bad $files $false 55} 'changed released asset'
+$bad=Clone-Model $release;$bad.id=56;Reject {Assert-CafeCenterPromotionRelease $a $bad $files $false 55} 'wrong released ID'
+$bad=Clone-Model $release;$bad.assets[0].id=$bad.assets[1].id;Reject {Assert-CafeCenterPromotionRelease $a $bad $files $false 55} 'duplicate asset ID'
+$draft=Clone-Model $release;$draft.draft=$true;$draft.immutable=$false;$draft.published_at=$null;$draft.assets=@()
+Assert-CafeCenterPromotionRelease $a $draft $files $true 55 @()
+$bad=Clone-Model $draft;$bad.published_at=$release.published_at;Reject {Assert-CafeCenterPromotionRelease $a $bad $files $true 55 @()} 'draft has published timestamp'
+$bad=Clone-Model $release;$bad.published_at=$null;Reject {Assert-CafeCenterPromotionRelease $a $bad $files $false 55} 'published release missing timestamp'
+$bad=Clone-Model $release;$bad.published_at=123;Reject {Assert-CafeCenterPromotionRelease $a $bad $files $false 55} 'published release nonstring timestamp'
+$other="cafelauncher-web-runner-v0.7.17`t33";$same="$($a.tag)`t55"
+Assert-CafeCenterDestinationInventory $a.tag 0 @($other)
+Assert-CafeCenterDestinationInventory $a.tag 0 @($other,$same) 55
+Reject {Assert-CafeCenterDestinationInventory $a.tag 0 @($other,$same)} 'existing hidden draft'
+Reject {Assert-CafeCenterDestinationInventory $a.tag 1 @($other)} 'failed paginated inventory'
+Reject {Assert-CafeCenterDestinationInventory $a.tag 0 @($other,'malformed')} 'malformed inventory row'
+Reject {Assert-CafeCenterDestinationInventory $a.tag 0 @($other,"another`t33")} 'duplicate numeric release ID'
+Reject {Assert-CafeCenterDestinationInventory $a.tag 0 @($other,"cafelauncher-web-runner-v0.7.17`t34")} 'duplicate release tag'
+Reject {Assert-CafeCenterDestinationInventory $a.tag 0 @($other) 55} 'missing expected release ID'
+Reject {Assert-CafeCenterDestinationInventory $a.tag 0 @($other,$same) 56} 'wrong expected release ID'
+$draft.assets=@($release.assets[0]);$name=$draft.assets[0].name
+Assert-CafeCenterPromotionRelease $a $draft $files $true 55 @($name)
+Reject {Assert-CafeCenterPromotionRelease $a $draft $files $true 55 @()} 'unexpected asset before upload'
+Reject {Assert-CafeCenterPromotionRelease $a $draft $files $false 55 @($name)} 'incomplete final release'
+$latest=Clone-Model $release;$latest.tag_name='cafelauncher-web-runner-v0.7.17';$latest.prerelease=$false
+$before=Get-CafeCenterLatestIdentity $latest
+$bad=Clone-Model $latest;$bad.id++;if((Get-CafeCenterLatestIdentity $bad) -ceq $before){throw 'Latest release ID change ignored.'}
+$bad=Clone-Model $latest;$bad.assets[0].id+=100;if((Get-CafeCenterLatestIdentity $bad) -ceq $before){throw 'Latest asset ID change ignored.'}
+$bad=Clone-Model $latest;$bad.assets[0].digest='sha256:'+('1'*64);if((Get-CafeCenterLatestIdentity $bad) -ceq $before){throw 'Latest asset digest change ignored.'}
+$bad=Clone-Model $latest;$bad.assets[0].size++;if((Get-CafeCenterLatestIdentity $bad) -ceq $before){throw 'Latest asset size change ignored.'}
+$bad=Clone-Model $latest;$bad.immutable=$false;Reject {Get-CafeCenterLatestIdentity $bad} 'mutable Latest'
+$bad=Clone-Model $latest;$bad.tag_name=$a.tag;Reject {Get-CafeCenterLatestIdentity $bad} 'wrong Latest family'
 $tokens=$null;$errors=$null
-$null=[Management.Automation.Language.Parser]::ParseFile((Join-Path $PSScriptRoot 'Publish-CafeControlCenterIndependentCompanion.ps1'),[ref]$tokens,[ref]$errors)
+$ast=[Management.Automation.Language.Parser]::ParseFile((Join-Path $PSScriptRoot 'Publish-CafeControlCenterIndependentCompanion.ps1'),[ref]$tokens,[ref]$errors)
 if($errors.Count){throw 'Publisher parse failed.'}
+# Exercise the exact private numeric/readback helper from the disarmed
+# publisher with inert API responses only. Never dot-source the publisher.
+& {
+    $tag=$a.tag;$observedIds=@{}
+    $helper=$ast.Find({param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -ceq 'Assert-CenterDestination'},$true)
+    if(-not $helper){throw 'Missing exact numeric destination helper.'}
+    . ([scriptblock]::Create($helper.Extent.Text))
+    $fixtureResponse=Clone-Model $release;$fixtureResponse.draft=$true;$fixtureResponse.immutable=$false;$fixtureResponse.published_at=$null;$fixtureResponse.assets=@()
+    $expectedEndpoint='releases/55'
+    function Assert-CenterInventory([long]$ExpectedId){Assert-CafeCenterDestinationInventory $tag 0 @($same) $ExpectedId}
+    function Read-CenterApi($Endpoint){if($Endpoint -cne $expectedEndpoint){throw 'Wrong numeric readback route.'};return $fixtureResponse}
+    Assert-CenterDestination 55 $true @()
+    $fixtureResponse.assets=@($release.assets[0])
+    Assert-CenterDestination 55 $true @($release.assets[0].name)
+    $fixtureResponse=Clone-Model $fixtureResponse;$fixtureResponse.assets[0].id+=50
+    Reject {Assert-CenterDestination 55 $true @($release.assets[0].name)} 'changed previously uploaded asset ID'
+    $fixtureResponse=Clone-Model $release;$expectedEndpoint='releases/tags/'+$tag
+    Assert-CenterDestination 55 $false @($files.Keys) -ByTag
+}
+$publisher=[IO.File]::ReadAllText((Join-Path $PSScriptRoot 'Publish-CafeControlCenterIndependentCompanion.ps1'))
+if($publisher -match '(?i)release upload' -or
+   -not $publisher.Contains('Invoke-CafeCenterExactAssetUpload $draft.id $name $files[$name] $env:GH_TOKEN') -or
+   -not $publisher.Contains('Assert-CenterDestination $draft.id $false $names -ByTag')){throw 'Publisher does not retain exact ID-bound upload/final readback.'}
+
 $workflow=[IO.File]::ReadAllText((Join-Path $PSScriptRoot '../../.github/workflows/cafe-control-center-github-promote.yml'))
 if($workflow -notmatch '(?m)^    if: \$\{\{ false \}\}\r?$' -or $workflow -match '(?m)^  workflow_dispatch:'){throw 'Promotion workflow must stay disarmed.'}
 'PASS: exact independent retained build, separate paired/native/owner acceptance, protected main/reviewer/immutability and exact final prerelease asset gates. Synthetic evidence only; no GitHub write or actual publication.'
