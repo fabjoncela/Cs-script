@@ -8,7 +8,6 @@ on:
       - 'web-runner/CafeLauncherWebRunner.manifest'
       - 'tools/Test-WebRunnerInstall.ps1'
       - 'tools/Test-WebRunnerCompatibility.ps1'
-      - '.github/workflows/web-runner-release.yml'
   workflow_dispatch:
 
 concurrency:
@@ -20,7 +19,7 @@ permissions:
 
 jobs:
   build-and-release:
-    if: github.ref == 'refs/heads/main'
+    if: github.ref == 'refs/heads/main' && (github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && !contains(github.event.head_commit.message, '[cafe-code-only]')))
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
