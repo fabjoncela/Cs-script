@@ -12,6 +12,7 @@ import urllib.request
 
 REPO = "fabjoncela/Cs-script"
 PLAN = ".github/cafe-routine-release.json"
+ROUTINE_BOTH_INTENT = ".github/cafe-core-routine-both-intent.json"
 FAMILIES = {
     "Core": ("core", "cafe-managed-github-release.yml", "publish_home"),
     "Home": ("home", "cafe-managed-github-release.yml", "publish_home"),
@@ -106,13 +107,15 @@ def wait_for_continuation(api, family, version, source, wait_id, is_reviewed,
         sleep(5)
 
 
-def route(api, family, version, source, ready, auto_core_publish=False):
+def route(api, family, version, source, ready, auto_core_publish=False, routine_both=None):
     if family == "None":
         return "NoRoutineReleaseRequested"
     if family == "ControlCenter":
         return "ControlCenterNoReviewedProductionWorkflow"
     if not SHA.fullmatch(source):
         raise ValueError("Invalid reviewed source")
+    if routine_both is not None and (family != "Core" or auto_core_publish or ready):
+        raise ValueError("Conflicting routine pair or legacy Core policy")
     stem, workflow, build_flag = FAMILIES[family]
     tag = f"cafe-github-{stem}-v{version}"
     setup = f"cafe-github-core-setup-v{version}"
@@ -137,6 +140,17 @@ def route(api, family, version, source, ready, auto_core_publish=False):
         if name in by_tag:
             safe_release(by_tag[name], name)
 
+    if routine_both is not None:
+        # No fallback into sequential or old-ready-ptr publication after a
+        # partial result. The committed owner intent must qualify before any
+        # new tag, build, pilot, or protected pair dispatch.
+        if (tag in by_tag) != (setup in by_tag):
+            raise ValueError("Prior partial routine pair requires inspection")
+        if tag not in by_tag:
+            routine_both.owner_intent(version,source)
+            existing=routine_both.resume_marker(version,source)
+            if existing:
+                return existing
     ref = api.get("git/ref/tags/" + tag, missing=True)
     if ref is None:
         if by_tag:
@@ -210,7 +224,7 @@ def route(api, family, version, source, ready, auto_core_publish=False):
     # and immutability before publication.
     pointer = f"{family}|{version}|{source}|{run['id']}"
     core_pilot = None
-    if family == "Core" and ready != pointer:
+    if family == "Core" and (routine_both is not None or ready != pointer):
         # Ordinary Core has an independently enrolled previous public release
         # and a repeatable real standard-user hosted pilot, so it can produce
         # its own exact receipt. This does not enroll or touch an owner PC.
@@ -234,6 +248,8 @@ def route(api, family, version, source, ready, auto_core_publish=False):
         core_pilot = str(pilot["id"])
         if not re.fullmatch("[1-9][0-9]{0,18}", core_pilot):
             raise ValueError("Invalid retained routine pilot ID")
+        if routine_both is not None:
+            return routine_both.dispatch(version,source,run["id"],int(core_pilot))
         if not auto_core_publish:
             return "RoutineCorePilotVerifiedAwaitingOwnerPolicy"
     elif ready != pointer:
@@ -352,8 +368,20 @@ def main():
             print("ContinuationSourceStillPending; scheduled fallback will recheck")
             return
         api.assert_plan_current()
-    print(route(api, family, version, source, os.environ.get("CAFE_ROUTINE_PROMOTION_READY", ""),
-                auto_core_publish=os.environ.get("CAFE_CORE_ROUTINE_PROMOTION_ENABLED") == "true"))
+    bridge=None
+    pair_policy=os.environ.get("CAFE_CORE_ROUTINE_BOTH_ENABLED","")
+    legacy_policy=os.environ.get("CAFE_CORE_ROUTINE_PROMOTION_ENABLED","")
+    ready=os.environ.get("CAFE_ROUTINE_PROMOTION_READY","")
+    if family == "Core":
+        if pair_policy not in ("","false","true"):
+            raise ValueError("Unknown routine pair policy")
+        if pair_policy == "true":
+            if legacy_policy not in ("","false") or ready or os.environ.get("CAFE_CORE_PAIRED_PROMOTION_ENABLED") != "true":
+                raise ValueError("Conflicting or unavailable protected routine pair policy")
+            from cafe_core_routine_both_bridge import RoutineBothBridge
+            bridge=RoutineBothBridge(api,".",head)
+    print(route(api,family,version,source,ready,
+                auto_core_publish=legacy_policy=="true",routine_both=bridge))
 
 
 if __name__ == "__main__":

@@ -9,6 +9,14 @@ if($env:GITHUB_ACTIONS -cne 'true' -or $env:GITHUB_EVENT_NAME -cne 'workflow_dis
     throw 'The exact Core source and files must match protected standard-user pilot approval on the main promotion workflow.'
 }
 Import-Module (Join-Path $PSScriptRoot 'CafeCorePromotionApproval.psm1') -Force -DisableNameChecking
+$paired=$env:REQUESTED_CORE_PACKAGE -cin @('Both','RoutineBoth')
+if($env:REQUESTED_CORE_PACKAGE -ceq 'RoutineBoth' -and
+   ($RoutinePilotRunId -or $env:CAFE_ROUTINE_RELEASES_ENABLED -cne 'true' -or $env:CAFE_CORE_ROUTINE_BOTH_ENABLED -cne 'true' -or
+    $env:CAFE_CORE_PAIRED_PROMOTION_ENABLED -cne 'true' -or ($env:CAFE_CORE_ROUTINE_PROMOTION_ENABLED -cnotin @($null,'','false')) -or
+    $env:GITHUB_ACTOR -cne 'github-actions[bot]' -or $env:GITHUB_TRIGGERING_ACTOR -cne 'github-actions[bot]' -or
+    $env:GITHUB_RUN_ATTEMPT -cne '1')){
+    throw 'Distinct protected routine pair lane required.'
+}
 $receipt=$env:APPROVED_CORE_PROMOTIONS
 if($RoutinePilotRunId){
     if($RoutinePilotRunId -cnotmatch '\A[1-9][0-9]{0,18}\z'){throw 'Invalid routine Core pilot run ID.'}
@@ -17,7 +25,6 @@ if($RoutinePilotRunId){
 }
 $approved=Get-CafeCorePromotionApproval $Version $receipt $Package
 $setup=$Package -ceq 'Setup'
-$paired=$env:REQUESTED_CORE_PACKAGE -ceq 'Both'
 if($paired){Import-Module (Join-Path $PSScriptRoot 'CafeCoreExactAssetUpload.psm1') -Force -DisableNameChecking}
 $sourceRef="refs/tags/$($approved.tag)"
 $tag=if($setup){"cafe-github-core-setup-v$Version"}else{$approved.tag}

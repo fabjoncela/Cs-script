@@ -9,7 +9,7 @@ from unittest.mock import patch
 
 from cafe_core_release_intent_prepare import prepare_review_intent
 from cafe_core_release_intent_stage import stage_review_intent, _canonical_review_sha
-from cafe_routine_releases import PLAN, parse_plan
+from cafe_routine_releases import PLAN, ROUTINE_BOTH_INTENT, parse_plan
 from test_cafe_core_plan_sync_review import CORE, OLD, V
 from test_cafe_core_release_intent_prepare import IntentFixture
 
@@ -67,6 +67,44 @@ class IntentStageTests(unittest.TestCase):
         with self.assertRaises(ValueError): self.stage()
         self.assertEqual(self.git("diff", "--cached", "--name-only"), PLAN)
 
+    def test_routine_pair_plan_and_owner_intent_stage_atomically(self):
+        result=self.stage(stage_routine_both_intent=True)
+        self.assertEqual(result["status"],"CorePlanAndRoutineBothIntentStagedLocallyReviewOnlyNotCommitted")
+        self.assertEqual(self.git("diff","--cached","--name-only").splitlines(),sorted([PLAN,ROUTINE_BOTH_INTENT]))
+        raw=(self.repo/ROUTINE_BOTH_INTENT).read_bytes()
+        self.assertEqual(json.loads(raw),self.intent["proposal"])
+        self.assertEqual(result["routineIntentSha256"],hashlib.sha256(raw).hexdigest())
+        self.assertEqual(self.git("diff","--name-only"),"")
+        self.assertEqual(self.git("rev-parse","HEAD"),self.source)
+        with self.assertRaises(ValueError):self.stage(stage_routine_both_intent=True)
+    def test_routine_pair_replaces_only_exact_existing_prior_intent(self):
+        previous=self.intent["proposal"]
+        self.git("reset","--hard",self.base)
+        dest=self.repo/ROUTINE_BOTH_INTENT
+        dest.write_text(json.dumps(previous,sort_keys=True,separators=(",",":"))+"\n")
+        self.git("add",ROUTINE_BOTH_INTENT);self.git("commit","-m","prior retained intent")
+        self.base=self.git("rev-parse","HEAD")
+        (self.repo/"fixture.txt").write_text("new intended source")
+        self.git("add","fixture.txt");self.git("commit","-m","new source")
+        self.source=self.git("rev-parse","HEAD")
+        self.api=IntentFixture(self.base,self.source)
+        self.coordinates.update(base=self.base,source=self.source)
+        self.intent=prepare_review_intent(self.api,self.repo,**self.coordinates)
+        self.digest=_canonical_review_sha(self.intent)
+        self.git("config","core.autocrlf","true")
+        self.git("checkout-index","-f","--",PLAN,ROUTINE_BOTH_INTENT)
+        result=self.stage(stage_routine_both_intent=True)
+        self.assertEqual(result["routineIntentPath"],ROUTINE_BOTH_INTENT)
+        self.assertEqual(json.loads(self.git("show",":"+ROUTINE_BOTH_INTENT)),self.intent["proposal"])
+        self.assertEqual(self.git("diff","--name-only"),"")
+    def test_routine_pair_intent_bad_destination_refused_before_plan_write(self):
+        dest=self.repo/ROUTINE_BOTH_INTENT
+        dest.write_text("foreign")
+        with self.assertRaises(ValueError):self.stage(stage_routine_both_intent=True)
+        self.assertEqual(dest.read_text(),"foreign")
+        self.assertEqual(self.plan.read_bytes(),self.before)
+        dest.unlink()
+        self.unchanged()
     def test_windows_crlf_checkout_preserves_canonical_index(self):
         self.git("config", "core.autocrlf", "true")
         self.git("checkout-index", "-f", "--", PLAN)
