@@ -7,6 +7,8 @@ on:
       - 'tools/Test-WebRunnerInstall.ps1'
       - 'tools/Test-WebRunnerReadinessRegistry.ps1'
       - '.github/workflows/web-runner-readiness-review.yml'
+      - '.github/workflows/web-runner-release.yml'
+      - 'tools/test_web_runner_release_guard.py'
 permissions:
   contents: read
 jobs:
@@ -14,6 +16,8 @@ jobs:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
+      - name: Verify code-only Runner release eligibility
+        run: python tools/test_web_runner_release_guard.py
       - name: Test and compile without live protocol registration or publication
         shell: powershell
         run: |

@@ -30,6 +30,14 @@ Start with [architecture and maintenance](docs/CAFE-MAINTENANCE.md) for ownershi
 
 ### Release trust going forward
 
+**Web Runner release admission:** Source-only Runner merges must carry the existing
+`[cafe-code-only]` marker in the actual main push head commit message. The
+Runner publication job skips that push before build, while ordinary reviewed
+version-bump pushes and explicit main-branch dispatch retain the existing
+immutable-release byte checks. Editing the release workflow itself no longer
+starts its release run. Review CI and the source-only eligibility fixture remain
+separate from publication.
+
 For future Managed Cafe and Home Agent releases, GitHub Actions must
 automatically generate artifact attestations for the exact release files.
 Windows must verify the expected repository, release workflow, source,
