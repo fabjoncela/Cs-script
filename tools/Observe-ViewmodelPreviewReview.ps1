@@ -16,7 +16,7 @@ foreach($name in @('ConvertFrom-CafeCS2ViewmodelCommands','ConvertFrom-CafeCS2Vi
     if($definitions.Count -ne 1){throw ('Missing or duplicate pure viewmodel parser: '+$name)}
     . ([scriptblock]::Create($definitions[0].Extent.Text))
 }
-function Get-FixedRefusal([string]$Message){
+function Get-FixedRefusal([string]$Message,[string]$CaseId,[string]$ErrorType){
     if($Message -ceq 'Viewmodel command text is too long.'){return 'too-long'}
     if($Message.StartsWith('Invalid value for ',[StringComparison]::Ordinal)){return 'invalid-number'}
     if($Message.StartsWith('Out-of-range value for ',[StringComparison]::Ordinal)){return 'out-of-range'}
@@ -24,11 +24,14 @@ function Get-FixedRefusal([string]$Message){
     if($Message.StartsWith('Paste contains more than one hand-switch bind for ',[StringComparison]::Ordinal)){return 'duplicate-bind'}
     if($Message.StartsWith('Paste at least one supported viewmodel ',[StringComparison]::Ordinal)){return 'empty'}
     if($Message.StartsWith('A built-in preset cannot be combined with custom FOV or offsets.',[StringComparison]::Ordinal)){return 'preset-conflict'}
-    throw 'Native fixture returned an unexpected refusal category.'
+    throw ('Native fixture returned an unexpected refusal category: '+$CaseId+' ['+$ErrorType+']')
 }
 function Observe-Case($case){
-    try{$decoded=ConvertFrom-CafeCS2ViewmodelPaste -Text $case.text}
-    catch{return [ordered]@{id=$case.id;status='reject';reason=(Get-FixedRefusal $_.Exception.Message)}}
+    # The real launcher has no strict-mode directive. Its legacy parser
+    # reads optional regex-group keys before checking the fallback; match the
+    # native call scope only, preserving strict guards/projection outside it.
+    try{$decoded=& {param([string]$Text) Set-StrictMode -Off;ConvertFrom-CafeCS2ViewmodelPaste -Text $Text} $case.text}
+    catch{return [ordered]@{id=$case.id;status='reject';reason=(Get-FixedRefusal $_.Exception.Message $case.id ($_.Exception.GetType().Name))}}
     $convars=[ordered]@{};$binds=[ordered]@{}
     $allowed=@('viewmodel_fov','viewmodel_offset_x','viewmodel_offset_y','viewmodel_offset_z','viewmodel_presetpos','cl_prefer_lefthanded')
     foreach($name in @($decoded.Convars.Keys|Sort-Object)){
