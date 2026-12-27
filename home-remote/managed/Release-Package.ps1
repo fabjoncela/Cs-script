@@ -437,7 +437,7 @@ function Add-AttestedManagedDeferredEditorHelper {
         '# END CAFE_ATTESTED_MANAGED_LAZY_EDITOR_V1'
     )
     $text=$text.Replace($region,($lines -join $nl))
-    $caller='function Show-ProfileEditor {'+$nl+'    param([Parameter(Mandatory=$true)][string]$ProfileName,[switch]$CaptureOnOpen)'+$nl+'    if(-not $script:GamingProfiles.Contains($ProfileName)){throw "Unknown profile: $ProfileName"}'
+    $caller='function Show-ProfileEditor {'+$nl+'    param([Parameter(Mandatory=$true)][string]$ProfileName,[switch]$CaptureOnOpen,[scriptblock]$DashboardObserver)'+$nl+'    if(-not $script:GamingProfiles.Contains($ProfileName)){throw "Unknown profile: $ProfileName"}'
     if([regex]::Matches($text,[regex]::Escape($caller)).Count -ne 1){throw 'Exact editor first-action anchor differs.'}
     $text=$text.Replace($caller,$caller+$nl+'    Initialize-CafeDeferredEditorHelper')
     $offset=$text.IndexOf($marker,[StringComparison]::Ordinal)

@@ -75,6 +75,7 @@ try{
     $button=[Windows.Forms.Button]::new();$button.Tag='Apply';$button.Text='Apply profile'
     $script:ProfileDashboardButtons=@{Apply=$button}
     $script:FixtureCalls=0
+    function Write-Log {param($Message,$Level) throw ('Unexpected dispatcher fixture exception: '+$Message)}
     function Update-SelectedProfileCard {param($Name)}
     function Invoke-GamingProfile {param($ProfileName,$DashboardObserver) $script:FixtureCalls++; & $DashboardObserver 'ApplyStep' $ProfileName 'RUNNING' 'Apply'}
     try{

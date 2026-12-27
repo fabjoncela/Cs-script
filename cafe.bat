@@ -11536,6 +11536,15 @@ function Invoke-LogitechDpiButton {
         [void][System.Windows.Forms.MessageBox]::Show($_.Exception.Message,'Logitech DPI','OK','Warning')
     }
 }
+function Get-CafeDashboardEvidenceState {
+    param([object[]]$Steps,[object[]]$Outcomes)
+    $good=@($Outcomes|Where-Object{$_.Status -ceq 'APPLIED'}).Count
+    $bad=@($Steps|Where-Object{$_.Status -ceq 'FAILED'}).Count + @($Outcomes|Where-Object{$_.Status -ceq 'FAILED'}).Count
+    $uncertain=@($Steps|Where-Object{$_.Status -cne 'SUCCESS'}).Count + @($Outcomes|Where-Object{$_.Status -cne 'APPLIED' -and -not (Test-CafeNonblockingProfileSkip $_)}).Count
+    if($good -eq 0 -and $bad -gt 0){return @{State='FAILED';Text='No applied effects confirmed. See Live Logs.'}}
+    if(-not @($Steps|Where-Object{$_}).Count -or $good -eq 0 -or $uncertain -gt 0){return @{State='PARTIAL';Text='Some effects need review. See Live Logs.'}}
+    return @{State='COMPLETED';Text='Reported settings confirmed.'}
+}
 function Invoke-GamingProfile {
     param([Parameter(Mandatory=$true)][string]$ProfileName,[switch]$WebAction,$WebSnapshot,[long]$WebSteamUserId=0,[string]$WebCfgDirectory='', [string]$WebSteamPath='',[scriptblock]$DashboardObserver)
     if (-not $script:GamingProfiles.Contains($ProfileName)) {
@@ -14135,15 +14144,6 @@ function New-Tile {
 		$button.Size=New-Object System.Drawing.Size(198,58)
 		$toolsFlow.Controls.Add($button)
 }
-function Get-CafeDashboardEvidenceState {
-    param([object[]]$Steps,[object[]]$Outcomes)
-    $good=@($Outcomes|Where-Object{$_.Status -ceq 'APPLIED'}).Count
-    $bad=@($Steps|Where-Object{$_.Status -ceq 'FAILED'}).Count + @($Outcomes|Where-Object{$_.Status -ceq 'FAILED'}).Count
-    $uncertain=@($Steps|Where-Object{$_.Status -cne 'SUCCESS'}).Count + @($Outcomes|Where-Object{$_.Status -cne 'APPLIED' -and -not (Test-CafeNonblockingProfileSkip $_)}).Count
-    if($good -eq 0 -and $bad -gt 0){return @{State='FAILED';Text='No applied effects confirmed. See Live Logs.'}}
-    if(-not @($Steps|Where-Object{$_}).Count -or $good -eq 0 -or $uncertain -gt 0){return @{State='PARTIAL';Text='Some effects need review. See Live Logs.'}}
-    return @{State='COMPLETED';Text='Reported settings confirmed.'}
-}
 function Set-CafeDashboardCardText {
     param([string]$State,[string]$Step,[string]$Result)
     if(-not $script:DashboardActionCardStatus -or $script:DashboardActionCardStatus.IsDisposed){return}
@@ -14220,7 +14220,8 @@ function Invoke-CafeProfileDashboardAction($Button){
         $script:DashboardActionCardAction.Text=$oldText+' | '+$selectedProfile
         Set-CafeDashboardCardText 'RUNNING' 'Preparing action...' ''
         $ownedCardContext=$script:DashboardActionCardState
-        $script:DashboardActionCardObserver={param($event,$run,$state,$text)Update-CafeDashboardActionCardObservation $event $run $state $text $ownedCardContext}.GetNewClosure()
+        $ownedCardUpdate=(Get-Command Update-CafeDashboardActionCardObservation -CommandType Function -ErrorAction Stop).ScriptBlock
+        $script:DashboardActionCardObserver={param($event,$run,$state,$text)& $ownedCardUpdate $event $run $state $text $ownedCardContext}.GetNewClosure()
     }catch{$actionCardEnabled=$false;$script:DashboardActionCardObserver=$null}}
     $cardObserver=if($actionCardEnabled){$script:DashboardActionCardObserver}else{$null}
     try{
