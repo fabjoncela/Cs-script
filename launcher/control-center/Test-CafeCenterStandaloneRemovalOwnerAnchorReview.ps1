@@ -9,7 +9,7 @@ try{
     $null=New-Item -Path $root -ItemType Directory -ErrorAction Stop
     if([IO.File]::GetAttributes($root) -band [IO.FileAttributes]::ReparsePoint){throw 'Redirected inert fixture root.'}
     $csc=Join-Path ([Environment]::GetFolderPath([Environment+SpecialFolder]::Windows)) 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
-    & $csc /nologo /target:exe /platform:x64 /r:System.Security.dll "/out:$out" (Join-Path $native 'StandaloneRemovalCore.cs') (Join-Path $native 'StandaloneRemovalOwnerAnchorFixture.cs')
+    & $csc /nologo /target:exe /platform:x64 /r:System.Security.dll "/out:$out" (Join-Path $native 'StandaloneRemovalCore.cs') (Join-Path $native 'StandaloneRemovalOwnerAnchorCore.cs') (Join-Path $native 'StandaloneRemovalOwnerAnchorFixture.cs')
     if($LASTEXITCODE -ne 0){throw 'Disarmed owner anchor fixture compile failed.'}
     $sha=(Get-FileHash -LiteralPath $out).Hash
     & $out

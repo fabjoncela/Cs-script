@@ -11,9 +11,10 @@ if($dest -cne $Destination -or [IO.Path]::GetDirectoryName($dest) -ine $temp -or
 $null=New-Item -Path $dest -ItemType Directory -ErrorAction Stop
 if([IO.File]::GetAttributes($dest) -band [IO.FileAttributes]::ReparsePoint){throw 'Redirected disposable build path.'}
 $core=Join-Path $PSScriptRoot 'StandaloneRemovalCore.cs'
+$anchorCore=Join-Path $PSScriptRoot 'StandaloneRemovalOwnerAnchorCore.cs'
 $hostSource=Join-Path $PSScriptRoot 'StandaloneRemovalBuildHost.cs'
 $fixture=Join-Path $PSScriptRoot 'StandaloneRemovalIntegrationFixture.cs'
-$sourceFiles=@($core,$hostSource)
+$sourceFiles=@($core,$anchorCore,$hostSource)
 $held=[Collections.Generic.List[IO.FileStream]]::new()
 try{
     foreach($source in $sourceFiles){$held.Add([IO.FileStream]::new($source,'Open','Read','Read'))}
@@ -36,7 +37,7 @@ try{
     $held.Add([IO.FileStream]::new($pin,'Open','Read','Read'))
     $exe=Join-Path $dest 'CafeCenterStandaloneRemoval.exe'
     $csc=Join-Path ([Environment]::GetFolderPath([Environment+SpecialFolder]::Windows)) 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
-    & $csc /nologo /target:exe /platform:x64 /r:System.Security.dll "/out:$exe" "/resource:$manifest,CafeCenterStandaloneRemoval.Policy" $core $hostSource $pin
+    & $csc /nologo /target:exe /platform:x64 /r:System.Security.dll "/out:$exe" "/resource:$manifest,CafeCenterStandaloneRemoval.Policy" $core $anchorCore $hostSource $pin
     if($LASTEXITCODE -ne 0){throw 'Disarmed helper compile failed.'}
     # Only bundle integrity and fixed pre-observation refusal; never a live
     # removal or registration. All unexpected arguments must refuse.
