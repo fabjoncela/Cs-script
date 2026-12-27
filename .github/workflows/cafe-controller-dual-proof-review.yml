@@ -1,0 +1,25 @@
+name: Review exact retained Home controller 26.6 and 27.4 proofs
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - '.github/workflows/cafe-controller-dual-proof-review.yml'
+      - 'launcher/managed/controller-proof-review/**'
+permissions:
+  contents: read
+  actions: read
+jobs:
+  native-dual-proof:
+    if: github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: windows-2025
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Verify both exact archived GitHub proofs and inert native resource behavior
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CAFE_CONTROLLER_DUAL_PROOF_REVIEW: READONLY-NATIVE-266-274
+        run: ./launcher/managed/controller-proof-review/Invoke-ControllerDualProofReview.ps1
