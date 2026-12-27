@@ -1,0 +1,161 @@
+name: Cafe Home FutureAuto49 isolated review build
+on:
+  workflow_dispatch:
+    inputs:
+      source_sha:
+        description: Independently reviewed exact candidate source SHA
+        required: true
+        type: string
+      review_version:
+        description: Exact matched runtime/controller review version (not a release)
+        required: true
+        type: string
+      minimum_version:
+        description: Independently approved lower version floor
+        required: true
+        type: string
+permissions:
+  contents: read
+jobs:
+  review-only:
+    if: github.repository == 'fabjoncela/Cs-script' && github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/review/home-controller-future-auto49-delivery' && github.actor == 'fabjoncela' && github.triggering_actor == 'fabjoncela' && github.run_attempt == 1
+    runs-on: windows-2025
+    timeout-minutes: 12
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Match reviewed source and build runtime and controller without activation
+        shell: powershell
+        env:
+          SOURCE: ${{ inputs.source_sha }}
+          VERSION: ${{ inputs.review_version }}
+          FLOOR: ${{ inputs.minimum_version }}
+        run: |
+          $ErrorActionPreference='Stop'
+          if($env:SOURCE -cnotmatch '\A[a-f0-9]{40}\z' -or $env:SOURCE -cne $env:GITHUB_SHA -or
+             (git rev-parse HEAD) -cne $env:SOURCE -or $LASTEXITCODE){throw 'Exact reviewed source required.'}
+          foreach($v in @($env:VERSION,$env:FLOOR)){
+            if($v -cnotmatch '\A[0-9]{4}\.[0-9]{2}\.[0-9]{2}\.[1-9][0-9]{0,8}\z'){throw 'Exact review version required.'}
+          }
+          if([version]$env:VERSION -le [version]$env:FLOOR){throw 'Review version must exceed approved floor.'}
+          $dirty=@(git status --porcelain)
+          if($LASTEXITCODE -or $dirty.Count){throw 'Expected clean source.'}
+          $runtime=Join-Path $env:RUNNER_TEMP 'CafeFutureAuto49Runtime'
+          $controller=Join-Path $env:RUNNER_TEMP 'CafeFutureAuto49Controller'
+          $args=@{SourceDirectory=$env:GITHUB_WORKSPACE;OutputDirectory=$runtime;PrepareAttestation=$true}
+          $header=Get-Content -LiteralPath ./cafe.bat -TotalCount 32
+          if(('# CAFE_RELEASE='+$env:VERSION) -cnotin $header){$args.HomePackageVersion=$env:VERSION}
+          $r=& ./home-remote/managed/Release-Package.ps1 @args
+          if($r.Status -cne 'NeedsGitHubAttestation' -or $r.Version -cne $env:VERSION -or
+             (@((Get-ChildItem -LiteralPath $runtime -Force).Name | Sort-Object) -join ',') -cne 'cafe-home-runtime.manifest.json,cafe-home-runtime.zip'){
+            throw 'Unexpected runtime review output.'
+          }
+          $c=& ./home-remote/managed/native/Build-CafeManagedUpdateHost.ps1 -OutputDirectory $controller -ReleaseCandidate -ControllerVersion $env:VERSION
+          if($c.Status -cne 'UnsignedReleaseCandidate' -or $c.Executable -ine (Join-Path $controller 'CafeManagedUpdateHost.exe')){
+            throw 'Unexpected controller review output.'
+          }
+          # Reflection only. The native image is never invoked.
+          & (Join-Path $PSHOME powershell.exe) -NoProfile -NonInteractive -File ./launcher/managed/Test-CafeCenterResourceContractReview.ps1 -ImagePath $c.Executable -Contract Auto49 -ExpectedSha256 (Get-FileHash -LiteralPath $c.Executable).Hash.ToLowerInvariant() -ExpectedSource $env:SOURCE -Version $env:VERSION
+          if($LASTEXITCODE -ne 0){throw 'Auto49 reflection inventory rejected.'}
+      - name: Attest exact matched review runtime
+        id: runtime-proof
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6
+        with:
+          subject-path: |
+            ${{ runner.temp }}/CafeFutureAuto49Runtime/cafe-home-runtime.manifest.json
+            ${{ runner.temp }}/CafeFutureAuto49Runtime/cafe-home-runtime.zip
+      - name: Attest exact matched review controller
+        id: controller-proof
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6
+        with:
+          subject-path: ${{ runner.temp }}/CafeFutureAuto49Controller/CafeManagedUpdateHost.exe
+      - name: Check review-only provenance and create exact closed Auto49 archive
+        shell: powershell
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SOURCE: ${{ inputs.source_sha }}
+          VERSION: ${{ inputs.review_version }}
+          FLOOR: ${{ inputs.minimum_version }}
+          RUNTIME_BUNDLE: ${{ steps.runtime-proof.outputs.bundle-path }}
+          CONTROLLER_BUNDLE: ${{ steps.controller-proof.outputs.bundle-path }}
+        run: |
+          $ErrorActionPreference='Stop'
+          $runtime=Join-Path $env:RUNNER_TEMP 'CafeFutureAuto49Runtime'
+          $controller=Join-Path $env:RUNNER_TEMP 'CafeFutureAuto49Controller'
+          $archive=Join-Path $env:RUNNER_TEMP 'CafeFutureAuto49Archive'
+          $manifest=Join-Path $runtime 'cafe-home-runtime.manifest.json'
+          $zip=Join-Path $runtime 'cafe-home-runtime.zip'
+          $image=Join-Path $controller 'CafeManagedUpdateHost.exe'
+          $rp=Join-Path $runtime 'runtime-review-proof.jsonl'
+          $cp=Join-Path $controller 'controller-review-proof.jsonl'
+          Copy-Item -LiteralPath $env:RUNTIME_BUNDLE -Destination $rp
+          Copy-Item -LiteralPath $env:CONTROLLER_BUNDLE -Destination $cp
+          function Assert-Proof([string]$asset,[string]$bundle){
+            & gh attestation verify $asset --bundle $bundle --repo fabjoncela/Cs-script --signer-workflow 'fabjoncela/Cs-script/.github/workflows/cafe-home-future-auto49-review-build.yml' --signer-digest $env:SOURCE --source-ref 'refs/heads/review/home-controller-future-auto49-delivery' --source-digest $env:SOURCE --cert-oidc-issuer 'https://token.actions.githubusercontent.com' --predicate-type 'https://slsa.dev/provenance/v1' --deny-self-hosted-runners --hostname github.com
+            if($LASTEXITCODE -ne 0){throw 'Separate review-only provenance rejected.'}
+          }
+          Assert-Proof $manifest $rp
+          Assert-Proof $zip $rp
+          Assert-Proof $image $cp
+          # Reuse exact closed runtime inventory reader after verifying proof.
+          $m=Import-Module ./launcher/managed/CafeManagedGitHubRuntimeAttestation.psm1 -PassThru -DisableNameChecking
+          $null=& $m {param($a,$b,$v) Assert-CafeRuntimeInventory $a $b @{core=$false} $v} ([IO.File]::ReadAllBytes($manifest)) ([IO.File]::ReadAllBytes($zip)) $env:VERSION
+          function Hash([string]$p){(Get-FileHash -LiteralPath $p -Algorithm SHA256).Hash.ToLowerInvariant()}
+          $p=@{OutputDirectory=$archive;RuntimeVersion=$env:VERSION;RuntimeSourceSha=$env:SOURCE;MinimumRuntimeVersion=$env:FLOOR
+             RuntimeManifestSha256=(Hash $manifest);RuntimeZipSha256=(Hash $zip);RuntimeProofSha256=(Hash $rp)
+             ControllerSha256=(Hash $image);ControllerProofSha256=(Hash $cp)}
+          $built=& ./launcher/managed/New-CafeGitHubHomeFirstEnrollmentBuild.ps1 @p -FutureAuto49Review
+          if($built.Status -cne 'HomeFirstEnrollmentAuto49ReviewOnly' -or $built.ActivationAuthorized -or
+             $built.Plan.setupSourceSha -cne $env:SOURCE -or $built.Plan.runtimeSourceSha -cne $env:SOURCE -or
+             $built.Plan.runtimeVersion -cne $env:VERSION){throw 'Unexpected Auto49 review archive.'}
+          [IO.File]::WriteAllText((Join-Path $archive 'review-plan.json'),(ConvertTo-Json -InputObject $built.Plan -Depth 4),[Text.UTF8Encoding]::new($false))
+      - name: Attest exact separate Auto49 review archive
+        id: archive-proof
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6
+        with:
+          subject-path: ${{ runner.temp }}/CafeFutureAuto49Archive/cafe-home-first-enrollment-auto49-review.zip
+      - name: Verify separate archive proof without installation or authority
+        shell: powershell
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SOURCE: ${{ inputs.source_sha }}
+          ARCHIVE_BUNDLE: ${{ steps.archive-proof.outputs.bundle-path }}
+        run: |
+          $ErrorActionPreference='Stop'
+          $dir=Join-Path $env:RUNNER_TEMP 'CafeFutureAuto49Archive'
+          $asset=Join-Path $dir 'cafe-home-first-enrollment-auto49-review.zip'
+          $proof=Join-Path $dir 'auto49-review-proof.jsonl'
+          Copy-Item -LiteralPath $env:ARCHIVE_BUNDLE -Destination $proof
+          & gh attestation verify $asset --bundle $proof --repo fabjoncela/Cs-script --signer-workflow 'fabjoncela/Cs-script/.github/workflows/cafe-home-future-auto49-review-build.yml' --signer-digest $env:SOURCE --source-ref 'refs/heads/review/home-controller-future-auto49-delivery' --source-digest $env:SOURCE --cert-oidc-issuer 'https://token.actions.githubusercontent.com' --predicate-type 'https://slsa.dev/provenance/v1' --deny-self-hosted-runners --hostname github.com
+          if($LASTEXITCODE -ne 0){throw 'Auto49 archive review proof rejected.'}
+          $p=Get-Content -LiteralPath (Join-Path $dir 'review-plan.json') -Raw | ConvertFrom-Json
+          $plan=@{};foreach($f in $p.PSObject.Properties){$plan[$f.Name]=$f.Value}
+          $module=Import-Module ./launcher/managed/CafeManagedGitHubHomeFirstEnrollmentBuild.psm1 -PassThru -DisableNameChecking
+          $bytes=[IO.File]::ReadAllBytes($asset)
+          $review=& $module {param($b,$p) Read-CafeHomeFirstEnrollmentArchive $b $p -FutureAuto49Review} $bytes $plan
+          if(-not $review -or $review.Count -lt 1){throw 'Closed Auto49 source rejected.'}
+          $refused=$false
+          try{$null=& $module {param($b,$p) Read-CafeHomeFirstEnrollmentArchive $b $p} $bytes $plan}catch{$refused=$true}
+          if(-not $refused){throw 'Legacy reader accepted separate review archive.'}
+          [IO.File]::WriteAllText((Join-Path $dir 'review-evidence.json'),(ConvertTo-Json -InputObject ([ordered]@{activationAuthorized=$false;sourceSha=$env:SOURCE;independentReviewRequired=$true;productionRuntimeControllerProofVerified=$false;disposableActivationTested=$false}) -Compress),[Text.UTF8Encoding]::new($false))
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: cafe-home-future-auto49-review-not-for-install
+          path: |
+            ${{ runner.temp }}/CafeFutureAuto49Runtime/cafe-home-runtime.manifest.json
+            ${{ runner.temp }}/CafeFutureAuto49Runtime/cafe-home-runtime.zip
+            ${{ runner.temp }}/CafeFutureAuto49Runtime/runtime-review-proof.jsonl
+            ${{ runner.temp }}/CafeFutureAuto49Controller/CafeManagedUpdateHost.exe
+            ${{ runner.temp }}/CafeFutureAuto49Controller/controller-review-proof.jsonl
+            ${{ runner.temp }}/CafeFutureAuto49Archive/cafe-home-first-enrollment-auto49-review.zip
+            ${{ runner.temp }}/CafeFutureAuto49Archive/auto49-review-proof.jsonl
+            ${{ runner.temp }}/CafeFutureAuto49Archive/review-plan.json
+            ${{ runner.temp }}/CafeFutureAuto49Archive/review-evidence.json
+          if-no-files-found: error
+          retention-days: 7
+
