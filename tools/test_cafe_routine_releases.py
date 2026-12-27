@@ -3,7 +3,7 @@ import json
 import unittest
 
 from cafe_routine_releases import parse_plan, route, REPO, FAMILIES, GitHub, wait_for_continuation
-from cafe_core_routine_pilot import prepare, prepare_manual, MANUAL_RECEIPT, MANUAL_PRIOR_SOURCE, MANUAL_PRIOR_PINS
+from cafe_core_routine_pilot import prepare, prepare_manual, MANUAL_RECEIPT, MANUAL_PRIOR_SOURCE, MANUAL_PRIOR_PINS, MANUAL_TAG_OBJECT, verify_build_tag
 from unittest.mock import patch
 
 SOURCE = "a" * 40
@@ -298,10 +298,40 @@ class TestRoutineRelease(unittest.TestCase):
 
 
 class TestExactManualCoreReview(unittest.TestCase):
+    def test_manual_exact_one_hop_annotation_does_not_widen_routine(self):
+        tag, source=MANUAL_RECEIPT["tag"], MANUAL_RECEIPT["source"]
+        ref={"ref":"refs/tags/"+tag,"object":{"type":"tag","sha":MANUAL_TAG_OBJECT}}
+        annotation={"sha":MANUAL_TAG_OBJECT,"tag":tag,"object":{"type":"commit","sha":source}}
+        class API:
+            def __init__(self):
+                self.ref=copy.deepcopy(ref)
+                self.annotation=copy.deepcopy(annotation)
+            def get(self,path):
+                if path=="git/ref/tags/"+tag:return self.ref
+                if path=="git/tags/"+MANUAL_TAG_OBJECT:return self.annotation
+                raise AssertionError("Unexpected lookup")
+        api=API()
+        verify_build_tag(api,tag,source,MANUAL_TAG_OBJECT)
+        with self.assertRaises(ValueError):verify_build_tag(api,tag,source)
+        for section, key, value in [
+            ("ref","ref","refs/tags/unknown"),("ref.object","type","commit"),("ref.object","sha","0"*40),
+            ("annotation","sha","0"*40),("annotation","tag","unknown"),("annotation.object","type","tag"),
+            ("annotation.object","sha","0"*40),
+        ]:
+            api=API()
+            obj=getattr(api,section.split(".")[0])
+            if "." in section:obj=obj["object"]
+            obj[key]=value
+            with self.assertRaises(ValueError):verify_build_tag(api,tag,source,MANUAL_TAG_OBJECT)
+        api=API()
+        api.ref["object"]={"type":"commit","sha":source}
+        verify_build_tag(api,tag,source)
+        with self.assertRaises(ValueError):verify_build_tag(api,tag,source,MANUAL_TAG_OBJECT)
+
     def test_manual_review_closed_owner_and_exact_inventory(self):
         r=MANUAL_RECEIPT
-        env={"GITHUB_ACTOR":"fabjoncela","GITHUB_TRIGGERING_ACTOR":"fabjoncela","CORE_VERSION":"2026.12.26.10","CORE_SOURCE":r["source"],"CORE_BUILD_RUN":str(r["runId"])}
-        expected={"version":env["CORE_VERSION"],"source":r["source"],"build_run":str(r["runId"]),"prior_version":"2026.12.26.8","prior_source":MANUAL_PRIOR_SOURCE,"artifact_id":str(r["artifactId"]),"artifact_sha":r["artifactSha256"],"setup_artifact_id":str(r["setupArtifactId"]),"setup_artifact_sha":r["setupArtifactSha256"]}
+        env={"GITHUB_ACTOR":"fabjoncela","GITHUB_TRIGGERING_ACTOR":"fabjoncela","CORE_VERSION":"2026.12.27.1","CORE_SOURCE":r["source"],"CORE_BUILD_RUN":str(r["runId"])}
+        expected={"version":env["CORE_VERSION"],"source":r["source"],"build_run":str(r["runId"]),"prior_version":"2026.12.26.10","prior_source":MANUAL_PRIOR_SOURCE,"artifact_id":str(r["artifactId"]),"artifact_sha":r["artifactSha256"],"setup_artifact_id":str(r["setupArtifactId"]),"setup_artifact_sha":r["setupArtifactSha256"]}
         class ReadOnly:
             def __init__(self):
                 self.run={"run_attempt":1,"actor":{"login":"fabjoncela"},"triggering_actor":{"login":"fabjoncela"}}
