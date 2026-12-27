@@ -68,6 +68,16 @@ try{
         $method=$type.GetMethod('IsFreshInstalledReceipt',[Reflection.BindingFlags]'NonPublic,Static')
         $fresh=$closed.Replace([string]$now,[string][DateTime]::UtcNow.Ticks)+"`r`n"
         if(-not $method.Invoke($null,@($fresh)) -or $method.Invoke($null,@($fresh+'extra')) -or $method.Invoke($null,@(($fresh.Replace('2026.12.27.1','2026.12.26.10'))))){throw 'Native receipt freshness/shape mismatch.'}
+        $failedMethod=$type.GetMethod('IsClosedUnavailableReceipt',[Reflection.BindingFlags]'NonPublic,Static')
+        $categories=@('OwnerDesktop','Mode','IndependentState','CompanionProofs','ControllerProof','RuntimeProof','RetainedProof','BoundScope','CommitSnapshot','StatusTransport','ScopeFence','ScopeRecheck','Projection')
+        foreach($reason in $categories){
+            $failed=('{"schema":1,"status":"InstalledProofUnavailable","reason":"'+$reason+'"}')+"`r`n"
+            if(-not $failedMethod.Invoke($null,@($failed)) -or $method.Invoke($null,@($failed)) -or (Project ($failed.TrimEnd()) $now).InstalledProofState -cne 'Unknown'){throw 'A closed refusal became installed proof or lost its category.'}
+        }
+        foreach($bad in @($failed.Replace('Projection','UnexpectedException'),$failed.Replace('Projection','private text'),$failed.Replace('Projection','projection'),($failed+'extra'),$failed.Replace('"reason"','"path"'),$failed.Replace('"schema":1','"schema":1,"details":"raw"'),$fresh)){
+            if($failedMethod.Invoke($null,@($bad))){throw 'Unclosed/raw failure response accepted.'}
+        }
+
     }finally{
         if($sha -and [IO.File]::Exists($out) -and (Get-FileHash -LiteralPath $out).Hash -ceq $sha){[IO.File]::Delete($out)}
         if([IO.Directory]::Exists($scratch) -and @(Get-ChildItem -LiteralPath $scratch -Force).Count -eq 0){[IO.Directory]::Delete($scratch,$false)}

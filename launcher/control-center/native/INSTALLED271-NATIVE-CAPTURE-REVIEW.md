@@ -59,3 +59,24 @@ in this cloud workspace; independent Windows hosted review and exact proof
 closure/attestation of the native artifact are still required, followed by
 separate explicit owner-approved read-only actual observation. No remote
 publish/install/activation exists.
+
+## Fixed-category failure diagnosis
+
+Actual independently attested build run 52159780882, first owner attempt,
+passed local pinned-verifier checks and the closed native resource check.
+The single read-only owner observation refused with exit 71 in 5.5 seconds;
+no installation or action was attempted. Subsequent read-only metadata checks
+found exact Home 27.1 retained bytes, Controller 26.6 and old companion bytes,
+the required lock paths, Home mode, and no known pending marker. The original
+outer status deliberately did not reveal the failed predicate.
+
+The next read-only build keeps the same gates and allows only a closed
+fixed-category failure response with exit 71: desktop, mode, independent
+selection state, companion/controller/runtime/retained proofs, bound scope,
+commit snapshot, status transport, final scope fence/recheck, or projection.
+These labels are deliberately coarse: no owner identifier, path, hash of
+private state, exception, token, raw response or arbitrary text is returned.
+Other unexpected output is still discarded; categories never qualify as a
+verified installed receipt, readiness or operation authority. A new
+independently attested exact host and separately authorized read-only
+observation are required before diagnosing the actual gate.

@@ -73,7 +73,7 @@ namespace CafeLauncher.CenterNative {
     }
     internal static class NativeInstalled271Capture {
         internal static readonly string[][] Rows = {
-            new [] {"launcher/control-center/native/NativeInstalled271Adapter.ps1", "21889", "0bc5ccad142ef5463837a8cbc4501d6d89c7b2c17c842b97d61499159ce84421"},
+            new [] {"launcher/control-center/native/NativeInstalled271Adapter.ps1", "22225", "3f2e89e287f7f843563b5130c70dd474b4fcee784fb84d41c46eeeb6cde3c394"},
             new [] {"launcher/control-center/CafeControlCenterInstall.psm1", "31497", "4c0f74be6d71e2bc1e9cad4eeca56479b28237dc708cdfa712a53f8cbb894be9"},
             new [] {"launcher/control-center/CafeControlCenterIndependentProof.psm1", "11023", "9ddea40ced3b4cc4eda9ee0ffdc84504ffe17f10c9208a246c721ea3ca796386"},
             new [] {"launcher/control-center/CafeCenterInstalled271ReceiptReview.psm1", "4934", "8706db4045ce56e72741144ad872318fd0456bc444bfe8817657ccb662fb9ec3"},
@@ -91,7 +91,7 @@ namespace CafeLauncher.CenterNative {
             new [] {"proof/HomeRuntime271/cafe-home-runtime.manifest.json", "382", "be4501b8788d0549b378e1ff278910228a39a461b037928c6b7743c13cdfe530"},
             new [] {"proof/HomeRuntime271/cafe-home-runtime.zip", "310916", "459ac1dc953704ec48164ef0016f37a68f35a18e24e4438265d744fe79b1b3b2"},
             new [] {"proof/HomeRuntime271/runtime-proof.jsonl", "12070", "d17884e66acf05207263533dd8326c5bc1d301088ceadbc2c0b365de6503e1eb"},
-            new [] {"launcher/control-center/native/installed-proof-271.review.json", "1370", "483b422ea4ce5b15aef4327286e3b06eaf7dda200dbac833f2d69ff6cd9852af"},
+            new [] {"launcher/control-center/native/installed-proof-271.review.json", "1370", "5bd0accad076812b25c427077c408cf6549e46f7ba18deb4515e384489045dfc"},
         };
         private static string AdapterPath = "launcher/control-center/native/NativeInstalled271Adapter.ps1";
         [STAThread]
@@ -118,7 +118,7 @@ namespace CafeLauncher.CenterNative {
             string digest;
             using(var sha=System.Security.Cryptography.SHA256.Create()) digest=BitConverter.ToString(sha.ComputeHash(bytes)).Replace("-","").ToLowerInvariant();
             string manifest=new System.Text.UTF8Encoding(false,true).GetString(resources[manifestPath]);
-            if(digest!="e1505990927329dbde6062789e4d1e1575f3010a21bef70314b6f99331525077" || !manifest.EndsWith("\"hostClosureSha256\":\""+digest+"\"}",StringComparison.Ordinal))
+            if(digest!="4ae8366568b7047c0317dc6342f05f5c136861a85776071b292a1f51e980c03a" || !manifest.EndsWith("\"hostClosureSha256\":\""+digest+"\"}",StringComparison.Ordinal))
                 throw new InvalidDataException("Installed proof closure mismatch.");
         }
 
@@ -130,6 +130,10 @@ namespace CafeLauncher.CenterNative {
             if(!m.Success || !Int64.TryParse(m.Groups[1].Value,System.Globalization.NumberStyles.None,System.Globalization.CultureInfo.InvariantCulture,out observed)) return false;
             long now=DateTime.UtcNow.Ticks;
             return observed<=now && now-observed<=TimeSpan.FromSeconds(15).Ticks;
+        }
+        internal static bool IsClosedUnavailableReceipt(string response) {
+            return response!=null && response.Length<=256 && System.Text.RegularExpressions.Regex.IsMatch(response,
+                @"\A\{""schema"":1,""status"":""InstalledProofUnavailable"",""reason"":""(?:OwnerDesktop|Mode|IndependentState|CompanionProofs|ControllerProof|RuntimeProof|RetainedProof|BoundScope|CommitSnapshot|StatusTransport|ScopeFence|ScopeRecheck|Projection)""\}\r\n\z");
         }
         private static string Quote(string value) {
             if (String.IsNullOrEmpty(value) || value.IndexOf('"') >= 0 || value.IndexOf('\r') >= 0 || value.IndexOf('\n') >= 0)
@@ -221,6 +225,7 @@ namespace CafeLauncher.CenterNative {
                         if(remaining<=0 || !err.Wait(remaining) || err.Result!=0) return 70;
                         string response=new string(buffer,0,count);
                         if(child.ExitCode==0 && IsFreshInstalledReceipt(response)) {Console.WriteLine(response.Substring(0,response.Length-2)); return 0;}
+                        if(child.ExitCode==71 && IsClosedUnavailableReceipt(response)) {Console.WriteLine(response.Substring(0,response.Length-2)); return 71;}
                         Console.WriteLine("{\"schema\":1,\"status\":\"InstalledProofUnavailable\"}"); return 71;
                     }
                 }

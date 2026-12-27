@@ -50,7 +50,7 @@ $verifierPin='0f91a3524706cd8dd4842ba269d972952683e5380dbf73c86330195e7a6e8cab';
 $legacyInventoryPin='782ff8488096a288de4ccdaf4135ab2a235254200120ef72e842793e6e8cfd25'
 $paths=& $install {Assert-CenterCurrentUser}
 $root=$paths.Root;$center=Join-Path $root 'ControlCenter';$managed=Join-Path $root 'Managed'
-$stage='InitialOwner';$desktopLock=$null;$leases=[Collections.Generic.List[IO.FileStream]]::new();$owned=$null;$bound=$null;$activity=$null;$centerLock=$null;$actor=$null
+$stage='OwnerDesktop';$desktopLock=$null;$leases=[Collections.Generic.List[IO.FileStream]]::new();$owned=$null;$bound=$null;$activity=$null;$centerLock=$null;$actor=$null
 function DigestBytes([byte[]]$Bytes){
     $h=[Security.Cryptography.SHA256]::Create()
     try{return [BitConverter]::ToString($h.ComputeHash($Bytes)).Replace('-','').ToLowerInvariant()}finally{$h.Dispose()}
@@ -165,18 +165,18 @@ function Test-NoIndependentState {
     return $true
 }
 try{
-    if(-not(Test-OwnerDesktop)){return 'InstalledProofUnavailable'}
+    if(-not(Test-OwnerDesktop)){return 'OwnerDesktop'}
     # Check mode from a held bounded DeviceSettings file before reading any
     # Home state or invoking a canonical function not yet dot-sourced.
-    $settings=Hold-Local (Join-Path $root 'DeviceSettings.json') 1MB
+    $stage='Mode';$settings=Hold-Local (Join-Path $root 'DeviceSettings.json') 1MB
     $settings.Position=0;$modeBytes=[byte[]]::new([int]$settings.Length)
     for($n=0;$n -lt $modeBytes.Length;$n+=$got){$got=$settings.Read($modeBytes,$n,$modeBytes.Length-$n);if($got -lt 1){throw 'Truncated mode file.'}}
     $settings.Position=0;$modeRaw=$utf.GetString($modeBytes)
-    if(-not(Test-Installed271ModeText $modeRaw)){return 'InstalledProofUnavailable'}
+    if(-not(Test-Installed271ModeText $modeRaw)){return 'Mode'}
     $actor=[Security.Principal.WindowsIdentity]::GetCurrent()
     # Existing production selection or review recovery must be handled by
     # its trusted host, not recreated by this initial review.
-    if(-not(Test-NoIndependentState)){return 'InstalledProofUnavailable'}
+    $stage='IndependentState';if(-not(Test-NoIndependentState)){return 'IndependentState'}
     $stage='CompanionProofs'
     $verifier=Join-Path $root 'GitHubTrust\Home\gh.exe';$trustedRoot=Join-Path $root 'GitHubTrust\Home\trusted-root.jsonl'
     $null=Hold-Exact $verifier 'gh.exe' 128MB $verifierPin;$null=Hold-Exact $trustedRoot 'trusted-root.jsonl' 2MB $rootPin
@@ -189,7 +189,7 @@ try{
     $base=Join-Path $center 'CafeControlCenter.ps1'
     $baseLease=Hold-Exact $base 'CafeControlCenter.ps1' 128KB $legacy.companion
     $owned=& $install {param($r,$p) Open-CenterBindingSelection $r $p} $root $paths.Programs
-    if((DigestHeld $owned.Held) -cne $new.companion -or $owned.Path -ine (Join-Path $center ('Slots\'+$new.companion+'\CafeControlCenter.ps1'))){return 'InstalledProofUnavailable'}
+    if((DigestHeld $owned.Held) -cne $new.companion -or $owned.Path -ine (Join-Path $center ('Slots\'+$new.companion+'\CafeControlCenter.ps1'))){return 'CompanionProofs'}
     $linkDigest=DigestHeld $owned.LinkHeld
     foreach($x in @(@{id=$legacy;path=$base;bundle=$LegacyHome17ProofPath},@{id=$old;path=$owned.Path;bundle=$SelectedHome19ProofPath})){
         $verified=& $install {param($i,$p,$b,$v,$r,$vh,$rh) ,(Read-CenterVerifiedAsset Home $i.version $i.source $p $b $v $r $vh $rh $i.companion)} $x.id $x.path $x.bundle $verifier $trustedRoot $verifierPin $rootPin
@@ -202,13 +202,13 @@ try{
     $controllerLease=Hold-Exact $entry 'CafeManagedUpdateHost.exe' 8MB $ApprovedControllerSha256
     $policy=[pscustomobject]@{repository=$repo;workflow='.github/workflows/cafe-managed-github-release.yml';sourceRef=('refs/tags/cafe-github-home-v'+$controllerVersion);sourceSha=$controllerSource;signerSha=$controllerSource}
     $verifiedController=& $trustModule {param($v,$r,$e,$b,$p) Invoke-CafeAttestationVerifier $v (Get-CafeAttestationArguments $p $e $r $b) ([IO.Path]::GetDirectoryName($v))} $verifier $trustedRoot $entry $Home266ControllerProofPath $policy
-    if($verifiedController -isnot [bool] -or -not $verifiedController){return 'InstalledProofUnavailable'}
+    if($verifiedController -isnot [bool] -or -not $verifiedController){return 'ControllerProof'}
     $inventory=Get-LegacyInventory $controllerLease
-    $runtimeDir=Join-Path $bundleRoot 'proof/HomeRuntime271'
+    $stage='RuntimeProof';$runtimeDir=Join-Path $bundleRoot 'proof/HomeRuntime271'
     $runtimePins=[ordered]@{'cafe-home-runtime.manifest.json'='be4501b8788d0549b378e1ff278910228a39a461b037928c6b7743c13cdfe530';'cafe-home-runtime.zip'='459ac1dc953704ec48164ef0016f37a68f35a18e24e4438265d744fe79b1b3b2';'runtime-proof.jsonl'='d17884e66acf05207263533dd8326c5bc1d301088ceadbc2c0b365de6503e1eb'}
     $verifiedRuntime=Test-CafeGitHubRuntimeRelease -Family Home -Version $runtimeVersion -MinimumVersion '2026.12.26.10' -SourceSha $runtimeSource -ReleaseDirectory $runtimeDir -VerifierPath $verifier -TrustedRootPath $trustedRoot -IndependentVerifierSha256 $verifierPin -IndependentRootSha256 $rootPin
-    if($verifiedRuntime.Status -cne 'VerifiedReviewOnly'){return 'InstalledProofUnavailable'}
-    $retained=Join-Path $root 'GitHubRuntimeIntake\Home\cafe-home-runtime-2026.12.27.1'
+    if($verifiedRuntime.Status -cne 'VerifiedReviewOnly'){return 'RuntimeProof'}
+    $stage='RetainedProof';$retained=Join-Path $root 'GitHubRuntimeIntake\Home\cafe-home-runtime-2026.12.27.1'
     foreach($leaf in $runtimePins.Keys){$null=Hold-Exact (Join-Path $retained $leaf) $leaf 2MB $runtimePins[$leaf]}
     $null=Hold-Exact (Join-Path $retained 'HomeRemote.ps1') 'HomeRemote.ps1' 2MB 'ec9f66bda7ac9de315b3d377f35a48973c66b71151fcfe00594ee16c5b043c98'
     $null=Hold-Exact (Join-Path $retained 'cafe.bat') 'cafe.bat' 2MB '67dfefce74b47d5277435ab5bc376ef0bdb1f4c1956006782398dfc0a0938754'
@@ -220,47 +220,49 @@ try{
     . ([scriptblock]::Create($utf.GetString($owned.Bytes))) -NoShow
     $bound=Get-CafeCenterBoundHomeTrust $root
     if(-not $bound -or $bound.Owner -cne $actor.User.Value -or $bound.Controller -cne $ApprovedControllerSha256 -or
-       $bound.Pair -cne (DigestHeld $pair) -or (DigestHeld $bound.Held) -cne $ApprovedControllerSha256){return 'InstalledProofUnavailable'}
+       $bound.Pair -cne (DigestHeld $pair) -or (DigestHeld $bound.Held) -cne $ApprovedControllerSha256){return $stage}
         $capabilities=Read-ExactBoundCapabilities $binding (Get-CafeCenterBindingEntropy $root) $actor.User.Value $ApprovedControllerSha256 $bound.Pair
     $allowed=[Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
     foreach($name in ($capabilities -split ',')){[void]$allowed.Add($name)}
     foreach($name in @($bound.Capabilities)){
-        if($name -isnot [string] -or -not $allowed.Remove($name)){return 'InstalledProofUnavailable'}
+        if($name -isnot [string] -or -not $allowed.Remove($name)){return $stage}
     }
-    if($allowed.Count){return 'InstalledProofUnavailable'}
+    if($allowed.Count){return $stage}
     $capDigest=DigestBytes ($utf.GetBytes($capabilities))
     $bindingDigest=DigestHeld $binding
-    $snapshot=Read-CommitSnapshot
-    if(-not $snapshot){return 'InstalledProofUnavailable'}
-    if(-not(Test-NoIndependentState) -or -not(Test-CafeCenterHomeTransportMode $root) -or -not(Test-OwnerDesktop)){return 'InstalledProofUnavailable'}
+    $stage='CommitSnapshot';$snapshot=Read-CommitSnapshot
+    if(-not $snapshot){return $stage}
+    if(-not(Test-NoIndependentState) -or -not(Test-CafeCenterHomeTransportMode $root) -or -not(Test-OwnerDesktop)){return $stage}
     $scopeBefore=[ordered]@{Owner=$actor.User.Value;Mode='Home';Controller=$ApprovedControllerSha256;Pair=$bound.Pair;Binding=$bindingDigest;Route=(DigestBytes ($utf.GetBytes($snapshot)));Shortcut=$linkDigest;Capabilities=$capabilities;Pending=$false}
-    $started=[DateTime]::UtcNow.Ticks
+    $stage='StatusTransport';$started=[DateTime]::UtcNow.Ticks
     $receipt=Read-CafeCenterFixedHomeStatusProcess $bound.Held $ApprovedControllerSha256
     $observed=[DateTime]::UtcNow.Ticks
-    if(-not $receipt){return 'InstalledProofUnavailable'}
+    if(-not $receipt){return $stage}
     # A read-only check may refuse if any accepted runtime operation races it.
     # The installed-only observer never opens the running controller lifetime lock.
     # This is not an operational handoff or evidence that it is held.
+    $stage='ScopeFence'
     & $install {param($p) Assert-CenterInstallPath $p $false} (Join-Path $managed 'activity.lock')
     $activity=[IO.FileStream]::new((Join-Path $managed 'activity.lock'),'Open','Read','None')
     & $install {param($p) Assert-CenterInstallPath $p $false} (Join-Path $center 'install.lock')
     $centerLock=[IO.FileStream]::new((Join-Path $center 'install.lock'),'Open','Read','None')
     & $install {param($p) Assert-CenterInstallPath $p $false} (Join-Path $managed 'desktop-session.lock')
     $desktopLock=[IO.FileStream]::new((Join-Path $managed 'desktop-session.lock'),'Open','Read','None')
-    if(-not(Test-NoIndependentState) -or -not(Test-CafeCenterHomeTransportMode $root) -or -not(Test-OwnerDesktop)){return 'InstalledProofUnavailable'}
-    $again=Get-CafeCenterBoundHomeTrust $root
+    if(-not(Test-NoIndependentState) -or -not(Test-CafeCenterHomeTransportMode $root) -or -not(Test-OwnerDesktop)){return $stage}
+    $stage='ScopeRecheck';$again=Get-CafeCenterBoundHomeTrust $root
     try{
-        if(-not $again -or $again.Owner -cne $bound.Owner -or $again.Pair -cne $bound.Pair -or $again.Controller -cne $bound.Controller){return 'InstalledProofUnavailable'}
+        if(-not $again -or $again.Owner -cne $bound.Owner -or $again.Pair -cne $bound.Pair -or $again.Controller -cne $bound.Controller){return $stage}
         $afterSnapshot=Read-CommitSnapshot
-        if(-not $afterSnapshot -or $afterSnapshot -cne $snapshot -or (DigestHeld $binding) -cne $bindingDigest -or (DigestHeld $owned.LinkHeld) -cne $linkDigest -or (DigestHeld $owned.Held) -cne $new.companion){return 'InstalledProofUnavailable'}
+        if(-not $afterSnapshot -or $afterSnapshot -cne $snapshot -or (DigestHeld $binding) -cne $bindingDigest -or (DigestHeld $owned.LinkHeld) -cne $linkDigest -or (DigestHeld $owned.Held) -cne $new.companion){return $stage}
         if((DigestHeld $settings) -cne (DigestBytes ($utf.GetBytes($modeRaw))) -or
            (DigestHeld $pair) -cne $bound.Pair -or
-           (DigestHeld $controllerLease) -cne $ApprovedControllerSha256){return 'InstalledProofUnavailable'}
+           (DigestHeld $controllerLease) -cne $ApprovedControllerSha256){return $stage}
         $scopeAfter=[ordered]@{Owner=$again.Owner;Mode='Home';Controller=$again.Controller;Pair=$again.Pair;Binding=(DigestHeld $binding);Route=(DigestBytes ($utf.GetBytes($afterSnapshot)));Shortcut=(DigestHeld $owned.LinkHeld);Capabilities=(Read-ExactBoundCapabilities $binding (Get-CafeCenterBindingEntropy $root) $actor.User.Value $ApprovedControllerSha256 $again.Pair);Pending=$false}
-        $result=& $observation {param($r,$s,$o,$a,$b) Get-CafeCenterInstalled271ReceiptReview $r $s $o $a $b} $receipt $started $observed $scopeBefore $scopeAfter
+        $stage='Projection';$result=& $observation {param($r,$s,$o,$a,$b) Get-CafeCenterInstalled271ReceiptReview $r $s $o $a $b} $receipt $started $observed $scopeBefore $scopeAfter
+        if($result -ceq 'InstalledProofUnavailable'){return 'Projection'}
         return $result
     }finally{if($again){$again.Held.Dispose()}}
-}catch{return 'InstalledProofUnavailable'}
+}catch{return $stage}
 finally{
     foreach($f in @($desktopLock,$centerLock,$activity)){if($f){$f.Dispose()}}
     if($owned){$owned.LinkHeld.Dispose();$owned.Held.Dispose()}
@@ -274,6 +276,9 @@ try{
     $result=Invoke-Installed271Capture
     if($result -is [string] -and $result -cmatch '\A\{"schema":1,"status":"InstalledProofOnlyV1","runtime":"2026\.12\.27\.1","agent":"2026\.12\.27\.1","controller":"2026\.12\.26\.6","observedUtcTicks":[1-9][0-9]{17}\}\z'){
         [Console]::WriteLine($result);exit 0
+    }
+    if($result -is [string] -and $result -cin @('OwnerDesktop','Mode','IndependentState','CompanionProofs','ControllerProof','RuntimeProof','RetainedProof','BoundScope','CommitSnapshot','StatusTransport','ScopeFence','ScopeRecheck','Projection')){
+        [Console]::WriteLine(('{"schema":1,"status":"InstalledProofUnavailable","reason":"'+$result+'"}'));exit 71
     }
 }catch{}
 [Console]::WriteLine('{"schema":1,"status":"InstalledProofUnavailable"}');exit 71
