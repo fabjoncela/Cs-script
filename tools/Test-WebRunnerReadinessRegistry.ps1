@@ -25,6 +25,12 @@ internal static class RegistryTests
         bool exists;
         return CafeLauncherWebRunner.ReadinessRegistryViewAllows(user, machine, merged, expected, previous, out exists);
     }
+    private static bool ActionAllowed(RegistryKey user, RegistryKey machine, RegistryKey merged, string expected)
+    {
+        string command;
+        return CafeLauncherWebRunner.ActionRegistryViewAllows(user, machine, merged, out command) &&
+            String.Equals(command, expected, StringComparison.Ordinal);
+    }
     private static void WriteOldLegacy(RegistryKey root, string command)
     {
         root.SetValue(null, "URL:CafeLauncher Protocol", RegistryValueKind.String);
@@ -45,6 +51,7 @@ internal static class RegistryTests
             using (RegistryKey root = Registry.CurrentUser.CreateSubKey(path))
             {
                 Check(Allowed(null, null, null, expected), "Absent registration denied.");
+                Check(ActionAllowed(null, null, null, null), "Absent action registration denied.");
                 // Simulate the old updater's exact original scheme registration
                 // pointing at the newly verified image, with no check scheme.
                 // Only these private fixture keys are touched, never HKCR.
@@ -53,11 +60,16 @@ internal static class RegistryTests
                 using (RegistryKey collision = root.CreateSubKey("LegacyMachine"))
                 {
                     WriteOldLegacy(legacy, expected); WriteOldLegacy(effective, expected);
+                    Check(ActionAllowed(legacy, null, effective, expected), "Exact action registration denied.");
+                    Check(!ActionAllowed(legacy, collision, effective, expected), "Machine action registration accepted.");
+                    Check(!ActionAllowed(legacy, null, null, expected), "Missing effective action registration accepted.");
+                    Check(!ActionAllowed(null, null, effective, expected), "Merged-only action registration accepted.");
                     Check(CafeLauncherWebRunner.LegacyRegistryViewMatches(legacy, null, effective, expected) && Allowed(null, null, null, expected), "Exact old-bootstrap upgrade with missing check route denied.");
                     Check(!CafeLauncherWebRunner.LegacyRegistryViewMatches(legacy, collision, effective, expected), "Foreign machine legacy route admitted.");
                     Check(!CafeLauncherWebRunner.LegacyRegistryViewMatches(legacy, null, null, expected), "Missing effective legacy route admitted.");
                     Check(!CafeLauncherWebRunner.LegacyRegistryViewMatches(legacy, null, effective, previous), "Previous legacy action target treated as current.");
                     legacy.SetValue("Extra", "foreign", RegistryValueKind.String);
+                    Check(!ActionAllowed(legacy, null, effective, expected), "Foreign action metadata accepted.");
                     Check(!CafeLauncherWebRunner.LegacyRegistryViewMatches(legacy, null, effective, expected), "Foreign legacy metadata admitted."); legacy.DeleteValue("Extra");
                     using (RegistryKey command = effective.OpenSubKey(@"shell\open\command", true))
                     {
