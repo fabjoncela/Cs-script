@@ -1,12 +1,15 @@
 #Requires -Version 5.1
-# Exact generated Core UI source, hidden native WinForms fixture only.
-param([Parameter(Mandatory)][string]$ManagedPayloadPath)
+# Exact generated managed UI source, hidden native WinForms fixture only.
+param([Parameter(Mandatory)][string]$ManagedPayloadPath,[ValidateSet('Core','Home')][string]$Family='Core')
 Set-StrictMode -Version Latest
 $ErrorActionPreference='Stop'
 Add-Type -AssemblyName System.Windows.Forms,System.Drawing
 $raw=[IO.File]::ReadAllText($ManagedPayloadPath)
 $marker='# POWERSHELL_GUI'+[char]13+[char]10;$at=$raw.IndexOf($marker,[StringComparison]::Ordinal)
-if($at -lt 0 -or -not $raw.Contains('# CAFE_ATTESTED_CORE_LAZY_TOOLS_V1')){throw 'Not an exact generated Core payload.'}
+$familyMark=$Family.ToUpperInvariant()
+$otherMark=if($Family -ceq 'Core'){'HOME'}else{'CORE'}
+if($at -lt 0 -or -not $raw.Contains(('# CAFE_ATTESTED_'+$familyMark+'_LAZY_TOOLS_V1')) -or
+   $raw.Contains(('# CAFE_ATTESTED_'+$otherMark+'_LAZY_TOOLS_V1'))){throw 'Not an exact generated managed family payload.'}
 $tokens=$null;$errs=$null;$ast=[Management.Automation.Language.Parser]::ParseInput($raw.Substring($at+$marker.Length),[ref]$tokens,[ref]$errs)
 if($errs.Count){throw 'Generated Core Tools source parse failed.'}
 $defs=@('New-CafeLabel','Style-CafeButton','New-Tile','Initialize-CafeCoreToolsTab')
@@ -17,8 +20,8 @@ foreach($name in $defs){
     if($name -ceq 'Style-CafeButton'){$text=$text.Replace('function Style-CafeButton {','function Style-CafeButtonOriginal {')}
     . ([scriptblock]::Create($text))
 }
-$stateStart='# CAFE_ATTESTED_CORE_TOOLS_STATE_V1'+[Environment]::NewLine
-$stateEnd='# END_CAFE_ATTESTED_CORE_TOOLS_STATE_V1';$a=$raw.IndexOf($stateStart,[StringComparison]::Ordinal);$b=$raw.IndexOf($stateEnd,[StringComparison]::Ordinal)
+$stateStart=('# CAFE_ATTESTED_'+$familyMark+'_TOOLS_STATE_V1')+[Environment]::NewLine
+$stateEnd='# END_CAFE_ATTESTED_'+$familyMark+'_TOOLS_STATE_V1';$a=$raw.IndexOf($stateStart,[StringComparison]::Ordinal);$b=$raw.IndexOf($stateEnd,[StringComparison]::Ordinal)
 if($a -lt 0 -or $b -le $a){throw 'Missing exact deferred Tools state.'}
 $state=[scriptblock]::Create($raw.Substring($a+$stateStart.Length,$b-$a-$stateStart.Length))
 $event=@($ast.EndBlock.Statements|Where-Object {$_.Extent.Text.StartsWith('$tabs.Add_Selecting(', [StringComparison]::Ordinal) -and $_.Extent.Text.Contains('Initialize-CafeCoreToolsTab')})
@@ -104,4 +107,4 @@ try{
 $before=$script:FixtureTiming.Count;$f=New-FixtureForm;$form=$f.Form;$tabs=$f.Tabs;$dashboard=$f.Dashboard;$utilities=$f.Tools
 try{. $state;. $selecting;$form.Dispose();if(Initialize-CafeCoreToolsTab){throw 'Disposed hidden form initialized Tools.'};if($script:FixtureTiming.Count -ne $before){throw 'Disposed form started Tools work.'}}
 finally{if(-not $form.IsDisposed){$form.Dispose()};Remove-Variable CafeLazyToolsFixtureCalls,CafeLazyToolsFixtureForm -Scope Global -ErrorAction SilentlyContinue}
-'PASS: hidden Core Tools first selecting, exact original action order/callbacks/manual DPI, cleanup/retry and closed form; no window or external action.'
+('PASS: hidden '+$Family+' Tools first selecting, exact original action order/callbacks/manual DPI, cleanup/retry and closed form; no window or external action.')
