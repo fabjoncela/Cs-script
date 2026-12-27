@@ -1,0 +1,21 @@
+name: Control Center standalone uninstall mutation fence review
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/cafe-control-center-standalone-uninstall-fence-review.yml'
+      - 'launcher/control-center/Test-CafeCenterStandaloneUninstallFenceReview.ps1'
+      - 'launcher/control-center/native/StandaloneUninstallFenceFixture.cs'
+permissions:
+  contents: read
+jobs:
+  disposable-native-mutation-fence:
+    if: github.repository == 'fabjoncela/Cs-script' && github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: windows-2025
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Characterize exact held registry transaction and protected journal in ephemeral fixture only
+        shell: powershell
+        run: ./launcher/control-center/Test-CafeCenterStandaloneUninstallFenceReview.ps1
