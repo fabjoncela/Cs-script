@@ -101,7 +101,11 @@ Write-Host 'PASS: an interrupted update with a missing check route was repaired 
 # A changed command is no longer an owned check registration. Do not
 # overwrite it merely because the ownership marker still exists.
 $foreign = '"C:\ForeignFixture\Other.exe" "%1"'
-(Get-Item -LiteralPath "$checkKey\shell\open\command").SetValue('', $foreign, [Microsoft.Win32.RegistryValueKind]::String)
+$ownedCheck = [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey('Software\Classes\cafelauncher-check\shell\open\command', $true)
+try {
+    if ($null -eq $ownedCheck) { throw 'Owned disposable check command disappeared.' }
+    $ownedCheck.SetValue('', $foreign, [Microsoft.Win32.RegistryValueKind]::String)
+} finally { if ($ownedCheck) { $ownedCheck.Dispose() } }
 $refusal = Start-Process -FilePath $newPath -ArgumentList @('"cafelauncher://v1/warmup"', '--after-update') -PassThru -Wait -WindowStyle Hidden
 if ($refusal.ExitCode -ne 0 -or
     (Get-Item -LiteralPath "$checkKey\shell\open\command").GetValue('') -cne $foreign -or
