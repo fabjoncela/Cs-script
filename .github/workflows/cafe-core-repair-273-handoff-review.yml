@@ -1,0 +1,109 @@
+name: Build exact Core 27.3 repair handoffs (review only)
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/cafe-core-repair-273-handoff-review.yml'
+      - 'launcher/managed/Repair-Managed-Cafe27_3.ps1'
+      - 'launcher/managed/New-CafeCoreRepairHandoff27_3.ps1'
+      - 'launcher/managed/Test-CafeCoreRepairHandoff27_3.ps1'
+      - 'launcher/managed/CoreRepairPathFence27_3.cs'
+      - 'launcher/managed/New-CafeCoreRepairNativeFence27_3.ps1'
+  workflow_dispatch:
+    inputs:
+      reviewed_source:
+        description: Exact reviewed main commit containing this handoff
+        required: true
+        type: string
+permissions:
+  contents: read
+jobs:
+  source-review:
+    if: github.repository == 'fabjoncela/Cs-script' && github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: windows-2025
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          path: review
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          path: exact-operator
+          ref: 66a2d5ee8e6fbfed61bae6178e26dae0fb999109
+          persist-credentials: false
+      - name: Native closed Repair and Restore fixture (no invocation)
+        shell: powershell
+        run: ./review/launcher/managed/Test-CafeCoreRepairHandoff27_3.ps1 -ExactOperatorSource ./exact-operator
+  handoff:
+    if: github.repository == 'fabjoncela/Cs-script' && github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch' && github.actor == 'fabjoncela' && github.triggering_actor == 'fabjoncela' && github.run_attempt == 1
+    runs-on: windows-2025
+    timeout-minutes: 8
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+    strategy:
+      fail-fast: false
+      matrix:
+        original: ['2026.12.26.10']
+        operation: [Upgrade, Restore]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          path: review
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          path: exact-operator
+          ref: 66a2d5ee8e6fbfed61bae6178e26dae0fb999109
+          persist-credentials: false
+      - name: Reproduce exact fixed repair handoff
+        shell: powershell
+        env:
+          REVIEWED_SOURCE: ${{ inputs.reviewed_source }}
+          ORIGINAL_SETUP: ${{ matrix.original }}
+          OPERATION: ${{ matrix.operation }}
+        run: |
+          $ErrorActionPreference='Stop'
+          if($env:REVIEWED_SOURCE -cnotmatch '\A[a-f0-9]{40}\z' -or $env:GITHUB_SHA -cne $env:REVIEWED_SOURCE -or (git -C review rev-parse HEAD) -cne $env:REVIEWED_SOURCE){throw 'Exact reviewed main source required.'}
+          ./review/launcher/managed/Test-CafeCoreRepairHandoff27_3.ps1 -ExactOperatorSource ./exact-operator
+          $dir=Join-Path $env:RUNNER_TEMP 'CafeCoreRepairReview'
+          $null=New-Item -ItemType Directory -Path $dir
+          $action=if($env:OPERATION -ceq 'Upgrade'){'Repair'}else{'Restore'}
+          $name=$action+'-Managed-Cafe-'+$env:ORIGINAL_SETUP+'-to-2026.12.27.3.cmd'
+          $helper=Join-Path $dir 'CafeCoreRepairPathFence27_3.dll'
+          $helperInfo=./review/launcher/managed/New-CafeCoreRepairNativeFence27_3.ps1 -OutputPath $helper
+          ./review/launcher/managed/New-CafeCoreRepairHandoff27_3.ps1 -OriginalSetup $env:ORIGINAL_SETUP -Operation $env:OPERATION -OutputPath (Join-Path $dir $name) -NativeHelperPath $helper -IndependentNativeHelperSha256 $helperInfo.Hash.ToLowerInvariant()
+      - name: Attest reviewed handoff separately from setup/runtime
+        id: proof
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6
+        with:
+          subject-path: |
+            ${{ runner.temp }}/CafeCoreRepairReview/*.cmd
+            ${{ runner.temp }}/CafeCoreRepairReview/CafeCoreRepairPathFence27_3.dll
+      - name: Verify exact handoff proof (no installation)
+        shell: powershell
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BUNDLE: ${{ steps.proof.outputs.bundle-path }}
+        run: |
+          $ErrorActionPreference='Stop'
+          $dir=Join-Path $env:RUNNER_TEMP 'CafeCoreRepairReview'
+          $subjects=@(Get-ChildItem -LiteralPath $dir -File)
+          $cmd=@($subjects|Where-Object {$_.Extension -ceq '.cmd'})
+          $helper=@($subjects|Where-Object {$_.Name -ceq 'CafeCoreRepairPathFence27_3.dll'})
+          if($subjects.Count -ne 2 -or $cmd.Count -ne 1 -or $helper.Count -ne 1){throw 'Expected closed native helper and exact handoff.'}
+          $proof=Join-Path $dir 'repair-companion-proof.jsonl'
+          Copy-Item -LiteralPath $env:BUNDLE -Destination $proof
+          foreach($subject in $subjects){
+            & gh attestation verify $subject.FullName --bundle $proof --repo 'fabjoncela/Cs-script' --signer-workflow 'fabjoncela/Cs-script/.github/workflows/cafe-core-repair-273-handoff-review.yml' --signer-digest $env:GITHUB_SHA --source-ref $env:GITHUB_REF --source-digest $env:GITHUB_SHA --cert-oidc-issuer 'https://token.actions.githubusercontent.com' --predicate-type 'https://slsa.dev/provenance/v1' --deny-self-hosted-runners --hostname github.com
+            if($LASTEXITCODE){throw 'Repair provenance rejected.'}
+          }
+          Get-FileHash -LiteralPath $cmd[0].FullName,$helper[0].FullName,$proof
+      - name: Retain review bytes (not a release or installation authorization)
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: cafe-core-entry-273-${{ matrix.operation }}-not-for-install
+          path: ${{ runner.temp }}/CafeCoreRepairReview/*
+          if-no-files-found: error
+          retention-days: 7
