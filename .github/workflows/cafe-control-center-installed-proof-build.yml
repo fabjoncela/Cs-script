@@ -10,6 +10,8 @@ on:
       - 'launcher/control-center/native/NativeInstalled271*'
       - 'launcher/control-center/native/installed-proof-271.review.json'
       - 'launcher/control-center/CafeCenterInstalled271ReceiptReview.psm1'
+      - 'launcher/control-center/*IndependentActiveSelectionReview.ps*'
+      - 'launcher/control-center/native/InstalledSelectionPathFence.cs'
   workflow_dispatch:
     inputs:
       approved_source_sha:
@@ -56,6 +58,9 @@ jobs:
               if(-not $refused){throw 'Non-dispatch source reached proof build.'}
             }
           }
+      - name: Native distinct active selection projection
+        shell: powershell
+        run: ./launcher/control-center/Test-CafeCenterIndependentActiveSelectionReview.ps1
       - name: Native incomplete proof refusal remains fixed
         shell: powershell
         run: ./launcher/control-center/Test-CafeCenterInstalled271CaptureReview.ps1
