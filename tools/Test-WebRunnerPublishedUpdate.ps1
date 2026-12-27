@@ -16,11 +16,11 @@ foreach ($version in @('0.7.16', '0.7.17')) {
     $release = Invoke-RestMethod -Headers $headers -Uri "https://api.github.com/repos/fabjoncela/Cs-script/releases/tags/cafelauncher-web-runner-v$version"
     if ($release.tag_name -cne "cafelauncher-web-runner-v$version" -or $release.immutable -cne $true -or
         $release.draft -cne $false -or $release.prerelease -cne $false) { throw "Release $version is not exact and immutable." }
-    $matches = @($release.assets | Where-Object { $_.name -ceq 'CafeLauncherWebRunner.exe' })
-    if ($matches.Count -ne 1 -or $matches[0].state -cne 'uploaded' -or
-        $matches[0].browser_download_url -cne "https://github.com/fabjoncela/Cs-script/releases/download/cafelauncher-web-runner-v$version/CafeLauncherWebRunner.exe" -or
-        $matches[0].digest -cnotmatch '^sha256:[0-9a-f]{64}$') { throw "Release $version asset is not exact." }
-    $assets[$version] = $matches[0]
+    $runnerAssetCandidates = @($release.assets | Where-Object { $_.name -ceq 'CafeLauncherWebRunner.exe' })
+    if ($runnerAssetCandidates.Count -ne 1 -or $runnerAssetCandidates[0].state -cne 'uploaded' -or
+        $runnerAssetCandidates[0].browser_download_url -cne "https://github.com/fabjoncela/Cs-script/releases/download/cafelauncher-web-runner-v$version/CafeLauncherWebRunner.exe" -or
+        $runnerAssetCandidates[0].digest -cnotmatch '^sha256:[0-9a-f]{64}$') { throw "Release $version asset is not exact." }
+    $assets[$version] = $runnerAssetCandidates[0]
 }
 $latest = Invoke-RestMethod -Headers $headers -Uri 'https://github.com/fabjoncela/Cs-script/releases/latest/download/CafeLauncherWebRunner.release.json'
 if ($latest.version -cne '0.7.17' -or $latest.sha256 -cne $assets['0.7.17'].digest.Substring(7) -or
