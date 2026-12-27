@@ -80,3 +80,28 @@ Other unexpected output is still discarded; categories never qualify as a
 verified installed receipt, readiness or operation authority. A new
 independently attested exact host and separately authorized read-only
 observation are required before diagnosing the actual gate.
+
+## Actual final-fence diagnosis
+
+The exact second independently attested diagnostic candidate, run 52163191684,
+passed the locally held independent verifier and then returned the fixed
+ScopeFence refusal on the owner PC. Read-only nonmutating checks found the
+activity and installation locks available, and the desktop-session lock
+returned Windows sharing violation 32. The exact retained Controller's
+DESKTOP.md says this desktop lease is deliberately held until the interactive
+Cafe payload exits. It is an updater/supervisor idle gate, not an installed
+version witness.
+
+The dedicated installed-only observer now opens only the two actual
+mutation-coordinating activity and Center installation locks. It still
+requires the same owner, standard unlocked desktop/closed CS2 policy,
+pending/transport/mode checks, exact held proofs, before/after route/selection/
+binding/shortcut identity, fresh native read-only status receipt and bounded
+expiry. Neither the lifetime boot lock nor the desktop-window lifetime lease
+is taken. The actual updater, operational handoff, repair and removal
+requirements are unchanged. A busy activity or install lock, uncertain
+pending state or desktop uncertainty still yields Unknown and no authority.
+The native fixture holds a real disposable desktop lifetime lease and checks
+both read-only fences succeed; each actual busy mutation gate refuses without
+leaking a lock. No current-version readback claim until a separately attested
+corrected owner observation succeeds.

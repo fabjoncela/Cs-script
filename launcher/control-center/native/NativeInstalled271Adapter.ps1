@@ -37,6 +37,24 @@ function Test-Installed271ModeText([string]$Text){
         return ($mode -isnot [array] -and $mode.Environment -is [string] -and [string]::Equals($mode.Environment,'HomePC',[StringComparison]::Ordinal))
     }catch{return $false}
 }
+# Dedicated read-only final fence. Managed desktop-session.lock belongs
+# to the entire interactive Cafe window lifetime (DESKTOP.md). This observer
+# never proposes an update, launch, readiness or operation; activity and
+# installer gates still exclude runtime adoption and selection changes.
+function Open-Installed271ReadOnlyFences([string]$Managed,[string]$Center){
+    $a=$null;$c=$null;$keep=$false
+    try{
+        $ap=Join-Path $Managed 'activity.lock';$cp=Join-Path $Center 'install.lock'
+        & $install {param($p) Assert-CenterInstallPath $p $false} $ap
+        $a=[IO.FileStream]::new($ap,'Open','Read','None')
+        & $install {param($p) Assert-CenterInstallPath $p $false} $cp
+        $c=[IO.FileStream]::new($cp,'Open','Read','None')
+        $keep=$true
+        return @{Activity=$a;Center=$c}
+    }finally{
+        if(-not $keep){if($c){$c.Dispose()};if($a){$a.Dispose()}}
+    }
+}
 function Invoke-Installed271Capture {
 $trustModule=& $install {$script:Trust}
 $utf=[Text.UTF8Encoding]::new($false,$true)
@@ -50,7 +68,7 @@ $verifierPin='0f91a3524706cd8dd4842ba269d972952683e5380dbf73c86330195e7a6e8cab';
 $legacyInventoryPin='782ff8488096a288de4ccdaf4135ab2a235254200120ef72e842793e6e8cfd25'
 $paths=& $install {Assert-CenterCurrentUser}
 $root=$paths.Root;$center=Join-Path $root 'ControlCenter';$managed=Join-Path $root 'Managed'
-$stage='OwnerDesktop';$desktopLock=$null;$leases=[Collections.Generic.List[IO.FileStream]]::new();$owned=$null;$bound=$null;$activity=$null;$centerLock=$null;$actor=$null
+$stage='OwnerDesktop';$leases=[Collections.Generic.List[IO.FileStream]]::new();$owned=$null;$bound=$null;$activity=$null;$centerLock=$null;$actor=$null
 function DigestBytes([byte[]]$Bytes){
     $h=[Security.Cryptography.SHA256]::Create()
     try{return [BitConverter]::ToString($h.ComputeHash($Bytes)).Replace('-','').ToLowerInvariant()}finally{$h.Dispose()}
@@ -242,12 +260,7 @@ try{
     # The installed-only observer never opens the running controller lifetime lock.
     # This is not an operational handoff or evidence that it is held.
     $stage='ScopeFence'
-    & $install {param($p) Assert-CenterInstallPath $p $false} (Join-Path $managed 'activity.lock')
-    $activity=[IO.FileStream]::new((Join-Path $managed 'activity.lock'),'Open','Read','None')
-    & $install {param($p) Assert-CenterInstallPath $p $false} (Join-Path $center 'install.lock')
-    $centerLock=[IO.FileStream]::new((Join-Path $center 'install.lock'),'Open','Read','None')
-    & $install {param($p) Assert-CenterInstallPath $p $false} (Join-Path $managed 'desktop-session.lock')
-    $desktopLock=[IO.FileStream]::new((Join-Path $managed 'desktop-session.lock'),'Open','Read','None')
+    $fences=Open-Installed271ReadOnlyFences $managed $center;$activity=$fences.Activity;$centerLock=$fences.Center
     if(-not(Test-NoIndependentState) -or -not(Test-CafeCenterHomeTransportMode $root) -or -not(Test-OwnerDesktop)){return $stage}
     $stage='ScopeRecheck';$again=Get-CafeCenterBoundHomeTrust $root
     try{
@@ -264,7 +277,7 @@ try{
     }finally{if($again){$again.Held.Dispose()}}
 }catch{return $stage}
 finally{
-    foreach($f in @($desktopLock,$centerLock,$activity)){if($f){$f.Dispose()}}
+    foreach($f in @($centerLock,$activity)){if($f){$f.Dispose()}}
     if($owned){$owned.LinkHeld.Dispose();$owned.Held.Dispose()}
     if($bound){$bound.Held.Dispose()}
     foreach($f in $leases){$f.Dispose()}

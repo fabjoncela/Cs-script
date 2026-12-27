@@ -41,6 +41,40 @@ try{
     $adapter=Join-Path $native 'NativeInstalled271Adapter.ps1';$tokens=$null;$errors=$null
     $ast=[Management.Automation.Language.Parser]::ParseFile($adapter,[ref]$tokens,[ref]$errors)
     if($errors.Count -or $ast.Extent.Text.Contains('github-home-handoff.lock') -or $ast.Extent.Text.Contains('NativeOwner266Eligible') -or $ast.Extent.Text.Contains('Invoke-CafeCenterBoundHomeAction') -or -not $ast.Extent.Text.Contains('Read-CafeCenterFixedHomeStatusProcess')){throw 'Installed-only adapter route invalid.'}
+    # Exercise the actual dedicated final fence with a real exclusive
+    # disposable desktop lifetime lease. No owner files or live process.
+    $fenceDef=@($ast.FindAll({param($x) $x -is [Management.Automation.Language.FunctionDefinitionAst] -and $x.Name -ceq 'Open-Installed271ReadOnlyFences'},$true))
+    if($fenceDef.Count -ne 1 -or @($ast.FindAll({param($x) $x -is [Management.Automation.Language.StringConstantExpressionAst] -and $x.Value -ceq 'desktop-session.lock'},$true)).Count){throw 'Installed-only observer still requires desktop lifetime lease.'}
+    $install=Import-Module (Join-Path $PSScriptRoot 'CafeControlCenterInstall.psm1') -PassThru -DisableNameChecking
+    . ([scriptblock]::Create($fenceDef[0].Extent.Text))
+    $lockScratch=Join-Path ([IO.Path]::GetTempPath()) ('CafeInstalledFenceInert-'+[guid]::NewGuid().ToString('N'))
+    $managed=Join-Path $lockScratch 'Managed';$center=Join-Path $lockScratch 'ControlCenter'
+    $activityPath=Join-Path $managed 'activity.lock';$desktopPath=Join-Path $managed 'desktop-session.lock';$installPath=Join-Path $center 'install.lock'
+    $lifetime=$null;$busy=$null;$fences=$null
+    try{
+        $null=[IO.Directory]::CreateDirectory($managed);$null=[IO.Directory]::CreateDirectory($center)
+        foreach($path in @($activityPath,$desktopPath,$installPath)){[IO.File]::WriteAllBytes($path,[byte[]]@())}
+        $lifetime=[IO.FileStream]::new($desktopPath,'Open','ReadWrite','None')
+        $fences=Open-Installed271ReadOnlyFences $managed $center
+        if($fences.Activity.Name -ine $activityPath -or $fences.Center.Name -ine $installPath -or -not $fences.Activity.CanRead -or $fences.Activity.CanWrite -or -not $fences.Center.CanRead -or $fences.Center.CanWrite){throw 'Exact read-only fence did not admit with unrelated desktop lifetime held.'}
+        $fences.Center.Dispose();$fences.Activity.Dispose();$fences=$null
+        foreach($path in @($activityPath,$installPath)){
+            $busy=[IO.FileStream]::new($path,'Open','ReadWrite','None')
+            $refused=$false
+            try{$fences=Open-Installed271ReadOnlyFences $managed $center}catch [IO.IOException]{$refused=$true}
+            if(-not $refused -or $fences){throw 'Busy runtime or installation fence was admitted.'}
+            $busy.Dispose();$busy=$null
+            # Second-lock refusal must release the already-held activity gate.
+            $fences=Open-Installed271ReadOnlyFences $managed $center
+            $fences.Center.Dispose();$fences.Activity.Dispose();$fences=$null
+        }
+    }finally{
+        if($fences){$fences.Center.Dispose();$fences.Activity.Dispose()}
+        if($busy){$busy.Dispose()};if($lifetime){$lifetime.Dispose()}
+        foreach($path in @($activityPath,$desktopPath,$installPath)){if([IO.File]::Exists($path)){[IO.File]::Delete($path)}}
+        foreach($path in @($center,$managed,$lockScratch)){if([IO.Directory]::Exists($path) -and @(Get-ChildItem -LiteralPath $path -Force).Count -eq 0){[IO.Directory]::Delete($path,$false)}}
+        Remove-Module $install -ErrorAction SilentlyContinue
+    }
     $source=Join-Path $native 'NativeInstalled271Capture.cs';$code=[IO.File]::ReadAllText($source)
     if($code.Contains('"--verify-owner"') -or $code.Contains('NativeOwner266Eligible')){throw 'Unexpected operational native route.'}
     $rows=[regex]::Matches($code,'new \[\] \{"([a-zA-Z0-9._/-]+)", "([0-9]+)", "([a-f0-9]{64})"\}')
