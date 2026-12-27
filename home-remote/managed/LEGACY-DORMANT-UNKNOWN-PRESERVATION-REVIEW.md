@@ -240,3 +240,27 @@ obtain a successful rename.
 This tests the fixed fixture's directory sharing, not production ACLs,
 privileged callers, ancestors above the fresh TEMP root, or true process/
 reboot interruption. No real legacy quiescence, owner consent, or authority.
+
+
+### Handle-relative native characterization
+
+The stricter synthetic ancestor run 52146591980 proved competing native
+opens refused but the existing absolute-target individual leaf operation
+returned `NativeProtectedAncestorLeafRenameUnavailableReviewOnly|SharingViolation|Unknown|NoAuthority`.
+No relaxation of read/write/delete sharing is permissible.
+
+The documented Win32 `FILE_RENAME_INFO` form permits a relative file name
+and a target directory handle in `RootDirectory`:
+https://learn.microsoft.com/en-us/windows/win32/api/winbase/ns-winbase-file_rename_info
+The corresponding native documentation describes target-open access:
+https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/content/ntifs/ns-ntifs-_file_rename_information
+The final disconnected variant uses only the same already-held exact
+source file and target parent handle, a single fixed synthetic relative
+leaf basename, no replacement, and the same deny-write/delete ancestor
+handles and competing-opener checks. There is no absolute-path rename
+fallback, access/share change, or second form of native rename in this
+variant. The fixture continues to verify exact source/destination identities,
+bytes and journal inventory and exact inverse. A native refusal is a
+mechanical blocker, not permission to use a weaker API. Even a successful
+result remains Unknown/NoAuthority and does not prove coordinator crash
+recovery, outside-root ancestors, production isolation or owner consent.

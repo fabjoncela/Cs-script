@@ -26,8 +26,8 @@ public static class CafeUnknownLeafArchiveCharacterization {
         internal System.Runtime.InteropServices.ComTypes.FILETIME Creation, Access, Write;
         internal uint Volume, SizeHigh, SizeLow, LinkCount, IndexHigh, IndexLow;
     }
-    // FileRenameInfo, not FileRenameInfoEx: zero ReplaceIfExists, NULL root,
-    // full fixed destination, counted UTF-16 bytes. Layout derives from CLR ABI.
+    // FileRenameInfo, not FileRenameInfoEx: zero ReplaceIfExists, exact held
+    // destination parent RootDirectory, one fixed leaf, counted UTF-16 bytes.
     [StructLayout(LayoutKind.Sequential, CharSet=CharSet.Unicode)]
     private struct RenameHead { internal uint ReplaceIfExists; internal IntPtr Root; internal uint Length; internal char First; }
     [DllImport("kernel32.dll",CharSet=CharSet.Unicode,SetLastError=true)]
@@ -62,18 +62,25 @@ public static class CafeUnknownLeafArchiveCharacterization {
         var h=CreateFile(path,ReadAttributes|(rename?DeleteAccess:0),ShareRead|ShareWrite|ShareDelete,IntPtr.Zero,OpenExisting,BackupSemantics|OpenReparsePoint,IntPtr.Zero);
         try{Observe(h,true);return h;}catch{h.Dispose();throw;}
     }
-    private static int RenameNoReplace(SafeFileHandle held,string destination) {
-        byte[] name=new UnicodeEncoding(false,false,true).GetBytes(destination);
+    private static int RenameNoReplace(SafeFileHandle held,Dictionary<string,SafeFileHandle> ancestors,Dictionary<string,FileInfoNative> expected,string destination) {
+        string parent=Path.GetDirectoryName(destination),leaf=Path.GetFileName(destination);
+        if(!ancestors.ContainsKey(parent)||!expected.ContainsKey(parent)||Array.IndexOf(Array.ConvertAll(Leaves,x=>Path.GetFileName(x)),leaf)<0||Path.Combine(parent,leaf)!=destination)
+            throw new IOException("Fixture rename destination is not an exact held parent and fixed relative leaf.");
+        var target=ancestors[parent];
+        if(!Same(Observe(target,true),expected[parent]))throw new IOException("Fixture held destination identity changed.");
+        byte[] name=new UnicodeEncoding(false,false,true).GetBytes(leaf);
         int tail=(int)Marshal.OffsetOf(typeof(RenameHead),"First");
         int capacity=checked(Marshal.SizeOf(typeof(RenameHead))+name.Length+2);
-        IntPtr buffer=Marshal.AllocHGlobal(capacity);
+        IntPtr buffer=Marshal.AllocHGlobal(capacity);bool retained=false;
         try {
+            target.DangerousAddRef(ref retained);
             Marshal.Copy(new byte[capacity],0,buffer,capacity);
+            Marshal.WriteIntPtr(buffer,(int)Marshal.OffsetOf(typeof(RenameHead),"Root"),target.DangerousGetHandle());
             Marshal.WriteInt32(buffer,(int)Marshal.OffsetOf(typeof(RenameHead),"Length"),name.Length);
             Marshal.Copy(name,0,IntPtr.Add(buffer,tail),name.Length);
             if(SetFileInformationByHandle(held,3,buffer,(uint)capacity))return 0;
             return Marshal.GetLastWin32Error();
-        } finally {Marshal.FreeHGlobal(buffer);}
+        } finally {if(retained)target.DangerousRelease();Marshal.FreeHGlobal(buffer);}
     }
     private static byte[] Data(int i){return new UTF8Encoding(false,true).GetBytes("inert unknown evidence fixture "+i);}
     private static string Hash(byte[] b) {using(var sha=SHA256.Create())return BitConverter.ToString(sha.ComputeHash(b)).Replace("-","");}
@@ -176,7 +183,7 @@ public static class CafeUnknownLeafArchiveCharacterization {
             // Target collision must preserve both existing unrelated inert bytes and exact held source bytes.
             string collision=Path.Combine(archive,Leaves[0]);byte[] foreignBytes=Data(99);File.WriteAllBytes(collision,foreignBytes);
             using(var f=new FileStream(collision,FileMode.Open,FileAccess.Read,FileShare.Read|FileShare.Delete)){
-                var foreignId=Observe(f.SafeFileHandle,false);if(RenameNoReplace(held[0].SafeFileHandle,collision)==0)throw new IOException("Fixture replaced collision.");
+                var foreignId=Observe(f.SafeFileHandle,false);if(RenameNoReplace(held[0].SafeFileHandle,ancestors,ancestorIds,collision)==0)throw new IOException("Fixture replaced collision.");
                 using(var verify=new FileStream(collision,FileMode.Open,FileAccess.Read,FileShare.Read|FileShare.Delete))if(!Same(Observe(verify.SafeFileHandle,false),foreignId)||HeldHash(verify)!=Hash(foreignBytes))throw new IOException("Collision changed.");
             }
             File.Delete(collision); // exact synthetic collision only, never source/archive evidence
@@ -188,17 +195,17 @@ public static class CafeUnknownLeafArchiveCharacterization {
                 for(int i=0;i<target;i++){
                     CheckAncestors(ancestors,ancestorIds);Check(source,archive,sd,ad,si,ai,held,ids,moved);CheckJournal(journal,records);
                     WriteRecord(journal,records,"move-intent-"+pass+"-"+i+".fixture",Identity(ids[i]));
-                    int error=RenameNoReplace(held[i].SafeFileHandle,Path.Combine(archive,Leaves[i]));
+                    int error=RenameNoReplace(held[i].SafeFileHandle,ancestors,ancestorIds,Path.Combine(archive,Leaves[i]));
                     if(error!=0){
                         CheckAncestors(ancestors,ancestorIds);Check(source,archive,sd,ad,si,ai,held,ids,moved);
                         // Inverse only known successful moves, keep every original handle.
                         for(int j=i-1;j>=0;j--){
                             WriteRecord(journal,records,"failure-inverse-intent-"+pass+"-"+j+".fixture",Identity(ids[j]));
-                            if(RenameNoReplace(held[j].SafeFileHandle,Path.Combine(source,Leaves[j]))!=0)throw new IOException("Fixture inverse refused; preserve inert partial archive.");
+                            if(RenameNoReplace(held[j].SafeFileHandle,ancestors,ancestorIds,Path.Combine(source,Leaves[j]))!=0)throw new IOException("Fixture inverse refused; preserve inert partial archive.");
                             moved[j]=false;CheckAncestors(ancestors,ancestorIds);Check(source,archive,sd,ad,si,ai,held,ids,moved);
                             WriteRecord(journal,records,"failure-inverse-"+pass+"-"+j+".fixture",Identity(ids[j]));
                         }
-                        cleanup=true;return "NativeProtectedAncestorLeafRenameUnavailableReviewOnly|"+Category(error)+"|Unknown|NoAuthority";
+                        cleanup=true;return "NativeHandleRelativeLeafRenameUnavailableReviewOnly|"+Category(error)+"|Unknown|NoAuthority";
                     }
                     moved[i]=true;CheckAncestors(ancestors,ancestorIds);Check(source,archive,sd,ad,si,ai,held,ids,moved);
                     WriteRecord(journal,records,"move-"+pass+"-"+i+".fixture",Identity(ids[i]));
@@ -207,12 +214,12 @@ public static class CafeUnknownLeafArchiveCharacterization {
                 for(int i=target-1;i>=0;i--){
                     CheckAncestors(ancestors,ancestorIds);Check(source,archive,sd,ad,si,ai,held,ids,moved);CheckJournal(journal,records);
                     WriteRecord(journal,records,"inverse-intent-"+pass+"-"+i+".fixture",Identity(ids[i]));
-                    if(RenameNoReplace(held[i].SafeFileHandle,Path.Combine(source,Leaves[i]))!=0)throw new IOException("Fixture inverse refused; preserve inert partial archive.");
+                    if(RenameNoReplace(held[i].SafeFileHandle,ancestors,ancestorIds,Path.Combine(source,Leaves[i]))!=0)throw new IOException("Fixture inverse refused; preserve inert partial archive.");
                     moved[i]=false;CheckAncestors(ancestors,ancestorIds);Check(source,archive,sd,ad,si,ai,held,ids,moved);
                     WriteRecord(journal,records,"inverse-"+pass+"-"+i+".fixture",Identity(ids[i]));
                 }
             }
-            CheckJournal(journal,records);cleanup=true;return "NativeProtectedAncestorLeafPartialAndFullInverseReviewOnly|Unknown|NoAuthority";
+            CheckJournal(journal,records);cleanup=true;return "NativeHandleRelativeLeafPartialAndFullInverseReviewOnly|Unknown|NoAuthority";
         }finally{
             foreach(var stream in held)stream.Dispose();foreach(var h in ancestors.Values)h.Dispose();if(sd!=null)sd.Dispose();if(ad!=null)ad.Dispose();
             if(cleanup){
@@ -230,5 +237,5 @@ public static class CafeUnknownLeafArchiveCharacterization {
 }
 '@ -ErrorAction Stop
 $result=[CafeUnknownLeafArchiveCharacterization]::Run()
-if($result -cnotmatch '\A(?:NativeProtectedAncestorLeafRenameUnavailableReviewOnly\|(?:AccessDenied|SharingViolation|NotSupported|InvalidParameter|DirectoryNotEmpty|AlreadyExists|OtherWindowsFailure)\|Unknown\|NoAuthority|NativeProtectedAncestorLeafPartialAndFullInverseReviewOnly\|Unknown\|NoAuthority)\z'){throw 'Unexpected inert characterization result.'}
+if($result -cnotmatch '\A(?:NativeHandleRelativeLeafRenameUnavailableReviewOnly\|(?:AccessDenied|SharingViolation|NotSupported|InvalidParameter|DirectoryNotEmpty|AlreadyExists|OtherWindowsFailure)\|Unknown\|NoAuthority|NativeHandleRelativeLeafPartialAndFullInverseReviewOnly\|Unknown\|NoAuthority)\z'){throw 'Unexpected inert characterization result.'}
 $result
