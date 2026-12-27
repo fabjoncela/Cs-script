@@ -1,0 +1,119 @@
+name: Control Center standalone removal helper disarmed build review
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/cafe-control-center-standalone-removal-build-review.yml'
+      - 'launcher/control-center/native/StandaloneRemoval*'
+      - 'launcher/control-center/native/*StandaloneRemovalReview*.ps1'
+      - 'launcher/control-center/Test-CafeCenterStandaloneRemovalCoreReview.ps1'
+  workflow_dispatch:
+    inputs:
+      approved_source_sha:
+        description: Exact reviewed main commit
+        required: true
+        type: string
+      confirmation:
+        description: Type BUILD-STANDALONE-REMOVAL-NO-INSTALL
+        required: true
+        type: string
+permissions:
+  contents: read
+jobs:
+  source-fixture:
+    if: github.repository == 'fabjoncela/Cs-script' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
+    runs-on: windows-2025
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Guarded exact build-only source parse and PR refusal
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          $path='./launcher/control-center/native/Build-CafeCenterStandaloneRemovalReview.ps1'
+          $t=$null;$e=$null;$null=[Management.Automation.Language.Parser]::ParseFile($path,[ref]$t,[ref]$e)
+          if($e.Count){throw 'Disarmed standalone build source does not parse.'}
+          if($env:GITHUB_EVENT_NAME -ceq 'pull_request'){
+            $refused=$false
+            try{& $path}catch{$refused=$_.Exception.Message -ceq 'Exact reviewed hosted-main standalone removal build only.'}
+            if(-not $refused){throw 'Non-dispatch source reached standalone build.'}
+          }
+      - name: Same-core native disposable registration rollback and exact link/key removal
+        shell: powershell
+        run: ./launcher/control-center/Test-CafeCenterStandaloneRemovalCoreReview.ps1
+  candidate:
+    if: github.repository == 'fabjoncela/Cs-script' && github.actor == 'fabjoncela' && github.triggering_actor == 'fabjoncela' && github.run_attempt == '1' && github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && github.sha == inputs.approved_source_sha && inputs.confirmation == 'BUILD-STANDALONE-REMOVAL-NO-INSTALL'
+    needs: source-fixture
+    runs-on: windows-2025
+    timeout-minutes: 12
+    permissions:
+      contents: read
+      actions: read
+      id-token: write
+      attestations: write
+    env:
+      APPROVED_SOURCE: ${{ inputs.approved_source_sha }}
+      CAFE_STANDALONE_REMOVAL_BUILD: ${{ inputs.confirmation }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Exact historical companion proof and independent verifier inputs
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CAFE_CENTER_HOSTED_ACCEPTANCE: DISPOSABLE-ONLY-NO-ACTIVATION
+        run: ./launcher/control-center/Prepare-CafeCenterHostedSameBytesFixture.ps1
+      - name: Independently verify exact companion subjects and produce disarmed native helper
+        id: build
+        shell: powershell
+        run: ./launcher/control-center/native/Build-CafeCenterStandaloneRemovalReview.ps1
+      - name: Attest exact disarmed helper and policy manifest
+        id: proof
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6
+        with:
+          subject-path: |
+            ${{ runner.temp }}/CafeCenterStandaloneRemovalBuildReview/CafeCenterStandaloneRemoval.exe
+            ${{ runner.temp }}/CafeCenterStandaloneRemovalBuildReview/standalone-removal-policy.json
+      - name: Verify exact build-only subjects
+        shell: powershell
+        env:
+          BUNDLE: ${{ steps.proof.outputs.bundle-path }}
+          HOST_SHA: ${{ steps.build.outputs.sha256 }}
+          MANIFEST_SHA: ${{ steps.build.outputs.manifest_sha256 }}
+        run: |
+          $ErrorActionPreference='Stop'
+          $out=Join-Path $env:RUNNER_TEMP 'CafeCenterStandaloneRemovalBuildReview'
+          $proof=Join-Path $out 'standalone-removal-proof.jsonl'
+          $trust=Join-Path $env:RUNNER_TEMP 'CafeCenterExactHostedInputs\trust'
+          $verifier=Join-Path $trust 'gh.exe';$root=Join-Path $trust 'trusted-root.jsonl'
+          $assets=[ordered]@{'CafeCenterStandaloneRemoval.exe'=$env:HOST_SHA;'standalone-removal-policy.json'=$env:MANIFEST_SHA}
+          if(@(Get-ChildItem -LiteralPath $out -Force).Count -ne 2 -or (Get-FileHash -LiteralPath $verifier).Hash.ToLowerInvariant() -cne '0f91a3524706cd8dd4842ba269d972952683e5380dbf73c86330195e7a6e8cab' -or (Get-FileHash -LiteralPath $root).Hash.ToLowerInvariant() -cne '5c2561eca7f9788cc64936d823f42674c793ffabd41a345ef78dfad111881940'){throw 'Independent verifier/root or closed output changed.'}
+          $sig=Get-AuthenticodeSignature -LiteralPath $verifier
+          if($sig.Status -ne 'Valid' -or $sig.SignatureType -ne 'Authenticode' -or -not $sig.SignerCertificate){throw 'Independent verifier signature rejected.'}
+          [IO.File]::Copy($env:BUNDLE,$proof,$false)
+          if((Get-Item -LiteralPath $proof).Length -lt 1 -or (Get-Item -LiteralPath $proof).Length -gt 4MB){throw 'Proof length rejected.'}
+          $holds=[Collections.Generic.List[IO.FileStream]]::new()
+          try{
+            foreach($p in @($verifier,$root,$proof)){$holds.Add([IO.FileStream]::new($p,'Open','Read','Read'))}
+            foreach($name in $assets.Keys){
+              $asset=Join-Path $out $name;$expected=$assets[$name]
+              $holds.Add([IO.FileStream]::new($asset,'Open','Read','Read'))
+              if($expected -cnotmatch '\A[a-f0-9]{64}\z' -or (Get-FileHash -LiteralPath $asset).Hash.ToLowerInvariant() -cne $expected){throw 'Exact output bytes changed.'}
+              & $verifier attestation verify $asset --bundle $proof --custom-trusted-root $root --repo 'fabjoncela/Cs-script' --signer-workflow 'fabjoncela/Cs-script/.github/workflows/cafe-control-center-standalone-removal-build-review.yml' --signer-digest $env:GITHUB_SHA --source-ref 'refs/heads/main' --source-digest $env:GITHUB_SHA --cert-oidc-issuer 'https://token.actions.githubusercontent.com' --predicate-type 'https://slsa.dev/provenance/v1' --deny-self-hosted-runners --hostname github.com
+              if($LASTEXITCODE -or (Get-FileHash -LiteralPath $asset).Hash.ToLowerInvariant() -cne $expected){throw 'Exact build-only subject proof rejected.'}
+            }
+            if(@(Get-ChildItem -LiteralPath $out -Force).Count -ne 3){throw 'Unexpected output inventory.'}
+          }finally{foreach($f in $holds){$f.Dispose()}}
+      - name: Retain disarmed candidate, no install or admission
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: cafe-center-standalone-removal-review-not-installed-${{ github.run_id }}
+          path: |
+            ${{ runner.temp }}/CafeCenterStandaloneRemovalBuildReview/CafeCenterStandaloneRemoval.exe
+            ${{ runner.temp }}/CafeCenterStandaloneRemovalBuildReview/standalone-removal-policy.json
+            ${{ runner.temp }}/CafeCenterStandaloneRemovalBuildReview/standalone-removal-proof.jsonl
+          overwrite: false
+          retention-days: 7
+          if-no-files-found: error
