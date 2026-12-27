@@ -1,0 +1,43 @@
+name: Browser viewmodel preview parity review
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - 'cafe.bat'
+      - 'tools/Observe-ViewmodelPreviewReview.ps1'
+      - 'tools/browser_viewmodel_preview_review.mjs'
+      - 'tools/test_browser_viewmodel_preview_review.mjs'
+      - '.github/workflows/browser-viewmodel-preview-review.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  viewmodel-preview:
+    name: Compare native Windows and pure browser viewmodel preview
+    runs-on: windows-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Compare closed synthetic identical-input native results with browser
+        shell: powershell
+        run: |
+          $ErrorActionPreference='Stop'
+          $dir=Join-Path $env:RUNNER_TEMP ('CafeViewmodelPreview-'+[guid]::NewGuid().ToString('N'))
+          $null=New-Item -ItemType Directory -Path $dir
+          $utf8=New-Object Text.UTF8Encoding($false)
+          try{
+            $cases=& node tools/test_browser_viewmodel_preview_review.mjs --emit
+            if($LASTEXITCODE -ne 0){throw 'Synthetic case generation failed.'}
+            $fixture=Join-Path $dir 'cases.json'
+            [IO.File]::WriteAllText($fixture,($cases -join "`n"),$utf8)
+            $native=& "$PSHOME\powershell.exe" -NoProfile -NonInteractive -File tools/Observe-ViewmodelPreviewReview.ps1 -FixturePath $fixture
+            if($LASTEXITCODE -ne 0){throw 'Native viewmodel observations failed.'}
+            $output=Join-Path $dir 'observed.json'
+            [IO.File]::WriteAllText($output,($native -join "`n"),$utf8)
+            & node tools/test_browser_viewmodel_preview_review.mjs --native $output
+            if($LASTEXITCODE -ne 0){throw 'Identical-input viewmodel parity failed.'}
+          }finally{Remove-Item -LiteralPath $dir -Recurse -Force}
