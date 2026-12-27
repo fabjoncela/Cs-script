@@ -1,5 +1,29 @@
 # Home Controller automatic maintenance: review-only first increment
 
+## Current-main integration checkpoint (December 27)
+
+This disarmed V4 review branch now includes main `c0d96624` and preserves its
+remote discovery deadline, bounded local Quit wait, and Starter pending-state
+refusal. The FutureAuto49 review archive passed its exact source-closure test
+after the native helper's fixed flat imports were mapped to their source
+leaves; an unlisted flat import is rejected. The native V4 refusal guard,
+protected auto-state fixture, helper refusal fixture, and sign-in recovery
+fixture passed locally. No controller package was attested, published or run.
+
+The historical Legacy42 builder passes on current main but correctly refuses
+this branch's V4 HomeSignIn source because it references new modules outside
+the old closed inventory. Do not suppress that check or add arbitrary leaves
+to the Legacy42 verifier. A reviewed versioned delivery for V4 and an exact
+historical legacy retention strategy are still required before this branch
+can replace main or run its full release CI. The hosted native acceptance
+workflow still deliberately refuses activation. The paired PC currently has
+a protected dormant Starter seed, which the existing Controller replacement
+guard refuses to strand. Its owner-only private dashboard reported verified
+Serve/Funnel topology and registration Absent, but the previous enrollment
+failure phase is unknown. Reconcile the pending seed under the original
+controller before attempting a Controller replacement; do not delete it to
+make the guard pass.
+
 The Home runtime/agent and the native controller are different separately
 protected artifacts. A runtime release is not evidence of the installed
 controller's semantic version. The current protected Home boot receipt
