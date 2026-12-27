@@ -3282,9 +3282,12 @@ function Read-SteamLibraryCache {
         $cache=Get-Content -LiteralPath $cachePath -Raw -ErrorAction Stop|ConvertFrom-Json -ErrorAction Stop
         if([int]$cache.SchemaVersion -ne 1 -or @($cache.Libraries).Count -gt 64){throw 'cache schema or entry count is invalid'}
         $valid=New-Object 'System.Collections.Generic.List[string]'
+        # Deduplicate only this fresh scan; no negative path result is retained.
+        $checked=New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::Ordinal)
         foreach($entry in @($cache.Libraries)){
             $path=[string]$entry
             if([string]::IsNullOrWhiteSpace($path) -or $path -notmatch '^[A-Za-z]:\\'){continue}
+            if(-not $checked.Add($path)){continue}
             $apps=Join-Path $path 'steamapps'
             if((Test-Path -LiteralPath $path -PathType Container) -and
                (Test-Path -LiteralPath $apps -PathType Container) -and
@@ -3324,6 +3327,10 @@ function Get-SteamLibraryRoots {
     $libraryRoots = New-Object 'System.Collections.Generic.List[string]'
     $seenSteam = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
     $seenLibrary = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
+    # Exact normalized spelling for negative probes (case-sensitive directories
+    # can exist); positive root selection keeps its existing case-insensitive policy.
+    $checkedSteam=New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::Ordinal)
+    $checkedVdfRoots=New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::Ordinal)
 
     $cachedRoots=@(Read-SteamLibraryCache)
     foreach($cachedRoot in $cachedRoots){
@@ -3373,6 +3380,7 @@ function Get-SteamLibraryRoots {
     foreach ($steamRoot in $guessSteam) {
         if ([string]::IsNullOrWhiteSpace($steamRoot)) { continue }
         $steamRoot = $steamRoot.Replace('/', '\').TrimEnd('\')
+        if(-not $checkedSteam.Add($steamRoot) -or $seenSteam.Contains($steamRoot)){continue}
         if ((Test-Path -LiteralPath $steamRoot -PathType Container) -and $seenSteam.Add($steamRoot)) {
             $steamInstalls.Add($steamRoot)
         }
@@ -3388,6 +3396,7 @@ function Get-SteamLibraryRoots {
             foreach ($match in $matches) {
                 $root = $match.Groups[1].Value.Replace('\\', '\').Replace('/', '\').TrimEnd('\')
                 if ($root -match '^[A-Za-z]:\\' -and
+                    -not $seenLibrary.Contains($root) -and $checkedVdfRoots.Add($root) -and
                     (Test-Path -LiteralPath $root -PathType Container) -and
                     $seenLibrary.Add($root)) {
                     $libraryRoots.Add($root)

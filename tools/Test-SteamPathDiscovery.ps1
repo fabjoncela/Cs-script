@@ -20,6 +20,17 @@ foreach($name in $wanted){if(-not $definitions.ContainsKey($name)){throw ('Missi
 foreach($name in $wanted){Invoke-Expression $definitions[$name]}
 
  $script:DiscoveryCalls=0
+ $script:PathProbes=New-Object 'System.Collections.Generic.Dictionary[string,int]' ([System.StringComparer]::Ordinal)
+function Test-Path {
+    [CmdletBinding()]
+    param([string]$LiteralPath,[string]$Path,[string]$PathType)
+    $probe=if($PSBoundParameters.ContainsKey('LiteralPath')){$LiteralPath}else{$Path}
+    if($probe){
+        if(-not $script:PathProbes.ContainsKey($probe)){$script:PathProbes[$probe]=0}
+        $script:PathProbes[$probe]++
+    }
+    Microsoft.PowerShell.Management\Test-Path @PSBoundParameters
+}
  $script:TestLogs=New-Object 'System.Collections.Generic.List[string]'
 function Write-Log { param([string]$Message,[string]$Level='INFO') $script:TestLogs.Add(($Level+': '+$Message)) }
 function Get-ItemProperty {
@@ -96,6 +107,8 @@ try{
 '@)
     $escapedLibrary=$library.Replace('\','\\')
     $escapedInvalid=$invalidLibrary.Replace('\','\\')
+    $lateLibrary=Join-Path $sandbox 'LateLibrary'
+    $escapedLate=$lateLibrary.Replace('\','\\')
     [IO.File]::WriteAllText((Join-Path $script:TestSteamRoot 'steamapps\libraryfolders.vdf'),@"
 "libraryfolders"
 {
@@ -107,19 +120,42 @@ try{
     {
         "path" "$escapedInvalid"
     }
+    "2"
+    {
+        "path" "$escapedLibrary"
+    }
+    "3"
+    {
+        "path" "$escapedLate"
+    }
+    "4"
+    {
+        "path" "$escapedLate"
+    }
 }
 "@)
 
+    $script:PathProbes.Clear()
     $roots=@(Get-SteamLibraryRoots)
+    if($script:PathProbes[$script:TestSteamRoot] -ne 1 -or $script:PathProbes[$library] -ne 1 -or $script:PathProbes[$lateLibrary] -ne 1){throw 'Duplicate registry/process/VDF root probes were not suppressed in the fresh scan.'}
+    if($lateLibrary -in $roots){throw 'Missing duplicate VDF path was accepted.'}
     if($library -notin $roots -or $script:TestSteamRoot -notin $roots){throw 'Registry/VDF Steam library discovery missed valid roots.'}
     if(@($roots|Where-Object{$_ -like 'Z:*'}).Count){throw 'A disconnected mapped drive was probed as a Steam library.'}
     $cachePath=Get-SteamLibraryCachePath
     if(-not (Test-Path -LiteralPath $cachePath -PathType Leaf)){throw 'Successful Steam roots were not cached.'}
     $cache=Get-Content -LiteralPath $cachePath -Raw|ConvertFrom-Json
     if($library -notin @($cache.Libraries)){throw 'Steam library cache did not contain the discovered non-default library.'}
-    $cache.Libraries=@($cache.Libraries)+@((Join-Path $sandbox 'MovedLibrary'))
+    $cache.Libraries=@($cache.Libraries)+@($library,$library,(Join-Path $sandbox 'MovedLibrary'),(Join-Path $sandbox 'MovedLibrary'))
     [IO.File]::WriteAllText($cachePath,($cache|ConvertTo-Json -Depth 3))
-    if((Read-SteamLibraryCache) -contains (Join-Path $sandbox 'MovedLibrary')){throw 'Stale cache path was not revalidated.'}
+    $script:PathProbes.Clear()
+    $revalidated=@(Read-SteamLibraryCache)
+    if($revalidated -contains (Join-Path $sandbox 'MovedLibrary')){throw 'Stale cache path was not revalidated.'}
+    if($script:PathProbes[$library] -ne 1 -or $script:PathProbes[(Join-Path $sandbox 'MovedLibrary')] -ne 1){throw 'Duplicate cache entries caused redundant probes.'}
+    [void](New-Item -ItemType Directory -Path (Join-Path $lateLibrary 'steamapps') -Force)
+    $script:PathProbes.Clear()
+    $freshRoots=@(Get-SteamLibraryRoots)
+    if($lateLibrary -notin $freshRoots -or $script:PathProbes[$lateLibrary] -ne 1 -or $script:PathProbes[$library] -ne 1){throw 'Subsequent scan missed a newly present path or repeated an already revalidated VDF root.'}
+    Write-Host 'PASS: exact duplicate root probes suppressed within one fresh scan, later path still detected.'
 
     $activeExe=Get-SteamExecutable
     if($activeExe -cne $script:TestSteamExe){throw 'Steam executable discovery chose a stale default before the running client.'}
