@@ -156,7 +156,8 @@ if(@(`$row).Count -ne 1 -or `$row.tag -cne 'cafe-github-core-v2026.12.22.4'){thr
     if($resolved.StartsWith($temp,[StringComparison]::OrdinalIgnoreCase) -and (Split-Path -Leaf $resolved) -cmatch '^CafePairFixture-[a-f0-9]{32}$' -and -not ((Get-Item -LiteralPath $resolved).Attributes -band [IO.FileAttributes]::ReparsePoint)){Remove-Item -LiteralPath $resolved -Recurse -Force}
 }
 'PASS: actual paired wrapper rejects unadmitted/nonowner/rerun/routine modes; inert sibling only receives one exact frozen row, four ordered calls.'
-# Exact upload helper is exercised with a mocked transport, never a live upload.
+# Exact publisher-to-transport boundary is inert here; native HTTP request
+# construction and rejection paths have their own real HttpClient fixture.
 $publisherSource=Join-Path $PSScriptRoot 'Publish-CafeGitHubCoreRuntime.ps1'
 $tokens=$null;$parseErrors=$null
 $ast=[Management.Automation.Language.Parser]::ParseFile($publisherSource,[ref]$tokens,[ref]$parseErrors)
@@ -165,23 +166,25 @@ $helper=$ast.Find({param($n) $n -is [Management.Automation.Language.FunctionDefi
 if(-not $helper){throw 'Missing exact ID upload helper.'}
 . ([scriptblock]::Create($helper.Extent.Text))
 $names=@('cafe-core-setup.zip')
-$files=@{'cafe-core-setup.zip'=@{Path='fixture.zip'}}
+$fixtureRecord=@{Path='fixture.zip';Stream='fixture-held-handle';Size=7;Hash=('a'*64)}
+$files=@{'cafe-core-setup.zip'=$fixtureRecord}
 $script:uploadCalls=0
-function Invoke-WebRequest {
-    param([switch]$UseBasicParsing,[string]$Method,[string]$Uri,[string]$InFile,[string]$ContentType,[hashtable]$Headers,[int]$MaximumRedirection,[int]$TimeoutSec,$ErrorAction)
+$oldUploadToken=$env:GH_TOKEN
+function Invoke-CafeCoreExactAssetUpload([long]$Id,[string]$Name,[hashtable]$File,[string]$Token) {
     $script:uploadCalls++
-    if($Uri -cne 'https://uploads.github.com/repos/fabjoncela/Cs-script/releases/123/assets?name=cafe-core-setup.zip' -or
-       $Method -cne 'Post' -or $InFile -cne 'fixture.zip' -or $ContentType -cne 'application/octet-stream' -or $MaximumRedirection -ne 0){
-        throw 'Unexpected scoped upload destination or request.'
+    if($Id -ne 123 -or $Name -cne 'cafe-core-setup.zip' -or
+       -not [object]::ReferenceEquals($File,$fixtureRecord) -or $Token -cne 'fixture-not-a-token'){
+        throw 'Unexpected exact transport handoff.'
     }
-    [pscustomobject]@{StatusCode=201}
 }
-Send-CafeExactDraftAsset 123 'cafe-core-setup.zip'
-Assert-Rejected {Send-CafeExactDraftAsset 0 'cafe-core-setup.zip'} 'zero upload id'
-Assert-Rejected {Send-CafeExactDraftAsset 123 '../bad.zip'} 'foreign upload leaf'
-if($script:uploadCalls -ne 1){throw 'Unexpected mocked upload count.'}
-Remove-Item Function:\Invoke-WebRequest
-'PASS: paired upload targets only exact release ID, allowed leaf, no redirects; invalid targets never invoke transport.'
+try{
+    $env:GH_TOKEN='fixture-not-a-token'
+    Send-CafeExactDraftAsset 123 'cafe-core-setup.zip'
+    Assert-Rejected {Send-CafeExactDraftAsset 0 'cafe-core-setup.zip'} 'zero upload id'
+    Assert-Rejected {Send-CafeExactDraftAsset 123 '../bad.zip'} 'foreign upload leaf'
+    if($script:uploadCalls -ne 1){throw 'Unexpected mocked upload count.'}
+}finally{$env:GH_TOKEN=$oldUploadToken;Remove-Item Function:\Invoke-CafeCoreExactAssetUpload}
+'PASS: paired publisher delegates only exact release ID, allowed leaf and same held verification record; invalid targets never invoke transport.'
 # Pair-wide Latest baseline: disposable in-memory API response only.
 foreach($fn in 'Read-CafeLatestIdentity','Assert-CafePairLatest'){
     $helper=$ast.Find({param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -ceq $fn},$true)
