@@ -9,7 +9,7 @@ param([Parameter(Mandatory)][ValidatePattern('\AS-1-5-21-(?:[0-9]+-){3}[0-9]+\z'
       [ValidatePattern('\A[a-f0-9]{64}\z')][string]$CompanionSha256,[ValidatePattern('\A[a-f0-9]{64}\z')][string]$CompanionProofSha256,
       [ValidatePattern('\A[a-f0-9]{40}\z')][string]$RepairSource,[ValidatePattern('\A[a-f0-9]{64}\z')][string]$RepairSha256,
       [ValidatePattern('\A[a-f0-9]{64}\z')][string]$RepairProofSha256,[ValidatePattern('\A[a-f0-9]{64}\z')][string]$RestoreSha256,
-      [ValidatePattern('\A[a-f0-9]{64}\z')][string]$RestoreProofSha256,[switch]$IndependentStartupReview,[switch]$MatchedStartupReview,[switch]$DiagnosticStagesReview,[switch]$CombinedFunctionalReview,[switch]$Post370ComparisonReview,[switch]$Manual273Review)
+      [ValidatePattern('\A[a-f0-9]{64}\z')][string]$RestoreProofSha256,[switch]$IndependentStartupReview,[switch]$MatchedStartupReview,[switch]$DiagnosticStagesReview,[switch]$CombinedFunctionalReview,[switch]$Post370ComparisonReview,[switch]$Manual273Review,[switch]$Entry273Review)
 Set-StrictMode -Version Latest
 $ErrorActionPreference='Stop'
 $background=$Scenario -cin @('BackgroundDecline','BackgroundAccept','BackgroundRollback','BackgroundRecoveryRestore')
@@ -260,14 +260,15 @@ try{
 
     if($Scenario -ceq 'EntryMaintenance' -or $background){
         $phase='genuine stable Core entry upgrade and restore'
-        if(-not $Published -or (-not $background -and ($version -cne '2026.12.24.5' -or $NextVersion -cne '2026.12.24.6')) -or ($background -and ($version -cne '2026.12.24.6' -or $NextVersion -cne '2026.12.24.8'))){throw 'Wrong stable-entry acceptance versions.'}
+        if($Entry273Review -and ($Scenario -cne 'EntryMaintenance' -or -not $Published -or $version -cne '2026.12.26.10' -or $source -cne 'd02cce218c6dd93d3a8d885b1a891c10ec77b261' -or $NextVersion -cne '2026.12.27.3' -or $NextSource -cne '0b714a60df57955614bf17aba59e5b1bd0802832' -or $OldSetupSha256 -cne '2fc683c87506e6fc71632ed666589ddcc185635eeeb5b3e3185aef97ff82dd05' -or $NewSetupSha256 -cne '2b6b493accb7ea4fd0285c18ae06e085a125882734d463d556b60e7b26cc2154')){throw 'Wrong exact 27.3 hosted entry coordinates.'}
+        if(-not $Published -or (-not $background -and -not $Entry273Review -and ($version -cne '2026.12.24.5' -or $NextVersion -cne '2026.12.24.6')) -or ($background -and ($version -cne '2026.12.24.6' -or $NextVersion -cne '2026.12.24.8'))){throw 'Wrong stable-entry acceptance versions.'}
         $old=$inputs.Clone();$old.IndependentArchiveSha256=$OldSetupSha256
         $next=$inputs.Clone();$next.Version=$NextVersion;$next.ApprovedSourceSha=$NextSource
         $next.ArchivePath=Join-Path $PSScriptRoot 'next-setup\cafe-core-setup.zip';$next.ProofPath=Join-Path $PSScriptRoot 'next-setup\core-setup-proof.jsonl'
         $next.IndependentArchiveSha256=$NewSetupSha256
         . (Join-Path $PSScriptRoot 'Invoke-HostedCoreEntryMaintenanceTrial.ps1')
         $maintenance=Join-Path $PSScriptRoot 'trusted-maintenance\launcher\managed\CafeManagedCoreEntryMaintenance.psm1'
-        Invoke-HostedCoreEntryMaintenanceTrial -OldSetup $old -NewSetup $next -TrustedMaintenanceModule $maintenance -EnrollmentVersion $version -MinimumVersion '2026.12.19.14' -EnrollmentSourceSha $source -ExpectedSid $ExpectedSid -RetainVerifiedUpgrade:($background -and $Scenario -cne 'BackgroundRecoveryRestore')
+        Invoke-HostedCoreEntryMaintenanceTrial -OldSetup $old -NewSetup $next -TrustedMaintenanceModule $maintenance -EnrollmentVersion $version -MinimumVersion '2026.12.19.14' -EnrollmentSourceSha $source -ExpectedSid $ExpectedSid -RetainVerifiedUpgrade:($background -and $Scenario -cne 'BackgroundRecoveryRestore') -Entry273Review:$Entry273Review
     }
     if($background -and $Scenario -cne 'BackgroundRecoveryRestore'){
         $phase='genuine visible background Core offer trial'
