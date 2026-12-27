@@ -4589,12 +4589,13 @@ function Request-CafeManagedUpdateNow($Window) {
         $message=if($script:FaceitDeviceSettings.Environment -ceq 'HomePC'){'This Home controller does not yet support an immediate check. Automatic updates remain unchanged.'}else{'Close Cafe and reopen its official shortcut to check for a verified update.'}
         [void][Windows.Forms.MessageBox]::Show($message,'Managed Cafe update');return
     }
-    $message=if($homeUpdateAvailable){'Check for a verified Home update now? Cafe will close. The running Home Agent checks when idle and applies only an eligible verified update. Reopen Cafe from its shortcut after the check.'}else{'Close and reopen Cafe to check for a verified update now? You will be asked before installing a newer version.'}
+    $message=if($homeUpdateAvailable){'Queue a check for a verified Home update? Cafe will close. The running Home Agent checks when eligible; an active GitHub limit or busy state may delay it. Only an eligible verified update can be applied. Closing Cafe does not confirm an update. Reopen Cafe from its shortcut after the check.'}else{'Close and reopen Cafe to check for a verified update now? You will be asked before installing a newer version.'}
     if([Windows.Forms.MessageBox]::Show($Window,$message,'Update Managed Cafe','YesNo','Question','Button2') -ne 'Yes'){return}
     $accepted=$false
     try{$accepted=if($homeUpdateAvailable){Request-CafeGitHubHomeUpdateNow}else{Request-CafeGitHubCoreUpdateNow}}catch{}
     if($accepted -is [bool] -and $accepted){
-        Write-Log 'Immediate managed update check requested; closing Cafe.'
+        if($homeUpdateAvailable){Write-Log 'Home update check queued; closing Cafe. Discovery and installation are not confirmed.'}
+        else{Write-Log 'Immediate managed update check requested; closing Cafe.'}
         $Window.Close()
     }else{
         $message=if($homeUpdateAvailable){'The verified Home Agent is not available for an immediate check. Start it and reopen Cafe, or use its normal automatic update.'}else{'Immediate restart is unavailable. Close Cafe and reopen its official shortcut to check for updates.'}
