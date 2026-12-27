@@ -120,14 +120,9 @@ function Assert-CafePairLatest {
 }
 function Send-CafeExactDraftAsset([long]$Id,[string]$Name){
     if($Id -lt 1 -or $Name -cnotin $names){throw 'Invalid exact Core upload destination.'}
-    # Fixed uploads host and created release ID, never resolve a mutable tag to upload.
-    $uri="https://uploads.github.com/repos/fabjoncela/Cs-script/releases/$Id/assets?name=$([Uri]::EscapeDataString($Name))"
-    try{
-        $r=Invoke-WebRequest -UseBasicParsing -Method Post -Uri $uri -InFile $files[$Name].Path -ContentType 'application/octet-stream' -Headers @{
-            Authorization=('Bearer '+$env:GH_TOKEN); Accept='application/vnd.github+json'; 'X-GitHub-Api-Version'='2022-11-28'
-        } -MaximumRedirection 0 -TimeoutSec 60 -ErrorAction Stop
-        if($r.StatusCode -ne 201){throw 'Unexpected upload response.'}
-    }catch{throw 'Exact ID-bound Core upload failed; inspect the draft before retrying.'}
+    # The original verified read handle stays held through the complete pair publication.
+    Import-Module (Join-Path $PSScriptRoot 'CafeCoreExactAssetUpload.psm1') -Force -DisableNameChecking
+    Invoke-CafeCoreExactAssetUpload $Id $Name $files[$Name] $env:GH_TOKEN
 }
 function Assert-CafePublishPolicy {
     Assert-CafeCoreRecentImmutabilityRead $env:CAFE_REPO_IMMUTABILITY_CHECK_AT ([DateTimeOffset]::UtcNow)
@@ -182,7 +177,7 @@ try{
         if($stream.Length -lt 1 -or $stream.Length -gt $limits[$i]){throw 'Unexpected Core release input size.'}
         $sha=[Security.Cryptography.SHA256]::Create()
         try{$digest=[BitConverter]::ToString($sha.ComputeHash($stream)).Replace('-','').ToLowerInvariant()}finally{$sha.Dispose()}
-        $files[$name]=@{Path=$path;Size=$stream.Length;Hash=$digest}
+        $files[$name]=@{Path=$path;Size=$stream.Length;Hash=$digest;Stream=$stream}
     }
     Assert-CafeCorePromotionFileHashes $approved $files
     if(-not $setup){

@@ -6,6 +6,7 @@ on:
       - '.github/workflows/cafe-core-protected-lock*.yml'
       - 'launcher/managed/*Core*ReleaseLock.py'
       - 'launcher/managed/Publish-CafeGitHubCoreRuntime.ps1'
+      - 'launcher/managed/*CafeCoreExactAssetUpload.ps*'
       - 'tools/*cafe_routine_releases.py'
 permissions:
   contents: read
@@ -26,3 +27,6 @@ jobs:
           if($errors){throw 'Core publisher syntax failed.'}
           Import-Module ./launcher/managed/CafeCorePromotionApproval.psm1 -Force
           Assert-CafeCoreRecentImmutabilityRead ([DateTimeOffset]::UtcNow.ToString('o')) ([DateTimeOffset]::UtcNow)
+
+      - shell: powershell
+        run: ./launcher/managed/Test-CafeCoreExactAssetUpload.ps1
