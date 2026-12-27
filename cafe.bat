@@ -14184,18 +14184,61 @@ function Update-CafeDashboardActionCardObservation {
         $c.CaptureText=$text
     }
 }
+function Test-CafeDashboardSuccessCompletionPresented($Result,[string]$CardAction,$CardContext,[string]$CardSummary){
+    # Only successful local Managed Cafe Do All or Repeek may omit the
+    # information dialog, and only if the action's own card rendered its
+    # result. Preserve warnings, failed/skipped/partial/unknown and portable UI.
+    try{
+        if($CardAction -cnotin @('DoAll','Repeek') -or $Result.state -cne 'COMPLETED' -or
+           $Result.result.data.executionOutcomeKnown -isnot [bool] -or -not $Result.result.data.executionOutcomeKnown -or
+           -not ($env:CAFE_MANAGED_LAUNCH -ceq '1' -or $env:CAFE_SHARED_VERIFIED_PAYLOAD -ceq '1' -or $env:CAFE_HOME_MANAGED_VERSION) -or
+           $env:CAFE_WEB_ACTION -or $script:CafeHomePlayV2){return $false}
+        $steps=@($Result.result.steps)
+        $expected=@('Steam session','FACEIT verification','Apply Profile','Game Graphics','Play + Settings')
+        if($CardAction -ceq 'DoAll'){
+            # PhysX is deliberately disabled. Its exact informational notice
+            # remains fully visible in the card and logs. Any unexpected
+            # completion warning or unverified FACEIT notice stays a dialog.
+            $plain='Do All completed in order: Apply Profile, Game Graphics, then Play + Settings.'
+            if($Result.result.summary -cnotin @($plain,($plain+' Automatic PhysX selection was skipped; the current setting was left unchanged.'))){return $false}
+        }else{
+            $expected=@('Set up Repeek')
+            # Exit 40 also reports COMPLETED, but its settings-tab closure
+            # warning still needs the existing dialog. Only 0/41 are clean.
+            if($Result.result.summary -cnotin @(
+                'Repeek ready. General and Match Ready are both enabled. No separate settings tab was opened.',
+                'Repeek ready. Both switches are enabled, and the settings tab opened by rdyrepeek was closed.'
+            ) -or $steps.Count -ne 1 -or $steps[0].detail -cne $Result.result.summary){return $false}
+        }
+        if($steps.Count -ne $expected.Count){return $false}
+        for($i=0;$i -lt $expected.Count;$i++){
+            if($steps[$i].name -cne $expected[$i] -or $steps[$i].status -cne 'SUCCESS'){return $false}
+        }
+        return ($CardContext -and [object]::ReferenceEquals($CardContext,$script:DashboardActionCardState) -and
+            $CardContext.Action -ceq $CardAction -and $CardContext.Finished -is [bool] -and $CardContext.Finished -and
+            $script:DashboardActionCardStatus -and -not $script:DashboardActionCardStatus.IsDisposed -and
+            $script:DashboardActionCardStatus.Text -ceq 'COMPLETED' -and
+            $script:DashboardActionCardLast -and -not $script:DashboardActionCardLast.IsDisposed -and
+            $CardSummary -and $script:DashboardActionCardLast.Text -ceq ('Last result: '+$CardSummary))
+    }catch{return $false}
+}
 function Show-CafeProfileActionResult($Result,[string]$CardAction=''){
     if(-not $Result -or $Result.schemaVersion -ne 1){throw 'No confirmed action result was returned.'}
     $message=[string]$Result.result.summary
+    $cardContext=$null;$cardSummary=''
     if((Get-Variable DashboardActionCardObserver -Scope Script -ErrorAction Ignore) -and $script:DashboardActionCardObserver){try{
+        if($script:DashboardActionCardState -and -not $script:DashboardActionCardState.Finished -and
+           $script:DashboardActionCardStatus -and -not $script:DashboardActionCardStatus.IsDisposed -and
+           $script:DashboardActionCardStatus.Text -ceq 'RUNNING'){$cardContext=$script:DashboardActionCardState}
         $cardResultState=[string]$Result.state
         if($Result.result.data -and $Result.result.data.executionOutcomeKnown -eq $false){$cardResultState='PARTIAL'}
         $cardSummary=([regex]::Replace($message,'\s+',' ')).Trim()
         if($cardSummary.Length -gt 160){$cardSummary=$cardSummary.Substring(0,157)+'...'}
         & $script:DashboardActionCardObserver 'Envelope' $CardAction $cardResultState $cardSummary
-    }catch{}}
+    }catch{$cardContext=$null}}
     Write-Log ($Result.state+': '+$message)
     foreach($step in @($Result.result.steps)){if($step -and $step.name -and $step.status){Write-Log ([string]$step.name+': '+[string]$step.status+' - '+[string]$step.detail)}}
+    if(Test-CafeDashboardSuccessCompletionPresented $Result $CardAction $cardContext $cardSummary){return}
     [void][System.Windows.Forms.MessageBox]::Show($message,'CafeLauncher','OK','Information')
 }
 function Invoke-CafeDashboardDoAll([string]$Name){
