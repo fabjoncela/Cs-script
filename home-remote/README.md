@@ -52,7 +52,7 @@ Check Steam and Open Steam use a matching standalone Home Agent lookup for regul
 
 ### Windows tray controls
 
-After pairing, Windows shows a **Cafe Home Agent** icon in the notification area (it may be under the hidden-icons arrow). Right-click it to **Pause** or **Resume** new desktop launches, **Settings** (the same Home PC Remote Control dialog as in Cafe), **Open dashboard**, **Open logs**, or **Quit until sign-in or Start agent**.
+After pairing, Windows shows a **Cafe Home Agent** icon in the notification area (it may be under the hidden-icons arrow). Right-click it to **Pause** or **Resume** new desktop launches, **Settings** (the same Home PC Remote Control dialog as in Cafe), **Open dashboard**, **Open logs**, or **Quit until sign-in or Start agent**. On a verified GitHub Managed Home setup, **Open Cafe** requests the existing verified launch route only when Open Cafe is allowed in Home Remote Settings, the desktop is unlocked, CS2 is closed and the Agent is idle and not paused; it does not change permissions or retry an uncertain launch. **Open Control Center** uses the existing pinned companion. The local menu does not create another tray icon or arm Home Starter.
 
 - **Pause** prevents new remote desktop actions and keeps the dashboard connection alive. The dashboard reports **Agent not ready** rather than offline. Actions already started are not canceled. Closing Cafe itself does not pause the agent.
 - **Quit** stops the agent without unpairing the PC or removing its existing sign-in task. To bring it back right away, open **Cafe → Settings → Home PC Remote Control → Start agent**. This uses the verified add-on's own non-elevated startup command; it does not ask for a new pairing secret.
