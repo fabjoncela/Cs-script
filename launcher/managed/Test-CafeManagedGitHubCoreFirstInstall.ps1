@@ -65,7 +65,7 @@ try{
         param($r,$policy)
         $ctx=New-CoreStateContext $r $policy 'S-1-5-21-1-2-3-1001'
         $runs=[Collections.Generic.List[string]]::new()
-        $case=@{Offer='2026.12.22.3';Mode='Decline';FailVersion='';Damaged='';Ask=0}
+        $case=@{Offer='2026.12.22.3';Mode='Decline';FailVersion='';FailOutcome='Unknown';Damaged='';Ask=0}
         $open={
             param($policy,$v,$sha)
             if($case.Damaged -ceq $v){throw 'fixture active slot is damaged'}
@@ -81,9 +81,9 @@ try{
         }
         $approve={param($old,$new) $case.Ask++;return ($case.Mode -ceq 'Approve')}
         $launch={
-            param($slot)
+            param($slot,[ref]$dispatch)
             $runs.Add($slot.Version)
-            if($case.FailVersion -ceq $slot.Version){throw 'fixture new launcher did not start'}
+            if($case.FailVersion -ceq $slot.Version){if($dispatch){$dispatch.Value=$case.FailOutcome};if($case.FailOutcome -ceq 'Dispatched'){return $false};throw 'fixture launch failure'}
             return $true
         }
         $idle={$true}
@@ -98,15 +98,25 @@ try{
         $case.Offer='2026.12.22.4';$case.FailVersion=$case.Offer;$runs.Clear()
         $failure=Invoke-CoreDesktopSelection $ctx $policy $open $stage $approve $launch $idle
         $selected=Read-CoreState $ctx
-        if($failure -cne 'PreviousKept' -or $selected.Active -cne '2026.12.22.3' -or $selected.High -cne $case.Offer -or
-           ($runs -join ',') -cne '2026.12.22.4,2026.12.22.3'){throw 'A failed update did not roll back without losing the attempted floor.'}
+        if($failure -cne 'PreviousKeptNoReopen' -or $selected.Active -cne '2026.12.22.3' -or $selected.High -cne $case.Offer -or
+           ($runs -join ',') -cne '2026.12.22.4'){throw 'An uncertain update must retain the prior selection without reopening it.'}
         $runs.Clear()
         $retry=Invoke-CoreDesktopSelection $ctx $policy $open $stage $approve $launch $idle
         if($retry -cne 'Closed' -or ($runs -join ',') -cne '2026.12.22.3' -or $case.Ask -ne 3){throw 'Failed runtime unexpectedly retried.'}
-        $case.Mode='Offline';$case.Damaged='2026.12.22.3';$runs.Clear()
+        $case.Offer='2026.12.22.5';$case.FailVersion=$case.Offer;$case.FailOutcome='Dispatched';$runs.Clear()
+        $dispatched=Invoke-CoreDesktopSelection $ctx $policy $open $stage $approve $launch $idle
+        if($dispatched -cne 'PreviousKeptNoReopen' -or ($runs -join ',') -cne $case.Offer -or (Read-CoreState $ctx).High -cne $case.Offer){throw 'An actually dispatched child failure reopened the prior UI.'}
+        $case.Offer='2026.12.22.6';$case.FailVersion=$case.Offer;$case.FailOutcome='KnownPreDispatchFailure';$runs.Clear()
+        $safe=Invoke-CoreDesktopSelection $ctx $policy $open $stage $approve $launch $idle
+        if($safe -cne 'PreviousKept' -or ($runs -join ',') -cne '2026.12.22.6,2026.12.22.3' -or (Read-CoreState $ctx).High -cne $case.Offer){throw 'Known pre-dispatch failure lost the safe prior launch or floor.'}
+        $case.Mode='Offline';$case.Damaged='2026.12.22.3';$case.FailVersion=$policy.Version;$runs.Clear()
+        $failedPrior=$false
+        try{$null=Invoke-CoreDesktopSelection $ctx $policy $open $stage $approve $launch $idle}catch{$failedPrior=$true}
+        if(-not $failedPrior -or (Read-CoreState $ctx).Active -cne '2026.12.22.3' -or (Read-CoreState $ctx).Previous -cne $policy.Version){throw 'Unconfirmed prior launch overwrote protected selection.'}
+        $case.FailVersion='';$runs.Clear()
         $offline=Invoke-CoreDesktopSelection $ctx $policy $open $stage $approve $launch $idle
         if($offline -cne 'Closed' -or ($runs -join ',') -cne $policy.Version -or
-           (Read-CoreState $ctx).High -cne '2026.12.22.4'){throw 'Offline startup did not keep its verified prior route or high-water mark.'}
+           (Read-CoreState $ctx).High -cne '2026.12.22.6'){throw 'Offline startup did not keep its verified prior route or high-water mark.'}
         [IO.File]::WriteAllText($ctx.Path,'altered')
         $rejected=$false
         try{$null=Read-CoreState $ctx}catch{$rejected=$true}
@@ -157,7 +167,8 @@ try{
             [IO.File]::Delete($mark)
             $busy=[IO.FileStream]::new($window,'OpenOrCreate','ReadWrite','None')
             try{
-                if((Invoke-CoreLauncherChild $slot $window) -or [IO.File]::Exists($mark)){
+                $dispatch='Unknown'
+                if((Invoke-CoreLauncherChild $slot $window -DispatchOutcome ([ref]$dispatch)) -or $dispatch -cne 'Dispatched' -or [IO.File]::Exists($mark)){
                     throw 'A surviving desktop child lease did not prevent a second launch.'
                 }
             }finally{$busy.Dispose()}
