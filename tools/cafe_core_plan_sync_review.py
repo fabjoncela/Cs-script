@@ -9,7 +9,7 @@ import json
 import re
 import subprocess
 
-from cafe_core_routine_pilot import prepare
+from cafe_core_routine_pilot import prepare, immutable_prior_tag_identity
 from cafe_routine_releases import PLAN, SHA, VERSION, exact_run, parse_plan, safe_release, version_key
 
 CORE = "cafe-github-core-v"
@@ -63,14 +63,13 @@ def reviewed_prior(api, target):
             return (row["id"], row["tag_name"], row["published_at"], {a["name"]: (a["digest"],a["size"],a["state"]) for a in row["assets"]})
         if exact_release_identity(release) != exact_release_identity(rows[prior]):
             raise ValueError("Prior release identity or assets changed")
-        ref = api.get("git/ref/tags/" + tag)
-        if ref.get("ref") != "refs/tags/" + tag or ref.get("object", {}).get("type") != "commit" or not SHA.fullmatch(ref["object"].get("sha", "")):
-            raise ValueError("Prior release source tag is not a fixed commit")
-        source = ref["object"]["sha"]
+        identity=immutable_prior_tag_identity(api,release,allow_annotation=True)
+        source=identity["source"]
         if result["source"] is not None and result["source"] != source:
             raise ValueError("Prior runtime/setup source differs")
         result["source"] = source
-        result["releases"][tag] = {"id": release["id"], "assets": {a["name"]: {"sha256": a["digest"][7:], "bytes": a["size"]} for a in release["assets"]}}
+        result["releases"][tag] = {"id":release["id"],"tagRef":identity,
+            "assets":{a["name"]:{"sha256":a["digest"][7:],"bytes":a["size"]} for a in release["assets"]}}
     return result
 
 
@@ -133,7 +132,7 @@ def bound_build_review(api, version, source, build_id, reviewed_head, proposal, 
         raise ValueError("Prior immutable pair changed since the plan proposal")
     if api.get("git/ref/tags/" + SETUP + version, missing=True) is not None:
         raise ValueError("Unexpected Setup tag before protected promotion")
-    info = prepare(api, version, source, build_id)
+    info = prepare(api,version,source,build_id,allow_prior_annotation=True)
     if info["prior_version"] != prior["version"] or info["prior_source"] != prior["source"]:
         raise ValueError("Pilot prior pair differs from the exact latest immutable pair")
     # The reviewed source has exactly one build of this managed family/tag.
@@ -163,7 +162,7 @@ def bound_build_review(api, version, source, build_id, reviewed_head, proposal, 
     # Nothing may have published or changed while inspecting the exact build.
     if reviewed_prior(api, version) != prior:
         raise ValueError("Prior immutable evidence changed during review")
-    if prepare(api, version, source, build_id) != info or api.get("git/ref/tags/" + SETUP + version, missing=True) is not None:
+    if prepare(api,version,source,build_id,allow_prior_annotation=True) != info or api.get("git/ref/tags/" + SETUP + version, missing=True) is not None:
         raise ValueError("Exact retained build or target Setup tag changed during review")
     if verify_plan(source, version, reviewed_head, base) is not True:
         raise ValueError("Reviewed plan moved during review")

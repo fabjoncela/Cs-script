@@ -259,6 +259,48 @@ class TestRoutineRelease(unittest.TestCase):
         with self.assertRaises(ValueError):prepare(f,VERSION,SOURCE,str(RUN_ID))
         self.assertFalse(f.posts)
 
+    def test_routine_prior_one_hop_annotation_only_after_immutable_pair(self):
+        f=Fixture()
+        old="2026.12.24.97";old_source="c"*40
+        runtime="cafe-github-core-v"+old;setup="cafe-github-core-setup-v"+old
+        for tag_name in (runtime,setup):
+            f.publish(tag_name);f.refs[tag_name]=old_source
+        for index,a in enumerate(f.artifacts):
+            a.update(id=index+1,workflow_run={"id":RUN_ID,"head_sha":SOURCE})
+        original=f.get
+        annotation={"sha":"7"*40,"tag":runtime,"object":{"type":"commit","sha":old_source}}
+        def get(path,missing=False):
+            if path=="git/ref/tags/"+runtime:return {"ref":"refs/tags/"+runtime,"object":{"type":"tag","sha":"7"*40}}
+            if path=="git/tags/"+"7"*40:return copy.deepcopy(annotation)
+            return original(path,missing)
+        f.get=get
+        self.assertEqual(prepare(f,VERSION,SOURCE,str(RUN_ID),allow_prior_annotation=True)["prior_source"],old_source)
+        # The historical manual/independent paths retain their old default.
+        with self.assertRaises(ValueError):prepare(f,VERSION,SOURCE,str(RUN_ID))
+        annotation["object"]["type"]="tag"
+        with self.assertRaises(ValueError):prepare(f,VERSION,SOURCE,str(RUN_ID),allow_prior_annotation=True)
+        annotation["object"]["type"]="commit"
+        f.releases[0]["draft"]=True
+        with self.assertRaises(ValueError):prepare(f,VERSION,SOURCE,str(RUN_ID),allow_prior_annotation=True)
+        f.releases[0]["draft"]=False
+        # A higher partial pair may not be skipped for an older complete
+        # annotated prior, whether that partial member is public or draft.
+        higher="cafe-github-core-v2026.12.24.98"
+        higher_setup="cafe-github-core-setup-v2026.12.24.98"
+        f.publish(higher)
+        with self.assertRaises(ValueError):prepare(f,VERSION,SOURCE,str(RUN_ID),allow_prior_annotation=True)
+        f.releases[-1].update(draft=True,immutable=False,assets=[])
+        with self.assertRaises(ValueError):prepare(f,VERSION,SOURCE,str(RUN_ID),allow_prior_annotation=True)
+        f.publish(higher_setup)
+        with self.assertRaises(ValueError):prepare(f,VERSION,SOURCE,str(RUN_ID),allow_prior_annotation=True)
+        f.releases=f.releases[:-2]
+        f.refs.pop(higher);f.refs.pop(higher_setup)
+        def candidate_annotated(path,missing=False):
+            if path=="git/ref/tags/"+f.tag:return {"ref":"refs/tags/"+f.tag,"object":{"type":"tag","sha":"9"*40}}
+            return get(path,missing)
+        f.get=candidate_annotated
+        with self.assertRaises(ValueError):prepare(f,VERSION,SOURCE,str(RUN_ID),allow_prior_annotation=True)
+        self.assertFalse(f.posts)
     def test_core_runtime_then_setup_and_no_republish(self):
         f=Fixture()
         self.assertEqual(f.go(f.ready),"ProtectedPromotionDispatched")
