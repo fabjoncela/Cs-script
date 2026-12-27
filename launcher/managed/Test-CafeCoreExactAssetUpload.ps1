@@ -54,11 +54,11 @@ try{
     $stream=[IO.FileStream]::new($path,'Open','Read','Read')
     $file=@{Path=$path;Stream=$stream;Size=$stream.Length;Hash=(Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash.ToLowerInvariant()}
     $stream.Position=$stream.Length
-    function Do-SyntheticUpload($Client,$Record,$Id=123456,$Name='cafe-core-runtime.zip'){
+    function Do-SyntheticUpload($Client,$Record,$Id=123456,$Name='cafe-core-runtime.zip',$TestToken='DO_NOT_LOG_SYNTHETIC_TOKEN'){
         & $module {
-            param($TestClient,$TestRecord,$TestId,$TestName)
-            Invoke-CafeCoreUploadWithClient $TestId $TestName $TestRecord 'DO_NOT_LOG_SYNTHETIC_TOKEN' $TestClient
-        } $Client $Record $Id $Name
+            param($TestClient,$TestRecord,$TestId,$TestName,$TestCredential)
+            Invoke-CafeCoreUploadWithClient $TestId $TestName $TestRecord $TestCredential $TestClient
+        } $Client $Record $Id $Name $TestToken
     }
     function Assert-Refusal([scriptblock]$Action,[string]$Expected){
         try{& $Action;throw 'Unexpected upload pass'}catch{
@@ -78,6 +78,21 @@ try{
             if($stream.Position -ne $stream.Length -or -not $stream.CanRead){throw 'Originally verified handle was not retained.'}
         }finally{$client.Dispose()}
     }
+    # Valid opaque bearer shapes must not be rejected by an undocumented token prefix/charset assumption.
+    foreach($credential in 'v1.example.token','opaque~plus+slash/pad==','x',('a'*2048)){
+        $stub=[CafeCoreUploadFixtureHandler]::new();$client=[Net.Http.HttpClient]::new($stub)
+        try{
+            Do-SyntheticUpload $client $file 123456 'cafe-core-runtime.zip' $credential
+            if($stub.Calls -ne 1 -or $stub.TokenScheme -cne 'Bearer' -or $stub.Token -cne $credential){throw 'Valid opaque bearer was not transmitted exactly.'}
+        }finally{$client.Dispose()}
+    }
+    foreach($credential in '', ' ', 'a=b', 'a,b', "a`tb", "a`r`nb", ('a'*2049), [string][char]0x00E9){
+        $stub=[CafeCoreUploadFixtureHandler]::new();$client=[Net.Http.HttpClient]::new($stub)
+        try{
+            Assert-Refusal {Do-SyntheticUpload $client $file 123456 'cafe-core-runtime.zip' $credential} 'Invalid exact Core upload credential.'
+            if($stub.Calls -ne 0){throw 'Invalid opaque bearer reached transport.'}
+        }finally{$client.Dispose()}
+    }
     $stub=[CafeCoreUploadFixtureHandler]::new();$stub.ThrowTransport=$true
     $client=[Net.Http.HttpClient]::new($stub)
     try{
@@ -90,8 +105,8 @@ try{
         Assert-Refusal {Do-SyntheticUpload $client $bad} 'Core upload byte digest changed.'
         $bad=$file.Clone();$bad.Size=$file.Size+1
         Assert-Refusal {Do-SyntheticUpload $client $bad} 'Core upload byte size changed.'
-        Assert-Refusal {Do-SyntheticUpload $client $file 0} 'Invalid exact Core upload destination or credential.'
-        Assert-Refusal {Do-SyntheticUpload $client $file 123456 '../other'} 'Invalid exact Core upload destination or credential.'
+        Assert-Refusal {Do-SyntheticUpload $client $file 0} 'Invalid exact Core upload destination.'
+        Assert-Refusal {Do-SyntheticUpload $client $file 123456 '../other'} 'Invalid exact Core upload destination.'
         if($stub.Calls -ne 0){throw 'Invalid input reached transport.'}
     }finally{$client.Dispose()}
 }finally{
