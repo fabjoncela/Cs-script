@@ -50,7 +50,7 @@ try{
         $rel=$row.Groups[1].Value;if($paths.ContainsKey($rel)){throw 'Duplicate exact resource.'};$paths[$rel]=$true
         if($rel.StartsWith('proof/',[StringComparison]::Ordinal)){continue}
         $file=Join-Path $root $rel
-        if((Get-Item -LiteralPath $file).Length -ne [int]$row.Groups[2].Value -or (Get-FileHash -LiteralPath $file).Hash.ToLowerInvariant() -cne $row.Groups[3].Value){throw 'Pinned source bytes mismatch.'}
+        if((Get-Item -LiteralPath $file).Length -ne [int]$row.Groups[2].Value -or (Get-FileHash -LiteralPath $file).Hash.ToLowerInvariant() -cne $row.Groups[3].Value){throw ('Pinned source bytes mismatch: '+$rel)}
         $sourceArgs+=@('/resource:'+$file+',CafeCenterOwnerReview.'+$rel.Replace('/','.'))
     }
     $csc=Join-Path ([Environment]::GetFolderPath([Environment+SpecialFolder]::Windows)) 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'

@@ -15,7 +15,10 @@ Controller proof assets, reviewed prior companion proofs and existing
 controller transport. The canonical installed-proof-271.review.json pins the
 materialized source/proof row closure with SHA-256 over ordinal-sorted
 path|length|hash LF-delimited rows excluding the manifest itself; the native
-code checks the digest and exact embedded manifest separately. Native compiled
+code checks the digest and exact embedded manifest separately. The nine unchanged
+PowerShell resources keep the exact already-reviewed Windows CRLF Owner266
+resource identities; the new adapter, receipt and manifest are explicitly LF.
+Native compiled
 source and build provenance require separate independent attestation.
 
 The adapter preserves exact owner/mode, local DPAPI binding and pair, verified

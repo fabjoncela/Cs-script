@@ -74,16 +74,16 @@ namespace CafeLauncher.CenterNative {
     internal static class NativeInstalled271Capture {
         internal static readonly string[][] Rows = {
             new [] {"launcher/control-center/native/NativeInstalled271Adapter.ps1", "21889", "0bc5ccad142ef5463837a8cbc4501d6d89c7b2c17c842b97d61499159ce84421"},
-            new [] {"launcher/control-center/CafeControlCenterInstall.psm1", "31067", "cc68377284079a25fba8819ed9e793bfc85a60c464a43249cd56953202266aec"},
-            new [] {"launcher/control-center/CafeControlCenterIndependentProof.psm1", "10898", "6f771aaa6da753b2dd55a2e10849e01aeacfc7ba7922d8555670be43f5cb7953"},
+            new [] {"launcher/control-center/CafeControlCenterInstall.psm1", "31497", "4c0f74be6d71e2bc1e9cad4eeca56479b28237dc708cdfa712a53f8cbb894be9"},
+            new [] {"launcher/control-center/CafeControlCenterIndependentProof.psm1", "11023", "9ddea40ced3b4cc4eda9ee0ffdc84504ffe17f10c9208a246c721ea3ca796386"},
             new [] {"launcher/control-center/CafeCenterInstalled271ReceiptReview.psm1", "4934", "8706db4045ce56e72741144ad872318fd0456bc444bfe8817657ccb662fb9ec3"},
-            new [] {"launcher/control-center/CafeControlCenterHomeStatusConsumerReview.ps1", "3462", "8615fc7c67ca79468277be4cea92491f10269f73fa4c33a21436ea2dd01aa61a"},
-            new [] {"launcher/control-center/CafeControlCenterHomeStatusTransportReview.ps1", "8314", "c8caba5664e7915dc5a515324d75bbe7bc85129b8b90868a7ad7df0ffc17c110"},
-            new [] {"launcher/managed/CafeManagedInstallerAttestation.psm1", "9941", "b23fc6b24f8ba09b7ea4bc27f3f09e281ffd4a4216803d3d54c7135df096417c"},
-            new [] {"launcher/managed/CafeManagedGitHubRuntimeAttestation.psm1", "55670", "a3530225fa938b38f6183259e6855e983414f9327d23dbc993606d34d5a62563"},
-            new [] {"launcher/managed/CafeManagedGitHubReleaseLocator.psm1", "7191", "5af2d409dce2914ad5aa7cea2e30765647a33d41a5dad9fc84d125a58a31b61f"},
-            new [] {"home-remote/managed/CafeManagedCore.psm1", "25487", "1b352d39ce899cd57285f90b6b9e5846a2aba78ab6ef17e81a8d5ab58c8e3b7d"},
-            new [] {"home-remote/managed/CafeManagedGitHubStarterLegacyFence.psm1", "17369", "404fe7d8a3075a4cc120b09e4b2ad0710188ae4cb6797a9a04888a69e58a7e05"},
+            new [] {"launcher/control-center/CafeControlCenterHomeStatusConsumerReview.ps1", "3504", "ffd7d6b0f01bfb3cddcb581bd92f5bd574660f546010b9fb3b8d89f0e197b619"},
+            new [] {"launcher/control-center/CafeControlCenterHomeStatusTransportReview.ps1", "8431", "2d32973629e1124b04cedd0204f4364b1961f3dc668c2860212b64e816b47bbf"},
+            new [] {"launcher/managed/CafeManagedInstallerAttestation.psm1", "10120", "1e0b2bd23f0902f8651e91b5721f0a718fbe57837f410bba2bc268d30b3ca178"},
+            new [] {"launcher/managed/CafeManagedGitHubRuntimeAttestation.psm1", "56577", "3751bbb5bf5e8e9536db00f469a2545a58c8ef8e61bc1208be86d4d759a65bb3"},
+            new [] {"launcher/managed/CafeManagedGitHubReleaseLocator.psm1", "7310", "0b558d1efc9dd3d7d1db091a2c344e1e1c827bc4193e70495298c16377b79398"},
+            new [] {"home-remote/managed/CafeManagedCore.psm1", "25939", "a63567d7d3806f7d860381a56b9db6512dc4695371ca14ae7cdb70f343346c0e"},
+            new [] {"home-remote/managed/CafeManagedGitHubStarterLegacyFence.psm1", "17614", "440a310fb842ad7593b490d4aa0c62223a4b58353a312436fee1e719c057ff60"},
             new [] {"proof/Home17/control-center-proof.jsonl", "11989", "f1bebd44053290b04f3b2938d6ea9f2c643cb0eceeb50973064f6759e07d90fa"},
             new [] {"proof/Home19/control-center-proof.jsonl", "11828", "0c022f57c7598df5461c7511c9d73e7341ff5330e5c76398214609085d1bb3db"},
             new [] {"proof/Independent20/control-center-proof.jsonl", "12402", "de2f417b89e373a6c4546c36b9f431b210edfd5351caa1ea30379d87a5eb1c3d"},
@@ -91,7 +91,7 @@ namespace CafeLauncher.CenterNative {
             new [] {"proof/HomeRuntime271/cafe-home-runtime.manifest.json", "382", "be4501b8788d0549b378e1ff278910228a39a461b037928c6b7743c13cdfe530"},
             new [] {"proof/HomeRuntime271/cafe-home-runtime.zip", "310916", "459ac1dc953704ec48164ef0016f37a68f35a18e24e4438265d744fe79b1b3b2"},
             new [] {"proof/HomeRuntime271/runtime-proof.jsonl", "12070", "d17884e66acf05207263533dd8326c5bc1d301088ceadbc2c0b365de6503e1eb"},
-            new [] {"launcher/control-center/native/installed-proof-271.review.json", "1370", "f3505703f409c9e00a49913a3647ea6bd1070fc6130b62f7d3a6c46a58d36d5e"},
+            new [] {"launcher/control-center/native/installed-proof-271.review.json", "1370", "483b422ea4ce5b15aef4327286e3b06eaf7dda200dbac833f2d69ff6cd9852af"},
         };
         private static string AdapterPath = "launcher/control-center/native/NativeInstalled271Adapter.ps1";
         [STAThread]
@@ -118,7 +118,7 @@ namespace CafeLauncher.CenterNative {
             string digest;
             using(var sha=System.Security.Cryptography.SHA256.Create()) digest=BitConverter.ToString(sha.ComputeHash(bytes)).Replace("-","").ToLowerInvariant();
             string manifest=new System.Text.UTF8Encoding(false,true).GetString(resources[manifestPath]);
-            if(digest!="a42c8ab7be2a4e3ef3628a7135f8791e6d66ac8a60da3b566113731a9dac59a2" || !manifest.EndsWith("\"hostClosureSha256\":\""+digest+"\"}",StringComparison.Ordinal))
+            if(digest!="e1505990927329dbde6062789e4d1e1575f3010a21bef70314b6f99331525077" || !manifest.EndsWith("\"hostClosureSha256\":\""+digest+"\"}",StringComparison.Ordinal))
                 throw new InvalidDataException("Installed proof closure mismatch.");
         }
 
