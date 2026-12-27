@@ -27,7 +27,8 @@ $needed=@('Test-HomeManagedSafeItem','Read-HomeManagedRecord','Get-HomeManagedFi
   'Test-HomeManagedRecordIdentity','Test-HomeManagedLaunch','Test-HomeManagedStop','Confirm-HomeManagedStop','New-HomeManagedContext',
   'Enter-HomeManagedActivity','Test-HomeManagedDispatch','Test-HomeGitHubAgentDispatch','Write-HomeManagedHealth','Invoke-HomeAgentWork',
   'Test-HomeAgentDispatchAllowed','Invoke-HomeAgentPoll','Get-HomeAdvertisedActions','ConvertTo-HomeWakeSummary',
-  'Send-HomeAgentReceipt','Send-HomeAgentResult','Test-HomeV2JobFields','Test-HomeAdvancedJob','Test-HomeGitHubLauncherFence')
+  'Send-HomeAgentReceipt','Send-HomeAgentResult','Test-HomeV2JobFields','Test-HomeAdvancedJob','Test-HomeGitHubLauncherFence',
+  'Get-HomeTrayOpenCafeAvailability','Invoke-HomeTrayOpenCafe')
 foreach($fn in $needed){
     $definition=$ast.Find({param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -ceq $fn},$true)
     if(-not $definition){throw ('Missing agent function '+$fn)}
@@ -196,6 +197,70 @@ try{
                     AgentPath=$managed.Agent;LauncherPath=$managed.Launcher;Handles=@($agentLease,$batLease)
                     LauncherSha256=(Get-HomeManagedFileDigest $managed.Launcher)}}}
         Run-FixtureWorker $verified $true 1 'open-steam,open-cafe'
+        # Actual local tray dispatcher uses the existing real activity file
+        # fence; substitute only the app launch and idle queries, never a real UI.
+        & {
+            $trayState=[hashtable]::Synchronized(@{Paused=$false;Quitting=$false;ManagedInFlight=$false;AdvancedBusy=$false;CenterRequest=$null;CenterChecking=$null;CenterReceipt=$null;CenterRestart=$false})
+            $conditions=@{Allowed=$true;Game=$false;Unlocked=$true;Calls=0;RevokeAfterFence=$false;Reads=0;ClaimDuringAvailability=$false}
+            function Test-HomeAgentCS2Session {return $conditions.Game}
+            function Test-HomeUnlockedDesktop {return $conditions.Unlocked}
+            function Read-HomeConfig {
+                $conditions.Reads++
+                if($conditions.ClaimDuringAvailability -and $conditions.Reads -eq 1){
+                    [Threading.Monitor]::Enter($trayState.SyncRoot)
+                    try{$trayState.CenterRequest=@{Id='fixture'}}finally{[Threading.Monitor]::Exit($trayState.SyncRoot)}
+                }
+                $allow=$conditions.Allowed -and -not ($conditions.RevokeAfterFence -and $conditions.Reads -gt 1)
+                return @{Allowed=$(if($allow){@('open-cafe')}else{@('open-steam')})}
+            }
+            function Start-HomeGitHubOpenCafe($Managed,$ActivityFence){
+                Assert-True (-not [Threading.Monitor]::IsEntered($trayState.SyncRoot)) 'Tray launch held the worker state monitor.'
+                Assert-True (Test-HomeGitHubLauncherFence $Managed $ActivityFence) 'Tray launch lost the held verified activity fence.'
+                $conditions.Calls++
+                return 'launch_requested'
+            }
+            $tray=$ast.Find({param($n)$n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -ceq 'Show-HomeAgentTray'},$true).Extent.Text
+            Assert-True ($tray.Contains('$openCafeItem=$menu.Items.Add(''Open Cafe'')') -and
+                         $tray.Contains('$controlCenterItem=$menu.Items.Add(''Open Control Center'')') -and
+                         $tray.Contains('Invoke-HomeTrayOpenCafe $Managed $state $settingsItem.Enabled')) 'Actual tray must wire the approved existing route, not an extra UI.'
+            Assert-True ((Get-HomeTrayOpenCafeAvailability $verified $trayState $true) -ceq 'available') 'Verified tray Open Cafe unavailable.'
+            Assert-True ((Invoke-HomeTrayOpenCafe $verified $trayState $true) -ceq 'launch_requested' -and $conditions.Calls -eq 1) 'Local click did not request exactly one verified launch.'
+            $held=Enter-HomeManagedActivity $verified
+            Assert-True ($null -ne $held) 'Successful tray click did not release activity fence.'
+            try{Assert-True ((Invoke-HomeTrayOpenCafe $verified $trayState $true) -ceq 'busy') 'Tray Open ignored held activity.'}finally{$held.Dispose()}
+            $conditions.Game=$true
+            Assert-True ((Invoke-HomeTrayOpenCafe $verified $trayState $true) -ceq 'blocked_cs2') 'Tray Open ignored CS2.'
+            $conditions.Game=$false;$conditions.Unlocked=$false
+            Assert-True ((Invoke-HomeTrayOpenCafe $verified $trayState $true) -ceq 'not_ready') 'Tray Open ignored locked desktop.'
+            $conditions.Unlocked=$true;$trayState.ManagedInFlight=$true
+            Assert-True ((Invoke-HomeTrayOpenCafe $verified $trayState $true) -ceq 'busy') 'Tray Open ignored active job.'
+            $trayState.ManagedInFlight=$false;$trayState.AdvancedBusy=$true
+            Assert-True ((Invoke-HomeTrayOpenCafe $verified $trayState $true) -ceq 'busy') 'Tray Open ignored advanced job.'
+            $trayState.AdvancedBusy=$false
+            foreach($field in @('CenterRequest','CenterChecking','CenterReceipt')){
+                $trayState[$field]=@{Id='fixture'}
+                Assert-True ((Invoke-HomeTrayOpenCafe $verified $trayState $true) -ceq 'busy') ('Tray Open ignored pending '+$field)
+                $trayState[$field]=$null
+            }
+            $trayState.CenterRestart=$true
+            Assert-True ((Invoke-HomeTrayOpenCafe $verified $trayState $true) -ceq 'busy') 'Tray Open ignored restart.'
+            $trayState.CenterRestart=$false
+            $conditions.Reads=0;$conditions.ClaimDuringAvailability=$true
+            Assert-True ((Invoke-HomeTrayOpenCafe $verified $trayState $true) -ceq 'busy') 'Tray Open ignored a newly claimed Center request before fencing.'
+            $conditions.ClaimDuringAvailability=$false;$trayState.CenterRequest=$null
+            $trayState.Quitting=$true
+            Assert-True ((Invoke-HomeTrayOpenCafe $verified $trayState $true) -ceq 'busy') 'Tray Open ignored Quit.'
+            $trayState.Quitting=$false;$trayState.Paused=$true
+            Assert-True ((Invoke-HomeTrayOpenCafe $verified $trayState $true) -ceq 'paused') 'Tray Open bypassed Pause.'
+            $trayState.Paused=$false
+            Assert-True ((Invoke-HomeTrayOpenCafe $verified $trayState $false) -ceq 'busy') 'Tray Open ignored active Settings.'
+            $conditions.Allowed=$false
+            Assert-True ((Invoke-HomeTrayOpenCafe $verified $trayState $true) -ceq 'permission_missing') 'Tray Open bypassed local Open Cafe permission.'
+            $conditions.Allowed=$true;$conditions.Reads=0;$conditions.RevokeAfterFence=$true
+            Assert-True ((Invoke-HomeTrayOpenCafe $verified $trayState $true) -ceq 'permission_missing') 'Tray Open ignored changed permission after taking activity fence.'
+            Assert-True ((Invoke-HomeTrayOpenCafe $null $trayState $true) -ceq 'route_unavailable') 'Portable tray fell back to raw launch.'
+            Assert-True ($conditions.Calls -eq 1) 'Refused or stale local click dispatched a launch.'
+        }
         $wrongPin=$verified.Clone()
         $wrongPin.LauncherSha256='0'*64
         Assert-True (-not (Test-HomeManagedDispatch $wrongPin -VerifyRelease)) 'Managed dispatch accepted a mismatched launcher pin.'
