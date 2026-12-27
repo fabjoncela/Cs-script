@@ -45,6 +45,32 @@ try{
     foreach($pair in @(@(200,'Http200'),@(302,'Http3xx'),@(401,'Http401'),@(403,'Http403'),@(409,'Http409'),@(418,'Http4xx'),@(503,'Http5xx'),@(0,'HttpOther'))){
         if((& $m {param($code) Get-CafeStarterDiagnosticHttpClass $code} $pair[0]) -cne $pair[1]){throw 'HTTP diagnostic class not bounded.'}
     }
+    # Closed backend rejection hint, never a retry/retirement authorization.
+    $expectedTriples=@(
+        @('ChallengeTransport',400,'challenge_shape'),@('ChallengeTransport',403,'challenge_owner_route'),@('ChallengeTransport',409,'challenge_topology'),
+        @('CommitTransport',400,'commit_shape'),@('CommitTransport',403,'commit_owner_route'),@('CommitTransport',409,'commit_approval'),
+        @('CommitTransport',409,'commit_topology'),@('CommitTransport',409,'commit_registration')
+    )
+    foreach($triple in $expectedTriples){
+        $headers=[Net.WebHeaderCollection]::new()
+        $headers.Add('X-Cafe-Starter-Rejection',$triple[2])
+        $observed=& $m {param($p,$s,$h) Get-CafeStarterDiagnosticRejection $p $s $h} $triple[0] $triple[1] $headers
+        if($observed -cne $triple[2]){throw 'Exact rejection category not preserved.'}
+        $wrongPhase=if($triple[0] -ceq 'ChallengeTransport'){'CommitTransport'}else{'ChallengeTransport'}
+        foreach($negative in @(@($wrongPhase,$triple[1]),@($triple[0],200),@($triple[0],401),@($triple[0],500),@('Retirement',$triple[1]))){
+            if(& $m {param($p,$s,$h) Get-CafeStarterDiagnosticRejection $p $s $h} $negative[0] $negative[1] $headers){throw 'Mismatched rejection category escaped.'}
+        }
+    }
+    foreach($badValue in @('commit_approval,commit_approval','COMMIT_APPROVAL','commit_other','commit_approval private sentinel',('commit_'+[char]0xAD+'approval'))){
+        $headers=[Net.WebHeaderCollection]::new()
+        $headers.Add('X-Cafe-Starter-Rejection',$badValue)
+        if(& $m {param($h) Get-CafeStarterDiagnosticRejection 'CommitTransport' 409 $h} $headers){throw 'Unrecognized or composite rejection escaped.'}
+    }
+    $headers=[Net.WebHeaderCollection]::new()
+    $headers.Add('X-Cafe-Starter-Rejection','commit_approval')
+    $headers.Add('X-Cafe-Starter-Rejection','commit_approval')
+    if(& $m {param($h) Get-CafeStarterDiagnosticRejection 'CommitTransport' 409 $h} $headers){throw 'Duplicate rejection escaped.'}
+    if(& $m {Get-CafeStarterDiagnosticRejection 'CommitTransport' 409 ([Net.WebHeaderCollection]::new())}){throw 'Absent rejection escaped.'}
     # Exercise the actual managed Wait-CafeManagedStarterEnrollmentIO deadline branch,
     # not just a fake sender that reports Timeout. This disposable module
     # instance changes only its fixture-local budget; no network is opened.
@@ -72,6 +98,8 @@ try{
         $send={
             param($e,$credential,$diag)
             $c.Calls++
+            $expectedPhase=if($e.Endpoint.AbsoluteUri -ceq ($origin+'/device/starter/serve-check')){'ChallengeTransport'}else{'CommitTransport'}
+            if($e.EnrollmentDiagnosticPhase -cne $expectedPhase){throw 'Managed enrollment diagnostic phase absent.'}
             if($e.Endpoint.AbsoluteUri -ceq ($origin+'/device/starter/serve-check')){
                 $data=[Text.Encoding]::ASCII.GetString($e.Body)|ConvertFrom-Json
                 $c.Nonce=$data.nonce
@@ -105,6 +133,7 @@ try{
             param($e,$credential)
             $c.Calls++
             if(-not [object]::ReferenceEquals($credential,$token)){throw 'An unrelated credential was used.'}
+            if($e.PSObject.Properties['EnrollmentDiagnosticPhase']){throw 'Retirement unexpectedly opted into enrollment diagnostics.'}
             $body=[Text.Encoding]::ASCII.GetString($e.Body)|ConvertFrom-Json
             if($e.Endpoint.AbsoluteUri -ceq ($origin+'/device/starter/serve-check')){
                 if($body.intent -cne 'retire-unclaimed'){throw 'Missing exact retirement intent'}
@@ -144,6 +173,8 @@ try{
     }
     $good=@(& $traceModule {Write-CafeStarterEnrollmentTrace @{} 'StarterTrial' @{Phase='ChallengeTransport';Reason='TransportUnavailable';Transport='ResponseWait';HttpClass='Http403'}})
     if(($good -join ',') -cne 'EnrollmentChallengeTransport|TransportUnavailable,EnrollmentResponseWait|Http403'){throw 'Fixed trace was not emitted exactly.'}
+    $hint=@(& $traceModule {Write-CafeStarterEnrollmentTrace @{} 'StarterTrial' @{Phase='CommitTransport';Reason='commit_approval';Transport='ResponseWait';HttpClass='Http409'}})
+    if(($hint -join ',') -cne 'EnrollmentCommitTransport|commit_approval,EnrollmentResponseWait|Http409'){throw 'Closed backend hint not emitted exactly.'}
     $bad=@(& $traceModule {Write-CafeStarterEnrollmentTrace @{} 'StarterTrial' @{Phase='Challenge'+[char]0xAD+'Transport';Reason='private token SENTINEL';Transport=@('ResponseWait');HttpClass='Http403'+[char]0}})
     if(($bad -join ',') -cne 'EnrollmentUnclassified|Unclassified,EnrollmentUnclassified|Unclassified'){throw 'Nonliteral or hostile trace field escaped.'}
     $modern=& $m {Get-Command Invoke-CafeManagedStarterRetirementExchange}
