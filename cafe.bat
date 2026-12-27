@@ -13477,7 +13477,7 @@ throw 'Center unavailable.'
 # END SHARED CONTROL CENTER HOST
 
 function Get-CafeHomeRemotePackageHash {
-    return 'ec9f66bda7ac9de315b3d377f35a48973c66b71151fcfe00594ee16c5b043c98'
+    return 'd7d85a46e15f39293e634864bd92f01273b223734906f2d10b7e688d78b399bf'
 }
 function Test-CafeManagedHomeLifecycleGuard {
     try{
