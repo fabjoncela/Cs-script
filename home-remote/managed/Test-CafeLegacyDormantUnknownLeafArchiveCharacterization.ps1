@@ -113,6 +113,31 @@ public static class CafeUnknownLeafArchiveCharacterization {
            Directory.GetFileSystemEntries(Path.Combine(source,"slots","sample")).Length!=sb||Directory.GetFileSystemEntries(Path.Combine(archive,"slots","sample")).Length!=ab)
             throw new IOException("Fixture inventory changed.");
     }
+    // Hold every synthetic directory from root down; no DELETE or write sharing.
+    // This does not protect ancestors above the fresh TEMP root or prove ACL/reparse authority.
+    private static SafeFileHandle HoldAncestor(string path){
+        SafeDirectory(path);
+        var h=CreateFile(path,0x80000000|ReadAttributes,ShareRead,IntPtr.Zero,OpenExisting,BackupSemantics|OpenReparsePoint,IntPtr.Zero);
+        try{Observe(h,true);return h;}catch{h.Dispose();throw;}
+    }
+    private static void CheckAncestors(Dictionary<string,SafeFileHandle> ancestors,Dictionary<string,FileInfoNative> expected){
+        foreach(var row in ancestors){
+            using(var check=HoldDirectory(row.Key,false))if(!Same(Observe(row.Value,true),expected[row.Key])||!Same(Observe(check,true),expected[row.Key]))throw new IOException("Held ancestor identity changed.");
+        }
+    }
+    private static void VerifyAncestorShareRefusals(Dictionary<string,SafeFileHandle> ancestors,Dictionary<string,FileInfoNative> expected){
+        foreach(var row in ancestors){
+            foreach(uint access in new uint[]{DeleteAccess,0x40000000}){
+                int error;
+                using(var competing=CreateFile(row.Key,access,ShareRead|ShareWrite|ShareDelete,IntPtr.Zero,OpenExisting,BackupSemantics|OpenReparsePoint,IntPtr.Zero)){
+                    if(!competing.IsInvalid)throw new IOException("Competing synthetic ancestor DELETE or write access admitted.");
+                    error=Marshal.GetLastWin32Error();
+                }
+                if(error!=5 && error!=32)throw new IOException("Unexpected synthetic ancestor sharing refusal.");
+            }
+        }
+        CheckAncestors(ancestors,expected);
+    }
     private static void WriteRecord(string journal,Dictionary<string,byte[]> records,string name,string content){
         SafeDirectory(journal);if(records.ContainsKey(name))throw new IOException("Duplicate fixture journal record.");
         byte[] expected=new UTF8Encoding(false,true).GetBytes(content);
@@ -131,17 +156,23 @@ public static class CafeUnknownLeafArchiveCharacterization {
         string source=Path.Combine(root,"source.fixture"),archive=Path.Combine(root,"archive.fixture"),journal=Path.Combine(root,"journal.fixture");
         var held=new List<FileStream>();var ids=new List<FileInfoNative>();var moved=new bool[Leaves.Length];var records=new Dictionary<string,byte[]>();
         bool cleanup=false;SafeFileHandle sd=null,ad=null;
+        var ancestors=new Dictionary<string,SafeFileHandle>();var ancestorIds=new Dictionary<string,FileInfoNative>();
         try{
             Directory.CreateDirectory(Path.Combine(source,"slots","sample"));Directory.CreateDirectory(Path.Combine(archive,"slots","sample"));Directory.CreateDirectory(journal);
             sd=HoldDirectory(source,false);ad=HoldDirectory(archive,false);var si=Observe(sd,true);var ai=Observe(ad,true);
             if(si.Volume!=ai.Volume)throw new IOException("Fixture crossed a volume.");
+            foreach(string d in new string[]{root,source,Path.Combine(source,"slots"),Path.Combine(source,"slots","sample"),archive,Path.Combine(archive,"slots"),Path.Combine(archive,"slots","sample"),journal}){
+                var h=HoldAncestor(d);ancestors.Add(d,h);var id=Observe(h,true);ancestorIds.Add(d,id);
+                if(id.Volume!=si.Volume)throw new IOException("Fixture ancestor crossed a volume.");
+            }
+            VerifyAncestorShareRefusals(ancestors,ancestorIds);
             var plan=new StringBuilder("Inert fixture only|Unknown|NoAuthority\n");
             for(int i=0;i<Leaves.Length;i++){
                 string f=Path.Combine(source,Leaves[i]);File.WriteAllBytes(f,Data(i));var h=HoldLeaf(f);held.Add(h);var id=Observe(h.SafeFileHandle,false);ids.Add(id);
                 if(id.Volume!=si.Volume)throw new IOException("Fixture leaf crossed a volume.");
                 plan.Append(i).Append("|").Append(Leaves[i]).Append("|").Append(Identity(id)).Append("|").Append(Hash(Data(i))).Append("\n");
             }
-            Check(source,archive,sd,ad,si,ai,held,ids,moved);WriteRecord(journal,records,"plan.fixture",plan.ToString());
+            CheckAncestors(ancestors,ancestorIds);Check(source,archive,sd,ad,si,ai,held,ids,moved);WriteRecord(journal,records,"plan.fixture",plan.ToString());
             // Target collision must preserve both existing unrelated inert bytes and exact held source bytes.
             string collision=Path.Combine(archive,Leaves[0]);byte[] foreignBytes=Data(99);File.WriteAllBytes(collision,foreignBytes);
             using(var f=new FileStream(collision,FileMode.Open,FileAccess.Read,FileShare.Read|FileShare.Delete)){
@@ -149,41 +180,41 @@ public static class CafeUnknownLeafArchiveCharacterization {
                 using(var verify=new FileStream(collision,FileMode.Open,FileAccess.Read,FileShare.Read|FileShare.Delete))if(!Same(Observe(verify.SafeFileHandle,false),foreignId)||HeldHash(verify)!=Hash(foreignBytes))throw new IOException("Collision changed.");
             }
             File.Delete(collision); // exact synthetic collision only, never source/archive evidence
-            Check(source,archive,sd,ad,si,ai,held,ids,moved);
+            CheckAncestors(ancestors,ancestorIds);Check(source,archive,sd,ad,si,ai,held,ids,moved);
             // Same process simulated interruption after first three leaves, followed by exact held inverse.
             // Second pass covers full six; not process-crash recovery or authorization.
             for(int pass=0;pass<2;pass++){
                 int target=pass==0?3:Leaves.Length;
                 for(int i=0;i<target;i++){
-                    Check(source,archive,sd,ad,si,ai,held,ids,moved);CheckJournal(journal,records);
+                    CheckAncestors(ancestors,ancestorIds);Check(source,archive,sd,ad,si,ai,held,ids,moved);CheckJournal(journal,records);
                     WriteRecord(journal,records,"move-intent-"+pass+"-"+i+".fixture",Identity(ids[i]));
                     int error=RenameNoReplace(held[i].SafeFileHandle,Path.Combine(archive,Leaves[i]));
                     if(error!=0){
-                        Check(source,archive,sd,ad,si,ai,held,ids,moved);
+                        CheckAncestors(ancestors,ancestorIds);Check(source,archive,sd,ad,si,ai,held,ids,moved);
                         // Inverse only known successful moves, keep every original handle.
                         for(int j=i-1;j>=0;j--){
                             WriteRecord(journal,records,"failure-inverse-intent-"+pass+"-"+j+".fixture",Identity(ids[j]));
                             if(RenameNoReplace(held[j].SafeFileHandle,Path.Combine(source,Leaves[j]))!=0)throw new IOException("Fixture inverse refused; preserve inert partial archive.");
-                            moved[j]=false;Check(source,archive,sd,ad,si,ai,held,ids,moved);
+                            moved[j]=false;CheckAncestors(ancestors,ancestorIds);Check(source,archive,sd,ad,si,ai,held,ids,moved);
                             WriteRecord(journal,records,"failure-inverse-"+pass+"-"+j+".fixture",Identity(ids[j]));
                         }
-                        cleanup=true;return "NativeHeldLeafRenameUnavailableReviewOnly|"+Category(error)+"|Unknown|NoAuthority";
+                        cleanup=true;return "NativeProtectedAncestorLeafRenameUnavailableReviewOnly|"+Category(error)+"|Unknown|NoAuthority";
                     }
-                    moved[i]=true;Check(source,archive,sd,ad,si,ai,held,ids,moved);
+                    moved[i]=true;CheckAncestors(ancestors,ancestorIds);Check(source,archive,sd,ad,si,ai,held,ids,moved);
                     WriteRecord(journal,records,"move-"+pass+"-"+i+".fixture",Identity(ids[i]));
                 }
                 WriteRecord(journal,records,"checkpoint-"+pass+".fixture",pass==0?"SimulatedPartialInterruption":"AllSixMoved");
                 for(int i=target-1;i>=0;i--){
-                    Check(source,archive,sd,ad,si,ai,held,ids,moved);CheckJournal(journal,records);
+                    CheckAncestors(ancestors,ancestorIds);Check(source,archive,sd,ad,si,ai,held,ids,moved);CheckJournal(journal,records);
                     WriteRecord(journal,records,"inverse-intent-"+pass+"-"+i+".fixture",Identity(ids[i]));
                     if(RenameNoReplace(held[i].SafeFileHandle,Path.Combine(source,Leaves[i]))!=0)throw new IOException("Fixture inverse refused; preserve inert partial archive.");
-                    moved[i]=false;Check(source,archive,sd,ad,si,ai,held,ids,moved);
+                    moved[i]=false;CheckAncestors(ancestors,ancestorIds);Check(source,archive,sd,ad,si,ai,held,ids,moved);
                     WriteRecord(journal,records,"inverse-"+pass+"-"+i+".fixture",Identity(ids[i]));
                 }
             }
-            CheckJournal(journal,records);cleanup=true;return "NativeHeldLeafPartialAndFullInverseReviewOnly|Unknown|NoAuthority";
+            CheckJournal(journal,records);cleanup=true;return "NativeProtectedAncestorLeafPartialAndFullInverseReviewOnly|Unknown|NoAuthority";
         }finally{
-            foreach(var stream in held)stream.Dispose();if(sd!=null)sd.Dispose();if(ad!=null)ad.Dispose();
+            foreach(var stream in held)stream.Dispose();foreach(var h in ancestors.Values)h.Dispose();if(sd!=null)sd.Dispose();if(ad!=null)ad.Dispose();
             if(cleanup){
                 for(int i=0;i<Leaves.Length;i++){
                     string f=Path.Combine(source,Leaves[i]);SafeDirectory(Path.GetDirectoryName(f));
@@ -199,5 +230,5 @@ public static class CafeUnknownLeafArchiveCharacterization {
 }
 '@ -ErrorAction Stop
 $result=[CafeUnknownLeafArchiveCharacterization]::Run()
-if($result -cnotmatch '\A(?:NativeHeldLeafRenameUnavailableReviewOnly\|(?:AccessDenied|SharingViolation|NotSupported|InvalidParameter|DirectoryNotEmpty|AlreadyExists|OtherWindowsFailure)\|Unknown\|NoAuthority|NativeHeldLeafPartialAndFullInverseReviewOnly\|Unknown\|NoAuthority)\z'){throw 'Unexpected inert characterization result.'}
+if($result -cnotmatch '\A(?:NativeProtectedAncestorLeafRenameUnavailableReviewOnly\|(?:AccessDenied|SharingViolation|NotSupported|InvalidParameter|DirectoryNotEmpty|AlreadyExists|OtherWindowsFailure)\|Unknown\|NoAuthority|NativeProtectedAncestorLeafPartialAndFullInverseReviewOnly\|Unknown\|NoAuthority)\z'){throw 'Unexpected inert characterization result.'}
 $result

@@ -222,3 +222,21 @@ and fresh explicit owner consent. A protected durable journal and reboot/
 process-crash recovery, exact directory/ACL/namespace ownership and absence
 on both real private owner observations remain prerequisites. No live
 consumer, production adapter or new authority is supplied.
+
+
+### Held synthetic ancestor qualification
+
+The isolated native leaf run 52144494554 passed the original held-leaf
+partial/full inverse characterization, but that version shared DELETE on
+synthetic ancestor directories. The successor keeps each fresh synthetic
+directory from its root down through both leaf hierarchies and the journal
+open with no DELETE or write sharing, checks native identities on every move,
+and attempts competing native DELETE and write opens without mutating any
+directory. Any admitted competing open or identity drift is a test failure.
+If stricter sharing prevents the native leaf rename, the fixture must
+report the actual bounded refusal and never relax ancestor or leaf proof to
+obtain a successful rename.
+
+This tests the fixed fixture's directory sharing, not production ACLs,
+privileged callers, ancestors above the fresh TEMP root, or true process/
+reboot interruption. No real legacy quiescence, owner consent, or authority.
