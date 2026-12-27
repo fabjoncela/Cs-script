@@ -13,7 +13,7 @@ $ast=[Management.Automation.Language.Parser]::ParseInput($source,[ref]$tokens,[r
 if(@($errors).Count){throw ('Launcher syntax error: '+$errors[0].Message)}
 $needed=@('Expand-CafeFeatureSource','ConvertTo-CafeCS2Sensitivity','Get-CafeCS2CfgSensitivity','ConvertTo-CafeGraphicsPreset',
     'Assert-CafeCloudSnapshot','ConvertFrom-CafeCloudJson','ConvertFrom-CafeBackendProfileHistory',
-    'Initialize-CafeGraphicsHistoryValidation','Get-CafeBackendProfileHistoryRevision','Set-CafeProfileHistoryUi','Get-CafeBackendCfgBase')
+    'Initialize-CafeGraphicsHistoryValidation','Get-CafeBackendProfileHistoryRevision','Test-CafeHistoryUiSelection','Set-CafeProfileHistoryUi','Get-CafeBackendCfgBase')
 foreach($name in $needed){
     $node=$ast.Find({param($n)$n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq $name},$true)
     if(-not $node){throw ('Missing profile history helper: '+$name)}
@@ -127,6 +127,13 @@ $context=@{
     RestoreButton=(New-Object System.Windows.Forms.Button);StatusLabel=(New-Object System.Windows.Forms.Label)
 }
 try{
+    [void]$context.HistoryChoice.Items.Add('Load history first')
+    $context.HistoryChoice.SelectedIndex=0
+    Set-CafeProfileHistoryUi -Context $context -ErrorMessage 'Initial fixture outage'
+    if($context.HistoryChoice.Enabled -or $context.RestoreButton.Enabled -or -not $context.LoadButton.Enabled){throw 'Null first-load Tag enabled profile restore.'}
+    $context.HistoryChoice.Tag=[object[]]@([pscustomobject]@{Revision='2'})
+    Set-CafeProfileHistoryUi -Context $context -ErrorMessage 'Malformed fixture'
+    if($context.HistoryChoice.Enabled -or $context.RestoreButton.Enabled){throw 'Malformed profile history enabled restore.'}
     $context.HistoryChoice.Tag=[object[]]@()
     Set-CafeProfileHistoryUi -Context $context -Versions $versions
     if(-not $context.RestoreButton.Enabled -or $context.HistoryChoice.Items.Count -ne 2){throw 'History UI must list and enable restore for earlier profile/CFG saves.'}
