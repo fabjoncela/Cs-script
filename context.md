@@ -846,7 +846,7 @@ profile revision transaction. It sends exact base revision and bundle digest,
 refuses stale saves, and returns an idempotent receipt for an exact retry.
 History restore remains a local draft operation, with separate profile and
 graphics-only history. Apply Profile and Apply CS2 Graphics use the existing
-fixed Web Runner action tickets only when the private editor and Runner origins
+fixed Web Runner action tickets only when the editor and Runner origins
 match, after explicit confirmation; otherwise the buttons remain disabled. The
 Windows runner retains Steam/account/path, graphics module,
 CS2-closed, and safe-write checks. No credentials, sync token, Steam ID, local
@@ -854,8 +854,9 @@ path or arbitrary CFG command enters the browser.
 
 Production approval now requires deployment of the reviewed public HTTPS
 owner-token contract: a separately scoped bearer token (never the sync or
-publish token), key rotation/revocation, bounded failed-auth handling and
-redacted audit retention. The optional signed bridge remains supported but
+publish token), plaintext kept only in the approved secret manager, and only
+the token hash stored in a protected out-of-repository key file. Require key
+rotation/revocation, bounded failed-auth handling and redacted audit retention. The optional signed bridge remains supported but
 Tailscale membership is not required for the public dashboard. A separately
 hosted editor cannot Apply through the public action cookie; co-hosting at one
 exact origin is required.
@@ -863,8 +864,9 @@ exact origin is required.
 The route is not enabled, published, or accepted on a live service by this
 checkout. The separate component-decoupling assignment and Home Agent,
 Controller and Starter release paths are unchanged. Required follow-up is a
-private HTTPS/Tailscale deployment review, owner-auth bridge acceptance, and a
-disposable browser-to-runner test; public writes must remain unauthorized.
+public HTTPS deployment review, scoped owner-token acceptance, and a disposable
+browser-to-runner test; unauthenticated public writes must remain unauthorized.
+No Tailscale membership is required for the public dashboard or editor.
 
 ## Managed graphics helper retention
 
