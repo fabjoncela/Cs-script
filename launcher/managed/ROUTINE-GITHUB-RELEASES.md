@@ -34,6 +34,12 @@ The proposed regular Core improvement requires a separate, repository-scoped Adm
 
 The canary cafe-core-protected-lock-review.yml has only contents:read, uses fixed main source, and performs only the repository release-immutability GET with that credential. It produces a timestamp only after true; no publishing, install, tag, workflow dispatch, deployment, credential changes or other action is possible. A missing credential or non-true result fails closed. Do not dispatch until the owner has configured the correctly scoped credential; obtain the existing genuine independent reviewer approval. The canary proves verification only and is not a release authorization. A separate independently reviewed publisher change and exact release approval are required afterward. Current production publication and routine routes remain unchanged by this canary.
 
+### Optional one-reviewer Core pair promotion (default off)
+
+The separate `Both` selection on the existing main Core promotion workflow is an explicitly owner-dispatched release-set operation, not a routine continuation. It requires `CAFE_CORE_PAIRED_PROMOTION_ENABLED=true` and the independently configured `CAFE_CORE_IMMUTABILITY_READ_TOKEN` in `cafe-core-production` with only repository Administration:read. Do not copy the Home credential. Complete the existing verification-only protected canary with genuine reviewer approval before separately admitting this option. Missing policy, the existing reviewer, or a non-true release-lock response is never replaced with a fallback. Existing Runtime and Setup selections and the automatic routine route remain independent.
+
+The protected job runs the fixed read-only immutability GET **after** its one reviewer approves. It freezes one complete exact existing protected `CAFE_CORE_APPROVED_PROMOTIONS` row for both artifacts (the row is still granted only after successful actual standard-user Setup, Update and Rollback). Both builds, artifact identities, all inner hashes, both attestations, family, exact source and both absent destinations are checked before any release write. The same frozen row is used on each publication and the existing ten-minute freshness requirement is rechecked before every mutation. Runtime must publish and verify immutable before Setup. The publisher authenticates paginated release inventory including drafts, verifies exact new draft ID and empty assets before upload, and rechecks exact full draft before final publication. All releases stay non-Latest immutable prereleases. Any refusal stops, including a partially completed pair; inspect exact state and use the separately authorized existing Setup-only recovery if Runtime is already immutable and exact. No automatic retry, replacement, fleet install, Home, Starter, Repair6 or Web Runner change. Source and disposable fixture success are not actual admission or production-pair acceptance.
+
 ## TODO: automatic Core installer pilot plan synchronization
 
 The owner asked to eliminate the routine installer pilot version-plan mismatch. The verified Core 2026.12.26.5 candidate was refused because the reviewed main plan still named 2026.12.24.8; that refusal is correct, not a failed installer test. The separate immediate manual pilot correction does not establish this automation.
@@ -74,4 +80,16 @@ The isolated PR workflow runs offline fixtures only. It has contents:read and
 no workflow_dispatch, publication, tag or production environment. Actual plan
 creation/synchronization still requires the separately reviewed explicit owner
 release-intent path; after that, the existing protected real Setup/Update/Rollback
-and promotion chain must remain intact. No old plan or production flag changed.
+and promotion chain must remain intact. No old plan or production flag changed.For Both, supply the SHA-256 of the selected complete canonical approval row
+(array of one row, sorted keys, compact UTF-8 JSON without a trailing newline)
+as paired_receipt_sha256 before reviewer approval. The protected job compares
+the canonical protected row digest again after approval and declines any drift.
+The paired path uses a fixed HTTPS upload host and created release ID, validates
+the exact draft inventory after each upload, rechecks both final tags, and
+checks Latest identity before and after publication. Any failure requires manual
+readback; do not retry Both after a partial publication.
+The same immutable Latest baseline is frozen before the first Runtime preflight
+and carried through both preflights and both release stages. It covers release
+ID/tag/immutable state and all sorted asset IDs, names, SHA-256 digests and sizes;
+a missing, mutable or changed baseline fails closed. The final Setup read also
+checks this original baseline, not a fresh per-stage snapshot.
