@@ -28,7 +28,8 @@ $needed=@('Test-HomeManagedSafeItem','Read-HomeManagedRecord','Get-HomeManagedFi
   'Enter-HomeManagedActivity','Test-HomeManagedDispatch','Test-HomeGitHubAgentDispatch','Write-HomeManagedHealth','Invoke-HomeAgentWork',
   'Test-HomeAgentDispatchAllowed','Invoke-HomeAgentPoll','Get-HomeAdvertisedActions','ConvertTo-HomeWakeSummary',
   'Send-HomeAgentReceipt','Send-HomeAgentResult','Test-HomeV2JobFields','Test-HomeAdvancedJob','Test-HomeGitHubLauncherFence',
-  'Get-HomeTrayOpenCafeAvailability','Invoke-HomeTrayOpenCafe')
+  'Get-HomeTrayOpenCafeAvailability','Invoke-HomeTrayOpenCafe',
+  'Test-HomeObservedParentExit','Test-HomeObservedParentDrainComplete','Enter-HomeLocalTrayActivity','Exit-HomeLocalTrayActivity','Test-HomeLocalTrayActivity','Get-HomeManagedSettingsState','Get-HomeCenterPoll')
 foreach($fn in $needed){
     $definition=$ast.Find({param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -ceq $fn},$true)
     if(-not $definition){throw ('Missing agent function '+$fn)}
@@ -48,6 +49,8 @@ $script:fixtureV2Ready=$null
 $script:fixtureAllowed=@()
 $script:fixtureStarts=0
 $script:fixtureJob='open-steam'
+$script:fixtureExitDuringPoll=$null
+$script:fixtureNoJob=$false
 function Test-HomeMode {$true}
 function Read-HomeConfig {@{Origin='test-only';Token='never-used';Launcher='C:\DoesNotExist\renamed-old.bat';Allowed=@('open-steam','open-cafe')}}
 function Test-HomeRemoteLauncherPath([string]$Path,[switch]$Advanced,[switch]$DoAll) {return ($Path -ieq $script:fixtureVerifiedLauncher)}
@@ -75,6 +78,8 @@ function Call-Home($Origin,$Token,$Route,$Body) {
     if($Route -ceq '/device/v2/poll'){
         $script:fixtureV2Ready=$Body.ready
         $script:fixtureAllowed=@($Body.allowed)
+        if($script:fixtureExitDuringPoll -and -not $script:fixtureExitDuringPoll.WaitForExit(10000)){throw 'Inert observation did not exit naturally.'}
+        if($script:fixtureNoJob){return @{last_wake=$null;timing_v1=$false;job=$null}}
         $job=if($script:fixtureJob -ceq 'do-all'){@{id=('x'*43);action='do-all';profile='FabMode';revision=7}}
              else{@{id=('x'*32);action=$script:fixtureJob;profile=$null;revision=$null}}
         return @{last_wake=$null;timing_v1=$false;job=$job}
@@ -196,6 +201,70 @@ try{
                 Slot=@{Status='RetainedProofVerifiedHeld';Family='Home';Version=$managed.Version
                     AgentPath=$managed.Agent;LauncherPath=$managed.Launcher;Handles=@($agentLease,$batLease)
                     LauncherSha256=(Get-HomeManagedFileDigest $managed.Launcher)}}}
+        Run-FixtureWorker $verified $true 1 'open-steam,open-cafe'
+        # Exact runtime negative gate. Deliberately inject an inert observed
+        # Process handle into an existing synthetic admitted boot, not a
+        # production parent or mapped-image claim. The process exits normally.
+        $inert=$null
+        try{
+            $psi=[Diagnostics.ProcessStartInfo]::new((Join-Path ([Environment]::SystemDirectory) 'WindowsPowerShell\v1.0\powershell.exe'),
+                '-NoProfile -NonInteractive -Command "Start-Sleep -Seconds 5"')
+            $psi.UseShellExecute=$false;$psi.CreateNoWindow=$true
+            $inert=[Diagnostics.Process]::Start($psi);$null=$inert.Handle
+            $verified['ParentExitObservation']=[hashtable]::Synchronized(@{Process=$inert;Id=$inert.Id;Started=$inert.StartTime.ToUniversalTime().Ticks;Exited=$false;Unavailable=$false})
+            Assert-True (-not (Test-HomeObservedParentExit $verified)) 'An alive handle produced a negative observation.'
+            $modal=[hashtable]::Synchronized(@{Paused=$false;Quitting=$false;ManagedInFlight=$false;AdvancedBusy=$false;LocalTrayActivityDepth=0})
+            Assert-True (Enter-HomeLocalTrayActivity $verified $modal) 'An existing local tray operation was not admitted.'
+            Assert-True (Enter-HomeLocalTrayActivity $verified $modal LocalCenterBusy) 'Nested local operation was not tracked.'
+            $script:fixtureExitDuringPoll=$inert
+            Run-FixtureWorker $verified $true 0 'open-steam,open-cafe'
+            Assert-True ($script:fixtureResult -ceq 'not_ready' -and -not $script:fixtureState.Ready -and
+                (Test-HomeObservedParentExit $verified)) 'Loss between poll and execution did not refuse the exact claim.'
+            Assert-True ((Test-HomeLocalTrayActivity $modal) -and -not (Enter-HomeLocalTrayActivity $verified $modal) -and
+                -not (Test-HomeObservedParentDrainComplete $verified $modal $true)) 'Known parent loss permitted new modal or teardown of running modal.'
+            Assert-True ((Get-HomeManagedSettingsState $store $verified) -ceq 'GitHubManagedNeedsReview') 'Settings displayed stale positive Controller evidence.'
+            Exit-HomeLocalTrayActivity $modal LocalCenterBusy
+            Assert-True ((Test-HomeLocalTrayActivity $modal) -and -not (Test-HomeObservedParentDrainComplete $verified $modal $true)) 'Nested modal exit discarded the still-running outer operation.'
+            Exit-HomeLocalTrayActivity $modal
+            Assert-True (-not (Test-HomeLocalTrayActivity $modal) -and (Test-HomeObservedParentDrainComplete $verified $modal $true)) 'Finished modal did not release the negative drain fence.'
+            $script:fixtureExitDuringPoll=$null
+            Run-FixtureWorker $verified $false 0
+            Assert-True ($script:fixtureResult -ceq 'not_ready') 'Latched loss admitted later work.'
+            $drain=[hashtable]::Synchronized(@{Paused=$false;Quitting=$false;Ready=$false;LastPoll=[long]0;Connection='starting';LastWake=$null;
+                AdvancedBusy=$false;ManagedInFlight=$false;ReportableError=$null;ErrorDedupKey=$null;
+                CenterRequest=$null;CenterChecking=$null;CenterReceipt=$null;CenterRestart=$false;CenterUpdates=$null;
+                ParentDrainUncertain=$false;LocalSettingsBusy=$false;LocalCenterBusy=$false;LocalTrayActivityDepth=0})
+            foreach($key in @('ManagedInFlight','AdvancedBusy','CenterRequest','CenterChecking','CenterReceipt','CenterRestart','ParentDrainUncertain','LocalSettingsBusy','LocalCenterBusy','LocalTrayActivityDepth')){
+                $drain[$key]=$true
+                Assert-True (-not (Test-HomeObservedParentDrainComplete $verified $drain $true)) ('Unsafe auto-drain accepted '+$key)
+                $drain[$key]=$false
+            }
+            Assert-True (-not (Test-HomeObservedParentDrainComplete $verified $drain $false)) 'Unconfirmed non-ready poll permitted drain.'
+            Assert-True (Test-HomeObservedParentDrainComplete $verified $drain $true) 'Fully settled negative drain refused.'
+            $cfg=Read-HomeConfig
+            $drain.CenterReceipt=@{Id=('a'*32);Action='check-updates';Origin=$cfg.Origin;Token=$cfg.Token;Result='center_deferred'}
+            $report=Get-HomeCenterPoll $verified $drain $cfg $null $true
+            Assert-True ($report -and @($report.allowed).Count -eq 0 -and $report.receipt.id -ceq ('a'*32) -and
+                $report.receipt.result -ceq 'center_deferred') 'Loss discarded the exact existing Center receipt or advertised a new claim.'
+            $drain.CenterReceipt.Action='resume-agent';$drain.CenterReceipt.Result='center_confirmed'
+            $report=Get-HomeCenterPoll $verified $drain $cfg $null $true
+            Assert-True ($null -eq $report.receipt -and -not (Test-HomeObservedParentDrainComplete $verified $drain $true)) 'Lost parent fabricated ready evidence or discarded a pending confirm receipt.'
+            $drain.CenterReceipt=$null
+            $script:fixtureNoJob=$true
+            $script:fixtureCalls=@()
+            $neverWait=[pscustomobject]@{};$neverWait|Add-Member ScriptMethod WaitOne {param($ms) throw 'Safe idle parent loss failed to drain naturally.'}
+            Invoke-HomeAgentWork $drain $neverWait $verified
+            Assert-True (($script:fixtureCalls -join ',') -ceq '/device/v2/poll' -and -not $drain.Quitting -and -not $drain.Ready) 'Automatic drain did not use one accepted non-ready poll and natural worker return.'
+            $drain.ParentDrainUncertain=$true;$script:fixtureCalls=@()
+            $script:fixtureState=$drain
+            $wait=[pscustomobject]@{};$wait|Add-Member ScriptMethod WaitOne {param($ms) $script:fixtureState.Quitting=$true;return $true}
+            Invoke-HomeAgentWork $drain $wait $verified
+            Assert-True ($drain.Quitting -and -not $drain.Ready) 'An unresolved receipt incorrectly caused natural auto-drain.'
+        }finally{
+            $script:fixtureExitDuringPoll=$null;$script:fixtureNoJob=$false
+            $verified.Remove('ParentExitObservation')
+            if($inert){try{if(-not $inert.HasExited){[void]$inert.WaitForExit(10000)}}finally{$inert.Dispose()}}
+        }
         Run-FixtureWorker $verified $true 1 'open-steam,open-cafe'
         # Actual local tray dispatcher uses the existing real activity file
         # fence; substitute only the app launch and idle queries, never a real UI.
@@ -527,6 +596,8 @@ try{
         }
         $batLease.Dispose()
         $script:fixtureJob='open-steam'
+$script:fixtureExitDuringPoll=$null
+$script:fixtureNoJob=$false
         Run-FixtureWorker $verified $false 0
     }finally{$agentLease.Dispose();$batLease.Dispose();$bootLease.Dispose()}
     $script:fixtureJob='open-cafe'

@@ -296,9 +296,111 @@ function Test-HomeGitHubAgentDispatch($Managed,[switch]$VerifyRelease) {
     }catch{return $false}
 }
 
+# A supplementary, negative-only process-lifetime observation. It is not
+# mapped-image proof, does not attest a controller, and never grants authority.
+# Current-path digest and CIM relation only select the already admitted parent
+# process to watch. Missing/unavailable observation preserves the existing route.
+function Open-HomeNativeParentExitObservation($Managed) {
+    if(-not $Managed -or -not $Managed['GitHubStartupOnly'] -or
+       -not (Test-HomeGitHubAgentDispatch $Managed)){return}
+    $self=$null;$identity=$null;$parent=$null;$image=$null;$keep=$false
+    try{
+        $boot=$Managed.GitHubBoot
+        $owner=$boot.Record.owner
+        $pin=$boot.Record.controller
+        if($owner -cnotmatch '\AS-1-5-21-(?:[0-9]+-){3}[0-9]+\z' -or $pin -cnotmatch '\A[a-f0-9]{64}\z'){return}
+        $identity=[Security.Principal.WindowsIdentity]::GetCurrent()
+        $self=[Diagnostics.Process]::GetCurrentProcess()
+        if(-not $identity.IsAuthenticated -or $identity.IsSystem -or $identity.User.Value -cne $owner -or
+           $self.SessionId -le 0 -or $self.Path -ine (Join-Path ([Environment]::SystemDirectory) 'WindowsPowerShell\v1.0\powershell.exe')){return}
+        $entry=Join-Path $Managed.Root 'entry\CafeManagedUpdateHost.exe'
+        if(-not (Test-HomeManagedSafeItem $entry)){return}
+        $child=Get-CimInstance Win32_Process -Filter ('ProcessId='+$PID) -OperationTimeoutSec 2 -ErrorAction Stop
+        if(-not $child -or [int]$child.ProcessId -ne $PID -or
+           (Invoke-CimMethod -InputObject $child -MethodName GetOwnerSid -OperationTimeoutSec 2 -ErrorAction Stop).Sid -cne $owner){return}
+        $parentId=[int]$child.ParentProcessId
+        if($parentId -le 0 -or $parentId -eq $PID){return}
+        $parent=[Diagnostics.Process]::GetProcessById($parentId)
+        $null=$parent.Handle
+        if($parent.HasExited -or $parent.Path -ine $entry -or $parent.SessionId -ne $self.SessionId){return}
+        $start=$parent.StartTime.ToUniversalTime().Ticks
+        if($start -ge $self.StartTime.ToUniversalTime().Ticks){return}
+        $row=Get-CimInstance Win32_Process -Filter ('ProcessId='+$parentId) -OperationTimeoutSec 2 -ErrorAction Stop
+        if(-not $row -or [int]$row.ProcessId -ne $parentId -or
+           (Invoke-CimMethod -InputObject $row -MethodName GetOwnerSid -OperationTimeoutSec 2 -ErrorAction Stop).Sid -cne $owner){return}
+        $image=[IO.FileStream]::new($entry,'Open','Read','Read')
+        if($image.Length -lt 64 -or $image.Length -gt 32MB){return}
+        $sha=[Security.Cryptography.SHA256]::Create()
+        try{$digest=[BitConverter]::ToString($sha.ComputeHash($image)).Replace('-','').ToLowerInvariant()}finally{$sha.Dispose()}
+        if($digest -cne $pin -or $parent.HasExited -or $parent.StartTime.ToUniversalTime().Ticks -ne $start){return}
+        # Only the exact kernel process object is retained across runspaces.
+        # Drop the current-path file handle now; it is not boot authority or
+        # an additional Controller maintenance lock.
+        $observation=[hashtable]::Synchronized(@{Process=$parent;Id=$parentId;Started=$start;Exited=$false;Unavailable=$false})
+        $keep=$true
+        return $observation
+    }catch{return}
+    finally{
+        if($image){$image.Dispose()};if($identity){$identity.Dispose()};if($self){$self.Dispose()}
+        if($parent -and -not $keep){$parent.Dispose()}
+    }
+}
+function Test-HomeObservedParentExit($Managed) {
+    if(-not $Managed -or -not $Managed['GitHubStartupOnly'] -or -not $Managed['ParentExitObservation']){return $false}
+    $watch=$Managed['ParentExitObservation']
+    [Threading.Monitor]::Enter($watch.SyncRoot)
+    try{
+        if($watch.Exited){return $true}
+        if($watch.Unavailable){return $false}
+        try{
+            if($watch.Process -isnot [Diagnostics.Process] -or $watch.Process.Id -ne $watch.Id){$watch.Unavailable=$true;return $false}
+            if($watch.Process.HasExited){
+                # The actual originally held process exited. Never re-open by
+                # PID, never advance readiness or re-authorize this boot.
+                $watch.Exited=$true
+                return $true
+            }
+        }catch{$watch.Unavailable=$true}
+        return $false
+    }finally{[Threading.Monitor]::Exit($watch.SyncRoot)}
+}
+function Enter-HomeLocalTrayActivity($Managed,$State,[string]$BusyKey='') {
+    [Threading.Monitor]::Enter($State.SyncRoot)
+    try{
+        if($Managed -and $Managed['ParentExitObservation'] -and (Test-HomeObservedParentExit $Managed)){return $false}
+        $State['LocalTrayActivityDepth']=[int]$State['LocalTrayActivityDepth']+1
+        if($BusyKey){$State[$BusyKey]=$true}
+        return $true
+    }finally{[Threading.Monitor]::Exit($State.SyncRoot)}
+}
+function Exit-HomeLocalTrayActivity($State,[string]$BusyKey='') {
+    [Threading.Monitor]::Enter($State.SyncRoot)
+    try{
+        $State['LocalTrayActivityDepth']=[Math]::Max(0,([int]$State['LocalTrayActivityDepth']-1))
+        if($BusyKey){$State[$BusyKey]=$false}
+    }finally{[Threading.Monitor]::Exit($State.SyncRoot)}
+}
+function Test-HomeLocalTrayActivity($State) {
+    [Threading.Monitor]::Enter($State.SyncRoot)
+    try{return ([int]$State['LocalTrayActivityDepth'] -gt 0)}
+    finally{[Threading.Monitor]::Exit($State.SyncRoot)}
+}
+function Test-HomeObservedParentDrainComplete($Managed,$State,[bool]$NonReadyPollAccepted) {
+    # Worker only, after the current poll/result completed. No UI timer may
+    # declare completion while a network claim or receipt is still uncertain.
+    if(-not $NonReadyPollAccepted -or -not (Test-HomeObservedParentExit $Managed)){return $false}
+    [Threading.Monitor]::Enter($State.SyncRoot)
+    try{
+        return (-not $State.Quitting -and -not $State.ManagedInFlight -and -not $State.AdvancedBusy -and
+                -not $State['CenterRequest'] -and -not $State['CenterChecking'] -and -not $State['CenterReceipt'] -and
+                -not $State['CenterRestart'] -and -not $State['ParentDrainUncertain'] -and
+                -not $State['LocalSettingsBusy'] -and -not $State['LocalCenterBusy'] -and [int]$State['LocalTrayActivityDepth'] -eq 0)
+    }finally{[Threading.Monitor]::Exit($State.SyncRoot)}
+}
+
 function Test-HomeManagedDispatch($Managed,[switch]$VerifyRelease) {
     if(-not $Managed){return $false}
-    if($Managed['GitHubStartupOnly']){return (Test-HomeGitHubAgentDispatch $Managed -VerifyRelease:$VerifyRelease)}
+    if($Managed['GitHubStartupOnly']){return (-not ($Managed -and $Managed['ParentExitObservation'] -and (Test-HomeObservedParentExit $Managed)) -and (Test-HomeGitHubAgentDispatch $Managed -VerifyRelease:$VerifyRelease))}
     try{
         if(-not (Test-HomeManagedLaunch $Managed) -or -not (Test-CafeManagedMigrationEnabled -Root $Managed.Root)){return $false}
         $pointer=Read-HomeManagedRecord (Join-Path $Managed.Root 'current.json')
@@ -1098,7 +1200,7 @@ function Test-HomeGitHubLauncherFence($Managed,$ActivityFence) {
     try{
         return ($ActivityFence -is [IO.FileStream] -and $ActivityFence.CanWrite -and
             $ActivityFence.Name -ieq (Join-Path $Managed.Root 'activity.lock') -and
-            (Test-HomeGitHubAgentDispatch $Managed -VerifyRelease))
+            -not ($Managed -and $Managed['ParentExitObservation'] -and (Test-HomeObservedParentExit $Managed)) -and (Test-HomeGitHubAgentDispatch $Managed -VerifyRelease))
     }catch{return $false}
 }
 
@@ -2172,10 +2274,12 @@ function Get-HomeCenterPoll($Managed,$State,$Config,$Lease,[bool]$Ready) {
     if(-not $Managed -or -not $Managed['GitHubStartupOnly'] -or -not (Test-HomeGitHubAgentDispatch $Managed)){return}
     $boot=$Managed.GitHubBoot
     $versions=@{cafe=$Managed.Version;agent=$Managed.Version}
-    if($boot.PSObject.Properties['ControllerVersion'] -and $boot.ControllerVersion){$versions.controller=$boot.ControllerVersion}
+    $parentExited=($Managed -and $Managed['ParentExitObservation'] -and (Test-HomeObservedParentExit $Managed))
+    if($parentExited){$Ready=$false}
+    if(-not $parentExited -and $boot.PSObject.Properties['ControllerVersion'] -and $boot.ControllerVersion){$versions.controller=$boot.ControllerVersion}
     $allowed=@()
     $remote=$boot.PSObject.Properties['RemoteCenter']
-    if($remote -and $remote.Value -and $Lease -and -not $State['CenterRequest'] -and -not $State.CenterChecking -and
+    if(-not $parentExited -and $remote -and $remote.Value -and $Lease -and -not $State['CenterRequest'] -and -not $State.CenterChecking -and
        -not $State.Quitting -and -not $State.ManagedInFlight -and -not $State.AdvancedBusy -and
        (Test-HomeUnlockedDesktop) -and (Get-HomeShutdownCS2State) -ceq 'closed'){
         $possible=if($State.Paused){'resume-agent'}elseif($Ready){'pause-agent','restart-agent','check-updates'}
@@ -2247,6 +2351,7 @@ function Invoke-HomeAgentWork($State,$Wake,$Managed) {
         $diagnosticStep='configuration'
         $diagnosticAction='none'
         $diagnosticClock=[Diagnostics.Stopwatch]::StartNew()
+        $mayHaveClaim=$false;$drainPollAccepted=$false
         try{
             $cfg=Read-HomeConfig
             if($cfg.Origin -cne $sessionOrigin -or $cfg.Token -cne $sessionToken){
@@ -2261,11 +2366,12 @@ function Invoke-HomeAgentWork($State,$Wake,$Managed) {
                 'close-cs2' -cnotin $cfg.Allowed -or 'end-cs2' -cnotin $cfg.Allowed)){
                 Clear-HomeCS2ForceTarget $force
             }
-            $localReady=(-not $State.Paused -and -not $State.Quitting)
+            $parentExited=($Managed -and $Managed['ParentExitObservation'] -and (Test-HomeObservedParentExit $Managed))
+            $localReady=(-not $parentExited -and -not $State.Paused -and -not $State.Quitting)
             $pairedLauncher=$cfg.Launcher
             $launcherMissing=$false
             if($Managed){
-                if($localReady -or ($centerNegotiated -and $State.Paused -and $Managed['GitHubStartupOnly'])){
+                if(-not $parentExited -and ($localReady -or ($centerNegotiated -and $State.Paused -and $Managed['GitHubStartupOnly']))){
                     $lease=Enter-HomeManagedActivity $Managed
                 }
                 $isReady=[bool]($localReady -and $lease -and (Test-HomeManagedDispatch $Managed))
@@ -2285,6 +2391,12 @@ function Invoke-HomeAgentWork($State,$Wake,$Managed) {
             $diagnosticClock.Restart()
             $receipt=$State['CenterReceipt']
             $center=if($centerNegotiated -and $Managed){Get-HomeCenterPoll $Managed $State $cfg $lease $isReady}
+            # The parent can disappear while preparing the proof/status poll.
+            # Recompute as non-ready without dropping any legitimate receipt.
+            if($Managed -and $Managed['ParentExitObservation'] -and (Test-HomeObservedParentExit $Managed)){
+                $isReady=$false;$cfg.Allowed=@()
+                if($centerNegotiated){$center=Get-HomeCenterPoll $Managed $State $cfg $lease $false}
+            }
             # The STA can publish a new completion while the worker snapshots
             # or sends a poll. Only a wire receipt matching this exact captured
             # completion can be retired after successful transport.
@@ -2294,6 +2406,9 @@ function Invoke-HomeAgentWork($State,$Wake,$Managed) {
                 $receipt.DiagnosticOffered=$true
                 Write-HomeGitHubTrayTrialDiagnostic $Managed RemoteCheck ReceiptOffered
             }
+            # A failed ready/Center poll can have claimed work whose response
+            # was lost. Do not later auto-exit a parent-loss drain as certain.
+            $mayHaveClaim=($isReady -or ($center -and @($center.allowed).Count -gt 0))
             $poll=Invoke-HomeAgentPoll $cfg $isReady ([ref]$retryV2After) ($State.Paused -and -not $State.Quitting) $launcherMissing ([ref]$sessionNegotiated) ([ref]$shutdownNegotiated) $center
             $answer=$poll.Answer
             $centerFeature=if($answer -is [Collections.IDictionary]){$answer['control_center_v1']}
@@ -2318,7 +2433,7 @@ function Invoke-HomeAgentWork($State,$Wake,$Managed) {
             $State.LastWake=ConvertTo-HomeWakeSummary $answer.last_wake ([DateTimeOffset]::UtcNow.ToUnixTimeSeconds())
             $State.LastPoll=[DateTime]::UtcNow.Ticks
             $State.Connection='online'
-            $State.Ready=[bool]($isReady -and -not $State.Paused -and -not $State.Quitting)
+            $State.Ready=[bool]($isReady -and -not ($Managed -and $Managed['ParentExitObservation'] -and (Test-HomeObservedParentExit $Managed)) -and -not $State.Paused -and -not $State.Quitting)
             $waitMs=if($isReady){1000}else{3000}
             if($centerNegotiated -and $null -ne $answer.job -and $answer.job.action -cin $actionsCenter){
                 $job=$answer.job
@@ -2339,8 +2454,10 @@ function Invoke-HomeAgentWork($State,$Wake,$Managed) {
                         }
                     }finally{[Threading.Monitor]::Exit($State.SyncRoot)}
                     if($claimed -and $job.action -ceq 'check-updates'){Write-HomeGitHubTrayTrialDiagnostic $Managed RemoteCheck Claimed}
-                }
+                    if(-not $claimed -and $Managed -and $Managed['ParentExitObservation']){$State['ParentDrainUncertain']=$true}
+                }elseif($Managed -and $Managed['ParentExitObservation']){$State['ParentDrainUncertain']=$true}
             }elseif($null -ne $answer.job){
+                $mayHaveClaim=$true
                 if($Managed -and $isReady){$State.ManagedInFlight=$true}
                 $job=$answer.job
                 $id=$job.id
@@ -2411,7 +2528,12 @@ function Invoke-HomeAgentWork($State,$Wake,$Managed) {
                 }else{Send-HomeAgentResult $cfg $id $result}
                 $waitMs=0
             }elseif($State.ReportableError -and $State.ReportableError.Step -cin @('configuration','poll')){$State.ErrorDedupKey=$null}
+            # A completed response and (if needed) acknowledged exact result
+            # is the only path that permits a later natural idle drain.
+            $mayHaveClaim=$false
+            $drainPollAccepted=(-not $isReady -and $null -eq $answer.job)
         }catch{
+            if($mayHaveClaim -and $Managed -and $Managed['ParentExitObservation']){$State['ParentDrainUncertain']=$true}
             $State.Ready=$false
             $responseProp=$_.Exception.PSObject.Properties['Response']
             $status=0
@@ -2431,6 +2553,7 @@ function Invoke-HomeAgentWork($State,$Wake,$Managed) {
             if($Managed){$State.ManagedInFlight=$false}
             if($lease){$lease.Dispose()}
         }
+        if($Managed -and $Managed['ParentExitObservation'] -and (Test-HomeObservedParentDrainComplete $Managed $State $drainPollAccepted)){return}
         if($waitMs -gt 0 -and -not $State.Quitting){[void]$Wake.WaitOne($waitMs)}
     }
     }finally{if($force['Target']){Clear-HomeCS2ForceTarget $force}}
@@ -2446,11 +2569,11 @@ function Invoke-HomeAgentWork($State,$Wake,$Managed) {
 function Update-HomeRemoteTrayStatus($View,$State,[long]$Started,$Tick,$Managed) {
     $now=[DateTime]::UtcNow.Ticks
     $record=@{version=1;pid=$PID;started=$Started;updated=$now;lastPoll=[long]$State.LastPoll
-              paused=[bool]$State.Paused;connection=[string]$State.Connection;ready=[bool]$State.Ready;advancedBusy=[bool]$State.AdvancedBusy}
+              paused=[bool]$State.Paused;connection=[string]$State.Connection;ready=[bool]($State.Ready -and -not ($Managed -and $Managed['ParentExitObservation'] -and (Test-HomeObservedParentExit $Managed)));advancedBusy=[bool]$State.AdvancedBusy}
     if($PackageHash -cmatch '\A[a-f0-9]{64}\z'){$record.packageBuild=$PackageHash.Substring(0,12)}
     $record.lastWake=ConvertTo-HomeWakeSummary $State.LastWake ([DateTimeOffset]::UtcNow.ToUnixTimeSeconds())
     $wakeKey=if($record.lastWake){'{0}:{1}' -f $record.lastWake.at,$record.lastWake.status}else{''}
-    $text=Get-HomeAgentSummary $record $true $now
+    $text=if($Managed -and $Managed['ParentExitObservation'] -and (Test-HomeObservedParentExit $Managed)){'Controller stopped; new actions blocked'}else{Get-HomeAgentSummary $record $true $now}
     $View.Status.Text=$text
     $View.Pause.Text=if($State.Paused){'Resume'}else{'Pause'}
     # NotifyIcon tooltips on .NET Framework are limited to 63 characters.
@@ -2731,7 +2854,7 @@ function Confirm-HomeGitHubTrayUpdate($Managed,$Identity) {
             Write-HomeGitHubTrayTrialDiagnostic $Managed $step InvalidTrial;return $false
         }
         $step='BeforePoll'
-        if(-not (Test-HomeGitHubAgentDispatch $Managed -VerifyRelease)){
+        if(($Managed -and $Managed['ParentExitObservation'] -and (Test-HomeObservedParentExit $Managed)) -or -not (Test-HomeGitHubAgentDispatch $Managed -VerifyRelease)){
             Write-HomeGitHubTrayTrialDiagnostic $Managed $step DispatchNotVerified;return $false
         }
         if(Test-HomeAgentCS2Session){Write-HomeGitHubTrayTrialDiagnostic $Managed $step CS2Running;return $false}
@@ -2745,7 +2868,7 @@ function Confirm-HomeGitHubTrayUpdate($Managed,$Identity) {
         Write-HomeGitHubTrayTrialDiagnostic $Managed $step NoJob
         $step='AfterPoll'
         if(Test-HomeAgentCS2Session){Write-HomeGitHubTrayTrialDiagnostic $Managed $step CS2Running;return $false}
-        if(-not (Test-HomeGitHubAgentDispatch $Managed -VerifyRelease)){
+        if(($Managed -and $Managed['ParentExitObservation'] -and (Test-HomeObservedParentExit $Managed)) -or -not (Test-HomeGitHubAgentDispatch $Managed -VerifyRelease)){
             Write-HomeGitHubTrayTrialDiagnostic $Managed $step DispatchNotVerified;return $false
         }
         $step='Confirm'
@@ -2836,6 +2959,7 @@ function Enter-HomeIdleDesktopFence($Managed) {
 }
 
 function Request-HomeGitHubIdleYield($Managed,$State,$View,$Wake,$Context,[switch]$LocalQuit,[hashtable]$LocalQuitResult,$RemoteRestart=$null) {
+    if(-not $LocalQuit -and ($Managed -and $Managed['ParentExitObservation'] -and (Test-HomeObservedParentExit $Managed))){return}
     if($LocalQuitResult){$LocalQuitResult.Code='Refused'}
     # Fixed redacted refusal codes distinguish existing guards without changing authority.
     if(-not $Managed -or -not $Managed['GitHubStartupOnly']){if($LocalQuitResult){$LocalQuitResult.Code='ManagedUnavailable'};return}
@@ -2890,7 +3014,7 @@ function Invoke-HomeCenterRequest($Managed,$State,$View,$Wake,$Context,$Request)
     $pair=$null;$activity=$null;$desktop=$null
     try{
         if($Request.Clock.ElapsedMilliseconds -ge 12000 -or -not $View.Enabled -or -not $Managed -or
-           -not $Managed['GitHubStartupOnly'] -or $State.Quitting -or $State.ManagedInFlight -or $State.AdvancedBusy -or
+           -not $Managed['GitHubStartupOnly'] -or ($Managed -and $Managed['ParentExitObservation'] -and (Test-HomeObservedParentExit $Managed)) -or $State.Quitting -or $State.ManagedInFlight -or $State.AdvancedBusy -or
            -not (Test-HomeUnlockedDesktop) -or (Get-HomeShutdownCS2State) -cne 'closed'){return}
         if(-not (Test-HomeManagedSafeItem $configPath)){return}
         $pair=[IO.FileStream]::new($configPath,'Open','Read','Read')
@@ -2957,7 +3081,7 @@ function Update-HomeLocalMaintenanceQuit($Managed,$State,$View,$Wake,$Context,[h
 }
 
 function Invoke-HomeVerifiedTraySettingsHandoff($Managed,$State,$SettingsItem,[string]$Sid){
-    if(-not $Managed -or -not $Managed['GitHubStartupOnly'] -or -not $Managed.GitHubBoot.PSObject.Properties['SettingsHandoff'] -or
+    if(-not $Managed -or -not $Managed['GitHubStartupOnly'] -or ($Managed -and $Managed['ParentExitObservation'] -and (Test-HomeObservedParentExit $Managed)) -or -not $Managed.GitHubBoot.PSObject.Properties['SettingsHandoff'] -or
        -not $Managed.GitHubBoot.SettingsHandoff -or $Managed.GitHubBoot.SettingsHandoff.Poll -isnot [scriptblock]){return}
     $fence=@{Activity=$null;Mutex=$null;Held=$false}
     try{
@@ -2995,7 +3119,7 @@ function Invoke-HomeVerifiedTraySettingsHandoff($Managed,$State,$SettingsItem,[s
 }
 
 function Get-HomeManagedStarterLifecycle($Managed) {
-    if(-not $Managed -or -not $Managed['GitHubStartupOnly'] -or -not $Managed.GitHubBoot -or
+    if(-not $Managed -or -not $Managed['GitHubStartupOnly'] -or ($Managed -and $Managed['ParentExitObservation'] -and (Test-HomeObservedParentExit $Managed)) -or -not $Managed.GitHubBoot -or
        $Managed.GitHubBoot.Status -cne 'BootRuntimeVerifiedHeld' -or
        -not $Managed.GitHubBoot.PSObject.Properties['StarterLifecycle']){return}
     $route=$Managed.GitHubBoot.StarterLifecycle
@@ -3123,7 +3247,7 @@ function Show-HomeAgentTray($Managed) {
     $starterUI=@{Ticket=$null;Ready=$false}
     $armStarterItem=$null
     $localQuitSignal=$null;$localPauseSignal=$null;$localResumeSignal=$null
-    $state=[hashtable]::Synchronized(@{CenterRequest=$null;CenterReceipt=$null;CenterRestart=$false;CenterChecking=$null;CenterUpdates=$null;CenterCheckReady=$false;Paused=$false;Quitting=$false;Ready=$false;LastPoll=[long]0;Connection='starting';LastWake=$null;AdvancedBusy=$false;ManagedInFlight=$false;ReportableError=$null;ErrorDedupKey=$null;YieldForUpdate=$false;StarterQuitRequested=$false})
+    $state=[hashtable]::Synchronized(@{CenterRequest=$null;CenterReceipt=$null;CenterRestart=$false;CenterChecking=$null;CenterUpdates=$null;CenterCheckReady=$false;Paused=$false;Quitting=$false;Ready=$false;LastPoll=[long]0;Connection='starting';LastWake=$null;AdvancedBusy=$false;ManagedInFlight=$false;ReportableError=$null;ErrorDedupKey=$null;YieldForUpdate=$false;StarterQuitRequested=$false;ParentDrainUncertain=$false;LocalSettingsBusy=$false;LocalCenterBusy=$false;LocalTrayActivityDepth=0})
     try{
         $ownerGate=Enter-HomeOwnerAgentMutex $sid
         if(-not $ownerGate){
@@ -3134,6 +3258,9 @@ function Show-HomeAgentTray($Managed) {
         if(-not $held){
             if($Managed -and $Managed['GitHubStartupOnly']){return 'VerifiedTrayAlreadyRunning'}
             return
+        }
+        if($Managed -and $Managed['GitHubStartupOnly']){
+            $Managed['ParentExitObservation']=Open-HomeNativeParentExitObservation $Managed
         }
         Add-Type -AssemblyName System.Windows.Forms
         Add-Type -AssemblyName System.Drawing
@@ -3174,7 +3301,7 @@ function Show-HomeAgentTray($Managed) {
         $functions=@('Test-HomeMode','Test-Origin','Call-Home','Test-HomeRemoteLauncherName','Test-HomeRemoteLauncherPath','Read-HomeConfig','Test-HomeManagedEnrollmentGuard','Get-HomeAgentArguments','Get-HomeStagedAgentArguments','Get-HomeAgentTaskIdentity','Get-HomeStartupAccount','Test-HomeStartupTaskOwner','Test-HomeLegacyCleanupTask','Disable-HomeRemote',
                      'Write-HomeRemoteLog','Test-HomeAgentCS2Session','Start-HomeAction','Test-HomeAgentDispatchAllowed',
                      'Test-CafeSteamFastPath','Get-CafeSteamPrimaryCandidates','Invoke-HomeSteamFastPath',
-                     'Send-HomeAgentReceipt','Send-HomeAgentResult','ConvertTo-HomeWakeSummary','Invoke-HomeAgentWork','Test-HomeUnlockedDesktop',
+                     'Send-HomeAgentReceipt','Send-HomeAgentResult','ConvertTo-HomeWakeSummary','Test-HomeObservedParentExit','Test-HomeObservedParentDrainComplete','Invoke-HomeAgentWork','Test-HomeUnlockedDesktop',
                      'Test-HomeAdvancedJob','Test-HomeV2JobFields','Start-HomeAdvancedAction','Read-HomeDoAllDetail','Get-HomeAdvertisedActions','Invoke-HomeAgentPoll','Get-HomeCenterPoll','Test-HomeCenterJob','Set-CafeHomeAgentError')
         $functions+=@('Initialize-HomeCS2ProcessApi','Test-HomeCS2FixedFile','Read-HomeCS2SteamMetadata',
                       'Test-HomeCS2SteamImage','Get-HomeCS2SessionId','Get-HomeCS2SessionProcessIds','Open-HomeCS2SessionProcess',
@@ -3240,9 +3367,10 @@ Invoke-HomeAgentWork $shared $signal $managedWorker
         $sendErrorReport=$menu.Items.Add('Send error report...')
         $reportMenuState=@{LastSubmitted=$null}
         $sendErrorReport.Add_Click({
+            if(-not (Enter-HomeLocalTrayActivity $Managed $state)){return}
             $sendErrorReport.Enabled=$false
             try{Show-CafeHomeErrorReport $PackageHash $state.ReportableError $reportMenuState}
-            finally{$sendErrorReport.Enabled=$true}
+            finally{$sendErrorReport.Enabled=$true;Exit-HomeLocalTrayActivity $state}
         })
         $quit=$menu.Items.Add('Quit until sign-in or Start agent')
         $starterRoute=Get-HomeManagedStarterLifecycle $Managed
@@ -3270,6 +3398,7 @@ Invoke-HomeAgentWork $shared $signal $managedWorker
             & $refresh
         })
         $settingsItem.Add_Click({
+            if(-not (Enter-HomeLocalTrayActivity $Managed $state LocalSettingsBusy)){return}
             $settingsItem.Enabled=$false
             $quit.Enabled=$false
             if($armStarterItem){$armStarterItem.Enabled=$false}
@@ -3288,6 +3417,7 @@ Invoke-HomeAgentWork $shared $signal $managedWorker
                 }
                 [void][Windows.Forms.MessageBox]::Show($message,'Cafe Home Remote')
             }finally{
+                Exit-HomeLocalTrayActivity $state LocalSettingsBusy
                 $settingsItem.Enabled=$true
                 $quit.Enabled=$true
                 if($armStarterItem){$armStarterItem.Enabled=($starterUI.Ready -and -not $state.Paused)}
@@ -3306,23 +3436,27 @@ Invoke-HomeAgentWork $shared $signal $managedWorker
             }
         })
         $openCafeItem.Add_Click({
-            $openCafeItem.Enabled=$false
-            $clock=[Diagnostics.Stopwatch]::StartNew()
-            $result=Invoke-HomeTrayOpenCafe $Managed $state $settingsItem.Enabled
-            $logResult=if($result -cin @('launch_requested','blocked_cs2','failed')){$result}else{'not_ready'}
-            Write-HomeRemoteLog 'tray-open-cafe' $logResult $clock.ElapsedMilliseconds
-            if($result -cne 'launch_requested'){
-                $message=switch -CaseSensitive ($result){
-                    'blocked_cs2' {'Close CS2 before opening Cafe from the tray.'}
-                    'permission_missing' {'The verified Open Cafe route requires Open Cafe to be allowed in Home Remote Settings.'}
-                    'busy' {'Wait for the current Cafe or Home Agent action to finish.'}
-                    'paused' {'Resume the Home Agent before opening Cafe from this tray route.'}
-                    default {'Cafe launch was not confirmed. Check the PC before trying again. No other launcher was opened.'}
+            if(-not (Enter-HomeLocalTrayActivity $Managed $state)){return}
+            try{
+                $openCafeItem.Enabled=$false
+                $clock=[Diagnostics.Stopwatch]::StartNew()
+                $result=Invoke-HomeTrayOpenCafe $Managed $state $settingsItem.Enabled
+                $logResult=if($result -cin @('launch_requested','blocked_cs2','failed')){$result}else{'not_ready'}
+                Write-HomeRemoteLog 'tray-open-cafe' $logResult $clock.ElapsedMilliseconds
+                if($result -cne 'launch_requested'){
+                    $message=switch -CaseSensitive ($result){
+                        'blocked_cs2' {'Close CS2 before opening Cafe from the tray.'}
+                        'permission_missing' {'The verified Open Cafe route requires Open Cafe to be allowed in Home Remote Settings.'}
+                        'busy' {'Wait for the current Cafe or Home Agent action to finish.'}
+                        'paused' {'Resume the Home Agent before opening Cafe from this tray route.'}
+                        default {'Cafe launch was not confirmed. Check the PC before trying again. No other launcher was opened.'}
+                    }
+                    [void][Windows.Forms.MessageBox]::Show($message,'Cafe Home Remote')
                 }
-                [void][Windows.Forms.MessageBox]::Show($message,'Cafe Home Remote')
-            }
+            }finally{Exit-HomeLocalTrayActivity $state}
         })
         $controlCenterItem.Add_Click({
+            if(-not (Enter-HomeLocalTrayActivity $Managed $state LocalCenterBusy)){return}
             try{
                 $idleProbe=Get-Command Test-HomeAgentCS2Session -CommandType Function
                 $actions=@{
@@ -3335,14 +3469,18 @@ Invoke-HomeAgentWork $shared $signal $managedWorker
                 }
                 Open-CafePinnedControlCenter $actions
             }catch{[void][Windows.Forms.MessageBox]::Show('The matching Control Center is not available. Cafe and its startup settings were not changed.','Cafe Control Center')}
+            finally{Exit-HomeLocalTrayActivity $state LocalCenterBusy}
         })
         $openDashboard.Add_Click({
+            if(-not (Enter-HomeLocalTrayActivity $Managed $state)){return}
             try{
                 $origin=[string](Get-Content -LiteralPath $configPath -Raw | ConvertFrom-Json).origin
                 if(Test-Origin $origin){Start-Process -FilePath $origin -ErrorAction Stop}
             }catch{[void][Windows.Forms.MessageBox]::Show('The private dashboard address could not be opened.','Cafe Home Remote')}
+            finally{Exit-HomeLocalTrayActivity $state}
         })
         $openLogs.Add_Click({
+            if(-not (Enter-HomeLocalTrayActivity $Managed $state)){return}
             try{
                 $log=Join-Path ([IO.Path]::GetTempPath()) 'CafeLauncher.log'
                 if(Test-Path -LiteralPath $log -PathType Leaf){
@@ -3350,6 +3488,7 @@ Invoke-HomeAgentWork $shared $signal $managedWorker
                     Start-Process -FilePath $notepad -ArgumentList ('"'+$log+'"') -ErrorAction Stop
                 }else{[void][Windows.Forms.MessageBox]::Show('The Cafe log has not been created yet.','Cafe Home Remote')}
             }catch{[void][Windows.Forms.MessageBox]::Show('The Cafe log could not be opened.','Cafe Home Remote')}
+            finally{Exit-HomeLocalTrayActivity $state}
         })
         $quit.Add_Click({
             if(-not (Set-HomeManagedStarterQuitIntent $state $false)){return}
@@ -3359,6 +3498,7 @@ Invoke-HomeAgentWork $shared $signal $managedWorker
         })
         if($armStarterItem){
             $armStarterItem.Add_Click({
+                if($Managed -and $Managed['ParentExitObservation'] -and (Test-HomeObservedParentExit $Managed)){return}
                 $current=$false
                 try{
                     if($starterUI.Ready -and $starterUI.Ticket){$checked=& $starterRoute.Check;$current=($checked -is [bool] -and $checked)}
@@ -3383,13 +3523,21 @@ Invoke-HomeAgentWork $shared $signal $managedWorker
         $starterClock=[Diagnostics.Stopwatch]::StartNew()
         $timer.Add_Tick({
             if($pending.IsCompleted){
+                # Modal dialogs pump this timer; never tear down a local
+                # operation that began before the parent loss was observed.
+                if($Managed -and $Managed['ParentExitObservation'] -and (Test-HomeObservedParentExit $Managed) -and (Test-HomeLocalTrayActivity $state)){return}
                 $tray.Visible=$false
                 if($settingsItem.Enabled){$context.ExitThread()}
                 return
             }
             & $refresh
             Invoke-HomeVerifiedTraySettingsHandoff $Managed $state $settingsItem $sid
-            if($armStarterItem -and $settingsItem.Enabled -and $starterClock.ElapsedMilliseconds -ge 8000){
+            if(($Managed -and $Managed['ParentExitObservation'] -and (Test-HomeObservedParentExit $Managed)) -and $armStarterItem){
+                $starterUI.Ready=$false;$starterUI.Ticket=$null
+                $armStarterItem.Enabled=$false;$armStarterItem.Visible=$false
+                $quit.Text='Quit until sign-in or local Start'
+            }
+            if(-not ($Managed -and $Managed['ParentExitObservation'] -and (Test-HomeObservedParentExit $Managed)) -and $armStarterItem -and $settingsItem.Enabled -and $starterClock.ElapsedMilliseconds -ge 8000){
                 $starterClock.Restart()
                 $null=Update-HomeManagedStarterTrayReadiness $starterRoute $starterUI
                 $armStarterItem.Visible=$starterUI.Ready
@@ -3423,7 +3571,7 @@ Invoke-HomeAgentWork $shared $signal $managedWorker
                 $state.CenterChecking=$null
                 [void]$wake.Set()
             }
-            if($Managed -and $Managed['GitHubStartupOnly'] -and $idleUpdateClock.ElapsedMilliseconds -ge 15000){
+            if($Managed -and $Managed['GitHubStartupOnly'] -and -not ($Managed -and $Managed['ParentExitObservation'] -and (Test-HomeObservedParentExit $Managed)) -and $idleUpdateClock.ElapsedMilliseconds -ge 15000){
                 $idleUpdateClock.Restart()
                 Request-HomeGitHubIdleYield $Managed $state $settingsItem $wake $context
             }
@@ -3431,7 +3579,11 @@ Invoke-HomeAgentWork $shared $signal $managedWorker
         # A candidate cannot dispatch while its update is unconfirmed.
         # Acquire the normal live agent mutexes and build the tray first,
         # then require a fresh paired maintenance poll from this same process.
-        if(-not (Confirm-HomeGitHubTrayUpdate $Managed $agentPollIdentity)){return 'VerifiedTrayTrialFailed'}
+        if($Managed -and $Managed['ParentExitObservation'] -and (Test-HomeObservedParentExit $Managed)){return 'VerifiedTrayClosed'}
+        if(-not (Confirm-HomeGitHubTrayUpdate $Managed $agentPollIdentity)){
+            if($Managed -and $Managed['ParentExitObservation'] -and (Test-HomeObservedParentExit $Managed)){return 'VerifiedTrayClosed'}
+            return 'VerifiedTrayTrialFailed'
+        }
         $localQuitSignal=New-HomeLocalMaintenanceQuitSignal $Managed $sid $started
         $localPauseSignal=New-HomeLocalPauseResumeSignal $Managed $sid $started Pause
         $localResumeSignal=New-HomeLocalPauseResumeSignal $Managed $sid $started Resume
@@ -3440,6 +3592,8 @@ Invoke-HomeAgentWork $shared $signal $managedWorker
         $timer.Start()
         $tray.Visible=$true
         [Windows.Forms.Application]::Run($context)
+        # A detached controller must never iterate as a restart/update yield.
+        if($Managed -and $Managed['ParentExitObservation'] -and (Test-HomeObservedParentExit $Managed)){return 'VerifiedTrayClosed'}
         if($state.CenterRestart){return 'VerifiedTrayRestartRequested'}
         if($state.YieldForUpdate){return 'VerifiedTrayYieldForUpdate'}
     }finally{
@@ -3471,7 +3625,10 @@ Invoke-HomeAgentWork $shared $signal $managedWorker
             if($worker){$worker.Dispose()}
             if($runspace){$runspace.Dispose()}
             if($wake){$wake.Dispose()}
-            Complete-HomeManagedStarterQuit $starterRoute $starterUI.Ticket $state $workerDrained ([bool]$ownerGate)
+            if(-not ($Managed -and $Managed['ParentExitObservation'] -and (Test-HomeObservedParentExit $Managed))){Complete-HomeManagedStarterQuit $starterRoute $starterUI.Ticket $state $workerDrained ([bool]$ownerGate)}
+            if($Managed -and $Managed['ParentExitObservation']){
+                try{$Managed['ParentExitObservation'].Process.Dispose()}finally{$Managed['ParentExitObservation']=$null}
+            }
         }
         # Runspace disposal above must finish before giving another session
         # permission to advertise ready or run commands.
@@ -3751,6 +3908,7 @@ function Get-HomeManagedSetupApproval([string]$Entry,[string]$PublisherPin,$Hand
 }
 
 function Get-HomeManagedSettingsState([string]$Root,$Managed) {
+    if($Managed -and $Managed['ParentExitObservation'] -and (Test-HomeObservedParentExit $Managed)){return 'GitHubManagedNeedsReview'}
     # The active tray or verified desktop controller can establish status.
     # In the desktop runspace the controller supplies this live lease gate;
     # mere record presence, environment markers or a portable BAT cannot.
@@ -4066,6 +4224,7 @@ if($Managed -and $Managed['GitHubStartupOnly'] -and $Managed.GitHubBoot -and
     $starterLabel.Text='Optional. Start the Agent from your private dashboard after a deliberate Quit. Uses your existing pairing.'
     $form.Controls.AddRange(@($starterButton,$starterLabel))
     $starterButton.Add_Click({
+        if($Managed -and $Managed['ParentExitObservation'] -and (Test-HomeObservedParentExit $Managed)){$starterLabel.Text='The Controller stopped. Restart the Agent locally before Starter setup.';return}
         $starterButton.Enabled=$false
         $starterLabel.Text='Checking for a verified published Starter release...'
         $starterLabel.Refresh()
@@ -4108,6 +4267,7 @@ if($Managed -and $Managed['GitHubStartupOnly'] -and $Managed.GitHubBoot -and
         $form.Controls.AddRange(@($starterOff,$starterRemove))
         $retirementAction={
             param($choice)
+            if($Managed -and $Managed['ParentExitObservation'] -and (Test-HomeObservedParentExit $Managed)){$starterLabel.Text='The Controller stopped. Restart the Agent locally before Starter changes.';return}
             $starterOff.Enabled=$false
             $starterRemove.Enabled=$false
             try{
