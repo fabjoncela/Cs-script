@@ -42,6 +42,27 @@ try{
     $verifier=Join-Path $trust 'gh.exe';$trustedRoot=Join-Path $trust 'trusted-root.jsonl'
     $sig=Get-AuthenticodeSignature -LiteralPath $verifier
     if($sig.Status -ne 'Valid' -or $sig.SignatureType -ne 'Authenticode' -or -not $sig.SignerCertificate){throw 'Independent Windows verifier signature rejected.'}
+    # Exact current and previous immutable runtime artifacts. No Latest,
+    # self-report, installed state or synthetic cryptographic proof.
+    $runtimeRoot=Join-Path $root 'runtime';$null=[IO.Directory]::CreateDirectory($runtimeRoot)
+    foreach($r in @(
+        @{Version='2026.12.27.1';Source='8f53b2a87694ecf1dbb0303f1e35a24d92ee56eb';Annotation='5693d1cd6ecc51aac64e9f2da775446400339c0c';Release=499672789;Ids=@(952838818,952838821,952838823);Sizes=@(382,310916,12070);Hashes=@('be4501b8788d0549b378e1ff278910228a39a461b037928c6b7743c13cdfe530','459ac1dc953704ec48164ef0016f37a68f35a18e24e4438265d744fe79b1b3b2','d17884e66acf05207263533dd8326c5bc1d301088ceadbc2c0b365de6503e1eb')},
+        @{Version='2026.12.27.4';Source='07d9f528f5ab384edcfeda5dc78a70c07ceaf9f5';Annotation='31983eda157c4c97f4ef44d76cce5e46fd93d8e1';Release=499954128;Ids=@(954176143,954176141,954176140);Sizes=@(382,316278,11898);Hashes=@('481d8a831af658775eda3694d72323c6b5d59291d0db645f545809579b7b1d74','725ffe82430ff6b19b2f6b6ceabb7eb86dc9fb6e83f06380b49913eacc994398','93e28f71684831e2598d16a03d860ee8382c5b63bb276d789c8c228cf8f63276')})){
+        $name='cafe-github-home-v'+$r.Version
+        $release=Read-Api "releases/tags/$name";$ref=Read-Api "git/ref/tags/$name";$tag=Read-Api ('git/tags/'+$r.Annotation)
+        if($release.id -ne $r.Release -or $release.tag_name -cne $name -or $release.immutable -isnot [bool] -or -not $release.immutable -or $release.draft -isnot [bool] -or $release.draft -or $release.prerelease -isnot [bool] -or -not $release.prerelease -or @($release.assets).Count -ne 3 -or
+           $ref.ref -cne ('refs/tags/'+$name) -or $ref.object.type -cne 'tag' -or $ref.object.sha -cne $r.Annotation -or $tag.tag -cne $name -or $tag.sha -cne $r.Annotation -or $tag.object.type -cne 'commit' -or $tag.object.sha -cne $r.Source){throw 'Exact mixed runtime release metadata unavailable.'}
+        $dir=Join-Path $runtimeRoot $r.Version;$null=[IO.Directory]::CreateDirectory($dir)
+        $names=@('cafe-home-runtime.manifest.json','cafe-home-runtime.zip','runtime-proof.jsonl')
+        for($i=0;$i -lt $names.Count;$i++){
+            $leaf=$names[$i];$matches=@($release.assets|Where-Object {$_.name -ceq $leaf})
+            if($matches.Count -ne 1 -or $matches[0].id -ne $r.Ids[$i] -or $matches[0].size -ne $r.Sizes[$i] -or $matches[0].digest -cne ('sha256:'+$r.Hashes[$i]) -or $matches[0].state -cne 'uploaded'){throw 'Exact mixed runtime asset metadata unavailable.'}
+            $dest=Join-Path $dir $leaf
+            & $curl --disable --fail --silent --show-error --location --max-redirs 3 --proto '=https' --proto-redir '=https' --connect-timeout 15 --max-time 120 --max-filesize $r.Sizes[$i] --output $dest "https://github.com/$repo/releases/download/$name/$leaf"
+            if($LASTEXITCODE){throw 'Exact mixed runtime public bytes unavailable.'}
+            Hold-Exact $dest $r.Sizes[$i] $r.Hashes[$i]
+        }
+    }
     foreach($s in $specs){
         $run=Read-Api "actions/runs/$($s.Run)";$a=Read-Api "actions/artifacts/$($s.Artifact)";$ref=Read-Api "git/ref/tags/$($s.Tag)"
         $listed=Read-Api "actions/runs/$($s.Run)/artifacts?name=$artifactName"
@@ -89,6 +110,8 @@ try{
         # of the two same-name assemblies. Candidate executable is never run.
         & $native -NoLogo -NoProfile -NonInteractive -File (Join-Path $PSScriptRoot 'Test-ControllerQuotaResource.ps1') -Path $exe -Which $s.Which
         if($LASTEXITCODE){throw 'Native controller proof/ABI fixture rejected.'}
+        & $native -NoLogo -NoProfile -NonInteractive -File (Join-Path $PSScriptRoot 'Test-CenterActiveSelectionCompatibility.ps1') -Path $exe -Which $s.Which -RuntimeRoot $runtimeRoot -Verifier $verifier -TrustedRoot $trustedRoot
+        if($LASTEXITCODE){throw 'Exact mixed Controller/runtime installed-selection proof compatibility rejected.'}
     }
     'PASS: dual genuine retained controller proof and native inert compatibility review; no installation, pairing, publication, or automation authority.'
 }finally{foreach($stream in $held){$stream.Dispose()}}

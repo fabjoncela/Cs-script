@@ -919,3 +919,16 @@ are rechecked. Separate operational authorization and protected admission remain
 required; source tests alone do not enable the route.
 
 **Installed-only Control Center proof candidate (source review):** Home27.1/Controller26.6 was independently observed after the approved runtime update. The separate fixed [installed-only native capture review](launcher/control-center/native/INSTALLED271-NATIVE-CAPTURE-REVIEW.md) uses the existing controller status proof route and does not open the lifetime handoff lock, change enrollment, or grant operations. Exact receipt versions may only populate a future separately attested installed-only display; live lease, health, Starter and controls remain Unknown/disabled. The operational preflight and existing deployed UI stay unchanged. No compiled native artifact or UI admission yet.
+
+### Control Center installed-only compatibility checkpoint
+The Home 27.4 / retained Controller 26.6 independently attested native status
+returned generic HomeStatusUnavailable; the paired Agent itself remained Ready.
+A distinct active-selection proof review now keeps that native result Unknown,
+validates exact current owner/pair/route/sealed selection and retained immutable
+runtime/Controller proof separately, and never grants live health or controls.
+Qualify current and previous exact retained Controller artifacts against current
+and previous immutable Home releases before claiming installed-version
+compatibility. Ordinary runtime features must not require a Controller rebuild.
+Hosted matrix proof/ABI/projection is not actual paired owner acceptance. See
+launcher/control-center/native/INSTALLED-PROOF-BUILD-PLAN.md. Actual local Center
+admission and standalone uninstall remain separately gated.

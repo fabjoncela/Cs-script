@@ -93,8 +93,10 @@ try{
     $hostSource=Join-Path $regenerated $hostRel
     $sources=@('FirstAdoptionPlan.cs','ReviewResourceClosure.cs','HeldReviewResources.cs')|ForEach-Object {Join-Path $PSScriptRoot $_}
     $sources+=@($hostSource)
+    if($plan.capability -ceq 'InstalledActiveSelectionProofOnlyV1'){$sources+=@(Join-Path $PSScriptRoot 'InstalledSelectionPathFence.cs')}
     $native=[IO.File]::ReadAllText($hostSource);$rows=[regex]::Matches($native,'new \[\] \{"([a-zA-Z0-9._/-]+)", "([0-9]+)", "([a-f0-9]{64})"\}')
-    if($rows.Count -ne 19){throw 'Generated fixed source closure differs.'}
+    $expectedRows=if($plan.capability -ceq 'InstalledActiveSelectionProofOnlyV1'){20}else{19}
+    if($rows.Count -ne $expectedRows){throw 'Generated fixed source closure differs.'}
     $resourceArgs=@();$seen=@{}
     foreach($row in $rows){
         $rel=$row.Groups[1].Value;if($seen.ContainsKey($rel) -or $rel -match '(?:^|/)\.\.?(/|$)'){throw 'Invalid exact resource identity.'};$seen[$rel]=$true

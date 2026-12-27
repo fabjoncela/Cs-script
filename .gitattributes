@@ -16,3 +16,5 @@ faceit-helper/FaceitLogin.ahk -text
 launcher/control-center/native/NativeInstalled271Adapter.ps1 text eol=lf
 launcher/control-center/native/installed-proof-271.review.json text eol=lf
 launcher/control-center/CafeCenterInstalled271ReceiptReview.psm1 text eol=lf
+
+launcher/control-center/CafeCenterIndependentActiveSelectionReview.psm1 text eol=lf

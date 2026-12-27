@@ -84,6 +84,35 @@ class PlanReview(unittest.TestCase):
         self.assertNotIn(b'"--verify-owner"', first[p.HOST])
         self.assertIn(b"2026\\.12\\.27\\.3", first[p.HOST])
 
+    def test_distinct_active_selection_command_and_resource(self):
+        for exact in (HISTORIC, SUCCESSOR):
+            value = copy.deepcopy(exact)
+            value["capability"] = p.ACTIVE_CAPABILITY
+            first = p.generate(REPO, self.approved(value))
+            self.assertEqual(first, p.generate(REPO, self.approved(value)))
+            manifest = json.loads(first[p.MANIFEST])
+            self.assertEqual(manifest["capability"], p.ACTIVE_CAPABILITY)
+            self.assertEqual(manifest["operationAuthority"], "None")
+            self.assertFalse(manifest["controlsEnabled"])
+            rows = p.ROW.findall(first[p.HOST].decode())
+            self.assertEqual(len(rows), 20)
+            module = (REPO / p.SELECTION).read_bytes()
+            self.assertIn((p.SELECTION, str(len(module)), p.digest(module)), rows)
+            self.assertEqual(p.closure([r for r in rows if r[0] != p.MANIFEST]), manifest["hostClosureSha256"])
+            self.assertIn(b'--verify-installed-selection', first[p.HOST])
+            self.assertNotIn(b'"--verify-installed"', first[p.HOST])
+            self.assertIn(b'InstalledActiveSelectionProofOnlyV1', first[p.HOST])
+            self.assertIn(b'using (var selectedImage=new FileStream(assembly.Location,FileMode.Open,FileAccess.Read,FileShare.Read))', first[p.HOST])
+            self.assertIn(b'CAFE_CENTER_SELECTION_NATIVE_SHA256', first[p.HOST])
+            self.assertIn(b'InstalledSelectionBundleFence.Hold(held.Root,Rows)', first[p.HOST])
+            self.assertEqual(first[p.HOST].count(b'if(!bundleFence.Matches()) return 72;'), 2)
+            self.assertIn(b'Read-CafeCenterIndependentActiveSelection', first[p.ADAPTER])
+            self.assertNotIn(b'$inventory=Get-LegacyInventory $controllerLease', first[p.ADAPTER])
+            self.assertEqual(first[p.ADAPTER].count(b'Open-ExactControllerSelectionResources $f $hash $inv 41 $d'), 1)
+            self.assertIn(b'HomeRuntimeVerified', first[p.HOST])
+            self.assertLess(first[p.ADAPTER].index(b'$receipt=Read-CafeCenterFixedHomeStatusProcess'), first[p.ADAPTER].index(b'$fences=Open-Installed271ReadOnlyFences'))
+            self.assertNotIn(b'Invoke-CafeCenterBoundHomeAction', first[p.ADAPTER])
+
     def test_no_malformed_plan_or_self_report(self):
         for mut in (
             lambda d: d.update(schema=True),

@@ -60,3 +60,50 @@ owner admission may a genuine read-only paired observation run; no active PC
 experiment is a substitute for native hosted source fixtures. There is no
 production host admission in this checkpoint. The first plan should match
 the actual installed runtime when the separate owner build is dispatched.
+
+## Separate installed active selection (mixed Controller/runtime)
+
+The previous independently attested `--verify-installed` host required an
+affirmative native Controller receipt. Actual Home 27.4 with retained Controller
+26.6 and an ordinary open Cafe returned the fixed native
+`HomeStatusUnavailable` result after the unrelated desktop lifetime fence was
+corrected. It is not evidence that the runtime is absent or unhealthy.
+
+An explicit new approved-plan capability
+`InstalledActiveSelectionProofOnlyV1` produces a distinct build-only host and
+accepts only `--verify-installed-selection`. The old capability, historical
+generated source bytes, and operational native status contract remain unchanged.
+The new host verifies both retained exact immutable runtime subjects and the
+independently pinned Controller, then reads the exact active-selection, sealed
+boot/journal, paired owner and canonical task route using its authentic embedded
+modules. It requires the actual existing state file for auto-updated versions,
+holds all selected state and the activity/installer fences, and rechecks scope.
+The exact native host supplies its held own-image digest to its cleared child and
+loads the native path-fence type from verified bytes, not a loose DLL. All
+module path ancestors and native file identities are held read-only, with
+actual GENERIC_READ/share-read and no reparse, write or delete sharing; closed
+module inventory and exact hashes are rechecked before and after module use.
+The hosted native fixture must prove competing write/delete/ancestor rename
+refusal and release; an inconclusive result blocks owner invocation.
+The activity handle has read/write access only because the existing canonical
+reader requires it; no write or task setter is called. Generic old native
+unavailable is separately `nativeStatus:Unknown`; explicit recovery/route/state
+failure or contradictory receipt is refused. No positive live health, Starter,
+lease, permission or control status is inferred. This is review-only until a
+separately attested exact host and actual owner scope are independently accepted.
+
+Before an ordinary Home release is qualified for installed-version display,
+exercise the current and previous independently attested Controller images
+against the current and previous independent immutable runtime proof packages.
+This gate must bind exact build/archive, source, tags and immutable asset bytes,
+not a version reported by the device. The hosted dual proof review now checks
+the actual 26.6 and 27.4 embedded resources against the actual 27.1 and 27.4
+runtime proof packages, then tests the inert distinct display projection. The
+27.4 Controller is build-only, not installed. These tests are proof/ABI and
+projection compatibility, not a fabricated paired owner selection or live
+deployment. A genuine paired acceptance with the installed retained Controller
+remains required. Ordinary runtime feature changes do not require a Controller
+rebuild, but the compatibility gate and actual deployment evidence must remain
+separate. Update the review pins to the exact next identities as releases move;
+do not fall back to Latest, expired artifacts, unsigned packages or synthetic
+owner receipts.

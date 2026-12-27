@@ -25,6 +25,8 @@ ROOT = "launcher/control-center/"
 NATIVE = ROOT + "native/"
 ADAPTER = NATIVE + "NativeInstalled271Adapter.ps1"
 RECEIPT = ROOT + "CafeCenterInstalled271ReceiptReview.psm1"
+SELECTION = ROOT + "CafeCenterIndependentActiveSelectionReview.psm1"
+ACTIVE_CAPABILITY = "InstalledActiveSelectionProofOnlyV1"
 HOST = NATIVE + "NativeInstalled271Capture.cs"
 MANIFEST = NATIVE + "installed-proof-271.review.json"
 PROOF_PREFIX = "proof/HomeRuntime271/"
@@ -83,8 +85,8 @@ def validate_plan(raw: bytes, approved_sha256: str) -> dict:
         raise ValueError("noncanonical plan bytes")
     key_order(value, ("schema", "capability", "repository", "workflow", "controller", "runtime"))
     if type(value["schema"]) is not int or value["schema"] != 1 or (
-        value["capability"], value["repository"], value["workflow"]
-    ) != ("InstalledProofOnlyV1", REPO, WORKFLOW):
+        value["repository"], value["workflow"]
+    ) != (REPO, WORKFLOW) or value["capability"] not in ("InstalledProofOnlyV1", ACTIVE_CAPABILITY):
         raise ValueError("wrong installed-only plan capability")
     ctrl = value["controller"]
     key_order(ctrl, ("version", "sourceSha", "exeSha256", "proofSha256"))
@@ -169,6 +171,33 @@ def generate(repo: Path, plan: dict) -> dict[str, bytes]:
     render = lambda s: substitution.sub(lambda m: replacement[m.group(0)], s)
     adapter = render(source_bytes(repo, ADAPTER).decode("utf-8")).encode("utf-8")
     receipt = render(source_bytes(repo, RECEIPT).decode("utf-8")).encode("utf-8")
+    active = plan["capability"] == ACTIVE_CAPABILITY
+    if active:
+        def exact_replace(text: str, old: str, new: str) -> str:
+            if text.count(old) != 1:
+                raise ValueError("active-selection reviewed insertion point changed")
+            return text.replace(old, new)
+        text = adapter.decode("utf-8")
+        text = exact_replace(text, "$observation=Import-Module", "$selectionReader=Import-Module (Join-Path $centerSource 'CafeCenterIndependentActiveSelectionReview.psm1') -PassThru -DisableNameChecking\n$observation=Import-Module")
+        text = exact_replace(text, "$a=[IO.FileStream]::new($ap,'Open','Read','None')", "$a=[IO.FileStream]::new($ap,'Open','ReadWrite','None')")
+        text = exact_replace(text, "$inventory=Get-LegacyInventory $controllerLease", """$selectionResources=& $selectionReader {param($f,$hash,$inv,$d) Open-ExactControllerSelectionResources $f $hash $inv 41 $d (Get-HeldSelectionFenceType)} $controllerLease $ApprovedControllerSha256 $legacyInventoryPin $bundleRoot
+    try{""")
+        text = exact_replace(text, "    }finally{if($again){$again.Held.Dispose()}}", "    }finally{if($again){$again.Held.Dispose()}}\n    }finally{if($selectionResources){$selectionResources.Dispose()}}")
+        old = "$stage='Projection';$result=& $observation {param($r,$s,$o,$a,$b) Get-CafeCenterInstalled271ReceiptReview $r $s $o $a $b} $receipt $started $observed $scopeBefore $scopeAfter"
+        new = """$stage='Projection'
+        $scopeExact=& $observation {param($a,$b) Test-CafeCenterInstalled271ScopeReview $a $b} $scopeBefore $scopeAfter
+        if($scopeExact -isnot [bool] -or -not $scopeExact){return 'ScopeRecheck'}
+        $activeSelection=& $selectionReader {param($resources,$f,$r,$owner,$ctrl,$pair,$version,$source) Read-CafeCenterIndependentActiveSelection $resources $f $r $owner $ctrl $pair $version $source} $selectionResources $activity $managed $actor.User.Value $ApprovedControllerSha256 $bound.Pair $runtimeVersion $runtimeSource
+        if($activeSelection -cne 'ActiveSelectionVerifiedReviewOnly'){return 'SelectionProof'}
+        if(-not(Test-NoIndependentState) -or -not(Test-CafeCenterHomeTransportMode $root) -or -not(Test-OwnerDesktop) -or (Read-CommitSnapshot) -cne $afterSnapshot){return 'ScopeRecheck'}
+        $observed=[DateTime]::UtcNow.Ticks
+        $result=& $selectionReader {param($s,$old,$ctrl,$cv,$rv,$agent,$launcher,$verified,$start,$observed,$now) Get-IndependentInstalledSelectionReceipt $s $old $ctrl $cv $rv $agent $launcher $verified $start $observed $now} $activeSelection $receipt $ApprovedControllerSha256 $controllerVersion $runtimeVersion '__AGENT__' '__LAUNCHER__' $scopeExact $started $observed ([DateTime]::UtcNow.Ticks)""".replace("__AGENT__", current["agentSha256"]).replace("__LAUNCHER__", current["launcherSha256"])
+        text = exact_replace(text, old, new)
+        text = exact_replace(text, "if($result -ceq 'InstalledProofUnavailable')", "if($result -ceq 'InstalledSelectionUnavailable')")
+        text = exact_replace(text, '"status":"InstalledProofOnlyV1"', '"status":"InstalledActiveSelectionProofOnlyV1"')
+        text = exact_replace(text, '","observedUtcTicks":[1-9][0-9]{17}', '","nativeStatus":"(?:Unknown|HomeRuntimeVerified)","observedUtcTicks":[1-9][0-9]{17}')
+        text = exact_replace(text, "'ScopeFence','ScopeRecheck','Projection'", "'ScopeFence','ScopeRecheck','Projection','SelectionProof'")
+        adapter = text.encode("utf-8")
     new_rows = []
     proof_rows = {PROOF_PREFIX + a["name"]: a for a in current["assets"]}
     for path, size, sha in rows:
@@ -181,6 +210,12 @@ def generate(repo: Path, plan: dict) -> dict[str, bytes]:
             asset = proof_rows[path]
             size, sha = str(asset["bytes"]), asset["sha256"]
         new_rows.append((path, size, sha))
+    if active:
+        selection = (repo / SELECTION).read_bytes()
+        if selection != selection.replace(b"\r\n", b"\n"):
+            raise ValueError("active selection resource must be exact LF")
+        new_rows.append((SELECTION, str(len(selection)), digest(selection)))
+        old_manifest["capability"] = ACTIVE_CAPABILITY
     old_manifest.update(
         runtimeVersion=current["version"],
         runtimeRef="refs/tags/cafe-github-home-v" + current["version"],
@@ -203,6 +238,22 @@ def generate(repo: Path, plan: dict) -> dict[str, bytes]:
     old_closure = json.loads(old_manifest_bytes)["hostClosureSha256"]
     outside_before = render(old_host[:match.start()])
     outside_after = render(old_host[match.end():]).replace(old_closure, old_manifest["hostClosureSha256"])
+    if active:
+        outside_after = exact_replace(outside_after, 'args[0] != "--verify-installed"', 'args[0] != "--verify-installed-selection"')
+        outside_after = exact_replace(outside_after, '""InstalledProofOnlyV1""', '""InstalledActiveSelectionProofOnlyV1""')
+        outside_after = exact_replace(outside_after, '",""observedUtcTicks"":([1-9][0-9]{17})', '",""nativeStatus"":""(?:Unknown|HomeRuntimeVerified)"",""observedUtcTicks"":([1-9][0-9]{17})')
+        outside_after = exact_replace(outside_after, '|ScopeRecheck|Projection)', '|ScopeRecheck|Projection|SelectionProof)')
+        outside_after = exact_replace(outside_after, 'using (var held=new HeldReviewResources(assembly,Rows)) {', '''using (var selectedImage=new FileStream(assembly.Location,FileMode.Open,FileAccess.Read,FileShare.Read))
+                using (var held=new HeldReviewResources(assembly,Rows))
+                using (var bundleFence=InstalledSelectionBundleFence.Hold(held.Root,Rows)) {
+                    RequireSafeExecutable(assembly.Location);
+                    if(selectedImage.Length<1 || selectedImage.Length>4*1024*1024) return 72;
+                    string selectedSha;
+                    using (var sha=System.Security.Cryptography.SHA256.Create()) selectedSha=BitConverter.ToString(sha.ComputeHash(selectedImage)).Replace("-","").ToLowerInvariant();
+                    selectedImage.Position=0;''')
+        outside_after = exact_replace(outside_after, 'using (var child=Process.Start(info)) {', 'if(!bundleFence.Matches()) return 72;\n                    using (var child=Process.Start(info)) {')
+        outside_after = exact_replace(outside_after, 'string response=new string(buffer,0,count);', 'if(!bundleFence.Matches()) return 72;\n                        string response=new string(buffer,0,count);')
+        outside_after = exact_replace(outside_after, 'env.Clear();', 'env.Clear();\n                    env["CAFE_CENTER_SELECTION_NATIVE_PATH"]=assembly.Location;\n                    env["CAFE_CENTER_SELECTION_NATIVE_SHA256"]=selectedSha;')
     host = (outside_before + match[1] + body + match[2] + outside_after).encode("utf-8")
     return {ADAPTER: adapter, RECEIPT: receipt, HOST: host, MANIFEST: manifest}
 
