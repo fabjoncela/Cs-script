@@ -12,7 +12,13 @@ observational only: `ReviewOnly=true`, `ReconciliationAuthorized=false`,
 The positive fixture reuses the original private
 `Open-CafeStarterRetainedDormantAtRoot` protected pending receipt and held
 candidate verifier, and separately opens the exact old owner/controller-bound
-`starter-accepted.v1` via `Open-CafePreviouslyAcceptedStarterInputs`. It
+`starter-accepted.v1` via `Open-CafePreviouslyAcceptedStarterInputs`. Native
+Windows fixture evidence showed DPAPI Unprotect accepts trailing bytes outside
+the protected payload. The disconnected review now also requires independently
+retained producer-time SHA-256 pins of both sealed pending/accepted envelopes;
+it compares their exact held streams before observation and again before success.
+Missing, malformed, or mismatched pins return Unknown. Those pins are captured
+at fixture preparation only, never inferred from files being classified. It
 closes the root/slot inventory and rejects unfinished staging or unknown retirement history, checks held old controller and pairing, rejects
 scoped-only partial state via the existing classifier, and requires two fresh,
 same-authority observations of absent registration, receiver and optional
@@ -34,14 +40,17 @@ Windows PowerShell 5.1 with only a disposable TEMP fixture. It covers the
 positive case, missing authorization/held proof, stale/wrong observations,
 changed registration between reads, wrong owner/controller/pair, native
 receiver/task/route/fence refusal, malformed fields, foreign inventory,
-scoped-only state, pending/accepted/proof tampering, repeated read,
+scoped-only state, missing or wrong envelope pins, pending/accepted/proof appended-byte and internal corruption refusal, repeated read,
 unchanged file digests and unchanged replacement refusal.
 
 A future independent verified native read-only adapter must obtain real
 old-controller, existing pair/boot, exact independent immutable proof, native
 receiver/task absence, exact activity/lease context and fresh authenticated
 owner-only backend registration evidence (no side-effecting RPC). It must
-not accept the synthetic fixture seams as authority. Only after a separate
+also locate a genuine independently trusted preexisting outer-envelope digest
+anchor for both retained sealed receipts. No such legacy anchor is established;
+actual dormant reconciliation remains blocked without it. Never substitute a
+new same-file digest or the synthetic fixture seams for that native authority. Only after a separate
 explicit local owner approval may a reviewed dormant-only archive protocol
 preserve the closed old evidence under its original identity; the current
 active-enrollment retirement/history receipt cannot be repurposed. A scoped

@@ -40,13 +40,17 @@ try{
     $seed=& $first {param($m,$r,$b,$c,$p) Publish-CafeStarterDormantSeedAtRoot $m $r $b $c $p {$true}} $managed $remote $fixtureRecord $candidate $pair
     Assert ($seed.Status -ceq 'DormantSeedPreparedNotActivated') 'Disposable seed was not prepared.'
     $target=Join-Path $managed 'HomeStarter';$slot=Join-Path $target ('slots\'+$version)
+    # Explicit independently captured fixture producer-time pins, never
+    # recomputed by the classifier from the state being classified.
+    $fixturePins=@{pendingSha256=(Hash ([IO.File]::ReadAllBytes((Join-Path $target 'starter-first-pending.v1'))));
+        acceptedSha256=(Hash ([IO.File]::ReadAllBytes((Join-Path $slot 'starter-accepted.v1'))))}
     $fixtureVerify={param($v,$d,$s) if($v -ceq $version -and $d -ieq $slot -and $s -ceq $source){return $candidate}}.GetNewClosure()
     $fixtureObserve={@{owner=$fixtureRecord.owner;controller=$fixtureRecord.controller;pairSha=$pairSha;registration='Absent';
         receiverAbsent=$true;optionalTaskAbsent=$true;routeVerified=$true;fencesHeld=$true;observedUtc=[DateTimeOffset]::UtcNow}}.GetNewClosure()
     $script:FixtureCheckNo=0
-    function Check($Wanted,$Observation=$fixtureObserve,$Proof=$fixtureVerify,$Recheck={$true},$Record=$fixtureRecord,[switch]$NoReview){
+    function Check($Wanted,$Observation=$fixtureObserve,$Proof=$fixtureVerify,$Recheck={$true},$Record=$fixtureRecord,$Pins=$fixturePins,[switch]$NoReview){
         $script:FixtureCheckNo++
-        $r=& $review {param($m,$h,$b,$p,$c,$v,$g,$o,$ok) Get-CafeDormantStarterReconciliationReview -Managed $m -Remote $h -Record $b -Pair $p -OldController $c -Verify $v -Recheck $g -Observe $o -DisposableReview:$ok} $managed $remote $Record $pair $old $Proof $Recheck $Observation (-not $NoReview)
+        $r=& $review {param($m,$h,$b,$p,$c,$v,$g,$o,$pins,$ok) Get-CafeDormantStarterReconciliationReview -Managed $m -Remote $h -Record $b -Pair $p -OldController $c -Verify $v -Recheck $g -Observe $o -PriorEnvelopePins $pins -DisposableReview:$ok} $managed $remote $Record $pair $old $Proof $Recheck $Observation $Pins (-not $NoReview)
         $case='Fixture check {0}: expected={1}; actual={2}' -f $script:FixtureCheckNo,$Wanted,$r.Status
         Write-Host $case
         Assert ($r.Status -ceq $Wanted -and $r.ReviewOnly -and -not $r.ReconciliationAuthorized -and -not $r.ActivationAuthorized) $case
@@ -59,6 +63,15 @@ try{
     Check 'Unknown' -NoReview
     Check 'Unknown' -Proof {return}
     Check 'Unknown' -Recheck {$false}
+    Check 'Unknown' -Pins $null
+    Check 'Unknown' -Pins @{pendingSha256=$fixturePins.pendingSha256}
+    $wrongPins=$fixturePins.Clone();$wrongPins.pendingSha256='0'*64;Check 'Unknown' -Pins $wrongPins
+    $wrongPins=$fixturePins.Clone();$wrongPins.acceptedSha256='0'*64;Check 'Unknown' -Pins $wrongPins
+    $wrongPins=$fixturePins.Clone();$wrongPins.extra=$true;Check 'Unknown' -Pins $wrongPins
+    $wrongPins=$fixturePins.Clone();$wrongPins.pendingSha256=$true;Check 'Unknown' -Pins $wrongPins
+    $changedPins=$fixturePins.Clone()
+    $changePin={ $changedPins.acceptedSha256='0'*64;return $true }.GetNewClosure()
+    Check 'Unknown' -Pins $changedPins -Recheck $changePin
     $wrong=$fixtureRecord.Clone();$wrong.controller='f'*64;Check 'Unknown' -Record $wrong
     $wrong=$fixtureRecord.Clone();$wrong.owner='S-1-5-21-1-2-3-9999';Check 'Unknown' -Record $wrong
     foreach($case in @('Unknown','Managed','Legacy')){
@@ -90,6 +103,8 @@ try{
     [IO.File]::WriteAllText($scoped,'inert scope, never decrypted',$utf);$during=Inventory;Check 'Partial';Assert ((Inventory) -ceq $during) 'Partial evidence changed.';[IO.File]::Delete($scoped)
     foreach($file in @((Join-Path $target 'starter-first-pending.v1'),(Join-Path $slot 'starter-accepted.v1'),(Join-Path $slot 'runtime-proof.jsonl'))){
         $prior=[IO.File]::ReadAllBytes($file);[IO.File]::AppendAllText($file,'tampered fixture');$during=Inventory;Check 'Unknown';Assert ((Inventory) -ceq $during) 'Damaged evidence changed.';[IO.File]::WriteAllBytes($file,$prior)
+        $changed=[byte[]]$prior.Clone();$changed[[int][Math]::Floor($changed.Length/2)]=$changed[[int][Math]::Floor($changed.Length/2)] -bxor 0x01
+        [IO.File]::WriteAllBytes($file,$changed);$during=Inventory;Check 'Unknown';Assert ((Inventory) -ceq $during) 'Corrupt evidence changed.';[IO.File]::WriteAllBytes($file,$prior)
     }
     Check 'DormantOnlyProven'
     Assert (-not (& $signin {param($r,$o) Test-CafeControllerReplacementPreservesStarter $r $o} $managed $fixtureRecord.owner)) 'Old replacement guard accepted the nonempty seed.'

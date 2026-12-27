@@ -53,9 +53,33 @@ function Get-CafeDormantReviewObservation($Observed,$Record,[string]$PairSha){
         }
     }catch{return 'Unknown'}
 }
+function Test-CafeDormantReviewEnvelopePins($Pins){
+    try{
+        $keys=@('pendingSha256','acceptedSha256')
+        if($Pins -isnot [Collections.IDictionary] -or $Pins.Count -ne $keys.Count -or
+           @($Pins.Keys|Where-Object {$_ -cnotin $keys}).Count){return $false}
+        foreach($key in $keys){
+            if($Pins[$key] -isnot [string] -or $Pins[$key] -cnotmatch '\A[a-f0-9]{64}\z'){return $false}
+        }
+        return $true
+    }catch{return $false}
+}
+function Test-CafeDormantReviewHeldEnvelope([IO.FileStream]$File,[string]$Path,[string]$Digest){
+    try{
+        if(-not $File -or -not $File.CanRead -or $File.CanWrite -or $File.Name -ine $Path -or
+           -not [CafeBootstrapIdentity]::SingleRegular($File.SafeFileHandle) -or
+           $File.Length -lt 1 -or $File.Length -gt 12KB){return $false}
+        $position=$File.Position
+        try{
+            $File.Position=0
+            $actual=& $script:Core {param($f) Get-CafeManagedSHA (Read-CafeManagedExactStream $f ([int]$f.Length))} $File
+            return ($actual -ceq $Digest)
+        }finally{$File.Position=$position}
+    }catch{return $false}
+}
 function Get-CafeDormantStarterReconciliationReview {
     param([string]$Managed,[string]$Remote,$Record,[IO.FileStream]$Pair,[IO.FileStream]$OldController,
-        [scriptblock]$Verify,[scriptblock]$Recheck,[scriptblock]$Observe,[switch]$DisposableReview)
+        [scriptblock]$Verify,[scriptblock]$Recheck,[scriptblock]$Observe,$PriorEnvelopePins,[switch]$DisposableReview)
     # Never callable against an installed root. The future verified native
     # route must supply actual held old-controller and independently obtained
     # remote/session/task observations, not this fixture seam.
@@ -63,7 +87,12 @@ function Get-CafeDormantStarterReconciliationReview {
     try{
         $base=[IO.Path]::GetDirectoryName([IO.Path]::GetFullPath($Managed))
         $temp=[IO.Path]::GetFullPath([IO.Path]::GetTempPath()).TrimEnd('\')
-        if(-not $DisposableReview -or [IO.Path]::GetDirectoryName($base).TrimEnd('\') -ine $temp -or
+        # DPAPI authenticates its protected payload, but native Unprotect can
+        # accept appended envelope bytes. The fixture must have independently
+        # retained exact preexisting envelope pins. Never derive them here.
+        if(-not $DisposableReview -or -not (Test-CafeDormantReviewEnvelopePins $PriorEnvelopePins)){return (New-CafeDormantReviewResult 'Unknown')}
+        $pendingPin=$PriorEnvelopePins.pendingSha256;$acceptedPin=$PriorEnvelopePins.acceptedSha256
+        if([IO.Path]::GetDirectoryName($base).TrimEnd('\') -ine $temp -or
            [IO.Path]::GetFileName($base) -cnotmatch '\ACafeDormantReconciliationFixture-[a-f0-9]{32}\z' -or
            $Managed -ine (Join-Path $base 'Managed') -or $Remote -ine (Join-Path $base 'HomeRemote') -or
            -not $Pair -or -not $Pair.CanRead -or $Pair.CanWrite -or $Pair.Name -ine (Join-Path $Remote 'Device.json') -or
@@ -94,9 +123,11 @@ function Get-CafeDormantStarterReconciliationReview {
         if(-not $seed -or $seed.Status -cne 'DormantSeedProofVerifiedHeld' -or
            -not (Test-CafeDormantReviewInventory $target $seed.Version)){return (New-CafeDormantReviewResult 'Unknown')}
         $slot=Join-Path (Join-Path $target 'slots') $seed.Version
+        $pending=Join-Path $target 'starter-first-pending.v1'
         $accepted=Join-Path $slot 'starter-accepted.v1'
         $accept=[IO.FileStream]::new($accepted,'Open','Read','Read')
-        if(-not [CafeBootstrapIdentity]::SingleRegular($accept.SafeFileHandle)){return (New-CafeDormantReviewResult 'Unknown')}
+        if(-not (Test-CafeDormantReviewHeldEnvelope $seed.Handles[0] $pending $pendingPin) -or
+           -not (Test-CafeDormantReviewHeldEnvelope $accept $accepted $acceptedPin)){return (New-CafeDormantReviewResult 'Unknown')}
         $offline=& $script:Runtime {param($r,$v,$s,$d,$b) Open-CafePreviouslyAcceptedStarterInputs $r $v $s $d $b} $target $seed.Version $seed.SourceSha $slot $Record
         if(-not $offline -or $offline.Family -cne 'Starter' -or
            $offline.Version -cne $seed.Version -or $offline.SourceSha -cne $seed.SourceSha){return (New-CafeDormantReviewResult 'Unknown')}
@@ -110,6 +141,10 @@ function Get-CafeDormantStarterReconciliationReview {
         $ob2=Get-CafeDormantReviewObservation (& $Observe) $Record $pairSha
         if($ob2 -ne 'Absent'){return (New-CafeDormantReviewResult $ob2)}
         if(-not (& $Recheck) -or -not (Test-CafeDormantReviewInventory $target $seed.Version) -or
+           -not (Test-CafeDormantReviewEnvelopePins $PriorEnvelopePins) -or
+           $PriorEnvelopePins.pendingSha256 -cne $pendingPin -or $PriorEnvelopePins.acceptedSha256 -cne $acceptedPin -or
+           -not (Test-CafeDormantReviewHeldEnvelope $seed.Handles[0] $pending $pendingPin) -or
+           -not (Test-CafeDormantReviewHeldEnvelope $accept $accepted $acceptedPin) -or
            @([IO.Directory]::EnumerateFileSystemEntries($Managed,'.starter-first-*')|Select-Object -First 1).Count -or
            -not (& $script:History {param($m,$o) Test-CafeStarterRetirementHistory $m $o} $Managed $Record.owner)){
             return (New-CafeDormantReviewResult 'Unknown')
