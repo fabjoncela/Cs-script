@@ -10,19 +10,23 @@ param([Parameter(Mandatory)][string]$ApprovedSource,[Parameter(Mandatory)][strin
       [ValidatePattern('\A[a-f0-9]{64}\z')][string]$CompanionSha256,[ValidatePattern('\A[a-f0-9]{64}\z')][string]$CompanionProofSha256,
       [string]$RepairDirectory,[string]$RestoreDirectory,[ValidatePattern('\A[a-f0-9]{40}\z')][string]$RepairSource,
       [ValidatePattern('\A[a-f0-9]{64}\z')][string]$RepairSha256,[ValidatePattern('\A[a-f0-9]{64}\z')][string]$RepairProofSha256,
-      [ValidatePattern('\A[a-f0-9]{64}\z')][string]$RestoreSha256,[ValidatePattern('\A[a-f0-9]{64}\z')][string]$RestoreProofSha256,[switch]$IndependentStartupReview,[switch]$MatchedStartupReview,[switch]$DiagnosticStagesReview,[switch]$RequireFreshBackend,[switch]$CombinedFunctionalReview,[switch]$Post370ComparisonReview,[switch]$Manual273Review)
+      [ValidatePattern('\A[a-f0-9]{64}\z')][string]$RestoreSha256,[ValidatePattern('\A[a-f0-9]{64}\z')][string]$RestoreProofSha256,[switch]$IndependentStartupReview,[switch]$MatchedStartupReview,[switch]$DiagnosticStagesReview,[switch]$RequireFreshBackend,[switch]$CombinedFunctionalReview,[switch]$Post370ComparisonReview,[switch]$Manual273Review,[switch]$Entry273Review)
 Set-StrictMode -Version Latest
 $ErrorActionPreference='Stop'
 $background=$Scenario -cin @('BackgroundDecline','BackgroundAccept','BackgroundRollback','BackgroundRecoveryRestore')
 $statusAcceptance=$Scenario -ceq 'StatusAcceptance'
 $repairHandoff=$Scenario -ceq 'RepairHandoff'
-$workflow=if($IndependentStartupReview){'fabjoncela/Cs-script/.github/workflows/cafe-core-independent-startup-review.yml@refs/heads/main'}elseif($repairHandoff){if($FirstVersion -ceq '2026.12.24.5'){'fabjoncela/Cs-script/.github/workflows/cafe-core-repair5-handoff-smoke.yml@refs/heads/main'}else{'fabjoncela/Cs-script/.github/workflows/cafe-core-repair-handoff-smoke.yml@refs/heads/main'}}elseif($statusAcceptance){'fabjoncela/Cs-script/.github/workflows/cafe-control-center-status-acceptance.yml@refs/heads/main'}elseif($background){'fabjoncela/Cs-script/.github/workflows/cafe-core-background-offer-acceptance.yml@refs/heads/main'}elseif($Scenario -ceq 'EntryMaintenance'){'fabjoncela/Cs-script/.github/workflows/cafe-core-entry-maintenance-acceptance.yml@refs/heads/main'}else{'fabjoncela/Cs-script/.github/workflows/cafe-core-routine-pilot.yml@refs/heads/main'}
+$workflow=if($Entry273Review){'fabjoncela/Cs-script/.github/workflows/cafe-core-entry-maintenance-273-review.yml@refs/heads/main'}elseif($IndependentStartupReview){'fabjoncela/Cs-script/.github/workflows/cafe-core-independent-startup-review.yml@refs/heads/main'}elseif($repairHandoff){if($FirstVersion -ceq '2026.12.24.5'){'fabjoncela/Cs-script/.github/workflows/cafe-core-repair5-handoff-smoke.yml@refs/heads/main'}else{'fabjoncela/Cs-script/.github/workflows/cafe-core-repair-handoff-smoke.yml@refs/heads/main'}}elseif($statusAcceptance){'fabjoncela/Cs-script/.github/workflows/cafe-control-center-status-acceptance.yml@refs/heads/main'}elseif($background){'fabjoncela/Cs-script/.github/workflows/cafe-core-background-offer-acceptance.yml@refs/heads/main'}elseif($Scenario -ceq 'EntryMaintenance'){'fabjoncela/Cs-script/.github/workflows/cafe-core-entry-maintenance-acceptance.yml@refs/heads/main'}else{'fabjoncela/Cs-script/.github/workflows/cafe-core-routine-pilot.yml@refs/heads/main'}
 if($env:GITHUB_ACTIONS -cne 'true' -or $env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or
    $env:GITHUB_EVENT_NAME -cne 'workflow_dispatch' -or $env:GITHUB_REPOSITORY -cne 'fabjoncela/Cs-script' -or
    $env:GITHUB_REF -cne 'refs/heads/main' -or $env:GITHUB_WORKFLOW_REF -cne $workflow -or
    $env:CAFE_HOSTED_TEST_INSTALL_APPROVED -cne 'true'){
     throw 'This test is restricted to the reviewed, disposable hosted Windows job.'
 }
+if($Entry273Review -and ($env:GITHUB_ACTOR -cne 'fabjoncela' -or $env:GITHUB_TRIGGERING_ACTOR -cne 'fabjoncela' -or $env:GITHUB_RUN_ATTEMPT -cne '1' -or
+   $Scenario -cne 'EntryMaintenance' -or -not $Published -or $Manual273Review -or $RequireFreshBackend -or $IndependentStartupReview -or $MatchedStartupReview -or $DiagnosticStagesReview -or $CombinedFunctionalReview -or $Post370ComparisonReview -or
+   $FirstVersion -cne '2026.12.26.10' -or $FirstSource -cne 'd02cce218c6dd93d3a8d885b1a891c10ec77b261' -or $NextVersion -cne '2026.12.27.3' -or $NextSource -cne '0b714a60df57955614bf17aba59e5b1bd0802832' -or
+   $OldSetupSha256 -cne '2fc683c87506e6fc71632ed666589ddcc185635eeeb5b3e3185aef97ff82dd05' -or $NewSetupSha256 -cne '2b6b493accb7ea4fd0285c18ae06e085a125882734d463d556b60e7b26cc2154')){throw 'Wrong exact Core 27.3 entry-maintenance reviewer.'}
 if($RequireFreshBackend -and -not $DiagnosticStagesReview){throw 'Fresh Backend comparison requires exact diagnostic Setup review.'}
 if($CombinedFunctionalReview -and (-not $IndependentStartupReview -or $MatchedStartupReview -or $DiagnosticStagesReview -or $env:GITHUB_ACTOR -cne 'fabjoncela' -or $Scenario -cnotin @('Update','Rollback') -or -not $Published -or $FirstVersion -cne '2026.12.24.8' -or $FirstSource -cne '8a22583c9fc90ba2295300de1d1a23c18636175c' -or $NextVersion -cne '2026.12.25.3' -or $NextSource -cne 'e2f6603aa53de71f3bdcd5db4e2a8c3ad24ac5ea')){throw 'Wrong exact combined Core functional reviewer.'}
 if($MatchedStartupReview -and (-not $IndependentStartupReview -or $Scenario -cne 'Update')){throw 'Matched startup must use exact independent Update review.'}
@@ -117,7 +121,7 @@ if($Scenario -cin @('Update','Rollback') -or $background){
 }
 
 if($Scenario -ceq 'EntryMaintenance' -or $background){
-    if(-not $Published -or (-not $background -and ($FirstVersion -cne '2026.12.24.5' -or $NextVersion -cne '2026.12.24.6')) -or ($background -and ($FirstVersion -cne '2026.12.24.6' -or $NextVersion -cne '2026.12.24.8')) -or
+    if(-not $Published -or (-not $background -and -not $Entry273Review -and ($FirstVersion -cne '2026.12.24.5' -or $NextVersion -cne '2026.12.24.6')) -or ($background -and ($FirstVersion -cne '2026.12.24.6' -or $NextVersion -cne '2026.12.24.8')) -or
        $NextSource -cnotmatch '\A[a-f0-9]{40}\z' -or -not $MaintenanceSource -or -not $OldSetupSha256 -or -not $NewSetupSha256){throw 'Expected exact independently approved stable entry maintenance fixture inputs.'}
     $review=(Resolve-Path -LiteralPath $MaintenanceSource).ProviderPath
     if((git -C $review rev-parse HEAD) -cne $env:GITHUB_SHA -or @(git -C $review status --porcelain).Count -ne 0){throw 'Wrong independently reviewed maintenance operator checkout.'}
@@ -246,6 +250,7 @@ try{
     if($Post370ComparisonReview){$arg+= ' -Post370ComparisonReview'}
     if($CombinedFunctionalReview){$arg+= ' -CombinedFunctionalReview'}
     if($Manual273Review){$arg+= ' -Manual273Review'}
+    if($Entry273Review){$arg+=' -Entry273Review'}
 
 
     if($Scenario -cin @('Update','Rollback') -or $background){$arg+= ' -Scenario '+ $Scenario+' -NextSource '+$NextSource+' -NextVersion '+$NextVersion}
