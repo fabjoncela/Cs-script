@@ -36,23 +36,33 @@ try{
     $applied=@([pscustomobject]@{Status='APPLIED';Setting='fixture';Reason=''})
     $failed=@([pscustomobject]@{Status='FAILED';Step='fixture'})
     Check ((Get-CafeDashboardEvidenceState -Steps @() -Outcomes @()).State -ceq 'PARTIAL') 'Missing evidence became completed.'
+    Check ((Get-CafeDashboardEvidenceState -Steps @() -Outcomes $applied).State -ceq 'PARTIAL') 'Missing step evidence became completed.'
     Check ((Get-CafeDashboardEvidenceState -Steps $failed -Outcomes @()).State -ceq 'FAILED') 'Failed evidence not failed.'
     Check ((Get-CafeDashboardEvidenceState -Steps $failed -Outcomes $applied).State -ceq 'PARTIAL') 'Mixed effects not partial.'
     Check ((Get-CafeDashboardEvidenceState -Steps @([pscustomobject]@{Status='PENDING'}) -Outcomes $applied).State -ceq 'PARTIAL') 'Pending effect reported completed.'
     Check ((Get-CafeDashboardEvidenceState -Steps @([pscustomobject]@{Status='SUCCESS'}) -Outcomes $applied).State -ceq 'COMPLETED') 'Verified effects not completed.'
     $script:DashboardActionCardState=@{Profile='FabMode';Action='Apply';Finished=$false}
-    Update-CafeDashboardActionCardObservation LocalStep FabMode RUNNING 'Mouse'
+    Update-CafeDashboardActionCardObservation ApplyStep FabMode RUNNING 'Mouse'
     Check ($script:DashboardActionCardStatus.Text -ceq 'RUNNING' -and $script:DashboardActionCardStep.Text -ceq 'Mouse | RUNNING') 'Running step omitted.'
-    Update-CafeDashboardActionCardObservation NativeFinal OliMode COMPLETED 'Wrong profile'
+    Update-CafeDashboardActionCardObservation GraphicsFinal FabMode COMPLETED 'Wrong action same profile'
+    Check ($script:DashboardActionCardStatus.Text -ceq 'RUNNING') 'Unrelated same-profile action finalized card.'
+    Update-CafeDashboardActionCardObservation PlayStep FabMode RUNNING 'Wrong step'
+    Check ($script:DashboardActionCardStep.Text -ceq 'Mouse | RUNNING') 'Unrelated same-profile action overwrote progress.'
+    Update-CafeDashboardActionCardObservation ApplyFinal OliMode COMPLETED 'Wrong profile'
     Check ($script:DashboardActionCardStatus.Text -ceq 'RUNNING') 'Unrelated profile overwrote card.'
-    Update-CafeDashboardActionCardObservation NativeFinal FabMode PARTIAL 'Pending mouse read-back'
+    Update-CafeDashboardActionCardObservation ApplyFinal FabMode PARTIAL 'Pending mouse read-back'
     Check ($script:DashboardActionCardStatus.Text -ceq 'PARTIAL' -and $script:DashboardActionCardLast.Text -match 'Pending mouse') 'Partial result not retained.'
-    Update-CafeDashboardActionCardObservation NativeFinal FabMode COMPLETED 'Late result'
+    Update-CafeDashboardActionCardObservation ApplyFinal FabMode COMPLETED 'Late result'
     Check ($script:DashboardActionCardStatus.Text -ceq 'PARTIAL') 'Late result overwrote terminal state.'
+    $priorCardState=$script:DashboardActionCardState
+    $script:DashboardActionCardState=@{Profile='FabMode';Action='Apply';Finished=$false}
+    Set-CafeDashboardCardText 'RUNNING' 'New action' ''
+    Update-CafeDashboardActionCardObservation ApplyFinal FabMode COMPLETED 'Old context' $priorCardState
+    Check ($script:DashboardActionCardStatus.Text -ceq 'RUNNING') 'Prior same action/profile context finalized new action.'
     $script:DashboardActionCardState=@{Profile='FabMode';Action='DoAll';Finished=$false}
-    Update-CafeDashboardActionCardObservation WebStep '' RUNNING 'Steam'
+    Update-CafeDashboardActionCardObservation WebStep DoAll RUNNING 'Steam'
     Check ($script:DashboardActionCardStatus.Text -ceq 'RUNNING' -and $script:DashboardActionCardLast.Text -match 'Pending mouse') 'Previous result lost during run.'
-    Update-CafeDashboardActionCardObservation Envelope '' SKIPPED 'Stopped before launch'
+    Update-CafeDashboardActionCardObservation Envelope DoAll SKIPPED 'Stopped before launch'
     Check ($script:DashboardActionCardStatus.Text -ceq 'PARTIAL') 'Skipped action incorrectly shown as completed.'
     $script:DashboardActionCardState=@{Profile='FabMode';Action='Capture';Finished=$false}
     Update-CafeDashboardActionCardObservation Capture FabMode PARTIAL 'Staged not saved'
@@ -66,12 +76,12 @@ try{
     $script:ProfileDashboardButtons=@{Apply=$button}
     $script:FixtureCalls=0
     function Update-SelectedProfileCard {param($Name)}
-    function Invoke-GamingProfile {param($ProfileName) $script:FixtureCalls++; & $script:DashboardActionCardObserver 'LocalStep' $ProfileName 'RUNNING' 'Apply'}
+    function Invoke-GamingProfile {param($ProfileName,$DashboardObserver) $script:FixtureCalls++; & $DashboardObserver 'ApplyStep' $ProfileName 'RUNNING' 'Apply'}
     try{
         Invoke-CafeProfileDashboardAction $button
         Check ($script:FixtureCalls -eq 1 -and $script:DashboardActionCardStatus.Text -ceq 'PARTIAL') 'No-evidence button return falsely completed or stayed running.'
         Check ($button.Enabled -and $button.Text -ceq 'Apply profile' -and $script:ProfileSelector.Enabled -and -not $script:ProfileDashboardBusy -and $null -eq $script:DashboardActionCardObserver) 'Existing button state or observation not restored.'
-        function Invoke-GamingProfile {param($ProfileName) $script:FixtureCalls++; & $script:DashboardActionCardObserver 'NativeFinal' $ProfileName 'COMPLETED' 'Confirmed fixture'}
+        function Invoke-GamingProfile {param($ProfileName,$DashboardObserver) $script:FixtureCalls++; & $DashboardObserver 'ApplyFinal' $ProfileName 'COMPLETED' 'Confirmed fixture'}
         Invoke-CafeProfileDashboardAction $button
         Check ($script:FixtureCalls -eq 2 -and $script:DashboardActionCardStatus.Text -ceq 'COMPLETED') 'Verified action not rendered through actual dispatcher.'
     }finally{$button.Dispose();$script:ProfileSelector.Dispose()}
