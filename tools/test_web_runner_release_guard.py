@@ -36,6 +36,25 @@ class RunnerReleaseGuardTest(unittest.TestCase):
         self.assertIn('refusing to mutate it.', source)
         self.assertIn('gh release create $tag', source)
 
+    def test_future_candidate_cannot_use_legacy_publisher(self):
+        source = WORKFLOW.read_text(encoding='utf-8')
+        self.assertEqual(source.count("if ([version]$version -ge [version]'0.7.18')"), 1)
+        self.assertLess(source.index("if ([version]$version -ge [version]'0.7.18')"),
+                        source.index("./web-runner/Build-WebRunner.ps1"))
+        review = (ROOT / '.github/workflows/web-runner-build-only-review.yml').read_text(encoding='utf-8')
+        self.assertIn("  workflow_dispatch:", review)
+        self.assertNotIn("  push:", review)
+        self.assertNotIn("  pull_request:", review)
+        self.assertNotIn("contents: write", review)
+        self.assertNotIn("gh release create", review)
+        self.assertNotIn("environment:", review)
+        self.assertIn("github.run_attempt == 1", review)
+        self.assertIn("github.actor == 'fabjoncela' && github.triggering_actor == 'fabjoncela'", review)
+        self.assertIn("$env:EXPECTED_SOURCE -cne $env:GITHUB_SHA", review)
+        self.assertIn("--signer-digest $env:GITHUB_SHA", review)
+        self.assertIn("--source-digest $env:GITHUB_SHA", review)
+        self.assertIn("cafe-web-runner-0.7.18-review-not-for-install", review)
+
     def test_event_matrix(self):
         main = 'refs/heads/main'
         cases = [
