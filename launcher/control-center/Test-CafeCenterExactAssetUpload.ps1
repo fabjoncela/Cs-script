@@ -3,7 +3,7 @@
 Set-StrictMode -Version Latest
 $ErrorActionPreference='Stop'
 Add-Type -AssemblyName System.Net.Http
-Add-Type -ReferencedAssemblies 'System.dll','System.Center.dll','System.Net.Http.dll' -TypeDefinition @'
+Add-Type -ReferencedAssemblies 'System.dll','System.Core.dll','System.Net.Http.dll' -TypeDefinition @'
 using System;
 using System.Net;
 using System.Net.Http;
