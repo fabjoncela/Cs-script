@@ -1,0 +1,24 @@
+name: Cafe Home first boot nonce disarmed fixture review
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/cafe-home-first-boot-nonce-review.yml'
+      - 'tools/CafeHomeFirstBootNonceReview.psm1'
+      - 'tools/Test-CafeHomeFirstBootNonceReview.ps1'
+      - 'tools/HOME-FIRST-BOOT-NONCE-FIXTURE.md'
+permissions:
+  contents: read
+jobs:
+  disarmed-boot-nonce:
+    runs-on: windows-2025
+    timeout-minutes: 3
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Disarmed boot nonce and receipt fixture (native PowerShell 5.1)
+        shell: powershell
+        run: |
+          $ErrorActionPreference='Stop'
+          if($PSVersionTable.PSVersion.Major -ne 5 -or $PSVersionTable.PSVersion.Minor -ne 1){throw 'Native PowerShell 5.1 required.'}
+          & ./tools/Test-CafeHomeFirstBootNonceReview.ps1
