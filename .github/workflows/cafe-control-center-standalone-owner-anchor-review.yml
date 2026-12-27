@@ -1,0 +1,22 @@
+name: Control Center standalone retained owner anchor review
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/cafe-control-center-standalone-owner-anchor-review.yml'
+      - 'launcher/control-center/Test-CafeCenterStandaloneRemovalOwnerAnchorReview.ps1'
+      - 'launcher/control-center/native/StandaloneRemovalOwnerAnchorFixture.cs'
+      - 'launcher/control-center/native/StandaloneRemovalCore.cs'
+permissions:
+  contents: read
+jobs:
+  disposable-native-owner-anchor:
+    if: github.repository == 'fabjoncela/Cs-script' && github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: windows-2025
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Exact two-key rollback, retained phase anchor and native absence/reappearance refusal in ephemeral fixture only
+        shell: powershell
+        run: ./launcher/control-center/Test-CafeCenterStandaloneRemovalOwnerAnchorReview.ps1
