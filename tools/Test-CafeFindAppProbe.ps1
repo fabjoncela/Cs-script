@@ -43,7 +43,7 @@ class CafeFindAppReviewDialog {
     static [string] Show([string]$message,[string]$title){throw 'Unexpected alternate update dialog'}
 }
 function Get-Process {param($Name,$ErrorAction) if($Name -cne 'cs2'){throw 'Unexpected process lookup'}}
-function Write-Log {param($Message) if($Message -cne 'Immediate managed update check requested; closing Cafe.'){throw 'Unexpected log'};$script:Logged++}
+function Write-Log {param($Message) if($Message -cne 'Home update check queued; closing Cafe. Discovery and installation are not confirmed.'){throw 'Unexpected log'};$script:Logged++}
 function Request-CafeGitHubHomeUpdateNow {$script:Signals++;return $true}
 $script:CafeLauncherTestMode=$false
 $script:FaceitDeviceSettings=@{Environment='HomePC'}

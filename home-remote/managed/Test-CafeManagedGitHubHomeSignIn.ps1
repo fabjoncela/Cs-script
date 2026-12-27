@@ -834,8 +834,18 @@ if($form.CloseCount -ne $script:FixtureExpectedClose -or [CafeHomeManualFixtureD
                 }
                 $manual.Next=14400000L
                 if((Get-CafeGitHubHomeUpdateCheckDisposition $manual 302 $signal) -cne 'Wait'){throw 'Quota-deferred signal replayed.'}
+                # A request arriving before its next scheduled discovery must
+                # survive the entire backoff as one coalesced request. This
+                # real owner-protected event is consumed only at eligibility.
+                $manual.QuotaUntil=600L
                 $null=$signal.Set()
-                if((Get-CafeGitHubHomeUpdateCheckDisposition $manual 303 $signal) -cne 'Manual'){throw 'Manual discovery did not recover after quota expired.'}
+                if((Get-CafeGitHubHomeUpdateCheckDisposition $manual 400 $signal) -cne 'Wait'){throw 'Quota allowed an early manual discovery.'}
+                $null=$signal.Set()
+                if((Get-CafeGitHubHomeUpdateCheckDisposition $manual 599 $signal) -cne 'Wait' -or
+                   (Get-CafeGitHubHomeUpdateCheckDisposition $manual 600 $signal) -cne 'Manual' -or
+                   (Get-CafeGitHubHomeUpdateCheckDisposition $manual 601 $signal) -cne 'Wait'){throw 'Quota-deferred manual request was lost, accelerated or replayed.'}
+                $null=$signal.Set()
+                if((Get-CafeGitHubHomeUpdateCheckDisposition $manual 602 $signal) -cne 'Manual'){throw 'Manual discovery did not recover after quota expired.'}
                 $headers=@{'X-RateLimit-Remaining'='0';'X-RateLimit-Reset'='2000'}
                 $inner=[pscustomobject]@{Response=[pscustomobject]@{StatusCode=403;Headers=$headers};Message='fixture-private-info'}
                 $failure=[pscustomobject]@{Exception=[pscustomobject]@{InnerException=$inner}}
