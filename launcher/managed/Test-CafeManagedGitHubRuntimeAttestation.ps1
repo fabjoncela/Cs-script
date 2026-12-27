@@ -13,10 +13,10 @@ function Reject([scriptblock]$Action,[string]$Label){
     try{$null=& $Action}catch{$failed=$true}
     if(-not $failed){throw "Accepted invalid fixture: $Label"}
 }
-# Reverse the Core-only lazy Tools transform using raw source regions and
+# Reverse the family-specific lazy Tools transform using raw source regions and
 # the checked-in template. Reject missing/extra transformed evidence; every
 # other original byte must survive the existing raw reconstruction below.
-function Undo-ExactCoreLazyTools([string]$Text){
+function Undo-ExactCoreLazyTools([string]$Text,[ValidateSet('Core','Home')][string]$Family){
     $raw=[IO.File]::ReadAllText((Join-Path $repo 'cafe.bat'));$lf=[string][char]13+[string][char]10
     function Raw-Region([string]$start,[string]$end){
         $at=$raw.IndexOf($start,[StringComparison]::Ordinal);$last=$raw.IndexOf($end,[StringComparison]::Ordinal)+$end.Length
@@ -54,7 +54,11 @@ function Undo-ExactCoreLazyTools([string]$Text){
     }
     $expect=$template.Replace('@@LABEL@@',($labelRows -join $lf)).Replace('@@GRID@@',($gridRows -join $lf)).Replace('@@ACTIONS@@',(Later-Rows $actionOriginal)).Replace('@@TOOLS@@',(Later-Rows $toolsOriginal))
     $state=@('# CAFE_ATTESTED_CORE_TOOLS_STATE_V1','$script:CafeCoreToolsReady=$false;$script:CafeCoreToolsBuilding=$false;$script:CafeCoreToolsCleanupFailed=$false','$script:CafeCoreToolsOwned=$null;$script:toolsFlow=$null;$script:ManualDpiInput=$null;$script:ManualDpiChangeButton=$null','# END_CAFE_ATTESTED_CORE_TOOLS_STATE_V1') -join $lf
-    $remove=[ordered]@{};$remove[$expect]=$actionOriginal;$remove[$state]=$gridOriginal;$remove['# Core Tools controls constructed on first tab selection.']=$toolsOriginal
+    if($Family -ceq 'Home'){
+        $expect=$expect.Replace('CAFE_ATTESTED_CORE_LAZY_TOOLS_V1','CAFE_ATTESTED_HOME_LAZY_TOOLS_V1')
+        $state=$state.Replace('CAFE_ATTESTED_CORE_TOOLS_STATE_V1','CAFE_ATTESTED_HOME_TOOLS_STATE_V1')
+    }
+    $remove=[ordered]@{};$remove[$expect]=$actionOriginal;$remove[$state]=$gridOriginal;$remove[('# '+$Family+' Tools controls constructed on first tab selection.')]=$toolsOriginal
     $remove[$lf+"`tif(`$script:CafeCoreToolsBuilding -and -not `$EditProfile){`$script:CafeCoreToolsOwned.Add(`$button)}"]=''
     foreach($key in $remove.Keys){if([regex]::Matches($Text,[regex]::Escape($key)).Count -ne 1){throw 'Exact Core lazy Tools bytes or multiplicity differs.'};$Text=$Text.Replace($key,$remove[$key])}
     return $Text
@@ -103,9 +107,14 @@ function Undo-ExactCoreLazySettings([string]$Text){
 }
 # Strip only the independently reconstructed exact startup worker insertion.
 # Keep all existing version, Home Settings and raw-byte isolation assertions.
-function Undo-ExactStartupWorker([string]$Text){
-    if($Text.Contains('Mark-CafeCoreStartupTiming ''PayloadEntry''')){$Text=Undo-ExactCoreLazySettings $Text;$Text=Undo-ExactCoreLazyTools $Text}
-    elseif($Text.Contains('# CAFE_ATTESTED_CORE_LAZY_TOOLS_V1') -or $Text.Contains('# CAFE_ATTESTED_CORE_LAZY_SETTINGS_V1')){throw 'Core-only Tools probe leaked into Home.'}
+function Undo-ExactStartupWorker([string]$Text,[ValidateSet('Core','Home')][string]$Family){
+    if($Family -ceq 'Core'){
+        if(-not $Text.Contains('Mark-CafeCoreStartupTiming ''PayloadEntry''') -or $Text.Contains('# CAFE_ATTESTED_HOME_LAZY_TOOLS_V1')){throw 'Core startup family markers differ.'}
+        $Text=Undo-ExactCoreLazySettings $Text
+    }elseif($Text.Contains('Mark-CafeCoreStartupTiming') -or $Text.Contains('# CAFE_ATTESTED_CORE_LAZY_TOOLS_V1') -or $Text.Contains('# CAFE_ATTESTED_CORE_LAZY_SETTINGS_V1')){
+        throw 'Core-only startup transform leaked into Home.'
+    }
+    $Text=Undo-ExactCoreLazyTools $Text $Family
     $lf=[string][char]13+[string][char]10
     $tokens=$null;$errs=$null
     $ast=[Management.Automation.Language.Parser]::ParseFile((Join-Path $repo 'launcher\managed\CafeManagedStartupProfileWorker.ps1'),[ref]$tokens,[ref]$errs)
@@ -250,7 +259,7 @@ try{
     $newCorePolicy=& $m {param($v,$floor) Get-CafeGitHubRuntimePolicy 'Core' $v $floor ('1'*40)} $coreNext $baseVersion
     $newCore=& $m {param($a,$b,$p,$v) Assert-CafeRuntimeInventory $a $b $p $v} $newCoreManifest $newCoreZip $newCorePolicy $coreNext
     $marker='# CAFE_RELEASE='+$coreNext
-    $newCoreText=Undo-ExactStartupWorker ([Text.Encoding]::UTF8.GetString($newCore['cafe.bat']))
+    $newCoreText=Undo-ExactStartupWorker ([Text.Encoding]::UTF8.GetString($newCore['cafe.bat'])) Core
     if($newCore.Count -ne 1 -or $newCoreText.Replace($marker,('# CAFE_RELEASE='+$baseVersion)) -cne [IO.File]::ReadAllText($sourceBat)){
         throw 'A separate Core package version changed unrelated launcher bytes.'
     }
@@ -271,7 +280,10 @@ try{
     $built=& $m {param($a,$b,$p,$v) Assert-CafeRuntimeInventory $a $b $p $v} $manifest $zip $policy $next
     $candidateBat=[Text.Encoding]::UTF8.GetString($built['cafe.bat'])
     $sourceText=[IO.File]::ReadAllText($sourceBat)
-    $restored=(Undo-ExactStartupWorker $candidateBat).Replace('# CAFE_RELEASE='+$next,('# CAFE_RELEASE='+$fixtures.Home.Version))
+    $restored=(Undo-ExactStartupWorker $candidateBat Home).Replace('# CAFE_RELEASE='+$next,('# CAFE_RELEASE='+$fixtures.Home.Version))
+    Reject {Undo-ExactStartupWorker $candidateBat Core} 'Home Tools cannot be reconstructed as Core'
+    Reject {Undo-ExactStartupWorker ($candidateBat.Replace('# CAFE_ATTESTED_HOME_LAZY_TOOLS_V1','# CAFE_ATTESTED_CORE_LAZY_TOOLS_V1')) Home} 'wrong Home Tools marker'
+    Reject {Undo-ExactStartupWorker ($candidateBat.Replace('New-Tile "Steam" 1 { Start-DetectedSteam }','New-Tile "Steam" 1 { Show-PCDiagnostics }')) Home} 'changed Home Tools callback'
     $begin='# CAFE_GITHUB_HOME_STARTER_SETTINGS_PAYLOAD'
     $end='# END_CAFE_GITHUB_HOME_STARTER_SETTINGS_PAYLOAD'
     $strip='(?ms)'+[regex]::Escape($begin)+'\r\n.*?^'+[regex]::Escape($end)+'\r\n'
@@ -286,7 +298,7 @@ try{
     if($candidateBat -cmatch '(?m)^function Open-CafeHomeStarterPilotControl\b'){throw 'Packaged the legacy Settings enrollment entry.'}
     $coreFixture=$fixtures.Core
     $coreFiles=& $m {param($a,$b,$p,$v) Assert-CafeRuntimeInventory $a $b $p $v} $coreFixture.Manifest $coreFixture.Package $coreFixture.Policy $coreFixture.Version
-    if((Undo-ExactStartupWorker ([Text.Encoding]::UTF8.GetString($coreFiles['cafe.bat']))) -cne $sourceText){throw 'Core build changed its source or gained Home-only Settings.'}
+    if((Undo-ExactStartupWorker ([Text.Encoding]::UTF8.GetString($coreFiles['cafe.bat'])) Core) -cne $sourceText){throw 'Core build changed its source or gained Home-only Settings.'}
     & {
         $tokens=$null;$errs=$null
         $payload=$candidateBat.Substring([regex]::Match($candidateBat,'(?m)^# POWERSHELL_GUI\r?$').Index)
