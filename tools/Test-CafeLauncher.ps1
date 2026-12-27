@@ -1160,6 +1160,7 @@ try {
     Assert-DashboardLayoutWidth 1200 1031
     $form.Scale([Drawing.SizeF]::new(1.2,1.2))
     Assert-DashboardLayoutWidth 1440 1238
+    if($env:GITHUB_ACTIONS -ceq 'true' -and $env:RUNNER_OS -ceq 'Windows' -and $env:RUNNER_ENVIRONMENT -ceq 'github-hosted' -and $env:GITHUB_REPOSITORY -ceq 'fabjoncela/Cs-script'){
     # Return this inert form to nominal scale after the existing portable
     # tests; the second simulation may retain native rounding differences.
     $form.Scale([Drawing.SizeF]::new((2.0/3.0),(2.0/3.0)))
@@ -1180,9 +1181,21 @@ try {
         if($homePlayBefore){$script:CafeHomePlayV2=$homePlayValue}else{Remove-Variable CafeHomePlayV2 -Scope Script -ErrorAction Ignore}
     }
     if(-not $actionCard -or $actionCard.IsDisposed -or $actionCard.Parent -ne $detailGrid){throw 'Managed action card did not initialize in the real dashboard.'}
-    # Create only hidden native handles so WinForms propagates sizing through
-    # the tab host and its child tables. Never call Show or ShowDialog.
-    foreach($control in @($form,$root,$tabs,$dashboard,$dashGrid,$profilesGrid,$detailGrid,$actionCard)){[void]$control.Handle}
+    # Hidden WinForms TabPage geometry was stale even after native handles
+    # existed. Qualify the actual selected tab in the disposable Windows
+    # job only. The extracted construction ends before startup Shown
+    # handlers, no actions are invoked and no application loop is started.
+    # Refuse a running refresh timer before pumping native resize messages.
+    foreach($name in @('LiveLogHydrationTimer','LiveRemoteLogTimer','StartupProfileTimer')){
+        $timer=Get-Variable $name -Scope Script -ErrorAction Ignore
+        if($timer -and $timer.Value -and $timer.Value.Enabled){throw 'Disposable visible layout fixture has an active timer.'}
+    }
+    $form.ShowInTaskbar=$false
+    $form.Show()
+    [Windows.Forms.Application]::DoEvents()
+    if(-not $form.Visible -or -not $dashboard.Visible -or -not $actionCard.Visible -or $tabs.SelectedTab -ne $dashboard){
+        throw 'Disposable visible Dashboard tab did not become active.'
+    }
     $summaryText='Do All completed in order: Apply Profile, Game Graphics, then Play + Settings. Automatic PhysX selection was skipped; the current setting was left unchanged.'
     $script:DashboardActionCardStatus.Text='COMPLETED'
     $script:DashboardActionCardAction.Text='Do All | Provmode'
@@ -1190,7 +1203,12 @@ try {
     $script:DashboardActionCardLast.Text='Last result: '+$summaryText
     function Assert-ManagedActionCardLayout([int]$Width,[int]$Height,[int]$Percent){
         $form.ClientSize=[Drawing.Size]::new($Width,$Height)
+        [Windows.Forms.Application]::DoEvents()
         $form.PerformLayout();$root.PerformLayout();$tabs.PerformLayout();$dashboard.PerformLayout();$dashGrid.PerformLayout();$profilesGrid.PerformLayout();$detailGrid.PerformLayout();$actionCard.PerformLayout()
+        [Windows.Forms.Application]::DoEvents()
+        $hierarchy=@($root,$tabs,$dashboard,$dashGrid,$profilesGrid,$detailGrid,$actionCard)
+        $sizes=@($hierarchy|ForEach-Object{[string]$_.Width+'x'+[string]$_.Height})
+        Write-Host ('ManagedActionCardHierarchy|Scale='+$Percent+'|Root,Tab,Page,Dash,Profiles,Detail,Card='+($sizes -join ','))
         if($form.ClientSize.Width -ne $Width -or $form.ClientSize.Height -ne $Height -or
            $root.Width -gt $form.ClientSize.Width -or $root.Height -gt $form.ClientSize.Height){
             throw ('Managed action card requested native client dimensions were not applied at '+$Percent+'%')
@@ -1230,6 +1248,8 @@ try {
     Assert-ManagedActionCardLayout 1200 931 125
     $form.Scale([Drawing.SizeF]::new(1.2,1.2))
     Assert-ManagedActionCardLayout 1440 1118 150
+    $form.Hide()
+    }else{Write-Host 'ManagedActionCardLayout|Skipped=HostedVisibleFixtureOnly'}
 } finally {
     if($form){$form.Dispose()}
     Remove-Item -LiteralPath $script:LogPath -Force -ErrorAction SilentlyContinue
