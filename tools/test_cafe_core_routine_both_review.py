@@ -22,7 +22,7 @@ PROMOTION_ID=903
 def archive(row, extra=False):
     output=io.BytesIO()
     with zipfile.ZipFile(output,"w") as z:
-        z.writestr("routine-core-receipt.json", json.dumps(row,separators=(",",":")))
+        z.writestr("routine-core-receipt.json", (row if isinstance(row,str) else json.dumps(row,separators=(",",":"))))
         if extra:z.writestr("extra","bad")
     return output.getvalue()
 
@@ -120,6 +120,33 @@ class RoutineBothTests(unittest.TestCase):
         self.assertTrue(compare_review_snapshots(before,after))
         changed=copy.deepcopy(after);changed["evidence"]["receipt"]["pairSha256"]="0"*64
         with self.assertRaises(ValueError):compare_review_snapshots(before,changed)
+    def test_snapshot_must_remain_closed_and_typed(self):
+        snapshot=self.review()
+        for key,value in (("schema",True),("schema",2),("nativeProofRequired",False),
+                          ("nativeProofRequired",1),("dispatchAuthorized",0),
+                          ("unauthorized",False),("evidence",{})):
+            modified={**snapshot,key:value}
+            with self.assertRaises(ValueError):compare_review_snapshots(modified,modified)
+        modified=copy.deepcopy(snapshot)
+        modified["evidence"]["pilotRun"]=float(modified["evidence"]["pilotRun"])
+        with self.assertRaises(ValueError):compare_review_snapshots(snapshot,modified)
+    def test_merged_plan_bytes_must_equal_exact_pr_head(self):
+        # A merge tree can contain a differently serialized but semantically
+        # identical plan. The two original parents alone do not exclude it.
+        self.git("reset","--hard",self.source)
+        self.plan.write_text(json.dumps({"schema":1,"family":"Core","version":V},
+                                        indent=2)+"\n")
+        self.git("add",PLAN);self.git("commit","--amend","--no-edit")
+        modified_source=self.git("rev-parse","HEAD")
+        self.api.pr["merge_commit_sha"]=modified_source
+        with self.assertRaisesRegex(ValueError,"Merged plan bytes differ"):
+            self.review(source=modified_source,head=modified_source)
+    def test_receipt_must_be_one_standalone_object(self):
+        valid=json.dumps(self.row,separators=(",",":"))
+        for raw in (valid+',{"tag":"other"}', '['+valid+']', 'null',
+                    valid[:-1]+',"TAG":"other"}'):
+            blob=archive(raw);self.api.set_blob(blob)
+            with self.assertRaises(ValueError):self.review(receipt_archive=blob)
     def test_default_off_conflicting_policy_and_wrong_owner(self):
         for p in ({"routineBuild":False,"routineBoth":True,"legacyAutoPromote":False},
                   {"routineBuild":True,"routineBoth":False,"legacyAutoPromote":False},

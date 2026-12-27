@@ -8,8 +8,8 @@ import stat
 import zipfile
 
 from cafe_core_plan_sync_review import CORE, SETUP, bound_build_review, verify_reviewed_plan_source
-from cafe_core_release_intent_prepare import ReadOnlyReview, _text
-from cafe_routine_releases import REPO, SHA
+from cafe_core_release_intent_prepare import ReadOnlyReview, _git, _text
+from cafe_routine_releases import PLAN, REPO, SHA
 
 # Reuse the exact existing closed pair-row validator. Never alter its owner-only
 # manual invocation or exported policy; only its pure freeze function is used.
@@ -43,6 +43,8 @@ def _owner_plan(api, repo, version, source, head, proposal, pr_number):
     parents = _text(repo, "rev-list", "--parents", "-1", source).split()
     if parents != [source, proposal["base"], row["head"]["sha"]]:
         raise ValueError("Plan changed outside the exact reviewed parent/source")
+    if _git(repo, "show", f'{row["head"]["sha"]}:{PLAN}') != _git(repo, "show", f"{source}:{PLAN}"):
+        raise ValueError("Merged plan bytes differ from exact reviewed PR head")
     if not verify_reviewed_plan_source(repo, source, version, head, proposal["base"]):
         raise ValueError("Current first-parent plan not verified")
     return row["head"]["sha"]
@@ -158,6 +160,11 @@ def _receipt_row(blob, observed, version, bound):
                     or item.flag_bits & 1 or not 0 < item.file_size <= 4096):
                 raise ValueError("Unexpected receipt archive member")
             raw = archive.read(item).decode("utf-8")
+        # The pilot emits exactly one standalone JSON object, not a fragment
+        # that could become multiple rows only after wrapping. Let freeze also
+        # check original member names (including duplicate/case-folded keys).
+        if type(json.loads(raw)) is not dict:
+            raise ValueError("Routine receipt must be a standalone JSON object")
         canonical = _freeze.freeze("[" + raw + "]", version)
     except (zipfile.BadZipFile, RuntimeError, UnicodeError) as error:
         raise ValueError("Invalid exact routine receipt archive") from None
@@ -200,6 +207,20 @@ def review_routine_both(api, repo, *, version, source, head, build_run, pilot_id
 
 def compare_review_snapshots(before, after):
     """A future protected workflow must re-read again after reviewer approval."""
-    if before != after or before.get("status") != "RoutineBothReviewOnlyNeedsIndependentNativeProofAndReviewer" or before.get("dispatchAuthorized") is not False or before.get("publicationAuthorized") is not False:
+    def closed(snapshot):
+        return (type(snapshot) is dict
+                and set(snapshot) == {"status", "schema", "dispatchAuthorized",
+                    "publicationAuthorized", "nativeProofRequired", "evidence"}
+                and snapshot["status"] == "RoutineBothReviewOnlyNeedsIndependentNativeProofAndReviewer"
+                and type(snapshot["schema"]) is int and snapshot["schema"] == 1
+                and snapshot["dispatchAuthorized"] is False
+                and snapshot["publicationAuthorized"] is False
+                and snapshot["nativeProofRequired"] is True
+                and type(snapshot["evidence"]) is dict
+                and set(snapshot["evidence"]) == {"sourcePr", "sourcePrHead", "pilotRun",
+                    "pilotHead", "bound", "receipt"})
+    if (not closed(before) or not closed(after)
+            or json.dumps(before, sort_keys=True, separators=(",", ":"), allow_nan=False)
+            != json.dumps(after, sort_keys=True, separators=(",", ":"), allow_nan=False)):
         raise ValueError("RoutineBoth preflight or protected read differs")
     return True
