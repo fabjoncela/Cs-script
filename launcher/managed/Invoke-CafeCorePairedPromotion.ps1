@@ -16,6 +16,8 @@ Import-Module (Join-Path $PSScriptRoot 'CafeCorePromotionApproval.psm1') -Force 
 $approval=$env:APPROVED_CORE_PROMOTIONS
 $publisher=Join-Path $PSScriptRoot 'Publish-CafeGitHubCoreRuntime.ps1'
 $original=$env:APPROVED_CORE_PROMOTIONS
+$originalLatest=$env:CAFE_CORE_PAIRED_LATEST
+$env:CAFE_CORE_PAIRED_LATEST=$null
 try{
     $publish={
         param($package,$verifyOnly,$frozen)
@@ -23,4 +25,4 @@ try{
         & $publisher -Version $Version -Package $package -VerifyOnly:$verifyOnly
     }.GetNewClosure()
     Invoke-CafeCorePairedPromotion $Version $approval $publish
-}finally{$env:APPROVED_CORE_PROMOTIONS=$original}
+}finally{$env:APPROVED_CORE_PROMOTIONS=$original;$env:CAFE_CORE_PAIRED_LATEST=$originalLatest}

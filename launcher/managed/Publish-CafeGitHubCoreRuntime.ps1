@@ -92,10 +92,31 @@ function Assert-CafeCreatedDraft([long]$Id,[bool]$Empty,[string[]]$ExpectedNames
 function Read-CafeLatestIdentity {
     $r=Read-CafeApi 'releases/latest'
     if(($r.id -isnot [int] -and $r.id -isnot [long]) -or $r.id -lt 1 -or
-       $r.tag_name -isnot [string] -or -not $r.tag_name -or $r.draft -ne $false -or $r.prerelease -ne $false){
-        throw 'Latest release identity is uncertain.'
+       $r.tag_name -isnot [string] -or -not $r.tag_name -or $r.draft -isnot [bool] -or $r.draft -or
+       $r.prerelease -isnot [bool] -or $r.prerelease -or $r.immutable -isnot [bool] -or -not $r.immutable -or
+       -not $r.published_at -or @($r.assets).Count -lt 1){throw 'Latest immutable release identity is uncertain.'}
+    $seen=@{}; $ids=@{}
+    $rows=@(foreach($a in ($r.assets | Sort-Object -Property name)){
+        if(($a.id -isnot [int] -and $a.id -isnot [long]) -or $a.id -lt 1 -or
+           ($a.size -isnot [int] -and $a.size -isnot [long]) -or $a.size -lt 1 -or
+           $a.name -isnot [string] -or -not $a.name -or $a.digest -cnotmatch '\Asha256:[a-f0-9]{64}\z' -or
+           $a.state -cne 'uploaded' -or $seen.ContainsKey($a.name) -or $ids.ContainsKey($a.id)){
+            throw 'Latest immutable asset identity is uncertain.'
+        }
+        $seen[$a.name]=$true;$ids[$a.id]=$true
+        [ordered]@{id=$a.id;name=$a.name;size=$a.size;digest=$a.digest}
+    })
+    $canonical=[ordered]@{id=$r.id;tag=$r.tag_name;immutable=$true;assets=$rows}
+    $sha=[Security.Cryptography.SHA256]::Create()
+    try{[BitConverter]::ToString($sha.ComputeHash([Text.Encoding]::UTF8.GetBytes((ConvertTo-Json -InputObject $canonical -Depth 5 -Compress)))).Replace('-','').ToLowerInvariant()}
+    finally{$sha.Dispose()}
+}
+function Assert-CafePairLatest {
+    if(-not $paired){return}
+    $baseline=$env:CAFE_CORE_PAIRED_LATEST
+    if($baseline -cnotmatch '\A[a-f0-9]{64}\z' -or (Read-CafeLatestIdentity) -cne $baseline){
+        throw 'Latest immutable release changed; inspect pair before proceeding.'
     }
-    "$($r.id):$($r.tag_name)"
 }
 function Send-CafeExactDraftAsset([long]$Id,[string]$Name){
     if($Id -lt 1 -or $Name -cnotin $names){throw 'Invalid exact Core upload destination.'}
@@ -128,6 +149,14 @@ function Assert-CafePublishPolicy {
     }
 }
 try{
+    if($paired){
+        # One immutable baseline shared by both preflights and both actual writes.
+        if($Package -ceq 'Runtime' -and $VerifyOnly){
+            if($env:CAFE_CORE_PAIRED_LATEST){throw 'Unexpected inherited pair Latest baseline.'}
+            $env:CAFE_CORE_PAIRED_LATEST=Read-CafeLatestIdentity
+        }
+        Assert-CafePairLatest
+    }
     Assert-CafePublishPolicy
     $run=Read-CafeApi "actions/runs/$($approved.runId)"
     $artifact=Read-CafeApi "actions/artifacts/$($approved.SelectedArtifactId)"
@@ -215,7 +244,7 @@ try{
     Assert-CafePublishPolicy
     Assert-CafeDestinationAbsent
     Assert-CafeTag $tag
-    if($paired){$latestBefore=Read-CafeLatestIdentity}
+    Assert-CafePairLatest
     $created=& $gh @create
     if($LASTEXITCODE -ne 0){throw 'No new Core draft created; existing releases are never replaced.'}
     $draft=$created|ConvertFrom-Json -ErrorAction Stop
@@ -242,12 +271,13 @@ try{
     Assert-CafeAssets (Read-CafeApi "releases/$($draft.id)") $true
     Assert-CafePublishPolicy
     Assert-CafeTag $tag
-    if($paired -and (Read-CafeLatestIdentity) -cne $latestBefore){throw 'Latest release changed; stop before publication.'}
+    Assert-CafePairLatest
     Assert-CafeCreatedDraft $draft.id $false
     $null=& $gh api --hostname github.com --method PATCH "repos/$repo/releases/$($draft.id)" -F 'draft=false' -F 'prerelease=true' -f 'make_latest=false'
     if($LASTEXITCODE -ne 0){throw 'Core publication not confirmed; inspect GitHub before retrying.'}
     Assert-CafeTag $tag
-    if($paired -and (Read-CafeLatestIdentity) -cne $latestBefore){throw 'Latest release changed; inspect publication before doing anything else.'}
+    Assert-CafePairLatest
     Assert-CafeAssets (Read-CafeApi "releases/$($draft.id)") $false
+    Assert-CafePairLatest
     "Published immutable Core release: https://github.com/$repo/releases/tag/$tag"
 }finally{foreach($stream in $held){$stream.Dispose()}}

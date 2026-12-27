@@ -88,3 +88,8 @@ The paired path uses a fixed HTTPS upload host and created release ID, validates
 the exact draft inventory after each upload, rechecks both final tags, and
 checks Latest identity before and after publication. Any failure requires manual
 readback; do not retry Both after a partial publication.
+The same immutable Latest baseline is frozen before the first Runtime preflight
+and carried through both preflights and both release stages. It covers release
+ID/tag/immutable state and all sorted asset IDs, names, SHA-256 digests and sizes;
+a missing, mutable or changed baseline fails closed. The final Setup read also
+checks this original baseline, not a fresh per-stage snapshot.

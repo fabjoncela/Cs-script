@@ -182,3 +182,39 @@ Assert-Rejected {Send-CafeExactDraftAsset 123 '../bad.zip'} 'foreign upload leaf
 if($script:uploadCalls -ne 1){throw 'Unexpected mocked upload count.'}
 Remove-Item Function:\Invoke-WebRequest
 'PASS: paired upload targets only exact release ID, allowed leaf, no redirects; invalid targets never invoke transport.'
+# Pair-wide Latest baseline: disposable in-memory API response only.
+foreach($fn in 'Read-CafeLatestIdentity','Assert-CafePairLatest'){
+    $helper=$ast.Find({param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -ceq $fn},$true)
+    if(-not $helper){throw 'Missing pair-wide Latest verifier.'}
+    . ([scriptblock]::Create($helper.Extent.Text))
+}
+$script:fakeLatest=[pscustomobject]@{
+    id=101;tag_name='web-runner-fixture';draft=$false;prerelease=$false;immutable=$true;published_at='fixture'
+    assets=@([pscustomobject]@{id=201;name='one.zip';size=17;digest=('sha256:'+('a'*64));state='uploaded'},
+             [pscustomobject]@{id=202;name='two.json';size=19;digest=('sha256:'+('b'*64));state='uploaded'})
+}
+function Read-CafeApi([string]$Endpoint){if($Endpoint -cne 'releases/latest'){throw 'Unexpected fixture endpoint'};$script:fakeLatest}
+$oldLatest=$env:CAFE_CORE_PAIRED_LATEST
+try{
+    $paired=$true
+    $env:CAFE_CORE_PAIRED_LATEST=Read-CafeLatestIdentity
+    Assert-CafePairLatest
+    [array]::Reverse($script:fakeLatest.assets)
+    Assert-CafePairLatest
+    $script:fakeLatest.assets[0].size=20
+    Assert-Rejected {Assert-CafePairLatest} 'drift in pair-wide Latest asset size'
+    $script:fakeLatest.assets[0].size=19
+    $script:fakeLatest.assets[0].digest='sha256:'+('c'*64)
+    Assert-Rejected {Assert-CafePairLatest} 'drift in pair-wide Latest asset digest'
+    $script:fakeLatest.assets[0].digest='sha256:'+('b'*64)
+    $script:fakeLatest.assets[0].id=203
+    Assert-Rejected {Assert-CafePairLatest} 'drift in pair-wide Latest asset ID'
+    $script:fakeLatest.assets[0].id=202
+    $script:fakeLatest.immutable=$false
+    Assert-Rejected {Assert-CafePairLatest} 'mutable Latest identity'
+    $script:fakeLatest.immutable=$true
+    Assert-CafePairLatest
+    $env:CAFE_CORE_PAIRED_LATEST=$null
+    Assert-Rejected {Assert-CafePairLatest} 'missing pair-wide Latest baseline'
+}finally{$env:CAFE_CORE_PAIRED_LATEST=$oldLatest;Remove-Item Function:\Read-CafeApi}
+'PASS: immutable release/asset identity baseline is canonical and rejects drift or missing baseline.'
