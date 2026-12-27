@@ -78,8 +78,8 @@ def prepare(api, version, source, build_id, exact_annotation=None):
 
 
 # Fixed retained build review, not publication authority.
-MANUAL_TAG_OBJECT="73fb005b22ec262bcb8bfba36bd1e3ae27e102d3"
-MANUAL_RECEIPT={"tag":"cafe-github-core-v2026.12.27.1","source":"8f53b2a87694ecf1dbb0303f1e35a24d92ee56eb","runId":52125012255,"artifactId":17981608882,"artifactSha256":"1736d7e123f446514327e971cfcd17b110aac4242026bee2bb6c83e2d8b71bf3","manifestSha256":"e7593057085daccd9d259d62e3f262941ef53ab96ba9821a8d0f011c0ed5f0e9","runtimeSha256":"43dbb931fb6b1e572793c86d6f4a5cbc2c46fb30d8307cf684d9b2e7f88e6a07","proofSha256":"8c8b5a50054c6b58c047524b54729b23202e0603733306a56a4c008a265911e6","setupArtifactId":17982590989,"setupArtifactSha256":"564ccb71407dba15974e6741109e4e0e5dd665ae5042d63d53daa64cd6ab03a2","setupSha256":"d3d55faac09ca9590a9e3d767d0d8ecc40730acba1e52bb3559315dc2604844f","setupProofSha256":"bed1e03cbe3371cf4d92efad7792439ebe716d4d9c9cd905bc93a130a804c019"}
+MANUAL_TAG_OBJECT="989e191ea24a41542c00f902153519a99a944625"
+MANUAL_RECEIPT={"tag":"cafe-github-core-v2026.12.27.3","source":"0b714a60df57955614bf17aba59e5b1bd0802832","runId":52134106328,"artifactId":17986056330,"artifactSha256":"8552e31811d96693f50543771ab71f745e2982c21deadd26b5f00002f3fa0354","manifestSha256":"b9e188b688bc20d63280521ae46b2af9ea39cd97f7d4a5c2165bcdee90dcd9ae","runtimeSha256":"dbc09dde7f1760e7526d60798f8e3d99037deaa5639b294facd5e04facd8db25","proofSha256":"22e8da0686c565444d2923778829177f188be7894acebed61666b697493f221d","setupArtifactId":17985003950,"setupArtifactSha256":"376972c78ada5a67c60ed48e215493da0c337d228ad9ba71ed9bf5f21852e4d9","setupSha256":"2b6b493accb7ea4fd0285c18ae06e085a125882734d463d556b60e7b26cc2154","setupProofSha256":"e5782bf84918e3cfc5ced3fb5b9532af9bd008102a0c691dbc9043a4648403c4"}
 MANUAL_PRIOR_SOURCE="d02cce218c6dd93d3a8d885b1a891c10ec77b261"
 MANUAL_PRIOR_PINS={
     "cafe-github-core-v2026.12.26.10": {
@@ -96,13 +96,13 @@ MANUAL_PRIOR_PINS={
 def validate_manual_selection(env):
     if (env.get("GITHUB_ACTOR")!="fabjoncela" or env.get("GITHUB_TRIGGERING_ACTOR")!="fabjoncela" or
             (env.get("CORE_VERSION"),env.get("CORE_SOURCE"),env.get("CORE_BUILD_RUN"))!=
-            ("2026.12.27.1",MANUAL_RECEIPT["source"],str(MANUAL_RECEIPT["runId"]))):
+            ("2026.12.27.3",MANUAL_RECEIPT["source"],str(MANUAL_RECEIPT["runId"]))):
         raise ValueError("Only exact owner-selected retained Core review is admitted")
 
 def prepare_manual(api, env):
     validate_manual_selection(env)
     info=prepare(api,env["CORE_VERSION"],env["CORE_SOURCE"],env["CORE_BUILD_RUN"],MANUAL_TAG_OBJECT)
-    expected={"version":"2026.12.27.1","source":MANUAL_RECEIPT["source"],"build_run":str(MANUAL_RECEIPT["runId"]),
+    expected={"version":"2026.12.27.3","source":MANUAL_RECEIPT["source"],"build_run":str(MANUAL_RECEIPT["runId"]),
         "prior_version":"2026.12.26.10","prior_source":MANUAL_PRIOR_SOURCE,
         "artifact_id":str(MANUAL_RECEIPT["artifactId"]),"artifact_sha":MANUAL_RECEIPT["artifactSha256"],
         "setup_artifact_id":str(MANUAL_RECEIPT["setupArtifactId"]),"setup_artifact_sha":MANUAL_RECEIPT["setupArtifactSha256"]}
@@ -115,7 +115,7 @@ def prepare_manual(api, env):
         safe_release(release,tag)
         if {a["name"]:a["digest"] for a in release["assets"]}!={name:"sha256:"+digest for name,digest in pins.items()}:
             raise ValueError("Manual review prior immutable asset changed")
-    tags={MANUAL_RECEIPT["tag"],"cafe-github-core-setup-v2026.12.27.1"}
+    tags={MANUAL_RECEIPT["tag"],"cafe-github-core-setup-v2026.12.27.3"}
     if any(release["tag_name"] in tags for release in api.pages("releases",None)):
         raise ValueError("Manual review candidate release already exists")
     return {**info,"manual_review":"true","expected_receipt":json.dumps(MANUAL_RECEIPT,separators=(",",":")),"expected_prior":json.dumps(MANUAL_PRIOR_PINS,separators=(",",":"))}
