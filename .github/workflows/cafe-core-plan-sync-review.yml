@@ -9,6 +9,10 @@ on:
       - 'tools/test_cafe_core_manual_pilot_receipt_review.py'
       - 'tools/cafe_core_manual_archive_review.py'
       - 'tools/test_cafe_core_manual_archive_review.py'
+      - 'tools/cafe_core_release_intent_prepare.py'
+      - 'tools/test_cafe_core_release_intent_prepare.py'
+      - 'tools/cafe_core_release_intent_stage.py'
+      - 'tools/test_cafe_core_release_intent_stage.py'
       - 'tools/cafe_core_routine_pilot.py'
       - 'tools/cafe_routine_releases.py'
 permissions:
@@ -25,4 +29,6 @@ jobs:
       - run: python3 -B -m unittest discover -s tools -p test_cafe_core_plan_sync_review.py
       - run: python3 -B -m unittest discover -s tools -p test_cafe_core_manual_pilot_receipt_review.py
       - run: python3 -B -m unittest discover -s tools -p test_cafe_core_manual_archive_review.py
+      - run: python3 -B -m unittest discover -s tools -p test_cafe_core_release_intent_prepare.py
+      - run: python3 -B -m unittest discover -s tools -p test_cafe_core_release_intent_stage.py
       - run: python3 -B -m unittest discover -s tools -p test_cafe_routine_releases.py
