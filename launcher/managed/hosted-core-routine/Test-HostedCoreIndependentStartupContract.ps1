@@ -94,17 +94,17 @@ foreach($bad in @($v2.Replace('V2','V1'),$v1.Replace('V1','V2'),$v2.Replace('das
 foreach($leaf in 'Test-CafeHostedCoreSetup.ps1','Invoke-CafeHostedCoreSetupChild.ps1'){
     $errors=$null;$tokens=$null;$ast=[Management.Automation.Language.Parser]::ParseFile((Join-Path $PSScriptRoot $leaf),[ref]$tokens,[ref]$errors)
     if($errors.Count){throw 'Manual Core review source parse failed'}
-    $guard=@($ast.FindAll({param($n) $n -is [Management.Automation.Language.IfStatementAst] -and $n.Extent.Text.StartsWith('if($Manual271Review -and')},$true))
+    $guard=@($ast.FindAll({param($n) $n -is [Management.Automation.Language.IfStatementAst] -and $n.Extent.Text.StartsWith('if($Manual273Review -and')},$true))
     if($guard.Count -ne 1){throw 'Exact manual review gate missing or ambiguous'}
     $block=[scriptblock]::Create($guard[0].Extent.Text)
     $save=@{};foreach($k in 'GITHUB_ACTOR','GITHUB_TRIGGERING_ACTOR','CORE_MANUAL_REVIEW'){$save[$k]=[Environment]::GetEnvironmentVariable($k,'Process')}
     try{
         $env:GITHUB_ACTOR='fabjoncela';$env:GITHUB_TRIGGERING_ACTOR='fabjoncela';$env:CORE_MANUAL_REVIEW='true'
-        $Manual271Review=$true;$IndependentStartupReview=$false;$MatchedStartupReview=$false;$DiagnosticStagesReview=$false;$CombinedFunctionalReview=$false;$Post370ComparisonReview=$false;$RequireFreshBackend=$false
-        $NextVersion='2026.12.27.1';$NextSource='8f53b2a87694ecf1dbb0303f1e35a24d92ee56eb'
+        $Manual273Review=$true;$IndependentStartupReview=$false;$MatchedStartupReview=$false;$DiagnosticStagesReview=$false;$CombinedFunctionalReview=$false;$Post370ComparisonReview=$false;$RequireFreshBackend=$false
+        $NextVersion='2026.12.27.3';$NextSource='0b714a60df57955614bf17aba59e5b1bd0802832'
         $FirstVersion=$NextVersion;$FirstSource=$NextSource;$Scenario='Setup';$Published=$false;& $block
         $FirstVersion='2026.12.26.10';$FirstSource='d02cce218c6dd93d3a8d885b1a891c10ec77b261';$Published=$true;$Scenario='Update';& $block;$Scenario='Rollback';& $block
-        function Expect-ManualRefusal {try{& $block;throw 'Unexpected manual pass'}catch{if($_.Exception.Message -cne 'Wrong exact manual Core 27.1 review inputs.'){throw}}}
+        function Expect-ManualRefusal {try{& $block;throw 'Unexpected manual pass'}catch{if($_.Exception.Message -cne 'Wrong exact manual Core 27.3 review inputs.'){throw}}}
         $badNext=$NextSource;$NextSource='0'*40;Expect-ManualRefusal;$NextSource=$badNext
         $Published=$false;Expect-ManualRefusal;$Published=$true
         $Scenario='RepairHandoff';Expect-ManualRefusal;$Scenario='Update'
@@ -114,7 +114,7 @@ foreach($leaf in 'Test-CafeHostedCoreSetup.ps1','Invoke-CafeHostedCoreSetupChild
             $env:GITHUB_TRIGGERING_ACTOR='other';Expect-ManualRefusal;$env:GITHUB_TRIGGERING_ACTOR='fabjoncela'
             $env:CORE_MANUAL_REVIEW='false';Expect-ManualRefusal
         }
-        $Manual271Review=$false;& $block
+        $Manual273Review=$false;& $block
     }finally{foreach($k in $save.Keys){[Environment]::SetEnvironmentVariable($k,$save[$k],'Process')}}
 }
 'PASS: closed manual retained Core review positive exact routes and negative owner/version/mode gates, without invoking them.'

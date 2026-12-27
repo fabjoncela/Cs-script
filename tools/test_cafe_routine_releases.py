@@ -328,9 +328,52 @@ class TestExactManualCoreReview(unittest.TestCase):
         verify_build_tag(api,tag,source)
         with self.assertRaises(ValueError):verify_build_tag(api,tag,source,MANUAL_TAG_OBJECT)
 
+    def test_manual_supersedes_failed_unpaired_draft_not_public_prior(self):
+        r=MANUAL_RECEIPT
+        tag, source=r["tag"], r["source"]
+        old_draft="cafe-github-core-v2026.12.27.1"
+        env={"GITHUB_ACTOR":"fabjoncela","GITHUB_TRIGGERING_ACTOR":"fabjoncela","CORE_VERSION":"2026.12.27.3","CORE_SOURCE":source,"CORE_BUILD_RUN":str(r["runId"])}
+        class ReadOnly:
+            def __init__(self):
+                self.releases={tag:{"tag_name":tag,"draft":False,"prerelease":True,"immutable":True,"published_at":"today","assets":[{"name":name,"digest":"sha256:"+digest,"state":"uploaded","size":1} for name,digest in pins.items()]} for tag,pins in MANUAL_PRIOR_PINS.items()}
+                self.releases[old_draft]={"tag_name":old_draft,"draft":True,"prerelease":True,"immutable":False,"assets":[]}
+                self.run={"id":r["runId"],"run_attempt":1,"actor":{"login":"fabjoncela"},"triggering_actor":{"login":"fabjoncela"},"head_sha":source,"head_branch":tag,"event":"workflow_dispatch","status":"completed","conclusion":"success","path":".github/workflows/cafe-managed-github-release.yml","repository":{"full_name":REPO},"head_repository":{"full_name":REPO}}
+            def get(self,path):
+                if path=="git/ref/tags/"+tag:
+                    return {"ref":"refs/tags/"+tag,"object":{"type":"tag","sha":MANUAL_TAG_OBJECT}}
+                if path=="git/tags/"+MANUAL_TAG_OBJECT:
+                    return {"sha":MANUAL_TAG_OBJECT,"tag":tag,"object":{"type":"commit","sha":source}}
+                if path.startswith("git/ref/tags/"):
+                    t=path.removeprefix("git/ref/tags/")
+                    if t not in MANUAL_PRIOR_PINS:raise AssertionError("Unexpected prior tag")
+                    return {"ref":"refs/tags/"+t,"object":{"type":"commit","sha":MANUAL_PRIOR_SOURCE}}
+                if path=="actions/runs/"+env["CORE_BUILD_RUN"]:return self.run
+                return self.releases[path.removeprefix("releases/tags/")]
+            def pages(self,path,field):
+                if path=="releases":return list(self.releases.values())
+                if path=="actions/runs/"+env["CORE_BUILD_RUN"]+"/jobs":
+                    return [{"name":n,"conclusion":"success"} for n in ("fixtures","candidate")]+[{"name":"publish-home","conclusion":"skipped"}]
+                if path=="actions/runs/"+env["CORE_BUILD_RUN"]+"/artifacts":
+                    return [{"name":n,"expired":False,"id":r[i],"digest":"sha256:"+r[h],"workflow_run":{"id":r["runId"],"head_sha":source}} for n,i,h in (("cafe-github-runtime-review-not-for-install","artifactId","artifactSha256"),("cafe-github-core-setup-not-activated","setupArtifactId","setupArtifactSha256"))]
+                raise AssertionError("Unexpected operation")
+        api=ReadOnly()
+        result=prepare_manual(api,env)
+        self.assertEqual(result["prior_version"],"2026.12.26.10")
+        self.assertEqual(result["prior_source"],MANUAL_PRIOR_SOURCE)
+        self.assertEqual(json.loads(result["expected_receipt"]),r)
+        self.assertEqual(api.releases[old_draft]["assets"],[])
+        # A newer complete-by-name but unsafe pair cannot be selected.
+        old_setup="cafe-github-core-setup-v2026.12.27.1"
+        api.releases[old_setup]={"tag_name":old_setup,"draft":True,"prerelease":True,"immutable":False,"assets":[]}
+        with self.assertRaises(ValueError):prepare_manual(api,env)
+        del api.releases[old_setup]
+        # A candidate destination draft is never admitted.
+        api.releases[tag]={"tag_name":tag,"draft":True}
+        with self.assertRaises(ValueError):prepare_manual(api,env)
+
     def test_manual_review_closed_owner_and_exact_inventory(self):
         r=MANUAL_RECEIPT
-        env={"GITHUB_ACTOR":"fabjoncela","GITHUB_TRIGGERING_ACTOR":"fabjoncela","CORE_VERSION":"2026.12.27.1","CORE_SOURCE":r["source"],"CORE_BUILD_RUN":str(r["runId"])}
+        env={"GITHUB_ACTOR":"fabjoncela","GITHUB_TRIGGERING_ACTOR":"fabjoncela","CORE_VERSION":"2026.12.27.3","CORE_SOURCE":r["source"],"CORE_BUILD_RUN":str(r["runId"])}
         expected={"version":env["CORE_VERSION"],"source":r["source"],"build_run":str(r["runId"]),"prior_version":"2026.12.26.10","prior_source":MANUAL_PRIOR_SOURCE,"artifact_id":str(r["artifactId"]),"artifact_sha":r["artifactSha256"],"setup_artifact_id":str(r["setupArtifactId"]),"setup_artifact_sha":r["setupArtifactSha256"]}
         class ReadOnly:
             def __init__(self):
