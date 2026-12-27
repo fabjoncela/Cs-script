@@ -156,3 +156,29 @@ if(@(`$row).Count -ne 1 -or `$row.tag -cne 'cafe-github-core-v2026.12.22.4'){thr
     if($resolved.StartsWith($temp,[StringComparison]::OrdinalIgnoreCase) -and (Split-Path -Leaf $resolved) -cmatch '^CafePairFixture-[a-f0-9]{32}$' -and -not ((Get-Item -LiteralPath $resolved).Attributes -band [IO.FileAttributes]::ReparsePoint)){Remove-Item -LiteralPath $resolved -Recurse -Force}
 }
 'PASS: actual paired wrapper rejects unadmitted/nonowner/rerun/routine modes; inert sibling only receives one exact frozen row, four ordered calls.'
+# Exact upload helper is exercised with a mocked transport, never a live upload.
+$publisherSource=Join-Path $PSScriptRoot 'Publish-CafeGitHubCoreRuntime.ps1'
+$tokens=$null;$parseErrors=$null
+$ast=[Management.Automation.Language.Parser]::ParseFile($publisherSource,[ref]$tokens,[ref]$parseErrors)
+if($parseErrors.Count){throw 'Publisher parse errors.'}
+$helper=$ast.Find({param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -ceq 'Send-CafeExactDraftAsset'},$true)
+if(-not $helper){throw 'Missing exact ID upload helper.'}
+. ([scriptblock]::Create($helper.Extent.Text))
+$names=@('cafe-core-setup.zip')
+$files=@{'cafe-core-setup.zip'=@{Path='fixture.zip'}}
+$script:uploadCalls=0
+function Invoke-WebRequest {
+    param([switch]$UseBasicParsing,[string]$Method,[string]$Uri,[string]$InFile,[string]$ContentType,[hashtable]$Headers,[int]$MaximumRedirection,[int]$TimeoutSec,$ErrorAction)
+    $script:uploadCalls++
+    if($Uri -cne 'https://uploads.github.com/repos/fabjoncela/Cs-script/releases/123/assets?name=cafe-core-setup.zip' -or
+       $Method -cne 'Post' -or $InFile -cne 'fixture.zip' -or $ContentType -cne 'application/octet-stream' -or $MaximumRedirection -ne 0){
+        throw 'Unexpected scoped upload destination or request.'
+    }
+    [pscustomobject]@{StatusCode=201}
+}
+Send-CafeExactDraftAsset 123 'cafe-core-setup.zip'
+Assert-Rejected {Send-CafeExactDraftAsset 0 'cafe-core-setup.zip'} 'zero upload id'
+Assert-Rejected {Send-CafeExactDraftAsset 123 '../bad.zip'} 'foreign upload leaf'
+if($script:uploadCalls -ne 1){throw 'Unexpected mocked upload count.'}
+Remove-Item Function:\Invoke-WebRequest
+'PASS: paired upload targets only exact release ID, allowed leaf, no redirects; invalid targets never invoke transport.'

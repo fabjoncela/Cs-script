@@ -15,6 +15,11 @@ on:
           - Runtime
           - Setup
           - Both
+      paired_receipt_sha256:
+        description: SHA-256 of canonical exact approved pair row (required for Both only)
+        required: false
+        type: string
+        default: ''
       routine_pilot_run:
         description: Exact retained successful routine pilot; blank uses existing protected manual approval
         required: false
@@ -88,6 +93,7 @@ jobs:
         env:
           ENABLED: ${{ vars.CAFE_CORE_PAIRED_PROMOTION_ENABLED }}
           ROUTINE: ${{ inputs.routine_pilot_run }}
+          PAIR_SHA: ${{ inputs.paired_receipt_sha256 }}
         run: |
           set -euo pipefail
           test "$ENABLED" = true
@@ -95,6 +101,7 @@ jobs:
           test "$GITHUB_TRIGGERING_ACTOR" = fabjoncela
           test "$GITHUB_RUN_ATTEMPT" = 1
           test -z "$ROUTINE"
+          [[ "$PAIR_SHA" =~ ^[a-f0-9]{64}$ ]]
 
   publish-pair:
     needs: paired-admission
@@ -121,6 +128,7 @@ jobs:
         env:
           CAFE_CORE_PAIRED_PROMOTION_ENABLED: ${{ vars.CAFE_CORE_PAIRED_PROMOTION_ENABLED }}
           APPROVED_CORE_PROMOTIONS: ${{ vars.CAFE_CORE_APPROVED_PROMOTIONS }}
+          REQUESTED_PAIR_SHA256: ${{ inputs.paired_receipt_sha256 }}
           REQUESTED_CORE_PACKAGE: ${{ inputs.package }}
           REQUESTED_CORE_VERSION: ${{ inputs.version }}
           ROUTINE_PILOT_RUN: ${{ inputs.routine_pilot_run }}

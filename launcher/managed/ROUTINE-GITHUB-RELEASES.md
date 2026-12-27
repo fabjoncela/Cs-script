@@ -80,4 +80,11 @@ The isolated PR workflow runs offline fixtures only. It has contents:read and
 no workflow_dispatch, publication, tag or production environment. Actual plan
 creation/synchronization still requires the separately reviewed explicit owner
 release-intent path; after that, the existing protected real Setup/Update/Rollback
-and promotion chain must remain intact. No old plan or production flag changed.
+and promotion chain must remain intact. No old plan or production flag changed.For Both, supply the SHA-256 of the selected complete canonical approval row
+(array of one row, sorted keys, compact UTF-8 JSON without a trailing newline)
+as paired_receipt_sha256 before reviewer approval. The protected job compares
+the canonical protected row digest again after approval and declines any drift.
+The paired path uses a fixed HTTPS upload host and created release ID, validates
+the exact draft inventory after each upload, rechecks both final tags, and
+checks Latest identity before and after publication. Any failure requires manual
+readback; do not retry Both after a partial publication.

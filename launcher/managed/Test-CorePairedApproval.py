@@ -1,4 +1,5 @@
 """Disposable pure fixtures for the exact paired approval and workflow boundary."""
+import hashlib
 import importlib.util
 import json
 from pathlib import Path
@@ -37,12 +38,18 @@ class PairedApprovalTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as folder:
             out = Path(folder) / "output"
             env = {**PAIR.SCOPE, "GITHUB_OUTPUT": str(out), "REQUESTED_CORE_VERSION": VERSION,
-                   "APPROVED_CORE_PROMOTIONS": json.dumps([ROW])}
+                   "APPROVED_CORE_PROMOTIONS": json.dumps([ROW]),
+                   "REQUESTED_PAIR_SHA256": hashlib.sha256(PAIR.freeze(json.dumps([ROW]), VERSION).encode()).hexdigest()}
             for key in PAIR.SCOPE:
                 with self.assertRaises(ValueError):
                     PAIR.verify_and_write({**env, key: "wrong"})
             with self.assertRaises(ValueError):
                 PAIR.verify_and_write({**env, "ROUTINE_PILOT_RUN": "123"})
+            for wrong in ("", "0" * 64, "A" * 64):
+                with self.assertRaises(ValueError):
+                    PAIR.verify_and_write({**env, "REQUESTED_PAIR_SHA256": wrong})
+            with self.assertRaises(ValueError):
+                PAIR.verify_and_write({**env, "APPROVED_CORE_PROMOTIONS": json.dumps([{**ROW, "runId": 4}])})
             self.assertFalse(out.exists())
             PAIR.verify_and_write(env)
             self.assertEqual(json.loads(out.read_text().split("=", 1)[1]), [ROW])
@@ -58,6 +65,7 @@ class PairedApprovalTests(unittest.TestCase):
         self.assertEqual(pair.count("secrets.CAFE_CORE_IMMUTABILITY_READ_TOKEN"), 1)
         self.assertEqual(pair.count("github.token"), 1)
         self.assertNotIn("CAFE_IMMUTABILITY_READ_TOKEN", pair)
+        self.assertIn("inputs.paired_receipt_sha256", pair)
         self.assertIn("steps.pair-approval.outputs.receipt", pair)
         self.assertIn("steps.pair-lock.outputs.iso", pair)
         self.assertIn("inputs.package != 'Both'", text.split("  paired-admission:\n", 1)[0])

@@ -1,4 +1,5 @@
 """Freeze one exact complete protected Core row; no network or release action."""
+import hashlib
 import json
 import os
 import re
@@ -57,6 +58,9 @@ def verify_and_write(env):
     if any(env.get(k) != v for k, v in SCOPE.items()) or env.get("ROUTINE_PILOT_RUN") or not env.get("GITHUB_OUTPUT"):
         raise ValueError("Explicit admitted protected Core pair required")
     row = freeze(env.get("APPROVED_CORE_PROMOTIONS"), env.get("REQUESTED_CORE_VERSION", ""))
+    pinned = env.get("REQUESTED_PAIR_SHA256", "")
+    if not HEX.fullmatch(pinned) or hashlib.sha256(row.encode("utf-8")).hexdigest() != pinned:
+        raise ValueError("Exact pair approval changed or was not pinned before review")
     with open(env["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
         output.write("receipt=" + row + "\n")
 

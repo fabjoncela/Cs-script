@@ -848,3 +848,9 @@ receive this correction; their old helper may still need the exact shared
 cache. Native historical/current isolated fixture covers parallel scopes and
 same-digest acquisition, offline rollback, owner mismatch, tamper refusal and
 exact immutable repair without sending real commands or network requests.
+The default-off, owner-only paired Core promotion requires an explicit canonical
+approval row SHA-256 at dispatch, rechecked inside the genuine protected reviewer
+job. Paired uploads target the exact newly created release ID with closed names,
+no redirects, and incremental inventory checks; both tag sources and Latest
+are rechecked. Separate operational authorization and protected admission remain
+required; source tests alone do not enable the route.

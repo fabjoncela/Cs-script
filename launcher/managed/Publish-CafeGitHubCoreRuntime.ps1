@@ -17,6 +17,7 @@ if($RoutinePilotRunId){
 }
 $approved=Get-CafeCorePromotionApproval $Version $receipt $Package
 $setup=$Package -ceq 'Setup'
+$paired=$env:REQUESTED_CORE_PACKAGE -ceq 'Both'
 $sourceRef="refs/tags/$($approved.tag)"
 $tag=if($setup){"cafe-github-core-setup-v$Version"}else{$approved.tag}
 if(-not $env:GH_TOKEN){throw 'A Core release credential is required.'}
@@ -30,14 +31,14 @@ function Read-CafeApi([string]$Endpoint){
     if($LASTEXITCODE -ne 0){throw 'GitHub release, artifact or repository policy read failed.'}
     $json | ConvertFrom-Json -ErrorAction Stop
 }
-function Assert-CafeAssets($Release,[bool]$Draft){
+function Assert-CafeAssets($Release,[bool]$Draft,[string[]]$ExpectedNames=$names){
     if($Release.tag_name -cne $tag -or $Release.draft -isnot [bool] -or $Release.draft -ne $Draft -or
        $Release.prerelease -isnot [bool] -or -not $Release.prerelease -or
        (-not $Draft -and ($Release.immutable -isnot [bool] -or -not $Release.immutable -or -not $Release.published_at)) -or
-       @($Release.assets).Count -ne $names.Count){throw 'Release state or asset count did not match.'}
+       @($Release.assets).Count -ne $ExpectedNames.Count){throw 'Release state or asset count did not match.'}
     $seen=@{}
     foreach($asset in $Release.assets){
-        if($asset.name -cnotin $names -or $seen.ContainsKey($asset.name)){throw 'Unexpected or duplicate Core asset.'}
+        if($asset.name -cnotin $ExpectedNames -or $seen.ContainsKey($asset.name)){throw 'Unexpected or duplicate Core asset.'}
         $expected=$files[$asset.name]
         if($asset.state -cne 'uploaded' -or $asset.size -ne $expected.Size -or $asset.digest -cne ('sha256:'+$expected.Hash)){
             throw 'Uploaded asset differs from the verified candidate.'
@@ -71,14 +72,14 @@ function Assert-CafeDestinationAbsent {
     if($destination -cne 'Missing'){throw 'A Core release destination already exists; inspect before promotion.'}
     Assert-CafeDestinationInventory
 }
-function Assert-CafeCreatedDraft([long]$Id,[bool]$Empty){
+function Assert-CafeCreatedDraft([long]$Id,[bool]$Empty,[string[]]$ExpectedNames=$names){
     Assert-CafeDestinationInventory $Id
     $draftById=Read-CafeApi "releases/$Id"
     if($draftById.id -ne $Id -or $draftById.tag_name -cne $tag -or
        $draftById.draft -isnot [bool] -or -not $draftById.draft -or
        $draftById.prerelease -isnot [bool] -or -not $draftById.prerelease){throw 'Exact created Core draft changed.'}
     if($Empty -and @($draftById.assets).Count){throw 'New Core draft is no longer empty.'}
-    if(-not $Empty){Assert-CafeAssets $draftById $true}
+    if(-not $Empty){Assert-CafeAssets $draftById $true $ExpectedNames}
     # gh release upload resolves by tag. Independently resolve it with the
     # same CLI immediately before use and require the exact newly created ID.
     $view=& $gh release view $tag --repo "github.com/$repo" --json databaseId,isDraft,isPrerelease,tagName
@@ -87,6 +88,25 @@ function Assert-CafeCreatedDraft([long]$Id,[bool]$Empty){
     if($resolved.databaseId -ne $Id -or $resolved.tagName -cne $tag -or
        $resolved.isDraft -isnot [bool] -or -not $resolved.isDraft -or
        $resolved.isPrerelease -isnot [bool] -or -not $resolved.isPrerelease){throw 'Core draft tag does not resolve to the exact created release.'}
+}
+function Read-CafeLatestIdentity {
+    $r=Read-CafeApi 'releases/latest'
+    if(($r.id -isnot [int] -and $r.id -isnot [long]) -or $r.id -lt 1 -or
+       $r.tag_name -isnot [string] -or -not $r.tag_name -or $r.draft -ne $false -or $r.prerelease -ne $false){
+        throw 'Latest release identity is uncertain.'
+    }
+    "$($r.id):$($r.tag_name)"
+}
+function Send-CafeExactDraftAsset([long]$Id,[string]$Name){
+    if($Id -lt 1 -or $Name -cnotin $names){throw 'Invalid exact Core upload destination.'}
+    # Fixed uploads host and created release ID, never resolve a mutable tag to upload.
+    $uri="https://uploads.github.com/repos/fabjoncela/Cs-script/releases/$Id/assets?name=$([Uri]::EscapeDataString($Name))"
+    try{
+        $r=Invoke-WebRequest -UseBasicParsing -Method Post -Uri $uri -InFile $files[$Name].Path -ContentType 'application/octet-stream' -Headers @{
+            Authorization=('Bearer '+$env:GH_TOKEN); Accept='application/vnd.github+json'; 'X-GitHub-Api-Version'='2022-11-28'
+        } -MaximumRedirection 0 -TimeoutSec 60 -ErrorAction Stop
+        if($r.StatusCode -ne 201){throw 'Unexpected upload response.'}
+    }catch{throw 'Exact ID-bound Core upload failed; inspect the draft before retrying.'}
 }
 function Assert-CafePublishPolicy {
     Assert-CafeCoreRecentImmutabilityRead $env:CAFE_REPO_IMMUTABILITY_CHECK_AT ([DateTimeOffset]::UtcNow)
@@ -194,6 +214,8 @@ try{
       '-F','draft=true','-F','prerelease=true','-f','make_latest=false')
     Assert-CafePublishPolicy
     Assert-CafeDestinationAbsent
+    Assert-CafeTag $tag
+    if($paired){$latestBefore=Read-CafeLatestIdentity}
     $created=& $gh @create
     if($LASTEXITCODE -ne 0){throw 'No new Core draft created; existing releases are never replaced.'}
     $draft=$created|ConvertFrom-Json -ErrorAction Stop
@@ -203,15 +225,29 @@ try{
     Assert-CafePublishPolicy
     Assert-CafeTag $tag
     Assert-CafeCreatedDraft $draft.id $true
-    & $gh release upload $tag @paths --repo "github.com/$repo"
-    if($LASTEXITCODE -ne 0){throw 'Core upload failed; release remains a draft.'}
+    if($paired){
+        $uploaded=@()
+        foreach($name in $names){
+            Assert-CafePublishPolicy
+            Assert-CafeTag $tag
+            Assert-CafeCreatedDraft $draft.id ($uploaded.Count -eq 0) $uploaded
+            Send-CafeExactDraftAsset $draft.id $name
+            $uploaded+= $name
+            Assert-CafeCreatedDraft $draft.id $false $uploaded
+        }
+    }else{
+        & $gh release upload $tag @paths --repo "github.com/$repo"
+        if($LASTEXITCODE -ne 0){throw 'Core upload failed; release remains a draft.'}
+    }
     Assert-CafeAssets (Read-CafeApi "releases/$($draft.id)") $true
     Assert-CafePublishPolicy
-    if($setup){Assert-CafeTag $tag}
+    Assert-CafeTag $tag
+    if($paired -and (Read-CafeLatestIdentity) -cne $latestBefore){throw 'Latest release changed; stop before publication.'}
     Assert-CafeCreatedDraft $draft.id $false
     $null=& $gh api --hostname github.com --method PATCH "repos/$repo/releases/$($draft.id)" -F 'draft=false' -F 'prerelease=true' -f 'make_latest=false'
     if($LASTEXITCODE -ne 0){throw 'Core publication not confirmed; inspect GitHub before retrying.'}
-    if($setup){Assert-CafeTag $tag}
+    Assert-CafeTag $tag
+    if($paired -and (Read-CafeLatestIdentity) -cne $latestBefore){throw 'Latest release changed; inspect publication before doing anything else.'}
     Assert-CafeAssets (Read-CafeApi "releases/$($draft.id)") $false
     "Published immutable Core release: https://github.com/$repo/releases/tag/$tag"
 }finally{foreach($stream in $held){$stream.Dispose()}}
