@@ -844,9 +844,11 @@ and public Web Runner session. It is default-off, owner-authenticated with a
 separate short-lived session, and saves only through the backend's append-only
 profile revision transaction. It sends exact base revision and bundle digest,
 refuses stale saves, and returns an idempotent receipt for an exact retry.
-History restore remains a local draft operation. Apply Profile and Apply CS2
-Graphics use the existing fixed Web Runner action tickets, after explicit
-confirmation; the Windows runner retains Steam/account/path, graphics module,
+History restore remains a local draft operation, with separate profile and
+graphics-only history. Apply Profile and Apply CS2 Graphics use the existing
+fixed Web Runner action tickets only when the private editor and Runner origins
+match, after explicit confirmation; otherwise the buttons remain disabled. The
+Windows runner retains Steam/account/path, graphics module,
 CS2-closed, and safe-write checks. No credentials, sync token, Steam ID, local
 path or arbitrary CFG command enters the browser.
 
