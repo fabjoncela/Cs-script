@@ -170,6 +170,18 @@ jobs:
       - name: Reject writes to reserved PowerShell variables
         shell: powershell
         run: '& ./tools/Test-CafePowerShellReservedWrites.ps1'
+      # Balance the existing required jobs, without extra Windows runners
+      # or reducing the shared native/startup test inventory.
+      - name: Test startup and API timing trace without network requests
+        shell: powershell
+        run: |
+          & "$env:GITHUB_WORKSPACE\tools\Test-StartupApiTimings.ps1"
+          & "$env:GITHUB_WORKSPACE\tools\Test-CafeStartupProfileRefresh.ps1"
+      - name: Test exact generated Home startup worker and shared native transport
+        shell: powershell
+        run: |
+          & powershell.exe -NoProfile -NonInteractive -STA -ExecutionPolicy Bypass -File "$env:GITHUB_WORKSPACE\tools\Test-CafeManagedStartupProfileWorker.ps1" -Family Home
+          if($LASTEXITCODE){throw 'Managed Home startup worker fixture failed.'}
 
   core-launcher:
     name: Core fixtures / launcher and timing (PowerShell 5.1)
@@ -194,11 +206,6 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'Deferred native helper fixture failed.' }
           & "$env:GITHUB_WORKSPACE\tools\Test-RdyRepeek.ps1"
           & "$env:GITHUB_WORKSPACE\launcher\managed\Test-CafeSharedEntry.ps1"
-      - name: Test startup and API timing trace without network requests
-        shell: powershell
-        run: |
-          & "$env:GITHUB_WORKSPACE\tools\Test-StartupApiTimings.ps1"
-          & "$env:GITHUB_WORKSPACE\tools\Test-CafeStartupProfileRefresh.ps1"
       - name: Test GitHub API remaining display without extra requests
         shell: powershell
         run: |
@@ -211,11 +218,11 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v7
-      - name: Test exact generated managed startup worker
+      - name: Test exact generated Core startup worker
         shell: powershell
         run: |
-          & powershell.exe -NoProfile -NonInteractive -STA -ExecutionPolicy Bypass -File "$env:GITHUB_WORKSPACE\tools\Test-CafeManagedStartupProfileWorker.ps1"
-          if($LASTEXITCODE){throw 'Managed startup worker fixture failed.'}
+          & powershell.exe -NoProfile -NonInteractive -STA -ExecutionPolicy Bypass -File "$env:GITHUB_WORKSPACE\tools\Test-CafeManagedStartupProfileWorker.ps1" -Family Core
+          if($LASTEXITCODE){throw 'Managed Core startup worker fixture failed.'}
           & powershell.exe -NoProfile -NonInteractive -STA -ExecutionPolicy Bypass -File "$env:GITHUB_WORKSPACE\tools\Test-CafeStartupParallelBackend.ps1"
           if($LASTEXITCODE){throw 'Managed startup parallel backend fixture failed.'}
           & powershell.exe -NoProfile -NonInteractive -STA -ExecutionPolicy Bypass -File "$env:GITHUB_WORKSPACE\tools\Test-CafeCoreStartupStages.ps1"
@@ -226,6 +233,14 @@ jobs:
         run: |
           & powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$env:GITHUB_WORKSPACE\tools\Test-CafeStartupTlsProxyAcceptance.ps1" -ManagedWorkerSource "$env:GITHUB_WORKSPACE\launcher\managed\CafeManagedStartupProfileWorker.ps1"
           if($LASTEXITCODE){throw 'Disposable startup TLS/proxy fixture failed.'}
+      - name: Validate exact portable transition release in fresh native PowerShell
+        shell: powershell
+        run: |
+          # The transition fixture compiles another CafeManagedSetup assembly.
+          # Inspect its metadata in a fresh Windows PowerShell process.
+          $nativePowerShell = Join-Path ([Environment]::SystemDirectory) 'WindowsPowerShell\v1.0\powershell.exe'
+          & $nativePowerShell -NoLogo -NoProfile -NonInteractive -File "$env:GITHUB_WORKSPACE\launcher\managed\Test-CafeManagedTransitionRelease.ps1"
+          if ($LASTEXITCODE -ne 0) { throw "Managed transition release fixture failed ($LASTEXITCODE)." }
 
   core-home-worker:
     name: Core fixtures / Home worker (PowerShell 5.1)
@@ -296,11 +311,7 @@ jobs:
           & "$env:GITHUB_WORKSPACE\launcher\managed\Test-CafeManagedInstallerBuild.ps1"
           & "$env:GITHUB_WORKSPACE\launcher\managed\Test-CafeManagedInstallerAttestation.ps1"
           & "$env:GITHUB_WORKSPACE\launcher\managed\Test-CafeManagedSetupPilot.ps1"
-          # The transition fixture compiles another CafeManagedSetup assembly.
-          # Inspect its metadata in a fresh Windows PowerShell process.
           $nativePowerShell = Join-Path ([Environment]::SystemDirectory) 'WindowsPowerShell\v1.0\powershell.exe'
-          & $nativePowerShell -NoLogo -NoProfile -NonInteractive -File "$env:GITHUB_WORKSPACE\launcher\managed\Test-CafeManagedTransitionRelease.ps1"
-          if ($LASTEXITCODE -ne 0) { throw "Managed transition release fixture failed ($LASTEXITCODE)." }
           & "$env:GITHUB_WORKSPACE\launcher\managed\Test-CafeManagedOperatorUpdate.ps1"
           & "$env:GITHUB_WORKSPACE\launcher\managed\Test-CafeManagedCoreLaunchUpdate.ps1"
           # The default and opt-in installer fixtures compile the same assembly identity.
