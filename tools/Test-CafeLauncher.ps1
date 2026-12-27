@@ -1180,6 +1180,9 @@ try {
         if($homePlayBefore){$script:CafeHomePlayV2=$homePlayValue}else{Remove-Variable CafeHomePlayV2 -Scope Script -ErrorAction Ignore}
     }
     if(-not $actionCard -or $actionCard.IsDisposed -or $actionCard.Parent -ne $detailGrid){throw 'Managed action card did not initialize in the real dashboard.'}
+    # Create only hidden native handles so WinForms propagates sizing through
+    # the tab host and its child tables. Never call Show or ShowDialog.
+    foreach($control in @($form,$root,$tabs,$dashboard,$dashGrid,$profilesGrid,$detailGrid,$actionCard)){[void]$control.Handle}
     $summaryText='Do All completed in order: Apply Profile, Game Graphics, then Play + Settings. Automatic PhysX selection was skipped; the current setting was left unchanged.'
     $script:DashboardActionCardStatus.Text='COMPLETED'
     $script:DashboardActionCardAction.Text='Do All | Provmode'
@@ -1187,7 +1190,11 @@ try {
     $script:DashboardActionCardLast.Text='Last result: '+$summaryText
     function Assert-ManagedActionCardLayout([int]$Width,[int]$Height,[int]$Percent){
         $form.ClientSize=[Drawing.Size]::new($Width,$Height)
-        $form.PerformLayout();$root.PerformLayout();$tabs.PerformLayout();$dashGrid.PerformLayout();$profilesGrid.PerformLayout();$detailGrid.PerformLayout();$actionCard.PerformLayout()
+        $form.PerformLayout();$root.PerformLayout();$tabs.PerformLayout();$dashboard.PerformLayout();$dashGrid.PerformLayout();$profilesGrid.PerformLayout();$detailGrid.PerformLayout();$actionCard.PerformLayout()
+        if($form.ClientSize.Width -ne $Width -or $form.ClientSize.Height -ne $Height -or
+           $root.Width -gt $form.ClientSize.Width -or $root.Height -gt $form.ClientSize.Height){
+            throw ('Managed action card requested native client dimensions were not applied at '+$Percent+'%')
+        }
         if($actionCard.Width -le 0 -or $actionCard.Height -le 0 -or
            $actionCard.Right -gt $detailGrid.ClientSize.Width -or $actionCard.Bottom -gt $detailGrid.ClientSize.Height -or
            $script:SelectedProfileDetails.Right -gt $actionCard.Left -or $script:SelectedProfileHint.Right -gt $actionCard.Left){
@@ -1211,10 +1218,12 @@ try {
         $available=[Drawing.Size]::new($label.ClientSize.Width-$label.Padding.Horizontal,[int]::MaxValue)
         $measured=[Windows.Forms.TextRenderer]::MeasureText($label.Text,$label.Font,$available,$flags)
         $fits=($measured.Height -le ($label.ClientSize.Height-$label.Padding.Vertical))
-        Write-Host ('ManagedActionCardLayout|Scale='+$Percent+'|Width='+$Width+'|Height='+$Height+'|Card='+$actionCard.Width+'x'+$actionCard.Height+'|LongResultFits='+$fits)
+        Write-Host ('ManagedActionCardLayout|Scale='+$Percent+'|ActualClient='+$form.ClientSize.Width+'x'+$form.ClientSize.Height+'|Card='+$actionCard.Width+'x'+$actionCard.Height+'|LongResultFits='+$fits)
+        return $actionCard.Size
     }
-    Assert-ManagedActionCardLayout 960 745 100
-    Assert-ManagedActionCardLayout 1080 825 100
+    $cardMin=Assert-ManagedActionCardLayout 960 745 100
+    $cardNominal=Assert-ManagedActionCardLayout 1080 825 100
+    if($cardMin.Width -ge $cardNominal.Width -or $cardMin.Height -ge $cardNominal.Height){throw 'Managed card did not track the smaller native client size.'}
     # Actual native WinForms font/layout scaling simulation, not changing the
     # desktop monitor or claiming an observed physical DPI.
     $form.Scale([Drawing.SizeF]::new(1.25,1.25))
