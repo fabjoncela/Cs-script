@@ -85,4 +85,27 @@ foreach ($view in @([Microsoft.Win32.RegistryView]::Registry32, [Microsoft.Win32
         }
     } finally { $userBase.Dispose(); $machineBase.Dispose(); $mergedBase.Dispose() }
 }
-Write-Host "PASS: published 0.7.16 warmup updated to exact immutable 0.7.17; both owned schemes and 32/64-bit HKCU/HKCR views agree ($([math]::Round($deadline.Elapsed.TotalSeconds,2)) s)."
+Write-Host "PASS: published 0.7.16 warmup updated to exact immutable 0.7.17; both owned schemes and 32/64-bit HKCU/HKCR views agree."
+
+# Simulate an interruption after the action registration was switched but
+# before the optional check registration was committed. Only the owned fixture
+# key is removed on this ephemeral account. A later normal entry repairs it.
+Remove-Item -LiteralPath $checkKey -Recurse -Force
+$repair = Start-Process -FilePath $newPath -ArgumentList @('"cafelauncher://v1/warmup"', '--after-update') -PassThru -Wait -WindowStyle Hidden
+if ($repair.ExitCode -ne 0 -or -not (Test-Path -LiteralPath $checkKey) -or
+    (Get-Item -LiteralPath "$checkKey\shell\open\command").GetValue('') -cne $expected) {
+    throw 'Published 0.7.17 did not repair its missing owned check route.'
+}
+Write-Host 'PASS: an interrupted update with a missing check route was repaired on the next normal entry.'
+
+# A changed command is no longer an owned check registration. Do not
+# overwrite it merely because the ownership marker still exists.
+$foreign = '"C:\ForeignFixture\Other.exe" "%1"'
+(Get-Item -LiteralPath "$checkKey\shell\open\command").SetValue('', $foreign, [Microsoft.Win32.RegistryValueKind]::String)
+$refusal = Start-Process -FilePath $newPath -ArgumentList @('"cafelauncher://v1/warmup"', '--after-update') -PassThru -Wait -WindowStyle Hidden
+if ($refusal.ExitCode -ne 0 -or
+    (Get-Item -LiteralPath "$checkKey\shell\open\command").GetValue('') -cne $foreign -or
+    (Get-Item -LiteralPath "$actionKey\shell\open\command").GetValue('') -cne $expected) {
+    throw 'Published 0.7.17 overwrote a foreign check command or changed the action route.'
+}
+Write-Host 'PASS: a tampered/foreign check command was preserved and the owned action route remained exact.'
