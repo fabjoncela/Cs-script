@@ -1,0 +1,42 @@
+name: Control Center installed-only capture source review
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/cafe-control-center-installed271-capture-review.yml'
+      - 'launcher/control-center/*Installed*Review.ps*'
+      - 'launcher/control-center/*InstalledOnlyReview.ps*'
+      - 'launcher/control-center/native/NativeInstalled271*'
+      - 'launcher/control-center/native/installed-proof-271.review.json'
+      - 'launcher/control-center/native/FirstAdoptionPlan.cs'
+      - 'launcher/control-center/native/ReviewResourceClosure.cs'
+      - 'launcher/control-center/native/HeldReviewResources.cs'
+      - 'launcher/control-center/CafeControlCenterInstall.psm1'
+      - 'launcher/control-center/CafeControlCenterIndependentProof.psm1'
+      - 'launcher/control-center/CafeControlCenterHomeStatusConsumerReview.ps1'
+      - 'launcher/control-center/CafeControlCenterHomeStatusTransportReview.ps1'
+      - 'launcher/managed/CafeManagedInstallerAttestation.psm1'
+      - 'launcher/managed/CafeManagedGitHubRuntimeAttestation.psm1'
+      - 'launcher/managed/CafeManagedGitHubReleaseLocator.psm1'
+      - 'home-remote/managed/CafeManagedCore.psm1'
+      - 'home-remote/managed/CafeManagedGitHubStarterLegacyFence.psm1'
+      - '.gitattributes'
+permissions:
+  contents: read
+jobs:
+  inert-installed-only:
+    if: github.repository == 'fabjoncela/Cs-script' && github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: windows-2025
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Review canonical exact manifest and pure projections
+        shell: powershell
+        run: ./launcher/control-center/Test-CafeCenterInstalledProofManifestReview.ps1
+      - name: Review historical installed-only scope refusal
+        shell: powershell
+        run: ./launcher/control-center/Test-CafeCenterOwner266InstalledOnlyReview.ps1
+      - name: Review incomplete native proof closure and inert receipt only
+        shell: powershell
+        run: ./launcher/control-center/Test-CafeCenterInstalled271CaptureReview.ps1
