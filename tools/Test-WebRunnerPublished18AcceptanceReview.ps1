@@ -83,6 +83,15 @@ foreach($name in $names){
 }
 $headers=@{'User-Agent'='CafeLauncher-WebRunner-Hosted-Review';'Accept'='application/vnd.github+json'}
 $apiHeaders=@{'User-Agent'='CafeLauncher-WebRunner-Hosted-Review';'Accept'='application/vnd.github+json';'Authorization'=('Bearer '+$env:GH_TOKEN);'X-GitHub-Api-Version'='2022-11-28'}
+function Clear-CafeRunnerWarmupCredential {
+    # Actual GitHub proof verification already finished; only the in-memory
+    # read-only API headers remain. Never inherit a token into Runner children.
+    foreach($name in @('GH_TOKEN','GITHUB_TOKEN')){
+        [Environment]::SetEnvironmentVariable($name,$null,'Process')
+        if($null -ne [Environment]::GetEnvironmentVariable($name,'Process')){throw 'Runner child credential scrub failed.'}
+    }
+}
+Clear-CafeRunnerWarmupCredential
 function Get-ExactRelease([string]$Version,[long]$Id,$Pins,[bool]$Latest=$false){
     $tag="cafelauncher-web-runner-v$Version"
     $route=if($Latest){'latest'}else{"tags/$tag"}
@@ -215,6 +224,9 @@ function Assert-BothViews([string]$Image,[string]$CheckCommand,[bool]$Partial=$f
     }
 }
 function Invoke-Warmup([string]$Image,[bool]$AfterUpdate=$true){
+    foreach($name in @('GH_TOKEN','GITHUB_TOKEN')){
+        if($null -ne [Environment]::GetEnvironmentVariable($name,'Process')){throw 'Runner child credential process environment not clean.'}
+    }
     # Fixed no-action warmup only; never issue any real ticket, URI check,
     # hardware inspection, profile apply, or browser connection. Follow-up
     # scenarios suppress update discovery; this flag grants no repair authority.
