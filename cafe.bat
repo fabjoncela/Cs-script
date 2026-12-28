@@ -435,13 +435,27 @@ function Write-CafeStartupStageMarker([string]$Stage){
     try{
         if($env:CAFE_STARTUP_STAGE_MARKERS -cne '1' -or [string]::IsNullOrWhiteSpace($env:CAFE_STARTUP_STAGE_LOG)){return}
         $path=[IO.Path]::GetFullPath($env:CAFE_STARTUP_STAGE_LOG)
-        $temp=[IO.Path]::GetFullPath([IO.Path]::GetTempPath()).TrimEnd('\')+'\'
-        if(-not $path.StartsWith($temp,[StringComparison]::OrdinalIgnoreCase) -or
+        $temp=[IO.Path]::GetFullPath([IO.Path]::GetTempPath()).TrimEnd('\')
+        if([IO.Path]::GetDirectoryName($path) -ine $temp -or
+           [IO.Path]::GetFileName($path) -cnotmatch '\ACafeStartupStage-[a-f0-9]{32}\.log\z' -or
            $Stage -cnotin @('PayloadEntry','FormConstructed','FirstPaint','ProfileSettled','UpdateSettled')){return}
         if(-not (Get-Variable CafeStartupStageMarkersWritten -Scope Script -ErrorAction SilentlyContinue)){$script:CafeStartupStageMarkersWritten=@{}}
         if($script:CafeStartupStageMarkersWritten.ContainsKey($Stage)){return}
+        if(-not (Get-Variable CafeStartupStageStream -Scope Script -ErrorAction SilentlyContinue)){
+            # Require an ordinary TEMP ancestry and a new direct child; never
+            # append to an existing leaf (including a link). Keep the created
+            # file held read-share-only throughout this launch.
+            for($dir=[IO.DirectoryInfo]::new($temp);$null -ne $dir;$dir=$dir.Parent){
+                if(($dir.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0){return}
+            }
+            $script:CafeStartupStageStream=[IO.File]::Open($path,[IO.FileMode]::CreateNew,[IO.FileAccess]::Write,[IO.FileShare]::Read)
+            $script:CafeStartupStagePath=$path
+        }
+        if($script:CafeStartupStagePath -ine $path){return}
         $line=('{0}|{1}|{2}{3}' -f $Stage,[Diagnostics.Stopwatch]::GetTimestamp(),[Diagnostics.Stopwatch]::Frequency,[Environment]::NewLine)
-        [IO.File]::AppendAllText($path,$line,[Text.UTF8Encoding]::new($false))
+        $bytes=[Text.UTF8Encoding]::new($false).GetBytes($line)
+        $script:CafeStartupStageStream.Write($bytes,0,$bytes.Length)
+        $script:CafeStartupStageStream.Flush()
         $script:CafeStartupStageMarkersWritten[$Stage]=$true
     }catch{} # Diagnostics must never change startup or verification behavior.
 }
@@ -14834,4 +14848,6 @@ $form.Add_Shown({
 if(Test-Path Function:Start-CafeGitHubCoreBackgroundUpdateBanner){$form.Add_Shown({Start-CafeGitHubCoreBackgroundUpdateBanner $form $subtitle})}
 Complete-CafeTimingOperation -Id $script:DashboardFinalizationTimingId -Outcome 'Success'
 Write-CafeStartupStageMarker 'FormConstructed'
-[void]$form.ShowDialog()
+try{[void]$form.ShowDialog()}finally{
+    if(Get-Variable CafeStartupStageStream -Scope Script -ErrorAction SilentlyContinue){try{$script:CafeStartupStageStream.Dispose()}catch{}}
+}

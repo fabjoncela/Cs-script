@@ -16,20 +16,53 @@ if(-not $stageMarkerAst){throw 'Diagnostic startup stage marker is missing.'}
 $oldStageEnabled=$env:CAFE_STARTUP_STAGE_MARKERS
 $oldStageLog=$env:CAFE_STARTUP_STAGE_LOG
 $stageLog=Join-Path ([IO.Path]::GetTempPath()) ('CafeStartupStage-'+[guid]::NewGuid().ToString('N')+'.log')
+$existingLog=Join-Path ([IO.Path]::GetTempPath()) ('CafeStartupStage-'+[guid]::NewGuid().ToString('N')+'.log')
+$junctionPath=Join-Path ([IO.Path]::GetTempPath()) ('CafeStartupStage-'+[guid]::NewGuid().ToString('N')+'.log')
+$junctionTarget=Join-Path $repoRoot ('CafeStageTarget-'+[guid]::NewGuid().ToString('N'))
+$junctionCreated=$false;$targetCreated=$false
+function Read-HeldCafeStageRows([string]$Path){
+    $reader=[IO.StreamReader]::new([IO.File]::Open($Path,[IO.FileMode]::Open,[IO.FileAccess]::Read,[IO.FileShare]::ReadWrite))
+    try{while(-not $reader.EndOfStream){$reader.ReadLine()}}finally{$reader.Dispose()}
+}
 try{
     $env:CAFE_STARTUP_STAGE_LOG=$stageLog
     $env:CAFE_STARTUP_STAGE_MARKERS='0'
     Write-CafeStartupStageMarker 'PayloadEntry'
     if(Test-Path -LiteralPath $stageLog){throw 'Disabled startup marker wrote a file.'}
     $env:CAFE_STARTUP_STAGE_MARKERS='1'
+    # Test both an existing direct leaf and a real TEMP junction before the
+    # successful marker opens its held stream. No admin or symlink privilege.
+    [IO.File]::WriteAllText($existingLog,'unchanged')
+    $env:CAFE_STARTUP_STAGE_LOG=$existingLog
+    Write-CafeStartupStageMarker 'PayloadEntry'
+    if([IO.File]::ReadAllText($existingLog) -cne 'unchanged'){throw 'Existing marker leaf was modified.'}
+    $null=New-Item -ItemType Directory -Path $junctionTarget -ErrorAction Stop;$targetCreated=$true
+    $null=New-Item -ItemType Junction -Path $junctionPath -Target $junctionTarget -ErrorAction Stop;$junctionCreated=$true
+    if(([IO.File]::GetAttributes($junctionPath) -band [IO.FileAttributes]::ReparsePoint) -eq 0){throw 'Junction fixture is not a reparse point.'}
+    $env:CAFE_STARTUP_STAGE_LOG=$junctionPath
+    Write-CafeStartupStageMarker 'PayloadEntry'
+    if(@([IO.Directory]::GetFileSystemEntries($junctionTarget)).Count -ne 0){throw 'Direct junction leaf was modified.'}
+    $leaf=[IO.Path]::GetFileName($stageLog)
+    $env:CAFE_STARTUP_STAGE_LOG=Join-Path $junctionPath $leaf
+    Write-CafeStartupStageMarker 'PayloadEntry'
+    if(Test-Path -LiteralPath (Join-Path $junctionTarget $leaf)){throw 'Nested junction marker escaped TEMP.'}
+    $env:CAFE_STARTUP_STAGE_LOG=$stageLog
     Write-CafeStartupStageMarker 'PayloadEntry'
     Write-CafeStartupStageMarker 'PayloadEntry'
     Write-CafeStartupStageMarker 'payloadentry'
     Write-CafeStartupStageMarker 'UnreviewedStage'
-    $rows=@([IO.File]::ReadAllLines($stageLog))
+    $rows=@(Read-HeldCafeStageRows $stageLog)
     if($rows.Count -ne 1 -or $rows[0] -notmatch '^PayloadEntry\|\d+\|\d+$'){
         throw 'Startup marker must write each canonical stage once and refuse other names.'
     }
+    $switchedLog=Join-Path ([IO.Path]::GetTempPath()) ('CafeStartupStage-'+[guid]::NewGuid().ToString('N')+'.log')
+    $env:CAFE_STARTUP_STAGE_LOG=$switchedLog
+    Write-CafeStartupStageMarker 'FormConstructed'
+    if(Test-Path -LiteralPath $switchedLog){throw 'A held marker changed paths.'}
+    $writeRejected=$false
+    try{$competing=[IO.File]::Open($stageLog,[IO.FileMode]::Open,[IO.FileAccess]::Write,[IO.FileShare]::ReadWrite);$competing.Dispose()}
+    catch [IO.IOException]{$writeRejected=$true}
+    if(-not $writeRejected){throw 'A competing writer opened the held marker.'}
     $env:CAFE_STARTUP_STAGE_LOG=Join-Path $repoRoot ('CafeStartupStage-'+[guid]::NewGuid().ToString('N')+'.log')
     # Use a stage that has not been marked; duplicate suppression must not
     # accidentally make the outside-TEMP negative test pass.
@@ -40,7 +73,7 @@ try{
         Write-CafeStartupStageMarker $stage
         Write-CafeStartupStageMarker $stage
     }
-    $rows=@([IO.File]::ReadAllLines($stageLog))
+    $rows=@(Read-HeldCafeStageRows $stageLog)
     $expectedStages=@('PayloadEntry','FormConstructed','FirstPaint','ProfileSettled','UpdateSettled')
     if($rows.Count -ne $expectedStages.Count){throw 'Startup markers did not emit exactly five canonical rows.'}
     for($index=0;$index -lt $expectedStages.Count;$index++){
@@ -53,7 +86,11 @@ try{
 }finally{
     $env:CAFE_STARTUP_STAGE_MARKERS=$oldStageEnabled
     $env:CAFE_STARTUP_STAGE_LOG=$oldStageLog
+    if(Get-Variable CafeStartupStageStream -Scope Script -ErrorAction SilentlyContinue){$script:CafeStartupStageStream.Dispose()}
     if(Test-Path -LiteralPath $stageLog){Remove-Item -LiteralPath $stageLog}
+    if(Test-Path -LiteralPath $existingLog){Remove-Item -LiteralPath $existingLog}
+    if($junctionCreated){[IO.Directory]::Delete($junctionPath)}
+    if($targetCreated){[IO.Directory]::Delete($junctionTarget)}
 }
 $traceMatch=[regex]::Match($source,"(?s)Add-Type -Language CSharp -TypeDefinition @'\r?\n(.*?)\r?\n'@")
 if(-not $traceMatch.Success){throw 'The in-memory timing recorder definition was not found.'}
