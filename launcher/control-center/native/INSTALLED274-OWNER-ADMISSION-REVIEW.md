@@ -44,8 +44,10 @@ The local disposable Windows fixture `Test-InstalledSelectionPathFence.ps1`
 compiles the actual native fence and observed sharing violations for a
 competing module write, module delete and ancestor rename; rename succeeded
 after release. It is included in the installed-proof source CI workflow for a
-future exact-source run. This later source fixture does not attest or admit
-the already-built candidate above, and is not paired-PC acceptance.
+future exact-source run. The fence source blob is `6bc7c867395d8af2f4a2c83873d421f13af465f0`
+at both the candidate's `66a2d5e` commit and this review branch. This later
+source fixture does not attest or admit the already-built candidate above,
+and is not paired-PC acceptance.
 
 On the existing paired account, a fresh read-only precheck would need to
 establish full held runtime/Agent and Controller bytes and proofs, exact
