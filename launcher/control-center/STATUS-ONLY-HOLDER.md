@@ -56,3 +56,30 @@ shortcut that the selected proof host checks. A separate holder admission
 and exact future shortcut/rollback source remain required before live use.
 No selection, installation, registration, shortcut, pairing, task, user
 capture or control change by this work.
+
+## Separate last-verified usability candidate (not admitted)
+
+The genuine installed holder was opened and displayed its intentional 15s
+stale state; subsequent unavailable observation supplies no fresh receipt.
+The old holder discards accepted timestamp/versions and all failure reasons.
+The new explicit `-LastVerifiedReview` generator selects a separate exact
+29763-byte template, SHA-256
+`981217abbd5a73ff688a1de8f3e91843ca56f43f986ef037e5e4eae35efabab1`.
+The original 26301-byte generator default and installed admission pins stay
+unchanged. The new candidate preserves last accepted exact installed versions
+only in the open window, with observed UTC and a clear Last verified (stale)
+label after expiry or failed explicit refresh. Starter, live health, running,
+startup and operational permissions remain Unknown/disabled. No first failed
+capture creates history, no unverified new receipt replaces it, no persistent
+record or automatic retry. Closed redacted capture outcomes never expose raw
+native output/errors. The distinct verified-status title/notice identifies this
+view; the ordinary Center is not the proof holder.
+
+The existing build-only workflow can select this candidate only with
+`holder_only=true`, `holder_last_verified=true`, the exact same approved
+1699-byte plan/digest, reviewed main owner attempt one and explicit
+`BUILD-LAST-VERIFIED-HOLDER-NO-INSTALL`. No extra workflow, release, installation
+or native owner operation. Real disposable form tests use genuine existing
+proof inputs and structural timestamps only to exercise stale/failed-refresh
+presentation; they are not actual native acceptance. The new candidate requires
+its own independent attestation and separate exact admission before live use.
