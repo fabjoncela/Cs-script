@@ -5,6 +5,7 @@ on:
       - '.github/workflows/cafe-control-center-durable-status-holder-build.yml'
       - 'launcher/control-center/*DurableStatusHolder*'
       - 'launcher/control-center/*DurableStatusDiagnostics*'
+      - 'launcher/control-center/*DurableStatusLaunch*'
       - 'launcher/control-center/native/ManagedReleaseFixtureEvidence.psm1'
   workflow_dispatch:
     inputs:
@@ -44,6 +45,9 @@ jobs:
       - name: Exact source composition and hidden holder form/refusal fixture
         shell: powershell
         run: ./launcher/control-center/Test-CafeCenterDurableStatusHolderReview.ps1
+      - name: Disarmed ordinary Settings and tray route fixture
+        shell: powershell
+        run: ./launcher/control-center/Test-CafeCenterDurableStatusLaunchRouteReview.ps1
       - name: Fixed hosted metadata, ZIP and non-dispatch guard review
         shell: pwsh
         run: ./launcher/control-center/Test-CafeCenterDurableStatusHolderHostedReview.ps1
