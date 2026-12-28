@@ -54,8 +54,22 @@ are refused. Retain the returned original receipt for rollback.
    `Install-CafeVerifiedStatusOnlyHolder` with the three exact retained
    artifact directories. Record its returned identity/digest; stop if any
    stage is deferred or unconfirmed. Do not force a lock or replay it.
-2. Use the existing separately attended `Switch-CafeVerifiedControlCenter`
-   Home route: Version `2026.12.28.3`, PreviousVersion `2026.12.24.19`,
+2. Use the dedicated separately attended
+   `Switch-CafeVerifiedStatusOnlyHolderSelection` Home route. It fixes the
+   exact reviewed .28.3/.19 pair and verifies all five retained artifact
+   subjects plus the actual independent prior proof before native
+   ShouldProcess. The scope digest and original link identity/digest must
+   match the already staged holder receipt. It checks the existing ordinary
+   idle/owner/pair/task scope; only after real native consent, waits at most
+   2500ms for an existing activity-lock sharing violation (125ms cadence).
+   This is the same bounded permission-to-begin pattern as the desktop
+   route. Each attempt and successful acquisition rechecks fresh idle and
+   scope, takes no other gate while waiting, never creates or closes the
+   Agent's lock, and stops on other errors, unsafe activity or timeout.
+   It then owns the existing desktop-session fence and invokes the existing
+   single canonical switching transaction with its own install lock; it
+   never retries the operation itself. The generic Switch export remains
+   unchanged. Exact pair: Version `2026.12.28.3`, PreviousVersion `2026.12.24.19`,
    ApprovedSourceSha `70cb16f564936c81d009321f788422ed452706c2`,
    PreviousApprovedSourceSha `a3323f66df81db23c45a3857ba7a2725e009bb72`,
    exact new companion digest above and old digest
@@ -72,9 +86,8 @@ are refused. Retain the returned original receipt for rollback.
    Cafe/Agent 28.2 and Controller 26.6; live health/Starter/control authority
    remain Unknown/disabled. An absent or failed capture is not acceptance.
 4. If selection/observation fails, do not repeat it. Inspect actual canonical
-   selection. If .28.3 was selected, use the existing exact reverse Switch
-   with `-Rollback`, swapped versions/sources/digests/files/proofs (old .19
-   target/new .28.3 previous). If the separate holder link was created,
+   selection. If .28.3 was selected, use the dedicated exact reverse Switch
+   with `-Rollback` (fixed old .19 target/new .28.3 previous). If the separate holder link was created,
    explicitly authorize `Remove-CafeVerifiedStatusOnlyHolderShortcut`
    with its recorded original identity and digest. It retains exact holder
    and proof bytes and only removes its own link. A replaced/unconfirmed
@@ -91,3 +104,5 @@ Programs, real installed state or user control was invoked. Hosted PR
 source gate only parses the attended surface; it is not actual paired
 acceptance. No installation or owner operation is included in this source
 review.
+
+Actual owner evidence: the process bootstrap preflight passed and the separate holder was staged, exact original .19 selection and protected scope unchanged. Two canonical Switch attempts stopped before native confirmation; the second recorded activity.lock sharing violation, no selection mutation. Only the bounded pre-operation wait above is newly reviewed; actual selection and observation are not yet verified.
