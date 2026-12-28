@@ -24,7 +24,7 @@ CafeLauncher provides a Windows setup launcher for CS2 internet cafes, an offici
 Published rows report GitHub's release and asset metadata, not a fresh installation check. Build-only rows link successful tagged workflows that verified their artifact proof; they do not mean the component was published, installed, or activated. Versions are independent per component.
 <!-- END GENERATED COMPONENT VERSIONS -->
 
-For a fresh read-only release status table, run `.\dev.ps1 dashboard -Online` locally (or add `-Json` for AI/tools). This adds recent exact candidate and protected review links without implying installation. See [developer commands](./context.md#developer-command-reference).
+Open the [Release status dashboard in GitHub Actions](https://github.com/fabjoncela/Cs-script/actions/workflows/sync-component-versions.yml), then the latest run's **Summary**. For an immediate refresh, choose **Run workflow** on main, check **Generate only the read-only release status Summary**, and open that new run's Summary. This does not release or install anything. Waiting approval links appear only when independently confirmed. For a fresh local read-only release status table, run `.\dev.ps1 dashboard -Online` locally (or add `-Json` for AI/tools). This adds recent exact candidate and protected review links without implying installation. See [developer commands](./context.md#developer-command-reference).
 
 ## Download and start
 

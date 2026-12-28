@@ -110,6 +110,24 @@ class DashboardTests(unittest.TestCase):
         self.assertTrue(json.loads(json.dumps(report))["schema"] == 1)
         self.assertTrue(all("download" not in path and "secrets" not in path for path in api.calls))
 
+    def test_hosted_summary_is_independent_readonly_and_manual_only_skips_sync(self):
+        from pathlib import Path
+        workflow = (Path(__file__).resolve().parents[1] / ".github/workflows/sync-component-versions.yml").read_text()
+        dispatch, jobs = workflow.split("\njobs:\n", 1)
+        self.assertIn("dashboard_only:\n", dispatch)
+        self.assertIn("type: boolean\n        default: false", dispatch)
+        sync, summary = jobs.split("\n  dashboard-summary:\n", 1)
+        self.assertIn("(github.event_name != 'workflow_dispatch' || !inputs.dashboard_only)", sync)
+        self.assertNotIn("dashboard_only", summary)
+        sync_guard = sync.split("  sync:\n", 1)[1].split("    if: >-\n", 1)[1].split("    runs-on:", 1)[0]
+        summary_guard = summary.split("    if: >-\n", 1)[1].split("    runs-on:", 1)[0]
+        self.assertEqual(sync_guard.replace("      (github.event_name != 'workflow_dispatch' || !inputs.dashboard_only) &&\n", ""), summary_guard)
+        self.assertIn("permissions:\n      contents: read\n      actions: read", summary)
+        self.assertIn("ref: main\n          fetch-depth: 1\n          persist-credentials: false", summary)
+        self.assertIn('run: python3 -B tools/cafe_release_dashboard.py >> "$GITHUB_STEP_SUMMARY"', summary)
+        for forbidden in ("contents: write", "needs:", "environment:", "git push", "secrets.", "gh release"):
+            self.assertNotIn(forbidden, summary)
+
     def test_actual_command_is_fixed_get_and_errors_do_not_expose_secret(self):
         return_value = CompletedProcess([], 1, "", "token=SHOULD_NOT_LEAK")
         with patch.object(d.subprocess, "run", return_value=return_value) as mock:
