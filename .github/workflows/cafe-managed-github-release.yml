@@ -1,4 +1,5 @@
 name: Cafe managed GitHub-verified release review
+run-name: ${{ inputs.center_status_only && format('Center status-only review {0}', github.ref_name) || github.event.pull_request.title || 'Cafe managed GitHub-verified release review' }}
 on:
   pull_request:
     paths:
@@ -16,6 +17,10 @@ on:
     inputs:
       publish_home:
         description: Publish the exact Home tag after paired pilot approval
+        type: boolean
+        default: false
+      center_status_only:
+        description: Build and attest only the separate status-only Center companion (Home tag; no publication)
         type: boolean
         default: false
       home_runtime_only:
@@ -51,6 +56,7 @@ jobs:
           & ./launcher/control-center/Test-CafeControlCenterHomeStatusConsumerReview.ps1
           & ./launcher/control-center/Test-CafeControlCenterHomeStatusTransportReview.ps1
           & ./launcher/control-center/Test-CafeControlCenterHomeStatusSourceReview.ps1
+          & ./launcher/control-center/Test-CafeControlCenterStatusOnlyCandidate.ps1
           & ./launcher/managed/Test-CafeManagedGitHubReleaseLocator.ps1
           & ./launcher/managed/Test-CafeHomePromotionApproval.ps1
           & ./launcher/managed/Test-CafeHomePromotionPublisher.ps1
@@ -109,10 +115,67 @@ jobs:
           & powershell.exe -NoProfile -ExecutionPolicy Bypass -File ./launcher/managed/Test-CafeManagedCoreEntryMaintenance.ps1
           if($LASTEXITCODE){throw 'Core stable entry maintenance fixture failed.'}
 
+  center-status-only-candidate:
+    # Same official signer but a separate closed subject: never a runtime,
+    # Controller, actionable Center or a release/promotion input.
+    if: github.event_name == 'workflow_dispatch' && inputs.center_status_only && github.repository == 'fabjoncela/Cs-script'
+    needs: fixtures
+    runs-on: windows-2025
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Build exact status-only subject from reviewed Home family source
+        shell: powershell
+        env:
+          PUBLISH_HOME: ${{ inputs.publish_home }}
+          HOME_RUNTIME_ONLY: ${{ inputs.home_runtime_only }}
+        run: |
+          $ErrorActionPreference='Stop'
+          if($env:PUBLISH_HOME -ne 'false' -or $env:HOME_RUNTIME_ONLY -ne 'false'){throw 'Status-only build must be isolated.'}
+          if($env:GITHUB_REF -cnotmatch '\Arefs/tags/cafe-github-home-v(\d{4}\.\d{2}\.\d{2}\.[1-9]\d{0,8})\z'){throw 'Expected separately versioned exact Home family tag.'}
+          & git merge-base --is-ancestor $env:GITHUB_SHA refs/remotes/origin/main
+          if($LASTEXITCODE -ne 0){throw 'Tagged source must be on reviewed main.'}
+          $out=Join-Path $env:RUNNER_TEMP 'CafeControlCenterStatusOnly'
+          $candidate=& ./launcher/control-center/New-CafeControlCenterStatusOnlyCandidate.ps1 -OutputDirectory $out
+          if($candidate.Status -cne 'NeedsGitHubAttestationStatusOnly' -or $candidate.Bytes -ne 113793 -or $candidate.SHA256 -cne '2e6be2c98435872e89a9f9bcbb258faaf98aa0f697138b8bfdbdf8f732060e20'){throw 'Unexpected status-only subject.'}
+      - name: Attest exact separate status-only companion
+        id: center-status-proof
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-path: ${{ runner.temp }}/CafeControlCenterStatusOnly/CafeControlCenter.ps1
+      - name: Verify exact same-family subject proof and closed output
+        shell: powershell
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CENTER_PROOF: ${{ steps.center-status-proof.outputs.bundle-path }}
+        run: |
+          $ErrorActionPreference='Stop'
+          $out=Join-Path $env:RUNNER_TEMP 'CafeControlCenterStatusOnly'
+          $asset=Join-Path $out 'CafeControlCenter.ps1'
+          $proof=Join-Path $out 'control-center-proof.jsonl'
+          Copy-Item -LiteralPath $env:CENTER_PROOF -Destination $proof -ErrorAction Stop
+          & gh attestation verify $asset --bundle $proof --repo 'fabjoncela/Cs-script' --signer-workflow 'fabjoncela/Cs-script/.github/workflows/cafe-managed-github-release.yml' --signer-digest $env:GITHUB_SHA --source-ref $env:GITHUB_REF --source-digest $env:GITHUB_SHA --cert-oidc-issuer 'https://token.actions.githubusercontent.com' --predicate-type 'https://slsa.dev/provenance/v1' --deny-self-hosted-runners --hostname github.com
+          if($LASTEXITCODE){throw 'Status-only proof rejected.'}
+          if(@(Get-ChildItem -LiteralPath $out -Force).Count -ne 2 -or (Get-FileHash -LiteralPath $asset -Algorithm SHA256).Hash.ToLowerInvariant() -cne '2e6be2c98435872e89a9f9bcbb258faaf98aa0f697138b8bfdbdf8f732060e20'){throw 'Status-only output changed.'}
+      - name: Retain verified status-only companion separately without admission
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: cafe-control-center-status-only-review-not-installed
+          path: ${{ runner.temp }}/CafeControlCenterStatusOnly/*
+          retention-days: 7
+          if-no-files-found: error
+
   candidate:
     # Never attest PR builds. A fixed family/version tag on reviewed main
     # must be deliberately dispatched; this job cannot publish a release.
-    if: github.event_name == 'workflow_dispatch' && github.repository == 'fabjoncela/Cs-script' && (startsWith(github.ref, 'refs/tags/cafe-github-core-v') || startsWith(github.ref, 'refs/tags/cafe-github-home-v'))
+    if: github.event_name == 'workflow_dispatch' && !inputs.center_status_only && github.repository == 'fabjoncela/Cs-script' && (startsWith(github.ref, 'refs/tags/cafe-github-core-v') || startsWith(github.ref, 'refs/tags/cafe-github-home-v'))
     needs: fixtures
     runs-on: windows-2025
     timeout-minutes: 15
@@ -354,14 +417,14 @@ jobs:
           if-no-files-found: error
 
   continue-routine:
-    if: github.repository == 'fabjoncela/Cs-script' && github.event_name == 'workflow_dispatch' && github.actor == 'github-actions[bot]' && !inputs.publish_home && vars.CAFE_ROUTINE_RELEASES_ENABLED == 'true' && (startsWith(github.ref, 'refs/tags/cafe-github-core-v') || startsWith(github.ref, 'refs/tags/cafe-github-home-v'))
+    if: github.repository == 'fabjoncela/Cs-script' && github.event_name == 'workflow_dispatch' && github.actor == 'github-actions[bot]' && !inputs.center_status_only && !inputs.publish_home && vars.CAFE_ROUTINE_RELEASES_ENABLED == 'true' && (startsWith(github.ref, 'refs/tags/cafe-github-core-v') || startsWith(github.ref, 'refs/tags/cafe-github-home-v'))
     needs: candidate
     permissions:
       actions: write
     uses: ./.github/workflows/cafe-routine-continuation.yml
 
   publish-home:
-    if: github.event_name == 'workflow_dispatch' && inputs.publish_home && github.repository == 'fabjoncela/Cs-script' && startsWith(github.ref, 'refs/tags/cafe-github-home-v')
+    if: github.event_name == 'workflow_dispatch' && !inputs.center_status_only && inputs.publish_home && github.repository == 'fabjoncela/Cs-script' && startsWith(github.ref, 'refs/tags/cafe-github-home-v')
     needs: candidate
     environment: cafe-home-production
     concurrency:

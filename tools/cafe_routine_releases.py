@@ -64,6 +64,7 @@ def safe_release(release, tag):
 def exact_run(run, source, tag, workflow):
     return (run["head_sha"] == source and run["head_branch"] == tag
             and run["event"] == "workflow_dispatch"
+            and not (run.get("display_title") or "").startswith("Center status-only review ")
             and run["path"] in (".github/workflows/" + workflow, ".github/workflows/" + workflow + "@refs/tags/" + tag)
             and run["repository"]["full_name"] == REPO and run["head_repository"]["full_name"] == REPO)
 
