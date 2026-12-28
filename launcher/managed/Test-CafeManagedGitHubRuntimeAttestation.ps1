@@ -107,7 +107,20 @@ function Undo-ExactCoreLazySettings([string]$Text){
 }
 # Strip only the independently reconstructed exact startup worker insertion.
 # Keep all existing version, Home Settings and raw-byte isolation assertions.
+function Undo-ExactManagedFcSplash([string]$Text){
+    $nl=[string][char]13+[string][char]10
+    $resource=[IO.File]::ReadAllText((Join-Path $repo 'launcher\managed\CafeManagedFcSplash.cs'),[Text.UTF8Encoding]::new($false,$true)).TrimEnd([char]13,[char]10) -replace '\r?\n',$nl
+    $block='// CAFE_ATTESTED_MANAGED_FC_SPLASH_V1'+$nl+$resource+$nl+'// END_CAFE_ATTESTED_MANAGED_FC_SPLASH_V1'+$nl
+    $start='try{if([Environment]::UserInteractive -and [Threading.Thread]::CurrentThread.GetApartmentState() -eq ''STA'' -and ($env:CAFE_MANAGED_LAUNCH -ceq ''1'' -or $env:CAFE_SHARED_VERIFIED_PAYLOAD -ceq ''1'') -and -not ($env:CAFE_LAUNCHER_TEST_MODE -or $env:CAFE_WEB_ACTION -or $env:CAFE_WEB_REQUEST_ID -or $env:CAFE_WEB_PROGRESS_DIR -or $env:CAFE_HOME_ACTION -or $env:CAFE_HOME_PLAY_V2_ACTION) -and -not [Windows.Forms.SystemInformation]::HighContrast){[CafeManagedFcSplash]::Start()}}catch{}'+$nl
+    $stop='$form.Add_Paint({try{[CafeManagedFcSplash]::Cancel()}catch{}});$form.Add_FormClosed({try{[CafeManagedFcSplash]::Cancel()}catch{}})'+$nl
+    foreach($piece in @($block,$start,$stop)){
+        if([regex]::Matches($Text,[regex]::Escape($piece)).Count -ne 1){throw 'Missing, modified or duplicate managed FC splash.'}
+        $Text=$Text.Replace($piece,'')
+    }
+    return $Text
+}
 function Undo-ExactStartupWorker([string]$Text,[ValidateSet('Core','Home')][string]$Family){
+    $Text=Undo-ExactManagedFcSplash $Text
     if($Family -ceq 'Core'){
         if(-not $Text.Contains('Mark-CafeCoreStartupTiming ''PayloadEntry''') -or $Text.Contains('# CAFE_ATTESTED_HOME_LAZY_TOOLS_V1')){throw 'Core startup family markers differ.'}
         $Text=Undo-ExactCoreLazySettings $Text
@@ -215,6 +228,7 @@ function Undo-ExactStartupWorker([string]$Text,[ValidateSet('Core','Home')][stri
     $Text
 }
 try{
+    & (Join-Path $PSScriptRoot 'Test-CafeManagedFcSplash.ps1')
     $fixtures=@{}
     foreach($family in @('Core','Home')){
         $path=Join-Path $temp $family
@@ -281,6 +295,8 @@ try{
     $candidateBat=[Text.Encoding]::UTF8.GetString($built['cafe.bat'])
     $sourceText=[IO.File]::ReadAllText($sourceBat)
     $restored=(Undo-ExactStartupWorker $candidateBat Home).Replace('# CAFE_RELEASE='+$next,('# CAFE_RELEASE='+$fixtures.Home.Version))
+    Reject {Undo-ExactStartupWorker ($candidateBat.Replace('ShowWindow(window,4)','ShowWindow(window,5)')) Home} 'changed native FC visual bytes'
+    Reject {Undo-ExactStartupWorker ($candidateBat.Replace('// CAFE_ATTESTED_MANAGED_FC_SPLASH_V1','// CHANGED_SPLASH')) Home} 'missing native FC marker'
     Reject {Undo-ExactStartupWorker $candidateBat Core} 'Home Tools cannot be reconstructed as Core'
     Reject {Undo-ExactStartupWorker ($candidateBat.Replace('# CAFE_ATTESTED_HOME_LAZY_TOOLS_V1','# CAFE_ATTESTED_CORE_LAZY_TOOLS_V1')) Home} 'wrong Home Tools marker'
     Reject {Undo-ExactStartupWorker ($candidateBat.Replace('New-Tile "Steam" 1 { Start-DetectedSteam }','New-Tile "Steam" 1 { Show-PCDiagnostics }')) Home} 'changed Home Tools callback'
@@ -468,6 +484,7 @@ try{
         Copy-Item -LiteralPath (Join-Path $repo 'home-remote/HomeRemote.ps1') -Destination (Join-Path $fakeSource 'home-remote/HomeRemote.ps1')
         foreach($leaf in @('home-remote/managed/CafeManagedHomeStarterSettings.ps1',
                            'launcher/managed/CafeManagedStartupProfileWorker.ps1',
+                           'launcher/managed/CafeManagedFcSplash.cs',
                            'launcher/managed/CafeCoreLazyToolsTemplate.txt',
                            'home-remote/start-broker-review/Open-CafeHomeStarterPilotSettings.ps1')){
             $copy=Join-Path $fakeSource $leaf

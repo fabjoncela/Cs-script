@@ -409,6 +409,9 @@ See [Home Agent managed self-update](docs/CONTEXT-RELEASE.md#home-agent-managed-
 
 ### Cafe window startup and deferred profile refresh
 
+Managed Core/Home loading art is inserted only into the exact attested runtime package (`CafeManagedFcSplash.cs`), not the raw portable BAT or the stable verified entry/controller. After the existing mandatory proof/payload parse and existing single startup C# compilation, a guarded interactive managed launch may dispatch a tiny rounded translucent native FC ring. It uses a private background thread with nonactivating disabled owned HWND, no taskbar/main-window identity, no new compiler/process, no UI reentrancy or main-thread wait. A short worker-only suppression interval avoids flashing on fast launches; the original actual main Paint or close cancels it, failures/watchdog dispose it, and the existing inline footer remains the fallback. Headless/action/test/high-contrast routes skip it. Exact independent package reversal rejects altered or duplicated insertion. Native private-desktop tests exercise actual WM_PAINT, hidden owner, exact ownerless main modal Paint and cleanup; they do not establish visible physical desktop startup or installed readiness. A genuine disposable hosted startup comparator is required before publishing the candidate; do not use local fixture timings as end-to-end launch timings.
+
+
 See [Cafe window startup and deferred profile refresh](docs/CONTEXT-TROUBLESHOOTING.md#cafe-window-startup-and-deferred-profile-refresh).
 
 ### December 24 verified Core 24.2 and portable rollout
