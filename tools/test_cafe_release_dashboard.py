@@ -1,0 +1,121 @@
+"""Offline fixtures: no network, release write, credential or local paired-device read."""
+import copy
+import json
+import unittest
+from unittest.mock import patch
+from subprocess import CompletedProcess
+from datetime import datetime, timezone
+
+import cafe_release_dashboard as d
+from test_component_versions import FakeAPI, run, release, set_run_evidence, SHA, REPO, DIGEST
+from test_cafe_managed_fixture_gate import sharded_jobs
+
+HOME = next(c for c in d.COMPONENTS if c.key == "home")
+CONTROLLER = next(c for c in d.COMPONENTS if c.key == "controller")
+CORE = next(c for c in d.COMPONENTS if c.key == "core")
+
+
+def exact(api, component=HOME, version="2026.12.29.1", run_id=100, **overrides):
+    row = run(component.build, version, run_id, updated_at="2026-12-29T00:00:00Z", **overrides)
+    set_run_evidence(api, component.build, row)
+    api.data[f"compare/{SHA}...main"]["merge_base_commit"] = {"sha": SHA}
+    api.page(f"actions/runs/{run_id}/attempts/1/jobs", sharded_jobs(component.key == "core", candidate_steps=component.build.required_steps), "jobs")
+    return row
+
+
+class DashboardTests(unittest.TestCase):
+    def test_green_aggregate_skipped_candidate_is_not_a_build(self):
+        api = FakeAPI(); row = exact(api)
+        jobs = api.data["actions/runs/100/attempts/1/jobs?per_page=100&page=1"]["jobs"]
+        next(j for j in jobs if j["name"] == "candidate")["conclusion"] = "skipped"
+        out = d.candidate(api, HOME, [row])
+        self.assertEqual(out["state"], "CandidateSkipped")
+        self.assertNotIn("artifact_id", out)
+
+    def test_candidate_requires_full_exact_gate_artifact_and_source(self):
+        for defect, state in ((None, "VerifiedBuildMetadata"), ("shard", "FixtureEvidenceNotVerified"),
+                ("attempt", "CandidateStepsNotVerified"), ("artifact", "ArtifactEvidenceNotVerified"),
+                ("tag", "TagSourceMismatch"), ("lineage", "ReviewLineageNotVerified")):
+            api = FakeAPI(); row = exact(api)
+            jobs = api.data["actions/runs/100/attempts/1/jobs?per_page=100&page=1"]["jobs"]
+            if defect == "shard": jobs[1]["conclusion"] = "failure"
+            if defect == "attempt": next(j for j in jobs if j["name"] == "candidate")["run_attempt"] = 2
+            if defect == "artifact": api.data["actions/runs/100/artifacts?per_page=100&page=1"]["artifacts"][0]["digest"] = "bad"
+            if defect == "tag": api.data[f"git/ref/tags/{row['head_branch']}"]["object"]["sha"] = "a" * 40
+            if defect == "lineage": api.data[f"compare/{SHA}...main"]["merge_base_commit"]["sha"] = "a" * 40
+            out = d.candidate(api, HOME, [row]); self.assertEqual(out["state"], state)
+            self.assertEqual("artifact_id" in out, defect is None)
+
+    def test_routine_or_center_status_only_not_misclassified_and_latest_kept(self):
+        api = FakeAPI(); old = exact(api, version="2026.12.28.5", run_id=99)
+        fresh = exact(api, status="in_progress", conclusion=None)
+        other = dict(fresh, id=101, display_title="Center status-only review cafe-github-home-v2026.12.29.1")
+        fork = dict(fresh, id=102, head_repository={"full_name": "fork/project", "id": 999})
+        out = d.candidate(api, HOME, [old, fresh, other, fork])
+        self.assertEqual((out["version"], out["run_id"], out["state"]), ("2026.12.29.1", 100, "InProgress"))
+        self.assertNotIn("artifact_id", out)
+
+    def test_previous_controller_does_not_make_current_runtime_build_controller(self):
+        api = FakeAPI(); old = exact(api, CONTROLLER, "2026.12.27.4", 90)
+        new = exact(api, HOME, "2026.12.29.1", 101)
+        current = d.candidate(api, CONTROLLER, [new, old])
+        self.assertEqual(current["state"], "CandidateStepsNotVerified")
+        previous = d.previous_controller_build(api, CONTROLLER, [new, old], current)
+        self.assertEqual((previous["version"], previous["state"]), ("2026.12.27.4", "VerifiedBuildMetadata"))
+
+    def test_promotion_waiting_requires_exact_environment_and_actual_owner(self):
+        base = run(HOME.build, "2026.12.29.1", 100, head_branch="main", path=".github/workflows/" + HOME.promotion,
+                   display_title="Promote Cafe Home 2026.12.29.1", status="waiting", conclusion=None)
+        api = FakeAPI()
+        pending = {"environment": {"name": HOME.environment}, "reviewers": [{"type": "User", "reviewer": {"login": "fabjoncela", "id": 99296979}}]}
+        for rows, ready in (([pending], True), ([], False), ([dict(pending, reviewers=[])], False),
+                ([dict(pending, environment={"name": "wrong"})], False)):
+            api.data["actions/runs/100/pending_deployments"] = rows
+            out = d.promotion(api, HOME, [base])
+            self.assertEqual(out.get("review_url") is not None, ready)
+            self.assertEqual("AwaitingProtectedReview" == out["state"], ready)
+            self.assertNotIn("reviewers", out); self.assertNotIn("source", out)
+        succeeded = dict(base, status="completed", conclusion="success")
+        self.assertEqual(d.promotion(api, HOME, [succeeded])["state"], "PromotionRunSucceeded")
+        self.assertEqual(d.promotion(api, HOME, [dict(base, display_title="evil|prompt")])["state"], "Unknown")
+
+    def test_published_metadata_never_claims_install_and_rejects_bad_source(self):
+        api = FakeAPI(); item = release(d.versions.HOME, "2026.12.28.5", id=123)
+        tag = item["tag_name"]; api.data[f"git/ref/tags/{tag}"] = {"ref": "refs/tags/" + tag, "object": {"type": "commit", "sha": SHA}}
+        out = d.published(api, [item], d.versions.HOME)
+        self.assertEqual(out["state"], "PublishedImmutableMetadata")
+        self.assertEqual(out["source"], SHA)
+        self.assertEqual(d.published(api, [dict(item, draft=True)], d.versions.HOME)["state"], "Unknown")
+        api.data[f"git/ref/tags/{tag}"] = None
+        self.assertEqual(d.published(api, [item], d.versions.HOME)["state"], "Unknown")
+
+    def test_bounded_readonly_metadata_and_json_projection(self):
+        api = FakeAPI()
+        workflows = {c.build.workflow for c in d.COMPONENTS if c.build} | {c.promotion for c in d.COMPONENTS if c.promotion}
+        for wf in workflows:
+            api.data[f"actions/workflows/{wf}/runs?event=workflow_dispatch&per_page={d.RECENT}&page=1"] = {"workflow_runs": []}
+        api.page("releases", [])
+        with patch.object(d, "runner_candidate", return_value=d.unknown()):
+            report = d.collect(api, datetime(2026, 12, 29, tzinfo=timezone.utc))
+        self.assertEqual(report["checked_at"], "2026-12-29T00:00:00Z")
+        self.assertEqual(len(report["components"]), 7)
+        self.assertTrue(all(row["installed"]["state"] == "Unknown" for row in report["components"]))
+        self.assertIn("| Component | Candidate | Promotion | Published | Installed |", d.markdown(report))
+        self.assertTrue(json.loads(json.dumps(report))["schema"] == 1)
+        self.assertTrue(all("download" not in path and "secrets" not in path for path in api.calls))
+
+    def test_actual_command_is_fixed_get_and_errors_do_not_expose_secret(self):
+        return_value = CompletedProcess([], 1, "", "token=SHOULD_NOT_LEAK")
+        with patch.object(d.subprocess, "run", return_value=return_value) as mock:
+            with self.assertRaisesRegex(RuntimeError, "^GitHub metadata unavailable$"):
+                d.ReadOnlyGitHub().get("releases?per_page=100&page=1")
+            command = mock.call_args.args[0]
+            self.assertEqual(command[:6], ["gh", "api", "--hostname", "github.com", "--method", "GET"])
+            self.assertEqual(command[6], "repos/fabjoncela/Cs-script/releases?per_page=100&page=1")
+            self.assertEqual(mock.call_args.kwargs["timeout"], 20)
+        with self.assertRaises(ValueError):
+            d.ReadOnlyGitHub().get("../other")
+
+
+if __name__ == "__main__":
+    unittest.main()

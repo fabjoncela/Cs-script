@@ -17,7 +17,7 @@ $gitBefore=@(& git -C $repo status --porcelain)
 Push-Location ([IO.Path]::GetTempPath())
 try{
     $help=Run-Dev @('help') $true
-    foreach($action in 'check','build','test','release','status'){Check ($help.Contains($action)) 'Help omitted an actual command.'}
+    foreach($action in 'check','build','test','release','status','dashboard'){Check ($help.Contains($action)) 'Help omitted an actual command.'}
     foreach($argsList in @(
         ,@('publish')
         ,@('build')
@@ -25,6 +25,10 @@ try{
         ,@('test')
         ,@('test','-Component','Other')
         ,@('check','-Online')
+        ,@('dashboard')
+        ,@('release','-Online','-Json')
+        ,@('status','-Online','-GitHubCli','bad')
+        ,@('dashboard','-Online','-GitHubCli','relative.exe')
         ,@('release','-ReleaseTag','v1')
         ,@('status','-PrNumber','1')
         ,@('status','-Online','-RunId','--bogus')

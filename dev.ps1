@@ -1,9 +1,11 @@
 #Requires -Version 5.1
 [CmdletBinding(PositionalBinding=$false)]
 param(
-    [Parameter(Position=0)][ValidateSet('help','check','build','test','release','status')][string]$Action='check',
+    [Parameter(Position=0)][ValidateSet('help','check','build','test','release','status','dashboard')][string]$Action='check',
     [ValidateSet('Launcher','Profiles','Graphics','Discovery','Core','Home','Runner','Center','Portable')][string]$Component,
     [switch]$Online,
+    [switch]$Json,
+    [string]$GitHubCli,
     [ValidatePattern('\A[1-9][0-9]{0,18}\z')][string]$PrNumber,
     [ValidatePattern('\A[1-9][0-9]{0,18}\z')][string]$RunId,
     [ValidatePattern('\A[A-Za-z0-9][A-Za-z0-9._-]{0,127}\z')][string]$ReleaseTag
@@ -35,7 +37,10 @@ function Invoke-DevFixture([string]$Relative,[string[]]$Extra=@()) {
     if($LASTEXITCODE -ne 0){throw "$Relative failed (exit $LASTEXITCODE)."}
 }
 if($Component -and $Action -notin @('build','test')){throw 'Component is only valid for build or test.'}
-if($Online -and $Action -notin @('release','status')){throw 'Online is only valid for release or status.'}
+if($Online -and $Action -notin @('release','status','dashboard')){throw 'Online is only valid for release, status or dashboard.'}
+if($Action -eq 'dashboard' -and -not $Online){throw 'Dashboard requires explicit Online.'}
+if($Json -and $Action -ne 'dashboard'){throw 'Json is only valid for dashboard.'}
+if($GitHubCli -and $Action -ne 'dashboard'){throw 'GitHubCli is only valid for dashboard.'}
 if(($PrNumber -or $RunId) -and ($Action -ne 'status' -or -not $Online)){throw 'PrNumber/RunId require status -Online.'}
 if($ReleaseTag -and ($Action -ne 'release' -or -not $Online)){throw 'ReleaseTag requires release -Online.'}
 if($Action -in @('build','test') -and -not $Component){throw 'Choose an explicit component; run dev.ps1 help.'}
@@ -60,6 +65,9 @@ Cafe developer commands (Windows PowerShell 5.1):
   .\dev.ps1 release                 Local managed plan + portable version dry-run
   .\dev.ps1 release -Online         Read-only GitHub release inventory
   .\dev.ps1 release -Online -ReleaseTag <exact-tag>
+  .\dev.ps1 dashboard -Online      Read-only current GitHub candidate/review/published table
+  .\dev.ps1 dashboard -Online -Json  Same observation as machine-readable JSON
+  Optional dashboard -GitHubCli <absolute path to trusted gh.exe>
 
 No command publishes, dispatches, merges, installs, starts Cafe, changes
 pairing, or grants release/operation authority. Core/Home managed release
@@ -90,6 +98,17 @@ builds require their existing reviewed workflow; use test for local fixtures.
                 if($RunId){Invoke-DevNative 'gh.exe' @('run','view',$RunId,'--repo','fabjoncela/Cs-script','--json','headSha,status,conclusion,jobs')}
                 else{Invoke-DevNative 'gh.exe' @('run','list','--repo','fabjoncela/Cs-script','--limit','10')}
             }
+        }
+        'dashboard' {
+            $python=Resolve-DevPython
+            $format=if($Json){'json'}else{'markdown'}
+            if($GitHubCli){
+                if(-not [IO.Path]::IsPathRooted($GitHubCli) -or [IO.Path]::GetFileName($GitHubCli) -ine 'gh.exe'){throw 'GitHubCli must name the absolute existing trusted gh.exe.'}
+                $gh=(Get-Item -LiteralPath $GitHubCli -ErrorAction Stop)
+                if($gh.PSIsContainer -or ($gh.Attributes -band [IO.FileAttributes]::ReparsePoint)){throw 'Unexpected GitHub CLI file.'}
+                $cli=$gh.FullName
+            }else{$cli=(Get-Command gh.exe -CommandType Application -ErrorAction Stop | Select-Object -First 1).Source}
+            Invoke-DevNative $python @('-B','tools/cafe_release_dashboard.py','--format',$format,'--gh',$cli)
         }
         'build' {
             if($Component -ne 'Runner'){throw 'Local build supports Runner only. Use test for disposable Core/Home/Portable fixtures; use the separately approved managed build workflow for actual release artifacts.'}

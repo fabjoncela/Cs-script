@@ -8,6 +8,8 @@ on:
       - 'tools/cafe_managed_fixture_evidence.py'
       - 'tools/test_cafe_managed_fixture_gate.py'
       - 'tools/test_component_versions.py'
+      - 'tools/cafe_release_dashboard.py'
+      - 'tools/test_cafe_release_dashboard.py'
   workflow_run:
     workflows:
       - Cafe managed GitHub-verified release review
@@ -42,6 +44,7 @@ jobs:
         with:
           persist-credentials: false
       - run: python3 -B -m unittest discover -s tools -p test_component_versions.py
+      - run: python3 -B -m unittest discover -s tools -p test_cafe_release_dashboard.py
   sync:
     # workflow_run can carry elevated permissions, so never check out its
     # triggering source or process downloaded artifacts. Only reviewed main
