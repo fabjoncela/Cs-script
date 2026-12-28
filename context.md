@@ -1172,6 +1172,19 @@ the dedicated source fixture verifies Setup, Update, and both Rollback
 receipt labels against the actual producers and log grammar. Neither
 failed run constitutes publication authority.
 
+### Core 28.3 splash exact retained manual review (source only)
+The separately verified build-only Core 28.3 runtime and setup from splash
+source `75374d24dc44967bd4273fb01dd5d3f04715636a`, run `52361556144`,
+artifacts `18079315222` and `18077128536`, are pinned for a new exact manual
+review. Both immutable Core 28.2 prior tags point directly to source
+`b32b7c1bc2d9e2c480c648de003afd355829b31d`. The owner-only first attempt
+and separate `Manual283Review` gate pin the actual artifacts, prior asset
+inventory and genuine dispatched-failure/no-reopen/distinct-prior witness.
+Historical 28.2 and ordinary proof-bound rollback remain separate. The new
+manual receipt name is explicitly non-authorizing. Actual startup comparator
+success is required before dispatch; actual standard-user Setup, Update and
+Rollback and separate protected approval are required before publication.
+The routine plan stays inactive and no Home/Runner or live pairing changes.
 ### Core 27.3 fixed repair companion attended smoke (review only)
 The independently verified build-only Repair and Restore companions for the
 exact original Core 26.10 enrollment remain separate from the published
