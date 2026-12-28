@@ -49,13 +49,13 @@ public static class CafeManagedFcSplash {
     }
     public static void Cancel(){if(!finished)cancelled=true;}
     private static void Run(){
-        string cls=null;IntPtr instance=IntPtr.Zero;ushort registered=0;
+        string cls=null;IntPtr instance=IntPtr.Zero;ushort registered=0;WindowProc proc=null;
         // Suppress very brief loads, and never hold the dashboard for a minimum duration.
         try{
             System.Threading.Thread.Sleep(100);if(cancelled)return;
             cls="CafeFcSplash"+Guid.NewGuid().ToString("n");instance=GetModuleHandle(null);
             var limit=System.Diagnostics.Stopwatch.StartNew();
-            WindowProc proc=delegate(IntPtr h,uint m,IntPtr w,IntPtr l){
+            proc=delegate(IntPtr h,uint m,IntPtr w,IntPtr l){
                 if(m==15){PAINT ps;IntPtr dc=BeginPaint(h,out ps);try{if(dc!=IntPtr.Zero&&!cancelled&&Draw(dc))System.Threading.Interlocked.Increment(ref paintCount);else PostQuitMessage(0);}catch{PostQuitMessage(0);}finally{EndPaint(h,ref ps);}return IntPtr.Zero;}
                 if(m==0x84)return new IntPtr(-1); // HTTRANSPARENT
                 if(m==0x21)return new IntPtr(3); // MA_NOACTIVATE
@@ -77,7 +77,7 @@ public static class CafeManagedFcSplash {
         }catch{}finally{
             try{if(window!=IntPtr.Zero)DestroyWindow(window);}catch{}
             try{if(owner!=IntPtr.Zero)DestroyWindow(owner);}catch{}
-            try{if(registered!=0)UnregisterClass(cls,instance);}catch{}finally{finished=true;}
+            try{if(registered!=0)UnregisterClass(cls,instance);}catch{}finally{GC.KeepAlive(proc);finished=true;}
         }
     }
     private static bool Draw(IntPtr dc){
