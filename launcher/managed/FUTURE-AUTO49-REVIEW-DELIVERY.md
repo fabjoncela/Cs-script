@@ -14,6 +14,12 @@ unchanged legacy reader must refuse it. None of these artifacts satisfy the
 production tag/workflow proof policy. No production environment, publish flag,
 release tag, setup or activation step exists in this workflow.
 
+The Auto49 source-archive reader also checks the native maintenance adapter's
+fixed script coordinate. Its only allowed sibling `.ps1` reference is
+`Install-CafeGitHubHomeControllerUpgrade.ps1`, which belongs to the separately
+closed native controller resources rather than the 50-leaf source archive.
+Changing that coordinate fails the review archive even if the script parses.
+
 The uploaded build-only artifact contains the exact runtime/manifest and its
 proof, controller image/proof, closed Auto49 archive/proof, plan and evidence.
 Hosted runner-local proof checks are not independent acceptance: obtain the

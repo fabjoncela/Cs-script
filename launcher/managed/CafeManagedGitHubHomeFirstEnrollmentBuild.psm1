@@ -81,7 +81,19 @@ function Assert-CafeHomeEnrollmentSourceClosure([hashtable]$Contents,[switch]$Fu
             if($node.GetCommandName() -ine 'Join-Path' -or $node.CommandElements.Count -ne 3){continue}
             $base=$node.CommandElements[1];$leaf=$node.CommandElements[2]
             if($base -isnot [Management.Automation.Language.VariableExpressionAst] -or $base.VariablePath.UserPath -ine 'PSScriptRoot' -or
-                $leaf -isnot [Management.Automation.Language.StringConstantExpressionAst] -or $leaf.Value -notmatch '\.psm1$'){continue}
+                $leaf -isnot [Management.Automation.Language.StringConstantExpressionAst]){continue}
+            $nativeAdapter=$FutureAuto49Review -and $name -ceq 'home-remote/managed/native/CafeHomeControllerMaintenanceNativeAdapter.psm1'
+            if($nativeAdapter -and $leaf.Value -match '\.ps1$'){
+                # The fixed installer script is a separately checked native
+                # resource, not a leaf in this review-only source archive.
+                # Refuse a changed script coordinate here as well as in the
+                # native resource builder's own closed inventory.
+                if($leaf.Value -cne 'Install-CafeGitHubHomeControllerUpgrade.ps1'){
+                    throw 'Unreviewed flat native adapter script dependency.'
+                }
+                continue
+            }
+            if($leaf.Value -notmatch '\.psm1$'){continue}
             $relative=$leaf.Value.Replace([char]92,[char]47)
             if($relative.StartsWith('/') -or $relative.Contains(':')){throw 'Invalid source-relative Home module reference.'}
             $parts=[Collections.Generic.List[string]]::new()
@@ -95,7 +107,7 @@ function Assert-CafeHomeEnrollmentSourceClosure([hashtable]$Contents,[switch]$Fu
                 # host from the separately attested start-broker-review leaf.
                 $resolved='home-remote/start-broker-review/CafeHomeStarterNative.psm1'
             }
-            if($FutureAuto49Review -and $name -ceq 'home-remote/managed/native/CafeHomeControllerMaintenanceNativeAdapter.psm1'){
+            if($nativeAdapter){
                 # The native host extracts this exact closed set into one flat
                 # resource directory. Map each fixed flat import back to its
                 # source leaf; an unlisted import still fails the inventory.
