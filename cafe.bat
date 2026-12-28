@@ -437,9 +437,12 @@ function Write-CafeStartupStageMarker([string]$Stage){
         $path=[IO.Path]::GetFullPath($env:CAFE_STARTUP_STAGE_LOG)
         $temp=[IO.Path]::GetFullPath([IO.Path]::GetTempPath()).TrimEnd('\')+'\'
         if(-not $path.StartsWith($temp,[StringComparison]::OrdinalIgnoreCase) -or
-           $Stage -notin @('PayloadEntry','FormConstructed','FirstPaint','ProfileSettled','UpdateSettled')){return}
+           $Stage -cnotin @('PayloadEntry','FormConstructed','FirstPaint','ProfileSettled','UpdateSettled')){return}
+        if(-not (Get-Variable CafeStartupStageMarkersWritten -Scope Script -ErrorAction SilentlyContinue)){$script:CafeStartupStageMarkersWritten=@{}}
+        if($script:CafeStartupStageMarkersWritten.ContainsKey($Stage)){return}
         $line=('{0}|{1}|{2}{3}' -f $Stage,[Diagnostics.Stopwatch]::GetTimestamp(),[Diagnostics.Stopwatch]::Frequency,[Environment]::NewLine)
         [IO.File]::AppendAllText($path,$line,[Text.UTF8Encoding]::new($false))
+        $script:CafeStartupStageMarkersWritten[$Stage]=$true
     }catch{} # Diagnostics must never change startup or verification behavior.
 }
 Write-CafeStartupStageMarker 'PayloadEntry'

@@ -23,10 +23,12 @@ try{
     if(Test-Path -LiteralPath $stageLog){throw 'Disabled startup marker wrote a file.'}
     $env:CAFE_STARTUP_STAGE_MARKERS='1'
     Write-CafeStartupStageMarker 'PayloadEntry'
+    Write-CafeStartupStageMarker 'PayloadEntry'
+    Write-CafeStartupStageMarker 'payloadentry'
     Write-CafeStartupStageMarker 'UnreviewedStage'
     $rows=@([IO.File]::ReadAllLines($stageLog))
     if($rows.Count -ne 1 -or $rows[0] -notmatch '^PayloadEntry\|\d+\|\d+$'){
-        throw 'Startup marker must write one valid monotonic record and refuse unknown stages.'
+        throw 'Startup marker must write each canonical stage once and refuse other names.'
     }
     $env:CAFE_STARTUP_STAGE_LOG=Join-Path $repoRoot ('CafeStartupStage-'+[guid]::NewGuid().ToString('N')+'.log')
     Write-CafeStartupStageMarker 'PayloadEntry'

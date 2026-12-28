@@ -4,9 +4,11 @@ This branch ports the earlier diagnostic-only payload markers onto current
 `main` source. Set `CAFE_STARTUP_STAGE_MARKERS=1` and
 `CAFE_STARTUP_STAGE_LOG` to a file below the process `%TEMP%` directory to
 record monotonic timestamp/frequency rows for payload entry, form construction,
-first Paint, profile settlement, and update settlement. The marker does not
-select a release, satisfy proof, establish profile freshness, or authorize an
-action. Invalid locations and marker failures are ignored.
+first Paint, profile settlement, and update settlement. Each canonical stage
+is recorded at most once per launch even if completion callbacks repeat.
+The marker does not select a release, satisfy proof, establish profile
+freshness, or authorize an action. Invalid locations and marker failures
+are ignored.
 
 The in-memory Startup & API Timings dialog remains the ordinary app timing
 view. These opt-in rows are for a disposable external observer comparing the
