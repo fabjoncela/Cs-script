@@ -61,7 +61,7 @@ enforce the genuine gate, exact build proof/approval and #517 readback
 transaction using independently protected exclusive Runner sequencing,
 then retain exact evidence. Do not wire it before these prerequisites.
 After genuine publication, ordinary clients may update when Latest changes;
-run separately approved disposable .17Ã¢â€ â€™.18 acceptance before any server
+run separately approved disposable .17→.18 acceptance before any server
 accepted-version flip; .17 remains admitted until that succeeds.
 
 The same-repo PR-only read-permission native fixture uses a private

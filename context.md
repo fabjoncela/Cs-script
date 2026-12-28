@@ -1,4 +1,4 @@
-# CafeLauncher â€” Codex Project Context
+# CafeLauncher — Codex Project Context
 
 This file gives Codex and maintainers the operational context needed to work safely in this repository. **Always follow the checked-out source tree.** The generated state block below reports the launcher release marker, not whether that code has shipped to `main`.
 
