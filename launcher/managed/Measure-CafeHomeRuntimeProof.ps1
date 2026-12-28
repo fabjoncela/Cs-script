@@ -121,5 +121,12 @@ try{
     # Only our own unique scratch fixture can be removed.
     $resolved=(Resolve-Path -LiteralPath $fixture).ProviderPath
     if([IO.Path]::GetDirectoryName($resolved) -ine $parent -or [IO.Path]::GetFileName($resolved) -cnotmatch '\ACafeProofMeasurement-[a-f0-9]{32}\z'){throw 'Refusing unexpected measurement cleanup path.'}
-    Remove-Item -LiteralPath $resolved -Recurse -Force
+    # A just-exited attestation verifier or scanner can briefly retain the
+    # copied gh.exe. Retry only this exact validated scratch path, then keep
+    # the failure visible if cleanup still cannot complete.
+    for($attempt=1;$attempt -le 5;$attempt++){
+        try{Remove-Item -LiteralPath $resolved -Recurse -Force -ErrorAction Stop;break}
+        catch [System.UnauthorizedAccessException]{if($attempt -eq 5){throw};Start-Sleep -Milliseconds 200}
+        catch [System.IO.IOException]{if($attempt -eq 5){throw};Start-Sleep -Milliseconds 200}
+    }
 }
