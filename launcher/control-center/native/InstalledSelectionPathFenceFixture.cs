@@ -36,16 +36,20 @@ internal static class InstalledSelectionPathFenceFixture {
         Directory.CreateDirectory(leaf);
         string file=Path.Combine(leaf,"module.psm1");
         File.WriteAllText(file,"disposable fixture");
-        using(var fence=InstalledSelectionPathFence.Hold(leaf))
-        using(var held=new FileStream(file,FileMode.Open,FileAccess.Read,FileShare.Read)) {
-            Need(fence.Matches() && fence.ExactFile(held,file), "Initial held selection did not match.");
-            IntPtr writer=CreateFile(file,0x40000000u,7u,IntPtr.Zero,3u,0u,IntPtr.Zero);
-            bool opened=writer!=new IntPtr(-1);
-            if(opened) CloseHandle(writer);
-            SharingViolation(opened,"Competing file writer");
-            SharingViolation(DeleteFile(file),"Competing file delete");
+        using(var fence=InstalledSelectionPathFence.Hold(leaf)) {
+            using(var held=new FileStream(file,FileMode.Open,FileAccess.Read,FileShare.Read)) {
+                Need(fence.Matches() && fence.ExactFile(held,file), "Initial held selection did not match.");
+                IntPtr writer=CreateFile(file,0x40000000u,7u,IntPtr.Zero,3u,0u,IntPtr.Zero);
+                bool opened=writer!=new IntPtr(-1);
+                if(opened) CloseHandle(writer);
+                SharingViolation(opened,"Competing file writer");
+                SharingViolation(DeleteFile(file),"Competing file delete");
+                Need(fence.Matches() && fence.ExactFile(held,file), "Held selection changed after refused file operations.");
+            }
+            // The file handle is closed here: only the pathname fence can
+            // prevent the ancestor directory rename.
             SharingViolation(MoveFileEx(ancestor,moved,0),"Competing ancestor rename");
-            Need(fence.Matches() && fence.ExactFile(held,file), "Held selection changed after refused operations.");
+            Need(fence.Matches(), "Held pathname changed after refused ancestor rename.");
         }
         Directory.Move(ancestor,moved);
         Need(File.Exists(Path.Combine(moved,"leaf","module.psm1")), "Rename did not succeed after release.");
