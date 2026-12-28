@@ -1,0 +1,5 @@
+# Cafe FC artwork
+
+`Cafe-FC.ico` is a static 581-byte icon with 16- and 32-pixel PNG frames, transparent corners, dark dashboard-color disk, light geometric FC strokes and ring. It matches the visual language of the Cafe loading mark. The exact bytes are embedded in `Set-CafeDashboardIcon` in `launcher/portable-source/10-actions.part` to keep runtime self-contained (no icon file access or new process). SHA-256: `9e2be766e5f0ade707b969f046732f60279b722dc02a0ab9c973a913e57b06e9`.
+
+Run `tools/Test-CafeDashboardIcon.ps1` after any artwork change; it compares the source asset and embedded bytes, checks real small and large Win32 window icon handles and verifies native taskbar eligibility. It does not assert Explorer grouping, shortcut migration or production installation. A previous verified shortcut is not replaced by this artwork; the existing Core shortcut ownership check requires `cafe.bat,0`, and Home's selected native entry/shortcut is protected. Any future persistent icon installation must independently qualify the asset, archive closure, ownership proof and migration.

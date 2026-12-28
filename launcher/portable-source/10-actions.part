@@ -1632,10 +1632,18 @@ $script:DashboardPalette=@{
     ProfileStatusVerified=[Drawing.Color]::FromArgb(133,212,175)
     ProfileStatusWarning=[Drawing.Color]::FromArgb(239,194,113)
 }
+function Set-CafeDashboardIcon($Form){
+    $s=[IO.MemoryStream]::new([Convert]::FromBase64String('AAABAAIAEBAAAAEAIADTAAAAJgAAACAgAAABACAATAEAAPkAAACJUE5HDQoaCgAAAA1JSERSAAAAEAAAABAIAwAAACgtD1MAAAAbUExURQAAABQdKBQdKBQdKBQdKEpRXICHkba/yuz2/4X4uSgAAAAEdFJOUwBAgMBj7rGhAAAAY0lEQVR42mVP0RLAIAhKRdn/f/Gw1na7eNGQQMdomEe4jQ0DWUXioZyFiaLP+X430xoUUkCKL7QAkEPxYncmBxXNVVKdj5CSSsnlEouo/Ijjiy0Cr+mMbfWOPRc7Vj+P+59/A/0tA7obfyy0AAAAAElFTkSuQmCCiVBORw0KGgoAAAANSUhEUgAAACAAAAAgCAMAAABEpIrGAAAAG1BMVEUAAAAUHSgUHSgUHSgUHShKUVyAh5G2v8rs9v+F+LkoAAAABHRSTlMAQIDAY+6xoQAAANxJREFUeNqNU9kSxCAIK8rh/3/xclhsdXfYvDgOMYTD63oCoDWA6wdaJ3ZQb9/CyCPBuFOga1iYUEEsSumvTIAyxKMB0is+GECm+oIKEqz3esMN+iY1upxxY0if/nnXv7Nw1IJqyHw5lMoyy5GBU4DClUG0gOiEJXGJ7gImSAq0HlgjQsJcUDgIHT2CPi+kNWZk5n32azAYAVeKMJwwQkuCe3xXbC4XwUd9ElYKT36mKE2WZa5GxdOzUdlqundla3UOK6e4Dased7kw9cqVS1uvff1x6q/3x+f99f0/o1EPREoSF6sAAAAASUVORK5CYII='))
+    $i=$null
+    try{$i=[Drawing.Icon]::new($s);$Form.Icon=$i.Clone()}finally{if($i){$i.Dispose()};$s.Dispose()}
+    $brand=$Form.Icon
+    $Form.Add_Disposed({$brand.Dispose()}.GetNewClosure())
+}
 # Modern CafeLauncher dashboard.
 $script:DashboardConstructionTimingId=Start-CafeTimingOperation -Type 'Local' -Name 'Dashboard construction' -Group Startup
 $script:DashboardLayoutTimingId=Start-CafeTimingOperation -Type 'Local' -Name 'Dashboard layout' -Group Startup
 $form=New-Object System.Windows.Forms.Form
+try{Set-CafeDashboardIcon $form}catch{}
 $form.Text=if($script:CafeLauncherTestMode){'TEST BUILD | CafeLauncher | CS2 Setup Center'}else{'CafeLauncher | CS2 Setup Center'}
 $form.ClientSize=New-Object System.Drawing.Size(1080,825)
 $form.MinimumSize=New-Object System.Drawing.Size(960,780)

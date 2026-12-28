@@ -24,6 +24,8 @@ on:
       - 'launcher/managed/**'
       - 'tools/Test-StartupApiTimings.ps1'
       - 'tools/Test-CafeSplashVisual.ps1'
+      - 'tools/Test-CafeDashboardIcon.ps1'
+      - 'launcher/branding/**'
       - 'tools/Test-CafeStartupProfileRefresh.ps1'
       - 'tools/Test-CafeManagedStartupProfileWorker.ps1'
       - 'tools/Test-CafeCoreLazyToolsTab.ps1'
@@ -193,6 +195,7 @@ jobs:
         run: |
           & "$env:GITHUB_WORKSPACE\tools\Test-StartupApiTimings.ps1"
           & "$env:GITHUB_WORKSPACE\tools\Test-CafeSplashVisual.ps1"
+          & "$env:GITHUB_WORKSPACE\tools\Test-CafeDashboardIcon.ps1"
           & "$env:GITHUB_WORKSPACE\tools\Test-CafeStartupProfileRefresh.ps1"
       - name: Test exact generated Home startup worker and shared native transport
         if: needs.plan.outputs.mode != 'docs'

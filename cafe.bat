@@ -3305,7 +3305,6 @@ function Read-SteamLibraryCache {
         $cache=Get-Content -LiteralPath $cachePath -Raw -ErrorAction Stop|ConvertFrom-Json -ErrorAction Stop
         if([int]$cache.SchemaVersion -ne 1 -or @($cache.Libraries).Count -gt 64){throw 'cache schema or entry count is invalid'}
         $valid=New-Object 'System.Collections.Generic.List[string]'
-        # Deduplicate only this fresh scan; no negative path result is retained.
         $checked=New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::Ordinal)
         foreach($entry in @($cache.Libraries)){
             $path=[string]$entry
@@ -3350,8 +3349,6 @@ function Get-SteamLibraryRoots {
     $libraryRoots = New-Object 'System.Collections.Generic.List[string]'
     $seenSteam = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
     $seenLibrary = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
-    # Exact normalized spelling for negative probes (case-sensitive directories
-    # can exist); positive root selection keeps its existing case-insensitive policy.
     $checkedSteam=New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::Ordinal)
     $checkedVdfRoots=New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::Ordinal)
 
@@ -3833,14 +3830,10 @@ function Install-ProfileCfg {
 
 # BEGIN SHARED STEAM PRIMARY LOOKUP (keep identical in cafe.bat and HomeRemote.ps1)
 function Test-CafeSteamFastPath([string]$Path) {
-    # Only probe normal fixed-drive Steam executables in the long-running
-    # runspace. Leave unusual installs to the existing timeout-bounded worker.
     if($Path -notmatch '^[A-Za-z]:[\\/].+[\\/]steam\.exe\z'){return $false}
     try{
         $full=[IO.Path]::GetFullPath($Path)
         if(([IO.DriveInfo]::new([IO.Path]::GetPathRoot($full))).DriveType -ne [IO.DriveType]::Fixed){return $false}
-        # Check ancestors from the root before touching the target; a junction
-        # can lead to a slow or unavailable volume despite a fixed drive letter.
         $root=[IO.Path]::GetPathRoot($full)
         $parent=$root
         $parts=@($full.Substring($root.Length).Split([char]92))
@@ -3858,8 +3851,6 @@ function Test-CafeSteamFastPath([string]$Path) {
 function Get-CafeSteamPrimaryCandidates {
     param([switch]$LocalOnly)
     $candidates=New-Object 'System.Collections.Generic.List[string]'
-    # Prefer the client whose ActiveProcess registry value supplied the user ID.
-    # This avoids pairing an active account with another stale Steam install.
     try{
         foreach($process in @(Get-Process -Name 'steam' -ErrorAction Stop)){
             if($LocalOnly){
@@ -13214,10 +13205,18 @@ $script:DashboardPalette=@{
     ProfileStatusVerified=[Drawing.Color]::FromArgb(133,212,175)
     ProfileStatusWarning=[Drawing.Color]::FromArgb(239,194,113)
 }
+function Set-CafeDashboardIcon($Form){
+    $s=[IO.MemoryStream]::new([Convert]::FromBase64String('AAABAAIAEBAAAAEAIADTAAAAJgAAACAgAAABACAATAEAAPkAAACJUE5HDQoaCgAAAA1JSERSAAAAEAAAABAIAwAAACgtD1MAAAAbUExURQAAABQdKBQdKBQdKBQdKEpRXICHkba/yuz2/4X4uSgAAAAEdFJOUwBAgMBj7rGhAAAAY0lEQVR42mVP0RLAIAhKRdn/f/Gw1na7eNGQQMdomEe4jQ0DWUXioZyFiaLP+X430xoUUkCKL7QAkEPxYncmBxXNVVKdj5CSSsnlEouo/Ijjiy0Cr+mMbfWOPRc7Vj+P+59/A/0tA7obfyy0AAAAAElFTkSuQmCCiVBORw0KGgoAAAANSUhEUgAAACAAAAAgCAMAAABEpIrGAAAAG1BMVEUAAAAUHSgUHSgUHSgUHShKUVyAh5G2v8rs9v+F+LkoAAAABHRSTlMAQIDAY+6xoQAAANxJREFUeNqNU9kSxCAIK8rh/3/xclhsdXfYvDgOMYTD63oCoDWA6wdaJ3ZQb9/CyCPBuFOga1iYUEEsSumvTIAyxKMB0is+GECm+oIKEqz3esMN+iY1upxxY0if/nnXv7Nw1IJqyHw5lMoyy5GBU4DClUG0gOiEJXGJ7gImSAq0HlgjQsJcUDgIHT2CPi+kNWZk5n32azAYAVeKMJwwQkuCe3xXbC4XwUd9ElYKT36mKE2WZa5GxdOzUdlqundla3UOK6e4Dased7kw9cqVS1uvff1x6q/3x+f99f0/o1EPREoSF6sAAAAASUVORK5CYII='))
+    $i=$null
+    try{$i=[Drawing.Icon]::new($s);$Form.Icon=$i.Clone()}finally{if($i){$i.Dispose()};$s.Dispose()}
+    $brand=$Form.Icon
+    $Form.Add_Disposed({$brand.Dispose()}.GetNewClosure())
+}
 # Modern CafeLauncher dashboard.
 $script:DashboardConstructionTimingId=Start-CafeTimingOperation -Type 'Local' -Name 'Dashboard construction' -Group Startup
 $script:DashboardLayoutTimingId=Start-CafeTimingOperation -Type 'Local' -Name 'Dashboard layout' -Group Startup
 $form=New-Object System.Windows.Forms.Form
+try{Set-CafeDashboardIcon $form}catch{}
 $form.Text=if($script:CafeLauncherTestMode){'TEST BUILD | CafeLauncher | CS2 Setup Center'}else{'CafeLauncher | CS2 Setup Center'}
 $form.ClientSize=New-Object System.Drawing.Size(1080,825)
 $form.MinimumSize=New-Object System.Drawing.Size(960,780)
