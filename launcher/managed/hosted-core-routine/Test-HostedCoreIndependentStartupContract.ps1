@@ -354,3 +354,4 @@ foreach($case in @(
     if(-not $refused){throw 'Contradictory or unobserved routine rollback accepted.'}
 }
 'PASS: prior rollback mode is derived from actual stable-entry member shape and requires one consistent native observation; no fixture authorizes a proof or install.'
+& (Join-Path $PSScriptRoot 'Test-CafeHostedFcNativeObservation.ps1')

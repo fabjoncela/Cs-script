@@ -409,6 +409,9 @@ See [Home Agent managed self-update](docs/CONTEXT-RELEASE.md#home-agent-managed-
 
 ### Cafe window startup and deferred profile refresh
 
+Managed Core/Home loading art is inserted only into the exact attested runtime package (`CafeManagedFcSplash.cs`), not the raw portable BAT or the stable verified entry/controller. After the existing mandatory proof/payload parse and existing single startup C# compilation, a guarded interactive managed launch may dispatch a tiny rounded translucent native FC ring. It uses a private background thread with nonactivating disabled owned HWND, no taskbar/main-window identity, no new compiler/process, no UI reentrancy or main-thread wait. A short worker-only suppression interval avoids flashing on fast launches; the original actual main Paint or close cancels it, failures/watchdog dispose it, and the existing inline footer remains the fallback. Headless/action/test/high-contrast routes skip it. Exact independent package reversal rejects altered or duplicated insertion. Native private-desktop tests exercise actual WM_PAINT, hidden owner, exact ownerless main modal Paint and cleanup; they do not establish visible physical desktop startup or installed readiness. A genuine disposable hosted startup comparator is required before publishing the candidate; do not use local fixture timings as end-to-end launch timings.
+
+
 See [Cafe window startup and deferred profile refresh](docs/CONTEXT-TROUBLESHOOTING.md#cafe-window-startup-and-deferred-profile-refresh).
 
 ### December 24 verified Core 24.2 and portable rollout
@@ -539,3 +542,14 @@ and validates every request, and checks closing first-page identity. The
 complete fresh inventory, proof, genuine reviewer, numeric release mutation
 ordering and no-retry fences remain. This source/local fixture work neither
 arms nor publishes Runner 0.7.18; actual hosted publication timing is unknown.
+
+**Dashboard FC icon (source review):** The existing main WinForms dashboard
+uses the same geometric white FC/ring on transparent-corner dark artwork for
+its native small and large window icon, before HWND creation. The source-only
+239-byte 32px ICO (small/large native icon handles; Windows scales display size) is embedded exactly in the BAT and decoded in memory;
+no new process, file write, wait, registry or AppUserModelID change. The
+native icon fixture verifies the real small/large HWND icons and taskbar
+eligibility; actual Explorer grouping and visual paired acceptance remain
+separate. Existing shortcuts, targets, receipts and closed managed archive
+contracts are unchanged; raw BAT association and shortcut artwork need a
+separate verified migration, not a registry workaround.

@@ -143,6 +143,33 @@ function Read-LauncherIdentity {
     return $version
 }
 
+# The managed-only splash extends the existing verified payload compilation.
+# Raw portable BAT stays byte-identical and must remain under its size ceiling.
+function Add-AttestedManagedFcSplash {
+    param([byte[]]$Bat,[string]$Source)
+    $text=$script:ReleaseEncoding.GetString($Bat)
+    $nl=[string][char]13+[string][char]10
+    $classAnchor='public static class CafeTimingTrace {'
+    $styleAnchor='[System.Windows.Forms.Application]::EnableVisualStyles()'
+    $paintAnchor='$form.Add_Paint({if($null -eq [CafeTimingTrace]::DashboardReadyMs){[CafeTimingTrace]::MarkDashboardReady();$startupTimer.Start()}})'
+    if($text.Contains('// CAFE_ATTESTED_MANAGED_FC_SPLASH_V1')){throw 'Duplicate managed FC splash.'}
+    if(-not $text.Contains($classAnchor)){return ,$Bat} # minimal historical fixture source
+    $resource=$script:ReleaseEncoding.GetString((Read-BoundedBytes (Join-Path $Source 'launcher\managed\CafeManagedFcSplash.cs') 24KB)).TrimEnd([char]13,[char]10) -replace '\r?\n',$nl
+    if(-not $resource.Contains('public static class CafeManagedFcSplash {') -or $resource.Contains("'@")){throw 'Invalid managed FC native source.'}
+    $block='// CAFE_ATTESTED_MANAGED_FC_SPLASH_V1'+$nl+$resource+$nl+'// END_CAFE_ATTESTED_MANAGED_FC_SPLASH_V1'+$nl
+    $start='try{if([Environment]::UserInteractive -and [Threading.Thread]::CurrentThread.GetApartmentState() -eq ''STA'' -and ($env:CAFE_MANAGED_LAUNCH -ceq ''1'' -or $env:CAFE_SHARED_VERIFIED_PAYLOAD -ceq ''1'') -and -not ($env:CAFE_LAUNCHER_TEST_MODE -or $env:CAFE_WEB_ACTION -or $env:CAFE_WEB_REQUEST_ID -or $env:CAFE_WEB_PROGRESS_DIR -or $env:CAFE_HOME_ACTION -or $env:CAFE_HOME_PLAY_V2_ACTION) -and -not [Windows.Forms.SystemInformation]::HighContrast){[CafeManagedFcSplash]::Start()}}catch{}'
+    $stop='$form.Add_Paint({try{[CafeManagedFcSplash]::Cancel()}catch{}});$form.Add_FormClosed({try{[CafeManagedFcSplash]::Cancel()}catch{}})'
+    $rewrites=[ordered]@{}
+    $rewrites[$classAnchor]=$block+$classAnchor
+    $rewrites[$styleAnchor]=$styleAnchor+$nl+$start
+    $rewrites[$paintAnchor]=$stop+$nl+$paintAnchor
+    foreach($from in $rewrites.Keys){
+        if([regex]::Matches($text,[regex]::Escape($from)).Count -ne 1){throw 'Managed FC splash source anchor differs.'}
+        $text=$text.Replace($from,$rewrites[$from])
+    }
+    return ,$script:ReleaseEncoding.GetBytes($text)
+}
+
 function Add-AttestedStartupProfileWorker {
     param([byte[]]$Bat,[string]$Source,[switch]$CoreStageProbe)
     $marker='# CAFE_ATTESTED_STARTUP_READ_V1'
@@ -617,6 +644,7 @@ try {
         if($version -cne $CorePackageVersion){throw 'The Core package did not get the intended version.'}
     }
     if($attestation){
+        $payload['cafe.bat']=Add-AttestedManagedFcSplash $payload['cafe.bat'] $source
         $payload['cafe.bat']=Add-AttestedStartupProfileWorker $payload['cafe.bat'] $source -CoreStageProbe:$CoreOnly
         $payload['cafe.bat']=Add-AttestedManagedDeferredNativeHelpers $payload['cafe.bat']
         $payload['cafe.bat']=Add-AttestedManagedDeferredEditorHelper $payload['cafe.bat']

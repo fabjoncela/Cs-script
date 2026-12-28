@@ -13218,6 +13218,7 @@ $script:DashboardPalette=@{
 $script:DashboardConstructionTimingId=Start-CafeTimingOperation -Type 'Local' -Name 'Dashboard construction' -Group Startup
 $script:DashboardLayoutTimingId=Start-CafeTimingOperation -Type 'Local' -Name 'Dashboard layout' -Group Startup
 $form=New-Object System.Windows.Forms.Form
+try{$form.Icon=[Drawing.Icon]::new([IO.MemoryStream]::new([Convert]::FromBase64String('AAABAAEAICAAAAEAIADZAAAAFgAAAIlQTkcNChoKAAAADUlIRFIAAAAgAAAAIAIDAAAADhSSZwAAAAlQTFRFAAAAFB0o7Pb/Kc793QAAAAF0Uk5TAEDm2GYAAAB+SURBVHjaZZCxDYUwDERD4xGQYBqWOBepacI0KX42IIU9JcZIDuJf9WRd4junNDQBm8Os+vPB0VjuEXUgV4O1AXwaFJiKWfoNeRtATYWFayKoZEVNKzqOjNOhsMFiYP79DSpf+HrieXxIBr6CWocv/c8TUUf4qBMFo/I4wqMLHHtQFfef5A4AAAAASUVORK5CYII=')));$form.Add_Disposed({param($o)try{$o.Icon.Dispose()}catch{}})}catch{}
 $form.Text=if($script:CafeLauncherTestMode){'TEST BUILD | CafeLauncher | CS2 Setup Center'}else{'CafeLauncher | CS2 Setup Center'}
 $form.ClientSize=New-Object System.Drawing.Size(1080,825)
 $form.MinimumSize=New-Object System.Drawing.Size(960,780)
@@ -13509,7 +13510,7 @@ throw 'Center unavailable.'
 # END SHARED CONTROL CENTER HOST
 
 function Get-CafeHomeRemotePackageHash {
-    return '38c87efbab5ecd8c4b8598ee4c7a514006ea41e42f74ae5d9a5f2cc98ab1e876'
+    return 'd7eecd635891c9f02a17c8a36d62438b8f6ba4ae4fb3312209d10edfd2a0a108'
 }
 function Test-CafeManagedHomeLifecycleGuard {
     try{

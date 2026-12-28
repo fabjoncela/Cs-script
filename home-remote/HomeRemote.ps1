@@ -2574,18 +2574,59 @@ function Invoke-HomeAgentWork($State,$Wake,$Managed) {
     }
 }
 
-function Get-HomeCafeUpdateDisplay($Witness,$Record,[long]$Now,[long]$Elapsed,[bool]$Busy,[string]$OpenAvailability='') {
+function Test-HomeCafeUpdateWitness($Witness,$Record,[long]$Now) {
     # Display-only in-memory witness from this tray's successful exact trial.
     # Neither a normal startup nor a stale AgentStatus can manufacture one.
-    if($Witness -isnot [hashtable] -or $Record -isnot [hashtable] -or
-       $Witness['ConfirmedAt'] -isnot [long] -or $Witness.ConfirmedAt -le 0 -or
-       $Witness['Build'] -isnot [string] -or $Witness.Build -cnotmatch '\A[a-f0-9]{12}\z' -or $Record['packageBuild'] -cne $Witness.Build -or
-       $Elapsed -lt 0 -or $Elapsed -ge 300000 -or $Now -lt $Witness.ConfirmedAt){return}
+    return ($Witness -is [hashtable] -and $Record -is [hashtable] -and
+       $Witness['ConfirmedAt'] -is [long] -and $Witness.ConfirmedAt -gt 0 -and
+       $Witness['Build'] -is [string] -and $Witness.Build -cmatch '\A[a-f0-9]{12}\z' -and
+       $Record['packageBuild'] -ceq $Witness.Build -and $Now -ge $Witness.ConfirmedAt -and
+       $Record['ready'] -is [bool] -and $Record['paused'] -is [bool] -and $Record['advancedBusy'] -is [bool] -and
+       $Record['updated'] -is [long] -and $Record['lastPoll'] -is [long] -and $Record.lastPoll -ge 0 -and
+       $Record['connection'] -cin @('starting','online','unreachable','rejected'))
+}
+function Test-HomeCafeUpdateReadiness($Witness,$Record,[long]$Now,[bool]$Busy) {
+    if(-not (Test-HomeCafeUpdateWitness $Witness $Record $Now) -or $Busy -or
+       $Record['ready'] -isnot [bool] -or -not $Record.ready -or
+       $Record['paused'] -isnot [bool] -or $Record.paused -or
+       $Record['advancedBusy'] -isnot [bool] -or $Record.advancedBusy -or
+       $Record['connection'] -cne 'online' -or $Record['updated'] -isnot [long] -or
+       $Record['lastPoll'] -isnot [long] -or $Record.lastPoll -lt $Witness.ConfirmedAt){return $false}
     $fresh=Get-HomeAgentConnectionFreshness $Record $Now
-    if(-not $fresh.Local -or -not $fresh.Dashboard -or $Record.lastPoll -lt $Witness.ConfirmedAt -or
-       $Record.connection -cne 'online' -or $Record.ready -ne $true -or $Record.paused -eq $true -or
-       $Record.advancedBusy -eq $true -or $Busy){
-        return @{Text='Cafe update confirmed; waiting for readiness';Color='DarkGoldenrod'}
+    return [bool]($fresh.Local -and $fresh.Dashboard)
+}
+function Get-HomeCafeUpdateBusy($State) {
+    return [bool](-not $State.Ready -or $State.Paused -or $State.ManagedInFlight -or $State.AdvancedBusy -or
+        $State.LocalSettingsBusy -or $State.LocalCenterBusy -or $State.LocalTrayActivityDepth -or $State.CenterRequest -or
+        $State.CenterChecking -or $State.CenterReceipt -or $State.CenterRestart)
+}
+function Get-HomeCafeUpdateMenuGate($Tick,$State,$Record,[long]$Now) {
+    if(-not $Tick['CafeUpdateWitness'] -or $State.Quitting){return 'none'}
+    # Settle once for this particular in-memory witness. Later unrelated busy
+    # actions or disconnects must not be misrepresented as another update.
+    if($Tick['CafeUpdateSettled']){return 'none'}
+    if(-not $Tick['CafeUpdateClock']){return 'unknown'}
+    $elapsed=$Tick.CafeUpdateClock.ElapsedMilliseconds
+    if($elapsed -isnot [long] -or $elapsed -lt 0){return 'unknown'}
+    # The already-confirmed exact runtime trial's extra UI inhibition is
+    # bounded to the original status horizon. After expiry, no completion
+    # or progress is claimed; the original independently verified local
+    # Open Cafe route decides whether it may open even without dashboard.
+    if($elapsed -ge 300000){return 'none'}
+    if(-not (Test-HomeCafeUpdateWitness $Tick.CafeUpdateWitness $Record $Now)){return 'unknown'}
+    if(Test-HomeCafeUpdateReadiness $Tick.CafeUpdateWitness $Record $Now (Get-HomeCafeUpdateBusy $State)){
+        $Tick.CafeUpdateSettled=$true
+        return 'none'
+    }
+    $fresh=Get-HomeAgentConnectionFreshness $Record $Now
+    if(-not $fresh.Local -or $Record.connection -cin @('unreachable','rejected') -or
+       ($Record.connection -ceq 'online' -and -not $fresh.Dashboard)){return 'unknown'}
+    return 'updating'
+}
+function Get-HomeCafeUpdateDisplay($Witness,$Record,[long]$Now,[long]$Elapsed,[bool]$Busy,[string]$OpenAvailability='') {
+    if(-not (Test-HomeCafeUpdateWitness $Witness $Record $Now) -or $Elapsed -lt 0 -or $Elapsed -ge 300000){return}
+    if(-not (Test-HomeCafeUpdateReadiness $Witness $Record $Now $Busy)){
+        return @{Text='Cafe update confirmed; waiting for readiness';Color='DarkGoldenrod';AwaitingReadiness=$true}
     }
     if($OpenAvailability -ceq 'available'){
         return @{Text='Cafe update complete; safe to open';Color='DarkGreen'}
@@ -2597,10 +2638,11 @@ function Update-HomeCafeUpdateTrayLabel($View,$Tick,$State,$Record,[long]$Now,[s
     if(-not $View['CafeUpdate']){return}
     $display=$null
     if($Tick['CafeUpdateWitness'] -and $Tick['CafeUpdateClock'] -and -not $State.Quitting){
-        $busy=[bool](-not $State.Ready -or $State.Paused -or $State.ManagedInFlight -or $State.AdvancedBusy -or
-            $State.LocalSettingsBusy -or $State.LocalCenterBusy -or $State.LocalTrayActivityDepth -or $State.CenterRequest -or
-            $State.CenterChecking -or $State.CenterReceipt -or $State.CenterRestart)
-        $display=Get-HomeCafeUpdateDisplay $Tick.CafeUpdateWitness $Record $Now $Tick.CafeUpdateClock.ElapsedMilliseconds $busy $OpenAvailability
+        $gate=Get-HomeCafeUpdateMenuGate $Tick $State $Record $Now
+        $display=Get-HomeCafeUpdateDisplay $Tick.CafeUpdateWitness $Record $Now $Tick.CafeUpdateClock.ElapsedMilliseconds (Get-HomeCafeUpdateBusy $State) $OpenAvailability
+        if($gate -ceq 'none' -and $Tick['CafeUpdateSettled'] -and $display -and $display['AwaitingReadiness']){
+            $display=@{Text='Cafe updated; Agent readiness unavailable';Color='DarkGoldenrod'}
+        }
     }
     $View.CafeUpdate.Visible=[bool]$display
     if($display){
@@ -3261,6 +3303,30 @@ function Get-HomeTrayOpenCafeAvailability($Managed,$State,[bool]$SettingsEnabled
     }catch{return 'not_ready'}
 }
 
+function Set-HomeTrayOpenCafeMenuItem($Item,[string]$Availability,[string]$UpdateGate) {
+    if($UpdateGate -ceq 'updating'){
+        $Item.Enabled=$false
+        $Item.Text='Open Cafe (is updating)'
+        return
+    }
+    if($UpdateGate -cne 'none'){
+        $Item.Enabled=$false
+        $Item.Text='Open Cafe (update status unavailable)'
+        return
+    }
+    # Update feedback can only restrict the original verified Open Cafe
+    # route, never enable it independently of a fresh availability check.
+    $Item.Enabled=($Availability -ceq 'available')
+    $Item.Text=switch -CaseSensitive ($Availability){
+        'available' {'Open Cafe'}
+        'permission_missing' {'Open Cafe (enable Open Cafe in Settings)'}
+        'busy' {'Open Cafe (busy)'}
+        'paused' {'Open Cafe (resume Agent first)'}
+        'blocked_cs2' {'Open Cafe (CS2 running)'}
+        default {'Open Cafe (verified route unavailable)'}
+    }
+}
+
 function Invoke-HomeTrayOpenCafe($Managed,$State,[bool]$SettingsEnabled) {
     $activity=$null
     try{
@@ -3487,17 +3553,19 @@ Invoke-HomeAgentWork $shared $signal $managedWorker
                 if($Managed -and $Managed['ParentExitObservation'] -and (Test-HomeObservedParentExit $Managed)){$cafeUpdateItem.Visible=$false}
                 else{$null=Update-HomeCafeUpdateTrayLabel $trayView $tick $state $tick.CafeUpdateRecord ([DateTime]::UtcNow.Ticks) $availability}
             }
-            $openCafeItem.Enabled=($availability -ceq 'available')
-            $openCafeItem.Text=switch -CaseSensitive ($availability){
-                'available' {'Open Cafe'}
-                'permission_missing' {'Open Cafe (enable Open Cafe in Settings)'}
-                'busy' {'Open Cafe (busy)'}
-                'paused' {'Open Cafe (resume Agent first)'}
-                'blocked_cs2' {'Open Cafe (CS2 running)'}
-                default {'Open Cafe (verified route unavailable)'}
-            }
+            $gate=if($Managed -and $Managed['ParentExitObservation'] -and (Test-HomeObservedParentExit $Managed)){'none'}
+                else{Get-HomeCafeUpdateMenuGate $tick $state $tick['CafeUpdateRecord'] ([DateTime]::UtcNow.Ticks)}
+            $tick.CafeUpdateMenuGate=$gate
+            Set-HomeTrayOpenCafeMenuItem $openCafeItem $availability $gate
         })
         $openCafeItem.Add_Click({
+            # Recheck the same local update fence before entering the action;
+            # a stale enabled menu must not race the current readiness wait.
+            $gate=Get-HomeCafeUpdateMenuGate $tick $state $tick['CafeUpdateRecord'] ([DateTime]::UtcNow.Ticks)
+            if($gate -cne 'none'){
+                Set-HomeTrayOpenCafeMenuItem $openCafeItem 'busy' $gate
+                return
+            }
             if(-not (Enter-HomeLocalTrayActivity $Managed $state)){return}
             try{
                 $openCafeItem.Enabled=$false
@@ -3593,6 +3661,17 @@ Invoke-HomeAgentWork $shared $signal $managedWorker
                 return
             }
             & $refresh
+            # Only refresh menu eligibility on an actual update-state
+            # transition while it is open; no new polling or controller I/O.
+            if($menu.Visible -and $tick['CafeUpdateWitness']){
+                $gate=if($Managed -and $Managed['ParentExitObservation'] -and (Test-HomeObservedParentExit $Managed)){'none'}
+                    else{Get-HomeCafeUpdateMenuGate $tick $state $tick['CafeUpdateRecord'] ([DateTime]::UtcNow.Ticks)}
+                if($gate -cne $tick['CafeUpdateMenuGate']){
+                    $availability=Get-HomeTrayOpenCafeAvailability $Managed $state $settingsItem.Enabled
+                    Set-HomeTrayOpenCafeMenuItem $openCafeItem $availability $gate
+                    $tick.CafeUpdateMenuGate=$gate
+                }
+            }
             Invoke-HomeVerifiedTraySettingsHandoff $Managed $state $settingsItem $sid
             if(($Managed -and $Managed['ParentExitObservation'] -and (Test-HomeObservedParentExit $Managed)) -and $armStarterItem){
                 $starterUI.Ready=$false;$starterUI.Ticket=$null

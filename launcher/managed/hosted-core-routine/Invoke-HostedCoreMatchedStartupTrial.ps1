@@ -69,8 +69,63 @@ public static class CafeHostedMatchedWindowNativeV1 {
     [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr h,out uint pid);
     [DllImport("user32.dll",SetLastError=true)] public static extern bool PostMessage(IntPtr h,uint m,IntPtr w,IntPtr l);
     [DllImport("oleacc.dll")] public static extern int AccessibleObjectFromWindow(IntPtr h,uint objectId,ref Guid iid,[MarshalAs(UnmanagedType.Interface)] out object obj);
+    // Diagnostic only: inspect bounded exact-PID native HWNDs, never activate, wait,
+    // move, send a message, or expose a caption, handle, PID or other window.
+    private delegate bool EnumFn(IntPtr h, IntPtr data);
+    [StructLayout(LayoutKind.Sequential)] private struct RECT { public int l,t,r,b; }
+    [DllImport("user32.dll")] private static extern bool EnumWindows(EnumFn callback,IntPtr data);
+    [DllImport("user32.dll",CharSet=CharSet.Unicode)] private static extern int GetClassName(IntPtr h,System.Text.StringBuilder value,int count);
+    [DllImport("user32.dll",CharSet=CharSet.Unicode)] private static extern int GetWindowText(IntPtr h,System.Text.StringBuilder value,int count);
+    [DllImport("user32.dll")] private static extern bool IsWindowVisible(IntPtr h);
+    [DllImport("user32.dll")] private static extern bool IsWindowEnabled(IntPtr h);
+    [DllImport("user32.dll")] private static extern IntPtr GetWindow(IntPtr h,uint cmd);
+    [DllImport("user32.dll",EntryPoint="GetWindowLongW")] private static extern int GetWindowLong(IntPtr h,int idx);
+    [DllImport("user32.dll")] private static extern bool GetWindowRect(IntPtr h,out RECT rect);
+    [DllImport("user32.dll")] private static extern IntPtr MonitorFromWindow(IntPtr h,uint flags);
+    [DllImport("dwmapi.dll")] private static extern int DwmGetWindowAttribute(IntPtr h,uint attr,out int value,uint count);
+    private static bool SamePid(IntPtr h,uint pid){uint actual;return h!=IntPtr.Zero&&GetWindowThreadProcessId(h,out actual)!=0&&actual==pid;}
+    public static bool IsExactFcClass(string cls){return cls!=null&&System.Text.RegularExpressions.Regex.IsMatch(cls,@"\ACafeFcSplash[0-9a-f]{32}\z",System.Text.RegularExpressions.RegexOptions.CultureInvariant);}
+    private static string Text(IntPtr h,bool cls){var b=new System.Text.StringBuilder(128);int n=cls?GetClassName(h,b,b.Capacity):GetWindowText(h,b,b.Capacity);return n>0?b.ToString():"";}
+    public static string ObserveFcBeforeMain(uint pid){
+        if(pid==0)return "Unavailable";
+        try{
+            bool splash=false,main=false,invalid=false;int seen=0,matched=0,popups=0;
+            EnumFn cb=delegate(IntPtr h,IntPtr data){try{
+                if(++seen>2048){invalid=true;return false;}
+                if(!SamePid(h,pid))return true;
+                if(++matched>8){invalid=true;return false;}
+                if(!IsWindowVisible(h))return true;
+                string name=Text(h,false);
+                if(name=="CafeLauncher | CS2 Setup Center"){main=true;return true;}
+                string cls=Text(h,true);
+                if(!IsExactFcClass(cls))return true;
+                if(++popups>1||name!="FC"){invalid=true;return false;}
+                IntPtr owner=GetWindow(h,4);int ex=GetWindowLong(h,-20);int mask=0x80|0x08000000|0x20|0x80000;RECT rect;int cloaked;
+                if(!SamePid(owner,pid)||IsWindowVisible(owner)||IsWindowEnabled(h)||(ex&mask)!=mask||
+                   !GetWindowRect(h,out rect)||rect.r<=rect.l||rect.b<=rect.t||rect.r-rect.l>512||rect.b-rect.t>512||
+                   MonitorFromWindow(h,0)==IntPtr.Zero||DwmGetWindowAttribute(h,14,out cloaked,4)!=0||cloaked!=0){invalid=true;return false;}
+                splash=true;return true;
+            }catch{invalid=true;return false;}};
+            bool result=EnumWindows(cb,IntPtr.Zero);GC.KeepAlive(cb);
+            if(!result||invalid)return "Unavailable";
+            return splash&&!main?"ObservedBeforeMain":"NotObserved";
+        }catch{return "Unavailable";}
+    }
+    public static string ObserveMainOwner(IntPtr h,uint pid){
+        try{if(!SamePid(h,pid)||!IsWindowVisible(h)||Text(h,false)!="CafeLauncher | CS2 Setup Center")return "Unavailable";return GetWindow(h,4)==IntPtr.Zero?"Ownerless":"Owned";}
+        catch{return "Unavailable";}
+    }
 }
 "@}
+    function Get-ExactNativeFcProcessKey($Row,$Process){
+        # A native snapshot is supplemental only; do not attach to a recycled PID.
+        try{
+            if(-not $Process -or -not $Row.CreationDate -or $Process.Id -ne $Row.ProcessId -or $Process.HasExited){return ''}
+            $actual=$Process.StartTime.ToUniversalTime();$expected=([DateTime]$Row.CreationDate).ToUniversalTime()
+            if([Math]::Abs(($actual-$expected).TotalMilliseconds) -gt 10){return ''}
+            return ([string]$Process.Id+':'+[string]$actual.Ticks)
+        }catch{return ''}
+    }
     function Send-ExactMatchedMessage([IntPtr]$Handle,[uint32]$PidWitness,[uint32]$Message){
         $actual=[uint32]0;$null=[CafeHostedMatchedWindowNativeV1]::GetWindowThreadProcessId($Handle,[ref]$actual)
         if($Handle -eq [IntPtr]::Zero -or $actual -ne $PidWitness -or -not [CafeHostedMatchedWindowNativeV1]::PostMessage($Handle,$Message,[IntPtr]::Zero,[IntPtr]::Zero)){throw 'Exact matched window message failed'}
@@ -99,6 +154,7 @@ public static class CafeHostedMatchedWindowNativeV1 {
     $info=[Diagnostics.ProcessStartInfo]::new($Link);$info.UseShellExecute=$true;$info.WindowStyle=[Diagnostics.ProcessWindowStyle]::Hidden;$info.WorkingDirectory=[IO.Path]::GetDirectoryName($Link)
     $clock=[Diagnostics.Stopwatch]::StartNew();$proc=$null;$gui=$null;$window=$null;$handle=[IntPtr]::Zero;$dialogHandle=[IntPtr]::Zero;$pidWitness=[uint32]0
     $payloadObserved=$false;$lastExactPayloads=@()
+    $nativeFcByIdentity=@{};$nativeFcReadFailed=@{};$nativeFcStatus='NotObserved';$nativeFcMs=-1L;$nativeMainOwner='Unavailable'
     $visible=-1L;$settled=-1L;$source='Unavailable';$appPaint=-1L;$appChecks=-1L;$stageText=''
     try{
         $proc=[Diagnostics.Process]::Start($info)
@@ -113,7 +169,26 @@ public static class CafeHostedMatchedWindowNativeV1 {
                 $p=Get-Process -Id $row.ProcessId -ErrorAction SilentlyContinue
                 if($p -and $p.MainWindowTitle -ceq 'CafeLauncher | CS2 Setup Center' -and $p.MainWindowHandle){
                     $candidate=[Windows.Automation.AutomationElement]::FromHandle($p.MainWindowHandle)
-                    if($candidate.Current.ProcessId -eq $p.Id -and -not $candidate.Current.IsOffscreen){$gui=$p;$window=$candidate;$handle=$p.MainWindowHandle;$pidWitness=[uint32]$p.Id;$visible=$clock.ElapsedMilliseconds;break}
+                    if($candidate.Current.ProcessId -eq $p.Id -and -not $candidate.Current.IsOffscreen){
+                        $gui=$p;$window=$candidate;$handle=$p.MainWindowHandle;$pidWitness=[uint32]$p.Id;$visible=$clock.ElapsedMilliseconds
+                        if($SplashComparison){
+                            $key=Get-ExactNativeFcProcessKey $row $p
+                            if($key){
+                                $nativeMainOwner=[CafeHostedMatchedWindowNativeV1]::ObserveMainOwner($handle,$pidWitness)
+                                if($nativeFcByIdentity.ContainsKey($key) -and $nativeFcByIdentity[$key] -lt $visible){$nativeFcStatus='ObservedBeforeMain';$nativeFcMs=$nativeFcByIdentity[$key]}
+                                elseif($nativeFcReadFailed.ContainsKey($key)){$nativeFcStatus='Unavailable'}
+                            }else{$nativeFcStatus='Unavailable'}
+                        }
+                        break
+                    }
+                }
+                if($SplashComparison -and $p){
+                    $key=Get-ExactNativeFcProcessKey $row $p
+                    if($key -and -not $nativeFcByIdentity.ContainsKey($key) -and $nativeFcByIdentity.Count -lt 8 -and $nativeFcReadFailed.Count -lt 8){
+                        $read=[CafeHostedMatchedWindowNativeV1]::ObserveFcBeforeMain([uint32]$p.Id)
+                        if($read -ceq 'ObservedBeforeMain'){$nativeFcByIdentity[$key]=$clock.ElapsedMilliseconds}
+                        elseif($read -ceq 'Unavailable'){$nativeFcReadFailed[$key]=$true}
+                    }
                 }
                 if($p){$p.Dispose()}
             }
@@ -124,6 +199,11 @@ public static class CafeHostedMatchedWindowNativeV1 {
             # existing title/owner/native-handle acceptance remains unchanged.
             if($SplashComparison){Write-Host ('PHASE: splash launch diagnostic '+(Get-CafeHostedSplashLaunchFailure $payloadObserved $lastExactPayloads $ExpectedBat $OwnerSid))}
             throw 'Exact managed startup window absent'
+        }
+        if($SplashComparison){
+            # Preserve the original visible/settled timestamps and acceptance.
+            # Missing observations may be quick suppression OR polling gaps.
+            Write-Host ("PHASE: native FC $Version run $Trial $nativeFcStatus ms $nativeFcMs main $nativeMainOwner")
         }
         while($clock.ElapsedMilliseconds -lt 45000){
             if($gui.HasExited){throw 'Exact managed window exited before profile settled'}

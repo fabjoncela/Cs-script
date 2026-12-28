@@ -144,7 +144,7 @@ try{
 
     # Source-only update display tests use in-memory trial witness and
     # inert controls. No controller call, process, network or tray opened.
-    foreach($name in 'Get-HomeCafeUpdateDisplay','Update-HomeCafeUpdateTrayLabel'){
+    foreach($name in 'Test-HomeCafeUpdateWitness','Test-HomeCafeUpdateReadiness','Get-HomeCafeUpdateBusy','Get-HomeCafeUpdateMenuGate','Get-HomeCafeUpdateDisplay','Update-HomeCafeUpdateTrayLabel','Set-HomeTrayOpenCafeMenuItem'){
         $fn=$agentAst.Find({param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -ceq $name},$true)
         if(-not $fn){throw 'Missing local update display helper'}
         . ([scriptblock]::Create($fn.Extent.Text))
@@ -202,10 +202,74 @@ try{
         $updateState.Quitting=$true
         $null=Update-HomeCafeUpdateTrayLabel $fixtureView $updateTick $updateState $record $now
         if($fixtureLabel.Available){throw 'Native status label remained available after quit'}
+        # The real native menu item grays during an exact confirmed update
+        # waiting for fresh readiness; unrelated normal actions retain their
+        # original availability. No live menu or action is opened.
+        $openItem=$fixtureMenu.Items.Add('Open Cafe')
+        $gateTick=@{CafeUpdateWitness=$witness;CafeUpdateClock=[pscustomobject]@{ElapsedMilliseconds=1000L}}
+        $gateState=@{Ready=$false;Paused=$false;Quitting=$false}
+        $notReady=$record.Clone();$notReady.ready=$false
+        $gate=Get-HomeCafeUpdateMenuGate $gateTick $gateState $notReady $now
+        Set-HomeTrayOpenCafeMenuItem $openItem 'available' $gate
+        if($gate -cne 'updating' -or $openItem.Enabled -or $openItem.Text -cne 'Open Cafe (is updating)'){
+            throw 'Actual native Open Cafe item did not gray during known update wait.'
+        }
+        if((Get-HomeCafeUpdateMenuGate @{} $gateState $notReady $now) -cne 'none' -or
+           (Get-HomeCafeUpdateMenuGate $gateTick $gateState $null $now) -cne 'unknown' -or
+           (Get-HomeCafeUpdateMenuGate $gateTick $gateState $wrong $now) -cne 'unknown' -or
+           (Get-HomeCafeUpdateMenuGate $gateTick $gateState $notReady ($confirmed-1)) -cne 'unknown'){
+            throw 'Ordinary, missing/wrong-build or invalid-clock evidence confused with actual update.'
+        }
+        foreach($badFields in @(@{connection='rejected'},@{connection='unreachable'},@{updated=($now-[TimeSpan]::FromSeconds(9).Ticks)},
+            @{lastPoll=($now-[TimeSpan]::FromSeconds(13).Ticks)},@{ready='true'})){
+            $badRecord=$notReady.Clone()
+            foreach($key in $badFields.Keys){$badRecord[$key]=$badFields[$key]}
+            if((Get-HomeCafeUpdateMenuGate $gateTick $gateState $badRecord $now) -cne 'unknown'){throw 'Failed, stale or malformed readiness claimed ongoing update.'}
+        }
+        if((Get-HomeCafeUpdateMenuGate @{CafeUpdateWitness=$witness} $gateState $record $now) -cne 'unknown'){
+            throw 'Missing update clock removed unresolved inhibition.'
+        }
+        $gateTick.CafeUpdateClock.ElapsedMilliseconds=300000L
+        $gate=Get-HomeCafeUpdateMenuGate $gateTick $gateState $notReady $now
+        Set-HomeTrayOpenCafeMenuItem $openItem 'available' $gate
+        if($gate -cne 'none' -or -not $openItem.Enabled -or $openItem.Text -cne 'Open Cafe' -or
+           $gateTick['CafeUpdateSettled'] -or (Get-HomeCafeUpdateDisplay $witness $notReady $now 300000 $true 'available')){
+            throw 'Expired trial either claimed completion or indefinitely inhibited the original verified local route.'
+        }
+        Set-HomeTrayOpenCafeMenuItem $openItem 'not_ready' $gate
+        if($openItem.Enabled){throw 'Expired witness bypassed original local launch verification.'}
+        # Separate fresh trial case; the real monotonic clock never resets.
+        $gateTick=@{CafeUpdateWitness=$witness;CafeUpdateClock=[pscustomobject]@{ElapsedMilliseconds=1000L}}
+        $gateState.Ready=$true
+        $gate=Get-HomeCafeUpdateMenuGate $gateTick $gateState $record $now
+        Set-HomeTrayOpenCafeMenuItem $openItem 'available' $gate
+        if($gate -cne 'none' -or -not $gateTick.CafeUpdateSettled -or -not $openItem.Enabled -or $openItem.Text -cne 'Open Cafe'){
+            throw 'Fresh same-build readiness did not settle update and restore original eligibility.'
+        }
+        $gateTick.CafeUpdateClock.ElapsedMilliseconds=1000L
+        $gateState.Ready=$false;$gateState.AdvancedBusy=$true
+        $gate=Get-HomeCafeUpdateMenuGate $gateTick $gateState $notReady $now
+        Set-HomeTrayOpenCafeMenuItem $openItem 'busy' $gate
+        if($gate -cne 'none' -or $openItem.Enabled -or $openItem.Text -cne 'Open Cafe (busy)'){
+            throw 'After settled readiness, unrelated busy state was misrepresented as update.'
+        }
+        foreach($reason in 'permission_missing','paused','blocked_cs2','not_ready'){
+            Set-HomeTrayOpenCafeMenuItem $openItem $reason 'none'
+            if($openItem.Enabled -or $openItem.Text -match 'is updating'){throw 'Update settlement bypassed original route or mislabeled state.'}
+        }
+        Set-HomeTrayOpenCafeMenuItem $openItem 'available' 'unexpected'
+        if($openItem.Enabled){throw 'Unknown update gate opened the menu.'}
+        $gateState.Quitting=$true
+        if((Get-HomeCafeUpdateMenuGate $gateTick $gateState $record $now) -cne 'none'){throw 'Quitting tray claimed update progress.'}
     }finally{$fixtureMenu.Dispose()}
     $trayFn=$agentAst.Find({param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -ceq 'Show-HomeAgentTray'},$true)
     if($trayFn.Extent.Text -notmatch '(?s)\$cafeRuntimeTrial=.*?UpdateTrial.*?ControllerReview.*?if\(-not \(Confirm-HomeGitHubTrayUpdate .*?return ''VerifiedTrayTrialFailed''.*?if\(\$cafeRuntimeTrial.*?CafeUpdateWitness=.*?\$pending=\$worker.BeginInvoke'){
         throw 'Update witness not fenced by actual successful Home runtime confirmation'
+    }
+    if($trayFn.Extent.Text -notmatch '(?s)\$menu\.Add_Opening\(\{.*?Get-HomeTrayOpenCafeAvailability.*?Get-HomeCafeUpdateMenuGate.*?Set-HomeTrayOpenCafeMenuItem' -or
+       $trayFn.Extent.Text -notmatch '(?s)\$openCafeItem\.Add_Click\(\{.*?Get-HomeCafeUpdateMenuGate.*?if\(\$gate -cne ''none''\).*?return.*?Enter-HomeLocalTrayActivity.*?Invoke-HomeTrayOpenCafe' -or
+       $trayFn.Extent.Text -notmatch '(?s)\$timer\.Add_Tick\(\{.*?\$menu.Visible.*?CafeUpdateMenuGate.*?Get-HomeTrayOpenCafeAvailability.*?Set-HomeTrayOpenCafeMenuItem'){
+        throw 'Open Cafe update inhibition must apply to menu opening, live transition and actual click without changing the normal route.'
     }
 
     if((Get-HomeAgentSummary $status $true $now) -cne 'Agent paused; dashboard connected' -or

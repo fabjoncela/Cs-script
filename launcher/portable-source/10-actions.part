@@ -1636,6 +1636,7 @@ $script:DashboardPalette=@{
 $script:DashboardConstructionTimingId=Start-CafeTimingOperation -Type 'Local' -Name 'Dashboard construction' -Group Startup
 $script:DashboardLayoutTimingId=Start-CafeTimingOperation -Type 'Local' -Name 'Dashboard layout' -Group Startup
 $form=New-Object System.Windows.Forms.Form
+try{$form.Icon=[Drawing.Icon]::new([IO.MemoryStream]::new([Convert]::FromBase64String('AAABAAEAICAAAAEAIADZAAAAFgAAAIlQTkcNChoKAAAADUlIRFIAAAAgAAAAIAIDAAAADhSSZwAAAAlQTFRFAAAAFB0o7Pb/Kc793QAAAAF0Uk5TAEDm2GYAAAB+SURBVHjaZZCxDYUwDERD4xGQYBqWOBepacI0KX42IIU9JcZIDuJf9WRd4junNDQBm8Os+vPB0VjuEXUgV4O1AXwaFJiKWfoNeRtATYWFayKoZEVNKzqOjNOhsMFiYP79DSpf+HrieXxIBr6CWocv/c8TUUf4qBMFo/I4wqMLHHtQFfef5A4AAAAASUVORK5CYII=')));$form.Add_Disposed({param($o)try{$o.Icon.Dispose()}catch{}})}catch{}
 $form.Text=if($script:CafeLauncherTestMode){'TEST BUILD | CafeLauncher | CS2 Setup Center'}else{'CafeLauncher | CS2 Setup Center'}
 $form.ClientSize=New-Object System.Drawing.Size(1080,825)
 $form.MinimumSize=New-Object System.Drawing.Size(960,780)
