@@ -502,6 +502,9 @@ The standalone **Workshop Cleanup** tile appears only in **Tools & Apps**. It is
 
 ### Verification
 
+**Docs-only PR CI:** The syntax workflow preserves historical validation job names, but an exact event/base/head/merge-tree planner may select lightweight checks only for modifications of the fixed README/context and two maintenance prose files. Generated metadata remains byte-identical; context freshness still runs on Windows. Unknown paths, additions/deletions/renames/mode changes, policy, shared source, workflow, release metadata, main pushes and dispatch retain the full existing native suite. The planner uses the already-reviewed base implementation and never treats lightweight PR checks as native or release acceptance. Publish and protected release gates are unchanged.
+
+
 `tools/Test-WorkshopCleanup.ps1` covers VDF parsing, the stale details-versus-subscription regression, metadata decoding/app validation, selection filters, subscribed-item protection, multi-library keep behavior, incomplete/busy manifest refusal, account/subscription/manifest rechecks, confirmation gating, path containment, and selected-folder-only removal.
 
 - The fixture test uses temporary data only; it does not touch live Workshop data.
