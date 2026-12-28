@@ -35,10 +35,38 @@ Start with [architecture and maintenance](docs/CAFE-MAINTENANCE.md) for ownershi
 ## Developer command reference
 
 Run in the **Cs-script repository root**, using Windows PowerShell 5.1 for
-PowerShell fixtures (not PowerShell 7). These are existing commands, not a
-new wrapper. Select the tests for the changed component rather than running
+PowerShell fixtures (not PowerShell 7). The fixed dev.ps1 wrapper reuses the
+existing commands below. Select the tests for the changed component rather than running
 unrelated suites repeatedly. Stop on nonzero exit, inspect the actual
 failure, and keep source/fixture/build/published/installed evidence separate.
+
+**Short wrapper commands (no prompts or operational authority):**
+
+```powershell
+.\dev.ps1 help
+.\dev.ps1 check
+.\dev.ps1 status
+.\dev.ps1 status -Online
+.\dev.ps1 test -Component Portable
+.\dev.ps1 test -Component Home
+.\dev.ps1 build -Component Runner
+.\dev.ps1 release
+.\dev.ps1 release -Online
+```
+
+The default check is local: CRLF-aware Git diff, exact working/staged canonical
+source and embedded packer parity, context freshness and PowerShell source checks. Status uses the local known origin/main ref;
+explicit Online refreshes that tracking ref and reads GitHub. Release is
+only the managed plan and portable version dry-run (Online adds read-only
+release metadata). Build accepts Runner only and returns an unsigned unique
+TEMP output; Core/Home require their separate verified build workflow. Test
+requires a component from help and runs the fixed relevant existing fixtures.
+No command publishes, installs, starts Cafe, creates a release tag or
+dispatches a workflow. Online commands require an already authorized gh.exe
+on PATH; they do not ask for or expose credentials. Use
+tools/Test-DevCommands.ps1 for the actual local wrapper fixture.
+
+Direct commands remain available when a narrower underlying test is useful.
 
 **Check the checkout and generated metadata:**
 
@@ -50,6 +78,10 @@ git log -1 --oneline origin/main
 git diff --stat origin/main...HEAD
 git -c core.whitespace=cr-at-eol diff --check
 git -c core.whitespace=cr-at-eol diff --cached --check
+py -B tools/cafe_portable_source.py check
+py -B tools/cafe_portable_source.py check --index
+py -B shared-features/pack_sources.py --check
+py -B shared-features/pack_sources.py --check-index
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\tools\Update-Context.ps1 -Check
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\tools\Test-ContextFreshness.ps1
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\tools\Test-CafePowerShellReservedWrites.ps1
@@ -900,7 +932,7 @@ Before any admission, audit of the genuinely verified build-only status-only hos
 
 The corrected verified status-only Center host run 52347880785 passed actual independent proof and reflection-only 21-row corrected-call inspection, not a live trial. The separate [status-only holder review](launcher/control-center/STATUS-ONLY-HOLDER.md) pins and verifies the real external companion/host/manifest/plan proofs, displays only independently observed installed versions and Unknown live health on a bounded read-only native check. Actual disposable genuine-proof form and tamper refusal passed, no owner native check. Holder own attestation and separately attended admission/shortcut must preserve the canonical selected shortcut and .19 rollback; no installed change.
 
-The separately attested read-only holder run 52353135669 is genuine; [attended separate holder admission/rollback review](launcher/control-center/STATUS-ONLY-ADMISSION.md) verifies five exact subjects, stages only the new holder digest slot and distinct verified shortcut under existing local idle/scope fences, and removes only that original link by native identity on attended rollback. Actual disposable real-artifact/COM stage and rollback passed; canonical .19 Switch/rollback and actual paired status observation remain separately authorized, not performed.
+The separately attested read-only holder run 52353135669 is genuine; [attended separate holder admission/rollback review](launcher/control-center/STATUS-ONLY-ADMISSION.md) verifies five exact subjects, stages only the new holder digest slot and distinct verified shortcut under existing local idle/scope fences, and removes only that original link by native identity on attended rollback. Actual disposable real-artifact/COM stage and rollback passed; canonical .19 Switch/rollback and actual paired status observation remain separately authorized, not performed. The first visible attended shell safely deferred before consent at the unavailable controller SHA command; a second diagnostic also deferred, no live changes. A process-only fixed-system WinPS 5.1 module bootstrap is reviewed separately to restore genuine standard SHA/Authenticode/JSON command resolution; no machine-wide module-path change or weakened verification.
 
 ### Deferred TODO #19-25: Control Center reliability, diagnostics and UX
 

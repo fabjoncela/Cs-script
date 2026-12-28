@@ -19,14 +19,12 @@ for exact component-specific build, tests, CI and release status commands.
 Quick checks from the repository root (Windows PowerShell 5.1):
 
 ```powershell
-git status --short --branch
-git fetch --no-tags origin main
-git diff --stat origin/main...HEAD
-git -c core.whitespace=cr-at-eol diff --check
-git -c core.whitespace=cr-at-eol diff --cached --check
-py -B tools/cafe_portable_source.py check
-powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\tools\Test-ContextFreshness.ps1
-powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\tools\Test-CafePowerShellReservedWrites.ps1
+.\dev.ps1 help
+.\dev.ps1 check
+.\dev.ps1 status
+.\dev.ps1 test -Component Launcher
+.\dev.ps1 build -Component Runner
+.\dev.ps1 release
 ```
 
 Use the targeted existing test script for the changed component; build into
