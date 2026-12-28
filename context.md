@@ -1049,3 +1049,9 @@ presence and Old/New/Mixed/Unknown entry-closure observation only; it never
 prints raw exceptions, paths, receipts, hashes or owner details and changes
 no recovery authority or result. It does not apply to the retained companion
 or admit a new release.
+Standalone Center removal review now qualifies real disposable COM launch
+metadata under native held read and full ancestor leases, exact same-byte
+replacement refusal at the read-to-delete gap, and one native original link
+deletion while shared base/slot bytes remain unchanged. No live Installed
+Apps registration or removal; the helper remains disarmed pending genuine
+owner/selection authority and separately approved registration.

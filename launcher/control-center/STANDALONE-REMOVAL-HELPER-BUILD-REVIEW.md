@@ -176,3 +176,25 @@ proofs, creates a closed native helper and policy manifest, attests and
 independently verifies both, then retains the three-file artifact. It never
 creates an Installed Apps entry, publishes, installs or invokes a real
 removal. Synthetic fixture pins do not supply production genesis binding.
+
+## Real disposable shortcut metadata / native identity handoff
+
+The exact shared installer COM metadata reader and native ExactFileLease now
+have a real Windows PowerShell 5.1 boundary fixture, included in the disarmed
+build source gate. A fresh TEMP-only fixture creates an inert digest-slot
+companion and actual .lnk using the existing canonical launch arguments.
+It holds the exact fixed native ancestor directories, base/slot and original
+shortcut read handles during COM metadata verification, rejects wrong command
+metadata and confirms the held shortcut cannot be renamed. It then deliberately
+replaces the released original at the same path with the same bytes: the
+native DELETE lease rejects the different volume/file identity and leaves both
+objects intact. The fixture restores the original fixture object and uses
+only the exact native handle once; the shared base/slot bytes stay unchanged.
+
+This qualifies the read-to-delete identity handoff on a real shortcut, not a
+production selection or registry registration. No shortcut is launched and
+no real Programs, managed state, pairing, task or Installed Apps key is read
+or changed. The helper remains disarmed. Genuine independently verified
+helper/selected companion, standard-user owner root/anchor admission,
+integrated append-only registry/filesystem recovery and separate local
+registration approval remain required.
