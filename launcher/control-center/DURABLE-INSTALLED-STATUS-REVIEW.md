@@ -151,3 +151,60 @@ Native host build, genuine paired observation, reviewed canonical UI admission/
 rollback remain outstanding. Do not claim the source module or fixture fixed
 the installed Center. No user pairing, Controller/Starter, live status,
 existing holder, or operational authority was changed.
+
+### Distinct hosted producer and exact next gate
+
+The new `native/NativeDurableInstalledAdapter.ps1` preserves the already
+reviewed original `.17` / prior `.19` / selected `.28.3` companion lineage,
+ordinary paired mode, bound owner, capabilities, exact pairing/route/binding,
+Controller 26.6, independent trust and neutral desktop/no-CS2 fences. Its
+new caller passes fixed private eligibility/snapshot callbacks to the durable
+proof module. No `--home-status` execution occurs. The separate native
+`NativeDurableInstalledCapture.Template.cs` and 19-row native bundle fence
+produce a bounded single durable receipt; the host requires a safe actual
+non-elevated owner desktop, fixed 65s child deadline/kill-on-close job, closed
+stdout, empty stderr, exact held native/source paths. The old generated host
+and old receipt remain byte-identical. The new `durable_installed_plan.py`
+generates the exact manifest and source closure without any runtime version,
+asset or build-plan pin. The currently selected immutable actual runtime is
+independently verified at capture, including subsequent Home versions; changing
+the actual Controller or canonical companion remains a separate review gate.
+
+`Test-DurableInstalledNativeSourceReview.ps1 -HistoricalVerifiedHost <exact
+retained run 52384872748 host>` passed on WinPS5.1 with its exact public proof
+resources, independently regenerated closure, native compiler and actual
+compiled parser. Valid `.28.4`, `.28.5`, and a different Gregorian semantic
+version are accepted as structural fixture receipts; mismatched agent or
+Controller, impossible date, stale tick, positive live-status claim and raw
+failure text refuse. The native `--verify-fixed-bundle` succeeded on all 19
+exact rows; the deliberately unembedded compile refused with 66. No actual
+owner capture, local authority, or installation was performed. Separate
+[closed diagnostics](DURABLE-STATUS-DIAGNOSTICS-REVIEW.md) keep only accepted
+typed installed versions in memory while live health/lease/controls stay
+Unknown/disabled and failures show bounded redacted reasons.
+
+The new `.github/workflows/cafe-control-center-durable-status-build.yml` is
+build-only and read-only on PRs; exact owner/main/first-attempt dispatch with
+`approved_source_sha` and `confirmation=BUILD-DURABLE-INSTALLED-STATUS-NO-INSTALL`
+is syntactically gated. It reuses exact historical build metadata/archive
+acquisition and independently pinned trust, then verifies actual historic
+companion and Controller subjects and closed source resources before compiling.
+It attests the exact native host plus manifest and verifies both subjects,
+then retains the three-file artifact. No publish/write/release/install action
+exists. No production dispatch has been made by this review.
+
+After code review/merge and genuine hosted build success, an independent
+reviewer must verify exact run/source/artifact metadata, closed archive
+inventory, proof/manifest/host byte and attestation identity against the
+pinned authentic verifier and root. Bind the separately reviewed durable
+status holder to those exact host/manifest/proof bytes and verify its distinct
+attestation. Only then may an attended authorized owner capture be attempted
+through the existing reviewed native scope; one successful genuine receipt
+must match the current installed state and show all operational authority
+None. Select a separately verified holder only after this acceptance, retain
+and test the old canonical shortcut and holder rollback, and verify that the
+canonical Center route (not just a separate test shortcut) presents the
+correct version rows. A local receipt, local compile, source fixture or
+self-authored manifest is NOT a trusted admission. Until that point, actual
+canonical Center semantic installed versions remain unavailable; no false
+live health is substituted.
