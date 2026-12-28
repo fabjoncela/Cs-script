@@ -6,7 +6,11 @@ on:
       - 'tools/Test-WebRunnerCompatibility.ps1'
       - 'tools/Test-WebRunnerInstall.ps1'
       - 'tools/Test-WebRunnerReadinessRegistry.ps1'
+      - 'tools/Test-WebRunnerPublished18AcceptanceReview.ps1'
+      - '.github/workflows/web-runner-build-only-review.yml'
       - '.github/workflows/web-runner-readiness-review.yml'
+      - '.github/workflows/web-runner-release.yml'
+      - 'tools/test_web_runner_release_guard.py'
 permissions:
   contents: read
 jobs:
@@ -14,10 +18,19 @@ jobs:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
+      - name: Verify code-only Runner release eligibility
+        run: python tools/test_web_runner_release_guard.py
       - name: Test and compile without live protocol registration or publication
         shell: powershell
         run: |
           ./tools/Test-WebRunnerInstall.ps1
           ./tools/Test-WebRunnerCompatibility.ps1
           ./tools/Test-WebRunnerReadinessRegistry.ps1
+          # Parser only: future protected publication acceptance must not execute in PR CI.
+          $tokens=$null;$parseErrors=$null
+          $null=[System.Management.Automation.Language.Parser]::ParseFile((Join-Path $PWD 'tools/Test-WebRunnerPublished18AcceptanceReview.ps1'),[ref]$tokens,[ref]$parseErrors)
+          if(@($parseErrors).Count){throw 'Future disposable acceptance fixture has native PowerShell parse errors.'}
           ./web-runner/Build-WebRunner.ps1 -OutputPath "$env:RUNNER_TEMP/CafeLauncherWebRunner-review.exe"
+      - name: Test published 0.7.16 to 0.7.17 on disposable Windows
+        shell: powershell
+        run: ./tools/Test-WebRunnerPublishedUpdate.ps1

@@ -9,6 +9,14 @@ if($env:GITHUB_ACTIONS -cne 'true' -or $env:GITHUB_EVENT_NAME -cne 'workflow_dis
     throw 'The exact Core source and files must match protected standard-user pilot approval on the main promotion workflow.'
 }
 Import-Module (Join-Path $PSScriptRoot 'CafeCorePromotionApproval.psm1') -Force -DisableNameChecking
+$paired=$env:REQUESTED_CORE_PACKAGE -cin @('Both','RoutineBoth')
+if($env:REQUESTED_CORE_PACKAGE -ceq 'RoutineBoth' -and
+   ($RoutinePilotRunId -or $env:CAFE_ROUTINE_RELEASES_ENABLED -cne 'true' -or $env:CAFE_CORE_ROUTINE_BOTH_ENABLED -cne 'true' -or
+    $env:CAFE_CORE_PAIRED_PROMOTION_ENABLED -cne 'true' -or ($env:CAFE_CORE_ROUTINE_PROMOTION_ENABLED -cnotin @($null,'','false')) -or
+    $env:GITHUB_ACTOR -cne 'github-actions[bot]' -or $env:GITHUB_TRIGGERING_ACTOR -cne 'github-actions[bot]' -or
+    $env:GITHUB_RUN_ATTEMPT -cne '1')){
+    throw 'Distinct protected routine pair lane required.'
+}
 $receipt=$env:APPROVED_CORE_PROMOTIONS
 if($RoutinePilotRunId){
     if($RoutinePilotRunId -cnotmatch '\A[1-9][0-9]{0,18}\z'){throw 'Invalid routine Core pilot run ID.'}
@@ -17,7 +25,7 @@ if($RoutinePilotRunId){
 }
 $approved=Get-CafeCorePromotionApproval $Version $receipt $Package
 $setup=$Package -ceq 'Setup'
-$paired=$env:REQUESTED_CORE_PACKAGE -ceq 'Both'
+if($paired){Import-Module (Join-Path $PSScriptRoot 'CafeCoreExactAssetUpload.psm1') -Force -DisableNameChecking}
 $sourceRef="refs/tags/$($approved.tag)"
 $tag=if($setup){"cafe-github-core-setup-v$Version"}else{$approved.tag}
 if(-not $env:GH_TOKEN){throw 'A Core release credential is required.'}
@@ -120,14 +128,8 @@ function Assert-CafePairLatest {
 }
 function Send-CafeExactDraftAsset([long]$Id,[string]$Name){
     if($Id -lt 1 -or $Name -cnotin $names){throw 'Invalid exact Core upload destination.'}
-    # Fixed uploads host and created release ID, never resolve a mutable tag to upload.
-    $uri="https://uploads.github.com/repos/fabjoncela/Cs-script/releases/$Id/assets?name=$([Uri]::EscapeDataString($Name))"
-    try{
-        $r=Invoke-WebRequest -UseBasicParsing -Method Post -Uri $uri -InFile $files[$Name].Path -ContentType 'application/octet-stream' -Headers @{
-            Authorization=('Bearer '+$env:GH_TOKEN); Accept='application/vnd.github+json'; 'X-GitHub-Api-Version'='2022-11-28'
-        } -MaximumRedirection 0 -TimeoutSec 60 -ErrorAction Stop
-        if($r.StatusCode -ne 201){throw 'Unexpected upload response.'}
-    }catch{throw 'Exact ID-bound Core upload failed; inspect the draft before retrying.'}
+    # The original verified read handle stays held through the complete pair publication.
+    Invoke-CafeCoreExactAssetUpload $Id $Name $files[$Name] $env:GH_TOKEN
 }
 function Assert-CafePublishPolicy {
     Assert-CafeCoreRecentImmutabilityRead $env:CAFE_REPO_IMMUTABILITY_CHECK_AT ([DateTimeOffset]::UtcNow)
@@ -182,7 +184,7 @@ try{
         if($stream.Length -lt 1 -or $stream.Length -gt $limits[$i]){throw 'Unexpected Core release input size.'}
         $sha=[Security.Cryptography.SHA256]::Create()
         try{$digest=[BitConverter]::ToString($sha.ComputeHash($stream)).Replace('-','').ToLowerInvariant()}finally{$sha.Dispose()}
-        $files[$name]=@{Path=$path;Size=$stream.Length;Hash=$digest}
+        $files[$name]=@{Path=$path;Size=$stream.Length;Hash=$digest;Stream=$stream}
     }
     Assert-CafeCorePromotionFileHashes $approved $files
     if(-not $setup){

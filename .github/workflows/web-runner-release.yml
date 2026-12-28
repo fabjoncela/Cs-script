@@ -8,7 +8,6 @@ on:
       - 'web-runner/CafeLauncherWebRunner.manifest'
       - 'tools/Test-WebRunnerInstall.ps1'
       - 'tools/Test-WebRunnerCompatibility.ps1'
-      - '.github/workflows/web-runner-release.yml'
   workflow_dispatch:
 
 concurrency:
@@ -20,19 +19,20 @@ permissions:
 
 jobs:
   build-and-release:
-    if: github.ref == 'refs/heads/main'
+    if: github.ref == 'refs/heads/main' && (github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && !contains(github.event.head_commit.message, '[cafe-code-only]')))
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
       - name: Build and test runner
         shell: pwsh
         run: |
-          ./tools/Test-WebRunnerInstall.ps1
-          ./tools/Test-WebRunnerCompatibility.ps1
-          ./web-runner/Build-WebRunner.ps1 -OutputPath "$env:RUNNER_TEMP/CafeLauncherWebRunner.exe"
           $source = Get-Content web-runner/CafeLauncherWebRunner.cs -Raw
           if ($source -notmatch 'RunnerVersion = "(\d+\.\d+\.\d+)"') { throw 'RunnerVersion is missing or invalid.' }
           $version = $Matches[1]
+          if ([version]$version -ge [version]'0.7.18') { throw 'Runner 0.7.18 and later require a separately reviewed retained-byte publisher; this legacy build-and-publish route is closed.' }
+          ./tools/Test-WebRunnerInstall.ps1
+          ./tools/Test-WebRunnerCompatibility.ps1
+          ./web-runner/Build-WebRunner.ps1 -OutputPath "$env:RUNNER_TEMP/CafeLauncherWebRunner.exe"
           "version=$version" >> $env:GITHUB_OUTPUT
           $exe = Join-Path $env:RUNNER_TEMP 'CafeLauncherWebRunner.exe'
           if ([Diagnostics.FileVersionInfo]::GetVersionInfo($exe).FileVersion -ne "$version.0") { throw 'Runner file version does not match RunnerVersion.' }

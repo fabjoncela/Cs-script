@@ -1436,8 +1436,11 @@ function Get-CafeGitHubHomeUpdateCheckDisposition($Monitor,[long]$Elapsed,$Signa
     # A request accelerates only discovery. It supplies no code, version,
     # path or authorization and cannot make an idle/health gate succeed.
     if($Monitor.Pending -or $Monitor.Offered){return 'Wait'}
-    $requested=$Signal -and $Signal.WaitOne(0)
+    # The AutoReset event is a coalescing pending request. Keep it signaled
+    # while the known GitHub quota backoff forbids any discovery. When the
+    # window expires an already-due scheduled check can satisfy it once.
     if($Monitor.Contains('QuotaUntil') -and $Elapsed -lt $Monitor.QuotaUntil){return 'Wait'}
+    $requested=$Signal -and $Signal.WaitOne(0)
     if($Elapsed -ge $Monitor.Next){return 'Scheduled'}
     if($requested){return 'Manual'}
     return 'Wait'

@@ -3282,9 +3282,12 @@ function Read-SteamLibraryCache {
         $cache=Get-Content -LiteralPath $cachePath -Raw -ErrorAction Stop|ConvertFrom-Json -ErrorAction Stop
         if([int]$cache.SchemaVersion -ne 1 -or @($cache.Libraries).Count -gt 64){throw 'cache schema or entry count is invalid'}
         $valid=New-Object 'System.Collections.Generic.List[string]'
+        # Deduplicate only this fresh scan; no negative path result is retained.
+        $checked=New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::Ordinal)
         foreach($entry in @($cache.Libraries)){
             $path=[string]$entry
             if([string]::IsNullOrWhiteSpace($path) -or $path -notmatch '^[A-Za-z]:\\'){continue}
+            if(-not $checked.Add($path)){continue}
             $apps=Join-Path $path 'steamapps'
             if((Test-Path -LiteralPath $path -PathType Container) -and
                (Test-Path -LiteralPath $apps -PathType Container) -and
@@ -3324,6 +3327,10 @@ function Get-SteamLibraryRoots {
     $libraryRoots = New-Object 'System.Collections.Generic.List[string]'
     $seenSteam = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
     $seenLibrary = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
+    # Exact normalized spelling for negative probes (case-sensitive directories
+    # can exist); positive root selection keeps its existing case-insensitive policy.
+    $checkedSteam=New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::Ordinal)
+    $checkedVdfRoots=New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::Ordinal)
 
     $cachedRoots=@(Read-SteamLibraryCache)
     foreach($cachedRoot in $cachedRoots){
@@ -3373,6 +3380,7 @@ function Get-SteamLibraryRoots {
     foreach ($steamRoot in $guessSteam) {
         if ([string]::IsNullOrWhiteSpace($steamRoot)) { continue }
         $steamRoot = $steamRoot.Replace('/', '\').TrimEnd('\')
+        if(-not $checkedSteam.Add($steamRoot) -or $seenSteam.Contains($steamRoot)){continue}
         if ((Test-Path -LiteralPath $steamRoot -PathType Container) -and $seenSteam.Add($steamRoot)) {
             $steamInstalls.Add($steamRoot)
         }
@@ -3388,6 +3396,7 @@ function Get-SteamLibraryRoots {
             foreach ($match in $matches) {
                 $root = $match.Groups[1].Value.Replace('\\', '\').Replace('/', '\').TrimEnd('\')
                 if ($root -match '^[A-Za-z]:\\' -and
+                    -not $seenLibrary.Contains($root) -and $checkedVdfRoots.Add($root) -and
                     (Test-Path -LiteralPath $root -PathType Container) -and
                     $seenLibrary.Add($root)) {
                     $libraryRoots.Add($root)
@@ -4589,12 +4598,13 @@ function Request-CafeManagedUpdateNow($Window) {
         $message=if($script:FaceitDeviceSettings.Environment -ceq 'HomePC'){'This Home controller does not yet support an immediate check. Automatic updates remain unchanged.'}else{'Close Cafe and reopen its official shortcut to check for a verified update.'}
         [void][Windows.Forms.MessageBox]::Show($message,'Managed Cafe update');return
     }
-    $message=if($homeUpdateAvailable){'Check for a verified Home update now? Cafe will close. The running Home Agent checks when idle and applies only an eligible verified update. Reopen Cafe from its shortcut after the check.'}else{'Close and reopen Cafe to check for a verified update now? You will be asked before installing a newer version.'}
+    $message=if($homeUpdateAvailable){'Queue a check for a verified Home update? Cafe will close. The running Home Agent checks when eligible; an active GitHub limit or busy state may delay it. Only an eligible verified update can be applied. Closing Cafe does not confirm an update. Reopen Cafe from its shortcut after the check.'}else{'Close and reopen Cafe to check for a verified update now? You will be asked before installing a newer version.'}
     if([Windows.Forms.MessageBox]::Show($Window,$message,'Update Managed Cafe','YesNo','Question','Button2') -ne 'Yes'){return}
     $accepted=$false
     try{$accepted=if($homeUpdateAvailable){Request-CafeGitHubHomeUpdateNow}else{Request-CafeGitHubCoreUpdateNow}}catch{}
     if($accepted -is [bool] -and $accepted){
-        Write-Log 'Immediate managed update check requested; closing Cafe.'
+        if($homeUpdateAvailable){Write-Log 'Home update check queued; closing Cafe. Discovery and installation are not confirmed.'}
+        else{Write-Log 'Immediate managed update check requested; closing Cafe.'}
         $Window.Close()
     }else{
         $message=if($homeUpdateAvailable){'The verified Home Agent is not available for an immediate check. Start it and reopen Cafe, or use its normal automatic update.'}else{'Immediate restart is unavailable. Close Cafe and reopen its official shortcut to check for updates.'}
@@ -8100,7 +8110,7 @@ function Get-FaceitWebsiteSessionResult {
     return $worker.ExitCode
 }
 function Start-FaceitLogfc {
-    param([string]$ProfileName,[System.Windows.Forms.Button]$Button,[switch]$WebAction,[ref]$DoAllReason,[ref]$DoAllWebsiteProof,[long]$DoAllSteamUserId=0)
+    param([string]$ProfileName,[System.Windows.Forms.Button]$Button,[switch]$WebAction,[ref]$DoAllReason,[ref]$DoAllWebsiteProof,[long]$DoAllSteamUserId=0,[scriptblock]$DashboardObserver)
     if($DoAllWebsiteProof){$DoAllWebsiteProof.Value=$null}
     if($DoAllReason){$DoAllReason.Value='faceit_setup'}
     $status='FAILED';$outcomeKnown=$true
@@ -8136,6 +8146,7 @@ function Start-FaceitLogfc {
         if(-not(Test-Path -LiteralPath $runtime -PathType Leaf)){throw 'Download and verify Portable AutoHotkey in CafeLauncher Settings.'}
         $helper=Get-FaceitLoginHelperPath
         $excluded=(@('existing')+@(Get-Process chrome -ErrorAction SilentlyContinue | ForEach-Object {$_.MainWindowHandle.ToInt64()} | Where-Object {$_})) -join ','
+        if($DashboardObserver){try{& $DashboardObserver 'LogFcStep' $ProfileName 'RUNNING' 'Check FACEIT website'}catch{}}
         if($Button){$Button.Text='Opening FACEIT';$Button.Refresh()}
         if($WebAction){Start-CafeWebProgressStage -Name 'FACEIT website' -Detail 'Opening Chrome and checking the selected profile account.'}
         $stage='open_website'
@@ -8174,6 +8185,7 @@ function Start-FaceitLogfc {
             [void]$steps.Add(@{name='FACEIT website';status='SUCCESS';detail=$detail})
             if($WebAction){Complete-CafeWebProgressStage -Name 'FACEIT website' -Status 'SUCCESS' -Detail $detail}
             Write-Log ("logfc {0}: verified the expected account in the FACEIT sidebar." -f $ProfileName)
+            if($DashboardObserver){try{& $DashboardObserver 'LogFcStep' $ProfileName 'RUNNING' 'Check Anti-Cheat connection'}catch{}}
             if($Button){$Button.Text='Opening Anti-Cheat';$Button.Refresh()}
             $stage='anticheat'
             if($DoAllReason){$DoAllReason.Value='faceit_ac_unverified'}
@@ -8207,6 +8219,9 @@ function Start-FaceitLogfc {
         $lock.ReleaseMutex()
         $lock.Dispose()
     }
+    if(-not $WebAction -and $DashboardObserver){try{
+        & $DashboardObserver 'LogFcFinal' $ProfileName $(if(-not $outcomeKnown){'PARTIAL'}else{$status}) $(if($status -eq 'COMPLETED'){'Expected account connected.'}else{'Account/connection not confirmed. See Live Logs.'})
+    }catch{}}
     if($WebAction){
         $stepName=switch($stage){'setup' {'Check local FACEIT settings'} 'anticheat' {'FACEIT Anti-Cheat'} default {'FACEIT website'}}
         $stepStatus=if($status -eq 'COMPLETED'){'SUCCESS'}else{'FAILED'}
@@ -10135,7 +10150,7 @@ function Add-EditorTabSectionHeading {
     return $heading
 }
 function Show-ProfileEditor {
-    param([Parameter(Mandatory=$true)][string]$ProfileName,[switch]$CaptureOnOpen)
+    param([Parameter(Mandatory=$true)][string]$ProfileName,[switch]$CaptureOnOpen,[scriptblock]$DashboardObserver)
     if(-not $script:GamingProfiles.Contains($ProfileName)){throw "Unknown profile: $ProfileName"}
     if(-not (Resolve-PendingProfileChanges -ProfileName $ProfileName)){return}
     $refreshResult=Refresh-ProfileFromBackend -ProfileName $ProfileName -PassThruSnapshot
@@ -10687,6 +10702,7 @@ function Show-ProfileEditor {
                 'Restore Graphics Version','OK','Warning')
         }finally{$dialog.Cursor=[System.Windows.Forms.Cursors]::Default}
     }.GetNewClosure())
+    $captureCardObserver=$DashboardObserver
     $invokeCS2Capture={
         try{
             $captureGraphics.Enabled=$false
@@ -10699,10 +10715,12 @@ function Show-ProfileEditor {
             if($result.Sensitivity){$sens.Text=[string]$result.Sensitivity.Value;$pendingCfgSensitivityState[$ProfileName]=ConvertTo-CafeCS2Sensitivity -Value ([string]$result.Sensitivity.Value)}
             if($result.VoiceKeyChanged){$p.VoicePushToTalkKey=[string]$result.VoiceKey;$voiceIndex=[Array]::IndexOf([object[]]$voiceBox.Tag,[object]$result.VoiceKey);if($voiceIndex -lt 0){[void]$voiceBox.Items.Add([string]$result.VoiceKey);$voiceBox.Tag=[object[]](@($voiceBox.Tag)+@([string]$result.VoiceKey));$voiceIndex=$voiceBox.Items.Count-1};$voiceBox.SelectedIndex=$voiceIndex}
             $pendingSyncState[$ProfileName]=$true
+            if($captureCardObserver){try{& $captureCardObserver 'Capture' $ProfileName 'PARTIAL' 'Captured values staged; save not inferred.'}catch{}}
             $status.Text=('Staged reviewed CS2 values for '+$ProfileName+' from Steam account '+$result.AccountID+'. Graphics: '+$result.Graphics+'; console variables: '+$result.Convars+'; binds: '+$result.Binds+'. Choose Save Locally or Save & Sync to keep them.')
             $status.ForeColor=[System.Drawing.Color]::FromArgb(255,190,105)
             Write-Log ('Staged reviewed CS2 values for '+$ProfileName+' from Steam account '+$result.AccountID+'; groups='+($groups -join ', ')+'; graphics='+$result.Graphics+'; convars='+$result.Convars+'; binds='+$result.Binds+'. No game files were changed or synced.')
         }catch{
+            if($captureCardObserver){try{& $captureCardObserver 'Capture' $ProfileName 'FAILED' 'Capture failed. See Live Logs.'}catch{}}
             Write-Log ('CS2 capture for '+$ProfileName+' failed: '+$_.Exception.Message) 'WARN'
             $null=[System.Windows.Forms.MessageBox]::Show(('Could not capture/review CS2 settings:`n'+$_.Exception.Message),'Capture CS2','OK','Warning')
         }finally{
@@ -11528,8 +11546,17 @@ function Invoke-LogitechDpiButton {
         [void][System.Windows.Forms.MessageBox]::Show($_.Exception.Message,'Logitech DPI','OK','Warning')
     }
 }
+function Get-CafeDashboardEvidenceState {
+    param([object[]]$Steps,[object[]]$Outcomes)
+    $good=@($Outcomes|Where-Object{$_.Status -ceq 'APPLIED'}).Count
+    $bad=@($Steps|Where-Object{$_.Status -ceq 'FAILED'}).Count + @($Outcomes|Where-Object{$_.Status -ceq 'FAILED'}).Count
+    $uncertain=@($Steps|Where-Object{$_.Status -cne 'SUCCESS'}).Count + @($Outcomes|Where-Object{$_.Status -cne 'APPLIED' -and -not (Test-CafeNonblockingProfileSkip $_)}).Count
+    if($good -eq 0 -and $bad -gt 0){return @{State='FAILED';Text='No applied effects confirmed. See Live Logs.'}}
+    if(-not @($Steps|Where-Object{$_}).Count -or $good -eq 0 -or $uncertain -gt 0){return @{State='PARTIAL';Text='Some effects need review. See Live Logs.'}}
+    return @{State='COMPLETED';Text='Reported settings confirmed.'}
+}
 function Invoke-GamingProfile {
-    param([Parameter(Mandatory=$true)][string]$ProfileName,[switch]$WebAction,$WebSnapshot,[long]$WebSteamUserId=0,[string]$WebCfgDirectory='', [string]$WebSteamPath='')
+    param([Parameter(Mandatory=$true)][string]$ProfileName,[switch]$WebAction,$WebSnapshot,[long]$WebSteamUserId=0,[string]$WebCfgDirectory='', [string]$WebSteamPath='',[scriptblock]$DashboardObserver)
     if (-not $script:GamingProfiles.Contains($ProfileName)) {
         Write-Log "Unknown gaming profile: $ProfileName" 'ERROR'
         return
@@ -11633,6 +11660,7 @@ function Invoke-GamingProfile {
         Request-LogitechLiveDPI -DPI ([int]$profile.LogitechDPI) -WebAction:$WebAction
     } }
     foreach ($step in $steps) {
+        if(-not $WebAction -and $DashboardObserver){try{& $DashboardObserver 'ApplyStep' $ProfileName 'RUNNING' $step.Name}catch{}}
         Write-Log ("$ProfileName step started: " + $step.Name)
         if($WebAction){Start-CafeWebProgressStage -Name $step.Name -Detail 'Applying this profile step on this PC.'}
         Start-StepScope -Run $ProfileName -Step $step.Name
@@ -11659,6 +11687,10 @@ function Invoke-GamingProfile {
     }
     Write-RunSummary -Run $ProfileName
     Write-Log "$ProfileName full routine finished. Review logs for individual results."
+    if(-not $WebAction -and $DashboardObserver){try{
+        $cardData=Get-CafeDashboardEvidenceState -Steps @($script:StepResults|Where-Object{$_.Run -ceq $ProfileName}) -Outcomes @($script:RunOutcomes|Where-Object{$_.Run -ceq $ProfileName})
+        & $DashboardObserver 'ApplyFinal' $ProfileName $cardData.State $cardData.Text
+    }catch{}}
 }
 function Get-CS2ProfileBaselineCfgText {
     $lines=@(
@@ -11760,7 +11792,7 @@ function Wait-CafeWebCS2Start {
     return $null
 }
 function Start-CS2WithProfileCfg {
-    param([Parameter(Mandatory=$true)][string]$ProfileName)
+    param([Parameter(Mandatory=$true)][string]$ProfileName,[scriptblock]$DashboardObserver)
     if (-not $script:GamingProfiles.Contains($ProfileName)) { throw "Unknown CS2 profile: $ProfileName" }
     $cs2Running=[bool](Get-Process -Name 'cs2' -ErrorAction SilentlyContinue)
     if(-not (Resolve-PendingProfileChanges -ProfileName $ProfileName)){return}
@@ -11774,9 +11806,11 @@ function Start-CS2WithProfileCfg {
     $profile = $script:GamingProfiles[$ProfileName]
     $cfgName = [string]$profile.ConfigFile
     if ($cfgName -notmatch '^[A-Za-z0-9_-]+\.cfg$') { throw "Invalid CFG filename for $ProfileName." }
+    if($DashboardObserver){try{& $DashboardObserver 'PlayStep' $ProfileName 'RUNNING' 'Install CS2 baseline'}catch{}}
     Write-Log "$ProfileName Play + Exec: installing the CS2 reset baseline before the selected profile CFG."
     $baselineInstalled=Install-CafePlayExecCfg -Kind Baseline
     if($baselineInstalled -ne $true){
+        if($DashboardObserver){try{& $DashboardObserver 'PlayFinal' $ProfileName 'FAILED' 'Baseline installation not confirmed.'}catch{}}
         Write-Log "$ProfileName Play + Exec cancelled: the CS2 reset baseline could not be installed." 'ERROR'
         [System.Windows.Forms.MessageBox]::Show('Unable to install the CS2 profile reset baseline. CS2 was not started. Check LIVE LOGS.','CS2 Baseline Installation Failed','OK','Warning') | Out-Null
         return
@@ -11785,9 +11819,11 @@ function Start-CS2WithProfileCfg {
     if ($ProfileName -eq 'FabMode' -and [string]::IsNullOrWhiteSpace($url)) {
         $url = $script:FabCfgCloudUrl
     }
+    if($DashboardObserver){try{& $DashboardObserver 'PlayStep' $ProfileName 'RUNNING' 'Install profile CFG'}catch{}}
     Write-Log "$ProfileName Play + Exec: installing $cfgName before starting CS2."
     $installed = Install-CafePlayExecCfg -Kind Profile -CfgName $cfgName -DownloadUrl $url -CloudSnapshot $profileSnapshot
     if ($installed -ne $true) {
+        if($DashboardObserver){try{& $DashboardObserver 'PlayFinal' $ProfileName 'PARTIAL' 'Baseline installed; profile CFG not confirmed.'}catch{}}
         Write-Log "$ProfileName Play + Exec cancelled: $cfgName installation did not succeed." 'ERROR'
         [System.Windows.Forms.MessageBox]::Show(
             "Unable to install $cfgName. CS2 was not started. Check LIVE LOGS.",
@@ -11796,6 +11832,7 @@ function Start-CS2WithProfileCfg {
         return
     }
     if($cs2Running){
+        if($DashboardObserver){try{& $DashboardObserver 'PlayFinal' $ProfileName 'PARTIAL' 'CFG installed; CS2 already running.'}catch{}}
         Write-Log "$ProfileName Play + Exec installed the reset baseline and current $cfgName; CS2 is already running, so it was not relaunched." 'WARN'
         [System.Windows.Forms.MessageBox]::Show(
             "The reset baseline and current profile CFG are installed. CS2 is already running, so Steam could not execute them at startup." +
@@ -11810,11 +11847,14 @@ function Start-CS2WithProfileCfg {
     }
     $steamExe = Get-SteamExecutable
     if (-not $steamExe) {
+        if($DashboardObserver){try{& $DashboardObserver 'PlayFinal' $ProfileName 'PARTIAL' 'CFG installed; Steam not found.'}catch{}}
         Write-Log 'Steam was not detected. CFG installed, but CS2 not launched.' 'ERROR'
         [System.Windows.Forms.MessageBox]::Show('Steam not found. CFG installed but CS2 was not launched.', 'Steam Not Found', 'OK', 'Warning') | Out-Null
         return
     }
+    if($DashboardObserver){try{& $DashboardObserver 'PlayStep' $ProfileName 'RUNNING' 'Request Steam launch'}catch{}}
     $args = @(Start-CafePlayExecInSteam -SteamPath $steamExe -CfgName $cfgName)
+    if($DashboardObserver){try{& $DashboardObserver 'PlayFinal' $ProfileName 'PARTIAL' 'Steam launch requested; game start not verified.'}catch{}}
     Write-Log "$ProfileName requested CS2 launch via Steam: -applaunch 730 +exec cafelauncher_profile_baseline.cfg +exec $cfgName. Persistent Steam launch options unchanged."
 }
 function New-CafeWebPlayExecEnvelope {
@@ -12248,6 +12288,7 @@ $script:CafeWebProgressSequence=0
 $script:CafeWebProgressTimers=@{}
 function Write-CafeWebProgress {
     param([Parameter(Mandatory=$true)][string]$Name,[ValidateSet('RUNNING','SUCCESS','PARTIAL','SKIPPED','FAILED','PENDING')][string]$Status,[string]$Detail='')
+    if((Get-Variable DashboardActionCardObserver -Scope Script -ErrorAction Ignore) -and $script:DashboardActionCardObserver){try{if((Get-Variable DashboardActionCardWebRoute -Scope Script -ErrorAction Ignore) -and $script:DashboardActionCardWebRoute){& $script:DashboardActionCardObserver 'WebStep' $script:DashboardActionCardWebRoute $Status $Name}}catch{}}
     if([string]::IsNullOrWhiteSpace($env:CAFE_WEB_PROGRESS_DIR)){return}
     try{
         $tempRoot=[IO.Path]::GetFullPath([IO.Path]::GetTempPath()).TrimEnd('\')+'\'
@@ -13072,9 +13113,10 @@ if($env:CAFE_WEB_ACTION -in @('apply-profile','apply-graphics','do-all') -or $we
     }
 }
 function Invoke-GraphicsOnly {
-    param([Parameter(Mandatory=$true)][string]$ModeName)
+    param([Parameter(Mandatory=$true)][string]$ModeName,[scriptblock]$DashboardObserver)
     $graphicsRun='Graphics '+$ModeName
     Clear-RunOutcomes -Run $graphicsRun
+    if($DashboardObserver){try{& $DashboardObserver 'GraphicsStep' $graphicsRun 'RUNNING' 'Apply Graphics'}catch{}}
     Start-StepScope -Run $graphicsRun -Step 'Apply Graphics'
     try {
     if(-not (Resolve-PendingProfileChanges -ProfileName $ModeName)){return}
@@ -13098,6 +13140,10 @@ function Invoke-GraphicsOnly {
     } finally {
         Complete-StepScope -Detail 'Graphics action finished; inspect applied/skipped video keys and backup logs.'
         Write-RunSummary -Run $graphicsRun
+        if($DashboardObserver){try{
+            $cardData=Get-CafeDashboardEvidenceState -Steps @($script:StepResults|Where-Object{$_.Run -ceq $graphicsRun}) -Outcomes @($script:RunOutcomes|Where-Object{$_.Run -ceq $graphicsRun})
+            & $DashboardObserver 'GraphicsFinal' $graphicsRun $cardData.State $cardData.Text
+        }catch{}}
     }
 }
 function Invoke-FabModeFull { Invoke-GamingProfile -ProfileName 'FabMode' }
@@ -13441,7 +13487,7 @@ throw 'Center unavailable.'
 # END SHARED CONTROL CENTER HOST
 
 function Get-CafeHomeRemotePackageHash {
-    return '52bc8b1b4261044b295020cf3f01b8b66fd6ef5c4046743760d8d57f4398e596'
+    return '5a32403eaaf3e6742221d7971f4412e7c1d8822bdc66bf45ef3620db11f96835'
 }
 function Test-CafeManagedHomeLifecycleGuard {
     try{
@@ -14042,6 +14088,27 @@ $script:SelectedProfileHint=New-CafeLabel -Text 'Select a profile to view its cu
 $script:SelectedProfileHint.ForeColor=$script:DashboardPalette.Muted
 $script:SelectedProfileHint.Margin=[Windows.Forms.Padding]::new(4,0,4,0)
 $detailGrid.Controls.Add($script:SelectedProfileHint,0,1)
+if(($env:CAFE_MANAGED_LAUNCH -ceq '1' -or $env:CAFE_SHARED_VERIFIED_PAYLOAD -ceq '1' -or $env:CAFE_HOME_MANAGED_VERSION) -and -not $env:CAFE_WEB_ACTION -and -not $script:CafeHomePlayV2){
+    $detailGrid.ColumnCount=2
+    [void]$detailGrid.ColumnStyles.Add([Windows.Forms.ColumnStyle]::new('Percent',64))
+    [void]$detailGrid.ColumnStyles.Add([Windows.Forms.ColumnStyle]::new('Percent',36))
+    $actionCard=[Windows.Forms.TableLayoutPanel]::new()
+    $actionCard.Dock='Fill';$actionCard.ColumnCount=1;$actionCard.RowCount=5
+    $actionCard.Margin=[Windows.Forms.Padding]::new(10,0,0,4)
+    $actionCard.Padding=[Windows.Forms.Padding]::new(12,6,12,6)
+    $actionCard.BackColor=$script:DashboardPalette.ProfileCard
+    foreach($size in @(24,22,28,42)){[void]$actionCard.RowStyles.Add([Windows.Forms.RowStyle]::new('Absolute',$size))}
+    [void]$actionCard.RowStyles.Add([Windows.Forms.RowStyle]::new('Percent',100))
+    $actionCardTitle=New-CafeLabel -Text 'ACTION STATUS' -FontSize 9 -Strong
+    $script:DashboardActionCardStatus=New-CafeLabel -Text 'READY' -FontSize 11 -Strong
+    $script:DashboardActionCardAction=New-CafeLabel -Text 'Choose a profile action' -FontSize 10 -Strong
+    $script:DashboardActionCardStep=New-CafeLabel -Text 'No action running' -FontSize 9
+    $script:DashboardActionCardLast=New-CafeLabel -Text 'Recent result will appear here.' -FontSize 9
+    $actionCardLabels=@($actionCardTitle,$script:DashboardActionCardStatus,$script:DashboardActionCardAction,$script:DashboardActionCardStep,$script:DashboardActionCardLast)
+    for($i=0;$i -lt $actionCardLabels.Count;$i++){$actionCardLabels[$i].Margin=[Windows.Forms.Padding]::new(0);$actionCard.Controls.Add($actionCardLabels[$i],0,$i)}
+    if([Windows.Forms.SystemInformation]::HighContrast){$actionCard.BackColor=[Drawing.SystemColors]::Window;foreach($label in $actionCardLabels){$label.ForeColor=[Drawing.SystemColors]::WindowText;$label.BackColor=[Drawing.SystemColors]::Window}}
+    $detailGrid.Controls.Add($actionCard,1,0);$detailGrid.SetRowSpan($actionCard,2)
+}
 if([Windows.Forms.SystemInformation]::HighContrast){
     foreach($panel in @($dashboard,$dashGrid,$profilesGrid,$script:ProfileTopRow,$script:ProfileMainRow,$script:ProfileQuickRow,$detailGrid)){
         $panel.BackColor=[Drawing.SystemColors]::Window
@@ -14087,11 +14154,101 @@ function New-Tile {
 		$button.Size=New-Object System.Drawing.Size(198,58)
 		$toolsFlow.Controls.Add($button)
 }
-function Show-CafeProfileActionResult($Result){
+function Set-CafeDashboardCardText {
+    param([string]$State,[string]$Step,[string]$Result)
+    if(-not $script:DashboardActionCardStatus -or $script:DashboardActionCardStatus.IsDisposed){return}
+    if($State -cnotin @('RUNNING','FAILED','COMPLETED','PARTIAL','READY')){$State='PARTIAL'}
+    $script:DashboardActionCardStatus.Text=$State
+    $script:DashboardActionCardStatus.ForeColor=if([Windows.Forms.SystemInformation]::HighContrast){[Drawing.SystemColors]::WindowText}else{
+        switch($State){
+            'RUNNING' {[Drawing.Color]::FromArgb(255,228,105)}
+            'FAILED' {[Drawing.Color]::FromArgb(255,128,128)}
+            'COMPLETED' {[Drawing.Color]::FromArgb(133,212,175)}
+            'PARTIAL' {[Drawing.Color]::FromArgb(239,194,113)}
+            default {$script:DashboardPalette.Muted}
+        }
+    }
+    if($Step){$script:DashboardActionCardStep.Text=$Step}
+    if($Result){$script:DashboardActionCardLast.Text='Last result: '+$Result}
+    $script:DashboardActionCardStatus.Parent.Refresh()
+}
+function Update-CafeDashboardActionCardObservation {
+    param($event,$run,$state,$text,$Context=$null)
+    $c=$script:DashboardActionCardState
+    if(-not $c -or $c.Finished -or ($Context -and -not [object]::ReferenceEquals($Context,$c))){return}
+    $matches=($run -ceq $c.Profile)
+    if($c.Action -ceq 'Graphics'){$matches=$run -ceq ('Graphics '+$c.Profile)}
+    if($event -ceq 'WebStep' -and $run -ceq $c.Action -and $c.Action -cin @('DoAll','Repeek')){
+        Set-CafeDashboardCardText 'RUNNING' ($text+' | '+$state) ''
+    }elseif($event -ceq 'Envelope' -and $run -ceq $c.Action -and $c.Action -cin @('DoAll','Repeek')){
+        Set-CafeDashboardCardText $state '' $text
+        $c.Finished=$true
+    }elseif($matches -and $c.Action -cin @('Apply','Graphics','Play','LogFc') -and $event -ceq ($c.Action+'Step')){
+        Set-CafeDashboardCardText 'RUNNING' ($text+' | '+$state) ''
+    }elseif($matches -and $c.Action -cin @('Apply','Graphics','Play','LogFc') -and $event -ceq ($c.Action+'Final')){
+        Set-CafeDashboardCardText $state '' $text
+        $c.Finished=$true
+    }elseif($event -ceq 'Capture' -and $matches -and $c.Action -ceq 'Capture'){
+        Set-CafeDashboardCardText 'RUNNING' 'Capture review (editor open)' $text
+        $c.CaptureState=$state
+        $c.CaptureText=$text
+    }
+}
+function Test-CafeDashboardSuccessCompletionPresented($Result,[string]$CardAction,$CardContext,[string]$CardSummary){
+    # Only successful local Managed Cafe Do All or Repeek may omit the
+    # information dialog, and only if the action's own card rendered its
+    # result. Preserve warnings, failed/skipped/partial/unknown and portable UI.
+    try{
+        if($CardAction -cnotin @('DoAll','Repeek') -or $Result.state -cne 'COMPLETED' -or
+           $Result.result.data.executionOutcomeKnown -isnot [bool] -or -not $Result.result.data.executionOutcomeKnown -or
+           -not ($env:CAFE_MANAGED_LAUNCH -ceq '1' -or $env:CAFE_SHARED_VERIFIED_PAYLOAD -ceq '1' -or $env:CAFE_HOME_MANAGED_VERSION) -or
+           $env:CAFE_WEB_ACTION -or $script:CafeHomePlayV2){return $false}
+        $steps=@($Result.result.steps)
+        $expected=@('Steam session','FACEIT verification','Apply Profile','Game Graphics','Play + Settings')
+        if($CardAction -ceq 'DoAll'){
+            # PhysX is deliberately disabled. Its exact informational notice
+            # remains fully visible in the card and logs. Any unexpected
+            # completion warning or unverified FACEIT notice stays a dialog.
+            $plain='Do All completed in order: Apply Profile, Game Graphics, then Play + Settings.'
+            if($Result.result.summary -cnotin @($plain,($plain+' Automatic PhysX selection was skipped; the current setting was left unchanged.'))){return $false}
+        }else{
+            $expected=@('Set up Repeek')
+            # Exit 40 also reports COMPLETED, but its settings-tab closure
+            # warning still needs the existing dialog. Only 0/41 are clean.
+            if($Result.result.summary -cnotin @(
+                'Repeek ready. General and Match Ready are both enabled. No separate settings tab was opened.',
+                'Repeek ready. Both switches are enabled, and the settings tab opened by rdyrepeek was closed.'
+            ) -or $steps.Count -ne 1 -or $steps[0].detail -cne $Result.result.summary){return $false}
+        }
+        if($steps.Count -ne $expected.Count){return $false}
+        for($i=0;$i -lt $expected.Count;$i++){
+            if($steps[$i].name -cne $expected[$i] -or $steps[$i].status -cne 'SUCCESS'){return $false}
+        }
+        return ($CardContext -and [object]::ReferenceEquals($CardContext,$script:DashboardActionCardState) -and
+            $CardContext.Action -ceq $CardAction -and $CardContext.Finished -is [bool] -and $CardContext.Finished -and
+            $script:DashboardActionCardStatus -and -not $script:DashboardActionCardStatus.IsDisposed -and
+            $script:DashboardActionCardStatus.Text -ceq 'COMPLETED' -and
+            $script:DashboardActionCardLast -and -not $script:DashboardActionCardLast.IsDisposed -and
+            $CardSummary -and $script:DashboardActionCardLast.Text -ceq ('Last result: '+$CardSummary))
+    }catch{return $false}
+}
+function Show-CafeProfileActionResult($Result,[string]$CardAction=''){
     if(-not $Result -or $Result.schemaVersion -ne 1){throw 'No confirmed action result was returned.'}
     $message=[string]$Result.result.summary
+    $cardContext=$null;$cardSummary=''
+    if((Get-Variable DashboardActionCardObserver -Scope Script -ErrorAction Ignore) -and $script:DashboardActionCardObserver){try{
+        if($script:DashboardActionCardState -and -not $script:DashboardActionCardState.Finished -and
+           $script:DashboardActionCardStatus -and -not $script:DashboardActionCardStatus.IsDisposed -and
+           $script:DashboardActionCardStatus.Text -ceq 'RUNNING'){$cardContext=$script:DashboardActionCardState}
+        $cardResultState=[string]$Result.state
+        if($Result.result.data -and $Result.result.data.executionOutcomeKnown -eq $false){$cardResultState='PARTIAL'}
+        $cardSummary=([regex]::Replace($message,'\s+',' ')).Trim()
+        if($cardSummary.Length -gt 160){$cardSummary=$cardSummary.Substring(0,157)+'...'}
+        & $script:DashboardActionCardObserver 'Envelope' $CardAction $cardResultState $cardSummary
+    }catch{$cardContext=$null}}
     Write-Log ($Result.state+': '+$message)
     foreach($step in @($Result.result.steps)){if($step -and $step.name -and $step.status){Write-Log ([string]$step.name+': '+[string]$step.status+' - '+[string]$step.detail)}}
+    if(Test-CafeDashboardSuccessCompletionPresented $Result $CardAction $cardContext $cardSummary){return}
     [void][System.Windows.Forms.MessageBox]::Show($message,'CafeLauncher','OK','Information')
 }
 function Invoke-CafeDashboardDoAll([string]$Name){
@@ -14100,7 +14257,7 @@ function Invoke-CafeDashboardDoAll([string]$Name){
     if($pending){throw 'Resolve the selected profile pending changes before Do All.'}
     $snapshot=Get-CafeWebActionSnapshot -ProfileName $Name -NoCache
     if($snapshot.Source -cne 'Backend' -or [int]$snapshot.Revision -lt 1){throw 'Could not verify the latest backend revision.'}
-    Show-CafeProfileActionResult (Invoke-CafeWebDoAll -ProfileName $Name -LocalDashboardRevision ([int]$snapshot.Revision))
+    Show-CafeProfileActionResult (Invoke-CafeWebDoAll -ProfileName $Name -LocalDashboardRevision ([int]$snapshot.Revision)) -CardAction DoAll
 }
 function Invoke-CafeProfileDashboardAction($Button){
     if($script:ProfileDashboardBusy){return}
@@ -14110,23 +14267,41 @@ function Invoke-CafeProfileDashboardAction($Button){
     $controls=@($script:ProfileSelector)+@($script:ProfileDashboardButtons.Values)
     $prior=@($controls|ForEach-Object {$_.Enabled})
     $oldText=$Button.Text
+    $actionCardEnabled=(Get-Variable DashboardActionCardStatus -Scope Script -ErrorAction Ignore) -and $null -ne $script:DashboardActionCardStatus -and $Button.Tag -cne 'Edit'
+    if($actionCardEnabled){try{
+        $script:DashboardActionCardState=@{Action=[string]$Button.Tag;Profile=$selectedProfile;Finished=$false}
+        $script:DashboardActionCardAction.Text=$oldText+' | '+$selectedProfile
+        Set-CafeDashboardCardText 'RUNNING' 'Preparing action...' ''
+        $ownedCardContext=$script:DashboardActionCardState
+        $ownedCardUpdate=(Get-Command Update-CafeDashboardActionCardObservation -CommandType Function -ErrorAction Stop).ScriptBlock
+        $script:DashboardActionCardObserver={param($event,$run,$state,$text)& $ownedCardUpdate $event $run $state $text $ownedCardContext}.GetNewClosure()
+    }catch{$actionCardEnabled=$false;$script:DashboardActionCardObserver=$null}}
+    $cardObserver=if($actionCardEnabled){$script:DashboardActionCardObserver}else{$null}
     try{
         foreach($control in $controls){$control.Enabled=$false}
         if($Button.Tag -cin @('DoAll','Repeek')){$Button.Text='Working...';$Button.Refresh()}
         Update-SelectedProfileCard -Name $selectedProfile
         switch -CaseSensitive ($Button.Tag){
-            'Apply' {Invoke-GamingProfile -ProfileName $selectedProfile}
-            'Graphics' {[void](Refresh-SelectedProfileCard -Name $selectedProfile);Invoke-GraphicsOnly -ModeName $selectedProfile}
-            'Play' {Start-CS2WithProfileCfg -ProfileName $selectedProfile}
+            'Apply' {Invoke-GamingProfile -ProfileName $selectedProfile -DashboardObserver $cardObserver}
+            'Graphics' {[void](Refresh-SelectedProfileCard -Name $selectedProfile);Invoke-GraphicsOnly -ModeName $selectedProfile -DashboardObserver $cardObserver}
+            'Play' {Start-CS2WithProfileCfg -ProfileName $selectedProfile -DashboardObserver $cardObserver}
             'Edit' {Show-ProfileEditor -ProfileName $selectedProfile}
-            'Capture' {Show-ProfileEditor -ProfileName $selectedProfile -CaptureOnOpen}
-            'LogFc' {Start-FaceitLogfc -ProfileName $selectedProfile -Button $Button}
-            'Repeek' {Show-CafeProfileActionResult (Invoke-CafeWebRdyRepeek)}
-            'DoAll' {Invoke-CafeDashboardDoAll $selectedProfile}
+            'Capture' {Show-ProfileEditor -ProfileName $selectedProfile -CaptureOnOpen -DashboardObserver $cardObserver}
+            'LogFc' {Start-FaceitLogfc -ProfileName $selectedProfile -Button $Button -DashboardObserver $cardObserver}
+            'Repeek' {if($cardObserver){$script:DashboardActionCardWebRoute='Repeek'};try{Show-CafeProfileActionResult (Invoke-CafeWebRdyRepeek) -CardAction Repeek}finally{$script:DashboardActionCardWebRoute=$null}}
+            'DoAll' {if($cardObserver){$script:DashboardActionCardWebRoute='DoAll'};try{Invoke-CafeDashboardDoAll $selectedProfile}finally{$script:DashboardActionCardWebRoute=$null}}
         }
         Update-SelectedProfileCard -Name $selectedProfile
     }catch{Write-Log ('Profile action failed: '+$_.Exception.Message) 'ERROR';[void][System.Windows.Forms.MessageBox]::Show($_.Exception.Message,'CafeLauncher','OK','Warning')}
     finally{
+        if($actionCardEnabled){try{
+            $script:DashboardActionCardObserver=$null
+            $cardState=$script:DashboardActionCardState
+            if(-not $cardState.Finished){
+                if($cardState.ContainsKey('CaptureState')){Set-CafeDashboardCardText $cardState.CaptureState 'Editor closed.' $cardState.CaptureText}
+                else{Set-CafeDashboardCardText 'PARTIAL' 'Action ended.' 'No complete result confirmed. See Live Logs.'}
+            }
+        }catch{}finally{$script:DashboardActionCardState=$null}}
         if(-not $Button.IsDisposed){$Button.Text=$oldText}
         for($i=0;$i -lt $controls.Count;$i++){if(-not $controls[$i].IsDisposed){$controls[$i].Enabled=$prior[$i]}}
         $script:ProfileDashboardBusy=$false

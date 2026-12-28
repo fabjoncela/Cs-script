@@ -16,6 +16,7 @@ foreach($name in @('New-HomeLocalMaintenanceQuitSignal','Enter-HomeIdleDesktopFe
     . ([scriptblock]::Create($def.Extent.Text))
 }
 function Test-HomeGitHubAgentDispatch($Managed){$true}
+function Test-HomeObservedParentExit($Managed){[bool]$script:fixtureParentExited}
 function Test-HomeUnlockedDesktop {$true}
 function Test-HomeAgentCS2Session {$script:fixtureCs2}
 function Get-HomeShutdownCS2State {$script:gameState}
@@ -139,6 +140,11 @@ $script:fixtureCs2=$false;$st.ManagedInFlight=$true
     Request-HomeGitHubIdleYield $m $st $view $wake $ctx -ControllerMaintenance
     if($calls.Prepare -ne 0 -or $ctx.Exited){throw 'Job allowed maintenance preparation.'}
     $st.ManagedInFlight=$false
+    $m.ParentExitObservation=@{Process=$null}
+    $script:fixtureParentExited=$true
+    Request-HomeGitHubIdleYield $m $st $view $wake $ctx -ControllerMaintenance
+    if($calls.Prepare -ne 0 -or $ctx.Exited){throw 'Exited native parent allowed maintenance preparation.'}
+    $script:fixtureParentExited=$false
     Request-HomeGitHubIdleYield $m $st $view $wake $ctx -ControllerMaintenance
     if($calls.Prepare -ne 1 -or $calls.Commit -ne 0 -or $st.ControllerMaintenanceTicket -cne $ticket -or
        -not $ctx.Exited -or $st.YieldForUpdate){throw 'Maintenance did not enter its own exact quiesce path.'}
@@ -147,6 +153,11 @@ $script:fixtureCs2=$false;$st.ManagedInFlight=$true
     if((Complete-HomeControllerMaintenanceYield $m $st $true $true) -cne 'VerifiedTrayControllerMaintenanceUnconfirmed'){throw 'Ordinary quit/off race was acknowledged.'}
     $st.StarterQuitRequested=$false
     if($calls.Commit -ne 0){throw 'Rejected transition committed.'}
+    $script:fixtureParentExited=$true
+    if((Complete-HomeControllerMaintenanceYield $m $st $true $true) -cne 'VerifiedTrayControllerMaintenanceUnconfirmed' -or $calls.Commit -ne 0){
+        throw 'Exited native parent allowed maintenance acknowledgement.'
+    }
+    $script:fixtureParentExited=$false
     if((Complete-HomeControllerMaintenanceYield $m $st $true $true) -cne 'VerifiedTrayControllerMaintenanceAcknowledged' -or $calls.Commit -ne 1){
         throw 'Maintenance drain did not acknowledge exact preparation.'
     }

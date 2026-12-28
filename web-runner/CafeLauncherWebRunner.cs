@@ -22,13 +22,13 @@ using Microsoft.Win32;
 [assembly: AssemblyDescription("Per-user Windows companion for CafeLauncher web actions.")]
 [assembly: AssemblyCompany("CafeLauncher")]
 [assembly: AssemblyProduct("CafeLauncher Web Runner")]
-[assembly: AssemblyVersion("0.7.17.0")]
-[assembly: AssemblyFileVersion("0.7.17.0")]
+[assembly: AssemblyVersion("0.7.18.0")]
+[assembly: AssemblyFileVersion("0.7.18.0")]
 
 internal static class CafeLauncherWebRunner
 {
     private const string BackendOrigin = "https://fabjon-hp.tail681ec9.ts.net:10000";
-    private const string RunnerVersion = "0.7.17";
+    private const string RunnerVersion = "0.7.18";
     private const string RunnerUninstallKey = @"Software\Microsoft\Windows\CurrentVersion\Uninstall\CafeLauncherWebRunner";
     private const int MaxLauncherBytes = 1000000;
     private const int MaxRunnerBytes = 8 * 1024 * 1024;
@@ -443,12 +443,27 @@ internal static class CafeLauncherWebRunner
     {
         executable = Path.GetFullPath(executable);
         string expectedCommand = "\"" + executable + "\" \"%1\"";
-        using (RegistryKey existing = Registry.CurrentUser.OpenSubKey(@"Software\Classes\cafelauncher\shell\open\command", false))
+        // The old path-only predicate could replace an unrelated or partial
+        // handler under our directory. Keep the historical key shape, but
+        // require both effective views and an independently proven old image
+        // before replacing a different managed command.
+        string previousCommand = ReadConsistentActionCommand();
+        if (previousCommand != null && !String.Equals(previousCommand, expectedCommand, StringComparison.Ordinal))
         {
-            string registeredCommand = existing == null ? null : existing.GetValue(null) as string;
-            if (registeredCommand != null && !String.Equals(registeredCommand, expectedCommand, StringComparison.OrdinalIgnoreCase) &&
-                !IsManagedRunnerCommand(registeredCommand))
-                throw new InvalidOperationException("Another CafeLauncher protocol handler is already registered for this Windows user. Remove or update that registration before installing this runner.");
+            string previousPath = ParseManagedActionPath(previousCommand);
+            string root = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "CafeLauncher", "Runner");
+            string hint;
+            if (previousPath == null || !TryGetManagedReadinessPathVersion(previousPath, root, out hint))
+                throw new InvalidOperationException("Another CafeLauncher protocol handler is registered. Its ownership could not be verified.");
+            string fileVersion = FileVersionInfo.GetVersionInfo(previousPath).FileVersion;
+            if (String.IsNullOrEmpty(fileVersion) || !fileVersion.EndsWith(".0", StringComparison.Ordinal))
+                throw new InvalidOperationException("The previous CafeLauncher protocol handler could not be verified.");
+            string version = fileVersion.Substring(0, fileVersion.Length - 2);
+            if (!IsExactManagedReadinessPath(previousPath, root, version))
+                throw new InvalidOperationException("The previous CafeLauncher protocol handler could not be verified.");
+            using (FileStream held = HoldIndependentlyVerifiedReadinessImage(previousPath, root, version))
+                if (held == null || !String.Equals(ReadConsistentActionCommand(), previousCommand, StringComparison.Ordinal))
+                    throw new InvalidOperationException("The previous CafeLauncher protocol handler could not be verified.");
         }
         using (RegistryKey protocol = Registry.CurrentUser.CreateSubKey(@"Software\Classes\cafelauncher"))
         {
@@ -545,6 +560,47 @@ internal static class CafeLauncherWebRunner
         using (RegistryKey merged = mergedBase.OpenSubKey("cafelauncher", false))
             if (!LegacyRegistryViewMatches(user, machine, merged, expectedCommand)) return false;
         return true;
+    }
+
+    private static string ParseManagedActionPath(string command)
+    {
+        Match match = Regex.Match(command ?? "", "\\A\"([^\"]+)\" \"%1\"\\z", RegexOptions.CultureInvariant);
+        return match.Success ? match.Groups[1].Value : null;
+    }
+
+    // Null means every view is absent. Any partial, machine-wide, foreign or
+    // inconsistent registration fails closed, including an exact-looking
+    // command hidden by a conflicting merged view.
+    private static string ReadConsistentActionCommand()
+    {
+        string command = null;
+        bool first = true;
+        foreach (RegistryView view in new RegistryView[] { RegistryView.Registry32, RegistryView.Registry64 })
+        using (RegistryKey userBase = RegistryKey.OpenBaseKey(RegistryHive.CurrentUser, view))
+        using (RegistryKey machineBase = RegistryKey.OpenBaseKey(RegistryHive.LocalMachine, view))
+        using (RegistryKey mergedBase = RegistryKey.OpenBaseKey(RegistryHive.ClassesRoot, view))
+        using (RegistryKey user = userBase.OpenSubKey(@"Software\Classes\cafelauncher", false))
+        using (RegistryKey machine = machineBase.OpenSubKey(@"Software\Classes\cafelauncher", false))
+        using (RegistryKey merged = mergedBase.OpenSubKey("cafelauncher", false))
+        {
+            string observed;
+            if (!ActionRegistryViewAllows(user, machine, merged, out observed))
+                throw new InvalidOperationException("Another CafeLauncher protocol handler is registered.");
+            if (!first && !String.Equals(command, observed, StringComparison.Ordinal))
+                throw new InvalidOperationException("CafeLauncher protocol registry views disagree.");
+            command = observed;
+            first = false;
+        }
+        return command;
+    }
+
+    internal static bool ActionRegistryViewAllows(RegistryKey user, RegistryKey machine, RegistryKey merged, out string command)
+    {
+        command = null;
+        if (machine != null) return false;
+        if (user == null) return merged == null;
+        command = ReadClosedProtocolCommand(user, false);
+        return command != null && String.Equals(command, ReadClosedProtocolCommand(merged, false), StringComparison.Ordinal);
     }
 
     // Discover only a complete, consistent owned check registration (or

@@ -23,6 +23,8 @@ class ReadOnlyFixture:
         self.head = head
         self.expected_head = head
         self.refs = {CORE + OLD: PRIOR, SETUP + OLD: PRIOR}
+        self.ref_rows={}
+        self.annotations={}
         self.tags = {CORE + OLD: self.release(CORE + OLD, 1, ["cafe-core-runtime.manifest.json", "cafe-core-runtime.zip", "runtime-proof.jsonl"]),
                     SETUP + OLD: self.release(SETUP + OLD, 2, ["cafe-core-setup.zip", "core-setup-proof.jsonl"])}
         self.run = {"id": int(RUN), "head_branch": CORE + V, "head_sha": SOURCE, "event": "workflow_dispatch", "status": "completed", "conclusion": "success", "run_attempt": 1, "path": ".github/workflows/" + BUILD, "repository": {"full_name": REPO}, "head_repository": {"full_name": REPO}}
@@ -37,9 +39,11 @@ class ReadOnlyFixture:
     def get(self, path, missing=False):
         if path.startswith("git/ref/tags/"):
             tag = path.removeprefix("git/ref/tags/")
+            if tag in self.ref_rows:return copy.deepcopy(self.ref_rows[tag])
             if tag in self.refs: return {"ref": "refs/tags/" + tag, "object": {"type": "commit", "sha": self.refs[tag]}}
             if missing: return None
             raise ValueError("Missing tag")
+        if path.startswith("git/tags/"):return copy.deepcopy(self.annotations[path.removeprefix("git/tags/")])
         if path.startswith("releases/tags/"):
             return copy.deepcopy(self.tags[path.removeprefix("releases/tags/")])
         if path == "actions/runs/" + RUN: return self.run
@@ -52,6 +56,9 @@ class ReadOnlyFixture:
         if path.endswith("/runs"): return self.runs
         raise AssertionError("Unexpected inventory read")
 
+    def annotate_prior(self,tag=CORE+OLD,annotation="7"*40,source=PRIOR):
+        self.ref_rows[tag]={"ref":"refs/tags/"+tag,"object":{"type":"tag","sha":annotation}}
+        self.annotations[annotation]={"sha":annotation,"tag":tag,"object":{"type":"commit","sha":source}}
     def assert_plan_current(self):
         self.checks += 1
         if self.head != self.expected_head: raise ValueError("Main moved")
@@ -89,6 +96,34 @@ class CorePlanSyncReviewTests(unittest.TestCase):
             with self.assertRaises(ValueError): initial_plan_proposal(f, V, HEAD)
         with self.assertRaises(ValueError): initial_plan_proposal(ReadOnlyFixture(), "2027.02.31.1", HEAD)
 
+    def test_exact_annotated_immutable_prior_pinned_in_proposal_and_build(self):
+        base=ReadOnlyFixture(BASE);base.annotate_prior()
+        proposal=initial_plan_proposal(base,V,BASE)
+        self.assertEqual(proposal["prior"]["releases"][CORE+OLD]["tagRef"],{
+            "ref":"refs/tags/"+CORE+OLD,"type":"tag","objectSha":"7"*40,"source":PRIOR})
+        self.assertEqual(proposal["prior"]["releases"][SETUP+OLD]["tagRef"],{
+            "ref":"refs/tags/"+SETUP+OLD,"type":"commit","objectSha":PRIOR,"source":PRIOR})
+        f=ReadOnlyFixture();f.annotate_prior()
+        self.assertEqual(f.bound(proposal=proposal)["prior"],proposal["prior"])
+        # Even another annotation object peeling to the same commit is a
+        # different exact intent, and is refused rather than silently adopted.
+        f.annotate_prior(annotation="8"*40)
+        with self.assertRaises(ValueError):f.bound(proposal=proposal)
+    def test_annotated_prior_shape_and_immutable_pair_refusal(self):
+        for mutate in (
+            lambda f:f.ref_rows[CORE+OLD].update(ref="refs/tags/foreign"),
+            lambda f:f.annotations["7"*40].update(sha="8"*40),
+            lambda f:f.annotations["7"*40].update(tag="foreign"),
+            lambda f:f.annotations["7"*40]["object"].update(type="tag"),
+            lambda f:f.annotations["7"*40]["object"].update(type="tree"),
+            lambda f:f.annotations["7"*40]["object"].update(sha=SOURCE),
+            lambda f:f.tags.pop(SETUP+OLD),
+            lambda f:f.tags[CORE+OLD].update(draft=True),
+            lambda f:f.tags[CORE+OLD].update(immutable=False),
+            lambda f:f.tags[CORE+OLD]["assets"].pop(),
+        ):
+            f=ReadOnlyFixture();f.annotate_prior();mutate(f)
+            with self.assertRaises(ValueError):initial_plan_proposal(f,V,HEAD)
     def test_bound_exact_build_and_not_publisher_receipt(self):
         f = ReadOnlyFixture(); calls = []
         p = f.bound(lambda *a: calls.append(a) or True)

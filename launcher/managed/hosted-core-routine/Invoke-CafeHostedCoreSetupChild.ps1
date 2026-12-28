@@ -9,7 +9,7 @@ param([Parameter(Mandatory)][ValidatePattern('\AS-1-5-21-(?:[0-9]+-){3}[0-9]+\z'
       [ValidatePattern('\A[a-f0-9]{64}\z')][string]$CompanionSha256,[ValidatePattern('\A[a-f0-9]{64}\z')][string]$CompanionProofSha256,
       [ValidatePattern('\A[a-f0-9]{40}\z')][string]$RepairSource,[ValidatePattern('\A[a-f0-9]{64}\z')][string]$RepairSha256,
       [ValidatePattern('\A[a-f0-9]{64}\z')][string]$RepairProofSha256,[ValidatePattern('\A[a-f0-9]{64}\z')][string]$RestoreSha256,
-      [ValidatePattern('\A[a-f0-9]{64}\z')][string]$RestoreProofSha256,[switch]$IndependentStartupReview,[switch]$MatchedStartupReview,[switch]$DiagnosticStagesReview,[switch]$CombinedFunctionalReview,[switch]$Post370ComparisonReview,[switch]$Manual2610Review)
+      [ValidatePattern('\A[a-f0-9]{64}\z')][string]$RestoreProofSha256,[switch]$IndependentStartupReview,[switch]$MatchedStartupReview,[switch]$DiagnosticStagesReview,[switch]$CombinedFunctionalReview,[switch]$Post370ComparisonReview,[switch]$Manual273Review,[switch]$Entry273Review)
 Set-StrictMode -Version Latest
 $ErrorActionPreference='Stop'
 $background=$Scenario -cin @('BackgroundDecline','BackgroundAccept','BackgroundRollback','BackgroundRecoveryRestore')
@@ -122,13 +122,13 @@ try{
     if($CombinedFunctionalReview -and (-not $IndependentStartupReview -or $MatchedStartupReview -or $DiagnosticStagesReview -or $Scenario -cnotin @('Update','Rollback') -or -not $Published -or $FirstVersion -cne '2026.12.24.8' -or $FirstSource -cne '8a22583c9fc90ba2295300de1d1a23c18636175c' -or $NextVersion -cne '2026.12.25.3' -or $NextSource -cne 'e2f6603aa53de71f3bdcd5db4e2a8c3ad24ac5ea')){throw 'Wrong exact combined Core functional reviewer'}
     $lazyToolsReview=$FirstVersion -ceq '2026.12.26.3' -and $FirstSource -ceq '8c127422582ccfcbebfbd13122978ac5445adf22'
     $lazySettingsReview=$FirstVersion -ceq '2026.12.26.4' -and $FirstSource -ceq 'f5965f5388204b7ad6e7909cc6d5fa71f897e79b'
-    if($Manual2610Review -and ($IndependentStartupReview -or $MatchedStartupReview -or $DiagnosticStagesReview -or $CombinedFunctionalReview -or $Post370ComparisonReview -or
+    if($Manual273Review -and ($IndependentStartupReview -or $MatchedStartupReview -or $DiagnosticStagesReview -or $CombinedFunctionalReview -or $Post370ComparisonReview -or
        $Scenario -cnotin @('Setup','Update','Rollback') -or
-       ($Scenario -ceq 'Setup' -and ($Published -or $FirstVersion -cne '2026.12.26.10' -or $FirstSource -cne 'd02cce218c6dd93d3a8d885b1a891c10ec77b261')) -or
-       ($Scenario -cne 'Setup' -and (-not $Published -or $FirstVersion -cne '2026.12.26.8' -or $FirstSource -cne 'f5d23f0eeb2f4033e01aafaebd042ee256ee72ee' -or $NextVersion -cne '2026.12.26.10' -or $NextSource -cne 'd02cce218c6dd93d3a8d885b1a891c10ec77b261')))){
-        throw 'Wrong exact manual Core 26.10 review inputs.'
+       ($Scenario -ceq 'Setup' -and ($Published -or $FirstVersion -cne '2026.12.27.3' -or $FirstSource -cne '0b714a60df57955614bf17aba59e5b1bd0802832')) -or
+       ($Scenario -cne 'Setup' -and (-not $Published -or $FirstVersion -cne '2026.12.26.10' -or $FirstSource -cne 'd02cce218c6dd93d3a8d885b1a891c10ec77b261' -or $NextVersion -cne '2026.12.27.3' -or $NextSource -cne '0b714a60df57955614bf17aba59e5b1bd0802832')))){
+        throw 'Wrong exact manual Core 27.3 review inputs.'
     }
-    if(($lazyToolsReview -or ($lazySettingsReview -and -not $Manual2610Review)) -and (-not $IndependentStartupReview -or -not $DiagnosticStagesReview -or -not $Post370ComparisonReview -or $MatchedStartupReview -or $CombinedFunctionalReview -or $Scenario -cne 'Setup' -or $Published)){throw 'Wrong exact lazy tab comparison reviewer.'}
+    if(($lazyToolsReview -or ($lazySettingsReview -and -not $Manual273Review)) -and (-not $IndependentStartupReview -or -not $DiagnosticStagesReview -or -not $Post370ComparisonReview -or $MatchedStartupReview -or $CombinedFunctionalReview -or $Scenario -cne 'Setup' -or $Published)){throw 'Wrong exact lazy tab comparison reviewer.'}
     if($Post370ComparisonReview -and (-not $IndependentStartupReview -or -not $DiagnosticStagesReview -or $MatchedStartupReview -or $CombinedFunctionalReview -or $Scenario -cne 'Setup' -or
        -not (($Published -and $FirstVersion -ceq '2026.12.25.3' -and $FirstSource -ceq 'e2f6603aa53de71f3bdcd5db4e2a8c3ad24ac5ea') -or
              (-not $Published -and (($FirstVersion -ceq '2026.12.26.1' -and $FirstSource -ceq '2a20e9f41fdb992a6cea383fd09bf736663f08a9') -or $lazyToolsReview -or $lazySettingsReview))))){throw 'Wrong exact Post370 comparison reviewer.'}
@@ -260,14 +260,15 @@ try{
 
     if($Scenario -ceq 'EntryMaintenance' -or $background){
         $phase='genuine stable Core entry upgrade and restore'
-        if(-not $Published -or (-not $background -and ($version -cne '2026.12.24.5' -or $NextVersion -cne '2026.12.24.6')) -or ($background -and ($version -cne '2026.12.24.6' -or $NextVersion -cne '2026.12.24.8'))){throw 'Wrong stable-entry acceptance versions.'}
+        if($Entry273Review -and ($Scenario -cne 'EntryMaintenance' -or -not $Published -or $version -cne '2026.12.26.10' -or $source -cne 'd02cce218c6dd93d3a8d885b1a891c10ec77b261' -or $NextVersion -cne '2026.12.27.3' -or $NextSource -cne '0b714a60df57955614bf17aba59e5b1bd0802832' -or $OldSetupSha256 -cne '2fc683c87506e6fc71632ed666589ddcc185635eeeb5b3e3185aef97ff82dd05' -or $NewSetupSha256 -cne '2b6b493accb7ea4fd0285c18ae06e085a125882734d463d556b60e7b26cc2154')){throw 'Wrong exact 27.3 hosted entry coordinates.'}
+        if(-not $Published -or (-not $background -and -not $Entry273Review -and ($version -cne '2026.12.24.5' -or $NextVersion -cne '2026.12.24.6')) -or ($background -and ($version -cne '2026.12.24.6' -or $NextVersion -cne '2026.12.24.8'))){throw 'Wrong stable-entry acceptance versions.'}
         $old=$inputs.Clone();$old.IndependentArchiveSha256=$OldSetupSha256
         $next=$inputs.Clone();$next.Version=$NextVersion;$next.ApprovedSourceSha=$NextSource
         $next.ArchivePath=Join-Path $PSScriptRoot 'next-setup\cafe-core-setup.zip';$next.ProofPath=Join-Path $PSScriptRoot 'next-setup\core-setup-proof.jsonl'
         $next.IndependentArchiveSha256=$NewSetupSha256
         . (Join-Path $PSScriptRoot 'Invoke-HostedCoreEntryMaintenanceTrial.ps1')
         $maintenance=Join-Path $PSScriptRoot 'trusted-maintenance\launcher\managed\CafeManagedCoreEntryMaintenance.psm1'
-        Invoke-HostedCoreEntryMaintenanceTrial -OldSetup $old -NewSetup $next -TrustedMaintenanceModule $maintenance -EnrollmentVersion $version -MinimumVersion '2026.12.19.14' -EnrollmentSourceSha $source -ExpectedSid $ExpectedSid -RetainVerifiedUpgrade:($background -and $Scenario -cne 'BackgroundRecoveryRestore')
+        Invoke-HostedCoreEntryMaintenanceTrial -OldSetup $old -NewSetup $next -TrustedMaintenanceModule $maintenance -EnrollmentVersion $version -MinimumVersion '2026.12.19.14' -EnrollmentSourceSha $source -ExpectedSid $ExpectedSid -RetainVerifiedUpgrade:($background -and $Scenario -cne 'BackgroundRecoveryRestore') -Entry273Review:$Entry273Review
     }
     if($background -and $Scenario -cne 'BackgroundRecoveryRestore'){
         $phase='genuine visible background Core offer trial'

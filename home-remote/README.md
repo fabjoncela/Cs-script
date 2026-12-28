@@ -52,7 +52,30 @@ Check Steam and Open Steam use a matching standalone Home Agent lookup for regul
 
 ### Windows tray controls
 
-After pairing, Windows shows a **Cafe Home Agent** icon in the notification area (it may be under the hidden-icons arrow). Right-click it to **Pause** or **Resume** new desktop launches, **Settings** (the same Home PC Remote Control dialog as in Cafe), **Open dashboard**, **Open logs**, or **Quit until sign-in or Start agent**.
+**Parent-loss review (source candidate, not yet deployed):** the verified GitHub
+Home Agent can supplement existing boot gates with a one-time, process-local
+observation of its native Controller parent. The retained handle is solely
+negative evidence after it signals exit: it cannot attest mapped bytes, grant
+permissions, or improve readiness. Missing, inaccessible, or indeterminate
+observation leaves retained/older Controller behavior unchanged. A confirmed
+exit blocks new work, reports not ready, preserves the exact existing result
+and Control Center receipt flow, and never requests a restart/update yield or
+Starter arm. A successful non-ready poll with no returned job and no unresolved
+claim, result, modal, or Control Center work is required for the worker's own
+natural drain. Uncertain outcomes remain non-ready for normal local Quit/Start;
+no new forced exit, task change, or automatic restart is introduced. The
+existing owner-initiated normal Quit and its existing timeout handling are
+unchanged.
+
+The native observer does not independently prove the parent's mapped image and
+cannot conclusively recover a process already detached before observation.
+The separate inert Windows fixtures test actual held-process loss and the
+negative runtime dispatch/drain behavior without using an installed Agent,
+pairing, scheduler task, real job or real credential. This review requires
+independent source review, actual PS5.1 native fixture and retained-controller
+qualification before it may be packaged or activated.
+
+After pairing, Windows shows a **Cafe Home Agent** icon in the notification area (it may be under the hidden-icons arrow). Right-click it to **Pause** or **Resume** new desktop launches, **Settings** (the same Home PC Remote Control dialog as in Cafe), **Open dashboard**, **Open logs**, or **Quit until sign-in or Start agent**. On a verified GitHub Managed Home setup, **Open Cafe** requests the existing verified launch route only when Open Cafe is allowed in Home Remote Settings, the desktop is unlocked, CS2 is closed and the Agent is idle and not paused; it does not change permissions or retry an uncertain launch. **Open Control Center** uses the existing pinned companion. The local menu does not create another tray icon or arm Home Starter.
 
 - **Pause** prevents new remote desktop actions and keeps the dashboard connection alive. The dashboard reports **Agent not ready** rather than offline. Actions already started are not canceled. Closing Cafe itself does not pause the agent.
 - **Quit** stops the agent without unpairing the PC or removing its existing sign-in task. To bring it back right away, open **Cafe → Settings → Home PC Remote Control → Start agent**. This uses the verified add-on's own non-elevated startup command; it does not ask for a new pairing secret.

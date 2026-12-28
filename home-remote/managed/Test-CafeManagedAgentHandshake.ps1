@@ -27,7 +27,9 @@ $needed=@('Test-HomeManagedSafeItem','Read-HomeManagedRecord','Get-HomeManagedFi
   'Test-HomeManagedRecordIdentity','Test-HomeManagedLaunch','Test-HomeManagedStop','Confirm-HomeManagedStop','New-HomeManagedContext',
   'Enter-HomeManagedActivity','Test-HomeManagedDispatch','Test-HomeGitHubAgentDispatch','Write-HomeManagedHealth','Invoke-HomeAgentWork',
   'Test-HomeAgentDispatchAllowed','Invoke-HomeAgentPoll','Get-HomeAdvertisedActions','ConvertTo-HomeWakeSummary',
-  'Send-HomeAgentReceipt','Send-HomeAgentResult','Test-HomeV2JobFields','Test-HomeAdvancedJob','Test-HomeGitHubLauncherFence')
+  'Send-HomeAgentReceipt','Send-HomeAgentResult','Test-HomeV2JobFields','Test-HomeAdvancedJob','Test-HomeGitHubLauncherFence',
+  'Get-HomeTrayOpenCafeAvailability','Invoke-HomeTrayOpenCafe',
+  'Test-HomeObservedParentExit','Test-HomeObservedParentDrainComplete','Enter-HomeLocalTrayActivity','Exit-HomeLocalTrayActivity','Test-HomeLocalTrayActivity','Get-HomeManagedSettingsState','Get-HomeCenterPoll')
 foreach($fn in $needed){
     $definition=$ast.Find({param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -ceq $fn},$true)
     if(-not $definition){throw ('Missing agent function '+$fn)}
@@ -47,6 +49,8 @@ $script:fixtureV2Ready=$null
 $script:fixtureAllowed=@()
 $script:fixtureStarts=0
 $script:fixtureJob='open-steam'
+$script:fixtureExitDuringPoll=$null
+$script:fixtureNoJob=$false
 function Test-HomeMode {$true}
 function Read-HomeConfig {@{Origin='test-only';Token='never-used';Launcher='C:\DoesNotExist\renamed-old.bat';Allowed=@('open-steam','open-cafe')}}
 function Test-HomeRemoteLauncherPath([string]$Path,[switch]$Advanced,[switch]$DoAll) {return ($Path -ieq $script:fixtureVerifiedLauncher)}
@@ -74,6 +78,8 @@ function Call-Home($Origin,$Token,$Route,$Body) {
     if($Route -ceq '/device/v2/poll'){
         $script:fixtureV2Ready=$Body.ready
         $script:fixtureAllowed=@($Body.allowed)
+        if($script:fixtureExitDuringPoll -and -not $script:fixtureExitDuringPoll.WaitForExit(10000)){throw 'Inert observation did not exit naturally.'}
+        if($script:fixtureNoJob){return @{last_wake=$null;timing_v1=$false;job=$null}}
         $job=if($script:fixtureJob -ceq 'do-all'){@{id=('x'*43);action='do-all';profile='FabMode';revision=7}}
              else{@{id=('x'*32);action=$script:fixtureJob;profile=$null;revision=$null}}
         return @{last_wake=$null;timing_v1=$false;job=$job}
@@ -196,6 +202,134 @@ try{
                     AgentPath=$managed.Agent;LauncherPath=$managed.Launcher;Handles=@($agentLease,$batLease)
                     LauncherSha256=(Get-HomeManagedFileDigest $managed.Launcher)}}}
         Run-FixtureWorker $verified $true 1 'open-steam,open-cafe'
+        # Exact runtime negative gate. Deliberately inject an inert observed
+        # Process handle into an existing synthetic admitted boot, not a
+        # production parent or mapped-image claim. The process exits normally.
+        $inert=$null
+        try{
+            $psi=[Diagnostics.ProcessStartInfo]::new((Join-Path ([Environment]::SystemDirectory) 'WindowsPowerShell\v1.0\powershell.exe'),
+                '-NoProfile -NonInteractive -Command "Start-Sleep -Seconds 5"')
+            $psi.UseShellExecute=$false;$psi.CreateNoWindow=$true
+            $inert=[Diagnostics.Process]::Start($psi);$null=$inert.Handle
+            $verified['ParentExitObservation']=[hashtable]::Synchronized(@{Process=$inert;Id=$inert.Id;Started=$inert.StartTime.ToUniversalTime().Ticks;Exited=$false;Unavailable=$false})
+            Assert-True (-not (Test-HomeObservedParentExit $verified)) 'An alive handle produced a negative observation.'
+            $modal=[hashtable]::Synchronized(@{Paused=$false;Quitting=$false;ManagedInFlight=$false;AdvancedBusy=$false;LocalTrayActivityDepth=0})
+            Assert-True (Enter-HomeLocalTrayActivity $verified $modal) 'An existing local tray operation was not admitted.'
+            Assert-True (Enter-HomeLocalTrayActivity $verified $modal LocalCenterBusy) 'Nested local operation was not tracked.'
+            $script:fixtureExitDuringPoll=$inert
+            Run-FixtureWorker $verified $true 0 'open-steam,open-cafe'
+            Assert-True ($script:fixtureResult -ceq 'not_ready' -and -not $script:fixtureState.Ready -and
+                (Test-HomeObservedParentExit $verified)) 'Loss between poll and execution did not refuse the exact claim.'
+            Assert-True ((Test-HomeLocalTrayActivity $modal) -and -not (Enter-HomeLocalTrayActivity $verified $modal) -and
+                -not (Test-HomeObservedParentDrainComplete $verified $modal $true)) 'Known parent loss permitted new modal or teardown of running modal.'
+            Assert-True ((Get-HomeManagedSettingsState $store $verified) -ceq 'GitHubManagedNeedsReview') 'Settings displayed stale positive Controller evidence.'
+            Exit-HomeLocalTrayActivity $modal LocalCenterBusy
+            Assert-True ((Test-HomeLocalTrayActivity $modal) -and -not (Test-HomeObservedParentDrainComplete $verified $modal $true)) 'Nested modal exit discarded the still-running outer operation.'
+            Exit-HomeLocalTrayActivity $modal
+            Assert-True (-not (Test-HomeLocalTrayActivity $modal) -and (Test-HomeObservedParentDrainComplete $verified $modal $true)) 'Finished modal did not release the negative drain fence.'
+            $script:fixtureExitDuringPoll=$null
+            Run-FixtureWorker $verified $false 0
+            Assert-True ($script:fixtureResult -ceq 'not_ready') 'Latched loss admitted later work.'
+            $drain=[hashtable]::Synchronized(@{Paused=$false;Quitting=$false;Ready=$false;LastPoll=[long]0;Connection='starting';LastWake=$null;
+                AdvancedBusy=$false;ManagedInFlight=$false;ReportableError=$null;ErrorDedupKey=$null;
+                CenterRequest=$null;CenterChecking=$null;CenterReceipt=$null;CenterRestart=$false;CenterUpdates=$null;
+                ParentDrainUncertain=$false;LocalSettingsBusy=$false;LocalCenterBusy=$false;LocalTrayActivityDepth=0})
+            foreach($key in @('ManagedInFlight','AdvancedBusy','CenterRequest','CenterChecking','CenterReceipt','CenterRestart','ParentDrainUncertain','LocalSettingsBusy','LocalCenterBusy','LocalTrayActivityDepth')){
+                $drain[$key]=$true
+                Assert-True (-not (Test-HomeObservedParentDrainComplete $verified $drain $true)) ('Unsafe auto-drain accepted '+$key)
+                $drain[$key]=$false
+            }
+            Assert-True (-not (Test-HomeObservedParentDrainComplete $verified $drain $false)) 'Unconfirmed non-ready poll permitted drain.'
+            Assert-True (Test-HomeObservedParentDrainComplete $verified $drain $true) 'Fully settled negative drain refused.'
+            $cfg=Read-HomeConfig
+            $drain.CenterReceipt=@{Id=('a'*32);Action='check-updates';Origin=$cfg.Origin;Token=$cfg.Token;Result='center_deferred'}
+            $report=Get-HomeCenterPoll $verified $drain $cfg $null $true
+            Assert-True ($report -and @($report.allowed).Count -eq 0 -and $report.receipt.id -ceq ('a'*32) -and
+                $report.receipt.result -ceq 'center_deferred') 'Loss discarded the exact existing Center receipt or advertised a new claim.'
+            $drain.CenterReceipt.Action='resume-agent';$drain.CenterReceipt.Result='center_confirmed'
+            $report=Get-HomeCenterPoll $verified $drain $cfg $null $true
+            Assert-True ($null -eq $report.receipt -and -not (Test-HomeObservedParentDrainComplete $verified $drain $true)) 'Lost parent fabricated ready evidence or discarded a pending confirm receipt.'
+            $drain.CenterReceipt=$null
+            $script:fixtureNoJob=$true
+            $script:fixtureCalls=@()
+            $neverWait=[pscustomobject]@{};$neverWait|Add-Member ScriptMethod WaitOne {param($ms) throw 'Safe idle parent loss failed to drain naturally.'}
+            Invoke-HomeAgentWork $drain $neverWait $verified
+            Assert-True (($script:fixtureCalls -join ',') -ceq '/device/v2/poll' -and -not $drain.Quitting -and -not $drain.Ready) 'Automatic drain did not use one accepted non-ready poll and natural worker return.'
+            $drain.ParentDrainUncertain=$true;$script:fixtureCalls=@()
+            $script:fixtureState=$drain
+            $wait=[pscustomobject]@{};$wait|Add-Member ScriptMethod WaitOne {param($ms) $script:fixtureState.Quitting=$true;return $true}
+            Invoke-HomeAgentWork $drain $wait $verified
+            Assert-True ($drain.Quitting -and -not $drain.Ready) 'An unresolved receipt incorrectly caused natural auto-drain.'
+        }finally{
+            $script:fixtureExitDuringPoll=$null;$script:fixtureNoJob=$false
+            $verified.Remove('ParentExitObservation')
+            if($inert){try{if(-not $inert.HasExited){[void]$inert.WaitForExit(10000)}}finally{$inert.Dispose()}}
+        }
+        Run-FixtureWorker $verified $true 1 'open-steam,open-cafe'
+        # Actual local tray dispatcher uses the existing real activity file
+        # fence; substitute only the app launch and idle queries, never a real UI.
+        & {
+            $trayState=[hashtable]::Synchronized(@{Paused=$false;Quitting=$false;ManagedInFlight=$false;AdvancedBusy=$false;CenterRequest=$null;CenterChecking=$null;CenterReceipt=$null;CenterRestart=$false})
+            $conditions=@{Allowed=$true;Game=$false;Unlocked=$true;Calls=0;RevokeAfterFence=$false;Reads=0;ClaimDuringAvailability=$false}
+            function Test-HomeAgentCS2Session {return $conditions.Game}
+            function Test-HomeUnlockedDesktop {return $conditions.Unlocked}
+            function Read-HomeConfig {
+                $conditions.Reads++
+                if($conditions.ClaimDuringAvailability -and $conditions.Reads -eq 1){
+                    [Threading.Monitor]::Enter($trayState.SyncRoot)
+                    try{$trayState.CenterRequest=@{Id='fixture'}}finally{[Threading.Monitor]::Exit($trayState.SyncRoot)}
+                }
+                $allow=$conditions.Allowed -and -not ($conditions.RevokeAfterFence -and $conditions.Reads -gt 1)
+                return @{Allowed=$(if($allow){@('open-cafe')}else{@('open-steam')})}
+            }
+            function Start-HomeGitHubOpenCafe($Managed,$ActivityFence){
+                Assert-True (-not [Threading.Monitor]::IsEntered($trayState.SyncRoot)) 'Tray launch held the worker state monitor.'
+                Assert-True (Test-HomeGitHubLauncherFence $Managed $ActivityFence) 'Tray launch lost the held verified activity fence.'
+                $conditions.Calls++
+                return 'launch_requested'
+            }
+            $tray=$ast.Find({param($n)$n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -ceq 'Show-HomeAgentTray'},$true).Extent.Text
+            Assert-True ($tray.Contains('$openCafeItem=$menu.Items.Add(''Open Cafe'')') -and
+                         $tray.Contains('$controlCenterItem=$menu.Items.Add(''Open Control Center'')') -and
+                         $tray.Contains('Invoke-HomeTrayOpenCafe $Managed $state $settingsItem.Enabled')) 'Actual tray must wire the approved existing route, not an extra UI.'
+            Assert-True ((Get-HomeTrayOpenCafeAvailability $verified $trayState $true) -ceq 'available') 'Verified tray Open Cafe unavailable.'
+            Assert-True ((Invoke-HomeTrayOpenCafe $verified $trayState $true) -ceq 'launch_requested' -and $conditions.Calls -eq 1) 'Local click did not request exactly one verified launch.'
+            $held=Enter-HomeManagedActivity $verified
+            Assert-True ($null -ne $held) 'Successful tray click did not release activity fence.'
+            try{Assert-True ((Invoke-HomeTrayOpenCafe $verified $trayState $true) -ceq 'busy') 'Tray Open ignored held activity.'}finally{$held.Dispose()}
+            $conditions.Game=$true
+            Assert-True ((Invoke-HomeTrayOpenCafe $verified $trayState $true) -ceq 'blocked_cs2') 'Tray Open ignored CS2.'
+            $conditions.Game=$false;$conditions.Unlocked=$false
+            Assert-True ((Invoke-HomeTrayOpenCafe $verified $trayState $true) -ceq 'not_ready') 'Tray Open ignored locked desktop.'
+            $conditions.Unlocked=$true;$trayState.ManagedInFlight=$true
+            Assert-True ((Invoke-HomeTrayOpenCafe $verified $trayState $true) -ceq 'busy') 'Tray Open ignored active job.'
+            $trayState.ManagedInFlight=$false;$trayState.AdvancedBusy=$true
+            Assert-True ((Invoke-HomeTrayOpenCafe $verified $trayState $true) -ceq 'busy') 'Tray Open ignored advanced job.'
+            $trayState.AdvancedBusy=$false
+            foreach($field in @('CenterRequest','CenterChecking','CenterReceipt')){
+                $trayState[$field]=@{Id='fixture'}
+                Assert-True ((Invoke-HomeTrayOpenCafe $verified $trayState $true) -ceq 'busy') ('Tray Open ignored pending '+$field)
+                $trayState[$field]=$null
+            }
+            $trayState.CenterRestart=$true
+            Assert-True ((Invoke-HomeTrayOpenCafe $verified $trayState $true) -ceq 'busy') 'Tray Open ignored restart.'
+            $trayState.CenterRestart=$false
+            $conditions.Reads=0;$conditions.ClaimDuringAvailability=$true
+            Assert-True ((Invoke-HomeTrayOpenCafe $verified $trayState $true) -ceq 'busy') 'Tray Open ignored a newly claimed Center request before fencing.'
+            $conditions.ClaimDuringAvailability=$false;$trayState.CenterRequest=$null
+            $trayState.Quitting=$true
+            Assert-True ((Invoke-HomeTrayOpenCafe $verified $trayState $true) -ceq 'busy') 'Tray Open ignored Quit.'
+            $trayState.Quitting=$false;$trayState.Paused=$true
+            Assert-True ((Invoke-HomeTrayOpenCafe $verified $trayState $true) -ceq 'paused') 'Tray Open bypassed Pause.'
+            $trayState.Paused=$false
+            Assert-True ((Invoke-HomeTrayOpenCafe $verified $trayState $false) -ceq 'busy') 'Tray Open ignored active Settings.'
+            $conditions.Allowed=$false
+            Assert-True ((Invoke-HomeTrayOpenCafe $verified $trayState $true) -ceq 'permission_missing') 'Tray Open bypassed local Open Cafe permission.'
+            $conditions.Allowed=$true;$conditions.Reads=0;$conditions.RevokeAfterFence=$true
+            Assert-True ((Invoke-HomeTrayOpenCafe $verified $trayState $true) -ceq 'permission_missing') 'Tray Open ignored changed permission after taking activity fence.'
+            Assert-True ((Invoke-HomeTrayOpenCafe $null $trayState $true) -ceq 'route_unavailable') 'Portable tray fell back to raw launch.'
+            Assert-True ($conditions.Calls -eq 1) 'Refused or stale local click dispatched a launch.'
+        }
         $wrongPin=$verified.Clone()
         $wrongPin.LauncherSha256='0'*64
         Assert-True (-not (Test-HomeManagedDispatch $wrongPin -VerifyRelease)) 'Managed dispatch accepted a mismatched launcher pin.'
@@ -462,6 +596,8 @@ try{
         }
         $batLease.Dispose()
         $script:fixtureJob='open-steam'
+$script:fixtureExitDuringPoll=$null
+$script:fixtureNoJob=$false
         Run-FixtureWorker $verified $false 0
     }finally{$agentLease.Dispose();$batLease.Dispose();$bootLease.Dispose()}
     $script:fixtureJob='open-cafe'

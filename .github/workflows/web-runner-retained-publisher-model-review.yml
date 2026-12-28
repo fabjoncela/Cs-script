@@ -1,0 +1,27 @@
+name: Review disarmed retained Runner publisher model
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - 'tools/web_runner_retained_publisher_review.py'
+      - 'tools/test_web_runner_retained_publisher_review.py'
+      - 'web-runner/PROTECTED-RETAINED-PUBLISHER-REVIEW.md'
+      - '.github/workflows/web-runner-retained-publisher-model-review.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  inert-publisher-model:
+    if: github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Run only the in-memory negative and sequencing tests
+        env:
+          PYTHONDONTWRITEBYTECODE: '1'
+        run: python3 tools/test_web_runner_retained_publisher_review.py

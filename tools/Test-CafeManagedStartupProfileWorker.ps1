@@ -1,5 +1,8 @@
 #Requires -Version 5.1
 # Disposable exact managed package source and hidden native close fixture.
+# Default retains the entire historical suite; CI shards exercise each
+# generated family independently, with the original Home shared checks once.
+param([ValidateSet('Both','Home','Core')][string]$Family='Both')
 Set-StrictMode -Version Latest
 $ErrorActionPreference='Stop'
 $repo=Split-Path -Parent $PSScriptRoot
@@ -12,17 +15,18 @@ if((Get-Item -LiteralPath $rawPath).Length -gt 999139){throw 'Raw BAT lacks veri
 Add-Type -AssemblyName System.IO.Compression
 Add-Type -AssemblyName System.Windows.Forms
 try{
-    foreach($family in @('home','core')){
-        $root=Join-Path $dir $family
+    $requestedFamilies=if($Family -ieq 'Both'){@('home','core')}else{@($Family.ToLowerInvariant())}
+    foreach($packageFamily in $requestedFamilies){
+        $root=Join-Path $dir $packageFamily
         $argsForBuild=@{SourceDirectory=$repo;OutputDirectory=$root;PrepareAttestation=$true}
-        if($family -ceq 'home'){$argsForBuild.HomePackageVersion='2098.01.01.99'}else{$argsForBuild.CoreOnly=$true;$argsForBuild.CorePackageVersion='2098.01.01.99'}
+        if($packageFamily -ceq 'home'){$argsForBuild.HomePackageVersion='2098.01.01.99'}else{$argsForBuild.CoreOnly=$true;$argsForBuild.CorePackageVersion='2098.01.01.99'}
         $built=& (Join-Path $repo 'home-remote\managed\Release-Package.ps1') @argsForBuild
         if($built.Status -cne 'NeedsGitHubAttestation'){throw 'Unexpected scratch package.'}
-        $zipPath=Join-Path $root ('cafe-'+$family+'-runtime.zip')
+        $zipPath=Join-Path $root ('cafe-'+$packageFamily+'-runtime.zip')
         $f=[IO.FileStream]::new($zipPath,'Open','Read','Read');$zip=$null
         try{
             $zip=[IO.Compression.ZipArchive]::new($f,[IO.Compression.ZipArchiveMode]::Read,$false)
-            $expected=if($family -ceq 'home'){@('cafe.bat','HomeRemote.ps1')}else{@('cafe.bat')}
+            $expected=if($packageFamily -ceq 'home'){@('cafe.bat','HomeRemote.ps1')}else{@('cafe.bat')}
             if($zip.Entries.Count -ne @($expected).Count -or @($zip.Entries|Where-Object FullName -CNotIn $expected).Count){throw 'Unexpected managed package inventory.'}
             $entry=$zip.GetEntry('cafe.bat');$payload=Join-Path $root 'cafe.bat'
             $stream=$entry.Open();$out=[IO.FileStream]::new($payload,'CreateNew','Write','None')
@@ -31,7 +35,7 @@ try{
         if((-not (Select-String -LiteralPath $payload -SimpleMatch '# END_CAFE_ATTESTED_STARTUP_READ_V1' -Quiet)) -or
            (Get-FileHash -LiteralPath $rawPath).Hash -cne $rawDigest){throw 'Managed injection missing or source changed.'}
         $probe=(Select-String -LiteralPath $payload -SimpleMatch 'Mark-CafeCoreStartupTiming' -Quiet)
-        if($probe -ne ($family -ceq 'core')){throw 'Core diagnostic hook leaked into Home or went missing.'}
+        if($probe -ne ($packageFamily -ceq 'core')){throw 'Core diagnostic hook leaked into Home or went missing.'}
         if($probe){foreach($phase in 'PayloadEntry','Shown','Paint','ProfileSettled','ChecksSettled','StartupCompileStart','StartupCompileEnd','DashboardLayoutStart','DashboardLayoutEnd'){
             if(@(Select-String -LiteralPath $payload -SimpleMatch ("Mark-CafeCoreStartupTiming '"+$phase+"'")).Count -ne 1){throw 'Missing exact managed Core timing hook.'}
         }}
@@ -39,18 +43,21 @@ try{
         if($LASTEXITCODE){throw 'Generated managed startup fixture failed.'}
         & powershell.exe -NoProfile -NonInteractive -STA -ExecutionPolicy Bypass -File (Join-Path $PSScriptRoot 'Test-GraphicsHistory.ps1') -ManagedPayloadPath $payload
         if($LASTEXITCODE){throw 'Generated managed graphics history fixture failed.'}
-        $lazyTools=Select-String -LiteralPath $payload -SimpleMatch '# CAFE_ATTESTED_CORE_LAZY_TOOLS_V1' -Quiet
-        if($lazyTools -ne ($family -ceq 'core')){throw 'Core Tools lazy construction leaked into Home or is missing.'}
-        if($lazyTools){
-            & powershell.exe -NoProfile -NonInteractive -STA -ExecutionPolicy Bypass -File (Join-Path $PSScriptRoot 'Test-CafeCoreLazyToolsTab.ps1') -ManagedPayloadPath $payload
-            if($LASTEXITCODE){throw 'Generated Core Tools fixture failed.'}
-        }
+        $coreTools=Select-String -LiteralPath $payload -SimpleMatch '# CAFE_ATTESTED_CORE_LAZY_TOOLS_V1' -Quiet
+        $homeTools=Select-String -LiteralPath $payload -SimpleMatch '# CAFE_ATTESTED_HOME_LAZY_TOOLS_V1' -Quiet
+        if($coreTools -ne ($packageFamily -ceq 'core') -or $homeTools -ne ($packageFamily -ceq 'home')){throw 'Managed Tools family markers differ.'}
+        & powershell.exe -NoProfile -NonInteractive -STA -ExecutionPolicy Bypass -File (Join-Path $PSScriptRoot 'Test-CafeCoreLazyToolsTab.ps1') -ManagedPayloadPath $payload -Family $(if($packageFamily -ceq 'home'){'Home'}else{'Core'})
+        if($LASTEXITCODE){throw 'Generated managed Tools fixture failed.'}
         $lazySettings=Select-String -LiteralPath $payload -SimpleMatch '# CAFE_ATTESTED_CORE_LAZY_SETTINGS_V1' -Quiet
-        if($lazySettings -ne ($family -ceq 'core')){throw 'Core Settings lazy construction leaked into Home or is missing.'}
+        if($lazySettings -ne ($packageFamily -ceq 'core')){throw 'Core Settings lazy construction leaked into Home or is missing.'}
         if($lazySettings){
             & powershell.exe -NoProfile -NonInteractive -STA -ExecutionPolicy Bypass -File (Join-Path $PSScriptRoot 'Test-CafeCoreLazySettingsTab.ps1') -ManagedPayloadPath $payload
             if($LASTEXITCODE){throw 'Generated Core Settings fixture failed.'}
         }
+    }
+    if($Family -ieq 'Core'){
+        'PASS: exact generated Core source, existing freshness/revision gates, hidden Tools and Settings; shared close/transport checks run with Home.'
+        return
     }
     # Native hidden form's actual generated cleanup condition. No window shown.
     $lines=[IO.File]::ReadAllLines((Join-Path $dir 'home\cafe.bat'))
@@ -94,7 +101,11 @@ try{
     }
     & powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File (Join-Path $PSScriptRoot 'Test-CafeStartupCancellableTransportPrototype.ps1') -ManagedWorkerSource (Join-Path $repo 'launcher\managed\CafeManagedStartupProfileWorker.ps1')
     if($LASTEXITCODE){throw 'Exact transport body fixture failed.'}
-    'PASS: exact generated Home and Core source, existing freshness/revision gates, native hidden FormClosed in-flight/completed cancellation, actual transport body loopback; no live UI or action.'
+    if($Family -ieq 'Both'){
+        'PASS: exact generated Home and Core source, existing freshness/revision gates, native hidden FormClosed in-flight/completed cancellation, actual transport body loopback; no live UI or action.'
+    }else{
+        'PASS: exact generated Home source, existing freshness/revision gates, native hidden FormClosed in-flight/completed cancellation, actual transport body loopback; no live UI or action.'
+    }
 }finally{
     if([IO.Directory]::Exists($dir) -and [IO.Path]::GetDirectoryName($dir) -ieq $parent -and [IO.Path]::GetFileName($dir) -cmatch '\ACafePackStartupRead-[a-f0-9]{32}\z' -and ([IO.File]::GetAttributes($dir)-band [IO.FileAttributes]::ReparsePoint) -eq 0){
         Remove-Item -LiteralPath $dir -Recurse -Force

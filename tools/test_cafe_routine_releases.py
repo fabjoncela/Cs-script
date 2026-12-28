@@ -3,7 +3,7 @@ import json
 import unittest
 
 from cafe_routine_releases import parse_plan, route, REPO, FAMILIES, GitHub, wait_for_continuation
-from cafe_core_routine_pilot import prepare, prepare_manual, MANUAL_RECEIPT, MANUAL_PRIOR_SOURCE, MANUAL_PRIOR_PINS
+from cafe_core_routine_pilot import prepare, prepare_manual, MANUAL_RECEIPT, MANUAL_PRIOR_SOURCE, MANUAL_PRIOR_PINS, MANUAL_TAG_OBJECT, verify_build_tag
 from unittest.mock import patch
 
 SOURCE = "a" * 40
@@ -259,6 +259,48 @@ class TestRoutineRelease(unittest.TestCase):
         with self.assertRaises(ValueError):prepare(f,VERSION,SOURCE,str(RUN_ID))
         self.assertFalse(f.posts)
 
+    def test_routine_prior_one_hop_annotation_only_after_immutable_pair(self):
+        f=Fixture()
+        old="2026.12.24.97";old_source="c"*40
+        runtime="cafe-github-core-v"+old;setup="cafe-github-core-setup-v"+old
+        for tag_name in (runtime,setup):
+            f.publish(tag_name);f.refs[tag_name]=old_source
+        for index,a in enumerate(f.artifacts):
+            a.update(id=index+1,workflow_run={"id":RUN_ID,"head_sha":SOURCE})
+        original=f.get
+        annotation={"sha":"7"*40,"tag":runtime,"object":{"type":"commit","sha":old_source}}
+        def get(path,missing=False):
+            if path=="git/ref/tags/"+runtime:return {"ref":"refs/tags/"+runtime,"object":{"type":"tag","sha":"7"*40}}
+            if path=="git/tags/"+"7"*40:return copy.deepcopy(annotation)
+            return original(path,missing)
+        f.get=get
+        self.assertEqual(prepare(f,VERSION,SOURCE,str(RUN_ID),allow_prior_annotation=True)["prior_source"],old_source)
+        # The historical manual/independent paths retain their old default.
+        with self.assertRaises(ValueError):prepare(f,VERSION,SOURCE,str(RUN_ID))
+        annotation["object"]["type"]="tag"
+        with self.assertRaises(ValueError):prepare(f,VERSION,SOURCE,str(RUN_ID),allow_prior_annotation=True)
+        annotation["object"]["type"]="commit"
+        f.releases[0]["draft"]=True
+        with self.assertRaises(ValueError):prepare(f,VERSION,SOURCE,str(RUN_ID),allow_prior_annotation=True)
+        f.releases[0]["draft"]=False
+        # A higher partial pair may not be skipped for an older complete
+        # annotated prior, whether that partial member is public or draft.
+        higher="cafe-github-core-v2026.12.24.98"
+        higher_setup="cafe-github-core-setup-v2026.12.24.98"
+        f.publish(higher)
+        with self.assertRaises(ValueError):prepare(f,VERSION,SOURCE,str(RUN_ID),allow_prior_annotation=True)
+        f.releases[-1].update(draft=True,immutable=False,assets=[])
+        with self.assertRaises(ValueError):prepare(f,VERSION,SOURCE,str(RUN_ID),allow_prior_annotation=True)
+        f.publish(higher_setup)
+        with self.assertRaises(ValueError):prepare(f,VERSION,SOURCE,str(RUN_ID),allow_prior_annotation=True)
+        f.releases=f.releases[:-2]
+        f.refs.pop(higher);f.refs.pop(higher_setup)
+        def candidate_annotated(path,missing=False):
+            if path=="git/ref/tags/"+f.tag:return {"ref":"refs/tags/"+f.tag,"object":{"type":"tag","sha":"9"*40}}
+            return get(path,missing)
+        f.get=candidate_annotated
+        with self.assertRaises(ValueError):prepare(f,VERSION,SOURCE,str(RUN_ID),allow_prior_annotation=True)
+        self.assertFalse(f.posts)
     def test_core_runtime_then_setup_and_no_republish(self):
         f=Fixture()
         self.assertEqual(f.go(f.ready),"ProtectedPromotionDispatched")
@@ -298,10 +340,83 @@ class TestRoutineRelease(unittest.TestCase):
 
 
 class TestExactManualCoreReview(unittest.TestCase):
+    def test_manual_exact_one_hop_annotation_does_not_widen_routine(self):
+        tag, source=MANUAL_RECEIPT["tag"], MANUAL_RECEIPT["source"]
+        ref={"ref":"refs/tags/"+tag,"object":{"type":"tag","sha":MANUAL_TAG_OBJECT}}
+        annotation={"sha":MANUAL_TAG_OBJECT,"tag":tag,"object":{"type":"commit","sha":source}}
+        class API:
+            def __init__(self):
+                self.ref=copy.deepcopy(ref)
+                self.annotation=copy.deepcopy(annotation)
+            def get(self,path):
+                if path=="git/ref/tags/"+tag:return self.ref
+                if path=="git/tags/"+MANUAL_TAG_OBJECT:return self.annotation
+                raise AssertionError("Unexpected lookup")
+        api=API()
+        verify_build_tag(api,tag,source,MANUAL_TAG_OBJECT)
+        with self.assertRaises(ValueError):verify_build_tag(api,tag,source)
+        for section, key, value in [
+            ("ref","ref","refs/tags/unknown"),("ref.object","type","commit"),("ref.object","sha","0"*40),
+            ("annotation","sha","0"*40),("annotation","tag","unknown"),("annotation.object","type","tag"),
+            ("annotation.object","sha","0"*40),
+        ]:
+            api=API()
+            obj=getattr(api,section.split(".")[0])
+            if "." in section:obj=obj["object"]
+            obj[key]=value
+            with self.assertRaises(ValueError):verify_build_tag(api,tag,source,MANUAL_TAG_OBJECT)
+        api=API()
+        api.ref["object"]={"type":"commit","sha":source}
+        verify_build_tag(api,tag,source)
+        with self.assertRaises(ValueError):verify_build_tag(api,tag,source,MANUAL_TAG_OBJECT)
+
+    def test_manual_supersedes_failed_unpaired_draft_not_public_prior(self):
+        r=MANUAL_RECEIPT
+        tag, source=r["tag"], r["source"]
+        old_draft="cafe-github-core-v2026.12.27.1"
+        env={"GITHUB_ACTOR":"fabjoncela","GITHUB_TRIGGERING_ACTOR":"fabjoncela","CORE_VERSION":"2026.12.27.3","CORE_SOURCE":source,"CORE_BUILD_RUN":str(r["runId"])}
+        class ReadOnly:
+            def __init__(self):
+                self.releases={tag:{"tag_name":tag,"draft":False,"prerelease":True,"immutable":True,"published_at":"today","assets":[{"name":name,"digest":"sha256:"+digest,"state":"uploaded","size":1} for name,digest in pins.items()]} for tag,pins in MANUAL_PRIOR_PINS.items()}
+                self.releases[old_draft]={"tag_name":old_draft,"draft":True,"prerelease":True,"immutable":False,"assets":[]}
+                self.run={"id":r["runId"],"run_attempt":1,"actor":{"login":"fabjoncela"},"triggering_actor":{"login":"fabjoncela"},"head_sha":source,"head_branch":tag,"event":"workflow_dispatch","status":"completed","conclusion":"success","path":".github/workflows/cafe-managed-github-release.yml","repository":{"full_name":REPO},"head_repository":{"full_name":REPO}}
+            def get(self,path):
+                if path=="git/ref/tags/"+tag:
+                    return {"ref":"refs/tags/"+tag,"object":{"type":"tag","sha":MANUAL_TAG_OBJECT}}
+                if path=="git/tags/"+MANUAL_TAG_OBJECT:
+                    return {"sha":MANUAL_TAG_OBJECT,"tag":tag,"object":{"type":"commit","sha":source}}
+                if path.startswith("git/ref/tags/"):
+                    t=path.removeprefix("git/ref/tags/")
+                    if t not in MANUAL_PRIOR_PINS:raise AssertionError("Unexpected prior tag")
+                    return {"ref":"refs/tags/"+t,"object":{"type":"commit","sha":MANUAL_PRIOR_SOURCE}}
+                if path=="actions/runs/"+env["CORE_BUILD_RUN"]:return self.run
+                return self.releases[path.removeprefix("releases/tags/")]
+            def pages(self,path,field):
+                if path=="releases":return list(self.releases.values())
+                if path=="actions/runs/"+env["CORE_BUILD_RUN"]+"/jobs":
+                    return [{"name":n,"conclusion":"success"} for n in ("fixtures","candidate")]+[{"name":"publish-home","conclusion":"skipped"}]
+                if path=="actions/runs/"+env["CORE_BUILD_RUN"]+"/artifacts":
+                    return [{"name":n,"expired":False,"id":r[i],"digest":"sha256:"+r[h],"workflow_run":{"id":r["runId"],"head_sha":source}} for n,i,h in (("cafe-github-runtime-review-not-for-install","artifactId","artifactSha256"),("cafe-github-core-setup-not-activated","setupArtifactId","setupArtifactSha256"))]
+                raise AssertionError("Unexpected operation")
+        api=ReadOnly()
+        result=prepare_manual(api,env)
+        self.assertEqual(result["prior_version"],"2026.12.26.10")
+        self.assertEqual(result["prior_source"],MANUAL_PRIOR_SOURCE)
+        self.assertEqual(json.loads(result["expected_receipt"]),r)
+        self.assertEqual(api.releases[old_draft]["assets"],[])
+        # A newer complete-by-name but unsafe pair cannot be selected.
+        old_setup="cafe-github-core-setup-v2026.12.27.1"
+        api.releases[old_setup]={"tag_name":old_setup,"draft":True,"prerelease":True,"immutable":False,"assets":[]}
+        with self.assertRaises(ValueError):prepare_manual(api,env)
+        del api.releases[old_setup]
+        # A candidate destination draft is never admitted.
+        api.releases[tag]={"tag_name":tag,"draft":True}
+        with self.assertRaises(ValueError):prepare_manual(api,env)
+
     def test_manual_review_closed_owner_and_exact_inventory(self):
         r=MANUAL_RECEIPT
-        env={"GITHUB_ACTOR":"fabjoncela","GITHUB_TRIGGERING_ACTOR":"fabjoncela","CORE_VERSION":"2026.12.26.10","CORE_SOURCE":r["source"],"CORE_BUILD_RUN":str(r["runId"])}
-        expected={"version":env["CORE_VERSION"],"source":r["source"],"build_run":str(r["runId"]),"prior_version":"2026.12.26.8","prior_source":MANUAL_PRIOR_SOURCE,"artifact_id":str(r["artifactId"]),"artifact_sha":r["artifactSha256"],"setup_artifact_id":str(r["setupArtifactId"]),"setup_artifact_sha":r["setupArtifactSha256"]}
+        env={"GITHUB_ACTOR":"fabjoncela","GITHUB_TRIGGERING_ACTOR":"fabjoncela","CORE_VERSION":"2026.12.27.3","CORE_SOURCE":r["source"],"CORE_BUILD_RUN":str(r["runId"])}
+        expected={"version":env["CORE_VERSION"],"source":r["source"],"build_run":str(r["runId"]),"prior_version":"2026.12.26.10","prior_source":MANUAL_PRIOR_SOURCE,"artifact_id":str(r["artifactId"]),"artifact_sha":r["artifactSha256"],"setup_artifact_id":str(r["setupArtifactId"]),"setup_artifact_sha":r["setupArtifactSha256"]}
         class ReadOnly:
             def __init__(self):
                 self.run={"run_attempt":1,"actor":{"login":"fabjoncela"},"triggering_actor":{"login":"fabjoncela"}}

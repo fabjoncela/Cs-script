@@ -12,7 +12,7 @@ From this directory, run:
 
 The script uses the .NET Framework C# compiler and writes `build\CafeLauncherWebRunner.exe` by default. The website download link points to the latest GitHub Release asset. The player opens the downloaded executable once: it copies itself to `%LOCALAPPDATA%\CafeLauncher\Runner\CafeLauncherWebRunner.exe`, verifies the copied bytes, registers `cafelauncher://` for that Windows account, and adds a per-user installed-app entry so Windows can recognize that setup completed. This needs no admin rights. Setup also caches the pinned Logitech helper at `%LOCALAPPDATA%\CafeLauncher\logihub\logihub.exe` after checking its SHA-256. If setup has no network access, the runner still installs and retries before the next Apply Profile action. Windows can then remove the runner from the current user's Installed apps list; it removes the protocol registration and self-deletes after its process exits. After that bootstrap, each web action checks the immutable GitHub runner release manifest and silently installs a newer runner side-by-side when available; the action continues through the new version without asking the player to open another download. Before Apply Profile starts the launcher, the runner rechecks and repairs a missing or incorrect helper cache, reporting that preparation as its own timed progress stage. A transient GitHub connection failure leaves the installed runner usable, while a hash/size mismatch blocks execution. If a different protocol handler is already registered, setup stops instead of replacing it. `--register` and `--unregister` remain available for staff provisioning; unregister removes the key only when it still points to this executable.
 
-The app cannot be installed silently by a browser. After setup, the page attempts a background runner warm-up on open, at most once every four hours per browser profile. The browser may ask the player to allow CafeLauncher to open, or it may block the automatic launch; the next action button still launches it through the normal click flow. The warm-up only updates and hash-verifies cached code/helpers; it does not apply settings or launch apps. On a PC where user files survive reboot, the download-and-open step is a one-time setup for that Windows account. If Deep Freeze or another reset discards LocalAppData or the registry at reboot, cafe staff must install/register it in the saved base image or reprovision it during maintenance. If the runner is reinstalled from an older frozen image, it self-updates again on the first web action. A player download cannot make a reset-protected installation persistent.
+The app cannot be installed silently by a browser. The currently deployed page may attempt the legacy background warm-up on open and trigger an external-app prompt; the separate backend review removes that automatic launch. A warm-up only updates and hash-verifies cached code/helpers; it does not apply settings or launch apps. On a PC where user files survive reboot, the download-and-open step is a one-time setup for that Windows account. If Deep Freeze or another reset discards LocalAppData or the registry at reboot, cafe staff must install/register it in the saved base image or reprovision it during maintenance. If the runner is reinstalled from an older frozen image, it self-updates again on the first web action. A player download cannot make a reset-protected installation persistent.
 
 ## Request safety
 
@@ -38,7 +38,7 @@ The app cannot be installed silently by a browser. After setup, the page attempt
 - CFG writes use the detected path pinned at the start of the action, revalidated immediately before each install. If a write or Steam launch may have happened but no complete result is available, the runner reports `INTERRUPTED`; the web page stays locked until the player confirms they checked the PC.
 - Deep Freeze persistence, protocol activation, real Steam/CS2 discovery, Logitech device behavior, and the web result round trip remain unverified on a cafe PC. Automated checks use mocks and synthetic release metadata; they do not claim physical device verification.
 
-### Check-only connection protocol (review only)
+### Check-only connection protocol and registration review
 
 Future owned-registration reconciliation is source review only. An original
 Runner updater may install a compatible binary but create only the original
@@ -79,6 +79,19 @@ The browser must use explicit initial connection setup (or confirmed prior
 support); unknown/legacy Runner never receives a new URI through its action
 handler. Browsers may still ask permission to open a separate external app.
 
-This source is not a released capability. Before merging/publishing, coordinate
-the backend opt-in protocol, independent hosted acceptance and new version/manifest
-under the existing release workflow. Keep old warmup behavior unchanged.
+Runner 0.7.17 is separately published and independently verified. A source-only
+registration review now also makes future writes to the original action scheme
+check both HKCU and merged 32/64-bit views. A different managed command must
+resolve to an exact canonical old image whose file version and bytes match its
+immutable release. Partial, machine-wide, inconsistent and foreign keys are
+refused; a missing key can still be created. Check-only repair continues after
+normal warmup or a completed action, so proof lookups do not delay an action
+claim. An interrupted update with an absent check key can be retried on the
+next normal entry; a partial or foreign check key remains unconfirmed for
+manual review. This source change is not part of published 0.7.17 and requires
+a new independently verified release before it can affect installed PCs.
+
+Public-page first load uses only a passive recent authenticated receipt lookup.
+A brand-new browser cannot determine whether this custom scheme is installed
+without possible external-app consent. The user deliberately clicks Check
+connection to create the short one-use check and open the check-only URI.

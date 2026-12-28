@@ -6,11 +6,14 @@ function Invoke-HostedCoreEntryMaintenanceTrial {
         [Parameter(Mandatory)][string]$TrustedMaintenanceModule,
         [Parameter(Mandatory)][string]$EnrollmentVersion,[Parameter(Mandatory)][string]$MinimumVersion,
         [Parameter(Mandatory)][ValidatePattern('\A[a-f0-9]{40}\z')][string]$EnrollmentSourceSha,
-        [Parameter(Mandatory)][ValidatePattern('\AS-1-5-21-(?:[0-9]+-){3}[0-9]+\z')][string]$ExpectedSid,[switch]$RetainVerifiedUpgrade)
+        [Parameter(Mandatory)][ValidatePattern('\AS-1-5-21-(?:[0-9]+-){3}[0-9]+\z')][string]$ExpectedSid,[switch]$RetainVerifiedUpgrade,[switch]$Entry273Review)
     $ErrorActionPreference='Stop'
     if($RetainVerifiedUpgrade){
         if($EnrollmentVersion -cne '2026.12.24.6' -or $OldSetup.Version -cne '2026.12.24.6' -or $NewSetup.Version -cne '2026.12.24.8'){throw 'Wrong retained recovery fixture coordinates.'}
     }
+    if($Entry273Review -and ($RetainVerifiedUpgrade -or $EnrollmentVersion -cne '2026.12.26.10' -or $EnrollmentSourceSha -cne 'd02cce218c6dd93d3a8d885b1a891c10ec77b261' -or
+       $OldSetup.Version -cne '2026.12.26.10' -or $OldSetup.ApprovedSourceSha -cne 'd02cce218c6dd93d3a8d885b1a891c10ec77b261' -or $OldSetup.IndependentArchiveSha256 -cne '2fc683c87506e6fc71632ed666589ddcc185635eeeb5b3e3185aef97ff82dd05' -or
+       $NewSetup.Version -cne '2026.12.27.3' -or $NewSetup.ApprovedSourceSha -cne '0b714a60df57955614bf17aba59e5b1bd0802832' -or $NewSetup.IndependentArchiveSha256 -cne '2b6b493accb7ea4fd0285c18ae06e085a125882734d463d556b60e7b26cc2154')){throw 'Wrong exact native 27.3 entry coordinates.'}
     $local=[Environment]::GetFolderPath([Environment+SpecialFolder]::LocalApplicationData)
     $desktop=[Environment]::GetFolderPath([Environment+SpecialFolder]::DesktopDirectory)
     $common=[Environment]::GetFolderPath([Environment+SpecialFolder]::CommonApplicationData)
@@ -69,6 +72,37 @@ function Invoke-HostedCoreEntryMaintenanceTrial {
     & $check
     & $open
     & $check
+    if($Entry273Review){
+        # The independently verified installed new entry's private native witness,
+        # exercised only with a held exact old runtime in this disposable account.
+        # A deliberately invalid internal Manual shape fails preparation before
+        # Process.Start. A separate locked-window case really dispatches and
+        # fails. Neither is a production injection or permission to reopen.
+        $desk=Import-Module -Name (Join-Path $root 'github-core\launcher\managed\CafeManagedGitHubCoreFirstInstall.psm1') -PassThru -DisableNameChecking -Force
+        $trust=Join-Path $root 'github-core\trust'
+        $policy=@{Family='Core';Version=$EnrollmentVersion;MinimumVersion=$MinimumVersion;ApprovedSourceSha=$EnrollmentSourceSha;
+            VerifierPath=(Join-Path $trust 'gh.exe');TrustedRootPath=(Join-Path $trust 'trusted-root.jsonl');
+            IndependentVerifierSha256=$OldSetup.IndependentVerifierSha256;IndependentRootSha256=$OldSetup.IndependentRootSha256}
+        & $desk {
+            param($p,$version,$source,$lock)
+            $slot=Open-CoreDesktopSlot $p $version $source
+            try{
+                $dispatch='Unknown';$failed=$false
+                try{[void](Invoke-CoreLauncherChild $slot $lock ([pscustomobject]@{InvalidPreparationShape=$true}) $null ([ref]$dispatch))}
+                catch{$failed=$true}
+                if(-not $failed -or $dispatch -cne 'KnownPreDispatchFailure'){throw 'Held verified payload did not report known pre-dispatch preparation failure.'}
+                $hold=[IO.FileStream]::new($lock,'OpenOrCreate','ReadWrite','None')
+                try{
+                    $dispatch='Unknown'
+                    if((Invoke-CoreLauncherChild $slot $lock $null $null ([ref]$dispatch)) -or $dispatch -cne 'Dispatched'){
+                        throw 'Actually dispatched locked child was not classified as dispatched.'
+                    }
+                }finally{$hold.Dispose()}
+            }finally{$slot.Dispose()}
+        } $policy $EnrollmentVersion $EnrollmentSourceSha (Join-Path $root 'github-core-live-window.lock')
+        & $check
+        Write-Host 'PASS: exact installed Core 27.3 pre-Start witness and dispatched negative classification; selection unchanged.'
+    }
     if($RetainVerifiedUpgrade){
         Write-Host 'PASS: exact corrected Core stable entry upgraded while retaining its verified runtime and shortcut.'
         return

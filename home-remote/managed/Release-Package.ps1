@@ -274,10 +274,13 @@ function Add-AttestedManagedDeferredNativeHelpers {
     return ,$result
 }
 
-# Core-only on-first-Select UI construction. Keep the portable and Home
-# launchers and the visible/pairing/profile paths unchanged.
+# Managed on-first-Select Tools UI only. Keep the portable launcher
+# and visible/pairing/profile paths unchanged.
+# Reuse the original reviewed Core initializer unchanged for Home's identical
+# hidden Tools inventory. The package family is explicit and the Core bytes
+# stay identical; Home gets its own closed marker, not separate action logic.
 function Add-AttestedCoreLazyToolsTab {
-    param([byte[]]$Bat,[string]$Source)
+    param([byte[]]$Bat,[string]$Source,[ValidateSet('Core','Home')][string]$Family='Core')
     $text=$script:ReleaseEncoding.GetString($Bat)
     $nl=[string][char]13+[string][char]10
     function Get-ExactToolsRegion([string]$Start,[string]$End){
@@ -323,10 +326,12 @@ function Add-AttestedCoreLazyToolsTab {
     $template=[IO.File]::ReadAllText((Join-Path $Source 'launcher/managed/CafeCoreLazyToolsTemplate.txt'),$script:ReleaseEncoding).TrimEnd([char]13,[char]10) -replace '\r?\n',$nl
     foreach($key in '@@LABEL@@','@@GRID@@','@@ACTIONS@@','@@TOOLS@@'){if([regex]::Matches($template,[regex]::Escape($key)).Count -ne 1){throw 'Core Tools template missing marker.'}}
     $body=$template.Replace('@@LABEL@@',$labelHelper).Replace('@@GRID@@',$grid).Replace('@@ACTIONS@@',$actions).Replace('@@TOOLS@@',$tools)
+    if($Family -ceq 'Home'){$body=$body.Replace('CAFE_ATTESTED_CORE_LAZY_TOOLS_V1','CAFE_ATTESTED_HOME_LAZY_TOOLS_V1')}
     $button='function New-Tile {'+$nl+"`tparam([string]`$Text,[int]`$Index,[scriptblock]`$Action,[switch]`$Primary,[string]`$EditProfile='')"+$nl+"`t`$button=New-Object System.Windows.Forms.Button"
     if([regex]::Matches($text,[regex]::Escape($button)).Count -ne 1){throw 'Unexpected New-Tile button construction.'}
     $state=@('# CAFE_ATTESTED_CORE_TOOLS_STATE_V1','$script:CafeCoreToolsReady=$false;$script:CafeCoreToolsBuilding=$false;$script:CafeCoreToolsCleanupFailed=$false','$script:CafeCoreToolsOwned=$null;$script:toolsFlow=$null;$script:ManualDpiInput=$null;$script:ManualDpiChangeButton=$null','# END_CAFE_ATTESTED_CORE_TOOLS_STATE_V1') -join $nl
-    $text=$text.Replace($g,$state).Replace($a,$body).Replace($t,'# Core Tools controls constructed on first tab selection.').Replace($button,$button+$nl+"`tif(`$script:CafeCoreToolsBuilding -and -not `$EditProfile){`$script:CafeCoreToolsOwned.Add(`$button)}")
+    if($Family -ceq 'Home'){$state=$state.Replace('CAFE_ATTESTED_CORE_TOOLS_STATE_V1','CAFE_ATTESTED_HOME_TOOLS_STATE_V1')}
+    $text=$text.Replace($g,$state).Replace($a,$body).Replace($t,('# '+$Family+' Tools controls constructed on first tab selection.')).Replace($button,$button+$nl+"`tif(`$script:CafeCoreToolsBuilding -and -not `$EditProfile){`$script:CafeCoreToolsOwned.Add(`$button)}")
     $marker='# POWERSHELL_GUI'+$nl;$offset=$text.IndexOf($marker,[StringComparison]::Ordinal)
     $tokens=$null;$errors=$null
     if($offset -lt 0){throw 'Core Tools launcher marker missing.'}
@@ -437,7 +442,7 @@ function Add-AttestedManagedDeferredEditorHelper {
         '# END CAFE_ATTESTED_MANAGED_LAZY_EDITOR_V1'
     )
     $text=$text.Replace($region,($lines -join $nl))
-    $caller='function Show-ProfileEditor {'+$nl+'    param([Parameter(Mandatory=$true)][string]$ProfileName,[switch]$CaptureOnOpen)'+$nl+'    if(-not $script:GamingProfiles.Contains($ProfileName)){throw "Unknown profile: $ProfileName"}'
+    $caller='function Show-ProfileEditor {'+$nl+'    param([Parameter(Mandatory=$true)][string]$ProfileName,[switch]$CaptureOnOpen,[scriptblock]$DashboardObserver)'+$nl+'    if(-not $script:GamingProfiles.Contains($ProfileName)){throw "Unknown profile: $ProfileName"}'
     if([regex]::Matches($text,[regex]::Escape($caller)).Count -ne 1){throw 'Exact editor first-action anchor differs.'}
     $text=$text.Replace($caller,$caller+$nl+'    Initialize-CafeDeferredEditorHelper')
     $offset=$text.IndexOf($marker,[StringComparison]::Ordinal)
@@ -615,7 +620,8 @@ try {
         $payload['cafe.bat']=Add-AttestedStartupProfileWorker $payload['cafe.bat'] $source -CoreStageProbe:$CoreOnly
         $payload['cafe.bat']=Add-AttestedManagedDeferredNativeHelpers $payload['cafe.bat']
         $payload['cafe.bat']=Add-AttestedManagedDeferredEditorHelper $payload['cafe.bat']
-        if($CoreOnly){$payload['cafe.bat']=Add-AttestedCoreLazyToolsTab $payload['cafe.bat'] $source;$payload['cafe.bat']=Add-AttestedCoreLazySettingsTab $payload['cafe.bat'] $source}
+        $payload['cafe.bat']=Add-AttestedCoreLazyToolsTab $payload['cafe.bat'] $source -Family $(if($CoreOnly){'Core'}else{'Home'})
+        if($CoreOnly){$payload['cafe.bat']=Add-AttestedCoreLazySettingsTab $payload['cafe.bat'] $source}
         $null=Read-LauncherIdentity $payload['cafe.bat'] $payload['HomeRemote.ps1']
     }
     if($attestation -and -not $CoreOnly){

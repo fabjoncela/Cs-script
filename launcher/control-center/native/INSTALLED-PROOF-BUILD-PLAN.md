@@ -1,0 +1,109 @@
+# Installed-only host: exact approved runtime plans
+
+The independently reviewed installed-only source and incomplete native-host
+refusal fixtures are merged. The actual production Center still has no
+installed-only host admission. Do not confuse a successful source fixture
+or synthetic receipt with active proof, installed versions or live readiness.
+
+Ordinary Home runtime release changes need no manual source repin when the
+retained compatible Controller26.6 and its independently verified status
+ABI are unchanged. The deterministic `installed_proof_plan.py` source
+generator accepts one canonical ASCII plan JSON and its separately reviewed
+exact digest. Fixed capability, repository, release workflow, Controller
+version/source/EXE/proof, runtime version (floor27.1), exact one-hop annotated
+tag object/source, immutable release ID, ordered exact three asset IDs/
+lengths/hashes and verified agent/launcher subjects are required. No Latest,
+URL, arbitrary command, controls or local self-report inputs are accepted.
+A future Controller identity requires separate reviewed native capability and
+proof pins, not this ordinary runtime-only plan.
+
+For example, the offline fixtures carry the previously independently verified
+27.1 and27.3 release coordinates. 27.1 regenerates byte-for-byte the exact
+reviewed source. 27.3 regenerates a distinct canonical manifest and 19-row
+closure without changing repository source or the Controller pins. These
+fixtures have no external proof access and cannot admit either version.
+Generate a fresh plan only for the actual independently verified selected
+runtime; public release availability alone does not establish installed state.
+
+The new workflow is review-only on pull requests. An actual candidate build
+requires exact reviewed main, original and triggering owner identity,
+first attempt, explicit confirmation BUILD-INSTALLED-PROOF-NO-PUBLISH,
+canonical approved plan and exact plan SHA. It reuses the independent
+historical companion/retained Controller proof retrieval and pinned public
+verifier/trust root; checks exact immutable release/tag/asset IDs and bytes,
+then independently verifies runtime manifest/ZIP proofs and exact payload
+subjects. It regenerates source twice, compares exact bytes, holds all proof
+and resource inputs, compiles the contained native host and invokes only
+the inert fixed-bundle check, not owner capture. The host, generated manifest
+and exact approved plan are three independently verified attestation subjects.
+The closed four-file build artifact includes those three subjects and their
+proof bundle. No production release, install, task, binding, owner invocation,
+admission, or action grant exists in this workflow.
+
+The separate installed-only UI still must admit an independently verified
+host artifact: hold exact approved EXE, independently verify attestation
+repository, exact reviewed main source/workflow/ref, GitHub-hosted runner,
+manifest and plan subjects, and match the host closure. Do not accept a
+caller-supplied ad hoc expected host hash, the complete bundle self-check, or
+a mutable cache as a trust anchor. A future separately attested Center
+companion release/approval must carry the exact host authority and enforce
+only fixed --verify-installed with bounded stdout/stderr/exit and expiry,
+then use the distinct display projection (never normal VerifiedRuntime or
+operations). All live health, lease, Starter and updates remain Unknown or
+Not checked, controls disabled. Missing proof, selection mismatch, active job,
+CS2, lifetime-lock contention in the older operational host, or failed exact
+observation is not a positive status. The installed-only observer itself
+never opens the lifetime handoff lock.
+
+Only after actual independently verified build artifact and separate exact
+owner admission may a genuine read-only paired observation run; no active PC
+experiment is a substitute for native hosted source fixtures. There is no
+production host admission in this checkpoint. The first plan should match
+the actual installed runtime when the separate owner build is dispatched.
+
+## Separate installed active selection (mixed Controller/runtime)
+
+The previous independently attested `--verify-installed` host required an
+affirmative native Controller receipt. Actual Home 27.4 with retained Controller
+26.6 and an ordinary open Cafe returned the fixed native
+`HomeStatusUnavailable` result after the unrelated desktop lifetime fence was
+corrected. It is not evidence that the runtime is absent or unhealthy.
+
+An explicit new approved-plan capability
+`InstalledActiveSelectionProofOnlyV1` produces a distinct build-only host and
+accepts only `--verify-installed-selection`. The old capability, historical
+generated source bytes, and operational native status contract remain unchanged.
+The new host verifies both retained exact immutable runtime subjects and the
+independently pinned Controller, then reads the exact active-selection, sealed
+boot/journal, paired owner and canonical task route using its authentic embedded
+modules. It requires the actual existing state file for auto-updated versions,
+holds all selected state and the activity/installer fences, and rechecks scope.
+The exact native host supplies its held own-image digest to its cleared child and
+loads the native path-fence type from verified bytes, not a loose DLL. All
+module path ancestors and native file identities are held read-only, with
+actual GENERIC_READ/share-read and no reparse, write or delete sharing; closed
+module inventory and exact hashes are rechecked before and after module use.
+The hosted native fixture must prove competing write/delete/ancestor rename
+refusal and release; an inconclusive result blocks owner invocation.
+The activity handle has read/write access only because the existing canonical
+reader requires it; no write or task setter is called. Generic old native
+unavailable is separately `nativeStatus:Unknown`; explicit recovery/route/state
+failure or contradictory receipt is refused. No positive live health, Starter,
+lease, permission or control status is inferred. This is review-only until a
+separately attested exact host and actual owner scope are independently accepted.
+
+Before an ordinary Home release is qualified for installed-version display,
+exercise the current and previous independently attested Controller images
+against the current and previous independent immutable runtime proof packages.
+This gate must bind exact build/archive, source, tags and immutable asset bytes,
+not a version reported by the device. The hosted dual proof review now checks
+the actual 26.6 and 27.4 embedded resources against the actual 27.1 and 27.4
+runtime proof packages, then tests the inert distinct display projection. The
+27.4 Controller is build-only, not installed. These tests are proof/ABI and
+projection compatibility, not a fabricated paired owner selection or live
+deployment. A genuine paired acceptance with the installed retained Controller
+remains required. Ordinary runtime feature changes do not require a Controller
+rebuild, but the compatibility gate and actual deployment evidence must remain
+separate. Update the review pins to the exact next identities as releases move;
+do not fall back to Latest, expired artifacts, unsigned packages or synthetic
+owner receipts.

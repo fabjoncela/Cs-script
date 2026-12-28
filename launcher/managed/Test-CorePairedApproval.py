@@ -56,7 +56,7 @@ class PairedApprovalTests(unittest.TestCase):
 
     def test_workflow_protected_order_and_separate_credentials(self):
         text = (HERE.parents[1] / ".github/workflows/cafe-core-github-promote.yml").read_text()
-        pair = text.split("  publish-pair:\n", 1)[1].split("  continue-routine:\n", 1)[0]
+        pair = text.split("  publish-pair:\n", 1)[1].split("  routine-both-admission:\n", 1)[0]
         self.assertIn("needs: paired-admission", pair)
         self.assertIn("environment: cafe-core-production", pair)
         self.assertIn("group: cafe-core-production", pair)
@@ -68,8 +68,38 @@ class PairedApprovalTests(unittest.TestCase):
         self.assertIn("inputs.paired_receipt_sha256", pair)
         self.assertIn("steps.pair-approval.outputs.receipt", pair)
         self.assertIn("steps.pair-lock.outputs.iso", pair)
-        self.assertIn("inputs.package != 'Both'", text.split("  paired-admission:\n", 1)[0])
-        self.assertIn("inputs.package == 'Runtime'", text.split("  continue-routine:\n", 1)[1])
+        legacy=text.split("  paired-admission:\n",1)[0]
+        self.assertEqual(legacy.count("(inputs.package == 'Runtime' || inputs.package == 'Setup')"),2)
+        self.assertIn("inputs.package == 'Both'",pair)
+        self.assertIn("inputs.package == 'Runtime'",text.split("  continue-routine:\n",1)[1])
+
+    def test_distinct_routine_protected_order_and_separate_credentials(self):
+        text=(HERE.parents[1]/".github/workflows/cafe-core-github-promote.yml").read_text()
+        admission=text.split("  routine-both-admission:\n",1)[1].split("  publish-routine-pair:\n",1)[0]
+        protected=text.split("  publish-routine-pair:\n",1)[1].split("  continue-routine:\n",1)[0]
+        self.assertIn("inputs.package == 'RoutineBoth'",admission)
+        self.assertIn("inputs.package == 'RoutineBoth'",protected)
+        self.assertIn("contents: read",admission)
+        self.assertIn("actions: read",admission)
+        self.assertNotIn("contents: write",admission)
+        self.assertNotIn("environment:",admission)
+        self.assertNotIn("secrets.",admission)
+        self.assertIn("needs: routine-both-admission",protected)
+        self.assertIn("environment: cafe-core-production",protected)
+        self.assertIn("group: cafe-core-production",protected)
+        self.assertLess(protected.index("cafe_core_routine_both_bridge.py"),protected.index("Read-CoreProtectedReleaseLock.py"))
+        self.assertLess(protected.index("Read-CoreProtectedReleaseLock.py"),protected.index("Invoke-CafeCoreRoutineBothPromotion.ps1"))
+        self.assertEqual(protected.count("secrets.CAFE_CORE_IMMUTABILITY_READ_TOKEN"),1)
+        self.assertEqual(protected.count("github.token"),2)
+        self.assertNotIn("CAFE_IMMUTABILITY_READ_TOKEN",protected)
+        self.assertNotIn("vars.CAFE_CORE_APPROVED_PROMOTIONS",protected)
+        for content in (admission,protected):
+            for name in ("inputs.paired_receipt_sha256","inputs.routine_snapshot_sha256","inputs.routine_pilot_run",
+                         "inputs.routine_source","inputs.routine_build_run","vars.CAFE_CORE_ROUTINE_BOTH_ENABLED"):
+                self.assertIn(name,content)
+        self.assertIn("steps.routine-approval.outputs.receipt",protected)
+        self.assertIn("steps.routine-approval.outputs.snapshot_sha256",protected)
+        self.assertIn("steps.routine-lock.outputs.iso",protected)
 
 
 if __name__ == "__main__":
