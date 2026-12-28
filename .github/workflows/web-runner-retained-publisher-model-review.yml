@@ -6,6 +6,8 @@ on:
     paths:
       - 'tools/web_runner_retained_publisher_review.py'
       - 'tools/test_web_runner_retained_publisher_review.py'
+      - 'tools/Get-CafeRunner018RetainedReview.py'
+      - 'tools/test_runner_018_retained_review.py'
       - 'web-runner/PROTECTED-RETAINED-PUBLISHER-REVIEW.md'
       - '.github/workflows/web-runner-retained-publisher-model-review.yml'
 
@@ -24,4 +26,6 @@ jobs:
       - name: Run only the in-memory negative and sequencing tests
         env:
           PYTHONDONTWRITEBYTECODE: '1'
-        run: python3 tools/test_web_runner_retained_publisher_review.py
+        run: |
+          python3 tools/test_web_runner_retained_publisher_review.py
+          python3 tools/test_runner_018_retained_review.py

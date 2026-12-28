@@ -1,4 +1,4 @@
-# CafeLauncher — Codex Project Context
+# CafeLauncher â€” Codex Project Context
 
 This file gives Codex and maintainers the operational context needed to work safely in this repository. **Always follow the checked-out source tree.** The generated state block below reports the launcher release marker, not whether that code has shipped to `main`.
 
@@ -466,3 +466,12 @@ See [Core 28.2 manual hosted pilot review](docs/CONTEXT-RELEASE.md#core-282-manu
 ### Core 27.3 fixed repair companion attended smoke (review only)
 
 See [Core 27.3 fixed repair companion attended smoke (review only)](docs/CONTEXT-RELEASE.md#core-273-fixed-repair-companion-attended-smoke-review-only).
+
+**Runner 0.7.18 exact candidate evidence (review-only):** The fixed numeric
+retained build/job/artifact acquisition and independent real proof readback
+are documented in [native Runner publisher review](web-runner/retained-publisher/NATIVE-PUBLISHER-REVIEW.md#exact-original-0718-candidate-read-only-acquisition).
+Actual three-subject verification passed December 28; candidate evidence
+does not authorize release, and the required no-admin-bypass provider
+proof, dedicated protected environment and real approval remain blocked.
+The current immutable Latest remains 0.7.17; no publication or readiness
+flag changed.

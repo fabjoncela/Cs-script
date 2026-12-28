@@ -61,7 +61,7 @@ enforce the genuine gate, exact build proof/approval and #517 readback
 transaction using independently protected exclusive Runner sequencing,
 then retain exact evidence. Do not wire it before these prerequisites.
 After genuine publication, ordinary clients may update when Latest changes;
-run separately approved disposable .17→.18 acceptance before any server
+run separately approved disposable .17Ã¢â€ â€™.18 acceptance before any server
 accepted-version flip; .17 remains admitted until that succeeds.
 
 The same-repo PR-only read-permission native fixture uses a private
@@ -70,3 +70,46 @@ TEMP for version/hold tests (never executes it), compares fixed request/
 response shapes and exact held bytes, and verifies the provider gate
 remains disarmed. Native pass is primitive source qualification only,
 not real GitHub mutation, proof, release or gaming-PC acceptance.
+
+## Exact original 0.7.18 candidate read-only acquisition
+
+`tools/Get-CafeRunner018RetainedReview.py` is an independent, read-only
+candidate evidence command, **Authority=None**. Its fixed coordinates are
+owner-dispatched build 52159625225 at reviewed main source
+`2df77962b8e6b7b1b349ca9014953e39a7f3c773`, candidate job 161289273223,
+numeric artifact 17996340348 (35932 bytes, digest
+`b5a4d858806f2ffd38298bd1dfec5ff53d68b097eca84b65eb530670bc160a56`).
+GitHub public GET verifies exact run, owner, first attempt, native/closed
+proof steps and artifact. It accepts only the fixed archive by digest;
+use the existing retained ZIP or the authorized CLI's numeric artifact GET.
+The command requires the independently trusted exact pinned local verifier
+and root by absolute path, no credential discovery, and verifies every
+actual proof subject with the fixed source/ref/workflow/OIDC/predicate.
+It writes only disposable temporary files, not an installation or release.
+
+On December 28, 2026, real public GET plus the exact retained ZIP and
+independently verified signed CLI/root passed all three cryptographic
+subjects. A separate fresh numeric artifact GET acquired the same exact
+archive and independently repeated the three-subject verification. Native PE file and product version were both 0.7.18.0. The
+deterministic **candidate evidence only** receipt digest is
+`e89b4c5b87b37d2ab6eebc0e11ee2a0b96252b3aba9a60118951b7016893a8dd`.
+The artifact expiration was January 3, 2027 19:27:52 UTC; this tool
+refuses expired/mismatched provider metadata. Source code and manifest
+of the Runner remain unchanged from that build.
+
+Run using already independently approved public trust inputs and the exact
+existing retained archive, or omit the optional archive for an authorized
+numeric artifact GET:
+
+```powershell
+py -B tools/Get-CafeRunner018RetainedReview.py --gh $TrustedGh --trusted-root $TrustedRoot --archive $ExactRetainedZip
+py -B tools/test_runner_018_retained_review.py
+```
+
+The test workflow runs only local in-memory negative/readback-shape
+fixtures, not GitHub writes. The review result cannot unlock the
+disarmed gate, does not claim a held publisher/ACL admission, and is
+not an approved release receipt. The no-admin-bypass provider evidence
+prerequisite and genuine protected owner approval remain unresolved;
+the dedicated environment is not yet configured. No production
+publisher, environment, Latest switch or readiness flag was changed.
