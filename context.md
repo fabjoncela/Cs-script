@@ -508,3 +508,19 @@ attestation, retained artifact, protected promotion, and downstream pilot
 checks are unchanged. The existing Core plan, README build inventory and selected status-only proof readers distinguish exact historical evidence from the closed new shard/aggregate layout; partial, failed or extra shards refuse. No cache, skipped verification, candidate overlap or
 new release is introduced. Actual hosted wall-clock improvement requires
 measurement on this reviewed workflow.
+
+**Managed protected-promotion acceleration (review source):** The Home and
+Core publishers now issue their fixed retained-run/artifact/jobs/inventory
+GETs (and Home's immutable source-ancestry comparison) concurrently in one
+bounded native WinPS 5.1 batch; they still accept only the complete exact
+metadata before any download. Independent cryptographic subject checks run
+concurrently only after exact files are held and checked. Every started read
+joins before subsequent policy/credential checks, and any failed sibling
+fails the entire batch before publication. Fresh policy, destination,
+immutable Latest, own-draft/asset checks, numeric upload and Runtime-before-
+Setup publication remain synchronous and unchanged. Approval environment,
+protected reviewer, dispatch, release identity and no-retry behavior are
+unchanged. The offline actual Home publisher fixture proves simultaneous
+native reads and proofs, rejects failed siblings and invalid command scope,
+and preserves the exact mutation ordering. Local read-only timing with the
+existing verified Home 28.5 subjects is not a hosted promotion.

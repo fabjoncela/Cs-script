@@ -33,6 +33,7 @@ if($PSCmdlet.ParameterSetName -ceq 'RetainedArtifact'){
 $sourceRef="refs/tags/$tag"
 if(-not $env:GH_TOKEN -or -not $env:CAFE_IMMUTABILITY_READ_TOKEN){throw 'Release and repository policy credentials are required.'}
 $gh=(Get-Command gh.exe -CommandType Application -ErrorAction Stop | Select-Object -First 1).Source
+Import-Module (Join-Path $PSScriptRoot 'CafePromotionParallelReads.psm1') -Force -DisableNameChecking
 $names=@('cafe-home-runtime.manifest.json','cafe-home-runtime.zip','runtime-proof.jsonl')
 $limits=@(8KB,16MB,4MB)
 $held=[Collections.Generic.List[IO.FileStream]]::new()
@@ -77,12 +78,19 @@ function Assert-CafePublishPolicy {
 try{
     if($null -ne $approved){
         Assert-CafePublishPolicy
-        $run=Read-CafeApi "actions/runs/$($approved.runId)"
-        $artifact=Read-CafeApi "actions/artifacts/$($approved.artifactId)"
-        $jobs=(Read-CafeApi "actions/runs/$($approved.runId)/attempts/$($approved.runAttempt)/jobs").jobs
-        $listed=Read-CafeApi "actions/runs/$($approved.runId)/artifacts?name=cafe-github-runtime-review-not-for-install"
+        $metadata=Invoke-CafePromotionReadBatch $gh ([ordered]@{
+            Run=@('api','--hostname','github.com',"repos/$repo/actions/runs/$($approved.runId)")
+            Artifact=@('api','--hostname','github.com',"repos/$repo/actions/artifacts/$($approved.artifactId)")
+            Jobs=@('api','--hostname','github.com',"repos/$repo/actions/runs/$($approved.runId)/attempts/$($approved.runAttempt)/jobs")
+            Listed=@('api','--hostname','github.com',"repos/$repo/actions/runs/$($approved.runId)/artifacts?name=cafe-github-runtime-review-not-for-install")
+            Comparison=@('api','--hostname','github.com',"repos/$repo/compare/$source...$($env:GITHUB_SHA)")
+        })
+        $run=$metadata.Run | ConvertFrom-Json -ErrorAction Stop
+        $artifact=$metadata.Artifact | ConvertFrom-Json -ErrorAction Stop
+        $jobs=($metadata.Jobs | ConvertFrom-Json -ErrorAction Stop).jobs
+        $listed=$metadata.Listed | ConvertFrom-Json -ErrorAction Stop
         Assert-CafeHomePromotionRun $approved $run $artifact $jobs $listed
-        $comparison=Read-CafeApi "compare/$source...$($env:GITHUB_SHA)"
+        $comparison=$metadata.Comparison | ConvertFrom-Json -ErrorAction Stop
         if($comparison.status -cnotin @('ahead','identical') -or $comparison.merge_base_commit.sha -cne $source){
             throw 'Approved Home source is not an ancestor of the main promotion workflow.'
         }
@@ -112,14 +120,15 @@ try{
     if($manifest.schema -ne 1 -or @($manifest.files).Count -ne 2 -or
        'cafe.bat' -cnotin @($manifest.files.name) -or 'HomeRemote.ps1' -cnotin @($manifest.files.name) -or $manifest.version -cne $version -or $manifest.packageSha256 -cne $files[$names[1]].Hash -or
        $manifest.packageBytes -ne $files[$names[1]].Size){throw 'Home manifest does not describe the approved runtime.'}
+    $proofCommands=[ordered]@{}
     foreach($name in $names[0..1]){
-        $proof=@('attestation','verify',$files[$name].Path,'--bundle',$files[$names[2]].Path,'--repo',$repo,
+        $proofCommands[$name]=@('attestation','verify',$files[$name].Path,'--bundle',$files[$names[2]].Path,'--repo',$repo,
             '--signer-workflow',"$repo/.github/workflows/cafe-managed-github-release.yml",'--signer-digest',$source,
             '--source-ref',$sourceRef,'--source-digest',$source,'--cert-oidc-issuer','https://token.actions.githubusercontent.com',
             '--predicate-type','https://slsa.dev/provenance/v1','--deny-self-hosted-runners','--hostname','github.com')
-        & $gh @proof
-        if($LASTEXITCODE -ne 0){throw 'Home runtime attestation rejected.'}
     }
+    $proofResults=Invoke-CafePromotionReadBatch $gh $proofCommands
+    foreach($name in $names[0..1]){$proofResults[$name]}
     Assert-CafePublishPolicy
     $create=@('api','--hostname','github.com','--method','POST',"repos/$repo/releases",'-f',"tag_name=$tag",
       '-f',"target_commitish=$source",'-f',"name=Cafe Home runtime $version",'-f','body=GitHub-verified Cafe Home Agent runtime.',

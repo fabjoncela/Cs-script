@@ -5,7 +5,7 @@ $scratch=Join-Path ([IO.Path]::GetTempPath()) ('cafe-home-promote-fixture-'+[gui
 $null=[IO.Directory]::CreateDirectory($scratch)
 $before=@{}
 $settings=@('PATH','GH_TOKEN','CAFE_IMMUTABILITY_READ_TOKEN','GITHUB_ACTIONS','GITHUB_EVENT_NAME','GITHUB_REPOSITORY','GITHUB_REF',
- 'GITHUB_WORKFLOW_REF','GITHUB_SHA','APPROVED_HOME_PROMOTIONS','RUNNER_TEMP','CAFE_HOME_PROMOTE_MOCK')
+ 'GITHUB_WORKFLOW_REF','GITHUB_SHA','APPROVED_HOME_PROMOTIONS','RUNNER_TEMP','CAFE_HOME_PROMOTE_MOCK','CAFE_HOME_PROMOTE_FAIL_READ')
 foreach($n in $settings){$before[$n]=[Environment]::GetEnvironmentVariable($n,'Process')}
 try {
     $exe=Join-Path $scratch 'gh.exe'
@@ -39,7 +39,26 @@ public class FakeGh {
         else if(a[0]=="attestation" && a[1]=="verify" && a.Contains("refs/tags/"+home) && a.Contains(new string('1',40)) && a.Contains("--deny-self-hosted-runners")) kind="verify";
         else if(a[0]=="release" && a[1]=="upload" && a[2]==home && !a.Contains("--clobber")) kind="upload";
         if(kind==null) return 98;
-        File.AppendAllText(Path.Combine(dir,"trace"),kind+Environment.NewLine);
+        // The test uses real parallel native processes. Serialize only trace
+        // writes and require both independent reads/proofs to overlap.
+        using(var gate=new System.Threading.Mutex(false,"CafeHomePromotionFixtureTrace")) {
+            if(!gate.WaitOne(5000)) return 95;
+            try { File.AppendAllText(Path.Combine(dir,"trace"),kind+Environment.NewLine); }
+            finally { gate.ReleaseMutex(); }
+        }
+        string mark=kind=="verify" ? "verify-"+Path.GetFileName(a[2]) : kind;
+        string peer=kind=="run" ? "artifact" : kind=="artifact" ? "run" :
+            mark=="verify-cafe-home-runtime.manifest.json" ? "verify-cafe-home-runtime.zip" :
+            mark=="verify-cafe-home-runtime.zip" ? "verify-cafe-home-runtime.manifest.json" : null;
+        if(peer!=null) {
+            File.WriteAllText(Path.Combine(dir,"started-"+mark),"started");
+            var watch=System.Diagnostics.Stopwatch.StartNew();
+            while(!File.Exists(Path.Combine(dir,"started-"+peer))) {
+                if(watch.ElapsedMilliseconds>5000) return 94;
+                System.Threading.Thread.Sleep(20);
+            }
+        }
+        if(Environment.GetEnvironmentVariable("CAFE_HOME_PROMOTE_FAIL_READ")==mark) return 93;
         if(kind=="download") {
             string target=a[Array.IndexOf(a,"--dir")+1];
             foreach(var f in Directory.GetFiles(Path.Combine(dir,"files"))) File.Copy(f,Path.Combine(target,Path.GetFileName(f)));
@@ -63,6 +82,7 @@ public class FakeGh {
     $env:GITHUB_SHA='2'*40
     $env:RUNNER_TEMP=$scratch
     $env:CAFE_HOME_PROMOTE_MOCK=$scratch
+    $env:CAFE_HOME_PROMOTE_FAIL_READ=$null
     $src='1'*40;$ver='2026.12.23.5';$tag='cafe-github-home-v'+$ver
     $files=Join-Path $scratch 'files'
     $null=[IO.Directory]::CreateDirectory($files)
@@ -99,7 +119,11 @@ public class FakeGh {
     function Save-State {foreach($k in $data.Keys){Save-Json (Join-Path $scratch ($k+'.json')) $data[$k]}}
     $publisher=Join-Path $PSScriptRoot 'Publish-CafeGitHubHomeRuntime.ps1'
     function Trace {if(Test-Path (Join-Path $scratch 'trace')){Get-Content -LiteralPath (Join-Path $scratch 'trace')}}
-    function Reset-Trace {foreach($n in @('trace','patched')){$p=Join-Path $scratch $n;if(Test-Path -LiteralPath $p){[IO.File]::Delete($p)}}}
+    function Reset-Trace {
+        foreach($n in @('trace','patched','started-run','started-artifact','started-verify-cafe-home-runtime.manifest.json','started-verify-cafe-home-runtime.zip')){
+            $p=Join-Path $scratch $n;if(Test-Path -LiteralPath $p){[IO.File]::Delete($p)}
+        }
+    }
     function Reject([string]$Label,[string]$Forbidden) {
         $failed=$false
         try{$null=& $publisher -ExactArtifactVersion $ver}catch{$failed=$true}
@@ -108,8 +132,13 @@ public class FakeGh {
     }
     Save-State
     $success=& $publisher -ExactArtifactVersion $ver
-    if($success -notlike '*Published immutable Home release*' -or
-        ((Trace) -join ',') -cne 'lock,tag,run,artifact,jobs,listed,compare,download,verify,verify,lock,tag,create,upload,draft,lock,tag,patch,published'){
+    $trace=@(Trace)
+    # Only the independent read group may complete in arbitrary order; both
+    # proof checks must still precede every authorized mutation.
+    if($success -notlike '*Published immutable Home release*' -or $trace.Count -ne 19 -or
+        ($trace[0..1] -join ',') -cne 'lock,tag' -or
+        (($trace[2..6] | Sort-Object) -join ',') -cne 'artifact,compare,jobs,listed,run' -or
+        ($trace[7..18] -join ',') -cne 'download,verify,verify,lock,tag,create,upload,draft,lock,tag,patch,published'){
        throw 'Expected verified exact artifact to reach only the mock immutable Home prerelease.'
     }
     Reset-Trace
@@ -118,6 +147,22 @@ public class FakeGh {
     $data.lock.enabled=$true;$data.compare.status='diverged';Save-State
     Reject 'non-main source' 'download'
     $data.compare.status='ahead';Save-State
+    $env:CAFE_HOME_PROMOTE_FAIL_READ='artifact'
+    Reject 'one failed independent metadata read' 'download'
+    $env:CAFE_HOME_PROMOTE_FAIL_READ='verify-cafe-home-runtime.zip'
+    Reject 'one failed independent proof' 'create'
+    $env:CAFE_HOME_PROMOTE_FAIL_READ=$null
+    # A write-shaped command or unapproved read scope cannot enter the batch,
+    # even if an otherwise valid read precedes it.
+    Import-Module (Join-Path $PSScriptRoot 'CafePromotionParallelReads.psm1') -Force
+    foreach($bad in @(
+      @('api','--hostname','github.com','repos/fabjoncela/Cs-script/releases'),
+      @('api','--hostname','github.com','repos/fabjoncela/Cs-script/actions/runs/12','--method','POST'),
+      @('release','upload','anything'))){
+        $refused=$false
+        try{$null=Invoke-CafePromotionReadBatch $exe ([ordered]@{Run=@('api','--hostname','github.com','repos/fabjoncela/Cs-script/actions/runs/12');Unsafe=$bad})}catch{$refused=$true}
+        if(-not $refused -or @(Trace).Count){throw 'Independent read batch did not reject invalid commands before starting.'}
+    }
     $modified=Join-Path $files 'runtime-proof.jsonl'
     $prior=[IO.File]::ReadAllText($modified)
     [IO.File]::AppendAllText($modified,'changed')
@@ -127,7 +172,7 @@ public class FakeGh {
     Reject 'different uploaded digest' 'patch'
     $env:GITHUB_WORKFLOW_REF='fabjoncela/Cs-script/.github/workflows/cafe-home-github-promote.yml@refs/heads/review'
     Reject 'wrong workflow ref' 'lock'
-    'PASS: used real Home publisher entry point with offline fake GitHub only; non-main source, disabled locking, replaced proof and changed upload stopped before publication.'
+    'PASS: actual Home publisher with offline fake GitHub; overlapping native independent reads and proofs, unchanged mutation order, failed sibling and unsafe commands stop before writes, disabled locking, non-main source, replaced proof and changed upload refused.'
 } finally {
     foreach($n in $settings){[Environment]::SetEnvironmentVariable($n,$before[$n],'Process')}
     if([IO.Path]::GetDirectoryName($scratch) -ieq ([IO.Path]::GetTempPath().TrimEnd('\')) -and (Split-Path $scratch -Leaf) -match '^cafe-home-promote-fixture-[a-f0-9]{32}$'){
