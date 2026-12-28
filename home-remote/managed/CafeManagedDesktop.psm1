@@ -67,11 +67,13 @@ function Enter-CafeManagedDesktopSession {
         $lease=[IO.FileStream]::new($path,[IO.FileMode]::OpenOrCreate,[IO.FileAccess]::ReadWrite,[IO.FileShare]::None)
         # A crashed remote shim may have started CMD before acknowledging it.
         # Unknown durable state blocks both launch paths and the updater's idle probe.
-        try{
-            $null=[IO.File]::GetAttributes((Join-Path $Root 'desktop-handoff-in-doubt.json'))
-            $lease.Dispose()
-            return
-        }catch [IO.FileNotFoundException]{}
+        foreach($guard in @('desktop-handoff-in-doubt.json','desktop-local-in-doubt.lock')){
+            try{
+                $null=[IO.File]::GetAttributes((Join-Path $Root $guard))
+                $lease.Dispose()
+                return
+            }catch [IO.FileNotFoundException]{}
+        }
         return $lease
     }catch{if($lease){$lease.Dispose()};return}
 }
@@ -110,14 +112,25 @@ function Invoke-CafeManagedDesktopLaunch {
         if($selected.Status -cne 'Ready'){return $selected}
         $session=Enter-CafeManagedDesktopSession -Root $Root
         if($null -eq $session){return (New-DesktopResult 'DesktopBusy' $null)}
-        $started=& $StartVerified $selected
-        if($started -isnot [IDisposable]){return (New-DesktopResult 'StartFailed' $null)}
+        # Write before entering process creation. Losing the wrapper must not
+        # make an uncertain child look idle when Windows releases its leases.
+        $guardPath=Join-Path $Root 'desktop-local-in-doubt.lock'
+        try{
+            $guard=[IO.FileStream]::new($guardPath,[IO.FileMode]::CreateNew,[IO.FileAccess]::Write,[IO.FileShare]::None)
+            try{$guard.WriteByte(1);$guard.Flush($true)}finally{$guard.Dispose()}
+        }catch{return (New-DesktopResult 'SessionUnknown' $null)}
+        try{$started=& $StartVerified $selected}
+        catch{return (New-DesktopResult 'SessionUnknown' $null)}
+        if($started -isnot [IDisposable]){return (New-DesktopResult 'SessionUnknown' $null)}
         # Do not block other remote jobs merely because the desktop is open. Retain the
         # separate session lease until CMD (including its synchronous restart loop) exits.
         $activity.Dispose()
         $activity=$null
-        $exited=& $WaitForExit $started
-        if($exited -isnot [bool] -or -not $exited){return (New-DesktopResult 'SessionUnknown' $null)}
+        try{
+            $exited=& $WaitForExit $started
+            if($exited -isnot [bool] -or -not $exited){return (New-DesktopResult 'SessionUnknown' $null)}
+            [IO.File]::Delete($guardPath)
+        }catch{return (New-DesktopResult 'SessionUnknown' $null)}
         return (New-DesktopResult 'Closed' $null)
     }catch{return (New-DesktopResult 'StartFailed' $null)}
     finally{

@@ -11,7 +11,7 @@ $ast=[Management.Automation.Language.Parser]::ParseInput($source,[ref]$tokens,[r
 if(@($errors).Count){throw 'Launcher PowerShell failed to parse.'}
 $wanted=@('Find-App','Get-SteamLibraryCachePath','Read-SteamLibraryCache','Write-SteamLibraryCache',
     'Get-SteamLibraryRoots','Find-CS2ConfigInsideInstall','Get-CS2InstallFromManifest',
-    'Find-CS2ConfigFolder','Get-SteamExecutable','Get-CafeSteamPrimaryCandidates','Test-CafeSteamFastPath')
+    'Find-CS2ConfigFolder','Get-PCDiagnostics','Get-SteamExecutable','Get-CafeSteamPrimaryCandidates','Test-CafeSteamFastPath')
 $definitions=@{}
 foreach($function in $ast.FindAll({param($node) $node -is [Management.Automation.Language.FunctionDefinitionAst]},$true)){
     if($function.Name -in $wanted){$definitions[$function.Name]=$function.Extent.Text}
@@ -19,6 +19,18 @@ foreach($function in $ast.FindAll({param($node) $node -is [Management.Automation
 foreach($name in $wanted){if(-not $definitions.ContainsKey($name)){throw ('Missing function under test: '+$name)}}
 foreach($name in $wanted){Invoke-Expression $definitions[$name]}
 
+ $script:DiscoveryCalls=0
+ $script:PathProbes=New-Object 'System.Collections.Generic.Dictionary[string,int]' ([System.StringComparer]::Ordinal)
+function Test-Path {
+    [CmdletBinding()]
+    param([string]$LiteralPath,[string]$Path,[string]$PathType)
+    $probe=if($PSBoundParameters.ContainsKey('LiteralPath')){$LiteralPath}else{$Path}
+    if($probe){
+        if(-not $script:PathProbes.ContainsKey($probe)){$script:PathProbes[$probe]=0}
+        $script:PathProbes[$probe]++
+    }
+    Microsoft.PowerShell.Management\Test-Path @PSBoundParameters
+}
  $script:TestLogs=New-Object 'System.Collections.Generic.List[string]'
 function Write-Log { param([string]$Message,[string]$Level='INFO') $script:TestLogs.Add(($Level+': '+$Message)) }
 function Get-ItemProperty {
@@ -35,12 +47,18 @@ function Get-Process {
 function Get-PSDrive {
     [CmdletBinding()]
     param([string]$PSProvider)
+    $script:DiscoveryCalls++
     return @(
         [pscustomobject]@{Root=($script:TestSandbox.TrimEnd('\')+'\');DisplayRoot=$null},
         [pscustomobject]@{Root='Z:\';DisplayRoot='\\offline-server\steam'}
     )
 }
 
+function Set-CafeStartupStatus { param([string]$Message) }
+function Get-NvidiaCompatibilityScan { return @{Report=@()} }
+function Get-CimInstance { [CmdletBinding()]param([string]$ClassName) }
+function Get-ChromePath { return $null }
+function Get-StartApps { [CmdletBinding()]param() }
 $sandbox=Join-Path $env:TEMP ('CafeLauncher-SteamDiscovery-'+[Guid]::NewGuid().ToString('N'))
 $savedLocalAppData=$env:LOCALAPPDATA
 $savedProgramFiles=$env:ProgramFiles
@@ -89,6 +107,8 @@ try{
 '@)
     $escapedLibrary=$library.Replace('\','\\')
     $escapedInvalid=$invalidLibrary.Replace('\','\\')
+    $lateLibrary=Join-Path $sandbox 'LateLibrary'
+    $escapedLate=$lateLibrary.Replace('\','\\')
     [IO.File]::WriteAllText((Join-Path $script:TestSteamRoot 'steamapps\libraryfolders.vdf'),@"
 "libraryfolders"
 {
@@ -100,19 +120,42 @@ try{
     {
         "path" "$escapedInvalid"
     }
+    "2"
+    {
+        "path" "$escapedLibrary"
+    }
+    "3"
+    {
+        "path" "$escapedLate"
+    }
+    "4"
+    {
+        "path" "$escapedLate"
+    }
 }
 "@)
 
+    $script:PathProbes.Clear()
     $roots=@(Get-SteamLibraryRoots)
+    if($script:PathProbes[$script:TestSteamRoot] -ne 1 -or $script:PathProbes[$library] -ne 1 -or $script:PathProbes[$lateLibrary] -ne 1){throw 'Duplicate registry/process/VDF root probes were not suppressed in the fresh scan.'}
+    if($lateLibrary -in $roots){throw 'Missing duplicate VDF path was accepted.'}
     if($library -notin $roots -or $script:TestSteamRoot -notin $roots){throw 'Registry/VDF Steam library discovery missed valid roots.'}
     if(@($roots|Where-Object{$_ -like 'Z:*'}).Count){throw 'A disconnected mapped drive was probed as a Steam library.'}
     $cachePath=Get-SteamLibraryCachePath
     if(-not (Test-Path -LiteralPath $cachePath -PathType Leaf)){throw 'Successful Steam roots were not cached.'}
     $cache=Get-Content -LiteralPath $cachePath -Raw|ConvertFrom-Json
     if($library -notin @($cache.Libraries)){throw 'Steam library cache did not contain the discovered non-default library.'}
-    $cache.Libraries=@($cache.Libraries)+@((Join-Path $sandbox 'MovedLibrary'))
+    $cache.Libraries=@($cache.Libraries)+@($library,$library,(Join-Path $sandbox 'MovedLibrary'),(Join-Path $sandbox 'MovedLibrary'))
     [IO.File]::WriteAllText($cachePath,($cache|ConvertTo-Json -Depth 3))
-    if((Read-SteamLibraryCache) -contains (Join-Path $sandbox 'MovedLibrary')){throw 'Stale cache path was not revalidated.'}
+    $script:PathProbes.Clear()
+    $revalidated=@(Read-SteamLibraryCache)
+    if($revalidated -contains (Join-Path $sandbox 'MovedLibrary')){throw 'Stale cache path was not revalidated.'}
+    if($script:PathProbes[$library] -ne 1 -or $script:PathProbes[(Join-Path $sandbox 'MovedLibrary')] -ne 1){throw 'Duplicate cache entries caused redundant probes.'}
+    [void](New-Item -ItemType Directory -Path (Join-Path $lateLibrary 'steamapps') -Force)
+    $script:PathProbes.Clear()
+    $freshRoots=@(Get-SteamLibraryRoots)
+    if($lateLibrary -notin $freshRoots -or $script:PathProbes[$lateLibrary] -ne 1 -or $script:PathProbes[$library] -ne 1){throw 'Subsequent scan missed a newly present path or repeated an already revalidated VDF root.'}
+    Write-Host 'PASS: exact duplicate root probes suppressed within one fresh scan, later path still detected.'
 
     $activeExe=Get-SteamExecutable
     if($activeExe -cne $script:TestSteamExe){throw 'Steam executable discovery chose a stale default before the running client.'}
@@ -122,6 +165,26 @@ try{
         throw ('Validated app 730 install resolved unexpected CFG path. Actual: '+$detected.ConfigPath+'; expected: '+$cfg)
     }
     if(Get-CS2InstallFromManifest -LibraryRoot $invalidLibrary){throw 'A stale manifest with the wrong appid was accepted.'}
+
+    $script:DiscoveryCalls=0
+    $oldTime=[Diagnostics.Stopwatch]::StartNew()
+    for($i=0;$i -lt 6;$i++){ $null=Get-SteamExecutable; $null=@(Get-SteamLibraryRoots); $null=Find-CS2ConfigFolder -NoPrompt }
+    $oldTime.Stop()
+    if($script:DiscoveryCalls -ne 18){throw 'Standalone resolver discovery count changed.'}
+    $script:DiscoveryCalls=0
+    $newTime=[Diagnostics.Stopwatch]::StartNew()
+    for($i=0;$i -lt 6;$i++){ $diagnostic=Get-PCDiagnostics -AsObject }
+    $newTime.Stop()
+    if($script:DiscoveryCalls -ne 6 -or $diagnostic.Steam.Executable -cne $script:TestSteamExe -or $diagnostic.CS2.ConfigPath -cne $cfg){throw 'Object PC diagnostics did not reuse one exact scan.'}
+    $script:DiscoveryCalls=0
+    $textDiagnostic=Get-PCDiagnostics
+    if($script:DiscoveryCalls -ne 1 -or $textDiagnostic -notmatch 'Steam libraries:' -or $textDiagnostic -notmatch [regex]::Escape($cfg)){throw 'Text PC diagnostics did not reuse one exact scan.'}
+    $script:DiscoveryCalls=0
+    $null=Get-SteamExecutable -LibraryRoots @()
+    if(Find-CS2ConfigFolder -NoPrompt -LibraryRoots @()){throw 'Explicit empty roots incorrectly found an installation.'}
+    if($script:DiscoveryCalls){throw 'Explicit empty snapshot was rediscovered.'}
+    Write-Host ("Fixture timings for six old resolver scans (18 discoveries) vs six object diagnostic scans (6 discoveries): {0} ms vs {1} ms." -f $oldTime.ElapsedMilliseconds,$newTime.ElapsedMilliseconds)
+
 
     # The bounded fallback may locate a relocated matching folder only inside
     # the manifest-confirmed CS2 install; it must never fall back to old roots.
@@ -159,6 +222,10 @@ try{
 }
 "@)
     if(Find-CS2ConfigFolder -NoPrompt){throw 'Ambiguous valid CS2 installs must not select the first library silently.'}
+    $script:DiscoveryCalls=0
+    $changed=Get-PCDiagnostics -AsObject
+    if($script:DiscoveryCalls -ne 1 -or $secondLibrary -notin $changed.Steam.Libraries -or $changed.CS2.Status -cne 'NOT_UNIQUELY_DETECTED'){throw 'A subsequent scan missed new library roots or suppressed ambiguity.'}
+
 
     # Without a valid appmanifest, a plausible-looking orphan folder is not an
     # automatic target. Noninteractive profile apply must skip it safely.

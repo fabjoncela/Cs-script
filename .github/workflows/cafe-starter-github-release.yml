@@ -1,0 +1,157 @@
+name: Cafe Home Starter verified release
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/cafe-starter-github-release.yml'
+      - '.github/workflows/cafe-starter-github-promote.yml'
+      - 'launcher/managed/*Starter*'
+      - 'home-remote/managed/*Starter*'
+      - 'home-remote/managed/starter-native/**'
+  workflow_dispatch:
+    inputs:
+      publish_starter:
+        description: Legacy option is refused; use protected main exact promotion
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  fixtures:
+    runs-on: windows-2025
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Run Windows Starter policy fixtures
+        shell: powershell
+        run: |
+          $ErrorActionPreference='Stop'
+          & ./launcher/managed/Test-CafeManagedGitHubStarterInventory.ps1
+          & ./launcher/managed/Test-CafeStarterPromotionApproval.ps1
+          & ./home-remote/managed/Test-CafeManagedGitHubStarterFirstEnrollment.ps1
+          & ./home-remote/managed/Test-CafeManagedStarterHistoricalTransition.ps1
+          & ./home-remote/managed/Test-CafeManagedGitHubStarterNativeProbe.ps1
+          & ./home-remote/managed/Test-CafeManagedStarterNativePackage.ps1
+          & ./home-remote/managed/Test-CafeManagedStarterSignInTask.ps1
+          & ./home-remote/managed/Test-CafeManagedStarterActivation.ps1
+          & ./home-remote/managed/Test-CafeManagedStarterServeEnrollment.ps1
+          & ./home-remote/managed/Test-CafeManagedGitHubStarterQuitLifecycle.ps1
+          & ./home-remote/managed/Test-CafeManagedGitHubStarterControllerTrial.ps1
+          & ./home-remote/managed/Test-CafeManagedGitHubStarterFixedTask.ps1
+          & ./home-remote/managed/Test-CafeManagedGitHubStarterPoll.ps1
+          & ./home-remote/managed/Test-CafeManagedGitHubStarterReviewState.ps1
+
+  candidate:
+    if: github.event_name == 'workflow_dispatch' && !inputs.publish_starter && github.repository == 'fabjoncela/Cs-script' && startsWith(github.ref, 'refs/tags/cafe-github-starter-v')
+    needs: fixtures
+    runs-on: windows-2025
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Produce the exact native Starter payload from reviewed main
+        shell: powershell
+        run: |
+          $ErrorActionPreference='Stop'
+          if($env:GITHUB_REF -cnotmatch '\Arefs/tags/cafe-github-starter-v([0-9]{4}\.[0-9]{2}\.[0-9]{2}\.[1-9][0-9]{0,8})\z'){throw 'Unexpected Starter tag.'}
+          $version=$Matches[1]
+          git merge-base --is-ancestor $env:GITHUB_SHA refs/remotes/origin/main
+          if($LASTEXITCODE -ne 0){throw 'Expected reviewed main source.'}
+          $out=Join-Path $env:RUNNER_TEMP 'CafeGitHubStarter'
+          & ./launcher/managed/New-CafeGitHubStarterRuntime.ps1 -Version $version -OutputDirectory $out
+      - uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6
+        id: proof
+        with:
+          subject-path: |
+            ${{ runner.temp }}/CafeGitHubStarter/cafe-starter-runtime.manifest.json
+            ${{ runner.temp }}/CafeGitHubStarter/cafe-starter-runtime.zip
+      - name: Verify genuine proof and modified package rejection
+        shell: powershell
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PROOF_BUNDLE: ${{ steps.proof.outputs.bundle-path }}
+        run: |
+          $ErrorActionPreference='Stop'
+          $out=Join-Path $env:RUNNER_TEMP 'CafeGitHubStarter'
+          $bundle=Join-Path $out 'runtime-proof.jsonl'
+          Copy-Item -LiteralPath $env:PROOF_BUNDLE -Destination $bundle
+          $workflow='fabjoncela/Cs-script/.github/workflows/cafe-starter-github-release.yml'
+          function Test-Proof([string]$File,[string]$ExpectedWorkflow,[bool]$Accept) {
+            & gh attestation verify $File --bundle $bundle --repo fabjoncela/Cs-script --signer-workflow $ExpectedWorkflow --signer-digest $env:GITHUB_SHA --source-ref $env:GITHUB_REF --source-digest $env:GITHUB_SHA --cert-oidc-issuer 'https://token.actions.githubusercontent.com' --predicate-type 'https://slsa.dev/provenance/v1' --deny-self-hosted-runners --hostname github.com
+            if(($LASTEXITCODE -eq 0) -ne $Accept){throw 'Unexpected Starter attestation result.'}
+          }
+          $manifest=Join-Path $out 'cafe-starter-runtime.manifest.json'
+          $zip=Join-Path $out 'cafe-starter-runtime.zip'
+          Test-Proof $manifest $workflow $true
+          Test-Proof $zip $workflow $true
+          Test-Proof $zip 'fabjoncela/Cs-script/.github/workflows/cafe-managed-github-release.yml' $false
+          $changed=Join-Path $env:RUNNER_TEMP 'changed-starter.zip'
+          Copy-Item -LiteralPath $zip -Destination $changed
+          [IO.File]::AppendAllText($changed,'tamper')
+          Test-Proof $changed $workflow $false
+          $version=$env:GITHUB_REF.Substring('refs/tags/cafe-github-starter-v'.Length)
+          $coordinates=@($version,$env:GITHUB_SHA)
+          foreach($asset in @($manifest,$zip,$bundle)){
+            $coordinates+=(Get-FileHash -Algorithm SHA256 -LiteralPath $asset).Hash.ToLowerInvariant()
+          }
+          $trust=Join-Path $env:RUNNER_TEMP 'CafeStarterPilotVerifier'
+          $null=[IO.Directory]::CreateDirectory($trust)
+          $ghExe=Join-Path $trust 'gh.exe'
+          $root=Join-Path $trust 'trusted-root.jsonl'
+          Copy-Item -LiteralPath (Get-Command gh.exe -CommandType Application).Source -Destination $ghExe
+          $roots=& $ghExe attestation trusted-root
+          if($LASTEXITCODE -ne 0 -or -not $roots){throw 'Hosted Starter trusted root unavailable.'}
+          [IO.File]::WriteAllLines($root,[string[]]$roots,[Text.UTF8Encoding]::new($false))
+          $rt=Import-Module './launcher/managed/CafeManagedGitHubRuntimeAttestation.psm1' -PassThru -DisableNameChecking
+          $verified=& $rt {
+            param($v,$source,$dir,$exe,$root,$coords)
+            $approval=ConvertFrom-CafeStarterPilotApproval $coords
+            $inputs=@{Family='Starter';Version=$v;MinimumVersion='2026.12.23.1';SourceSha=$source;ReleaseDirectory=$dir;
+              VerifierPath=$exe;TrustedRootPath=$root;ApprovedStarterPilot=$approval;
+              IndependentVerifierSha256=(Get-FileHash -LiteralPath $exe).Hash.ToLowerInvariant();
+              IndependentRootSha256=(Get-FileHash -LiteralPath $root).Hash.ToLowerInvariant()}
+            Open-CafeGitHubRuntimeInputs @inputs
+          } $version $env:GITHUB_SHA $out $ghExe $root ($coordinates -join '|')
+          if(-not $verified -or $verified.Family -cne 'Starter' -or $verified.Version -cne $version -or $verified.SourceSha -cne $env:GITHUB_SHA){
+            throw 'Production Starter pilot policy did not accept exact hosted build proof.'
+          }
+          '## Build-only Home Starter pilot approval coordinates' >> $env:GITHUB_STEP_SUMMARY
+          'Review the exact tagged run independently. These coordinates are for Windows pilot staging, not enrollment or release.' >> $env:GITHUB_STEP_SUMMARY
+          ('`' + ($coordinates -join '|') + '`') >> $env:GITHUB_STEP_SUMMARY
+          # GitHub's Windows PowerShell wrapper exits with LASTEXITCODE.
+          # Expected verifier failures above were already asserted, so a
+          # successful completed verification must not inherit that status.
+          exit 0
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: cafe-github-starter-pilot-inputs
+          path: ${{ runner.temp }}/CafeGitHubStarter/*
+          if-no-files-found: error
+          retention-days: 7
+
+  continue-routine:
+    if: github.repository == 'fabjoncela/Cs-script' && github.event_name == 'workflow_dispatch' && github.actor == 'github-actions[bot]' && !inputs.publish_starter && vars.CAFE_ROUTINE_RELEASES_ENABLED == 'true' && startsWith(github.ref, 'refs/tags/cafe-github-starter-v')
+    needs: candidate
+    permissions:
+      actions: write
+    uses: ./.github/workflows/cafe-routine-continuation.yml
+
+  legacy-publish-refused:
+    if: github.event_name == 'workflow_dispatch' && inputs.publish_starter
+    runs-on: windows-2025
+    timeout-minutes: 2
+    permissions:
+      contents: read
+    steps:
+      - name: Require separate protected main-only promotion
+        shell: powershell
+        run: throw 'This tag workflow is build-only. Use the reviewed main exact Starter promotion.'

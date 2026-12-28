@@ -92,3 +92,8 @@ build only when the user has not canceled it. Otherwise leave the tray
 stopped, preserve the verified fallback and report that local repair is
 needed. Complete the signed paired-PC update/rollback and power-loss recovery
 pilots before wiring this plan to Home Mode.
+
+
+## Scheduled controller route
+
+The controller's scheduled route checks the exact enrolled, enabled, non-elevated task before calling the Windows lifecycle supervisor. The idle callback rechecks enrollment so a disabled, removed, or changed task prevents switching. The route neither creates a task nor cold-starts a manually quit agent. The caller must still authenticate the installed controller and owner independently and supply trusted idle evidence. This module does not install or activate the controller.

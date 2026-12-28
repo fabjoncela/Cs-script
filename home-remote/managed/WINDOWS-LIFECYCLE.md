@@ -86,3 +86,11 @@ it does not force a stop or relaunch the old agent. An uncertain process result
 requires local recovery. The controller still owns the legacy-route policy,
 route journal and pairing preservation; this adapter does not install a
 Windows task, write a shortcut, select a publisher, or run from Cafe Settings.
+
+## Fresh sign-in observation
+
+The consumed request records the new Windows logon SID, boot, session, launcher version, verified agent digest and a per-request nonce before process creation. LaunchRequested still means only that Windows accepted the exact process start. Get-CafeManagedHomeSignInCheckIn is read-only and checks the current non-elevated owner token, a distinct logon, the consumed request, the independently verified current release, the exact live process, and a fresh successful dashboard poll from that process. An old receipt, lost or uncertain start, duplicate session or ordinary Quit cannot report success or trigger a retry. This does not prove both Windows routes, replace the independent commit and worker witnesses, or authorize installing a sign-in task.
+
+After a bound Home migration, the Windows lifecycle also refuses an update or rollback candidate without the owner-wide worker lock. Keep a compatible signed fallback.
+
+Run Test-CafeManagedNativeExitWitness.ps1 in Windows PowerShell 5.1 to verify real process-handle evidence with a disposable child. The native updater acquires the handle before asking its verified worker to stop and retains it through the bounded wait. A missing or reused PID is not proof of exit; the matching worker acknowledgement is still required. This does not prove legacy-agent retirement or the absence of another Windows session.

@@ -1,0 +1,49 @@
+name: Native browser CS2 graphics editor review
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - 'tools/test_browser_cs2_graphics_native_review.mjs'
+      - '.github/workflows/browser-cs2-graphics-native-review.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  cs2-native-review:
+    name: Isolated native CS2 editor accessibility and keyboard fixtures
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v7
+        with:
+          ref: c3b950e1b182197ba0c990d30d361de5456f0d81
+          path: history-review
+          persist-credentials: false
+      - uses: actions/checkout@v7
+        with:
+          ref: bcf69637e029a2784d9fbb9d9d4ae18bff74502c
+          path: panel-review
+          persist-credentials: false
+      - uses: actions/checkout@v7
+        with:
+          repository: fabjoncela/cafelauncher-backend
+          ref: 87ba72bc17bf553a5f7708685bb30fefd53815d4
+          path: backend
+          persist-credentials: false
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.10'
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '24'
+      - name: Exercise exact review sources in isolated headless Chromium
+        shell: bash
+        run: |
+          set -euo pipefail
+          chrome="$(command -v google-chrome || command -v chromium)"
+          python -B history-review/tools/observe_cs2_graphics_history_read_fixture.py --backend-checkout backend | node tools/test_browser_cs2_graphics_native_review.mjs history-review panel-review "$chrome"

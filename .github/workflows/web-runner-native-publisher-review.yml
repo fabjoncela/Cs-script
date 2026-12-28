@@ -1,0 +1,29 @@
+name: Review disarmed native Runner publisher primitives
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - 'web-runner/retained-publisher/**'
+      - 'tools/Test-CafeRunnerNativePublisherReview.ps1'
+      - '.github/workflows/web-runner-native-publisher-review.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  inert-native-publisher:
+    if: github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: windows-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Native Windows PowerShell 5.1 held-file and HTTP-message fixture only
+        shell: powershell
+        run: |
+          $ErrorActionPreference='Stop'
+          $native=Join-Path ([Environment]::SystemDirectory) 'WindowsPowerShell/v1.0/powershell.exe'
+          & $native -NoLogo -NoProfile -NonInteractive -File ./tools/Test-CafeRunnerNativePublisherReview.ps1
+          if($LASTEXITCODE){throw 'Disarmed native Runner publisher fixture refused.'}

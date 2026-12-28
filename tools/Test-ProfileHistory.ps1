@@ -11,9 +11,9 @@ $source=[string]::Join([Environment]::NewLine,[string[]]$lines[($marker+1)..($li
 $tokens=$null;$errors=$null
 $ast=[Management.Automation.Language.Parser]::ParseInput($source,[ref]$tokens,[ref]$errors)
 if(@($errors).Count){throw ('Launcher syntax error: '+$errors[0].Message)}
-$needed=@('ConvertTo-CafeCS2Sensitivity','Get-CafeCS2CfgSensitivity','ConvertTo-CafeGraphicsPreset',
+$needed=@('Expand-CafeFeatureSource','ConvertTo-CafeCS2Sensitivity','Get-CafeCS2CfgSensitivity','ConvertTo-CafeGraphicsPreset',
     'Assert-CafeCloudSnapshot','ConvertFrom-CafeCloudJson','ConvertFrom-CafeBackendProfileHistory',
-    'Get-CafeBackendProfileHistoryRevision','Set-CafeProfileHistoryUi','Get-CafeBackendCfgBase')
+    'Initialize-CafeGraphicsHistoryValidation','Get-CafeBackendProfileHistoryRevision','Test-CafeHistoryUiSelection','Set-CafeProfileHistoryUi','Get-CafeBackendCfgBase')
 foreach($name in $needed){
     $node=$ast.Find({param($n)$n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq $name},$true)
     if(-not $node){throw ('Missing profile history helper: '+$name)}
@@ -21,12 +21,14 @@ foreach($name in $needed){
 }
 $workerNode=$ast.Find({param($n)$n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq 'New-CafeProfileHistoryWorker'},$true)
 if(-not $workerNode){throw 'Profile history background worker was not found.'}
-$workerMatch=[regex]::Match($workerNode.Extent.Text,"(?s)Add-Type -Language CSharp -TypeDefinition @'\r?\n(.*?)\r?\n'@")
-if(-not $workerMatch.Success){throw 'Profile history C# worker source was not found.'}
-Add-Type -Language CSharp -TypeDefinition $workerMatch.Groups[1].Value
-$timingStart=[Func[string,string,string,long]]{param($type,$name,$uri) 1L}
-$timingComplete=[Action[long,string,int]]{param($id,$outcome,$status) }
-$worker=[CafeProfileHistoryBackgroundWorker]::new($timingStart,$timingComplete)
+. ([scriptblock]::Create($workerNode.Extent.Text))
+function Get-CafeTimingDelegates {
+    return @{
+        Start=[Func[string,string,string,long]]{param($type,$name,$uri) 1L}
+        Complete=[Action[long,string,int]]{param($id,$outcome,$status)}
+    }
+}
+$worker=New-CafeProfileHistoryWorker
 if($worker.RequestContext -ne $null -or $worker.HttpStatusCode -ne 0){throw 'Profile history worker must expose request context and HTTP status before a request.'}
 $worker.Dispose()
 $editor=$ast.Find({param($n)$n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq 'Show-ProfileEditor'},$true)
@@ -125,6 +127,13 @@ $context=@{
     RestoreButton=(New-Object System.Windows.Forms.Button);StatusLabel=(New-Object System.Windows.Forms.Label)
 }
 try{
+    [void]$context.HistoryChoice.Items.Add('Load history first')
+    $context.HistoryChoice.SelectedIndex=0
+    Set-CafeProfileHistoryUi -Context $context -ErrorMessage 'Initial fixture outage'
+    if($context.HistoryChoice.Enabled -or $context.RestoreButton.Enabled -or -not $context.LoadButton.Enabled){throw 'Null first-load Tag enabled profile restore.'}
+    $context.HistoryChoice.Tag=[object[]]@([pscustomobject]@{Revision='2'})
+    Set-CafeProfileHistoryUi -Context $context -ErrorMessage 'Malformed fixture'
+    if($context.HistoryChoice.Enabled -or $context.RestoreButton.Enabled){throw 'Malformed profile history enabled restore.'}
     $context.HistoryChoice.Tag=[object[]]@()
     Set-CafeProfileHistoryUi -Context $context -Versions $versions
     if(-not $context.RestoreButton.Enabled -or $context.HistoryChoice.Items.Count -ne 2){throw 'History UI must list and enable restore for earlier profile/CFG saves.'}

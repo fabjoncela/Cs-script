@@ -1,0 +1,150 @@
+using System;
+using System.Collections.Generic;
+using System.Collections.Specialized;
+using System.Diagnostics;
+using System.IO;
+using System.Reflection;
+using System.Security.AccessControl;
+using System.Security.Cryptography;
+using System.Security.Principal;
+using System.Text.RegularExpressions;
+
+namespace CafeLauncher.HomeStarter {
+    internal static class Program {
+        private const string Prefix = "CafeHomeStarter.";
+        private const string Entry = @"broker\Invoke-CafeHomeStartBroker.ps1";
+
+        [STAThread]
+        private static int Main(string[] args) {
+            if (args.Length != 0) return 64;
+            try {
+                using (var id = WindowsIdentity.GetCurrent())
+                using (var self = Process.GetCurrentProcess()) {
+                    if (!Environment.UserInteractive || self.SessionId <= 0 || id.IsSystem || !id.IsAuthenticated || id.User == null ||
+                        new WindowsPrincipal(id).IsInRole(WindowsBuiltInRole.Administrator)) return 65;
+                    string local = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+                    Validate(local, true);
+#if !CAFE_STARTER_FIXTURE
+                    string expected = Path.Combine(local, @"CafeLauncher\HomeRemote\StartBroker\CafeHomeStartBroker.exe");
+                    if (!String.Equals(self.MainModule.FileName, expected, StringComparison.OrdinalIgnoreCase)) return 65;
+                    Validate(expected, false);
+#endif
+                    return Run(ReadResources(), local, id.User, self.Id);
+                }
+            } catch { return 66; }
+        }
+
+        private static void Validate(string path, bool directory) {
+            if (String.IsNullOrEmpty(path) || !Regex.IsMatch(path, @"\A[A-Za-z]:\\[^:\r\n<>|*?""]+\z") ||
+                !String.Equals(Path.GetFullPath(path), path, StringComparison.OrdinalIgnoreCase) ||
+                new DriveInfo(Path.GetPathRoot(path)).DriveType != DriveType.Fixed)
+                throw new IOException("Expected a fixed local Windows path.");
+            for (string p = path; p != null; p = Path.GetDirectoryName(p)) {
+                FileAttributes a = File.GetAttributes(p);
+                if ((a & FileAttributes.ReparsePoint) != 0 || ((a & FileAttributes.Directory) != 0) != (directory || p != path))
+                    throw new IOException("Unexpected file identity.");
+            }
+        }
+
+        private static string Hash(byte[] content) {
+            using (var sha = SHA256.Create())
+                return BitConverter.ToString(sha.ComputeHash(content)).Replace("-", "").ToLowerInvariant();
+        }
+
+        private static byte[] Read(Stream stream, int size) {
+            byte[] b = new byte[size];
+            for (int i = 0; i < b.Length;) {
+                int n = stream.Read(b, i, b.Length - i);
+                if (n <= 0) throw new InvalidDataException();
+                i += n;
+            }
+            if (stream.ReadByte() != -1) throw new InvalidDataException();
+            return b;
+        }
+
+        private static Dictionary<string, byte[]> ReadResources() {
+            Assembly asm = Assembly.GetExecutingAssembly();
+            var files = new Dictionary<string, byte[]>(StringComparer.OrdinalIgnoreCase);
+            if (StarterBundle.Files.Length < 1 || StarterBundle.Files.Length > 12 ||
+                asm.GetManifestResourceNames().Length != StarterBundle.Files.Length) throw new InvalidDataException();
+            int total = 0;
+            foreach (string[] item in StarterBundle.Files) {
+                string name = item[0];
+                if (!Regex.IsMatch(name, @"\A(?:broker|managed)\\(?:Cafe[A-Za-z0-9]+\.psm1|Invoke-CafeHomeStartBroker\.ps1)\z"))
+                    throw new InvalidDataException();
+                using (Stream r = asm.GetManifestResourceStream(Prefix + name.Replace('\\', '.'))) {
+                    if (r == null || r.Length < 1 || r.Length > 2 * 1024 * 1024) throw new InvalidDataException();
+                    total += (int)r.Length;
+                    if (total > 6 * 1024 * 1024) throw new InvalidDataException();
+                    byte[] bytes = Read(r, (int)r.Length);
+                    if (!String.Equals(Hash(bytes), item[1], StringComparison.Ordinal)) throw new InvalidDataException();
+                    files.Add(name, bytes);
+                }
+            }
+            if (!files.ContainsKey(Entry)) throw new InvalidDataException();
+            return files;
+        }
+
+        private static int Run(Dictionary<string, byte[]> files, string local, SecurityIdentifier owner, int pid) {
+            string stage = null, broker = null, managed = null;
+            var held = new List<FileStream>();
+            var written = new List<string>();
+            try {
+                string system = Environment.SystemDirectory;
+                string exe = Path.Combine(system, @"WindowsPowerShell\v1.0\powershell.exe");
+                Validate(exe, false);
+                string next = Path.Combine(local, ".cafe-starter-" + Guid.NewGuid().ToString("N"));
+                if (Directory.Exists(next) || File.Exists(next)) return 70;
+                var perms = new DirectorySecurity();
+                perms.SetAccessRuleProtection(true, false);
+                perms.AddAccessRule(new FileSystemAccessRule(owner, FileSystemRights.FullControl,
+                    InheritanceFlags.ContainerInherit | InheritanceFlags.ObjectInherit, PropagationFlags.None, AccessControlType.Allow));
+                Directory.CreateDirectory(next, perms);
+                stage = next;
+                Validate(stage, true);
+                broker = Directory.CreateDirectory(Path.Combine(stage, "broker")).FullName;
+                managed = Directory.CreateDirectory(Path.Combine(stage, "managed")).FullName;
+                foreach (KeyValuePair<string, byte[]> item in files) {
+                    string path = Path.Combine(stage, item.Key);
+                    using (var w = new FileStream(path, FileMode.CreateNew, FileAccess.Write, FileShare.None)) {
+                        written.Add(path);
+                        w.Write(item.Value, 0, item.Value.Length);
+                    }
+                    Validate(path, false);
+                    var hold = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read);
+                    held.Add(hold);
+                    if (!String.Equals(Hash(Read(hold, item.Value.Length)), Hash(item.Value), StringComparison.Ordinal))
+                        return 66;
+                }
+                var start = new ProcessStartInfo(exe, "-NoLogo -NoProfile -NonInteractive -STA -File \"" + Path.Combine(stage, Entry) + "\"");
+                start.UseShellExecute = false;
+                start.CreateNoWindow = true;
+                start.WorkingDirectory = broker;
+                StringDictionary environment = start.EnvironmentVariables;
+                var remove = new List<string>();
+                foreach (string key in environment.Keys) if (key.StartsWith("CAFE_", StringComparison.OrdinalIgnoreCase)) remove.Add(key);
+                foreach (string key in remove) environment.Remove(key);
+                environment["LOCALAPPDATA"] = local;
+                environment["PATH"] = system + ";" + Path.GetDirectoryName(exe);
+                environment["PSModulePath"] = Path.Combine(Path.GetDirectoryName(exe), "Modules");
+                environment["CAFE_STARTER_PARENT"] = pid.ToString(System.Globalization.CultureInfo.InvariantCulture);
+                environment["CAFE_STARTER_PUBLISHER_PIN"] = StarterBundle.PublisherPin;
+                environment["CAFE_STARTER_VERSION"] = StarterBundle.Version;
+                environment["CAFE_STARTER_AGENT_DIGEST"] = StarterBundle.AgentDigest;
+                using (Process child = Process.Start(start)) {
+                    if (child == null) return 70;
+                    child.WaitForExit();
+                    return child.ExitCode;
+                }
+            } catch { return 70; }
+            finally {
+                foreach (FileStream h in held) h.Dispose();
+                foreach (string path in written) { try { File.Delete(path); } catch {} }
+                foreach (string path in new [] { broker, managed, stage }) {
+                    if (path == null) continue;
+                    try { Directory.Delete(path, false); } catch {}
+                }
+            }
+        }
+    }
+}

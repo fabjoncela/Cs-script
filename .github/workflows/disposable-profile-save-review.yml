@@ -1,0 +1,29 @@
+name: Disposable typed profile Save review
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - '.github/workflows/disposable-profile-save-review.yml'
+      - 'tools/disposable_profile_save_review.py'
+      - 'tools/test_disposable_profile_save_review.py'
+      - 'tools/strict_shared_draft_review.py'
+      - 'tools/test_shared_schema_v1_review.py'
+      - 'tools/fixtures/shared-schema-v1.json'
+permissions:
+  contents: read
+jobs:
+  synthetic-save:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: fabjoncela/cafelauncher-backend
+          ref: 5141f649bdf00789d9bf5d8ea76e31d2e6d6fd96
+          path: backend
+          persist-credentials: false
+      - name: Real SQLite disposable CAS and rollback, exact reviewed validation
+        run: python3 -B tools/test_disposable_profile_save_review.py --backend-checkout backend

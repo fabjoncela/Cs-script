@@ -1,0 +1,27 @@
+name: Control Center native status capture qualification
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/cafe-control-center-native-status-capture-review.yml'
+      - 'launcher/control-center/Test-CafeCenterNativeStatusCaptureQualification.ps1'
+      - 'launcher/control-center/native/DisposableHomeStatusCaptureFixture.cs'
+      - 'launcher/control-center/CafeControlCenter.ps1'
+      - 'launcher/control-center/CafeControlCenterHomeStatusConsumerReview.ps1'
+      - 'launcher/control-center/CafeControlCenterHomeStatusTransportReview.ps1'
+      - 'launcher/control-center/CafeControlCenterHomeStatusWorkerReview.ps1'
+permissions:
+  contents: read
+jobs:
+  native-disposable:
+    if: github.repository == 'fabjoncela/Cs-script' && github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: windows-2025
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Exercise reviewed native capture and bounded fresh projection against owned synthetic hosts
+        shell: powershell
+        run: |
+          $ErrorActionPreference='Stop'
+          & ./launcher/control-center/Test-CafeCenterNativeStatusCaptureQualification.ps1

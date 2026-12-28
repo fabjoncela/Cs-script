@@ -1,0 +1,1592 @@
+function New-CafeLabel {
+    param([string]$Text,[int]$FontSize=10,[switch]$Strong)
+    $label=New-Object System.Windows.Forms.Label
+    $label.Text=$Text
+    $label.Dock='Fill'
+    $label.ForeColor=if($Strong){$WHITE}else{$MUTED}
+    $label.Font=New-Object System.Drawing.Font('Segoe UI',$FontSize,$(if($Strong){[System.Drawing.FontStyle]::Bold}else{[System.Drawing.FontStyle]::Regular}))
+    $label.TextAlign='MiddleLeft'
+    $label.AutoEllipsis=$true
+    return $label
+}
+function Style-CafeButton {
+    param($Button,[switch]$Primary)
+    $Button.FlatStyle='Flat'
+    $Button.FlatAppearance.BorderSize=0
+    $Button.BackColor=if($Primary){$BLUE}else{$PANEL}
+    $Button.ForeColor=$WHITE
+    $Button.Font=New-Object System.Drawing.Font('Segoe UI',9,[System.Drawing.FontStyle]::Bold)
+    $Button.Cursor=[System.Windows.Forms.Cursors]::Hand
+    $Button.Margin=New-Object System.Windows.Forms.Padding(4)
+}
+function New-CafeRoundedPath {
+    param([System.Drawing.Rectangle]$Bounds,[int]$Radius=8)
+    $path=New-Object System.Drawing.Drawing2D.GraphicsPath
+    if($Bounds.Width -le 1 -or $Bounds.Height -le 1){return $path}
+    $radius=[math]::Max(1,[math]::Min($Radius,[int][math]::Floor([math]::Min($Bounds.Width,$Bounds.Height)/2)))
+    $diameter=$radius*2
+    $path.AddArc($Bounds.X,$Bounds.Y,$diameter,$diameter,180,90)
+    $path.AddArc(($Bounds.Right-$diameter),$Bounds.Y,$diameter,$diameter,270,90)
+    $path.AddArc(($Bounds.Right-$diameter),($Bounds.Bottom-$diameter),$diameter,$diameter,0,90)
+    $path.AddArc($Bounds.X,($Bounds.Bottom-$diameter),$diameter,$diameter,90,90)
+    $path.CloseFigure()
+    return $path
+}
+function Update-CafeDashboardRoundedRegion {
+    param($Control,[int]$Radius=8)
+    if(-not $Control -or $Control.IsDisposed -or $Control.Width -lt 2 -or $Control.Height -lt 2){return}
+    $scale=1.0
+    try{$scale=[double]$Control.DeviceDpi/96.0}catch{}
+    $scaledRadius=[math]::Max(4,[int][math]::Round($Radius*$scale))
+    $bounds=New-Object System.Drawing.Rectangle(0,0,$Control.Width,$Control.Height)
+    $path=New-CafeRoundedPath -Bounds $bounds -Radius $scaledRadius
+    try{
+        $region=[System.Drawing.Region]::new($path)
+        $oldRegion=$Control.Region
+        $Control.Region=$region
+        if($oldRegion){$oldRegion.Dispose()}
+    }finally{$path.Dispose()}
+}
+function Style-CafeDashboardButton {
+    param($Button,[switch]$Primary)
+    Style-CafeButton -Button $Button
+    $Button.UseVisualStyleBackColor=$false
+    $Button.ForeColor=$script:DashboardPalette.Text
+    $Button.FlatAppearance.BorderSize=1
+    if($Primary){
+        $Button.BackColor=$script:DashboardPalette.Primary
+        $Button.FlatAppearance.BorderColor=$script:DashboardPalette.Accent
+        $Button.FlatAppearance.MouseOverBackColor=$script:DashboardPalette.PrimaryHover
+        $Button.FlatAppearance.MouseDownBackColor=$script:DashboardPalette.PrimaryPressed
+    }else{
+        $Button.BackColor=$script:DashboardPalette.Secondary
+        $Button.FlatAppearance.BorderColor=$script:DashboardPalette.Border
+        $Button.FlatAppearance.MouseOverBackColor=$script:DashboardPalette.SecondaryHover
+        $Button.FlatAppearance.MouseDownBackColor=$script:DashboardPalette.SecondaryPressed
+    }
+    $roundedButton=$Button
+    $Button.Add_SizeChanged({Update-CafeDashboardRoundedRegion -Control $roundedButton -Radius 8}.GetNewClosure())
+    Update-CafeDashboardRoundedRegion -Control $Button -Radius 8
+}
+function Style-CafeProfileDashboardButton($Button,[bool]$HighContrast=[Windows.Forms.SystemInformation]::HighContrast){
+    $p=$script:DashboardPalette
+    $Button.Font=[Drawing.Font]::new('Segoe UI',$(if($Button.Tag -cin @('Apply','Graphics','Play','DoAll')){12}else{10}),[Drawing.FontStyle]::Bold)
+    $Button.Margin=[Windows.Forms.Padding]::new(5,4,5,4)
+    $Button.AccessibleName=$Button.Text
+    $Button.TabStop=$true
+    if($HighContrast){
+        $Button.FlatStyle='System'
+        $Button.ForeColor=[Drawing.SystemColors]::ControlText
+        $Button.BackColor=[Drawing.SystemColors]::Control;$Button.UseVisualStyleBackColor=$true
+        return
+    }
+    $Button.FlatStyle='Flat';$Button.UseVisualStyleBackColor=$false
+    $Button.FlatAppearance.BorderSize=1;$Button.ForeColor=$p.Text
+    if($Button.Tag -ceq 'DoAll'){
+        $Button.BackColor=$p.ProfileAction;$Button.ForeColor=$p.ProfileActionText
+        $Button.FlatAppearance.BorderColor=$p.ProfileAction
+        $Button.FlatAppearance.MouseOverBackColor=$p.ProfileActionHover
+        $Button.FlatAppearance.MouseDownBackColor=$p.ProfileActionPressed
+    }elseif($Button.Tag -cin @('Apply','Graphics','Play')){
+        $Button.BackColor=$p.ProfileMain;$Button.FlatAppearance.BorderColor=$p.ProfileOutline
+        $Button.FlatAppearance.MouseOverBackColor=$p.ProfileMainHover
+        $Button.FlatAppearance.MouseDownBackColor=$p.ProfileMainPressed
+    }else{
+        $Button.BackColor=$p.ProfileQuick;$Button.FlatAppearance.BorderColor=$p.Border
+        $Button.FlatAppearance.MouseOverBackColor=$p.ProfileQuickHover
+        $Button.FlatAppearance.MouseDownBackColor=$p.ProfileQuickPressed
+    }
+}
+function Get-CafePointerSpeedLevelLabel {
+    param([int]$Value)
+    $values=@(1,2,4,6,8,10,12,14,16,18,20)
+    $index=[Array]::IndexOf([int[]]$values,$Value)
+    if($index -lt 0){
+        $index=0
+        $distance=[Math]::Abs([int]$values[0]-$Value)
+        for($candidate=1;$candidate -lt $values.Count;$candidate++){
+            $nextDistance=[Math]::Abs([int]$values[$candidate]-$Value)
+            if($nextDistance -lt $distance){$distance=$nextDistance;$index=$candidate}
+        }
+    }
+    return [string]($index+1)+'/11'
+}
+function Get-CafeCS2ResolutionLabel {
+    param($Preset)
+    $settings=$null
+    if($null -ne $Preset){$settings=$Preset.Settings}
+    $width=0;$height=0;$refreshHz=0
+    if($null -eq $settings -or
+       -not [int]::TryParse([string]$settings.Width,[ref]$width) -or
+       -not [int]::TryParse([string]$settings.Height,[ref]$height) -or
+       $width -lt 1 -or $height -lt 1){
+        return 'Unavailable'
+    }
+    $refreshPolicyProperty=$Preset.PSObject.Properties['RefreshPolicy']
+    $refreshPolicy=if($null -ne $refreshPolicyProperty){[string]$refreshPolicyProperty.Value}else{''}
+    if($refreshPolicy -ceq 'Highest'){
+        return ([string]$width+'x'+[string]$height+' @ highest refresh')
+    }
+    $refreshHzProperty=$settings.PSObject.Properties['RefreshHz']
+    if($refreshPolicy -ceq 'Exact' -and $null -ne $refreshHzProperty -and
+       [int]::TryParse([string]$refreshHzProperty.Value,[ref]$refreshHz) -and
+       $refreshHz -gt 0){
+        return ([string]$width+'x'+[string]$height+' @'+[string]$refreshHz+' Hz')
+    }
+    return 'Unavailable'
+}
+function Get-CafeBackendRevisionLabel {
+    param([bool]$HasRevision,[int]$Revision,[bool]$PendingSync)
+    if(-not $HasRevision){return 'Backend version: Not loaded'}
+    $label='Backend version: '+[string]$Revision
+    if($PendingSync){$label+=' (local edits pending sync)'}
+    return $label
+}
+function Update-SelectedProfileCard {
+    param([string]$Name)
+    if(-not $script:GamingProfiles.Contains($Name)){return}
+    if(Get-Variable StartupProfileJob -Scope Script -ErrorAction SilentlyContinue){$script:StartupProfileInvalid=$true}
+    $script:SelectedProfile=$Name
+    if($script:ProfileSelector -and $script:ProfileSelector.SelectedItem -cne $Name){$script:ProfileSelector.SelectedItem=$Name}
+    $p=$script:GamingProfiles[$Name]
+    $cs2Preset=$null
+    if($script:GraphicsPresets.Contains($Name)){$cs2Preset=$script:GraphicsPresets[$Name]}
+    if($script:SelectedProfileTitle){$script:SelectedProfileTitle.Text=$Name}
+    if($script:SelectedProfileDetails){
+        $hasBackendRevision=$script:BackendRevisions.ContainsKey($Name)
+        $backendRevision=if($hasBackendRevision){[int]$script:BackendRevisions[$Name]}else{0}
+        $backendRevisionLabel=Get-CafeBackendRevisionLabel -HasRevision $hasBackendRevision -Revision $backendRevision -PendingSync ([bool]$script:PendingSync[$Name])
+        $script:SelectedProfileDetails.Text=('DPI: '+[string]$p.LogitechDPI+'     Pointer: '+(Get-CafePointerSpeedLevelLabel -Value ([int]$p.PointerSpeed))+
+            [Environment]::NewLine+'CFG: '+[string]$p.ConfigFile+
+            [Environment]::NewLine+'Display: '+[string]$p.Width+'x'+[string]$p.Height+' @'+[string]$p.RefreshHz+' Hz'+
+            [Environment]::NewLine+'CS2: '+(Get-CafeCS2ResolutionLabel -Preset $cs2Preset)+
+            [Environment]::NewLine+$backendRevisionLabel)
+    }
+    if($script:SelectedProfileHint){
+        $refreshStatus=[string]$script:ProfileRefreshStatus[$Name]
+        if($script:PendingSync[$Name]){
+            $script:SelectedProfileHint.Text='Showing local values; changes are pending sync.'
+        }else{
+            switch($refreshStatus){
+                'Backend' {$script:SelectedProfileHint.Text='Profile values verified from backend.';break}
+                'GitHubMirror' {$script:SelectedProfileHint.Text='Profile values verified from GitHub mirror.';break}
+                'LocalPending' {$script:SelectedProfileHint.Text='Showing local values; changes are pending sync.';break}
+                'LocalFallback' {$script:SelectedProfileHint.Text='Backend and mirror unavailable; showing local values.';break}
+                'Checking' {$script:SelectedProfileHint.Text='Checking profile; local values shown.';break}
+                default {$script:SelectedProfileHint.Text='Profile values have not been refreshed from the backend yet.'}
+            }
+        }
+        $script:SelectedProfileHint.ForeColor=if([Windows.Forms.SystemInformation]::HighContrast){[Drawing.SystemColors]::WindowText}
+        elseif($script:PendingSync[$Name] -or $refreshStatus -cin @('LocalPending','LocalFallback')){$script:DashboardPalette.ProfileStatusWarning}
+        elseif($refreshStatus -cin @('Backend','GitHubMirror')){$script:DashboardPalette.ProfileStatusVerified}
+        else{$script:DashboardPalette.Muted}
+    }
+}
+function Refresh-SelectedProfileCard {
+    param([Parameter(Mandatory=$true)][string]$Name,[ValidateSet('Startup','Later')][string]$TimingGroup='Later')
+    $source=Refresh-ProfileFromBackend -ProfileName $Name -TimingGroup $TimingGroup
+    Update-SelectedProfileCard -Name $Name
+    return $source
+}
+$root=New-Object System.Windows.Forms.TableLayoutPanel
+$root.Dock='Fill'
+$root.ColumnCount=1
+$root.RowCount=4
+[void]$root.RowStyles.Add((New-Object System.Windows.Forms.RowStyle('Absolute',82)))
+[void]$root.RowStyles.Add((New-Object System.Windows.Forms.RowStyle('Percent',100)))
+[void]$root.RowStyles.Add((New-Object System.Windows.Forms.RowStyle('Absolute',44)))
+[void]$root.RowStyles.Add((New-Object System.Windows.Forms.RowStyle('Absolute',30)))
+$form.Controls.Add($root)
+$header=New-Object System.Windows.Forms.Panel
+$header.Dock='Fill'
+$header.BackColor=$script:DashboardPalette.Header
+$root.Controls.Add($header,0,0)
+$title=New-CafeLabel -Text 'CafeLauncher' -FontSize 20 -Strong
+$title.ForeColor=$script:DashboardPalette.Text
+$title.Dock='None'
+$title.Location=New-Object System.Drawing.Point(24,8)
+$title.Size=New-Object System.Drawing.Size(450,39)
+$header.Controls.Add($title)
+$subtitle=New-CafeLabel -Text 'CS2 setup center  |  Profiles, graphics and DPI' -FontSize 10
+$subtitle.ForeColor=$script:DashboardPalette.Muted
+$subtitle.Dock='None'
+$subtitle.Location=New-Object System.Drawing.Point(28,49)
+$subtitle.Size=New-Object System.Drawing.Size(600,25)
+$header.Controls.Add($subtitle)
+$headerStatus=New-Object System.Windows.Forms.Panel
+$headerStatus.Dock='Right'
+$headerStatus.Width=270
+$headerStatus.Height=82
+$headerStatus.BackColor=$script:DashboardPalette.Header
+$header.Controls.Add($headerStatus)
+$versionTag=New-CafeLabel -Text ('v'+(Get-CafeLauncherRelease)) -Strong
+$versionTag.Dock='None'
+$versionTag.Location=New-Object System.Drawing.Point(8,3)
+$versionTag.Size=New-Object System.Drawing.Size(250,24)
+$versionTag.ForeColor=$script:DashboardPalette.Accent
+$versionTag.TextAlign='MiddleRight'
+$headerStatus.Controls.Add($versionTag)
+$script:CloudReadSourceLabel=New-CafeLabel -Text 'Read source: Checking backend' -FontSize 8
+$script:CloudReadSourceLabel.Dock='None'
+$script:CloudReadSourceLabel.Location=New-Object System.Drawing.Point(8,27)
+$script:CloudReadSourceLabel.Size=New-Object System.Drawing.Size(250,19)
+$script:CloudReadSourceLabel.TextAlign='MiddleRight'
+$headerStatus.Controls.Add($script:CloudReadSourceLabel)
+$script:GitHubRateLimitLabel=New-CafeLabel -Text 'GitHub API: waiting for request' -FontSize 8
+$script:GitHubRateLimitLabel.Dock='None'
+$script:GitHubRateLimitLabel.Location=New-Object System.Drawing.Point(8,47)
+$script:GitHubRateLimitLabel.Size=New-Object System.Drawing.Size(250,32)
+$script:GitHubRateLimitLabel.ForeColor=$script:DashboardPalette.Muted
+$script:GitHubRateLimitLabel.TextAlign='MiddleRight'
+$script:GitHubRateLimitLabel.Visible=$false
+$headerStatus.Controls.Add($script:GitHubRateLimitLabel)
+Set-CafeCloudReadSourceDisplay -Source $script:CloudReadSource
+if($script:GitHubRateLimitSnapshot){
+    Set-CafeGitHubRateLimitDisplay -Remaining ([string]$script:GitHubRateLimitSnapshot.Remaining) `
+        -Limit ([string]$script:GitHubRateLimitSnapshot.Limit)
+}
+
+# BEGIN SHARED CONTROL CENTER HOST
+function Open-CafePinnedControlCenter($Actions){
+$k='362244c3f5ee7b4d4c5432bdcb377d335bbcbd05e4de36e88e06fefdc2fb16be';$l=[Environment]::GetFolderPath('LocalApplicationData')
+if(!$l -or [IO.Path]::GetFullPath($l) -ine $l -or !$l.StartsWith(([Environment]::GetFolderPath('UserProfile')+'\'),[StringComparison]::OrdinalIgnoreCase) -or [IO.DriveInfo]::new([IO.Path]::GetPathRoot($l)).DriveType -ne 'Fixed'){throw 'Unsafe Center.'}
+$d=Join-Path $l 'CafeLauncher\ControlCenter'
+foreach($p in "$d\Slots\$k\CafeControlCenter.ps1","$d\CafeControlCenter.ps1"){
+$m=$false
+for($a=$p;$a;$a=[IO.Path]::GetDirectoryName($a)){
+try{$t=[IO.File]::GetAttributes($a)}catch [IO.FileNotFoundException],[IO.DirectoryNotFoundException]{$m=$true;continue}
+if(($t -band 1024) -or [bool]($t -band 16) -ne ($a -ine $p)){throw 'Unsafe Center.'}
+}
+if($m){continue}
+$f=[IO.File]::OpenRead($p)
+try{
+if($f.Length -lt 1 -or $f.Length -gt 128KB){throw 'Invalid size.'}
+$b=([IO.BinaryReader]::new($f)).ReadBytes([int]$f.Length)
+$s=[Security.Cryptography.SHA256]::Create()
+try{$h=[BitConverter]::ToString($s.ComputeHash($b)).Replace('-','')}finally{$s.Dispose()}
+if($h -ine $k){throw 'Unverified Center.'}
+& ([scriptblock]::Create([Text.UTF8Encoding]::new($false,$true).GetString($b))) -LocalActions $Actions
+return
+}finally{$f.Dispose()}
+}
+throw 'Center unavailable.'
+}
+# END SHARED CONTROL CENTER HOST
+
+function Get-CafeHomeRemotePackageHash {
+    return 'd42c41951c140c8e7eed02eacb1e02ebee7249e558a2d353fde2b563b80bf375'
+}
+function Test-CafeManagedHomeLifecycleGuard {
+    try{
+        $l=[Environment]::GetFolderPath('LocalApplicationData');if(!$l -or $l -ine $env:LOCALAPPDATA){return $true}
+        $r=Join-Path $l 'CafeLauncher\Managed'
+        foreach($n in 'github-home-active.v1','github-home-signin-recovery.v1','github-home-handoff.pending','github-home-controller-rebind.v2','migration.json','home-clean-enrolled.bin'){
+            try{$null=[IO.File]::GetAttributes((Join-Path $r $n));return $true}catch [IO.FileNotFoundException]{}catch [IO.DirectoryNotFoundException]{}
+        };return $false
+    }catch{return $true}
+}
+function Open-CafeHomeRemoteSettings {
+param([switch]$Disable)
+if(-not $Disable -and ($script:FaceitDeviceSettings.Environment -cne 'HomePC' -or ($env:CAFE_MANAGED_LAUNCH -ceq '1' -and -not(Test-Path Function:Test-CafeGitHubHomeSettingsLaunch)))){throw 'Home Mode is not available in this Cafe installation.'}
+if($Disable -and (Test-CafeManagedHomeLifecycleGuard)){
+    [void][Windows.Forms.MessageBox]::Show('Managed Home requires verified maintenance. Nothing removed. Use Pause or Quit.','Cafe Home Remote')
+    return
+}
+$digest=Get-CafeHomeRemotePackageHash
+if(-not $Disable -and $env:CAFE_MANAGED_LAUNCH -ceq '1' -and
+   (Test-Path Function:Test-CafeGitHubHomeSettingsLaunch)){
+    $verified=Test-CafeGitHubHomeSettingsLaunch
+    if($verified -isnot [bool] -or -not $verified){throw 'Managed Home Settings could not be verified.'}
+    $path=Join-Path (Split-Path -Parent $env:CAFE_SCRIPT) 'HomeRemote.ps1'
+    $file=[IO.FileStream]::new($path,'Open','Read','Read')
+    try{
+        if($file.Length -lt 1 -or $file.Length -gt 16MB){throw 'Invalid managed Home Remote package size.'}
+        $bytes=[byte[]]::new([int]$file.Length)
+        for($at=0;$at -lt $bytes.Length;){
+            $read=$file.Read($bytes,$at,$bytes.Length-$at)
+            if($read -le 0){throw 'Incomplete managed Home Remote package.'}
+            $at+=$read
+        }
+        $sha=[Security.Cryptography.SHA256]::Create()
+        try{$actual=[BitConverter]::ToString($sha.ComputeHash($bytes)).Replace('-','').ToLowerInvariant()}finally{$sha.Dispose()}
+        if($actual -cne $digest){throw 'Managed Home Remote package verification failed.'}
+        & ([ScriptBlock]::Create([Text.UTF8Encoding]::new($false,$true).GetString($bytes))) -Mode Configure -PackageHash $digest -LauncherPath $env:CAFE_SCRIPT
+    }finally{$file.Dispose()}
+    return
+}
+$folder=Join-Path $env:LOCALAPPDATA 'CafeLauncher\HomeRemote'
+$staged=Join-Path $folder ('HomeRemote-'+$digest+'.ps1')
+$scriptFile=$staged
+$isValid=(Test-Path -LiteralPath $scriptFile -PathType Leaf) -and
+    ((Get-FileHash -LiteralPath $scriptFile -Algorithm SHA256 -ErrorAction Stop).Hash -ieq $digest)
+if(-not $isValid){
+    $flat=Join-Path $folder 'HomeRemote.ps1'
+    if((Test-Path -LiteralPath $flat -PathType Leaf) -and
+       ((Get-FileHash -LiteralPath $flat -Algorithm SHA256 -ErrorAction Stop).Hash -ieq $digest)){
+        $scriptFile=$flat
+        $isValid=$true
+    }
+}
+if($Disable -and -not $isValid){
+    try{$existing=Get-ScheduledTask -TaskName 'CafeLauncherHomeRemote' -TaskPath '\' -ErrorAction Stop}catch{if($_.CategoryInfo.Category -ne [Management.Automation.ErrorCategory]::ObjectNotFound){throw};$existing=$null}
+    if($existing){[void][Windows.Forms.MessageBox]::Show('Home Remote package not verified. Startup and pairing unchanged.','Cafe Home Remote');return}
+    $hadRemoteConfig=Test-Path -LiteralPath (Join-Path $folder 'Device.json') -PathType Leaf
+    Remove-ItemProperty -LiteralPath 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run' -Name 'CafeLauncherHomeRemote' -ErrorAction SilentlyContinue
+    Remove-Item -LiteralPath (Join-Path $folder 'Device.json') -ErrorAction SilentlyContinue
+    if($hadRemoteConfig){[void][Windows.Forms.MessageBox]::Show('Remote control stopped locally. Unpair the PC on the dashboard to revoke Power On.','Cafe Home Remote')}
+    return
+}
+if(-not $Disable){
+    if($script:FaceitDeviceSettings.Environment -cne 'HomePC'){return}
+    if(-not $isValid){
+        $choice=[Windows.Forms.MessageBox]::Show('Install the optional Home Remote add-on? After pairing, choose Start agent to enable Windows sign-in startup.','Cafe Home Remote','YesNo','Question')
+        if($choice -ne [Windows.Forms.DialogResult]::Yes){return}
+        New-Item -ItemType Directory -Path $folder -Force -ErrorAction Stop | Out-Null
+        $temp=Join-Path $folder ([guid]::NewGuid().ToString('N')+'.download')
+        try{
+            $nearby=Join-Path (Split-Path -Parent $env:CAFE_SCRIPT) 'home-remote\HomeRemote.ps1'
+            if($script:CafeLauncherTestMode -and (Test-Path -LiteralPath $nearby -PathType Leaf)){
+                Copy-Item -LiteralPath $nearby -Destination $temp -ErrorAction Stop
+            }else{
+                $uri='https://raw.githubusercontent.com/fabjoncela/Cs-script/main/home-remote/HomeRemote.ps1'
+                Invoke-WebRequest -UseBasicParsing -Uri $uri -MaximumRedirection 0 -TimeoutSec 15 -OutFile $temp -ErrorAction Stop
+            }
+            if((Get-FileHash -LiteralPath $temp -Algorithm SHA256 -ErrorAction Stop).Hash -ine $digest){throw 'Home Remote package verification failed.'}
+            if([IO.File]::Exists($staged)){[IO.File]::Replace($temp,$staged,[NullString]::Value)}
+            else{[IO.File]::Move($temp,$staged)}
+        }finally{Remove-Item -LiteralPath $temp -ErrorAction SilentlyContinue}
+    }
+}
+$exe=Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
+$mode=if($Disable){'Disable'}else{'Configure'}
+$bootstrap=@'
+$ErrorActionPreference='Stop'
+$folder=Join-Path $env:LOCALAPPDATA 'CafeLauncher\HomeRemote'
+$path=Join-Path $folder 'PACKAGE_FILE'
+$bytes=[IO.File]::ReadAllBytes($path)
+$sha=[Security.Cryptography.SHA256]::Create()
+try{$actual=[BitConverter]::ToString($sha.ComputeHash($bytes)).Replace('-','').ToLowerInvariant()}finally{$sha.Dispose()}
+if($actual -cne 'PACKAGE_DIGEST'){throw 'Home Remote package verification failed.'}
+& ([ScriptBlock]::Create([Text.Encoding]::UTF8.GetString($bytes))) -Mode 'PACKAGE_MODE' -PackageHash 'PACKAGE_DIGEST' -LauncherPath $env:CAFE_SCRIPT
+'@
+$bootstrap=$bootstrap.Replace('PACKAGE_DIGEST',$digest).Replace('PACKAGE_MODE',$mode).Replace('PACKAGE_FILE',[IO.Path]::GetFileName($scriptFile))
+if(-not $Disable){
+    & ([ScriptBlock]::Create($bootstrap))
+    return
+}
+$argsHome='-NoProfile -STA -EncodedCommand '+[Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($bootstrap))
+Start-Process -FilePath $exe -ArgumentList $argsHome -WindowStyle Hidden -ErrorAction Stop
+}
+function Save-FaceitSettingsFromUi {
+    if((Get-Variable FaceitModeReset -Scope Script -ErrorAction SilentlyContinue) -and $script:FaceitModeReset){return}
+    $automation=$script:FaceitDeviceSettings.HomeFeatures.FaceitAutomation
+    $environment=if([string]$script:FaceitEnvironmentCombo.SelectedItem -eq 'Home PC'){'HomePC'}else{'InternetCafe'}
+    $previousEnvironment=$script:FaceitDeviceSettings.Environment
+    if(($env:CAFE_SHARED_VERIFIED_PAYLOAD -ceq '1' -or $env:CAFE_MANAGED_LAUNCH -ceq '1' -or (Test-CafeManagedHomeLifecycleGuard)) -and $previousEnvironment -cne $environment){
+        [void][System.Windows.Forms.MessageBox]::Show(
+            'This managed Cafe installation needs the approved package for the other mode. No settings were changed.',
+            'Cafe Mode')
+        $script:FaceitModeReset=$true
+        try{$script:FaceitEnvironmentCombo.SelectedItem=if($previousEnvironment -ceq 'HomePC'){'Home PC'}else{'Internet Cafe'}}finally{$script:FaceitModeReset=$false}
+        Update-FaceitSettingsPanel
+        return
+    }
+    $script:FaceitDeviceSettings.Environment=$environment
+    $automation.Enabled=[bool]$script:FaceitAutomationEnabledCheck.Checked
+    $automation.WebsiteAutoLogin=[bool]$script:FaceitWebsiteAutoLoginCheck.Checked
+    $automation.AntiCheatAutoLogin=[bool]$script:FaceitAntiCheatAutoLoginCheck.Checked
+    Save-FaceitDeviceSettings
+    if($previousEnvironment -ceq 'HomePC' -and $environment -ceq 'InternetCafe' -and $script:FaceitDeviceSettingsPath -ieq (Join-Path $env:LOCALAPPDATA 'CafeLauncher\DeviceSettings.json')){
+        try{Open-CafeHomeRemoteSettings -Disable}catch{Write-Log 'Home Remote cleanup could not be confirmed. Unpair it at the dashboard.' 'WARN'}
+    }
+    Update-FaceitSettingsPanel
+}
+function Update-FaceitCredentialStatus {
+    if(-not $script:FaceitCredentialProfileCombo -or -not $script:FaceitCredentialStatusLabel){return}
+    $profileName=[string]$script:FaceitCredentialProfileCombo.SelectedItem
+    $script:FaceitCredentialStatusLabel.ForeColor=$script:DashboardPalette.Muted
+    if(-not $profileName){$script:FaceitCredentialStatusLabel.Text='Choose a CafeLauncher profile.';return}
+    $cache=Get-FaceitCredentialCacheFile -ProfileName $profileName
+    $marker=Get-FaceitCredentialDeleteMarker -ProfileName $profileName
+    $repoFile=Join-Path (Join-Path $script:FaceitCredentialRepoPath 'credentials') ($profileName+'.json')
+    if(Test-Path -LiteralPath $marker){
+        $script:FaceitCredentialStatusLabel.Text=('DELETE PENDING — '+$profileName+': click Sync Repository to finish removing the encrypted record.')
+        $script:FaceitCredentialStatusLabel.ForeColor=[System.Drawing.Color]::FromArgb(240,190,90)
+        return
+    }
+    if(Test-Path -LiteralPath $cache -PathType Leaf){
+        $fingerprint=Get-FaceitCredentialFileFingerprint -Path $cache
+        $syncState=$null
+        if($script:FaceitCredentialSyncState -and $script:FaceitCredentialSyncState.ContainsKey($profileName)){$syncState=$script:FaceitCredentialSyncState[$profileName]}
+        $repoMatches=(Test-Path -LiteralPath $repoFile -PathType Leaf) -and $fingerprint -and ((Get-FaceitCredentialFileFingerprint -Path $repoFile) -ceq $fingerprint)
+        if($syncState -and $syncState.Status -ceq 'Synced' -and $syncState.Fingerprint -ceq $fingerprint -and $repoMatches){
+            $script:FaceitCredentialStatusLabel.Text=('SYNCED — '+$profileName+': encrypted credential is saved and synced to the private repo.')
+            $script:FaceitCredentialStatusLabel.ForeColor=[System.Drawing.Color]::FromArgb(120,210,145)
+        }else{
+            $script:FaceitCredentialStatusLabel.Text=('LOCAL ONLY — '+$profileName+': encrypted here; click Sync Repository to sync it.')
+            $script:FaceitCredentialStatusLabel.ForeColor=[System.Drawing.Color]::FromArgb(240,190,90)
+        }
+        return
+    }
+    if(Test-Path -LiteralPath $repoFile -PathType Leaf){
+        $script:FaceitCredentialStatusLabel.Text=('IN REPOSITORY — '+$profileName+': click Sync Repository to import its encrypted record on this PC.')
+        $script:FaceitCredentialStatusLabel.ForeColor=[System.Drawing.Color]::FromArgb(115,190,235)
+        return
+    }
+    $syncState=$null
+    if($script:FaceitCredentialSyncState -and $script:FaceitCredentialSyncState.ContainsKey($profileName)){$syncState=$script:FaceitCredentialSyncState[$profileName]}
+    if($syncState -and $syncState.Status -ceq 'Deleted'){
+        $script:FaceitCredentialStatusLabel.Text=('DELETED — '+$profileName+': no saved credential; repository deletion is synced.')
+    }else{
+        $script:FaceitCredentialStatusLabel.Text=('NOT SAVED — '+$profileName+': enter login + password, then click Save + Sync Encrypted.')
+    }
+}
+function Update-FaceitRuntimeStatus {
+    if(-not $script:FaceitRuntimeStatusLabel){return}
+    $runtimePath=Get-FaceitPortableRuntimePath
+    if(Test-Path -LiteralPath $runtimePath -PathType Leaf){
+        $script:FaceitRuntimeStatusLabel.Text='READY — On the main screen, choose a profile, then click FACEIT Matchmaking or FACEIT Anti-Cheat.'
+        $script:FaceitRuntimeStatusLabel.ForeColor=[System.Drawing.Color]::FromArgb(120,210,145)
+    }else{
+        $script:FaceitRuntimeStatusLabel.Text='NOT READY — Click Download + Verify. When verified, choose a profile on the main screen and start FACEIT.'
+        $script:FaceitRuntimeStatusLabel.ForeColor=$script:DashboardPalette.Muted
+    }
+}
+function Test-CafeManagedStarterSettingsAvailable {
+    if($env:CAFE_LAUNCHER_TEST_MODE -ceq '1' -or $env:CAFE_SHARED_VERIFIED_PAYLOAD -ceq '1' -or
+       $script:CafeLauncherTestMode -or $script:FaceitDeviceSettings.Environment -cne 'HomePC'){return $false}
+    $entry=Get-Command Show-CafeManagedHomeStarterSettings -CommandType Function -ErrorAction SilentlyContinue
+    $route=Get-Command Test-CafeGitHubHomeSettingsLaunch -CommandType Function -ErrorAction SilentlyContinue
+    if(-not $entry -or -not $route){return $false}
+    return [bool](& $route)
+}
+function Update-FaceitSettingsPanel {
+    if(-not $script:FaceitEnvironmentCombo){return}
+    $isHomeEnvironment=$script:FaceitDeviceSettings.Environment -ceq 'HomePC'
+    if($script:CafeHomeRemoteButton){$script:CafeHomeRemoteButton.Enabled=$isHomeEnvironment}
+    if($script:CafeCoreSetupButton){$script:CafeCoreSetupButton.Visible=-not $isHomeEnvironment -and -not $env:CAFE_MANAGED_LAUNCH -and -not $env:CAFE_SHARED_VERIFIED_PAYLOAD}
+    if($script:CafeManagedHomeStarterButton){
+        $script:CafeManagedHomeStarterButton.Visible=$isHomeEnvironment -and (Test-CafeManagedStarterSettingsAvailable)
+    }
+    $script:FaceitAutomationEnabledCheck.Enabled=$isHomeEnvironment
+    $active=$isHomeEnvironment -and [bool]$script:FaceitAutomationEnabledCheck.Checked
+    $script:FaceitWebsiteAutoLoginCheck.Enabled=$active
+    $script:FaceitAntiCheatAutoLoginCheck.Enabled=$active
+    $script:FaceitCredentialProfileCombo.Enabled=$isHomeEnvironment
+    $script:FaceitLoginInput.Enabled=$isHomeEnvironment
+    $script:FaceitPasswordInput.Enabled=$isHomeEnvironment
+    $script:FaceitExpectedNameInput.Enabled=$isHomeEnvironment
+    $script:FaceitSaveExpectedNameButton.Enabled=$isHomeEnvironment
+    $script:FaceitSaveCredentialButton.Enabled=$isHomeEnvironment
+    $script:FaceitDeleteCredentialButton.Enabled=$isHomeEnvironment
+    $script:FaceitSyncCredentialButton.Enabled=$isHomeEnvironment
+    $script:FaceitRuntimeButton.Enabled=$active
+    Update-FaceitRuntimeStatus
+    Update-FaceitCredentialStatus
+}
+function Invoke-FaceitSettingsCredentialSync {
+    param([switch]$ImportRemote)
+    $script:FaceitCredentialStatusLabel.Text='Syncing encrypted credential records…'
+    $script:FaceitSettingsTab.Refresh()
+    try{
+        $result=Sync-FaceitCredentialRepository -ImportRemote:$ImportRemote
+        $script:FaceitCredentialStatusLabel.Text=$result.Message
+        return $true
+    }catch{
+        $script:FaceitCredentialStatusLabel.Text='Encrypted local copy retained; repository sync failed. Check private-repo access and retry.'
+        [void][System.Windows.Forms.MessageBox]::Show('CafeLauncher kept the encrypted local record, but could not sync the private repository. Check GitHub access and try Sync again. No credential values were written to logs.','CafeLauncher FACEIT','OK','Warning')
+        return $false
+    }
+}
+
+$tabs=New-Object System.Windows.Forms.TabControl
+$tabs.Dock='Fill'
+$tabs.BackColor=$script:DashboardPalette.Background
+$tabs.Margin=New-Object System.Windows.Forms.Padding(13,8,13,8)
+$tabs.DrawMode=[System.Windows.Forms.TabDrawMode]::OwnerDrawFixed
+$tabs.Add_DrawItem({
+    param($sender,$e)
+    if($e.Index -lt 0 -or $e.Index -ge $sender.TabPages.Count){return}
+    $isSelected=($e.Index -eq $sender.SelectedIndex)
+    if([Windows.Forms.SystemInformation]::HighContrast){
+        $e.Graphics.FillRectangle($(if($isSelected){[Drawing.SystemBrushes]::Highlight}else{[Drawing.SystemBrushes]::Window}),$e.Bounds)
+        $tabTextColor=if($isSelected){[Drawing.SystemColors]::HighlightText}else{[Drawing.SystemColors]::WindowText}
+        [Windows.Forms.TextRenderer]::DrawText($e.Graphics,[string]$sender.TabPages[$e.Index].Text,$e.Font,$e.Bounds,$tabTextColor,([Windows.Forms.TextFormatFlags]::HorizontalCenter -bor [Windows.Forms.TextFormatFlags]::VerticalCenter -bor [Windows.Forms.TextFormatFlags]::NoPrefix))
+        $e.DrawFocusRectangle()
+        return
+    }
+    $tabBounds=New-Object System.Drawing.Rectangle(($e.Bounds.X+2),($e.Bounds.Y+2),([math]::Max(1,$e.Bounds.Width-4)),([math]::Max(1,$e.Bounds.Height-2)))
+    $path=New-CafeRoundedPath -Bounds $tabBounds -Radius 7
+    $fillColor=if($isSelected){$script:DashboardPalette.Surface}else{$script:DashboardPalette.Header}
+    $fillBrush=New-Object System.Drawing.SolidBrush($fillColor)
+    $textBrush=New-Object System.Drawing.SolidBrush($(if($isSelected){$script:DashboardPalette.Text}else{$script:DashboardPalette.Muted}))
+    $font=New-Object System.Drawing.Font('Segoe UI',9,$(if($isSelected){[System.Drawing.FontStyle]::Bold}else{[System.Drawing.FontStyle]::Regular}))
+    $format=New-Object System.Drawing.StringFormat
+    $textBounds=[System.Drawing.RectangleF]::new([single]$tabBounds.X,[single]$tabBounds.Y,[single]$tabBounds.Width,[single]$tabBounds.Height)
+    $accentPen=$null
+    try{
+        $e.Graphics.SmoothingMode=[System.Drawing.Drawing2D.SmoothingMode]::AntiAlias
+        $e.Graphics.FillPath($fillBrush,$path)
+        if($isSelected){
+            $accentPen=New-Object System.Drawing.Pen($script:DashboardPalette.Accent,2)
+            $e.Graphics.DrawLine($accentPen,$tabBounds.X+7,$tabBounds.Bottom-2,$tabBounds.Right-7,$tabBounds.Bottom-2)
+        }
+        $format.Alignment=[System.Drawing.StringAlignment]::Center
+        $format.LineAlignment=[System.Drawing.StringAlignment]::Center
+        $e.Graphics.DrawString([string]$sender.TabPages[$e.Index].Text,$font,$textBrush,$textBounds,$format)
+    }finally{$path.Dispose();$fillBrush.Dispose();$textBrush.Dispose();$font.Dispose();$format.Dispose();if($accentPen){$accentPen.Dispose()}}
+}.GetNewClosure())
+$root.Controls.Add($tabs,0,1)
+$dashboard=New-Object System.Windows.Forms.TabPage
+$dashboard.Text='Dashboard'
+$dashboard.BackColor=$script:DashboardPalette.Background
+$utilities=New-Object System.Windows.Forms.TabPage
+$utilities.Text='Tools & Apps'
+$utilities.BackColor=$script:DashboardPalette.Background
+$script:FaceitSettingsTab=New-Object System.Windows.Forms.TabPage
+$script:FaceitSettingsTab.Text='Settings'
+$script:FaceitSettingsTab.BackColor=$script:DashboardPalette.Background
+[void]$tabs.TabPages.Add($dashboard)
+[void]$tabs.TabPages.Add($utilities)
+[void]$tabs.TabPages.Add($script:FaceitSettingsTab)
+$settingsLayout=New-Object System.Windows.Forms.TableLayoutPanel
+$settingsLayout.Dock='Fill'
+$settingsLayout.ColumnCount=1
+$settingsLayout.RowCount=2
+$settingsLayout.Padding=New-Object System.Windows.Forms.Padding(18)
+[void]$settingsLayout.RowStyles.Add((New-Object System.Windows.Forms.RowStyle('Absolute',48)))
+[void]$settingsLayout.RowStyles.Add((New-Object System.Windows.Forms.RowStyle('Percent',100)))
+$script:FaceitSettingsTab.Controls.Add($settingsLayout)
+$settingsHeading=New-CafeLabel -Text 'DEVICE SETTINGS   |   Home PC features are opt-in and stay local to this Windows account' -FontSize 12 -Strong
+$settingsLayout.Controls.Add($settingsHeading,0,0)
+$settingsScroll=New-Object System.Windows.Forms.FlowLayoutPanel
+$settingsScroll.Dock='Fill'
+$settingsScroll.FlowDirection='TopDown'
+$settingsScroll.WrapContents=$false
+$settingsScroll.AutoScroll=$true
+$settingsScroll.BackColor=$script:DashboardPalette.Background
+$settingsLayout.Controls.Add($settingsScroll,0,1)
+$environmentRow=New-Object System.Windows.Forms.FlowLayoutPanel
+$environmentRow.Width=790;$environmentRow.Height=48;$environmentRow.WrapContents=$false
+$environmentLabel=New-CafeLabel -Text 'Device environment' -FontSize 10 -Strong
+$environmentLabel.Width=170;$environmentLabel.Height=34
+$script:FaceitEnvironmentCombo=New-Object System.Windows.Forms.ComboBox
+$script:FaceitEnvironmentCombo.DropDownStyle='DropDownList'
+$script:FaceitEnvironmentCombo.Width=220
+[void]$script:FaceitEnvironmentCombo.Items.Add('Internet Cafe')
+[void]$script:FaceitEnvironmentCombo.Items.Add('Home PC')
+$script:FaceitEnvironmentCombo.SelectedItem=if($script:FaceitDeviceSettings.Environment -ceq 'HomePC'){'Home PC'}else{'Internet Cafe'}
+$environmentRow.Controls.Add($environmentLabel);$environmentRow.Controls.Add($script:FaceitEnvironmentCombo)
+$settingsScroll.Controls.Add($environmentRow)
+$managedUpdateButton=[Windows.Forms.Button]::new()
+$managedUpdateButton.Text='Update Managed Cafe'
+$managedUpdateButton.Size=New-Object Drawing.Size(240,34)
+$managedUpdateButton.Visible=(-not $script:CafeLauncherTestMode -and ($env:CAFE_MANAGED_LAUNCH -ceq '1' -or $env:CAFE_SHARED_VERIFIED_PAYLOAD -ceq '1'))
+Style-CafeDashboardButton -Button $managedUpdateButton
+$managedUpdateButton.Add_Click({Request-CafeManagedUpdateNow $form})
+$settingsScroll.Controls.Add($managedUpdateButton)
+$script:CafeHomeRemoteButton=New-Object System.Windows.Forms.Button
+$script:CafeHomeRemoteButton.Text='Home PC Remote Control'
+$script:CafeHomeRemoteButton.Size=New-Object System.Drawing.Size(240,34)
+$script:CafeHomeRemoteButton.Enabled=($script:FaceitDeviceSettings.Environment -ceq 'HomePC')
+Style-CafeDashboardButton -Button $script:CafeHomeRemoteButton
+$script:CafeHomeRemoteButton.Add_Click({
+    try{Open-CafeHomeRemoteSettings}
+    catch{[void][Windows.Forms.MessageBox]::Show($_.Exception.Message,'Cafe Home Remote')}
+})
+$settingsScroll.Controls.Add($script:CafeHomeRemoteButton)
+$script:CafeCoreSetupButton=[Windows.Forms.Button]::new()
+$script:CafeCoreSetupButton.Text='Switch to Managed Cafe'
+$script:CafeCoreSetupButton.Size=[Drawing.Size]::new(240,34)
+$script:CafeCoreSetupButton.Visible=$false
+Style-CafeDashboardButton -Button $script:CafeCoreSetupButton
+$script:CafeCoreSetupButton.Add_Click({
+    if($script:CafeLauncherTestMode -or $script:FaceitDeviceSettings.Environment -eq 'HomePC' -or $env:CAFE_MANAGED_LAUNCH -or $env:CAFE_SHARED_VERIFIED_PAYLOAD){return}
+    try{Start-Process 'https://github.com/fabjoncela/Cs-script/blob/main/launcher/managed/CORE-FIRST-ENROLLMENT.md#switch-from-portable-cafe'}
+    catch{[void][Windows.Forms.MessageBox]::Show('Could not open the official setup guide. Your Cafe was not changed.','Managed Cafe')}
+})
+$settingsScroll.Controls.Add($script:CafeCoreSetupButton)
+$script:CafeManagedHomeStarterButton=[Windows.Forms.Button]::new()
+$script:CafeManagedHomeStarterButton.Text='Home Starter Settings'
+$script:CafeManagedHomeStarterButton.Size=New-Object Drawing.Size(240,34)
+$script:CafeManagedHomeStarterButton.Visible=$false
+Style-CafeDashboardButton -Button $script:CafeManagedHomeStarterButton
+$script:CafeManagedHomeStarterButton.Add_Click({
+    if(Test-CafeManagedStarterSettingsAvailable){Show-CafeManagedHomeStarterSettings ($script:FaceitSettingsTab.FindForm())}
+})
+$settingsScroll.Controls.Add($script:CafeManagedHomeStarterButton)
+
+$cc=[Windows.Forms.Button]::new()
+$cc.Text='Control Center'
+$cc.Enabled=-not $script:CafeLauncherTestMode
+Style-CafeDashboardButton -Button $cc
+$cc.Add_Click({
+ try{
+  $a=@{}
+  if($script:CafeHomeRemoteButton.Enabled){$a.HomeSettings={$script:CafeHomeRemoteButton.PerformClick()}}
+  if($script:CafeManagedHomeStarterButton.Visible){$a.StarterSettings={$script:CafeManagedHomeStarterButton.PerformClick()}}
+  if($managedUpdateButton.Visible){$a.UpdateCafe={$managedUpdateButton.PerformClick()}.GetNewClosure()}
+  Open-CafePinnedControlCenter $a
+ }catch{[void][Windows.Forms.MessageBox]::Show('Install the verified Control Center first.','Cafe')}
+})
+$settingsScroll.Controls.Add($cc)
+
+# CAFE_GITHUB_HOME_STARTER_SETTINGS_PAYLOAD
+
+$faceitOptions=New-Object System.Windows.Forms.GroupBox
+$faceitOptions.Text='Home PC → FACEIT automation'
+$faceitOptions.Width=790;$faceitOptions.Height=126
+$faceitOptions.ForeColor=$script:DashboardPalette.Text
+$faceitOptions.BackColor=$script:DashboardPalette.Surface
+$script:FaceitAutomationEnabledCheck=New-Object System.Windows.Forms.CheckBox
+$script:FaceitAutomationEnabledCheck.Text='Enable FACEIT login assistance'
+$script:FaceitAutomationEnabledCheck.Location=New-Object System.Drawing.Point(16,26)
+$script:FaceitAutomationEnabledCheck.Size=New-Object System.Drawing.Size(320,24)
+$script:FaceitWebsiteAutoLoginCheck=New-Object System.Windows.Forms.CheckBox
+$script:FaceitWebsiteAutoLoginCheck.Text='Website login assistance'
+$script:FaceitWebsiteAutoLoginCheck.Location=New-Object System.Drawing.Point(36,58)
+$script:FaceitWebsiteAutoLoginCheck.Size=New-Object System.Drawing.Size(290,24)
+$script:FaceitAntiCheatAutoLoginCheck=New-Object System.Windows.Forms.CheckBox
+$script:FaceitAntiCheatAutoLoginCheck.Text='Anti-Cheat login assistance'
+$script:FaceitAntiCheatAutoLoginCheck.Location=New-Object System.Drawing.Point(36,88)
+$script:FaceitAntiCheatAutoLoginCheck.Size=New-Object System.Drawing.Size(290,24)
+$settingsAutomation=Get-FaceitAutomationSettings
+$script:FaceitAutomationEnabledCheck.Checked=[bool]$settingsAutomation.Enabled
+$script:FaceitWebsiteAutoLoginCheck.Checked=[bool]$settingsAutomation.WebsiteAutoLogin
+$script:FaceitAntiCheatAutoLoginCheck.Checked=[bool]$settingsAutomation.AntiCheatAutoLogin
+$faceitOptions.Controls.Add($script:FaceitAutomationEnabledCheck)
+$faceitOptions.Controls.Add($script:FaceitWebsiteAutoLoginCheck)
+$faceitOptions.Controls.Add($script:FaceitAntiCheatAutoLoginCheck)
+$settingsScroll.Controls.Add($faceitOptions)
+$credentialGroup=New-Object System.Windows.Forms.GroupBox
+$credentialGroup.Text='Per-profile FACEIT credentials'
+$credentialGroup.Width=790;$credentialGroup.Height=224
+$credentialGroup.ForeColor=$script:DashboardPalette.Text
+$credentialGroup.BackColor=$script:DashboardPalette.Surface
+$profileLabel=New-CafeLabel -Text 'CafeLauncher profile' -FontSize 9
+$profileLabel.Dock='None'
+$profileLabel.Location=New-Object System.Drawing.Point(16,28);$profileLabel.Size=New-Object System.Drawing.Size(150,22)
+$script:FaceitCredentialProfileCombo=New-Object System.Windows.Forms.ComboBox
+$script:FaceitCredentialProfileCombo.DropDownStyle='DropDownList'
+$script:FaceitCredentialProfileCombo.Location=New-Object System.Drawing.Point(174,25);$script:FaceitCredentialProfileCombo.Size=New-Object System.Drawing.Size(260,25)
+foreach($profileName in @($script:GamingProfiles.Keys)){[void]$script:FaceitCredentialProfileCombo.Items.Add([string]$profileName)}
+$defaultCredentialProfile=if($script:SelectedProfile -and $script:GamingProfiles.Contains([string]$script:SelectedProfile)){[string]$script:SelectedProfile}else{[string]@($script:GamingProfiles.Keys)[0]}
+$script:FaceitCredentialProfileCombo.SelectedItem=$defaultCredentialProfile
+$loginLabel=New-CafeLabel -Text 'FACEIT login' -FontSize 9
+$loginLabel.Dock='None'
+$loginLabel.Location=New-Object System.Drawing.Point(16,66);$loginLabel.Size=New-Object System.Drawing.Size(150,22)
+$script:FaceitLoginInput=New-Object System.Windows.Forms.TextBox
+$script:FaceitLoginInput.Location=New-Object System.Drawing.Point(174,62);$script:FaceitLoginInput.Size=New-Object System.Drawing.Size(350,25)
+$passwordLabel=New-CafeLabel -Text 'Password' -FontSize 9
+$passwordLabel.Dock='None'
+$passwordLabel.Location=New-Object System.Drawing.Point(16,103);$passwordLabel.Size=New-Object System.Drawing.Size(150,22)
+$script:FaceitPasswordInput=New-Object System.Windows.Forms.TextBox
+$script:FaceitPasswordInput.Location=New-Object System.Drawing.Point(174,99);$script:FaceitPasswordInput.Size=New-Object System.Drawing.Size(350,25)
+$script:FaceitPasswordInput.UseSystemPasswordChar=$true
+$expectedNameLabel=New-CafeLabel -Text 'Expected FACEIT name (Anti-Cheat)' -FontSize 8
+$expectedNameLabel.Dock='None'
+$expectedNameLabel.Location=New-Object System.Drawing.Point(545,29);$expectedNameLabel.Size=New-Object System.Drawing.Size(230,22)
+$script:FaceitExpectedNameInput=New-Object System.Windows.Forms.TextBox
+$script:FaceitExpectedNameInput.Location=New-Object System.Drawing.Point(545,56);$script:FaceitExpectedNameInput.Size=New-Object System.Drawing.Size(210,25)
+$script:FaceitExpectedNameInput.MaxLength=32
+$script:FaceitExpectedNameInput.Text=Get-FaceitExpectedAccount -ProfileName $defaultCredentialProfile
+$script:FaceitSaveExpectedNameButton=New-Object System.Windows.Forms.Button
+$script:FaceitSaveExpectedNameButton.Text='Save FACEIT name'
+$script:FaceitSaveExpectedNameButton.Location=New-Object System.Drawing.Point(545,91);$script:FaceitSaveExpectedNameButton.Size=New-Object System.Drawing.Size(210,32)
+Style-CafeDashboardButton -Button $script:FaceitSaveExpectedNameButton
+$credentialGroup.Controls.Add($expectedNameLabel)
+$credentialGroup.Controls.Add($script:FaceitExpectedNameInput)
+$credentialGroup.Controls.Add($script:FaceitSaveExpectedNameButton)
+$script:FaceitCredentialStatusLabel=New-CafeLabel -Text '' -FontSize 8
+$script:FaceitCredentialStatusLabel.Dock='None'
+$script:FaceitCredentialStatusLabel.Location=New-Object System.Drawing.Point(16,133);$script:FaceitCredentialStatusLabel.Size=New-Object System.Drawing.Size(740,22)
+$script:FaceitSaveCredentialButton=New-Object System.Windows.Forms.Button
+$script:FaceitSaveCredentialButton.Text='Save + Sync Encrypted'
+$script:FaceitSaveCredentialButton.Location=New-Object System.Drawing.Point(16,166);$script:FaceitSaveCredentialButton.Size=New-Object System.Drawing.Size(185,34)
+Style-CafeDashboardButton -Button $script:FaceitSaveCredentialButton -Primary
+$script:FaceitDeleteCredentialButton=New-Object System.Windows.Forms.Button
+$script:FaceitDeleteCredentialButton.Text='Delete Credential'
+$script:FaceitDeleteCredentialButton.Location=New-Object System.Drawing.Point(210,166);$script:FaceitDeleteCredentialButton.Size=New-Object System.Drawing.Size(150,34)
+Style-CafeDashboardButton -Button $script:FaceitDeleteCredentialButton
+$script:FaceitSyncCredentialButton=New-Object System.Windows.Forms.Button
+$script:FaceitSyncCredentialButton.Text='Sync Repository'
+$script:FaceitSyncCredentialButton.Location=New-Object System.Drawing.Point(370,166);$script:FaceitSyncCredentialButton.Size=New-Object System.Drawing.Size(150,34)
+Style-CafeDashboardButton -Button $script:FaceitSyncCredentialButton
+$credentialGroup.Controls.Add($profileLabel);$credentialGroup.Controls.Add($script:FaceitCredentialProfileCombo)
+$credentialGroup.Controls.Add($loginLabel);$credentialGroup.Controls.Add($script:FaceitLoginInput)
+$credentialGroup.Controls.Add($passwordLabel);$credentialGroup.Controls.Add($script:FaceitPasswordInput)
+$credentialGroup.Controls.Add($script:FaceitCredentialStatusLabel);$credentialGroup.Controls.Add($script:FaceitSaveCredentialButton)
+$credentialGroup.Controls.Add($script:FaceitDeleteCredentialButton);$credentialGroup.Controls.Add($script:FaceitSyncCredentialButton)
+$settingsScroll.Controls.Add($credentialGroup)
+$runtimeGroup=New-Object System.Windows.Forms.GroupBox
+$runtimeGroup.Text='Portable AutoHotkey v2'
+$runtimeGroup.Width=790;$runtimeGroup.Height=126
+$runtimeGroup.ForeColor=$script:DashboardPalette.Text
+$runtimeGroup.BackColor=$script:DashboardPalette.Surface
+$script:FaceitRuntimeStatusLabel=New-CafeLabel -Text '' -FontSize 9
+$script:FaceitRuntimeStatusLabel.Dock='None'
+$script:FaceitRuntimeStatusLabel.Location=New-Object System.Drawing.Point(16,66);$script:FaceitRuntimeStatusLabel.Size=New-Object System.Drawing.Size(740,42)
+$script:FaceitRuntimeButton=New-Object System.Windows.Forms.Button
+$script:FaceitRuntimeButton.Text='Download + Verify Portable Runtime'
+$script:FaceitRuntimeButton.Location=New-Object System.Drawing.Point(470,22);$script:FaceitRuntimeButton.Size=New-Object System.Drawing.Size(270,34)
+Style-CafeDashboardButton -Button $script:FaceitRuntimeButton
+$runtimeGroup.Controls.Add($script:FaceitRuntimeStatusLabel);$runtimeGroup.Controls.Add($script:FaceitRuntimeButton)
+$settingsScroll.Controls.Add($runtimeGroup)
+$settingsNote=New-CafeLabel -Text 'Credentials are encrypted by CafeLauncher using Windows DPAPI for this Windows user. Only encrypted records are synced to the private repository. GitHub authentication must already be configured for Git.' -FontSize 8
+$settingsNote.Width=770;$settingsNote.Height=46;$settingsNote.ForeColor=$script:DashboardPalette.Muted
+$settingsScroll.Controls.Add($settingsNote)
+$script:FaceitEnvironmentCombo.Add_SelectedIndexChanged({Save-FaceitSettingsFromUi})
+$script:FaceitAutomationEnabledCheck.Add_CheckedChanged({Save-FaceitSettingsFromUi})
+$script:FaceitWebsiteAutoLoginCheck.Add_CheckedChanged({Save-FaceitSettingsFromUi})
+$script:FaceitAntiCheatAutoLoginCheck.Add_CheckedChanged({Save-FaceitSettingsFromUi})
+$script:FaceitCredentialProfileCombo.Add_SelectedIndexChanged({
+    $script:FaceitExpectedNameInput.Text=Get-FaceitExpectedAccount -ProfileName ([string]$script:FaceitCredentialProfileCombo.SelectedItem)
+    Update-FaceitCredentialStatus
+})
+$script:FaceitSaveExpectedNameButton.Add_Click({
+    $profile=[string]$script:FaceitCredentialProfileCombo.SelectedItem
+    if(-not $script:GamingProfiles.Contains($profile)){return}
+    $name=$script:FaceitExpectedNameInput.Text.Trim()
+    if($name -cnotmatch '^[A-Za-z0-9_-]{0,32}$'){
+        $script:FaceitCredentialStatusLabel.Text='Use letters, numbers, underscores, or hyphens in the FACEIT name.'
+        return
+    }
+    if(-not $script:FaceitDeviceSettings['FaceitAccountNames']){$script:FaceitDeviceSettings['FaceitAccountNames']=@{}}
+    $names=$script:FaceitDeviceSettings['FaceitAccountNames']
+    $hadName=$names.ContainsKey($profile)
+    $previousName=$names[$profile]
+    try{
+        $names[$profile]=$name
+        Save-FaceitDeviceSettings
+        $script:FaceitExpectedNameInput.Text=$name
+        $script:FaceitCredentialStatusLabel.Text=if($name){"Saved FACEIT name for ${profile}: $name"}else{"Automatic Anti-Cheat account selection is off for $profile."}
+    }catch{
+        if($hadName){$names[$profile]=$previousName}else{$names.Remove($profile)}
+        $script:FaceitCredentialStatusLabel.Text='Could not save the FACEIT name. Try again.'
+    }
+})
+$script:FaceitSaveCredentialButton.Add_Click({
+    $profileName=[string]$script:FaceitCredentialProfileCombo.SelectedItem
+    $password=[string]$script:FaceitPasswordInput.Text
+    try{
+        Save-FaceitCredentialRecord -ProfileName $profileName -Login ([string]$script:FaceitLoginInput.Text) -Password $password
+        $password='';$script:FaceitPasswordInput.Clear();$script:FaceitLoginInput.Clear()
+        if(Invoke-FaceitSettingsCredentialSync){Update-FaceitCredentialStatus}
+        else{
+            $script:FaceitCredentialStatusLabel.Text=('SYNC FAILED — '+$profileName+': encrypted copy is saved on this PC; retry Sync Repository.')
+            $script:FaceitCredentialStatusLabel.ForeColor=[System.Drawing.Color]::FromArgb(240,190,90)
+        }
+    }catch{
+        $password='';$script:FaceitPasswordInput.Clear()
+        [void][System.Windows.Forms.MessageBox]::Show('CafeLauncher could not encrypt and save the credential. Check the selected profile and try again. Secret values were not logged.','CafeLauncher FACEIT','OK','Warning')
+    }
+})
+$script:FaceitDeleteCredentialButton.Add_Click({
+    $profileName=[string]$script:FaceitCredentialProfileCombo.SelectedItem
+    if([System.Windows.Forms.MessageBox]::Show(('Remove the current FACEIT credential for '+$profileName+' and queue deletion from the private repository? Older encrypted versions may remain in Git history.'),'CafeLauncher FACEIT','YesNo','Warning') -ne [System.Windows.Forms.DialogResult]::Yes){return}
+    try{
+        Remove-FaceitCredentialRecord -ProfileName $profileName
+        if(Invoke-FaceitSettingsCredentialSync){Update-FaceitCredentialStatus}
+        else{$script:FaceitCredentialStatusLabel.Text=('DELETE PENDING — '+$profileName+': click Sync Repository to finish removing it.')}
+    }
+    catch{[void][System.Windows.Forms.MessageBox]::Show('The local encrypted credential could not be removed.','CafeLauncher FACEIT','OK','Warning')}
+})
+$script:FaceitSyncCredentialButton.Add_Click({if(Invoke-FaceitSettingsCredentialSync -ImportRemote){Update-FaceitCredentialStatus}})
+$script:FaceitRuntimeButton.Add_Click({
+    $script:FaceitRuntimeStatusLabel.Text='Downloading official portable runtime and verifying SHA-256…'
+    $script:FaceitSettingsTab.Refresh()
+    try{
+        $null=Install-FaceitPortableRuntime
+        Update-FaceitRuntimeStatus
+        [void][System.Windows.Forms.MessageBox]::Show("Portable AutoHotkey v$script:FaceitRuntimeVersion is verified and ready.`n`nNext: choose FabMode or another profile on the main screen, then click FACEIT Matchmaking or FACEIT Anti-Cheat. Follow FACEIT's official login prompts. CAPTCHA and 2FA must be completed manually.",'FACEIT Runtime Ready','OK','Information')
+    }catch{
+        $script:FaceitRuntimeStatusLabel.Text='NOT READY — Runtime verification failed. No unverified helper will be used.'
+        $script:FaceitRuntimeStatusLabel.ForeColor=[System.Drawing.Color]::FromArgb(235,120,120)
+        [void][System.Windows.Forms.MessageBox]::Show('Portable AutoHotkey setup failed. Check the network and official checksum source, then retry.','CafeLauncher FACEIT','OK','Warning')
+    }
+})
+$tabs.Add_Selecting({param($s,$e)if($e.TabPage -eq $script:FaceitSettingsTab){$e.Cancel=$true;try{Update-FaceitSettingsPanel;$e.Cancel=$false}catch{Write-Log 'Settings check failed.' 'WARN'}}})
+$dashGrid=New-Object System.Windows.Forms.TableLayoutPanel
+$dashGrid.Dock='Fill'
+$dashGrid.BackColor=$script:DashboardPalette.Background
+$dashGrid.ColumnCount=1
+$dashGrid.Padding=New-Object System.Windows.Forms.Padding(18,12,18,12)
+$dashboard.Controls.Add($dashGrid)
+$profilesGrid=New-Object System.Windows.Forms.TableLayoutPanel
+$profilesGrid.Dock='Fill'
+$profilesGrid.ColumnCount=1
+$profilesGrid.RowCount=7
+$profilesGrid.BackColor=$script:DashboardPalette.Background
+foreach($size in @(30,58,72,34,48,42)){[void]$profilesGrid.RowStyles.Add((New-Object System.Windows.Forms.RowStyle('Absolute',$size)))}
+[void]$profilesGrid.RowStyles.Add((New-Object System.Windows.Forms.RowStyle('Percent',100)))
+$dashGrid.Controls.Add($profilesGrid,0,0)
+$profileHeading=New-CafeLabel -Text 'Choose profile' -FontSize 10 -Strong
+$profileHeading.ForeColor=$script:DashboardPalette.Muted
+$profileHeading.Margin=[Windows.Forms.Padding]::new(7,2,5,0)
+$profilesGrid.Controls.Add($profileHeading,0,0)
+$script:ProfileTopRow=New-Object System.Windows.Forms.TableLayoutPanel
+$script:ProfileTopRow.Dock='Fill'
+$script:ProfileTopRow.ColumnCount=3
+$script:ProfileTopRow.RowCount=1
+$script:ProfileTopRow.TabIndex=0
+$script:ProfileTopRow.Margin=[Windows.Forms.Padding]::new(0)
+foreach($pct in @(40,30,30)){[void]$script:ProfileTopRow.ColumnStyles.Add((New-Object System.Windows.Forms.ColumnStyle('Percent',$pct)))}
+$profilesGrid.Controls.Add($script:ProfileTopRow,0,1)
+$script:ProfileMainRow=New-Object System.Windows.Forms.TableLayoutPanel
+$script:ProfileMainRow.Dock='Fill'
+$script:ProfileMainRow.ColumnCount=3
+$script:ProfileMainRow.RowCount=1
+$script:ProfileMainRow.TabIndex=1
+$script:ProfileMainRow.Margin=[Windows.Forms.Padding]::new(0)
+foreach($pct in @(34,33,33)){[void]$script:ProfileMainRow.ColumnStyles.Add((New-Object System.Windows.Forms.ColumnStyle('Percent',$pct)))}
+$profilesGrid.Controls.Add($script:ProfileMainRow,0,2)
+$quickHeading=New-CafeLabel -Text 'Quick actions' -FontSize 10 -Strong
+$quickHeading.ForeColor=$script:DashboardPalette.Muted
+$quickHeading.Margin=[Windows.Forms.Padding]::new(7,8,5,0)
+$profilesGrid.Controls.Add($quickHeading,0,3)
+$script:ProfileQuickRow=New-Object System.Windows.Forms.TableLayoutPanel
+$script:ProfileQuickRow.Dock='Fill'
+$script:ProfileQuickRow.ColumnCount=3
+$script:ProfileQuickRow.RowCount=1
+$script:ProfileQuickRow.TabIndex=2
+$script:ProfileQuickRow.Margin=[Windows.Forms.Padding]::new(0)
+foreach($pct in @(34,33,33)){[void]$script:ProfileQuickRow.ColumnStyles.Add((New-Object System.Windows.Forms.ColumnStyle('Percent',$pct)))}
+$profilesGrid.Controls.Add($script:ProfileQuickRow,0,4)
+$script:SelectedProfileTitle=New-CafeLabel -Text 'FabMode' -FontSize 16 -Strong
+$script:SelectedProfileTitle.ForeColor=$script:DashboardPalette.Text
+$script:SelectedProfileTitle.Margin=[Windows.Forms.Padding]::new(7,6,5,0)
+$profilesGrid.Controls.Add($script:SelectedProfileTitle,0,5)
+$detailGrid=New-Object System.Windows.Forms.TableLayoutPanel
+$detailGrid.Dock='Fill'
+$detailGrid.ColumnCount=1
+$detailGrid.RowCount=2
+$detailGrid.Margin=[Windows.Forms.Padding]::new(5,0,5,0)
+[void]$detailGrid.RowStyles.Add((New-Object System.Windows.Forms.RowStyle('Percent',100)))
+[void]$detailGrid.RowStyles.Add((New-Object System.Windows.Forms.RowStyle('Absolute',32)))
+$profilesGrid.Controls.Add($detailGrid,0,6)
+$script:SelectedProfileDetails=New-CafeLabel -Text '' -FontSize 11
+$script:SelectedProfileDetails.ForeColor=$script:DashboardPalette.Text
+$script:SelectedProfileDetails.BackColor=$script:DashboardPalette.ProfileCard
+$script:SelectedProfileDetails.Padding=[Windows.Forms.Padding]::new(16,10,16,10)
+$script:SelectedProfileDetails.Margin=[Windows.Forms.Padding]::new(0,0,0,4)
+$script:SelectedProfileDetails.TextAlign='MiddleLeft'
+$detailGrid.Controls.Add($script:SelectedProfileDetails,0,0)
+$script:SelectedProfileHint=New-CafeLabel -Text 'Select a profile to view its current values.' -FontSize 9
+$script:SelectedProfileHint.ForeColor=$script:DashboardPalette.Muted
+$script:SelectedProfileHint.Margin=[Windows.Forms.Padding]::new(4,0,4,0)
+$detailGrid.Controls.Add($script:SelectedProfileHint,0,1)
+if(($env:CAFE_MANAGED_LAUNCH -ceq '1' -or $env:CAFE_SHARED_VERIFIED_PAYLOAD -ceq '1' -or $env:CAFE_HOME_MANAGED_VERSION) -and -not $env:CAFE_WEB_ACTION -and -not $script:CafeHomePlayV2){
+    $detailGrid.ColumnCount=2
+    [void]$detailGrid.ColumnStyles.Add([Windows.Forms.ColumnStyle]::new('Percent',64))
+    [void]$detailGrid.ColumnStyles.Add([Windows.Forms.ColumnStyle]::new('Percent',36))
+    $actionCard=[Windows.Forms.TableLayoutPanel]::new()
+    $actionCard.Dock='Fill';$actionCard.ColumnCount=2;$actionCard.RowCount=4
+    $actionCard.Margin=[Windows.Forms.Padding]::new(10,0,0,4)
+    $actionCard.Padding=[Windows.Forms.Padding]::new(12,6,12,6)
+    $actionCard.BackColor=$script:DashboardPalette.ProfileCard
+    foreach($pct in 50,50){[void]$actionCard.ColumnStyles.Add([Windows.Forms.ColumnStyle]::new('Percent',$pct))}
+    foreach($size in @(24,28,42)){[void]$actionCard.RowStyles.Add([Windows.Forms.RowStyle]::new('Absolute',$size))}
+    [void]$actionCard.RowStyles.Add([Windows.Forms.RowStyle]::new('Percent',100))
+    $actionCardTitle=New-CafeLabel -Text 'ACTION STATUS' -FontSize 9 -Strong
+    $script:DashboardActionCardStatus=New-CafeLabel -Text 'READY' -FontSize 11 -Strong
+    $script:DashboardActionCardStatus.TextAlign='MiddleRight'
+    $script:DashboardActionCardAction=New-CafeLabel -Text 'Choose a profile action' -FontSize 10 -Strong
+    $script:DashboardActionCardStep=New-CafeLabel -Text 'No action running' -FontSize 9
+    $script:DashboardActionCardLast=New-CafeLabel -Text 'Recent result will appear here.' -FontSize 9
+    $actionCardLabels=@($actionCardTitle,$script:DashboardActionCardStatus,$script:DashboardActionCardAction,$script:DashboardActionCardStep,$script:DashboardActionCardLast)
+    for($i=0;$i -lt $actionCardLabels.Count;$i++){$l=$actionCardLabels[$i];$l.Margin=[Windows.Forms.Padding]::new(0);$actionCard.Controls.Add($l,[int]($i -eq 1),[Math]::Max(0,$i-1));if($i -gt 1){$actionCard.SetColumnSpan($l,2)}}
+    if([Windows.Forms.SystemInformation]::HighContrast){$actionCard.BackColor=[Drawing.SystemColors]::Window;foreach($label in $actionCardLabels){$label.ForeColor=[Drawing.SystemColors]::WindowText;$label.BackColor=[Drawing.SystemColors]::Window}}
+    $detailGrid.Controls.Add($actionCard,1,0);$detailGrid.SetRowSpan($actionCard,2)
+}
+if([Windows.Forms.SystemInformation]::HighContrast){
+    foreach($panel in @($dashboard,$dashGrid,$profilesGrid,$script:ProfileTopRow,$script:ProfileMainRow,$script:ProfileQuickRow,$detailGrid)){
+        $panel.BackColor=[Drawing.SystemColors]::Window
+    }
+    foreach($label in @($profileHeading,$quickHeading,$script:SelectedProfileTitle,$script:SelectedProfileDetails,$script:SelectedProfileHint)){
+        $label.ForeColor=[Drawing.SystemColors]::WindowText;$label.BackColor=[Drawing.SystemColors]::Window
+    }
+}
+
+$toolsGrid=New-Object System.Windows.Forms.TableLayoutPanel
+$toolsGrid.Dock='Fill'
+$toolsGrid.RowCount=2
+$toolsGrid.ColumnCount=1
+$toolsGrid.Padding=New-Object System.Windows.Forms.Padding(16)
+[void]$toolsGrid.RowStyles.Add((New-Object System.Windows.Forms.RowStyle('Absolute',54)))
+[void]$toolsGrid.RowStyles.Add((New-Object System.Windows.Forms.RowStyle('Percent',100)))
+$toolsGrid.Controls.Add((New-CafeLabel -Text 'TOOLS & APPLICATIONS   |   Separate from profiles' -FontSize 13 -Strong),0,0)
+$utilities.Controls.Add($toolsGrid)
+$toolsFlow=New-Object System.Windows.Forms.FlowLayoutPanel
+$toolsFlow.Dock='Fill'
+$toolsFlow.AutoScroll=$true
+$toolsFlow.WrapContents=$true
+$toolsGrid.Controls.Add($toolsFlow,0,1)
+Complete-CafeTimingOperation -Id $script:DashboardLayoutTimingId -Outcome 'Success'
+
+$script:DashboardHelpersTimingId=Start-CafeTimingOperation -Type 'Local' -Name 'Dashboard helper setup' -Group Startup
+function New-Tile {
+	param([string]$Text,[int]$Index,[scriptblock]$Action,[switch]$Primary,[string]$EditProfile='')
+	$button=New-Object System.Windows.Forms.Button
+    if($EditProfile){throw 'Profile tiles use the selected-profile controls.'}
+    $button.Text=$Text
+    Style-CafeButton -Button $button -Primary:$Primary
+    $actionToRun=$Action
+		$button.Add_Click({
+			Write-Log ('Clicked: '+$this.Text)
+			try { & $actionToRun }
+			catch {
+				Write-Log ('Button error: '+$_.Exception.Message) 'ERROR'
+				[void][System.Windows.Forms.MessageBox]::Show($_.Exception.Message,'CafeLauncher','OK','Warning')
+			}
+		}.GetNewClosure())
+		$button.Size=New-Object System.Drawing.Size(198,58)
+		$toolsFlow.Controls.Add($button)
+}
+function Set-CafeDashboardCardText {
+    param([string]$State,[string]$Step,[string]$Result)
+    if(-not $script:DashboardActionCardStatus -or $script:DashboardActionCardStatus.IsDisposed){return}
+    if($State -cnotin @('RUNNING','FAILED','COMPLETED','PARTIAL','READY')){$State='PARTIAL'}
+    $script:DashboardActionCardStatus.Text=$State
+    $script:DashboardActionCardStatus.ForeColor=if([Windows.Forms.SystemInformation]::HighContrast){[Drawing.SystemColors]::WindowText}else{
+        switch($State){
+            'RUNNING' {[Drawing.Color]::FromArgb(255,228,105)}
+            'FAILED' {[Drawing.Color]::FromArgb(255,128,128)}
+            'COMPLETED' {[Drawing.Color]::FromArgb(133,212,175)}
+            'PARTIAL' {[Drawing.Color]::FromArgb(239,194,113)}
+            default {$script:DashboardPalette.Muted}
+        }
+    }
+    if($Step){$script:DashboardActionCardStep.Text=$Step}
+    if($Result){$script:DashboardActionCardLast.Text='Last result: '+$Result}
+    $script:DashboardActionCardStatus.Parent.Refresh()
+}
+function Update-CafeDashboardActionCardObservation {
+    param($event,$run,$state,$text,$Context=$null)
+    $c=$script:DashboardActionCardState
+    if(-not $c -or $c.Finished -or ($Context -and -not [object]::ReferenceEquals($Context,$c))){return}
+    $matches=($run -ceq $c.Profile)
+    if($c.Action -ceq 'Graphics'){$matches=$run -ceq ('Graphics '+$c.Profile)}
+    if($event -ceq 'WebStep' -and $run -ceq $c.Action -and $c.Action -cin @('DoAll','Repeek')){
+        Set-CafeDashboardCardText 'RUNNING' ($text+' | '+$state) ''
+    }elseif($event -ceq 'Envelope' -and $run -ceq $c.Action -and $c.Action -cin @('DoAll','Repeek')){
+        Set-CafeDashboardCardText $state '' $text
+        $c.Finished=$true
+    }elseif($matches -and $c.Action -cin @('Apply','Graphics','Play','LogFc') -and $event -ceq ($c.Action+'Step')){
+        Set-CafeDashboardCardText 'RUNNING' ($text+' | '+$state) ''
+    }elseif($matches -and $c.Action -cin @('Apply','Graphics','Play','LogFc') -and $event -ceq ($c.Action+'Final')){
+        Set-CafeDashboardCardText $state '' $text
+        $c.Finished=$true
+    }elseif($event -ceq 'Capture' -and $matches -and $c.Action -ceq 'Capture'){
+        Set-CafeDashboardCardText 'RUNNING' 'Capture review (editor open)' $text
+        $c.CaptureState=$state
+        $c.CaptureText=$text
+    }
+}
+function Test-CafeDashboardSuccessCompletionPresented($Result,[string]$CardAction,$CardContext,[string]$CardSummary){
+    try{
+        if($CardAction -cnotin @('DoAll','Repeek') -or $Result.state -cne 'COMPLETED' -or
+           $Result.result.data.executionOutcomeKnown -isnot [bool] -or -not $Result.result.data.executionOutcomeKnown -or
+           -not ($env:CAFE_MANAGED_LAUNCH -ceq '1' -or $env:CAFE_SHARED_VERIFIED_PAYLOAD -ceq '1' -or $env:CAFE_HOME_MANAGED_VERSION) -or
+           $env:CAFE_WEB_ACTION -or $script:CafeHomePlayV2){return $false}
+        $steps=@($Result.result.steps)
+        $expected=@('Steam session','FACEIT verification','Apply Profile','Game Graphics','Play + Settings')
+        if($CardAction -ceq 'DoAll'){
+            $plain='Do All completed in order: Apply Profile, Game Graphics, then Play + Settings.'
+            if($Result.result.summary -cnotin @($plain,($plain+' Automatic PhysX selection was skipped; the current setting was left unchanged.'))){return $false}
+        }else{
+            $expected=@('Set up Repeek')
+            if($Result.result.summary -cnotin @(
+                'Repeek ready. General and Match Ready are both enabled. No separate settings tab was opened.',
+                'Repeek ready. Both switches are enabled, and the settings tab opened by rdyrepeek was closed.'
+            ) -or $steps.Count -ne 1 -or $steps[0].detail -cne $Result.result.summary){return $false}
+        }
+        if($steps.Count -ne $expected.Count){return $false}
+        for($i=0;$i -lt $expected.Count;$i++){
+            if($steps[$i].name -cne $expected[$i] -or $steps[$i].status -cne 'SUCCESS'){return $false}
+        }
+        return ($CardContext -and [object]::ReferenceEquals($CardContext,$script:DashboardActionCardState) -and
+            $CardContext.Action -ceq $CardAction -and $CardContext.Finished -is [bool] -and $CardContext.Finished -and
+            $script:DashboardActionCardStatus -and -not $script:DashboardActionCardStatus.IsDisposed -and
+            $script:DashboardActionCardStatus.Text -ceq 'COMPLETED' -and
+            $script:DashboardActionCardLast -and -not $script:DashboardActionCardLast.IsDisposed -and
+            $CardSummary -and $script:DashboardActionCardLast.Text -ceq ('Last result: '+$CardSummary))
+    }catch{return $false}
+}
+function Show-CafeProfileActionResult($Result,[string]$CardAction=''){
+    if(-not $Result -or $Result.schemaVersion -ne 1){throw 'No confirmed action result was returned.'}
+    $message=[string]$Result.result.summary
+    $cardContext=$null;$cardSummary=''
+    if((Get-Variable DashboardActionCardObserver -Scope Script -ErrorAction Ignore) -and $script:DashboardActionCardObserver){try{
+        if($script:DashboardActionCardState -and -not $script:DashboardActionCardState.Finished -and
+           $script:DashboardActionCardStatus -and -not $script:DashboardActionCardStatus.IsDisposed -and
+           $script:DashboardActionCardStatus.Text -ceq 'RUNNING'){$cardContext=$script:DashboardActionCardState}
+        $cardResultState=[string]$Result.state
+        if($Result.result.data -and $Result.result.data.executionOutcomeKnown -eq $false){$cardResultState='PARTIAL'}
+        $cardSummary=([regex]::Replace($message,'\s+',' ')).Trim()
+        if($cardSummary.Length -gt 160){$cardSummary=$cardSummary.Substring(0,157)+'...'}
+        & $script:DashboardActionCardObserver 'Envelope' $CardAction $cardResultState $cardSummary
+    }catch{$cardContext=$null}}
+    Write-Log ($Result.state+': '+$message)
+    foreach($step in @($Result.result.steps)){if($step -and $step.name -and $step.status){Write-Log ([string]$step.name+': '+[string]$step.status+' - '+[string]$step.detail)}}
+    if(Test-CafeDashboardSuccessCompletionPresented $Result $CardAction $cardContext $cardSummary){return}
+    [void][System.Windows.Forms.MessageBox]::Show($message,'CafeLauncher','OK','Information')
+}
+function Invoke-CafeDashboardDoAll([string]$Name){
+    if($env:CAFE_WEB_ACTION -or $script:CafeHomePlayV2){throw 'This button is available only in the local Cafe dashboard.'}
+    $pending=Get-CafeWebPendingReason -ProfileName $Name
+    if($pending){throw 'Resolve the selected profile pending changes before Do All.'}
+    $snapshot=Get-CafeWebActionSnapshot -ProfileName $Name -NoCache
+    if($snapshot.Source -cne 'Backend' -or [int]$snapshot.Revision -lt 1){throw 'Could not verify the latest backend revision.'}
+    Show-CafeProfileActionResult (Invoke-CafeWebDoAll -ProfileName $Name -LocalDashboardRevision ([int]$snapshot.Revision)) -CardAction DoAll
+}
+function Invoke-CafeProfileDashboardAction($Button){
+    if($script:ProfileDashboardBusy){return}
+    $selectedProfile=[string]$script:ProfileSelector.SelectedItem
+    if(-not $script:GamingProfiles.Contains($selectedProfile)){return}
+    $script:ProfileDashboardBusy=$true
+    $controls=@($script:ProfileSelector)+@($script:ProfileDashboardButtons.Values)
+    $prior=@($controls|ForEach-Object {$_.Enabled})
+    $oldText=$Button.Text
+    $actionCardEnabled=(Get-Variable DashboardActionCardStatus -Scope Script -ErrorAction Ignore) -and $null -ne $script:DashboardActionCardStatus -and $Button.Tag -cne 'Edit'
+    if($actionCardEnabled){try{
+        $script:DashboardActionCardState=@{Action=[string]$Button.Tag;Profile=$selectedProfile;Finished=$false}
+        $script:DashboardActionCardAction.Text=$oldText+' | '+$selectedProfile
+        Set-CafeDashboardCardText 'RUNNING' 'Preparing action...' ''
+        $ownedCardContext=$script:DashboardActionCardState
+        $ownedCardUpdate=(Get-Command Update-CafeDashboardActionCardObservation -CommandType Function -ErrorAction Stop).ScriptBlock
+        $script:DashboardActionCardObserver={param($event,$run,$state,$text)& $ownedCardUpdate $event $run $state $text $ownedCardContext}.GetNewClosure()
+    }catch{$actionCardEnabled=$false;$script:DashboardActionCardObserver=$null}}
+    $cardObserver=if($actionCardEnabled){$script:DashboardActionCardObserver}else{$null}
+    try{
+        foreach($control in $controls){$control.Enabled=$false}
+        if($Button.Tag -cin @('DoAll','Repeek')){$Button.Text='Working...';$Button.Refresh()}
+        Update-SelectedProfileCard -Name $selectedProfile
+        switch -CaseSensitive ($Button.Tag){
+            'Apply' {Invoke-GamingProfile -ProfileName $selectedProfile -DashboardObserver $cardObserver}
+            'Graphics' {[void](Refresh-SelectedProfileCard -Name $selectedProfile);Invoke-GraphicsOnly -ModeName $selectedProfile -DashboardObserver $cardObserver}
+            'Play' {Start-CS2WithProfileCfg -ProfileName $selectedProfile -DashboardObserver $cardObserver}
+            'Edit' {Show-ProfileEditor -ProfileName $selectedProfile}
+            'Capture' {Show-ProfileEditor -ProfileName $selectedProfile -CaptureOnOpen -DashboardObserver $cardObserver}
+            'LogFc' {Start-FaceitLogfc -ProfileName $selectedProfile -Button $Button -DashboardObserver $cardObserver}
+            'Repeek' {if($cardObserver){$script:DashboardActionCardWebRoute='Repeek'};try{Show-CafeProfileActionResult (Invoke-CafeWebRdyRepeek) -CardAction Repeek}finally{$script:DashboardActionCardWebRoute=$null}}
+            'DoAll' {if($cardObserver){$script:DashboardActionCardWebRoute='DoAll'};try{Invoke-CafeDashboardDoAll $selectedProfile}finally{$script:DashboardActionCardWebRoute=$null}}
+        }
+        Update-SelectedProfileCard -Name $selectedProfile
+    }catch{Write-Log ('Profile action failed: '+$_.Exception.Message) 'ERROR';[void][System.Windows.Forms.MessageBox]::Show($_.Exception.Message,'CafeLauncher','OK','Warning')}
+    finally{
+        if($actionCardEnabled){try{
+            $script:DashboardActionCardObserver=$null
+            $cardState=$script:DashboardActionCardState
+            if(-not $cardState.Finished){
+                if($cardState.ContainsKey('CaptureState')){Set-CafeDashboardCardText $cardState.CaptureState 'Editor closed.' $cardState.CaptureText}
+                else{Set-CafeDashboardCardText 'PARTIAL' 'Action ended.' 'No complete result confirmed. See Live Logs.'}
+            }
+        }catch{}finally{$script:DashboardActionCardState=$null}}
+        if(-not $Button.IsDisposed){$Button.Text=$oldText}
+        for($i=0;$i -lt $controls.Count;$i++){if(-not $controls[$i].IsDisposed){$controls[$i].Enabled=$prior[$i]}}
+        $script:ProfileDashboardBusy=$false
+    }
+}
+function New-CafeProfileDashboardButton($Parent,[int]$Column,[string]$Text,[string]$Action,[switch]$Primary){
+    $button=New-Object System.Windows.Forms.Button
+    $button.Text=$Text;$button.Tag=$Action;$button.Dock='Fill';$button.TabIndex=$Column
+    Style-CafeProfileDashboardButton $button
+    $button.Add_Click({param($sender,$eventArgs)Invoke-CafeProfileDashboardAction $sender})
+    $Parent.Controls.Add($button,$Column,0)
+    $script:ProfileDashboardButtons[$Action]=$button
+}
+function Show-CafeStartupApiTimings {
+	$dialog=New-Object System.Windows.Forms.Form
+	$dialog.Text='Startup & API Timings'
+	$dialog.StartPosition='CenterParent'
+	$dialog.Size=New-Object System.Drawing.Size(1040,590)
+	$dialog.MinimumSize=New-Object System.Drawing.Size(860,420)
+	$dialog.BackColor=$BG
+	$dialog.ForeColor=$WHITE
+	$layout=New-Object System.Windows.Forms.TableLayoutPanel
+	$layout.Dock='Fill'
+	$layout.ColumnCount=1
+	$layout.RowCount=3
+	$layout.Padding=New-Object System.Windows.Forms.Padding(14)
+	[void]$layout.RowStyles.Add((New-Object System.Windows.Forms.RowStyle('Absolute',64)))
+	[void]$layout.RowStyles.Add((New-Object System.Windows.Forms.RowStyle('Absolute',42)))
+	[void]$layout.RowStyles.Add((New-Object System.Windows.Forms.RowStyle('Percent',100)))
+	$dialog.Controls.Add($layout)
+	$header=New-Object System.Windows.Forms.Label
+	$header.Dock='Fill'
+	$header.ForeColor=$MUTED
+	$header.Font=New-Object System.Drawing.Font('Segoe UI',9)
+	$header.TextAlign='MiddleLeft'
+	$layout.Controls.Add($header,0,0)
+	$refresh=New-Object System.Windows.Forms.Button
+	$refresh.Text='Refresh timings'
+	Style-CafeButton -Button $refresh
+	$refresh.Dock='Right'
+	$refresh.Width=150
+	$layout.Controls.Add($refresh,0,1)
+	$list=New-Object System.Windows.Forms.ListView
+	$list.Dock='Fill'
+	$list.View='Details'
+	$list.FullRowSelect=$true
+	$list.GridLines=$true
+	$list.HideSelection=$false
+	$list.BackColor=[System.Drawing.Color]::FromArgb(12,15,20)
+	$list.ForeColor=$WHITE
+	$list.Font=New-Object System.Drawing.Font('Segoe UI',9)
+	foreach($column in @(@('Group',72),@('Type',76),@('Operation',210),@('Host / path',260),@('Start (ms)',90),@('Elapsed (ms)',100),@('Outcome / HTTP',130))){
+		[void]$list.Columns.Add([string]$column[0],[int]$column[1])
+	}
+	$layout.Controls.Add($list,0,2)
+	$loadRows={
+		$list.BeginUpdate()
+		try{
+			$list.Items.Clear()
+			foreach($entry in [CafeTimingTrace]::Snapshot()){
+				$httpText=if($entry.HttpStatus){'HTTP '+$entry.HttpStatus}else{''}
+				$outcomeText=[string]$entry.Outcome
+				if($httpText){$outcomeText+=' / '+$httpText}
+				$item=New-Object System.Windows.Forms.ListViewItem([string]$entry.Group)
+				[void]$item.SubItems.Add([string]$entry.Type)
+				[void]$item.SubItems.Add([string]$entry.Name)
+				[void]$item.SubItems.Add([string]$entry.HostPath)
+				[void]$item.SubItems.Add($entry.StartOffsetMs.ToString('N1'))
+				[void]$item.SubItems.Add($entry.ElapsedMs.ToString('N1'))
+				[void]$item.SubItems.Add($outcomeText)
+				[void]$list.Items.Add($item)
+			}
+			$ready=[CafeTimingTrace]::DashboardReadyMs
+			$total=[CafeTimingTrace]::StartupElapsedMs
+			$readyText=if($null -eq $ready){'pending'}else{([double]$ready).ToString('N1')+' ms'}
+			$state=if([CafeTimingTrace]::StartupIsComplete){'complete'}else{'in progress'}
+			$header.Text=('First dashboard paint: '+$readyText+'    |    Startup checks: '+([double]$total).ToString('N1')+' ms ('+$state+')    |    App-observed wait time; overlapping requests are shown individually. Latest 500 operations.')
+		}finally{$list.EndUpdate()}
+	}.GetNewClosure()
+	$refresh.Add_Click($loadRows)
+	& $loadRows
+	[void]$dialog.ShowDialog($form)
+	$dialog.Dispose()
+}
+Complete-CafeTimingOperation -Id $script:DashboardHelpersTimingId -Outcome 'Success'
+
+$script:DashboardActionTilesTimingId=Start-CafeTimingOperation -Type 'Local' -Name 'Dashboard action tiles' -Group Startup
+New-Tile "LAUNCH ALL" 0 { Launch-ProfileApps } -Primary
+New-Tile "Steam" 1 { Start-DetectedSteam }
+New-Tile "Workshop Cleanup" 18 { Show-CafeWorkshopCleanupDialog }
+New-Tile "FACEIT Anti-Cheat" 2 {
+    Start-CafeFaceitAntiCheatTile
+}
+New-Tile "FACEIT Matchmaking" 3 { Start-FaceitWebsiteForSelectedProfile }
+New-Tile "Spotify" 4 { Open-Spotify }
+New-Tile "Logitech G HUB" 5 { Open-GHub }
+Complete-CafeTimingOperation -Id $script:DashboardActionTilesTimingId -Outcome 'Success'
+
+$script:DashboardProfileCardsTimingId=Start-CafeTimingOperation -Type 'Local' -Name 'Profile card creation' -Group Startup
+$script:ProfileDashboardButtons=[ordered]@{}
+$script:ProfileSelector=New-Object System.Windows.Forms.ComboBox
+$script:ProfileSelector.DropDownStyle='DropDownList'
+$script:ProfileSelector.DrawMode='OwnerDrawFixed'
+$script:ProfileSelector.ItemHeight=32
+$script:ProfileSelector.Font=[Drawing.Font]::new('Segoe UI',12,[Drawing.FontStyle]::Bold)
+$script:ProfileSelector.Margin=[Windows.Forms.Padding]::new(5,8,5,4)
+$script:ProfileSelector.AccessibleName='Choose profile'
+$script:ProfileSelector.Dock='Fill'
+$script:ProfileSelector.TabIndex=0
+$script:ProfileSelector.TabStop=$true
+$script:ProfileSelector.BackColor=$script:DashboardPalette.ProfileCard
+$script:ProfileSelector.ForeColor=$script:DashboardPalette.Text
+if([Windows.Forms.SystemInformation]::HighContrast){
+    $script:ProfileSelector.BackColor=[Drawing.SystemColors]::Window
+    $script:ProfileSelector.ForeColor=[Drawing.SystemColors]::WindowText
+}
+foreach($profileName in @($script:GamingProfiles.Keys)){[void]$script:ProfileSelector.Items.Add([string]$profileName)}
+$script:ProfileSelector.SelectedItem=$script:SelectedProfile
+$script:ProfileSelector.Add_DrawItem({
+    param($sender,$e)
+    if($e.Index -lt 0){return}
+    $name=[string]$sender.Items[$e.Index]
+    $color=$script:ProfileAccentColors[$name]
+    $label=if($name -ceq 'FabMode'){$name}else{$name -replace '(?i)mode$',''}
+    $selected=($e.State -band [Windows.Forms.DrawItemState]::Selected) -ne 0
+    $contrast=[Windows.Forms.SystemInformation]::HighContrast
+    if($contrast){$e.Graphics.FillRectangle($(if($selected){[Drawing.SystemBrushes]::Highlight}else{[Drawing.SystemBrushes]::Window}),$e.Bounds)}else{$e.DrawBackground()}
+    $textColor=if($selected){[Drawing.SystemColors]::HighlightText}elseif($contrast){[Drawing.SystemColors]::WindowText}else{$sender.ForeColor}
+    $bounds=$e.Bounds
+    if(-not $contrast){
+        $swatch=[Drawing.SolidBrush]::new($color)
+        try{$e.Graphics.FillRectangle($swatch,$bounds.X+6,$bounds.Y+6,5,[Math]::Max(1,$bounds.Height-12))}finally{$swatch.Dispose()}
+        $bounds.X+=20;$bounds.Width=[Math]::Max(1,$bounds.Width-20)
+    }
+    [Windows.Forms.TextRenderer]::DrawText($e.Graphics,$label,$e.Font,$bounds,$textColor,([Windows.Forms.TextFormatFlags]::VerticalCenter -bor [Windows.Forms.TextFormatFlags]::NoPrefix))
+    $e.DrawFocusRectangle()
+})
+$script:ProfileSelector.Add_SelectedIndexChanged({param($sender,$e)if(-not $script:ProfileDashboardBusy){Update-SelectedProfileCard -Name ([string]$sender.SelectedItem)}})
+$script:ProfileTopRow.Controls.Add($script:ProfileSelector,0,0)
+New-CafeProfileDashboardButton $script:ProfileTopRow 1 'Edit profile' Edit
+New-CafeProfileDashboardButton $script:ProfileTopRow 2 'Do All' DoAll -Primary
+New-CafeProfileDashboardButton $script:ProfileMainRow 0 'Apply profile' Apply -Primary
+New-CafeProfileDashboardButton $script:ProfileMainRow 1 'Game graphics' Graphics -Primary
+New-CafeProfileDashboardButton $script:ProfileMainRow 2 'Play + Exec' Play -Primary
+New-CafeProfileDashboardButton $script:ProfileQuickRow 0 'logFc' LogFc
+New-CafeProfileDashboardButton $script:ProfileQuickRow 1 'rdyrepeek' Repeek
+New-CafeProfileDashboardButton $script:ProfileQuickRow 2 'Capture CS2 settings' Capture
+Complete-CafeTimingOperation -Id $script:DashboardProfileCardsTimingId -Outcome 'Success'
+
+$script:DashboardToolsTilesTimingId=Start-CafeTimingOperation -Type 'Local' -Name 'Tools & Apps tiles' -Group Startup
+New-Tile "Mouse Pointer Options" 11 { Open-MousePointerOptions }
+New-Tile "NVIDIA Control Panel" 12 { Open-NvidiaControlPanel }
+New-Tile "Detect PC" 15 { Show-PCDiagnostics }
+New-Tile "Check for Updates" 16 { Check-CafeLauncherUpdates -Manual -Window $form }
+New-Tile "Exit" 17 { $form.Close() }
+New-Tile "Startup & API Timings" 19 { Show-CafeStartupApiTimings }
+Complete-CafeTimingOperation -Id $script:DashboardToolsTilesTimingId -Outcome 'Success'
+$script:DashboardDpiControlsTimingId=Start-CafeTimingOperation -Type 'Local' -Name 'Manual DPI controls' -Group Startup
+$manualDpiPanel=New-Object System.Windows.Forms.Panel
+$manualDpiPanel.Size=New-Object System.Drawing.Size(198,58)
+$manualDpiPanel.Margin=New-Object System.Windows.Forms.Padding(3)
+$manualDpiPanel.BackColor=$PANEL
+
+$manualDpiLabel=New-Object System.Windows.Forms.Label
+$manualDpiLabel.Text='DPI (100 - 25600)'
+$manualDpiLabel.Location=New-Object System.Drawing.Point(10,3)
+$manualDpiLabel.Size=New-Object System.Drawing.Size(178,16)
+$manualDpiLabel.Font=New-Object System.Drawing.Font('Segoe UI',8)
+$manualDpiLabel.ForeColor=$WHITE
+$manualDpiPanel.Controls.Add($manualDpiLabel)
+
+$script:ManualDpiInput=New-Object System.Windows.Forms.TextBox
+$script:ManualDpiInput.Text=''
+$script:ManualDpiInput.Location=New-Object System.Drawing.Point(10,26)
+$script:ManualDpiInput.Size=New-Object System.Drawing.Size(54,24)
+$script:ManualDpiInput.MaxLength=5
+$script:ManualDpiInput.Font=New-Object System.Drawing.Font('Segoe UI',9)
+$script:ManualDpiInput.ForeColor=$WHITE
+$script:ManualDpiInput.BackColor=$BG
+$manualDpiPanel.Controls.Add($script:ManualDpiInput)
+
+$script:ManualDpiChangeButton=New-Object System.Windows.Forms.Button
+$script:ManualDpiChangeButton.Text='Change DPI'
+$script:ManualDpiChangeButton.Location=New-Object System.Drawing.Point(72,22)
+$script:ManualDpiChangeButton.Size=New-Object System.Drawing.Size(116,30)
+$script:ManualDpiChangeButton.Font=New-Object System.Drawing.Font('Segoe UI',8,[System.Drawing.FontStyle]::Bold)
+$script:ManualDpiChangeButton.FlatStyle='Flat'
+$script:ManualDpiChangeButton.FlatAppearance.BorderSize=0
+$script:ManualDpiChangeButton.BackColor=$BLUE
+$script:ManualDpiChangeButton.ForeColor=$WHITE
+$script:ManualDpiChangeButton.Cursor=[System.Windows.Forms.Cursors]::Hand
+$script:ManualDpiChangeButton.Add_Click({
+    try {
+        $dpi=ConvertTo-ManualLogitechDPI -Text $script:ManualDpiInput.Text
+        Write-Log ('Clicked: Change DPI ('+$dpi+')')
+        Invoke-LogitechDpiButton -DPI $dpi
+    } catch {
+        Write-Log ('Invalid custom Logitech DPI: '+$_.Exception.Message) 'ERROR'
+        [void][System.Windows.Forms.MessageBox]::Show($_.Exception.Message,'Change DPI','OK','Warning')
+        $script:ManualDpiInput.Focus()
+        $script:ManualDpiInput.SelectAll()
+    }
+})
+$manualDpiPanel.Controls.Add($script:ManualDpiChangeButton)
+$script:ManualDpiInput.Add_KeyDown({
+    param($sender,$eventArgs)
+    if($eventArgs.KeyCode -eq [System.Windows.Forms.Keys]::Enter){
+        $eventArgs.SuppressKeyPress=$true
+        $script:ManualDpiChangeButton.PerformClick()
+    }
+})
+$toolsFlow.Controls.Add($manualDpiPanel)
+Complete-CafeTimingOperation -Id $script:DashboardDpiControlsTimingId -Outcome 'Success'
+# New-Tile "Set DPI 800 (Onboard)" 19
+
+
+$script:DashboardLogControlsTimingId=Start-CafeTimingOperation -Type 'Local' -Name 'LIVE LOGS controls' -Group Startup
+$logPane=New-Object System.Windows.Forms.TableLayoutPanel
+$logPane.Dock='Fill'
+$logPane.ColumnCount=4
+$logPane.RowCount=2
+$logPane.BackColor=$script:DashboardPalette.Panel
+$logPane.Margin=New-Object System.Windows.Forms.Padding(15,0,15,0)
+$roundedLogPane=$logPane
+$logPane.Add_SizeChanged({Update-CafeDashboardRoundedRegion -Control $roundedLogPane -Radius 10}.GetNewClosure())
+[void]$logPane.ColumnStyles.Add((New-Object System.Windows.Forms.ColumnStyle('Percent',100)))
+[void]$logPane.ColumnStyles.Add((New-Object System.Windows.Forms.ColumnStyle('Absolute',110)))
+[void]$logPane.ColumnStyles.Add((New-Object System.Windows.Forms.ColumnStyle('Absolute',110)))
+[void]$logPane.ColumnStyles.Add((New-Object System.Windows.Forms.ColumnStyle('Absolute',110)))
+[void]$logPane.RowStyles.Add((New-Object System.Windows.Forms.RowStyle('Absolute',42)))
+[void]$logPane.RowStyles.Add((New-Object System.Windows.Forms.RowStyle('Percent',100)))
+$root.Controls.Add($logPane,0,2)
+$statusLine=New-CafeLabel -Text 'Ready - check logs for detailed operation results.' -FontSize 9
+$statusLine.ForeColor=$script:DashboardPalette.Muted
+$script:StatusLine=$statusLine
+$logPane.Controls.Add($statusLine,0,0)
+$logToggle=New-Object System.Windows.Forms.Button
+$logToggle.Text='Show Logs'
+Style-CafeDashboardButton -Button $logToggle
+$logToggle.Dock='Fill'
+$logPane.Controls.Add($logToggle,1,0)
+$clearLogs=New-Object System.Windows.Forms.Button
+$clearLogs.Text='Clear Logs'
+Style-CafeDashboardButton -Button $clearLogs
+$clearLogs.Dock='Fill'
+$logPane.Controls.Add($clearLogs,2,0)
+$sendLogs=New-Object System.Windows.Forms.Button
+$sendLogs.Text='Send Logs'
+Style-CafeDashboardButton -Button $sendLogs
+$sendLogs.Dock='Fill'
+$logPane.Controls.Add($sendLogs,3,0)
+$script:ClearLogsButton=$clearLogs
+$script:LogBox=New-Object System.Windows.Forms.RichTextBox
+$script:LogBox.Dock='Fill'
+$script:LogBox.Multiline=$true
+$script:LogBox.ReadOnly=$true
+$script:LogBox.BorderStyle=[System.Windows.Forms.BorderStyle]::FixedSingle
+$script:LogBox.DetectUrls=$false
+$script:LogBox.ScrollBars=[System.Windows.Forms.RichTextBoxScrollBars]::Both
+$script:LogBox.WordWrap=$false
+$script:LogBox.BackColor=$script:DashboardPalette.LogBackground
+$script:LogBox.ForeColor=$script:DashboardPalette.LogText
+$script:LogBox.Font=New-Object System.Drawing.Font('Consolas',9)
+$script:LogBaseColor=$script:LogBox.ForeColor
+$script:LogBaseFont=$script:LogBox.Font
+$script:LogBoldFont=New-Object System.Drawing.Font($script:LogBox.Font,[System.Drawing.FontStyle]::Bold)
+$script:LiveLogHydrationTimer=New-Object System.Windows.Forms.Timer
+$script:LiveLogHydrationTimer.Interval=15
+$script:LiveLogHydrationTimer.Add_Tick({
+    if(-not $script:LogBox -or $script:LogBox.IsDisposed){$script:LiveLogHydrationTimer.Stop();return}
+    try{
+        $worker=$script:LiveLogHydrationWorker
+        if($worker){
+            if($worker.IsBusy){return}
+            $script:LiveLogHydrationWorker=$null
+            if($form -and $form.IsDisposed){
+                $script:LiveLogHydrating=$false
+                if($script:LiveLogHydrationTimingId){Complete-CafeTimingOperation -Id $script:LiveLogHydrationTimingId -Outcome 'Canceled';$script:LiveLogHydrationTimingId=0}
+                $script:LiveLogHydrationTimer.Stop();return
+            }
+            if($worker.ErrorText){
+                [System.Threading.Monitor]::Enter($script:LogFileSyncRoot)
+                try{$script:LiveLogPendingEntries.Clear();$script:LiveLogHydrating=$false}
+                finally{[System.Threading.Monitor]::Exit($script:LogFileSyncRoot)}
+                $script:LogBox.Clear()
+                if($script:ClearLogsButton -and -not $script:ClearLogsButton.IsDisposed){$script:ClearLogsButton.Enabled=$true}
+                if($script:StatusLine -and -not $script:StatusLine.IsDisposed){$script:StatusLine.Text='Could not load log history; hide and reopen Show Logs to retry.'}
+                if($script:LiveLogHydrationTimingId){Complete-CafeTimingOperation -Id $script:LiveLogHydrationTimingId -Outcome 'Failed';$script:LiveLogHydrationTimingId=0}
+                Write-Log ('Retained log load failed: '+$worker.ErrorText) 'WARN'
+                $script:LiveLogHydrationTimer.Stop();return
+            }
+            $script:LiveLogHydrationEntries=[string[]]$worker.Entries
+            $script:LiveLogHydrationIndex=0
+            if($script:LiveLogHydrationEntries.Count -eq 0){Complete-LiveLogHistoryHydration;return}
+        }
+        $processed=0
+        while($script:LiveLogHydrationIndex -lt $script:LiveLogHydrationEntries.Count -and $processed -lt 15){
+            Add-LiveLogLine -Line $script:LiveLogHydrationEntries[$script:LiveLogHydrationIndex] -NoScroll
+            $script:LiveLogHydrationIndex++
+            $processed++
+        }
+        if($processed -gt 0){$script:LogBox.SelectionStart=$script:LogBox.TextLength;$script:LogBox.SelectionLength=0;$script:LogBox.ScrollToCaret()}
+        if($script:LiveLogHydrationIndex -ge $script:LiveLogHydrationEntries.Count){Complete-LiveLogHistoryHydration}
+    }catch{
+        $script:LiveLogHydrationTimer.Stop()
+        [System.Threading.Monitor]::Enter($script:LogFileSyncRoot)
+        try{$script:LiveLogPendingEntries.Clear();$script:LiveLogHydrating=$false}
+        finally{[System.Threading.Monitor]::Exit($script:LogFileSyncRoot)}
+        if($script:ClearLogsButton -and -not $script:ClearLogsButton.IsDisposed){$script:ClearLogsButton.Enabled=$true}
+        if($script:StatusLine -and -not $script:StatusLine.IsDisposed){$script:StatusLine.Text='Could not display log history; hide and reopen Show Logs to retry.'}
+        if($script:LiveLogHydrationTimingId){Complete-CafeTimingOperation -Id $script:LiveLogHydrationTimingId -Outcome 'Failed';$script:LiveLogHydrationTimingId=0}
+        Write-Log ('Retained log display failed: '+$_.Exception.Message) 'WARN'
+    }
+})
+$logContextMenu=New-Object System.Windows.Forms.ContextMenuStrip
+$copyLogSelection=New-Object System.Windows.Forms.ToolStripMenuItem('Copy')
+$copyLogSelection.Add_Click({
+    if($script:LogBox -and -not $script:LogBox.IsDisposed -and $script:LogBox.SelectionLength -gt 0){
+        $script:LogBox.Copy()
+    }
+})
+$logContextMenu.Items.Add($copyLogSelection) | Out-Null
+$logContextMenu.Add_Opening({
+    $copyLogSelection.Enabled=($script:LogBox -and -not $script:LogBox.IsDisposed -and $script:LogBox.SelectionLength -gt 0)
+})
+$script:LogBox.ContextMenuStrip=$logContextMenu
+$logPane.Controls.Add($script:LogBox,0,1)
+$logPane.SetColumnSpan($script:LogBox,4)
+$script:LogBox.Visible=$false
+$script:LogsExpanded=$false
+$script:LiveRemoteLogTimer=New-Object Windows.Forms.Timer
+$script:LiveRemoteLogTimer.Interval=1000
+$script:LiveRemoteLogTimer.Add_Tick({
+    if(-not $script:LiveLogHydrated -or $script:FaceitDeviceSettings.Environment -cne 'HomePC' -or
+       -not $script:LogBox -or $script:LogBox.IsDisposed -or -not $script:LogBox.Visible){return}
+    $stream=$null
+    try{
+        $share=[IO.FileShare]::ReadWrite -bor [IO.FileShare]::Delete
+        $stream=[IO.File]::Open($script:LogPath,[IO.FileMode]::Open,[IO.FileAccess]::Read,$share)
+        if($stream.Length -lt $script:LiveRemoteLogOffset){$script:LiveRemoteLogOffset=0}
+        if($stream.Length -eq $script:LiveRemoteLogOffset){return}
+        $stream.Position=$script:LiveRemoteLogOffset
+        $bytes=New-Object byte[] ([int][Math]::Min(32768,($stream.Length-$stream.Position)))
+        if($bytes.Length -eq 0){return}
+        $read=$stream.Read($bytes,0,$bytes.Length)
+        if($read -eq 0){return}
+        $last=[Array]::LastIndexOf($bytes,[byte]10,($read-1),$read)
+        if($last -lt 0){
+            if($read -eq 32768){$script:LiveRemoteLogOffset+=$read}
+            return
+        }
+        $script:LiveRemoteLogOffset+=$last+1
+        foreach($line in ([Text.Encoding]::UTF8.GetString($bytes,0,($last+1)) -split '\r?\n')){
+            if($line -cmatch '^\d{2}:\d{2}:\d{2} \[remote\] '){Add-LiveLogLine -Line $line}
+        }
+    }catch [IO.IOException]{}catch [UnauthorizedAccessException]{}
+    finally{if($stream){$stream.Dispose()}}
+})
+
+$logToggle.Add_Click({
+    $script:LogsExpanded= -not $script:LogsExpanded
+    $root.RowStyles[2].Height=if($script:LogsExpanded){185}else{44}
+    $script:LogBox.Visible=$script:LogsExpanded
+    $logToggle.Text=if($script:LogsExpanded){'Hide Logs'}else{'Show Logs'}
+    if($script:LogsExpanded){Initialize-LiveLogHistory;$script:LiveRemoteLogTimer.Start()}else{$script:LiveRemoteLogTimer.Stop()}
+})
+$clearLogs.Add_Click({
+    if($script:LogBox){$script:LogBox.Clear()}
+    [System.Threading.Monitor]::Enter($script:LogFileSyncRoot)
+    try{try{Set-Content -LiteralPath $script:LogPath -Value '' -Encoding UTF8}catch{}}
+    finally{[System.Threading.Monitor]::Exit($script:LogFileSyncRoot)}
+    $script:LiveRemoteLogOffset=0
+    Write-Log 'Logs cleared.'
+})
+$sendLogs.Add_Click({
+    if($script:SentryLogWorker -and $script:SentryLogWorker.IsBusy){return}
+    if([string]::IsNullOrWhiteSpace($script:SentryDsn)){
+        Write-Log 'Send Logs is not configured: add the Sentry project DSN to cafe.bat.' 'ERROR'
+        $null=[System.Windows.Forms.MessageBox]::Show('Send Logs needs the CafeLauncher Sentry project DSN.','Send Logs','OK','Warning')
+        return
+    }
+    try{
+        $sendLogs.Enabled=$false
+        Write-Log 'Sending CafeLauncher.log to Sentry...' 'INFO'
+        $script:SentryLogWorker=New-CafeSentryLogWorker
+        $script:SentryLogWorker.Add_RunWorkerCompleted({
+            $sendLogs.Enabled=$true
+            $worker=$script:SentryLogWorker
+            $script:SentryLogWorker=$null
+            if($worker.ErrorText){
+                Write-Log ('Send Logs failed: '+$worker.ErrorText) 'ERROR'
+                if(-not $form.IsDisposed){$null=[System.Windows.Forms.MessageBox]::Show($worker.ErrorText,'Send Logs Failed','OK','Error')}
+            }elseif($worker.ReportId){
+                Write-Log ('Logs sent to Sentry. Report ID: '+$worker.ReportId) 'RESULT'
+                if(-not $form.IsDisposed){$null=[System.Windows.Forms.MessageBox]::Show(('Logs sent. Report ID: '+$worker.ReportId),'Send Logs','OK','Information')}
+            }else{
+                Write-Log 'Send Logs failed without a report ID.' 'ERROR'
+                if(-not $form.IsDisposed){$null=[System.Windows.Forms.MessageBox]::Show('The report was not accepted. Try again.','Send Logs Failed','OK','Error')}
+            }
+            $worker.Dispose()
+        })
+        $script:SentryLogWorker.RunWorkerAsync()
+    }catch{
+        $sendLogs.Enabled=$true
+        $script:SentryLogWorker=$null
+        Write-Log ('Send Logs could not start: '+$_.Exception.Message) 'ERROR'
+        $null=[System.Windows.Forms.MessageBox]::Show($_.Exception.Message,'Send Logs Failed','OK','Error')
+    }
+})
+Complete-CafeTimingOperation -Id $script:DashboardLogControlsTimingId -Outcome 'Success'
+Write-Log ('CafeLauncher dashboard ready. Log file: '+$script:LogPath)
+$script:ProfileRefreshStatus['FabMode']='Checking'
+Update-SelectedProfileCard -Name 'FabMode'
+function Start-CafeInitialProfileRefresh {
+    $script:InitialProfileRefreshTimingId=Start-CafeTimingOperation -Type 'Local' -Name 'Initial selected profile refresh' -Group Startup
+    if($script:PendingSync['FabMode']){Set-CafeCloudReadSourceDisplay LocalPending;Complete-CafeTimingOperation $script:InitialProfileRefreshTimingId;Complete-CafeStartupPart $true;return}
+    $script:StartupProfileToken=Get-CafeStartupProfileToken
+    $script:StartupProfileInvalid=$false
+    try{
+        $definitions=$(foreach($name in @('Get-CafeHttpBytes','ConvertFrom-CafeCloudJson','Assert-CafeCloudSnapshot','ConvertTo-CafeGraphicsPreset','Expand-CafeFeatureSource','Get-CafeCS2CfgSensitivity','ConvertTo-CafeCS2Sensitivity','Get-CafeBackendSnapshotData','Get-CafeMirrorSnapshotData')){
+            'function '+$name+' {'+(Get-Command $name -CommandType Function).Definition+'}'
+        }) -join [Environment]::NewLine
+        $script:StartupProfileJob=Start-Job -ScriptBlock {
+            param($defs,$cfg,$scale,$backend,$mirror)
+            $ErrorActionPreference='Stop'
+            $script:GamingProfiles=@{FabMode=@{ConfigFile=$cfg;ScalingMode=$scale}}
+            $script:BackendBaseUrl=$backend;$script:MirrorRawBase=$mirror
+            . ([scriptblock]::Create($defs))
+            try{Get-CafeBackendSnapshotData 'FabMode'}catch{Get-CafeMirrorSnapshotData 'FabMode'}
+        } -ArgumentList $definitions,$script:GamingProfiles['FabMode'].ConfigFile,$script:GamingProfiles['FabMode'].ScalingMode,$script:BackendBaseUrl,$script:MirrorRawBase
+        $script:StartupProfileTimer=New-Object System.Windows.Forms.Timer
+        $script:StartupProfileTimer.Interval=100
+        $script:StartupProfileTimer.Add_Tick({Complete-CafeInitialProfileRefresh})
+        $script:StartupProfileTimer.Start()
+    }catch{if(Get-Variable StartupProfileJob -Scope Script -ErrorAction SilentlyContinue){Remove-Job $script:StartupProfileJob -Force;Remove-Variable StartupProfileJob -Scope Script};$script:ProfileRefreshStatus['FabMode']='LocalFallback';Set-CafeCloudReadSourceDisplay LocalFallback;Complete-CafeTimingOperation $script:InitialProfileRefreshTimingId Failed;Complete-CafeStartupPart $true}
+}
+function Complete-CafeInitialProfileRefresh {
+    if($script:StartupProfileJob.State -notin @('Completed','Failed','Stopped') -or -not $form.Enabled){return}
+    $script:StartupProfileTimer.Stop();$script:StartupProfileTimer.Dispose()
+    try{
+        if($script:StartupProfileInvalid -or $script:SelectedProfile -cne 'FabMode' -or $script:PendingSync['FabMode'] -or (Get-CafeStartupProfileToken) -cne $script:StartupProfileToken){
+            Complete-CafeTimingOperation $script:InitialProfileRefreshTimingId Skipped;return
+        }
+        $snapshot=Receive-Job $script:StartupProfileJob -ErrorAction Stop
+        if(-not $snapshot -or @($snapshot).Count -ne 1){throw 'Missing initial profile response.'}
+        $source=Refresh-ProfileFromBackend -ProfileName 'FabMode' -StartupSnapshot $snapshot -TimingGroup Startup
+        if($source -ne 'Superseded'){Update-SelectedProfileCard -Name 'FabMode'}
+        Complete-CafeTimingOperation $script:InitialProfileRefreshTimingId $(if($source -in @('Backend','GitHubMirror')){'Success'}else{'Failed'})
+    }catch{
+        if(-not $script:StartupProfileInvalid){$script:ProfileRefreshStatus['FabMode']='LocalFallback';Set-CafeCloudReadSourceDisplay LocalFallback;Update-SelectedProfileCard -Name 'FabMode'}
+        Complete-CafeTimingOperation $script:InitialProfileRefreshTimingId Failed
+    }finally{Remove-Job $script:StartupProfileJob -Force;Remove-Variable StartupProfileJob -Scope Script;Complete-CafeStartupPart $true}
+}
+$script:DashboardFinalizationTimingId=Start-CafeTimingOperation -Type 'Local' -Name 'Dashboard finalization' -Group Startup
+$footer=New-CafeLabel -Text '  CAFE | Checking profile and updates...' -FontSize 9
+$footer.ForeColor=$script:DashboardPalette.Muted
+$root.Controls.Add($footer,0,3)
+function Complete-CafeStartupPart([bool]$Profile){
+    if($Profile -and $script:ProfileRefreshStatus['FabMode'] -eq 'Checking'){$script:ProfileRefreshStatus['FabMode']='';if($script:SelectedProfile -eq 'FabMode'){Update-SelectedProfileCard 'FabMode'}}
+    [CafeTimingTrace]::MarkStartupPart($Profile)
+    Write-CafeStageMarker $(if($Profile){'ProfileSettled'}else{'UpdateSettled'})
+    if([CafeTimingTrace]::StartupIsComplete -and $footer -and -not $footer.IsDisposed){$footer.Text='  CAFE | Checks finished | %TEMP%\CafeLauncher.log'}
+}
+
+$form.Add_FormClosed({
+    if(Get-Variable StartupProfileJob -Scope Script -ErrorAction SilentlyContinue){$script:StartupProfileTimer.Stop();$script:StartupProfileTimer.Dispose();Remove-Job $script:StartupProfileJob -Force}
+    if($startupTimer){try{$startupTimer.Stop();$startupTimer.Dispose()}catch{}}
+    if($script:BackendRetryTimer){$script:BackendRetryTimer.Stop();$script:BackendRetryTimer.Dispose();$script:BackendRetryTimer=$null}
+    $script:BackendSyncToken=$null
+    if($script:LogihubDownloadTimer){$script:LogihubDownloadTimer.Stop();$script:LogihubDownloadTimer.Dispose();$script:LogihubDownloadTimer=$null}
+    if($script:LiveDpiVerificationTimer){$script:LiveDpiVerificationTimer.Stop();$script:LiveDpiVerificationTimer.Dispose();$script:LiveDpiVerificationTimer=$null}
+    $script:LogihubRequestedDPI=$null
+    if ($script:ColorWatchTimer) {
+        try {$script:ColorWatchTimer.Stop();$script:ColorWatchTimer.Dispose()}catch{}
+        Write-Log 'Color Watch stopped because the launcher closed.'
+    }
+    if($script:LogBoldFont){$script:LogBoldFont.Dispose();$script:LogBoldFont=$null}
+})
+# PC detection remains available on demand
+$script:StartupInventoryRunning=$false
+$script:StartupOverlay=$null
+$script:StartupOverlayLabel=$null
+$script:CafeLauncherUpdateWorker=$null
+$script:BackendRetryTimer=New-Object System.Windows.Forms.Timer
+$script:BackendRetryTimer.Interval=60000
+$script:BackendRetryTimer.Add_Tick({Start-CafeBackendRetryHealthCheck})
+$startupTimer=New-Object System.Windows.Forms.Timer
+$startupTimer.Interval=350
+$startupTimer.Add_Tick({
+    $startupTimer.Stop()
+    $startupTimer.Dispose()
+    Start-CafeInitialProfileRefresh
+    Start-CafeLauncherUpdateCheckAsync
+})
+$form.Add_Paint({if($null -eq [CafeTimingTrace]::DashboardReadyMs){[CafeTimingTrace]::MarkDashboardReady();Close-CafeSplash;$startupTimer.Start()}})
+if($env:CAFE_STARTUP_STAGE_MARKERS -ceq '1'){$form.Add_Paint({Write-CafeStageMarker FirstPaint})}
+$form.Add_Shown({
+    Complete-CafeTimingOperation -Id $script:CafeLauncherInitializationTimingId -Outcome 'Success'
+    Complete-CafeTimingOperation -Id $script:DashboardConstructionTimingId -Outcome 'Success'
+    $script:BackendRetryTimer.Start()
+})
+if(Test-Path Function:Start-CafeGitHubCoreBackgroundUpdateBanner){$form.Add_Shown({Start-CafeGitHubCoreBackgroundUpdateBanner $form $subtitle})}
+Complete-CafeTimingOperation -Id $script:DashboardFinalizationTimingId -Outcome 'Success'
+Write-CafeStageMarker 'FormConstructed'
+try{[void]$form.ShowDialog()}finally{
+    Close-CafeSplash
+    if(Get-Variable CafeStageStream -Scope Script -EA Ignore){try{$script:CafeStageStream.Dispose()}catch{}}
+}

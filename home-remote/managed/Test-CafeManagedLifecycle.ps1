@@ -77,9 +77,7 @@ try{
             return ,([IO.File]::ReadAllBytes((Join-Path $script:fixtureBundle $asset)))
         }
     }
-    # Protect the automatic HOME in the module scope just as an inherited
-    # read-only host variable is protected. Exercise the real signed Stage
-    # entry, while mocking only GitHub's response transport.
+    # Exercise both distributions with an inherited read-only automatic HOME.
     $fixtureHome=Join-Path $fixture 'protected-home'
     & $github {
         param($protectedHome)
@@ -90,7 +88,7 @@ try{
     Assert-Cafe ($staged.Status -eq 'Staged' -and $staged.Version -eq $manifest2.version) ('Downloader or stager rejected the release: '+$staged.Status)
     Assert-Cafe ((Get-CafeManagedCurrent -Root $install).Version -eq $manifest1.version) 'Download must not activate itself.'
     Assert-Cafe ((& $github { $script:fixtureDownloadCount }) -eq 3) 'Only the three fixed assets may be downloaded.'
-    Assert-Cafe ((& $github { $HOME }) -ceq $fixtureHome) 'Managed staging must not overwrite the automatic HOME variable.'
+    Assert-Cafe ((& $github { $HOME }) -ceq $fixtureHome) 'Home staging must not overwrite automatic HOME.'
     $null=Switch-CafeManagedRelease -Root $install -Version $manifest2.version -IdleCheck {return $false}
     Assert-Cafe ((Get-CafeManagedCurrent -Root $install).Version -eq $manifest1.version) 'Busy activation must leave the original pair selected.'
     $null=Switch-CafeManagedRelease -Root $install -Version $manifest2.version -IdleCheck {return $true}
@@ -121,6 +119,7 @@ try{
     $stagedCore=Invoke-CafeManagedGitHubStage -CoreOnly -Root $coreStore
     Assert-Cafe ($stagedCore.Status -ceq 'Staged' -and $stagedCore.Version -ceq $core.version -and -not $stagedCore.AgentPath) 'Core feed did not stage just the verified launcher.'
     Assert-Cafe ((& $github { $script:fixtureDownloadCount }) -eq 3) 'Internet Cafe fetched an unexpected release asset.'
+    Assert-Cafe ((& $github { $HOME }) -ceq $fixtureHome) 'Core staging must not overwrite automatic HOME.'
     Assert-Cafe ((Get-CafeManagedCurrent -CoreOnly -Root $coreStore).Status -ceq 'NoCurrent') 'Core download activated itself.'
     Assert-Cafe ((Switch-CafeManagedRelease -CoreOnly -Root $coreStore -Version $core.version -IdleCheck {$true}).Status -ceq 'Activated') 'Core fixture could not activate the staged package.'
     Assert-Cafe ((Confirm-CafeManagedRelease -CoreOnly -Root $coreStore -Version $core.version).Status -ceq 'Confirmed') 'Core fixture could not confirm initial health.'

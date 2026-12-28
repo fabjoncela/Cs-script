@@ -1,0 +1,2301 @@
+function Find-App {
+    param([string[]]$Paths)
+    foreach ($path in $Paths) {
+        if(-not $path){continue}
+        try{if((Test-Path -LiteralPath $path -PathType Leaf -ErrorAction Stop) -and [IO.File]::Exists($path)){return $path}}catch{}
+    }
+    return $null
+}
+function Launch-App {
+    param([string[]]$Paths,[string]$Name)
+    $path = Find-App -Paths $Paths
+    if ($path) {
+        try {
+            Start-Process -FilePath $path
+        } catch {
+            Write-Log "Could not launch $Name`: $($_.Exception.Message)" "ERROR"
+            [System.Windows.Forms.MessageBox]::Show(
+                "Could not launch $Name.`n$($_.Exception.Message)",
+                "Cafe Launcher"
+            )
+        }
+    } else {
+        Write-Log "$Name was not found on this PC." "WARN"
+        [System.Windows.Forms.MessageBox]::Show(
+            "$Name was not found on this PC.",
+            "Cafe Launcher"
+        )
+    }
+}
+function Get-ChromePath {
+    return Find-App -Paths @(
+        "$env:ProgramFiles\Google\Chrome\Application\chrome.exe",
+        "${env:ProgramFiles(x86)}\Google\Chrome\Application\chrome.exe",
+        "$env:LOCALAPPDATA\Google\Chrome\Application\chrome.exe"
+    )
+}
+function Open-FaceitMatchmaking {
+    $chrome = Get-ChromePath
+    if ($chrome) {
+        Start-Process -FilePath $chrome -ArgumentList "https://www.faceit.com/en/matchmaking"
+    } else {
+        Start-Process "https://www.faceit.com/en/matchmaking"
+    }
+}
+function Open-Spotify {
+    $chrome = Get-ChromePath
+    if ($chrome) {
+        Start-Process -FilePath $chrome -ArgumentList "https://open.spotify.com/"
+    } else {
+        Start-Process "https://open.spotify.com/"
+    }
+}
+function Assert-LaunchWebsiteUrl {
+    param([string]$Url)
+    $value=([string]$Url).Trim()
+    if($value.Length -gt 2048 -or [string]::IsNullOrWhiteSpace($value) -or $value -match '[\x00-\x1f\x7f]'){throw 'Website must be a valid web URL (max 2048 characters).'}
+    $uri=$null
+    if(-not [Uri]::TryCreate($value,[UriKind]::Absolute,[ref]$uri) -or $uri.Scheme -notin @('http','https') -or [string]::IsNullOrWhiteSpace($uri.Host) -or -not [string]::IsNullOrEmpty($uri.UserInfo)){throw 'Enter an absolute http:// or https:// URL without login credentials.'}
+    return $uri.AbsoluteUri
+}
+function Get-ProfileLaunchWebsite {
+    param([string]$ProfileName)
+    $profile=$script:GamingProfiles[$ProfileName]
+    if(-not $profile){return 'https://metastack.gg/'}
+    try{return Assert-LaunchWebsiteUrl ([string]$profile.LaunchWebsiteUrl)}
+    catch{Write-Log "Invalid saved website for $ProfileName; using Metastack." 'WARN';return 'https://metastack.gg/'}
+}
+function Open-ProfileWebsite {
+    param([string]$Url)
+    $safeUrl=Assert-LaunchWebsiteUrl $Url
+    $chrome=Get-ChromePath
+    if($chrome){Start-Process -FilePath $chrome -ArgumentList $safeUrl}
+    else{Start-Process $safeUrl}
+}
+function Open-Metastack {
+    $chrome = Get-ChromePath
+    if ($chrome) {
+        Start-Process -FilePath $chrome -ArgumentList "https://metastack.gg/"
+    } else {
+        Start-Process "https://metastack.gg/"
+    }
+}
+function Open-MousePointerOptions {
+    Start-Process -FilePath "$env:windir\System32\control.exe" -ArgumentList "main.cpl,,2"
+}
+
+if (-not ("FabMouseNative" -as [type])) {
+    Add-Type @"
+using System;
+using System.Runtime.InteropServices;
+
+public static class FabMouseNative {
+    [DllImport("user32.dll", SetLastError=true)]
+    public static extern bool SystemParametersInfo(
+        uint action, uint uiParam, IntPtr pvParam, uint flags);
+}
+"@
+}
+function Apply-ProfileMouse {
+    param(
+        [string]$ProfileName = 'FabMode',
+        [ValidateRange(1,20)][int]$PointerSpeed = 10,
+        [bool]$DisableAcceleration = $true,
+        [switch]$SkipPointerOptions,
+        [switch]$WebAction
+    )
+    $mousePath = "HKCU:\Control Panel\Mouse"
+    if ($DisableAcceleration) {
+        $accelSetting = '0'; $threshold1 = 0; $threshold2 = 0; $acceleration = 0
+    } else {
+        $accelSetting = '1'; $threshold1 = 6; $threshold2 = 10; $acceleration = 1
+    }
+    $accelDescription = if ($DisableAcceleration) { 'disabled' } else { 'enabled' }
+    Write-Log "$ProfileName mouse settings started."
+
+    try {
+        $currentMouse=Get-ItemProperty -Path $mousePath -ErrorAction Stop
+        $pointerRegistryMatches=[string]$currentMouse.MouseSensitivity -eq [string]$PointerSpeed
+        $accelerationRegistryMatches=[string]$currentMouse.MouseSpeed -eq $accelSetting -and
+            [string]$currentMouse.MouseThreshold1 -eq [string]$threshold1 -and
+            [string]$currentMouse.MouseThreshold2 -eq [string]$threshold2
+        $liveSpeedReadOk=$false
+        $liveSpeed=-1
+        $liveSpeedPtr=[Runtime.InteropServices.Marshal]::AllocHGlobal(4)
+        try {
+            [Runtime.InteropServices.Marshal]::WriteInt32($liveSpeedPtr,0)
+            $liveSpeedReadOk=[FabMouseNative]::SystemParametersInfo(0x0070,0,$liveSpeedPtr,0)
+            if($liveSpeedReadOk){$liveSpeed=[Runtime.InteropServices.Marshal]::ReadInt32($liveSpeedPtr)}
+        } finally {[Runtime.InteropServices.Marshal]::FreeHGlobal($liveSpeedPtr)}
+        $liveMouseReadOk=$false
+        $liveMouse=@(-1,-1,-1)
+        $liveMousePtr=[Runtime.InteropServices.Marshal]::AllocHGlobal(12)
+        try {
+            [Runtime.InteropServices.Marshal]::WriteInt32($liveMousePtr,0,0)
+            [Runtime.InteropServices.Marshal]::WriteInt32($liveMousePtr,4,0)
+            [Runtime.InteropServices.Marshal]::WriteInt32($liveMousePtr,8,0)
+            $liveMouseReadOk=[FabMouseNative]::SystemParametersInfo(0x0003,0,$liveMousePtr,0)
+            if($liveMouseReadOk){$liveMouse=@(
+                [Runtime.InteropServices.Marshal]::ReadInt32($liveMousePtr,0),
+                [Runtime.InteropServices.Marshal]::ReadInt32($liveMousePtr,4),
+                [Runtime.InteropServices.Marshal]::ReadInt32($liveMousePtr,8))}
+        } finally {[Runtime.InteropServices.Marshal]::FreeHGlobal($liveMousePtr)}
+        $liveSpeedMatches=$liveSpeedReadOk -and $liveSpeed -eq $PointerSpeed
+        $liveAccelerationMatches=$liveMouseReadOk -and $liveMouse[0] -eq $threshold1 -and
+            $liveMouse[1] -eq $threshold2 -and $liveMouse[2] -eq $acceleration
+        $pointerAlreadyMatched=$pointerRegistryMatches -and $liveSpeedMatches
+        $accelerationAlreadyMatched=$accelerationRegistryMatches -and $liveAccelerationMatches
+        if($pointerAlreadyMatched){Write-Log "Windows pointer speed already matched $PointerSpeed in registry and live session; no write was needed."}
+        if($accelerationAlreadyMatched){Write-Log "Windows mouse acceleration already matched $accelDescription in registry and live session; no write was needed."}
+        if($pointerAlreadyMatched -and $accelerationAlreadyMatched){
+            $runName=if($script:ActiveRunName){$script:ActiveRunName}else{$ProfileName}
+            $accelActual=if($DisableAcceleration){'disabled'}else{'enabled'}
+            Set-RunOutcome -Run $runName -Setting 'Windows pointer speed' -Requested ([string]$PointerSpeed) `
+                -Target 'Current Windows user/session' -Status APPLIED -Actual ([string]$liveSpeed) `
+                -Detail 'Already matched in the registry and live Windows API; no write was needed.'
+            Set-RunOutcome -Run $runName -Setting 'Windows mouse acceleration' -Requested $accelDescription `
+                -Target 'Current Windows user/session' -Status APPLIED -Actual $accelActual `
+                -Detail 'Already matched in the registry and live Windows API; no write was needed.'
+            Write-Log "Windows mouse settings already matched speed $PointerSpeed and acceleration $accelDescription; no registry, session, or broadcast writes were sent."
+            if(-not $SkipPointerOptions){Open-MousePointerOptions}
+            return
+        }
+        if(-not $liveSpeedReadOk -or -not $liveMouseReadOk){
+            Write-Log 'Could not read all active Windows mouse values for the no-change check; continuing with the normal verified apply.'
+        }
+
+        if(-not $pointerRegistryMatches){Set-ItemProperty -Path $mousePath -Name MouseSensitivity -Value ([string]$PointerSpeed) -ErrorAction Stop}
+        if(-not $accelerationRegistryMatches){
+            Set-ItemProperty -Path $mousePath -Name MouseSpeed -Value $accelSetting -ErrorAction Stop
+            Set-ItemProperty -Path $mousePath -Name MouseThreshold1 -Value ([string]$threshold1) -ErrorAction Stop
+            Set-ItemProperty -Path $mousePath -Name MouseThreshold2 -Value ([string]$threshold2) -ErrorAction Stop
+        }
+        if(-not $pointerRegistryMatches -or -not $accelerationRegistryMatches){Write-Log "Only mismatched mouse registry values were written (speed $PointerSpeed; acceleration $accelDescription)."}
+
+        $accelOk=$liveAccelerationMatches
+        if($liveAccelerationMatches){
+            Write-Log "SPI_SETMOUSE skipped; active acceleration already matched $accelDescription."
+        }else{
+            $mouseData = [Runtime.InteropServices.Marshal]::AllocHGlobal(12)
+            try {
+                [Runtime.InteropServices.Marshal]::WriteInt32($mouseData, 0, $threshold1)
+                [Runtime.InteropServices.Marshal]::WriteInt32($mouseData, 4, $threshold2)
+                [Runtime.InteropServices.Marshal]::WriteInt32($mouseData, 8, $acceleration)
+                $accelOk = [FabMouseNative]::SystemParametersInfo(
+                    0x0004, 0, $mouseData, 0x03
+                )
+                if ($accelOk) {
+                    Write-Log "Windows accepted SPI_SETMOUSE: acceleration $accelDescription."
+                } else {
+                    $accelError = [Runtime.InteropServices.Marshal]::GetLastWin32Error()
+                    Write-Log "SPI_SETMOUSE failed; Win32 error=$accelError. Registry acceleration values remain saved." "WARN"
+                }
+            } finally {
+                [Runtime.InteropServices.Marshal]::FreeHGlobal($mouseData)
+            }
+        }
+
+        $apiOk=$liveSpeedMatches
+        if($liveSpeedMatches){
+            Write-Log "SPI_SETMOUSESPEED skipped; active speed already matched $PointerSpeed."
+        }else{
+            $apiOk = [FabMouseNative]::SystemParametersInfo(
+                0x0071, 0, [IntPtr]$PointerSpeed, 0x03
+            )
+            if ($apiOk) {
+                Write-Log "Windows accepted SPI_SETMOUSESPEED speed $PointerSpeed."
+            } else {
+                $apiError = [Runtime.InteropServices.Marshal]::GetLastWin32Error()
+                Write-Log "SPI_SETMOUSESPEED failed; Win32 error=$apiError. Registry values are saved, but active speed may not have changed." "ERROR"
+            }
+        }
+
+        $readSpeedPtr = [Runtime.InteropServices.Marshal]::AllocHGlobal(4)
+        $speedReadOk = $false
+        $actualSpeed = -1
+        try {
+            [Runtime.InteropServices.Marshal]::WriteInt32($readSpeedPtr, 0)
+            $speedReadOk = [FabMouseNative]::SystemParametersInfo(
+                0x0070, 0, $readSpeedPtr, 0
+            )
+            if ($speedReadOk) {
+                $actualSpeed = [Runtime.InteropServices.Marshal]::ReadInt32($readSpeedPtr)
+                Write-Log "Windows live pointer-speed read-back: $actualSpeed (requested $PointerSpeed)."
+            } else {
+                $readError = [Runtime.InteropServices.Marshal]::GetLastWin32Error()
+                Write-Log "SPI_GETMOUSESPEED read-back failed; Win32 error=$readError." "WARN"
+            }
+        } finally {
+            [Runtime.InteropServices.Marshal]::FreeHGlobal($readSpeedPtr)
+        }
+
+        $apiVerified = $apiOk -and $speedReadOk -and ($actualSpeed -eq $PointerSpeed)
+        if ($apiOk -and $speedReadOk -and ($actualSpeed -ne $PointerSpeed)) {
+            Write-Log "Windows accepted the set call but reports live speed $actualSpeed instead of $PointerSpeed." "ERROR"
+        }
+        try {
+            if (-not ("FabMouseNotify" -as [type])) {
+                Add-Type @"
+using System;
+using System.Runtime.InteropServices;
+public static class FabMouseNotify {
+    [DllImport("user32.dll", SetLastError=true)]
+    public static extern IntPtr SendMessageTimeout(
+        IntPtr hWnd, uint Msg, IntPtr wParam, IntPtr lParam,
+        uint fuFlags, uint uTimeout, out IntPtr result);
+}
+"@
+            }
+            $result = [IntPtr]::Zero
+            $notify = [FabMouseNotify]::SendMessageTimeout(
+                [IntPtr]0xffff, 0x001A, [IntPtr]::Zero,
+                [IntPtr]::Zero, 2, 1000, [ref]$result
+            )
+            if ($notify -eq [IntPtr]::Zero) {
+                Write-Log "Windows settings-change notification did not confirm delivery; registry values remain written." "WARN"
+            } else {
+                Write-Log "Windows settings-change notification sent."
+            }
+        } catch {
+            Write-Log "Could not broadcast settings-change notification: $($_.Exception.Message)" "WARN"
+        }
+
+        $current = Get-ItemProperty -Path $mousePath -ErrorAction Stop
+        if ($current.MouseSensitivity -ne [string]$PointerSpeed -or
+            $current.MouseSpeed -ne $accelSetting -or
+            $current.MouseThreshold1 -ne [string]$threshold1 -or
+            $current.MouseThreshold2 -ne [string]$threshold2) {
+            throw "Registry verification failed. Current values: sensitivity=$($current.MouseSensitivity), speed=$($current.MouseSpeed), threshold1=$($current.MouseThreshold1), threshold2=$($current.MouseThreshold2)."
+        }
+        $runName=if($script:ActiveRunName){$script:ActiveRunName}else{$ProfileName}
+        Set-RunOutcome -Run $runName -Setting 'Windows pointer speed' -Requested ([string]$PointerSpeed) `
+            -Target 'Current Windows user/session' -Status $(if($apiVerified){'APPLIED'}else{'FALLBACK'}) `
+            -Actual $(if($speedReadOk){[string]$actualSpeed}else{'unknown'}) `
+            -Detail $(if($apiVerified){'Live API read-back matched.'}else{'Registry values were verified; live pointer speed was not confirmed.'})
+        Set-RunOutcome -Run $runName -Setting 'Windows mouse acceleration' -Requested $accelDescription `
+            -Target 'Current Windows user/session' -Status $(if($accelOk){'APPLIED'}else{'FALLBACK'}) `
+            -Actual $(if($accelOk){$accelDescription}else{'registry values saved; active value unconfirmed'}) `
+            -Detail $(if($accelOk){'Windows accepted the active-session setting.'}else{'Registry values were verified, but the active-session API failed.'})
+
+        Write-Log "$ProfileName registry verification passed." "INFO"
+        if ($apiVerified) {
+            Write-Log "$ProfileName applied and verified live pointer speed $PointerSpeed." "INFO"
+            if (-not $SkipPointerOptions) { Open-MousePointerOptions }
+        } else {
+            if(-not $WebAction){[System.Windows.Forms.MessageBox]::Show(
+                "$ProfileName saved the registry values, but live pointer speed $PointerSpeed could not be confirmed. Check LIVE LOGS for SPI_SETMOUSESPEED and SPI_GETMOUSESPEED results.",
+                "$ProfileName - Apply Warning",
+                [System.Windows.Forms.MessageBoxButtons]::OK,
+                [System.Windows.Forms.MessageBoxIcon]::Warning
+            ) | Out-Null}
+        }
+    } catch {
+        Write-Log "$ProfileName mouse settings failed: $($_.Exception.Message)" "ERROR"
+        if($WebAction){throw}
+        [System.Windows.Forms.MessageBox]::Show(
+            "$ProfileName mouse settings error:`n$($_.Exception.Message)`n`nSee LIVE LOGS for details.",
+            "$ProfileName",
+            [System.Windows.Forms.MessageBoxButtons]::OK,
+            [System.Windows.Forms.MessageBoxIcon]::Error
+        ) | Out-Null
+    }
+}
+function Apply-FabMode {
+    param([switch]$SkipPointerOptions)
+    Apply-ProfileMouse -ProfileName 'FabMode' -PointerSpeed 10 -DisableAcceleration $true -SkipPointerOptions:$SkipPointerOptions
+}
+function Test-CafeHomeCS2Session {
+    $session=[Diagnostics.Process]::GetCurrentProcess().SessionId
+    foreach($process in @(Get-Process -Name cs2 -ErrorAction SilentlyContinue)){
+        try{if(-not $process.HasExited -and $process.SessionId -eq $session){return $true}}catch{}
+    }
+    return $false
+}
+function Open-NvidiaControlPanel {
+    param([switch]$ReturnStatus,[switch]$HomeRemoteGamingGuard)
+    Write-Log "Opening NVIDIA Control Panel (open-only; it does not itself apply requested options)."
+    $paths = @(
+        "$env:ProgramFiles\NVIDIA Corporation\Control Panel Client\nvcplui.exe",
+        "${env:ProgramFiles(x86)}\NVIDIA Corporation\Control Panel Client\nvcplui.exe",
+        "$env:windir\System32\nvcplui.exe"
+    )
+
+    foreach ($path in $paths) {
+        if (Test-Path -LiteralPath $path) {
+            try {
+                if($HomeRemoteGamingGuard -and (Test-CafeHomeCS2Session)){return 'blocked_cs2'}
+                Start-Process -FilePath $path -ErrorAction Stop
+                if($ReturnStatus){return $true}
+                return
+            } catch {}
+        }
+    }
+
+    try {
+        $app = Get-StartApps -ErrorAction Stop |
+            Where-Object { $_.Name -match "NVIDIA Control Panel" } |
+            Select-Object -First 1
+
+        if ($app -and $app.AppID) {
+            if($HomeRemoteGamingGuard -and (Test-CafeHomeCS2Session)){return 'blocked_cs2'}
+            Start-Process -FilePath "explorer.exe" `
+                -ArgumentList "shell:AppsFolder\$($app.AppID)" `
+                -ErrorAction Stop
+            if($ReturnStatus){return $true}
+            return
+        }
+    } catch {}
+
+    if($ReturnStatus){return $false}
+
+    Write-Log "NVIDIA Control Panel executable/app not found; opening Store listing." "WARN"
+    Start-Process "ms-windows-store://pdp/?ProductId=9NF8H0H7WMLT"
+}
+
+
+$script:NativeHelperInitializationTimingId=Start-CafeTimingOperation -Type 'Local' -Name 'Display and NVIDIA helper initialization' -Group Startup
+try {
+    if (-not ("FabDisplayNative" -as [type])) {
+        Add-Type -ErrorAction Stop @"
+using System;
+using System.Runtime.InteropServices;
+using System.Collections.Generic;
+
+public static class FabDisplayNative {
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+    public struct DEVMODE {
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 32)] public string dmDeviceName;
+        public short dmSpecVersion;
+        public short dmDriverVersion;
+        public short dmSize;
+        public short dmDriverExtra;
+        public int dmFields;
+        [MarshalAs(UnmanagedType.ByValArray, SizeConst = 16)] public byte[] dmUnion;
+        public short dmColor;
+        public short dmDuplex;
+        public short dmYResolution;
+        public short dmTTOption;
+        public short dmCollate;
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 32)] public string dmFormName;
+        public short dmLogPixels;
+        public int dmBitsPerPel;
+        public int dmPelsWidth;
+        public int dmPelsHeight;
+        public int dmDisplayFlags;
+        public int dmDisplayFrequency;
+        public int dmICMMethod;
+        public int dmICMIntent;
+        public int dmMediaType;
+        public int dmDitherType;
+        public int dmReserved1;
+        public int dmReserved2;
+        public int dmPanningWidth;
+        public int dmPanningHeight;
+    }
+
+    [DllImport("user32.dll", CharSet = CharSet.Unicode, EntryPoint = "EnumDisplaySettingsW")]
+    public static extern bool EnumDisplaySettings(string deviceName, int modeNum, ref DEVMODE devMode);
+
+    [DllImport("user32.dll", CharSet = CharSet.Unicode, EntryPoint = "ChangeDisplaySettingsExW")]
+    public static extern int ChangeDisplaySettingsEx(string deviceName, ref DEVMODE devMode,
+        IntPtr hwnd, uint flags, IntPtr lParam);
+
+    private static DEVMODE NewMode() {
+        DEVMODE dm = new DEVMODE();
+        dm.dmDeviceName = "";
+        dm.dmFormName = "";
+        dm.dmUnion = new byte[16];
+        dm.dmSize = (short)Marshal.SizeOf(typeof(DEVMODE));
+        return dm;
+    }
+
+    private static string ResultName(int code) {
+        switch (code) {
+            case 0: return "DISP_CHANGE_SUCCESSFUL";
+            case 1: return "DISP_CHANGE_RESTART";
+            case -1: return "DISP_CHANGE_FAILED";
+            case -2: return "DISP_CHANGE_BADMODE";
+            case -3: return "DISP_CHANGE_NOTUPDATED";
+            case -4: return "DISP_CHANGE_BADFLAGS";
+            case -5: return "DISP_CHANGE_BADPARAM";
+            case -6: return "DISP_CHANGE_BADDUALVIEW";
+            default: return "code " + code;
+        }
+    }
+
+    // Read-only validation; does not change Windows display settings.
+    public static bool IsAdvertisedMode(int w, int h, int hz) {
+        const string device = @"\\.\DISPLAY1";
+        if(w < 640 || h < 480 || hz < 0) return false;
+        DEVMODE current=NewMode();
+        if(EnumDisplaySettings(device,-1,ref current) &&
+           current.dmBitsPerPel >= 24 && (current.dmDisplayFlags & 2) == 0 &&
+           current.dmPelsWidth == w && current.dmPelsHeight == h &&
+           (hz == 0 || current.dmDisplayFrequency == hz)) return true;
+        for(int i=0;i<4096;i++){
+            DEVMODE dm=NewMode();
+            if(!EnumDisplaySettings(device,i,ref dm)) break;
+            if(dm.dmBitsPerPel < 24 || (dm.dmDisplayFlags & 2) != 0) continue;
+            if(dm.dmPelsWidth == w && dm.dmPelsHeight == h &&
+               (hz == 0 || dm.dmDisplayFrequency == hz)) return true;
+        }
+        return false;
+    }
+
+    // List of driver-advertised modes for the main Windows display (DISPLAY1).
+    public static string GetDisplayModesReport() {
+        const string device = @"\\.\DISPLAY1";
+        DEVMODE current = NewMode();
+        bool hasCurrent = EnumDisplaySettings(device, -1, ref current);
+        string active = hasCurrent
+            ? current.dmPelsWidth + "x" + current.dmPelsHeight + " @" + current.dmDisplayFrequency + "Hz"
+            : "unknown";
+        SortedSet<int> requested1080 = new SortedSet<int>();
+        SortedSet<int> atCurrent = new SortedSet<int>();
+        int count = 0;
+        for (int i=0; i<4096; i++) {
+            DEVMODE dm = NewMode();
+            if (!EnumDisplaySettings(device, i, ref dm)) break;
+            if (dm.dmBitsPerPel < 24 || dm.dmDisplayFrequency < 24 ||
+                (dm.dmDisplayFlags & 2) != 0) continue;
+            count++;
+            if (dm.dmPelsWidth == 1920 && dm.dmPelsHeight == 1080)
+                requested1080.Add(dm.dmDisplayFrequency);
+            if (dm.dmPelsWidth == current.dmPelsWidth && dm.dmPelsHeight == current.dmPelsHeight)
+                atCurrent.Add(dm.dmDisplayFrequency);
+        }
+        if (hasCurrent && current.dmDisplayFrequency >= 24 && current.dmBitsPerPel >= 24 &&
+            (current.dmDisplayFlags & 2) == 0) {
+            if (current.dmPelsWidth == 1920 && current.dmPelsHeight == 1080)
+                requested1080.Add(current.dmDisplayFrequency);
+            atCurrent.Add(current.dmDisplayFrequency);
+        }
+        return device + ": active " + active + "; 1080p Hz (available modes + active): " +
+            (requested1080.Count > 0 ? String.Join(", ", requested1080) : "not advertised") +
+            "; current-resolution Hz (available modes + active): " +
+            (atCurrent.Count > 0 ? String.Join(", ", atCurrent) : "not advertised") +
+            "; modes checked=" + count + ".";
+    }
+
+    // Selects the maximum rate for one resolution from parallel mode arrays.
+    public static int GetHighestRefreshAtResolution(int width, int height, int[] widths, int[] heights, int[] rates) {
+        if (widths == null || heights == null || rates == null) return 0;
+        int count = Math.Min(widths.Length, Math.Min(heights.Length, rates.Length));
+        int highest = 0;
+        for (int i=0; i<count; i++)
+            if (widths[i] == width && heights[i] == height && rates[i] >= 24 && rates[i] > highest)
+                highest = rates[i];
+        return highest;
+    }
+
+    // Read-only: choose the highest progressive rate the active display advertises at a game resolution.
+    public static int GetHighestRefreshForResolution(int width, int height) {
+        const string device = @"\\.\DISPLAY1";
+        if (width < 640 || height < 480) return 0;
+        List<int> widths = new List<int>();
+        List<int> heights = new List<int>();
+        List<int> rates = new List<int>();
+        DEVMODE current = NewMode();
+        if (EnumDisplaySettings(device, -1, ref current) && current.dmBitsPerPel >= 24 &&
+            current.dmDisplayFrequency >= 24 && current.dmDisplayFrequency <= 600 &&
+            (current.dmDisplayFlags & 2) == 0) {
+            widths.Add(current.dmPelsWidth); heights.Add(current.dmPelsHeight); rates.Add(current.dmDisplayFrequency);
+        }
+        for (int i=0; i<4096; i++) {
+            DEVMODE dm = NewMode();
+            if (!EnumDisplaySettings(device, i, ref dm)) break;
+            if (dm.dmBitsPerPel < 24 || dm.dmDisplayFrequency < 24 || dm.dmDisplayFrequency > 600 ||
+                (dm.dmDisplayFlags & 2) != 0) continue;
+            widths.Add(dm.dmPelsWidth); heights.Add(dm.dmPelsHeight); rates.Add(dm.dmDisplayFrequency);
+        }
+        return GetHighestRefreshAtResolution(width, height, widths.ToArray(), heights.ToArray(), rates.ToArray());
+    }
+
+    public static bool TrySetDisplayMode(int desiredWidth, int desiredHeight, int desiredHz, out string report) {
+        const string device = @"\\.\DISPLAY1";
+        DEVMODE current = NewMode();
+        if (!EnumDisplaySettings(device, -1, ref current)) {
+            report = "Cannot read current DISPLAY1 mode; no changes made.";
+            return false;
+        }
+        List<DEVMODE> modes = new List<DEVMODE>();
+        List<int> widths = new List<int>();
+        List<int> heights = new List<int>();
+        List<int> rates = new List<int>();
+        if (current.dmBitsPerPel >= 24 && current.dmDisplayFrequency >= 24 &&
+            (current.dmDisplayFlags & 2) == 0) {
+            modes.Add(current); widths.Add(current.dmPelsWidth); heights.Add(current.dmPelsHeight); rates.Add(current.dmDisplayFrequency);
+        }
+        int count = 0;
+        for (int i=0; i<4096; i++) {
+            DEVMODE dm = NewMode();
+            if (!EnumDisplaySettings(device, i, ref dm)) break;
+            count++;
+            if (dm.dmBitsPerPel < 24 || dm.dmDisplayFrequency < 24 ||
+                (dm.dmDisplayFlags & 2) != 0) continue;
+            modes.Add(dm); widths.Add(dm.dmPelsWidth); heights.Add(dm.dmPelsHeight); rates.Add(dm.dmDisplayFrequency);
+        }
+        int highest = GetHighestRefreshAtResolution(desiredWidth, desiredHeight, widths.ToArray(), heights.ToArray(), rates.ToArray());
+        int selectedWidth = desiredWidth, selectedHeight = desiredHeight;
+        bool preferredResolution = highest >= 24;
+        if (!preferredResolution) {
+            selectedWidth = current.dmPelsWidth; selectedHeight = current.dmPelsHeight;
+            highest = GetHighestRefreshAtResolution(selectedWidth, selectedHeight, widths.ToArray(), heights.ToArray(), rates.ToArray());
+        }
+        if (highest < 24) {
+            report = device + " no suitable display mode advertised after checking " + count +
+                " modes. Keeping " + current.dmPelsWidth + "x" + current.dmPelsHeight +
+                " @" + current.dmDisplayFrequency + "Hz.";
+            return false;
+        }
+        DEVMODE candidate = NewMode();
+        bool candidateFound = false;
+        foreach (DEVMODE dm in modes) {
+            if (dm.dmPelsWidth != selectedWidth || dm.dmPelsHeight != selectedHeight || dm.dmDisplayFrequency != highest) continue;
+            if (!candidateFound || dm.dmBitsPerPel > candidate.dmBitsPerPel) { candidate = dm; candidateFound = true; }
+        }
+        if (!candidateFound) {
+            report = device + " could not resolve the selected " + selectedWidth + "x" + selectedHeight + " @" + highest + "Hz mode.";
+            return false;
+        }
+        string choice = candidate.dmPelsWidth + "x" + candidate.dmPelsHeight +
+            " @" + candidate.dmDisplayFrequency + "Hz";
+        string requested = desiredWidth + "x" + desiredHeight + " (profile refresh " + desiredHz + "Hz)";
+        string reason = preferredResolution
+            ? "highest advertised refresh at preferred resolution"
+            : "preferred resolution unavailable; highest advertised refresh at current resolution";
+
+        // Avoid screen flicker and unnecessary registry writes if mode is already correct.
+        if (current.dmPelsWidth == candidate.dmPelsWidth &&
+            current.dmPelsHeight == candidate.dmPelsHeight &&
+            current.dmDisplayFrequency == candidate.dmDisplayFrequency) {
+            report = "Already matched: " + device + " uses " + choice + " (requested " + requested +
+                "; " + reason + "). No display-mode write was needed.";
+            return true;
+        }
+        candidate.dmFields |= 0x00040000 | 0x00080000 | 0x00100000 | 0x00400000;
+        int test = ChangeDisplaySettingsEx(device, ref candidate, IntPtr.Zero, 0x00000002, IntPtr.Zero);
+        if (test != 0) {
+            report = "Windows rejected candidate " + choice + " during test: " + ResultName(test) + ". Original mode kept.";
+            return false;
+        }
+        int apply = ChangeDisplaySettingsEx(device, ref candidate, IntPtr.Zero, 0x00000001, IntPtr.Zero);
+        if (apply != 0) {
+            report = "Windows rejected candidate " + choice + " during apply: " + ResultName(apply) + ".";
+            return false;
+        }
+        DEVMODE after = NewMode();
+        if (EnumDisplaySettings(device, -1, ref after)) {
+            bool verified = after.dmPelsWidth == candidate.dmPelsWidth &&
+                after.dmPelsHeight == candidate.dmPelsHeight &&
+                after.dmDisplayFrequency == candidate.dmDisplayFrequency;
+            report = device + " " + (verified ? "set and verified " : "read-back mismatch after requesting ") +
+                choice + "; requested " + requested + "; " + reason + ".";
+            return verified;
+        }
+        report = "Windows accepted " + choice + " but current mode could not be verified.";
+        return false;
+    }
+
+    public static bool TrySetDisplay1To1080p360(out string report) {
+        return TrySetDisplayMode(1920, 1080, 360, out report);
+    }
+}
+"@
+        Write-Log "Display-mode helper loaded."
+    }
+} catch {
+    Write-Log "Display-mode helper could not compile/load: $($_.Exception.Message)" "ERROR"
+}
+
+try {
+    if (-not ("FabDisplayColorNative" -as [type])) {
+        Add-Type -ErrorAction Stop @"
+using System;
+using System.Globalization;
+using System.Runtime.InteropServices;
+using System.Text;
+using System.Text.RegularExpressions;
+
+public static class FabDisplayColorNative {
+    [UnmanagedFunctionPointer(CallingConvention.Winapi, CharSet = CharSet.Ansi)]
+    private delegate uint DtcfgEx([In, Out, MarshalAs(UnmanagedType.LPStr)] StringBuilder command);
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    private static extern IntPtr LoadLibrary(string fileName);
+    [DllImport("kernel32.dll", CharSet = CharSet.Ansi, SetLastError = true)]
+    private static extern IntPtr GetProcAddress(IntPtr module, string procedureName);
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern bool FreeLibrary(IntPtr module);
+    [DllImport("gdi32.dll", EntryPoint = "CreateDCW", CharSet = CharSet.Unicode, SetLastError = true)]
+    private static extern IntPtr CreateDC(string driver, string device, string output, IntPtr initData);
+    [DllImport("gdi32.dll", SetLastError = true)]
+    private static extern bool DeleteDC(IntPtr hdc);
+    [DllImport("gdi32.dll", SetLastError = true)]
+    private static extern bool SetDeviceGammaRamp(IntPtr hdc, [In] ushort[] ramp);
+    [DllImport("gdi32.dll", SetLastError = true)]
+    private static extern bool GetDeviceGammaRamp(IntPtr hdc, [Out] ushort[] ramp);
+
+    private static bool TryReadDtcfgValue(DtcfgEx dtcfg, string command, out double value, out string actual) {
+        StringBuilder buffer = new StringBuilder(command, 256);
+        uint status = dtcfg(buffer);
+        string result = buffer.ToString().Trim();
+        value = 0.0;
+        actual = result;
+        if (status != 0) {
+            actual = result + " (dtcfgex status " + status.ToString(CultureInfo.InvariantCulture) + ")";
+            return false;
+        }
+        if (String.Equals(result, command, StringComparison.OrdinalIgnoreCase)) return false;
+        MatchCollection matches = Regex.Matches(result, @"[-+]?(?:\d+(?:\.\d*)?|\.\d+)");
+        if (matches.Count == 0) return false;
+        if (!Double.TryParse(matches[matches.Count - 1].Value, NumberStyles.Float, CultureInfo.InvariantCulture, out value)) return false;
+        actual = value.ToString("0.###", CultureInfo.InvariantCulture);
+        return true;
+    }
+
+    private static bool TryDtcfgSet(DtcfgEx dtcfg, string command, out string detail) {
+        StringBuilder buffer = new StringBuilder(command, 256);
+        uint status = dtcfg(buffer);
+        if (status == 0) {
+            detail = command;
+            return true;
+        }
+        detail = command + " (dtcfgex status " + status.ToString(CultureInfo.InvariantCulture) + ")";
+        return false;
+    }
+
+    private static bool TrySetNvidiaControlPanelNeutralValues(out string report) {
+        IntPtr module = IntPtr.Zero;
+        try {
+            module = LoadLibrary("nvcpl.dll");
+            if (module == IntPtr.Zero) throw new InvalidOperationException("NVIDIA Control Panel API library nvcpl.dll is unavailable.");
+            IntPtr entry = GetProcAddress(module, "dtcfgex");
+            if (entry == IntPtr.Zero) throw new InvalidOperationException("This NVIDIA driver does not export the legacy dtcfgex Control Panel API.");
+            DtcfgEx dtcfg = (DtcfgEx)Marshal.GetDelegateForFunctionPointer(entry, typeof(DtcfgEx));
+
+            // NVIDIA's legacy dtcfg API uses Windows display index 0 for the current primary display.
+            // Read all existing values first: if this legacy driver cannot report them, don't risk
+            // changing values that cannot be restored. The getter spellings follow NVIDIA's API manual.
+            double oldBrightness, oldContrast, oldGamma;
+            string brightness, contrast, gamma;
+            bool brightnessReadable = TryReadDtcfgValue(dtcfg, "get_normalize_brightnessvalue 0 all", out oldBrightness, out brightness);
+            bool contrastReadable = TryReadDtcfgValue(dtcfg, "get_normalize_contrastvalue 0 all", out oldContrast, out contrast);
+            bool gammaReadable = TryReadDtcfgValue(dtcfg, "getgammavalue 0 all", out oldGamma, out gamma);
+            if (!brightnessReadable || !contrastReadable || !gammaReadable)
+                throw new InvalidOperationException("Legacy NVIDIA dtcfgex could not read the current slider values (brightness=" + brightness + ", contrast=" + contrast + ", gamma=" + gamma + "); no slider changes were attempted.");
+
+            string setDetail;
+            bool setOk = TryDtcfgSet(dtcfg, "set_normalize_brightness 0 all 0.5", out setDetail)
+                && TryDtcfgSet(dtcfg, "set_normalize_contrast 0 all 0.5", out setDetail)
+                && TryDtcfgSet(dtcfg, "setgamma 0 all 1.0", out setDetail);
+            if (!setOk) {
+                string ignored;
+                TryDtcfgSet(dtcfg, "set_normalize_brightness 0 all " + oldBrightness.ToString("0.###", CultureInfo.InvariantCulture), out ignored);
+                TryDtcfgSet(dtcfg, "set_normalize_contrast 0 all " + oldContrast.ToString("0.###", CultureInfo.InvariantCulture), out ignored);
+                TryDtcfgSet(dtcfg, "setgamma 0 all " + oldGamma.ToString("0.###", CultureInfo.InvariantCulture), out ignored);
+                throw new InvalidOperationException("Legacy NVIDIA dtcfgex rejected a neutral slider command (" + setDetail + "); previous values were restored where supported.");
+            }
+
+            double actualBrightness, actualContrast, actualGamma;
+            bool brightnessOk = TryReadDtcfgValue(dtcfg, "get_normalize_brightnessvalue 0 all", out actualBrightness, out brightness) && Math.Abs(actualBrightness - 0.5) <= 0.01;
+            bool contrastOk = TryReadDtcfgValue(dtcfg, "get_normalize_contrastvalue 0 all", out actualContrast, out contrast) && Math.Abs(actualContrast - 0.5) <= 0.01;
+            bool gammaOk = TryReadDtcfgValue(dtcfg, "getgammavalue 0 all", out actualGamma, out gamma) && Math.Abs(actualGamma - 1.0) <= 0.01;
+            if (!brightnessOk || !contrastOk || !gammaOk) {
+                string ignored;
+                TryDtcfgSet(dtcfg, "set_normalize_brightness 0 all " + oldBrightness.ToString("0.###", CultureInfo.InvariantCulture), out ignored);
+                TryDtcfgSet(dtcfg, "set_normalize_contrast 0 all " + oldContrast.ToString("0.###", CultureInfo.InvariantCulture), out ignored);
+                TryDtcfgSet(dtcfg, "setgamma 0 all " + oldGamma.ToString("0.###", CultureInfo.InvariantCulture), out ignored);
+                throw new InvalidOperationException("NVIDIA Control Panel read-back did not match brightness 50%, contrast 50%, gamma 1.00 (read: brightness=" + brightness + ", contrast=" + contrast + ", gamma=" + gamma + "); previous values were restored where supported.");
+            }
+            report = "NVIDIA Control Panel API set and verified brightness 50%, contrast 50%, and gamma 1.00 on the primary display.";
+            return true;
+        } catch (Exception ex) {
+            report = ex.Message;
+            return false;
+        } finally {
+            if (module != IntPtr.Zero) FreeLibrary(module);
+        }
+    }
+
+    public static bool TrySetDisplay1NeutralColorSettings(out string report) {
+        string nvidiaReport;
+        if (TrySetNvidiaControlPanelNeutralValues(out nvidiaReport)) {
+            report = nvidiaReport;
+            return true;
+        }
+        IntPtr hdc = IntPtr.Zero;
+        try {
+            hdc = CreateDC("DISPLAY", "\\\\.\\DISPLAY1", null, IntPtr.Zero);
+            if (hdc == IntPtr.Zero)
+                throw new InvalidOperationException("Could not open DISPLAY1 (Win32 error " + Marshal.GetLastWin32Error() + ").");
+            ushort[] ramp = new ushort[768];
+            for (int i = 0; i < 256; i++) {
+                ushort value = (ushort)(i * 257);
+                ramp[i] = value;
+                ramp[256 + i] = value;
+                ramp[512 + i] = value;
+            }
+            if (!SetDeviceGammaRamp(hdc, ramp))
+                throw new InvalidOperationException("The display driver rejected the neutral gamma ramp (Win32 error " + Marshal.GetLastWin32Error() + ").");
+            ushort[] verify = new ushort[768];
+            if (!GetDeviceGammaRamp(hdc, verify))
+                throw new InvalidOperationException("The display driver accepted the gamma ramp but read-back failed (Win32 error " + Marshal.GetLastWin32Error() + ").");
+            for (int i = 0; i < ramp.Length; i++) {
+                if (verify[i] != ramp[i]) {
+                    throw new InvalidOperationException("Gamma-ramp read-back did not match the neutral desktop color ramp.");
+                }
+            }
+            report = "NVIDIA Control Panel API unavailable or did not verify (" + nvidiaReport + "). DISPLAY1 linear Windows gamma ramp set and read back successfully as the neutral equivalent of brightness 50%, contrast 50%, and gamma 1.00; Control Panel slider values are not verified.";
+            return true;
+        } catch (Exception ex) {
+            report = ex.Message;
+            return false;
+        } finally {
+            if (hdc != IntPtr.Zero) DeleteDC(hdc);
+        }
+    }
+}
+"@
+        Write-Log "Windows display color helper loaded."
+    }
+} catch {
+    Write-Log "Windows display color helper could not compile/load: $($_.Exception.Message)" "ERROR"
+}
+
+try {
+    if (-not ("FabNvApi" -as [type])) {
+        Add-Type -ErrorAction Stop @"
+using System;
+using System.Collections.Generic;
+using System.Runtime.InteropServices;
+
+public static class FabNvApi {
+    [DllImport("nvapi64.dll", EntryPoint = "nvapi_QueryInterface", CallingConvention = CallingConvention.Cdecl)]
+    private static extern IntPtr NvApiQueryInterface(uint id);
+
+    [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+    private delegate int NvApiInitialize();
+    [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+    private delegate int NvApiUnload();
+    [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+    private delegate int NvApiEnumDisplayHandle(uint index, out IntPtr handle);
+    [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+    private delegate int NvApiGetAssociatedDisplayHandle([MarshalAs(UnmanagedType.LPStr)] string displayName, out IntPtr handle);
+    [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+    private delegate int NvApiGetDvcInfoEx(IntPtr handle, uint outputId, ref DvcInfoEx info);
+    [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+    private delegate int NvApiSetDvcLevelEx(IntPtr handle, uint outputId, ref DvcInfoEx info);
+    [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+    private delegate int NvApiGetDvcInfo(IntPtr handle, uint outputId, ref DvcInfoLegacy info);
+    [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+    private delegate int NvApiSetDvcLevel(IntPtr handle, uint outputId, uint level);
+    [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+    private delegate int NvApiGetHueInfo(IntPtr handle, uint outputId, ref HueInfo info);
+    [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+    private delegate int NvApiSetHueAngle(IntPtr handle, uint outputId, uint hueAngle);
+    [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+    private delegate int NvApiGetViewEx(IntPtr handle, ref NvDisplayPathInfo pathInfo, ref uint pathCount, ref uint viewMode);
+    [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+    private delegate int NvApiSetViewEx(IntPtr handle, ref NvDisplayPathInfo pathInfo, uint viewMode);
+
+    [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+    private delegate int NvApiDispGetDisplayConfig(ref uint pathCount, IntPtr pathInfo);
+
+    [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+    private delegate int NvApiDispSetDisplayConfig(uint pathCount, IntPtr pathInfo, uint flags);
+
+    [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+    private delegate int NvApiDispGetDisplayIdByDisplayName(
+        [MarshalAs(UnmanagedType.LPStr)] string displayName, out uint displayId);
+
+    [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+    private delegate int NvApiDrsCreateSession(out IntPtr session);
+    [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+    private delegate int NvApiDrsDestroySession(IntPtr session);
+    [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+    private delegate int NvApiDrsLoadSettings(IntPtr session);
+    [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+    private delegate int NvApiDrsSaveSettings(IntPtr session);
+    [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+    private delegate int NvApiDrsGetCurrentGlobalProfile(IntPtr session, out IntPtr profile);
+    [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+    private delegate int NvApiDrsGetSetting(IntPtr session, IntPtr profile, uint settingId, IntPtr setting);
+    [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+    private delegate int NvApiDrsSetSetting(IntPtr session, IntPtr profile, IntPtr setting);
+
+    [StructLayout(LayoutKind.Sequential, Pack = 8)]
+    private struct NvDisplayConfigPathInfoV2 {
+        public uint version;
+        public uint sourceId;
+        public uint targetInfoCount;
+        public IntPtr targetInfo;
+        public IntPtr sourceModeInfo;
+        public uint adapterFlags;
+        public IntPtr osAdapterId;
+    }
+
+    [StructLayout(LayoutKind.Sequential, Pack = 8)]
+    private struct NvDisplayConfigTargetInfoV2 {
+        public uint displayId;
+        public IntPtr details;
+        public uint targetId;
+    }
+
+    [StructLayout(LayoutKind.Sequential, Pack = 8)]
+    private struct NvDisplayConfigSourceModeInfoV1 {
+        public uint width;
+        public uint height;
+        public uint colorDepth;
+        public int colorFormat;
+        public int positionX;
+        public int positionY;
+        public int spanningOrientation;
+        public uint flags;
+    }
+
+    // NV_DISPLAYCONFIG_PATH_ADVANCED_TARGET_INFO_V1 is 128 bytes:
+    // its 32-byte header is followed by the 96-byte NV_TIMING structure.
+    [StructLayout(LayoutKind.Sequential, Pack = 8)]
+    private struct NvDisplayConfigAdvancedTargetInfoV1 {
+        public uint version;
+        public int rotation;
+        public int scaling;
+        public uint refreshRate1K;
+        public uint flags;
+        public int connector;
+        public int tvFormat;
+        public int timingOverride;
+        [MarshalAs(UnmanagedType.ByValArray, SizeConst = 96)]
+        public byte[] timing;
+    }
+
+    // The extended DVC interface uses the percentage scale shown by NVIDIA
+    // Control Panel. Legacy DVC levels are quantized; query their range per driver.
+    [StructLayout(LayoutKind.Sequential, Pack = 4)]
+    private struct DvcInfoEx {
+        public uint version;
+        public int currentLevel;
+        public int minLevel;
+        public int maxLevel;
+        public int defaultLevel;
+    }
+
+    // The legacy DVC structure reports an integer driver range (commonly 0-63).
+    // Always query the range; do not assume that every driver uses the same bounds.
+    [StructLayout(LayoutKind.Sequential, Pack = 4)]
+    private struct DvcInfoLegacy {
+        public uint version;
+        public uint currentLevel;
+        public uint minLevel;
+        public uint maxLevel;
+    }
+
+    [StructLayout(LayoutKind.Sequential, Pack = 4)]
+    private struct HueInfo {
+        public uint version;
+        public uint currentAngle;
+        public uint defaultAngle;
+    }
+
+    // NV_DISPLAY_PATH as defined by NVIDIA's NVAPI header. Bitfields are retained
+    // in 32-bit containers so the rest of the path layout remains unchanged.
+    [StructLayout(LayoutKind.Sequential, Pack = 4)]
+    private struct NvDisplayPath {
+        public uint deviceMask;
+        public uint sourceId;
+        public uint primaryBits;
+        public int connector;
+        public uint width;
+        public uint height;
+        public uint depth;
+        public int colorFormat;
+        public int rotation;
+        public int scaling;
+        public uint refreshRate;
+        public uint interlacedBits;
+        public int tvFormat;
+        public uint posx;
+        public uint posy;
+        public uint trailingBits;
+    }
+
+    [StructLayout(LayoutKind.Sequential, Pack = 4)]
+    private struct NvDisplayPathInfo {
+        public uint version;
+        public uint count;
+        [MarshalAs(UnmanagedType.ByValArray, SizeConst = 4, ArraySubType = UnmanagedType.Struct)]
+        public NvDisplayPath[] path;
+    }
+
+    private static T Resolve<T>(uint id) where T : class {
+        IntPtr p = NvApiQueryInterface(id);
+        if (p == IntPtr.Zero) throw new Exception("NVAPI function 0x" + id.ToString("X8") + " is unavailable.");
+        return (T)(object)Marshal.GetDelegateForFunctionPointer(p, typeof(T));
+    }
+
+    private static IntPtr GetDisplayHandle() {
+        NvApiGetAssociatedDisplayHandle getAssociated = Resolve<NvApiGetAssociatedDisplayHandle>(0x35C29134);
+        IntPtr handle;
+        int status = getAssociated(@"\\.\DISPLAY1", out handle);
+        if (status == 0 && handle != IntPtr.Zero) return handle;
+
+        status = getAssociated(@"\\DISPLAY1", out handle);
+        if (status == 0 && handle != IntPtr.Zero) return handle;
+
+        NvApiEnumDisplayHandle enumerate = Resolve<NvApiEnumDisplayHandle>(0x9ABDD40D);
+        status = enumerate(0, out handle);
+        if (status != 0 || handle == IntPtr.Zero)
+            throw new Exception("Could not locate an NVIDIA display handle (NVAPI status " + status + ").");
+        return handle;
+    }
+
+    private static void Initialize(out NvApiUnload unload) {
+        NvApiInitialize initialize = Resolve<NvApiInitialize>(0x0150E828);
+        unload = Resolve<NvApiUnload>(0xD22BDD7E);
+        int status = initialize();
+        if (status != 0) throw new Exception("NvAPI_Initialize failed with status " + status + ".");
+    }
+
+    public static bool TryCheckNvApiSupport(out string report) {
+        NvApiUnload unload = null;
+        bool initialized = false;
+        string failure = null;
+        int unloadStatus = 0;
+        try {
+            Initialize(out unload);
+            initialized = true;
+        } catch (Exception ex) {
+            failure = ex.Message;
+        } finally {
+            if (initialized && unload != null) {
+                try { unloadStatus = unload(); }
+                catch (Exception ex) { failure = "NvAPI_Unload failed: " + ex.Message; }
+            }
+        }
+        if (!initialized) {
+            report = "NVAPI initialization failed: " + failure;
+            return false;
+        }
+        if (failure != null || unloadStatus != 0) {
+            report = "NVAPI initialized, but cleanup failed" + (failure != null ? ": " + failure : " with status " + unloadStatus) + ".";
+            return false;
+        }
+        report = "NvAPI_Initialize and NvAPI_Unload succeeded.";
+        return true;
+    }
+
+    public static bool TryCheckDigitalVibranceSupport(out string report) {
+        NvApiUnload unload = null;
+        bool initialized = false;
+        string extendedFailure = "not available";
+        try {
+            Initialize(out unload);
+            initialized = true;
+            IntPtr handle = GetDisplayHandle();
+            try {
+                NvApiGetDvcInfoEx getExtended = Resolve<NvApiGetDvcInfoEx>(0x0E45002D);
+                DvcInfoEx extended = new DvcInfoEx();
+                extended.version = (uint)(Marshal.SizeOf(typeof(DvcInfoEx)) | 0x10000);
+                int rc = getExtended(handle, 0, ref extended);
+                if (rc != 0) throw new Exception("extended DVC query status " + rc);
+                if (extended.maxLevel <= extended.minLevel) throw new Exception("extended DVC returned an invalid range");
+                report = "Extended Digital Vibrance query available (range " + extended.minLevel + "-" + extended.maxLevel + ").";
+                return true;
+            } catch (Exception ex) {
+                extendedFailure = ex.Message;
+            }
+
+            NvApiGetDvcInfo getLegacy = Resolve<NvApiGetDvcInfo>(0x4085DE45);
+            DvcInfoLegacy legacy = new DvcInfoLegacy();
+            legacy.version = (uint)(Marshal.SizeOf(typeof(DvcInfoLegacy)) | 0x10000);
+            int legacyStatus = getLegacy(handle, 0, ref legacy);
+            if (legacyStatus != 0) throw new Exception("legacy DVC query status " + legacyStatus);
+            if (legacy.maxLevel <= legacy.minLevel) throw new Exception("legacy DVC returned an invalid range");
+            report = "Extended DVC unavailable (" + extendedFailure + "); legacy Digital Vibrance query available (range " +
+                legacy.minLevel + "-" + legacy.maxLevel + ").";
+            return true;
+        } catch (Exception ex) {
+            report = "Digital Vibrance unavailable: extended interface " + extendedFailure + "; legacy interface " + ex.Message + ".";
+            return false;
+        } finally {
+            if (initialized && unload != null) { try { unload(); } catch {} }
+        }
+    }
+
+    public static bool TryReadDigitalVibrance(out int currentLevel, out int minLevel, out int maxLevel, out string report) {
+        NvApiUnload unload = null;
+        bool initialized = false;
+        currentLevel = -1;
+        minLevel = -1;
+        maxLevel = -1;
+        try {
+            Initialize(out unload);
+            initialized = true;
+
+            IntPtr handle = GetDisplayHandle();
+            NvApiGetDvcInfoEx getInfo = Resolve<NvApiGetDvcInfoEx>(0x0E45002D);
+            DvcInfoEx info = new DvcInfoEx();
+            info.version = (uint)(Marshal.SizeOf(typeof(DvcInfoEx)) | 0x10000);
+            int status = getInfo(handle, 0, ref info);
+            if (status != 0)
+                throw new Exception("NvAPI_GetDVCInfoEx failed with status " + status + ".");
+
+            currentLevel = info.currentLevel;
+            minLevel = info.minLevel;
+            maxLevel = info.maxLevel;
+            report = "NVIDIA Control Panel Digital Vibrance is " + currentLevel +
+                "% (driver range " + minLevel + "-" + maxLevel + "%).";
+            return true;
+        } catch (Exception ex) {
+            report = ex.Message;
+            return false;
+        } finally {
+            if (initialized && unload != null) { try { unload(); } catch {} }
+        }
+    }
+
+    public static bool TrySetDigitalVibrance(int percentage, out string report) {
+        if (percentage < 0 || percentage > 100) { report = "Invalid vibrance percentage"; return false; }
+        NvApiUnload unload = null;
+        bool initialized = false;
+        try {
+            Initialize(out unload);
+            initialized = true;
+
+            IntPtr handle = GetDisplayHandle();
+            NvApiGetDvcInfoEx getInfo = Resolve<NvApiGetDvcInfoEx>(0x0E45002D);
+            NvApiSetDvcLevelEx setLevel = Resolve<NvApiSetDvcLevelEx>(0x4A82C2B1);
+
+            DvcInfoEx info = new DvcInfoEx();
+            info.version = (uint)(Marshal.SizeOf(typeof(DvcInfoEx)) | 0x10000);
+            int status = getInfo(handle, 0, ref info);
+            if (status != 0) throw new Exception("NvAPI_GetDVCInfoEx failed with status " + status + ".");
+            if (info.maxLevel <= info.minLevel) throw new Exception("NVIDIA returned an invalid Digital Vibrance range.");
+
+            // Map the requested Control Panel percentage onto the driver's
+            // extended scale (normally 0-100), not the legacy 0-63 scale.
+            int requested = info.minLevel + (int)Math.Round((info.maxLevel - info.minLevel) * (percentage / 100.0));
+            if (info.currentLevel == requested) {
+                report = "Digital Vibrance already matches " + info.currentLevel +
+                    "% (requested " + percentage + "%; driver range " + info.minLevel + "-" + info.maxLevel +
+                    "%). No driver write was needed for the NVIDIA display associated with DISPLAY1.";
+                return true;
+            }
+            DvcInfoEx request = info;
+            request.currentLevel = requested;
+            int setStatus = setLevel(handle, 0, ref request);
+            if (setStatus != 0) throw new Exception("NvAPI_SetDVCLevelEx failed with status " + setStatus + ".");
+
+            DvcInfoEx verify = new DvcInfoEx();
+            verify.version = (uint)(Marshal.SizeOf(typeof(DvcInfoEx)) | 0x10000);
+            int verifyStatus = getInfo(handle, 0, ref verify);
+            if (verifyStatus != 0) throw new Exception("Digital Vibrance was set, but extended read-back failed with status " + verifyStatus + ".");
+            if (verify.currentLevel != requested)
+                throw new Exception("NVIDIA accepted the Digital Vibrance request but reports " + verify.currentLevel + " (requested " + requested + ").");
+
+            report = "Digital Vibrance set and verified at " + verify.currentLevel +
+                "% (requested " + percentage + "%; driver range " + verify.minLevel + "-" + verify.maxLevel +
+                "%) for the NVIDIA display associated with DISPLAY1.";
+            return true;
+        } catch (Exception ex) {
+            // Older drivers may expose the legacy DVC interface but not the
+            // extended percentage-scale interface. Use it only after querying
+            // its range and verify the actual value with a second query.
+            if (initialized) {
+                try {
+                    string legacyReport;
+                    if (TrySetDigitalVibranceLegacy(GetDisplayHandle(), percentage, out legacyReport)) {
+                        report = "Extended Digital Vibrance interface failed (" + ex.Message + "). " + legacyReport;
+                        return true;
+                    }
+                    report = "Digital Vibrance failed: extended interface: " + ex.Message + "; legacy interface: " + legacyReport;
+                    return false;
+                } catch (Exception legacyEx) {
+                    report = "Digital Vibrance failed: extended interface: " + ex.Message + "; legacy interface: " + legacyEx.Message;
+                    return false;
+                }
+            }
+            report = "Digital Vibrance failed: " + ex.Message;
+            return false;
+        } finally {
+            if (initialized && unload != null) { try { unload(); } catch {} }
+        }
+    }
+
+    public static uint MapLegacyDvcPercentage(int percentage, uint minLevel, uint maxLevel) {
+        if (percentage < 0 || percentage > 100) throw new ArgumentOutOfRangeException("percentage");
+        if (maxLevel <= minLevel) throw new ArgumentException("Legacy Digital Vibrance range must have max greater than min.");
+        return minLevel + (uint)Math.Round(
+            (maxLevel - minLevel) * (percentage / 100.0), MidpointRounding.AwayFromZero);
+    }
+
+    private static bool TrySetDigitalVibranceLegacy(IntPtr handle, int percentage, out string report) {
+        try {
+            NvApiGetDvcInfo getInfo = Resolve<NvApiGetDvcInfo>(0x4085DE45);
+            NvApiSetDvcLevel setLevel = Resolve<NvApiSetDvcLevel>(0x172409B4);
+            DvcInfoLegacy info = new DvcInfoLegacy();
+            info.version = (uint)(Marshal.SizeOf(typeof(DvcInfoLegacy)) | 0x10000);
+            int status = getInfo(handle, 0, ref info);
+            if (status != 0) throw new Exception("NvAPI_GetDVCInfo failed with status " + status + ".");
+            if (info.maxLevel <= info.minLevel) throw new Exception("NVIDIA returned an invalid legacy Digital Vibrance range.");
+
+            uint requested = MapLegacyDvcPercentage(percentage, info.minLevel, info.maxLevel);
+            if (info.currentLevel == requested) {
+                report = "Legacy Digital Vibrance already matches requested " + percentage +
+                    "% at driver level " + info.currentLevel + " (range " + info.minLevel + "-" + info.maxLevel +
+                    "). No driver write was needed.";
+                return true;
+            }
+            int setStatus = setLevel(handle, 0, requested);
+            if (setStatus != 0) throw new Exception("NvAPI_SetDVCLevel failed with status " + setStatus + ".");
+
+            DvcInfoLegacy verify = new DvcInfoLegacy();
+            verify.version = (uint)(Marshal.SizeOf(typeof(DvcInfoLegacy)) | 0x10000);
+            int verifyStatus = getInfo(handle, 0, ref verify);
+            if (verifyStatus != 0) throw new Exception("Legacy Digital Vibrance read-back failed with status " + verifyStatus + ".");
+            if (verify.currentLevel != requested)
+                throw new Exception("NVIDIA reports legacy level " + verify.currentLevel + " (requested " + requested + ").");
+
+            double effectivePercent = ((verify.currentLevel - verify.minLevel) * 100.0) /
+                (verify.maxLevel - verify.minLevel);
+            report = "Legacy Digital Vibrance set and verified: requested " + percentage +
+                "%, driver level " + verify.currentLevel + " (range " + verify.minLevel + "-" +
+                verify.maxLevel + "; effective " + effectivePercent.ToString("0.0", System.Globalization.CultureInfo.InvariantCulture) + "%).";
+            return true;
+        } catch (Exception ex) {
+            report = ex.Message;
+            return false;
+        }
+    }
+
+    public static bool TrySetDigitalVibrance75(out string report) {
+        return TrySetDigitalVibrance(75, out report);
+    }
+
+    // NVIDIA's Hue calls are private NVAPI interfaces; guard them and verify
+    // read-back because support can vary across driver versions.
+    public static bool TryCheckHueSupport(out uint currentAngle, out uint defaultAngle, out string report) {
+        NvApiUnload unload = null;
+        bool initialized = false;
+        currentAngle = 0;
+        defaultAngle = 0;
+        try {
+            Initialize(out unload);
+            initialized = true;
+            IntPtr handle = GetDisplayHandle();
+            NvApiGetHueInfo getInfo = Resolve<NvApiGetHueInfo>(0x95B64341);
+            // Resolve the setter during preflight without changing the display.
+            NvApiSetHueAngle setAngle = Resolve<NvApiSetHueAngle>(0xF5A0F22C);
+            HueInfo info = new HueInfo();
+            info.version = (uint)(Marshal.SizeOf(typeof(HueInfo)) | 0x10000);
+            int status = getInfo(handle, 0, ref info);
+            if (status != 0) throw new Exception("NvAPI_GetHUEInfo failed with status " + status + ".");
+            if (info.currentAngle > 359 || info.defaultAngle > 359)
+                throw new Exception("NVIDIA returned a Hue value outside the documented 0-359 degree range.");
+            currentAngle = info.currentAngle;
+            defaultAngle = info.defaultAngle;
+            report = "Hue query/set interfaces detected for the NVIDIA display associated with DISPLAY1 (current " +
+                currentAngle + " degrees; driver default " + defaultAngle + " degrees).";
+            return true;
+        } catch (Exception ex) {
+            report = "Hue unavailable: " + ex.Message;
+            return false;
+        } finally {
+            if (initialized && unload != null) { try { unload(); } catch {} }
+        }
+    }
+
+    public static bool TrySetHueAngle(int hueAngle, out string report) {
+        if (hueAngle < -1 || hueAngle > 359) { report = "Invalid hue angle"; return false; }
+        NvApiUnload unload = null;
+        bool initialized = false;
+        try {
+            Initialize(out unload);
+            initialized = true;
+            IntPtr handle = GetDisplayHandle();
+            NvApiGetHueInfo getInfo = Resolve<NvApiGetHueInfo>(0x95B64341);
+            NvApiSetHueAngle setAngle = Resolve<NvApiSetHueAngle>(0xF5A0F22C);
+            HueInfo info = new HueInfo();
+            info.version = (uint)(Marshal.SizeOf(typeof(HueInfo)) | 0x10000);
+            int status = getInfo(handle, 0, ref info);
+            if (status != 0) throw new Exception("NvAPI_GetHUEInfo failed with status " + status + ".");
+            uint requestedAngle = hueAngle < 0 ? info.defaultAngle : (uint)hueAngle;
+            if (info.currentAngle == requestedAngle) {
+                report = "Hue already matches " + requestedAngle + " degrees" +
+                    (hueAngle < 0 ? " (the NVIDIA driver default)" : "") + ". No driver write was needed.";
+                return true;
+            }
+            int setStatus = setAngle(handle, 0, requestedAngle);
+            if (setStatus != 0) throw new Exception("NvAPI_SetHUEAngle failed with status " + setStatus + ".");
+            HueInfo verify = new HueInfo();
+            verify.version = (uint)(Marshal.SizeOf(typeof(HueInfo)) | 0x10000);
+            int verifyStatus = getInfo(handle, 0, ref verify);
+            if (verifyStatus != 0) throw new Exception("Hue was set, but read-back failed with status " + verifyStatus + ".");
+            if (verify.currentAngle != requestedAngle)
+                throw new Exception("NVIDIA reports hue " + verify.currentAngle + " degrees (requested " + requestedAngle + ").");
+            report = hueAngle < 0
+                ? "Hue reset to and verified at the NVIDIA driver default: " + verify.currentAngle + " degrees."
+                : "Hue set and verified at " + verify.currentAngle + " degrees (driver default " + verify.defaultAngle + ").";
+            return true;
+        } catch (Exception ex) {
+            report = "Hue failed: " + ex.Message;
+            return false;
+        } finally {
+            if (initialized && unload != null) { try { unload(); } catch {} }
+        }
+    }
+
+    private static IntPtr AllocZeroed(List<IntPtr> allocations, int bytes) {
+        IntPtr p = Marshal.AllocHGlobal(bytes);
+        byte[] zero = new byte[bytes];
+        Marshal.Copy(zero, 0, p, bytes);
+        allocations.Add(p);
+        return p;
+    }
+
+    private static string ScalingStatus(int status) {
+        if (status == -159) return "NVAPI_ADVANCED_DISPLAY_TOPOLOGY_REQUIRED";
+        if (status == -158) return "NVAPI_SET_NOT_ALLOWED";
+        if (status == -9) return "NVAPI_INCOMPATIBLE_STRUCT_VERSION";
+        if (status == -5) return "NVAPI_INVALID_ARGUMENT";
+        if (status == -104) return "NVAPI_NOT_SUPPORTED";
+        if (status == -175) return "NVAPI_ACCESS_DENIED";
+        return "NVAPI status " + status;
+    }
+
+    // NVDRS_SETTING_V1 from nvapi.h:
+    // header(4) + Unicode name(2048 UTF-16 = 4096) + five DWORD fields(20)
+    // + two NVDRS_BINARY_SETTING unions(4+4096 bytes each).
+    // The original draft used the wrong size and current-value offset.
+    private const int DrsSettingSize = 12320;
+    private const int DrsSettingIdOffset = 4100;
+    private const int DrsSettingTypeOffset = 4104;
+    private const int DrsSettingCurrentValueOffset = 8220;
+
+    private static IntPtr NewDrsSetting(uint id, uint? value) {
+        IntPtr p = Marshal.AllocHGlobal(DrsSettingSize);
+        Marshal.Copy(new byte[DrsSettingSize], 0, p, DrsSettingSize);
+        Marshal.WriteInt32(p, 0, DrsSettingSize | (1 << 16));
+        Marshal.WriteInt32(p, DrsSettingIdOffset, unchecked((int)id));
+        Marshal.WriteInt32(p, DrsSettingTypeOffset, 0); // NVDRS_DWORD_TYPE
+        if (value.HasValue) {
+            Marshal.WriteInt32(p, DrsSettingCurrentValueOffset, unchecked((int)value.Value));
+        }
+        return p;
+    }
+
+    public static bool TryCheckDriverProfileSupport(out string report) {
+        NvApiUnload unload = null;
+        NvApiDrsDestroySession destroy = null;
+        IntPtr session = IntPtr.Zero;
+        bool initialized = false;
+        try {
+            Initialize(out unload);
+            initialized = true;
+            NvApiDrsCreateSession create = Resolve<NvApiDrsCreateSession>(0x0694D52E);
+            destroy = Resolve<NvApiDrsDestroySession>(0xDAD9CFF8);
+            NvApiDrsLoadSettings load = Resolve<NvApiDrsLoadSettings>(0x375DBD6B);
+            Resolve<NvApiDrsSaveSettings>(0xFCBC7E14);
+            NvApiDrsGetCurrentGlobalProfile getGlobal = Resolve<NvApiDrsGetCurrentGlobalProfile>(0x617BFF9F);
+            Resolve<NvApiDrsGetSetting>(0x73BF8338);
+            Resolve<NvApiDrsSetSetting>(0x577DD202);
+            int status = create(out session);
+            if (status != 0 || session == IntPtr.Zero) throw new Exception("DRS_CreateSession status " + status);
+            status = load(session);
+            if (status != 0) throw new Exception("DRS_LoadSettings status " + status);
+            IntPtr profile;
+            status = getGlobal(session, out profile);
+            if (status != 0 || profile == IntPtr.Zero) throw new Exception("DRS_GetCurrentGlobalProfile status " + status);
+            report = "NVIDIA DRS profile query, save, and setting interfaces are available; global profile opened read-only.";
+            return true;
+        } catch (Exception ex) {
+            report = "NVIDIA driver-profile settings unavailable: " + ex.Message + ".";
+            return false;
+        } finally {
+            if (session != IntPtr.Zero && destroy != null) { try { destroy(session); } catch {} }
+            if (initialized && unload != null) { try { unload(); } catch {} }
+        }
+    }
+
+    public static bool TryApplyPerformanceProfile(out string report) {
+        NvApiUnload unload = null;
+        NvApiDrsDestroySession destroySession = null;
+        IntPtr session = IntPtr.Zero;
+        IntPtr profile = IntPtr.Zero;
+        bool initialized = false;
+        List<string> messages = new List<string>();
+
+        // Performance slider equivalent: NVIDIA's official slider table lists
+        // Texture filtering = Quality, AA/AF = application-controlled, VSync =
+        // force off, Trilinear + Anisotropic optimizations = On.
+        // Power management request: prefer maximum performance globally.
+        // G-SYNC request: disable globally through driver profile. This does
+        // NOT guarantee that the Set up G-SYNC checkbox is visually unchecked.
+        uint[] ids = new uint[] {
+            0x00CE2691, // QUALITY_ENHANCEMENTS_ID
+            0x107EFC5B, // AA_MODE_SELECTOR_ID
+            0x10D2BB16, // ANISO_MODE_SELECTOR_ID
+            0x00A879CF, // VSYNCMODE_ID
+            0x00E73211, // PS_TEXFILTER_ANISO_OPTS2_ID
+            0x0084CD70, // PS_TEXFILTER_BILINEAR_IN_ANISO_ID
+            0x002ECAF2, // PS_TEXFILTER_DISABLE_TRILIN_SLOPE_ID
+            0x1194F158, // VRR_MODE_ID: disabled
+            0x1094F1F7, // VRRREQUESTSTATE_ID: disabled
+            0x1094F157, // VRR_GLOBAL_FEATURE_ID: disabled
+            0x10A879CF, // VRR_APP_OVERRIDE_ID: force off
+            0x10A879AC, // VRR_APP_OVERRIDE_REQUEST_STATE_ID: force off
+            0x1057EB71 // PREFERRED_PSTATE_ID
+        };
+        uint[] values = new uint[] {
+            0x00000000, // QUALITY_ENHANCEMENTS_QUALITY - NVIDIA slider table
+            0x00000000, // AA_MODE_SELECTOR_APP_CONTROL
+            0x00000000, // ANISO_MODE_SELECTOR_APP
+            0x08416747, // VSYNCMODE_FORCEOFF
+            0x00000001, // PS_TEXFILTER_ANISO_OPTS2_ON
+            0x00000001, // PS_TEXFILTER_BILINEAR_IN_ANISO_ON
+            0x00000000, // leave disable-trilinear-slope OFF
+            0x00000000, // VRR_MODE_DISABLED
+            0x00000000, // VRRREQUESTSTATE_DISABLED
+            0x00000000, // VRR_GLOBAL_FEATURE_DISABLED
+            0x00000001, // VRR_APP_OVERRIDE_FORCE_OFF
+            0x00000001, // VRR_APP_OVERRIDE_REQUEST_STATE_FORCE_OFF
+            0x00000001  // PREFERRED_PSTATE_PREFER_MAX
+        };
+        string[] names = new string[] {
+            "Texture filtering quality = Quality (NVIDIA Performance slider table)",
+            "Antialiasing = application controlled",
+            "Anisotropic filtering = application controlled",
+            "Vertical sync = force off",
+            "Anisotropic sample optimization = on",
+            "Anisotropic filter optimization = on",
+            "Trilinear optimization related driver flag = off",
+            "G-SYNC global mode = off",
+            "G-SYNC global requested state = disabled",
+            "G-SYNC global feature = off",
+            "G-SYNC application override = force off",
+            "G-SYNC application requested state = force off",
+            "Power management mode = Prefer maximum performance"
+        };
+
+        try {
+            Initialize(out unload);
+            initialized = true;
+            NvApiDrsCreateSession create = Resolve<NvApiDrsCreateSession>(0x0694D52E);
+            destroySession = Resolve<NvApiDrsDestroySession>(0xDAD9CFF8);
+            NvApiDrsLoadSettings load = Resolve<NvApiDrsLoadSettings>(0x375DBD6B);
+            NvApiDrsSaveSettings save = Resolve<NvApiDrsSaveSettings>(0xFCBC7E14);
+            NvApiDrsGetCurrentGlobalProfile global = Resolve<NvApiDrsGetCurrentGlobalProfile>(0x617BFF9F);
+            NvApiDrsGetSetting get = Resolve<NvApiDrsGetSetting>(0x73BF8338);
+            NvApiDrsSetSetting set = Resolve<NvApiDrsSetSetting>(0x577DD202);
+
+            int result = create(out session);
+            if (result != 0 || session == IntPtr.Zero) throw new Exception("DRS_CreateSession status=" + result);
+            result = load(session);
+            if (result != 0) throw new Exception("DRS_LoadSettings status=" + result);
+            result = global(session, out profile);
+            if (result != 0 || profile == IntPtr.Zero) throw new Exception("DRS_GetCurrentGlobalProfile status=" + result);
+
+            bool[] accepted = new bool[ids.Length];
+            bool anyChanged = false;
+            for (int i = 0; i < ids.Length; i++) {
+                IntPtr p = IntPtr.Zero;
+                try {
+                    p = NewDrsSetting(ids[i], null);
+                    int getResult = get(session, profile, ids[i], p);
+                    uint previousValue = getResult == 0
+                        ? unchecked((uint)Marshal.ReadInt32(p, DrsSettingCurrentValueOffset))
+                        : UInt32.MaxValue;
+                    string previous = getResult == 0
+                        ? "0x" + previousValue.ToString("X8")
+                        : "not found (status " + getResult + ")";
+                    if (getResult == 0 && previousValue == values[i]) {
+                        accepted[i] = true;
+                        messages.Add("INFO: Already matched " + names[i] + " (" + previous + "); no driver write was needed.");
+                        continue;
+                    }
+                    Marshal.FreeHGlobal(p);
+                    p = IntPtr.Zero;
+                    p = NewDrsSetting(ids[i], values[i]);
+                    int setResult = set(session, profile, p);
+                    if (setResult == 0) {
+                        accepted[i] = true;
+                        anyChanged = true;
+                        messages.Add("INFO: Submitted " + names[i] + "; previous=" + previous + ".");
+                    } else {
+                        messages.Add("WARN: Driver rejected " + names[i] + "; status=" + setResult + ".");
+                    }
+                } catch (Exception e) {
+                    messages.Add("ERROR: " + names[i] + ": " + e.Message);
+                } finally {
+                    if (p != IntPtr.Zero) Marshal.FreeHGlobal(p);
+                }
+            }
+
+            bool any = false;
+            for (int i=0; i<accepted.Length; i++) if (accepted[i]) any = true;
+            if (!any) throw new Exception("NVIDIA driver accepted none of the performance/G-SYNC settings.");
+
+            if (anyChanged) {
+                result = save(session);
+                if (result != 0) throw new Exception("DRS_SaveSettings failed with status=" + result);
+                messages.Add("INFO: NVIDIA global profile saved. Re-loading to verify persisted values.");
+            } else {
+                messages.Add("INFO: All requested global driver values already matched; skipped the profile save.");
+            }
+
+            result = load(session);
+            if (result != 0) throw new Exception("DRS_LoadSettings read-back status=" + result);
+            result = global(session, out profile);
+            if (result != 0 || profile == IntPtr.Zero) throw new Exception("DRS_GetCurrentGlobalProfile read-back status=" + result);
+
+            int verifiedCount = 0;
+            for (int i=0; i<ids.Length; i++) {
+                if (!accepted[i]) continue;
+                IntPtr p = IntPtr.Zero;
+                try {
+                    p = NewDrsSetting(ids[i], null);
+                    int rc = get(session, profile, ids[i], p);
+                    if (rc != 0) {
+                        messages.Add("WARN: Read-back unavailable for " + names[i] + "; status=" + rc);
+                    } else {
+                        uint actual = unchecked((uint)Marshal.ReadInt32(p, DrsSettingCurrentValueOffset));
+                        if (actual == values[i]) {
+                            verifiedCount++;
+                            messages.Add("INFO: Verified " + names[i] + ".");
+                        } else {
+                            messages.Add("ERROR: " + names[i] + " read-back mismatch (0x" + actual.ToString("X8") + ").");
+                        }
+                    }
+                } catch (Exception e) {
+                    messages.Add("ERROR: Read-back " + names[i] + ": " + e.Message);
+                } finally {
+                    if (p != IntPtr.Zero) Marshal.FreeHGlobal(p);
+                }
+            }
+
+            bool allOk = verifiedCount == ids.Length;
+            messages.Insert(0, "INFO: DRS global 3D + power + G-SYNC-off settings verified " +
+                verifiedCount + "/" + ids.Length + ".");
+            if (!allOk) messages.Add("WARN: Not every global driver setting was verified; inspect NVIDIA Control Panel.");
+            report = String.Join("\n", messages.ToArray());
+            return allOk;
+        } catch (Exception e) {
+            messages.Add("ERROR: DRS apply failed: " + e.Message);
+            report = String.Join("\n", messages.ToArray());
+            return false;
+        } finally {
+            if (session != IntPtr.Zero && destroySession != null) {
+                try { destroySession(session); } catch {}
+            }
+            if (initialized && unload != null) {
+                try { unload(); } catch {}
+            }
+        }
+    }
+
+    public static bool TrySetGpuFullscreenScaling(out string report) {
+        return TrySetGpuScalingMode(2, out report);
+    }
+
+    public static bool TryCheckGpuScalingSupport(out string report) {
+        NvApiUnload unload = null;
+        bool initialized = false;
+        try {
+            Initialize(out unload);
+            initialized = true;
+            NvApiDispGetDisplayConfig getConfig = Resolve<NvApiDispGetDisplayConfig>(0x11ABCCF8);
+            Resolve<NvApiDispSetDisplayConfig>(0x5D8CF8DE);
+            uint pathCount = 0;
+            int status = getConfig(ref pathCount, IntPtr.Zero);
+            if (status != 0) throw new Exception("display configuration query status " + ScalingStatus(status));
+            if (pathCount < 1 || pathCount > 64) throw new Exception("unexpected display path count " + pathCount);
+            report = "NVAPI display-scaling read/apply interfaces available; " + pathCount + " active display path(s) detected. Apply will validate and verify the requested mode.";
+            return true;
+        } catch (Exception ex) {
+            report = "GPU scaling unavailable: " + ex.Message + ".";
+            return false;
+        } finally {
+            if (initialized && unload != null) { try { unload(); } catch {} }
+        }
+    }
+
+    public static bool TrySetGpuScalingMode(int requestedScaling, out string report) {
+        if (requestedScaling != 2 && requestedScaling != 3 && requestedScaling != 5) {
+            report = "Unsupported NVIDIA scaling mode " + requestedScaling + ".";
+            return false;
+        }
+        NvApiUnload unload = null;
+        bool initialized = false;
+        IntPtr pathArray = IntPtr.Zero;
+        List<IntPtr> allocations = new List<IntPtr>();
+
+        try {
+            Initialize(out unload);
+            initialized = true;
+
+            NvApiDispGetDisplayConfig getConfig =
+                Resolve<NvApiDispGetDisplayConfig>(0x11ABCCF8);
+            NvApiDispSetDisplayConfig setConfig =
+                Resolve<NvApiDispSetDisplayConfig>(0x5D8CF8DE);
+            NvApiDispGetDisplayIdByDisplayName getDisplayId =
+                Resolve<NvApiDispGetDisplayIdByDisplayName>(0xAE457190);
+
+            uint pathCount = 0;
+            int status = getConfig(ref pathCount, IntPtr.Zero);
+            if (status != 0)
+                throw new Exception("NvAPI_DISP_GetDisplayConfig count query failed: " + ScalingStatus(status) + ".");
+            if (pathCount < 1 || pathCount > 64)
+                throw new Exception("Unexpected display configuration path count: " + pathCount + ".");
+
+            int pathSize = Marshal.SizeOf(typeof(NvDisplayConfigPathInfoV2));
+            int targetSize = Marshal.SizeOf(typeof(NvDisplayConfigTargetInfoV2));
+            int sourceModeSize = Marshal.SizeOf(typeof(NvDisplayConfigSourceModeInfoV1));
+            int advancedSize = Marshal.SizeOf(typeof(NvDisplayConfigAdvancedTargetInfoV1));
+            if (advancedSize != 128)
+                throw new Exception("Internal NVAPI advanced-target structure size mismatch (" + advancedSize + " bytes; expected 128).");
+
+            pathArray = AllocZeroed(allocations, checked((int)pathCount * pathSize));
+            uint pathVersion = (uint)(pathSize | (2 << 16));
+            for (int i = 0; i < pathCount; i++) {
+                NvDisplayConfigPathInfoV2 entry = new NvDisplayConfigPathInfoV2();
+                entry.version = pathVersion;
+                Marshal.StructureToPtr(entry, IntPtr.Add(pathArray, i * pathSize), false);
+            }
+
+            uint fetchedCount = pathCount;
+            status = getConfig(ref fetchedCount, pathArray);
+            if (status != 0)
+                throw new Exception("NvAPI_DISP_GetDisplayConfig path query failed: " + ScalingStatus(status) + ".");
+            if (fetchedCount != pathCount)
+                throw new Exception("Display topology changed during query. Please click Apply NVIDIA Settings again.");
+
+            // Allocate target arrays, source mode records, and advanced target details,
+            // following NVIDIA's documented three-pass GetDisplayConfig pattern.
+            for (int i = 0; i < pathCount; i++) {
+                IntPtr pPath = IntPtr.Add(pathArray, i * pathSize);
+                NvDisplayConfigPathInfoV2 entry =
+                    (NvDisplayConfigPathInfoV2)Marshal.PtrToStructure(pPath, typeof(NvDisplayConfigPathInfoV2));
+
+                if (entry.targetInfoCount < 1 || entry.targetInfoCount > 32)
+                    throw new Exception("Unexpected target count for display path " + i + ": " + entry.targetInfoCount + ".");
+
+                entry.sourceModeInfo = AllocZeroed(allocations, sourceModeSize);
+                entry.targetInfo = AllocZeroed(allocations, checked((int)entry.targetInfoCount * targetSize));
+
+                for (int j = 0; j < entry.targetInfoCount; j++) {
+                    IntPtr pTarget = IntPtr.Add(entry.targetInfo, j * targetSize);
+                    IntPtr details = AllocZeroed(allocations, advancedSize);
+                    Marshal.WriteInt32(details, 0, (int)(advancedSize | (1 << 16)));
+
+                    NvDisplayConfigTargetInfoV2 target = new NvDisplayConfigTargetInfoV2();
+                    target.details = details;
+                    Marshal.StructureToPtr(target, pTarget, false);
+                }
+
+                Marshal.StructureToPtr(entry, pPath, false);
+            }
+
+            fetchedCount = pathCount;
+            status = getConfig(ref fetchedCount, pathArray);
+            if (status != 0)
+                throw new Exception("NvAPI_DISP_GetDisplayConfig full query failed: " + ScalingStatus(status) + ".");
+            if (fetchedCount != pathCount)
+                throw new Exception("Display topology changed while reading settings.");
+
+            // Resolve Windows DISPLAY1 to NVIDIA's display ID where possible.
+            uint desiredDisplayId = 0;
+            int displayNameStatus = getDisplayId(@"\\.\DISPLAY1", out desiredDisplayId);
+            bool exactNameResolved = displayNameStatus == 0 && desiredDisplayId != 0;
+            int targetPath = -1;
+            int targetIndex = -1;
+
+            if (exactNameResolved) {
+                for (int i = 0; i < pathCount && targetPath < 0; i++) {
+                    NvDisplayConfigPathInfoV2 entry =
+                        (NvDisplayConfigPathInfoV2)Marshal.PtrToStructure(
+                            IntPtr.Add(pathArray, i * pathSize), typeof(NvDisplayConfigPathInfoV2));
+                    for (int j = 0; j < entry.targetInfoCount; j++) {
+                        NvDisplayConfigTargetInfoV2 target =
+                            (NvDisplayConfigTargetInfoV2)Marshal.PtrToStructure(
+                                IntPtr.Add(entry.targetInfo, j * targetSize), typeof(NvDisplayConfigTargetInfoV2));
+                        if (target.displayId == desiredDisplayId) {
+                            targetPath = i;
+                            targetIndex = j;
+                            break;
+                        }
+                    }
+                }
+            }
+
+            // If driver naming could not be mapped, select the NVIDIA target on
+            // the Windows GDI-primary path rather than blindly changing every monitor.
+            if (targetPath < 0) {
+                for (int i = 0; i < pathCount && targetPath < 0; i++) {
+                    NvDisplayConfigPathInfoV2 entry =
+                        (NvDisplayConfigPathInfoV2)Marshal.PtrToStructure(
+                            IntPtr.Add(pathArray, i * pathSize), typeof(NvDisplayConfigPathInfoV2));
+                    if (entry.sourceModeInfo != IntPtr.Zero) {
+                        NvDisplayConfigSourceModeInfoV1 source =
+                            (NvDisplayConfigSourceModeInfoV1)Marshal.PtrToStructure(
+                                entry.sourceModeInfo, typeof(NvDisplayConfigSourceModeInfoV1));
+                        if ((source.flags & 1u) != 0 && entry.targetInfoCount > 0) {
+                            targetPath = i;
+                            targetIndex = 0;
+                        }
+                    }
+                }
+            }
+            if (targetPath < 0)
+                throw new Exception("Could not identify DISPLAY1 or the Windows primary display in NVIDIA's display configuration; no scaling change was made.");
+
+            IntPtr selectedPathPtr = IntPtr.Add(pathArray, targetPath * pathSize);
+            NvDisplayConfigPathInfoV2 selectedPath =
+                (NvDisplayConfigPathInfoV2)Marshal.PtrToStructure(selectedPathPtr, typeof(NvDisplayConfigPathInfoV2));
+            IntPtr selectedTargetPtr = IntPtr.Add(selectedPath.targetInfo, targetIndex * targetSize);
+            NvDisplayConfigTargetInfoV2 selectedTarget =
+                (NvDisplayConfigTargetInfoV2)Marshal.PtrToStructure(selectedTargetPtr, typeof(NvDisplayConfigTargetInfoV2));
+
+            if (selectedTarget.details == IntPtr.Zero)
+                throw new Exception("NVIDIA did not return advanced settings for the selected display.");
+
+            int oldScaling = Marshal.ReadInt32(selectedTarget.details, 8);
+            if (oldScaling == requestedScaling) {
+                string alreadyName = requestedScaling == 2 ? "GPU full-screen stretch" :
+                    requestedScaling == 3 ? "centered, no scaling" : "preserve aspect ratio";
+                report = "Already matched: " + alreadyName + " (mode " + requestedScaling +
+                    ") is active on the selected NVIDIA display. No scaling write was needed; selected path " +
+                    targetPath + ", target " + targetIndex +
+                    (exactNameResolved ? ", matched DISPLAY1 by display ID." : ", matched Windows GDI-primary display because DISPLAY1 name could not be mapped.");
+                return true;
+            }
+            Marshal.WriteInt32(selectedTarget.details, 8, requestedScaling);
+
+            // Validate the updated current topology first. This is a dry run and
+            // should not change display settings if NVIDIA rejects the configuration.
+            status = setConfig(pathCount, pathArray, 0x00000001); // NV_DISPLAYCONFIG_VALIDATE_ONLY
+            if (status != 0)
+                throw new Exception("NVIDIA rejected the scaling configuration during validation: " + ScalingStatus(status) + ".");
+
+            // Apply the unchanged current topology with only this target's scaling
+            // changed; request persistence so the setting can survive sign-in/reboot.
+            status = setConfig(pathCount, pathArray, 0x00000002); // NV_DISPLAYCONFIG_SAVE_TO_PERSISTENCE
+            if (status != 0)
+                throw new Exception("NvAPI_DISP_SetDisplayConfig apply failed: " + ScalingStatus(status) + ".");
+
+            // Query into the same allocated path structures to verify what driver reports.
+            fetchedCount = pathCount;
+            status = getConfig(ref fetchedCount, pathArray);
+            if (status != 0)
+                throw new Exception("Scaling was submitted, but verification read failed: " + ScalingStatus(status) + ".");
+
+            selectedPath =
+                (NvDisplayConfigPathInfoV2)Marshal.PtrToStructure(selectedPathPtr, typeof(NvDisplayConfigPathInfoV2));
+            selectedTargetPtr = IntPtr.Add(selectedPath.targetInfo, targetIndex * targetSize);
+            selectedTarget =
+                (NvDisplayConfigTargetInfoV2)Marshal.PtrToStructure(selectedTargetPtr, typeof(NvDisplayConfigTargetInfoV2));
+            int actualScaling = Marshal.ReadInt32(selectedTarget.details, 8);
+
+            if (actualScaling != requestedScaling)
+                throw new Exception("NVIDIA did not retain scaling mode " + requestedScaling + ". Driver reports mode " + actualScaling + " (previous " + oldScaling + ").");
+
+            string scalingName = requestedScaling == 2 ? "GPU full-screen stretch" :
+                requestedScaling == 3 ? "centered, no scaling" : "preserve aspect ratio";
+            report = "GPU scaling set and verified using NvAPI_DISP_SetDisplayConfig: " + scalingName + " (mode " + requestedScaling + "). Previous mode " +
+                oldScaling + "; selected path " + targetPath + ", target " + targetIndex +
+                (exactNameResolved ? ", matched DISPLAY1 by display ID." : ", matched Windows GDI-primary display because DISPLAY1 name could not be mapped.");
+            return true;
+        } catch (Exception ex) {
+            report = "GPU full-screen scaling failed: " + ex.Message;
+            return false;
+        } finally {
+            // Release all nested arrays/details before the top-level array.
+            for (int i = allocations.Count - 1; i >= 0; i--) {
+                try { Marshal.FreeHGlobal(allocations[i]); } catch {}
+            }
+            if (initialized && unload != null) { try { unload(); } catch {} }
+        }
+    }
+}
+"@
+        Write-Log "NVIDIA NVAPI helper loaded."
+    }
+} catch {
+    Write-Log "NVIDIA NVAPI helper could not compile/load: $($_.Exception.Message)" "ERROR"
+}
+Complete-CafeTimingOperation -Id $script:NativeHelperInitializationTimingId -Outcome 'Success'
+
+$script:ColorWatchTimer = $null
+$script:ColorWatchLastLevel = $null
+$script:ColorWatchLastStatusLog = Get-Date
+
+function Start-ColorWatch {
+    if (-not ("FabNvApi" -as [type])) {
+        Write-Log "Color Watch could not start because NVAPI helper is unavailable." "ERROR"
+        return
+    }
+    if ($script:ColorWatchTimer) {
+        if (-not $script:ColorWatchTimer.Enabled) {
+            $script:ColorWatchTimer.Start()
+            Write-Log "Color Watch resumed."
+        } else {
+            Write-Log "Color Watch is already running."
+        }
+        return
+    }
+
+    $script:ColorWatchTimer = New-Object System.Windows.Forms.Timer
+    $script:ColorWatchTimer.Interval = 10000
+    $script:ColorWatchTimer.Add_Tick({
+        try {
+            $level = -1
+            $minLevel = -1
+            $maxLevel = -1
+            $readReport = ""
+            $readOk = [FabNvApi]::TryReadDigitalVibrance(
+                [ref]$level, [ref]$minLevel, [ref]$maxLevel, [ref]$readReport
+            )
+            if (-not $readOk) {
+                Write-Log "Color Watch read failed: $readReport" "WARN"
+                return
+            }
+
+            $target = $minLevel + [int][Math]::Round(($maxLevel - $minLevel) * 0.75)
+            if ($null -eq $script:ColorWatchLastLevel) {
+                Write-Log "Color Watch started: current Digital Vibrance=$level; target for 75%=$target (range $minLevel-$maxLevel)."
+            } elseif ($level -ne $script:ColorWatchLastLevel) {
+                Write-Log "Color Watch detected Digital Vibrance changed from $($script:ColorWatchLastLevel) to $level." "WARN"
+            }
+            $script:ColorWatchLastLevel = $level
+
+            if ($level -ne $target) {
+                Write-Log "Color Watch detected Digital Vibrance is no longer 75%; attempting to restore it." "WARN"
+                $setReport = ""
+                $setOk = [FabNvApi]::TrySetDigitalVibrance75([ref]$setReport)
+                if ($setOk) {
+                    Write-Log "Color Watch restored Digital Vibrance: $setReport" "WARN"
+                    $script:ColorWatchLastLevel = $target
+                } else {
+                    Write-Log "Color Watch could not restore Digital Vibrance: $setReport" "ERROR"
+                }
+            } else {
+                $now = Get-Date
+                if (($now - $script:ColorWatchLastStatusLog).TotalSeconds -ge 60) {
+                    Write-Log "Color Watch: Digital Vibrance remains at driver level $level (75%). If the screen still looks washed out, another color pipeline/display setting is responsible."
+                    $script:ColorWatchLastStatusLog = $now
+                }
+            }
+        } catch {
+            Write-Log "Color Watch error: $($_.Exception.Message)" "ERROR"
+        }
+    })
+    $script:ColorWatchTimer.Start()
+    Write-Log "Color Watch enabled: checks NVIDIA Digital Vibrance every 10 seconds and restores 75% only if the driver reports a different level. Active while this launcher is open."
+}
+
+
+function Get-NvidiaCompatibilityScan {
+    param([int]$Width=1920,[int]$Height=1080,[int]$RefreshHz=360)
+    $report=New-Object 'System.Collections.Generic.List[string]'
+    $result=[ordered]@{NVAPI=$false;DisplayHelper=$false;ExactMode=$false;Vibrance=$false;Hue=$false;DriverProfile=$false;GpuScaling=$false;Report=$report}
+    Set-CafeStartupStatus 'Checking NVIDIA hardware...'
+    try {
+        $adapters=@(Get-CimInstance Win32_VideoController -ErrorAction Stop | Where-Object {$_.Name -match 'NVIDIA'})
+        if($adapters.Count -eq 0){$report.Add('No NVIDIA GPU reported by Windows.')}
+        foreach($gpu in $adapters){$report.Add(('GPU: '+$gpu.Name+' | NVIDIA driver: '+$gpu.DriverVersion))}
+    }catch{$report.Add('GPU / driver version inventory unavailable: '+$_.Exception.Message)}
+    $result.DisplayHelper=[bool]('FabDisplayNative' -as [type])
+    if($result.DisplayHelper){
+        Set-CafeStartupStatus 'Reading available monitor modes...'
+        try {
+            $result.ExactMode=[FabDisplayNative]::IsAdvertisedMode($Width,$Height,$RefreshHz)
+            $report.Add(('Requested '+$Width+'x'+$Height+' @'+$RefreshHz+'Hz: '+
+                $(if($result.ExactMode){'available or already active'}else{'not available; trying the highest advertised Hz at the requested resolution, then the current resolution'})))
+            $report.Add([FabDisplayNative]::GetDisplayModesReport())
+        }catch{
+            $report.Add('Monitor mode enumeration unavailable: '+$_.Exception.Message)
+            $result.DisplayHelper=$false
+        }
+    }else{$report.Add('Windows display helper unavailable; resolution change skipped.')}
+    $apiDll=Join-Path $env:windir 'System32\nvapi64.dll'
+    $apiFile=Test-Path -LiteralPath $apiDll -PathType Leaf
+    $nvapiType=[bool]('FabNvApi' -as [type])
+    if($nvapiType){
+        Set-CafeStartupStatus 'Checking NVIDIA driver support...'
+        try{
+            $nvapiInitializationReport=''
+            $result.NVAPI=[FabNvApi]::TryCheckNvApiSupport([ref]$nvapiInitializationReport)
+            if($result.NVAPI){$report.Add('NVAPI availability: initialization succeeded. '+$nvapiInitializationReport)}
+            else{$report.Add('NVAPI availability: initialization failed; NVIDIA-only operations will be skipped. '+$nvapiInitializationReport)}
+        }catch{$result.NVAPI=$false;$report.Add('NVAPI availability: initialization probe failed; NVIDIA-only operations will be skipped. '+$_.Exception.Message)}
+    }else{
+        $report.Add('NVAPI availability: embedded NVAPI wrapper unavailable; NVIDIA-only operations will be skipped.')
+    }
+    if($apiFile){
+        try{$report.Add('NVAPI DLL version: '+[Diagnostics.FileVersionInfo]::GetVersionInfo($apiDll).FileVersion)}
+        catch{$report.Add('NVAPI DLL version unavailable')}
+    }
+    if($result.NVAPI){
+        Set-CafeStartupStatus 'Checking NVIDIA color support...'
+        try{
+            $vibranceCapabilityReport=''
+            $result.Vibrance=[FabNvApi]::TryCheckDigitalVibranceSupport([ref]$vibranceCapabilityReport)
+            if($result.Vibrance){$report.Add('NVIDIA Digital Vibrance capability: available. '+$vibranceCapabilityReport)}
+            else{$report.Add('NVIDIA Digital Vibrance capability: unavailable; profile value will be skipped. '+$vibranceCapabilityReport)}
+        }catch{$result.Vibrance=$false;$report.Add('NVIDIA Digital Vibrance capability check failed; profile value will be skipped: '+$_.Exception.Message)}
+        Set-CafeStartupStatus 'Checking NVIDIA hue support...'
+        try{
+            [uint32]$hueCurrent=0;[uint32]$hueDefault=0;$hueCapabilityReport=''
+            $result.Hue=[FabNvApi]::TryCheckHueSupport([ref]$hueCurrent,[ref]$hueDefault,[ref]$hueCapabilityReport)
+            if($result.Hue){$report.Add('NVIDIA Hue capability: available. '+$hueCapabilityReport)}
+            else{$report.Add('NVIDIA Hue capability: unavailable; profile Hue settings will be skipped. '+$hueCapabilityReport)}
+        }catch{$result.Hue=$false;$report.Add('NVIDIA Hue capability check failed; profile Hue settings will be skipped: '+$_.Exception.Message)}
+        Set-CafeStartupStatus 'Checking NVIDIA profile support...'
+        try{
+            $driverProfileReport=''
+            $result.DriverProfile=[FabNvApi]::TryCheckDriverProfileSupport([ref]$driverProfileReport)
+            if($result.DriverProfile){$report.Add('NVIDIA driver-profile capability: available. '+$driverProfileReport)}
+            else{$report.Add('NVIDIA driver-profile capability: unavailable; performance, power, and G-SYNC profile values will be skipped. '+$driverProfileReport)}
+        }catch{$result.DriverProfile=$false;$report.Add('NVIDIA driver-profile capability check failed; settings will be skipped: '+$_.Exception.Message)}
+        Set-CafeStartupStatus 'Checking NVIDIA scaling support...'
+        try{
+            $scalingCapabilityReport=''
+            $result.GpuScaling=[FabNvApi]::TryCheckGpuScalingSupport([ref]$scalingCapabilityReport)
+            if($result.GpuScaling){$report.Add('NVIDIA GPU-scaling capability: available. '+$scalingCapabilityReport)}
+            else{$report.Add('NVIDIA GPU-scaling capability: unavailable; profile scaling value will be skipped. '+$scalingCapabilityReport)}
+        }catch{$result.GpuScaling=$false;$report.Add('NVIDIA GPU-scaling capability check failed; profile scaling value will be skipped: '+$_.Exception.Message)}
+    }else{
+        $report.Add('NVIDIA Digital Vibrance capability: not checked because NVAPI is unavailable; profile value will be skipped.')
+        $report.Add('NVIDIA Hue capability: not checked because NVAPI is unavailable; profile value will be skipped.')
+        $report.Add('NVIDIA driver-profile capability: not checked because NVAPI is unavailable; settings will be skipped.')
+        $report.Add('NVIDIA GPU-scaling capability: not checked because NVAPI is unavailable; profile scaling value will be skipped.')
+    }
+    Set-CafeStartupStatus 'Checking NVIDIA Control Panel...'
+    try {
+        $paths=@(
+            (Join-Path $env:ProgramFiles 'NVIDIA Corporation\Control Panel Client\nvcplui.exe'),
+            (Join-Path ([Environment]::GetFolderPath('ProgramFilesX86')) 'NVIDIA Corporation\Control Panel Client\nvcplui.exe')
+        )
+        if(@($paths | Where-Object {Test-Path -LiteralPath $_ -PathType Leaf}).Count -gt 0){
+            $report.Add('NVIDIA Control Panel: classic desktop')
+        }elseif(@(Get-StartApps -ErrorAction Stop | Where-Object {$_.Name -match '^NVIDIA Control Panel$'}).Count -gt 0){
+            $report.Add('NVIDIA Control Panel: Microsoft Store / DCH')
+        }else{$report.Add('NVIDIA Control Panel not detected (NVAPI is independent)')}
+    }catch{$report.Add('NVIDIA Control Panel inventory unavailable')}
+    return [pscustomobject]$result
+}
+function Write-NvidiaCompatibilityScan {
+    param([int]$Width=1920,[int]$Height=1080,[int]$RefreshHz=360)
+    $scan=Get-NvidiaCompatibilityScan -Width $Width -Height $Height -RefreshHz $RefreshHz
+    foreach($line in $scan.Report){Write-Log ('NVIDIA compatibility: '+$line)}
+    return $scan
+}
+function Set-CafeCs2DriverLowLatencyUltra {
+    $helperPath=Join-Path $env:TEMP ('CafeLauncher-LowLatency-'+[guid]::NewGuid().ToString('N')+'.ps1')
+    $resultPath=[IO.Path]::ChangeExtension($helperPath,'.result')
+    $helper=@'
+param([Parameter(Mandatory=$true)][string]$ResultPath)
+$ErrorActionPreference='Stop'
+try {
+    Add-Type -TypeDefinition @"
+using System;
+using System.Runtime.InteropServices;
+
+public static class CafeLowLatencyNvApi {
+    [DllImport("nvapi64.dll", EntryPoint="nvapi_QueryInterface", CallingConvention=CallingConvention.Cdecl)]
+    private static extern IntPtr QueryInterface(uint id);
+
+    [UnmanagedFunctionPointer(CallingConvention.Cdecl)] private delegate int InitializeFn();
+    [UnmanagedFunctionPointer(CallingConvention.Cdecl)] private delegate int UnloadFn();
+    [UnmanagedFunctionPointer(CallingConvention.Cdecl)] private delegate int CreateSessionFn(out IntPtr session);
+    [UnmanagedFunctionPointer(CallingConvention.Cdecl)] private delegate int LoadSettingsFn(IntPtr session);
+    [UnmanagedFunctionPointer(CallingConvention.Cdecl)] private delegate int SaveSettingsFn(IntPtr session);
+    [UnmanagedFunctionPointer(CallingConvention.Cdecl)] private delegate int DestroySessionFn(IntPtr session);
+    [UnmanagedFunctionPointer(CallingConvention.Cdecl)] private delegate int FindApplicationFn(IntPtr session, [MarshalAs(UnmanagedType.LPWStr)] string appName, out IntPtr profile, ref DrsApplicationV4 app);
+    [UnmanagedFunctionPointer(CallingConvention.Cdecl)] private delegate int SetSettingNewFn(IntPtr session, IntPtr profile, IntPtr setting, uint reserved1, uint reserved2);
+    [UnmanagedFunctionPointer(CallingConvention.Cdecl)] private delegate int SetSettingLegacyFn(IntPtr session, IntPtr profile, IntPtr setting);
+    [UnmanagedFunctionPointer(CallingConvention.Cdecl)] private delegate int GetSettingNewFn(IntPtr session, IntPtr profile, uint settingId, IntPtr setting, ref uint reserved);
+    [UnmanagedFunctionPointer(CallingConvention.Cdecl)] private delegate int GetSettingLegacyFn(IntPtr session, IntPtr profile, uint settingId, IntPtr setting);
+
+    [StructLayout(LayoutKind.Sequential, CharSet=CharSet.Unicode, Pack=4)]
+    private struct DrsApplicationV4 {
+        public uint version;
+        public uint isPredefined;
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst=2048)] public string appName;
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst=2048)] public string userFriendlyName;
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst=2048)] public string launcher;
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst=2048)] public string fileInFolder;
+        public uint flags;
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst=2048)] public string commandLine;
+    }
+
+    private const int SettingSize=12320;
+    private const int SettingIdOffset=4100;
+    private const int SettingTypeOffset=4104;
+    private const int SettingValueOffset=8220;
+    private const uint PreRenderedFramesId=0x007BA09E;
+    private const uint UltraLowLatencyEnableId=0x10835000;
+    private const uint UltraLowLatencyModeId=0x0005F543;
+
+    private static T Resolve<T>(uint id) where T:class {
+        IntPtr pointer=QueryInterface(id);
+        if(pointer==IntPtr.Zero) throw new Exception("NVAPI function 0x"+id.ToString("X8")+" is unavailable.");
+        return (T)(object)Marshal.GetDelegateForFunctionPointer(pointer,typeof(T));
+    }
+
+    private static IntPtr NewSetting(uint id, uint value) {
+        IntPtr p=Marshal.AllocHGlobal(SettingSize);
+        Marshal.Copy(new byte[SettingSize],0,p,SettingSize);
+        Marshal.WriteInt32(p,0,SettingSize | (1 << 16));
+        Marshal.WriteInt32(p,SettingIdOffset,unchecked((int)id));
+        Marshal.WriteInt32(p,SettingTypeOffset,0);
+        Marshal.WriteInt32(p,SettingValueOffset,unchecked((int)value));
+        return p;
+    }
+
+    private static int Set(IntPtr session, IntPtr profile, uint id, uint value) {
+        IntPtr p=NewSetting(id,value);
+        try {
+            IntPtr newer=QueryInterface(0x8A2CF5F5);
+            if(newer!=IntPtr.Zero) return ((SetSettingNewFn)Marshal.GetDelegateForFunctionPointer(newer,typeof(SetSettingNewFn)))(session,profile,p,0,0);
+            return Resolve<SetSettingLegacyFn>(0x577DD202)(session,profile,p);
+        } finally { Marshal.FreeHGlobal(p); }
+    }
+
+    private static uint Read(IntPtr session, IntPtr profile, uint id) {
+        IntPtr p=NewSetting(id,0);
+        try {
+            IntPtr newer=QueryInterface(0xEA99498D);
+            int status;
+            if(newer!=IntPtr.Zero) {
+                uint reserved=0;
+                status=((GetSettingNewFn)Marshal.GetDelegateForFunctionPointer(newer,typeof(GetSettingNewFn)))(session,profile,id,p,ref reserved);
+            } else {
+                status=Resolve<GetSettingLegacyFn>(0x73BF8338)(session,profile,id,p);
+            }
+            if(status!=0) throw new Exception("DRS_GetSetting(0x"+id.ToString("X8")+") returned NVAPI status "+status+".");
+            return unchecked((uint)Marshal.ReadInt32(p,SettingValueOffset));
+        } finally { Marshal.FreeHGlobal(p); }
+    }
+
+    private static IntPtr FindCs2Profile(IntPtr session) {
+        DrsApplicationV4 app=new DrsApplicationV4();
+        app.version=(uint)(Marshal.SizeOf(typeof(DrsApplicationV4)) | (4 << 16));
+        app.appName="cs2.exe";
+        app.userFriendlyName=""; app.launcher=""; app.fileInFolder=""; app.commandLine="";
+        IntPtr profile;
+        int status=Resolve<FindApplicationFn>(0xEEE566B2)(session,"cs2.exe",out profile,ref app);
+        if(status!=0 || profile==IntPtr.Zero) throw new Exception("Could not find the NVIDIA driver profile associated with cs2.exe (NVAPI status "+status+").");
+        return profile;
+    }
+
+    private static IntPtr OpenLoadedSession(out DestroySessionFn destroy) {
+        IntPtr session=IntPtr.Zero;
+        CreateSessionFn create=Resolve<CreateSessionFn>(0x0694D52E);
+        destroy=Resolve<DestroySessionFn>(0xDAD9CFF8);
+        int status=create(out session);
+        if(status!=0 || session==IntPtr.Zero) throw new Exception("DRS_CreateSession returned NVAPI status "+status+".");
+        status=Resolve<LoadSettingsFn>(0x375DBD6B)(session);
+        if(status!=0) { destroy(session); throw new Exception("DRS_LoadSettings returned NVAPI status "+status+"."); }
+        return session;
+    }
+
+    public static string ApplyUltraAndVerify() {
+        UnloadFn unload=null;
+        bool initialized=false;
+        IntPtr session=IntPtr.Zero;
+        DestroySessionFn destroy=null;
+        try {
+            int status=Resolve<InitializeFn>(0x0150E828)();
+            if(status!=0) throw new Exception("NvAPI_Initialize returned status "+status+".");
+            initialized=true;
+            unload=Resolve<UnloadFn>(0xD22BDD7E);
+            session=OpenLoadedSession(out destroy);
+            IntPtr profile=FindCs2Profile(session);
+            uint[] ids={PreRenderedFramesId,UltraLowLatencyEnableId,UltraLowLatencyModeId};
+            uint[] values={1,1,2};
+            bool anyChanged=false;
+            for(int i=0;i<ids.Length;i++) {
+                try {
+                    if(Read(session,profile,ids[i])==values[i]) continue;
+                } catch {}
+                status=Set(session,profile,ids[i],values[i]);
+                if(status!=0) throw new Exception("DRS_SetSetting(0x"+ids[i].ToString("X8")+") returned NVAPI status "+status+".");
+                anyChanged=true;
+            }
+            if(anyChanged) {
+                status=Resolve<SaveSettingsFn>(0xFCBC7E14)(session);
+                if(status!=0) throw new Exception("DRS_SaveSettings returned NVAPI status "+status+".");
+            }
+            destroy(session); session=IntPtr.Zero;
+            session=OpenLoadedSession(out destroy);
+            profile=FindCs2Profile(session);
+            for(int i=0;i<ids.Length;i++) {
+                uint actual=Read(session,profile,ids[i]);
+                if(actual!=values[i]) throw new Exception("Saved setting 0x"+ids[i].ToString("X8")+" read back as "+actual+", expected "+values[i]+".");
+            }
+            return anyChanged
+                ? "CS2 NVIDIA driver profile Low Latency Mode Ultra values were updated and persisted values were verified (pre-rendered frames=1, Ultra Low Latency enabled=1, mode=2)."
+                : "Already matched: CS2 NVIDIA driver profile Low Latency Mode Ultra was already set; no driver writes or profile save were needed (pre-rendered frames=1, Ultra Low Latency enabled=1, mode=2).";
+        } finally {
+            if(session!=IntPtr.Zero && destroy!=null) { try { destroy(session); } catch {} }
+            if(initialized && unload!=null) { try { unload(); } catch {} }
+        }
+    }
+}
+"@ -ErrorAction Stop
+    $result=[CafeLowLatencyNvApi]::ApplyUltraAndVerify()
+    [IO.File]::WriteAllText($ResultPath,"APPLIED`r`n$result",[Text.Encoding]::UTF8)
+    exit 0
+} catch {
+    [IO.File]::WriteAllText($ResultPath,"FAILED`r`n$($_.Exception.Message)",[Text.Encoding]::UTF8)
+    exit 1
+}
+'@
+    try {
+        [IO.File]::WriteAllText($helperPath,$helper,[Text.Encoding]::UTF8)
+        $arguments='-NoProfile -ExecutionPolicy Bypass -File "'+$helperPath+'" -ResultPath "'+$resultPath+'"'
+        $isAdmin=([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
+        $start=@{FilePath='powershell.exe';ArgumentList=$arguments;PassThru=$true;WindowStyle='Hidden';ErrorAction='Stop'}
+        if(-not $isAdmin){$start.Verb='RunAs'}
+        $process=Start-Process @start
+        if(-not $process.WaitForExit(30000)){
+            try{$process.Kill()}catch{}
+            throw 'The elevated NVIDIA Low Latency helper timed out after 30 seconds.'
+        }
+        if(-not (Test-Path -LiteralPath $resultPath -PathType Leaf)){
+            throw "The NVIDIA Low Latency helper exited with code $($process.ExitCode) without a result."
+        }
+        $result=[IO.File]::ReadAllText($resultPath,[Text.Encoding]::UTF8).Trim()
+        if($result -notmatch '^APPLIED\r?\n'){
+            throw (($result -replace '^FAILED\r?\n','') -replace '\s+$','')
+        }
+        return $result -replace '^APPLIED\r?\n',''
+    } catch {
+        throw ('CS2 Low Latency Mode Ultra was not applied: '+$_.Exception.Message)
+    } finally {
+        Remove-Item -LiteralPath $helperPath,$resultPath -Force -ErrorAction SilentlyContinue
+    }
+}
+function Apply-NvidiaDesktopColorSettings {
+    $runName=if($script:StepScope){$script:StepScope.Run}elseif($script:ActiveRunName){$script:ActiveRunName}else{'Manual desktop color'}
+    if ("FabDisplayColorNative" -as [type]) {
+        try {
+            $colorReport = ""
+            $colorOk = [FabDisplayColorNative]::TrySetDisplay1NeutralColorSettings([ref]$colorReport)
+            if ($colorOk) {
+                foreach($colorSetting in @(
+                    @{Name='Desktop brightness';Requested='50% (neutral equivalent)'},
+                    @{Name='Desktop contrast';Requested='50% (neutral equivalent)'},
+                    @{Name='Desktop gamma';Requested='1.00 (neutral equivalent)'}
+                )){
+                    Set-RunOutcome -Run $runName -Setting $colorSetting.Name -Requested $colorSetting.Requested -Target 'NVIDIA primary display / Windows gamma-ramp fallback' -Status APPLIED -Actual 'Neutral value read-back verified' -Detail $colorReport
+                }
+                Write-Log $colorReport
+            } else {
+                foreach($colorSetting in @(
+                    @{Name='Desktop brightness';Requested='50% (neutral equivalent)'},
+                    @{Name='Desktop contrast';Requested='50% (neutral equivalent)'},
+                    @{Name='Desktop gamma';Requested='1.00 (neutral equivalent)'}
+                )){
+                    Set-RunOutcome -Run $runName -Setting $colorSetting.Name -Requested $colorSetting.Requested -Target 'NVIDIA primary display / Windows gamma-ramp fallback' -Status FAILED -Detail $colorReport
+                }
+                Write-Log ("Neutral desktop color ramp was not applied: "+$colorReport) "WARN"
+            }
+        } catch {
+            foreach($colorSetting in @(
+                @{Name='Desktop brightness';Requested='50% (neutral equivalent)'},
+                @{Name='Desktop contrast';Requested='50% (neutral equivalent)'},
+                @{Name='Desktop gamma';Requested='1.00 (neutral equivalent)'}
+            )){
+                Set-RunOutcome -Run $runName -Setting $colorSetting.Name -Requested $colorSetting.Requested -Target 'NVIDIA primary display / Windows gamma-ramp fallback' -Status FAILED -Detail $_.Exception.Message
+            }
+            Write-Log "Neutral desktop color ramp apply was not verified: $($_.Exception.Message)" "WARN"
+        }
+    } else {
+        foreach($colorSetting in @(
+            @{Name='Desktop brightness';Requested='50% (neutral equivalent)'},
+            @{Name='Desktop contrast';Requested='50% (neutral equivalent)'},
+            @{Name='Desktop gamma';Requested='1.00 (neutral equivalent)'}
+        )){
+            Set-RunOutcome -Run $runName -Setting $colorSetting.Name -Requested $colorSetting.Requested -Target 'NVIDIA primary display / Windows gamma-ramp fallback' -Status SKIPPED -Detail 'Windows display color helper is unavailable.'
+        }
+        Write-Log "Neutral desktop color ramp skipped because the Windows display color helper is unavailable." "WARN"
+    }
+
+}
+function Apply-NvidiaGamingSettings {
+    param(
+        [ValidateRange(640,7680)][int]$Width = 1920,
+        [ValidateRange(480,4320)][int]$Height = 1080,
+        [ValidateRange(30,600)][int]$RefreshHz = 360,
+        [ValidateRange(0,100)][int]$Vibrance = 75,
+        [ValidateRange(0,359)][int]$Hue = 359,
+        [ValidateSet(2,3,5)][int]$ScalingMode = 2
+    )
+    $runName=if($script:StepScope){$script:StepScope.Run}elseif($script:ActiveRunName){$script:ActiveRunName}else{'Manual NVIDIA'}
+    $hueDescription=if($Hue -lt 0){'driver default'}else{"${Hue} degrees"}
+    Write-Log "NVIDIA gaming-settings apply started (profile resolution: ${Width}x${Height}; highest advertised refresh; configured refresh ${RefreshHz}Hz; vibrance ${Vibrance}%; hue $hueDescription; applying neutral desktop color settings)."
+    $compat=$null
+    try{$compat=Write-NvidiaCompatibilityScan -Width $Width -Height $Height -RefreshHz $RefreshHz}
+    catch{Write-Log ("NVIDIA preflight unavailable: "+$_.Exception.Message) "WARN"}
+
+    Write-Log "Profile display apply: selecting the highest advertised refresh at ${Width}x${Height}; if unavailable, keep current resolution and select its highest refresh."
+    if($null -eq $compat){
+        Write-Log "Display resolution/refresh skipped because the compatibility preflight did not complete." "WARN"
+        Set-RunOutcome -Run $runName -Setting 'Windows display mode' -Requested "${Width}x${Height} @ highest advertised Hz" -Target 'DISPLAY1' -Status SKIPPED -Detail 'Display capability preflight did not complete.'
+    }elseif(-not $compat.DisplayHelper){
+        Write-Log "Display resolution/refresh skipped because Windows mode enumeration is unavailable." "WARN"
+        Set-RunOutcome -Run $runName -Setting 'Windows display mode' -Requested "${Width}x${Height} @ highest advertised Hz" -Target 'DISPLAY1' -Status SKIPPED -Detail 'Windows display-mode enumeration is unavailable.'
+    }elseif ("FabDisplayNative" -as [type]) {
+        try {
+            $displayReport = ""
+            $displayOk = [FabDisplayNative]::TrySetDisplayMode($Width, $Height, $RefreshHz, [ref]$displayReport)
+            if ($displayOk) {
+                $displayStatus=if($displayReport -match 'preferred resolution unavailable'){'FALLBACK'}else{'APPLIED'}
+                $displayActual=if($displayReport -match '(\d+x\d+ @\d+Hz)'){$Matches[1]}else{$displayReport}
+                Set-RunOutcome -Run $runName -Setting 'Windows display mode' -Requested "${Width}x${Height} @ highest advertised Hz (profile hint ${RefreshHz} Hz)" -Target 'DISPLAY1' -Status $displayStatus -Actual $displayActual -Detail $displayReport
+                if($displayReport -match 'preferred resolution unavailable'){
+                    Write-Log $displayReport "WARN"
+                }else{
+                    Write-Log $displayReport
+                }
+            } else {
+                Set-RunOutcome -Run $runName -Setting 'Windows display mode' -Requested "${Width}x${Height} @ highest advertised Hz" -Target 'DISPLAY1' -Status FAILED -Actual $displayReport -Detail 'Display mode change was not verified.'
+                Write-Log $displayReport "WARN"
+            }
+        } catch {
+            Set-RunOutcome -Run $runName -Setting 'Windows display mode' -Requested "${Width}x${Height} @ highest advertised Hz" -Target 'DISPLAY1' -Status FAILED -Detail $_.Exception.Message
+            Write-Log "Display resolution/refresh was not applied: $($_.Exception.Message)" "WARN"
+        }
+    }else{
+        Set-RunOutcome -Run $runName -Setting 'Windows display mode' -Requested "${Width}x${Height} @ highest advertised Hz" -Target 'DISPLAY1' -Status SKIPPED -Detail 'Display-mode helper is unavailable.'
+    }
+
+
+    $gSyncFeatureVerified=$false
+    if($null -eq $compat -or -not $compat.NVAPI -or -not ("FabNvApi" -as [type])){
+        Write-Log "NVIDIA settings skipped because the NVAPI capability preflight did not succeed." "WARN"
+        foreach($setting in @('Digital Vibrance','Hue','NVIDIA global 3D/power/G-SYNC profile','CS2 Low Latency Mode','GPU scaling mode')){
+            $requested=if($setting -eq 'CS2 Low Latency Mode'){'Ultra'}else{'Profile value'}
+            Set-RunOutcome -Run $runName -Setting $setting -Requested $requested -Target 'NVIDIA display/driver' -Status SKIPPED -Detail 'NVAPI capability preflight did not succeed.'
+        }
+    }else{
+        if(-not $compat.Vibrance){
+            Write-Log "Digital Vibrance skipped: neither the extended nor legacy driver interface passed its read-only capability check." "WARN"
+            Set-RunOutcome -Run $runName -Setting 'Digital Vibrance' -Requested ("${Vibrance}%") -Target 'NVIDIA display associated with DISPLAY1' -Status SKIPPED -Detail 'No supported DVC query interface.'
+        }else{
+            try {
+                $vibranceReport = ""
+                $vibranceOk = [FabNvApi]::TrySetDigitalVibrance($Vibrance, [ref]$vibranceReport)
+                $vibranceState=if(-not $vibranceOk){'FAILED'}elseif($vibranceReport -match '^Extended Digital Vibrance interface failed'){'FALLBACK'}else{'APPLIED'}
+                $vibranceActual=if($vibranceReport -match '(?:at |level )(\d+)(?:%| \()'){$Matches[1]+'%'}else{$vibranceReport}
+                Set-RunOutcome -Run $runName -Setting 'Digital Vibrance' -Requested ("${Vibrance}%") -Target 'NVIDIA display associated with DISPLAY1' -Status $vibranceState -Actual $vibranceActual -Detail $vibranceReport
+                if ($vibranceOk) {
+                    Write-Log $vibranceReport
+                } else {
+                    Write-Log ("Digital Vibrance was detected, but apply was not verified: "+$vibranceReport) "WARN"
+                }
+            } catch {
+                Set-RunOutcome -Run $runName -Setting 'Digital Vibrance' -Requested ("${Vibrance}%") -Target 'NVIDIA display associated with DISPLAY1' -Status FAILED -Detail $_.Exception.Message
+                Write-Log "Digital Vibrance apply was not verified: $($_.Exception.Message)" "WARN"
+            }
+        }
+
+        if(-not $compat.Hue){
+            Write-Log "Hue skipped: the current driver/display did not pass its read-only Hue capability check." "WARN"
+            Set-RunOutcome -Run $runName -Setting 'Hue' -Requested $(if($Hue -lt 0){'driver default'}else{"${Hue} degrees"}) -Target 'NVIDIA display associated with DISPLAY1' -Status SKIPPED -Detail 'Hue query/set capability is unavailable.'
+        }else{
+            try {
+                $hueReport = ""
+                $hueOk = [FabNvApi]::TrySetHueAngle($Hue, [ref]$hueReport)
+                Set-RunOutcome -Run $runName -Setting 'Hue' -Requested $(if($Hue -lt 0){'driver default'}else{"${Hue} degrees"}) -Target 'NVIDIA display associated with DISPLAY1' -Status $(if($hueOk){'APPLIED'}else{'FAILED'}) -Actual $hueReport -Detail $hueReport
+                if ($hueOk) { Write-Log $hueReport }
+                else { Write-Log ("Hue was detected, but apply was not verified: "+$hueReport) "WARN" }
+            } catch {
+                Set-RunOutcome -Run $runName -Setting 'Hue' -Requested $(if($Hue -lt 0){'driver default'}else{"${Hue} degrees"}) -Target 'NVIDIA display associated with DISPLAY1' -Status FAILED -Detail $_.Exception.Message
+                Write-Log "Hue apply was not verified: $($_.Exception.Message)" "WARN"
+            }
+        }
+
+        if(-not $compat.DriverProfile){
+            Write-Log "Global 3D, power, and G-SYNC driver-profile settings skipped: DRS profile read/save capability is unavailable." "WARN"
+            Set-RunOutcome -Run $runName -Setting 'NVIDIA global 3D/power/G-SYNC profile' -Requested 'Performance values; Prefer maximum performance; G-SYNC flags off' -Target 'Global NVIDIA driver profile' -Status SKIPPED -Detail 'DRS read/save capability is unavailable.'
+        }else{
+            try {
+                $performanceReport = ""
+                $performanceOk = [FabNvApi]::TryApplyPerformanceProfile([ref]$performanceReport)
+                $gSyncFeatureVerified=$performanceReport -match '(?m)^INFO: Verified G-SYNC global feature = off\.$'
+                Set-RunOutcome -Run $runName -Setting 'NVIDIA global 3D/power/G-SYNC profile' -Requested 'Performance values; Prefer maximum performance; G-SYNC flags off' -Target 'Global NVIDIA driver profile' -Status $(if($performanceOk){'APPLIED'}else{'FALLBACK'}) -Actual $performanceReport -Detail 'Individual verified and skipped driver flags are included in the detailed result.'
+                foreach ($performanceLine in ($performanceReport -split "\r?\n")) {
+                    if (-not [string]::IsNullOrWhiteSpace($performanceLine)) {
+                        if ($performanceLine.StartsWith("ERROR:")) {
+                            Write-Log $performanceLine.Substring(6).Trim() "WARN"
+                        } elseif ($performanceLine.StartsWith("WARN:")) {
+                            Write-Log $performanceLine.Substring(5).Trim() "WARN"
+                        } else {
+                            Write-Log $performanceLine.Substring(5).Trim()
+                        }
+                    }
+                }
+                if (-not $performanceOk) {
+                    Write-Log "Some NVIDIA global 3D/power/G-SYNC-off driver profile settings were unavailable or not verified. See DRS lines." "WARN"
+                }
+            } catch {
+                Set-RunOutcome -Run $runName -Setting 'NVIDIA global 3D/power/G-SYNC profile' -Requested 'Performance values; Prefer maximum performance; G-SYNC flags off' -Target 'Global NVIDIA driver profile' -Status FAILED -Detail $_.Exception.Message
+                Write-Log "Global 3D/power/G-SYNC driver-profile settings were not applied: $($_.Exception.Message)" "WARN"
+            }
+        }
+
+        try{
+            $lowLatencyReport=Set-CafeCs2DriverLowLatencyUltra
+            Write-Log $lowLatencyReport
+            Set-RunOutcome -Run $runName -Setting 'CS2 Low Latency Mode' -Requested 'Ultra' -Target 'NVIDIA profile associated with cs2.exe' -Status APPLIED -Actual 'Ultra; persisted NVAPI values read back' -Detail $lowLatencyReport
+        }catch{
+            Write-Log $_.Exception.Message 'WARN'
+            Set-RunOutcome -Run $runName -Setting 'CS2 Low Latency Mode' -Requested 'Ultra' -Target 'NVIDIA profile associated with cs2.exe' -Status FAILED -Detail $_.Exception.Message
+        }
+
+        $scalingName=switch($ScalingMode){2{'Stretch to fill'}3{'Center without scaling'}5{'Keep aspect ratio'}}
+        $scalingTarget='NVIDIA display associated with Windows DISPLAY1'
+        $scalingRequest="$scalingName (NVAPI mode $ScalingMode)"
+        if(-not $compat.GpuScaling){
+            $scalingDetail='Read-only GPU scaling capability check failed; no mode change was attempted.'
+            Write-Log ("NVIDIA scaling | profile=$runName | requested=$scalingRequest | target=$scalingTarget | status=SKIPPED | detail=$scalingDetail") 'WARN'
+            Set-RunOutcome -Run $runName -Setting 'GPU scaling mode' -Requested $scalingRequest -Target $scalingTarget -Status SKIPPED -Detail $scalingDetail
+        }else{
+            try {
+                $scalingReport = ""
+                $scalingOk = [FabNvApi]::TrySetGpuScalingMode($ScalingMode, [ref]$scalingReport)
+                $scalingStatus=if($scalingOk){'APPLIED'}else{'FAILED'}
+                if($scalingOk -and $scalingReport -match 'matched Windows GDI-primary display because DISPLAY1 name could not be mapped'){$scalingStatus='FALLBACK'}
+                Write-Log ("NVIDIA scaling | profile=$runName | requested=$scalingRequest | target=$scalingTarget | status=$scalingStatus | result=$scalingReport") $(if($scalingOk){'INFO'}else{'WARN'})
+                Set-RunOutcome -Run $runName -Setting 'GPU scaling mode' -Requested $scalingRequest -Target $scalingTarget -Status $scalingStatus -Actual $scalingReport -Detail $scalingReport
+            } catch {
+                $scalingDetail=$_.Exception.Message
+                Write-Log ("NVIDIA scaling | profile=$runName | requested=$scalingRequest | target=$scalingTarget | status=FAILED | detail=$scalingDetail") 'WARN'
+                Set-RunOutcome -Run $runName -Setting 'GPU scaling mode' -Requested $scalingRequest -Target $scalingTarget -Status FAILED -Detail $scalingDetail
+            }
+        }
+    }
+
+    Write-Log "NVIDIA Performance-equivalent values were requested through the global driver profile; select the actual preview slider manually if the radio control must also show Performance."
+    Write-Log 'NVIDIA PhysX automation is temporarily disabled. Current PhysX setting was left unchanged.' 'INFO'
+    Set-RunOutcome -Run $runName -Setting 'PhysX processor' -Requested 'Auto-select (recommended)' -Target 'NVIDIA Control Panel > Configure Surround, PhysX' -Status SKIPPED -Reason PhysXAutomationDisabled -Detail 'Automatic PhysX selection is temporarily disabled; the current setting was left unchanged.'
+    Write-Log "Still manual: Adjust desktop size and position -> enable override scaling mode set by games and programs."
+    Set-RunOutcome -Run $runName -Setting 'Scaling override checkbox' -Requested 'Enabled' -Target 'NVIDIA Control Panel > Adjust desktop size and position' -Status SKIPPED -Reason ScalingOverrideManualOnly -Detail 'No reliable supported launcher setter; manual change remains required.'
+    if($gSyncFeatureVerified){
+        Write-Log "G-SYNC is Off in the NVIDIA driver profile and its saved value was verified."
+        Set-RunOutcome -Run $runName -Setting 'G-SYNC Control Panel checkbox' -Requested 'Off' -Target 'NVIDIA Control Panel > Set up G-SYNC' -Status APPLIED -Actual 'Off; global G-SYNC feature flag persisted and verified' -Detail 'The driver flag was read back Off; on this workstation that controls the Control Panel G-SYNC state. The checkbox UI is not automated.'
+    }else{
+        Write-Log "G-SYNC global driver-profile feature was not verified Off; the Control Panel checkbox state is unknown." "WARN"
+        Set-RunOutcome -Run $runName -Setting 'G-SYNC Control Panel checkbox' -Requested 'Off' -Target 'NVIDIA Control Panel > Set up G-SYNC' -Status SKIPPED -Detail 'The global G-SYNC feature flag did not read back as Off; Control Panel state was not confirmed.'
+    }
+    Write-Log "Opening NVIDIA Control Panel. Check the scaling override checkbox manually if needed. PhysX was left unchanged." "INFO"
+    Open-NvidiaControlPanel
+}
+function Open-GHub {
+    Launch-App -Name "Logitech G HUB" -Paths @(
+        "$env:ProgramFiles\LGHUB\lghub.exe",
+        "$env:ProgramFiles\LGHUB\lghub_system_tray.exe"
+    )
+}

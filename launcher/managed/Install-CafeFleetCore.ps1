@@ -4,7 +4,7 @@
 # policy, not from the package. Never run this as SYSTEM or elevated.
 [CmdletBinding()]
 param([switch]$DeploymentApproved,[string]$ExpectedUserSid,
-      [string]$IndependentPublisherPin,[string]$ExpectedVersion)
+      [string]$IndependentPublisherPin,[string]$ExpectedVersion,[switch]$ProvisionForegroundUpdate)
 
 Set-StrictMode -Version Latest
 $ErrorActionPreference='Stop'
@@ -87,7 +87,7 @@ function Get-CafeFleetRoutePin {
     try{return [BitConverter]::ToString($sha.ComputeHash([Text.Encoding]::ASCII.GetBytes($route))).Replace('-','').ToLowerInvariant()}
     finally{$sha.Dispose()}
 }
-function Get-CafeFleetExisting([string]$Root,$Bundle,[string]$Pin,[string]$Version) {
+function Get-CafeFleetExisting([string]$Root,$Bundle,[string]$Pin,[string]$Version,$Foreground,[ref]$RecognizedRoute) {
     if(-not (Test-CafeFleetExists $Root)){return 'Missing'}
     try{
         $policy=[IO.FileInfo]::new((Resolve-CafeFleetPath (Join-Path $Root 'shared-launch.json') $false))
@@ -99,8 +99,10 @@ function Get-CafeFleetExisting([string]$Root,$Bundle,[string]$Pin,[string]$Versi
         if($selected.Status -cne 'Active' -or -not $selected.Confirmed){return 'UnknownManagedStore'}
         if($selected.Version -cne $Version){return 'ManagedVersionMismatch'}
         $bootstrap=Join-Path $Root 'entry\verified-cafe.bat'
-        if((Get-CafeFleetFileHash $bootstrap 4MB) -cne $selected.LauncherSha256 -or
-           (Get-CafeFleetFileHash (Join-Path $Root 'entry\cafe.bat') 1024) -cne (Get-CafeFleetRoutePin)){return 'UnknownManagedStore'}
+        if((Get-CafeFleetFileHash $bootstrap 4MB) -cne $selected.LauncherSha256){return 'UnknownManagedStore'}
+        if(-not $Foreground -and (Get-CafeFleetFileHash (Join-Path $Root 'entry\cafe.bat') 1024) -cne (Get-CafeFleetRoutePin)){
+            return 'UnknownManagedStore'
+        }
         $header=([IO.File]::ReadAllLines($bootstrap) | Select-Object -First 32) -join [Environment]::NewLine
         $pins=[regex]::Matches($header,'\x24pin=''([a-f0-9]{64})''')
         if($pins.Count -ne 1 -or $header -cnotmatch '(?m)^# CAFE_SHARED_MANAGED_V1\r?$'){return 'UnknownManagedStore'}
@@ -112,24 +114,42 @@ function Get-CafeFleetExisting([string]$Root,$Bundle,[string]$Pin,[string]$Versi
         if($pins.Count -ne 1){return 'UnknownManagedStore'}
         $corePin=$pins[0].Groups[1].Value
         if((Get-CafeFleetFileHash (Join-Path $shared ($corePin+'.psm1')) 128KB) -cne $corePin){return 'UnknownManagedStore'}
+        if($Foreground){
+            $helper=Resolve-CafeFleetPath (Join-Path $Foreground.Source 'launcher\managed\CafeManagedCoreLaunchProvision.psm1') $false
+            $provision=Import-Module $helper -DisableNameChecking -PassThru -Force
+            $plan=& $provision {
+                param($source,$sid,$pub,$resolver,$bat)
+                New-CafeManagedForegroundPlan -AuthenticatedSourceRoot $source -OwnerSid $sid -PublisherPin $pub -ResolverPin $resolver -StableLauncherPin $bat
+            } $Foreground.Source $Foreground.Sid $Pin $resolverPin $selected.LauncherSha256
+            if((Get-CafeFleetFileHash (Join-Path $Root 'entry\cafe.bat') 8192) -cne $plan.RouterSha256 -or
+                -not (& $provision {param($r,$p) Test-CafeManagedForegroundClosure -Root $r -Plan $p} $Root $plan)){
+                return 'UnknownManagedStore'
+            }
+            $RecognizedRoute.Value=$plan.RouterSha256
+        }
         return 'Current'
     }catch{return 'UnknownManagedStore'}
 }
-function Repair-CafeFleetShortcut([string]$Root,$Bundle) {
+function Repair-CafeFleetShortcut([string]$Root,$Bundle,[string]$RecognizedRoute) {
     try{
         $m=Import-Module -Name $Bundle.Shortcut -DisableNameChecking -Force -PassThru
-        $result=& $m {param($r,$pin) Publish-CafeManagedDesktopShortcut -Root $r -PinnedEntrySha256 $pin} $Root (Get-CafeFleetRoutePin)
+        if(-not $RecognizedRoute){$RecognizedRoute=Get-CafeFleetRoutePin}
+        $result=& $m {param($r,$pin) Publish-CafeManagedDesktopShortcut -Root $r -PinnedEntrySha256 $pin} $Root $RecognizedRoute
         return $result.Status
     }catch{return 'PublishFailed'}
 }
-function Invoke-CafeFleetFirstCore($Bundle,[string]$Pin,[string]$Version) {
+function Invoke-CafeFleetFirstCore($Bundle,[string]$Pin,[string]$Version,$Foreground) {
     $installer=Import-Module -Name $Bundle.Installer -DisableNameChecking -Force -PassThru
     & $installer {
-        param($b,$approvedPin,$expectedRelease)
+        param($b,$approvedPin,$expectedRelease,$foreground)
         $inputs=@{RuntimeDirectory=$b.Runtime;GenerationDirectory=$b.Generation;PublisherPublicKeyPath=$b.Publisher;
                   IndependentPublisherPin=$approvedPin;ExpectedVersion=$expectedRelease;Confirm=$false}
+        if($foreground){
+            $inputs.AuthenticatedForegroundSource=$foreground.Source
+            $inputs.ForegroundOwnerSid=$foreground.Sid
+        }
         Install-CafeManagedFirstCore @inputs
-    } $Bundle $Pin $Version
+    } $Bundle $Pin $Version $Foreground
 }
 function Complete-CafeFleetResult([string]$Status,[string]$Shortcut) {
     if($Shortcut -cin @('Created','AlreadyCurrent')){return (New-CafeFleetResult $Status 0 $Shortcut)}
@@ -138,7 +158,7 @@ function Complete-CafeFleetResult([string]$Status,[string]$Shortcut) {
     }
     return (New-CafeFleetResult $Status 2 $Shortcut)
 }
-function Invoke-CafeFleetCore([bool]$Approved,[string]$ExpectedSid,[string]$Pin,[string]$Version,[string]$ScriptDirectory) {
+function Invoke-CafeFleetCore([bool]$Approved,[string]$ExpectedSid,[string]$Pin,[string]$Version,[string]$ScriptDirectory,[bool]$ForegroundEnabled) {
     if(-not $Approved){return (New-CafeFleetResult 'NotApproved' 20)}
     if($ExpectedSid -cnotmatch '^S-1-\d{1,10}(?:-\d{1,10}){1,14}$' -or
        $Pin -cnotmatch '^[a-f0-9]{64}$' -or $Version -cnotmatch '^\d{4}\.\d{2}\.\d{2}\.\d{1,9}$'){
@@ -154,23 +174,33 @@ function Invoke-CafeFleetCore([bool]$Approved,[string]$ExpectedSid,[string]$Pin,
     try{$bundle=Get-CafeFleetBundle $ScriptDirectory $Pin}
     catch{return (New-CafeFleetResult 'RejectedBundle' 40)}
     $root=Join-Path $cafe 'Managed'
+    $route=$null
+    $foreground=$null
+    if($ForegroundEnabled){
+        if($ExpectedSid -cnotmatch '\AS-1-5-21-(?:[0-9]+-){3}[0-9]+\z'){return (New-CafeFleetResult 'InvalidPolicy' 20)}
+        $foreground=@{Sid=$ExpectedSid;Source=([IO.Path]::GetFullPath((Join-Path $ScriptDirectory '../..')))}
+    }
     try{
-        $existing=Get-CafeFleetExisting $root $bundle $Pin $Version
+        $existing=if($foreground){Get-CafeFleetExisting $root $bundle $Pin $Version $foreground ([ref]$route)}
+                  else{Get-CafeFleetExisting $root $bundle $Pin $Version}
         if($existing -ceq 'Missing'){
-            $install=Invoke-CafeFleetFirstCore $bundle $Pin $Version
+            $install=if($foreground){Invoke-CafeFleetFirstCore $bundle $Pin $Version $foreground}
+                     else{Invoke-CafeFleetFirstCore $bundle $Pin $Version}
             if($install.Status -ceq 'Installed'){return (Complete-CafeFleetResult 'Installed' $install.Shortcut)}
             if($install.Status -ceq 'DeferredBusy'){return (New-CafeFleetResult 'DeferredBusy' 10)}
             if($install.Status -cne 'AlreadyProvisioned'){return (New-CafeFleetResult 'InstallNotCompleted' 40)}
-            $existing=Get-CafeFleetExisting $root $bundle $Pin $Version # another deployment may have won
+            $existing=if($foreground){Get-CafeFleetExisting $root $bundle $Pin $Version $foreground ([ref]$route)}
+                      else{Get-CafeFleetExisting $root $bundle $Pin $Version} # another deployment may have won
         }
         if($existing -ceq 'Current'){
-            return (Complete-CafeFleetResult 'AlreadyManaged' (Repair-CafeFleetShortcut $root $bundle))
+            $shortcut=if($foreground){Repair-CafeFleetShortcut $root $bundle $route}else{Repair-CafeFleetShortcut $root $bundle}
+            return (Complete-CafeFleetResult 'AlreadyManaged' $shortcut)
         }
         if($existing -ceq 'ManagedVersionMismatch'){return (New-CafeFleetResult $existing 30)}
         return (New-CafeFleetResult 'UnknownManagedStore' 30)
     }catch{return (New-CafeFleetResult 'InstallNotCompleted' 40)}
 }
 
-$result=Invoke-CafeFleetCore ([bool]$DeploymentApproved) $ExpectedUserSid $IndependentPublisherPin $ExpectedVersion $PSScriptRoot
+$result=Invoke-CafeFleetCore ([bool]$DeploymentApproved) $ExpectedUserSid $IndependentPublisherPin $ExpectedVersion $PSScriptRoot ([bool]$ProvisionForegroundUpdate)
 Write-Output ($result | ConvertTo-Json -Compress)
 exit $result.ExitCode

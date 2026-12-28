@@ -16,6 +16,7 @@ if (-not (Test-Path -LiteralPath $batPath -PathType Leaf)) {
 
 $bytes = [System.IO.File]::ReadAllBytes($batPath)
 if ($bytes.Length -lt 100) { throw 'cafe.bat is empty or too small.' }
+if ($bytes.Length -gt 1000000) { throw 'cafe.bat exceeds the existing portable updater 1,000,000-byte ceiling. Preserve legacy update compatibility.' }
 
 # The launcher is a hybrid BAT/PowerShell file. Preserve Windows line endings
 # so cmd.exe reads the BAT header predictably after downloads from GitHub.
@@ -368,8 +369,8 @@ if($webGraphicsDispatchAt -lt 0 -or $graphicsLoader[0].Extent.StartOffset -ge $w
     throw 'The verified graphics helper must be defined before the top-level web action dispatch can invoke it.'
 }
 $graphicsLoaderBody=$graphicsLoader[0].Extent.Text
-$cacheValidationAt=$graphicsLoaderBody.IndexOf('Get-GitBlobSha -Bytes ([IO.File]::ReadAllBytes($cache))',[StringComparison]::Ordinal)
-$networkFetchAt=$graphicsLoaderBody.IndexOf('Invoke-WebRequest -Uri $source',[StringComparison]::Ordinal)
+$cacheValidationAt=$graphicsLoaderBody.IndexOf('$v=& $r $c',[StringComparison]::Ordinal)
+$networkFetchAt=$graphicsLoaderBody.IndexOf('Invoke-WebRequest -Uri $u',[StringComparison]::Ordinal)
 if($cacheValidationAt -lt 0 -or $networkFetchAt -le $cacheValidationAt){throw 'A valid cached graphics module must be reused before any network fetch.'}
 $webGraphics=@($psAst.FindAll({param($node) $node -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -eq 'Invoke-CafeWebApplyGraphics'},$true))
 $graphicsCore=@($psAst.FindAll({param($node) $node -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -eq 'Invoke-CafeGraphicsPresetCore'},$true))
@@ -533,6 +534,7 @@ $historyLoadStart=$editorSource.IndexOf('$loadHistory.Add_Click({',[StringCompar
 $historyLoadEnd=$editorSource.IndexOf('}.GetNewClosure())',$historyLoadStart,[StringComparison]::Ordinal)
 if($historyLoadStart -lt 0 -or $historyLoadEnd -le $historyLoadStart){throw 'Cannot identify graphics history load handler.'}
 $historyLoadBody=$editorSource.Substring($historyLoadStart,$historyLoadEnd-$historyLoadStart)
+$historyWorkerSource=[IO.File]::ReadAllText((Join-Path $repoRoot 'shared-features\GraphicsHistoryBackgroundWorker.cs'))
 if(-not $editorSource.Contains('$worker.Add_RunWorkerCompleted({') -or
    $editorSource -notmatch '\$worker\.RunWorkerAsync\(\$historyUri\)' -or
    $historyLoadBody -notmatch '/v1/graphics/.*/history\?limit=4' -or
@@ -541,8 +543,8 @@ if(-not $editorSource.Contains('$worker.Add_RunWorkerCompleted({') -or
    $editorSource -notmatch 'Set-CafeGraphicsHistoryUi -Context \$request -ErrorMessage \$message' -or
    $editorSource -notmatch '\$historyState\.Worker\.IsBusy' -or
    $editorSource -match 'PollTimer' -or
-   $definitions['New-CafeGraphicsHistoryWorker'] -notmatch 'class CafeGraphicsHistoryBackgroundWorker : BackgroundWorker' -or
-   $definitions['New-CafeGraphicsHistoryWorker'] -notmatch 'public object RequestContext \{ get; set; \}'){
+   $historyWorkerSource -notmatch 'class CafeGraphicsHistoryBackgroundWorker : BackgroundWorker' -or
+   $historyWorkerSource -notmatch 'public object RequestContext \{ get; set; \}'){
     throw 'Graphics history must load in the background without blocking its button handler.'
 }
 if($editorSource -notmatch 'You can continue using the editor' -or
@@ -588,6 +590,7 @@ foreach($fn in @('New-EditorTabGrid','Add-EditorTabField','New-EditorTabNumber',
 }
 # Construct the field layout without opening CafeLauncher or touching devices.
 Add-Type -AssemblyName System.Windows.Forms
+Invoke-Expression $definitions['Test-CafeHistoryUiSelection']
 Invoke-Expression $definitions['Set-CafeGraphicsHistoryUi']
 $historyUiTestContext=@{
     HistoryChoice=(New-Object System.Windows.Forms.ComboBox)
@@ -638,7 +641,7 @@ $dashboardSource=$psSource.Substring($psSource.IndexOf('# Modern CafeLauncher da
 if($dashboardSource -notmatch 'New-Object System.Windows.Forms.TabControl' -or
    $dashboardSource -notmatch 'Update-SelectedProfileCard' -or
    $dashboardSource -match 'Refresh-DashboardProfiles' -or
-   $dashboardSource -notmatch "Refresh-SelectedProfileCard -Name 'FabMode'" -or
+   $dashboardSource -notmatch "Update-SelectedProfileCard -Name 'FabMode'" -or
    $dashboardSource -notmatch 'Refresh-SelectedProfileCard -Name \$selectedProfile' -or
    $dashboardSource -notmatch 'Show Logs' -or
    $dashboardSource -notmatch 'Tools & Apps'){
@@ -857,6 +860,9 @@ $script:CloudReadSourceLabel=$null
 $paletteMatch=[regex]::Match($psSource,'(?ms)^\$script:DashboardPalette\s*=\s*@\{.*?^\}')
 if(-not $paletteMatch.Success){throw 'Production dashboard palette missing.'}
 Invoke-Expression $paletteMatch.Value
+$accentMatch=[regex]::Match($psSource,'(?ms)^\$script:ProfileAccentColors\s*=\s*@\{.*?^\}')
+if(-not $accentMatch.Success){throw 'Production profile accent palette missing.'}
+Invoke-Expression $accentMatch.Value
 foreach($faceitDashboardHelper in @('Get-FaceitAutomationSettings','Get-FaceitExpectedAccount','Test-FaceitAutomationEnabled','Save-FaceitDeviceSettings','Save-FaceitSettingsFromUi','Get-FaceitPortableRuntimePath','Get-FaceitCredentialCacheFile','Get-FaceitCredentialDeleteMarker','Get-FaceitCredentialFileFingerprint','Update-FaceitCredentialStatus','Update-FaceitRuntimeStatus','Update-FaceitSettingsPanel')){
     if(-not $definitions.ContainsKey($faceitDashboardHelper)){throw ('FACEIT Settings helper is missing: '+$faceitDashboardHelper)}
     Invoke-Expression $definitions[$faceitDashboardHelper]
@@ -875,6 +881,8 @@ $form=$null
 try {
     $script:CafeLauncherTestMode=$false
     Invoke-Expression $psSource.Substring($dashboardStart,$dashboardEnd-$dashboardStart)
+    # This synthetic legacy Settings fixture is not the installed Windows account route.
+    function Test-CafeManagedHomeLifecycleGuard {return $false}
     $drawHandlerStart=$psSource.IndexOf('$tabs.Add_DrawItem({',[StringComparison]::Ordinal)
     $drawHandlerEnd=$psSource.IndexOf('}.GetNewClosure())',$drawHandlerStart,[StringComparison]::Ordinal)
     if($drawHandlerStart -lt 0 -or $drawHandlerEnd -le $drawHandlerStart){throw 'Owner-drawn dashboard tab handler was not found.'}
@@ -896,15 +904,79 @@ try {
             throw 'Rounded dashboard geometry must produce a nonempty GraphicsPath.'
         }
     }finally{$roundingPath.Dispose()}
-    if($tabs.TabPages.Count -ne 3 -or $profilesGrid.Controls.Count -ne 7){
-        throw 'Dashboard must construct three tabs and exactly six profile cards.'
+    if($tabs.TabPages.Count -ne 3 -or $script:ProfileSelector.Items.Count -ne 6 -or
+       ($script:ProfileSelector.Items -join '|') -cne ($script:GamingProfiles.Keys -join '|') -or
+       $script:ProfileDashboardButtons.Count -ne 8 -or $script:ProfileSelector.DropDownStyle -ne 'DropDownList'){
+        throw 'Dashboard must construct one selector covering all six profiles and eight independent actions.'
     }
-    foreach($profileKey in $script:ProfileDashboardCards.Keys){
-        $logfcButton=$script:ProfileDashboardCards[$profileKey].GetControlFromPosition(6,0)
-        if($logfcButton -isnot [System.Windows.Forms.Button] -or $logfcButton.Text -cne 'logfc' -or $logfcButton.Tag -cne $profileKey){
-            throw "The logfc button must be at the end of the $profileKey row and target that profile."
+    if($script:ProfileTopRow.GetControlFromPosition(0,0) -ne $script:ProfileSelector -or
+       $script:ProfileTopRow.GetControlFromPosition(1,0) -ne $script:ProfileDashboardButtons.Edit -or
+       $script:ProfileTopRow.GetControlFromPosition(2,0) -ne $script:ProfileDashboardButtons.DoAll){
+        throw 'Top profile controls are not in selector/Edit/Do All order.'
+    }
+    foreach($action in @('Apply','Graphics','Play','LogFc','Repeek','Capture','Edit','DoAll')){
+        if($script:ProfileDashboardButtons[$action].Tag -cne $action){throw 'Profile action identity changed.'}
+    }
+    # Profile-only visual hierarchy is native, accessible and static (no
+    # new per-resize drawing work, network or device actions).
+    function Get-ContrastRatio([Drawing.Color]$Foreground,[Drawing.Color]$Background){
+        function Get-Luminance([Drawing.Color]$C){
+            $x=@($C.R,$C.G,$C.B)|ForEach-Object{$v=[double]$_/255;if($v -le 0.04045){$v/12.92}else{[Math]::Pow(($v+0.055)/1.055,2.4)}}
+            return (0.2126*$x[0]+0.7152*$x[1]+0.0722*$x[2])
+        }
+        $a=Get-Luminance $Foreground;$b=Get-Luminance $Background
+        return (([Math]::Max($a,$b)+0.05)/([Math]::Min($a,$b)+0.05))
+    }
+    $palette=$script:DashboardPalette
+    foreach($role in @('DoAll','Apply','Graphics','Play','Edit','LogFc','Repeek','Capture')){
+        $button=$script:ProfileDashboardButtons[$role]
+        if(-not $button.TabStop -or $button.AccessibleName -cne $button.Text){throw 'Accessible profile action identity lost.'}
+        # Exercise both style states without changing system accessibility settings.
+        $fixtureButton=[Windows.Forms.Button]::new()
+        try{
+            $fixtureButton.Tag=$role;$fixtureButton.Text=$button.Text
+            Style-CafeProfileDashboardButton $fixtureButton -HighContrast:$false
+            $main=$role -cin @('Apply','Graphics','Play')
+            $expectedBack=if($role -ceq 'DoAll'){$palette.ProfileAction}elseif($main){$palette.ProfileMain}else{$palette.ProfileQuick}
+            if($fixtureButton.BackColor -ne $expectedBack -or $fixtureButton.Region -or $fixtureButton.FlatStyle -ne 'Flat'){throw 'Profile visual roles or native layout changed.'}
+            foreach($bgColor in @($fixtureButton.BackColor,$fixtureButton.FlatAppearance.MouseOverBackColor,$fixtureButton.FlatAppearance.MouseDownBackColor)){
+                if((Get-ContrastRatio $fixtureButton.ForeColor $bgColor) -lt 4.5){throw 'Profile button state has low text contrast.'}
+            }
+            Style-CafeProfileDashboardButton $fixtureButton -HighContrast:$true
+            if($fixtureButton.FlatStyle -ne 'System' -or $fixtureButton.ForeColor -ne [Drawing.SystemColors]::ControlText -or $fixtureButton.BackColor -ne [Drawing.SystemColors]::Control -or -not $fixtureButton.UseVisualStyleBackColor){throw 'High-contrast action must use the native system style.'}
+        }finally{$fixtureButton.Dispose()}
+    }
+    if($script:ProfileSelector.AccessibleName -cne 'Choose profile' -or $script:ProfileSelector.TabIndex -ne 0){throw 'Accessible profile selector lost.'}
+    $keyboardRows=@($script:ProfileTopRow,$script:ProfileMainRow,$script:ProfileQuickRow)
+    for($i=0;$i -lt $keyboardRows.Count;$i++){
+        $row=$keyboardRows[$i]
+        if($row.TabIndex -ne $i){throw 'Profile row keyboard order changed.'}
+        $current=$null
+        for($j=0;$j -lt 3;$j++){
+            $current=$row.GetNextControl($current,$true)
+            if($current -ne $row.GetControlFromPosition($j,0) -or -not $current.TabStop){throw 'Native profile tab order changed.'}
         }
     }
+    # Render the actual ComboBox owner-draw event to an offscreen bitmap.
+    $bitmap=[Drawing.Bitmap]::new(320,40);$graphics=[Drawing.Graphics]::FromImage($bitmap)
+    try{
+        $drawMethod=[Windows.Forms.ComboBox].GetMethod('OnDrawItem',[Reflection.BindingFlags]'Instance,NonPublic')
+        foreach($index in 0..5){
+            foreach($state in @([Windows.Forms.DrawItemState]::None,[Windows.Forms.DrawItemState]::Selected,[Windows.Forms.DrawItemState]::Focus)){
+                $drawArgs=[Windows.Forms.DrawItemEventArgs]::new($graphics,$script:ProfileSelector.Font,[Drawing.Rectangle]::new(0,0,320,40),$index,$state,$script:ProfileSelector.ForeColor,$script:ProfileSelector.BackColor)
+                $null=$drawMethod.Invoke($script:ProfileSelector,@($drawArgs))
+            }
+        }
+    }finally{$graphics.Dispose();$bitmap.Dispose()}
+    foreach($fg in @($palette.Text,$palette.ProfileStatusWarning,$palette.ProfileStatusVerified,$palette.Muted)){
+        if((Get-ContrastRatio $fg $palette.Background) -lt 4.5){throw 'Profile status text has low contrast.'}
+    }
+    if($script:FaceitCredentialStatusLabel.Text -or $script:FaceitRuntimeStatusLabel.Text){
+        throw 'Hidden Settings status must not be inspected at dashboard construction.'
+    }
+    $null=$tabs.Handle
+    $tabs.SelectedTab=$script:FaceitSettingsTab
+    if($tabs.SelectedTab -ne $script:FaceitSettingsTab){throw 'Settings entry did not finish its fresh status check.'}
     if(-not $script:FaceitCredentialStatusLabel.Text.StartsWith('NOT SAVED') -or
        (-not $script:FaceitRuntimeStatusLabel.Text.StartsWith('READY') -and -not $script:FaceitRuntimeStatusLabel.Text.StartsWith('NOT READY')) -or
        $script:FaceitRuntimeStatusLabel.Text -notlike '*profile*'){
@@ -977,45 +1049,34 @@ try {
     $script:FaceitAntiCheatAutoLoginCheck.Checked=$false
     $script:FaceitEnvironmentCombo.SelectedItem=$script:FaceitEnvironmentCombo.Items[0]
     if(Test-FaceitAutomationEnabled){throw 'FACEIT automation remained active after resetting the test controls.'}
-    $pageOneProfiles=@(for($row=1;$row -le 5;$row++){
-        $card=$profilesGrid.GetControlFromPosition(0,$row)
-        if($card -and $card.Tag){[string]$card.Tag}
-    })
-    if($script:ProfileDashboardPageLabel.Text -ne 'Page 1 of 2' -or
-       -not $script:ProfileDashboardNext.Enabled -or
-       $script:ProfileDashboardPrevious.Enabled -or
-       $pageOneProfiles.Count -ne 5 -or
-       $pageOneProfiles -contains 'Provmode'){
-        throw 'Dashboard page 1 must show five profiles and leave Provmode for page 2.'
+    # Selection remains display-only; no action or synchronous network refresh.
+    if(-not $script:ProfileSelector.TabStop -or $script:ProfileSelector.TabIndex -ne 0){throw 'Profile selection must support normal keyboard/tab access.'}
+    $script:StartupProfileJob='inert pending FabMode result'
+    $script:StartupProfileInvalid=$false
+    foreach($profileKey in $script:GamingProfiles.Keys){
+        $script:ProfileSelector.SelectedIndex=$script:ProfileSelector.Items.IndexOf($profileKey)
+        if($script:SelectedProfile -cne $profileKey -or $script:SelectedProfileTitle.Text -cne $profileKey -or $script:ProfileRefreshCalls.Count){
+            throw 'Selecting one profile must not invoke an action or refresh a different profile.'
+        }
     }
-    Set-ProfileDashboardPage -PageIndex 1
-    $pageTwoProfiles=@(for($row=1;$row -le 5;$row++){
-        $card=$profilesGrid.GetControlFromPosition(0,$row)
-        if($card -and $card.Tag){[string]$card.Tag}
-    })
-    if($script:ProfileDashboardPageLabel.Text -ne 'Page 2 of 2' -or
-       $script:ProfileDashboardNext.Enabled -or
-       -not $script:ProfileDashboardPrevious.Enabled -or
-       $pageTwoProfiles.Count -ne 1 -or
-       $pageTwoProfiles[0] -cne 'Provmode' -or
-       $script:ProfileRefreshCalls.Count -ne 1){
-        throw 'Dashboard page 2 must show only Provmode without refreshing profile data.'
-    }
-    Set-ProfileDashboardPage -PageIndex 0
+    if(-not $script:StartupProfileInvalid){throw 'Changing profile failed to invalidate old startup result.'}
+    Remove-Variable StartupProfileJob -Scope Script
+    $script:ProfileSelector.SelectedItem='FabMode'
     if($script:SelectedProfileTitle.Text -ne 'FabMode' -or
        $script:ManualDpiInput.Text -ne '' -or
        $toolsFlow.Controls.Count -lt 9){
         throw 'Dashboard summary, manual DPI or utility buttons were not created correctly.'
     }
-    if($script:ProfileRefreshCalls.Count -ne 1 -or $script:ProfileRefreshCalls[0] -cne 'FabMode' -or
-       $script:SelectedProfileHint.Text -ne 'Profile values verified from backend.'){
-        throw 'Dashboard startup must refresh and display only its initially selected backend profile.'
+    if($script:ProfileRefreshCalls.Count -ne 0 -or
+       $script:SelectedProfileHint.Text -ne 'Checking profile; local values shown.'){
+        throw 'Dashboard must display initial cached profile without blocking on backend before showing the window.'
     }
     $script:PendingSync['FabMode']=$true
     Update-SelectedProfileCard -Name 'FabMode'
     if($script:SelectedProfileHint.Text -ne 'Showing local values; changes are pending sync.'){
         throw 'Dashboard must identify selected-profile values with pending local changes.'
     }
+    if(-not [Windows.Forms.SystemInformation]::HighContrast -and $script:SelectedProfileHint.ForeColor -ne $palette.ProfileStatusWarning){throw 'Pending sync must use a warning status style.'}
     $script:PendingSync['FabMode']=$false
     $script:ProfileRefreshStatus['FabMode']='LocalFallback'
     Set-CafeCloudReadSourceDisplay -Source 'LocalFallback'
@@ -1023,6 +1084,7 @@ try {
     if($script:SelectedProfileHint.Text -ne 'Backend and mirror unavailable; showing local values.'){
         throw 'Dashboard must identify local values shown after backend and mirror reads fail.'
     }
+    if(-not [Windows.Forms.SystemInformation]::HighContrast -and $script:SelectedProfileHint.ForeColor -ne $palette.ProfileStatusWarning){throw 'Local fallback must not look verified.'}
     if(-not $script:CloudReadSourceLabel -or $script:CloudReadSourceLabel.Text -ne 'Read source: Local data' -or
        -not $script:GitHubRateLimitLabel -or $script:GitHubRateLimitLabel.Visible){
         throw 'Dashboard must identify local read fallback and hide GitHub API quota unless the mirror is active.'
@@ -1047,9 +1109,58 @@ try {
     if($script:CloudReadSourceLabel.Text -ne 'Read source: Backend API' -or $script:GitHubRateLimitLabel.Visible){
         throw 'Dashboard must identify backend reads and hide the GitHub API quota status.'
     }
+    # Actual hidden native controls: every button snapshots the chosen profile,
+    # including Provmode; inert callbacks never touch Steam, drivers or credentials.
+    $script:DashboardCalls=[Collections.Generic.List[string]]::new()
+    function Invoke-GamingProfile {
+        param($ProfileName)
+        if(-not $script:ProfileDashboardBusy -or $script:ProfileSelector.Enabled -or @($script:ProfileDashboardButtons.Values|Where-Object Enabled).Count){throw 'Profile actions were not disabled while active.'}
+        Invoke-CafeProfileDashboardAction $script:ProfileDashboardButtons.Play
+        $script:DashboardCalls.Add('Apply|'+$ProfileName)
+    }
+    function Invoke-GraphicsOnly {param($ModeName)$script:DashboardCalls.Add('Graphics|'+$ModeName)}
+    function Start-CS2WithProfileCfg {param($ProfileName)$script:DashboardCalls.Add('Play|'+$ProfileName)}
+    function Show-ProfileEditor {param($ProfileName,[switch]$CaptureOnOpen)$script:DashboardCalls.Add($(if($CaptureOnOpen){'Capture|'}else{'Edit|'})+$ProfileName)}
+    function Start-FaceitLogfc {param($ProfileName,$Button)$script:DashboardCalls.Add('LogFc|'+$ProfileName)}
+    function Invoke-CafeWebRdyRepeek {$script:DashboardCalls.Add('Repeek|');return @{}}
+    function Invoke-CafeDashboardDoAll {param($Name)$script:DashboardCalls.Add('DoAll|'+$Name)}
+    function Show-CafeProfileActionResult($Result){}
+    $click=[Windows.Forms.Control].GetMethod('OnClick',[Reflection.BindingFlags]'Instance,NonPublic')
+    foreach($name in $script:GamingProfiles.Keys){
+        $script:ProfileSelector.SelectedItem=$name
+        foreach($action in $script:ProfileDashboardButtons.Keys){
+            $before=$script:DashboardCalls.Count
+            $null=$click.Invoke($script:ProfileDashboardButtons[$action],@([EventArgs]::Empty))
+            $expected=$action+'|'+$(if($action -cne 'Repeek'){$name}else{''})
+            if($script:DashboardCalls.Count -ne $before+1 -or $script:DashboardCalls[$before] -cne $expected -or
+               $script:ProfileDashboardBusy -or -not $script:ProfileSelector.Enabled){throw "Wrong native click routing: $expected"}
+        }
+    }
+    $tabs.SelectedTab=$dashboard
+    function Assert-DashboardLayoutWidth([int]$Width,[int]$Height){
+        $form.ClientSize=[Drawing.Size]::new($Width,$Height);$form.PerformLayout();$tabs.PerformLayout();$profilesGrid.PerformLayout()
+        foreach($row in @($script:ProfileTopRow,$script:ProfileMainRow,$script:ProfileQuickRow)){
+            $row.PerformLayout()
+            foreach($c in $row.Controls){
+                if($c.Width -lt 60 -or $c.Height -lt 22 -or $c.Right -gt $row.ClientSize.Width -or $c.Bottom -gt $row.ClientSize.Height){throw "Clipped profile control at client width $Width"}
+            }
+        }
+        $summary=$script:SelectedProfileDetails
+        $lines=@($summary.Text -split '\r?\n').Count
+        if($lines -ne 5 -or $summary.Height -lt ($lines*$summary.Font.Height+$summary.Padding.Vertical) -or
+           $script:SelectedProfileHint.Height -lt $script:SelectedProfileHint.Font.Height){throw "Clipped profile summary at $Width x $Height"}
+    }
+    foreach($width in @(960,1080,1280)){Assert-DashboardLayoutWidth $width 825}
+    Assert-DashboardLayoutWidth 960 745
     if($root.RowStyles[2].Height -ne 44){
         throw 'LIVE LOGS must start collapsed.'
     }
+    # Actual native WinForms font/layout scaling simulation, not changing the
+    # desktop monitor or claiming an observed physical DPI.
+    $form.Scale([Drawing.SizeF]::new(1.25,1.25))
+    Assert-DashboardLayoutWidth 1200 1031
+    $form.Scale([Drawing.SizeF]::new(1.2,1.2))
+    Assert-DashboardLayoutWidth 1440 1238
 } finally {
     if($form){$form.Dispose()}
     Remove-Item -LiteralPath $script:LogPath -Force -ErrorAction SilentlyContinue

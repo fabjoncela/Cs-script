@@ -28,3 +28,14 @@ Assert ((New-CafeManagedHomeTaskPlan @fixture -ExistingCanonicalTask $t).Status 
 $t.Arguments='--scheduled --changed'
 Assert ((New-CafeManagedHomeTaskPlan @fixture -ExistingCanonicalTask $t).Status -ceq 'TaskNeedsReview') 'Foreign task could be overwritten.'
 'PASS: Home-only least-privilege create-only task planning; no task was registered.'
+
+$signArgs=@{OwnerSid=$owner;InteractiveSid=$owner;LocalAppData='C:\Fixture\Local AppData';Mode='HomePC';ControllerVerified=$true;LocalOptIn=$true}
+Assert ((New-CafeManagedCleanSignInTaskPlan @signArgs).Status -ceq 'TrustRequired') 'Clean sign-in planned without a verified first check-in.'
+$signArgs.FreshCheckInVerified=$true
+$sign=New-CafeManagedCleanSignInTaskPlan @signArgs
+Assert ($sign.Status -ceq 'CreateOnlyPending' -and $sign.Task.Name -ceq 'CafeLauncherHomeManagedSignIn' -and
+    $sign.Task.Arguments -ceq '--home-sign-in' -and $sign.Task.RepeatMinutes -eq 0 -and $sign.Task.RunLevel -ceq 'LeastPrivilege') 'Clean sign-in task is not fixed, isolated and non-repeating.'
+Assert ((New-CafeManagedCleanSignInTaskPlan @signArgs -ExistingCanonicalTask $sign.Task).Status -ceq 'AlreadyConfigured') 'Existing exact clean route should be reused.'
+$sign.Task.RepeatMinutes=60
+Assert ((New-CafeManagedCleanSignInTaskPlan @signArgs -ExistingCanonicalTask $sign.Task).Status -ceq 'TaskNeedsReview') 'A repeating sign-in route must not be treated as exact.'
+'PASS: clean sign-in plan uses its own fixed named task, no repetition or legacy task replacement.'

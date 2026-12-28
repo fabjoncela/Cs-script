@@ -75,7 +75,8 @@ internal static class CafeManagedSetup
                     Path.Combine(stage, @"launcher\managed\Install-CafeFleetCore.ps1") +
                     "\" -DeploymentApproved -ExpectedUserSid " + sid +
                     " -IndependentPublisherPin " + SetupPayload.Publisher +
-                    " -ExpectedVersion " + SetupPayload.Version);
+                    " -ExpectedVersion " + SetupPayload.Version +
+                    (SetupPayload.ProvisionForeground ? " -ProvisionForegroundUpdate" : ""));
                 start.UseShellExecute = false;
                 start.CreateNoWindow = true;
                 start.WorkingDirectory = stage;

@@ -10,6 +10,88 @@ $source=[string]::Join([Environment]::NewLine,[string[]]$lines[($marker+1)..($li
 $tokens=$null;$parseErrors=$null
 $ast=[Management.Automation.Language.Parser]::ParseInput($source,[ref]$tokens,[ref]$parseErrors)
 if(@($parseErrors).Count){throw ('CafeLauncher PowerShell parse failed: '+$parseErrors[0].Message)}
+$stageMarkerAst=$ast.Find({param($node)$node -is [Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -ceq 'Write-CafeStageMarker'},$true)
+if(-not $stageMarkerAst){throw 'Diagnostic startup stage marker is missing.'}
+. ([scriptblock]::Create($stageMarkerAst.Extent.Text))
+$oldStageEnabled=$env:CAFE_STARTUP_STAGE_MARKERS
+$oldStageLog=$env:CAFE_STARTUP_STAGE_LOG
+$stageLog=Join-Path ([IO.Path]::GetTempPath()) ('CafeStartupStage-'+[guid]::NewGuid().ToString('N')+'.log')
+$existingLog=Join-Path ([IO.Path]::GetTempPath()) ('CafeStartupStage-'+[guid]::NewGuid().ToString('N')+'.log')
+$junctionPath=Join-Path ([IO.Path]::GetTempPath()) ('CafeStartupStage-'+[guid]::NewGuid().ToString('N')+'.log')
+$junctionTarget=Join-Path $repoRoot ('CafeStageTarget-'+[guid]::NewGuid().ToString('N'))
+$junctionCreated=$false;$targetCreated=$false
+function Read-HeldCafeStageRows([string]$Path){
+    $reader=[IO.StreamReader]::new([IO.File]::Open($Path,[IO.FileMode]::Open,[IO.FileAccess]::Read,[IO.FileShare]::ReadWrite))
+    try{while(-not $reader.EndOfStream){$reader.ReadLine()}}finally{$reader.Dispose()}
+}
+try{
+    $env:CAFE_STARTUP_STAGE_LOG=$stageLog
+    $env:CAFE_STARTUP_STAGE_MARKERS='0'
+    Write-CafeStageMarker 'PayloadEntry'
+    if(Test-Path -LiteralPath $stageLog){throw 'Disabled startup marker wrote a file.'}
+    $env:CAFE_STARTUP_STAGE_MARKERS='1'
+    # Test both an existing direct leaf and a real TEMP junction before the
+    # successful marker opens its held stream. No admin or symlink privilege.
+    [IO.File]::WriteAllText($existingLog,'unchanged')
+    $env:CAFE_STARTUP_STAGE_LOG=$existingLog
+    Write-CafeStageMarker 'PayloadEntry'
+    if([IO.File]::ReadAllText($existingLog) -cne 'unchanged'){throw 'Existing marker leaf was modified.'}
+    $null=New-Item -ItemType Directory -Path $junctionTarget -ErrorAction Stop;$targetCreated=$true
+    $null=New-Item -ItemType Junction -Path $junctionPath -Target $junctionTarget -ErrorAction Stop;$junctionCreated=$true
+    if(([IO.File]::GetAttributes($junctionPath) -band [IO.FileAttributes]::ReparsePoint) -eq 0){throw 'Junction fixture is not a reparse point.'}
+    $env:CAFE_STARTUP_STAGE_LOG=$junctionPath
+    Write-CafeStageMarker 'PayloadEntry'
+    if(@([IO.Directory]::GetFileSystemEntries($junctionTarget)).Count -ne 0){throw 'Direct junction leaf was modified.'}
+    $leaf=[IO.Path]::GetFileName($stageLog)
+    $env:CAFE_STARTUP_STAGE_LOG=Join-Path $junctionPath $leaf
+    Write-CafeStageMarker 'PayloadEntry'
+    if(Test-Path -LiteralPath (Join-Path $junctionTarget $leaf)){throw 'Nested junction marker escaped TEMP.'}
+    $env:CAFE_STARTUP_STAGE_LOG=$stageLog
+    Write-CafeStageMarker 'PayloadEntry'
+    Write-CafeStageMarker 'PayloadEntry'
+    Write-CafeStageMarker 'payloadentry'
+    Write-CafeStageMarker 'UnreviewedStage'
+    $rows=@(Read-HeldCafeStageRows $stageLog)
+    if($rows.Count -ne 1 -or $rows[0] -notmatch '^PayloadEntry\|\d+\|\d+$'){
+        throw 'Startup marker must write each canonical stage once and refuse other names.'
+    }
+    $switchedLog=Join-Path ([IO.Path]::GetTempPath()) ('CafeStartupStage-'+[guid]::NewGuid().ToString('N')+'.log')
+    $env:CAFE_STARTUP_STAGE_LOG=$switchedLog
+    Write-CafeStageMarker 'FormConstructed'
+    if(Test-Path -LiteralPath $switchedLog){throw 'A held marker changed paths.'}
+    $writeRejected=$false
+    try{$competing=[IO.File]::Open($stageLog,[IO.FileMode]::Open,[IO.FileAccess]::Write,[IO.FileShare]::ReadWrite);$competing.Dispose()}
+    catch [IO.IOException]{$writeRejected=$true}
+    if(-not $writeRejected){throw 'A competing writer opened the held marker.'}
+    $env:CAFE_STARTUP_STAGE_LOG=Join-Path $repoRoot ('CafeStartupStage-'+[guid]::NewGuid().ToString('N')+'.log')
+    # Use a stage that has not been marked; duplicate suppression must not
+    # accidentally make the outside-TEMP negative test pass.
+    Write-CafeStageMarker 'FormConstructed'
+    if(Test-Path -LiteralPath $env:CAFE_STARTUP_STAGE_LOG){throw 'Startup marker wrote outside TEMP.'}
+    $env:CAFE_STARTUP_STAGE_LOG=$stageLog
+    foreach($stage in @('FormConstructed','FirstPaint','ProfileSettled','UpdateSettled')){
+        Write-CafeStageMarker $stage
+        Write-CafeStageMarker $stage
+    }
+    $rows=@(Read-HeldCafeStageRows $stageLog)
+    $expectedStages=@('PayloadEntry','FormConstructed','FirstPaint','ProfileSettled','UpdateSettled')
+    if($rows.Count -ne $expectedStages.Count){throw 'Startup markers did not emit exactly five canonical rows.'}
+    for($index=0;$index -lt $expectedStages.Count;$index++){
+        $parts=$rows[$index].Split('|')
+        if($parts.Count -ne 3 -or $parts[0] -cne $expectedStages[$index] -or
+           $parts[1] -notmatch '^\d+$' -or $parts[2] -cne ([string][Diagnostics.Stopwatch]::Frequency)){
+            throw 'Startup marker row does not match the exact stage/clock contract.'
+        }
+    }
+}finally{
+    $env:CAFE_STARTUP_STAGE_MARKERS=$oldStageEnabled
+    $env:CAFE_STARTUP_STAGE_LOG=$oldStageLog
+    if(Get-Variable CafeStageStream -Scope Script -ErrorAction SilentlyContinue){$script:CafeStageStream.Dispose()}
+    if(Test-Path -LiteralPath $stageLog){Remove-Item -LiteralPath $stageLog}
+    if(Test-Path -LiteralPath $existingLog){Remove-Item -LiteralPath $existingLog}
+    if($junctionCreated){[IO.Directory]::Delete($junctionPath)}
+    if($targetCreated){[IO.Directory]::Delete($junctionTarget)}
+}
 $traceMatch=[regex]::Match($source,"(?s)Add-Type -Language CSharp -TypeDefinition @'\r?\n(.*?)\r?\n'@")
 if(-not $traceMatch.Success){throw 'The in-memory timing recorder definition was not found.'}
 Add-Type -TypeDefinition ($traceMatch.Groups[1].Value+@'
@@ -69,8 +151,21 @@ if(-not $wrapperFailure -or $script:mockRequestCalls -ne 2){throw 'The timed wra
 if([CafeTimingMockRequests]::ParallelElapsedMilliseconds -gt 220){throw 'Mock HTTP spans were not exercised concurrently.'}
 $failedId=[CafeTimingTrace]::Start('HTTP','Mock failed request','https://example.test/api/fail?code=private-secret','Later')
 [CafeTimingTrace]::Complete($failedId,'Failed',503)
-[CafeTimingTrace]::MarkStartupComplete()
-
+$footer=[pscustomobject]@{Text='Checking profile and updates...';IsDisposed=$false}
+$script:ProfileRefreshStatus=@{FabMode='Backend'}
+$complete=$ast.Find({param($node)$node -is [Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -ceq 'Complete-CafeStartupPart'},$true)
+if(-not $complete){throw 'Startup terminal UI helper missing'}
+. ([scriptblock]::Create($complete.Extent.Text))
+& {
+    Complete-CafeStartupPart $false
+    if([CafeTimingTrace]::StartupIsComplete -or $footer.Text -notmatch 'Checking'){throw 'Finishing update check alone falsely completed startup.'}
+    Complete-CafeStartupPart $true
+    $finished=[CafeTimingTrace]::StartupElapsedMs
+    if($footer.Text -notmatch 'checks finished'){throw 'Terminal state did not replace loading indicator.'}
+    Start-Sleep -Milliseconds 20
+    Complete-CafeStartupPart $true
+    if([CafeTimingTrace]::StartupElapsedMs -ne $finished){throw 'Repeated terminal notification changed startup timing.'}
+}
 $entries=@([CafeTimingTrace]::Snapshot())
 if($entries.Count -ne 6){throw ('Expected six mocked timing entries; found '+$entries.Count)}
 if(@($entries|Where-Object {$_.Group -eq 'Startup'}).Count -ne 1 -or
@@ -131,7 +226,7 @@ if($source -notmatch "Name 'Retained log load' -Group Later" -or
 }
 if($source -notmatch 'Profile commit ''\+\$profileName' -or
    $source -notmatch 'Profile content ''\+\$profileName' -or
-   $source -notmatch "Refresh-SelectedProfileCard -Name 'FabMode' -TimingGroup Startup"){
+   $source -notmatch "Refresh-ProfileFromBackend -ProfileName 'FabMode' -StartupSnapshot"){
     throw 'Initial profile refresh requests must be named and grouped as startup work.'
 }
 $updateWorkerMatch=[regex]::Match($source,"(?s)public sealed class CafeLauncherUpdateBackgroundWorker : BackgroundWorker \{(.*?)\n\}")
@@ -159,4 +254,59 @@ for($index=0;$index -lt 510;$index++){
     [CafeTimingTrace]::Complete($id,'Success',0)
 }
 if(@([CafeTimingTrace]::Snapshot()).Count -ne 500){throw 'Timing trace retention must stay bounded to the latest 500 operations.'}
+Add-Type -AssemblyName System.Windows.Forms,System.Drawing
+# Real WinForms construction and offscreen paint, no visible desktop/window
+# or production initialization. Cold form vs warm form is a fixture sample.
+foreach($trial in 0..2){
+    $clock=[Diagnostics.Stopwatch]::StartNew()
+    $fixture=New-Object Windows.Forms.Form
+    $fixture.ClientSize=[Drawing.Size]::new(1080,825)
+    $panel=New-Object Windows.Forms.TableLayoutPanel
+    $panel.Dock='Fill'
+    $label=New-Object Windows.Forms.Label
+    $label.Text='Checking profile and updates...'
+    $panel.Controls.Add($label)
+    $fixture.Controls.Add($panel)
+    $paint=@{Seen=$false}
+    $fixture.Add_Paint({$paint.Seen=$true}.GetNewClosure())
+    $null=$fixture.Handle
+    $bitmap=[Drawing.Bitmap]::new(1080,825)
+    try{
+        $fixture.DrawToBitmap($bitmap,[Drawing.Rectangle]::new(0,0,1080,825))
+        if(-not $paint.Seen){throw 'Dock-filled native fixture never produced a Form paint.'}
+        Write-Host ('Offscreen WinForms fixture '+$trial+' first paint '+$clock.ElapsedMilliseconds+'ms.')
+    }finally{$bitmap.Dispose();$fixture.Dispose()}
+}
+
+# Load the exact on-demand Settings gate, with the real TabControl and
+# an inert status function. No actual credential, runtime or Home proof reads.
+$selection=$ast.Find({param($node) $node -is [Management.Automation.Language.InvokeMemberExpressionAst] -and $node.Extent.Text -match '^\$tabs\.Add_Selecting\(' -and $node.Extent.Text -match 'Update-FaceitSettingsPanel'},$true)
+if(-not $selection){throw 'Settings inspection must not run during dashboard construction.'}
+$tabs=New-Object Windows.Forms.TabControl
+$script:FaceitSettingsTab=New-Object Windows.Forms.TabPage
+$dash=New-Object Windows.Forms.TabPage
+$tabs.TabPages.Add($dash)
+$tabs.TabPages.Add($script:FaceitSettingsTab)
+$script:FixtureSettingsReads=0
+function Write-Log {param($Message,$Level)}
+$script:FixtureSettingsFail=$false
+function Update-FaceitSettingsPanel {$script:FixtureSettingsReads++;if($script:FixtureSettingsFail){throw 'Inert proof failure'}}
+try{
+    . ([scriptblock]::Create($selection.Extent.Text))
+    $null=$tabs.Handle
+    if($script:FixtureSettingsReads -ne 0){throw 'Settings read ran before visiting Settings.'}
+    $tabs.SelectedTab=$script:FaceitSettingsTab
+    if($script:FixtureSettingsReads -ne 1){throw 'Settings was not checked on entry.'}
+    $tabs.SelectedTab=$dash
+    $tabs.SelectedTab=$script:FaceitSettingsTab
+    if($script:FixtureSettingsReads -ne 2){throw 'Re-entered Settings used stale readiness.'}
+    $tabs.SelectedTab=$dash
+    $script:FixtureSettingsFail=$true
+    $tabs.SelectedTab=$script:FaceitSettingsTab
+    if($tabs.SelectedTab -ne $dash -or $script:FixtureSettingsReads -ne 3){throw 'Failed Settings check exposed unvalidated controls.'}
+    $script:FixtureSettingsFail=$false
+    $tabs.SelectedTab=$script:FaceitSettingsTab
+    if($tabs.SelectedTab -ne $script:FaceitSettingsTab -or $script:FixtureSettingsReads -ne 4){throw 'Settings could not retry a failed check.'}
+}finally{$tabs.Dispose()}
+Write-Host 'PASS: native Settings status verification runs only on entry and refreshes on every revisit.'
 Write-Host 'Startup/API timing trace tests passed (mocked delays, failure, parallel calls, grouping, privacy, and no extra UI requests).'

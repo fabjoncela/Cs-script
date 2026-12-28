@@ -8,7 +8,8 @@ param(
     [Parameter(Mandatory)][string]$PublisherPublicKeyPath,
     [Parameter(Mandatory)][ValidatePattern('^[a-f0-9]{64}$')][string]$IndependentPublisherPin,
     [Parameter(Mandatory)][ValidatePattern('^\d{4}\.\d{2}\.\d{2}\.\d{1,9}$')][string]$ExpectedVersion,
-    [Parameter(Mandatory)][string]$OutputDirectory
+    [Parameter(Mandatory)][string]$OutputDirectory,
+    [switch]$IncludeForegroundUpdate
 )
 Set-StrictMode -Version Latest
 $ErrorActionPreference='Stop'
@@ -28,8 +29,10 @@ if(-not [IO.File]::Exists($csc)){throw 'Windows .NET Framework compiler not foun
 try{
     [void][IO.Directory]::CreateDirectory($stage)
     $bundle=Join-Path $stage 'bundle'
-    $receipt=& (Join-Path $PSScriptRoot 'New-CafeFleetBundle.ps1') -RuntimeDirectory $RuntimeDirectory -SharedEntryDirectory $SharedEntryDirectory -PublisherPublicKeyPath $PublisherPublicKeyPath -IndependentPublisherPin $IndependentPublisherPin -ExpectedVersion $ExpectedVersion -OutputDirectory $bundle
-    if($receipt.Status -cne 'VerifiedBundle' -or $receipt.FileSha256.Count -ne 16){throw 'Unexpected installer payload.'}
+    $receipt=& (Join-Path $PSScriptRoot 'New-CafeFleetBundle.ps1') -RuntimeDirectory $RuntimeDirectory -SharedEntryDirectory $SharedEntryDirectory -PublisherPublicKeyPath $PublisherPublicKeyPath -IndependentPublisherPin $IndependentPublisherPin -ExpectedVersion $ExpectedVersion -OutputDirectory $bundle -IncludeForegroundUpdate:$IncludeForegroundUpdate
+    $requiredCount=if($IncludeForegroundUpdate){19}else{16}
+    if($receipt.Status -cne 'VerifiedBundle' -or $receipt.FileSha256.Count -ne $requiredCount -or
+       $receipt.ForegroundUpdate -ne [bool]$IncludeForegroundUpdate){throw 'Unexpected installer payload.'}
     $paths=@($receipt.FileSha256.Keys | Sort-Object)
     $hashes=@()
     $sizes=@()
@@ -43,10 +46,12 @@ try{
         $resources+='/resource:'+$file+',Cafe.Bundle.'+$i
     }
     $quoted=@($paths | ForEach-Object {'@"'+$_.Replace('/','\')+'"'})
+    $foreground=([string][bool]$IncludeForegroundUpdate).ToLowerInvariant()
     $body=$(@"
 internal static class SetupPayload {
     internal const string Publisher = "$IndependentPublisherPin";
     internal const string Version = "$ExpectedVersion";
+    internal const bool ProvisionForeground = $foreground;
     internal static readonly string[] Directories = { "launcher", @"launcher\managed", "home-remote", @"home-remote\managed", "runtime", "generation" };
     internal static readonly string[] Paths = { $($quoted -join ',') };
     internal static readonly string[] Hashes = { $($hashes -join ',') };
@@ -64,7 +69,7 @@ internal static class SetupPayload {
     if($LASTEXITCODE -ne 0 -or -not [IO.File]::Exists($exe)){throw "Cafe installer compile failed: $compilerOutput"}
     # Final approval digest must be calculated AFTER signing.
     [IO.Directory]::Move($delivery,$output)
-    [pscustomobject]@{Status='BuiltUnsigned';Version=$ExpectedVersion;Distribution='InternetCafe';Path=(Join-Path $output 'CafeManagedSetup.exe')}
+    [pscustomobject]@{Status='BuiltUnsigned';Version=$ExpectedVersion;Distribution='InternetCafe';ForegroundUpdate=[bool]$IncludeForegroundUpdate;Path=(Join-Path $output 'CafeManagedSetup.exe')}
 }finally{
     if([IO.Directory]::Exists($stage)){
         $item=Get-Item -LiteralPath $stage -Force

@@ -1,0 +1,110 @@
+name: Build Web Runner 0.7.18 for independent review only
+
+on:
+  workflow_dispatch:
+    inputs:
+      expected_source:
+        description: Exact reviewed main commit (40 lowercase hexadecimal characters)
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: cafe-web-runner-build-only-review
+  cancel-in-progress: false
+
+jobs:
+  candidate:
+    if: github.repository == 'fabjoncela/Cs-script' && github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch' && github.actor == 'fabjoncela' && github.triggering_actor == 'fabjoncela' && github.run_attempt == 1
+    runs-on: windows-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Require exact reviewed source and closed candidate version
+        shell: powershell
+        env:
+          EXPECTED_SOURCE: ${{ inputs.expected_source }}
+        run: |
+          $ErrorActionPreference='Stop'
+          if($env:EXPECTED_SOURCE -cnotmatch '\A[a-f0-9]{40}\z' -or $env:EXPECTED_SOURCE -cne $env:GITHUB_SHA){throw 'Review source differs.'}
+          $actual=& git rev-parse HEAD
+          if($LASTEXITCODE -or $actual -cne $env:EXPECTED_SOURCE){throw 'Checked-out source differs.'}
+          $status=& git status --porcelain
+          if($LASTEXITCODE -or $status){throw 'Source checkout is not clean.'}
+          $source=Get-Content -Raw -LiteralPath web-runner/CafeLauncherWebRunner.cs
+          $manifest=Get-Content -Raw -LiteralPath web-runner/CafeLauncherWebRunner.manifest
+          foreach($pattern in @('RunnerVersion = "0\.7\.18"','AssemblyVersion\("0\.7\.18\.0"\)','AssemblyFileVersion\("0\.7\.18\.0"\)')){
+            if([regex]::Matches($source,$pattern).Count -ne 1){throw 'Exact candidate source version differs.'}
+          }
+          if([regex]::Matches($manifest,'<assemblyIdentity\s+version="0\.7\.18\.0"').Count -ne 1){throw 'Candidate manifest version differs.'}
+      - name: Native isolated Runner source fixtures
+        shell: powershell
+        run: |
+          $ErrorActionPreference='Stop'
+          ./tools/Test-WebRunnerInstall.ps1
+          ./tools/Test-WebRunnerCompatibility.ps1
+          ./tools/Test-WebRunnerReadinessRegistry.ps1
+      - name: Actual retained baseline update on a disposable hosted Windows account
+        shell: powershell
+        run: ./tools/Test-WebRunnerPublishedUpdate.ps1
+      - name: Build exact candidate and closed release metadata without publishing
+        shell: powershell
+        run: |
+          $ErrorActionPreference='Stop'
+          $dir=Join-Path $env:RUNNER_TEMP 'CafeWebRunner18Review'
+          if(Test-Path -LiteralPath $dir){throw 'Candidate directory already exists.'}
+          $null=New-Item -ItemType Directory -Path $dir
+          $exe=Join-Path $dir 'CafeLauncherWebRunner.exe'
+          ./web-runner/Build-WebRunner.ps1 -OutputPath $exe
+          if([Diagnostics.FileVersionInfo]::GetVersionInfo($exe).FileVersion -cne '0.7.18.0'){throw 'Candidate binary version differs.'}
+          $digest=(Get-FileHash -LiteralPath $exe -Algorithm SHA256).Hash.ToLowerInvariant()
+          $size=(Get-Item -LiteralPath $exe).Length
+          if($size -lt 10000 -or $size -gt 4MB){throw 'Candidate executable size refused.'}
+          $utf8=New-Object Text.UTF8Encoding($false)
+          [IO.File]::WriteAllText((Join-Path $dir 'CafeLauncherWebRunner.exe.sha256'),"$digest  CafeLauncherWebRunner.exe",$utf8)
+          $metadata=[ordered]@{version='0.7.18';sha256=$digest;size=$size}|ConvertTo-Json -Compress
+          [IO.File]::WriteAllText((Join-Path $dir 'CafeLauncherWebRunner.release.json'),$metadata,$utf8)
+          if(@(Get-ChildItem -LiteralPath $dir -Force).Count -ne 3){throw 'Unexpected candidate inventory.'}
+      - name: Attest exact candidate binary and release metadata
+        id: proof
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-path: |
+            ${{ runner.temp }}/CafeWebRunner18Review/CafeLauncherWebRunner.exe
+            ${{ runner.temp }}/CafeWebRunner18Review/CafeLauncherWebRunner.exe.sha256
+            ${{ runner.temp }}/CafeWebRunner18Review/CafeLauncherWebRunner.release.json
+      - name: Verify all exact proof subjects and close review artifact inventory
+        shell: powershell
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BUNDLE: ${{ steps.proof.outputs.bundle-path }}
+        run: |
+          $ErrorActionPreference='Stop'
+          $dir=Join-Path $env:RUNNER_TEMP 'CafeWebRunner18Review'
+          $proof=Join-Path $dir 'runner-proof.jsonl'
+          if(Test-Path -LiteralPath $proof){throw 'Candidate proof path already exists.'}
+          Copy-Item -LiteralPath $env:BUNDLE -Destination $proof
+          foreach($name in @('CafeLauncherWebRunner.exe','CafeLauncherWebRunner.exe.sha256','CafeLauncherWebRunner.release.json')){
+            $asset=Join-Path $dir $name
+            & gh attestation verify $asset --bundle $proof --repo fabjoncela/Cs-script --signer-workflow 'fabjoncela/Cs-script/.github/workflows/web-runner-build-only-review.yml' --signer-digest $env:GITHUB_SHA --source-ref 'refs/heads/main' --source-digest $env:GITHUB_SHA --cert-oidc-issuer 'https://token.actions.githubusercontent.com' --predicate-type 'https://slsa.dev/provenance/v1' --deny-self-hosted-runners --hostname github.com
+            if($LASTEXITCODE){throw 'Exact candidate GitHub attestation refused.'}
+          }
+          $names=@(Get-ChildItem -LiteralPath $dir -Force)
+          if($names.Count -ne 4 -or @($names|Where-Object {$_.PSIsContainer -or $_.Name -cnotin @('CafeLauncherWebRunner.exe','CafeLauncherWebRunner.exe.sha256','CafeLauncherWebRunner.release.json','runner-proof.jsonl')}).Count){throw 'Unexpected retained candidate inventory.'}
+          Write-Host 'Verified review-only Runner 0.7.18; no release, no live installation, no readiness flip.'
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: cafe-web-runner-0.7.18-review-not-for-install
+          path: ${{ runner.temp }}/CafeWebRunner18Review/*
+          if-no-files-found: error
+          overwrite: false
+          retention-days: 7

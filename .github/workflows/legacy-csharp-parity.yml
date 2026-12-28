@@ -1,0 +1,36 @@
+name: Legacy shared C# parity review
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - 'cafe.bat'
+      - 'shared-features/**'
+      - 'tools/Test-GraphicsHistory.ps1'
+      - 'launcher/managed/CafeManagedStartupProfileWorker.ps1'
+      - '.github/workflows/legacy-csharp-parity.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  legacy-compatibility:
+    name: C# and retained PowerShell parity on Windows
+    runs-on: windows-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.10'
+      - name: Check deterministic embedded bytes and exact portable budget
+        run: python -B shared-features/pack_sources.py --check
+      - name: Exercise pure legacy CFG, graphics and history fixture contracts
+        shell: powershell
+        run: |
+          foreach($fixture in @('shared-features/Test-CfgSensitivityV1.ps1','shared-features/Test-GraphicsPresetV1.ps1','tools/Test-GraphicsHistory.ps1','shared-features/Test-WebRunnerCfgSensitivity.ps1')){
+            & "$PSHOME\powershell.exe" -NoProfile -NonInteractive -File (Join-Path $env:GITHUB_WORKSPACE $fixture)
+            if($LASTEXITCODE -ne 0){throw "Failed $fixture"}
+          }

@@ -1,0 +1,35 @@
+name: Independent Control Center owner review source
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/cafe-control-center-owner-review-source.yml'
+      - 'launcher/control-center/*IndependentOwnerEnrollment*'
+      - 'launcher/control-center/*IndependentOwnerAdoptionProducer*'
+      - 'launcher/control-center/*IndependentOwner26IdentityReview*'
+      - 'launcher/control-center/*IndependentOwnerPendingJournalReview*'
+permissions:
+  contents: read
+jobs:
+  owner-review-source:
+    if: github.repository == 'fabjoncela/Cs-script'
+    runs-on: windows-2025
+    timeout-minutes: 4
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Review exact source and disposable protected receipt only
+        shell: powershell
+        run: ./launcher/control-center/Test-CafeCenterIndependentOwnerEnrollmentSource.ps1
+
+      - name: Review private owner adoption stage source only
+        shell: powershell
+        run: ./launcher/control-center/Test-CafeCenterIndependentOwnerAdoptionProducerSource.ps1
+
+      - name: Review separate .26.2 identities without authorization
+        shell: powershell
+        run: ./launcher/control-center/Test-CafeCenterIndependentOwner26IdentityReview.ps1
+
+      - name: Reopen fixture-only protected pending journal
+        shell: powershell
+        run: ./launcher/control-center/Test-CafeCenterIndependentOwnerPendingJournalReview.ps1

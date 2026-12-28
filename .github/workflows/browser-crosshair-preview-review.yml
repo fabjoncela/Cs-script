@@ -1,0 +1,47 @@
+name: Browser crosshair preview parity review
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - 'cafe.bat'
+      - 'tools/Test-CrosshairShareCode.ps1'
+      - 'tools/Observe-CrosshairPreviewReview.ps1'
+      - 'tools/browser_crosshair_preview_review.mjs'
+      - 'tools/test_browser_crosshair_preview_review.mjs'
+      - '.github/workflows/browser-crosshair-preview-review.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  crosshair-preview:
+    name: Compare real native Windows and pure browser crosshair preview
+    runs-on: windows-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Confirm existing native pure decoder, model and raster tests
+        shell: powershell
+        run: ./tools/Test-CrosshairShareCode.ps1
+      - name: Compare closed synthetic identical-input native results with browser
+        shell: powershell
+        run: |
+          $ErrorActionPreference='Stop'
+          $dir=Join-Path $env:RUNNER_TEMP ('CafeCrosshairPreview-'+[guid]::NewGuid().ToString('N'))
+          $null=New-Item -ItemType Directory -Path $dir
+          $utf8=New-Object Text.UTF8Encoding($false)
+          try{
+            $cases=& node tools/test_browser_crosshair_preview_review.mjs --emit
+            if($LASTEXITCODE -ne 0){throw 'Browser synthetic case generator failed.'}
+            $fixture=Join-Path $dir 'cases.json'
+            [IO.File]::WriteAllText($fixture,($cases -join "`n"),$utf8)
+            $native=& "$PSHOME\powershell.exe" -NoProfile -NonInteractive -File tools/Observe-CrosshairPreviewReview.ps1 -FixturePath $fixture
+            if($LASTEXITCODE -ne 0){throw 'Native crosshair observations failed.'}
+            $output=Join-Path $dir 'observed.json'
+            [IO.File]::WriteAllText($output,($native -join "`n"),$utf8)
+            & node tools/test_browser_crosshair_preview_review.mjs --native $output
+            if($LASTEXITCODE -ne 0){throw 'Identical-input preview parity failed.'}
+          }finally{Remove-Item -LiteralPath $dir -Recurse -Force}

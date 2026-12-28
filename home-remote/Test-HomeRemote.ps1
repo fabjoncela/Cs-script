@@ -262,7 +262,7 @@ try{
     },$true)
     if($settingsUi.Count -ne 1 -or
        -not $trayUi.Extent.Text.Contains('Show-HomeRemoteSettings $launcher') -or
-       -not $trayUi.Extent.Text.Contains('Get-HomeRemoteConfiguredLauncher') -or
+       -not $trayUi.Extent.Text.Contains('Get-HomeTraySettingsLauncher $Managed') -or
        -not $settingsUi[0].Extent.Text.Contains('Unpair PC')){
         throw 'The tray must open the same Settings dialog with its existing Unpair action.'
     }

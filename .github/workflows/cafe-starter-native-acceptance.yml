@@ -1,0 +1,50 @@
+name: Disposable exact Cafe Home Starter native acceptance
+run-name: Test exact Cafe Starter ${{ inputs.candidate_run }}
+on:
+  workflow_dispatch:
+    inputs:
+      candidate_coordinates:
+        description: Exact higher build version, source, manifest, ZIP and proof SHA coordinates
+        required: true
+        type: string
+      candidate_run:
+        description: Exact successful build-only run ID
+        required: true
+        type: string
+      candidate_artifact:
+        description: Exact retained artifact ID
+        required: true
+        type: string
+      candidate_archive:
+        description: Exact retained artifact archive SHA-256
+        required: true
+        type: string
+permissions:
+  contents: read
+  actions: read
+jobs:
+  native:
+    if: github.repository == 'fabjoncela/Cs-script' && github.ref == 'refs/heads/main'
+    runs-on: windows-2025
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Test exact public baseline and held higher build-only candidate on disposable Windows owners
+        shell: powershell
+        env:
+          GH_TOKEN: ${{ github.token }}
+          STARTER_COORDINATES: ${{ inputs.candidate_coordinates }}
+          STARTER_RUN: ${{ inputs.candidate_run }}
+          STARTER_ARTIFACT: ${{ inputs.candidate_artifact }}
+          STARTER_ARCHIVE: ${{ inputs.candidate_archive }}
+        run: |
+          $ErrorActionPreference='Stop'
+          & ./launcher/managed/Test-CafeHostedStarterExact.ps1 -CandidateCoordinates $env:STARTER_COORDINATES -CandidateRun ([long]$env:STARTER_RUN) -CandidateArtifact ([long]$env:STARTER_ARTIFACT) -CandidateArchive $env:STARTER_ARCHIVE
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: starter-native-acceptance-evidence
+          path: ${{ runner.temp }}/starter-native-acceptance.json
+          if-no-files-found: error
+          retention-days: 7

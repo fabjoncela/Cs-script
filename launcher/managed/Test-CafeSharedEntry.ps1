@@ -89,6 +89,15 @@ try{
     Assert (-not (Run-Entry $regular $false)) 'A missing verified current version fell back to portable.'
     $err=Get-Content -LiteralPath (Join-Path $root 'CafeLauncher-startup-error.log') -Raw
     Assert ($err -like '*No confirmed managed release*') 'Trusted resolver did not run via the original entry.'
+    $commitPrefix='{"schema":2,"publisherKeySha256":"'+$key+'","homeRouteIntentSha256":"'
+    [IO.File]::WriteAllText($homeMarker,($commitPrefix+('a'*64)+'"}'),$utf8)
+    Assert (-not (Run-Entry $regular $false)) 'Home commit did not require a verified active version.'
+    $err=Get-Content -LiteralPath (Join-Path $root 'CafeLauncher-startup-error.log') -Raw
+    Assert ($err -like '*No confirmed managed release*') 'Original entry did not accept the bound Home commit format.'
+    [IO.File]::WriteAllText($homeMarker,($commitPrefix+('G'*64)+'"}'),$utf8)
+    Assert (-not (Run-Entry $regular $false)) 'Malformed Home commit was accepted.'
+    $err=Get-Content -LiteralPath (Join-Path $root 'CafeLauncher-startup-error.log') -Raw
+    Assert ($err -like '*not Home Remote migration approval*') 'Malformed Home commit did not fail closed.'
 
     # Exercise the real BAT header against signed core-only releases and a blank profile.
     [IO.File]::Delete($settings)

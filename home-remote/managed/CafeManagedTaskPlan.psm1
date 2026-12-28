@@ -66,4 +66,36 @@ function New-CafeManagedHomeTaskPlan {
     return @{Status='CreateOnlyPending';Task=$task}
 }
 
-Export-ModuleMember -Function New-CafeManagedHomeTaskPlan
+function New-CafeManagedCleanSignInTaskPlan {
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)][string]$OwnerSid,[Parameter(Mandatory)][string]$InteractiveSid,
+        [Parameter(Mandatory)][string]$LocalAppData,[Parameter(Mandatory)][string]$Mode,
+        [switch]$FreshCheckInVerified,[switch]$ControllerVerified,[switch]$LocalOptIn,
+        [switch]$PendingUnpair,[switch]$IsElevated,[switch]$ExistingTaskUnreadable,
+        $ExistingCanonicalTask
+    )
+    # This is a task description, not an activation or permission. Using a
+    # separate fixed name avoids modifying a legacy CafeLauncherHomeRemote task.
+    $inputPlan=@{
+        PairOwnerSid=$OwnerSid;InteractiveUserSid=$InteractiveSid;LocalAppData=$LocalAppData;Mode=$Mode
+        HomeUpdateOptIn=$LocalOptIn;SignedPairVerified=$FreshCheckInVerified
+        TrustedControllerVerified=$ControllerVerified;MigrationVerified=$FreshCheckInVerified
+        PendingUnpair=$PendingUnpair;IsElevated=$IsElevated;ExistingTaskUnreadable=$ExistingTaskUnreadable
+    }
+    $result=New-CafeManagedHomeTaskPlan @inputPlan
+    if($result.Status -cne 'CreateOnlyPending'){return $result}
+    $task=$result.Task
+    $task.Name='CafeLauncherHomeManagedSignIn'
+    $task.Arguments='--home-sign-in'
+    $task.RepeatMinutes=0
+    if($null -ne $ExistingCanonicalTask){
+        if((ConvertTo-Json $ExistingCanonicalTask -Compress -Depth 5) -ceq (ConvertTo-Json $task -Compress -Depth 5)){
+            return @{Status='AlreadyConfigured';Task=$null}
+        }
+        return @{Status='TaskNeedsReview';Task=$null}
+    }
+    return $result
+}
+
+Export-ModuleMember -Function New-CafeManagedHomeTaskPlan,New-CafeManagedCleanSignInTaskPlan

@@ -14,6 +14,10 @@ $uiFunction=$ast.Find({param($n)$n -is [Management.Automation.Language.FunctionD
 $editorFunction=$ast.Find({param($n)$n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq 'Show-ProfileEditor'},$true)
 $workerFunction=$ast.Find({param($n)$n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq 'New-CafeGraphicsHistoryWorker'},$true)
 if(-not $uiFunction -or -not $editorFunction -or -not $workerFunction){throw 'Graphics history UI, editor, or background worker source was not found.'}
+$workerSource=[IO.File]::ReadAllText((Join-Path $root 'shared-features\GraphicsHistoryBackgroundWorker.cs'))
+$selectionFunction=$ast.Find({param($n)$n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq 'Test-CafeHistoryUiSelection'},$true)
+if(-not $selectionFunction){throw 'History selection guard was not found.'}
+Invoke-Expression $selectionFunction.Extent.Text
 Invoke-Expression $uiFunction.Extent.Text
 $editorSource=$editorFunction.Extent.Text
 foreach($required in @(
@@ -38,11 +42,16 @@ $completionSource=$editorSource.Substring($completionStart,$completionEnd-$compl
 if($completionSource -match '\.GetNewClosure\(\)'){
     throw 'The asynchronous completion callback must not capture editor locals in a nested closure.'
 }
+$cancelAt=$completionSource.IndexOf('if($eventArgs.Cancelled)',[StringComparison]::Ordinal)
+$resultAt=$completionSource.IndexOf('$sender.ResultText',[StringComparison]::Ordinal)
+if($cancelAt -lt 0 -or $resultAt -le $cancelAt -or -not $loadHandlerSource.Contains('Test-CafeHistoryUiSelection $historyChoice')){
+    throw 'Cancellation must precede history results; dispatch refusal must preserve only valid prior selection.'
+}
 if($editorSource -notmatch 'httpStatus=''\+\[string\]\$sender\.HttpStatusCode' -or
    $editorSource -notmatch 'uri=''\+\[string\]\$sender\.RequestUri' -or
-   $workerFunction.Extent.Text -notmatch 'public object RequestContext \{ get; set; \}' -or
-   $workerFunction.Extent.Text -notmatch 'public int HttpStatusCode \{ get; private set; \}' -or
-   $workerFunction.Extent.Text -notmatch 'public string RequestUri \{ get; private set; \}'){
+   $workerSource -notmatch 'public object RequestContext \{ get; set; \}' -or
+   $workerSource -notmatch 'public int HttpStatusCode \{ get; private set; \}' -or
+   $workerSource -notmatch 'public string RequestUri \{ get; private set; \}'){
     throw 'The history worker must retain request context, URL, and HTTP status.'
 }
 
@@ -54,6 +63,17 @@ $context=@{
     HistoryState=[pscustomobject]@{Loaded=$false}
 }
 try{
+    [void]$context.HistoryChoice.Items.Add('Load history first')
+    $context.HistoryChoice.SelectedIndex=0
+    # Real newly created ComboBox starts with null Tag; failed first load
+    # must not turn its placeholder into a usable restore selection.
+    Set-CafeGraphicsHistoryUi -Context $context -ErrorMessage 'Initial fixture outage'
+    if($context.HistoryChoice.Enabled -or $context.RestoreButton.Enabled){throw 'Null first-load Tag enabled graphics restore.'}
+    foreach($bad in @('not history',([object[]]@($null)),([object[]]@([pscustomobject]@{Revision='2'})),([object[]]@([pscustomobject]@{Revision=0})))){
+        $context.HistoryChoice.Tag=$bad
+        Set-CafeGraphicsHistoryUi -Context $context -ErrorMessage 'Invalid fixture result'
+        if($context.HistoryChoice.Enabled -or $context.RestoreButton.Enabled){throw 'Malformed graphics history enabled restore.'}
+    }
     $context.HistoryChoice.Tag=[object[]]@()
     $context.LoadButton.Enabled=$false
     Set-CafeGraphicsHistoryUi -Context $context -ErrorMessage 'HTTP 503 test failure'
@@ -77,6 +97,11 @@ try{
        -not $context.RestoreButton.Enabled -or -not $context.HistoryState.Loaded){
         throw 'Successful history results must populate and enable selection and restore.'
     }
+    Set-CafeGraphicsHistoryUi -Context $context -ErrorMessage 'Canceled fixture refresh'
+    if(-not $context.HistoryChoice.Enabled -or -not $context.RestoreButton.Enabled -or -not $context.LoadButton.Enabled){throw 'Canceled refresh lost prior verified graphics selection.'}
+    $context.HistoryChoice.Items.Clear()
+    Set-CafeGraphicsHistoryUi -Context $context -ErrorMessage 'Changed fixture selection'
+    if($context.HistoryChoice.Enabled -or $context.RestoreButton.Enabled){throw 'Mismatched graphics rows enabled restore.'}
 }finally{
     $context.HistoryChoice.Dispose();$context.LoadButton.Dispose()
     $context.RestoreButton.Dispose();$context.StatusLabel.Dispose()

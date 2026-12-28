@@ -6,7 +6,8 @@ $agent=[Management.Automation.Language.Parser]::ParseFile((Join-Path $PSScriptRo
 if($errors.Count){throw ($errors -join [Environment]::NewLine)}
 foreach($name in @('Initialize-HomeCS2ProcessApi','Test-HomeCS2SteamImage','Test-HomeCS2SessionJob',
                    'Clear-HomeCS2ForceTarget','Start-HomeCS2SessionAction','Invoke-HomeAgentPoll',
-                   'Test-HomeAgentDispatchAllowed','Test-HomeV2JobFields','Invoke-HomeAgentWork')){
+                   'Test-HomeAgentDispatchAllowed','Test-HomeV2JobFields','Invoke-HomeAgentWork',
+                   'Start-HomeShutdownAction','Invoke-HomeNormalShutdown')){
     $function=$agent.Find({param($node) $node -is [Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -ceq $name},$true)
     if(-not $function){throw "Missing $name"}
     . ([ScriptBlock]::Create($function.Extent.Text))
@@ -251,3 +252,132 @@ Assert-Equal 'cs2_ended' $receipts[1].result 'Confirmed force result'
 Assert-Equal $end.id $receipts[1].id 'Force result uses its own job ID'
 Assert-Equal 1 $target.ForceCalls 'Only one force execution through agent dispatch'
 Write-Output 'Home session controls: native compile, worker dispatch and mocked safeguards passed.'
+
+# Shutdown uses the actual worker and job schema; only its native boundary is mocked.
+# Test the fixed executable and switches without launching any executable.
+& {
+    function Join-Path($Path,$ChildPath){return 'C:\Windows\System32\'+$ChildPath}
+    function Start-Process($FilePath,$ArgumentList,$WindowStyle,[switch]$PassThru,$ErrorAction){
+        Assert-Equal 'C:\Windows\System32\shutdown.exe' $FilePath 'Fixed Windows executable'
+        Assert-Equal '/s,/t,0' ($ArgumentList -join ',') 'Normal shutdown only; no force and no nonzero timeout'
+        $script:nativeCalls++
+        $child=[pscustomobject]@{ExitCode=$script:nativeExit}
+        $child | Add-Member ScriptMethod WaitForExit {param($Milliseconds) return $script:nativeWait}
+        $child | Add-Member ScriptMethod Dispose {}
+        return $child
+    }
+    $script:nativeCalls=0
+    $script:nativeWait=$true
+    $script:nativeExit=0
+    Assert-Equal 'shutdown_requested' (Invoke-HomeNormalShutdown) 'Exit zero acknowledges request, not PC off'
+    $script:nativeExit=1
+    Assert-Equal 'shutdown_rejected' (Invoke-HomeNormalShutdown) 'Nonzero exit is not acceptance'
+    $script:nativeWait=$false
+    Assert-Equal 'shutdown_unconfirmed' (Invoke-HomeNormalShutdown) 'No process completion is uncertain'
+    Assert-Equal 3 $script:nativeCalls 'Exactly one invocation per independent fixture'
+}
+function Get-HomeShutdownCS2State {return $script:gameState}
+function Invoke-HomeNormalShutdown {
+    $script:shutdownCalls++
+    if($script:lostShutdown){throw 'Simulated lost native acknowledgement'}
+    return 'shutdown_requested'
+}
+$actionsSession=@('close-cs2','end-cs2','shutdown-pc')
+$config.Allowed=@('open-steam','close-cs2','end-cs2','shutdown-pc')
+$latest=$config
+$state.Quitting=$false
+$gameState='closed'
+$shutdownCalls=0
+$lostShutdown=$false
+$attempts=[Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+$shutdown=@{id=('s'*43);action='shutdown-pc';profile=$null;revision=$null}
+Assert-Equal $true (Test-HomeCS2SessionJob $shutdown) 'Fixed shutdown schema'
+$bad=$shutdown.Clone();$bad['args']='/f'
+Assert-Equal $false (Test-HomeCS2SessionJob $bad) 'Reject arbitrary shutdown arguments'
+$bad=$shutdown.Clone();$bad['close_id']=$close.id
+Assert-Equal $false (Test-HomeCS2SessionJob $bad) 'Reject force confirmation for shutdown'
+$latest=$config.Clone();$latest.Allowed=@('close-cs2')
+Assert-Equal 'not_ready' (Start-HomeShutdownAction $shutdown $config $state $attempts) 'Opt-in revoked after claim'
+$latest=$config.Clone();$latest.Token='different'
+$shutdown.id=('t'*43)
+Assert-Equal 'not_ready' (Start-HomeShutdownAction $shutdown $config $state $attempts) 'Pairing changed after claim'
+$latest=$config
+$unlocked=$false
+$shutdown.id=('u'*43)
+Assert-Equal 'not_ready' (Start-HomeShutdownAction $shutdown $config $state $attempts) 'Locked desktop'
+$unlocked=$true
+$state.Paused=$true
+$shutdown.id=('v'*43)
+Assert-Equal 'not_ready' (Start-HomeShutdownAction $shutdown $config $state $attempts) 'Paused agent'
+$state.Paused=$false
+$gameState='running'
+$shutdown.id=('w'*43)
+Assert-Equal 'blocked_cs2' (Start-HomeShutdownAction $shutdown $config $state $attempts) 'CS2 appeared after claim'
+$gameState='unknown'
+$shutdown.id=('x'*43)
+Assert-Equal 'shutdown_cs2_unverified' (Start-HomeShutdownAction $shutdown $config $state $attempts) 'Inventory failure blocks shutdown'
+Assert-Equal 0 $shutdownCalls 'No blocked request reaches native boundary'
+$gameState='closed'
+$lostShutdown=$true
+$shutdown.id=('y'*43)
+Assert-Equal 'shutdown_unconfirmed' (Start-HomeShutdownAction $shutdown $config $state $attempts) 'Missing native acknowledgement is uncertain'
+Assert-Equal 'shutdown_unconfirmed' (Start-HomeShutdownAction $shutdown $config $state $attempts) 'Duplicate uncertain claim does not execute'
+Assert-Equal 1 $shutdownCalls 'One simulated native invocation'
+
+# A fresh capability is removed whenever CS2 state is no longer known closed.
+function Call-Home([string]$Origin,[string]$Token,[string]$Route,$Body,[bool]$Paused,[string]$Blocker) {
+    if($script:rollback -and 'shutdown-pc' -cin $Body.allowed){throw [CafeFixtureHttpRejection]::new(400)}
+    $script:pollCalls.Add(($Body.allowed -join ','))
+    return @{session_controls_v1=$true;shutdown_v1=(-not $script:rollback)}
+}
+$rollback=$false
+$compatible=$true
+$enabled=$true
+$retry=0L
+$pollCalls=[Collections.Generic.List[object]]::new()
+$gameState='running'
+$poll=Invoke-HomeAgentPoll $config $true ([ref]$retry) -SessionNegotiated ([ref]$enabled) -ShutdownNegotiated ([ref]$compatible)
+Assert-Equal $false ('shutdown-pc' -cin $poll.Allowed) 'CS2 running suppresses shutdown capability'
+$gameState='unknown'
+$poll=Invoke-HomeAgentPoll $config $true ([ref]$retry) -SessionNegotiated ([ref]$enabled) -ShutdownNegotiated ([ref]$compatible)
+Assert-Equal $false ('shutdown-pc' -cin $poll.Allowed) 'Unverified CS2 suppresses capability'
+$gameState='closed'
+$without=$config.Clone();$without.Allowed=@('open-steam')
+$poll=Invoke-HomeAgentPoll $without $true ([ref]$retry) -SessionNegotiated ([ref]$enabled) -ShutdownNegotiated ([ref]$compatible)
+Assert-Equal $false ('shutdown-pc' -cin $poll.Allowed) 'No local opt-in suppresses capability'
+$rollback=$true
+$poll=Invoke-HomeAgentPoll $config $true ([ref]$retry) -SessionNegotiated ([ref]$enabled) -ShutdownNegotiated ([ref]$compatible)
+Assert-Equal $false $compatible 'Older backend rollback clears shutdown negotiation'
+Assert-Equal 'open-steam' ($poll.Allowed -join ',') 'Rollback safely retries capability negotiation only'
+
+# Exercise negotiation plus dispatch in the production loop, including a duplicate
+# delivery after an uncertain native result. No shutdown executable is reachable.
+function Call-Home([string]$Origin,[string]$Token,[string]$Route,$Body,[bool]$Paused,[string]$Blocker) {
+    if($Route -cne '/device/v2/poll'){throw 'Unexpected legacy poll'}
+    $reply=@{session_controls_v1=$true;shutdown_v1=$script:compatible;job=$null;timing_v1=$true;last_wake=$null}
+    $script:pollCalls.Add(($Body.allowed -join ','))
+    switch(++$script:workerPoll){
+        1 {}
+        2 {}
+        3 {$reply.job=[pscustomobject]$shutdown}
+        4 {$reply.job=[pscustomobject]$shutdown}
+        default {$script:state.Quitting=$true}
+    }
+    if($script:workerPoll -eq 1){$script:compatible=$true}
+    return $reply
+}
+$compatible=$false
+$workerPoll=0
+$pollCalls=[Collections.Generic.List[object]]::new()
+$receipts.Clear()
+$state.Quitting=$false
+$shutdownCalls=0
+Invoke-HomeAgentWork $state $signal $null
+Assert-Equal 'open-steam' $pollCalls[0] 'First poll negotiates'
+Assert-Equal 'open-steam,close-cs2,end-cs2' $pollCalls[1] 'Legacy v2 cannot receive shutdown opt-in'
+Assert-Equal 'open-steam,close-cs2,end-cs2,shutdown-pc' $pollCalls[2] 'Compatible v2 receives local shutdown opt-in'
+Assert-Equal 2 $receipts.Count 'Two bounded receipts for duplicate delivery'
+Assert-Equal 'shutdown_unconfirmed' $receipts[0].result 'Uncertain receipt is not acceptance'
+Assert-Equal 'shutdown_unconfirmed' $receipts[1].result 'Duplicate receives uncertain receipt'
+Assert-Equal 1 $shutdownCalls 'Duplicate job never re-executes shutdown'
+Write-Output 'Home shutdown controls: mocked normal command, negotiated worker, local gates, and no replay passed.'

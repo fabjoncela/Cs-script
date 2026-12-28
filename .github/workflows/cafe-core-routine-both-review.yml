@@ -1,0 +1,49 @@
+name: Disarmed Core routine pair admission review
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/cafe-core-routine-both-review.yml'
+      - 'tools/cafe_core_routine_both_review.py'
+      - 'tools/test_cafe_core_routine_both_review.py'
+      - 'tools/CORE-ROUTINE-BOTH-REVIEW.md'
+      - 'tools/CORE-ROUTINE-BOTH-PRODUCTION-REVIEW.md'
+      - 'tools/cafe_core_routine_both_bridge.py'
+      - 'tools/test_cafe_core_routine_both_bridge.py'
+      - 'tools/cafe_core_release_intent_stage.py'
+      - 'tools/test_cafe_core_release_intent_stage.py'
+      - 'tools/cafe_routine_releases.py'
+      - '.github/workflows/cafe-routine-releases.yml'
+      - '.github/workflows/cafe-core-github-promote.yml'
+      - 'launcher/managed/Invoke-CafeCoreRoutineBothPromotion.ps1'
+      - 'launcher/managed/Test-CafeCoreRoutineBothPromotion.ps1'
+      - 'launcher/managed/Publish-CafeGitHubCoreRuntime.ps1'
+permissions:
+  contents: read
+jobs:
+  offline-review:
+    if: github.repository == 'fabjoncela/Cs-script' && github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - run: python3 -B -m unittest discover -s tools -p 'test_cafe_core_routine_both*.py'
+      - run: python3 -B -m unittest discover -s tools -p test_cafe_routine_releases.py
+      - run: python3 -B -m unittest discover -s tools -p test_cafe_core_release_intent_stage.py
+  native-pair-wrapper:
+    if: github.repository == 'fabjoncela/Cs-script' && github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: windows-2025
+    timeout-minutes: 4
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Exact inert routine and manual pair wrapper scope and sequence
+        shell: powershell
+        run: |
+          $ErrorActionPreference='Stop'
+          & ./launcher/managed/Test-CafeCoreRoutineBothPromotion.ps1
+          & ./launcher/managed/Test-CafeCorePromotionApproval.ps1
+          python -B ./launcher/managed/Test-CorePairedApproval.py
+          if($LASTEXITCODE){throw 'Manual paired approval fixture failed.'}

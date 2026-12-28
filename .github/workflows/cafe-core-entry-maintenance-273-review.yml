@@ -1,0 +1,143 @@
+name: Exact Core 27.3 installed entry recovery review
+run-name: Exact Core 26.10 to 27.3 installed entry review
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - '.github/workflows/cafe-core-entry-maintenance-273-review.yml'
+      - 'launcher/managed/hosted-core-routine/Test-CafeHostedCoreSetup.ps1'
+      - 'launcher/managed/hosted-core-routine/Invoke-CafeHostedCoreSetupChild.ps1'
+      - 'launcher/managed/hosted-core-routine/Invoke-HostedCoreEntryMaintenanceTrial.ps1'
+permissions:
+  contents: read
+  actions: read
+jobs:
+  source-review:
+    if: github.repository == 'fabjoncela/Cs-script' && github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: windows-2025
+    timeout-minutes: 3
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Parse isolated fixture changes in Windows PowerShell 5.1
+        shell: powershell
+        run: |
+          $ErrorActionPreference='Stop'
+          foreach($leaf in 'Test-CafeHostedCoreSetup.ps1','Invoke-CafeHostedCoreSetupChild.ps1','Invoke-HostedCoreEntryMaintenanceTrial.ps1'){
+            $errors=$null
+            $null=[Management.Automation.Language.Parser]::ParseFile((Join-Path "$env:GITHUB_WORKSPACE\launcher\managed\hosted-core-routine" $leaf),[ref]$null,[ref]$errors)
+            if($errors.Count){throw 'Entry review fixture parse failed.'}
+          }
+  standard-user:
+    if: github.repository == 'fabjoncela/Cs-script' && github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch' && github.actor == 'fabjoncela' && github.triggering_actor == 'fabjoncela' && github.run_attempt == 1
+    runs-on: windows-2025
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          path: review
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: d02cce218c6dd93d3a8d885b1a891c10ec77b261
+          path: approved-source
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: 0b714a60df57955614bf17aba59e5b1bd0802832
+          path: exact-candidate-source
+          persist-credentials: false
+      - uses: actions/download-artifact@70fc10c6e5e1ce46ad2ea6f2b72d43f7d47b13c3
+        with:
+          github-token: ${{ github.token }}
+          repository: fabjoncela/Cs-script
+          run-id: 52134106328
+          artifact-ids: 17985003950
+          path: next-setup-candidate
+          merge-multiple: true
+          digest-mismatch: error
+      - name: Verify independently approved retained build and both immutable Core release pairs
+        shell: powershell
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $ErrorActionPreference='Stop'
+          $repo='fabjoncela/Cs-script'
+          $old='d02cce218c6dd93d3a8d885b1a891c10ec77b261'
+          $next='0b714a60df57955614bf17aba59e5b1bd0802832'
+          $base="https://github.com/$repo/releases/download"
+          function Get-ExactRead([string]$Path){
+            $raw=& gh api --hostname github.com "repos/$repo/$Path"
+            if($LASTEXITCODE){throw 'Exact read-only release or retained build evidence unavailable.'}
+            return $raw|ConvertFrom-Json -ErrorAction Stop
+          }
+          $run=Get-ExactRead 'actions/runs/52134106328'
+          if($run.id -ne 52134106328 -or $run.run_attempt -ne 1 -or $run.repository.full_name -cne $repo -or $run.head_repository.full_name -cne $repo -or
+             $run.head_sha -cne $next -or $run.head_branch -cne 'cafe-github-core-v2026.12.27.3' -or $run.event -cne 'workflow_dispatch' -or
+             $run.status -cne 'completed' -or $run.conclusion -cne 'success' -or ($run.path -split '@',2)[0] -cne '.github/workflows/cafe-managed-github-release.yml'){throw 'Retained candidate build changed.'}
+          $artifact=Get-ExactRead 'actions/artifacts/17985003950'
+          if($artifact.id -ne 17985003950 -or $artifact.name -cne 'cafe-github-core-setup-not-activated' -or
+             $artifact.expired -isnot [bool] -or $artifact.expired -or $artifact.workflow_run.id -ne 52134106328 -or $artifact.workflow_run.head_sha -cne $next -or
+             $artifact.size_in_bytes -ne 48046 -or $artifact.digest -cne 'sha256:376972c78ada5a67c60ed48e215493da0c337d228ad9ba71ed9bf5f21852e4d9'){throw 'Exact candidate setup artifact changed.'}
+          $runtimeArtifact=Get-ExactRead 'actions/artifacts/17986056330'
+          if($runtimeArtifact.id -ne 17986056330 -or $runtimeArtifact.name -cne 'cafe-github-runtime-review-not-for-install' -or
+             $runtimeArtifact.expired -isnot [bool] -or $runtimeArtifact.expired -or $runtimeArtifact.workflow_run.id -ne 52134106328 -or $runtimeArtifact.workflow_run.head_sha -cne $next -or
+             $runtimeArtifact.size_in_bytes -ne 242162 -or $runtimeArtifact.digest -cne 'sha256:8552e31811d96693f50543771ab71f745e2982c21deadd26b5f00002f3fa0354'){throw 'Exact candidate runtime artifact changed.'}
+          # Separate post-publication fixture: all four releases must already be immutable.
+          # The retained historical prepublication workflow is unchanged.
+          $batches=@(
+            @{Dir='setup-public';Tag='cafe-github-core-setup-v2026.12.26.10';Source=$old;Id=498972150;Assets=@{
+                'cafe-core-setup.zip'=@(949195366,40738,'2fc683c87506e6fc71632ed666589ddcc185635eeeb5b3e3185aef97ff82dd05')
+                'core-setup-proof.jsonl'=@(949195365,11640,'0db1cdd7e39d2ef5596a62c1ee97320674792f70830010d0c70d3881f1a0250b')}},
+            @{Dir='runtime-public';Tag='cafe-github-core-v2026.12.26.10';Source=$old;Id=498949102;Assets=@{
+                'cafe-core-runtime.manifest.json'=@(949076193,296,'a795940c54cb13f72d8eab0caad2f5609792db09ae8a57eeb43522bdfabbb284')
+                'cafe-core-runtime.zip'=@(949076191,230890,'1570e63ced24eb65f742ebd33d419e6d5d876ff9ae0d6ccf66da4a404d7e2ff4')
+                'runtime-proof.jsonl'=@(949076196,11879,'a550c93d663a46fc1fd41782860067a5ea7a2d264cfa7b108c74e1233802ca41')}},
+            @{Dir='next-setup-public';Tag='cafe-github-core-setup-v2026.12.27.3';Source=$next;Id=0;Assets=@{
+                'cafe-core-setup.zip'=@(0,41133,'2b6b493accb7ea4fd0285c18ae06e085a125882734d463d556b60e7b26cc2154')
+                'core-setup-proof.jsonl'=@(0,11800,'e5782bf84918e3cfc5ced3fb5b9532af9bd008102a0c691dbc9043a4648403c4')}},
+            @{Dir='next-runtime-public';Tag='cafe-github-core-v2026.12.27.3';Source=$next;Id=0;Assets=@{
+                'cafe-core-runtime.manifest.json'=@(0,295,'b9e188b688bc20d63280521ae46b2af9ea39cd97f7d4a5c2165bcdee90dcd9ae')
+                'cafe-core-runtime.zip'=@(0,234123,'dbc09dde7f1760e7526d60798f8e3d99037deaa5639b294facd5e04facd8db25')
+                'runtime-proof.jsonl'=@(0,11992,'22e8da0686c565444d2923778829177f188be7894acebed61666b697493f221d')}}
+          )
+          $releaseIds=@{}
+          foreach($batch in $batches){
+            if((git -C review rev-parse "refs/tags/$($batch.Tag)^{}") -cne $batch.Source -or $LASTEXITCODE){throw 'Exact release source tag differs.'}
+            git -C review merge-base --is-ancestor $batch.Source HEAD
+            if($LASTEXITCODE){throw 'Exact release is not reviewed main history.'}
+            $r=Get-ExactRead "releases/tags/$($batch.Tag)"
+            if($r.tag_name -cne $batch.Tag -or $r.id -lt 1 -or ($batch.Id -gt 0 -and $r.id -ne $batch.Id) -or
+               $r.draft -isnot [bool] -or $r.draft -or $r.prerelease -isnot [bool] -or -not $r.prerelease -or
+               $r.immutable -isnot [bool] -or -not $r.immutable -or -not $r.published_at -or @($r.assets).Count -ne $batch.Assets.Count){throw 'Exact immutable Core release not available.'}
+            if($releaseIds.ContainsKey($r.id)){throw 'Unexpected duplicate release identity.'}
+            $releaseIds[$r.id]=$batch.Tag
+            $null=New-Item -ItemType Directory -Path $batch.Dir
+            foreach($name in $batch.Assets.Keys){
+              $pin=$batch.Assets[$name];$a=@($r.assets|Where-Object {$_.name -ceq $name})
+              if($a.Count -ne 1 -or $a[0].id -lt 1 -or ($pin[0] -gt 0 -and $a[0].id -ne $pin[0]) -or
+                 $a[0].state -cne 'uploaded' -or $a[0].size -ne $pin[1] -or $a[0].digest -cne ('sha256:'+$pin[2])){throw 'Exact immutable Core asset mismatch.'}
+              $path=Join-Path $batch.Dir $name
+              & curl.exe --disable --silent --show-error --fail --location --max-redirs 3 --proto '=https' --proto-redir '=https' --max-time 60 --max-filesize $pin[1] --output $path "$base/$($batch.Tag)/$name"
+              if($LASTEXITCODE -or ([IO.FileInfo]::new($path)).Length -ne $pin[1] -or (Get-FileHash -LiteralPath $path).Hash.ToLowerInvariant() -cne $pin[2]){throw 'Exact immutable Core asset bytes differ.'}
+            }
+          }
+          $candidate=@(Get-ChildItem -LiteralPath 'next-setup-candidate' -Force)
+          if($candidate.Count -ne 2 -or @(($candidate|Where-Object {$_.Name -cin @('cafe-core-setup.zip','core-setup-proof.jsonl') -and -not $_.PSIsContainer})).Count -ne 2){throw 'Unexpected candidate archive inventory.'}
+          foreach($name in 'cafe-core-setup.zip','core-setup-proof.jsonl'){
+              if((Get-FileHash -LiteralPath (Join-Path 'next-setup-candidate' $name)).Hash -cne (Get-FileHash -LiteralPath (Join-Path 'next-setup-public' $name)).Hash){throw 'Retained candidate differs from immutable public setup.'}
+          }
+      - name: Exact candidate source bounded selection and child disposition fixtures
+        shell: powershell
+        run: |
+          $ErrorActionPreference='Stop'
+          & ./exact-candidate-source/launcher/managed/Test-CafeManagedGitHubCoreFirstInstall.ps1
+      - name: Disposable standard-user old window, exact new entry, pre-Start witness, dispatched refusal, restore
+        env:
+          CAFE_HOSTED_TEST_INSTALL_APPROVED: 'true'
+        shell: powershell
+        run: |
+          $ErrorActionPreference='Stop'
+          & ./review/launcher/managed/hosted-core-routine/Test-CafeHostedCoreSetup.ps1 -ApprovedSource ./approved-source -SetupDirectory ./setup-public -RuntimeDirectory ./runtime-public -FirstSource d02cce218c6dd93d3a8d885b1a891c10ec77b261 -FirstVersion '2026.12.26.10' -Published -Scenario EntryMaintenance -NextSource 0b714a60df57955614bf17aba59e5b1bd0802832 -NextVersion '2026.12.27.3' -NextSetupDirectory ./next-setup-candidate -MaintenanceSource ./review -OldSetupSha256 2fc683c87506e6fc71632ed666589ddcc185635eeeb5b3e3185aef97ff82dd05 -NewSetupSha256 2b6b493accb7ea4fd0285c18ae06e085a125882734d463d556b60e7b26cc2154 -Entry273Review

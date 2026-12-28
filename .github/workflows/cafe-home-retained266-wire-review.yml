@@ -1,0 +1,27 @@
+name: Home retained 26.6 controller wire compatibility
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/cafe-home-retained266-wire-review.yml'
+      - 'home-remote/managed/Test-CafeHomeRemoteUpdateDiscovery.ps1'
+permissions:
+  contents: read
+jobs:
+  retained-controller-wire:
+    if: github.repository == 'fabjoncela/Cs-script' && github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: windows-2025
+    timeout-minutes: 4
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Execute exact retained producer and reviewed consumer in native runspaces
+        shell: powershell
+        run: |
+          $ErrorActionPreference='Stop'
+          $old=Join-Path $env:RUNNER_TEMP 'CafeRetained266ExactOldSignIn.psm1'
+          # Read raw Git blob bytes, not checkout/PowerShell line ending translation.
+          python -c "import pathlib,subprocess,sys; pathlib.Path(sys.argv[1]).write_bytes(subprocess.check_output(['git','show','555e0cb0227683f16892f19279eb5c94f964e2f0:home-remote/managed/CafeManagedGitHubHomeSignIn.psm1']))" $old
+          if($LASTEXITCODE -ne 0){throw 'Cannot extract fixed retained controller source.'}
+          & ./home-remote/managed/Test-CafeHomeRemoteUpdateDiscovery.ps1 -Source $old -RetainedController266Review

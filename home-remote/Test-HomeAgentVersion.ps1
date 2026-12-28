@@ -9,17 +9,23 @@ foreach($name in @('Test-Origin','Test-HomeRemoteLauncherName','Get-HomeAgentPol
 }
 class CafeAgentOldServerError : System.Exception {
     [object]$Response
-    CafeAgentOldServerError() : base('Fixture old server') {
-        $this.Response=[pscustomobject]@{StatusCode=400}
+    CafeAgentOldServerError([string[]]$Values,[int]$Status) : base('Fixture old server') {
+        $headers=[Net.WebHeaderCollection]::new()
+        foreach($value in $Values){$headers.Add('X-Cafe-Poll-Rejection',$value)}
+        $this.Response=[pscustomobject]@{StatusCode=$Status;Headers=$headers}
     }
 }
 $script:requests=[Collections.Generic.List[object]]::new()
 $script:legacy=$false
+$script:rejectCenter=$false
+$script:rejectionValues=@()
+$script:rejectionStatus=400
 function Get-HomeAdvertisedActions($Config,[bool]$Ready){return $Config.Allowed}
 function Invoke-RestMethod {
     param($Method,$Uri,$Headers,$ContentType,$Body,[switch]$UseBasicParsing,$MaximumRedirection,$TimeoutSec)
     $script:requests.Add(@{Path=([uri]$Uri).AbsolutePath;Headers=$Headers;Body=($Body | ConvertFrom-Json)})
-    if($script:legacy -and ([uri]$Uri).AbsolutePath -ceq '/device/v2/poll'){throw [CafeAgentOldServerError]::new()}
+    if(($script:legacy -or ($script:rejectCenter -and 'center' -cin ($Body | ConvertFrom-Json).PSObject.Properties.Name)) -and
+       ([uri]$Uri).AbsolutePath -ceq '/device/v2/poll'){throw [CafeAgentOldServerError]::new($script:rejectionValues,$script:rejectionStatus)}
     return [pscustomobject]@{job=$null}
 }
 $root=Join-Path ([IO.Path]::GetTempPath()) ('CafeAgentBuildFixture-'+[guid]::NewGuid().ToString('N'))
@@ -92,6 +98,60 @@ try{
     $null=Invoke-HomeAgentPoll $config $true ([ref]$retry)
     $headers=$script:requests[$script:requests.Count-1].Headers
     if($headers.Count -ne 2 -or $headers.ContainsKey('X-Cafe-Agent-Release')){throw 'Unverified release was forwarded.'}
+    $script:rejectCenter=$true
+    $agentPollIdentity.Center=$true
+    $retry=[long]0
+    $report=@{versions=@{agent=$release};updates=@{};starter_version=$null;allowed=@('pause-agent');receipt=$null}
+    $begin=$script:requests.Count
+    $answer=Invoke-HomeAgentPoll $config $true ([ref]$retry) -Center $report
+    if($answer.Version -ne 2 -or $script:requests.Count -ne ($begin+2) -or
+       $script:requests[$begin].Headers['X-Cafe-Control-Center'] -cne '1' -or
+       $script:requests[$begin].Body.center.allowed[0] -cne 'pause-agent' -or
+       'center' -cin $script:requests[$begin+1].Body.PSObject.Properties.Name){
+        throw 'The Center poll did not fall back safely when the server rejected its optional payload.'
+    }
+    if($answer.CenterRejection -cne 'PollRejectedUnknown'){throw 'Missing rejection header must be Unknown.'}
+    foreach($case in @(
+        @{Values=@('center_shape');Code='PollRejectedCenterShape'},
+        @{Values=@('versions_shape');Code='PollRejectedVersionsShape'},
+        @{Values=@('versions_value');Code='PollRejectedVersionsValue'},
+        @{Values=@('updates_shape');Code='PollRejectedUpdatesShape'},
+        @{Values=@('updates_value');Code='PollRejectedUpdatesValue'},
+        @{Values=@('starter_version_required');Code='PollRejectedStarterVersionRequired'},
+        @{Values=@('starter_version_unexpected');Code='PollRejectedStarterVersionUnexpected'},
+        @{Values=@('allowed_shape');Code='PollRejectedCenterAllowedShape'},
+        @{Values=@('allowed_value');Code='PollRejectedCenterAllowedValue'},
+        @{Values=@('allowed_duplicate');Code='PollRejectedCenterAllowedDuplicate'},
+        @{Values=@('receipt_shape');Code='PollRejectedReceiptShape'},
+        @{Values=@('receipt_id');Code='PollRejectedReceiptId'},
+        @{Values=@('receipt_result');Code='PollRejectedReceiptResult'},
+        @{Values=@('poll_content_type');Code='PollRejectedContentType'},
+        @{Values=@('poll_body');Code='PollRejectedBody'},
+        @{Values=@('poll_shape');Code='PollRejectedShape'},
+        @{Values=@('poll_ready');Code='PollRejectedReady'},
+        @{Values=@('poll_allowed_shape');Code='PollRejectedAllowedShape'},
+        @{Values=@('poll_allowed_value');Code='PollRejectedAllowedValue'},
+        @{Values=@('poll_allowed_duplicate');Code='PollRejectedAllowedDuplicate'},
+        @{Values=@('poll_processing');Code='PollRejectedProcessing'},
+        @{Values=@('STARTER_VERSION_UNEXPECTED');Code='PollRejectedUnknown'},
+        @{Values=@('unknown-value');Code='PollRejectedUnknown'},
+        @{Values=@('receipt_id','receipt_result');Code='PollRejectedUnknown'},
+        @{Values=@('receipt_id, receipt_result');Code='PollRejectedUnknown'},
+        @{Values=@('private-marker-not-a-code');Code='PollRejectedUnknown'}
+    )){
+        $script:rejectionValues=$case.Values;$begin=$script:requests.Count;$retry=[long]0
+        $answer=Invoke-HomeAgentPoll $config $true ([ref]$retry) -Center $report
+        if($answer.Version -ne 2 -or $answer.CenterSent -or $answer.CenterRejection -cne $case.Code -or
+           $script:requests.Count -ne ($begin+2) -or 'center' -cin $script:requests[$begin+1].Body.PSObject.Properties.Name){throw 'Rejection diagnostics changed negotiation or admitted raw input.'}
+    }
+    $script:rejectionStatus=401;$script:rejectionValues=@('receipt_id');$begin=$script:requests.Count;$retry=[long]0;$refused=$false
+    try{$null=Invoke-HomeAgentPoll $config $true ([ref]$retry) -Center $report}catch{$refused=$true}
+    if(-not $refused -or $script:requests.Count -ne ($begin+1)){throw 'Unauthorized Center rejection must not fall back.'}
+    $script:rejectionStatus=400
+    $script:legacy=$true;$script:rejectCenter=$false;$script:rejectionValues=@('receipt_id');$retry=[long]0;$begin=$script:requests.Count
+    $answer=Invoke-HomeAgentPoll $config $true ([ref]$retry)
+    if($answer.Version -ne 1 -or $answer.CenterRejection -or $script:requests.Count -ne ($begin+2)){throw 'Legacy/non-Center rejection must not expose claimed Center reason.'}
+    $script:legacy=$false;$script:rejectionValues=@()
     [IO.File]::WriteAllText($bat,$base+('# CAFE_RELEASE='+$release+$n))
     if((Get-HomeAgentPollIdentity $digest $bat '').Count -ne 1){throw 'An ambiguous release was reported.'}
 }finally{

@@ -1,0 +1,1652 @@
+function Export-ProfileValues {
+    param([string]$ProfileName)
+    $p = $script:GamingProfiles[$ProfileName]
+    if (-not $p) { throw "Unknown profile: $ProfileName" }
+    $profileValues = [ordered]@{
+        PointerSpeed=[int]$p.PointerSpeed; LogitechDPI=[int]$p.LogitechDPI; DisableAcceleration=[bool]$p.DisableAcceleration
+        ApplyNvidia=[bool]$p.ApplyNvidia; Width=[int]$p.Width; Height=[int]$p.Height
+        RefreshHz=[int]$p.RefreshHz; Vibrance=[int]$p.Vibrance; Hue=[int]$p.Hue; ScalingMode=[int]$p.ScalingMode
+        VoicePushToTalkKey=$(if($p.Contains('VoicePushToTalkKey')){[string]$p['VoicePushToTalkKey']}else{''}); CfgDownloadUrl=[string]$p.CfgDownloadUrl
+        LaunchApps=[bool]$p.LaunchApps; LaunchWebsiteEnabled=$(if($p.Contains('LaunchWebsiteEnabled')){[bool]$p['LaunchWebsiteEnabled']}else{$true}); LaunchWebsiteUrl=$(if($p.Contains('LaunchWebsiteUrl')){[string]$p['LaunchWebsiteUrl']}else{'https://metastack.gg/'})
+    }
+    Write-Output -NoEnumerate $profileValues
+}
+function Save-ProfileSettings {
+    $settings = [ordered]@{}
+    foreach ($name in @($script:GamingProfiles.Keys)) {
+        $values = Export-ProfileValues -ProfileName $name
+        if ($null -eq $values -or $values -isnot [System.Collections.IDictionary]) {
+            throw "Cannot save ${name}: the profile exporter did not return a settings dictionary."
+        }
+        $snapshot = [ordered]@{}
+        foreach ($key in @($values.Keys)) { $snapshot[$key] = $values[$key] }
+        if($script:PendingSync[$name] -and $script:PendingCfgSensitivity.ContainsKey($name)){
+            $snapshot['PendingCfgSensitivity']=[string]$script:PendingCfgSensitivity[$name]
+        }
+        if($script:PendingSync[$name] -and $script:PendingProfileCfgRestore.ContainsKey($name)){
+            $snapshot['PendingProfileCfgRestore']=[string]$script:PendingProfileCfgRestore[$name]
+        }
+        if($script:PendingSync[$name] -and $script:CapturedCS2Convars.ContainsKey($name)){
+            $snapshot['PendingCapturedCS2Convars']=$script:CapturedCS2Convars[$name]
+        }
+        if($script:PendingSync[$name] -and $script:CapturedCS2Binds.ContainsKey($name)){
+            $snapshot['PendingCapturedCS2Binds']=$script:CapturedCS2Binds[$name]
+        }
+        if($script:GraphicsPresets.Contains($name)){
+            $snapshot['GraphicsSettings']=$script:GraphicsPresets[$name]
+        }
+        $snapshot['SyncPending'] = [bool]$script:PendingSync[$name]
+        if($script:BackendRevisions.ContainsKey($name)){$snapshot['BackendRevision']=[int]$script:BackendRevisions[$name]}
+        if($script:PendingSync[$name]){$snapshot['PendingTarget']=$(if($script:PendingTarget.ContainsKey($name)){[string]$script:PendingTarget[$name]}else{'GitHubLegacy'})}
+        if($script:VerifiedProfileState.ContainsKey($name)){
+            $snapshot['GitHubVerifiedProfileSha']=[string]$script:VerifiedProfileState[$name].BlobSha
+            $snapshot['GitHubVerifiedCommitSha']=[string]$script:VerifiedProfileState[$name].CommitSha
+        }
+        $settings[$name] = $snapshot
+    }
+    $dir = Split-Path -Parent $script:ProfileSettingsPath
+    if (-not (Test-Path -LiteralPath $dir)) { New-Item -ItemType Directory -Path $dir -Force -ErrorAction Stop | Out-Null }
+    $tmp = Join-Path $dir ("profiles-{0}.tmp" -f [Guid]::NewGuid().ToString('N'))
+    try {
+        [IO.File]::WriteAllText($tmp, ($settings | ConvertTo-Json -Depth 5), (New-Object System.Text.UTF8Encoding($false)))
+        Move-Item -LiteralPath $tmp -Destination $script:ProfileSettingsPath -Force -ErrorAction Stop
+    } finally {
+        if (Test-Path -LiteralPath $tmp) { Remove-Item -LiteralPath $tmp -Force -ErrorAction SilentlyContinue }
+    }
+    Write-Log "Profile settings saved locally: $script:ProfileSettingsPath"
+}
+
+$script:ProfileSettingsLoadTimingId=Start-CafeTimingOperation -Type 'Local' -Name 'Local profile settings load' -Group Startup
+try {
+    Load-ProfileSettings
+    Complete-CafeTimingOperation -Id $script:ProfileSettingsLoadTimingId -Outcome 'Success'
+} catch {
+    Complete-CafeTimingOperation -Id $script:ProfileSettingsLoadTimingId -Outcome 'Failed'
+    throw
+}
+function Add-CafeCacheBust {
+    param([Parameter(Mandatory=$true)][string]$Uri)
+    $separator=if($Uri.Contains('?')){'&'}else{'?'}
+    return ($Uri+$separator+'fresh='+[guid]::NewGuid().ToString('N'))
+}
+function Get-GitHubJsonFromContentsApi {
+    param(
+        [Parameter(Mandatory=$true)][string]$Repo,
+        [Parameter(Mandatory=$true)][string]$Branch,
+        [Parameter(Mandatory=$true)][string]$Path,
+        [int64]$MaxBytes=65536,
+        [ValidateSet('Startup','Later')][string]$TimingGroup='Later',
+        [switch]$IncludeMetadata
+    )
+    if($Path -notmatch '^(profiles|graphics)/[A-Za-z0-9_-]+\.json$' -or $MaxBytes -lt 1 -or $MaxBytes -gt 1048576){
+        throw 'GitHub JSON path or size limit is invalid.'
+    }
+    $encodedBranch=[Uri]::EscapeDataString($Branch)
+    $encodedPath=(($Path -split '/')|ForEach-Object{[Uri]::EscapeDataString($_)}) -join '/'
+    $url="https://api.github.com/repos/$Repo/contents/${encodedPath}?ref=$encodedBranch"
+    [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
+    $headers=@{
+        Accept='application/vnd.github+json'
+        'User-Agent'='CafeLauncher-ProfileRefresh'
+        'X-GitHub-Api-Version'='2022-11-28'
+        'Cache-Control'='no-cache'
+        Pragma='no-cache'
+    }
+    $profileName=[IO.Path]::GetFileNameWithoutExtension($Path)
+    $file = Invoke-CafeGitHubRestMethod -Uri (Add-CafeCacheBust -Uri $url) -Method Get -Headers $headers -TimeoutSec 12 -MaximumRedirection 0 `
+        -TimingName ('Profile content '+$profileName) -TimingGroup $TimingGroup
+    if($file.type -ne 'file' -or $file.path -cne $Path -or
+       $file.encoding -ne 'base64' -or [string]$file.sha -notmatch '^[a-fA-F0-9]{40}$' -or
+       [string]::IsNullOrWhiteSpace([string]$file.content) -or [int64]$file.size -gt $MaxBytes){
+        throw "GitHub returned invalid file metadata for $Path."
+    }
+    $profileJson=[Text.Encoding]::UTF8.GetString([Convert]::FromBase64String(([string]$file.content -replace '\s','')))
+    $remote=ConvertFrom-Json -InputObject $profileJson -ErrorAction Stop
+    $expectedName=[IO.Path]::GetFileNameWithoutExtension($Path)
+    if ($remote.ProfileName -cne $expectedName -or [int]$remote.SchemaVersion -ne 1) {
+        throw "Unexpected JSON profile/schema for $Path."
+    }
+    if($IncludeMetadata){return [pscustomobject]@{Profile=$remote;BlobSha=[string]$file.sha}}
+    return $remote
+}
+function Get-GitHubCfgFromContentsApi {
+    param([Parameter(Mandatory=$true)][string]$Repo,[Parameter(Mandatory=$true)][string]$Branch,
+        [Parameter(Mandatory=$true)][string]$Path,[hashtable]$Headers)
+    if($Path -notmatch '^[a-z0-9_-]+\.cfg$'){throw 'GitHub CFG path is invalid.'}
+    $encodedBranch=[Uri]::EscapeDataString($Branch)
+    $encodedPath=[Uri]::EscapeDataString($Path)
+    $url=Add-CafeCacheBust -Uri "https://api.github.com/repos/$Repo/contents/${encodedPath}?ref=$encodedBranch"
+    $requestHeaders=@{
+        Accept='application/vnd.github+json'
+        'User-Agent'='CafeLauncher-ProfileCFG'
+        'X-GitHub-Api-Version'='2022-11-28'
+        'Cache-Control'='no-cache'
+        Pragma='no-cache'
+    }
+    if($Headers){foreach($key in $Headers.Keys){$requestHeaders[$key]=$Headers[$key]}}
+    [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
+    $file=Invoke-CafeGitHubRestMethod -Uri $url -Method Get -Headers $requestHeaders -TimeoutSec 20 -MaximumRedirection 0
+    if($file.type -ne 'file' -or $file.path -cne $Path -or
+       $file.encoding -ne 'base64' -or [string]$file.sha -notmatch '^[a-fA-F0-9]{40}$' -or
+       [string]::IsNullOrWhiteSpace([string]$file.content) -or [int64]$file.size -lt 1 -or [int64]$file.size -gt 2097152){
+        throw "GitHub returned invalid file metadata for $Path."
+    }
+    try{$bytes=[Convert]::FromBase64String(([string]$file.content -replace '\s',''))}
+    catch{throw "GitHub returned invalid base64 content for $Path."}
+    if($bytes.Length -ne [int64]$file.size -or [Array]::IndexOf($bytes,[byte]0) -ge 0){throw "GitHub CFG content is invalid for $Path."}
+    $content=[Text.Encoding]::UTF8.GetString($bytes)
+    $sensitivity=Get-CafeCS2CfgSensitivity -Content $content
+    return [pscustomobject]@{Path=$Path;BlobSha=[string]$file.sha;Content=$content;Sensitivity=$sensitivity}
+}
+function Get-CafeHttpBytes {
+    param([Parameter(Mandatory=$true)][string]$Uri,[int]$MaxBytes=1048576)
+    if($MaxBytes -lt 1 -or $MaxBytes -gt 4194304){throw 'Cloud response size limit is invalid.'}
+    $parsed=$null
+    if(-not [Uri]::TryCreate($Uri,[UriKind]::Absolute,[ref]$parsed) -or $parsed.Scheme -ne 'https' -or
+       $parsed.Host -notin @('fabjon-hp.tail681ec9.ts.net','raw.githubusercontent.com')){
+        throw 'Unexpected cloud URL.'
+    }
+    [Net.ServicePointManager]::SecurityProtocol=[Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
+    $request=[Net.HttpWebRequest][Net.WebRequest]::Create($parsed)
+    $request.Method='GET'
+    $request.UserAgent='CafeLauncher-BackendRead'
+    $request.Accept='application/json, text/plain'
+    $request.Timeout=12000
+    $request.ReadWriteTimeout=12000
+    $request.AllowAutoRedirect=$false
+    $request.Headers['Cache-Control']='no-cache'
+    $response=$null;$stream=$null;$memory=$null
+    try{
+        $response=[Net.HttpWebResponse]$request.GetResponse()
+        if($response.StatusCode -ne [Net.HttpStatusCode]::OK){throw ('Cloud read returned HTTP '+[int]$response.StatusCode+'.')}
+        if($response.ContentLength -gt $MaxBytes){throw 'Cloud response exceeds its size limit.'}
+        $stream=$response.GetResponseStream()
+        $memory=New-Object IO.MemoryStream
+        $buffer=New-Object byte[] 8192
+        while(($read=$stream.Read($buffer,0,$buffer.Length)) -gt 0){
+            $memory.Write($buffer,0,$read)
+            if($memory.Length -gt $MaxBytes){throw 'Cloud response exceeds its size limit.'}
+        }
+        return [pscustomobject]@{Bytes=$memory.ToArray();Headers=$response.Headers}
+    }finally{
+        if($memory){$memory.Dispose()}
+        if($stream){$stream.Dispose()}
+        if($response){$response.Dispose()}
+    }
+}
+function ConvertFrom-CafeCloudJson {
+    param([Parameter(Mandatory=$true)][byte[]]$Bytes)
+    $text=(New-Object Text.UTF8Encoding($false,$true)).GetString($Bytes)
+    return (ConvertFrom-Json -InputObject $text -ErrorAction Stop)
+}
+function Assert-CafeCloudSnapshot {
+    param([Parameter(Mandatory=$true)][string]$ProfileName,$Profile,$Graphics,[string]$Cfg,[int]$Revision,[string]$Source)
+    $cfgName=[string]$script:GamingProfiles[$ProfileName].ConfigFile
+    if($Revision -lt 1 -or $Profile.ProfileName -cne $ProfileName -or [int]$Profile.SchemaVersion -ne 1 -or
+       [string]$Profile.CfgDownloadUrl -cne ('/v1/cfg/'+$cfgName)){
+        throw 'Cloud profile identity, revision, or CFG route is invalid.'
+    }
+    $preset=ConvertTo-CafeGraphicsPreset -ProfileName $ProfileName -Preset $Graphics
+    if([string]$Cfg -match "`0" -or [Text.Encoding]::UTF8.GetByteCount($Cfg) -gt 2097152){throw 'Cloud CFG content is invalid.'}
+    $sensitivity=Get-CafeCS2CfgSensitivity -Content $Cfg
+    return [pscustomobject]@{Profile=$Profile;Graphics=$preset;Cfg=$Cfg;CfgSensitivity=$sensitivity;Revision=$Revision;Source=$Source}
+}
+function Confirm-CafeBackendRevisionRollback {
+    param([Parameter(Mandatory=$true)][string]$ProfileName,[Parameter(Mandatory=$true)]$Snapshot)
+    if(-not $script:BackendRevisions.ContainsKey($ProfileName)){return $true}
+    $lastVerifiedRevision=[int]$script:BackendRevisions[$ProfileName]
+    $revision=[int]$Snapshot.Revision
+    if($revision -ge $lastVerifiedRevision){return $true}
+    $approvedRevision=0
+    if($script:BackendRevisionRollbackApprovals.ContainsKey($ProfileName)){
+        $approvedRevision=[int]$script:BackendRevisionRollbackApprovals[$ProfileName]
+    }
+    if($approvedRevision -gt 0 -and $revision -ge $approvedRevision){return $true}
+    if($script:CafeHomePlayV2 -or ($env:CAFE_WEB_ACTION -in @('play-exec','do-all') -and $env:CAFE_WEB_REQUEST_ID -match '^[A-Za-z0-9_-]{43}$')){
+        Write-Log ($ProfileName+' web action blocked because backend revision rollback requires review in the Windows dashboard.') 'WARN'
+        return $false
+    }
+    $message=($ProfileName+' backend data is at revision '+$revision+', but this PC previously verified revision '+$lastVerifiedRevision+'.'+"`r`n`r`n"+
+        'This can happen after restoring an older backend backup. Continuing may use older profile, graphics, or CFG settings.'+"`r`n`r`n"+
+        'Choose Yes only if you expect this restore. No keeps the existing local values and cancels this cloud read.')
+    $answer=[System.Windows.Forms.MessageBox]::Show($message,'Backend revision rollback warning','YesNo','Warning','Button2')
+    if($answer -ne [System.Windows.Forms.DialogResult]::Yes){
+        Set-CafeCloudReadSourceDisplay -Source 'LocalFallback'
+        Write-Log ($ProfileName+' backend revision rollback declined; local revision floor '+$lastVerifiedRevision+' was retained.') 'WARN'
+        return $false
+    }
+    $script:BackendRevisionRollbackApprovals[$ProfileName]=$revision
+    Write-Log ($ProfileName+' backend revision rollback explicitly accepted ('+$lastVerifiedRevision+' -> '+$revision+').') 'WARN'
+    return $true
+}
+function Get-CafeBackendSnapshotData {
+    param([Parameter(Mandatory=$true)][string]$ProfileName)
+    if(-not $script:GamingProfiles.Contains($ProfileName)){throw 'Unknown backend profile.'}
+    $cfgName=[string]$script:GamingProfiles[$ProfileName].ConfigFile
+    $paths=@(('/v1/profiles/'+$ProfileName),('/v1/graphics/'+$ProfileName),('/v1/cfg/'+$cfgName))
+    $responses=@($paths|ForEach-Object{Get-CafeHttpBytes -Uri ($script:BackendBaseUrl+$_) -MaxBytes 2097152})
+    $revision=0
+    foreach($response in $responses){
+        $value=0
+        if(-not [int]::TryParse([string]$response.Headers['X-Profile-Revision'],[ref]$value) -or $value -lt 1){throw 'Backend response has no valid revision.'}
+        if($revision -and $value -ne $revision){throw 'Backend profile, graphics, and CFG revisions differ.'}
+        $revision=$value
+    }
+    $profile=ConvertFrom-CafeCloudJson -Bytes $responses[0].Bytes
+    $graphics=ConvertFrom-CafeCloudJson -Bytes $responses[1].Bytes
+    $cfg=(New-Object Text.UTF8Encoding($false,$true)).GetString($responses[2].Bytes)
+    return Assert-CafeCloudSnapshot -ProfileName $ProfileName -Profile $profile -Graphics $graphics -Cfg $cfg -Revision $revision -Source 'Backend'
+}
+function Get-CafeBackendSnapshot {
+    param([string]$ProfileName)
+    $snapshot=Get-CafeBackendSnapshotData -ProfileName $ProfileName
+    $revision=$snapshot.Revision
+    if(-not (Confirm-CafeBackendRevisionRollback -ProfileName $ProfileName -Snapshot $snapshot)){
+        throw ([System.OperationCanceledException]::new('Backend revision rollback was declined for '+$ProfileName+' ('+$revision+').'))
+    }
+    Set-CafeCloudReadSourceDisplay -Source 'Backend'
+    return $snapshot
+}
+function Get-CafeMirrorSnapshotData {
+    param([Parameter(Mandatory=$true)][string]$ProfileName)
+    if(-not $script:GamingProfiles.Contains($ProfileName)){throw 'Unknown mirror profile.'}
+    $manifestResponse=Get-CafeHttpBytes -Uri ($script:MirrorRawBase+'/mirror-manifest.json?fresh='+[Guid]::NewGuid().ToString('N'))
+    $manifest=ConvertFrom-CafeCloudJson -Bytes $manifestResponse.Bytes
+    if([int]$manifest.schemaVersion -ne 1 -or [string]$manifest.repository -cne 'fabjoncela/cafelauncher-backend-mirror' -or
+       [string]$manifest.branch -cne 'main' -or [int]$manifest.generation -lt 1){throw 'Mirror manifest identity or generation is invalid.'}
+    $profileProperty=$manifest.profiles.PSObject.Properties[$ProfileName]
+    if(-not $profileProperty){throw 'Profile is absent from the mirror manifest.'}
+    $entry=$profileProperty.Value
+    $cfgName=[string]$script:GamingProfiles[$ProfileName].ConfigFile
+    $expectedPaths=@{profile=('profiles/'+$ProfileName+'.json');graphics=('graphics/'+$ProfileName+'.json');cfg=('cfg/'+$cfgName)}
+    $payload=@{}
+    foreach($kind in @('profile','graphics','cfg')){
+        $path=[string]$entry.files.$kind
+        $expectedHash=[string]$entry.sha256.$kind
+        if($path -cne $expectedPaths[$kind] -or $expectedHash -notmatch '^[a-fA-F0-9]{64}$'){throw 'Mirror file path or hash is invalid.'}
+        $response=Get-CafeHttpBytes -Uri ($script:MirrorRawBase+'/'+$path+'?fresh='+[Guid]::NewGuid().ToString('N')) -MaxBytes 2097152
+        $sha=[Security.Cryptography.SHA256]::Create()
+        try{$actual=[BitConverter]::ToString($sha.ComputeHash($response.Bytes)).Replace('-','').ToLowerInvariant()}finally{$sha.Dispose()}
+        if($actual -cne $expectedHash.ToLowerInvariant()){throw ('Mirror hash mismatch for '+$path+'.')}
+        $payload[$kind]=$response.Bytes
+    }
+    $profile=ConvertFrom-CafeCloudJson -Bytes $payload.profile
+    $graphics=ConvertFrom-CafeCloudJson -Bytes $payload.graphics
+    $cfg=(New-Object Text.UTF8Encoding($false,$true)).GetString($payload.cfg)
+    return Assert-CafeCloudSnapshot -ProfileName $ProfileName -Profile $profile -Graphics $graphics -Cfg $cfg -Revision ([int]$entry.revision) -Source 'GitHubMirror'
+}
+function Get-CafeMirrorSnapshot {
+    param([string]$ProfileName)
+    $snapshot=Get-CafeMirrorSnapshotData -ProfileName $ProfileName
+    Set-CafeCloudReadSourceDisplay -Source 'GitHubMirror'
+    return $snapshot
+}
+function Assert-CafeMirrorRevision {
+    param([string]$ProfileName,$snapshot )
+    if($script:BackendRevisions.ContainsKey($ProfileName)){
+        $lastVerifiedRevision=[int]$script:BackendRevisions[$ProfileName]
+        if($script:BackendRevisionRollbackApprovals.ContainsKey($ProfileName)){
+            $approvedRevision=[int]$script:BackendRevisionRollbackApprovals[$ProfileName]
+            if($approvedRevision -lt $lastVerifiedRevision){$lastVerifiedRevision=$approvedRevision}
+        }
+        if([int]$snapshot.Revision -lt $lastVerifiedRevision){
+            throw ('GitHub mirror revision '+$snapshot.Revision+' is older than the last accepted revision '+$lastVerifiedRevision+'.')
+        }
+    }
+}
+function Get-CafeCloudSnapshot {
+    param([Parameter(Mandatory=$true)][string]$ProfileName,[switch]$ForceRefresh)
+    if(Get-Variable StartupProfileJob -Scope Script -ErrorAction SilentlyContinue){$script:StartupProfileInvalid=$true}
+    try{$snapshot=Get-CafeBackendSnapshot -ProfileName $ProfileName}
+    catch{
+        if($_.Exception -is [System.OperationCanceledException]){Set-CafeCloudReadSourceDisplay -Source 'LocalFallback';throw}
+        Write-Log ('Backend read failed for '+$ProfileName+'; trying the GitHub mirror: '+$_.Exception.Message) 'WARN'
+        try{
+            $snapshot=Get-CafeMirrorSnapshot -ProfileName $ProfileName
+            Assert-CafeMirrorRevision $ProfileName $snapshot
+        }
+        catch{Set-CafeCloudReadSourceDisplay -Source 'LocalFallback';throw}
+    }
+    $script:BackendSnapshots[$ProfileName]=$snapshot
+    return $snapshot
+}
+function Get-ProfileCfgSensitivity {
+    param([Parameter(Mandatory=$true)][string]$ProfileName,[switch]$LocalProfileConfirmed,[switch]$LocalOnly,$CloudSnapshot)
+    if(-not $script:GamingProfiles.Contains($ProfileName)){throw "Unknown CS2 profile: $ProfileName"}
+    $profile=$script:GamingProfiles[$ProfileName]
+    $cfgName=[string]$profile.ConfigFile
+    $expectedCfg=(($ProfileName -replace 'Mode$','').ToLowerInvariant()+'.cfg')
+    if($cfgName -cne $expectedCfg -or $cfgName -notmatch '^[a-z0-9_-]+\.cfg$'){
+        throw ('Refusing to read unexpected CFG filename for '+$ProfileName+': '+$cfgName)
+    }
+    if($script:PendingSync[$ProfileName] -and $script:PendingCfgSensitivity.ContainsKey($ProfileName)){
+        $draft=ConvertTo-CafeCS2Sensitivity -Value ([string]$script:PendingCfgSensitivity[$ProfileName])
+        return [pscustomobject]@{Sensitivity=$draft;Source='LocalPending'}
+    }
+    $remote=$null
+    if($CloudSnapshot){
+        $remote=[pscustomobject]@{Content=$CloudSnapshot.Cfg;Sensitivity=$CloudSnapshot.CfgSensitivity;Source=$CloudSnapshot.Source}
+    }elseif(-not $LocalOnly){
+        try{
+            $snapshot=Get-CafeCloudSnapshot -ProfileName $ProfileName
+            $remote=[pscustomobject]@{Content=$snapshot.Cfg;Sensitivity=$snapshot.CfgSensitivity;Source=$snapshot.Source}
+        }catch{$remoteError=$_.Exception.Message}
+    }
+    if($remote){
+        try{
+            $cacheDir=Join-Path $env:LOCALAPPDATA 'CafeLauncher\cfg-cache'
+            if(-not (Test-Path -LiteralPath $cacheDir)){[void](New-Item -ItemType Directory -Path $cacheDir -Force -ErrorAction Stop)}
+            [IO.File]::WriteAllText((Join-Path $cacheDir $cfgName),$remote.Content,(New-Object System.Text.UTF8Encoding($false)))
+        }catch{Write-Log ('Could not cache verified '+$cfgName+' for offline sensitivity display: '+$_.Exception.Message) 'WARN'}
+        Write-Log ($ProfileName+' sensitivity loaded from '+$remote.Source+' '+$cfgName+'.')
+        return [pscustomobject]@{Sensitivity=$remote.Sensitivity;Source=$remote.Source}
+    }
+    if(-not $remoteError){$remoteError='The backend and GitHub mirror bundle were not available.'}
+    $cfgDirectory=$null
+    try{$cfgDirectory=Find-CS2ConfigFolder -NoPrompt}catch{}
+    $fallbackPath=$null
+    try{$fallbackPath=Get-FriendConfigFallback -CfgName $cfgName -CfgDirectory $cfgDirectory}catch{}
+    if(-not $fallbackPath){throw ('Could not verify '+$cfgName+' from the backend or its GitHub mirror, and no local CFG fallback is available. '+$remoteError)}
+    if(-not $LocalProfileConfirmed){
+        $answer=[System.Windows.Forms.MessageBox]::Show(
+            ("Could not verify the latest backend or GitHub mirror copy of $cfgName for $ProfileName.`r`n`r`nUse the available cached/local CFG sensitivity instead? It may be older than the cloud copy.`r`n`r`nYes = use the local CFG; No = cancel editing."),
+            'Confirm local CS2 sensitivity','YesNo','Warning','Button2')
+        if($answer -ne [System.Windows.Forms.DialogResult]::Yes){throw 'Profile editing canceled because the latest CFG sensitivity could not be verified.'}
+    }
+    $localContent=[IO.File]::ReadAllText($fallbackPath)
+    $localSensitivity=Get-CafeCS2CfgSensitivity -Content $localContent
+    Write-Log ($ProfileName+' sensitivity loaded from explicitly confirmed local CFG '+$fallbackPath+'. Backend/mirror error: '+$remoteError) 'WARN'
+    return [pscustomobject]@{Sensitivity=$localSensitivity;Source='LocalFallback'}
+}
+function Get-LatestGitHubFileCommit {
+    param([Parameter(Mandatory=$true)][string]$Repo,[Parameter(Mandatory=$true)][string]$Branch,
+        [Parameter(Mandatory=$true)][string]$Path,[ValidateSet('Startup','Later')][string]$TimingGroup='Later')
+    if($Path -notmatch '^(profiles|graphics)/[A-Za-z0-9_-]+\.json$'){throw 'GitHub commit path is invalid.'}
+    $encodedBranch=[Uri]::EscapeDataString($Branch)
+    $encodedPath=[Uri]::EscapeDataString($Path)
+    $uri="https://api.github.com/repos/$Repo/commits?path=$encodedPath&per_page=1&sha=$encodedBranch"
+    $headers=@{Accept='application/vnd.github+json';'User-Agent'='CafeLauncher-ProfileRefresh';'X-GitHub-Api-Version'='2022-11-28';'Cache-Control'='no-cache';Pragma='no-cache'}
+    $profileName=[IO.Path]::GetFileNameWithoutExtension($Path)
+    $commits=@(Invoke-CafeGitHubRestMethod -Uri $uri -Method Get -Headers $headers -TimeoutSec 12 -MaximumRedirection 0 `
+        -TimingName ('Profile commit '+$profileName) -TimingGroup $TimingGroup)
+    if($commits.Count -lt 1 -or [string]$commits[0].sha -notmatch '^[a-fA-F0-9]{40}$'){
+        throw "GitHub did not return a valid latest commit for $Path."
+    }
+    return [string]$commits[0].sha
+}
+function Compare-GitHubCommitOrder {
+    param([Parameter(Mandatory=$true)][string]$Repo,[Parameter(Mandatory=$true)][string]$BaseSha,
+        [Parameter(Mandatory=$true)][string]$HeadSha)
+    if($BaseSha -notmatch '^[a-fA-F0-9]{40}$' -or $HeadSha -notmatch '^[a-fA-F0-9]{40}$'){
+        throw 'GitHub commit comparison requires two full commit SHAs.'
+    }
+    $uri="https://api.github.com/repos/$Repo/compare/$BaseSha...$HeadSha"
+    $headers=@{Accept='application/vnd.github+json';'User-Agent'='CafeLauncher-ProfileRefresh';'X-GitHub-Api-Version'='2022-11-28';'Cache-Control'='no-cache';Pragma='no-cache'}
+    $comparison=Invoke-CafeGitHubRestMethod -Uri $uri -Method Get -Headers $headers -TimeoutSec 12 -MaximumRedirection 0
+    $status=[string]$comparison.status
+    if($status -notin @('ahead','behind','identical','diverged')){throw 'GitHub returned an invalid commit comparison status.'}
+    return $status
+}
+function Refresh-ProfileFromGitHub {
+    param([Parameter(Mandatory=$true)][string]$ProfileName,[switch]$NoSave,[switch]$ForceLoad,
+        [ValidateSet('Startup','Later')][string]$TimingGroup='Later')
+    if (-not $script:GamingProfiles.Contains($ProfileName)) { throw "Unknown profile: $ProfileName" }
+    if ($script:PendingSync[$ProfileName]) {
+        Write-Log "$ProfileName profile refresh: decision=local-pending; remote was not checked; keeping localPointer=$($script:GamingProfiles[$ProfileName].PointerSpeed)." 'INFO'
+        $script:ProfileRefreshStatus[$ProfileName]='LocalPending'
+        return 'LocalPending'
+    }
+    $path="profiles/$ProfileName.json"
+    $latestCommit=$null
+    $priorPointer=[string]$script:GamingProfiles[$ProfileName].PointerSpeed
+    $verifiedState=$script:VerifiedProfileState[$ProfileName]
+    try {
+        $latestCommit=Get-LatestGitHubFileCommit -Repo $script:GithubRepo -Branch $script:GithubBranch -Path $path -TimingGroup $TimingGroup
+        if($verifiedState -and $latestCommit -ceq $verifiedState.CommitSha -and -not $ForceLoad){
+            Write-Log "$ProfileName profile refresh: decision=verified-cache; repo=$script:GithubRepo; branch=$script:GithubBranch; path=$path; latestCommit=$latestCommit; verifiedCommit=$($verifiedState.CommitSha); pointer=$priorPointer. Using values verified from this commit."
+            $script:ProfileRefreshStatus[$ProfileName]='VerifiedGitHub'
+            return 'VerifiedGitHub'
+        }
+        if($verifiedState -and $latestCommit -cne $verifiedState.CommitSha){
+            $commitOrder=Compare-GitHubCommitOrder -Repo $script:GithubRepo -BaseSha $verifiedState.CommitSha -HeadSha $latestCommit
+            if($commitOrder -eq 'behind'){
+                Write-Log "$ProfileName profile refresh: settings are already verified. GitHub returned an older file-history commit, so they were kept unchanged (pointer=$priorPointer). No action needed. decision=ignore-stale-ancestor; repo=$script:GithubRepo; branch=$script:GithubBranch; path=$path; latestCommit=$latestCommit; verifiedCommit=$($verifiedState.CommitSha); comparison=$commitOrder." 'INFO'
+                $script:ProfileRefreshStatus[$ProfileName]='VerifiedGitHub'
+                return 'VerifiedGitHub'
+            }
+            if($commitOrder -eq 'diverged'){
+                Write-Log "$ProfileName profile refresh: decision=refuse-diverged-history; repo=$script:GithubRepo; branch=$script:GithubBranch; path=$path; latestCommit=$latestCommit; verifiedCommit=$($verifiedState.CommitSha); comparison=$commitOrder; pointer=$priorPointer. Keeping local settings." 'WARN'
+                $script:ProfileRefreshStatus[$ProfileName]='LocalFallback'
+                return 'LocalFallback'
+            }
+            if($commitOrder -ne 'ahead'){throw 'GitHub commit order could not be verified.'}
+        }
+        $remoteRead=Get-GitHubJsonFromContentsApi -Repo $script:GithubRepo -Branch $latestCommit -Path $path -IncludeMetadata -TimingGroup $TimingGroup
+        $remote=$remoteRead.Profile
+        $script:VerifiedProfileState[$ProfileName]=@{BlobSha=[string]$remoteRead.BlobSha;CommitSha=$latestCommit}
+        $remotePointer=[string]$remote.PointerSpeed
+        $priorCommit=if($verifiedState){[string]$verifiedState.CommitSha}else{'none'}
+        Write-Log "$ProfileName profile refresh: decision=loaded-remote; repo=$script:GithubRepo; branch=$script:GithubBranch; path=$path; latestCommit=$latestCommit; priorVerifiedCommit=$priorCommit; blobSha=$($remoteRead.BlobSha); pointerBefore=$priorPointer; pointerLoaded=$remotePointer."
+        Import-ProfileValues -ProfileName $ProfileName -SavedProfile $remote -SourceLabel 'GitHub'
+        if(-not $NoSave){try { Save-ProfileSettings } catch { Write-Log "Unable to cache cloud settings: $($_.Exception.Message)" 'WARN' }}
+        Write-Log "$ProfileName settings loaded from GitHub commit $latestCommit (no login needed)."
+        $script:ProfileRefreshStatus[$ProfileName]='GitHub'
+        return 'GitHub'
+    } catch {
+        $verifiedCommitForLog=if($verifiedState){[string]$verifiedState.CommitSha}else{'none'}
+        $candidateForLog=if($latestCommit){[string]$latestCommit}else{'unavailable'}
+        Write-Log "$ProfileName profile refresh: decision=local-fallback; repo=$script:GithubRepo; branch=$script:GithubBranch; path=$path; latestCommit=$candidateForLog; verifiedCommit=$verifiedCommitForLog; pointerKept=$priorPointer; error=$($_.Exception.Message)" 'WARN'
+        $script:ProfileRefreshStatus[$ProfileName]='LocalFallback'
+        return 'LocalFallback'
+    }
+}
+function Get-CafeStartupProfileToken {
+    ConvertTo-Json -Depth 12 -Compress -InputObject @($script:GamingProfiles,$script:GraphicsPresets,$script:BackendRevisions,$script:PendingSync,[IO.File]::GetLastWriteTimeUtc($script:ProfileSettingsPath).Ticks)
+}
+function Refresh-ProfileFromBackend {
+    param([Parameter(Mandatory=$true)][string]$ProfileName,[switch]$NoSave,[switch]$ForceLoad,
+        [ValidateSet('Startup','Later')][string]$TimingGroup='Later',[switch]$PassThruSnapshot,$StartupSnapshot)
+    if(-not $script:GamingProfiles.Contains($ProfileName)){throw 'Unknown backend profile.'}
+    if($script:PendingSync[$ProfileName]){
+        $script:ProfileRefreshStatus[$ProfileName]='LocalPending'
+        Set-CafeCloudReadSourceDisplay -Source 'LocalPending'
+        return 'LocalPending'
+    }
+    try{
+        if($StartupSnapshot){
+            $snapshot=Assert-CafeCloudSnapshot $ProfileName $StartupSnapshot.Profile $StartupSnapshot.Graphics $StartupSnapshot.Cfg $StartupSnapshot.Revision $StartupSnapshot.Source
+            switch($snapshot.Source){
+                'Backend' {if(-not (Confirm-CafeBackendRevisionRollback $ProfileName $snapshot)){throw 'Backend revision rollback declined.'}}
+                'GitHubMirror' {Assert-CafeMirrorRevision $ProfileName $snapshot}
+                default {throw 'Invalid startup profile source.'}
+            }
+            if($script:StartupProfileInvalid -or $script:PendingSync[$ProfileName] -or (Get-CafeStartupProfileToken) -cne $script:StartupProfileToken){return 'Superseded'}
+            Set-CafeCloudReadSourceDisplay $snapshot.Source
+            $script:BackendSnapshots[$ProfileName]=$snapshot
+        }else{$snapshot=Get-CafeCloudSnapshot -ProfileName $ProfileName -ForceRefresh}
+        $remote=ConvertFrom-Json -InputObject ($snapshot.Profile|ConvertTo-Json -Depth 6 -Compress) -ErrorAction Stop
+        $cfgName=[string]$script:GamingProfiles[$ProfileName].ConfigFile
+        $remote.CfgDownloadUrl=($script:BackendBaseUrl+'/v1/cfg/'+$cfgName)
+        Import-ProfileValues -ProfileName $ProfileName -SavedProfile $remote -SourceLabel $snapshot.Source
+        $script:GraphicsPresets[$ProfileName]=$snapshot.Graphics
+        $script:GamingProfiles[$ProfileName].ScalingMode=[int]$snapshot.Graphics.ScalingMode
+        $script:BackendRevisions[$ProfileName]=[int]$snapshot.Revision
+        if($script:BackendRevisionRollbackApprovals.ContainsKey($ProfileName) -and
+           [int]$snapshot.Revision -ge [int]$script:BackendRevisionRollbackApprovals[$ProfileName]){
+            [void]$script:BackendRevisionRollbackApprovals.Remove($ProfileName)
+        }
+        $script:ProfileRefreshStatus[$ProfileName]=[string]$snapshot.Source
+        if(-not $NoSave){try{Save-ProfileSettings}catch{Write-Log ('Could not cache backend profile: '+$_.Exception.Message) 'WARN'}}
+        Write-Log ($ProfileName+' loaded from '+$snapshot.Source+' revision '+$snapshot.Revision+'.')
+        if($PassThruSnapshot){return $snapshot}
+        return [string]$snapshot.Source
+    }catch{
+        if($StartupSnapshot){Set-CafeCloudReadSourceDisplay -Source 'LocalFallback'}
+        Write-Log ($ProfileName+' backend and mirror reads failed; local values retained: '+$_.Exception.Message) 'WARN'
+        $script:ProfileRefreshStatus[$ProfileName]='LocalFallback'
+        return 'LocalFallback'
+    }
+}
+function Confirm-LocalProfileApply {
+    param([Parameter(Mandatory=$true)][string]$ProfileName,[Parameter(Mandatory=$true)][string]$Source,
+        [ValidateSet('apply','edit')][string]$Action='apply')
+    if($Source -notin @('LocalPending','LocalFallback','GitHubMirror')){return $true}
+    $revision=0
+    if($script:BackendSnapshots.ContainsKey($ProfileName)){$revision=[int]$script:BackendSnapshots[$ProfileName].Revision}
+    $reason=switch($Source){
+        'LocalPending' {'This profile has local changes waiting to sync to the backend.';break}
+        'GitHubMirror' {"The backend API is unavailable. This profile came from the public GitHub mirror at revision $revision, which can lag behind the backend.";break}
+        default {'CafeLauncher could not verify the latest profile on the backend or its mirror.'}
+    }
+    $verb=if($Action -eq 'edit'){'Opening the editor'}else{'Applying now'}
+    $fallbackNote=if($Source -eq 'LocalPending'){'The local values may differ from the latest backend copy.'}else{'This copy may be older than the backend.'}
+    $message="$reason`r`n`r`n$verb will use the values from this source. $fallbackNote Choose Yes to continue, or No to cancel and retry when the backend is available."
+    $title=if($Source -eq 'GitHubMirror'){'Confirm GitHub mirror settings'}else{'Confirm local profile settings'}
+    $answer=[System.Windows.Forms.MessageBox]::Show($message,$title,'YesNo','Warning','Button2')
+    if($answer -eq [System.Windows.Forms.DialogResult]::Yes){
+        Write-Log "$ProfileName fallback settings apply explicitly confirmed ($Source, revision $revision)." 'WARN'
+        return $true
+    }
+    Write-Log "$ProfileName apply canceled; fallback settings were not applied without confirmation ($Source)." 'INFO'
+    return $false
+}
+function Resolve-PendingProfileChanges {
+    param([Parameter(Mandatory=$true)][string]$ProfileName)
+    $queuePath=Get-CafeBackendQueuePath -ProfileName $ProfileName
+    $hasQueuedWrite=Test-Path -LiteralPath $queuePath -PathType Leaf
+    if($hasQueuedWrite -and -not $script:PendingSync[$ProfileName]){
+        $script:PendingSync[$ProfileName]=$true
+        $script:PendingTarget[$ProfileName]='Backend'
+        try{Save-ProfileSettings}catch{Write-Log ('Could not persist pending state for existing backend queue: '+$_.Exception.Message) 'WARN'}
+    }
+    if(-not $script:PendingSync[$ProfileName]){return $true}
+    if($script:PendingTarget[$ProfileName] -eq 'GitHubLegacy'){
+        $message=($ProfileName+' has local edits saved by the older GitHub-based launcher. They will not be redirected or discarded automatically.'+
+            "`r`n`r`nUse the older launcher to resolve or export them before using this backend version.")
+        [void][System.Windows.Forms.MessageBox]::Show($message,'Old pending edits preserved','OK','Warning')
+        Write-Log ($ProfileName+' action blocked: old GitHub pending edits require explicit migration.') 'WARN'
+        return $false
+    }
+    if($hasQueuedWrite){
+        $message=($ProfileName+' has a saved backend request whose result may be uncertain.'+"`r`n`r`n"+
+            'Yes = retry the exact saved request or recognize it if the backend already accepted it.'+"`r`n"+
+            'No = discard the pending edit after fetching the current backend version.'+"`r`n"+
+            'Cancel = keep the queue and local edits unchanged.')
+        $title='Resolve uncertain backend sync'
+    }else{
+        $message=($ProfileName+' has local changes waiting to sync to the backend.'+"`r`n`r`n"+
+            'Yes = try backend sync now.'+"`r`n"+
+            'No = discard local changes after fetching the current backend version.'+"`r`n"+
+            'Cancel = keep local edits and stop this action.')
+        $title='Resolve pending backend edits'
+    }
+    $choice=[System.Windows.Forms.MessageBox]::Show($message,$title,'YesNoCancel','Warning','Button3')
+    if($choice -eq [System.Windows.Forms.DialogResult]::Cancel){return $false}
+    if($choice -eq [System.Windows.Forms.DialogResult]::Yes){
+        $token=Get-CafeBackendSyncToken -OwnerWindow $form
+        if([string]::IsNullOrWhiteSpace([string]$token)){return $false}
+        try{
+            $confirmCfgChanges={
+                param($cfgPreview)
+                $icon=if($cfgPreview.HasWarnings){'Warning'}else{'Question'}
+                $answer=[System.Windows.Forms.MessageBox]::Show(([string]$cfgPreview.Text+[Environment]::NewLine+[Environment]::NewLine+'Sync these CFG changes to the backend?'),
+                    'Review CFG changes','YesNo',$icon)
+                return ($answer -eq [System.Windows.Forms.DialogResult]::Yes)
+            }
+            $result=Sync-ProfileToBackend -ProfileName $ProfileName -Token $token -ConfirmCfgChanges $confirmCfgChanges
+            return (-not [bool]$result.Canceled)
+        }catch{
+            Write-Log ($ProfileName+' pending backend sync failed; local edit kept: '+$_.Exception.Message) 'WARN'
+            [void][System.Windows.Forms.MessageBox]::Show(($ProfileName+' remains saved locally and waiting to sync.'+[Environment]::NewLine+$_.Exception.Message),
+                'Backend sync pending','OK','Warning')
+            return $false
+        }finally{$token=$null}
+    }
+    $confirm=[System.Windows.Forms.MessageBox]::Show(('Discard all local pending changes for '+$ProfileName+' after loading its current backend version? This cannot be undone.'),
+        'Confirm discard','YesNo','Warning','Button2')
+    if($confirm -ne [System.Windows.Forms.DialogResult]::Yes){return $false}
+    $before=Export-ProfileValues -ProfileName $ProfileName
+    $graphicsBefore=$script:GraphicsPresets[$ProfileName]
+    $revisionBefore=$script:BackendRevisions[$ProfileName]
+    try{
+        $snapshot=Get-CafeBackendSnapshot -ProfileName $ProfileName
+        $remote=ConvertFrom-Json -InputObject ($snapshot.Profile|ConvertTo-Json -Depth 6 -Compress) -ErrorAction Stop
+        $remote.CfgDownloadUrl=($script:BackendBaseUrl+'/v1/cfg/'+[string]$script:GamingProfiles[$ProfileName].ConfigFile)
+        Import-ProfileValues -ProfileName $ProfileName -SavedProfile $remote -SourceLabel 'Backend'
+        $script:GraphicsPresets[$ProfileName]=$snapshot.Graphics
+        $script:GamingProfiles[$ProfileName].ScalingMode=[int]$snapshot.Graphics.ScalingMode
+        $script:BackendRevisions[$ProfileName]=[int]$snapshot.Revision
+        if($script:BackendRevisionRollbackApprovals.ContainsKey($ProfileName) -and
+           [int]$snapshot.Revision -ge [int]$script:BackendRevisionRollbackApprovals[$ProfileName]){
+            [void]$script:BackendRevisionRollbackApprovals.Remove($ProfileName)
+        }
+        $script:PendingSync[$ProfileName]=$false
+        Save-ProfileSettings
+        [void]$script:PendingCfgSensitivity.Remove($ProfileName)
+        [void]$script:PendingProfileCfgRestore.Remove($ProfileName)
+        [void]$script:CapturedCS2Convars.Remove($ProfileName)
+        [void]$script:CapturedCS2Binds.Remove($ProfileName)
+        [void]$script:PendingTarget.Remove($ProfileName)
+        Clear-CafeBackendQueue -ProfileName $ProfileName
+        $script:BackendSnapshots[$ProfileName]=$snapshot
+        Write-Log ($ProfileName+' local pending edits discarded after verified backend revision '+$snapshot.Revision+' was saved.') 'WARN'
+        return $true
+    }catch{
+        Import-ProfileValues -ProfileName $ProfileName -SavedProfile $before -SourceLabel 'local'
+        if($graphicsBefore){$script:GraphicsPresets[$ProfileName]=$graphicsBefore}
+        if($revisionBefore){$script:BackendRevisions[$ProfileName]=$revisionBefore}
+        $script:PendingSync[$ProfileName]=$true
+        Write-Log ($ProfileName+' could not discard pending edits; local data was kept: '+$_.Exception.Message) 'ERROR'
+        [void][System.Windows.Forms.MessageBox]::Show(('Local changes were kept.'+[Environment]::NewLine+$_.Exception.Message),
+            'Backend refresh failed','OK','Warning')
+        return $false
+    }
+}
+function Get-GitHubSyncPersonalToken {
+    param($OwnerWindow)
+    $authForm = New-Object System.Windows.Forms.Form
+    $authForm.Text = 'Authorize GitHub Sync'
+    $authForm.ClientSize = New-Object System.Drawing.Size(590,286)
+    $authForm.StartPosition='CenterParent'
+    $authForm.FormBorderStyle='FixedDialog'
+    $authForm.MaximizeBox=$false
+    $authForm.MinimizeBox=$false
+    $authForm.BackColor=$PANEL
+    $authForm.ForeColor=$WHITE
+    $authForm.Font=New-Object System.Drawing.Font('Segoe UI',10)
+
+    $instructions = New-Object System.Windows.Forms.Label
+    $instructions.Text = "Paste a fine-grained GitHub access token for $($script:GithubRepo).`r`nPermissions: Contents = Read and write (only this repo).`r`nCreate a short-lived token and revoke it when finished."
+    $instructions.Location=New-Object System.Drawing.Point(20,18)
+    $instructions.Size=New-Object System.Drawing.Size(550,75)
+    $authForm.Controls.Add($instructions)
+
+    $secretBox = New-Object System.Windows.Forms.TextBox
+    $secretBox.Location=New-Object System.Drawing.Point(20,106)
+    $secretBox.Size=New-Object System.Drawing.Size(545,30)
+    $secretBox.UseSystemPasswordChar=$true
+    $authForm.Controls.Add($secretBox)
+
+    $warning = New-Object System.Windows.Forms.Label
+    $warning.Text='Never paste a GitHub token on an untrusted/shared cafe PC. Tokens are not saved by CafeLauncher.'
+    $warning.ForeColor=[System.Drawing.Color]::FromArgb(255,190,105)
+    $warning.Location=New-Object System.Drawing.Point(20,147)
+    $warning.Size=New-Object System.Drawing.Size(550,46)
+    $authForm.Controls.Add($warning)
+
+    $create = New-Object System.Windows.Forms.Button
+    $create.Text='Create a GitHub token...'
+    $create.Location=New-Object System.Drawing.Point(20,213)
+    $create.Size=New-Object System.Drawing.Size(200,36)
+    $create.Add_Click({ Start-Process 'https://github.com/settings/personal-access-tokens/new' })
+    $authForm.Controls.Add($create)
+
+    $ok=New-Object System.Windows.Forms.Button
+    $ok.Text='Authorize & Upload'
+    $ok.Location=New-Object System.Drawing.Point(267,213)
+    $ok.Size=New-Object System.Drawing.Size(162,36)
+    $ok.BackColor=$BLUE
+    $ok.ForeColor=$WHITE
+    $authForm.Controls.Add($ok)
+    $cancel=New-Object System.Windows.Forms.Button
+    $cancel.Text='Cancel'
+    $cancel.Location=New-Object System.Drawing.Point(439,213)
+    $cancel.Size=New-Object System.Drawing.Size(125,36)
+    $cancel.DialogResult=[System.Windows.Forms.DialogResult]::Cancel
+    $authForm.Controls.Add($cancel)
+    $authForm.CancelButton=$cancel
+
+    $ok.Add_Click({
+        if ($secretBox.Text.Trim().Length -lt 20) {
+            [System.Windows.Forms.MessageBox]::Show('Paste a valid GitHub token before uploading.', 'GitHub authorization', 'OK', 'Warning') | Out-Null
+            return
+        }
+        $authForm.DialogResult=[System.Windows.Forms.DialogResult]::OK
+        $authForm.Close()
+    }.GetNewClosure())
+    try {
+        $result=$authForm.ShowDialog($OwnerWindow)
+        if ($result -ne [System.Windows.Forms.DialogResult]::OK) { return $null }
+        return $secretBox.Text.Trim()
+    } finally {
+        $secretBox.Clear()
+        $authForm.Dispose()
+    }
+}
+function New-CafeGitHubDeviceFlowWorker {
+    param([Parameter(Mandatory=$true)][string]$ClientId,[Parameter(Mandatory=$true)][string]$Repository)
+    if(-not ('CafeGitHubDeviceFlowWorker' -as [type])){
+        $serializationPath=Join-Path ([Runtime.InteropServices.RuntimeEnvironment]::GetRuntimeDirectory()) 'System.Runtime.Serialization.dll'
+        [void][Reflection.Assembly]::LoadFrom($serializationPath)
+        [void](Add-Type -Language CSharp -TypeDefinition @'
+using System;
+using System.ComponentModel;
+using System.IO;
+using System.Net;
+using System.Text;
+using System.Threading;
+using System.Runtime.Serialization;
+using System.Runtime.Serialization.Json;
+
+[DataContract]
+public sealed class CafeGitHubRepositoryPermissions {
+    [DataMember(Name="push")] public bool Push { get; set; }
+}
+
+[DataContract]
+public sealed class CafeGitHubResponse {
+    [DataMember(Name="device_code")] public string DeviceCode { get; set; }
+    [DataMember(Name="user_code")] public string UserCode { get; set; }
+    [DataMember(Name="verification_uri")] public string VerificationUri { get; set; }
+    [DataMember(Name="expires_in")] public int ExpiresIn { get; set; }
+    [DataMember(Name="interval")] public int Interval { get; set; }
+    [DataMember(Name="error")] public string Error { get; set; }
+    [DataMember(Name="access_token")] public string AccessToken { get; set; }
+    [DataMember(Name="login")] public string Login { get; set; }
+    [DataMember(Name="full_name")] public string FullName { get; set; }
+    [DataMember(Name="permissions")] public CafeGitHubRepositoryPermissions Permissions { get; set; }
+}
+
+public sealed class CafeGitHubDeviceFlowWorker : BackgroundWorker {
+    private readonly string clientId;
+    private readonly string repository;
+    private readonly Func<string, string, string, long> timingStart;
+    private readonly Action<long, string, int> timingComplete;
+    public string UserCode { get; private set; }
+    public string VerificationUri { get; private set; }
+    public string AuthenticatedLogin { get; private set; }
+    public string AccessToken { get; private set; }
+    public string ErrorText { get; private set; }
+    public string RateLimitRemaining { get; private set; }
+    public string RateLimitLimit { get; private set; }
+
+    public CafeGitHubDeviceFlowWorker(string clientId, string repository, Func<string, string, string, long> timingStart, Action<long, string, int> timingComplete) {
+        this.clientId = clientId;
+        this.repository = repository;
+        this.timingStart = timingStart;
+        this.timingComplete = timingComplete;
+        WorkerReportsProgress = true;
+        WorkerSupportsCancellation = true;
+        DoWork += RunDeviceFlow;
+    }
+
+    public string TakeAccessToken() {
+        string token = AccessToken;
+        AccessToken = null;
+        return token;
+    }
+
+    public void ClearAccessToken() { AccessToken = null; }
+
+    private void CaptureRateLimit(HttpWebResponse response) {
+        RateLimitRemaining = response.Headers["X-RateLimit-Remaining"];
+        RateLimitLimit = response.Headers["X-RateLimit-Limit"];
+    }
+
+    private static CafeGitHubResponse ReadJson(HttpWebResponse response) {
+        using (var stream = response.GetResponseStream())
+            return (CafeGitHubResponse)new DataContractJsonSerializer(typeof(CafeGitHubResponse)).ReadObject(stream);
+    }
+
+    private static CafeGitHubResponse Request(string url, string method, string[,] form, string token, CafeGitHubDeviceFlowWorker owner) {
+        long timingId = owner.timingStart("HTTP", "GitHub device sign-in request", url);
+        int httpStatus = 0;
+        try {
+        var request = (HttpWebRequest)WebRequest.Create(url);
+        request.Method = method;
+        request.UserAgent = "CafeLauncher-GitHub-Device-Login";
+        bool isApi = url.StartsWith("https://api.github.com/", StringComparison.OrdinalIgnoreCase);
+        request.Accept = isApi ? "application/vnd.github+json" : "application/json";
+        if (isApi) request.Headers["X-GitHub-Api-Version"] = "2022-11-28";
+        request.Timeout = 12000;
+        request.ReadWriteTimeout = 12000;
+        if (!String.IsNullOrEmpty(token)) request.Headers[HttpRequestHeader.Authorization] = "Bearer " + token;
+        if (form != null) {
+            request.ContentType = "application/x-www-form-urlencoded";
+            var pairs = new string[form.GetLength(0)];
+            for (int i=0;i<form.GetLength(0);i++)
+                pairs[i] = Uri.EscapeDataString(form[i,0]) + "=" + Uri.EscapeDataString(form[i,1]);
+            byte[] bytes = Encoding.UTF8.GetBytes(String.Join("&", pairs));
+            request.ContentLength = bytes.Length;
+            using (var stream = request.GetRequestStream()) stream.Write(bytes, 0, bytes.Length);
+        }
+        try {
+            using (var response = (HttpWebResponse)request.GetResponse()) {
+                httpStatus = (int)response.StatusCode;
+                if (isApi && owner != null) owner.CaptureRateLimit(response);
+                var result = ReadJson(response);
+                owner.timingComplete(timingId, "Success", httpStatus);
+                return result;
+            }
+        } catch (WebException error) {
+            var response = error.Response as HttpWebResponse;
+            if (isApi && owner != null && response != null) {
+                using (response) { httpStatus = (int)response.StatusCode; owner.CaptureRateLimit(response); }
+            } else if (response != null) {
+                using (response) { httpStatus = (int)response.StatusCode; }
+            }
+            throw;
+        }
+        } catch (Exception) {
+            owner.timingComplete(timingId, "Failed", httpStatus);
+            throw;
+        }
+    }
+
+    private void RunDeviceFlow(object sender, DoWorkEventArgs e) {
+        try {
+            var form = new string[,] { { "client_id", clientId }, { "scope", "offline_access" } };
+            var code = Request("https://github.com/login/device/code", "POST", form, null, this);
+            string deviceCode = code.DeviceCode;
+            UserCode = code.UserCode;
+            VerificationUri = code.VerificationUri;
+            int expires = code.ExpiresIn;
+            int interval = Math.Max(1, code.Interval);
+            if (String.IsNullOrEmpty(deviceCode) || String.IsNullOrEmpty(UserCode) ||
+                VerificationUri != "https://github.com/login/device" || expires < 1 || expires > 1800)
+                throw new InvalidOperationException("GitHub returned an invalid device-login response.");
+            ReportProgress(1, new string[] { VerificationUri, UserCode });
+
+            var deadline = DateTime.UtcNow.AddSeconds(expires);
+            while (DateTime.UtcNow < deadline) {
+                int waitMs = interval * 1000;
+                while (waitMs > 0) {
+                    if (CancellationPending) { e.Cancel = true; return; }
+                    int slice = Math.Min(waitMs, 250);
+                    Thread.Sleep(slice);
+                    waitMs -= slice;
+                }
+                var tokenForm = new string[,] {
+                    { "client_id", clientId },
+                    { "device_code", deviceCode },
+                    { "grant_type", "urn:ietf:params:oauth:grant-type:device_code" }
+                };
+                var result = Request("https://github.com/login/oauth/access_token", "POST", tokenForm, null, this);
+                string error = result.Error;
+                if (error == "authorization_pending") continue;
+                if (error == "slow_down") { interval += 5; continue; }
+                if (!String.IsNullOrEmpty(error)) throw new InvalidOperationException("GitHub sign-in failed: " + error.Replace('_', ' ') + ".");
+                string token = result.AccessToken;
+                if (String.IsNullOrEmpty(token)) throw new InvalidOperationException("GitHub did not return an access token.");
+                if (result.ExpiresIn < 1)
+                    throw new InvalidOperationException("GitHub did not issue an expiring token. Enable token expiration for the GitHub App and try again.");
+
+                var user = Request("https://api.github.com/user", "GET", null, token, this);
+                AuthenticatedLogin = user.Login;
+                if (String.IsNullOrEmpty(AuthenticatedLogin)) throw new InvalidOperationException("Could not verify the GitHub account returned by sign-in.");
+                // Confirm this account can at least access the exact repository before returning the token.
+                var repo = Request("https://api.github.com/repos/" + repository, "GET", null, token, this);
+                if (!String.Equals(repo.FullName, repository, StringComparison.OrdinalIgnoreCase))
+                    throw new InvalidOperationException("The signed-in account cannot access the CafeLauncher repository.");
+                if (repo.Permissions == null || !repo.Permissions.Push)
+                    throw new InvalidOperationException("The signed-in account does not have verified write access to the CafeLauncher repository. Grant it repository write access and try again.");
+                if (CancellationPending) { e.Cancel = true; return; }
+                AccessToken = token;
+                return;
+            }
+            throw new TimeoutException("The GitHub device code expired. Start sign-in again.");
+        } catch (Exception error) {
+            ErrorText = error.Message;
+        }
+    }
+}
+'@ -ReferencedAssemblies @('System.dll','System.Runtime.Serialization.dll','System.Xml.dll'))
+    }
+    $timing=Get-CafeTimingDelegates
+    return [CafeGitHubDeviceFlowWorker]::new($ClientId,$Repository,$timing.Start,$timing.Complete)
+}
+function Get-GitHubDeviceAuthorization {
+    param($OwnerWindow)
+    if([string]::IsNullOrWhiteSpace([string]$script:GithubDeviceFlowClientId)){
+        [void][System.Windows.Forms.MessageBox]::Show(
+            'GitHub sign-in is not configured yet. Register a GitHub App with device flow enabled, Contents read/write permission, repository access, and expiring user tokens; then add its public Client ID to CafeLauncher.',
+            'GitHub sign-in setup','OK','Information')
+        return $null
+    }
+    $worker=New-CafeGitHubDeviceFlowWorker -ClientId $script:GithubDeviceFlowClientId -Repository $script:GithubRepo
+    $authForm=New-Object System.Windows.Forms.Form
+    $authForm.Text='Sign in to GitHub'
+    $authForm.ClientSize=New-Object System.Drawing.Size(560,260)
+    $authForm.StartPosition='CenterParent'
+    $authForm.FormBorderStyle='FixedDialog'
+    $authForm.MaximizeBox=$false
+    $authForm.MinimizeBox=$false
+    $authForm.BackColor=$PANEL
+    $authForm.ForeColor=$WHITE
+    $authForm.Font=New-Object System.Drawing.Font('Segoe UI',10)
+    $instructions=New-Object System.Windows.Forms.Label
+    $instructions.Text='On your phone or another trusted device, open github.com/login/device and enter this one-time code:'
+    $instructions.Location=New-Object System.Drawing.Point(20,18)
+    $instructions.Size=New-Object System.Drawing.Size(520,52)
+    $authForm.Controls.Add($instructions)
+    $codeBox=New-Object System.Windows.Forms.TextBox
+    $codeBox.ReadOnly=$true
+    $codeBox.Text='Requesting code from GitHub...'
+    $codeBox.Font=New-Object System.Drawing.Font('Consolas',18,[System.Drawing.FontStyle]::Bold)
+    $codeBox.TextAlign='Center'
+    $codeBox.Location=New-Object System.Drawing.Point(20,76)
+    $codeBox.Size=New-Object System.Drawing.Size(300,42)
+    $authForm.Controls.Add($codeBox)
+    $copyCode=New-Object System.Windows.Forms.Button
+    $copyCode.Text='Copy code'
+    $copyCode.Location=New-Object System.Drawing.Point(335,76)
+    $copyCode.Size=New-Object System.Drawing.Size(100,42)
+    $copyCode.Enabled=$false
+    $copyCode.Add_Click({if($codeBox.Text -match '^[A-Z0-9-]{6,16}$'){[System.Windows.Forms.Clipboard]::SetText($codeBox.Text)}})
+    $authForm.Controls.Add($copyCode)
+    $openLink=New-Object System.Windows.Forms.Button
+    $openLink.Text='Open GitHub here'
+    $openLink.Location=New-Object System.Drawing.Point(20,128)
+    $openLink.Size=New-Object System.Drawing.Size(160,34)
+    $openLink.Enabled=$false
+    $openLink.Add_Click({Start-Process 'https://github.com/login/device'})
+    $authForm.Controls.Add($openLink)
+    $status=New-Object System.Windows.Forms.Label
+    $status.Text='Waiting for GitHub authorization...'
+    $status.Location=New-Object System.Drawing.Point(195,130)
+    $status.Size=New-Object System.Drawing.Size(345,35)
+    $authForm.Controls.Add($status)
+    $cancel=New-Object System.Windows.Forms.Button
+    $cancel.Text='Cancel'
+    $cancel.Location=New-Object System.Drawing.Point(420,200)
+    $cancel.Size=New-Object System.Drawing.Size(120,36)
+    $cancel.DialogResult=[System.Windows.Forms.DialogResult]::Cancel
+    $cancel.Add_Click({if($worker.IsBusy){$worker.CancelAsync()}}.GetNewClosure())
+    $authForm.Controls.Add($cancel)
+    $authForm.CancelButton=$cancel
+    $authorizationState=[pscustomobject]@{Result=$null}
+    $worker.Add_ProgressChanged({
+        if($authForm.IsDisposed){return}
+        if($worker.UserCode){$codeBox.Text=$worker.UserCode;$copyCode.Enabled=$true;$openLink.Enabled=$true}
+        $status.Text='Waiting for you to approve access on GitHub...'
+    }.GetNewClosure())
+    $worker.Add_RunWorkerCompleted({
+        if($authForm.IsDisposed){$worker.ClearAccessToken();return}
+        if($worker.RateLimitRemaining){
+            Set-CafeGitHubRateLimitDisplay -Remaining ([string]$worker.RateLimitRemaining) `
+                -Limit ([string]$worker.RateLimitLimit)
+        }
+        if($worker.Cancelled){$status.Text='GitHub sign-in canceled.';return}
+        if($worker.ErrorText){
+            Write-Log ('GitHub device sign-in failed: '+$worker.ErrorText) 'WARN'
+            [void][System.Windows.Forms.MessageBox]::Show($worker.ErrorText,'GitHub sign-in','OK','Warning')
+            $authForm.DialogResult=[System.Windows.Forms.DialogResult]::Cancel
+            $authForm.Close();return
+        }
+        $token=$worker.TakeAccessToken()
+        if([string]::IsNullOrWhiteSpace($token)){
+            $status.Text='GitHub did not return an access token.'
+            $authForm.DialogResult=[System.Windows.Forms.DialogResult]::Cancel
+            $authForm.Close();return
+        }
+        $authorizationState.Result=[pscustomobject]@{Token=$token;Method='GitHub device sign-in';Login=[string]$worker.AuthenticatedLogin}
+        $status.Text=('Signed in as '+$worker.AuthenticatedLogin+'.')
+        $authForm.DialogResult=[System.Windows.Forms.DialogResult]::OK
+        $authForm.Close()
+    }.GetNewClosure())
+    try{
+        $worker.RunWorkerAsync()
+        [void]$authForm.ShowDialog($OwnerWindow)
+        return $authorizationState.Result
+    }finally{
+        if($worker.IsBusy){$worker.CancelAsync()}
+        $worker.ClearAccessToken()
+        $authForm.Dispose()
+    }
+}
+function Get-GitHubSyncAuthorization {
+    param($OwnerWindow)
+    $chooser=New-Object System.Windows.Forms.Form
+    $chooser.Text='Choose GitHub sync method'
+    $chooser.ClientSize=New-Object System.Drawing.Size(500,190)
+    $chooser.StartPosition='CenterParent'
+    $chooser.FormBorderStyle='FixedDialog'
+    $chooser.MaximizeBox=$false
+    $chooser.MinimizeBox=$false
+    $chooser.BackColor=$PANEL
+    $chooser.ForeColor=$WHITE
+    $chooser.Font=New-Object System.Drawing.Font('Segoe UI',10)
+    $label=New-Object System.Windows.Forms.Label
+    $label.Text='Choose how to authorize this sync. CafeLauncher will not save either credential.'
+    $label.Location=New-Object System.Drawing.Point(20,18)
+    $label.Size=New-Object System.Drawing.Size(460,45)
+    $chooser.Controls.Add($label)
+    $tokenButton=New-Object System.Windows.Forms.Button
+    $tokenButton.Text='Use a token'
+    $tokenButton.Location=New-Object System.Drawing.Point(20,78)
+    $tokenButton.Size=New-Object System.Drawing.Size(205,42)
+    $tokenButton.BackColor=$BLUE
+    $tokenButton.ForeColor=$WHITE
+    $chooser.Controls.Add($tokenButton)
+    $deviceButton=New-Object System.Windows.Forms.Button
+    $deviceButton.Text='Sign in with GitHub'
+    $deviceButton.Location=New-Object System.Drawing.Point(245,78)
+    $deviceButton.Size=New-Object System.Drawing.Size(235,42)
+    $deviceButton.BackColor=[System.Drawing.Color]::FromArgb(38,132,102)
+    $deviceButton.ForeColor=$WHITE
+    $chooser.Controls.Add($deviceButton)
+    $cancel=New-Object System.Windows.Forms.Button
+    $cancel.Text='Cancel'
+    $cancel.Location=New-Object System.Drawing.Point(360,138)
+    $cancel.Size=New-Object System.Drawing.Size(120,34)
+    $cancel.DialogResult=[System.Windows.Forms.DialogResult]::Cancel
+    $chooser.Controls.Add($cancel)
+    $chooser.CancelButton=$cancel
+    $authorizationState=[pscustomobject]@{Value=$null}
+    $tokenButton.Add_Click({
+        $token=Get-GitHubSyncPersonalToken -OwnerWindow $chooser
+        if(-not [string]::IsNullOrWhiteSpace($token)){
+            $authorizationState.Value=[pscustomobject]@{Token=$token;Method='Personal access token';Login='not verified'}
+            $chooser.DialogResult=[System.Windows.Forms.DialogResult]::OK
+            $chooser.Close()
+        }
+    }.GetNewClosure())
+    $deviceButton.Add_Click({
+        $authorization=Get-GitHubDeviceAuthorization -OwnerWindow $chooser
+        if($authorization){$authorizationState.Value=$authorization;$chooser.DialogResult=[System.Windows.Forms.DialogResult]::OK;$chooser.Close()}
+    }.GetNewClosure())
+    try{
+        if($chooser.ShowDialog($OwnerWindow) -ne [System.Windows.Forms.DialogResult]::OK){return $null}
+        return $authorizationState.Value
+    }finally{$chooser.Dispose()}
+}
+function Get-CafeVoiceBindingFromCfg {
+    param([string]$Content)
+    $matches=[regex]::Matches($Content,'(?im)^[ \t]*bind[ \t]+"?(?<key>[A-Z0-9_]+)"?[ \t]+"?\+voicerecord"?[ \t]*(?://[^\r\n]*)?(?=\r?$)')
+    if($matches.Count -gt 1){throw 'Multiple voice binds in CFG. Resolve manually.'}
+    if($matches.Count -eq 0){return ''}
+    return [string]$matches[0].Groups['key'].Value.ToUpperInvariant()
+}
+function Set-CafeVoiceBindingInCfg {
+    param([string]$Content,[string]$Key)
+    $key=$Key.Trim().ToUpperInvariant()
+    if($key -notmatch '^(?:[A-Z]|[0-9]|F(?:[1-9]|1[0-2])|MOUSE[1-5]|CAPSLOCK|ALT|SHIFT|CTRL|SPACE|TAB)$'){throw 'Unsupported voice key.'}
+    $old=Get-CafeVoiceBindingFromCfg -Content $Content
+    if($old -ceq $key){return $Content}
+    $collision=[regex]::Matches($Content,'(?im)^[ \t]*bind[ \t]+"?'+[regex]::Escape($key)+'"?[ \t]+(?:"[^"\r\n]*"|[^\r\n]+)(?=\r?$)')
+    if($collision.Count){throw ('New voice key '+$key+' is already bound in CFG. Choose another key.')}
+    $rx='(?im)^[ \t]*bind[ \t]+"?[A-Z0-9_]+"?[ \t]+"?\+voicerecord"?[ \t]*(?://[^\r\n]*)?(?=\r?$)'
+    $line='bind "'+$key+'" "+voicerecord"'
+    if($old){$m=[regex]::Match($Content,$rx);return $Content.Substring(0,$m.Index)+$line+$Content.Substring($m.Index+$m.Length)}
+    $nl=if($Content.Contains(([string][char]13+[string][char]10))){[string][char]13+[string][char]10}else{[string][char]10}
+    return $Content+$(if($Content.EndsWith([string][char]10)){''}else{$nl})+$line+$nl
+}
+function Get-CafeGitHubVoiceBinding {
+    param([string]$CfgName)
+    $url="https://api.github.com/repos/$($script:GithubRepo)/contents/$CfgName"+'?ref='+[Uri]::EscapeDataString([string]$script:GithubBranch)
+    $remote=Invoke-CafeGitHubRestMethod -Uri $url -Method Get -Headers @{'Accept'='application/vnd.github+json';'User-Agent'='CafeLauncher-VoiceBinding'} -TimeoutSec 12 -MaximumRedirection 0
+    if($remote.type -ne 'file' -or $remote.path -cne $CfgName -or $remote.encoding -ne 'base64' -or [int64]$remote.size -gt 2097152){throw 'Invalid CFG metadata.'}
+    $text=[Text.Encoding]::UTF8.GetString([Convert]::FromBase64String(([string]$remote.content -replace '\s','')))
+    return Get-CafeVoiceBindingFromCfg -Content $text
+}
+function ConvertTo-CafeCS2Sensitivity {
+    param([Parameter(Mandatory=$true)][string]$Value)
+    $text=$Value.Trim()
+    $number=0.0
+    if($text -notmatch '^(?:[0-9]+(?:\.[0-9]+)?)$' -or
+       -not [double]::TryParse($text,[Globalization.NumberStyles]::Float,
+           [Globalization.CultureInfo]::InvariantCulture,[ref]$number) -or
+       [double]::IsNaN($number) -or [double]::IsInfinity($number) -or
+       $number -le 0 -or $number -gt 20){
+        throw 'CS2 sensitivity must be a number greater than 0 and at most 20.'
+    }
+    return $number.ToString('0.####',[Globalization.CultureInfo]::InvariantCulture)
+}
+function Get-CafeCS2CfgSensitivity {
+    param([Parameter(Mandatory=$true)][string]$Content)
+    $parser = 'Cafe.SharedFeatures.CfgSensitivityV1' -as [type]
+    if (-not $parser -and -not (Get-Variable -Name CafeCfgSensitivityCompilerUnavailable -Scope Script -ValueOnly -ErrorAction SilentlyContinue)) {
+        try {
+            Add-Type -Language CSharp -ErrorAction Stop -TypeDefinition (Expand-CafeFeatureSource 'H4sIAAAAAAACCq1WW0/bMBR+768w2R4SyEJhexmllKkDhDS6iSJeWpBMeiiWHCeznY5y+e87sZ22SbOtk/BDVZ/rdz6fYydXTEzJcK40JJ1WvrKLznh6Rzl7opqloqa7gkcdXcI051SePGYSlEIj1Wm1BE1AZTQG0qf3EA0fqITJKVCdo1HruUVwZfkdZzEBkSekfz8dglBMsxnT8xMpU2lsrGWxBqkA0iXtcCG5YKoA00+ThIoJ6vZWdDnXLOPglAq1+0vtuZhhSZOl58c13TXleZHvk1G8tlYRK6AcJiTmVKka8ktQmLkG3bk11Ejs7zOZgu6QTLIZ1YDxcfNad1daFtQPUpkU5wEO4ka+TGjiqu2nOW6avRZuaA9SUN5Ynd9UCBS/oUkUryQKS9iiBrtLRM55sMi4ZKtYNmbXRu1UVIP1QFVJ1bxSdbeCbWn42nTIGjs+bjzk6736ATsaY2x+TXAg4PF7VsyLKvOX225FG51PETz0qQLyUtX0kWiclaIbJaMF2LVsDqEEOkkFn1v/MuE3ZsZFwC8r9yusHHu3IzLWN9tqWdX4bnQ7lmNxs+2Fddg1cGa6OGYI/hfW4sw2x2UEO37vwPP83uHPPNUwORrdep4BuxN43gvKM06ZQDEaO3lgI6Hj7m5ZWdB774VN/eEq27yerxAz7Lr1eo698ZdR+8NnA3kc2b9Bb/zkVYJXmqxpysgPKhX4bnywszQI/ad5uaA6fiibG+GsNEFkdL4LQHo9N5HRSZLpeVCdFnZP/C0XJhrmcYw3elCxKJYEbE1hat70foiql3VI2qtslKnLzAN8Vyzs4I1R1J6FcJ0pUCVXQWSuiTpQy/XMHfxqXy+otlUYWRPBxvdtC6u+aCHZq6M+k2meETs9CNtCMEI18qzYu6lida2n8TDQw7dGJWzSc8FsmeSgFtLMo3fjSIiuJEv8GheTFIcA8B1I7kA20LQ6YtG5suQWaALy8rLG2pYNh5nmdnIKy5AMTPShnnNQ0SlPKcoWd+t9Gi0uWCcMSZprh6kxj1WRQ/wUQXW5PSL77Tc9SVN1wzn+K+QahqYcxbcUxg4d+ugqHZqz9r129A6X93eOgmD96Xz9DRs1GvxDCgAA')
+        } catch {
+            $script:CafeCfgSensitivityCompilerUnavailable = $true
+        }
+        $parser = 'Cafe.SharedFeatures.CfgSensitivityV1' -as [type]
+    }
+    if ($parser) {
+        $parsed = $parser::Parse($Content)
+        switch ([string]$parsed.Error) {
+            'None' { return $parsed.NormalizedValue }
+            { $_ -in 'MissingCommand','MultipleCommands' } {
+                throw ('CFG must contain exactly one active sensitivity command; found '+$parsed.CommandCount+'.')
+            }
+            'InvalidCommand' { throw 'CFG sensitivity command has an invalid format.' }
+            'InvalidValue' { throw 'CS2 sensitivity must be a number greater than 0 and at most 20.' }
+            default { throw 'Unknown CFG sensitivity result.' }
+        }
+    }
+    $commands=[regex]::Matches($Content,'(?im)^[ \t]*sensitivity\b[^\r\n]*')
+    if($commands.Count -ne 1){throw ('CFG must contain exactly one active sensitivity command; found '+$commands.Count+'.')}
+    $valueMatch=[regex]::Match([string]$commands[0].Value,'(?i)^[ \t]*sensitivity[ \t]+(?:"(?<quoted>[^"\r\n]+)"|(?<plain>[^ \t\r\n]+))[ \t]*(?://[^\r\n]*)?$')
+    if(-not $valueMatch.Success){throw 'CFG sensitivity command has an invalid format.'}
+    $value=if($valueMatch.Groups['quoted'].Success){$valueMatch.Groups['quoted'].Value}else{$valueMatch.Groups['plain'].Value}
+    return ConvertTo-CafeCS2Sensitivity -Value $value
+}
+function Set-CS2CfgSensitivityText {
+    param([Parameter(Mandatory=$true)][string]$Content,
+          [Parameter(Mandatory=$true)][string]$Sensitivity)
+    $number=0.0
+    if($Sensitivity -notmatch '^(?:[0-9]+(?:\.[0-9]+)?)$' -or
+        -not [double]::TryParse($Sensitivity,[Globalization.NumberStyles]::Float,
+            [Globalization.CultureInfo]::InvariantCulture,[ref]$number) -or
+        $number -le 0 -or $number -gt 20){
+        throw 'CFG sensitivity must be greater than 0 and at most 20.'
+    }
+    $pattern='(?im)^(?<indent>[ \t]*)sensitivity[ \t]+(?:"[^"\r\n]*"|[0-9]+(?:\.[0-9]+)?)(?<tail>[ \t]*(?://[^\r\n]*)?)[ \t]*(?=\r?$)'
+    $matches=[regex]::Matches($Content,$pattern)
+    if($matches.Count -gt 1){throw 'Multiple active CFG sensitivity commands; please resolve them manually.'}
+    if($matches.Count -eq 1){
+        $m=$matches[0]
+        $line=$m.Groups['indent'].Value+'sensitivity "'+$Sensitivity+'"'+$m.Groups['tail'].Value
+        $result=$Content.Substring(0,$m.Index)+$line+$Content.Substring($m.Index+$m.Length)
+        [void](Get-CafeCS2CfgSensitivity -Content $result)
+        return $result
+    }
+    $newline=if($Content.Contains(([string][char]13+[string][char]10))){
+        [string][char]13+[string][char]10
+    }else{[string][char]10}
+    $separator=if($Content.Length -eq 0 -or $Content.EndsWith([string][char]10)){''}else{$newline}
+    $result=$Content+$separator+'sensitivity "'+$Sensitivity+'"'+$newline
+    [void](Get-CafeCS2CfgSensitivity -Content $result)
+    return $result
+}
+function Get-CafeCfgChangePreview {
+    param([Parameter(Mandatory=$true)][string]$CfgName,[Parameter(Mandatory=$true)][string]$Before,[Parameter(Mandatory=$true)][string]$After)
+    $beforeLines=@($Before -split '\r?\n'|Where-Object {-not [string]::IsNullOrWhiteSpace($_)})
+    $afterLines=@($After -split '\r?\n'|Where-Object {-not [string]::IsNullOrWhiteSpace($_)})
+    $differences=@(Compare-Object -ReferenceObject $beforeLines -DifferenceObject $afterLines)
+    $changes=New-Object 'System.Collections.Generic.List[string]'
+    foreach($item in @($differences|Where-Object {$_.SideIndicator -eq '<='})){$changes.Add('- '+[string]$item.InputObject)}
+    foreach($item in @($differences|Where-Object {$_.SideIndicator -eq '=>'})){$changes.Add('+ '+[string]$item.InputObject)}
+    $lines=New-Object 'System.Collections.Generic.List[string]'
+    $lines.Add('CFG preview: '+$CfgName)
+    if($changes.Count -eq 0){$lines.Add('No CFG lines will change.')}
+    else{
+        $lines.Add('Changes:')
+        $shown=[Math]::Min($changes.Count,24)
+        for($i=0;$i -lt $shown;$i++){$lines.Add($changes[$i])}
+        if($changes.Count -gt $shown){$lines.Add(('... and '+($changes.Count-$shown)+' more line changes.'))}
+    }
+    $oldWeaponGap=$Before -match '(?im)^[ \t]*cl_crosshairgap_useweaponvalue[ \t]+' -and $After -notmatch '(?im)^[ \t]*cl_crosshairgap_useweaponvalue[ \t]+'
+    if($oldWeaponGap){
+        $lines.Add('')
+        $lines.Add('Warning: CS2 removed weapon-based gap and has no replacement. Only the captured cl_crosshair_gap value will remain.')
+    }
+    $oldOutlineThickness=$Before -match '(?im)^[ \t]*cl_crosshair_outlinethickness[ \t]+' -and $After -notmatch '(?im)^[ \t]*cl_crosshair_outlinethickness[ \t]+'
+    if($oldOutlineThickness){
+        $lines.Add('')
+        $lines.Add('Warning: The old outline-thickness value has no direct replacement. The captured cl_crosshair_drawoutline setting will remain.')
+    }
+    return [pscustomobject]@{Text=[string]::Join([Environment]::NewLine,$lines.ToArray());ChangeCount=$changes.Count;HasWarnings=($oldWeaponGap -or $oldOutlineThickness)}
+}
+
+$script:BackendRetryBlocked=@{}
+$script:BackendRetryWorker=$null
+$script:BackendSyncToken=$null
+function New-CafeBackendHealthWorker {
+    if(-not ('CafeBackendHealthWorker' -as [type])){
+        Add-Type -Language CSharp -TypeDefinition @'
+using System;
+using System.ComponentModel;
+using System.Net;
+
+public sealed class CafeBackendHealthWorker : BackgroundWorker {
+    public object RequestContext { get; set; }
+    public bool Healthy { get; private set; }
+    public CafeBackendHealthWorker() {
+        DoWork += delegate(object sender, DoWorkEventArgs e) {
+            try {
+                var request = (HttpWebRequest)WebRequest.Create((string)e.Argument);
+                request.Method = "GET";
+                request.Timeout = 3000;
+                request.ReadWriteTimeout = 3000;
+                request.AllowAutoRedirect = false;
+                using (var response = (HttpWebResponse)request.GetResponse()) {
+                    Healthy = response.StatusCode == HttpStatusCode.OK;
+                }
+            } catch { Healthy = false; }
+        };
+    }
+}
+'@
+    }
+    return (New-Object CafeBackendHealthWorker)
+}
+function Start-CafeBackendRetryHealthCheck {
+    if([string]::IsNullOrWhiteSpace([string]$script:BackendSyncToken)){return}
+    if($script:BackendRetryWorker -and $script:BackendRetryWorker.IsBusy){return}
+    $pending=$null
+    foreach($name in @($script:GamingProfiles.Keys)){
+        if(-not $script:PendingSync[$name] -or $script:PendingTarget[$name] -ne 'Backend' -or $script:BackendRetryBlocked[$name]){continue}
+        if(Test-Path -LiteralPath (Get-CafeBackendQueuePath -ProfileName $name) -PathType Leaf){$pending=[string]$name;break}
+    }
+    if(-not $pending){return}
+    $worker=New-CafeBackendHealthWorker
+    $worker.RequestContext=@{ProfileName=$pending;Token=[string]$script:BackendSyncToken}
+    $worker.Add_RunWorkerCompleted({
+        param($sender,$eventArgs)
+        $context=$sender.RequestContext
+        try{
+            if($sender.Healthy -and $context -is [System.Collections.IDictionary] -and
+               $script:PendingSync[[string]$context['ProfileName']]){
+                $profile=[string]$context['ProfileName']
+                try{
+                    $result=Sync-ProfileToBackend -ProfileName $profile -Token ([string]$context['Token'])
+                    if(-not $result.Canceled){
+                        [void]$script:BackendRetryBlocked.Remove($profile)
+                        Write-Log ($profile+' pending edit automatically synced to backend revision '+$result.Revision+'.')
+                        if($script:SelectedProfile -eq $profile){Update-SelectedProfileCard -Name $profile}
+                    }
+                }catch{
+                    $message=$_.Exception.Message
+                    if($message -match 'conflict|invalid|mismatch'){$script:BackendRetryBlocked[$profile]=$true}
+                    Write-Log ($profile+' backend retry is still pending: '+$message) 'WARN'
+                }
+            }
+        }finally{
+            if($context -is [System.Collections.IDictionary]){$context['Token']=$null}
+            $sender.RequestContext=$null
+            $sender.Dispose()
+            $script:BackendRetryWorker=$null
+        }
+    })
+    $script:BackendRetryWorker=$worker
+    $worker.RunWorkerAsync($script:BackendBaseUrl+'/v1/health')
+}
+function Get-CafeBackendQueuePath {
+    param([Parameter(Mandatory=$true)][string]$ProfileName)
+    if(-not $script:GamingProfiles.Contains($ProfileName)){throw 'Unknown pending backend profile.'}
+    return (Join-Path $env:LOCALAPPDATA ('CafeLauncher\backend-pending\'+$ProfileName+'.json'))
+}
+function Read-CafeBackendQueue {
+    param([Parameter(Mandatory=$true)][string]$ProfileName)
+    $path=Get-CafeBackendQueuePath -ProfileName $ProfileName
+    if(-not(Test-Path -LiteralPath $path -PathType Leaf)){return $null}
+    if((Get-Item -LiteralPath $path -ErrorAction Stop).Length -gt 4194304){throw 'Pending backend bundle exceeds the size limit.'}
+    $queue=Get-Content -LiteralPath $path -Raw -ErrorAction Stop | ConvertFrom-Json -ErrorAction Stop
+    if([int]$queue.SchemaVersion -ne 1 -or [string]$queue.ProfileName -cne $ProfileName -or
+       [string]$queue.Payload.profile.ProfileName -cne $ProfileName -or
+       [string]$queue.Payload.graphics.ProfileName -cne $ProfileName -or
+       [int]$queue.Payload.expectedRevision -lt 1 -or
+       [string]::IsNullOrWhiteSpace([string]$queue.Payload.cfg)){
+        throw 'Pending backend bundle is invalid; local edits were kept.'
+    }
+    return $queue
+}
+function Save-CafeBackendQueue {
+    param([Parameter(Mandatory=$true)][string]$ProfileName,[Parameter(Mandatory=$true)]$Payload)
+    $path=Get-CafeBackendQueuePath -ProfileName $ProfileName
+    $directory=Split-Path -Parent $path
+    if(-not(Test-Path -LiteralPath $directory)){[void](New-Item -ItemType Directory -Path $directory -Force -ErrorAction Stop)}
+    $temporary=Join-Path $directory ($ProfileName+'.'+[Guid]::NewGuid().ToString('N')+'.tmp')
+    try{
+        $queue=[ordered]@{SchemaVersion=1;ProfileName=$ProfileName;Payload=$Payload}
+        $json=$queue|ConvertTo-Json -Depth 9
+        if([Text.Encoding]::UTF8.GetByteCount($json) -gt 4194304){throw 'Pending backend bundle exceeds the size limit.'}
+        [IO.File]::WriteAllText($temporary,$json,(New-Object Text.UTF8Encoding($false)))
+        Move-Item -LiteralPath $temporary -Destination $path -Force -ErrorAction Stop
+    }finally{if(Test-Path -LiteralPath $temporary){Remove-Item -LiteralPath $temporary -Force -ErrorAction SilentlyContinue}}
+}
+function Clear-CafeBackendQueue {
+    param([Parameter(Mandatory=$true)][string]$ProfileName)
+    $path=Get-CafeBackendQueuePath -ProfileName $ProfileName
+    if(Test-Path -LiteralPath $path -PathType Leaf){Remove-Item -LiteralPath $path -Force -ErrorAction Stop}
+}
+function Get-CafeBackendCfgBase {
+    param([Parameter(Mandatory=$true)][string]$ProfileName,[Parameter(Mandatory=$true)]$Snapshot)
+    $cfg=[string]$Snapshot.Cfg
+    if($script:PendingProfileCfgRestore.ContainsKey($ProfileName)){$cfg=[string]$script:PendingProfileCfgRestore[$ProfileName]}
+    if($cfg -match "`0" -or [Text.Encoding]::UTF8.GetByteCount($cfg) -gt 2097152){throw 'Profile CFG restore is invalid or exceeds the size limit.'}
+    [void](Get-CafeCS2CfgSensitivity -Content $cfg)
+    return $cfg
+}
+function New-CafeBackendPayload {
+    param([Parameter(Mandatory=$true)][string]$ProfileName,[scriptblock]$ConfirmCfgChanges)
+    if(-not $script:BackendRevisions.ContainsKey($ProfileName)){
+        throw 'No verified backend revision is saved for this profile. Keep the local edit, review the backend version, then retry.'
+    }
+    $expected=[int]$script:BackendRevisions[$ProfileName]
+    $snapshot=Get-CafeCloudSnapshot -ProfileName $ProfileName -ForceRefresh
+    if($snapshot.Revision -ne $expected){throw ('Backend profile changed from revision '+$expected+' to '+$snapshot.Revision+'. Review before retrying; local edits were kept.')}
+    $values=Export-ProfileValues -ProfileName $ProfileName
+    if($null -eq $values -or $values -isnot [System.Collections.IDictionary]){throw 'Local profile values are invalid.'}
+    $cfgName=[string]$script:GamingProfiles[$ProfileName].ConfigFile
+    $profile=[ordered]@{SchemaVersion=1;ProfileName=$ProfileName}
+    foreach($key in @($values.Keys)){$profile[$key]=$values[$key]}
+    $profile['CfgDownloadUrl']='/v1/cfg/'+$cfgName
+    if(-not $script:GraphicsPresets.Contains($ProfileName)){throw 'No local graphics preset is available.'}
+    $preset=ConvertTo-CafeGraphicsPreset -ProfileName $ProfileName -Preset $script:GraphicsPresets[$ProfileName]
+    $graphics=[ordered]@{SchemaVersion=1;ProfileName=$ProfileName;DisplayPolicy='ApplyPreset';RefreshPolicy=[string]$preset.RefreshPolicy;ScalingMode=[int]$preset.ScalingMode;Settings=$preset.Settings}
+    $cfg=Get-CafeBackendCfgBase -ProfileName $ProfileName -Snapshot $snapshot
+    $convars=$script:CapturedCS2Convars[$ProfileName]
+    $binds=$script:CapturedCS2Binds[$ProfileName]
+    if($convars -and $convars.Count){$cfg=Set-CafeCapturedConvarsInCfg -Content $cfg -Values $convars}
+    if($binds -and $binds.Count){$cfg=Set-CafeCapturedBindsInCfg -Content $cfg -Binds $binds}
+    if($script:PendingCfgSensitivity.ContainsKey($ProfileName)){
+        $sensitivity=ConvertTo-CafeCS2Sensitivity -Value ([string]$script:PendingCfgSensitivity[$ProfileName])
+        $cfg=Set-CS2CfgSensitivityText -Content $cfg -Sensitivity $sensitivity
+    }
+    $voice=[string]$values['VoicePushToTalkKey']
+    if($voice){$cfg=Set-CafeVoiceBindingInCfg -Content $cfg -Key $voice}
+    [void](Get-CafeCS2CfgSensitivity -Content $cfg)
+    if($cfg -cne [string]$snapshot.Cfg -and $ConfirmCfgChanges){
+        $preview=Get-CafeCfgChangePreview -CfgName $cfgName -Before ([string]$snapshot.Cfg) -After $cfg
+        if(-not (& $ConfirmCfgChanges $preview)){return [pscustomobject]@{Canceled=$true}}
+    }
+    return [pscustomobject]@{Canceled=$false;Payload=([ordered]@{expectedRevision=$expected;profile=$profile;graphics=$graphics;cfg=$cfg})}
+}
+function Test-CafeBackendBundleMatch {
+    param([Parameter(Mandatory=$true)]$Payload,[Parameter(Mandatory=$true)]$Snapshot)
+    if([string]$Payload.cfg -cne [string]$Snapshot.Cfg){return $false}
+    foreach($property in $Payload.profile.PSObject.Properties){
+        $remote=$Snapshot.Profile.PSObject.Properties[$property.Name]
+        if(-not $remote){return $false}
+        if((ConvertTo-Json -InputObject $property.Value -Compress -Depth 8) -cne
+           (ConvertTo-Json -InputObject $remote.Value -Compress -Depth 8)){return $false}
+    }
+    $expectedGraphics=ConvertTo-CafeGraphicsPreset -ProfileName ([string]$Payload.profile.ProfileName) -Preset $Payload.graphics
+    $actualGraphics=$Snapshot.Graphics
+    if([string]$expectedGraphics.RefreshPolicy -cne [string]$actualGraphics.RefreshPolicy -or
+       [int]$expectedGraphics.ScalingMode -ne [int]$actualGraphics.ScalingMode){return $false}
+    foreach($key in $expectedGraphics.Settings.Keys){
+        if(-not $actualGraphics.Settings.Contains($key) -or [int]$expectedGraphics.Settings[$key] -ne [int]$actualGraphics.Settings[$key]){return $false}
+    }
+    return ($expectedGraphics.Settings.Count -eq $actualGraphics.Settings.Count)
+}
+function Complete-CafeBackendSync {
+    param([Parameter(Mandatory=$true)][string]$ProfileName,[Parameter(Mandatory=$true)]$Snapshot)
+    $remote=ConvertFrom-Json -InputObject ($Snapshot.Profile|ConvertTo-Json -Depth 6 -Compress) -ErrorAction Stop
+    $remote.CfgDownloadUrl=($script:BackendBaseUrl+'/v1/cfg/'+[string]$script:GamingProfiles[$ProfileName].ConfigFile)
+    Import-ProfileValues -ProfileName $ProfileName -SavedProfile $remote -SourceLabel 'Backend'
+    $script:GraphicsPresets[$ProfileName]=$Snapshot.Graphics
+    $script:GamingProfiles[$ProfileName].ScalingMode=[int]$Snapshot.Graphics.ScalingMode
+    $script:BackendRevisions[$ProfileName]=[int]$Snapshot.Revision
+    $script:BackendSnapshots[$ProfileName]=$Snapshot
+    $script:PendingSync[$ProfileName]=$false
+    try{Save-ProfileSettings}catch{$script:PendingSync[$ProfileName]=$true;throw}
+    if($script:BackendRevisionRollbackApprovals.ContainsKey($ProfileName) -and
+       [int]$Snapshot.Revision -ge [int]$script:BackendRevisionRollbackApprovals[$ProfileName]){
+        [void]$script:BackendRevisionRollbackApprovals.Remove($ProfileName)
+    }
+    [void]$script:PendingCfgSensitivity.Remove($ProfileName)
+    [void]$script:PendingProfileCfgRestore.Remove($ProfileName)
+    [void]$script:CapturedCS2Convars.Remove($ProfileName)
+    [void]$script:CapturedCS2Binds.Remove($ProfileName)
+    [void]$script:PendingTarget.Remove($ProfileName)
+    Clear-CafeBackendQueue -ProfileName $ProfileName
+    Write-Log ($ProfileName+' backend revision '+$Snapshot.Revision+' read-back verified; local pending edit cleared.')
+}
+function Sync-ProfileToBackend {
+    param([Parameter(Mandatory=$true)][string]$ProfileName,[Parameter(Mandatory=$true)][string]$Token,[scriptblock]$ConfirmCfgChanges)
+    if(-not $script:GamingProfiles.Contains($ProfileName)){throw 'Unknown backend profile.'}
+    if($script:PendingTarget[$ProfileName] -eq 'GitHubLegacy'){
+        throw 'This edit was saved by the older GitHub-based launcher. Resolve or export it before backend sync; it will not be redirected automatically.'
+    }
+    if($Token.Length -lt 32){throw 'A backend sync token is required.'}
+    $queue=Read-CafeBackendQueue -ProfileName $ProfileName
+    if(-not $queue){
+        $created=New-CafeBackendPayload -ProfileName $ProfileName -ConfirmCfgChanges $ConfirmCfgChanges
+        if($created.Canceled){return [pscustomobject]@{Canceled=$true}}
+        Save-CafeBackendQueue -ProfileName $ProfileName -Payload $created.Payload
+        $queue=Read-CafeBackendQueue -ProfileName $ProfileName
+    }
+    $payload=$queue.Payload
+    $current=Get-CafeBackendSnapshot -ProfileName $ProfileName
+    if($current.Revision -ne [int]$payload.expectedRevision){
+        if(Test-CafeBackendBundleMatch -Payload $payload -Snapshot $current){
+            Complete-CafeBackendSync -ProfileName $ProfileName -Snapshot $current
+            return [pscustomobject]@{Canceled=$false;Revision=$current.Revision;AlreadyAccepted=$true}
+        }
+        throw ('Backend revision conflict: expected '+$payload.expectedRevision+', current '+$current.Revision+'. Local edits remain pending for review.')
+    }
+    $uri=$script:BackendBaseUrl+'/v1/profiles/'+$ProfileName+'/sync'
+    $headers=@{Authorization=('Bearer '+$Token);Accept='application/json'}
+    try{
+        [Net.ServicePointManager]::SecurityProtocol=[Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
+        $result=Invoke-RestMethod -Uri $uri -Method Put -Headers $headers -ContentType 'application/json' -Body ($payload|ConvertTo-Json -Depth 9 -Compress) -TimeoutSec 20 -MaximumRedirection 0 -ErrorAction Stop
+        if([string]$result.profile -cne $ProfileName -or [int]$result.revision -lt 1){throw 'Backend did not confirm a valid profile revision.'}
+        $readback=Get-CafeBackendSnapshot -ProfileName $ProfileName
+        if($readback.Revision -ne [int]$result.revision -or -not(Test-CafeBackendBundleMatch -Payload $payload -Snapshot $readback)){
+            throw 'Backend accepted the request, but read-back did not match. Local edits remain pending for retry.'
+        }
+        Complete-CafeBackendSync -ProfileName $ProfileName -Snapshot $readback
+        return [pscustomobject]@{Canceled=$false;Revision=$readback.Revision;AlreadyAccepted=$false}
+    }catch{
+        $responseProperty=$_.Exception.PSObject.Properties['Response']
+        if($responseProperty -and $responseProperty.Value){
+            $status=[int]$responseProperty.Value.StatusCode
+            if($status -eq 401 -or $status -eq 403){$script:BackendSyncToken=$null}
+            if($status -eq 409){throw 'Backend revision conflict. Local edits remain pending; review the current backend profile before retrying.'}
+        }
+        throw
+    }finally{$headers.Authorization=$null}
+}
+function Get-CafeBackendSyncToken {
+    param($OwnerWindow)
+    if(-not [string]::IsNullOrWhiteSpace([string]$script:BackendSyncToken)){return [string]$script:BackendSyncToken}
+    $dialog=New-Object System.Windows.Forms.Form
+    $dialog.Text='Backend sync authorization';$dialog.ClientSize=New-Object System.Drawing.Size(440,150)
+    $dialog.StartPosition='CenterParent';$dialog.FormBorderStyle='FixedDialog';$dialog.MaximizeBox=$false;$dialog.MinimizeBox=$false
+    $label=New-Object System.Windows.Forms.Label
+    $label.Text='Enter the backend sync token for this session. It will not be saved.'
+    $label.Location=New-Object System.Drawing.Point(16,16);$label.Size=New-Object System.Drawing.Size(410,38)
+    $dialog.Controls.Add($label)
+    $field=New-Object System.Windows.Forms.TextBox
+    $field.Location=New-Object System.Drawing.Point(16,61);$field.Size=New-Object System.Drawing.Size(408,25)
+    $field.UseSystemPasswordChar=$true
+    $dialog.Controls.Add($field)
+    $ok=New-Object System.Windows.Forms.Button
+    $ok.Text='Continue';$ok.Location=New-Object System.Drawing.Point(208,105);$ok.Size=New-Object System.Drawing.Size(100,30)
+    $ok.DialogResult=[System.Windows.Forms.DialogResult]::OK;$dialog.Controls.Add($ok)
+    $cancel=New-Object System.Windows.Forms.Button
+    $cancel.Text='Cancel';$cancel.Location=New-Object System.Drawing.Point(324,105);$cancel.Size=New-Object System.Drawing.Size(100,30)
+    $cancel.DialogResult=[System.Windows.Forms.DialogResult]::Cancel;$dialog.Controls.Add($cancel)
+    $dialog.AcceptButton=$ok;$dialog.CancelButton=$cancel
+    try{
+        if($dialog.ShowDialog($OwnerWindow) -ne [System.Windows.Forms.DialogResult]::OK){return $null}
+        $token=[string]$field.Text
+        if($token.Length -lt 32){throw 'Backend sync token must be at least 32 characters.'}
+        $script:BackendSyncToken=$token
+        return $token
+    }finally{$field.Clear();$dialog.Dispose()}
+}
+function Sync-ProfileToGitHub {
+    param([Parameter(Mandatory=$true)][string]$ProfileName, [Parameter(Mandatory=$true)][string]$Token,[scriptblock]$ConfirmCfgChanges)
+    if (-not $script:GamingProfiles.Contains($ProfileName)) { throw "Unknown profile: $ProfileName" }
+    $cfgName=[string]$script:GamingProfiles[$ProfileName].ConfigFile
+    $expectedCfg=(($ProfileName -replace 'Mode$','').ToLowerInvariant()+'.cfg')
+    if($cfgName -ne $expectedCfg -or $cfgName -notmatch '^[a-z0-9_-]+\.cfg$'){
+        throw ('Refusing to modify unexpected CFG filename: '+$cfgName)
+    }
+    $path = "profiles/$ProfileName.json"
+    $uri = "https://api.github.com/repos/$($script:GithubRepo)/contents/$path"
+    $graphicsPath="graphics/$ProfileName.json"
+    $graphicsUri="https://api.github.com/repos/$($script:GithubRepo)/contents/$graphicsPath"
+    $headers = @{
+        'Authorization'="Bearer $Token"
+        'Accept'='application/vnd.github+json'
+        'User-Agent'='CafeLauncher-ProfileSync'
+        'X-GitHub-Api-Version'='2022-11-28'
+        'Cache-Control'='no-cache'
+        Pragma='no-cache'
+    }
+    $existingSha = $null
+    $existingGraphicsSha=$null
+    $currentGraphics=$null
+    $graphicsUploaded=$false
+    $profileUploaded=$false
+    $cfgBody=$null
+    $cfgUploaded=$false
+    $readbackFailed=$false
+    $cfgStatus='validated and left unchanged'
+    $capturedConvars=$null
+    if($script:CapturedCS2Convars.ContainsKey($ProfileName)){$capturedConvars=$script:CapturedCS2Convars[$ProfileName]}
+    $capturedBinds=$null
+    if($script:CapturedCS2Binds.ContainsKey($ProfileName)){$capturedBinds=$script:CapturedCS2Binds[$ProfileName]}
+    [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
+    try {
+        $current = Invoke-CafeGitHubRestMethod -Uri ($uri + '?ref=' + $script:GithubBranch) -Method Get -Headers $headers -TimeoutSec 20 -MaximumRedirection 0
+        $existingSha = [string]$current.sha
+    } catch {
+        $status = $null
+        $responseProp=$_.Exception.PSObject.Properties['Response']
+        if($responseProp -and $responseProp.Value){$status=[int]$responseProp.Value.StatusCode}
+        if ($status -ne 404) { throw "GitHub authorization or file read failed (HTTP $status)." }
+    }
+
+    try {
+        $currentGraphics=Invoke-CafeGitHubRestMethod -Uri ($graphicsUri+'?ref='+$script:GithubBranch) -Method Get -Headers $headers -TimeoutSec 20 -MaximumRedirection 0
+        if($currentGraphics.type -ne 'file' -or $currentGraphics.path -ne $graphicsPath -or
+           [string]$currentGraphics.sha -notmatch '^[a-fA-F0-9]{40}$' -or
+           $currentGraphics.encoding -ne 'base64' -or [string]::IsNullOrWhiteSpace([string]$currentGraphics.content) -or
+           [int64]$currentGraphics.size -gt 1048576){throw ('Invalid GitHub graphics metadata for '+$graphicsPath)}
+        $existingGraphicsSha=[string]$currentGraphics.sha
+    }catch{
+        $status=$null
+        $responseProp=$_.Exception.PSObject.Properties['Response']
+        if($responseProp -and $responseProp.Value){$status=[int]$responseProp.Value.StatusCode}
+        if($status -ne 404){throw ('GitHub graphics preset read failed (HTTP '+$status+'): '+$_.Exception.Message)}
+    }
+
+    $payload = [ordered]@{ SchemaVersion=1; ProfileName=$ProfileName }
+    $values = Export-ProfileValues -ProfileName $ProfileName
+    if ($null -eq $values -or $values -isnot [System.Collections.IDictionary]) {
+        throw "Cannot sync ${ProfileName}: the profile exporter returned no valid settings."
+    }
+    foreach ($key in @($values.Keys)) { $payload[$key] = $values[$key] }
+    $json = $payload | ConvertTo-Json -Depth 5
+    $body = @{
+        message="Update $ProfileName settings from CafeLauncher"
+        content=[Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($json + "`n"))
+        branch=$script:GithubBranch
+    }
+    if ($existingSha) { $body.sha = $existingSha }
+    $graphicsPreset=Get-ProfileGraphicsPreset -ProfileName $ProfileName
+    $graphicsPreset=ConvertTo-CafeGraphicsPreset -ProfileName $ProfileName -Preset $graphicsPreset
+    $graphicsPayload=[ordered]@{
+        SchemaVersion=1;ProfileName=$ProfileName;DisplayPolicy='ApplyPreset'
+        RefreshPolicy=[string]$graphicsPreset.RefreshPolicy;ScalingMode=[int]$graphicsPreset.ScalingMode
+        Settings=$graphicsPreset.Settings
+    }
+    $graphicsJson=$graphicsPayload|ConvertTo-Json -Depth 6
+    $graphicsChanged=$true
+    if($currentGraphics){
+        try{
+            $currentGraphicsJson=[Text.Encoding]::UTF8.GetString([Convert]::FromBase64String(([string]$currentGraphics.content -replace '\s','')))|ConvertFrom-Json -ErrorAction Stop
+            $currentGraphicsPreset=ConvertTo-CafeGraphicsPreset -ProfileName $ProfileName -Preset $currentGraphicsJson
+            $currentGraphicsPayload=[ordered]@{
+                SchemaVersion=1;ProfileName=$ProfileName;DisplayPolicy='ApplyPreset'
+                RefreshPolicy=[string]$currentGraphicsPreset.RefreshPolicy;ScalingMode=[int]$currentGraphicsPreset.ScalingMode
+                Settings=$currentGraphicsPreset.Settings
+            }
+            $graphicsChanged=(($currentGraphicsPayload|ConvertTo-Json -Depth 6 -Compress) -cne ($graphicsPayload|ConvertTo-Json -Depth 6 -Compress))
+        }catch{
+            $graphicsChanged=$true
+        }
+    }
+    $graphicsBody=@{
+        message="Update $ProfileName CS2 graphics preset from CafeLauncher"
+        content=[Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($graphicsJson+"`n"))
+        branch=$script:GithubBranch
+    }
+    if($existingGraphicsSha){$graphicsBody.sha=$existingGraphicsSha}
+    $cfgRemote=Get-GitHubCfgFromContentsApi -Repo $script:GithubRepo -Branch $script:GithubBranch -Path $cfgName -Headers $headers
+    $cfgText=[string]$cfgRemote.Content
+    $cfgSensitivity=[string]$cfgRemote.Sensitivity
+    $sensValue=$null
+    if($script:PendingCfgSensitivity.ContainsKey($ProfileName)){
+        $sensValue=ConvertTo-CafeCS2Sensitivity -Value ([string]$script:PendingCfgSensitivity[$ProfileName])
+    }elseif($capturedConvars -and $capturedConvars.Contains('sensitivity')){
+        $sensValue=ConvertTo-CafeCS2Sensitivity -Value ([string]$capturedConvars['sensitivity'])
+    }
+    $voiceKey=[string]$values['VoicePushToTalkKey']
+    $newCfgText=$cfgText
+    if($capturedConvars -and $capturedConvars.Count -gt 0){$newCfgText=Set-CafeCapturedConvarsInCfg -Content $newCfgText -Values $capturedConvars}
+    if($capturedBinds -and $capturedBinds.Count -gt 0){$newCfgText=Set-CafeCapturedBindsInCfg -Content $newCfgText -Binds $capturedBinds}
+    if($null -ne $sensValue){$newCfgText=Set-CS2CfgSensitivityText -Content $newCfgText -Sensitivity $sensValue}
+    if($voiceKey){$newCfgText=Set-CafeVoiceBindingInCfg -Content $newCfgText -Key $voiceKey}
+    $finalSensitivity=Get-CafeCS2CfgSensitivity -Content $newCfgText
+    if($newCfgText -cne $cfgText){
+        $cfgUri="https://api.github.com/repos/$($script:GithubRepo)/contents/$cfgName"
+        $cfgBody=@{
+            message="Sync $cfgName captured CS2 settings from CafeLauncher"
+            content=[Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($newCfgText))
+            branch=$script:GithubBranch
+            sha=[string]$cfgRemote.BlobSha
+        }
+    }elseif($null -ne $sensValue){
+        $cfgStatus='already has the requested sensitivity'
+    }
+    try {
+        if($cfgBody -and $ConfirmCfgChanges){
+            $cfgPreview=Get-CafeCfgChangePreview -CfgName $cfgName -Before $cfgText -After $newCfgText
+            if(-not (& $ConfirmCfgChanges $cfgPreview)){
+                return [pscustomobject]@{Canceled=$true;Preview=$cfgPreview}
+            }
+        }
+        if($cfgBody){
+            $cfgResponse=Invoke-CafeGitHubRestMethod -Uri $cfgUri -Method Put -Headers $headers -ContentType 'application/json' -Body ($cfgBody | ConvertTo-Json -Depth 5 -Compress) -TimeoutSec 25 -MaximumRedirection 0
+            if(-not $cfgResponse.commit.sha){throw ('CFG write was not confirmed for '+$cfgName)}
+            $cfgUploaded=$true
+            $cfgStatus='updated selected CS2 sensitivity, convars, and binds'
+            Write-Log ("GitHub CFG settings saved to "+$cfgName+"; commit="+$cfgResponse.commit.sha)
+            $cfgReadback=Get-GitHubCfgFromContentsApi -Repo $script:GithubRepo -Branch $script:GithubBranch -Path $cfgName -Headers $headers
+            if($cfgReadback.Sensitivity -cne $finalSensitivity){throw 'GitHub did not confirm the requested CS2 sensitivity.'}
+            if($voiceKey -and (Get-CafeVoiceBindingFromCfg -Content $cfgReadback.Content) -cne $voiceKey){throw 'GitHub did not confirm the requested push-to-talk binding.'}
+            if($capturedBinds -and $capturedBinds.Count){$readbackBinds=Get-CafeCS2CfgBindMap -Content $cfgReadback.Content -Keys @($capturedBinds.Keys);foreach($key in $capturedBinds.Keys){if(-not $readbackBinds.ContainsKey($key) -or [string]$readbackBinds[$key] -cne [string]$capturedBinds[$key]){throw ('GitHub did not confirm captured bind '+$key+'.')}}}
+        }
+        $result = Invoke-CafeGitHubRestMethod -Uri $uri -Method Put -Headers $headers -ContentType 'application/json' -Body ($body | ConvertTo-Json -Depth 5 -Compress) -TimeoutSec 25 -MaximumRedirection 0
+        if (-not $result.commit.sha) { throw 'GitHub did not return a successful commit.' }
+        $profileUploaded=$true
+        if($graphicsChanged){
+            $graphicsResult=Invoke-CafeGitHubRestMethod -Uri $graphicsUri -Method Put -Headers $headers -ContentType 'application/json' -Body ($graphicsBody|ConvertTo-Json -Depth 6 -Compress) -TimeoutSec 25 -MaximumRedirection 0
+            if(-not $graphicsResult.commit.sha){throw ('GitHub did not confirm '+$graphicsPath+' update.')}
+            $graphicsUploaded=$true
+            Clear-ProfileGraphicsHistoryCache -ProfileName $ProfileName
+        }
+
+        $readbackFailed=$true
+        $fresh=[guid]::NewGuid().ToString('N')
+        $profileReadUrl=$uri+'?ref='+[Uri]::EscapeDataString([string]$script:GithubBranch)+'&fresh='+$fresh
+        $remoteProfile=Invoke-CafeGitHubRestMethod -Uri $profileReadUrl -Method Get -Headers $headers -TimeoutSec 20 -MaximumRedirection 0
+        if($remoteProfile.type -ne 'file' -or $remoteProfile.path -cne $path -or
+           $remoteProfile.encoding -ne 'base64' -or [string]$remoteProfile.sha -notmatch '^[a-fA-F0-9]{40}$' -or
+           [string]::IsNullOrWhiteSpace([string]$remoteProfile.content) -or [int64]$remoteProfile.size -gt 65536){
+            throw ('GitHub returned invalid profile read-back metadata for '+$path)
+        }
+        $remoteProfileJson=[Text.Encoding]::UTF8.GetString([Convert]::FromBase64String(([string]$remoteProfile.content -replace '\s','')))
+        $verifiedProfile=ConvertFrom-Json -InputObject $remoteProfileJson -ErrorAction Stop
+        if($verifiedProfile.ProfileName -cne $ProfileName -or [int]$verifiedProfile.SchemaVersion -ne 1){
+            throw ('GitHub profile read-back identity/schema did not match '+$ProfileName)
+        }
+        if($verifiedProfile.PSObject.Properties['CS2Sensitivity']){throw 'GitHub profile still contains the retired CS2Sensitivity field.'}
+        foreach($key in @($values.Keys)){
+            $remoteProperty=$verifiedProfile.PSObject.Properties[$key]
+            if(-not $remoteProperty){throw ('GitHub profile read-back is missing '+$key)}
+            $expectedValue=ConvertTo-Json -InputObject $values[$key] -Compress -Depth 5
+            $actualValue=ConvertTo-Json -InputObject $remoteProperty.Value -Compress -Depth 5
+            if($actualValue -cne $expectedValue){throw ('GitHub profile read-back mismatch for '+$key)}
+        }
+
+        $graphicsReadUrl=$graphicsUri+'?ref='+[Uri]::EscapeDataString([string]$script:GithubBranch)+'&fresh='+$fresh
+        $remoteGraphics=Invoke-CafeGitHubRestMethod -Uri $graphicsReadUrl -Method Get -Headers $headers -TimeoutSec 20 -MaximumRedirection 0
+        if($remoteGraphics.type -ne 'file' -or $remoteGraphics.path -cne $graphicsPath -or
+           $remoteGraphics.encoding -ne 'base64' -or [string]$remoteGraphics.sha -notmatch '^[a-fA-F0-9]{40}$' -or
+           [string]::IsNullOrWhiteSpace([string]$remoteGraphics.content) -or [int64]$remoteGraphics.size -gt 1048576){
+            throw ('GitHub returned invalid graphics read-back metadata for '+$graphicsPath)
+        }
+        $remoteGraphicsJson=[Text.Encoding]::UTF8.GetString([Convert]::FromBase64String(([string]$remoteGraphics.content -replace '\s','')))
+        $verifiedGraphics=ConvertTo-CafeGraphicsPreset -ProfileName $ProfileName -Preset (ConvertFrom-Json -InputObject $remoteGraphicsJson -ErrorAction Stop)
+        $verifiedGraphicsPayload=[ordered]@{
+            SchemaVersion=1;ProfileName=$ProfileName;DisplayPolicy='ApplyPreset'
+            RefreshPolicy=[string]$verifiedGraphics.RefreshPolicy;ScalingMode=[int]$verifiedGraphics.ScalingMode
+            Settings=$verifiedGraphics.Settings
+        }
+        if(($verifiedGraphicsPayload|ConvertTo-Json -Depth 6 -Compress) -cne ($graphicsPayload|ConvertTo-Json -Depth 6 -Compress)){
+            throw ('GitHub graphics read-back does not match the selected preset in '+$graphicsPath)
+        }
+
+        foreach($key in @($values.Keys)){
+            $verifiedProperty=$verifiedProfile.PSObject.Properties[$key]
+            $script:GamingProfiles[$ProfileName][$key]=$verifiedProperty.Value
+        }
+        $script:GraphicsPresets[$ProfileName]=$verifiedGraphics
+        $script:GamingProfiles[$ProfileName].ScalingMode=[int]$verifiedGraphics.ScalingMode
+        [void]$script:PendingCfgSensitivity.Remove($ProfileName)
+        if($script:CapturedCS2Convars.ContainsKey($ProfileName)){[void]$script:CapturedCS2Convars.Remove($ProfileName)}
+        if($script:CapturedCS2Binds.ContainsKey($ProfileName)){[void]$script:CapturedCS2Binds.Remove($ProfileName)}
+        $script:VerifiedProfileState[$ProfileName]=@{BlobSha=[string]$remoteProfile.sha;CommitSha=[string]$result.commit.sha}
+        $readbackFailed=$false
+        if($graphicsChanged){
+            Write-Log ("GitHub sync and read-back verified: "+$path+" and "+$graphicsPath+"; "+$cfgName+" "+$cfgStatus+"; profile commit="+$result.commit.sha+"; graphics commit="+$graphicsResult.commit.sha)
+        }else{
+            Write-Log ("GitHub sync and read-back verified: "+$path+" updated; "+$graphicsPath+" already matched the selected preset; no redundant graphics revision created.")
+        }
+    } catch {
+        $status = $null
+        $responseProp=$_.Exception.PSObject.Properties['Response']
+        if($responseProp -and $responseProp.Value){$status=[int]$responseProp.Value.StatusCode}
+        $detail=if ($status -eq 401 -or $status -eq 403) {
+            'GitHub refused the token. Check Contents: Read and write permission.'
+        } elseif($status -eq 409 -or $status -eq 422) {
+            'GitHub file versions changed; reload and retry.'
+        } else { $_.Exception.Message }
+        if($readbackFailed){
+            throw ("GitHub accepted the upload, but read-back verification failed. Local settings remain pending; retry Save & Sync. "+$detail)
+        }
+        if($cfgUploaded -or $profileUploaded){
+            $savedFiles=New-Object 'System.Collections.Generic.List[string]'
+            $remainingFiles=New-Object 'System.Collections.Generic.List[string]'
+            if($cfgUploaded){$savedFiles.Add($cfgName)}elseif($cfgBody){$remainingFiles.Add($cfgName)}
+            if($profileUploaded){$savedFiles.Add($path)}else{$remainingFiles.Add($path)}
+            if($graphicsUploaded){$savedFiles.Add($graphicsPath)}elseif($graphicsChanged){$remainingFiles.Add($graphicsPath)}
+            throw ("PARTIAL SYNC: saved ["+($savedFiles -join ', ')+"]. Not confirmed ["+($remainingFiles -join ', ') +"]. Retry Save & Sync. "+$detail)
+        }
+        throw ("GitHub sync failed; neither file was confirmed updated. "+$detail)
+    } finally {
+        $headers.Authorization = $null
+        $body.content = $null
+        if($cfgBody){$cfgBody.content=$null}
+        if($graphicsBody){$graphicsBody.content=$null}
+    }
+}

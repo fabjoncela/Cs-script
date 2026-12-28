@@ -117,9 +117,22 @@ try{
         Assert-True ($info.EnvironmentVariables['CAFE_MANAGED_LAUNCH'] -ceq '1' -and -not $info.EnvironmentVariables.ContainsKey('CAFE_HOME_PLAY_V2_ACTION')) 'Desktop scrubs action/self-update inputs and sets only managed launch hint.'
         Assert-True ($info.FileName -ceq (Join-Path ([Environment]::SystemDirectory) 'WindowsPowerShell\v1.0\powershell.exe') -and $info.CreateNoWindow -and -not $info.UseShellExecute) 'Fixed hidden PowerShell payload runner; no file association.'
     }finally{$env:CAFE_HOME_PLAY_V2_ACTION=$saved}
+    $guardPath=Join-Path $root 'desktop-local-in-doubt.lock'
+    $invoke.WaitForExit={$false}
+    Assert-True ((Invoke-CafeManagedDesktopLaunch @invoke).Status -ceq 'SessionUnknown') 'Unknown child exit is explicit.'
+    Assert-True ([IO.File]::Exists($guardPath)) 'Unknown exit retains a durable guard after releasing leases.'
+    Assert-True (-not (Test-CafeManagedDesktopSessionIdle -Root $root)) 'Update idleness fails closed after unknown desktop exit.'
+    Assert-True ((Invoke-CafeManagedDesktopLaunch @invoke).Status -ceq 'DesktopBusy') 'A second Desktop launch does not start after uncertainty.'
+    [IO.File]::Delete($guardPath) # Test-only recovery: the child is a disposable memory stream.
+    $invoke.StartVerified={throw 'Fixture lost process start acknowledgment'}
+    Assert-True ((Invoke-CafeManagedDesktopLaunch @invoke).Status -ceq 'SessionUnknown') 'Uncertain process creation retains its protection.'
+    Assert-True (-not (Test-CafeManagedDesktopSessionIdle -Root $root)) 'An exception during creation cannot make the Desktop look idle.'
+    [IO.File]::Delete($guardPath)
+    $invoke.StartVerified=$start
+    $invoke.WaitForExit=$wait
     [IO.File]::AppendAllText($paired.LauncherPath,'# broken fixture')
     Assert-True ((Invoke-CafeManagedDesktopLaunch @invoke).Status -ceq 'ManagedUnavailable') 'A changed BAT fails closed even with a correct selection marker.'
-    Assert-True ($launches.Starts -eq 1) 'A corrupt file was not launched.'
+    Assert-True ($launches.Starts -eq 2) 'A corrupt file was not launched.'
     Write-Output 'Managed Desktop fixture passed; no apps started.'
 }finally{
     $item=Get-Item -LiteralPath $fixture -ErrorAction SilentlyContinue

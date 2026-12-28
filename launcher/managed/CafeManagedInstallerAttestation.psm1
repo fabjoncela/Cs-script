@@ -59,7 +59,7 @@ function Get-CafeAttestationArguments($Policy,[string]$Artifact,[string]$Root,[s
         '--cert-oidc-issuer','https://token.actions.githubusercontent.com','--predicate-type','https://slsa.dev/provenance/v1',
         '--deny-self-hosted-runners','--hostname','github.com')
 }
-function Invoke-CafeAttestationVerifier([string]$Verifier,[string[]]$Arguments,[string]$Folder) {
+function Start-CafeAttestationVerifierProcess([string]$Verifier,[string[]]$Arguments,[string]$Folder) {
     $start=[Diagnostics.ProcessStartInfo]::new($Verifier,($Arguments -join ' '))
     $start.WorkingDirectory=$Folder
     $start.UseShellExecute=$false
@@ -80,18 +80,60 @@ function Invoke-CafeAttestationVerifier([string]$Verifier,[string[]]$Arguments,[
     $e['USERPROFILE']=$Folder
     $e['TEMP']=$Folder
     $e['TMP']=$Folder
+    $clock=[Diagnostics.Stopwatch]::StartNew()
     $process=[Diagnostics.Process]::Start($start)
-    if(-not $process){return $false}
+    if(-not $process){return}
     try{
         $process.StandardInput.Close()
         $process.BeginOutputReadLine()
         $process.BeginErrorReadLine()
-        if(-not $process.WaitForExit(45000)){
-            try{$process.Kill();$null=$process.WaitForExit(3000)}catch{}
-            return $false
+        return @{Process=$process;Clock=$clock}
+    }catch{
+        Stop-CafeAttestationVerifierProcess @{Process=$process;Clock=$clock}
+        throw
+    }
+}
+
+function Wait-CafeAttestationVerifierProcess($Verifier,[ValidateRange(1,45000)][int]$TimeoutMilliseconds=45000){
+    if(-not $Verifier){return $false}
+    $remaining=[int][Math]::Max(0,($TimeoutMilliseconds-$Verifier.Clock.ElapsedMilliseconds))
+    if(-not $Verifier.Process.WaitForExit($remaining)){return $false}
+    return ($Verifier.Process.ExitCode -eq 0)
+}
+
+function Stop-CafeAttestationVerifierProcess($Verifier){
+    if(-not $Verifier){return}
+    try{
+        if(-not $Verifier.Process.HasExited){
+            try{$Verifier.Process.Kill();$null=$Verifier.Process.WaitForExit(3000)}catch{}
         }
-        return ($process.ExitCode -eq 0)
-    }finally{$process.Dispose()}
+    }finally{$Verifier.Process.Dispose()}
+}
+
+function Invoke-CafeAttestationVerifier([string]$Verifier,[string[]]$Arguments,[string]$Folder) {
+    $running=Start-CafeAttestationVerifierProcess $Verifier $Arguments $Folder
+    try{return (Wait-CafeAttestationVerifierProcess $running)}
+    finally{Stop-CafeAttestationVerifierProcess $running}
+}
+
+function Invoke-CafeRuntimeAttestationVerifierPair([string]$Verifier,$Policy,[string]$Manifest,[string]$Package,[string]$Root,[string]$Proof,[string]$Folder) {
+    # Each subject gets its own complete, exact gh invocation. Both read the
+    # held verifier/root/bundle/artifact files and have isolated config dirs.
+    # Start both before waiting; never accept one proof as the other.
+    $manifestCheck=$null;$packageCheck=$null
+    try{
+        $manifestCheck=Start-CafeAttestationVerifierProcess $Verifier (Get-CafeAttestationArguments $Policy $Manifest $Root $Proof) $Folder
+        if(-not $manifestCheck){return $false}
+        $packageCheck=Start-CafeAttestationVerifierProcess $Verifier (Get-CafeAttestationArguments $Policy $Package $Root $Proof) $Folder
+        if(-not $packageCheck){return $false}
+        if(-not (Wait-CafeAttestationVerifierProcess $manifestCheck)){return $false}
+        return (Wait-CafeAttestationVerifierProcess $packageCheck)
+    }finally{
+        # Failure, timeout or interruption never leaves an unobserved verifier
+        # running after its held artifact files are released.
+        try{Stop-CafeAttestationVerifierProcess $packageCheck}
+        finally{Stop-CafeAttestationVerifierProcess $manifestCheck}
+    }
 }
 function Start-CafeAttestedSetup([string]$Path) {
     $start=[Diagnostics.ProcessStartInfo]::new($Path)

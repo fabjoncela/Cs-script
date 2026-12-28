@@ -1,0 +1,41 @@
+# CAFE_ATTESTED_CORE_LAZY_SETTINGS_V1
+$script:CafeCoreSettingsReady=$false;$script:CafeCoreSettingsBuilding=$false;$script:CafeCoreSettingsCleanupFailed=$false
+$script:CafeCoreSettingsOwned=$null;$script:CafeCoreSettingsLayout=$null;$script:CafeCoreSettingsManagedUpdateButton=$null
+$script:CafeCoreSettingsUiNames=@(@@NAMES@@)
+foreach($name in $script:CafeCoreSettingsUiNames){Set-Variable -Name $name -Scope Script -Value $null}
+function Initialize-CafeCoreSettingsTab {
+    if($script:CafeCoreSettingsReady){return (-not $script:FaceitSettingsTab.IsDisposed -and $script:FaceitSettingsTab.Controls.Count -eq 1 -and [object]::ReferenceEquals($script:FaceitSettingsTab.Controls[0],$script:CafeCoreSettingsLayout))}
+    if($script:CafeCoreSettingsBuilding -or $script:CafeCoreSettingsCleanupFailed -or $script:FaceitSettingsTab.IsDisposed -or $script:FaceitSettingsTab.Controls.Count){return $false}
+    $ErrorActionPreference='Stop'
+    $script:CafeCoreSettingsBuilding=$true
+    $script:CafeCoreSettingsOwned=[Collections.Generic.List[System.Windows.Forms.Control]]::new()
+    $timing=0
+    try{
+        $timing=Start-CafeTimingOperation -Type 'Local' -Name 'Settings controls' -Group Later
+@@LABEL@@
+@@CONTROLS@@
+        if($script:CafeCoreSettingsOwned.Count -ne 33 -or $settingsScroll.Controls.Count -ne 10 -or $settingsLayout.Controls.Count -ne 2 -or $script:FaceitSettingsTab.Controls.Count){throw 'Unexpected Settings control inventory.'}
+        $script:FaceitSettingsTab.Controls.Add($settingsLayout)
+        $script:CafeCoreSettingsLayout=$settingsLayout
+        Complete-CafeTimingOperation -Id $timing -Outcome 'Success';$timing=0
+        $script:CafeCoreSettingsReady=$true
+        return $true
+    }catch{
+        if($timing){try{Complete-CafeTimingOperation -Id $timing -Outcome 'Failed'}catch{}}
+        for($i=$script:CafeCoreSettingsOwned.Count-1;$i -ge 0;$i--){
+            try{if(-not $script:CafeCoreSettingsOwned[$i].IsDisposed){$script:CafeCoreSettingsOwned[$i].Dispose()}}catch{$script:CafeCoreSettingsCleanupFailed=$true}
+        }
+        if(@($script:CafeCoreSettingsOwned|Where-Object {-not $_.IsDisposed}).Count -or $script:FaceitSettingsTab.Controls.Count){$script:CafeCoreSettingsCleanupFailed=$true}
+        $script:CafeCoreSettingsLayout=$null;$script:CafeCoreSettingsManagedUpdateButton=$null
+        foreach($name in $script:CafeCoreSettingsUiNames){Set-Variable -Name $name -Scope Script -Value $null}
+        try{Write-Log 'Settings controls could not be initialized. Select Settings again to retry, or restart Cafe.' 'WARN'}catch{}
+        return $false
+    }finally{$script:CafeCoreSettingsOwned=$null;$script:CafeCoreSettingsBuilding=$false}
+}
+$tabs.Add_Selecting({param($s,$e)
+    if($e.TabPage -eq $script:FaceitSettingsTab){
+        $e.Cancel=$true
+        if(Initialize-CafeCoreSettingsTab){try{Update-FaceitSettingsPanel;$e.Cancel=$false}catch{Write-Log 'Settings check failed.' 'WARN'}}
+    }
+})
+# END_CAFE_ATTESTED_CORE_LAZY_SETTINGS_V1

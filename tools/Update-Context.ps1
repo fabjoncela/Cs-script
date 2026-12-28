@@ -25,7 +25,7 @@ $definitions=@(
         Path=$readmePath
         Name='README.md'
         Pattern='(?ms)^<!-- BEGIN GENERATED LAUNCHER RELEASE -->\r?\n.*?^<!-- END GENERATED LAUNCHER RELEASE -->'
-        BlockFactory={ param($newline) "<!-- BEGIN GENERATED LAUNCHER RELEASE -->$newline> Launcher release: **$release**. Features depend on the PC's hardware, installed programs and user permissions.$newline<!-- END GENERATED LAUNCHER RELEASE -->" }
+        BlockFactory={ param($newline) "<!-- BEGIN GENERATED LAUNCHER RELEASE -->$newline> Portable launcher release: **$release**. Features depend on the PC's hardware, installed programs and user permissions.$newline<!-- END GENERATED LAUNCHER RELEASE -->" }
     }
 )
 

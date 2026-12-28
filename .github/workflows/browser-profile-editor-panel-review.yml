@@ -1,0 +1,43 @@
+name: Browser profile editor panel review
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - 'tools/browser_profile_editor_panel_review.mjs'
+      - 'tools/test_browser_profile_editor_panel_review.mjs'
+      - '.github/workflows/browser-profile-editor-panel-review.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  panel-review:
+    name: Inert typed profile editor DOM contract fixtures
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v7
+        with:
+          ref: ce3486fc36c6e1643e014c066341cb45bdc75545
+          path: editor-review
+          persist-credentials: false
+      - uses: actions/checkout@v7
+        with:
+          ref: 22f1474e7b605a00032b941dc3badd3fff2ae3ad
+          path: read-review
+          persist-credentials: false
+      - uses: actions/checkout@v7
+        with:
+          repository: fabjoncela/cafelauncher-backend
+          ref: 444b087fff698a17124ffcbd60d43efef8a08e9b
+          path: backend
+          persist-credentials: false
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.10'
+      - name: Test exact review-only panel with disposable GET fixture
+        run: python -B read-review/tools/observe_public_bundle_read_fixture.py --backend-checkout backend | node tools/test_browser_profile_editor_panel_review.mjs editor-review read-review

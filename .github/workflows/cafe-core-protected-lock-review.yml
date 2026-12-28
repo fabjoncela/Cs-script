@@ -1,0 +1,19 @@
+name: Review protected Core release lock credential
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  verify-only:
+    if: github.repository == 'fabjoncela/Cs-script' && github.ref == 'refs/heads/main'
+    environment: cafe-core-production
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Read exact policy only, no publishing
+        env:
+          GH_TOKEN: ${{ secrets.CAFE_CORE_IMMUTABILITY_READ_TOKEN }}
+        run: python launcher/managed/Read-CoreProtectedReleaseLock.py

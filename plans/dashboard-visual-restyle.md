@@ -78,3 +78,9 @@ The generated dashboard concept is in the Codex conversation that established th
 - `CAFE_RELEASE` is `2026.11.07.16`; the restyle is committed and pushed to `origin/main`.
 - `Test-CafeLauncher.ps1` checks that the owner-drawn tab handler uses `RectangleF` bounds with `DrawString`, covering the overload regression without relying on platform-specific WinForms painting. `Test-StartupApiTimings.ps1` and `Test-ContextFreshness.ps1` also pass.
 - The desktop capture tool could not target the launcher window, so compare a live screenshot at the reference size and DPI before calling the visual match pixel perfect.
+
+## Managed action status refinement (review source)
+
+The newer dropdown dashboard already uses simple native flat profile controls without rounded regions, custom paint or resize allocations; keep native tab/focus behavior. `New-Tile` retains the closed Core package-builder allocation anchor; profile actions use their own controls. These exact implementation notes are kept here to preserve the tight portable BAT/transition-seed byte cap.
+
+Only the managed action-card header changes: the existing title and colored state share one row, and existing action, step and last-result labels span both columns. The outer grid, selected-profile area, controls, action handlers, popup behavior, and Web Runner/portable execution paths remain unchanged. Native disposable layout checks verify both header labels fit the minimum card width and the result area is not clipped; this is not a live screenshot or installed acceptance.

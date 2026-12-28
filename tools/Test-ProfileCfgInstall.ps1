@@ -9,7 +9,7 @@ $source=[string]::Join([Environment]::NewLine,[string[]]$lines[($marker+1)..($li
 $tokens=$null;$errors=$null
 $ast=[Management.Automation.Language.Parser]::ParseInput($source,[ref]$tokens,[ref]$errors)
 if(@($errors).Count){throw ('Launcher syntax failed: '+$errors[0].Message)}
-foreach($name in @('Get-CafeCfgFileSha256','ConvertTo-CafeCS2Sensitivity','Get-CafeCS2CfgSensitivity','Install-ProfileCfg')){
+foreach($name in @('Expand-CafeFeatureSource','Get-CafeCfgFileSha256','ConvertTo-CafeCS2Sensitivity','Get-CafeCS2CfgSensitivity','Install-ProfileCfg')){
     $functions=@($ast.FindAll({param($node)$node -is [Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -eq $name},$true))
     if($functions.Count -ne 1){throw ('Missing or duplicate production function: '+$name)}
     Invoke-Expression $functions[0].Extent.Text

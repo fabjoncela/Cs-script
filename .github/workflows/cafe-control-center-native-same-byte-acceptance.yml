@@ -1,0 +1,57 @@
+name: Independent Control Center exact same-byte disposable acceptance
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/cafe-control-center-native-same-byte-acceptance.yml'
+      - 'launcher/control-center/*SameBytes*'
+  workflow_dispatch:
+    inputs:
+      confirmation:
+        description: Type DISPOSABLE-ONLY-NO-ACTIVATION
+        required: true
+        type: string
+permissions:
+  contents: read
+  actions: read
+jobs:
+  source-review:
+    if: github.repository == 'fabjoncela/Cs-script'
+    runs-on: windows-2025
+    timeout-minutes: 4
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Test hosted guard and fixture source only
+        shell: powershell
+        run: ./launcher/control-center/Test-CafeCenterHostedSameBytesSource.ps1
+  native-disposable-review:
+    if: github.repository == 'fabjoncela/Cs-script' && github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.confirmation == 'DISPOSABLE-ONLY-NO-ACTIVATION'
+    needs: source-review
+    runs-on: windows-2025
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Prepare exact retained archives and independent verifier
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CAFE_CENTER_HOSTED_ACCEPTANCE: ${{ inputs.confirmation }}
+        run: ./launcher/control-center/Prepare-CafeCenterHostedSameBytesFixture.ps1
+      - name: Genuine hosted standard-user native enrollment disposable review
+        shell: powershell
+        env:
+          CAFE_CENTER_HOSTED_ACCEPTANCE: ${{ inputs.confirmation }}
+        run: ./launcher/control-center/Invoke-CafeCenterHostedSameBytesFixture.ps1
+      - name: Retain test-only result (not owner consent or paired acceptance)
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: cafe-control-center-native-same-byte-test-only-${{ github.run_id }}
+          path: ${{ runner.temp }}/native-disposable-review.json
+          if-no-files-found: error
+          overwrite: false
+          retention-days: 7

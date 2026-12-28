@@ -3,9 +3,182 @@
 This file gives Codex and maintainers the operational context needed to work safely in this repository. **Always follow the checked-out source tree.** The generated state block below reports the launcher release marker, not whether that code has shipped to `main`.
 
 <!-- BEGIN GENERATED LAUNCHER STATE -->
-- Launcher release: `2026.12.19.13`
+- Launcher release: `2026.12.26.10`
 - Generated from the unique `# CAFE_RELEASE` marker in `cafe.bat` by `tools/Update-Context.ps1`.
 <!-- END GENERATED LAUNCHER STATE -->
+
+## Maintainer quick index
+
+Start with [architecture and maintenance](docs/CAFE-MAINTENANCE.md) for ownership, operations, tests and the proposed Control Center. The sections below retain implementation detail and historical checkpoints.
+
+**Parked - Faster Cafe startup and verification in C# (owner request; deferred plan, not active queue):** after measuring the actual critical path, move suitable deterministic startup/verification work into precompiled, independently verified native C# using the existing managed entry/host boundary. Keep all mandatory proof, held-file, revision, pairing, rollback and permission gates before executing a candidate; no trust-cache bypass or stale data. Preserve Portable/Core/Home/Web Runner separation and Windows PowerShell fallback. See the phased [C# startup and verification migration TODO](docs/CSHARP-MIGRATION.md#queued-todo-faster-startup-and-verification-in-c). No implementation, release or installation is included in this note.
+
+**Parked - Do All/action orchestration in C# (owner request; deferred plan, not active queue):** after the current reliability and startup work, migrate suitable deterministic action sequencing, state/result handling and cancellation to the shared typed C# layer one step at a time. Reuse the existing Managed Cafe and Web Runner action contracts and verified Windows PowerShell adapters/fallback; preserve action order, explicit user consent, fresh profile/revision, Steam/FACEIT/CS2 and mode/permission checks, bounded outcomes, partial/unknown/error reporting, and no replay on uncertain effects. Measure before/after, exercise native/PowerShell same-input parity and actual entry-point failures before any separate approved rollout. No action or UI rewrite now.
+
+**Parked - PC Diagnostics/discovery logic in C# (owner request; deferred plan, not active queue):** continue from the existing Steam-library discovery and CS2 target validation, migrating deterministic discovery/normalization and bounded result reporting where measured useful. Preserve fresh on-demand enumeration and revalidation, exact Steam/CS2 identity, current fallback ordering, no persistent stale or negative-result cache, no new permissions, and the verified PowerShell fallback. Compare native and PowerShell results on identical disposable inputs (missing, ambiguous, invalid, and changed paths), measure cold/warm scan cost, and qualify actual supported mode entry points before a separate approved rollout. No implementation or live hardware/game action is authorized by this parked note.
+
+| If changing... | Start here |
+| --- | --- |
+| Portable launcher, profiles, graphics, credentials or startup | [Feature map](#feature-map), [profile persistence](#local-persistence-and-backend-sync), [FACEIT assistance](#home-pc-faceit-login-assistance), [startup](#cafe-window-startup-and-deferred-profile-refresh). |
+| Regular setup, Desktop redirect or updates | [Core first enrollment](launcher/managed/CORE-FIRST-ENROLLMENT.md), [Core entry updater](launcher/managed/CORE-LAUNCH-UPDATE.md), [exact companion promotion](launcher/managed/CORE-ENROLLMENT-COMPANION-RELEASE.md). |
+| Home Agent, controller, Starter or dashboard | [Home Remote](#private-home-pc-remote-control), [runtime/controller pilot](#github-attested-managed-runtime-and-home-pilot), [Starter maintenance](#managed-home-starter-settings), [backend deployment](https://github.com/fabjoncela/cafelauncher-backend/blob/main/context.md#private-prodesk-home-remote-dashboard). |
+| Packaging, provenance, releases or CI | [GitHub runtime and setup](launcher/managed/GITHUB-RUNTIME-RELEASE-REVIEW.md), [exact Home promotion](launcher/managed/HOME-EXACT-PROMOTION.md), [verification](#verification), [generated component versions](README.md#latest-component-versions). |
+
+[Component compatibility](launcher/managed/COMPONENT-COMPATIBILITY-PLAN.md) describes the Home V1 update gate and the optional Home runtime-only review build. Home feature builds can retain a compatible installed controller and Control Center. The Home archive still binds Cafe to the exact Agent bytes.
+
+**Current checkpoint:** [December 26 verified release and paired Home status](docs/VERIFIED-RELEASE-STATUS-2026-12-26.md) supersedes the historical December 24/25 release and installation snapshots below.
+
+**Evidence:** Source, verified build, published artifact, deploy, disposable Windows pilot and paired-PC acceptance are separate. Check origin/main, immutable assets and fresh endpoint or PC evidence as appropriate. Portable, Core, Home runtime, Home controller, Starter and Web Runner all have independent versions.
+
+**Portable source maintainability stage 2 (source-only checkpoint):** The twelve ordered raw CRLF [canonical portable source sections](docs/PORTABLE-SOURCE-CANONICAL.md) are now the editable source; `cafe.bat` remains the same tracked generated delivery artifact. Generate from source; never edit the generated BAT directly. Version marker lives in `01-bootstrap.part`; shared-feature packing and automatic version updates regenerate the BAT. Hooks/CI reject source/working/staged drift. Initial artifact bytes and all runtime, package and release contracts are unchanged. C# plans remain parked.
+
+## Developer command reference
+
+Run in the **Cs-script repository root**, using Windows PowerShell 5.1 for
+PowerShell fixtures (not PowerShell 7). The fixed dev.ps1 wrapper reuses the
+existing commands below. Select the tests for the changed component rather than running
+unrelated suites repeatedly. Stop on nonzero exit, inspect the actual
+failure, and keep source/fixture/build/published/installed evidence separate.
+
+**Short wrapper commands (no prompts or operational authority):**
+
+```powershell
+.\dev.ps1 help
+.\dev.ps1 check
+.\dev.ps1 status
+.\dev.ps1 status -Online
+.\dev.ps1 test -Component Portable
+.\dev.ps1 test -Component Home
+.\dev.ps1 build -Component Runner
+.\dev.ps1 release
+.\dev.ps1 release -Online
+```
+
+The default check is local: CRLF-aware Git diff, exact working/staged canonical
+source and embedded packer parity, context freshness and PowerShell source checks. Status uses the local known origin/main ref;
+explicit Online refreshes that tracking ref and reads GitHub. Release is
+only the managed plan and portable version dry-run (Online adds read-only
+release metadata). Build accepts Runner only and returns an unsigned unique
+TEMP output; Core/Home require their separate verified build workflow. Test
+requires a component from help and runs the fixed relevant existing fixtures.
+No command publishes, installs, starts Cafe, creates a release tag or
+dispatches a workflow. Online commands require an already authorized gh.exe
+on PATH; they do not ask for or expose credentials. Use
+tools/Test-DevCommands.ps1 for the actual local wrapper fixture.
+
+Direct commands remain available when a narrower underlying test is useful.
+
+**Check the checkout and generated metadata:**
+
+```powershell
+git status --short --branch
+git branch -vv
+git fetch --no-tags origin main
+git log -1 --oneline origin/main
+git diff --stat origin/main...HEAD
+git -c core.whitespace=cr-at-eol diff --check
+git -c core.whitespace=cr-at-eol diff --cached --check
+py -B tools/cafe_portable_source.py check
+py -B tools/cafe_portable_source.py check --index
+py -B shared-features/pack_sources.py --check
+py -B shared-features/pack_sources.py --check-index
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\tools\Update-Context.ps1 -Check
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\tools\Test-ContextFreshness.ps1
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\tools\Test-CafePowerShellReservedWrites.ps1
+```
+
+Fetch only refreshes the named remote-tracking reference; it does not merge
+or change working files. The metadata check is read-only. To refresh generated
+README/context metadata or install repository-local Git hooks in a new clone,
+use the respective existing scripts below; these do change local files/config.
+Review their diff before committing.
+
+```powershell
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\tools\Update-Context.ps1
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\tools\Install-GitHooks.ps1
+```
+
+**Build or test a component locally:**
+
+```powershell
+# Launcher source and timing
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\tools\Test-CafeLauncher.ps1
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\tools\Test-StartupApiTimings.ps1
+# Profiles / graphics / discovery
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\tools\Test-ProfileSave.ps1
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\tools\Test-Graphics.ps1
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\tools\Test-SteamPathDiscovery.ps1
+# Core packaging/lifecycle review (disposable fixture, not a trusted release)
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\launcher\managed\Test-CafeManagedInstallerBuild.ps1
+# Home update discovery (fixture, not a paired update)
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\home-remote\managed\Test-CafeHomeRemoteUpdateDiscovery.ps1
+# Web Runner local native build and compatibility
+$scratch = Join-Path ([IO.Path]::GetTempPath()) ('CafeRunnerDev-' + [guid]::NewGuid().ToString('N'))
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\web-runner\Build-WebRunner.ps1 -OutputPath (Join-Path $scratch 'CafeLauncherWebRunner.exe')
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\tools\Test-WebRunnerCompatibility.ps1
+# Control Center disarmed fixture
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\launcher\control-center\Test-CafeCenterStandaloneShortcutLeaseReview.ps1
+```
+
+The local Runner build is unsigned/unattested scratch output, never the
+installed handler. The managed installer test uses disposable fixture keys
+and test output only; those keys are not production signing material.
+ExecutionPolicy Bypass applies to the individual reviewed test process, not
+a machine policy change. For an authorized interactive development UI smoke
+test, run .\cafe-test.bat from this checkout (updates disabled); it still
+opens an application, so do not start it while the user's gaming/action
+session is busy. See [Verification](#verification) for additional exact tests.
+
+**Release and CI status (read-only / dry run):**
+
+```powershell
+# Compare the portable version-bump behavior for the reviewed commit range
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\tools\Auto-Bump-CafeRelease.ps1 -PreviousCommit origin/main -EventCommit HEAD -DryRun
+Get-Content .\.github\cafe-routine-release.json -Raw
+# Existing GitHub CLI, using an already authorized account
+gh pr list --repo fabjoncela/Cs-script
+gh run list --repo fabjoncela/Cs-script --limit 10
+gh release list --repo fabjoncela/Cs-script --limit 20
+# Set these to the exact numeric PR/run and exact known release tag from the above lists
+gh pr checks $PrNumber --repo fabjoncela/Cs-script
+gh run view $RunId --repo fabjoncela/Cs-script --json headSha,status,conclusion,jobs
+gh api "repos/fabjoncela/Cs-script/releases/tags/$ReleaseTag" --jq '{id,tag_name,immutable,draft,prerelease,assets:[.assets[]|{id,name,size,digest}]}'
+gh workflow view cafe-routine-releases.yml --repo fabjoncela/Cs-script --yaml
+```
+
+The portable DryRun does not write the BAT or its generated metadata. The
+routine plan affects managed release routing independently of the portable
+marker and Web Runner Latest. Actual tag creation, workflow dispatch, merge,
+promotion, publish, install, or pairing change is not a status command;
+follow the existing reviewed release workflow and separate exact approvals
+in [routine release routing](launcher/managed/ROUTINE-GITHUB-RELEASES.md).
+A GitHub CI pass alone is not an artifact attestation, paired-PC acceptance,
+or protected publication approval.
+
+**Read-only Control Center owner preflight admission:** An exact independently attested build-only native `--verify-owner` host may be observed once on the eligible paired PC under explicit owner authorization without first creating or qualifying a disposable Windows environment. The current [owner266 policy](launcher/control-center/native/OWNER266-NATIVE-PREFLIGHT-BUILD-REVIEW.md#read-only-owner-admission-policy) requires independent host/proof verification, exact installed Home identities, real owner/pair/binding, idle unlocked desktop and no active CS2/Cafe/remote work, plus before/after state review. Ambiguous evidence defers. This changes only the prerequisite for a read-only observation; it does not establish eligibility, install or activate the independent Control Center, or relax its separate production acceptance.
+
+### Release trust going forward
+
+**Web Runner release admission:** Source-only Runner merges must carry the existing
+`[cafe-code-only]` marker in the actual main push head commit message. The
+Runner publication job skips that push before build, while ordinary reviewed
+version-bump pushes and explicit main-branch dispatch retain the existing
+immutable-release byte checks. Editing the release workflow itself no longer
+starts its release run. Review CI and the source-only eligibility fixture remain
+separate from publication.
+
+For future Managed Cafe and Home Agent releases, GitHub Actions must
+automatically generate artifact attestations for the exact release files.
+Windows must verify the expected repository, release workflow, source,
+package family, and allowed version before staging or activation. Do not
+require the owner to run a ProDesk signing script, enter a signing passphrase,
+or buy a Windows code-signing certificate. GitHub build proof does not replace
+Windows Authenticode or remove Windows security prompts. Do not introduce
+unsigned or hash-only silent updates, and leave Web Runner updates unchanged.
+
+The GitHub-verified Home update route is live on the paired pilot described below. The regular Cafe GitHub setup/update route is published separately; physical PCs do not self-enroll from legacy portable BATs.
+
+The automatically generated README version table reports the independent Cafe Control Center family separately from the Home runtime/controller and the local preview. Its latest verified build-only evidence is not installation, publication or activation; automatic discovery and updates for the independent companion remain disarmed until the independently authenticated companion, trusted host and genuine local native/paired enrollment and acceptance are available. See [independent promotion review](launcher/control-center/INDEPENDENT-PROMOTION-REVIEW.md).
 
 ## Branch and shipping rules
 
@@ -17,22 +190,77 @@ This file gives Codex and maintainers the operational context needed to work saf
 - When running or testing a development checkout, use `cafe-test.bat`, not `cafe.bat`. The wrapper launches the adjacent `cafe.bat` from that checkout, disables automatic and manual launcher updates, and labels the window `TEST BUILD`. This does not change `CAFE_RELEASE`; use plain `cafe.bat` for normal launcher behavior.
 - The main CafeLauncher validation workflow watches changes to `cafe.bat`. On `main`, if a launcher change did not change `CAFE_RELEASE`, it increments the date-based release marker, refreshes `README.md` and `context.md`, validates them, and commits the update. It then publishes that exact resulting commit to Google Drive. If a change already includes a release bump, it preserves that version. The workflow uses serialized release updates so closely spaced merges do not race each other; the retry rebase sets the GitHub Actions bot identity before replaying its metadata commit.
 
+Core portable Settings opens the managed enrollment handoff, never an installer. A separately authenticated Core 2026.12.24.2 companion is the no-paste first-enrollment route; it reuses exact GitHub proofs and a single setup confirmation. The .24.2 companion passed the disposable Windows No/Yes test and [immutable promotion](https://github.com/fabjoncela/Cs-script/actions/runs/51646621944); neither result enrolls existing physical PCs. Protected promotion may resume only the exact complete draft by release ID with all original approval and proof checks repeated; see [the companion release guide](launcher/managed/CORE-ENROLLMENT-COMPANION-RELEASE.md).
+
 ## Cafe spelling
 
 - Use the ASCII spelling **Cafe** (or **cafe** in running text) for product names, UI labels, docs, and generated messages. Keep the existing **CafeLauncher**, `cafe.bat`, and protocol identifiers unchanged. Do not introduce an accented form in source or rendered output.
 
 ## Architecture and shipping status
 
-CafeLauncher combines a Windows desktop launcher, a separate browser-to-Windows runner, and an opt-in private remote agent. The normal `cafe.bat` is still a portable hybrid BAT with a PowerShell/WinForms UI, profile/action code and embedded C# display/NVIDIA interop. The BAT does not require an EXE build. The separate Web Runner is compiled; the managed launcher also has a native installer build recipe, but its rollout is **off**.
+CafeLauncher combines a Windows desktop launcher, a separate browser-to-Windows runner, and an opt-in private remote agent. The normal `cafe.bat` remains a portable hybrid BAT with a PowerShell/WinForms UI and no EXE build requirement. The separate Web Runner is compiled. Managed Home auto-update is proven at agent startup and while Windows stays running on one paired pilot; the regular Cafe GitHub setup/update route is separate from Home and from the historical .15 pilot.
 
 | Surface | Where it runs and what it does | Shipping status |
 | --- | --- | --- |
-| **Cafe desktop** | [`cafe.bat`](cafe.bat) on the signed-in Windows PC; local Steam/CS2, profiles, graphics, CFG, and Home-only FACEIT assistance. [`graphics/ApplyGraphics.ps1`](graphics/ApplyGraphics.ps1) is separately hash-pinned. | Ordinary portable updates come from Cs-script; validated BAT releases are also copied to Drive. **Update → Yes currently replaces the BAT only.** |
+| **Cafe desktop** | [`cafe.bat`](cafe.bat) runs local Steam/CS2, profiles, graphics, CFG and Home-only FACEIT assistance on the signed-in Windows PC. [`graphics/ApplyGraphics.ps1`](graphics/ApplyGraphics.ps1) is separately hash-pinned. | Portable updates come from Cs-script; validated BAT releases are also copied to Drive. The independently verified `.14` enrollment seed offered managed setup only on the exact historical `.15` transition. Older pin-free copies remain portable. |
 | **Public Cafe web actions** | [`web-runner/`](web-runner/) is a separately installed Windows protocol handler on the PC opening the browser. It runs fixed, backend-ticketed launcher actions on that local PC. | Separate runner release and package validation. It is not the Home Agent and does not wake or control the gaming PC from a phone. |
 | **Private Cafe Home Remote** | Phone/laptop browser → private Tailscale Serve dashboard on ProDesk → one paired [`HomeRemote.ps1`](home-remote/HomeRemote.ps1) in the gaming PC's signed-in session. ProDesk, not the Windows agent, sends the local Wake-on-LAN packet. | Private dashboard and normal Home Agent path are shipping. The dashboard uses one PC pairing shared by owner devices; Windows still checks local action permissions. Full-shutdown wake over cellular was verified by the owner. A deployed dashboard or fresh repo commit does not prove the paired PC has the matching running agent. |
-| **Managed Cafe** | [`launcher/managed/`](launcher/managed/) owns core-only setup, the stable launcher entry and one-use update consent; [`home-remote/managed/`](home-remote/managed/) owns signed Home packages, lifecycle, migration, and rollback. | Installer and verification building blocks are merged and tested in isolation. No production managed setup offer, Desktop shortcut migration, or tray auto-update is enabled. Use the portable BAT and ordinary Home add-on path until the separate rollout is verified. |
+| **Managed Cafe** | [`launcher/managed/`](launcher/managed/) owns core-only setup, the stable launcher entry and one-use update consent; [`home-remote/managed/`](home-remote/managed/) owns Home packages, migration and rollback. | Regular Cafe 2026.12.24.8 setup/runtime use separate immutable GitHub-verified releases; see the current generated versions table for later publications. Independent one-time per-user setup creates the Desktop shortcut and portable redirect binding without a Home startup task. See the [generated component table](README.md#latest-component-versions) for publication/build evidence and the [current verification checkpoint](#december-25-current-verified-status) for paired observations. Do not infer installed status from a build or release. This is not general Home enrollment. |
+
+**Web Runner connection review:** Published 0.7.17 and the backend's merged
+check-only nonce route are separate from the merged action-scheme registration
+guard. That guard refuses foreign, partial, machine-wide or cross-view-conflicting
+entries and requires immutable old-image proof before replacing a different
+canonical managed command. The check-only route's post-entry reconciliation
+remains optional and cannot delay a pending action claim. The public page uses
+passive fresh same-session contact after paint and a deliberate check-only
+button; a first installation cannot be silently proved through a custom
+protocol without possible browser consent. Hosted Windows review exercises the
+exact published 0.7.16 to 0.7.17 update and registry repair, and its workflow
+must rerun when that update fixture changes. The backend's disposable browser
+fixture simulates the native ACK; genuine installed Runner and browser consent
+acceptance remain unverified. The 0.7.18 build-only route is not publication or
+installation authority.
+The disarmed retained publisher identity review models a separate actual
+GitHub Actions bot initiator and sole genuine owner reviewer with protected
+self-review refusal; it does not admit a publisher or the 0.7.18 release.
+The dedicated Runner environment, independently established no-admin-bypass
+evidence, and real protected approval remain prerequisites.
+
+**Published Home fixes:** [PR #207](https://github.com/fabjoncela/Cs-script/pull/207) fixed the legacy **Switch to managed Cafe** error and [PR #208](https://github.com/fabjoncela/Cs-script/pull/208) added local Starter Settings. The separately verified [Home .3](https://github.com/fabjoncela/Cs-script/releases/tag/cafe-github-home-v2026.12.23.3) and [Home .4](https://github.com/fabjoncela/Cs-script/releases/tag/cafe-github-home-v2026.12.23.4) releases are immutable, non-Latest prereleases. The paired PC adopted .4 automatically during an uninterrupted Windows session on December 23 at approximately 11:07–11:08 Europe/Tirane; the exact running build and fresh ready check-in were verified.
+
+**Historical .23.6 Home / .23.3 Starter build-only checkpoint:** the combined [Home 2026.12.23.6 build-only run](https://github.com/fabjoncela/Cs-script/actions/runs/51298962086) built and verified the runtime and controller from source b36aac81298c9190c8195a6a329683d4ee15d7b1. The independent [Starter 2026.12.23.3 build-only run](https://github.com/fabjoncela/Cs-script/actions/runs/51301180534) built and verified the dormant Starter package/receiver from source a01fc4b92ea37dda5bf5324fbcc933d8219d64e5. Both publication jobs were skipped. [PR #220](https://github.com/fabjoncela/Cs-script/pull/220) added exact-artifact Home promotion code at 87e39ff0d13f2eb24ceb95cfe997a2a5d7520850; that merge did not publish Home or Starter, change installed pairing, or run a paired trial. Do not treat build/proof success as a live update, Starter activation, or rollback verification on the gaming PC.
+
+The .6 controller build-only candidate failed the paired native startup resource gate with exit 66 after an approved staged replacement on December 23. Its separately added maintenance capability marker was not counted by the native resource reader. The approved Restore transaction restored the previous controller and protected runtime selection, and .4 checked in ready with the existing pairing. This verifies controller maintenance recovery, not runtime-update rollback. The fix admits only the exact release-only maintenance marker and tests the actual release candidate resource gate. Keep .6 unpublished; build and verify a fresh candidate. Also run the preflight proof and installer in separate Windows PowerShell processes; repeated ReflectionOnlyLoad of the same image can fail in one application domain.
+
+**GitHub Managed Home Desktop route:** the controller now handles `--home-desktop` directly for authenticated GitHub Home enrollment. It verifies the committed controller/route, Home mode and pairing, reads only the confirmed runtime selection under the activity fence, and holds the exact GitHub-verified launcher and desktop lease while its foreground UI runs. CS2, pending runtime/controller maintenance, and competing desktop launches defer or fail closed. It never selects an arbitrary BAT or silently falls back to portable after a rejected enrollment. A completed enrollment creates `Cafe.lnk` through the existing create-only Windows Desktop adapter; existing shortcuts or an existing shortcut ownership proof are preserved. The link uses the fixed controller entry, so later runtime updates require no shortcut change. On the existing pilot .4, the desktop shortcut was absent; these changes are not paired-tested or published yet. Legacy BATs remain intact until the new route is verified, and the configured recovery BAT must remain available until its legacy recovery dependency is retired.
+
+**Home controller maintenance diagnosis:** the .24.1 local Stage attempt deferred before changing anything because the new idle desktop check called a private module function by bare name from a GetNewClosure scope. Capture FunctionInfo before closing over it. The installer reports each transaction stage and a specific idle reason (CS2, desktop/recovery lease, session, route or agent occupancy), using only fixed codes and exception type/category, never raw exception text or pairing data. The bounded local `controller-maintenance.log` is under the Managed directory; logging failures do not affect the transaction. Regression tests cover the real private-command closure, contested desktop lock, changed route and redaction. The independently verified .24.1 candidate remains unchanged; use the corrected, independently authenticated installer source to stage it.
+
+**Paired .24.1 controller startup:** corrected independent installer staged all four authenticated files and returned `ControllerStagedForHealthCheck`; native task started and exited 75 with no fresh agent status, review still pending and no Desktop shortcut. Read-only boot verified retained .4 runtime and exact sign-in route, and prelaunch function setup was verified without starting a live tray. The failure is not yet isolated past the native boot/tray boundary. Keep the authenticated recovery available; do not publish .24.1 or remove legacy files. Add safe phase/result diagnostics for native sign-in, tray start/return/exception and maintenance confirmation; keep health callback free of shortcut provisioning. Once the previous controller is restored, test a fresh verified controller candidate. Create the shortcut only through the approved route after successful health, or during ordinary completed enrollment startup.
+
+**Historical paired controller checkpoint, December 24:** [Home runtime 2026.12.24.4](https://github.com/fabjoncela/Cs-script/releases/tag/cafe-github-home-v2026.12.24.4) auto-updated at normal startup. [PR #232](https://github.com/fabjoncela/Cs-script/pull/232) reproduced the failed protected-review reread in a real PowerShell script-file callback and fixed the controller scope, safe deferred recovery, and controller-bound Starter guard. The [build-only controller .24.7](https://github.com/fabjoncela/Cs-script/actions/runs/51611733431) passed all Windows checks, independently verified proof, and on December 24 at 16:17 Tirana successfully staged, authenticated a real no-job poll, finalized the review, and checked in online with a single retained .24.4 agent. Pairing was unchanged. Then-installed controller SHA-256: 2621447178673c28ca92010d4dbb9d521ab0f0eb7e64dfe9ab171dbdf8f2bd3a; the .24.7 runtime was not published. The later .24.8 controller replaced it (see the Desktop follow-up). One local owner/pair-bound permission permits subsequent verified maintenance with no repeated Y, and same-user graceful quit works. Older controller trials .24.3 through .24.6 restored healthy prior controllers; this is controller recovery, not a real runtime rollback test. Managed Starter enrollment is separate and not active on the paired PC; controller-bound Starter receipt rebinding remains future work before replacing a controller with such an enrollment.
+
+**Desktop route follow-up:** the official `Cafe.lnk` was created pointing to the fixed verified native entry with `--home-desktop`. The first real shortcut launch verified the selected package, but a WinForms callback failed to resolve a launcher function in the controller module scope. The fix runs the exact held payload at top level in a dedicated STA runspace, with the same local settings/pair gate and leases retained. A real diagnostic launch opened the full CafeLauncher CS2 Setup Center, and a regression fixture exercises the WinForms callback and restores environment/leases. The exact [build-only .24.8 controller](https://github.com/fabjoncela/Cs-script/actions/runs/51615021759) was installed at 16:47 Tirana on December 24, controller SHA-256 33cbfe8578157408c3e93c77fe8b7c282ddf608791999479e947fd3141e0a589, ControllerConfirmedHealthy. The installed Desktop link opened the actual CS2 Setup Center at 16:49 after a transient activity-lock busy message; retained .24.4 agent remained online and pairing unchanged. Existing legacy recovery references remain protected; no old Cafe BATs were found on the paired Desktop. Future controller releases should additionally test the packaged installed-link journey, real window and read-only Settings navigation in an interactive disposable Windows fixture; The subsequent source fix waits up to 2.5 seconds for the activity lock before displaying a precise Busy message; it rechecks CS2 and retains all runtime verification gates. A real disposable lock fixture verifies transient acquisition and timeout. The installed .24.8 controller does not yet contain that retry. Web Runner Latest remains 0.7.15.
+
+**Home Settings follow-up:** The real desktop Home Remote settings previously displayed the review-required label even inside a verified launch; it only recognized the tray context. The new verified desktop lease gate recognizes Managed Home and uses the exact attested sibling HomeRemote script, not a second portable add-on. The legacy Starter Settings cold start checked a native file identity type before the first pinned read initialized it. The fixed ordering holds approval bytes, verifies the signed policy, then checks the held identities; local-only historical retirement still requires exact signed ownership and the current verified pairing. Read-only probing on the paired PC confirmed HistoricLocalOnly after the fix, with no Off/Remove action. Home 2026.12.24.9 was published immutable and automatically adopted on the paired PC after the verified controller .24.9 was installed and the retained tray exited. The actual Desktop shortcut opened the full CS2 Setup Center. The real Starter modal still refused, however: the dedicated Windows PowerShell runspace registered ConvertTo-SecureString as the genuine Microsoft.PowerShell.Security snap-in with no module path. A cold isolated WinForms callback using exact held runtime bytes reproduced SecurityInitFalse on the old check. The corrected initializer verifies the exact native manifest export, same implementing type, GAC provenance, and expected registered security snap-in, rejecting shadow commands. The corrected paired read-only callback returned HistoricLocalOnly; no Off/Remove or pairing change. Native isolated WinForms and historic ownership fixtures passed. This additional source fix requires a new verified Home runtime; do not claim the .24.9 Starter modal is fixed. Local maintenance quit on the old tray sometimes deferred despite idle status because the one-shot request can meet a transient activity fence. New local-only bounded retry retains the single same-instance event for up to 15 seconds only after an activity-busy result, cancels on any other guard refusal, and logs safe result codes. Native fixtures verify transient acquisition, CS2 cancellation and timeout; it never force-quits or retries a remote job.
+
+**Controller maintenance single-approval pilot:** On December 24, the .24.2 candidate passed staging and entered the retained .4 tray, but the required health gate returned VerifiedTrayTrialFailed before confirmation. Restore brought .4 back online. Do not publish .24.2. StageAndCheck in the independently authenticated local installer combines exact verified staging, one start of the unchanged sign-in task, a bounded fresh check-in observation, and automatic exact previous-controller restore and restart only when the candidate has definitely exited unconfirmed. One local approval covers the transaction; a running or uncertain task is never stopped or restored over. On December 24, the published .24.3 runtime automatically installed at normal startup and checked in online (verified exact hash and one worker). The .24.3 controller trial staged, reached the paired poll with no job, but the confirmation returned Rejected; the single-approved transaction automatically restored the previous controller and restarted the retained .24.3 agent, which checked in fresh. This proves automatic controller recovery, not runtime rollback. Subsequent code binds the callback to the originating controller module, adds fixed finalization reasons and avoids repeated CIM alias confirmation prompts; the exact paired acceptance remains to be confirmed.
+
+**Automatic controller maintenance TODO (owner now requests this as a priority):** Normal Home Agent runtime auto-updates already work after enrollment. Controller replacements currently require the paired Windows user to approve a local maintenance handoff. Later, consider a separate minimal, independently GitHub-verified controller updater with one-time explicit opt-in, fixed release family and provenance, idle/CS2/desktop/remote-job gating, exact owner and existing pairing, atomic staged replacement, fresh paired check-in, and automatic recovery to the previous verified controller. Leave ordinary Quit and Off respected; no unattended arbitrary command execution, ProDesk passphrase or purchased certificate. Must not weaken existing verification or rollback. A same-owner Windows-session one-shot graceful Quit request is implemented in source; it uses the existing idle fence, rejects CS2 and active work, and does not force-stop or expose a dashboard action. It is not live until a verified runtime containing it is installed. The local controller maintenance opt-in is implemented in source as an owner/pair-bound CurrentUser-protected consent receipt, with Enable/Disable/Status and a single local dialog. The exact verified StageAndCheck installer can use that saved consent without a console Y prompt; the local graceful Quit helper signals only the current verified same-session agent, and normal idle/CS2/job checks still apply. Both need release and paired verification. Automatic discovery of new controller releases remains future work; no new background service or backend command is added.
 
 **Mode boundary:** Internet Cafe mode does not fetch or start the Home Agent, pair a PC, or install a Home startup task. Home features must remain opt-in. The public Web Runner is independent of both modes. For exact deploy state, use the [backend context](https://github.com/fabjoncela/cafelauncher-backend/blob/main/context.md#private-prodesk-home-remote-dashboard) and the paired PC's reported build, not the launcher release marker.
+
+## GitHub-attested managed runtime and Home pilot
+
+- The verified Windows startup controller preserved pairing and the previous verified fallback during the initial `.1` cutover. [PR #204](https://github.com/fabjoncela/Cs-script/pull/204) merged the GitHub Home update and rollback path to main (`3e07d02`). After the verified controller upgrade, starting the agent automatically downloaded the [immutable Home `2026.12.23.2` release](https://github.com/fabjoncela/Cs-script/releases/tag/cafe-github-home-v2026.12.23.2). One agent checked in ready with its existing pairing. The Home release did not become GitHub Latest or alter the separate Web Runner.
+- Auto-update requires one-time local opt-in. It checks at startup and every four hours during an idle signed-in session, staging only newer immutable GitHub Home releases. Downloads run outside the tray and remote-job loop. The idle tray yields to its controller, never to a dashboard command. Games, a locked desktop, foreground Cafe, remote jobs and Pause defer the switch. Normal tray Quit never reopens it. The .2 to .4 switch during an uninterrupted session was observed and verified on the paired PC.
+- The **Update Managed Cafe** Settings action (source implementation; requires a release containing the corresponding verified runtime and controller/entry) reuses the existing official updater. In Managed Home, accepting the local prompt signals only the already-running same-user Home controller to check early, then voluntarily closes Cafe. The controller's fixed session-local owner-only event is bound to the current pairing, controller, runtime version and source; no command, path, version or release is accepted from the UI. Normal idle/CS2/job/Pause/desktop gates, immutable proof, authenticated trial/check-in/rollback, and the separate scheduled Starter cadence remain unchanged. If the controller is older/off or not enrolled for auto-update, the button cannot queue a request. In Core, accepting asks the verified parent to run its existing foreground update/consent/reopen cycle again after the child closes; no Home component is installed. Older Core parent entries still check immediately when the user closes and reopens the official shortcut. The legacy portable update and Web Runner routes are unchanged. The controller log records fixed manual discovery start/outcome codes; a queued request is not evidence that a release installed.
+- A candidate cannot dispatch work until its fresh paired check-in confirms the protected selection. A failed trial preserves the last verified runtime and is not automatically retried; restart after interruption reads the same protected state. Rollback passed Windows fixtures but has **not** been exercised on the paired PC. Do not publish a bad release to test it.
+
+The dedicated `.github/workflows/cafe-managed-github-release.yml` prepares exact core-only or Home runtime archives without an owner signing key, under separate `cafe-github-core-v...` and `cafe-github-home-v...` tags. It attests both the manifest and ZIP with GitHub-hosted build provenance and exercises genuine verification before retaining review artifacts. `launcher/managed/CafeManagedGitHubRuntimeAttestation.psm1` requires independently pinned Windows GitHub CLI and trust root, fixed repository/workflow/issuer, exact tag and source commit, hosted runner, closed family inventory, matching version and a strictly newer high-water version. It does not expose an executable path or authorize any live activation. Existing RSA verification and Web Runner behavior are unchanged.
+
+Build-only review runs do not publish or activate a package. Production Home publication is separately protected and publishes checked immutable assets without making them Latest. Do not use a review archive, old unsigned candidate or throwaway key to replace an installed publisher, task or pairing. See `launcher/managed/GITHUB-RUNTIME-RELEASE-REVIEW.md` for intake and provenance.
 
 ## Backend integration in the current launcher
 
@@ -89,7 +317,7 @@ Main project files:
 - `profiles/<ProfileName>.json` and `graphics/<ProfileName>.json` — retained profile/graphics files in this repository; the running launcher reads current cloud data from the backend API or its verified public mirror.
 - `graphics/ApplyGraphics.ps1` — validated CS2 video settings editor and backup/replace logic.
 - `tools/Test-*.ps1` — Windows PowerShell 5.1 tests, mostly fixture or mock based.
-- `tools/Publish-WebActionPackage.ps1` — validates the current launcher release and pinned graphics module, shows the backend version and hashes, prompts for upload confirmation, securely prompts for the publisher token if it is not already in the environment, and calls the sibling backend's verified immutable release publisher. Use `-PreflightOnly` to check without uploading.
+- `tools/Publish-WebActionPackage.ps1` — requires the exact independently approved clean source commit, launcher SHA-256, graphics Git blob and SHA-256, checks the launcher's graphics pin and compiles an inert checker from the exact approved Web Runner source for all seven named actions. Use `-OfflinePreflightOnly` for no network or token, or `-PreflightOnly` to read only the current backend manifest without upload. Actual publishing additionally requires an exact clean approved backend publisher source, the fixed backend origin, explicit PUBLISH confirmation and existing separate publisher token. Redirects are refused. This does not update the Web Runner binary, Latest, Core/Home artifacts or Drive.
 - `.github/workflows/cafe-syntax.yml` — Windows PowerShell validation in CI.
 
 ## Feature map
@@ -116,6 +344,14 @@ Web runner v0.7.1 adds per-user Windows Installed apps metadata (display name, p
 The four web actions use one immutable primary-backend profile/graphics/CFG history bundle and fail closed on unresolved local edits or stale revisions. Web Apply Profile does not require Steam to be signed in: it accepts Steam account ID 0, while requiring the Steam executable, one uniquely detected CS2 installation, and a validated CFG directory. Before CFG installation it rechecks the Steam session state and pinned CS2 target; the selected profile CFG is shared by that CS2 installation rather than stored under one Steam account. Apply Graphics remains account-specific and requires an active Steam account to select that account's cs2_video.txt. When LaunchApps is enabled, Apply Profile uses the shared Launch-ProfileApps routine to start Steam and FACEIT, open matchmaking and the configured profile site, and open Mouse Pointer Options; it skips G HUB to protect the applied live DPI. Apply Graphics does not launch those apps. Play + Settings uses the existing pinned CFG installation and Steam launch safeguards. See the current Do All workflow below for FACEIT verification and recovery. The live detector and screenshot sample were verified on this workstation. On 2026-12-16, the full Do All chain was exercised live: Apply Profile, Game Graphics, and Play + Settings all ran in order and CS2 launched. Game Graphics and launch succeeded; Apply Profile returned PARTIAL because NVIDIA PhysX selection and scaling override still require manual confirmation. Do All preserves the names of partial substeps in its result and avoids implying that CS2 failed to start. Cafe-PC variation remains untested. The verified graphics loader, web progress, pinned helper verification, structured results, stop control, and interrupted-result safeguards remain shared with the individual web actions. The web page uses the self-installing runner, which registers cafelauncher:// for the current Windows account without admin rights. Reset-protected cafe PCs still need staff provisioning in the saved image or maintenance cycle. Automated tests use mocks and do not launch FACEIT, Steam, or CS2; production HTTPS, protocol activation, Deep Freeze persistence, and cafe-PC action parity remain unverified. Keep ordinary double-click behavior unchanged.
 
 Use this map to locate the implementation and focused test. The full verification command list is below.
+
+## Lightweight Cafe opening logo (review source)
+
+The [FC splash review](docs/PORTABLE-FC-SPLASH-REVIEW.md) uses a single static ring/wordmark drawn on the existing desktop UI thread after verified dispatch, before the existing main window. No new process, artificial wait, animation timer or action/test/headless popup. The existing measured main first Paint remains the handoff; managed verification is unchanged. Actual startup latency reduction is not claimed.
+
+## Managed Cafe local action status card (review source)
+
+The existing managed-only Dashboard profile details area reserves a right-hand 36% column for the action status card, without covering the version/source header or changing profile selection, button layout or permissions. The action card uses a single title-left/status-right header row, with unchanged action/step/last-result labels spanning both columns; this visual-only change gives the result 22px more space. The card consumes an invocation-bound native callback, in-memory local step/effect evidence and explicitly scoped Do All/Repeek structured results; it does not read logs from disk, start a worker, or open another window. RUNNING is yellow, FAILED red, confirmed COMPLETED green, and PARTIAL/unknown amber (system text colors in high contrast). The last result remains visible while another action is running. A return without evidence never becomes COMPLETED: native Play + Exec distinguishes a Steam launch request from confirmed game startup, pending Logitech work remains partial, and Capture only reports staged editor values, not a save. Existing action dialogs, Live Logs, safety checks and remote Runner behavior remain unchanged. The disposable native UI fixture tests layout at the minimum usable profile pane, evidence and mode isolation; no actual gaming action or live installation is performed.
 
 ## Profile editor and CS2 graphics UI
 
@@ -198,10 +434,9 @@ The profile editor includes a **Profile + CFG history** section in the **CS2 / A
 
 
 Dashboard **Apply Graphics** is a separate action from the normal profile Apply and **Play + Exec** buttons. Saving in the editor does not apply the settings immediately.
-- Each profile card orders its actions as 1.Apply profile, 2.Game Graphics, 3.Play + Settings, Edit profile, and Capture CS2, with a 12 px gap before Edit and Capture.
-- The dashboard builds profile cards in the ordered `GamingProfiles` registry and displays five per page. Previous/Next changes only which cards are attached to the dashboard; it does not refresh profiles or make cloud requests. The sixth registered profile begins page 2. The current registry contains six profiles, so `Provmode` appears on page 2.
-- Profile-row hover feedback is active only while the launcher is the active window and the Dashboard tab is selected. Deactivating the launcher clears any hover color immediately, including when a modal profile editor opens.
-- The dashboard refreshes its initially selected `FabMode` from the backend or verified mirror before showing it. Edit, Apply, Play + Exec, and Graphics refresh the profile they act on. The selected-profile card distinguishes backend values, GitHub mirror values, local pending values, and local fallback values. It shows the profile's last verified backend revision, marks it when local edits are pending sync, and shows 'Not loaded' before a revision is available. The details panel has extra height for this line. Its pointer speed is displayed as the matching classic Windows level from `1/11` through `11/11`, and its CS2 resolution comes from the graphics preset already loaded in memory, with no extra request. `Exact` presets show their configured Hz; `Highest` presets show “highest refresh” instead of an unavailable label.
+- Local Windows dashboard redesign (source review only until a future verified release): a single color-coded dropdown lists the six ordered profile keys (display labels FabMode, Arli, Brile, Arml, Oli and Prov). Edit profile and Do All are adjacent; Apply profile, Game graphics and Play + Exec are primary; logFc, rdyrepeek and Capture CS2 settings are secondary. Selection is display-only and invalidates an old in-flight FabMode startup result without running an action or synchronously fetching data. The selected-profile card shows current in-memory details, backend revision and honest local/pending/fallback status. Apply, Graphics, Play, Edit and Capture retain their existing refresh and confirmation logic.
+- Dashboard visual polish retains the exact profile/action routing: Do All is the single accent call to action, individual main actions use stronger outline and typography than the secondary quick actions, and the selected-profile status uses honest verified/warning/neutral text and matching contrast. Native button and keyboard handling remain in place without per-resize rounded regions on profile actions; high contrast uses system colors for the profile area. Hidden native tests cover text contrast, draw events, tab order, 960/1080/1280 widths and simulated 125/150% scaling. This is source-level verification, not a measured first-paint or deployed visual result.
+- Local Do All is explicitly user-triggered and pins a freshly verified primary-backend profile revision (no synthetic Web Runner environment or pending reset). It reuses the existing Steam/CS2 preflight and three ordered action results, stops on failed/partial/unknown steps, skips logFc if the selected profile has no saved credentials or the active PC mode disables FACEIT assistance, and never includes shutdown. No remote action or pairing authority changes. Profile controls are disabled during an action; each click captures its selected profile. Native hidden tests cover routing, keyboard-ready dropdown, width/font scaling layout and generated Home/Core compatibility. No paired installation or physical monitor acceptance is claimed.
 - Opening Edit fetches one complete profile/graphics/CFG snapshot and reuses it for the profile fields, graphics settings, sensitivity, and voice bind. If the backend read fails, that same open uses the one verified mirror snapshot; if both cloud sources fail, existing local fallback confirmations apply without repeating cloud reads.
 - Normal Apply reads the selected profile's graphics preset through the same backend-first adapter and uses its `ScalingMode` as authoritative. Mirror-sourced data requires explicit confirmation before profile actions. Apply Graphics fetches the preset immediately before changing CS2 and also confirms mirror data; local fallback requires explicit confirmation.
 - Before an action or editor open, `SyncPending` offers backend sync, deliberate discard after a fresh backend fetch, or cancel. Older GitHub pending edits are preserved and blocked until explicitly resolved. A failed backend or mirror read never silently discards local edits.
@@ -257,9 +492,13 @@ Dashboard **Apply Graphics** is a separate action from the normal profile Apply 
 - The upstream `mouse-protocol` license is AGPL-3.0-or-later. Before adapting it into a redistributed build, retain required notices and review source and distribution obligations. This is a research lead; do not implement automatically.
 - **Apply Graphics** requires CS2 to be closed, detects the active Steam account at the write boundary, changes only recognized keys in that account's `cs2_video.txt`, backs up before replacing, verifies the result, and restores on failure where possible.
 - The CS2 refresh choice applies to the selected **game resolution**, independently of Windows desktop resolution. `Highest` chooses the highest advertised progressive rate for that resolution. `Exact` applies only if the exact resolution/Hz is advertised; otherwise it preserves existing display values and reports why.
+- **Deferred TODO - Windows desktop refresh preference versus highest supported (potential issue, December 26; do not implement or test live until explicitly requested):** The full profile editor lets the user explicitly set Windows `RefreshHz` (30–600 Hz). Fresh authoritative backend bundles showed 1920×1080 with saved desktop refresh 300 Hz for Provmode revision 2 (also 300 in revision 1), and 360 Hz for FabMode, ArliMode, BrileMode, ArmlMode and OliMode. The owner confirmed the screenshot showed 300 Hz, consistent with the read-only backend result; the served public `web/app.js` directly interpolates the saved integer. No live application test was conducted or actual display failure observed. FabMode revisions 6–9 retained 360 Hz for desktop and CS2; the latest revisions changed CFG or game resolution, not refresh policy.
+  - Current common `cafe.bat` path `Invoke-GamingProfile` → `Apply-NvidiaGamingSettings` → `FabDisplayNative.TrySetDisplayMode` selects the highest advertised progressive Windows refresh at the configured desktop resolution, treating saved `RefreshHz` as a hint. If the preferred resolution is unavailable, it retains the current resolution and attempts its highest supported rate; unavailable hardware/enumeration is skipped or reported, not confirmed. The actual installed Managed Home 2026.12.26.6 payload SHA-256 `9aff9d9c6b966c6496b1307b3f30bc430fcee08707013afb87fc3b54401d7760` contains the same highest/hint behavior (lines 3331/3345), and its profile summary (14373) still displays the saved numeric hint. The public backend summary `web/app.js` similarly shows the saved number, without proving the applied monitor mode. This may be a misleading label and/or a mismatch with the user's intentional exact preference; do not assume the existing highest policy is wrong or change it without deciding expected behavior first. Other independent profile settings should still apply under their normal gates even if display selection is unavailable.
+  - CS2 graphics refresh is separate: `Invoke-CafeGraphicsPresetCore` invokes verified `graphics/ApplyGraphics.ps1` (resolution-specific `GetHighestRefreshForResolution` / `IsAdvertisedMode`), and `Get-CafeCS2ResolutionLabel` / public `formatCs2Resolution` report the saved policy. Fresh data: FabMode and ArliMode are 1280×960 Exact 360 Hz, BrileMode is 1920×1080 Exact 360 Hz; ArmlMode, OliMode and Provmode are 1280×960 Highest with no explicit game Hz. Highest dynamically chooses supported game-resolution refresh; Exact requires the advertised resolution/Hz or preserves existing display values. Do not copy Windows refresh hints into CS2, change presets, or infer actual game/monitor refresh from either summary.
+  - Future safe acceptance: first review the intended Windows policy/label with the owner. Use isolated Windows mode fixtures advertising both 300 and 360 Hz at the same resolution, verify selected mode and actual readback versus saved hint, and separately check requested/confirmed CS2 config refresh for Highest/Exact. Cover unavailable preferred resolution, unavailable exact game Hz, missing enumeration and refusal/fallback without forcing a mode; assert independent profile actions and truthful requested-versus-confirmed outcomes. Compare Portable fallback, regular Managed Cafe/Core, Managed Home and public Web Runner shared actions, preserving trust, mode separation, existing settings and current safe game/Steam gates. Only after reviewed fixtures and separate owner approval consider a live idle hardware test with known recovery; no forced display change, CS2 launch or profile/CFG write occurred during this read-only audit.
 - NVIDIA preflight defines overall NVAPI availability by calling `NvAPI_Initialize` and balancing a successful initialization with `NvAPI_Unload`; the DLL path is used only for version reporting. Per-setting capability probes still verify each operation independently. Every full Apply XProfile operation, including Apply Profile started by the web runner, now runs a separate desktop-color step regardless of the profile's ApplyNvidia setting. It requests neutral brightness 50%, contrast 50%, and gamma 1.00 values on the primary display. The step probes NVIDIA's legacy `nvcpl.dll` `dtcfgex` interface only after all three current slider values can be read, then checks setter status and read-backs; it skips writes if the values cannot be captured and restores captured values after a partial failure. On this Windows 11 RTX 5070 / driver 621.01 system (2026-11-14), the documented getters and setters returned status 7 with the command buffer unchanged, and a 49% brightness probe through both `dtcfgex` and `rundll32,...,dtcfg` did not move the NVIDIA Control Panel slider. The live neutral-settings helper therefore skipped slider writes, applied and read back a linear Windows GDI gamma ramp for `DISPLAY1`, and then the test restored the original ramp byte-for-byte. The panel showed 50% brightness, 50% contrast, and gamma 1.00 before and after. Current slider control through the legacy API is unsupported/unverified on this driver; the GDI ramp neutralizes the output curve without changing those slider values. Windows, HDR, display-mode changes, and color-management software can reset or override the ramp. PhysX Auto-select uses an elevated registry helper that synchronizes the NVAPI GPU ID and Auto flag across all detected Global and Parameters registry families, reads each copy back, and rolls back on write failure. Its fallback preserves an existing nonzero ID only if all detected family IDs agree. The result is **UNVERIFIED** because registry read-back cannot establish the live Control Panel selection. The undocumented `NvAPI_GPU_PhysxSetState` interface ID was probed through `nvapi_QueryInterface` on this workstation and was not exposed by the current driver; its call signature was not found in public references, so CafeLauncher does not invoke it. Tests do not prove live hardware behavior. Do not perform live mouse, DPI, display, or other device writes as a test without user authorization.
 - Workshop Cleanup is a separate **Tools & Apps** action. Its behavior and safeguards are described in [CS2 Workshop Cleanup](#cs2-workshop-cleanup).
-- **Deferred TODO — regenerate the public profile mirror with `graphicsRevision`:** When back on the Windows PC with access to the deployed backend, deploy the committed `github_mirror.py` update and trigger a mirror snapshot rebuild against the production backend database. Verify `mirror-manifest.json` contains `graphicsRevision` for every profile and that each value matches the first entry in `history/graphics/<Profile>.json`; then retry Edit XProfile graphics/settings history while offline from the backend. The local environment has no mirror publishing credentials or production database, so this must be done from the backend host.
+- **Public profile mirror graphicsRevision (verified December 24):** The public main manifest at generation 19 contains the field and a history path/hash for all six profiles. The exact manifest blob e372a5595cfcf91a2a32339c7f90b5326d2c14b0 stayed stable across checks. All live public graphics/history hashes match, current graphics equals history head, and Windows PowerShell 5.1 in-memory mirror consumer accepted all six histories, omitted current revisions and validated historical preset selection; altered bytes were rejected. FabMode carries graphics revision 5 with older 3, 2, 1; other profiles have only an initial graphics revision. No rebuild or deployment needed for this TODO. Still separately verify current authoritative backend generation if required and actual Edit XProfile offline use without applying or saving settings; see [maintenance runbook](docs/CAFE-MAINTENANCE.md#profile-mirror-verification-and-recovery).
 - **Desktop color settings verification (2026-11-14):** On Windows 11 with an RTX 5070 and NVIDIA driver 621.01, the legacy `dtcfgex` export was present, but brightness, contrast, and gamma getter/setter commands returned status 7 without modifying the command buffer. A live 49% brightness probe via both `dtcfgex` and the documented `rundll32,...,dtcfg` entry point left the panel at 50%. The guarded CafeLauncher helper now refuses slider writes unless it can first read all current values, then applies and verifies the `DISPLAY1` linear GDI gamma ramp; a live call succeeded, and the test restored the original ramp exactly. NVIDIA Control Panel showed 50% brightness, 50% contrast, gamma 1.00 both before and after. Slider automation remains unsupported/unverified on this driver; the neutral output ramp is verified for this display, but resets/overrides from Windows, HDR, mode changes, or color-management software remain possible.
 - **Deferred TODO — reconnect-triggered DPI reapply (do not implement unless explicitly requested):**
   - Listen for Windows mouse/receiver disconnect and reconnect notifications, then re-detect the supported mouse and reapply the selected profile's live DPI with a small bounded retry count.
@@ -269,8 +508,9 @@ Dashboard **Apply Graphics** is a separate action from the normal profile Apply 
   - Investigate an explicit action for DyAc/DyAc 2 Premium on supported BenQ ZOWIE monitors. Verify the exact monitor model and whether the official XL Setting to Share `.mccs` profile pathway supports the setting.
   - Prefer supported profile/software mechanisms over undocumented DDC/CI writes. Keep startup detection informational; report when a model or setting cannot be verified.
   - Do not change monitor OSD settings automatically during detection or normal Apply.
-- **Deferred TODO — PC diagnostics Steam discovery optimization (not implemented):** Discover Steam library roots once per on-demand PC scan and reuse them for Steam/CS2 lookup. Rediscover them on later scans so moved or newly added libraries are found.
+- **PC diagnostics Steam discovery (implemented in review source):** One on-demand text or object scan discovers Steam library roots once, passing the snapshot to existing Steam/CS2 resolvers. Later scans rediscover and revalidate roots; no new persistent snapshot. Steam priority and CS2 validation remain unchanged. See Test-SteamPathDiscovery.ps1.
 - **Startup & API Timings** is a dashboard tool backed by a per-launch in-memory trace. It reports the app-observed time to dashboard readiness and startup-path completion, plus launcher initialization sub-stages, dashboard layout/helper/action-tile/profile-card/DPI/log setup phases, retained log hydration, on-demand PC diagnostics, automatic update-check dispatch, and HTTP/API request spans. Initial profile commit and content requests are named with the profile and grouped as startup work. Later profile refreshes remain grouped as later work. Each request shows its host/path without query strings, individual elapsed wait, outcome, and HTTP status where available; overlapping operations remain individual spans and are not summed as sequential work.
+- This review branch also has [optional monotonic startup stage markers](docs/STARTUP-STAGE-MARKER-REVIEW.md) for a disposable external observer. They do not establish release proof, fresh profile state, or cold/warm performance results.
 - The trace starts before dashboard initialization, retains at most the latest 500 operations, and stores no request/response bodies, credentials, device codes, query data, profile contents, or full account identifiers. It is neither persisted nor uploaded. Opening or refreshing the timing dialog reads the in-memory snapshot and makes no network requests. Requests performed in the separate Logitech helper process are shown as app-observed external-process wait time, including helper verification overhead.
 - `tools/Test-StartupApiTimings.ps1` checks delayed and failed mocked operations, parallel overlap, startup/later grouping, startup totals, query-secret removal, and that the dialog adds no requests. It does not launch the app or contact a network service.
 - Never store GitHub tokens in files, logs, or profile JSON. Do not enter a token on a shared cafe PC.
@@ -307,9 +547,15 @@ Repository workflow, protected file requirements, and documentation maintenance 
 
 ## Verification
 
+**Home controller update discovery:** Before [PR #398](https://github.com/fabjoncela/Cs-script/pull/398), the isolated worker assigned to Windows PowerShell's read-only `$HOME`. The PowerShell 5.1 fixture extracts the exact worker and exercises empty, accepted, rejected and malformed results plus network and proof exceptions. It checks that staged candidates are disposed and that a remote check returns discovery status without offering a version for application. The controller requires a separately verified build and paired maintenance check before the fix can be reported as installed.
+
+**PowerShell source validation:** The Core CI gate waits for a separate Windows PowerShell 5.1 AST check. It scans tracked scripts, modules and manifests, the PowerShell payload in `cafe.bat` and embedded here-string templates. The native controller packaging fixture runs the same check on extracted controller resources and runs the discovery fixture against the packaged worker. The legacy managed GitHub staging function uses a non-reserved managed root variable; the exact current source pins in the ordinary Home Agent, generated portable launcher and legacy Core operator are coordinated. The Windows lifecycle fixture checks that both Home and Core staging preserve an inherited read-only HOME. No reserved-write baseline exception is needed. Frozen Starter and previously published package identities remain unchanged; this source change does not authorize publication or replacement of an installed bootstrap. Reads and ordinary `$null` output sinks are allowed. The scanner does not execute templates or evaluate dynamic code generation.
+
 Run from the repository root in Windows PowerShell 5.1:
 
 ```powershell
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\tools\Test-CafePowerShellReservedWrites.ps1
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\home-remote\managed\Test-CafeHomeRemoteUpdateDiscovery.ps1
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\tools\Test-CafeLauncher.ps1
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\tools\Test-StartupApiTimings.ps1
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\tools\Test-ContextFreshness.ps1
@@ -349,7 +595,7 @@ Changes to those test scripts trigger CI on pull requests and pushes to `main`.
 The `publish-drive` job runs after all five validation jobs for pushes to `main` and manual dispatches from `main`.
 
 - It skips pushes that did not change `cafe.bat`.
-- When configured, it posts the validated release to the Apps Script endpoint in `tools/google-drive-sync/Code.gs`. The script updates the existing `cafe.bat` in the configured Drive folder in place, preserving its Drive file ID and folder link.
+- When configured, it posts the validated release to the Apps Script endpoint in `tools/google-drive-sync/Code.gs`. The script updates the existing `cafe.bat` in the configured Drive folder in place, preserving its Drive file ID and folder link. Publication requires the endpoint to confirm full UTF-8 content equality (`unchanged: true`), repeating the same request once after a write. The job logs the matching source SHA-256.
 
 The checks cover:
 
@@ -411,9 +657,30 @@ The agent advertises usable permissions through /device/v2/poll, checks them aga
 
 **Steam action fast path:** Check Steam and Open Steam reuse the primary launcher lookup inside the already-running Home Agent for a normal fixed-drive installation. They still observe pairing, action permissions and the same-session CS2 guard before Open Steam. Misses or unusual paths go to the old timeout-bounded worker, but a failed launch is never attempted again. Polling, Activity refresh, job claiming and idempotency are unchanged. The launcher and pinned Home Agent resolver definitions must match; the fixture checks for drift.
 
+### Managed Home Starter Settings
+
+Open the GitHub-verified Managed Home launcher using **Open Cafe**, then choose **Settings → Home Starter Settings** next to **Home PC Remote Control**. The Home .4 release build embeds the fixed settings functions in its attested launcher; no extra downloaded host, new runtime files, dashboard actions, or Core/Web Runner updater changes. The settings route uses the existing GitHub-verified launch and held launcher/desktop handles, not an environment flag alone.
+
+The maintenance panel offers only **Turn off phone Start Agent** and **Remove Home Starter**, with fresh local default-No confirmation for each action. The verified Managed Home launch binds the exact current pairing and private dashboard origin. The fixed Starter's prior signed policy must authenticate the same Windows owner and exact legacy helper separately. If only the pairing tag changed, these two independent checks permit local maintenance; the old Starter is never re-enrolled, provisioned, or granted a new credential. The panel does not contact the old dashboard or open either pairing's credentials, and it does not claim remote revocation. It holds the exact proof and current pairing, records durable Off before cleanup, and preserves Cafe, controller, pairing, Home Agent, and its Windows sign-in task. A different owner/origin, unrecognized helper, changed current pairing, tamper, or missing proof disables the actions. An interrupted cleanup is retryable under the same fixed allowlist and authenticated owner. This was merged in PR #208 and shipped in the immutable Home .4 prerelease. Windows package, verified Open Cafe, approval, Off and removal-recovery fixtures passed. No paired-PC installation or removal was observed.
+
+### Managed Home Starter auto-update (review only)
+
+The controller can reuse Home's immutable GitHub discovery, proof verifier, and protected rollback transitions for an independently enrolled optional Starter. The review separates Starter assets, protected owner/current-pair receipt and slots from Home Agent and Core. It never installs or restores a missing component, enables an Off Starter, repins a legacy approval, or touches live settings. The current legacy pilot uses a pinned legacy agent and is not a valid upgrade seed. The private first-seed operation now stages only a dormant Starter after independent GitHub proof and new Windows-local opt-in, with the current pairing and Home controller retained. It refuses existing legacy/Off and unpair in progress. Retained-proofs and the built native nonce/PID/image probe are tested; they never activate a dormant seed. The reused Starter polling protocol has a fixed, consume-once adapter for the exact managed Windows sign-in task. The real tray handler and private loop now have tested protected Quit/arm and one-attempt transitions; no menu is exposed without the verified receiver route. The exact native receiver, registered controller entry, scoped non-dispatch trial, heartbeat-gated tray, immutable release publisher, and guarded startup-update/rollback paths build in review. Verified Windows Settings first-use setup and the paired, exact private Serve challenge are wired in local review. Accepted slot hashes are checked offline on retained startup and rollback. Legacy removal remains explicitly separate, and an actual paired trial still needs verified immutable release inputs and the reviewed backend route. See [the Starter update review](home-remote/managed/GITHUB-HOME-STARTER-UPDATE-REVIEW.md).
+
+The [exact Starter promotion review](launcher/managed/STARTER-EXACT-PROMOTION.md) separates protected paired-baseline and higher disposable-candidate approvals, retains exact attested build-only artifacts, and never copies the release-policy credential from its original read-only environment. It is not a live enrollment or update.
+
+### Home Agent Starter: private pilot removal
+
+- The private dashboard and the signed Windows Starter were verified together on the paired PC. After **Pause → Quit and allow remote start**, one dashboard request started one signed agent and the dashboard recorded a fresh ready check-in. This is a same-login pilot; stock Cafe does not install it and the normal Windows sign-in task was not changed.
+
+- **Legacy review source, not released:** the independently authenticated private pilot Settings host offers **Remove Home Starter** beside the phone Start Agent switch. The legacy Cafe settings shortcut passed 16 disposable Windows tests in local review `bcf0469`; the existing approval does not match the current Managed Home pairing. The separate Home .4 local retirement path is described above. It can act only with independently authenticated legacy ownership and verified current Managed Home context, never by accepting a mismatched approval as new remote consent. No live removal was performed.
+- Removal requires the unchanged signed owner/agent/pair policy, explicit local Yes (default No), and the existing Off transaction before any deletion. Under the existing Settings, loop, and lifecycle fences, only the exact Starter EXE, protected consent/scoped credential/lifecycle records, pinned AgentLifecycle modules, and recognized consumed-request receipts are removed. The durable StarterOff marker, empty fence files, Settings verification closure, signed proof, provision receipt, directories, and unknown files remain as inert retry evidence. A busy or changed file is left for explicit retry; nothing kills the regular agent, clears pairing, or edits a task. Dashboard revocation remains best-effort and visibly unconfirmed if not acknowledged. No Starter startup entry exists in this pilot. Run the disposable removal fixture and verify ordinary Cafe and agent startup before rollout; no installed PC may be changed without owner approval.
+
 ### Normal Home Agent update and Windows sign-in
 
 The Home PC add-on installer stages each launcher-pinned script at a fixed, digest-named file under the existing per-user HomeRemote folder. It does not overwrite the old flat file or an older pinned candidate when downloading. Until activation, the previous task can still boot its original verified package. On the PC, let remote work finish, Quit the old agent in the tray, then select **Start agent** in the updated Cafe dialog. A live agent or running CS2 defers changing the startup task. A recognized same-user task switches only its verified action, retaining its sign-in trigger. Pairing itself does not opt in to Windows sign-in startup; **Start agent** registers the task if none exists. The new action can fall back to the previous task's package if the new file is invalid or startup throws; a synchronous Start failure restores the prior task. A clean Quit or a healthy but disconnected tray does not trigger fallback. This does not prove dashboard connectivity. Neither path resets pairing or permissions. This is the normal Home-only add-on path, not enablement of the signed managed updater. Run **Test-HomeAgentUpdateHandoff.ps1** for mock coverage and verify sign-out/sign-in on a disposable Windows account before rollout.
+
+Home Remote Settings opened from the verified Managed Home tray shows **Already on Managed Cafe** only while the controller’s verified runtime handles and Home pairing gates still pass. A separate launcher window can see a setup record but cannot verify it; it directs the user to tray Settings without trying the old signed migration installer. The settings status itself never switches an installation.
 
 ### Agent build shown in Home Remote Settings
 
@@ -433,9 +700,9 @@ A compatible ProDesk uses the existing v2 poll to receive a fixed Play blocker a
 
 If the result post fails transiently, the agent makes bounded retries of that same result for that same job, not a new action. Authentication/invalid or expired claims are not transient. Backend verification and live latency comparison are separate; test a disposable-account sign-out/sign-in before releasing the Windows update handoff. See the [ProDesk reliability plan](https://github.com/fabjoncela/cafelauncher-backend/blob/main/context.md#home-remote-reliability-plan).
 
-### Managed Cafe: one verified launcher per Windows account (not enabled)
+### Managed Cafe: regular enrollment pilot and separate Home rollout
 
-**Status:** The signed Home updater foundation is merged in [PR #108](https://github.com/fabjoncela/Cs-script/pull/108). Additional integration code is merged in [PRs #115–118](https://github.com/fabjoncela/Cs-script/pulls?q=is%3Apr+is%3Amerged+managed), but managed mode is not activated on production PCs. No production managed runtime, signed first-install bootstrap, or paired migration has been verified. Keep the current distribution functional until the rollout gates below pass.
+**Rollout status** — [PR #179](https://github.com/fabjoncela/Cs-script/pull/179) shipped the .15 portable target for approved Internet Cafe enrollment. The [Home updater foundation](https://github.com/fabjoncela/Cs-script/pull/108) and transaction helpers are source components. Home Mode still needs a trusted controller, matching publisher-signed Home runtime and bootstrap, and a paired Windows pilot before activation.
 
 #### Windows publishing preference: no purchased public certificate
 
@@ -452,24 +719,37 @@ The goal is no manual shortcut creation per PC. A supported older BAT still uses
 - **Prepare and commit:** Verify the distribution and stage its files separately under the existing per-user Managed root. Test the confirmed launcher entry before redirecting compatible BATs. Create the current user's **Cafe** Desktop shortcut to the stable verified entry, preserving unknown or user-modified links. Existing pairing and Home Agent actions remain unchanged without separate Home migration consent; a core-only installation never stages an agent. On failure before commit, leave the legacy BAT and prior shortcut usable and present the next step.
 - **Second update is a rollout gate:** When running a managed launch, the existing BAT disables its legacy updater. Test a second signed core-only update at launch, offline startup, interrupted install, bad signature, already-installed users, a shortcut name already taken, and rollback before enabling automatic migration. Run the disposable Windows profile pilot before an idle paired Home pilot. No automatic setup, production publisher pin, or installer is enabled by this plan.
 
-**Implemented and tested, not activated:**
+**Regular Cafe live GitHub setup/update and historical pilot evidence:**
 
 - **Native core-only installer ([PR #133](https://github.com/fabjoncela/Cs-script/pull/133)):** `New-CafeManagedInstaller.ps1` builds an asInvoker `CafeManagedSetup.exe` from approved signed runtime and resolver inputs. `CafeManagedFirstInstall.psm1` stages and verifies a fresh per-user core store before publishing it. The Desktop helper keeps unrelated shortcuts intact. It does not migrate a paired Home PC or provision a Home Agent.
 - **Update handoff ([PR #134](https://github.com/fabjoncela/Cs-script/pull/134)):** A provisioned transition could show **Update Cafe and set up the official copy and Desktop shortcut**. The bridge records explicit consent only after the verified BAT replacement. On restart it consumes the receipt once and checks the exact installer before launch. The GitHub route verifies the expected repository, workflow, tag and commits with an independently pinned Windows-signed GitHub CLI and local proof. This is an alternative to the older installer Authenticode route, not a way around Windows policy. Missing or failed verification leaves Cafe portable. See [UPDATE-BRIDGE.md](launcher/managed/UPDATE-BRIDGE.md).
 - **Release state:** The [2026.12.19.10 managed setup pilot](https://github.com/fabjoncela/Cs-script/releases/tag/cafe-managed-setup-v2026.12.19.10) is a public, immutable, non-Latest prerelease. The exact EXE and GitHub build proof were independently verified; all eight release assets were checked after publication. It is not a rollout and is not offered by Cafe Update. Web Runner Latest and its silent update path are unchanged.
 - **Opt-in pilot entry point:** The [operator runbook](launcher/managed/PUBLISHED-SETUP-PILOT.md) describes verifying the fixed .10 release or explicitly installing it on an unpaired, non-elevated Internet Cafe Windows account. It does not turn the ordinary updater on or change Home pairing.
-- **Verified .14 setup pilot, not a default switch:** The [immutable Internet Cafe installer pilot](https://github.com/fabjoncela/Cs-script/releases/tag/cafe-managed-setup-v2026.12.19.14) was verified against its approved build proof. The [hosted Windows acceptance run](https://github.com/fabjoncela/Cs-script/actions/runs/50522250987) exercised the native installer under a fresh standard user, verified the managed copy and Desktop shortcut, and found no Home task. This does not verify the portable Update -> Yes prompt, shortcut launch, or a second signed update and rollback. The [transition build tool](https://github.com/fabjoncela/Cs-script/pull/151) is merged; production transition pins remain off. Web Runner Latest is unchanged.
+- **.15 managed Cafe enrollment pilot:** The [immutable .15 installer](https://github.com/fabjoncela/Cs-script/releases/tag/cafe-managed-setup-v2026.12.19.15) reuses the signed .14 Internet Cafe runtime. The [exact hosted public-download test](https://github.com/fabjoncela/Cs-script/actions/runs/50527606812/job/155906649165) verified real anonymous setup asset fetch, one-shot consent, the Desktop shortcut, and no Home task. The later [full Windows run](https://github.com/fabjoncela/Cs-script/actions/runs/50530894046/job/155916928643) fetched the published seed, checked its independent SHA-256, launched it in a fresh non-admin profile and exercised live GitHub Update → Yes, backup, CMD restart, one setup start and the managed shortcut. [Drive confirmed matching text](https://github.com/fabjoncela/Cs-script/actions/runs/50530455833/job/155916750660) for main SHA-256 `9db65f10558a3f1a2f51ff620e67d663acc67efa5e37234bad21ed381a4fbbd5`. Ordinary PCs check on launch. Web Runner Latest was `cafelauncher-web-runner-v0.7.15`. The [independent portable proof release](https://github.com/fabjoncela/Cs-script/releases/tag/cafe-portable-transition-v2026.12.19.14-to-v2026.12.19.15) supplies the approved .14 enrollment seed and its exact .15 target. Main .15 is the target for the verified seed only; older pin-free clients stay portable and cannot silently enroll. Do not treat the target itself as verified seed delivery. None of this changes Home pairing, Home startup, Web Runner Latest, or the immutable .14 runtime.
+
+The exact historical .15 transition is not an offer on current main. The regular Cafe GitHub route now has public immutable [2026.12.22.4 Runtime](https://github.com/fabjoncela/Cs-script/releases/tag/cafe-github-core-v2026.12.22.4), [2026.12.22.4 Setup](https://github.com/fabjoncela/Cs-script/releases/tag/cafe-github-core-setup-v2026.12.22.4), [2026.12.22.5 Runtime](https://github.com/fabjoncela/Cs-script/releases/tag/cafe-github-core-v2026.12.22.5) and [2026.12.22.5 Setup](https://github.com/fabjoncela/Cs-script/releases/tag/cafe-github-core-setup-v2026.12.22.5). The [staged Windows pilot](https://github.com/fabjoncela/Cs-script/actions/runs/51298841335) proved clean setup of both releases, foreground Update → Yes, and a failed .22.5 startup reopening .22.4 without retry. The [public Windows smoke](https://github.com/fabjoncela/Cs-script/actions/runs/51301569857) verified anonymous public discovery, clean .22.5 setup through the real Desktop shortcut, and a real public .22.4 → .22.5 download, approval and launch with the prior slot retained. The [protected promotion receipt](launcher/managed/CORE-STANDARD-USER-PILOT.md) holds the exact published runtime/setup asset digests and source. Web Runner Latest stays v0.7.15; the rollout does not install or change Home Mode.
+
+- **Public update recheck:** The [fresh Windows acceptance rerun](https://github.com/fabjoncela/Cs-script/actions/runs/50530894046/job/155950739328) independently passed live public `.14` seed → `.15` update, one installer launch, signed `.14` managed runtime, working `Cafe.lnk`, and no Home task. GitHub `main`, the locked transition target, and the anonymous Drive BAT matched byte-for-byte. This older rerun did not enroll arbitrary pin-free copies or certify the newer GitHub Core route.
+- **Current regular Cafe use:** Follow the independently authenticated [first enrollment guide](launcher/managed/CORE-FIRST-ENROLLMENT.md) once per Windows account. It verifies the outer bootstrap, approved trust roots, setup and runtime before the local consent prompt. Subsequent launches through the Desktop shortcut can offer a new verified Core update with Update → Yes; no Home Agent, pairing, scheduled task or background polling is added. No physical Cafe fleet migration or gaming PC change is claimed.
 - **Later pilot updates:** The [operator update](launcher/managed/OPERATOR-UPDATE.md) checks first without network access, then applies a newer signed Internet Cafe runtime only after explicit approval. It retains the existing shortcut and previous signed version, rejects Home Mode, and does not add polling or a task.
-- **Internet Cafe activation gate:** The current BAT deliberately has no production setup pins. A legacy Update -> Yes authorizes only the BAT replacement. Before enabling the managed offer, deliver an independently authenticated transition launcher, match the target BAT version to the exact signed setup release (including the automatic version bump), and pass a native Update -> Yes run on a clean standard-user Windows account. Verify shortcut, offline launch, a second signed update, and rollback. The installed core must not fetch the Home Agent or register background update tasks.
-- **Switch to managed Cafe in Home PC Remote Control:** The local button only opens an exact Home migration controller verified under the independently pinned publisher, and never downloads or runs an unsigned installer. It reports clearly when the controller is absent or invalid; pairing and startup remain unchanged. A packaged and tested Home controller is still required for a real switch.
-- **Home setup transaction:** The [local transaction](home-remote/managed/HOME-SETUP-TRANSACTION.md) verifies the signed runtime and bootstrap, waits for an exact new Home Agent check-in, and journals both Windows routes. It restores known routes and the old worker on verified failure. Signed disposable Windows fixtures exercise the full transaction and rollback; the trusted executable and verified legacy-worker handoff still need a native paired pilot.
-- **Paired Home Mode activation gate:** Use a separate Home migration, never the core-only installer. The signed Home pair passed read-only preflight against the paired Windows launcher. The real handoff must guard against active CS2/jobs, keep the original startup route usable until the replacement agent checks in, preserve pairing and action permissions, and roll back on failure. Verify the shortcut, Home Remote launch, sign-in, and a second signed idle update before enabling silent agent updates. The paired PC has not been migrated.
+- **Internet Cafe trust gate:** A legacy portable Update → Yes authorizes only a BAT replacement; it cannot activate Managed Cafe. The explicit trusted GitHub first-use route is live, but legacy copies need an independently authenticated one-time handoff to use it. Do not add an update that grants itself setup authority, bypasses Windows policy, or relies on filenames, mutable metadata or a trust root supplied by the candidate.
+- **Legacy Switch to managed Cafe button:** this Settings control only opens an exact Home migration controller verified under the legacy publisher pin. It does not download or start an unsigned installer. The active GitHub Home controller is a different route and need not be switched again (see the published Home fixes above).
+- **Home setup transaction:** The [local transaction](home-remote/managed/HOME-SETUP-TRANSACTION.md) checks independently signed Home release, bootstrap and route intent. It plans the owned routes under the activity lock and only permits Desktop creation and then sign-in action replacement after release confirmation and commit. Missing commit evidence, ambiguous ownership, sign-in authority or changed routes block the writes. Interrupted finalization rechecks exact before/after snapshots. [Native task recognition](https://github.com/fabjoncela/Cs-script/pull/178) binds omitted XML RunLevel to live COM least privilege.
+- **Paired Home Mode activation gate:** use the separate Home migration, never the core-only installer. The GitHub Home first switch preserved the established pairing and now has a verified startup auto-update on the pilot. In-session idle updating has been verified; the runtime trial fallback still needs a paired test. Do not weaken the requirement to defer while CS2 or remote work is active.
 
 - Windows release tooling can prepare exact unsigned runtime and bootstrap manifests for a separate encrypted signer. Only manifests and detached signatures cross the machine boundary. Existing signature checks reject unsigned or modified outputs; this preparation does not enroll or activate a managed release.
 
+#### Updated portable BAT as a managed redirect (verified enrolled Core path)
+
+Published portable BAT source must remain at most 1,000,000 bytes while legacy Update checks enforce that ceiling. The syntax test now refuses larger BATs; long non-executable explanatory comments were retained in [portable BAT implementation notes](launcher/managed/PORTABLE-BAT-NOTES.md), with exact non-comment PowerShell token sequence preserved. Managed runtime archives have their separate proof/size limits.
+
+A compatible BAT update retains the normal atomic portable replacement/backup and still has no enrollment authority. When its next desktop launch sees the current Windows account's authenticated Home boot binding or the Core stable-entry binding installed by verified setup, it checks the exact fixed managed entry path and SHA-256, keeps the entry and receipt held, then starts the existing Home --home-desktop controller or Core entry BAT. The existing route verifies the runtime and remains responsible for pairing, mode, CS2/idle/desktop gating and managed updates. It does not use an arbitrary shortcut, scan/download other BATs, launch Web Runner, change pairing or provision trust. Managed, Web Runner, Home-action and test payloads skip this desktop redirect to avoid recursion. A missing binding leaves ordinary portable operation unchanged; a present but altered binding fails closed.
+
+New trusted Core first-enrollment setup commits github-core-portable-redirect.v1 atomically with the stable entry; an older already-enrolled GitHub Core account can be repaired once using a separately authenticated newer setup wrapper with -RepairPortableRedirect, supplying its exact independently approved **original** setup archive/proof/version/source and verifier/root pins. Repair locks the existing desktop route, validates the active held Core slot and compares all installed entry modules and the generated entry to the reconstructed original plan; it creates only the protected redirect binding, never changes the stable entry, runtime, shortcut, task or profile. Older pin-free BATs without Managed Cafe cannot silently install Managed Cafe just by approving the legacy Update Yes dialog. The enrolled Core redirect passed the disposable Windows pilot and the portable BAT shipped; do not infer a paired Managed Home redirect test or let missing bindings authorize enrollment.
+
 #### Intended behavior after enrollment
 
-- In both modes there is one official copy **per Windows account**, in the fixed `%LOCALAPPDATA%\CafeLauncher\Managed` root. After rollout, new `cafe.bat` files bootstrap on the first launch and act like shortcuts after that. A supported BAT opened from Windows Search, Desktop, Downloads, or a different folder routes to the same verified core, regardless of names such as `cafe (4).bat`. Do not scan Downloads, trust filenames or timestamps, or remove duplicates.
+- In both modes there is one official copy **per Windows account**, in the fixed `%LOCALAPPDATA%\CafeLauncher\Managed` root. A supported BAT can act as a redirect only after a separately verified installation and protected entry binding; it does not bootstrap trust on first launch. A supported BAT opened from Windows Search, Desktop, Downloads, or a different folder routes to the same verified core, regardless of names such as `cafe (4).bat`. Do not scan Downloads, trust filenames or timestamps, or remove duplicates.
 - The official **Cafe** Start menu and Desktop shortcuts and the Home Agent's **Open Cafe** action target the same fixed verified entry point. Use a guarded internal entry to avoid launching the launcher again. Older BATs already downloaded cannot gain the redirect retroactively; leave them alone. Keep `cafe-test.bat` separately named and unable to change the production pointer, install a production package, or take over the agent.
 - **Internet Cafe Mode:** Verify and install only the core launcher. No Home Agent, pairing data, Home add-on download, scheduled task, background update check, or additional polling. Keep the normal launch-time update experience, but update the official copy instead of the clicked download. Shared Windows accounts share a copy; distinct Windows accounts do not. On reset-protected PCs, staff should test persistence or provision the signed core in the maintenance image; do not silently bypass reset policies.
 - **Home Mode:** Only enable Home components on explicit opt-in. After one-time **Switch to managed launcher** migration, the official launcher and Home Agent activate as a verified matched version. Preserve pairing, consent and user data outside the versioned package. Leave the existing routes in place on failed migration.
@@ -480,9 +760,42 @@ The goal is no manual shortcut creation per PC. A supported older BAT still uses
 - GitHub Releases are the signed source of truth; the backend handles dashboards and remote jobs, not executable selection. Stage downloads separately and switch the active version atomically only after verification. In Home Mode, check on agent startup and every few hours, not on every dashboard poll, then defer activation while CS2 or a remote job is running and prevent new work during the switch. No per-update prompt after Home setup. Verify the restarted agent reconnects with the expected version and preserve the previous verified package for rollback. If offline or a package is rejected, keep the last verified version. If none is usable, offer **Repair Cafe** without falling back to arbitrary BATs.
 - Verify the public Web Runner download before and after the first separately authorized Home release. The managed release must be immutable, signature/hash verified, and **not Latest**. Confirm the repository's immutable-release setting will not break Web Runner publication before changing it. Auto-updater enablement, release publishing and migration are distinct from committing review code.
 
+#### Separate portable .15 review from the signed .14 runtime
+
+The review-only transition generator has a dedicated .15 setup/portable path which reuses the exact independently approved, signed .14 Internet Cafe runtime and shared-entry generation. It requires separate approval of the .15 portable template and installer provenance, verifies the compiled installer embeds those exact .14 assets without running it, and records both versions separately in its review catalog. The existing same-version generator and catalog stay unchanged. This code does not publish, activate or install anything.
+
 #### Future plan: hands-off managed release publishing
 
-**Planned only.** A reviewed version bump merged into `main` should trigger GitHub Actions to build, test, attest, and publish a new immutable Managed Cafe release. Routine releases should require no ProDesk passphrase, server login, manual upload, or clicks in GitHub. Cafe users keep the existing one-time setup consent and receive verified updates without repeated release prompts. This is not a change to the current signed-payload flow or public Web Runner.
+**Paired rollback proof (review only).** The Windows update-state fixture now exercises the real tray's fresh,
+not-ready maintenance-poll gate with a simulated dashboard and rejects the exact trial confirmation there. The
+controller restores the previously selected runtime; the candidate cannot dispatch and remains recorded as
+attempted. This is not a test on the paired PC. Never manufacture a failed public release or stop a working
+agent to simulate a failure.
+
+Updating an already-updating controller is a separate maintenance prerequisite. Its protected selection is
+bound to the controller digest, and the original installer accepts only schema-2 enrollment. The private
+read-only rebind planner preserves the selected version, source and high-water mark, rejects pending or
+damaged state, and returns protected bytes for the next controller plus the exact prior digest. Disposable
+Windows tests stage and restore all four exact files, reject drift, and preserve the original recovery journal
+separately. Schema-3 operator maintenance requires a capable executable with independently verified GitHub
+build proof, the existing controller and exact startup route, and an idle single-session handoff. The new
+controller starts the same selected runtime and requires its fresh paired, not-ready maintenance poll before
+any jobs. Only its exact version/source/nonce/process may finalize, when pairing and the four files still match.
+Success archives the v2 recovery bytes without overwriting older records and normal updates resume. If health
+is not confirmed, the installer can explicitly Restore the exact four prior files after the new controller exits.
+This controller maintenance flow and its refusal cases are tested in fixtures, not deployed or run on a paired PC. Do not reset pairing or downgrade the high-water mark.
+
+The local Request-CafeLocalHomeRollbackTrial operator entry requires the paired Windows owner, explicit
+local default-No approval, an idle single desktop with the agent quit, a verified controller startup route and
+the exact next immutable Home candidate. A protected 30-minute receipt binds the controller, pairing, current
+selection and candidate version/source. A fresh, not-ready candidate poll can consume it once before dispatch,
+then normal rollback keeps the prior runtime while recording the tested candidate as attempted on this PC.
+Expired, wrong-pair and wrong-candidate receipts cannot refuse health. There is no dashboard control or release
+flag and no other PC is affected. Use an independently verified, trial-capable controller and a newer genuine
+candidate, then start the normal Home Agent locally while idle. Confirm the consumed receipt and protected
+selection plus a fresh check-in from the prior version; no live paired proof has been run.
+
+**Historical plan and remaining work.** GitHub-attested Home publication and startup auto-update reached the paired pilot. The independently verified regular Cafe setup/update route passed staged and public Windows tests and is live for explicit first enrollment. An old BAT alone cannot opt its Windows account into the managed route. The prior `.15` pilot is unchanged.
 
 1. **Build and publish:** Use a dedicated, protected GitHub-hosted release workflow with pinned actions. Trigger only on an actual reviewed version bump; bind the release to the exact tested commit and new version tag. Produce separate Internet Cafe core and Home Agent packages. Run Windows checks before [attesting the exact release bytes](https://docs.github.com/en/actions/how-tos/secure-your-work/use-artifact-attestations/use-artifact-attestations). Use the minimum workflow permissions. Stage assets and their proofs in a draft, verify the inventory, and publish only if every check passes. Fail closed on version reuse, conflicting drafts, or partially uploaded assets. Explicitly publish the managed tags **not Latest** and verify the Web Runner's Latest release and download still match.
 2. **Verify the update itself:** Extend the managed runtime updater, not just the first installer, to verify the exact downloaded archive and manifest against the [GitHub build proof](https://docs.github.com/en/actions/concepts/security/artifact-attestations). Keep verifier and trust-root approval independent of the candidate. Bind proof to the approved repository, workflow identity, GitHub-hosted execution, source/tag/commit, expected distribution, and version; reject preview proofs, mismatched bytes, unexpected files, and downgrades. A mutable release listing or download URL is not authority. Test the [offline verification](https://docs.github.com/en/actions/how-tos/secure-your-work/use-artifact-attestations/verify-attestations-offline) path; keep the last verified local version working if GitHub or proof retrieval is unavailable.
@@ -503,9 +816,15 @@ The goal is no manual shortcut creation per PC. A supported older BAT still uses
 
 The first-install candidate adapter binds fresh Home Agent check-in to the exact signed process while dispatch stays disabled. Its rollback requests a stop of that exact process only. It does not change a launcher shortcut, Windows sign-in task or pairing.
 
-The [Home Desktop transition selector](https://github.com/fabjoncela/Cs-script/pull/137) is on main and passed Windows checks. It selects the exact verified legacy BAT only before migration commits, and fails closed if migration state is damaged. The review-only native Home Desktop bridge can dispatch either verified route and was tested with harmless Windows children. No live installer, Windows task, or shortcut invokes it yet; Home sign-in and paired migration remain separate. The reviewed Home sign-in launch adapter runs only once for a distinct actual Windows logon, never reopens an agent after normal Quit in that session, and does not install or replace a Windows task.
+The [Home Desktop transition selector](https://github.com/fabjoncela/Cs-script/pull/137) passed Windows checks for the earlier publisher-signed route. That review used harmless children to verify exact legacy fallback and fail-closed behavior on damaged migration state; it did not install its own task or shortcut. The later GitHub Home pilot is described separately above.
 
-The [Home rollback transaction](https://github.com/fabjoncela/Cs-script/pull/149) passed Windows failure fixtures and is on main. The [controller composition](https://github.com/fabjoncela/Cs-script/pull/153) remains a draft. First enrollment and recovery from a power loss after provisional route changes are release gates; they need verification before switching a paired PC. A signed controller, matching signed runtime/bootstrap, and a paired migration and sign-in test are still required. No live Home migration is enabled.
+**Historical signed-route evidence, separate from the GitHub Home pilot:** the [Home rollback transaction](https://github.com/fabjoncela/Cs-script/pull/149) and [Windows transaction tests](https://github.com/fabjoncela/Cs-script/actions/runs/50530789547) covered signed migration, rollback, worker conflicts and interrupted writes. The [native recovery run](https://github.com/fabjoncela/Cs-script/actions/runs/50531104574) used an inert owner task and real Desktop link, with simulated pairing and worker checks. The [Start Home Agent listener](https://github.com/fabjoncela/Cs-script/pull/181) and [private dashboard control](https://github.com/fabjoncela/cafelauncher-backend/pull/34) require a separately verified Starter opt-in. These are not evidence of live rollback or general enrollment.
+
+### Managed Home review: recovery and single-worker prerequisites
+
+The review binds the exact signed route intent in the atomic Home migration record. Recovery rejects a publisher-only record or a different signed intent before reading or changing routes. The separate committed-intent witness and fresh worker/sign-in evidence remain required.
+
+New Home Agents use an owner-only Windows global mutex in addition to the existing per-session mutex. Every enrolled and rollback agent must participate in the same lock; an older agent or the independently signed Starter pilot cannot be assumed to honor it. A disposable Windows process test proves contention and release, not a real second signed-in desktop. Before release, test the same-owner login boundary with the authenticated controller and verified compatible fallback; never claim exclusivity from an old build or from an idle dashboard alone.
 
 **Managed agent wiring (review only):** the signed candidate can report version-, digest-, PID-, session- and nonce-bound local health while unavailable for jobs. Managed dispatch requires the migration marker, confirmed exact signed pair, verified local bootstrap copies, and the shared exclusive activity lock from readiness polling through result delivery. The paired BAT path and permissions stay unchanged; managed Play/FACEIT uses the separately verified managed BAT. The legacy updater is suppressed only when launched through the managed desktop route. Managed **Open Cafe** is advertised only with its separately pinned Desktop bridge and local permission. The bounded acknowledgment confirms the verified launch request, not window readiness; no acknowledgment never replays the job. A claimed launch without proven exit keeps a durable guard so the updater defers instead of replacing a possibly active Cafe session. This does not install a task, publish a release, or migrate this PC.
 
@@ -517,7 +836,9 @@ The review-only existing sign-in task adapter snapshots the exact owned task XML
 
 The paired Home Agent advertises **Close CS2** and **End CS2 task** only to a compatible private dashboard and only after local opt-in under **Home PC Remote Control > Save allowed actions**. End also requires Close permission and a separate phone confirmation tied to a recent unconfirmed close. The worker recognizes one local Steam app 730 installation in the active, unlocked Windows session, requests a normal close of its verified window, and waits briefly for exit. A single in-memory Windows process handle binds an optional force request to the same CS2 process for at most 60 seconds; it is not a fresh process-by-name kill and never escalates automatically. Windows uses the documented KernelBase object-identity entry point; local tests compare only inert handles, never a live game. No Steam or FACEIT process is targeted. Results are fixed codes and only the same receipt may be retried. Public Web Runner, Do All, standard Internet Cafe mode, and the launch-time CS2 guard are unchanged.
 
-**Rollout:** Merging does not install an updated paired agent. Update Cafe and start the matching verified agent from Home PC Remote Control while idle. No new pairing is needed. Verify on a game menu or practice session, not a match.
+**Shut down gaming PC (deployed, local opt-in off by default):** a separate permission in Home PC Remote Control and `shutdown_v1` negotiation are required. Advertise `shutdown-pc` only with an unlocked desktop and verified absence of CS2. Before requesting normal Windows shutdown once, the agent rechecks Home mode, pairing, local permission, pause/quit, desktop and CS2 across sessions. No forced closure, elevation or fallback. Acknowledgment means Windows accepted the request, not that power-off completed. Uncertain results never replay the claim. The implementation in [PR #200](https://github.com/fabjoncela/Cs-script/pull/200) is merged and passed Windows CI. On December 25 a read-only acceptance check verified the private Play > Session controls shutdown confirmation and compatibility between Managed Home runtime `2026.12.24.18` and dashboard revision `68f489141eb6`. The check did not change local permission or request an actual shutdown; real power-off remains unverified. No shortcut, Do All, pairing, Web Runner or legacy Starter changes.
+
+**Rollout:** source merge does not update every paired agent. Check the connected agent build before enabling a control. On legacy installs, start the matching verified Home Agent from Home PC Remote Control while idle; no new pairing is needed.
 
 **FACEIT Anti-Cheat sign-out is local prototype only.** The private phone button stays disabled. The prototype looks for the installed, signed client's actual Logout and Login with Faceit controls via accessibility, never a guessed coordinate, and never stops the process, service, or driver. A real signed-in client and an authorized local test are still needed to verify the supported control and resulting state before remote wiring. See the [backend session controls plan](https://github.com/fabjoncela/cafelauncher-backend/blob/main/context.md#play-session-controls).
 
@@ -545,14 +866,339 @@ The standalone Tools & Apps button opens the installed client, then performs the
 
 **Post-login verification:** Success requires the installed Anti-Cheat window to expose the selected profile's exact visible account name, Logout, and Connected. Logout may render before the name or Connected. Allow that intermediate state to settle within the existing 15-second wait, both for an already open client and after Continue as. Keep unknown or nonmatching names unverified if the wait expires; do not infer the account from website sign-in or Connected alone. `tools/Test-CafeFaceitAntiCheatWait.ps1` tests the bounded wait using fake states and a separately verified AutoHotkey v2 runtime. A live test on 2026.12.19.8 confirmed that sign-in could succeed even while the earlier verifier showed an unverified warning.
 
+If Anti-Cheat opens but automation cannot see its controls, first check Windows privilege levels. An administrator startup entry elevated Anti-Cheat above normal Cafe; using a normal user Startup shortcut fixed the confirmed local mismatch. Do not elevate Cafe, change the Anti-Cheat service/driver, or merge PR #199 as a substitute for the startup fix.
+
 ### Do All: Steam, logFc, then play
 
-The public dashboard requires Web Runner 0.7.15+ and a verified launcher with the new Do All marker, so an older cached launcher cannot silently run the old chain. The private dashboard additionally requires an unlocked paired Windows PC and explicit local permission for Do All, logFc, Apply Profile, Apply Graphics, and Play + Exec. Both run Steam/CS2 preflight, verify the selected FACEIT session, Apply Profile, Apply Graphics, then Play + Exec at the pinned revision. The read-only check can reuse a verified Chrome session and the expected connected Anti-Cheat account without another sign-in. Otherwise, logFc is attempted once, with a bounded 30-second window to complete prompts manually if necessary. Explicit account mismatch stops the run. A mismatched or unverified FACEIT account stops normal progression. Before CS2 launch, verify Anti-Cheat is still connected as the expected account. Do not send passwords, challenge responses, local paths, or account data to a dashboard. Private Activity shows fixed stages and allowlisted FACEIT blockers on compatible servers, and can request Stop without releasing the job claim until Windows returns or the lease expires. An interrupted job may have changed settings; do not replay automatically.
+The public dashboard requires Web Runner 0.7.15+ and a verified launcher with the new Do All marker, so an older cached launcher cannot silently run the old chain. The private dashboard additionally requires an unlocked paired Windows PC and explicit local permission for Do All, logFc, Apply Profile, Apply Graphics, and Play + Exec. Both run Steam/CS2 preflight and check the selected FACEIT session unless the public-only exception below applies, then Apply Profile, Apply Graphics, and Play + Exec at the pinned revision. The read-only check can reuse a verified Chrome session and the expected connected Anti-Cheat account without another sign-in. Otherwise, logFc is attempted once, with a bounded 30-second window to complete prompts manually if necessary. Explicit account mismatch stops the run. A mismatched or unverified FACEIT account stops normal progression. Before CS2 launch, verify Anti-Cheat is still connected as the expected account. Do not send passwords, challenge responses, local paths, or account data to a dashboard. Private Activity shows fixed stages and allowlisted FACEIT blockers on compatible servers, and can request Stop without releasing the job claim until Windows returns or the lease expires. An interrupted job may have changed settings; do not replay automatically.
 
 Do All opens a closed local Steam client at most once and waits up to 45 seconds for its running signed-in session. In Home Remote, this also requires the existing Open Steam permission. It never enters Steam credentials; distinguish a closed client, another Windows session, startup timeout and a running client awaiting sign-in. No profile or FACEIT action follows an unavailable Steam session.
 
-### Home Agent managed self-update (not enabled)
+**Public Web Runner only:** when the selected profile has no saved FACEIT credential in the local cache or cached credential repository, Do All skips logFc and its final Anti-Cheat check, reports FACEIT as skipped and not verified, and continues the guarded Steam/CS2 steps. No other profile is inspected and the skip decision does not decrypt, import, or fetch credentials. Inaccessible or malformed paths fail closed; a saved credential keeps normal wrong-account, sign-in, and final Anti-Cheat checks. The fixed launcher function Test-CafeWebDoAllOptionalFaceitEnabled enables this only in this launcher source. This is live in the GitHub-main launcher feed via [PR #212](https://github.com/fabjoncela/Cs-script/pull/212); the hosted 2026.12.22.2 source was rechecked for the enabled gate. The existing Web Runner v0.7.15 remains GitHub Latest and needs no new Runner release. A cached older launcher will not gain behavior until it selects the current verified launcher. No new real FACEIT/Steam/CS2 action was run for this verification. Do not add an environment, remote setting, or profile override to this gate. Private Home Do All and the Web Runner update mechanism are unchanged.
 
-The signed staging core, migration, Desktop launcher, Settings preflight/recovery, supervisor, and agent maintenance adapters are in the source tree. Neither a merge nor the regular launcher release enables the managed updater. Their fixtures use disposable keys and never install a task or change pairing. The advanced agent rechecks the signed launcher under the activity fence. Desktop startup and upgrades still need a trusted installer with an independently pinned publisher key, the actual Windows Settings shortcut/task transaction, and an idle paired-PC pilot. The acknowledged Open Cafe handoff and signed bootstrap provisioning pass offline fixtures. They remain off on the paired PC until the owner key, trusted installer route, and signed pilot release are ready. No production auto-update has been turned on.
+### Home Agent managed self-update
 
-The reviewed one-shot Home update host composes the signed installed bootstrap, Windows lifecycle, desktop-session fence, and supervisor. It accepts Startup or Scheduled only from the independently trusted installed controller, with an owner-approved publisher fingerprint and a local handoff/idle policy. It does not register a schedule, restart after normal Quit, cold-start an untracked agent, publish a release, touch pairing, or enable the ordinary tray. Maintenance requires a fresh challenge acknowledged by the exact compatible running agent before the same host invocation can restart it. A stale descriptor or a stop with no acknowledgment fails closed. The controller still needs an authenticated first install, task and shortcut transaction, and a signed paired pilot. The trusted Home installer now has a one-time local auto-update consent entry. It can offer the choice only after validating the current account, signed managed pairing, and exact controller. An unchanged scheduler entry counts as prior approval; the installer does not re-prompt or overwrite a conflicting task. Test builds never enter enrollment. This code is not called from portable Cafe or the private dashboard and does not turn on live updates.
+See [GitHub-attested managed runtime and Home pilot](#github-attested-managed-runtime-and-home-pilot) for installed pilot behavior and evidence limits. The older publisher-signed staging and lifecycle fixtures remain separate; they do not enable GitHub-managed updates or change an installed task or pairing.
+
+Normal portable Cafe, Internet Cafe mode and the private dashboard do not enroll a Windows account or choose runtime files. A verified local controller with explicit consent owns Managed Home startup, idle staging, activation and rollback.
+
+### Cafe window startup and deferred profile refresh
+
+**Core 28.3 splash startup comparison (review only):** exact immutable Core 28.2 baseline and independent owner attempt-1 build 52361556144 (source 75374d24) use the existing hosted standard-user matched startup workflow, separate default-off splash mode. Each version opens its actual verified shortcut once immediately after fresh profile setup, then twice more; receipt binds exact candidate and baseline bytes and fresh Backend stage evidence. First opening is fresh-account, not reboot/OS-cache cold; baseline then candidate share one hosted host. Internal Paint and external click-to-visible/settled clocks remain distinct. No timing success, release or deployment is implied by source tests.
+
+
+The desktop entry must verify the selected runtime, hold its protected desktop lease and validate its PowerShell payload before execution. Do not move proof or route verification behind the visible window. The controller now reuses the already read verified BAT text rather than parsing the same payload twice; it records bounded local startup stages without credentials or profile contents.
+
+The first FabMode profile refresh is read-only network work dispatched after the window becomes visible. Its isolated worker receives only the profile identity/configuration needed for the fixed backend/mirror endpoints and returns a verified snapshot, never writes local profile settings or opens approval dialogs. The UI thread verifies source and revision again and applies only when the selected profile, pending edits, cache timestamp and request state remain unchanged. A new action, local edit, profile change or stale revision discards the delayed result; ordinary actions still obtain their own fresh verified data. Preserve the offline cached profile and normal revision-rollback confirmation. Native PowerShell 5.1 fixtures simulate delayed backend reads, mirror fallback, stale data, edits and external cache changes. This is reviewed source behavior, not yet a measured production launch or published release.
+
+### December 24 verified Core 24.2 and portable rollout
+
+Portable 2026.12.24.2 is on main and published to Drive; the raw BAT is 996,537 bytes, below the legacy 1 MB GitHub metadata ceiling. For an already-enrolled Windows account with a verified protected route, the compatible BAT opens the official managed copy. A generic old BAT update cannot authorize first enrollment. New Core first setup creates the protected route; earlier .22.4/.22.5 Core setup can use the independently verified original setup repair in the current [guide](launcher/managed/CORE-FIRST-ENROLLMENT.md). No Home Agent, task or pairing is installed by regular Core.
+
+The exact Core .24.2 artifacts, built from 4a1bd5d290b027e107a1f94c715a93c908ee933c in [build-only run 51628872406](https://github.com/fabjoncela/Cs-script/actions/runs/51628872406), passed [the disposable standard-user pilot](https://github.com/fabjoncela/Cs-script/actions/runs/51629416719): actual first setup/desktop window, .22.5 to .24.2 update, an induced startup failure restoring .22.5, and direct updated BAT redirect opening the verified managed Cafe window. The regular Core runtime is separate from Home Agent and public Web Runner. The [portable startup optimization](https://github.com/fabjoncela/Cs-script/pull/239) keeps the mandatory proof gates before startup; initial profile reads are background-only, and deferred data cannot overwrite newer requests or local edits. The [parallel Core validation](https://github.com/fabjoncela/Cs-script/actions/runs/51628402064) completed all original checks in 107 seconds on main. The [README component versions](README.md#latest-component-versions) are maintained from exact GitHub release/build metadata and do not report a PC's installed state.
+
+### Opt-in routine GitHub release routing (review implementation)
+
+The independent [routine release plan](launcher/managed/ROUTINE-GITHUB-RELEASES.md) binds a reviewed managed-family version bump to its exact first-parent main source and dispatches the existing tagged build-only workflow automatically when the owner enables the default-off policy. For routine Core, one-time protected owner policy permits an actual hosted standard-user Setup/Update/Rollback pilot to generate the identical exact receipt from all three successful jobs, then the publisher revalidates its source, attempt, artifact and digest. Home/Starter retain real paired pilot evidence and the exact tested-pilot routing pointer and existing protected receipt; no untested artifact, failed run, conflicting tag, partial draft or mutable release is automatically promoted. Core Runtime then Setup, Home and optional Starter use their current independent protected publishers. Controller requests remain build-only; Control Center is reserved pending its own reviewed production route. No Web Runner, Drive, Home pairing, live Windows or signing-policy changes. Local fixture coverage does not mean routine publication is enabled.
+
+**Optional Core pair publication (review/default off):** the exact owner-only `Both` route uses one existing protected Core reviewer and performs a fresh independent repository lock read afterward. It freezes the whole approved Runtime/Setup pair, verifies both before writes, keeps the ten-minute check and immutable Runtime-before-Setup, and refuses changed/occupied destinations. Existing single-package and routine paths stay available. Admission still requires the separate least-privilege read-only Core credential, successful protected canary, and explicit policy; no credential, setting or release is changed by this source review. See the [release guide](launcher/managed/ROUTINE-GITHUB-RELEASES.md#optional-one-reviewer-core-pair-promotion-default-off).
+
+**TODO: synchronize the Core installer pilot plan automatically.** A verified Core 2026.12.26.5 build was refused by the routine pilot because the reviewed version plan still named 2026.12.24.8. Keep the exact-plan refusal intact; automate generation and review of coherent version, source, build/run, tag and prior immutable Runtime/Setup evidence instead. The [pilot-plan design](launcher/managed/ROUTINE-GITHUB-RELEASES.md#todo-automatic-core-installer-pilot-plan-synchronization) must still run genuine standard-user Setup, Update and Rollback before the protected final reviewer. The immediate manual candidate pilot is separate; this is a queued automation design, not an enabled release path.
+
+Routine release progression uses an explicit main-only continuation from successful token-originated build/pilot and automatic Core Runtime publication workflows, with only actions:write in the continuation job. It waits for the exact current-plan run to reach terminal success before the same protected router may advance. A ten-minute scheduled fallback handles suppressed workflow_run events or failed dispatch; no promotion switch, approval or release is enabled by this change.
+
+Routine router and read-only Core plan admission inventory workflow dispatches by exact version tag, not only the expected commit, so a former source at a moved tag remains a conflict. A missing tag with any prior tagged run is refused before creation; no automatic rebuild or replacement follows ambiguous history. Incomplete, changed or duplicate paginated workflow-run inventories also refuse review.
+
+Ordinary future hosted Core Rollback derives its receipt mode from the exact independently attested prior Setup member, not a version threshold or a child-selected label. The standard-user trial holds and checks that installed member hash, requires the actual dispatched-failure retention and distinct verified prior invocation for the dispatch-aware mode, and rejects conflicting or duplicate observations. Historical manual routes stay separate; the next intentional real hosted pilot must pass before promotion.
+
+### Private Home Remote Control Center (review)
+
+The private dashboard negotiates an extension to the paired v2 poll. The verified Managed Home tray reports the held Cafe and Home Agent runtime version. Tagged builds report the version embedded in the Controller image. The independently enrolled managed Starter reports its running version through its scoped poll.
+
+Start uses the existing one-shot Starter and requires local arming. Pause, Resume, Restart and Check for updates each require opt-in in the verified Home Agent tray settings. Consent binds to the current pairing file without changing its bytes. Requests share normal Home Remote job admission and recheck desktop, CS2 and activity guards. Restart uses guarded tray yield and verified reentry in the same Controller invocation, confirmed by a fresh ready poll. Check reuses verified Home and eligible Starter discovery without selecting or activating a candidate. Controller update status remains Unknown pending a verified production discovery route. Windows uninstall, unpair, startup settings and repair have no action in this protocol.
+
+Source review only. Compatible verified Windows artifacts and authorized paired-PC acceptance are required before rollout.
+
+### Regular managed Core background update check (review)
+
+Core startup opens the held, independently verified retained current runtime before optional GitHub discovery. A separate bounded runspace reuses the existing Core candidate intake and proof verification without writing the active route. The parent freshly reopens the exact candidate and holds its proof/payload while sending a single fixed offer to the current verified child over an inherited read-only anonymous pipe. Only after full proof does the in-window header show the exact verified available version; it does not steal focus or display unverified availability. Clicking requires existing explicit default-No consent and closes the current window before candidate selection. The parent binds consent to exact version, source and launcher SHA-256, rechecks proof/idle/high-water, and uses existing launch confirmation and rollback. If the candidate changes, the game starts, the check is canceled, or discovery fails, the working runtime remains unchanged. Manual Update Managed Cafe still uses its existing explicit recheck; portable startup already checks after first window and Home Agent and Web Runner are unchanged. Older installed Core entry controllers continue their existing foreground behavior until independently updated through the trusted setup route. Native held-child/pipe/banner/runspace fixtures are disposable; no live install or rollout is claimed.
+
+### December 24: verified local Control Center acceptance (.17 paired pilot)
+
+On the paired gaming PC, the exact Home `.17` build-only companion from [run 51657264287](https://github.com/fabjoncela/Cs-script/actions/runs/51657264287), source `e1b31205b7c4f3648d8d0b21d524a42f2368a692`, passed independent GitHub proof. The first install created only the verified companion and its Start-menu shortcut; after separate local owner approval the exact current controller and same pair were bound with schema 5. The actual Start-menu window opened. A fresh read-only acceptance check verified the installed companion/shortcut, all ten named bound actions, unchanged pair-file and normal sign-in task identity, and the restarted `.17` Agent online and ready (build `1f3f136b6a6b`). The existing task remains enabled and running. The companion was installed from approved build-only proof; no separate public companion release or broad rollout is implied. The existing legacy Starter is not proof of managed Starter activation, and the new controls were not all executed against the live PC. See [maintenance and follow-up](docs/CAFE-MAINTENANCE.md#future-cafe-control-center).
+
+The separate [status-only Home-family Center candidate](launcher/control-center/STATUS-ONLY-CANDIDATE.md) is a build-only source increment; it composes the reviewed UI into an exact distinct subject with no operational callbacks, leaves Home version status Unknown before independent admission, and preserves the canonical .19. The official Home-family workflow has a default-off isolated candidate job with no publication/continuation. Native host/policy, independent genuine proof and separately authorized attended Switch/rollback remain required; no live status or installation claim.
+
+The next exact [status-only selected companion host plan](launcher/control-center/native/INSTALLED-PROOF-BUILD-PLAN.md#distinct-status-only-selected-companion-host-source-only) extends only the owner-gated build-only proof route: it binds the reviewed new subject to its future real isolated hosted artifact, exact immutable Home runtime and retained Controller, and requires its exact selected shortcut plus separate old .19 rollback proof. The distinct generated command is read-only; no actual artifact or admission policy exists from this source work, and installed/UI authority remains unchanged.
+
+Before any admission, audit of the genuinely verified build-only status-only host run 52345571953 found a 20/21-resource native pathname fence mismatch (fixed-bundle proof had not exercised that fence). The old artifact is not eligible for UI/live acceptance. A separate fixed 21-row capability preserves the older 20-row entry and passes disposable actual Windows count and tamper/refusal tests. A fresh exact corrected host build and attestation remain mandatory; no owner operation occurred.
+
+The corrected verified status-only Center host run 52347880785 passed actual independent proof and reflection-only 21-row corrected-call inspection, not a live trial. The separate [status-only holder review](launcher/control-center/STATUS-ONLY-HOLDER.md) pins and verifies the real external companion/host/manifest/plan proofs, displays only independently observed installed versions and Unknown live health on a bounded read-only native check. Actual disposable genuine-proof form and tamper refusal passed, no owner native check. Holder own attestation and separately attended admission/shortcut must preserve the canonical selected shortcut and .19 rollback; no installed change.
+
+The separately attested read-only holder run 52353135669 is genuine; [attended separate holder admission/rollback review](launcher/control-center/STATUS-ONLY-ADMISSION.md) verifies five exact subjects, stages only the new holder digest slot and distinct verified shortcut under existing local idle/scope fences, and removes only that original link by native identity on attended rollback. Actual disposable real-artifact/COM stage and rollback passed; canonical .19 Switch/rollback and actual paired status observation remain separately authorized, not performed. The first visible attended shell safely deferred before consent at the unavailable controller SHA command; a second diagnostic also deferred, no live changes. A process-only fixed-system WinPS 5.1 module bootstrap is reviewed separately to restore genuine standard SHA/Authenticode/JSON command resolution; no machine-wide module-path change or weakened verification. The real owner bootstrapped preflight and separate holder staging passed with exact .19/paired scope unchanged; canonical Switch deferred before native consent on existing activity-lock sharing. Dedicated exact-pair Switch review takes native consent before a bounded 2.5s sharing-only activity acquisition, then fresh eligibility, desktop and existing canonical install gate; no forced Agent exit, operation replay or new authority.
+
+### Deferred TODO #19-25: Control Center reliability, diagnostics and UX
+
+Queue after #18 (private Home Remote mini Control Center). Plan only; do not start now. Reuse the existing verified companion selection, protected local lifecycle, release proof, idle/CS2/job/desktop gates and rollback instead of another updater or permanent service.
+
+- **#19 - Independently verified companion auto-update:** check on suitable existing local launch/idle entry points, stage only exact reviewed immutable companion releases, verify provenance and bytes, leave the previous verified shortcut/slot usable, preserve current-user binding authority, and confirm successful launch/health before committing the selection; rollback on failure without silent rebind or uncertain repeat. No new service, scheduled task or network polling loop.
+- **#20 - Accurate versions, health and update status:** the current technical grid shows Managed Cafe/Controller Version Unknown, Running Not verified and Update Not checked even on the verified healthy `.17` PC. Use the existing trusted installed runtime selection/manifest, controller proof and current exact route/process/Agent fresh check-in witnesses to report installed semantic versions and actual health/running state, separately from latest compatible verified release/update availability. Reuse bounded discovery and existing quota/backoff; never infer from filenames, GitHub Latest, registration presence or stale status. Missing or legacy-only Starter is not an active managed Starter; show unknown/unavailable when its exact ownership and health cannot be proven. Keep private-dashboard scope separate from Windows local controls.
+- **#21 - One-click safe repair:** invoke only existing independently verified recovery entry points with current-owner/local confirmation and retained rollback; unavailable when exact repair authority or proof is missing. Never force-stop, delete generic folders, disable startup or change pairing as a repair shortcut.
+- **#22 - Local activity/errors:** add a small bounded redacted history showing component, verified build, named action, safe stage, timestamp and requested/deferred/confirmed outcome; no raw logs, credentials, tokens, task arguments, pairing or network/account details.
+- **#23 - Simpler local Control Center UX:** redesign the technical grid into component cards or similarly clear grouped status and version indicators. Put everyday actions (Open Cafe, agent status/Start/Pause/Resume, Check updates, Refresh) where they are easy to find. Tuck away advanced maintenance/Startup/repair and other sensitive controls in a clearly labeled local advanced section; retain exact authority, existing confirmations, disabled/unavailable explanations and safe progress/errors. Do not duplicate existing updater/repair implementations or expose new remote permissions. Check normal Core and Managed Home layouts separately and test accessibility, small-window/DPI behavior and action availability.
+
+- **#24 - Legacy Home Starter migration safeguard:** detect an obsolete/historical pilot helper (including old-pair scope or no fresh verified running state) and show Migration needed, not Active. Normal Home Agent updates intentionally do not overwrite this separately enrolled helper. Offer only explicitly owner-approved local migration through existing verified Starter retirement/enrollment and update authority: authenticate exact historical ownership, durably record Off/tombstone and required retirement acknowledgment, preserve current Home Agent pair, ordinary sign-in task and proof history, recover interrupted/uncertain cleanup, then require a separate verified current-pair enrollment and normal automatic updates. Do not silently re-enroll, repin old consent, unpair or claim success from file presence; refuse when ownership or acknowledgement is uncertain.
+
+- **#25 - Final cross-mode compatibility audit (last):** audit every new feature and option after the preceding queue is complete. Compare Home Mode, regular Internet Cafe/Core and portable Cafe against the separate public Web Runner. Verify option visibility and permissions, non-admin install/update/rollback, old portable redirect only for an already verified enrolled copy, local Control Center actions and their fail-closed unavailable states, and Home-only pairing/private commands/Agent/Controller/Starter never on regular cafe PCs. Keep the public Web Runner release, protocol and local-runner behavior unchanged. Exercise representative disposable standard-user Windows first, then explicitly approved paired-PC tests where safe (no live match, destructive test or broad rollout by inference); document verified behavior and remaining limits by mode.
+
+Test interrupted update/repair/migration, stale/missing inventory, failed launch/rollback, lost retirement acknowledgment, log bounds/redaction and UI behavior using disposable fixtures before any approved paired acceptance.
+
+### TODO #26-32: shared Cafe / Web Runner feature parity and separate Home Starter setup
+
+Owner-requested queue, in the exact order below. The audit and isolated source contracts #26–27 are reviewed/merged; actual browser editor/save/CS2 Settings, expanded action/parity acceptance and Home Starter completion remain unfinished. See the [current checkpoint and active unfinished queue](docs/VERIFIED-RELEASE-STATUS-2026-12-26.md#later-december-26-checkpoint-and-active-unfinished-queue) for verified status. Reuse the existing verified feature owners, public profile/API and fixed Windows action routes rather than duplicate logic or introduce a new updater. Do not duplicate the separate component-decoupling architecture assignment already handed to Codex.
+
+1. **#26 - Audit both versions:** inventory Windows Cafe versus the public Web Runner, identify missing Web Runner features and find the existing reusable implementation, public API or schema for each. Separate web editing and server-side work from actions that genuinely require the local Windows PC.
+2. **#27 - Shared feature contracts:** define/reuse common schemas, validation, defaults and feature logic across Windows Cafe and Web Runner so they interpret the same inputs consistently, without relaxing proof, access or freshness gates.
+3. **#28 - Edit Profile in the web app:** add the missing profile editor using the existing authoritative profile API, current revision/history semantics, validation and explicit save; reuse existing fields rather than introduce an incompatible second profile format.
+4. **#29 - CS2 Settings in the web app:** add the graphics/config editor and history through the matching existing APIs; for changes that must reach local CS2, invoke only the verified Windows apply route with the existing Steam/account/path, revision and safe-write checks. Editing is not applying.
+5. **#30 - Remaining Windows features:** add the other explicitly scoped, reusable Web Runner actions incrementally after the audit, reusing their existing feature implementation and safe action contracts. Do not introduce arbitrary commands or private Home-only actions.
+6. **#31 - Parity tests:** test identical inputs and expected outputs across portable BAT, Managed Cafe and Web Runner, including failure, stale/missing input and mode-boundary cases. Preserve the working versions and independent release routes. Home Agent, Home Controller and Home Starter remain separate; ordinary features should not require updating them, except when their own verified capability contract actually changes. The broader component decoupling remains the separate Codex assignment. Run the final cross-mode audit in #25 after these applicable features as well.
+7. **#32 - Separate Home Starter setup:** add a bounded setup flow that briefly uses the verified automatic normal tray Quit and Start controls where that setup needs an idle agent, so the owner does not normally have to quit it manually. Reuse the exact bound, graceful, one-shot controls, existing pair/idle/CS2/job/desktop checks and fresh ready check-in; require genuine local owner consent where missing, preserve normal Quit/Off meaning, and stop on uncertain/failing outcomes rather than force-close or replay. This belongs in the Home queue, not the public Web Runner; no new Starter enrollment or authority is implied.
+
+Managed Home lifecycle / portable compatibility (source review): a managed
+or unresolved enrollment is an exclusion fence, never authority from a
+portable launcher path. The Settings Start Agent button must not stage a
+legacy package or recreate an old PowerShell sign-in task: close Cafe and
+use the verified Control Center Start, then verify a fresh dashboard poll.
+Managed Unpair / Remove add-on / mode-conversion legacy cleanup remain
+explicitly blocked until an authenticated joint retirement transaction
+can preserve or safely retire the protected Home enrollment, startup and
+pairing. Existing managed state is not deleted by portable fallback;
+temporary Pause/Quit remain available. Ordinary verified legacy Home
+startup and cleanup are unchanged; unrecognized native/unknown tasks
+are not removed. No managed pairing/config migration is inferred from
+a stale downloaded BAT.
+
+Regular Core .24.8 stable-entry repair (source review): the immutable public
+.24.8 Runtime and Setup remain unchanged. A separately approved fixed local
+repair/restore handoff for exact original .24.5 or .24.6 enrollment (normal
+minimum floor .19.14) reuses the existing verified stable-entry transaction,
+with one default-No confirmation, independent operator-module and public
+setup/proof pins, and no change to current runtime selection or shortcut.
+An older .24.2 enrollment running a later runtime is not an eligible .24.5/.24.6
+original setup. Unknown, mixed, busy or Home accounts refuse rather than
+fall back. See `launcher/managed/CORE-24.8-REPAIR-HANDOFF.md` for owner handoff,
+separate build-only GitHub-provenance workflow and exact evidence. Native
+disposable exact public setup proof and file/DPAPI transaction tests passed;
+the real .24.6 entry and background consent/rollback already passed hosted
+run 51668862911, not the newer convenience wrapper. The new companion still
+requires reviewed build proof, separate approved handoff and wrapper smoke;
+it is not a released or installed .24.8 feature.
+
+
+### December 24 current verified / review-only checkpoint
+
+- **Regular Internet Cafe Core:** immutable public [Runtime 2026.12.24.8](https://github.com/fabjoncela/Cs-script/releases/tag/cafe-github-core-v2026.12.24.8) and [Setup 2026.12.24.8](https://github.com/fabjoncela/Cs-script/releases/tag/cafe-github-core-setup-v2026.12.24.8) are published, with verified hosted normal first setup and genuine stable-entry maintenance/update/rollback evidence. The exact corrected public .8 entry passed hosted run 51668862911 for original .6 enrollment, background No/Yes and rollback. Later [PR302](https://github.com/fabjoncela/Cs-script/pull/302) is source-only for separate regular Core .5/.6 repair/restore companion; see [repair handoff](launcher/managed/CORE-24.8-REPAIR-HANDOFF.md). All four fixed repair/restore companion build proofs were independently verified. The genuine wrapper smoke source merged PR305 (30608192); hosted smoke run 51672230676 is pending at this checkpoint. Owner-reviewed distribution/selection is still separate; public .8 assets unchanged. Original enrollment, not current runtime version, determines eligible repair. No Home components in regular Core.
+- **Managed Home:** published immutable [Home runtime .18](https://github.com/fabjoncela/Cs-script/releases/tag/cafe-github-home-v2026.12.24.18) is the paired-PC selected running Agent observed matching retained .18 payload and fresh Ready/Online status. Its working .17 native controller is separately versioned. [Home .19 candidate](https://github.com/fabjoncela/Cs-script/actions/runs/51666517423) remains a build-only preview; no public .19 or .20 Home runtime release at this checkpoint. New .20 manual controller/runtime compatibility is held pending exact companion slot binding source review and independent prequalification; do not confuse scope with #9 auto-controller updates or publish/activate based on a build-only proof.
+- **Independent Control Center preview:** canonical .19 companion passed actual hosted standalone [Switch/rollback 51670780800](https://github.com/fabjoncela/Cs-script/actions/runs/51670780800) and [Core status 51670142072](https://github.com/fabjoncela/Cs-script/actions/runs/51670142072). Hosted standalone Switch does not create a paired owner/controller binding. The owner separately approved and completed local .19 standalone Switch at 22:39 local: the exact new Start-menu digest slot selected; old canonical .17, all five .18 runtime files, pairing, exact route/task XML, existing native controller and protected binding stayed unchanged; no pending recovery. Actual new UI painting was not observed. Tray/Settings still use older existing integration, and same-scope binding to the selected .19 slot remains deferred until reviewed compatible controller binding + .20 integration. Preserve exact previously proven .17 slot and task/Agent. Do not infer active Home/Starter from companion GUI status or registration. Trusted Home/Starter status producer, automatic companion refresh and #9 automatic controller selection are separate future reviewed work, not active. Controller replacement is manually reviewed with saved maintenance consent, exact pending recovery, and fresh check-in; confirmed postcommit downgrade is not the pending rollback path.
+- **Starter/first Home enrollment:** historical Starter retirement safeguards and owner-bound Desktop-to-tray handoff are merged source-only ([PR288](https://github.com/fabjoncela/Cs-script/pull/288)); bounded first-use diagnostic source merged [PR299](https://github.com/fabjoncela/Cs-script/pull/299). Current .18 Settings pilot preparation reported generic failure before coordinates input, no Starter enabled and no root cause verified; do not retry or bypass exact Boot authority. Future production Enable should discover only the independently verified immutable Starter release and use the existing owner/pair + one local consent, no paste-a-key, second pairing or ProDesk passphrase; advanced build-only pilot coordinates remain distinct. This is not live and does not enable phone Start Agent. PR297's typed optional first-switch consent fix and PR300's closed [Home first-enrollment build-only archive](launcher/managed/HOME-FIRST-ENROLLMENT-BUILD.md) are source-only review; no activation authorization, public Home setup or install by those merges. Exact independent proof and genuine disposable standard-user paired setup/rollback still required.
+- **Startup performance:** [Managed Home .18 read-only checkpoint](launcher/managed/HOME-18-STARTUP-CHECKPOINT.md) records current fresh Agent, previous native dispatch stage values and an optional first-paint/profile-freshness measurement plan. There is no measured actual .18 UI first-paint or wall-clock startup yet. Keep proof/security before dispatch, pending edits safe and future pure-read worker optimization separate from release/maintenance changes.
+
+All component families remain distinct. Public Web Runner is not changed by these source/test activities. Preserve ASCII Cafe spelling.
+
+### December 25 current verified status
+
+This historical snapshot superseded the December 24 checkpoint at the time; see the [December 26 current checkpoint](docs/VERIFIED-RELEASE-STATUS-2026-12-26.md) for later actual releases and paired acceptance. Distribution versions are independent; the [generated component table](README.md#latest-component-versions) still describes release/build evidence, not installations.
+
+- **Regular Internet Cafe Core:** public immutable runtime and setup 2026.12.24.8 remain the latest verified releases at this checkpoint; .24.2 is historical. A clean standard-user setup, existing enrollment update and rollback were tested on hosted Windows. More recent Core repair and Activity acceptance used the actual disposable standard-user callback, with no Home state or controls created ([acceptance details](launcher/control-center/ACTIVITY-REVIEW.md#genuine-hosted-core-acceptance-2026-12-25)). No fleet migration is claimed.
+- **Managed Home:** the public immutable [runtime .24.18](https://github.com/fabjoncela/Cs-script/releases/tag/cafe-github-home-v2026.12.24.18) is retained and was observed running with a fresh Ready/Online paired check-in. The independently verified [controller .24.20](https://github.com/fabjoncela/Cs-script/actions/runs/51674327369) was locally installed on one paired pilot after a genuine normal tray Quit and approved exact maintenance transaction; ControllerConfirmedHealthy, one controller and unchanged pairing/sign-in route were confirmed. The prior runtime was retained. This controller is still a build-only distribution; no public .24.19/.24.20 Home runtime or controller release is implied. Automatic controller discovery/selection is not live; normal Agent runtime auto-update uses the existing separate verified route. Controller health or controller restore is not proof of runtime rollback.
+- **Control Center:** .24.19 standalone Start-menu selection remains the local preview from the previous checkpoint. The old canonical companion and existing binding were preserved. The .24.20 controller upgrade enables the reviewed same-scope binding path, but rebinding the selected .24.19 companion still requires the parked agent and local owner confirmation; it was not completed at this checkpoint. Do not infer that the tray or Cafe Settings uses the new preview or that the independent .20 companion was published. Starter activation, independent automatic companion/controller updates and private-dashboard controls remain separate.
+- **Update Managed Cafe:** [PR #333](https://github.com/fabjoncela/Cs-script/pull/333), hosted [syntax validation](https://github.com/fabjoncela/Cs-script/actions/runs/51784902534) and [managed fixtures](https://github.com/fabjoncela/Cs-script/actions/runs/51784902557), execute the actual Settings callback in the retained Home desktop bridge. Yes signals exactly once and requests closure; No, CS2 busy, missing listener or mixed Home/Core bridge refuse without closing or signaling. The installed .18 launcher callback and verified .20 controller manual-update functions match the tested source; no actual manual update click or new publication is claimed. Core retains its separate one-cycle foreground recheck.
+- **Cross-mode compatibility:** native mode-capability tests reject switching an enrolled Core into Home without an approved package, guard Home settings against missing proof, and retain ordinary legacy mode selection where allowed. Core's first enrollment rejects Home state and HomePC mode; held Core runtime cannot include an Agent. Home startup, manual discovery, Starter and recovery require separately verified Home family, owner/pair and exact local gates. Web Runner retains its independent fixed-ticket/action and release route (Latest 0.7.15); no Home receiver, pairing or updater is introduced. The prior portable-path audit and these source/fixture results are not universal real-device acceptance. The new Starter's one-confirmation activation and auto-update still need separately verified paired acceptance.
+
+## Shared profile / CS2 editor architecture (Managed Cafe and Web Runner)
+
+`shared-features/ProfileEditorContractV1.json` is the language-neutral
+contract for Cafe profile, graphics, CFG, history and Web Runner boundaries.
+Both Edit Profile interfaces use the same authoritative Cafe backend
+(`fabjoncela/cafelauncher-backend`), not separate Windows and web profile
+stores. The backend keeps a single `profile_revisions` history per canonical
+profile: each revision stores profile JSON, CS2 graphics JSON and CFG text
+together. Both write routes use backend `validation.py` (`normalize_profile`,
+`normalize_graphics`, `validate_cfg`) and reject stale expected revisions;
+web saves additionally compare the base digest. An unchanged bundle does not
+create another revision. A successful new revision is visible to both
+interfaces on a fresh read; a local pending draft or a mirror is not a separate
+authoritative backend or proof that a save happened.
+
+- **Managed Cafe / Windows:** `Show-ProfileEditor` and
+  `Get-CafeBackendSnapshot` read the existing `/v1/profiles`, `/v1/graphics`
+  and CFG endpoints as one verified snapshot. Save & Sync uses
+  `Sync-ProfileToBackend` with `PUT /v1/profiles/<profile>/sync`, the existing
+  session-only backend sync bearer token, expected revision and validated
+  profile/graphics/CFG bundle. Exact read-back is required before clearing a
+  local queued edit. No web password or browser session is required by this
+  existing Windows flow.
+- **Web Runner dashboard:** the public HTTPS `/editor` uses separate
+  `profile-password-v1` authentication, creating a short-lived cookie scoped
+  to one canonical profile and credential generation. Its editor save route
+  writes the same backend revision history, with revision/base-digest CAS,
+  route-bound idempotent receipts, explicit Save, history restore as a draft,
+  and opaque CFG (player saves must preserve the current CFG). Public reads
+  remain read-only; ordinary Web Runner actions remain passwordless. Apply
+  is separate from Save and requires a fresh scoped editor session, saved
+  revision, explicit confirmation and matching editor/Runner origins. The
+  Windows Runner's local execution and safety gates remain authoritative.
+
+In both interfaces DisplayPolicy is canonical read-only `ApplyPreset`:
+Windows and backend normalize every accepted preset to that value. Do not
+offer PreserveCurrent as a persistable edit. Graphics RefreshPolicy and exact
+settings remain editable.
+
+The independently authorized private owner-only Profile Admin is separate
+from the public editor and existing Home Remote controls. It may manage
+profile-scoped resets and the privileged admin edit route under its own
+private admission; no public admin endpoint is exposed. A short-lived,
+one-use, profile-bound password reset grant may be redeemed through the
+public HTTPS `/profile-reset` page at the configured origin. Passwords use
+memory-hard salted verifiers; an atomic reset consumes its grant, advances
+credential generation and invalidates previous sessions for that profile
+only. FACEIT/Steam credentials, sync/publish tokens, local paths and arbitrary
+commands never enter the public editor. Existing Home pairing, Controller,
+Agent, Starter, action and legacy sync/publish authorities remain separate.
+
+Deployment evidence: the public per-profile editor and private Profile Admin
+were enabled and verified on December 27, 2026; the exact backend preview
+revision `5365e4d` was independently observed deployed. Default-off remains
+the safe configuration for a new installation; source availability is not
+proof that a particular deployment is enabled. The public editor already
+includes local-only browser crosshair share-code and viewmodel previews:
+preview input is not sent, saved or applied. For extended crosshair/viewmodel
+editing, reuse the existing Windows decoder/validation and shared browser
+preview/parity contracts rather than create duplicate schemas or a separate
+profile store; any future CFG edit/save/apply must retain its own authorization
+and existing revision and execution guards. Browser preview does not prove
+native game appearance or actual Windows apply; live owner save/Apply and
+remaining feature parity are separate acceptance work.
+
+See `shared-features/ProfileEditorPerProfileAuthPlan.md` for the original scope
+and acceptance contract and the backend's `context.md` for its current route
+and storage implementation. Ordinary profile features do not require Home
+component updates or a new Web Runner trust/registration route.
+
+## Managed graphics helper retention
+
+The verified Core/Home launcher pins the graphics helper Git blob and the
+immutable source commit containing that exact helper. Its per-user cache is
+digest-scoped (`graphics-module-<Git blob SHA>.ps1`); the old shared public Web
+Runner warmup cache can seed a scope only when its held bytes match the exact
+pin. A retained runtime never fetches its helper from mutable main. A cold
+scope uses the fixed immutable source, existing bounded HTTPS reader, exact
+pin, syntax validation and atomic replacement. At managed action execution
+the helper is read under a shared-read-only file lease and parsed from the
+exact verified bytes, rather than executing a later pathname selection.
+Current public Web Runner updater, legacy warmup path/literal and portable
+action dispatch are not changed. Old immutable releases cannot retroactively
+receive this correction; their old helper may still need the exact shared
+cache. Native historical/current isolated fixture covers parallel scopes and
+same-digest acquisition, offline rollback, owner mismatch, tamper refusal and
+exact immutable repair without sending real commands or network requests.
+The default-off, owner-only paired Core promotion requires an explicit canonical
+approval row SHA-256 at dispatch, rechecked inside the genuine protected reviewer
+job. Paired uploads target the exact newly created release ID with closed names,
+no redirects, and incremental inventory checks; both tag sources and Latest
+are rechecked. Separate operational authorization and protected admission remain
+required; source tests alone do not enable the route.
+
+**Installed-only Control Center proof candidate (source review):** Home27.1/Controller26.6 was independently observed after the approved runtime update. The separate fixed [installed-only native capture review](launcher/control-center/native/INSTALLED271-NATIVE-CAPTURE-REVIEW.md) uses the existing controller status proof route and does not open the lifetime handoff lock, change enrollment, or grant operations. Exact receipt versions may only populate a future separately attested installed-only display; live lease, health, Starter and controls remain Unknown/disabled. The operational preflight and existing deployed UI stay unchanged. No compiled native artifact or UI admission yet.
+
+### Control Center installed-only compatibility checkpoint
+The Home 27.4 / retained Controller 26.6 independently attested native status
+returned generic HomeStatusUnavailable; the paired Agent itself remained Ready.
+A distinct active-selection proof review now keeps that native result Unknown,
+validates exact current owner/pair/route/sealed selection and retained immutable
+runtime/Controller proof separately, and never grants live health or controls.
+Qualify current and previous exact retained Controller artifacts against current
+and previous immutable Home releases before claiming installed-version
+compatibility. Ordinary runtime features must not require a Controller rebuild.
+The earlier six-pair hosted matrix covered Home 27.1, 27.3 and 27.4.
+The next matrix targets immutable Home 28.2 and its closest prior 27.4
+against both retained Controllers; no repeated older-runtime pairs.
+Hosted matrix proof/ABI/projection is not actual paired owner acceptance. See
+launcher/control-center/native/INSTALLED-PROOF-BUILD-PLAN.md and the
+[exact Home 27.4 owner admission review](launcher/control-center/native/INSTALLED274-OWNER-ADMISSION-REVIEW.md).
+That review records the exact build-only candidate and its consumed, separately authorized one-time installed-only observation: Cafe/Agent 27.4 and retained Controller 26.6 verified, live health Unknown and controls disabled. It is not new invocation authority or production UI admission.
+The installed-proof Windows source fixture compiles the actual native path
+fence and checks that a held module rejects competing write/delete and ancestor
+rename, then permits rename after release. It runs only in a disposable temp
+tree; hosted CI still needs to run on the exact reviewed source.
+Actual local Center admission and standalone uninstall remain separately gated.
+
+
+### Core 28.2 manual hosted pilot review
+The exact retained Core 28.2 runtime and setup from source b32b7c1b
+and build run 52308715080 are independently verified build-only candidates.
+The manual pilot accepts only the first genuine owner attempt, checks their
+lightweight candidate tag and exact outer/inner hashes, and uses the
+immutable Core 27.3 prior pair. The prior runtime annotation is pinned to
+the exact one-hop commit and Setup uses the exact direct tag. Setup, Update
+and Rollback receipts must agree; hosted evidence and protected promotion
+remain separate. No routine release plan change, publication, or install
+on an actual Cafe PC is implied.
+
+
+The first genuine 28.2 manual pilot completed Setup and Update but its
+Rollback fixture still expected the historical automatic reopen after a
+child process was dispatched and failed its window-lock acquisition.
+The retained immutable 27.3 entry deliberately forbids that reopen. The
+corrected review requires the actual parent dispatch witness, preserved
+previous selection and high-water floor, no automatic window reopen, and
+a distinct new desktop lease and invocation that opens the exact prior
+verified window without retrying the failed candidate. The existing
+known-pre-dispatch fallback tests remain unchanged. New genuine hosted
+acceptance is required; failing first-run evidence does not authorize
+release publication.
+
+
+The second hosted run 52313452614 reached the actual dispatched-failure
+retention phase and exited its standard-user child successfully. The
+supervisor still expected the historical receipt, and its bounded log
+grammar rejected the new semicolon. The corrected closed receipt now
+uses an allowed comma and the exact manual 28.2 supervisor branch;
+the dedicated source fixture verifies Setup, Update, and both Rollback
+receipt labels against the actual producers and log grammar. Neither
+failed run constitutes publication authority.
+
+### Core 27.3 fixed repair companion attended smoke (review only)
+The independently verified build-only Repair and Restore companions for the
+exact original Core 26.10 enrollment remain separate from the published
+runtime and setup. The owner-only first-attempt hosted smoke checks the exact
+retained build 52188935182, both closed three-file companion artifacts and both
+immutable Core release pairs. A separate disposable standard-user observer
+verifies the CMD and embedded native helper proof, real default-No decline,
+explicit Yes and Restore, unchanged retained runtime/shortcut, and the actual
+existing shortcut window. Historical smoke routes stay unchanged. This is a
+source review until the actual hosted run succeeds; it is not distribution,
+owner PC installation, or publication authority.
+Actual disposable run 52335311806 passed immutable artifact/setup proofs,
+initial shortcut/window and exact No decline, then the immutable companion
+returned RecoveryRequired after Yes; Restore was not attempted. Cause is
+unresolved. The current operator's separate optional in-memory recovery
+diagnostic reports a closed stage/category and all-three-locks held journal
+presence and Old/New/Mixed/Unknown entry-closure observation only; it never
+prints raw exceptions, paths, receipts, hashes or owner details and changes
+no recovery authority or result. It does not apply to the retained companion
+or admit a new release.
+A separate fixed original26.10-to-current28.2 build-only source review
+reuses the exact historical wrapper/native fence while pinning immutable
+current setup/proofs and the reviewed diagnostic operator. It never reruns
+the failed 27.3 companion. Actual independently attested candidate proof,
+separate disposable attended acceptance, and protected distribution remain
+required. See launcher/managed/CORE-28.2-REPAIR-HANDOFF.md.
+
+Standalone Center removal review now qualifies real disposable COM launch
+metadata under native held read and full ancestor leases, exact same-byte
+replacement refusal at the read-to-delete gap, and one native original link
+deletion while shared base/slot bytes remain unchanged. No live Installed
+Apps registration or removal; the helper remains disarmed pending genuine
+owner/selection authority and separately approved registration.

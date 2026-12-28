@@ -1,0 +1,37 @@
+name: Browser CS2 graphics history draft review
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - 'tools/browser_graphics_history_draft_review.mjs'
+      - 'tools/test_browser_graphics_history_draft_review.mjs'
+      - 'tools/observe_cs2_graphics_history_read_fixture.py'
+      - 'tools/browser_strict_shared_draft_review.mjs'
+      - 'tools/browser_edit_profile_draft_review.mjs'
+      - 'tools/browser_public_bundle_read_review.mjs'
+      - 'tools/fixtures/shared-schema-v1.json'
+      - '.github/workflows/browser-cs2-graphics-history-review.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  cs2-history-review:
+    name: Disposable current/history GET and typed CS2 preview fixtures
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v7
+        with:
+          repository: fabjoncela/cafelauncher-backend
+          ref: 87ba72bc17bf553a5f7708685bb30fefd53815d4
+          path: backend
+          persist-credentials: false
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.10'
+      - run: python -B tools/observe_cs2_graphics_history_read_fixture.py --backend-checkout backend | node tools/test_browser_graphics_history_draft_review.mjs

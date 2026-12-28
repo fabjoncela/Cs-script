@@ -1,0 +1,61 @@
+name: Build and test exact regular Cafe enrollment companion
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  build-proof-and-smoke:
+    if: github.repository == 'fabjoncela/Cs-script' && github.ref == 'refs/tags/cafe-github-core-enrollment-v2026.12.24.2'
+    runs-on: windows-2025
+    timeout-minutes: 18
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Build exact reviewed Core companion
+        shell: powershell
+        run: |
+          $ErrorActionPreference='Stop'
+          git merge-base --is-ancestor $env:GITHUB_SHA refs/remotes/origin/main
+          if($LASTEXITCODE -ne 0){throw 'Tag must be on reviewed main.'}
+          ./launcher/managed/Test-CafeCoreEnrollmentCompanion.ps1
+          $dir=Join-Path $env:RUNNER_TEMP 'CafeCoreEnrollment'
+          $null=New-Item -ItemType Directory -Path $dir
+          ./launcher/managed/New-CafeCoreEnrollmentCompanion.ps1 -OutputPath (Join-Path $dir 'Setup-Managed-Cafe.cmd')
+      - name: Attest exact companion bytes
+        id: proof
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-path: ${{ runner.temp }}/CafeCoreEnrollment/Setup-Managed-Cafe.cmd
+      - name: Verify proof and run disposable standard-user consent and actual launch
+        shell: powershell
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BUNDLE: ${{ steps.proof.outputs.bundle-path }}
+        run: |
+          $ErrorActionPreference='Stop'
+          $dir=Join-Path $env:RUNNER_TEMP 'CafeCoreEnrollment'
+          $subject=Join-Path $dir 'Setup-Managed-Cafe.cmd'
+          $proof=Join-Path $dir 'companion-proof.jsonl'
+          Copy-Item -LiteralPath $env:BUNDLE -Destination $proof
+          & gh attestation verify $subject --bundle $proof --repo 'fabjoncela/Cs-script' --signer-workflow 'fabjoncela/Cs-script/.github/workflows/cafe-core-enrollment-companion.yml' --signer-digest $env:GITHUB_SHA --source-ref $env:GITHUB_REF --source-digest $env:GITHUB_SHA --cert-oidc-issuer 'https://token.actions.githubusercontent.com' --predicate-type 'https://slsa.dev/provenance/v1' --deny-self-hosted-runners --hostname github.com
+          if($LASTEXITCODE -ne 0){throw 'Companion provenance rejected.'}
+          $env:GH_TOKEN=$null
+          $sha=(Get-FileHash -LiteralPath $subject).Hash.ToLowerInvariant()
+          ./launcher/managed/Test-CafeHostedCoreCompanion.ps1 -Companion $subject -ExpectedSha $sha
+          if((Get-FileHash -LiteralPath $subject).Hash.ToLowerInvariant() -cne $sha){throw 'Test changed approved bytes.'}
+          Get-FileHash -LiteralPath $subject,$proof
+      - name: Retain exact tested bytes
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: cafe-core-enrollment-companion-tested
+          path: |
+            ${{ runner.temp }}/CafeCoreEnrollment/Setup-Managed-Cafe.cmd
+            ${{ runner.temp }}/CafeCoreEnrollment/companion-proof.jsonl
+          if-no-files-found: error
+          retention-days: 7

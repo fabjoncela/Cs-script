@@ -63,7 +63,9 @@ try{
     if($deviceMode -cne $distribution){throw 'Cafe device mode does not match the approved distribution.'}
     if(-not $coreOnly){
         $homeMarker=$utf8.GetString((Read-LocalBytes (Join-Path $Root 'migration.json') 256))
-        if($homeMarker -cne ('{"schema":1,"publisherKeySha256":"'+$match.Groups[2].Value+'"}')){
+        $homePublisher=$match.Groups[2].Value
+        $markerPattern='\A(?:\{"schema":1,"publisherKeySha256":"'+$homePublisher+'"\}|\{"schema":2,"publisherKeySha256":"'+$homePublisher+'","homeRouteIntentSha256":"[a-f0-9]{64}"\})\z'
+        if($homeMarker -cnotmatch $markerPattern){
             throw 'The shared launch marker is not Home Remote migration approval.'
         }
     }

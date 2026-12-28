@@ -1,0 +1,131 @@
+name: Control Center real Core status acceptance
+run-name: Core 24.6 and independently approved companion disposable status review
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/cafe-control-center-status-acceptance.yml'
+      - 'launcher/managed/hosted-core-routine/**'
+  workflow_dispatch:
+    inputs:
+      candidate:
+        description: Exact newer Home-family companion source/version, successful build run/attempt, artifact ID and three SHA-256 pins (JSON)
+        required: true
+        type: string
+permissions:
+  contents: read
+  actions: read
+jobs:
+  fixture:
+    if: github.repository == 'fabjoncela/Cs-script' && github.event_name == 'pull_request'
+    runs-on: windows-2025
+    timeout-minutes: 4
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Native profile, supervisor and strict receipt negatives only
+        shell: powershell
+        run: |
+          $ErrorActionPreference='Stop'
+          & ./launcher/managed/hosted-core-routine/Test-HostedCoreCompanionStatusTrial.ps1
+          & ./launcher/managed/hosted-core-routine/Test-HostedCoreCompanionStatusSupervisor.ps1
+          python -B ./launcher/managed/hosted-core-routine/Test-HostedCompanionStatusReceipt.py
+          if($LASTEXITCODE){throw 'Receipt negative test failed.'}
+  prepare:
+    if: github.repository == 'fabjoncela/Cs-script' && github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      first_source: ${{ steps.exact.outputs.first_source }}
+      companion_source: ${{ steps.exact.outputs.companion_source }}
+      companion_version: ${{ steps.exact.outputs.companion_version }}
+      companion_run: ${{ steps.exact.outputs.companion_run }}
+      companion_artifact: ${{ steps.exact.outputs.companion_artifact }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Verify exact public Core and unpublished companion identities
+        id: exact
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CANDIDATE: ${{ inputs.candidate }}
+        run: python3 -B launcher/managed/hosted-core-routine/Resolve-HostedCompanionStatusReceipt.py
+  standard-user:
+    needs: prepare
+    runs-on: windows-2025
+    timeout-minutes: 16
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          path: review
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ needs.prepare.outputs.first_source }}
+          path: approved-source
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ needs.prepare.outputs.companion_source }}
+          path: approved-companion-source
+          persist-credentials: false
+      - uses: actions/download-artifact@70fc10c6e5e1ce46ad2ea6f2b72d43f7d47b13c3
+        with:
+          github-token: ${{ github.token }}
+          repository: fabjoncela/Cs-script
+          run-id: ${{ needs.prepare.outputs.companion_run }}
+          artifact-ids: ${{ needs.prepare.outputs.companion_artifact }}
+          path: companion-candidate
+          merge-multiple: true
+          digest-mismatch: error
+      - name: Verify exact immutable Core baseline and companion asset inventory
+        shell: powershell
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CANDIDATE: ${{ inputs.candidate }}
+        run: |
+          $ErrorActionPreference='Stop'
+          $new=$env:CANDIDATE|ConvertFrom-Json
+          $base='https://github.com/fabjoncela/Cs-script/releases/download'
+          $batches=@(
+            @{Dir='setup-public';Tag='cafe-github-core-setup-v2026.12.24.6';Assets=@{'cafe-core-setup.zip'=@('ccfe4d73a7d5e330e7646c714d919c6bbdec6a26a2db1cc26567bbeccc63f09b',2MB);'core-setup-proof.jsonl'=@('56b9736e52432c8cc2c4659a10af8564659df532477243e5c3a6c665a18f19c8',4MB)}},
+            @{Dir='runtime-public';Tag='cafe-github-core-v2026.12.24.6';Assets=@{'cafe-core-runtime.manifest.json'=@('bfba5e496fa6f76fc245fce69835d5ed104a4bb1903fcd2ea89a276e431f01df',8KB);'cafe-core-runtime.zip'=@('baeaa8d74891d2db39c4d4534bff63fe975e31e08a98eca69c1cf3c40e638523',16MB);'runtime-proof.jsonl'=@('f561b0a4d6584e127fc84833db5bc80e4419653fdb82e2701f15b293d37fa0a5',4MB)}}
+          )
+          foreach($batch in $batches){
+            $raw=& gh api --hostname github.com "repos/fabjoncela/Cs-script/releases/tags/$($batch.Tag)"
+            if($LASTEXITCODE){throw 'Prior immutable release unavailable.'}
+            $record=$raw|ConvertFrom-Json
+            if($record.tag_name -cne $batch.Tag -or $record.immutable -isnot [bool] -or -not $record.immutable -or $record.draft -or -not $record.prerelease -or @($record.assets).Count -ne $batch.Assets.Count){throw 'Baseline release lock/inventory failed.'}
+            $null=New-Item -ItemType Directory -Path $batch.Dir
+            foreach($name in $batch.Assets.Keys){
+              $asset=@($record.assets|Where-Object {$_.name -ceq $name});$spec=$batch.Assets[$name];$path=Join-Path $batch.Dir $name
+              if($asset.Count -ne 1 -or $asset[0].digest -cne ('sha256:'+$spec[0]) -or $asset[0].state -cne 'uploaded' -or $asset[0].size -lt 1 -or $asset[0].size -gt $spec[1]){throw 'Exact public Core asset mismatch.'}
+              & curl.exe --disable --silent --show-error --fail --location --max-redirs 3 --proto '=https' --proto-redir '=https' --max-time 60 --max-filesize $spec[1] --output $path "$base/$($batch.Tag)/$name"
+              if($LASTEXITCODE -or (Get-FileHash -LiteralPath $path).Hash.ToLowerInvariant() -cne $spec[0] -or ([IO.FileInfo]::new($path)).Length -ne $asset[0].size){throw 'Public baseline bytes changed.'}
+            }
+          }
+          $candidate=@{'CafeControlCenter.ps1'=@($new.companionSha256,128KB);'control-center-proof.jsonl'=@($new.proofSha256,4MB)}
+          $entries=@(Get-ChildItem -LiteralPath companion-candidate -Force)
+          if($entries.Count -ne $candidate.Count){throw 'Unexpected candidate inventory.'}
+          foreach($file in $entries){
+            if($file.PSIsContainer -or ($file.Attributes -band [IO.FileAttributes]::ReparsePoint) -or $file.Name -cnotin $candidate.Keys){throw 'Unexpected candidate entry.'}
+            $spec=$candidate[$file.Name]
+            if($file.Length -lt 1 -or $file.Length -gt $spec[1] -or (Get-FileHash -LiteralPath $file.FullName).Hash.ToLowerInvariant() -cne $spec[0]){throw 'Companion digest/bound mismatch.'}
+          }
+          Write-Host 'PASS: exact immutable Core baseline and reviewed companion file identities.'
+      - name: Actual disposable standard-user Core companion status proof
+        shell: powershell
+        env:
+          CAFE_HOSTED_TEST_INSTALL_APPROVED: 'true'
+          CANDIDATE: ${{ inputs.candidate }}
+          BASE_SOURCE: ${{ needs.prepare.outputs.first_source }}
+          COMPANION_SOURCE: ${{ needs.prepare.outputs.companion_source }}
+          COMPANION_VERSION: ${{ needs.prepare.outputs.companion_version }}
+        run: |
+          $ErrorActionPreference='Stop'
+          $candidate=$env:CANDIDATE|ConvertFrom-Json
+          & ./review/launcher/managed/hosted-core-routine/Test-CafeHostedCoreSetup.ps1 -ApprovedSource ./approved-source -SetupDirectory ./setup-public -RuntimeDirectory ./runtime-public -FirstSource $env:BASE_SOURCE -FirstVersion '2026.12.24.6' -Published -Scenario StatusAcceptance -CompanionDirectory ./companion-candidate -CompanionSourceCheckout ./approved-companion-source -CompanionSource $env:COMPANION_SOURCE -CompanionVersion $env:COMPANION_VERSION -CompanionSha256 $candidate.companionSha256 -CompanionProofSha256 $candidate.proofSha256

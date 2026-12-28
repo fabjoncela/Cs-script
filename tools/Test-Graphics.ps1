@@ -237,8 +237,23 @@ if(-not $brileEdit.Changed -or $brileEdit.Text -notmatch '"setting.msaa_samples"
     throw 'BrileMode must apply native 1080p fullscreen 16:9 and quality settings.'
 }
 $batText=[IO.File]::ReadAllText($bat)
-if($batText -notmatch '\$graphics\.Add_Click' -or $batText -notmatch 'Invoke-GraphicsOnly -ModeName \$selectedProfile'){
-    throw 'Apply Graphics GUI button missing.'
+# The shared profile dashboard now creates a single independent Graphics
+# control. Prove its exact label/identity, click dispatch, and selected-mode
+# invocation, rather than requiring the former per-card variable name.
+$buttonWiring=[regex]::Matches($batText,'(?m)^New-CafeProfileDashboardButton \$script:ProfileMainRow 1 ''Game graphics'' Graphics -Primary\r?$')
+$actionStart=$batText.IndexOf('function Invoke-CafeProfileDashboardAction(', [StringComparison]::Ordinal)
+$buttonStart=$batText.IndexOf('function New-CafeProfileDashboardButton(', [StringComparison]::Ordinal)
+$buttonEnd=$batText.IndexOf('function Show-CafeStartupApiTimings', [StringComparison]::Ordinal)
+if($buttonWiring.Count -ne 1 -or $actionStart -lt 0 -or $buttonStart -le $actionStart -or $buttonEnd -le $buttonStart){
+    throw 'Independent Graphics GUI button or dispatcher missing.'
+}
+$actionSource=$batText.Substring($actionStart,$buttonStart-$actionStart)
+$buttonSource=$batText.Substring($buttonStart,$buttonEnd-$buttonStart)
+if($actionSource -notmatch '\$selectedProfile=\[string\]\$script:ProfileSelector.SelectedItem' -or
+   $actionSource -notmatch '''Graphics'' \{\[void\]\(Refresh-SelectedProfileCard -Name \$selectedProfile\);Invoke-GraphicsOnly -ModeName \$selectedProfile -DashboardObserver \$cardObserver\}' -or
+   $buttonSource -notmatch '\$button.Tag=\$Action' -or
+   $buttonSource -notmatch '\$button.Add_Click\(\{param\(\$sender,\$eventArgs\)Invoke-CafeProfileDashboardAction \$sender\}\)'){
+    throw 'Graphics button does not dispatch the independently selected profile.'
 }
 $applyBegin=$batText.IndexOf('function Invoke-GamingProfile {',[StringComparison]::Ordinal)
 $applyEnd=$batText.IndexOf('function Get-CS2SteamLaunchArguments {',[StringComparison]::Ordinal)
