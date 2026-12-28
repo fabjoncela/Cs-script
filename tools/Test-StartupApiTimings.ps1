@@ -31,8 +31,25 @@ try{
         throw 'Startup marker must write each canonical stage once and refuse other names.'
     }
     $env:CAFE_STARTUP_STAGE_LOG=Join-Path $repoRoot ('CafeStartupStage-'+[guid]::NewGuid().ToString('N')+'.log')
-    Write-CafeStartupStageMarker 'PayloadEntry'
+    # Use a stage that has not been marked; duplicate suppression must not
+    # accidentally make the outside-TEMP negative test pass.
+    Write-CafeStartupStageMarker 'FormConstructed'
     if(Test-Path -LiteralPath $env:CAFE_STARTUP_STAGE_LOG){throw 'Startup marker wrote outside TEMP.'}
+    $env:CAFE_STARTUP_STAGE_LOG=$stageLog
+    foreach($stage in @('FormConstructed','FirstPaint','ProfileSettled','UpdateSettled')){
+        Write-CafeStartupStageMarker $stage
+        Write-CafeStartupStageMarker $stage
+    }
+    $rows=@([IO.File]::ReadAllLines($stageLog))
+    $expectedStages=@('PayloadEntry','FormConstructed','FirstPaint','ProfileSettled','UpdateSettled')
+    if($rows.Count -ne $expectedStages.Count){throw 'Startup markers did not emit exactly five canonical rows.'}
+    for($index=0;$index -lt $expectedStages.Count;$index++){
+        $parts=$rows[$index].Split('|')
+        if($parts.Count -ne 3 -or $parts[0] -cne $expectedStages[$index] -or
+           $parts[1] -notmatch '^\d+$' -or $parts[2] -cne ([string][Diagnostics.Stopwatch]::Frequency)){
+            throw 'Startup marker row does not match the exact stage/clock contract.'
+        }
+    }
 }finally{
     $env:CAFE_STARTUP_STAGE_MARKERS=$oldStageEnabled
     $env:CAFE_STARTUP_STAGE_LOG=$oldStageLog
