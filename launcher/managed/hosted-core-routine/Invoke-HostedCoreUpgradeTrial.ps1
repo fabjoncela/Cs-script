@@ -34,9 +34,17 @@ function Invoke-HostedCoreUpgradeTrial([string]$Scenario,[string]$BeforeVersion,
     $result=& $desk {
         param($store,$ownerSid,$p,$version,$source,$caseName,$observer)
         $state=New-CoreStateContext $store $p $ownerSid
-        $controller=[IO.FileStream]::new((Join-Path $store 'github-core-desktop.lock'),'OpenOrCreate','ReadWrite','None')
-        $case=@{TrialCount=0;FailedLaunch=$false}
+        $initial=Read-CoreState $state
+        # The retained entry owns rollback semantics. Newer immutable entries report
+        # an actual parent dispatch witness; a dispatched child failure must not
+        # auto-reopen a different window. Historical entries retain their old test.
+        $dispatchAware=(Get-Command Invoke-CoreLauncherChild -CommandType Function).Parameters.ContainsKey('DispatchOutcome')
+        if($p.Version -ceq '2026.12.27.3' -and $p.ApprovedSourceSha -ceq '0b714a60df57955614bf17aba59e5b1bd0802832' -and -not $dispatchAware){
+            throw 'Exact prior did not expose its reviewed dispatch witness.'
+        }
+        $case=@{TrialCount=0;FailedLaunch=$false;FailedDispatch='Unknown'}
         $observed=[Collections.Generic.List[string]]::new()
+        $controller=[IO.FileStream]::new((Join-Path $store 'github-core-desktop.lock'),'OpenOrCreate','ReadWrite','None')
         try{
             $answer=Invoke-CoreDesktopSelection $state $p {
                 param($policy,$v,$s) Open-CoreDesktopSlot $policy $v $s
@@ -51,13 +59,21 @@ function Invoke-HostedCoreUpgradeTrial([string]$Scenario,[string]$BeforeVersion,
                 $case.TrialCount++
                 return $true # explicit Yes for this disposable fixture
             } {
-                param($selected)
+                param($selected,[ref]$dispatch)
                 if($caseName -ceq 'Rollback' -and $selected.Version -ceq $version){
                     # Induce a real failed CreateFile in the exact verified child
                     # without altering its binary, proofs, or the production locator.
                     $testLock=Join-Path $store 'hosted-failed-trial-window.lock'
                     $held=[IO.FileStream]::new($testLock,'OpenOrCreate','ReadWrite','None')
-                    try{if(Invoke-CoreLauncherChild $selected $testLock){throw 'Expected a real Windows window-lock failure.'}}
+                    try{
+                        if($dispatchAware){
+                            if(-not $dispatch){throw 'The verified parent did not supply a dispatch witness.'}
+                            if(Invoke-CoreLauncherChild $selected $testLock -DispatchOutcome $dispatch){throw 'Expected a real Windows window-lock failure.'}
+                            $case.FailedDispatch=$dispatch.Value
+                        }else{
+                            if(Invoke-CoreLauncherChild $selected $testLock){throw 'Expected a real Windows window-lock failure.'}
+                        }
+                    }
                     finally{$held.Dispose()}
                     $case.FailedLaunch=$true
                     return $false
@@ -79,6 +95,43 @@ function Invoke-HostedCoreUpgradeTrial([string]$Scenario,[string]$BeforeVersion,
                 }
                 return 'PASS: genuine newer Core UI launched and confirmed with prior verified version retained.'
             }
+            if($dispatchAware){
+                if($answer -cne 'PreviousKeptNoReopen' -or $case.FailedDispatch -cne 'Dispatched' -or
+                   -not $case.FailedLaunch -or $case.TrialCount -ne 1 -or $observed.Count -ne 0 -or
+                   $selected.Active -cne $p.Version -or $selected.Source -cne $p.ApprovedSourceSha -or
+                   $selected.Previous -cne $initial.Previous -or $selected.PreviousSource -cne $initial.PreviousSource -or
+                   $selected.High -cne $version){throw 'Dispatched failed launch did not preserve the exact prior selection without automatic reopen.'}
+                Write-Host 'PHASE: actual dispatched Core failure retained prior and did not reopen'
+                # Deliberate distinct next invocation after the failed child has
+                # exited and its lock has been released. End the first desktop
+                # lease, then acquire a fresh one. Never retry the candidate.
+                $controller.Dispose();$controller=$null
+                $controller=[IO.FileStream]::new((Join-Path $store 'github-core-desktop.lock'),'OpenOrCreate','ReadWrite','None')
+                $again=Invoke-CoreDesktopSelection $state $p {
+                    param($policy,$v,$s) Open-CoreDesktopSlot $policy $v $s
+                } {
+                    param($policy,$high)
+                    if($high -cne $version){throw 'Rollback lost its attempted floor.'}
+                    return 'UpToDate'
+                } {throw 'Failed version unexpectedly prompted again.'} {
+                    param($selected)
+                    if($selected.Version -cne $p.Version -or $selected.SourceSha -cne $p.ApprovedSourceSha){throw 'Distinct invocation did not select the exact prior.'}
+                    $watch=& $observer $selected.LauncherPath $ownerSid
+                    try{
+                        if(-not (Invoke-CoreLauncherChild $selected (Join-Path $store 'github-core-live-window.lock')) -or
+                           (Receive-Job -Job $watch -Wait) -cne 'ObservedVerifiedCafeWindow'){throw 'Distinct prior verified desktop did not run and close.'}
+                        $observed.Add($selected.Version)
+                        return $true
+                    }finally{Remove-Job -Job $watch -Force}
+                } {$true}
+                $after=Read-CoreState $state
+                if($again -cne 'Closed' -or ($observed -join ',') -cne $p.Version -or $case.TrialCount -ne 1 -or
+                   $after.Active -cne $p.Version -or $after.Source -cne $p.ApprovedSourceSha -or $after.High -cne $version -or
+                   $after.Previous -cne $initial.Previous -or $after.PreviousSource -cne $initial.PreviousSource){
+                    throw 'Distinct prior invocation changed selection, floor, or retried the failed runtime.'
+                }
+                return 'PASS: actual dispatched failure retained prior without reopen; distinct invocation reopened exact verified prior with no retry.'
+            }
             if($answer -cne 'PreviousKept' -or -not $case.FailedLaunch -or $case.TrialCount -ne 1 -or
                $selected.Active -cne $p.Version -or $selected.Source -cne $p.ApprovedSourceSha -or $selected.High -cne $version -or
                ($observed -join ',') -cne $p.Version){throw 'Failed launch did not restore the real previous Cafe UI.'}
@@ -94,7 +147,7 @@ function Invoke-HostedCoreUpgradeTrial([string]$Scenario,[string]$BeforeVersion,
             } {$true}
             if($again -cne 'Closed'){throw 'Previous proof could not be reopened after failure.'}
             return 'PASS: genuine next Core failed its Windows launch and the prior verified UI reopened without retry.'
-        }finally{$controller.Dispose()}
+        }finally{if($controller){$controller.Dispose()}}
     } $managed $Owner $approval $nextVersion $NextSource $Scenario $watcher
     Write-Host $result
 }
