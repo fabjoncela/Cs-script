@@ -929,6 +929,7 @@ runtime/Controller proof separately, and never grants live health or controls.
 Qualify current and previous exact retained Controller artifacts against current
 and previous immutable Home releases before claiming installed-version
 compatibility. Ordinary runtime features must not require a Controller rebuild.
-Hosted matrix proof/ABI/projection is not actual paired owner acceptance. See
+The hosted matrix includes Home 27.3 as the closest prior release and 27.1 as a
+historical reference. Hosted matrix proof/ABI/projection is not actual paired owner acceptance. See
 launcher/control-center/native/INSTALLED-PROOF-BUILD-PLAN.md. Actual local Center
 admission and standalone uninstall remain separately gated.
