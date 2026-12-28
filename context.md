@@ -30,6 +30,8 @@ Start with [architecture and maintenance](docs/CAFE-MAINTENANCE.md) for ownershi
 
 **Evidence:** Source, verified build, published artifact, deploy, disposable Windows pilot and paired-PC acceptance are separate. Check origin/main, immutable assets and fresh endpoint or PC evidence as appropriate. Portable, Core, Home runtime, Home controller, Starter and Web Runner all have independent versions.
 
+**Portable source maintainability stage 1 (review only):** [byte-preserving split/join](docs/PORTABLE-SOURCE-SPLIT-REVIEW.md) exports twelve ordered raw sections into disposable temporary storage and reconstructs the exact checked-in BAT under closed manifest/size/CRLF checks. No production source-of-truth, packaging, release or runtime change. C# plans remain parked.
+
 ## Developer command reference
 
 Run in the **Cs-script repository root**, using Windows PowerShell 5.1 for
