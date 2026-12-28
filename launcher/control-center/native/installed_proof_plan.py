@@ -223,6 +223,39 @@ def generate(repo: Path, plan: dict) -> dict[str, bytes]:
         text = exact_replace(text, '","observedUtcTicks":[1-9][0-9]{17}', '","nativeStatus":"(?:Unknown|HomeRuntimeVerified)","observedUtcTicks":[1-9][0-9]{17}')
         text = exact_replace(text, "'ScopeFence','ScopeRecheck','Projection'", "'ScopeFence','ScopeRecheck','Projection','SelectionProof'")
         if status:
+            # Only this successor status-only host waits for the existing
+            # activity lock briefly. The historical 19/20-row hosts remain
+            # byte-identical. This is one capture, not an operation replay.
+            text = exact_replace(text, "function Open-Installed271ReadOnlyFences(", """function Open-StatusOnlyActivityFence([string]$Path,[scriptblock]$Eligible){
+    $clock=[Diagnostics.Stopwatch]::StartNew()
+    do{
+        if(-not (& $Eligible)){throw 'Status-only eligibility changed.'}
+        $held=$null
+        try{$held=[IO.FileStream]::new($Path,'Open','ReadWrite','None')}
+        catch{
+            $e=$_.Exception
+            while($e.InnerException){$e=$e.InnerException}
+            if($e -isnot [IO.IOException] -or $e.HResult -ne -2147024864){throw}
+        }
+        if($held){
+            $keep=$false
+            try{
+                if($clock.ElapsedMilliseconds -gt 2500 -or -not (& $Eligible)){throw 'Status-only eligibility or deadline changed.'}
+                $keep=$true
+                return ,$held
+            }finally{if(-not $keep){$held.Dispose()}}
+        }
+        $left=2500-$clock.ElapsedMilliseconds
+        if($left -le 0){break}
+        Start-Sleep -Milliseconds ([int][Math]::Min(125,$left))
+    }while($clock.ElapsedMilliseconds -lt 2500)
+    throw 'Existing status-only activity lock remained busy.'
+}
+function Open-Installed271ReadOnlyFences(""")
+            text = exact_replace(text, "$a=[IO.FileStream]::new($ap,'Open','ReadWrite','None')", """$a=Open-StatusOnlyActivityFence $ap {
+            & $install {param($p) Assert-CenterInstallPath $p $false} $ap
+            (Test-NoIndependentState) -and (Test-CafeCenterHomeTransportMode $root) -and (Test-OwnerDesktop)
+        }""")
             selected = plan["selectedCompanion"]
             text = exact_replace(text, "$Independent20ProofPath=Join-Path $bundleRoot 'proof/Independent20/control-center-proof.jsonl'", "$SelectedStatusOnlyProofPath=Join-Path $bundleRoot '" + STATUS_PROOF + "'")
             text = exact_replace(text, "$new=[ordered]@{family='ControlCenter';version='2026.12.24.20';source='0795b7cd9282787942d2544cf980adb0000d6f00';companion=$old.companion;proof='de2f417b89e373a6c4546c36b9f431b210edfd5351caa1ea30379d87a5eb1c3d'}", "$new=[ordered]@{family='Home';version='%s';source='%s';companion='%s';proof='%s'}" % (selected["version"], selected["sourceSha"], STATUS_COMPANION, selected["proofSha256"]))

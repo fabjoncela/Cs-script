@@ -89,6 +89,9 @@ jobs:
       - name: Separate last-verified holder source and historical transition refusal
         shell: powershell
         run: ./launcher/control-center/Test-CafeCenterStatusOnlyHolder.ps1 -LastVerifiedReview
+      - name: Closed native diagnostic projection source and scratch refusal
+        shell: powershell
+        run: ./launcher/control-center/Test-CafeCenterStatusOnlyHolder.ps1 -LastVerifiedReview -ClosedDiagnosticsReview
       - name: Separate holder attended admission source surface (no actual owner)
         shell: powershell
         run: ./launcher/control-center/Test-CafeCenterStatusOnlyHolderAdmissionReview.ps1
