@@ -775,6 +775,8 @@ The independent [routine release plan](launcher/managed/ROUTINE-GITHUB-RELEASES.
 
 Routine release progression uses an explicit main-only continuation from successful token-originated build/pilot and automatic Core Runtime publication workflows, with only actions:write in the continuation job. It waits for the exact current-plan run to reach terminal success before the same protected router may advance. A ten-minute scheduled fallback handles suppressed workflow_run events or failed dispatch; no promotion switch, approval or release is enabled by this change.
 
+Routine router and read-only Core plan admission inventory workflow dispatches by exact version tag, not only the expected commit, so a former source at a moved tag remains a conflict. A missing tag with any prior tagged run is refused before creation; no automatic rebuild or replacement follows ambiguous history. Incomplete, changed or duplicate paginated workflow-run inventories also refuse review.
+
 ### Private Home Remote Control Center (review)
 
 The private dashboard negotiates an extension to the paired v2 poll. The verified Managed Home tray reports the held Cafe and Home Agent runtime version. Tagged builds report the version embedded in the Controller image. The independently enrolled managed Starter reports its running version through its scoped poll.

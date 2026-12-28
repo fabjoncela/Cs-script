@@ -69,6 +69,14 @@ def exact_run(run, source, tag, workflow):
             and run["repository"]["full_name"] == REPO and run["head_repository"]["full_name"] == REPO)
 
 
+def tagged_dispatch_runs(api, workflow, tag):
+    # Query the exact tag, not the expected source: a moved/deleted tag can
+    # have historical dispatches at a different commit. Those are a conflict,
+    # never absence of a prior build. Do not discard unexpected returned refs.
+    return api.pages(f"actions/workflows/{workflow}/runs", "workflow_runs",
+                     branch=tag, event="workflow_dispatch")
+
+
 def version_key(value):
     return tuple(map(int, value.split(".")))
 
@@ -159,6 +167,8 @@ def route(api, family, version, source, ready, auto_core_publish=False, routine_
             # version cannot exist without its source tag.
             if tag in by_tag or setup in by_tag:
                 raise ValueError("Release exists without its exact tag")
+        if tagged_dispatch_runs(api, workflow, tag):
+            raise ValueError("Existing tagged workflow run has no current source tag")
         api.assert_plan_current()
         api.post("git/refs", {"ref": "refs/tags/" + tag, "sha": source})
         ref = api.get("git/ref/tags/" + tag)
@@ -179,8 +189,7 @@ def route(api, family, version, source, ready, auto_core_publish=False, routine_
     elif tag in by_tag and (family != "Core" or setup in by_tag):
         return "ExistingImmutableReleaseNotRepublished"
 
-    runs = api.pages(f"actions/workflows/{workflow}/runs", "workflow_runs", head_sha=source, event="workflow_dispatch")
-    runs = [run for run in runs if run["head_branch"] == tag ]
+    runs = tagged_dispatch_runs(api, workflow, tag)
     build_runs = [run for run in runs if exact_run(run, source, tag, workflow)]
     if runs and len(build_runs) != len(runs):
         raise ValueError("Conflicting tagged workflow run")
@@ -323,8 +332,14 @@ class GitHub:
 
     def pages(self, endpoint, field, **query):
         rows = []
+        expected_runs = None
         for page in range(1, 21):
             data = self.get(endpoint + "?" + urllib.parse.urlencode(dict(query, per_page=100, page=page)))
+            if field == "workflow_runs":
+                count = data.get("total_count")
+                if type(count) is not int or count < 0 or (expected_runs is not None and count != expected_runs):
+                    raise ValueError("Invalid or changed workflow run inventory count")
+                expected_runs = count
             if field is not None and type(data.get("total_count")) is int and data["total_count"] > 1000:
                 # GitHub search caps filtered run inventories at 1,000 results.
                 # Never interpret a truncated history as absence of a prior run.
@@ -334,6 +349,10 @@ class GitHub:
                 raise ValueError("Invalid bounded GitHub inventory")
             rows.extend(batch)
             if len(batch) < 100:
+                if expected_runs is not None and (len(rows) != expected_runs or
+                        any(not isinstance(row, dict) or type(row.get("id")) is not int or row["id"] < 1 for row in rows) or
+                        len({row["id"] for row in rows}) != expected_runs):
+                    raise ValueError("Incomplete or duplicate workflow run inventory")
                 return rows
         raise ValueError("GitHub inventory exceeded bounded page count")
 

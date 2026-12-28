@@ -10,7 +10,7 @@ import re
 import subprocess
 
 from cafe_core_routine_pilot import prepare, immutable_prior_tag_identity
-from cafe_routine_releases import PLAN, SHA, VERSION, exact_run, parse_plan, safe_release, version_key
+from cafe_routine_releases import PLAN, SHA, VERSION, exact_run, parse_plan, safe_release, version_key, tagged_dispatch_runs
 
 CORE = "cafe-github-core-v"
 SETUP = "cafe-github-core-setup-v"
@@ -88,6 +88,8 @@ def initial_plan_proposal(api, version, reviewed_head):
     for prefix in (CORE, SETUP):
         if api.get("git/ref/tags/" + prefix + version, missing=True) is not None:
             raise ValueError("Target version tag already exists; inspect retained build instead")
+    if tagged_dispatch_runs(api, BUILD, CORE + version):
+        raise ValueError("Target version has prior tagged dispatch history; inspect retained build instead")
     api.assert_plan_current()
     return {"status": "CorePlanProposalReviewOnly", "schema": 1, "base": reviewed_head,
             "plan": {"schema": 1, "family": "Core", "version": version}, "prior": prior}
@@ -137,9 +139,8 @@ def bound_build_review(api, version, source, build_id, reviewed_head, proposal, 
         raise ValueError("Pilot prior pair differs from the exact latest immutable pair")
     # The reviewed source has exactly one build of this managed family/tag.
     tag = CORE + version
-    runs = api.pages("actions/workflows/" + BUILD + "/runs", "workflow_runs", head_sha=source, event="workflow_dispatch")
-    same_tag = [r for r in runs if r.get("head_branch") == tag]
-    if len(same_tag) != 1 or str(same_tag[0].get("id")) != build_id or not exact_run(same_tag[0], source, tag, BUILD):
+    runs = tagged_dispatch_runs(api, BUILD, tag)
+    if len(runs) != 1 or str(runs[0].get("id")) != build_id or not exact_run(runs[0], source, tag, BUILD):
         raise ValueError("Missing or ambiguous retained Core build")
     run = api.get("actions/runs/" + build_id)
     attempt = run.get("run_attempt")
@@ -162,7 +163,7 @@ def bound_build_review(api, version, source, build_id, reviewed_head, proposal, 
     # Nothing may have published or changed while inspecting the exact build.
     if reviewed_prior(api, version) != prior:
         raise ValueError("Prior immutable evidence changed during review")
-    if prepare(api,version,source,build_id,allow_prior_annotation=True) != info or api.get("git/ref/tags/" + SETUP + version, missing=True) is not None:
+    if prepare(api,version,source,build_id,allow_prior_annotation=True) != info or api.get("git/ref/tags/" + SETUP + version, missing=True) is not None or tagged_dispatch_runs(api, BUILD, tag) != runs:
         raise ValueError("Exact retained build or target Setup tag changed during review")
     if verify_plan(source, version, reviewed_head, base) is not True:
         raise ValueError("Reviewed plan moved during review")
