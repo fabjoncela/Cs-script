@@ -1,17 +1,21 @@
 #Requires -Version 5.1
-# Disarmed source-only post-publication acceptance. Never run on a user PC.
+# Exact owner-approved hosted disposable post-publication acceptance. Never run on a user PC.
 # The exact approved receipt must come from independently verified retained
 # candidate and protected immutable publication, not from a live API alone.
 param(
     [Parameter(Mandatory=$true)][string]$RetainedCandidateDirectory,
     [Parameter(Mandatory=$true)][string]$ApprovedReceiptPath,
-    [Parameter(Mandatory=$true)][string]$ExpectedReceiptSha256
+    [Parameter(Mandatory=$true)][string]$ExpectedReceiptSha256,
+    [Parameter(Mandatory=$true)][string]$TrustedGhPath,
+    [Parameter(Mandatory=$true)][string]$TrustedRootPath
 )
 Set-StrictMode -Version Latest
 $ErrorActionPreference='Stop'
 if($env:GITHUB_ACTIONS -cne 'true' -or $env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or
    $env:GITHUB_REPOSITORY -cne 'fabjoncela/Cs-script' -or $env:GITHUB_REF -cne 'refs/heads/main' -or $env:GITHUB_EVENT_NAME -cne 'workflow_dispatch' -or
-   $env:GITHUB_ACTOR -cne 'fabjoncela' -or $env:GITHUB_TRIGGERING_ACTOR -cne 'fabjoncela' -or
+   $env:GITHUB_ACTOR -cne 'fabjoncela' -or $env:GITHUB_ACTOR_ID -cne '99296979' -or $env:GITHUB_TRIGGERING_ACTOR -cne 'fabjoncela' -or
+   $env:GITHUB_WORKFLOW_REF -cne 'fabjoncela/Cs-script/.github/workflows/web-runner-published-018-acceptance.yml@refs/heads/main' -or
+   $env:GITHUB_SHA -cne $env:CAFE_RUNNER_ACCEPTANCE_SOURCE -or $env:CAFE_RUNNER_ACCEPTANCE_RECEIPT_SHA -cne $ExpectedReceiptSha256 -or
    $env:GITHUB_RUN_ATTEMPT -cne '1' -or $env:CAFE_RUNNER18_DISPOSABLE_ACCEPTANCE_APPROVED -cne 'true'){
     throw 'Not the explicitly approved disposable hosted post-publication review.'
 }
@@ -43,6 +47,11 @@ function Assert-TempInput([string]$Path,[bool]$Directory){
     return $resolved
 }
 function Hash([string]$Path){return (Get-FileHash -LiteralPath $Path -Algorithm SHA256).Hash.ToLowerInvariant()}
+$trustedGh=Assert-TempInput $TrustedGhPath $false
+$trustedRoot=Assert-TempInput $TrustedRootPath $false
+if((Get-Item -LiteralPath $trustedGh).Length -ne 42445624 -or (Hash $trustedGh) -cne '0f91a3524706cd8dd4842ba269d972952683e5380dbf73c86330195e7a6e8cab' -or
+   (Get-Item -LiteralPath $trustedRoot).Length -ne 39441 -or (Hash $trustedRoot) -cne '5c2561eca7f9788cc64936d823f42674c793ffabd41a345ef78dfad111881940' -or -not $env:GH_TOKEN){throw 'Independent acceptance trust or read credential differs.'}
+if((Get-AuthenticodeSignature -LiteralPath $trustedGh).Status -ne 'Valid'){throw 'Independent CLI signature differs.'}
 $receiptPath=Assert-TempInput $ApprovedReceiptPath $false
 $candidate=Assert-TempInput $RetainedCandidateDirectory $true
 if($ExpectedReceiptSha256 -cnotmatch '\A[a-f0-9]{64}\z' -or (Hash $receiptPath) -cne $ExpectedReceiptSha256){throw 'Exact independently approved receipt differs.'}
@@ -50,7 +59,7 @@ $receipt=Get-Content -Raw -LiteralPath $receiptPath|ConvertFrom-Json
 Assert-Shape $receipt @('schema','version','source','releaseId','assets','proofSha256')
 if(($receipt.schema -isnot [int] -and $receipt.schema -isnot [long]) -or $receipt.schema -ne 1 -or $receipt.version -cne '0.7.18' -or
    $receipt.source -cnotmatch '\A[a-f0-9]{40}\z' -or ($receipt.releaseId -isnot [long] -and $receipt.releaseId -isnot [int]) -or
-   $receipt.releaseId -le 0 -or $receipt.proofSha256 -cnotmatch '\A[a-f0-9]{64}\z'){throw 'Unexpected approved receipt coordinates.'}
+   $receipt.releaseId -le 0 -or [string]$receipt.releaseId -cne $env:CAFE_RUNNER_ACCEPTANCE_RELEASE_ID -or $receipt.proofSha256 -cnotmatch '\A[a-f0-9]{64}\z'){throw 'Unexpected approved receipt coordinates.'}
 Assert-Shape $receipt.assets $names
 $pins=[ordered]@{}
 foreach($name in $names){
@@ -69,14 +78,24 @@ if((Hash $proof) -cne $receipt.proofSha256){throw 'Retained proof hash differs.'
 foreach($name in $names){
     $asset=Assert-TempInput (Join-Path $candidate $name) $false
     if((Get-Item -LiteralPath $asset).Length -ne $pins[$name].size -or (Hash $asset) -cne $pins[$name].sha256){throw 'Retained candidate asset differs from approved release receipt.'}
-    & gh attestation verify $asset --bundle $proof --repo fabjoncela/Cs-script --signer-workflow 'fabjoncela/Cs-script/.github/workflows/web-runner-build-only-review.yml' --signer-digest $receipt.source --source-ref 'refs/heads/main' --source-digest $receipt.source --cert-oidc-issuer 'https://token.actions.githubusercontent.com' --predicate-type 'https://slsa.dev/provenance/v1' --deny-self-hosted-runners --hostname github.com
+    & $trustedGh attestation verify $asset --bundle $proof --repo fabjoncela/Cs-script --signer-workflow 'fabjoncela/Cs-script/.github/workflows/web-runner-build-only-review.yml' --signer-digest $receipt.source --source-ref 'refs/heads/main' --source-digest $receipt.source --cert-oidc-issuer 'https://token.actions.githubusercontent.com' --predicate-type 'https://slsa.dev/provenance/v1' --deny-self-hosted-runners --hostname github.com --custom-trusted-root $trustedRoot
     if($LASTEXITCODE){throw 'Retained independent proof verification failed.'}
 }
 $headers=@{'User-Agent'='CafeLauncher-WebRunner-Hosted-Review';'Accept'='application/vnd.github+json'}
+$apiHeaders=@{'User-Agent'='CafeLauncher-WebRunner-Hosted-Review';'Accept'='application/vnd.github+json';'Authorization'=('Bearer '+$env:GH_TOKEN);'X-GitHub-Api-Version'='2022-11-28'}
+function Clear-CafeRunnerWarmupCredential {
+    # Actual GitHub proof verification already finished; only the in-memory
+    # read-only API headers remain. Never inherit a token into Runner children.
+    foreach($name in @('GH_TOKEN','GITHUB_TOKEN')){
+        [Environment]::SetEnvironmentVariable($name,$null,'Process')
+        if($null -ne [Environment]::GetEnvironmentVariable($name,'Process')){throw 'Runner child credential scrub failed.'}
+    }
+}
+Clear-CafeRunnerWarmupCredential
 function Get-ExactRelease([string]$Version,[long]$Id,$Pins,[bool]$Latest=$false){
     $tag="cafelauncher-web-runner-v$Version"
     $route=if($Latest){'latest'}else{"tags/$tag"}
-    $release=Invoke-RestMethod -Headers $headers -Uri "https://api.github.com/repos/fabjoncela/Cs-script/releases/$route" -TimeoutSec 20
+    $release=Invoke-RestMethod -Headers $apiHeaders -Uri "https://api.github.com/repos/fabjoncela/Cs-script/releases/$route" -TimeoutSec 20
     if($release.id -ne $Id -or $release.tag_name -cne $tag -or $release.immutable -isnot [bool] -or -not $release.immutable -or
        $release.draft -isnot [bool] -or $release.draft -or $release.prerelease -isnot [bool] -or $release.prerelease -or
        @($release.assets).Count -ne $names.Count){throw 'Published immutable release identity differs.'}
@@ -92,11 +111,11 @@ function Get-ExactRelease([string]$Version,[long]$Id,$Pins,[bool]$Latest=$false)
 }
 function Assert-TargetTagSource(){
     $tag='cafelauncher-web-runner-v0.7.18'
-    $ref=Invoke-RestMethod -Headers $headers -Uri "https://api.github.com/repos/fabjoncela/Cs-script/git/ref/tags/$tag" -TimeoutSec 20
+    $ref=Invoke-RestMethod -Headers $apiHeaders -Uri "https://api.github.com/repos/fabjoncela/Cs-script/git/ref/tags/$tag" -TimeoutSec 20
     if($ref.ref -cne "refs/tags/$tag" -or $ref.object.sha -cnotmatch '\A[a-f0-9]{40}\z'){throw 'Exact published target tag differs.'}
     if($ref.object.type -ceq 'commit'){$source=$ref.object.sha}
     elseif($ref.object.type -ceq 'tag'){
-        $annotation=Invoke-RestMethod -Headers $headers -Uri "https://api.github.com/repos/fabjoncela/Cs-script/git/tags/$($ref.object.sha)" -TimeoutSec 20
+        $annotation=Invoke-RestMethod -Headers $apiHeaders -Uri "https://api.github.com/repos/fabjoncela/Cs-script/git/tags/$($ref.object.sha)" -TimeoutSec 20
         if($annotation.sha -cne $ref.object.sha -or $annotation.tag -cne $tag -or $annotation.object.type -cne 'commit'){throw 'Target annotation does not peel exactly one hop.'}
         $source=$annotation.object.sha
     }else{throw 'Unexpected target tag type.'}
@@ -205,6 +224,9 @@ function Assert-BothViews([string]$Image,[string]$CheckCommand,[bool]$Partial=$f
     }
 }
 function Invoke-Warmup([string]$Image,[bool]$AfterUpdate=$true){
+    foreach($name in @('GH_TOKEN','GITHUB_TOKEN')){
+        if($null -ne [Environment]::GetEnvironmentVariable($name,'Process')){throw 'Runner child credential process environment not clean.'}
+    }
     # Fixed no-action warmup only; never issue any real ticket, URI check,
     # hardware inspection, profile apply, or browser connection. Follow-up
     # scenarios suppress update discovery; this flag grants no repair authority.

@@ -9,7 +9,11 @@ on:
       - 'tools/cafe_runner_protected_dispatch.py'
       - 'tools/cafe_runner_hosted_materialize.py'
       - 'tools/test_cafe_runner_protected_dispatch.py'
+      - 'tools/cafe_runner_published_acceptance_receipt.py'
+      - 'tools/test_cafe_runner_published_acceptance_receipt.py'
+      - '.github/workflows/web-runner-published-018-acceptance.yml'
       - 'tools/Test-CafeRunnerHostedPublisherFence.ps1'
+      - 'tools/Test-CafeRunnerPublishedAcceptanceCredentialFence.ps1'
       - 'web-runner/retained-publisher/**'
 permissions:
   contents: read
@@ -21,7 +25,9 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
-      - run: python3 -B -m unittest discover -s tools -p test_cafe_runner_protected_dispatch.py
+      - run: |
+          python3 -B -m unittest discover -s tools -p test_cafe_runner_protected_dispatch.py
+          python3 -B -m unittest discover -s tools -p test_cafe_runner_published_acceptance_receipt.py
   held-proof-path-fixtures:
     runs-on: windows-2025
     timeout-minutes: 5
@@ -30,4 +36,9 @@ jobs:
         with:
           persist-credentials: false
       - shell: powershell
-        run: ./tools/Test-CafeRunnerHostedPublisherFence.ps1
+        run: |
+          ./tools/Test-CafeRunnerHostedPublisherFence.ps1
+          ./tools/Test-CafeRunnerPublishedAcceptanceCredentialFence.ps1
+          $tokens=$null;$errors=$null
+          $null=[System.Management.Automation.Language.Parser]::ParseFile((Join-Path $PWD 'web-runner/retained-publisher/Invoke-CafeRunner018PublishedAcceptance.ps1'),[ref]$tokens,[ref]$errors)
+          if(@($errors).Count){throw 'Future owner disposable acceptance wrapper has native parse errors.'}

@@ -487,3 +487,13 @@ Actions-read policy credential. The held exact original 0.7.18 archive and
 three independent proofs passed read-only acquisition; no publication,
 credential activation, Latest switch, installed update or readiness flip is
 claimed. Existing 0.7.17 remains admitted until separate native acceptance.
+
+**Runner 0.7.18 post-publication acceptance route (source-only):** The fixed
+[owner-dispatched disposable acceptance](web-runner/RELEASE-0.7.18-REVIEW.md#exact-owner-dispatched-post-publication-acceptance-fixture)
+requires actual new immutable public release numeric ID, independently
+verified receipt SHA, exact retained archive/proofs and the same exclusive
+Runner sequence. It reuses the native #511 actual .17-to-.18 and owned/
+foreign/partial/tampered registration acceptance, excludes user PC and
+backend writes, and cannot run before actual publication. PR tests only
+parse/test source and synthetic metadata/refusal; actual acceptance
+and separate backend accepted-version change remain distinct.

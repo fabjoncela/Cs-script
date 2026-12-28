@@ -1,0 +1,40 @@
+name: Accept exact published Web Runner 0.7.18 on disposable Windows
+on:
+  workflow_dispatch:
+    inputs:
+      expected_source:
+        description: Exact independently reviewed current main SHA
+        required: true
+        type: string
+      release_id:
+        description: Exact independently verified immutable public 0.7.18 numeric release ID
+        required: true
+        type: string
+      receipt_sha256:
+        description: Exact independently verified published asset receipt SHA-256
+        required: true
+        type: string
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: cafelauncher-web-runner-release-refs/heads/main
+  cancel-in-progress: false
+jobs:
+  disposable-acceptance:
+    if: github.repository == 'fabjoncela/Cs-script' && github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch' && github.actor == 'fabjoncela' && github.actor_id == '99296979' && github.triggering_actor == 'fabjoncela' && github.run_attempt == 1 && github.sha == inputs.expected_source
+    runs-on: windows-2025
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Verify exact released bytes and exercise actual .17 to .18 disposable update and registration repair
+        shell: powershell
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CAFE_RUNNER_ACCEPTANCE_SOURCE: ${{ inputs.expected_source }}
+          CAFE_RUNNER_ACCEPTANCE_RELEASE_ID: ${{ inputs.release_id }}
+          CAFE_RUNNER_ACCEPTANCE_RECEIPT_SHA: ${{ inputs.receipt_sha256 }}
+        run: ./web-runner/retained-publisher/Invoke-CafeRunner018PublishedAcceptance.ps1
