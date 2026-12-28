@@ -6,6 +6,7 @@ on:
       - 'tools/Test-WebRunnerCompatibility.ps1'
       - 'tools/Test-WebRunnerInstall.ps1'
       - 'tools/Test-WebRunnerReadinessRegistry.ps1'
+      - 'tools/Test-WebRunnerPublishedUpdate.ps1'
       - 'tools/Test-WebRunnerPublished18AcceptanceReview.ps1'
       - '.github/workflows/web-runner-build-only-review.yml'
       - '.github/workflows/web-runner-readiness-review.yml'
