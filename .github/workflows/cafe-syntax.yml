@@ -92,9 +92,6 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
-      - name: Test closed planner
-        if: github.event_name == 'pull_request'
-        run: python3 -B -m unittest discover -s tools -p test_cafe_ci_path_plan.py
       - name: Select validation mode
         id: classify
         shell: bash
@@ -176,6 +173,13 @@ jobs:
           if($LASTEXITCODE){throw 'Portable source fixtures failed.'}
           & powershell.exe -NoProfile -NonInteractive -File tools/Test-CafePortableSourceReview.ps1
           if($LASTEXITCODE){throw 'Native portable source boundary fixture failed.'}
+      # Candidate tests are isolated from the prior trusted-base planning job.
+      - name: Test closed docs-only planner
+        if: needs.plan.outputs.mode != 'docs'
+        shell: powershell
+        run: |
+          python -B -m unittest discover -s tools -p test_cafe_ci_path_plan.py
+          if($LASTEXITCODE){throw 'Docs-only planner fixtures failed.'}
       - name: Reject writes to reserved PowerShell variables
         if: needs.plan.outputs.mode != 'docs'
         shell: powershell
