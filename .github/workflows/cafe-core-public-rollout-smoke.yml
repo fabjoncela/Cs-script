@@ -1,0 +1,82 @@
+name: Disposable public Core rollout smoke
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - '.github/workflows/cafe-core-public-rollout-smoke.yml'
+      - 'launcher/managed/hosted-core-review/**'
+permissions:
+  contents: read
+jobs:
+  public-standard-user:
+    if: github.repository == 'fabjoncela/Cs-script' && github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'review/disposable-core-rollout-acceptance'
+    runs-on: windows-2025
+    timeout-minutes: 14
+    strategy:
+      fail-fast: false
+      matrix:
+        scenario: [Setup, Update]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: review
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: e8369c6073549e90abd0477da68d24d6e60b8606
+          path: approved-source
+          persist-credentials: false
+      - name: Check real public discovery and enroll the exact setup in a fresh standard-user profile
+        shell: powershell
+        env:
+          CAFE_HOSTED_TEST_INSTALL_APPROVED: 'true'
+          CAFE_PUBLIC_SMOKE_CASE: ${{ matrix.scenario }}
+        run: |
+          $ErrorActionPreference='Stop'
+          Import-Module ./approved-source/launcher/managed/CafeManagedGitHubReleaseLocator.psm1 -Force
+          $source='e8369c6073549e90abd0477da68d24d6e60b8606'
+          $offer=Find-CafeGitHubCoreUpdate -HighWaterVersion '2026.12.22.4'
+          if($offer.Status -cne 'ImmutableReleaseLocatedNotVerified' -or $offer.Version -cne '2026.12.22.5' -or $offer.SourceSha -cne $source){
+            throw 'The real public locator did not discover the exact newer Core runtime.'
+          }
+          $latest=Invoke-RestMethod -UseBasicParsing 'https://api.github.com/repos/fabjoncela/Cs-script/releases/latest'
+          if($latest.tag_name -cne 'cafelauncher-web-runner-v0.7.15'){throw 'Public Web Runner Latest changed.'}
+          $base='https://github.com/fabjoncela/Cs-script/releases/download'
+          $batches=@(
+              @{Dir='setup-public';Tag='cafe-github-core-setup-v2026.12.22.5';Assets=@{'cafe-core-setup.zip'='98d31af4318dcbcbf4701326a9e9631ae7e38c200b433e4f6126000169339132';'core-setup-proof.jsonl'='de6b6d419cbf59073c705c66237e876200e201754bbc9bbd3e98cda65b06abd0'}},
+              @{Dir='runtime-public';Tag='cafe-github-core-v2026.12.22.5';Assets=@{'cafe-core-runtime.manifest.json'='25867a4aa7dd23ea7216bfdee2146c12c77687fec25ef306f50c73092103b54b';'cafe-core-runtime.zip'='14a209a7e771c2769d88bf244ce304f58f8460b22802fc175747d878d268adcf';'runtime-proof.jsonl'='5f70b57d4a7017527120ee780187b0e1bc16e4914776b615d03bb2ae4472de9a'}}
+          )
+          if($env:CAFE_PUBLIC_SMOKE_CASE -ceq 'Update'){
+            $batches+=@(
+              @{Dir='setup-public-previous';Tag='cafe-github-core-setup-v2026.12.22.4';Assets=@{'cafe-core-setup.zip'='f28da941c7284da029c42fe3a247cc812a07fe6784bf9a3a6a42614e9f601dca';'core-setup-proof.jsonl'='46b185afe56a8cef5d4ffaae2571e9c68f64e4931325fdf8f27095ef5fdd4e70'}},
+              @{Dir='runtime-public-previous';Tag='cafe-github-core-v2026.12.22.4';Assets=@{'cafe-core-runtime.manifest.json'='4713f8569a6bacf07c4ee7272c535e248111b90277e0b17284ecba55a5f514b6';'cafe-core-runtime.zip'='8cfbcd6375ad03fd30f339407dc6e1b260caa5631164ecfd169414e2fa18eaa0';'runtime-proof.jsonl'='0861069d39368a9b9196a85396048a727be9da9ba758ca89a26effce8370836c'}}
+            )
+          }
+          foreach($batch in $batches){
+            $record=Invoke-RestMethod -UseBasicParsing ("https://api.github.com/repos/fabjoncela/Cs-script/releases/tags/"+$batch.Tag)
+            if($record.tag_name -cne $batch.Tag -or $record.immutable -isnot [bool] -or -not $record.immutable -or $record.draft -or
+               -not $record.prerelease -or @($record.assets).Count -ne $batch.Assets.Count){throw 'Public release inventory or lock failed.'}
+            $null=New-Item -ItemType Directory -Path $batch.Dir
+            foreach($name in $batch.Assets.Keys){
+              $path=Join-Path $batch.Dir $name
+              $expected=$batch.Assets[$name]
+              & curl.exe --disable --silent --show-error --fail --location --max-redirs 3 --proto '=https' --proto-redir '=https' --max-time 30 --max-filesize 16777216 --output $path "$base/$($batch.Tag)/$name"
+              if($LASTEXITCODE -ne 0 -or (Get-FileHash -LiteralPath $path).Hash.ToLowerInvariant() -cne $expected){
+                throw 'Public asset did not match the original tested artifact.'
+              }
+            }
+          }
+          Write-Host 'PASS: anonymous published assets and real Core update discovery matched; public Web Runner Latest unchanged.'
+          $params=@{ApprovedSource='./approved-source';FirstSource=$source;FirstVersion='2026.12.22.5';
+            SetupDirectory='./setup-public';RuntimeDirectory='./runtime-public';Published=$true}
+          if($env:CAFE_PUBLIC_SMOKE_CASE -ceq 'Update'){
+            $params.Scenario='Update'
+            $params.FirstVersion='2026.12.22.4'
+            $params.SetupDirectory='./setup-public-previous'
+            $params.RuntimeDirectory='./runtime-public-previous'
+            $params.NextSource=$source
+            $params.NextVersion='2026.12.22.5'
+            $params.NextSetupDirectory='./setup-public'
+            $params.NextRuntimeDirectory='./runtime-public'
+          }
+          & ./review/launcher/managed/hosted-core-review/Test-CafeHostedCoreSetup.ps1 @params
