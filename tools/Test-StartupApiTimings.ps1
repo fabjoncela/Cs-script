@@ -10,7 +10,7 @@ $source=[string]::Join([Environment]::NewLine,[string[]]$lines[($marker+1)..($li
 $tokens=$null;$parseErrors=$null
 $ast=[Management.Automation.Language.Parser]::ParseInput($source,[ref]$tokens,[ref]$parseErrors)
 if(@($parseErrors).Count){throw ('CafeLauncher PowerShell parse failed: '+$parseErrors[0].Message)}
-$stageMarkerAst=$ast.Find({param($node)$node -is [Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -ceq 'Write-CafeStartupStageMarker'},$true)
+$stageMarkerAst=$ast.Find({param($node)$node -is [Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -ceq 'Write-CafeStageMarker'},$true)
 if(-not $stageMarkerAst){throw 'Diagnostic startup stage marker is missing.'}
 . ([scriptblock]::Create($stageMarkerAst.Extent.Text))
 $oldStageEnabled=$env:CAFE_STARTUP_STAGE_MARKERS
@@ -27,37 +27,37 @@ function Read-HeldCafeStageRows([string]$Path){
 try{
     $env:CAFE_STARTUP_STAGE_LOG=$stageLog
     $env:CAFE_STARTUP_STAGE_MARKERS='0'
-    Write-CafeStartupStageMarker 'PayloadEntry'
+    Write-CafeStageMarker 'PayloadEntry'
     if(Test-Path -LiteralPath $stageLog){throw 'Disabled startup marker wrote a file.'}
     $env:CAFE_STARTUP_STAGE_MARKERS='1'
     # Test both an existing direct leaf and a real TEMP junction before the
     # successful marker opens its held stream. No admin or symlink privilege.
     [IO.File]::WriteAllText($existingLog,'unchanged')
     $env:CAFE_STARTUP_STAGE_LOG=$existingLog
-    Write-CafeStartupStageMarker 'PayloadEntry'
+    Write-CafeStageMarker 'PayloadEntry'
     if([IO.File]::ReadAllText($existingLog) -cne 'unchanged'){throw 'Existing marker leaf was modified.'}
     $null=New-Item -ItemType Directory -Path $junctionTarget -ErrorAction Stop;$targetCreated=$true
     $null=New-Item -ItemType Junction -Path $junctionPath -Target $junctionTarget -ErrorAction Stop;$junctionCreated=$true
     if(([IO.File]::GetAttributes($junctionPath) -band [IO.FileAttributes]::ReparsePoint) -eq 0){throw 'Junction fixture is not a reparse point.'}
     $env:CAFE_STARTUP_STAGE_LOG=$junctionPath
-    Write-CafeStartupStageMarker 'PayloadEntry'
+    Write-CafeStageMarker 'PayloadEntry'
     if(@([IO.Directory]::GetFileSystemEntries($junctionTarget)).Count -ne 0){throw 'Direct junction leaf was modified.'}
     $leaf=[IO.Path]::GetFileName($stageLog)
     $env:CAFE_STARTUP_STAGE_LOG=Join-Path $junctionPath $leaf
-    Write-CafeStartupStageMarker 'PayloadEntry'
+    Write-CafeStageMarker 'PayloadEntry'
     if(Test-Path -LiteralPath (Join-Path $junctionTarget $leaf)){throw 'Nested junction marker escaped TEMP.'}
     $env:CAFE_STARTUP_STAGE_LOG=$stageLog
-    Write-CafeStartupStageMarker 'PayloadEntry'
-    Write-CafeStartupStageMarker 'PayloadEntry'
-    Write-CafeStartupStageMarker 'payloadentry'
-    Write-CafeStartupStageMarker 'UnreviewedStage'
+    Write-CafeStageMarker 'PayloadEntry'
+    Write-CafeStageMarker 'PayloadEntry'
+    Write-CafeStageMarker 'payloadentry'
+    Write-CafeStageMarker 'UnreviewedStage'
     $rows=@(Read-HeldCafeStageRows $stageLog)
     if($rows.Count -ne 1 -or $rows[0] -notmatch '^PayloadEntry\|\d+\|\d+$'){
         throw 'Startup marker must write each canonical stage once and refuse other names.'
     }
     $switchedLog=Join-Path ([IO.Path]::GetTempPath()) ('CafeStartupStage-'+[guid]::NewGuid().ToString('N')+'.log')
     $env:CAFE_STARTUP_STAGE_LOG=$switchedLog
-    Write-CafeStartupStageMarker 'FormConstructed'
+    Write-CafeStageMarker 'FormConstructed'
     if(Test-Path -LiteralPath $switchedLog){throw 'A held marker changed paths.'}
     $writeRejected=$false
     try{$competing=[IO.File]::Open($stageLog,[IO.FileMode]::Open,[IO.FileAccess]::Write,[IO.FileShare]::ReadWrite);$competing.Dispose()}
@@ -66,12 +66,12 @@ try{
     $env:CAFE_STARTUP_STAGE_LOG=Join-Path $repoRoot ('CafeStartupStage-'+[guid]::NewGuid().ToString('N')+'.log')
     # Use a stage that has not been marked; duplicate suppression must not
     # accidentally make the outside-TEMP negative test pass.
-    Write-CafeStartupStageMarker 'FormConstructed'
+    Write-CafeStageMarker 'FormConstructed'
     if(Test-Path -LiteralPath $env:CAFE_STARTUP_STAGE_LOG){throw 'Startup marker wrote outside TEMP.'}
     $env:CAFE_STARTUP_STAGE_LOG=$stageLog
     foreach($stage in @('FormConstructed','FirstPaint','ProfileSettled','UpdateSettled')){
-        Write-CafeStartupStageMarker $stage
-        Write-CafeStartupStageMarker $stage
+        Write-CafeStageMarker $stage
+        Write-CafeStageMarker $stage
     }
     $rows=@(Read-HeldCafeStageRows $stageLog)
     $expectedStages=@('PayloadEntry','FormConstructed','FirstPaint','ProfileSettled','UpdateSettled')
