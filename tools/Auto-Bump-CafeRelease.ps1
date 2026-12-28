@@ -10,6 +10,13 @@ $ErrorActionPreference='Stop'
 $global:LASTEXITCODE=0
 $root=Split-Path -Parent $PSScriptRoot
 $launcherPath=Join-Path $root 'cafe.bat'
+$generator=Join-Path $PSScriptRoot 'cafe_portable_source.py'
+$python=Get-Command python.exe -ErrorAction SilentlyContinue
+if(-not $python){$python=Get-Command python3 -ErrorAction SilentlyContinue}
+if(-not $python){$python=Get-Command py.exe -ErrorAction SilentlyContinue}
+if(-not $python){throw 'Python 3 is required to check canonical portable source.'}
+& $python.Source -B $generator check
+if($LASTEXITCODE -ne 0){throw 'Generated BAT differs from canonical portable source.'}
 $launcher=[IO.File]::ReadAllText($launcherPath)
 $releasePattern='(?m)^# CAFE_RELEASE=(\d{4}\.\d{2}\.\d{2}\.\d+)[ \t]*\r?$'
 $currentMatches=[regex]::Matches($launcher,$releasePattern)
@@ -66,9 +73,8 @@ if(-not $eventBumpedRelease){
     if($DryRun){
         Write-Host ("Would bump CafeLauncher release from {0} to {1}." -f $baseRelease,$nextRelease)
     }else{
-        $carriageReturn=if($launcher.Contains("`r`n")){"`r"}else{''}
-        $updated=[regex]::Replace($launcher,$releasePattern,('# CAFE_RELEASE='+$nextRelease+$carriageReturn),1)
-        [IO.File]::WriteAllText($launcherPath,$updated,(New-Object Text.UTF8Encoding($false)))
+        & $python.Source -B $generator bump-marker $currentRelease $nextRelease
+        if($LASTEXITCODE -ne 0){throw 'Canonical version generation failed.'}
         Write-Host ("Bumped CafeLauncher release from {0} to {1}." -f $baseRelease,$nextRelease)
     }
 }else{

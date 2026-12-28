@@ -30,7 +30,7 @@ Start with [architecture and maintenance](docs/CAFE-MAINTENANCE.md) for ownershi
 
 **Evidence:** Source, verified build, published artifact, deploy, disposable Windows pilot and paired-PC acceptance are separate. Check origin/main, immutable assets and fresh endpoint or PC evidence as appropriate. Portable, Core, Home runtime, Home controller, Starter and Web Runner all have independent versions.
 
-**Portable source maintainability stage 1 (review only):** [byte-preserving split/join](docs/PORTABLE-SOURCE-SPLIT-REVIEW.md) exports twelve ordered raw sections into disposable temporary storage and reconstructs the exact checked-in BAT under closed manifest/size/CRLF checks. No production source-of-truth, packaging, release or runtime change. C# plans remain parked.
+**Portable source maintainability stage 2 (source-only checkpoint):** The twelve ordered raw CRLF [canonical portable source sections](docs/PORTABLE-SOURCE-CANONICAL.md) are now the editable source; `cafe.bat` remains the same tracked generated delivery artifact. Generate from source; never edit the generated BAT directly. Version marker lives in `01-bootstrap.part`; shared-feature packing and automatic version updates regenerate the BAT. Hooks/CI reject source/working/staged drift. Initial artifact bytes and all runtime, package and release contracts are unchanged. C# plans remain parked.
 
 ## Developer command reference
 

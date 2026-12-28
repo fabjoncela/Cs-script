@@ -4,6 +4,11 @@ on:
   pull_request:
     paths:
       - 'cafe.bat'
+      - 'launcher/portable-source/**'
+      - 'tools/cafe_portable_source*.py'
+      - 'tools/test_cafe_portable_source*.py'
+      - 'tools/Test-CafePortableSourceReview.ps1'
+      - 'shared-features/**'
       - '**/*.ps1'
       - '**/*.psm1'
       - '**/*.psd1'
@@ -69,6 +74,11 @@ on:
     branches: [main]
     paths:
       - 'cafe.bat'
+      - 'launcher/portable-source/**'
+      - 'tools/cafe_portable_source*.py'
+      - 'tools/test_cafe_portable_source*.py'
+      - 'tools/Test-CafePortableSourceReview.ps1'
+      - 'shared-features/**'
       - '*.cfg'
       - 'profiles/*.json'
       - 'tools/Test-CafeLauncher.ps1'
@@ -167,6 +177,22 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.12'
+      - name: Check canonical portable source and exact byte regeneration
+        shell: powershell
+        run: |
+          python -B tools/cafe_portable_source.py check
+          if($LASTEXITCODE){throw 'Canonical portable source parity failed.'}
+          python -B tools/cafe_portable_source.py check --index
+          if($LASTEXITCODE){throw 'Canonical staged source parity failed.'}
+          python -B shared-features/pack_sources.py --check
+          if($LASTEXITCODE){throw 'Embedded shared features parity failed.'}
+          python -B -m unittest discover -s tools -p 'test_cafe_portable_source*.py'
+          if($LASTEXITCODE){throw 'Portable source fixtures failed.'}
+          & powershell.exe -NoProfile -NonInteractive -File tools/Test-CafePortableSourceReview.ps1
+          if($LASTEXITCODE){throw 'Native portable source boundary fixture failed.'}
       - name: Reject writes to reserved PowerShell variables
         shell: powershell
         run: '& ./tools/Test-CafePowerShellReservedWrites.ps1'
@@ -464,6 +490,9 @@ jobs:
         with:
           ref: main
           fetch-depth: 0
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.12'
       - name: Bump release only when cafe.bat changed without a newer marker
         id: update-release
         shell: powershell
@@ -477,7 +506,13 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'Launcher validation failed after release update.' }
           & "$env:GITHUB_WORKSPACE\tools\Test-ContextFreshness.ps1"
           if ($LASTEXITCODE -ne 0) { throw 'Generated release metadata validation failed.' }
-          git add -- cafe.bat README.md context.md
+          python -B shared-features/pack_sources.py --check
+          if($LASTEXITCODE){throw 'Embedded shared feature parity failed after release update.'}
+          git add -- launcher/portable-source/01-bootstrap.part cafe.bat README.md context.md
+          python -B tools/cafe_portable_source.py check --index
+          if($LASTEXITCODE){throw 'Staged canonical release generation differs.'}
+          python -B shared-features/pack_sources.py --check-index
+          if($LASTEXITCODE){throw 'Staged embedded feature parity failed.'}
           git diff --cached --quiet
           if ($LASTEXITCODE -eq 0) {
             "release_sha=$(git rev-parse HEAD)" >> $env:GITHUB_OUTPUT
@@ -496,6 +531,10 @@ jobs:
             if ($LASTEXITCODE -ne 0) { throw 'Launcher validation failed after rebasing the release update.' }
             & "$env:GITHUB_WORKSPACE\tools\Test-ContextFreshness.ps1"
             if ($LASTEXITCODE -ne 0) { throw 'Generated release metadata validation failed after rebasing.' }
+            python -B tools/cafe_portable_source.py check
+            if($LASTEXITCODE){throw 'Canonical generation failed after rebasing.'}
+            python -B shared-features/pack_sources.py --check
+            if($LASTEXITCODE){throw 'Embedded feature parity failed after rebasing.'}
             git push origin HEAD:main
             if ($LASTEXITCODE -eq 0) {
               $pushed = $true
