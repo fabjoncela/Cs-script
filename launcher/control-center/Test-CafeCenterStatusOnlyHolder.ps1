@@ -63,3 +63,5 @@ try{
   [IO.Directory]::Delete($root,$false)
  }
 }
+ # Expected negative child exit codes are already asserted; do not propagate them as fixture failure.
+exit 0
