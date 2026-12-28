@@ -3,7 +3,7 @@ import json
 import unittest
 
 from cafe_routine_releases import parse_plan, route, REPO, FAMILIES, GitHub, wait_for_continuation
-from cafe_core_routine_pilot import prepare, prepare_manual, MANUAL_RECEIPT, MANUAL_PRIOR_SOURCE, MANUAL_PRIOR_PINS, MANUAL_TAG_OBJECT, verify_build_tag
+from cafe_core_routine_pilot import prepare, prepare_manual, MANUAL_RECEIPT, MANUAL_PRIOR_SOURCE, MANUAL_PRIOR_PINS, MANUAL_PRIOR_OBJECTS, MANUAL_TAG_OBJECT, verify_build_tag
 from unittest.mock import patch
 
 SOURCE = "a" * 40
@@ -341,7 +341,7 @@ class TestRoutineRelease(unittest.TestCase):
 
 class TestExactManualCoreReview(unittest.TestCase):
     def test_manual_exact_one_hop_annotation_does_not_widen_routine(self):
-        tag, source=MANUAL_RECEIPT["tag"], MANUAL_RECEIPT["source"]
+        tag, source="cafe-github-core-v2026.12.27.3", MANUAL_PRIOR_SOURCE
         ref={"ref":"refs/tags/"+tag,"object":{"type":"tag","sha":MANUAL_TAG_OBJECT}}
         annotation={"sha":MANUAL_TAG_OBJECT,"tag":tag,"object":{"type":"commit","sha":source}}
         class API:
@@ -374,7 +374,7 @@ class TestExactManualCoreReview(unittest.TestCase):
         r=MANUAL_RECEIPT
         tag, source=r["tag"], r["source"]
         old_draft="cafe-github-core-v2026.12.27.1"
-        env={"GITHUB_ACTOR":"fabjoncela","GITHUB_TRIGGERING_ACTOR":"fabjoncela","CORE_VERSION":"2026.12.27.3","CORE_SOURCE":source,"CORE_BUILD_RUN":str(r["runId"])}
+        env={"GITHUB_ACTOR":"fabjoncela","GITHUB_TRIGGERING_ACTOR":"fabjoncela","GITHUB_RUN_ATTEMPT":"1","CORE_VERSION":"2026.12.28.2","CORE_SOURCE":source,"CORE_BUILD_RUN":str(r["runId"])}
         class ReadOnly:
             def __init__(self):
                 self.releases={tag:{"tag_name":tag,"draft":False,"prerelease":True,"immutable":True,"published_at":"today","assets":[{"name":name,"digest":"sha256:"+digest,"state":"uploaded","size":1} for name,digest in pins.items()]} for tag,pins in MANUAL_PRIOR_PINS.items()}
@@ -382,13 +382,14 @@ class TestExactManualCoreReview(unittest.TestCase):
                 self.run={"id":r["runId"],"run_attempt":1,"actor":{"login":"fabjoncela"},"triggering_actor":{"login":"fabjoncela"},"head_sha":source,"head_branch":tag,"event":"workflow_dispatch","status":"completed","conclusion":"success","path":".github/workflows/cafe-managed-github-release.yml","repository":{"full_name":REPO},"head_repository":{"full_name":REPO}}
             def get(self,path):
                 if path=="git/ref/tags/"+tag:
-                    return {"ref":"refs/tags/"+tag,"object":{"type":"tag","sha":MANUAL_TAG_OBJECT}}
+                    return {"ref":"refs/tags/"+tag,"object":{"type":"commit","sha":source}}
                 if path=="git/tags/"+MANUAL_TAG_OBJECT:
-                    return {"sha":MANUAL_TAG_OBJECT,"tag":tag,"object":{"type":"commit","sha":source}}
+                    return {"sha":MANUAL_TAG_OBJECT,"tag":"cafe-github-core-v2026.12.27.3","object":{"type":"commit","sha":MANUAL_PRIOR_SOURCE}}
                 if path.startswith("git/ref/tags/"):
                     t=path.removeprefix("git/ref/tags/")
                     if t not in MANUAL_PRIOR_PINS:raise AssertionError("Unexpected prior tag")
-                    return {"ref":"refs/tags/"+t,"object":{"type":"commit","sha":MANUAL_PRIOR_SOURCE}}
+                    kind,obj=MANUAL_PRIOR_OBJECTS[t]
+                    return {"ref":"refs/tags/"+t,"object":{"type":kind,"sha":obj}}
                 if path=="actions/runs/"+env["CORE_BUILD_RUN"]:return self.run
                 return self.releases[path.removeprefix("releases/tags/")]
             def pages(self,path,field):
@@ -400,29 +401,50 @@ class TestExactManualCoreReview(unittest.TestCase):
                 raise AssertionError("Unexpected operation")
         api=ReadOnly()
         result=prepare_manual(api,env)
-        self.assertEqual(result["prior_version"],"2026.12.26.10")
+        self.assertEqual(result["prior_version"],"2026.12.27.3")
         self.assertEqual(result["prior_source"],MANUAL_PRIOR_SOURCE)
         self.assertEqual(json.loads(result["expected_receipt"]),r)
         self.assertEqual(api.releases[old_draft]["assets"],[])
-        # A newer complete-by-name but unsafe pair cannot be selected.
-        old_setup="cafe-github-core-setup-v2026.12.27.1"
-        api.releases[old_setup]={"tag_name":old_setup,"draft":True,"prerelease":True,"immutable":False,"assets":[]}
+        # Current candidate never admits an annotated build ref; nor may
+        # an immutable prior silently switch object kind with the same commit.
+        original_get=api.get
+        def wrong_candidate(path):
+            if path=="git/ref/tags/"+tag:
+                return {"ref":"refs/tags/"+tag,"object":{"type":"tag","sha":MANUAL_TAG_OBJECT}}
+            return original_get(path)
+        with patch.object(api,"get",side_effect=wrong_candidate),self.assertRaises(ValueError):
+            prepare_manual(api,env)
+        def wrong_prior(path):
+            if path=="git/ref/tags/cafe-github-core-v2026.12.27.3":
+                return {"ref":"refs/tags/cafe-github-core-v2026.12.27.3","object":{"type":"commit","sha":MANUAL_PRIOR_SOURCE}}
+            return original_get(path)
+        with patch.object(api,"get",side_effect=wrong_prior),self.assertRaises(ValueError):
+            prepare_manual(api,env)
+        # A newer partial release (even an empty draft) blocks selection.
+        partial="cafe-github-core-v2026.12.28.1"
+        api.releases[partial]={"tag_name":partial,"draft":True,"prerelease":True,"immutable":False,"assets":[]}
         with self.assertRaises(ValueError):prepare_manual(api,env)
-        del api.releases[old_setup]
+        del api.releases[partial]
         # A candidate destination draft is never admitted.
         api.releases[tag]={"tag_name":tag,"draft":True}
         with self.assertRaises(ValueError):prepare_manual(api,env)
 
     def test_manual_review_closed_owner_and_exact_inventory(self):
         r=MANUAL_RECEIPT
-        env={"GITHUB_ACTOR":"fabjoncela","GITHUB_TRIGGERING_ACTOR":"fabjoncela","CORE_VERSION":"2026.12.27.3","CORE_SOURCE":r["source"],"CORE_BUILD_RUN":str(r["runId"])}
-        expected={"version":env["CORE_VERSION"],"source":r["source"],"build_run":str(r["runId"]),"prior_version":"2026.12.26.10","prior_source":MANUAL_PRIOR_SOURCE,"artifact_id":str(r["artifactId"]),"artifact_sha":r["artifactSha256"],"setup_artifact_id":str(r["setupArtifactId"]),"setup_artifact_sha":r["setupArtifactSha256"]}
+        env={"GITHUB_ACTOR":"fabjoncela","GITHUB_TRIGGERING_ACTOR":"fabjoncela","GITHUB_RUN_ATTEMPT":"1","CORE_VERSION":"2026.12.28.2","CORE_SOURCE":r["source"],"CORE_BUILD_RUN":str(r["runId"])}
+        expected={"version":env["CORE_VERSION"],"source":r["source"],"build_run":str(r["runId"]),"prior_version":"2026.12.27.3","prior_source":MANUAL_PRIOR_SOURCE,"artifact_id":str(r["artifactId"]),"artifact_sha":r["artifactSha256"],"setup_artifact_id":str(r["setupArtifactId"]),"setup_artifact_sha":r["setupArtifactSha256"]}
         class ReadOnly:
             def __init__(self):
                 self.run={"run_attempt":1,"actor":{"login":"fabjoncela"},"triggering_actor":{"login":"fabjoncela"}}
                 self.releases={tag:{"tag_name":tag,"draft":False,"prerelease":True,"immutable":True,"published_at":"today","assets":[{"name":name,"digest":"sha256:"+digest,"state":"uploaded","size":1} for name,digest in pins.items()]} for tag,pins in MANUAL_PRIOR_PINS.items()}
             def get(self,path):
                 if path=="actions/runs/"+env["CORE_BUILD_RUN"]:return self.run
+                if path=="git/tags/"+MANUAL_TAG_OBJECT:
+                    return {"sha":MANUAL_TAG_OBJECT,"tag":"cafe-github-core-v2026.12.27.3","object":{"type":"commit","sha":MANUAL_PRIOR_SOURCE}}
+                if path.startswith("git/ref/tags/"):
+                    t=path.removeprefix("git/ref/tags/")
+                    kind,obj=MANUAL_PRIOR_OBJECTS[t]
+                    return {"ref":"refs/tags/"+t,"object":{"type":kind,"sha":obj}}
                 return self.releases[path.removeprefix("releases/tags/")]
             def pages(self,path,field):
                 if path!="releases": raise AssertionError("Unexpected operation")

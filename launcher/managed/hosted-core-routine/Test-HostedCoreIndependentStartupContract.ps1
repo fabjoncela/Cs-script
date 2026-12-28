@@ -94,17 +94,17 @@ foreach($bad in @($v2.Replace('V2','V1'),$v1.Replace('V1','V2'),$v2.Replace('das
 foreach($leaf in 'Test-CafeHostedCoreSetup.ps1','Invoke-CafeHostedCoreSetupChild.ps1'){
     $errors=$null;$tokens=$null;$ast=[Management.Automation.Language.Parser]::ParseFile((Join-Path $PSScriptRoot $leaf),[ref]$tokens,[ref]$errors)
     if($errors.Count){throw 'Manual Core review source parse failed'}
-    $guard=@($ast.FindAll({param($n) $n -is [Management.Automation.Language.IfStatementAst] -and $n.Extent.Text.StartsWith('if($Manual273Review -and')},$true))
+    $guard=@($ast.FindAll({param($n) $n -is [Management.Automation.Language.IfStatementAst] -and $n.Extent.Text.StartsWith('if($Manual282Review -and')},$true))
     if($guard.Count -ne 1){throw 'Exact manual review gate missing or ambiguous'}
     $block=[scriptblock]::Create($guard[0].Extent.Text)
-    $save=@{};foreach($k in 'GITHUB_ACTOR','GITHUB_TRIGGERING_ACTOR','CORE_MANUAL_REVIEW'){$save[$k]=[Environment]::GetEnvironmentVariable($k,'Process')}
+    $save=@{};foreach($k in 'GITHUB_ACTOR','GITHUB_TRIGGERING_ACTOR','GITHUB_RUN_ATTEMPT','CORE_MANUAL_REVIEW'){$save[$k]=[Environment]::GetEnvironmentVariable($k,'Process')}
     try{
-        $env:GITHUB_ACTOR='fabjoncela';$env:GITHUB_TRIGGERING_ACTOR='fabjoncela';$env:CORE_MANUAL_REVIEW='true'
-        $Manual273Review=$true;$IndependentStartupReview=$false;$MatchedStartupReview=$false;$DiagnosticStagesReview=$false;$CombinedFunctionalReview=$false;$Post370ComparisonReview=$false;$RequireFreshBackend=$false
-        $NextVersion='2026.12.27.3';$NextSource='0b714a60df57955614bf17aba59e5b1bd0802832'
+        $env:GITHUB_ACTOR='fabjoncela';$env:GITHUB_TRIGGERING_ACTOR='fabjoncela';$env:GITHUB_RUN_ATTEMPT='1';$env:CORE_MANUAL_REVIEW='true'
+        $Manual282Review=$true;$IndependentStartupReview=$false;$MatchedStartupReview=$false;$DiagnosticStagesReview=$false;$CombinedFunctionalReview=$false;$Post370ComparisonReview=$false;$RequireFreshBackend=$false
+        $NextVersion='2026.12.28.2';$NextSource='b32b7c1bc2d9e2c480c648de003afd355829b31d'
         $FirstVersion=$NextVersion;$FirstSource=$NextSource;$Scenario='Setup';$Published=$false;& $block
-        $FirstVersion='2026.12.26.10';$FirstSource='d02cce218c6dd93d3a8d885b1a891c10ec77b261';$Published=$true;$Scenario='Update';& $block;$Scenario='Rollback';& $block
-        function Expect-ManualRefusal {try{& $block;throw 'Unexpected manual pass'}catch{if($_.Exception.Message -cne 'Wrong exact manual Core 27.3 review inputs.'){throw}}}
+        $FirstVersion='2026.12.27.3';$FirstSource='0b714a60df57955614bf17aba59e5b1bd0802832';$Published=$true;$Scenario='Update';& $block;$Scenario='Rollback';& $block
+        function Expect-ManualRefusal {try{& $block;throw 'Unexpected manual pass'}catch{if($_.Exception.Message -cne 'Wrong exact manual Core 28.2 review inputs.'){throw}}}
         $badNext=$NextSource;$NextSource='0'*40;Expect-ManualRefusal;$NextSource=$badNext
         $Published=$false;Expect-ManualRefusal;$Published=$true
         $Scenario='RepairHandoff';Expect-ManualRefusal;$Scenario='Update'
@@ -112,9 +112,10 @@ foreach($leaf in 'Test-CafeHostedCoreSetup.ps1','Invoke-CafeHostedCoreSetupChild
         if($leaf -ceq 'Test-CafeHostedCoreSetup.ps1'){
             $env:GITHUB_ACTOR='github-actions[bot]';Expect-ManualRefusal;$env:GITHUB_ACTOR='fabjoncela'
             $env:GITHUB_TRIGGERING_ACTOR='other';Expect-ManualRefusal;$env:GITHUB_TRIGGERING_ACTOR='fabjoncela'
+            $env:GITHUB_RUN_ATTEMPT='2';Expect-ManualRefusal;$env:GITHUB_RUN_ATTEMPT='1'
             $env:CORE_MANUAL_REVIEW='false';Expect-ManualRefusal
         }
-        $Manual273Review=$false;& $block
+        $Manual282Review=$false;& $block
     }finally{foreach($k in $save.Keys){[Environment]::SetEnvironmentVariable($k,$save[$k],'Process')}}
 }
 'PASS: closed manual retained Core review positive exact routes and negative owner/version/mode gates, without invoking them.'
