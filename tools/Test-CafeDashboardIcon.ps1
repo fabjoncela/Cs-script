@@ -10,14 +10,14 @@ $payload=$raw.Substring($raw.IndexOf($marker,[StringComparison]::Ordinal)+$marke
 $t=$null;$e=$null
 $ast=[Management.Automation.Language.Parser]::ParseInput($payload,[ref]$t,[ref]$e)
 if($e.Count){throw 'Payload syntax failed'}
-$found=@($ast.EndBlock.Statements|Where-Object {$_ -is [Management.Automation.Language.FunctionDefinitionAst] -and $_.Name -ceq 'Set-CafeDashboardIcon'})
-if($found.Count -ne 1){throw 'Exact dashboard icon function missing'}
+$found=@($ast.EndBlock.Statements|Where-Object {$_ -is [Management.Automation.Language.TryStatementAst] -and $_.Extent.Text.StartsWith('try{$form.Icon=[Drawing.Icon]::new(')})
+if($found.Count -ne 1){throw 'Exact dashboard icon assignment missing'}
 $encoded=[regex]::Match($found[0].Extent.Text,"FromBase64String\('([A-Za-z0-9+/=]+)'\)")
 if(-not $encoded.Success){throw 'Embedded icon missing'}
 if([Convert]::ToBase64String([IO.File]::ReadAllBytes((Join-Path $root 'launcher/branding/Cafe-FC.ico'))) -cne $encoded.Groups[1].Value){throw 'Source icon differs from embedded bytes'}
-if($payload -notmatch '\$form=New-Object System.Windows.Forms.Form\r?\ntry\{Set-CafeDashboardIcon \$form\}catch\{\}\r?\n\$form.Text='){throw 'Icon is not set before main form construction'}
+if($payload -notmatch '\$form=New-Object System.Windows.Forms.Form\r?\ntry\{\$form.Icon=.*?\}catch\{\}\r?\n\$form.Text='){throw 'Icon is not set before main form construction'}
 if($found[0].Extent.Text -match 'Start-Process|\.Show\(|ShowDialog|Add-Type|AppUserModelID|Registry|WriteAllBytes'){throw 'Unexpected icon side effect'}
-. ([scriptblock]::Create($found[0].Extent.Text))
+$assign=[scriptblock]::Create($found[0].Extent.Text)
 Add-Type -TypeDefinition @"
 using System;
 using System.Runtime.InteropServices;
@@ -41,10 +41,10 @@ function Assert-BrandPixels([IntPtr]$NativeIcon){
         return "$w x $h"
     }finally{if($b){$b.Dispose()};$i.Dispose()}
 }
-$f=[Windows.Forms.Form]::new()
+$form=[Windows.Forms.Form]::new();$f=$form
 try{
     $f.Text='Cafe FC icon disposable check';$f.ClientSize=[Drawing.Size]::new(300,160)
-    $f.Opacity=0;$timer=[Diagnostics.Stopwatch]::StartNew();Set-CafeDashboardIcon $f;$timer.Stop()
+    $f.Opacity=0;$timer=[Diagnostics.Stopwatch]::StartNew();. $assign;$timer.Stop()
     if($f.IsHandleCreated -or $f.Visible -or $f.OwnedForms.Count -ne 0 -or -not $f.ShowIcon -or -not $f.ShowInTaskbar){throw 'Brand assignment changed window lifecycle'}
     $h=$f.Handle
     if([CafeIconReviewNative]::GetWindow($h,4) -ne [IntPtr]::Zero){throw 'Window acquired an owner'}

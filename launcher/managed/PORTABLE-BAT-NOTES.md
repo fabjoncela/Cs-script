@@ -164,19 +164,3 @@ These unchanged explanatory source comments were moved from the portable BAT to 
 - PC detection remains available on demand through the existing Detect PC tool.
 
 Managed mode is fixed by the approved installation. A rejected mode dropdown change restores its saved selection; Home-only controls and the Home settings entry do not fall back to the legacy package from Core. Local CFG fallback checks the existing per-user cfg-cache and already supported explicit/local sources. Do not put files in immutable managed release slots or scan Downloads for old BATs or CFGs.
-
-## Dashboard FC icon byte budget (unchanged moved comments)
-
-The following comments moved from `04-steam-cfg-home-safety.part` to preserve the exact portable byte cap. Executable tokens in that section are unchanged.
-
-```powershell
-        # Deduplicate only this fresh scan; no negative path result is retained.
-    # Exact normalized spelling for negative probes (case-sensitive directories
-    # can exist); positive root selection keeps its existing case-insensitive policy.
-    # Only probe normal fixed-drive Steam executables in the long-running
-    # runspace. Leave unusual installs to the existing timeout-bounded worker.
-        # Check ancestors from the root before touching the target; a junction
-        # can lead to a slow or unavailable volume despite a fixed drive letter.
-    # Prefer the client whose ActiveProcess registry value supplied the user ID.
-    # This avoids pairing an active account with another stale Steam install.
-```

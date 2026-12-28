@@ -546,7 +546,7 @@ arms nor publishes Runner 0.7.18; actual hosted publication timing is unknown.
 **Dashboard FC icon (source review):** The existing main WinForms dashboard
 uses the same geometric white FC/ring on transparent-corner dark artwork for
 its native small and large window icon, before HWND creation. The source-only
-581-byte 16/32 ICO is embedded exactly in the BAT and decoded in memory;
+239-byte 32px ICO (small/large native icon handles; Windows scales display size) is embedded exactly in the BAT and decoded in memory;
 no new process, file write, wait, registry or AppUserModelID change. The
 native icon fixture verifies the real small/large HWND icons and taskbar
 eligibility; actual Explorer grouping and visual paired acceptance remain
