@@ -1049,3 +1049,9 @@ presence and Old/New/Mixed/Unknown entry-closure observation only; it never
 prints raw exceptions, paths, receipts, hashes or owner details and changes
 no recovery authority or result. It does not apply to the retained companion
 or admit a new release.
+A separate fixed original26.10-to-current28.2 build-only source review
+reuses the exact historical wrapper/native fence while pinning immutable
+current setup/proofs and the reviewed diagnostic operator. It never reruns
+the failed 27.3 companion. Actual independently attested candidate proof,
+separate disposable attended acceptance, and protected distribution remain
+required. See launcher/managed/CORE-28.2-REPAIR-HANDOFF.md.
