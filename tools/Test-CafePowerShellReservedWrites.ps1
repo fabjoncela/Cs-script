@@ -121,23 +121,6 @@ foreach ($path in $paths) {
         $problemCount++
     }
     $writes = @(Find-ReservedWrite $ast $lineOffset)
-    if ($writes.Count -eq 1 -and $writes[0].Name -ieq 'HOME' -and $writes[0].Line -eq 116 -and
-        [IO.Path]::GetFileName($fullPath) -ceq 'CafeManagedGitHub.psm1') {
-        # This legacy module's exact canonical bytes are pinned by the stock
-        # Home Agent, frozen Starter pilot and legacy Core operator. Only the
-        # already pinned module is exempt from this new source gate.
-        $canonical = [IO.File]::ReadAllText($fullPath).Replace("`r`n", "`n")
-        $sha = [Security.Cryptography.SHA256]::Create()
-        try {
-            $digest = [BitConverter]::ToString($sha.ComputeHash([Text.Encoding]::UTF8.GetBytes($canonical))).Replace('-', '')
-        } finally {
-            $sha.Dispose()
-        }
-        if ($digest -ieq 'f9d83b01f10e35ff7f0b8057a1ac2e662ecfb4490d0a1939dc8cf6946c9db607') {
-            Write-Host "BASELINE: ${path}:116 legacy HOME write in exact pinned module."
-            continue
-        }
-    }
     foreach ($write in $writes) {
         Write-Host ('::error file={0},line={1}::Write to reserved PowerShell variable ${2}.' -f $path, $write.Line, $write.Name)
         $problemCount++
