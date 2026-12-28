@@ -574,3 +574,13 @@ All affected downstream conditions explicitly require a non-cancelled run
 and successful direct aggregate/candidate result alongside every original
 lane predicate. This does not admit the prior candidate-less run or change
 protected promotion; a new tagged build must prove actual candidate evidence.
+
+
+**Control Center durable installed-only status (review source):**
+The [durable installed-status review](launcher/control-center/DURABLE-INSTALLED-STATUS-REVIEW.md)
+implements a private dynamic current-selection and immutable retained-proof
+correlation slice, with closed version-only receipt and no live authority.
+Genuine Home 28.4/28.5 disposable proof tests passed; a separately attested
+host, real paired observation and reviewed UI migration remain required.
+
+- Durable installed-only Control Center review: dynamic exact current immutable Home selection/source and retained five-file proof under bounded ordinary activity/Center install fences, independent source-only native adapter and distinct 19-row host closure; historical `.28.3` selected companion / 26.6 controller lineage retained and no per-runtime repin. Native actual public proof disposable checks for `.28.4/.28.5`, strict compiled transport and local diagnostic tests passed. Build-only workflow `cafe-control-center-durable-status-build.yml` requires reviewed source and owner dispatch; separately attested host/holder, genuine paired receipt and reviewed canonical UI admission+rollback are still needed. No actual pairing, component, operational authority or local UI changes. See `launcher/control-center/DURABLE-INSTALLED-STATUS-REVIEW.md` and `DURABLE-STATUS-DIAGNOSTICS-REVIEW.md`.
