@@ -63,6 +63,14 @@ try{
         $dest=Join-Path $proofRoot $s.dest;$null=[IO.Directory]::CreateDirectory($dest)
         [IO.File]::Copy($proof,(Join-Path $dest 'control-center-proof.jsonl'),$false)
     }
+    if($plan.capability -ceq 'InstalledStatusOnlySelectionV1'){
+        $pin=$plan.selectedCompanion
+        $dir=Join-Path $inputs 'selected-status-only';$asset=Join-Path $dir 'CafeControlCenter.ps1';$proof=Join-Path $dir 'control-center-proof.jsonl'
+        Hold-Exact $asset $pin.companionBytes $pin.companionSha256;Hold-Exact $proof $pin.proofBytes $pin.proofSha256
+        Verify-Subject $asset $proof '.github/workflows/cafe-managed-github-release.yml' ('cafe-github-home-v'+$pin.version) $pin.sourceSha
+        $dest=Join-Path $proofRoot 'SelectedStatusOnly';$null=[IO.Directory]::CreateDirectory($dest)
+        [IO.File]::Copy($proof,(Join-Path $dest 'control-center-proof.jsonl'),$false)
+    }
     $controller=Join-Path $inputs 'controller266\CafeManagedUpdateHost.exe';$controllerProof=Join-Path $inputs 'controller266\controller-proof.jsonl'
     Hold-Exact $controller 1005568 '93de6e284b72ee3408f48f8bd6f4da2307a0202f936b3f3a22d974108238d894'
     Hold-Exact $controllerProof 11683 '2722d3046e5923d9e67416b72df392c14c9512dea2ea185e6c140a79ca2813c1'
@@ -93,9 +101,9 @@ try{
     $hostSource=Join-Path $regenerated $hostRel
     $sources=@('FirstAdoptionPlan.cs','ReviewResourceClosure.cs','HeldReviewResources.cs')|ForEach-Object {Join-Path $PSScriptRoot $_}
     $sources+=@($hostSource)
-    if($plan.capability -ceq 'InstalledActiveSelectionProofOnlyV1'){$sources+=@(Join-Path $PSScriptRoot 'InstalledSelectionPathFence.cs')}
+    if($plan.capability -cin @('InstalledActiveSelectionProofOnlyV1','InstalledStatusOnlySelectionV1')){$sources+=@(Join-Path $PSScriptRoot 'InstalledSelectionPathFence.cs')}
     $native=[IO.File]::ReadAllText($hostSource);$rows=[regex]::Matches($native,'new \[\] \{"([a-zA-Z0-9._/-]+)", "([0-9]+)", "([a-f0-9]{64})"\}')
-    $expectedRows=if($plan.capability -ceq 'InstalledActiveSelectionProofOnlyV1'){20}else{19}
+    $expectedRows=if($plan.capability -ceq 'InstalledStatusOnlySelectionV1'){21}elseif($plan.capability -ceq 'InstalledActiveSelectionProofOnlyV1'){20}else{19}
     if($rows.Count -ne $expectedRows){throw 'Generated fixed source closure differs.'}
     $resourceArgs=@();$seen=@{}
     foreach($row in $rows){

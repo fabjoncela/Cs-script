@@ -109,3 +109,46 @@ rebuild, but the compatibility gate and actual deployment evidence must remain
 separate. Update the review pins to the exact next identities as releases move;
 do not fall back to Latest, expired artifacts, unsigned packages or synthetic
 owner receipts.
+## Distinct status-only selected companion host (source-only)
+
+The separately attested status-only Center candidate is exactly 113793 bytes,
+SHA-256 `2e6be2c98435872e89a9f9bcbb258faaf98aa0f697138b8bfdbdf8f732060e20`.
+The new closed `InstalledStatusOnlySelectionV1` plan extends the existing
+approved runtime/controller plan with an ordered `selectedCompanion` object:
+`version, sourceSha, tagObjectSha, runId, artifactId, archiveBytes,
+archiveSha256, companionBytes, companionSha256, proofBytes, proofSha256`.
+Its Home tag must differ from the runtime tag. No actual new build coordinates
+have been supplied or fabricated. The hosted owner-only build checks the
+exact tag, original owner attempt, successful isolated status-only candidate
+job, skipped runtime/continuation/publication jobs, one exact outer archive
+and two exact inner files, then independently verifies the selected script
+with the original Home-family signer and pinned trust root/verifier.
+
+The new distinct generated host admits only
+`--verify-installed-status-only-selection`, reads the exact selected
+status-only slot and its exact existing Start-menu shortcut under handles,
+and verifies the old .17 base and retained .19 rollback slot separately.
+It never changes the canonical .19 install pin, accepts an old .19 shortcut
+as the new selection, rebinds the old local owner/pair/controller capability,
+or executes a control. The previous proof-only capability and its command
+are unchanged. Existing active-runtime evidence, detached controller proof,
+scope snapshots, ownership and native pathname fences still apply. The
+selected proof joins the held fixed 21-row source closure; the manifest and
+approved plan are separately attested with the host.
+
+The source test uses structural plan coordinates only, parses the generated
+PowerShell and compiles its C# as an unexecuted library, with no fake embedded
+proof or operational host. It does not demonstrate a real hosted artifact or
+the UI invoking a trusted host. Direct lightweight tags are permitted only
+for this distinct new capability, and only when tag object/source are exact;
+the historical capability still requires the annotated runtime tag.
+
+Next build-only step: after separately authorized status-only candidate
+dispatch, independently verify its real archive/proof and exact source,
+create the canonical approved plan from that evidence and the exact actual
+immutable runtime. Then use the existing hosted installed-proof build route
+with the real reviewed plan and approved digest. An independently attested
+external policy and trusted UI transport must still bind the new companion,
+host, manifest and plan; the current status-only UI correctly stays Unknown.
+No owner execution, switch, policy publication, pairing or live changes are
+authorized by this source work.

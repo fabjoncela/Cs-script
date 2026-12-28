@@ -793,6 +793,8 @@ On the paired gaming PC, the exact Home `.17` build-only companion from [run 516
 
 The separate [status-only Home-family Center candidate](launcher/control-center/STATUS-ONLY-CANDIDATE.md) is a build-only source increment; it composes the reviewed UI into an exact distinct subject with no operational callbacks, leaves Home version status Unknown before independent admission, and preserves the canonical .19. The official Home-family workflow has a default-off isolated candidate job with no publication/continuation. Native host/policy, independent genuine proof and separately authorized attended Switch/rollback remain required; no live status or installation claim.
 
+The next exact [status-only selected companion host plan](launcher/control-center/native/INSTALLED-PROOF-BUILD-PLAN.md#distinct-status-only-selected-companion-host-source-only) extends only the owner-gated build-only proof route: it binds the reviewed new subject to its future real isolated hosted artifact, exact immutable Home runtime and retained Controller, and requires its exact selected shortcut plus separate old .19 rollback proof. The distinct generated command is read-only; no actual artifact or admission policy exists from this source work, and installed/UI authority remains unchanged.
+
 ### Deferred TODO #19-25: Control Center reliability, diagnostics and UX
 
 Queue after #18 (private Home Remote mini Control Center). Plan only; do not start now. Reuse the existing verified companion selection, protected local lifecycle, release proof, idle/CS2/job/desktop gates and rollback instead of another updater or permanent service.
