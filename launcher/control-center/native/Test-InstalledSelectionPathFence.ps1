@@ -23,6 +23,14 @@ try{
             if([IO.Directory]::Exists($leaf)){[IO.Directory]::Delete($leaf,$false)}
             if([IO.Directory]::Exists($parent)){[IO.Directory]::Delete($parent,$false)}
         }
+        $bundle=Join-Path $root 'bundle'
+        if([IO.Directory]::Exists($bundle) -and ([IO.File]::GetAttributes($bundle)-band [IO.FileAttributes]::ReparsePoint) -eq 0){
+            foreach($i in 0..20){
+                $row=Join-Path $bundle ('row-'+$i.ToString('D2')+'.bin')
+                if([IO.File]::Exists($row)){[IO.File]::Delete($row)}
+            }
+            [IO.Directory]::Delete($bundle,$false)
+        }
         if([IO.File]::Exists($exe)){[IO.File]::Delete($exe)}
         [IO.Directory]::Delete($root,$false)
     }

@@ -187,7 +187,7 @@ foreach($name in 'setupReceipt','extraReceipt'){
 }
 $childStrings=@($asts['Invoke-CafeHostedCoreSetupChild.ps1'].FindAll({param($n) $n -is [Management.Automation.Language.StringConstantExpressionAst]},$true)|ForEach-Object Value)
 $trialStrings=@($asts['Invoke-HostedCoreUpgradeTrial.ps1'].FindAll({param($n) $n -is [Management.Automation.Language.StringConstantExpressionAst]},$true)|ForEach-Object Value)
-$Manual282Review=$true
+$Manual282Review=$true;$priorReceiptMode=''
 $repairHandoff=$false;$statusAcceptance=$false
 foreach($Scenario in 'Setup','Update','Rollback'){
     $Published=$Scenario -cne 'Setup'
@@ -206,3 +206,39 @@ $Manual282Review=$false;$Scenario='Rollback'
 $legacyLabel=& $assign.extraReceipt
 if($legacyLabel -cnotmatch $grammar -or @($trialStrings|Where-Object {$_ -ceq $legacyLabel}).Count -ne 1){throw 'Historical rollback receipt changed'}
 'PASS: Setup, Update, manual dispatched-failure Rollback and historical Rollback exact producer/supervisor receipts survive the closed log grammar.'
+# Evaluate the actual pure prior-member classifier and receipt observation
+# functions from the supervisor AST; never execute an install or proof bypass.
+foreach($name in 'Get-HostedCorePriorRollbackMode','Assert-HostedCorePriorRollbackObservation'){
+    $found=@($super.FindAll({param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -ceq $name},$true))
+    if($found.Count -ne 1){throw 'Expected one pure prior receipt contract.'}
+    . ([scriptblock]::Create($found[0].Extent.Text))
+}
+$member=[IO.File]::ReadAllBytes((Join-Path $PSScriptRoot '..\CafeManagedGitHubCoreFirstInstall.psm1'))
+if((Get-HostedCorePriorRollbackMode $member) -cne 'DispatchRetainV1'){throw 'Current real stable-entry source did not expose its dispatch witness.'}
+# Parser-only historical shape fixture; not genuine proof or pilot evidence.
+$legacySource='function Invoke-CoreLauncherChild($Slot,[string]$WindowLock,$Manual=$null,$Background=$null) {} function Invoke-CoreDesktopSelection {return "PreviousKept"}'
+if((Get-HostedCorePriorRollbackMode ([Text.Encoding]::UTF8.GetBytes($legacySource))) -cne 'LegacyReopenV1'){throw 'Historical receipt shape refused.'}
+foreach($badMember in @($legacySource.Replace('PreviousKept','PreviousKeptNoReopen'),$legacySource.Replace('$Background=$null','$Background=$null,[ref]$DispatchOutcome'),($legacySource+' function Invoke-CoreLauncherChild {}'),'not a module')){
+    $refused=$false;try{$null=Get-HostedCorePriorRollbackMode ([Text.Encoding]::UTF8.GetBytes($badMember))}catch{$refused=$true}
+    if(-not $refused){throw 'Unknown prior source shape accepted.'}
+}
+$priorReceiptMode='DispatchRetainV1'
+$dispatchLabel=& $assign.extraReceipt
+if($dispatchLabel -ceq $legacyLabel -or $dispatchLabel -cnotmatch $grammar -or @($trialStrings|Where-Object {$_ -ceq $dispatchLabel}).Count -ne 1){throw 'Routine dispatch receipt does not match real producer.'}
+Assert-HostedCorePriorRollbackObservation $priorReceiptMode @($phase,$dispatchLabel) $dispatchLabel
+$priorReceiptMode='LegacyReopenV1'
+if((& $assign.extraReceipt) -cne $legacyLabel){throw 'Routine historical receipt changed.'}
+Assert-HostedCorePriorRollbackObservation $priorReceiptMode @($legacyLabel) $legacyLabel
+foreach($case in @(
+    @{Mode='DispatchRetainV1';Rows=@($dispatchLabel);Receipt=$dispatchLabel},
+    @{Mode='DispatchRetainV1';Rows=@($phase,$phase,$dispatchLabel);Receipt=$dispatchLabel},
+    @{Mode='DispatchRetainV1';Rows=@($phase,$dispatchLabel,$legacyLabel);Receipt=$dispatchLabel},
+    @{Mode='DispatchRetainV1';Rows=@($phase,$legacyLabel);Receipt=$legacyLabel},
+    @{Mode='LegacyReopenV1';Rows=@($phase,$legacyLabel);Receipt=$legacyLabel},
+    @{Mode='LegacyReopenV1';Rows=@($legacyLabel,$legacyLabel);Receipt=$legacyLabel},
+    @{Mode='Unknown';Rows=@($phase,$dispatchLabel);Receipt=$dispatchLabel}
+)){
+    $refused=$false;try{Assert-HostedCorePriorRollbackObservation $case.Mode $case.Rows $case.Receipt}catch{$refused=$true}
+    if(-not $refused){throw 'Contradictory or unobserved routine rollback accepted.'}
+}
+'PASS: prior rollback mode is derived from actual stable-entry member shape and requires one consistent native observation; no fixture authorizes a proof or install.'

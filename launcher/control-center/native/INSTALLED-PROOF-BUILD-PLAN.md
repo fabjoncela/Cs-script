@@ -152,3 +152,24 @@ external policy and trusted UI transport must still bind the new companion,
 host, manifest and plan; the current status-only UI correctly stays Unknown.
 No owner execution, switch, policy publication, pairing or live changes are
 authorized by this source work.
+
+### Pre-adoption correction: exact native bundle fence count
+
+The status-only companion run 52342283406 and installed-proof host run
+52345571953 produced independently attested closed artifacts. Before any
+owner observation or UI admission, source audit found that the generated
+status-only native host used the historical 20-row pathname fence for its
+21-row closure. The old host's inert fixed-bundle check and cryptographic
+proof were genuine but do not establish the live runtime fence can hold.
+That host must not be admitted or used as acceptance evidence.
+
+The correction keeps the historical 20-row entry unchanged in meaning
+and adds a separate fixed 21-row status-only entry, selected by the
+generated compile-time capability only. It also rejects duplicated
+canonical row paths. Native disposable tests exercise each actual count,
+crossed capability counts, duplicate/tampered/absent rows and a denied
+competing delete of the held 21st leaf. No actual user host was launched.
+The same canonical approved-plan bytes can be reused only after a fresh
+explicit build-only approval of the corrected exact main source and
+independent verification of the new distinct host artifact; do not reuse
+run 52345571953 for UI policy or adoption.

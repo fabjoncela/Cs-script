@@ -777,6 +777,8 @@ Routine release progression uses an explicit main-only continuation from success
 
 Routine router and read-only Core plan admission inventory workflow dispatches by exact version tag, not only the expected commit, so a former source at a moved tag remains a conflict. A missing tag with any prior tagged run is refused before creation; no automatic rebuild or replacement follows ambiguous history. Incomplete, changed or duplicate paginated workflow-run inventories also refuse review.
 
+Ordinary future hosted Core Rollback derives its receipt mode from the exact independently attested prior Setup member, not a version threshold or a child-selected label. The standard-user trial holds and checks that installed member hash, requires the actual dispatched-failure retention and distinct verified prior invocation for the dispatch-aware mode, and rejects conflicting or duplicate observations. Historical manual routes stay separate; the next intentional real hosted pilot must pass before promotion.
+
 ### Private Home Remote Control Center (review)
 
 The private dashboard negotiates an extension to the paired v2 poll. The verified Managed Home tray reports the held Cafe and Home Agent runtime version. Tagged builds report the version embedded in the Controller image. The independently enrolled managed Starter reports its running version through its scoped poll.
@@ -796,6 +798,8 @@ On the paired gaming PC, the exact Home `.17` build-only companion from [run 516
 The separate [status-only Home-family Center candidate](launcher/control-center/STATUS-ONLY-CANDIDATE.md) is a build-only source increment; it composes the reviewed UI into an exact distinct subject with no operational callbacks, leaves Home version status Unknown before independent admission, and preserves the canonical .19. The official Home-family workflow has a default-off isolated candidate job with no publication/continuation. Native host/policy, independent genuine proof and separately authorized attended Switch/rollback remain required; no live status or installation claim.
 
 The next exact [status-only selected companion host plan](launcher/control-center/native/INSTALLED-PROOF-BUILD-PLAN.md#distinct-status-only-selected-companion-host-source-only) extends only the owner-gated build-only proof route: it binds the reviewed new subject to its future real isolated hosted artifact, exact immutable Home runtime and retained Controller, and requires its exact selected shortcut plus separate old .19 rollback proof. The distinct generated command is read-only; no actual artifact or admission policy exists from this source work, and installed/UI authority remains unchanged.
+
+Before any admission, audit of the genuinely verified build-only status-only host run 52345571953 found a 20/21-resource native pathname fence mismatch (fixed-bundle proof had not exercised that fence). The old artifact is not eligible for UI/live acceptance. A separate fixed 21-row capability preserves the older 20-row entry and passes disposable actual Windows count and tamper/refusal tests. A fresh exact corrected host build and attestation remain mandatory; no owner operation occurred.
 
 ### Deferred TODO #19-25: Control Center reliability, diagnostics and UX
 
@@ -1055,3 +1059,10 @@ current setup/proofs and the reviewed diagnostic operator. It never reruns
 the failed 27.3 companion. Actual independently attested candidate proof,
 separate disposable attended acceptance, and protected distribution remain
 required. See launcher/managed/CORE-28.2-REPAIR-HANDOFF.md.
+
+Standalone Center removal review now qualifies real disposable COM launch
+metadata under native held read and full ancestor leases, exact same-byte
+replacement refusal at the read-to-delete gap, and one native original link
+deletion while shared base/slot bytes remain unchanged. No live Installed
+Apps registration or removal; the helper remains disarmed pending genuine
+owner/selection authority and separately approved registration.

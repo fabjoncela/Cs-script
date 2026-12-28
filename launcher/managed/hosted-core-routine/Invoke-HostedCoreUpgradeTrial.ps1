@@ -1,6 +1,7 @@
 
 function Invoke-HostedCoreUpgradeTrial([string]$Scenario,[string]$BeforeVersion,[string]$BeforeSource,[string]$NextVersion,[string]$NextSource,
-                                      [string]$RepoPath,[string]$TestInputs,[string]$Owner,[hashtable]$TrustInputs) {
+                                      [string]$RepoPath,[string]$TestInputs,[string]$Owner,[hashtable]$TrustInputs,
+                                      [string]$PriorRollbackMode,[string]$PriorEntrySha256) {
     if($Scenario -cnotin @('Update','Rollback') -or $NextSource -cnotmatch '\A[a-f0-9]{40}\z'){
         throw 'Expected an approved hosted two-release trial.'
     }
@@ -25,20 +26,29 @@ function Invoke-HostedCoreUpgradeTrial([string]$Scenario,[string]$BeforeVersion,
         throw 'Staged next Core slot was not authenticated or included Home.'
     }
     $managed=Join-Path ([Environment]::GetFolderPath([Environment+SpecialFolder]::LocalApplicationData)) 'CafeLauncher\Managed'
-    $desk=Import-Module -Name (Join-Path $managed 'github-core\launcher\managed\CafeManagedGitHubCoreFirstInstall.psm1') -DisableNameChecking -PassThru
+    $entryPath=Join-Path $managed 'github-core\launcher\managed\CafeManagedGitHubCoreFirstInstall.psm1'
+    $priorLease=$null
+    try{
+    if($PriorRollbackMode){
+        if($Scenario -cne 'Rollback' -or $PriorRollbackMode -cnotin @('LegacyReopenV1','DispatchRetainV1') -or $PriorEntrySha256 -cnotmatch '\A[a-f0-9]{64}\z' -or ([IO.File]::GetAttributes($entryPath) -band [IO.FileAttributes]::ReparsePoint)){throw 'Wrong installed prior rollback identity.'}
+        $priorLease=[IO.FileStream]::new($entryPath,'Open','Read','Read')
+        if($priorLease.Length -lt 1 -or $priorLease.Length -gt 256KB -or (Get-FileHash -InputStream $priorLease -Algorithm SHA256).Hash.ToLowerInvariant() -cne $PriorEntrySha256){throw 'Installed prior rollback member did not match supervisor verified setup.'}
+    }
+    $desk=Import-Module -Name $entryPath -DisableNameChecking -PassThru
     $ipath=Join-Path $managed 'github-core\trust'
     $approval=@{Family='Core';Version=$BeforeVersion;MinimumVersion='2026.12.19.14';ApprovedSourceSha=$BeforeSource;
         VerifierPath=(Join-Path $ipath 'gh.exe');TrustedRootPath=(Join-Path $ipath 'trusted-root.jsonl');
         IndependentVerifierSha256=$TrustInputs.IndependentVerifierSha256;IndependentRootSha256=$TrustInputs.IndependentRootSha256}
     $watcher=(Get-Item Function:\Start-HostedCoreWindowObserver).ScriptBlock
     $result=& $desk {
-        param($store,$ownerSid,$p,$version,$source,$caseName,$observer)
+        param($store,$ownerSid,$p,$version,$source,$caseName,$observer,$expectedPriorMode)
         $state=New-CoreStateContext $store $p $ownerSid
         $initial=Read-CoreState $state
         # The retained entry owns rollback semantics. Newer immutable entries report
         # an actual parent dispatch witness; a dispatched child failure must not
         # auto-reopen a different window. Historical entries retain their old test.
         $dispatchAware=(Get-Command Invoke-CoreLauncherChild -CommandType Function).Parameters.ContainsKey('DispatchOutcome')
+        if($expectedPriorMode -and (($expectedPriorMode -ceq 'DispatchRetainV1') -ne $dispatchAware)){throw 'Installed prior rollback capability differs from verified setup projection.'}
         if($p.Version -ceq '2026.12.27.3' -and $p.ApprovedSourceSha -ceq '0b714a60df57955614bf17aba59e5b1bd0802832' -and -not $dispatchAware){
             throw 'Exact prior did not expose its reviewed dispatch witness.'
         }
@@ -148,6 +158,7 @@ function Invoke-HostedCoreUpgradeTrial([string]$Scenario,[string]$BeforeVersion,
             if($again -cne 'Closed'){throw 'Previous proof could not be reopened after failure.'}
             return 'PASS: genuine next Core failed its Windows launch and the prior verified UI reopened without retry.'
         }finally{if($controller){$controller.Dispose()}}
-    } $managed $Owner $approval $nextVersion $NextSource $Scenario $watcher
+    } $managed $Owner $approval $nextVersion $NextSource $Scenario $watcher $PriorRollbackMode
+    }finally{if($priorLease){$priorLease.Dispose()}}
     Write-Host $result
 }
