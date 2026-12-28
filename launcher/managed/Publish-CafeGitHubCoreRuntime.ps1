@@ -86,9 +86,11 @@ function Assert-CafeDestinationAbsent {
 }
 function Assert-CafePristineCreatedDraftById([long]$Id){
     $r=Read-CafeApi "releases/$Id"
-    if($r.id -ne $Id -or $r.tag_name -cne $tag -or $r.target_commitish -cne $approved.source -or
+    if(($r.id -isnot [int] -and $r.id -isnot [long]) -or $r.id -ne $Id -or
+       $r.tag_name -isnot [string] -or $r.tag_name -cne $tag -or
+       $r.target_commitish -isnot [string] -or $r.target_commitish -cne $approved.source -or
        $r.draft -isnot [bool] -or -not $r.draft -or $r.prerelease -isnot [bool] -or -not $r.prerelease -or
-       $r.immutable -isnot [bool] -or $r.immutable -or $r.published_at -or @($r.assets).Count){
+       $r.immutable -isnot [bool] -or $r.immutable -or $null -ne $r.published_at -or $r.assets -isnot [array] -or @($r.assets).Count){
         throw 'Exact newly created Core draft is not pristine.'
     }
 }

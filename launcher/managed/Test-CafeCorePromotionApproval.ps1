@@ -146,7 +146,7 @@ if($waitCalls.Count -ne 1 -or $waitCalls[0].Extent.Text -cne 'Assert-CafeCreated
     function Read-CafeApi([string]$Path){if($Path -cne 'releases/123'){throw 'Unexpected direct ID'};$direct}
     . ([scriptblock]::Create($pristineGuard[0].Extent.Text))
     Assert-CafePristineCreatedDraftById 123
-    foreach($pair in @(@('id',[long]124),@('tag_name','wrong'),@('target_commitish',('b'*40)),@('draft',$false),@('prerelease',$false),@('immutable',$true),@('published_at','now'))){
+    foreach($pair in @(@('id',[long]124),@('id','123'),@('tag_name','wrong'),@('target_commitish',('b'*40)),@('draft',$false),@('prerelease',$false),@('immutable',$true),@('published_at','now'),@('published_at',''),@('assets',$null))){
         $name=$pair[0];$saved=$direct.$name;$direct.$name=$pair[1]
         Assert-Rejected {Assert-CafePristineCreatedDraftById 123} "changed direct $name"
         $direct.$name=$saved
