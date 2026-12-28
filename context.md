@@ -955,3 +955,16 @@ the exact one-hop commit and Setup uses the exact direct tag. Setup, Update
 and Rollback receipts must agree; hosted evidence and protected promotion
 remain separate. No routine release plan change, publication, or install
 on an actual Cafe PC is implied.
+
+
+The first genuine 28.2 manual pilot completed Setup and Update but its
+Rollback fixture still expected the historical automatic reopen after a
+child process was dispatched and failed its window-lock acquisition.
+The retained immutable 27.3 entry deliberately forbids that reopen. The
+corrected review requires the actual parent dispatch witness, preserved
+previous selection and high-water floor, no automatic window reopen, and
+a distinct new desktop lease and invocation that opens the exact prior
+verified window without retrying the failed candidate. The existing
+known-pre-dispatch fallback tests remain unchanged. New genuine hosted
+acceptance is required; failing first-run evidence does not authorize
+release publication.
