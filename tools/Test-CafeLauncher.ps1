@@ -1161,6 +1161,96 @@ try {
     Assert-DashboardLayoutWidth 1200 1031
     $form.Scale([Drawing.SizeF]::new(1.2,1.2))
     Assert-DashboardLayoutWidth 1440 1238
+    if($env:GITHUB_ACTIONS -ceq 'true' -and $env:RUNNER_OS -ceq 'Windows' -and $env:RUNNER_ENVIRONMENT -ceq 'github-hosted' -and $env:GITHUB_REPOSITORY -ceq 'fabjoncela/Cs-script'){
+    # Return this inert form to nominal scale after the existing portable
+    # tests; the second simulation may retain native rounding differences.
+    $form.Scale([Drawing.SizeF]::new((2.0/3.0),(2.0/3.0)))
+    # Add only the production Managed Cafe card initializer to this existing
+    # inert, full dashboard. Do not exercise its actions or open a window.
+    $cardInit=@($psAst.EndBlock.Statements|Where-Object{
+        $_ -is [Management.Automation.Language.IfStatementAst] -and $_.Extent.Text.Contains('$actionCardTitle=New-CafeLabel')
+    })
+    if($cardInit.Count -ne 1 -or ((Get-Variable actionCard -ErrorAction Ignore) -and $actionCard -and -not $actionCard.IsDisposed)){throw 'Managed card layout fixture is not isolated.'}
+    $managedBefore=$env:CAFE_MANAGED_LAUNCH
+    $homePlayBefore=Get-Variable CafeHomePlayV2 -Scope Script -ErrorAction Ignore
+    $homePlayValue=if($homePlayBefore){$homePlayBefore.Value}else{$null}
+    try{
+        $env:CAFE_MANAGED_LAUNCH='1';$script:CafeHomePlayV2=$false
+        . ([scriptblock]::Create($cardInit[0].Extent.Text))
+    }finally{
+        $env:CAFE_MANAGED_LAUNCH=$managedBefore
+        if($homePlayBefore){$script:CafeHomePlayV2=$homePlayValue}else{Remove-Variable CafeHomePlayV2 -Scope Script -ErrorAction Ignore}
+    }
+    if(-not $actionCard -or $actionCard.IsDisposed -or $actionCard.Parent -ne $detailGrid){throw 'Managed action card did not initialize in the real dashboard.'}
+    # Hidden WinForms TabPage geometry was stale even after native handles
+    # existed. Qualify the actual selected tab in the disposable Windows
+    # job only. The extracted construction ends before startup Shown
+    # handlers, no actions are invoked and no application loop is started.
+    # Refuse a running refresh timer before pumping native resize messages.
+    foreach($name in @('LiveLogHydrationTimer','LiveRemoteLogTimer','StartupProfileTimer')){
+        $timer=Get-Variable $name -Scope Script -ErrorAction Ignore
+        if($timer -and $timer.Value -and $timer.Value.Enabled){throw 'Disposable visible layout fixture has an active timer.'}
+    }
+    $form.ShowInTaskbar=$false
+    $form.Show()
+    [Windows.Forms.Application]::DoEvents()
+    if(-not $form.Visible -or -not $dashboard.Visible -or -not $actionCard.Visible -or $tabs.SelectedTab -ne $dashboard){
+        throw 'Disposable visible Dashboard tab did not become active.'
+    }
+    $summaryText='Do All completed in order: Apply Profile, Game Graphics, then Play + Settings. Automatic PhysX selection was skipped; the current setting was left unchanged.'
+    $script:DashboardActionCardStatus.Text='COMPLETED'
+    $script:DashboardActionCardAction.Text='Do All | Provmode'
+    $script:DashboardActionCardStep.Text='Action completed.'
+    $script:DashboardActionCardLast.Text='Last result: '+$summaryText
+    function Assert-ManagedActionCardLayout([int]$Width,[int]$Height,[int]$Percent){
+        $form.ClientSize=[Drawing.Size]::new($Width,$Height)
+        [Windows.Forms.Application]::DoEvents()
+        $form.PerformLayout();$root.PerformLayout();$tabs.PerformLayout();$dashboard.PerformLayout();$dashGrid.PerformLayout();$profilesGrid.PerformLayout();$detailGrid.PerformLayout();$actionCard.PerformLayout()
+        [Windows.Forms.Application]::DoEvents()
+        $hierarchy=@($root,$tabs,$dashboard,$dashGrid,$profilesGrid,$detailGrid,$actionCard)
+        $sizes=@($hierarchy|ForEach-Object{[string]$_.Width+'x'+[string]$_.Height})
+        Write-Host ('ManagedActionCardHierarchy|Scale='+$Percent+'|Root,Tab,Page,Dash,Profiles,Detail,Card='+($sizes -join ','))
+        if($form.ClientSize.Width -ne $Width -or $form.ClientSize.Height -ne $Height -or
+           $root.Width -gt $form.ClientSize.Width -or $root.Height -gt $form.ClientSize.Height){
+            throw ('Managed action card requested native client dimensions were not applied at '+$Percent+'%')
+        }
+        if($actionCard.Width -le 0 -or $actionCard.Height -le 0 -or
+           $actionCard.Right -gt $detailGrid.ClientSize.Width -or $actionCard.Bottom -gt $detailGrid.ClientSize.Height -or
+           $script:SelectedProfileDetails.Right -gt $actionCard.Left -or $script:SelectedProfileHint.Right -gt $actionCard.Left){
+            throw ('Managed action card overlaps profile details or leaves its pane at '+$Percent+'%')
+        }
+        $previousBottom=0
+        foreach($label in $actionCardLabels){
+            if($label.Width -le 0 -or $label.Height -lt $label.Font.Height -or
+               $label.Left -lt 0 -or $label.Top -lt $previousBottom -or
+               $label.Right -gt $actionCard.ClientSize.Width -or $label.Bottom -gt $actionCard.ClientSize.Height){
+                throw ('Managed action card label geometry clipped at '+$Percent+'%')
+            }
+            $previousBottom=$label.Bottom
+        }
+        if($script:DashboardActionCardLast.Text -cne ('Last result: '+$summaryText) -or
+           $script:DashboardActionCardStatus.Text -cne 'COMPLETED'){throw 'Managed card retained result/status changed on resize.'}
+        # Report measured wrap fit separately from geometry: AutoEllipsis is
+        # intentional for long text, and a synthetic Scale is not physical DPI.
+        $label=$script:DashboardActionCardLast
+        $flags=[Windows.Forms.TextFormatFlags]::WordBreak -bor [Windows.Forms.TextFormatFlags]::TextBoxControl -bor [Windows.Forms.TextFormatFlags]::NoPrefix
+        $available=[Drawing.Size]::new($label.ClientSize.Width-$label.Padding.Horizontal,[int]::MaxValue)
+        $measured=[Windows.Forms.TextRenderer]::MeasureText($label.Text,$label.Font,$available,$flags)
+        $fits=($measured.Height -le ($label.ClientSize.Height-$label.Padding.Vertical))
+        Write-Host ('ManagedActionCardLayout|Scale='+$Percent+'|ActualClient='+$form.ClientSize.Width+'x'+$form.ClientSize.Height+'|Card='+$actionCard.Width+'x'+$actionCard.Height+'|LongResultFits='+$fits)
+        return $actionCard.Size
+    }
+    $cardMin=Assert-ManagedActionCardLayout 960 745 100
+    $cardNominal=Assert-ManagedActionCardLayout 1080 825 100
+    if($cardMin.Width -ge $cardNominal.Width -or $cardMin.Height -ge $cardNominal.Height){throw 'Managed card did not track the smaller native client size.'}
+    # Actual native WinForms font/layout scaling simulation, not changing the
+    # desktop monitor or claiming an observed physical DPI.
+    $form.Scale([Drawing.SizeF]::new(1.25,1.25))
+    Assert-ManagedActionCardLayout 1200 931 125
+    $form.Scale([Drawing.SizeF]::new(1.2,1.2))
+    Assert-ManagedActionCardLayout 1440 1118 150
+    $form.Hide()
+    }else{Write-Host 'ManagedActionCardLayout|Skipped=HostedVisibleFixtureOnly'}
 } finally {
     if($form){$form.Dispose()}
     Remove-Item -LiteralPath $script:LogPath -Force -ErrorAction SilentlyContinue
