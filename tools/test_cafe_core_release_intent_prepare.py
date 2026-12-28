@@ -18,7 +18,7 @@ from test_cafe_core_plan_sync_review import CORE, SETUP, OLD, V, ReadOnlyFixture
 
 class IntentFixture(ReadOnlyFixture):
     def __init__(self, base, source):
-        super().__init__(base)
+        super().__init__(base, staged=False)
         self.pr = {
             "number": 19, "state": "open", "merged": False,
             "base": {"repo": {"full_name": REPO}, "ref": "main", "sha": base},

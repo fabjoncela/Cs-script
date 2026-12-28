@@ -81,7 +81,7 @@ class IntentStageTests(unittest.TestCase):
         previous=self.intent["proposal"]
         self.git("reset","--hard",self.base)
         dest=self.repo/ROUTINE_BOTH_INTENT
-        dest.write_text(json.dumps(previous,sort_keys=True,separators=(",",":"))+"\n")
+        dest.write_bytes((json.dumps(previous,sort_keys=True,separators=(",",":"))+"\n").encode("utf-8"))
         self.git("add",ROUTINE_BOTH_INTENT);self.git("commit","-m","prior retained intent")
         self.base=self.git("rev-parse","HEAD")
         (self.repo/"fixture.txt").write_text("new intended source")
