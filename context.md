@@ -896,6 +896,8 @@ Before any admission, audit of the genuinely verified build-only status-only hos
 
 The corrected verified status-only Center host run 52347880785 passed actual independent proof and reflection-only 21-row corrected-call inspection, not a live trial. The separate [status-only holder review](launcher/control-center/STATUS-ONLY-HOLDER.md) pins and verifies the real external companion/host/manifest/plan proofs, displays only independently observed installed versions and Unknown live health on a bounded read-only native check. Actual disposable genuine-proof form and tamper refusal passed, no owner native check. Holder own attestation and separately attended admission/shortcut must preserve the canonical selected shortcut and .19 rollback; no installed change.
 
+The separately attested read-only holder run 52353135669 is genuine; [attended separate holder admission/rollback review](launcher/control-center/STATUS-ONLY-ADMISSION.md) verifies five exact subjects, stages only the new holder digest slot and distinct verified shortcut under existing local idle/scope fences, and removes only that original link by native identity on attended rollback. Actual disposable real-artifact/COM stage and rollback passed; canonical .19 Switch/rollback and actual paired status observation remain separately authorized, not performed.
+
 ### Deferred TODO #19-25: Control Center reliability, diagnostics and UX
 
 Queue after #18 (private Home Remote mini Control Center). Plan only; do not start now. Reuse the existing verified companion selection, protected local lifecycle, release proof, idle/CS2/job/desktop gates and rollback instead of another updater or permanent service.

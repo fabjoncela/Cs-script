@@ -1,0 +1,80 @@
+# Attended separate holder admission and rollback (review source)
+
+Genuine independently verified inputs, all existing build-only artifacts:
+
+- status-only companion .28.3: run 52342283406, artifact 18068249691,
+  digest `2e6be2c98435872e89a9f9bcbb258faaf98aa0f697138b8bfdbdf8f732060e20`;
+- corrected native host: run 52347880785, artifact 18071728250,
+  digest `530be8c41f9ffa073b2deb0d404bb86479675f6187d7ded3ecc9a44e30bd2e8e`;
+- exact independently attested holder: run 52353135669, artifact 18072549685,
+  digest `534687a1711c6c6c5c42b709f03d1b377e3c00bc771181746cf92543d0205875`.
+
+The admission module independently verifies all five actual subject proofs
+under exact native held input paths with the pinned authentic verifier/root,
+then uses only the resulting exact bytes. Runtime ownership is not inferred
+from the build. It has two explicit default-high-confirmation local exports,
+requires fresh standard owner Home state, retained Controller 26.6, closed
+CS2 and matching fresh ready idle local agent report, and holds the existing
+nonblocking activity/install gates without forcing an Agent exit. It snapshots
+existing pair, runtime/task/binding state before and after; no changes to
+those files or the existing canonical shortcut are performed.
+
+The separate staging route creates only the distinct digest slot
+`StatusOnlyHolder/<holder digest>/` with seven exact files, and retains the
+holder's own independent proof outside it in
+`StatusOnlyHolderProofs/<holder digest>/holder-proof.jsonl`.
+Held native ancestor identities guard the transaction. Existing conflicting
+slots or shortcuts are refused rather than overwritten; interrupted partial
+slots are never selected or automatically repaired. The only new shortcut
+is `Cafe Control Center - Verified status.lnk`, verified against the separately
+reviewed exact hashed holder wrapper. Its original native object identity
+and exact digest are returned for possible attended rollback. Rollback
+removes only that exact link by native handle, never the canonical shortcut,
+slot/proof or any shared Cafe/Agent file. Same-byte foreign replacements
+are refused. Retain the returned original receipt for rollback.
+
+## Attended owner sequence (not yet performed)
+
+1. Independently verify this reviewed exact source and all actual artifacts.
+   Run only in fresh Windows PowerShell 5.1, no profile, standard owner.
+   With old .19 canonical selection still exact, explicitly authorize
+   `Install-CafeVerifiedStatusOnlyHolder` with the three exact retained
+   artifact directories. Record its returned identity/digest; stop if any
+   stage is deferred or unconfirmed. Do not force a lock or replay it.
+2. Use the existing separately attended `Switch-CafeVerifiedControlCenter`
+   Home route: Version `2026.12.28.3`, PreviousVersion `2026.12.24.19`,
+   ApprovedSourceSha `70cb16f564936c81d009321f788422ed452706c2`,
+   PreviousApprovedSourceSha `a3323f66df81db23c45a3857ba7a2725e009bb72`,
+   exact new companion digest above and old digest
+   `362244c3f5ee7b4d4c5432bdcb377d335bbcbd05e4de36e88e06fefdc2fb16be`,
+   exact genuine new and retained prior companion/proof files and pinned
+   independent verifier/root. No rebind, task, Agent, Starter or pairing
+   mutation. Prior .19 proof is genuine (11828 bytes,
+   `0c022f57c7598df5461c7511c9d73e7341ff5330e5c76398214609085d1bb3db`),
+   retained from the corrected native host resource and independently
+   verified against the actual old script. Recheck exact selection and pair/
+   task state; stop at the first failure.
+3. Only on a separately authorized actual owner observation, open the
+   distinct holder shortcut. A fresh native receipt may establish installed
+   Cafe/Agent 28.2 and Controller 26.6; live health/Starter/control authority
+   remain Unknown/disabled. An absent or failed capture is not acceptance.
+4. If selection/observation fails, do not repeat it. Inspect actual canonical
+   selection. If .28.3 was selected, use the existing exact reverse Switch
+   with `-Rollback`, swapped versions/sources/digests/files/proofs (old .19
+   target/new .28.3 previous). If the separate holder link was created,
+   explicitly authorize `Remove-CafeVerifiedStatusOnlyHolderShortcut`
+   with its recorded original identity and digest. It retains exact holder
+   and proof bytes and only removes its own link. A replaced/unconfirmed
+   object is preserved pending review. Verify the previous canonical
+   selection and existing pair/task remain exact. No forced stop or repair.
+
+The actual disposable standard Windows PowerShell 5.1 fixture used all real
+retained independently attested artifacts, verified the five subjects,
+staged the exact seven-file holder and external proof, created and read a
+real distinct COM shortcut, refused an existing shortcut and same-byte
+foreign native identity, then removed only the exact original handle.
+The canonical sentinel stayed unchanged. No native host, production
+Programs, real installed state or user control was invoked. Hosted PR
+source gate only parses the attended surface; it is not actual paired
+acceptance. No installation or owner operation is included in this source
+review.
