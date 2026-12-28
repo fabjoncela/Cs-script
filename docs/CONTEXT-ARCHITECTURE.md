@@ -453,3 +453,22 @@ See `shared-features/ProfileEditorPerProfileAuthPlan.md` for the original scope
 and acceptance contract and the backend's `context.md` for its current route
 and storage implementation. Ordinary profile features do not require Home
 component updates or a new Web Runner trust/registration route.
+
+### Home Cafe update tray indication (review source only)
+The verified Home Agent tray may show an in-memory update-confirmation label
+and tooltip for five minutes after this exact Home runtime trial commits.
+Ordinary startup, Controller review and an unconfirmed trial never create
+the witness. Amber means the update was confirmed but fresh same-build
+Agent readiness is not yet established (or the Open Cafe route is currently
+unavailable); green completion requires a fresh post-confirmation check-in
+and idle ready state. Only the existing current Open Cafe availability
+check can display "safe to open"; the action still performs every existing
+verification and activity/desktop gate. Parent loss, quitting, wrong build
+and expiry hide the indication. No new popup, command, persisted flag,
+network call, timer, pairing/Starter change or status wire field is added.
+The installed Controller V1 IdleUpdatePoll Boolean cannot distinguish
+discovery/staging from ordinary idle or a separate Starter offer, and the
+retained fallback tray receives no fresh rollback verdict. Truthful
+pre-confirmation progress and rollback feedback require a later independently
+verified display-only Controller projection, not inference from an absent
+tray, mutable log, stale status or arbitrary version. No rollout claimed.

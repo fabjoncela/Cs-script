@@ -141,6 +141,73 @@ try{
         throw 'Tray status must update only the supplied tray controls.'
     }
 
+
+    # Source-only update display tests use in-memory trial witness and
+    # inert controls. No controller call, process, network or tray opened.
+    foreach($name in 'Get-HomeCafeUpdateDisplay','Update-HomeCafeUpdateTrayLabel'){
+        $fn=$agentAst.Find({param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -ceq $name},$true)
+        if(-not $fn){throw 'Missing local update display helper'}
+        . ([scriptblock]::Create($fn.Extent.Text))
+    }
+    $build='a'*12
+    $confirmed=[long]($now-[TimeSpan]::FromSeconds(1).Ticks)
+    $witness=@{ConfirmedAt=$confirmed;Build=$build}
+    $record=@{packageBuild=$build;updated=$now;lastPoll=$now;ready=$true;paused=$false;advancedBusy=$false;connection='online'}
+    if((Get-HomeCafeUpdateDisplay $null $record $now 1 $false) -or
+       (Get-HomeCafeUpdateDisplay @{} $record $now 1 $false) -or
+       (Get-HomeCafeUpdateDisplay $witness $record $now 300000 $false) -or
+       (Get-HomeCafeUpdateDisplay $witness $record ($confirmed-1) 1 $false)){
+        throw 'Ordinary, invalid, expired or clock-regressed tray displayed an update'
+    }
+    $display=Get-HomeCafeUpdateDisplay $witness $record $now 1 $false
+    if($display.Color -cne 'DarkGreen' -or $display.Text -cne 'Cafe update complete; Agent ready'){throw 'Fresh verified update not displayed'}
+    if((Get-HomeCafeUpdateDisplay $witness $record $now 1 $false 'available').Text -cne 'Cafe update complete; safe to open'){
+        throw 'Existing actual Open Cafe availability did not project'
+    }
+    if((Get-HomeCafeUpdateDisplay $witness $record $now 1 $false 'blocked_cs2').Color -cne 'DarkGoldenrod'){
+        throw 'Busy Open Cafe route must not claim safe'
+    }
+    if((Get-HomeCafeUpdateDisplay $witness $record $now 1 $true 'available').Color -cne 'DarkGoldenrod'){
+        throw 'Busy current state must not claim safe'
+    }
+    foreach($case in @(@{lastPoll=($confirmed-1)},@{lastPoll=($now-[TimeSpan]::FromSeconds(13).Ticks)},
+        @{updated=($now-[TimeSpan]::FromSeconds(9).Ticks)},@{ready=$false},@{paused=$true},@{advancedBusy=$true},@{connection='unreachable'})){
+        $changed=$record.Clone();foreach($key in $case.Keys){$changed[$key]=$case[$key]}
+        $display=Get-HomeCafeUpdateDisplay $witness $changed $now 1 $false 'available'
+        if($display.Color -cne 'DarkGoldenrod' -or $display.Text -match 'safe to open|complete'){throw 'Stale/nonready status falsely completed'}
+    }
+    $wrong=$record.Clone();$wrong.packageBuild='b'*12
+    if(Get-HomeCafeUpdateDisplay $witness $wrong $now 1 $false 'available'){throw 'Other runtime inherited completion'}
+    Add-Type -AssemblyName System.Drawing
+    $updateView=@{CafeUpdate=[pscustomobject]@{Visible=$false;Text='';ForeColor=[Drawing.Color]::Empty}}
+    $updateTick=@{CafeUpdateWitness=$witness;CafeUpdateClock=[Diagnostics.Stopwatch]::StartNew()}
+    $updateState=@{Ready=$true;Paused=$false;Quitting=$false}
+    $null=Update-HomeCafeUpdateTrayLabel $updateView $updateTick $updateState $record $now 'available'
+    if(-not $updateView.CafeUpdate.Visible -or $updateView.CafeUpdate.Text -cne 'Cafe update complete; safe to open' -or
+        $updateView.CafeUpdate.ForeColor.Name -cne 'DarkGreen'){throw 'Update label did not project actual availability'}
+    $updateState.Quitting=$true
+    $null=Update-HomeCafeUpdateTrayLabel $updateView $updateTick $updateState $record $now
+    if($updateView.CafeUpdate.Visible){throw 'Quitting tray retained stale update display'}
+    # Actual disposable WinForms menu label, never shown to the user.
+    Add-Type -AssemblyName System.Windows.Forms
+    $fixtureMenu=[Windows.Forms.ContextMenuStrip]::new()
+    $fixtureLabel=[Windows.Forms.ToolStripLabel]::new()
+    try{
+        [void]$fixtureMenu.Items.Add($fixtureLabel)
+        $fixtureView=@{CafeUpdate=$fixtureLabel}
+        $updateState.Quitting=$false
+        $null=Update-HomeCafeUpdateTrayLabel $fixtureView $updateTick $updateState $record $now 'available'
+        if(-not $fixtureLabel.Available -or $fixtureLabel.IsLink -or $fixtureLabel.ForeColor.Name -cne 'DarkGreen' -or
+            $fixtureLabel.Text -cne 'Cafe update complete; safe to open'){throw 'Native passive status label differs'}
+        $updateState.Quitting=$true
+        $null=Update-HomeCafeUpdateTrayLabel $fixtureView $updateTick $updateState $record $now
+        if($fixtureLabel.Available){throw 'Native status label remained available after quit'}
+    }finally{$fixtureMenu.Dispose()}
+    $trayFn=$agentAst.Find({param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -ceq 'Show-HomeAgentTray'},$true)
+    if($trayFn.Extent.Text -notmatch '(?s)\$cafeRuntimeTrial=.*?UpdateTrial.*?ControllerReview.*?if\(-not \(Confirm-HomeGitHubTrayUpdate .*?return ''VerifiedTrayTrialFailed''.*?if\(\$cafeRuntimeTrial.*?CafeUpdateWitness=.*?\$pending=\$worker.BeginInvoke'){
+        throw 'Update witness not fenced by actual successful Home runtime confirmation'
+    }
+
     if((Get-HomeAgentSummary $status $true $now) -cne 'Agent paused; dashboard connected' -or
        (Get-HomeAgentSummary $status $false $now) -cne 'Agent not running'){
         throw 'Live paused and stopped statuses must remain distinct.'
