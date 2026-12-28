@@ -17,7 +17,9 @@ The existing Home-family release workflow has an explicit default-off
 `center_status_only` build input. It requires an exact Home-version tag on
 reviewed main and refuses both runtime-only and publish-home inputs. It
 does not run the routine continuation, ordinary runtime/Controller build or
-publisher. It attests the distinct exact script under the existing official
+publisher. The status-only run name is excluded by both the workflow-run
+listener and exact routine continuation lookup; a tagged status-only run
+is not a runtime build. It attests the distinct exact script under the existing official
 Home-family workflow, verifies the signer/source/ref/digest and retains
 only the script and proof in a separate artifact, not the existing .19
 candidate name. Never reuse an existing runtime tag or imply this creates

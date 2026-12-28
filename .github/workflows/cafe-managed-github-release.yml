@@ -1,4 +1,5 @@
 name: Cafe managed GitHub-verified release review
+run-name: ${{ inputs.center_status_only && format('Center status-only review {0}', github.ref_name) || github.event.pull_request.title || 'Cafe managed GitHub-verified release review' }}
 on:
   pull_request:
     paths:

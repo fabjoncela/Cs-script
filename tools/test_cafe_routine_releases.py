@@ -116,6 +116,15 @@ class TestRoutineRelease(unittest.TestCase):
         with self.assertRaises(ValueError):wait_for_continuation(f,"Core",VERSION,SOURCE,str(RUN_ID),lambda sha:True)
         self.assertFalse(f.posts)
 
+    def test_status_only_review_never_routes_or_continues(self):
+        f=Fixture(family="Home")
+        f.runs[0]["display_title"]="Center status-only review " + f.tag
+        with self.assertRaises(ValueError):
+            wait_for_continuation(f,"Home",VERSION,SOURCE,str(RUN_ID),lambda sha:True)
+        with self.assertRaisesRegex(ValueError,"Conflicting tagged workflow run"):
+            f.go()
+        self.assertFalse(f.posts)
+
     def test_main_pilot_and_promotion_continuation_bound_to_current_plan(self):
         f=Fixture()
         run=f.runs[0]

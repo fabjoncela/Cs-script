@@ -63,6 +63,7 @@ jobs:
        (github.event.workflow_run.event == 'workflow_dispatch' &&
         github.event.workflow_run.conclusion == 'success' &&
         !startsWith(github.event.workflow_run.display_title, 'Manual Core review only ') &&
+        !startsWith(github.event.workflow_run.display_title, 'Center status-only review ') &&
         github.event.workflow_run.repository.full_name == 'fabjoncela/Cs-script' &&
         github.event.workflow_run.head_repository.full_name == 'fabjoncela/Cs-script'))
     runs-on: ubuntu-latest
