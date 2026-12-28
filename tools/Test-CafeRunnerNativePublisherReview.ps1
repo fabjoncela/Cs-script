@@ -185,18 +185,43 @@ try{
     $evidence=[pscustomobject]@{
         Enabled=$true;ExpectedReceiptSha=$receiptSha;ApprovedReceiptSha=$receiptSha;PublisherSource=$source;PolicyAgeSeconds=5
         ImmutablePolicy=[pscustomobject]@{enabled=$true}
-        Run=[pscustomobject]@{id=1;run_attempt=1;head_sha=$source;head_branch='main';event='workflow_dispatch';status='in_progress';path='.github/workflows/web-runner-retained-publish.yml';repository=[pscustomobject]@{full_name='fabjoncela/Cs-script'};head_repository=[pscustomobject]@{full_name='fabjoncela/Cs-script'};actor=[pscustomobject]@{login='fabjoncela';id=4};triggering_actor=[pscustomobject]@{login='fabjoncela';id=4}}
-        Environment=[pscustomobject]@{id=7;name='cafe-web-runner-production';deployment_branch_policy=[pscustomobject]@{protected_branches=$false;custom_branch_policies=$true};protection_rules=@([pscustomobject]@{type='required_reviewers';prevent_self_review=$true;reviewers=@([pscustomobject]@{type='User';reviewer=[pscustomobject]@{id=5;login='fixture-reviewer'}})},[pscustomobject]@{type='branch_policy'})}
+        Run=[pscustomobject]@{id=1;run_attempt=1;head_sha=$source;head_branch='main';event='workflow_dispatch';status='in_progress';path='.github/workflows/web-runner-retained-publish.yml';repository=[pscustomobject]@{full_name='fabjoncela/Cs-script'};head_repository=[pscustomobject]@{full_name='fabjoncela/Cs-script'};actor=[pscustomobject]@{login='github-actions[bot]';id=41898282};triggering_actor=[pscustomobject]@{login='github-actions[bot]';id=41898282}}
+        Environment=[pscustomobject]@{id=7;name='cafe-web-runner-production';deployment_branch_policy=[pscustomobject]@{protected_branches=$false;custom_branch_policies=$true};protection_rules=@([pscustomobject]@{type='required_reviewers';prevent_self_review=$true;reviewers=@([pscustomobject]@{type='User';reviewer=[pscustomobject]@{id=99296979;login='fabjoncela'}})},[pscustomobject]@{type='branch_policy'})}
         Branches=[pscustomobject]@{total_count=1;branch_policies=@([pscustomobject]@{id=8;name='main';type='branch'})}
-        Approvals=@([pscustomobject]@{state='approved';user=[pscustomobject]@{id=5;login='fixture-reviewer'};environments=@([pscustomobject]@{id=7;name='cafe-web-runner-production'})})
+        Approvals=@([pscustomobject]@{state='approved';user=[pscustomobject]@{id=99296979;login='fabjoncela'};environments=@([pscustomobject]@{id=7;name='cafe-web-runner-production'})})
     }
     $gate=& $module {param($e) Get-CafeRunnerProviderGateReview $e} $evidence
     if($gate.Authority -cne 'None' -or $gate.Status -cne 'NoAdminBypassEvidenceUnsupported' -or -not $gate.SupportedFieldsObserved){throw 'Unsupported no-bypass provider evidence was not refused.'}
     $evidence.Environment|Add-Member -NotePropertyName can_admins_bypass -NotePropertyValue $false
     $gate=& $module {param($e) Get-CafeRunnerProviderGateReview $e} $evidence
     if($gate.Authority -cne 'None' -or $gate.Status -cne 'NoAdminBypassEvidenceUnsupported'){throw 'Synthetic undocumented field manufactured authority.'}
-    $evidence.Run.run_attempt=2;$gate=& $module {param($e) Get-CafeRunnerProviderGateReview $e} $evidence
-    if($gate.Authority -cne 'None' -or $gate.SupportedFieldsObserved){throw 'Wrong attempt considered observed.'}
+    $evidence.Environment.can_admins_bypass=$true
+    $gate=& $module {param($e) Get-CafeRunnerProviderGateReview $e} $evidence
+    if($gate.Authority -cne 'None' -or $gate.Status -cne 'NoAdminBypassEvidenceUnsupported'){throw 'Undocumented positive bypass field manufactured authority.'}
+    $evidence.Environment.can_admins_bypass=$null
+    $gate=& $module {param($e) Get-CafeRunnerProviderGateReview $e} $evidence
+    if($gate.Authority -cne 'None' -or $gate.Status -cne 'NoAdminBypassEvidenceUnsupported'){throw 'Unknown bypass field manufactured authority.'}
+    foreach($mutate in @(
+        {param($e) $e.Run.actor.login='fabjoncela';$e.Run.actor.id=99296979;$e.Run.triggering_actor.login='fabjoncela';$e.Run.triggering_actor.id=99296979},
+        {param($e) $e.Run.actor.id=41898283},
+        {param($e) $e.Run.actor.login='other[bot]'},
+        {param($e) $e.Run.triggering_actor.id=41898283},
+        {param($e) $e.Run.triggering_actor.login='fabjoncela'},
+        {param($e) $e.Run.actor.id='41898282'},
+        {param($e) $e.Environment.protection_rules[0].reviewers[0].reviewer.id=41898282;$e.Environment.protection_rules[0].reviewers[0].reviewer.login='github-actions[bot]'},
+        {param($e) $e.Environment.protection_rules[0].reviewers[0].reviewer.id=99296980},
+        {param($e) $e.Environment.protection_rules[0].reviewers[0].reviewer.login='other'},
+        {param($e) $e.Environment.protection_rules[0].prevent_self_review=$false},
+        {param($e) $e.Approvals[0].user.id=99296980},
+        {param($e) $e.Approvals[0].user.login='other'},
+        {param($e) $e.Approvals[0].state='rejected'},
+        {param($e) $e.Run.run_attempt=2}
+    )){
+        $bad=$evidence|ConvertTo-Json -Depth 20|ConvertFrom-Json
+        & $mutate $bad
+        $gate=& $module {param($e) Get-CafeRunnerProviderGateReview $e} $bad
+        if($gate.Authority -cne 'None' -or $gate.Status -cne 'ProviderEvidenceRefused' -or $gate.SupportedFieldsObserved){throw 'Wrong bot, owner, approval or attempt considered observed.'}
+    }
     'PASS: disarmed native exact held bundle, proof argv, numeric mutations, no redirect/retry, strict reply and default-off no-authority gate.'
 }finally{
     if($heldBundle){foreach($file in $heldBundle.Files.Values){$file.Stream.Dispose()}}

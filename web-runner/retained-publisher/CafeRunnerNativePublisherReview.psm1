@@ -397,8 +397,8 @@ function Get-CafeRunnerProviderGateReview($Evidence){
            -not (Test-CafeRunnerExactString $run.repository.full_name 'fabjoncela/Cs-script') -or -not (Test-CafeRunnerExactString $run.head_repository.full_name 'fabjoncela/Cs-script') -or
            -not (Test-CafeRunnerExactString $run.head_sha $Evidence.PublisherSource) -or -not (Test-CafeRunnerExactString $run.head_branch 'main') -or
            -not (Test-CafeRunnerExactString $run.event 'workflow_dispatch') -or -not (Test-CafeRunnerExactString $run.status 'in_progress') -or
-           -not (Test-CafeRunnerExactString $run.actor.login 'fabjoncela') -or -not (Test-CafeRunnerExactString $run.triggering_actor.login 'fabjoncela') -or
-           -not (Test-CafeRunnerExactId $run.actor.id) -or -not (Test-CafeRunnerExactId $run.triggering_actor.id) -or $run.actor.id -ne $run.triggering_actor.id -or
+           -not (Test-CafeRunnerExactString $run.actor.login 'github-actions[bot]') -or -not (Test-CafeRunnerExactString $run.triggering_actor.login 'github-actions[bot]') -or
+           -not (Test-CafeRunnerExactId $run.actor.id) -or -not (Test-CafeRunnerExactId $run.triggering_actor.id) -or $run.actor.id -ne 41898282 -or $run.triggering_actor.id -ne 41898282 -or
            -not (Test-CafeRunnerExactString $run.path '.github/workflows/web-runner-retained-publish.yml') -or
            -not (Test-CafeRunnerExactId $envRow.id) -or -not (Test-CafeRunnerExactString $envRow.name 'cafe-web-runner-production') -or
            $envRow.deployment_branch_policy.protected_branches -isnot [bool] -or $envRow.deployment_branch_policy.protected_branches -or
@@ -416,7 +416,7 @@ function Get-CafeRunnerProviderGateReview($Evidence){
            $review[0].reviewers -isnot [array] -or @($review[0].reviewers).Count -ne 1 -or
            -not (Test-CafeRunnerExactString $review[0].reviewers[0].type 'User')){return [pscustomobject]$result}
         $reviewer=$review[0].reviewers[0].reviewer
-        if(-not (Test-CafeRunnerExactId $reviewer.id) -or $reviewer.login -isnot [string] -or $reviewer.login -ieq 'fabjoncela' -or $reviewer.id -eq $run.actor.id -or
+        if(-not (Test-CafeRunnerExactId $reviewer.id) -or $reviewer.id -ne 99296979 -or -not (Test-CafeRunnerExactString $reviewer.login 'fabjoncela') -or $reviewer.id -eq $run.actor.id -or
            $Evidence.Approvals -isnot [array] -or @($Evidence.Approvals).Count -ne 1){return [pscustomobject]$result}
         $approval=$Evidence.Approvals[0]
         if(-not (Test-CafeRunnerExactString $approval.state 'approved') -or -not (Test-CafeRunnerExactId $approval.user.id) -or $approval.user.id -ne $reviewer.id -or

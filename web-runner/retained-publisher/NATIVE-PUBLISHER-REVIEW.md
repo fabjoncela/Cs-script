@@ -38,9 +38,13 @@ claimed built or independently verified here.
 The provider observation only recognizes the documented supported
 environment fields: dedicated cafe-web-runner-production, exactly
 main-only custom branch policy, required independent self-review-protected
-reviewer, matching actual approval-history scope, owner/main/attempt-one
-publication run and exact approved row plus fresh immutable repository
-policy. It is permanently **Authority=None**. GitHub's documented
+reviewer, matching actual approval-history scope, exact GitHub Actions bot
+(`github-actions[bot]`, numeric ID 41898282) as both initiating and triggering
+actor on main/attempt-one, and sole genuine owner reviewer `fabjoncela`
+(numeric ID 99296979). Owner-initiated publication is refused. The build-only
+candidate remains separately owner-dispatched; this is a future publication
+identity review, not a change to the build proof. It still requires the exact
+approved row and fresh immutable repository policy. It is permanently **Authority=None**. GitHub's documented
 environment REST response does not expose the no-admin-bypass setting:
 [deployment environment API](https://docs.github.com/en/rest/deployments/environments?apiVersion=2022-11-28).
 The source reports NoAdminBypassEvidenceUnsupported even if a caller

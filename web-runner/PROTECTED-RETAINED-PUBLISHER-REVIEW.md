@@ -12,9 +12,15 @@ rollout. The .18 candidate proof does not itself authorize publication.
 
 1. A dedicated **cafe-web-runner-production** environment must be genuinely
    configured and independently inspected by an authorized repository
-   administrator: required reviewer (independent of the initiating actor),
-   main-only deployment branch policy, no administrator bypass, separate
-   default-off enablement, and exact owner-approved candidate receipt.
+   administrator: exact sole owner `fabjoncela` (ID 99296979) as required reviewer,
+   independent of the actual GitHub Actions bot initiator (`github-actions[bot]`,
+   ID 41898282), prevent self-review, main-only deployment branch policy,
+   no administrator bypass, separate default-off enablement, and exact
+   owner-approved candidate receipt. This is a review-only identity model: a
+   future independently reviewed automated dispatcher may use the repository
+   job-scoped GITHUB_TOKEN with only Actions write and necessary reads; no
+   owner impersonation, new broad credential or release write authority in
+   the dispatcher. No such workflow or environment exists in this review.
    An environment name alone does not establish protection; GitHub may
    create an unconfigured environment. Neither create one from this review
    nor reuse Core/Home environments or credentials.
