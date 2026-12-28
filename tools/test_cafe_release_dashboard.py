@@ -68,6 +68,7 @@ class DashboardTests(unittest.TestCase):
                    display_title="Promote Cafe Home 2026.12.29.1", status="waiting", conclusion=None)
         api = FakeAPI()
         pending = {"environment": {"name": HOME.environment}, "reviewers": [{"type": "User", "reviewer": {"login": "fabjoncela", "id": 99296979}}]}
+        api.page("actions/runs/100/attempts/1/jobs", [{"name": "promote", "run_attempt": 1, "status": "waiting", "conclusion": None}], "jobs")
         for rows, ready in (([pending], True), ([], False), ([dict(pending, reviewers=[])], False),
                 ([dict(pending, environment={"name": "wrong"})], False)):
             api.data["actions/runs/100/pending_deployments"] = rows
@@ -76,7 +77,12 @@ class DashboardTests(unittest.TestCase):
             self.assertEqual("AwaitingProtectedReview" == out["state"], ready)
             self.assertNotIn("reviewers", out); self.assertNotIn("source", out)
         succeeded = dict(base, status="completed", conclusion="success")
+        api.page("actions/runs/100/attempts/1/jobs", [{"name": "promote", "run_attempt": 1, "status": "completed", "conclusion": "success"}], "jobs")
         self.assertEqual(d.promotion(api, HOME, [succeeded])["state"], "PromotionRunSucceeded")
+        api.page("actions/runs/100/attempts/1/jobs", [{"name": "promote", "run_attempt": 1, "status": "completed", "conclusion": "skipped"}], "jobs")
+        self.assertEqual(d.promotion(api, HOME, [succeeded])["state"], "PromotionJobSkipped")
+        api.page("actions/runs/100/attempts/1/jobs", [{"name": "promote", "run_attempt": 2, "status": "completed", "conclusion": "success"}], "jobs")
+        self.assertEqual(d.promotion(api, HOME, [succeeded])["state"], "UnknownPromotionJobEvidence")
         self.assertEqual(d.promotion(api, HOME, [dict(base, display_title="evil|prompt")])["state"], "Unknown")
 
     def test_published_metadata_never_claims_install_and_rejects_bad_source(self):

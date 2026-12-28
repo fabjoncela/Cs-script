@@ -270,8 +270,31 @@ def promotion(api, component, runs):
     _, version, run = max(exact, key=lambda item: item[0])
     out = run_projection(run, version, current_run_state(run))
     out["workflow_source"] = out.pop("source")
+    # A green workflow can still have a skipped protected publisher. Check
+    # the exact component-specific protected job; publication remains separate.
+    job_name = "publish" if component.key == "runner" else "promote"
+    if component.key in ("core", "setup"):
+        package = run["display_title"].split(" ")[3]
+        job_name = {"Both": "publish-pair", "RoutineBoth": "publish-routine-pair"}.get(package, "promote")
+    job = None
+    if out["state"] == "RunSucceededUnverified" or run.get("status") in ("waiting", "pending", "in_progress", "queued"):
+        try:
+            jobs = versions.paginate(api, f"actions/runs/{run['id']}/attempts/{run['run_attempt']}/jobs", "jobs")
+            selected = [row for row in jobs if row.get("name") == job_name]
+            if len(selected) == 1 and type(selected[0].get("run_attempt")) is int and selected[0]["run_attempt"] == run["run_attempt"]:
+                job = selected[0]
+        except OBSERVATION_ERRORS:
+            pass
     if out["state"] == "RunSucceededUnverified":
-        out["state"] = "PromotionRunSucceeded"  # publication is a separate metadata field
+        if job is not None and job.get("status") == "completed":
+            if job.get("conclusion") == "success":
+                out["state"] = "PromotionRunSucceeded"
+            elif job.get("conclusion") == "skipped":
+                out["state"] = "PromotionJobSkipped"
+            else:
+                out["state"] = "PromotionJobNotVerified"
+        else:
+            out["state"] = "UnknownPromotionJobEvidence"
     if run.get("status") in ("waiting", "pending", "in_progress", "queued"):
         try:
             pending = api.get(f"actions/runs/{run['id']}/pending_deployments")
@@ -281,7 +304,7 @@ def promotion(api, component, runs):
                 owner_review = isinstance(reviewers, list) and any(
                     isinstance(r, dict) and r.get("type") == "User" and isinstance(r.get("reviewer"), dict)
                     and r["reviewer"].get("login") == "fabjoncela" and r["reviewer"].get("id") == 99296979 for r in reviewers)
-                if isinstance(environment, dict) and environment.get("name") == component.environment and owner_review:
+                if isinstance(environment, dict) and environment.get("name") == component.environment and owner_review and job is not None and job.get("status") in ("waiting", "pending", "queued"):
                     out.update(state="AwaitingProtectedReview", review_url=out["url"])
             # Never derive approval from current_user_can_approve or expose reviewers.
         except OBSERVATION_ERRORS:
