@@ -30,7 +30,7 @@ Start with [architecture and maintenance](docs/CAFE-MAINTENANCE.md) for ownershi
 
 **Evidence:** Source, verified build, published artifact, deploy, disposable Windows pilot and paired-PC acceptance are separate. Check origin/main, immutable assets and fresh endpoint or PC evidence as appropriate. Portable, Core, Home runtime, Home controller, Starter and Web Runner all have independent versions.
 
-**Portable source maintainability stage 1 (review only):** [byte-preserving split/join](docs/PORTABLE-SOURCE-SPLIT-REVIEW.md) exports twelve ordered raw sections into disposable temporary storage and reconstructs the exact checked-in BAT under closed manifest/size/CRLF checks. No production source-of-truth, packaging, release or runtime change. C# plans remain parked.
+**Portable source maintainability stage 2 (source-only checkpoint):** The twelve ordered raw CRLF [canonical portable source sections](docs/PORTABLE-SOURCE-CANONICAL.md) are now the editable source; `cafe.bat` remains the same tracked generated delivery artifact. Generate from source; never edit the generated BAT directly. Version marker lives in `01-bootstrap.part`; shared-feature packing and automatic version updates regenerate the BAT. Hooks/CI reject source/working/staged drift. Initial artifact bytes and all runtime, package and release contracts are unchanged. C# plans remain parked.
 
 ## Developer command reference
 
@@ -898,6 +898,8 @@ The next exact [status-only selected companion host plan](launcher/control-cente
 Before any admission, audit of the genuinely verified build-only status-only host run 52345571953 found a 20/21-resource native pathname fence mismatch (fixed-bundle proof had not exercised that fence). The old artifact is not eligible for UI/live acceptance. A separate fixed 21-row capability preserves the older 20-row entry and passes disposable actual Windows count and tamper/refusal tests. A fresh exact corrected host build and attestation remain mandatory; no owner operation occurred.
 
 The corrected verified status-only Center host run 52347880785 passed actual independent proof and reflection-only 21-row corrected-call inspection, not a live trial. The separate [status-only holder review](launcher/control-center/STATUS-ONLY-HOLDER.md) pins and verifies the real external companion/host/manifest/plan proofs, displays only independently observed installed versions and Unknown live health on a bounded read-only native check. Actual disposable genuine-proof form and tamper refusal passed, no owner native check. Holder own attestation and separately attended admission/shortcut must preserve the canonical selected shortcut and .19 rollback; no installed change.
+
+The separately attested read-only holder run 52353135669 is genuine; [attended separate holder admission/rollback review](launcher/control-center/STATUS-ONLY-ADMISSION.md) verifies five exact subjects, stages only the new holder digest slot and distinct verified shortcut under existing local idle/scope fences, and removes only that original link by native identity on attended rollback. Actual disposable real-artifact/COM stage and rollback passed; canonical .19 Switch/rollback and actual paired status observation remain separately authorized, not performed.
 
 ### Deferred TODO #19-25: Control Center reliability, diagnostics and UX
 

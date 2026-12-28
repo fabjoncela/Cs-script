@@ -125,6 +125,8 @@ namespace CafeLauncher.CenterStandalone {
         static extern uint GetFinalPathNameByHandle(SafeFileHandle handle,StringBuilder path,uint size,uint flags);
         [DllImport("kernel32.dll",SetLastError=true)]
         [return:MarshalAs(UnmanagedType.Bool)] static extern bool SetFileInformationByHandle(SafeFileHandle file,int informationClass,ref byte value,uint size);
+        [DllImport("kernel32.dll",SetLastError=true)]
+        [return:MarshalAs(UnmanagedType.Bool)] static extern bool SetFileInformationByHandle(SafeFileHandle file,int informationClass,IntPtr value,uint size);
         SafeFileHandle handle;
         FileStream stream;
         readonly bool deleteAccess;
@@ -169,6 +171,32 @@ namespace CafeLauncher.CenterStandalone {
         internal static ExactFileLease DeleteOriginalLink(string fixedPath,string nativeId,string sha){
             if(!System.Text.RegularExpressions.Regex.IsMatch(nativeId??"",@"\A[a-f0-9]{8}:[a-f0-9]{16}\z")||!System.Text.RegularExpressions.Regex.IsMatch(sha??"",@"\A[a-f0-9]{64}\z"))throw new InvalidDataException("Exact original link pin required.");
             return new ExactFileLease(fixedPath,false,true,nativeId,sha,65536);
+        }
+        // Same-directory, no-replace publication using the held original
+        // object, never a second path-based rename. Ancestors are held by
+        // the caller. A crossed identity or digest cannot reach this call.
+        internal bool RenameHeldLink(string from,string to){
+            if(!deleteAccess||handle==null||handle.IsInvalid||markAttempted||
+                Path.GetFullPath(from)!=from||Path.GetFullPath(to)!=to||
+                !String.Equals(Path.GetDirectoryName(from),Path.GetDirectoryName(to),StringComparison.OrdinalIgnoreCase)||
+                !String.Equals(Path.GetExtension(from),".lnk",StringComparison.OrdinalIgnoreCase)||
+                !String.Equals(Path.GetExtension(to),".lnk",StringComparison.OrdinalIgnoreCase)||
+                Verify(handle,from,false)!=Identity)return false;
+            markAttempted=true;
+            byte[] name=Encoding.Unicode.GetBytes(to);
+            int rootOffset=IntPtr.Size==8?8:4;
+            int lengthOffset=rootOffset+IntPtr.Size;
+            int nameOffset=lengthOffset+4;
+            IntPtr buffer=Marshal.AllocHGlobal(nameOffset+name.Length+2);
+            try{
+                for(int n=0;n<nameOffset;n++)Marshal.WriteByte(buffer,n,0);
+                Marshal.WriteInt32(buffer,lengthOffset,name.Length);
+                Marshal.Copy(name,0,IntPtr.Add(buffer,nameOffset),name.Length);
+                // FILE_RENAME_INFO, ReplaceIfExists=false, RootDirectory=NULL.
+                Marshal.WriteInt16(buffer,nameOffset+name.Length,0);
+                if(!SetFileInformationByHandle(handle,3,buffer,(uint)(nameOffset+name.Length+2)))throw new System.ComponentModel.Win32Exception(Marshal.GetLastWin32Error());
+                return true;
+            }finally{Marshal.FreeHGlobal(buffer);}
         }
         internal bool MarkHeldDelete(){
             if(!deleteAccess||handle==null||handle.IsInvalid||markAttempted)return false;

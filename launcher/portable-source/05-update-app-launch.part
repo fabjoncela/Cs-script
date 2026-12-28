@@ -1,0 +1,623 @@
+function Get-GitBlobSha {
+    param([byte[]]$Bytes)
+    $head=[Text.Encoding]::ASCII.GetBytes('blob ' + $Bytes.Length + [char]0)
+    $blob=New-Object byte[] ($head.Length + $Bytes.Length)
+    [Array]::Copy($head,0,$blob,0,$head.Length)
+    [Array]::Copy($Bytes,0,$blob,$head.Length,$Bytes.Length)
+    $sha=[Security.Cryptography.SHA1]::Create()
+    try { return ([BitConverter]::ToString($sha.ComputeHash($blob))).Replace('-','').ToLowerInvariant() }
+    finally { $sha.Dispose() }
+}
+function Test-LauncherIsCurrent {
+    param([string]$CurrentPath,[string]$RemoteBlobSha)
+    if (-not (Test-Path -LiteralPath $CurrentPath -PathType Leaf)) { return $false }
+    $bytes=[IO.File]::ReadAllBytes($CurrentPath)
+    if ((Get-GitBlobSha -Bytes $bytes) -eq $RemoteBlobSha) { return $true }
+    $normalized=[Text.Encoding]::UTF8.GetString($bytes).Replace("`r`n","`n")
+    if ((Get-GitBlobSha -Bytes ([Text.Encoding]::UTF8.GetBytes($normalized))) -eq $RemoteBlobSha) { return $true }
+    $oneNewline=$normalized.TrimEnd("`n")
+    return (Get-GitBlobSha -Bytes ([Text.Encoding]::UTF8.GetBytes($oneNewline))) -eq $RemoteBlobSha
+}
+function Get-CafeLauncherRelease {
+    $runningRelease=[string]$script:LauncherRunningRelease
+    if($runningRelease -match '^\d{4}\.\d{1,2}\.\d{1,2}\.\d+$'){return $runningRelease}
+    $source=[string]$env:CAFE_SCRIPT
+    if([string]::IsNullOrWhiteSpace($source) -or -not(Test-Path -LiteralPath $source -PathType Leaf)){return 'unknown'}
+    try{
+        $pattern='(?m)^# CAFE_RELEASE=(\d{4}\.\d{1,2}\.\d{1,2}\.\d+)\s*$'
+        $match=[regex]::Match([IO.File]::ReadAllText($source),$pattern)
+        if($match.Success){return $match.Groups[1].Value}
+    }catch{}
+    return 'unknown'
+}
+function Get-CafeUpdateRateLimitMessage {
+    param([int]$StatusCode,[string]$ResponseBody,[string]$RateLimitRemaining)
+    if($StatusCode -notin @(403,429)){return $null}
+    if($RateLimitRemaining -eq '0' -or $ResponseBody -match '(?i)(API rate limit exceeded|rate limit exceeded)'){
+        return 'GitHub API quota limit reached. Wait for the quota to reset, then check again. The launcher was not changed.'
+    }
+    if($ResponseBody -match '(?i)(secondary rate limit|abuse detection|temporarily rate limited)'){
+        return 'GitHub is temporarily rate-limiting requests. Wait a few minutes, then check again. The launcher was not changed.'
+    }
+    return $null
+}
+function Restart-CafeLauncherAfterUpdate {
+    param([Parameter(Mandatory=$true)][string]$Path)
+    try{
+        if(-not (Test-Path -LiteralPath $Path -PathType Leaf)){throw 'Updated launcher file was not found.'}
+        $currentPath=[IO.Path]::GetFullPath($env:CAFE_SCRIPT)
+        $restartPath=[IO.Path]::GetFullPath($Path)
+        if(-not [string]::Equals($currentPath,$restartPath,[StringComparison]::OrdinalIgnoreCase)){
+            throw 'Updated launcher path does not match the running launcher path.'
+        }
+        $restartSignal=$env:CAFE_RESTART_SIGNAL
+        if([string]::IsNullOrWhiteSpace($restartSignal)){throw 'Launcher restart supervisor is unavailable.'}
+        [IO.File]::WriteAllText($restartSignal,'restart',[Text.Encoding]::ASCII)
+        Write-Log ('Relaunching updated CafeLauncher from '+$Path+'.')
+        [System.Windows.Forms.Application]::Exit()
+    }catch{
+        Write-Log ('Could not relaunch CafeLauncher: '+$_.Exception.Message) 'WARN'
+        [void][System.Windows.Forms.MessageBox]::Show(
+            "The update is installed, but CafeLauncher could not restart automatically.`n`nClose and open this file manually:`n$Path",
+            'Restart CafeLauncher','OK','Warning')
+    }
+}
+
+# BEGIN CAFE MANAGED GITHUB SETUP
+function Get-CafeManagedSetupPins([string]$Version) {
+    if($Version -cne '2026.12.19.15'){return}
+    return @{
+        Scheme='GitHubAttestation'
+        Installer='318ac02615cb84768575b193b709afce44bdedf99b42fb27f5eba9e00c5fdf2a'
+        Signer='d4de8a0a4d1bad1d6d0303a06cee6451a4cb437c5e77410d3bd915bf337726b5'
+        Publisher='150d98cfd26b6e5e0f99f8bb0bfebfcaf5b652620e41f1c741cc07f67cbeccba'
+        Bridge='c2b99bb5c31f397dc2af05533d7600a4893bd5b3dd24bf7438380bcbac66ffcd'
+        Verifier='95518958eed8b9d9503d7b1227b0dc137ed2ab17a8fa7789e4b1ec557c26ca73'
+        Gh='0f91a3524706cd8dd4842ba269d972952683e5380dbf73c86330195e7a6e8cab'
+        Root='5c2561eca7f9788cc64936d823f42674c793ffabd41a345ef78dfad111881940'
+        Proof='6afa4caaafeaa17170d73811b4d38d34d461f62b33e99a714f0ec9f770b39c7b'
+    }
+}
+function Get-CafeManagedSetupOffer([string]$Version,[string]$BatText) {
+    try {
+        if($script:CafeLauncherTestMode -or $env:CAFE_LAUNCHER_TEST_MODE -ceq '1' -or
+           $env:CAFE_MANAGED_LAUNCH -ceq '1' -or $env:CAFE_SHARED_VERIFIED_PAYLOAD -ceq '1'){return}
+        if($Version -cnotmatch '\A\d{4}\.\d{2}\.\d{2}\.[1-9]\d{0,8}\z' -or
+           -not $BatText -or (@(($BatText -split '\r?\n') | Select-Object -First 32) -cnotcontains '# CAFE_UPDATE_MANAGED_PROMPT_V1')){
+            return
+        }
+        $pin=Get-CafeManagedSetupPins $Version
+        if($pin -isnot [hashtable]){return}
+        $fields=@('Installer','Signer','Publisher','Bridge','Verifier')
+        if($pin.ContainsKey('Scheme')){
+            if($pin.Scheme -cne 'GitHubAttestation'){return}
+            $fields+=@('Gh','Root','Proof')
+        }
+        $expectedCount=$fields.Count+[int]$pin.ContainsKey('Scheme')
+        if($pin.Count -ne $expectedCount){return}
+        foreach($field in $fields){
+            if($pin[$field] -isnot [string] -or $pin[$field] -cnotmatch '\A[a-f0-9]{64}\z'){return}
+        }
+        $local=[Environment]::GetFolderPath([Environment+SpecialFolder]::LocalApplicationData)
+        if(-not $local -or $local -ine $env:LOCALAPPDATA -or -not [Environment]::UserInteractive){return}
+        $identity=[Security.Principal.WindowsIdentity]::GetCurrent()
+        $process=[Diagnostics.Process]::GetCurrentProcess()
+        try {
+            if($process.SessionId -eq 0 -or $identity.IsSystem -or
+               ([Security.Principal.WindowsPrincipal]::new($identity)).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)){return}
+        }finally{$process.Dispose();$identity.Dispose()}
+        $cafeProfileRoot=Join-Path $local 'CafeLauncher'
+        if((Test-Path -LiteralPath (Join-Path $cafeProfileRoot 'Managed')) -or
+           (Test-Path -LiteralPath (Join-Path $cafeProfileRoot 'HomeRemote\Device.json')) -or
+           (Get-Process -Name cs2 -ErrorAction SilentlyContinue)){return}
+        $settings=Join-Path $cafeProfileRoot 'DeviceSettings.json'
+        if(Test-Path -LiteralPath $settings){
+            $safeSettings=Assert-CafeSetupAssetPath $settings $false
+            $f=[IO.FileInfo]::new($safeSettings)
+            if($f.Length -lt 1 -or $f.Length -gt 1MB){return}
+            $m=[IO.File]::ReadAllText($safeSettings)|ConvertFrom-Json -ErrorAction Stop
+            if($m.Environment -cne 'InternetCafe'){return}
+        }
+        return @{Version=$Version;Home=$cafeProfileRoot;Pins=$pin}
+    }catch{}
+}
+function Assert-CafeSetupAssetPath([string]$Path,[bool]$Directory,[switch]$Missing) {
+    if($Path -notmatch '^[A-Za-z]:\\[^:\r\n<>|*?"]+$' -or [IO.Path]::GetFullPath($Path) -ine $Path -or
+       ([IO.DriveInfo]::new([IO.Path]::GetPathRoot($Path))).DriveType -ne [IO.DriveType]::Fixed){throw 'Invalid Cafe setup path.'}
+    for($p=$Path;$p;$p=[IO.Path]::GetDirectoryName($p)){
+        try{$a=[IO.File]::GetAttributes($p)}
+        catch [IO.FileNotFoundException]{if($Missing){continue};throw}
+        catch [IO.DirectoryNotFoundException]{if($Missing){continue};throw}
+        if(($a -band [IO.FileAttributes]::ReparsePoint) -or
+           [bool]($a -band [IO.FileAttributes]::Directory) -ne ($Directory -or $p -ine $Path)){throw 'Unsafe Cafe setup path.'}
+    }
+    return $Path
+}
+function Get-CafeSetupSha($InputObject) {
+    $s=[Security.Cryptography.SHA256]::Create()
+    try{return [BitConverter]::ToString($s.ComputeHash($InputObject)).Replace('-','').ToLowerInvariant()}
+    finally{$s.Dispose()}
+}
+function Receive-CafeSetupAsset([string]$Version,[string]$Name,[string]$Temp,[long]$Max) {
+    $u=[uri]('https://github.com/fabjoncela/Cs-script/releases/download/cafe-managed-setup-v'+$Version+'/'+$Name)
+    $q=[Net.HttpWebRequest]::Create($u)
+    $q.UserAgent='CafeLauncher-ManagedSetup';$q.Timeout=6000;$q.ReadWriteTimeout=6000
+    $q.MaximumAutomaticRedirections=3;$q.UseDefaultCredentials=$false
+    $r=$null;$s=$null;$out=$null
+    try{
+        $r=$q.GetResponse()
+        if($r.ResponseUri.Scheme -cne 'https' -or $r.ContentLength -gt $Max){throw 'Unexpected Cafe setup download.'}
+        $s=$r.GetResponseStream();$out=[IO.FileStream]::new($Temp,'CreateNew','Write','None')
+        $buf=[byte[]]::new(65536);$total=0
+        $clock=[Diagnostics.Stopwatch]::StartNew()
+        while(($n=$s.Read($buf,0,$buf.Length)) -gt 0){
+            $total+=$n
+            if($total -gt $Max -or $clock.Elapsed.TotalSeconds -gt 20){throw 'Setup download exceeded its limit.'}
+            $out.Write($buf,0,$n)
+        }
+    }finally{if($out){$out.Dispose()};if($s){$s.Dispose()};if($r){$r.Dispose()}}
+}
+function Invoke-CafeManagedSetupHandoff($Offer,[string]$Launcher,[string]$VerifiedReplacementSha,[switch]$AfterVerifiedReplacement) {
+    if(-not $Offer){return}
+    $open=[Collections.Generic.List[IO.FileStream]]::new()
+    try{
+        if(-not $AfterVerifiedReplacement -and
+           -not (Test-Path -LiteralPath (Join-Path $Offer.Home 'UpdateBridge\pending.json') -PathType Leaf)){return}
+        $safeBat=Assert-CafeSetupAssetPath $Launcher $false
+        if(([IO.FileInfo]::new($safeBat)).Length -gt 4MB){return}
+        $installedSha=(Get-FileHash -LiteralPath $safeBat -Algorithm SHA256).Hash.ToLowerInvariant()
+        if($AfterVerifiedReplacement -and ($VerifiedReplacementSha -cnotmatch '\A[a-f0-9]{64}\z' -or $installedSha -cne $VerifiedReplacementSha)){
+            throw 'Installed Cafe did not match the verified replacement.'
+        }
+        $root=Assert-CafeSetupAssetPath (Join-Path $Offer.Home ('UpdateBridgeAssets\'+$Offer.Version+'-'+$Offer.Pins.Installer.Substring(0,16))) $true -Missing
+        if($AfterVerifiedReplacement){[void][IO.Directory]::CreateDirectory($root)}
+        $null=Assert-CafeSetupAssetPath $root $true
+        $inputs=@(
+            @{Name='CafeManagedUpdateBridge.psm1';Pin='Bridge';Max=64KB},
+            @{Name='publisher-key.xml';Pin='Publisher';Max=8192},
+            @{Name='CafeManagedSetup.exe';Pin='Installer';Max=32MB}
+        )
+        if($Offer.Pins.Scheme -ceq 'GitHubAttestation'){
+            $inputs+=@(
+                @{Name='CafeManagedInstallerAttestation.psm1';Pin='Verifier';Max=64KB},
+                @{Name='setup-policy.json';Pin='Signer';Max=8192},
+                @{Name='gh.exe';Pin='Gh';Max=128MB},
+                @{Name='trusted-root.jsonl';Pin='Root';Max=2MB},
+                @{Name='setup-proof.jsonl';Pin='Proof';Max=4MB}
+            )
+        }else{
+            $inputs+=@(@{Name='CafeManagedInstallerTrust.psm1';Pin='Verifier';Max=64KB})
+        }
+        foreach($asset in $inputs){
+            $p=Assert-CafeSetupAssetPath (Join-Path $root $asset.Name) $false -Missing
+            if(-not [IO.File]::Exists($p) -and $AfterVerifiedReplacement){
+                $tmp=Join-Path $root ('.download-'+[guid]::NewGuid().ToString('N'))
+                try{
+                    Receive-CafeSetupAsset $Offer.Version $asset.Name $tmp $asset.Max
+                    if((Get-FileHash -LiteralPath $tmp -Algorithm SHA256).Hash.ToLowerInvariant() -cne $Offer.Pins[$asset.Pin]){
+                        throw 'Cafe setup download did not match approved bytes.'
+                    }
+                    [IO.File]::Move($tmp,$p)
+                }finally{[IO.File]::Delete($tmp)}
+            }
+            $f=[IO.FileStream]::new((Assert-CafeSetupAssetPath $p $false),'Open','Read','Read')
+            $open.Add($f)
+            if($f.Length -lt 1 -or $f.Length -gt $asset.Max -or (Get-CafeSetupSha $f) -cne $Offer.Pins[$asset.Pin]){
+                throw 'Cafe setup asset did not match the approved pins.'
+            }
+        }
+        $module=Import-Module (Join-Path $root 'CafeManagedUpdateBridge.psm1') -PassThru -DisableNameChecking -Force -ErrorAction Stop
+        $args=@{LauncherPath=$Launcher;ExpectedVersion=$Offer.Version;InstalledLauncherSha256=$installedSha;
+                AuthenticatedInstallerSha256=$Offer.Pins.Installer;IndependentSignerSha256=$Offer.Pins.Signer;IndependentPublisherSha256=$Offer.Pins.Publisher}
+        if($Offer.Pins.Scheme -ceq 'GitHubAttestation'){$args.UseGitHubAttestation=$true}
+        if($AfterVerifiedReplacement){
+            $r=& $module {param($p) Save-CafeManagedUpdateBridgeReceipt @p -ManagedSetupExplicitlyAccepted -VerifiedUpdateReplaced} $args
+        }else{
+            $args.InstallerPath=Join-Path $root 'CafeManagedSetup.exe'
+            $args.PublisherPublicKeyPath=Join-Path $root 'publisher-key.xml'
+            $r=& $module {param($p) Invoke-CafeManagedUpdateBridge @p} $args
+        }
+        if($r.Status -ceq 'InstallerStarted'){Write-Log 'Verified managed Cafe setup started.' 'INFO'}
+        elseif($r.Status -cnotin @('Recorded','NoReceipt')){Write-Log 'Managed setup was not applied; the portable launcher remains available.' 'INFO'}
+    }catch{Write-Log 'Managed setup was not applied; the portable launcher remains available.' 'INFO'}
+    finally{foreach($file in $open){$file.Dispose()}}
+}
+function Start-CafeManagedSetupAfterUpdate {
+    try{
+        $v=Get-CafeLauncherRelease
+        if(-not (Get-CafeManagedSetupPins $v)){return}
+        if(-not $env:CAFE_SCRIPT){return}
+        $source=Assert-CafeSetupAssetPath ([string]$env:CAFE_SCRIPT) $false
+        if(([IO.FileInfo]::new($source)).Length -gt 4MB){return}
+        $offer=Get-CafeManagedSetupOffer $v ([IO.File]::ReadAllText($source))
+        if($offer){Invoke-CafeManagedSetupHandoff $offer $source}
+    }catch{}
+}
+# END CAFE MANAGED GITHUB SETUP
+
+function Request-CafeManagedUpdateNow($Window) {
+    if($script:CafeLauncherTestMode -or -not $Window -or $Window.IsDisposed){return}
+    if($env:CAFE_MANAGED_LAUNCH -cne '1' -and $env:CAFE_SHARED_VERIFIED_PAYLOAD -cne '1'){return}
+    if(Get-Process -Name cs2 -ErrorAction SilentlyContinue){
+        [void][Windows.Forms.MessageBox]::Show('Close CS2 before updating Cafe. No update was requested.','Managed Cafe update');return
+    }
+    $homeUpdateAvailable=Test-Path Function:Request-CafeGitHubHomeUpdateNow
+    $core=Test-Path Function:Request-CafeGitHubCoreUpdateNow
+    if($homeUpdateAvailable -eq $core){
+        $message=if($script:FaceitDeviceSettings.Environment -ceq 'HomePC'){'This Home controller does not yet support an immediate check. Automatic updates remain unchanged.'}else{'Close Cafe and reopen its official shortcut to check for a verified update.'}
+        [void][Windows.Forms.MessageBox]::Show($message,'Managed Cafe update');return
+    }
+    $message=if($homeUpdateAvailable){'Queue a check for a verified Home update? Cafe will close. The running Home Agent checks when eligible; an active GitHub limit or busy state may delay it. Only an eligible verified update can be applied. Closing Cafe does not confirm an update. Reopen Cafe from its shortcut after the check.'}else{'Close and reopen Cafe to check for a verified update now? You will be asked before installing a newer version.'}
+    if([Windows.Forms.MessageBox]::Show($Window,$message,'Update Managed Cafe','YesNo','Question','Button2') -ne 'Yes'){return}
+    $accepted=$false
+    try{$accepted=if($homeUpdateAvailable){Request-CafeGitHubHomeUpdateNow}else{Request-CafeGitHubCoreUpdateNow}}catch{}
+    if($accepted -is [bool] -and $accepted){
+        if($homeUpdateAvailable){Write-Log 'Home update check queued; closing Cafe. Discovery and installation are not confirmed.'}
+        else{Write-Log 'Immediate managed update check requested; closing Cafe.'}
+        $Window.Close()
+    }else{
+        $message=if($homeUpdateAvailable){'The verified Home Agent is not available for an immediate check. Start it and reopen Cafe, or use its normal automatic update.'}else{'Immediate restart is unavailable. Close Cafe and reopen its official shortcut to check for updates.'}
+        [void][Windows.Forms.MessageBox]::Show($message,'Managed Cafe update')
+    }
+}
+function Check-CafeLauncherUpdates {
+    param([switch]$Manual,[object]$RemoteMetadata,$Window)
+    if($env:CAFE_MANAGED_LAUNCH -ceq '1' -or $env:CAFE_SHARED_VERIFIED_PAYLOAD -ceq '1'){
+        Write-Log 'The approved managed installation handles Cafe updates.' 'INFO'
+        if($Manual){Request-CafeManagedUpdateNow $Window}
+        return
+    }
+    if($script:CafeLauncherTestMode){
+        Write-Log 'Launcher update checks are disabled in TEST BUILD mode.' 'INFO'
+        if($Manual){[System.Windows.Forms.MessageBox]::Show('Update checks are disabled for this development test build.','TEST BUILD','OK','Information') | Out-Null}
+        return
+    }
+    $source=$env:CAFE_SCRIPT
+    if ([string]::IsNullOrWhiteSpace($source)) {
+        if ($Manual) { Write-Log 'Current BAT path not available for updater.' 'WARN' }
+        return
+    }
+    try {
+        [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
+        $uri=Add-CafeCacheBust -Uri 'https://api.github.com/repos/fabjoncela/Cs-script/contents/cafe.bat?ref=main'
+        $timingGroup=if($Manual){'Later'}else{'Startup'}
+        if($PSBoundParameters.ContainsKey('RemoteMetadata')){$remote=$RemoteMetadata}
+        else{$remote=Invoke-CafeGitHubRestMethod -Uri $uri -Headers @{'User-Agent'='CafeLauncher-Updater'; 'Accept'='application/vnd.github+json'} -TimeoutSec 8 -TimingGroup $timingGroup}
+        if ($remote.path -ne 'cafe.bat' -or $remote.sha -notmatch '^[a-fA-F0-9]{40}$' -or
+            [int64]$remote.size -lt 10000 -or [int64]$remote.size -gt 1000000) { throw 'Unexpected update metadata from GitHub.' }
+        if ($remote.encoding -ne 'base64' -or [string]::IsNullOrWhiteSpace($remote.content)) {
+            throw 'GitHub did not include update version metadata.'
+        }
+        $remoteText=[Text.Encoding]::UTF8.GetString([Convert]::FromBase64String(($remote.content -replace '\s','')))
+        $pattern='(?m)^# CAFE_RELEASE=(\d{4}\.\d{1,2}\.\d{1,2}\.\d+)\s*$'
+        $remoteMatch=[regex]::Match($remoteText,$pattern)
+        $localMatch=[regex]::Match([IO.File]::ReadAllText($source),$pattern)
+        if (-not $remoteMatch.Success) {
+            Write-Log 'GitHub main has no release marker (older launcher); skipping downgrade. Upload this new cafe.bat to main first.' 'WARN'
+            if ($Manual) { [System.Windows.Forms.MessageBox]::Show('Your current local build is newer than the unversioned GitHub launcher. Upload this BAT to GitHub main to activate self-updates.', 'Update Check', 'OK', 'Information') | Out-Null }
+            return
+        }
+        $remoteRelease=[version]::Parse($remoteMatch.Groups[1].Value)
+        $runningReleaseText=Get-CafeLauncherRelease
+        $runningRelease=if($runningReleaseText -match '^\d{4}\.\d{1,2}\.\d{1,2}\.\d+$'){[version]::Parse($runningReleaseText)}else{[version]'0.0.0.0'}
+        $diskRelease=if ($localMatch.Success) { [version]::Parse($localMatch.Groups[1].Value) } else { [version]'0.0.0.0' }
+        if ($remoteRelease -lt $runningRelease) {
+            Write-Log "GitHub release $remoteRelease is older than running release $runningRelease; skipping downgrade."
+            if ($Manual) { [System.Windows.Forms.MessageBox]::Show("Your running CafeLauncher ($runningRelease) is newer than GitHub ($remoteRelease).", 'Update Check', 'OK', 'Information') | Out-Null }
+            return
+        }
+        $diskCurrent=Test-LauncherIsCurrent -CurrentPath $source -RemoteBlobSha $remote.sha
+        if ($diskCurrent -and $remoteRelease -eq $runningRelease) {
+            Write-Log "CafeLauncher release $runningRelease matches GitHub main (file SHA verified)."
+            if ($Manual) { [System.Windows.Forms.MessageBox]::Show("CafeLauncher is up to date ($runningRelease).", 'Update Check', 'OK', 'Information') | Out-Null }
+            return
+        }
+        if ($diskCurrent) {
+            Write-Log "A newer release $remoteRelease is already installed at $source; this open launcher is still running $runningRelease."
+            [System.Windows.Forms.MessageBox]::Show(
+                "CafeLauncher release $remoteRelease is already installed at:`n$source`n`nClick OK to restart into the newer build.",
+                'Newer Build Already Installed','OK','Information') | Out-Null
+            Restart-CafeLauncherAfterUpdate -Path $source
+            return
+        }
+        if($diskRelease -gt $remoteRelease){
+            Write-Log "A newer local file release $diskRelease is already installed than GitHub main $remoteRelease; this open launcher is still running $runningRelease."
+            [System.Windows.Forms.MessageBox]::Show(
+                "A newer local CafeLauncher release ($diskRelease) is already installed at:`n$source`n`nClick OK to restart into the newer build.",
+                'Newer Build Already Installed','OK','Information') | Out-Null
+            Restart-CafeLauncherAfterUpdate -Path $source
+            return
+        }
+        Write-Log 'A newer/different cafe.bat is available on GitHub main.' 'INFO'
+        $setupOffer=Get-CafeManagedSetupOffer $remoteMatch.Groups[1].Value $remoteText
+        $updatePrompt=if($setupOffer){
+            "Update Cafe and set up the official copy and Desktop shortcut?`n`nYes applies the update and starts verified setup. If setup cannot run, Cafe stays portable."
+        }else{
+            "GitHub has a different CafeLauncher build.`n`nDownload and replace your local BAT? If you choose Yes, CafeLauncher will restart automatically after the update is verified.`n`nNo GitHub login required."
+        }
+        $reply=[System.Windows.Forms.MessageBox]::Show(
+            $updatePrompt,
+            'CafeLauncher Update Available',
+            [System.Windows.Forms.MessageBoxButtons]::YesNo,
+            [System.Windows.Forms.MessageBoxIcon]::Question)
+        if ($reply -ne [System.Windows.Forms.DialogResult]::Yes) { Write-Log 'User skipped CafeLauncher update.'; return }
+        $temp=Join-Path $env:TEMP ("CafeLauncher-update-{0}.bat" -f [Guid]::NewGuid().ToString('N'))
+        try {
+            $updateUri=Add-CafeCacheBust -Uri 'https://raw.githubusercontent.com/fabjoncela/Cs-script/main/cafe.bat'
+            Invoke-CafeTimedRequest -Name 'Launcher update download' -Uri $updateUri -Group $timingGroup -Request {
+                Invoke-WebRequest -Uri $updateUri -OutFile $temp -Headers @{'Cache-Control'='no-cache'} -UseBasicParsing -TimeoutSec 20 -ErrorAction Stop
+            } | Out-Null
+            $bytes=[IO.File]::ReadAllBytes($temp)
+            if ($bytes.Length -ne [int64]$remote.size -or
+                (Get-GitBlobSha -Bytes $bytes) -ne $remote.sha) {
+                $apiBytes=[Convert]::FromBase64String(($remote.content -replace '\s',''))
+                if ($apiBytes.Length -ne [int64]$remote.size -or
+                    (Get-GitBlobSha -Bytes $apiBytes) -ne $remote.sha) {
+                    throw 'Downloaded BAT failed GitHub blob hash and size verification.'
+                }
+                [IO.File]::WriteAllBytes($temp,$apiBytes)
+                $bytes=$apiBytes
+                Write-Log 'Raw GitHub download did not match Contents API metadata; using the verified Contents API payload.' 'WARN'
+            }
+            $text=[Text.Encoding]::UTF8.GetString($bytes)
+            if (-not $text.StartsWith('@echo off') -or -not $text.Contains('# POWERSHELL_GUI')) { throw 'Downloaded launcher structure check failed.' }
+            $downloadLines=[IO.File]::ReadAllLines($temp)
+            $marker=[Array]::IndexOf($downloadLines,'# POWERSHELL_GUI')
+            if ($marker -lt 0 -or $marker -ge ($downloadLines.Length - 1)) { throw 'Update has no valid PowerShell section.' }
+            $downloadScript=($downloadLines[($marker+1)..($downloadLines.Length-1)] -join [Environment]::NewLine)
+            $parseTokens=$null
+            $parseErrors=$null
+            [void][System.Management.Automation.Language.Parser]::ParseInput($downloadScript,[ref]$parseTokens,[ref]$parseErrors)
+            if ($parseErrors.Count -gt 0) {
+                throw ('Refusing update with PowerShell syntax errors: ' + $parseErrors[0].ToString())
+            }
+            $windowsText=$text.Replace("`r`n","`n").Replace("`r","`n").Replace("`n","`r`n")
+            [IO.File]::WriteAllText($temp,$windowsText,(New-Object System.Text.UTF8Encoding($false)))
+            $backupDir=Join-Path $env:LOCALAPPDATA 'CafeLauncher\backups'
+            if (-not (Test-Path -LiteralPath $backupDir)) { New-Item -ItemType Directory -Path $backupDir -Force -ErrorAction Stop | Out-Null }
+            $backup=Join-Path $backupDir ("cafe-before-update-{0}.bat" -f (Get-Date -Format 'yyyyMMdd-HHmmss'))
+            try {
+                $staged=Join-Path (Split-Path -Parent $source) ('.CafeLauncher-update-' + [Guid]::NewGuid().ToString('N') + '.bat')
+                try {
+                    Copy-Item -LiteralPath $temp -Destination $staged -ErrorAction Stop
+                    try {
+                        [IO.File]::Replace($staged,$source,$backup)
+                    } catch {
+                        Copy-Item -LiteralPath $source -Destination $backup -ErrorAction Stop
+                        Copy-Item -LiteralPath $staged -Destination $source -Force -ErrorAction Stop
+                    }
+                } finally {
+                    Remove-Item -LiteralPath $staged -Force -ErrorAction SilentlyContinue
+                }
+                Write-Log "Update downloaded, syntax-checked, CRLF-normalized and installed at $source; backup: $backup"
+                if($setupOffer){
+                    $verifiedSetupSha=Get-CafeSetupSha (([Text.UTF8Encoding]::new($false)).GetBytes($windowsText))
+                    Invoke-CafeManagedSetupHandoff $setupOffer ([IO.Path]::GetFullPath($source)) -VerifiedReplacementSha $verifiedSetupSha -AfterVerifiedReplacement
+                }
+                Restart-CafeLauncherAfterUpdate -Path $source
+            } catch {
+                $dest=Join-Path $env:USERPROFILE 'Downloads\CafeLauncher_latest.bat'
+                Copy-Item -LiteralPath $temp -Destination $dest -Force -ErrorAction Stop
+                Write-Log "Current BAT could not be overwritten; saved verified update to $dest" 'WARN'
+                [System.Windows.Forms.MessageBox]::Show("Your original BAT could not be replaced (read-only/protected folder).`n`nA verified new copy was saved to:`n$dest`n`nOpen that copy next time.", 'Update Downloaded', 'OK', 'Warning') | Out-Null
+            }
+        } finally { Remove-Item -LiteralPath $temp -Force -ErrorAction SilentlyContinue }
+    } catch {
+        $failure=$_.Exception.Message
+        $statusCode=0
+        $responseBody=''
+        $rateLimitRemaining=''
+        $responseProperty=$_.Exception.PSObject.Properties['Response']
+        if($responseProperty -and $responseProperty.Value){
+            $httpResponse=$responseProperty.Value
+            try{$statusCode=[int]$httpResponse.StatusCode}catch{}
+            try{$rateLimitRemaining=[string]$httpResponse.Headers['X-RateLimit-Remaining']}catch{}
+            try{
+                $responseStream=$httpResponse.GetResponseStream()
+                if($responseStream){
+                    $responseReader=New-Object System.IO.StreamReader($responseStream)
+                    try{$responseBody=$responseReader.ReadToEnd()}finally{$responseReader.Dispose()}
+                }
+            }catch{}
+        }
+        $quotaMessage=Get-CafeUpdateRateLimitMessage -StatusCode $statusCode -ResponseBody $responseBody -RateLimitRemaining $rateLimitRemaining
+        if($quotaMessage){$failure=$quotaMessage;Write-Log "Update check blocked by GitHub API rate limiting (HTTP $statusCode; remaining=$rateLimitRemaining)." 'WARN'}
+        else{Write-Log "Update check/download failed; the existing launcher is unchanged where possible: $failure" 'WARN'}
+        if ($Manual) { [System.Windows.Forms.MessageBox]::Show("Update check failed: $failure", 'Update Check', 'OK', 'Warning') | Out-Null }
+    }
+}
+function Start-CafeLauncherUpdateCheckAsync {
+    if($env:CAFE_MANAGED_LAUNCH -ceq '1' -or $env:CAFE_SHARED_VERIFIED_PAYLOAD -ceq '1'){
+        Complete-CafeStartupPart $false
+        return
+    }
+    if($script:CafeLauncherTestMode){
+        Write-Log 'Automatic launcher update check skipped in TEST BUILD mode.' 'INFO'
+        Complete-CafeStartupPart $false
+        return
+    }
+    if ([string]::IsNullOrWhiteSpace([string]$env:CAFE_SCRIPT)) {
+        Complete-CafeStartupPart $false
+        return
+    }
+    if ($script:CafeLauncherUpdateWorker -and $script:CafeLauncherUpdateWorker.IsBusy) { return }
+    Start-CafeManagedSetupAfterUpdate
+    $dispatchTiming=Start-CafeTimingOperation -Type 'Local' -Name 'Automatic launcher update check dispatch' -Group Startup
+    try {
+        $uri=Add-CafeCacheBust -Uri 'https://api.github.com/repos/fabjoncela/Cs-script/contents/cafe.bat?ref=main'
+        $worker=New-CafeLauncherUpdateWorker -Uri $uri
+        $script:CafeLauncherUpdateWorker=$worker
+        $worker.Add_RunWorkerCompleted({
+            $completedWorker=$script:CafeLauncherUpdateWorker
+            $script:CafeLauncherUpdateWorker=$null
+            if (-not $completedWorker) { Complete-CafeStartupPart $false;return }
+            try {
+                if($form -and $form.IsDisposed){return}
+                Update-CafeGitHubRateLimitFromHeaders -Headers @{
+                    'X-RateLimit-Remaining'=[string]$completedWorker.RateLimitRemaining
+                    'X-RateLimit-Limit'=[string]$completedWorker.RateLimitLimit
+                }
+                if ($completedWorker.ErrorText) {
+                    $quotaMessage=Get-CafeUpdateRateLimitMessage -StatusCode $completedWorker.HttpStatus `
+                        -ResponseBody $completedWorker.ErrorBody -RateLimitRemaining $completedWorker.RateLimitRemaining
+                    if ($quotaMessage) {
+                        Write-Log "Automatic launcher update check blocked by GitHub API rate limiting (HTTP $($completedWorker.HttpStatus); remaining=$($completedWorker.RateLimitRemaining))." 'WARN'
+                    } else {
+                        Write-Log ('Automatic launcher update check failed: '+$completedWorker.ErrorText) 'WARN'
+                    }
+                    return
+                }
+                try {
+                    $remote=$completedWorker.ResultText | ConvertFrom-Json -ErrorAction Stop
+                    Check-CafeLauncherUpdates -RemoteMetadata $remote
+                } catch {
+                    Write-Log ('Automatic launcher update check failed: '+$_.Exception.Message) 'WARN'
+                }
+            } finally {
+                $completedWorker.Dispose()
+                Complete-CafeStartupPart $false
+            }
+        })
+        $worker.RunWorkerAsync()
+        Complete-CafeTimingOperation -Id $dispatchTiming -Outcome 'Success'
+    } catch {
+        Complete-CafeTimingOperation -Id $dispatchTiming -Outcome 'Failed'
+        Write-Log ('Automatic launcher update check could not start: '+$_.Exception.Message) 'WARN'
+        Complete-CafeStartupPart $false
+    }
+}
+function Launch-ProfileApps {
+    param([switch]$SkipGHub,[string]$ProfileName='')
+    Start-DetectedSteam
+
+    Launch-App -Name "FACEIT Anti-Cheat" -Paths @(
+        "$env:ProgramFiles\FACEIT AC\faceitclient.exe",
+        "${env:ProgramFiles(x86)}\FACEIT AC\faceitclient.exe"
+    )
+
+    Open-FaceitMatchmaking
+    if ($ProfileName) {
+        if((Get-Variable -Name GamingProfiles -Scope Script -ErrorAction SilentlyContinue) -and $script:GamingProfiles.Contains($ProfileName) -and [bool]$script:GamingProfiles[$ProfileName].LaunchWebsiteEnabled){
+            Open-ProfileWebsite -Url (Get-ProfileLaunchWebsite -ProfileName $ProfileName)
+        }
+    } else {
+        Open-Spotify
+    }
+    if(-not $SkipGHub){
+        Open-GHub
+    }else{
+        Write-Log 'Profile app launch: skipping Logitech G HUB; mouse DPI is handled by better-logihub.'
+    }
+    Write-Log "Launch All: opening Mouse Pointer Options."
+    Open-MousePointerOptions
+}
+function Start-FaceitWebsiteForSelectedProfile {
+    if($script:FaceitLogfcRunning){return}
+    $profileName=[string]$script:SelectedProfile
+    if(-not $script:GamingProfiles.Contains($profileName)){
+        [void][System.Windows.Forms.MessageBox]::Show('Select a CafeLauncher profile before starting FACEIT.','CafeLauncher FACEIT','OK','Information')
+        return
+    }
+    $settings=Get-FaceitAutomationSettings
+    if(Test-FaceitAutomationEnabled -and [bool]$settings.WebsiteAutoLogin){
+        [void](Invoke-FaceitProfileLogin -ProfileName $profileName -Purpose website)
+    }else{Open-FaceitMatchmaking}
+}
+function Start-CafeFaceitAntiCheatTile {
+    if($script:FaceitLogfcRunning){return}
+    $profileName=[string]$script:SelectedProfile
+    if($script:GamingProfiles.Contains($profileName) -and (Test-FaceitAutomationEnabled)){
+        $settings=Get-FaceitAutomationSettings
+        if([bool]$settings.WebsiteAutoLogin -and [bool]$settings.AntiCheatAutoLogin){
+            Start-FaceitLogfc -ProfileName $profileName
+            return
+        }
+    }
+    Start-FaceitAntiCheatForSelectedProfile -ProfileName $profileName
+}
+function Start-FaceitAntiCheatForSelectedProfile {
+    param([string]$ProfileName=[string]$script:SelectedProfile,[switch]$FromLogfc,[switch]$WebAction,[ref]$LogfcDetail,[ref]$LogfcAntiCheatExit)
+    if($script:FaceitLogfcRunning -and -not $FromLogfc){return}
+    if(-not $script:GamingProfiles.Contains($profileName)){
+        if($FromLogfc){throw 'Unknown CafeLauncher profile.'}
+        [void][System.Windows.Forms.MessageBox]::Show('Select a CafeLauncher profile before starting FACEIT Anti-Cheat.','CafeLauncher FACEIT','OK','Information')
+        return
+    }
+    $faceitPath=Find-App -Paths @(
+        "$env:ProgramFiles\FACEIT AC\faceitclient.exe",
+        "${env:ProgramFiles(x86)}\FACEIT AC\faceitclient.exe"
+    )
+    if(-not $faceitPath){
+        if($FromLogfc){throw 'FACEIT Anti-Cheat is not installed.'}
+        Launch-App -Name 'FACEIT Anti-Cheat' -Paths @()
+        return
+    }
+    try{Start-Process -FilePath $faceitPath}
+    catch{
+        if($FromLogfc){throw 'Could not start FACEIT Anti-Cheat.'}
+        Write-Log 'Could not start FACEIT Anti-Cheat.' 'ERROR'
+        [void][System.Windows.Forms.MessageBox]::Show('Could not start FACEIT Anti-Cheat.','CafeLauncher FACEIT','OK','Warning')
+        return
+    }
+    $settings=Get-FaceitAutomationSettings
+    if(-not(Test-FaceitAutomationEnabled) -or -not [bool]$settings.AntiCheatAutoLogin){return}
+    $loginParams=@{ProfileName=$profileName;Purpose="anticheat";AntiCheatPath=$faceitPath;WebAction=$WebAction}
+    if($PSBoundParameters.ContainsKey("LogfcDetail")){$loginParams.LogfcDetail=$LogfcDetail}
+    if($PSBoundParameters.ContainsKey("LogfcAntiCheatExit")){$loginParams.LogfcAntiCheatExit=$LogfcAntiCheatExit}
+    $continued=Invoke-FaceitProfileLogin @loginParams
+    if($FromLogfc){return [bool]$continued}
+}
+
+$script:ProfileDefinitionsTimingId=Start-CafeTimingOperation -Type 'Local' -Name 'Profile definitions and state' -Group Startup
+$script:GithubRepo = 'fabjoncela/Cs-script'
+$script:GithubBranch = 'main'
+$script:GithubDeviceFlowClientId = 'Iv23libHoHzpzAPDKmNX'
+$script:FabCfgCloudUrl = 'https://fabjon-hp.tail681ec9.ts.net:10000/v1/cfg/fab.cfg'
+$script:GamingProfiles = [ordered]@{
+    FabMode = @{
+        PointerSpeed=10; LogitechDPI=800; DisableAcceleration=$true; ApplyNvidia=$true; ScalingMode=2
+        Width=1920; Height=1080; RefreshHz=360; Vibrance=75; Hue=359
+        VoicePushToTalkKey=''; ConfigFile='fab.cfg'; CfgDownloadUrl=$script:FabCfgCloudUrl; LaunchApps=$true; LaunchWebsiteEnabled=$true; LaunchWebsiteUrl='https://metastack.gg/'
+    }
+    ArliMode = @{
+        PointerSpeed=10; LogitechDPI=800; DisableAcceleration=$true; ApplyNvidia=$true; ScalingMode=2
+        Width=1920; Height=1080; RefreshHz=360; Vibrance=75; Hue=359
+        VoicePushToTalkKey=''; ConfigFile='arli.cfg'; CfgDownloadUrl='https://fabjon-hp.tail681ec9.ts.net:10000/v1/cfg/arli.cfg'; LaunchApps=$true; LaunchWebsiteEnabled=$true; LaunchWebsiteUrl='https://metastack.gg/'
+    }
+    BrileMode = @{
+        PointerSpeed=10; LogitechDPI=800; DisableAcceleration=$true; ApplyNvidia=$true; ScalingMode=2
+        Width=1920; Height=1080; RefreshHz=360; Vibrance=75; Hue=359
+        VoicePushToTalkKey=''; ConfigFile='brile.cfg'; CfgDownloadUrl='https://fabjon-hp.tail681ec9.ts.net:10000/v1/cfg/brile.cfg'; LaunchApps=$true; LaunchWebsiteEnabled=$true; LaunchWebsiteUrl='https://metastack.gg/'
+    }
+    ArmlMode = @{
+        PointerSpeed=10; LogitechDPI=800; DisableAcceleration=$true; ApplyNvidia=$true; ScalingMode=2
+        Width=1920; Height=1080; RefreshHz=360; Vibrance=75; Hue=359
+        VoicePushToTalkKey=''; ConfigFile='arml.cfg'; CfgDownloadUrl='https://fabjon-hp.tail681ec9.ts.net:10000/v1/cfg/arml.cfg'; LaunchApps=$true; LaunchWebsiteEnabled=$true; LaunchWebsiteUrl='https://metastack.gg/'
+    }
+    OliMode = @{
+        PointerSpeed=10; LogitechDPI=800; DisableAcceleration=$true; ApplyNvidia=$true; ScalingMode=2
+        Width=1920; Height=1080; RefreshHz=360; Vibrance=75; Hue=359
+        VoicePushToTalkKey=''; ConfigFile='oli.cfg'; CfgDownloadUrl='https://fabjon-hp.tail681ec9.ts.net:10000/v1/cfg/oli.cfg'; LaunchApps=$true; LaunchWebsiteEnabled=$true; LaunchWebsiteUrl='https://metastack.gg/'
+    }
+    Provmode = @{
+        PointerSpeed=8; LogitechDPI=350; DisableAcceleration=$true; ApplyNvidia=$true; ScalingMode=2
+        Width=1920; Height=1080; RefreshHz=300; Vibrance=75; Hue=359
+        VoicePushToTalkKey=''; ConfigFile='prov.cfg'; CfgDownloadUrl='https://fabjon-hp.tail681ec9.ts.net:10000/v1/cfg/prov.cfg'; LaunchApps=$true; LaunchWebsiteEnabled=$true; LaunchWebsiteUrl='https://metastack.gg/'
+    }
+}
+$script:BackendBaseUrl = 'https://fabjon-hp.tail681ec9.ts.net:10000'
+$script:MirrorRawBase = 'https://raw.githubusercontent.com/fabjoncela/cafelauncher-backend-mirror/main'
+$script:BackendSnapshots = @{}
+$script:BackendRevisions = @{}
+$script:BackendRevisionRollbackApprovals = @{}
+$script:PendingTarget = @{}
+$script:ProfileSettingsPath = Join-Path $env:LOCALAPPDATA 'CafeLauncher\profiles.json'
+$script:PendingSync = @{}
+$script:PendingCfgSensitivity = @{}
+$script:PendingProfileCfgRestore = @{}
+$script:VerifiedProfileState = @{}
+$script:ProfileRefreshStatus = @{}
+$script:GraphicsPresets = [ordered]@{}
+foreach ($name in @($script:GamingProfiles.Keys)) { $script:PendingSync[$name] = $false }
+Complete-CafeTimingOperation -Id $script:ProfileDefinitionsTimingId -Outcome 'Success'
+

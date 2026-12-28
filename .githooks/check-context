@@ -13,6 +13,24 @@ else
     exit 1
 fi
 
+# Check both working bytes and the actual staged source/artifact before metadata.
+python_host=
+# Windows can expose python/python3 Store aliases that exist but cannot run.
+for candidate in py python3 python; do
+    if command -v "$candidate" >/dev/null 2>&1 && "$candidate" -B -c 'import sys; sys.exit(sys.version_info.major != 3)' >/dev/null 2>&1; then
+        python_host=$candidate
+        break
+    fi
+done
+if [ -z "$python_host" ]; then
+    echo "Canonical portable source needs a working Python 3 interpreter." >&2
+    exit 1
+fi
+"$python_host" -B tools/cafe_portable_source.py check
+"$python_host" -B tools/cafe_portable_source.py check --index
+"$python_host" -B shared-features/pack_sources.py --check
+"$python_host" -B shared-features/pack_sources.py --check-index
+
 context_script="$repo_root/tools/Update-Context.ps1"
 if "$ps_host" -NoProfile -ExecutionPolicy Bypass -File "$context_script" -Check >/dev/null 2>&1; then
     exit 0

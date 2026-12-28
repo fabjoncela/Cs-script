@@ -1,0 +1,1663 @@
+function Get-CafeDashboardEvidenceState {
+    param([object[]]$Steps,[object[]]$Outcomes)
+    $good=@($Outcomes|Where-Object{$_.Status -ceq 'APPLIED'}).Count
+    $bad=@($Steps|Where-Object{$_.Status -ceq 'FAILED'}).Count + @($Outcomes|Where-Object{$_.Status -ceq 'FAILED'}).Count
+    $uncertain=@($Steps|Where-Object{$_.Status -cne 'SUCCESS'}).Count + @($Outcomes|Where-Object{$_.Status -cne 'APPLIED' -and -not (Test-CafeNonblockingProfileSkip $_)}).Count
+    if($good -eq 0 -and $bad -gt 0){return @{State='FAILED';Text='No applied effects confirmed. See Live Logs.'}}
+    if(-not @($Steps|Where-Object{$_}).Count -or $good -eq 0 -or $uncertain -gt 0){return @{State='PARTIAL';Text='Some effects need review. See Live Logs.'}}
+    return @{State='COMPLETED';Text='Reported settings confirmed.'}
+}
+function Invoke-GamingProfile {
+    param([Parameter(Mandatory=$true)][string]$ProfileName,[switch]$WebAction,$WebSnapshot,[long]$WebSteamUserId=0,[string]$WebCfgDirectory='', [string]$WebSteamPath='',[scriptblock]$DashboardObserver)
+    if (-not $script:GamingProfiles.Contains($ProfileName)) {
+        Write-Log "Unknown gaming profile: $ProfileName" 'ERROR'
+        return
+    }
+    $profileSnapshot=$null
+    if($WebAction){
+        $profileSnapshot=$WebSnapshot
+        if(-not $profileSnapshot -or [string]$profileSnapshot.Source -cne 'Backend'){throw 'A verified primary-backend profile snapshot is required.'}
+        $profileSource='Backend'
+    }else{
+        if(-not (Resolve-PendingProfileChanges -ProfileName $ProfileName)){return}
+        $refreshResult=Refresh-ProfileFromBackend -ProfileName $ProfileName -PassThruSnapshot
+        if($refreshResult -and $refreshResult.PSObject.Properties['Profile'] -and $refreshResult.PSObject.Properties['Graphics'] -and $refreshResult.PSObject.Properties['Cfg']){
+        $profileSnapshot=$refreshResult
+        $profileSource=[string]$profileSnapshot.Source
+        }else{$profileSource=[string]$refreshResult}
+        if(-not (Confirm-LocalProfileApply -ProfileName $ProfileName -Source $profileSource)){return}
+    }
+    if([bool]$script:GamingProfiles[$ProfileName].ApplyNvidia){
+        try{
+            if($profileSnapshot){$graphicsPreset=Get-ProfileGraphicsPreset -ProfileName $ProfileName -CloudSnapshot $profileSnapshot}
+            else{$graphicsPreset=Get-ProfileGraphicsPreset -ProfileName $ProfileName -RequireVerifiedCloud}
+            $script:GamingProfiles[$ProfileName].ScalingMode=[int]$graphicsPreset.ScalingMode
+            Write-Log ("$ProfileName profile apply verified graphics/$ProfileName.json from the backend or mirror; authoritative ScalingMode="+$graphicsPreset.ScalingMode+'.')
+            try{Save-ProfileSettings}catch{Write-Log ("Unable to cache the verified $ProfileName scaling mode locally: "+$_.Exception.Message) 'WARN'}
+        }catch{
+            $message="Could not verify the latest cloud CS2 graphics settings for $ProfileName. No profile actions were applied, to avoid using a different scaling mode than Apply Graphics.`r`n`r`n$($_.Exception.Message)"
+            Write-Log ("$ProfileName profile apply canceled: "+$message) 'ERROR'
+            if(-not $WebAction){[void][System.Windows.Forms.MessageBox]::Show($message,'Cloud Graphics Refresh Failed','OK','Warning')}
+            if($WebAction){throw $message}
+            return
+        }
+    }
+    $script:ActiveRunName=$ProfileName
+    $script:StepResults.Clear()
+    Clear-RunOutcomes -Run $ProfileName
+    $profile = $script:GamingProfiles[$ProfileName]
+    Write-Log "$ProfileName full routine started: mouse, NVIDIA, CS2 config, applications."
+    $steps = @(
+        @{ Name = 'Windows mouse speed/acceleration'; Action = {
+            Apply-ProfileMouse -ProfileName $ProfileName -PointerSpeed ([int]$profile.PointerSpeed) -DisableAcceleration ([bool]$profile.DisableAcceleration) -SkipPointerOptions -WebAction:$WebAction
+        } }
+    )
+    $steps += @{ Name = 'Desktop color settings'; Action = { Apply-NvidiaDesktopColorSettings } }
+    if ($profile.ApplyNvidia) {
+        $steps += @{ Name = 'NVIDIA settings'; Action = { Apply-NvidiaGamingSettings -Width ([int]$profile.Width) -Height ([int]$profile.Height) -RefreshHz ([int]$profile.RefreshHz) -Vibrance ([int]$profile.Vibrance) -Hue ([int]$profile.Hue) -ScalingMode ([int]$profile.ScalingMode) } }
+    }
+    $profileCfgName = [string]$profile.ConfigFile
+    $profileCfgSnapshot=$profileSnapshot
+    if (-not [string]::IsNullOrWhiteSpace($profileCfgName)) {
+        $profileCfgUrl = [string]$profile.CfgDownloadUrl
+        if ($ProfileName -eq 'FabMode' -and [string]::IsNullOrWhiteSpace($profileCfgUrl)) {
+            $profileCfgUrl = $script:FabCfgCloudUrl
+        }
+        $steps += @{ Name = "Install CS2 $profileCfgName"; Action = {
+            if($WebAction){
+                if(-not (Test-CafeWebPinnedActionTarget -SteamUserId $WebSteamUserId -SteamPath $WebSteamPath -CfgDirectory $WebCfgDirectory)){
+                    throw 'Steam session or pinned CS2 CFG target changed before profile CFG installation.'
+                }
+                $cfgInstalled=Install-ProfileCfg -Silent -CfgName $profileCfgName -DownloadUrl $profileCfgUrl -CloudPreferred:([bool]$profileCfgUrl) -CloudSnapshot $profileCfgSnapshot -UseSnapshotOnly -CfgDirectory $WebCfgDirectory
+            }else{
+                $cfgInstalled=Install-ProfileCfg -Silent -CfgName $profileCfgName -DownloadUrl $profileCfgUrl -CloudPreferred:([bool]$profileCfgUrl) -CloudSnapshot $profileCfgSnapshot -UseSnapshotOnly
+            }
+            Set-RunOutcome -Run $ProfileName -Setting 'CS2 profile CFG' -Requested $profileCfgName -Target 'Active Steam CS2 cfg folder' -Status $(if($cfgInstalled){'APPLIED'}else{'FAILED'}) -Actual $(if($cfgInstalled){'SHA-256 verified'}else{'not installed'}) -Detail $(if($cfgInstalled){'Selected source copied and verified.'}else{'Install-ProfileCfg did not confirm installation.'})
+            if(-not $cfgInstalled){throw ('CS2 CFG install was not verified: '+$profileCfgName)}
+        } }
+    }
+    if ($profile.LaunchApps) {
+        $steps += @{ Name = 'Launch apps (without G HUB; including Mouse Pointer Options)'; Action = { Launch-ProfileApps -SkipGHub -ProfileName $ProfileName } }
+    }
+    $webLogitechPreparation=$null
+    if($WebAction){
+        Start-CafeWebProgressStage -Name 'Logitech helper preparation (background)' -Detail 'Checking the pinned helper cache; downloading and verifying it in parallel with profile settings if needed.'
+        try{
+            $webLogitechPreparation=Start-CafeWebLogitechPreparation
+            if($webLogitechPreparation.Ready){
+                Complete-CafeWebProgressStage -Name 'Logitech helper preparation (background)' -Status 'SUCCESS' -Detail 'The cached Logitech helper is already present and SHA-256 verified.'
+            }else{
+                Write-Log 'Pinned Logitech helper preparation is running alongside Windows, NVIDIA, and CS2 profile steps.' 'INFO'
+            }
+        }catch{
+            $webLogitechPreparation=[pscustomobject]@{Ready=$false;Worker=$null;Error=$_.Exception.Message}
+            Complete-CafeWebProgressStage -Name 'Logitech helper preparation (background)' -Status 'FAILED' -Detail ('Helper preparation could not start: '+$_.Exception.Message)
+            Write-Log ('Web Logitech helper preparation failed to start: '+$_.Exception.Message) 'ERROR'
+        }
+    }
+    $steps += @{ Name = 'Logitech live DPI'; Action = {
+        if($WebAction){
+            try{
+                Complete-CafeWebLogitechPreparation -Preparation $webLogitechPreparation
+                if($webLogitechPreparation -and -not $webLogitechPreparation.Ready -and -not $webLogitechPreparation.Error){
+                    Complete-CafeWebProgressStage -Name 'Logitech helper preparation (background)' -Status 'SUCCESS' -Detail 'Background download completed; the pinned helper passed SHA-256 verification.'
+                }
+            }catch{
+                if($webLogitechPreparation -and -not $webLogitechPreparation.Ready -and -not $webLogitechPreparation.Error){
+                    Complete-CafeWebProgressStage -Name 'Logitech helper preparation (background)' -Status 'FAILED' -Detail ('Background helper download or verification failed: '+$_.Exception.Message)
+                }
+                throw
+            }
+        }
+        Request-LogitechLiveDPI -DPI ([int]$profile.LogitechDPI) -WebAction:$WebAction
+    } }
+    foreach ($step in $steps) {
+        if(-not $WebAction -and $DashboardObserver){try{& $DashboardObserver 'ApplyStep' $ProfileName 'RUNNING' $step.Name}catch{}}
+        Write-Log ("$ProfileName step started: " + $step.Name)
+        if($WebAction){Start-CafeWebProgressStage -Name $step.Name -Detail 'Applying this profile step on this PC.'}
+        Start-StepScope -Run $ProfileName -Step $step.Name
+        try {
+            & ($step.Action)
+            Write-Log ("$ProfileName step returned: " + $step.Name + ". Check logs for individual success or errors.")
+        } catch {
+            Write-Log ("$ProfileName step failed: " + $step.Name + ": " + $_.Exception.Message) 'ERROR'
+            if($step.Name -eq 'Logitech live DPI'){
+                Set-RunOutcome -Run $ProfileName -Setting 'Logitech live DPI' -Requested ([string]$profile.LogitechDPI) -Target 'Selected Superlight' -Status FAILED -Detail $_.Exception.Message
+            }
+        } finally {
+            if($step.Name -eq 'Logitech live DPI' -and $script:LogihubDownloadProcess){
+                $script:StepScope=$null
+                Set-StepResult -Run $ProfileName -Step $step.Name -Status PENDING -Detail 'Helper downloading; live DPI not yet applied.'
+            }else{Complete-StepScope}
+            if($WebAction){
+                $stepResult=@($script:StepResults|Where-Object{$_.Run -eq $ProfileName -and $_.Step -eq $step.Name}|Select-Object -Last 1)
+                if($stepResult.Count){
+                    Complete-CafeWebProgressStage -Name $step.Name -Status ([string]$stepResult[0].Status) -Detail ([string]$stepResult[0].Detail)
+                }
+            }
+        }
+    }
+    Write-RunSummary -Run $ProfileName
+    Write-Log "$ProfileName full routine finished. Review logs for individual results."
+    if(-not $WebAction -and $DashboardObserver){try{
+        $cardData=Get-CafeDashboardEvidenceState -Steps @($script:StepResults|Where-Object{$_.Run -ceq $ProfileName}) -Outcomes @($script:RunOutcomes|Where-Object{$_.Run -ceq $ProfileName})
+        & $DashboardObserver 'ApplyFinal' $ProfileName $cardData.State $cardData.Text
+    }catch{}}
+}
+function Get-CS2ProfileBaselineCfgText {
+    $lines=@(
+        '// CafeLauncher profile baseline captured after CS2 Reset to Default.'
+        '// r_low_latency was not saved by the reset; every profile CFG sets it explicitly.'
+        'con_enable "1"'
+        'bind "`" "toggleconsole"'
+        'bind "SPACE" "+jump"'
+        'bind "MWHEELUP" "invprev"'
+        'bind "MWHEELDOWN" "invnext"'
+        'bind "r" "+reload"'
+        'bind "f" "+lookatweapon"'
+        'bind "x" "slot12"'
+        'bind "t" "+spray_menu"'
+        'bind "c" "+radialradio"'
+        'bind "v" "+radialradio2"'
+        'unbind "CAPSLOCK"'
+        'unbind "ALT"'
+        'unbind "n"'
+        'unbind "MOUSE5"'
+        'sensitivity "1.25"'
+        'zoom_sensitivity_ratio "1"'
+        'cl_hud_radar_scale "1"'
+        'cl_radar_scale "0.7"'
+        'cl_mute_enemy_team "false"'
+        'fps_max "400"'
+        'r_player_visibility_mode "1"'
+    )
+    return (($lines -join "`r`n")+"`r`n")
+}
+function Install-CS2ProfileBaselineCfg {
+    param([string]$CfgDirectory='')
+    $cfgName='cafelauncher_profile_baseline.cfg'
+    $staged=$null
+    try {
+        if($CfgDirectory){
+            $cfgDirectory=[IO.Path]::GetFullPath($CfgDirectory)
+            if(-not (Test-Path -LiteralPath $cfgDirectory -PathType Container) -or
+               $cfgDirectory -notmatch '(?i)\\game\\csgo\\cfg$'){
+                throw 'The pinned CS2 config directory is invalid.'
+            }
+            $currentCfgDirectory=Find-CS2ConfigFolder -NoPrompt
+            if(-not $currentCfgDirectory -or -not [string]::Equals([IO.Path]::GetFullPath($currentCfgDirectory),$cfgDirectory,[StringComparison]::OrdinalIgnoreCase)){
+                throw 'The active CS2 config target changed before the reset baseline could be installed.'
+            }
+        }else{
+            $cfgDirectory=Find-CS2ConfigFolder -NoPrompt
+        }
+        if(-not $cfgDirectory){Write-Log 'CS2 profile baseline install skipped; no unique validated config folder was found.' 'ERROR';return $false}
+        $destination=Join-Path $cfgDirectory $cfgName
+        $staged=Join-Path $cfgDirectory ($cfgName+'.cafe-'+[Guid]::NewGuid().ToString('N')+'.tmp')
+        $encoding=New-Object System.Text.UTF8Encoding($false)
+        [IO.File]::WriteAllBytes($staged,$encoding.GetBytes((Get-CS2ProfileBaselineCfgText)))
+        $expected=(Get-CafeCfgFileSha256 -Path $staged)
+        $previousHash=if(Test-Path -LiteralPath $destination -PathType Leaf){(Get-CafeCfgFileSha256 -Path $destination)}else{$null}
+        if($previousHash -eq $expected){Write-Log "$cfgName already matches the captured reset baseline.";return $true}
+        if($previousHash){
+            $stamp=Get-Date -Format 'yyyyMMdd-HHmmss-fff'
+            $backup=Join-Path $cfgDirectory ($cfgName+'.backup-'+$stamp)
+            Copy-Item -LiteralPath $destination -Destination $backup -ErrorAction Stop
+            if((Get-CafeCfgFileSha256 -Path $backup) -ne $previousHash){throw 'Baseline CFG backup verification failed.'}
+            Write-Log "Backed up previous $cfgName to $backup"
+        }
+        Copy-Item -LiteralPath $staged -Destination $destination -Force -ErrorAction Stop
+        if((Get-CafeCfgFileSha256 -Path $destination) -ne $expected){throw 'Baseline CFG SHA-256 verification failed.'}
+        Write-Log "CS2 profile baseline installed and verified: $destination"
+        return $true
+    }catch{Write-Log ('CS2 profile baseline install failed: '+$_.Exception.Message) 'ERROR';return $false}
+    finally{if($staged -and (Test-Path -LiteralPath $staged -PathType Leaf)){Remove-Item -LiteralPath $staged -Force -ErrorAction SilentlyContinue}}
+}
+function Get-CS2SteamLaunchArguments {
+    param([Parameter(Mandatory=$true)][string]$CfgName)
+    if ($CfgName -notmatch '^[A-Za-z0-9_-]+\.cfg$') { throw 'Invalid CFG filename for CS2.' }
+    return @('-applaunch', '730', '+exec', 'cafelauncher_profile_baseline.cfg', '+exec', $CfgName)
+}
+function Install-CafePlayExecCfg {
+    param([Parameter(Mandatory=$true)][ValidateSet('Baseline','Profile')][string]$Kind,[string]$CfgName='',[string]$DownloadUrl='',$CloudSnapshot,[string]$CfgDirectory='', [switch]$WebAction)
+    if($Kind -eq 'Baseline'){return (Install-CS2ProfileBaselineCfg -CfgDirectory $CfgDirectory)}
+    if($WebAction){
+        return (Install-ProfileCfg -Silent -CfgName $CfgName -DownloadUrl $DownloadUrl -CloudPreferred:([bool]$DownloadUrl) -CloudSnapshot $CloudSnapshot -UseSnapshotOnly -CfgDirectory $CfgDirectory)
+    }
+    return (Install-ProfileCfg -Silent -CfgName $CfgName -DownloadUrl $DownloadUrl -CloudPreferred:([bool]$DownloadUrl) -CloudSnapshot $CloudSnapshot -UseSnapshotOnly)
+}
+function Start-CafePlayExecInSteam {
+    param([Parameter(Mandatory=$true)][string]$SteamPath,[Parameter(Mandatory=$true)][string]$CfgName)
+    $launchArgs=@(Get-CS2SteamLaunchArguments -CfgName $CfgName)
+    [void](Start-Process -FilePath $SteamPath -ArgumentList $launchArgs -ErrorAction Stop)
+    return $launchArgs
+}
+function Wait-CafeWebCS2Start {
+    param([ValidateRange(1,110)][int]$TimeoutSeconds=60,[ValidateRange(50,5000)][int]$PollMilliseconds=500)
+    $deadline=[DateTime]::UtcNow.AddSeconds($TimeoutSeconds)
+    do{
+        $process=Get-Process -Name 'cs2' -ErrorAction SilentlyContinue | Select-Object -First 1
+        if($process){return $process}
+        if([DateTime]::UtcNow -ge $deadline){break}
+        Start-Sleep -Milliseconds $PollMilliseconds
+    }while([DateTime]::UtcNow -lt $deadline)
+    return $null
+}
+function Start-CS2WithProfileCfg {
+    param([Parameter(Mandatory=$true)][string]$ProfileName,[scriptblock]$DashboardObserver)
+    if (-not $script:GamingProfiles.Contains($ProfileName)) { throw "Unknown CS2 profile: $ProfileName" }
+    $cs2Running=[bool](Get-Process -Name 'cs2' -ErrorAction SilentlyContinue)
+    if(-not (Resolve-PendingProfileChanges -ProfileName $ProfileName)){return}
+    $refreshResult=Refresh-ProfileFromBackend -ProfileName $ProfileName -PassThruSnapshot
+    $profileSnapshot=$null
+    if($refreshResult -and $refreshResult.PSObject.Properties['Profile'] -and $refreshResult.PSObject.Properties['Graphics'] -and $refreshResult.PSObject.Properties['Cfg']){
+        $profileSnapshot=$refreshResult
+        $profileSource=[string]$profileSnapshot.Source
+    }else{$profileSource=[string]$refreshResult}
+    if(-not (Confirm-LocalProfileApply -ProfileName $ProfileName -Source $profileSource)){return}
+    $profile = $script:GamingProfiles[$ProfileName]
+    $cfgName = [string]$profile.ConfigFile
+    if ($cfgName -notmatch '^[A-Za-z0-9_-]+\.cfg$') { throw "Invalid CFG filename for $ProfileName." }
+    if($DashboardObserver){try{& $DashboardObserver 'PlayStep' $ProfileName 'RUNNING' 'Install CS2 baseline'}catch{}}
+    Write-Log "$ProfileName Play + Exec: installing the CS2 reset baseline before the selected profile CFG."
+    $baselineInstalled=Install-CafePlayExecCfg -Kind Baseline
+    if($baselineInstalled -ne $true){
+        if($DashboardObserver){try{& $DashboardObserver 'PlayFinal' $ProfileName 'FAILED' 'Baseline installation not confirmed.'}catch{}}
+        Write-Log "$ProfileName Play + Exec cancelled: the CS2 reset baseline could not be installed." 'ERROR'
+        [System.Windows.Forms.MessageBox]::Show('Unable to install the CS2 profile reset baseline. CS2 was not started. Check LIVE LOGS.','CS2 Baseline Installation Failed','OK','Warning') | Out-Null
+        return
+    }
+    $url = [string]$profile.CfgDownloadUrl
+    if ($ProfileName -eq 'FabMode' -and [string]::IsNullOrWhiteSpace($url)) {
+        $url = $script:FabCfgCloudUrl
+    }
+    if($DashboardObserver){try{& $DashboardObserver 'PlayStep' $ProfileName 'RUNNING' 'Install profile CFG'}catch{}}
+    Write-Log "$ProfileName Play + Exec: installing $cfgName before starting CS2."
+    $installed = Install-CafePlayExecCfg -Kind Profile -CfgName $cfgName -DownloadUrl $url -CloudSnapshot $profileSnapshot
+    if ($installed -ne $true) {
+        if($DashboardObserver){try{& $DashboardObserver 'PlayFinal' $ProfileName 'PARTIAL' 'Baseline installed; profile CFG not confirmed.'}catch{}}
+        Write-Log "$ProfileName Play + Exec cancelled: $cfgName installation did not succeed." 'ERROR'
+        [System.Windows.Forms.MessageBox]::Show(
+            "Unable to install $cfgName. CS2 was not started. Check LIVE LOGS.",
+            'CS2 CFG Installation Failed', 'OK', 'Warning'
+        ) | Out-Null
+        return
+    }
+    if($cs2Running){
+        if($DashboardObserver){try{& $DashboardObserver 'PlayFinal' $ProfileName 'PARTIAL' 'CFG installed; CS2 already running.'}catch{}}
+        Write-Log "$ProfileName Play + Exec installed the reset baseline and current $cfgName; CS2 is already running, so it was not relaunched." 'WARN'
+        [System.Windows.Forms.MessageBox]::Show(
+            "The reset baseline and current profile CFG are installed. CS2 is already running, so Steam could not execute them at startup." +
+            [Environment]::NewLine + [Environment]::NewLine +
+            "If the developer console is off, enable it in Settings > Game first. Then run these commands in the console in order:" + [Environment]::NewLine +
+            'exec cafelauncher_profile_baseline.cfg' + [Environment]::NewLine +
+            "exec $cfgName" +
+            [Environment]::NewLine + "Or close CS2 and click Play + Exec again.",
+            'CS2 Already Running', 'OK', 'Information'
+        ) | Out-Null
+        return
+    }
+    $steamExe = Get-SteamExecutable
+    if (-not $steamExe) {
+        if($DashboardObserver){try{& $DashboardObserver 'PlayFinal' $ProfileName 'PARTIAL' 'CFG installed; Steam not found.'}catch{}}
+        Write-Log 'Steam was not detected. CFG installed, but CS2 not launched.' 'ERROR'
+        [System.Windows.Forms.MessageBox]::Show('Steam not found. CFG installed but CS2 was not launched.', 'Steam Not Found', 'OK', 'Warning') | Out-Null
+        return
+    }
+    if($DashboardObserver){try{& $DashboardObserver 'PlayStep' $ProfileName 'RUNNING' 'Request Steam launch'}catch{}}
+    $args = @(Start-CafePlayExecInSteam -SteamPath $steamExe -CfgName $cfgName)
+    if($DashboardObserver){try{& $DashboardObserver 'PlayFinal' $ProfileName 'PARTIAL' 'Steam launch requested; game start not verified.'}catch{}}
+    Write-Log "$ProfileName requested CS2 launch via Steam: -applaunch 730 +exec cafelauncher_profile_baseline.cfg +exec $cfgName. Persistent Steam launch options unchanged."
+}
+function New-CafeWebPlayExecEnvelope {
+    param([string]$State,[string]$Summary,[object[]]$Steps,[string]$CfgName,[bool]$Cs2AlreadyRunning,[bool]$SteamLaunchRequested,[string[]]$ConsoleCommands=@(),[bool]$ExecutionOutcomeKnown=$true)
+    return [pscustomobject]@{
+        schemaVersion=1
+        state=$State
+        result=[ordered]@{
+            summary=$Summary
+            steps=@($Steps)
+            data=[ordered]@{
+                steamLaunchRequested=$SteamLaunchRequested
+                cs2AlreadyRunning=$Cs2AlreadyRunning
+                executionOutcomeKnown=$ExecutionOutcomeKnown
+                cfgName=$CfgName
+                consoleCommands=@($ConsoleCommands)
+            }
+        }
+    }
+}
+function New-CafeWebProfileActionEnvelope {
+    param([string]$State,[string]$Summary,[object[]]$Steps,[bool]$ExecutionOutcomeKnown=$true)
+    return [pscustomobject]@{schemaVersion=1;state=$State;result=[ordered]@{
+        summary=$Summary;steps=@($Steps);data=[ordered]@{executionOutcomeKnown=$ExecutionOutcomeKnown}
+    }}
+}
+function Get-CafeWebPendingReason {
+    param([Parameter(Mandatory=$true)][string]$ProfileName)
+    $queuePath=Get-CafeBackendQueuePath -ProfileName $ProfileName
+    if($script:PendingSync[$ProfileName] -or $script:PendingTarget[$ProfileName] -eq 'GitHubLegacy' -or
+       (Test-Path -LiteralPath $queuePath -PathType Leaf) -or
+       $script:PendingCfgSensitivity.ContainsKey($ProfileName) -or
+       $script:PendingProfileCfgRestore.ContainsKey($ProfileName) -or
+       ($script:CapturedCS2Convars.ContainsKey($ProfileName) -and $script:CapturedCS2Convars[$ProfileName]) -or
+       ($script:CapturedCS2Binds.ContainsKey($ProfileName) -and $script:CapturedCS2Binds[$ProfileName])){
+        return 'This profile has local changes awaiting review or sync. Open the Windows dashboard to resolve them before using this web action.'
+    }
+    return ''
+}
+function Get-CafeWebActionSnapshot {
+    param([Parameter(Mandatory=$true)][string]$ProfileName,[int]$Revision=0,[switch]$NoCache)
+    if(-not $script:GamingProfiles.Contains($ProfileName)){throw 'Unknown CafeLauncher profile.'}
+    $revisionToRead=$Revision
+    if($revisionToRead -lt 1){
+        $latest=Get-CafeHttpBytes -Uri ($script:BackendBaseUrl+'/v1/profiles/'+[Uri]::EscapeDataString($ProfileName)) -MaxBytes 2097152
+        if(-not [int]::TryParse([string]$latest.Headers['X-Profile-Revision'],[ref]$revisionToRead) -or $revisionToRead -lt 1){throw 'The primary backend did not provide a valid current profile revision.'}
+    }
+    $snapshot=Get-CafeBackendProfileHistoryRevision -ProfileName $ProfileName -Revision $revisionToRead
+    if([string]$snapshot.Source -cne 'Backend'){throw 'The web action requires a verified primary-backend snapshot.'}
+    if($script:BackendRevisions.ContainsKey($ProfileName) -and [int]$snapshot.Revision -lt [int]$script:BackendRevisions[$ProfileName]){
+        throw 'The backend profile revision is older than this PC has verified. Review the restore in the Windows dashboard before applying it.'
+    }
+    if(-not $NoCache){Set-CafeWebActionSnapshot -ProfileName $ProfileName -Snapshot $snapshot}
+    return $snapshot
+}
+function Set-CafeWebActionSnapshot {
+    param([Parameter(Mandatory=$true)][string]$ProfileName,[Parameter(Mandatory=$true)]$Snapshot,[switch]$NoSave)
+    $cfgName=[string]$script:GamingProfiles[$ProfileName].ConfigFile
+    $remote=ConvertFrom-Json -InputObject ($Snapshot.Profile|ConvertTo-Json -Depth 8 -Compress) -ErrorAction Stop
+    $remote.CfgDownloadUrl=$script:BackendBaseUrl+'/v1/cfg/'+$cfgName
+    [void](Import-ProfileValues -ProfileName $ProfileName -SavedProfile $remote -SourceLabel 'Backend')
+    $script:GraphicsPresets[$ProfileName]=$Snapshot.Graphics
+    $script:GamingProfiles[$ProfileName].ScalingMode=[int]$Snapshot.Graphics.ScalingMode
+    $script:BackendRevisions[$ProfileName]=[int]$Snapshot.Revision
+    $script:BackendSnapshots[$ProfileName]=$Snapshot
+    $script:ProfileRefreshStatus[$ProfileName]='Backend'
+    Set-CafeCloudReadSourceDisplay -Source 'Backend'
+    if(-not $NoSave){try{Save-ProfileSettings}catch{Write-Log ('Could not cache verified web-action profile: '+$_.Exception.Message) 'WARN'}}
+}
+function Reset-CafeWebPendingEditsAfterRunnerUpdate {
+    param([Parameter(Mandatory=$true)][string]$ProfileName,[int]$PinnedRevision=0)
+    if($script:CafeHomePlayV2 -or $env:CAFE_WEB_RUNNER_UPDATED -cne '1'){return $null}
+    $pendingProfiles=New-Object 'System.Collections.Generic.List[string]'
+    foreach($name in @($script:GamingProfiles.Keys)){
+        if(Get-CafeWebPendingReason -ProfileName ([string]$name)){$pendingProfiles.Add([string]$name)}
+    }
+    if(-not $pendingProfiles.Count){Complete-CafeWebRunnerProfileReset;return $null}
+    $snapshots=@{}
+    foreach($name in $pendingProfiles){
+        $revision=if($name -ceq $ProfileName){$PinnedRevision}else{0}
+        $snapshots[$name]=Get-CafeWebActionSnapshot -ProfileName $name -Revision $revision -NoCache
+    }
+    foreach($name in $pendingProfiles){Set-CafeWebActionSnapshot -ProfileName $name -Snapshot $snapshots[$name] -NoSave}
+    foreach($name in $pendingProfiles){
+        $script:PendingSync[$name]=$false
+        [void]$script:PendingCfgSensitivity.Remove($name)
+        [void]$script:PendingProfileCfgRestore.Remove($name)
+        [void]$script:CapturedCS2Convars.Remove($name)
+        [void]$script:CapturedCS2Binds.Remove($name)
+        [void]$script:PendingTarget.Remove($name)
+        Clear-CafeBackendQueue -ProfileName $name
+    }
+    try{Save-ProfileSettings}catch{throw ('Profiles were refreshed from the backend, but the discarded-edit state could not be saved: '+$_.Exception.Message)}
+    foreach($name in $pendingProfiles){Write-Log ('Local pending '+$name+' edits were discarded after the web runner updated; backend revision '+$snapshots[$name].Revision+' is now authoritative.') 'WARN'}
+    Complete-CafeWebRunnerProfileReset
+    if($snapshots.ContainsKey($ProfileName)){return $snapshots[$ProfileName]}
+    return $null
+}
+function Complete-CafeWebRunnerProfileReset {
+    $marker=Join-Path $env:LOCALAPPDATA 'CafeLauncher\Runner\pending-profile-reset.txt'
+    if(Test-Path -LiteralPath $marker -PathType Leaf){
+        try{Remove-Item -LiteralPath $marker -Force -ErrorAction Stop}
+        catch{Write-Log ('Could not clear the one-time runner-update profile reset marker: '+$_.Exception.Message) 'WARN'}
+    }
+}
+function Test-CafeNonblockingProfileSkip($Outcome){
+    # Only these two exact per-effect producer codes can exempt a SKIPPED
+    # setting from profile partial status. Never use detail text or warnings.
+    if(-not $Outcome -or -not $Outcome.PSObject.Properties['Reason'] -or $Outcome.Reason -isnot [string] -or $Outcome.Setting -isnot [string] -or $Outcome.Status -isnot [string] -or
+       -not [string]::Equals([string]$Outcome.Status,'SKIPPED',[StringComparison]::Ordinal)){return $false}
+    return (
+        ([string]::Equals([string]$Outcome.Setting,'PhysX processor',[StringComparison]::Ordinal) -and
+         [string]::Equals([string]$Outcome.Reason,'PhysXAutomationDisabled',[StringComparison]::Ordinal)) -or
+        ([string]::Equals([string]$Outcome.Setting,'Scaling override checkbox',[StringComparison]::Ordinal) -and
+         [string]::Equals([string]$Outcome.Reason,'ScalingOverrideManualOnly',[StringComparison]::Ordinal))
+    )
+}
+function Invoke-CafeWebApplyProfile {
+    param([Parameter(Mandatory=$true)][string]$ProfileName,[int]$LocalDashboardRevision=0)
+    $run=$ProfileName
+    try{
+        Start-CafeWebProgressStage -Name 'Check profile state and refresh verified snapshot' -Detail 'Checking pending edits and reading the selected profile from the backend.'
+        $pinnedRevision=0
+        if($LocalDashboardRevision -gt 0 -and ($script:CafeHomePlayV2 -or $env:CAFE_WEB_ACTION)){throw 'Local dashboard revision cannot authorize a remote action.'}
+        $revisionText=if($LocalDashboardRevision -gt 0){$LocalDashboardRevision}elseif($script:CafeHomePlayV2){$env:CAFE_HOME_PLAY_V2_REVISION}else{$env:CAFE_WEB_PROFILE_REVISION}
+        if(-not [int]::TryParse([string]$revisionText,[ref]$pinnedRevision) -or $pinnedRevision -lt 1){throw 'The runner did not provide a valid backend-pinned profile revision.'}
+        $snapshot=if($LocalDashboardRevision -le 0){Reset-CafeWebPendingEditsAfterRunnerUpdate -ProfileName $ProfileName -PinnedRevision $pinnedRevision}
+        $pending=Get-CafeWebPendingReason -ProfileName $ProfileName
+        if($pending){Complete-CafeWebProgressStage -Name 'Check profile state and refresh verified snapshot' -Status 'SKIPPED' -Detail $pending;return (New-CafeWebProfileActionEnvelope -State 'SKIPPED' -Summary $pending -Steps @([ordered]@{name='Profile state';status='SKIPPED';detail=$pending}))}
+        if(-not $snapshot){$snapshot=Get-CafeWebActionSnapshot -ProfileName $ProfileName -Revision $pinnedRevision}
+        Complete-CafeWebProgressStage -Name 'Check profile state and refresh verified snapshot' -Status 'SUCCESS' -Detail 'The profile, graphics, and CFG snapshot is ready.'
+        Start-CafeWebProgressStage -Name 'Verify Steam and CS2 target' -Detail 'Checking the Steam installation and unique CS2 config folder. Steam sign-in is optional.'
+        $inventory=Get-PCDiagnostics -AsObject
+        $steamUser=Get-CafeWebActiveSteamUserId
+        $steamPath=[string]$inventory.Steam.Executable
+        $cfgPath=[string]$inventory.CS2.ConfigPath
+        if(-not $steamPath -or $inventory.CS2.Status -cne 'DETECTED' -or -not $cfgPath){
+            $detail='Steam or a unique CS2 installation/config folder could not be detected. Ensure Steam and CS2 are installed, then retry. Steam sign-in is not required. No profile settings were changed.'
+            Complete-CafeWebProgressStage -Name 'Verify Steam and CS2 target' -Status 'SKIPPED' -Detail $detail
+            return (New-CafeWebProfileActionEnvelope -State 'SKIPPED' -Summary $detail -Steps @([ordered]@{name='Steam/CS2 preflight';status='SKIPPED';detail=$detail}))
+        }
+        Complete-CafeWebProgressStage -Name 'Verify Steam and CS2 target' -Status 'SUCCESS' -Detail 'The Steam installation and unique CS2 config target were verified; Steam sign-in is not required.'
+        if($script:CafeHomePlayV2){Confirm-CafeHomePlayLocalGate}
+        Invoke-GamingProfile -ProfileName $ProfileName -WebAction -WebSnapshot $snapshot -WebSteamUserId $steamUser -WebCfgDirectory $cfgPath -WebSteamPath $steamPath
+        $items=@($script:StepResults|Where-Object{$_.Run -eq $run})
+        $steps=@($items|Select-Object -First 24|ForEach-Object{[ordered]@{name=[string]$_.Step;status=[string]$_.Status;detail=[string]$_.Detail}})
+        $outcomes=@($script:RunOutcomes|Where-Object{$_.Run -eq $run})
+        # Keep warnings/skips visible even if after the former eight-row cap.
+        $displayOutcomes=@(@($outcomes|Where-Object{$_.Status -cne 'APPLIED'})+@($outcomes|Where-Object{$_.Status -ceq 'APPLIED'})|Select-Object -First 8)
+        foreach($outcome in $displayOutcomes){
+            $status=switch([string]$outcome.Status){'APPLIED'{'SUCCESS'}'FALLBACK'{'PARTIAL'}'UNVERIFIED'{'PARTIAL'}'SKIPPED'{'SKIPPED'}'FAILED'{'FAILED'}'PENDING'{'PENDING'}default{'PARTIAL'}}
+            $detail=[string]$outcome.Detail
+            if(-not $detail){$detail=[string]$outcome.Actual}
+            $steps+=,[ordered]@{name=[string]$outcome.Setting;status=$status;detail=$detail}
+        }
+        if(-not $steps.Count){$steps=@([ordered]@{name='Apply profile';status='FAILED';detail='CafeLauncher did not report profile steps.'})}
+        # Full internal evidence, never only the bounded display rows.
+        $partial=(@($items|Where-Object{$_.Status -cne 'SUCCESS'}).Count -gt 0 -or
+                  @($outcomes|Where-Object{$_.Status -cne 'APPLIED' -and -not (Test-CafeNonblockingProfileSkip $_)}).Count -gt 0)
+        $successCount=@($steps|Where-Object{$_.status -ceq 'SUCCESS'}).Count
+        $state=if($successCount -eq 0 -and @($steps|Where-Object{$_.status -ceq 'FAILED'}).Count){'FAILED'}elseif($partial -or $successCount -eq 0){'PARTIAL'}else{'COMPLETED'}
+        $summary=$ProfileName+' profile apply finished. Review each reported setting, including any unsupported or still-pending device action.'
+        if(@($outcomes|Where-Object{(Test-CafeNonblockingProfileSkip $_) -and $_.Reason -ceq 'PhysXAutomationDisabled'}).Count){$summary+=' Automatic PhysX selection was skipped; the current setting was left unchanged.'}
+        if(@($outcomes|Where-Object{(Test-CafeNonblockingProfileSkip $_) -and $_.Reason -ceq 'ScalingOverrideManualOnly'}).Count){$summary+=' Scaling override remains manual.'}
+        return (New-CafeWebProfileActionEnvelope -State $state -Summary $summary -Steps $steps)
+    }catch{
+        $activeProgressStage=Get-Variable -Name CafeWebCurrentProgressStage -Scope Script -ValueOnly -ErrorAction SilentlyContinue
+        if($activeProgressStage){Complete-CafeWebProgressStage -Name ([string]$activeProgressStage) -Status 'FAILED' -Detail 'This stage stopped with an error; see the final action result.'}
+        $steps=@($script:StepResults|Where-Object{$_.Run -eq $run}|Select-Object -First 24|ForEach-Object{[ordered]@{name=[string]$_.Step;status=[string]$_.Status;detail=[string]$_.Detail}})
+        $unknown=$steps.Count -gt 0
+        $steps+=,[ordered]@{name='Apply profile';status=$(if($unknown){'PARTIAL'}else{'FAILED'});detail='The action stopped before CafeLauncher could confirm every setting.'}
+        return (New-CafeWebProfileActionEnvelope -State $(if($unknown){'INTERRUPTED'}else{'FAILED'}) -Summary ('CafeLauncher could not confirm the complete '+$ProfileName+' profile apply. '+$_.Exception.Message) -Steps $steps -ExecutionOutcomeKnown:(-not $unknown))
+    }
+}
+function Test-CafeGraphicsManaged{($env:CAFE_MANAGED_LAUNCH -eq '1' -or $env:CAFE_SHARED_VERIFIED_PAYLOAD -eq '1' -or $env:CAFE_HOME_MANAGED_VERSION)}
+function Get-CafeGraphicsOwnerPath{[Environment]::GetFolderPath('LocalApplicationData')}
+function Get-CafeVerifiedGraphicsModulePath {
+param([switch]$ForExecution)
+$expected='4119dd3ef19f5964925a7085c4f819ffc105251d';$e=$expected
+$g=Test-CafeGraphicsManaged
+$s=Join-Path $env:LOCALAPPDATA 'CafeLauncher\graphics-module.ps1'
+$c=$s
+if($g){
+if((Get-CafeGraphicsOwnerPath) -ine $env:LOCALAPPDATA){throw 'Graphics owner path changed.'}
+$c=Join-Path (Split-Path $s) ('graphics-module-'+$e+'.ps1')
+$null=Assert-CafeSetupAssetPath $c $false -Missing
+}
+$r={
+param($p)
+$n=if($g -and $p -ieq $c){8}else{1}
+for($i=0;$i -lt $n;$i++){
+$h=$null
+try{
+if($g){$null=Assert-CafeSetupAssetPath $p $false}
+$h=[IO.FileStream]::new($p,'Open','Read','Read')
+if($h.Length -lt 1 -or $h.Length -gt 8MB){return}
+$m=[IO.MemoryStream]::new()
+try{$h.CopyTo($m);$b=$m.ToArray()}finally{$m.Dispose()}
+if((Get-GitBlobSha $b) -ceq $e){return ,$b}
+return
+}catch [IO.IOException]{if($i+1 -ge $n -or ($_.Exception.GetBaseException().HResult -band 65535) -notin @(32,33)){return}}catch{return}finally{if($h){$h.Dispose()}}
+Start-Sleep -Milliseconds 40
+}
+}
+$v=& $r $c
+if(!$v){
+foreach($p in @((Join-Path (Split-Path $env:CAFE_SCRIPT) 'graphics\ApplyGraphics.ps1'),$s)){
+$v=& $r $p;if($v){break}
+}
+$d=Split-Path $c
+$null=[IO.Directory]::CreateDirectory($d)
+$t=Join-Path $d ('.graphics-'+[guid]::NewGuid().ToString('N')+'.tmp')
+try{
+if(!$v){
+if($g){$v=(Get-CafeHttpBytes 'https://raw.githubusercontent.com/fabjoncela/Cs-script/b0cc06a2ed4ef7421437b1413bd1a4c414a1a912/graphics/ApplyGraphics.ps1' 1MB).Bytes}
+else{
+$u=Add-CafeCacheBust -Uri 'https://raw.githubusercontent.com/fabjoncela/Cs-script/main/graphics/ApplyGraphics.ps1'
+[Net.ServicePointManager]::SecurityProtocol=[Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
+Invoke-WebRequest -Uri $u -OutFile $t -UseBasicParsing -TimeoutSec 12 -ErrorAction Stop
+$v=& $r $t
+}
+}
+if(!$v -or (Get-GitBlobSha $v) -cne $e){throw 'Graphics helper pin mismatch.'}
+$null=[scriptblock]::Create([Text.UTF8Encoding]::new($false,$true).GetString($v))
+if($g){$null=Assert-CafeSetupAssetPath $c $false -Missing}
+[IO.File]::WriteAllBytes($t,$v)
+if(!$g -or !(& $r $c)){try{if([IO.File]::Exists($c)){[IO.File]::Replace($t,$c,[NullString]::Value)}else{[IO.File]::Move($t,$c)}}catch [IO.IOException]{if(!(& $r $c)){throw}}}
+}finally{Remove-Item -LiteralPath $t -Force -EA SilentlyContinue}
+$v=& $r $c
+}
+if(!$v){throw 'Graphics helper not verified.'}
+$k=[scriptblock]::Create([Text.UTF8Encoding]::new($false,$true).GetString($v))
+if($ForExecution){return $k}
+$c
+}
+function Invoke-CafeGraphicsPresetCore {
+param([Parameter(Mandatory=$true)][string]$ModeName,[Parameter(Mandatory=$true)]$Preset,[switch]$WebAction,[string]$ModulePath='')
+if(Test-CafeGraphicsManaged){. (Get-CafeVerifiedGraphicsModulePath -ForExecution)}else{if(!$ModulePath){$ModulePath=Get-CafeVerifiedGraphicsModulePath};. $ModulePath}
+if($WebAction){return (Apply-CS2ModeGraphics -ModeName $ModeName -Preset $Preset -WebAction)}
+return (Apply-CS2ModeGraphics -ModeName $ModeName -Preset $Preset)
+}
+function Invoke-CafeWebApplyGraphics {
+    param([Parameter(Mandatory=$true)][string]$ProfileName,[int]$LocalDashboardRevision=0)
+    $mayHaveChanged=$false
+    try{
+        Start-CafeWebProgressStage -Name 'Check graphics profile state and refresh snapshot' -Detail 'Checking pending edits and reading the selected graphics preset from the backend.'
+        $pinnedRevision=0
+        if($LocalDashboardRevision -gt 0 -and ($script:CafeHomePlayV2 -or $env:CAFE_WEB_ACTION)){throw 'Local dashboard revision cannot authorize a remote action.'}
+        $revisionText=if($LocalDashboardRevision -gt 0){$LocalDashboardRevision}elseif($script:CafeHomePlayV2){$env:CAFE_HOME_PLAY_V2_REVISION}else{$env:CAFE_WEB_PROFILE_REVISION}
+        if(-not [int]::TryParse([string]$revisionText,[ref]$pinnedRevision) -or $pinnedRevision -lt 1){throw 'The runner did not provide a valid backend-pinned profile revision.'}
+        $snapshot=if($LocalDashboardRevision -le 0){Reset-CafeWebPendingEditsAfterRunnerUpdate -ProfileName $ProfileName -PinnedRevision $pinnedRevision}
+        $pending=Get-CafeWebPendingReason -ProfileName $ProfileName
+        if($pending){Complete-CafeWebProgressStage -Name 'Check graphics profile state and refresh snapshot' -Status 'SKIPPED' -Detail $pending;return (New-CafeWebProfileActionEnvelope -State 'SKIPPED' -Summary $pending -Steps @([ordered]@{name='Profile state';status='SKIPPED';detail=$pending}))}
+        if(-not $snapshot){$snapshot=Get-CafeWebActionSnapshot -ProfileName $ProfileName -Revision $pinnedRevision}
+        Complete-CafeWebProgressStage -Name 'Check graphics profile state and refresh snapshot' -Status 'SUCCESS' -Detail 'The selected graphics preset was read from a verified snapshot.'
+        Start-CafeWebProgressStage -Name 'Load and verify graphics helper' -Detail 'Checking the cached helper or downloading the pinned helper if needed.'
+        $cache=Get-CafeVerifiedGraphicsModulePath
+        Complete-CafeWebProgressStage -Name 'Load and verify graphics helper' -Status 'SUCCESS' -Detail 'The graphics helper passed its pinned hash check and loaded.'
+        Start-CafeWebProgressStage -Name 'Apply CS2 video and NVIDIA graphics settings' -Detail 'Applying and verifying the selected graphics preset on this PC.'
+        if($script:CafeHomePlayV2){Confirm-CafeHomePlayLocalGate}
+        $mayHaveChanged=$true
+        $graphics=Invoke-CafeGraphicsPresetCore -ModeName $ProfileName -Preset $snapshot.Graphics -WebAction -ModulePath $cache
+        if(-not $graphics -or -not $graphics.state){throw 'Graphics helper did not return a structured result.'}
+        $graphicsState=[string]$graphics.state
+        $progressState=if($graphicsState -eq 'COMPLETED'){'SUCCESS'}elseif($graphicsState -eq 'PARTIAL'){'PARTIAL'}elseif($graphicsState -eq 'SKIPPED'){'SKIPPED'}else{'FAILED'}
+        Complete-CafeWebProgressStage -Name 'Apply CS2 video and NVIDIA graphics settings' -Status $progressState -Detail ([string]$graphics.summary)
+        return (New-CafeWebProfileActionEnvelope -State ([string]$graphics.state) -Summary ([string]$graphics.summary) -Steps @($graphics.steps) -ExecutionOutcomeKnown ([bool]$graphics.data.executionOutcomeKnown))
+    }catch{
+        $activeProgressStage=Get-Variable -Name CafeWebCurrentProgressStage -Scope Script -ValueOnly -ErrorAction SilentlyContinue
+        if($activeProgressStage){Complete-CafeWebProgressStage -Name ([string]$activeProgressStage) -Status $(if($mayHaveChanged){'PARTIAL'}else{'FAILED'}) -Detail 'This stage stopped before a complete result was confirmed.'}
+        $step=[ordered]@{name='Apply game graphics';status=$(if($mayHaveChanged){'PARTIAL'}else{'FAILED'});detail='The graphics action stopped before a complete result was confirmed.'}
+        return (New-CafeWebProfileActionEnvelope -State $(if($mayHaveChanged){'INTERRUPTED'}else{'FAILED'}) -Summary ('CafeLauncher could not confirm the graphics result. '+$_.Exception.Message) -Steps @($step) -ExecutionOutcomeKnown:(-not $mayHaveChanged))
+    }
+}
+function Test-CafeWebPinnedActionTarget {
+    param([long]$SteamUserId,[string]$SteamPath,[string]$CfgDirectory)
+    $activeUser=Get-CafeWebActiveSteamUserId
+    if($activeUser -ne $SteamUserId){return $false}
+    if([string]::IsNullOrWhiteSpace($SteamPath) -or -not (Test-Path -LiteralPath $SteamPath -PathType Leaf)){return $false}
+    if([string]::IsNullOrWhiteSpace($CfgDirectory) -or $CfgDirectory -notmatch '(?i)\\game\\csgo\\cfg$' -or
+       -not (Test-Path -LiteralPath $CfgDirectory -PathType Container)){return $false}
+    return $true
+}
+function Get-CafeWebActiveSteamUserId {
+    $activeUser=0L
+    try{
+        $activeProcess=Get-ItemProperty -LiteralPath 'HKCU:\Software\Valve\Steam\ActiveProcess' -ErrorAction Stop
+        if($null -ne $activeProcess.ActiveUser -and [long]::TryParse([string]$activeProcess.ActiveUser,[ref]$activeUser)){
+            if($activeUser -lt 0){$activeUser=$activeUser -band 4294967295L}
+        }
+    }catch{}
+    return $activeUser
+}
+function Get-CafeFaceitAcLoginStatus {
+    try{
+        Add-Type -AssemblyName System.Drawing -ErrorAction Stop
+        Add-Type -AssemblyName System.Runtime.WindowsRuntime -ErrorAction Stop
+        Add-Type -AssemblyName UIAutomationClient -ErrorAction Stop
+        if(-not ('CafeLauncherFaceitWindowCapture' -as [type])){
+            $drawingAssembly=[System.Drawing.Bitmap].Assembly.Location
+            Add-Type -TypeDefinition @'
+using System;
+using System.Drawing;
+using System.Drawing.Imaging;
+using System.IO;
+using System.Runtime.InteropServices;
+using System.Text;
+public static class CafeLauncherFaceitWindowCapture {
+    [DllImport("user32.dll")] private static extern IntPtr GetForegroundWindow();
+    [DllImport("user32.dll")] private static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint processId);
+    public static int ForegroundProcessId() {
+        uint processId; GetWindowThreadProcessId(GetForegroundWindow(),out processId); return (int)processId;
+    }
+    public static byte[] CaptureScreenPng(int x,int y,int width,int height) {
+        if(width<160 || height<100 || width>2000 || height>1200) throw new InvalidOperationException("FACEIT Anti-Cheat window is minimized or outside the screen.");
+        using(Bitmap bitmap=new Bitmap(width,height)) using(Graphics graphics=Graphics.FromImage(bitmap)) {
+            graphics.CopyFromScreen(x,y,0,0,new Size(width,height),CopyPixelOperation.SourceCopy);
+            using(MemoryStream stream=new MemoryStream()) { bitmap.Save(stream,ImageFormat.Png); return stream.ToArray(); }
+        }
+    }
+}
+'@ -ReferencedAssemblies $drawingAssembly -ErrorAction Stop
+        }
+        function Wait-CafeWinRtOperation($Operation,[Type]$ResultType){
+            $method=[System.WindowsRuntimeSystemExtensions].GetMethods()|Where-Object{$_.Name -eq 'AsTask' -and $_.IsGenericMethod -and $_.GetParameters().Count -eq 1}|Select-Object -First 1
+            if(-not $method){throw 'Windows OCR async support is unavailable.'}
+            $task=$method.MakeGenericMethod($ResultType).Invoke($null,@($Operation))
+            return $task.GetAwaiter().GetResult()
+        }
+        $faceitProcess=Get-Process -Name 'faceitclient' -ErrorAction SilentlyContinue|Select-Object -First 1
+        if(-not $faceitProcess){return [pscustomobject]@{State='UNKNOWN';Reason='NO_WINDOW';Detail='Open the FACEIT Anti-Cheat window so CafeLauncher can read its login state.'}}
+        $condition=New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::NameProperty,'FACEIT Anti-cheat')
+        $windowElements=[System.Windows.Automation.AutomationElement]::RootElement.FindAll([System.Windows.Automation.TreeScope]::Children,$condition)
+        $faceitElement=@($windowElements|Where-Object{$_.Current.ProcessId -eq $faceitProcess.Id}|Select-Object -First 1)
+        if(-not $faceitElement.Count){return [pscustomobject]@{State='UNKNOWN';Reason='NO_WINDOW';Detail='Open the FACEIT Anti-Cheat window so CafeLauncher can read its login state.'}}
+        $childElements=$faceitElement[0].FindAll([System.Windows.Automation.TreeScope]::Descendants,[System.Windows.Automation.Condition]::TrueCondition)
+        $uiNames=@($childElements|ForEach-Object{[string]$_.Current.Name}|Where-Object{$_})
+        $normalizedUi=[regex]::Replace((($faceitElement[0].Current.Name+' '+($uiNames -join ' ')).ToUpperInvariant()),'[^A-Z0-9]+',' ').Trim()
+        if($normalizedUi -match '\bLOGIN WITH FACEIT\b'){
+            return [pscustomobject]@{State='LOGGED_OUT';Reason='LOGIN_BUTTON';Detail='FACEIT Anti-Cheat is signed out. Sign in there; CafeLauncher is waiting for the account and Connected status.'}
+        }
+        if($normalizedUi -match '\bLOGOUT\b' -and $normalizedUi -match '\bCONNECTED\b' -and $normalizedUi -match '\bWAITING FOR GAME TO LAUNCH\b'){
+            return [pscustomobject]@{State='LOGGED_IN';Reason='ACCOUNT_AND_CONNECTED';Detail='FACEIT Anti-Cheat shows a signed-in account and Connected status.'}
+        }
+        if([CafeLauncherFaceitWindowCapture]::ForegroundProcessId() -ne $faceitProcess.Id){
+            return [pscustomobject]@{State='UNKNOWN';Reason='NEED_FOREGROUND';Detail='Bring the FACEIT Anti-Cheat window to the front so CafeLauncher can verify Connected.'}
+        }
+        $faceitBounds=$faceitElement[0].Current.BoundingRectangle
+        $screenX=[int][Math]::Floor($faceitBounds.Left);$screenY=[int][Math]::Floor($faceitBounds.Top)
+        $screenWidth=[int][Math]::Ceiling($faceitBounds.Width);$screenHeight=[int][Math]::Ceiling($faceitBounds.Height)
+        $pngBytes=[CafeLauncherFaceitWindowCapture]::CaptureScreenPng($screenX,$screenY,$screenWidth,$screenHeight)
+        $streamType=[Windows.Storage.Streams.InMemoryRandomAccessStream,Windows.Storage,ContentType=WindowsRuntime]
+        $writerType=[Windows.Storage.Streams.DataWriter,Windows.Storage,ContentType=WindowsRuntime]
+        $stream=$null;$writer=$null;$bitmap=$null
+        try{
+            $stream=$streamType::new()
+            $writer=$writerType::new($stream)
+            $writer.WriteBytes($pngBytes)
+            $null=Wait-CafeWinRtOperation ($writer.StoreAsync()) ([uint32])
+            $null=Wait-CafeWinRtOperation ($writer.FlushAsync()) ([bool])
+            $writer.DetachStream()|Out-Null
+            $stream.Seek(0)
+            $decoderType=[Windows.Graphics.Imaging.BitmapDecoder,Windows.Graphics.Imaging,ContentType=WindowsRuntime]
+            $decoder=Wait-CafeWinRtOperation ($decoderType::CreateAsync($stream)) $decoderType
+            $bitmapType=[Windows.Graphics.Imaging.SoftwareBitmap,Windows.Graphics.Imaging,ContentType=WindowsRuntime]
+            $bitmap=Wait-CafeWinRtOperation ($decoder.GetSoftwareBitmapAsync()) $bitmapType
+            $engineType=[Windows.Media.Ocr.OcrEngine,Windows.Foundation,ContentType=WindowsRuntime]
+            $engine=$engineType::TryCreateFromUserProfileLanguages()
+            if(-not $engine){return [pscustomobject]@{State='UNKNOWN';Reason='OCR_UNAVAILABLE';Detail='Windows OCR is unavailable for the installed language settings.'}}
+            $resultType=[Windows.Media.Ocr.OcrResult,Windows.Foundation,ContentType=WindowsRuntime]
+            $ocr=Wait-CafeWinRtOperation ($engine.RecognizeAsync($bitmap)) $resultType
+            $normalized=[regex]::Replace(([string]$ocr.Text).ToUpperInvariant(),'[^A-Z0-9]+',' ').Trim()
+            if($normalized -match '\bLOGIN WITH FACEIT\b'){
+                return [pscustomobject]@{State='LOGGED_OUT';Reason='LOGIN_BUTTON';Detail='FACEIT Anti-Cheat is signed out. Sign in there; CafeLauncher is waiting for the account and Connected status.'}
+            }
+            if($normalized -match '\bLOGOUT\b' -and $normalized -match '\bCONNECTED\b' -and $normalized -match '\bWAITING FOR GAME TO LAUNCH\b'){
+                return [pscustomobject]@{State='LOGGED_IN';Reason='ACCOUNT_AND_CONNECTED';Detail='FACEIT Anti-Cheat shows a signed-in account and Connected status.'}
+            }
+            $reason='STATUS_UNRECOGNIZED; login='+[bool]($normalized -match '\bLOGIN WITH FACEIT\b')+' logout='+[bool]($normalized -match '\bLOGOUT\b')+' connected='+[bool]($normalized -match '\bCONNECTED\b')+' waiting='+[bool]($normalized -match '\bWAITING FOR GAME TO LAUNCH\b')
+            return [pscustomobject]@{State='UNKNOWN';Reason=$reason;Detail='CafeLauncher could not verify the FACEIT account and Connected status. Keep the FACEIT Anti-Cheat window open in English.'}
+        }finally{
+            if($bitmap){try{$bitmap.Dispose()}catch{}}
+            if($writer){try{$writer.Dispose()}catch{}}
+            if($stream){try{$stream.Dispose()}catch{}}
+        }
+    }catch{
+        $reason=[regex]::Replace([string]$_.Exception.Message,'[\r\n\t]+',' ')
+        if($reason.Length -gt 240){$reason=$reason.Substring(0,240)}
+        return [pscustomobject]@{State='UNKNOWN';Reason=('READ_ERROR_'+$reason);Detail='CafeLauncher could not read the FACEIT Anti-Cheat window. Keep it open and visible, then retry.'}
+    }
+}
+function Open-CafeFaceitAcClient {
+    $faceitPath=Find-App -Paths @(
+        "$env:ProgramFiles\FACEIT AC\faceitclient.exe",
+        "${env:ProgramFiles(x86)}\FACEIT AC\faceitclient.exe"
+    )
+    if(-not $faceitPath){return $false}
+    Launch-App -Name 'FACEIT Anti-Cheat' -Paths @($faceitPath)
+    return $true
+}
+function Wait-CafeFaceitAcLogin {
+    param([int]$TimeoutSeconds=600)
+    Start-CafeWebProgressStage -Name 'Wait for FACEIT Anti-Cheat login' -Detail 'Waiting for the FACEIT AC window to show a signed-in account and Connected status. Sign in manually if needed.'
+    $deadline=[DateTime]::UtcNow.AddSeconds([Math]::Max(1,$TimeoutSeconds))
+    $lastState=''
+    $lastDetail=''
+    $faceitActivationAttempted=$false
+    while([DateTime]::UtcNow -lt $deadline){
+        $status=Get-CafeFaceitAcLoginStatus
+        if($status.State -ceq 'LOGGED_IN'){
+            Complete-CafeWebProgressStage -Name 'Wait for FACEIT Anti-Cheat login' -Status 'SUCCESS' -Detail 'The FACEIT Anti-Cheat window shows a signed-in account and Connected status.'
+            return $true
+        }
+        if(-not $faceitActivationAttempted -and
+           ($status.State -ceq 'LOGGED_OUT' -or ($status.State -ceq 'UNKNOWN' -and $status.Reason -in @('NO_WINDOW','NEED_FOREGROUND')))){
+            $faceitActivationAttempted=$true
+            $null=Open-CafeFaceitAcClient
+        }
+        if($status.State -cne $lastState -or $status.Detail -cne $lastDetail){
+            Write-CafeWebProgress -Name 'Wait for FACEIT Anti-Cheat login' -Status 'RUNNING' -Detail ([string]$status.Detail)
+            $lastState=[string]$status.State
+            $lastDetail=[string]$status.Detail
+        }
+        Start-Sleep -Seconds 2
+    }
+    Complete-CafeWebProgressStage -Name 'Wait for FACEIT Anti-Cheat login' -Status 'SKIPPED' -Detail 'No profile settings or game files were changed because FACEIT did not show a confirmed signed-in and Connected state within 10 minutes.'
+    return $false
+}
+
+$script:CafeWebProgressSequence=0
+$script:CafeWebProgressTimers=@{}
+function Write-CafeWebProgress {
+    param([Parameter(Mandatory=$true)][string]$Name,[ValidateSet('RUNNING','SUCCESS','PARTIAL','SKIPPED','FAILED','PENDING')][string]$Status,[string]$Detail='')
+    if((Get-Variable DashboardActionCardObserver -Scope Script -ErrorAction Ignore) -and $script:DashboardActionCardObserver){try{if((Get-Variable DashboardActionCardWebRoute -Scope Script -ErrorAction Ignore) -and $script:DashboardActionCardWebRoute){& $script:DashboardActionCardObserver 'WebStep' $script:DashboardActionCardWebRoute $Status $Name}}catch{}}
+    if([string]::IsNullOrWhiteSpace($env:CAFE_WEB_PROGRESS_DIR)){return}
+    try{
+        $tempRoot=[IO.Path]::GetFullPath([IO.Path]::GetTempPath()).TrimEnd('\')+'\'
+        $progressDir=[IO.Path]::GetFullPath([string]$env:CAFE_WEB_PROGRESS_DIR)
+        if(-not $progressDir.StartsWith($tempRoot,[StringComparison]::OrdinalIgnoreCase)){return}
+        if(-not (Test-Path -LiteralPath $progressDir -PathType Container)){[void](New-Item -Path $progressDir -ItemType Directory -Force)}
+        if($Detail.Length -gt 900){$Detail=$Detail.Substring(0,900)}
+        $script:CafeWebProgressSequence++
+        $record=[ordered]@{name=$Name;status=$Status;detail=$Detail}
+        $json=ConvertTo-Json -InputObject $record -Depth 3 -Compress
+        $path=Join-Path $progressDir ('progress-'+$script:CafeWebProgressSequence.ToString('D4')+'.json')
+        $temp=$path+'.tmp'
+        [IO.File]::WriteAllText($temp,$json,(New-Object System.Text.UTF8Encoding($false)))
+        [IO.File]::Move($temp,$path)
+    }catch{
+        Write-Log 'A web-action progress update could not be recorded; the action will continue.' 'WARN'
+    }
+}
+function Start-CafeWebProgressStage {
+    param([Parameter(Mandatory=$true)][string]$Name,[string]$Detail='Started on this PC.')
+    $script:CafeWebProgressTimers[$Name]=[System.Diagnostics.Stopwatch]::StartNew()
+    $script:CafeWebCurrentProgressStage=$Name
+    Write-CafeWebProgress -Name $Name -Status 'RUNNING' -Detail $Detail
+}
+function Complete-CafeWebProgressStage {
+    param([Parameter(Mandatory=$true)][string]$Name,[ValidateSet('SUCCESS','PARTIAL','SKIPPED','FAILED','PENDING')][string]$Status,[string]$Detail='')
+    $elapsed=0.0
+    if($script:CafeWebProgressTimers.ContainsKey($Name)){
+        $timer=$script:CafeWebProgressTimers[$Name]
+        $timer.Stop()
+        $elapsed=$timer.Elapsed.TotalSeconds
+        $script:CafeWebProgressTimers.Remove($Name)
+    }
+    if($script:CafeWebCurrentProgressStage -ceq $Name){$script:CafeWebCurrentProgressStage=$null}
+    $elapsedText=$elapsed.ToString('0.00',[Globalization.CultureInfo]::InvariantCulture)
+    $prefix=if($Detail){$Detail.TrimEnd()+' '}else{''}
+    $timedDetail=$prefix+'Elapsed: '+$elapsedText+' seconds.'
+    Write-CafeWebProgress -Name $Name -Status $Status -Detail $timedDetail
+}
+function Invoke-CafeWebPlayExec {
+    param([Parameter(Mandatory=$true)][string]$ProfileName,[int]$LocalDashboardRevision=0,[ValidateRange(1,110)][int]$Cs2StartTimeoutSeconds=60)
+    $steps=New-Object 'System.Collections.Generic.List[object]'
+    $cfgName=''
+    $cs2Running=$false
+    $steamLaunchRequested=$false
+    $gameCfgWriteStarted=$false
+    $steamLaunchAttempted=$false
+    try{
+        if(-not $script:GamingProfiles.Contains($ProfileName)){throw 'Unknown CafeLauncher profile.'}
+        $profile=$script:GamingProfiles[$ProfileName]
+        $cfgName=[string]$profile.ConfigFile
+        if($cfgName -notmatch '^[A-Za-z0-9_-]+\.cfg$'){throw 'The selected profile CFG name is invalid.'}
+
+        Start-CafeWebProgressStage -Name 'Check pending profile changes and Steam/CS2 session' -Detail 'Checking local profile edits, Steam login, and a unique CS2 config target.'
+        $pinnedRevision=0
+        if($LocalDashboardRevision -gt 0 -and ($script:CafeHomePlayV2 -or $env:CAFE_WEB_ACTION)){throw 'Local dashboard revision cannot authorize a remote action.'}
+        $revisionText=if($LocalDashboardRevision -gt 0){$LocalDashboardRevision}elseif($script:CafeHomePlayV2){$env:CAFE_HOME_PLAY_V2_REVISION}else{$env:CAFE_WEB_PROFILE_REVISION}
+        if(-not [int]::TryParse([string]$revisionText,[ref]$pinnedRevision) -or $pinnedRevision -lt 1){throw 'The runner did not provide a valid backend-pinned profile revision.'}
+        $updatedSnapshot=if($LocalDashboardRevision -le 0){Reset-CafeWebPendingEditsAfterRunnerUpdate -ProfileName $ProfileName -PinnedRevision $pinnedRevision}
+        $queuePath=Get-CafeBackendQueuePath -ProfileName $ProfileName
+        if($script:PendingSync[$ProfileName] -or $script:PendingTarget[$ProfileName] -eq 'GitHubLegacy' -or
+           (Test-Path -LiteralPath $queuePath -PathType Leaf) -or
+           $script:PendingCfgSensitivity.ContainsKey($ProfileName) -or
+           $script:PendingProfileCfgRestore.ContainsKey($ProfileName) -or
+           ($script:CapturedCS2Convars.ContainsKey($ProfileName) -and $script:CapturedCS2Convars[$ProfileName]) -or
+           ($script:CapturedCS2Binds.ContainsKey($ProfileName) -and $script:CapturedCS2Binds[$ProfileName])){
+            Complete-CafeWebProgressStage -Name 'Check pending profile changes and Steam/CS2 session' -Status 'SKIPPED' -Detail 'Pending profile changes need review before Play + Exec.'
+            [void]$steps.Add([ordered]@{name='Profile state';status='SKIPPED';detail='This profile has local changes awaiting review or sync. Open the Windows dashboard to resolve them before Play + Exec.'})
+            return (New-CafeWebPlayExecEnvelope -State 'SKIPPED' -Summary 'No files were changed and Steam was not started because this profile has pending local changes.' -Steps $steps.ToArray() -CfgName $cfgName -Cs2AlreadyRunning $false -SteamLaunchRequested $false)
+        }
+
+        $inventory=Get-PCDiagnostics -AsObject
+        $steamPath=[string]$inventory.Steam.Executable
+        $initialCs2ConfigPath=[string]$inventory.CS2.ConfigPath
+        $activeSteamUser=Get-CafeWebActiveSteamUserId
+        if(-not $inventory.Steam.ActiveSessionPresent -or -not $steamPath -or $activeSteamUser -le 0){
+            Complete-CafeWebProgressStage -Name 'Check pending profile changes and Steam/CS2 session' -Status 'SKIPPED' -Detail 'No active Steam session was found.'
+            [void]$steps.Add([ordered]@{name='Active Steam session';status='SKIPPED';detail='Sign in to Steam in this Windows session, then retry. No files were changed.'})
+            return (New-CafeWebPlayExecEnvelope -State 'SKIPPED' -Summary 'An active Steam session was not detected. No files were changed and Steam was not started.' -Steps $steps.ToArray() -CfgName $cfgName -Cs2AlreadyRunning $false -SteamLaunchRequested $false)
+        }
+        [void]$steps.Add([ordered]@{name='Active Steam session';status='SUCCESS';detail='Steam is active for this Windows user.'})
+        if($inventory.CS2.Status -cne 'DETECTED' -or -not $initialCs2ConfigPath){
+            Complete-CafeWebProgressStage -Name 'Check pending profile changes and Steam/CS2 session' -Status 'SKIPPED' -Detail 'A unique validated CS2 config target was not found.'
+            [void]$steps.Add([ordered]@{name='CS2 config path';status='SKIPPED';detail='No unique validated CS2 config path was found. No files were changed.'})
+            return (New-CafeWebPlayExecEnvelope -State 'SKIPPED' -Summary 'No unique CS2 install was found. No files were changed and Steam was not started.' -Steps $steps.ToArray() -CfgName $cfgName -Cs2AlreadyRunning $false -SteamLaunchRequested $false)
+        }
+        [void]$steps.Add([ordered]@{name='CS2 config path';status='SUCCESS';detail='A unique validated CS2 config path was detected.'})
+        $cs2Running=[bool](Get-Process -Name 'cs2' -ErrorAction SilentlyContinue)
+        Complete-CafeWebProgressStage -Name 'Check pending profile changes and Steam/CS2 session' -Status 'SUCCESS' -Detail 'Steam and the CS2 config target are ready.'
+
+        Start-CafeWebProgressStage -Name 'Fetch and verify profile, graphics, and CFG bundle' -Detail 'Reading the latest backend revision and its matching profile, graphics preset, and CFG.'
+        if($updatedSnapshot){
+            $snapshot=$updatedSnapshot
+            $revision=[int]$snapshot.Revision
+        }else{
+            $revision=$pinnedRevision
+            $snapshot=Get-CafeBackendProfileHistoryRevision -ProfileName $ProfileName -Revision $revision
+        }
+        if($script:BackendRevisions.ContainsKey($ProfileName) -and [int]$snapshot.Revision -lt [int]$script:BackendRevisions[$ProfileName]){
+            Complete-CafeWebProgressStage -Name 'Fetch and verify profile, graphics, and CFG bundle' -Status 'SKIPPED' -Detail 'The backend revision needs review in the Windows dashboard.'
+            [void]$steps.Add([ordered]@{name='Profile snapshot';status='SKIPPED';detail='The backend revision is older than this PC has verified. Open the Windows dashboard to review the restore before retrying.'})
+            return (New-CafeWebPlayExecEnvelope -State 'SKIPPED' -Summary 'The backend profile revision requires review in the Windows dashboard. No files were changed and Steam was not started.' -Steps $steps.ToArray() -CfgName $cfgName -Cs2AlreadyRunning $cs2Running -SteamLaunchRequested $false)
+        }
+        if([string]$snapshot.Source -cne 'Backend'){
+            Complete-CafeWebProgressStage -Name 'Fetch and verify profile, graphics, and CFG bundle' -Status 'SKIPPED' -Detail 'A current primary-backend snapshot was not verified.'
+            [void]$steps.Add([ordered]@{name='Profile snapshot';status='SKIPPED';detail='A current primary-backend snapshot could not be verified. The public mirror and local fallback are not used for this web action.'})
+            return (New-CafeWebPlayExecEnvelope -State 'SKIPPED' -Summary 'The current profile, graphics, and CFG bundle could not be verified from the primary backend. No files were changed and Steam was not started.' -Steps $steps.ToArray() -CfgName $cfgName -Cs2AlreadyRunning $cs2Running -SteamLaunchRequested $false)
+        }
+        $remote=ConvertFrom-Json -InputObject ($snapshot.Profile|ConvertTo-Json -Depth 8 -Compress) -ErrorAction Stop
+        $remote.CfgDownloadUrl=$script:BackendBaseUrl+'/v1/cfg/'+$cfgName
+        [void](Import-ProfileValues -ProfileName $ProfileName -SavedProfile $remote -SourceLabel 'Backend')
+        $script:GraphicsPresets[$ProfileName]=$snapshot.Graphics
+        $script:GamingProfiles[$ProfileName].ScalingMode=[int]$snapshot.Graphics.ScalingMode
+        $script:BackendRevisions[$ProfileName]=[int]$snapshot.Revision
+        $script:BackendSnapshots[$ProfileName]=$snapshot
+        $script:ProfileRefreshStatus[$ProfileName]='Backend'
+        Set-CafeCloudReadSourceDisplay -Source 'Backend'
+        try{Save-ProfileSettings}catch{Write-Log ('Could not cache the verified web-action profile snapshot: '+$_.Exception.Message) 'WARN'}
+        [void]$steps.Add([ordered]@{name='Profile snapshot';status='SUCCESS';detail=('Profile, graphics, and CFG verified together at backend revision '+$snapshot.Revision+'.')})
+        Complete-CafeWebProgressStage -Name 'Fetch and verify profile, graphics, and CFG bundle' -Status 'SUCCESS' -Detail 'The full bundle was verified at one backend revision.'
+
+        Start-CafeWebProgressStage -Name 'Recheck Steam session and CS2 config target' -Detail 'Confirming that the selected Steam account and config folder have not changed.'
+        $cfgDirectory=$initialCs2ConfigPath
+        if(-not (Test-CafeWebPinnedActionTarget -SteamUserId $activeSteamUser -SteamPath $steamPath -CfgDirectory $cfgDirectory)){
+            Complete-CafeWebProgressStage -Name 'Recheck Steam session and CS2 config target' -Status 'SKIPPED' -Detail 'The Steam session or CS2 config target changed; no game CFG files were changed.'
+            [void]$steps.Add([ordered]@{name='PC session recheck';status='SKIPPED';detail='Steam or the CS2 config target changed during setup. No game CFG files were changed.'})
+            return (New-CafeWebPlayExecEnvelope -State 'SKIPPED' -Summary 'The Steam session or CS2 install changed while CafeLauncher prepared the action. No game CFG files were changed and Steam was not started.' -Steps $steps.ToArray() -CfgName $cfgName -Cs2AlreadyRunning $cs2Running -SteamLaunchRequested $false)
+        }
+        [void]$steps.Add([ordered]@{name='PC session recheck';status='SUCCESS';detail='The active Steam session and CS2 config target still match the initial detection.'})
+        Complete-CafeWebProgressStage -Name 'Recheck Steam session and CS2 config target' -Status 'SUCCESS' -Detail 'The Steam session and config target still match.'
+        Start-CafeWebProgressStage -Name 'Install reset baseline CFG' -Detail 'Writing and verifying the known baseline CFG before the profile CFG.'
+        if($script:CafeHomePlayV2){Confirm-CafeHomePlayLocalGate}
+        $gameCfgWriteStarted=$true
+        if(-not (Install-CafePlayExecCfg -Kind Baseline -CfgDirectory $cfgDirectory -WebAction)){
+            Complete-CafeWebProgressStage -Name 'Install reset baseline CFG' -Status 'FAILED' -Detail 'The baseline install was not verified; Steam will not be started.'
+            [void]$steps.Add([ordered]@{name='Reset baseline CFG';status='FAILED';detail='The reset baseline could not be installed and verified. Steam was not started.'})
+            return (New-CafeWebPlayExecEnvelope -State 'INTERRUPTED' -Summary 'The reset baseline install did not return a verified result. Check this PC before retrying; Steam was not launched by a confirmed result.' -Steps $steps.ToArray() -CfgName $cfgName -Cs2AlreadyRunning $cs2Running -SteamLaunchRequested $false -ExecutionOutcomeKnown $false)
+        }
+        [void]$steps.Add([ordered]@{name='Reset baseline CFG';status='SUCCESS';detail='The baseline CFG was installed and verified.'})
+        Complete-CafeWebProgressStage -Name 'Install reset baseline CFG' -Status 'SUCCESS' -Detail 'The baseline CFG was installed and verified.'
+
+        $downloadUrl=[string]$profile.CfgDownloadUrl
+        if($ProfileName -eq 'FabMode' -and [string]::IsNullOrWhiteSpace($downloadUrl)){$downloadUrl=$script:FabCfgCloudUrl}
+        Start-CafeWebProgressStage -Name 'Install selected profile CFG' -Detail 'Writing the selected profile CFG from the verified backend bundle and checking the result.'
+        if($script:CafeHomePlayV2){Confirm-CafeHomePlayLocalGate -ChangesMayExist}
+        $installed=Install-CafePlayExecCfg -Kind Profile -CfgName $cfgName -DownloadUrl $downloadUrl -CloudSnapshot $snapshot -CfgDirectory $cfgDirectory -WebAction
+        if($installed -ne $true){
+            Complete-CafeWebProgressStage -Name 'Install selected profile CFG' -Status 'FAILED' -Detail 'The selected CFG install was not verified; Steam will not be started.'
+            [void]$steps.Add([ordered]@{name='Profile CFG';status='FAILED';detail=($cfgName+' could not be installed and verified. Steam was not started.')})
+            return (New-CafeWebPlayExecEnvelope -State 'INTERRUPTED' -Summary ('The profile CFG '+$cfgName+' install did not return a verified result. Check this PC before retrying; Steam was not launched by a confirmed result.') -Steps $steps.ToArray() -CfgName $cfgName -Cs2AlreadyRunning $cs2Running -SteamLaunchRequested $false -ExecutionOutcomeKnown $false)
+        }
+        [void]$steps.Add([ordered]@{name='Profile CFG';status='SUCCESS';detail=($cfgName+' was installed from the same verified backend snapshot.')})
+        Complete-CafeWebProgressStage -Name 'Install selected profile CFG' -Status 'SUCCESS' -Detail 'The selected profile CFG was installed and verified.'
+
+        $cs2Running=$cs2Running -or [bool](Get-Process -Name 'cs2' -ErrorAction SilentlyContinue)
+        if($cs2Running){
+            Write-CafeWebProgress -Name 'Steam launch' -Status 'SKIPPED' -Detail 'CS2 is already running; the two exec commands are available in the result.'
+            [void]$steps.Add([ordered]@{name='Steam launch';status='SKIPPED';detail='CS2 is already running. Run the two commands shown below in the CS2 developer console, or close CS2 and retry.'})
+            $commands=@('exec cafelauncher_profile_baseline.cfg',('exec '+$cfgName))
+            return (New-CafeWebPlayExecEnvelope -State 'PARTIAL' -Summary 'Both CFG files were installed, but CS2 was already running and could not execute them at startup.' -Steps $steps.ToArray() -CfgName $cfgName -Cs2AlreadyRunning $true -SteamLaunchRequested $false -ConsoleCommands $commands)
+        }
+
+        Start-CafeWebProgressStage -Name 'Start CS2 through Steam' -Detail 'Rechecking the active Steam session, then asking Steam to start CS2.'
+        $activeUserAfter=Get-CafeWebActiveSteamUserId
+        $steamPathAfter=Get-SteamExecutable
+        if($activeUserAfter -ne $activeSteamUser -or -not $steamPathAfter -or
+           -not [string]::Equals($steamPathAfter,$steamPath,[StringComparison]::OrdinalIgnoreCase)){
+            Complete-CafeWebProgressStage -Name 'Start CS2 through Steam' -Status 'SKIPPED' -Detail 'The active Steam session changed; Steam was not started.'
+            [void]$steps.Add([ordered]@{name='Steam launch';status='SKIPPED';detail='The active Steam session changed during setup. CFG files were installed but Steam was not started; check this PC before retrying.'})
+            return (New-CafeWebPlayExecEnvelope -State 'PARTIAL' -Summary 'CFG files were installed, but the active Steam session changed before launch. Steam was not started.' -Steps $steps.ToArray() -CfgName $cfgName -Cs2AlreadyRunning $false -SteamLaunchRequested $false)
+        }
+
+        if($script:CafeHomePlayV2){Confirm-CafeHomePlayLocalGate -ChangesMayExist}
+        $steamLaunchAttempted=$true
+        $launchArgs=@(Start-CafePlayExecInSteam -SteamPath $steamPath -CfgName $cfgName)
+        $steamLaunchRequested=$true
+        Write-CafeWebProgress -Name 'Steam launch' -Status 'RUNNING' -Detail 'Steam accepted the request; waiting for the CS2 process to start.'
+        $cs2Process=Wait-CafeWebCS2Start -TimeoutSeconds $Cs2StartTimeoutSeconds
+        if(-not $cs2Process){
+            Complete-CafeWebProgressStage -Name 'Start CS2 through Steam' -Status 'PARTIAL' -Detail ('Steam accepted the request, but CS2 did not appear within '+$Cs2StartTimeoutSeconds+' seconds.')
+            [void]$steps.Add([ordered]@{name='Steam launch';status='PARTIAL';detail=('Steam accepted the launch request, but CafeLauncher did not detect CS2 within '+$Cs2StartTimeoutSeconds+' seconds. The CFG files were installed; check Steam and CS2 before retrying.')})
+            return (New-CafeWebPlayExecEnvelope -State 'INTERRUPTED' -Summary 'The CFG files were installed, but CS2 startup could not be confirmed. Check this PC before retrying.' -Steps $steps.ToArray() -CfgName $cfgName -Cs2AlreadyRunning $false -SteamLaunchRequested $steamLaunchRequested -ExecutionOutcomeKnown $false)
+        }
+        Complete-CafeWebProgressStage -Name 'Start CS2 through Steam' -Status 'SUCCESS' -Detail 'CS2 started after Steam accepted the request. The profile CFG was supplied at startup; individual in-game values are not read back.'
+        [void]$steps.Add([ordered]@{name='Steam launch';status='SUCCESS';detail='CS2 started after Steam accepted the request. CafeLauncher supplied the reset baseline and selected profile CFG at startup; this confirms launch, not each in-game setting. Persistent Steam launch options were unchanged.'})
+        return (New-CafeWebPlayExecEnvelope -State 'COMPLETED' -Summary 'The verified profile CFGs were installed and CS2 started through Steam. Check the in-game values if a setting still looks wrong.' -Steps $steps.ToArray() -CfgName $cfgName -Cs2AlreadyRunning $false -SteamLaunchRequested $steamLaunchRequested)
+    }catch{
+        $activeProgressStage=Get-Variable -Name CafeWebCurrentProgressStage -Scope Script -ValueOnly -ErrorAction SilentlyContinue
+        if($activeProgressStage){Complete-CafeWebProgressStage -Name ([string]$activeProgressStage) -Status $(if($gameCfgWriteStarted -or $steamLaunchAttempted){'PARTIAL'}else{'FAILED'}) -Detail 'This stage stopped before a complete result was confirmed.'}
+        [void]$steps.Add([ordered]@{name='Play + Exec';status='FAILED';detail='The action stopped on this PC before a verified launch result was obtained.'})
+        Write-Log ('Web Play + Exec stopped for '+$ProfileName+': '+$_.Exception.Message) 'ERROR'
+        $unknown=($gameCfgWriteStarted -or $steamLaunchAttempted)
+        $state=if($unknown){'INTERRUPTED'}else{'FAILED'}
+        $summary=if($unknown){'Play + Exec stopped without a complete local result. Check the CFG files and Steam on this PC before retrying.'}else{'Play + Exec could not start. Review the local CafeLauncher log before retrying.'}
+        return (New-CafeWebPlayExecEnvelope -State $state -Summary $summary -Steps $steps.ToArray() -CfgName $(if($cfgName){$cfgName}else{'fab.cfg'}) -Cs2AlreadyRunning $cs2Running -SteamLaunchRequested $steamLaunchRequested -ExecutionOutcomeKnown (-not $unknown))
+    }
+}
+function Get-CafeDoAllSteamClientState {
+    $self=[Diagnostics.Process]::GetCurrentProcess()
+    try{$session=$self.SessionId}finally{$self.Dispose()}
+    $clients=@(Get-Process -Name 'steam' -ErrorAction SilentlyContinue)
+    if(-not $clients.Count){return 'closed'}
+    foreach($client in $clients){
+        try{if(-not $client.HasExited -and $client.SessionId -eq $session){return 'running'}}catch{}
+    }
+    return 'other-session'
+}
+function Write-CafeHomeDoAllDetail([string]$Detail) {
+    if(-not $script:CafeHomeDoAllDetailV1 -or -not $script:CafeHomeDoAllStage -or
+       $Detail -ceq $script:CafeHomeDoAllLastDetail -or
+       $Detail -cnotin @('opening_steam','steam_started','steam_ready','steam_already_running','steam_ready_after_launch',
+                        'waiting_faceit','waiting_faceit_ac')){return}
+    try{
+        [IO.File]::WriteAllText($script:CafeHomeDoAllStage+'.detail',$Detail,[Text.Encoding]::ASCII)
+        $script:CafeHomeDoAllLastDetail=$Detail
+    }catch{}
+}
+function Wait-CafeDoAllSteamSession {
+    param([ValidateRange(1,60)][int]$TimeoutSeconds=45)
+    $clock=[Diagnostics.Stopwatch]::StartNew()
+    $launchRequested=$false
+    $lock=$null
+    $held=$false
+    try{
+        if($script:CafeHomePlayV2){Confirm-CafeHomePlayLocalGate}
+        if(Test-CafeHomeCS2Session){return @{Status='cs2';UserId=0L}}
+        $state=Get-CafeDoAllSteamClientState
+        if($state -ceq 'running'){
+            $user=Get-CafeWebActiveSteamUserId
+            if($user -gt 0){
+                Write-CafeHomeDoAllDetail 'steam_already_running'
+                return @{Status='ready';UserId=$user}
+            }
+        }
+        if($state -ceq 'other-session'){return @{Status='other-session';UserId=0L}}
+        if($state -ceq 'closed'){
+            if($script:CafeHomePlayV2 -and -not (Test-CafeHomePlayConfiguration 'open-steam')){
+                return @{Status='open-not-allowed';UserId=0L}
+            }
+            if(-not (Test-CafeHomeUnlockedDesktop)){return @{Status='desktop-not-ready';UserId=0L}}
+            $lock=[Threading.Mutex]::new($false,'Local\CafeLauncher.DoAllSteamStart')
+            try{$held=$lock.WaitOne(0)}catch [Threading.AbandonedMutexException]{$held=$true}
+            if($held -and (Get-CafeDoAllSteamClientState) -ceq 'closed'){
+                $steam=Get-SteamExecutable
+                if(-not $steam -or [IO.Path]::GetFileName($steam) -ine 'steam.exe' -or -not (Test-Path -LiteralPath $steam -PathType Leaf)){
+                    return @{Status='not-installed';UserId=0L}
+                }
+                if($script:CafeHomePlayV2){
+                    Confirm-CafeHomePlayLocalGate
+                    if(-not (Test-CafeHomePlayConfiguration 'open-steam')){return @{Status='open-not-allowed';UserId=0L}}
+                }
+                if(Test-CafeHomeCS2Session){return @{Status='cs2';UserId=0L}}
+                if((Get-CafeDoAllSteamClientState) -ceq 'closed'){
+                    Write-CafeWebProgress -Name 'Check Steam session' -Status 'RUNNING' -Detail 'Opening Steam once and waiting for its signed-in session.'
+                    try{
+                        Write-CafeHomeDoAllDetail 'opening_steam'
+                        Start-Process -FilePath $steam -ErrorAction Stop
+                        $launchRequested=$true
+                        Write-CafeHomeDoAllDetail 'steam_started'
+                        if($script:CafeHomePlayV2){$script:CafeHomeDoAllChangesMayExist=$true}
+                    }catch{return @{Status='launch-unconfirmed';UserId=0L}}
+                }
+            }
+        }
+        Write-CafeWebProgress -Name 'Check Steam session' -Status 'RUNNING' -Detail 'Waiting for Steam to finish opening. Sign in on this PC only if Steam asks.'
+        do{
+            if($script:CafeHomePlayV2){Confirm-CafeHomePlayLocalGate}
+            if(Test-CafeHomeCS2Session){return @{Status='cs2';UserId=0L}}
+            $state=Get-CafeDoAllSteamClientState
+            if($state -ceq 'other-session'){return @{Status='other-session';UserId=0L}}
+            if($state -ceq 'running'){
+                $user=Get-CafeWebActiveSteamUserId
+                if($user -gt 0){
+                    if($launchRequested){Write-CafeHomeDoAllDetail 'steam_ready_after_launch'}
+                    else{Write-CafeHomeDoAllDetail 'steam_ready'}
+                    return @{Status='ready';UserId=$user}
+                }
+            }
+            if($clock.Elapsed.TotalSeconds -ge $TimeoutSeconds){break}
+            Start-Sleep -Milliseconds 750
+        }while($true)
+        if($state -ceq 'running'){return @{Status='waiting-for-sign-in';UserId=0L}}
+        if($launchRequested -or -not $held){return @{Status='not-ready-in-time';UserId=0L}}
+        return @{Status='closed';UserId=0L}
+    }finally{
+        if($held){$lock.ReleaseMutex()}
+        if($lock){$lock.Dispose()}
+    }
+}
+function Get-CafeDoAllFaceitBlockerText([string]$Reason) {
+    switch -CaseSensitive ($Reason){
+        'faceit_setup' {'Check the selected profile FACEIT name, Chrome, Anti-Cheat and the verified helper in Cafe Settings.'}
+        'faceit_setup_expected' {'Cafe could not verify the expected FACEIT name for this profile. Save its correct name in Cafe Settings.'}
+        'faceit_setup_chrome' {'Cafe could not find or verify Chrome. Check the Chrome installation.'}
+        'faceit_setup_runtime' {'Cafe could not find or verify the Portable AutoHotkey runtime. Check Cafe FACEIT Settings.'}
+        'faceit_setup_anticheat' {'Cafe could not find or verify the FACEIT Anti-Cheat executable. Check its installation.'}
+        'faceit_setup_probe' {'Cafe could not prepare the FACEIT session-check helper. Check the helper/runtime in Cafe FACEIT Settings.'}
+        'faceit_setup_login' {'Cafe could not start logFc after the session check. Check its login settings and whether another logFc run is active.'}
+        'faceit_website_unverified' {'Cafe could not verify the selected account on the FACEIT website. Open FACEIT in Chrome and check the account.'}
+        'faceit_wrong_account' {'FACEIT showed a different account. Switch to the account for this Cafe profile before retrying.'}
+        'faceit_ac_unverified' {'Cafe could not verify the selected account in FACEIT Anti-Cheat. Open its window and check the account.'}
+        'faceit_ac_not_connected' {'The selected account in FACEIT Anti-Cheat was not Connected. Check the client before retrying.'}
+        'faceit_manual_timeout' {'The manual verification window ended. Finish signing in to FACEIT and Anti-Cheat on the PC, then retry.'}
+        default {'Cafe stopped before confirming FACEIT readiness. Check the PC before retrying.'}
+    }
+}
+function Get-CafeDoAllAntiCheatState($Context) {
+    try{
+        $arguments='/ErrorStdOut "'+$Context.Helper+'" verify_anticheat "'+$Context.Client+'" "'+$Context.Expected+'"'
+        $worker=Invoke-CafeFaceitHelperExit -Runtime $Context.Runtime -Arguments $arguments -TimeoutMs 3500
+        if($worker.Status -cne 'Exited'){return 'faceit_ac_unverified'}
+        switch($worker.ExitCode){
+            22 {return 'ready'}
+            24 {return 'faceit_ac_not_connected'}
+            default {return 'faceit_ac_unverified'}
+        }
+    }catch{return 'faceit_ac_unverified'}
+}
+function Test-CafeDoAllWebsiteProof($Context,$Proof) {
+    if($Proof -isnot [hashtable] -or $Proof.Count -ne 4 -or -not $Proof.ContainsKey('Profile') -or -not $Proof.ContainsKey('Expected') -or
+       -not $Proof.ContainsKey('Tick') -or -not $Proof.ContainsKey('Steam') -or $Context -isnot [hashtable] -or -not $Context.ContainsKey('Profile') -or
+       -not $Context.ContainsKey('Expected') -or -not $Context.ContainsKey('Steam') -or $Proof.Profile -isnot [string] -or
+       $Proof.Expected -isnot [string] -or $Proof.Tick -isnot [long] -or $Context.Profile -isnot [string] -or
+       $Context.Expected -isnot [string] -or -not [string]::Equals($Proof.Profile,$Context.Profile,[StringComparison]::Ordinal) -or
+       -not [string]::Equals($Proof.Expected,$Context.Expected,[StringComparison]::Ordinal) -or $Proof.Steam -isnot [long] -or $Proof.Steam -le 0 -or $Proof.Steam -ne $Context.Steam -or
+       (Get-CafeWebActiveSteamUserId) -ne $Proof.Steam -or (Test-CafeHomeCS2Session)){return $false}
+    $now=[Diagnostics.Stopwatch]::GetTimestamp()
+    return ($Proof.Tick -ge 0 -and $Proof.Tick -le $now -and ($now-$Proof.Tick) -lt (60L*[Diagnostics.Stopwatch]::Frequency))
+}
+function Get-CafeDoAllFaceitSession($Context,$WebsiteProof=$null) {
+    $ac=Get-CafeDoAllAntiCheatState $Context
+    if($ac -cne 'ready'){return $ac}
+    try{
+        $freshProof=Test-CafeDoAllWebsiteProof $Context $WebsiteProof
+        $website=Get-FaceitWebsiteSessionResult -Runtime $Context.Runtime -Helper $Context.Helper -Chrome $Context.Chrome -Excluded 'existing' -Expected $Context.Expected -WaitMs 1200 -ExistingOnly -DistinguishWorkerTimeout:$freshProof
+        if($website -eq 0){return 'ready'}
+        if($website -eq 21){return 'faceit_wrong_account'}
+        # A completed read-only probe can lose the active website tab after
+        # OAuth. Fresh exact proof from this invocation is not a cached login.
+        if($website -is [int] -and $website -eq 20 -and $freshProof -and (Test-CafeDoAllWebsiteProof $Context $WebsiteProof)){return 'ready'}
+    }catch{}
+    return 'faceit_website_unverified'
+}
+function Confirm-CafeDoAllFaceit([string]$ProfileName,[long]$SteamUserId,[switch]$LocalDashboard) {
+    $ctx=$null
+    $setupReason='faceit_setup_expected'
+    try{
+        $expected=Get-FaceitExpectedAccount -ProfileName $ProfileName
+        if($expected -cnotmatch '^[A-Za-z0-9_-]{1,32}$'){throw 'Invalid selected profile FACEIT name.'}
+        $setupReason='faceit_setup_chrome'
+        $chrome=Get-ChromePath
+        if(-not $chrome){throw 'Chrome unavailable.'}
+        $setupReason='faceit_setup_runtime'
+        $runtime=Get-FaceitPortableRuntimePath
+        if(-not $runtime -or -not (Test-Path -LiteralPath $runtime -PathType Leaf)){throw 'FACEIT runtime unavailable.'}
+        $setupReason='faceit_setup_anticheat'
+        $client=Find-App -Paths @("$env:ProgramFiles\FACEIT AC\faceitclient.exe","${env:ProgramFiles(x86)}\FACEIT AC\faceitclient.exe")
+        if(-not $client){throw 'Anti-Cheat unavailable.'}
+        $setupReason='faceit_setup_probe'
+        $helper=Get-FaceitLoginHelperPath -ReadOnlyProbe
+        if(-not $helper){throw 'Session-check helper unavailable.'}
+        $ctx=@{Profile=$ProfileName;Expected=$expected;Steam=$SteamUserId;Chrome=$chrome;Client=$client;Runtime=$runtime;Helper=$helper}
+    }catch{
+        # Only local Do All gains specific bounded text; existing remote reason
+        # contract remains closed. Never emit exception paths/account names.
+        return @{Status=$(if($LocalDashboard){$setupReason}else{'faceit_setup'})}
+    }
+    $reason=Get-CafeDoAllFaceitSession $ctx
+    if($reason -ceq 'ready'){return @{Status='ready';Context=$ctx;Reused=$true}}
+    if($reason -ceq 'faceit_wrong_account'){return @{Status=$reason}}
+    if((Get-CafeWebActiveSteamUserId) -ne $SteamUserId -or (Test-CafeHomeCS2Session)){return @{Status='desktop-changed'}}
+    $loginReason='';$websiteProof=$null
+    if($script:CafeHomePlayV2){
+        Confirm-CafeHomePlayLocalGate
+        $script:CafeHomeDoAllChangesMayExist=$true
+    }
+    $env:CAFE_LOGFC_HOST_PID=[string]$PID
+    $login=if($LocalDashboard){Start-FaceitLogfc -ProfileName $ProfileName -WebAction -DoAllReason ([ref]$loginReason) -DoAllWebsiteProof ([ref]$websiteProof) -DoAllSteamUserId $SteamUserId}
+           else{Start-FaceitLogfc -ProfileName $ProfileName -WebAction -DoAllReason ([ref]$loginReason)}
+    if(-not $login -or -not $login.result -or -not $login.result.data -or $login.result.data.executionOutcomeKnown -ne $true){
+        return @{Status='unknown'}
+    }
+    if($login.state -ceq 'COMPLETED'){return @{Status='ready';Context=$ctx;Reused=$false}}
+    if($loginReason -ceq 'faceit_wrong_account'){return @{Status=$loginReason}}
+    if($loginReason -ceq 'faceit_setup'){return @{Status=$(if($LocalDashboard){'faceit_setup_login'}else{$loginReason})}}
+    # Only the local GUI can carry same-run exact website evidence into its
+    # bounded manual wait. Remote/public behavior remains unchanged.
+    if(-not $LocalDashboard -or $loginReason -cne 'faceit_ac_unverified' -or
+       @($login.result.steps|Where-Object{$null -ne $_ -and $_.name -ceq 'FACEIT website' -and $_.status -ceq 'SUCCESS'}).Count -ne 1 -or
+       -not (Test-CafeDoAllWebsiteProof $ctx $websiteProof)){$websiteProof=$null}
+    Write-CafeHomeDoAllDetail 'waiting_faceit'
+    Start-CafeWebProgressStage -Name 'Finish FACEIT sign-in' -Detail 'Complete any prompts in Chrome and open FACEIT Anti-Cheat on the PC. Cafe will recheck for 30 seconds.'
+    $clock=[Diagnostics.Stopwatch]::StartNew()
+    do{
+        if($script:CafeHomePlayV2){Confirm-CafeHomePlayLocalGate}
+        if((Get-CafeWebActiveSteamUserId) -ne $SteamUserId -or (Test-CafeHomeCS2Session)){return @{Status='desktop-changed'}}
+        $reason=Get-CafeDoAllFaceitSession $ctx $websiteProof
+        if($reason -ceq 'ready'){return @{Status='ready';Context=$ctx;Reused=$false}}
+        if($reason -ceq 'faceit_wrong_account'){return @{Status=$reason}}
+        if($reason -cin @('faceit_ac_unverified','faceit_ac_not_connected')){Write-CafeHomeDoAllDetail 'waiting_faceit_ac'}
+        else{Write-CafeHomeDoAllDetail 'waiting_faceit'}
+        if($clock.Elapsed.TotalSeconds -ge 30){break}
+        Start-Sleep -Milliseconds 850
+    }while($true)
+    return @{Status=$reason}
+}
+function Write-CafeHomeDoAllOutcome([int]$Bits) {
+    if(-not $script:CafeHomeDoAllOutcomesV1 -or -not $script:CafeHomeDoAllStage -or $Bits -lt 0 -or $Bits -gt 7){return}
+    $destination=$script:CafeHomeDoAllStage+'.outcome'
+    $pending=$destination+'.tmp'
+    try{
+        [IO.File]::WriteAllText($pending,[string]$Bits,[Text.Encoding]::ASCII)
+        if([IO.File]::Exists($destination)){[IO.File]::Replace($pending,$destination,[NullString]::Value)}
+        else{[IO.File]::Move($pending,$destination)}
+    }catch{
+    }
+}
+function Test-CafeWebDoAllOptionalFaceitEnabled {
+    return $true
+}
+function Get-CafeWebDoAllCredentialPresence([string]$ProfileName) {
+    try {
+        $cache=Get-FaceitCredentialCacheFile -ProfileName $ProfileName
+        $marker=Get-FaceitCredentialDeleteMarker -ProfileName $ProfileName
+        $repoDirectory=Join-Path $script:FaceitCredentialRepoPath 'credentials'
+        $repo=Join-Path $repoDirectory ($ProfileName+'.json')
+        foreach($directory in @($script:FaceitCredentialCachePath,$script:FaceitCredentialRepoPath,$repoDirectory)){
+            try{$parent=Get-Item -LiteralPath $directory -Force -ErrorAction Stop}
+            catch [System.Management.Automation.ItemNotFoundException]{continue}
+            if($parent -isnot [IO.DirectoryInfo] -or ($parent.Attributes -band [IO.FileAttributes]::ReparsePoint)){return 'unverified'}
+        }
+        $saved=$false
+        foreach($path in @($cache,$marker,$repo)){
+            try{$item=Get-Item -LiteralPath $path -Force -ErrorAction Stop}
+            catch [System.Management.Automation.ItemNotFoundException]{continue}
+            if($item -isnot [IO.FileInfo] -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)){return 'unverified'}
+            if($path -ne $marker){$saved=$true}
+        }
+        if($saved){return 'present'}
+        return 'missing'
+    }catch{return 'unverified'}
+}
+function Invoke-CafeWebDoAll {
+    param([Parameter(Mandatory=$true)][string]$ProfileName,[switch]$PublicWebRunner,[int]$LocalDashboardRevision=0)
+    $steps=New-Object 'System.Collections.Generic.List[object]'
+    $startedActions=0
+    $confirmedSteps=0
+    $hadPartial=$false;$physxSkipped=$false
+    $script:CafeDoAllBlocker=''
+    Write-CafeHomeDoAllOutcome 0
+    $faceitAttempted=$false
+    try{
+        if($LocalDashboardRevision -gt 0 -and ($script:CafeHomePlayV2 -or $PublicWebRunner -or $env:CAFE_WEB_ACTION)){throw 'Local dashboard Do All cannot authorize a remote action.'}
+        Start-CafeWebProgressStage -Name 'Check Steam session' -Detail 'Checking for an active signed-in Steam account before changing profile settings.'
+        $steamSession=Wait-CafeDoAllSteamSession
+        $initialSteamUser=$steamSession.UserId
+        if($steamSession.Status -cne 'ready' -or $initialSteamUser -le 0){
+            $script:CafeDoAllBlocker='steam_'+[string]$steamSession.Status
+            $reason=switch($steamSession.Status){
+                'waiting-for-sign-in' {'Steam is open but did not expose a signed-in session. If Steam is showing a sign-in prompt, finish it on this PC.'}
+                'not-installed' {'Steam was closed and Cafe could not find its executable. Open Steam manually.'}
+                'open-not-allowed' {'Steam is closed. Open it yourself or enable Open Steam in the paired PC settings.'}
+                'other-session' {'Steam is running in another Windows session. Open it in this session.'}
+                'desktop-not-ready' {'Unlock Windows before asking Do All to open Steam.'}
+                'launch-unconfirmed' {'Cafe could not confirm the Steam launch. Check Steam before retrying.'}
+                'not-ready-in-time' {'Steam did not become ready in time. Check whether it is still starting, updating, or showing a prompt.'}
+                'cs2' {'Close CS2 before running Do All.'}
+                default {'Steam is closed. Open Steam and let it finish loading.'}
+            }
+            $detail=$reason+' No FACEIT or profile actions ran.'
+            Complete-CafeWebProgressStage -Name 'Check Steam session' -Status 'SKIPPED' -Detail $detail
+            [void]$steps.Add([ordered]@{name='Steam session';status='SKIPPED';detail=$detail})
+            $certain=$steamSession.Status -cne 'launch-unconfirmed'
+            $state=if($certain){'SKIPPED'}else{'INTERRUPTED'}
+            return (New-CafeWebProfileActionEnvelope -State $state -Summary $detail -Steps $steps.ToArray() -ExecutionOutcomeKnown:$certain)
+        }
+        if(Test-CafeHomeCS2Session){
+            $script:CafeDoAllBlocker='steam_cs2'
+            $detail='Close CS2 before running Do All. No profile or FACEIT actions ran.'
+            Complete-CafeWebProgressStage -Name 'Check Steam session' -Status 'SKIPPED' -Detail $detail
+            return (New-CafeWebProfileActionEnvelope -State 'SKIPPED' -Summary $detail -Steps $steps.ToArray())
+        }
+        $target=Get-PCDiagnostics -AsObject
+        if(-not $target.Steam.ActiveSessionPresent -or -not $target.Steam.Executable -or
+            $target.CS2.Status -cne 'DETECTED' -or -not $target.CS2.ConfigPath){
+            $script:CafeDoAllBlocker='steam_target-unverified'
+            $detail='No signed-in Steam client and unique validated CS2 config target were found. No logFc or profile actions ran.'
+            Complete-CafeWebProgressStage -Name 'Check Steam session' -Status 'SKIPPED' -Detail $detail
+            [void]$steps.Add([ordered]@{name='Steam and CS2 target';status='SKIPPED';detail=$detail})
+            return (New-CafeWebProfileActionEnvelope -State 'SKIPPED' -Summary $detail -Steps $steps.ToArray())
+        }
+        Complete-CafeWebProgressStage -Name 'Check Steam session' -Status 'SUCCESS' -Detail 'An active signed-in Steam account was found.'
+        [void]$steps.Add([ordered]@{name='Steam session';status='SUCCESS';detail='An active signed-in Steam account was found.'})
+        if($script:CafeHomePlayV2){
+            Confirm-CafeHomePlayLocalGate
+            [IO.File]::WriteAllText($script:CafeHomeDoAllStage,'1')
+        }
+        $credentialPresence=if($LocalDashboardRevision -gt 0 -and -not (Test-FaceitAutomationEnabled)){'disabled'}
+            elseif(($PublicWebRunner -or $LocalDashboardRevision -gt 0) -and -not $script:CafeHomePlayV2 -and (Test-CafeWebDoAllOptionalFaceitEnabled)){Get-CafeWebDoAllCredentialPresence $ProfileName}else{'required'}
+        $skipFaceit=$credentialPresence -cin @('missing','disabled')
+        if($skipFaceit){
+            $faceitDetail=if($credentialPresence -ceq 'disabled'){'Skipped logFc: FACEIT assistance is disabled in this PC mode. FACEIT and Anti-Cheat readiness were not verified.'}
+                else{'Skipped logFc: no FACEIT credentials are saved for this profile on this PC. FACEIT and Anti-Cheat readiness were not verified.'}
+            Start-CafeWebProgressStage -Name 'Verify FACEIT session' -Detail 'Checking whether the selected profile has saved FACEIT credentials.'
+            Complete-CafeWebProgressStage -Name 'Verify FACEIT session' -Status 'SKIPPED' -Detail $faceitDetail
+            [void]$steps.Add([ordered]@{name='FACEIT verification';status='SKIPPED';detail=$faceitDetail})
+        }elseif($credentialPresence -ceq 'unverified'){
+            $detail='Cafe could not check whether FACEIT credentials are saved for this profile. No profile or graphics settings were applied and CS2 was not started.'
+            Start-CafeWebProgressStage -Name 'Verify FACEIT session' -Detail 'Checking whether the selected profile has saved FACEIT credentials.'
+            Complete-CafeWebProgressStage -Name 'Verify FACEIT session' -Status 'FAILED' -Detail $detail
+            [void]$steps.Add([ordered]@{name='FACEIT verification';status='FAILED';detail=$detail})
+            return (New-CafeWebProfileActionEnvelope -State 'FAILED' -Summary $detail -Steps $steps.ToArray())
+        }else{
+            Start-CafeWebProgressStage -Name 'Verify FACEIT session' -Detail 'Checking for the selected account before using logFc.'
+            $faceitAttempted=$true
+            $faceit=Confirm-CafeDoAllFaceit -ProfileName $ProfileName -SteamUserId $initialSteamUser -LocalDashboard:($LocalDashboardRevision -gt 0)
+            if($faceit.Status -cne 'ready'){
+                $script:CafeDoAllBlocker=[string]$faceit.Status
+                $known=$faceit.Status -cne 'unknown'
+                $detail=if($faceit.Status -ceq 'desktop-changed'){'The Steam account changed or CS2 started during FACEIT verification.'}
+                        else{Get-CafeDoAllFaceitBlockerText $faceit.Status}
+                $detail+=' No profile or graphics settings were applied and CS2 was not started.'
+                $progressStage=if($script:CafeWebCurrentProgressStage){$script:CafeWebCurrentProgressStage}else{'Verify FACEIT session'}
+                Complete-CafeWebProgressStage -Name $progressStage -Status 'FAILED' -Detail $detail
+                [void]$steps.Add([ordered]@{name='FACEIT verification';status='FAILED';detail=$detail})
+                $state=if($known){'FAILED'}else{'INTERRUPTED'}
+                return (New-CafeWebProfileActionEnvelope -State $state -Summary $detail -Steps $steps.ToArray() -ExecutionOutcomeKnown:$known)
+            }
+            $progressStage=if($script:CafeWebCurrentProgressStage){$script:CafeWebCurrentProgressStage}else{'Verify FACEIT session'}
+            $faceitDetail=if($faceit.Reused){'Reused the verified FACEIT website and connected Anti-Cheat session.'}else{'Verified the selected account on the website and in connected Anti-Cheat.'}
+            Complete-CafeWebProgressStage -Name $progressStage -Status 'SUCCESS' -Detail $faceitDetail
+            [void]$steps.Add([ordered]@{name='FACEIT verification';status='SUCCESS';detail=$faceitDetail})
+        }
+        foreach($action in @(
+            [pscustomobject]@{Name='Apply Profile';Call={if($LocalDashboardRevision -gt 0){Invoke-CafeWebApplyProfile -ProfileName $ProfileName -LocalDashboardRevision $LocalDashboardRevision}else{Invoke-CafeWebApplyProfile -ProfileName $ProfileName}}},
+            [pscustomobject]@{Name='Game Graphics';Call={if($LocalDashboardRevision -gt 0){Invoke-CafeWebApplyGraphics -ProfileName $ProfileName -LocalDashboardRevision $LocalDashboardRevision}else{Invoke-CafeWebApplyGraphics -ProfileName $ProfileName}}},
+            [pscustomobject]@{Name='Play + Settings';Call={if($LocalDashboardRevision -gt 0){Invoke-CafeWebPlayExec -ProfileName $ProfileName -LocalDashboardRevision $LocalDashboardRevision}else{Invoke-CafeWebPlayExec -ProfileName $ProfileName}}}
+        )){
+            if((Get-CafeWebActiveSteamUserId) -ne $initialSteamUser -or (Test-CafeHomeCS2Session)){
+                $detail='The Steam account changed or CS2 started during Do All. No later steps were run.'
+                [void]$steps.Add([ordered]@{name=$action.Name;status='SKIPPED';detail=$detail})
+                $stopState=if($startedActions){'PARTIAL'}else{'SKIPPED'}
+                return (New-CafeWebProfileActionEnvelope -State $stopState -Summary $detail -Steps $steps.ToArray())
+            }
+            if($script:CafeHomePlayV2){Confirm-CafeHomePlayLocalGate -ChangesMayExist:($startedActions -gt 0)}
+            if($action.Name -ceq 'Play + Settings' -and -not $skipFaceit){
+                $ac=Get-CafeDoAllAntiCheatState $faceit.Context
+                if($ac -cne 'ready'){
+                    $script:CafeDoAllBlocker=$ac
+                    $detail=(Get-CafeDoAllFaceitBlockerText $ac)+' CS2 was not launched.'
+                    [void]$steps.Add([ordered]@{name=$action.Name;status='SKIPPED';detail=$detail})
+                    return (New-CafeWebProfileActionEnvelope -State 'PARTIAL' -Summary $detail -Steps $steps.ToArray())
+                }
+                if((Get-CafeWebActiveSteamUserId) -ne $initialSteamUser -or (Test-CafeHomeCS2Session)){
+                    $detail='The Steam account changed or CS2 started during the final Anti-Cheat check. Cafe did not launch CS2.'
+                    [void]$steps.Add([ordered]@{name=$action.Name;status='SKIPPED';detail=$detail})
+                    return (New-CafeWebProfileActionEnvelope -State 'PARTIAL' -Summary $detail -Steps $steps.ToArray())
+                }
+            }
+            if($script:CafeHomePlayV2){
+                Confirm-CafeHomePlayLocalGate -ChangesMayExist:($startedActions -gt 0)
+                [IO.File]::WriteAllText($script:CafeHomeDoAllStage,[string]($startedActions+2))
+                $script:CafeHomeDoAllChangesMayExist=$true
+            }
+            $startedActions++
+            $result=& $action.Call
+            $resultState=[string]$result.state
+            if($action.Name -ceq 'Apply Profile' -and $resultState -ceq 'COMPLETED'){
+                $physxSkipped=@($result.result.steps|Where-Object{$_.name -ceq 'PhysX processor' -and $_.status -ceq 'SKIPPED'}).Count -eq 1
+            }
+            $known=$true
+            if($result.result -and $result.result.data -and $null -ne $result.result.data.executionOutcomeKnown){$known=[bool]$result.result.data.executionOutcomeKnown}
+            $stepStatus=switch($resultState){'COMPLETED'{'SUCCESS'}'PARTIAL'{'PARTIAL'}'SKIPPED'{'SKIPPED'}'FAILED'{'FAILED'}'INTERRUPTED'{'PARTIAL'}default{'FAILED'}}
+            $actionDetail=[string]$result.result.summary
+            if($stepStatus -eq 'PARTIAL'){
+                $reviewNames=@($result.result.steps|
+                    Where-Object{$_.status -in @('PARTIAL','SKIPPED','FAILED','PENDING')}|
+                    ForEach-Object{[string]$_.name}|
+                    Where-Object{$_}|
+                    Select-Object -Unique -First 8)
+                if($reviewNames.Count){$actionDetail+=' Review needed: '+($reviewNames -join ', ')+'.'}
+                else{$actionDetail+=' One or more substeps need review.'}
+            }
+            [void]$steps.Add([ordered]@{name=$action.Name;status=$stepStatus;detail=$actionDetail})
+            if($stepStatus -eq 'PARTIAL'){$hadPartial=$true}
+            if($known -and $resultState -ceq 'COMPLETED' -and $script:CafeHomeDoAllOutcomesV1){
+                $confirmedSteps=$confirmedSteps -bor (1 -shl ($startedActions-1))
+                Write-CafeHomeDoAllOutcome $confirmedSteps
+            }
+            if($resultState -notin @('COMPLETED','PARTIAL') -or -not $known -or ($LocalDashboardRevision -gt 0 -and $resultState -ceq 'PARTIAL')){
+                $stopState=if($resultState -eq 'INTERRUPTED' -or -not $known){'INTERRUPTED'}elseif($startedActions -gt 0){'PARTIAL'}else{$resultState}
+                if($stopState -eq 'FAILED' -and $startedActions -gt 0){$stopState='PARTIAL'}
+                return (New-CafeWebProfileActionEnvelope -State $stopState -Summary ('Do All stopped at '+$action.Name+'. Later steps were not run.') -Steps $steps.ToArray() -ExecutionOutcomeKnown $known)
+            }
+        }
+        $finalState=if($hadPartial){'PARTIAL'}else{'COMPLETED'}
+        $summary=if($hadPartial){'All three Do All actions ran in order. One or more reported partial results; review the marked steps.'}else{'Do All completed in order: Apply Profile, Game Graphics, then Play + Settings.'}
+        if($physxSkipped){$summary+=' Automatic PhysX selection was skipped; the current setting was left unchanged.'}
+        if($skipFaceit){$summary+=' FACEIT sign-in was skipped; Anti-Cheat readiness was not verified.'}
+        return (New-CafeWebProfileActionEnvelope -State $finalState -Summary $summary -Steps $steps.ToArray())
+    }catch{
+        $activeProgressStage=Get-Variable -Name CafeWebCurrentProgressStage -Scope Script -ValueOnly -ErrorAction SilentlyContinue
+        if($activeProgressStage){Complete-CafeWebProgressStage -Name ([string]$activeProgressStage) -Status 'FAILED' -Detail 'Do All stopped before the full sequence completed.'}
+        [void]$steps.Add([ordered]@{name='Do All';status=$(if($startedActions){'PARTIAL'}else{'FAILED'});detail='The sequence stopped before CafeLauncher could confirm the next step.'})
+        $known=-not ($startedActions -or $faceitAttempted)
+        return (New-CafeWebProfileActionEnvelope -State $(if($known){'FAILED'}else{'INTERRUPTED'}) -Summary 'Do All did not complete. Check this PC before retrying.' -Steps $steps.ToArray() -ExecutionOutcomeKnown:$known)
+    }
+}
+
+if($env:CAFE_WEB_ACTION -ceq 'play-exec'){
+    try{
+        if($env:CAFE_WEB_REQUEST_ID -notmatch '^[A-Za-z0-9_-]{43}$' -or $env:CAFE_WEB_PROFILE -notmatch '^(FabMode|ArliMode|BrileMode|ArmlMode|OliMode|Provmode)$' -or $env:CAFE_WEB_PROFILE_REVISION -notmatch '^[1-9][0-9]{0,8}$'){
+            throw 'Invalid CafeLauncher web action context.'
+        }
+        $resultPath=[IO.Path]::GetFullPath([string]$env:CAFE_WEB_RESULT_FILE)
+        $tempRoot=[IO.Path]::GetFullPath([IO.Path]::GetTempPath())
+        if(-not $resultPath.StartsWith($tempRoot,[StringComparison]::OrdinalIgnoreCase) -or [IO.Path]::GetExtension($resultPath) -cne '.json'){
+            throw 'CafeLauncher web result path is invalid.'
+        }
+        $webOutput=Invoke-CafeWebPlayExec -ProfileName ([string]$env:CAFE_WEB_PROFILE)
+        $json=ConvertTo-Json -InputObject $webOutput -Depth 12 -Compress
+        [IO.File]::WriteAllText($resultPath,$json,(New-Object System.Text.UTF8Encoding($false)))
+        exit 0
+    }catch{
+        try{
+            $errorPath=[IO.Path]::GetFullPath([string]$env:CAFE_WEB_RESULT_FILE)
+            $tempRoot=[IO.Path]::GetFullPath([IO.Path]::GetTempPath())
+            if($errorPath.StartsWith($tempRoot,[StringComparison]::OrdinalIgnoreCase)){
+                [IO.File]::WriteAllText($errorPath+'.error','Play + Exec failed.',(New-Object System.Text.UTF8Encoding($false)))
+            }
+        }catch{}
+        exit 1
+    }
+}
+function Invoke-CafeWebRdyRepeek {
+    $step='Set up Repeek'
+    $state='SKIPPED'
+    $detail='Enable Home PC FACEIT assistance in CafeLauncher Settings first.'
+    $lock=[Threading.Mutex]::new($false,'Local\CafeLauncher.FaceitLogfc')
+    $locked=$false
+    try{
+        try{$locked=$lock.WaitOne(0)}catch [Threading.AbandonedMutexException]{$locked=$true}
+        if(-not $locked){
+            $detail='Another FACEIT setup action is running on this Windows session.'
+        }elseif(Test-FaceitAutomationEnabled){
+            $chrome=Get-ChromePath
+            $runtime=Get-FaceitPortableRuntimePath
+            if(-not $chrome){$detail='Chrome is required for rdyrepeek.'}
+            elseif(-not(Test-Path -LiteralPath $runtime -PathType Leaf)){
+                $detail='Download and verify Portable AutoHotkey in CafeLauncher Settings first.'
+            }else{
+                Start-CafeWebProgressStage -Name $step -Detail 'Checking the Repeek toolbar popup and the FACEIT settings button.'
+                $helper=Get-FaceitLoginHelperPath
+                $stageFile=Join-Path ([IO.Path]::GetTempPath()) ('CafeRepeek-'+[guid]::NewGuid().ToString('N')+'.stage')
+                $argsForHelper='/ErrorStdOut "'+$helper+'" rdyrepeek "'+$chrome+'" "'+$stageFile+'"'
+                $worker=$null
+                try{
+                    if($script:CafeHomePlayV2){Confirm-CafeHomePlayLocalGate}
+                    $worker=Start-Process -FilePath $runtime -ArgumentList $argsForHelper -WindowStyle Hidden -PassThru -ErrorAction Stop
+                    $timer=[Diagnostics.Stopwatch]::StartNew()
+                    $waitingReported=$false
+                    while(-not $worker.WaitForExit(200) -and $timer.ElapsedMilliseconds -lt 105000){
+                        if($script:CafeHomePlayV2 -and (-not (Test-CafeHomeUnlockedDesktop) -or (Test-CafeHomeCS2Session))){
+                            if(-not $worker.HasExited){$worker.Kill()}
+                            return (New-CafeWebProfileActionEnvelope -State 'INTERRUPTED' -Summary 'Desktop state changed during Repeek setup.' -Steps @() -ExecutionOutcomeKnown $false)
+                        }
+                        if(-not $waitingReported -and (Test-Path -LiteralPath $stageFile -PathType Leaf)){
+                            $waitingReported=$true
+                            Write-CafeWebProgress -Name $step -Status 'RUNNING' -Detail 'If installing Repeek, approve Add extension in Chrome and leave the store tab selected. This run continues once Chrome confirms installation.'
+                        }
+                    }
+                    if(-not $worker.HasExited){
+                        $worker.Kill()
+                        $detail='Repeek setup timed out. Check the extension in Chrome before retrying.'
+                        if($script:CafeHomePlayV2){$state='INTERRUPTED'}
+                    }else{
+                        if($script:CafeHomePlayV2 -and $worker.ExitCode -in @(32,33,36,37,39)){$state='INTERRUPTED'}
+                        switch($worker.ExitCode){
+                            0 {$state='COMPLETED';$detail='Repeek ready. General and Match Ready are both enabled. No separate settings tab was opened.'}
+                            31 {$detail='Could not locate Repeek in this Chrome window. Check the extension and retry.'}
+                            32 {$detail='Could not verify General → Enabled. Check that switch in Repeek.'}
+                            33 {$detail='Could not verify Match Ready → Enabled. Check that switch in Repeek.'}
+                            35 {$detail='Could not identify the Chrome profile to configure. Leave one Chrome window open and retry.'}
+                            36 {$detail='Could not safely open or verify the Repeek settings tab. Keep the selected Chrome window active and retry.'}
+                            37 {$detail='Chrome did not confirm installation before the wait expired. Finish approving Add extension, leave the store tab selected, and retry.'}
+                            38 {$detail='The official Repeek listing could not be verified in the active tab. Check Chrome before retrying.'}
+                            39 {$detail='Chrome detected Repeek, but its settings could not be opened. Open Repeek from the Chrome toolbar to finish setup.'}
+                            40 {$state='COMPLETED';$detail='Repeek ready. Both switches are enabled. Settings tab closure could not be verified; check Chrome.'}
+                            41 {$state='COMPLETED';$detail='Repeek ready. Both switches are enabled, and the settings tab opened by rdyrepeek was closed.'}
+                            default {$detail='Could not read the Repeek controls. Check Repeek in Chrome and retry.'}
+                        }
+                    }
+                }finally{
+                    if($worker){$worker.Dispose()}
+                    Remove-Item -LiteralPath $stageFile -Force -ErrorAction SilentlyContinue
+                }
+            }
+        }
+    }catch{
+        $state='FAILED'
+        $detail='Could not finish Repeek setup. Check the settings in Chrome before retrying.'
+    }finally{
+        if($locked){$lock.ReleaseMutex()}
+        $lock.Dispose()
+    }
+    $status=if($state -eq 'COMPLETED'){'SUCCESS'}elseif($state -eq 'FAILED'){'FAILED'}else{'SKIPPED'}
+    Complete-CafeWebProgressStage -Name $step -Status $status -Detail $detail
+    return (New-CafeWebProfileActionEnvelope -State $state -Summary $detail -Steps @(@{name=$step;status=$status;detail=$detail}) -ExecutionOutcomeKnown:($state -cne 'INTERRUPTED'))
+}
+function Get-CafeHomePlayExitCode($Output) {
+    if($null -eq $Output -or $Output -is [array] -or $Output.schemaVersion -ne 1 -or
+       $Output.result.data.executionOutcomeKnown -isnot [bool] -or -not $Output.result.data.executionOutcomeKnown){return 35}
+    switch -CaseSensitive ($Output.state){
+        'COMPLETED' {return 30}
+        'PARTIAL' {return 31}
+        'SKIPPED' {return 32}
+        'FAILED' {return 36}
+        default {return 35}
+    }
+}
+
+if($script:CafeHomePlayV2){
+    try{
+        Confirm-CafeHomePlayLocalGate
+        $homeProfileName=[string]$env:CAFE_HOME_PLAY_V2_PROFILE
+        $outcome=switch -CaseSensitive ($env:CAFE_HOME_PLAY_V2_ACTION){
+            'apply-profile'{Invoke-CafeWebApplyProfile -ProfileName $homeProfileName}
+            'apply-graphics'{Invoke-CafeWebApplyGraphics -ProfileName $homeProfileName}
+            'play-exec'{Invoke-CafeWebPlayExec -ProfileName $homeProfileName}
+        'do-all'{Invoke-CafeWebDoAll -ProfileName $homeProfileName}
+            'logfc'{
+                $env:CAFE_LOGFC_HOST_PID=[string]$PID
+                Start-FaceitLogfc -ProfileName $homeProfileName -WebAction
+            }
+            'rdyrepeek'{
+                $env:CAFE_LOGFC_HOST_PID=[string]$PID
+                Invoke-CafeWebRdyRepeek
+            }
+            default {exit 36}
+        }
+        if($env:CAFE_HOME_PLAY_V2_ACTION -ceq 'do-all' -and $script:CafeHomeDoAllOutcomesV1){
+            $steamBlockerCode=switch -CaseSensitive ($script:CafeDoAllBlocker){
+                'steam_waiting-for-sign-in' {60}
+                'steam_not-installed' {61}
+                'steam_open-not-allowed' {62}
+                'steam_other-session' {63}
+                'steam_desktop-not-ready' {64}
+                'steam_launch-unconfirmed' {65}
+                'steam_not-ready-in-time' {66}
+                'steam_closed' {67}
+                'steam_target-unverified' {68}
+                'steam_cs2' {69}
+            }
+            if($steamBlockerCode){exit $steamBlockerCode}
+        }
+        if($env:CAFE_HOME_PLAY_V2_ACTION -ceq 'do-all' -and $outcome.result.data.executionOutcomeKnown -eq $true){
+            $blockerCode=switch -CaseSensitive ($script:CafeDoAllBlocker){
+                'faceit_setup' {40}
+                'faceit_website_unverified' {41}
+                'faceit_wrong_account' {42}
+                'faceit_ac_unverified' {43}
+                'faceit_ac_not_connected' {44}
+                'faceit_manual_timeout' {45}
+            }
+            if($blockerCode){
+                if($outcome.state -ceq 'PARTIAL'){exit ($blockerCode+10)}
+                exit $blockerCode
+            }
+        }
+        exit (Get-CafeHomePlayExitCode $outcome)
+    }catch{exit 35}
+}
+
+$webLogfcRequested=$env:CAFE_WEB_ACTION -ceq 'logfc'
+if($env:CAFE_WEB_ACTION -in @('apply-profile','apply-graphics','do-all') -or $webLogfcRequested -or $env:CAFE_WEB_ACTION -ceq 'rdyrepeek'){
+    $webProfile=[string]$env:CAFE_WEB_PROFILE
+    try{
+        $validProfileContext=if($env:CAFE_WEB_ACTION -ceq 'rdyrepeek'){ -not $webProfile -and -not $env:CAFE_WEB_PROFILE_REVISION }else{
+            $webProfile -match '^(FabMode|ArliMode|BrileMode|ArmlMode|OliMode|Provmode)$' -and $env:CAFE_WEB_PROFILE_REVISION -match '^[1-9][0-9]{0,8}$'
+        }
+        if($env:CAFE_WEB_REQUEST_ID -notmatch '^[A-Za-z0-9_-]{43}$' -or -not $validProfileContext){
+            throw 'Invalid CafeLauncher web action context.'
+        }
+        $resultPath=[IO.Path]::GetFullPath([string]$env:CAFE_WEB_RESULT_FILE)
+        $tempRoot=[IO.Path]::GetFullPath([IO.Path]::GetTempPath())
+        if(-not $resultPath.StartsWith($tempRoot,[StringComparison]::OrdinalIgnoreCase) -or [IO.Path]::GetExtension($resultPath) -cne '.json'){
+            throw 'CafeLauncher web result path is invalid.'
+        }
+        Write-CafeWebProgress -Name 'Build final action result' -Status 'RUNNING' -Detail 'The local action finished its settings work; building the structured result.'
+        $webOutput=switch($env:CAFE_WEB_ACTION){
+            'apply-profile'{Invoke-CafeWebApplyProfile -ProfileName $webProfile}
+            'apply-graphics'{Invoke-CafeWebApplyGraphics -ProfileName $webProfile}
+            'do-all'{Invoke-CafeWebDoAll -ProfileName $webProfile -PublicWebRunner}
+            'logfc'{
+                $env:CAFE_LOGFC_HOST_PID=[string]$PID
+                Start-FaceitLogfc -ProfileName $webProfile -WebAction
+            }
+            'rdyrepeek'{
+                $env:CAFE_LOGFC_HOST_PID=[string]$PID
+                Invoke-CafeWebRdyRepeek
+            }
+        }
+        Write-CafeWebProgress -Name 'Build final action result' -Status 'SUCCESS' -Detail 'The action routine returned its structured result.'
+        Write-CafeWebProgress -Name 'Serialize final action result' -Status 'RUNNING' -Detail 'Converting the structured result to JSON for the local runner.'
+        $json=ConvertTo-Json -InputObject $webOutput -Depth 12 -Compress
+        Write-CafeWebProgress -Name 'Serialize final action result' -Status 'SUCCESS' -Detail ('The structured result was serialized ('+$json.Length+' characters).')
+        Write-CafeWebProgress -Name 'Write final action result' -Status 'RUNNING' -Detail 'Writing the final result file for the local runner.'
+        [IO.File]::WriteAllText($resultPath,$json,(New-Object System.Text.UTF8Encoding($false)))
+        Write-CafeWebProgress -Name 'Write final action result' -Status 'SUCCESS' -Detail 'The final result file was written.'
+        exit 0
+    }catch{
+        try{
+            $errorPath=[IO.Path]::GetFullPath([string]$env:CAFE_WEB_RESULT_FILE)
+            $tempRoot=[IO.Path]::GetFullPath([IO.Path]::GetTempPath())
+            if($errorPath.StartsWith($tempRoot,[StringComparison]::OrdinalIgnoreCase)){
+                $failed=New-CafeWebProfileActionEnvelope -State 'FAILED' -Summary $_.Exception.Message -Steps @([ordered]@{name='CafeLauncher action';status='FAILED';detail='No profile changes were confirmed.'})
+                [IO.File]::WriteAllText($errorPath,(ConvertTo-Json -InputObject $failed -Depth 12 -Compress),(New-Object System.Text.UTF8Encoding($false)))
+                exit 0
+            }
+        }catch{}
+        exit 1
+    }
+}
+function Invoke-GraphicsOnly {
+    param([Parameter(Mandatory=$true)][string]$ModeName,[scriptblock]$DashboardObserver)
+    $graphicsRun='Graphics '+$ModeName
+    Clear-RunOutcomes -Run $graphicsRun
+    if($DashboardObserver){try{& $DashboardObserver 'GraphicsStep' $graphicsRun 'RUNNING' 'Apply Graphics'}catch{}}
+    Start-StepScope -Run $graphicsRun -Step 'Apply Graphics'
+    try {
+    if(-not (Resolve-PendingProfileChanges -ProfileName $ModeName)){return}
+    $modulePath=Get-CafeVerifiedGraphicsModulePath
+    $cloudSnapshot=$null
+    try{$cloudSnapshot=Get-CafeCloudSnapshot -ProfileName $ModeName -ForceRefresh}
+    catch{
+        Write-Log ('Current backend and mirror graphics are unavailable for '+$ModeName+': '+$_.Exception.Message) 'WARN'
+    }
+    if($cloudSnapshot){
+        if(-not (Confirm-LocalProfileApply -ProfileName $ModeName -Source $cloudSnapshot.Source)){return}
+        $preset=$cloudSnapshot.Graphics
+    }else{
+        $localPath=Join-Path $env:LOCALAPPDATA ('CafeLauncher\graphics-cache\'+$ModeName+'.json')
+        if(-not (Confirm-CS2GraphicsPresetUse -ModeName $ModeName -Path $localPath)){throw 'Apply Graphics canceled; current cloud preset could not be verified.'}
+        $preset=Get-ProfileGraphicsPreset -ProfileName $ModeName -Canonical
+    }
+    Invoke-CafeGraphicsPresetCore -ModeName $ModeName -Preset $preset -ModulePath $modulePath | Out-Null
+    } catch {
+        Write-Log ('Graphics module could not complete: '+$_.Exception.Message) 'ERROR'
+    } finally {
+        Complete-StepScope -Detail 'Graphics action finished; inspect applied/skipped video keys and backup logs.'
+        Write-RunSummary -Run $graphicsRun
+        if($DashboardObserver){try{
+            $cardData=Get-CafeDashboardEvidenceState -Steps @($script:StepResults|Where-Object{$_.Run -ceq $graphicsRun}) -Outcomes @($script:RunOutcomes|Where-Object{$_.Run -ceq $graphicsRun})
+            & $DashboardObserver 'GraphicsFinal' $graphicsRun $cardData.State $cardData.Text
+        }catch{}}
+    }
+}
+function Invoke-FabModeFull { Invoke-GamingProfile -ProfileName 'FabMode' }
+
+$script:ProfileAccentColors=@{
+    FabMode=[System.Drawing.Color]::FromArgb(56,137,240)
+    ArliMode=[System.Drawing.Color]::FromArgb(54,181,117)
+    BrileMode=[System.Drawing.Color]::FromArgb(167,111,226)
+    ArmlMode=[System.Drawing.Color]::FromArgb(232,151,65)
+    OliMode=[System.Drawing.Color]::FromArgb(71,193,207)
+    Provmode=[System.Drawing.Color]::FromArgb(210,105,145)
+}
+$script:DashboardPalette=@{
+    Background=[System.Drawing.Color]::FromArgb(14,19,27)
+    Header=[System.Drawing.Color]::FromArgb(20,29,40)
+    Panel=[System.Drawing.Color]::FromArgb(22,31,42)
+    Surface=[System.Drawing.Color]::FromArgb(29,42,56)
+    Border=[System.Drawing.Color]::FromArgb(52,70,88)
+    RowBorder=[System.Drawing.Color]::FromArgb(43,63,80)
+    RowBorderHover=[System.Drawing.Color]::FromArgb(62,91,110)
+    Primary=[System.Drawing.Color]::FromArgb(14,157,190)
+    PrimaryHover=[System.Drawing.Color]::FromArgb(20,177,207)
+    PrimaryPressed=[System.Drawing.Color]::FromArgb(11,132,161)
+    Secondary=[System.Drawing.Color]::FromArgb(34,48,63)
+    SecondaryHover=[System.Drawing.Color]::FromArgb(46,64,82)
+    SecondaryPressed=[System.Drawing.Color]::FromArgb(27,39,52)
+    Text=[System.Drawing.Color]::FromArgb(232,240,248)
+    Muted=[System.Drawing.Color]::FromArgb(157,174,190)
+    Accent=[System.Drawing.Color]::FromArgb(35,190,218)
+    LogBackground=[System.Drawing.Color]::FromArgb(10,14,20)
+    LogText=[System.Drawing.Color]::FromArgb(196,214,226)
+    ProfileCard=[Drawing.Color]::FromArgb(24,32,44)
+    ProfileMain=[Drawing.Color]::FromArgb(37,50,67)
+    ProfileMainHover=[Drawing.Color]::FromArgb(49,67,86)
+    ProfileMainPressed=[Drawing.Color]::FromArgb(31,43,58)
+    ProfileOutline=[Drawing.Color]::FromArgb(102,143,180)
+    ProfileQuick=[Drawing.Color]::FromArgb(22,30,41)
+    ProfileQuickHover=[Drawing.Color]::FromArgb(35,48,63)
+    ProfileQuickPressed=[Drawing.Color]::FromArgb(17,24,34)
+    ProfileAction=[Drawing.Color]::FromArgb(91,211,214)
+    ProfileActionHover=[Drawing.Color]::FromArgb(124,229,231)
+    ProfileActionPressed=[Drawing.Color]::FromArgb(65,185,192)
+    ProfileActionText=[Drawing.Color]::FromArgb(12,31,39)
+    ProfileStatusVerified=[Drawing.Color]::FromArgb(133,212,175)
+    ProfileStatusWarning=[Drawing.Color]::FromArgb(239,194,113)
+}
+# Modern CafeLauncher dashboard.
+$script:DashboardConstructionTimingId=Start-CafeTimingOperation -Type 'Local' -Name 'Dashboard construction' -Group Startup
+$script:DashboardLayoutTimingId=Start-CafeTimingOperation -Type 'Local' -Name 'Dashboard layout' -Group Startup
+$form=New-Object System.Windows.Forms.Form
+$form.Text=if($script:CafeLauncherTestMode){'TEST BUILD | CafeLauncher | CS2 Setup Center'}else{'CafeLauncher | CS2 Setup Center'}
+$form.ClientSize=New-Object System.Drawing.Size(1080,825)
+$form.MinimumSize=New-Object System.Drawing.Size(960,780)
+$form.StartPosition='CenterScreen'
+$form.BackColor=$script:DashboardPalette.Background
+$form.ForeColor=$script:DashboardPalette.Text
+$form.Font=New-Object System.Drawing.Font('Segoe UI',10)
+$form.AutoScaleMode=[System.Windows.Forms.AutoScaleMode]::Font
+
+$script:SelectedProfile='FabMode'
+$script:SelectedProfileTitle=$null
+$script:SelectedProfileDetails=$null
+$script:SelectedProfileHint=$null
+$script:ProfileSelector=$null
+$script:ProfileDashboardBusy=$false

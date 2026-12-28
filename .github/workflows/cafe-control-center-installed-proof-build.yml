@@ -15,6 +15,7 @@ on:
       - 'launcher/control-center/native/InstalledSelectionPathFenceFixture.cs'
       - 'launcher/control-center/native/Test-InstalledSelectionPathFence.ps1'
       - 'launcher/control-center/*StatusOnlyHolder*.ps1'
+      - 'launcher/control-center/*StatusOnlyHolder*.psm1'
   workflow_dispatch:
     inputs:
       approved_source_sha:
@@ -78,6 +79,9 @@ jobs:
       - name: Exact separate status-only holder source and scratch entry refusal
         shell: powershell
         run: ./launcher/control-center/Test-CafeCenterStatusOnlyHolder.ps1
+      - name: Separate holder attended admission source surface (no actual owner)
+        shell: powershell
+        run: ./launcher/control-center/Test-CafeCenterStatusOnlyHolderAdmissionReview.ps1
   holder-candidate:
     # Source closure only. No native owner proof invocation, no launch,
     # registration, shortcut, release or installer.
