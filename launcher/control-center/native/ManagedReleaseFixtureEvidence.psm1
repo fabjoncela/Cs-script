@@ -22,16 +22,17 @@ function Assert-CafeSelectedCenterBuildJobs {
     foreach($name in $expected.Keys){
         $rows=@($jobs|Where-Object name -CEQ $name)
         if($rows.Count -ne 1 -or ($rows[0].run_attempt -isnot [int] -and $rows[0].run_attempt -isnot [long]) -or $rows[0].run_attempt -ne 1 -or $rows[0].conclusion -cne $expected[$name]){throw 'Selected status-only build job evidence differs.'}
-        if($marker){
-            if($rows[0].status -cne 'completed'){throw 'Selected status-only build job evidence differs.'}
-            $required=@()
-            if($name -ceq 'fixtures'){$required=$aggregate}
-            elseif($shards.ContainsKey($name) -and $name -cne 'fixture-core-extra'){$required=@($shards[$name])}
-            foreach($stepName in $required){
-                if(-not $rows[0].PSObject.Properties['steps']){throw 'Selected status-only fixture step evidence differs.'}
-                $matches=@($rows[0].steps|Where-Object name -CEQ $stepName)
-                if($matches.Count -ne 1 -or $matches[0].conclusion -cne 'success'){throw 'Selected status-only fixture step evidence differs.'}
-            }
+        if($rows[0].status -cne 'completed'){throw 'Selected status-only build job evidence differs.'}
+        $required=@()
+        if($name -ceq 'fixtures'){
+            # Historical five-row metadata is admitted only with the actual
+            # old native fixture step. A truncated new aggregate is not old.
+            $required=if($marker){$aggregate}else{@('Disposable release and rollback fixtures')}
+        }elseif($marker -and $shards.ContainsKey($name) -and $name -cne 'fixture-core-extra'){$required=@($shards[$name])}
+        foreach($stepName in $required){
+            if(-not $rows[0].PSObject.Properties['steps']){throw 'Selected status-only fixture step evidence differs.'}
+            $matches=@($rows[0].steps|Where-Object name -CEQ $stepName)
+            if($matches.Count -ne 1 -or $matches[0].conclusion -cne 'success'){throw 'Selected status-only fixture step evidence differs.'}
         }
     }
 }
