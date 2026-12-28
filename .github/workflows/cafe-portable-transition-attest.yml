@@ -1,0 +1,96 @@
+name: Cafe portable transition proof candidate
+on:
+  workflow_dispatch:
+    inputs:
+      confirmation:
+        description: 'Type: APPROVE EXACT .14 TO .15 PORTABLE PROOF ONLY'
+        type: string
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  attest-exact-portables:
+    if: github.repository == 'fabjoncela/Cs-script' && github.ref == 'refs/tags/cafe-portable-transition-v2026.12.19.14-to-v2026.12.19.15'
+    runs-on: windows-2025
+    # Explicit, independently reviewed environment protection is a prerequisite.
+    # GitHub's implicitly created environment is not acceptable.
+    environment: cafe-portable-transition-proof
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      actions: read
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: proof
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: dc3ef21416c18254dc38d5bbb0f50765f026b6a5
+          path: protected15-seed
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: dae233fb3bd0438bb3e8d1ee6ff1b59e4b9c97ef
+          path: protected15-generator
+          persist-credentials: false
+      - name: Reproduce and independently pin the exact two subjects
+        shell: powershell
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PORTABLE_REVIEWED_COMMIT: ${{ vars.CAFE_PORTABLE_PROOF_REVIEWED_COMMIT }}
+          PORTABLE_APPROVED_SEED_SHA256: ${{ vars.CAFE_PORTABLE_APPROVED_SEED_SHA256 }}
+          PORTABLE_APPROVED_TARGET_SHA256: ${{ vars.CAFE_PORTABLE_APPROVED_TARGET_SHA256 }}
+          PORTABLE_PROOF_CONFIRMATION: ${{ inputs.confirmation }}
+        run: |
+          $ErrorActionPreference='Stop'
+          $base=(Resolve-Path -LiteralPath $env:RUNNER_TEMP).Path
+          $stage=Join-Path $base ('CafePortableProof-'+[guid]::NewGuid().ToString('N'))
+          $dest=Join-Path $base 'CafePortableProofSubjects'
+          if((Test-Path -LiteralPath $stage) -or (Test-Path -LiteralPath $dest)){throw 'Expected new runner-owned staging paths.'}
+          [void][IO.Directory]::CreateDirectory($stage)
+          & ./proof/launcher/managed/New-CafeHostedProtected15Fixture.ps1 -StageRoot $stage -PortableProofBuild
+          $pair=Join-Path $stage 'approved-portables15'
+          $seed=Join-Path $pair 'seed/cafe.bat'
+          $target=Join-Path $pair 'target/cafe.bat'
+          & ./proof/launcher/managed/Test-CafePortableProofPlan.ps1 -Seed $seed -Target $target
+          Import-Module ./proof/launcher/managed/CafePortableProofPlan.psm1 -Force
+          Assert-CafePortableProofPair -Seed $seed -Target $target
+          [void][IO.Directory]::CreateDirectory($dest)
+          $seedSubject=Join-Path $dest 'cafe-portable-seed-2026.12.19.14.bat'
+          $targetSubject=Join-Path $dest 'cafe-portable-target-2026.12.19.15.bat'
+          [IO.File]::Copy($seed,$seedSubject,$false)
+          [IO.File]::Copy($target,$targetSubject,$false)
+          Assert-CafePortableProofPair -Seed $seedSubject -Target $targetSubject
+      - name: Attest approved seed as its own subject
+        id: seed_proof
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-path: ${{ runner.temp }}/CafePortableProofSubjects/cafe-portable-seed-2026.12.19.14.bat
+      - name: Attest approved target as its own subject
+        id: target_proof
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-path: ${{ runner.temp }}/CafePortableProofSubjects/cafe-portable-target-2026.12.19.15.bat
+      - name: Retain seed and its separate proof
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: cafe-portable-seed-2026.12.19.14-proof-candidate
+          path: |
+            ${{ runner.temp }}/CafePortableProofSubjects/cafe-portable-seed-2026.12.19.14.bat
+            ${{ steps.seed_proof.outputs.bundle-path }}
+          retention-days: 7
+          if-no-files-found: error
+      - name: Retain target and its separate proof
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: cafe-portable-target-2026.12.19.15-proof-candidate
+          path: |
+            ${{ runner.temp }}/CafePortableProofSubjects/cafe-portable-target-2026.12.19.15.bat
+            ${{ steps.target_proof.outputs.bundle-path }}
+          retention-days: 7
+          if-no-files-found: error
