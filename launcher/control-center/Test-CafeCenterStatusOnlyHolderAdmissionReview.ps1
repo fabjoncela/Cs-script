@@ -83,8 +83,23 @@ try{
  if(-not $rejected -or -not (Test-Path -LiteralPath $saved) -or -not (Test-Path -LiteralPath $link)){throw 'Same-byte replacement rollback accepted.'}
  # Fixture cleanup of its own replacement; restore original fixture object.
  [IO.File]::Delete($link);[IO.File]::Move($saved,$link)
+ # The exact final delete helper refuses non-idle state on an inert
+ # fixture root without borrowing fixture bypass; the original stays intact.
+ $idleNegative=& $m {param($r,$l,$d,$i)
+  $removed=Remove-HolderAdmissionIdleLink $r $l $d $i $false
+  (-not $removed -and (Get-HolderAdmissionNativeIdentity $l $d) -ceq $i)
+ } $root $link $result.LinkDigest $result.LinkIdentity
+ if(-not $idleNegative){throw 'Final idle refusal failed.'}
  $rollback=& $m {param($r,$p,$d,$i) Remove-HolderAdmissionAt $r $p $d $i $true} $root $programs $result.LinkDigest $result.LinkIdentity
  if($rollback -cne 'HolderShortcutRemoved; exact holder slot/proof retained' -or (Test-Path -LiteralPath $link) -or (Get-FileHash -LiteralPath $old).Hash -cne $oldSha -or (Get-FileHash -LiteralPath $base).Hash -cne $baseSha){throw 'Exact fixture rollback failed.'}
- 'PASS: actual genuine five-subject proof, exact separate seven-file holder + proof slot, real COM link, held native link rename/no-replace, crossed source and postpublish receipt refusal, slot/proof lease, session-zero rejection, exact link rollback; canonical sentinel unchanged.'
+ # Snapshot read exception after real exact deletion must not lose
+ # the known deletion outcome or report fully confirmed scope.
+ $scope=& $m {param($r)
+  Confirm-HolderAdmissionRemovalScope $r 'prior' {throw 'Fixture post-snapshot fault'}
+ } $rollback
+ if($scope -cne 'HolderShortcutRemovedScopeUnconfirmed'){throw 'Post-delete scope uncertainty lost.'}
+ $deferred=& $m {Confirm-HolderAdmissionRemovalScope 'Deferred or not idle' 'prior' {throw 'Must not read on deferral'}}
+ if($deferred -cne 'Deferred or not idle'){throw 'Deferral wrongly classified as deletion.'}
+ 'PASS: actual genuine five-subject proof, exact separate seven-file holder + proof slot, real COM link, held native link rename/no-replace, crossed source and postpublish receipt refusal, slot/proof lease, session-zero rejection, final idle refusal, post-delete snapshot uncertainty, exact link rollback; canonical sentinel unchanged.'
 }finally{Remove-Module $m -ErrorAction SilentlyContinue}
 # Retain isolated fixture evidence. No recursive by-name cleanup after leases.

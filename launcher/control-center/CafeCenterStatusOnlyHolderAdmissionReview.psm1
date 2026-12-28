@@ -198,6 +198,16 @@ function Stage-HolderAdmissionAt([string]$Root,[string]$Programs,$Bytes,[bool]$F
   $result
  }finally{if($slotHolds){foreach($h in $slotHolds){$h.Dispose()}};if($lnk){[void][Runtime.InteropServices.Marshal]::ReleaseComObject($lnk)};if($shell){[void][Runtime.InteropServices.Marshal]::ReleaseComObject($shell)};Close-HolderAdmissionDirectoryGuard $pf;Close-HolderAdmissionDirectoryGuard $cf}
 }
+function Remove-HolderAdmissionIdleLink([string]$Root,[string]$Link,[string]$Digest,[string]$Identity,[bool]$Fixture){
+ if(-not $Fixture -and -not(Test-HolderAdmissionIdle $Root)){return $false}
+ Remove-HolderAdmissionExactLink $Link $Digest $Identity
+ return $true
+}
+function Confirm-HolderAdmissionRemovalScope([string]$Result,[string]$Before,[scriptblock]$ReadSnapshot){
+ if($Result -cne 'HolderShortcutRemoved; exact holder slot/proof retained'){return $Result}
+ try{if($Before -cne (& $ReadSnapshot)){return 'HolderShortcutRemovedScopeUnconfirmed'}}catch{return 'HolderShortcutRemovedScopeUnconfirmed'}
+ return $Result
+}
 function Remove-HolderAdmissionAt([string]$Root,[string]$Programs,[string]$Digest,[string]$Identity,[bool]$Fixture=$false){
  $center=Join-Path $Root 'ControlCenter';$slot=Join-Path (Join-Path $center 'StatusOnlyHolder') $script:HolderDigest
  $entry=Join-Path $slot 'CafeControlCenterStatusOnlyHolder.ps1';$link=Join-Path $Programs 'Cafe Control Center - Verified status.lnk'
@@ -210,7 +220,7 @@ function Remove-HolderAdmissionAt([string]$Root,[string]$Programs,[string]$Diges
   $shell=New-Object -ComObject WScript.Shell
   if(-not (& $script:Install {param($s,$p,$e,$a,$d) Test-CenterShortcut $s $p $e $a $d} $shell $link $exe $argsText $slot) -or -not(Test-HolderAdmissionDirectoryGuard $cf) -or -not(Test-HolderAdmissionDirectoryGuard $pf)){throw 'Separate holder rollback metadata rejected.'}
   if((Get-HolderAdmissionNativeIdentity $link $Digest) -cne $Identity){throw 'Separate holder rollback identity differs.'}
-  Remove-HolderAdmissionExactLink $link $Digest $Identity
+  if(-not(Remove-HolderAdmissionIdleLink $Root $link $Digest $Identity $Fixture)){return 'Deferred or not idle'}
   if(Test-Path -LiteralPath $link){throw 'Separate holder rollback unconfirmed.'}
   if(-not(Test-HolderAdmissionSlot $slot $null) -or -not(Test-HolderAdmissionSlot $proofSlot $null $true)){return 'HolderShortcutRemovedScopeUnconfirmed'}
   'HolderShortcutRemoved; exact holder slot/proof retained'
@@ -360,8 +370,7 @@ function Remove-CafeVerifiedStatusOnlyHolderShortcut {
   try{$activity=[IO.FileStream]::new($ap,'Open','ReadWrite','None');$gate=[IO.FileStream]::new($gp,'Open','ReadWrite','None');$desktop=[IO.FileStream]::new($dp,'Open','ReadWrite','None')}catch{return 'Deferred or not idle'}
   if(-not(Test-HolderAdmissionIdle $paths.Root) -or ($before -cne (& $script:Install {param($r) Get-CafeCenterBindingCommitSnapshot $r {Read-CafeCenterBindingTaskRoute}} $paths.Root))){return 'Deferred or not idle'}
   $result=Remove-HolderAdmissionAt $paths.Root $paths.Programs $LinkDigest $LinkIdentity
-  if($before -cne (& $script:Install {param($r) Get-CafeCenterBindingCommitSnapshot $r {Read-CafeCenterBindingTaskRoute}} $paths.Root)){return 'HolderShortcutRemovedScopeUnconfirmed'}
-  return $result
+  Confirm-HolderAdmissionRemovalScope $result $before {& $script:Install {param($r) Get-CafeCenterBindingCommitSnapshot $r {Read-CafeCenterBindingTaskRoute}} $paths.Root}
  }finally{if($desktop){$desktop.Dispose()};if($gate){$gate.Dispose()};if($activity){$activity.Dispose()}}
 }
 Export-ModuleMember -Function Install-CafeVerifiedStatusOnlyHolder,Remove-CafeVerifiedStatusOnlyHolderShortcut
