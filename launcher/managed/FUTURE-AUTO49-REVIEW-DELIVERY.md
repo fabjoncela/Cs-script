@@ -1,5 +1,16 @@
 # Isolated FutureAuto49 review delivery (not an installer)
 
+The local `review/auto49-reconcile-current` branch combines this disarmed
+review source with `origin/main` at `a1c1e4e`. The merge retained the current
+Home 27.4 Agent pin and native parent-exit observation. A terminal native
+parent now refuses Controller maintenance preparation and acknowledgment;
+the disconnected local maintenance fixture covers both refusals. The fixed
+manual workflow still accepts only its original named review branch, so this
+reconciliation branch cannot be dispatched as a build candidate. The closed
+FutureAuto49 archive fixture and local recovery/rollback tests pass, but no
+new artifact, production approval or paired acceptance follows from this
+merge.
+
 The separate workflow cafe-home-future-auto49-review-build.yml is proposed for
 the exact owner-reviewed branch review/home-controller-future-auto49-delivery,
 not main or any production Home tag. It accepts an exact source SHA plus one
