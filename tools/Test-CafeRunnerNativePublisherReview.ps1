@@ -12,6 +12,33 @@ using System.Net.Http;
 using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
+
+public sealed class CafeRunnerSequenceStep {
+    public string Method, Endpoint, Bearer, ContentType, Location, Link;
+    public int Status;
+    public byte[] Body;
+}
+public sealed class CafeRunnerSequenceHandler : HttpMessageHandler {
+    public Queue<CafeRunnerSequenceStep> Queue = new Queue<CafeRunnerSequenceStep>();
+    public int Calls, Writes;
+    public bool Mismatch;
+    protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request,CancellationToken token){
+        Calls++;
+        if(request.Method.Method!="GET") Writes++;
+        if(Queue.Count==0){Mismatch=true;throw new HttpRequestException("fixture-queue-empty");}
+        var step=Queue.Dequeue();
+        string bearer=request.Headers.Authorization==null?null:request.Headers.Authorization.Parameter;
+        if(request.Method.Method!=step.Method || request.RequestUri.AbsoluteUri!=step.Endpoint ||
+           (bearer??String.Empty)!=(step.Bearer??String.Empty) || (step.Method=="GET" && request.Content!=null)){
+            Mismatch=true;throw new HttpRequestException("fixture-identity-mismatch");
+        }
+        var result=new HttpResponseMessage((HttpStatusCode)step.Status);
+        result.Content=new ByteArrayContent(step.Body ?? new byte[0]);
+        if(step.Location!=null)result.Headers.Location=new Uri(step.Location);
+        if(step.Link!=null)result.Headers.Add("Link",step.Link);
+        return Task.FromResult(result);
+    }
+}
 public sealed class CafeRunnerNativeReviewFixtureHandler : HttpMessageHandler {
     public int Calls, Status=201;
     public string Reply="{}";
@@ -228,6 +255,11 @@ try{
     }
     # Actual request construction and sequential fixed authenticated GET
     # shape review, no sockets: caller rows alone never create authority.
+    $evidence.Environment.id=32446897166L
+    $evidence.Environment.protection_rules[0]|Add-Member -NotePropertyName id -NotePropertyValue 78576107L
+    $evidence.Environment.protection_rules[1]|Add-Member -NotePropertyName id -NotePropertyValue 78576119L
+    $evidence.Branches.branch_policies[0].id=73065286L
+    $evidence.Approvals[0].environments[0].id=32446897166L
     $evidence.Run|Add-Member -NotePropertyName display_title -NotePropertyValue ('Runner 0.7.18 retained receipt e89b4c5b87b37d2ab6eebc0e11ee2a0b96252b3aba9a60118951b7016893a8dd')
     $readPaths=@(
         "$repo/actions/runs/1",
@@ -265,6 +297,137 @@ try{
         $gate=& $module {param($s,$c) Get-CafeRunnerProviderObservationWithClient $true 1 $s 'DO_NOT_LOG_SYNTHETIC_TOKEN' $c} $source $stub.Client
         if($gate.Status -cne 'ProviderEvidenceRefused' -or $gate.Authority -cne 'None'){throw 'Provider redirect accepted.'}
     }finally{$stub.Client.Dispose()}
+
+    # The exact fixed protected entry remains refused in the local test.
+    Assert-Refusal { & $module {param($b) Invoke-CafeRunner018ProtectedTransaction $b 1 ('b'*40) 'POLICY_FIXTURE' 'RELEASE_FIXTURE'} $heldBundle } 'Runner protected exact publication route refused.'
+    # Complete native transaction sequence on a private no-socket scripted
+    # handler. Fixture replaces only .17 prior pins with synthetic bytes;
+    # no actual policy, candidate or provider is manufactured.
+    $fixtureOld=[ordered]@{};$fixtureOldData=@{}
+    $fixtureId=998001L;$counter=980001L
+    foreach($name in @('CafeLauncherWebRunner.exe','CafeLauncherWebRunner.exe.sha256','CafeLauncherWebRunner.release.json')){
+        $data=$utf8.GetBytes('synthetic-retained-baseline-'+$name)
+        $hash=& $module {param($b) Get-CafeRunnerReviewSha256 $b} $data
+        $fixtureOld[$name]=@{Id=$counter;Size=$data.Length;Hash=$hash}
+        $fixtureOldData[$name]=$data;$counter++
+    }
+    $actualPrior=& $module {$script:Runner017Pins}
+    & $module {param($p) $script:Runner017Pins=$p} $fixtureOld
+    $priorTag='cafelauncher-web-runner-v0.7.17';$targetTag='cafelauncher-web-runner-v0.7.18'
+    $priorSource='ab9a8f1d65330ae1410cf35f1e9fbe21d5fbcc86';$targetSource='2df77962b8e6b7b1b349ca9014953e39a7f3c773'
+    $policyBearer='POLICY_FIXTURE';$releaseBearer='RELEASE_FIXTURE'
+    function Add-Sequence($Handler,[string]$Method,[string]$Path,[string]$Bearer,[int]$Status,$Body,[string]$Location=''){
+        $step=[CafeRunnerSequenceStep]::new();$step.Method=$Method
+        $step.Endpoint=if($Path.StartsWith('https://')){$Path}else{"$repo/$Path"}
+        $step.Bearer=if($Bearer){$Bearer}else{$null};$step.Status=$Status
+        if($Body -is [byte[]]){$step.Body=$Body}
+        elseif($null -ne $Body){$step.Body=$utf8.GetBytes((ConvertTo-Json -InputObject $Body -Depth 20 -Compress))}
+        if($Location){$step.Location=$Location}
+        $Handler.Queue.Enqueue($step)
+    }
+    function New-ReleaseFixture([long]$Id,[string]$Tag,[string]$Source,[bool]$Draft,$Pins){
+        $assetRows=@(foreach($name in $Pins.Keys){$r=$Pins[$name];[pscustomobject]@{id=$r.Id;name=$name;size=$r.Size;digest=('sha256:'+$r.Hash);state='uploaded'}})
+        return [pscustomobject]@{id=$Id;tag_name=$Tag;target_commitish=$Source;draft=$Draft;immutable=(-not $Draft);prerelease=$false;published_at=$(if($Draft){$null}elseif($Tag -ceq $priorTag){'2026-12-26T21:06:12Z'}else{'2026-12-28T20:00:00Z'});assets=$assetRows}
+    }
+    function Add-TagStep($Handler,[string]$Tag,[string]$Source){
+        Add-Sequence $Handler 'GET' "git/ref/tags/$Tag" $releaseBearer 200 ([pscustomobject]@{ref="refs/tags/$Tag";object=[pscustomobject]@{type='commit';sha=$Source}})
+    }
+    function Add-Latest017($Handler){
+        Add-Sequence $Handler 'GET' 'releases/latest' $releaseBearer 200 (New-ReleaseFixture 498859513L $priorTag $priorSource $false $fixtureOld)
+        Add-TagStep $Handler $priorTag $priorSource
+    }
+    function Add-Inventory($Handler,[long]$Id){
+        $inventory=@([pscustomobject]@{id=498859513L;tag_name=$priorTag})
+        if($Id){$inventory+=@([pscustomobject]@{id=$Id;tag_name=$targetTag})}
+        Add-Sequence $Handler 'GET' 'releases?per_page=4&page=1' $releaseBearer 200 $inventory
+    }
+    function Add-Gate($Handler){
+        Add-Sequence $Handler 'GET' 'actions/runs/1' $policyBearer 200 $evidence.Run
+        Add-Sequence $Handler 'GET' 'environments/cafe-web-runner-production' $policyBearer 200 $evidence.Environment
+        Add-Sequence $Handler 'GET' 'environments/cafe-web-runner-production/deployment-branch-policies?per_page=100&page=1' $policyBearer 200 $evidence.Branches
+        Add-Sequence $Handler 'GET' 'immutable-releases' $policyBearer 200 $evidence.ImmutablePolicy
+        Add-Sequence $Handler 'GET' 'actions/runs/1/approvals' $policyBearer 200 $evidence.Approvals
+        Add-Sequence $Handler 'GET' 'branches/main' $policyBearer 200 ([pscustomobject]@{name='main';commit=[pscustomobject]@{sha=$source}})
+    }
+    function Add-DraftRead($Handler,$Pins,[bool]$Draft=$true){
+        Add-Sequence $Handler 'GET' "releases/$fixtureId" $releaseBearer 200 (New-ReleaseFixture $fixtureId $targetTag $targetSource $Draft $Pins)
+    }
+    function New-TransactionFixture{
+        $handler=[CafeRunnerSequenceHandler]::new();$newPins=[ordered]@{}
+        Add-Latest017 $handler
+        foreach($name in $fixtureOld.Keys){$p=$fixtureOld[$name];Add-Sequence $handler 'GET' "releases/assets/$($p.Id)" $releaseBearer 200 $fixtureOldData[$name]}
+        Add-Sequence $handler 'GET' "releases/tags/$targetTag" $releaseBearer 404 $null
+        Add-Sequence $handler 'GET' "git/ref/tags/$targetTag" $releaseBearer 404 $null
+        Add-Inventory $handler 0;Add-Gate $handler
+        Add-Sequence $handler 'POST' 'git/refs' $releaseBearer 201 ([pscustomobject]@{ref="refs/tags/$targetTag";object=[pscustomobject]@{type='commit';sha=$targetSource}})
+        Add-TagStep $handler $targetTag $targetSource;Add-Latest017 $handler
+        Add-Sequence $handler 'GET' "releases/tags/$targetTag" $releaseBearer 404 $null
+        Add-Inventory $handler 0;Add-Gate $handler
+        Add-Sequence $handler 'POST' 'releases' $releaseBearer 201 (New-ReleaseFixture $fixtureId $targetTag $targetSource $true $newPins)
+        Add-DraftRead $handler $newPins;Add-Inventory $handler $fixtureId
+        $assetId=999001L
+        foreach($name in @('CafeLauncherWebRunner.exe','CafeLauncherWebRunner.exe.sha256','CafeLauncherWebRunner.release.json')){
+            Add-Latest017 $handler;Add-TagStep $handler $targetTag $targetSource
+            Add-Inventory $handler $fixtureId;Add-DraftRead $handler $newPins;Add-Gate $handler
+            $file=$heldBundle.Files[$name]
+            $asset=[pscustomobject]@{id=$assetId;name=$name;size=$file.Size;digest=('sha256:'+$file.Hash);state='uploaded'}
+            Add-Sequence $handler 'POST' "https://uploads.github.com/repos/fabjoncela/Cs-script/releases/$fixtureId/assets?name=$name" $releaseBearer 201 $asset
+            $newPins[$name]=@{Id=$assetId;Size=$file.Size;Hash=$file.Hash}
+            Add-DraftRead $handler $newPins
+            $raw=[IO.File]::ReadAllBytes($file.Stream.Name)
+            $signed="https://release-assets.githubusercontent.com/fixture/$assetId"
+            Add-Sequence $handler 'GET' "releases/assets/$assetId" $releaseBearer 302 $null $signed
+            Add-Sequence $handler 'GET' $signed $null 200 $raw
+            $assetId++
+        }
+        Add-Latest017 $handler;Add-TagStep $handler $targetTag $targetSource;Add-Inventory $handler $fixtureId;Add-DraftRead $handler $newPins;Add-Gate $handler
+        $published=New-ReleaseFixture $fixtureId $targetTag $targetSource $false $newPins
+        Add-Sequence $handler 'PATCH' "releases/$fixtureId" $releaseBearer 200 $published
+        Add-DraftRead $handler $newPins $false
+        foreach($name in $newPins.Keys){$p=$newPins[$name];Add-Sequence $handler 'GET' "releases/assets/$($p.Id)" $releaseBearer 200 ([IO.File]::ReadAllBytes($heldBundle.Files[$name].Stream.Name))}
+        Add-TagStep $handler $targetTag $targetSource;Add-Latest017 $handler;Add-Inventory $handler $fixtureId;Add-Gate $handler
+        Add-Sequence $handler 'PATCH' "releases/$fixtureId" $releaseBearer 200 $published
+        Add-Sequence $handler 'GET' 'releases/latest' $releaseBearer 200 $published
+        Add-TagStep $handler $targetTag $targetSource
+        Add-Sequence $handler 'GET' 'releases/498859513' $releaseBearer 200 (New-ReleaseFixture 498859513L $priorTag $priorSource $false $fixtureOld)
+        foreach($name in $newPins.Keys){$p=$newPins[$name];Add-Sequence $handler 'GET' "releases/assets/$($p.Id)" $releaseBearer 200 ([IO.File]::ReadAllBytes($heldBundle.Files[$name].Stream.Name))}
+        return $handler
+    }
+    try{
+        $handler=New-TransactionFixture
+        $c=[Net.Http.HttpClient]::new($handler,$false);$c.Timeout=[TimeSpan]::FromSeconds(60);$c.MaxResponseContentBufferSize=65536
+        $assetClient=[Net.Http.HttpClient]::new($handler,$false);$assetClient.Timeout=[TimeSpan]::FromSeconds(60);$assetClient.MaxResponseContentBufferSize=4MB
+        try{
+            $result=& $module {param($b,$s,$p,$w,$c,$a) Invoke-CafeRunner018TransactionWithClients $b 1 $s $p $w $c $a} $heldBundle $source $policyBearer $releaseBearer $c $assetClient
+            if($result.Status -cne 'ImmutableRunnerLatestReadbackVerified' -or $result.ReleaseId -ne $fixtureId -or $handler.Queue.Count -ne 0 -or $handler.Writes -ne 7 -or $handler.Mismatch){throw 'Exact scripted transaction sequence differs.'}
+        }catch{Write-Host ('Fixture progress Calls='+$handler.Calls+' Writes='+$handler.Writes+' Mismatch='+$handler.Mismatch);throw}finally{$c.Dispose();$assetClient.Dispose();$handler.Dispose()}
+        $handler=New-TransactionFixture
+        # Fail closed before the first write by altering the fixed protected
+        # provider environment response to a positive bypass value.
+        foreach($step in $handler.Queue){if($step.Endpoint -ceq "$repo/environments/cafe-web-runner-production"){$step.Body=$utf8.GetBytes(($evidence.Environment|ConvertTo-Json -Depth 20 -Compress).Replace('"can_admins_bypass":false','"can_admins_bypass":true'));break}}
+        $c=[Net.Http.HttpClient]::new($handler,$false);$c.Timeout=[TimeSpan]::FromSeconds(60);$c.MaxResponseContentBufferSize=65536
+        $assetClient=[Net.Http.HttpClient]::new($handler,$false);$assetClient.Timeout=[TimeSpan]::FromSeconds(60);$assetClient.MaxResponseContentBufferSize=4MB
+        try{
+            Assert-Refusal {& $module {param($b,$s,$p,$w,$c,$a) Invoke-CafeRunner018TransactionWithClients $b 1 $s $p $w $c $a} $heldBundle $source $policyBearer $releaseBearer $c $assetClient} 'Runner actual protected provider evidence refused.'
+            if($handler.Writes -ne 0 -or $handler.Mismatch){throw 'Provider refusal performed a mutation.'}
+        }finally{$c.Dispose();$assetClient.Dispose();$handler.Dispose()}
+        $handler=New-TransactionFixture
+        foreach($step in $handler.Queue){if($step.Method -ceq 'POST' -and $step.Endpoint -ceq "$repo/git/refs"){$step.Status=500;break}}
+        $c=[Net.Http.HttpClient]::new($handler,$false);$c.Timeout=[TimeSpan]::FromSeconds(60);$c.MaxResponseContentBufferSize=65536
+        $assetClient=[Net.Http.HttpClient]::new($handler,$false);$assetClient.Timeout=[TimeSpan]::FromSeconds(60);$assetClient.MaxResponseContentBufferSize=4MB
+        try{
+            Assert-Refusal {& $module {param($b,$s,$p,$w,$c,$a) Invoke-CafeRunner018TransactionWithClients $b 1 $s $p $w $c $a} $heldBundle $source $policyBearer $releaseBearer $c $assetClient} 'Exact Runner review mutation refused (HTTP 500); inspect before any new operation.'
+            if($handler.Writes -ne 1 -or $handler.Mismatch){throw 'Uncertain write retried or continued.'}
+        }finally{$c.Dispose();$assetClient.Dispose();$handler.Dispose()}
+        $handler=New-TransactionFixture
+        foreach($step in $handler.Queue){if($step.Endpoint -clike 'https://release-assets.githubusercontent.com/fixture/*'){$step.Body=[byte[]]@(1,2,3);break}}
+        $c=[Net.Http.HttpClient]::new($handler,$false);$c.Timeout=[TimeSpan]::FromSeconds(60);$c.MaxResponseContentBufferSize=65536
+        $assetClient=[Net.Http.HttpClient]::new($handler,$false);$assetClient.Timeout=[TimeSpan]::FromSeconds(60);$assetClient.MaxResponseContentBufferSize=4MB
+        try{
+            Assert-Refusal {& $module {param($b,$s,$p,$w,$c,$a) Invoke-CafeRunner018TransactionWithClients $b 1 $s $p $w $c $a} $heldBundle $source $policyBearer $releaseBearer $c $assetClient} 'Runner numeric asset byte readback refused.'
+            if($handler.Writes -ne 3 -or $handler.Mismatch){throw 'Asset byte refusal continued or repeated a mutation.'}
+        }finally{$c.Dispose();$assetClient.Dispose();$handler.Dispose()}
+    }finally{& $module {param($p) $script:Runner017Pins=$p} $actualPrior}
     'PASS: disarmed native exact held bundle, proof argv, numeric mutations, no redirect/retry, strict reply and default-off no-authority gate.'
 }finally{
     if($heldBundle){foreach($file in $heldBundle.Files.Values){$file.Stream.Dispose()}}
