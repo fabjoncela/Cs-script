@@ -23,9 +23,8 @@ try{
     }
     $runtimeModule=Import-Module (Join-Path $resources.Directory 'CafeManagedGitHubRuntimeAttestation.psm1') -PassThru -DisableNameChecking
     foreach($r in @(
-        @{Version='2026.12.27.1';Source='8f53b2a87694ecf1dbb0303f1e35a24d92ee56eb';Agent='ec9f66bda7ac9de315b3d377f35a48973c66b71151fcfe00594ee16c5b043c98';Launcher='67dfefce74b47d5277435ab5bc376ef0bdb1f4c1956006782398dfc0a0938754'},
-        @{Version='2026.12.27.3';Source='0b714a60df57955614bf17aba59e5b1bd0802832';Agent='ec9f66bda7ac9de315b3d377f35a48973c66b71151fcfe00594ee16c5b043c98';Launcher='11ac080ed48d6f07bfbe87e59f6ed248c16780bb9f4bbbd7f68e31d40345984f'},
-        @{Version='2026.12.27.4';Source='07d9f528f5ab384edcfeda5dc78a70c07ceaf9f5';Agent='5a32403eaaf3e6742221d7971f4412e7c1d8822bdc66bf45ef3620db11f96835';Launcher='f36acb2c99f9100b6028092d9f52c6f9290ff11a4da0983432ebb3e417382fdd'})){
+        @{Version='2026.12.27.4';Source='07d9f528f5ab384edcfeda5dc78a70c07ceaf9f5';Agent='5a32403eaaf3e6742221d7971f4412e7c1d8822bdc66bf45ef3620db11f96835';Launcher='f36acb2c99f9100b6028092d9f52c6f9290ff11a4da0983432ebb3e417382fdd'},
+        @{Version='2026.12.28.2';Source='b32b7c1bc2d9e2c480c648de003afd355829b31d';Agent='5a32403eaaf3e6742221d7971f4412e7c1d8822bdc66bf45ef3620db11f96835';Launcher='19d8e751036fb9c1e8bc380e851a4215d7fb5b0585d08a06130fef62a35acf61'})){
         $dir=Join-Path $RuntimeRoot $r.Version
         $verified=& $runtimeModule {param($v,$s,$d,$gh,$root) Test-CafeGitHubRuntimeRelease -Family Home -Version $v -MinimumVersion '2026.12.26.10' -SourceSha $s -ReleaseDirectory $d -VerifierPath $gh -TrustedRootPath $root -IndependentVerifierSha256 '0f91a3524706cd8dd4842ba269d972952683e5380dbf73c86330195e7a6e8cab' -IndependentRootSha256 '5c2561eca7f9788cc64936d823f42674c793ffabd41a345ef78dfad111881940'} $r.Version $r.Source $dir $Verifier $TrustedRoot
         if($verified.Status -cne 'VerifiedReviewOnly' -or $verified.Version -cne $r.Version -or $verified.SourceSha -cne $r.Source){throw 'Mixed runtime proof rejected by exact controller resource.'}
