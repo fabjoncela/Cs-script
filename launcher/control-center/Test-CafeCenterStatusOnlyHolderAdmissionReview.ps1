@@ -1,4 +1,4 @@
-#Requires -Version 5.1
+﻿#Requires -Version 5.1
 [CmdletBinding()]
 param([string]$HolderArtifactDirectory,[string]$CompanionArtifactDirectory,[string]$HostArtifactDirectory)
 Set-StrictMode -Version Latest
@@ -12,7 +12,7 @@ if(-not ($HolderArtifactDirectory -or $CompanionArtifactDirectory -or $HostArtif
  $m=Import-Module $p -PassThru -DisableNameChecking
  try{
   $names=@($m.ExportedFunctions.Keys|Sort-Object)
-  if(($names -join ',') -cne 'Install-CafeVerifiedStatusOnlyHolder,Remove-CafeVerifiedStatusOnlyHolderShortcut'){throw 'Unexpected admission callable surface.'}
+  if(($names -join ',') -cne 'Install-CafeVerifiedStatusOnlyHolder,Remove-CafeVerifiedStatusOnlyHolderShortcut,Switch-CafeVerifiedStatusOnlyHolderSelection'){throw 'Unexpected admission callable surface.'}
   foreach($name in $names){$f=$m.ExportedFunctions[$name];if(-not $f.Parameters.ContainsKey('WhatIf') -or -not $f.Parameters.ContainsKey('Confirm')){throw 'Attended admission guard missing.'}}
  }finally{Remove-Module $m -ErrorAction SilentlyContinue}
  'PASS: source-only admission parser and exact attended callable surface; no actual proof or stage.'
