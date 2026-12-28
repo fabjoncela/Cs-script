@@ -42,18 +42,19 @@ keep .17 admission or roll back the configuration to the verified release;
 do not claim .18 installed, repair successful, or auto-readiness enabled.
 
 
-## Disarmed post-publication acceptance fixture
+## Exact owner-dispatched post-publication acceptance fixture
 
 `tools/Test-WebRunnerPublished18AcceptanceReview.ps1` is intentionally not
-wired to execute. Native PR CI parses its source only. A later separately reviewed owner-only hosted
-workflow (bounded job timeout, no actual paired PC) with independently protected exclusive Runner release sequencing must obtain the exact
+executed by PR CI. A separately reviewed owner-only hosted workflow
+`web-runner-published-018-acceptance.yml` (bounded job timeout, no actual paired PC)
+shares the exclusive Runner release sequence and must obtain the exact
 independently reviewed retained artifact and a separately approved closed
 receipt. The receipt has `schema` 1, `version` 0.7.18, exact build
 `source`, immutable future `releaseId`, `proofSha256`, and exactly three
 `assets` keyed by the existing public filenames, each with exact
 `id`, `size`, `sha256`. Its full byte SHA-256 must be supplied from the
 independent approval, never calculated from a newly downloaded unreviewed
-receipt. No real .18 release or receipt exists yet.
+receipt. Create the receipt digest only after actual separate immutable publication and independent numeric asset byte readback; source/fixture results cannot supply it. The workflow reads all three public release views and exact source/tag with its read-only built-in token, requires the independently supplied receipt digest and fixed original compilation inputs, independently acquires and holds the exact retained archive and pinned verifier/root, verifies all three genuine proofs, and only then invokes the existing disposable native fixture. No release, server, or pairing write is authorized.
 
 The fixture pins the actual immutable .17 release and all three asset
 identities. It verifies the future .18 retained candidate and all three
