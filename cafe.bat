@@ -13319,8 +13319,6 @@ function Style-CafeDashboardButton {
     $Button.Add_SizeChanged({Update-CafeDashboardRoundedRegion -Control $roundedButton -Radius 8}.GetNewClosure())
     Update-CafeDashboardRoundedRegion -Control $Button -Radius 8
 }
-# Main profile actions use simple native flat controls: no rounded region,
-# custom paint or resize allocations. Keep native tab and focus handling.
 function Style-CafeProfileDashboardButton($Button,[bool]$HighContrast=[Windows.Forms.SystemInformation]::HighContrast){
     $p=$script:DashboardPalette
     $Button.Font=[Drawing.Font]::new('Segoe UI',$(if($Button.Tag -cin @('Apply','Graphics','Play','DoAll')){12}else{10}),[Drawing.FontStyle]::Bold)
@@ -14133,19 +14131,21 @@ if(($env:CAFE_MANAGED_LAUNCH -ceq '1' -or $env:CAFE_SHARED_VERIFIED_PAYLOAD -ceq
     [void]$detailGrid.ColumnStyles.Add([Windows.Forms.ColumnStyle]::new('Percent',64))
     [void]$detailGrid.ColumnStyles.Add([Windows.Forms.ColumnStyle]::new('Percent',36))
     $actionCard=[Windows.Forms.TableLayoutPanel]::new()
-    $actionCard.Dock='Fill';$actionCard.ColumnCount=1;$actionCard.RowCount=5
+    $actionCard.Dock='Fill';$actionCard.ColumnCount=2;$actionCard.RowCount=4
     $actionCard.Margin=[Windows.Forms.Padding]::new(10,0,0,4)
     $actionCard.Padding=[Windows.Forms.Padding]::new(12,6,12,6)
     $actionCard.BackColor=$script:DashboardPalette.ProfileCard
-    foreach($size in @(24,22,28,42)){[void]$actionCard.RowStyles.Add([Windows.Forms.RowStyle]::new('Absolute',$size))}
+    foreach($pct in 50,50){[void]$actionCard.ColumnStyles.Add([Windows.Forms.ColumnStyle]::new('Percent',$pct))}
+    foreach($size in @(24,28,42)){[void]$actionCard.RowStyles.Add([Windows.Forms.RowStyle]::new('Absolute',$size))}
     [void]$actionCard.RowStyles.Add([Windows.Forms.RowStyle]::new('Percent',100))
     $actionCardTitle=New-CafeLabel -Text 'ACTION STATUS' -FontSize 9 -Strong
     $script:DashboardActionCardStatus=New-CafeLabel -Text 'READY' -FontSize 11 -Strong
+    $script:DashboardActionCardStatus.TextAlign='MiddleRight'
     $script:DashboardActionCardAction=New-CafeLabel -Text 'Choose a profile action' -FontSize 10 -Strong
     $script:DashboardActionCardStep=New-CafeLabel -Text 'No action running' -FontSize 9
     $script:DashboardActionCardLast=New-CafeLabel -Text 'Recent result will appear here.' -FontSize 9
     $actionCardLabels=@($actionCardTitle,$script:DashboardActionCardStatus,$script:DashboardActionCardAction,$script:DashboardActionCardStep,$script:DashboardActionCardLast)
-    for($i=0;$i -lt $actionCardLabels.Count;$i++){$actionCardLabels[$i].Margin=[Windows.Forms.Padding]::new(0);$actionCard.Controls.Add($actionCardLabels[$i],0,$i)}
+    for($i=0;$i -lt $actionCardLabels.Count;$i++){$l=$actionCardLabels[$i];$l.Margin=[Windows.Forms.Padding]::new(0);$actionCard.Controls.Add($l,[int]($i -eq 1),[Math]::Max(0,$i-1));if($i -gt 1){$actionCard.SetColumnSpan($l,2)}}
     if([Windows.Forms.SystemInformation]::HighContrast){$actionCard.BackColor=[Drawing.SystemColors]::Window;foreach($label in $actionCardLabels){$label.ForeColor=[Drawing.SystemColors]::WindowText;$label.BackColor=[Drawing.SystemColors]::Window}}
     $detailGrid.Controls.Add($actionCard,1,0);$detailGrid.SetRowSpan($actionCard,2)
 }
@@ -14178,7 +14178,6 @@ $script:DashboardHelpersTimingId=Start-CafeTimingOperation -Type 'Local' -Name '
 function New-Tile {
 	param([string]$Text,[int]$Index,[scriptblock]$Action,[switch]$Primary,[string]$EditProfile='')
 	$button=New-Object System.Windows.Forms.Button
-    # Retain the closed Core package-builder allocation anchor; profile actions use their own controls.
     if($EditProfile){throw 'Profile tiles use the selected-profile controls.'}
     $button.Text=$Text
     Style-CafeButton -Button $button -Primary:$Primary
