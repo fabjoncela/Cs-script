@@ -44,15 +44,24 @@ actor on main/attempt-one, and sole genuine owner reviewer `fabjoncela`
 (numeric ID 99296979). Owner-initiated publication is refused. The build-only
 candidate remains separately owner-dispatched; this is a future publication
 identity review, not a change to the build proof. It still requires the exact
-approved row and fresh immutable repository policy. It is permanently **Authority=None**. GitHub's documented
-environment REST response does not expose the no-admin-bypass setting:
-[deployment environment API](https://docs.github.com/en/rest/deployments/environments?apiVersion=2022-11-28).
-The source reports NoAdminBypassEvidenceUnsupported even if a caller
-adds an undocumented false flag. No caller boolean/synthetic object
-can create authority. Actual environment configuration and independently
-authoritative no-bypass proof are still required; no existing Core/Home
-environment or credential may be reused. No environment is created,
-registered or changed here.
+approved row and fresh immutable repository policy. It is permanently **Authority=None**. The actual authenticated GitHub
+[deployment environment API](https://docs.github.com/en/rest/deployments/environments?apiVersion=2022-11-28)
+response (including the current provider's typed `can_admins_bypass`
+field) is independently readable; December 28 observations on the
+existing separate Core/Home environments confirmed literal false, even
+though the reference response example omits the field. The UI documents
+the same [administrator bypass setting](https://docs.github.com/en/actions/how-tos/deploy/configure-and-manage-deployments/manage-environments).
+A missing, non-boolean, or true value refuses. A caller false in the
+shape-only fixture still cannot create authority. A fixed native
+read-only adapter requests actual authenticated Run, Environment,
+main-only branch-policy, immutable-release policy, Approval History and
+current main JSON with explicit API version; it refuses redirects,
+unexpected identities or a read window over sixty seconds. The actual
+run title must bind the exact retained .18 candidate receipt; the
+actual owner review scope must match that run and environment.
+Even FreshProviderProtectionObserved is evidence only: actual protected
+workflow and independent release orchestrator are not admitted here.
+No existing Core/Home environment or credential may be reused.
 
 There is no workflow_dispatch publisher, environment reference, exported
 writer or real credential/provider route. Module-private scope alone is
@@ -110,6 +119,8 @@ The test workflow runs only local in-memory negative/readback-shape
 fixtures, not GitHub writes. The review result cannot unlock the
 disarmed gate, does not claim a held publisher/ACL admission, and is
 not an approved release receipt. The no-admin-bypass provider evidence
-prerequisite and genuine protected owner approval remain unresolved;
-the dedicated environment is not yet configured. No production
+prerequisite and genuine protected owner approval remain separate prerequisites.
+The later actual typed provider field observation permits a future
+independent authenticated policy read; no environment was configured
+by this source. No production
 publisher, environment, Latest switch or readiness flag was changed.

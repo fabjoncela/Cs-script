@@ -7,6 +7,7 @@ Add-Type -AssemblyName System.Net.Http
 Add-Type -ReferencedAssemblies @('System.Net.Http.dll','System.dll','System.Core.dll') -TypeDefinition @'
 using System;
 using System.Net;
+using System.Collections.Generic;
 using System.Net.Http;
 using System.Text;
 using System.Threading;
@@ -17,17 +18,20 @@ public sealed class CafeRunnerNativeReviewFixtureHandler : HttpMessageHandler {
     public bool ThrowTransport;
     public string Method, Endpoint, Token, Scheme, ContentType, UserAgent, ApiVersion;
     public byte[] Bytes;
+    public Dictionary<string,string> Replies = new Dictionary<string,string>(StringComparer.Ordinal);
+    public List<string> Endpoints = new List<string>();
     protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request,CancellationToken token){
         Calls++;
-        Method=request.Method.Method;Endpoint=request.RequestUri.AbsoluteUri;
+        Method=request.Method.Method;Endpoint=request.RequestUri.AbsoluteUri;Endpoints.Add(Endpoint);
         Token=request.Headers.Authorization.Parameter;Scheme=request.Headers.Authorization.Scheme;
-        ContentType=request.Content.Headers.ContentType.MediaType;
+        ContentType=request.Content == null ? null : request.Content.Headers.ContentType.MediaType;
         UserAgent=request.Headers.UserAgent.ToString();
         ApiVersion=String.Join(",",request.Headers.GetValues("X-GitHub-Api-Version"));
-        Bytes=request.Content.ReadAsByteArrayAsync().GetAwaiter().GetResult();
+        Bytes=request.Content == null ? null : request.Content.ReadAsByteArrayAsync().GetAwaiter().GetResult();
         if(ThrowTransport)throw new HttpRequestException("DO_NOT_LOG_SYNTHETIC_TOKEN");
         var result=new HttpResponseMessage((HttpStatusCode)Status);
-        result.Content=new StringContent(Reply,Encoding.UTF8,"application/json");
+        string response=Replies.Count>0 ? Replies[Endpoint] : Reply;
+        result.Content=new StringContent(response,Encoding.UTF8,"application/json");
         if(Status==302)result.Headers.Location=new Uri("https://outside.test/refused");
         return Task.FromResult(result);
     }
@@ -191,16 +195,16 @@ try{
         Approvals=@([pscustomobject]@{state='approved';user=[pscustomobject]@{id=99296979;login='fabjoncela'};environments=@([pscustomobject]@{id=7;name='cafe-web-runner-production'})})
     }
     $gate=& $module {param($e) Get-CafeRunnerProviderGateReview $e} $evidence
-    if($gate.Authority -cne 'None' -or $gate.Status -cne 'NoAdminBypassEvidenceUnsupported' -or -not $gate.SupportedFieldsObserved){throw 'Unsupported no-bypass provider evidence was not refused.'}
+    if($gate.Authority -cne 'None' -or $gate.Status -cne 'ProviderEvidenceRefused' -or $gate.SupportedFieldsObserved){throw 'Missing bypass evidence passed.'}
     $evidence.Environment|Add-Member -NotePropertyName can_admins_bypass -NotePropertyValue $false
     $gate=& $module {param($e) Get-CafeRunnerProviderGateReview $e} $evidence
-    if($gate.Authority -cne 'None' -or $gate.Status -cne 'NoAdminBypassEvidenceUnsupported'){throw 'Synthetic undocumented field manufactured authority.'}
-    $evidence.Environment.can_admins_bypass=$true
-    $gate=& $module {param($e) Get-CafeRunnerProviderGateReview $e} $evidence
-    if($gate.Authority -cne 'None' -or $gate.Status -cne 'NoAdminBypassEvidenceUnsupported'){throw 'Undocumented positive bypass field manufactured authority.'}
-    $evidence.Environment.can_admins_bypass=$null
-    $gate=& $module {param($e) Get-CafeRunnerProviderGateReview $e} $evidence
-    if($gate.Authority -cne 'None' -or $gate.Status -cne 'NoAdminBypassEvidenceUnsupported'){throw 'Unknown bypass field manufactured authority.'}
+    if($gate.Authority -cne 'None' -or $gate.Status -cne 'ProviderProtectionShapeObserved' -or -not $gate.SupportedFieldsObserved){throw 'Typed false provider shape not recognized.'}
+    foreach($badValue in @($true,$null,'false',0)){
+        $evidence.Environment.can_admins_bypass=$badValue
+        $gate=& $module {param($e) Get-CafeRunnerProviderGateReview $e} $evidence
+        if($gate.Authority -cne 'None' -or $gate.Status -cne 'ProviderEvidenceRefused' -or $gate.SupportedFieldsObserved){throw 'Wrong bypass evidence passed.'}
+    }
+    $evidence.Environment.can_admins_bypass=$false
     foreach($mutate in @(
         {param($e) $e.Run.actor.login='fabjoncela';$e.Run.actor.id=99296979;$e.Run.triggering_actor.login='fabjoncela';$e.Run.triggering_actor.id=99296979},
         {param($e) $e.Run.actor.id=41898283},
@@ -222,6 +226,45 @@ try{
         $gate=& $module {param($e) Get-CafeRunnerProviderGateReview $e} $bad
         if($gate.Authority -cne 'None' -or $gate.Status -cne 'ProviderEvidenceRefused' -or $gate.SupportedFieldsObserved){throw 'Wrong bot, owner, approval or attempt considered observed.'}
     }
+    # Actual request construction and sequential fixed authenticated GET
+    # shape review, no sockets: caller rows alone never create authority.
+    $evidence.Run|Add-Member -NotePropertyName display_title -NotePropertyValue ('Runner 0.7.18 retained receipt e89b4c5b87b37d2ab6eebc0e11ee2a0b96252b3aba9a60118951b7016893a8dd')
+    $readPaths=@(
+        "$repo/actions/runs/1",
+        "$repo/environments/cafe-web-runner-production",
+        "$repo/environments/cafe-web-runner-production/deployment-branch-policies?per_page=100&page=1",
+        "$repo/immutable-releases",
+        "$repo/actions/runs/1/approvals",
+        "$repo/branches/main"
+    )
+    $stub=New-Stub 200 '{}'
+    try{
+        $stub.Handler.Replies.Add($readPaths[0],($evidence.Run|ConvertTo-Json -Depth 20 -Compress))
+        $stub.Handler.Replies.Add($readPaths[1],($evidence.Environment|ConvertTo-Json -Depth 20 -Compress))
+        $stub.Handler.Replies.Add($readPaths[2],($evidence.Branches|ConvertTo-Json -Depth 20 -Compress))
+        $stub.Handler.Replies.Add($readPaths[3],($evidence.ImmutablePolicy|ConvertTo-Json -Depth 20 -Compress))
+        $stub.Handler.Replies.Add($readPaths[4],(ConvertTo-Json -InputObject $evidence.Approvals -Depth 20 -Compress))
+        $stub.Handler.Replies.Add($readPaths[5],([pscustomobject]@{name='main';commit=[pscustomobject]@{sha=$source}}|ConvertTo-Json -Depth 20 -Compress))
+        $gate=& $module {param($s,$c) Get-CafeRunnerProviderObservationWithClient $false 1 $s 'DO_NOT_LOG_SYNTHETIC_TOKEN' $c} $source $stub.Client
+        if($gate.Status -cne 'DefaultOff' -or $gate.Authority -cne 'None' -or $stub.Handler.Calls){throw 'Default-off requested provider.'}
+        $gate=& $module {param($s,$c) Get-CafeRunnerProviderObservationWithClient $true 1 $s 'DO_NOT_LOG_SYNTHETIC_TOKEN' $c} $source $stub.Client
+        if($gate.Status -cne 'FreshProviderProtectionObserved' -or $gate.Authority -cne 'None' -or -not $gate.SupportedFieldsObserved -or
+           $stub.Handler.Calls -ne 6 -or ($stub.Handler.Endpoints -join '|') -cne ($readPaths -join '|') -or
+           $stub.Handler.Method -cne 'GET' -or $stub.Handler.ApiVersion -cne '2022-11-28' -or $null -ne $stub.Handler.Bytes -or
+           $stub.Handler.Scheme -cne 'Bearer'){throw 'Fixed fresh provider observation differed.'}
+        $evidence.Environment.can_admins_bypass='false'
+        $stub.Handler.Replies[$readPaths[1]]=($evidence.Environment|ConvertTo-Json -Depth 20 -Compress)
+        $gate=& $module {param($s,$c) Get-CafeRunnerProviderObservationWithClient $true 1 $s 'DO_NOT_LOG_SYNTHETIC_TOKEN' $c} $source $stub.Client
+        if($gate.Status -cne 'ProviderEvidenceRefused' -or $gate.Authority -cne 'None'){throw 'Untyped false provider accepted.'}
+        $evidence.Environment.can_admins_bypass=$false
+        $stub.Handler.Replies[$readPaths[1]]=($evidence.Environment|ConvertTo-Json -Depth 20 -Compress)
+        $stub.Handler.Replies[$readPaths[5]]='{"name":"main","commit":{"sha":"0000000000000000000000000000000000000000"}}'
+        $gate=& $module {param($s,$c) Get-CafeRunnerProviderObservationWithClient $true 1 $s 'DO_NOT_LOG_SYNTHETIC_TOKEN' $c} $source $stub.Client
+        if($gate.Status -cne 'ProviderEvidenceRefused' -or $gate.Authority -cne 'None'){throw 'Changed main accepted.'}
+        $stub.Handler.Status=302
+        $gate=& $module {param($s,$c) Get-CafeRunnerProviderObservationWithClient $true 1 $s 'DO_NOT_LOG_SYNTHETIC_TOKEN' $c} $source $stub.Client
+        if($gate.Status -cne 'ProviderEvidenceRefused' -or $gate.Authority -cne 'None'){throw 'Provider redirect accepted.'}
+    }finally{$stub.Client.Dispose()}
     'PASS: disarmed native exact held bundle, proof argv, numeric mutations, no redirect/retry, strict reply and default-off no-authority gate.'
 }finally{
     if($heldBundle){foreach($file in $heldBundle.Files.Values){$file.Stream.Dispose()}}

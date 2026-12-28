@@ -471,7 +471,11 @@ See [Core 27.3 fixed repair companion attended smoke (review only)](docs/CONTEXT
 retained build/job/artifact acquisition and independent real proof readback
 are documented in [native Runner publisher review](web-runner/retained-publisher/NATIVE-PUBLISHER-REVIEW.md#exact-original-0718-candidate-read-only-acquisition).
 Actual three-subject verification passed December 28; candidate evidence
-does not authorize release, and the required no-admin-bypass provider
-proof, dedicated protected environment and real approval remain blocked.
+does not authorize release. A separate actual authenticated REST read
+confirmed typed `can_admins_bypass` is available; fixed native read-only
+provider observation now rejects missing/true/untyped values and
+checks exact bot run title/owner review/current main/branch policies.
+Actual protected workflow, independently admitted release orchestrator
+and real owner review still remain separate.
 The current immutable Latest remains 0.7.17; no publication or readiness
 flag changed.
