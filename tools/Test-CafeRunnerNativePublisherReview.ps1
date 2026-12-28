@@ -15,13 +15,20 @@ using System.Threading.Tasks;
 
 public sealed class CafeRunnerSequenceStep {
     public string Method, Endpoint, Bearer, ContentType, Location, Link;
-    public int Status;
+    public int Status, DelayMilliseconds;
     public byte[] Body;
 }
 public sealed class CafeRunnerSequenceHandler : HttpMessageHandler {
     public Queue<CafeRunnerSequenceStep> Queue = new Queue<CafeRunnerSequenceStep>();
-    public int Calls, Writes;
+    public int Calls, Writes, Pending, Peak;
     public bool Mismatch;
+    private async Task<HttpResponseMessage> Delayed(HttpResponseMessage result, int delay, CancellationToken token){
+        int active=Interlocked.Increment(ref Pending);
+        int old; do { old=Peak; if(active<=old)break; } while(Interlocked.CompareExchange(ref Peak,active,old)!=old);
+        try { await Task.Delay(delay,token).ConfigureAwait(false); return result; }
+        catch { result.Dispose(); throw; }
+        finally { Interlocked.Decrement(ref Pending); }
+    }
     protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request,CancellationToken token){
         Calls++;
         if(request.Method.Method!="GET") Writes++;
@@ -36,6 +43,7 @@ public sealed class CafeRunnerSequenceHandler : HttpMessageHandler {
         result.Content=new ByteArrayContent(step.Body ?? new byte[0]);
         if(step.Location!=null)result.Headers.Location=new Uri(step.Location);
         if(step.Link!=null)result.Headers.Add("Link",step.Link);
+        if(step.DelayMilliseconds>0)return Delayed(result,step.DelayMilliseconds,token);
         return Task.FromResult(result);
     }
 }
@@ -339,8 +347,103 @@ try{
     function Add-Inventory($Handler,[long]$Id){
         $inventory=@([pscustomobject]@{id=498859513L;tag_name=$priorTag})
         if($Id){$inventory+=@([pscustomobject]@{id=$Id;tag_name=$targetTag})}
-        Add-Sequence $Handler 'GET' 'releases?per_page=4&page=1' $releaseBearer 200 $inventory
+        # Exercise exact multi-page READ sequencing in the complete native
+        # mutation fixture too, including empty tail prefetch and closing head.
+        for($i=0;$inventory.Count -lt 10;$i++){$inventory+=@([pscustomobject]@{id=800000L+$i;tag_name="fixture-unrelated-$i"})}
+        for($page=1;$page -le 5;$page++){
+            $rows=@(for($i=4*($page-1);$i -lt [Math]::Min(4*$page,$inventory.Count);$i++){$inventory[$i]})
+            Add-Sequence $Handler 'GET' "releases?per_page=4&page=$page" $releaseBearer 200 $rows
+        }
+        Add-Sequence $Handler 'GET' 'releases?per_page=4&page=1' $releaseBearer 200 @($inventory[0..3])
     }
+    # Actual HTTP-message async overlap on a deterministic fake transport;
+    # 88 rows/22 full pages matches the observed current release inventory. Never a socket,
+    # policy change, deployment or production benchmark.
+    function New-InventoryMatrixFixture([int]$RequestPages,[int]$RealRows,[string]$Fault='',[int]$Delay=0,[switch]$CloseHead) {
+        $h=[CafeRunnerSequenceHandler]::new()
+        for($page=1;$page -le $RequestPages;$page++){
+            $rows=@(for($i=4*($page-1);$i -lt [Math]::Min(4*$page,$RealRows);$i++){
+                [pscustomobject]@{id=1000L+$i;tag_name=$(if($i -eq $RealRows-1){$targetTag}else{"fixture-release-$i"})}
+            })
+            if($Fault -ceq 'Duplicate' -and $page -eq 3){$rows[0].id=1000L}
+            if($Fault -ceq 'Contradiction' -and $page -eq 4){$rows=@([pscustomobject]@{id=1999L;tag_name='late-conflicting-row'})}
+            if($Fault -ceq 'MissingTarget' -and $page -eq 3){$rows[-1].tag_name='fixture-unrelated'}
+            if($Fault -ceq 'TargetWrongId' -and $page -eq 3){$rows[-1].id=9988L}
+            if($Fault -ceq 'CaseCollision' -and $page -eq 3){$rows=$utf8.GetBytes('[{"id":1100,"ID":1100,"tag_name":"conflicting"}]')}
+            if($Fault -ceq 'Oversize' -and $page -eq 3){$rows=$utf8.GetBytes(' '*65537)}
+            $status=if($Fault -ceq 'Fail' -and $page -eq 3){500}else{200}
+            Add-Sequence $h 'GET' "releases?per_page=4&page=$page" $releaseBearer $status $rows
+            $step=@($h.Queue)[-1]
+            $step.DelayMilliseconds=if($Delay -gt 0 -and $page%2 -eq 0){$Delay+20}else{$Delay}
+            if($Fault -ceq 'MalformedPagination' -and $page -eq 3){$step.Link='<https://api.github.com/example>; rel="next"'}
+        }
+        if($CloseHead){
+            $headRows=@(for($i=0;$i -lt 4;$i++){[pscustomobject]@{id=1000L+$i;tag_name="fixture-release-$i"}})
+            if($Fault -ceq 'HeadChanged'){$headRows[0].tag_name='changed-release'}
+            Add-Sequence $h 'GET' 'releases?per_page=4&page=1' $releaseBearer 200 $headRows
+            $step=@($h.Queue)[-1];$step.DelayMilliseconds=$Delay
+        }
+        return $h
+    }
+    $inventoryDelay=100
+    $baselineHandler=New-InventoryMatrixFixture 23 88 '' $inventoryDelay
+    $c=[Net.Http.HttpClient]::new($baselineHandler,$false);$c.Timeout=[TimeSpan]::FromSeconds(60);$c.MaxResponseContentBufferSize=65536
+    try {
+        $sw=[Diagnostics.Stopwatch]::StartNew()
+        for($page=1;$page -le 23;$page++){
+            $reply=& $module {param($p,$t,$c) Get-CafeRunnerReleaseReply "releases?per_page=4&page=$p" $t $c} $page $releaseBearer $c
+            if($reply.HasNext -ne ($page -lt 23)){throw 'Sequential baseline pagination differs.'}
+        }
+        $sequentialMs=$sw.ElapsedMilliseconds
+        if($baselineHandler.Peak -ne 1 -or $baselineHandler.Pending -ne 0 -or $baselineHandler.Queue.Count -ne 0){throw 'Sequential baseline not exact.'}
+    }finally{$c.Dispose();$baselineHandler.Dispose()}
+    $batchHandler=New-InventoryMatrixFixture 25 88 '' $inventoryDelay -CloseHead
+    $c=[Net.Http.HttpClient]::new($batchHandler,$false);$c.Timeout=[TimeSpan]::FromSeconds(60);$c.MaxResponseContentBufferSize=65536
+    try {
+        $sw=[Diagnostics.Stopwatch]::StartNew()
+        $state=& $module {param($t,$c) Get-CafeRunnerInventoryState 1087L $t $c} $releaseBearer $c
+        $parallelMs=$sw.ElapsedMilliseconds
+        if($state -cne 'Exact' -or $batchHandler.Calls -ne 26 -or $batchHandler.Writes -ne 0 -or $batchHandler.Pending -ne 0 -or
+           $batchHandler.Queue.Count -ne 0 -or $batchHandler.Mismatch -or $batchHandler.Peak -ne 4){throw 'Concurrent exact inventory did not fully drain and preserve identity.'}
+        Write-Host ('Read-only 88-row/22-full-page synthetic inventory: sequential '+$sequentialMs+'ms; bounded batch '+$parallelMs+'ms; four concurrent GETs, zero writes.')
+    }finally{$c.Dispose();$batchHandler.Dispose()}
+    foreach($fault in @('Duplicate','Contradiction','TargetWrongId','CaseCollision','Oversize','Fail','MalformedPagination','HeadChanged')){
+        $close=$fault -cin @('TargetWrongId','HeadChanged')
+        $h=New-InventoryMatrixFixture 5 10 $fault 5 -CloseHead:$close
+        $c=[Net.Http.HttpClient]::new($h,$false);$c.Timeout=[TimeSpan]::FromSeconds(60);$c.MaxResponseContentBufferSize=65536
+        try{
+            $expected=if($fault -cin @('Duplicate','Contradiction')){'Runner release inventory ambiguous.'}
+                elseif($fault -ceq 'TargetWrongId'){'Runner release destination occupied or ambiguous.'}
+                elseif($fault -ceq 'HeadChanged'){'Runner release inventory head changed.'}
+                else{'Runner exact authenticated release read refused.'}
+            Assert-Refusal {& $module {param($t,$c) Get-CafeRunnerInventoryState 1009L $t $c} $releaseBearer $c} $expected
+            if($h.Writes -ne 0 -or $h.Pending -ne 0 -or $h.Queue.Count -ne 0 -or $h.Mismatch){throw 'Refused inventory left in-flight reads or mutated.'}
+        }finally{$c.Dispose();$h.Dispose()}
+    }
+    $h=New-InventoryMatrixFixture 5 10 'MissingTarget'
+    $c=[Net.Http.HttpClient]::new($h,$false);$c.Timeout=[TimeSpan]::FromSeconds(60);$c.MaxResponseContentBufferSize=65536
+    try{
+        # Missing expected ID is allowed only when the entire closed inventory
+        # does not contain that ID or a target tag. This case changes the tag,
+        # so it is exact-destination-changed, not silently accepted as absent.
+        Assert-Refusal {& $module {param($t,$c) Get-CafeRunnerInventoryState 1009L $t $c} $releaseBearer $c} 'Runner exact destination changed.'
+        if($h.Writes -ne 0 -or $h.Queue.Count -ne 0 -or $h.Mismatch){throw 'Changed destination inventory did not fully drain.'}
+    }finally{$c.Dispose();$h.Dispose()}
+    foreach($id in @(0L,1998L)){
+        $h=New-InventoryMatrixFixture 5 10 'MissingTarget' -CloseHead
+        $c=[Net.Http.HttpClient]::new($h,$false);$c.Timeout=[TimeSpan]::FromSeconds(60);$c.MaxResponseContentBufferSize=65536
+        try{
+            $state=& $module {param($id,$t,$c) Get-CafeRunnerInventoryState $id $t $c} $id $releaseBearer $c
+            $expected=if($id -eq 0L){'Exact'}else{'MissingExpected'}
+            if($state -cne $expected -or $h.Writes -ne 0 -or $h.Queue.Count -ne 0 -or $h.Mismatch){throw 'Closed absent-target inventory differs.'}
+        }finally{$c.Dispose();$h.Dispose()}
+    }
+    $h=New-InventoryMatrixFixture 100 400
+    $c=[Net.Http.HttpClient]::new($h,$false);$c.Timeout=[TimeSpan]::FromSeconds(60);$c.MaxResponseContentBufferSize=65536
+    try{
+        Assert-Refusal {& $module {param($t,$c) Get-CafeRunnerInventoryState 1399L $t $c} $releaseBearer $c} 'Runner release inventory exceeded bounded pagination.'
+        if($h.Calls -ne 100 -or $h.Writes -ne 0 -or $h.Queue.Count -ne 0 -or $h.Mismatch){throw 'Inventory exceeded original 100-page limit.'}
+    }finally{$c.Dispose();$h.Dispose()}
     function Add-Gate($Handler){
         Add-Sequence $Handler 'GET' 'actions/runs/1' $policyBearer 200 $evidence.Run
         Add-Sequence $Handler 'GET' 'environments/cafe-web-runner-production' $policyBearer 200 $evidence.Environment

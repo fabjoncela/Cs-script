@@ -533,6 +533,23 @@ $script:Runner018Pins=[ordered]@{
     'CafeLauncherWebRunner.release.json'=@{Size=109L;Hash='fe2fea59d60ed53b389ae814a6a5570b9ee213a9e62a1b97adfbdc55fc2681c6'}
     'runner-proof.jsonl'=@{Size=11610L;Hash='9d1354fd200f5232403dd4c654761d72333b3c82ff707e306425d2452b73fa0a'}
 }
+function Convert-CafeRunnerInventoryPage([byte[]]$Bytes,[Net.Http.HttpResponseMessage]$Response){
+    if($bytes.Length -lt 2 -or $bytes.Length -gt 65536){throw 'size'}
+    $raw=[Text.UTF8Encoding]::new($false,$true).GetString($bytes)
+    if(-not $raw.TrimStart().StartsWith('[',[StringComparison]::Ordinal) -or -not [CafeRunnerNativeJsonClosureReview]::Valid($raw)){throw 'shape'}
+    $serializer=[System.Web.Script.Serialization.JavaScriptSerializer]::new()
+    $serializer.MaxJsonLength=65536;$serializer.RecursionLimit=20
+    $rows=Convert-CafeRunnerReviewJsonValue ($serializer.DeserializeObject($raw))
+    if($rows -isnot [array] -or @($rows).Count -gt 4){throw 'inventory-page'}
+    $next=0
+    if($response.Headers.Contains('Link')){
+        $links=@($response.Headers.GetValues('Link'))
+        foreach($line in $links){$next+=([regex]::Matches($line,';\s*rel="next"')).Count}
+    }
+    if($next -gt 1 -or ($next -eq 1 -and @($rows).Count -ne 4)){throw 'inventory-pagination'}
+    return [pscustomobject]@{Rows=$rows;HasNext=(@($rows).Count -eq 4)}
+}
+
 function Get-CafeRunnerReleaseReply([string]$Path,[string]$Token,[Net.Http.HttpClient]$Client,[switch]$Missing){
     if($Path -cnotmatch '\A(?:releases/(?:latest|[1-9][0-9]{0,18}|tags/cafelauncher-web-runner-v0\.7\.(?:17|18))|git/ref/tags/cafelauncher-web-runner-v0\.7\.(?:17|18)|releases\?per_page=4&page=[1-9][0-9]{0,2})\z'){throw 'Runner release read path refused.'}
     if($Missing -and $Path -cnotin @("releases/tags/$script:RunnerTag","git/ref/tags/$script:RunnerTag")){throw 'Runner absence path refused.'}
@@ -549,40 +566,98 @@ function Get-CafeRunnerReleaseReply([string]$Path,[string]$Token,[Net.Http.HttpC
         if([int]$response.StatusCode -ne 200){throw 'status'}
         $bytes=$response.Content.ReadAsByteArrayAsync().GetAwaiter().GetResult()
         if($Path -notlike 'releases?per_page*'){return Get-CafeRunnerReviewJsonObject $bytes 65536}
-        if($bytes.Length -lt 2 -or $bytes.Length -gt 65536){throw 'size'}
-        $raw=[Text.UTF8Encoding]::new($false,$true).GetString($bytes)
-        if(-not $raw.TrimStart().StartsWith('[',[StringComparison]::Ordinal) -or -not [CafeRunnerNativeJsonClosureReview]::Valid($raw)){throw 'shape'}
-        $serializer=[System.Web.Script.Serialization.JavaScriptSerializer]::new()
-        $serializer.MaxJsonLength=65536;$serializer.RecursionLimit=20
-        $rows=Convert-CafeRunnerReviewJsonValue ($serializer.DeserializeObject($raw))
-        if($rows -isnot [array] -or @($rows).Count -gt 4){throw 'inventory-page'}
-        $next=0
-        if($response.Headers.Contains('Link')){
-            $links=@($response.Headers.GetValues('Link'))
-            foreach($line in $links){$next+=([regex]::Matches($line,';\s*rel="next"')).Count}
-        }
-        if($next -gt 1 -or ($next -eq 1 -and @($rows).Count -ne 4)){throw 'inventory-pagination'}
-        return [pscustomobject]@{Rows=$rows;HasNext=(@($rows).Count -eq 4)}
+        return Convert-CafeRunnerInventoryPage $bytes $response
     }catch{throw 'Runner exact authenticated release read refused.'}
     finally{if($null -ne $response){$response.Dispose()};$request.Dispose()}
 }
 
-function Get-CafeRunnerInventoryState([long]$ExpectedId,[string]$Token,[Net.Http.HttpClient]$Client){
-    $seen=@{};$matching=@()
-    for($page=1;$page -le 100;$page++){
-        $reply=Get-CafeRunnerReleaseReply "releases?per_page=4&page=$page" $Token $Client
-        foreach($r in $reply.Rows){
-            if(-not (Test-CafeRunnerExactId $r.id) -or $r.tag_name -isnot [string] -or $r.tag_name -cnotmatch '\A[^\s]+\z' -or $seen.ContainsKey([long]$r.id)){throw 'Runner release inventory ambiguous.'}
-            $seen[[long]$r.id]=$true
-            if($ExpectedId -gt 0 -and $r.id -eq $ExpectedId -and $r.tag_name -cne $script:RunnerTag){throw 'Runner exact destination changed.'}
-            if($r.tag_name -ceq $script:RunnerTag){$matching+=@([long]$r.id)}
+# Fixed read-only bounded cohort: every full page still requires the next
+# sequentially numbered page. No larger/bypassed response cap, skipped page,
+# release mutation, or changed per-mutation policy gate. HTTP completion can
+# overlap; parsed pages are consumed in page-number order.
+function Get-CafeRunnerInventoryPageBatch([int]$FirstPage,[int]$Count,[string]$Token,[Net.Http.HttpClient]$Client){
+    Assert-CafeRunnerReviewBearer $Token
+    if($FirstPage -lt 1 -or $Count -lt 1 -or $Count -gt 4 -or $FirstPage+$Count-1 -gt 100 -or
+       $Client.Timeout.TotalSeconds -le 0 -or $Client.Timeout.TotalSeconds -gt 60 -or
+       $Client.MaxResponseContentBufferSize -gt 65536){throw 'Runner inventory batch refused.'}
+    $pending=@();$replies=@()
+    try{
+        for($page=$FirstPage;$page -lt $FirstPage+$Count;$page++){
+            $uri=[Uri]("https://api.github.com/repos/fabjoncela/Cs-script/releases?per_page=4&page=$page")
+            $request=[Net.Http.HttpRequestMessage]::new([Net.Http.HttpMethod]::Get,$uri)
+            $entry=[pscustomobject]@{Request=$request;Task=$null;Response=$null}
+            $pending+=@($entry)
+            $request.Headers.Authorization=[Net.Http.Headers.AuthenticationHeaderValue]::new('Bearer',$Token)
+            $request.Headers.UserAgent.ParseAdd('CafeLauncher-Retained-Runner-Publisher')
+            $request.Headers.Accept.ParseAdd('application/vnd.github+json')
+            $request.Headers.Add('X-GitHub-Api-Version','2022-11-28')
+            $entry.Task=$Client.SendAsync($request,[Net.Http.HttpCompletionOption]::ResponseContentRead)
         }
-        if(-not $reply.HasNext){
+        foreach($entry in $pending){
+            $entry.Response=$entry.Task.GetAwaiter().GetResult()
+            if([int]$entry.Response.StatusCode -ne 200){throw 'status'}
+            $bytes=$entry.Response.Content.ReadAsByteArrayAsync().GetAwaiter().GetResult()
+            $replies+=@(Convert-CafeRunnerInventoryPage $bytes $entry.Response)
+        }
+        return $replies
+    }catch{throw 'Runner exact authenticated release read refused.'}
+    finally{
+        # Drain the already-started, bounded GETs before disposing requests;
+        # no batch retry and no write if any page is refused.
+        foreach($entry in $pending){
+            if($null -eq $entry.Response -and $null -ne $entry.Task){
+                try{$entry.Response=$entry.Task.GetAwaiter().GetResult()}catch{}
+            }
+            if($null -ne $entry.Response){$entry.Response.Dispose()}
+            $entry.Request.Dispose()
+        }
+    }
+}
+
+function Get-CafeRunnerInventoryState([long]$ExpectedId,[string]$Token,[Net.Http.HttpClient]$Client){
+    $seen=@{};$matching=@();$terminal=$false;$firstRows=$null
+    for($page=1;$page -le 100;){
+        # First page may be the whole inventory. Only prefetch following
+        # cohorts after a full page; stop at the same 100-page boundary.
+        $count=if($page -eq 1){1}else{[Math]::Min(4,101-$page)}
+        $replies=@(Get-CafeRunnerInventoryPageBatch $page $count $Token $Client)
+        if($replies.Count -ne $count){throw 'Runner release inventory cohort incomplete.'}
+        if($page -eq 1){$firstRows=@($replies[0].Rows)}
+        foreach($reply in $replies){
+            if($terminal){
+                # A prefetched page beyond a short page must be empty; a
+                # contradictory/nonempty page suggests a changing inventory.
+                if(@($reply.Rows).Count -or $reply.HasNext){throw 'Runner release inventory ambiguous.'}
+                continue
+            }
+            foreach($r in $reply.Rows){
+                if(-not (Test-CafeRunnerExactId $r.id) -or $r.tag_name -isnot [string] -or $r.tag_name -cnotmatch '\A[^\s]+\z' -or $seen.ContainsKey([long]$r.id)){throw 'Runner release inventory ambiguous.'}
+                $seen[[long]$r.id]=$true
+                if($ExpectedId -gt 0 -and $r.id -eq $ExpectedId -and $r.tag_name -cne $script:RunnerTag){throw 'Runner exact destination changed.'}
+                if($r.tag_name -ceq $script:RunnerTag){$matching+=@([long]$r.id)}
+            }
+            if(-not $reply.HasNext){$terminal=$true}
+        }
+        if($terminal){
+            # The provider does not promise a transactional listing snapshot.
+            # Re-read the head once after multi-page traversal to refuse a
+            # common concurrent insert/delete/tag-change race. This is an
+            # additional observation, not a substitute for per-write gates.
+            if($page -gt 1){
+                $closed=@(Get-CafeRunnerInventoryPageBatch 1 1 $Token $Client)
+                if($closed.Count -ne 1 -or -not $closed[0].HasNext -or @($closed[0].Rows).Count -ne $firstRows.Count){throw 'Runner release inventory head changed.'}
+                for($i=0;$i -lt $firstRows.Count;$i++){
+                    $current=$closed[0].Rows[$i]
+                    if(-not (Test-CafeRunnerExactId $current.id) -or $current.id -ne $firstRows[$i].id -or
+                       -not (Test-CafeRunnerExactString $current.tag_name $firstRows[$i].tag_name)){throw 'Runner release inventory head changed.'}
+                }
+            }
             if($ExpectedId -eq 0 -and $matching.Count -eq 0){return 'Exact'}
             if($ExpectedId -gt 0 -and $matching.Count -eq 0){return 'MissingExpected'}
             if($ExpectedId -gt 0 -and $matching.Count -eq 1 -and $matching[0] -eq $ExpectedId){return 'Exact'}
             throw 'Runner release destination occupied or ambiguous.'
         }
+        $page+=$count
     }
     throw 'Runner release inventory exceeded bounded pagination.'
 }
