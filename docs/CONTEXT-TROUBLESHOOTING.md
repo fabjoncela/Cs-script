@@ -1,0 +1,115 @@
+# CafeLauncher context: Troubleshooting and verification
+
+Back to [maintainer context](../context.md). These implementation notes were moved without dropping historical information. Verify current checkout, origin/main, and live evidence before treating a historical checkpoint as current. Code paths and test commands are relative to the repository root unless specified.
+
+## Verification
+
+**Home controller update discovery:** Before [PR #398](https://github.com/fabjoncela/Cs-script/pull/398), the isolated worker assigned to Windows PowerShell's read-only `$HOME`. The PowerShell 5.1 fixture extracts the exact worker and exercises empty, accepted, rejected and malformed results plus network and proof exceptions. It checks that staged candidates are disposed and that a remote check returns discovery status without offering a version for application. The controller requires a separately verified build and paired maintenance check before the fix can be reported as installed.
+
+**PowerShell source validation:** The Core CI gate waits for a separate Windows PowerShell 5.1 AST check. It scans tracked scripts, modules and manifests, the PowerShell payload in `cafe.bat` and embedded here-string templates. The native controller packaging fixture runs the same check on extracted controller resources and runs the discovery fixture against the packaged worker. The baseline has one legacy HOME write, tied to the exact canonical bytes pinned by the Home Agent and legacy installers. Fixing that write requires a separate review of those pins and release routes. Reads and ordinary `$null` output sinks are allowed. The scanner does not execute templates or evaluate dynamic code generation.
+
+Run from the repository root in Windows PowerShell 5.1:
+
+```powershell
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\tools\Test-CafePowerShellReservedWrites.ps1
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\home-remote\managed\Test-CafeHomeRemoteUpdateDiscovery.ps1
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\tools\Test-CafeLauncher.ps1
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\tools\Test-StartupApiTimings.ps1
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\tools\Test-ContextFreshness.ps1
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\tools\Test-GitHubSyncAuth.ps1
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\tools\Test-GitHubRateLimit.ps1
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\tools\Test-ProfileSave.ps1
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\tools\Test-BackendRetry.ps1
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\tools\Test-BackendMirrorFreshness.ps1
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\tools\Test-CfgSensitivitySync.ps1
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\tools\Test-ProfileCfgSensitivity.ps1
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\tools\Test-CrosshairShareCode.ps1
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\tools\Test-Graphics.ps1
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\tools\Test-GraphicsHistory.ps1
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\tools\Test-GraphicsHistoryAsync.ps1
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\tools\Test-GraphicsHistoryUI.ps1
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\tools\Test-ProfileHistory.ps1
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\tools\Test-NvidiaCompatibility.ps1
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\tools\Test-NvidiaDvcFallback.ps1
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\tools\Test-SteamPathDiscovery.ps1
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\tools\Test-WorkshopCleanup.ps1
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\tools\Test-CS2GraphicsCapture.ps1
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\tools\Test-EditorComboWheel.ps1
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\tools\Test-LogitechDPI.ps1
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\tools\Test-SteamLaunchOptions.ps1
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\tools\Test-SuperlightDevice.ps1
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\tools\Test-StepResults.ps1
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\tools\Update-Context.ps1 -Check
+```
+
+GitHub Actions runs these Windows PowerShell 5.1 checks in the existing Profiles and CS2 jobs:
+
+- Backend sync authorization and CS2 graphics capture.
+- Graphics history, including its async worker, and Steam/CS2 path discovery.
+
+Changes to those test scripts trigger CI on pull requests and pushes to `main`.
+
+The `publish-drive` job runs after all five validation jobs for pushes to `main` and manual dispatches from `main`.
+
+- It skips pushes that did not change `cafe.bat`.
+- When configured, it posts the validated release to the Apps Script endpoint in `tools/google-drive-sync/Code.gs`. The script updates the existing `cafe.bat` in the configured Drive folder in place, preserving its Drive file ID and folder link. Publication requires the endpoint to confirm full UTF-8 content equality (`unchanged: true`), repeating the same request once after a write. The job logs the matching source SHA-256.
+
+The checks cover:
+
+- Parser/formatting and profile Apply's backend-or-verified-mirror graphics scaling authority and fail-closed behavior.
+- Mocked local persistence and the legacy GitHub sync helper; backend sync authorization and in-memory token handling without network or GUI.
+- Per-profile CFG sensitivity presence/format, CFG-backed editor/apply contracts, and legacy JSON-field removal.
+- Graphics fixtures, legacy DVC range mapping without hardware writes, read-only NVIDIA capability inventory, mocked Steam launch arguments, and status reporting.
+
+A real CS2/Steam account and monitor smoke test remains separate.
+
+### Home Remote reliability and rollout checks
+
+This describes the checked-out code, not the version currently installed on the paired PC. The update handoff, result reporting, and launcher were validated with offline Windows PowerShell 5.1 fixtures. The normal Home Agent add-on verifies and stages a startup candidate separately from the existing task and package. An idle handoff preserves the prior verified fallback and existing pairing. The signed managed launch and updater are not enabled by this work.
+
+A compatible ProDesk uses the existing v2 poll to receive a fixed Play blocker and to offer optional action timing. The Home Agent measures elapsed preflight and worker time locally, rather than comparing a PC clock to the server clock. An active Do All may negotiate fixed terminal reason codes and a compact record of which of Profile, Graphics, and Play + Exec were confirmed complete. An unconfirmed step is not proof of no change. The agent never sends account data, paths or raw worker output; legacy dashboards keep their original result format.
+
+If the result post fails transiently, the agent makes bounded retries of that same result for that same job, not a new action. Authentication/invalid or expired claims are not transient. Backend verification and live latency comparison are separate; test a disposable-account sign-out/sign-in before releasing the Windows update handoff. See the [ProDesk reliability plan](https://github.com/fabjoncela/cafelauncher-backend/blob/main/context.md#home-remote-reliability-plan).
+
+### ProDesk dashboard deployment and ownership
+
+**Deployed and verified.** `Cs-script` owns the Windows Home agent and the opt-in `cafe.bat` integration. The Linux dashboard, Wake-on-LAN relay, and updater live in [`cafelauncher-backend` on `main`](https://github.com/fabjoncela/cafelauncher-backend/blob/main/context.md#private-prodesk-home-remote-dashboard). Internet Cafe mode does not fetch or start the Home agent.
+
+The ProDesk runs the dashboard as a dedicated non-root service on a separate loopback listener behind **private Tailscale Serve**, not Funnel. Its dashboard-only updater pulls `main`, waits for pending actions to finish, checks health, and rolls back a failed deployment. It does not restart the public API or mirror.
+
+**ProDesk updater status (December 19):** The owner verified installation of the restart-gate-aware deploy helper. The separate automatic helper update wrapper is merged in the backend, but its one-time service setup is not confirmed on the ProDesk. Dashboard updates and updates to the deploy helper are separate.
+
+**Acceptance test passed (December 18, 2026):** the phone dashboard woke the gaming PC from a full shutdown (S5) over a **4G cellular connection**. Tailscale reachability was recorded, and the dashboard returned to **Cafe ready** after Windows sign-in.
+
+**Optional follow-up:** [plan a Home PC-only pre-sign-in service for explicitly approved noninteractive tasks](https://github.com/fabjoncela/cafelauncher-backend/blob/main/context.md#wake-confirmation-and-later-startup-work). No such service is installed. The desktop controls still require Windows sign-in. Cafe does not configure Windows automatic sign-in, capture a Windows password, or send it to the dashboard. Any Windows sign-in behavior is configured and verified locally; a Tailscale reply or a sent wake packet does not establish desktop readiness.
+
+### User-initiated error reporting
+
+The tray's **Send error report...** previews the latest structured diagnostic for the current Cafe Home Agent session. It does not read or attach the launcher log. Only after confirmation, it sends a single Sentry envelope to the same send-only project as the legacy Cafe launcher. The event contains a Home Agent tag, its verified package build digest, fixed action/stage/outcome labels, bounded stage timing, and the displayed report ID. It excludes pairing data, file paths, raw exceptions, and account or network details. A successful send only means Sentry accepted the report, not that it sent an email. An uncertain response is not retried automatically. The public dashboard reports its own and Web Runner failures separately. Public relay and Sentry project configuration are independent from Home Agent pairing and polling.
+
+### Desktop FACEIT Anti-Cheat button
+
+When Home FACEIT assistance and both **Website login assistance** and **Anti-Cheat login assistance** are enabled, the Tools & Apps tile uses the existing `logFc` browser-first flow. It can fill the official website sign-in form with the selected saved profile, verifies the expected browser account, then continues Anti-Cheat. Without both opt-ins, the tile keeps the existing Anti-Cheat-only behavior and does not enable website credential use. Account-mismatch checks, manual challenges, and unrelated launcher/remote actions are unchanged.
+
+The standalone Tools & Apps button opens the installed client, then performs the existing optional sign-in assistance. It must omit the optional PowerShell `LogfcDetail` reference if the caller did not provide it; passing null broke the desktop button after launching the client. The `logFc` workflow still forwards its real reference and WebAction flag. Keep these routes distinct: the standalone tile uses browser-first `logFc` only for the selected Home profile with both login opt-ins; `logFc` fills the saved credentials only on the guarded official browser form, waits for user-completed 2FA or CAPTCHA, verifies the expected website account, then opens/continues Anti-Cheat. The older Anti-Cheat-only route cannot fill that website form: it looks for a fresh official account chooser and the expected **Continue as** account; an absent or ambiguous chooser must not be treated as successful or as proof of a wrong account. **Launch All**, website-only sign-in, remote allowlists, and manual-only settings retain their separate behavior. Do not start a second logFc while one is running, weaken the origin/account checks, or forward an unset typed reference through the button. Run `tools/Test-CafeFaceitTileRouting.ps1` and `tools/Test-CafeFaceitButtonBinding.ps1` together (mock app and sign-in only).
+
+**Post-login verification:** Success requires the installed Anti-Cheat window to expose the selected profile's exact visible account name, Logout, and Connected. Logout may render before the name or Connected. Allow that intermediate state to settle within the existing 15-second wait, both for an already open client and after Continue as. Keep unknown or nonmatching names unverified if the wait expires; do not infer the account from website sign-in or Connected alone. `tools/Test-CafeFaceitAntiCheatWait.ps1` tests the bounded wait using fake states and a separately verified AutoHotkey v2 runtime. A live test on 2026.12.19.8 confirmed that sign-in could succeed even while the earlier verifier showed an unverified warning.
+
+If Anti-Cheat opens but automation cannot see its controls, first check Windows privilege levels. An administrator startup entry elevated Anti-Cheat above normal Cafe; using a normal user Startup shortcut fixed the confirmed local mismatch. Do not elevate Cafe, change the Anti-Cheat service/driver, or merge PR #199 as a substitute for the startup fix.
+
+### Do All: Steam, logFc, then play
+
+The public dashboard requires Web Runner 0.7.15+ and a verified launcher with the new Do All marker, so an older cached launcher cannot silently run the old chain. The private dashboard additionally requires an unlocked paired Windows PC and explicit local permission for Do All, logFc, Apply Profile, Apply Graphics, and Play + Exec. Both run Steam/CS2 preflight and check the selected FACEIT session unless the public-only exception below applies, then Apply Profile, Apply Graphics, and Play + Exec at the pinned revision. The read-only check can reuse a verified Chrome session and the expected connected Anti-Cheat account without another sign-in. Otherwise, logFc is attempted once, with a bounded 30-second window to complete prompts manually if necessary. Explicit account mismatch stops the run. A mismatched or unverified FACEIT account stops normal progression. Before CS2 launch, verify Anti-Cheat is still connected as the expected account. Do not send passwords, challenge responses, local paths, or account data to a dashboard. Private Activity shows fixed stages and allowlisted FACEIT blockers on compatible servers, and can request Stop without releasing the job claim until Windows returns or the lease expires. An interrupted job may have changed settings; do not replay automatically.
+
+Do All opens a closed local Steam client at most once and waits up to 45 seconds for its running signed-in session. In Home Remote, this also requires the existing Open Steam permission. It never enters Steam credentials; distinguish a closed client, another Windows session, startup timeout and a running client awaiting sign-in. No profile or FACEIT action follows an unavailable Steam session.
+
+**Public Web Runner only:** when the selected profile has no saved FACEIT credential in the local cache or cached credential repository, Do All skips logFc and its final Anti-Cheat check, reports FACEIT as skipped and not verified, and continues the guarded Steam/CS2 steps. No other profile is inspected and the skip decision does not decrypt, import, or fetch credentials. Inaccessible or malformed paths fail closed; a saved credential keeps normal wrong-account, sign-in, and final Anti-Cheat checks. The fixed launcher function Test-CafeWebDoAllOptionalFaceitEnabled enables this only in this launcher source. This is live in the GitHub-main launcher feed via [PR #212](https://github.com/fabjoncela/Cs-script/pull/212); the hosted 2026.12.22.2 source was rechecked for the enabled gate. The existing Web Runner v0.7.15 remains GitHub Latest and needs no new Runner release. A cached older launcher will not gain behavior until it selects the current verified launcher. No new real FACEIT/Steam/CS2 action was run for this verification. Do not add an environment, remote setting, or profile override to this gate. Private Home Do All and the Web Runner update mechanism are unchanged.
+
+### Cafe window startup and deferred profile refresh
+
+**Core 28.3 splash startup comparison (review only):** exact immutable Core 28.2 baseline and independent owner attempt-1 build 52361556144 (source 75374d24) use the existing hosted standard-user matched startup workflow, separate default-off splash mode. Each version opens its actual verified shortcut once immediately after fresh profile setup, then twice more; receipt binds exact candidate and baseline bytes and fresh Backend stage evidence. First opening is fresh-account, not reboot/OS-cache cold; baseline then candidate share one hosted host. Internal Paint and external click-to-visible/settled clocks remain distinct. No timing success, release or deployment is implied by source tests.
+
+
+The desktop entry must verify the selected runtime, hold its protected desktop lease and validate its PowerShell payload before execution. Do not move proof or route verification behind the visible window. The controller now reuses the already read verified BAT text rather than parsing the same payload twice; it records bounded local startup stages without credentials or profile contents.
+
+The first FabMode profile refresh is read-only network work dispatched after the window becomes visible. Its isolated worker receives only the profile identity/configuration needed for the fixed backend/mirror endpoints and returns a verified snapshot, never writes local profile settings or opens approval dialogs. The UI thread verifies source and revision again and applies only when the selected profile, pending edits, cache timestamp and request state remain unchanged. A new action, local edit, profile change or stale revision discards the delayed result; ordinary actions still obtain their own fresh verified data. Preserve the offline cached profile and normal revision-rollback confirmation. Native PowerShell 5.1 fixtures simulate delayed backend reads, mirror fallback, stale data, edits and external cache changes. This is reviewed source behavior, not yet a measured production launch or published release.
