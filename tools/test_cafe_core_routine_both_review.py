@@ -77,7 +77,7 @@ class RoutineBothTests(unittest.TestCase):
         self.write_plan(OLD)
         self.git("add",PLAN);self.git("commit","-m","base")
         self.base=self.git("rev-parse","HEAD")
-        self.proposal=initial_plan_proposal(ReadOnlyFixture(self.base),V,self.base)
+        self.proposal=initial_plan_proposal(ReadOnlyFixture(self.base, staged=False),V,self.base)
         self.branch=self.git("branch","--show-current")
         self.git("checkout","-b","review/fixture")
         self.write_plan(V)

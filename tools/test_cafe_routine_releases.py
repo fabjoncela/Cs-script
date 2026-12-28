@@ -72,8 +72,12 @@ class Fixture:
             return self.jobs
         if endpoint.endswith("/artifacts"):
             return self.artifacts
-        if "head_sha" in query:
-            return self.runs
+        if endpoint == "actions/workflows/" + self.workflow + "/runs":
+            # Model the real GitHub filters, including the old failure mode:
+            # a source-filtered inventory hides prior dispatches at old SHAs.
+            return [r for r in self.runs if all(r.get(k) == query[q]
+                    for q,k in (("head_sha","head_sha"),("branch","head_branch"),("event","event"))
+                    if q in query)]
         if "cafe-core-routine-pilot.yml" in endpoint:
             return self.pilot_runs
         return self.promotion_runs
@@ -168,6 +172,23 @@ class TestRoutineRelease(unittest.TestCase):
         with self.assertRaises(ValueError):
             api.pages("actions/workflows/cafe-core-github-promote.yml/runs","workflow_runs",branch="main")
 
+    def test_incomplete_and_duplicate_workflow_run_inventory_refused(self):
+        api=GitHub("unused",SOURCE)
+        for response in ({"workflow_runs": []}, {"total_count": True,"workflow_runs": []},
+                         {"total_count": 1,"workflow_runs": []},
+                         {"total_count": 2,"workflow_runs": [{"id": 1},{"id": 1}]},
+                         {"total_count": 1,"workflow_runs": [{"id": "1"}]}):
+            api.get=lambda endpoint: response
+            with self.assertRaises(ValueError):
+                api.pages("actions/workflows/cafe-managed-github-release.yml/runs","workflow_runs",branch=tag("Core"))
+        first={"total_count":101,"workflow_runs":[{"id":i} for i in range(1,101)]}
+        last={"total_count":101,"workflow_runs":[{"id":101}]}
+        api.get=lambda endpoint: first if endpoint.endswith("page=1") else last
+        self.assertEqual(len(api.pages("actions/workflows/cafe-managed-github-release.yml/runs","workflow_runs",branch=tag("Core"))),101)
+        last["total_count"]=102
+        with self.assertRaises(ValueError):
+            api.pages("actions/workflows/cafe-managed-github-release.yml/runs","workflow_runs",branch=tag("Core"))
+
     def test_default_noop_and_control_center_reserved(self):
         f=Fixture()
         self.assertEqual(route(f,"None","",SOURCE,""),"NoRoutineReleaseRequested")
@@ -200,6 +221,46 @@ class TestRoutineRelease(unittest.TestCase):
         with self.assertRaises(ValueError):f.go()
         f.runs[0]["conclusion"]="success";f.runs.append(copy.deepcopy(f.runs[0]))
         with self.assertRaises(ValueError):f.go()
+        self.assertFalse(f.posts)
+
+    def test_tagged_prior_wrong_source_visible_and_no_recreation(self):
+        for family in FAMILIES:
+            with self.subTest(family=family):
+                f=Fixture(family)
+                f.runs[0]["head_sha"]="c"*40
+                with self.assertRaisesRegex(ValueError,"Conflicting tagged workflow run"):
+                    f.go()
+                self.assertFalse(f.posts)
+                # A correct later dispatch does not erase the conflicting one.
+                f.runs.append(dict(f.runs[0],id=RUN_ID+1,head_sha=SOURCE))
+                with self.assertRaisesRegex(ValueError,"Conflicting tagged workflow run"):
+                    f.go()
+                self.assertFalse(f.posts)
+                # A deleted tag must never be recreated after any old run,
+                # including a run for the same source whose tag was removed.
+                f.refs.clear()
+                with self.assertRaisesRegex(ValueError,"Existing tagged workflow run"):
+                    f.go()
+                self.assertFalse(f.posts)
+                f.runs.pop(0)
+                with self.assertRaisesRegex(ValueError,"Existing tagged workflow run"):
+                    f.go()
+                self.assertFalse(f.posts)
+
+    def test_unrelated_tag_history_does_not_block_new_exact_tag(self):
+        f=Fixture()
+        f.runs[0]["head_branch"]="another-tag"
+        self.assertEqual(f.go(),"BuildOnlyDispatched")
+        self.assertEqual(f.posts,[("actions/workflows/"+f.workflow+"/dispatches",
+                                   {"ref":f.tag,"inputs":{FAMILIES[f.family][2]:"false"}})])
+
+    def test_malformed_tag_inventory_is_not_absence(self):
+        f=Fixture()
+        f.runs[0]["head_branch"]="another-tag"
+        original=f.pages
+        f.pages=lambda endpoint,field,**query: f.runs if endpoint == "actions/workflows/"+f.workflow+"/runs" else original(endpoint,field,**query)
+        with self.assertRaisesRegex(ValueError,"Conflicting tagged workflow run"):
+            f.go()
         self.assertFalse(f.posts)
 
     def test_build_evidence_and_expired_artifact_fail_closed(self):

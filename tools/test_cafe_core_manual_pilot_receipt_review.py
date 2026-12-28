@@ -16,7 +16,7 @@ class ManualReceiptTests(unittest.TestCase):
                          GITHUB_ACTOR="fabjoncela", GITHUB_TRIGGERING_ACTOR="fabjoncela",
                          GITHUB_RUN_ATTEMPT="1", CORE_VERSION=V, CORE_SOURCE=SOURCE, CORE_BUILD_RUN=RUN)
         self.row = {"status": "CoreOwnerManualPilotReviewOnly", "schema": 1,
-                    "proposal": initial_plan_proposal(ReadOnlyFixture(BASE), V, BASE),
+                    "proposal": initial_plan_proposal(ReadOnlyFixture(BASE, staged=False), V, BASE),
                     "candidate": {"tag": CORE+V, "source": SOURCE, "runId": int(RUN),
                         "artifactId": 5, "artifactSha256": "d"*64, "setupArtifactId": 6,
                         "setupArtifactSha256": "e"*64, "manifestSha256": "1"*64,

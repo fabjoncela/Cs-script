@@ -19,7 +19,7 @@ RUN = "123"
 
 
 class ReadOnlyFixture:
-    def __init__(self, head=HEAD):
+    def __init__(self, head=HEAD, *, staged=True):
         self.head = head
         self.expected_head = head
         self.refs = {CORE + OLD: PRIOR, SETUP + OLD: PRIOR}
@@ -28,7 +28,7 @@ class ReadOnlyFixture:
         self.tags = {CORE + OLD: self.release(CORE + OLD, 1, ["cafe-core-runtime.manifest.json", "cafe-core-runtime.zip", "runtime-proof.jsonl"]),
                     SETUP + OLD: self.release(SETUP + OLD, 2, ["cafe-core-setup.zip", "core-setup-proof.jsonl"])}
         self.run = {"id": int(RUN), "head_branch": CORE + V, "head_sha": SOURCE, "event": "workflow_dispatch", "status": "completed", "conclusion": "success", "run_attempt": 1, "path": ".github/workflows/" + BUILD, "repository": {"full_name": REPO}, "head_repository": {"full_name": REPO}}
-        self.runs = [self.run]
+        self.runs = [self.run] if staged else []
         self.jobs = [{"name": n, "conclusion": "success", "run_attempt": 1, "steps": [{"name": s, "conclusion": "success"} for s in steps]} for n, steps in REQUIRED_STEPS.items()] + [{"name": "publish-home", "conclusion": "skipped"}]
         self.artifacts = [{"id": i, "name": n, "expired": False, "digest": "sha256:" + (d * 64), "workflow_run": {"id": int(RUN), "head_sha": SOURCE}} for i, n, d in [(5,"cafe-github-runtime-review-not-for-install","d"), (6,"cafe-github-core-setup-not-activated","e")]]
         self.checks = 0
@@ -53,7 +53,9 @@ class ReadOnlyFixture:
         if path == "releases": return copy.deepcopy(list(self.tags.values()))
         if path.endswith("/jobs"): return self.jobs
         if path.endswith("/artifacts"): return self.artifacts
-        if path.endswith("/runs"): return self.runs
+        if path.endswith("/runs"):
+            return [r for r in self.runs if all(r.get(k) == query[q]
+                    for q,k in (("head_sha","head_sha"),("branch","head_branch"),("event","event")) if q in query)]
         raise AssertionError("Unexpected inventory read")
 
     def annotate_prior(self,tag=CORE+OLD,annotation="7"*40,source=PRIOR):
@@ -67,14 +69,14 @@ class ReadOnlyFixture:
         raise AssertionError("Read-only review must never write or dispatch")
 
     def bound(self, verify=lambda *_: True, proposal=None):
-        proposal = proposal or initial_plan_proposal(ReadOnlyFixture(BASE), V, BASE)
+        proposal = proposal or initial_plan_proposal(ReadOnlyFixture(BASE, staged=False), V, BASE)
         self.refs[CORE + V] = SOURCE
         return bound_build_review(self, V, SOURCE, RUN, HEAD, proposal, verify)
 
 
 class CorePlanSyncReviewTests(unittest.TestCase):
     def test_prebuild_proposal_not_authority(self):
-        f = ReadOnlyFixture()
+        f = ReadOnlyFixture(staged=False)
         p = initial_plan_proposal(f, V, HEAD)
         self.assertEqual(p["plan"], {"schema": 1, "family": "Core", "version": V})
         self.assertEqual(p["prior"]["source"], PRIOR)
@@ -92,12 +94,12 @@ class CorePlanSyncReviewTests(unittest.TestCase):
                        lambda f: f.tags[CORE + OLD]["assets"].pop(),
                        lambda f: f.tags.update({CORE + V: f.release(CORE + V, 3, [])}),
                        lambda f: setattr(f, 'head', SOURCE)):
-            f = ReadOnlyFixture(); change(f)
+            f = ReadOnlyFixture(staged=False); change(f)
             with self.assertRaises(ValueError): initial_plan_proposal(f, V, HEAD)
         with self.assertRaises(ValueError): initial_plan_proposal(ReadOnlyFixture(), "2027.02.31.1", HEAD)
 
     def test_exact_annotated_immutable_prior_pinned_in_proposal_and_build(self):
-        base=ReadOnlyFixture(BASE);base.annotate_prior()
+        base=ReadOnlyFixture(BASE, staged=False);base.annotate_prior()
         proposal=initial_plan_proposal(base,V,BASE)
         self.assertEqual(proposal["prior"]["releases"][CORE+OLD]["tagRef"],{
             "ref":"refs/tags/"+CORE+OLD,"type":"tag","objectSha":"7"*40,"source":PRIOR})
@@ -122,7 +124,7 @@ class CorePlanSyncReviewTests(unittest.TestCase):
             lambda f:f.tags[CORE+OLD].update(immutable=False),
             lambda f:f.tags[CORE+OLD]["assets"].pop(),
         ):
-            f=ReadOnlyFixture();f.annotate_prior();mutate(f)
+            f=ReadOnlyFixture(staged=False);f.annotate_prior();mutate(f)
             with self.assertRaises(ValueError):initial_plan_proposal(f,V,HEAD)
     def test_bound_exact_build_and_not_publisher_receipt(self):
         f = ReadOnlyFixture(); calls = []
@@ -148,11 +150,37 @@ class CorePlanSyncReviewTests(unittest.TestCase):
             f = ReadOnlyFixture(); change(f)
             with self.assertRaises(ValueError): f.bound()
         with self.assertRaises(ValueError): ReadOnlyFixture().bound(lambda *_: False)
-        proposal=initial_plan_proposal(ReadOnlyFixture(BASE),V,BASE)
+        proposal=initial_plan_proposal(ReadOnlyFixture(BASE, staged=False),V,BASE)
         proposal["prior"]["releases"][CORE+OLD]["assets"]["runtime-proof.jsonl"]["sha256"]="0"*64
         with self.assertRaises(ValueError): ReadOnlyFixture().bound(proposal=proposal)
         calls = []
         with self.assertRaises(ValueError): ReadOnlyFixture().bound(lambda *_: not calls.append(1) and len(calls) == 1)
+
+    def test_deleted_tag_history_and_wrong_source_bound_review_refused(self):
+        # Pre-build intent must not propose recreating a deleted version even
+        # with a different old commit; bound review must inventory all same-tag
+        # runs, including those the old head_sha filter silently hid.
+        f=ReadOnlyFixture();f.run["head_sha"]=PRIOR
+        with self.assertRaisesRegex(ValueError,"prior tagged dispatch history"):
+            initial_plan_proposal(f,V,HEAD)
+        f=ReadOnlyFixture()
+        f.runs.append(dict(f.run,id=int(RUN)+1,head_sha=PRIOR))
+        with self.assertRaisesRegex(ValueError,"Missing or ambiguous retained Core build"):
+            f.bound()
+
+    def test_bound_inventory_changed_during_review(self):
+        f=ReadOnlyFixture();read=f.pages;calls=0
+        def pages(path,field,**query):
+            nonlocal calls
+            if path.endswith("/runs"):
+                calls+=1
+                if calls==2:
+                    f.runs.append(dict(f.run,id=int(RUN)+1,head_sha=PRIOR))
+            return copy.deepcopy(read(path,field,**query))
+        f.pages=pages
+        with self.assertRaisesRegex(ValueError,"Exact retained build or target Setup tag changed"):
+            f.bound()
+        self.assertEqual(calls,2)
 
     def test_real_first_parent_source_and_docs_only_later_commit(self):
         with tempfile.TemporaryDirectory() as d:
