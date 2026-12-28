@@ -51,6 +51,35 @@ class TestPlan(unittest.TestCase):
         self.assertEqual(plan.mode("pull_request",{},C),"full")
         self.assertEqual(plan.mode("pull_request",event,"HEAD"),"full")
 
+    def test_real_event_merge(self):
+        with tempfile.TemporaryDirectory() as d:
+            def git(*args):
+                return subprocess.check_output(["git","-C",d,*args],stderr=subprocess.DEVNULL)
+            git("init");git("config","user.name","disposable");git("config","user.email","fixture@example.invalid")
+            content="<!-- BEGIN GENERATED LAUNCHER STATE -->release<!-- END GENERATED LAUNCHER STATE -->"
+            (Path(d)/"context.md").write_text(content,encoding="utf-8")
+            git("add",".");git("commit","-m","base")
+            base=git("rev-parse","HEAD").decode().strip()
+            git("checkout","-b","docs")
+            (Path(d)/"context.md").write_text("intro"+content,encoding="utf-8")
+            git("commit","-am","docs")
+            head=git("rev-parse","HEAD").decode().strip()
+            git("checkout","--detach",base);git("merge","--no-ff","-m","synthetic merge",head)
+            merge=git("rev-parse","HEAD").decode().strip()
+            event={"pull_request":{"base":{"sha":base,"ref":"main"},"head":{"sha":head}}}
+            with patch.object(plan,"git",side_effect=git):
+                self.assertEqual(plan.mode("pull_request",event,merge),"docs")
+                self.assertEqual(plan.mode("pull_request",event,head),"full")
+            git("checkout","docs")
+            (Path(d)/"context.md").write_text(content.replace("release","changed"),encoding="utf-8")
+            git("commit","-am","generated metadata")
+            head=git("rev-parse","HEAD").decode().strip()
+            event["pull_request"]["head"]["sha"]=head
+            git("checkout","--detach",base);git("merge","--no-ff","-m","synthetic merge",head)
+            merge=git("rev-parse","HEAD").decode().strip()
+            with patch.object(plan,"git",side_effect=git):
+                self.assertEqual(plan.mode("pull_request",event,merge),"full")
+
     def test_real_git_raw(self):
         with tempfile.TemporaryDirectory() as d:
             def run(*args):
