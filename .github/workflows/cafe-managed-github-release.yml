@@ -5,6 +5,7 @@ on:
     paths:
       - '.github/workflows/cafe-managed-github-release.yml'
       - 'tools/cafe_managed_fixture_gate.py'
+      - 'tools/cafe_managed_fixture_evidence.py'
       - 'tools/test_cafe_managed_fixture_gate.py'
       - '.github/workflows/cafe-core-github-promote.yml'
       - '.github/workflows/cafe-core-routine-pilot.yml'

@@ -8,6 +8,7 @@ import unittest
 from cafe_core_plan_sync_review import (BUILD, CORE, SETUP, REQUIRED_STEPS,
     initial_plan_proposal, bound_build_review, verify_reviewed_plan_source)
 from cafe_routine_releases import PLAN, REPO, parse_plan
+from test_cafe_managed_fixture_gate import sharded_jobs
 
 V = "2027.01.02.2"
 OLD = "2027.01.02.1"
@@ -135,6 +136,16 @@ class CorePlanSyncReviewTests(unittest.TestCase):
         self.assertEqual(p["prior"]["releases"][CORE+OLD]["assets"]["runtime-proof.jsonl"]["sha256"], "f"*64)
         with self.assertRaises(ValueError): parse_plan(json.dumps(p))
 
+    def test_bound_new_exact_sharded_build_and_refusals(self):
+        api=ReadOnlyFixture()
+        api.jobs=sharded_jobs(True,candidate_steps=REQUIRED_STEPS["candidate"])
+        self.assertEqual(api.bound()["status"],"CorePlanBuildReviewOnlyNeedsIndependentProofAndPilot")
+        for defect in ("missing","failed","extra"):
+            api=ReadOnlyFixture();api.jobs=sharded_jobs(True,candidate_steps=REQUIRED_STEPS["candidate"])
+            if defect=="missing":api.jobs=[j for j in api.jobs if j["name"]!="fixture-package"]
+            elif defect=="failed":next(j for j in api.jobs if j["name"]=="fixture-package")["conclusion"]="failure"
+            else:api.jobs.append({"name":"fixture-other","conclusion":"success"})
+            with self.assertRaises(ValueError):api.bound()
     def test_bound_stale_build_missing_proof_and_ambiguous_runs(self):
         for change in (lambda f: f.run.update(run_attempt=2),
                        lambda f: f.run.update(head_sha=PRIOR),

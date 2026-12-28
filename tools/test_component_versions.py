@@ -1,6 +1,7 @@
 """Offline metadata and formatting fixtures; never network, publish or install."""
 import copy
 import unittest
+from test_cafe_managed_fixture_gate import sharded_jobs
 from unittest.mock import patch
 from subprocess import CompletedProcess
 from pathlib import Path
@@ -142,6 +143,19 @@ class Versions(unittest.TestCase):
         self.assertTrue(selected.url.endswith("/9"))
         self.assertFalse(any("download" in p or "zip" in p for p in api.calls))
 
+    def test_controller_sharded_build_requires_exact_all_selected_jobs(self):
+        api=FakeAPI(); good=run(CONTROLLER,"2026.12.28.6",600)
+        set_run_list(api,CONTROLLER,[good]);set_run_evidence(api,CONTROLLER,good)
+        path="actions/runs/600/attempts/1/jobs"
+        api.page(path,sharded_jobs(False,candidate_steps=CONTROLLER.required_steps),"jobs")
+        self.assertEqual(build_row(api,CONTROLLER).version,"2026.12.28.6")
+        for defect in ("missing","failed","extra"):
+            jobs=sharded_jobs(False,candidate_steps=CONTROLLER.required_steps)
+            if defect=="missing":jobs=[j for j in jobs if j["name"]!="fixture-package"]
+            elif defect=="failed":next(j for j in jobs if j["name"]=="fixture-package")["conclusion"]="failure"
+            else:jobs.append({"name":"fixture-other","conclusion":"success"})
+            api.page(path,jobs,"jobs")
+            self.assertIsNone(build_row(api,CONTROLLER))
     def test_component_independence_and_starter_release_preferred(self):
         api = FakeAPI()
         api.page("releases", [release(CORE, "2026.12.22.5"), release(SETUP, "2026.12.22.4"),

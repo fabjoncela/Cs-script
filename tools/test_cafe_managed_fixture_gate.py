@@ -4,6 +4,7 @@ from pathlib import Path
 import re
 import unittest
 import cafe_managed_fixture_gate as gate
+import cafe_managed_fixture_evidence as evidence
 
 ROOT = Path(__file__).resolve().parents[1]
 WORKFLOW = ROOT / ".github/workflows/cafe-managed-github-release.yml"
@@ -27,6 +28,16 @@ def body(job_text):
 def digest(lines):
     return hashlib.sha256(("\n".join(lines)+"\n").encode()).hexdigest()
 
+
+
+def sharded_jobs(core=True, center=False, candidate_steps=()):
+    def row(name, outcome="success", steps=()):
+        return {"name":name,"conclusion":outcome,"status":"completed","run_attempt":1,
+                "steps":[{"name":s,"conclusion":"success"} for s in steps]}
+    jobs=[row("fixtures",steps=evidence.AGGREGATE)]
+    jobs.extend(row(n,"skipped" if n=="fixture-core-extra" and not core else "success",() if n=="fixture-core-extra" and not core else (step,)) for n,step in evidence.SHARDS.items())
+    jobs.extend((row("candidate","skipped" if center else "success",candidate_steps),row("center-status-only-candidate","success" if center else "skipped"),row("continue-routine","skipped"),row("publish-home","skipped")))
+    return jobs
 
 class GateTests(unittest.TestCase):
     def test_exact_selected_success_and_none_other(self):
@@ -67,6 +78,23 @@ class GateTests(unittest.TestCase):
         self.assertEqual(len(body(extra)),13)
         self.assertEqual(digest(body(extra)),"dfb6744b9317df524413129c73f9b303c50294cc656838f7fb43f84182359d39")
 
+    def test_historical_and_new_exact_provenance(self):
+        historical=[{"name":"fixtures","conclusion":"success","status":"completed","run_attempt":1,"steps":[{"name":evidence.LEGACY_BASE,"conclusion":"success"},{"name":evidence.LEGACY_CORE,"conclusion":"success"}]}]
+        self.assertTrue(evidence.verified_managed_fixtures(historical,1,True,historical_attempt=True))
+        for core in (True,False):
+            self.assertTrue(evidence.verified_managed_fixtures(sharded_jobs(core),1,core))
+            for name in (*evidence.SHARDS,"fixtures"):
+                missing=[j for j in sharded_jobs(core) if j["name"]!=name]
+                self.assertFalse(evidence.verified_managed_fixtures(missing,1,core))
+                jobs=sharded_jobs(core);next(j for j in jobs if j["name"]==name)["run_attempt"]=2
+                self.assertFalse(evidence.verified_managed_fixtures(jobs,1,core))
+                jobs=sharded_jobs(core);next(j for j in jobs if j["name"]==name)["conclusion"]="failure"
+                self.assertFalse(evidence.verified_managed_fixtures(jobs,1,core))
+            jobs=sharded_jobs(core)+[{"name":"fixture-extra"}]
+            self.assertFalse(evidence.verified_managed_fixtures(jobs,1,core))
+            jobs=sharded_jobs(core);jobs[0]["steps"][0]["conclusion"]="skipped"
+            self.assertFalse(evidence.verified_managed_fixtures(jobs,1,core))
+        self.assertFalse(evidence.verified_managed_fixtures(historical+[{"name":"fixture-package","conclusion":"failure"}],1,True))
     def test_historical_aggregate_and_candidate_dependency_closed(self):
         text = WORKFLOW.read_text(encoding="utf-8")
         row = job(text,"fixtures")

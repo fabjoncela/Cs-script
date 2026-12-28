@@ -505,6 +505,6 @@ in parallel, retaining every prior command and selection condition. A strict
 historical `fixtures` aggregate requires all selected shards to succeed;
 `candidate` and Center build-only still wait for it. Exact tagged source,
 attestation, retained artifact, protected promotion, and downstream pilot
-checks are unchanged. No cache, skipped verification, candidate overlap or
+checks are unchanged. The existing Core plan, README build inventory and selected status-only proof readers distinguish exact historical evidence from the closed new shard/aggregate layout; partial, failed or extra shards refuse. No cache, skipped verification, candidate overlap or
 new release is introduced. Actual hosted wall-clock improvement requires
 measurement on this reviewed workflow.

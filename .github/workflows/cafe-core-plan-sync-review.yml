@@ -4,6 +4,8 @@ on:
     paths:
       - '.github/workflows/cafe-core-plan-sync-review.yml'
       - 'tools/cafe_core_plan_sync_review.py'
+      - 'tools/cafe_managed_fixture_evidence.py'
+      - 'tools/test_cafe_managed_fixture_gate.py'
       - 'tools/test_cafe_core_plan_sync_review.py'
       - 'tools/cafe_core_manual_pilot_receipt_review.py'
       - 'tools/test_cafe_core_manual_pilot_receipt_review.py'
