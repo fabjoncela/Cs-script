@@ -90,6 +90,7 @@ jobs:
           & ./home-remote/managed/Test-CafeManagedGitHubProbeLease.ps1
           & ./home-remote/managed/Test-CafeManagedHomeSetupTransaction.ps1
           & ./home-remote/managed/Test-CafeManagedAgentHandshake.ps1
+          & ./home-remote/managed/Test-CafeHomeTrayDashboardScope.ps1
           & ./home-remote/start-broker-review/Test-CafeHomeStarterSettingsNative.ps1
           & ./home-remote/managed/Test-CafeManagedStarterLegacyMigrationReview.ps1
           & ./home-remote/managed/Test-CafeStarterMigrationDesktopBridge.ps1

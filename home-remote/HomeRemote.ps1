@@ -1214,8 +1214,8 @@ function Start-HomeGitHubOpenCafe($Managed,$ActivityFence) {
     if(Test-HomeAgentCS2Session){return 'blocked_cs2'}
     $runner=@'
 $ErrorActionPreference='Stop'
-$desktop=$null
-$launcher=$null
+$__CafeTrayHeldDesktop=$null
+$__CafeTrayHeldLauncher=$null
 try{
     $root=Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) 'CafeLauncher'
     $version=$env:CAFE_HOME_MANAGED_VERSION
@@ -1231,15 +1231,15 @@ try{
             }catch [IO.FileNotFoundException]{if($p -ine $lock){exit 4}}
         }
     }
-    $desktop=[IO.FileStream]::new($lock,'OpenOrCreate','ReadWrite','None')
+    $__CafeTrayHeldDesktop=[IO.FileStream]::new($lock,'OpenOrCreate','ReadWrite','None')
     foreach($guard in @('desktop-handoff-in-doubt.json','desktop-local-in-doubt.lock')){
         try{$null=[IO.File]::GetAttributes((Join-Path $managed $guard));exit 4}catch [IO.FileNotFoundException]{}
     }
-    $launcher=[IO.FileStream]::new($path,'Open','Read','Read')
-    if($launcher.Length -lt 1 -or $launcher.Length -gt 4MB){exit 4}
-    $reader=[IO.BinaryReader]::new($launcher,[Text.Encoding]::UTF8,$true)
-    try{$bytes=$reader.ReadBytes([int]$launcher.Length)}finally{$reader.Dispose()}
-    if($bytes.Length -ne $launcher.Length){exit 4}
+    $__CafeTrayHeldLauncher=[IO.FileStream]::new($path,'Open','Read','Read')
+    if($__CafeTrayHeldLauncher.Length -lt 1 -or $__CafeTrayHeldLauncher.Length -gt 4MB){exit 4}
+    $reader=[IO.BinaryReader]::new($__CafeTrayHeldLauncher,[Text.Encoding]::UTF8,$true)
+    try{$bytes=$reader.ReadBytes([int]$__CafeTrayHeldLauncher.Length)}finally{$reader.Dispose()}
+    if($bytes.Length -ne $__CafeTrayHeldLauncher.Length){exit 4}
     $sha=[Security.Cryptography.SHA256]::Create()
     try{$actual=[BitConverter]::ToString($sha.ComputeHash($bytes)).Replace('-','').ToLowerInvariant()}
     finally{$sha.Dispose()}
@@ -1248,6 +1248,9 @@ try{
     $i=[Array]::IndexOf($lines,'# POWERSHELL_GUI')
     if($i -lt 1 -or $i -ge 32 -or $i -ge $lines.Length-1){exit 4}
     $payload=[scriptblock]::Create(($lines[($i+1)..($lines.Length-1)] -join [Environment]::NewLine))
+    # The payload will own this child scope. Refuse direct collisions with
+    # the wrapper's two private leases before issuing a launch witness.
+    if($payload.Ast.Find({param($n) $n -is [Management.Automation.Language.VariableExpressionAst] -and $n.VariablePath.UserPath -imatch '(?:^|:)__CafeTrayHeld(?:Desktop|Launcher)$'},$true)){exit 4}
     $self=[Diagnostics.Process]::GetCurrentProcess()
     try{$session=$self.SessionId}finally{$self.Dispose()}
     if($session -eq 0 -or -not [Environment]::UserInteractive){exit 4}
@@ -1272,9 +1275,9 @@ try{
     # Close over the held handles before running user-interface functions;
     # a nested handler's similarly named locals are not launch evidence.
     $settingsGate={
-        return ($launcher -is [IO.FileStream] -and $launcher.CanRead -and -not $launcher.CanWrite -and
-            $launcher.Name -ieq $path -and $desktop -is [IO.FileStream] -and $desktop.CanWrite -and
-            $desktop.Name -ieq $lock -and $env:CAFE_SCRIPT -ieq $path -and $env:CAFE_MANAGED_LAUNCH -ceq '1' -and
+        return ($__CafeTrayHeldLauncher -is [IO.FileStream] -and $__CafeTrayHeldLauncher.CanRead -and -not $__CafeTrayHeldLauncher.CanWrite -and
+            $__CafeTrayHeldLauncher.Name -ieq $path -and $__CafeTrayHeldDesktop -is [IO.FileStream] -and $__CafeTrayHeldDesktop.CanWrite -and
+            $__CafeTrayHeldDesktop.Name -ieq $lock -and $env:CAFE_SCRIPT -ieq $path -and $env:CAFE_MANAGED_LAUNCH -ceq '1' -and
             [Environment]::UserInteractive -and [Threading.Thread]::CurrentThread.ApartmentState -eq 'STA' -and
             $session -ne 0)
     }.GetNewClosure()
@@ -1291,9 +1294,14 @@ try{
     Set-Item -LiteralPath Function:Get-CafeGitHubHomeSettingsPair -Value $settingsPairContext
     $env:CAFE_SCRIPT=$path
     $env:CAFE_MANAGED_LAUNCH='1'
-    & $payload | Out-Null
+    # The verified payload owns this disposable child process's script
+    # scope, as in the normal desktop entry. A nested call scope hides
+    # dashboard functions from WinForms GetNewClosure callbacks.
+    # The exclusively held launch/desktop handles have dedicated names
+    # and the Settings closures already captured their exact objects.
+    . $payload | Out-Null
 }catch{exit 4}
-finally{if($launcher){$launcher.Dispose()};if($desktop){$desktop.Dispose()}}
+finally{if($__CafeTrayHeldLauncher){$__CafeTrayHeldLauncher.Dispose()};if($__CafeTrayHeldDesktop){$__CafeTrayHeldDesktop.Dispose()}}
 '@
     $start=[Diagnostics.ProcessStartInfo]::new()
     $start.FileName=$psExe

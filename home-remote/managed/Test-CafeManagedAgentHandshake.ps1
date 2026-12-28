@@ -375,6 +375,11 @@ try{
             $pairSha=(Get-FileHash -LiteralPath $configPath -Algorithm SHA256).Hash.ToLowerInvariant()
             $code=@('@echo off','# POWERSHELL_GUI',
                 '& { $path=''sentinel''; $desktop=$null; $launcher=$null; if(-not (Test-CafeGitHubHomeSettingsLaunch)){exit 23} }',
+                '$desktop=$null;$launcher=$null; if(-not (Test-CafeGitHubHomeSettingsLaunch)){exit 27}',
+                'Add-Type -AssemblyName System.Windows.Forms',
+                'function Test-FixtureDashboardResize {$script:FixtureDashboardResize=$true}',
+                '$script:FixtureDashboardResize=$false;$panel=[Windows.Forms.Panel]::new()',
+                'try{$panel.Add_SizeChanged({Test-FixtureDashboardResize}.GetNewClosure());$panel.Width+=1;if(-not $script:FixtureDashboardResize){exit 28}}finally{$panel.Dispose()}',
                 ('$handed=Get-CafeGitHubHomeSettingsPair; if(-not $handed -or $handed.PairTag -cne '''+$pairSha+''' -or $handed.Origin -cne ''test-only''){exit 25}'),
                 'if($env:CAFE_HOME_SETTINGS_PAIR_SHA -or $env:CAFE_HOME_SETTINGS_PAIR_ORIGIN){exit 26}',
                 '$env:CAFE_MANAGED_LAUNCH=''0''; if((Test-CafeGitHubHomeSettingsLaunch) -or (Get-CafeGitHubHomeSettingsPair)){exit 24}',
@@ -419,6 +424,19 @@ try{
                 $clock.Restart()
                 while(-not [IO.File]::Exists($marker) -and $clock.ElapsedMilliseconds -lt 5000){Start-Sleep -Milliseconds 50}
                 Assert-True ([IO.File]::Exists($marker)) 'Verified child did not run exact payload.'
+
+                # The globally invoked payload must not access wrapper lease
+                # variables even through an explicit script scope qualifier.
+                $clock.Restart();$sessionLock=$null
+                do{try{$sessionLock=[IO.FileStream]::new((Join-Path $store 'desktop-session.lock'),'Open','ReadWrite','None')}catch [IO.IOException]{Start-Sleep -Milliseconds 50}}while(-not $sessionLock -and $clock.ElapsedMilliseconds -lt 4000)
+                Assert-True ([bool]$sessionLock) 'Completed child did not release its session lease.'
+                $sessionLock.Dispose()
+                $reservedMarker=Join-Path $intake 'reserved-fixture-ran'
+                $reserved=@('@echo off','# POWERSHELL_GUI','$script:__CafeTrayHeldDesktop=$null',('[IO.File]::WriteAllText('''+$reservedMarker.Replace("'","''")+''',''fixture'')'))
+                [IO.File]::WriteAllText($payload,($reserved -join ([string][char]13+[char]10)),$utf8)
+                $collision=$gui.Clone();$collision.LauncherSha256=Get-HomeManagedFileDigest $payload
+                Assert-True ((Start-HomeGitHubOpenCafe $collision $jobFence) -ceq 'not_ready') 'Verified child admitted a reserved lease variable.'
+                Assert-True (-not [IO.File]::Exists($reservedMarker)) 'Refused child ran the reserved payload.'
 
                 $other=Join-Path $intake 'AdvancedFixture.bat'
                 $advancedLines=@('@echo off','# CAFE_HOME_REMOTE_PLAY_V2','# POWERSHELL_GUI',
