@@ -120,8 +120,8 @@ foreach($leaf in 'Test-CafeHostedCoreSetup.ps1','Invoke-CafeHostedCoreSetupChild
     try{
         foreach($k in $save.Keys){[Environment]::SetEnvironmentVariable($k,$null,'Process')}
         $SplashComparisonReview=$true;$IndependentStartupReview=$true;$DiagnosticStagesReview=$true;$Post370ComparisonReview=$true;$RequireFreshBackend=$true
-        $MatchedStartupReview=$false;$CombinedFunctionalReview=$false;$Manual282Review=$false;$Entry273Review=$false;$Repair273Review=$false;$Scenario='Setup'
-        $splashCandidateSource='75374d24dc44967bd4273fb01dd5d3f04715636a';$Published=$false;$FirstVersion='2026.12.28.3';$FirstSource=$splashCandidateSource
+        $MatchedStartupReview=$false;$CombinedFunctionalReview=$false;$Manual282Review=$false;$Manual284Review=$false;$Entry273Review=$false;$Repair273Review=$false;$Scenario='Setup'
+        $splashCandidateSource='75374d24dc44967bd4273fb01dd5d3f04715636a';$inlineSplashSource='b06dada5f4ddfb99d2c0775122f2371801d10ba8';$Published=$false;$FirstVersion='2026.12.28.3';$FirstSource=$splashCandidateSource
         if($isSupervisor){
             try{& $block;throw 'Unexpected absent supervisor identity admission'}catch{if($_.Exception.Message -cne 'Wrong exact Core splash comparison reviewer.'){throw}}
             $env:GITHUB_ACTOR='fabjoncela';$env:GITHUB_TRIGGERING_ACTOR='fabjoncela';$env:GITHUB_RUN_ATTEMPT='1'
@@ -130,6 +130,7 @@ foreach($leaf in 'Test-CafeHostedCoreSetup.ps1','Invoke-CafeHostedCoreSetupChild
         # actual standard-user identity, profile and proof guards are separate.
         & $block
         $Published=$true;$FirstVersion='2026.12.28.2';$FirstSource='b32b7c1bc2d9e2c480c648de003afd355829b31d';& $block
+        $Manual284Review=$true;try{& $block;throw 'Unexpected mixed manual/comparator admission'}catch{if($_.Exception.Message -cne 'Wrong exact Core splash comparison reviewer.'){throw}};$Manual284Review=$false
         if($isSupervisor){
             $env:GITHUB_RUN_ATTEMPT='2';try{& $block;throw 'Unexpected rerun admission'}catch{if($_.Exception.Message -cne 'Wrong exact Core splash comparison reviewer.'){throw}}
             $env:GITHUB_RUN_ATTEMPT='1'
@@ -138,9 +139,29 @@ foreach($leaf in 'Test-CafeHostedCoreSetup.ps1','Invoke-CafeHostedCoreSetupChild
         # An injected environment cannot grant authority to wrong child source.
         $env:GITHUB_ACTOR='fabjoncela';$env:GITHUB_TRIGGERING_ACTOR='fabjoncela';$env:GITHUB_RUN_ATTEMPT='1'
         $Published=$true;$FirstSource='0'*40;try{& $block;throw 'Unexpected wrong source admission'}catch{if($_.Exception.Message -cne 'Wrong exact Core splash comparison reviewer.'){throw}}
+        $Published=$false;$FirstVersion='2026.12.28.4';$FirstSource=$splashCandidateSource;try{& $block;throw 'Unexpected historical source admission for inline splash'}catch{if($_.Exception.Message -cne 'Wrong exact Core splash comparison reviewer.'){throw}}
+        $FirstSource=$inlineSplashSource;& $block
+        $Manual284Review=$true;try{& $block;throw 'Unexpected mixed inline manual/comparator admission'}catch{if($_.Exception.Message -cne 'Wrong exact Core splash comparison reviewer.'){throw}};$Manual284Review=$false
+        $Published=$true;try{& $block;throw 'Unexpected published inline candidate admission'}catch{if($_.Exception.Message -cne 'Wrong exact Core splash comparison reviewer.'){throw}}
     }finally{foreach($k in $save.Keys){[Environment]::SetEnvironmentVariable($k,$save[$k],'Process')}}
 }
 'PASS: exact supervisor owner/attempt guards and clean-environment alternate-credential child role guards, without account or proof actions.'
+# Closed failure classifications only; no actual running process or desktop
+# window is accessed by these fixtures.
+foreach($row in @(
+    @{args=@($false,$false,$false,$false);result='NoMatchedVisibleWindow'},
+    @{args=@($false,$false,$false,$true);result='OtherWindowOnly'},
+    @{args=@($true,$false,$false,$true);result='MainVisibleNotSelected'},
+    @{args=@($false,$true,$false,$false);result='MainOffscreen'},
+    @{args=@($true,$false,$true,$true);result='KnownStartupErrorWindow'})){
+    $valuesForFailure=$row.args;$actual=Resolve-CafeHostedSplashWindowFailure @valuesForFailure
+    if($actual -cne $row.result){throw 'Wrong closed splash failure category'}
+}
+if((Get-CafeHostedSplashLaunchFailure $false @() 'inert' 'inert') -cne 'PayloadNotObserved' -or
+    (Get-CafeHostedSplashLaunchFailure $true @() 'inert' 'inert') -cne 'PayloadNoLongerObserved' -or
+    (Get-CafeHostedSplashLaunchFailure $true @(1,2) 'inert' 'inert') -cne 'AmbiguousPayload'){throw 'Wrong closed splash payload category'}
+if($ast.Extent.Text -notmatch '(?s)if\(-not \$gui\)\{\s+# One bounded read-only snapshot.*?Get-CafeHostedSplashLaunchFailure.*?throw ''Exact managed startup window absent'''){throw 'Failure diagnosis must not admit a missing main window'}
+'PASS: closed splash failure categories and missing-window rejection preserved (source fixtures only).'
 'PASS: splash comparison uses first exact measured launch then two repeats; no premeasurement window in its branch (source fixture only).'
 'PASS: exact independent and matched startup hosted workflow, owner, version, scenario and source refusals before any file or account work.'
 
@@ -154,7 +175,7 @@ foreach($leaf in 'Test-CafeHostedCoreSetup.ps1','Invoke-CafeHostedCoreSetupChild
     $save=@{};foreach($k in 'GITHUB_ACTOR','GITHUB_TRIGGERING_ACTOR','GITHUB_RUN_ATTEMPT','CORE_MANUAL_REVIEW'){$save[$k]=[Environment]::GetEnvironmentVariable($k,'Process')}
     try{
         $env:GITHUB_ACTOR='fabjoncela';$env:GITHUB_TRIGGERING_ACTOR='fabjoncela';$env:GITHUB_RUN_ATTEMPT='1';$env:CORE_MANUAL_REVIEW='true'
-        $Manual282Review=$true;$IndependentStartupReview=$false;$MatchedStartupReview=$false;$DiagnosticStagesReview=$false;$CombinedFunctionalReview=$false;$Post370ComparisonReview=$false;$RequireFreshBackend=$false
+        $Manual282Review=$true;$Manual284Review=$false;$SplashComparisonReview=$false;$IndependentStartupReview=$false;$MatchedStartupReview=$false;$DiagnosticStagesReview=$false;$CombinedFunctionalReview=$false;$Post370ComparisonReview=$false;$RequireFreshBackend=$false
         $NextVersion='2026.12.28.2';$NextSource='b32b7c1bc2d9e2c480c648de003afd355829b31d'
         $FirstVersion=$NextVersion;$FirstSource=$NextSource;$Scenario='Setup';$Published=$false;& $block
         $FirstVersion='2026.12.27.3';$FirstSource='0b714a60df57955614bf17aba59e5b1bd0802832';$Published=$true;$Scenario='Update';& $block;$Scenario='Rollback';& $block
@@ -163,6 +184,8 @@ foreach($leaf in 'Test-CafeHostedCoreSetup.ps1','Invoke-CafeHostedCoreSetupChild
         $Published=$false;Expect-ManualRefusal;$Published=$true
         $Scenario='RepairHandoff';Expect-ManualRefusal;$Scenario='Update'
         $IndependentStartupReview=$true;Expect-ManualRefusal;$IndependentStartupReview=$false
+        $SplashComparisonReview=$true;Expect-ManualRefusal;$SplashComparisonReview=$false
+        $Manual284Review=$true;Expect-ManualRefusal;$Manual284Review=$false
         if($leaf -ceq 'Test-CafeHostedCoreSetup.ps1'){
             $env:GITHUB_ACTOR='github-actions[bot]';Expect-ManualRefusal;$env:GITHUB_ACTOR='fabjoncela'
             $env:GITHUB_TRIGGERING_ACTOR='other';Expect-ManualRefusal;$env:GITHUB_TRIGGERING_ACTOR='fabjoncela'
@@ -170,6 +193,39 @@ foreach($leaf in 'Test-CafeHostedCoreSetup.ps1','Invoke-CafeHostedCoreSetupChild
             $env:CORE_MANUAL_REVIEW='false';Expect-ManualRefusal
         }
         $Manual282Review=$false;& $block
+    }finally{foreach($k in $save.Keys){[Environment]::SetEnvironmentVariable($k,$save[$k],'Process')}}
+}
+'PASS: closed manual retained Core review positive exact routes and negative owner/version/mode gates, without invoking them.'
+
+# Separate 28.4 manual test-mode guards, extracted only; no hosted identity/account/file actions.
+foreach($leaf in 'Test-CafeHostedCoreSetup.ps1','Invoke-CafeHostedCoreSetupChild.ps1'){
+    $errors=$null;$tokens=$null;$ast=[Management.Automation.Language.Parser]::ParseFile((Join-Path $PSScriptRoot $leaf),[ref]$tokens,[ref]$errors)
+    if($errors.Count){throw 'Manual Core review source parse failed'}
+    $guard=@($ast.FindAll({param($n) $n -is [Management.Automation.Language.IfStatementAst] -and $n.Extent.Text.StartsWith('if($Manual284Review -and') -and $n.Extent.Text.Contains('Wrong exact manual Core 28.4 review inputs.')},$true))
+    if($guard.Count -ne 1){throw 'Exact manual review gate missing or ambiguous'}
+    $block=[scriptblock]::Create($guard[0].Extent.Text)
+    $save=@{};foreach($k in 'GITHUB_ACTOR','GITHUB_TRIGGERING_ACTOR','GITHUB_RUN_ATTEMPT','CORE_MANUAL_REVIEW'){$save[$k]=[Environment]::GetEnvironmentVariable($k,'Process')}
+    try{
+        $env:GITHUB_ACTOR='fabjoncela';$env:GITHUB_TRIGGERING_ACTOR='fabjoncela';$env:GITHUB_RUN_ATTEMPT='1';$env:CORE_MANUAL_REVIEW='true'
+        $Manual284Review=$true;$SplashComparisonReview=$false;$Manual282Review=$false;$Entry273Review=$false;$Repair273Review=$false;$IndependentStartupReview=$false;$MatchedStartupReview=$false;$DiagnosticStagesReview=$false;$CombinedFunctionalReview=$false;$Post370ComparisonReview=$false;$RequireFreshBackend=$false
+        $NextVersion='2026.12.28.4';$NextSource='b06dada5f4ddfb99d2c0775122f2371801d10ba8'
+        $FirstVersion=$NextVersion;$FirstSource=$NextSource;$Scenario='Setup';$Published=$false;& $block
+        $FirstVersion='2026.12.28.2';$FirstSource='b32b7c1bc2d9e2c480c648de003afd355829b31d';$Published=$true;$Scenario='Update';& $block;$Scenario='Rollback';& $block
+        function Expect-ManualRefusal {try{& $block;throw 'Unexpected manual pass'}catch{if($_.Exception.Message -cne 'Wrong exact manual Core 28.4 review inputs.'){throw}}}
+        $badNext=$NextSource;$NextSource='0'*40;Expect-ManualRefusal;$NextSource=$badNext
+        $Published=$false;Expect-ManualRefusal;$Published=$true
+        $Scenario='RepairHandoff';Expect-ManualRefusal;$Scenario='Update'
+        $IndependentStartupReview=$true;Expect-ManualRefusal;$IndependentStartupReview=$false
+        $SplashComparisonReview=$true;Expect-ManualRefusal;$SplashComparisonReview=$false
+        $Manual282Review=$true;Expect-ManualRefusal;$Manual282Review=$false
+        $FirstSource="0"*40;Expect-ManualRefusal;$FirstSource="b32b7c1bc2d9e2c480c648de003afd355829b31d"
+        if($leaf -ceq 'Test-CafeHostedCoreSetup.ps1'){
+            $env:GITHUB_ACTOR='github-actions[bot]';Expect-ManualRefusal;$env:GITHUB_ACTOR='fabjoncela'
+            $env:GITHUB_TRIGGERING_ACTOR='other';Expect-ManualRefusal;$env:GITHUB_TRIGGERING_ACTOR='fabjoncela'
+            $env:GITHUB_RUN_ATTEMPT='2';Expect-ManualRefusal;$env:GITHUB_RUN_ATTEMPT='1'
+            $env:CORE_MANUAL_REVIEW='false';Expect-ManualRefusal
+        }
+        $Manual284Review=$false;& $block
     }finally{foreach($k in $save.Keys){[Environment]::SetEnvironmentVariable($k,$save[$k],'Process')}}
 }
 'PASS: closed manual retained Core review positive exact routes and negative owner/version/mode gates, without invoking them.'
@@ -241,7 +297,7 @@ foreach($name in 'setupReceipt','extraReceipt'){
 }
 $childStrings=@($asts['Invoke-CafeHostedCoreSetupChild.ps1'].FindAll({param($n) $n -is [Management.Automation.Language.StringConstantExpressionAst]},$true)|ForEach-Object Value)
 $trialStrings=@($asts['Invoke-HostedCoreUpgradeTrial.ps1'].FindAll({param($n) $n -is [Management.Automation.Language.StringConstantExpressionAst]},$true)|ForEach-Object Value)
-$Manual282Review=$true;$priorReceiptMode=''
+$Manual282Review=$true;$Manual284Review=$false;$priorReceiptMode=''
 $repairHandoff=$false;$statusAcceptance=$false
 foreach($Scenario in 'Setup','Update','Rollback'){
     $Published=$Scenario -cne 'Setup'
@@ -256,7 +312,9 @@ foreach($Scenario in 'Setup','Update','Rollback'){
 }
 $phase='PHASE: actual dispatched Core failure retained prior and did not reopen'
 if($phase -cnotmatch $grammar -or @($trialStrings|Where-Object {$_ -ceq $phase}).Count -ne 1){throw 'Dispatched failure phase disagrees with log filter'}
-$Manual282Review=$false;$Scenario='Rollback'
+$Manual282Review=$false;$Manual284Review=$true;$Scenario='Rollback'
+if((& $assign.extraReceipt) -cne 'PASS: dispatched failure retained prior without reopen, distinct invocation reopened exact verified prior without retry.'){throw 'Manual 28.4 receipt differs from actual dispatch contract.'}
+$Manual284Review=$false;$Scenario='Rollback'
 $legacyLabel=& $assign.extraReceipt
 if($legacyLabel -cnotmatch $grammar -or @($trialStrings|Where-Object {$_ -ceq $legacyLabel}).Count -ne 1){throw 'Historical rollback receipt changed'}
 'PASS: Setup, Update, manual dispatched-failure Rollback and historical Rollback exact producer/supervisor receipts survive the closed log grammar.'

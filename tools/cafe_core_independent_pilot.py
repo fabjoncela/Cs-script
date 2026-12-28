@@ -34,6 +34,19 @@ POST370_BASE_PINS={
 # build 52361556144. Review only; this receipt never confers publication.
 SPLASH_VERSION="2026.12.28.3"
 SPLASH_SOURCE="75374d24dc44967bd4273fb01dd5d3f04715636a"
+# Independent next lane; never overwrite the failed 28.3 artifact history.
+INLINE_SPLASH_VERSION="2026.12.28.4"
+INLINE_SPLASH_SOURCE="b06dada5f4ddfb99d2c0775122f2371801d10ba8"
+INLINE_SPLASH_RECEIPT={
+    "tag":"cafe-github-core-v"+INLINE_SPLASH_VERSION,"source":INLINE_SPLASH_SOURCE,"runId":52369275326,"runAttempt":1,
+    "artifactId":18081032503,"artifactSha256":"cbe56bac8ecfbf5fb320c53e0e3fd58e504bc4bb7f620d230b6151c6e96f7eca",
+    "manifestSha256":"a85b603e89c207ba35a9df3628668deb37f44fa0fb5a9ef0f08e9f2c59eb023f",
+    "runtimeSha256":"10117ba90021a6ee8f7c525d1425d4f39c6ce8268c2b3912eb738cd299bd6433",
+    "proofSha256":"d54c10f236a7ee47dbdca86f9bea1d5c5116e4c6d152487dcb3ef02a6cb53aee",
+    "setupArtifactId":18082300734,"setupArtifactSha256":"85e1c323cfa8f1a0396af4e4c3e09918599feb9d79269633bd98f848ae0376e4",
+    "setupSha256":"fd43884e2de0d0cd8941649dd2315e617cf8d7ec8470eab8f723624eb0b91d50",
+    "setupProofSha256":"92267c4988964b0f8073bd21a693ba203c1403310c85a5db733c5cf98bfcbf7a",
+}
 SPLASH_BASE_VERSION="2026.12.28.2"
 SPLASH_BASE_SOURCE="b32b7c1bc2d9e2c480c648de003afd355829b31d"
 SPLASH_BASE_PINS={
@@ -80,8 +93,15 @@ def decode_receipt(raw):
 def prepare_review(api,version,source,run_id,r,diagnostic=False,comparison=False,functional=False,post370=False,splash=False):
     if splash and (not diagnostic or comparison or functional or post370):
         raise ValueError("Splash comparison requires its separate diagnostic Setup mode")
-    if splash and (SPLASH_RECEIPT is None or r!=SPLASH_RECEIPT or r["runAttempt"]!=1):
-        raise ValueError("Exact independently verified splash build receipt not admitted")
+    if splash:
+        if version==SPLASH_VERSION:
+            splash_source,splash_receipt=SPLASH_SOURCE,SPLASH_RECEIPT
+        elif version==INLINE_SPLASH_VERSION:
+            splash_source,splash_receipt=INLINE_SPLASH_SOURCE,INLINE_SPLASH_RECEIPT
+        else:
+            raise ValueError("Unexpected exact splash comparison version")
+        if not SHA.fullmatch(splash_source) or splash_receipt is None or r!=splash_receipt or r["runAttempt"]!=1:
+            raise ValueError("Exact independently verified splash build receipt not admitted")
     compile_layout=(version,source)==(COMPILE_LAYOUT_VERSION,COMPILE_LAYOUT_SOURCE)
     lazy_tools=(version,source)==(LAZY_TOOLS_VERSION,LAZY_TOOLS_SOURCE)
     lazy_settings=(version,source)==(LAZY_SETTINGS_VERSION,LAZY_SETTINGS_SOURCE)
@@ -103,7 +123,7 @@ def prepare_review(api,version,source,run_id,r,diagnostic=False,comparison=False
     if compile_layout:
         expected=(COMPILE_LAYOUT_VERSION,COMPILE_LAYOUT_SOURCE)
     if splash:
-        expected=(SPLASH_VERSION,SPLASH_SOURCE)
+        expected=(version,splash_source)
     if (version,source)!=expected or (r["tag"],r["source"],str(r["runId"]))!=("cafe-github-core-v"+version,source,run_id):
         raise ValueError("Unexpected reviewed Core startup candidate")
     info=prepare(api,version,source,run_id)

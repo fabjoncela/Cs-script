@@ -14,8 +14,48 @@ function Read-CafeHostedCoreNumericStages([string]$stageText,[string]$source){
     if(@($values|Where-Object {$_ -gt 120000}).Count -or $stageSource -cne $(if($source -ceq 'Mirror'){'GitHubMirror'}else{$source})){throw 'Inconsistent bounded diagnostic stages or source'}
     return [pscustomobject]@{Values=$values;Source=$stageSource;HasDetail=$hasDetail;Compile=$compile;Layout=$layout}
 }
+# Closed, diagnostic-only categories for an absent exact main window. No
+# caption, HWND, process ID, path, command line or exception leaves this helper.
+function Resolve-CafeHostedSplashWindowFailure([bool]$MainVisible,[bool]$MainOffscreen,[bool]$KnownErrorVisible,[bool]$OtherVisible){
+    if($KnownErrorVisible){return 'KnownStartupErrorWindow'}
+    if($MainVisible){return 'MainVisibleNotSelected'}
+    if($MainOffscreen){return 'MainOffscreen'}
+    if($OtherVisible){return 'OtherWindowOnly'}
+    return 'NoMatchedVisibleWindow'
+}
+function Get-CafeHostedSplashLaunchFailure([bool]$PayloadObserved,[object[]]$LastExactPayloads,[string]$ExpectedBat,[string]$OwnerSid){
+    if(-not $LastExactPayloads.Count){if($PayloadObserved){return 'PayloadNoLongerObserved'};return 'PayloadNotObserved'}
+    if($LastExactPayloads.Count -ne 1){return 'AmbiguousPayload'}
+    try{
+        # Revalidate the last exact payload process and creation identity before
+        # any native/UIA inspection, so a recycled PID cannot identify a window.
+        $exact=$LastExactPayloads[0];$witness=[uint32]$exact.ProcessId
+        $rows=@(Get-CimInstance Win32_Process -Filter "ProcessId=$witness" -ErrorAction Stop)
+        if($rows.Count -ne 1 -or -not $exact.CreationDate -or $rows[0].CreationDate -ne $exact.CreationDate){return 'PayloadNoLongerObserved'}
+        $row=$rows[0]
+        if($row.CommandLine -notmatch '(?i)-EncodedCommand\s+([A-Za-z0-9+/=]+)'){return 'NativeObservationUnavailable'}
+        $body=[Text.Encoding]::Unicode.GetString([Convert]::FromBase64String($Matches[1]))
+        if(-not $body.Contains($ExpectedBat) -or -not $body.Contains('$env:CAFE_MANAGED_LAUNCH=') -or
+           (Invoke-CimMethod -InputObject $row -MethodName GetOwnerSid -ErrorAction Stop).Sid -cne $OwnerSid){return 'NativeObservationUnavailable'}
+        $condition=[Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::ProcessIdProperty,[int]$witness)
+        $windows=[Windows.Automation.AutomationElement]::RootElement.FindAll([Windows.Automation.TreeScope]::Children,$condition)
+        if($windows.Count -gt 8){return 'NativeObservationUnavailable'}
+        $mainVisible=$false;$mainOffscreen=$false;$knownError=$false;$otherVisible=$false
+        foreach($element in $windows){
+            $current=$element.Current;$windowHandle=[IntPtr]$current.NativeWindowHandle;$actual=[uint32]0
+            $null=[CafeHostedMatchedWindowNativeV1]::GetWindowThreadProcessId($windowHandle,[ref]$actual)
+            if($windowHandle -eq [IntPtr]::Zero -or $actual -ne $witness -or $current.ProcessId -ne $witness){return 'NativeObservationUnavailable'}
+            if($current.Name -ceq 'CafeLauncher | CS2 Setup Center'){
+                if($current.IsOffscreen){$mainOffscreen=$true}else{$mainVisible=$true}
+            }elseif(-not $current.IsOffscreen){
+                if($current.Name -cin @('Cafe','CafeLauncher Startup Error')){$knownError=$true}else{$otherVisible=$true}
+            }
+        }
+        Resolve-CafeHostedSplashWindowFailure $mainVisible $mainOffscreen $knownError $otherVisible
+    }catch{return 'NativeObservationUnavailable'}
+}
 function Measure-HostedCoreMatchedWindow([string]$Link,[string]$ExpectedBat,[string]$OwnerSid,[string]$Version,[int]$Trial,[switch]$RequireStages,[switch]$Post370Comparison,[switch]$SplashComparison,[switch]$RequireCompileLayout) {
-    $stageVersions=if($SplashComparison){@('2026.12.28.2','2026.12.28.3')}elseif($RequireCompileLayout){if($Post370Comparison){@('2026.12.26.3','2026.12.26.4')}else{@('2026.12.26.2')}}elseif($Post370Comparison){@('2026.12.25.3','2026.12.26.1')}else{@('2026.12.25.2','2026.12.25.3')}
+    $stageVersions=if($SplashComparison){@('2026.12.28.2','2026.12.28.3','2026.12.28.4')}elseif($RequireCompileLayout){if($Post370Comparison){@('2026.12.26.3','2026.12.26.4')}else{@('2026.12.26.2')}}elseif($Post370Comparison){@('2026.12.25.3','2026.12.26.1')}else{@('2026.12.25.2','2026.12.25.3')}
     if(($SplashComparison -and (-not $Post370Comparison -or -not $RequireStages)) -or ($RequireCompileLayout -and -not $RequireStages) -or ($Post370Comparison -and -not $RequireStages) -or ($RequireStages -and ($Version -cnotin $stageVersions -or $Trial -notin 1,2,3)) -or (-not $RequireStages -and $Version -cnotin @('2026.12.24.8','2026.12.25.1')) -or $Trial -notin 1,2,3,4 -or
        $Link -notmatch '\\CafeCoreTest[a-f0-9]{8}\\Desktop\\Cafe\.lnk\z' -or
        $ExpectedBat -notmatch ('\\CafeCoreTest[a-f0-9]{8}\\AppData\\Local\\CafeLauncher\\GitHubRuntimeIntake\\Core\\cafe-core-runtime-'+[regex]::Escape($Version)+'\\cafe\.bat\z')){throw 'Wrong disposable matched startup route'}
@@ -58,15 +98,18 @@ public static class CafeHostedMatchedWindowNativeV1 {
     }
     $info=[Diagnostics.ProcessStartInfo]::new($Link);$info.UseShellExecute=$true;$info.WindowStyle=[Diagnostics.ProcessWindowStyle]::Hidden;$info.WorkingDirectory=[IO.Path]::GetDirectoryName($Link)
     $clock=[Diagnostics.Stopwatch]::StartNew();$proc=$null;$gui=$null;$window=$null;$handle=[IntPtr]::Zero;$dialogHandle=[IntPtr]::Zero;$pidWitness=[uint32]0
+    $payloadObserved=$false;$lastExactPayloads=@()
     $visible=-1L;$settled=-1L;$source='Unavailable';$appPaint=-1L;$appChecks=-1L;$stageText=''
     try{
         $proc=[Diagnostics.Process]::Start($info)
         while($clock.ElapsedMilliseconds -lt 30000 -and -not $gui){
+            if($SplashComparison){$lastExactPayloads=@()}
             foreach($row in @(Get-CimInstance Win32_Process -Filter "Name='powershell.exe'" -ErrorAction SilentlyContinue)){
                 if($row.CommandLine -notmatch '(?i)-EncodedCommand\s+([A-Za-z0-9+/=]+)'){continue}
                 try{$body=[Text.Encoding]::Unicode.GetString([Convert]::FromBase64String($Matches[1]))}catch{continue}
                 if(-not $body.Contains($ExpectedBat) -or -not $body.Contains('$env:CAFE_MANAGED_LAUNCH=')){continue}
                 if((Invoke-CimMethod -InputObject $row -MethodName GetOwnerSid -ErrorAction SilentlyContinue).Sid -cne $OwnerSid){continue}
+                if($SplashComparison){$payloadObserved=$true;$lastExactPayloads+=@{ProcessId=$row.ProcessId;CreationDate=$row.CreationDate}}
                 $p=Get-Process -Id $row.ProcessId -ErrorAction SilentlyContinue
                 if($p -and $p.MainWindowTitle -ceq 'CafeLauncher | CS2 Setup Center' -and $p.MainWindowHandle){
                     $candidate=[Windows.Automation.AutomationElement]::FromHandle($p.MainWindowHandle)
@@ -76,7 +119,12 @@ public static class CafeHostedMatchedWindowNativeV1 {
             }
             if(-not $gui){Start-Sleep -Milliseconds 100}
         }
-        if(-not $gui){throw 'Exact managed startup window absent'}
+        if(-not $gui){
+            # One bounded read-only snapshot on failure only. The exact
+            # existing title/owner/native-handle acceptance remains unchanged.
+            if($SplashComparison){Write-Host ('PHASE: splash launch diagnostic '+(Get-CafeHostedSplashLaunchFailure $payloadObserved $lastExactPayloads $ExpectedBat $OwnerSid))}
+            throw 'Exact managed startup window absent'
+        }
         while($clock.ElapsedMilliseconds -lt 45000){
             if($gui.HasExited){throw 'Exact managed window exited before profile settled'}
             $footer=@(Find-ExactMatchedChildren $window '  CAFE | Checks finished | %TEMP%\CafeLauncher.log')
