@@ -118,5 +118,8 @@ Prior 26.8/26.9 and any changed future runtime must defer rather than re-use thi
 host. A distinct operational combined Center candidate, independently
 admitted writer/finalizer, durable recovery, genuine typed owner consent
 and actual paired acceptance still precede independent publication and
-automatic updates. No tray quit or pairing change is required merely to
-build or observe this read-only host.
+automatic updates. No tray quit or pairing change is required to build this
+read-only host. Its adapter opens `github-home-handoff.lock` with exclusive
+sharing; the running paired Agent normally holds that lease for its lifetime.
+An unavailable lease defers the observation. Do not stop the Agent or change
+pairing merely to make this preflight pass.
