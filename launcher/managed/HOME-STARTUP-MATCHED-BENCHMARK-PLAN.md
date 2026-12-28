@@ -25,10 +25,18 @@ again before use. Exact 27.3 asset pins:
 
 27.1 tag resolved to `8f53b2a87694ecf1dbb0303f1e35a24d92ee56eb` but
 the bounded public metadata read failed; it remains unknown for this plan.
-27.4 did not yet have a public tag or release. Obtain exact retained build
-run/attempt, artifact ID/archive SHA-256, source and three file pins after
-the separately approved ordinary Home runtime-only build. A build-only
-candidate is not install authority. Retain Controller 26.6 only if the
+27.4 now has immutable public release ID 499954128, non-draft prerelease tag
+`cafe-github-home-v2026.12.27.4`, and exact source
+`07d9f528f5ab384edcfeda5dc78a70c07ceaf9f5`. Its observed asset pins
+are below; recheck release/tag metadata before use.
+
+| Asset | ID | bytes | SHA-256 |
+|---|---:|---:|---|
+| cafe-home-runtime.manifest.json | 954176143 | 382 | 481d8a831af658775eda3694d72323c6b5d59291d0db645f545809579b7b1d74 |
+| cafe-home-runtime.zip | 954176141 | 316278 | 725ffe82430ff6b19b2f6b6ceabb7eb86dc9fb6e83f06380b49913eacc994398 |
+| runtime-proof.jsonl | 954176140 | 11898 | 93e28f71684831e2598d16a03d860ee8382c5b63bb276d789c8c228cf8f63276 |
+
+Publication alone is not install authority. Retain Controller 26.6 only if the
 independently approved enrollment and exact verified compatibility route
 already establish it for the disposable account. Do not use a raw portable
 BAT, untrusted verifier/trust root, the local unsigned Codex 01c7be5 package,
@@ -64,6 +72,30 @@ install, publish or activate anything from this plan.
    proof, pair the gaming PC, invoke the runtime directly, or install a
    runtime-only release as a first-enrollment seed. Until this premise is
    genuinely available, full Home shortcut/first-paint evidence is blocked.
+
+## December 28 proof-only observation
+
+The exact 27.3 and 27.4 immutable release assets were downloaded into
+disposable scratch and their sizes/SHA-256 values matched the public release
+metadata above. The local trusted `gh.exe` and root matched the pinned hashes
+in source; Authenticode reported Valid. `Measure-CafeHomeRuntimeProof.ps1`
+used those inputs with a 27.1 floor and two iterations per version. It
+executed no Cafe payload or installed component.
+
+| Version | Release-proof total ms, iterations 1/2 | Retained-slot proof ms, iterations 1/2 | Final fresh proof | Script exit |
+|---|---:|---:|---|---|
+| 27.3 | 733 / 331 | 565 / 430 | Passed | 0 |
+| 27.4 initial | 702 / 395 | 572 / 430 | Passed | 1: scratch cleanup denied access to its copied `gh.exe` |
+| 27.4 cleanup-retry rerun | 708 | 562 | Passed | 0 |
+
+Each run rejected modified payload/proof files and wrong source, verifier and
+root pins. The initial 27.4 cleanup failure meant that run as a whole did not
+pass; the bounded same-path cleanup retry subsequently passed on a fresh
+one-iteration run. The first run's intermediate proof rows remain diagnostic.
+Neither set measures
+shortcut dispatch, Paint, fresh profile settlement or a cold desktop launch.
+No startup improvement follows from these numbers. The generated 27.4 scratch
+directory is retained because cleanup failed; it is not an installed slot.
 
 ## Actual UI harness integration after genuine admission
 
