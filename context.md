@@ -797,6 +797,8 @@ The separate [status-only Home-family Center candidate](launcher/control-center/
 
 The next exact [status-only selected companion host plan](launcher/control-center/native/INSTALLED-PROOF-BUILD-PLAN.md#distinct-status-only-selected-companion-host-source-only) extends only the owner-gated build-only proof route: it binds the reviewed new subject to its future real isolated hosted artifact, exact immutable Home runtime and retained Controller, and requires its exact selected shortcut plus separate old .19 rollback proof. The distinct generated command is read-only; no actual artifact or admission policy exists from this source work, and installed/UI authority remains unchanged.
 
+Before any admission, audit of the genuinely verified build-only status-only host run 52345571953 found a 20/21-resource native pathname fence mismatch (fixed-bundle proof had not exercised that fence). The old artifact is not eligible for UI/live acceptance. A separate fixed 21-row capability preserves the older 20-row entry and passes disposable actual Windows count and tamper/refusal tests. A fresh exact corrected host build and attestation remain mandatory; no owner operation occurred.
+
 ### Deferred TODO #19-25: Control Center reliability, diagnostics and UX
 
 Queue after #18 (private Home Remote mini Control Center). Plan only; do not start now. Reuse the existing verified companion selection, protected local lifecycle, release proof, idle/CS2/job/desktop gates and rollback instead of another updater or permanent service.

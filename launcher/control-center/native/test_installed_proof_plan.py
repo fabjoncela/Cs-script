@@ -138,6 +138,8 @@ class PlanReview(unittest.TestCase):
         self.assertIn((p.STATUS_PROOF, "12000", "4"*64), rows)
         self.assertEqual(p.closure([r for r in rows if r[0] != p.MANIFEST]), manifest["hostClosureSha256"])
         self.assertIn(b'--verify-installed-status-only-selection',result[p.HOST])
+        self.assertIn(b'InstalledSelectionBundleFence.HoldStatusOnly(held.Root,Rows)',result[p.HOST])
+        self.assertNotIn(b'InstalledSelectionBundleFence.Hold(held.Root,Rows)',result[p.HOST])
         self.assertNotIn(b'"--verify-installed-selection"',result[p.HOST])
         self.assertIn(p.STATUS_COMPANION.encode(), result[p.ADAPTER])
         self.assertIn(b'id=$old;path=$previous', result[p.ADAPTER])
