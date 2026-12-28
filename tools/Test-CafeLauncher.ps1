@@ -590,6 +590,7 @@ foreach($fn in @('New-EditorTabGrid','Add-EditorTabField','New-EditorTabNumber',
 }
 # Construct the field layout without opening CafeLauncher or touching devices.
 Add-Type -AssemblyName System.Windows.Forms
+Invoke-Expression $definitions['Test-CafeHistoryUiSelection']
 Invoke-Expression $definitions['Set-CafeGraphicsHistoryUi']
 $historyUiTestContext=@{
     HistoryChoice=(New-Object System.Windows.Forms.ComboBox)

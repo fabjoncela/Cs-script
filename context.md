@@ -79,16 +79,19 @@ CafeLauncher combines a Windows desktop launcher, a separate browser-to-Windows 
 | **Managed Cafe** | [`launcher/managed/`](launcher/managed/) owns core-only setup, the stable launcher entry and one-use update consent; [`home-remote/managed/`](home-remote/managed/) owns Home packages, migration and rollback. | Regular Cafe 2026.12.24.8 setup/runtime use separate immutable GitHub-verified releases; see the current generated versions table for later publications. Independent one-time per-user setup creates the Desktop shortcut and portable redirect binding without a Home startup task. See the [generated component table](README.md#latest-component-versions) for publication/build evidence and the [current verification checkpoint](#december-25-current-verified-status) for paired observations. Do not infer installed status from a build or release. This is not general Home enrollment. |
 
 **Web Runner connection review:** Published 0.7.17 and the backend's merged
-check-only nonce route are separate from the source-only future action-scheme
-registration guard. That guard refuses foreign, partial, machine-wide or
-cross-view-conflicting entries and requires immutable old-image proof before
-replacing a different canonical managed command. The check-only route's
-existing independent post-entry reconciliation remains optional and cannot
-delay a pending action claim. The public page cannot silently prove a first
-installation through a custom protocol without a possible browser consent
-prompt; its review branch uses passive fresh same-session contact after paint
-and a deliberate check-only button. No live PC, backend flag, release artifact,
-deployment or Home control is changed by this source review.
+check-only nonce route are separate from the merged action-scheme registration
+guard. That guard refuses foreign, partial, machine-wide or cross-view-conflicting
+entries and requires immutable old-image proof before replacing a different
+canonical managed command. The check-only route's post-entry reconciliation
+remains optional and cannot delay a pending action claim. The public page uses
+passive fresh same-session contact after paint and a deliberate check-only
+button; a first installation cannot be silently proved through a custom
+protocol without possible browser consent. Hosted Windows review exercises the
+exact published 0.7.16 to 0.7.17 update and registry repair, and its workflow
+must rerun when that update fixture changes. The backend's disposable browser
+fixture simulates the native ACK; genuine installed Runner and browser consent
+acceptance remain unverified. The 0.7.18 build-only route is not publication or
+installation authority.
 
 **Published Home fixes:** [PR #207](https://github.com/fabjoncela/Cs-script/pull/207) fixed the legacy **Switch to managed Cafe** error and [PR #208](https://github.com/fabjoncela/Cs-script/pull/208) added local Starter Settings. The separately verified [Home .3](https://github.com/fabjoncela/Cs-script/releases/tag/cafe-github-home-v2026.12.23.3) and [Home .4](https://github.com/fabjoncela/Cs-script/releases/tag/cafe-github-home-v2026.12.23.4) releases are immutable, non-Latest prereleases. The paired PC adopted .4 automatically during an uninterrupted Windows session on December 23 at approximately 11:07–11:08 Europe/Tirane; the exact running build and fresh ready check-in were verified.
 
@@ -929,7 +932,8 @@ runtime/Controller proof separately, and never grants live health or controls.
 Qualify current and previous exact retained Controller artifacts against current
 and previous immutable Home releases before claiming installed-version
 compatibility. Ordinary runtime features must not require a Controller rebuild.
-Hosted matrix proof/ABI/projection is not actual paired owner acceptance. See
+The hosted matrix includes Home 27.3 as the closest prior release and 27.1 as a
+historical reference. Hosted matrix proof/ABI/projection is not actual paired owner acceptance. See
 launcher/control-center/native/INSTALLED-PROOF-BUILD-PLAN.md and the
 [exact Home 27.4 owner admission review](launcher/control-center/native/INSTALLED274-OWNER-ADMISSION-REVIEW.md).
 That review records the exact build-only candidate and its consumed, separately authorized one-time installed-only observation: Cafe/Agent 27.4 and retained Controller 26.6 verified, live health Unknown and controls disabled. It is not new invocation authority or production UI admission.
