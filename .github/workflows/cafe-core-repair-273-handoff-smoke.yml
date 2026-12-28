@@ -1,0 +1,147 @@
+name: Exact Core 27.3 attended repair companion smoke
+run-name: Exact Core 26.10 to 27.3 Repair and Restore disposable review
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - '.github/workflows/cafe-core-repair-273-handoff-smoke.yml'
+      - 'launcher/managed/hosted-core-routine/Test-CafeHostedCoreSetup.ps1'
+      - 'launcher/managed/hosted-core-routine/Invoke-CafeHostedCoreSetupChild.ps1'
+      - 'launcher/managed/hosted-core-routine/Invoke-HostedCoreRepair273HandoffTrial.ps1'
+      - 'launcher/managed/hosted-core-routine/Test-HostedCoreRepair273HandoffContract.ps1'
+permissions:
+  contents: read
+  actions: read
+jobs:
+  source-review:
+    if: github.repository == 'fabjoncela/Cs-script' && github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: windows-2025
+    timeout-minutes: 3
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Test exact native disposable handoff contract without invoking
+        shell: powershell
+        run: ./launcher/managed/hosted-core-routine/Test-HostedCoreRepair273HandoffContract.ps1
+  standard-user:
+    if: github.repository == 'fabjoncela/Cs-script' && github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch' && github.actor == 'fabjoncela' && github.triggering_actor == 'fabjoncela' && github.run_attempt == 1
+    runs-on: windows-2025
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          path: review
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: d02cce218c6dd93d3a8d885b1a891c10ec77b261
+          path: approved-source
+          persist-credentials: false
+      - uses: actions/download-artifact@70fc10c6e5e1ce46ad2ea6f2b72d43f7d47b13c3
+        with:
+          github-token: ${{ github.token }}
+          repository: fabjoncela/Cs-script
+          run-id: 52188935182
+          artifact-ids: 18007178512
+          path: repair-candidate
+          merge-multiple: true
+          digest-mismatch: error
+      - uses: actions/download-artifact@70fc10c6e5e1ce46ad2ea6f2b72d43f7d47b13c3
+        with:
+          github-token: ${{ github.token }}
+          repository: fabjoncela/Cs-script
+          run-id: 52188935182
+          artifact-ids: 18007468038
+          path: restore-candidate
+          merge-multiple: true
+          digest-mismatch: error
+      - name: Verify exact retained companion build and both immutable Core release pairs
+        shell: powershell
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $ErrorActionPreference='Stop'
+          $repo='fabjoncela/Cs-script'
+          $old='d02cce218c6dd93d3a8d885b1a891c10ec77b261'
+          $next='0b714a60df57955614bf17aba59e5b1bd0802832'
+          $approved='a1c1e4e56539af55f92d3adf8cf2d95a1efbf3df'
+          $base="https://github.com/$repo/releases/download"
+          function Get-ExactRead([string]$Path){
+            $raw=& gh api --hostname github.com "repos/$repo/$Path"
+            if($LASTEXITCODE){throw 'Exact retained evidence unavailable.'}
+            return $raw|ConvertFrom-Json -ErrorAction Stop
+          }
+          git -C review merge-base --is-ancestor $approved HEAD
+          if($LASTEXITCODE){throw 'Companion source is not reviewed main history.'}
+          $run=Get-ExactRead 'actions/runs/52188935182'
+          if($run.id -ne 52188935182 -or $run.run_attempt -ne 1 -or $run.repository.full_name -cne $repo -or $run.head_repository.full_name -cne $repo -or
+             $run.actor.login -cne 'fabjoncela' -or $run.triggering_actor.login -cne 'fabjoncela' -or $run.head_sha -cne $approved -or
+             $run.head_branch -cne 'main' -or $run.event -cne 'workflow_dispatch' -or $run.status -cne 'completed' -or $run.conclusion -cne 'success' -or
+             ($run.path -split '@',2)[0] -cne '.github/workflows/cafe-core-repair-273-handoff-review.yml'){throw 'Retained companion build changed.'}
+          $listed=Get-ExactRead 'actions/runs/52188935182/artifacts?per_page=100'
+          if($listed.total_count -ne 2 -or @($listed.artifacts).Count -ne 2){throw 'Companion build artifact inventory differs.'}
+          $jobs=Get-ExactRead 'actions/runs/52188935182/attempts/1/jobs?per_page=100'
+          $companions=@(
+            @{Dir='repair-candidate';Operation='Upgrade';Id=18007178512;Bytes=26004;Digest='d0c7c0d7d77bd32903ce9a8c6a44e17e5fa1e3a938a1df08e22c6ba922bb63bc';Name='Repair-Managed-Cafe-2026.12.26.10-to-2026.12.27.3.cmd';CmdBytes=34706;Cmd='db057c218276123f483594cdc5d33bab004ddbcad4977b30b6ff079e540432d8';Dll='7301044d41548e11ee1bc6cea9095306c06791d9bfdec8f380363ce05d16639c';ProofBytes=11476;Proof='4f141cf9f8ec3c5e7cde811e434628991844bed3ea54776cb23ef68ef29ca1fb'},
+            @{Dir='restore-candidate';Operation='Restore';Id=18007468038;Bytes=25957;Digest='ed217a73f76b1ff7be8275870f4d32802a83a2ff72e191531e1d394a5091b08f';Name='Restore-Managed-Cafe-2026.12.26.10-to-2026.12.27.3.cmd';CmdBytes=34714;Cmd='5bf083e827d0aaae1fcb06d161c8b052b096219f1269ee82d69337b88be3a98d';Dll='19954d2f973a373a014e35c2ffd3c7fe31db808587468a9fe3302504cfac21f1';ProofBytes=11531;Proof='304bef92b0a3f6d2025c28f78c30ff4f8f5a872f517ac04dd3dd28f6f0fae6fa'}
+          )
+          foreach($item in $companions){
+            $name='cafe-core-entry-273-'+$item.Operation+'-not-for-install'
+            $a=Get-ExactRead ("actions/artifacts/"+$item.Id)
+            $rows=@($listed.artifacts|Where-Object {$_.id -eq $item.Id -and $_.name -ceq $name -and $_.digest -ceq ('sha256:'+$item.Digest)})
+            $job=@($jobs.jobs|Where-Object {$_.name -ceq ('handoff (2026.12.26.10, '+$item.Operation+')')})
+            if($job.Count -ne 1 -or $job[0].run_attempt -ne 1 -or $job[0].conclusion -cne 'success' -or $rows.Count -ne 1 -or
+               $a.id -ne $item.Id -or $a.name -cne $name -or $a.expired -isnot [bool] -or $a.expired -or $a.workflow_run.id -ne 52188935182 -or
+               $a.workflow_run.head_sha -cne $approved -or $a.size_in_bytes -ne $item.Bytes -or $a.digest -cne ('sha256:'+$item.Digest)){throw 'Exact retained companion artifact changed.'}
+            if(@(Get-ChildItem -LiteralPath $item.Dir -Force).Count -ne 3){throw 'Companion file inventory differs.'}
+            foreach($pin in @(@($item.Name,$item.CmdBytes,$item.Cmd),@('CafeCoreRepairPathFence27_3.dll',9216,$item.Dll),@('repair-companion-proof.jsonl',$item.ProofBytes,$item.Proof))){
+              $f=Get-Item -LiteralPath (Join-Path $item.Dir $pin[0])
+              if($f.PSIsContainer -or ($f.Attributes -band [IO.FileAttributes]::ReparsePoint) -or $f.Length -ne $pin[1] -or (Get-FileHash -LiteralPath $f.FullName).Hash.ToLowerInvariant() -cne $pin[2]){throw 'Exact companion file changed.'}
+            }
+          }
+          $batches=@(
+            @{Dir='setup-public';Tag='cafe-github-core-setup-v2026.12.26.10';Source=$old;Id=498972150;Assets=@{
+                'cafe-core-setup.zip'=@(949195366,40738,'2fc683c87506e6fc71632ed666589ddcc185635eeeb5b3e3185aef97ff82dd05')
+                'core-setup-proof.jsonl'=@(949195365,11640,'0db1cdd7e39d2ef5596a62c1ee97320674792f70830010d0c70d3881f1a0250b')}},
+            @{Dir='runtime-public';Tag='cafe-github-core-v2026.12.26.10';Source=$old;Id=498949102;Assets=@{
+                'cafe-core-runtime.manifest.json'=@(949076193,296,'a795940c54cb13f72d8eab0caad2f5609792db09ae8a57eeb43522bdfabbb284')
+                'cafe-core-runtime.zip'=@(949076191,230890,'1570e63ced24eb65f742ebd33d419e6d5d876ff9ae0d6ccf66da4a404d7e2ff4')
+                'runtime-proof.jsonl'=@(949076196,11879,'a550c93d663a46fc1fd41782860067a5ea7a2d264cfa7b108c74e1233802ca41')}},
+            @{Dir='next-setup-public';Tag='cafe-github-core-setup-v2026.12.27.3';Source=$next;Id=499955037;Assets=@{
+                'cafe-core-setup.zip'=@(954180917,41133,'2b6b493accb7ea4fd0285c18ae06e085a125882734d463d556b60e7b26cc2154')
+                'core-setup-proof.jsonl'=@(954181404,11800,'e5782bf84918e3cfc5ced3fb5b9532af9bd008102a0c691dbc9043a4648403c4')}},
+            @{Dir='next-runtime-public';Tag='cafe-github-core-v2026.12.27.3';Source=$next;Id=499954414;Assets=@{
+                'cafe-core-runtime.manifest.json'=@(954177864,295,'b9e188b688bc20d63280521ae46b2af9ea39cd97f7d4a5c2165bcdee90dcd9ae')
+                'cafe-core-runtime.zip'=@(954178334,234123,'dbc09dde7f1760e7526d60798f8e3d99037deaa5639b294facd5e04facd8db25')
+                'runtime-proof.jsonl'=@(954178823,11992,'22e8da0686c565444d2923778829177f188be7894acebed61666b697493f221d')}}
+          )
+          $releaseIds=@{}
+          foreach($batch in $batches){
+            if((git -C review rev-parse "refs/tags/$($batch.Tag)^{}") -cne $batch.Source -or $LASTEXITCODE){throw 'Exact release source tag differs.'}
+            git -C review merge-base --is-ancestor $batch.Source HEAD
+            if($LASTEXITCODE){throw 'Exact release is not reviewed main history.'}
+            $r=Get-ExactRead "releases/tags/$($batch.Tag)"
+            if($r.tag_name -cne $batch.Tag -or $r.id -lt 1 -or ($batch.Id -gt 0 -and $r.id -ne $batch.Id) -or
+               $r.draft -isnot [bool] -or $r.draft -or $r.prerelease -isnot [bool] -or -not $r.prerelease -or
+               $r.immutable -isnot [bool] -or -not $r.immutable -or -not $r.published_at -or @($r.assets).Count -ne $batch.Assets.Count){throw 'Exact immutable Core release not available.'}
+            if($releaseIds.ContainsKey($r.id)){throw 'Unexpected duplicate release identity.'}
+            $releaseIds[$r.id]=$batch.Tag
+            $null=New-Item -ItemType Directory -Path $batch.Dir
+            foreach($name in $batch.Assets.Keys){
+              $pin=$batch.Assets[$name];$a=@($r.assets|Where-Object {$_.name -ceq $name})
+              if($a.Count -ne 1 -or $a[0].id -lt 1 -or ($pin[0] -gt 0 -and $a[0].id -ne $pin[0]) -or
+                 $a[0].state -cne 'uploaded' -or $a[0].size -ne $pin[1] -or $a[0].digest -cne ('sha256:'+$pin[2])){throw 'Exact immutable Core asset mismatch.'}
+              $path=Join-Path $batch.Dir $name
+              & curl.exe --disable --silent --show-error --fail --location --max-redirs 3 --proto '=https' --proto-redir '=https' --max-time 60 --max-filesize $pin[1] --output $path "$base/$($batch.Tag)/$name"
+              if($LASTEXITCODE -or ([IO.FileInfo]::new($path)).Length -ne $pin[1] -or (Get-FileHash -LiteralPath $path).Hash.ToLowerInvariant() -cne $pin[2]){throw 'Exact immutable Core asset bytes differ.'}
+            }
+          }
+      - name: Genuine disposable standard-user Repair No Yes and Restore
+        env:
+          CAFE_HOSTED_TEST_INSTALL_APPROVED: 'true'
+        shell: powershell
+        run: |
+          $ErrorActionPreference='Stop'
+          & ./review/launcher/managed/hosted-core-routine/Test-CafeHostedCoreSetup.ps1 -ApprovedSource ./approved-source -SetupDirectory ./setup-public -RuntimeDirectory ./runtime-public -FirstSource d02cce218c6dd93d3a8d885b1a891c10ec77b261 -FirstVersion '2026.12.26.10' -Published -Scenario RepairHandoff -RepairDirectory ./repair-candidate -RestoreDirectory ./restore-candidate -RepairSource a1c1e4e56539af55f92d3adf8cf2d95a1efbf3df -RepairSha256 db057c218276123f483594cdc5d33bab004ddbcad4977b30b6ff079e540432d8 -RepairProofSha256 4f141cf9f8ec3c5e7cde811e434628991844bed3ea54776cb23ef68ef29ca1fb -RestoreSha256 5bf083e827d0aaae1fcb06d161c8b052b096219f1269ee82d69337b88be3a98d -RestoreProofSha256 304bef92b0a3f6d2025c28f78c30ff4f8f5a872f517ac04dd3dd28f6f0fae6fa -Repair273Review
