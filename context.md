@@ -46,8 +46,8 @@ git branch -vv
 git fetch --no-tags origin main
 git log -1 --oneline origin/main
 git diff --stat origin/main...HEAD
-git diff --check
-git diff --cached --check
+git -c core.whitespace=cr-at-eol diff --check
+git -c core.whitespace=cr-at-eol diff --cached --check
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\tools\Update-Context.ps1 -Check
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\tools\Test-ContextFreshness.ps1
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\tools\Test-CafePowerShellReservedWrites.ps1
