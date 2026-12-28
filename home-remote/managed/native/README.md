@@ -25,3 +25,29 @@ runs a test-only root/child/grandchild chain and verifies normal completion
 and forced termination of that exact test root both remove its descendants.
 Other controller routes do not enter this job. No paired PC task, process,
 or real status is read by these tests.
+
+
+The existing Home native route prequalification workflow also runs the exact
+inert native status/descendant fixture under a separate disposable
+non-elevated interactive Windows account. The trusted hosted supervisor
+compiles only the inert fixture from exact tracked sealed source, never
+executes it, and grants the new standard user read/execute-only access to
+the bounded output. The child verifies its exact digest and inert resource
+shape before invoking Test-CafeManagedUpdateHostStatusFixture.ps1, also
+used by the ordinary native fixture, which calls the actual descendant
+test. It requires the closed native positive/negative grammar, stderr
+rejection and actual child/grandchild termination. The ordinary full native
+fixture retains its separate dispatch, embedded dependency and wrong-owner
+assertions; the hosted prebuilt status test does not claim these ran.
+No release candidate, actual Home enrollment or genuine retained runtime
+status receipt is produced. A passing fixture is not paired Home
+compatibility, activation or release proof.
+
+The read-only native HomeStatus child has its own explicitly redirected and
+immediately closed standard input. It never consumes caller input; GUI-hosted
+standard-user launches had stalled with an inherited open input handle. The
+11-second launch-inclusive native deadline, held resource verification,
+execution policy, stdout receipt grammar and any-stderr refusal are unchanged.
+The disposable test requires the first cold invocation to pass and also tests
+nested job descendant cleanup on normal and terminated wrapper exits. There is
+no retry, alternate input mode, actual controller admission or release proof.
