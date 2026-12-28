@@ -47,6 +47,16 @@ try{
     $detailGrid.PerformLayout();$actionCard.PerformLayout()
     Check ($detail.Right -le $actionCard.Left -and $hint.Right -le $actionCard.Left -and $actionCard.Width -ge 260) 'Card overlaps profile data or does not fit minimum width.'
     Check ($script:DashboardActionCardLast.Height -gt 35 -and $script:DashboardActionCardLast.Bottom -le $actionCard.Height) 'Last result clipped at minimum fixture height.'
+    # Header uses one actual native row, title left/state right, while all
+    # other existing text spans the full width; no reduced body hit area.
+    Check ($actionCard.GetRow($actionCardTitle) -eq 0 -and $actionCard.GetColumn($actionCardTitle) -eq 0 -and $actionCard.GetRow($script:DashboardActionCardStatus) -eq 0 -and $actionCard.GetColumn($script:DashboardActionCardStatus) -eq 1) 'Action title/state do not share the header row.'
+    Check ($actionCardTitle.Top -eq $script:DashboardActionCardStatus.Top -and $actionCardTitle.Right -le $script:DashboardActionCardStatus.Left -and $script:DashboardActionCardStatus.TextAlign -eq [Drawing.ContentAlignment]::MiddleRight) 'Header controls overlap or state is not right-aligned.'
+    foreach($label in @($script:DashboardActionCardAction,$script:DashboardActionCardStep,$script:DashboardActionCardLast)){Check ($actionCard.GetColumnSpan($label) -eq 2 -and $label.Left -eq $actionCardTitle.Left -and $label.Right -eq $script:DashboardActionCardStatus.Right) 'Body is not full width.'}
+    foreach($state in 'READY','RUNNING','FAILED','COMPLETED','PARTIAL'){
+        $width=[Windows.Forms.TextRenderer]::MeasureText($state,$script:DashboardActionCardStatus.Font).Width
+        Check ($width -le $script:DashboardActionCardStatus.Width) ('State text does not fit minimum card header: '+$state)
+    }
+    Check ([Windows.Forms.TextRenderer]::MeasureText($actionCardTitle.Text,$actionCardTitle.Font).Width -le $actionCardTitle.Width) 'Action title does not fit minimum header.'
     Check ($script:DashboardActionCardStatus.Text -ceq 'READY') 'Initial card not ready.'
     $applied=@([pscustomobject]@{Status='APPLIED';Setting='fixture';Reason=''})
     $failed=@([pscustomobject]@{Status='FAILED';Step='fixture'})
