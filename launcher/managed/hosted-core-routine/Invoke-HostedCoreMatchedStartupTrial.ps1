@@ -14,9 +14,9 @@ function Read-CafeHostedCoreNumericStages([string]$stageText,[string]$source){
     if(@($values|Where-Object {$_ -gt 120000}).Count -or $stageSource -cne $(if($source -ceq 'Mirror'){'GitHubMirror'}else{$source})){throw 'Inconsistent bounded diagnostic stages or source'}
     return [pscustomobject]@{Values=$values;Source=$stageSource;HasDetail=$hasDetail;Compile=$compile;Layout=$layout}
 }
-function Measure-HostedCoreMatchedWindow([string]$Link,[string]$ExpectedBat,[string]$OwnerSid,[string]$Version,[int]$Trial,[switch]$RequireStages,[switch]$Post370Comparison,[switch]$RequireCompileLayout) {
-    $stageVersions=if($RequireCompileLayout){if($Post370Comparison){@('2026.12.26.3','2026.12.26.4')}else{@('2026.12.26.2')}}elseif($Post370Comparison){@('2026.12.25.3','2026.12.26.1')}else{@('2026.12.25.2','2026.12.25.3')}
-    if(($RequireCompileLayout -and -not $RequireStages) -or ($Post370Comparison -and -not $RequireStages) -or ($RequireStages -and ($Version -cnotin $stageVersions -or $Trial -notin 1,2,3)) -or (-not $RequireStages -and $Version -cnotin @('2026.12.24.8','2026.12.25.1')) -or $Trial -notin 1,2,3,4 -or
+function Measure-HostedCoreMatchedWindow([string]$Link,[string]$ExpectedBat,[string]$OwnerSid,[string]$Version,[int]$Trial,[switch]$RequireStages,[switch]$Post370Comparison,[switch]$SplashComparison,[switch]$RequireCompileLayout) {
+    $stageVersions=if($SplashComparison){@('2026.12.28.2','2026.12.28.3')}elseif($RequireCompileLayout){if($Post370Comparison){@('2026.12.26.3','2026.12.26.4')}else{@('2026.12.26.2')}}elseif($Post370Comparison){@('2026.12.25.3','2026.12.26.1')}else{@('2026.12.25.2','2026.12.25.3')}
+    if(($SplashComparison -and (-not $Post370Comparison -or -not $RequireStages)) -or ($RequireCompileLayout -and -not $RequireStages) -or ($Post370Comparison -and -not $RequireStages) -or ($RequireStages -and ($Version -cnotin $stageVersions -or $Trial -notin 1,2,3)) -or (-not $RequireStages -and $Version -cnotin @('2026.12.24.8','2026.12.25.1')) -or $Trial -notin 1,2,3,4 -or
        $Link -notmatch '\\CafeCoreTest[a-f0-9]{8}\\Desktop\\Cafe\.lnk\z' -or
        $ExpectedBat -notmatch ('\\CafeCoreTest[a-f0-9]{8}\\AppData\\Local\\CafeLauncher\\GitHubRuntimeIntake\\Core\\cafe-core-runtime-'+[regex]::Escape($Version)+'\\cafe\.bat\z')){throw 'Wrong disposable matched startup route'}
     $my=[Security.Principal.WindowsIdentity]::GetCurrent()
@@ -127,6 +127,10 @@ public static class CafeHostedMatchedWindowNativeV1 {
         Send-ExactMatchedMessage $handle $pidWitness 0x0010;$handle=[IntPtr]::Zero
         if($proc -and (-not $proc.WaitForExit(15000) -or $proc.ExitCode -ne 0)){throw 'Matched shortcut did not close normally'}
         if(-not $gui.WaitForExit(15000)){throw 'Matched exact managed window did not exit'}
+        if($SplashComparison -and $Trial -eq 1){
+            if($visible -lt 0 -or $visible -gt 95000){throw 'Invalid observed first-window timing'}
+            Write-Host ('PHASE: exact first visible window '+$Version+' observed in '+$visible+' ms')
+        }
         Write-Host ("PHASE: matched $Version run $Trial visible $visible settled $settled source $source appPaint $appPaint appChecks $appChecks")
     }finally{
         if($dialogHandle -ne [IntPtr]::Zero){try{Send-ExactMatchedMessage $dialogHandle $pidWitness 0x0010}catch{}}

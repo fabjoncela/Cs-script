@@ -9,7 +9,7 @@ param([Parameter(Mandatory)][ValidatePattern('\AS-1-5-21-(?:[0-9]+-){3}[0-9]+\z'
       [ValidatePattern('\A[a-f0-9]{64}\z')][string]$CompanionSha256,[ValidatePattern('\A[a-f0-9]{64}\z')][string]$CompanionProofSha256,
       [ValidatePattern('\A[a-f0-9]{40}\z')][string]$RepairSource,[ValidatePattern('\A[a-f0-9]{64}\z')][string]$RepairSha256,
       [ValidatePattern('\A[a-f0-9]{64}\z')][string]$RepairProofSha256,[ValidatePattern('\A[a-f0-9]{64}\z')][string]$RestoreSha256,
-      [ValidatePattern('\A[a-f0-9]{64}\z')][string]$RestoreProofSha256,[switch]$IndependentStartupReview,[switch]$MatchedStartupReview,[switch]$DiagnosticStagesReview,[switch]$CombinedFunctionalReview,[switch]$Post370ComparisonReview,[switch]$Manual282Review,[switch]$Manual283Review,[switch]$Entry273Review,[switch]$Repair273Review,
+      [ValidatePattern('\A[a-f0-9]{64}\z')][string]$RestoreProofSha256,[switch]$IndependentStartupReview,[switch]$MatchedStartupReview,[switch]$DiagnosticStagesReview,[switch]$CombinedFunctionalReview,[switch]$Post370ComparisonReview,[switch]$SplashComparisonReview,[switch]$Manual282Review,[switch]$Manual283Review,[switch]$Entry273Review,[switch]$Repair273Review,
       [ValidateSet('LegacyReopenV1','DispatchRetainV1')][string]$PriorRollbackMode,[ValidatePattern('\A[a-f0-9]{64}\z')][string]$PriorEntrySha256)
 Set-StrictMode -Version Latest
 $ErrorActionPreference='Stop'
@@ -123,20 +123,25 @@ try{
     if($CombinedFunctionalReview -and (-not $IndependentStartupReview -or $MatchedStartupReview -or $DiagnosticStagesReview -or $Scenario -cnotin @('Update','Rollback') -or -not $Published -or $FirstVersion -cne '2026.12.24.8' -or $FirstSource -cne '8a22583c9fc90ba2295300de1d1a23c18636175c' -or $NextVersion -cne '2026.12.25.3' -or $NextSource -cne 'e2f6603aa53de71f3bdcd5db4e2a8c3ad24ac5ea')){throw 'Wrong exact combined Core functional reviewer'}
     $lazyToolsReview=$FirstVersion -ceq '2026.12.26.3' -and $FirstSource -ceq '8c127422582ccfcbebfbd13122978ac5445adf22'
     $lazySettingsReview=$FirstVersion -ceq '2026.12.26.4' -and $FirstSource -ceq 'f5965f5388204b7ad6e7909cc6d5fa71f897e79b'
-    if($Manual282Review -and ($IndependentStartupReview -or $MatchedStartupReview -or $DiagnosticStagesReview -or $CombinedFunctionalReview -or $Post370ComparisonReview -or
+    if($Manual282Review -and ($SplashComparisonReview -or $IndependentStartupReview -or $MatchedStartupReview -or $DiagnosticStagesReview -or $CombinedFunctionalReview -or $Post370ComparisonReview -or
        $Scenario -cnotin @('Setup','Update','Rollback') -or
        ($Scenario -ceq 'Setup' -and ($Published -or $FirstVersion -cne '2026.12.28.2' -or $FirstSource -cne 'b32b7c1bc2d9e2c480c648de003afd355829b31d')) -or
        ($Scenario -cne 'Setup' -and (-not $Published -or $FirstVersion -cne '2026.12.27.3' -or $FirstSource -cne '0b714a60df57955614bf17aba59e5b1bd0802832' -or $NextVersion -cne '2026.12.28.2' -or $NextSource -cne 'b32b7c1bc2d9e2c480c648de003afd355829b31d')))){
         throw 'Wrong exact manual Core 28.2 review inputs.'
     }
-    if($Manual283Review -and ($Manual282Review -or $Entry273Review -or $Repair273Review -or $IndependentStartupReview -or $MatchedStartupReview -or $DiagnosticStagesReview -or $CombinedFunctionalReview -or $Post370ComparisonReview -or
+    if($Manual283Review -and ($SplashComparisonReview -or $Manual282Review -or $Entry273Review -or $Repair273Review -or $IndependentStartupReview -or $MatchedStartupReview -or $DiagnosticStagesReview -or $CombinedFunctionalReview -or $Post370ComparisonReview -or
        $Scenario -cnotin @('Setup','Update','Rollback') -or
        ($Scenario -ceq 'Setup' -and ($Published -or $FirstVersion -cne '2026.12.28.3' -or $FirstSource -cne '75374d24dc44967bd4273fb01dd5d3f04715636a')) -or
        ($Scenario -cne 'Setup' -and (-not $Published -or $FirstVersion -cne '2026.12.28.2' -or $FirstSource -cne 'b32b7c1bc2d9e2c480c648de003afd355829b31d' -or $NextVersion -cne '2026.12.28.3' -or $NextSource -cne '75374d24dc44967bd4273fb01dd5d3f04715636a')))){
         throw 'Wrong exact manual Core 28.3 review inputs.'
     }
     if(($lazyToolsReview -or ($lazySettingsReview -and -not $Manual282Review)) -and (-not $IndependentStartupReview -or -not $DiagnosticStagesReview -or -not $Post370ComparisonReview -or $MatchedStartupReview -or $CombinedFunctionalReview -or $Scenario -cne 'Setup' -or $Published)){throw 'Wrong exact lazy tab comparison reviewer.'}
-    if($Post370ComparisonReview -and (-not $IndependentStartupReview -or -not $DiagnosticStagesReview -or $MatchedStartupReview -or $CombinedFunctionalReview -or $Scenario -cne 'Setup' -or
+    $splashCandidateSource='75374d24dc44967bd4273fb01dd5d3f04715636a' # Exact merged splash candidate source.
+    if($SplashComparisonReview -and ($splashCandidateSource -cnotmatch '\A[a-f0-9]{40}\z' -or -not $Post370ComparisonReview -or -not $IndependentStartupReview -or -not $DiagnosticStagesReview -or $MatchedStartupReview -or $CombinedFunctionalReview -or $Manual282Review -or $Manual283Review -or $Entry273Review -or $Repair273Review -or
+       $Scenario -cne 'Setup' -or $env:GITHUB_ACTOR -cne 'fabjoncela' -or $env:GITHUB_TRIGGERING_ACTOR -cne 'fabjoncela' -or $env:GITHUB_RUN_ATTEMPT -cne '1' -or
+       -not (($Published -and $FirstVersion -ceq '2026.12.28.2' -and $FirstSource -ceq 'b32b7c1bc2d9e2c480c648de003afd355829b31d') -or
+             (-not $Published -and $FirstVersion -ceq '2026.12.28.3' -and $FirstSource -ceq $splashCandidateSource)))){throw 'Wrong exact Core splash comparison reviewer.'}
+    if($Post370ComparisonReview -and -not $SplashComparisonReview -and (-not $IndependentStartupReview -or -not $DiagnosticStagesReview -or $MatchedStartupReview -or $CombinedFunctionalReview -or $Scenario -cne 'Setup' -or
        -not (($Published -and $FirstVersion -ceq '2026.12.25.3' -and $FirstSource -ceq 'e2f6603aa53de71f3bdcd5db4e2a8c3ad24ac5ea') -or
              (-not $Published -and (($FirstVersion -ceq '2026.12.26.1' -and $FirstSource -ceq '2a20e9f41fdb992a6cea383fd09bf736663f08a9') -or $lazyToolsReview -or $lazySettingsReview))))){throw 'Wrong exact Post370 comparison reviewer.'}
     $compileLayoutReview=$FirstVersion -ceq '2026.12.26.2' -and $FirstSource -ceq 'c097715a23a9bccab2628000fdd68d9982bd74cf'
@@ -159,7 +164,7 @@ try{
     if($Scenario -ceq 'RepairHandoff' -and -not $Repair273Review -and (-not $Published -or -not (($FirstVersion -ceq '2026.12.24.6' -and $FirstSource -ceq 'd0f715540e22993ba20dcfc0cc760745d97ca7f1') -or ($FirstVersion -ceq '2026.12.24.5' -and $FirstSource -ceq '9d8281df616ec13e469eecd5aeff0606e859205e')) -or -not $RepairSource -or -not $RepairSha256 -or -not $RepairProofSha256 -or -not $RestoreSha256 -or -not $RestoreProofSha256)){
         throw 'Wrong repair handoff fixture proof coordinates.'
     }
-    if([bool]$PriorRollbackMode -ne [bool]$PriorEntrySha256 -or ($PriorRollbackMode -and (-not $Published -or $Scenario -cne 'Rollback' -or $Manual282Review -or $Manual283Review -or $IndependentStartupReview -or $MatchedStartupReview -or $DiagnosticStagesReview -or $CombinedFunctionalReview -or $Post370ComparisonReview -or $Entry273Review -or $Repair273Review))){throw 'Wrong proof-bound routine Rollback inputs.'}
+    if([bool]$PriorRollbackMode -ne [bool]$PriorEntrySha256 -or ($PriorRollbackMode -and (-not $Published -or $Scenario -cne 'Rollback' -or $Manual282Review -or $Manual283Review -or $SplashComparisonReview -or $IndependentStartupReview -or $MatchedStartupReview -or $DiagnosticStagesReview -or $CombinedFunctionalReview -or $Post370ComparisonReview -or $Entry273Review -or $Repair273Review))){throw 'Wrong proof-bound routine Rollback inputs.'}
     $env:LOCALAPPDATA=$local
     if(-not [IO.Directory]::Exists($desktop)){$null=[IO.Directory]::CreateDirectory($desktop)}
     $parent=Join-Path $local 'CafeLauncher'
@@ -212,6 +217,13 @@ try{
     finally{[void][Runtime.InteropServices.Marshal]::ReleaseComObject($shortcut);[void][Runtime.InteropServices.Marshal]::ReleaseComObject($shell)}
     Write-Host 'PHASE: verified installer wrote actual Cafe shortcut'
     $phase='real Core desktop startup'
+    if($SplashComparisonReview){
+        # The first actual shortcut opening after verified install is sampled.
+        # Do not launch a pre-measurement window that would warm this profile.
+        if($link -match '[%!?^&"]'){throw 'Unsafe fixture shortcut path.'}
+        . (Join-Path $PSScriptRoot 'Invoke-HostedCoreMatchedStartupTrial.ps1')
+        Measure-HostedCoreMatchedWindow $link $expectedBat $ExpectedSid $version 1 -RequireStages -Post370Comparison -SplashComparison
+    }else{
     $timingStamp=if($IndependentStartupReview){Join-Path $local ("CafeFirstWindow-"+[guid]::NewGuid().ToString("N")+".stamp")}else{$null}
     $watch=Start-HostedCoreWindowObserver $expectedBat $ExpectedSid $timingStamp
     $proc=$null
@@ -263,12 +275,13 @@ try{
         Remove-Job -Job $watch -Force
         if($timingStamp -and [IO.File]::Exists($timingStamp)){[IO.File]::Delete($timingStamp)}
     }
+    }
     if($Published){Write-Host 'PASS: public immutable Core release enrolled, Desktop shortcut created and verified Cafe window opened.'}
     else{Write-Host 'PASS: genuine Core setup, current-user Cafe shortcut and real managed Cafe window.'}
     if($DiagnosticStagesReview){
         $phase='exact diagnostic stage measurement'
         . (Join-Path $PSScriptRoot 'Invoke-HostedCoreMatchedStartupTrial.ps1')
-        foreach($i in 1,2,3){Measure-HostedCoreMatchedWindow $link $expectedBat $ExpectedSid $version $i -RequireStages -Post370Comparison:$Post370ComparisonReview -RequireCompileLayout:($compileLayoutReview -or $lazyToolsReview -or $lazySettingsReview)}
+        foreach($i in $(if($SplashComparisonReview){2,3}else{1,2,3})){Measure-HostedCoreMatchedWindow $link $expectedBat $ExpectedSid $version $i -RequireStages -Post370Comparison:$Post370ComparisonReview -SplashComparison:$SplashComparisonReview -RequireCompileLayout:($compileLayoutReview -or $lazyToolsReview -or $lazySettingsReview)}
     }
 
     if($Scenario -ceq 'EntryMaintenance' -or $background){

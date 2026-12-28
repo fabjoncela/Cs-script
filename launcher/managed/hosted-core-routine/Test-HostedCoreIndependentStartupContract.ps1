@@ -52,6 +52,10 @@ try{
     $bad=$settings.Clone();$bad.FirstSource='0'*40;Check 'Wrong exact Post370 comparison reviewer.' $bad
     $bad=$settings.Clone();$bad.Scenario='Rollback';Check 'Wrong exact lazy tab comparison reviewer.' $bad
     $env:GITHUB_ACTOR='github-actions[bot]';Check 'Wrong exact lazy tab comparison reviewer.' $settings;$env:GITHUB_ACTOR='fabjoncela'
+    $splash=$post.Clone();$splash.SplashComparisonReview=$true
+    $splash.FirstVersion='2026.12.28.3';$splash.FirstSource='0'*40
+    Check 'Wrong exact Core splash comparison reviewer.' $splash
+    $splash.Post370ComparisonReview=$false;Check 'Wrong exact Core splash comparison reviewer.' $splash
     $env:GITHUB_WORKFLOW_REF='fabjoncela/Cs-script/.github/workflows/cafe-core-routine-pilot.yml@refs/heads/main';Check 'This test is restricted to the reviewed, disposable hosted Windows job.' $common
 }finally{foreach($k in $old.Keys){[Environment]::SetEnvironmentVariable($k,$old[$k],'Process')}}
  . (Join-Path $PSScriptRoot 'Invoke-HostedCoreMatchedStartupTrial.ps1')
@@ -88,6 +92,37 @@ foreach($bad in @($v2.Replace('V2','V1'),$v1.Replace('V1','V2'),$v2.Replace('das
     $rejected=$false;try{$null=Read-CafeHostedCoreNumericStages $bad Backend}catch{$rejected=$true}
     if(-not $rejected){throw 'Invalid diagnostic version, missing stage, overlap, source or bound accepted'}
 }
+# The comparison is first-launch-per-fresh-profile, not a reboot or OS cold
+# cache measurement. The historical initial observer remains in the else arm.
+$childErrors=$null;$childTokens=$null
+$childAst=[Management.Automation.Language.Parser]::ParseFile((Join-Path $PSScriptRoot 'Invoke-CafeHostedCoreSetupChild.ps1'),[ref]$childTokens,[ref]$childErrors)
+if($childErrors.Count){throw 'Splash comparison child parser failed'}
+$first=@($childAst.FindAll({param($n) $n -is [Management.Automation.Language.IfStatementAst] -and $n.Extent.Text.StartsWith('if($SplashComparisonReview){') -and $n.Extent.Text.Contains('Measure-HostedCoreMatchedWindow')},$true))
+if($first.Count -ne 1 -or $first[0].Clauses[0].Item2.Extent.Text -notmatch 'Measure-HostedCoreMatchedWindow .* 1 -RequireStages -Post370Comparison -SplashComparison' -or
+    $first[0].Clauses[0].Item2.Extent.Text -match 'Start-HostedCoreWindowObserver|Process\]::Start' -or
+    $first[0].ElseClause.Extent.Text -notmatch 'Start-HostedCoreWindowObserver'){throw 'Splash first shortcut sample is not first actual launch'}
+if($childAst.Extent.Text -notmatch 'foreach\(\$i in \$\(if\(\$SplashComparisonReview\)\{2,3\}else\{1,2,3\}\)\)\{Measure-HostedCoreMatchedWindow'){throw 'Splash repeat sample sequence changed'}
+if($ast.Extent.Text -notmatch '(?s)Matched exact managed window did not exit.*?if\(\$SplashComparison -and \$Trial -eq 1\).*?PHASE: exact first visible window'){throw 'First-window evidence must follow actual graceful window close'}
+# Exercise both exact splash source guards alone, not their account/launch code.
+foreach($leaf in 'Test-CafeHostedCoreSetup.ps1','Invoke-CafeHostedCoreSetupChild.ps1'){
+    $e=$null;$t=$null;$a=[Management.Automation.Language.Parser]::ParseFile((Join-Path $PSScriptRoot $leaf),[ref]$t,[ref]$e)
+    $g=@($a.FindAll({param($n) $n -is [Management.Automation.Language.IfStatementAst] -and $n.Extent.Text.StartsWith('if($SplashComparisonReview -and')},$true))
+    if($e.Count -or $g.Count -ne 1){throw 'Missing closed splash guard'}
+    $block=[scriptblock]::Create($g[0].Extent.Text)
+    $save=@{};foreach($k in 'GITHUB_ACTOR','GITHUB_TRIGGERING_ACTOR','GITHUB_RUN_ATTEMPT'){$save[$k]=[Environment]::GetEnvironmentVariable($k,'Process')}
+    try{
+        $env:GITHUB_ACTOR='fabjoncela';$env:GITHUB_TRIGGERING_ACTOR='fabjoncela';$env:GITHUB_RUN_ATTEMPT='1'
+        $SplashComparisonReview=$true;$IndependentStartupReview=$true;$DiagnosticStagesReview=$true;$Post370ComparisonReview=$true;$RequireFreshBackend=$true
+        $MatchedStartupReview=$false;$CombinedFunctionalReview=$false;$Manual282Review=$false;$Manual283Review=$false;$Entry273Review=$false;$Repair273Review=$false;$Scenario='Setup'
+        $splashCandidateSource='75374d24dc44967bd4273fb01dd5d3f04715636a';$Published=$false;$FirstVersion='2026.12.28.3';$FirstSource=$splashCandidateSource;& $block
+        $Published=$true;$FirstVersion='2026.12.28.2';$FirstSource='b32b7c1bc2d9e2c480c648de003afd355829b31d';& $block
+        $Manual283Review=$true;try{& $block;throw 'Unexpected mixed manual/comparator admission'}catch{if($_.Exception.Message -cne 'Wrong exact Core splash comparison reviewer.'){throw}};$Manual283Review=$false
+        $env:GITHUB_RUN_ATTEMPT='2';try{& $block;throw 'Unexpected rerun admission'}catch{if($_.Exception.Message -cne 'Wrong exact Core splash comparison reviewer.'){throw}}
+        $env:GITHUB_RUN_ATTEMPT='1';$Published=$false;try{& $block;throw 'Unexpected baseline mode admission'}catch{if($_.Exception.Message -cne 'Wrong exact Core splash comparison reviewer.'){throw}}
+    }finally{foreach($k in $save.Keys){[Environment]::SetEnvironmentVariable($k,$save[$k],'Process')}}
+}
+'PASS: exact source guards admit only approved source and role in inert fixtures, with owner/attempt refusal.'
+'PASS: splash comparison uses first exact measured launch then two repeats; no premeasurement window in its branch (source fixture only).'
 'PASS: exact independent and matched startup hosted workflow, owner, version, scenario and source refusals before any file or account work.'
 
 # Exact manual test-mode guards, extracted only; no hosted identity/account/file actions.
@@ -100,7 +135,7 @@ foreach($leaf in 'Test-CafeHostedCoreSetup.ps1','Invoke-CafeHostedCoreSetupChild
     $save=@{};foreach($k in 'GITHUB_ACTOR','GITHUB_TRIGGERING_ACTOR','GITHUB_RUN_ATTEMPT','CORE_MANUAL_REVIEW'){$save[$k]=[Environment]::GetEnvironmentVariable($k,'Process')}
     try{
         $env:GITHUB_ACTOR='fabjoncela';$env:GITHUB_TRIGGERING_ACTOR='fabjoncela';$env:GITHUB_RUN_ATTEMPT='1';$env:CORE_MANUAL_REVIEW='true'
-        $Manual282Review=$true;$IndependentStartupReview=$false;$MatchedStartupReview=$false;$DiagnosticStagesReview=$false;$CombinedFunctionalReview=$false;$Post370ComparisonReview=$false;$RequireFreshBackend=$false
+        $Manual282Review=$true;$SplashComparisonReview=$false;$IndependentStartupReview=$false;$MatchedStartupReview=$false;$DiagnosticStagesReview=$false;$CombinedFunctionalReview=$false;$Post370ComparisonReview=$false;$RequireFreshBackend=$false
         $NextVersion='2026.12.28.2';$NextSource='b32b7c1bc2d9e2c480c648de003afd355829b31d'
         $FirstVersion=$NextVersion;$FirstSource=$NextSource;$Scenario='Setup';$Published=$false;& $block
         $FirstVersion='2026.12.27.3';$FirstSource='0b714a60df57955614bf17aba59e5b1bd0802832';$Published=$true;$Scenario='Update';& $block;$Scenario='Rollback';& $block
@@ -109,6 +144,7 @@ foreach($leaf in 'Test-CafeHostedCoreSetup.ps1','Invoke-CafeHostedCoreSetupChild
         $Published=$false;Expect-ManualRefusal;$Published=$true
         $Scenario='RepairHandoff';Expect-ManualRefusal;$Scenario='Update'
         $IndependentStartupReview=$true;Expect-ManualRefusal;$IndependentStartupReview=$false
+        $SplashComparisonReview=$true;Expect-ManualRefusal;$SplashComparisonReview=$false
         if($leaf -ceq 'Test-CafeHostedCoreSetup.ps1'){
             $env:GITHUB_ACTOR='github-actions[bot]';Expect-ManualRefusal;$env:GITHUB_ACTOR='fabjoncela'
             $env:GITHUB_TRIGGERING_ACTOR='other';Expect-ManualRefusal;$env:GITHUB_TRIGGERING_ACTOR='fabjoncela'
@@ -130,7 +166,7 @@ foreach($leaf in 'Test-CafeHostedCoreSetup.ps1','Invoke-CafeHostedCoreSetupChild
     $save=@{};foreach($k in 'GITHUB_ACTOR','GITHUB_TRIGGERING_ACTOR','GITHUB_RUN_ATTEMPT','CORE_MANUAL_REVIEW'){$save[$k]=[Environment]::GetEnvironmentVariable($k,'Process')}
     try{
         $env:GITHUB_ACTOR='fabjoncela';$env:GITHUB_TRIGGERING_ACTOR='fabjoncela';$env:GITHUB_RUN_ATTEMPT='1';$env:CORE_MANUAL_REVIEW='true'
-        $Manual283Review=$true;$Manual282Review=$false;$Entry273Review=$false;$Repair273Review=$false;$IndependentStartupReview=$false;$MatchedStartupReview=$false;$DiagnosticStagesReview=$false;$CombinedFunctionalReview=$false;$Post370ComparisonReview=$false;$RequireFreshBackend=$false
+        $Manual283Review=$true;$SplashComparisonReview=$false;$Manual282Review=$false;$Entry273Review=$false;$Repair273Review=$false;$IndependentStartupReview=$false;$MatchedStartupReview=$false;$DiagnosticStagesReview=$false;$CombinedFunctionalReview=$false;$Post370ComparisonReview=$false;$RequireFreshBackend=$false
         $NextVersion='2026.12.28.3';$NextSource='75374d24dc44967bd4273fb01dd5d3f04715636a'
         $FirstVersion=$NextVersion;$FirstSource=$NextSource;$Scenario='Setup';$Published=$false;& $block
         $FirstVersion='2026.12.28.2';$FirstSource='b32b7c1bc2d9e2c480c648de003afd355829b31d';$Published=$true;$Scenario='Update';& $block;$Scenario='Rollback';& $block
@@ -139,6 +175,7 @@ foreach($leaf in 'Test-CafeHostedCoreSetup.ps1','Invoke-CafeHostedCoreSetupChild
         $Published=$false;Expect-ManualRefusal;$Published=$true
         $Scenario='RepairHandoff';Expect-ManualRefusal;$Scenario='Update'
         $IndependentStartupReview=$true;Expect-ManualRefusal;$IndependentStartupReview=$false
+        $SplashComparisonReview=$true;Expect-ManualRefusal;$SplashComparisonReview=$false
         $Manual282Review=$true;Expect-ManualRefusal;$Manual282Review=$false
         $FirstSource="0"*40;Expect-ManualRefusal;$FirstSource="b32b7c1bc2d9e2c480c648de003afd355829b31d"
         if($leaf -ceq 'Test-CafeHostedCoreSetup.ps1'){

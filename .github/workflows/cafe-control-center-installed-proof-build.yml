@@ -17,6 +17,7 @@ on:
       - 'launcher/control-center/*StatusOnlyHolder*.ps1'
       - 'launcher/control-center/*StatusOnlyHolder*.psm1'
       - 'launcher/control-center/*CafeCenterAttendedHostReview.ps1'
+      - 'launcher/control-center/Test-CafeCenterAttendedActivityFenceReview.ps1'
   workflow_dispatch:
     inputs:
       approved_source_sha:
@@ -86,6 +87,9 @@ jobs:
       - name: Genuine standard attended WinPS module bootstrap fixture (no owner)
         shell: powershell
         run: ./launcher/control-center/Test-CafeCenterAttendedHostReview.ps1
+      - name: Actual bounded pre-Switch activity sharing and consent ordering fixture
+        shell: powershell
+        run: ./launcher/control-center/Test-CafeCenterAttendedActivityFenceReview.ps1
   holder-candidate:
     # Source closure only. No native owner proof invocation, no launch,
     # registration, shortcut, release or installer.

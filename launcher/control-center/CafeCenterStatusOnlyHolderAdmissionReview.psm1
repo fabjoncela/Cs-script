@@ -326,6 +326,123 @@ function Test-HolderAdmissionIdle([string]$Root){
   try{return (-not $proc.HasExited -and $proc.ProcessName -ieq 'powershell' -and $proc.SessionId -eq [Diagnostics.Process]::GetCurrentProcess().SessionId -and $proc.StartTime.ToUniversalTime().Ticks -eq [long]$r.started)}finally{$proc.Dispose()}
  }catch{return $false}
 }
+# Private attended Switch acquisition only. The existing tray's regular
+# poll can briefly hold activity.lock; match the reviewed 2500ms/125ms
+# desktop acquisition pattern, but never create/repair a missing lock.
+# This waits only to begin one operation, not to retry an operation.
+function Open-HolderAdmissionSwitchActivityFence([string]$Root,[scriptblock]$Eligibility){
+ $clock=[Diagnostics.Stopwatch]::StartNew()
+ $path=Join-Path $Root 'Managed\activity.lock'
+ do{
+  try{if(-not (& $Eligibility)){return @{Status='Deferred';Category='ScopeOrIdleChanged'}}}catch{return @{Status='Deferred';Category='EligibilityUnavailable'}}
+  $held=$null
+  try{
+   & $script:Install {param($p) Assert-CenterInstallPath $p $false} $path
+   $held=[IO.FileStream]::new($path,'Open','ReadWrite','None')
+  }catch{
+   $e=$_.Exception
+   while($e.InnerException){$e=$e.InnerException}
+   if($e -isnot [IO.IOException] -or $e.HResult -ne -2147024864){return @{Status='Deferred';Category='ExistingActivityLockUnavailable';ExceptionType=$e.GetType().Name;HResult=$e.HResult}}
+  }
+  if($held){
+   $keep=$false
+   try{
+    # The protected state must still be exact after acquiring the existing
+    # activity gate. No desktop/installer lock or other owner work is held
+    # during the wait. The caller must own this lease through one Switch.
+    if($clock.ElapsedMilliseconds -gt 2500){return @{Status='Deferred';Category='ExistingActivityLockTimeout'}}
+    if(-not (& $Eligibility)){return @{Status='Deferred';Category='ScopeOrIdleChanged'}}
+    $keep=$true
+    return @{Status='Acquired';Held=$held}
+   }catch{return @{Status='Deferred';Category='EligibilityUnavailable'}}
+   finally{if(-not $keep){$held.Dispose()}}
+  }
+  $left=2500-$clock.ElapsedMilliseconds
+  if($left -le 0){return @{Status='Deferred';Category='ExistingActivityLockTimeout'}}
+  Start-Sleep -Milliseconds ([int][Math]::Min(125,$left))
+ }while($clock.ElapsedMilliseconds -lt 2500)
+ return @{Status='Deferred';Category='ExistingActivityLockTimeout'}
+}
+function Test-HolderAdmissionSwitchSelection($Paths,[string]$Digest,[string]$LinkDigest,[string]$LinkIdentity){
+ $center=Join-Path $Paths.Root 'ControlCenter'
+ $slot=Join-Path $center ('StatusOnlyHolder\'+$script:HolderDigest)
+ $proof=Join-Path $center ('StatusOnlyHolderProofs\'+$script:HolderDigest)
+ $holds=$null;$shell=$null
+ try{
+  $holds=Open-HolderAdmissionExactSlots $slot $proof
+  $shell=New-Object -ComObject WScript.Shell
+  $exe=Join-Path ([Environment]::SystemDirectory) 'WindowsPowerShell\v1.0\powershell.exe'
+  $argsText=New-HolderAdmissionArguments (Join-Path $slot 'CafeControlCenterStatusOnlyHolder.ps1') $script:HolderDigest $false
+  if((Get-HolderAdmissionVerifiedLinkIdentity $shell (Join-Path $Paths.Programs 'Cafe Control Center - Verified status.lnk') $LinkDigest $exe $argsText $slot) -cne $LinkIdentity){return $false}
+  return (& $script:Install {
+   param($r,$p,$digest,$s,$exe)
+   $center=Join-Path $r 'ControlCenter';$target=Get-CenterVersionTarget $center $digest
+   Assert-CenterInstallPath $target $false
+   $file=[IO.FileStream]::new($target,'Open','Read','Read')
+   try{(Get-CenterInstallDigest (Read-CenterInstallHeld $file)) -ceq $digest -and (Test-CenterShortcut $s (Join-Path $p 'Cafe Control Center.lnk') $exe (New-CenterShortcutArguments $target $digest) $center)}
+   finally{$file.Dispose()}
+  } $Paths.Root $Paths.Programs $Digest $shell $exe)
+ }catch{return $false}finally{if($shell){[void][Runtime.InteropServices.Marshal]::ReleaseComObject($shell)};if($holds){foreach($h in $holds){$h.Dispose()}}}
+}
+function Switch-CafeVerifiedStatusOnlyHolderSelection {
+ [CmdletBinding(SupportsShouldProcess,ConfirmImpact='High')]
+ param([Parameter(Mandatory)][string]$HolderArtifactDirectory,[Parameter(Mandatory)][string]$CompanionArtifactDirectory,
+       [Parameter(Mandatory)][string]$HostArtifactDirectory,[Parameter(Mandatory)][string]$PriorCompanionDirectory,
+       [Parameter(Mandatory)][ValidatePattern('\A[a-f0-9]{64}\z')][string]$LinkDigest,
+       [Parameter(Mandatory)][ValidatePattern('\A[a-f0-9]{8}:[a-f0-9]{16}\z')][string]$LinkIdentity,
+       [Parameter(Mandatory)][ValidatePattern('\A[a-f0-9]{64}\z')][string]$ExpectedScopeSha256,[switch]$Rollback)
+ # This dedicated route accepts only the exact admitted .28.3/.19 pair,
+ # never arbitrary releases/parameters. Existing generic Switch is unchanged.
+ $paths=& $script:Install {Assert-CenterCurrentUser}
+ $trust=Join-Path $paths.Root 'GitHubTrust\Home'
+ $assets=Get-HolderAdmissionProofInputs $HolderArtifactDirectory $CompanionArtifactDirectory $HostArtifactDirectory $trust
+ $newDigest=$script:Pins['CafeControlCenter.ps1'][1];$oldDigest='362244c3f5ee7b4d4c5432bdcb377d335bbcbd05e4de36e88e06fefdc2fb16be'
+ $oldProof=Join-Path $PriorCompanionDirectory 'control-center-proof.jsonl'
+ $oldPath=Join-Path $PriorCompanionDirectory 'CafeControlCenter.ps1'
+ $priorFence=[CafeLauncher.CenterNative.InstalledSelectionPathFence]::Hold([IO.Path]::GetFullPath($PriorCompanionDirectory))
+ $priorFile=$null;$priorProof=$null
+ try{
+  $priorFile=[IO.FileStream]::new($oldPath,'Open','Read','Read');$priorProof=[IO.FileStream]::new($oldProof,'Open','Read','Read')
+  if(-not $priorFence.ExactFile($priorFile,$oldPath) -or -not $priorFence.ExactFile($priorProof,$oldProof) -or
+     (Get-HolderAdmissionSha (Read-HolderAdmissionHeld $priorFile 128KB)) -cne $oldDigest -or
+     $priorProof.Length -ne 11828 -or (Get-HolderAdmissionSha (Read-HolderAdmissionHeld $priorProof 4MB)) -cne '0c022f57c7598df5461c7511c9d73e7341ff5330e5c76398214609085d1bb3db'){throw 'Exact retained prior companion/proof differs.'}
+ $oldBytes=& $script:Install {
+  param($p,$q,$v,$r,$d)
+  Read-CenterVerifiedAsset 'Home' '2026.12.24.19' 'a3323f66df81db23c45a3857ba7a2725e009bb72' $p $q $v $r '0f91a3524706cd8dd4842ba269d972952683e5380dbf73c86330195e7a6e8cab' '5c2561eca7f9788cc64936d823f42674c793ffabd41a345ef78dfad111881940' $d
+ } $oldPath $oldProof (Join-Path $trust 'gh.exe') (Join-Path $trust 'trusted-root.jsonl') $oldDigest
+  if(-not $priorFence.Matches()){throw 'Prior companion/proof path changed.'}
+ }finally{if($priorProof){$priorProof.Dispose()};if($priorFile){$priorFile.Dispose()};$priorFence.Dispose()}
+ if($Rollback){$previous=$newDigest;$target=$oldDigest;$previousBytes=$assets['CafeControlCenter.ps1'];$targetBytes=$oldBytes;$version='2026.12.24.19'}
+ else{$previous=$oldDigest;$target=$newDigest;$previousBytes=$oldBytes;$targetBytes=$assets['CafeControlCenter.ps1'];$version='2026.12.28.3'}
+ $guard={
+  $before=& $script:Install {param($r) Get-CafeCenterBindingCommitSnapshot $r {Read-CafeCenterBindingTaskRoute}} $paths.Root
+  $before -and (Get-HolderAdmissionSha $script:Utf.GetBytes([string]$before)) -ceq $ExpectedScopeSha256 -and (Test-HolderAdmissionIdle $paths.Root)
+ }
+ if(-not (& $guard) -or -not(Test-HolderAdmissionSwitchSelection $paths $previous $LinkDigest $LinkIdentity)){return @{Status='Deferred';Category='ScopeIdleOrSelectionChanged'}}
+ # Genuine owner confirmation before taking any activity/desktop/installer
+ # lease, so a slow human prompt cannot starve normal Agent readiness.
+ if(-not $PSCmdlet.ShouldProcess('Current Windows account',('Select exact independently verified status-only companion '+$version+'; retain other slot'))){return @{Status='NotApproved'}}
+ $fence=Open-HolderAdmissionSwitchActivityFence $paths.Root $guard
+ if($fence.Status -cne 'Acquired'){return $fence}
+ $activity=$fence.Held;$desktop=$null
+ try{
+  $dp=Join-Path $paths.Root 'Managed\desktop-session.lock'
+  & $script:Install {param($p) Assert-CenterInstallPath $p $false} $dp
+  try{$desktop=[IO.FileStream]::new($dp,'Open','ReadWrite','None')}catch{return @{Status='Deferred';Category='ExistingDesktopSessionLockUnavailable'}}
+  if(-not (& $guard) -or -not(Test-HolderAdmissionSwitchSelection $paths $previous $LinkDigest $LinkIdentity) -or -not (& $guard)){return @{Status='Deferred';Category='ScopeIdleOrSelectionChanged'}}
+  # Single existing canonical switching transaction. It obtains its own
+  # install.lock and rechecks exact previous and new bytes/shortcut. No
+  # retry after starting this transaction, no arbitrary action authority.
+  $state=& $script:Install {param($r,$p,$b,$d,$o,$od) Switch-CenterAt $r $p $b $d $o $od} $paths.Root $paths.Programs $targetBytes $target $previousBytes $previous
+  $scopeOk=$false;$selectedOk=$false
+  try{
+   $after=& $script:Install {param($r) Get-CafeCenterBindingCommitSnapshot $r {Read-CafeCenterBindingTaskRoute}} $paths.Root
+   $scopeOk=($after -and (Get-HolderAdmissionSha $script:Utf.GetBytes([string]$after)) -ceq $ExpectedScopeSha256)
+   if($state -ceq 'Selected'){$selectedOk=Test-HolderAdmissionSwitchSelection $paths $target $LinkDigest $LinkIdentity}
+  }catch{}
+  return @{Status=$state;ScopeUnchanged=[bool]$scopeOk;SelectionConfirmed=[bool]$selectedOk;OperationAuthority='None'}
+ }finally{if($desktop){$desktop.Dispose()};$activity.Dispose()}
+}
 function Install-CafeVerifiedStatusOnlyHolder {
  [CmdletBinding(SupportsShouldProcess,ConfirmImpact='High')]
  param([Parameter(Mandatory)][string]$HolderArtifactDirectory,[Parameter(Mandatory)][string]$CompanionArtifactDirectory,[Parameter(Mandatory)][string]$HostArtifactDirectory)
@@ -373,4 +490,4 @@ function Remove-CafeVerifiedStatusOnlyHolderShortcut {
   Confirm-HolderAdmissionRemovalScope $result $before {& $script:Install {param($r) Get-CafeCenterBindingCommitSnapshot $r {Read-CafeCenterBindingTaskRoute}} $paths.Root}
  }finally{if($desktop){$desktop.Dispose()};if($gate){$gate.Dispose()};if($activity){$activity.Dispose()}}
 }
-Export-ModuleMember -Function Install-CafeVerifiedStatusOnlyHolder,Remove-CafeVerifiedStatusOnlyHolderShortcut
+Export-ModuleMember -Function Install-CafeVerifiedStatusOnlyHolder,Remove-CafeVerifiedStatusOnlyHolderShortcut,Switch-CafeVerifiedStatusOnlyHolderSelection
