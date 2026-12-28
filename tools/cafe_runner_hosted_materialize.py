@@ -3,6 +3,7 @@ No release mutation, operation authority, operator-selected artifact or fallback
 """
 import importlib.util
 import os
+import re
 from pathlib import Path
 import subprocess
 import sys
@@ -35,8 +36,29 @@ def get_authenticated(gh, endpoint):
     return review.unique_json(result.stdout)
 
 
-def acquire(gh, root, scratch):
+# These are the complete compilation inputs in the original reviewed source.
+BUILD_INPUTS = {
+    "web-runner/Build-WebRunner.ps1": "a6f10b652438632ab48dd57c10560cc1997a859d",
+    "web-runner/CafeLauncherWebRunner.cs": "4c29122fdb30efd6641268035759ae985c17251a",
+    "web-runner/CafeLauncherWebRunner.manifest": "bfab38be79ebb289937c031332da6dba5dca3737",
+}
+
+
+def verify_lineage(get, publisher_source):
+    review.require(type(publisher_source) is str and re.fullmatch(r"[a-f0-9]{40}", publisher_source), "publisher-source")
+    relation = get(f"compare/{review.SOURCE}...{publisher_source}?per_page=1")
+    review.require(type(relation) is dict and relation.get("status") in ("ahead", "identical") and
+                   review.matches(relation.get("merge_base_commit"), {"sha": review.SOURCE}), "candidate-source-ancestry")
+    # Compare exact current main tree blob identities, not a truncated changed
+    # files list; publication cannot silently omit a later Runner source edit.
+    for path, blob in BUILD_INPUTS.items():
+        row = get(f"contents/{path}?ref={publisher_source}")
+        review.require(review.matches(row, {"type": "file", "path": path, "sha": blob}), "candidate-build-input-changed")
+
+
+def acquire(gh, root, scratch, publisher_source):
     review.verify_trust(gh, root)
+    verify_lineage(lambda endpoint: get_authenticated(gh, endpoint), publisher_source)
     inventory = get_authenticated(gh, f"actions/runs/{review.RUN}/artifacts?per_page=100")
     review.require(review.matches(inventory, {"total_count": 1}) and type(inventory.get("artifacts")) is list and
                    len(inventory["artifacts"]) == 1 and review.matches(inventory["artifacts"][0], {"id": review.ARTIFACT,
@@ -70,7 +92,7 @@ def main():
         scratch = Path(sys.argv[1])
         review.require(scratch.is_absolute() and scratch.parent == Path(e["RUNNER_TEMP"]) and
                        scratch.name.startswith("CafeRunner018Protected-") and scratch.is_dir(), "scratch-path")
-        acquire(scratch / "trust" / "gh.exe", scratch / "trust" / "trusted-root.jsonl", scratch)
+        acquire(scratch / "trust" / "gh.exe", scratch / "trust" / "trusted-root.jsonl", scratch, e["GITHUB_SHA"])
     except (review.Refused, OSError, ValueError, KeyError, subprocess.SubprocessError) as exc:
         print("Runner retained acquisition refused: " + (str(exc) if type(exc) is review.Refused else "input-or-provider"))
         return 1

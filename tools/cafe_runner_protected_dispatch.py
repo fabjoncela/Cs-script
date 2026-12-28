@@ -2,6 +2,7 @@
 import json
 import os
 import re
+import time
 import urllib.error
 import urllib.request
 
@@ -111,7 +112,15 @@ def dispatch(api, source, env):
     # publisher history yet. Never admit a second request for this fixed lane.
     run_id = env.get("GITHUB_RUN_ID", "")
     need(re.fullmatch(r"[1-9][0-9]{0,18}", run_id), "dispatcher-run")
-    own = api.request("actions/workflows/web-runner-retained-dispatch.yml/runs?branch=main&event=workflow_dispatch&per_page=100")
+    own_path = "actions/workflows/web-runner-retained-dispatch.yml/runs?branch=main&event=workflow_dispatch&per_page=100"
+    own = api.request(own_path)
+    # Normal provider list visibility may lag our just-started job. Only a
+    # positively empty exact inventory permits a bounded read-only recheck.
+    for _ in range(3):
+        if not (typed(own, total_count=0) and own.get("workflow_runs") == []):
+            break
+        time.sleep(2)
+        own = api.request(own_path)
     need(typed(own, total_count=1) and type(own.get("workflow_runs")) is list and len(own["workflow_runs"]) == 1 and
          typed(own["workflow_runs"][0], id=int(run_id), head_sha=source, head_branch="main", run_attempt=1,
                event="workflow_dispatch", status="in_progress"), "prior-or-uncertain-dispatcher")

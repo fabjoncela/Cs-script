@@ -24,7 +24,7 @@ rollout. The .18 candidate proof does not itself authorize publication.
    future independently reviewed automated dispatcher may use the repository
    job-scoped GITHUB_TOKEN with only Actions write and necessary reads; no
    owner impersonation, new broad credential or release write authority in
-   the dispatcher. No such workflow or environment exists in this review.
+   the dispatcher. No such workflow or environment existed at this model-only checkpoint. The later [default-off hosted route](retained-publisher/HOSTED-PROTECTED-ROUTE.md) reviews that separate implementation; actual dedicated protection was provisioned separately, not activated by the model.
    An environment name alone does not establish protection; GitHub may
    create an unconfigured environment. Neither create one from this review
    nor reuse Core/Home environments or credentials.
@@ -119,7 +119,7 @@ authorized. User decides any subsequent Latest rollback after a failure;
 already-updated clients do not automatically downgrade. No paired PC,
 private Home, editor, pairing, or readiness flag is changed by the publisher.
 
-This source-only fixture does not supply an actual proof verifier, held
+This original source-only fixture does not supply an actual proof verifier, held
 Windows file/ACL check, authenticated GitHub numeric transport, protected
 environment/reviewer proof, exclusive release lock, or operational
 publication. Those distinct steps require review and genuine approval.

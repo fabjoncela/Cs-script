@@ -38,7 +38,7 @@ read back, not asserted by configuration.
 The exact original owner build 52159625225 and artifact 17996340348 are
 retrieved by fixed numeric ID using the published independently pinned signed
 CLI/root. The artifact inventory and exact native/attestation build steps,
-raw ZIP hash/length, four closed entry hashes, manifest and receipt hash
+exact original source ancestry and unchanged three compilation-input blob identities, raw ZIP hash/length, four closed entry hashes, manifest and receipt hash
 must agree. The public verifier and root are independent pinned bytes, not
 provided by the candidate. A private per-run ACL and native held directory/
 leaf identity fence protect materialized bytes; all three genuine GitHub

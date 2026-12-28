@@ -3,6 +3,7 @@ import os
 from pathlib import Path
 import tempfile
 import unittest
+from unittest.mock import patch
 import cafe_runner_protected_dispatch as d
 import cafe_runner_hosted_materialize as m
 
@@ -75,6 +76,41 @@ class DispatchTests(unittest.TestCase):
         api.own["total_count"]=2
         with self.assertRaises(d.Refused): d.dispatch(api,SOURCE,self.e)
         self.assertEqual(len(api.writes),1)
+    def test_bounded_empty_own_run_visibility(self):
+        api=ApiFixture(); original=api.request; reads=[]
+        def delayed(path,data=None,*,public=False):
+            if "web-runner-retained-dispatch.yml/runs" in path:
+                reads.append(path)
+                if len(reads)==1:return {"total_count":0,"workflow_runs":[]}
+            return original(path,data,public=public)
+        api.request=delayed
+        with patch.object(d.time,"sleep") as sleep:
+            d.dispatch(api,SOURCE,self.e)
+            sleep.assert_called_once_with(2)
+        self.assertEqual(len(reads),2);self.assertEqual(len(api.writes),1)
+        api=ApiFixture();api.own={"total_count":0,"workflow_runs":[]}
+        with patch.object(d.time,"sleep") as sleep:
+            with self.assertRaises(d.Refused):d.dispatch(api,SOURCE,self.e)
+            self.assertEqual(sleep.call_count,3)
+        self.assertEqual(api.writes,[])
+    def test_exact_candidate_ancestry_and_compilation_inputs(self):
+        def getter(path):
+            if path.startswith("compare/"):
+                return {"status":"ahead","merge_base_commit":{"sha":m.review.SOURCE}}
+            name=path.removeprefix("contents/").split("?",1)[0]
+            return {"type":"file","path":name,"sha":m.BUILD_INPUTS[name]}
+        m.verify_lineage(getter,SOURCE)
+        for wrong in ("behind","diverged",None):
+            def wrong_compare(path):
+                return {"status":wrong,"merge_base_commit":{"sha":m.review.SOURCE}}
+            with self.assertRaises(m.review.Refused):m.verify_lineage(wrong_compare,SOURCE)
+        def wrong_base(path):return {"status":"ahead","merge_base_commit":{"sha":"0"*40}}
+        with self.assertRaises(m.review.Refused):m.verify_lineage(wrong_base,SOURCE)
+        def changed_blob(path):
+            value=getter(path)
+            if path.startswith("contents/"):value["sha"]="0"*40
+            return value
+        with self.assertRaises(m.review.Refused):m.verify_lineage(changed_blob,SOURCE)
     def test_invalid_archive_never_creates_files(self):
         with tempfile.TemporaryDirectory() as tmp:
             scratch=Path(tmp);candidate=scratch/"candidate";candidate.mkdir();receipt=scratch/"receipt.json"
