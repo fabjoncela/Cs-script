@@ -145,6 +145,26 @@ if(Invoke-CafeInstalledRedirect){return}
 
 Add-Type -AssemblyName System.Windows.Forms
 Add-Type -AssemblyName System.Drawing
+function New-CafeSplash{
+    $s=[Windows.Forms.Form]::new()
+    try{
+    $s.FormBorderStyle='None';$s.StartPosition='CenterScreen';$s.ClientSize=[Drawing.Size]::new(120,120)
+    $s.ShowInTaskbar=$false;$s.Enabled=$false;$s.BackColor=[Drawing.Color]::FromArgb(24,29,38)
+    $s.Add_Paint({
+        param($o,$e)
+        $g=$e.Graphics;$g.SmoothingMode='AntiAlias';$g.DrawEllipse([Drawing.Pens]::White,15,15,90,90)
+        $f=[Drawing.Font]::new('Segoe UI',28,[Drawing.FontStyle]::Bold)
+        try{$m=$g.MeasureString('FC',$f);$g.DrawString('FC',$f,[Drawing.Brushes]::White,(120-$m.Width)/2,(120-$m.Height)/2)}finally{$f.Dispose()}
+    })
+    $s
+    }catch{$s.Dispose();throw}
+}
+$script:CafeSplash=$null
+function Close-CafeSplash{if($script:CafeSplash){try{$script:CafeSplash.Dispose()}catch{};$script:CafeSplash=$null}}
+if([Environment]::UserInteractive -and [Threading.Thread]::CurrentThread.GetApartmentState() -eq 'STA' -and
+   -not ($env:CAFE_LAUNCHER_TEST_MODE -or $env:CAFE_WEB_ACTION -or $env:CAFE_HOME_ACTION -or $env:CAFE_HOME_PLAY_V2_ACTION)){
+    try{$script:CafeSplash=New-CafeSplash;$script:CafeSplash.Show();$script:CafeSplash.Refresh()}catch{Close-CafeSplash}
+}
 $script:CafeLauncherTestMode=([string]$env:CAFE_LAUNCHER_TEST_MODE -ceq '1')
 Add-Type -Language CSharp -TypeDefinition @'
 using System;

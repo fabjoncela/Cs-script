@@ -413,8 +413,6 @@ function Complete-CafeWebRunnerProfileReset {
     }
 }
 function Test-CafeNonblockingProfileSkip($Outcome){
-    # Only these two exact per-effect producer codes can exempt a SKIPPED
-    # setting from profile partial status. Never use detail text or warnings.
     if(-not $Outcome -or -not $Outcome.PSObject.Properties['Reason'] -or $Outcome.Reason -isnot [string] -or $Outcome.Setting -isnot [string] -or $Outcome.Status -isnot [string] -or
        -not [string]::Equals([string]$Outcome.Status,'SKIPPED',[StringComparison]::Ordinal)){return $false}
     return (
@@ -454,7 +452,6 @@ function Invoke-CafeWebApplyProfile {
         $items=@($script:StepResults|Where-Object{$_.Run -eq $run})
         $steps=@($items|Select-Object -First 24|ForEach-Object{[ordered]@{name=[string]$_.Step;status=[string]$_.Status;detail=[string]$_.Detail}})
         $outcomes=@($script:RunOutcomes|Where-Object{$_.Run -eq $run})
-        # Keep warnings/skips visible even if after the former eight-row cap.
         $displayOutcomes=@(@($outcomes|Where-Object{$_.Status -cne 'APPLIED'})+@($outcomes|Where-Object{$_.Status -ceq 'APPLIED'})|Select-Object -First 8)
         foreach($outcome in $displayOutcomes){
             $status=switch([string]$outcome.Status){'APPLIED'{'SUCCESS'}'FALLBACK'{'PARTIAL'}'UNVERIFIED'{'PARTIAL'}'SKIPPED'{'SKIPPED'}'FAILED'{'FAILED'}'PENDING'{'PENDING'}default{'PARTIAL'}}
@@ -463,7 +460,6 @@ function Invoke-CafeWebApplyProfile {
             $steps+=,[ordered]@{name=[string]$outcome.Setting;status=$status;detail=$detail}
         }
         if(-not $steps.Count){$steps=@([ordered]@{name='Apply profile';status='FAILED';detail='CafeLauncher did not report profile steps.'})}
-        # Full internal evidence, never only the bounded display rows.
         $partial=(@($items|Where-Object{$_.Status -cne 'SUCCESS'}).Count -gt 0 -or
                   @($outcomes|Where-Object{$_.Status -cne 'APPLIED' -and -not (Test-CafeNonblockingProfileSkip $_)}).Count -gt 0)
         $successCount=@($steps|Where-Object{$_.status -ceq 'SUCCESS'}).Count
@@ -1078,8 +1074,6 @@ function Get-CafeDoAllFaceitSession($Context,$WebsiteProof=$null) {
         $website=Get-FaceitWebsiteSessionResult -Runtime $Context.Runtime -Helper $Context.Helper -Chrome $Context.Chrome -Excluded 'existing' -Expected $Context.Expected -WaitMs 1200 -ExistingOnly -DistinguishWorkerTimeout:$freshProof
         if($website -eq 0){return 'ready'}
         if($website -eq 21){return 'faceit_wrong_account'}
-        # A completed read-only probe can lose the active website tab after
-        # OAuth. Fresh exact proof from this invocation is not a cached login.
         if($website -is [int] -and $website -eq 20 -and $freshProof -and (Test-CafeDoAllWebsiteProof $Context $WebsiteProof)){return 'ready'}
     }catch{}
     return 'faceit_website_unverified'
@@ -1104,8 +1098,6 @@ function Confirm-CafeDoAllFaceit([string]$ProfileName,[long]$SteamUserId,[switch
         if(-not $helper){throw 'Session-check helper unavailable.'}
         $ctx=@{Profile=$ProfileName;Expected=$expected;Steam=$SteamUserId;Chrome=$chrome;Client=$client;Runtime=$runtime;Helper=$helper}
     }catch{
-        # Only local Do All gains specific bounded text; existing remote reason
-        # contract remains closed. Never emit exception paths/account names.
         return @{Status=$(if($LocalDashboard){$setupReason}else{'faceit_setup'})}
     }
     $reason=Get-CafeDoAllFaceitSession $ctx
@@ -1126,8 +1118,6 @@ function Confirm-CafeDoAllFaceit([string]$ProfileName,[long]$SteamUserId,[switch
     if($login.state -ceq 'COMPLETED'){return @{Status='ready';Context=$ctx;Reused=$false}}
     if($loginReason -ceq 'faceit_wrong_account'){return @{Status=$loginReason}}
     if($loginReason -ceq 'faceit_setup'){return @{Status=$(if($LocalDashboard){'faceit_setup_login'}else{$loginReason})}}
-    # Only the local GUI can carry same-run exact website evidence into its
-    # bounded manual wait. Remote/public behavior remains unchanged.
     if(-not $LocalDashboard -or $loginReason -cne 'faceit_ac_unverified' -or
        @($login.result.steps|Where-Object{$null -ne $_ -and $_.name -ceq 'FACEIT website' -and $_.status -ceq 'SUCCESS'}).Count -ne 1 -or
        -not (Test-CafeDoAllWebsiteProof $ctx $websiteProof)){$websiteProof=$null}

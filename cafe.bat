@@ -2,7 +2,7 @@
 set "CAFE_SCRIPT=%~f0"
 set "CAFE_RESTART_SIGNAL=%TEMP%\CafeLauncher-restart-%RANDOM%-%RANDOM%.flag"
 :CAFE_LAUNCH
-"%SystemRoot%\System32\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -ExecutionPolicy Bypass -STA -WindowStyle Hidden -Command "$lease=$null; try { $env:CAFE_SHARED_VERIFIED_PAYLOAD=$null; $useShared=$false; if($env:CAFE_LAUNCHER_TEST_MODE -cne '1'){ $root=Join-Path $env:LOCALAPPDATA 'CafeLauncher\Managed'; try { $null=[IO.File]::GetAttributes((Join-Path $root 'shared-launch.json')); $useShared=$true } catch [IO.FileNotFoundException] {} catch [IO.DirectoryNotFoundException] {} }; if($useShared){ $pin='d6d48962689ac1e62fa8fd640d07087dbc1c7198954cfabb9df0c9f11c82e0ca'; $bootstrap=Join-Path (Join-Path $root 'shared-bootstrap') ($pin+'.ps1'); for($p=$bootstrap;$p;$p=[IO.Path]::GetDirectoryName($p)){ if(([IO.File]::GetAttributes($p)) -band [IO.FileAttributes]::ReparsePoint){throw 'Managed Cafe bootstrap path is redirected.'} }; $f=[IO.FileStream]::new($bootstrap,'Open','Read','Read'); try { if($f.Length -lt 1 -or $f.Length -gt 65536){throw 'Managed Cafe bootstrap has an invalid length.'}; $reader=[IO.StreamReader]::new($f,[Text.UTF8Encoding]::new($false,$true),$false,4096,$true); try { $source=$reader.ReadToEnd() } finally { $reader.Dispose() } } finally { $f.Dispose() }; if($source[0] -eq [char]0xfeff -or $source -match '\r(?!\n)'){throw 'Managed Cafe bootstrap encoding is invalid.'}; $source=$source.Replace(([string][char]13+[string][char]10),[string][char]10); $sha=[Security.Cryptography.SHA256]::Create(); try { $digest=[BitConverter]::ToString($sha.ComputeHash([Text.Encoding]::UTF8.GetBytes($source))).Replace('-','').ToLowerInvariant() } finally { $sha.Dispose() }; if($digest -cne $pin){throw 'Managed Cafe could not be verified. Use the approved local repair; no other copy was opened.'}; $pick=& ([scriptblock]::Create($source)) -Root $root; if(-not $pick -or $pick.Session -isnot [IO.FileStream]){throw 'Managed Cafe did not return a verified session.'}; $lease=$pick.Session; $env:CAFE_SCRIPT=$pick.Path; $env:CAFE_SHARED_VERIFIED_PAYLOAD='1'; $l=[string[]]$pick.Lines } else { $l=[IO.File]::ReadAllLines($env:CAFE_SCRIPT) }; $i=[Array]::IndexOf($l,'# POWERSHELL_GUI'); if($i -lt 0){throw 'PowerShell script marker not found'}; $code=($l[($i+1)..($l.Length-1)] -join [Environment]::NewLine); $t=$null; $er=$null; [void][System.Management.Automation.Language.Parser]::ParseInput($code,[ref]$t,[ref]$er); if($er.Count -gt 0){throw ('PowerShell syntax: '+$er[0].ToString())}; Invoke-Expression $code } catch { $msg=$_.ToString()+' '+$_.ScriptStackTrace; try { [IO.File]::WriteAllText((Join-Path $env:TEMP 'CafeLauncher-startup-error.log'),$msg) } catch {}; try { Add-Content -LiteralPath (Join-Path $env:TEMP 'CafeLauncher.log') -Value ((Get-Date -Format 'HH:mm:ss')+' [ERROR] Launcher startup failed: '+$msg) -Encoding UTF8 } catch {}; try { Add-Type -AssemblyName System.Windows.Forms; [void][System.Windows.Forms.MessageBox]::Show($msg,'CafeLauncher Startup Error') } catch {} } finally { if($lease){$lease.Dispose()} }"
+"%SystemRoot%\System32\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -ExecutionPolicy Bypass -STA -WindowStyle Hidden -Command "$lease=$null; try { $env:CAFE_SHARED_VERIFIED_PAYLOAD=$null; $useShared=$false; if($env:CAFE_LAUNCHER_TEST_MODE -cne '1'){ $root=Join-Path $env:LOCALAPPDATA 'CafeLauncher\Managed'; try { $null=[IO.File]::GetAttributes((Join-Path $root 'shared-launch.json')); $useShared=$true } catch [IO.FileNotFoundException] {} catch [IO.DirectoryNotFoundException] {} }; if($useShared){ $pin='d6d48962689ac1e62fa8fd640d07087dbc1c7198954cfabb9df0c9f11c82e0ca'; $bootstrap=Join-Path (Join-Path $root 'shared-bootstrap') ($pin+'.ps1'); for($p=$bootstrap;$p;$p=[IO.Path]::GetDirectoryName($p)){ if(([IO.File]::GetAttributes($p)) -band [IO.FileAttributes]::ReparsePoint){throw 'Managed Cafe bootstrap path is redirected.'} }; $f=[IO.FileStream]::new($bootstrap,'Open','Read','Read'); try { if($f.Length -lt 1 -or $f.Length -gt 65536){throw 'Managed Cafe bootstrap has an invalid length.'}; $reader=[IO.StreamReader]::new($f,[Text.UTF8Encoding]::new($false,$true),$false,4096,$true); try { $source=$reader.ReadToEnd() } finally { $reader.Dispose() } } finally { $f.Dispose() }; if($source[0] -eq [char]0xfeff -or $source -match '\r(?!\n)'){throw 'Managed Cafe bootstrap encoding is invalid.'}; $source=$source.Replace(([string][char]13+[string][char]10),[string][char]10); $sha=[Security.Cryptography.SHA256]::Create(); try { $digest=[BitConverter]::ToString($sha.ComputeHash([Text.Encoding]::UTF8.GetBytes($source))).Replace('-','').ToLowerInvariant() } finally { $sha.Dispose() }; if($digest -cne $pin){throw 'Managed Cafe could not be verified. Use the approved local repair; no other copy was opened.'}; $pick=& ([scriptblock]::Create($source)) -Root $root; if(-not $pick -or $pick.Session -isnot [IO.FileStream]){throw 'Managed Cafe did not return a verified session.'}; $lease=$pick.Session; $env:CAFE_SCRIPT=$pick.Path; $env:CAFE_SHARED_VERIFIED_PAYLOAD='1'; $l=[string[]]$pick.Lines } else { $l=[IO.File]::ReadAllLines($env:CAFE_SCRIPT) }; $i=[Array]::IndexOf($l,'# POWERSHELL_GUI'); if($i -lt 0){throw 'PowerShell script marker not found'}; $code=($l[($i+1)..($l.Length-1)] -join [Environment]::NewLine); $t=$null; $er=$null; [void][System.Management.Automation.Language.Parser]::ParseInput($code,[ref]$t,[ref]$er); if($er.Count -gt 0){throw ('PowerShell syntax: '+$er[0].ToString())}; Invoke-Expression $code } catch { if($script:CafeSplash){try{$script:CafeSplash.Dispose()}catch{}}; $msg=$_.ToString()+' '+$_.ScriptStackTrace; try { [IO.File]::WriteAllText((Join-Path $env:TEMP 'CafeLauncher-startup-error.log'),$msg) } catch {}; try { Add-Content -LiteralPath (Join-Path $env:TEMP 'CafeLauncher.log') -Value ((Get-Date -Format 'HH:mm:ss')+' [ERROR] Launcher startup failed: '+$msg) -Encoding UTF8 } catch {}; try { Add-Type -AssemblyName System.Windows.Forms; [void][System.Windows.Forms.MessageBox]::Show($msg,'CafeLauncher Startup Error') } catch {} } finally { if($script:CafeSplash){try{$script:CafeSplash.Dispose()}catch{}}; if($lease){$lease.Dispose()} }"
 if exist "%CAFE_RESTART_SIGNAL%" (
     del /q "%CAFE_RESTART_SIGNAL%" >nul 2>&1
     goto CAFE_LAUNCH
@@ -157,6 +157,26 @@ if(Invoke-CafeInstalledRedirect){return}
 
 Add-Type -AssemblyName System.Windows.Forms
 Add-Type -AssemblyName System.Drawing
+function New-CafeSplash{
+    $s=[Windows.Forms.Form]::new()
+    try{
+    $s.FormBorderStyle='None';$s.StartPosition='CenterScreen';$s.ClientSize=[Drawing.Size]::new(120,120)
+    $s.ShowInTaskbar=$false;$s.Enabled=$false;$s.BackColor=[Drawing.Color]::FromArgb(24,29,38)
+    $s.Add_Paint({
+        param($o,$e)
+        $g=$e.Graphics;$g.SmoothingMode='AntiAlias';$g.DrawEllipse([Drawing.Pens]::White,15,15,90,90)
+        $f=[Drawing.Font]::new('Segoe UI',28,[Drawing.FontStyle]::Bold)
+        try{$m=$g.MeasureString('FC',$f);$g.DrawString('FC',$f,[Drawing.Brushes]::White,(120-$m.Width)/2,(120-$m.Height)/2)}finally{$f.Dispose()}
+    })
+    $s
+    }catch{$s.Dispose();throw}
+}
+$script:CafeSplash=$null
+function Close-CafeSplash{if($script:CafeSplash){try{$script:CafeSplash.Dispose()}catch{};$script:CafeSplash=$null}}
+if([Environment]::UserInteractive -and [Threading.Thread]::CurrentThread.GetApartmentState() -eq 'STA' -and
+   -not ($env:CAFE_LAUNCHER_TEST_MODE -or $env:CAFE_WEB_ACTION -or $env:CAFE_HOME_ACTION -or $env:CAFE_HOME_PLAY_V2_ACTION)){
+    try{$script:CafeSplash=New-CafeSplash;$script:CafeSplash.Show();$script:CafeSplash.Refresh()}catch{Close-CafeSplash}
+}
 $script:CafeLauncherTestMode=([string]$env:CAFE_LAUNCHER_TEST_MODE -ceq '1')
 Add-Type -Language CSharp -TypeDefinition @'
 using System;
@@ -995,7 +1015,6 @@ function Find-App {
     param([string[]]$Paths)
     foreach ($path in $Paths) {
         if(-not $path){continue}
-        # Optional app candidates must not leave an error in the desktop runspace.
         try{if((Test-Path -LiteralPath $path -PathType Leaf -ErrorAction Stop) -and [IO.File]::Exists($path)){return $path}}catch{}
     }
     return $null
@@ -3273,8 +3292,6 @@ function Apply-NvidiaGamingSettings {
     }
 
     Write-Log "NVIDIA Performance-equivalent values were requested through the global driver profile; select the actual preview slider manually if the radio control must also show Performance."
-    # Temporarily disabled until active NVIDIA selection can be verified.
-    # No PhysX registry writes, helper elevation, GPU lookup or UI action.
     Write-Log 'NVIDIA PhysX automation is temporarily disabled. Current PhysX setting was left unchanged.' 'INFO'
     Set-RunOutcome -Run $runName -Setting 'PhysX processor' -Requested 'Auto-select (recommended)' -Target 'NVIDIA Control Panel > Configure Surround, PhysX' -Status SKIPPED -Reason PhysXAutomationDisabled -Detail 'Automatic PhysX selection is temporarily disabled; the current setting was left unchanged.'
     Write-Log "Still manual: Adjust desktop size and position -> enable override scaling mode set by games and programs."
@@ -7842,8 +7859,6 @@ function Invoke-CafeFaceitHelperExit {
         $start=@{FilePath=$Runtime;ArgumentList=$Arguments;WindowStyle='Hidden';PassThru=$true;ErrorAction='Stop'}
         if($OutputFile){$start.RedirectStandardOutput=$OutputFile}
         $worker=Start-Process @start
-        # Windows PowerShell can lose ExitCode after WaitForExit unless the
-        # exact Process object's native handle is retained before waiting.
         $heldHandle=$worker.Handle
         if($heldHandle -isnot [IntPtr] -or $heldHandle -eq [IntPtr]::Zero){throw 'Helper process handle unavailable.'}
         if(-not $worker.WaitForExit($TimeoutMs)){
@@ -8141,7 +8156,6 @@ function Get-FaceitWebsiteSessionResult {
     $mode=if($ExistingOnly){'verify_existing_website'}else{'verify_website'}
     $arguments='/ErrorStdOut "'+$Helper+'" '+$mode+' "'+$Chrome+'" "'+$Excluded+'" "'+$Expected+'" '+$WaitMs
     $worker=Invoke-CafeFaceitHelperExit -Runtime $Runtime -Arguments $arguments -TimeoutMs ($WaitMs+5000)
-    # Transport timeout/unavailable (-1/-2) is not the completed helper code 20.
     return $worker.ExitCode
 }
 function Start-FaceitLogfc {
@@ -12001,8 +12015,6 @@ function Complete-CafeWebRunnerProfileReset {
     }
 }
 function Test-CafeNonblockingProfileSkip($Outcome){
-    # Only these two exact per-effect producer codes can exempt a SKIPPED
-    # setting from profile partial status. Never use detail text or warnings.
     if(-not $Outcome -or -not $Outcome.PSObject.Properties['Reason'] -or $Outcome.Reason -isnot [string] -or $Outcome.Setting -isnot [string] -or $Outcome.Status -isnot [string] -or
        -not [string]::Equals([string]$Outcome.Status,'SKIPPED',[StringComparison]::Ordinal)){return $false}
     return (
@@ -12042,7 +12054,6 @@ function Invoke-CafeWebApplyProfile {
         $items=@($script:StepResults|Where-Object{$_.Run -eq $run})
         $steps=@($items|Select-Object -First 24|ForEach-Object{[ordered]@{name=[string]$_.Step;status=[string]$_.Status;detail=[string]$_.Detail}})
         $outcomes=@($script:RunOutcomes|Where-Object{$_.Run -eq $run})
-        # Keep warnings/skips visible even if after the former eight-row cap.
         $displayOutcomes=@(@($outcomes|Where-Object{$_.Status -cne 'APPLIED'})+@($outcomes|Where-Object{$_.Status -ceq 'APPLIED'})|Select-Object -First 8)
         foreach($outcome in $displayOutcomes){
             $status=switch([string]$outcome.Status){'APPLIED'{'SUCCESS'}'FALLBACK'{'PARTIAL'}'UNVERIFIED'{'PARTIAL'}'SKIPPED'{'SKIPPED'}'FAILED'{'FAILED'}'PENDING'{'PENDING'}default{'PARTIAL'}}
@@ -12051,7 +12062,6 @@ function Invoke-CafeWebApplyProfile {
             $steps+=,[ordered]@{name=[string]$outcome.Setting;status=$status;detail=$detail}
         }
         if(-not $steps.Count){$steps=@([ordered]@{name='Apply profile';status='FAILED';detail='CafeLauncher did not report profile steps.'})}
-        # Full internal evidence, never only the bounded display rows.
         $partial=(@($items|Where-Object{$_.Status -cne 'SUCCESS'}).Count -gt 0 -or
                   @($outcomes|Where-Object{$_.Status -cne 'APPLIED' -and -not (Test-CafeNonblockingProfileSkip $_)}).Count -gt 0)
         $successCount=@($steps|Where-Object{$_.status -ceq 'SUCCESS'}).Count
@@ -12666,8 +12676,6 @@ function Get-CafeDoAllFaceitSession($Context,$WebsiteProof=$null) {
         $website=Get-FaceitWebsiteSessionResult -Runtime $Context.Runtime -Helper $Context.Helper -Chrome $Context.Chrome -Excluded 'existing' -Expected $Context.Expected -WaitMs 1200 -ExistingOnly -DistinguishWorkerTimeout:$freshProof
         if($website -eq 0){return 'ready'}
         if($website -eq 21){return 'faceit_wrong_account'}
-        # A completed read-only probe can lose the active website tab after
-        # OAuth. Fresh exact proof from this invocation is not a cached login.
         if($website -is [int] -and $website -eq 20 -and $freshProof -and (Test-CafeDoAllWebsiteProof $Context $WebsiteProof)){return 'ready'}
     }catch{}
     return 'faceit_website_unverified'
@@ -12692,8 +12700,6 @@ function Confirm-CafeDoAllFaceit([string]$ProfileName,[long]$SteamUserId,[switch
         if(-not $helper){throw 'Session-check helper unavailable.'}
         $ctx=@{Profile=$ProfileName;Expected=$expected;Steam=$SteamUserId;Chrome=$chrome;Client=$client;Runtime=$runtime;Helper=$helper}
     }catch{
-        # Only local Do All gains specific bounded text; existing remote reason
-        # contract remains closed. Never emit exception paths/account names.
         return @{Status=$(if($LocalDashboard){$setupReason}else{'faceit_setup'})}
     }
     $reason=Get-CafeDoAllFaceitSession $ctx
@@ -12714,8 +12720,6 @@ function Confirm-CafeDoAllFaceit([string]$ProfileName,[long]$SteamUserId,[switch
     if($login.state -ceq 'COMPLETED'){return @{Status='ready';Context=$ctx;Reused=$false}}
     if($loginReason -ceq 'faceit_wrong_account'){return @{Status=$loginReason}}
     if($loginReason -ceq 'faceit_setup'){return @{Status=$(if($LocalDashboard){'faceit_setup_login'}else{$loginReason})}}
-    # Only the local GUI can carry same-run exact website evidence into its
-    # bounded manual wait. Remote/public behavior remains unchanged.
     if(-not $LocalDashboard -or $loginReason -cne 'faceit_ac_unverified' -or
        @($login.result.steps|Where-Object{$null -ne $_ -and $_.name -ceq 'FACEIT website' -and $_.status -ceq 'SUCCESS'}).Count -ne 1 -or
        -not (Test-CafeDoAllWebsiteProof $ctx $websiteProof)){$websiteProof=$null}
@@ -14234,9 +14238,6 @@ function Update-CafeDashboardActionCardObservation {
     }
 }
 function Test-CafeDashboardSuccessCompletionPresented($Result,[string]$CardAction,$CardContext,[string]$CardSummary){
-    # Only successful local Managed Cafe Do All or Repeek may omit the
-    # information dialog, and only if the action's own card rendered its
-    # result. Preserve warnings, failed/skipped/partial/unknown and portable UI.
     try{
         if($CardAction -cnotin @('DoAll','Repeek') -or $Result.state -cne 'COMPLETED' -or
            $Result.result.data.executionOutcomeKnown -isnot [bool] -or -not $Result.result.data.executionOutcomeKnown -or
@@ -14245,15 +14246,10 @@ function Test-CafeDashboardSuccessCompletionPresented($Result,[string]$CardActio
         $steps=@($Result.result.steps)
         $expected=@('Steam session','FACEIT verification','Apply Profile','Game Graphics','Play + Settings')
         if($CardAction -ceq 'DoAll'){
-            # PhysX is deliberately disabled. Its exact informational notice
-            # remains fully visible in the card and logs. Any unexpected
-            # completion warning or unverified FACEIT notice stays a dialog.
             $plain='Do All completed in order: Apply Profile, Game Graphics, then Play + Settings.'
             if($Result.result.summary -cnotin @($plain,($plain+' Automatic PhysX selection was skipped; the current setting was left unchanged.'))){return $false}
         }else{
             $expected=@('Set up Repeek')
-            # Exit 40 also reports COMPLETED, but its settings-tab closure
-            # warning still needs the existing dialog. Only 0/41 are clean.
             if($Result.result.summary -cnotin @(
                 'Repeek ready. General and Match Ready are both enabled. No separate settings tab was opened.',
                 'Repeek ready. Both switches are enabled, and the settings tab opened by rdyrepeek was closed.'
@@ -14835,7 +14831,7 @@ $startupTimer.Add_Tick({
     Start-CafeInitialProfileRefresh
     Start-CafeLauncherUpdateCheckAsync
 })
-$form.Add_Paint({if($null -eq [CafeTimingTrace]::DashboardReadyMs){[CafeTimingTrace]::MarkDashboardReady();$startupTimer.Start()}})
+$form.Add_Paint({if($null -eq [CafeTimingTrace]::DashboardReadyMs){[CafeTimingTrace]::MarkDashboardReady();Close-CafeSplash;$startupTimer.Start()}})
 if($env:CAFE_STARTUP_STAGE_MARKERS -ceq '1'){$form.Add_Paint({Write-CafeStageMarker FirstPaint})}
 $form.Add_Shown({
     Complete-CafeTimingOperation -Id $script:CafeLauncherInitializationTimingId -Outcome 'Success'
@@ -14846,5 +14842,6 @@ if(Test-Path Function:Start-CafeGitHubCoreBackgroundUpdateBanner){$form.Add_Show
 Complete-CafeTimingOperation -Id $script:DashboardFinalizationTimingId -Outcome 'Success'
 Write-CafeStageMarker 'FormConstructed'
 try{[void]$form.ShowDialog()}finally{
+    Close-CafeSplash
     if(Get-Variable CafeStageStream -Scope Script -EA Ignore){try{$script:CafeStageStream.Dispose()}catch{}}
 }
