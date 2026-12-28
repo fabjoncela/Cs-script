@@ -1040,3 +1040,12 @@ explicit Yes and Restore, unchanged retained runtime/shortcut, and the actual
 existing shortcut window. Historical smoke routes stay unchanged. This is a
 source review until the actual hosted run succeeds; it is not distribution,
 owner PC installation, or publication authority.
+Actual disposable run 52335311806 passed immutable artifact/setup proofs,
+initial shortcut/window and exact No decline, then the immutable companion
+returned RecoveryRequired after Yes; Restore was not attempted. Cause is
+unresolved. The current operator's separate optional in-memory recovery
+diagnostic reports a closed stage/category and all-three-locks held journal
+presence and Old/New/Mixed/Unknown entry-closure observation only; it never
+prints raw exceptions, paths, receipts, hashes or owner details and changes
+no recovery authority or result. It does not apply to the retained companion
+or admit a new release.

@@ -120,24 +120,72 @@ function Set-EntryMaintenanceSelection($Context,$Old,$New,$Journal,[ValidateSet(
     foreach($leaf in $script:Leaves){if((Get-EntryMaintenanceHash (Read-EntryMaintenanceBytes (Join-Path $Context.Root $leaf))) -cne (Get-EntryMaintenanceHash $to[$leaf])){throw 'Incomplete exact entry selection.'}}
     if((Get-EntryMaintenanceHash (Read-EntryMaintenanceBytes $Context.Receipt 16KB)) -cne (Get-EntryMaintenanceHash $toReceipt)){throw 'Incomplete exact receipt selection.'}
 }
+# Optional diagnostics are a closed, in-memory observation only. They never
+# add a receipt, authorize recovery, emit exception text or affect the result.
+function Get-EntryMaintenanceFailureCategory($Record){
+    try{
+        $e=$Record.Exception
+        for($i=0;$i -lt 4 -and $e;$i++){
+            if($e -is [UnauthorizedAccessException]){return 'AccessDenied'}
+            if($e -is [Security.Cryptography.CryptographicException]){return 'CryptographicFailure'}
+            if($e -is [IO.IOException]){return 'IoFailure'}
+            $e=$e.InnerException
+        }
+    }catch{}
+    return 'GuardOrScriptFailure'
+}
+function Get-EntryMaintenanceFailureShape($Context,$Old,$New,[bool]$Held){
+    $shape=[ordered]@{Journal='Unknown';EntryClosure='Unknown'}
+    if(-not $Held){return $shape}
+    try{
+        Assert-EntryMaintenancePath $Context.Journal -Missing
+        $attr=[IO.File]::GetAttributes($Context.Journal)
+        if(-not ($attr -band ([IO.FileAttributes]::Directory -bor [IO.FileAttributes]::ReparsePoint))){
+            Assert-EntryMaintenancePath $Context.Journal
+            $shape.Journal='Present'
+        }
+    }catch [IO.FileNotFoundException] {$shape.Journal='Absent'}catch{}
+    if($null -eq $Old -or $null -eq $New){return $shape}
+    try{
+        $oldOnly=$false;$newOnly=$false
+        foreach($leaf in $script:Leaves){
+            $actual=Get-EntryMaintenanceHash (Read-EntryMaintenanceBytes (Join-Path $Context.Root $leaf))
+            $a=Get-EntryMaintenanceHash $Old[$leaf];$b=Get-EntryMaintenanceHash $New[$leaf]
+            if($actual -cne $a -and $actual -cne $b){return $shape}
+            if($actual -ceq $a -and $actual -cne $b){$oldOnly=$true}
+            if($actual -ceq $b -and $actual -cne $a){$newOnly=$true}
+        }
+        $shape.EntryClosure=if($oldOnly -and $newOnly){'Mixed'}elseif($oldOnly){'Old'}elseif($newOnly){'New'}else{'Unknown'}
+    }catch{}
+    return $shape
+}
 function Invoke-EntryMaintenanceTransaction($Context,$OldPlan,$NewPlan,[string]$OldSetup,[string]$NewSetup,
-    [ValidateSet('Upgrade','Restore')][string]$Operation,[scriptblock]$Idle,[scriptblock]$VerifyActive,[scriptblock]$VerifyHealth){
+    [ValidateSet('Upgrade','Restore')][string]$Operation,[scriptblock]$Idle,[scriptblock]$VerifyActive,[scriptblock]$VerifyHealth,[ref]$Diagnostic){
+    $stage='LockAdmission';$failureStage=$null;$failureCategory=$null;$recoveryStage=$null;$recoveryCategory=$null
+    if($Diagnostic){try{$Diagnostic.Value=$null}catch{}}
+    $Old=$null;$New=$null
     $locks=[Collections.Generic.List[IO.FileStream]]::new();$journal=$null
     try{
         foreach($leaf in @('github-core-desktop.lock','github-core-live-window.lock','activity.lock')){
             $path=Join-Path $Context.Root $leaf;Assert-EntryMaintenancePath $path -Missing
             try{$locks.Add([IO.FileStream]::new($path,'OpenOrCreate','ReadWrite','None'))}catch{return 'DeferredBusy'}
         }
+        $stage='IdleAdmission'
         $ready=& $Idle;if($ready -isnot [bool] -or -not $ready){return 'DeferredBusy'}
+        $stage='PlanMap'
         $Old=Get-EntryMaintenancePlanMap $OldPlan;$New=Get-EntryMaintenancePlanMap $NewPlan
         if($OldPlan.Digest -ceq $NewPlan.Digest){return 'SameEntry'}
+        $stage='ReadState'
         $state=Read-EntryMaintenanceBytes $Context.State 16KB
         $stateHash=Get-EntryMaintenanceHash $state
+        $stage='ActiveProof'
         $proof=& $VerifyActive
         if($proof -isnot [bool] -or -not $proof){return 'ActiveCoreNotVerified'}
+        $stage='ReadJournal'
         if([IO.File]::Exists($Context.Journal)){
             $journal=Read-EntryMaintenanceJournal $Context $Old $New $OldSetup $NewSetup $stateHash
         }else{
+            $stage='ReadEntryClosure'
             $allOld=$true;$allNew=$true
             foreach($leaf in $script:Leaves){
                 $actual=Get-EntryMaintenanceHash (Read-EntryMaintenanceBytes (Join-Path $Context.Root $leaf))
@@ -145,6 +193,7 @@ function Invoke-EntryMaintenanceTransaction($Context,$OldPlan,$NewPlan,[string]$
                 if($actual -cne (Get-EntryMaintenanceHash $New[$leaf])){$allNew=$false}
             }
             if(-not $allOld -and -not $allNew){return 'ExistingEntryNotVerified'}
+            $stage='ReadReceipt'
             $receiptBytes=Read-EntryMaintenanceBytes $Context.Receipt 16KB
             if($allOld){
                 $oldReceipt=Get-EntryMaintenanceReceipt $Context.Root $Context.Owner $OldPlan.Digest $receiptBytes
@@ -159,39 +208,61 @@ function Invoke-EntryMaintenanceTransaction($Context,$OldPlan,$NewPlan,[string]$
                 # digest receipt, preserving current active runtime state.
                 $oldReceipt=Get-EntryMaintenanceReceipt $Context.Root $Context.Owner $OldPlan.Digest $null
             }
+            $stage='WriteJournal'
             $row=Get-EntryMaintenanceRow $Context $Old $New $OldSetup $NewSetup $stateHash $oldReceipt $newReceipt
             Add-Type -AssemblyName System.Security
             $sealed=[byte[]][Security.Cryptography.ProtectedData]::Protect($script:Utf8.GetBytes((ConvertTo-Json -InputObject $row -Depth 5 -Compress)),$Context.Entropy,[Security.Cryptography.DataProtectionScope]::CurrentUser)
             Write-EntryMaintenanceBytes $Context.Journal $sealed ''
+            $stage='ReadJournal'
             $journal=Read-EntryMaintenanceJournal $Context $Old $New $OldSetup $NewSetup $stateHash
         }
         $direction=if($Operation -ceq 'Upgrade'){'Forward'}else{'Restore'}
         try{
+            $stage='SelectionCas'
             Set-EntryMaintenanceSelection $Context $Old $New $journal $direction $Idle
+            $stage='VerifyState'
             if((Get-EntryMaintenanceHash (Read-EntryMaintenanceBytes $Context.State 16KB)) -cne $stateHash){throw 'Core selection changed.'}
+            $stage='VerifyIdle'
             $ready=& $Idle;if($ready -isnot [bool] -or -not $ready){throw 'DeferredBusy'}
+            $stage='VerifyHealth'
             $health=& $VerifyHealth $direction
             if($health -isnot [bool] -or -not $health){throw 'Entry health failed.'}
+            $stage='FinalizeJournal'
             if((Get-EntryMaintenanceHash (Read-EntryMaintenanceBytes $Context.Journal 256KB)) -cne $journal.Digest){throw 'Recovery journal changed.'}
             [IO.File]::Delete($Context.Journal)
             if($direction -ceq 'Restore'){return 'PreviousEntryRestored'};return 'CoreEntryUpgraded'
         }catch{
+            $failureStage=$stage;$failureCategory=Get-EntryMaintenanceFailureCategory $_
             if($direction -ceq 'Restore'){return 'RecoveryRequired'}
             # Do not overwrite unknown third-party files or continue while
             # the exact idle/owner policy no longer holds. Durable journal
             # permits an explicitly approved retry or restoration.
             try{
-                if((Get-EntryMaintenanceHash (Read-EntryMaintenanceBytes $Context.State 16KB)) -cne $stateHash){return 'RecoveryRequired'}
+                $recoveryStage='VerifyState'
+                if((Get-EntryMaintenanceHash (Read-EntryMaintenanceBytes $Context.State 16KB)) -cne $stateHash){$recoveryCategory='StateChanged';return 'RecoveryRequired'}
+                $recoveryStage='SelectionCas'
                 Set-EntryMaintenanceSelection $Context $Old $New $journal Restore $Idle
+                $recoveryStage='VerifyHealth'
                 $healthy=& $VerifyHealth Restore
-                if($healthy -isnot [bool] -or -not $healthy){return 'RecoveryRequired'}
-                if((Get-EntryMaintenanceHash (Read-EntryMaintenanceBytes $Context.Journal 256KB)) -cne $journal.Digest){return 'RecoveryRequired'}
+                if($healthy -isnot [bool] -or -not $healthy){$recoveryCategory='HealthNotVerified';return 'RecoveryRequired'}
+                $recoveryStage='FinalizeJournal'
+                if((Get-EntryMaintenanceHash (Read-EntryMaintenanceBytes $Context.Journal 256KB)) -cne $journal.Digest){$recoveryCategory='JournalChanged';return 'RecoveryRequired'}
                 [IO.File]::Delete($Context.Journal)
+                $failureStage=$null
                 return 'PreviousEntryRestored'
-            }catch{return 'RecoveryRequired'}
+            }catch{$recoveryCategory=Get-EntryMaintenanceFailureCategory $_;return 'RecoveryRequired'}
         }
-    }catch{return 'RecoveryRequired'}
-    finally{foreach($lock in $locks){$lock.Dispose()}}
+    }catch{$failureStage=$stage;$failureCategory=Get-EntryMaintenanceFailureCategory $_;return 'RecoveryRequired'}
+    finally{
+        if($Diagnostic -and $failureStage){
+            try{
+                $shape=Get-EntryMaintenanceFailureShape $Context $Old $New ($locks.Count -eq 3)
+                $Diagnostic.Value=[pscustomobject]@{Stage=$failureStage;Category=$failureCategory;
+                    RecoveryStage=$recoveryStage;RecoveryCategory=$recoveryCategory;Journal=$shape.Journal;EntryClosure=$shape.EntryClosure}
+            }catch{}
+        }
+        foreach($lock in $locks){$lock.Dispose()}
+    }
 }
 
 function Get-VerifiedEntryMaintenanceSetup($Inputs,[string]$IndependentArchiveSha){
@@ -272,7 +343,8 @@ function Invoke-CafeVerifiedCoreEntryMaintenance {
         [Parameter(Mandatory)][string]$VerifierPath,[Parameter(Mandatory)][string]$TrustedRootPath,
         [Parameter(Mandatory)][ValidatePattern('\A[a-f0-9]{64}\z')][string]$IndependentVerifierSha256,
         [Parameter(Mandatory)][ValidatePattern('\A[a-f0-9]{64}\z')][string]$IndependentRootSha256,
-        [Parameter(Mandatory)][switch]$ExplicitConsent)
+        [Parameter(Mandatory)][switch]$ExplicitConsent,[ref]$RecoveryDiagnostic)
+    if($RecoveryDiagnostic){try{$RecoveryDiagnostic.Value=$null}catch{}}
     if(-not $ExplicitConsent -or $env:CAFE_LAUNCHER_TEST_MODE -ceq '1' -or $WhatIfPreference){return 'NotAuthorized'}
     $slot=$null
     try{
@@ -323,7 +395,7 @@ function Invoke-CafeVerifiedCoreEntryMaintenance {
             }catch{return $false}
         }.GetNewClosure()
         try{
-            return Invoke-EntryMaintenanceTransaction $context $old $new ($OldSetupVersion+'|'+$OldSetupSourceSha+'|'+$IndependentOldSetupSha256) ($NewSetupVersion+'|'+$NewSetupSourceSha+'|'+$IndependentNewSetupSha256) $Operation $idle $verify $health
+            return Invoke-EntryMaintenanceTransaction $context $old $new ($OldSetupVersion+'|'+$OldSetupSourceSha+'|'+$IndependentOldSetupSha256) ($NewSetupVersion+'|'+$NewSetupSourceSha+'|'+$IndependentNewSetupSha256) $Operation $idle $verify $health $RecoveryDiagnostic
         }finally{if($proofState.Slot -and $proofState.Slot -isnot [string]){$proofState.Slot.Dispose()}}
     }catch{return 'EntryMaintenanceNotVerified'}
 }
