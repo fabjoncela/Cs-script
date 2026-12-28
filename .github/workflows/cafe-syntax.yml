@@ -41,6 +41,7 @@ on:
       - 'tools/Test-CfgSensitivitySync.ps1'
       - 'tools/Test-ProfileCfgSensitivity.ps1'
       - 'tools/Test-GitHubSyncAuth.ps1'
+      - 'tools/Test-CafeGitHubDeviceFlowPacking.ps1'
       - 'tools/Test-SteamLaunchOptions.ps1'
       - 'tools/Test-DoAllSteamPreflight.ps1'
       - 'tools/Test-WebProfileActions.ps1'
@@ -431,6 +432,7 @@ jobs:
         shell: powershell
         run: |
           & "$env:GITHUB_WORKSPACE\tools\Test-GitHubSyncAuth.ps1"
+          & "$env:GITHUB_WORKSPACE\tools\Test-CafeGitHubDeviceFlowPacking.ps1"
   cs2:
     name: Cs2 validation (PowerShell 5.1)
     needs: plan
