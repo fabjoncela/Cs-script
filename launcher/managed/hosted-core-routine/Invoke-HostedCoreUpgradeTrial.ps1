@@ -49,7 +49,7 @@ function Invoke-HostedCoreUpgradeTrial([string]$Scenario,[string]$BeforeVersion,
         # auto-reopen a different window. Historical entries retain their old test.
         $dispatchAware=(Get-Command Invoke-CoreLauncherChild -CommandType Function).Parameters.ContainsKey('DispatchOutcome')
         if($expectedPriorMode -and (($expectedPriorMode -ceq 'DispatchRetainV1') -ne $dispatchAware)){throw 'Installed prior rollback capability differs from verified setup projection.'}
-        if($p.Version -ceq '2026.12.27.3' -and $p.ApprovedSourceSha -ceq '0b714a60df57955614bf17aba59e5b1bd0802832' -and -not $dispatchAware){
+        if((($p.Version -ceq '2026.12.27.3' -and $p.ApprovedSourceSha -ceq '0b714a60df57955614bf17aba59e5b1bd0802832') -or ($p.Version -ceq '2026.12.28.2' -and $p.ApprovedSourceSha -ceq 'b32b7c1bc2d9e2c480c648de003afd355829b31d')) -and -not $dispatchAware){
             throw 'Exact prior did not expose its reviewed dispatch witness.'
         }
         $case=@{TrialCount=0;FailedLaunch=$false;FailedDispatch='Unknown'}

@@ -348,3 +348,16 @@ replacement refusal at the read-to-delete gap, and one native original link
 deletion while shared base/slot bytes remain unchanged. No live Installed
 Apps registration or removal; the helper remains disarmed pending genuine
 owner/selection authority and separately approved registration.
+
+### Core 28.4 inline FC exact retained review (source only)
+Core 28.3 top-level splash build remains unpublished after actual candidate
+window was not observed; its manual review draft is parked. The distinct
+Core 28.4 inline logo build source b06dada5f4ddfb99d2c0775122f2371801d10ba8,
+owner run 52369275326, retained artifacts 18081032503 and 18082300734 have
+independently verified proof. A separate Manual284Review mode pins all exact
+artifacts and the immutable Core 28.2 prior pair at b32b7c1bc2d9e2c480c648de003afd355829b31d.
+It cannot admit the failed 28.3 build, routine mode or comparator mode.
+Actual inline startup measurement must pass before owner-approved manual
+Setup, Update and Rollback dispatch; the receipt remains explicitly
+non-authorizing. Publication requires separate protected owner approval.
+No runtime or installed state is changed by this source review.

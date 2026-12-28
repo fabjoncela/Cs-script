@@ -13,7 +13,7 @@ on:
         required: true
         type: string
       manual_review:
-        description: Exact owner-selected retained Core 28.2 test only; no publication authority
+        description: Exact owner-selected retained Core 28.2 or 28.4 test only; no publication authority
         type: boolean
         default: false
 permissions:
@@ -174,7 +174,9 @@ jobs:
             $expected=ConvertFrom-Json -InputObject $env:EXPECTED_RECEIPT
             if(@($expected.PSObject.Properties).Count -ne $receipt.Count){throw 'Manual receipt shape changed'}
             foreach($key in $receipt.Keys){if($receipt[$key] -cne $expected.$key){throw 'Manual reviewed candidate files changed before setup'}}
-            $params.Manual282Review=$true
+            if($receipt.tag -ceq 'cafe-github-core-v2026.12.28.4'){$params.Manual284Review=$true}
+            elseif($receipt.tag -ceq 'cafe-github-core-v2026.12.28.2'){$params.Manual282Review=$true}
+            else{throw 'Unexpected exact manual receipt tag'}
           }
           & ./review/launcher/managed/hosted-core-routine/Test-CafeHostedCoreSetup.ps1 @params
           # Even a successful disposable pilot cannot authorize altered bytes.
@@ -186,7 +188,7 @@ jobs:
           [IO.File]::WriteAllText((Join-Path $env:RUNNER_TEMP 'routine-core-receipt.json'),($receipt|ConvertTo-Json -Compress),[Text.UTF8Encoding]::new($false))
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
-          name: ${{ inputs.manual_review && format('manual-core-282-evidence-{0}', matrix.scenario) || format('routine-core-evidence-{0}', matrix.scenario) }}
+          name: ${{ inputs.manual_review && (inputs.version == '2026.12.28.4' && format('manual-core-284-evidence-{0}', matrix.scenario) || format('manual-core-282-evidence-{0}', matrix.scenario)) || format('routine-core-evidence-{0}', matrix.scenario) }}
           path: ${{ runner.temp }}/routine-core-receipt.json
           if-no-files-found: error
           retention-days: 7
@@ -198,13 +200,13 @@ jobs:
     steps:
       - uses: actions/download-artifact@70fc10c6e5e1ce46ad2ea6f2b72d43f7d47b13c3
         with:
-          pattern: ${{ inputs.manual_review && 'manual-core-282-evidence-*' || 'routine-core-evidence-*' }}
+          pattern: ${{ inputs.manual_review && (inputs.version == '2026.12.28.4' && 'manual-core-284-evidence-*' || 'manual-core-282-evidence-*') || 'routine-core-evidence-*' }}
           path: evidence
           digest-mismatch: error
       - name: Require the same exact candidate in every successful real pilot
         shell: bash
         env:
-          EVIDENCE_PREFIX: ${{ inputs.manual_review && 'manual-core-282-evidence' || 'routine-core-evidence' }}
+          EVIDENCE_PREFIX: ${{ inputs.manual_review && (inputs.version == '2026.12.28.4' && 'manual-core-284-evidence' || 'manual-core-282-evidence') || 'routine-core-evidence' }}
         run: |
           set -euo pipefail
           test "$(find evidence -type f | wc -l)" -eq 3
@@ -217,7 +219,7 @@ jobs:
           cp evidence/$EVIDENCE_PREFIX-Setup/routine-core-receipt.json receipt/
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
-          name: ${{ inputs.manual_review && 'manual-core-282-pilot-review-not-authorized' || 'routine-core-pilot-receipt' }}
+          name: ${{ inputs.manual_review && (inputs.version == '2026.12.28.4' && 'manual-core-284-pilot-review-not-authorized' || 'manual-core-282-pilot-review-not-authorized') || 'routine-core-pilot-receipt' }}
           path: receipt/routine-core-receipt.json
           if-no-files-found: error
           retention-days: 7
