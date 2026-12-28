@@ -3,6 +3,8 @@
 param(
     [Parameter(Mandatory)][string]$OutputDirectory,
     [switch]$Fixture,[switch]$ControllerPreview,[switch]$ReleaseCandidate,
+    [switch]$DesktopStagingFixture,[switch]$DesktopStagingReview,
+    [ValidateSet(1,2,4,8)][int]$DesktopStagingWorkers=1,
     [ValidatePattern('\A(?:[0-9]{4}\.[0-9]{2}\.[0-9]{2}\.[1-9][0-9]{0,8})?\z')][string]$ControllerVersion=''
 )
 Set-StrictMode -Version Latest
@@ -13,10 +15,21 @@ if ($buildKinds.Count -gt 1) { throw 'Choose one build kind.' }
 if ($buildKinds.Count -eq 0) {
     throw 'Production deployment has not been verified. No production executable was built.'
 }
+if ($DesktopStagingFixture -and -not $Fixture) {
+    throw 'The Desktop staging benchmark requires the inert fixture build.'
+}
+if ($DesktopStagingWorkers -ne 1 -and -not $DesktopStagingFixture) {
+    throw 'Parallel Desktop staging is limited to the inert benchmark.'
+}
+
+if ($DesktopStagingReview -and (-not $ReleaseCandidate -or -not $ControllerVersion)) {
+    throw 'Real-entry Desktop staging review requires ReleaseCandidate and an explicit controller version.'
+}
+
 $entry = 'Invoke-CafeManagedHomeController.ps1'
 $managed = Split-Path -Parent $PSScriptRoot
 $source = if ($Fixture) { Join-Path $PSScriptRoot 'fixture' } else { $managed }
-$dependencyNames = if ($Fixture) { @('CafeHomeControllerFixture.psm1') } else {
+$dependencyNames = if ($Fixture -and -not $DesktopStagingFixture) { @('CafeHomeControllerFixture.psm1') } else {
     @('CafeManagedBootstrapProvision.psm1', 'CafeManagedCore.psm1', 'CafeManagedDesktop.psm1', 'CafeManagedGitHub.psm1',
       'CafeManagedHomeCleanEnrollment.psm1', 'CafeManagedHomeDesktopShortcutRoute.psm1', 'CafeManagedHomeDesktopTransition.psm1',
       'CafeManagedHomeInstallPreflight.psm1', 'CafeManagedHomeNativeRouteEvidence.psm1',
@@ -41,7 +54,7 @@ $importRelocations = @{
     'CafeManagedGitHubStarterServeEnrollment.psm1' = '../start-broker-review/CafeHomeStartBrokerEnrollment.psm1'
     'CafeManagedGitHubStarterSignInTask.psm1' = '../start-broker-review/CafeHomeStarterNative.psm1'
 }
-if (-not $Fixture) {
+if (-not $Fixture -or $DesktopStagingFixture) {
     $releaseSource = Join-Path $managed '../../launcher/managed'
     $dependencyNames += @('CafeManagedGitHubHomeSignIn.psm1','CafeManagedGitHubHomeUpdateState.psm1','CafeManagedGitHubRuntimeAttestation.psm1',
         'CafeManagedGitHubReleaseLocator.psm1','CafeManagedInstallerAttestation.psm1',
@@ -81,9 +94,18 @@ try {
     $null = $declarations.Add('namespace CafeLauncher.HomeController { internal static class ControllerBundle {')
     $null = $declarations.Add('internal static readonly string[][] Files = new string[][] {')
     foreach ($name in (@($entry) + @($dependencyNames))) {
-        $fixedSource = if (-not $Fixture -and $releaseDependencies.ContainsKey($name)) { $releaseSource } else { $source }
-        if(-not $Fixture -and $name -cin @('CafeHomeStarterNative.psm1','CafeHomeStartBrokerEnrollment.psm1')){$fixedSource=Join-Path $managed '../start-broker-review'}
-        $item = Get-Item -LiteralPath (Join-Path $fixedSource $name)
+        $fixedSource = $source
+        if ($DesktopStagingFixture -and $name -cne $entry) {
+            $fixedSource = $managed
+        }
+        if ($releaseDependencies.ContainsKey($name)) { $fixedSource = $releaseSource }
+        if ($name -cin @('CafeHomeStarterNative.psm1','CafeHomeStartBrokerEnrollment.psm1')) {
+            $fixedSource = Join-Path $managed '../start-broker-review'
+        }
+        $sourceName = if ($DesktopStagingFixture -and $name -ceq $entry) {
+            'Invoke-CafeManagedHomeDesktopStagingFixture.ps1'
+        } else { $name }
+        $item = Get-Item -LiteralPath (Join-Path $fixedSource $sourceName)
         if ($item -isnot [IO.FileInfo] -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) -or
             $item.Length -lt 1 -or $item.Length -gt 2MB) { throw "Missing or unsafe fixed controller source: $name" }
         $snapshot = Join-Path $stage $name
@@ -95,7 +117,7 @@ try {
             if([regex]::Matches($original,$anchor).Count -ne 1){throw 'Expected exact controller version anchor.'}
             [IO.File]::WriteAllText($snapshot,$original.Replace($anchor,$ControllerVersion),[Text.UTF8Encoding]::new($false))
         }
-        if(-not $Fixture -and $name -ceq 'CafeHomeStarterNative.psm1'){
+        if($name -ceq 'CafeHomeStarterNative.psm1'){
             $original=[IO.File]::ReadAllText($snapshot)
             foreach($dependency in @('CafeManagedCore.psm1','CafeManagedBootstrapProvision.psm1')){
                 $relativeLiteral="'..\managed\$dependency'"
@@ -104,7 +126,7 @@ try {
             }
             [IO.File]::WriteAllText($snapshot,$original,[Text.UTF8Encoding]::new($false))
         }
-        if (-not $Fixture -and $importRelocations.ContainsKey($name)) {
+        if ($importRelocations.ContainsKey($name)) {
             $relativeImport = $importRelocations[$name]
             $relativeLiteral = "'" + $relativeImport + "'"
             $original = [IO.File]::ReadAllText($snapshot)
@@ -114,7 +136,7 @@ try {
             $flatLiteral = "'" + [IO.Path]::GetFileName($relativeImport) + "'"
             [IO.File]::WriteAllText($snapshot,$original.Replace($relativeLiteral,$flatLiteral),[Text.UTF8Encoding]::new($false))
         }
-        if(-not $Fixture -and $name -ceq 'CafeManagedGitHubHomeSignIn.psm1'){
+        if($name -ceq 'CafeManagedGitHubHomeSignIn.psm1'){
             # Fixed reviewed controller-only producer. Append into the private
             # SignIn module snapshot before parser/dependency/hash admission,
             # retaining the old exact resource inventory (no extra loose module).
@@ -158,7 +180,12 @@ try {
         $null = $declarations.Add(('new string[] {{ "{0}", "{1}" }},' -f $name,$hash))
         $null = $resourceArgs.Add(('/resource:{0},CafeHomeController.{1},private' -f $snapshot,$name))
     }
-    $null = $declarations.Add('}; } }')
+    $null = $declarations.Add('};')
+    if ($DesktopStagingFixture -or $DesktopStagingReview) {
+        $workerCount = if ($DesktopStagingReview) { 8 } else { $DesktopStagingWorkers }
+        $null = $declarations.Add(('internal static readonly int DesktopStagingWorkers = {0};' -f $workerCount))
+    }
+    $null = $declarations.Add('} }')
     $generated = Join-Path $stage 'ControllerBundle.g.cs'
     $null = $stageFiles.Add($generated)
     [IO.File]::WriteAllLines($generated, $declarations, [Text.UTF8Encoding]::new($false))
@@ -166,6 +193,8 @@ try {
         ('/r:' + (Join-Path $framework 'System.dll')), ('/out:' + $exe),
         ('/win32manifest:' + (Join-Path $PSScriptRoot 'CafeManagedUpdateHost.manifest')))
     if ($Fixture) { $compileArgs += '/define:CAFE_FIXTURE' }
+    if ($DesktopStagingFixture) { $compileArgs += '/define:CAFE_DESKTOP_STAGING_FIXTURE' }
+    if ($DesktopStagingReview) { $compileArgs += '/define:CAFE_DESKTOP_STAGING_REVIEW' }
     if($ReleaseCandidate){
         # Fixed capability in the exact GitHub-attested release executable.
         $capability=Join-Path $stage 'controller-maintenance-v2'
@@ -178,7 +207,10 @@ try {
     if ($LASTEXITCODE -ne 0 -or -not [IO.File]::Exists($exe)) { throw 'Native Home controller compilation failed.' }
     [IO.Directory]::Move($publicStage, $output)
     [pscustomobject]@{
-        Status = if ($Fixture) { 'InertFixture' } elseif ($ReleaseCandidate) { 'UnsignedReleaseCandidate' } else { 'ControllerPreviewNotInstallable' }
+        Status = if ($Fixture) { 'InertFixture' }
+            elseif ($DesktopStagingReview) { 'UnsignedDesktopStagingReview' }
+            elseif ($ReleaseCandidate) { 'UnsignedReleaseCandidate' }
+            else { 'ControllerPreviewNotInstallable' }
         Executable = Join-Path $output $exeName
         Sha256 = (Get-FileHash -LiteralPath (Join-Path $output $exeName) -Algorithm SHA256).Hash.ToLowerInvariant()
     }
