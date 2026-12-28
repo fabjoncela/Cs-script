@@ -11,9 +11,15 @@ FutureAuto49 archive fixture and local recovery/rollback tests pass, but no
 new artifact, production approval or paired acceptance follows from this
 merge.
 
-The separate workflow cafe-home-future-auto49-review-build.yml is proposed for
-the exact owner-reviewed branch review/home-controller-future-auto49-delivery,
-not main or any production Home tag. It accepts an exact source SHA plus one
+The separate workflow cafe-home-future-auto49-review-build.yml is present on
+`main` but dispatches only the exact owner-reviewed branch
+`review/home-controller-future-auto49-delivery`, not a production Home tag.
+The first-attempt dispatch [52125764536](https://github.com/fabjoncela/Cs-script/actions/runs/52125764536)
+passed at source `2e8f83a454ca40e7d518a249723cd3180157abbd` and retained
+build-only artifact `17982468637` (`cafe-home-future-auto49-review-not-for-install`,
+archive SHA-256 `543152d445d14531d311401073913bce7ea58c54072b1d90e274d2253f21c1bb`).
+Those coordinates do not cover the later local reconciliation branch.
+The workflow accepts an exact source SHA plus one
 review version and lower floor. It builds matching runtime and native controller
 from that same checked-out commit/version, checks the Auto49 executable only
 by reflection, attests the runtime and controller as distinct review subjects,
@@ -44,11 +50,11 @@ committed native boot identity, genuine persistent same-pair acceptance and
 safe reconciliation of the dormant controller-bound Starter remain separate
 required work.
 
-GitHub manual dispatch requires the workflow to exist on the default branch.
-Later explicit approval would be needed to admit ONLY the disarmed workflow
-definition on main, and push the reviewed branch source. Main executes no job
-because the fixed ref gate only accepts the named review branch. Do not merge
-the V4 source stack into main to make the workflow dispatchable. Preserve
+Main executes no Auto49 review job automatically because the fixed ref gate
+accepts only the named review branch and an exact owner dispatch. Reconcile
+the newer local source and review its exact workflow ref before any further
+build; the successful older build is not proof of the merged local code.
+Do not merge the V4 source stack into main to make the workflow dispatchable. Preserve
 historical Legacy42 production builder and verifier unchanged. This local
-draft does not create a PR, publish, dispatch, add trust pins or authorize
+reconciliation does not create a PR, publish, dispatch, add trust pins or authorize
 anything on the gaming PC.
