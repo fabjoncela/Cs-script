@@ -85,17 +85,46 @@ function Get-CafeCoreSetupDestinationProbe([int]$ExitCode,[object[]]$Response) {
     if($ExitCode -ne 0 -and $statuses[0] -cmatch '\AHTTP/[0-9]+(?:\.[0-9]+)? 404(?: |$)'){return 'Missing'}
     throw 'Setup tag request failed; refusing to create a tag.'
 }
-function Assert-CafeCoreReleaseInventory([string]$Tag,[int]$ExitCode,[object[]]$Rows,[long]$ExpectedReleaseId=0) {
+function Get-CafeCoreReleaseInventoryState([string]$Tag,[int]$ExitCode,[object[]]$Rows,[long]$ExpectedReleaseId=0) {
     if($Tag -cnotmatch '\Acafe-github-core(?:-setup)?-v[0-9]{4}\.[0-9]{2}\.[0-9]{2}\.[1-9][0-9]{0,8}\z' -or $ExitCode -ne 0 -or $ExpectedReleaseId -lt 0){throw 'Core release inventory could not be verified.'}
     $matching=@()
     foreach($row in $Rows){
         if([string]$row -cnotmatch '\A([^\s]+)\t([1-9][0-9]{0,18})\z'){throw 'Malformed Core release inventory response.'}
         $rowTag=$Matches[1];$rowId=[long]$Matches[2]
+        if($ExpectedReleaseId -gt 0 -and $rowId -eq $ExpectedReleaseId -and $rowTag -cne $Tag){
+            throw 'Core release destination is occupied, changed or ambiguous; inspect before continuing.'
+        }
         if($rowTag -ceq $Tag){$matching+=@($rowId)}
     }
+    # A successful, well-formed list can briefly omit the newly returned own
+    # draft. No other mismatch, malformed data or API error is retryable.
+    if($ExpectedReleaseId -gt 0 -and $matching.Count -eq 0){return 'MissingExpected'}
     if(($ExpectedReleaseId -eq 0 -and $matching.Count -ne 0) -or
        ($ExpectedReleaseId -ne 0 -and ($matching.Count -ne 1 -or $matching[0] -ne $ExpectedReleaseId))){
         throw 'Core release destination is occupied, changed or ambiguous; inspect before continuing.'
+    }
+    return 'Exact'
+}
+function Assert-CafeCoreReleaseInventory([string]$Tag,[int]$ExitCode,[object[]]$Rows,[long]$ExpectedReleaseId=0) {
+    if((Get-CafeCoreReleaseInventoryState $Tag $ExitCode $Rows $ExpectedReleaseId) -cne 'Exact'){
+        throw 'Core release destination is occupied, changed or ambiguous; inspect before continuing.'
+    }
+}
+function Wait-CafeCoreCreatedDraftInventory([string]$Tag,[long]$ExpectedReleaseId,[scriptblock]$ReadInventory,[scriptblock]$AssertPristineDraft,[scriptblock]$Delay={Start-Sleep -Seconds 2}) {
+    if($ExpectedReleaseId -lt 1 -or -not $ReadInventory -or -not $AssertPristineDraft -or -not $Delay){throw 'Exact newly created draft inventory check required.'}
+    # At most four read-only observations, three two-second waits. An absent
+    # list row never authorizes a mutation. Validate the pristine exact own ID
+    # before EACH list observation; all other ambiguities fail immediately.
+    for($i=0;$i -lt 4;$i++){
+        & $AssertPristineDraft $ExpectedReleaseId
+        $snapshot=& $ReadInventory
+        if($snapshot -isnot [pscustomobject] -or $snapshot.ExitCode -isnot [int] -or $snapshot.Rows -isnot [array]){
+            throw 'Core release inventory could not be verified.'
+        }
+        $state=Get-CafeCoreReleaseInventoryState $Tag $snapshot.ExitCode $snapshot.Rows $ExpectedReleaseId
+        if($state -ceq 'Exact'){return}
+        if($state -cne 'MissingExpected' -or $i -eq 3){throw 'Exact created Core draft did not appear in bounded release inventory; inspect before continuing.'}
+        & $Delay
     }
 }
 # The protected approval supplies exactly one complete release-set row. Freeze
@@ -118,4 +147,4 @@ function Invoke-CafeCorePairedPromotion([string]$Version,[string]$Receipt,[scrip
     foreach($package in 'Runtime','Setup'){& $Publish $package $true $frozen}
     foreach($package in 'Runtime','Setup'){& $Publish $package $false $frozen}
 }
-Export-ModuleMember -Function Get-CafeCorePromotionApproval,Assert-CafeCorePromotionRun,Assert-CafeCorePromotionFileHashes,Assert-CafeCoreRecentImmutabilityRead,Get-CafeCoreSetupDestinationProbe,Assert-CafeCoreReleaseInventory,Get-CafeCorePairedPromotionReceipt,Invoke-CafeCorePairedPromotion
+Export-ModuleMember -Function Get-CafeCorePromotionApproval,Assert-CafeCorePromotionRun,Assert-CafeCorePromotionFileHashes,Assert-CafeCoreRecentImmutabilityRead,Get-CafeCoreSetupDestinationProbe,Assert-CafeCoreReleaseInventory,Wait-CafeCoreCreatedDraftInventory,Get-CafeCorePairedPromotionReceipt,Invoke-CafeCorePairedPromotion

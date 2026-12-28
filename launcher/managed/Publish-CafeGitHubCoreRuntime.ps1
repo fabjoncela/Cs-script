@@ -65,11 +65,15 @@ function Assert-CafeTag([string]$ExpectedTag) {
     }
     if($target.type -cne 'commit' -or $target.sha -cne $approved.source){throw 'Core tag does not point to the approved source.'}
 }
-function Assert-CafeDestinationInventory([long]$ExpectedId=0){
+function Read-CafeDestinationInventory {
     # Authenticated paginated inventory includes drafts even if the tag
     # endpoint excludes them. A partial/ambiguous read cannot grant writes.
     $rows=@(& $gh api --hostname github.com --paginate "repos/$repo/releases" --jq '.[] | [.tag_name, (.id|tostring)] | @tsv')
-    Assert-CafeCoreReleaseInventory $tag $LASTEXITCODE $rows $ExpectedId
+    return [pscustomobject]@{ExitCode=$LASTEXITCODE;Rows=$rows}
+}
+function Assert-CafeDestinationInventory([long]$ExpectedId=0){
+    $read=Read-CafeDestinationInventory
+    Assert-CafeCoreReleaseInventory $tag $read.ExitCode $read.Rows $ExpectedId
 }
 function Assert-CafeDestinationAbsent {
     $destination=& {
@@ -80,8 +84,21 @@ function Assert-CafeDestinationAbsent {
     if($destination -cne 'Missing'){throw 'A Core release destination already exists; inspect before promotion.'}
     Assert-CafeDestinationInventory
 }
-function Assert-CafeCreatedDraft([long]$Id,[bool]$Empty,[string[]]$ExpectedNames=$names){
-    Assert-CafeDestinationInventory $Id
+function Assert-CafePristineCreatedDraftById([long]$Id){
+    $r=Read-CafeApi "releases/$Id"
+    if(($r.id -isnot [int] -and $r.id -isnot [long]) -or $r.id -ne $Id -or
+       $r.tag_name -isnot [string] -or $r.tag_name -cne $tag -or
+       $r.target_commitish -isnot [string] -or $r.target_commitish -cne $approved.source -or
+       $r.draft -isnot [bool] -or -not $r.draft -or $r.prerelease -isnot [bool] -or -not $r.prerelease -or
+       $r.immutable -isnot [bool] -or $r.immutable -or $null -ne $r.published_at -or $r.assets -isnot [array] -or @($r.assets).Count){
+        throw 'Exact newly created Core draft is not pristine.'
+    }
+}
+function Assert-CafeCreatedDraft([long]$Id,[bool]$Empty,[string[]]$ExpectedNames=$names,[switch]$InitialInventoryWait){
+    if($InitialInventoryWait){
+        if(-not $Empty){throw 'Initial inventory wait requires a pristine own Core draft.'}
+        Wait-CafeCoreCreatedDraftInventory $tag $Id {Read-CafeDestinationInventory} {param($exactId) Assert-CafePristineCreatedDraftById $exactId}
+    }else{Assert-CafeDestinationInventory $Id}
     $draftById=Read-CafeApi "releases/$Id"
     if($draftById.id -ne $Id -or $draftById.tag_name -cne $tag -or
        $draftById.draft -isnot [bool] -or -not $draftById.draft -or
@@ -255,7 +272,7 @@ try{
     $paths=@(foreach($name in $names){$files[$name].Path})
     Assert-CafePublishPolicy
     Assert-CafeTag $tag
-    Assert-CafeCreatedDraft $draft.id $true
+    Assert-CafeCreatedDraft $draft.id $true -InitialInventoryWait
     if($paired){
         $uploaded=@()
         foreach($name in $names){

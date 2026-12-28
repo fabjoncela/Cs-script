@@ -361,3 +361,18 @@ Actual inline startup measurement must pass before owner-approved manual
 Setup, Update and Rollback dispatch; the receipt remains explicitly
 non-authorizing. Publication requires separate protected owner approval.
 No runtime or installed state is changed by this source review.
+
+### Core created-draft inventory propagation (source review only)
+The exact protected Core 28.4 Both run 52373421643 verified both retained
+artifacts, then stopped immediately after creating empty runtime draft
+501397099; its fresh inventory did not match the expected ID. No asset
+was uploaded and no release was published. The initial created-draft check
+now allows at most four read-only inventory observations (three two-second
+waits), and only if a successful well-formed list omits the exact target
+while a direct read by the newly returned ID proves the pristine draft.
+Wrong or duplicate IDs, malformed or failed reads, changed/nonempty drafts
+and persistent absence still fail closed; the full matching inventory and
+existing tag resolution remain mandatory before the first write. No retry
+of draft creation, upload or publication, no automatic cleanup. A failed
+existing draft requires separate exact owner-authorized cleanup and the
+existing protected promotion approval; source fixtures are not publication.
