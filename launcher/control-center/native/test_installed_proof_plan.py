@@ -160,6 +160,8 @@ class PlanReview(unittest.TestCase):
                 env = os.environ.copy(); env["CAFE_SOURCE_PARSE"] = str(adapter)
                 subprocess.run([str(win / "System32/WindowsPowerShell/v1.0/powershell.exe"), "-NoProfile", "-NonInteractive", "-Command",
                     "$t=$null;$e=$null;$null=[Management.Automation.Language.Parser]::ParseFile($env:CAFE_SOURCE_PARSE,[ref]$t,[ref]$e);if($e.Count){$e|Out-String|Write-Error;exit 1}"], env=env, check=True, timeout=20)
+                subprocess.run([str(win / "System32/WindowsPowerShell/v1.0/powershell.exe"), "-NoProfile", "-NonInteractive", "-File",
+                    str(native / "Test-StatusOnlyActivityFence.ps1"), "-GeneratedAdapter", str(adapter)], check=True, timeout=30)
                 subprocess.run([str(win / "Microsoft.NET/Framework64/v4.0.30319/csc.exe"), "/nologo", "/target:library", "/platform:x64",
                     "/out:" + str(base / "source-only.dll"), str(host)] +
                     [str(native / name) for name in ("FirstAdoptionPlan.cs", "ReviewResourceClosure.cs", "HeldReviewResources.cs", "InstalledSelectionPathFence.cs")],
