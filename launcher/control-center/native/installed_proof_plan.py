@@ -327,6 +327,7 @@ def generate(repo: Path, plan: dict) -> dict[str, bytes]:
         outside_after = exact_replace(outside_after, 'string response=new string(buffer,0,count);', 'if(!bundleFence.Matches()) return 72;\n                        string response=new string(buffer,0,count);')
         outside_after = exact_replace(outside_after, 'env.Clear();', 'env.Clear();\n                    env["CAFE_CENTER_SELECTION_NATIVE_PATH"]=assembly.Location;\n                    env["CAFE_CENTER_SELECTION_NATIVE_SHA256"]=selectedSha;')
     if status:
+        outside_after = exact_replace(outside_after, 'InstalledSelectionBundleFence.Hold(held.Root,Rows)', 'InstalledSelectionBundleFence.HoldStatusOnly(held.Root,Rows)')
         outside_after = exact_replace(outside_after, '--verify-installed-selection', '--verify-installed-status-only-selection')
         outside_after = exact_replace(outside_after, 'InstalledActiveSelectionProofOnlyV1', STATUS_CAPABILITY)
     host = (outside_before + match[1] + body + match[2] + outside_after).encode("utf-8")

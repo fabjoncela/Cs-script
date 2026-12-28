@@ -106,13 +106,16 @@ namespace CafeLauncher.CenterNative {
             try{using(var sha=System.Security.Cryptography.SHA256.Create()) return BitConverter.ToString(sha.ComputeHash(stream)).Replace("-","").ToLowerInvariant();}
             finally{stream.Position=0;}
         }
-        private InstalledSelectionBundleFence(string root,string[][] rows){
+        readonly int expectedCount;
+        private InstalledSelectionBundleFence(string root,string[][] rows,int exactCapabilityCount){
+            expectedCount=exactCapabilityCount;
             try{
-                Require(rows!=null&&rows.Length==20&&Path.GetFullPath(root)==root);
+                Require((expectedCount==20||expectedCount==21)&&rows!=null&&rows.Length==expectedCount&&Path.GetFullPath(root)==root);
+                var seen=new HashSet<string>(StringComparer.OrdinalIgnoreCase);
                 foreach(string[] row in rows){
                     Require(row!=null&&row.Length==3);
                     string path=Path.GetFullPath(Path.Combine(root,row[0].Replace('/',Path.DirectorySeparatorChar)));
-                    Require(path.StartsWith(root+Path.DirectorySeparatorChar,StringComparison.OrdinalIgnoreCase));
+                    Require(path.StartsWith(root+Path.DirectorySeparatorChar,StringComparison.OrdinalIgnoreCase)&&seen.Add(path));
                     string parent=Path.GetDirectoryName(path);
                     InstalledSelectionPathFence fence;
                     if(!parents.TryGetValue(parent,out fence)){
@@ -129,12 +132,15 @@ namespace CafeLauncher.CenterNative {
                 Require(Matches());
             }catch{Dispose();throw;}
         }
-        internal static InstalledSelectionBundleFence Hold(string root,string[][] rows){return new InstalledSelectionBundleFence(root,rows);}
+        // Separate compile-time capability entrances. Historical active proof
+        // remains exactly 20 resources; selected status-only proof is exactly 21.
+        internal static InstalledSelectionBundleFence Hold(string root,string[][] rows){return new InstalledSelectionBundleFence(root,rows,20);}
+        internal static InstalledSelectionBundleFence HoldStatusOnly(string root,string[][] rows){return new InstalledSelectionBundleFence(root,rows,21);}
         internal bool Matches(){
             try{
                 foreach(var parent in parents.Values)Require(parent.Matches());
                 foreach(var file in files)Require(file.Parent.ExactFile(file.Stream,file.Path)&&file.Stream.Length==file.Length&&Hash(file.Stream)==file.Digest);
-                return files.Count==20;
+                return files.Count==expectedCount;
             }catch{return false;}
         }
         public void Dispose(){
