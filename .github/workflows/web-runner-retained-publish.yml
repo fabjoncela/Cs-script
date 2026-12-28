@@ -1,0 +1,42 @@
+name: Publish exact retained Web Runner 0.7.18
+run-name: Runner 0.7.18 retained receipt e89b4c5b87b37d2ab6eebc0e11ee2a0b96252b3aba9a60118951b7016893a8dd
+on:
+  workflow_dispatch:
+    inputs:
+      expected_publisher_source:
+        description: Exact dispatched reviewed main source SHA
+        required: true
+        type: string
+      receipt_sha256:
+        description: Exact independently reviewed retained candidate receipt SHA
+        required: true
+        type: string
+permissions:
+  contents: read
+concurrency:
+  group: cafelauncher-web-runner-release-refs/heads/main
+  cancel-in-progress: false
+jobs:
+  publish:
+    if: github.repository == 'fabjoncela/Cs-script' && github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch' && github.actor == 'github-actions[bot]' && github.actor_id == '41898282' && github.triggering_actor == 'github-actions[bot]' && github.run_attempt == 1 && inputs.expected_publisher_source == github.sha && inputs.receipt_sha256 == 'e89b4c5b87b37d2ab6eebc0e11ee2a0b96252b3aba9a60118951b7016893a8dd'
+    environment: cafe-web-runner-production
+    runs-on: windows-2025
+    timeout-minutes: 25
+    permissions:
+      contents: write
+      actions: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Acquire and hold exact retained proof, independently verify and run protected transaction
+        shell: powershell
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CAFE_RUNNER_POLICY_READ_TOKEN: ${{ secrets.CAFE_RUNNER_POLICY_READ_TOKEN }}
+          CAFE_RUNNER_PUBLISH_ENABLED: ${{ vars.CAFE_RUNNER_PUBLISH_ENABLED }}
+          CAFE_RUNNER_APPROVED_RECEIPT_SHA256: ${{ vars.CAFE_RUNNER_APPROVED_RECEIPT_SHA256 }}
+          CAFE_RUNNER_EXPECTED_SOURCE: ${{ inputs.expected_publisher_source }}
+          CAFE_RUNNER_DISPATCH_RECEIPT: ${{ inputs.receipt_sha256 }}
+        run: ./web-runner/retained-publisher/Invoke-CafeRunner018ProtectedPublish.ps1
