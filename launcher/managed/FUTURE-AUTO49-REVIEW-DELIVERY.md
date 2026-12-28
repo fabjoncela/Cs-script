@@ -19,6 +19,9 @@ fixed script coordinate. Its only allowed sibling `.ps1` reference is
 `Install-CafeGitHubHomeControllerUpgrade.ps1`, which belongs to the separately
 closed native controller resources rather than the 50-leaf source archive.
 Changing that coordinate fails the review archive even if the script parses.
+The portable redirect and lifecycle guards now refuse v2, v3 and v4 controller
+rebind markers in either file or directory form; the disconnected fixture
+checks each marker without touching the installed Home root.
 
 The uploaded build-only artifact contains the exact runtime/manifest and its
 proof, controller image/proof, closed Auto49 archive/proof, plan and evidence.

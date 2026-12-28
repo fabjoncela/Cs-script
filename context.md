@@ -3,7 +3,7 @@
 This file gives Codex and maintainers the operational context needed to work safely in this repository. **Always follow the checked-out source tree.** The generated state block below reports the launcher release marker, not whether that code has shipped to `main`.
 
 <!-- BEGIN GENERATED LAUNCHER STATE -->
-- Launcher release: `2026.12.26.10`
+- Launcher release: `2026.12.26.11`
 - Generated from the unique `# CAFE_RELEASE` marker in `cafe.bat` by `tools/Update-Context.ps1`.
 <!-- END GENERATED LAUNCHER STATE -->
 
@@ -104,6 +104,7 @@ The dedicated `.github/workflows/cafe-managed-github-release.yml` prepares exact
 Build-only review runs do not publish or activate a package. Production Home publication is separately protected and publishes checked immutable assets without making them Latest. Do not use a review archive, old unsigned candidate or throwaway key to replace an installed publisher, task or pairing. See `launcher/managed/GITHUB-RUNTIME-RELEASE-REVIEW.md` for intake and provenance.
 
 The separate FutureAuto49 build-only review archive uses a closed 50-leaf source inventory and refuses a changed native maintenance adapter script coordinate; that fixed script is verified in the independently built controller resource set. Legacy42 source and reader remain separate. See `launcher/managed/FUTURE-AUTO49-REVIEW-DELIVERY.md`; this branch adds no production activation.
+The portable redirect and lifecycle guards reject v2, v3 and v4 controller rebind recovery markers before allowing ordinary startup or removal paths.
 
 ## Backend integration in the current launcher
 
