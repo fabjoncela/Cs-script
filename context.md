@@ -11,11 +11,11 @@ This file gives Codex and maintainers the operational context needed to work saf
 
 Start with [architecture and maintenance](docs/CAFE-MAINTENANCE.md) for ownership, operations, tests and the proposed Control Center. The sections below retain implementation detail and historical checkpoints.
 
-**Queued TODO - Faster Cafe startup and verification in C# (owner request, plan only):** after measuring the actual critical path, move suitable deterministic startup/verification work into precompiled, independently verified native C# using the existing managed entry/host boundary. Keep all mandatory proof, held-file, revision, pairing, rollback and permission gates before executing a candidate; no trust-cache bypass or stale data. Preserve Portable/Core/Home/Web Runner separation and Windows PowerShell fallback. See the phased [C# startup and verification migration TODO](docs/CSHARP-MIGRATION.md#queued-todo-faster-startup-and-verification-in-c). No implementation, release or installation is included in this note.
+**Parked - Faster Cafe startup and verification in C# (owner request; deferred plan, not active queue):** after measuring the actual critical path, move suitable deterministic startup/verification work into precompiled, independently verified native C# using the existing managed entry/host boundary. Keep all mandatory proof, held-file, revision, pairing, rollback and permission gates before executing a candidate; no trust-cache bypass or stale data. Preserve Portable/Core/Home/Web Runner separation and Windows PowerShell fallback. See the phased [C# startup and verification migration TODO](docs/CSHARP-MIGRATION.md#queued-todo-faster-startup-and-verification-in-c). No implementation, release or installation is included in this note.
 
-**Queued TODO - Do All/action orchestration in C# (owner request, plan only):** after the current reliability and startup work, migrate suitable deterministic action sequencing, state/result handling and cancellation to the shared typed C# layer one step at a time. Reuse the existing Managed Cafe and Web Runner action contracts and verified Windows PowerShell adapters/fallback; preserve action order, explicit user consent, fresh profile/revision, Steam/FACEIT/CS2 and mode/permission checks, bounded outcomes, partial/unknown/error reporting, and no replay on uncertain effects. Measure before/after, exercise native/PowerShell same-input parity and actual entry-point failures before any separate approved rollout. No action or UI rewrite now.
+**Parked - Do All/action orchestration in C# (owner request; deferred plan, not active queue):** after the current reliability and startup work, migrate suitable deterministic action sequencing, state/result handling and cancellation to the shared typed C# layer one step at a time. Reuse the existing Managed Cafe and Web Runner action contracts and verified Windows PowerShell adapters/fallback; preserve action order, explicit user consent, fresh profile/revision, Steam/FACEIT/CS2 and mode/permission checks, bounded outcomes, partial/unknown/error reporting, and no replay on uncertain effects. Measure before/after, exercise native/PowerShell same-input parity and actual entry-point failures before any separate approved rollout. No action or UI rewrite now.
 
-**Queued TODO - PC Diagnostics/discovery logic in C# (owner request, plan only):** continue from the existing Steam-library discovery and CS2 target validation, migrating deterministic discovery/normalization and bounded result reporting where measured useful. Preserve fresh on-demand enumeration and revalidation, exact Steam/CS2 identity, current fallback ordering, no persistent stale or negative-result cache, no new permissions, and the verified PowerShell fallback. Compare native and PowerShell results on identical disposable inputs (missing, ambiguous, invalid, and changed paths), measure cold/warm scan cost, and qualify actual supported mode entry points before a separate approved rollout. No implementation or live hardware/game action is authorized by this TODO.
+**Parked - PC Diagnostics/discovery logic in C# (owner request; deferred plan, not active queue):** continue from the existing Steam-library discovery and CS2 target validation, migrating deterministic discovery/normalization and bounded result reporting where measured useful. Preserve fresh on-demand enumeration and revalidation, exact Steam/CS2 identity, current fallback ordering, no persistent stale or negative-result cache, no new permissions, and the verified PowerShell fallback. Compare native and PowerShell results on identical disposable inputs (missing, ambiguous, invalid, and changed paths), measure cold/warm scan cost, and qualify actual supported mode entry points before a separate approved rollout. No implementation or live hardware/game action is authorized by this parked note.
 
 | If changing... | Start here |
 | --- | --- |
@@ -29,6 +29,97 @@ Start with [architecture and maintenance](docs/CAFE-MAINTENANCE.md) for ownershi
 **Current checkpoint:** [December 26 verified release and paired Home status](docs/VERIFIED-RELEASE-STATUS-2026-12-26.md) supersedes the historical December 24/25 release and installation snapshots below.
 
 **Evidence:** Source, verified build, published artifact, deploy, disposable Windows pilot and paired-PC acceptance are separate. Check origin/main, immutable assets and fresh endpoint or PC evidence as appropriate. Portable, Core, Home runtime, Home controller, Starter and Web Runner all have independent versions.
+
+## Developer command reference
+
+Run in the **Cs-script repository root**, using Windows PowerShell 5.1 for
+PowerShell fixtures (not PowerShell 7). These are existing commands, not a
+new wrapper. Select the tests for the changed component rather than running
+unrelated suites repeatedly. Stop on nonzero exit, inspect the actual
+failure, and keep source/fixture/build/published/installed evidence separate.
+
+**Check the checkout and generated metadata:**
+
+```powershell
+git status --short --branch
+git branch -vv
+git fetch --no-tags origin main
+git log -1 --oneline origin/main
+git diff --stat origin/main...HEAD
+git -c core.whitespace=cr-at-eol diff --check
+git -c core.whitespace=cr-at-eol diff --cached --check
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\tools\Update-Context.ps1 -Check
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\tools\Test-ContextFreshness.ps1
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\tools\Test-CafePowerShellReservedWrites.ps1
+```
+
+Fetch only refreshes the named remote-tracking reference; it does not merge
+or change working files. The metadata check is read-only. To refresh generated
+README/context metadata or install repository-local Git hooks in a new clone,
+use the respective existing scripts below; these do change local files/config.
+Review their diff before committing.
+
+```powershell
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\tools\Update-Context.ps1
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\tools\Install-GitHooks.ps1
+```
+
+**Build or test a component locally:**
+
+```powershell
+# Launcher source and timing
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\tools\Test-CafeLauncher.ps1
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\tools\Test-StartupApiTimings.ps1
+# Profiles / graphics / discovery
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\tools\Test-ProfileSave.ps1
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\tools\Test-Graphics.ps1
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\tools\Test-SteamPathDiscovery.ps1
+# Core packaging/lifecycle review (disposable fixture, not a trusted release)
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\launcher\managed\Test-CafeManagedInstallerBuild.ps1
+# Home update discovery (fixture, not a paired update)
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\home-remote\managed\Test-CafeHomeRemoteUpdateDiscovery.ps1
+# Web Runner local native build and compatibility
+$scratch = Join-Path ([IO.Path]::GetTempPath()) ('CafeRunnerDev-' + [guid]::NewGuid().ToString('N'))
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\web-runner\Build-WebRunner.ps1 -OutputPath (Join-Path $scratch 'CafeLauncherWebRunner.exe')
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\tools\Test-WebRunnerCompatibility.ps1
+# Control Center disarmed fixture
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\launcher\control-center\Test-CafeCenterStandaloneShortcutLeaseReview.ps1
+```
+
+The local Runner build is unsigned/unattested scratch output, never the
+installed handler. The managed installer test uses disposable fixture keys
+and test output only; those keys are not production signing material.
+ExecutionPolicy Bypass applies to the individual reviewed test process, not
+a machine policy change. For an authorized interactive development UI smoke
+test, run .\cafe-test.bat from this checkout (updates disabled); it still
+opens an application, so do not start it while the user's gaming/action
+session is busy. See [Verification](#verification) for additional exact tests.
+
+**Release and CI status (read-only / dry run):**
+
+```powershell
+# Compare the portable version-bump behavior for the reviewed commit range
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\tools\Auto-Bump-CafeRelease.ps1 -PreviousCommit origin/main -EventCommit HEAD -DryRun
+Get-Content .\.github\cafe-routine-release.json -Raw
+# Existing GitHub CLI, using an already authorized account
+gh pr list --repo fabjoncela/Cs-script
+gh run list --repo fabjoncela/Cs-script --limit 10
+gh release list --repo fabjoncela/Cs-script --limit 20
+# Set these to the exact numeric PR/run and exact known release tag from the above lists
+gh pr checks $PrNumber --repo fabjoncela/Cs-script
+gh run view $RunId --repo fabjoncela/Cs-script --json headSha,status,conclusion,jobs
+gh api "repos/fabjoncela/Cs-script/releases/tags/$ReleaseTag" --jq '{id,tag_name,immutable,draft,prerelease,assets:[.assets[]|{id,name,size,digest}]}'
+gh workflow view cafe-routine-releases.yml --repo fabjoncela/Cs-script --yaml
+```
+
+The portable DryRun does not write the BAT or its generated metadata. The
+routine plan affects managed release routing independently of the portable
+marker and Web Runner Latest. Actual tag creation, workflow dispatch, merge,
+promotion, publish, install, or pairing change is not a status command;
+follow the existing reviewed release workflow and separate exact approvals
+in [routine release routing](launcher/managed/ROUTINE-GITHUB-RELEASES.md).
+A GitHub CI pass alone is not an artifact attestation, paired-PC acceptance,
+or protected publication approval.
 
 **Read-only Control Center owner preflight admission:** An exact independently attested build-only native `--verify-owner` host may be observed once on the eligible paired PC under explicit owner authorization without first creating or qualifying a disposable Windows environment. The current [owner266 policy](launcher/control-center/native/OWNER266-NATIVE-PREFLIGHT-BUILD-REVIEW.md#read-only-owner-admission-policy) requires independent host/proof verification, exact installed Home identities, real owner/pair/binding, idle unlocked desktop and no active CS2/Cafe/remote work, plus before/after state review. Ambiguous evidence defers. This changes only the prerequisite for a read-only observation; it does not establish eligibility, install or activate the independent Control Center, or relax its separate production acceptance.
 

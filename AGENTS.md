@@ -12,6 +12,29 @@ Do not push, merge, or change remote profile data unless the user requested it. 
 
 For an independently attested, build-only Control Center native owner **read-only** `--verify-owner` preflight, do not create or require a disposable Windows VM, account, or paired fixture before an explicitly owner-authorized observation on the actual eligible paired PC. Follow the current [owner266 admission policy](launcher/control-center/native/OWNER266-NATIVE-PREFLIGHT-BUILD-REVIEW.md#read-only-owner-admission-policy): verify the exact host and proof independently, inspect the real owner/session and installed Home state, and fail closed on any mismatch or uncertainty. This exception does not admit an installer, activation, enrollment writer, or publication.
 
+## Developer commands
+
+Use the existing [developer command reference](context.md#developer-command-reference)
+for exact component-specific build, tests, CI and release status commands.
+Quick checks from the repository root (Windows PowerShell 5.1):
+
+```powershell
+git status --short --branch
+git fetch --no-tags origin main
+git diff --stat origin/main...HEAD
+git -c core.whitespace=cr-at-eol diff --check
+git -c core.whitespace=cr-at-eol diff --cached --check
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\tools\Test-ContextFreshness.ps1
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\tools\Test-CafePowerShellReservedWrites.ps1
+```
+
+Use the targeted existing test script for the changed component; build into
+disposable output and keep it separate from installed/published files. Use
+read-only GitHub CLI status commands with an existing authorized account.
+Do not treat a local test, CI pass or scratch build as deployment or release
+approval. Actual publication/install still follows the separate reviewed
+workflow and owner/proof gates.
+
 ## Asynchronous graphics history UI
 
 The profile editor's GitHub graphics-history request completes asynchronously. Do not let its `RunWorkerCompleted` callback depend on PowerShell local variables captured through nested event-handler closures. Put the profile, dialog, controls, and per-editor state in the worker's `RequestContext` before starting it, and have the callback read that context from its sender. Keep all result/error UI updates in `Set-CafeGraphicsHistoryUi`; an HTTP 404 for the history path means no prior versions are available, while other errors should remain visible and retryable. When changing this flow, run `tools/Test-GraphicsHistory.ps1`, `tools/Test-GraphicsHistoryAsync.ps1`, and `tools/Test-GraphicsHistoryUI.ps1`. See [`GRAPHICS_HISTORY_LOADING_DIAGNOSIS.md`](./GRAPHICS_HISTORY_LOADING_DIAGNOSIS.md) for the symptom, root cause, and request flow.
