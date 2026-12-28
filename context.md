@@ -345,6 +345,10 @@ The four web actions use one immutable primary-backend profile/graphics/CFG hist
 
 Use this map to locate the implementation and focused test. The full verification command list is below.
 
+## Lightweight Cafe opening logo (review source)
+
+The [FC splash review](docs/PORTABLE-FC-SPLASH-REVIEW.md) uses a single static ring/wordmark drawn on the existing desktop UI thread after verified dispatch, before the existing main window. No new process, artificial wait, animation timer or action/test/headless popup. The existing measured main first Paint remains the handoff; managed verification is unchanged. Actual startup latency reduction is not claimed.
+
 ## Managed Cafe local action status card (review source)
 
 The existing managed-only Dashboard profile details area reserves a right-hand 36% column for the action status card, without covering the version/source header or changing profile selection, button layout or permissions. The action card uses a single title-left/status-right header row, with unchanged action/step/last-result labels spanning both columns; this visual-only change gives the result 22px more space. The card consumes an invocation-bound native callback, in-memory local step/effect evidence and explicitly scoped Do All/Repeek structured results; it does not read logs from disk, start a worker, or open another window. RUNNING is yellow, FAILED red, confirmed COMPLETED green, and PARTIAL/unknown amber (system text colors in high contrast). The last result remains visible while another action is running. A return without evidence never becomes COMPLETED: native Play + Exec distinguishes a Steam launch request from confirmed game startup, pending Logitech work remains partial, and Capture only reports staged editor values, not a save. Existing action dialogs, Live Logs, safety checks and remote Runner behavior remain unchanged. The disposable native UI fixture tests layout at the minimum usable profile pane, evidence and mode isolation; no actual gaming action or live installation is performed.

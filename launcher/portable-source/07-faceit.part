@@ -468,8 +468,6 @@ function Invoke-CafeFaceitHelperExit {
         $start=@{FilePath=$Runtime;ArgumentList=$Arguments;WindowStyle='Hidden';PassThru=$true;ErrorAction='Stop'}
         if($OutputFile){$start.RedirectStandardOutput=$OutputFile}
         $worker=Start-Process @start
-        # Windows PowerShell can lose ExitCode after WaitForExit unless the
-        # exact Process object's native handle is retained before waiting.
         $heldHandle=$worker.Handle
         if($heldHandle -isnot [IntPtr] -or $heldHandle -eq [IntPtr]::Zero){throw 'Helper process handle unavailable.'}
         if(-not $worker.WaitForExit($TimeoutMs)){
@@ -767,7 +765,6 @@ function Get-FaceitWebsiteSessionResult {
     $mode=if($ExistingOnly){'verify_existing_website'}else{'verify_website'}
     $arguments='/ErrorStdOut "'+$Helper+'" '+$mode+' "'+$Chrome+'" "'+$Excluded+'" "'+$Expected+'" '+$WaitMs
     $worker=Invoke-CafeFaceitHelperExit -Runtime $Runtime -Arguments $arguments -TimeoutMs ($WaitMs+5000)
-    # Transport timeout/unavailable (-1/-2) is not the completed helper code 20.
     return $worker.ExitCode
 }
 function Start-FaceitLogfc {
