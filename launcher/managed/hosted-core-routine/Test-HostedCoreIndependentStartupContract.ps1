@@ -120,6 +120,38 @@ foreach($leaf in 'Test-CafeHostedCoreSetup.ps1','Invoke-CafeHostedCoreSetupChild
 }
 'PASS: closed manual retained Core review positive exact routes and negative owner/version/mode gates, without invoking them.'
 
+# Separate 28.3 manual test-mode guards, extracted only; no hosted identity/account/file actions.
+foreach($leaf in 'Test-CafeHostedCoreSetup.ps1','Invoke-CafeHostedCoreSetupChild.ps1'){
+    $errors=$null;$tokens=$null;$ast=[Management.Automation.Language.Parser]::ParseFile((Join-Path $PSScriptRoot $leaf),[ref]$tokens,[ref]$errors)
+    if($errors.Count){throw 'Manual Core review source parse failed'}
+    $guard=@($ast.FindAll({param($n) $n -is [Management.Automation.Language.IfStatementAst] -and $n.Extent.Text.StartsWith('if($Manual283Review -and') -and $n.Extent.Text.Contains('Wrong exact manual Core 28.3 review inputs.')},$true))
+    if($guard.Count -ne 1){throw 'Exact manual review gate missing or ambiguous'}
+    $block=[scriptblock]::Create($guard[0].Extent.Text)
+    $save=@{};foreach($k in 'GITHUB_ACTOR','GITHUB_TRIGGERING_ACTOR','GITHUB_RUN_ATTEMPT','CORE_MANUAL_REVIEW'){$save[$k]=[Environment]::GetEnvironmentVariable($k,'Process')}
+    try{
+        $env:GITHUB_ACTOR='fabjoncela';$env:GITHUB_TRIGGERING_ACTOR='fabjoncela';$env:GITHUB_RUN_ATTEMPT='1';$env:CORE_MANUAL_REVIEW='true'
+        $Manual283Review=$true;$Manual282Review=$false;$Entry273Review=$false;$Repair273Review=$false;$IndependentStartupReview=$false;$MatchedStartupReview=$false;$DiagnosticStagesReview=$false;$CombinedFunctionalReview=$false;$Post370ComparisonReview=$false;$RequireFreshBackend=$false
+        $NextVersion='2026.12.28.3';$NextSource='75374d24dc44967bd4273fb01dd5d3f04715636a'
+        $FirstVersion=$NextVersion;$FirstSource=$NextSource;$Scenario='Setup';$Published=$false;& $block
+        $FirstVersion='2026.12.28.2';$FirstSource='b32b7c1bc2d9e2c480c648de003afd355829b31d';$Published=$true;$Scenario='Update';& $block;$Scenario='Rollback';& $block
+        function Expect-ManualRefusal {try{& $block;throw 'Unexpected manual pass'}catch{if($_.Exception.Message -cne 'Wrong exact manual Core 28.3 review inputs.'){throw}}}
+        $badNext=$NextSource;$NextSource='0'*40;Expect-ManualRefusal;$NextSource=$badNext
+        $Published=$false;Expect-ManualRefusal;$Published=$true
+        $Scenario='RepairHandoff';Expect-ManualRefusal;$Scenario='Update'
+        $IndependentStartupReview=$true;Expect-ManualRefusal;$IndependentStartupReview=$false
+        $Manual282Review=$true;Expect-ManualRefusal;$Manual282Review=$false
+        $FirstSource="0"*40;Expect-ManualRefusal;$FirstSource="b32b7c1bc2d9e2c480c648de003afd355829b31d"
+        if($leaf -ceq 'Test-CafeHostedCoreSetup.ps1'){
+            $env:GITHUB_ACTOR='github-actions[bot]';Expect-ManualRefusal;$env:GITHUB_ACTOR='fabjoncela'
+            $env:GITHUB_TRIGGERING_ACTOR='other';Expect-ManualRefusal;$env:GITHUB_TRIGGERING_ACTOR='fabjoncela'
+            $env:GITHUB_RUN_ATTEMPT='2';Expect-ManualRefusal;$env:GITHUB_RUN_ATTEMPT='1'
+            $env:CORE_MANUAL_REVIEW='false';Expect-ManualRefusal
+        }
+        $Manual283Review=$false;& $block
+    }finally{foreach($k in $save.Keys){[Environment]::SetEnvironmentVariable($k,$save[$k],'Process')}}
+}
+'PASS: closed manual retained Core review positive exact routes and negative owner/version/mode gates, without invoking them.'
+
 # Run only the exact Windows prior-download validation body with local inert transport.
 # Synthetic bytes exercise API pin comparison before download and byte pin after.
 $workflow=Join-Path (Split-Path -Parent (Split-Path -Parent (Split-Path -Parent $PSScriptRoot))) '.github\workflows\cafe-core-routine-pilot.yml'
@@ -187,7 +219,7 @@ foreach($name in 'setupReceipt','extraReceipt'){
 }
 $childStrings=@($asts['Invoke-CafeHostedCoreSetupChild.ps1'].FindAll({param($n) $n -is [Management.Automation.Language.StringConstantExpressionAst]},$true)|ForEach-Object Value)
 $trialStrings=@($asts['Invoke-HostedCoreUpgradeTrial.ps1'].FindAll({param($n) $n -is [Management.Automation.Language.StringConstantExpressionAst]},$true)|ForEach-Object Value)
-$Manual282Review=$true;$priorReceiptMode=''
+$Manual282Review=$true;$Manual283Review=$false;$priorReceiptMode=''
 $repairHandoff=$false;$statusAcceptance=$false
 foreach($Scenario in 'Setup','Update','Rollback'){
     $Published=$Scenario -cne 'Setup'
@@ -202,7 +234,9 @@ foreach($Scenario in 'Setup','Update','Rollback'){
 }
 $phase='PHASE: actual dispatched Core failure retained prior and did not reopen'
 if($phase -cnotmatch $grammar -or @($trialStrings|Where-Object {$_ -ceq $phase}).Count -ne 1){throw 'Dispatched failure phase disagrees with log filter'}
-$Manual282Review=$false;$Scenario='Rollback'
+$Manual282Review=$false;$Manual283Review=$true;$Scenario='Rollback'
+if((& $assign.extraReceipt) -cne 'PASS: dispatched failure retained prior without reopen, distinct invocation reopened exact verified prior without retry.'){throw 'Manual 28.3 receipt differs from actual dispatch contract.'}
+$Manual283Review=$false;$Scenario='Rollback'
 $legacyLabel=& $assign.extraReceipt
 if($legacyLabel -cnotmatch $grammar -or @($trialStrings|Where-Object {$_ -ceq $legacyLabel}).Count -ne 1){throw 'Historical rollback receipt changed'}
 'PASS: Setup, Update, manual dispatched-failure Rollback and historical Rollback exact producer/supervisor receipts survive the closed log grammar.'

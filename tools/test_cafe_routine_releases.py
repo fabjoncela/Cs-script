@@ -3,7 +3,7 @@ import json
 import unittest
 
 from cafe_routine_releases import parse_plan, route, REPO, FAMILIES, GitHub, wait_for_continuation
-from cafe_core_routine_pilot import prepare, prepare_manual, MANUAL_RECEIPT, MANUAL_PRIOR_SOURCE, MANUAL_PRIOR_PINS, MANUAL_PRIOR_OBJECTS, MANUAL_TAG_OBJECT, verify_build_tag
+from cafe_core_routine_pilot import prepare, prepare_manual, MANUAL_RECEIPT, MANUAL_PRIOR_SOURCE, MANUAL_PRIOR_PINS, MANUAL_PRIOR_OBJECTS, MANUAL_TAG_OBJECT, verify_build_tag, MANUAL_283_RECEIPT, MANUAL_283_PRIOR_SOURCE, MANUAL_283_PRIOR_PINS, MANUAL_283_PRIOR_OBJECTS
 from unittest.mock import patch
 
 SOURCE = "a" * 40
@@ -540,6 +540,48 @@ class TestExactManualCoreReview(unittest.TestCase):
             first=next(iter(api.releases.values())); first["assets"][0]["digest"]="sha256:"+"f"*64
             with self.assertRaises(ValueError):prepare_manual(api,env)
             first["assets"][0]["digest"]="sha256:"+MANUAL_PRIOR_PINS[first["tag_name"]][first["assets"][0]["name"]]
+            api.releases[r["tag"]]={"tag_name":r["tag"],"draft":True}
+            with self.assertRaises(ValueError):prepare_manual(api,env)
+
+    def test_manual_283_review_closed_owner_and_exact_inventory(self):
+        r=MANUAL_283_RECEIPT
+        env={"GITHUB_ACTOR":"fabjoncela","GITHUB_TRIGGERING_ACTOR":"fabjoncela","GITHUB_RUN_ATTEMPT":"1","CORE_VERSION":"2026.12.28.3","CORE_SOURCE":r["source"],"CORE_BUILD_RUN":str(r["runId"])}
+        expected={"version":env["CORE_VERSION"],"source":r["source"],"build_run":str(r["runId"]),"prior_version":"2026.12.28.2","prior_source":MANUAL_283_PRIOR_SOURCE,"artifact_id":str(r["artifactId"]),"artifact_sha":r["artifactSha256"],"setup_artifact_id":str(r["setupArtifactId"]),"setup_artifact_sha":r["setupArtifactSha256"]}
+        class ReadOnly:
+            def __init__(self):
+                self.run={"run_attempt":1,"actor":{"login":"fabjoncela"},"triggering_actor":{"login":"fabjoncela"}}
+                self.releases={tag:{"tag_name":tag,"draft":False,"prerelease":True,"immutable":True,"published_at":"today","assets":[{"name":name,"digest":"sha256:"+digest,"state":"uploaded","size":1} for name,digest in pins.items()]} for tag,pins in MANUAL_283_PRIOR_PINS.items()}
+            def get(self,path):
+                if path=="actions/runs/"+env["CORE_BUILD_RUN"]:return self.run
+                if path.startswith("git/ref/tags/"):
+                    t=path.removeprefix("git/ref/tags/")
+                    kind,obj=MANUAL_283_PRIOR_OBJECTS[t]
+                    return {"ref":"refs/tags/"+t,"object":{"type":kind,"sha":obj}}
+                return self.releases[path.removeprefix("releases/tags/")]
+            def pages(self,path,field):
+                if path!="releases": raise AssertionError("Unexpected operation")
+                return list(self.releases.values())
+        api=ReadOnly()
+        with patch("cafe_core_routine_pilot.prepare",return_value=expected) as common:
+            info=prepare_manual(api,env)
+            self.assertEqual(info["manual_review"],"true")
+            self.assertEqual(json.loads(info["expected_receipt"]),r)
+            self.assertEqual(json.loads(info["expected_prior"]),MANUAL_283_PRIOR_PINS)
+            for field in env:
+                with self.assertRaises(ValueError):prepare_manual(api,{**env,field:"wrong"})
+            self.assertEqual(common.call_count,1)
+        for field in expected:
+            with patch("cafe_core_routine_pilot.prepare",return_value={**expected,field:"wrong"}),self.assertRaises(ValueError):prepare_manual(api,env)
+        with patch("cafe_core_routine_pilot.prepare",return_value=expected):
+            api.run["run_attempt"]=2
+            with self.assertRaises(ValueError):prepare_manual(api,env)
+            api.run["run_attempt"]=1
+            api.run["triggering_actor"]["login"]="other"
+            with self.assertRaises(ValueError):prepare_manual(api,env)
+            api.run["triggering_actor"]["login"]="fabjoncela"
+            first=next(iter(api.releases.values())); first["assets"][0]["digest"]="sha256:"+"f"*64
+            with self.assertRaises(ValueError):prepare_manual(api,env)
+            first["assets"][0]["digest"]="sha256:"+MANUAL_283_PRIOR_PINS[first["tag_name"]][first["assets"][0]["name"]]
             api.releases[r["tag"]]={"tag_name":r["tag"],"draft":True}
             with self.assertRaises(ValueError):prepare_manual(api,env)
 

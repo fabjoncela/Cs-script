@@ -140,34 +140,58 @@ MANUAL_PRIOR_OBJECTS={
 }
 
 
+# Exact independently verified splash review; no routine/publication authority.
+MANUAL_283_RECEIPT={"tag":"cafe-github-core-v2026.12.28.3","source":"75374d24dc44967bd4273fb01dd5d3f04715636a","runId":52361556144,"artifactId":18079315222,"artifactSha256":"5a0e22a252dee322737aa55f6b2225411ba64f3737feeea1f141484662570cc5","manifestSha256":"dace44ac88d3ded02fad8b2c427e4291789d8bcd280426cae959278d3c5b4159","runtimeSha256":"69caec61c103b9ce9cf9b7ff641f916ce9a1b197bb9f10f6a8c66eae32dae16f","proofSha256":"e43c1f818a13c5092a0d7a2d92aaa33302a55563553bb3f27199faa1b59f9c1b","setupArtifactId":18077128536,"setupArtifactSha256":"24e5c7e0b8551a2d3fff623133534a9a28aaad78da70d2465fd365635f893173","setupSha256":"7416d4378db507549d9b4083180cca0368a9d684c6f2197186202fbe614b88af","setupProofSha256":"27a05e55300850e87cd42292eaff1c345c714a357e3e6f0eadb2d6a83a961fcf"}
+MANUAL_283_PRIOR_SOURCE="b32b7c1bc2d9e2c480c648de003afd355829b31d"
+MANUAL_283_PRIOR_PINS={
+    "cafe-github-core-v2026.12.28.2": {
+        "cafe-core-runtime.manifest.json":"74a8612dc8a95affb5b56c7b75dd979828901ef9da0e42dadbb869fb47de3a72",
+        "cafe-core-runtime.zip":"4041756a4ee7c86ed17eb58fc080ca68b7002d7cd0d226d11753a73d820f6aa2",
+        "runtime-proof.jsonl":"d827509e69716560297debe3a20336ce5d7d665c3cfcf5fcd439af8929dd349d",
+    },
+    "cafe-github-core-setup-v2026.12.28.2": {
+        "cafe-core-setup.zip":"c69f7f2496088730e638df392280e3b0014adac96edad8cb2bdf3e13c322c595",
+        "core-setup-proof.jsonl":"8c58686777279fb9e86946b86c547340ab9dd2991d6623152208357a7d0480b1",
+    },
+}
+MANUAL_283_PRIOR_OBJECTS={tag:("commit",MANUAL_283_PRIOR_SOURCE) for tag in MANUAL_283_PRIOR_PINS}
+
+
 def validate_manual_selection(env):
-    if (env.get("GITHUB_ACTOR")!="fabjoncela" or env.get("GITHUB_TRIGGERING_ACTOR")!="fabjoncela" or env.get("GITHUB_RUN_ATTEMPT")!="1" or
-            (env.get("CORE_VERSION"),env.get("CORE_SOURCE"),env.get("CORE_BUILD_RUN"))!=
-            ("2026.12.28.2",MANUAL_RECEIPT["source"],str(MANUAL_RECEIPT["runId"]))):
+    if (env.get("GITHUB_ACTOR")!="fabjoncela" or env.get("GITHUB_TRIGGERING_ACTOR")!="fabjoncela" or env.get("GITHUB_RUN_ATTEMPT")!="1"):
         raise ValueError("Only exact owner-selected retained Core review is admitted")
+    selected=(env.get("CORE_VERSION"),env.get("CORE_SOURCE"),env.get("CORE_BUILD_RUN"))
+    for version, receipt, prior_version, prior_source, pins, objects in (
+        ("2026.12.28.2",MANUAL_RECEIPT,"2026.12.27.3",MANUAL_PRIOR_SOURCE,MANUAL_PRIOR_PINS,MANUAL_PRIOR_OBJECTS),
+        ("2026.12.28.3",MANUAL_283_RECEIPT,"2026.12.28.2",MANUAL_283_PRIOR_SOURCE,MANUAL_283_PRIOR_PINS,MANUAL_283_PRIOR_OBJECTS),
+    ):
+        if selected==(version,receipt["source"],str(receipt["runId"])):
+            return version,receipt,prior_version,prior_source,pins,objects
+    raise ValueError("Only exact owner-selected retained Core review is admitted")
+
 
 def prepare_manual(api, env):
-    validate_manual_selection(env)
-    info=prepare(api,env["CORE_VERSION"],env["CORE_SOURCE"],env["CORE_BUILD_RUN"],allow_prior_annotation=True)
-    expected={"version":"2026.12.28.2","source":MANUAL_RECEIPT["source"],"build_run":str(MANUAL_RECEIPT["runId"]),
-        "prior_version":"2026.12.27.3","prior_source":MANUAL_PRIOR_SOURCE,
-        "artifact_id":str(MANUAL_RECEIPT["artifactId"]),"artifact_sha":MANUAL_RECEIPT["artifactSha256"],
-        "setup_artifact_id":str(MANUAL_RECEIPT["setupArtifactId"]),"setup_artifact_sha":MANUAL_RECEIPT["setupArtifactSha256"]}
+    version,receipt,prior_version,prior_source,pins,objects=validate_manual_selection(env)
+    info=prepare(api,version,receipt["source"],str(receipt["runId"]),allow_prior_annotation=True)
+    expected={"version":version,"source":receipt["source"],"build_run":str(receipt["runId"]),
+        "prior_version":prior_version,"prior_source":prior_source,
+        "artifact_id":str(receipt["artifactId"]),"artifact_sha":receipt["artifactSha256"],
+        "setup_artifact_id":str(receipt["setupArtifactId"]),"setup_artifact_sha":receipt["setupArtifactSha256"]}
     if info!=expected: raise ValueError("Manual review artifact or prior identity changed")
     run=api.get("actions/runs/"+info["build_run"])
     if run.get("run_attempt")!=1 or run.get("actor",{}).get("login")!="fabjoncela" or run.get("triggering_actor",{}).get("login")!="fabjoncela":
         raise ValueError("Manual review retained build attempt or owner changed")
-    for tag,pins in MANUAL_PRIOR_PINS.items():
+    for tag,asset_pins in pins.items():
         release=api.get("releases/tags/"+tag)
         identity=immutable_prior_tag_identity(api,release,allow_annotation=True)
-        if (identity["type"],identity["objectSha"])!=MANUAL_PRIOR_OBJECTS[tag] or identity["source"]!=MANUAL_PRIOR_SOURCE:
+        if (identity["type"],identity["objectSha"])!=objects[tag] or identity["source"]!=prior_source:
             raise ValueError("Manual review exact prior tag identity changed")
-        if {a["name"]:a["digest"] for a in release["assets"]}!={name:"sha256:"+digest for name,digest in pins.items()}:
+        if {a["name"]:a["digest"] for a in release["assets"]}!={name:"sha256:"+digest for name,digest in asset_pins.items()}:
             raise ValueError("Manual review prior immutable asset changed")
-    tags={MANUAL_RECEIPT["tag"],"cafe-github-core-setup-v2026.12.28.2"}
+    tags={receipt["tag"],"cafe-github-core-setup-v"+version}
     if any(release["tag_name"] in tags for release in api.pages("releases",None)):
         raise ValueError("Manual review candidate release already exists")
-    return {**info,"manual_review":"true","expected_receipt":json.dumps(MANUAL_RECEIPT,separators=(",",":")),"expected_prior":json.dumps(MANUAL_PRIOR_PINS,separators=(",",":"))}
+    return {**info,"manual_review":"true","expected_receipt":json.dumps(receipt,separators=(",",":")),"expected_prior":json.dumps(pins,separators=(",",":"))}
 
 
 def main():
