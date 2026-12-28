@@ -4,6 +4,8 @@ on:
   pull_request:
     paths:
       - '.github/workflows/cafe-managed-github-release.yml'
+      - 'tools/cafe_managed_fixture_gate.py'
+      - 'tools/test_cafe_managed_fixture_gate.py'
       - '.github/workflows/cafe-core-github-promote.yml'
       - '.github/workflows/cafe-core-routine-pilot.yml'
       - '.github/workflows/cafe-home-github-promote.yml'
@@ -31,14 +33,16 @@ permissions:
   contents: read
 
 jobs:
-  fixtures:
+  # Independent hosted Windows fixture families run in parallel. Every
+  # old test remains selected under the same conditions.
+  fixture-center-starter:
     runs-on: windows-2025
     timeout-minutes: 18
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Disposable release and rollback fixtures
+      - name: Disposable Center, release-locator and Starter fixtures
         shell: powershell
         run: |
           $ErrorActionPreference='Stop'
@@ -68,6 +72,18 @@ jobs:
           & ./home-remote/managed/Test-CafeManagedGitHubStarterFixedTask.ps1
           & ./home-remote/managed/Test-CafeManagedGitHubStarterPoll.ps1
           & ./home-remote/managed/Test-CafeManagedGitHubStarterQuitLifecycle.ps1
+
+  fixture-package:
+    runs-on: windows-2025
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Disposable package, proof and first-install fixtures
+        shell: powershell
+        run: |
+          $ErrorActionPreference='Stop'
           & ./launcher/managed/Test-CafeManagedGitHubRuntimeAttestation.ps1
           & ./launcher/managed/Test-CafeGitHubHomeSetupReview.ps1
           & ./launcher/managed/Test-CafeGitHubHomeFirstEnrollmentBuild.ps1
@@ -79,6 +95,18 @@ jobs:
           & ./home-remote/managed/Test-CafeDetachedRelease.ps1
           & ./home-remote/managed/Test-CafeManagedCore.ps1
           & ./launcher/managed/Test-CafeManagedFirstInstall.ps1
+
+  fixture-home-lifecycle:
+    runs-on: windows-2025
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Disposable Home lifecycle, update and settings fixtures
+        shell: powershell
+        run: |
+          $ErrorActionPreference='Stop'
           & ./home-remote/managed/Test-CafeManagedSupervisor.ps1
           & ./home-remote/managed/Test-CafeManagedGitHubHomeSignIn.ps1
           & ./home-remote/managed/Test-CafeManagedHomeFirstPersistentAcceptance.ps1
@@ -97,8 +125,15 @@ jobs:
           & ./home-remote/managed/Test-CafeManagedGitHubHomeSettingsHandoff.ps1
           & ./home-remote/start-broker-review/Test-CafeHomeStarterRemoval.ps1
 
+  fixture-core-extra:
+    if: github.event_name == 'pull_request' || startsWith(github.ref, 'refs/tags/cafe-github-core-v')
+    runs-on: windows-2025
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - name: Review only Internet Cafe setup, foreground update and release separation
-        if: github.event_name == 'pull_request' || startsWith(github.ref, 'refs/tags/cafe-github-core-v')
         shell: powershell
         run: |
           $ErrorActionPreference='Stop'
@@ -115,6 +150,32 @@ jobs:
           & ./launcher/managed/Test-CafeCoreRepairHandoff24_8.ps1
           & powershell.exe -NoProfile -ExecutionPolicy Bypass -File ./launcher/managed/Test-CafeManagedCoreEntryMaintenance.ps1
           if($LASTEXITCODE){throw 'Core stable entry maintenance fixture failed.'}
+
+  # Historical name is consumed by the exact retained-artifact promoters.
+  # A failed/cancelled/missing shard must never produce a successful gate.
+  fixtures:
+    name: fixtures
+    needs: [fixture-center-starter, fixture-package, fixture-home-lifecycle, fixture-core-extra]
+    if: ${{ always() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Verify exact fixture inventory and aggregate refusal behavior
+        run: python3 -B -m unittest discover -s tools -p test_cafe_managed_fixture_gate.py
+      - name: Require every selected fixture family to succeed
+        shell: bash
+        env:
+          CENTER_STARTER_RESULT: ${{ needs.fixture-center-starter.result }}
+          PACKAGE_RESULT: ${{ needs.fixture-package.result }}
+          HOME_LIFECYCLE_RESULT: ${{ needs.fixture-home-lifecycle.result }}
+          CORE_EXTRA_RESULT: ${{ needs.fixture-core-extra.result }}
+          CORE_EXTRA_REQUIRED: ${{ github.event_name == 'pull_request' || startsWith(github.ref, 'refs/tags/cafe-github-core-v') }}
+        run: python3 -B tools/cafe_managed_fixture_gate.py
 
   center-status-only-candidate:
     # Same official signer but a separate closed subject: never a runtime,
