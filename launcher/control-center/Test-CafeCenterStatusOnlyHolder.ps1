@@ -1,17 +1,23 @@
 #Requires -Version 5.1
 [CmdletBinding()]
-param([string]$CompanionArtifactDirectory,[string]$HostArtifactDirectory)
+param([string]$CompanionArtifactDirectory,[string]$HostArtifactDirectory,[switch]$LastVerifiedReview)
 Set-StrictMode -Version Latest
 $ErrorActionPreference='Stop'
 $root=Join-Path ([IO.Path]::GetTempPath()) ('CafeCenterStatusOnlyHolderFixture-'+[guid]::NewGuid().ToString('N'))
 $holder=Join-Path $root 'CafeControlCenterStatusOnlyHolder.ps1'
 try{
- $built=& (Join-Path $PSScriptRoot 'New-CafeCenterStatusOnlyHolder.ps1') -OutputDirectory $root
- if($built.Status -cne 'NeedsIndependentHolderAttestation' -or $built.Sha256 -cne '534687a1711c6c6c5c42b709f03d1b377e3c00bc771181746cf92543d0205875' -or $built.Bytes -ne 26301){throw 'Holder build differs.'}
+ $built=& (Join-Path $PSScriptRoot 'New-CafeCenterStatusOnlyHolder.ps1') -OutputDirectory $root -LastVerifiedReview:$LastVerifiedReview
+ $expected=if($LastVerifiedReview){'981217abbd5a73ff688a1de8f3e91843ca56f43f986ef037e5e4eae35efabab1'}else{'534687a1711c6c6c5c42b709f03d1b377e3c00bc771181746cf92543d0205875'}
+ $length=if($LastVerifiedReview){29763}else{26301}
+ if($built.Status -cne 'NeedsIndependentHolderAttestation' -or $built.Sha256 -cne $expected -or $built.Bytes -ne $length){throw 'Holder build differs.'}
  # Actual disposable COM shortcut metadata only, never launch or change real Programs.
  . (Join-Path $PSScriptRoot 'CafeCenterStatusOnlyHolderEntryReview.ps1')
  $digest=$built.Sha256;$local=[Environment]::GetFolderPath([Environment+SpecialFolder]::LocalApplicationData)
  $entry=Join-Path $local ('CafeLauncher\ControlCenter\StatusOnlyHolder\'+$digest+'\CafeControlCenterStatusOnlyHolder.ps1')
+ if($LastVerifiedReview){
+  $refused=$false;try{New-CafeCenterHolderEntryArgumentsReview $entry $digest|Out-Null}catch{$refused=$true}
+  if(-not $refused){throw 'New candidate incorrectly admitted by old wrapper.'}
+ }else{
  $argsText=New-CafeCenterHolderEntryArgumentsReview $entry $digest
  if(-not $argsText.Contains('-VerifiedHolderEntryPath $p -VerifiedHolderDigest $h') -or $argsText.Length -gt 1023){throw 'Holder argument closure invalid.'}
  $refused=$false;try{New-CafeCenterHolderEntryArgumentsReview $holder $digest|Out-Null}catch{$refused=$true}
@@ -22,11 +28,14 @@ try{
   [void][Runtime.InteropServices.Marshal]::ReleaseComObject($lnk);$lnk=$shell.CreateShortcut($shortcut)
   if($lnk.Arguments -cne $argsText){throw 'Actual COM holder shortcut truncated its verifier.'}
  }finally{if($lnk){[void][Runtime.InteropServices.Marshal]::ReleaseComObject($lnk)};[void][Runtime.InteropServices.Marshal]::ReleaseComObject($shell);if([IO.File]::Exists($shortcut)){[IO.File]::Delete($shortcut)}}
+ }
  $tokens=$null;$errors=$null;$ast=[Management.Automation.Language.Parser]::ParseFile($holder,[ref]$tokens,[ref]$errors)
  if($errors.Count){throw 'Holder parser error.'}
  # Parser and projection tests use structural inputs only, never a native
  # installed receipt, operational proof, or a real owner run.
- foreach($name in 'ConvertFrom-CafeHolderReceipt','New-CafeHolderRows'){
+ $functions=@('ConvertFrom-CafeHolderReceipt','New-CafeHolderRows')
+ if($LastVerifiedReview){$functions+=@('Format-CafeHolderObservedUtc','Set-CafeHolderOutcome','Update-CafeHolderCapture')}
+ foreach($name in $functions){
   $fn=@($ast.EndBlock.Statements|Where-Object {$_ -is [Management.Automation.Language.FunctionDefinitionAst] -and $_.Name -ceq $name})
   if($fn.Count -ne 1){throw 'Unexpected holder function identity.'};. ([scriptblock]::Create($fn[0].Extent.Text))
  }
@@ -37,8 +46,25 @@ try{
   if(ConvertFrom-CafeHolderReceipt $bad $false 0 $now){throw 'Invalid structural receipt accepted.'}
  }
  if((ConvertFrom-CafeHolderReceipt $shape $true 0 $now) -or (ConvertFrom-CafeHolderReceipt $shape $false 71 $now)){throw 'Native failure promoted.'}
- $rows=@(New-CafeHolderRows $now)
+ $rows=@(if($LastVerifiedReview){New-CafeHolderRows $now $true}else{New-CafeHolderRows $now})
  if($rows.Count -ne 4 -or $rows[3].Version -cne 'Unknown' -or @($rows|Where-Object Running -cne 'Unknown').Count -or @($rows|Where-Object Startup -cne 'Unknown').Count){throw 'Structural rows promoted live health.'}
+ if($LastVerifiedReview){
+  $view=@{Header=@{Text=''};Notice=@{Text=''};Model=@{Reload={}}}
+  $state=@{Rows=@(New-CafeHolderRows);LastTicks=0L;Fresh=$false;Outcome='NotChecked';Process=$null;RetryBlocked=$false}
+  Set-CafeHolderOutcome $state $view InvalidReceipt
+  if($state.LastTicks -ne 0 -or @($state.Rows|Where-Object Version -cne 'Unknown').Count -or $view.Notice.Text -notmatch 'no accepted proof'){throw 'Invalid first capture invented history.'}
+  $t=$now-[TimeSpan]::FromSeconds(16).Ticks
+  Set-CafeHolderOutcome $state $view Verified $t
+  Update-CafeHolderCapture $state $view $null
+  if($state.Fresh -or $state.LastTicks -ne $t -or $state.Rows[0].Version -cne '2026.12.28.2' -or $state.Rows[2].Version -cne '2026.12.26.6' -or $state.Rows[3].Version -cne 'Unknown' -or $state.Rows[0].Health -notmatch 'Last verified \(stale\)' -or $view.Header.Text -notmatch 'Last verified \(stale\)'){throw 'Structural stale history differs.'}
+  foreach($failure in 'StartUnavailable','BundleChanged','Timeout','OutputTooLong','NativeError','NativeNonzero','InvalidReceipt','TransportUnavailable'){
+   Set-CafeHolderOutcome $state $view Checking
+   Set-CafeHolderOutcome $state $view $failure
+   if($state.Fresh -or $state.LastTicks -ne $t -or $state.Rows[0].Version -cne '2026.12.28.2' -or $state.Rows[0].Health -notmatch 'UTC' -or @($state.Rows|Where-Object Running -cne 'Unknown').Count -or @($state.Rows|Where-Object Startup -cne 'Unknown').Count){throw 'Failed refresh erased/authorized history.'}
+  }
+  $refused=$false;try{Set-CafeHolderOutcome $state $view 'Untrusted raw error'}catch{$refused=$true}
+  if(-not $refused){throw 'Unclosed diagnostics category accepted.'}
+ }
  $old=$ErrorActionPreference;$ErrorActionPreference='Continue';try{$normal=& powershell.exe -NoProfile -NonInteractive -File $holder 2>&1;$normalExit=$LASTEXITCODE}finally{$ErrorActionPreference=$old}
  if($normalExit -eq 0 -or ($normal|Out-String) -notmatch 'Independently admitted fixed holder entry required'){throw 'Scratch normal holder launch admitted.'}
  if([bool]$CompanionArtifactDirectory -ne [bool]$HostArtifactDirectory){throw 'Both exact artifact directories are required.'}
@@ -46,12 +72,14 @@ try{
   foreach($n in 'CafeControlCenter.ps1','control-center-proof.jsonl'){[IO.File]::Copy((Join-Path $CompanionArtifactDirectory $n),(Join-Path $root $n),$false)}
   foreach($n in 'CafeControlCenterInstalledProof.exe','installed-proof-manifest.json','approved-plan.json','installed-proof-host-proof.jsonl'){[IO.File]::Copy((Join-Path $HostArtifactDirectory $n),(Join-Path $root $n),$false)}
   $result=& powershell.exe -NoProfile -NonInteractive -File $holder -VerifyBundleOnly
-  if($LASTEXITCODE -or $result -cne 'VerifiedBundleFixtureOnly'){throw 'Actual independent disposable holder bundle failed.'}
+  $fixtureResult=if($LastVerifiedReview){'VerifiedBundleLastVerifiedFixtureOnly'}else{'VerifiedBundleFixtureOnly'}
+  if($LASTEXITCODE -or $result -cne $fixtureResult){throw 'Actual independent disposable holder bundle failed.'}
   # Tampered proof must refuse before any native host launch.
   $proof=Join-Path $root 'installed-proof-host-proof.jsonl';$data=[IO.File]::ReadAllBytes($proof);$data[0]=$data[0] -bxor 1;[IO.File]::WriteAllBytes($proof,$data)
   $old=$ErrorActionPreference;$ErrorActionPreference='Continue';try{$bad=& powershell.exe -NoProfile -NonInteractive -File $holder -VerifyBundleOnly 2>&1;$badExit=$LASTEXITCODE}finally{$ErrorActionPreference=$old}
   if($badExit -eq 0 -or ($bad|Out-String) -notmatch 'Exact holder input differs'){throw 'Tampered exact holder proof accepted.'}
-  'PASS: actual genuine retained companion/host/manifest/plan proof verified; real disposable four-card form stays Unknown/no actions; tampered proof refused. No native owner process.'
+  if($LastVerifiedReview){'PASS: actual genuine retained proof, real disposable four-card form starts Unknown, structural accepted/stale/failed-refresh history transitions retain only last proof with no actions; tampered proof refused. No native owner process.'}
+  else{'PASS: actual genuine retained companion/host/manifest/plan proof verified; real disposable four-card form stays Unknown/no actions; tampered proof refused. No native owner process.'}
  }
  'PASS: exact source-only holder, normal scratch entry refused, structural receipt rejects wrong scope/error/stale; installed status only.'
 }finally{

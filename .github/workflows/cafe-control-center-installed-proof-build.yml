@@ -37,8 +37,13 @@ on:
         required: false
         type: boolean
         default: false
+      holder_last_verified:
+        description: Select separate last-verified UX holder candidate (requires holder_only and its separate confirmation)
+        required: false
+        type: boolean
+        default: false
       confirmation:
-        description: Type BUILD-INSTALLED-PROOF-NO-PUBLISH or BUILD-STATUS-ONLY-HOLDER-NO-INSTALL
+        description: Type BUILD-INSTALLED-PROOF-NO-PUBLISH, BUILD-STATUS-ONLY-HOLDER-NO-INSTALL or BUILD-LAST-VERIFIED-HOLDER-NO-INSTALL
         required: true
         type: string
 permissions:
@@ -81,6 +86,9 @@ jobs:
       - name: Exact separate status-only holder source and scratch entry refusal
         shell: powershell
         run: ./launcher/control-center/Test-CafeCenterStatusOnlyHolder.ps1
+      - name: Separate last-verified holder source and historical transition refusal
+        shell: powershell
+        run: ./launcher/control-center/Test-CafeCenterStatusOnlyHolder.ps1 -LastVerifiedReview
       - name: Separate holder attended admission source surface (no actual owner)
         shell: powershell
         run: ./launcher/control-center/Test-CafeCenterStatusOnlyHolderAdmissionReview.ps1
@@ -93,7 +101,7 @@ jobs:
   holder-candidate:
     # Source closure only. No native owner proof invocation, no launch,
     # registration, shortcut, release or installer.
-    if: github.repository == 'fabjoncela/Cs-script' && github.actor == 'fabjoncela' && github.triggering_actor == 'fabjoncela' && github.run_attempt == '1' && github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && github.sha == inputs.approved_source_sha && inputs.holder_only && inputs.confirmation == 'BUILD-STATUS-ONLY-HOLDER-NO-INSTALL'
+    if: github.repository == 'fabjoncela/Cs-script' && github.actor == 'fabjoncela' && github.triggering_actor == 'fabjoncela' && github.run_attempt == '1' && github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && github.sha == inputs.approved_source_sha && inputs.holder_only && ((!inputs.holder_last_verified && inputs.confirmation == 'BUILD-STATUS-ONLY-HOLDER-NO-INSTALL') || (inputs.holder_last_verified && inputs.confirmation == 'BUILD-LAST-VERIFIED-HOLDER-NO-INSTALL'))
     needs: source-fixtures
     runs-on: windows-2025
     timeout-minutes: 6
@@ -104,6 +112,7 @@ jobs:
     env:
       APPROVED_PLAN: ${{ inputs.approved_plan }}
       APPROVED_PLAN_SHA256: ${{ inputs.approved_plan_sha256 }}
+      HOLDER_LAST_VERIFIED: ${{ inputs.holder_last_verified }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -118,8 +127,11 @@ jobs:
           try{$digest=[BitConverter]::ToString($sha.ComputeHash($bytes)).Replace('-','').ToLowerInvariant()}finally{$sha.Dispose()}
           if($bytes.Length -ne 1699 -or $digest -cne $env:APPROVED_PLAN_SHA256){throw 'Exact approved holder policy differs.'}
           $out=Join-Path $env:RUNNER_TEMP 'CafeCenterStatusOnlyHolder'
-          $built=& ./launcher/control-center/New-CafeCenterStatusOnlyHolder.ps1 -OutputDirectory $out
-          if($built.Status -cne 'NeedsIndependentHolderAttestation' -or $built.Sha256 -cne '534687a1711c6c6c5c42b709f03d1b377e3c00bc771181746cf92543d0205875' -or $built.Bytes -ne 26301){throw 'Unexpected holder source.'}
+          $history=$env:HOLDER_LAST_VERIFIED -ceq 'true'
+          $expected=if($history){'981217abbd5a73ff688a1de8f3e91843ca56f43f986ef037e5e4eae35efabab1'}else{'534687a1711c6c6c5c42b709f03d1b377e3c00bc771181746cf92543d0205875'}
+          $length=if($history){29763}else{26301}
+          $built=& ./launcher/control-center/New-CafeCenterStatusOnlyHolder.ps1 -OutputDirectory $out -LastVerifiedReview:$history
+          if($built.Status -cne 'NeedsIndependentHolderAttestation' -or $built.Sha256 -cne $expected -or $built.Bytes -ne $length){throw 'Unexpected holder source.'}
       - name: Attest exact holder script only
         id: holder-proof
         uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6
@@ -136,7 +148,8 @@ jobs:
           $asset=Join-Path $out 'CafeControlCenterStatusOnlyHolder.ps1';$proof=Join-Path $out 'holder-proof.jsonl'
           Copy-Item -LiteralPath $env:BUNDLE -Destination $proof -ErrorAction Stop
           & gh attestation verify $asset --bundle $proof --repo 'fabjoncela/Cs-script' --signer-workflow 'fabjoncela/Cs-script/.github/workflows/cafe-control-center-installed-proof-build.yml' --signer-digest $env:GITHUB_SHA --source-ref 'refs/heads/main' --source-digest $env:GITHUB_SHA --cert-oidc-issuer 'https://token.actions.githubusercontent.com' --predicate-type 'https://slsa.dev/provenance/v1' --deny-self-hosted-runners --hostname github.com
-          if($LASTEXITCODE -or @(Get-ChildItem -LiteralPath $out -Force).Count -ne 2 -or (Get-FileHash -LiteralPath $asset).Hash.ToLowerInvariant() -cne '534687a1711c6c6c5c42b709f03d1b377e3c00bc771181746cf92543d0205875'){throw 'Holder proof or closure rejected.'}
+          $expected=if($env:HOLDER_LAST_VERIFIED -ceq 'true'){'981217abbd5a73ff688a1de8f3e91843ca56f43f986ef037e5e4eae35efabab1'}else{'534687a1711c6c6c5c42b709f03d1b377e3c00bc771181746cf92543d0205875'}
+          if($LASTEXITCODE -or @(Get-ChildItem -LiteralPath $out -Force).Count -ne 2 -or (Get-FileHash -LiteralPath $asset).Hash.ToLowerInvariant() -cne $expected){throw 'Holder proof or closure rejected.'}
       - name: Retain independent holder review source, no admission
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
@@ -146,7 +159,7 @@ jobs:
           if-no-files-found: error
   candidate:
     # Build-only, exact owner/attempt/source. No release, install, or live host invocation.
-    if: github.repository == 'fabjoncela/Cs-script' && github.actor == 'fabjoncela' && github.triggering_actor == 'fabjoncela' && github.run_attempt == '1' && github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && github.sha == inputs.approved_source_sha && !inputs.holder_only && inputs.confirmation == 'BUILD-INSTALLED-PROOF-NO-PUBLISH'
+    if: github.repository == 'fabjoncela/Cs-script' && github.actor == 'fabjoncela' && github.triggering_actor == 'fabjoncela' && github.run_attempt == '1' && github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && github.sha == inputs.approved_source_sha && !inputs.holder_only && !inputs.holder_last_verified && inputs.confirmation == 'BUILD-INSTALLED-PROOF-NO-PUBLISH'
     needs: source-fixtures
     runs-on: windows-2025
     timeout-minutes: 15
