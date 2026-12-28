@@ -584,3 +584,13 @@ Genuine Home 28.4/28.5 disposable proof tests passed; a separately attested
 host, real paired observation and reviewed UI migration remain required.
 
 - Durable installed-only Control Center review: dynamic exact current immutable Home selection/source and retained five-file proof under bounded ordinary activity/Center install fences, independent source-only native adapter and distinct 19-row host closure; historical `.28.3` selected companion / 26.6 controller lineage retained and no per-runtime repin. Native actual public proof disposable checks for `.28.4/.28.5`, strict compiled transport and local diagnostic tests passed. Build-only workflow `cafe-control-center-durable-status-build.yml` requires reviewed source and owner dispatch; separately attested host/holder, genuine paired receipt and reviewed canonical UI admission+rollback are still needed. No actual pairing, component, operational authority or local UI changes. See `launcher/control-center/DURABLE-INSTALLED-STATUS-REVIEW.md` and `DURABLE-STATUS-DIAGNOSTICS-REVIEW.md`.
+
+**Runner fixed pre-POST source-change recovery (review source):** The original
+owner dispatcher run 52411996350 refused because reviewed main moved while it
+queued, before its sole POST; no publisher or target mutation occurred. Both
+enable flags were disarmed. A separate exact one-time owner recovery input
+requires that one authenticated failed run, closed job/step and original
+source/log digest, exactly two dispatcher histories, absent target and zero
+publisher history, unchanged candidate receipt/source and genuine existing
+protected policy. No generic failed/uncertain replay, protected bypass or
+publication is introduced. See the protected route review for exact evidence.
