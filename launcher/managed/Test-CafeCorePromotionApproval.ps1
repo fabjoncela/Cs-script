@@ -96,6 +96,63 @@ Assert-Rejected {Assert-CafeCoreReleaseInventory $tag 0 @("$tag`t124") 123} 'dra
 Assert-Rejected {Assert-CafeCoreReleaseInventory $tag 1 @("other-tag`t42")} 'partial release inventory'
 Assert-Rejected {Assert-CafeCoreReleaseInventory $tag 0 @('malformed row')} 'malformed release inventory'
 Assert-Rejected {Assert-CafeCoreReleaseInventory $tag 0 @("other-tag`t42") 123} 'created draft disappeared'
+
+# Bounded post-create LIST propagation only; inert callbacks count every GET
+# and delay, with no create, upload, delete or publication callback available.
+function Test-CreatedInventoryWait([string]$Case,[object[]]$Snapshots,[int]$Reads,[int]$Checks,[int]$Delays,[bool]$Pass,[int]$PristineFailureAt=0){
+    $trace=@{Read=0;Check=0;Delay=0;Index=0}
+    $read={ $trace.Read++;$snapshot=$Snapshots[[Math]::Min($trace.Index,$Snapshots.Count-1)];$trace.Index++;$snapshot }.GetNewClosure()
+    $pristine={param($id) if($id -ne 123){throw 'Wrong own ID'};$trace.Check++;if($trace.Check -eq $PristineFailureAt){throw 'Pristine identity failed'} }.GetNewClosure()
+    $sleep={ $trace.Delay++ }.GetNewClosure()
+    $failed=$false
+    try{Wait-CafeCoreCreatedDraftInventory $tag 123 $read $pristine $sleep}catch{$failed=$true}
+    if($failed -eq $Pass -or $trace.Read -ne $Reads -or $trace.Check -ne $Checks -or $trace.Delay -ne $Delays){throw "Unexpected bounded release inventory result: $Case"}
+}
+$missing=[pscustomobject]@{ExitCode=0;Rows=@("other-tag`t42")}
+$exact=[pscustomobject]@{ExitCode=0;Rows=@("$tag`t123")}
+$wrong=[pscustomobject]@{ExitCode=0;Rows=@("$tag`t124")}
+$duplicate=[pscustomobject]@{ExitCode=0;Rows=@("$tag`t123","$tag`t123")}
+$otherDuplicate=[pscustomobject]@{ExitCode=0;Rows=@("$tag`t123","$tag`t124")}
+$malformed=[pscustomobject]@{ExitCode=0;Rows=@('malformed row')}
+$failedRead=[pscustomobject]@{ExitCode=1;Rows=@("other-tag`t42")}
+Test-CreatedInventoryWait 'immediate exact' @($exact) 1 1 0 $true
+Test-CreatedInventoryWait 'transient missing then exact' @($missing,$missing,$exact) 3 3 2 $true
+Test-CreatedInventoryWait 'persistent missing' @($missing) 4 4 3 $false
+foreach($s in @($wrong,$duplicate,$otherDuplicate,$malformed,$failedRead)){Test-CreatedInventoryWait 'immediate nonretryable' @($s,$exact) 1 1 0 $false}
+Test-CreatedInventoryWait 'missing then wrong ID' @($missing,$wrong,$exact) 2 2 1 $false
+Test-CreatedInventoryWait 'direct readback changed after missing' @($missing,$exact) 1 2 1 $false 2
+# Actual publisher call site: retry occurs only for the initial pristine
+# direct ID after a single POST; no create/upload/edit inside the helper.
+$tokens=$null;$errors=$null
+$publisherAst=[Management.Automation.Language.Parser]::ParseFile((Join-Path $PSScriptRoot 'Publish-CafeGitHubCoreRuntime.ps1'),[ref]$tokens,[ref]$errors)
+if($errors.Count){throw 'Core publisher parse failed'}
+$waitCalls=@($publisherAst.FindAll({param($n) $n -is [Management.Automation.Language.CommandAst] -and $n.GetCommandName() -ceq 'Assert-CafeCreatedDraft' -and $n.Extent.Text.Contains('-InitialInventoryWait')},$true))
+$draftGuard=@($publisherAst.FindAll({param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -ceq 'Assert-CafeCreatedDraft'},$true))
+$pristineGuard=@($publisherAst.FindAll({param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -ceq 'Assert-CafePristineCreatedDraftById'},$true))
+if($waitCalls.Count -ne 1 -or $waitCalls[0].Extent.Text -cne 'Assert-CafeCreatedDraft $draft.id $true -InitialInventoryWait' -or
+   $draftGuard.Count -ne 1 -or $pristineGuard.Count -ne 1 -or $draftGuard[0].Extent.Text -notmatch '(?s)\$Empty.*?Wait-CafeCoreCreatedDraftInventory' -or
+   $pristineGuard[0].Extent.Text -notmatch 'Read-CafeApi "releases/\$Id"' -or $pristineGuard[0].Extent.Text -notmatch '\$r\.target_commitish -cne \$approved\.source' -or
+   $publisherAst.Extent.Text -notmatch '(?s)\$created=& \$gh @create.*?Assert-CafeCreatedDraft \$draft\.id \$true -InitialInventoryWait.*?Send-CafeExactDraftAsset'){
+    throw 'Initial bounded wait not fenced by one create and exact pristine own ID'
+}
+
+# Execute the actual pristine direct-read function in an inert local scope.
+# The fixture exposes only the exact GET path; wrong identity/shape fails.
+& {
+    $approved=[pscustomobject]@{source=('a'*40)}
+    $direct=[pscustomobject]@{id=[long]123;tag_name=$tag;target_commitish=$approved.source;draft=$true;prerelease=$true;immutable=$false;published_at=$null;assets=@()}
+    function Read-CafeApi([string]$Path){if($Path -cne 'releases/123'){throw 'Unexpected direct ID'};$direct}
+    . ([scriptblock]::Create($pristineGuard[0].Extent.Text))
+    Assert-CafePristineCreatedDraftById 123
+    foreach($pair in @(@('id',[long]124),@('tag_name','wrong'),@('target_commitish',('b'*40)),@('draft',$false),@('prerelease',$false),@('immutable',$true),@('published_at','now'))){
+        $name=$pair[0];$saved=$direct.$name;$direct.$name=$pair[1]
+        Assert-Rejected {Assert-CafePristineCreatedDraftById 123} "changed direct $name"
+        $direct.$name=$saved
+    }
+    $direct.assets=@([pscustomobject]@{name='unexpected'})
+    Assert-Rejected {Assert-CafePristineCreatedDraftById 123} 'nonempty direct draft'
+}
+'PASS: bounded newly created draft inventory, transient/persistent absence, conflict/transport/direct-ID refusal and read-only mutation ordering.'
 'PASS: exact pilot approval, hosted build-only run, original artifact and all three file digests; different sources and rebuilt or cross-family bytes rejected.'
 
 # The same protected manual pilot approval must supply the whole pair before
