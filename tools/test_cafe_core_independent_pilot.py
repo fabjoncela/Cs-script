@@ -26,6 +26,46 @@ class Fake:
         return self.rows.get(endpoint) if missing else self.rows[endpoint]
 
 class ReviewTests(unittest.TestCase):
+    def test_splash_lane_refuses_unverified_receipt_and_conflicting_modes(self):
+        from cafe_core_independent_pilot import SPLASH_VERSION, SPLASH_BASE_VERSION, SPLASH_BASE_SOURCE, SPLASH_BASE_PINS
+        self.assertEqual(SPLASH_BASE_VERSION,"2026.12.28.2")
+        self.assertEqual(SPLASH_BASE_SOURCE,"b32b7c1bc2d9e2c480c648de003afd355829b31d")
+        self.assertEqual(sum(map(len,SPLASH_BASE_PINS.values())),5)
+        candidate={**R,"tag":"cafe-github-core-v"+SPLASH_VERSION}
+        with patch("cafe_core_independent_pilot.prepare",side_effect=AssertionError("No unreviewed candidate API work")):
+            for diagnostic,comparison,functional,post370 in ((True,False,False,False),(False,False,False,False),(True,True,False,False),(True,False,True,False),(True,False,False,True)):
+                with self.assertRaises(ValueError):
+                    prepare_review(Fake(),SPLASH_VERSION,SOURCE,RUN,candidate,diagnostic,comparison,functional,post370,True)
+    def test_splash_exact_build_only_receipt_and_prior_proof(self):
+        from cafe_core_independent_pilot import SPLASH_VERSION, SPLASH_SOURCE, SPLASH_BASE_VERSION, SPLASH_BASE_SOURCE, SPLASH_BASE_PINS, SPLASH_RECEIPT
+        self.assertIsNotNone(SPLASH_RECEIPT)
+        self.assertEqual(decode_receipt(json.dumps(SPLASH_RECEIPT)),SPLASH_RECEIPT)
+        receipt=SPLASH_RECEIPT
+        run=str(receipt["runId"])
+        info={**INFO,"prior_version":SPLASH_BASE_VERSION,"prior_source":SPLASH_BASE_SOURCE,
+              "artifact_id":str(receipt["artifactId"]),"artifact_sha":receipt["artifactSha256"],
+              "setup_artifact_id":str(receipt["setupArtifactId"]),"setup_artifact_sha":receipt["setupArtifactSha256"]}
+        def fresh():
+            f=Fake()
+            f.rows={"actions/runs/"+run:{"run_attempt":1,"actor":{"login":"fabjoncela"},"triggering_actor":{"login":"fabjoncela"}},
+                    **{"releases/tags/"+tag:{"immutable":True,"assets":[{"name":name,"digest":"sha256:"+digest} for name,digest in pins.items()]} for tag,pins in SPLASH_BASE_PINS.items()}}
+            f.extra_jobs=[{"name":name,"conclusion":"skipped","run_attempt":1} for name in ("publish-home","continue-routine")]
+            return f
+        # Mocked API data validates the closed gate only; no actual admission.
+        with patch("cafe_core_independent_pilot.prepare",return_value=info):
+            self.assertEqual(prepare_review(fresh(),SPLASH_VERSION,SPLASH_SOURCE,run,receipt,True,False,False,False,True),info)
+            f=fresh();f.rows["actions/runs/"+run]["triggering_actor"]["login"]="github-actions[bot]"
+            with self.assertRaises(ValueError):
+                prepare_review(f,SPLASH_VERSION,SPLASH_SOURCE,run,receipt,True,False,False,False,True)
+            f=fresh();f.extra_jobs[0]["conclusion"]="success"
+            with self.assertRaises(ValueError):
+                prepare_review(f,SPLASH_VERSION,SPLASH_SOURCE,run,receipt,True,False,False,False,True)
+            f=fresh();f.release_list=[{"tag_name":receipt["tag"],"draft":True}]
+            with self.assertRaises(ValueError):
+                prepare_review(f,SPLASH_VERSION,SPLASH_SOURCE,run,receipt,True,False,False,False,True)
+            for key in ("manifestSha256","setupSha256","proofSha256","runtimeSha256","setupProofSha256"):
+                with self.assertRaises(ValueError):
+                    prepare_review(fresh(),SPLASH_VERSION,SPLASH_SOURCE,run,{**receipt,key:"0"*64},True,False,False,False,True)
     def test_receipt_exact(self):
         self.assertEqual(decode_receipt(json.dumps(R)),R)
         for raw in (json.dumps({**R,"extra":True}),json.dumps({**R,"runAttempt":True}),json.dumps({**R,"proofSha256":"bad"}),json.dumps(R)[:-1]+',"source":"'+SOURCE+'"}'):

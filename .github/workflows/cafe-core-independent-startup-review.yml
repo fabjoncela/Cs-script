@@ -37,6 +37,10 @@ on:
         description: Exact immutable Core25.3 versus unpublished Core26.1, Core26.3 or Core26.4 on one disposable host; diagnostic_stage must be true
         type: boolean
         default: false
+      splash_comparison:
+        description: Exact independently verified Core28.2 baseline versus unpublished Core28.3 splash (diagnostic_stage required)
+        type: boolean
+        default: false
       combined_functional:
         description: Exact public Core 24.8 to unpublished 25.3 verified update and actual failed-launch rollback on disposable standard users
         type: boolean
@@ -89,6 +93,7 @@ jobs:
           COMPARISON_STAGE_REVIEW: ${{ inputs.comparison_stage }}
           COMBINED_FUNCTIONAL_REVIEW: ${{ inputs.combined_functional }}
           POST370_COMPARISON_REVIEW: ${{ inputs.post370_comparison }}
+          SPLASH_COMPARISON_REVIEW: ${{ inputs.splash_comparison }}
           CORE_VERSION: ${{ inputs.version }}
           CORE_SOURCE: ${{ inputs.source }}
           CORE_BUILD_RUN: ${{ inputs.build_run }}
@@ -153,13 +158,13 @@ jobs:
           path: comparison-runtime
           digest-mismatch: error
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        if: inputs.post370_comparison
+        if: inputs.post370_comparison || inputs.splash_comparison
         with:
           ref: ${{ needs.prepare.outputs.prior_source }}
           path: post370-baseline-source
           persist-credentials: false
       - name: Validate prior immutable release assets
-        if: matrix.scenario != 'Setup' || inputs.post370_comparison
+        if: matrix.scenario != 'Setup' || inputs.post370_comparison || inputs.splash_comparison
         shell: powershell
         env:
           GH_TOKEN: ${{ github.token }}
@@ -202,7 +207,8 @@ jobs:
           DIAGNOSTIC_STAGE_REVIEW: ${{ inputs.diagnostic_stage }}
           COMPARISON_STAGE_REVIEW: ${{ inputs.comparison_stage }}
           COMBINED_FUNCTIONAL_REVIEW: ${{ inputs.combined_functional }}
-          POST370_COMPARISON_REVIEW: ${{ inputs.post370_comparison }}
+          POST370_COMPARISON_REVIEW: ${{ inputs.post370_comparison || inputs.splash_comparison }}
+          SPLASH_COMPARISON_REVIEW: ${{ inputs.splash_comparison }}
           ARTIFACT_ID: ${{ needs.prepare.outputs.artifact_id }}
           ARTIFACT_SHA: ${{ needs.prepare.outputs.artifact_sha }}
           SETUP_ARTIFACT_ID: ${{ needs.prepare.outputs.setup_artifact_id }}
@@ -237,10 +243,13 @@ jobs:
           if($env:POST370_COMPARISON_REVIEW -ceq 'true'){
             if($env:DIAGNOSTIC_STAGE_REVIEW -cne 'true' -or $env:MATCHED_STARTUP_REVIEW -ceq 'true' -or $env:COMPARISON_STAGE_REVIEW -ceq 'true' -or $env:COMBINED_FUNCTIONAL_REVIEW -ceq 'true' -or $env:CAFE_TEST_CASE -cne 'Setup'){throw 'Wrong exact Post370 diagnostic mode'}
             $baseline=$env:COMPARISON_RECEIPT|ConvertFrom-Json
-            if($baseline.version -cne '2026.12.25.3' -or $baseline.source -cne 'e2f6603aa53de71f3bdcd5db4e2a8c3ad24ac5ea' -or @($baseline.assets.PSObject.Properties).Count -ne 2){throw 'Wrong exact published Post370 baseline'}
+            $splash=$env:SPLASH_COMPARISON_REVIEW -ceq 'true'
+            $baseVersion=if($splash){'2026.12.28.2'}else{'2026.12.25.3'}
+            $baseSource=if($splash){'b32b7c1bc2d9e2c480c648de003afd355829b31d'}else{'e2f6603aa53de71f3bdcd5db4e2a8c3ad24ac5ea'}
+            if($baseline.version -cne $baseVersion -or $baseline.source -cne $baseSource -or @($baseline.assets.PSObject.Properties).Count -ne 2){throw 'Wrong exact published comparison baseline'}
             $batches=@(
-              @{dir='runtime-public';tag='cafe-github-core-v2026.12.25.3';names=@('cafe-core-runtime.manifest.json','cafe-core-runtime.zip','runtime-proof.jsonl')},
-              @{dir='setup-public';tag='cafe-github-core-setup-v2026.12.25.3';names=@('cafe-core-setup.zip','core-setup-proof.jsonl')}
+              @{dir='runtime-public';tag="cafe-github-core-v$baseVersion";names=@('cafe-core-runtime.manifest.json','cafe-core-runtime.zip','runtime-proof.jsonl')},
+              @{dir='setup-public';tag="cafe-github-core-setup-v$baseVersion";names=@('cafe-core-setup.zip','core-setup-proof.jsonl')}
             )
             foreach($batch in $batches){
               $assetPins=$baseline.assets.($batch.tag)
@@ -250,14 +259,14 @@ jobs:
                 if($expected -cnotmatch '\A[a-f0-9]{64}\z' -or (Get-FileHash -LiteralPath (Join-Path $batch.dir $name)).Hash.ToLowerInvariant() -cne $expected){throw 'Pinned public baseline asset differs'}
               }
             }
-            Write-Host 'POST370 BASELINE: 2026.12.25.3, exact public setup and three fresh starts'
-            & ./review/launcher/managed/hosted-core-routine/Test-CafeHostedCoreSetup.ps1 -ApprovedSource './post370-baseline-source' -FirstSource $baseline.source -FirstVersion $baseline.version -SetupDirectory './setup-public' -RuntimeDirectory './runtime-public' -Scenario Setup -Published -IndependentStartupReview -DiagnosticStagesReview -RequireFreshBackend -Post370ComparisonReview
-            Write-Host ('POST370 CANDIDATE: '+$env:CORE_VERSION+', unpublished exact setup and three fresh starts')
+            Write-Host ('COMPARISON BASELINE: '+$baseVersion+', exact public setup and three fresh starts')
+            & ./review/launcher/managed/hosted-core-routine/Test-CafeHostedCoreSetup.ps1 -ApprovedSource './post370-baseline-source' -FirstSource $baseline.source -FirstVersion $baseline.version -SetupDirectory './setup-public' -RuntimeDirectory './runtime-public' -Scenario Setup -Published -IndependentStartupReview -DiagnosticStagesReview -RequireFreshBackend -Post370ComparisonReview -SplashComparisonReview:$splash
+            Write-Host ('COMPARISON CANDIDATE: '+$env:CORE_VERSION+', unpublished exact setup and three fresh starts')
           }
-          & ./review/launcher/managed/hosted-core-routine/Test-CafeHostedCoreSetup.ps1 @params -IndependentStartupReview -MatchedStartupReview:($env:MATCHED_STARTUP_REVIEW -ceq 'true') -DiagnosticStagesReview:($env:DIAGNOSTIC_STAGE_REVIEW -ceq 'true') -RequireFreshBackend:($env:COMPARISON_STAGE_REVIEW -ceq 'true' -or $env:POST370_COMPARISON_REVIEW -ceq 'true' -or $compileLayout) -CombinedFunctionalReview:($env:COMBINED_FUNCTIONAL_REVIEW -ceq 'true') -Post370ComparisonReview:($env:POST370_COMPARISON_REVIEW -ceq 'true')
+          & ./review/launcher/managed/hosted-core-routine/Test-CafeHostedCoreSetup.ps1 @params -IndependentStartupReview -MatchedStartupReview:($env:MATCHED_STARTUP_REVIEW -ceq 'true') -DiagnosticStagesReview:($env:DIAGNOSTIC_STAGE_REVIEW -ceq 'true') -RequireFreshBackend:($env:COMPARISON_STAGE_REVIEW -ceq 'true' -or $env:POST370_COMPARISON_REVIEW -ceq 'true' -or $compileLayout) -CombinedFunctionalReview:($env:COMBINED_FUNCTIONAL_REVIEW -ceq 'true') -Post370ComparisonReview:($env:POST370_COMPARISON_REVIEW -ceq 'true') -SplashComparisonReview:($env:SPLASH_COMPARISON_REVIEW -ceq 'true')
           function Hash([string]$File){(Get-FileHash -LiteralPath $File -Algorithm SHA256).Hash.ToLowerInvariant()}
           $receipt=[ordered]@{
-            kind=$(if($lazySettings){'IndependentCoreLazySettingsComparisonReviewOnly'}elseif($lazyTools){'IndependentCoreLazyToolsComparisonReviewOnly'}elseif($compileLayout){'IndependentCoreCompileLayoutReviewOnly'}elseif($env:POST370_COMPARISON_REVIEW -ceq 'true'){'IndependentPost370DiagnosticComparisonReviewOnly'}elseif($env:COMBINED_FUNCTIONAL_REVIEW -ceq 'true'){'IndependentCombinedCoreFunctionalReviewOnly'}elseif($env:COMPARISON_STAGE_REVIEW -ceq 'true'){'IndependentSameHostDiagnosticComparisonReviewOnly'}elseif($env:DIAGNOSTIC_STAGE_REVIEW -ceq 'true'){'IndependentDiagnosticStagesReviewOnly'}elseif($env:MATCHED_STARTUP_REVIEW -ceq 'true'){'IndependentMatchedStartupReviewOnly'}else{'IndependentStartupReviewOnly'});published=$false;runAttempt=[long]$receipt.runAttempt
+            kind=$(if($env:SPLASH_COMPARISON_REVIEW -ceq 'true'){'IndependentCoreSplashComparisonReviewOnly'}elseif($lazySettings){'IndependentCoreLazySettingsComparisonReviewOnly'}elseif($lazyTools){'IndependentCoreLazyToolsComparisonReviewOnly'}elseif($compileLayout){'IndependentCoreCompileLayoutReviewOnly'}elseif($env:POST370_COMPARISON_REVIEW -ceq 'true'){'IndependentPost370DiagnosticComparisonReviewOnly'}elseif($env:COMBINED_FUNCTIONAL_REVIEW -ceq 'true'){'IndependentCombinedCoreFunctionalReviewOnly'}elseif($env:COMPARISON_STAGE_REVIEW -ceq 'true'){'IndependentSameHostDiagnosticComparisonReviewOnly'}elseif($env:DIAGNOSTIC_STAGE_REVIEW -ceq 'true'){'IndependentDiagnosticStagesReviewOnly'}elseif($env:MATCHED_STARTUP_REVIEW -ceq 'true'){'IndependentMatchedStartupReviewOnly'}else{'IndependentStartupReviewOnly'});published=$false;runAttempt=[long]$receipt.runAttempt
             tag="cafe-github-core-v$env:CORE_VERSION";source=$env:CORE_SOURCE;runId=[long]$env:CORE_BUILD_RUN
             artifactId=[long]$env:ARTIFACT_ID;artifactSha256=$env:ARTIFACT_SHA
             manifestSha256=(Hash 'next-runtime-candidate/cafe-core-runtime.manifest.json')
@@ -279,10 +288,10 @@ jobs:
           }
           if($env:POST370_COMPARISON_REVIEW -ceq 'true'){
             $receipt['comparisonBaseline']=$baseline
-            $candidateVersion=if($lazySettings){'2026.12.26.4'}elseif($lazyTools){'2026.12.26.3'}else{'2026.12.26.1'}
-            $observed=@(foreach($v in '2026.12.25.3',$candidateVersion){
+            $candidateVersion=if($splash){'2026.12.28.3'}elseif($lazySettings){'2026.12.26.4'}elseif($lazyTools){'2026.12.26.3'}else{'2026.12.26.1'}
+            $observed=@(foreach($v in $baseVersion,$candidateVersion){
               $row=[IO.File]::ReadAllText((Join-Path $env:RUNNER_TEMP ('same-host-core-stages-'+$v+'.json')))|ConvertFrom-Json
-              $expectedSource=if($v -ceq '2026.12.25.3'){$baseline.source}else{$receipt.source}
+              $expectedSource=if($v -ceq $baseVersion){$baseline.source}else{$receipt.source}
               if($row.version -cne $v -or $row.source -cne $expectedSource -or @($row.observations).Count -ne 9){throw 'Missing exact Post370 comparison observations'}
               if(($lazyTools -or $lazySettings) -and $v -ceq $candidateVersion -and @($row.compileLayoutObservations).Count -ne 3){throw 'Missing exact lazy tab V2 measurements'}
               $row
