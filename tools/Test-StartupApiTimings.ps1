@@ -86,7 +86,7 @@ try{
 }finally{
     $env:CAFE_STARTUP_STAGE_MARKERS=$oldStageEnabled
     $env:CAFE_STARTUP_STAGE_LOG=$oldStageLog
-    if(Get-Variable CafeStartupStageStream -Scope Script -ErrorAction SilentlyContinue){$script:CafeStartupStageStream.Dispose()}
+    if(Get-Variable CafeStageStream -Scope Script -ErrorAction SilentlyContinue){$script:CafeStageStream.Dispose()}
     if(Test-Path -LiteralPath $stageLog){Remove-Item -LiteralPath $stageLog}
     if(Test-Path -LiteralPath $existingLog){Remove-Item -LiteralPath $existingLog}
     if($junctionCreated){[IO.Directory]::Delete($junctionPath)}
