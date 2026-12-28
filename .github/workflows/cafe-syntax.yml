@@ -1,76 +1,9 @@
 name: CafeLauncher syntax check
 
 on:
+  # Do not let GitHub's path-filter truncation omit the required check.
+  # The exact event/tree planner below allows only a closed docs-only subset.
   pull_request:
-    paths:
-      - 'cafe.bat'
-      - 'launcher/portable-source/**'
-      - 'tools/cafe_portable_source*.py'
-      - 'tools/test_cafe_portable_source*.py'
-      - 'tools/Test-CafePortableSourceReview.ps1'
-      - 'shared-features/**'
-      - '**/*.ps1'
-      - '**/*.psm1'
-      - '**/*.psd1'
-      - '*.cfg'
-      - 'profiles/*.json'
-      - 'tools/Test-CafeLauncher.ps1'
-      - 'tools/Test-CafeManagedModeCapability.ps1'
-      - 'tools/Test-CafeManagedGraphicsRetention.ps1'
-      - 'tools/Test-CafeCoreDeferredNativeHelpers.ps1'
-      - 'tools/Test-RdyRepeek.ps1'
-      - 'home-remote/**'
-      - 'launcher/managed/**'
-      - 'tools/Test-StartupApiTimings.ps1'
-      - 'tools/Test-CafeSplashVisual.ps1'
-      - 'tools/Test-CafeStartupProfileRefresh.ps1'
-      - 'tools/Test-CafeManagedStartupProfileWorker.ps1'
-      - 'tools/Test-CafeCoreLazyToolsTab.ps1'
-      - 'tools/Test-CafeCoreLazySettingsTab.ps1'
-      - 'tools/Test-CafeStartupParallelBackend.ps1'
-      - 'tools/Test-CafeCoreStartupStages.ps1'
-      - 'tools/Test-CafeStartupCancellableTransportPrototype.ps1'
-      - 'tools/Test-GitHubRateLimit.ps1'
-      - 'tools/Test-ProfileSave.ps1'
-      - 'tools/Test-ProfileHistory.ps1'
-      - 'tools/Test-BackendRetry.ps1'
-      - 'tools/Test-BackendMirrorFreshness.ps1'
-      - 'tools/Test-CfgSensitivitySync.ps1'
-      - 'tools/Test-ProfileCfgSensitivity.ps1'
-      - 'tools/Test-GitHubSyncAuth.ps1'
-      - 'tools/Test-SteamLaunchOptions.ps1'
-      - 'tools/Test-DoAllSteamPreflight.ps1'
-      - 'tools/Test-WebProfileActions.ps1'
-      - 'tools/Test-CafeFindAppProbe.ps1'
-      - 'tools/Test-ProfileCfgInstall.ps1'
-      - 'tools/Test-CS2GraphicsCapture.ps1'
-      - 'tools/Test-CrosshairShareCode.ps1'
-      - 'tools/Test-Graphics.ps1'
-      - 'tools/Test-GraphicsHistory.ps1'
-      - 'tools/Test-GraphicsHistoryAsync.ps1'
-      - 'tools/Test-GraphicsHistoryUI.ps1'
-      - 'tools/Test-SteamPathDiscovery.ps1'
-      - 'tools/Test-WorkshopCleanup.ps1'
-      - 'tools/fixtures/**'
-      - 'tools/Test-NvidiaCompatibility.ps1'
-      - 'tools/Test-NvidiaDvcFallback.ps1'
-      - 'tools/Test-SuperlightDevice.ps1'
-      - 'tools/Test-StepResults.ps1'
-      - 'tools/Test-CafeDashboardActionStatusCard.ps1'
-      - 'tools/Test-LogitechDPI.ps1'
-      - 'tools/Test-EditorComboWheel.ps1'
-      - 'tools/Update-Context.ps1'
-      - 'tools/Test-ContextFreshness.ps1'
-      - 'tools/Publish-CafeBatToDrive.ps1'
-      - 'tools/google-drive-sync/**'
-      - 'context.md'
-      - 'README.md'
-      - 'AGENTS.md'
-      - '.githooks/**'
-      - 'tools/Install-GitHooks.ps1'
-      - 'tools/Auto-Bump-CafeRelease.ps1'
-      - 'graphics/**'
-      - '.github/workflows/cafe-syntax.yml'
   push:
     branches: [main]
     paths:
@@ -138,6 +71,8 @@ on:
       - 'tools/Install-GitHooks.ps1'
       - 'tools/Auto-Bump-CafeRelease.ps1'
       - 'graphics/**'
+      - 'tools/cafe_ci_path_plan.py'
+      - 'tools/test_cafe_ci_path_plan.py'
       - '.github/workflows/cafe-syntax.yml'
   workflow_dispatch:
 
@@ -145,19 +80,50 @@ permissions:
   contents: read
 
 jobs:
+  plan:
+    name: Classify exact PR changes
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    outputs:
+      mode: ${{ steps.classify.outputs.mode }}
+    steps:
+      - name: Checkout exact PR merge and history
+        if: github.event_name == 'pull_request'
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Select validation mode
+        id: classify
+        shell: bash
+        env:
+          PR_BASE: ${{ github.event.pull_request.base.sha }}
+        run: |
+          if [ "$GITHUB_EVENT_NAME" != pull_request ]; then
+            echo "mode=full" >> "$GITHUB_OUTPUT"
+          elif [[ "$PR_BASE" =~ ^[0-9a-f]{40}$ ]] && git show "$PR_BASE:tools/cafe_ci_path_plan.py" > "$RUNNER_TEMP/cafe-ci-base-plan.py" 2>/dev/null; then
+            # Execute only the already-reviewed base planner, not candidate
+            # code that could misclassify its own workflow/planner changes.
+            python3 -B "$RUNNER_TEMP/cafe-ci-base-plan.py"
+          else
+            echo "mode=full" >> "$GITHUB_OUTPUT"
+          fi
+
   # Keep the historical required check name and publication dependency, but run
   # the independent fixture families on separate Windows runners. The gate
   # must fail (never silently skip) if any family failed or was cancelled.
   core:
     name: Core validation (PowerShell 5.1)
-    needs: [powershell-source, core-launcher, core-managed-startup, core-home-worker, core-managed-lifecycle, core-managed-install]
+    needs: [plan, powershell-source, core-launcher, core-managed-startup, core-home-worker, core-managed-lifecycle, core-managed-install]
     if: ${{ always() }}
     runs-on: ubuntu-latest
     timeout-minutes: 2
     steps:
-      - name: Require all Core fixtures to succeed
+      - name: Require plan and selected Core validation to succeed
         shell: bash
         env:
+          PLAN_RESULT: ${{ needs.plan.result }}
+          VALIDATION_MODE: ${{ needs.plan.outputs.mode }}
           SOURCE_RESULT: ${{ needs['powershell-source'].result }}
           LAUNCHER_RESULT: ${{ needs['core-launcher'].result }}
           MANAGED_STARTUP_RESULT: ${{ needs['core-managed-startup'].result }}
@@ -165,7 +131,12 @@ jobs:
           MANAGED_LIFECYCLE_RESULT: ${{ needs['core-managed-lifecycle'].result }}
           MANAGED_INSTALL_RESULT: ${{ needs['core-managed-install'].result }}
         run: |
-          for result in "$SOURCE_RESULT" "$LAUNCHER_RESULT" "$MANAGED_STARTUP_RESULT" "$HOME_WORKER_RESULT" "$MANAGED_LIFECYCLE_RESULT" "$MANAGED_INSTALL_RESULT"; do
+          if [ "$VALIDATION_MODE" != full ] && [ "$VALIDATION_MODE" != docs ]; then
+            echo "Validation plan missing or invalid."
+            exit 1
+          fi
+          echo "Validation mode: $VALIDATION_MODE (docs mode is not native acceptance)."
+          for result in "$PLAN_RESULT" "$SOURCE_RESULT" "$LAUNCHER_RESULT" "$MANAGED_STARTUP_RESULT" "$HOME_WORKER_RESULT" "$MANAGED_LIFECYCLE_RESULT" "$MANAGED_INSTALL_RESULT"; do
             if [ "$result" != success ]; then
               echo "A required Core fixture family did not succeed."
               exit 1
@@ -174,15 +145,23 @@ jobs:
 
   powershell-source:
     name: PowerShell source validation (PowerShell 5.1)
-    runs-on: windows-latest
+    needs: plan
+    runs-on: ${{ needs.plan.outputs.mode == 'docs' && 'ubuntu-latest' || 'windows-latest' }}
     timeout-minutes: 3
     steps:
+      - name: Documentation-only PR (native fixtures not selected)
+        if: needs.plan.outputs.mode == 'docs'
+        shell: bash
+        run: echo "Exact path plan selected documentation only; native fixtures were not run."
       - name: Checkout
+        if: needs.plan.outputs.mode != 'docs'
         uses: actions/checkout@v7
       - uses: actions/setup-python@v7
+        if: needs.plan.outputs.mode != 'docs'
         with:
           python-version: '3.12'
       - name: Check canonical portable source and exact byte regeneration
+        if: needs.plan.outputs.mode != 'docs'
         shell: powershell
         run: |
           python -B tools/cafe_portable_source.py check
@@ -195,18 +174,28 @@ jobs:
           if($LASTEXITCODE){throw 'Portable source fixtures failed.'}
           & powershell.exe -NoProfile -NonInteractive -File tools/Test-CafePortableSourceReview.ps1
           if($LASTEXITCODE){throw 'Native portable source boundary fixture failed.'}
+      # Candidate tests are isolated from the prior trusted-base planning job.
+      - name: Test closed docs-only planner
+        if: needs.plan.outputs.mode != 'docs'
+        shell: powershell
+        run: |
+          python -B -m unittest discover -s tools -p test_cafe_ci_path_plan.py
+          if($LASTEXITCODE){throw 'Docs-only planner fixtures failed.'}
       - name: Reject writes to reserved PowerShell variables
+        if: needs.plan.outputs.mode != 'docs'
         shell: powershell
         run: '& ./tools/Test-CafePowerShellReservedWrites.ps1'
       # Balance the existing required jobs, without extra Windows runners
       # or reducing the shared native/startup test inventory.
       - name: Test startup and API timing trace without network requests
+        if: needs.plan.outputs.mode != 'docs'
         shell: powershell
         run: |
           & "$env:GITHUB_WORKSPACE\tools\Test-StartupApiTimings.ps1"
           & "$env:GITHUB_WORKSPACE\tools\Test-CafeSplashVisual.ps1"
           & "$env:GITHUB_WORKSPACE\tools\Test-CafeStartupProfileRefresh.ps1"
       - name: Test exact generated Home startup worker and shared native transport
+        if: needs.plan.outputs.mode != 'docs'
         shell: powershell
         run: |
           & powershell.exe -NoProfile -NonInteractive -STA -ExecutionPolicy Bypass -File "$env:GITHUB_WORKSPACE\tools\Test-CafeManagedStartupProfileWorker.ps1" -Family Home
@@ -214,6 +203,7 @@ jobs:
 
   core-launcher:
     name: Core fixtures / launcher and timing (PowerShell 5.1)
+    needs: plan
     runs-on: windows-latest
     timeout-minutes: 5
     steps:
@@ -224,9 +214,11 @@ jobs:
         run: |
           & "$env:GITHUB_WORKSPACE\tools\Test-ContextFreshness.ps1"
       - name: Check fixed developer command wrapper (disposable only)
+        if: needs.plan.outputs.mode != 'docs'
         shell: powershell
         run: ./tools/Test-DevCommands.ps1
       - name: Check embedded PowerShell syntax and Windows line endings
+        if: needs.plan.outputs.mode != 'docs'
         shell: powershell
         run: |
           & "$env:GITHUB_WORKSPACE\tools\Test-CafeLauncher.ps1"
@@ -239,18 +231,26 @@ jobs:
           & "$env:GITHUB_WORKSPACE\tools\Test-RdyRepeek.ps1"
           & "$env:GITHUB_WORKSPACE\launcher\managed\Test-CafeSharedEntry.ps1"
       - name: Test GitHub API remaining display without extra requests
+        if: needs.plan.outputs.mode != 'docs'
         shell: powershell
         run: |
           & "$env:GITHUB_WORKSPACE\tools\Test-GitHubRateLimit.ps1"
 
   core-managed-startup:
     name: Core fixtures / managed startup transport (PowerShell 5.1)
-    runs-on: windows-latest
+    needs: plan
+    runs-on: ${{ needs.plan.outputs.mode == 'docs' && 'ubuntu-latest' || 'windows-latest' }}
     timeout-minutes: 5
     steps:
+      - name: Documentation-only PR (native fixtures not selected)
+        if: needs.plan.outputs.mode == 'docs'
+        shell: bash
+        run: echo "Exact path plan selected documentation only; native fixtures were not run."
       - name: Checkout
+        if: needs.plan.outputs.mode != 'docs'
         uses: actions/checkout@v7
       - name: Test exact generated Core startup worker
+        if: needs.plan.outputs.mode != 'docs'
         shell: powershell
         run: |
           & powershell.exe -NoProfile -NonInteractive -STA -ExecutionPolicy Bypass -File "$env:GITHUB_WORKSPACE\tools\Test-CafeManagedStartupProfileWorker.ps1" -Family Core
@@ -260,12 +260,13 @@ jobs:
           & powershell.exe -NoProfile -NonInteractive -STA -ExecutionPolicy Bypass -File "$env:GITHUB_WORKSPACE\tools\Test-CafeCoreStartupStages.ps1"
           if($LASTEXITCODE){throw 'Core startup stage diagnostic fixture failed.'}
       - name: Test disposable startup TLS and proxy acceptance
-        if: github.event_name == 'pull_request' && runner.environment == 'github-hosted'
+        if: needs.plan.outputs.mode != 'docs' && github.event_name == 'pull_request' && runner.environment == 'github-hosted'
         shell: powershell
         run: |
           & powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$env:GITHUB_WORKSPACE\tools\Test-CafeStartupTlsProxyAcceptance.ps1" -ManagedWorkerSource "$env:GITHUB_WORKSPACE\launcher\managed\CafeManagedStartupProfileWorker.ps1"
           if($LASTEXITCODE){throw 'Disposable startup TLS/proxy fixture failed.'}
       - name: Validate exact portable transition release in fresh native PowerShell
+        if: needs.plan.outputs.mode != 'docs'
         shell: powershell
         run: |
           # The transition fixture compiles another CafeManagedSetup assembly.
@@ -276,12 +277,19 @@ jobs:
 
   core-home-worker:
     name: Core fixtures / Home worker (PowerShell 5.1)
-    runs-on: windows-latest
+    needs: plan
+    runs-on: ${{ needs.plan.outputs.mode == 'docs' && 'ubuntu-latest' || 'windows-latest' }}
     timeout-minutes: 5
     steps:
+      - name: Documentation-only PR (native fixtures not selected)
+        if: needs.plan.outputs.mode == 'docs'
+        shell: bash
+        run: echo "Exact path plan selected documentation only; native fixtures were not run."
       - name: Checkout
+        if: needs.plan.outputs.mode != 'docs'
         uses: actions/checkout@v7
       - name: Validate the optional Home Remote Windows worker
+        if: needs.plan.outputs.mode != 'docs'
         shell: powershell
         run: |
           & "$env:GITHUB_WORKSPACE\home-remote\Test-HomeRemote.ps1"
@@ -302,12 +310,19 @@ jobs:
 
   core-managed-lifecycle:
     name: Core fixtures / managed lifecycle (PowerShell 5.1)
-    runs-on: windows-latest
+    needs: plan
+    runs-on: ${{ needs.plan.outputs.mode == 'docs' && 'ubuntu-latest' || 'windows-latest' }}
     timeout-minutes: 5
     steps:
+      - name: Documentation-only PR (native fixtures not selected)
+        if: needs.plan.outputs.mode == 'docs'
+        shell: bash
+        run: echo "Exact path plan selected documentation only; native fixtures were not run."
       - name: Checkout
+        if: needs.plan.outputs.mode != 'docs'
         uses: actions/checkout@v7
       - name: Validate managed Cafe package and lifecycle fixtures
+        if: needs.plan.outputs.mode != 'docs'
         shell: powershell
         run: |
           & "$env:GITHUB_WORKSPACE\home-remote\managed\Test-ReleasePackage.ps1"
@@ -332,12 +347,19 @@ jobs:
 
   core-managed-install:
     name: Core fixtures / managed installers (PowerShell 5.1)
-    runs-on: windows-latest
+    needs: plan
+    runs-on: ${{ needs.plan.outputs.mode == 'docs' && 'ubuntu-latest' || 'windows-latest' }}
     timeout-minutes: 5
     steps:
+      - name: Documentation-only PR (native fixtures not selected)
+        if: needs.plan.outputs.mode == 'docs'
+        shell: bash
+        run: echo "Exact path plan selected documentation only; native fixtures were not run."
       - name: Checkout
+        if: needs.plan.outputs.mode != 'docs'
         uses: actions/checkout@v7
       - name: Validate managed Cafe installers, updates and migration
+        if: needs.plan.outputs.mode != 'docs'
         shell: powershell
         run: |
           & "$env:GITHUB_WORKSPACE\launcher\managed\Test-CafeManagedInstallerBuild.ps1"
@@ -359,122 +381,169 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw "Negative parent runtime fixture failed ($LASTEXITCODE)." }
   profiles:
     name: Profiles validation (PowerShell 5.1)
-    runs-on: windows-latest
+    needs: plan
+    runs-on: ${{ needs.plan.outputs.mode == 'docs' && 'ubuntu-latest' || 'windows-latest' }}
     timeout-minutes: 5
     steps:
+      - name: Documentation-only PR (native fixtures not selected)
+        if: needs.plan.outputs.mode == 'docs'
+        shell: bash
+        run: echo "Exact path plan selected documentation only; native fixtures were not run."
       - name: Checkout
+        if: needs.plan.outputs.mode != 'docs'
         uses: actions/checkout@v7
       - name: Test profile save closure and local JSON roundtrip
+        if: needs.plan.outputs.mode != 'docs'
         shell: powershell
         run: |
           & "$env:GITHUB_WORKSPACE\tools\Test-ProfileSave.ps1"
       - name: Test profile and CFG history restore staging
+        if: needs.plan.outputs.mode != 'docs'
         shell: powershell
         run: |
           & "$env:GITHUB_WORKSPACE\tools\Test-ProfileHistory.ps1"
       - name: Test pending backend write retry with isolated mocks
+        if: needs.plan.outputs.mode != 'docs'
         shell: powershell
         run: |
           & "$env:GITHUB_WORKSPACE\tools\Test-BackendRetry.ps1"
       - name: Test backend mirror freshness and fallback confirmation
+        if: needs.plan.outputs.mode != 'docs'
         shell: powershell
         run: |
           & "$env:GITHUB_WORKSPACE\tools\Test-BackendMirrorFreshness.ps1"
       - name: Test GitHub profile CFG sync (mocked)
+        if: needs.plan.outputs.mode != 'docs'
         shell: powershell
         run: |
           & "$env:GITHUB_WORKSPACE\tools\Test-CfgSensitivitySync.ps1"
       - name: Require one valid sensitivity in every profile CFG
+        if: needs.plan.outputs.mode != 'docs'
         shell: powershell
         run: |
           & "$env:GITHUB_WORKSPACE\tools\Test-ProfileCfgSensitivity.ps1"
       - name: Test GitHub sync authentication worker and contract
+        if: needs.plan.outputs.mode != 'docs'
         shell: powershell
         run: |
           & "$env:GITHUB_WORKSPACE\tools\Test-GitHubSyncAuth.ps1"
   cs2:
     name: Cs2 validation (PowerShell 5.1)
-    runs-on: windows-latest
+    needs: plan
+    runs-on: ${{ needs.plan.outputs.mode == 'docs' && 'ubuntu-latest' || 'windows-latest' }}
     timeout-minutes: 5
     steps:
+      - name: Documentation-only PR (native fixtures not selected)
+        if: needs.plan.outputs.mode == 'docs'
+        shell: bash
+        run: echo "Exact path plan selected documentation only; native fixtures were not run."
       - name: Checkout
+        if: needs.plan.outputs.mode != 'docs'
         uses: actions/checkout@v7
       - name: Test CS2 Steam launch option VDF updater
+        if: needs.plan.outputs.mode != 'docs'
         shell: powershell
         run: |
           & "$env:GITHUB_WORKSPACE\tools\Test-SteamLaunchOptions.ps1"
           & "$env:GITHUB_WORKSPACE\tools\Test-ProfileCfgInstall.ps1"
       - name: Test standalone CS2 graphics presets and editor
+        if: needs.plan.outputs.mode != 'docs'
         shell: powershell
         run: |
           & "$env:GITHUB_WORKSPACE\tools\Test-Graphics.ps1"
       - name: Test CS2 graphics capture
+        if: needs.plan.outputs.mode != 'docs'
         shell: powershell
         run: |
           & "$env:GITHUB_WORKSPACE\tools\Test-CS2GraphicsCapture.ps1"
       - name: Test CS2 crosshair share-code import
+        if: needs.plan.outputs.mode != 'docs'
         shell: powershell
         run: |
           & "$env:GITHUB_WORKSPACE\tools\Test-CrosshairShareCode.ps1"
       - name: Test graphics history
+        if: needs.plan.outputs.mode != 'docs'
         shell: powershell
         run: |
           & "$env:GITHUB_WORKSPACE\tools\Test-GraphicsHistory.ps1"
       - name: Test asynchronous graphics history worker
+        if: needs.plan.outputs.mode != 'docs'
         shell: powershell
         run: |
           & "$env:GITHUB_WORKSPACE\tools\Test-GraphicsHistoryAsync.ps1"
       - name: Test graphics history UI recovery
+        if: needs.plan.outputs.mode != 'docs'
         shell: powershell
         run: |
           & "$env:GITHUB_WORKSPACE\tools\Test-GraphicsHistoryUI.ps1"
       - name: Test Steam and CS2 path discovery
+        if: needs.plan.outputs.mode != 'docs'
         shell: powershell
         run: |
           & "$env:GITHUB_WORKSPACE\tools\Test-SteamPathDiscovery.ps1"
       - name: Test safe CS2 Workshop cleanup
+        if: needs.plan.outputs.mode != 'docs'
         shell: powershell
         run: |
           & "$env:GITHUB_WORKSPACE\tools\Test-WorkshopCleanup.ps1"
   hardware:
     name: Hardware validation (PowerShell 5.1)
-    runs-on: windows-latest
+    needs: plan
+    runs-on: ${{ needs.plan.outputs.mode == 'docs' && 'ubuntu-latest' || 'windows-latest' }}
     timeout-minutes: 5
     steps:
+      - name: Documentation-only PR (native fixtures not selected)
+        if: needs.plan.outputs.mode == 'docs'
+        shell: bash
+        run: echo "Exact path plan selected documentation only; native fixtures were not run."
       - name: Checkout
+        if: needs.plan.outputs.mode != 'docs'
         uses: actions/checkout@v7
       - name: Test Logitech DPI controls and safety
+        if: needs.plan.outputs.mode != 'docs'
         shell: powershell
         run: |
           & "$env:GITHUB_WORKSPACE\tools\Test-LogitechDPI.ps1"
       - name: Test NVIDIA driver and display compatibility
+        if: needs.plan.outputs.mode != 'docs'
         shell: powershell
         run: |
           & "$env:GITHUB_WORKSPACE\tools\Test-NvidiaCompatibility.ps1"
       - name: Test legacy NVIDIA Digital Vibrance fallback without hardware writes
+        if: needs.plan.outputs.mode != 'docs'
         shell: powershell
         run: |
           & "$env:GITHUB_WORKSPACE\tools\Test-NvidiaDvcFallback.ps1"
       - name: Test Logitech Superlight device selection
+        if: needs.plan.outputs.mode != 'docs'
         shell: powershell
         run: |
           & "$env:GITHUB_WORKSPACE\tools\Test-SuperlightDevice.ps1"
   ui:
     name: Ui validation (PowerShell 5.1)
-    runs-on: windows-latest
+    needs: plan
+    runs-on: ${{ needs.plan.outputs.mode == 'docs' && 'ubuntu-latest' || 'windows-latest' }}
     timeout-minutes: 5
     steps:
+      - name: Documentation-only PR (native fixtures not selected)
+        if: needs.plan.outputs.mode == 'docs'
+        shell: bash
+        run: echo "Exact path plan selected documentation only; native fixtures were not run."
       - name: Checkout
+        if: needs.plan.outputs.mode != 'docs'
         uses: actions/checkout@v7
       - name: Test editor dropdown scroll behavior
+        if: needs.plan.outputs.mode != 'docs'
         shell: powershell
         run: |
           & "$env:GITHUB_WORKSPACE\tools\Test-EditorComboWheel.ps1"
       - name: Test step status tracker and async results
+        if: needs.plan.outputs.mode != 'docs'
         shell: powershell
         run: |
           & "$env:GITHUB_WORKSPACE\tools\Test-StepResults.ps1"
       - name: Test managed dashboard action card
+        if: needs.plan.outputs.mode != 'docs'
         shell: powershell
         run: |
           & "$env:GITHUB_WORKSPACE\tools\Test-CafeDashboardActionStatusCard.ps1"
