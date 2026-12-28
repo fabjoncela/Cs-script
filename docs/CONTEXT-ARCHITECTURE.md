@@ -142,7 +142,7 @@ Use this map to locate the implementation and focused test. The full verificatio
 
 ## Lightweight Cafe opening logo (review source)
 
-The [FC splash review](PORTABLE-FC-SPLASH-REVIEW.md) uses a single static ring/wordmark drawn on the existing desktop UI thread after verified dispatch, before the existing main window. No new process, artificial wait, animation timer or action/test/headless popup. The existing measured main first Paint remains the handoff; managed verification is unchanged. Actual startup latency reduction is not claimed.
+The [FC loading mark review](PORTABLE-FC-SPLASH-REVIEW.md) rejects the separate pre-main Form after genuine Core 28.3 comparator failed to observe the candidate main window. The replacement draws only in reserved padding on the existing main footer during existing checks, disappears on settled text, and keeps the exact prior main first Paint and verification. No extra Form, worker, wait, input overlay, timer or action/test/headless popup. No successful candidate startup or performance claim.
 
 ## Managed Cafe local action status card (review source)
 

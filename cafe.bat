@@ -2,7 +2,7 @@
 set "CAFE_SCRIPT=%~f0"
 set "CAFE_RESTART_SIGNAL=%TEMP%\CafeLauncher-restart-%RANDOM%-%RANDOM%.flag"
 :CAFE_LAUNCH
-"%SystemRoot%\System32\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -ExecutionPolicy Bypass -STA -WindowStyle Hidden -Command "$lease=$null; try { $env:CAFE_SHARED_VERIFIED_PAYLOAD=$null; $useShared=$false; if($env:CAFE_LAUNCHER_TEST_MODE -cne '1'){ $root=Join-Path $env:LOCALAPPDATA 'CafeLauncher\Managed'; try { $null=[IO.File]::GetAttributes((Join-Path $root 'shared-launch.json')); $useShared=$true } catch [IO.FileNotFoundException] {} catch [IO.DirectoryNotFoundException] {} }; if($useShared){ $pin='d6d48962689ac1e62fa8fd640d07087dbc1c7198954cfabb9df0c9f11c82e0ca'; $bootstrap=Join-Path (Join-Path $root 'shared-bootstrap') ($pin+'.ps1'); for($p=$bootstrap;$p;$p=[IO.Path]::GetDirectoryName($p)){ if(([IO.File]::GetAttributes($p)) -band [IO.FileAttributes]::ReparsePoint){throw 'Managed Cafe bootstrap path is redirected.'} }; $f=[IO.FileStream]::new($bootstrap,'Open','Read','Read'); try { if($f.Length -lt 1 -or $f.Length -gt 65536){throw 'Managed Cafe bootstrap has an invalid length.'}; $reader=[IO.StreamReader]::new($f,[Text.UTF8Encoding]::new($false,$true),$false,4096,$true); try { $source=$reader.ReadToEnd() } finally { $reader.Dispose() } } finally { $f.Dispose() }; if($source[0] -eq [char]0xfeff -or $source -match '\r(?!\n)'){throw 'Managed Cafe bootstrap encoding is invalid.'}; $source=$source.Replace(([string][char]13+[string][char]10),[string][char]10); $sha=[Security.Cryptography.SHA256]::Create(); try { $digest=[BitConverter]::ToString($sha.ComputeHash([Text.Encoding]::UTF8.GetBytes($source))).Replace('-','').ToLowerInvariant() } finally { $sha.Dispose() }; if($digest -cne $pin){throw 'Managed Cafe could not be verified. Use the approved local repair; no other copy was opened.'}; $pick=& ([scriptblock]::Create($source)) -Root $root; if(-not $pick -or $pick.Session -isnot [IO.FileStream]){throw 'Managed Cafe did not return a verified session.'}; $lease=$pick.Session; $env:CAFE_SCRIPT=$pick.Path; $env:CAFE_SHARED_VERIFIED_PAYLOAD='1'; $l=[string[]]$pick.Lines } else { $l=[IO.File]::ReadAllLines($env:CAFE_SCRIPT) }; $i=[Array]::IndexOf($l,'# POWERSHELL_GUI'); if($i -lt 0){throw 'PowerShell script marker not found'}; $code=($l[($i+1)..($l.Length-1)] -join [Environment]::NewLine); $t=$null; $er=$null; [void][System.Management.Automation.Language.Parser]::ParseInput($code,[ref]$t,[ref]$er); if($er.Count -gt 0){throw ('PowerShell syntax: '+$er[0].ToString())}; Invoke-Expression $code } catch { if($script:CafeSplash){try{$script:CafeSplash.Dispose()}catch{}}; $msg=$_.ToString()+' '+$_.ScriptStackTrace; try { [IO.File]::WriteAllText((Join-Path $env:TEMP 'CafeLauncher-startup-error.log'),$msg) } catch {}; try { Add-Content -LiteralPath (Join-Path $env:TEMP 'CafeLauncher.log') -Value ((Get-Date -Format 'HH:mm:ss')+' [ERROR] Launcher startup failed: '+$msg) -Encoding UTF8 } catch {}; try { Add-Type -AssemblyName System.Windows.Forms; [void][System.Windows.Forms.MessageBox]::Show($msg,'CafeLauncher Startup Error') } catch {} } finally { if($script:CafeSplash){try{$script:CafeSplash.Dispose()}catch{}}; if($lease){$lease.Dispose()} }"
+"%SystemRoot%\System32\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -ExecutionPolicy Bypass -STA -WindowStyle Hidden -Command "$lease=$null; try { $env:CAFE_SHARED_VERIFIED_PAYLOAD=$null; $useShared=$false; if($env:CAFE_LAUNCHER_TEST_MODE -cne '1'){ $root=Join-Path $env:LOCALAPPDATA 'CafeLauncher\Managed'; try { $null=[IO.File]::GetAttributes((Join-Path $root 'shared-launch.json')); $useShared=$true } catch [IO.FileNotFoundException] {} catch [IO.DirectoryNotFoundException] {} }; if($useShared){ $pin='d6d48962689ac1e62fa8fd640d07087dbc1c7198954cfabb9df0c9f11c82e0ca'; $bootstrap=Join-Path (Join-Path $root 'shared-bootstrap') ($pin+'.ps1'); for($p=$bootstrap;$p;$p=[IO.Path]::GetDirectoryName($p)){ if(([IO.File]::GetAttributes($p)) -band [IO.FileAttributes]::ReparsePoint){throw 'Managed Cafe bootstrap path is redirected.'} }; $f=[IO.FileStream]::new($bootstrap,'Open','Read','Read'); try { if($f.Length -lt 1 -or $f.Length -gt 65536){throw 'Managed Cafe bootstrap has an invalid length.'}; $reader=[IO.StreamReader]::new($f,[Text.UTF8Encoding]::new($false,$true),$false,4096,$true); try { $source=$reader.ReadToEnd() } finally { $reader.Dispose() } } finally { $f.Dispose() }; if($source[0] -eq [char]0xfeff -or $source -match '\r(?!\n)'){throw 'Managed Cafe bootstrap encoding is invalid.'}; $source=$source.Replace(([string][char]13+[string][char]10),[string][char]10); $sha=[Security.Cryptography.SHA256]::Create(); try { $digest=[BitConverter]::ToString($sha.ComputeHash([Text.Encoding]::UTF8.GetBytes($source))).Replace('-','').ToLowerInvariant() } finally { $sha.Dispose() }; if($digest -cne $pin){throw 'Managed Cafe could not be verified. Use the approved local repair; no other copy was opened.'}; $pick=& ([scriptblock]::Create($source)) -Root $root; if(-not $pick -or $pick.Session -isnot [IO.FileStream]){throw 'Managed Cafe did not return a verified session.'}; $lease=$pick.Session; $env:CAFE_SCRIPT=$pick.Path; $env:CAFE_SHARED_VERIFIED_PAYLOAD='1'; $l=[string[]]$pick.Lines } else { $l=[IO.File]::ReadAllLines($env:CAFE_SCRIPT) }; $i=[Array]::IndexOf($l,'# POWERSHELL_GUI'); if($i -lt 0){throw 'PowerShell script marker not found'}; $code=($l[($i+1)..($l.Length-1)] -join [Environment]::NewLine); $t=$null; $er=$null; [void][System.Management.Automation.Language.Parser]::ParseInput($code,[ref]$t,[ref]$er); if($er.Count -gt 0){throw ('PowerShell syntax: '+$er[0].ToString())}; Invoke-Expression $code } catch { $msg=$_.ToString()+' '+$_.ScriptStackTrace; try { [IO.File]::WriteAllText((Join-Path $env:TEMP 'CafeLauncher-startup-error.log'),$msg) } catch {}; try { Add-Content -LiteralPath (Join-Path $env:TEMP 'CafeLauncher.log') -Value ((Get-Date -Format 'HH:mm:ss')+' [ERROR] Launcher startup failed: '+$msg) -Encoding UTF8 } catch {}; try { Add-Type -AssemblyName System.Windows.Forms; [void][System.Windows.Forms.MessageBox]::Show($msg,'CafeLauncher Startup Error') } catch {} } finally { if($lease){$lease.Dispose()} }"
 if exist "%CAFE_RESTART_SIGNAL%" (
     del /q "%CAFE_RESTART_SIGNAL%" >nul 2>&1
     goto CAFE_LAUNCH
@@ -157,27 +157,6 @@ if(Invoke-CafeInstalledRedirect){return}
 
 Add-Type -AssemblyName System.Windows.Forms
 Add-Type -AssemblyName System.Drawing
-function New-CafeSplash{
-    [Windows.Forms.Application]::EnableVisualStyles()
-    $s=[Windows.Forms.Form]::new()
-    try{
-    $s.FormBorderStyle='None';$s.StartPosition='CenterScreen';$s.ClientSize=[Drawing.Size]::new(120,120)
-    $s.ShowInTaskbar=$false;$s.Enabled=$false;$s.BackColor=[Drawing.Color]::FromArgb(24,29,38)
-    $s.Add_Paint({
-        param($o,$e)
-        $g=$e.Graphics;$g.SmoothingMode='AntiAlias';$g.DrawEllipse([Drawing.Pens]::White,15,15,90,90)
-        $p=[Drawing.Pen]::new([Drawing.Color]::White,4)
-        try{$g.DrawLine($p,43,47,43,73);$g.DrawLine($p,43,47,59,47);$g.DrawLine($p,43,60,56,60);$g.DrawArc($p,66,47,18,26,45,270)}finally{$p.Dispose()}
-    })
-    $s
-    }catch{$s.Dispose();throw}
-}
-$script:CafeSplash=$null
-function Close-CafeSplash{if($script:CafeSplash){try{$script:CafeSplash.Dispose()}catch{};$script:CafeSplash=$null}}
-if([Environment]::UserInteractive -and [Threading.Thread]::CurrentThread.GetApartmentState() -eq 'STA' -and
-   -not ($env:CAFE_LAUNCHER_TEST_MODE -or $env:CAFE_WEB_ACTION -or $env:CAFE_HOME_ACTION -or $env:CAFE_HOME_PLAY_V2_ACTION)){
-    try{$script:CafeSplash=New-CafeSplash;$script:CafeSplash.Show();$script:CafeSplash.Refresh()}catch{Close-CafeSplash}
-}
 $script:CafeLauncherTestMode=([string]$env:CAFE_LAUNCHER_TEST_MODE -ceq '1')
 Add-Type -Language CSharp -TypeDefinition @'
 using System;
@@ -14792,8 +14771,23 @@ function Complete-CafeInitialProfileRefresh {
     }finally{Remove-Job $script:StartupProfileJob -Force;Remove-Variable StartupProfileJob -Scope Script;Complete-CafeStartupPart $true}
 }
 $script:DashboardFinalizationTimingId=Start-CafeTimingOperation -Type 'Local' -Name 'Dashboard finalization' -Group Startup
+function Set-CafeInlineLoadingMark($Label){
+    $Label.Padding=[Windows.Forms.Padding]::new(28,0,0,0)
+    $Label.Add_TextChanged({param($o,$e) try{if($o.Text -cne '  CAFE | Checking profile and updates...'){$o.Padding=[Windows.Forms.Padding]::Empty;$o.Invalidate()}}catch{}})
+    $Label.Add_Paint({
+        param($o,$e)
+        if($o.Text -cne '  CAFE | Checking profile and updates...' -or $o.ClientSize.Height -lt 22 -or $o.ClientSize.Width -lt 28){return}
+        $y=[int](($o.ClientSize.Height-22)/2)
+        $g=$e.Graphics;$save=$p=$null
+        try{$save=$g.Save()
+        $color=if([Windows.Forms.SystemInformation]::HighContrast){[Drawing.SystemColors]::WindowText}else{[Drawing.Color]::White}
+        $p=[Drawing.Pen]::new($color,1)
+        $g.SmoothingMode='AntiAlias';$g.DrawEllipse($p,3,$y,22,22);$g.DrawLine($p,9,($y+7),9,($y+15));$g.DrawLine($p,9,($y+7),13,($y+7));$g.DrawLine($p,9,($y+11),12,($y+11));$g.DrawArc($p,16,($y+7),5,8,45,270)}catch{}finally{if($p){try{$p.Dispose()}catch{}};if($save){try{$g.Restore($save)}catch{}}}
+    })
+}
 $footer=New-CafeLabel -Text '  CAFE | Checking profile and updates...' -FontSize 9
 $footer.ForeColor=$script:DashboardPalette.Muted
+if([Environment]::UserInteractive -and [Threading.Thread]::CurrentThread.GetApartmentState() -eq 'STA' -and -not ($env:CAFE_LAUNCHER_TEST_MODE -or $env:CAFE_WEB_ACTION -or $env:CAFE_HOME_ACTION -or $env:CAFE_HOME_PLAY_V2_ACTION)){try{Set-CafeInlineLoadingMark $footer}catch{$footer.Padding=[Windows.Forms.Padding]::Empty}}
 $root.Controls.Add($footer,0,3)
 function Complete-CafeStartupPart([bool]$Profile){
     if($Profile -and $script:ProfileRefreshStatus['FabMode'] -eq 'Checking'){$script:ProfileRefreshStatus['FabMode']='';if($script:SelectedProfile -eq 'FabMode'){Update-SelectedProfileCard 'FabMode'}}
@@ -14832,7 +14826,7 @@ $startupTimer.Add_Tick({
     Start-CafeInitialProfileRefresh
     Start-CafeLauncherUpdateCheckAsync
 })
-$form.Add_Paint({if($null -eq [CafeTimingTrace]::DashboardReadyMs){[CafeTimingTrace]::MarkDashboardReady();Close-CafeSplash;$startupTimer.Start()}})
+$form.Add_Paint({if($null -eq [CafeTimingTrace]::DashboardReadyMs){[CafeTimingTrace]::MarkDashboardReady();$startupTimer.Start()}})
 if($env:CAFE_STARTUP_STAGE_MARKERS -ceq '1'){$form.Add_Paint({Write-CafeStageMarker FirstPaint})}
 $form.Add_Shown({
     Complete-CafeTimingOperation -Id $script:CafeLauncherInitializationTimingId -Outcome 'Success'
@@ -14843,6 +14837,5 @@ if(Test-Path Function:Start-CafeGitHubCoreBackgroundUpdateBanner){$form.Add_Show
 Complete-CafeTimingOperation -Id $script:DashboardFinalizationTimingId -Outcome 'Success'
 Write-CafeStageMarker 'FormConstructed'
 try{[void]$form.ShowDialog()}finally{
-    Close-CafeSplash
     if(Get-Variable CafeStageStream -Scope Script -EA Ignore){try{$script:CafeStageStream.Dispose()}catch{}}
 }
