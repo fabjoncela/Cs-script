@@ -303,6 +303,7 @@ try{
             throw 'Standard-user test failed or did not report the required observation.'
         }
         $extraReceipt=if($Scenario -ceq 'Update'){'PASS: genuine newer Core UI launched and confirmed with prior verified version retained.'}
+            elseif($Scenario -ceq 'Rollback' -and $Manual282Review){'PASS: dispatched failure retained prior without reopen, distinct invocation reopened exact verified prior without retry.'}
             elseif($Scenario -ceq 'Rollback'){'PASS: genuine next Core failed its Windows launch and the prior verified UI reopened without retry.'}
             elseif($Scenario -cin @('EntryMaintenance','BackgroundRecoveryRestore')){'PASS: exact attended Core stable entry upgrade and restore opened the existing verified runtime through its real shortcut.'}
             elseif($Scenario -ceq 'BackgroundDecline'){'PASS: real verified background banner No kept the current UI and selection.'}
@@ -348,6 +349,7 @@ try{
             }
             if(@($safe|Where-Object {$_ -cmatch '^PHASE: matched 2026\.12\.24\.8 run 4 visible [0-9]+ settled [0-9]+ source (Backend|Mirror|LocalFallback|LocalPending) appPaint -?[0-9]+ appChecks -?[0-9]+$'}).Count -ne 1 -or $safe -cnotcontains 'PASS: exact matched verified active slot unavailable and retained baseline reopened without retry.'){throw 'Missing actual matched rollback'}
         }
+        if($Manual282Review -and $Scenario -ceq 'Rollback' -and @($safe|Where-Object {$_ -ceq 'PHASE: actual dispatched Core failure retained prior and did not reopen'}).Count -ne 1){throw 'Missing exact dispatched-failure retention observation.'}
         if($extraReceipt -and $safe -cnotcontains $extraReceipt){throw 'Missing required genuine two-version observation.'}
         if($background -and $Scenario -cne 'BackgroundRecoveryRestore' -and $safe -cnotcontains 'PASS: exact corrected Core stable entry upgraded while retaining its verified runtime and shortcut.'){throw 'Missing genuine corrected entry recovery observation.'}
     }finally{

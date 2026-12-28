@@ -1001,3 +1001,13 @@ verified window without retrying the failed candidate. The existing
 known-pre-dispatch fallback tests remain unchanged. New genuine hosted
 acceptance is required; failing first-run evidence does not authorize
 release publication.
+
+
+The second hosted run 52313452614 reached the actual dispatched-failure
+retention phase and exited its standard-user child successfully. The
+supervisor still expected the historical receipt, and its bounded log
+grammar rejected the new semicolon. The corrected closed receipt now
+uses an allowed comma and the exact manual 28.2 supervisor branch;
+the dedicated source fixture verifies Setup, Update, and both Rollback
+receipt labels against the actual producers and log grammar. Neither
+failed run constitutes publication authority.

@@ -94,7 +94,7 @@ foreach($bad in @($v2.Replace('V2','V1'),$v1.Replace('V1','V2'),$v2.Replace('das
 foreach($leaf in 'Test-CafeHostedCoreSetup.ps1','Invoke-CafeHostedCoreSetupChild.ps1'){
     $errors=$null;$tokens=$null;$ast=[Management.Automation.Language.Parser]::ParseFile((Join-Path $PSScriptRoot $leaf),[ref]$tokens,[ref]$errors)
     if($errors.Count){throw 'Manual Core review source parse failed'}
-    $guard=@($ast.FindAll({param($n) $n -is [Management.Automation.Language.IfStatementAst] -and $n.Extent.Text.StartsWith('if($Manual282Review -and')},$true))
+    $guard=@($ast.FindAll({param($n) $n -is [Management.Automation.Language.IfStatementAst] -and $n.Extent.Text.StartsWith('if($Manual282Review -and') -and $n.Extent.Text.Contains('Wrong exact manual Core 28.2 review inputs.')},$true))
     if($guard.Count -ne 1){throw 'Exact manual review gate missing or ambiguous'}
     $block=[scriptblock]::Create($guard[0].Extent.Text)
     $save=@{};foreach($k in 'GITHUB_ACTOR','GITHUB_TRIGGERING_ACTOR','GITHUB_RUN_ATTEMPT','CORE_MANUAL_REVIEW'){$save[$k]=[Environment]::GetEnvironmentVariable($k,'Process')}
@@ -166,3 +166,43 @@ try{
     }
 }finally{foreach($k in $save.Keys){[Environment]::SetEnvironmentVariable($k,$save[$k],'Process')}}
 'PASS: exact Windows prior API digest/bytes gate rejects mismatch before or after inert download.'
+
+# Producer/supervisor label agreement, including the actual bounded log grammar.
+# Evaluate only the supervisor's inert receipt expressions, not the hosted test.
+$asts=@{}
+foreach($leaf in 'Test-CafeHostedCoreSetup.ps1','Invoke-CafeHostedCoreSetupChild.ps1','Invoke-HostedCoreUpgradeTrial.ps1'){
+    $tokens=$null;$errors=$null
+    $asts[$leaf]=[Management.Automation.Language.Parser]::ParseFile((Join-Path $PSScriptRoot $leaf),[ref]$tokens,[ref]$errors)
+    if($errors.Count){throw 'Hosted receipt source parse failed'}
+}
+$super=$asts['Test-CafeHostedCoreSetup.ps1']
+$labels=@($super.FindAll({param($n) $n -is [Management.Automation.Language.StringConstantExpressionAst] -and $n.Value.StartsWith('^(?:PHASE|PASS|FAIL): ')},$true))
+if($labels.Count -ne 1){throw 'Expected exactly one closed hosted log grammar'}
+$grammar=$labels[0].Value
+$assign=@{}
+foreach($name in 'setupReceipt','extraReceipt'){
+    $found=@($super.FindAll({param($n) $n -is [Management.Automation.Language.AssignmentStatementAst] -and $n.Left.Extent.Text -ceq ('$'+$name)},$true))
+    if($found.Count -ne 1){throw 'Expected exactly one supervisor receipt expression'}
+    $assign[$name]=[scriptblock]::Create($found[0].Extent.Text+'; $'+$name)
+}
+$childStrings=@($asts['Invoke-CafeHostedCoreSetupChild.ps1'].FindAll({param($n) $n -is [Management.Automation.Language.StringConstantExpressionAst]},$true)|ForEach-Object Value)
+$trialStrings=@($asts['Invoke-HostedCoreUpgradeTrial.ps1'].FindAll({param($n) $n -is [Management.Automation.Language.StringConstantExpressionAst]},$true)|ForEach-Object Value)
+$Manual282Review=$true
+$repairHandoff=$false;$statusAcceptance=$false
+foreach($Scenario in 'Setup','Update','Rollback'){
+    $Published=$Scenario -cne 'Setup'
+    $setupLabel=& $assign.setupReceipt
+    $extraLabel=& $assign.extraReceipt
+    if($setupLabel -cnotmatch $grammar -or @($childStrings|Where-Object {$_ -ceq $setupLabel}).Count -ne 1){throw 'Setup receipt producer or bounded grammar disagrees'}
+    if($Scenario -ceq 'Setup'){
+        if($extraLabel){throw 'Setup unexpectedly requires extra receipt'}
+    }elseif($extraLabel -cnotmatch $grammar -or @($trialStrings|Where-Object {$_ -ceq $extraLabel}).Count -ne 1){
+        throw 'Two-version receipt producer or bounded grammar disagrees'
+    }
+}
+$phase='PHASE: actual dispatched Core failure retained prior and did not reopen'
+if($phase -cnotmatch $grammar -or @($trialStrings|Where-Object {$_ -ceq $phase}).Count -ne 1){throw 'Dispatched failure phase disagrees with log filter'}
+$Manual282Review=$false;$Scenario='Rollback'
+$legacyLabel=& $assign.extraReceipt
+if($legacyLabel -cnotmatch $grammar -or @($trialStrings|Where-Object {$_ -ceq $legacyLabel}).Count -ne 1){throw 'Historical rollback receipt changed'}
+'PASS: Setup, Update, manual dispatched-failure Rollback and historical Rollback exact producer/supervisor receipts survive the closed log grammar.'
