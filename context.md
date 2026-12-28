@@ -531,3 +531,11 @@ uses three disjoint, concurrent read-only archive workers with a closed
 all-success join before existing independent verifier/root and proof checks.
 No protected review or downstream build, cryptographic, enrollment, or
 publication gate is removed. Hosted timing and acceptance remain separate.
+
+**Runner protected-inventory acceleration (review source):** The existing
+[exact retained publisher](web-runner/retained-publisher/HOSTED-PROTECTED-ROUTE.md#bounded-read-only-release-inventory-acceleration-review-source)
+reads independent numbered metadata pages in bounded groups of four, drains
+and validates every request, and checks closing first-page identity. The
+complete fresh inventory, proof, genuine reviewer, numeric release mutation
+ordering and no-retry fences remain. This source/local fixture work neither
+arms nor publishes Runner 0.7.18; actual hosted publication timing is unknown.
