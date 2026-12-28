@@ -52,10 +52,12 @@ if($Manual282Review -and ($env:GITHUB_ACTOR -cne 'fabjoncela' -or $env:GITHUB_TR
 }
 if(($lazyToolsReview -or ($lazySettingsReview -and -not $Manual282Review)) -and (-not $IndependentStartupReview -or -not $DiagnosticStagesReview -or -not $Post370ComparisonReview -or $MatchedStartupReview -or $CombinedFunctionalReview -or $Scenario -cne 'Setup' -or $Published -or -not $RequireFreshBackend -or $env:GITHUB_ACTOR -cne 'fabjoncela')){throw 'Wrong exact lazy tab comparison reviewer.'}
 $splashCandidateSource='75374d24dc44967bd4273fb01dd5d3f04715636a' # Exact merged splash candidate source.
+$inlineSplashSource='b06dada5f4ddfb99d2c0775122f2371801d10ba8' # Independently verified Core28.4 retained build.
 if($SplashComparisonReview -and ($splashCandidateSource -cnotmatch '\A[a-f0-9]{40}\z' -or -not $Post370ComparisonReview -or -not $IndependentStartupReview -or -not $DiagnosticStagesReview -or $MatchedStartupReview -or $CombinedFunctionalReview -or $Manual282Review -or $Entry273Review -or $Repair273Review -or
    -not $RequireFreshBackend -or $Scenario -cne 'Setup' -or $env:GITHUB_ACTOR -cne 'fabjoncela' -or $env:GITHUB_TRIGGERING_ACTOR -cne 'fabjoncela' -or $env:GITHUB_RUN_ATTEMPT -cne '1' -or
    -not (($Published -and $FirstVersion -ceq '2026.12.28.2' -and $FirstSource -ceq 'b32b7c1bc2d9e2c480c648de003afd355829b31d') -or
-         (-not $Published -and $FirstVersion -ceq '2026.12.28.3' -and $FirstSource -ceq $splashCandidateSource)))){throw 'Wrong exact Core splash comparison reviewer.'}
+         (-not $Published -and $FirstVersion -ceq '2026.12.28.3' -and $FirstSource -ceq $splashCandidateSource) -or
+         (-not $Published -and $FirstVersion -ceq '2026.12.28.4' -and $inlineSplashSource -cmatch '\A[a-f0-9]{40}\z' -and $FirstSource -ceq $inlineSplashSource)))){throw 'Wrong exact Core splash comparison reviewer.'}
 if($Post370ComparisonReview -and -not $SplashComparisonReview -and (-not $IndependentStartupReview -or -not $DiagnosticStagesReview -or $MatchedStartupReview -or $CombinedFunctionalReview -or $Scenario -cne 'Setup' -or -not $RequireFreshBackend -or $env:GITHUB_ACTOR -cne 'fabjoncela' -or
        -not (($Published -and $FirstVersion -ceq '2026.12.25.3' -and $FirstSource -ceq 'e2f6603aa53de71f3bdcd5db4e2a8c3ad24ac5ea') -or
              (-not $Published -and (($FirstVersion -ceq '2026.12.26.1' -and $FirstSource -ceq '2a20e9f41fdb992a6cea383fd09bf736663f08a9') -or $lazyToolsReview -or $lazySettingsReview))))){throw 'Wrong exact Post370 comparison reviewer.'}

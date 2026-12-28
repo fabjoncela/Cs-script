@@ -121,7 +121,7 @@ foreach($leaf in 'Test-CafeHostedCoreSetup.ps1','Invoke-CafeHostedCoreSetupChild
         foreach($k in $save.Keys){[Environment]::SetEnvironmentVariable($k,$null,'Process')}
         $SplashComparisonReview=$true;$IndependentStartupReview=$true;$DiagnosticStagesReview=$true;$Post370ComparisonReview=$true;$RequireFreshBackend=$true
         $MatchedStartupReview=$false;$CombinedFunctionalReview=$false;$Manual282Review=$false;$Entry273Review=$false;$Repair273Review=$false;$Scenario='Setup'
-        $splashCandidateSource='75374d24dc44967bd4273fb01dd5d3f04715636a';$Published=$false;$FirstVersion='2026.12.28.3';$FirstSource=$splashCandidateSource
+        $splashCandidateSource='75374d24dc44967bd4273fb01dd5d3f04715636a';$inlineSplashSource='b06dada5f4ddfb99d2c0775122f2371801d10ba8';$Published=$false;$FirstVersion='2026.12.28.3';$FirstSource=$splashCandidateSource
         if($isSupervisor){
             try{& $block;throw 'Unexpected absent supervisor identity admission'}catch{if($_.Exception.Message -cne 'Wrong exact Core splash comparison reviewer.'){throw}}
             $env:GITHUB_ACTOR='fabjoncela';$env:GITHUB_TRIGGERING_ACTOR='fabjoncela';$env:GITHUB_RUN_ATTEMPT='1'
@@ -138,9 +138,28 @@ foreach($leaf in 'Test-CafeHostedCoreSetup.ps1','Invoke-CafeHostedCoreSetupChild
         # An injected environment cannot grant authority to wrong child source.
         $env:GITHUB_ACTOR='fabjoncela';$env:GITHUB_TRIGGERING_ACTOR='fabjoncela';$env:GITHUB_RUN_ATTEMPT='1'
         $Published=$true;$FirstSource='0'*40;try{& $block;throw 'Unexpected wrong source admission'}catch{if($_.Exception.Message -cne 'Wrong exact Core splash comparison reviewer.'){throw}}
+        $Published=$false;$FirstVersion='2026.12.28.4';$FirstSource=$splashCandidateSource;try{& $block;throw 'Unexpected historical source admission for inline splash'}catch{if($_.Exception.Message -cne 'Wrong exact Core splash comparison reviewer.'){throw}}
+        $FirstSource=$inlineSplashSource;& $block
+        $Published=$true;try{& $block;throw 'Unexpected published inline candidate admission'}catch{if($_.Exception.Message -cne 'Wrong exact Core splash comparison reviewer.'){throw}}
     }finally{foreach($k in $save.Keys){[Environment]::SetEnvironmentVariable($k,$save[$k],'Process')}}
 }
 'PASS: exact supervisor owner/attempt guards and clean-environment alternate-credential child role guards, without account or proof actions.'
+# Closed failure classifications only; no actual running process or desktop
+# window is accessed by these fixtures.
+foreach($row in @(
+    @{args=@($false,$false,$false,$false);result='NoMatchedVisibleWindow'},
+    @{args=@($false,$false,$false,$true);result='OtherWindowOnly'},
+    @{args=@($true,$false,$false,$true);result='MainVisibleNotSelected'},
+    @{args=@($false,$true,$false,$false);result='MainOffscreen'},
+    @{args=@($true,$false,$true,$true);result='KnownStartupErrorWindow'})){
+    $valuesForFailure=$row.args;$actual=Resolve-CafeHostedSplashWindowFailure @valuesForFailure
+    if($actual -cne $row.result){throw 'Wrong closed splash failure category'}
+}
+if((Get-CafeHostedSplashLaunchFailure $false @() 'inert' 'inert') -cne 'PayloadNotObserved' -or
+    (Get-CafeHostedSplashLaunchFailure $true @() 'inert' 'inert') -cne 'PayloadNoLongerObserved' -or
+    (Get-CafeHostedSplashLaunchFailure $true @(1,2) 'inert' 'inert') -cne 'AmbiguousPayload'){throw 'Wrong closed splash payload category'}
+if($ast.Extent.Text -notmatch '(?s)if\(-not \$gui\)\{\s+# One bounded read-only snapshot.*?Get-CafeHostedSplashLaunchFailure.*?throw ''Exact managed startup window absent'''){throw 'Failure diagnosis must not admit a missing main window'}
+'PASS: closed splash failure categories and missing-window rejection preserved (source fixtures only).'
 'PASS: splash comparison uses first exact measured launch then two repeats; no premeasurement window in its branch (source fixture only).'
 'PASS: exact independent and matched startup hosted workflow, owner, version, scenario and source refusals before any file or account work.'
 

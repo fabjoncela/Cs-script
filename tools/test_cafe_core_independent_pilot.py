@@ -36,6 +36,32 @@ class ReviewTests(unittest.TestCase):
             for diagnostic,comparison,functional,post370 in ((True,False,False,False),(False,False,False,False),(True,True,False,False),(True,False,True,False),(True,False,False,True)):
                 with self.assertRaises(ValueError):
                     prepare_review(Fake(),SPLASH_VERSION,SOURCE,RUN,candidate,diagnostic,comparison,functional,post370,True)
+    def test_inline_splash_lane_has_distinct_exact_build(self):
+        from cafe_core_independent_pilot import INLINE_SPLASH_VERSION, INLINE_SPLASH_RECEIPT, INLINE_SPLASH_SOURCE, SPLASH_RECEIPT, SPLASH_BASE_VERSION, SPLASH_BASE_SOURCE, SPLASH_BASE_PINS
+        self.assertEqual(INLINE_SPLASH_VERSION,"2026.12.28.4")
+        self.assertEqual(INLINE_SPLASH_SOURCE,"b06dada5f4ddfb99d2c0775122f2371801d10ba8")
+        receipt=INLINE_SPLASH_RECEIPT
+        self.assertEqual(decode_receipt(json.dumps(receipt)),receipt)
+        run=str(receipt["runId"])
+        self.assertEqual(run,"52369275326")
+        info={**INFO,"prior_version":SPLASH_BASE_VERSION,"prior_source":SPLASH_BASE_SOURCE,
+              "artifact_id":str(receipt["artifactId"]),"artifact_sha":receipt["artifactSha256"],
+              "setup_artifact_id":str(receipt["setupArtifactId"]),"setup_artifact_sha":receipt["setupArtifactSha256"]}
+        f=Fake()
+        f.rows={"actions/runs/"+run:{"run_attempt":1,"actor":{"login":"fabjoncela"},"triggering_actor":{"login":"fabjoncela"}},
+                **{"releases/tags/"+tag:{"immutable":True,"assets":[{"name":name,"digest":"sha256:"+digest} for name,digest in pins.items()]} for tag,pins in SPLASH_BASE_PINS.items()}}
+        f.extra_jobs=[{"name":name,"conclusion":"skipped","run_attempt":1} for name in ("publish-home","continue-routine")]
+        # Mocked API is a closed gate fixture only, not actual admission.
+        with patch("cafe_core_independent_pilot.prepare",return_value=info):
+            self.assertEqual(prepare_review(f,INLINE_SPLASH_VERSION,INLINE_SPLASH_SOURCE,run,receipt,True,False,False,False,True),info)
+            for bad in (SPLASH_RECEIPT,{**receipt,"runtimeSha256":"0"*64},{**receipt,"runAttempt":2}):
+                with self.assertRaises(ValueError):
+                    prepare_review(f,INLINE_SPLASH_VERSION,INLINE_SPLASH_SOURCE,run,bad,True,False,False,False,True)
+            with self.assertRaises(ValueError):
+                prepare_review(f,"2026.12.28.3",receipt["source"],run,receipt,True,False,False,False,True)
+            f.rows["actions/runs/"+run]["triggering_actor"]["login"]="github-actions[bot]"
+            with self.assertRaises(ValueError):
+                prepare_review(f,INLINE_SPLASH_VERSION,INLINE_SPLASH_SOURCE,run,receipt,True,False,False,False,True)
     def test_splash_exact_build_only_receipt_and_prior_proof(self):
         from cafe_core_independent_pilot import SPLASH_VERSION, SPLASH_SOURCE, SPLASH_BASE_VERSION, SPLASH_BASE_SOURCE, SPLASH_BASE_PINS, SPLASH_RECEIPT
         self.assertIsNotNone(SPLASH_RECEIPT)
