@@ -85,6 +85,28 @@ class DashboardTests(unittest.TestCase):
         self.assertEqual(d.promotion(api, HOME, [succeeded])["state"], "UnknownPromotionJobEvidence")
         self.assertEqual(d.promotion(api, HOME, [dict(base, display_title="evil|prompt")])["state"], "Unknown")
 
+    def test_runner_dispatch_failure_separate_from_no_child_or_review(self):
+        runner = next(c for c in d.COMPONENTS if c.key == "runner")
+        actual_owner = {"login": "fabjoncela", "id": 99296979}
+        run_row = run(HOME.build, "2026.12.29.1", 190, head_branch="main",
+                      path=".github/workflows/" + d.RUNNER_DISPATCH,
+                      display_title=d.RUNNER_DISPATCH_TITLE, status="completed", conclusion="failure",
+                      actor=actual_owner, triggering_actor=actual_owner)
+        api = FakeAPI()
+        job = {"name": "dispatch", "run_attempt": 1, "status": "completed", "conclusion": "failure",
+               "steps": [{"name": d.RUNNER_DISPATCH_STEP, "status": "completed", "conclusion": "failure"}]}
+        api.page("actions/runs/190/attempts/1/jobs", [job], "jobs")
+        dispatcher = d.runner_dispatcher(api, [run_row])
+        self.assertEqual(dispatcher["state"], "DispatcherStepFailed")
+        self.assertTrue(dispatcher["url"].endswith("/190"))
+        self.assertEqual(d.promotion(api, runner, [])["state"], "Unknown")
+        self.assertNotIn("review_url", dispatcher)
+        self.assertNotIn("steps", dispatcher)
+        self.assertEqual(d.runner_dispatcher(api, [dict(run_row, actor={"login": "stranger"})])["state"], "Unknown")
+        self.assertEqual(d.runner_dispatcher(api, [dict(run_row, run_attempt=2)])["state"], "Unknown")
+        api.page("actions/runs/190/attempts/1/jobs", [dict(job, run_attempt=2)], "jobs")
+        self.assertEqual(d.runner_dispatcher(api, [run_row])["state"], "DispatcherFailed")
+
     def test_published_metadata_never_claims_install_and_rejects_bad_source(self):
         api = FakeAPI(); item = release(d.versions.HOME, "2026.12.28.5", id=123)
         tag = item["tag_name"]; api.data[f"git/ref/tags/{tag}"] = {"ref": "refs/tags/" + tag, "object": {"type": "commit", "sha": SHA}}
@@ -97,7 +119,7 @@ class DashboardTests(unittest.TestCase):
 
     def test_bounded_readonly_metadata_and_json_projection(self):
         api = FakeAPI()
-        workflows = {c.build.workflow for c in d.COMPONENTS if c.build} | {c.promotion for c in d.COMPONENTS if c.promotion}
+        workflows = {c.build.workflow for c in d.COMPONENTS if c.build} | {c.promotion for c in d.COMPONENTS if c.promotion} | {d.RUNNER_DISPATCH}
         for wf in workflows:
             api.data[f"actions/workflows/{wf}/runs?event=workflow_dispatch&per_page={d.RECENT}&page=1"] = {"workflow_runs": []}
         api.page("releases", [])

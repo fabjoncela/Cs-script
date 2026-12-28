@@ -56,6 +56,9 @@ class Component:
 DATE = r"([0-9]{4}\.[0-9]{2}\.[0-9]{2}\.[1-9][0-9]{0,8})"
 CORE_PROMOTE = "cafe-core-github-promote.yml"
 HOME_PROMOTE = "cafe-home-github-promote.yml"
+RUNNER_DISPATCH = "web-runner-retained-dispatch.yml"
+RUNNER_DISPATCH_TITLE = "Request protected Runner 0.7.18 retained publisher"
+RUNNER_DISPATCH_STEP = "Dispatch only exact one-shot protected candidate"
 COMPONENTS = (
     Component("core", "Managed Cafe", versions.CORE, CORE_BUILD, CORE_PROMOTE, "cafe-core-production", r"Promote Cafe Core (?:Runtime|Both|RoutineBoth) " + DATE),
     Component("setup", "Core setup", versions.SETUP, SETUP_BUILD, CORE_PROMOTE, "cafe-core-production", r"Promote Cafe Core (?:Setup|Both|RoutineBoth) " + DATE),
@@ -313,6 +316,43 @@ def promotion(api, component, runs):
     return out
 
 
+def runner_dispatcher(api, runs):
+    """Separate owner dispatch evidence; never infer child admission or cause."""
+    if runs is None:
+        return unknown("Runner dispatcher inventory unavailable")
+    def owner(row):
+        return isinstance(row, dict) and row.get("login") == "fabjoncela" and row.get("id") == 99296979
+    exact = [r for r in runs if observed_run(r, RUNNER_DISPATCH, "main")
+             and r.get("display_title") == RUNNER_DISPATCH_TITLE and r["run_attempt"] == 1
+             and owner(r.get("actor")) and owner(r.get("triggering_actor"))]
+    if not exact:
+        return unknown("No exact recent owner dispatcher observed")
+    run = max(exact, key=lambda row: row["id"])
+    state = current_run_state(run)
+    out = run_projection(run, "0.7.18", "Dispatcher" + state)
+    out["workflow_source"] = out.pop("source")
+    if state not in ("Failed", "RunSucceededUnverified"):
+        return out
+    try:
+        jobs = versions.paginate(api, f"actions/runs/{run['id']}/attempts/1/jobs", "jobs")
+        selected = [j for j in jobs if j.get("name") == "dispatch"]
+        if len(selected) != 1 or type(selected[0].get("run_attempt")) is not int or selected[0]["run_attempt"] != 1:
+            return out
+        job = selected[0]
+        steps = job.get("steps")
+        if job.get("status") != "completed" or not isinstance(steps, list):
+            return out
+        step = [x for x in steps if isinstance(x, dict) and x.get("name") == RUNNER_DISPATCH_STEP]
+        if len(step) == 1 and step[0].get("status") == "completed":
+            if state == "Failed" and job.get("conclusion") == "failure" and step[0].get("conclusion") == "failure":
+                out["state"] = "DispatcherStepFailed"
+            elif state == "RunSucceededUnverified" and job.get("conclusion") == "success" and step[0].get("conclusion") == "success":
+                out["state"] = "DispatcherSucceeded"
+    except OBSERVATION_ERRORS:
+        pass
+    return out
+
+
 def previous_controller_build(api, component, runs, current):
     # A runtime-only Home dispatch may legitimately omit the Controller. Keep
     # the most recent observed attempt honest and separately retain old build evidence.
@@ -333,7 +373,7 @@ def previous_controller_build(api, component, runs, current):
     return unknown("No previous verified Controller build in bounded recent observations")
 
 def collect(api, now=None):
-    workflows = sorted({c.build.workflow for c in COMPONENTS if c.build} | {c.promotion for c in COMPONENTS if c.promotion})
+    workflows = sorted({c.build.workflow for c in COMPONENTS if c.build} | {c.promotion for c in COMPONENTS if c.promotion} | {RUNNER_DISPATCH})
     with ThreadPoolExecutor(max_workers=5) as pool:
         runs_f = {w: pool.submit(recent_runs, api, w) for w in workflows}
         releases_f = pool.submit(versions.paginate, api, "releases")
@@ -349,13 +389,15 @@ def collect(api, now=None):
                       "promotion": promotion(api, c, runs.get(c.promotion)),
                       "published": published(api, releases, c.release),
                       "installed": unknown("GitHub has no fresh independently verified paired-PC observation")}
+            if c.key == "runner":
+                result["dispatcher"] = runner_dispatcher(api, runs[RUNNER_DISPATCH])
             if c.key == "controller":
                 result["last_verified_build"] = previous_controller_build(api, c, runs[c.build.workflow], observed)
             return result
         rows = list(pool.map(row, COMPONENTS))
     now = now or datetime.now(timezone.utc)
     return {"schema": 1, "repository": REPO, "checked_at": now.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
-            "scope": f"Latest version among up to {RECENT} recent tagged build dispatches per workflow; latest matching promotion dispatch; exact retained Runner 0.7.18; full bounded published metadata inventory. Metadata only, no device/install/proof-byte acceptance.",
+            "scope": f"Latest version among up to {RECENT} recent tagged build dispatches per workflow; latest matching promotion dispatch; exact retained Runner 0.7.18 and separate owner dispatch; full bounded published metadata inventory. Metadata only, no device/install/proof-byte acceptance.",
             "components": rows}
 
 
@@ -373,6 +415,9 @@ def markdown(report):
              "| Component | Candidate | Promotion | Published | Installed |", "| --- | --- | --- | --- | --- |"]
     for row in report["components"]:
         values = [field(row[key]) for key in ("candidate", "promotion", "published", "installed")]
+        dispatch = row.get("dispatcher")
+        if dispatch and dispatch.get("run_id"):
+            values[1] += "; request: " + field(dispatch)
         prior = row.get("last_verified_build")
         if prior and prior.get("run_id") != row["candidate"].get("run_id"):
             values[0] += "; last verified: " + field(prior)
