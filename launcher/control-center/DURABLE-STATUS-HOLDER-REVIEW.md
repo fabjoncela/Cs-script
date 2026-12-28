@@ -74,9 +74,9 @@ and VerifiedHolderProofBytes. The generated holder itself reauthenticates
 the actual independently attested holder subject from the separate
 cafe-control-center-durable-status-holder-build.yml main workflow using the
 fixed independently admitted pins and verifier, then checks the real host,
-manifest and companion proofs again. That future holder-build workflow,
-exact host and holder review coordinates, and owner admission are not
-supplied by this source review. Local digest or a fabricated self assertion
+manifest and companion proofs again. The separate holder-build workflow source now exists, but exact actual
+host and holder review coordinates, retained proofs and owner admission are
+not supplied by this source review. Local digest or a fabricated self assertion
 does not substitute for an actual proof. If genuine self proof succeeds but
 companion/host preflight fails, a fixed read-only Unknown refusal form
 shows BundleChanged; no unverified companion executes, no retry is started,
@@ -110,3 +110,46 @@ runtime versions, stale history and readable redacted diagnostics, and
 static safe Unknown dependency refusal form. It does not invoke a native
 host, use a real candidate attestation or inspect the installed owner state.
 Actual hosted proof, paired acceptance and owner migration remain separate.
+
+
+## Separate hosted holder build-only route (review source)
+
+The distinct cafe-control-center-durable-status-holder-build.yml workflow
+now accepts an explicit first-attempt owner-only dispatch on exact reviewed
+main source. The dispatch inputs are:
+
+    approved_source_sha
+    approved_native_plan_sha256
+    native_input_plan_json
+    confirmation = BUILD-DURABLE-STATUS-HOLDER-NO-INSTALL
+
+The plan must be independently selected and approved only after an actual
+successful native producer run is retained, not synthesized from local
+source. The hosted preparation makes actual authenticated fixed GETs for the
+native run, numeric artifact, complete selected run inventory, exact two-job
+and required candidate-step outcomes and source ancestry, plus the known
+unchanged .28.3 companion run, tag, archive and historical job evidence.
+Exact provider owner/repository identity, first attempt, main source,
+success, complete numeric artifact digest/length and nonexpiry must agree.
+A failed, skipped, unexpected or changed read refuses. It downloads only
+those two exact numeric archives and a fixed public independently pinned
+CLI/root pair, extracts only the closed expected leaf members, verifies all
+exact bytes and transfers no provider token into the WinPS5.1 generator.
+
+The generator repeats actual independent held cryptographic host/manifest
+and companion subject verification before creating source. The fixed
+candidate step attests only the generated holder subject, and an independent
+pinned-CLI readback verifies that exact holder against the actual reviewed
+main workflow source and closed two-file inventory. Retained output is only
+CafeControlCenterDurableStatusHolder.ps1 and durable-holder-proof.jsonl.
+No production environment, release API write, owner capture, activation,
+installation, startup, shortcut or component control; actual hosted proof
+is still separate from independently reviewed paired admission.
+
+The hosted review fixture uses typed inert provider rows, rejects wrong
+owner/attempt/workflow/lineage/artifact/job/step evidence and exercises
+bounded exact disposable ZIP extraction/refusal. Ordinary local and PR
+execution of the real preparation, generation and proof readback scripts
+refuses before hosted acquisition. Read-only actual historical companion
+run/artifact/tag/job metadata independently passed on December 29; the
+native producer and holder hosted runs are not claimed from these tests.
