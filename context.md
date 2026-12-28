@@ -35,10 +35,38 @@ Start with [architecture and maintenance](docs/CAFE-MAINTENANCE.md) for ownershi
 ## Developer command reference
 
 Run in the **Cs-script repository root**, using Windows PowerShell 5.1 for
-PowerShell fixtures (not PowerShell 7). These are existing commands, not a
-new wrapper. Select the tests for the changed component rather than running
+PowerShell fixtures (not PowerShell 7). The fixed dev.ps1 wrapper reuses the
+existing commands below. Select the tests for the changed component rather than running
 unrelated suites repeatedly. Stop on nonzero exit, inspect the actual
 failure, and keep source/fixture/build/published/installed evidence separate.
+
+**Short wrapper commands (no prompts or operational authority):**
+
+```powershell
+.\dev.ps1 help
+.\dev.ps1 check
+.\dev.ps1 status
+.\dev.ps1 status -Online
+.\dev.ps1 test -Component Portable
+.\dev.ps1 test -Component Home
+.\dev.ps1 build -Component Runner
+.\dev.ps1 release
+.\dev.ps1 release -Online
+```
+
+The default check is local: CRLF-aware Git diff, exact working/staged canonical
+source and embedded packer parity, context freshness and PowerShell source checks. Status uses the local known origin/main ref;
+explicit Online refreshes that tracking ref and reads GitHub. Release is
+only the managed plan and portable version dry-run (Online adds read-only
+release metadata). Build accepts Runner only and returns an unsigned unique
+TEMP output; Core/Home require their separate verified build workflow. Test
+requires a component from help and runs the fixed relevant existing fixtures.
+No command publishes, installs, starts Cafe, creates a release tag or
+dispatches a workflow. Online commands require an already authorized gh.exe
+on PATH; they do not ask for or expose credentials. Use
+tools/Test-DevCommands.ps1 for the actual local wrapper fixture.
+
+Direct commands remain available when a narrower underlying test is useful.
 
 **Check the checkout and generated metadata:**
 
@@ -50,6 +78,10 @@ git log -1 --oneline origin/main
 git diff --stat origin/main...HEAD
 git -c core.whitespace=cr-at-eol diff --check
 git -c core.whitespace=cr-at-eol diff --cached --check
+py -B tools/cafe_portable_source.py check
+py -B tools/cafe_portable_source.py check --index
+py -B shared-features/pack_sources.py --check
+py -B shared-features/pack_sources.py --check-index
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\tools\Update-Context.ps1 -Check
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\tools\Test-ContextFreshness.ps1
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\tools\Test-CafePowerShellReservedWrites.ps1
