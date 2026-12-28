@@ -930,5 +930,7 @@ Qualify current and previous exact retained Controller artifacts against current
 and previous immutable Home releases before claiming installed-version
 compatibility. Ordinary runtime features must not require a Controller rebuild.
 Hosted matrix proof/ABI/projection is not actual paired owner acceptance. See
-launcher/control-center/native/INSTALLED-PROOF-BUILD-PLAN.md. Actual local Center
+launcher/control-center/native/INSTALLED-PROOF-BUILD-PLAN.md and the
+[exact Home 27.4 owner admission review](launcher/control-center/native/INSTALLED274-OWNER-ADMISSION-REVIEW.md).
+The latter is a build-only candidate record, not invocation authority. Actual local Center
 admission and standalone uninstall remain separately gated.
