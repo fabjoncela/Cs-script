@@ -41,6 +41,7 @@ if($run.id -ne $runId -or $run.run_attempt -ne 1 -or $run.head_branch -cne $tag 
    $a.workflow_run.repository_id -ne $run.repository.id -or $a.workflow_run.head_repository_id -ne $run.head_repository.id -or
    $match.Count -ne 1 -or $match[0].id -ne $artifactId){throw 'Exact controller build/tag/artifact metadata mismatch.'}
 $jobs=Read-Api "actions/runs/$runId/jobs?per_page=100"
+if($jobs.total_count -ne 4 -or @($jobs.jobs).Count -ne 4){throw 'Unexpected Controller candidate job inventory.'}
 foreach($name in 'fixtures','candidate','publish-home','continue-routine'){
     $expected=if($name -cin @('fixtures','candidate')){'success'}else{'skipped'}
     $j=@($jobs.jobs|Where-Object name -ceq $name)

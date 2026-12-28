@@ -44,6 +44,39 @@ try{
     $proof=& $exe --verify-fixed-bundle
     if($LASTEXITCODE -ne 0 -or $proof -cne 'DurableInstalledProofBundleVerifiedReviewOnly'){throw 'Actual native resource validator failed.'}
     $asm=[Reflection.Assembly]::Load([IO.File]::ReadAllBytes($exe))
+    # The actual new exclusive lock fence must accept the already exclusive
+    # held leaf, refuse another lock and preserve the canonical leaf ancestry.
+    $lockType=$asm.GetType('CafeLauncher.CenterNative.DurableInstalledExclusiveLockIdentity',$true)
+    $ap=Join-Path $root 'activity.lock';$other=Join-Path $root 'other.lock'
+    foreach($p in $ap,$other){[IO.File]::WriteAllBytes($p,[byte[]]@(1));$files.Add($p)}
+    $lf=$lockType::Hold($ap);$la=$null;$lb=$null
+    try{
+        $la=[IO.FileStream]::new($ap,'Open','ReadWrite','None');$lb=[IO.FileStream]::new($other,'Open','ReadWrite','None')
+        if(-not $lf.Matches($la) -or $lf.Matches($lb)){throw 'Actual closed exclusive lock identity rejected or misbound.'}
+        $blocked=$false
+        try{$swap=[IO.FileStream]::new($ap,'Open','Read','Read');$swap.Dispose()}catch [IO.IOException]{$blocked=$true}
+        if(-not $blocked){throw 'Exclusive lock read-sharing unexpectedly allowed.'}
+        $la.Dispose();$la=$null
+        $lf.Dispose()
+        # Path-reuse with a new file identity between captures must refuse.
+        $oldPath=Join-Path $root 'old.activity.lock';[IO.File]::Move($ap,$oldPath);$files.Add($oldPath)
+        [IO.File]::WriteAllBytes($ap,[byte[]]@(1))
+        $replacement=$lockType::Hold($ap)
+        try{
+            $la=[IO.FileStream]::new($ap,'Open','ReadWrite','None')
+            if(-not $replacement.Matches($la) -or $replacement.SameIdentity($lf)){throw 'Replacement existing lock identity accepted.'}
+        }finally{$replacement.Dispose()}
+    }finally{if($lb){$lb.Dispose()};if($la){$la.Dispose()};$lf.Dispose()}
+    $ip=Join-Path $root 'install.lock';[IO.File]::WriteAllBytes($ip,[byte[]]@(1));$files.Add($ip)
+    $ifence=$lockType::Hold($ip);$ih=$null
+    try{$ih=[IO.FileStream]::new($ip,'Open','Read','None');if(-not $ifence.Matches($ih)){throw 'Read-only existing install lock refused.'}}
+    finally{if($ih){$ih.Dispose()};$ifence.Dispose()}
+    $hl=Join-Path $root 'linked.lock';$alias=Join-Path $root 'linked.alias'
+    [IO.File]::WriteAllBytes($hl,[byte[]]@(1));$files.Add($hl)
+    $null=New-Item -ItemType HardLink -Path $alias -Target $hl -ErrorAction Stop;$files.Add($alias)
+    $hf=$lockType::Hold($hl);$hh=$null
+    try{$hh=[IO.FileStream]::new($hl,'Open','Read','None');if($hf.Matches($hh)){throw 'Aliased lock identity accepted.'}}
+    finally{if($hh){$hh.Dispose()};$hf.Dispose()}
     $t=$asm.GetType('CafeLauncher.CenterNative.NativeDurableInstalledCapture',$true)
     $flags=[Reflection.BindingFlags]'Static,NonPublic';$fresh=$t.GetMethod('IsFreshInstalledReceipt',$flags);$failure=$t.GetMethod('IsClosedUnavailableReceipt',$flags)
     $ticks=[DateTime]::UtcNow.Ticks

@@ -52,7 +52,7 @@ $verifierPin='0f91a3524706cd8dd4842ba269d972952683e5380dbf73c86330195e7a6e8cab';
 $legacyInventoryPin='782ff8488096a288de4ccdaf4135ab2a235254200120ef72e842793e6e8cfd25'
 $paths=& $install {Assert-CenterCurrentUser}
 $root=$paths.Root;$center=Join-Path $root 'ControlCenter';$managed=Join-Path $root 'Managed'
-$stage='OwnerDesktop';$leases=[Collections.Generic.List[IO.FileStream]]::new();$owned=$null;$bound=$null;$activity=$null;$centerLock=$null;$actor=$null
+$stage='OwnerDesktop';$leases=[Collections.Generic.List[IO.FileStream]]::new();$owned=$null;$bound=$null;$activity=$null;$centerLock=$null;$actor=$null;$scopeFences=@{};$scopeFiles=@()
 function DigestBytes([byte[]]$Bytes){
     $h=[Security.Cryptography.SHA256]::Create()
     try{return [BitConverter]::ToString($h.ComputeHash($Bytes)).Replace('-','').ToLowerInvariant()}finally{$h.Dispose()}
@@ -181,7 +181,7 @@ try{
     $stage='IndependentState';if(-not(Test-NoIndependentState)){return 'IndependentState'}
     $stage='CompanionProofs'
     $verifier=Join-Path $root 'GitHubTrust\Home\gh.exe';$trustedRoot=Join-Path $root 'GitHubTrust\Home\trusted-root.jsonl'
-    $null=Hold-Exact $verifier 'gh.exe' 128MB $verifierPin;$null=Hold-Exact $trustedRoot 'trusted-root.jsonl' 2MB $rootPin
+    $verifierLease=Hold-Exact $verifier 'gh.exe' 128MB $verifierPin;$rootLease=Hold-Exact $trustedRoot 'trusted-root.jsonl' 2MB $rootPin
     $sig=Get-AuthenticodeSignature -LiteralPath $verifier
     if($sig.Status -ne 'Valid' -or $sig.SignatureType -ne 'Authenticode' -or -not $sig.SignerCertificate){throw 'Independent verifier signature required.'}
     $null=Hold-Exact $LegacyHome17ProofPath 'control-center-proof.jsonl' 4MB $legacy.proof
@@ -221,7 +221,7 @@ try{
     if((DigestHeld $owned.Held) -cne $new.companion -or $owned.Path -ine (Join-Path $center ('Slots\'+$new.companion+'\CafeControlCenter.ps1'))){return 'CompanionProofs'}
     $linkDigest=DigestHeld $owned.LinkHeld
     $previous=Join-Path $center ('Slots\'+$old.companion+'\CafeControlCenter.ps1')
-    $null=Hold-Exact $previous 'CafeControlCenter.ps1' 128KB $old.companion
+    $previousLease=Hold-Exact $previous 'CafeControlCenter.ps1' 128KB $old.companion
     foreach($x in @(@{id=$legacy;path=$base;bundle=$LegacyHome17ProofPath},@{id=$old;path=$previous;bundle=$SelectedHome19ProofPath})){
         $verified=& $install {param($i,$p,$b,$v,$r,$vh,$rh) ,(Read-CenterVerifiedAsset Home $i.version $i.source $p $b $v $r $vh $rh $i.companion)} $x.id $x.path $x.bundle $verifier $trustedRoot $verifierPin $rootPin
         if((DigestBytes $verified) -cne $x.id.companion){throw 'Exact original-family proof rejected.'}
@@ -255,6 +255,11 @@ try{
     if($allowed.Count){return $stage}
     $capDigest=DigestBytes ($utf.GetBytes($capabilities))
     $bindingDigest=DigestHeld $binding
+    # Authenticate the actual current owner-scope paths, not only bytes from
+    # held files. Hold each canonical ancestry before the first snapshot and
+    # rejoin every original leaf at both selection captures, independently of
+    # the separately fenced public runtime retained slot.
+    $scopeFiles=@($settings,$verifierLease,$rootLease,$baseLease,$previousLease,$owned.Held,$owned.LinkHeld,$controllerLease,$binding,$pair,$bound.Held)
     $stage='CommitSnapshot';$snapshot=Read-CommitSnapshot
     if(-not $snapshot){return $stage}
     if(-not(Test-NoIndependentState) -or -not(Test-CafeCenterHomeTransportMode $root) -or -not(Test-OwnerDesktop)){return $stage}
@@ -267,19 +272,32 @@ try{
         catch{return $false}
     }
     $scopeReader={
-        $again=$null
+        $again=$null;$scopeFences=@{}
         try{
-            if(-not (& $eligible)){return $null}
+            foreach($scopeFile in $scopeFiles){
+                if($scopeFile -isnot [IO.FileStream] -or $scopeFile.CanWrite -or -not $scopeFile.CanRead){return $null}
+                $parent=[IO.Path]::GetDirectoryName($scopeFile.Name)
+                if(-not $scopeFences.ContainsKey($parent)){$scopeFences[$parent]=$fenceType::Hold($parent)}
+                if(-not $scopeFences[$parent].ExactFile($scopeFile,$scopeFile.Name)){return $null}
+            }
+            function Test-DurableScopePathIdentity {
+                try{
+                    foreach($fence in $scopeFences.Values){if(-not $fence.Matches()){return $false}}
+                    foreach($scopeFile in $scopeFiles){if(-not $scopeFences[[IO.Path]::GetDirectoryName($scopeFile.Name)].ExactFile($scopeFile,$scopeFile.Name)){return $false}}
+                    return $true
+                }catch{return $false}
+            }
+            if(-not (& $eligible) -or -not (Test-DurableScopePathIdentity)){return $null}
             $again=Get-CafeCenterBoundHomeTrust $root
             if(-not $again -or $again.Owner -cne $bound.Owner -or $again.Pair -cne $bound.Pair -or $again.Controller -cne $bound.Controller){return $null}
             $afterSnapshot=Read-CommitSnapshot
             if(-not $afterSnapshot -or $afterSnapshot -cne $snapshot -or (DigestHeld $binding) -cne $bindingDigest -or (DigestHeld $owned.LinkHeld) -cne $linkDigest -or (DigestHeld $owned.Held) -cne $new.companion){return $null}
             if((DigestHeld $settings) -cne (DigestBytes ($utf.GetBytes($modeRaw))) -or (DigestHeld $pair) -cne $bound.Pair -or (DigestHeld $controllerLease) -cne $ApprovedControllerSha256 -or (DigestHeld $again.Held) -cne $ApprovedControllerSha256){return $null}
             $scopeAfter=[ordered]@{Owner=$again.Owner;Mode='Home';Controller=$again.Controller;Pair=$again.Pair;Binding=(DigestHeld $binding);Route=(DigestBytes ($utf.GetBytes($afterSnapshot)));Shortcut=(DigestHeld $owned.LinkHeld);Capabilities=(Read-ExactBoundCapabilities $binding (Get-CafeCenterBindingEntropy $root) $actor.User.Value $ApprovedControllerSha256 $again.Pair);Pending=$false}
-            if((ConvertTo-Json $scopeAfter -Compress) -cne (ConvertTo-Json $scopeBefore -Compress)){return $null}
+            if((ConvertTo-Json $scopeAfter -Compress) -cne (ConvertTo-Json $scopeBefore -Compress) -or -not (Test-DurableScopePathIdentity) -or -not $scopeFences[[IO.Path]::GetDirectoryName($again.Held.Name)].ExactFile($again.Held,$again.Held.Name)){return $null}
             return DigestBytes ($utf.GetBytes((ConvertTo-Json $scopeAfter -Compress)))
         }catch{return $null}
-        finally{if($again){$again.Held.Dispose()}}
+        finally{if($again){$again.Held.Dispose()};foreach($fence in $scopeFences.Values){$fence.Dispose()}}
     }
     $stage='ProjectionUnavailable'
     return & $durable {param($r,$v,$l,$f,$o,$c,$p,$cv,$g,$s) Invoke-CafeCenterDurableInstalledStatusReview $r $v $l $f $o $c $p $cv $g $s} $selectionResources $runtimeVerifier $locator $fenceType $actor.User.Value $ApprovedControllerSha256 $bound.Pair $controllerVersion $eligible $scopeReader

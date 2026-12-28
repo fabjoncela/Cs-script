@@ -23,13 +23,13 @@ function Test-CafeDurableSameSelection($Before,$After){
 }
 function Read-CafeCenterDurableActiveSelection(
     $Resources,[IO.FileStream]$ActivityFence,[string]$Root,[string]$ExpectedOwner,
-    [string]$ExpectedController,[string]$ExpectedPair
+    [string]$ExpectedController,[string]$ExpectedPair,[type]$FenceType
 ){
     # Actual held activity lease CanWrite is required by the authentic
     # canonical DesktopRead state reader; this function NEVER writes it.
     # This installed-only capability does not invoke native --home-status;
     # no native/live/controller health is inferred from installed bytes.
-    if(-not $Resources -or $Resources.Controller -cne $ExpectedController -or
+    if(-not $FenceType -or $FenceType.FullName -cne 'CafeLauncher.CenterNative.InstalledSelectionPathFence' -or -not $Resources -or $Resources.Controller -cne $ExpectedController -or
        -not $ActivityFence -or -not $ActivityFence.CanRead -or -not $ActivityFence.CanWrite -or
        $ActivityFence.Name -ine (Join-Path $Root 'activity.lock') -or
        $Root -ine (Join-Path ([Environment]::GetFolderPath([Environment+SpecialFolder]::LocalApplicationData)) 'CafeLauncher\Managed') -or
@@ -41,28 +41,39 @@ function Read-CafeCenterDurableActiveSelection(
         # Separate local runspace prevents same-name module shadowing from the
         # companion or host package. Import only exact held flat resources.
         $null=$ps.AddScript(@'
-param($Directory,$Activity,$ExpectedRoot,$Owner,$Controller,$Pair)
+param($Directory,$Activity,$ExpectedRoot,$Owner,$Controller,$Pair,$NativeFence)
 Set-StrictMode -Version Latest
 $ErrorActionPreference='Stop'
 $signIn=Import-Module (Join-Path $Directory 'CafeManagedGitHubHomeSignIn.psm1') -PassThru -DisableNameChecking
 try{
     $result=& $signIn {
-        param($dir,$activity,$root,$owner,$controller,$pair)
+        param($dir,$activity,$root,$owner,$controller,$pair,$nativeFence)
         function Hold-SelectionLocalState([string]$leaf) {
             $path=Join-Path $root $leaf
             & $script:Core {param($p) Assert-CafeManagedPath $p} $path
             $f=[IO.FileStream]::new($path,'Open','Read','Read')
-            if($f.Length -lt 1 -or $f.Length -gt 512KB){$f.Dispose();throw 'Closed state input unavailable.'}
+            if($f.Length -lt 1 -or $f.Length -gt 512KB -or -not $stateFence.ExactFile($f,$path)){$f.Dispose();throw 'Closed state input unavailable.'}
             return $f
         }
-        $holds=[Collections.Generic.List[IO.FileStream]]::new()
+        $holds=[Collections.Generic.List[IO.FileStream]]::new();$stateFence=$null;$pairFence=$null
         try {
+        $stateFence=$nativeFence::Hold($root)
         foreach($leaf in @('github-home-active.v1','github-home-signin-recovery.v1')){$holds.Add((Hold-SelectionLocalState $leaf))}
         $pairPath=Join-Path ([IO.Path]::GetDirectoryName($root)) 'HomeRemote\Device.json'
         & $script:Core {param($p) Assert-CafeManagedPath $p} $pairPath
+        $pairFence=$nativeFence::Hold([IO.Path]::GetDirectoryName($pairPath))
         $pairFile=[IO.FileStream]::new($pairPath,'Open','Read','Read');$holds.Add($pairFile)
-        if($pairFile.Length -lt 1 -or $pairFile.Length -gt 64KB){throw 'Pairing scope unavailable.'}
+        if($pairFile.Length -lt 1 -or $pairFile.Length -gt 64KB -or -not $pairFence.ExactFile($pairFile,$pairPath)){throw 'Pairing scope unavailable.'}
+        function Test-HeldStateIdentity {
+            if(-not $stateFence.Matches() -or -not $pairFence.Matches()){return $false}
+            foreach($f in $holds){
+                $pathFence=if($f.Name -ieq $pairPath){$pairFence}else{$stateFence}
+                if(-not $pathFence.ExactFile($f,$f.Name)){return $false}
+            }
+            return $true
+        }
         function Read-OneExactSelection {
+            if(-not (Test-HeldStateIdentity)){throw 'Selection input identity unavailable.'}
             $context=Get-CafeHomeSignInJournalContext
             if($context.Root -ine $root -or -not(Test-CafeHomeHandoffOwner $owner)){throw 'Selection owner unavailable.'}
             foreach($leaf in @('github-core-state.v1','github-home-handoff.pending','github-home-controller-rebind.v2','github-home-controller-rebind.v3','github-home-controller-rebind.v4','github-home-controller-intent.v1','github-home-controller-claim.v1','github-home-controller-helper-migration.v1','desktop-handoff-in-doubt.json','desktop-local-in-doubt.lock')){
@@ -99,21 +110,28 @@ try{
             $activeVersion=& $script:Core {param($v) Get-CafeManagedVersion $v} $selected.Active
             $enrollmentFloor=& $script:Core {param($v) Get-CafeManagedVersion $v} $record.minimumVersion
             if($activeVersion -le $enrollmentFloor -or $selected.Source -cnotmatch '\A[a-f0-9]{40}\z'){throw 'Selection authority unavailable.'}
-            $snapshot=ConvertTo-Json -InputObject ([ordered]@{Record=$record;Journal=$journal;Pair=$actualPair.PairTag;Origin=$actualPair.Origin;Selected=$selected}) -Depth 30 -Compress
+            $heldDigests=[ordered]@{}
+            foreach($f in $holds){
+                $f.Position=0;$fileSha=[Security.Cryptography.SHA256]::Create()
+                try{$heldDigests[[IO.Path]::GetFileName($f.Name)]=[BitConverter]::ToString($fileSha.ComputeHash($f)).Replace('-','').ToLowerInvariant()}
+                finally{$fileSha.Dispose();$f.Position=0}
+            }
+            $snapshot=ConvertTo-Json -InputObject ([ordered]@{Record=$record;Journal=$journal;Pair=$actualPair.PairTag;Origin=$actualPair.Origin;Selected=$selected;HeldDigests=$heldDigests}) -Depth 30 -Compress
             $sha=[Security.Cryptography.SHA256]::Create()
             try{$digest=[BitConverter]::ToString($sha.ComputeHash([Text.UTF8Encoding]::new($false,$true).GetBytes($snapshot))).Replace('-','').ToLowerInvariant()}finally{$sha.Dispose()}
+            if(-not (Test-HeldStateIdentity)){throw 'Selection input identity changed.'}
             # Internal digest only; the holder receipt never exposes the scope.
             return [pscustomobject]@{Status='DurableSelectionReviewOnly';Version=[string]$selected.Active;Source=[string]$selected.Source;Floor=[string]$record.minimumVersion;Snapshot=$digest}
         }
         $before=Read-OneExactSelection;$after=Read-OneExactSelection
         if((ConvertTo-Json -InputObject $before -Compress) -ceq (ConvertTo-Json -InputObject $after -Compress)){return $before}
         return 'DurableSelectionUnavailable'
-        } finally {foreach($h in $holds){$h.Dispose()}}
-    } $Directory $Activity $ExpectedRoot $Owner $Controller $Pair
+        } finally {foreach($h in $holds){$h.Dispose()};if($pairFence){$pairFence.Dispose()};if($stateFence){$stateFence.Dispose()}}
+    } $Directory $Activity $ExpectedRoot $Owner $Controller $Pair $NativeFence
     if($result -is [pscustomobject] -and $result.Status -ceq 'DurableSelectionReviewOnly'){return $result}
     return 'DurableSelectionUnavailable'
 }catch{return 'DurableSelectionUnavailable'}finally{Remove-Module $signIn -ErrorAction SilentlyContinue}
-'@).AddArgument($Resources.Directory).AddArgument($ActivityFence).AddArgument($Root).AddArgument($ExpectedOwner).AddArgument($ExpectedController).AddArgument($ExpectedPair)
+'@).AddArgument($Resources.Directory).AddArgument($ActivityFence).AddArgument($Root).AddArgument($ExpectedOwner).AddArgument($ExpectedController).AddArgument($ExpectedPair).AddArgument($FenceType)
         $result=@($ps.Invoke())
         if($Resources.IsExact() -and -not $ps.HadErrors -and $result.Count -eq 1 -and (Test-CafeDurableSelectionShape $result[0])){return $result[0]}
         return 'DurableSelectionUnavailable'
@@ -271,21 +289,27 @@ function Invoke-CafeCenterDurableInstalledStatusReview(
     # PRIVATE native-host seam. Fixed future host owns the independently
     # verified controller/companion, trust closure and exact scope guards;
     # never accept these from an external parameter, network or UI.
-    $started=[DateTime]::UtcNow.Ticks;$stage='OwnerScope';$activity=$null;$centerLock=$null;$heldProof=$null
+    $started=[DateTime]::UtcNow.Ticks;$stage='OwnerScope';$activity=$null;$centerLock=$null;$heldProof=$null;$managedFence=$null;$beforeLockIdentity=$null;$centerFence=$null
     $root=Join-Path ([Environment]::GetFolderPath([Environment+SpecialFolder]::LocalApplicationData)) 'CafeLauncher'
     $managed=Join-Path $root 'Managed';$center=Join-Path $root 'ControlCenter'
     try{
         if($env:CAFE_LAUNCHER_TEST_MODE -ceq '1' -or -not (Test-CafeDurableSemanticVersion $ControllerVersion) -or
            $LocatorModule -isnot [Management.Automation.PSModuleInfo] -or $LocatorModule.Name -cne 'CafeManagedGitHubReleaseLocator' -or
            -not (Test-CafeDurableEligibility $Eligible)){return $stage}
-        $stage='ActivityBusy';$activity=Open-CafeDurableActivityFence (Join-Path $managed 'activity.lock') $Eligible
+        $stage='ActivityBusy'
+        $lockType=$FenceType.Assembly.GetType('CafeLauncher.CenterNative.DurableInstalledExclusiveLockIdentity',$true)
+        $ap=Join-Path $managed 'activity.lock'
+        if(-not $managedFence){$managedFence=$lockType::Hold($ap)}
+        $activity=Open-CafeDurableActivityFence $ap $Eligible
+        if(-not $managedFence.Matches($activity)){return $stage}
         $stage='OwnerScope';$scopeBefore=& $ReadScopeSnapshot
         if($scopeBefore -isnot [string] -or $scopeBefore -cnotmatch '\A[a-f0-9]{64}\z'){return $stage}
         $stage='SelectionUnavailable'
-        $before=Read-CafeCenterDurableActiveSelection $Resources $activity $managed $ExpectedOwner $ExpectedController $ExpectedPair
+        $before=Read-CafeCenterDurableActiveSelection $Resources $activity $managed $ExpectedOwner $ExpectedController $ExpectedPair $FenceType
         if(-not (Test-CafeDurableSelectionShape $before)){return $stage}
         # Release normal agent activity fence before every network/proof read.
         $activity.Dispose();$activity=$null
+        $beforeLockIdentity=$managedFence;$managedFence.Dispose();$managedFence=$null
         $stage='ImmutableReleaseUnavailable'
         $offer=& $LocatorModule {param($v,$f) Resolve-CafeImmutableGitHubRuntime -Family Home -Version $v -MinimumVersion $f} $before.Version $before.Floor
         if(-not (Test-CafeDurableOffer $before $offer)){return $stage}
@@ -295,17 +319,25 @@ function Invoke-CafeCenterDurableInstalledStatusReview(
         $heldProof=Open-CafeCenterDurableRuntimeProof $before $offer $RuntimeModule $FenceType
         if(-not $heldProof){return $stage}
         $stage='CaptureExpired';if([DateTime]::UtcNow.Ticks-$started -gt [TimeSpan]::FromSeconds(30).Ticks){return $stage}
-        $stage='ActivityBusy';$activity=Open-CafeDurableActivityFence (Join-Path $managed 'activity.lock') $Eligible
+        $stage='ActivityBusy'
+        $lockType=$FenceType.Assembly.GetType('CafeLauncher.CenterNative.DurableInstalledExclusiveLockIdentity',$true)
+        $ap=Join-Path $managed 'activity.lock'
+        if(-not $managedFence){$managedFence=$lockType::Hold($ap)}
+        $activity=Open-CafeDurableActivityFence $ap $Eligible
+        if(-not $managedFence.Matches($activity) -or -not $managedFence.SameIdentity($beforeLockIdentity)){return $stage}
         $cp=Join-Path $center 'install.lock'
+        $centerFence=$lockType::Hold($cp)
         Assert-CafeDurableExistingLockPath $cp
         $centerLock=[IO.FileStream]::new($cp,'Open','Read','None')
+        if(-not $centerFence.Matches($centerLock)){return $stage}
         $stage='ScopeChanged';$scopeNow=& $ReadScopeSnapshot
         if(-not (Test-CafeDurableEligibility $Eligible) -or $scopeNow -isnot [string] -or $scopeNow -cne $scopeBefore){return $stage}
         $stage='SelectionChanged'
-        $after=Read-CafeCenterDurableActiveSelection $Resources $activity $managed $ExpectedOwner $ExpectedController $ExpectedPair
+        $after=Read-CafeCenterDurableActiveSelection $Resources $activity $managed $ExpectedOwner $ExpectedController $ExpectedPair $FenceType
         if(-not (Test-CafeDurableSameSelection $before $after)){return $stage}
         $stage='ScopeChanged';$scopeNow=& $ReadScopeSnapshot
         if(-not (Test-CafeDurableEligibility $Eligible) -or $scopeNow -isnot [string] -or $scopeNow -cne $scopeBefore){return $stage}
+        if(-not $managedFence.Matches($activity) -or -not $centerFence.Matches($centerLock)){return 'ScopeChanged'}
         $stage='CaptureExpired';if([DateTime]::UtcNow.Ticks-$started -gt [TimeSpan]::FromSeconds(30).Ticks){return $stage}
         $stage='ProjectionUnavailable'
         return Get-CafeDurableInstalledReceipt $before $after $heldProof $ControllerVersion $started ([DateTime]::UtcNow.Ticks)
@@ -313,6 +345,7 @@ function Invoke-CafeCenterDurableInstalledStatusReview(
     finally{
         foreach($f in @($centerLock,$activity)){if($f){$f.Dispose()}}
         if($heldProof){$heldProof.Dispose()}
+        if($centerFence){$centerFence.Dispose()};if($managedFence){$managedFence.Dispose()}
     }
 }
 Export-ModuleMember -Function @()

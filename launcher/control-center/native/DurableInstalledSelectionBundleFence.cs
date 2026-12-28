@@ -63,4 +63,44 @@ namespace CafeLauncher.CenterNative {
         }
     }
 
+    // Distinct read-only identity check for already exclusively held locks.
+    // A second leaf open would defeat FileShare.None. The held parent fence
+    // and native handle's canonical path/attributes prove the existing leaf,
+    // and the exclusive original handle prevents replacement until release.
+    public sealed class DurableInstalledExclusiveLockIdentity : IDisposable {
+        [StructLayout(LayoutKind.Sequential)]
+        struct Info {
+            public uint Attributes;
+            public System.Runtime.InteropServices.ComTypes.FILETIME Creation,Access,Write;
+            public uint Volume,SizeHigh,SizeLow,Links,IndexHigh,IndexLow;
+        }
+        [DllImport("kernel32.dll",SetLastError=true)]
+        [return:MarshalAs(UnmanagedType.Bool)] static extern bool GetFileInformationByHandle(SafeFileHandle handle,out Info info);
+        [DllImport("kernel32.dll",CharSet=CharSet.Unicode,SetLastError=true)]
+        static extern uint GetFinalPathNameByHandle(SafeFileHandle handle,StringBuilder path,uint size,uint flags);
+        readonly InstalledSelectionPathFence parent;
+        readonly string path;
+        string firstIdentity;
+        private DurableInstalledExclusiveLockIdentity(string expected) {
+            if(String.IsNullOrEmpty(expected) || Path.GetFullPath(expected)!=expected) throw new IOException("Exact existing lock path unavailable.");
+            path=expected;
+            parent=InstalledSelectionPathFence.Hold(Path.GetDirectoryName(expected));
+        }
+        public static DurableInstalledExclusiveLockIdentity Hold(string expected) { return new DurableInstalledExclusiveLockIdentity(expected); }
+        public bool Matches(FileStream file) {
+            try {
+                if(parent==null || !parent.Matches() || file==null || !file.CanRead || !String.Equals(file.Name,path,StringComparison.OrdinalIgnoreCase) || Path.GetFullPath(path)!=path) return false;
+                Info info;
+                if(!GetFileInformationByHandle(file.SafeFileHandle,out info) || (info.Attributes&0x410)!=0 || info.Links!=1) return false;
+                var finalPath=new StringBuilder(32768);
+                uint count=GetFinalPathNameByHandle(file.SafeFileHandle,finalPath,(uint)finalPath.Capacity,0);
+                if(count==0 || count>=finalPath.Capacity || !String.Equals(finalPath.ToString(),@"\\?\"+path,StringComparison.OrdinalIgnoreCase) || !parent.Matches()) return false;
+                string identity=info.Volume.ToString("x8")+":"+info.IndexHigh.ToString("x8")+info.IndexLow.ToString("x8");
+                if(firstIdentity==null) firstIdentity=identity;
+                return firstIdentity==identity;
+            } catch { return false; }
+        }
+        public bool SameIdentity(DurableInstalledExclusiveLockIdentity other) { return other!=null && firstIdentity!=null && firstIdentity==other.firstIdentity && path==other.path; }
+        public void Dispose() { parent.Dispose(); }
+    }
 }

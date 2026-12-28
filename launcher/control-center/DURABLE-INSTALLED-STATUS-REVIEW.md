@@ -208,3 +208,16 @@ correct version rows. A local receipt, local compile, source fixture or
 self-authored manifest is NOT a trusted admission. Until that point, actual
 canonical Center semantic installed versions remain unavailable; no false
 live health is substituted.
+
+The durable producer further correlates held owner mode/binding/pair, Controller,
+prior and current companion, canonical shortcut and pinned trust leaves to their
+native pathname/ancestry identities during each short activity snapshot. State
+boot/journal/update/pair files are held, native-fenced and hashed into the internal
+snapshot; no raw identity is displayed. A distinct native existing-lock handle
+fence accepts the read-write activity or read-only install lease without a second
+leaf open, requires the canonical single-link identity and compares the activity
+file's volume/index across release and reacquisition. Parent fences for the
+ordinary activity/owner snapshot are released before network proof, so the
+observer does not retain the activity fence while waiting for public metadata.
+Actual native fixtures passed write-sharing denial, wrong-file and hardlink
+refusal, read-only install lease, and replacement activity identity refusal.
