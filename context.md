@@ -934,5 +934,11 @@ and previous immutable Home releases before claiming installed-version
 compatibility. Ordinary runtime features must not require a Controller rebuild.
 The hosted matrix includes Home 27.3 as the closest prior release and 27.1 as a
 historical reference. Hosted matrix proof/ABI/projection is not actual paired owner acceptance. See
-launcher/control-center/native/INSTALLED-PROOF-BUILD-PLAN.md. Actual local Center
-admission and standalone uninstall remain separately gated.
+launcher/control-center/native/INSTALLED-PROOF-BUILD-PLAN.md and the
+[exact Home 27.4 owner admission review](launcher/control-center/native/INSTALLED274-OWNER-ADMISSION-REVIEW.md).
+That review records the exact build-only candidate and its consumed, separately authorized one-time installed-only observation: Cafe/Agent 27.4 and retained Controller 26.6 verified, live health Unknown and controls disabled. It is not new invocation authority or production UI admission.
+The installed-proof Windows source fixture compiles the actual native path
+fence and checks that a held module rejects competing write/delete and ancestor
+rename, then permits rename after release. It runs only in a disposable temp
+tree; hosted CI still needs to run on the exact reviewed source.
+Actual local Center admission and standalone uninstall remain separately gated.

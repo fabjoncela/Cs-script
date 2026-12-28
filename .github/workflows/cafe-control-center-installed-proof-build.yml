@@ -12,6 +12,8 @@ on:
       - 'launcher/control-center/CafeCenterInstalled271ReceiptReview.psm1'
       - 'launcher/control-center/*IndependentActiveSelectionReview.ps*'
       - 'launcher/control-center/native/InstalledSelectionPathFence.cs'
+      - 'launcher/control-center/native/InstalledSelectionPathFenceFixture.cs'
+      - 'launcher/control-center/native/Test-InstalledSelectionPathFence.ps1'
   workflow_dispatch:
     inputs:
       approved_source_sha:
@@ -64,6 +66,9 @@ jobs:
       - name: Native incomplete proof refusal remains fixed
         shell: powershell
         run: ./launcher/control-center/Test-CafeCenterInstalled271CaptureReview.ps1
+      - name: Native installed selection pathname sharing fence
+        shell: powershell
+        run: ./launcher/control-center/native/Test-InstalledSelectionPathFence.ps1
   candidate:
     # Build-only, exact owner/attempt/source. No release, install, or live host invocation.
     if: github.repository == 'fabjoncela/Cs-script' && github.actor == 'fabjoncela' && github.triggering_actor == 'fabjoncela' && github.run_attempt == '1' && github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && github.sha == inputs.approved_source_sha && inputs.confirmation == 'BUILD-INSTALLED-PROOF-NO-PUBLISH'
