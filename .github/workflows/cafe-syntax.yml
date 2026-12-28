@@ -220,6 +220,9 @@ jobs:
         shell: powershell
         run: |
           & "$env:GITHUB_WORKSPACE\tools\Test-ContextFreshness.ps1"
+      - name: Check fixed developer command wrapper (disposable only)
+        shell: powershell
+        run: ./tools/Test-DevCommands.ps1
       - name: Check embedded PowerShell syntax and Windows line endings
         shell: powershell
         run: |
