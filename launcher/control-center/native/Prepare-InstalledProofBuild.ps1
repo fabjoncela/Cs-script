@@ -98,12 +98,8 @@ if($plan.capability -ceq 'InstalledStatusOnlySelectionV1'){
        $centerArtifact.workflow_run.repository_id -ne $centerRun.repository.id -or $centerArtifact.workflow_run.head_repository_id -ne $centerRun.head_repository.id -or
        $listed.total_count -ne 1 -or $match.Count -ne 1 -or $match[0].id -ne $pin.artifactId){throw 'Exact selected status-only build/artifact metadata mismatch.'}
     $jobs=Read-Api ('actions/runs/'+$pin.runId+'/jobs?per_page=100')
-    if($jobs.total_count -ne 5){throw 'Unexpected selected status-only build job inventory.'}
-    foreach($name in 'fixtures','center-status-only-candidate','candidate','continue-routine','publish-home'){
-        $expected=if($name -cin @('fixtures','center-status-only-candidate')){'success'}else{'skipped'}
-        $j=@($jobs.jobs|Where-Object name -ceq $name)
-        if($j.Count -ne 1 -or $j[0].run_attempt -ne 1 -or $j[0].conclusion -cne $expected){throw 'Selected status-only build job evidence differs.'}
-    }
+    Import-Module (Join-Path $PSScriptRoot 'ManagedReleaseFixtureEvidence.psm1') -Force
+    Assert-CafeSelectedCenterBuildJobs -Inventory $jobs
     $archive=Join-Path $folder 'selected-status-only.zip'
     & $gh api --hostname github.com ("repos/$repo/actions/artifacts/"+$pin.artifactId+'/zip') > $archive
     if($LASTEXITCODE -or (Get-Item -LiteralPath $archive).Length -ne $pin.archiveBytes -or (Get-FileHash -LiteralPath $archive).Hash.ToLowerInvariant() -cne $pin.archiveSha256){throw 'Exact status-only archive mismatch.'}

@@ -10,6 +10,7 @@ import re
 import subprocess
 
 from cafe_core_routine_pilot import prepare, immutable_prior_tag_identity
+from cafe_managed_fixture_evidence import verified_managed_fixtures
 from cafe_routine_releases import PLAN, SHA, VERSION, exact_run, parse_plan, safe_release, version_key, tagged_dispatch_runs
 
 CORE = "cafe-github-core-v"
@@ -147,7 +148,9 @@ def bound_build_review(api, version, source, build_id, reviewed_head, proposal, 
     if type(attempt) is not int or attempt != 1:
         raise ValueError("Rebuilt/ambiguous Core attempt requires review")
     jobs = api.pages("actions/runs/" + build_id + "/jobs", "jobs")
-    for name, expected in REQUIRED_STEPS.items():
+    if not verified_managed_fixtures(jobs, attempt, True, historical_attempt=True, historical_completed=False):
+        raise ValueError("Missing exact successful Core fixture layout")
+    for name, expected in (("candidate", REQUIRED_STEPS["candidate"]),):
         matched = [j for j in jobs if j.get("name") == name and j.get("conclusion") == "success"]
         if len(matched) != 1 or matched[0].get("run_attempt") != attempt:
             raise ValueError("Missing exact Core candidate/fixture job")

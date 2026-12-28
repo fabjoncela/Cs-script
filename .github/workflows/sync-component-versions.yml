@@ -5,6 +5,8 @@ on:
     paths:
       - '.github/workflows/sync-component-versions.yml'
       - 'tools/update_component_versions.py'
+      - 'tools/cafe_managed_fixture_evidence.py'
+      - 'tools/test_cafe_managed_fixture_gate.py'
       - 'tools/test_component_versions.py'
   workflow_run:
     workflows:

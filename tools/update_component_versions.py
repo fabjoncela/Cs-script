@@ -14,6 +14,7 @@ import subprocess
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
+from cafe_managed_fixture_evidence import verified_managed_fixtures
 
 REPOSITORY = "fabjoncela/Cs-script"
 URL = "https://github.com/" + REPOSITORY
@@ -289,7 +290,10 @@ def build_row(api: Any, policy: BuildPolicy) -> Row | None:
         if not isinstance(compare, dict) or compare.get("status") not in ("ahead", "identical") or type(compare.get("behind_by")) is not int or compare["behind_by"] != 0:
             continue
         jobs = paginate(api, f"actions/runs/{run['id']}/attempts/{run['run_attempt']}/jobs", "jobs")
-        if not successful_job(jobs, "fixtures", (policy.fixture_step,)):
+        if policy.workflow == "cafe-managed-github-release.yml":
+            if not verified_managed_fixtures(jobs, run["run_attempt"], False):
+                continue
+        elif not successful_job(jobs, "fixtures", (policy.fixture_step,)):
             continue
         if policy.preflight_step and not successful_job(jobs, "preflight", (policy.preflight_step,)):
             continue
