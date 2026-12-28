@@ -1,8 +1,13 @@
 # Lightweight FC loading review
 
-Interactive desktop STA only. Both portable and Managed Cafe GUI payloads may show this surface after the existing verified redirect/managed dispatch has completed, never the redirect parent itself. Action/test/headless routes skip it. Same process, no timer, no delay, no separate image asset or extra framework. The ring is static; no animation or startup-speed claim. Close on actual main Paint before the existing background-work timer, and dispose on error/finally. Managed Core and legacy child errors exit the existing process; actual Home Desktop uses a dedicated STA ReuseThread runspace, whose disposal destroys the native window even on early startup failure (tested with a hidden handle). No new process, runspace or changed parent trust path. Before any release, compare measured cold/warm real desktop first Paint against the unchanged baseline. The offscreen artwork cost is not startup overhead; if first Paint regresses materially, skip the splash or use the existing in-window placeholder.
+## Corrected inline loading mark (review only)
 
-The Core-only stage probe transforms the exact first-Paint statement including Close-CafeSplash, preserving both the optional stage timestamp and the existing dashboard-ready timestamp before disposal. Reverse attestation fixtures consume that same exact pair.
+The pre-main separate Form candidate Core 28.3 was rejected. Actual hosted comparator 52366727940 independently verified both artifacts and the candidate's real setup/shortcut, but no exact candidate main window was observed within 30 seconds. Baseline Core 28.2 produced three genuine fresh Backend observations. No candidate startup time or readiness was established; no .28.3 publication is authorized by this result. The old modeless splash can interfere with the parameterless modal main ShowDialog ownership or Process.MainWindowHandle selection; the exact failed-window cause is not established.
+
+Instead, draw a small static geometric FC ring in reserved left padding of the existing main footer label only while its existing checks-reading text is present. Existing label text, accessibility, main ShowDialog, first Paint marker and startup timer remain unchanged. On actual checks-settled text, both the mark and its reserved padding disappear. No extra Form, HWND owner, worker, asset, waiting, animation or input capture; headless/test/action dispatch skips. Native hidden Form+Label fixtures check the real HWND owner/parent, mark pixels and removal. This does not show a pre-main splash during mandatory verification; the safe existing main view opens first. Compare actual genuine fresh-profile and repeat launch stages before release. A material penalty or any missing first Paint stops release.
+
+## Rejected separate top-level artwork evidence (historical)
+The rejected candidate previously rewrote Core first Paint to dispose a separate splash. The corrected inline candidate restores the exact prior Core producer/reverse-attestation first-Paint shape and removes both separate Form lifecycle and early visual-style initialization.
 
 ### Artwork-only optimization evidence
 

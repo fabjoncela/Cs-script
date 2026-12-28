@@ -1536,8 +1536,23 @@ function Complete-CafeInitialProfileRefresh {
     }finally{Remove-Job $script:StartupProfileJob -Force;Remove-Variable StartupProfileJob -Scope Script;Complete-CafeStartupPart $true}
 }
 $script:DashboardFinalizationTimingId=Start-CafeTimingOperation -Type 'Local' -Name 'Dashboard finalization' -Group Startup
+function Set-CafeInlineLoadingMark($Label){
+    $Label.Padding=[Windows.Forms.Padding]::new(28,0,0,0)
+    $Label.Add_TextChanged({param($o,$e) try{if($o.Text -cne '  CAFE | Checking profile and updates...'){$o.Padding=[Windows.Forms.Padding]::Empty;$o.Invalidate()}}catch{}})
+    $Label.Add_Paint({
+        param($o,$e)
+        if($o.Text -cne '  CAFE | Checking profile and updates...' -or $o.ClientSize.Height -lt 22 -or $o.ClientSize.Width -lt 28){return}
+        $y=[int](($o.ClientSize.Height-22)/2)
+        $g=$e.Graphics;$save=$p=$null
+        try{$save=$g.Save()
+        $color=if([Windows.Forms.SystemInformation]::HighContrast){[Drawing.SystemColors]::WindowText}else{[Drawing.Color]::White}
+        $p=[Drawing.Pen]::new($color,1)
+        $g.SmoothingMode='AntiAlias';$g.DrawEllipse($p,3,$y,22,22);$g.DrawLine($p,9,($y+7),9,($y+15));$g.DrawLine($p,9,($y+7),13,($y+7));$g.DrawLine($p,9,($y+11),12,($y+11));$g.DrawArc($p,16,($y+7),5,8,45,270)}catch{}finally{if($p){try{$p.Dispose()}catch{}};if($save){try{$g.Restore($save)}catch{}}}
+    })
+}
 $footer=New-CafeLabel -Text '  CAFE | Checking profile and updates...' -FontSize 9
 $footer.ForeColor=$script:DashboardPalette.Muted
+if([Environment]::UserInteractive -and [Threading.Thread]::CurrentThread.GetApartmentState() -eq 'STA' -and -not ($env:CAFE_LAUNCHER_TEST_MODE -or $env:CAFE_WEB_ACTION -or $env:CAFE_HOME_ACTION -or $env:CAFE_HOME_PLAY_V2_ACTION)){try{Set-CafeInlineLoadingMark $footer}catch{$footer.Padding=[Windows.Forms.Padding]::Empty}}
 $root.Controls.Add($footer,0,3)
 function Complete-CafeStartupPart([bool]$Profile){
     if($Profile -and $script:ProfileRefreshStatus['FabMode'] -eq 'Checking'){$script:ProfileRefreshStatus['FabMode']='';if($script:SelectedProfile -eq 'FabMode'){Update-SelectedProfileCard 'FabMode'}}
@@ -1576,7 +1591,7 @@ $startupTimer.Add_Tick({
     Start-CafeInitialProfileRefresh
     Start-CafeLauncherUpdateCheckAsync
 })
-$form.Add_Paint({if($null -eq [CafeTimingTrace]::DashboardReadyMs){[CafeTimingTrace]::MarkDashboardReady();Close-CafeSplash;$startupTimer.Start()}})
+$form.Add_Paint({if($null -eq [CafeTimingTrace]::DashboardReadyMs){[CafeTimingTrace]::MarkDashboardReady();$startupTimer.Start()}})
 if($env:CAFE_STARTUP_STAGE_MARKERS -ceq '1'){$form.Add_Paint({Write-CafeStageMarker FirstPaint})}
 $form.Add_Shown({
     Complete-CafeTimingOperation -Id $script:CafeLauncherInitializationTimingId -Outcome 'Success'
@@ -1587,6 +1602,5 @@ if(Test-Path Function:Start-CafeGitHubCoreBackgroundUpdateBanner){$form.Add_Show
 Complete-CafeTimingOperation -Id $script:DashboardFinalizationTimingId -Outcome 'Success'
 Write-CafeStageMarker 'FormConstructed'
 try{[void]$form.ShowDialog()}finally{
-    Close-CafeSplash
     if(Get-Variable CafeStageStream -Scope Script -EA Ignore){try{$script:CafeStageStream.Dispose()}catch{}}
 }
