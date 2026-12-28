@@ -40,7 +40,7 @@ try{
     }
     $oldIdentity='2026.12.22.5|'+('d'*40)+'|'+('e'*64)
     $newIdentity='2026.12.24.20|'+('f'*40)+'|'+('1'*64)
-    foreach($case in @('Upgrade','Rollback','Interrupted','Unknown','Busy','WrongReceipt','HeldLock','RestoreInterrupted','StateDrift')){
+    foreach($case in @('Upgrade','Rollback','Interrupted','Unknown','Busy','WrongReceipt','HeldLock','RestoreInterrupted','StateDrift','ActiveProofException','NewClosureRecovery')){
         $parent=Join-Path $area $case
         $root=Join-Path $parent 'Managed'
         $null=[IO.Directory]::CreateDirectory($root)
@@ -57,7 +57,7 @@ try{
         $before=(Get-FileHash -LiteralPath $ctx.State).Hash
         $gate=@{Busy=$case -ceq 'Busy';Fail=$case -ceq 'Rollback'}
         $idle={-not $gate.Busy}.GetNewClosure()
-        $verify={$true}
+        $verify=if($case -ceq 'ActiveProofException'){{throw [IO.IOException]::new('private path must not appear')}}else{{$true}}
         $health={param($direction) if($direction -ceq 'Forward' -and $gate.Fail){return $false};return $true}.GetNewClosure()
         if($case -cin @('Interrupted','Unknown','RestoreInterrupted','StateDrift')){
             # Simulate process interruption after exact journal creation and
@@ -83,18 +83,36 @@ try{
             [IO.File]::AppendAllText($ctx.State,'changed fixture')
             $before=(Get-FileHash -LiteralPath $ctx.State).Hash
         }
+        if($case -ceq 'NewClosureRecovery'){
+            # Exact new closure, but an unverified journal. A failure must
+            # retain it and report the closure without claiming recovery.
+            foreach($key in $newMap.Keys){[IO.File]::WriteAllBytes((Join-Path $root $key),[byte[]]$newMap[$key])}
+            [IO.File]::WriteAllText($ctx.Journal,'invalid protected journal fixture')
+        }
         $heldLock=$null
         if($case -ceq 'HeldLock'){$heldLock=[IO.FileStream]::new((Join-Path $root 'github-core-live-window.lock'),'OpenOrCreate','ReadWrite','None')}
         try{
             $op=if($case -ceq 'RestoreInterrupted'){'Restore'}else{'Upgrade'}
+            $diagnostic=$null
             $result=& $m {
-                param($c,$a,$b,$oi,$ni,$i,$v,$h,$op)
-                Invoke-EntryMaintenanceTransaction $c $a $b $oi $ni $op $i $v $h
-            } $ctx $old $new $oldIdentity $newIdentity $idle $verify $health $op
+                param($c,$a,$b,$oi,$ni,$i,$v,$h,$op,$d)
+                Invoke-EntryMaintenanceTransaction $c $a $b $oi $ni $op $i $v $h $d
+            } $ctx $old $new $oldIdentity $newIdentity $idle $verify $health $op ([ref]$diagnostic)
         }finally{if($heldLock){$heldLock.Dispose()}}
 
-        $expected=switch($case){'Upgrade'{'CoreEntryUpgraded'};'Interrupted'{'CoreEntryUpgraded'};'Rollback'{'PreviousEntryRestored'};'Unknown'{'RecoveryRequired'};'Busy'{'DeferredBusy'};'HeldLock'{'DeferredBusy'};'WrongReceipt'{'RecoveryRequired'};'RestoreInterrupted'{'PreviousEntryRestored'};'StateDrift'{'RecoveryRequired'}}
+        $expected=switch($case){'Upgrade'{'CoreEntryUpgraded'};'Interrupted'{'CoreEntryUpgraded'};'Rollback'{'PreviousEntryRestored'};'Unknown'{'RecoveryRequired'};'Busy'{'DeferredBusy'};'HeldLock'{'DeferredBusy'};'WrongReceipt'{'RecoveryRequired'};'RestoreInterrupted'{'PreviousEntryRestored'};'StateDrift'{'RecoveryRequired'};'ActiveProofException'{'RecoveryRequired'};'NewClosureRecovery'{'RecoveryRequired'}}
         Check ($result -ceq $expected) ($case+' expected '+$expected+', got '+$result)
+        if($expected -ceq 'RecoveryRequired'){
+            Check ($null -ne $diagnostic -and ($diagnostic.PSObject.Properties.Name -join ',') -ceq 'Stage,Category,RecoveryStage,RecoveryCategory,Journal,EntryClosure') 'Closed recovery diagnostic missing.'
+            Check (($diagnostic|ConvertTo-Json -Compress) -notmatch '[\\\\/]|private path|unknown bytes') 'Diagnostic included raw exception or path.'
+            switch($case){
+                'Unknown'{Check ($diagnostic.Stage -ceq 'SelectionCas' -and $diagnostic.RecoveryStage -ceq 'SelectionCas' -and $diagnostic.Journal -ceq 'Present' -and $diagnostic.EntryClosure -ceq 'Unknown') 'Unknown closure diagnostic incorrect.'}
+                'WrongReceipt'{Check ($diagnostic.Stage -ceq 'ReadReceipt' -and $diagnostic.Journal -ceq 'Absent' -and $diagnostic.EntryClosure -ceq 'Old') 'Wrong receipt diagnostic incorrect.'}
+                'NewClosureRecovery'{Check ($diagnostic.Stage -ceq 'ReadJournal' -and $diagnostic.Category -ceq 'CryptographicFailure' -and $diagnostic.Journal -ceq 'Present' -and $diagnostic.EntryClosure -ceq 'New') 'New closure diagnostic incorrect.'}
+                'StateDrift'{Check ($diagnostic.Stage -ceq 'ReadJournal' -and $diagnostic.Journal -ceq 'Present' -and $diagnostic.EntryClosure -ceq 'Mixed') 'Mixed entry diagnostic incorrect.'}
+                'ActiveProofException'{Check ($diagnostic.Stage -ceq 'ActiveProof' -and $diagnostic.Category -ceq 'IoFailure' -and $diagnostic.Journal -ceq 'Absent' -and $diagnostic.EntryClosure -ceq 'Old') 'Closed IO category incorrect.'}
+            }
+        }else{Check ($null -eq $diagnostic) 'Unexpected recovery diagnostic for a different outcome.'}
         Check ((Get-FileHash -LiteralPath $ctx.State).Hash -ceq $before) 'Active selection/high-water bytes changed.'
         Check ([IO.File]::ReadAllText((Join-Path $parent 'DeviceSettings.json')) -ceq 'opaque outside-managed preference') 'External preference changed.'
         if($case -cin @('Upgrade','Interrupted')){
@@ -214,6 +232,13 @@ try{
     $options.Operation='Restore'
     Check ((Invoke-CafeVerifiedCoreEntryMaintenance @options) -ceq 'PreviousEntryRestored') 'Exact explicit operator rollback failed.'
     Check ((Get-FileHash -LiteralPath (Join-Path $root 'entry\cafe.bat')).Hash.ToLowerInvariant() -ceq $oldOp.Digest) 'Exported operator failed to restore prior entry.'
+    $options.Operation='Upgrade'
+    $badReceipt=& $m {param($r,$o,$h) Get-EntryMaintenanceReceipt $r $o $h $null} $root 'S-1-5-21-1-2-3-9999' $oldOp.Digest
+    [IO.File]::WriteAllBytes($ctx.Receipt,$badReceipt)
+    $detail='stale'
+    Check ((Invoke-CafeVerifiedCoreEntryMaintenance @options -RecoveryDiagnostic ([ref]$detail)) -ceq 'RecoveryRequired') 'Exported operator changed failure outcome.'
+    Check ($detail.Stage -ceq 'ReadReceipt' -and $detail.EntryClosure -ceq 'Old' -and $detail.Journal -ceq 'Absent') 'Exported closed diagnostic missing.'
+    Check ((Get-FileHash -LiteralPath $ctx.State).Hash -ceq $before) 'Failed exported diagnostic changed runtime state.'
     $parent=Join-Path $area 'Barrier'
     $root=Join-Path $parent 'Managed'
     $null=[IO.Directory]::CreateDirectory($root)
