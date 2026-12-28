@@ -19,6 +19,15 @@ passed at source `2e8f83a454ca40e7d518a249723cd3180157abbd` and retained
 build-only artifact `17982468637` (`cafe-home-future-auto49-review-not-for-install`,
 archive SHA-256 `543152d445d14531d311401073913bce7ea58c54072b1d90e274d2253f21c1bb`).
 Those coordinates do not cover the later local reconciliation branch.
+Independent local extraction of that exact older artifact found nine fixed,
+non-reparse files. The runtime manifest/ZIP, Controller EXE and Auto49 archive
+each passed GitHub attestation verification with the source-pinned Authenticode
+valid `gh.exe` and trusted root, exact workflow/ref/source, GitHub OIDC, SLSA v1
+and hosted-runner restriction. The exact `2e8f83a` source reader accepted the
+closed 50-leaf Auto49 archive, its Legacy42 reader rejected it, and the native
+Controller resource check used reflection only. The review plan selects
+`2026.12.27.2`, whereas the paired PC's later Home runtime is 27.4; neither
+this older artifact nor those offline checks qualify that installed state.
 The workflow accepts an exact source SHA plus one
 review version and lower floor. It builds matching runtime and native controller
 from that same checked-out commit/version, checks the Auto49 executable only
