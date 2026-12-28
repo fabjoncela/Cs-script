@@ -777,6 +777,8 @@ Routine release progression uses an explicit main-only continuation from success
 
 Routine router and read-only Core plan admission inventory workflow dispatches by exact version tag, not only the expected commit, so a former source at a moved tag remains a conflict. A missing tag with any prior tagged run is refused before creation; no automatic rebuild or replacement follows ambiguous history. Incomplete, changed or duplicate paginated workflow-run inventories also refuse review.
 
+Ordinary future hosted Core Rollback derives its receipt mode from the exact independently attested prior Setup member, not a version threshold or a child-selected label. The standard-user trial holds and checks that installed member hash, requires the actual dispatched-failure retention and distinct verified prior invocation for the dispatch-aware mode, and rejects conflicting or duplicate observations. Historical manual routes stay separate; the next intentional real hosted pilot must pass before promotion.
+
 ### Private Home Remote Control Center (review)
 
 The private dashboard negotiates an extension to the paired v2 poll. The verified Managed Home tray reports the held Cafe and Home Agent runtime version. Tagged builds report the version embedded in the Controller image. The independently enrolled managed Starter reports its running version through its scoped poll.

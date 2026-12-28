@@ -33,6 +33,12 @@ if($Entry273Review -and ($env:GITHUB_ACTOR -cne 'fabjoncela' -or $env:GITHUB_TRI
    $Scenario -cne 'EntryMaintenance' -or -not $Published -or $Manual282Review -or $RequireFreshBackend -or $IndependentStartupReview -or $MatchedStartupReview -or $DiagnosticStagesReview -or $CombinedFunctionalReview -or $Post370ComparisonReview -or
    $FirstVersion -cne '2026.12.26.10' -or $FirstSource -cne 'd02cce218c6dd93d3a8d885b1a891c10ec77b261' -or $NextVersion -cne '2026.12.27.3' -or $NextSource -cne '0b714a60df57955614bf17aba59e5b1bd0802832' -or
    $OldSetupSha256 -cne '2fc683c87506e6fc71632ed666589ddcc185635eeeb5b3e3185aef97ff82dd05' -or $NewSetupSha256 -cne '2b6b493accb7ea4fd0285c18ae06e085a125882734d463d556b60e7b26cc2154')){throw 'Wrong exact Core 27.3 entry-maintenance reviewer.'}
+# Only the ordinary routine Rollback job derives its outcome contract from
+# the actual independently attested prior setup. All named reviews retain
+# their exact existing admission and historical receipt requirements.
+$routineRollback=$Scenario -ceq 'Rollback' -and -not $Manual282Review -and -not $IndependentStartupReview -and -not $MatchedStartupReview -and -not $DiagnosticStagesReview -and -not $CombinedFunctionalReview -and -not $Post370ComparisonReview -and -not $Entry273Review -and -not $Repair273Review -and -not $RequireFreshBackend
+if($routineRollback -and (-not $Published -or $env:CORE_MANUAL_REVIEW -cne 'false' -or $env:GITHUB_RUN_ATTEMPT -cne '1')){throw 'Wrong exact routine Rollback route.'}
+$priorReceiptMode='';$priorEntrySha256='';$priorAssetPins=@{}
 if($RequireFreshBackend -and -not $DiagnosticStagesReview){throw 'Fresh Backend comparison requires exact diagnostic Setup review.'}
 if($CombinedFunctionalReview -and (-not $IndependentStartupReview -or $MatchedStartupReview -or $DiagnosticStagesReview -or $env:GITHUB_ACTOR -cne 'fabjoncela' -or $Scenario -cnotin @('Update','Rollback') -or -not $Published -or $FirstVersion -cne '2026.12.24.8' -or $FirstSource -cne '8a22583c9fc90ba2295300de1d1a23c18636175c' -or $NextVersion -cne '2026.12.25.3' -or $NextSource -cne 'e2f6603aa53de71f3bdcd5db4e2a8c3ad24ac5ea')){throw 'Wrong exact combined Core functional reviewer.'}
 if($MatchedStartupReview -and (-not $IndependentStartupReview -or $Scenario -cne 'Update')){throw 'Matched startup must use exact independent Update review.'}
@@ -209,6 +215,66 @@ foreach($file in $known.Keys){
     }
 }
 if($DiagnosticStagesReview){Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'Invoke-HostedCoreMatchedStartupTrial.ps1') -Destination $folder}
+# Parse verified member bytes, not version order or a child's reported mode.
+# This pure classifier never imports or runs the member being classified.
+function Get-HostedCorePriorRollbackMode([byte[]]$Bytes){
+    if(-not $Bytes -or $Bytes.Length -gt 256KB){throw 'Prior rollback member size differs.'}
+    $text=[Text.UTF8Encoding]::new($false,$true).GetString($Bytes)
+    $tokens=$null;$errors=$null
+    $ast=[Management.Automation.Language.Parser]::ParseInput($text,[ref]$tokens,[ref]$errors)
+    if($errors.Count){throw 'Prior rollback member did not parse.'}
+    $launcher=@($ast.FindAll({param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -ceq 'Invoke-CoreLauncherChild'},$true))
+    $selection=@($ast.FindAll({param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -ceq 'Invoke-CoreDesktopSelection'},$true))
+    if($launcher.Count -ne 1 -or $selection.Count -ne 1){throw 'Unknown prior rollback function inventory.'}
+    $parameters=@($launcher[0].Parameters)
+    if(($parameters.Count -notin @(4,5)) -or ($parameters[0..3].Name.VariablePath.UserPath -join ',') -cne 'Slot,WindowLock,Manual,Background'){throw 'Unknown prior rollback signature.'}
+    $launchWords=@($launcher[0].FindAll({param($n) $n -is [Management.Automation.Language.StringConstantExpressionAst]},$true)|ForEach-Object Value)
+    $selectWords=@($selection[0].FindAll({param($n) $n -is [Management.Automation.Language.StringConstantExpressionAst]},$true)|ForEach-Object Value)
+    if($parameters.Count -eq 5 -and $parameters[4].Name.VariablePath.UserPath -ceq 'DispatchOutcome' -and $parameters[4].StaticType -eq [System.Management.Automation.PSReference] -and
+       $launchWords -ccontains 'Dispatched' -and $launchWords -ccontains 'KnownPreDispatchFailure' -and $selectWords -ccontains 'KnownPreDispatchFailure' -and $selectWords -ccontains 'PreviousKeptNoReopen'){
+        return 'DispatchRetainV1'
+    }
+    if($parameters.Count -eq 4 -and $launchWords -cnotcontains 'Dispatched' -and $launchWords -cnotcontains 'KnownPreDispatchFailure' -and $selectWords -cnotcontains 'KnownPreDispatchFailure' -and $selectWords -cnotcontains 'PreviousKeptNoReopen' -and $selectWords -ccontains 'PreviousKept'){
+        return 'LegacyReopenV1'
+    }
+    throw 'Unknown prior rollback contract.'
+}
+function Assert-HostedCorePriorRollbackObservation([string]$Mode,[string[]]$Safe,[string]$ExpectedReceipt){
+    $dispatchLabel='PASS: dispatched failure retained prior without reopen, distinct invocation reopened exact verified prior without retry.'
+    $legacyLabel='PASS: genuine next Core failed its Windows launch and the prior verified UI reopened without retry.'
+    $phaseLabel='PHASE: actual dispatched Core failure retained prior and did not reopen'
+    $observed=@($Safe|Where-Object {$_ -cin @($dispatchLabel,$legacyLabel)})
+    $phaseCount=@($Safe|Where-Object {$_ -ceq $phaseLabel}).Count
+    if($Mode -cnotin @('LegacyReopenV1','DispatchRetainV1') -or $observed.Count -ne 1 -or $observed[0] -cne $ExpectedReceipt -or
+       ($Mode -ceq 'DispatchRetainV1' -and ($ExpectedReceipt -cne $dispatchLabel -or $phaseCount -ne 1)) -or
+       ($Mode -ceq 'LegacyReopenV1' -and ($ExpectedReceipt -cne $legacyLabel -or $phaseCount -ne 0))){throw 'Contradictory or duplicate prior rollback receipt.'}
+}
+if($routineRollback){
+    # Freeze the actual immutable release inputs already checked by workflow
+    # acquisition, then verify the staged exact copy independently.
+    foreach($leaf in 'cafe-core-setup.zip','core-setup-proof.jsonl'){
+        $priorAssetPins[$leaf]=(Get-FileHash -LiteralPath (Join-Path $set $leaf) -Algorithm SHA256).Hash
+        if((Get-FileHash -LiteralPath (Join-Path $setup $leaf) -Algorithm SHA256).Hash -cne $priorAssetPins[$leaf]){throw 'Prior rollback setup or proof staging changed.'}
+    }
+    # Same independently pinned verifier/root and fixed setup identity as the
+    # child, without installing. Use only returned held, authenticated bytes.
+    $priorModule=Import-Module (Join-Path $PSScriptRoot '..\CafeManagedGitHubCoreSetup.psm1') -PassThru -DisableNameChecking
+    try{
+        $priorInputs=@{ArchivePath=(Join-Path $setup 'cafe-core-setup.zip');ProofPath=(Join-Path $setup 'core-setup-proof.jsonl');Version=$FirstVersion;ApprovedSourceSha=$FirstSource;
+            VerifierPath=(Join-Path $trust 'gh.exe');TrustedRootPath=(Join-Path $trust 'trusted-root.jsonl');IndependentVerifierSha256=$known['gh.exe'][0];IndependentRootSha256=$known['trusted-root.jsonl'][0]}
+        $priorFiles=& $priorModule {param($i) Get-CafeVerifiedCoreSetupFiles $i} $priorInputs
+        $priorMember=$priorFiles['launcher/managed/CafeManagedGitHubCoreFirstInstall.psm1']
+        if($priorMember -isnot [byte[]]){throw 'Prior setup did not return exact member bytes.'}
+        $priorReceiptMode=Get-HostedCorePriorRollbackMode $priorMember
+        $digest=[Security.Cryptography.SHA256]::Create()
+        try{$priorEntrySha256=[BitConverter]::ToString($digest.ComputeHash($priorMember)).Replace('-','').ToLowerInvariant()}finally{$digest.Dispose()}
+    }finally{Remove-Module $priorModule}
+    # Readback of the staged prior archive/proof also binds the supervisor's
+    # projection to the immutable release bytes validated by the workflow.
+    foreach($leaf in 'cafe-core-setup.zip','core-setup-proof.jsonl'){
+        if((Get-FileHash -LiteralPath (Join-Path $set $leaf) -Algorithm SHA256).Hash -cne $priorAssetPins[$leaf] -or (Get-FileHash -LiteralPath (Join-Path $setup $leaf) -Algorithm SHA256).Hash -cne $priorAssetPins[$leaf]){throw 'Prior rollback setup or proof changed during projection.'}
+    }
+}
 $childScript=Join-Path $folder 'Invoke-CafeHostedCoreSetupChild.ps1'
 Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'Invoke-CafeHostedCoreSetupChild.ps1') -Destination $childScript
 Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'Get-HostedCoreBootstrapDiagnostic.ps1') -Destination $folder
@@ -273,6 +339,7 @@ try{
     if($Manual282Review){$arg+= ' -Manual282Review'}
     if($Entry273Review){$arg+=' -Entry273Review'}
     if($Repair273Review){$arg+=' -Repair273Review'}
+    if($routineRollback){$arg+=' -PriorRollbackMode '+$priorReceiptMode+' -PriorEntrySha256 '+$priorEntrySha256}
 
 
     if($Scenario -cin @('Update','Rollback') -or $background){$arg+= ' -Scenario '+ $Scenario+' -NextSource '+$NextSource+' -NextVersion '+$NextVersion}
@@ -325,7 +392,7 @@ try{
             throw 'Standard-user test failed or did not report the required observation.'
         }
         $extraReceipt=if($Scenario -ceq 'Update'){'PASS: genuine newer Core UI launched and confirmed with prior verified version retained.'}
-            elseif($Scenario -ceq 'Rollback' -and $Manual282Review){'PASS: dispatched failure retained prior without reopen, distinct invocation reopened exact verified prior without retry.'}
+            elseif($Scenario -ceq 'Rollback' -and ($Manual282Review -or $priorReceiptMode -ceq 'DispatchRetainV1')){'PASS: dispatched failure retained prior without reopen, distinct invocation reopened exact verified prior without retry.'}
             elseif($Scenario -ceq 'Rollback'){'PASS: genuine next Core failed its Windows launch and the prior verified UI reopened without retry.'}
             elseif($Scenario -cin @('EntryMaintenance','BackgroundRecoveryRestore')){'PASS: exact attended Core stable entry upgrade and restore opened the existing verified runtime through its real shortcut.'}
             elseif($Scenario -ceq 'BackgroundDecline'){'PASS: real verified background banner No kept the current UI and selection.'}
@@ -371,7 +438,13 @@ try{
             }
             if(@($safe|Where-Object {$_ -cmatch '^PHASE: matched 2026\.12\.24\.8 run 4 visible [0-9]+ settled [0-9]+ source (Backend|Mirror|LocalFallback|LocalPending) appPaint -?[0-9]+ appChecks -?[0-9]+$'}).Count -ne 1 -or $safe -cnotcontains 'PASS: exact matched verified active slot unavailable and retained baseline reopened without retry.'){throw 'Missing actual matched rollback'}
         }
-        if($Manual282Review -and $Scenario -ceq 'Rollback' -and @($safe|Where-Object {$_ -ceq 'PHASE: actual dispatched Core failure retained prior and did not reopen'}).Count -ne 1){throw 'Missing exact dispatched-failure retention observation.'}
+        if(($Manual282Review -or $priorReceiptMode -ceq 'DispatchRetainV1') -and $Scenario -ceq 'Rollback' -and @($safe|Where-Object {$_ -ceq 'PHASE: actual dispatched Core failure retained prior and did not reopen'}).Count -ne 1){throw 'Missing exact dispatched-failure retention observation.'}
+        if($routineRollback){
+            Assert-HostedCorePriorRollbackObservation $priorReceiptMode $safe $extraReceipt
+            foreach($leaf in 'cafe-core-setup.zip','core-setup-proof.jsonl'){
+                if((Get-FileHash -LiteralPath (Join-Path $set $leaf) -Algorithm SHA256).Hash -cne $priorAssetPins[$leaf] -or (Get-FileHash -LiteralPath (Join-Path $setup $leaf) -Algorithm SHA256).Hash -cne $priorAssetPins[$leaf]){throw 'Prior rollback setup or proof changed during trial.'}
+            }
+        }
         if($Repair273Review){
             foreach($required in @('PASS: exact Core 27.3 repair and restore companion native DLL proofs verified.','PHASE: actual default No left exact entry and receipt unchanged','PHASE: actual repair Yes opened retained verified Core through existing shortcut')){
                 if(@($safe|Where-Object {$_ -ceq $required}).Count -ne 1){throw 'Missing exact 27.3 repair proof or attended observation.'}
