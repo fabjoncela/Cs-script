@@ -14,14 +14,16 @@ else
 fi
 
 # Check both working bytes and the actual staged source/artifact before metadata.
-if command -v python3 >/dev/null 2>&1; then
-    python_host=python3
-elif command -v py >/dev/null 2>&1; then
-    python_host=py
-elif command -v python >/dev/null 2>&1; then
-    python_host=python
-else
-    echo "Canonical portable source needs Python 3." >&2
+python_host=
+# Windows can expose python/python3 Store aliases that exist but cannot run.
+for candidate in py python3 python; do
+    if command -v "$candidate" >/dev/null 2>&1 && "$candidate" -B -c 'import sys; sys.exit(sys.version_info.major != 3)' >/dev/null 2>&1; then
+        python_host=$candidate
+        break
+    fi
+done
+if [ -z "$python_host" ]; then
+    echo "Canonical portable source needs a working Python 3 interpreter." >&2
     exit 1
 fi
 "$python_host" -B tools/cafe_portable_source.py check

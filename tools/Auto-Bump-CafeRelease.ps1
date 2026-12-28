@@ -11,10 +11,15 @@ $global:LASTEXITCODE=0
 $root=Split-Path -Parent $PSScriptRoot
 $launcherPath=Join-Path $root 'cafe.bat'
 $generator=Join-Path $PSScriptRoot 'cafe_portable_source.py'
-$python=Get-Command python.exe -ErrorAction SilentlyContinue
-if(-not $python){$python=Get-Command python3 -ErrorAction SilentlyContinue}
-if(-not $python){$python=Get-Command py.exe -ErrorAction SilentlyContinue}
-if(-not $python){throw 'Python 3 is required to check canonical portable source.'}
+$python=$null
+foreach($name in @('python.exe','py.exe','python3','python')){
+    $candidate=Get-Command $name -CommandType Application -ErrorAction SilentlyContinue|Select-Object -First 1
+    if(-not $candidate){continue}
+    # A Windows App Execution Alias can be present without a real Python.
+    try { $probe=Start-Process -FilePath $candidate.Source -ArgumentList @('-B','-c','"import sys; sys.exit(sys.version_info.major != 3)"') -WindowStyle Hidden -Wait -PassThru } catch { continue }
+    if($probe.ExitCode -eq 0){$python=$candidate;break}
+}
+if(-not $python){throw 'A working Python 3 is required to check canonical portable source.'}
 & $python.Source -B $generator check
 if($LASTEXITCODE -ne 0){throw 'Generated BAT differs from canonical portable source.'}
 $launcher=[IO.File]::ReadAllText($launcherPath)
