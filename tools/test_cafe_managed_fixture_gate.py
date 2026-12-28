@@ -110,6 +110,52 @@ class GateTests(unittest.TestCase):
         for name in ("candidate","center-status-only-candidate"):
             self.assertIn("needs: fixtures",job(text,name))
 
+    def test_intentional_core_skip_does_not_suppress_reviewed_direct_dependency(self):
+        # Actual Home29.1 run 52410265261 had a green strict aggregate and
+        # intentionally skipped Core-only shard, but Actions' implicit
+        # success() skipped the candidate transitively. Pin an explicit status
+        # function and successful direct dependency in every affected lane,
+        # with all pre-existing repo/event/ref/owner/flag guards unchanged.
+        text = WORKFLOW.read_text(encoding="utf-8")
+        lanes = {
+            "center-status-only-candidate": ("fixtures", "github.event_name == 'workflow_dispatch' && inputs.center_status_only && github.repository == 'fabjoncela/Cs-script'"),
+            "candidate": ("fixtures", "github.event_name == 'workflow_dispatch' && !inputs.center_status_only && github.repository == 'fabjoncela/Cs-script' && (startsWith(github.ref, 'refs/tags/cafe-github-core-v') || startsWith(github.ref, 'refs/tags/cafe-github-home-v'))"),
+            "continue-routine": ("candidate", "github.repository == 'fabjoncela/Cs-script' && github.event_name == 'workflow_dispatch' && github.actor == 'github-actions[bot]' && !inputs.center_status_only && !inputs.publish_home && vars.CAFE_ROUTINE_RELEASES_ENABLED == 'true' && (startsWith(github.ref, 'refs/tags/cafe-github-core-v') || startsWith(github.ref, 'refs/tags/cafe-github-home-v'))"),
+            "publish-home": ("candidate", "github.event_name == 'workflow_dispatch' && !inputs.center_status_only && inputs.publish_home && github.repository == 'fabjoncela/Cs-script' && startsWith(github.ref, 'refs/tags/cafe-github-home-v')"),
+        }
+        for name, (parent, condition) in lanes.items():
+            row = job(text, name)
+            self.assertIn("needs: " + parent + "\n", row)
+            self.assertEqual(re.findall(r"^    if: (.+)$", row, re.M),
+                             ["${{ !cancelled() && needs." + parent + ".result == 'success' && " + condition + " }}"])
+            self.assertNotIn("continue-on-error", row)
+        self.assertIn("environment: cafe-home-production", job(text, "publish-home"))
+        # Model the pinned explicit predicate (not a local runner simulation).
+        # The aggregate remains the only source of authority and rejects any
+        # unexpected skip/failure/missing shard. Direct predecessor failure,
+        # cancellation or absence and an overall cancelled workflow all deny.
+        for core_required, extra in ((True, "success"), (False, "skipped")):
+            good = {k: "success" for k in gate.REQUIRED}
+            good.update(CORE_EXTRA_REQUIRED=str(core_required).lower(), CORE_EXTRA_RESULT=extra)
+            self.assertTrue(gate.accepted(good))
+            for parent, cancelled, lane in (("success", False, True),
+                    ("failure", False, True), ("cancelled", False, True),
+                    ("skipped", False, True), (None, False, True),
+                    ("success", True, True), ("success", False, False)):
+                eligible = not cancelled and parent == "success" and lane and gate.accepted(good)
+                self.assertEqual(eligible, (parent, cancelled, lane) == ("success", False, True))
+        for core in (True, False):
+            for center in (True, False):
+                rows = sharded_jobs(core=core, center=center)
+                self.assertTrue(evidence.verified_managed_fixtures(rows, 1, core))
+                self.assertTrue(evidence.exact_job(rows, "center-status-only-candidate" if center else "candidate", 1))
+                self.assertTrue(evidence.exact_job(rows, "candidate" if center else "center-status-only-candidate", 1, "skipped"))
+                # Historical Home run with candidate skipped cannot supply
+                # successful candidate evidence, despite green fixture proof.
+                target = next(j for j in rows if j["name"] == ("center-status-only-candidate" if center else "candidate"))
+                target["conclusion"] = "skipped"
+                self.assertFalse(evidence.exact_job(rows, target["name"], 1))
+
 
 if __name__ == "__main__":
     unittest.main()
